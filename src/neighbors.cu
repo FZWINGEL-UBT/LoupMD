@@ -1115,6 +1115,261 @@ void launch_compact_active_ilmlip_f32(
     }
 }
 
+// p13 (LOUP_COMPACT_PF=1|2): the f32 compactions above with the next chunk's reference vectors in flight while the
+// current chunk is tested. Same arithmetic, same output order: the active lists are bit-identical. CS: streaming
+// (evict-first) loads of ref_vec_snd as above (mode 1), else cached loads (mode 2).
+template <bool CS>
+__device__ __forceinline__ float4 p13_ld_rv(const float4* __restrict__ p) {
+    if constexpr (CS) return __ldcs(p);
+    else return __ldg(p);
+}
+
+template <bool PACK_VS, bool CS>
+__global__ __launch_bounds__(128) void compact_active_ilmlip_f32_pf_kernel(
+    int N, float r_max, float r_max2,
+    const int* __restrict__ row_ptr,
+    const float4* __restrict__ ref_vec_snd,
+    const float4* __restrict__ delta_f32,
+    int* __restrict__ act_senders,
+    float4* __restrict__ act_vec_len,
+    int* __restrict__ act_row_end,
+    int* __restrict__ act_row_end2,
+    const int* __restrict__ skip_if_nz
+) {
+    (void)r_max2;
+    (void)act_row_end2;
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = tid >> 5;
+    const int lane = tid & 31;
+    if (i >= N) return;
+    const int eb = row_ptr[i];
+    if (skip_if_nz && *skip_if_nz) {
+        if (lane == 0) act_row_end[i] = eb;
+        return;
+    }
+    const int ee = row_ptr[i + 1];
+    const float4 di = __ldg(delta_f32 + i);
+    const float r_max_sq = r_max * r_max;
+    int out_cursor = eb;
+    float4 rv = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if (eb + lane < ee) rv = p13_ld_rv<CS>(ref_vec_snd + eb + lane);
+    for (int base = eb; base < ee; base += 32) {
+        const int e = base + lane;
+        float4 rv_next = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        if (e + 32 < ee) rv_next = p13_ld_rv<CS>(ref_vec_snd + e + 32);
+        bool act = false;
+        int s = 0;
+        float fx = 0.0f, fy = 0.0f, fz = 0.0f, r2 = 0.0f;
+        if (e < ee) {
+            s = __float_as_int(rv.w);
+            const float4 ds = __ldg(delta_f32 + s);
+            fx = rv.x + (di.x - ds.x);
+            fy = rv.y + (di.y - ds.y);
+            fz = rv.z + (di.z - ds.z);
+            r2 = fmaf(fx, fx, fmaf(fy, fy, fz * fz));
+            act = (r2 < r_max_sq);
+        }
+        const unsigned mask = __ballot_sync(0xffffffffu, act);
+        if (act) {
+            const int dst = out_cursor + __popc(mask & ((1u << lane) - 1u));
+            if constexpr (PACK_VS) {
+                act_vec_len[dst] = make_float4(fx, fy, fz, __int_as_float(s));
+            } else {
+                act_senders[dst] = s;
+                act_vec_len[dst] = make_float4(fx, fy, fz, sqrtf(r2));
+            }
+        }
+        out_cursor += __popc(mask);
+        rv = rv_next;
+    }
+    if (lane == 0) act_row_end[i] = out_cursor;
+}
+
+template <bool PACK_VS, bool CS>
+__global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_pf_kernel(
+    int N, float r_max, float r_max2,
+    const int* __restrict__ row_ptr,
+    const float4* __restrict__ ref_vec_snd,
+    const float4* __restrict__ delta_f32,
+    int* __restrict__ act_senders,
+    float4* __restrict__ act_vec_len,
+    int* __restrict__ act_row_end,
+    int* __restrict__ act_row_end2,
+    const int* __restrict__ skip_if_nz
+) {
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = tid >> 5;
+    const int lane = tid & 31;
+    if (i >= N) return;
+    const int eb = row_ptr[i];
+    if (skip_if_nz && *skip_if_nz) {
+        if (lane == 0) {
+            act_row_end[i] = eb;
+            if (act_row_end2) act_row_end2[i] = eb;
+        }
+        return;
+    }
+    const int ee = row_ptr[i + 1];
+    const float4 di = __ldg(delta_f32 + i);
+    const float r_max_sq = r_max * r_max;
+    constexpr int kSmemOuter = 96;
+    __shared__ int   s_out_s[PACK_VS ? 1 : 4][PACK_VS ? 1 : kSmemOuter];
+    __shared__ float s_out_x[4][kSmemOuter];
+    __shared__ float s_out_y[4][kSmemOuter];
+    __shared__ float s_out_z[4][kSmemOuter];
+    __shared__ float s_out_r[4][kSmemOuter];
+    const int wid = threadIdx.x >> 5;
+    const float r_max2_sq = r_max2 * r_max2;
+    int out_lo = eb;
+    int out_hi = ee;
+    int n_smem = 0;
+    float4 rv = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if (eb + lane < ee) rv = p13_ld_rv<CS>(ref_vec_snd + eb + lane);
+    for (int base = eb; base < ee; base += 32) {
+        const int e = base + lane;
+        float4 rv_next = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        if (e + 32 < ee) rv_next = p13_ld_rv<CS>(ref_vec_snd + e + 32);
+        bool act_in = false, act_out = false;
+        int s = 0;
+        float fx = 0.0f, fy = 0.0f, fz = 0.0f, r2 = 0.0f;
+        if (e < ee) {
+            s = __float_as_int(rv.w);
+            const float4 ds = __ldg(delta_f32 + s);
+            fx = rv.x + (di.x - ds.x);
+            fy = rv.y + (di.y - ds.y);
+            fz = rv.z + (di.z - ds.z);
+            r2 = fmaf(fx, fx, fmaf(fy, fy, fz * fz));
+            act_in = (r2 < r_max2_sq);
+            act_out = (!act_in && r2 < r_max_sq);
+        }
+        const unsigned mask_in = __ballot_sync(0xffffffffu, act_in);
+        if (act_in) {
+            const int dst = out_lo + __popc(mask_in & ((1u << lane) - 1u));
+            if constexpr (PACK_VS) {
+                act_vec_len[dst] = make_float4(fx, fy, fz, __int_as_float(s));
+            } else {
+                act_senders[dst] = s;
+                act_vec_len[dst] = make_float4(fx, fy, fz, sqrtf(r2));
+            }
+        }
+        out_lo += __popc(mask_in);
+
+        const unsigned mask_out = __ballot_sync(0xffffffffu, act_out);
+        const int cnt_out = __popc(mask_out);
+        if (cnt_out > 0) {
+            const int rnk = __popc(mask_out & ((1u << lane) - 1u));
+            if (n_smem + cnt_out <= kSmemOuter) {
+                if (act_out) {
+                    const int idx = n_smem + rnk;
+                    s_out_x[wid][idx] = fx;
+                    s_out_y[wid][idx] = fy;
+                    s_out_z[wid][idx] = fz;
+                    if constexpr (PACK_VS) {
+                        s_out_r[wid][idx] = __int_as_float(s);
+                    } else {
+                        s_out_s[wid][idx] = s;
+                        s_out_r[wid][idx] = sqrtf(r2);
+                    }
+                }
+                n_smem += cnt_out;
+            } else {
+                out_hi -= cnt_out;
+                if (act_out) {
+                    const int dst = out_hi + rnk;
+                    if constexpr (PACK_VS) {
+                        act_vec_len[dst] = make_float4(fx, fy, fz, __int_as_float(s));
+                    } else {
+                        act_senders[dst] = s;
+                        act_vec_len[dst] = make_float4(fx, fy, fz, sqrtf(r2));
+                    }
+                }
+            }
+        }
+        rv = rv_next;
+    }
+    __syncwarp();
+    for (int k = lane; k < n_smem; k += 32) {
+        const int dst = out_lo + k;
+        if constexpr (!PACK_VS) act_senders[dst] = s_out_s[wid][k];
+        act_vec_len[dst] = make_float4(s_out_x[wid][k], s_out_y[wid][k], s_out_z[wid][k], s_out_r[wid][k]);
+    }
+    const int n_ovf = ee - out_hi;
+    if (n_ovf > 0) {
+        const int ovf_dst = out_lo + n_smem;
+        if (ovf_dst < out_hi) {
+            for (int k = 0; k < n_ovf; k += 32) {
+                int s_tmp = 0;
+                float4 vl_tmp = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                if (k + lane < n_ovf) {
+                    if constexpr (!PACK_VS) s_tmp = act_senders[out_hi + k + lane];
+                    vl_tmp = act_vec_len[out_hi + k + lane];
+                }
+                __syncwarp();
+                if (k + lane < n_ovf) {
+                    if constexpr (!PACK_VS) act_senders[ovf_dst + k + lane] = s_tmp;
+                    act_vec_len[ovf_dst + k + lane] = vl_tmp;
+                }
+                __syncwarp();
+            }
+        }
+    }
+    if (lane == 0) {
+        act_row_end2[i] = out_lo;
+        act_row_end[i] = out_lo + n_smem + n_ovf;
+    }
+}
+
+template <bool CS>
+static void p13_launch(
+    cudaStream_t st, int warpGridN, bool dual, bool pack_vs,
+    int N, float r_max, float r_max2,
+    const int* row_ptr, const float4* ref_vec_snd, const float4* delta_f32,
+    int* act_senders, float4* act_vec_len, int* act_row_end, int* act_row_end2,
+    const int* skip_if_nz
+) {
+    if (dual) {
+        if (pack_vs) {
+            compact_active_ilmlip_f32_dual_pf_kernel<true, CS><<<warpGridN, 128, 0, st>>>(
+                N, r_max, r_max2, row_ptr, ref_vec_snd, delta_f32,
+                nullptr, act_vec_len, act_row_end, act_row_end2, skip_if_nz);
+        } else {
+            compact_active_ilmlip_f32_dual_pf_kernel<false, CS><<<warpGridN, 128, 0, st>>>(
+                N, r_max, r_max2, row_ptr, ref_vec_snd, delta_f32,
+                act_senders, act_vec_len, act_row_end, act_row_end2, skip_if_nz);
+        }
+    } else {
+        if (pack_vs) {
+            compact_active_ilmlip_f32_pf_kernel<true, CS><<<warpGridN, 128, 0, st>>>(
+                N, r_max, r_max2, row_ptr, ref_vec_snd, delta_f32,
+                nullptr, act_vec_len, act_row_end, nullptr, skip_if_nz);
+        } else {
+            compact_active_ilmlip_f32_pf_kernel<false, CS><<<warpGridN, 128, 0, st>>>(
+                N, r_max, r_max2, row_ptr, ref_vec_snd, delta_f32,
+                act_senders, act_vec_len, act_row_end, nullptr, skip_if_nz);
+        }
+    }
+}
+
+// mode 1: streaming loads of ref_vec_snd, mode 2: cached loads; any other mode runs the current kernels.
+void launch_compact_active_ilmlip_f32_pf(
+    cudaStream_t st, int mode, int warpGridN, bool dual, bool pack_vs,
+    int N, float r_max, float r_max2,
+    const int* row_ptr, const float4* ref_vec_snd, const float4* delta_f32,
+    int* act_senders, float4* act_vec_len, int* act_row_end, int* act_row_end2,
+    const int* skip_if_nz
+) {
+    if (mode == 1) {
+        p13_launch<true>(st, warpGridN, dual, pack_vs, N, r_max, r_max2, row_ptr, ref_vec_snd, delta_f32,
+                         act_senders, act_vec_len, act_row_end, act_row_end2, skip_if_nz);
+    } else if (mode == 2) {
+        p13_launch<false>(st, warpGridN, dual, pack_vs, N, r_max, r_max2, row_ptr, ref_vec_snd, delta_f32,
+                          act_senders, act_vec_len, act_row_end, act_row_end2, skip_if_nz);
+    } else {
+        launch_compact_active_ilmlip_f32(st, warpGridN, dual, pack_vs, N, r_max, r_max2, row_ptr, ref_vec_snd,
+                                         delta_f32, act_senders, act_vec_len, act_row_end, act_row_end2, skip_if_nz);
+    }
+}
+
 // Single-kernel in-place active-edge compaction for arch=ilmlip:
 // - Reads 4 B/edge char4 cell_codes (6x less DRAM than 24 B/edge FP64 shift_cart), with bit-exact FP64 shift
 //   computation (skipping shift math completely when code == (0,0,0) and falling back to shift_cart on |shift|>127).
