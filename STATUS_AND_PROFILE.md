@@ -4170,3 +4170,18 @@ ns per atom-step on the H200 with p34's defaults (sustained NVE; ~320K at dt 1e-
 
 Under 10 ns per atom-step needs another 19-28% off the work per atom at ~320K atoms (sto at ~1.3M: 12.68 ns). The
 bench sizes, which fill 0.8 of a wave on 132 SMs, are well above that.
+
+### 9.7 H200 third round: kernel sums and the largest cells
+
+One more job on `second` (the owner's go, `PLAN.md` O52; metered $0.34, the profile at $29.39).
+
+- **The largest cells are no faster per atom.** sto at 5,000,000 atoms ran at 12.70 ns per atom-step and water at
+  2,654,208 at 13.58 ns, against 12.88 and 13.80 at ~320K.
+- **Kernel sums at ~320K** (CUPTI through torch's profiler, since the image has no nsys): the four edge kernels take
+  52-60% of the kernel time. That is the precontract, the sum-swap, and the polarisation forward and backward. Water's
+  polarisation backward is the largest single kernel at 23%.
+- **Knobs:** the 16-lane precontract and other heads caps lose. MLP4 off gains 1.9% on sto at large N (ledger
+  `ilm-h200-big-knobs`, open).
+- **10 ns:** the known items (the tensor-core radial contraction, the compaction, MLP4) come to perhaps 1-2 ns of the
+  2.3-3.8 ns needed. Under 10 ns also needs the precontract and the sum-swap restructured, about halved, or a lighter
+  student (plan section "H200 third round").

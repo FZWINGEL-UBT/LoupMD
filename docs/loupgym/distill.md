@@ -180,8 +180,9 @@ real time step, sustained, nanoseconds per atom-step.
 
 These bench-size cells fill less than one wave of the H200's 132 multiprocessors. Larger cells use it better: at
 about 320,000 atoms (no rebuilds, a time step of 1e-4 fs) the step is 12.9 (SrTiO₃), 12.3 (salt), 13.7
-(`n3tbu_v1`) and 13.8 (water) nanoseconds per atom-step with the variables, against 14.4 to 15.8 without them. The
-accuracy gate and the MD parity check pass with them. The H100 has not been timed.
+(`n3tbu_v1`) and 13.8 (water) nanoseconds per atom-step with the variables, against 14.4 to 15.8 without them.
+Beyond that the cost per atom stays flat: 12.7 ns for SrTiO₃ at 5,000,000 atoms (about 85 GB) and 13.6 ns for water
+at 2.65M. The accuracy gate and the MD parity check pass with the variables. The H100 has not been timed.
 
 ## Built-in fast dispersion (Options B, C, and D)
 

@@ -1429,6 +1429,64 @@ Sweep, NVE, ns per atom-step. The ~20K-320K rows are sustained figures; the ~1.3
     MLP.
   - Which kernels carry the remaining 19-28% decides the kernel work. The job needs the owner's go.
 
+### H200 third round: kernel sums, the largest cells, knobs (Modal, 29 November night; the 0.0.4 wheel)
+
+The owner, 29 November: "1 yes ... also you can try higher atom counte if that brings us under 10 ns" (`PLAN.md`
+O52). One job on `second`, `job3/` as prepared, with two lines added at the largest cells. Every line ran on p34's
+defaults forced by their variables (A100 + PDL). The job took 160 s of plan in 277 s of wall, metered $0.34;
+`second` is now at $29.39. The SM clock had a median of 1,980 MHz and a low of 1,905, at a median of 612 W (660 W
+peak) of 700: at ~320K atoms the H200 is near its power limit.
+
+The largest cells, NVE at dt 1e-4, a 200-step window of one call:
+- sto 5,000,000 atoms, about 85 GB: **12.70 ns per atom-step**, against 12.88 at ~320K and 12.68 at ~1.3M;
+- water 2,654,208: **13.58 ns**, against 13.80 at ~332K.
+
+Per atom the step is flat from ~320K atoms on. Larger cells do not bring it under 10 ns.
+
+Knobs at ~320K atoms, sustained NVE, b/a against A100 + PDL (the A side ran first and last and read the same both
+times: sto 12.88 / 12.88, water 13.81 / 13.80 ns):
+
+| Variant | sto | water |
+| --- | ---: | ---: |
+| `LOUP_ILMLIP_PRE_SW16=1` (16-lane precontract, every LMAX) | 1.055 | 0.995 |
+| `LOUP_LRSK_HEADS_PER_SM=12,8` | 1.014 | 1.013 |
+| `LOUP_LRSK_HEADS_PER_SM=6,4` | 1.015 | |
+| `LOUP_LRSK_MLP4=0` (two-warp polarisation MLP) | **0.981** | |
+
+Kernel sums through CUPTI (`ks_torch.py`), one 50-step NVE call at dt 1e-4, ns per atom-step, with each kernel's
+share of the kernel sum. The sums are 1-2% above the profiled step (side-stream overlap); 15.3 launches per step.
+
+| Kernel | sto 320K | salt 314K | n3 319K | water 332K | sto 5,000 | water 5,184 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| precontract (L1 backward) | 2.47 (18.9%) | 2.30 (18.3%) | 2.29 (16.5%) | 2.02 (14.6%) | 4.83 | 3.19 |
+| sum-swap (L1 forward; water `sumswap16`) | 2.25 (17.1%) | 2.12 (16.9%) | 2.11 (15.1%) | 1.14 (8.2%) | 3.14 | 1.94 |
+| `pol_bwd_q16` (water `_c2`) | 1.97 (15.0%) | 1.83 (14.6%) | 2.33 (16.7%) | 3.18 (22.9%) | 4.71 | 3.71 |
+| `pol_fwd_q16` (water `_c2`) | 1.02 (7.8%) | 0.98 (7.8%) | 1.24 (8.9%) | 1.96 (14.2%) | 2.32 | 2.41 |
+| node backward (lf1; n3 / water lf2) | 1.11 | 1.07 | 1.57 | 0.82 | 1.28 | 1.27 |
+| node forward | 0.69 | 0.72 | 0.99 | 0.53 | 1.09 | 1.00 |
+| `pol_mlp_tc4` | 1.06 | 1.07 | 1.07 | 1.02 | 3.17 | 1.60 |
+| compaction (sto, salt single; n3, water dual) | 0.58 | 0.48 | 0.63 | 1.26 (9.1%) | 0.77 | 1.45 |
+| `fm_tf32x3_rc` + `rr` (the hybrid cubin's GEMMs) | 0.94 | 0.94 | 0.66 | 0.94 | 2.27 | 2.20 |
+| heads backward + forward | 0.86 | 0.88 | 0.89 | 0.82 | 4.61 | 2.02 |
+| kernel sum | 13.11 | 12.52 | 13.92 | 13.85 | 29.17 | 21.73 |
+
+- At ~320K the four edge kernels (precontract, sum-swap, the polarisation forward and backward) take 52-60% of the
+  kernel time; no single kernel takes more than 23%. At the bench sizes the heads, `pol_mlp_tc4` and the GEMMs grow
+  2-5x per atom: they run at most one wave there.
+- 10 ns per atom-step at ~320K needs 2.3 (salt) to 3.8 (water) ns off the step. The items left, with their size here:
+  - **The polarisation edge kernels' radial contraction on tensor cores** (`ilm-radial-tc`). Its A100 estimate was
+    -10% of `pol_bwd` and of `pol_fwd`, which is -0.5 ns on water here and -0.3 ns on sto.
+  - **The compaction in another structure** (`ilm-compact-rows`): water's dual kernel is 1.26 ns, the others
+    0.5-0.6.
+  - **MLP4 off at large N:** -1.9% on sto (0.24 ns). The bench sizes and the other students were not measured; on the
+    A100 MLP4 was chosen at the bench sizes.
+  - **The precontract and sum-swap:** 4.3-4.7 ns on sto and salt. They are bound by shared-memory and L1 wavefronts
+    (s16), which the H200 has only 1.7x of per SM-clock.
+  - Together the known items come to perhaps 1-2 ns on any one student. **Under 10 ns needs the precontract and the
+    sum-swap restructured, about halved, on top of them**, or a lighter student (fewer channels or a lower LMAX).
+    Launch settings and cell size are used up.
+- One job, one forward pass for the knobs with A first and last; the kernel sums are one process each.
+
 ### Next
 
 State after s18 (29 November). On the A100 at the bench sizes the step is, against the unpatched library

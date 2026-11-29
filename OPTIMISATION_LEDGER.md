@@ -778,6 +778,7 @@ rebuilds every 12-15 steps.
 | [ilm-compact-rows](#ilm-compact-rows) | The per-step compaction in another structure: several warps per neighbour row with the chunks' counts exchanged in shared memory before the stores, or no per-step compaction | - | OPEN (assessed, not built) | water's dual kernel 19.2 us, about 10% of its kernel time, at half the DRAM bandwidth; gain not estimated beyond a few us | [§9][s9] |
 | [ilm-h200-defaults](#ilm-h200-defaults) | p34: the A100's ILMLIP launch defaults (heads caps, MLP4, 64-row readout tiles, 64-thread integrator blocks, the 32-lane precontract; the lane-group list kernels at 32 lanes, the one-pass rebuild) and PDL on by default on cc 9.0 | `LOUP_NB_GROUPS`, `LOUP_NL_LANES`, `LOUP_NL_ONEPASS`, `LOUP_NVE_BLK`, `LOUP_H2ROW_BM`, `LOUP_ILMLIP_PRE_SW16`, `LOUP_LRSK_HEADS_PER_SM`, `LOUP_LRSK_MLP4`, `LOUP_PDL=0` | DEFAULT (scoped: cc 9.0; timed on an H200, not on an H100) | H200, all forced by their variables: bench sizes dt 1e-4 0.906 / 0.890 / 0.907 / 0.915, real dt 0.836 / 0.625 / 0.768 / 0.726; ~320K atoms dt 1e-4 0.861 / 0.855 / 0.869 / 0.875 (12.88 / 12.28 / 13.71 / 13.80 ns per atom-step) | [§9][s9] |
 | [ilm-h200-h2](#ilm-h200-h2) | The two-half readout GEMMs (`hgemm2f_row`) on cc 9.0 for the ILMLIP students, on top of ilm-h200-defaults | `LOUP_ILMLIP_H2_CC90=1` | REJECTED (H200) | b/a against A1D + PDL, bench sizes dt 1e-4: 1.001 / 1.027 / 1.009 / 0.993 | [§9][s9] |
+| [ilm-h200-big-knobs](#ilm-h200-big-knobs) | Launch knobs on the H200 at ~320K atoms on p34's defaults: the 16-lane precontract for every LMAX, heads caps 12 / 8 and 6 / 4, the two-warp polarisation MLP | `LOUP_ILMLIP_PRE_SW16=1`, `LOUP_LRSK_HEADS_PER_SM`, `LOUP_LRSK_MLP4=0` | REJECTED (pre16, both heads caps); OPEN (MLP4 off at large N) | sto / water b/a: pre16 1.055 / 0.995, heads 12,8 1.014 / 1.013, heads 6,4 1.015 / -, MLP4 off 0.981 / - | [§9][s9] |
 | [ilm-graph-reuse](#ilm-graph-reuse) | `06746d9`: a neighbour rebuild that the host finishes (after a pipelined step, or flagged inside a burst) keeps the MD graphs that have the device rebuild branch; it dropped all seven | - | DEFAULT (bug fix, every GPU; timed on the A100 only, capture counts on the 5060 Ti) | s19 real dt: one 500-step call 0.907 / 0.958 / 0.895 / 0.967, sustained 0.964 / 0.993 / 0.972 / 0.995, Langevin call 1.000 / 0.954 / 0.954 / 0.961; dt 1e-4 sustained 1.000 / 0.999 / 1.001 / 1.000 | [§9][s9] |
 
 Appendix entries (dated 28 November 2026, Colab A100-SXM4-40GB unless stated):
@@ -6613,3 +6614,22 @@ atom-step, 0.51-0.52 of the A100's s9 figures.
 cc 9.0 only with `LOUP_ILMLIP_H2_CC90=1`. In the H200 second round's screen, on top of A1D + PDL at the bench sizes
 and dt 1e-4, they read 1.001 / 1.027 / 1.009 / 0.993 (sto / salt / n3 / water). They passed the gate (11 / 11 with
 everything on), but cost salt and n3 and tie sto, so they stay off on cc 9.0. Not tried at ~320K atoms.
+
+<a id="ilm-h200-big-knobs"></a>**ilm-h200-big-knobs** (pre16 and the heads caps REJECTED, MLP4 off OPEN; H200; dated
+29 November 2026). The third H200 round (plan section "H200 third round", `PLAN.md` O52) tried four launch knobs at
+~320K atoms on top of p34's defaults (A100 + PDL forced by their variables). Each ran as its own process with fresh
+plans, the A side first and last (sto 12.88 / 12.88, water 13.81 / 13.80 ns per atom-step, sustained NVE at
+dt 1e-4).
+
+| b/a | sto | water |
+| --- | ---: | ---: |
+| `LOUP_ILMLIP_PRE_SW16=1` (16 lanes for every LMAX) | 1.055 | 0.995 |
+| `LOUP_LRSK_HEADS_PER_SM=12,8` | 1.014 | 1.013 |
+| `LOUP_LRSK_HEADS_PER_SM=6,4` | 1.015 | - |
+| `LOUP_LRSK_MLP4=0` | 0.981 | - |
+
+- The A100's heads caps (8 / 5.33 per SM) stay.
+- The 32-lane precontract stays: water's 0.5% from the 16-lane form is not worth sto's 5.5% loss.
+- MLP4 off is open: it gains 1.9% on sto at large N, while MLP4 on was part of A1D's gain at the bench sizes (not
+  separated there). A size rule needs both sizes measured for all four students.
+
