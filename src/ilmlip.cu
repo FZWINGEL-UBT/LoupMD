@@ -1,3 +1,4 @@
+#include "pdl.cuh"  // p11
 #include "ilmlip.hpp"
 
 #include <algorithm>
@@ -670,6 +671,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
     const float* __restrict__ C1,  // [S*S, NB, n_tot1]
     const float* __restrict__ rs_pair_f32, int* __restrict__ zbl_flag,
     Ptr4 A1, float* __restrict__ f0_out, double* __restrict__ e_zbl_out) {
+    ::loup::pdl_trigger();  // p11
     constexpr int N_SH = (LMAX + 1) * (LMAX + 1);
     constexpr bool L2_F4 = (LMAX == 2);
     constexpr bool L3_F4 = (LMAX == 3);
@@ -697,6 +699,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
     const int i = blockIdx.x * 4 + wid;
     if (i >= N) return;
 
+    ::loup::pdl_wait();  // p11: everything above reads only weights
     const int z_i = species[i];
     const int eb = row_ptr[i];
     const int ee = row_end[i];
@@ -6120,6 +6123,7 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
     const float* __restrict__ w_zbl,
     CPtr4 A1, CPtr4 dA1, const float* __restrict__ f0_arr, const float* __restrict__ df0_bf,
     double* __restrict__ forces, float* __restrict__ forces_f32, double* __restrict__ virial) {
+    ::loup::pdl_trigger();  // p11
     using FT = typename std::conditional<F32_F, float, double>::type;
     constexpr int APB = 128 / SW;
     constexpr int K_ROW_STRIDE = (LMAX == 3) ? 16 : 12;
@@ -6136,6 +6140,7 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
     const int i = blockIdx.x * APB + wid;
     if (i >= N) return;
 
+    ::loup::pdl_wait();  // p11: everything above reads only weights
     const int eb = row_ptr[i];
     const int ee = row_end[i];
     if (eb >= ee) return;
@@ -8625,7 +8630,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
             }
             if constexpr (NB == 8 || NB == 12) {
                 if (pack_vs) {
-                    ilmlip_l1_edge_fwd_sumswap_kernel<LM, NB, SM, true><<<warp_grid, 128, 0, st>>>(
+                    ::loup::pdl_launch(&ilmlip_l1_edge_fwd_sumswap_kernel<LM, NB, SM, true>, warp_grid, 128, 0, st, 
                         N, S_, n_tot1_, nl4, l1off4, inv_rmax, a0_s0, inv_d1_s0k,
                         in.act_row_ptr, row_end1, nullptr, in.act_vec_len, in.species, d_C1_,
                         use_zbl_switch_ ? d_rs_pair_f32_ : nullptr, use_zbl_switch_ ? d_zbl_flag_ : nullptr,
@@ -8634,7 +8639,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                 }
             }
             auto kfn = ilmlip_l1_edge_fwd_sumswap_kernel<LM, NB, SM, false>;
-            kfn<<<warp_grid, 128, 0, st>>>(
+            ::loup::pdl_launch(kfn, warp_grid, 128, 0, st, 
                 N, S_, n_tot1_, nl4, l1off4, inv_rmax, a0_s0, inv_d1_s0k,
                 in.act_row_ptr, row_end1, in.act_senders, in.act_vec_len, in.species, d_C1_,
                 use_zbl_switch_ ? d_rs_pair_f32_ : nullptr, use_zbl_switch_ ? d_zbl_flag_ : nullptr,
@@ -10889,7 +10894,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                             auto kfn = ilmlip_l1_edge_bwd_precontract_kernel<LM, NB, false, ST, F32, 16, true>;
                             if (pre_smem_16 > 20480u)
                                 CUDA_CHECK_THROW(cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)pre_smem_16));
-                            kfn<<<half_grid, 128, pre_smem_16, st>>>(
+                            ::loup::pdl_launch(kfn, half_grid, 128, pre_smem_16, st, 
                                 N, S_, n_tot1_, nl4, l1off4, inv_rmax, inv_d1_ak,
                                 in.act_row_ptr, row_end1, nullptr, in.act_vec_len, in.species, nullptr, d_C1_zick_,
                                 nullptr, nullptr, nullptr, nullptr,
@@ -10900,7 +10905,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                     auto kfn = ilmlip_l1_edge_bwd_precontract_kernel<LM, NB, false, ST, F32, 16, false>;
                     if (pre_smem_16 > 20480u)
                         CUDA_CHECK_THROW(cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)pre_smem_16));
-                    kfn<<<half_grid, 128, pre_smem_16, st>>>(
+                    ::loup::pdl_launch(kfn, half_grid, 128, pre_smem_16, st, 
                         N, S_, n_tot1_, nl4, l1off4, inv_rmax, inv_d1_ak,
                         in.act_row_ptr, row_end1, in.act_senders, in.act_vec_len, in.species, nullptr, d_C1_zick_,
                         nullptr, nullptr, nullptr, nullptr,
@@ -10912,7 +10917,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
             if constexpr (NB == 8 || NB == 12) {
                 if (pack_vs_pre) {
                     auto kfn = ilmlip_l1_edge_bwd_precontract_kernel<LM, NB, false, ST, F32, 32, true>;
-                    kfn<<<warp_grid, 128, pre_smem, st>>>(
+                    ::loup::pdl_launch(kfn, warp_grid, 128, pre_smem, st, 
                         N, S_, n_tot1_, nl4, l1off4, inv_rmax, inv_d1_ak,
                         in.act_row_ptr, row_end1, nullptr, in.act_vec_len, in.species, nullptr, d_C1_zick_,
                         nullptr, nullptr, nullptr, nullptr,
@@ -10921,7 +10926,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                 }
             }
             auto kfn = ilmlip_l1_edge_bwd_precontract_kernel<LM, NB, false, ST, F32, 32, false>;
-            kfn<<<warp_grid, 128, pre_smem, st>>>(
+            ::loup::pdl_launch(kfn, warp_grid, 128, pre_smem, st, 
                 N, S_, n_tot1_, nl4, l1off4, inv_rmax, inv_d1_ak,
                 in.act_row_ptr, row_end1, in.act_senders, in.act_vec_len, in.species, nullptr, d_C1_zick_,
                 nullptr, nullptr, nullptr, nullptr,

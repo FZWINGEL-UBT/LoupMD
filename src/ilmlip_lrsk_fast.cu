@@ -3,6 +3,7 @@
 //   - Register-cached g_loc/dg_loc + FP32 force accumulation in flat MD (!STRESS) eliminating 1/64-rate FP64 stalls
 //   - Single fused SMEM-resident Pol-MLP + Energy + ZBL kernel (s_W0[80][33] zero bank conflicts fwd & bwd!)
 //   - Grid-stride SMEM-resident Heads Fwd/Bwd fused with last-layer SiLU + hgemm2 row exponent!
+#include "pdl.cuh"  // p11
 #include "ilmlip_lrsk_fast_api.hpp"
 #include "model.hpp"
 #include <cuda_fp16.h>
@@ -291,10 +292,12 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_fwd_lf1_kernel(
     const float* __restrict__ W1T,
     const float* __restrict__ mu_x, const float* __restrict__ inv_std_x,
     float* __restrict__ x_out, int8_t* __restrict__ eA_x_out, float* __restrict__ I1_out) {
+    ::loup::pdl_trigger();  // p11
     extern __shared__ float s_W1[];  // [n_msg * m1d]
     constexpr int APB = NL16 ? 8 : 4;
     const int tid = threadIdx.y * (NL16 ? 16 : 32) + threadIdx.x;
     for (int idx = tid; idx < n_msg * m1d; idx += 128) s_W1[idx] = __ldg(W1T + idx);
+    ::loup::pdl_wait();  // p11: everything above reads only weights
     __syncthreads();
 
     const int lx = threadIdx.x, ay = threadIdx.y;
@@ -458,11 +461,13 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_bwd_lf1_kernel(
     const float* __restrict__ dI1, const float* __restrict__ W1T,
     float* __restrict__ dA0, float* __restrict__ dA1,
     float* __restrict__ dA2, float* __restrict__ dA3) {
+    ::loup::pdl_trigger();  // p11
     extern __shared__ float s_W1[];  // [n_msg * m1d]
     constexpr int APB = NL16 ? 8 : 4;
     __shared__ float s_dI1[APB][3][4];
     const int tid = threadIdx.y * (NL16 ? 16 : 32) + threadIdx.x;
     for (int idx = tid; idx < n_msg * m1d; idx += 128) s_W1[idx] = __ldg(W1T + idx);
+    ::loup::pdl_wait();  // p11: everything above reads only weights
     __syncthreads();
 
     const int lx = threadIdx.x, ay = threadIdx.y;
@@ -815,6 +820,7 @@ __global__ void __launch_bounds__(128, 6) lrsk_heads_fwd_silu_sym_kernel(
     const float* __restrict__ I_raw2,     // [N, 5, i_stride]
     const double* __restrict__ e_zbl,
     Bufs buf) {
+    ::loup::pdl_trigger();  // p11
     constexpr int W_STRIDE = HAS_C2 ? 16 : 9;
     extern __shared__ float smem[];
     const size_t wh_floats = SMEM_W ? (((size_t)S * (size_t)ro_width * W_STRIDE + 3u) & ~3ull) : 0u;
@@ -837,6 +843,7 @@ __global__ void __launch_bounds__(128, 6) lrsk_heads_fwd_silu_sym_kernel(
         }
         __syncthreads();
     }
+    ::loup::pdl_wait();  // p11: everything above reads only weights
     const float* Wp_base = SMEM_W ? s_Wh : W_head_p16;
 
     const int sid = tid >> 4;
@@ -1007,6 +1014,7 @@ __global__ void __launch_bounds__(128, 6) lrsk_heads_bwd_silu_sym_kernel(
     float* __restrict__ dI_raw2,
     float* __restrict__ dpre_out,         // [N, ro_width]
     int8_t* __restrict__ eA_dpre) {
+    ::loup::pdl_trigger();  // p11
     extern __shared__ float s_Wh[];
     __shared__ float s_gh[8][16];
 
@@ -1030,6 +1038,7 @@ __global__ void __launch_bounds__(128, 6) lrsk_heads_bwd_silu_sym_kernel(
         }
         __syncthreads();
     }
+    ::loup::pdl_wait();  // p11: everything above reads only weights
     const float* Wp_base = SMEM_W ? s_Wh : W_head_p16;
 
     const int sid = tid >> 4;
@@ -1811,6 +1820,7 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
     double* __restrict__ atom_energy_out,
     float* __restrict__ w_zbl_out,
     float* __restrict__ dh_pol_out) {
+    ::loup::pdl_trigger();  // p11
     // v38 2-warp cooperative 16-atom CTA + v41 exact K_CAP (48/64/80/96):
     // - 2x active warps/SM (13.5-18 warps/SM on 5060 Ti vs 6.7-9), HALF the MMAs/expf/weight loads per warp!
     // - Single coalesced float4 load of h_last into s_x[16][X_STR] (eliminates 48 scalar loads + double read!)
@@ -1860,6 +1870,7 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
     #pragma unroll
     for (int kt = 0; kt < K_TILES; ++kt) bF[kt] = __ldg(pol_cHL + (kt * 4 + wid) * 32 + lane);
 
+    ::loup::pdl_wait();  // p11: everything above reads only weights
     // 1) Pack [f_dim | h_last] ONCE into s_x[0..15] (Warp 0 -> a=0..7, Warp 1 -> a=8..15, ZERO g8 loop!)
     if (wid < 2) {
         const int a = wid * 8 + g;
@@ -3606,6 +3617,7 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 4 : (NB2 >= 8 ? 5 : 6)) lrsk_edg
     const int* __restrict__ species,
     const float4* __restrict__ W_fast4,
     Bufs buf) {
+    ::loup::pdl_trigger();  // p11
     constexpr int NB2_4 = (NB2 + 3) / 4;
     constexpr int N_T4 = HAS_C2 ? 15 : 6;
     constexpr int EB = 16;
@@ -3623,6 +3635,7 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 4 : (NB2 >= 8 ? 5 : 6)) lrsk_edg
         const int off = idx - p * PAIR_W4;
         s_W4[p * PAIR_STRIDE_W4 + off] = __ldg(W_fast4 + idx);
     }
+    ::loup::pdl_wait();  // p11: everything above reads only weights
     __syncthreads();
 
     const int aid    = threadIdx.x >> 4;
@@ -3796,6 +3809,7 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 3 : (LOUP_ON_SM80 ? LOUP_MINB80_
     const float4* __restrict__ W_fast4,
     Bufs buf,
     double* __restrict__ forces, float* __restrict__ forces_f32, double* __restrict__ virial) {
+    ::loup::pdl_trigger();  // p11
     constexpr int NB2_4 = (NB2 + 3) / 4;
     constexpr int N_T4 = HAS_C2 ? 15 : 6;
     constexpr int EB = 16;
@@ -3815,6 +3829,7 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 3 : (LOUP_ON_SM80 ? LOUP_MINB80_
         const int off = idx - p * PAIR_W4;
         s_W4[p * PAIR_STRIDE_W4 + off] = __ldg(W_fast4 + idx);
     }
+    ::loup::pdl_wait();  // p11: everything above reads only weights
     __syncthreads();
 
     const int aid    = threadIdx.x >> 4;
@@ -5202,11 +5217,11 @@ void launch_l1_node_fwd_lf1_lrsk(
     const dim3 blk(use16 ? 16u : 32u, use16 ? 8u : 4u);
     const dim3 grid((unsigned)((N + (use16 ? 7 : 3)) / (use16 ? 8 : 4)));
     if (lmax == 2) {
-        if (use16) lrsk_l1_node_fwd_lf1_kernel<2, true><<<grid, blk, smem, st>>>(N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
-        else       lrsk_l1_node_fwd_lf1_kernel<2, false><<<grid, blk, smem, st>>>(N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
+        if (use16) ::loup::pdl_launch(&lrsk_l1_node_fwd_lf1_kernel<2, true>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
+        else       ::loup::pdl_launch(&lrsk_l1_node_fwd_lf1_kernel<2, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
     } else {
-        if (use16) lrsk_l1_node_fwd_lf1_kernel<3, true><<<grid, blk, smem, st>>>(N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
-        else       lrsk_l1_node_fwd_lf1_kernel<3, false><<<grid, blk, smem, st>>>(N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
+        if (use16) ::loup::pdl_launch(&lrsk_l1_node_fwd_lf1_kernel<3, true>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
+        else       ::loup::pdl_launch(&lrsk_l1_node_fwd_lf1_kernel<3, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
     }
 }
 
@@ -5222,11 +5237,11 @@ void launch_l1_node_bwd_lf1_lrsk(
     const dim3 blk(use16 ? 16u : 32u, use16 ? 8u : 4u);
     const dim3 grid((unsigned)((N + (use16 ? 7 : 3)) / (use16 ? 8 : 4)));
     if (lmax == 2) {
-        if (use16) lrsk_l1_node_bwd_lf1_kernel<2, true><<<grid, blk, smem, st>>>(N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
-        else       lrsk_l1_node_bwd_lf1_kernel<2, false><<<grid, blk, smem, st>>>(N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
+        if (use16) ::loup::pdl_launch(&lrsk_l1_node_bwd_lf1_kernel<2, true>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
+        else       ::loup::pdl_launch(&lrsk_l1_node_bwd_lf1_kernel<2, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
     } else {
-        if (use16) lrsk_l1_node_bwd_lf1_kernel<3, true><<<grid, blk, smem, st>>>(N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
-        else       lrsk_l1_node_bwd_lf1_kernel<3, false><<<grid, blk, smem, st>>>(N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
+        if (use16) ::loup::pdl_launch(&lrsk_l1_node_bwd_lf1_kernel<3, true>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
+        else       ::loup::pdl_launch(&lrsk_l1_node_bwd_lf1_kernel<3, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
     }
 }
 
@@ -5288,8 +5303,7 @@ void launch_heads_fwd_silu(
     const unsigned cap_g = (smem_b <= 15360u) ? cap_small : cap_large;
     const unsigned grid = use_smem ? std::min(full_g, cap_g) : full_g;
     auto go = [&](auto zb, auto c2, auto sm) {
-        lrsk_heads_fwd_silu_sym_kernel<decltype(zb)::value, decltype(c2)::value, decltype(sm)::value>
-            <<<grid, 128, smem_b, st>>>(
+        ::loup::pdl_launch(&lrsk_heads_fwd_silu_sym_kernel<decltype(zb)::value, decltype(c2)::value, decltype(sm)::value>, grid, 128, smem_b, st, 
                 N, S, ro_width, i_stride, per_species_bias, cfg,
                 species, bias_last, pre_last, h_last, W_head_p16, b_head_p16, I_raw1, I_raw2, e_zbl, buf);
     };
@@ -5319,8 +5333,7 @@ void launch_heads_bwd_silu(
     const unsigned cap_g = (smem_b <= 14336u) ? cap_small : cap_large;
     const unsigned grid = use_smem ? std::min(full_g, cap_g) : full_g;
     auto go = [&](auto pf, auto c2, auto sm, auto zb) {
-        lrsk_heads_bwd_silu_sym_kernel<decltype(pf)::value, decltype(c2)::value, decltype(sm)::value, decltype(zb)::value>
-            <<<grid, 128, decltype(sm)::value ? smem_b : 0, st>>>(
+        ::loup::pdl_launch(&lrsk_heads_bwd_silu_sym_kernel<decltype(pf)::value, decltype(c2)::value, decltype(sm)::value, decltype(zb)::value>, grid, 128, decltype(sm)::value ? smem_b : 0, st, 
                 N, S, ro_width, i_stride, per_species_bias, cfg, species, bias_last, W_head_p16,
                 I_raw1, I_raw2, pre_last, dh_pol_in, e_zbl, w_zbl_io,
                 buf, dI_raw1, dI_raw2, dpre_out, eA_dpre);
@@ -5400,7 +5413,7 @@ void launch_edge_sym_pol_fwd(
         auto launch_q16 = [&](auto nb_tag, auto pv_tag, auto c2_tag) {
             auto kfn = lrsk_edge_sym_pol_fwd_q16_kernel<decltype(nb_tag)::value, decltype(pv_tag)::value, decltype(c2_tag)::value>;
             if (q_sm > 20480u) CUDA_CHECK_THROW(cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)q_sm));
-            kfn<<<grid8, 128, q_sm, st>>>(N, S, cfg, r_max2, row_ptr, row_end, senders, vec_len, species, W_fast4, buf);
+            ::loup::pdl_launch(kfn, grid8, 128, q_sm, st, N, S, cfg, r_max2, row_ptr, row_end, senders, vec_len, species, W_fast4, buf);
         };
         auto d_c2q = [&](auto nb_tag, auto pv_tag) {
             if (has_c2) launch_q16(nb_tag, pv_tag, std::true_type{});
@@ -5565,7 +5578,7 @@ void launch_edge_sym_pol_bwd(
         auto launch_q16 = [&](auto nb_tag, auto st_tag, auto pv_tag, auto c2_tag) {
             auto kfn = lrsk_edge_sym_pol_bwd_q16_kernel<decltype(nb_tag)::value, decltype(st_tag)::value, decltype(pv_tag)::value, decltype(c2_tag)::value>;
             if (q_sm > 20480u) CUDA_CHECK_THROW(cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)q_sm));
-            kfn<<<grid8, 128, q_sm, st>>>(
+            ::loup::pdl_launch(kfn, grid8, 128, q_sm, st, 
                 N, S, (e_zbl != nullptr), cfg, r_max2, row_ptr, row_end, senders, vec_len, species, W_fast4, buf,
                 forces, forces_f32, virial);
         };
@@ -5643,8 +5656,7 @@ void launch_pol_mlp_fused(
     const unsigned grid = (unsigned)((N + 15) / 16);
     auto go = [&](auto zb, auto ng, auto pg, auto k_tag) {
         if (four_warps) {
-            lrsk_pol_mlp_tc4_kernel<decltype(zb)::value, decltype(ng)::value, decltype(pg)::value, decltype(k_tag)::value>
-                <<<grid, 128, 0, st>>>(
+            ::loup::pdl_launch(&lrsk_pol_mlp_tc4_kernel<decltype(zb)::value, decltype(ng)::value, decltype(pg)::value, decltype(k_tag)::value>, grid, 128, 0, st, 
                     N, S, ro_width, inv_sW, cfg, species, h_last, pol_cHL, pol_rHL, pol_b0, pol_u, e_zbl,
                     buf, energy_out, atom_energy_out, w_zbl_out, dh_pol_out);
             return;

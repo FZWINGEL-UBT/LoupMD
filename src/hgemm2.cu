@@ -1,3 +1,4 @@
+#include "pdl.cuh"  // p11
 #include <cstdlib>
 // LOUP_W2T_HALF: the reverse W_2 projections of a kind-4 gate (dgout_l = dmsgf_l W_2[l]^T, MH-1's eight 512 x 512
 // adjoints) as binary16 tensor-core products with explicit cross terms, the gate's backward in the epilogue. The force
@@ -1026,6 +1027,7 @@ __global__ void __launch_bounds__(128, BM_T == 32 ? 4 : (BM_T == 64 ? 3 : 2))
 hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_t* __restrict__ eA,
                    const __half* __restrict__ B, const float* __restrict__ inv_sB,
                    float* __restrict__ C, float beta, GateArgs ga, SiluEpiArgs sa = {}) {
+    ::loup::pdl_trigger();  // p11
     constexpr int NI = BM_T / 32;
     constexpr int MT = (DEG > 0 && !GATE_FWD) ? (BM_T / DEG * DEG) : BM_T;
     constexpr int kTileA = BM_T * kHK;
@@ -1043,6 +1045,7 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
     const int g = lane >> 2, t = lane & 3;
     const int er = wm * (BM_T / 2) + g, ec = wn * 32 + 2 * t;
 
+    ::loup::pdl_wait();  // p11: everything above reads only weights
     __shared__ float s_sA[BM_T];
     if (tid < BM_T) {
         const int r = m0 + tid;
@@ -4928,11 +4931,11 @@ void hgemm2_f32a_row(int M, int N, int K, const float* A, const void* B_panel, c
         const dim3 gs((N + kHN - 1) / kHN, (M + bm_t - 1) / bm_t, S);
         const bool tail = h2_tail(N, K, 0.0f);
         if (use64) {
-            if (tail) hgemm2f_row_kernel<64,  true,  true, 0, false><<<gs, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga);
-            else      hgemm2f_row_kernel<64,  false, true, 0, false><<<gs, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga);
+            if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<64,  true,  true, 0, false>, gs, 128, smem, stream, M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga, SiluEpiArgs{});
+            else      ::loup::pdl_launch(&hgemm2f_row_kernel<64,  false, true, 0, false>, gs, 128, smem, stream, M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga, SiluEpiArgs{});
         } else {
-            if (tail) hgemm2f_row_kernel<128, true,  true, 0, false><<<gs, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga);
-            else      hgemm2f_row_kernel<128, false, true, 0, false><<<gs, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga);
+            if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<128, true,  true, 0, false>, gs, 128, smem, stream, M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga, SiluEpiArgs{});
+            else      ::loup::pdl_launch(&hgemm2f_row_kernel<128, false, true, 0, false>, gs, 128, smem, stream, M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga, SiluEpiArgs{});
         }
         const int64_t pairs = (int64_t)M * N / 2;
         h2r_splitk_reduce_kernel<<<(unsigned)((pairs + 255) / 256), 256, 0, stream>>>(M, N, S, sk_ws, eA, inv_sB, C, beta);
@@ -4941,14 +4944,14 @@ void hgemm2_f32a_row(int M, int N, int K, const float* A, const void* B_panel, c
     const dim3 grid((N + kHN - 1) / kHN, (M + bm_t - 1) / bm_t);
     const bool tail = (N % kHN != 0) || (K % kHK != 0);
     if (bm_t == 32) {
-        if (tail) hgemm2f_row_kernel<32,  true,  false, 0, false><<<grid, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, C, beta, ga);
-        else      hgemm2f_row_kernel<32,  false, false, 0, false><<<grid, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, C, beta, ga);
+        if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<32,  true,  false, 0, false>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
+        else      ::loup::pdl_launch(&hgemm2f_row_kernel<32,  false, false, 0, false>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
     } else if (use64) {
-        if (tail) hgemm2f_row_kernel<64,  true,  false, 0, false><<<grid, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, C, beta, ga);
-        else      hgemm2f_row_kernel<64,  false, false, 0, false><<<grid, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, C, beta, ga);
+        if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<64,  true,  false, 0, false>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
+        else      ::loup::pdl_launch(&hgemm2f_row_kernel<64,  false, false, 0, false>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
     } else {
-        if (tail) hgemm2f_row_kernel<128, true,  false, 0, false><<<grid, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, C, beta, ga);
-        else      hgemm2f_row_kernel<128, false, false, 0, false><<<grid, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, C, beta, ga);
+        if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<128, true,  false, 0, false>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
+        else      ::loup::pdl_launch(&hgemm2f_row_kernel<128, false, false, 0, false>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
     }
 }
 
