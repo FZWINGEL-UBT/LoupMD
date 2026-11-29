@@ -428,15 +428,15 @@ __global__ void fill_neighbors_w_kernel(
                            sort_keys[pos] = ((uint32_t)p << 19) | (__float_as_uint(r) >> 12);
                        });
 }
-#define LOUP_P9_INST(G)                                                                                              \
-    template __global__ void count_neighbors_w_kernel<G>(int, CellMat64, int, int, int, int, int, int, double, float, \
-        float, const double*, const int*, const int*, const int*, const double*, const float4*, int*);                \
-    template __global__ void fill_neighbors_w_kernel<G>(int, int, CellMat64, int, int, int, int, int, int, double,    \
-        float, float, const double*, const int*, const int*, const int*, const int*, const int*, const double*,       \
-        const float4*, const int*, const int*, const int*, int*, int*, uint32_t*, const int*);
-LOUP_P9_INST(16)
-LOUP_P9_INST(32)
-#undef LOUP_P9_INST
+// Host launchers (lanes = 16 or 32): engine.cu cannot launch these template instances itself (TU-local stubs).
+void launch_count_neighbors_w(int lanes, int grid, int blk, cudaStream_t st, int N, CellMat64 cell, int nx, int ny, int nz, int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32, const double* pos_wrapped, const int* atom_bin, const int* bin_offsets, const int* bin_atom_id, const double* bin_pos, const float4* bin_pos_f32, int* deg) {
+    if (lanes == 32) count_neighbors_w_kernel<32><<<grid, blk, 0, st>>>(N, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32, pos_wrapped, atom_bin, bin_offsets, bin_atom_id, bin_pos, bin_pos_f32, deg);
+    else             count_neighbors_w_kernel<16><<<grid, blk, 0, st>>>(N, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32, pos_wrapped, atom_bin, bin_offsets, bin_atom_id, bin_pos, bin_pos_f32, deg);
+}
+void launch_fill_neighbors_w(int lanes, int grid, int blk, size_t smem, cudaStream_t st, int N, int S, CellMat64 cell, int nx, int ny, int nz, int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32, const double* pos_wrapped, const int* atom_wrap, const int* species, const int* atom_bin, const int* bin_offsets, const int* bin_atom_id, const double* bin_pos, const float4* bin_pos_f32, const int* bin_wrap, const int* bin_sp, const int* row_ptr, int* tmp_snd, int* tmp_shifts, uint32_t* sort_keys, const int* go) {
+    if (lanes == 32) fill_neighbors_w_kernel<32><<<grid, blk, smem, st>>>(N, S, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32, pos_wrapped, atom_wrap, species, atom_bin, bin_offsets, bin_atom_id, bin_pos, bin_pos_f32, bin_wrap, bin_sp, row_ptr, tmp_snd, tmp_shifts, sort_keys, go);
+    else             fill_neighbors_w_kernel<16><<<grid, blk, smem, st>>>(N, S, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32, pos_wrapped, atom_wrap, species, atom_bin, bin_offsets, bin_atom_id, bin_pos, bin_pos_f32, bin_wrap, bin_sp, row_ptr, tmp_snd, tmp_shifts, sort_keys, go);
+}
 
 // One thread per atom (32-thread blocks): the build used on GPUs other than sm_120, where the lane-group kernels
 // above have not been measured. Rows are written in sequential (bin, slot) order.

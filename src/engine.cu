@@ -75,24 +75,8 @@ __global__ void fill_neighbors_kernel(int N, int S, CellMat64 cell, int nx, int 
                                       const int* __restrict__ bin_sp, const int* __restrict__ row_ptr,
                                       int* __restrict__ tmp_snd, int* __restrict__ tmp_shifts,
                                       uint32_t* __restrict__ sort_keys, const int* __restrict__ go);
-template <int G>
-__global__ void count_neighbors_w_kernel(int N, CellMat64 cell, int nx, int ny, int nz,
-                                         int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32,
-                                         const double* __restrict__ pos_wrapped, const int* __restrict__ atom_bin,
-                                         const int* __restrict__ bin_offsets, const int* __restrict__ bin_atom_id,
-                                         const double* __restrict__ bin_pos, const float4* __restrict__ bin_pos_f32,
-                                         int* __restrict__ deg);
-template <int G>
-__global__ void fill_neighbors_w_kernel(int N, int S, CellMat64 cell, int nx, int ny, int nz,
-                                        int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32,
-                                        const double* __restrict__ pos_wrapped, const int* __restrict__ atom_wrap,
-                                        const int* __restrict__ species, const int* __restrict__ atom_bin,
-                                        const int* __restrict__ bin_offsets, const int* __restrict__ bin_atom_id,
-                                        const double* __restrict__ bin_pos, const float4* __restrict__ bin_pos_f32,
-                                        const int* __restrict__ bin_wrap,
-                                        const int* __restrict__ bin_sp, const int* __restrict__ row_ptr,
-                                        int* __restrict__ tmp_snd, int* __restrict__ tmp_shifts,
-                                        uint32_t* __restrict__ sort_keys, const int* __restrict__ go);
+void launch_count_neighbors_w(int lanes, int grid, int blk, cudaStream_t st, int N, CellMat64 cell, int nx, int ny, int nz, int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32, const double* pos_wrapped, const int* atom_bin, const int* bin_offsets, const int* bin_atom_id, const double* bin_pos, const float4* bin_pos_f32, int* deg);
+void launch_fill_neighbors_w(int lanes, int grid, int blk, size_t smem, cudaStream_t st, int N, int S, CellMat64 cell, int nx, int ny, int nz, int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32, const double* pos_wrapped, const int* atom_wrap, const int* species, const int* atom_bin, const int* bin_offsets, const int* bin_atom_id, const double* bin_pos, const float4* bin_pos_f32, const int* bin_wrap, const int* bin_sp, const int* row_ptr, int* tmp_snd, int* tmp_shifts, uint32_t* sort_keys, const int* go);
 __global__ void count_neighbors_scalar_kernel(int N, CellMat64 cell, int nx, int ny, int nz,
                                               int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32,
                                               const double* __restrict__ pos_wrapped, const int* __restrict__ atom_bin,
@@ -1976,8 +1960,7 @@ static int nl_count(LoupHandle* h, const NlGeom& g) {
         g.NT, h->d_pos_wrapped, h->d_atom_wrap, h->d_species, h->d_atom_bin, h->d_bin_cursor,
         h->d_bin_atom_id, h->d_bin_pos, h->d_bin_pos_f32, h->d_bin_wrap, h->d_bin_sp);
     if (g.nb_groups && g.nb_lanes != loup::kNeighborLanes) {
-        auto kc = (g.nb_lanes == 32) ? loup::count_neighbors_w_kernel<32> : loup::count_neighbors_w_kernel<16>;
-        kc<<<g.gridNb, g.blkN, 0, h->stream>>>(
+        loup::launch_count_neighbors_w(g.nb_lanes, g.gridNb, g.blkN, h->stream,
             N, h->cell, g.nx, g.ny, g.nz, g.rx, g.ry, g.rz, g.r_list2, g.r_lo2_f32, g.r_hi2_f32, h->d_pos_wrapped,
             h->d_atom_bin, h->d_bin_offsets, h->d_bin_atom_id, h->d_bin_pos, h->d_bin_pos_f32, h->d_deg);
     } else if (g.nb_groups)
@@ -2011,8 +1994,7 @@ static int nl_fill(LoupHandle* h, const NlGeom& g, int P, const int* go = nullpt
     const int N = h->N;
     const int S = h->n_species();
     if (g.nb_groups && g.nb_lanes != loup::kNeighborLanes) {
-        auto kf = (g.nb_lanes == 32) ? loup::fill_neighbors_w_kernel<32> : loup::fill_neighbors_w_kernel<16>;
-        kf<<<g.gridNb, g.blkN, g.nb_smem, h->stream>>>(
+        loup::launch_fill_neighbors_w(g.nb_lanes, g.gridNb, g.blkN, g.nb_smem, h->stream,
             N, S, h->cell, g.nx, g.ny, g.nz, g.rx, g.ry, g.rz, g.r_list2, g.r_lo2_f32, g.r_hi2_f32,
             h->d_pos_wrapped, h->d_atom_wrap, h->d_species, h->d_atom_bin,
             h->d_bin_offsets, h->d_bin_atom_id, h->d_bin_pos, h->d_bin_pos_f32, h->d_bin_wrap, h->d_bin_sp,
