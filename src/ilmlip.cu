@@ -6694,7 +6694,8 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
         // p26: the gA rows as float4 broadcasts when every block's channel count is a multiple of 4 (each row then
         // starts on 16 bytes: the Gt part, the block offsets and the gA stride with its pad are multiples of 4);
         // l0 to 16 channels when nl0 <= 16 (the copy is zero past nl0). The same terms in the same order as p25.
-        const bool v4 = ((nl0 | nl1 | nl2 | (LMAX == 3 ? nl3 : 0)) & 3) == 0;
+        // p32: LMAX 2 (water) keeps p25's scalar reads and row loop (s17: p26 cost its precontract 5%)
+        const bool v4 = LMAX == 3 && ((nl0 | nl1 | nl2 | (LMAX == 3 ? nl3 : 0)) & 3) == 0;
         auto pre1b = [&](auto vec_tag, auto c0_tag) {
             constexpr bool VEC = decltype(vec_tag)::value;
             constexpr int C0 = decltype(c0_tag)::value;
@@ -6720,7 +6721,8 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
                 }
             };
             // p26: one row per lane at 32 lanes (snb <= kPreQP = 32): no loop to hoist the row addresses out of
-            if constexpr (SW == 32) {
+            // (p32: LMAX 3 only)
+            if constexpr (SW == 32 && LMAX == 3) {
                 if (lane < snb) row_p(lane);
             } else {
                 for (int p = lane; p < snb; p += SW) row_p(p);
