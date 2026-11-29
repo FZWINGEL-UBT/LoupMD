@@ -23,7 +23,8 @@ def test_name_version_and_entry_point(project):
     meta = project["project"]
     assert meta["name"] == "loupmd" and meta["dynamic"] == ["version"]
     assert project["tool"]["setuptools"]["dynamic"]["version"] == {"attr": "loupmd.__version__"}
-    assert meta["scripts"] == {"loupmd": "loupmd.cli:main"}
+    # loupgym, the training companion, ships in the same wheel (the owner, 29 November 2026; PLAN.md O45).
+    assert meta["scripts"] == {"loupmd": "loupmd.cli:main", "loupgym": "loupgym.cli:main"}
     assert meta["requires-python"] == ">=3.10"
     assert project["build-system"]["build-backend"] == "setuptools.build_meta"
 
@@ -65,6 +66,7 @@ def test_licence_and_the_files_that_ship(project):
 
     def tracked_sources():
         yield from (ROOT / "loupmd").rglob("*.py")
+        yield from (ROOT / "loupgym").rglob("*.py")
         for pattern in ("*.cu", "*.cuh", "*.hpp", "*.h"):
             yield from (ROOT / "src").rglob(pattern)
 
@@ -74,7 +76,7 @@ def test_licence_and_the_files_that_ship(project):
     def rows(heading):
         section = notice[notice.index(heading):]
         section = section[:section.index("\n## ", 5)] if "\n## " in section[5:] else section
-        return sorted(re.findall(r"^\| `((?:loupmd|src)/[^`]+)` \|", section, flags=re.M))
+        return sorted(re.findall(r"^\| `((?:loupmd|loupgym|src)/[^`]+)` \|", section, flags=re.M))
 
     notice = (ROOT / "NOTICE.md").read_text(encoding="utf-8")
     texts = {relative(p): p.read_text(encoding="utf-8") for p in tracked_sources()}
@@ -97,7 +99,43 @@ def test_licence_and_the_files_that_ship(project):
     data = project["tool"]["setuptools"]["package-data"]["loupmd"]
     assert {"_lib/*.so", "_lib/cubins/*", "bench/reference.json", "bench/structures/*"} <= set(data)
     assert (ROOT / "loupmd" / "bench" / "reference.json").is_file()
-    assert project["tool"]["setuptools"]["packages"]["find"]["include"] == ["loupmd*"]
+    assert project["tool"]["setuptools"]["packages"]["find"]["include"] == ["loupmd*", "loupgym*"]
+    # loupgym's training libraries (the wheel build puts them in loupgym/_lib) and every other file it reads at run
+    # time beside its modules: the training recipes and the water protocol's launch script.
+    gym = project["tool"]["setuptools"]["package-data"]["loupgym"]
+    assert set(gym) == {"_lib/*.so", "fasttrain/recipes/*.json", "distill/water_train.sh"}
+    from fnmatch import fnmatch
+
+    data_files = [p.relative_to(ROOT / "loupgym").as_posix() for p in (ROOT / "loupgym").rglob("*")
+                  if p.is_file() and p.suffix not in (".py", ".pyc") and "__pycache__" not in p.parts
+                  and p.parts[len(ROOT.parts) + 1] != "_lib"]
+    assert data_files and all(any(fnmatch(name, pattern) for pattern in gym) for name in data_files), data_files
+
+
+def test_loupgym_takes_the_training_libraries_of_the_wheel_first(tmp_path, monkeypatch):
+    """After the environment's override: the wheel's copies (loupgym/_lib) need the NVIDIA wheels' CUDA runtime,
+    preloaded as loupmd preloads it; a checkout's builds come after."""
+    from loupgym import _lib
+    from loupmd import _core
+
+    preloaded = []
+    monkeypatch.setattr(_core, "_preload_nvidia_libs", lambda: preloaded.append(True))
+    monkeypatch.setattr(_lib, "_PKG_DIR", tmp_path / "loupgym")
+    monkeypatch.setattr(_lib, "_REPO_ROOT", tmp_path)
+    monkeypatch.delenv("LOUP_FT_LIB", raising=False)
+    (tmp_path / "loupgym" / "_lib").mkdir(parents=True)
+    checkout = tmp_path / "libloupmd_ft.so"
+    checkout.write_bytes(b"")
+    assert _lib.find_native_lib("libloupmd_ft.so", env_var="LOUP_FT_LIB") == checkout and not preloaded
+    shipped = tmp_path / "loupgym" / "_lib" / "libloupmd_ft.so"
+    shipped.write_bytes(b"")
+    assert _lib.find_native_lib("libloupmd_ft.so", env_var="LOUP_FT_LIB") == shipped and preloaded
+    assert _lib.shipped_lib("libloupstrain.so") is None
+    override = tmp_path / "own" / "libloupmd_ft.so"
+    override.parent.mkdir()
+    override.write_bytes(b"")
+    monkeypatch.setenv("LOUP_FT_LIB", str(override))
+    assert _lib.find_native_lib("libloupmd_ft.so", env_var="LOUP_FT_LIB") == override
 
 
 def test_the_version_is_a_plain_assignment_setuptools_can_read_without_importing():

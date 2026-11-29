@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import importlib
 
-__version__ = "0.0.2"
+from loupmd import __version__  # loupgym ships in the loupmd wheel and carries its version
 
 # Lazy front end so `import loupgym` stays light and zero-torch by default.
 _LAZY = {

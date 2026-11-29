@@ -5,8 +5,8 @@ each optimizer step as one replay of the library's CUDA graph: batch gather, ene
 parameter gradient, clipping, Adam / AMSGrad and EMA, all on mace's own parameter, optimizer-state and EMA
 tensors (updated in place through their device pointers).
 
-The library is looked for at ``$LOUP_STRAIN_LIB``, then ``build/<arch>/libloupstrain.so`` of the checkout
-(``make train-lib``).
+The library is looked for at ``$LOUP_STRAIN_LIB``, then in the wheel's ``loupgym/_lib``, then
+``build/<arch>/libloupstrain.so`` of the checkout (``make train-lib``).
 """
 from __future__ import annotations
 
@@ -96,6 +96,11 @@ def load_library(path: Optional[str] = None):
         return _LIB
     if path is None:
         path = os.environ.get('LOUP_STRAIN_LIB')
+    if path is None:
+        from .._lib import shipped_lib
+
+        shipped = shipped_lib('libloupstrain.so')
+        path = str(shipped) if shipped is not None else None
     if path is None:
         major, minor = torch.cuda.get_device_capability()
         path = str(ROOT / 'build' / f'sm_{major}{minor}' / 'libloupstrain.so')

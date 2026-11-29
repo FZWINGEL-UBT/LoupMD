@@ -113,6 +113,31 @@ mace-ft-lib: $(OBJDIR)/libloupmd_ft.so
 $(OBJDIR)/libloupmd_ft.so: $(MACE_FT_OBJS)
 	$(NVCC) -shared $(TRAIN_GENCODE) $(MACE_FT_OBJS) -lcublas -lcudart -ldl -o $@
 
+# The training libraries of the wheel (loupgym/_lib, tools/release/wheel_in_container.sh): the three above for the
+# GPU generations of WHEEL_ARCHS, in build/wheel beside its libloupmd.so, whose objects the fine-tuning library links.
+WHEEL_TRAIN_LIBS = $(WHEELDIR)/libloupstrain.so $(WHEELDIR)/libloup_lrsk_full_train_v3.so $(WHEELDIR)/libloupmd_ft.so
+WHEEL_TRAIN_OBJS = $(WHEELDIR)/train/strain/strain.o $(patsubst src/%.cu,$(WHEELDIR)/%.o,$(LRSK_TRAIN_SRCS)) \
+                   $(WHEELDIR)/train/mace_ft/mace_ft_train.o
+WHEEL_FT_OBJS = $(WHEELDIR)/train/mace_ft/mace_ft_train.o $(WHEELDIR)/bundle.o $(WHEELDIR)/jit.o $(WHEELDIR)/polar.o \
+                $(WHEELDIR)/hgemm2.o
+.PHONY: wheel-train-libs
+wheel-train-libs: $(WHEEL_TRAIN_LIBS)
+$(WHEELDIR)/train/strain/%.o: src/train/strain/%.cu | $(WHEELDIR)
+	@mkdir -p $(dir $@)
+	$(NVCC) -O3 -std=c++17 $(WHEEL_GENCODE) -Iinclude -Isrc -Isrc/train/strain -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP -MF $(@:.o=.d) -c $< -o $@
+$(WHEELDIR)/train/lrsk/%.o: src/train/lrsk/%.cu | $(WHEELDIR)
+	@mkdir -p $(dir $@)
+	$(NVCC) -O3 -std=c++17 $(WHEEL_GENCODE) -Iinclude -Isrc -Isrc/train/lrsk -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP -MF $(@:.o=.d) -c $< -o $@
+$(WHEELDIR)/train/mace_ft/%.o: src/train/mace_ft/%.cu | $(WHEELDIR)
+	@mkdir -p $(dir $@)
+	$(NVCC) -O3 -std=c++17 $(WHEEL_GENCODE) -Iinclude -Isrc -Isrc/train/mace_ft -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP -MF $(@:.o=.d) -c $< -o $@
+$(WHEELDIR)/libloupstrain.so: $(WHEELDIR)/train/strain/strain.o
+	$(NVCC) -shared $^ -lcublas -lcudart -o $@
+$(WHEELDIR)/libloup_lrsk_full_train_v3.so: $(patsubst src/%.cu,$(WHEELDIR)/%.o,$(LRSK_TRAIN_SRCS))
+	$(NVCC) -shared $^ -lcublas -lcudart -o $@
+$(WHEELDIR)/libloupmd_ft.so: $(WHEEL_FT_OBJS)
+	$(NVCC) -shared $^ -lcublas -lcudart -ldl -o $@
+
 train-cli: $(OBJDIR)/loupstrain_cli
 $(OBJDIR)/loupstrain_cli: src/train/strain/loupstrain_cli.cu $(OBJDIR)/libloupstrain.so | $(OBJDIR)
 	$(NVCC) -O3 -std=c++17 $(TRAIN_GENCODE) -Iinclude -Isrc -Isrc/train/strain $< -Xcompiler -pthread -Xlinker -rpath -Xlinker '$$ORIGIN' -Xlinker -L$(OBJDIR) -Xlinker -lloupstrain -lcudart -o $@
@@ -120,4 +145,4 @@ $(OBJDIR)/loupstrain_cli: src/train/strain/loupstrain_cli.cu $(OBJDIR)/libloupst
 clean:
 	rm -rf build libloupmd.so libloupmd_ft.so
 
--include $(DEPS) $(WHEEL_OBJS:.o=.d) $(TRAIN_OBJS:.o=.d) $(MACE_FT_OBJS:.o=.d)
+-include $(DEPS) $(WHEEL_OBJS:.o=.d) $(TRAIN_OBJS:.o=.d) $(MACE_FT_OBJS:.o=.d) $(WHEEL_TRAIN_OBJS:.o=.d)

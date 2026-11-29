@@ -9,6 +9,21 @@ _PKG_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _PKG_DIR.parent
 
 
+def shipped_lib(filename: str) -> Path | None:
+    """The wheel's copy of a training library (``loupgym/_lib``, tools/release/wheel_in_container.sh), or None.
+
+    The wheel's libraries need the CUDA runtime and cuBLAS of the NVIDIA wheels that loupmd depends on, which the
+    loader does not find by itself: they are preloaded here as loupmd preloads them for its own library.
+    """
+    path = _PKG_DIR / "_lib" / filename
+    if not path.is_file():
+        return None
+    from loupmd._core import _preload_nvidia_libs
+
+    _preload_nvidia_libs()
+    return path
+
+
 def find_native_lib(
     filename: str,
     *,
@@ -23,8 +38,10 @@ def find_native_lib(
         env_p = os.environ.get(env_var)
         if env_p:
             candidates.append(Path(env_p))
+    shipped = shipped_lib(filename)
+    if shipped is not None:
+        candidates.append(shipped)
     candidates.extend([
-        _PKG_DIR / "_lib" / filename,
         _REPO_ROOT / filename,
         _REPO_ROOT / "build" / filename,
     ])

@@ -83,6 +83,8 @@ include = ["loupmd*", "loupgym*"]
 loupmd = ["_lib/*.so", "_lib/cubins/*", "_lib/generated_generic_manifest.json",
           "_lib/kernel-src/*",
           "bench/reference.json", "bench/structures/*", "export/_vendor/VERSION", "data/d3_tables.npz"]
+# loupgym's _lib/ is filled by the same build: its three training libraries (loupgym/_lib.py looks there).
+loupgym = ["_lib/*.so", "fasttrain/recipes/*.json", "distill/water_train.sh"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
