@@ -4064,8 +4064,10 @@ Step against the unpatched library (`efdf7c2`), products of screens s12, s15 and
 |---|---:|---:|---:|---:|
 | dt 1e-4, sustained | 0.874 | 0.863 | 0.903 | 0.894 |
 | real dt, sustained | 0.867 | 0.820 | 0.877 | 0.863 |
+| real dt, sustained, with the graph fix (x s19) | 0.836 | 0.814 | 0.852 | 0.859 |
 | A100 us / atom-step, dt 1e-4 (s18) | 0.0351 | 0.0369 | 0.0389 | 0.0369 |
 | A100 us / atom-step, real dt (s18) | 0.0397 | 0.0433 | 0.0497 | 0.0417 |
+| A100 us / atom-step, real dt, with the graph fix (s19) | 0.0367 | 0.0416 | 0.0449 | 0.0405 |
 | 5060 Ti v41 us / atom-step, dt 1e-4 (section 8) | 0.0462 | 0.0451 | 0.0464 | 0.0464 |
 
 - At these sizes every per-step kernel runs at 0.24-1.93 waves on the A100's 108 SMs, so the step is a chain of
@@ -4084,6 +4086,11 @@ Step against the unpatched library (`efdf7c2`), products of screens s12, s15 and
   integrator blocks (p16), the 32-lane precontract for LMAX 2 (p20); the cc 8.0 host defaults (p14).
 - Device code: the precontract (p7, p25-p28, p32), the sum-swap (p8, p19, p23), the integrator's loads first (p24),
   the lf1 node kernels (p29).
+- The MD loop on every GPU (`06746d9`, ledger `ilm-graph-reuse`): a neighbour rebuild that the host finishes keeps
+  the graphs that have the device rebuild branch, where it dropped and re-captured all seven. It fixes
+  `test_md_graph_reuse.py`'s failure (7 captures in its later 20 calls, bound 3, since the burst tiers came in) and
+  on the A100 at real dt (s19) takes 0.895-0.967 of a 500-step call's time and 0.964-0.995 of a sustained block's;
+  the dt 1e-4 control ties. Timed on the A100 only.
 - Rejected (switches kept for screening): Q32, SW16, heads without shared memory, split-K slices of two, 32-row
   tiles, burst 32, the compaction's prefetches (p13, p22, p33), heads staging by `cp.async` (p30), the hoisted lf1
   forward, FP64 forces as default. p17 / p18 were reverted. PDL (p11) is pending the H100.

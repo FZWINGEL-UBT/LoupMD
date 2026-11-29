@@ -1156,6 +1156,27 @@ one nsys run per library, divided by the median ratio of eight kernels that p26-
   real dt. p25 itself read 0.944 / 0.961 / 0.966 / 0.976 against int1 (s15), and int1 0.865-0.946 against the
   unpatched library (s12).
 
+### Screen s19 (A100-SXM4-40GB, 29 November; A = rel = p1-p33 on `a905fa9`, B = rel + `06746d9`, the graph-reuse fix)
+
+The failure of `test_md_graph_reuse.py` (item 6 below) came from `run_md_loop`: every neighbour rebuild that the host
+finishes (after a pipelined step, or flagged inside a burst) dropped all seven MD graphs whenever the device rebuild was
+possible, so the next step captured the set again, although graphs captured with the rebuild branch stay valid there
+(what such a rebuild reallocates or re-buckets drops them itself; the branch's gate checks its row widths). `06746d9`
+drops only graphs captured without the branch. 5060 Ti (counts, no timing): the students re-captured 7-35 graphs per
+500-step call at real dt before, none past the first call after; the test 9 / 9 three times, `tests/gpu -m "not
+acceptance"` all files pass, MD parity 8 / 8, MD forces after every call against fresh evaluations at the same level.
+
+| sto / salt / n3 / water | NVE, one 500-step call | NVE, sustained 1 s blocks | Langevin, one call |
+| --- | --- | --- | --- |
+| real dt (two rounds) | 0.907 / 0.958 / 0.895 / 0.967 | 0.964 / 0.993 / 0.972 / 0.995 | 1.000 / 0.954 / 0.954 / 0.961 |
+| dt 1e-4 (control, one round) | 0.980 / 1.000 / 1.000 / 1.001 | 1.000 / 0.999 / 1.001 / 1.000 | 1.000 / 1.002 / 1.002 / 1.000 |
+
+- Same trajectories on both sides: equal rebuild counts (14 / 40 / 31 / 33 per 500 steps) and final temperatures.
+- Gates 11 / 11 and MD parity 8 / 8 with B. Real-dt us per atom-step of one call: 0.0367 / 0.0416 / 0.0449 / 0.0405
+  (A: 0.0405 / 0.0435 / 0.0502 / 0.0419).
+- Adopted (a bug fix on every GPU, `engine.cu` only; ledger `ilm-graph-reuse`). Committed on the local `release/v1`
+  as `06746d9`.
+
 ### Next
 
 State after s18 (29 November). On the A100 at the bench sizes the step is, against the unpatched library
@@ -1196,4 +1217,6 @@ sessions, not one A / B. What is left, in order of expected gain (water at
    That one fails the same way, three runs each, with p33's library, with the unpatched `efdf7c2` build and with the
    release worktree's own `./libloupmd.so` and package: it predates these patches. Owner, 29 November: commit it
    here. The 35 commits are on the local `release/v1` after `a905fa9` (`ilmlip p1` ... `ilmlip p33`, tree identical
-   to `rel_p33`), with the ledger section and status section 9; not pushed.
+   to `rel_p33`), with the ledger section and status section 9; not pushed. Owner, 29 November: look into the
+   failure. Done: the MD loop dropped graphs that a host-finished rebuild leaves valid; fixed in `06746d9` (s19
+   above), the test passes.

@@ -776,6 +776,7 @@ rebuilds every 12-15 steps.
 | [ilm-compact-cpa](#ilm-compact-cpa) | p33: the f32 compactions with the next 32-edge chunk's reference vectors copied into shared memory by `cp.async` while the current chunk's gathers and tests run (p13 held them in registers) | `LOUP_COMPACT_PF=3` | REJECTED (A100 only) | s18 against p33 without it: 0.993 / 0.994 / 1.003 / 1.013 against 0.978 / 0.983 / 0.990 / 0.996 (dt 1e-4), 0.991 / 0.991 / 1.000 / 1.010 against 0.983 / 0.987 / 0.991 / 0.997 (real dt); in the step the dual kernel 20.5 against 19.2 us at the same clock, and the precontract slower (n3 +10%, salt +8%). Offline `sm_80`: dual packed 40 registers, no stack, 8 KB shared (6 KB before); single 32 registers; the 47 existing `neighbors.o` functions identical on `sm_80` / `sm_90` / `sm_120` | [§9][s9] |
 | [ilm-radial-tc](#ilm-radial-tc) | The radial contraction (W g, W dg) of `pol_bwd_q16(_c2)` / `pol_fwd_q16(_c2)` on tensor cores (3xTF32 `m16n8k8`) | - | OPEN (assessed, not built; owner 29 November: not now) | estimate: water about -4 us backward, -2 us forward, about 2.5-3% of the step; several days for both kernels and both channel forms | [§9][s9] |
 | [ilm-compact-rows](#ilm-compact-rows) | The per-step compaction in another structure: several warps per neighbour row with the chunks' counts exchanged in shared memory before the stores, or no per-step compaction | - | OPEN (assessed, not built) | water's dual kernel 19.2 us, about 10% of its kernel time, at half the DRAM bandwidth; gain not estimated beyond a few us | [§9][s9] |
+| [ilm-graph-reuse](#ilm-graph-reuse) | `06746d9`: a neighbour rebuild that the host finishes (after a pipelined step, or flagged inside a burst) keeps the MD graphs that have the device rebuild branch; it dropped all seven | - | DEFAULT (bug fix, every GPU; timed on the A100 only, capture counts on the 5060 Ti) | s19 real dt: one 500-step call 0.907 / 0.958 / 0.895 / 0.967, sustained 0.964 / 0.993 / 0.972 / 0.995, Langevin call 1.000 / 0.954 / 0.954 / 0.961; dt 1e-4 sustained 1.000 / 0.999 / 1.001 / 1.000 | [§9][s9] |
 
 Appendix entries (dated 28 November 2026, Colab A100-SXM4-40GB unless stated):
 
@@ -6540,3 +6541,25 @@ A100's DRAM bandwidth. Two structures are left: several warps per row, each on i
 counts exchanged in shared memory before the stores so the output order stays the same; or no per-step compaction (the
 edge kernels test the cutoff themselves). Neither is estimated beyond "a few us on water"; the second changes every
 edge kernel's inputs.
+
+<a id="ilm-graph-reuse"></a>**ilm-graph-reuse** (DEFAULT, bug fix on every GPU; timed on the A100 only; dated 29
+November 2026). Found through `tests/gpu/test_md_graph_reuse.py::test_short_calls_reuse_the_graphs_and_the_forces`,
+which failed since the burst tiers came in (7 captures in its later 20 calls, bound 3), with the unpatched `efdf7c2`
+build too. `run_md_loop` called `invalidate_md_graphs()` after every neighbour rebuild that the host finishes (after a
+pipelined step, or flagged inside a burst) whenever the device rebuild was possible, so the next step captured the
+whole set again: the unpipelined pair, the pipelined graph and four burst tiers. Graphs captured with the rebuild
+branch (`h->md_dev_rebuild`) stay valid there: whatever such a rebuild reallocates or re-buckets
+(`ensure_edge_capacity`, `ensure_cub_tmp`, `nl_finish`'s edge bucket) drops them itself, and the branch's gate checks
+its captured row widths on the device. `06746d9` drops only graphs captured without the branch, to gain it. 5060 Ti
+(no timing): the test 9 / 9 three times (0 captures in the later calls), `tests/gpu -m "not acceptance"` all files
+pass, MD parity 8 / 8, MD forces after every 500-step call against fresh evaluations at the same level as before
+(worst max|dF| / max|F| 5.8e-6 to 9.0e-6); the four students re-captured 7-35 graphs per 500-step call at real dt
+before the fix and none past the first call after it. s19 (A100-SXM4-40GB, A = p1-p33 on `a905fa9`, B = A + the fix,
+`engine.cu` only; real dt two A B B A rounds, dt 1e-4 one): real dt, one 500-step NVE call 0.907 / 0.958 / 0.895 /
+0.967, sustained blocks of 1 s 0.964 / 0.993 / 0.972 / 0.995, one Langevin call 1.000 / 0.954 / 0.954 / 0.961; dt 1e-4
+(the control, no rebuilds in the timed steps) NVE call 0.980 / 1.000 / 1.000 / 1.001, sustained 1.000 / 0.999 / 1.001
+/ 1.000, Langevin 1.000 / 1.002 / 1.002 / 1.000. Both sides ran the same trajectories (equal rebuild counts, 14 / 40 /
+31 / 33 per 500 steps, and equal final temperatures). Gates 11 / 11 and MD parity 8 / 8 with B on the A100. Real-dt
+us per atom-step of one call: 0.0367 / 0.0416 / 0.0449 / 0.0405 against 0.0405 / 0.0435 / 0.0502 / 0.0419. Not timed
+on the 5060 Ti or the RTX 4000 Ada (the change removes captures and adds no work; any GPU that runs the device
+rebuild gains it).
