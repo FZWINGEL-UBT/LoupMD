@@ -4037,3 +4037,70 @@ Promoted Engine `v41` (`build/sm_120/libloupmd_ilmlip_v41.so` -> `libloupmd.so`)
 - **Burst MD parity:** 8/8 checks (50 steps NVE & LGV vs `LOUP_NO_FLAT_MD=1` on all 4 real bundles) passed (`dp <= 1.46e-6 A`, `dv <= 5.04e-6 A/fs`).
 - **Key enablers:** (1) `q16_c2` 8-edge-in-16-lane subwarp L2 multipole forward/backward for `c=(2,2,0)` (`nb=(8,8)` on Water without exceeding 50 ns/at), (2) trimming L1 `l=2,3 -> 8,4` on Salt (`12,8` `taper=[16/24,16,12,8]` sat at `0.0509-0.0513 us/at` LGV vs `0.0474` at `[24,16,8,4]`) and `n3tbu` (`taper=[16,16,8,4]`).
 - **Rejected (`5060 Ti only` + workstations/Colab):** `NodeQ` node-only quadrupole contractions / charge field gradient (`nodeQ2` `22.00` target, `nodeQ2_gradG` `21.20` target vs `19.78` pure `c=(2,2,0) nb=(8,8)`), Salt `c=(2,2,0)` (`9.20-10.02 meV/A`), and Water tight `r_L1=3.5-4.0 A` at `r_L2=5.8 A`.
+
+## 9. ILMLIP students on the A100 and H100 (28-29 November 2026, `A100 only`)
+
+The four FastLR-SK students of section 8 (`sto`, `salt`, `n3tbu`, `water`) on Colab's A100-SXM4-40GB (`sm_80`). The
+H100 (`sm_90`) is not measured: Colab answered "Service Unavailable" to every request on 28 and 29 November. The plan,
+every screen's table and the profiles are in [plans/ilmlip-a100-h100-kernels.md](plans/ilmlip-a100-h100-kernels.md);
+the verdicts are in the ledger's section [ILMLIP students on A100 / H100](OPTIMISATION_LEDGER.md#ilmlip-students-on-a100--h100-28-29-november-2026-a100-only--h100-only).
+
+Owner decisions (28 November): code gated to cc 8.0 or 9.0 is adopted on its own GPU's evidence (`A100 only` /
+`H100 only`) plus an `sm_120` SASS-identity check; the target is the speed of one trajectory; FP64 forces where they
+are free (they are not: `ilm-f64-forces`).
+
+Method: the bench sizes (sto 5,000, salt 3,888, n3 4,320, water 5,184 atoms), A B B A with one process per run and a
+fresh plan directory each, sustained NVE step; "dt 1e-4" holds the start configuration (no rebuilds), "real dt" is
+1.0 / 1.0 / 0.5 / 0.5 fs with rebuilds every 12-15 steps. Kernel sums (nsys) are divided by the median ratio of the
+kernels a patch leaves alone, since the processes' SM clocks differed by up to 1.25x. Every library passed the gates
+(11 / 11) and MD parity (8 / 8); gate frames stay at the float-atomics floor (worst relative 2-7e-7, the same as two
+runs of one library).
+
+### 9.1 Where the A100 stands
+
+Step against the unpatched library (`efdf7c2`), products of screens s12, s15 and s18 (not one A / B):
+
+| | sto | salt | n3 | water |
+|---|---:|---:|---:|---:|
+| dt 1e-4, sustained | 0.874 | 0.863 | 0.903 | 0.894 |
+| real dt, sustained | 0.867 | 0.820 | 0.877 | 0.863 |
+| A100 us / atom-step, dt 1e-4 (s18) | 0.0351 | 0.0369 | 0.0389 | 0.0369 |
+| A100 us / atom-step, real dt (s18) | 0.0397 | 0.0433 | 0.0497 | 0.0417 |
+| 5060 Ti v41 us / atom-step, dt 1e-4 (section 8) | 0.0462 | 0.0451 | 0.0464 | 0.0464 |
+
+- At these sizes every per-step kernel runs at 0.24-1.93 waves on the A100's 108 SMs, so the step is a chain of
+  latencies more than of throughput. From about 320K atoms on, the time per atom is flat: 0.0239-0.0268 us per
+  atom-step at dt 1e-4 with the p516 library (s9), 1.73-1.89x the 5060 Ti's 5,000-atom figure; p19-p32 were not
+  measured there.
+- Largest systems on the 40 GB card (whole systems; the tiled mode needs a generic-path bundle): water 1.53M atoms
+  (with the water_zA student; the deployed water student blows up at that size, below), sto 2.37M, salt 2.74M,
+  n3 2.56M. Water needs about 27 KB per atom (about 126 neighbours per atom within the list radius), the others
+  14-18 KB.
+
+### 9.2 What was adopted (DEFAULT, scoped: A100 only; cc 9.0 compiled, not timed)
+
+- Launch shapes: heads and ZBL caps per SM (p1), minimum-blocks bounds (p2), the four-warp polarisation MLP (p4,
+  p5, p31), 64-row readout tiles (p3), 32-lane neighbour kernels (p9), the one-pass rebuild (p12, p15), 64-thread
+  integrator blocks (p16), the 32-lane precontract for LMAX 2 (p20); the cc 8.0 host defaults (p14).
+- Device code: the precontract (p7, p25-p28, p32), the sum-swap (p8, p19, p23), the integrator's loads first (p24),
+  the lf1 node kernels (p29).
+- Rejected (switches kept for screening): Q32, SW16, heads without shared memory, split-K slices of two, 32-row
+  tiles, burst 32, the compaction's prefetches (p13, p22, p33), heads staging by `cp.async` (p30), the hoisted lf1
+  forward, FP64 forces as default. p17 / p18 were reverted. PDL (p11) is pending the H100.
+
+### 9.3 Water: the deployed student's short-range holes
+
+The deployed water student has wells below the data's closest pairs (-59 eV at an O...H of 1.25 A for two rigid
+waters, where the teacher gives +0.8 eV): about one 2 ps Langevin block in ten blows up at 5,184 atoms, and at
+1.31M atoms the cell collapses within 60 steps. `water_zA` (contact frames in the labels, ZBL radii
+1.1 / 0.8 / 2.0 A) is positive at every scan point, ran 100 of 100 blocks and 8,000 steps at 1.31M atoms, and halves
+that size's step (86.8 -> 40.9 ms), at F RMSE 26.1 against 21.0 meV/A on normal water. Whether it replaces the
+deployed student is the owner's call; its bundle is in WSL `~/loup_dc/water_students_20261128/`.
+
+### 9.4 Left
+
+Two items are assessed and not built (ledger `ilm-radial-tc`, `ilm-compact-rows`): the tensor-core radial
+contraction in `pol_bwd_q16(_c2)` / `pol_fwd_q16(_c2)`, estimated at about 2.5-3% on water and several days of work
+(the owner decided on 29 November not to build it now), and the compaction (about 10% of water's kernel time, at half
+the DRAM bandwidth) in another structure, not estimated beyond a few us. Everything else measured is below 1%. The H100
+screen (`stage/h5_plan.txt`) waits for a VM.
