@@ -6557,8 +6557,10 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
     ::loup::pdl_trigger();  // p11
     using FT = typename std::conditional<F32_F, float, double>::type;
     constexpr int APB = 128 / SW;
-    constexpr int K_ROW_STRIDE = (LMAX == 3) ? 16 : 12;
-    constexpr int GT_STRIDE = (LMAX == 3) ? (NB * 16 + 4) : (NB * 12 + 4);
+    // p27 (cc 8.0 / 9.0): LMAX 3 rows at a stride of 20 floats, so the eight rows of a quarter warp's 16-byte
+    // Phase 1b stores fall on different banks (a stride of 16 put them on two); the host sizes the Gt part for 20
+    constexpr int K_ROW_STRIDE = (LMAX == 3) ? (LOUP_ON_BIG ? 20 : 16) : 12;
+    constexpr int GT_STRIDE = NB * K_ROW_STRIDE + 4;
     const int nl0 = n_l.v[0], nl1 = n_l.v[1], nl2 = n_l.v[2], nl3 = n_l.v[3];
     const int ga_stride = nl0 + 3 * nl1 + 5 * nl2 + (LMAX == 3 ? 7 * nl3 : 0);
     extern __shared__ float pre_smem[];
@@ -6889,7 +6891,7 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
 
         auto accum_k = [&](int k, float gk, float dgk) {
             if constexpr (LMAX == 3) {
-                const float4* r4 = reinterpret_cast<const float4*>(Gt + k * 16);
+                const float4* r4 = reinterpret_cast<const float4*>(Gt + k * K_ROW_STRIDE);
                 const float4 q0 = r4[0];
                 const float4 q1 = r4[1];
                 const float4 q2 = r4[2];
@@ -11414,7 +11416,9 @@ void IlmlipModel::record(const GenericPassInputs& in) {
             constexpr int NB = decltype(nb_tag)::value;
             constexpr bool ST = decltype(st_tag)::value;
             constexpr bool F32 = decltype(f32_tag)::value;
-            constexpr int GT_STR = (LM == 3) ? (NB * 16 + 4) : (NB * 12 + 4);
+            // p27: room for the cc 8.0 / 9.0 LMAX 3 row stride of 20 on every device (their code also runs on
+            // other 8.x cards; elsewhere the kernel keeps 16 and leaves the rest unused)
+            constexpr int GT_STR = (LM == 3) ? (NB * 20 + 4) : (NB * 12 + 4);
             const int ga_str = n_l_[0] + 3 * n_l_[1] + 5 * n_l_[2] + (LM == 3 ? 7 * n_l_[3] : 0) + pre_gpad;
             const size_t pre_smem_16 = (size_t)8 * ((size_t)S_ * GT_STR + ga_str) * sizeof(float);
             if constexpr (LM == 2 || (LM == 3 && (NB == 8 || NB == 12))) {
