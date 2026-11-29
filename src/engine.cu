@@ -2060,6 +2060,18 @@ static bool nl_onepass_on(const LoupHandle* h) {
     // p15: on by default for the ILMLIP students on cc 8.0 (ledger ilm-nl-onepass, A100 only)
     return h->is_cc80 && h->gen && h->gen->is_ilmlip();
 }
+
+// p16: the block size of run_md_loop's per-atom integrator kernels (one thread per atom, warp-level reductions only).
+// 64 for the ILMLIP students on cc 8.0 (ledger ilm-nve-blk, A100 only), else 256; LOUP_NVE_BLK=32|64|128|256 forces it.
+static int nve_block(const LoupHandle* h) {
+    static const int v = [] {
+        const char* e = std::getenv("LOUP_NVE_BLK");
+        const int b = e ? std::atoi(e) : 0;
+        return (b == 32 || b == 64 || b == 128 || b == 256) ? b : 0;
+    }();
+    if (v) return v;
+    return (h->is_cc80 && h->gen && h->gen->is_ilmlip()) ? 64 : 256;
+}
 static bool nl_onepass_fits(const LoupHandle* h, const NlGeom& g, int P, int stride1) {
     const int nscan = (2 * g.rx + 1) * (2 * g.ry + 1) * (2 * g.rz + 1);
     return nscan <= 1024 && g.NT <= (1 << 22) && P <= 4096 && stride1 <= P && !h->ovr.row_sort_global &&
@@ -3735,6 +3747,8 @@ static int run_md_loop(
     if (h->armed && !(host_io && h->armed_stress == ext_stress) && settle_armed(h) != 0) return -1;
     const int N = h->N;
     const int gridN = (N + 255) / 256;
+    const int nveBlk = nve_block(h);  // p16
+    const int gridNv = (N + nveBlk - 1) / nveBlk;
     const double dt_ase = dt_fs * loup::ASE_FS;
     const double half_skin = 0.5 * h->skin;
     // The variable-cell step (cell.hpp): the cell on the device, the Cartesian shifts formed from the integer ones
@@ -3961,7 +3975,7 @@ static int run_md_loop(
 
     auto record_move = [&](bool fuse_zero = false, bool track_max = false) {
         if (kind == 0 && !var_cell && !host_io && fuse_zero) {
-            loup::nve_first_half_skin_zero_kernel<<<gridN, 256, 0, h->stream>>>(
+            loup::nve_first_half_skin_zero_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
                 N, dt_ase, half_skin, h->d_forces_f64, h->d_energy_f64, h->d_virial_grad_f64,
                 h->d_inv_masses, h->d_ref_pos64, h->d_pos64, h->d_vel64,
                 h->d_delta_f32, h->d_max_step_disp2, h->d_need_rebuild);
@@ -3985,7 +3999,7 @@ static int run_md_loop(
                 N, dt_ase, c1, c2, inv_total_mass, h->d_com, h->d_forces_f64, h->d_inv_masses, h->d_rnd_pos,
                 h->d_rnd_vel, h->d_pos64, h->d_vel64, h->d_max_step_disp2);
         } else if (kind == 0) {
-            loup::nve_first_half_kernel<<<gridN, 256, 0, h->stream>>>(
+            loup::nve_first_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
                 N, dt_ase, h->d_forces_f64, h->d_inv_masses, h->d_pos64, h->d_vel64, h->d_max_step_disp2);
         } else if (kind == 4) {
             // The kinetic temperature, lambda from it, then the half-kick on the scaled velocities.
@@ -4120,10 +4134,10 @@ static int run_md_loop(
         } else if (ext) {
             // the caller integrates
         } else if (kind != 1) {
-            loup::nve_second_half_kernel<<<gridN, 256, 0, h->stream>>>(
+            loup::nve_second_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
                 N, dt_ase, h->d_forces_f64, h->d_inv_masses, h->d_vel64, skip_if_nz, ilmlip_f32_flush);
         } else if (kind == 1) {
-            loup::langevin_second_half_kernel<<<gridN, 256, 0, h->stream>>>(
+            loup::langevin_second_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
                 N, c1, c2, h->d_forces_f64, h->d_inv_masses, h->d_rnd_vel, h->d_vel64, h->d_step_counter,
                 h->d_langevin_target, a3, a4, a5, two_fr_kb, skip_if_nz, ilmlip_f32_flush);
         }
@@ -4329,7 +4343,7 @@ static int run_md_loop(
                     loup::burst_init_kernel<<<1, 1, 0, h->stream>>>(done_steps, flags, k_steps + 1, h->d_need_rebuild);
                     if (kind == 0) {
                         // Step 0: first half -> force pass
-                        loup::nve_first_half_skin_zero_kernel<<<gridN, 256, 0, h->stream>>>(
+                        loup::nve_first_half_skin_zero_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
                             N, dt_ase, half_skin, h->d_forces_f64, h->d_energy_f64, h->d_virial_grad_f64,
                             h->d_inv_masses, h->d_ref_pos64, h->d_pos64, h->d_vel64,
                             h->d_delta_f32, h->d_max_step_disp2, flags + 1, nullptr);
@@ -4337,7 +4351,7 @@ static int run_md_loop(
                         record_force_pass(h, 0, false, nullptr, false, true, ilmlip_f32_flush != nullptr, flags + 1);
                         // Steps 1..K-1: FUSED mid-step -> publish before final force pass (pipelined!) -> force pass
                         for (int s = 1; s < k_steps; ++s) {
-                            loup::nve_mid_step_skin_zero_kernel<<<gridN, 256, 0, h->stream>>>(
+                            loup::nve_mid_step_skin_zero_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
                                 N, dt_ase, half_skin, h->d_forces_f64, ilmlip_f32_flush, h->d_energy_f64, h->d_virial_grad_f64,
                                 h->d_inv_masses, h->d_ref_pos64, h->d_pos64, h->d_vel64,
                                 h->d_delta_f32, h->d_max_step_disp2, flags + s, flags + s + 1, done_steps);
@@ -4351,7 +4365,7 @@ static int run_md_loop(
                             record_force_pass(h, 0, false, nullptr, false, true, ilmlip_f32_flush != nullptr, flags + s + 1);
                         }
                         // Final second half of step K-1 (done_steps already accounted in pipelined publish)
-                        loup::nve_second_half_kernel<<<gridN, 256, 0, h->stream>>>(
+                        loup::nve_second_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
                             N, dt_ase, h->d_forces_f64, h->d_inv_masses, h->d_vel64,
                             flags + k_steps, ilmlip_f32_flush, nullptr);
                     } else {
@@ -4380,7 +4394,7 @@ static int run_md_loop(
                             }
                             record_force_pass(h, 0, false, nullptr, false, true, ilmlip_f32_flush != nullptr, flags + s + 1);
                         }
-                        loup::langevin_second_half_kernel<<<gridN, 256, 0, h->stream>>>(
+                        loup::langevin_second_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
                             N, c1, c2, h->d_forces_f64, h->d_inv_masses, h->d_rnd_vel, h->d_vel64,
                             nullptr, nullptr, a3, a4, a5, two_fr_kb,
                             flags + k_steps, ilmlip_f32_flush, nullptr);
