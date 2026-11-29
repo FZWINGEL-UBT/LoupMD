@@ -50,6 +50,46 @@ loupgym distill --dft-data dft_train.extxyz --speed balanced --output ./student_
 | **`n3tbu_v1`** | `c=(4,4,0)` `t=[16,16,8,4]` `nb=(8,4)` `r=(4.2,4.8)` | 4,320 | `0.0464` | `0.0493` | PASS (`0.01× / 0.17× / 0.30×`) | test F = `20.81 meV/Å` |
 | **Water** | `c=(2,2,0)` `t=[16,16,16]` `nb=(8,8)` `r=(4.2,5.8)` | 5,184 | `0.0464` | `0.0497` | PASS (`0.11× / 0.31× / 0.59×`) | target F = `19.78 meV/Å` (COM `18.1`, torque `12.8`) |
 
+### The water student was replaced
+
+The water student in the table above has deep wells below its training data's closest pairs: for two rigid waters it
+gives -59 eV at an O–H distance of 1.25 Å, where the teacher (MACE-OFF24-medium) gives +0.8 eV. About one 2 ps
+Langevin block in ten blew up at 5,184 atoms (300 K, 0.5 fs), and at 1.31M atoms the cell collapsed within 60 steps.
+The engine matched the PyTorch float64 student there, so this was a model defect, not an engine one.
+
+Its replacement, `water_zG`, has the same architecture and was trained on labels that include close-contact frames
+(weight 0.03, 1,200 epochs), with ZBL radii of 1.1 Å (H–H), 0.8 Å (O–H) and 2.0 Å (O–O) and a ZBL switch of 2 eV.
+On the validation frames its force RMSE is 23.0 meV/Å, against 21.0 for the student above, and its largest force
+error is lower (0.150 against 0.207 eV/Å). It ran 100 of 100 Langevin blocks of 2 ps at 5,184 atoms and 8,000 steps
+at 1.31M atoms (4,000 NVE, then 4,000 Langevin) without a blow-up. One dip remains: -2.0 eV for two oxygens 1.6 Å
+apart, behind a barrier of +1.9 eV at 1.8 Å; no run brought two oxygens closer than 2.35 Å.
+
+!!! note "Not in `loupgym distill` yet"
+    The close-contact frames and the per-pair ZBL radii came from a training script outside `loupgym`.
+    `loupgym distill` sets the ZBL radii to 0.65 times the sum of the two covalent radii and the switch to 10 eV,
+    and does not add contact frames. A student it writes for a liquid should be screened for short-range wells
+    (rigid-molecule pair scans and a few ps of Langevin MD) before production use.
+
+## Students on the A100 (A100-SXM4-40GB, `sm_80`)
+
+The 0.0.4 library tunes the students' kernels and launch settings for compute capability 8.0. The same four
+benchmark students (water: the student in the table above, so the numbers compare with earlier screens), sustained
+MD blocks at the real time step, after the MD loop's graph-reuse fix:
+
+| System | Atoms (`N`) | µs per atom-step |
+| :--- | ---: | ---: |
+| **SrTiO₃** | 5,000 | `0.0367` |
+| **Molten Salt** | 3,888 | `0.0416` |
+| **`n3tbu_v1`** | 4,320 | `0.0449` |
+| **Water** | 5,184 | `0.0405` |
+
+At these sizes every per-step kernel runs at 0.24 to 1.93 waves on the A100's 108 multiprocessors, so a step is a
+chain of latencies more than of throughput. From about 320,000 atoms on the time per atom is flat, at 0.024 to 0.027
+µs per atom-step (NVE at a time step of 1e-4 fs, so without neighbour rebuilds; measured with an earlier build of
+the library). The largest whole systems on the 40 GB card: water
+1.53M atoms (stable student), SrTiO₃ 2.37M, salt 2.74M, `n3tbu_v1` 2.56M; water needs about 27 KB per atom, the
+others 14 to 18 KB. The compute capability 9.0 (H100) code is compiled from the same changes and has not been timed.
+
 ## Built-in fast dispersion (Options B, C, and D)
 
 Standard engine D3 (`dispersion="d3bj"`) costs ~8.4 ms on 5,000 atoms (~35× a `fast50` student step). Distilled `arch=ilmlip` bundles support three built-in GPU D3(BJ) options (`--dispersion`) that run on a dedicated side stream, use a `C¹` force-shifted cutoff (exact zero energy and force at `r_cut`), and automatically refuse accidental double-counting if `dispersion="d3bj"` is passed on top:

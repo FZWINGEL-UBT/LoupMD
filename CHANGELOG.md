@@ -15,6 +15,10 @@
   - Pure-CUDA foundation MACE fine-tuning (`libloupmd_ft.so`, zero PyTorch in training or inference) covering all foundation model families (density, residual, multi-head MH-1, OFF, OMOL-0, and POLAR-1 with `PolarLR`).
   - Automatic student distillation (`loupgym.auto_distill`) with ILMLIP / FastLR-SK pure-CUDA training and direct `.loup` bundle loading in `loupmd`.
   - `loupgym` ships in the `loupmd` wheel with its three training libraries (`libloupmd_ft.so`, `libloup_lrsk_full_train_v3.so`, `libloupstrain.so`) built for the same six GPU generations as `libloupmd.so`, its training recipes and the water protocol's launch script; `pip install "loupmd[export]"` brings the torch and mace-torch its trainers need. `loupgym --version` reports the wheel's version.
+- The wheel's device code is compressed for size (nvcc's `--compress-mode=size`): the wheel with its four libraries is
+  89 MB, against 127 MB with nvcc's default, under PyPI's limit of 100 MB per file, and the release build refuses a
+  larger one. A GPU decompresses its own architecture's code when the library loads; this needs a driver from CUDA 12.4
+  on, which the CUDA 13 runtime needs anyway.
 - Fixed history-dependent energies, forces and stress when reusing an evaluator across periodic cell changes. The graph that rebuilds the neighbor list on the GPU now uses the current cell instead of replaying a previous cell's periodic images.
 - `make CUDA_ARCH=sm_89 label-lib` builds `build/sm_89-label/libloupmd.so` without replacing the MD library. Set `LOUP_LIB` to that absolute path when qualifying teacher labels sensitive to convolution-table packing.
 - Per-system MACE distillation: periodic engine labels with stress, two-phase training, gated bundle export and student-trajectory fidelity reports.
