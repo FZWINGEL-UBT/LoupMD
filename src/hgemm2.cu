@@ -4890,9 +4890,21 @@ void hgemm2_pack_b_col(int Nr, int Kc, const float* w, bool trans, void* out_pan
                                                   static_cast<__half*>(out_panel), out_inv_sB);
 }
 
+void hgemm2_f32a_row_bm(int bm_hint, int M, int N, int K, const float* A, const void* B_panel,
+                        const float* inv_sB, float* C, float beta, void* ws, size_t ws_bytes, cudaStream_t stream,
+                        const int8_t* eA_cached);
+
 void hgemm2_f32a_row(int M, int N, int K, const float* A, const void* B_panel, const float* inv_sB,
                      float* C, float beta, void* ws, size_t ws_bytes, cudaStream_t stream,
                      const int8_t* eA_cached) {
+    hgemm2_f32a_row_bm(0, M, N, K, A, B_panel, inv_sB, C, beta, ws, ws_bytes, stream, eA_cached);
+}
+
+// p14: bm_hint (32, 64, 128; 0 = the rule) picks the tile rows when LOUP_H2ROW_BM is unset (the ILMLIP students on
+// cc 8.0 pass 64: ledger ilm-h2row-bm, A100 only).
+void hgemm2_f32a_row_bm(int bm_hint, int M, int N, int K, const float* A, const void* B_panel,
+                        const float* inv_sB, float* C, float beta, void* ws, size_t ws_bytes, cudaStream_t stream,
+                        const int8_t* eA_cached) {
     const __half* b = static_cast<const __half*>(B_panel);
     // Fast path: K == 128 && N % 128 == 0 -> fused in-kernel eA, ZERO row_exp launch, 1x A DRAM read!
     if (K == 128 && (N % 128) == 0 && M >= 128) {
@@ -4922,7 +4934,8 @@ void hgemm2_f32a_row(int M, int N, int K, const float* A, const void* B_panel, c
         return (v == 32 || v == 64 || v == 128) ? v : 0;
     }();
     const bool use64_rule = (M <= 1600) || (N <= 128 && M <= 6000);
-    const int bm_t = bm_force ? bm_force : (use64_rule ? 64 : 128);
+    const int bm_hint_ok = (bm_hint == 32 || bm_hint == 64 || bm_hint == 128) ? bm_hint : 0;
+    const int bm_t = bm_force ? bm_force : (bm_hint_ok ? bm_hint_ok : (use64_rule ? 64 : 128));
     const bool use64 = (bm_t == 64);
     const int smem = (bm_t == 128) ? kHSmem : 32768;
     const GateArgs ga{};

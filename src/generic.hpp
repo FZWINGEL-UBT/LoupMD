@@ -94,6 +94,10 @@ void hgemm2_pack_b_col(int Nr, int Kc, const float* w, bool trans, void* out_pan
 void hgemm2_f32a_row(int M, int N, int K, const float* A, const void* B_panel, const float* inv_sB,
                      float* C, float beta, void* ws, size_t ws_bytes, cudaStream_t stream,
                      const int8_t* eA_cached = nullptr);
+// p14: as hgemm2_f32a_row with a tile-rows hint (32, 64, 128; 0 = the rule; LOUP_H2ROW_BM overrides both)
+void hgemm2_f32a_row_bm(int bm_hint, int M, int N, int K, const float* A, const void* B_panel,
+                        const float* inv_sB, float* C, float beta, void* ws, size_t ws_bytes, cudaStream_t stream,
+                        const int8_t* eA_cached = nullptr);
 // Fused w=64 readout epilogues for LR-SK:
 //   fwd: pre_out = A @ B + bias; h_out = silu(pre_out); eA_out = row_exp(h_out)
 //   bwd: dh = A @ B; dpre_out = dh * silu'(pre_in); eA_out = row_exp(dpre_out)

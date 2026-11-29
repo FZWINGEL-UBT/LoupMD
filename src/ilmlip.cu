@@ -7567,6 +7567,17 @@ void IlmlipModel::load(const Bundle& b) {
                 a = std::strtod(s, &end);
                 b = (end && *end == ',') ? std::strtod(end + 1, nullptr) : a;
             };
+            // p14: the A100's (cc 8.0) defaults, heads 8 / 5.33 CTAs per SM and the four-warp polarisation MLP
+            // (ledger ilm-heads-per-sm, ilm-mlp4; A100 only); the variables override on any GPU
+            int cc_maj = 0, cc_min = 0;
+            cudaDeviceGetAttribute(&cc_maj, cudaDevAttrComputeCapabilityMajor, dev);
+            cudaDeviceGetAttribute(&cc_min, cudaDevAttrComputeCapabilityMinor, dev);
+            const bool cc80 = cc_maj == 8 && cc_min == 0;
+            if (cc80) {
+                heads_cap_small_ = std::max(1u, (unsigned)std::lround(8.0 * sms));
+                heads_cap_large_ = std::max(1u, (unsigned)std::lround(5.33 * sms));
+                pol_mlp4_ = true;
+            }
             if (const char* e = std::getenv("LOUP_LRSK_HEADS_PER_SM"); e && *e) {
                 double a = 0.0, b = 0.0;
                 per_sm(e, a, b);

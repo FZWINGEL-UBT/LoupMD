@@ -821,6 +821,7 @@ struct LoupHandle {
     int device_id = 0;
     int l2_bytes = 0;
     bool is_sm120 = false;
+    bool is_cc80 = false;  // p14: the A100's ILMLIP defaults (32 neighbour lanes, 64-row readout tiles)
     // The own-SGEMM extensions (sgemm64 / sgemm32 + split-K candidates, the narrow-N rules, N-fastest rasterisation and
     // the N = 96 kernel of sgemm128): on for sm_120 (5060 Ti), and on compute capability 8.0 when no tensor-core cubin
     // is loaded (long-range models, float32 SIMT GEMMs: A100, S82: POLAR-1-S NaCl216 0.870, POLAR-1-M 0.959); with
@@ -1934,7 +1935,9 @@ static NlGeom nl_geom(const LoupHandle* h) {
         const int v = (s && s[0]) ? std::atoi(s) : 0;
         return (v == 16 || v == 32) ? v : 0;
     }();
-    g.nb_lanes = nl_lanes_env ? nl_lanes_env : loup::kNeighborLanes;
+    // p14: 32 lanes per atom for the ILMLIP students on cc 8.0 (ledger ilm-nl-lanes, A100 only)
+    const bool ilm_cc80 = h->is_cc80 && h->gen && h->gen->is_ilmlip();
+    g.nb_lanes = nl_lanes_env ? nl_lanes_env : (ilm_cc80 ? 32 : loup::kNeighborLanes);
     g.nb_lanes1 = g.nb_lanes;
     g.nb_smem = (size_t)(128 / g.nb_lanes) * nscan * sizeof(int);
     g.nb_groups = h->nb_groups_ok && g.nb_smem <= 48 * 1024;
@@ -2552,8 +2555,10 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
     in.gemm_h2_row = [h](int M, int Nc, int K, const float* A, const void* B, const float* inv_sB, float* C,
                          float beta, const int8_t* eA_cached) {
         void* ws = h->gemm_ws ? h->gemm_ws : h->d_cublas_ws;
-        loup::hgemm2_f32a_row(M, Nc, K, A, B, inv_sB, C, beta, ws, h->cublas_ws_bytes,
-                              h->gemm_stream ? h->gemm_stream : h->stream, eA_cached);
+        // p14: 64-row tiles for the ILMLIP students on cc 8.0 (ledger ilm-h2row-bm, A100 only)
+        const int bm_hint = (h->is_cc80 && h->gen && h->gen->is_ilmlip()) ? 64 : 0;
+        loup::hgemm2_f32a_row_bm(bm_hint, M, Nc, K, A, B, inv_sB, C, beta, ws, h->cublas_ws_bytes,
+                                 h->gemm_stream ? h->gemm_stream : h->stream, eA_cached);
     };
     in.gemm_h2_row_gate_bwd = [h](int l, int M, int Nc, int K, const float* A, const void* B, const float* inv_sB,
                                   const loup::GateArgs& g, const int8_t* eA_cached) {
@@ -2874,6 +2879,7 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
             CUDA_CHECK_THROW(cudaDeviceGetAttribute(&cc_min, cudaDevAttrComputeCapabilityMinor, device_id));
             h->is_sm120 = (cc_maj == 12 && cc_min == 0);
             cc80 = cc_maj == 8 && cc_min == 0;
+            h->is_cc80 = cc80;
             const bool cc89 = (cc_maj == 8 && cc_min == 9), cc86 = (cc_maj == 8 && cc_min == 6);
             const bool tuned_cc = h->is_sm120 || cc89 || cc86;
             h->own_ext = tuned_cc;
