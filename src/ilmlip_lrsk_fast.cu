@@ -4764,7 +4764,7 @@ void launch_heads_fwd_silu(
     const float* pre_last, float* h_last,
     const float* W_head_p16, const float* b_head_p16,
     const float* I_raw1, const float* I_raw2,
-    const double* e_zbl, Bufs buf) {
+    const double* e_zbl, Bufs buf, unsigned cap_small, unsigned cap_large) {
     const int w_stride = has_c2 ? 16 : 9;
     const size_t wh_floats = ((size_t)S * (size_t)ro_width * w_stride + 3u) & ~3ull;
     const size_t sh_floats = (size_t)8 * (size_t)ro_width;
@@ -4773,7 +4773,7 @@ void launch_heads_fwd_silu(
     const bool use_smem = (smem_w_b <= 24576u) && (has_c2 || cfg.n_head_out <= 9);
     const size_t smem_b = use_smem ? smem_w_b : smem_nw_b;
     const unsigned full_g = (unsigned)((N + 7) / 8);
-    const unsigned cap_g = (smem_b <= 15360u) ? 216u : 144u;
+    const unsigned cap_g = (smem_b <= 15360u) ? cap_small : cap_large;
     const unsigned grid = use_smem ? std::min(full_g, cap_g) : full_g;
     auto go = [&](auto zb, auto c2, auto sm) {
         lrsk_heads_fwd_silu_sym_kernel<decltype(zb)::value, decltype(c2)::value, decltype(sm)::value>
@@ -4798,13 +4798,13 @@ void launch_heads_bwd_silu(
     const float* pre_last, const float* dh_pol_in,
     const double* e_zbl, float* w_zbl_io,
     Bufs buf, float* dI_raw1, float* dI_raw2,
-    float* dpre_out, int8_t* eA_dpre) {
+    float* dpre_out, int8_t* eA_dpre, unsigned cap_small, unsigned cap_large) {
     const size_t smem_b = (!has_c2 && ro_width == 64)
         ? ((size_t)S * 9u * 64u * sizeof(float))
         : ((size_t)S * (size_t)ro_width * 16u * sizeof(float));
     const bool use_smem = (smem_b <= 24576u) && (has_c2 || cfg.n_head_out <= 9);
     const unsigned full_g = (unsigned)((N + 7) / 8);
-    const unsigned cap_g = (smem_b <= 14336u) ? 216u : 144u;
+    const unsigned cap_g = (smem_b <= 14336u) ? cap_small : cap_large;
     const unsigned grid = use_smem ? std::min(full_g, cap_g) : full_g;
     auto go = [&](auto pf, auto c2, auto sm, auto zb) {
         lrsk_heads_bwd_silu_sym_kernel<decltype(pf)::value, decltype(c2)::value, decltype(sm)::value, decltype(zb)::value>

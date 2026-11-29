@@ -270,6 +270,8 @@ private:
 
     // Dedicated side stream + events for zero-latency graph-parallel ZBL fwd/bwd overlap
     cudaStream_t zbl_stream_ = nullptr;
+    // Launch caps sized at load (defaults: the 36-SM tuning; LOUP_LRSK_HEADS_PER_SM / LOUP_ZBL_PER_SM scale them)
+    unsigned heads_cap_small_ = 216u, heads_cap_large_ = 144u, zbl_cap_ = 128u;
     cudaEvent_t zbl_ev_fork_ = nullptr;
     cudaEvent_t zbl_ev_join_ = nullptr;
 

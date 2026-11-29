@@ -87,7 +87,7 @@ void launch_heads_fwd_silu(
     const float* pre_last, float* h_last,
     const float* W_head_p16, const float* b_head_p16,
     const float* I_raw1, const float* I_raw2,
-    const double* e_zbl, Bufs buf);
+    const double* e_zbl, Bufs buf, unsigned cap_small = 216u, unsigned cap_large = 144u);
 
 // Grid-stride SMEM-resident Heads Backward + FUSED last-layer bias+SiLU bwd (float4 vectorized!) + sw_mp/mp_cap + eA_dpre
 void launch_heads_bwd_silu(
@@ -98,7 +98,8 @@ void launch_heads_bwd_silu(
     const float* pre_last, const float* dh_pol_in,
     const double* e_zbl, float* w_zbl_io,
     Bufs buf, float* dI_raw1, float* dI_raw2,
-    float* dpre_out, int8_t* eA_dpre);
+    float* dpre_out, int8_t* eA_dpre,
+    unsigned cap_small = 216u, unsigned cap_large = 144u);
 
 // 4-lane (32 atoms/CTA) symmetric edge kernels (NB2 <= 12, optional BO-LRSK v4 pair MLP)
 void launch_edge_sym_pol_fwd(

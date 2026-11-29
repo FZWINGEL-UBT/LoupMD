@@ -7406,12 +7406,36 @@ void IlmlipModel::load(const Bundle& b) {
     use_ro_h2_ = false;
     use_node_h2_ = false;
     bool h2_gpu_ok = false;
+    {
+        int dev = 0, sms = 0;
+        if (cudaGetDevice(&dev) == cudaSuccess &&
+            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess && sms > 0) {
+            auto per_sm = [&](const char* s, double& a, double& b) {
+                char* end = nullptr;
+                a = std::strtod(s, &end);
+                b = (end && *end == ',') ? std::strtod(end + 1, nullptr) : a;
+            };
+            if (const char* e = std::getenv("LOUP_LRSK_HEADS_PER_SM"); e && *e) {
+                double a = 0.0, b = 0.0;
+                per_sm(e, a, b);
+                if (a > 0.0) heads_cap_small_ = std::max(1u, (unsigned)std::lround(a * sms));
+                if (b > 0.0) heads_cap_large_ = std::max(1u, (unsigned)std::lround(b * sms));
+            }
+            if (const char* e = std::getenv("LOUP_ZBL_PER_SM"); e && *e) {
+                const double x = std::strtod(e, nullptr);
+                if (x > 0.0) zbl_cap_ = std::max(1u, (unsigned)std::lround(x * sms));
+            }
+        }
+    }
     if (h2_enabled) {
         int dev = 0, maj = 0, min = 0;
+        const char* h2_90 = std::getenv("LOUP_ILMLIP_H2_CC90");
+        const bool allow90 = h2_90 && h2_90[0] == '1';
         if (cudaGetDevice(&dev) == cudaSuccess &&
             cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
             cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess &&
-            ((maj == 12 && min == 0) || (maj == 8 && (min == 0 || min == 6 || min == 9)))) {
+            ((maj == 12 && min == 0) || (maj == 8 && (min == 0 || min == 6 || min == 9)) ||
+             (allow90 && maj == 9 && min == 0))) {
             h2_gpu_ok = true;
         }
     }
@@ -8422,7 +8446,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
     // 1. Layer-1 Edge Forward (ZBL decoupled via d_zbl_flag_ on sumswap path -> <=80 regs!)
     const float a0_s0 = a0_ / sigma0_;
     const float inv_d1_s0k = 1.0f / ((float)D_A1_ * sigma0_ * sigma0_ * kappa_ * kappa_);
-    const unsigned zbl_grid = std::min(warp_grid, 128u);
+    const unsigned zbl_grid = std::min(warp_grid, zbl_cap_);
     if (use_l1_sumswap) {
         const char* sw16_env = std::getenv("LOUP_ILMLIP_L1_SW16");
         const bool allow_l1_sw16 = !(sw16_env && sw16_env[0] == '0');
@@ -8771,7 +8795,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                 in.species, (d_last == 0) ? d_alpha_Z_ : d_ro_b_[d_last],
                 d_pre_[d_last], d_h_[d_last],
                 d_lrsk_W_head_p16_, d_lrsk_b_head_p16_, d_lrsk_I1_, d_lrsk_I2_,
-                use_zbl_switch_ ? d_e_zbl_ : nullptr, fbuf);
+                use_zbl_switch_ ? d_e_zbl_ : nullptr, fbuf, heads_cap_small_, heads_cap_large_);
 
             // 2d. Ultra-Fast 4-Lane (32 atoms/CTA) Symmetric LR-SK Edge Kernel(s) + Fused Pol-MLP!
             float* f32_ptr = use_f32_forces ? d_forces_f32_ : nullptr;
@@ -8858,7 +8882,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                 d_lrsk_W_head_p16_, d_lrsk_I1_, d_lrsk_I2_,
                 d_pre_[d_last], d_dh_[0], use_zbl_switch_ ? d_e_zbl_ : nullptr, d_w_zbl_,
                 fbuf, d_lrsk_dI1_, d_lrsk_dI2_,
-                d_dh_[1], do_ro_h2 ? d_lrsk_eA_pol_ : nullptr);
+                d_dh_[1], do_ro_h2 ? d_lrsk_eA_pol_ : nullptr, heads_cap_small_, heads_cap_large_);
 
             if (allow_lrsk_ro2_fuse && ro_depth_ == 2 && do_ro_h2 && ro_width_ == 64 &&
                 ((n_feat_pad_ % 64) == 0) && d_ro_h2_BT_[1] && d_ro_h2_BT_[0]) {
