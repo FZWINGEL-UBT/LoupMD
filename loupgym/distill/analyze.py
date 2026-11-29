@@ -70,6 +70,8 @@ class StudentSpec:
     mp_cap: float = 32.0
     ef_cap: float = 32.0
     wct: float = 0.0
+    # ZBL radius per atomic-number pair, ((z_a, z_b, r_A), ...); None keeps 0.65 (r_cov,a + r_cov,b) for every pair
+    rs_pair: tuple[tuple[int, int, float], ...] | None = None
 
 
 def detect_molecules(atoms: Atoms, scale: float = 1.25) -> np.ndarray | None:
@@ -384,6 +386,7 @@ def build_student_from_spec(spec: StudentSpec, profile: SystemProfile) -> "FastL
         sw_mp=spec.sw_mp,
         mp_cap=spec.mp_cap,
         ef_cap=spec.ef_cap,
+        rs_pair={(int(a), int(b)): float(r) for a, b, r in spec.rs_pair} if spec.rs_pair else None,
     )
 
 

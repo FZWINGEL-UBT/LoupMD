@@ -887,6 +887,65 @@ Stability: all four ran 100 of 100 Langevin blocks of 2 ps at 5,184 atoms withou
   their sums are in `backup_20261129_water_final/`, and `water_final_HISTORY.txt` says what changed. The screens'
   copy in `stage/students/` keeps the previous student, so the H100 screen stays comparable with the A100 ones.
 
+### wtrain3: zG's recipe as `loupgym distill` options (RTX 4000 Ada, `sm_89`, murphy + leeloo, 29 November)
+
+Branch `distill-contact` (`d9e1191`): `--contact-frames`, `--contact-weight`, `--contact-sites`, `--contact-range`,
+`--zbl-switch`, `--zbl-radii` (`docs/loupgym/distill.md`, "Short range"). A stability screen, so no step times. Colab
+answered "Service Unavailable" to seven A100 requests, so it ran on the workstations, every GPU step under
+`gpu_guard.py` (run folder `/mnt/homes/zwingel/loupmd_dc_screen`, the 0.0.4 wheel with the branch's `loupgym` over
+it; results in WSL `~/loup_dc/distill_contact_screen/results_ws/wscreen/`).
+
+- Two `auto_distill` arms, quick budget, MACE-OFF24-medium, 1,200 epochs, md_data = water train + valid +
+  teacher-test (390 frames, split 293 / 58 / 39 by `auto_distill`): `dc_contact` with 240 contact frames, weight
+  0.03, switch 2 eV and the data radii (1.0916 / 0.7398 / 2.0065 A); `dc_control` with the defaults, trained on the
+  contact arm's winner (`c=(2,2,0)` `t=[16,16,16]` `nb=(8,8)` `r=(3.7,5.8)`, readout 1 x 64) with the same split.
+- Contact frames: 240 training (+48 test), no rejection, teacher dE against the base frames 0.59-25.2 eV (median
+  9.6). Site ranges, A: inter H-H 0.67-1.49, inter O-H 0.67-1.44, inter O-O 1.85-2.40, bond O-H 0.73-0.89, angle H-H
+  1.02-1.31.
+- Both passed the gate and the MD parity check; `auto_distill`'s test F 24.53 (contact) and 21.09 (control) meV/A.
+
+Blocks (100 x 2 ps Langevin, 300 K, 0.5 fs, 5,184 atoms; `blocks.py`, blown = T above 900 K):
+
+| Student | blown | onsets (steps) | T of the others (K) |
+|---|---:|---|---|
+| dc_contact | 0 | - | 296-302 |
+| zG (`water_zG`) | 0 | - | 296-303 |
+| dc_control | 10 | 400-3,400 | 294-302 |
+| deployed (the old `water_final`) | 13 | 600-3,800 | 295-302 |
+
+Engine accuracy (as in wtrain2; dc_* valid and teacher-test frames were in `auto_distill`'s pool, so compare the two
+dc_* students with each other only):
+
+| Student | valid E / F (Fmax err) | teacher-test E / F | close-test F (Fmax err) | contact dE RMSE (min, max) |
+|---|---:|---:|---:|---:|
+| dc_contact | 0.150 / 24.6 (0.157) | 0.131 / 24.7 | 81.2 (4.9) | 0.160 (-0.38, +0.47) |
+| dc_control | 0.165 / 20.6 (0.133) | 0.106 / 20.7 | 18,778 (2,312) | 25.75 (-28.1, +140.0) |
+
+Engine against the float64 student on the close frames: dF max 3.1e-5 eV/A (dc_contact), 0.012 (dc_control).
+
+Two rigid waters, energy relative to far (eV):
+
+| Pair, d (A) | teacher | zG | dc_contact | dc_control |
+|---|---:|---:|---:|---:|
+| H-H 0.30 | -173.8 | 19.2 | 19.4 | -4,084 |
+| H-H 0.50 | 4.0 | 7.3 | 7.5 | -562 |
+| O-H 0.60 | 9.1 | 9.3 | 6.3 | 250 |
+| O-H 0.70 | 7.8 | 6.8 | 7.9 | -23.4 |
+| O-O 1.00 | 8.1 | 20.3 | 17.1 | -54.1 |
+| O-O 1.40 | 5.3 | 1.5 | -4.7 | -10.3 |
+| O-O 1.50 | 5.4 | 0.95 | -10.1 | -21.8 |
+| O-O 1.60 | 5.1 | -2.0 | 2.0 | -8.1 |
+| O-O 1.70 | 4.2 | -0.2 | 3.9 | 0.0 |
+| O-O 1.80 | 2.9 | 1.9 | 2.6 | 2.8 |
+
+- The options reproduce zG's stability: 0 of 100 blocks, where the same architecture and frames with the defaults
+  blew 10.
+- They cost accuracy on normal water: valid F 24.6 against 20.6 meV/A (+19%), more than zG's 23.0 against 21.0
+  (+9%), whose hand-made frames, labels and seed (21) differed.
+- dc_contact keeps an O-O dip of -10.1 eV at 1.5 A behind +3.9 eV at 1.7 A, below the 1.85 A where its O-O contacts
+  end (zG's hand-made ones ended at 1.80). No block fell into it (none blew up; closest pairs were not recorded);
+  `--contact-range inter:O-O=1.4:2.4` is the untested remedy.
+
 ### The neighbour list at 1.31M atoms of water (zA, zB, zC; 400-step windows, 0.5 fs, NVE / Langevin)
 
 | Skin (A) | 0.5 | 0.7 | 0.9 | 1.1 | 1.3 |

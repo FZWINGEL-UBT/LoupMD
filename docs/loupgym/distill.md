@@ -64,11 +64,75 @@ error is lower (0.150 against 0.207 eV/Å). It ran 100 of 100 Langevin blocks of
 at 1.31M atoms (4,000 NVE, then 4,000 Langevin) without a blow-up. One dip remains: -2.0 eV for two oxygens 1.6 Å
 apart, behind a barrier of +1.9 eV at 1.8 Å; no run brought two oxygens closer than 2.35 Å.
 
-!!! note "Not in `loupgym distill` yet"
-    The close-contact frames and the per-pair ZBL radii came from a training script outside `loupgym`.
-    `loupgym distill` sets the ZBL radii to 0.65 times the sum of the two covalent radii and the switch to 10 eV,
-    and does not add contact frames. A student it writes for a liquid should be screened for short-range wells
-    (rigid-molecule pair scans and a few ps of Langevin MD) before production use.
+### Short range: close-contact frames and ZBL radii
+
+`water_zG`'s recipe is a set of `loupgym distill` options (`auto_distill` takes the same names in Python, below).
+Their defaults keep the earlier behaviour: no contact frames, ZBL radii of 0.65 times the sum of the two covalent
+radii, and the switch at 10 eV.
+
+| Option | Default | What it does |
+| :--- | :--- | :--- |
+| `--contact-frames N` | `0` | Adds N close-contact frames, made from the training frames and labelled by the teacher (needs `--teacher`) |
+| `--contact-weight W` | `0.03` | Per-frame loss weight of the contact frames (teacher frames have 1, DFT frames `--dft-weight`) |
+| `--contact-sites N` | `3` | Contacts per contact frame |
+| `--contact-range KIND=LO:HI` | from the data | Distance range (Å) of one contact kind, e.g. `inter:O-O=1.8:2.4`; repeatable |
+| `--zbl-switch EV` | `10` | Per-atom ZBL energy (eV) at which the learned energy is switched off |
+| `--zbl-radii SPEC` | `covalent` | ZBL radius per element pair: `covalent`, `data`, or `H-H=1.1,O-H=0.8,O-O=2.0` (Å) |
+
+For a molecular liquid:
+
+```bash
+loupgym distill --teacher off24-medium --md-data water.extxyz --contact-frames 240 --zbl-switch 2 \
+    --zbl-radii data --epochs 1200 --output ./water_student
+```
+
+Each contact frame starts from a training frame and pushes up to `--contact-sites` sites, at least 7 Å apart, below
+the closest pairs of the training frames. There are three kinds of site:
+
+- `inter:A-B`: an A…B contact between two molecules, or between two atoms in a system without molecules. The molecule
+  that holds B is rotated rigidly about B, by up to 60°, and moved along the contact line to the target distance.
+- `bond:A-B`: a compressed A–B bond; the bond's terminal atom moves along the bond.
+- `angle:A-B`: two atoms bonded to a common centre (the H–O–H of water) brought closer by closing the angle; the
+  bond lengths stay as they were.
+
+A kind's range ends at 1.02 times the closest such pair in the training frames. It starts at 0.45 times that for
+intermolecular pairs with hydrogen, 0.76 for other intermolecular pairs, 0.82 for bonds and 0.78 for angles. Three
+quarters of the sites are intermolecular, and no other intermolecular pair may end closer than 0.92 times the lower
+end of its kind. A frame is rejected when the teacher puts it more than 0.5 eV below the frame it was made from (a
+well of the teacher's own, which the student must not learn) or gives a force above 80 eV/Å. For the water data of
+the benchmarks these rules give the shares of the hand-made frames that `water_zG` was trained on and ranges within
+0.05 Å of theirs, e.g. 0.65–1.45 Å for intermolecular O–H (hand-made: 0.70–1.45) and 1.83–2.41 Å for O–O (1.80–2.40).
+
+The contact frames are left out of the E0 fit, the descriptor calibration and the force and molecular loss scales,
+so they do not rescale the model. `--zbl-radii data` sets each pair's radius to 0.85 times its closest distance in
+the training frames (never below the covalent default), so ZBL stays off in normal MD and takes over below the data:
+1.09 Å (H–H), 0.74 Å (O–H) and 2.01 Å (O–O) for the water data, where `water_zG` had 1.1, 0.8 and 2.0.
+
+A fifth as many contact frames are made from the test frames for the report. `contact_frames.extxyz` and
+`contact_test.extxyz` are written next to the bundle, and `report.json`'s `short_range` section holds the kinds and
+ranges, the rejections, the teacher's energies against the base frames and the student's errors on the test contacts.
+The bundle carries the radii and the switch.
+
+A screen on the benchmarks' water data (RTX 4000 Ada, `sm_89`; a stability screen, so no times) trained two
+students with `auto_distill`'s quick budget and MACE-OFF24-medium as the teacher, on the same frames, seed and
+architecture (`c=(2,2,0)` `t=[16,16,16]` `nb=(8,8)` `r=(3.7,5.8)`, the tournament's pick in both): one with the options of the example above, one with the
+defaults. The contacts came out as 240 training and 48 test frames with no rejection. In 100 Langevin blocks of
+2 ps at 5,184 atoms (300 K, 0.5 fs):
+
+| Student | Blocks blown | Force RMSE, validation (meV/Å) | Force RMSE, test contacts (meV/Å) | Contact energy RMSE against the teacher (eV) |
+| :--- | ---: | ---: | ---: | ---: |
+| With the options | 0 of 100 | 24.6 | 81 | 0.16 |
+| Defaults | 10 of 100 | 20.6 | 18,778 | 25.8 |
+| `water_zG` | 0 of 100 | 22.9 | 73 | 0.18 |
+| The student in the table above | 13 of 100 | 21.0 | 2,753 | 13.3 |
+
+The options cost accuracy on normal water (24.6 against 20.6 meV/Å; `water_zG` paid 22.9 against 21.0), and
+both new students passed the gate and the MD parity check. For two rigid waters the student with the options is
+repulsive down to 0.3 Å (H–H) and 0.4 Å (O–H), as `water_zG` is. For O–O it keeps a dip of -10.1 eV at 1.5 Å behind
+a barrier of +3.9 eV at 1.7 Å (`water_zG`: -2.0 eV at 1.6 Å behind +1.9 eV), below the 1.85 Å where its O–O
+contacts end; a wider range (`--contact-range inter:O-O=1.4:2.4`) is the option for that, and has not been screened.
+The validation frames were in the pool `auto_distill` split, so the two new students' accuracies compare with each
+other, not with `water_zG`'s held-out figures.
 
 ## Students on the A100 (A100-SXM4-40GB, `sm_80`)
 

@@ -48,6 +48,21 @@ def add_parser(sub):
                         help="D3(BJ) functional parameters (pbe, r2scan, wb97m; default pbe)")
     parser.add_argument("--dispersion-rcut", type=float, default=None,
                         help="explicit pair cutoff in Angstrom for --dispersion d3bj-far (default 10.0)")
+    parser.add_argument("--contact-frames", type=int, default=0, metavar="N",
+                        help="add N teacher-labelled close-contact frames to the training set (needs --teacher; "
+                             "default 0 = none)")
+    parser.add_argument("--contact-weight", type=float, default=0.03, metavar="W",
+                        help="per-frame loss weight of the contact frames (default 0.03)")
+    parser.add_argument("--contact-sites", type=int, default=3, metavar="N",
+                        help="close contacts per contact frame (default 3)")
+    parser.add_argument("--contact-range", action="append", default=None, metavar="KIND=LO:HI",
+                        help="distance range in A of one contact kind (inter:A-B, bond:A-B, angle:A-B), "
+                             "replacing the one from the data (repeatable)")
+    parser.add_argument("--zbl-switch", type=float, default=10.0, metavar="EV",
+                        help="per-atom ZBL energy at which the learned energy is switched off (default 10.0 eV)")
+    parser.add_argument("--zbl-radii", default="covalent", metavar="SPEC",
+                        help="ZBL radius per pair: covalent (0.65 x the covalent-radius sum, default), data "
+                             "(0.85 x the closest pair in the data), or A-B=R,... (e.g. H-H=1.1,O-H=0.8,O-O=2.0)")
     parser.add_argument("--energy-key", default=None, help="custom energy key in ASE info")
     parser.add_argument("--forces-key", default=None, help="custom forces key in ASE arrays")
     parser.add_argument("--stress-key", default=None, help="custom stress key in ASE info")
@@ -92,5 +107,11 @@ def run(args) -> int:
         device=int(args.device),
         seed=int(args.seed),
         verbose=not bool(args.quiet),
+        contact_frames=int(args.contact_frames),
+        contact_weight=float(args.contact_weight),
+        contact_sites=int(args.contact_sites),
+        contact_ranges=args.contact_range,
+        zbl_switch_ev=float(args.zbl_switch),
+        zbl_radii=args.zbl_radii,
     )
     return 0 if (res.gate_passed and res.md_parity_passed) else 1

@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 import torch
@@ -82,6 +82,12 @@ def _w3j(l1: int, l2: int, l3: int) -> torch.Tensor:
     return o3.wigner_3j(l1, l2, l3, dtype=torch.float64)
 
 
+def default_zbl_radii(zs: Sequence[int]) -> np.ndarray:
+    """The default ZBL radii (A), ``0.65 (r_cov,i + r_cov,j)`` for every pair of ``zs``, as an ``[S, S]`` array."""
+    rcov = np.asarray([float(covalent_radii[int(z)]) for z in zs], dtype=np.float64)
+    return 0.65 * (rcov[:, None] + rcov[None, :])
+
+
 def fit_min_norm_e0(frames: Sequence, zs: Sequence[int], energy_key: str = "REF_energy") -> np.ndarray:
     """Minimum-norm least-squares per-species atomic energy baseline."""
     z2i = {int(z): i for i, z in enumerate(zs)}
@@ -139,7 +145,11 @@ class FastLRSKStudent(nn.Module):
         mp_cap: float = 0.0,
         ef_cap: float = 0.0,
         pair_mlp_width: int = 0,
+        rs_pair: Mapping[tuple[int, int], float] | None = None,
     ):
+        """``rs_pair`` maps atomic-number pairs to the ZBL radius in A (the distance below which ZBL acts); pairs
+        not named keep the default ``0.65 (r_cov,i + r_cov,j)``. ``z_c`` is the per-atom ZBL energy (eV) at which
+        the switch has turned the learned energy off."""
         super().__init__()
         self.zs = [int(z) for z in zs]
         self.S = len(self.zs)
@@ -178,11 +188,19 @@ class FastLRSKStudent(nn.Module):
             self.n_l = [int(x) for x in taper]
 
         z_arr = torch.tensor(self.zs, dtype=torch.float64)
-        rcov = torch.tensor([float(covalent_radii[z]) for z in self.zs], dtype=torch.float64)
-        rs_pair = 0.65 * (rcov[:, None] + rcov[None, :])
+        rs = torch.tensor(default_zbl_radii(self.zs), dtype=torch.float64)
+        if rs_pair:
+            z2i = {z: i for i, z in enumerate(self.zs)}
+            for (za, zb), r in dict(rs_pair).items():
+                if int(za) not in z2i or int(zb) not in z2i:
+                    raise ValueError(f"ZBL radius for the pair {za}-{zb}: the model's elements are {self.zs}")
+                if not (math.isfinite(float(r)) and float(r) > 0.0):
+                    raise ValueError(f"ZBL radius for the pair {za}-{zb} must be finite and positive, got {r}")
+                i, j = z2i[int(za)], z2i[int(zb)]
+                rs[i, j] = rs[j, i] = float(r)
         zz_pair = z_arr[:, None] * z_arr[None, :]
         au_pair = 0.46850 / (z_arr[:, None].pow(0.23) + z_arr[None, :].pow(0.23))
-        self.register_buffer("rs_pair", rs_pair.reshape(-1))
+        self.register_buffer("rs_pair", rs.reshape(-1))
         self.register_buffer("zz_pair", zz_pair.reshape(-1))
         self.register_buffer("au_pair", au_pair.reshape(-1))
         self.register_buffer("e0", torch.zeros(self.S, dtype=torch.float64))

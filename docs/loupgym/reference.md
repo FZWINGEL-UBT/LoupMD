@@ -56,6 +56,12 @@ Automatically distill a fast `FastLR-SK` (`arch=ilmlip`) student potential.
 | `--dispersion {off,d3bj,d3bj-cn,d3bj-far}` | `off` | Built-in force-shifted D3(BJ): Option B (`d3bj`), Option C (`d3bj-cn`), or Option D (`d3bj-far`) |
 | `--dispersion-functional NAME` | `pbe` | D3(BJ) functional parameters (`pbe`, `r2scan`, `wb97m`, `b3lyp`, `pbe0`) |
 | `--dispersion-rcut FLOAT` | `10.0` | Explicit far-pair cutoff in Å for `--dispersion d3bj-far` |
+| `--contact-frames N` | `0` | Teacher-labelled close-contact frames added to the training set (needs `--teacher`; [Short range](distill.md#short-range-close-contact-frames-and-zbl-radii)) |
+| `--contact-weight W` | `0.03` | Per-frame loss weight of the contact frames |
+| `--contact-sites N` | `3` | Close contacts per contact frame |
+| `--contact-range KIND=LO:HI` | from the data | Distance range (Å) of one contact kind (`inter:A-B`, `bond:A-B`, `angle:A-B`); repeatable |
+| `--zbl-switch EV` | `10.0` | Per-atom ZBL energy (eV) at which the learned energy is switched off |
+| `--zbl-radii SPEC` | `covalent` | ZBL radius per element pair: `covalent` (0.65 × the covalent radii's sum), `data` (0.85 × the closest pair in the data) or `A-B=R,...` (Å) |
 | `--active-learning-rounds N` | `0` | Optional student MD active-learning refinement rounds |
 | `--device N` | `0` | CUDA GPU index |
 | `--seed N` | `42` | Random seed |
