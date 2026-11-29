@@ -82,11 +82,14 @@ CUDA 13.3 development image on Rocky Linux 8, about 12 GB) is made on first use 
 | `LOUPMD_WHEEL_ARCHS` | the compute capabilities, for a quick build (for example `"89 120"`) | all six |
 | `LOUPMD_WHEEL_IMAGE` | the name of the build image | `loupmd-wheel-build:cuda13.3-rocky8` |
 | `LOUPMD_WHEEL_JOBS` | the number of `make` jobs in the container | 4 |
+| `LOUPMD_WHEEL_MAX_BYTES` | the largest wheel the build accepts | 100000000 (PyPI's limit per file) |
 | `DOCKER` | the docker command | `docker` |
 
-Inside the container the build checks its own result: that the library holds code for every target, that it asks
-for no newer glibc or libstdc++ symbols than the tag allows, and that the wheel holds every file of the package
-and nothing else. The CUDA libraries are not in the wheel. They come from NVIDIA's pip wheels, which the package
+Inside the container the build checks its own result: that the wheel is no larger than PyPI takes, that the
+library holds code for every target, that it asks for no newer glibc or libstdc++ symbols than the tag allows, and
+that the wheel holds every file of the package and nothing else. The device code is compressed for size
+(`WHEEL_COMPRESS` in the `Makefile`, `--compress-mode=size`), which keeps 0.0.4's wheel under PyPI's limit; a GPU
+decompresses its own architecture's code when the library loads. The CUDA libraries are not in the wheel. They come from NVIDIA's pip wheels, which the package
 pins ([install](install.md#cuda-run-time-libraries)).
 
 `make wheel-lib` builds only the wheel's library, into `build/wheel/libloupmd.so`, on a machine with a CUDA

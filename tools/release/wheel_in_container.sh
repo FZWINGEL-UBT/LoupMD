@@ -37,6 +37,13 @@ python3.11 -m build --wheel --no-isolation --outdir dist . > build-wheel.log 2>&
 python3.11 -m wheel tags --platform-tag manylinux_2_28_x86_64 --remove dist/*.whl > /dev/null
 wheel=$(ls dist/*.whl)
 echo "wheel $(basename "$wheel"), $(stat -c %s "$wheel") bytes, library sha256 $(sha256sum $lib/libloupmd.so | cut -c1-16)"
+# PyPI takes files of up to 100 MB unless the project's limit was raised; LOUPMD_WHEEL_MAX_BYTES names a raised one.
+max_bytes=${LOUPMD_WHEEL_MAX_BYTES:-100000000}
+if [ "$(stat -c %s "$wheel")" -gt "$max_bytes" ]; then
+    echo "error: the wheel is larger than $max_bytes bytes, PyPI's limit per file (set LOUPMD_WHEEL_MAX_BYTES if the"
+    echo "project's limit was raised)"
+    exit 1
+fi
 
 # ---- checks ----
 for so in $lib/libloupmd.so "${train_libs[@]/#/$gym/}"; do

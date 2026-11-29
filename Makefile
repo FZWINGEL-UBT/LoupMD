@@ -52,6 +52,11 @@ ifeq ($(strip $(WHEEL_ARCHS)),)
 override WHEEL_ARCHS = 80 86 89 90 100 120
 endif
 WHEEL_GENCODE = $(foreach a,$(WHEEL_ARCHS),-gencode arch=compute_$(a),code=sm_$(a))
+# The device code of the wheel is compressed for size (nvcc's --compress-mode; drivers from CUDA 12.4 on read it, and
+# the wheel's CUDA 13 runtime needs a later driver anyway): about a quarter smaller than nvcc's default, which keeps
+# the wheel under PyPI's limit of 100 MB per file. A GPU decompresses only its own architecture's code, when the
+# library loads. WHEEL_COMPRESS= builds with nvcc's default.
+WHEEL_COMPRESS ?= --compress-mode=size
 WHEELDIR = build/wheel
 WHEEL_OBJS = $(patsubst src/%.cu,$(WHEELDIR)/%.o,$(SRCS))
 
@@ -60,7 +65,7 @@ wheel-lib: $(WHEELDIR)/libloupmd.so
 
 $(WHEELDIR)/%.o: src/%.cu | $(WHEELDIR)
 	@mkdir -p $(dir $@)
-	$(NVCC) -O3 -std=c++17 $(WHEEL_GENCODE) -Iinclude -Isrc -I$(WHEELDIR) -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP -MF $(@:.o=.d) -c $< -o $@
+	$(NVCC) -O3 -std=c++17 $(WHEEL_GENCODE) $(WHEEL_COMPRESS) -Iinclude -Isrc -I$(WHEELDIR) -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP -MF $(@:.o=.d) -c $< -o $@
 $(WHEELDIR):
 	mkdir -p $@
 # src/jit.cu embeds the kernel headers here as above (JIT_HDRS)
@@ -124,13 +129,13 @@ WHEEL_FT_OBJS = $(WHEELDIR)/train/mace_ft/mace_ft_train.o $(WHEELDIR)/bundle.o $
 wheel-train-libs: $(WHEEL_TRAIN_LIBS)
 $(WHEELDIR)/train/strain/%.o: src/train/strain/%.cu | $(WHEELDIR)
 	@mkdir -p $(dir $@)
-	$(NVCC) -O3 -std=c++17 $(WHEEL_GENCODE) -Iinclude -Isrc -Isrc/train/strain -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP -MF $(@:.o=.d) -c $< -o $@
+	$(NVCC) -O3 -std=c++17 $(WHEEL_GENCODE) $(WHEEL_COMPRESS) -Iinclude -Isrc -Isrc/train/strain -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP -MF $(@:.o=.d) -c $< -o $@
 $(WHEELDIR)/train/lrsk/%.o: src/train/lrsk/%.cu | $(WHEELDIR)
 	@mkdir -p $(dir $@)
-	$(NVCC) -O3 -std=c++17 $(WHEEL_GENCODE) -Iinclude -Isrc -Isrc/train/lrsk -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP -MF $(@:.o=.d) -c $< -o $@
+	$(NVCC) -O3 -std=c++17 $(WHEEL_GENCODE) $(WHEEL_COMPRESS) -Iinclude -Isrc -Isrc/train/lrsk -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP -MF $(@:.o=.d) -c $< -o $@
 $(WHEELDIR)/train/mace_ft/%.o: src/train/mace_ft/%.cu | $(WHEELDIR)
 	@mkdir -p $(dir $@)
-	$(NVCC) -O3 -std=c++17 $(WHEEL_GENCODE) -Iinclude -Isrc -Isrc/train/mace_ft -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP -MF $(@:.o=.d) -c $< -o $@
+	$(NVCC) -O3 -std=c++17 $(WHEEL_GENCODE) $(WHEEL_COMPRESS) -Iinclude -Isrc -Isrc/train/mace_ft -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP -MF $(@:.o=.d) -c $< -o $@
 $(WHEELDIR)/libloupstrain.so: $(WHEELDIR)/train/strain/strain.o
 	$(NVCC) -shared $^ -lcublas -lcudart -o $@
 $(WHEELDIR)/libloup_lrsk_full_train_v3.so: $(patsubst src/%.cu,$(WHEELDIR)/%.o,$(LRSK_TRAIN_SRCS))

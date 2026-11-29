@@ -9,6 +9,7 @@
 #   LOUPMD_WHEEL_IMAGE   the build image's name (default loupmd-wheel-build:cuda13.3-rocky8; built on first use from
 #                        tools/release/Dockerfile.wheel, about 10 GB)
 #   LOUPMD_WHEEL_ARCHS   the compute capabilities, for a quick build (for example "89 120"; default: all six)
+#   LOUPMD_WHEEL_MAX_BYTES the largest wheel the build accepts (default 100000000, PyPI's limit per file)
 #   DOCKER               the docker command (default docker)
 # Needs docker and git; neither a GPU nor a CUDA toolkit on the host. Runs in Git Bash on Windows too.
 set -euo pipefail
@@ -33,7 +34,8 @@ echo "building the wheel of $commit"
 name=loupmd-wheel-$$
 trap '"$docker" rm -f "$name" > /dev/null 2>&1 || true' EXIT
 git -C "$root" archive --format=tar "$commit" | "$docker" run -i --name "$name" \
-    -e WHEEL_ARCHS="${LOUPMD_WHEEL_ARCHS:-}" -e LOUPMD_WHEEL_JOBS="${LOUPMD_WHEEL_JOBS:-4}" "$image" \
+    -e WHEEL_ARCHS="${LOUPMD_WHEEL_ARCHS:-}" -e LOUPMD_WHEEL_JOBS="${LOUPMD_WHEEL_JOBS:-4}" \
+    -e LOUPMD_WHEEL_MAX_BYTES="${LOUPMD_WHEEL_MAX_BYTES:-}" "$image" \
     bash -euo pipefail -c 'mkdir -p /work && tar -x -C /work && cd /work && bash tools/release/wheel_in_container.sh'
 mkdir -p "$out"
 "$docker" cp "$name:/work/dist/." "$(native "$out")"
