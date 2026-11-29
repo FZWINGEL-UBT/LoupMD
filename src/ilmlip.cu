@@ -662,6 +662,14 @@ __global__ void __launch_bounds__(128) ilmlip_zbl_bwd_kernel(
 #ifndef LOUP_P8_SS
 #define LOUP_P8_SS 1
 #endif
+// p20: whether the current device is an A100 (cc 8.0), for launch defaults chosen on its screens
+static bool ilmlip_cur_dev_cc80() {
+    int dev = 0, ma = 0, mi = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) return false;
+    if (cudaDeviceGetAttribute(&ma, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) return false;
+    if (cudaDeviceGetAttribute(&mi, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess) return false;
+    return ma == 8 && mi == 0;
+}
 // p19: the sum-swap kernels' edge accumulation in runs of equal sender species (A100 / H100)
 #ifndef LOUP_P19_RUNS
 #define LOUP_P19_RUNS 1
@@ -10940,7 +10948,9 @@ void IlmlipModel::record(const GenericPassInputs& in) {
         if (use_f32_forces) used_f32_forces = true;
         const char* sw16_env = std::getenv("LOUP_ILMLIP_L1_SW16");
         const char* pre16_env = std::getenv("LOUP_ILMLIP_PRE_SW16");
-        const bool allow_pre_sw16 = pre16_env ? (pre16_env[0] != '0') : !(sw16_env && sw16_env[0] == '0');
+        // p20: with neither variable set, 32 lanes on the A100 (cc 8.0; screen s7), 16 elsewhere
+        const bool allow_pre_sw16 = pre16_env ? (pre16_env[0] != '0')
+                                  : sw16_env ? (sw16_env[0] != '0') : !ilmlip_cur_dev_cc80();
         const bool force_pre_l3_sw16 = (pre16_env && pre16_env[0] == '1');
         const bool pack_vs_pre = (in.act_senders == nullptr);
         auto launch_l1_pre = [&](auto lm_tag, auto nb_tag, auto st_tag, auto f32_tag) {
