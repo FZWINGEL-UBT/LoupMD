@@ -662,6 +662,10 @@ __global__ void __launch_bounds__(128) ilmlip_zbl_bwd_kernel(
 #ifndef LOUP_P8_SS
 #define LOUP_P8_SS 1
 #endif
+// p19: the sum-swap kernels' edge accumulation in runs of equal sender species (A100 / H100)
+#ifndef LOUP_P19_RUNS
+#define LOUP_P19_RUNS 1
+#endif
 template <int LMAX, int NB, int S_MAX, bool PACK_VS = false>
 __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
     int N, int S, int n_tot1, Int4 n_l, Int4 l1_off,
@@ -854,6 +858,30 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
                 else if (zj == 1) acc6(g1);
                 else if constexpr (S_MAX == 3) acc6(g2);
                 else { if (zj == 2) acc6(g2); else acc6(g3); }
+            }
+        } else if constexpr (LOUP_ON_BIG && LOUP_P19_RUNS && NB == 8) {
+            // p19: one loop per run of equal sender species (NB == 8: K_LANES == 8, every lane takes part)
+            const int zl = (lane < bcnt) ? s_wb[wid].e.zj[lane] : -1;
+            int bi = 0;
+            while (bi < bcnt) {
+                const int zr = s_wb[wid].e.zj[bi];
+                const unsigned ne = __ballot_sync(0xffffffffu, zl != zr) & ~((2u << bi) - 1u);
+                const int re = ne ? (__ffs(ne) - 1) : BATCH;
+                auto run4 = [&](float* dst) {
+                    #pragma unroll 4
+                    for (int bk = bi; bk < re; ++bk) {
+                        const float gv = s_wb[wid].e.g[bk][my_k];
+                        const float4 yv = s_wb[wid].e.Y4[bk][my_ms];
+                        dst[0] = fmaf(gv, yv.x, dst[0]); dst[1] = fmaf(gv, yv.y, dst[1]);
+                        dst[2] = fmaf(gv, yv.z, dst[2]); dst[3] = fmaf(gv, yv.w, dst[3]);
+                    }
+                };
+                if (zr == 0) run4(g0);
+                else if constexpr (S_MAX == 2) run4(g1);
+                else if (zr == 1) run4(g1);
+                else if constexpr (S_MAX == 3) run4(g2);
+                else { if (zr == 2) run4(g2); else run4(g3); }
+                bi = re;
             }
         } else {
             if (my_k < NB) {
@@ -1293,7 +1321,33 @@ __global__ void __launch_bounds__(128, (LMAX == 3 && S_MAX >= 4) ? 5 : 6) ilmlip
         }
         __syncwarp(smask);
 
-        if constexpr (L2_F4) {
+        if constexpr (L2_F4 && LOUP_ON_BIG && LOUP_P19_RUNS) {
+            // p19: one loop per run of equal sender species (each half-warp its own atom)
+            const int zl = (slane < bcnt) ? s_wb[sid].e.zj[slane] : -1;
+            const int hsh = (sid & 1) ? 16 : 0;
+            int bi = 0;
+            while (bi < bcnt) {
+                const int zr = s_wb[sid].e.zj[bi];
+                const unsigned ne = (__ballot_sync(smask, zl != zr) >> hsh) & ~((2u << bi) - 1u);
+                const int re = ne ? (__ffs(ne) - 1) : BATCH;
+                auto run4s = [&](float& gs, float* dst) {
+                    #pragma unroll 4
+                    for (int bk = bi; bk < re; ++bk) {
+                        const float gv = s_wb[sid].e.g[bk][my_k];
+                        const float4 yv = s_wb[sid].e.Y4[bk][my_ms];
+                        if (my_ms == 0) gs += gv;
+                        dst[0] = fmaf(gv, yv.x, dst[0]); dst[1] = fmaf(gv, yv.y, dst[1]);
+                        dst[2] = fmaf(gv, yv.z, dst[2]); dst[3] = fmaf(gv, yv.w, dst[3]);
+                    }
+                };
+                if (zr == 0) run4s(g0_s, g0);
+                else if constexpr (S_MAX == 2) run4s(g1_s, g1);
+                else if (zr == 1) run4s(g1_s, g1);
+                else if constexpr (S_MAX == 3) run4s(g2_s, g2);
+                else { if (zr == 2) run4s(g2_s, g2); else run4s(g3_s, g3); }
+                bi = re;
+            }
+        } else if constexpr (L2_F4) {
             for (int bi = 0; bi < bcnt; ++bi) {
                 const int zj = s_wb[sid].e.zj[bi];
                 const float gv = s_wb[sid].e.g[bi][my_k];
