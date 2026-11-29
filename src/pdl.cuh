@@ -7,8 +7,10 @@
 // the previous grid to complete with its memory visible, so the arithmetic and its order are unchanged.
 //
 // The device calls compile only for sm_90 (other GPUs: no instruction, the SASS is unchanged) unless the build defines
-// LOUP_PDL_ALL_ARCH (a test build for sm_120 correctness runs, enabled there with LOUP_PDL=force). Without the env
-// variable every launch is the plain <<<>>> launch.
+// LOUP_PDL_ALL_ARCH (a test build for sm_120 correctness runs, enabled there with LOUP_PDL=force).
+// p34: on by default on cc 9.0 since the H200 screen of 29 November 2026 (with the A100's launch defaults, sto / salt /
+// n3 0.983-0.991 of their step, water 1.003-1.007; ledger ilm-h200-defaults); LOUP_PDL=0 gives the plain <<<>>>
+// launches.
 #pragma once
 #include <cuda_runtime.h>
 #include <cstdio>
@@ -32,13 +34,13 @@ __device__ __forceinline__ void pdl_trigger() {
 inline bool pdl_enabled() {
     static const bool v = [] {
         const char* e = std::getenv("LOUP_PDL");
-        if (!e || !e[0] || e[0] == '0') return false;
+        if (e && e[0] == '0') return false;
         int dev = 0, maj = 0, min = 0;
         if (cudaGetDevice(&dev) != cudaSuccess ||
             cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess ||
             cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess)
             return false;
-        if (e[0] == '1' && e[1] == 0) return maj == 9 && min == 0;
+        if (!e || !e[0] || (e[0] == '1' && e[1] == 0)) return maj == 9 && min == 0;
 #ifdef LOUP_PDL_ALL_ARCH
         if (std::strcmp(e, "force") == 0) return maj >= 9;
 #endif

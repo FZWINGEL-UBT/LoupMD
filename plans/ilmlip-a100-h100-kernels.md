@@ -1268,9 +1268,107 @@ the four students, water the old one as in every screen; results in `results/run
   kernels, the one-pass rebuild, 64-thread integrator blocks; p9, p12, p15, p16), the heads caps and MLP4 (p14), the
   64-row readout tiles (p3) and the 32-lane precontract (p20) are scoped to cc 8.0, so none of them ran here. `stage/h5_plan.txt`'s screens h1a-h1c force them on cc 9.0
   (A1D, one-pass, PDL): that is the next H200 / H100 job, with December's credit.
+- The rebuild on cc 9.0 is not the A100's: `nb_groups_ok` (`src/engine.cu`, `loup_create`) is on for `sm_120` and
+  cc 8.0 / 8.6 / 8.9 only, so the H200 counts and fills the list with the one-thread-per-atom kernels (32-thread
+  blocks), which the lane-group kernels at 32 lanes replaced on the A100 (s4b N32: salt 0.902 of C510's step). That
+  is the likely cause of salt's 1.59x. The A100's list defaults on cc 9.0 need `LOUP_NB_GROUPS=1 LOUP_NL_LANES=32
+  LOUP_NL_ONEPASS=1` (h5_plan's ONE32 sets the last two only, so its lane-group kernels would not engage).
+- 10 ns per atom-step (the owner's question, 29 November): at the bench sizes that is a step of 39-52 us, against
+  102-123 us now at dt 1e-4 (2.3-2.7x) and 131-171 us at real dt. The A100 at ~320K atoms spends 25.6 ns of kernels
+  per atom-step (s11, sto, dt 1e-4); scaled by the H200's resources against the A100's per kernel kind (SMs x clock
+  1.7x for the shared-memory and latency-bound kernels, FP32 issue 3.4x, DRAM 3.1x, s15's kernel shares), today's
+  kernels would run about 11-13 ns at large N if they filled the H200. An estimate, not a measurement: the second
+  round's size sweep measures it. Launch shapes, PDL and the list kernels change fill and boundaries, not the work
+  per atom, so 10 ns at the bench sizes would also need less work per atom (fusions, the radial contraction on
+  tensor cores, fewer compaction passes).
 - The second pass's water Langevin sustained blocks read 1.11 us per atom-step: a block blew up (the old student's
   short-range wells, wtrain above). The table takes the first pass for water's Langevin figure.
 - One run, no A / B: the figures are one library on one GPU against another session's A100 figures.
+
+### H200 second round (Modal, 29 November evening; the 0.0.4 wheel)
+
+The owner, 29 November: "Go ahead with the h200 jobs try to get it under 10 ns/atomstep" (`PLAN.md` O51). Three jobs
+ran in parallel, one per profile, each through FastMACE's budget guard. Job folder WSL `~/loup_dc/h200_20261129/job2/`:
+`loup_h200b.py` (`H200_JOB` = screen / sweep / realdt), `launch2.sh`, `stage2/job2.sh` with the plans `screen.txt`,
+`sweep.txt` and `realdt.txt`; `stage2/bench.py` is the stage copy with a `--kinds` option. Results are in
+`results/<job>/out`. Each speed line ran as its own `bench.py` process with a fresh `LOUP_CACHE_DIR`. The SM clock
+stayed at 1,980 MHz (1,965 at the lowest, in the sweep), at a median of 233-546 W of 700.
+
+| Job | Profile | Wall | Metered | Profile after |
+| --- | --- | ---: | ---: | ---: |
+| screen (bench sizes, dt 1e-4) | `third` | 253 s | $0.44 | $29.43 |
+| sweep (20K to 1.3M atoms) | `second` | 195 s | $0.37 | $29.17 |
+| realdt (bench sizes, the real time steps) | `sixth` | 243 s, with `job2.sh` cut at 240 s, so water lacks its reverse pass | $0.28 | $29.39 |
+
+Variants (environment only, the A100's values forced on cc 9.0):
+- A1D = `LOUP_LRSK_MLP4=1 LOUP_LRSK_HEADS_PER_SM=8,5.33 LOUP_H2ROW_BM=64 LOUP_NVE_BLK=64 LOUP_ILMLIP_PRE_SW16=0`
+  (p3, p14, p16, p20);
+- NL80 = `LOUP_NB_GROUPS=1 LOUP_NL_LANES=32 LOUP_NL_ONEPASS=1` (p9, p12, p14, p15);
+- A100 = A1D + NL80;
+- PDL = `LOUP_PDL=1` (p11);
+- H2 = `LOUP_ILMLIP_H2_CC90=1` (the two-half readout GEMMs on cc 9.0, an arithmetic change).
+
+With all of them on (A100 + PDL + H2), the gate passed 11 / 11 (worst 0.021 / 0.253 / 0.430 of the limit) and MD
+parity 8 / 8 (0.018 / 0.177).
+
+Screen, bench sizes, dt 1e-4, sustained NVE. b/a is against the wheel's defaults, the mean of one forward and one
+reverse pass; the two passes agree within 0.3%.
+
+| b/a | sto 5,000 | salt 3,888 | n3 4,320 | water 5,184 |
+| --- | ---: | ---: | ---: | ---: |
+| PDL | 0.994 | 0.960 | 0.979 | 1.002 |
+| A1D | 0.917 | 0.900 | 0.921 | 0.909 |
+| A1D + PDL | 0.906 | 0.890 | 0.907 | 0.915 |
+| A1D + PDL + H2 | 0.907 | 0.914 | 0.915 | 0.909 |
+| defaults, ns per atom-step | 22.97 | 26.20 | 27.30 | 23.61 |
+
+Realdt, bench sizes at the real time steps (sto and salt 1 fs, n3 and water 0.5 fs), sustained NVE, one forward and
+one reverse pass (water forward only):
+
+| b/a | sto | salt | n3 | water |
+| --- | ---: | ---: | ---: | ---: |
+| NL80 | 0.917 | 0.698 | 0.845 | 0.790 |
+| A100 | 0.844 | 0.635 | 0.781 | 0.724 |
+| A100 + PDL | 0.836 | 0.625 | 0.768 | 0.726 |
+| defaults, ns per atom-step | 26.29 | 41.67 | 34.47 | 32.88 |
+| A100 + PDL, ns per atom-step | 21.98 | 26.03 | 26.46 | 23.85 |
+| against the A100's sustained figures (`docs/loupgym/distill.md`) | 0.60 | 0.63 | 0.64 | 0.59 |
+| rebuilds per 500 steps | 14 | 40 | 31 | 33 |
+
+Sweep, NVE, ns per atom-step. The ~20K-320K rows are sustained figures; the ~1.3M rows and the real-dt rows are the
+300-step windows of one call, which the s9 note above shows read the same as sustained blocks without rebuilds.
+
+| System | ~20K | ~80K | ~320K | ~320K, A100 + PDL | ~1.3M | ~1.3M, A100 + PDL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| sto, dt 1e-4 | 16.95 | 15.40 | 14.96 | **12.88** | 14.71 | **12.68** |
+| salt, dt 1e-4 | | | 14.36 | **12.28** | 14.14 | |
+| n3, dt 1e-4 | | | 15.78 | **13.71** | 15.58 | |
+| water, dt 1e-4 | 18.81 | 16.30 | 15.77 | **13.80** | 15.52 | |
+| sto, 1 fs (12 rebuilds per 300 steps) | | | 15.96 | | | |
+| salt, 1 fs (29 rebuilds per 300 steps) | | | 16.43 | 14.34 | | |
+
+- A repeat of sto at ~320K (`base2`) read the same 14.96 ns; its Langevin blocks read 14.94 ns.
+- At ~320K atoms A100 + PDL is 0.861 (sto), 0.855 (salt), 0.869 (n3) and 0.875 (water) of the defaults, more than at
+  the bench sizes. Against the A100 at ~320K (s9; p516's library, older than the wheel's): 0.51 / 0.51 / 0.52 / 0.51.
+- PDL alone helps salt and n3, ties sto and costs water 0.2-0.7%; on top of A1D it gains 0.9-1.7% on sto, salt and n3
+  and costs water 0.6% at dt 1e-4 (a tie at real dt). The two-half readout GEMMs gain nothing on top: they tie sto
+  and water and cost salt and n3 0.9-2.7%. They stay off on cc 9.0.
+- The neighbour list was most of the real-dt gap: NL80 alone is 0.70 of salt's step.
+- 10 ns per atom-step: the best H200 figures are 12.3 ns (salt) to 13.8 ns (water) at ~320K atoms and dt 1e-4,
+  and 12.7 ns for sto at ~1.3M. Under 10 ns needs another 19% (salt) to 28% (water) off the work per atom, on top of the
+  new defaults. The bench sizes, 22-26 ns per atom-step at the real time steps, are far from it: there the grids fill
+  0.8 of a wave on 132 SMs.
+- p34 (`src/engine.cu`, `src/ilmlip.cu`, `src/pdl.cuh`, host code only) makes A100 + PDL the cc 9.0 default for the
+  ILMLIP students; ledger `ilm-h200-defaults`. The two-half readout GEMMs stay off (`ilm-h200-h2`). Local check on the
+  5060 Ti (`sm_120` takes none of the new paths): gate 11 / 11, MD parity 8 / 8.
+- Next, prepared and not launched: kernel sums on the H200 and four launch knobs at ~320K atoms on p34's defaults. They
+  are in WSL `~/loup_dc/h200_20261129/job3/` (`loup_h200c.py`, `stage3/job3.sh`, `stage3/ks.txt`), on profile
+  `second`, with the guard's worst case at $0.78 (to $29.84).
+  - Kernel sums come from torch's CUPTI profiler (`stage3/ks_torch.py`), since the image has no nsys. A 5060 Ti smoke
+    run showed it sees every kernel inside the MD graphs: 16.5 launches per step on sto 5,000.
+  - The knobs: the 16-lane precontract for every LMAX, the heads caps 12 / 8 and 6 / 4, and the two-warp polarisation
+    MLP.
+  - Which kernels carry the remaining 19-28% decides the kernel work. The job needs the owner's go.
 
 ### Next
 

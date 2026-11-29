@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Distilled students on compute capability 9.0 (H100, H200) take the A100's launch settings and neighbour-list kernels,
+  and launch their per-step kernels with programmatic dependent launch (`LOUP_PDL=0` turns that off). On an H200 the
+  four benchmark students run at 22 to 26 ns per atom and MD step at real time steps on 3,900 to 5,200 atoms, against
+  26 to 42 ns with 0.0.4. At about 320,000 atoms they run at 12.3 to 13.8 ns. Not timed on an H100.
+
 ## 0.0.4 (29 November 2026)
 
 - Distilled students: `.loup` bundles of `arch=ilmlip` (the FastLR-SK students that `loupgym distill` writes) run in

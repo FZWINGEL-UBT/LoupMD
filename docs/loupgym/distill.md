@@ -93,21 +93,31 @@ others 14 to 18 KB.
 
 ## Students on the H200 (`sm_90`)
 
-The compute capability 9.0 code is compiled from the same changes; its launch settings are not tuned yet (the A100's
-are scoped to compute capability 8.0). One run of the 0.0.4 wheel on an NVIDIA H200 141 GB (Modal), with the same
-students and benchmark, NVE at the real time step, sustained:
+The compute capability 9.0 code is compiled from the same changes. In 0.0.4 the A100's launch settings and
+neighbour-list kernels apply on compute capability 8.0 only. On an H200 they are faster too, and the next release
+makes them the default on compute capability 9.0 (with programmatic dependent launch).
 
-| System | Atoms (`N`) | µs per atom-step, sustained | Against the A100's sustained |
-| :--- | ---: | ---: | ---: |
-| **SrTiO₃** | 5,000 | `0.0263` | 0.72× |
-| **Molten Salt** | 3,888 | `0.0417` | 1.01× |
-| **`n3tbu_v1`** | 4,320 | `0.0344` | 0.83× |
-| **Water** | 5,184 | `0.0330` | 0.82× |
+With 0.0.4 on an H100 or H200, set these variables to get the same:
 
-Without neighbour-list rebuilds (a time step of 1e-4 fs) the H200 takes 0.64 to 0.72 of the A100's time per step.
-The molten salt at 800 K rebuilds its list every 12 or 13 steps; on the H200 that makes its step 1.59 times its step
-without rebuilds, against 1.12 times on the A100, so its rebuilds are where the untuned settings cost most. The H100
-has not been timed.
+```bash
+export LOUP_LRSK_MLP4=1 LOUP_LRSK_HEADS_PER_SM=8,5.33 LOUP_H2ROW_BM=64 LOUP_NVE_BLK=64 LOUP_ILMLIP_PRE_SW16=0
+export LOUP_NB_GROUPS=1 LOUP_NL_LANES=32 LOUP_NL_ONEPASS=1 LOUP_PDL=1
+```
+
+Timings come from the 0.0.4 wheel on an NVIDIA H200 141 GB (Modal), with the same students and benchmark: NVE at the
+real time step, sustained, nanoseconds per atom-step.
+
+| System | Atoms (`N`) | 0.0.4 defaults | With the variables | Against the A100's sustained |
+| :--- | ---: | ---: | ---: | ---: |
+| **SrTiO₃** | 5,000 | 26.3 | 22.0 | 0.60× |
+| **Molten Salt** | 3,888 | 41.7 | 26.0 | 0.63× |
+| **`n3tbu_v1`** | 4,320 | 34.5 | 26.5 | 0.64× |
+| **Water** | 5,184 | 32.9 | 23.9 | 0.59× |
+
+These bench-size cells fill less than one wave of the H200's 132 multiprocessors. Larger cells use it better: at
+about 320,000 atoms (no rebuilds, a time step of 1e-4 fs) the step is 12.9 (SrTiO₃), 12.3 (salt), 13.7
+(`n3tbu_v1`) and 13.8 (water) nanoseconds per atom-step with the variables, against 14.4 to 15.8 without them. The
+accuracy gate and the MD parity check pass with them. The H100 has not been timed.
 
 ## Built-in fast dispersion (Options B, C, and D)
 

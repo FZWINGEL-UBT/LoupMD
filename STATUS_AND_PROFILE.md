@@ -4138,3 +4138,27 @@ Without rebuilds the H200 takes 0.64-0.72 of the A100's step; at real dt the reb
 rebuilds per 500 steps: 1.59x its dt 1e-4 step on the H200, 1.12x on the A100). The A100's rebuild, integrator and
 heads defaults are scoped to cc 8.0 and did not run; the H100 plan's screens force them on cc 9.0 and are the next
 Hopper job (`plans/ilmlip-a100-h100-kernels.md`, "H200 Phase 0"). One run, no A / B.
+
+### 9.6 H200 second round: the A100's defaults on cc 9.0 (p34)
+
+The owner, 29 November: "Go ahead with the h200 jobs try to get it under 10 ns/atomstep" (`PLAN.md` O51). Three jobs
+ran at once on `second`, `third` and `sixth`, metered $0.37 + $0.44 + $0.28; the profiles are now at $29.17 / $29.43 /
+$29.39. Each forced the A100's ILMLIP launch defaults, its neighbour-list kernels and PDL on cc 9.0 by their variables,
+with one forward and one reverse pass (plan section "H200 second round").
+
+- With everything on, the gate passed 11 / 11 and MD parity 8 / 8.
+- At the bench sizes the step is 0.89-0.92 of the wheel's at dt 1e-4 and 0.63-0.84 at the real time steps (salt's
+  0.625 comes mostly from the list kernels). At ~320K atoms it is 0.86-0.88.
+- Against the A100's sustained real-dt figures, the H200 now takes 0.60 / 0.63 / 0.64 / 0.59.
+- The two-half readout GEMMs on cc 9.0 cost salt and n3 and tie sto, so they stay off (ledger `ilm-h200-h2`).
+- p34 makes the rest the default on cc 9.0 (host code only; ledger `ilm-h200-defaults`; not timed on an H100).
+
+ns per atom-step on the H200 with p34's defaults (sustained NVE; ~320K at dt 1e-4):
+
+| | sto | salt | n3 | water |
+|---|---:|---:|---:|---:|
+| bench size, real dt | 21.98 | 26.03 | 26.46 | 23.85 |
+| ~320K atoms, dt 1e-4 | 12.88 | 12.28 | 13.71 | 13.80 |
+
+Under 10 ns per atom-step needs another 19-28% off the work per atom at ~320K atoms (sto at ~1.3M: 12.68 ns). The
+bench sizes, which fill 0.8 of a wave on 132 SMs, are well above that.

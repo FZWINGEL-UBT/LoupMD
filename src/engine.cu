@@ -828,6 +828,7 @@ struct LoupHandle {
     int l2_bytes = 0;
     bool is_sm120 = false;
     bool is_cc80 = false;  // p14: the A100's ILMLIP defaults (32 neighbour lanes, 64-row readout tiles)
+    bool is_cc90 = false;  // p34: cc 9.0 (H100 / H200) takes the same ILMLIP defaults (ilm_a100_defaults)
     // The own-SGEMM extensions (sgemm64 / sgemm32 + split-K candidates, the narrow-N rules, N-fastest rasterisation and
     // the N = 96 kernel of sgemm128): on for sm_120 (5060 Ti), and on compute capability 8.0 when no tensor-core cubin
     // is loaded (long-range models, float32 SIMT GEMMs: A100, S82: POLAR-1-S NaCl216 0.870, POLAR-1-M 0.959); with
@@ -1905,6 +1906,12 @@ struct NlGeom {
 };
 static constexpr int kNlBlk = 128;
 
+// p14 / p34: the ILMLIP students' launch defaults chosen on the A100's screens (cc 8.0), also taken on cc 9.0 since the
+// H200 screen of 29 November 2026 (ledger ilm-h200-defaults; not timed on an H100)
+static bool ilm_a100_defaults(const LoupHandle* h) {
+    return (h->is_cc80 || h->is_cc90) && h->gen && h->gen->is_ilmlip();
+}
+
 static NlGeom nl_geom(const LoupHandle* h) {
     NlGeom g;
     const int N = h->N;
@@ -1941,9 +1948,8 @@ static NlGeom nl_geom(const LoupHandle* h) {
         const int v = (s && s[0]) ? std::atoi(s) : 0;
         return (v == 16 || v == 32) ? v : 0;
     }();
-    // p14: 32 lanes per atom for the ILMLIP students on cc 8.0 (ledger ilm-nl-lanes, A100 only)
-    const bool ilm_cc80 = h->is_cc80 && h->gen && h->gen->is_ilmlip();
-    g.nb_lanes = nl_lanes_env ? nl_lanes_env : (ilm_cc80 ? 32 : loup::kNeighborLanes);
+    // p14: 32 lanes per atom for the ILMLIP students on cc 8.0 (ledger ilm-nl-lanes), and on cc 9.0 (p34)
+    g.nb_lanes = nl_lanes_env ? nl_lanes_env : (ilm_a100_defaults(h) ? 32 : loup::kNeighborLanes);
     g.nb_lanes1 = g.nb_lanes;
     g.nb_smem = (size_t)(128 / g.nb_lanes) * nscan * sizeof(int);
     g.nb_groups = h->nb_groups_ok && g.nb_smem <= 48 * 1024;
@@ -2063,12 +2069,13 @@ static bool nl_onepass_on(const LoupHandle* h) {
         return (e && (e[0] == '0' || e[0] == '1')) ? e[0] - '0' : -1;
     }();
     if (v >= 0) return v == 1;
-    // p15: on by default for the ILMLIP students on cc 8.0 (ledger ilm-nl-onepass, A100 only)
-    return h->is_cc80 && h->gen && h->gen->is_ilmlip();
+    // p15: on by default for the ILMLIP students on cc 8.0 (ledger ilm-nl-onepass), and on cc 9.0 (p34)
+    return ilm_a100_defaults(h);
 }
 
 // p16: the block size of run_md_loop's per-atom integrator kernels (one thread per atom, warp-level reductions only).
-// 64 for the ILMLIP students on cc 8.0 (ledger ilm-nve-blk, A100 only), else 256; LOUP_NVE_BLK=32|64|128|256 forces it.
+// 64 for the ILMLIP students on cc 8.0 (ledger ilm-nve-blk) and cc 9.0 (p34), else 256; LOUP_NVE_BLK=32|64|128|256
+// forces it.
 static int nve_block(const LoupHandle* h) {
     static const int v = [] {
         const char* e = std::getenv("LOUP_NVE_BLK");
@@ -2076,7 +2083,7 @@ static int nve_block(const LoupHandle* h) {
         return (b == 32 || b == 64 || b == 128 || b == 256) ? b : 0;
     }();
     if (v) return v;
-    return (h->is_cc80 && h->gen && h->gen->is_ilmlip()) ? 64 : 256;
+    return ilm_a100_defaults(h) ? 64 : 256;
 }
 static bool nl_onepass_fits(const LoupHandle* h, const NlGeom& g, int P, int stride1) {
     const int nscan = (2 * g.rx + 1) * (2 * g.ry + 1) * (2 * g.rz + 1);
@@ -2596,8 +2603,8 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
     in.gemm_h2_row = [h](int M, int Nc, int K, const float* A, const void* B, const float* inv_sB, float* C,
                          float beta, const int8_t* eA_cached) {
         void* ws = h->gemm_ws ? h->gemm_ws : h->d_cublas_ws;
-        // p14: 64-row tiles for the ILMLIP students on cc 8.0 (ledger ilm-h2row-bm, A100 only)
-        const int bm_hint = (h->is_cc80 && h->gen && h->gen->is_ilmlip()) ? 64 : 0;
+        // p14: 64-row tiles for the ILMLIP students on cc 8.0 (ledger ilm-h2row-bm), and on cc 9.0 (p34)
+        const int bm_hint = ilm_a100_defaults(h) ? 64 : 0;
         loup::hgemm2_f32a_row_bm(bm_hint, M, Nc, K, A, B, inv_sB, C, beta, ws, h->cublas_ws_bytes,
                                  h->gemm_stream ? h->gemm_stream : h->stream, eA_cached);
     };
@@ -2913,7 +2920,7 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
         h = new LoupHandle();
         h->device_id = device_id;
         CUDA_CHECK_THROW(cudaDeviceGetAttribute(&h->l2_bytes, cudaDevAttrL2CacheSize, device_id));
-        bool own_ext_env = false, cc80 = false;
+        bool own_ext_env = false, cc80 = false, nb_groups_env = false;
         {
             int cc_maj = 0, cc_min = 0;
             CUDA_CHECK_THROW(cudaDeviceGetAttribute(&cc_maj, cudaDevAttrComputeCapabilityMajor, device_id));
@@ -2921,6 +2928,7 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
             h->is_sm120 = (cc_maj == 12 && cc_min == 0);
             cc80 = cc_maj == 8 && cc_min == 0;
             h->is_cc80 = cc80;
+            h->is_cc90 = cc_maj == 9 && cc_min == 0;
             const bool cc89 = (cc_maj == 8 && cc_min == 9), cc86 = (cc_maj == 8 && cc_min == 6);
             const bool tuned_cc = h->is_sm120 || cc89 || cc86;
             h->own_ext = tuned_cc;
@@ -2929,7 +2937,10 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
                 own_ext_env = true;
             }
             h->nb_groups_ok = h->is_sm120 || cc80 || cc89 || cc86;  // 8.9 and 8.6: list 34 (small cells 0.90-0.98)
-            if (const char* e = std::getenv("LOUP_NB_GROUPS"); e && (e[0] == '0' || e[0] == '1')) h->nb_groups_ok = e[0] == '1';
+            if (const char* e = std::getenv("LOUP_NB_GROUPS"); e && (e[0] == '0' || e[0] == '1')) {
+                h->nb_groups_ok = e[0] == '1';
+                nb_groups_env = true;
+            }
             if (const char* e = std::getenv("LOUP_FORCE_TC"); e && e[0] == '1') h->force_tc = true;
             if (const char* e = std::getenv("LOUP_GATE_FUSE"); e && e[0] == '0') h->gate_fuse = false;
             if (const char* e = std::getenv("LOUP_GATE_FUSE_FWD"); e && e[0] == '0') h->gate_fuse_fwd = false;
@@ -2974,6 +2985,9 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
             h->gen = std::make_unique<loup::GenericModel>();
             h->gen->load(bundle);
         }
+        // p34: on cc 9.0 the ILMLIP students take the lane-group list kernels too (H200 screen of 29 November 2026:
+        // with 32 lanes and the one-pass rebuild, salt at 1 fs 0.698 of the one-thread-per-atom kernels' step)
+        if (h->is_cc90 && h->gen->is_ilmlip() && !nb_groups_env) h->nb_groups_ok = true;
         // Tensor-core GEMM implementations have failed full-model POLAR accuracy gates. Their rounding depends on
         // the operands and MMA accumulation, not a fixed multiple of FP32 error. Keep long-range models on FP32
         // until a candidate clears both accuracy and performance qualification (see gemm-tc-rounded-polar in the ledger).

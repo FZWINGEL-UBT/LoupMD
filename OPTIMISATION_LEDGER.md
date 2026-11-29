@@ -776,6 +776,8 @@ rebuilds every 12-15 steps.
 | [ilm-compact-cpa](#ilm-compact-cpa) | p33: the f32 compactions with the next 32-edge chunk's reference vectors copied into shared memory by `cp.async` while the current chunk's gathers and tests run (p13 held them in registers) | `LOUP_COMPACT_PF=3` | REJECTED (A100 only) | s18 against p33 without it: 0.993 / 0.994 / 1.003 / 1.013 against 0.978 / 0.983 / 0.990 / 0.996 (dt 1e-4), 0.991 / 0.991 / 1.000 / 1.010 against 0.983 / 0.987 / 0.991 / 0.997 (real dt); in the step the dual kernel 20.5 against 19.2 us at the same clock, and the precontract slower (n3 +10%, salt +8%). Offline `sm_80`: dual packed 40 registers, no stack, 8 KB shared (6 KB before); single 32 registers; the 47 existing `neighbors.o` functions identical on `sm_80` / `sm_90` / `sm_120` | [§9][s9] |
 | [ilm-radial-tc](#ilm-radial-tc) | The radial contraction (W g, W dg) of `pol_bwd_q16(_c2)` / `pol_fwd_q16(_c2)` on tensor cores (3xTF32 `m16n8k8`) | - | OPEN (assessed, not built; owner 29 November: not now) | estimate: water about -4 us backward, -2 us forward, about 2.5-3% of the step; several days for both kernels and both channel forms | [§9][s9] |
 | [ilm-compact-rows](#ilm-compact-rows) | The per-step compaction in another structure: several warps per neighbour row with the chunks' counts exchanged in shared memory before the stores, or no per-step compaction | - | OPEN (assessed, not built) | water's dual kernel 19.2 us, about 10% of its kernel time, at half the DRAM bandwidth; gain not estimated beyond a few us | [§9][s9] |
+| [ilm-h200-defaults](#ilm-h200-defaults) | p34: the A100's ILMLIP launch defaults (heads caps, MLP4, 64-row readout tiles, 64-thread integrator blocks, the 32-lane precontract; the lane-group list kernels at 32 lanes, the one-pass rebuild) and PDL on by default on cc 9.0 | `LOUP_NB_GROUPS`, `LOUP_NL_LANES`, `LOUP_NL_ONEPASS`, `LOUP_NVE_BLK`, `LOUP_H2ROW_BM`, `LOUP_ILMLIP_PRE_SW16`, `LOUP_LRSK_HEADS_PER_SM`, `LOUP_LRSK_MLP4`, `LOUP_PDL=0` | DEFAULT (scoped: cc 9.0; timed on an H200, not on an H100) | H200, all forced by their variables: bench sizes dt 1e-4 0.906 / 0.890 / 0.907 / 0.915, real dt 0.836 / 0.625 / 0.768 / 0.726; ~320K atoms dt 1e-4 0.861 / 0.855 / 0.869 / 0.875 (12.88 / 12.28 / 13.71 / 13.80 ns per atom-step) | [§9][s9] |
+| [ilm-h200-h2](#ilm-h200-h2) | The two-half readout GEMMs (`hgemm2f_row`) on cc 9.0 for the ILMLIP students, on top of ilm-h200-defaults | `LOUP_ILMLIP_H2_CC90=1` | REJECTED (H200) | b/a against A1D + PDL, bench sizes dt 1e-4: 1.001 / 1.027 / 1.009 / 0.993 | [§9][s9] |
 | [ilm-graph-reuse](#ilm-graph-reuse) | `06746d9`: a neighbour rebuild that the host finishes (after a pipelined step, or flagged inside a burst) keeps the MD graphs that have the device rebuild branch; it dropped all seven | - | DEFAULT (bug fix, every GPU; timed on the A100 only, capture counts on the 5060 Ti) | s19 real dt: one 500-step call 0.907 / 0.958 / 0.895 / 0.967, sustained 0.964 / 0.993 / 0.972 / 0.995, Langevin call 1.000 / 0.954 / 0.954 / 0.961; dt 1e-4 sustained 1.000 / 0.999 / 1.001 / 1.000 | [§9][s9] |
 
 Appendix entries (dated 28 November 2026, Colab A100-SXM4-40GB unless stated):
@@ -6565,3 +6567,49 @@ before the fix and none past the first call after it. s19 (A100-SXM4-40GB, A = p
 us per atom-step of one call: 0.0367 / 0.0416 / 0.0449 / 0.0405 against 0.0405 / 0.0435 / 0.0502 / 0.0419. Not timed
 on the 5060 Ti or the RTX 4000 Ada (the change removes captures and adds no work; any GPU that runs the device
 rebuild gains it).
+
+<a id="ilm-h200-defaults"></a>**ilm-h200-defaults** (DEFAULT, scoped to cc 9.0; timed on an H200, not on an H100; dated
+29 November 2026). Before p34 the ILMLIP students' launch defaults from the A100's screens applied on cc 8.0 only:
+- the heads caps 8 / 5.33 CTAs per SM and the four-warp polarisation MLP (p14);
+- the 64-row readout tiles (p3, p14);
+- 64-thread integrator blocks (p16);
+- the 32-lane precontract (p20);
+- the lane-group neighbour kernels at 32 lanes (p9, p14) with the one-pass rebuild (p12, p15).
+
+PDL (p11) was opt-in, and on cc 9.0 `nb_groups_ok` was off, so the H200 counted and filled its lists with the
+one-thread-per-atom kernels.
+
+The H200 second round (Modal, the 0.0.4 wheel, plan section "H200 second round") forced them by their variables, each
+speed line in its own process with fresh plans, one forward and one reverse pass:
+
+| b/a against the wheel's defaults | sto | salt | n3 | water |
+| --- | ---: | ---: | ---: | ---: |
+| bench sizes, dt 1e-4, sustained: A1D (launch shapes only) | 0.917 | 0.900 | 0.921 | 0.909 |
+| A1D + PDL | 0.906 | 0.890 | 0.907 | 0.915 |
+| real dt, sustained: NL80 (list kernels only) | 0.917 | 0.698 | 0.845 | 0.790 |
+| A100 (A1D + NL80) | 0.844 | 0.635 | 0.781 | 0.724 |
+| A100 + PDL | 0.836 | 0.625 | 0.768 | 0.726 |
+| ~320K atoms, dt 1e-4: A100 + PDL | 0.861 | 0.855 | 0.869 | 0.875 |
+
+PDL on top of the rest is 0.983-0.991 on sto, salt and n3 and 1.003-1.007 on water. It is on for all four: it gains
+on three, and on water it costs under 1%. With everything on (A100 + PDL + the two-half readout GEMMs) the gate passed
+11 / 11 and MD parity 8 / 8 on the H200.
+
+p34 is host code only:
+- `src/engine.cu`: `ilm_a100_defaults`, `is_cc90`, and `nb_groups_ok` set after the bundle loads, for ILMLIP
+  bundles on cc 9.0 unless `LOUP_NB_GROUPS` is set;
+- `src/ilmlip.cu`: `ilmlip_cur_dev_a100_defaults`, and the heads and MLP4 defaults;
+- `src/pdl.cuh`: PDL on unless `LOUP_PDL=0`.
+
+Every kernel launched through `pdl_launch` already waits (`griddepcontrol.wait`) before reading anything an earlier
+kernel wrote, which is why the gate passed.
+
+Other GPUs run as before. The H100 SXM shares the H200's SM count and clocks but has less memory bandwidth, so it is
+expected but not measured to gain the same. The H200 at ~320K atoms then runs 12.28 (salt) to 13.80 (water) ns per
+atom-step, 0.51-0.52 of the A100's s9 figures.
+
+<a id="ilm-h200-h2"></a>**ilm-h200-h2** (REJECTED on the H200; dated 29 November 2026). The two-half readout GEMMs
+(`hgemm2f_row`, an arithmetic change) are on for the ILMLIP students on `sm_120` and cc 8.0 / 8.6 / 8.9, and on
+cc 9.0 only with `LOUP_ILMLIP_H2_CC90=1`. In the H200 second round's screen, on top of A1D + PDL at the bench sizes
+and dt 1e-4, they read 1.001 / 1.027 / 1.009 / 0.993 (sto / salt / n3 / water). They passed the gate (11 / 11 with
+everything on), but cost salt and n3 and tie sto, so they stay off on cc 9.0. Not tried at ~320K atoms.

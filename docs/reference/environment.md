@@ -82,7 +82,7 @@ gates in that form. Most are read when an engine is made; the MD-loop switches a
 | `LOUP_GENERIC` | any | ignored (0.0.1: `0` selected the kernels specialised to MACE-OMAT-0 medium, which were retired with their switches `LOUP_SPLINE_VARIANT`, `LOUP_WPRIME_THREADS`, `LOUP_WPRIME_RCV` and `LOUP_M1_CHUNK`) | `loupmd/bundles.py` |
 | `LOUP_REORDER` | `0`, `1` | atom reordering off or on | `src/engine.cu` |
 | `LOUP_ROW_SORT` | `global` | every neighbour row sorted in global scratch, the path of rows over 4,096 edges | `src/engine.cu` |
-| `LOUP_NB_GROUPS` | `0`, `1` | the lane-group neighbour-list kernels off, or on any GPU (default: on for compute capability 12.0, 8.9, 8.6 and 8.0) | `src/engine.cu` |
+| `LOUP_NB_GROUPS` | `0`, `1` | the lane-group neighbour-list kernels off, or on any GPU (default: on for compute capability 12.0, 8.9, 8.6 and 8.0, and for ILMLIP students on 9.0) | `src/engine.cu` |
 | `LOUP_POLAR_FOLD` | `0`, `1` | MACE-POLAR-1: `0`: the unfolded SCF and electron-energy GEMMs; `1`: the fold on GPUs other than those of compute capability 12.0, 8.9, 8.6 and 8.0 | `src/polar.cu` |
 | `LOUP_CHAIN_FOLD` | `0`, `1` | `0`: whole systems of multi-layer models on the generic kernels without the skip-chain fold; `1`: the fold on GPUs other than those of compute capability 12.0, 8.9, 8.6 and 8.0 (`LOUP_TILE_FOLD=0`: not in tiled calls) | `src/generic.cu` |
 | `LOUP_SPECIES_TABLES` | `0`, `1` | `0`: layer 0's species-only GEMMs instead of the per-species tables (OMOL-0, MH-1, POLAR-1); `1`: the tables on GPUs other than those of compute capability 12.0, 8.9, 8.6 and 8.0 | `src/generic.cu` |
@@ -136,9 +136,9 @@ gates in that form. Most are read when an engine is made; the MD-loop switches a
 | `LOUP_NO_BURST_MD` | `1` | MD loop: no bursts (the flat loop's graphs of several steps between list checks, NVE and Langevin without a fixed centre of mass) | `src/engine.cu` |
 | `LOUP_BURST_STEPS` | `0` to `32` | MD loop: the steps of a burst (default 24; below 2, no bursts) | `src/engine.cu` |
 | `LOUP_FORCE_BURST_MD` | `1` | MD loop: the first burst runs whatever the displacement estimate says (tests) | `src/engine.cu` |
-| `LOUP_NVE_BLK` | `32`, `64`, `128`, `256` | MD loop: the block size of the integrator's per-atom kernels (default 64 for ILMLIP students on compute capability 8.0, else 256) | `src/engine.cu` |
-| `LOUP_NL_LANES` | `16`, `32` | neighbour list: lanes per atom of the lane-group count and fill kernels (default 32 for ILMLIP students on compute capability 8.0, else 8) | `src/engine.cu` |
-| `LOUP_NL_ONEPASS` | `0`, `1` | neighbour list: the one-pass rebuild in the MD loop's device rebuild off or on (default on for ILMLIP students on compute capability 8.0) | `src/engine.cu` |
+| `LOUP_NVE_BLK` | `32`, `64`, `128`, `256` | MD loop: the block size of the integrator's per-atom kernels (default 64 for ILMLIP students on compute capability 8.0 and 9.0, else 256) | `src/engine.cu` |
+| `LOUP_NL_LANES` | `16`, `32` | neighbour list: lanes per atom of the lane-group count and fill kernels (default 32 for ILMLIP students on compute capability 8.0 and 9.0, else 8) | `src/engine.cu` |
+| `LOUP_NL_ONEPASS` | `0`, `1` | neighbour list: the one-pass rebuild in the MD loop's device rebuild off or on (default on for ILMLIP students on compute capability 8.0 and 9.0) | `src/engine.cu` |
 | `LOUP_NL_ONEPASS_CHECK` | `1` | neighbour list: after a host-driven rebuild, the one-pass kernels run again into scratch and are compared bit for bit with the list | `src/engine.cu` |
 | `LOUP_D3_KSUM` | `direct` | D3 split sum: the direct k sum instead of the mesh | `src/dispersion/d3_pair.cu` |
 | `LOUP_D3_PME_ORDER` | `4`, `5`, `6`, `8` | D3 mesh: the B-spline order | `src/dispersion/d3_pair.cu` |
@@ -163,20 +163,20 @@ gates in that form. Most are read when an engine is made; the MD-loop switches a
 | `LOUP_ILMLIP_NO_NODE_H2` | `1` | ILMLIP students: the node GEMMs off the two-half kernel (the readout keeps it) | `src/ilmlip.cu` |
 | `LOUP_ILMLIP_RO_FUSE`, `LOUP_ILMLIP_RO_FULL` | `0`; `0`, `2`, `3` | ILMLIP students' readout: no fused kernels; no fully fused form, `2` the single fused kernel forced, `3` the split form forced | `src/ilmlip.cu` |
 | `LOUP_LRSK_RO2_FUSE` | `0`, `1`, `2` | FastLR-SK students' two-layer readout of width 64: `0` unfused, `2` fused at any size (default: fused up to 4,608 atoms) | `src/ilmlip.cu` |
-| `LOUP_ILMLIP_L1_SW16`, `LOUP_ILMLIP_PRE_SW16` | `0`, `1` | ILMLIP students' layer 1: `0` the 32-lane forms of the edge forward and of the precontracted backward instead of the 16-lane ones; the backward's default is 16 lanes, 32 on compute capability 8.0, and `LOUP_ILMLIP_L1_SW16` sets it when `LOUP_ILMLIP_PRE_SW16` is unset; `LOUP_ILMLIP_PRE_SW16=1` takes 16 lanes for `lmax` 3 too | `src/ilmlip.cu` |
+| `LOUP_ILMLIP_L1_SW16`, `LOUP_ILMLIP_PRE_SW16` | `0`, `1` | ILMLIP students' layer 1: `0` the 32-lane forms of the edge forward and of the precontracted backward instead of the 16-lane ones; the backward's default is 16 lanes, 32 on compute capability 8.0 and 9.0, and `LOUP_ILMLIP_L1_SW16` sets it when `LOUP_ILMLIP_PRE_SW16` is unset; `LOUP_ILMLIP_PRE_SW16=1` takes 16 lanes for `lmax` 3 too | `src/ilmlip.cu` |
 | `LOUP_ILMLIP_L2_SENDER` | `0` | ILMLIP students' layer 2: the receiver-side edge backward instead of the sender-side one (which runs only without ghost atoms) | `src/ilmlip.cu` |
 | `LOUP_ILMLIP_NO_LF2_FAST` | `1` | ILMLIP students: the general node and layer-2 kernels instead of the fast `lf2` forms | `src/ilmlip.cu` |
 | `LOUP_ILMLIP_NO_COMPACT`, `LOUP_ILMLIP_NO_F32_COMPACT` | `1` | ILMLIP students: every listed edge instead of the compacted active edges (r < r_max); the compaction without the FP32 displacement deltas | `src/engine.cu` |
 | `LOUP_ILMLIP_PACK_VS` | `0` | ILMLIP students: compacted edges with a separate sender array instead of the sender packed with the edge vector | `src/engine.cu` |
 | `LOUP_COMPACT_PF`, `LOUP_COMPACT_L2` | `1`, `2` | ILMLIP edge compaction: the prefetching kernels; the reference vectors' loads with an L2 policy (screens p13 and p22, both rejected) | `src/engine.cu` |
 | `LOUP_LRSK_Q16`, `LOUP_LRSK_Q32` | `0`; `1` | FastLR-SK polarisation forward: `0` without the 16-lane multipole kernel; `1` the 32-lane form (rejected on the A100, ledger `ilm-q32`) | `src/ilmlip_lrsk_fast.cu` |
-| `LOUP_LRSK_HEADS_PER_SM` | `a` or `a,b` | FastLR-SK heads kernels: at most `a` blocks per multiprocessor with small staged tables and `b` with large ones (default on compute capability 8.0: 8 and 5.33) | `src/ilmlip.cu` |
+| `LOUP_LRSK_HEADS_PER_SM` | `a` or `a,b` | FastLR-SK heads kernels: at most `a` blocks per multiprocessor with small staged tables and `b` with large ones (default on compute capability 8.0 and 9.0: 8 and 5.33) | `src/ilmlip.cu` |
 | `LOUP_LRSK_HEADS_SMEM` | `0` | FastLR-SK heads kernels without shared-memory staging (rejected on the A100, ledger `ilm-heads-no-smem`) | `src/ilmlip_lrsk_fast.cu` |
-| `LOUP_LRSK_MLP4` | `0`, `1` | FastLR-SK polarisation MLP on four warps off or on (default on for compute capability 8.0) | `src/ilmlip.cu` |
+| `LOUP_LRSK_MLP4` | `0`, `1` | FastLR-SK polarisation MLP on four warps off or on (default on for compute capability 8.0 and 9.0) | `src/ilmlip.cu` |
 | `LOUP_P29_FWD_HOIST` | `1` | FastLR-SK layer-1 node forward (four-message form, compute capability 8.0 and 9.0): the feature-scale loads with the A loads (rejected on the A100, ledger `ilm-node-lf1`) | `src/ilmlip_lrsk_fast.cu` |
 | `LOUP_ZBL_STREAM` | `1` | ILMLIP students' ZBL repulsion on its own stream instead of inline on the main one | `src/ilmlip.cu` |
 | `LOUP_ZBL_PER_SM` | number | ILMLIP students' ZBL kernel: at most that many blocks per multiprocessor | `src/ilmlip.cu` |
-| `LOUP_PDL` | `1` | ILMLIP students on compute capability 9.0: the per-step kernels launched with programmatic dependent launch, so each one's start and weight staging overlap the previous kernel's last wave (screen p11, not yet measured on an H100) | `src/pdl.cuh` |
+| `LOUP_PDL` | `0`, `1` | ILMLIP students on compute capability 9.0: the per-step kernels launched with programmatic dependent launch, so each one's start and weight staging overlap the previous kernel's last wave (default on; `0` gives plain launches; timed on an H200, not on an H100) | `src/pdl.cuh` |
 | `LOUP_H2_SPLITK_KPS`, `LOUP_H2ROW_BM` | `1` to `4`; `32`, `64`, `128` | the per-row two-half GEMM: the fewest K steps per split-K slice (default 4); the row tile forced | `src/hgemm2.cu` |
 | `LOUP_FT_PROFILE` | `1` | FastLR-SK training library: prints the phase times of two training steps (the eighth and ninth) | `src/train/lrsk/lrsk_full_train.cu` |
 | `LOUPMD_EXPORT_FASTMACE` | path to a FastMACE checkout | the exporter takes its names from that checkout instead of the vendored copy | `loupmd/export/_fastmace.py` |

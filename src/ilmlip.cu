@@ -666,13 +666,14 @@ __global__ void __launch_bounds__(128) ilmlip_zbl_bwd_kernel(
 constexpr int kC1Pad = 160;
 // p25: the row stride (zj * NB + k) of the padded C1 copy the precontract Phase 1b reads on cc 8.0 / 9.0
 constexpr int kPreQP = 32;
-// p20: whether the current device is an A100 (cc 8.0), for launch defaults chosen on its screens
-static bool ilmlip_cur_dev_cc80() {
+// p20 / p34: whether the current device takes the launch defaults chosen on the A100's screens: cc 8.0, and cc 9.0
+// (H100 / H200) since the H200 screen of 29 November 2026 (ledger ilm-h200-defaults)
+static bool ilmlip_cur_dev_a100_defaults() {
     int dev = 0, ma = 0, mi = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) return false;
     if (cudaDeviceGetAttribute(&ma, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) return false;
     if (cudaDeviceGetAttribute(&mi, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess) return false;
-    return ma == 8 && mi == 0;
+    return (ma == 8 && mi == 0) || (ma == 9 && mi == 0);
 }
 // p25: whether the current device runs the cc 8.0 / 9.0 device code (A100 / H100)
 static bool ilmlip_cur_dev_big() {
@@ -8091,12 +8092,13 @@ void IlmlipModel::load(const Bundle& b) {
                 b = (end && *end == ',') ? std::strtod(end + 1, nullptr) : a;
             };
             // p14: the A100's (cc 8.0) defaults, heads 8 / 5.33 CTAs per SM and the four-warp polarisation MLP
-            // (ledger ilm-heads-per-sm, ilm-mlp4; A100 only); the variables override on any GPU
+            // (ledger ilm-heads-per-sm, ilm-mlp4), also on cc 9.0 (p34, ledger ilm-h200-defaults); the variables
+            // override on any GPU
             int cc_maj = 0, cc_min = 0;
             cudaDeviceGetAttribute(&cc_maj, cudaDevAttrComputeCapabilityMajor, dev);
             cudaDeviceGetAttribute(&cc_min, cudaDevAttrComputeCapabilityMinor, dev);
-            const bool cc80 = cc_maj == 8 && cc_min == 0;
-            if (cc80) {
+            const bool a100_defaults = (cc_maj == 8 && cc_min == 0) || (cc_maj == 9 && cc_min == 0);
+            if (a100_defaults) {
                 heads_cap_small_ = std::max(1u, (unsigned)std::lround(8.0 * sms));
                 heads_cap_large_ = std::max(1u, (unsigned)std::lround(5.33 * sms));
                 pol_mlp4_ = true;
@@ -11409,9 +11411,9 @@ void IlmlipModel::record(const GenericPassInputs& in) {
         if (use_f32_forces) used_f32_forces = true;
         const char* sw16_env = std::getenv("LOUP_ILMLIP_L1_SW16");
         const char* pre16_env = std::getenv("LOUP_ILMLIP_PRE_SW16");
-        // p20: with neither variable set, 32 lanes on the A100 (cc 8.0; screen s7), 16 elsewhere
+        // p20: with neither variable set, 32 lanes on the A100 (cc 8.0; screen s7) and on cc 9.0 (p34), 16 elsewhere
         const bool allow_pre_sw16 = pre16_env ? (pre16_env[0] != '0')
-                                  : sw16_env ? (sw16_env[0] != '0') : !ilmlip_cur_dev_cc80();
+                                  : sw16_env ? (sw16_env[0] != '0') : !ilmlip_cur_dev_a100_defaults();
         const bool force_pre_l3_sw16 = (pre16_env && pre16_env[0] == '1');
         const bool pack_vs_pre = (in.act_senders == nullptr);
         // p25: the padded C1 copy and the gA pad on a cc 8.0 / 9.0 device (its device code reads them); p26: 20
