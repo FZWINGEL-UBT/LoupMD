@@ -664,6 +664,8 @@ __global__ void __launch_bounds__(128) ilmlip_zbl_bwd_kernel(
 #endif
 // p23: the column stride of the padded C1 copy the sum-swap contraction reads on cc 8.0 / 9.0
 constexpr int kC1Pad = 160;
+// p25: the row stride (zj * NB + k) of the padded C1 copy the precontract Phase 1b reads on cc 8.0 / 9.0
+constexpr int kPreQP = 32;
 // p20: whether the current device is an A100 (cc 8.0), for launch defaults chosen on its screens
 static bool ilmlip_cur_dev_cc80() {
     int dev = 0, ma = 0, mi = 0;
@@ -671,6 +673,18 @@ static bool ilmlip_cur_dev_cc80() {
     if (cudaDeviceGetAttribute(&ma, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) return false;
     if (cudaDeviceGetAttribute(&mi, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess) return false;
     return ma == 8 && mi == 0;
+}
+// p25: whether the current device runs the cc 8.0 / 9.0 device code (A100 / H100)
+static bool ilmlip_cur_dev_big() {
+#if defined(LOUP_P25_ANYDEV) && LOUP_P25_ANYDEV
+    return true;
+#else
+    int dev = 0, ma = 0, mi = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) return false;
+    if (cudaDeviceGetAttribute(&ma, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) return false;
+    if (cudaDeviceGetAttribute(&mi, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess) return false;
+    return (ma == 8 || ma == 9) && mi == 0;
+#endif
 }
 // p19: the sum-swap kernels' edge accumulation in runs of equal sender species (A100 / H100)
 #ifndef LOUP_P19_RUNS
@@ -6512,7 +6526,8 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
     const double* __restrict__ rs_pair, const double* __restrict__ zz_pair, const double* __restrict__ au_pair,
     const float* __restrict__ w_zbl,
     CPtr4 A1, CPtr4 dA1, const float* __restrict__ f0_arr, const float* __restrict__ df0_bf,
-    double* __restrict__ forces, float* __restrict__ forces_f32, double* __restrict__ virial) {
+    double* __restrict__ forces, float* __restrict__ forces_f32, double* __restrict__ virial,
+    const float* __restrict__ C1q, int gpad) {  // p25: [S, 64, kPreQP]; gpad zero floats after each gA
     ::loup::pdl_trigger();  // p11
     using FT = typename std::conditional<F32_F, float, double>::type;
     constexpr int APB = 128 / SW;
@@ -6544,7 +6559,11 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
 
     // Phase 1a: FUSED f0 gate backward directly into s_gA1[wid] (skips ilmlip_gate_bwd_kernel & DRAM round-trip!)
     float* s_Gt_w = s_Gt_all + (size_t)wid * S * GT_STRIDE;
+#if LOUP_ON_BIG
+    float* gA = s_gA1_all + (size_t)wid * (ga_stride + gpad);  // p25
+#else
     float* gA = s_gA1_all + (size_t)wid * ga_stride;
+#endif
     float dot_lane = 0.0f;
     const float* pA0 = A1.p[0] + (int64_t)i * nl0;
     const float* pd0 = dA1.p[0] + (int64_t)i * nl0;
@@ -6625,6 +6644,9 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
             for (int idx = lane; idx < 7 * nl3; idx += SW) gA[ga3 + idx] = fmaf(f0_i, pd3[idx], -sc * pA3[idx]);
         }
     }
+#if LOUP_ON_BIG
+    if (gpad >= 16 && lane < 16) gA[ga_stride + lane] = 0.0f;  // p25: where Phase 1b's reads past the last block land
+#endif
     __syncwarp(smask);
 
     // Phase 1b: ZERO-SHUFFLE contraction! Subwarp lane p = zj*NB + k (< S*NB <= 64) computes its full N_SH row!
@@ -6632,6 +6654,73 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
     // p7 (A100 / H100): fully unrolled contraction loops when the channel counts fit the caps
     const bool p7b = (LOUP_ON_BIG && LOUP_P7_PRE) && nl0 >= 1 && nl0 <= 24 && nl1 >= 1 && nl1 <= 16 &&
                      nl2 >= 1 && nl2 <= 16 && (LMAX != 3 || (nl3 >= 1 && nl3 <= 8));
+#if LOUP_ON_BIG
+    // p25 (A100 / H100): C1 from the padded copy C1q (immediate offsets, no clamped index); gA read past each
+    // block's channels, where the copy is zero (adds +0; the real terms keep their FMA order)
+    const bool p25 = p7b && C1q != nullptr && gpad >= 16 && snb <= kPreQP;
+    if (p25) {
+        for (int p = lane; p < snb; p += SW) {
+            const float* Cq = C1q + (int64_t)z_i * (64 * kPreQP) + p;
+            float s0 = 0.0f;
+            #pragma unroll
+            for (int c = 0; c < 24; ++c) s0 = fmaf(gA[c], __ldg(Cq + c * kPreQP), s0);
+            const float* s1g0 = gA + ga1 + 0 * nl1;
+            const float* s1g1 = gA + ga1 + 1 * nl1;
+            const float* s1g2 = gA + ga1 + 2 * nl1;
+            float s1_0 = 0.0f, s1_1 = 0.0f, s1_2 = 0.0f;
+            #pragma unroll
+            for (int c = 0; c < 16; ++c) {
+                const float cv = __ldg(Cq + (24 + c) * kPreQP);
+                s1_0 = fmaf(s1g0[c], cv, s1_0);
+                s1_1 = fmaf(s1g1[c], cv, s1_1);
+                s1_2 = fmaf(s1g2[c], cv, s1_2);
+            }
+            const float* s2g0 = gA + ga2 + 0 * nl2;
+            const float* s2g1 = gA + ga2 + 1 * nl2;
+            const float* s2g2 = gA + ga2 + 2 * nl2;
+            const float* s2g3 = gA + ga2 + 3 * nl2;
+            const float* s2g4 = gA + ga2 + 4 * nl2;
+            float s2_0 = 0.0f, s2_1 = 0.0f, s2_2 = 0.0f, s2_3 = 0.0f, s2_4 = 0.0f;
+            #pragma unroll
+            for (int c = 0; c < 16; ++c) {
+                const float cv = __ldg(Cq + (40 + c) * kPreQP);
+                s2_0 = fmaf(s2g0[c], cv, s2_0);
+                s2_1 = fmaf(s2g1[c], cv, s2_1);
+                s2_2 = fmaf(s2g2[c], cv, s2_2);
+                s2_3 = fmaf(s2g3[c], cv, s2_3);
+                s2_4 = fmaf(s2g4[c], cv, s2_4);
+            }
+            const int zj = p / NB;
+            const int k  = p - zj * NB;
+            float* row = s_Gt_w + zj * GT_STRIDE + k * K_ROW_STRIDE;
+            row[0] = s0;
+            row[1] = s1_0; row[2] = s1_1; row[3] = s1_2;
+            row[4] = s2_0; row[5] = s2_1; row[6] = s2_2; row[7] = s2_3; row[8] = s2_4;
+            if constexpr (LMAX == 3) {
+                const float* s3g0 = gA + ga3 + 0 * nl3;
+                const float* s3g1 = gA + ga3 + 1 * nl3;
+                const float* s3g2 = gA + ga3 + 2 * nl3;
+                const float* s3g3 = gA + ga3 + 3 * nl3;
+                const float* s3g4 = gA + ga3 + 4 * nl3;
+                const float* s3g5 = gA + ga3 + 5 * nl3;
+                const float* s3g6 = gA + ga3 + 6 * nl3;
+                float s3_0 = 0.0f, s3_1 = 0.0f, s3_2 = 0.0f, s3_3 = 0.0f, s3_4 = 0.0f, s3_5 = 0.0f, s3_6 = 0.0f;
+                #pragma unroll
+                for (int c = 0; c < 8; ++c) {
+                    const float cv = __ldg(Cq + (56 + c) * kPreQP);
+                    s3_0 = fmaf(s3g0[c], cv, s3_0);
+                    s3_1 = fmaf(s3g1[c], cv, s3_1);
+                    s3_2 = fmaf(s3g2[c], cv, s3_2);
+                    s3_3 = fmaf(s3g3[c], cv, s3_3);
+                    s3_4 = fmaf(s3g4[c], cv, s3_4);
+                    s3_5 = fmaf(s3g5[c], cv, s3_5);
+                    s3_6 = fmaf(s3g6[c], cv, s3_6);
+                }
+                row[9] = s3_0; row[10] = s3_1; row[11] = s3_2; row[12] = s3_3; row[13] = s3_4; row[14] = s3_5; row[15] = s3_6;
+            }
+        }
+    } else
+#endif
     for (int p = lane; p < snb; p += SW) {
         const float* C_zi = C1_zick + (int64_t)z_i * n_tot1 * snb + p;
         float s0 = 0.0f;
@@ -7477,6 +7566,7 @@ void IlmlipModel::free_model() {
     for (void* p : model_allocs_) cudaFree(p);
     model_allocs_.clear();
     d_C1_ = d_C1_zick_ = d_C2_ = d_Cbf_ = nullptr;
+    d_C1q_ = nullptr;
     d_C1p_ = nullptr;
     d_rs_pair_ = d_zz_pair_ = d_au_pair_ = nullptr;
     d_rs_pair_f32_ = nullptr;
@@ -7691,6 +7781,22 @@ void IlmlipModel::load(const Bundle& b) {
                         c1_zick[((size_t)zi * n_tot1_ + c) * snb + zj * n_base_ + k] =
                             c1_src[((size_t)(zi * S_ + zj) * n_tot1_ + c) * n_base_ + k];
         d_C1_zick_ = upload_vec(model_allocs_, c1_zick);
+        // p25: [S, 64, kPreQP], C1_zick with its column blocks at 0 / 24 / 40 / 56 and its rows (zj, k) at a
+        // stride of kPreQP, zero elsewhere (the precontract Phase 1b on cc 8.0 / 9.0; the p7 caps)
+        const bool q_fit = snb <= kPreQP && lmax_ >= 2 && lmax_ <= 3 && n_l_[0] >= 1 && n_l_[0] <= 24 &&
+                           n_l_[1] >= 1 && n_l_[1] <= 16 && n_l_[2] >= 1 && n_l_[2] <= 16 &&
+                           (lmax_ < 3 || (n_l_[3] >= 1 && n_l_[3] <= 8));
+        if (q_fit) {
+            const int qofs[4] = {0, 24, 40, 56};
+            std::vector<float> c1q((size_t)S_ * 64 * kPreQP, 0.0f);
+            for (int zi = 0; zi < S_; ++zi)
+                for (int l = 0; l <= lmax_; ++l)
+                    for (int c = 0; c < n_l_[l]; ++c)
+                        for (int pp = 0; pp < snb; ++pp)
+                            c1q[((size_t)zi * 64 + qofs[l] + c) * kPreQP + pp] =
+                                c1_zick[((size_t)zi * n_tot1_ + l1_off_[l] + c) * snb + pp];
+            d_C1q_ = upload_vec(model_allocs_, c1q);
+        }
     }
     if (has_l2_) {
         d_C2_ = upload_radial_T("C2_eff", (lfeat2_ + 1) * n_msg_, n_base2_);
@@ -11293,13 +11399,15 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                                   : sw16_env ? (sw16_env[0] != '0') : !ilmlip_cur_dev_cc80();
         const bool force_pre_l3_sw16 = (pre16_env && pre16_env[0] == '1');
         const bool pack_vs_pre = (in.act_senders == nullptr);
+        // p25: the padded C1 copy and the gA pad on a cc 8.0 / 9.0 device (its device code reads them)
+        const int pre_gpad = (d_C1q_ != nullptr && ilmlip_cur_dev_big()) ? 16 : 0;
         auto launch_l1_pre = [&](auto lm_tag, auto nb_tag, auto st_tag, auto f32_tag) {
             constexpr int LM = decltype(lm_tag)::value;
             constexpr int NB = decltype(nb_tag)::value;
             constexpr bool ST = decltype(st_tag)::value;
             constexpr bool F32 = decltype(f32_tag)::value;
             constexpr int GT_STR = (LM == 3) ? (NB * 16 + 4) : (NB * 12 + 4);
-            const int ga_str = n_l_[0] + 3 * n_l_[1] + 5 * n_l_[2] + (LM == 3 ? 7 * n_l_[3] : 0);
+            const int ga_str = n_l_[0] + 3 * n_l_[1] + 5 * n_l_[2] + (LM == 3 ? 7 * n_l_[3] : 0) + pre_gpad;
             const size_t pre_smem_16 = (size_t)8 * ((size_t)S_ * GT_STR + ga_str) * sizeof(float);
             if constexpr (LM == 2 || (LM == 3 && (NB == 8 || NB == 12))) {
                 const bool want16 = (LM == 2) ? allow_pre_sw16 : force_pre_l3_sw16;
@@ -11313,7 +11421,8 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                                 N, S_, n_tot1_, nl4, l1off4, inv_rmax, inv_d1_ak,
                                 in.act_row_ptr, row_end1, nullptr, in.act_vec_len, in.species, nullptr, d_C1_zick_,
                                 nullptr, nullptr, nullptr, nullptr,
-                                cA1, cdA1, d_f0_, (has_l2_ && remove_backflow_) ? d_df0_bf_ : nullptr, in.forces, d_forces_f32_, in.virial);
+                                cA1, cdA1, d_f0_, (has_l2_ && remove_backflow_) ? d_df0_bf_ : nullptr, in.forces, d_forces_f32_, in.virial,
+                d_C1q_, pre_gpad);
                             return;
                         }
                     }
@@ -11324,7 +11433,8 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                         N, S_, n_tot1_, nl4, l1off4, inv_rmax, inv_d1_ak,
                         in.act_row_ptr, row_end1, in.act_senders, in.act_vec_len, in.species, nullptr, d_C1_zick_,
                         nullptr, nullptr, nullptr, nullptr,
-                        cA1, cdA1, d_f0_, (has_l2_ && remove_backflow_) ? d_df0_bf_ : nullptr, in.forces, d_forces_f32_, in.virial);
+                        cA1, cdA1, d_f0_, (has_l2_ && remove_backflow_) ? d_df0_bf_ : nullptr, in.forces, d_forces_f32_, in.virial,
+                d_C1q_, pre_gpad);
                     return;
                 }
             }
@@ -11336,7 +11446,8 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                         N, S_, n_tot1_, nl4, l1off4, inv_rmax, inv_d1_ak,
                         in.act_row_ptr, row_end1, nullptr, in.act_vec_len, in.species, nullptr, d_C1_zick_,
                         nullptr, nullptr, nullptr, nullptr,
-                        cA1, cdA1, d_f0_, (has_l2_ && remove_backflow_) ? d_df0_bf_ : nullptr, in.forces, d_forces_f32_, in.virial);
+                        cA1, cdA1, d_f0_, (has_l2_ && remove_backflow_) ? d_df0_bf_ : nullptr, in.forces, d_forces_f32_, in.virial,
+                d_C1q_, pre_gpad);
                     return;
                 }
             }
@@ -11345,7 +11456,8 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                 N, S_, n_tot1_, nl4, l1off4, inv_rmax, inv_d1_ak,
                 in.act_row_ptr, row_end1, in.act_senders, in.act_vec_len, in.species, nullptr, d_C1_zick_,
                 nullptr, nullptr, nullptr, nullptr,
-                cA1, cdA1, d_f0_, (has_l2_ && remove_backflow_) ? d_df0_bf_ : nullptr, in.forces, d_forces_f32_, in.virial);
+                cA1, cdA1, d_f0_, (has_l2_ && remove_backflow_) ? d_df0_bf_ : nullptr, in.forces, d_forces_f32_, in.virial,
+                d_C1q_, pre_gpad);
         };
         auto disp_f32 = [&](auto lm_tag, auto nb_tag, auto st_tag) {
             if (use_f32_forces) launch_l1_pre(lm_tag, nb_tag, st_tag, std::true_type{});
