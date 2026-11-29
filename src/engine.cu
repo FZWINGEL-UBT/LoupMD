@@ -77,6 +77,9 @@ __global__ void fill_neighbors_kernel(int N, int S, CellMat64 cell, int nx, int 
                                       uint32_t* __restrict__ sort_keys, const int* __restrict__ go);
 void launch_count_neighbors_w(int lanes, int grid, int blk, cudaStream_t st, int N, CellMat64 cell, int nx, int ny, int nz, int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32, const double* pos_wrapped, const int* atom_bin, const int* bin_offsets, const int* bin_atom_id, const double* bin_pos, const float4* bin_pos_f32, int* deg);
 void launch_fill_neighbors_w(int lanes, int grid, int blk, size_t smem, cudaStream_t st, int N, int S, CellMat64 cell, int nx, int ny, int nz, int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32, const double* pos_wrapped, const int* atom_wrap, const int* species, const int* atom_bin, const int* bin_offsets, const int* bin_atom_id, const double* bin_pos, const float4* bin_pos_f32, const int* bin_wrap, const int* bin_sp, const int* row_ptr, int* tmp_snd, int* tmp_shifts, uint32_t* sort_keys, const int* go);
+void launch_fill1_neighbors(int lanes, int grid, cudaStream_t st, int N, int S, CellMat64 cell, int nx, int ny, int nz, int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32, const double* pos_wrapped, const int* species, const int* atom_bin, const int* bin_offsets, const int* bin_atom_id, const double* bin_pos, const float4* bin_pos_f32, const int* bin_sp, int stride, unsigned long long* keys, int* deg);  // p12
+void launch_sort_gather_rows1(int N, int threads, size_t smem, cudaStream_t st, CellMat64 cell, int nx, int ny, int nz, int rx, int ry, int rz, int stride, const int* row_ptr, const unsigned long long* keys, const int* atom_bin, const int* atom_wrap, const int* bin_atom_id, const int* bin_wrap, const int* species, const double* pos64, int* senders, double* shift_cart, char4* cell_codes, float4* ref_vec_snd, int* order_err, const int* go);  // p12
+void launch_nl_cmp(int N, int E, cudaStream_t st, const int* row_ptr, const int* deg, const int* s1, const int* s2, const double* c1, const double* c2, const float4* r1, const float4* r2, const char4* k1, const char4* k2, unsigned int* bad);  // p12
 __global__ void count_neighbors_scalar_kernel(int N, CellMat64 cell, int nx, int ny, int nz,
                                               int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32,
                                               const double* __restrict__ pos_wrapped, const int* __restrict__ atom_bin,
@@ -1123,6 +1126,8 @@ struct LoupHandle {
     int* d_tmp_snd = nullptr;
     int* d_tmp_shifts = nullptr;
     uint32_t* d_sort_keys = nullptr;
+    unsigned long long* d_nl_keys = nullptr;  // p12: the one-pass rebuild's padded rows (N x stride keys)
+    size_t nl_keys_bytes = 0;
     float4* d_act_vec_len = nullptr;
     int* d_act_senders = nullptr;
     int* d_act_receivers = nullptr;
@@ -1331,6 +1336,7 @@ struct LoupHandle {
         freep(d_bin_counts); freep(d_bin_offsets); freep(d_bin_cursor);
         freep(d_bin_atom_id); freep(d_bin_pos); freep(d_bin_pos_f32); freep(d_bin_wrap); freep(d_bin_sp);
         freep(d_deg); freep(d_edge_total); freep(d_row_ptr); freep(d_cub_tmp); cub_tmp_bytes = 0;
+        freep(d_nl_keys); nl_keys_bytes = 0;  // p12
         freep(d_act_deg); freep(d_act_row_ptr);
 
         freep(d_senders); freep(d_shift_cart); freep(d_ref_vec_snd);
@@ -1879,6 +1885,7 @@ struct NlGeom {
     int nx, ny, nz, n_bins, rx, ry, rz, gridN, gridNT, NT, blkN, gridNb;
     bool nb_groups;
     int nb_lanes;  // p9: lanes per atom of the lane-group kernels (8, 16, 32)
+    int nb_lanes1;  // p12: lanes per atom of the one-pass fill (8, 16, 32; LOUP_NL_LANES)
     size_t nb_smem;
     double r_list2;
     float r_lo2_f32, r_hi2_f32;
@@ -1922,6 +1929,7 @@ static NlGeom nl_geom(const LoupHandle* h) {
         return (v == 16 || v == 32) ? v : 0;
     }();
     g.nb_lanes = nl_lanes_env ? nl_lanes_env : loup::kNeighborLanes;
+    g.nb_lanes1 = g.nb_lanes;
     g.nb_smem = (size_t)(128 / g.nb_lanes) * nscan * sizeof(int);
     g.nb_groups = h->nb_groups_ok && g.nb_smem <= 48 * 1024;
     if (!g.nb_groups) g.nb_lanes = loup::kNeighborLanes;
@@ -1951,7 +1959,7 @@ static int nl_bin(LoupHandle* h, const NlGeom& g) {
 
 // Bin offsets and slots, neighbour counts, row_ptr (edge count in row_ptr[N]) and the longest row. No host round
 // trip (d_cub_tmp must hold nl_cub_bytes), so run_md_loop captures it.
-static int nl_count(LoupHandle* h, const NlGeom& g) {
+static int nl_count(LoupHandle* h, const NlGeom& g, int stride1 = 0, unsigned long long* keys1 = nullptr) {
     const int N = h->N;
     size_t scan_bytes = h->cub_tmp_bytes;
     cub::DeviceScan::ExclusiveSum(h->d_cub_tmp, scan_bytes, h->d_bin_counts, h->d_bin_offsets, g.n_bins + 1, h->stream);
@@ -1959,7 +1967,13 @@ static int nl_count(LoupHandle* h, const NlGeom& g) {
     loup::scatter_bins_kernel<<<g.gridNT, kNlBlk, 0, h->stream>>>(
         g.NT, h->d_pos_wrapped, h->d_atom_wrap, h->d_species, h->d_atom_bin, h->d_bin_cursor,
         h->d_bin_atom_id, h->d_bin_pos, h->d_bin_pos_f32, h->d_bin_wrap, h->d_bin_sp);
-    if (g.nb_groups && g.nb_lanes != loup::kNeighborLanes) {
+    if (stride1 > 0) {
+        // p12: the one-pass fill writes the padded rows and the degrees (no separate count)
+        loup::launch_fill1_neighbors(g.nb_lanes1, (int)(((int64_t)N * g.nb_lanes1 + 127) / 128), h->stream,
+            N, h->n_species(), h->cell, g.nx, g.ny, g.nz, g.rx, g.ry, g.rz, g.r_list2, g.r_lo2_f32, g.r_hi2_f32,
+            h->d_pos_wrapped, h->d_species, h->d_atom_bin, h->d_bin_offsets, h->d_bin_atom_id, h->d_bin_pos,
+            h->d_bin_pos_f32, h->d_bin_sp, stride1, keys1, h->d_deg);
+    } else if (g.nb_groups && g.nb_lanes != loup::kNeighborLanes) {
         loup::launch_count_neighbors_w(g.nb_lanes, g.gridNb, g.blkN, h->stream,
             N, h->cell, g.nx, g.ny, g.nz, g.rx, g.ry, g.rz, g.r_list2, g.r_lo2_f32, g.r_hi2_f32, h->d_pos_wrapped,
             h->d_atom_bin, h->d_bin_offsets, h->d_bin_atom_id, h->d_bin_pos, h->d_bin_pos_f32, h->d_deg);
@@ -2023,6 +2037,98 @@ static int nl_fill(LoupHandle* h, const NlGeom& g, int P, const int* go = nullpt
             h->d_senders, h->d_shift_cart, codes_out, h->d_ref_vec_snd, h->d_order_err,
             reinterpret_cast<unsigned long long*>(h->d_act_vec_len));
     return 0;
+}
+
+// p12 (LOUP_NL_ONEPASS=1): the one-pass rebuild in the MD step graph's rebuild branch: nl_count(stride1, keys) fills
+// padded rows of stride1 keys per atom and the degrees in one scan; the gate bounds the rows by stride1; nl_sort1 sorts
+// and gathers them (rows bit-identical to nl_fill's). The host-driven rebuild keeps nl_count + nl_fill.
+static bool nl_onepass_on() {
+    static const bool v = [] {
+        const char* e = std::getenv("LOUP_NL_ONEPASS");
+        return e && e[0] == '1';
+    }();
+    return v;
+}
+static bool nl_onepass_fits(const LoupHandle* h, const NlGeom& g, int P, int stride1) {
+    const int nscan = (2 * g.rx + 1) * (2 * g.ry + 1) * (2 * g.rz + 1);
+    return nscan <= 1024 && g.NT <= (1 << 22) && P <= 4096 && stride1 <= P && !h->ovr.row_sort_global &&
+           (size_t)h->N * stride1 * sizeof(unsigned long long) <= ((size_t)512 << 20);
+}
+static int ensure_nl_keys(LoupHandle* h, size_t bytes) {
+    if (bytes <= h->nl_keys_bytes) return 0;
+    if (h->d_nl_keys) cudaFree(h->d_nl_keys);
+    h->d_nl_keys = nullptr;
+    h->nl_keys_bytes = 0;
+    if (cudaMalloc(&h->d_nl_keys, bytes) != cudaSuccess) {
+        (void)cudaGetLastError();
+        h->d_nl_keys = nullptr;
+        return -1;
+    }
+    h->nl_keys_bytes = bytes;
+    return 0;
+}
+static int nl_sort1(LoupHandle* h, const NlGeom& g, int P, int stride1, unsigned long long* keys, int* senders,
+                    double* shift_cart, char4* codes, float4* ref_vec, int* order_err, const int* go) {
+    const int threads = std::min(256, std::max(32, P / 2));
+    loup::launch_sort_gather_rows1(h->N, threads, P * sizeof(unsigned long long), h->stream, h->cell, g.nx, g.ny, g.nz,
+                                   g.rx, g.ry, g.rz, stride1, h->d_row_ptr, keys, h->d_atom_bin, h->d_atom_wrap,
+                                   h->d_bin_atom_id, h->d_bin_wrap, h->d_species, h->d_pos64, senders, shift_cart, codes,
+                                   ref_vec, order_err, go);
+    return 0;
+}
+// LOUP_NL_ONEPASS_CHECK=1: after a host-driven rebuild (its bins and rows in place), the one-pass kernels again into
+// scratch, compared bit for bit with the list just built.
+static void nl_onepass_check(LoupHandle* h, const NlGeom& g, int max_deg) {
+    static const bool on = [] {
+        const char* e = std::getenv("LOUP_NL_ONEPASS_CHECK");
+        return e && e[0] == '1';
+    }();
+    if (!on) return;
+    const int N = h->N, E = h->E_skin;
+    const int stride = (std::max(32, max_deg) + 7) & ~7;
+    const int P = pow2_at_least(stride);
+    if (E <= 0 || h->var_cell || !nl_onepass_fits(h, g, P, stride)) {
+        std::fprintf(stderr, "loupmd: p12 check skipped (E %d)\n", E);
+        return;
+    }
+    unsigned long long* keys = nullptr;
+    int *deg = nullptr, *snd = nullptr, *err = nullptr;
+    double* sc = nullptr;
+    float4* ref = nullptr;
+    char4* codes = nullptr;
+    unsigned int* bad = nullptr;
+    char4* codes_old = (h->cell_codes_cap >= h->E_cap) ? h->d_cell_codes : nullptr;
+    bool ok = cudaMalloc(&keys, (size_t)N * stride * sizeof(unsigned long long)) == cudaSuccess &&
+              cudaMalloc(&deg, (size_t)(N + 1) * sizeof(int)) == cudaSuccess &&
+              cudaMalloc(&snd, (size_t)E * sizeof(int)) == cudaSuccess &&
+              cudaMalloc(&sc, (size_t)E * 3 * sizeof(double)) == cudaSuccess &&
+              cudaMalloc(&err, sizeof(int)) == cudaSuccess && cudaMalloc(&bad, 2 * sizeof(unsigned int)) == cudaSuccess;
+    if (ok && h->d_ref_vec_snd) ok = cudaMalloc(&ref, (size_t)E * sizeof(float4)) == cudaSuccess;
+    if (ok && codes_old) ok = cudaMalloc(&codes, (size_t)E * sizeof(char4)) == cudaSuccess;
+    if (ok) {
+        cudaMemsetAsync(err, 0, sizeof(int), h->stream);
+        cudaMemsetAsync(bad, 0, 2 * sizeof(unsigned int), h->stream);
+        loup::launch_fill1_neighbors(g.nb_lanes1, (int)(((int64_t)N * g.nb_lanes1 + 127) / 128), h->stream,
+            N, h->n_species(), h->cell, g.nx, g.ny, g.nz, g.rx, g.ry, g.rz, g.r_list2, g.r_lo2_f32, g.r_hi2_f32,
+            h->d_pos_wrapped, h->d_species, h->d_atom_bin, h->d_bin_offsets, h->d_bin_atom_id, h->d_bin_pos,
+            h->d_bin_pos_f32, h->d_bin_sp, stride, keys, deg);
+        nl_sort1(h, g, P, stride, keys, snd, sc, codes, ref, err, nullptr);
+        loup::launch_nl_cmp(N, E, h->stream, h->d_row_ptr, deg, h->d_senders, snd, h->d_shift_cart, sc,
+                            ref ? h->d_ref_vec_snd : nullptr, ref, codes_old, codes, bad);
+        unsigned int hb[2] = {0, 0};
+        int he = 0;
+        cudaMemcpyAsync(hb, bad, sizeof(hb), cudaMemcpyDeviceToHost, h->stream);
+        cudaMemcpyAsync(&he, err, sizeof(int), cudaMemcpyDeviceToHost, h->stream);
+        const cudaError_t se = cudaStreamSynchronize(h->stream);
+        std::fprintf(stderr, "loupmd: p12 check N %d E %d lanes %d stride %d: deg mismatches %u, edge mismatches %u, "
+                     "order flag %d (%s)\n", N, E, g.nb_lanes1, stride, hb[0], hb[1], he, cudaGetErrorString(se));
+    } else {
+        (void)cudaGetLastError();
+        std::fprintf(stderr, "loupmd: p12 check: no memory\n");
+    }
+    cudaFree(keys); cudaFree(deg); cudaFree(snd); cudaFree(sc); cudaFree(err); cudaFree(bad);
+    if (ref) cudaFree(ref);
+    if (codes) cudaFree(codes);
 }
 
 // The list is now the one built at the current positions: they become the reference, and the skin flag clears.
@@ -2166,7 +2272,9 @@ static int rebuild_neighbors(LoupHandle* h, bool check_order = true) {
                         "in tiles (capacity 'auto' or 'tiled')", E_total, h->edge_limit);
         return -1;
     }
-    return nl_finish(h, g, vals[0], vals[1], check_order);
+    const int rc = nl_finish(h, g, vals[0], vals[1], check_order);
+    if (rc == 0) nl_onepass_check(h, g, vals[1]);  // p12: LOUP_NL_ONEPASS_CHECK=1 only
+    return rc;
 }
 
 // Fork: side streams wait for everything queued on the main stream so far.
@@ -4112,16 +4220,29 @@ static int run_md_loop(
         if (dev && ensure_cub_tmp(h, nl_cub_bytes(h, nl_g)) != 0) return -1;
         const int E_lim = h->ovr.md_rebuild == 2 ? 0 : h->E_graph;  // fallback (tests): never fits
         const int P_cap = rebuild_width();
+        // p12: the one-pass rebuild (LOUP_NL_ONEPASS=1) where its padded rows fit (stride1: the longest row of the
+        // last rebuild with a quarter of headroom, a multiple of 8, <= P_cap)
+        const int stride1 = (std::max(32, h->max_deg_last + h->max_deg_last / 4 + 1) + 7) & ~7;
+        const bool one = dev && nl_onepass_on() && nl_onepass_fits(h, nl_g, P_cap, stride1) &&
+                         ensure_nl_keys(h, (size_t)N * stride1 * sizeof(unsigned long long)) == 0;
         // The rebuild branch: count, gate (its verdict in go = d_max_deg + 1), then fill, sort and commit, which skip
         // themselves on a negative verdict, and the checked rest, also gated by the verdict.
         const int* go = h->d_max_deg + 1;
         const Body rebuild_body = [&](cudaGraph_t g) -> int {
             return capture_ifs(g, [&](const cudaGraphConditionalHandle* c) {
                 nl_bin(h, nl_g);
-                nl_count(h, nl_g);
-                loup::rebuild_gate_kernel<<<1, 1, 0, h->stream>>>(h->d_row_ptr + N, h->d_max_deg, E_lim, P_cap,
-                                                                   h->d_max_deg + 1, h->d_pub_counter, h->d_pub);
-                nl_fill(h, nl_g, P_cap, go);
+                if (one) nl_count(h, nl_g, stride1, h->d_nl_keys);
+                else nl_count(h, nl_g);
+                loup::rebuild_gate_kernel<<<1, 1, 0, h->stream>>>(h->d_row_ptr + N, h->d_max_deg, E_lim,
+                                                                   one ? stride1 : P_cap, h->d_max_deg + 1,
+                                                                   h->d_pub_counter, h->d_pub);
+                if (one) {
+                    char4* codes_out = (h->cell_codes_cap >= h->E_cap) ? h->d_cell_codes : nullptr;
+                    nl_sort1(h, nl_g, P_cap, stride1, h->d_nl_keys, h->d_senders, h->d_shift_cart, codes_out,
+                             h->d_ref_vec_snd, h->d_order_err, go);
+                } else {
+                    nl_fill(h, nl_g, P_cap, go);
+                }
                 nl_commit(h, go);
                 loup::rest_guard_kernel<<<1, 1, 0, h->stream>>>(c[0], h->d_order_err, go);
             }, {rest_body});

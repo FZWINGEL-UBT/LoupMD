@@ -438,6 +438,172 @@ void launch_fill_neighbors_w(int lanes, int grid, int blk, size_t smem, cudaStre
     else             fill_neighbors_w_kernel<16><<<grid, blk, smem, st>>>(N, S, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32, pos_wrapped, atom_wrap, species, atom_bin, bin_offsets, bin_atom_id, bin_pos, bin_pos_f32, bin_wrap, bin_sp, row_ptr, tmp_snd, tmp_shifts, sort_keys, go);
 }
 
+// p12: the one-pass rebuild (LOUP_NL_ONEPASS=1, the MD step graph's rebuild branch). One scan per atom: G lanes
+// append the atom's candidates to its padded row (stride slots) through a shared-memory counter, each as one key,
+// (sym_pair << 19 | length bits) << 32 | scan bin << 22 | bin slot, and write the degree (the true count, also when it
+// exceeds the stride: the gate then sends the rebuild to the host). Needs nscan <= 1024 and NT <= 2^22.
+template <int G>
+__global__ __launch_bounds__(128) void fill1_neighbors_kernel(
+    int N, int S, CellMat64 cell, int nx, int ny, int nz,
+    int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32,
+    const double* __restrict__ pos_wrapped,
+    const int* __restrict__ species,
+    const int* __restrict__ atom_bin,
+    const int* __restrict__ bin_offsets,
+    const int* __restrict__ bin_atom_id,
+    const double* __restrict__ bin_pos,
+    const float4* __restrict__ bin_pos_f32,
+    const int* __restrict__ bin_sp,
+    int stride,
+    unsigned long long* __restrict__ keys,
+    int* __restrict__ deg
+) {
+    __shared__ int s_cnt[128 / G];
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = t / G, g = t % G, a = threadIdx.x / G;
+    if (i >= N) return;  // whole groups exit together
+    const unsigned gmask = neighbor_group_mask_w<G>();
+    if (g == 0) s_cnt[a] = 0;
+    __syncwarp(gmask);
+    unsigned long long* row = keys + (size_t)i * stride;
+    const int sp_i = species[i];
+    scan_neighbor_bins(i, g, G, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32,
+                       pos_wrapped[i * 3 + 0], pos_wrapped[i * 3 + 1], pos_wrapped[i * 3 + 2], atom_bin[i],
+                       bin_offsets, bin_atom_id, bin_pos, bin_pos_f32,
+                       [&](int b, int slot, int, float r, int, int, int) {
+                           const int pos = atomicAdd(&s_cnt[a], 1);
+                           if (pos >= stride) return;
+                           const int p = sym_pair(bin_sp[slot], sp_i, S);
+                           const uint32_t k = ((uint32_t)p << 19) | (__float_as_uint(r) >> 12);
+                           row[pos] = ((unsigned long long)k << 32) | ((unsigned long long)b << 22) | (unsigned)slot;
+                       });
+    __syncwarp(gmask);
+    if (g == 0) deg[i] = s_cnt[a];
+}
+
+// p12: sorts each padded row (keys are unique: the scan bin and slot break the length ties in the three-pass build's
+// fill order) and gathers it as sort_gather_row does, the sender and the image shift decoded from (scan bin, slot).
+__global__ void sort_gather_rows1_kernel(
+    CellMat64 cell, int nx, int ny, int nz, int rx, int ry, int rz, int stride,
+    const int* __restrict__ row_ptr, const unsigned long long* __restrict__ keys,
+    const int* __restrict__ atom_bin, const int* __restrict__ atom_wrap,
+    const int* __restrict__ bin_atom_id, const int* __restrict__ bin_wrap,
+    const int* __restrict__ species, const double* __restrict__ pos64,
+    int* __restrict__ senders, double* __restrict__ shift_cart, char4* __restrict__ cell_codes,
+    float4* __restrict__ ref_vec_snd, int* __restrict__ order_err, const int* __restrict__ go
+) {
+    if (go && !*go) return;
+    extern __shared__ unsigned long long smem_keys[];
+    const int i = blockIdx.x;
+    const int b = row_ptr[i];
+    const int L = row_ptr[i + 1] - b;
+    if (L == 0) return;
+    unsigned long long* sk = smem_keys;
+    int P = 1;
+    while (P < L) P <<= 1;
+    const unsigned long long* row = keys + (size_t)i * stride;
+    for (int t = threadIdx.x; t < P; t += blockDim.x) sk[t] = t < L ? row[t] : ~0ull;
+    __syncthreads();
+    for (int k = 2; k <= P; k <<= 1) {
+        for (int j = k >> 1; j > 0; j >>= 1) {
+            for (int q = threadIdx.x; q < (P >> 1); q += blockDim.x) {
+                const int t = 2 * q - (q & (j - 1));
+                const unsigned long long x = sk[t], y = sk[t + j];
+                if ((x > y) == ((t & k) == 0)) {
+                    sk[t] = y;
+                    sk[t + j] = x;
+                }
+            }
+            __syncthreads();
+        }
+    }
+    const int bid = atom_bin[i];
+    const int bxi = bid / (ny * nz);
+    const int brem = bid - bxi * (ny * nz);
+    const int byi = brem / nz;
+    const int bzi = brem - byi * nz;
+    const int wy = 2 * ry + 1, wz = 2 * rz + 1;
+    const int wi_x = atom_wrap[i * 3 + 0], wi_y = atom_wrap[i * 3 + 1], wi_z = atom_wrap[i * 3 + 2];
+    const double px = (ref_vec_snd && pos64) ? pos64[i * 3 + 0] : 0.0;
+    const double py = (ref_vec_snd && pos64) ? pos64[i * 3 + 1] : 0.0;
+    const double pz = (ref_vec_snd && pos64) ? pos64[i * 3 + 2] : 0.0;
+    for (int t = threadIdx.x; t < L; t += blockDim.x) {
+        const unsigned lo = (unsigned)sk[t];
+        const int bs = (int)(lo >> 22), slot = (int)(lo & 0x3FFFFFu);
+        const int qx = bs / (wy * wz), qr = bs - qx * (wy * wz), qy = qr / wz, qz = qr - qy * wz;
+        const int jx = floor_div(bxi + qx - rx, nx), jy = floor_div(byi + qy - ry, ny), jz = floor_div(bzi + qz - rz, nz);
+        const int e = b + t;
+        const int snd = bin_atom_id[slot];
+        senders[e] = snd;
+        const int ix = bin_wrap[slot * 3 + 0] - wi_x - jx;
+        const int iy = bin_wrap[slot * 3 + 1] - wi_y - jy;
+        const int iz = bin_wrap[slot * 3 + 2] - wi_z - jz;
+        const double sx = (double)ix;
+        const double sy = (double)iy;
+        const double sz = (double)iz;
+        const double scx = sx * cell.c[0] + sy * cell.c[3] + sz * cell.c[6];
+        const double scy = sx * cell.c[1] + sy * cell.c[4] + sz * cell.c[7];
+        const double scz = sx * cell.c[2] + sy * cell.c[5] + sz * cell.c[8];
+        shift_cart[e * 3 + 0] = scx;
+        shift_cart[e * 3 + 1] = scy;
+        shift_cart[e * 3 + 2] = scz;
+        if (cell_codes) {
+            const bool ok = (ix >= -127 && ix <= 127 && iy >= -127 && iy <= 127 && iz >= -127 && iz <= 127);
+            cell_codes[e] = ok ? make_char4((signed char)ix, (signed char)iy, (signed char)iz, 0)
+                               : make_char4(0, 0, 0, 1);
+        }
+        if (ref_vec_snd && pos64) {
+            const double vx = (px - pos64[snd * 3 + 0]) + scx;
+            const double vy = (py - pos64[snd * 3 + 1]) + scy;
+            const double vz = (pz - pos64[snd * 3 + 2]) + scz;
+            ref_vec_snd[e] = make_float4((float)vx, (float)vy, (float)vz, __int_as_float(snd));
+        }
+        if (t > 0 && species[snd] < species[bin_atom_id[(int)((unsigned)sk[t - 1] & 0x3FFFFFu)]]) *order_err = 1;
+    }
+}
+
+// p12 check (LOUP_NL_ONEPASS_CHECK=1): rows whose degree differs, edges whose sender, shift, reference vector or cell
+// code differs in any bit.
+__global__ void nl_cmp_deg_kernel(int N, const int* __restrict__ row_ptr, const int* __restrict__ deg,
+                                  unsigned int* __restrict__ bad) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < N && row_ptr[i + 1] - row_ptr[i] != deg[i]) atomicAdd(bad, 1u);
+}
+__global__ void nl_cmp_edges_kernel(int E, const int* __restrict__ s1, const int* __restrict__ s2,
+                                    const double* __restrict__ c1, const double* __restrict__ c2,
+                                    const float4* __restrict__ r1, const float4* __restrict__ r2,
+                                    const char4* __restrict__ k1, const char4* __restrict__ k2,
+                                    unsigned int* __restrict__ bad) {
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= E) return;
+    bool d = s1[e] != s2[e];
+    for (int a = 0; a < 3; ++a) d |= __double_as_longlong(c1[e * 3 + a]) != __double_as_longlong(c2[e * 3 + a]);
+    if (r1 && r2) {
+        const float4 x = r1[e], y = r2[e];
+        d |= __float_as_uint(x.x) != __float_as_uint(y.x) || __float_as_uint(x.y) != __float_as_uint(y.y) ||
+             __float_as_uint(x.z) != __float_as_uint(y.z) || __float_as_uint(x.w) != __float_as_uint(y.w);
+    }
+    if (k1 && k2) {
+        const char4 x = k1[e], y = k2[e];
+        d |= x.x != y.x || x.y != y.y || x.z != y.z || x.w != y.w;
+    }
+    if (d) atomicAdd(bad, 1u);
+}
+
+// Host launchers (engine.cu cannot launch the template instances itself).
+void launch_fill1_neighbors(int lanes, int grid, cudaStream_t st, int N, int S, CellMat64 cell, int nx, int ny, int nz, int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32, const double* pos_wrapped, const int* species, const int* atom_bin, const int* bin_offsets, const int* bin_atom_id, const double* bin_pos, const float4* bin_pos_f32, const int* bin_sp, int stride, unsigned long long* keys, int* deg) {
+    if (lanes == 32)      fill1_neighbors_kernel<32><<<grid, 128, 0, st>>>(N, S, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32, pos_wrapped, species, atom_bin, bin_offsets, bin_atom_id, bin_pos, bin_pos_f32, bin_sp, stride, keys, deg);
+    else if (lanes == 16) fill1_neighbors_kernel<16><<<grid, 128, 0, st>>>(N, S, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32, pos_wrapped, species, atom_bin, bin_offsets, bin_atom_id, bin_pos, bin_pos_f32, bin_sp, stride, keys, deg);
+    else                  fill1_neighbors_kernel<8><<<grid, 128, 0, st>>>(N, S, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32, pos_wrapped, species, atom_bin, bin_offsets, bin_atom_id, bin_pos, bin_pos_f32, bin_sp, stride, keys, deg);
+}
+void launch_sort_gather_rows1(int N, int threads, size_t smem, cudaStream_t st, CellMat64 cell, int nx, int ny, int nz, int rx, int ry, int rz, int stride, const int* row_ptr, const unsigned long long* keys, const int* atom_bin, const int* atom_wrap, const int* bin_atom_id, const int* bin_wrap, const int* species, const double* pos64, int* senders, double* shift_cart, char4* cell_codes, float4* ref_vec_snd, int* order_err, const int* go) {
+    sort_gather_rows1_kernel<<<N, threads, smem, st>>>(cell, nx, ny, nz, rx, ry, rz, stride, row_ptr, keys, atom_bin, atom_wrap, bin_atom_id, bin_wrap, species, pos64, senders, shift_cart, cell_codes, ref_vec_snd, order_err, go);
+}
+void launch_nl_cmp(int N, int E, cudaStream_t st, const int* row_ptr, const int* deg, const int* s1, const int* s2, const double* c1, const double* c2, const float4* r1, const float4* r2, const char4* k1, const char4* k2, unsigned int* bad) {
+    nl_cmp_deg_kernel<<<(N + 255) / 256, 256, 0, st>>>(N, row_ptr, deg, bad);
+    nl_cmp_edges_kernel<<<(E + 255) / 256, 256, 0, st>>>(E, s1, s2, c1, c2, r1, r2, k1, k2, bad + 1);
+}
+
 // One thread per atom (32-thread blocks): the build used on GPUs other than sm_120, where the lane-group kernels
 // above have not been measured. Rows are written in sequential (bin, slot) order.
 __global__ void count_neighbors_scalar_kernel(
