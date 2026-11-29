@@ -1125,7 +1125,7 @@ template <int LM>
 __device__ __forceinline__ unsigned long long p22_policy() {
     unsigned long long pol = 0ull;
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
-    if constexpr (LM >= 2) asm("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(pol));
+    (void)LM;  // p22b: mode 2 makes its policy inside the load
 #endif
     return pol;
 }
@@ -1139,8 +1139,12 @@ __device__ __forceinline__ float4 p22_ld_rv(const float4* __restrict__ p, unsign
         asm("ld.global.nc.L1::no_allocate.v4.f32 {%0, %1, %2, %3}, [%4];"
             : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w) : "l"(p));
     } else {
-        asm("ld.global.nc.L1::no_allocate.L2::cache_hint.v4.f32 {%0, %1, %2, %3}, [%4], %5;"
-            : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w) : "l"(p), "l"(pol));
+        // the policy is made next to the load (a PTX-local register): held across the loop as an operand it
+        // cost the sm_80 dual kernel 8 general registers and a spill
+        asm("{\n\t.reg .b64 p22pol;\n\t"
+            "createpolicy.fractional.L2::evict_last.b64 p22pol, 1.0;\n\t"
+            "ld.global.nc.L1::no_allocate.L2::cache_hint.v4.f32 {%0, %1, %2, %3}, [%4], p22pol;\n\t}"
+            : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w) : "l"(p));
     }
     return v;
 #else
