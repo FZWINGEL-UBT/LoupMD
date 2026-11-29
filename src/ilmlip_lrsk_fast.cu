@@ -3284,8 +3284,25 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 4 : (NB2 >= 8 ? 5 : 6)) lrsk_edg
     }
 }
 
+
+// p2 (A100 only): minimum resident CTAs per SM for the register-limited edge backward kernels on sm_80.
+// At ~5,000 atoms a 5-CTA/SM limit leaves a second (or third) partial wave on 108 SMs; 6 CTAs/SM fits one fewer.
+#ifndef LOUP_MINB80_Q16BWD
+#define LOUP_MINB80_Q16BWD 6
+#endif
+#ifndef LOUP_MINB80_Q16C2BWD
+#define LOUP_MINB80_Q16C2BWD 6
+#endif
+#ifndef LOUP_MINB80_PRE3
+#define LOUP_MINB80_PRE3 6
+#endif
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800)
+#define LOUP_ON_SM80 1
+#else
+#define LOUP_ON_SM80 0
+#endif
 template <int NB2, bool STRESS, bool PACK_VS, bool HAS_C2 = false>
-__global__ void __launch_bounds__(128, HAS_C2 ? 3 : 5) lrsk_edge_sym_pol_bwd_q16_kernel(
+__global__ void __launch_bounds__(128, HAS_C2 ? 3 : (LOUP_ON_SM80 ? LOUP_MINB80_Q16BWD : 5)) lrsk_edge_sym_pol_bwd_q16_kernel(
     int N, int S, bool has_zbl_sw, Cfg cfg, ChebParamF r_max2,
     const int* __restrict__ row_ptr, const int* __restrict__ row_end,
     const int* __restrict__ senders, const float4* __restrict__ vec_len,
@@ -3773,7 +3790,7 @@ __global__ void __launch_bounds__(128, (NB2 >= 8) ? 5 : 6) lrsk_edge_sym_pol_fwd
 }
 
 template <int NB2, bool STRESS, bool PACK_VS>
-__global__ void __launch_bounds__(128, 5) lrsk_edge_sym_pol_bwd_q16_c2_kernel(
+__global__ void __launch_bounds__(128, LOUP_ON_SM80 ? LOUP_MINB80_Q16C2BWD : 5) lrsk_edge_sym_pol_bwd_q16_c2_kernel(
     int N, int S, bool has_zbl_sw, Cfg cfg, ChebParamF r_max2,
     const int* __restrict__ row_ptr, const int* __restrict__ row_end,
     const int* __restrict__ senders, const float4* __restrict__ vec_len,

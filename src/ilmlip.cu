@@ -6067,8 +6067,25 @@ __global__ void ilmlip_l1_node_bwd_kernel(
 // Phase 1: ZERO-SHUFFLE pre-contraction over p = lane, lane+32 (< S*NB <= 64)
 // Phase 2: 32 lanes/atom = 1 thread/edge with exact 2-FMA ChebParam, edge_sh16_unit (1x 1/r), STACK:0!
 // =================================================================================================
+
+// p2 (A100 only): minimum resident CTAs per SM for the register-limited edge backward kernels on sm_80.
+// At ~5,000 atoms a 5-CTA/SM limit leaves a second (or third) partial wave on 108 SMs; 6 CTAs/SM fits one fewer.
+#ifndef LOUP_MINB80_Q16BWD
+#define LOUP_MINB80_Q16BWD 6
+#endif
+#ifndef LOUP_MINB80_Q16C2BWD
+#define LOUP_MINB80_Q16C2BWD 6
+#endif
+#ifndef LOUP_MINB80_PRE3
+#define LOUP_MINB80_PRE3 6
+#endif
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800)
+#define LOUP_ON_SM80 1
+#else
+#define LOUP_ON_SM80 0
+#endif
 template <int LMAX, int NB, bool ZBL_SW, bool STRESS, bool F32_F = false, int SW = 32, bool PACK_VS = false>
-__global__ void __launch_bounds__(128, (LMAX == 3) ? 5 : (ZBL_SW ? 4 : 6)) ilmlip_l1_edge_bwd_precontract_kernel(
+__global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80_PRE3 : 5) : (ZBL_SW ? 4 : 6)) ilmlip_l1_edge_bwd_precontract_kernel(
     int N, int S, int n_tot1, Int4 n_l, Int4 l1_off, ChebParam r_max, float inv_DA1_a0_kap_sq,
     const int* __restrict__ row_ptr, const int* __restrict__ row_end, const int* __restrict__ senders,
     const float4* __restrict__ vec_len, const int* __restrict__ species,
