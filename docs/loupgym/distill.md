@@ -106,12 +106,33 @@ the benchmarks these rules give the shares of the hand-made frames that `water_z
 The contact frames are left out of the E0 fit, the descriptor calibration and the force and molecular loss scales,
 so they do not rescale the model. `--zbl-radii data` sets each pair's radius to 0.85 times its closest distance in
 the training frames (never below the covalent default), so ZBL stays off in normal MD and takes over below the data:
-1.09 Å (H–H), 0.73 Å (O–H) and 2.01 Å (O–O) for the water data, where `water_zG` had 1.1, 0.8 and 2.0.
+1.09 Å (H–H), 0.74 Å (O–H) and 2.01 Å (O–O) for the water data, where `water_zG` had 1.1, 0.8 and 2.0.
 
 A fifth as many contact frames are made from the test frames for the report. `contact_frames.extxyz` and
 `contact_test.extxyz` are written next to the bundle, and `report.json`'s `short_range` section holds the kinds and
 ranges, the rejections, the teacher's energies against the base frames and the student's errors on the test contacts.
 The bundle carries the radii and the switch.
+
+A screen on the benchmarks' water data (RTX 4000 Ada, `sm_89`; a stability screen, so no times) trained two
+students with `auto_distill`'s quick budget and MACE-OFF24-medium as the teacher, on the same frames, seed and
+architecture (`c=(2,2,0)` `t=[16,16,16]` `nb=(8,8)` `r=(3.7,5.8)`, the tournament's pick in both): one with the options of the example above, one with the
+defaults. The contacts came out as 240 training and 48 test frames with no rejection. In 100 Langevin blocks of
+2 ps at 5,184 atoms (300 K, 0.5 fs):
+
+| Student | Blocks blown | Force RMSE, validation (meV/Å) | Force RMSE, test contacts (meV/Å) | Contact energy RMSE against the teacher (eV) |
+| :--- | ---: | ---: | ---: | ---: |
+| With the options | 0 of 100 | 24.6 | 81 | 0.16 |
+| Defaults | 10 of 100 | 20.6 | 18,778 | 25.8 |
+| `water_zG` | 0 of 100 | 22.9 | 73 | 0.18 |
+| The student in the table above | 13 of 100 | 21.0 | 2,753 | 13.3 |
+
+The options cost accuracy on normal water (24.6 against 20.6 meV/Å; `water_zG` paid 22.9 against 21.0), and
+both new students passed the gate and the MD parity check. For two rigid waters the student with the options is
+repulsive down to 0.3 Å (H–H) and 0.4 Å (O–H), as `water_zG` is. For O–O it keeps a dip of -10.1 eV at 1.5 Å behind
+a barrier of +3.9 eV at 1.7 Å (`water_zG`: -2.0 eV at 1.6 Å behind +1.9 eV), below the 1.85 Å where its O–O
+contacts end; a wider range (`--contact-range inter:O-O=1.4:2.4`) is the option for that, and has not been screened.
+The validation frames were in the pool `auto_distill` split, so the two new students' accuracies compare with each
+other, not with `water_zG`'s held-out figures.
 
 ## Students on the A100 (A100-SXM4-40GB, `sm_80`)
 

@@ -4112,6 +4112,14 @@ The owner chose `water_zG` on 29 November (`PLAN.md` O48): it is now `~/loup-s-p
 (WSL), with the previous files in `backup_20261129_water_final/` there. Its O-O dip lies behind a barrier of
 +1.9 eV at 1.8 A. The round's bundles are in WSL `~/loup_dc/water_students_20261129/`.
 
+The recipe is now a set of `loupgym distill` options (branch `distill-contact`, `d9e1191`: `--contact-frames`,
+`--contact-weight`, `--contact-sites`, `--contact-range`, `--zbl-switch`, `--zbl-radii`; defaults as before). A
+screen on RTX 4000 Ada (`sm_89`, stability only; the plan's wtrain3) trained the same architecture on the same frames
+twice: with the options (240 contact frames, weight 0.03, switch 2 eV, data radii) 0 of 100 blocks blew up at 5,184
+atoms, as for `water_zG`; with the defaults 10 of 100 (the deployed student 13). The options cost more accuracy than
+`water_zG` paid (valid F 24.6 against 20.6 meV/A), and the new student keeps an O-O dip of -10.1 eV at 1.5 A behind
++3.9 eV at 1.7 A, below the range of its O-O contacts.
+
 ### 9.4 Left
 
 Two items are assessed and not built (ledger `ilm-radial-tc`, `ilm-compact-rows`): the tensor-core radial
