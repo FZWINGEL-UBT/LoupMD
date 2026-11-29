@@ -6516,6 +6516,32 @@ __global__ void ilmlip_l1_node_bwd_kernel(
 #ifndef LOUP_P7_PRE
 #define LOUP_P7_PRE 1
 #endif
+// p26: Phase 1b helpers. pre_ld4<true> reads four gA floats as one float4 (16-byte aligned rows), <false> four
+// scalars; pre1b_block accumulates R rows of one l block over K channels (column c of the padded C1 copy at
+// q + c * kPreQP), each row in channel order.
+template <bool VEC>
+__device__ __forceinline__ float4 pre_ld4(const float* p) {
+    if constexpr (VEC) return *reinterpret_cast<const float4*>(p);
+    else return make_float4(p[0], p[1], p[2], p[3]);
+}
+__device__ __forceinline__ float pre_f4c(const float4& v, int t) {
+    return t == 0 ? v.x : (t == 1 ? v.y : (t == 2 ? v.z : v.w));
+}
+template <int R, int K, bool VEC>
+__device__ __forceinline__ void pre1b_block(float (&s)[R], const float* g, int nl, const float* __restrict__ q) {
+    #pragma unroll
+    for (int c = 0; c < K; c += 4) {
+        float4 gv[R];
+        #pragma unroll
+        for (int m = 0; m < R; ++m) gv[m] = pre_ld4<VEC>(g + m * nl + c);
+        #pragma unroll
+        for (int u = 0; u < 4; ++u) {
+            const float cv = __ldg(q + (c + u) * kPreQP);
+            #pragma unroll
+            for (int m = 0; m < R; ++m) s[m] = fmaf(pre_f4c(gv[m], u), cv, s[m]);
+        }
+    }
+}
 template <int LMAX, int NB, bool ZBL_SW, bool STRESS, bool F32_F = false, int SW = 32, bool PACK_VS = false>
 __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80_PRE3 : 5) : (ZBL_SW ? 4 : 6)) ilmlip_l1_edge_bwd_precontract_kernel(
     int N, int S, int n_tot1, Int4 n_l, Int4 l1_off, ChebParam r_max, float inv_DA1_a0_kap_sq,
@@ -6659,65 +6685,40 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
     // block's channels, where the copy is zero (adds +0; the real terms keep their FMA order)
     const bool p25 = p7b && C1q != nullptr && gpad >= 16 && snb <= kPreQP;
     if (p25) {
-        for (int p = lane; p < snb; p += SW) {
-            const float* Cq = C1q + (int64_t)z_i * (64 * kPreQP) + p;
-            float s0 = 0.0f;
-            #pragma unroll
-            for (int c = 0; c < 24; ++c) s0 = fmaf(gA[c], __ldg(Cq + c * kPreQP), s0);
-            const float* s1g0 = gA + ga1 + 0 * nl1;
-            const float* s1g1 = gA + ga1 + 1 * nl1;
-            const float* s1g2 = gA + ga1 + 2 * nl1;
-            float s1_0 = 0.0f, s1_1 = 0.0f, s1_2 = 0.0f;
-            #pragma unroll
-            for (int c = 0; c < 16; ++c) {
-                const float cv = __ldg(Cq + (24 + c) * kPreQP);
-                s1_0 = fmaf(s1g0[c], cv, s1_0);
-                s1_1 = fmaf(s1g1[c], cv, s1_1);
-                s1_2 = fmaf(s1g2[c], cv, s1_2);
-            }
-            const float* s2g0 = gA + ga2 + 0 * nl2;
-            const float* s2g1 = gA + ga2 + 1 * nl2;
-            const float* s2g2 = gA + ga2 + 2 * nl2;
-            const float* s2g3 = gA + ga2 + 3 * nl2;
-            const float* s2g4 = gA + ga2 + 4 * nl2;
-            float s2_0 = 0.0f, s2_1 = 0.0f, s2_2 = 0.0f, s2_3 = 0.0f, s2_4 = 0.0f;
-            #pragma unroll
-            for (int c = 0; c < 16; ++c) {
-                const float cv = __ldg(Cq + (40 + c) * kPreQP);
-                s2_0 = fmaf(s2g0[c], cv, s2_0);
-                s2_1 = fmaf(s2g1[c], cv, s2_1);
-                s2_2 = fmaf(s2g2[c], cv, s2_2);
-                s2_3 = fmaf(s2g3[c], cv, s2_3);
-                s2_4 = fmaf(s2g4[c], cv, s2_4);
-            }
-            const int zj = p / NB;
-            const int k  = p - zj * NB;
-            float* row = s_Gt_w + zj * GT_STRIDE + k * K_ROW_STRIDE;
-            row[0] = s0;
-            row[1] = s1_0; row[2] = s1_1; row[3] = s1_2;
-            row[4] = s2_0; row[5] = s2_1; row[6] = s2_2; row[7] = s2_3; row[8] = s2_4;
-            if constexpr (LMAX == 3) {
-                const float* s3g0 = gA + ga3 + 0 * nl3;
-                const float* s3g1 = gA + ga3 + 1 * nl3;
-                const float* s3g2 = gA + ga3 + 2 * nl3;
-                const float* s3g3 = gA + ga3 + 3 * nl3;
-                const float* s3g4 = gA + ga3 + 4 * nl3;
-                const float* s3g5 = gA + ga3 + 5 * nl3;
-                const float* s3g6 = gA + ga3 + 6 * nl3;
-                float s3_0 = 0.0f, s3_1 = 0.0f, s3_2 = 0.0f, s3_3 = 0.0f, s3_4 = 0.0f, s3_5 = 0.0f, s3_6 = 0.0f;
-                #pragma unroll
-                for (int c = 0; c < 8; ++c) {
-                    const float cv = __ldg(Cq + (56 + c) * kPreQP);
-                    s3_0 = fmaf(s3g0[c], cv, s3_0);
-                    s3_1 = fmaf(s3g1[c], cv, s3_1);
-                    s3_2 = fmaf(s3g2[c], cv, s3_2);
-                    s3_3 = fmaf(s3g3[c], cv, s3_3);
-                    s3_4 = fmaf(s3g4[c], cv, s3_4);
-                    s3_5 = fmaf(s3g5[c], cv, s3_5);
-                    s3_6 = fmaf(s3g6[c], cv, s3_6);
+        // p26: the gA rows as float4 broadcasts when every block's channel count is a multiple of 4 (each row then
+        // starts on 16 bytes: the Gt part, the block offsets and the gA stride with its pad are multiples of 4);
+        // l0 to 16 channels when nl0 <= 16 (the copy is zero past nl0). The same terms in the same order as p25.
+        const bool v4 = ((nl0 | nl1 | nl2 | (LMAX == 3 ? nl3 : 0)) & 3) == 0;
+        auto pre1b = [&](auto vec_tag, auto c0_tag) {
+            constexpr bool VEC = decltype(vec_tag)::value;
+            constexpr int C0 = decltype(c0_tag)::value;
+            for (int p = lane; p < snb; p += SW) {
+                const float* Cq = C1q + (int64_t)z_i * (64 * kPreQP) + p;
+                float s0[1] = {0.0f};
+                float s1[3] = {0.0f, 0.0f, 0.0f};
+                float s2[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+                pre1b_block<1, C0, VEC>(s0, gA, 0, Cq);
+                pre1b_block<3, 16, VEC>(s1, gA + ga1, nl1, Cq + 24 * kPreQP);
+                pre1b_block<5, 16, VEC>(s2, gA + ga2, nl2, Cq + 40 * kPreQP);
+                const int zj = p / NB;
+                const int k  = p - zj * NB;
+                float* row = s_Gt_w + zj * GT_STRIDE + k * K_ROW_STRIDE;
+                row[0] = s0[0];
+                row[1] = s1[0]; row[2] = s1[1]; row[3] = s1[2];
+                row[4] = s2[0]; row[5] = s2[1]; row[6] = s2[2]; row[7] = s2[3]; row[8] = s2[4];
+                if constexpr (LMAX == 3) {
+                    float s3[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+                    pre1b_block<7, 8, VEC>(s3, gA + ga3, nl3, Cq + 56 * kPreQP);
+                    row[9] = s3[0]; row[10] = s3[1]; row[11] = s3[2]; row[12] = s3[3];
+                    row[13] = s3[4]; row[14] = s3[5]; row[15] = s3[6];
                 }
-                row[9] = s3_0; row[10] = s3_1; row[11] = s3_2; row[12] = s3_3; row[13] = s3_4; row[14] = s3_5; row[15] = s3_6;
             }
+        };
+        if (v4) {
+            if (nl0 <= 16) pre1b(std::true_type{}, std::integral_constant<int, 16>{});
+            else pre1b(std::true_type{}, std::integral_constant<int, 24>{});
+        } else {
+            pre1b(std::false_type{}, std::integral_constant<int, 24>{});
         }
     } else
 #endif
@@ -11399,8 +11400,9 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                                   : sw16_env ? (sw16_env[0] != '0') : !ilmlip_cur_dev_cc80();
         const bool force_pre_l3_sw16 = (pre16_env && pre16_env[0] == '1');
         const bool pack_vs_pre = (in.act_senders == nullptr);
-        // p25: the padded C1 copy and the gA pad on a cc 8.0 / 9.0 device (its device code reads them)
-        const int pre_gpad = (d_C1q_ != nullptr && ilmlip_cur_dev_big()) ? 16 : 0;
+        // p25: the padded C1 copy and the gA pad on a cc 8.0 / 9.0 device (its device code reads them); p26: 20
+        // floats, so the two atoms of a 16-lane warp read their gA rows from different banks
+        const int pre_gpad = (d_C1q_ != nullptr && ilmlip_cur_dev_big()) ? 20 : 0;
         auto launch_l1_pre = [&](auto lm_tag, auto nb_tag, auto st_tag, auto f32_tag) {
             constexpr int LM = decltype(lm_tag)::value;
             constexpr int NB = decltype(nb_tag)::value;
