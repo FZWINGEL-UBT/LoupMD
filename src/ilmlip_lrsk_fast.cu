@@ -1854,6 +1854,11 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
     const unsigned qmask = 0xfu << (g * 4);
     const int i0 = blockIdx.x * 16;
     double e_warp_acc = 0.0;
+    // p5: the B panels are constant weights. This warp's forward n8 panels load before the pack, so their
+    // latency overlaps the gathers (each HMMA otherwise waited on its own LDG: long_sb, A100 ncu 28 Nov).
+    uint4 bF[K_TILES];
+    #pragma unroll
+    for (int kt = 0; kt < K_TILES; ++kt) bF[kt] = __ldg(pol_cHL + (kt * 4 + wid) * 32 + lane);
 
     // 1) Pack [f_dim | h_last] ONCE into s_x[0..15] (Warp 0 -> a=0..7, Warp 1 -> a=8..15, ZERO g8 loop!)
     if (wid < 2) {
@@ -1975,7 +1980,7 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
         #pragma unroll
         for (int jl = 0; jl < 1; ++jl) {
             const int j = wid + jl;
-            const uint4 b = __ldg(pol_cHL + (kt * 4 + j) * 32 + lane);
+            const uint4 b = bF[kt + j - wid];  // j == wid
             float accP[4] = {0.0f, 0.0f, 0.0f, 0.0f};
             float accX[4] = {0.0f, 0.0f, 0.0f, 0.0f};
             mma16816_f32(accP, aH, b.x, b.y);
@@ -1986,6 +1991,18 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
             for (int e = 0; e < 4; ++e) pre[jl][e] += fmaf(accX[e], 1.0f / 2048.0f, accP[e]);
         }
         if (kt + 1 < K_TILES) __syncthreads();
+    }
+
+    // p5: this warp's backward n8 panels (p = wid, wid + 4, ...), loaded now so that SiLU, the energy and the
+    // split of dp hide their latency.
+    constexpr int NQB = (2 * K_TILES + 3) / 4;
+    uint4 bB0[NQB], bB1[NQB];
+    #pragma unroll
+    for (int q = 0; q < NQB; ++q) {
+        const int p = wid + 4 * q;
+        const bool okp = NEED_GRAD && (p < 2 * K_TILES);
+        bB0[q] = okp ? __ldg(pol_rHL + (p * 2 + 0) * 32 + lane) : make_uint4(0u, 0u, 0u, 0u);
+        bB1[q] = (okp && pw > 16) ? __ldg(pol_rHL + (p * 2 + 1) * 32 + lane) : make_uint4(0u, 0u, 0u, 0u);
     }
 
     // 3) Split SiLU + partial e_pol & am_dp across the 2 warps (HALF the expf/warp!)
@@ -2100,7 +2117,10 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
 
         const float sc_lo = s_inv_sdp[g];
         const float sc_hi = s_inv_sdp[g + 8];
-        for (int p = wid; p < 2 * K_TILES; p += 4) {
+        #pragma unroll
+        for (int q = 0; q < NQB; ++q) {
+            const int p = wid + 4 * q;
+            if (p >= 2 * K_TILES) break;
             const int kp = 8 * p;
             if (kp >= in_dim) break;
             #pragma unroll
@@ -2112,7 +2132,7 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
                     {
                         const uint32_t aH0[4] = { u_W.b.aH[0][0][lane], u_W.b.aH[0][1][lane], u_W.b.aH[0][2][lane], u_W.b.aH[0][3][lane] };
                         const uint32_t aL0[4] = { u_W.b.aL[0][0][lane], u_W.b.aL[0][1][lane], u_W.b.aL[0][2][lane], u_W.b.aL[0][3][lane] };
-                        const uint4 b = __ldg(pol_rHL + (ks * 2 + 0) * 32 + lane);
+                        const uint4 b = bB0[q];  // ks == p
                         float accP[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                         float accX[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                         mma16816_f32(accP, aH0, b.x, b.y);
@@ -2125,7 +2145,7 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
                     if (pw > 16) {
                         const uint32_t aH1[4] = { u_W.b.aH[1][0][lane], u_W.b.aH[1][1][lane], u_W.b.aH[1][2][lane], u_W.b.aH[1][3][lane] };
                         const uint32_t aL1[4] = { u_W.b.aL[1][0][lane], u_W.b.aL[1][1][lane], u_W.b.aL[1][2][lane], u_W.b.aL[1][3][lane] };
-                        const uint4 b = __ldg(pol_rHL + (ks * 2 + 1) * 32 + lane);
+                        const uint4 b = bB1[q];
                         float accP[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                         float accX[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                         mma16816_f32(accP, aH1, b.x, b.y);
