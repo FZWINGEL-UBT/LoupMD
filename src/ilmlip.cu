@@ -6576,7 +6576,9 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
     ::loup::pdl_wait();  // p11: everything above reads only weights
     const int eb = row_ptr[i];
     const int ee = row_end[i];
+#if !LOUP_ON_BIG
     if (eb >= ee) return;
+#endif
 
     const int z_i = species[i];
     const float wz_i = ZBL_SW ? w_zbl[i] : 0.0f;
@@ -6673,6 +6675,8 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
         }
     }
 #if LOUP_ON_BIG
+    // p28: an atom without edges leaves here, after Phase 1a (whose loads then go out with row_ptr's)
+    if (eb >= ee) return;
     if (gpad >= 16 && lane < 16) gA[ga_stride + lane] = 0.0f;  // p25: where Phase 1b's reads past the last block land
 #endif
     __syncwarp(smask);
