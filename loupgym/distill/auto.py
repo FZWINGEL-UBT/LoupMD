@@ -4,17 +4,29 @@ from __future__ import annotations
 import dataclasses
 import gc
 import json
+import math
 import shutil
 import time
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 import torch
 from ase import Atoms
+from ase.data import chemical_symbols
+from ase.io import write as ase_write
 
 from loupmd import _core, models
+from loupmd.errors import InputError
 from loupmd.export.ilmlip import export_ilmlip_checkpoint
+from .contacts import (
+    apply_contact_ranges,
+    default_contact_kinds,
+    make_contact_frames,
+    parse_contact_ranges,
+    parse_zbl_radii,
+    zbl_radii_from_data,
+)
 from .analyze import (
     SPEED_PRESET_US,
     StudentSpec,
@@ -207,6 +219,69 @@ def _verify_bundle_gate_and_md(
             torch.cuda.empty_cache()
 
 
+def _check_short_range_options(teacher, contact_frames, contact_weight, contact_sites, zbl_switch_ev) -> None:
+    if int(contact_frames) < 0:
+        raise InputError(f"contact frames: expected a count >= 0, got {contact_frames}")
+    if int(contact_frames) > 0 and teacher is None:
+        raise InputError("contact frames are labelled by the teacher: give --teacher with --contact-frames")
+    if not (math.isfinite(float(contact_weight)) and float(contact_weight) > 0.0):
+        raise InputError(f"contact weight: expected a finite number > 0, got {contact_weight}")
+    if int(contact_sites) < 1:
+        raise InputError(f"contact sites per frame: expected at least 1, got {contact_sites}")
+    if not (math.isfinite(float(zbl_switch_ev)) and float(zbl_switch_ev) > 0.0):
+        raise InputError(f"ZBL switch: expected a finite energy > 0 eV, got {zbl_switch_ev}")
+
+
+def _resolve_zbl_radii(spec, frames: Sequence[Atoms], elements: Sequence[int]) -> tuple[tuple[int, int, float], ...] | None:
+    """``StudentSpec.rs_pair`` for ``spec`` (see ``auto_distill``'s ``zbl_radii``)."""
+    rs = parse_zbl_radii(spec, elements)
+    if rs == "data":
+        rs = zbl_radii_from_data(frames, elements)
+    if not rs:
+        return None
+    return tuple((int(a), int(b), float(r)) for (a, b), r in sorted(rs.items()))
+
+
+def _radii_text(rs_pair) -> str:
+    if not rs_pair:
+        return ""
+    return ",".join(f"{chemical_symbols[a]}-{chemical_symbols[b]}={r:g}" for a, b, r in rs_pair)
+
+
+def _shift_to_dft(frames: Sequence[Atoms], summary: dict | None, elements: Sequence[int]) -> None:
+    """Shift teacher energies as ``align_teacher_to_dft`` shifted the training frames' (in place)."""
+    if not summary or not summary.get("applied"):
+        return
+    delta = dict(zip((int(z) for z in elements), summary["delta_e0_ev"]))
+    for at in frames:
+        at.info["REF_energy"] = float(at.info["REF_energy"]) + sum(float(delta.get(int(z), 0.0)) for z in at.numbers)
+
+
+def _make_contacts(prep, teacher_ff, n_train: int, sites: int, ranges: dict, seed: int, out_dir: Path, log):
+    """Close-contact frames for training (from the teacher's training frames) and for the report (from the test
+    frames), written to ``contact_frames.extxyz`` and ``contact_test.extxyz`` in ``out_dir``."""
+    kinds = apply_contact_ranges(default_contact_kinds(prep.train_frames), ranges)
+    log("  Close-contact kinds (A): " + ", ".join(f"{k.name} {k.lo:.2f}-{k.hi:.2f} ({k.weight:.2f})" for k in kinds))
+    dft_ids = {id(a) for a in prep.dft_train_frames}
+    bases = [a for a in prep.train_frames if id(a) not in dft_ids] or list(prep.train_frames)
+    common = dict(kinds=kinds, sites_per_frame=sites, per_atom=prep.has_ei, log_fn=log)
+    train, rep_tr = make_contact_frames(bases, teacher_ff, n_train, seed=seed + 20261128, tag="train", **common)
+    n_test = max(4, int(round(0.2 * n_train)))
+    test, rep_te = make_contact_frames(prep.test_frames, teacher_ff, n_test, seed=seed + 777, tag="test", **common)
+    if not train:
+        raise InputError(f"no close-contact frame could be made (rejected: {rep_tr.get('rejected')})")
+    _shift_to_dft(train + test, prep.e0_offset_summary, prep.elements)
+    teacher_ff.engine = None
+    teacher_ff._system = None
+    gc.collect()
+    ase_write(out_dir / "contact_frames.extxyz", train, format="extxyz")
+    if test:
+        ase_write(out_dir / "contact_test.extxyz", test, format="extxyz")
+    log(f"  {len(train)} training and {len(test)} test contact frames; teacher dE vs base "
+        f"{rep_tr['dE_base_eV']} eV, rejected {rep_tr['rejected']}")
+    return train, test, {"train": rep_tr, "test": rep_te}
+
+
 def auto_distill(
     *,
     teacher: str | Path | None = None,
@@ -235,13 +310,34 @@ def auto_distill(
     device: int = 0,
     seed: int = 42,
     verbose: bool = True,
+    contact_frames: int = 0,
+    contact_weight: float = 0.03,
+    contact_sites: int = 3,
+    contact_ranges: Mapping | Sequence[str] | str | None = None,
+    zbl_switch_ev: float = 10.0,
+    zbl_radii: Mapping | str | None = None,
 ) -> DistillResult:
-    """Automatically analyze a system, select a speed-compliant student, train via pure CUDA, and verify."""
+    """Automatically analyze a system, select a speed-compliant student, train via pure CUDA, and verify.
+
+    Short range (the defaults keep the behaviour of earlier versions):
+
+    - ``contact_frames``: number of teacher-labelled close-contact frames added to the training set
+      (``loupgym.distill.contacts``; 0 = none). A fifth as many are made from the test frames for the report.
+    - ``contact_weight``: per-frame loss weight of the contact frames (the other frames have 1, DFT frames
+      ``dft_weight``). They are left out of the E0 fits and of the force and molecular loss scales.
+    - ``contact_sites``: contact sites per frame; ``contact_ranges``: ``KIND=LO:HI`` (A) overriding the ranges
+      taken from the data, e.g. ``inter:O-O=1.8:2.4``.
+    - ``zbl_switch_ev``: per-atom ZBL energy (eV) at which the learned energy is switched off (``z_c``).
+    - ``zbl_radii``: ``None`` / ``"covalent"`` (``0.65 (r_cov,a + r_cov,b)``), ``"data"`` (0.85 times the data's
+      closest pair) or explicit radii such as ``"H-H=1.1,O-H=0.8,O-O=2.0"``.
+    """
     t_start = time.perf_counter()
     if budget not in BUDGET_PRESETS:
         raise ValueError(f"Unknown budget {budget!r}; choose from {list(BUDGET_PRESETS)}")
     if speed not in SPEED_PRESET_US and max_speed_us is None:
         raise ValueError(f"Unknown speed preset {speed!r}; choose from {list(SPEED_PRESET_US)}")
+    _check_short_range_options(teacher, contact_frames, contact_weight, contact_sites, zbl_switch_ev)
+    contact_range_map = parse_contact_ranges(contact_ranges)
 
     out_p = Path(output)
     if out_p.suffix == ".loup":
@@ -303,8 +399,23 @@ def auto_distill(
         f"f_rms={profile.force_rms:.3f} imbalance={profile.species_imbalance_ratio:.2f}x"
     )
 
+    rs_pair = _resolve_zbl_radii(zbl_radii, prep.train_frames, profile.elements)
+    if rs_pair is not None or float(zbl_switch_ev) != 10.0:
+        log(f"  ZBL: switch {float(zbl_switch_ev):g} eV, radii {_radii_text(rs_pair) or 'covalent'}")
+
+    contact_train: list[Atoms] = []
+    contact_test: list[Atoms] = []
+    contact_report = None
+    if int(contact_frames) > 0:
+        contact_train, contact_test, contact_report = _make_contacts(
+            prep, teacher_ff, int(contact_frames), int(contact_sites), contact_range_map, seed, out_dir, log)
+        contact_report["weight"] = float(contact_weight)
+
     log(f"[4/6] Benchmarking candidate architectures (target={target_speed} us/at)...")
-    raw_cands = propose_candidates(profile, speed_preset=speed, max_speed_us=max_speed_us)
+    raw_cands = [
+        dataclasses.replace(c, z_c=float(zbl_switch_ev), rs_pair=rs_pair)
+        for c in propose_candidates(profile, speed_preset=speed, max_speed_us=max_speed_us)
+    ]
     feasible = select_speed_feasible_candidates(
         raw_cands, profile, prep.val_frames[0], target_speed, scratch_dir, device=device, log_fn=log
     )
@@ -324,6 +435,7 @@ def auto_distill(
                 wct=sp.wct,
                 sp_w=profile.suggested_species_weights,
                 device=dev_str, seed=seed + idx,
+                contact_frames=contact_train, contact_weight=contact_weight,
             )
             val_f = res["best_val_f_mev"]
             screen_results.append((sp, val_f, us_at))
@@ -350,6 +462,7 @@ def auto_distill(
         sp_w=profile.suggested_species_weights,
         device=dev_str, seed=seed,
         log_fn=log,
+        contact_frames=contact_train, contact_weight=contact_weight,
     )
 
     # Optional 1-round student-MD active learning against teacher
@@ -394,6 +507,7 @@ def auto_distill(
                 peak_lr=0.003, min_lr=1e-4, eval_every=10,
                 wct=winner_spec.wct, sp_w=profile.suggested_species_weights,
                 device=dev_str, seed=seed + 77,
+                contact_frames=contact_train, contact_weight=contact_weight,
             )
 
     # Calibrate E0 exclusively on DFT if DFT ground truth exists
@@ -404,6 +518,12 @@ def auto_distill(
 
     te_items, _, te_stress = build_graph_items(prep.test_frames, profile.elements, r_graph_final)
     test_sc = eval_model_splits(winner_model, te_items, profile.elements, device=dev_str, has_stress=te_stress)
+    contact_sc = None
+    if contact_test:
+        ct_items, _, _ = build_graph_items(contact_test, profile.elements, r_graph_final)
+        contact_sc = eval_model_splits(winner_model, ct_items, profile.elements, device=dev_str, has_stress=False)
+        log(f"  Contact test frames: F={contact_sc['f_mev']:.1f} meV/A E={contact_sc['e_mev']:.3f} meV/at "
+            f"({len(contact_test)} frames)")
 
     disp_spec = None
     if dispersion and str(dispersion).lower() not in ("off", "none"):
@@ -433,7 +553,11 @@ def auto_distill(
             log(f"  [dispersion] Built-in Option B fixed-C6 D3(BJ) ({dispersion_functional}, r_cut={r_graph_final:.2f} A, tail={use_tail})")
 
     ckpt_out = out_dir / "student.pt"
-    save_student_checkpoint(winner_model, ckpt_out, extra_args={"distill_teacher": str(teacher) if teacher else None})
+    save_student_checkpoint(winner_model, ckpt_out, extra_args={
+        "distill_teacher": str(teacher) if teacher else None,
+        "distill_contact_frames": len(contact_train),
+        "distill_contact_weight": float(contact_weight) if contact_train else None,
+    })
     export_ilmlip_checkpoint(ckpt_out, bundle_out, energy_scale=float(winner_model.energy_scale), dispersion=disp_spec)
 
     log(f"[6/6] Verifying exported bundle {bundle_out.name} (3x gate + 50-step MD parity + speed)...")
@@ -458,6 +582,12 @@ def auto_distill(
             "dft_train": len(prep.dft_train_frames),
         },
         "test_metrics": test_sc,
+        "short_range": {
+            "zbl_switch_ev": float(zbl_switch_ev),
+            "zbl_radii": _radii_text(rs_pair) or "covalent",
+            "contacts": contact_report,
+            "contact_test_metrics": contact_sc,
+        },
         "verification": {**ver_metrics, "gate_passed": gate_ok, "md_parity_passed": md_ok},
         "wall_time_s": round(total_s, 2),
         "bundle_path": str(bundle_out),

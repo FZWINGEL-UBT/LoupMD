@@ -722,14 +722,45 @@ def _cosine_lr(ep: int, epochs: int, peak_lr: float, min_lr: float, warmup: int)
     return min_lr + 0.5 * (peak_lr - min_lr) * (1.0 + math.cos(math.pi * frac))
 
 
-def _build_mol_geom_list(frames: Sequence, dev: torch.device) -> tuple[list | None, float, float]:
+def assemble_training_items(
+    train_frames: Sequence,
+    contact_frames: Sequence | None,
+    contact_weight: float,
+    zs: Sequence[int],
+    r_graph: float,
+    e0_map: dict[int, float] | None,
+) -> tuple[list, int, bool]:
+    """Graph items of the training frames followed by those of the close-contact frames.
+
+    Returns ``(items, n_base, has_stress)``: the first ``n_base`` items are the training frames, with the weight
+    their frames carry (``distill_weight``); every contact item has the weight ``contact_weight``. Energies of both
+    are relative to ``e0_map``, which the caller fits on the training frames alone.
+    """
+    items, _, has_stress = build_graph_items(train_frames, zs, r_graph, e0_map=e0_map)
+    n_base = len(items)
+    contact_frames = list(contact_frames or [])
+    if not contact_frames:
+        return items, n_base, has_stress
+    if not (math.isfinite(float(contact_weight)) and float(contact_weight) > 0.0):
+        raise ValueError(f"the contact frames' weight must be finite and positive, got {contact_weight}")
+    c_items, _, c_stress = build_graph_items(contact_frames, zs, r_graph, e0_map=e0_map)
+    for it in c_items:
+        it.weight = float(contact_weight)
+    if items and items[0].ei_ref is not None and any(it.ei_ref is None for it in c_items):
+        raise ValueError("the training frames carry per-atom energies (REF_ei) and some contact frames do not")
+    return items + c_items, n_base, bool(has_stress and c_stress)
+
+
+def _build_mol_geom_list(frames: Sequence, dev: torch.device, n_scale: int | None = None) -> tuple[list | None, float, float]:
+    """Molecule indices and arms of every frame; the net-force and torque scales come from the first ``n_scale``
+    frames only (all when None), so added close-contact frames do not rescale the molecular loss."""
     from .molecular import ReferenceScales, grouped_geometry
 
     mol_geom: list = []
     any_mol = False
     rs = ReferenceScales()
     has_scales = False
-    for at in frames:
+    for k, at in enumerate(frames):
         if "mol_id" not in at.arrays:
             mol_geom.append(None)
             continue
@@ -754,7 +785,7 @@ def _build_mol_geom_list(frames: Sequence, dev: torch.device) -> tuple[list | No
             nm,
             torch.from_numpy(np.ascontiguousarray(arms_orig, dtype=np.float64)).to(dev),
         ))
-        if "REF_forces" in at.arrays:
+        if "REF_forces" in at.arrays and (n_scale is None or k < n_scale):
             rs.observe(at, grouped)
             has_scales = True
     if not any_mol:
@@ -795,8 +826,16 @@ def train_student_cuda(
     seed: int = 42,
     early_stop_patience: int = 6,
     log_fn=None,
+    contact_frames: Sequence | None = None,
+    contact_weight: float = 0.03,
 ) -> dict:
-    """Train a ``FastLRSKStudent`` via ``CudaFullLRSKTrainer`` (f32 pure CUDA) with EMA + E0 fit."""
+    """Train a ``FastLRSKStudent`` via ``CudaFullLRSKTrainer`` (f32 pure CUDA) with EMA + E0 fit.
+
+    ``contact_frames`` (teacher-labelled close-contact frames, ``loupgym.distill.contacts``) join the training set
+    with the per-frame loss weight ``contact_weight``. They are left out of everything that sets a scale: the E0
+    fits, the descriptor calibration and the molecular loss scales come from ``train_frames`` alone, so a few
+    high-energy frames do not rescale the model. Validation stays on ``val_frames``.
+    """
     t0 = time.perf_counter()
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
@@ -810,16 +849,21 @@ def train_student_cuda(
     e0_map = {int(z): float(e) for z, e in zip(zs, phys_e0)}
 
     r_graph = float(max(model.r_max, model.r_max2))
-    tr_items, _, has_stress = build_graph_items(train_frames, zs, r_graph, e0_map=e0_map)
+    contact_frames = list(contact_frames or [])
+    tr_items, n_base, has_stress = assemble_training_items(
+        train_frames, contact_frames, contact_weight, zs, r_graph, e0_map)
     e0_src = e0_frames if e0_frames is not None else train_frames
     tr_items_raw, _, _ = build_graph_items(e0_src, zs, r_graph, e0_map=None)
     va_items, _, va_has_stress = build_graph_items(val_frames if val_frames else train_frames[:4], zs, r_graph, e0_map=None)
     has_ei = bool(tr_items and getattr(tr_items[0], "ei_ref", None) is not None)
+    if contact_frames and log_fn is not None:
+        log_fn(f"  {len(contact_frames)} close-contact frames at weight {float(contact_weight):g} "
+               f"(left out of E0 and the scales); ZBL switch {model.z_c:g} eV")
 
     model.e0.zero_()
     if calibrate:
-        model.calibrate_buffers(tr_items, bs=min(8, max(1, len(tr_items))))
-    mol_geom, net_s, trq_s = _build_mol_geom_list(train_frames, dev)
+        model.calibrate_buffers(tr_items[:n_base], bs=min(8, max(1, n_base)))
+    mol_geom, net_s, trq_s = _build_mol_geom_list(list(train_frames) + contact_frames, dev, n_scale=len(train_frames))
     has_mol = mol_geom is not None
 
     eff_bs = max(1, min(int(batch_size), len(tr_items), 8))
