@@ -6517,28 +6517,28 @@ __global__ void ilmlip_l1_node_bwd_kernel(
 #define LOUP_P7_PRE 1
 #endif
 // p26: Phase 1b helpers. pre_ld4<true> reads four gA floats as one float4 (16-byte aligned rows), <false> four
-// scalars; pre1b_block accumulates R rows of one l block over K channels (column c of the padded C1 copy at
-// q + c * kPreQP), each row in channel order.
+// scalars; pre1b_block accumulates R rows of one l block (row m at gA[go + m * nl], offsets from kernel parameters
+// only, so they sit in uniform registers) over K channels (column c of the padded C1 copy at q + c * kPreQP), each
+// row in channel order: per group of four channels the four C1 values, then the rows one float4 at a time.
 template <bool VEC>
 __device__ __forceinline__ float4 pre_ld4(const float* p) {
     if constexpr (VEC) return *reinterpret_cast<const float4*>(p);
     else return make_float4(p[0], p[1], p[2], p[3]);
 }
-__device__ __forceinline__ float pre_f4c(const float4& v, int t) {
-    return t == 0 ? v.x : (t == 1 ? v.y : (t == 2 ? v.z : v.w));
-}
 template <int R, int K, bool VEC>
-__device__ __forceinline__ void pre1b_block(float (&s)[R], const float* g, int nl, const float* __restrict__ q) {
+__device__ __forceinline__ void pre1b_block(float (&s)[R], const float* gA, int go, int nl,
+                                            const float* __restrict__ q) {
     #pragma unroll
     for (int c = 0; c < K; c += 4) {
-        float4 gv[R];
+        const float c0 = __ldg(q + (c + 0) * kPreQP), c1 = __ldg(q + (c + 1) * kPreQP);
+        const float c2 = __ldg(q + (c + 2) * kPreQP), c3 = __ldg(q + (c + 3) * kPreQP);
         #pragma unroll
-        for (int m = 0; m < R; ++m) gv[m] = pre_ld4<VEC>(g + m * nl + c);
-        #pragma unroll
-        for (int u = 0; u < 4; ++u) {
-            const float cv = __ldg(q + (c + u) * kPreQP);
-            #pragma unroll
-            for (int m = 0; m < R; ++m) s[m] = fmaf(pre_f4c(gv[m], u), cv, s[m]);
+        for (int m = 0; m < R; ++m) {
+            const float4 g = pre_ld4<VEC>(gA + (go + m * nl + c));
+            s[m] = fmaf(g.x, c0, s[m]);
+            s[m] = fmaf(g.y, c1, s[m]);
+            s[m] = fmaf(g.z, c2, s[m]);
+            s[m] = fmaf(g.w, c3, s[m]);
         }
     }
 }
@@ -6692,14 +6692,14 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
         auto pre1b = [&](auto vec_tag, auto c0_tag) {
             constexpr bool VEC = decltype(vec_tag)::value;
             constexpr int C0 = decltype(c0_tag)::value;
-            for (int p = lane; p < snb; p += SW) {
+            auto row_p = [&](const int p) {
                 const float* Cq = C1q + (int64_t)z_i * (64 * kPreQP) + p;
                 float s0[1] = {0.0f};
                 float s1[3] = {0.0f, 0.0f, 0.0f};
                 float s2[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-                pre1b_block<1, C0, VEC>(s0, gA, 0, Cq);
-                pre1b_block<3, 16, VEC>(s1, gA + ga1, nl1, Cq + 24 * kPreQP);
-                pre1b_block<5, 16, VEC>(s2, gA + ga2, nl2, Cq + 40 * kPreQP);
+                pre1b_block<1, C0, VEC>(s0, gA, 0, 0, Cq);
+                pre1b_block<3, 16, VEC>(s1, gA, ga1, nl1, Cq + 24 * kPreQP);
+                pre1b_block<5, 16, VEC>(s2, gA, ga2, nl2, Cq + 40 * kPreQP);
                 const int zj = p / NB;
                 const int k  = p - zj * NB;
                 float* row = s_Gt_w + zj * GT_STRIDE + k * K_ROW_STRIDE;
@@ -6708,10 +6708,16 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
                 row[4] = s2[0]; row[5] = s2[1]; row[6] = s2[2]; row[7] = s2[3]; row[8] = s2[4];
                 if constexpr (LMAX == 3) {
                     float s3[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-                    pre1b_block<7, 8, VEC>(s3, gA + ga3, nl3, Cq + 56 * kPreQP);
+                    pre1b_block<7, 8, VEC>(s3, gA, ga3, nl3, Cq + 56 * kPreQP);
                     row[9] = s3[0]; row[10] = s3[1]; row[11] = s3[2]; row[12] = s3[3];
                     row[13] = s3[4]; row[14] = s3[5]; row[15] = s3[6];
                 }
+            };
+            // p26: one row per lane at 32 lanes (snb <= kPreQP = 32): no loop to hoist the row addresses out of
+            if constexpr (SW == 32) {
+                if (lane < snb) row_p(lane);
+            } else {
+                for (int p = lane; p < snb; p += SW) row_p(p);
             }
         };
         if (v4) {
