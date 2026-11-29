@@ -73,22 +73,41 @@ apart, behind a barrier of +1.9 eV at 1.8 Å; no run brought two oxygens closer 
 ## Students on the A100 (A100-SXM4-40GB, `sm_80`)
 
 The 0.0.4 library tunes the students' kernels and launch settings for compute capability 8.0. The same four
-benchmark students (water: the student in the table above, so the numbers compare with earlier screens), sustained
-MD blocks at the real time step, after the MD loop's graph-reuse fix:
+benchmark students (water: the student in the table above, so the numbers compare with earlier screens), NVE at the
+real time step, after the MD loop's graph-reuse fix. "One call" is a single 500-step call, rebuilds and graph
+captures included; "sustained" is the median of 1 s blocks after it:
 
-| System | Atoms (`N`) | µs per atom-step |
-| :--- | ---: | ---: |
-| **SrTiO₃** | 5,000 | `0.0367` |
-| **Molten Salt** | 3,888 | `0.0416` |
-| **`n3tbu_v1`** | 4,320 | `0.0449` |
-| **Water** | 5,184 | `0.0405` |
+| System | Atoms (`N`) | µs per atom-step, one call | sustained |
+| :--- | ---: | ---: | ---: |
+| **SrTiO₃** | 5,000 | `0.0367` | `0.0366` |
+| **Molten Salt** | 3,888 | `0.0416` | `0.0411` |
+| **`n3tbu_v1`** | 4,320 | `0.0449` | `0.0415` |
+| **Water** | 5,184 | `0.0405` | `0.0401` |
 
 At these sizes every per-step kernel runs at 0.24 to 1.93 waves on the A100's 108 multiprocessors, so a step is a
 chain of latencies more than of throughput. From about 320,000 atoms on the time per atom is flat, at 0.024 to 0.027
 µs per atom-step (NVE at a time step of 1e-4 fs, so without neighbour rebuilds; measured with an earlier build of
 the library). The largest whole systems on the 40 GB card: water
 1.53M atoms (stable student), SrTiO₃ 2.37M, salt 2.74M, `n3tbu_v1` 2.56M; water needs about 27 KB per atom, the
-others 14 to 18 KB. The compute capability 9.0 (H100) code is compiled from the same changes and has not been timed.
+others 14 to 18 KB.
+
+## Students on the H200 (`sm_90`)
+
+The compute capability 9.0 code is compiled from the same changes; its launch settings are not tuned yet (the A100's
+are scoped to compute capability 8.0). One run of the 0.0.4 wheel on an NVIDIA H200 141 GB (Modal), with the same
+students and benchmark, NVE at the real time step, sustained:
+
+| System | Atoms (`N`) | µs per atom-step, sustained | Against the A100's sustained |
+| :--- | ---: | ---: | ---: |
+| **SrTiO₃** | 5,000 | `0.0263` | 0.72× |
+| **Molten Salt** | 3,888 | `0.0417` | 1.01× |
+| **`n3tbu_v1`** | 4,320 | `0.0344` | 0.83× |
+| **Water** | 5,184 | `0.0330` | 0.82× |
+
+Without neighbour-list rebuilds (a time step of 1e-4 fs) the H200 takes 0.64 to 0.72 of the A100's time per step.
+The molten salt at 800 K rebuilds its list every 12 or 13 steps; on the H200 that makes its step 1.59 times its step
+without rebuilds, against 1.12 times on the A100, so its rebuilds are where the untuned settings cost most. The H100
+has not been timed.
 
 ## Built-in fast dispersion (Options B, C, and D)
 

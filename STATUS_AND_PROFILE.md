@@ -4118,4 +4118,23 @@ Two items are assessed and not built (ledger `ilm-radial-tc`, `ilm-compact-rows`
 contraction in `pol_bwd_q16(_c2)` / `pol_fwd_q16(_c2)`, estimated at about 2.5-3% on water and several days of work
 (the owner decided on 29 November not to build it now), and the compaction (about 10% of water's kernel time, at half
 the DRAM bandwidth) in another structure, not estimated beyond a few us. Everything else measured is below 1%. The H100
-screen (`stage/h5_plan.txt`) waits for a VM.
+screen (`stage/h5_plan.txt`) waits for a VM; a first H200 timing ran on Modal (9.5).
+
+### 9.5 H200 (Modal): the first timing of the cc 9.0 code
+
+On 29 November the owner gave the go for one H200 job with the month's remaining Modal credit (`PLAN.md` O50;
+profile `third`, metered $0.36, FastMACE's budget guard). The 0.0.4 wheel and the four benchmark students (the
+screens' stage copy) on an H200 141 GB: gate 11 / 11 and MD parity 8 / 8. Sustained us per atom-step, NVE /
+Langevin, against the A100's s19 (same library state, bench and students):
+
+| | sto | salt | n3 | water |
+|---|---:|---:|---:|---:|
+| H200, real dt | 0.0263 / 0.0262 | 0.0417 / 0.0403 | 0.0344 / 0.0344 | 0.0330 / 0.0331 |
+| H200 / A100, real dt | 0.72 / 0.71 | 1.01 / 0.98 | 0.83 / 0.82 | 0.82 / 0.82 |
+| H200, dt 1e-4 | 0.0230 / 0.0230 | 0.0262 / 0.0262 | 0.0273 / 0.0271 | 0.0237 / 0.0237 |
+| H200 / A100, dt 1e-4 | 0.65 / 0.65 | 0.72 / 0.71 | 0.71 / 0.70 | 0.64 / 0.64 |
+
+Without rebuilds the H200 takes 0.64-0.72 of the A100's step; at real dt the rebuilds take that back (salt, 40
+rebuilds per 500 steps: 1.59x its dt 1e-4 step on the H200, 1.12x on the A100). The A100's rebuild, integrator and
+heads defaults are scoped to cc 8.0 and did not run; the H100 plan's screens force them on cc 9.0 and are the next
+Hopper job (`plans/ilmlip-a100-h100-kernels.md`, "H200 Phase 0"). One run, no A / B.

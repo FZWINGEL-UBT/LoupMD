@@ -1234,6 +1234,44 @@ acceptance"` all files pass, MD parity 8 / 8, MD forces after every call against
 - Adopted (a bug fix on every GPU, `engine.cu` only; ledger `ilm-graph-reuse`). Committed on the local `release/v1`
   as `06746d9`.
 
+### H200 Phase 0 (Modal, 29 November; the 0.0.4 wheel)
+
+The first run of the cc 9.0 code on a Hopper GPU (Colab gave no H100 in over 70 attempts). The owner asked whether
+the month's remaining Modal credit could time the students on an H200 and gave the go ("yes go ahead"; `PLAN.md`
+O50). Every profile had $28.71-29.76 of its $30 metered; FastMACE's budget guard (`FastMACE/tools/modal/budget.py`,
+imported read-only) allowed one job on `third` (worst case $1.13 at 540 s + 300 s start). Job folder WSL
+`~/loup_dc/h200_20261129/` (`loup_h200.py`, `stage/job.sh`; the wheel and the stage copy of `bench.py`, its data and
+the four students, water the old one as in every screen; results in `results/run1/out`). NVIDIA H200 141 GB, driver
+620.70.06; the SM clock stayed at 1,980 MHz, at most 349 W of 700. The job took 209 s; metered $0.36 (ledger row
+`loupmd-h200-20261129`).
+
+- The 0.0.4 wheel's library (`47cb8cbf...`) with its export extra; `loupmd doctor` 9 checks, none failed, the
+  `sm_90` GEMM cubin.
+- Gate 11 / 11 (worst 0.029 / 0.273 / 0.355 of the limit), MD parity 8 / 8 (0.016 / 0.200).
+- Sustained us per atom-step (medians; H200: two real-dt passes, one at dt 1e-4; A100: s19's B side, the same
+  library state, bench and students), and the H200 against the A100:
+
+| System, dt | A100 NVE / Langevin | H200 NVE / Langevin | H200 / A100 |
+| --- | --- | --- | --- |
+| sto 5,000, 1 fs | 0.0366 / 0.0368 | 0.0263 / 0.0262 | 0.721 / 0.711 |
+| salt 3,888, 1 fs | 0.0411 / 0.0413 | 0.0417 / 0.0403 | 1.014 / 0.976 |
+| n3 4,320, 0.5 fs | 0.0415 / 0.0420 | 0.0344 / 0.0344 | 0.830 / 0.819 |
+| water 5,184, 0.5 fs | 0.0401 / 0.0406 | 0.0330 / 0.0331 | 0.823 / 0.815 |
+| sto, 1e-4 fs | 0.0352 / 0.0355 | 0.0230 / 0.0230 | 0.654 / 0.648 |
+| salt, 1e-4 fs | 0.0366 / 0.0369 | 0.0262 / 0.0262 | 0.718 / 0.710 |
+| n3, 1e-4 fs | 0.0387 / 0.0389 | 0.0273 / 0.0271 | 0.706 / 0.698 |
+| water, 1e-4 fs | 0.0369 / 0.0371 | 0.0237 / 0.0237 | 0.643 / 0.639 |
+
+- Without rebuilds the H200 runs the step at 0.64-0.72 of the A100's time. At real dt the gap narrows with the
+  rebuild rate: salt rebuilds 40 times per 500 steps, and its real-dt step costs 1.59x its dt 1e-4 step on the H200
+  against 1.12x on the A100. The A100's launch defaults for the rebuild and the integrator (32-lane neighbour
+  kernels, the one-pass rebuild, 64-thread integrator blocks; p9, p12, p15, p16), the heads caps and MLP4 (p14), the
+  64-row readout tiles (p3) and the 32-lane precontract (p20) are scoped to cc 8.0, so none of them ran here. `stage/h5_plan.txt`'s screens h1a-h1c force them on cc 9.0
+  (A1D, one-pass, PDL): that is the next H200 / H100 job, with December's credit.
+- The second pass's water Langevin sustained blocks read 1.11 us per atom-step: a block blew up (the old student's
+  short-range wells, wtrain above). The table takes the first pass for water's Langevin figure.
+- One run, no A / B: the figures are one library on one GPU against another session's A100 figures.
+
 ### Next
 
 State after s18 (29 November). On the A100 at the bench sizes the step is, against the unpatched library
