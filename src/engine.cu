@@ -129,6 +129,12 @@ void launch_compact_active_ilmlip_f32_pf(
     const int* row_ptr, const float4* ref_vec_snd, const float4* delta_f32,
     int* act_senders, float4* act_vec_len, int* act_row_end, int* act_row_end2,
     const int* skip_if_nz);
+void launch_compact_active_ilmlip_f32_l2(
+    cudaStream_t st, int l2_mode, int warpGridN, bool dual, bool pack_vs,
+    int N, float r_max, float r_max2,
+    const int* row_ptr, const float4* ref_vec_snd, const float4* delta_f32,
+    int* act_senders, float4* act_vec_len, int* act_row_end, int* act_row_end2,
+    const int* skip_if_nz);
 __global__ void compute_and_count_active_kernel(
     int N, float r_max, const double* __restrict__ pos64,
     const int* __restrict__ row_ptr, const int* __restrict__ senders, const double* __restrict__ shift_cart,
@@ -2455,11 +2461,32 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
                 const char* s = std::getenv("LOUP_COMPACT_PF");
                 return s ? std::atoi(s) : 0;
             }();
+            // p22: LOUP_COMPACT_L2=1|2 (the reference vectors' loads with an L2 policy, while the list of
+            // E_cap x 16 B fits in half the L2; unset or 0: the current kernels)
+            static const int compact_l2 = [] {
+                const char* s = std::getenv("LOUP_COMPACT_L2");
+                return s ? std::atoi(s) : 0;
+            }();
+            static const long long l2_bytes = [] {
+                int dev = 0, v = 0;
+                if (cudaGetDevice(&dev) != cudaSuccess) return 0LL;
+                if (cudaDeviceGetAttribute(&v, cudaDevAttrL2CacheSize, dev) != cudaSuccess) return 0LL;
+                return (long long)v;
+            }();
+            const bool l2_fits = 2LL * (long long)h->E_cap * (long long)sizeof(float4) <= l2_bytes;
+            if (compact_pf == 0 && compact_l2 != 0 && l2_fits) {
+                loup::launch_compact_active_ilmlip_f32_l2(
+                    h->stream, compact_l2, warpGridN, use_dual_r2, use_pack_vs,
+                    N, r_outer, r_inner, h->d_row_ptr, h->d_ref_vec_snd, h->d_delta_f32,
+                    compact_act_senders, h->d_act_vec_len, h->d_act_deg,
+                    use_dual_r2 ? h->d_act_row_ptr : nullptr, skip_if_nz);
+            } else {
             loup::launch_compact_active_ilmlip_f32_pf(
                 h->stream, compact_pf, warpGridN, use_dual_r2, use_pack_vs,
                 N, r_outer, r_inner, h->d_row_ptr, h->d_ref_vec_snd, h->d_delta_f32,
                 compact_act_senders, h->d_act_vec_len, h->d_act_deg,
                 use_dual_r2 ? h->d_act_row_ptr : nullptr, skip_if_nz);
+            }
         } else {
             loup::compact_active_ilmlip_kernel<<<warpGridN, 128, 0, h->stream>>>(
                 N, r_outer, r_inner, h->cell, h->disp_cell_dev ? h->d_celldev : nullptr,
