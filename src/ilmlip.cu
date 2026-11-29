@@ -935,7 +935,8 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
     __syncwarp();
 
     // p8: one load round per sender species on cc 8.0 / 9.0 (k loops unrolled by NB)
-    constexpr int kSsUnr = (LOUP_ON_BIG && LOUP_P8_SS) ? NB : 4;
+    constexpr int kSsUnr01 = (LOUP_ON_BIG && LOUP_P8_SS >= 1) ? NB : 4;  // l = 0, 1 loops
+    constexpr int kSsUnr = (LOUP_ON_BIG && LOUP_P8_SS == 1) ? NB : 4;     // l = 2, 3 loops
     // Contract G[m][zj*NB+k] against C1[z_i, zj, k, l, lane] ONCE per atom (unroll 2 -> 0 stack spills!)
     const float* C1_zi = C1 + (int64_t)z_i * S * NB * n_tot1;
     const int nl0 = n_l.v[0], nl1 = n_l.v[1], nl2 = n_l.v[2], nl3 = n_l.v[3];
@@ -946,7 +947,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
         for (int zj = 0; zj < S; ++zj) {
             const float* Cz = C1_zi + (int64_t)zj * NB * n_tot1 + lane;
             const float* G0 = &s_wb[wid].G[0][zj * NB];
-            #pragma unroll kSsUnr
+            #pragma unroll kSsUnr01
             for (int k = 0; k < NB; ++k) acc0 = fmaf(__ldg(Cz + k * n_tot1), G0[k], acc0);
         }
     }
@@ -954,7 +955,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
         for (int zj = 0; zj < S; ++zj) {
             const float* Cz = C1_zi + (int64_t)zj * NB * n_tot1 + (lane + 32);
             const float* G0 = &s_wb[wid].G[0][zj * NB];
-            #pragma unroll kSsUnr
+            #pragma unroll kSsUnr01
             for (int k = 0; k < NB; ++k) acc0_hi = fmaf(__ldg(Cz + k * n_tot1), G0[k], acc0_hi);
         }
     }
@@ -966,7 +967,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
             for (int zj = g; zj < S; zj += 2) {
                 const float* Cz = C1_zi + (int64_t)zj * NB * n_tot1 + off1 + c;
                 const int base = zj * NB;
-                #pragma unroll kSsUnr
+                #pragma unroll kSsUnr01
                 for (int k = 0; k < NB; ++k) {
                     const float cv = __ldg(Cz + k * n_tot1);
                     acc1_0 = fmaf(cv, s_wb[wid].G[1][base + k], acc1_0);
@@ -982,7 +983,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
         for (int zj = 0; zj < S; ++zj) {
             const float* Cz = C1_zi + (int64_t)zj * NB * n_tot1 + off1 + lane;
             const int base = zj * NB;
-            #pragma unroll kSsUnr
+            #pragma unroll kSsUnr01
             for (int k = 0; k < NB; ++k) {
                 const float cv = __ldg(Cz + k * n_tot1);
                 acc1_0 = fmaf(cv, s_wb[wid].G[1][base + k], acc1_0);
