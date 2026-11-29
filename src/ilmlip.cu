@@ -662,6 +662,8 @@ __global__ void __launch_bounds__(128) ilmlip_zbl_bwd_kernel(
 #ifndef LOUP_P8_SS
 #define LOUP_P8_SS 1
 #endif
+// p23: the column stride of the padded C1 copy the sum-swap contraction reads on cc 8.0 / 9.0
+constexpr int kC1Pad = 160;
 // p20: whether the current device is an A100 (cc 8.0), for launch defaults chosen on its screens
 static bool ilmlip_cur_dev_cc80() {
     int dev = 0, ma = 0, mi = 0;
@@ -682,7 +684,8 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
     const float4* __restrict__ vec_len, const int* __restrict__ species,
     const float* __restrict__ C1,  // [S*S, NB, n_tot1]
     const float* __restrict__ rs_pair_f32, int* __restrict__ zbl_flag,
-    Ptr4 A1, float* __restrict__ f0_out, double* __restrict__ e_zbl_out) {
+    Ptr4 A1, float* __restrict__ f0_out, double* __restrict__ e_zbl_out,
+    const float* __restrict__ C1p) {  // p23: [S*S, NB, kC1Pad], read on cc 8.0 / 9.0
     ::loup::pdl_trigger();  // p11
     constexpr int N_SH = (LMAX + 1) * (LMAX + 1);
     constexpr bool L2_F4 = (LMAX == 2);
@@ -977,6 +980,210 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
     constexpr int kSsUnr01 = (LOUP_ON_BIG && LOUP_P8_SS >= 1) ? NB : 4;  // l = 0, 1 loops
     constexpr int kSsUnr = (LOUP_ON_BIG && LOUP_P8_SS == 1) ? NB : 4;     // l = 2, 3 loops
     // Contract G[m][zj*NB+k] against C1[z_i, zj, k, l, lane] ONCE per atom (unroll 2 -> 0 stack spills!)
+#if LOUP_ON_BIG
+    // p23: C1 at the fixed column stride kC1Pad (immediate offsets for the k loads)
+    const float* C1_zi = C1p + (int64_t)z_i * S * NB * kC1Pad;
+    const int nl0 = n_l.v[0], nl1 = n_l.v[1], nl2 = n_l.v[2], nl3 = n_l.v[3];
+    const int off1 = l1_off.v[1], off2 = l1_off.v[2], off3 = l1_off.v[3];
+
+    float acc0 = 0.0f, acc0_hi = 0.0f;
+    if (lane < nl0) {
+        for (int zj = 0; zj < S; ++zj) {
+            const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + lane;
+            const float* G0 = &s_wb[wid].G[0][zj * NB];
+            #pragma unroll kSsUnr01
+            for (int k = 0; k < NB; ++k) acc0 = fmaf(__ldg(Cz + k * kC1Pad), G0[k], acc0);
+        }
+    }
+    if (lane + 32 < nl0) {
+        for (int zj = 0; zj < S; ++zj) {
+            const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + (lane + 32);
+            const float* G0 = &s_wb[wid].G[0][zj * NB];
+            #pragma unroll kSsUnr01
+            for (int k = 0; k < NB; ++k) acc0_hi = fmaf(__ldg(Cz + k * kC1Pad), G0[k], acc0_hi);
+        }
+    }
+
+    float acc1_0 = 0.0f, acc1_1 = 0.0f, acc1_2 = 0.0f;
+    if (nl1 <= 16) {
+        const int g = lane >> 4, c = lane & 15;
+        if (c < nl1) {
+            for (int zj = g; zj < S; zj += 2) {
+                const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off1 + c;
+                const int base = zj * NB;
+                #pragma unroll kSsUnr01
+                for (int k = 0; k < NB; ++k) {
+                    const float cv = __ldg(Cz + k * kC1Pad);
+                    acc1_0 = fmaf(cv, s_wb[wid].G[1][base + k], acc1_0);
+                    acc1_1 = fmaf(cv, s_wb[wid].G[2][base + k], acc1_1);
+                    acc1_2 = fmaf(cv, s_wb[wid].G[3][base + k], acc1_2);
+                }
+            }
+        }
+        acc1_0 += __shfl_xor_sync(0xffffffffu, acc1_0, 16);
+        acc1_1 += __shfl_xor_sync(0xffffffffu, acc1_1, 16);
+        acc1_2 += __shfl_xor_sync(0xffffffffu, acc1_2, 16);
+    } else if (lane < nl1) {
+        for (int zj = 0; zj < S; ++zj) {
+            const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off1 + lane;
+            const int base = zj * NB;
+            #pragma unroll kSsUnr01
+            for (int k = 0; k < NB; ++k) {
+                const float cv = __ldg(Cz + k * kC1Pad);
+                acc1_0 = fmaf(cv, s_wb[wid].G[1][base + k], acc1_0);
+                acc1_1 = fmaf(cv, s_wb[wid].G[2][base + k], acc1_1);
+                acc1_2 = fmaf(cv, s_wb[wid].G[3][base + k], acc1_2);
+            }
+        }
+    }
+
+    float acc2_0 = 0.0f, acc2_1 = 0.0f, acc2_2 = 0.0f, acc2_3 = 0.0f, acc2_4 = 0.0f;
+    if (nl2 <= 8) {
+        const int g = lane >> 3, c = lane & 7;
+        if (c < nl2) {
+            if (S <= 2) {
+                const int zj = g >> 1;
+                if (zj < S) {
+                    constexpr int KH = NB >> 1;
+                    const int k0 = (g & 1) ? KH : 0;
+                    const int k1 = (g & 1) ? NB : KH;
+                    const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off2 + c;
+                    const int base = zj * NB;
+                    #pragma unroll kSsUnr
+                    for (int k = k0; k < k1; ++k) {
+                        const float cv = __ldg(Cz + k * kC1Pad);
+                        acc2_0 = fmaf(cv, s_wb[wid].G[4][base + k], acc2_0);
+                        acc2_1 = fmaf(cv, s_wb[wid].G[5][base + k], acc2_1);
+                        acc2_2 = fmaf(cv, s_wb[wid].G[6][base + k], acc2_2);
+                        acc2_3 = fmaf(cv, s_wb[wid].G[7][base + k], acc2_3);
+                        acc2_4 = fmaf(cv, s_wb[wid].G[8][base + k], acc2_4);
+                    }
+                }
+            } else if (g < S) {
+                const float* Cz = C1_zi + (int64_t)g * NB * kC1Pad + off2 + c;
+                const int base = g * NB;
+                #pragma unroll kSsUnr
+                for (int k = 0; k < NB; ++k) {
+                    const float cv = __ldg(Cz + k * kC1Pad);
+                    acc2_0 = fmaf(cv, s_wb[wid].G[4][base + k], acc2_0);
+                    acc2_1 = fmaf(cv, s_wb[wid].G[5][base + k], acc2_1);
+                    acc2_2 = fmaf(cv, s_wb[wid].G[6][base + k], acc2_2);
+                    acc2_3 = fmaf(cv, s_wb[wid].G[7][base + k], acc2_3);
+                    acc2_4 = fmaf(cv, s_wb[wid].G[8][base + k], acc2_4);
+                }
+            }
+        }
+        acc2_0 += __shfl_xor_sync(0xffffffffu, acc2_0, 16); acc2_0 += __shfl_xor_sync(0xffffffffu, acc2_0, 8);
+        acc2_1 += __shfl_xor_sync(0xffffffffu, acc2_1, 16); acc2_1 += __shfl_xor_sync(0xffffffffu, acc2_1, 8);
+        acc2_2 += __shfl_xor_sync(0xffffffffu, acc2_2, 16); acc2_2 += __shfl_xor_sync(0xffffffffu, acc2_2, 8);
+        acc2_3 += __shfl_xor_sync(0xffffffffu, acc2_3, 16); acc2_3 += __shfl_xor_sync(0xffffffffu, acc2_3, 8);
+        acc2_4 += __shfl_xor_sync(0xffffffffu, acc2_4, 16); acc2_4 += __shfl_xor_sync(0xffffffffu, acc2_4, 8);
+    } else if (nl2 <= 16) {
+        const int g = lane >> 4, c = lane & 15;
+        if (c < nl2) {
+            for (int zj = g; zj < S; zj += 2) {
+                const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off2 + c;
+                const int base = zj * NB;
+                #pragma unroll kSsUnr
+                for (int k = 0; k < NB; ++k) {
+                    const float cv = __ldg(Cz + k * kC1Pad);
+                    acc2_0 = fmaf(cv, s_wb[wid].G[4][base + k], acc2_0);
+                    acc2_1 = fmaf(cv, s_wb[wid].G[5][base + k], acc2_1);
+                    acc2_2 = fmaf(cv, s_wb[wid].G[6][base + k], acc2_2);
+                    acc2_3 = fmaf(cv, s_wb[wid].G[7][base + k], acc2_3);
+                    acc2_4 = fmaf(cv, s_wb[wid].G[8][base + k], acc2_4);
+                }
+            }
+        }
+        acc2_0 += __shfl_xor_sync(0xffffffffu, acc2_0, 16);
+        acc2_1 += __shfl_xor_sync(0xffffffffu, acc2_1, 16);
+        acc2_2 += __shfl_xor_sync(0xffffffffu, acc2_2, 16);
+        acc2_3 += __shfl_xor_sync(0xffffffffu, acc2_3, 16);
+        acc2_4 += __shfl_xor_sync(0xffffffffu, acc2_4, 16);
+    } else if (lane < nl2) {
+        for (int zj = 0; zj < S; ++zj) {
+            const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off2 + lane;
+            const int base = zj * NB;
+            #pragma unroll kSsUnr
+            for (int k = 0; k < NB; ++k) {
+                const float cv = __ldg(Cz + k * kC1Pad);
+                acc2_0 = fmaf(cv, s_wb[wid].G[4][base + k], acc2_0);
+                acc2_1 = fmaf(cv, s_wb[wid].G[5][base + k], acc2_1);
+                acc2_2 = fmaf(cv, s_wb[wid].G[6][base + k], acc2_2);
+                acc2_3 = fmaf(cv, s_wb[wid].G[7][base + k], acc2_3);
+                acc2_4 = fmaf(cv, s_wb[wid].G[8][base + k], acc2_4);
+            }
+        }
+    }
+
+    float acc3_0 = 0.0f, acc3_1 = 0.0f, acc3_2 = 0.0f, acc3_3 = 0.0f, acc3_4 = 0.0f, acc3_5 = 0.0f, acc3_6 = 0.0f;
+    if constexpr (LMAX == 3) {
+        if (nl3 <= 8) {
+            const int g = lane >> 3, c = lane & 7;
+            if (c < nl3) {
+                if (S <= 2) {
+                    const int zj = g >> 1;
+                    if (zj < S) {
+                        constexpr int KH = NB >> 1;
+                        const int k0 = (g & 1) ? KH : 0;
+                        const int k1 = (g & 1) ? NB : KH;
+                        const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off3 + c;
+                        const int base = zj * NB;
+                        #pragma unroll kSsUnr
+                        for (int k = k0; k < k1; ++k) {
+                            const float cv = __ldg(Cz + k * kC1Pad);
+                            acc3_0 = fmaf(cv, s_wb[wid].G[9][base + k],  acc3_0);
+                            acc3_1 = fmaf(cv, s_wb[wid].G[10][base + k], acc3_1);
+                            acc3_2 = fmaf(cv, s_wb[wid].G[11][base + k], acc3_2);
+                            acc3_3 = fmaf(cv, s_wb[wid].G[12][base + k], acc3_3);
+                            acc3_4 = fmaf(cv, s_wb[wid].G[13][base + k], acc3_4);
+                            acc3_5 = fmaf(cv, s_wb[wid].G[14][base + k], acc3_5);
+                            acc3_6 = fmaf(cv, s_wb[wid].G[15][base + k], acc3_6);
+                        }
+                    }
+                } else if (g < S) {
+                    const float* Cz = C1_zi + (int64_t)g * NB * kC1Pad + off3 + c;
+                    const int base = g * NB;
+                    #pragma unroll kSsUnr
+                    for (int k = 0; k < NB; ++k) {
+                        const float cv = __ldg(Cz + k * kC1Pad);
+                        acc3_0 = fmaf(cv, s_wb[wid].G[9][base + k],  acc3_0);
+                        acc3_1 = fmaf(cv, s_wb[wid].G[10][base + k], acc3_1);
+                        acc3_2 = fmaf(cv, s_wb[wid].G[11][base + k], acc3_2);
+                        acc3_3 = fmaf(cv, s_wb[wid].G[12][base + k], acc3_3);
+                        acc3_4 = fmaf(cv, s_wb[wid].G[13][base + k], acc3_4);
+                        acc3_5 = fmaf(cv, s_wb[wid].G[14][base + k], acc3_5);
+                        acc3_6 = fmaf(cv, s_wb[wid].G[15][base + k], acc3_6);
+                    }
+                }
+            }
+            acc3_0 += __shfl_xor_sync(0xffffffffu, acc3_0, 16); acc3_0 += __shfl_xor_sync(0xffffffffu, acc3_0, 8);
+            acc3_1 += __shfl_xor_sync(0xffffffffu, acc3_1, 16); acc3_1 += __shfl_xor_sync(0xffffffffu, acc3_1, 8);
+            acc3_2 += __shfl_xor_sync(0xffffffffu, acc3_2, 16); acc3_2 += __shfl_xor_sync(0xffffffffu, acc3_2, 8);
+            acc3_3 += __shfl_xor_sync(0xffffffffu, acc3_3, 16); acc3_3 += __shfl_xor_sync(0xffffffffu, acc3_3, 8);
+            acc3_4 += __shfl_xor_sync(0xffffffffu, acc3_4, 16); acc3_4 += __shfl_xor_sync(0xffffffffu, acc3_4, 8);
+            acc3_5 += __shfl_xor_sync(0xffffffffu, acc3_5, 16); acc3_5 += __shfl_xor_sync(0xffffffffu, acc3_5, 8);
+            acc3_6 += __shfl_xor_sync(0xffffffffu, acc3_6, 16); acc3_6 += __shfl_xor_sync(0xffffffffu, acc3_6, 8);
+        } else if (lane < nl3) {
+            for (int zj = 0; zj < S; ++zj) {
+                const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off3 + lane;
+                const int base = zj * NB;
+                #pragma unroll kSsUnr
+                for (int k = 0; k < NB; ++k) {
+                    const float cv = __ldg(Cz + k * kC1Pad);
+                    acc3_0 = fmaf(cv, s_wb[wid].G[9][base + k], acc3_0);
+                    acc3_1 = fmaf(cv, s_wb[wid].G[10][base + k], acc3_1);
+                    acc3_2 = fmaf(cv, s_wb[wid].G[11][base + k], acc3_2);
+                    acc3_3 = fmaf(cv, s_wb[wid].G[12][base + k], acc3_3);
+                    acc3_4 = fmaf(cv, s_wb[wid].G[13][base + k], acc3_4);
+                    acc3_5 = fmaf(cv, s_wb[wid].G[14][base + k], acc3_5);
+                    acc3_6 = fmaf(cv, s_wb[wid].G[15][base + k], acc3_6);
+                }
+            }
+        }
+    }
+
+#else
     const float* C1_zi = C1 + (int64_t)z_i * S * NB * n_tot1;
     const int nl0 = n_l.v[0], nl1 = n_l.v[1], nl2 = n_l.v[2], nl3 = n_l.v[3];
     const int off1 = l1_off.v[1], off2 = l1_off.v[2], off3 = l1_off.v[3];
@@ -1178,6 +1385,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
         }
     }
 
+#endif
     float sq_lane = (lane < nl0) ? (acc0 * acc0) : 0.0f;
     if (lane + 32 < nl0) sq_lane = fmaf(acc0_hi, acc0_hi, sq_lane);
     if (lane < nl1) sq_lane = fmaf(acc1_0, acc1_0, fmaf(acc1_1, acc1_1, fmaf(acc1_2, acc1_2, sq_lane)));
@@ -1231,7 +1439,8 @@ __global__ void __launch_bounds__(128, (LMAX == 3 && S_MAX >= 4) ? 5 : 6) ilmlip
     const float4* __restrict__ vec_len, const int* __restrict__ species,
     const float* __restrict__ C1,
     const float* __restrict__ rs_pair_f32, int* __restrict__ zbl_flag,
-    Ptr4 A1, float* __restrict__ f0_out, double* __restrict__ e_zbl_out) {
+    Ptr4 A1, float* __restrict__ f0_out, double* __restrict__ e_zbl_out,
+    const float* __restrict__ C1p) {  // p23: [S*S, NB, kC1Pad], read on cc 8.0 / 9.0
     constexpr int NB = 8;
     constexpr int N_SH = (LMAX + 1) * (LMAX + 1);
     constexpr bool L2_F4 = (LMAX == 2);
@@ -1420,6 +1629,124 @@ __global__ void __launch_bounds__(128, (LMAX == 3 && S_MAX >= 4) ? 5 : 6) ilmlip
     }
     __syncwarp(smask);
 
+#if LOUP_ON_BIG
+    // p23: C1 at the fixed column stride kC1Pad (immediate offsets for the k loads)
+    const float* C1_zi = C1p + (int64_t)z_i * S * NB * kC1Pad;
+    const int nl0 = n_l.v[0], nl1 = n_l.v[1], nl2 = n_l.v[2], nl3 = n_l.v[3];
+    const int off1 = l1_off.v[1], off2 = l1_off.v[2], off3 = l1_off.v[3];
+
+    float acc0 = 0.0f, acc0_hi = 0.0f;
+    if (slane < nl0) {
+        for (int zj = 0; zj < S; ++zj) {
+            const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + slane;
+            const float* G0 = &s_wb[sid].G[0][zj * NB];
+            #pragma unroll 4
+            for (int k = 0; k < NB; ++k) acc0 = fmaf(__ldg(Cz + k * kC1Pad), G0[k], acc0);
+        }
+    }
+    if (slane + 16 < nl0) {
+        for (int zj = 0; zj < S; ++zj) {
+            const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + (slane + 16);
+            const float* G0 = &s_wb[sid].G[0][zj * NB];
+            #pragma unroll 4
+            for (int k = 0; k < NB; ++k) acc0_hi = fmaf(__ldg(Cz + k * kC1Pad), G0[k], acc0_hi);
+        }
+    }
+
+    float acc1_0 = 0.0f, acc1_1 = 0.0f, acc1_2 = 0.0f;
+    float acc1h_0 = 0.0f, acc1h_1 = 0.0f, acc1h_2 = 0.0f;
+    if (slane < nl1) {
+        for (int zj = 0; zj < S; ++zj) {
+            const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off1 + slane;
+            const int base = zj * NB;
+            #pragma unroll 4
+            for (int k = 0; k < NB; ++k) {
+                const float cv = __ldg(Cz + k * kC1Pad);
+                acc1_0 = fmaf(cv, s_wb[sid].G[1][base + k], acc1_0);
+                acc1_1 = fmaf(cv, s_wb[sid].G[2][base + k], acc1_1);
+                acc1_2 = fmaf(cv, s_wb[sid].G[3][base + k], acc1_2);
+            }
+        }
+    }
+    if (slane + 16 < nl1) {
+        for (int zj = 0; zj < S; ++zj) {
+            const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off1 + (slane + 16);
+            const int base = zj * NB;
+            #pragma unroll 4
+            for (int k = 0; k < NB; ++k) {
+                const float cv = __ldg(Cz + k * kC1Pad);
+                acc1h_0 = fmaf(cv, s_wb[sid].G[1][base + k], acc1h_0);
+                acc1h_1 = fmaf(cv, s_wb[sid].G[2][base + k], acc1h_1);
+                acc1h_2 = fmaf(cv, s_wb[sid].G[3][base + k], acc1h_2);
+            }
+        }
+    }
+
+    float acc2_0 = 0.0f, acc2_1 = 0.0f, acc2_2 = 0.0f, acc2_3 = 0.0f, acc2_4 = 0.0f;
+    if (slane < nl2) {
+        for (int zj = 0; zj < S; ++zj) {
+            const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off2 + slane;
+            const int base = zj * NB;
+            #pragma unroll 4
+            for (int k = 0; k < NB; ++k) {
+                const float cv = __ldg(Cz + k * kC1Pad);
+                acc2_0 = fmaf(cv, s_wb[sid].G[4][base + k], acc2_0);
+                acc2_1 = fmaf(cv, s_wb[sid].G[5][base + k], acc2_1);
+                acc2_2 = fmaf(cv, s_wb[sid].G[6][base + k], acc2_2);
+                acc2_3 = fmaf(cv, s_wb[sid].G[7][base + k], acc2_3);
+                acc2_4 = fmaf(cv, s_wb[sid].G[8][base + k], acc2_4);
+            }
+        }
+    }
+
+    float acc3_0 = 0.0f, acc3_1 = 0.0f, acc3_2 = 0.0f, acc3_3 = 0.0f, acc3_4 = 0.0f, acc3_5 = 0.0f, acc3_6 = 0.0f;
+    if constexpr (LMAX == 3) {
+        if (nl3 <= 8) {
+            const int g = slane >> 3, c = slane & 7;
+            if (c < nl3) {
+                for (int zj = g; zj < S; zj += 2) {
+                    const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off3 + c;
+                    const int base = zj * NB;
+                    #pragma unroll 4
+                    for (int k = 0; k < NB; ++k) {
+                        const float cv = __ldg(Cz + k * kC1Pad);
+                        acc3_0 = fmaf(cv, s_wb[sid].G[9][base + k],  acc3_0);
+                        acc3_1 = fmaf(cv, s_wb[sid].G[10][base + k], acc3_1);
+                        acc3_2 = fmaf(cv, s_wb[sid].G[11][base + k], acc3_2);
+                        acc3_3 = fmaf(cv, s_wb[sid].G[12][base + k], acc3_3);
+                        acc3_4 = fmaf(cv, s_wb[sid].G[13][base + k], acc3_4);
+                        acc3_5 = fmaf(cv, s_wb[sid].G[14][base + k], acc3_5);
+                        acc3_6 = fmaf(cv, s_wb[sid].G[15][base + k], acc3_6);
+                    }
+                }
+            }
+            acc3_0 += __shfl_xor_sync(smask, acc3_0, 8);
+            acc3_1 += __shfl_xor_sync(smask, acc3_1, 8);
+            acc3_2 += __shfl_xor_sync(smask, acc3_2, 8);
+            acc3_3 += __shfl_xor_sync(smask, acc3_3, 8);
+            acc3_4 += __shfl_xor_sync(smask, acc3_4, 8);
+            acc3_5 += __shfl_xor_sync(smask, acc3_5, 8);
+            acc3_6 += __shfl_xor_sync(smask, acc3_6, 8);
+        } else if (slane < nl3) {
+            for (int zj = 0; zj < S; ++zj) {
+                const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off3 + slane;
+                const int base = zj * NB;
+                #pragma unroll 4
+                for (int k = 0; k < NB; ++k) {
+                    const float cv = __ldg(Cz + k * kC1Pad);
+                    acc3_0 = fmaf(cv, s_wb[sid].G[9][base + k],  acc3_0);
+                    acc3_1 = fmaf(cv, s_wb[sid].G[10][base + k], acc3_1);
+                    acc3_2 = fmaf(cv, s_wb[sid].G[11][base + k], acc3_2);
+                    acc3_3 = fmaf(cv, s_wb[sid].G[12][base + k], acc3_3);
+                    acc3_4 = fmaf(cv, s_wb[sid].G[13][base + k], acc3_4);
+                    acc3_5 = fmaf(cv, s_wb[sid].G[14][base + k], acc3_5);
+                    acc3_6 = fmaf(cv, s_wb[sid].G[15][base + k], acc3_6);
+                }
+            }
+        }
+    }
+
+#else
     const float* C1_zi = C1 + (int64_t)z_i * S * NB * n_tot1;
     const int nl0 = n_l.v[0], nl1 = n_l.v[1], nl2 = n_l.v[2], nl3 = n_l.v[3];
     const int off1 = l1_off.v[1], off2 = l1_off.v[2], off3 = l1_off.v[3];
@@ -1535,6 +1862,7 @@ __global__ void __launch_bounds__(128, (LMAX == 3 && S_MAX >= 4) ? 5 : 6) ilmlip
         }
     }
 
+#endif
     float sq_lane = (slane < nl0) ? (acc0 * acc0) : 0.0f;
     if (slane + 16 < nl0) sq_lane = fmaf(acc0_hi, acc0_hi, sq_lane);
     if (slane < nl1) sq_lane = fmaf(acc1_0, acc1_0, fmaf(acc1_1, acc1_1, fmaf(acc1_2, acc1_2, sq_lane)));
@@ -7149,6 +7477,7 @@ void IlmlipModel::free_model() {
     for (void* p : model_allocs_) cudaFree(p);
     model_allocs_.clear();
     d_C1_ = d_C1_zick_ = d_C2_ = d_Cbf_ = nullptr;
+    d_C1p_ = nullptr;
     d_rs_pair_ = d_zz_pair_ = d_au_pair_ = nullptr;
     d_rs_pair_f32_ = nullptr;
     max_rs_ = 0.0f;
@@ -7339,6 +7668,17 @@ void IlmlipModel::load(const Bundle& b) {
         return upload_vec(model_allocs_, dst);
     };
     d_C1_ = upload_radial_T("C1_eff", n_tot1_, n_base_);
+    if (n_tot1_ <= kC1Pad) {
+        // p23: [S*S, n_base, kC1Pad], C1 with its columns at a fixed stride (the sum-swap contraction on
+        // cc 8.0 / 9.0); the padding columns are zero and never read
+        auto c1_src = b.f32("C1_eff", {P2, n_tot1_, n_base_});
+        std::vector<float> c1p((size_t)P2 * n_base_ * kC1Pad, 0.0f);
+        for (int pp = 0; pp < P2; ++pp)
+            for (int k = 0; k < n_base_; ++k)
+                for (int c = 0; c < n_tot1_; ++c)
+                    c1p[((size_t)pp * n_base_ + k) * kC1Pad + c] = c1_src[((size_t)pp * n_tot1_ + c) * n_base_ + k];
+        d_C1p_ = upload_vec(model_allocs_, c1p);
+    }
     {
         // Also build [z_i, c, z_j * n_base + k] layout for zero-shuffle coalesced Phase 1 in L1 edge bwd!
         auto c1_src = b.f32("C1_eff", {P2, n_tot1_, n_base_});
@@ -8652,7 +8992,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
     const int v1_nb1_4 = (n_base_ + 3) / 4;
     const size_t l2_v1_smem = (size_t)S_ * S_ * 2 * 8 * sizeof(float4) * (v1_nb2_4 + (remove_backflow_ ? v1_nb1_4 : 0));
     const size_t l2_v1_n4_smem = (size_t)S_ * S_ * 2 * 4 * sizeof(float4) * (v1_nb2_4 + (remove_backflow_ ? v1_nb1_4 : 0));
-    const bool use_l1_sumswap = (S_ <= 4 && (n_base_ == 8 || n_base_ == 12 || n_base_ == 14 || n_base_ == 16) &&
+    const bool use_l1_sumswap = (d_C1p_ != nullptr && S_ <= 4 && (n_base_ == 8 || n_base_ == 12 || n_base_ == 14 || n_base_ == 16) &&
                                  n_l_[0] <= 64 && n_l_[1] <= 32 && n_l_[2] <= 32 && n_l_[3] <= 32 &&
                                  (lmax_ == 2 || lmax_ == 3));
     const bool use_l1_packed = (n_l_[0] <= 32 && n_l_[1] <= 16 && n_l_[2] <= 16 && n_l_[3] <= 8);
@@ -8690,13 +9030,13 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                             N, S_, n_tot1_, nl4, l1off4, inv_rmax, a0_s0, inv_d1_s0k,
                             in.act_row_ptr, row_end1, nullptr, in.act_vec_len, in.species, d_C1_,
                             use_zbl_switch_ ? d_rs_pair_f32_ : nullptr, use_zbl_switch_ ? d_zbl_flag_ : nullptr,
-                            pA1, d_f0_, use_zbl_switch_ ? d_e_zbl_ : nullptr);
+                            pA1, d_f0_, use_zbl_switch_ ? d_e_zbl_ : nullptr, d_C1p_);
                     } else {
                         ilmlip_l1_edge_fwd_sumswap16_kernel<LM, SM, false><<<half_grid, 128, 0, st>>>(
                             N, S_, n_tot1_, nl4, l1off4, inv_rmax, a0_s0, inv_d1_s0k,
                             in.act_row_ptr, row_end1, in.act_senders, in.act_vec_len, in.species, d_C1_,
                             use_zbl_switch_ ? d_rs_pair_f32_ : nullptr, use_zbl_switch_ ? d_zbl_flag_ : nullptr,
-                            pA1, d_f0_, use_zbl_switch_ ? d_e_zbl_ : nullptr);
+                            pA1, d_f0_, use_zbl_switch_ ? d_e_zbl_ : nullptr, d_C1p_);
                     }
                     return;
                 }
@@ -8707,7 +9047,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                         N, S_, n_tot1_, nl4, l1off4, inv_rmax, a0_s0, inv_d1_s0k,
                         in.act_row_ptr, row_end1, nullptr, in.act_vec_len, in.species, d_C1_,
                         use_zbl_switch_ ? d_rs_pair_f32_ : nullptr, use_zbl_switch_ ? d_zbl_flag_ : nullptr,
-                        pA1, d_f0_, use_zbl_switch_ ? d_e_zbl_ : nullptr);
+                        pA1, d_f0_, use_zbl_switch_ ? d_e_zbl_ : nullptr, d_C1p_);
                     return;
                 }
             }
@@ -8716,7 +9056,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                 N, S_, n_tot1_, nl4, l1off4, inv_rmax, a0_s0, inv_d1_s0k,
                 in.act_row_ptr, row_end1, in.act_senders, in.act_vec_len, in.species, d_C1_,
                 use_zbl_switch_ ? d_rs_pair_f32_ : nullptr, use_zbl_switch_ ? d_zbl_flag_ : nullptr,
-                pA1, d_f0_, use_zbl_switch_ ? d_e_zbl_ : nullptr);
+                pA1, d_f0_, use_zbl_switch_ ? d_e_zbl_ : nullptr, d_C1p_);
         };
         auto disp_sm = [&](auto lm_tag, auto nb_tag) {
             if (S_ <= 2)      launch_l1_ss(lm_tag, nb_tag, std::integral_constant<int, 2>{});

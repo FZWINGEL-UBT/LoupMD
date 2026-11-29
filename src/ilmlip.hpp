@@ -107,6 +107,7 @@ private:
     // Device weights & metadata (owned by model_allocs_)
     std::vector<void*> model_allocs_;
     float* d_C1_ = nullptr;       // [S*S, n_base, n_tot1]
+    float* d_C1p_ = nullptr;      // p23: [S*S, n_base, 160] (C1 with its columns at a fixed stride)
     float* d_C1_zick_ = nullptr;  // [S, n_tot1, S*n_base] (coalesced over (zj,k) for zero-shuffle L1 bwd!)
     float* d_C2_ = nullptr;       // [S*S, n_base, (lfeat2+1)*n_msg]
     float* d_Cbf_ = nullptr;      // [S*S, n_base, (lmsg+1)*n_msg]
