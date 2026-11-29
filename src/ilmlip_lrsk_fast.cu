@@ -3724,6 +3724,23 @@ __global__ void __launch_bounds__(128, (!HAS_C2 && !STRESS && BO_MODE == 0 && NB
     }
 }
 
+// p35 (cc 8.0 / 9.0): a radial sum's next basis block as four FMAs on the running sum instead of a dot of four
+// added to it (NB2 8: one FMUL and one FADD fewer per sum and block after the first); elsewhere the old expression
+#if defined(LOUP_ON_BIG)
+#define LOUP_POL_BIG LOUP_ON_BIG
+#elif defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 900)
+#define LOUP_POL_BIG 1
+#else
+#define LOUP_POL_BIG 0
+#endif
+__device__ __forceinline__ float pol_acc4(float acc, float4 a, float4 b) {
+#if LOUP_POL_BIG
+    return fmaf(a.x, b.x, fmaf(a.y, b.y, fmaf(a.z, b.z, fmaf(a.w, b.w, acc))));
+#else
+    return acc + v1_dot4(a, b);
+#endif
+}
+
 // =================================================================================================
 // 5b) v31/v37 Edge-Parallel 16-Lane (4 quads x 4 channels, 8 atoms/CTA) LRSK Pair Kernels (BO_MODE==0)
 //     - Supports BOTH HAS_C2=false (6 radial slots) and HAS_C2=true (15 radial slots, skips c>=c2!)
@@ -3821,17 +3838,17 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 4 : (NB2 >= 8 ? 5 : 6)) lrsk_edg
                 for (int b = 0; b < NB2_4; ++b) {
                     const float4 gb = s_g[b][aid][e_idx];
                     const float4* Wb = Wp + (b * N_T4) * 4;
-                    if (c == 0) w2b += v1_dot4(Wb[5 * 4], gb);
-                    w0   += v1_dot4(Wb[0 * 4], gb);
-                    w01f += v1_dot4(Wb[1 * 4], gb);
-                    w1s  += v1_dot4(Wb[3 * 4], gb);
-                    w1p  += v1_dot4(Wb[4 * 4], gb);
+                    if (c == 0) w2b = pol_acc4(w2b, Wb[5 * 4], gb);
+                    w0   = pol_acc4(w0, Wb[0 * 4], gb);
+                    w01f = pol_acc4(w01f, Wb[1 * 4], gb);
+                    w1s  = pol_acc4(w1s, Wb[3 * 4], gb);
+                    w1p  = pol_acc4(w1p, Wb[4 * 4], gb);
                 }
             } else {
                 auto eval_wf = [&](int slot) -> float {
                     float w = v1_dot4(Wp[slot * 4], s_g[0][aid][e_idx]);
                     #pragma unroll
-                    for (int b = 1; b < NB2_4; ++b) w += v1_dot4(Wp[(b * N_T4 + slot) * 4], s_g[b][aid][e_idx]);
+                    for (int b = 1; b < NB2_4; ++b) w = pol_acc4(w, Wp[(b * N_T4 + slot) * 4], s_g[b][aid][e_idx]);
                     return w;
                 };
                 if (c == 0) w2b = eval_wf(5);
@@ -3871,7 +3888,7 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 4 : (NB2 >= 8 ? 5 : 6)) lrsk_edg
                     auto eval_wf2 = [&](int slot) -> float {
                         float w = v1_dot4(Wp[slot * 4], s_g[0][aid][e_idx]);
                         #pragma unroll
-                        for (int b = 1; b < NB2_4; ++b) w += v1_dot4(Wp[(b * N_T4 + slot) * 4], s_g[b][aid][e_idx]);
+                        for (int b = 1; b < NB2_4; ++b) w = pol_acc4(w, Wp[(b * N_T4 + slot) * 4], s_g[b][aid][e_idx]);
                         return w;
                     };
                     const float4 Qj03 = __ldg(buf.Q_pack03 + (int64_t)j * 4 + c);
@@ -4044,8 +4061,8 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 3 : (LOUP_ON_SM80 ? LOUP_MINB80_
                 #pragma unroll
                 for (int b = 1; b < NB2_4; ++b) {
                     const float4 wv = Wp[(b * N_T4 + slot) * 4];
-                    w  += v1_dot4(wv, s_g[b][aid][e_idx]);
-                    dw += v1_dot4(wv, s_dg[b][aid][e_idx]);
+                    w  = pol_acc4(w, wv, s_g[b][aid][e_idx]);
+                    dw = pol_acc4(dw, wv, s_dg[b][aid][e_idx]);
                 }
             };
             if constexpr (!HAS_C2) {
@@ -4055,12 +4072,12 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 3 : (LOUP_ON_SM80 ? LOUP_MINB80_
                     const float4 gb  = s_g[b][aid][e_idx];
                     const float4 dgb = s_dg[b][aid][e_idx];
                     const float4* Wb = Wp + (b * N_T4) * 4;
-                    if (c == 0) dw2b += v1_dot4(Wb[5 * 4], dgb);
-                    { const float4 wv = Wb[0 * 4]; w0   += v1_dot4(wv, gb); dw0   += v1_dot4(wv, dgb); }
-                    { const float4 wv = Wb[1 * 4]; w01f += v1_dot4(wv, gb); dw01f += v1_dot4(wv, dgb); }
-                    { const float4 wv = Wb[2 * 4]; w01r += v1_dot4(wv, gb); dw01r += v1_dot4(wv, dgb); }
-                    { const float4 wv = Wb[3 * 4]; w1s  += v1_dot4(wv, gb); dw1s  += v1_dot4(wv, dgb); }
-                    { const float4 wv = Wb[4 * 4]; w1p  += v1_dot4(wv, gb); dw1p  += v1_dot4(wv, dgb); }
+                    if (c == 0) dw2b = pol_acc4(dw2b, Wb[5 * 4], dgb);
+                    { const float4 wv = Wb[0 * 4]; w0   = pol_acc4(w0, wv, gb); dw0   = pol_acc4(dw0, wv, dgb); }
+                    { const float4 wv = Wb[1 * 4]; w01f = pol_acc4(w01f, wv, gb); dw01f = pol_acc4(dw01f, wv, dgb); }
+                    { const float4 wv = Wb[2 * 4]; w01r = pol_acc4(w01r, wv, gb); dw01r = pol_acc4(dw01r, wv, dgb); }
+                    { const float4 wv = Wb[3 * 4]; w1s  = pol_acc4(w1s, wv, gb); dw1s  = pol_acc4(dw1s, wv, dgb); }
+                    { const float4 wv = Wb[4 * 4]; w1p  = pol_acc4(w1p, wv, gb); dw1p  = pol_acc4(dw1p, wv, dgb); }
                 }
             } else {
                 float w2b_unused;
@@ -4363,11 +4380,11 @@ __global__ void __launch_bounds__(128, (NB2 >= 8) ? 5 : 6) lrsk_edge_sym_pol_fwd
             for (int b = 0; b < NB2_4; ++b) {
                 const float4 gb = s_g[b][aid][e_idx];
                 const float4* Wb = Wp + (b * N_T4) * 4;
-                if (c == 0) w2b += v1_dot4(Wb[5 * 4], gb);
-                w0   += v1_dot4(Wb[0 * 4], gb);
-                w01f += v1_dot4(Wb[1 * 4], gb);
-                w1s  += v1_dot4(Wb[3 * 4], gb);
-                w1p  += v1_dot4(Wb[4 * 4], gb);
+                if (c == 0) w2b = pol_acc4(w2b, Wb[5 * 4], gb);
+                w0   = pol_acc4(w0, Wb[0 * 4], gb);
+                w01f = pol_acc4(w01f, Wb[1 * 4], gb);
+                w1s  = pol_acc4(w1s, Wb[3 * 4], gb);
+                w1p  = pol_acc4(w1p, Wb[4 * 4], gb);
             }
 
             const float4 qpj = __ldg(buf.qp_pack4 + (int64_t)j * 4 + c);
@@ -4521,12 +4538,12 @@ __global__ void __launch_bounds__(128, LOUP_ON_SM80 ? LOUP_MINB80_Q16C2BWD : 5) 
                 const float4 gb  = s_g[b][aid][e_idx];
                 const float4 dgb = s_dg[b][aid][e_idx];
                 const float4* Wb = Wp + (b * N_T4) * 4;
-                if (c == 0) dw2b += v1_dot4(Wb[5 * 4], dgb);
-                { const float4 wv = Wb[0 * 4]; w0   += v1_dot4(wv, gb); dw0   += v1_dot4(wv, dgb); }
-                { const float4 wv = Wb[1 * 4]; w01f += v1_dot4(wv, gb); dw01f += v1_dot4(wv, dgb); }
-                { const float4 wv = Wb[2 * 4]; w01r += v1_dot4(wv, gb); dw01r += v1_dot4(wv, dgb); }
-                { const float4 wv = Wb[3 * 4]; w1s  += v1_dot4(wv, gb); dw1s  += v1_dot4(wv, dgb); }
-                { const float4 wv = Wb[4 * 4]; w1p  += v1_dot4(wv, gb); dw1p  += v1_dot4(wv, dgb); }
+                if (c == 0) dw2b = pol_acc4(dw2b, Wb[5 * 4], dgb);
+                { const float4 wv = Wb[0 * 4]; w0   = pol_acc4(w0, wv, gb); dw0   = pol_acc4(dw0, wv, dgb); }
+                { const float4 wv = Wb[1 * 4]; w01f = pol_acc4(w01f, wv, gb); dw01f = pol_acc4(dw01f, wv, dgb); }
+                { const float4 wv = Wb[2 * 4]; w01r = pol_acc4(w01r, wv, gb); dw01r = pol_acc4(dw01r, wv, dgb); }
+                { const float4 wv = Wb[3 * 4]; w1s  = pol_acc4(w1s, wv, gb); dw1s  = pol_acc4(dw1s, wv, dgb); }
+                { const float4 wv = Wb[4 * 4]; w1p  = pol_acc4(w1p, wv, gb); dw1p  = pol_acc4(dw1p, wv, dgb); }
             }
 
             const float4 qpj = qpd_p
