@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `loupgym distill` can train a student's short range: `--contact-frames N` adds N teacher-labelled close-contact
+  frames (intermolecular contacts by rigid-molecule moves, compressed bonds and closed angles, below the data's
+  closest pairs, at `--contact-weight`, default 0.03), `--zbl-radii data` or `A-B=R,...` sets the ZBL radius per element
+  pair, and `--zbl-switch` sets the ZBL energy at which the learned energy is switched off. This is the recipe that
+  removed the water student's short-range wells (`water_zG`); the defaults keep the earlier behaviour (LoupGYM's
+  Auto-distillation page, "Short range").
+
 ## 0.0.4 (29 November 2026)
 
 - Distilled students: `.loup` bundles of `arch=ilmlip` (the FastLR-SK students that `loupgym distill` writes) run in
