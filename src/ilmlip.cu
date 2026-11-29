@@ -7438,6 +7438,7 @@ void IlmlipModel::load(const Bundle& b) {
                 if (a > 0.0) heads_cap_small_ = std::max(1u, (unsigned)std::lround(a * sms));
                 if (b > 0.0) heads_cap_large_ = std::max(1u, (unsigned)std::lround(b * sms));
             }
+            if (const char* e = std::getenv("LOUP_LRSK_MLP4"); e && *e) pol_mlp4_ = (e[0] == '1');
             if (const char* e = std::getenv("LOUP_ZBL_PER_SM"); e && *e) {
                 const double x = std::strtod(e, nullptr);
                 if (x > 0.0) zbl_cap_ = std::max(1u, (unsigned)std::lround(x * sms));
@@ -8850,7 +8851,8 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                         st, (use_zbl_switch_ != 0), need_grad, (lrsk_pol_gram_ != 0), N, S_, ro_width_, lrsk_pol_inv_sW_, fcfg,
                         in.species, h_last, d_lrsk_pol_cHL_, d_lrsk_pol_rHL_, d_lrsk_pol_b0_, d_lrsk_pol_u_,
                         use_zbl_switch_ ? d_e_zbl_ : nullptr, fbuf,
-                        in.energy, in.atom_energy, need_grad ? d_w_zbl_ : nullptr, need_grad ? d_dh_[0] : nullptr);
+                        in.energy, in.atom_energy, need_grad ? d_w_zbl_ : nullptr, need_grad ? d_dh_[0] : nullptr,
+                        pol_mlp4_);
                     if (!need_grad) return;
                 } else {
                     const bool do_pol_h2 = lrsk_pol_h2_ && (bool)in.gemm_h2_row && (N >= 128);

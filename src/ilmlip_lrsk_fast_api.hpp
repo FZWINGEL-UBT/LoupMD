@@ -140,7 +140,7 @@ void launch_pol_mlp_fused(
     const uint4* pol_cHL, const uint4* pol_rHL, const float* pol_b0, const float* pol_u,
     const double* e_zbl, Bufs buf,
     double* energy_out, double* atom_energy_out,
-    float* w_zbl_out, float* dh_pol_out);
+    float* w_zbl_out, float* dh_pol_out, bool four_warps = false);
 
 // Fallback split Pol-MLP helpers (when pol_width > 32 or ro_width > 64)
 void launch_pol_pack_in_sym(
