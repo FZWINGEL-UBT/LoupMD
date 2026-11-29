@@ -6084,6 +6084,15 @@ __global__ void ilmlip_l1_node_bwd_kernel(
 #else
 #define LOUP_ON_SM80 0
 #endif
+// p7: the A100 / H100 form of the precontract kernel's Phase 1 (loads ahead of the FMAs).
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 900)
+#define LOUP_ON_BIG 1
+#else
+#define LOUP_ON_BIG 0
+#endif
+#ifndef LOUP_P7_PRE
+#define LOUP_P7_PRE 1
+#endif
 template <int LMAX, int NB, bool ZBL_SW, bool STRESS, bool F32_F = false, int SW = 32, bool PACK_VS = false>
 __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80_PRE3 : 5) : (ZBL_SW ? 4 : 6)) ilmlip_l1_edge_bwd_precontract_kernel(
     int N, int S, int n_tot1, Int4 n_l, Int4 l1_off, ChebParam r_max, float inv_DA1_a0_kap_sq,
@@ -6135,39 +6144,111 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
     const float* pA3 = (LMAX == 3) ? (A1.p[3] + (int64_t)i * 7 * nl3) : nullptr;
     const float* pd3 = (LMAX == 3) ? (dA1.p[3] + (int64_t)i * 7 * nl3) : nullptr;
 
-    for (int idx = lane; idx < nl0; idx += SW) dot_lane = fmaf(pA0[idx], pd0[idx], dot_lane);
-    for (int idx = lane; idx < 3 * nl1; idx += SW) dot_lane = fmaf(pA1[idx], pd1[idx], dot_lane);
-    for (int idx = lane; idx < 5 * nl2; idx += SW) dot_lane = fmaf(pA2[idx], pd2[idx], dot_lane);
-    if constexpr (LMAX == 3) {
-        for (int idx = lane; idx < 7 * nl3; idx += SW) dot_lane = fmaf(pA3[idx], pd3[idx], dot_lane);
+    bool p7a_done = false;
+    if constexpr (LOUP_ON_BIG && LOUP_P7_PRE) {
+        const int cnt[4] = {nl0, 3 * nl1, 5 * nl2, (LMAX == 3) ? 7 * nl3 : 0};
+        if (cnt[0] <= 3 * SW && cnt[1] <= 3 * SW && cnt[2] <= 3 * SW && cnt[3] <= 3 * SW) {
+            // loads first: f0 / df0 and every A1 / dA1 element of this lane (<= 3 per l-block)
+            const float f0_e = f0_arr[i];
+            const float df_e = df0_bf ? df0_bf[i] : 0.0f;
+            const float* pa[4] = {pA0, pA1, pA2, pA3};
+            const float* pd[4] = {pd0, pd1, pd2, pd3};
+            float xa[4][3], xd[4][3];
+            #pragma unroll
+            for (int bk = 0; bk < 4; ++bk) {
+                #pragma unroll
+                for (int t = 0; t < 3; ++t) {
+                    const int idx = lane + t * SW;
+                    const bool ok = (bk <= LMAX) && (idx < cnt[bk]);
+                    xa[bk][t] = ok ? pa[bk][idx] : 0.0f;
+                    xd[bk][t] = ok ? pd[bk][idx] : 0.0f;
+                }
+            }
+            // the original loops' FMAs, in their order (block by block, idx = lane, lane + SW, ...)
+            #pragma unroll
+            for (int bk = 0; bk < 4; ++bk) {
+                #pragma unroll
+                for (int t = 0; t < 3; ++t) {
+                    if ((bk <= LMAX) && (lane + t * SW < cnt[bk])) dot_lane = fmaf(xa[bk][t], xd[bk][t], dot_lane);
+                }
+            }
+            if constexpr (SW == 32) dot_lane += __shfl_xor_sync(smask, dot_lane, 16);
+            dot_lane += __shfl_xor_sync(smask, dot_lane, 8);
+            dot_lane += __shfl_xor_sync(smask, dot_lane, 4);
+            dot_lane += __shfl_xor_sync(smask, dot_lane, 2);
+            dot_lane += __shfl_xor_sync(smask, dot_lane, 1);
+            const float sc = (df_e * f0_e * f0_e + dot_lane * f0_e) * inv_DA1_a0_kap_sq;
+            const int gofs[4] = {0, ga1, ga2, ga3};
+            #pragma unroll
+            for (int bk = 0; bk < 4; ++bk) {
+                #pragma unroll
+                for (int t = 0; t < 3; ++t) {
+                    const int idx = lane + t * SW;
+                    if ((bk <= LMAX) && (idx < cnt[bk])) gA[gofs[bk] + idx] = fmaf(f0_e, xd[bk][t], -sc * xa[bk][t]);
+                }
+            }
+            p7a_done = true;
+        }
     }
-    if constexpr (SW == 32) dot_lane += __shfl_xor_sync(smask, dot_lane, 16);
-    dot_lane += __shfl_xor_sync(smask, dot_lane, 8);
-    dot_lane += __shfl_xor_sync(smask, dot_lane, 4);
-    dot_lane += __shfl_xor_sync(smask, dot_lane, 2);
-    dot_lane += __shfl_xor_sync(smask, dot_lane, 1);
-    const float dot = dot_lane;
-    const float f0_i = f0_arr[i];
-    const float df_ext = df0_bf ? df0_bf[i] : 0.0f;
-    const float sc = (df_ext * f0_i * f0_i + dot * f0_i) * inv_DA1_a0_kap_sq;
+    if (!p7a_done) {
+        for (int idx = lane; idx < nl0; idx += SW) dot_lane = fmaf(pA0[idx], pd0[idx], dot_lane);
+        for (int idx = lane; idx < 3 * nl1; idx += SW) dot_lane = fmaf(pA1[idx], pd1[idx], dot_lane);
+        for (int idx = lane; idx < 5 * nl2; idx += SW) dot_lane = fmaf(pA2[idx], pd2[idx], dot_lane);
+        if constexpr (LMAX == 3) {
+            for (int idx = lane; idx < 7 * nl3; idx += SW) dot_lane = fmaf(pA3[idx], pd3[idx], dot_lane);
+        }
+        if constexpr (SW == 32) dot_lane += __shfl_xor_sync(smask, dot_lane, 16);
+        dot_lane += __shfl_xor_sync(smask, dot_lane, 8);
+        dot_lane += __shfl_xor_sync(smask, dot_lane, 4);
+        dot_lane += __shfl_xor_sync(smask, dot_lane, 2);
+        dot_lane += __shfl_xor_sync(smask, dot_lane, 1);
+        const float dot = dot_lane;
+        const float f0_i = f0_arr[i];
+        const float df_ext = df0_bf ? df0_bf[i] : 0.0f;
+        const float sc = (df_ext * f0_i * f0_i + dot * f0_i) * inv_DA1_a0_kap_sq;
 
-    for (int idx = lane; idx < nl0; idx += SW) gA[idx] = fmaf(f0_i, pd0[idx], -sc * pA0[idx]);
-    for (int idx = lane; idx < 3 * nl1; idx += SW) gA[ga1 + idx] = fmaf(f0_i, pd1[idx], -sc * pA1[idx]);
-    for (int idx = lane; idx < 5 * nl2; idx += SW) gA[ga2 + idx] = fmaf(f0_i, pd2[idx], -sc * pA2[idx]);
-    if constexpr (LMAX == 3) {
-        for (int idx = lane; idx < 7 * nl3; idx += SW) gA[ga3 + idx] = fmaf(f0_i, pd3[idx], -sc * pA3[idx]);
+        for (int idx = lane; idx < nl0; idx += SW) gA[idx] = fmaf(f0_i, pd0[idx], -sc * pA0[idx]);
+        for (int idx = lane; idx < 3 * nl1; idx += SW) gA[ga1 + idx] = fmaf(f0_i, pd1[idx], -sc * pA1[idx]);
+        for (int idx = lane; idx < 5 * nl2; idx += SW) gA[ga2 + idx] = fmaf(f0_i, pd2[idx], -sc * pA2[idx]);
+        if constexpr (LMAX == 3) {
+            for (int idx = lane; idx < 7 * nl3; idx += SW) gA[ga3 + idx] = fmaf(f0_i, pd3[idx], -sc * pA3[idx]);
+        }
     }
     __syncwarp(smask);
 
     // Phase 1b: ZERO-SHUFFLE contraction! Subwarp lane p = zj*NB + k (< S*NB <= 64) computes its full N_SH row!
     const int snb = S * NB;
+    // p7 (A100 / H100): fully unrolled contraction loops when the channel counts fit the caps
+    const bool p7b = (LOUP_ON_BIG && LOUP_P7_PRE) && nl0 >= 1 && nl0 <= 24 && nl1 >= 1 && nl1 <= 16 &&
+                     nl2 >= 1 && nl2 <= 16 && (LMAX != 3 || (nl3 >= 1 && nl3 <= 8));
     for (int p = lane; p < snb; p += SW) {
         const float* C_zi = C1_zick + (int64_t)z_i * n_tot1 * snb + p;
         float s0 = 0.0f;
+        if (p7b) {
+            #pragma unroll
+            for (int c = 0; c < 24; ++c) {
+                const int cc = min(c, nl0 - 1);
+                const float cv = __ldg(C_zi + cc * snb);
+                if (c < nl0) s0 = fmaf(gA[cc], cv, s0);
+            }
+        } else {
         #pragma unroll 4
         for (int c = 0; c < nl0; ++c) s0 = fmaf(gA[c], __ldg(C_zi + c * snb), s0);
+        }
 
         float s1_0 = 0.0f, s1_1 = 0.0f, s1_2 = 0.0f;
+        if (p7b) {
+            #pragma unroll
+            for (int c = 0; c < 16; ++c) {
+                const int cc = min(c, nl1 - 1);
+                const float cv = __ldg(C_zi + (off1 + cc) * snb);
+                if (c < nl1) {
+                    s1_0 = fmaf(gA[ga1 + 0 * nl1 + cc], cv, s1_0);
+                    s1_1 = fmaf(gA[ga1 + 1 * nl1 + cc], cv, s1_1);
+                    s1_2 = fmaf(gA[ga1 + 2 * nl1 + cc], cv, s1_2);
+                }
+            }
+        } else {
         #pragma unroll 4
         for (int c = 0; c < nl1; ++c) {
             const float cv = __ldg(C_zi + (off1 + c) * snb);
@@ -6175,8 +6256,23 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
             s1_1 = fmaf(gA[ga1 + 1 * nl1 + c], cv, s1_1);
             s1_2 = fmaf(gA[ga1 + 2 * nl1 + c], cv, s1_2);
         }
+        }
 
         float s2_0 = 0.0f, s2_1 = 0.0f, s2_2 = 0.0f, s2_3 = 0.0f, s2_4 = 0.0f;
+        if (p7b) {
+            #pragma unroll
+            for (int c = 0; c < 16; ++c) {
+                const int cc = min(c, nl2 - 1);
+                const float cv = __ldg(C_zi + (off2 + cc) * snb);
+                if (c < nl2) {
+                    s2_0 = fmaf(gA[ga2 + 0 * nl2 + cc], cv, s2_0);
+                    s2_1 = fmaf(gA[ga2 + 1 * nl2 + cc], cv, s2_1);
+                    s2_2 = fmaf(gA[ga2 + 2 * nl2 + cc], cv, s2_2);
+                    s2_3 = fmaf(gA[ga2 + 3 * nl2 + cc], cv, s2_3);
+                    s2_4 = fmaf(gA[ga2 + 4 * nl2 + cc], cv, s2_4);
+                }
+            }
+        } else {
         #pragma unroll 4
         for (int c = 0; c < nl2; ++c) {
             const float cv = __ldg(C_zi + (off2 + c) * snb);
@@ -6185,6 +6281,7 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
             s2_2 = fmaf(gA[ga2 + 2 * nl2 + c], cv, s2_2);
             s2_3 = fmaf(gA[ga2 + 3 * nl2 + c], cv, s2_3);
             s2_4 = fmaf(gA[ga2 + 4 * nl2 + c], cv, s2_4);
+        }
         }
 
         const int zj = p / NB;
@@ -6196,6 +6293,22 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
 
         if constexpr (LMAX == 3) {
             float s3_0 = 0.0f, s3_1 = 0.0f, s3_2 = 0.0f, s3_3 = 0.0f, s3_4 = 0.0f, s3_5 = 0.0f, s3_6 = 0.0f;
+            if (p7b) {
+                #pragma unroll
+                for (int c = 0; c < 8; ++c) {
+                    const int cc = min(c, nl3 - 1);
+                    const float cv = __ldg(C_zi + (off3 + cc) * snb);
+                    if (c < nl3) {
+                        s3_0 = fmaf(gA[ga3 + 0 * nl3 + cc], cv, s3_0);
+                        s3_1 = fmaf(gA[ga3 + 1 * nl3 + cc], cv, s3_1);
+                        s3_2 = fmaf(gA[ga3 + 2 * nl3 + cc], cv, s3_2);
+                        s3_3 = fmaf(gA[ga3 + 3 * nl3 + cc], cv, s3_3);
+                        s3_4 = fmaf(gA[ga3 + 4 * nl3 + cc], cv, s3_4);
+                        s3_5 = fmaf(gA[ga3 + 5 * nl3 + cc], cv, s3_5);
+                        s3_6 = fmaf(gA[ga3 + 6 * nl3 + cc], cv, s3_6);
+                    }
+                }
+            } else {
             #pragma unroll 4
             for (int c = 0; c < nl3; ++c) {
                 const float cv = __ldg(C_zi + (off3 + c) * snb);
@@ -6206,6 +6319,7 @@ __global__ void __launch_bounds__(128, (LMAX == 3) ? (LOUP_ON_SM80 ? LOUP_MINB80
                 s3_4 = fmaf(gA[ga3 + 4 * nl3 + c], cv, s3_4);
                 s3_5 = fmaf(gA[ga3 + 5 * nl3 + c], cv, s3_5);
                 s3_6 = fmaf(gA[ga3 + 6 * nl3 + c], cv, s3_6);
+            }
             }
             row[9] = s3_0; row[10] = s3_1; row[11] = s3_2; row[12] = s3_3;
             row[13] = s3_4; row[14] = s3_5; row[15] = s3_6;
