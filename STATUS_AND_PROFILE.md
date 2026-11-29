@@ -4104,6 +4104,12 @@ waters, where the teacher gives +0.8 eV): about one 2 ps Langevin block in ten b
 that size's step (86.8 -> 40.9 ms), at F RMSE 26.1 against 21.0 meV/A on normal water. Whether it replaces the
 deployed student is the owner's call; its bundle is in WSL `~/loup_dc/water_students_20261128/`.
 
+A second round (29 November, the plan's wtrain2) lowered the contact frames' weight: `water_zD` (0.1, 600 epochs) has
+F RMSE 24.4 meV/A and no dip in any scan; `water_zG` (0.03, 1,200 epochs) has 23.0 meV/A and a largest force error
+below the deployed student's (0.150 against 0.207 eV/A), with one dip of -2.0 eV for two oxygens 1.6 A apart (teacher
++5.1; the closest O-O in every run was 2.35 A or more). Both ran 100 of 100 blocks and 8,000 steps at 1.31M atoms.
+The deployed student stays until the owner picks one; the bundles are in WSL `~/loup_dc/water_students_20261129/`.
+
 ### 9.4 Left
 
 Two items are assessed and not built (ledger `ilm-radial-tc`, `ilm-compact-rows`): the tensor-core radial

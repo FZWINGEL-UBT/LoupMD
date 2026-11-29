@@ -830,6 +830,58 @@ Stability and speed (engine, int1):
 - Engine against the float64 torch student on 8 contact frames: dF max 7.0e-5 eV/A (zA), 2.5e-3 (deployed).
 - Water at 1.31M atoms now runs at 29.9-31.1 ns per atom-step, against 66.1 for the blown-up deployed student.
 
+### wtrain2: winning back the accuracy (A100-SXM4-40GB, library int1, 29 November)
+
+zA's labels and ZBL radii (1.1 / 0.8 / 2.0 A, 2 eV switch), seed 21. The weight of the contact frames and the epochs
+vary (`wjob2.sh`):
+
+| Student | contact weight | epochs |
+|---|---:|---:|
+| zA (round 1) | 0.3 | 600 |
+| zD | 0.1 | 600 |
+| zE | 0.1 | 1,200 |
+| zF | 0.3 | 1,200 |
+| zG | 0.03 | 1,200 |
+
+Engine accuracy (E RMSE meV/atom, F RMSE meV/A, Fmax err eV/A; contact dE as in wtrain, eV):
+
+| Student | valid E / F (Fmax err) | teacher-test E / F | close-test F (Fmax err) | contact dE RMSE (min, max) |
+|---|---:|---:|---:|---:|
+| deployed | 0.154 / 21.0 (0.207) | 0.106 / 21.1 | 2,753 (200.5) | 13.27 (-57.1, +3.5) |
+| zA | 0.217 / 26.1 (0.232) | 0.150 / 26.2 | 77.8 (7.0) | 0.118 (-0.44, +0.23) |
+| zD | 0.169 / 24.4 (0.157) | 0.119 / 24.4 | 73.4 (4.4) | 0.131 (-0.34, +0.43) |
+| zE | 0.173 / 24.3 (0.167) | 0.121 / 24.5 | 69.0 (3.7) | 0.141 (-0.42, +0.29) |
+| zF | 0.189 / 25.7 (0.177) | 0.133 / 25.8 | 69.7 (2.8) | 0.162 (-0.56, +0.26) |
+| zG | 0.174 / 23.0 (0.150) | 0.129 / 23.1 | 72.9 (3.5) | 0.183 (-0.47, +0.26) |
+
+Two rigid waters, energy relative to far (eV):
+
+| Pair, d (A) | teacher | deployed | zA | zD | zE | zF | zG |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| H-H 0.30 | -173.8 | -9,087 | 19.1 | 19.3 | 19.2 | 19.3 | 19.2 |
+| H-H 0.50 | 4.0 | -2,585 | 7.2 | 7.4 | 7.2 | 7.3 | 7.3 |
+| O-H 0.60 | 9.1 | -518.8 | 8.9 | 9.6 | 9.7 | 8.9 | 9.3 |
+| O-H 1.25 | 0.79 | -0.94 | 0.76 | 0.77 | 0.79 | 0.75 | 0.78 |
+| O-O 1.20 | 6.4 | 28.6 | 5.2 | 5.3 | 6.2 | 5.5 | 7.2 |
+| O-O 1.40 | 5.3 | 27.1 | 0.8 | 1.1 | -2.8 | 1.3 | 1.5 |
+| O-O 1.60 | 5.1 | 12.2 | 4.9 | 5.1 | 4.6 | 4.9 | -2.0 |
+
+Stability: all four ran 100 of 100 Langevin blocks of 2 ps at 5,184 atoms without a blow-up, and 1.31M atoms for
+4,000 steps of NVE and then 4,000 of Langevin (T at the end 298.2-299.6 K; closest pairs H-H 1.49, O-H 1.35, O-O
+2.35 A; 39-40 ms per step, 17 rebuilds per 200 steps at skin 0.9).
+
+- A lower contact weight wins back part of the accuracy: F RMSE on valid 24.4 at 0.1 (zD) and 23.0 at 0.03 with
+  1,200 epochs (zG), against 26.1 for zA and 21.0 for the deployed student. More epochs help at 0.3 (zF 25.7) and not
+  at 0.1 (zE 24.3).
+- zG's largest force error on valid (0.150 eV/A) is below the deployed student's (0.207), and its energy error is
+  0.174 against 0.154 meV/atom.
+- zD keeps every scan point positive, as zA does. zE dips to -2.8 eV at O-O 1.40 A and zG to -2.0 eV at O-O 1.60 A
+  (teacher +5.3 and +5.1). Two oxygens that close are far below the data's closest O-O (2.36 A) and were not reached
+  in any run (closest 2.35 A at 1.31M atoms).
+- None of them matches the deployed student on normal water, so the owner's rule ("if it's better") does not decide
+  it alone. zD (no dip anywhere, F +16%) and zG (F +9%, one shallow O-O dip) are the candidates; the deployed
+  student stays until the owner picks. The bundles: WSL `~/loup_dc/water_students_20261129/`.
+
 ### The neighbour list at 1.31M atoms of water (zA, zB, zC; 400-step windows, 0.5 fs, NVE / Langevin)
 
 | Skin (A) | 0.5 | 0.7 | 0.9 | 1.1 | 1.3 |
@@ -1187,8 +1239,8 @@ sessions, not one A / B. What is left, in order of expected gain (water at
 
 1. Done: s12 (int1 ties p521; 0.865-0.946 against the unpatched library), s13, and wtrain (above): water_zA has no
    short-range holes in the scans, runs 1.31M atoms stably and halves that step (86.8 -> 40.9 ms), at +24% force
-   RMSE on normal water. Adopting it in place of water_final, and whether to win back the accuracy, is the owner's
-   call.
+   RMSE on normal water. wtrain2 (above) wins part of the accuracy back: zD at +16% (no dip in any scan), zG at +9%
+   (one shallow O-O dip at 1.6 A). Adopting one in place of water_final is the owner's call.
 2. Done: the sum-swap (p19 runs of equal sender species, p23 the fixed C1 stride), the precontract (p25-p28, p32),
    the lf1 node kernels (p29), `pol_mlp_tc4` (p31), the integrator (p24). Rejected: p30 (heads staging), p33 / PF3
    and before it p13 / p22 (the compaction). The heads and node kernels run 0.5-1.0 waves with one lane per channel,
