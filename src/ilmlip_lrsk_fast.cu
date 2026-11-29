@@ -879,19 +879,6 @@ __global__ void __launch_bounds__(128) silu_bwd_scalar_exp_kernel(
     }
 }
 
-// p30 (cc 8.0 / 9.0): the heads kernels' weight staging as 4-byte cp.async copies (no registers, no waits)
-#if LOUP_NODE_BIG
-#define LOUP_P30_CP4(dst, src)                                                                    \
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"((unsigned)__cvta_generic_to_shared(dst)), \
-                 "l"(src)                                                                         \
-                 : "memory")
-#define LOUP_P30_STAGE(dst, src) LOUP_P30_CP4(dst, src)
-#define LOUP_P30_WAIT() asm volatile("cp.async.wait_all;\n" ::: "memory")
-#else
-#define LOUP_P30_STAGE(dst, src) (*(dst) = __ldg(src))
-#define LOUP_P30_WAIT() ((void)0)
-#endif
-
 // =================================================================================================
 // 2) Grid-Stride SMEM-Resident Heads Forward + FUSED Last-Layer Bias + SiLU
 //    Amortizes W_head_p16 SMEM load across ~4-5x more atoms AND eliminates last bias_silu launch!
@@ -920,17 +907,16 @@ __global__ void __launch_bounds__(128, 6) lrsk_heads_fwd_silu_sym_kernel(
     if constexpr (SMEM_W) {
         const int tot16 = S * ro_width * 16;
         if constexpr (W_STRIDE == 16) {
-            for (int idx = tid; idx < tot16; idx += 128) LOUP_P30_STAGE(s_Wh + idx, W_head_p16 + idx);
+            for (int idx = tid; idx < tot16; idx += 128) s_Wh[idx] = __ldg(W_head_p16 + idx);
         } else {
             for (int idx = tid; idx < tot16; idx += 128) {
                 const int h = idx & 15;
                 if (h < 9) {
                     const int zk = idx >> 4;
-                    LOUP_P30_STAGE(s_Wh + zk * 9 + h, W_head_p16 + idx);
+                    s_Wh[zk * 9 + h] = __ldg(W_head_p16 + idx);
                 }
             }
         }
-        LOUP_P30_WAIT();
         __syncthreads();
     }
     ::loup::pdl_wait();  // p11: everything above reads only weights
@@ -1119,14 +1105,13 @@ __global__ void __launch_bounds__(128, 6) lrsk_heads_bwd_silu_sym_kernel(
                     const int zk = idx >> 4;
                     const int z  = zk >> 6;
                     const int k  = zk & 63;
-                    LOUP_P30_STAGE(s_Wh + (z * HS + h) * 64 + k, W_head_p16 + idx);
+                    s_Wh[(z * HS + h) * 64 + k] = __ldg(W_head_p16 + idx);
                 }
             }
         } else {
             const int tot = S * ro_width * 16;
-            for (int idx = tid; idx < tot; idx += 128) LOUP_P30_STAGE(s_Wh + idx, W_head_p16 + idx);
+            for (int idx = tid; idx < tot; idx += 128) s_Wh[idx] = __ldg(W_head_p16 + idx);
         }
-        LOUP_P30_WAIT();
         __syncthreads();
     }
     ::loup::pdl_wait();  // p11: everything above reads only weights
