@@ -5260,6 +5260,15 @@ void launch_silu_bwd_exp(
     }
 }
 
+// p6 screening knob: LOUP_LRSK_HEADS_SMEM=0 forces the heads kernels' no-shared-memory form.
+static bool heads_smem_allowed() {
+    static const bool v = [] {
+        const char* s = std::getenv("LOUP_LRSK_HEADS_SMEM");
+        return !(s && s[0] == '0');
+    }();
+    return v;
+}
+
 void launch_heads_fwd_silu(
     cudaStream_t st, int N, int S, int ro_width, int i_stride,
     bool zbl_sw, bool has_c2, bool per_species_bias, Cfg cfg,
@@ -5273,7 +5282,7 @@ void launch_heads_fwd_silu(
     const size_t sh_floats = (size_t)8 * (size_t)ro_width;
     const size_t smem_w_b = (wh_floats + sh_floats) * sizeof(float);
     const size_t smem_nw_b = sh_floats * sizeof(float);
-    const bool use_smem = (smem_w_b <= 24576u) && (has_c2 || cfg.n_head_out <= 9);
+    const bool use_smem = heads_smem_allowed() && (smem_w_b <= 24576u) && (has_c2 || cfg.n_head_out <= 9);
     const size_t smem_b = use_smem ? smem_w_b : smem_nw_b;
     const unsigned full_g = (unsigned)((N + 7) / 8);
     const unsigned cap_g = (smem_b <= 15360u) ? cap_small : cap_large;
@@ -5305,7 +5314,7 @@ void launch_heads_bwd_silu(
     const size_t smem_b = (!has_c2 && ro_width == 64)
         ? ((size_t)S * 9u * 64u * sizeof(float))
         : ((size_t)S * (size_t)ro_width * 16u * sizeof(float));
-    const bool use_smem = (smem_b <= 24576u) && (has_c2 || cfg.n_head_out <= 9);
+    const bool use_smem = heads_smem_allowed() && (smem_b <= 24576u) && (has_c2 || cfg.n_head_out <= 9);
     const unsigned full_g = (unsigned)((N + 7) / 8);
     const unsigned cap_g = (smem_b <= 14336u) ? cap_small : cap_large;
     const unsigned grid = use_smem ? std::min(full_g, cap_g) : full_g;
