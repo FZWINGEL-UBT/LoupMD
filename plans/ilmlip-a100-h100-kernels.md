@@ -879,8 +879,13 @@ Stability: all four ran 100 of 100 Langevin blocks of 2 ps at 5,184 atoms withou
   (teacher +5.3 and +5.1). Two oxygens that close are far below the data's closest O-O (2.36 A) and were not reached
   in any run (closest 2.35 A at 1.31M atoms).
 - None of them matches the deployed student on normal water, so the owner's rule ("if it's better") does not decide
-  it alone. zD (no dip anywhere, F +16%) and zG (F +9%, one shallow O-O dip) are the candidates; the deployed
-  student stays until the owner picks. The bundles: WSL `~/loup_dc/water_students_20261129/`.
+  it alone. zD (no dip anywhere, F +16%) and zG (F +9%, one shallow O-O dip) were the candidates. zG's dip lies
+  behind a barrier: its O-O scan rises to +1.9 eV at 1.8 A before it falls to -2.0 at 1.6 A (teacher +2.9 and +5.1).
+  The bundles: WSL `~/loup_dc/water_students_20261129/`.
+- Adopted (the owner, 29 November: "do the zG then"; `PLAN.md` O48): `~/loup-s-phase1/final_fast50/water_final.loup`
+  / `.pt` are zG's files (SHA-256 `47fa61a8...` / `9da4f519...`, also there as `water_zG`); the previous ones and
+  their sums are in `backup_20261129_water_final/`, and `water_final_HISTORY.txt` says what changed. The screens'
+  copy in `stage/students/` keeps the previous student, so the H100 screen stays comparable with the A100 ones.
 
 ### The neighbour list at 1.31M atoms of water (zA, zB, zC; 400-step windows, 0.5 fs, NVE / Langevin)
 
@@ -1240,7 +1245,7 @@ sessions, not one A / B. What is left, in order of expected gain (water at
 1. Done: s12 (int1 ties p521; 0.865-0.946 against the unpatched library), s13, and wtrain (above): water_zA has no
    short-range holes in the scans, runs 1.31M atoms stably and halves that step (86.8 -> 40.9 ms), at +24% force
    RMSE on normal water. wtrain2 (above) wins part of the accuracy back: zD at +16% (no dip in any scan), zG at +9%
-   (one shallow O-O dip at 1.6 A). Adopting one in place of water_final is the owner's call.
+   (one shallow O-O dip at 1.6 A). The owner chose zG (29 November); it is now the benchmarks' water_final.
 2. Done: the sum-swap (p19 runs of equal sender species, p23 the fixed C1 stride), the precontract (p25-p28, p32),
    the lf1 node kernels (p29), `pol_mlp_tc4` (p31), the integrator (p24). Rejected: p30 (heads staging), p33 / PF3
    and before it p13 / p22 (the compaction). The heads and node kernels run 0.5-1.0 waves with one lane per channel,

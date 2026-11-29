@@ -4108,7 +4108,9 @@ A second round (29 November, the plan's wtrain2) lowered the contact frames' wei
 F RMSE 24.4 meV/A and no dip in any scan; `water_zG` (0.03, 1,200 epochs) has 23.0 meV/A and a largest force error
 below the deployed student's (0.150 against 0.207 eV/A), with one dip of -2.0 eV for two oxygens 1.6 A apart (teacher
 +5.1; the closest O-O in every run was 2.35 A or more). Both ran 100 of 100 blocks and 8,000 steps at 1.31M atoms.
-The deployed student stays until the owner picks one; the bundles are in WSL `~/loup_dc/water_students_20261129/`.
+The owner chose `water_zG` on 29 November (`PLAN.md` O48): it is now `~/loup-s-phase1/final_fast50/water_final`
+(WSL), with the previous files in `backup_20261129_water_final/` there. Its O-O dip lies behind a barrier of
++1.9 eV at 1.8 A. The round's bundles are in WSL `~/loup_dc/water_students_20261129/`.
 
 ### 9.4 Left
 
