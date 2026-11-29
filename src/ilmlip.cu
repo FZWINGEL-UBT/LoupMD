@@ -691,6 +691,28 @@ static bool ilmlip_cur_dev_big() {
 #ifndef LOUP_P19_RUNS
 #define LOUP_P19_RUNS 1
 #endif
+// p37: the sum-swap contraction's (sender species, basis) pairs split evenly over the lane groups (S_MAX >= 3)
+#ifndef LOUP_P37_SS
+#define LOUP_P37_SS 1
+#endif
+// p37: with p37 and NB 8, the G rows 16-byte aligned (stride S_MAX * 8 + 4) and read four basis functions at a time
+#ifndef LOUP_P37_GS
+#define LOUP_P37_GS 1
+#endif
+// p37: G[m][q .. q + KN) of the sum-swap contraction, as one 16- (8-) byte read when VEC
+template <int KN, bool VEC>
+__device__ __forceinline__ void p37_ld_g(const float* p, float (&g)[KN]) {
+    if constexpr (VEC && KN == 4) {
+        const float4 v = *reinterpret_cast<const float4*>(p);
+        g[0] = v.x; g[1] = v.y; g[2] = v.z; g[3] = v.w;
+    } else if constexpr (VEC && KN == 2) {
+        const float2 v = *reinterpret_cast<const float2*>(p);
+        g[0] = v.x; g[1] = v.y;
+    } else {
+        #pragma unroll
+        for (int k = 0; k < KN; ++k) g[k] = p[k];
+    }
+}
 template <int LMAX, int NB, int S_MAX, bool PACK_VS = false>
 __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
     int N, int S, int n_tot1, Int4 n_l, Int4 l1_off,
@@ -713,6 +735,10 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
     constexpr int Y4_CNT = L3_F4 ? 4 : 2;
     constexpr int N_MG = L2_F4 ? (8 / M_LANES) : (16 / M_LANES);
     constexpr int ACC_N = L3_NB12_EXACT ? 6 : N_MG;
+    // p37: G's row stride (16-byte aligned rows with p37 at NB 8 on cc 8.0 / 9.0)
+    constexpr bool kP37 = LOUP_ON_BIG && LOUP_P37_SS && S_MAX >= 3;
+    constexpr bool kP37V = kP37 && LOUP_P37_GS && NB == 8;
+    constexpr int kSsGS = kP37V ? (S_MAX * NB + 4) : (S_MAX * NB + 1);
 
     union WarpBuf {
         struct {
@@ -720,7 +746,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
             float  g[BATCH][NB_STRIDE];
             int    zj[BATCH];
         } e;
-        float G[N_SH][S_MAX * NB + 1];
+        float G[N_SH][kSsGS];
     };
     __shared__ WarpBuf s_wb[4];
 
@@ -1000,9 +1026,39 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
     const float* C1_zi = C1p + (int64_t)z_i * S * NB * kC1Pad;
     const int nl0 = n_l.v[0], nl1 = n_l.v[1], nl2 = n_l.v[2], nl3 = n_l.v[3];
     const int off1 = l1_off.v[1], off2 = l1_off.v[2], off3 = l1_off.v[3];
+    // p37: column col's sums over every sender species zj < S and the KN basis functions from k0, for the
+    // M rows of G from m0 (acc[m] over (zj, k) in order)
+    auto p37_blk = [&](auto kn_tag, auto& acc, int m0, int col, int k0) {
+        constexpr int KN = decltype(kn_tag)::value;
+        constexpr int M = (int)(sizeof(acc) / sizeof(float));
+        #pragma unroll
+        for (int zj = 0; zj < S_MAX; ++zj) {
+            if (zj < S) {
+                const int q = zj * NB + k0;
+                const float* Cz = C1_zi + (int64_t)q * kC1Pad + col;
+                float cv[KN];
+                #pragma unroll
+                for (int k = 0; k < KN; ++k) cv[k] = __ldg(Cz + k * kC1Pad);
+                #pragma unroll
+                for (int m = 0; m < M; ++m) {
+                    float gv[KN];
+                    p37_ld_g<KN, kP37V>(&s_wb[wid].G[m0 + m][q], gv);
+                    #pragma unroll
+                    for (int k = 0; k < KN; ++k) acc[m] = fmaf(cv[k], gv[k], acc[m]);
+                }
+            }
+        }
+    };
 
     float acc0 = 0.0f, acc0_hi = 0.0f;
-    if (lane < nl0) {
+    if (kP37 && nl0 <= 16) {
+        // p37: l0 at at most 16 channels over both half warps (half h: k in [h * NB / 2, (h + 1) * NB / 2))
+        const int h = lane >> 4, c = lane & 15;
+        float a[1] = {0.0f};
+        if (c < nl0) p37_blk(std::integral_constant<int, NB / 2>{}, a, 0, c, h * (NB / 2));
+        acc0 = a[0];
+        acc0 += __shfl_xor_sync(0xffffffffu, acc0, 16);
+    } else if (lane < nl0) {
         for (int zj = 0; zj < S; ++zj) {
             const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + lane;
             const float* G0 = &s_wb[wid].G[0][zj * NB];
@@ -1022,7 +1078,11 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
     float acc1_0 = 0.0f, acc1_1 = 0.0f, acc1_2 = 0.0f;
     if (nl1 <= 16) {
         const int g = lane >> 4, c = lane & 15;
-        if (c < nl1) {
+        if (kP37 && c < nl1) {
+            float a[3] = {0.0f, 0.0f, 0.0f};
+            p37_blk(std::integral_constant<int, NB / 2>{}, a, 1, off1 + c, g * (NB / 2));
+            acc1_0 = a[0]; acc1_1 = a[1]; acc1_2 = a[2];
+        } else if (c < nl1) {
             for (int zj = g; zj < S; zj += 2) {
                 const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off1 + c;
                 const int base = zj * NB;
@@ -1074,6 +1134,10 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
                         acc2_4 = fmaf(cv, s_wb[wid].G[8][base + k], acc2_4);
                     }
                 }
+            } else if (kP37) {
+                float a[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+                p37_blk(std::integral_constant<int, NB / 4>{}, a, 4, off2 + c, g * (NB / 4));
+                acc2_0 = a[0]; acc2_1 = a[1]; acc2_2 = a[2]; acc2_3 = a[3]; acc2_4 = a[4];
             } else if (g < S) {
                 const float* Cz = C1_zi + (int64_t)g * NB * kC1Pad + off2 + c;
                 const int base = g * NB;
@@ -1095,7 +1159,11 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
         acc2_4 += __shfl_xor_sync(0xffffffffu, acc2_4, 16); acc2_4 += __shfl_xor_sync(0xffffffffu, acc2_4, 8);
     } else if (nl2 <= 16) {
         const int g = lane >> 4, c = lane & 15;
-        if (c < nl2) {
+        if (kP37 && c < nl2) {
+            float a[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+            p37_blk(std::integral_constant<int, NB / 2>{}, a, 4, off2 + c, g * (NB / 2));
+            acc2_0 = a[0]; acc2_1 = a[1]; acc2_2 = a[2]; acc2_3 = a[3]; acc2_4 = a[4];
+        } else if (c < nl2) {
             for (int zj = g; zj < S; zj += 2) {
                 const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off2 + c;
                 const int base = zj * NB;
@@ -1156,6 +1224,11 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
                             acc3_6 = fmaf(cv, s_wb[wid].G[15][base + k], acc3_6);
                         }
                     }
+                } else if (kP37) {
+                    float a[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+                    p37_blk(std::integral_constant<int, NB / 4>{}, a, 9, off3 + c, g * (NB / 4));
+                    acc3_0 = a[0]; acc3_1 = a[1]; acc3_2 = a[2]; acc3_3 = a[3];
+                    acc3_4 = a[4]; acc3_5 = a[5]; acc3_6 = a[6];
                 } else if (g < S) {
                     const float* Cz = C1_zi + (int64_t)g * NB * kC1Pad + off3 + c;
                     const int base = g * NB;
