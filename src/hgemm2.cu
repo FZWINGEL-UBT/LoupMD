@@ -1,3 +1,4 @@
+#include <cstdlib>
 // LOUP_W2T_HALF: the reverse W_2 projections of a kind-4 gate (dgout_l = dmsgf_l W_2[l]^T, MH-1's eight 512 x 512
 // adjoints) as binary16 tensor-core products with explicit cross terms, the gate's backward in the epilogue. The force
 // audit's MH-1 recommendation (loupmd-force-audit-20261120/MH1.md, "two compensated FP16 products"), in the form of the
@@ -1021,7 +1022,7 @@ struct SiluEpiArgs {
 };
 
 template <int BM_T, bool TAIL, bool SPLIT, int DEG = 0, bool GATE_FWD = false, int SILU_EPI = 0>
-__global__ void __launch_bounds__(128, BM_T == 64 ? 3 : 2)
+__global__ void __launch_bounds__(128, BM_T == 32 ? 4 : (BM_T == 64 ? 3 : 2))
 hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_t* __restrict__ eA,
                    const __half* __restrict__ B, const float* __restrict__ inv_sB,
                    float* __restrict__ C, float beta, GateArgs ga, SiluEpiArgs sa = {}) {
@@ -4906,11 +4907,17 @@ void hgemm2_f32a_row(int M, int N, int K, const float* A, const void* B_panel, c
             sk_bytes = 0;
         }
     }
-    const bool use64 = (M <= 1600) || (N <= 128 && M <= 6000);
-    const int bm_t = use64 ? 64 : 128;
-    const int smem = use64 ? 32768 : kHSmem;
+    static const int bm_force = [] {
+        const char* e = std::getenv("LOUP_H2ROW_BM");
+        const int v = e ? std::atoi(e) : 0;
+        return (v == 32 || v == 64 || v == 128) ? v : 0;
+    }();
+    const bool use64_rule = (M <= 1600) || (N <= 128 && M <= 6000);
+    const int bm_t = bm_force ? bm_force : (use64_rule ? 64 : 128);
+    const bool use64 = (bm_t == 64);
+    const int smem = (bm_t == 128) ? kHSmem : 32768;
     const GateArgs ga{};
-    const int S = sk_ws ? h2r_split_k(M, N, K, bm_t, sk_bytes) : 1;
+    const int S = (sk_ws && bm_t != 32) ? h2r_split_k(M, N, K, bm_t, sk_bytes) : 1;
     if (S > 1) {
         const dim3 gs((N + kHN - 1) / kHN, (M + bm_t - 1) / bm_t, S);
         const bool tail = h2_tail(N, K, 0.0f);
@@ -4927,7 +4934,10 @@ void hgemm2_f32a_row(int M, int N, int K, const float* A, const void* B_panel, c
     }
     const dim3 grid((N + kHN - 1) / kHN, (M + bm_t - 1) / bm_t);
     const bool tail = (N % kHN != 0) || (K % kHK != 0);
-    if (use64) {
+    if (bm_t == 32) {
+        if (tail) hgemm2f_row_kernel<32,  true,  false, 0, false><<<grid, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, C, beta, ga);
+        else      hgemm2f_row_kernel<32,  false, false, 0, false><<<grid, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, C, beta, ga);
+    } else if (use64) {
         if (tail) hgemm2f_row_kernel<64,  true,  false, 0, false><<<grid, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, C, beta, ga);
         else      hgemm2f_row_kernel<64,  false, false, 0, false><<<grid, 128, smem, stream>>>(M, N, K, A, eA, b, inv_sB, C, beta, ga);
     } else {
