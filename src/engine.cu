@@ -2051,12 +2051,14 @@ static int nl_fill(LoupHandle* h, const NlGeom& g, int P, const int* go = nullpt
 // p12 (LOUP_NL_ONEPASS=1): the one-pass rebuild in the MD step graph's rebuild branch: nl_count(stride1, keys) fills
 // padded rows of stride1 keys per atom and the degrees in one scan; the gate bounds the rows by stride1; nl_sort1 sorts
 // and gathers them (rows bit-identical to nl_fill's). The host-driven rebuild keeps nl_count + nl_fill.
-static bool nl_onepass_on() {
-    static const bool v = [] {
+static bool nl_onepass_on(const LoupHandle* h) {
+    static const int v = [] {
         const char* e = std::getenv("LOUP_NL_ONEPASS");
-        return e && e[0] == '1';
+        return (e && (e[0] == '0' || e[0] == '1')) ? e[0] - '0' : -1;
     }();
-    return v;
+    if (v >= 0) return v == 1;
+    // p15: on by default for the ILMLIP students on cc 8.0 (ledger ilm-nl-onepass, A100 only)
+    return h->is_cc80 && h->gen && h->gen->is_ilmlip();
 }
 static bool nl_onepass_fits(const LoupHandle* h, const NlGeom& g, int P, int stride1) {
     const int nscan = (2 * g.rx + 1) * (2 * g.ry + 1) * (2 * g.rz + 1);
@@ -4240,7 +4242,7 @@ static int run_md_loop(
         // p12: the one-pass rebuild (LOUP_NL_ONEPASS=1) where its padded rows fit (stride1: the longest row of the
         // last rebuild with a quarter of headroom, a multiple of 8, <= P_cap)
         const int stride1 = (std::max(32, h->max_deg_last + h->max_deg_last / 4 + 1) + 7) & ~7;
-        const bool one = dev && nl_onepass_on() && nl_onepass_fits(h, nl_g, P_cap, stride1) &&
+        const bool one = dev && nl_onepass_on(h) && nl_onepass_fits(h, nl_g, P_cap, stride1) &&
                          ensure_nl_keys(h, (size_t)N * stride1 * sizeof(unsigned long long)) == 0;
         // The rebuild branch: count, gate (its verdict in go = d_max_deg + 1), then fill, sort and commit, which skip
         // themselves on a negative verdict, and the checked rest, also gated by the verdict.
