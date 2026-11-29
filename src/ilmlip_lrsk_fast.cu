@@ -277,14 +277,35 @@ __device__ __forceinline__ void l2_dq_acc(
     dq4 = fmaf(INV_S2, az * bz - ax * bx, dq4);
 }
 
+// p29: the lf1 node kernels' cc 8.0 / 9.0 forms (the big-forms test build's LOUP_ON_BIG gets them anywhere)
+#if defined(LOUP_ON_BIG)
+#define LOUP_NODE_BIG LOUP_ON_BIG
+#elif defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 900)
+#define LOUP_NODE_BIG 1
+#else
+#define LOUP_NODE_BIG 0
+#endif
+#ifndef LOUP_P29_MINB  // one wave at 5,000 atoms: 6 x 108 SMs (sm_80, 80 registers), 5 x 132 (sm_90, 96)
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 900)
+#define LOUP_P29_MINB 5
+#else
+#define LOUP_P29_MINB 6
+#endif
+#endif
+#if LOUP_NODE_BIG
+#define LOUP_P29_LB __launch_bounds__(128, LOUP_P29_MINB)
+#else
+#define LOUP_P29_LB __launch_bounds__(128)
+#endif
+
 // =================================================================================================
 // 0) Zero-s_bc0/s_bc1 16-lane / 32-lane L1 Node Forward & Backward for LR-SK-Fast (lfeat==1, c1<=4)
 //    - Direct register accumulation of W_p1 -> I1 (ZERO s_bc0/s_bc1 SMEM!)
 //    - Writes standardized x_out AND eA_x directly (eliminates lrsk_am_to_eA_kernel!)
 //    - NL16=true packs 8 atoms/CTA (16 lanes/atom) for taper max(n_l) <= 16 (2x throughput!)
 // =================================================================================================
-template <int LMAX, bool NL16>
-__global__ void __launch_bounds__(128) lrsk_l1_node_fwd_lf1_kernel(
+template <int LMAX, bool NL16, bool NM4 = false, bool FH = false>
+__global__ void LOUP_P29_LB lrsk_l1_node_fwd_lf1_kernel(
     int N, int n_feat_pad, int n_msg,
     int nl0, int nl1, int nl2, int nl3, int m1d,
     const float* __restrict__ A0, const float* __restrict__ A1,
@@ -305,6 +326,7 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_fwd_lf1_kernel(
     const int c = lx;
     const int i = blockIdx.x * APB + ay;
     if (i >= N) return;
+    const int nmq = (NM4 && LOUP_NODE_BIG) ? 4 : n_msg;  // p29: n_msg when the host knows it is 4
 
     float* xi = x_out + (int64_t)i * n_feat_pad;
     float am = 0.0f;
@@ -315,11 +337,22 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_fwd_lf1_kernel(
         xi[f] = vn;
         am = fmaxf(am, fabsf(vn));
     };
+    constexpr bool kFH = LOUP_NODE_BIG && FH;  // p29 screening form (LOUP_P29_FWD_HOIST=1)
+    float pmu[14], pis[14];  // p29: mu_x / inv_std_x per emit0 site (kFH only)
+    auto emit0k = [&](int k, int f, float v) {
+        if constexpr (kFH) {
+            const float vn = (v - pmu[k]) * pis[k];
+            xi[f] = vn;
+            am = fmaxf(am, fabsf(vn));
+        } else {
+            emit0(f, v);
+        }
+    };
     auto emit1 = [&](int off, float v0, float v1, float v2) {
         const int f = off + c;
         #pragma unroll
         for (int q = 0; q < 4; ++q) {
-            if (q < n_msg) {
+            if (q < nmq) {
                 const float w = s_W1[q * m1d + f];
                 acc1_0[q] = fmaf(v0, w, acc1_0[q]);
                 acc1_1[q] = fmaf(v1, w, acc1_1[q]);
@@ -328,6 +361,24 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_fwd_lf1_kernel(
         }
     };
 
+    if constexpr (kFH) {
+        const int q01 = nl0 < nl1 ? nl0 : nl1, q12 = nl1 < nl2 ? nl1 : nl2, q02 = nl0 < nl2 ? nl0 : nl2;
+        const int q23 = (LMAX == 3) ? (nl2 < nl3 ? nl2 : nl3) : 0;
+        const int q123 = (LMAX == 3) ? (q23 < nl1 ? q23 : nl1) : 0;
+        const int q03 = (LMAX == 3) ? (nl0 < nl3 ? nl0 : nl3) : 0;
+        const int xq = 2 * nl0 + nl1 + nl2 + (LMAX == 3 ? nl3 : 0), xc = xq + nl0;
+        const int fs[14] = {c, nl0 + c, 2 * nl0 + c, 2 * nl0 + nl1 + c, 2 * nl0 + nl1 + nl2 + c, xq + c, xc + c,
+                            xc + q01 + c, xc + q01 + q12 + c, xc + q01 + q12 + q02 + c,
+                            xc + q01 + q12 + q02 + q123 + c, c + 16, nl0 + c + 16, xq + c + 16};
+        const bool ok[14] = {c < nl0, c < nl0, c < nl1, c < nl2, LMAX == 3 && c < nl3, c < nl0, c < q01, c < q12,
+                             c < q02, LMAX == 3 && c < q123, LMAX == 3 && c < q03, NL16 && c + 16 < nl0,
+                             NL16 && c + 16 < nl0, NL16 && c + 16 < nl0};
+        #pragma unroll
+        for (int k = 0; k < 14; ++k) {
+            pmu[k] = ok[k] ? __ldg(mu_x + fs[k]) : 0.0f;
+            pis[k] = ok[k] ? __ldg(inv_std_x + fs[k]) : 0.0f;
+        }
+    }
     const float a0 = (c < nl0) ? __ldg(A0 + (int64_t)i * nl0 + c) : 0.0f;
     float a1_0 = 0.0f, a1_1 = 0.0f, a1_2 = 0.0f;
     if (c < nl1) {
@@ -359,12 +410,12 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_fwd_lf1_kernel(
     const int c03 = (LMAX == 3) ? (nl0 < nl3 ? nl0 : nl3) : 0;
     const int c13 = (LMAX == 3) ? (nl1 < nl3 ? nl1 : nl3) : 0;
 
-    if (c < nl0) emit0(c, a0);
+    if (c < nl0) emit0k(0, c, a0);
     if (c < nl1) emit1(0, a1_0, a1_1, a1_2);
 
     int xoff = nl0, b1off = nl1;
     const float b0 = a0 * a0;
-    if (c < nl0) emit0(xoff + c, b0);
+    if (c < nl0) emit0k(1, xoff + c, b0);
     xoff += nl0;
 
     const float b1_0 = a0 * a1_0, b1_1 = a0 * a1_1, b1_2 = a0 * a1_2;
@@ -373,7 +424,7 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_fwd_lf1_kernel(
 
     constexpr float C110 = 0.5773502588272095f;
     const float b2 = C110 * (a1_0 * a1_0 + a1_1 * a1_1 + a1_2 * a1_2);
-    if (c < nl1) emit0(xoff + c, b2);
+    if (c < nl1) emit0k(2, xoff + c, b2);
     xoff += nl1;
 
     constexpr float CS310 = 0.547722578048706f, CS110 = 0.3162277638912201f, CS410 = 0.6324555277824402f;
@@ -385,7 +436,7 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_fwd_lf1_kernel(
 
     constexpr float C220 = 0.4472135901451111f;
     const float b4 = C220 * (a2_0 * a2_0 + a2_1 * a2_1 + a2_2 * a2_2 + a2_3 * a2_3 + a2_4 * a2_4);
-    if (c < nl2) emit0(xoff + c, b4);
+    if (c < nl2) emit0k(3, xoff + c, b4);
     xoff += nl2;
 
     float b5_0 = 0.0f, b5_1 = 0.0f, b5_2 = 0.0f, b6 = 0.0f;
@@ -401,28 +452,28 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_fwd_lf1_kernel(
         if (c < c23) emit1(b1off, b5_0, b5_1, b5_2);
         b1off += c23;
         b6 = C330 * (a3_0 * a3_0 + a3_1 * a3_1 + a3_2 * a3_2 + a3_3 * a3_3 + a3_4 * a3_4 + a3_5 * a3_5 + a3_6 * a3_6);
-        if (c < nl3) emit0(xoff + c, b6);
+        if (c < nl3) emit0k(4, xoff + c, b6);
         xoff += nl3;
     }
 
-    if (c < nl0) emit0(xoff + c, b0 * a0);
+    if (c < nl0) emit0k(5, xoff + c, b0 * a0);
     if constexpr (NL16) {
         const int c2 = c + 16;
         if (c2 < nl0) {
             const float a0h = __ldg(A0 + (int64_t)i * nl0 + c2);
             const float b0h = a0h * a0h;
-            emit0(c2, a0h);
-            emit0(nl0 + c2, b0h);
-            emit0(xoff + c2, b0h * a0h);
+            emit0k(11, c2, a0h);
+            emit0k(12, nl0 + c2, b0h);
+            emit0k(13, xoff + c2, b0h * a0h);
         }
     }
     xoff += nl0;
-    if (c < c01) emit0(xoff + c, C110 * (b1_0 * a1_0 + b1_1 * a1_1 + b1_2 * a1_2)); xoff += c01;
-    if (c < c12) emit0(xoff + c, C110 * (b3_0 * a1_0 + b3_1 * a1_1 + b3_2 * a1_2)); xoff += c12;
-    if (c < c02) emit0(xoff + c, b4 * a0); xoff += c02;
+    if (c < c01) emit0k(6, xoff + c, C110 * (b1_0 * a1_0 + b1_1 * a1_1 + b1_2 * a1_2)); xoff += c01;
+    if (c < c12) emit0k(7, xoff + c, C110 * (b3_0 * a1_0 + b3_1 * a1_1 + b3_2 * a1_2)); xoff += c12;
+    if (c < c02) emit0k(8, xoff + c, b4 * a0); xoff += c02;
     if constexpr (LMAX == 3) {
-        if (c < c123) emit0(xoff + c, C110 * (b5_0 * a1_0 + b5_1 * a1_1 + b5_2 * a1_2)); xoff += c123;
-        if (c < c03)  emit0(xoff + c, b6 * a0);
+        if (c < c123) emit0k(9, xoff + c, C110 * (b5_0 * a1_0 + b5_1 * a1_1 + b5_2 * a1_2)); xoff += c123;
+        if (c < c03)  emit0k(10, xoff + c, b6 * a0);
     }
 
     if (c < c01)  emit1(b1off, b0 * a1_0, b0 * a1_1, b0 * a1_2); b1off += c01;
@@ -451,8 +502,8 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_fwd_lf1_kernel(
     }
 }
 
-template <int LMAX, bool NL16>
-__global__ void __launch_bounds__(128) lrsk_l1_node_bwd_lf1_kernel(
+template <int LMAX, bool NL16, bool NM4 = false>
+__global__ void LOUP_P29_LB lrsk_l1_node_bwd_lf1_kernel(
     int N, int n_feat_pad, int n_msg,
     int nl0, int nl1, int nl2, int nl3, int m1d,
     const float* __restrict__ A0, const float* __restrict__ A1,
@@ -475,18 +526,22 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_bwd_lf1_kernel(
     const int c = lx;
     const int i = blockIdx.x * APB + ay;
     if (i >= N) return;
+    const int nmq = (NM4 && LOUP_NODE_BIG) ? 4 : n_msg;  // p29: n_msg when the host knows it is 4
 
-    if (lx < 4) {
-        if (lx < n_msg) {
-            const float* p1 = dI1 + (int64_t)i * 3 * n_msg + lx;
-            s_dI1[ay][0][lx] = __ldg(p1);
-            s_dI1[ay][1][lx] = __ldg(p1 + n_msg);
-            s_dI1[ay][2][lx] = __ldg(p1 + 2 * n_msg);
-        } else {
-            s_dI1[ay][0][lx] = 0.0f; s_dI1[ay][1][lx] = 0.0f; s_dI1[ay][2][lx] = 0.0f;
+    auto stage_dI1 = [&]() {
+        if (lx < 4) {
+            if (lx < nmq) {
+                const float* p1 = dI1 + (int64_t)i * 3 * n_msg + lx;
+                s_dI1[ay][0][lx] = __ldg(p1);
+                s_dI1[ay][1][lx] = __ldg(p1 + n_msg);
+                s_dI1[ay][2][lx] = __ldg(p1 + 2 * n_msg);
+            } else {
+                s_dI1[ay][0][lx] = 0.0f; s_dI1[ay][1][lx] = 0.0f; s_dI1[ay][2][lx] = 0.0f;
+            }
         }
-    }
-    __syncwarp(rmask);
+        __syncwarp(rmask);
+    };
+    if constexpr (!LOUP_NODE_BIG) stage_dI1();  // p29: cc 8.0 / 9.0 stage it after the global loads
 
     const float* dxi = dx + (int64_t)i * n_feat_pad;
     auto load_g0 = [&](int f) -> float { return __ldg(dxi + f) * __ldg(inv_std_x + f); };
@@ -495,7 +550,7 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_bwd_lf1_kernel(
         g0 = 0.0f; g1 = 0.0f; g2 = 0.0f;
         #pragma unroll
         for (int q = 0; q < 4; ++q) {
-            if (q < n_msg) {
+            if (q < nmq) {
                 const float w = s_W1[q * m1d + f];
                 g0 = fmaf(s_dI1[ay][0][q], w, g0);
                 g1 = fmaf(s_dI1[ay][1][q], w, g1);
@@ -535,7 +590,27 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_bwd_lf1_kernel(
     const int c03 = (LMAX == 3) ? (nl0 < nl3 ? nl0 : nl3) : 0;
     const int c13 = (LMAX == 3) ? (nl1 < nl3 ? nl1 : nl3) : 0;
 
-    float da0 = (c < nl0) ? load_g0(c) : 0.0f;
+    // p29 (cc 8.0 / 9.0): every dx * inv_std_x product of the load_g0 sites below (same order: 0 da0, 1 db0, 2 db2,
+    // 3 db4, 4 db6, 5 the cubic l0, 6 c01, 7 c12, 8 c02, 9 c123, 10 c03, 11..13 the 16-lane form's second l0 half)
+    // and that half's A0, loaded together; dI1 goes to shared memory after them
+    float pg[14];
+    float pa0h = 0.0f;
+    if constexpr (LOUP_NODE_BIG) {
+        const int xq = 2 * nl0 + nl1 + nl2 + (LMAX == 3 ? nl3 : 0), xc = xq + nl0;
+        const int fs[14] = {c, nl0 + c, 2 * nl0 + c, 2 * nl0 + nl1 + c, 2 * nl0 + nl1 + nl2 + c, xq + c, xc + c,
+                            xc + c01 + c, xc + c01 + c12 + c, xc + c01 + c12 + c02 + c,
+                            xc + c01 + c12 + c02 + c123 + c, c + 16, nl0 + c + 16, xq + c + 16};
+        const bool ok[14] = {c < nl0, c < nl0, c < nl1, c < nl2, LMAX == 3 && c < nl3, c < nl0, c < c01, c < c12,
+                             c < c02, LMAX == 3 && c < c123, LMAX == 3 && c < c03, NL16 && c + 16 < nl0,
+                             NL16 && c + 16 < nl0, NL16 && c + 16 < nl0};
+        #pragma unroll
+        for (int k = 0; k < 14; ++k) pg[k] = ok[k] ? load_g0(fs[k]) : 0.0f;
+        if (NL16 && c + 16 < nl0) pa0h = __ldg(A0 + (int64_t)i * nl0 + c + 16);
+        stage_dI1();
+    }
+#define P29G(k, f) (LOUP_NODE_BIG ? pg[k] : load_g0(f))
+
+    float da0 = (c < nl0) ? P29G(0, c) : 0.0f;
     float da1_0 = 0.0f, da1_1 = 0.0f, da1_2 = 0.0f;
     if (c < nl1) load_g1(0, da1_0, da1_1, da1_2);
     float da2_0 = 0.0f, da2_1 = 0.0f, da2_2 = 0.0f, da2_3 = 0.0f, da2_4 = 0.0f;
@@ -550,14 +625,14 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_bwd_lf1_kernel(
 
     int xoff = nl0, b1off = nl1;
     const float b0 = a0 * a0;
-    float db0 = (c < nl0) ? load_g0(xoff + c) : 0.0f; xoff += nl0;
+    float db0 = (c < nl0) ? P29G(1, xoff + c) : 0.0f; xoff += nl0;
 
     const float b1_0 = a0 * a1_0, b1_1 = a0 * a1_1, b1_2 = a0 * a1_2;
     float db1_0 = 0.0f, db1_1 = 0.0f, db1_2 = 0.0f;
     if (c < c01) load_g1(b1off, db1_0, db1_1, db1_2); b1off += c01;
 
     const float b2 = C110 * (a1_0 * a1_0 + a1_1 * a1_1 + a1_2 * a1_2);
-    float db2 = (c < nl1) ? load_g0(xoff + c) : 0.0f; xoff += nl1;
+    float db2 = (c < nl1) ? P29G(2, xoff + c) : 0.0f; xoff += nl1;
 
     const float b3_0 = CS310 * (a1_2 * a2_0 + a1_1 * a2_1 - a1_0 * a2_4) - CS110 * a1_0 * a2_2;
     const float b3_1 = CS310 * (a1_0 * a2_1 + a1_2 * a2_3) + CS410 * a1_1 * a2_2;
@@ -566,7 +641,7 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_bwd_lf1_kernel(
     if (c < c12) load_g1(b1off, db3_0, db3_1, db3_2); b1off += c12;
 
     const float b4 = C220 * (a2_0 * a2_0 + a2_1 * a2_1 + a2_2 * a2_2 + a2_3 * a2_3 + a2_4 * a2_4);
-    float db4 = (c < nl2) ? load_g0(xoff + c) : 0.0f; xoff += nl2;
+    float db4 = (c < nl2) ? P29G(3, xoff + c) : 0.0f; xoff += nl2;
 
     float b5_0 = 0.0f, b5_1 = 0.0f, b5_2 = 0.0f, db5_0 = 0.0f, db5_1 = 0.0f, db5_2 = 0.0f;
     float b6 = 0.0f, db6 = 0.0f;
@@ -578,39 +653,39 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_bwd_lf1_kernel(
                K3 * (a2_0 * a3_2 + a2_4 * a3_4) - K5 * a2_3 * a3_3 + K6 * a2_2 * a3_4;
         if (c < c23) load_g1(b1off, db5_0, db5_1, db5_2); b1off += c23;
         b6 = C330 * (a3_0 * a3_0 + a3_1 * a3_1 + a3_2 * a3_2 + a3_3 * a3_3 + a3_4 * a3_4 + a3_5 * a3_5 + a3_6 * a3_6);
-        if (c < nl3) db6 = load_g0(xoff + c); xoff += nl3;
+        if (c < nl3) db6 = P29G(4, xoff + c); xoff += nl3;
     }
 
-    if (c < nl0) { const float g = load_g0(xoff + c); db0 = fmaf(g, a0, db0); da0 = fmaf(g, b0, da0); }
+    if (c < nl0) { const float g = P29G(5, xoff + c); db0 = fmaf(g, a0, db0); da0 = fmaf(g, b0, da0); }
     if constexpr (NL16) {
         const int c2 = c + 16;
         if (c2 < nl0) {
-            const float a0h = __ldg(A0 + (int64_t)i * nl0 + c2);
-            const float g1 = load_g0(c2);
-            const float g2 = load_g0(nl0 + c2);
-            const float g3 = load_g0(xoff + c2);
+            const float a0h = LOUP_NODE_BIG ? pa0h : __ldg(A0 + (int64_t)i * nl0 + c2);
+            const float g1 = P29G(11, c2);
+            const float g2 = P29G(12, nl0 + c2);
+            const float g3 = P29G(13, xoff + c2);
             dA0[(int64_t)i * nl0 + c2] = fmaf(a0h, fmaf(3.0f * g3, a0h, 2.0f * g2), g1);
         }
     }
     xoff += nl0;
     if (c < c01) {
-        const float g = load_g0(xoff + c) * C110;
+        const float g = P29G(6, xoff + c) * C110;
         db1_0 = fmaf(g, a1_0, db1_0); db1_1 = fmaf(g, a1_1, db1_1); db1_2 = fmaf(g, a1_2, db1_2);
         da1_0 = fmaf(g, b1_0, da1_0); da1_1 = fmaf(g, b1_1, da1_1); da1_2 = fmaf(g, b1_2, da1_2);
     } xoff += c01;
     if (c < c12) {
-        const float g = load_g0(xoff + c) * C110;
+        const float g = P29G(7, xoff + c) * C110;
         db3_0 = fmaf(g, a1_0, db3_0); db3_1 = fmaf(g, a1_1, db3_1); db3_2 = fmaf(g, a1_2, db3_2);
         da1_0 = fmaf(g, b3_0, da1_0); da1_1 = fmaf(g, b3_1, da1_1); da1_2 = fmaf(g, b3_2, da1_2);
     } xoff += c12;
-    if (c < c02) { const float g = load_g0(xoff + c); db4 = fmaf(g, a0, db4); da0 = fmaf(g, b4, da0); } xoff += c02;
+    if (c < c02) { const float g = P29G(8, xoff + c); db4 = fmaf(g, a0, db4); da0 = fmaf(g, b4, da0); } xoff += c02;
     if constexpr (LMAX == 3) {
         if (c < c123) {
-            const float g = load_g0(xoff + c) * C110;
+            const float g = P29G(9, xoff + c) * C110;
             db5_0 = fmaf(g, a1_0, db5_0); db5_1 = fmaf(g, a1_1, db5_1); db5_2 = fmaf(g, a1_2, db5_2);
             da1_0 = fmaf(g, b5_0, da1_0); da1_1 = fmaf(g, b5_1, da1_1); da1_2 = fmaf(g, b5_2, da1_2);
         } xoff += c123;
-        if (c < c03) { const float g = load_g0(xoff + c); db6 = fmaf(g, a0, db6); da0 = fmaf(g, b6, da0); } xoff += c03;
+        if (c < c03) { const float g = P29G(10, xoff + c); db6 = fmaf(g, a0, db6); da0 = fmaf(g, b6, da0); } xoff += c03;
     }
 
     float g0, g1, g2;
@@ -680,6 +755,7 @@ __global__ void __launch_bounds__(128) lrsk_l1_node_bwd_lf1_kernel(
             d3[4 * nl3] = da3_4; d3[5 * nl3] = da3_5; d3[6 * nl3] = da3_6;
         }
     }
+#undef P29G
 }
 
 // =================================================================================================
@@ -5205,6 +5281,16 @@ __global__ void __launch_bounds__(128) lrsk_am_to_eA_kernel(
 // =================================================================================================
 // Host Launch Wrappers
 // =================================================================================================
+// p29 screening knob: LOUP_P29_FWD_HOIST=1 makes the forward lf1 kernel (four-message form, cc 8.0 / 9.0) load
+// mu_x / inv_std_x of every emitted feature with its A loads.
+static bool p29_fwd_hoist() {
+    static const bool v = [] {
+        const char* s = std::getenv("LOUP_P29_FWD_HOIST");
+        return s && s[0] == '1';
+    }();
+    return v;
+}
+
 void launch_l1_node_fwd_lf1_lrsk(
     cudaStream_t st, int lmax, bool nl16,
     int N, int n_feat_pad, int n_msg,
@@ -5216,12 +5302,14 @@ void launch_l1_node_fwd_lf1_lrsk(
     const size_t smem = (size_t)n_msg * m1d * sizeof(float);
     const dim3 blk(use16 ? 16u : 32u, use16 ? 8u : 4u);
     const dim3 grid((unsigned)((N + (use16 ? 7 : 3)) / (use16 ? 8 : 4)));
+    const bool nm4 = (n_msg == 4);  // p29: the kernels' four-message form (cc 8.0 / 9.0 use it)
+    const bool fh = nm4 && p29_fwd_hoist();
     if (lmax == 2) {
-        if (use16) ::loup::pdl_launch(&lrsk_l1_node_fwd_lf1_kernel<2, true>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
-        else       ::loup::pdl_launch(&lrsk_l1_node_fwd_lf1_kernel<2, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
+        if (use16) ::loup::pdl_launch(nm4 ? (fh ? &lrsk_l1_node_fwd_lf1_kernel<2, true, true, true> : &lrsk_l1_node_fwd_lf1_kernel<2, true, true>) : &lrsk_l1_node_fwd_lf1_kernel<2, true, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
+        else       ::loup::pdl_launch(nm4 ? (fh ? &lrsk_l1_node_fwd_lf1_kernel<2, false, true, true> : &lrsk_l1_node_fwd_lf1_kernel<2, false, true>) : &lrsk_l1_node_fwd_lf1_kernel<2, false, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
     } else {
-        if (use16) ::loup::pdl_launch(&lrsk_l1_node_fwd_lf1_kernel<3, true>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
-        else       ::loup::pdl_launch(&lrsk_l1_node_fwd_lf1_kernel<3, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
+        if (use16) ::loup::pdl_launch(nm4 ? (fh ? &lrsk_l1_node_fwd_lf1_kernel<3, true, true, true> : &lrsk_l1_node_fwd_lf1_kernel<3, true, true>) : &lrsk_l1_node_fwd_lf1_kernel<3, true, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
+        else       ::loup::pdl_launch(nm4 ? (fh ? &lrsk_l1_node_fwd_lf1_kernel<3, false, true, true> : &lrsk_l1_node_fwd_lf1_kernel<3, false, true>) : &lrsk_l1_node_fwd_lf1_kernel<3, false, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
     }
 }
 
@@ -5236,12 +5324,13 @@ void launch_l1_node_bwd_lf1_lrsk(
     const size_t smem = (size_t)n_msg * m1d * sizeof(float);
     const dim3 blk(use16 ? 16u : 32u, use16 ? 8u : 4u);
     const dim3 grid((unsigned)((N + (use16 ? 7 : 3)) / (use16 ? 8 : 4)));
+    const bool nm4 = (n_msg == 4);  // p29: the kernels' four-message form (cc 8.0 / 9.0 use it)
     if (lmax == 2) {
-        if (use16) ::loup::pdl_launch(&lrsk_l1_node_bwd_lf1_kernel<2, true>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
-        else       ::loup::pdl_launch(&lrsk_l1_node_bwd_lf1_kernel<2, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
+        if (use16) ::loup::pdl_launch(nm4 ? &lrsk_l1_node_bwd_lf1_kernel<2, true, true> : &lrsk_l1_node_bwd_lf1_kernel<2, true, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
+        else       ::loup::pdl_launch(nm4 ? &lrsk_l1_node_bwd_lf1_kernel<2, false, true> : &lrsk_l1_node_bwd_lf1_kernel<2, false, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
     } else {
-        if (use16) ::loup::pdl_launch(&lrsk_l1_node_bwd_lf1_kernel<3, true>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
-        else       ::loup::pdl_launch(&lrsk_l1_node_bwd_lf1_kernel<3, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
+        if (use16) ::loup::pdl_launch(nm4 ? &lrsk_l1_node_bwd_lf1_kernel<3, true, true> : &lrsk_l1_node_bwd_lf1_kernel<3, true, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
+        else       ::loup::pdl_launch(nm4 ? &lrsk_l1_node_bwd_lf1_kernel<3, false, true> : &lrsk_l1_node_bwd_lf1_kernel<3, false, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
     }
 }
 
