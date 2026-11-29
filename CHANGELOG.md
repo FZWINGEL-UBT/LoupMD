@@ -1,7 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.0.4 (29 November 2026)
 
+- Distilled students: `.loup` bundles of `arch=ilmlip` (the FastLR-SK students that `loupgym distill` writes) run in
+  the engine like the MACE models, MD loop and neighbour list included. A student can carry a built-in D3(BJ)
+  dispersion term: fixed C6 with a force shift, coordination-number dependent C6, and a far-pair tail.
+- The students' kernels and launch settings are tuned for the A100 (compute capability 8.0; the cc 9.0 code is
+  compiled from the same changes and not measured on an H100 yet). On an A100-SXM4-40GB the four benchmark students
+  run at 0.037 to 0.045 us per atom and MD step on 3,900 to 5,200 atoms at real time steps.
+- MD runs no longer capture their CUDA graphs again after a neighbour-list rebuild that the host finishes (after a
+  pipelined step, or inside a burst). The graphs that already hold the device rebuild stay valid there; until now all
+  seven were captured again. At real time steps this takes 3 to 10% off a 500-step call of the students on the A100.
 - New `loupgym` training package (`loupgym finetune`, `loupgym distill`) keeping `loupmd` free of training entry points:
   - Pure-CUDA foundation MACE fine-tuning (`libloupmd_ft.so`, zero PyTorch in training or inference) covering all foundation model families (density, residual, multi-head MH-1, OFF, OMOL-0, and POLAR-1 with `PolarLR`).
   - Automatic student distillation (`loupgym.auto_distill`) with ILMLIP / FastLR-SK pure-CUDA training and direct `.loup` bundle loading in `loupmd`.
