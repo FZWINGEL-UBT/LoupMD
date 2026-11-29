@@ -4573,7 +4573,9 @@ static int run_md_loop(
             // The row-order flag is read with the next step's publication (or at the end of the block); until then
             // the checked rest's guard keeps the force pass off rows that failed it.
             if (rebuild_neighbors(h, false) != 0) return -1;
-            if (device_rebuild_ok()) h->invalidate_md_graphs();  // the step graph gains its rebuild branch
+            // Graphs captured without the rebuild branch gain it; graphs that have it stay (whatever this rebuild
+            // reallocated or re-bucketed has dropped them already, and the branch's gate checks its row widths).
+            if (device_rebuild_ok() && !h->md_dev_rebuild) h->invalidate_md_graphs();
         }
         if (ensure_graphs() != 0) return -1;
         CUDA_CHECK(cudaGraphLaunch(h->md_checked_exec, h->stream));
@@ -4662,7 +4664,7 @@ static int run_md_loop(
                     tune_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 }
                 if (rebuild_neighbors(h, false) != 0) return -1;
-                if (device_rebuild_ok()) h->invalidate_md_graphs();
+                if (device_rebuild_ok() && !h->md_dev_rebuild) h->invalidate_md_graphs();  // as above
                 if (ensure_graphs() != 0) return -1;
                 CUDA_CHECK(cudaGraphLaunch(h->md_checked_exec, h->stream));
                 ref_disp = 0.0f;

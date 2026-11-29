@@ -45,8 +45,11 @@ def test_short_calls_reuse_the_graphs_and_the_forces(sto_engine, debug_graphs):
         eng.run_nve(10, 1.0)
     later = debug_graphs.readouterr().err
     assert FORCE_PASS not in later
-    # One invalidation (an edge bucket outgrown at a rebuild) re-captures up to three graphs; a re-capture per call,
-    # as before this task, would be 40 or more.
+    # One invalidation re-captures a whole set: the unpipelined pair, the pipelined graph and up to four burst tiers
+    # (seven graphs), so the bound allows none. On this fixed cell the edge bucket cannot change once the first
+    # rebuilds are past, and a rebuild the host finishes (after a pipelined step or inside a burst) keeps graphs that
+    # already have the device rebuild branch (until 29 November 2026 it dropped them: 7 captures here). A re-capture
+    # per call, as before this task, would be 20 sets.
     assert later.count(CAPTURE) <= 3, later.count(CAPTURE)
 
 
