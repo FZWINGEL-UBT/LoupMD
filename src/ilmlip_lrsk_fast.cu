@@ -1921,7 +1921,11 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
     constexpr int X_STR = K_MAX + 1;
 
     union UWork {
+#if LOUP_NODE_BIG
+        struct { uint32_t H[K_TILES][16][9]; uint32_t L[K_TILES][16][9]; } t;  // p31: every K step's slice
+#else
         struct { uint32_t H[16][9]; uint32_t L[16][9]; } t;
+#endif
         struct { uint32_t aH[2][4][32]; uint32_t aL[2][4][32]; } b;
     };
     __shared__ float s_x[16][X_STR];
@@ -2054,6 +2058,45 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
 
     // 2) Cooperative Forward TC MMA: Warp 0 owns j={0,1} (w=0..15), Warp 1 owns j={2,3} (w=16..31)
     float pre[1][4] = {};
+#if LOUP_NODE_BIG
+    {  // p31: the whole tile split in one pass (thread tid: atom tid / 8, column pair tid % 8 of every K step)
+        const int a = tid >> 3;
+        const int col2 = tid & 7;
+        const bool oka = (i0 + a < N);
+        const float sx = oka ? s_sx[a] : 0.0f;
+        #pragma unroll
+        for (int kt = 0; kt < K_TILES; ++kt) {
+            float v0 = 0.0f, v1 = 0.0f;
+            if (oka) {
+                const int k0 = 16 * kt + 2 * col2;
+                v0 = s_x[a][k0]     * sx;
+                v1 = s_x[a][k0 + 1] * sx;
+            }
+            split_h2(v0, v1, u_W.t.H[kt][a][col2], u_W.t.L[kt][a][col2]);
+        }
+    }
+    __syncthreads();
+    #pragma unroll
+    for (int kt = 0; kt < K_TILES; ++kt) {
+        const uint32_t aH[4] = {
+            u_W.t.H[kt][g][r], u_W.t.H[kt][g + 8][r],
+            u_W.t.H[kt][g][r + 4], u_W.t.H[kt][g + 8][r + 4]
+        };
+        const uint32_t aL[4] = {
+            u_W.t.L[kt][g][r], u_W.t.L[kt][g + 8][r],
+            u_W.t.L[kt][g][r + 4], u_W.t.L[kt][g + 8][r + 4]
+        };
+        const uint4 b = bF[kt];  // j == wid
+        float accP[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float accX[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        mma16816_f32(accP, aH, b.x, b.y);
+        jam4(accP);
+        mma16816_f32(accX, aH, b.z, b.w);
+        mma16816_f32(accX, aL, b.x, b.y);
+        #pragma unroll
+        for (int e = 0; e < 4; ++e) pre[0][e] += fmaf(accX[e], 1.0f / 2048.0f, accP[e]);
+    }
+#else
     #pragma unroll
     for (int kt = 0; kt < K_TILES; ++kt) {
         #pragma unroll
@@ -2094,6 +2137,7 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
         }
         if (kt + 1 < K_TILES) __syncthreads();
     }
+#endif
 
     // p5: this warp's backward n8 panels (p = wid, wid + 4, ...), loaded now so that SiLU, the energy and the
     // split of dp hide their latency.
