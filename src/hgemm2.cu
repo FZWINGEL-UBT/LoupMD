@@ -4633,8 +4633,14 @@ inline void launch_h2r_row_exp(int M, int K, const float* A, int8_t* eA, cudaStr
 }
 
 int h2r_split_k(int M, int N, int K, int bm_t, size_t ws_bytes) {
+    // p10: LOUP_H2_SPLITK_KPS (1..4) = the minimum K steps per slice; 4 (default) is the measured rule
+    static const int kps = [] {
+        const char* e = std::getenv("LOUP_H2_SPLITK_KPS");
+        const int v = e ? std::atoi(e) : 0;
+        return (v >= 1 && v <= 4) ? v : 4;
+    }();
     const int nk = (K + kHK - 1) / kHK;
-    if (nk < 8 || ws_bytes == 0 || N % 2 != 0) return 1;
+    if (nk < 2 * kps || ws_bytes == 0 || N % 2 != 0) return 1;
     int dev = 0, sms = 0;
     if (cudaGetDevice(&dev) != cudaSuccess ||
         cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess || sms <= 0)
@@ -4642,7 +4648,7 @@ int h2r_split_k(int M, int N, int K, int bm_t, size_t ws_bytes) {
     const int64_t tiles = (int64_t)((N + kHN - 1) / kHN) * ((M + bm_t - 1) / bm_t);
     const int64_t slots = (bm_t == 64 ? 3 : 2) * (int64_t)sms;
     if (2 * tiles > slots) return 1;
-    int64_t s = std::min<int64_t>(nk / 4, slots / tiles);
+    int64_t s = std::min<int64_t>(nk / kps, slots / tiles);
     s = std::min<int64_t>(s, (int64_t)(ws_bytes / ((size_t)M * N * sizeof(float))));
     if (s < 2) return 1;
     const int nks = (nk + (int)s - 1) / (int)s;
