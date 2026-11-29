@@ -75,6 +75,24 @@ __global__ void fill_neighbors_kernel(int N, int S, CellMat64 cell, int nx, int 
                                       const int* __restrict__ bin_sp, const int* __restrict__ row_ptr,
                                       int* __restrict__ tmp_snd, int* __restrict__ tmp_shifts,
                                       uint32_t* __restrict__ sort_keys, const int* __restrict__ go);
+template <int G>
+__global__ void count_neighbors_w_kernel(int N, CellMat64 cell, int nx, int ny, int nz,
+                                         int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32,
+                                         const double* __restrict__ pos_wrapped, const int* __restrict__ atom_bin,
+                                         const int* __restrict__ bin_offsets, const int* __restrict__ bin_atom_id,
+                                         const double* __restrict__ bin_pos, const float4* __restrict__ bin_pos_f32,
+                                         int* __restrict__ deg);
+template <int G>
+__global__ void fill_neighbors_w_kernel(int N, int S, CellMat64 cell, int nx, int ny, int nz,
+                                        int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32,
+                                        const double* __restrict__ pos_wrapped, const int* __restrict__ atom_wrap,
+                                        const int* __restrict__ species, const int* __restrict__ atom_bin,
+                                        const int* __restrict__ bin_offsets, const int* __restrict__ bin_atom_id,
+                                        const double* __restrict__ bin_pos, const float4* __restrict__ bin_pos_f32,
+                                        const int* __restrict__ bin_wrap,
+                                        const int* __restrict__ bin_sp, const int* __restrict__ row_ptr,
+                                        int* __restrict__ tmp_snd, int* __restrict__ tmp_shifts,
+                                        uint32_t* __restrict__ sort_keys, const int* __restrict__ go);
 __global__ void count_neighbors_scalar_kernel(int N, CellMat64 cell, int nx, int ny, int nz,
                                               int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32,
                                               const double* __restrict__ pos_wrapped, const int* __restrict__ atom_bin,
@@ -1876,6 +1894,7 @@ static int order_error() {
 struct NlGeom {
     int nx, ny, nz, n_bins, rx, ry, rz, gridN, gridNT, NT, blkN, gridNb;
     bool nb_groups;
+    int nb_lanes;  // p9: lanes per atom of the lane-group kernels (8, 16, 32)
     size_t nb_smem;
     double r_list2;
     float r_lo2_f32, r_hi2_f32;
@@ -1913,10 +1932,17 @@ static NlGeom nl_geom(const LoupHandle* h) {
     // nscan-int bin-offset table per atom in shared memory); elsewhere, or when that table would exceed 48 KB, the
     // one-thread-per-atom kernels (32-thread blocks), which the lane-group kernels were not measured against.
     const int nscan = (2 * g.rx + 1) * (2 * g.ry + 1) * (2 * g.rz + 1);
-    g.nb_smem = (size_t)(128 / loup::kNeighborLanes) * nscan * sizeof(int);
+    static const int nl_lanes_env = [] {
+        const char* s = std::getenv("LOUP_NL_LANES");
+        const int v = (s && s[0]) ? std::atoi(s) : 0;
+        return (v == 16 || v == 32) ? v : 0;
+    }();
+    g.nb_lanes = nl_lanes_env ? nl_lanes_env : loup::kNeighborLanes;
+    g.nb_smem = (size_t)(128 / g.nb_lanes) * nscan * sizeof(int);
     g.nb_groups = h->nb_groups_ok && g.nb_smem <= 48 * 1024;
+    if (!g.nb_groups) g.nb_lanes = loup::kNeighborLanes;
     g.blkN = g.nb_groups ? 128 : 32;
-    g.gridNb = (int)(((int64_t)N * (g.nb_groups ? loup::kNeighborLanes : 1) + g.blkN - 1) / g.blkN);
+    g.gridNb = (int)(((int64_t)N * (g.nb_groups ? g.nb_lanes : 1) + g.blkN - 1) / g.blkN);
     return g;
 }
 
@@ -1949,7 +1975,12 @@ static int nl_count(LoupHandle* h, const NlGeom& g) {
     loup::scatter_bins_kernel<<<g.gridNT, kNlBlk, 0, h->stream>>>(
         g.NT, h->d_pos_wrapped, h->d_atom_wrap, h->d_species, h->d_atom_bin, h->d_bin_cursor,
         h->d_bin_atom_id, h->d_bin_pos, h->d_bin_pos_f32, h->d_bin_wrap, h->d_bin_sp);
-    if (g.nb_groups)
+    if (g.nb_groups && g.nb_lanes != loup::kNeighborLanes) {
+        auto kc = (g.nb_lanes == 32) ? loup::count_neighbors_w_kernel<32> : loup::count_neighbors_w_kernel<16>;
+        kc<<<g.gridNb, g.blkN, 0, h->stream>>>(
+            N, h->cell, g.nx, g.ny, g.nz, g.rx, g.ry, g.rz, g.r_list2, g.r_lo2_f32, g.r_hi2_f32, h->d_pos_wrapped,
+            h->d_atom_bin, h->d_bin_offsets, h->d_bin_atom_id, h->d_bin_pos, h->d_bin_pos_f32, h->d_deg);
+    } else if (g.nb_groups)
         loup::count_neighbors_kernel<<<g.gridNb, g.blkN, 0, h->stream>>>(
             N, h->cell, g.nx, g.ny, g.nz, g.rx, g.ry, g.rz, g.r_list2, g.r_lo2_f32, g.r_hi2_f32, h->d_pos_wrapped,
             h->d_atom_bin, h->d_bin_offsets, h->d_bin_atom_id, h->d_bin_pos, h->d_bin_pos_f32, h->d_deg);
@@ -1979,7 +2010,14 @@ static int pow2_at_least(int n) {
 static int nl_fill(LoupHandle* h, const NlGeom& g, int P, const int* go = nullptr) {
     const int N = h->N;
     const int S = h->n_species();
-    if (g.nb_groups)
+    if (g.nb_groups && g.nb_lanes != loup::kNeighborLanes) {
+        auto kf = (g.nb_lanes == 32) ? loup::fill_neighbors_w_kernel<32> : loup::fill_neighbors_w_kernel<16>;
+        kf<<<g.gridNb, g.blkN, g.nb_smem, h->stream>>>(
+            N, S, h->cell, g.nx, g.ny, g.nz, g.rx, g.ry, g.rz, g.r_list2, g.r_lo2_f32, g.r_hi2_f32,
+            h->d_pos_wrapped, h->d_atom_wrap, h->d_species, h->d_atom_bin,
+            h->d_bin_offsets, h->d_bin_atom_id, h->d_bin_pos, h->d_bin_pos_f32, h->d_bin_wrap, h->d_bin_sp,
+            h->d_row_ptr, h->d_tmp_snd, h->d_tmp_shifts, h->d_sort_keys, go);
+    } else if (g.nb_groups)
         loup::fill_neighbors_kernel<<<g.gridNb, g.blkN, g.nb_smem, h->stream>>>(
             N, S, h->cell, g.nx, g.ny, g.nz, g.rx, g.ry, g.rz, g.r_list2, g.r_lo2_f32, g.r_hi2_f32,
             h->d_pos_wrapped, h->d_atom_wrap, h->d_species, h->d_atom_bin,

@@ -320,6 +320,124 @@ __global__ void fill_neighbors_kernel(
                        });
 }
 
+// p9: G lanes per atom (G = 16 or 32; LOUP_NL_LANES), for GPUs with many SMs where N / 4 warps leave the 8-lane
+// kernels at a few warps per SM. Same scan and the same rows as count / fill_neighbors_kernel; fill's running bin
+// offsets come from a group-parallel exclusive scan over contiguous bin chunks (exact integer sums).
+template <int G>
+__device__ __forceinline__ unsigned neighbor_group_mask_w() {
+    constexpr unsigned ones = G == 32 ? 0xffffffffu : ((1u << G) - 1u);
+    return ones << ((threadIdx.x & 31u) & ~(unsigned)(G - 1));
+}
+
+template <int G>
+__global__ void count_neighbors_w_kernel(
+    int N, CellMat64 cell, int nx, int ny, int nz,
+    int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32,
+    const double* __restrict__ pos_wrapped,
+    const int* __restrict__ atom_bin,
+    const int* __restrict__ bin_offsets,
+    const int* __restrict__ bin_atom_id,
+    const double* __restrict__ bin_pos,
+    const float4* __restrict__ bin_pos_f32,
+    int* __restrict__ deg
+) {
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = t / G, g = t % G;
+    if (i >= N) return;
+    int count = 0;
+    scan_neighbor_bins(i, g, G, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32,
+                       pos_wrapped[i * 3 + 0], pos_wrapped[i * 3 + 1], pos_wrapped[i * 3 + 2], atom_bin[i],
+                       bin_offsets, bin_atom_id, bin_pos, bin_pos_f32,
+                       [&](int, int, int, float, int, int, int) { ++count; });
+    #pragma unroll
+    for (int off = G / 2; off > 0; off >>= 1) count += __shfl_xor_sync(neighbor_group_mask_w<G>(), count, off);
+    if (g == 0) deg[i] = count;
+}
+
+template <int G>
+__global__ void fill_neighbors_w_kernel(
+    int N, int S, CellMat64 cell, int nx, int ny, int nz,
+    int rx, int ry, int rz, double r_list2, float r_lo2_f32, float r_hi2_f32,
+    const double* __restrict__ pos_wrapped,
+    const int* __restrict__ atom_wrap,
+    const int* __restrict__ species,
+    const int* __restrict__ atom_bin,
+    const int* __restrict__ bin_offsets,
+    const int* __restrict__ bin_atom_id,
+    const double* __restrict__ bin_pos,
+    const float4* __restrict__ bin_pos_f32,
+    const int* __restrict__ bin_wrap,
+    const int* __restrict__ bin_sp,
+    const int* __restrict__ row_ptr,
+    int* __restrict__ tmp_snd,
+    int* __restrict__ tmp_shifts,
+    uint32_t* __restrict__ sort_keys,
+    const int* __restrict__ go
+) {
+    if (go && !*go) return;
+    extern __shared__ int s_bin_off[];
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = t / G, g = t % G;
+    if (i >= N) return;
+    const unsigned gmask = neighbor_group_mask_w<G>();
+    const int nscan = (2 * rx + 1) * (2 * ry + 1) * (2 * rz + 1);
+    int* off = s_bin_off + (threadIdx.x / G) * nscan;
+    const double xi = pos_wrapped[i * 3 + 0], yi = pos_wrapped[i * 3 + 1], zi = pos_wrapped[i * 3 + 2];
+    const int bid = atom_bin[i];
+    for (int b = g; b < nscan; b += G) off[b] = 0;
+    __syncwarp(gmask);
+    scan_neighbor_bins(i, g, G, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32, xi, yi, zi, bid,
+                       bin_offsets, bin_atom_id, bin_pos, bin_pos_f32,
+                       [&](int b, int, int, float, int, int, int) { ++off[b]; });
+    __syncwarp(gmask);
+    // Running offsets in scan order: lane g sums the contiguous chunk [g * C, (g + 1) * C), the group scans the chunk
+    // sums, then each lane writes its chunk's offsets.
+    {
+        const int C = (nscan + G - 1) / G;
+        const int b0 = g * C, b1 = min(nscan, b0 + C);
+        int csum = 0;
+        for (int b = b0; b < b1; ++b) csum += off[b];
+        int incl = csum;
+        #pragma unroll
+        for (int d = 1; d < G; d <<= 1) {
+            const int v = __shfl_up_sync(gmask, incl, d, G);
+            if (g >= d) incl += v;
+        }
+        int run = row_ptr[i] + (incl - csum);
+        __syncwarp(gmask);
+        for (int b = b0; b < b1; ++b) {
+            const int c = off[b];
+            off[b] = run;
+            run += c;
+        }
+    }
+    __syncwarp(gmask);
+    const int row_end = row_ptr[i + 1];
+    const int wi_x = atom_wrap[i * 3 + 0], wi_y = atom_wrap[i * 3 + 1], wi_z = atom_wrap[i * 3 + 2];
+    const int sp_i = species[i];
+    scan_neighbor_bins(i, g, G, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32, xi, yi, zi, bid,
+                       bin_offsets, bin_atom_id, bin_pos, bin_pos_f32,
+                       [&](int b, int slot, int j, float r, int ix, int iy, int iz) {
+                           const int pos = off[b]++;
+                           if (pos >= row_end) return;
+                           const int p = sym_pair(bin_sp[slot], sp_i, S);
+                           tmp_snd[pos] = j;
+                           tmp_shifts[pos * 3 + 0] = bin_wrap[slot * 3 + 0] - wi_x - ix;
+                           tmp_shifts[pos * 3 + 1] = bin_wrap[slot * 3 + 1] - wi_y - iy;
+                           tmp_shifts[pos * 3 + 2] = bin_wrap[slot * 3 + 2] - wi_z - iz;
+                           sort_keys[pos] = ((uint32_t)p << 19) | (__float_as_uint(r) >> 12);
+                       });
+}
+#define LOUP_P9_INST(G)                                                                                              \
+    template __global__ void count_neighbors_w_kernel<G>(int, CellMat64, int, int, int, int, int, int, double, float, \
+        float, const double*, const int*, const int*, const int*, const double*, const float4*, int*);                \
+    template __global__ void fill_neighbors_w_kernel<G>(int, int, CellMat64, int, int, int, int, int, int, double,    \
+        float, float, const double*, const int*, const int*, const int*, const int*, const int*, const double*,       \
+        const float4*, const int*, const int*, const int*, int*, int*, uint32_t*, const int*);
+LOUP_P9_INST(16)
+LOUP_P9_INST(32)
+#undef LOUP_P9_INST
+
 // One thread per atom (32-thread blocks): the build used on GPUs other than sm_120, where the lane-group kernels
 // above have not been measured. Rows are written in sequential (bin, slot) order.
 __global__ void count_neighbors_scalar_kernel(
