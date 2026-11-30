@@ -148,6 +148,10 @@ captures included; "sustained" is the median of 1 s blocks after it:
 | **`n3tbu_v1`** | 4,320 | `0.0449` | `0.0415` |
 | **Water** | 5,184 | `0.0405` | `0.0401` |
 
+The next release takes another 1 to 3% off these steps with kernel changes for compute capability 8.0 and 9.0
+(sustained, at the real time step: SrTiO₃ 0.983, salt 0.994, `n3tbu_v1` 0.991, water 0.972 of 0.0.4's). One 500-step
+call then runs at `0.0358`, `0.0413`, `0.0442` and `0.0392` µs per atom-step.
+
 At these sizes every per-step kernel runs at 0.24 to 1.93 waves on the A100's 108 multiprocessors, so a step is a
 chain of latencies more than of throughput. From about 320,000 atoms on the time per atom is flat, at 0.024 to 0.027
 µs per atom-step (NVE at a time step of 1e-4 fs, so without neighbour rebuilds; measured with an earlier build of

@@ -1487,22 +1487,129 @@ share of the kernel sum. The sums are 1-2% above the profiled step (side-stream 
     Launch settings and cell size are used up.
 - One job, one forward pass for the knobs with A first and last; the kernel sums are one process each.
 
+### Screen s20 (A100-SXM4-40GB, 30 November; A = k35 = `fc63867`, the release head; B = the stacked branches p35-p39)
+
+p35 (`ilm-pol-chain`), p36 (`ilm-pre-split`), p37 (`ilm-ss-split`), p38 (`ilm-pre-fold`) and p39 (`ilm-ss16-banks`)
+on the `k35` branch of `~/loup_dc/int`, each on the one before; P36 = p35 + p36, P38 = p35-p38, P39 = p35-p39. Two
+A B B A rounds per system, NVE dt 1e-4 (sustained 1 s blocks) and Langevin; s20b at real dt.
+
+| sto / salt / n3 / water | NVE dt 1e-4, sustained | Langevin |
+| --- | --- | --- |
+| P36 | 0.996 / 0.994 / 0.993 / 0.981 | 0.995 / 0.994 / 0.994 / 0.981 |
+| P38 | 0.984 / 0.997 / 0.991 / 0.981 | 0.983 / 0.997 / 0.991 / 0.981 |
+| P39 | 0.984 / 0.997 / 0.991 / 0.968 | 0.983 / 0.997 / 0.991 / 0.968 |
+| P39, real dt | 0.983 / 0.997 / 0.991 / 0.971 | 0.983 / 0.998 / 0.991 / 0.971 |
+
+- Gates 11 / 11 and MD parity 8 / 8 on every library (5060 Ti big-forms builds and the A100); `sm_120` SASS identical
+  for every patch.
+- nsys kernel sums of one 200-step window (s20k) moved 15-20% between processes with the A100's clock, more than any
+  patch: they cannot place a 1% change. s21 therefore times the kernels under ncu at base clock (`stage/ncuab.sh`).
+
+### Screen s21 (A100-SXM4-40GB, 30 November; leave-one-out against P39)
+
+`stage/ncuab.sh`: each library's step under ncu with only `gpu__time_duration` and `--clock-control base`, one kernel
+at a time, rounds in reversed order; us per step per kernel and the spread over rounds. The clock-locked times move
+0.3-1% between rounds for most kernels and 2-4% for the precontract. N37 = P39 built with `LOUP_P37_SS=0`, GS0 =
+`LOUP_P37_GS=0`, N38 = `LOUP_P38_FOLD=0`; s21a / s21b are step screens with A = P39.
+
+| Kernel (ncu, base clock, k35 = 1) | sto | salt | n3 | water |
+| --- | --- | --- | --- | --- |
+| `pol_bwd_q16` (water `_c2`) | 0.957 | 0.956 | 0.952 | 0.930 |
+| `pol_fwd_q16` (water `_c2`) | 0.984 | 0.981 | 0.965 | 0.965 |
+| sum-swap, P39 (water `sumswap16`) | 0.928 | 1.063 | 1.012 | 0.864 |
+| sum-swap, N37 | 1.004 | 0.996 | 1.000 | 0.867 |
+| kernel total, P39 | 0.987 | 1.002 | 0.992 | 0.976 |
+
+| Step against P39 (NVE dt 1e-4, sustained, two rounds) | sto | salt | n3 | water |
+| --- | --- | --- | --- | --- |
+| N37 (p37 off) | 1.009 | - | 0.999 | - |
+| GS0 (p37's G stride off) | 1.007 | - | 1.009 | - |
+| N38 (p38 off) | 1.000 | 1.001 | 1.001 | 1.001 |
+
+- p35 and p39 carry water's gain; p37 gains 7% in sto's three-species sum-swap and loses 1-6% in the four-species
+  instance (n3, salt), which p37's message had called unchanged: with four species each half warp already took two.
+  p42 below keeps p37 at `S_MAX == 3`.
+- p38 is a tie (rejected). GS stays with p37.
+
+### Screen s22 (A100-SXM4-40GB, 30 November; A = P39; p40-p42 stacked on p39)
+
+p40 (`ilm-h2row-p40`), p41 (`ilm-lf2-bwd-hoist`) and p42 (`ilm-ss-split-s3`) each on the one before, so P41 and P42
+carry p40; N36 = P39 built with `LOUP_P36_SPLIT=0`. ncu at base clock (s22n, two rounds) and step screens (s22a three
+rounds at dt 1e-4, s22b two rounds at real dt, s22c N36 on water, three rounds).
+
+| Kernel (ncu, base clock, P39 = 1) | sto | salt | n3 | water |
+| --- | --- | --- | --- | --- |
+| `hgemm2f_row<64>`, P40 | 1.059 | 1.050 | 1.044 | 1.053 |
+| lf2 node backward (`msg_L3` / `msg_L2`), P41 against P40 | - | - | 0.995 | 0.987 |
+| sum-swap, P42 against P41 | 1.001 | 0.933 | 0.994 | - |
+| kernel total P40 / P41 / P42 / N36 | 1.007 / 1.009 / 1.006 / 1.000 | 1.003 / 1.004 / 0.998 / 1.000 | 1.006 / 1.002 / 1.004 / 1.001 | 1.009 / 1.006 / 1.006 / 1.002 |
+
+| Step against P39 (NVE dt 1e-4, sustained) | sto | salt | n3 | water |
+| --- | --- | --- | --- | --- |
+| P40 | 1.005 | 1.007 | 1.004 | 1.005 |
+| P41 | 1.005 | 1.007 | 1.004 | 1.004 |
+| P42 | 1.005 | 1.002 | 1.005 | 1.004 |
+| P42, real dt | 1.004 | 1.001 | 1.004 | 1.004 |
+| N36 (p36 off) | - | - | - | 1.000 |
+
+- p40 is rejected: the epilogue's eight more shared loads per thread cost 4-6% in the row GEMM, which carries the
+  whole +0.4-0.7% of P40-P42's steps.
+- p41 is adopted for its kernel gain (0.987 on water's lf2 node backward), within the step's spread.
+- p42 is adopted: salt's sum-swap 0.930 against P41, salt's kernel total and step back to P39's.
+- p36 is a tie (rejected); s20's water gain at P36 was p35's.
+- The release set is p35, p37, p39, p41 and p42 (`rel35`, cherry-picked onto `fc63867`); p36, p38 and p40 stay out.
+  Gates 11 / 11 and MD parity 8 / 8 on every library.
+
+### Screen s23 (A100-SXM4-40GB, 30 November; A = k35 = `fc63867`, B = rel35 = k35 + p35, p37, p39, p41, p42)
+
+The release set cherry-picked onto the release head (`~/loup_dc/int` branch `rel35`; on the local `release/v1` as
+`3ad9750`..`79f2537`, the same tree). Offline: `sm_120` `ilmlip.o` 1,315 / 1,315 and `ilmlip_lrsk_fast.o` 296 / 296
+functions identical to k35's. Big-forms `sm_120` library: gates 11 / 11, MD parity 8 / 8.
+
+| rel35 against k35 | sto | salt | n3 | water |
+| --- | --- | --- | --- | --- |
+| step, NVE dt 1e-4, sustained (three rounds) | 0.982 | 0.994 | 0.993 | 0.969 |
+| step, Langevin dt 1e-4 | 0.982 | 0.994 | 0.994 | 0.969 |
+| step, real dt, sustained (two rounds) | 0.983 | 0.994 | 0.991 | 0.972 |
+| kernel total (ncu, base clock, three rounds) | 0.983 | 0.992 | 0.990 | 0.976 |
+| `pol_bwd_q16` (water `_c2`) | 0.960 | 0.958 | 0.956 | 0.948 |
+| `pol_fwd_q16` (water `_c2`) | 0.995 | 0.985 | 0.972 | 0.954 |
+| sum-swap (water `sumswap16`) | 0.923 | 0.997 | 0.993 | 0.871 |
+| lf2 node backward | - | - | 0.991 | 0.988 |
+| us per atom-step, one 500-step NVE call, dt 1e-4 / real dt | 0.0344 / 0.0358 | 0.0366 / 0.0413 | 0.0386 / 0.0442 | 0.0358 / 0.0392 |
+
+- As s20-s22 predicted (about 0.984 / 0.992 / 0.991 / 0.968): sto and water from p35, p37 and p39, n3 from p35 and
+  p41, salt from p35 alone now that p42 keeps p37 out of its sum-swap (0.997 against s21's 1.063).
+- Gates 11 / 11 and MD parity 8 / 8 on the A100 in both screens.
+- The kernel tables of a 3-step ncu window list `publish_flat_kernel` (5.4-5.7 us), `kinetic_energy` and
+  `add_forces_f32`: in the MD loop's bursts these run once per burst or once per call (nsys s20k: 3, 1 and 1 launches in
+  200 steps), so they are not per-step costs. Per step a burst runs the 13 network kernels, `zbl_fwd`, `zbl_bwd` and
+  `nve_mid_step_skin_zero`.
+
 ### Next
 
-State after s18 (29 November). On the A100 at the bench sizes the step is, against the unpatched library
-(`efdf7c2`, products of s12, s15 and s18): sto 0.874, salt 0.863, n3 0.903, water 0.894 sustained at dt 1e-4; at
-real dt 0.867 (sto), 0.820 (salt), 0.877 (n3) and 0.863 (water). These are products of ratios from different
-sessions, not one A / B. What is left, in order of expected gain (water at
-5,184 atoms, about 190 us per force pass):
+State after s23 (30 November). On the A100 at the bench sizes the step is, against the unpatched library
+(`efdf7c2`, products of s12, s15, s18, s19 and s23): sto 0.858, salt 0.858, n3 0.897, water 0.866 sustained at
+dt 1e-4; at real dt, with the graph fix, 0.822 (sto), 0.809 (salt), 0.844 (n3) and 0.835 (water). These are products
+of ratios from different sessions, not one A / B. After s18 the state was 0.874 / 0.863 / 0.903 / 0.894 (dt 1e-4).
+Every kernel that takes more than 5% of a step has now been worked on; the remaining ideas below are each under
+about 1% except items 3 and 4. What is left, in order of expected gain (water at 5,184 atoms, about 180 us per force
+pass):
 
 1. Done: s12 (int1 ties p521; 0.865-0.946 against the unpatched library), s13, and wtrain (above): water_zA has no
    short-range holes in the scans, runs 1.31M atoms stably and halves that step (86.8 -> 40.9 ms), at +24% force
    RMSE on normal water. wtrain2 (above) wins part of the accuracy back: zD at +16% (no dip in any scan), zG at +9%
    (one shallow O-O dip at 1.6 A). The owner chose zG (29 November); it is now the benchmarks' water_final.
 2. Done: the sum-swap (p19 runs of equal sender species, p23 the fixed C1 stride), the precontract (p25-p28, p32),
-   the lf1 node kernels (p29), `pol_mlp_tc4` (p31), the integrator (p24). Rejected: p30 (heads staging), p33 / PF3
-   and before it p13 / p22 (the compaction). The heads and node kernels run 0.5-1.0 waves with one lane per channel,
-   so a lanes knob would only add idle lanes.
+   the lf1 node kernels (p29), `pol_mlp_tc4` (p31), the integrator (p24); in s20-s23 the polarisation edge kernels'
+   radial sums (p35), the 32-lane sum-swap's split at three species (p37, p42), the 16-lane sum-swap's loads and
+   banks (p39), the lf2 node backward's dx reads (p41). Rejected: p30 (heads staging), p33 / PF3 and before it p13 /
+   p22 (the compaction), p36 (the LMAX 2 precontract's split Phase 1b, a tie), p38 (one shuffle tree for the
+   precontract's forces, a tie), p40 (the row GEMM's epilogue scales in shared memory, +5% in that kernel). The heads
+   and node kernels run 0.5-1.0 waves with one lane per channel, so a lanes knob would only add idle lanes. The row
+   GEMM `hgemm2f_row<64>` (79 blocks, one per SM, 150 registers) has its stalls spread over the instruction stream;
+   32-row tiles, split-K and p40 have each lost. `pol_bwd_q16_c2` (80 registers, 24 warps per SM, one wave) is
+   bound by the register file; its 8 B spill sits outside the edge loop.
 3. The compaction (water's dual kernel 19.2 us, about 10% of its kernel time, at half the DRAM bandwidth) needs
    another structure: several warps per row with the chunks' counts exchanged in shared memory before the stores
    (order kept), or no per-step compaction at all. Neither is estimated beyond "a few us on water".
@@ -1518,7 +1625,9 @@ sessions, not one A / B. What is left, in order of expected gain (water at
    p18 are reverted). p11 (PDL) and `stage/h5_plan.txt` (gate frames, Phase 0, the compile-time patches with and
    without PDL, the A100 launch defaults one by one, the neighbour-list choices, large cells, kernel sums, prof3, with
    p33's `sm_90` library) wait for a VM; Colab has answered "Service Unavailable" to every H100 request on 28 and
-   29 November.
+   29 November (more than 230 requests by 30 November morning). Since 30 November the retry loop carries
+   `stage/h6_plan.txt` instead: rel35 against k35 and the unpatched library (gate frames, ncu kernel times, the step
+   at dt 1e-4 and real dt with and without PDL, large cells, prof3), with rel35's `sm_90` library.
 6. Integration: the stack p1-p33 rebased onto `release/v1`'s tip `a905fa9` (D3 Options C / D, the other session's)
    without conflicts, branch `rel_p33` in `~/loup_dc/int`; the rebased diff equals the screened one. Local checks of
    its `sm_120` build (5060 Ti, scratch cache, one reservation per job and per test file): gates 11 / 11, MD parity
@@ -1530,3 +1639,5 @@ sessions, not one A / B. What is left, in order of expected gain (water at
    to `rel_p33`), with the ledger section and status section 9; not pushed. Owner, 29 November: look into the
    failure. Done: the MD loop dropped graphs that a host-finished rebuild leaves valid; fixed in `06746d9` (s19
    above), the test passes.
+7. Integration of s20-s23: p35, p37, p39, p41 and p42 are on the local `release/v1` after `fc63867` as `ilmlip p35`
+   ... `ilmlip p42` (`3ad9750`..`79f2537`, tree identical to the screened `rel35`); not pushed.

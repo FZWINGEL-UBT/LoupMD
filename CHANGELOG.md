@@ -6,6 +6,11 @@
   and launch their per-step kernels with programmatic dependent launch (`LOUP_PDL=0` turns that off). On an H200 the
   four benchmark students run at 22 to 26 ns per atom and MD step at real time steps on 3,900 to 5,200 atoms, against
   26 to 42 ns with 0.0.4. At about 320,000 atoms they run at 12.3 to 13.8 ns. Not timed on an H100.
+- The students' kernels on compute capability 8.0 and 9.0: the polarisation edge kernels' radial sums, the sum-swap
+  kernels (three species, and the 16-lane form) and the lf2 node backward. On an A100-SXM4-40GB a student's MD step
+  takes 0.97 to 0.99 of before at real time steps (water 0.972, SrTiO₃ 0.983, `n3tbu_v1` 0.991, salt 0.994);
+  0.0358 to 0.0442 µs per atom and step in a 500-step call. The cc 9.0 code is compiled from the same changes and not
+  timed.
 - `loupgym distill` can train a student's short range: `--contact-frames N` adds N teacher-labelled close-contact
   frames (intermolecular contacts by rigid-molecule moves, compressed bonds and closed angles, below the data's
   closest pairs, at `--contact-weight`, default 0.03), `--zbl-radii data` or `A-B=R,...` sets the ZBL radius per element

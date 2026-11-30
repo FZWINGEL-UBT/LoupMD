@@ -4038,10 +4038,10 @@ Promoted Engine `v41` (`build/sm_120/libloupmd_ilmlip_v41.so` -> `libloupmd.so`)
 - **Key enablers:** (1) `q16_c2` 8-edge-in-16-lane subwarp L2 multipole forward/backward for `c=(2,2,0)` (`nb=(8,8)` on Water without exceeding 50 ns/at), (2) trimming L1 `l=2,3 -> 8,4` on Salt (`12,8` `taper=[16/24,16,12,8]` sat at `0.0509-0.0513 us/at` LGV vs `0.0474` at `[24,16,8,4]`) and `n3tbu` (`taper=[16,16,8,4]`).
 - **Rejected (`5060 Ti only` + workstations/Colab):** `NodeQ` node-only quadrupole contractions / charge field gradient (`nodeQ2` `22.00` target, `nodeQ2_gradG` `21.20` target vs `19.78` pure `c=(2,2,0) nb=(8,8)`), Salt `c=(2,2,0)` (`9.20-10.02 meV/A`), and Water tight `r_L1=3.5-4.0 A` at `r_L2=5.8 A`.
 
-## 9. ILMLIP students on the A100 and H100 (28-29 November 2026, `A100 only`)
+## 9. ILMLIP students on the A100 and H100 (28-30 November 2026, `A100 only`)
 
 The four FastLR-SK students of section 8 (`sto`, `salt`, `n3tbu`, `water`) on Colab's A100-SXM4-40GB (`sm_80`). The
-H100 (`sm_90`) is not measured: Colab answered "Service Unavailable" to every request on 28 and 29 November. The plan,
+H100 (`sm_90`) is not measured: Colab answered "Service Unavailable" to every request on 28-30 November. The plan,
 every screen's table and the profiles are in [plans/ilmlip-a100-h100-kernels.md](plans/ilmlip-a100-h100-kernels.md);
 the verdicts are in the ledger's section [ILMLIP students on A100 / H100](OPTIMISATION_LEDGER.md#ilmlip-students-on-a100--h100-28-29-november-2026-a100-only--h100-only).
 
@@ -4058,16 +4058,20 @@ runs of one library).
 
 ### 9.1 Where the A100 stands
 
-Step against the unpatched library (`efdf7c2`), products of screens s12, s15 and s18 (not one A / B):
+Step against the unpatched library (`efdf7c2`), products of screens s12, s15 and s18, then s19 and s23 (not one
+A / B):
 
 | | sto | salt | n3 | water |
 |---|---:|---:|---:|---:|
 | dt 1e-4, sustained | 0.874 | 0.863 | 0.903 | 0.894 |
 | real dt, sustained | 0.867 | 0.820 | 0.877 | 0.863 |
 | real dt, sustained, with the graph fix (x s19) | 0.836 | 0.814 | 0.852 | 0.859 |
+| dt 1e-4, sustained, with p35-p42 (x s23) | 0.858 | 0.858 | 0.897 | 0.866 |
+| real dt, sustained, with the graph fix and p35-p42 (x s23) | 0.822 | 0.809 | 0.844 | 0.835 |
 | A100 us / atom-step, dt 1e-4 (s18) | 0.0351 | 0.0369 | 0.0389 | 0.0369 |
 | A100 us / atom-step, real dt (s18) | 0.0397 | 0.0433 | 0.0497 | 0.0417 |
 | A100 us / atom-step, real dt, with the graph fix (s19) | 0.0367 | 0.0416 | 0.0449 | 0.0405 |
+| A100 us / atom-step, one call, dt 1e-4 / real dt, rel35 (s23) | 0.0344 / 0.0358 | 0.0366 / 0.0413 | 0.0386 / 0.0442 | 0.0358 / 0.0392 |
 | 5060 Ti v41 us / atom-step, dt 1e-4 (section 8) | 0.0462 | 0.0451 | 0.0464 | 0.0464 |
 
 - At these sizes every per-step kernel runs at 0.24-1.93 waves on the A100's 108 SMs, so the step is a chain of
@@ -4084,8 +4088,9 @@ Step against the unpatched library (`efdf7c2`), products of screens s12, s15 and
 - Launch shapes: heads and ZBL caps per SM (p1), minimum-blocks bounds (p2), the four-warp polarisation MLP (p4,
   p5, p31), 64-row readout tiles (p3), 32-lane neighbour kernels (p9), the one-pass rebuild (p12, p15), 64-thread
   integrator blocks (p16), the 32-lane precontract for LMAX 2 (p20); the cc 8.0 host defaults (p14).
-- Device code: the precontract (p7, p25-p28, p32), the sum-swap (p8, p19, p23), the integrator's loads first (p24),
-  the lf1 node kernels (p29).
+- Device code: the precontract (p7, p25-p28, p32), the sum-swap (p8, p19, p23; p37 / p42 at three species, p39 the
+  16-lane form), the integrator's loads first (p24), the lf1 node kernels (p29), the polarisation edge kernels'
+  radial sums (p35), the lf2 node backward's dx reads (p41). See 9.8.
 - The MD loop on every GPU (`06746d9`, ledger `ilm-graph-reuse`): a neighbour rebuild that the host finishes keeps
   the graphs that have the device rebuild branch, where it dropped and re-captured all seven. It fixes
   `test_md_graph_reuse.py`'s failure (7 captures in its later 20 calls, bound 3, since the burst tiers came in) and
@@ -4093,7 +4098,8 @@ Step against the unpatched library (`efdf7c2`), products of screens s12, s15 and
   the dt 1e-4 control ties. Timed on the A100 only.
 - Rejected (switches kept for screening): Q32, SW16, heads without shared memory, split-K slices of two, 32-row
   tiles, burst 32, the compaction's prefetches (p13, p22, p33), heads staging by `cp.async` (p30), the hoisted lf1
-  forward, FP64 forces as default. p17 / p18 were reverted. PDL (p11) is pending the H100.
+  forward, FP64 forces as default; p36 and p38 (ties) and p40 (slower) in s21 / s22. p17 / p18 were reverted. PDL
+  (p11) is pending the H100.
 
 ### 9.3 Water: the deployed student's short-range holes
 
@@ -4125,8 +4131,9 @@ atoms, as for `water_zG`; with the defaults 10 of 100 (the deployed student 13).
 Two items are assessed and not built (ledger `ilm-radial-tc`, `ilm-compact-rows`): the tensor-core radial
 contraction in `pol_bwd_q16(_c2)` / `pol_fwd_q16(_c2)`, estimated at about 2.5-3% on water and several days of work
 (the owner decided on 29 November not to build it now), and the compaction (about 10% of water's kernel time, at half
-the DRAM bandwidth) in another structure, not estimated beyond a few us. Everything else measured is below 1%. The H100
-screen (`stage/h5_plan.txt`) waits for a VM; a first H200 timing ran on Modal (9.5).
+the DRAM bandwidth) in another structure, not estimated beyond a few us. Everything else measured is below 1% (after
+the fourth A100 round, 9.8, as well). The H100 screen (`stage/h6_plan.txt` since 30 November, rel35 against k35)
+waits for a VM; a first H200 timing ran on Modal (9.5).
 
 ### 9.5 H200 (Modal): the first timing of the cc 9.0 code
 
@@ -4185,3 +4192,26 @@ One more job on `second` (the owner's go, `PLAN.md` O52; metered $0.34, the prof
 - **10 ns:** the known items (the tensor-core radial contraction, the compaction, MLP4) come to perhaps 1-2 ns of the
   2.3-3.8 ns needed. Under 10 ns also needs the precontract and the sum-swap restructured, about halved, or a lighter
   student (plan section "H200 third round").
+
+### 9.8 Fourth A100 round: p35-p42 (30 November)
+
+Eight device-code patches on the release head `fc63867` (k35), each gated to cc 8.0 / 9.0 with an `sm_120` SASS
+identity check, screened on Colab's A100 in s20-s23 (plan sections "Screen s20" to "Screen s23"). Kernel times came
+from ncu with the clocks locked at base (`stage/ncuab.sh`): nsys kernel sums of one 200-step window moved 15-20%
+between processes with the A100's clock, more than any of these patches.
+
+| Patch | What | Verdict |
+| --- | --- | --- |
+| p35 | the 16-lane polarisation edge kernels' radial sums as one FMA chain | adopted: `pol_bwd_q16` 0.95-0.96, water's `_c2` 0.93-0.95 |
+| p36 | the LMAX 2 precontract's Phase 1b over both half warps | rejected: a tie |
+| p37 | the 32-lane sum-swap's (species, basis) pairs split over the lane groups | adopted at three species (sto 0.92-0.93) |
+| p38 | the precontract's force sums in one shuffle tree | rejected: a tie |
+| p39 | the 16-lane sum-swap (water): loads first, float4 G rows, banks | adopted: 0.86-0.87 |
+| p40 | the row GEMM's epilogue scales from shared memory | rejected: the kernel 1.04-1.06 |
+| p41 | the lf2 node backward's dx reads at the top | adopted: 0.99 |
+| p42 | p37 only at `S_MAX == 3` (it cost salt's four-species instance 6%) | adopted |
+
+The release set rel35 (p35, p37, p39, p41, p42; on the local `release/v1` as `3ad9750`..`79f2537`) against k35 in
+s23: the step 0.982 / 0.994 / 0.993 / 0.969 (sto / salt / n3 / water) sustained at dt 1e-4 and 0.983 / 0.994 /
+0.991 / 0.972 at real dt; gates 11 / 11 and MD parity 8 / 8 on the A100 and on the 5060 Ti's big-forms build. Ledger
+entries `ilm-pol-chain` to `ilm-ss-split-s3`. Not pushed.
