@@ -1,0 +1,252 @@
+# A student under 1 ns per atom-step: redesign plan (Loup-T)
+
+Written 30 November 2026 in the `fast-tiers` worktree, after the measurements of `plans/fast-tiers.md`. Nothing here
+is built. Figures marked **measured** come from `plans/fast-tiers.md` (Colab A100-SXM4-40GB, 30 Nov) or the ledger;
+everything else is an estimate and says so. The owner's request: "plan a redesign to make the student as fast as
+possible (whilst trying to be as accurate as possible), ideally under 1 ns/atom-step".
+
+Working name **Loup-T** (tensor-core student), to keep it apart from Loup-S (`LOUP_S_DESIGN.md`, a MACE-algebra
+per-system student owned by another session) and from FastLR-SK (`arch=ilmlip`, the deployed fast50 students).
+
+## 1. Where we start (measured)
+
+| | water_zG (W0) | sto_final (S0d) | W1c (one layer, smallest) |
+| --- | ---: | ---: | ---: |
+| step, A100, ~320K atoms, dt 1e-4 (ns/atom-step) | 25.78 | 22.47 | 9.22 |
+| step, H200, same setting | 12.3-13.8 | 12.3-13.8 | not measured (~4.6-5 est.) |
+| valid force RMSE (meV/A) | 22.9 | 9.9 | 45.4 |
+
+What the A100 census (`fast-tiers.md`, "Where a step's time goes") says:
+
+1. **The model is 77-93% of the step**; the rest is the per-step edge compaction (6-15%), list rebuilds at the MD
+   time step (4-14%), integrator and guards (1-2%). No launch gaps at 320K atoms.
+2. **Edge kernels are 52-60% of the step and cost edges x (lmax + 1)^2 x n_base, not channels.** The sum-swap and
+   precontract kernels accumulate each edge into a basis tensor `G[lm][species][k]` and contract with the channel
+   weights once per atom. W1c (8,8,8 channels, r 4.0) pays 0.88x of W0's L1 edge time (16,16,16, r 4.2): the ratio of
+   edges. The precontract is bound by shared-memory and L1 wavefronts, not FMAs (`ilmlip-a100-h100-kernels.md` s16).
+3. **The long-range block is the most expensive part**: water's polarisation edge kernels 9.1 of 26 ns, heads and
+   field MLP 3.3 more. Dropping the field costs +19% force error on water but 2.2x on SrTiO3 (WP, SP); one shared
+   cutoff of 4.6 A costs +19% on water and keeps close-test at the baseline (WS: 27.3 valid, 79.5 close).
+4. **One layer is not enough for oxides**: one-layer SrTiO3 students lose 3-9x in force error; on water 55-100%.
+5. **Channels are cheap and dense maps already run on tensor cores** (two-half FP16 readout/node GEMMs, `mma.sync`
+   polarisation MLP: ~15% of the model). What is not on tensor cores is the edge work.
+6. **A100 to H200 scales with SM count x clock** (1.9-2.1x measured on fast50; SM x clock 1.72x, bandwidth 3.1x):
+   these kernels are issue- and latency-bound. The A100 drew 85-96 W of 400 W in the speed runs.
+7. Impulse MTS does not pay; the time step does (water_zG holds energy at 1.0 fs, sto_final at 2-3 fs).
+
+## 2. What "under 1 ns" means, and the budget
+
+- **Convention**: ns per atom-step of sustained NVE at dt 1e-4 fs (no list rebuilds) at ~320K atoms on an H200, the
+  setting of the fast50 figures. The MD time step's figure (rebuilds included) is reported beside it.
+- **Venue**: development and every gate on the Colab A100; H200 = A100 / 1.9 (measured ratio, an estimate for a new
+  kernel mix). 1 ns on the H200 is about **1.9 ns on the A100**. The H200 confirmation needs the owner's go (Modal).
+- **Budget** (estimates; today's figures measured on the A100):
+
+| Part | today W0 (A100) | today W1c (A100) | target A100 | target H200 |
+| --- | ---: | ---: | ---: | ---: |
+| layer-1 edges, forward + backward | 5.90 | 5.28 | 0.6 | 0.32 |
+| layer-1 per-atom maps (contraction, invariants, MLP, readout) | 4.44 | 2.47 | 0.35 | 0.18 |
+| layer-2 edges (today: LR-SK edges, heads, field MLP) | 12.39 | - | 0.45 | 0.24 |
+| layer-2 per-atom maps | (in the row above) | - | 0.15 | 0.08 |
+| edge selection (today: per-step compaction) | 3.04 | 1.37 | 0.15 | 0.08 |
+| integrator, guards, ZBL | 0.23 | 0.22 | 0.2 | 0.1 |
+| **step at dt 1e-4** | **25.96** | **9.34** | **1.9** | **1.0** |
+| list rebuild per step, water at 0.5 fs (every ~12 steps) | 3.52 | 1.50 | 0.3 | 0.16 |
+
+The targets ask for about 9x less edge time than W1c at a similar edge count and 4x less non-model time. Section 9's
+first count puts a two-interaction layer 1 at ~1.8 ns on the A100, about twice its rows here. Section 6
+says where each factor is meant to come from, and phase 0 checks the arithmetic before anything is built.
+
+## 3. Design principles
+
+1. **One cutoff, one edge set, geometry once per pass.** Both interactions use the same neighbours (FACTO's "shared
+   geometry", WS's measured cost). No per-edge tensor is stored; each kernel recomputes r, Y_lm and the radial basis
+   in registers (cheaper than the memory traffic, section 6.1).
+2. **Edge work is basis accumulation on tensor cores.** Per atom, `G = Y^T Phi` (spherical harmonics of the edges
+   times their radial basis in the sender-species block) is a small matrix product with K = the atom's edges. It maps
+   to `mma.sync` with the edges on K; the backward's two edge products (`u_e = dG Phi_e`, `w_e = Y_e^T dG`) map to
+   MMAs with the edges on M. Nothing on an edge is per channel.
+3. **Capacity in per-atom dense maps on tensor cores**, cheaper than on edges but not free (today's width-64 readout
+   GEMMs are 1.7 ns on the A100, so the MLP stays near 64-32-1): wide channel contraction (C = 32-64),
+   invariants by projected per-channel dot products (MACE's nu2 / FACTO's tensor-to-scalar feedback), MLP readout.
+4. **A cheap second interaction on the same edges, with scalar senders**, receiver-owned (each atom gathers; no
+   atomics), its form chosen by accuracy (section 4.2).
+5. **FP32-level forces.** Tensor-core arithmetic only in split forms that pass the 3x float32-vs-float64 gate
+   (`AGENTS.md` section 3): FP16 two-half (as `hgemm2`), BF16x3 (FACTO, Appendix Note 2) or 3xTF32; BF16x9 only
+   where a Blackwell card makes it cheap. Single-pass FP16 failed the gate on FP32-trained students (1-4 meV/A largest
+   error, `LOUP_S_DESIGN.md` 732), so it is not planned.
+6. **Lean infrastructure**: no separate compaction pass, a cheaper list rebuild, few launches per step. These help
+   today's fast50 students as well (6.6 of water_zG's 30 ns at 0.5 fs).
+
+## 4. Architecture
+
+### 4.1 Layer 1 (density, as today's L1 but on tensor cores and wider after the edges)
+
+```
+G_i[lm, (s, n)] = sum over j in N(i), z_j = s of  phi_n(r_ij) Y_lm(r_ij)        lmax 2 (9) or 3 (16); n_base 8; MMA, K = edges
+A_i[l][m, c]    = sum over (s, n) of  G_i[lm, (s, n)] C1_l[z_i][(s, n), c]         C = 32-64; per-atom MMA
+d_i[l][c]       = sum over m of  (A_i[l] U_l)[m, c] (A_i[l] V_l)[m, c]             nu2, projected (FACTO eq. 6)
+t_i             = nu3 paths of A_i (today's canonical table), optional, screened
+h_i             = MLP_z([A_i[0], d_i, t_i])                                        width 64; per-atom MMA
+```
+
+### 4.2 Layer 2 (the second interaction; three forms screened)
+
+- **B2-S, scalar messages**: `x_j = U h_j` (C_msg 8-16), `m_i[k] = sum_j xi_k(r_ij) x_j[k]` with
+  `xi = Phi(r) W_xi` (FACTO's precomputed radial filter); `E2_i = MLP([h_i, m_i])`. Per edge: C_msg FMAs and a
+  radial filter, gather of C_msg BF16 values.
+- **B2-E, equivariant aggregation of scalar senders** (Loup-S's layer 1, `LOUP_S_DESIGN.md` 5.1, which held sto at
+  9.2-9.7 meV/A at 5 A): `M_i[(n, lm), k] = sum_j phi_n(r_ij) Y_lm(r_ij) x_j[k]` as one MMA with K = edges
+  (M = 72 at n_base 8 and lmax 2, N = C_msg), then a per-atom contraction and nu2 invariants into the MLP.
+- **B2-Q, today's LR-SK physics on the shared edges**: charges and dipoles from layer 1, the learned pair energy
+  e_ij(q, p, r), the polarisation field for oxides. Kept as the accuracy fallback (SrTiO3 needs the field: SP).
+
+### 4.3 Energy, forces, stress
+
+`E = sum_i sw_i (e0[z_i] + E1_i + E2_i) + E_ZBL` as today; forces and the virial by the exact reverse pass in the
+engine (as today). The layer-2 sender gradient `dx_j = sum over i in N(j) of xi(r_ji) dm_i` is gathered by j (the list
+is full and the cutoff symmetric), so the backward needs no atomics either.
+
+## 5. Training
+
+- **There is no trainer for a new architecture.** The CUDA trainer (`src/train/lrsk/`, ~7,000 lines) hand-codes
+  FastLR-SK's forward, force backward and the loss's second-order backward; no pure-PyTorch trainer runs in the repo
+  (`tools/dev/lrsk_experiments/p2_lrsk_v5_cuda.py` imports files that are not in it).
+- **Owner, 30 Nov: no PyTorch; the trainer is native CUDA C++ from the start** ("the 16 channel mace models trained
+  within 2 minutes", `src/train/strain/`). So phase 1 builds `src/train/loupt/`: the model of section 4 in hand-written
+  kernels, every variant of section 7.1 behind run-time switches, float64 and float32 builds of the same source.
+- **Gradient of a force loss without autograd** (reverse over forward). With per-frame loss
+  `l = l_E(E) + l_F(F) + l_S(S)` and `F = -dE/dx`, the parameter gradient is
+  `dl/dtheta = l_E' dE/dtheta - d/dtheta [ sum_a v_a . dE/dx_a ]` with `v = dl_F/dF` (+ the strain tangent for the
+  stress term). The bracket is a directional derivative `J(theta) = <dE/dx, v>`, i.e. a forward-mode (tangent) pass
+  of the force pass along `v`. One iteration: forward + force reverse (as the engine), `v` from the loss, the tangent
+  forward along `v` (each dense op as stacked `[x; xdot]` GEMMs, each activation `xdot' = s'(x) xdot`), then one
+  reverse over the forward-and-tangent graph for `d(l_E E - J)/dtheta`. Activation reverse:
+  `xbar = s'(x) ybar + s''(x) xdot ydotbar`, `xdotbar = s'(x) ydotbar`; weights `Wbar = ybar x^T + ydotbar xdot^T`.
+  Layer 1's `G` depends only on the geometry and is cached per frame (it has no parameters), as are `Y` and `phi`.
+- **Checks before any training**: finite differences of `E`, `F`, `S` and of `dl/dtheta` in the float64 build
+  (relative error <= 1e-7), float32 against float64 on the same weights, and an engine bundle evaluated by the
+  trainer's forward (exporter check, as `check_split.py`).
+- **Recipe** of the deployed students (water_zG: stress weight 30, molecular COM / torque terms, contact regime weight
+  0.03, E0 per species, cosine schedule, Adam with weight decay; sto_final: stress 40, 300 epochs). Target speed:
+  a 1,200-epoch water run in a few minutes on the A100 (540 frames of 192-648 atoms; estimate 30-60 s of GPU work if
+  each frame's iteration stays near 4x the engine's force pass), so the full screen fits in hours, not days.
+- The same trainer later trains production tiers (no separate phase 5 trainer).
+- **Data**: the frames of `fast-tiers.md` (water `train_aug` 540 / valid 30 / test 60 / close 48, MACE-OFF24-medium;
+  sto 366 / 30 / 60, MH-1 `omat_pbe`). A smaller model may gain more from more teacher frames than from width: one
+  screen arm doubles the water training set with teacher-labelled frames of student MD (the active-learning loop of
+  `LOUP_ACTIVE_LEARNING_PLAN.md` can supply them).
+
+## 6. Engine work
+
+### 6.1 Kernels (one new model class beside `IlmlipModel`)
+
+- **Fused layer-1 forward** (one kernel): a warp per atom (edges on lanes), r / Y / phi in registers, split to
+  FP16 / BF16 hi + lo, `G` by MMA in accumulators, `A = G C1` by MMA, invariants and the MLP by MMA, writes `h_i`
+  (or `x_i`, C_msg BF16) and `E1_i`. Nothing per edge goes to memory; per atom it writes ~100 B.
+- **Layer-2 kernel**: gathers `x_j` of its edges (C_msg x 2 B each, L2-resident when atoms are spatially sorted),
+  `m_i` (B2-S) or `M_i` (B2-E) by MMA, readout, and the output gradient `dm_i`.
+- **Backward**: layer 2's edges (`dx_j` gathered by j, radial-filter derivative per edge), then a fused layer-1
+  backward that recomputes `G` and `A` from the edges (recompute, as flash attention does, rather than store), runs
+  the MLP / invariant backward per atom by MMA, `dG = dA C1^T`, and the edge products `u_e`, `w_e` by MMA, then the
+  per-edge force and virial in registers.
+- **Edge selection without a compaction pass**: the edge kernels read the Verlet list (`ref_vec_snd`, `delta_f32`,
+  `neighbors.cu` 860) and test r < r_c themselves; no kernel reads it so today. A list built at r_c + skin has
+  (1 + skin / r_c)^3 entries per edge kept: 1.43x at skin 0.5 and r_c 4.0. The test is a few instructions per entry.
+- **Launches per step**: about 5 (two forward, two backward, integrator), against 12-18 today.
+
+### 6.2 Neighbour list
+
+- Today one rebuild costs ~1.8 model steps for water_zG (42 ns per atom on the A100 at a 6.7 A list) and ~18 ns
+  per atom for W1c's 4.9 A list (`fast-tiers.md`; about 0.35 ns per list entry on the A100).
+- Target: <= 4 ns per atom per rebuild on the A100 (estimate: a single fill pass with a fixed capacity instead of
+  count + fill, cells of r_list / 2 so the scanned volume is 3.7x the sphere instead of 6.4x, and the sorted
+  gather kept). Checked on fast50 first, where it pays at once.
+- Skin: chosen by measurement for the shorter list (0.5-0.9 A); the trade is fewer rebuilds against more entries
+  scanned per step.
+
+### 6.3 Precision
+
+Every tensor-core product in a split form, gated with the 3x rule on float64 references, and with the mean signed
+error check of `tc-accumulation-bias` (tensor-core FP32 accumulation truncates). Bounded operands (Y_lm, phi_n in
+[-1, 1]) are the easy case; the activations of the MLP and the channel contraction are where single-pass forms
+failed before. BF16 needs no range scaling (FP32's exponent), FP16 two-half has 22 bits against BF16x3's ~16: both
+are tried on the same kernels, and the cheaper one that passes is kept.
+
+## 7. Phases and gates
+
+| Phase | What | Venue, time (estimate) | Gate to go on |
+| --- | --- | --- | --- |
+| 0 | FLOP, byte and instruction census per candidate shape; compile the fused layer-1 forward / backward prototypes offline for `sm_80` / `sm_90` (registers, spills, instructions per edge; rule `offline-kernel-census-first`) | no GPU, 2-3 days | layer-1 edges, forward + backward, <= ~90 SM-cycles per atom on the A100 by count (0.6 ns; the A100 gives 152 SM-cycles per atom-ns), else re-budget before phase 2 |
+| 1 | native CUDA Loup-T trainer (section 5); accuracy screen of every variant (section 7.1) | local correctness (`local_gpu.py`), Colab A100 for the screen | a water form within +50% of W0 (valid F <= 34) and a sto form within +50% of S0 (<= 15), both stable in the MD blocks (owner, 30 Nov) |
+| 2 | standalone CUDA bench of the chosen shape's kernels on a dumped 320K-atom list and weights; FP16 two-half against BF16x3 | Colab A100, ~1 week | model part <= 1.5 ns per atom-step on the A100 (<= 0.8 H200 est.) |
+| 3 | engine model class, exporter, 3x gates, MD parity, list-read edge selection, cheaper rebuild | Colab A100 + local correctness (`local_gpu.py`), ~2 weeks | full step <= 1.9 ns on the A100 at dt 1e-4; MD-dt figure reported |
+| 4 | H200 confirmation | Modal H200, owner's go | <= 1 ns per atom-step |
+| 5 | production trainer, recipes for the other systems (salt, n3tbu) | later | |
+
+### 7.1 Phase 1 screen
+
+- Water: r_c 3.6 / 4.0 / 4.5 A; layer 2 none / B2-S / B2-E / B2-Q (no field); C 32 / 64; nu3 on / off. SrTiO3:
+  r_c 4.0 / 4.6 A, lmax 2 / 3, B2-E / B2-Q (field on). About 24 short runs (400 epochs water, 150 sto) to rank, then
+  the Pareto front's 3-4 points with the full recipe and a second seed (W0 / W0b's seed noise: 0.1 meV/A on valid,
+  7 meV/A on close-test).
+- Each point gets a cost from the phase-0 counts (edges, MMAs and SIMT instructions per atom), so the screen's
+  output is an accuracy-against-estimated-cost front, from which the owner picks the tier.
+
+## 8. What would stop it (falsifiers)
+
+1. **No two-interaction form within the gate at r_c <= 4.5 A** (phase 1): then the fast tier is a one-layer water
+   student (W1-class, ~45% more force error), and SrTiO3 keeps fast50 or a lighter fast50.
+2. **The tensor-core edge kernels do not beat today's SIMT kernels by 4x or more** (phase 2): the per-edge SIMT work
+   (r, Y, phi, hi / lo splits, fragment layout) dominates instead of the MMAs. Then the realistic floor is about
+   2-3 ns per atom-step on the H200 (estimate from section 2's rows without the edge factor).
+3. **Split precision fails the gate** on the contraction or the MLP: those maps move back to FP32 SIMT, costing an
+   estimated 0.2-0.4 ns on the H200.
+4. **The infrastructure stays above ~0.3 ns on the H200**: sub-1 ns holds at dt 1e-4 only, and the MD-dt figure is
+   reported as the honest one.
+
+## 9. Estimated outcome
+
+A first count for water at r_c 4.0, in SM-cycles per atom on the A100 (152 SM-cycles per atom-ns; one m16n8k16 MMA
+per 2 SM-cycles; four warp schedulers per SM). Assumptions: 27 edges per atom on the lanes of one warp, so each
+per-edge instruction is one warp instruction; lmax 2, two species, n_base 8, C 32; every MMA split three ways; the
+per-atom maps batched over 16 atoms per MMA tile; an MLP of input 64 and one hidden layer of 32.
+
+| Step of layer 1 | SIMT | MMA | sum |
+| --- | ---: | ---: | ---: |
+| forward edges: r, Y, phi, hi / lo split (~110 warp instructions), `G = Y^T Phi` (4 MMAs x 3) | 28 | 24 | 52 |
+| backward edges: `u_e`, `w_e` (8 MMAs x 3), per-edge force and virial (~150 warp instructions) | 38 | 48 | 86 |
+| recompute of the forward in the backward kernel (two interactions only) | 28 | 24 | 52 |
+| contraction `A = G C1` and its backward (8 MMAs x 3), invariants, MLP 64-32-1 forward and backward | ~15 | ~70 | ~85 |
+
+That is ~275 SM-cycles (1.8 ns on the A100, ~0.95 on the H200) for a two-interaction layer 1, and ~225 (1.5 / 0.8)
+for a one-layer student that does forward and backward in one kernel without the recompute, against section 2's
+layer-1 target of 0.95 ns on the A100. The per-atom maps are not free either: today's width-64 readout GEMMs alone
+are 1.7 ns on the A100 (`fast-tiers.md`), so the MLP has to stay near 64-32-1. Phase 0 replaces this count with
+compiled instruction numbers. The levers the count points to, each to be measured: two products instead of three
+for the bounded `Y^T Phi` product (-1/3 of its MMAs, if the gate allows), a shorter cutoff (r_c 3.6 A has 0.73 of
+4.0 A's edges), and keeping the backward's `G` in shared memory between two kernels of one CTA instead of the
+recompute. Hence:
+
+- Two-interaction Loup-T, r_c ~4.0-4.5 A, lean layer 2: **1.0-1.8 ns per atom-step on the H200** (1.9-3.4 on the
+  A100) at dt 1e-4, most likely ~1.4 by this count; under 1 ns needs the levers above to work together. Accuracy is
+  what phase 1 has to find (aim: within +20-25% of fast50).
+- One-layer Loup-T (water only): **0.8-1.2 ns on the H200** at W1-class accuracy: the form most likely to go under
+  1 ns.
+- Against fast50's 12.3-13.8 ns that is 7-15x per step; with water at 1.0 fs instead of 0.5 another ~1.8x per
+  simulated ps (rebuilds included; `ft3` measures whether the lighter students hold 1.0 fs).
+- A GB300 adds an estimated 1.2-1.4x on the SIMT part and more on the tensor-core part; it is not needed for the
+  target and not planned.
+
+## 10. Owner's decisions (30 November 2026)
+
+1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
+   stable blocks. Phase 1's gate is widened to that; close-test is reported beside it.
+2. **Test every proposed variant**, not only the front the estimates favour: the whole grid of section 7.1 is trained
+   and measured.
+3. **Faster still**: the owner believes well under today's estimates is possible. Every lever of section 9 is
+   tried, not only the first that meets the budget.
+4. **No PyTorch**: the trainer is native CUDA C++ (section 5).
+5. **Engine speed work approved**: edge selection without compaction, the cheaper rebuild and fewer launches, also for
+   today's fast50 students.
+6. Not yet asked: H200 confirmation at phase 4 (Modal spend) stays the owner's go.
