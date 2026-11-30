@@ -8218,6 +8218,9 @@ void IlmlipModel::load(const Bundle& b) {
                 // p44 (ledger ilm-mlp2-big): on cc 9.0 the two-warp MLP from 40,000 atoms on (H200: 0.980-0.983
                 // at ~320K atoms, 0.995-0.998 at ~40K, 1.023-1.026 at 5K)
                 if (cc_maj == 9) pol_mlp2_min_n_ = 40000;
+                // p44b: on cc 8.0 from 10,000 atoms on (A100, s25c / s26e: 0.986-0.990 at ~11K, 0.992 water ~23K, but
+                // 1.002 sto ~20K; 0.983-0.989 from 40K)
+                if (cc_maj == 8) pol_mlp2_min_n_ = 10000;
             }
             if (const char* e = std::getenv("LOUP_LRSK_HEADS_PER_SM"); e && *e) {
                 double a = 0.0, b = 0.0;
