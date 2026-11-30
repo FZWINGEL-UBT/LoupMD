@@ -7,8 +7,8 @@ short design here, approved by the owner before it is built; the results go to `
 
 | item | paper | state |
 | --- | --- | --- |
-| 1. Smooth-PME reciprocal space for MACE-POLAR-1 | Methods, "Electrostatic barrier partition", Eq. 5-6 (p. 13); Fig. 1b | approved 30 Nov (1a 2a 3a), building |
-| 2. Electrostatic barrier with tile rematerialisation | Sec. II.A, Algorithm 1, Eq. 1-3, Fig. 1 (pp. 2-4); conditions p. 12 | not designed yet (after item 1) |
+| 1. Smooth-PME reciprocal space for MACE-POLAR-1 | Methods, "Electrostatic barrier partition", Eq. 5-6 (p. 13); Fig. 1b | built (`5a1b8ff`): opt-in, gated S / M / L |
+| 2. Electrostatic barrier with tile rematerialisation | Sec. II.A, Algorithm 1, Eq. 1-3, Fig. 1 (pp. 2-4); conditions p. 12 | designed 30 Nov, waiting for approval |
 | 3. Pair-response tensor / Born effective charges | Methods, Eq. 7 and 10, "Local Jacobian contractions" (pp. 13-14) | not designed yet (after item 2) |
 
 ## Prior art: ERStream
@@ -146,21 +146,102 @@ feature gradients in, per-atom features, dq and forces out, nothing that needs a
    FP64 at 1/64 rate). (b) everything FP64, as the paper.
 4. **Scope.** Whole systems only. MACE-POLAR-1 has no tiled mode today, and item 2 is where tiles meet the mesh.
 
-## Item 2, preliminary: where MACE-POLAR-1 meets the barrier (not yet a design)
+## Item 2: tiled MACE-POLAR-1 at an electrostatic barrier (design for approval)
 
-The paper's conditions (p. 12) exclude models that equilibrate charges self-consistently or feed long-range features
-back into the layers. MACE-POLAR-1 does both, but only *after* its message-passing backbone: everything in
-`PolarLR::record` (sources, mixer, Fukui equilibration, the two SCF steps' MLPs and readouts, the electron energy,
-the k-space) acts per atom or through global sums and the k-space, with no neighbour term. The backbone's layer
-outputs h_t (t = 0 .. L - 1) are its only input. So the barrier can sit between the tiled backbone and a
-whole-system head:
+### What the paper does and where MACE-POLAR-1 departs
 
-- forward sweeps (the existing tiled sweeps) write h_t of the owned atoms and drop the edge activations;
-- the head runs once over all atoms (per-atom arrays, the mesh of item 1, Fukui sums): energy and dE/dh_t;
-- backward sweeps rebuild each tile and run its VJP with the cotangent dE/dh_t.
+ERStream (Sec. II.A, Algorithm 1, Eq. 1-3, Fig. 1) splits a step at the electrostatic barrier. A forward sweep over
+tiles writes each owned atom's site energy and raw charge and drops every activation. One global solve (Pi_Q, SPME,
+P^T) returns the charge adjoint w = dE_LR/dq_raw. A reverse sweep rebuilds each tile and runs one VJP with the
+cotangent (1, w). Only q_raw and w cross the barrier, 16 bytes per atom, so memory per atom is
+m = m_graph + 8 kappa + 168 B (Eq. 2). The paper's conditions (p. 12) exclude models that equilibrate charges
+self-consistently or feed long-range features back into the layers.
 
-What crosses is not the paper's 8 bytes per atom but h_t and dE/dh_t, (lmax + 1)^2 C floats per layer and atom, plus
-the head's own per-atom state; on the order of 10-50 kB per atom for POLAR-1-S/M/L (to be counted exactly in the
-design). That is still O(N) and free of the edge activations that limit whole systems. This replaces the brief's
-"do not force it" with a concrete shape, to be designed and approved as item 2's first target, before the
-single-charge Loup-S / ILMLIP student head.
+MACE-POLAR-1 does both, but only after its message-passing backbone. Everything in `PolarLR::record` (`src/polar.cu`)
+works per atom or through global sums and the k-space, with no neighbour term: the sources, the mixer, the Fukui
+equilibration, the two SCF steps' MLPs and readouts, the electron energy and the Coulomb energy. Its only inputs are the
+backbone's layer outputs h_t[l] (t = 0 .. L - 1, l <= lmax), the species, the positions and the cell. Its outputs are
+the energy, the k-space forces and virial, and dE/dh_t[l], which it adds into the layers' `dhout`. So the barrier
+sits between the tiled backbone and a whole-system head. The SCF and Fukui stay inside the head, where they are
+global anyway.
+
+Per force call there is **one barrier crossing**, but what crosses is wider than the paper's:
+
+| | POLAR-1-S | POLAR-1-M | POLAR-1-L |
+| --- | --- | --- | --- |
+| layers, channels, lmax of h_t | 1, 512, 0 | 2, 512, 1 | 3, 512, 2 |
+| h_t[l] crossing forward (floats / atom) | 512 | 4,096 | 13,824 |
+| h_t and dE/dh_t (kB / atom) | 4 | 33 | 111 |
+| the paper's q_raw and w (B / atom) | 16 | 16 | 16 |
+
+The head also keeps its own per-atom buffers (the SCF steps' features, mixer outputs, MLP activations: `PolarLR::
+system_bytes`). I will count them exactly at the build; I estimate tens of kB per atom for M and L. Neither of these
+depends on the neighbour count. The whole system's edge activations are what limit POLAR today, and those never
+cross: they live in one tile at a time.
+
+### Design A (recommended): store every layer's output, the head unchanged
+
+1. **Sweeps.** For a long-range bundle the plain order becomes F_0 .. F_{L-1}, then the head, then B_{L-1} .. B_0. The
+   last layer gets a forward sweep that scatters its output into a new whole-system x[L-1] (today `st->x` stops at
+   L - 2), and a backward sweep that replays its forward, as the other layers' backward sweeps already do. That is the
+   paper's rematerialisation: one more forward of the last layer per tile. A one-layer model (POLAR-1-S, refused by
+   `can_tile` today) runs F_0, the head, B_0.
+2. **Head.** `PolarLR::record` runs once on the whole system with h = x[t] and dh = dx[t] (zeroed first), the whole
+   positions, the species and the cell. It adds the energy, the k-space forces and the virial into the tiled call's
+   arrays.
+3. **Seeds.** Each backward sweep B_t takes the locals' rows of dx[t] as its adjoint (`adjoint_in`). The head's dE/dh_t
+   is in there, plus the gradient from layer t + 1. The readout seed is re-added by the replay, as today. The last
+   layer's adjoint needs the same entry, which today's `SweepLast` does not have.
+4. **k-space.** Tiled calls use item 1's mesh by default. The direct sum's N x K cost and its K-long buffers grow with
+   the volume, which is exactly the regime of tiled cells. `LOUP_POLAR_KSPACE=direct` stays possible, for tests.
+5. **Hidden fold.** The fold composes the mixer and source weights into later layers and drops `hout` (generic.cu
+   `setup_lr_fold`). Tiles need each layer's own h_t. Choice 2 below.
+6. **Not in this item:** the wavefront and host-state variants (`LOUP_TILE_WAVEFRONT`, `LOUP_TILE_HOST_STATE`), open
+   domains (LAMMPS domain decomposition), and barostats. All stay refused for long-range bundles, with a message.
+   The tiled MD loop (`loup_tiled_run`) and LAMMPS's `capacity tiled` come with the tiled call.
+7. **Memory plan.** `plan_execution_impl` counts x/dx for all L layers when long range is present, plus the head's
+   `system_bytes` and the mesh. A test holds the plan to the measured peak (`tests/gpu/test_memory_plan.py`, 6%).
+
+**Expected reach on the 16 GB card:** POLAR-1-M at about 33 kB plus the head per atom, on the order of 2-3 x 10^5
+atoms; POLAR-1-L at about 111 kB plus the head, on the order of 10^5. These are estimates, to be measured. A
+whole POLAR-1-M system of 13,824 atoms ran on this card for item 1; the whole-system limit is measured at the build.
+
+**Checks:**
+- tiled against whole on cells that fit both ways (POLAR-1-S/M/L, forced small caps, so many tiles), on energy,
+  forces and stress. The paper checks FP64 tiled against whole to 1e-14 eV/A; our backbone is FP32, so expect about
+  1e-6 eV/A, and the bound comes from the measurement;
+- the same with `LOUP_POLAR_FOLD` both ways;
+- memory per atom against the plan and against the paper's floor (Eq. 2);
+- timing of the largest tiled cell (5060 Ti only).
+
+### Design B (not recommended): split the head at the barrier
+
+Accumulate the mixer outputs and sources inside the forward sweeps, so that only fm[l] and h_{L-1} cross instead of
+every h_t. Run the head's per-atom stages in chunks around the global Fukui and mesh stages. Contract the adjoints
+inside the backward sweeps. This saves about one third for POLAR-1-L (fm plus h_{L-1}, against three layers) and
+nothing for M (two layers, the same width). It rewrites the head into three pieces. It would be the way to go further
+(the paper's 16 bytes per atom are out of reach while the electron energy reads h_{L-1}), not the first step.
+
+### The student single-charge head (the brief's "clean target")
+
+This is a charge-aware Loup-S / ILMLIP student with one learned charge per atom: training in `loupgym distill` /
+`src/train` and inference, with Pi_Q, item 1's mesh, and the paper's barrier in its exact form (q_raw and w only).
+It is a model change (a new head and its training, distillation against POLAR teachers, a new bundle field), not an
+engine change, and is about as large as Design A. Choice 3 below.
+
+### Choices for the owner
+
+1. **Design A or B?** Recommended: A.
+2. **The hidden fold under tiles.**
+   - (a) Recommended: the handle keeps the unfolded weights beside the folded ones (a few MB to tens of MB of weights
+     per POLAR handle); whole calls fold, tiled calls do not.
+   - (b) Tiled calls need `LOUP_POLAR_HFOLD=0` at load and are refused otherwise.
+   - (c) Long-range bundles never fold when the capacity is `auto` or `tiled`.
+3. **The student charge head.**
+   - (a) Recommended: in this PR after Design A, as item 2's second part, as the brief had it.
+   - (b) A separate follow-up.
+   - (c) Drop it.
+   Item 3's clean target (Z* with local charges) is that student, so 3(b) or 3(c) also moves item 3 to POLAR alone,
+   where Z* needs its own definition: POLAR's charges depend on the whole cell through the SCF, and it has atomic
+   dipoles. I will put that to you with item 3's design.
+4. **The k-space default in tiled calls.** Recommended: the mesh, with `direct` behind the switch.
