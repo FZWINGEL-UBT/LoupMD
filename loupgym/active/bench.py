@@ -238,12 +238,15 @@ def markdown(result: dict) -> str:
                 lines.append(f"| {k} | {_fmt(v['geo_mean'], 1, 2)} | {_fmt(v['lo'], 1, 2)}-{_fmt(v['hi'], 1, 2)} "
                              f"| {v['n']} |")
     if result["stops"]:
-        lines += ["", "Stop rule (S3 with the controller):", "",
-                  "| seed | stop | labels | true e_SD | audit e_SD [hi] | correct | bound coverage |",
-                  "|---|---|---|---|---|---|---|"]
+        lines += ["", "Stop rule (S3 with the controller); bound coverage: the share of audit atoms within the error "
+                  "model's 90% bound, in the first audited round (uncalibrated) and on average after it:", "",
+                  "| seed | stop | labels | preset | true e_SD | audit e_SD [hi] | correct | coverage first / later |",
+                  "|---|---|---|---|---|---|---|---|"]
         for s in result["stops"]:
             cov = s["coverage_of_bound"]
-            lines.append(f"| {s['seed']} | {s['limit']} | {s['labels']} | {_fmt(s['true_e_SD'], 1000, 2)} | "
-                         f"{_fmt(s['audit_e_SD'], 1000, 2)} [{_fmt(s['audit_e_SD_hi'], 1000, 2)}] | {s['correct']} | "
-                         f"{_fmt(float(np.mean(cov)) if cov else None, 1, 2)} |")
+            later = float(np.mean(cov[1:])) if len(cov) > 1 else None
+            lines.append(f"| {s['seed']} | {s['limit']} | {s['labels']} | {s['preset']} | "
+                         f"{_fmt(s['true_e_SD'], 1000, 2)} | {_fmt(s['audit_e_SD'], 1000, 2)} "
+                         f"[{_fmt(s['audit_e_SD_hi'], 1000, 2)}] | {s['correct']} | "
+                         f"{_fmt(cov[0] if cov else None, 1, 2)} / {_fmt(later, 1, 2)} |")
     return "\n".join(lines) + "\n"
