@@ -12,6 +12,10 @@ different cell or a failure starts cold. A frame that fails is tried once more f
 SCF iterations; a second failure gives a ``failed`` line. The physics is never changed on a retry (no added
 smearing), since that would be another protocol.
 
+``--engine KEY=VALUE`` (repeatable) passes a setting of the machine, not of the physics, to LoupDFT's engine: the
+arena's size on a card it would not otherwise fit (``arena_mb=39000``). It is recorded in ``worker.json``, never
+in the protocol, and may not name one of the protocol's own SCF settings.
+
 Units of a result line: energy eV (the free energy, plus D3 when the protocol has it), forces eV/A, stress
 3x3 eV/A^3 with ASE's sign; the D3 part apart (``energy_d3``, ``forces_d3``, ``stress_d3``).
 """
@@ -94,10 +98,25 @@ def pseudopotentials(protocol, pseudo_dir=None) -> dict:
     return out
 
 
-def _calculator(protocol, cell, attempt, pseudos=None):
+def engine_options(items) -> dict:
+    """{key: number} of ``--engine KEY=VALUE`` arguments."""
+    out = {}
+    for it in items or ():
+        key, sep, value = str(it).partition("=")
+        if not sep or not key.strip():
+            raise SystemExit(f"--engine {it!r}: expected KEY=VALUE")
+        out[key.strip()] = float(value) if any(c in value for c in ".eE") else int(value)
+    return out
+
+
+def _calculator(protocol, cell, attempt, pseudos=None, engine=None):
     from loupdft.calculator import LoupDFT
 
     scf = {str(k): v for k, v in protocol.get("scf", [])}
+    clash = sorted(set(engine or {}) & set(scf))
+    if clash:
+        raise SystemExit(f"--engine may not change the protocol's own settings: {clash}")
+    scf.update(engine or {})
     if attempt > 0:
         scf["scf_max_iter"] = int(2 * scf.get("scf_max_iter", 100))
     kw = dict(pseudopotentials=pseudos or dict(protocol["pseudopotentials"]), ecut=float(protocol["ecut_ev"]),
@@ -168,7 +187,10 @@ def main(argv=None):
     p.add_argument("--loupdft-root", default=os.environ.get("LOUPDFT_ROOT"), help="LoupDFT checkout (on sys.path)")
     p.add_argument("--pseudo-dir", default=None,
                    help="folder holding the protocol's pseudopotential files by name (a job run elsewhere)")
+    p.add_argument("--engine", action="append", default=[], metavar="KEY=VALUE",
+                   help="an engine setting of this machine, not of the physics (arena_mb=39000); repeatable")
     args = p.parse_args(argv)
+    engine = engine_options(args.engine)
     if args.loupdft_root:
         sys.path.insert(0, str(args.loupdft_root))
     from ase import Atoms
@@ -186,7 +208,7 @@ def main(argv=None):
             except (json.JSONDecodeError, KeyError):
                 pass
     info = {"code": _code_version(args.loupdft_root), "started": time.time(), "frames": len(job["frames"]),
-            "skipped_done": len(done)}
+            "skipped_done": len(done), "engine": engine}
     (args.job_dir / "worker.json").write_text(json.dumps(info, indent=1))
 
     calc, calc_key = None, None
@@ -207,7 +229,7 @@ def main(argv=None):
                 if attempt > 0 or calc is None or key != calc_key:
                     if calc is not None:
                         calc.close()
-                    calc, calc_key = _calculator(protocol, atoms.cell.array, attempt, pseudos), key
+                    calc, calc_key = _calculator(protocol, atoms.cell.array, attempt, pseudos, engine), key
                 try:
                     r = label_frame(atoms, protocol, want_stress, calc)
                 except Exception as err:  # noqa: BLE001 - one failed try; the next starts cold

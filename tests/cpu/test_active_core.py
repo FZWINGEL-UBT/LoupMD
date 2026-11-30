@@ -116,6 +116,16 @@ def test_a_k_point_shift_enters_the_hash_and_reaches_the_worker_s_calculator(mon
     w._calculator(base.to_dict(), np.eye(3) * 11.7, 0, {"Sr": "Sr.upf"})
     assert made[0]["kshift"] == (1, 1, 1) and made[0]["kpts"] == (1, 1, 1)
     assert "kshift" not in made[1]
+    # a machine's engine setting reaches the engine and leaves the protocol alone; physics stays the protocol's
+    engine = w.engine_options(["arena_mb=39000", "fft_batch=4"])
+    assert engine == {"arena_mb": 39000, "fft_batch": 4}
+    with_scf = Protocol(**{**shifted.__dict__, "scf": (("scf_etol", 1e-8),)})
+    w._calculator(with_scf.to_dict(), np.eye(3) * 11.7, 1, {"Sr": "Sr.upf"}, engine)
+    assert made[2]["scf"] == {"scf_etol": 1e-8, "arena_mb": 39000, "fft_batch": 4, "scf_max_iter": 200}
+    with pytest.raises(SystemExit):
+        w._calculator(with_scf.to_dict(), np.eye(3) * 11.7, 0, {"Sr": "Sr.upf"}, {"scf_etol": 1e-4})
+    with pytest.raises(SystemExit):
+        w.engine_options(["arena_mb"])
 
 
 def test_check_label_names_each_failed_acceptance_check():
