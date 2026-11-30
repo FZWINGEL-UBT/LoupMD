@@ -1,0 +1,120 @@
+# Ideas from ERStream in LoupMD
+
+Design note for three features taken from ERStream: Yu, Chen and Zhong, "Scaling charge-aware machine learning
+molecular dynamics through memory-bounded GPU streaming", arXiv:2611.37665v1 (27 November 2026). Each item gets a
+short design here, approved by the owner before it is built; the results go to `OPTIMISATION_LEDGER.md` and
+`STATUS_AND_PROFILE.md`.
+
+| item | paper | state |
+| --- | --- | --- |
+| 1. Smooth-PME reciprocal space for MACE-POLAR-1 | Methods, "Electrostatic barrier partition", Eq. 5-6 (p. 13); Fig. 1b | design below, awaiting approval |
+| 2. Electrostatic barrier with tile rematerialisation | Sec. II.A, Algorithm 1, Eq. 1-3, Fig. 1 (pp. 2-4); conditions p. 12 | not designed yet (after item 1) |
+| 3. Pair-response tensor / Born effective charges | Methods, Eq. 7 and 10, "Local Jacobian contractions" (pp. 13-14) | not designed yet (after item 2) |
+
+## Prior art: ERStream
+
+What LoupMD takes from the paper, item by item, and what is not the paper's. This section is kept exact: every source
+comment of the form `After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), <section>: <what>` points to a row here.
+
+**Item 1 (SPME for learned charges).**
+- Taken: the decision to evaluate the long-range energy of *learned* charges with smooth particle-mesh Ewald on a
+  cuFFT mesh held in FP64, as one global stage per force call (Methods, Eq. 5-6 and the text after them, p. 13;
+  Fig. 1b, "FP64 electrostatics, cuFFT (periodic)"); storing the reciprocal grid as the R2C half-spectrum in one shared
+  FFT workspace (Methods, "Linear memory floor", p. 14).
+- Not from the paper: SPME itself (Essmann et al., J. Chem. Phys. 103, 8577 (1995)); LoupMD's mesh machinery
+  (`src/dispersion/d3_mesh.cuh`, S6-D06, 16 November 2026), which predates the paper and is reused here; the grid
+  settings symmetrix 0.3.0 validated for MACE-POLAR-1 (grid spacing <= 0.7 A, B-spline order 8, `wcwitt/symmetrix`
+  `53933df`), which are the starting point of the grid search.
+- Differs: ERStream's charges are point charges with a Gaussian-screened Coulomb kernel and an Ewald split parameter
+  alpha, neutralised by the projection Pi_Q (Eq. 5). MACE-POLAR-1's k-space term is the whole long-range term (no
+  real-space part), over Gaussian-smeared monopoles *and dipoles* in two spin channels, with a hard cutoff at
+  `kcut` = 1.85/A, and its potential is read back at the atoms through eight Gaussian-type projections (two widths,
+  l = 0 and l = 1) that feed a two-step SCF. Charge neutrality is the model's own Fukui equilibration, not Pi_Q. So
+  the mesh carries dipole stencils, four feature fields per SCF step, and a mask at `kcut` that keeps exactly the
+  direct sum's k-vectors (the mesh then only approximates the structure factors, never changes the model).
+
+## Item 1: smooth-PME reciprocal space for MACE-POLAR-1 (design for approval)
+
+### What the direct sum does today (`src/polar.cu`)
+
+Per force call (n_rec = 2 SCF steps), over the K k-vectors of the half space with |k| <= `kcut` (`set_cell`):
+
+- **features(q)**, once per SCF step: structure factors of the 8 charge components (2 spins x (monopole, 3 dipole
+  components)), `sf_kernel`; per k the density rho_ch = alpha sum_m Bd_m(k) S_m(k), V = kappa rho with
+  kappa = FC / k^2 (`feat_coef_kernel`); per atom the 16 features f[a][ch][j] = sum_k Re(...) (`feat_pass_kernel`),
+  j = (sigma in {sigma_f0, sigma_f1}) x (l = 0, the three l = 1 components).
+- **energy**: E = e_scale sum_k w kappa |rho_total|^2 (`energy_kernel`).
+- **backward**: the same three steps in reverse per SCF step (`bwd_coef_kernel`, `grad_pass_kernel`), plus the virial
+  per k (`lr_virial_kernel`).
+
+Cost N x K, and K grows with the volume (about 1.2 N on NaCl's density), so O(N^2). Where it stands now: POLAR-1-M
+NbCl5 spends about 1 ms of its 25 ms step in the k-space kernels (status, `sf_kernel_tiled` and `LOUP_POLAR_KSPLIT`
+rows); the share passes half the step near 2-5 x 10^4 atoms (estimate from N x K, to be measured).
+
+### The mesh path
+
+Every k-space quantity above is a Gaussian-filtered potential of the smeared multipoles. In real space that is:
+
+1. **Spread** per spin channel one mesh: the monopole with the B-spline weights W, the dipole with their gradient
+   (the density basis's l = 1 part is -i k_m times the l = 0 radial Gaussian, so it is the dipole stencil
+   p . grad W). One R2C FFT per channel.
+2. **k-space multiply** on the half-spectrum, in FP64: rho = alpha e_d(k) R(k) / B(m) and V = kappa rho, then for each
+   feature width sigma_s the field Phi_s = beta w e_s(k) V(k), with the Euler-spline moduli B(m) as in the D3 mesh.
+   Mesh points with |k| > `kcut` are set to zero, and the k = 0 point and the self-conjugate planes get the direct
+   sum's weights, so the k-set is the direct sum's.
+3. **Gather** one C2R transform per (spin, sigma) = 4 fields; per atom the l = 0 feature is the field at the atom
+   through W and the three l = 1 features its gradient through grad W (constants c0_s, c1_s from the bases).
+
+Energy: the total charge's mesh, E from the same half-spectrum sum (no extra pass). Backward: the transposes, i.e.
+the 16 feature gradients spread with (W, grad W) per (spin, sigma) into 4 meshes, the adjoint multiply back to one
+adjoint field per spin, gathered into dq (W for monopoles, grad W for dipoles); forces from the position derivatives
+of every spread and gather (grad W, and the Hessian of W where a dipole stencil moves). The forward fields the
+backward needs are recomputed from the step's charges (one spread and FFT) rather than stored, so the persistent
+mesh memory stays at a few meshes whatever n_rec is. FFTs per force call: about 38 (forward 12, energy 2, backward
+24), on meshes reused from one shared workspace.
+
+Stress: the radial part (kappa, the Gaussians, the volume factors) per mesh point as `lr_virial_kernel` does per k, plus
+the real-space correction for the vector parts (the explicit k in the dipole and l = 1 bases), which moves to
+sum_a p_a (x) E_a-type terms gathered at the atoms. Checked against the strain-autograd reference of the gate.
+
+Reused from the D3 mesh, moved into a shared header (`src/pme_common.cuh`) that both include: the cuFFT loader
+(`dlopen`, D79: no cuFFT, no mesh, everything else runs), `bspline<P>`, the moduli, `pme_good_size`, the spread /
+gather skeleton. New: dipole stencils, the Hessian for the dipole forces, the POLAR k-space kernels. Graph capture as
+the D3 mesh (cuFFT execs are captured).
+
+### Switches (A/B and reference)
+
+- `LOUP_POLAR_KSPACE=direct|mesh` (read at load and at `set_cell`): `direct` is today's path, kept as the reference.
+- `LOUP_POLAR_MESH_SPACING=<A>` and `LOUP_POLAR_PME_ORDER=4|6|8|10`; mesh dimensions
+  K_a = good_size(max(ceil(|a_a| / h), 2 n_max,a + 1)).
+- The memory plan (`system_bytes`) counts the meshes.
+
+### Accuracy and the grid
+
+The mesh error is the B-spline aliasing of the k-vectors inside `kcut`. With order 8 at symmetrix's 0.7 A, the largest
+|k| sits at 0.21 of the mesh's sampling frequency, and the first alias's relative amplitude is about
+(0.21 / 0.79)^8 = 2e-5: possibly above the float32 yardstick of the 3x gate. At 0.5 A it is about 1e-6, at 0.4 A
+2e-7 (estimates; the D3 mesh needed 0.8 A at order 8 for 1e-5 eV/A). Plan: measure mesh against direct (energy,
+forces, stress) at 0.7 / 0.5 / 0.4 A, order 8, and take the coarsest grid that passes the 3x gate on POLAR-1-S/M/L
+crystals (L with `--ref-device cpu`) with `LOUP_POLAR_FOLD` both ways. Spline weights in float from the fixed-point
+fractional coordinates, sums and FFTs in FP64 (the D3 mesh's split); full FP64 weights only if the gate needs them.
+
+### Measurements
+
+Gate: `tools/dev/test_gate.py` POLAR-1-S/M/L `--set crystals`, mesh, `LOUP_POLAR_FOLD=0` and `1`; mesh against direct
+on energies, forces and stress (strain-autograd reference). Timing: NaCl216, NbCl5 and a large cell (NaCl, about
+1.4 x 10^4 atoms, or the largest POLAR-1-M whole system that fits on the 16 GB card), A B B A in both orders, fresh
+plan directories; "5060 Ti only" unless the workstations run it. Expected: slower or a tie on NaCl216 and NbCl5
+(the mesh's fixed cost of ~38 FFTs against about 1 ms of direct sum), faster from some 10^4 atoms on.
+
+### Trade-offs and choices for the owner
+
+1. **Grid default.** (a) Gate-driven: the coarsest of 0.7 / 0.5 / 0.4 A at order 8 that passes the 3x gate
+   (recommended; may cost 3-8x the mesh points of 0.7 A). (b) symmetrix's 0.7 A at order 8 as the default, accepting a
+   gate miss on forces if it happens and recording it.
+2. **Default path.** (a) `direct` stays the default; `mesh` is opt-in until the crossover is measured, then `auto`
+   (mesh above a measured atom count, direct below) after a second approval (recommended). (b) `auto` from the start
+   with an estimated crossover.
+3. **Precision.** (a) float spline weights, FP64 mesh sums and FFTs, as the D3 mesh (recommended; the 5060 Ti runs
+   FP64 at 1/64 rate). (b) everything FP64, as the paper.
+4. **Scope.** Whole systems only. MACE-POLAR-1 has no tiled mode today, and item 2 is where tiles meet the mesh.
