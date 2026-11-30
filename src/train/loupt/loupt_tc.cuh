@@ -101,11 +101,20 @@ __global__ void k_pack_edges(int E, const int* __restrict__ snd, const int* __re
 }
 
 __device__ __forceinline__ uint32_t h2u(__half2 h) { return *reinterpret_cast<uint32_t*>(&h); }
+// split v into hi (10-bit mantissa, FP16-exact for |v| >= 2^-14) + lo_scaled = (v - hi) * 2048 without __half22float2:
+// masking the bottom 13 mantissa bits in INT32 breaks the F2FP -> F2F -> FSUB serial chain so hi and lo convert in parallel.
+// At PREC == 1 (no lo term) we round directly to FP16 so there is no truncation bias.
+template <int PREC = 3>
 __device__ __forceinline__ void split(float v0, float v1, uint32_t& h, uint32_t& l) {
-    const __half2 hh = __floats2half2_rn(v0, v1);
-    const float2 f = __half22float2(hh);
-    h = h2u(hh);
-    l = h2u(__floats2half2_rn((v0 - f.x) * 2048.0f, (v1 - f.y) * 2048.0f));
+    if constexpr (PREC == 1) {
+        h = h2u(__floats2half2_rn(v0, v1));
+        l = 0u;
+    } else {
+        const float h0 = __uint_as_float(__float_as_uint(v0) & 0xffffe000u);
+        const float h1 = __uint_as_float(__float_as_uint(v1) & 0xffffe000u);
+        h = h2u(__floats2half2_rn(h0, h1));
+        l = h2u(__floats2half2_rn((v0 - h0) * 2048.0f, (v1 - h1) * 2048.0f));
+    }
 }
 __device__ __forceinline__ void mma(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
 #if __CUDA_ARCH__ >= 800
@@ -164,11 +173,12 @@ __device__ __forceinline__ void fin(float (&a)[NT][4], const float (&x)[NT][4]) 
         for (int e = 0; e < 4; ++e) a[j][e] += x[j][e] * (1.0f / 2048.0f);
 }
 // accumulator n tiles 2s, 2s + 1 -> A fragment of k step s
+template <int PREC = 3>
 __device__ __forceinline__ void frag(const float (&c0)[4], const float (&c1)[4], uint32_t (&ah)[4], uint32_t (&al)[4]) {
-    split(c0[0], c0[1], ah[0], al[0]);
-    split(c0[2], c0[3], ah[1], al[1]);
-    split(c1[0], c1[1], ah[2], al[2]);
-    split(c1[2], c1[3], ah[3], al[3]);
+    split<PREC>(c0[0], c0[1], ah[0], al[0]);
+    split<PREC>(c0[2], c0[3], ah[1], al[1]);
+    split<PREC>(c1[0], c1[1], ah[2], al[2]);
+    split<PREC>(c1[2], c1[3], ah[3], al[3]);
 }
 
 template <int L, int S>
@@ -221,27 +231,30 @@ struct Stg {
 };
 
 // stage one edge's bases (lane = edge): Y (lm 0..15, zero past NLM) and the species-masked Phi (sn 0..SNP-1)
-template <int L, int S>
+template <int L, int S, int PE = 3>
 __device__ __forceinline__ void stage_edge(const Stg<L, S>& st, int e, const float (&Y)[16], const float* phi, int s) {
     using Sh = TcShape<L, S>;
     uint32_t h[8], l[8];
 #pragma unroll
     for (int k = 0; k < 8; ++k) {
-        if (2 * k < Sh::NLM) split(Y[2 * k], Y[2 * k + 1], h[k], l[k]);
+        if (2 * k < Sh::NLM) split<PE>(Y[2 * k], Y[2 * k + 1], h[k], l[k]);
         else h[k] = l[k] = 0u;  // past (L + 1)^2: zero, no split
     }
     *reinterpret_cast<uint4*>(st.yh(e, 0)) = make_uint4(h[0], h[1], h[2], h[3]);
     *reinterpret_cast<uint4*>(st.yh(e, 8)) = make_uint4(h[4], h[5], h[6], h[7]);
-    *reinterpret_cast<uint4*>(st.yl(e, 0)) = make_uint4(l[0], l[1], l[2], l[3]);
-    *reinterpret_cast<uint4*>(st.yl(e, 8)) = make_uint4(l[4], l[5], l[6], l[7]);
+    if constexpr (PE >= 2) {
+        *reinterpret_cast<uint4*>(st.yl(e, 0)) = make_uint4(l[0], l[1], l[2], l[3]);
+        *reinterpret_cast<uint4*>(st.yl(e, 8)) = make_uint4(l[4], l[5], l[6], l[7]);
+    }
     uint32_t ph[4], pl[4];
 #pragma unroll
-    for (int k = 0; k < 4; ++k) split(phi[2 * k], phi[2 * k + 1], ph[k], pl[k]);
+    for (int k = 0; k < 4; ++k) split<PE>(phi[2 * k], phi[2 * k + 1], ph[k], pl[k]);
 #pragma unroll
     for (int sb = 0; sb < Sh::NTS; ++sb) {
         const bool on = (sb == s);
         *reinterpret_cast<uint4*>(st.fh(e, 8 * sb)) = on ? make_uint4(ph[0], ph[1], ph[2], ph[3]) : make_uint4(0u, 0u, 0u, 0u);
-        *reinterpret_cast<uint4*>(st.fl(e, 8 * sb)) = on ? make_uint4(pl[0], pl[1], pl[2], pl[3]) : make_uint4(0u, 0u, 0u, 0u);
+        if constexpr (PE >= 2)
+            *reinterpret_cast<uint4*>(st.fl(e, 8 * sb)) = on ? make_uint4(pl[0], pl[1], pl[2], pl[3]) : make_uint4(0u, 0u, 0u, 0u);
     }
 }
 
@@ -258,8 +271,8 @@ __device__ __forceinline__ float fast_rsqrt(float r2) {
 __device__ __forceinline__ void radial_val_tc(float r, float irc, float warp, float (&phi)[kMaxNB]) {
     float t = r * irc;
     t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-    const float t2 = t * t, t4 = t2 * t2, t5 = t4 * t, t6 = t5 * t, t7 = t6 * t;
-    const float env = (t < 1.0f) ? (1.0f - 21.0f * t5 + 35.0f * t6 - 15.0f * t7) : 0.0f;
+    const float t2 = t * t, t4 = t2 * t2, t5 = t4 * t;
+    const float env = (t < 1.0f) ? (1.0f - t5 * (21.0f - t * (35.0f - 15.0f * t))) : 0.0f;
     const float iden = fast_rcp(1.0f + warp * t);
     const float w = ((1.0f + warp) * t) * iden;
     const float x = 2.0f * w - 1.0f;
@@ -276,25 +289,25 @@ __device__ __forceinline__ void radial_val_tc(float r, float irc, float warp, fl
 __device__ __forceinline__ void radial_tc(float r, float irc, float warp, float (&phi)[kMaxNB], float (&dphi)[kMaxNB]) {
     float t = r * irc;
     t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-    const float t2 = t * t, t4 = t2 * t2, t5 = t4 * t, t6 = t5 * t, t7 = t6 * t;
-    const float env = (t < 1.0f) ? (1.0f - 21.0f * t5 + 35.0f * t6 - 15.0f * t7) : 0.0f;
-    const float denv = (t < 1.0f) ? (-105.0f * t4 + 210.0f * t5 - 105.0f * t6) : 0.0f;
+    const float t2 = t * t, t4 = t2 * t2, t5 = t4 * t, omt = 1.0f - t;
+    const float env = (t < 1.0f) ? (1.0f - t5 * (21.0f - t * (35.0f - 15.0f * t))) : 0.0f;
+    const float denv_irc = (t < 1.0f) ? (-105.0f * t4 * omt * omt * irc) : 0.0f;
     const float iden = fast_rcp(1.0f + warp * t);
     const float w = ((1.0f + warp) * t) * iden;
     const float dw = ((1.0f + warp) * iden) * iden;
-    const float x = 2.0f * w - 1.0f, dx = 2.0f * dw;
+    const float x = 2.0f * w - 1.0f, dx_env_irc = 2.0f * dw * env * irc;
     float tm2 = 1.0f, tm1 = x, dm2 = 0.0f, dm1 = 1.0f;
     phi[0] = env;
-    dphi[0] = denv * irc;
+    dphi[0] = denv_irc;
     phi[1] = x * env;
-    dphi[1] = (dx * env + x * denv) * irc;
+    dphi[1] = dx_env_irc + x * denv_irc;
 #pragma unroll
     for (int n = 2; n < kNB; ++n) {
         const float tn = 2.0f * x * tm1 - tm2;
         const float dn = 2.0f * tm1 + 2.0f * x * dm1 - dm2;
         tm2 = tm1; tm1 = tn; dm2 = dm1; dm1 = dn;
         phi[n] = tn * env;
-        dphi[n] = (dn * dx * env + tn * denv) * irc;
+        dphi[n] = dn * dx_env_irc + tn * denv_irc;
     }
 }
 // Y and phi of an edge vector (no gradients)
@@ -477,7 +490,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
 #pragma unroll
                     for (int k = 0; k < kMaxNB; ++k) phi[k] = 0.0f;
                     if (lane < ne) edge_basis<L>(cur.x, cur.y, cur.z, irc, w.warp, Y, phi);
-                    stage_edge<L, S>(st, lane, Y, phi, lane < ne ? cur.s : -1);
+                    stage_edge<L, S, PE>(st, lane, Y, phi, lane < ne ? cur.s : -1);
                 }
                 __syncwarp();
                 const int nks = (ne + 15) >> 4;
@@ -506,14 +519,14 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
                 const int sn = 8 * j + 2 * t4;
                 uint32_t h, l;
                 if (g8 < NLM) {
-                    split(G[j][0], G[j][1], h, l);
+                    split<PD>(G[j][0], G[j][1], h, l);
                     *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(g8, a, sn)) = h;
-                    *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(g8, a, sn)) = l;
+                    if constexpr (PD >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(g8, a, sn)) = l;
                 }
                 if (g8 + 8 < NLM) {
-                    split(G[j][2], G[j][3], h, l);
+                    split<PD>(G[j][2], G[j][3], h, l);
                     *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(g8 + 8, a, sn)) = h;
-                    *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(g8 + 8, a, sn)) = l;
+                    if constexpr (PD >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(g8 + 8, a, sn)) = l;
                 }
             }
         }
@@ -547,7 +560,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
 #pragma unroll
         for (int ks = 0; ks < kC / 16; ++ks) {
             uint32_t ah[4], al[4];
-            frag(A[2 * ks], A[2 * ks + 1], ah, al);
+            frag<PD>(A[2 * ks], A[2 * ks + 1], ah, al);
             const size_t pb = (size_t)ks * 4 * 32 + lane;
 #pragma unroll
             for (int j = 0; j < 4; ++j) mma_w<PD>(P[j], Px[j], ah, al, ldw<PD>(w.WpT[l], pb + j * 32));
@@ -599,7 +612,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
             const float fa1 = j1 < CT ? F0 : F0 * F0, fb1_ = j1 < CT ? F1 : F1 * F1;
             float x0[4] = {feat[j0][0] * fa0, feat[j0][1] * fa0, feat[j0][2] * fb0_, feat[j0][3] * fb0_};
             float x1[4] = {feat[j1][0] * fa1, feat[j1][1] * fa1, feat[j1][2] * fb1_, feat[j1][3] * fb1_};
-            frag(x0, x1, xnh[ks], xnl[ks]);
+            frag<PD>(x0, x1, xnh[ks], xnl[ks]);
 #pragma unroll
             for (int e = 0; e < 4; ++e) {
                 slot[(j0 * 4 + e) * 32 + lane] = feat[j0][e];  // raw features, for dE/dF
@@ -641,8 +654,8 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
                     z[j][c] = da * w.scale * sw0 * u_;
                     z[j][2 + c] = dz * w.scale * sw1 * u_;
                 }
-            frag(z[0], z[1], zbh[2 * jh], zbl[2 * jh]);
-            frag(z[2], z[3], zbh[2 * jh + 1], zbl[2 * jh + 1]);
+            frag<PD>(z[0], z[1], zbh[2 * jh], zbl[2 * jh]);
+            frag<PD>(z[2], z[3], zbh[2 * jh + 1], zbl[2 * jh + 1]);
         }
         e0 += __shfl_xor_sync(0xffffffffu, e0, 1); e0 += __shfl_xor_sync(0xffffffffu, e0, 2);
         e1 += __shfl_xor_sync(0xffffffffu, e1, 1); e1 += __shfl_xor_sync(0xffffffffu, e1, 2);
@@ -719,7 +732,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
 #pragma unroll
             for (int ks = 0; ks < kNP / 16; ++ks) {
                 uint32_t ah[4], al[4];
-                frag(PB[2 * ks], PB[2 * ks + 1], ah, al);
+                frag<PD>(PB[2 * ks], PB[2 * ks + 1], ah, al);
                 const size_t pb = (size_t)ks * CT * 32 + lane;
 #pragma unroll
                 for (int j = 0; j < CT; ++j) mma_w<PD>(Ab[j], abx[j], ah, al, ldw<PD>(w.Wp[l], pb + j * 32));
@@ -737,7 +750,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
 #pragma unroll
         for (int ks = 0; ks < kC / 16; ++ks) {
             uint32_t ah[4], al[4];
-            frag(Ab[2 * ks], Ab[2 * ks + 1], ah, al);
+            frag<PD>(Ab[2 * ks], Ab[2 * ks + 1], ah, al);
             const size_t pb = ((size_t)(zt * (kC / 16) + ks) * NTS) * 32 + lane;
 #pragma unroll
             for (int j = 0; j < NTS; ++j) mma_w<PD>(gb[j], gbx[j], ah, al, ldw<PD>(w.C1T[l], pb + j * 32));
@@ -748,12 +761,12 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
         for (int j = 0; j < NTS; ++j) {
             const int sn = 8 * j + 2 * t4;
             uint32_t h, lo;
-            split(gb[j][0], gb[j][1], h, lo);
+            split<PE>(gb[j][0], gb[j][1], h, lo);
             *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(lm, g8, sn)) = h;
-            *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(lm, g8, sn)) = lo;
-            split(gb[j][2], gb[j][3], h, lo);
+            if constexpr (PE >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(lm, g8, sn)) = lo;
+            split<PE>(gb[j][2], gb[j][3], h, lo);
             *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(lm, g8 + 8, sn)) = h;
-            *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(lm, g8 + 8, sn)) = lo;
+            if constexpr (PE >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(lm, g8 + 8, sn)) = lo;
         }
     }
     __syncwarp();
@@ -782,7 +795,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
 #pragma unroll
                 for (int k = 0; k < kMaxNB; ++k) phi[k] = 0.0f;
                 if (lane < ne) edge_geo_tc<L>(cur.x, cur.y, cur.z, irc, w.warp, geo, Y, phi);
-                stage_edge<L, S>(st, lane, Y, phi, s);
+                stage_edge<L, S, PE>(st, lane, Y, phi, s);
             }
             __syncwarp();
             const int nms = (ne + 15) >> 4;

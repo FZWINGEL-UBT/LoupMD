@@ -495,6 +495,17 @@ Exact on every shape (PE 3 forces rms diff / rms F 1.8e-6 to 6.0e-6, mean signed
 (v8 549M), `cur.s` stall down from 5.2% to 1.1%; still 870K local spill requests (84 B in the dense reverse loop). Top
 remaining items by instruction share: `split` (~23%), `fin` (6.2%), edge-cursor `seek` shuffles (3.9% of stalls).
 
+**`kt_l1` v10** (round fz14, 30 November 22:15 local, A100, screen held): bit-mask `split` (`h = float(u & 0xffffe000u)`
+for `PREC >= 2`, removing `__half22float2` / `F2F.F32.F16` so `hi` and `lo` convert in parallel; `PREC == 1` rounds
+directly with `__floats2half2_rn` so PD 1 stays unbiased), plus Horner-form radial envelope/derivative. A B A B against
+v9 on water r_c 4.0 lmax 2 (ns/atom-step): PE 3 PD 2 forces in kernel 4 warps **4.97 -> 4.83** (-2.8%), PE 3 PD 3
+**5.47 -> 5.28** (-3.4%), PE 3 PD 2 g_e written **4.80 -> 4.64**. Every shape, v10, forces in the kernel (best block
+size, PE 3 PD 2): water r_c 3.6 / 4.0 / 4.5 lmax 2 **4.32 / 4.83 / 6.33**, lmax 1 **3.06 / 3.30**, lmax 3 **11.40**
+(2 warps); SrTiO3 r_c 4.0 / 4.6 lmax 2 **8.90 / 9.94** (2 warps), lmax 3 **14.53**. Exact on every shape (PE 3 forces
+rms diff / rms F 2.2e-6 to 1.9e-5, energy < 2e-6 eV/atom). ncu (water r_c 4.0, 4 warps): duration **2.05 ms** (v9
+2.13), IPC **2.06**, issue slots **50.6%** busy, executed instructions 486M, local spill requests down to 581K (56 B).
+
+
 
 ## 10. Owner's decisions (30 November 2026)
 
