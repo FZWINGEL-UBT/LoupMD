@@ -67,6 +67,16 @@ Automatically distill a fast `FastLR-SK` (`arch=ilmlip`) student potential.
 | `--seed N` | `42` | Random seed |
 | `--quiet` | off | Suppress progress output |
 
+### `loupgym loop` (experimental)
+
+Tools of the closed active-learning loop ([Active learning](active.md)).
+
+| Action | Main options | What it does |
+| :--- | :--- | :--- |
+| `bench` | `--seeds`, `--arms` (`S0,S1,S2,S3`, ablations, or `all`), `--batch`, `--cap`, `--preset`, `--taus` (meV/Å), `--stop-target` (meV/Å), `--world KEY=VALUE`, `-o DIR` | Replay benchmark on the synthetic twin: learning curves, `B*(tau)`, DFT saving factors over seeds, the stop-rule check; writes `bench.json`, `runs.json`, `bench.md` |
+| `label` | `--frames FILE` (repeatable), `--protocol JSON`, `--store DIR`, `--loupdft-root`, `--python`, `--prefix`, `--write-only`, `--read-job DIR` | Labels the frames not yet in the store under the protocol with the LoupDFT worker and adds one record per frame |
+| `status` | `--store DIR` | Records per protocol hash and status (`ok`, `failed`, `rejected`) |
+
 ---
 
 ## Python API
