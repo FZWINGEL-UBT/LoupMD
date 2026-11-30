@@ -2,15 +2,20 @@
 //
 // One warp owns a tile of 16 atoms of one species (tiles from species-sorted atoms, padded with -1). Every product
 // is an FP16 mma.sync m16n8k16 with FP32 accumulation, its operands split into a high half and a low half scaled by
-// 2^11 (LoupMD's split_h2): PREC 3 = HH + LH + HL, PREC 2 = HH + LH (weights at their FP16 values), PREC 1 = HH.
+// 2^11 (LoupMD's split_h2): precision 3 = HH + LH + HL, 2 = HH + LH, 1 = HH. PE is the edge products' precision
+// (data x data), PD the dense products' (activations x weights): PD 2 is exact when every weight is an FP16 number
+// (weights rounded at export), and then reads half the weight fragments.
 //
 //   edges (per atom, lane = edge):   G_i[lm, sn] = Y_i^T Phi_i            (M = lm, N = species x radial, K = edges)
 //   dense (rows = the tile's atoms):  A'_lm = G_lm C1_l[z],  PQ'_lm = A'_lm Wp_l^T,  d'_l = sum_m P' Q',  q = |A'|^2
-//                                     X = [F A'_0 | F^2 d'],  Z = X W1^T,  E = scale <u, silu(Z + alpha)>
-//   reverse:                          Xb = Zb W1, fb = dE/dF, then per lm A'b and Gb = A'b C1_l^T (A', PQ' recomputed)
+//                                     X = [F A'_0 | F^2 d'],  Z = X W1f^T,  E = scale <u, silu(Z + alphaf)>
+//                                     (W1f = W1 diag(istd), alphaf = alpha - W1f mu: the normalisation folded in)
+//   reverse:                          Xb = Zb W1f, fb = dE/dF, then per lm A'b and Gb = A'b C1_l^T (A', PQ' recomputed)
 //   edges again:                      T1 = Phi dG^T, T2 = Y dG,  g_e = sum_lm T1 grad Y_lm + u sum_n T2[s_e, n] phi'_n
+//                                     (one geometry evaluation per edge, kept in registers across the products)
+// The edge loops prefetch the next chunk's vectors and sender species while the current chunk's products run.
 //
-// Fixed shapes of this first version: nb 8, C 32, K2 16 (np 32), H 64, no nu3, lmax 1..3, S 1..4.
+// Fixed shapes of this version: nb 8, C 32, K2 16 (np 32), H 64, no nu3, lmax 1..3, S 1..4.
 #pragma once
 
 #include <cuda_fp16.h>
@@ -24,17 +29,17 @@ namespace tc {
 
 constexpr int kC = 32, kK2 = 16, kNP = 32, kH = 64, kNB = 8;
 
+// weight B fragments per (k step, n tile, lane): uint4 {b0 hi, b1 hi, b0 lo, b1 lo} for PD 3, uint2 {b0 hi, b1 hi}
+// for PD 1 and 2
 struct TcW {
-    const uint4* C1[4];   // per l: [S][SNP/16 ks][C/8 nt][32]   B = C1_l[z]      [K = sn][N = c]
-    const uint4* C1T[4];  // per l: [S][C/16 ks][SNP/8 nt][32]   B = C1_l[z]^T    [K = c][N = sn]
-    const uint4* WpT[4];  // per l: [C/16 ks][np/8 nt][32]       B = Wp_l^T       [K = c][N = k]
-    const uint4* Wp[4];   // per l: [np/16 ks][C/8 nt][32]       B = Wp_l         [K = k][N = c]
-    const uint4* W1T;     // [Din/16 ks][H/8 nt][32]             B = W1^T         [K = d][N = h]
-    const uint4* W1;      // [H/16 ks][Din/8 nt][32]             B = W1           [K = h][N = d]
-    const float* alpha;   // [S, H]
+    const void* C1[4];    // per l: [S][SNP/16 ks][C/8 nt][32]   B = C1_l[z]      [K = sn][N = c]
+    const void* C1T[4];   // per l: [S][C/16 ks][SNP/8 nt][32]   B = C1_l[z]^T    [K = c][N = sn]
+    const void* WpT[4];   // per l: [C/16 ks][np/8 nt][32]       B = Wp_l^T       [K = c][N = k]
+    const void* Wp[4];    // per l: [np/16 ks][C/8 nt][32]       B = Wp_l         [K = k][N = c]
+    const void* W1T;      // [Din/16 ks][H/8 nt][32]             B = W1f^T        [K = d][N = h]
+    const void* W1;       // [H/16 ks][Din/8 nt][32]             B = W1f          [K = h][N = d]
+    const float* alpha;   // [S, H]  alphaf
     const float* u;       // [S, H]
-    const float* mu;      // [Din]
-    const float* istd;    // [Din]
     float scale, c0, K, rc, warp;
     int softnorm;
 };
@@ -60,6 +65,17 @@ inline void pack_b(const float* B, int Kr, int Nr, int ldb, int KP, int NP_, std
                 pair(at(k0 + 8, n), at(k0 + 9, n), v.y, v.w);
                 out.push_back(v);
             }
+}
+// the high halves only (PD 1, 2), same order
+inline void pack_b_hi(const float* B, int Kr, int Nr, int ldb, int KP, int NP_, std::vector<uint2>& out) {
+    std::vector<uint4> t;
+    pack_b(B, Kr, Nr, ldb, KP, NP_, t);
+    for (const uint4& v : t) out.push_back(make_uint2(v.x, v.y));
+}
+// sender species per edge (a list build would write it beside the senders)
+__global__ void k_esp(int E, const int* __restrict__ snd, const int* __restrict__ zsp, int* __restrict__ esp) {
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e < E) esp[e] = zsp[snd[e]];
 }
 
 __device__ __forceinline__ uint32_t h2u(__half2 h) { return *reinterpret_cast<uint32_t*>(&h); }
@@ -92,6 +108,16 @@ __device__ __forceinline__ void mma_w(float (&d)[4], float (&dx)[4], const uint3
     mma(d, ah, b.x, b.y);
     if (PREC >= 2) mma(dx, al, b.x, b.y);
     if (PREC >= 3) mma(dx, ah, b.z, b.w);
+}
+// weight fragment idx of a uint4 (PD 3) or uint2 (PD 1, 2) array
+template <int PD>
+__device__ __forceinline__ uint4 ldw(const void* base, size_t idx) {
+    if constexpr (PD >= 3) {
+        return __ldg(reinterpret_cast<const uint4*>(base) + idx);
+    } else {
+        const uint2 v = __ldg(reinterpret_cast<const uint2*>(base) + idx);
+        return make_uint4(v.x, v.y, 0u, 0u);
+    }
 }
 // both operands split, B from shared memory
 template <int PREC>
@@ -154,7 +180,10 @@ __device__ __forceinline__ void stage_edge(const Stg<L, S>& st, int e, const flo
     using Sh = TcShape<L, S>;
     uint32_t h[8], l[8];
 #pragma unroll
-    for (int k = 0; k < 8; ++k) split(Y[2 * k], Y[2 * k + 1], h[k], l[k]);
+    for (int k = 0; k < 8; ++k) {
+        if (2 * k < Sh::NLM) split(Y[2 * k], Y[2 * k + 1], h[k], l[k]);
+        else h[k] = l[k] = 0u;  // past (L + 1)^2: zero, no split
+    }
     uint4* yh = reinterpret_cast<uint4*>(st.yh(e));
     uint4* yl = reinterpret_cast<uint4*>(st.yl(e));
     yh[0] = make_uint4(h[0], h[1], h[2], h[3]); yh[1] = make_uint4(h[4], h[5], h[6], h[7]);
@@ -172,24 +201,29 @@ __device__ __forceinline__ void stage_edge(const Stg<L, S>& st, int e, const flo
     }
 }
 
-// Y and phi of edge e (no gradients)
+// Y and phi of an edge vector (no gradients)
 template <int L>
-__device__ __forceinline__ void edge_basis(const float* __restrict__ vec, int e, float rc, float warp, float (&Y)[16], float (&phi)[kMaxNB]) {
-    const float vx = vec[3 * e], vy = vec[3 * e + 1], vz = vec[3 * e + 2];
+__device__ __forceinline__ void edge_basis(float vx, float vy, float vz, float rc, float warp, float (&Y)[16], float (&phi)[kMaxNB]) {
     const float r = sqrtf(vx * vx + vy * vy + vz * vz), ir = 1.0f / r;
     sh_poly<float, float>(vx * ir, vy * ir, vz * ir, L, Y);
     float dphi[kMaxNB];
     radial<float>(r, rc, warp, kNB, phi, dphi);
 }
 
-template <int L, int S, int NW, int PREC>
+// an edge chunk's inputs, per lane: vector and sender species (s -1: no edge)
+struct EIn {
+    float x, y, z;
+    int s;
+};
+
+template <int L, int S, int NW, int PE, int PD>
 __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW w,
-                                                 const int* __restrict__ row, const int* __restrict__ snd, const int* __restrict__ zsp,
-                                                 const float* __restrict__ vec, const float* __restrict__ sw, float* __restrict__ Eml,
-                                                 float* __restrict__ g) {
+                                                 const int* __restrict__ row, const int* __restrict__ esp, const float* __restrict__ vec,
+                                                 const float* __restrict__ sw, float* __restrict__ Eml, float* __restrict__ g) {
     using Sh = TcShape<L, S>;
     constexpr int NLM = Sh::NLM, SGS = Sh::SGS, LMS = Sh::LMS, DT = Sh::DT, DK = Sh::DK, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS,
                   TS = Sh::TS;
+    constexpr unsigned FULL = 0xffffffffu;
     extern __shared__ __align__(16) unsigned char smem_raw[];
     const int lane = threadIdx.x & 31, wid = threadIdx.x >> 5;
     const int tile = blockIdx.x * NW + wid;
@@ -205,28 +239,53 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
     const int* ta = tatom + tile * 16;
     if (lane < 8) reinterpret_cast<uint32_t*>(sZero)[lane] = 0u;
 
+    // edge chunks of the tile, in order: lanes 0..15 hold atom lane's edge range; a cursor (atom ca, chunk start cc,
+    // atom end ce) is warp-uniform; padded atoms (-1) have no edges
+    int my0 = 0, my1 = 0;
+    if (lane < 16) {
+        const int i = ta[lane];
+        if (i >= 0) { my0 = __ldg(row + i); my1 = __ldg(row + i + 1); }
+    }
+    auto seek = [&](int& ca, int& cc, int& ce) {  // forward to the next non-empty chunk (ca 16: none left)
+        while (cc >= ce && ++ca < 16) { cc = __shfl_sync(FULL, my0, ca); ce = __shfl_sync(FULL, my1, ca); }
+    };
+    auto first = [&](int& ca, int& cc, int& ce) {
+        ca = 0; cc = __shfl_sync(FULL, my0, 0); ce = __shfl_sync(FULL, my1, 0);
+        seek(ca, cc, ce);
+    };
+    auto load = [&](int ca, int cc, int ce, EIn& r) {
+        r.x = 1.0f; r.y = 0.0f; r.z = 0.0f; r.s = -1;
+        if (ca < 16 && lane < ce - cc) {
+            const int e = cc + lane;
+            r.x = __ldg(vec + 3 * e); r.y = __ldg(vec + 3 * e + 1); r.z = __ldg(vec + 3 * e + 2);
+            r.s = __ldg(esp + e);
+        }
+    };
+
     // ============================================================ edges -> G (one atom at a time)
-    for (int a = 0; a < 16; ++a) {
-        const int i = ta[a];
-        float G[NTS][4], Gx[NTS][4];
-        zero(G);
-        zero(Gx);
-        if (i >= 0) {
-            const int e0 = row[i], e1 = row[i + 1];
-            for (int c0 = e0; c0 < e1; c0 += 32) {
-                const int ne = min(32, e1 - c0);
+    {
+        int ca, cc, ce;
+        first(ca, cc, ce);
+        EIn cur;
+        load(ca, cc, ce, cur);
+        for (int a = 0; a < 16; ++a) {
+            float G[NTS][4], Gx[NTS][4];
+            zero(G);
+            zero(Gx);
+            while (ca == a) {
+                const int ne = min(32, ce - cc);
+                int na = ca, nc = cc + 32, nce = ce;
+                seek(na, nc, nce);
+                EIn nxt;
+                load(na, nc, nce, nxt);  // in flight while this chunk's products run
                 {
                     float Y[16], phi[kMaxNB];
 #pragma unroll
                     for (int k = 0; k < 16; ++k) Y[k] = 0.0f;
 #pragma unroll
                     for (int k = 0; k < kMaxNB; ++k) phi[k] = 0.0f;
-                    int s = -1;
-                    if (lane < ne) {
-                        edge_basis<L>(vec, c0 + lane, w.rc, w.warp, Y, phi);
-                        s = zsp[snd[c0 + lane]];
-                    }
-                    stage_edge<L, S>(st, lane, Y, phi, s);
+                    if (lane < ne) edge_basis<L>(cur.x, cur.y, cur.z, w.rc, w.warp, Y, phi);
+                    stage_edge<L, S>(st, lane, Y, phi, lane < ne ? cur.s : -1);
                 }
                 __syncwarp();
                 const int nks = (ne + 15) >> 4;
@@ -234,35 +293,36 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                     uint32_t ah[4], al[4];
                     const int ea = 16 * ks + r8 + 8 * (mat >> 1), la = 8 * (mat & 1);
                     ldsm4t(ah, st.yh(ea) + la);
-                    if (PREC >= 2) ldsm4t(al, st.yl(ea) + la);
+                    if (PE >= 2) ldsm4t(al, st.yl(ea) + la);
                     const int eb = 16 * ks + r8 + 8 * (mat & 1);
 #pragma unroll
                     for (int jp = 0; jp < NTS / 2; ++jp) {
                         uint32_t bh[4], bl[4] = {0u, 0u, 0u, 0u};
                         const int sb = 16 * jp + 8 * (mat >> 1);
                         ldsm4t(bh, st.fh(eb) + sb);
-                        if (PREC >= 3) ldsm4t(bl, st.fl(eb) + sb);
-                        mma_p<PREC>(G[2 * jp], Gx[2 * jp], ah, al, bh[0], bh[1], bl[0], bl[1]);
-                        mma_p<PREC>(G[2 * jp + 1], Gx[2 * jp + 1], ah, al, bh[2], bh[3], bl[2], bl[3]);
+                        if (PE >= 3) ldsm4t(bl, st.fl(eb) + sb);
+                        mma_p<PE>(G[2 * jp], Gx[2 * jp], ah, al, bh[0], bh[1], bl[0], bl[1]);
+                        mma_p<PE>(G[2 * jp + 1], Gx[2 * jp + 1], ah, al, bh[2], bh[3], bl[2], bl[3]);
                     }
                 }
                 __syncwarp();
+                ca = na; cc = nc; ce = nce; cur = nxt;
             }
-        }
-        fin(G, Gx);
+            fin(G, Gx);
 #pragma unroll
-        for (int j = 0; j < NTS; ++j) {
-            const int sn = 8 * j + 2 * t4;
-            uint32_t h, l;
-            if (g8 < NLM) {
-                split(G[j][0], G[j][1], h, l);
-                *reinterpret_cast<uint32_t*>(sGh + g8 * LMS + a * SGS + sn) = h;
-                *reinterpret_cast<uint32_t*>(sGl + g8 * LMS + a * SGS + sn) = l;
-            }
-            if (g8 + 8 < NLM) {
-                split(G[j][2], G[j][3], h, l);
-                *reinterpret_cast<uint32_t*>(sGh + (g8 + 8) * LMS + a * SGS + sn) = h;
-                *reinterpret_cast<uint32_t*>(sGl + (g8 + 8) * LMS + a * SGS + sn) = l;
+            for (int j = 0; j < NTS; ++j) {
+                const int sn = 8 * j + 2 * t4;
+                uint32_t h, l;
+                if (g8 < NLM) {
+                    split(G[j][0], G[j][1], h, l);
+                    *reinterpret_cast<uint32_t*>(sGh + g8 * LMS + a * SGS + sn) = h;
+                    *reinterpret_cast<uint32_t*>(sGl + g8 * LMS + a * SGS + sn) = l;
+                }
+                if (g8 + 8 < NLM) {
+                    split(G[j][2], G[j][3], h, l);
+                    *reinterpret_cast<uint32_t*>(sGh + (g8 + 8) * LMS + a * SGS + sn) = h;
+                    *reinterpret_cast<uint32_t*>(sGl + (g8 + 8) * LMS + a * SGS + sn) = l;
+                }
             }
         }
     }
@@ -280,10 +340,10 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
         for (int ks = 0; ks < KSN; ++ks) {
             uint32_t ah[4], al[4];
             ldsm4(ah, sGh + lm * LMS + arow * SGS + 16 * ks + acol);
-            if (PREC >= 2) ldsm4(al, sGl + lm * LMS + arow * SGS + 16 * ks + acol);
-            const uint4* pb = w.C1[l] + ((size_t)(zt * KSN + ks) * CT) * 32 + lane;
+            if (PD >= 2) ldsm4(al, sGl + lm * LMS + arow * SGS + 16 * ks + acol);
+            const size_t pb = ((size_t)(zt * KSN + ks) * CT) * 32 + lane;
 #pragma unroll
-            for (int j = 0; j < CT; ++j) mma_w<PREC>(A[j], Ax[j], ah, al, __ldg(pb + j * 32));
+            for (int j = 0; j < CT; ++j) mma_w<PD>(A[j], Ax[j], ah, al, ldw<PD>(w.C1[l], pb + j * 32));
         }
         fin(A, Ax);
     };
@@ -295,9 +355,9 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
         for (int ks = 0; ks < kC / 16; ++ks) {
             uint32_t ah[4], al[4];
             frag(A[2 * ks], A[2 * ks + 1], ah, al);
-            const uint4* pb = w.WpT[l] + (size_t)ks * 4 * 32 + lane;
+            const size_t pb = (size_t)ks * 4 * 32 + lane;
 #pragma unroll
-            for (int j = 0; j < 4; ++j) mma_w<PREC>(P[j], Px[j], ah, al, __ldg(pb + j * 32));
+            for (int j = 0; j < 4; ++j) mma_w<PD>(P[j], Px[j], ah, al, ldw<PD>(w.WpT[l], pb + j * 32));
         }
         fin(P, Px);
     };
@@ -341,13 +401,11 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
         }
 #pragma unroll
         for (int j = 0; j < DT; ++j) {
-            const int col = 8 * j + 2 * t4;
-            const float m0 = __ldg(w.mu + col), m1 = __ldg(w.mu + col + 1), s0 = __ldg(w.istd + col), s1 = __ldg(w.istd + col + 1);
             const float fa = j < CT ? F0 : F0 * F0, fb = j < CT ? F1 : F1 * F1;
-            xn[j][0] = (feat[j][0] * fa - m0) * s0;
-            xn[j][1] = (feat[j][1] * fa - m1) * s1;
-            xn[j][2] = (feat[j][2] * fb - m0) * s0;
-            xn[j][3] = (feat[j][3] * fb - m1) * s1;
+            xn[j][0] = feat[j][0] * fa;  // the normalisation is folded into W1f and alphaf
+            xn[j][1] = feat[j][1] * fa;
+            xn[j][2] = feat[j][2] * fb;
+            xn[j][3] = feat[j][3] * fb;
 #pragma unroll
             for (int e = 0; e < 4; ++e) slot[(j * 4 + e) * 32 + lane] = feat[j][e];  // raw features, for dE/dF
         }
@@ -362,9 +420,9 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
         for (int ks = 0; ks < DK; ++ks) {
             uint32_t ah[4], al[4];
             frag(xn[2 * ks], xn[2 * ks + 1], ah, al);
-            const uint4* pb = w.W1T + (size_t)ks * 8 * 32 + lane;
+            const size_t pb = (size_t)ks * 8 * 32 + lane;
 #pragma unroll
-            for (int j = 0; j < 8; ++j) mma_w<PREC>(z[j], zx[j], ah, al, __ldg(pb + j * 32));
+            for (int j = 0; j < 8; ++j) mma_w<PD>(z[j], zx[j], ah, al, ldw<PD>(w.W1T, pb + j * 32));
         }
         fin(z, zx);
         const float* alp = w.alpha + zt * kH;
@@ -403,17 +461,14 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
         for (int ks = 0; ks < kH / 16; ++ks) {
             uint32_t ah[4], al[4];
             frag(zb[2 * ks], zb[2 * ks + 1], ah, al);
-            const uint4* pb = w.W1 + (size_t)ks * DT * 32 + lane;
+            const size_t pb = (size_t)ks * DT * 32 + lane;
 #pragma unroll
-            for (int j = 0; j < DT; ++j) mma_w<PREC>(xb[j], xbx[j], ah, al, __ldg(pb + j * 32));
+            for (int j = 0; j < DT; ++j) mma_w<PD>(xb[j], xbx[j], ah, al, ldw<PD>(w.W1, pb + j * 32));
         }
-        fin(xb, xbx);
+        fin(xb, xbx);  // dE/dX (W1f carries istd)
         float fb0 = 0.0f, fb1 = 0.0f;
 #pragma unroll
         for (int j = 0; j < DT; ++j) {
-            const int col = 8 * j + 2 * t4;
-            const float s0 = __ldg(w.istd + col), s1 = __ldg(w.istd + col + 1);
-            xb[j][0] *= s0; xb[j][1] *= s1; xb[j][2] *= s0; xb[j][3] *= s1;
             const float ka = j < CT ? 1.0f : 2.0f * F0, kb = j < CT ? 1.0f : 2.0f * F1;
             const float* fs = slot + (j * 4) * 32 + lane;
             fb0 += ka * (fs[0] * xb[j][0] + fs[32] * xb[j][1]);
@@ -461,9 +516,9 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
             for (int ks = 0; ks < kNP / 16; ++ks) {
                 uint32_t ah[4], al[4];
                 frag(PB[2 * ks], PB[2 * ks + 1], ah, al);
-                const uint4* pb = w.Wp[l] + (size_t)ks * CT * 32 + lane;
+                const size_t pb = (size_t)ks * CT * 32 + lane;
 #pragma unroll
-                for (int j = 0; j < CT; ++j) mma_w<PREC>(Ab[j], abx[j], ah, al, __ldg(pb + j * 32));
+                for (int j = 0; j < CT; ++j) mma_w<PD>(Ab[j], abx[j], ah, al, ldw<PD>(w.Wp[l], pb + j * 32));
             }
             fin(Ab, abx);
         }
@@ -479,9 +534,9 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
         for (int ks = 0; ks < kC / 16; ++ks) {
             uint32_t ah[4], al[4];
             frag(Ab[2 * ks], Ab[2 * ks + 1], ah, al);
-            const uint4* pb = w.C1T[l] + ((size_t)(zt * (kC / 16) + ks) * NTS) * 32 + lane;
+            const size_t pb = ((size_t)(zt * (kC / 16) + ks) * NTS) * 32 + lane;
 #pragma unroll
-            for (int j = 0; j < NTS; ++j) mma_w<PREC>(gb[j], gbx[j], ah, al, __ldg(pb + j * 32));
+            for (int j = 0; j < NTS; ++j) mma_w<PD>(gb[j], gbx[j], ah, al, ldw<PD>(w.C1T[l], pb + j * 32));
         }
         fin(gb, gbx);
         __syncwarp();  // every lane's ldmatrix of G_lm is done before dG_lm replaces it
@@ -501,13 +556,20 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
 
     // ============================================================ edges again: g_e = dE / dvec_e
     constexpr int NTL = NLM <= 8 ? 1 : 2;
-    for (int a = 0; a < 16; ++a) {
-        const int i = ta[a];
-        if (i < 0) continue;
-        const int e0 = row[i], e1 = row[i + 1];
-        for (int c0 = e0; c0 < e1; c0 += 32) {
-            const int ne = min(32, e1 - c0);
-            int s = -1;
+    {
+        int ca, cc, ce;
+        first(ca, cc, ce);
+        EIn cur;
+        load(ca, cc, ce, cur);
+        while (ca < 16) {
+            const int a = ca, ne = min(32, ce - cc), c0 = cc;
+            int na = ca, nc = cc + 32, nce = ce;
+            seek(na, nc, nce);
+            EIn nxt;
+            load(na, nc, nce, nxt);  // in flight while this chunk's products run
+            // one geometry evaluation per edge: Y and phi staged, grad Y, phi' and u kept for the force
+            EdgeGeo<float> geo;
+            const int s = lane < ne ? cur.s : -1;
             {
                 float Y[16], phi[kMaxNB];
 #pragma unroll
@@ -515,8 +577,12 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
 #pragma unroll
                 for (int k = 0; k < kMaxNB; ++k) phi[k] = 0.0f;
                 if (lane < ne) {
-                    edge_basis<L>(vec, c0 + lane, w.rc, w.warp, Y, phi);
-                    s = zsp[snd[c0 + lane]];
+                    const float v3[3] = {cur.x, cur.y, cur.z};
+                    edge_geo<float>(v3, w.rc, w.warp, kNB, L, true, geo);
+#pragma unroll
+                    for (int k = 0; k < NLM; ++k) Y[k] = geo.Y[k];
+#pragma unroll
+                    for (int k = 0; k < kNB; ++k) phi[k] = geo.phi[k];
                 }
                 stage_edge<L, S>(st, lane, Y, phi, s);
             }
@@ -531,27 +597,27 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                 for (int ks = 0; ks < KSN; ++ks) {
                     uint32_t ah[4], al[4], bh[4], bl[4] = {0u, 0u, 0u, 0u};
                     ldsm4(ah, st.fh(ea) + 16 * ks + acol);
-                    if (PREC >= 2) ldsm4(al, st.fl(ea) + 16 * ks + acol);
+                    if (PE >= 2) ldsm4(al, st.fl(ea) + 16 * ks + acol);
                     const int lmb = r8 + 8 * (mat >> 1), snb = 16 * ks + 8 * (mat & 1);
                     ldsm4(bh, lmb < NLM ? sGh + lmb * LMS + a * SGS + snb : sZero);
-                    if (PREC >= 3) ldsm4(bl, lmb < NLM ? sGl + lmb * LMS + a * SGS + snb : sZero);
-                    mma_p<PREC>(T1[0], T1x[0], ah, al, bh[0], bh[1], bl[0], bl[1]);
-                    if (NTL == 2) mma_p<PREC>(T1[NTL - 1], T1x[NTL - 1], ah, al, bh[2], bh[3], bl[2], bl[3]);
+                    if (PE >= 3) ldsm4(bl, lmb < NLM ? sGl + lmb * LMS + a * SGS + snb : sZero);
+                    mma_p<PE>(T1[0], T1x[0], ah, al, bh[0], bh[1], bl[0], bl[1]);
+                    if (NTL == 2) mma_p<PE>(T1[NTL - 1], T1x[NTL - 1], ah, al, bh[2], bh[3], bl[2], bl[3]);
                 }
                 // T2 = Y dG: K = lm (one k step)
                 {
                     uint32_t ah[4], al[4];
                     ldsm4(ah, st.yh(ea) + acol);
-                    if (PREC >= 2) ldsm4(al, st.yl(ea) + acol);
+                    if (PE >= 2) ldsm4(al, st.yl(ea) + acol);
                     const int lmb = r8 + 8 * (mat & 1);
 #pragma unroll
                     for (int jp = 0; jp < NTS / 2; ++jp) {
                         uint32_t bh[4], bl[4] = {0u, 0u, 0u, 0u};
                         const int snb = 16 * jp + 8 * (mat >> 1);
                         ldsm4t(bh, lmb < NLM ? sGh + lmb * LMS + a * SGS + snb : sZero);
-                        if (PREC >= 3) ldsm4t(bl, lmb < NLM ? sGl + lmb * LMS + a * SGS + snb : sZero);
-                        mma_p<PREC>(T2[2 * jp], T2x[2 * jp], ah, al, bh[0], bh[1], bl[0], bl[1]);
-                        mma_p<PREC>(T2[2 * jp + 1], T2x[2 * jp + 1], ah, al, bh[2], bh[3], bl[2], bl[3]);
+                        if (PE >= 3) ldsm4t(bl, lmb < NLM ? sGl + lmb * LMS + a * SGS + snb : sZero);
+                        mma_p<PE>(T2[2 * jp], T2x[2 * jp], ah, al, bh[0], bh[1], bl[0], bl[1]);
+                        mma_p<PE>(T2[2 * jp + 1], T2x[2 * jp + 1], ah, al, bh[2], bh[3], bl[2], bl[3]);
                     }
                 }
                 fin(T1, T1x);
@@ -573,8 +639,6 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
             __syncwarp();
             if (lane < ne) {
                 const int e = c0 + lane;
-                EdgeGeo<float> geo;
-                edge_geo<float>(vec + 3 * e, w.rc, w.warp, kNB, L, true, geo);
                 const float* tr = sT + lane * TS;
                 float gx = 0.0f, gy = 0.0f, gz = 0.0f, bs = 0.0f;
 #pragma unroll
@@ -590,6 +654,7 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                 g[3 * e + 2] = gz + bs * geo.u[2];
             }
             __syncwarp();
+            ca = na; cc = nc; ce = nce; cur = nxt;
         }
     }
 }

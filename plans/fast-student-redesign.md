@@ -238,6 +238,111 @@ recompute. Hence:
 - A GB300 adds an estimated 1.2-1.4x on the SIMT part and more on the tensor-core part; it is not needed for the
   target and not planned.
 
+## 9b. Engine kernels, measured (Colab A100-SXM4-40GB, 30 November 2026)
+
+All figures in ns per atom-step at ~330K atoms (water `valid.xyz` replicated 8 x 8 x 8, SrTiO3 10 x 10 x 10), one
+force pass (energy, forces; no list work), the screen's trainers paused (SIGSTOP) while timing. Same weights in
+every row of a shape; float32. `--bench` of `src/train/loupt/loupt.cu`.
+
+**Unfused trainer path** (cuBLAS GEMMs and element-wise kernels, memory-bound; not an engine estimate), one layer,
+C 32, H 64: water r_c 3.6 / 4.0 / 4.5: 70.4 / 85.1 / 107.1 (G alone 22.8 / 31.5 / 47); SrTiO3 r_c 4.6 lmax 2 / 3:
+99.0 / 230.3.
+
+**Fused SIMT kernel `kf_l1`** (one warp per atom, every stage in shared memory and registers; float64 check against
+the unfused path 6e-15 to 3e-14, float32 4e-6 to 1.5e-5 on forces up to 30 eV/A):
+
+| shape | fz1 (stack frames) | fz2 (loops unrolled) |
+| --- | ---: | ---: |
+| water r_c 3.6, C 32 | 58.9 | 41.4 |
+| water r_c 4.0, C 32 | 49.9 | 43.8 |
+| water r_c 4.5, C 32 | | 51.2 |
+| water r_c 4.0, C 32, nu3 8 | 63.5 | 54.9 |
+| water r_c 4.0, C 64 | 82.3 | 72.9 |
+| SrTiO3 r_c 4.6, lmax 2, C 32 | 72.0 | 83.6 |
+| SrTiO3 r_c 4.6, lmax 3, C 32 | 141.3 | 125.5 |
+
+ncu (fz2, water r_c 4.0 C 32): 168 registers, theoretical occupancy 18.75%, issue slots 54% busy, IPC 2.15, local
+spills left (5.1M requests); SrTiO3 lmax 3: issue 29% busy, stalls on instruction fetch (the unrolled code misses the
+instruction cache). Even at full issue the SIMT form stays near 17 ns: the SIMT route is closed, as section 9's
+count said.
+
+**Tensor-core kernel `kt_l1` v1** (`src/train/loupt/loupt_tc.cuh`, commit 01a730a; fz3): a warp per tile of 16
+same-species atoms, FP16 m16n8k16 products split hi + lo. Against the unfused float32 pass on the same weights:
+precision 3 (HH + LH + HL) forces rms diff / rms F 5e-7 to 1.2e-6 on every shape (water lmax 1-3, soft norm off,
+ZBL switch edges, SrTiO3 lmax 2-3); precision 2 and 1 5e-4 to 2.8e-3 (energy 1e-4 to 1e-3 eV/atom), so only
+precision 3 passes a 3x gate. Kernel time, precision 3 / 1:
+
+| shape | unfused pass | `kf_l1` | `kt_l1` p3 | `kt_l1` p1 |
+| --- | ---: | ---: | ---: | ---: |
+| water r_c 3.6, lmax 2 | 63.4 | 34.7 | 8.77 | 7.61 |
+| water r_c 4.0, lmax 2 | 75.4 | 34.9 | 9.65 | 8.14 |
+| water r_c 4.5, lmax 2 | 93.0 | 39.8 | 14.35 | 12.55 |
+| water r_c 4.0, lmax 1 | 51.9 | 21.1 | 7.00 | 5.39 |
+| water r_c 4.0, lmax 3 | 157.7 | 63.3 | 22.81 | 16.07 |
+| SrTiO3 r_c 4.0, lmax 2 | 69.8 | 42.6 | 17.88 | 14.39 |
+| SrTiO3 r_c 4.6, lmax 2 | 87.3 | 74.0 | 19.82 | 16.26 |
+| SrTiO3 r_c 4.6, lmax 3 | 210.4 | 115.7 | 41.72 | 34.30 |
+
+(The bench's force assembly and frame reduction add 8-10 ns, almost all of it the frame reduction in one 256-thread
+block over 330K atoms: a bench artefact, timed apart from round 4 on.)
+
+ncu (water r_c 4.0, precision 3): 1,740 warp instructions per atom, IPC 1.24, 255 registers with spills,
+theoretical occupancy 12.5% (2 blocks of 4 warps by registers and by shared memory), no eligible warp in 69% of
+cycles; FP32 instructions 45% of all (the hi / lo splits and the per-edge geometry). By count the MMAs alone take
+~104 per atom at precision 3, about 210 SM-cycles (1.4 ns on the A100): the remaining 8 ns is SIMT work and latency.
+Precision 1 saves only 15%: the products are not the bottleneck yet.
+
+Regression found on the way: unrolling `k_edge_G`'s loops (both modes in one kernel) slowed the trainer's G pass
+2.5x (31.5 -> 80.5 ns, water r_c 4.0); the mode is now a template parameter (fz3 measures it, and the trainer's
+epoch time old against new).
+
+**`kt_l1` v2** (round fz4, 30 November 18:01 local; same A100, screen held): W1 folded with the feature scale
+(`W1f = W1 istd`, `alphaf = alpha - W1f mu`), the per-edge geometry evaluated once in the backward pass, the next
+edge's vector prefetched, and a precision split in two: `PE` for the edge products (G, T1, T2) and `PD` for the dense
+products (C1, Wp, W1). `PD 2` (HH + LH) is exact when the weights are FP16 numbers: the bench rounds them at export
+(W1 as `W1 istd`) and checks against the float32 pass on the rounded weights. 192-220 registers, no spills at lmax 2.
+Kernel time; then the bench's separate force assembly (reverse-edge gather, `k_force_assemble`):
+
+| shape | v1 p3 | v2 PE 3 PD 3 | v2 PE 3 PD 2 | v2 PE 1 PD 1 | assembly |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| water r_c 3.6, lmax 2 | 8.77 | 6.20 | 5.81 | 5.03 | 2.21 |
+| water r_c 4.0, lmax 2 | 9.62 | 6.61 | 6.25 | 5.32 | 4.18 |
+| water r_c 4.5, lmax 2 | 14.35 | 9.51 | 8.84 | 7.96 | 6.88 |
+| water r_c 4.0, lmax 1 | 7.00 | 4.83 | 3.88 | 3.28 | 4.20 |
+| water r_c 4.0, lmax 3 | 22.81 | 17.86 | 16.69 | 11.30 | 4.19 |
+| SrTiO3 r_c 4.6, lmax 2 | 19.82 | 15.18 | 14.21 | 11.46 | 5.18 |
+| SrTiO3 r_c 4.6, lmax 3 | 41.72 | 33.72 | 32.10 | 25.51 | 5.17 |
+
+A repeat of the water r_c 4.0 rows (ABAB) read the same to 0.01 ns. Accuracy against float32 (on the rounded weights
+for PD 2): PE 3 forces rms diff / rms F 5e-7 to 1.2e-6, mean signed diff -6e-7 to -2e-6 (no accumulation bias), energy
+< 6e-7 eV/atom; PE 1 1e-3 to 3e-3, mean signed up to -3e-3, so PE 1 stays out. The frame reduction (4.5 ns) is the
+bench's one-block kernel and not an engine cost.
+
+ncu v2 (water r_c 4.0, PE 3 PD 2): 1,592 warp instructions per atom (v1 1,740), IPC 1.70 (v1 1.24), issue slots 42%
+busy, 192 registers, theoretical occupancy 12.5% (2 blocks of 4 warps, by registers and by shared memory), top stall
+"wait" 34%. By source line: the lo half of the hi / lo split 10.6% of instructions (6.6% of stalls), its partner
+`fin` (lo products scaled back) 5.6%, FP16 conversions about 11%, gY through dual numbers 4.3%, the edge cursor's
+shuffles 1.8% (3.2% of stalls), and the prefetched species load 4.1% of stalls.
+
+What this says: the kernel is down to 5.8-6.3 ns at water lmax 2, but the force assembly now costs 2.2-6.9 ns beside
+it, a gather of 27-38 reverse edges per atom that is latency-bound (the bytes alone are ~0.4 ns). Next, in this
+order: (1) forces assembled inside the kernel (sender force by `red.global.add`, receiver force summed in the warp,
+virial and energy reduced in the warp), (2) fewer split instructions (split once per staged value, fuse `fin` into
+the epilogue), (3) occupancy (swizzled shared memory without padding, 2 warps per block, <= 192 registers), (4)
+analytic gY instead of dual numbers.
+
+**Trainer phase times** (`--phase-times`, water r_c 4.0 C 32 H 64, 10 epochs of 135 steps, A100, ms per step):
+
+| layer 2 | forward | reverse forces | tangent | reverse params | optimiser | total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| none | 0.11 | 0.17 | 0.50 | 0.31 | 0.14 | 1.33 (0.18 s/epoch) |
+| B2-S | 0.24 | 0.32 | 0.64 | 0.56 | 0.44 | 2.30 (0.31 s/epoch) |
+| B2-E | 0.59 | 0.97 | 1.03 | 1.61 | 1.00 | 5.30 (0.72 s/epoch) |
+
+ncu census of 600 trainer launches: `k_edge_G` in tangent mode costs 472 us per launch against 231 us in the sm1
+build (the unrolled accumulation over `kMaxLM x kMaxNB` shared atomics), 28% of the step; `k_species_colsum` 77 us per
+launch is next. Both are trainer work for the next round.
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
