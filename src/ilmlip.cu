@@ -691,6 +691,10 @@ static bool ilmlip_cur_dev_big() {
 #ifndef LOUP_P19_RUNS
 #define LOUP_P19_RUNS 1
 #endif
+// p39: the 16-lane sum-swap kernel's contraction (loads first, float4 G rows) and subwarp buffers 16 banks apart
+#ifndef LOUP_P39_SS16
+#define LOUP_P39_SS16 1
+#endif
 // p37: the sum-swap contraction's (sender species, basis) pairs split evenly over the lane groups (S_MAX >= 3)
 #ifndef LOUP_P37_SS
 #define LOUP_P37_SS 1
@@ -1537,14 +1541,24 @@ __global__ void __launch_bounds__(128, (LMAX == 3 && S_MAX >= 4) ? 5 : 6) ilmlip
     constexpr int Y4_CNT = L2_F4 ? 2 : 4;
     constexpr int N_MG = L2_F4 ? 4 : 8;
 
+    // p39 (cc 8.0 / 9.0): G rows 16-byte aligned (stride S_MAX * 8 + 4) and each subwarp's buffer padded to 16
+    // words mod 32, so the two subwarps of a warp read different banks
+    constexpr bool kP39 = LOUP_ON_BIG && LOUP_P39_SS16;
+    constexpr int kS16GS = kP39 ? (S_MAX * NB + 4) : (S_MAX * NB + 1);
+    constexpr int kS16EW = BATCH * Y4_CNT * 4 + BATCH * NB_STRIDE + BATCH;
+    constexpr int kS16GW = N_SH * kS16GS;
+    constexpr int kS16B = (kS16EW > kS16GW) ? kS16EW : kS16GW;
+    constexpr int kS16W = kP39 ? (kS16B + ((48 - kS16B % 32) % 32)) : 1;
     union SubWarpBuf {
         struct {
             float4 Y4[BATCH][Y4_CNT];
             float  g[BATCH][NB_STRIDE];
             int    zj[BATCH];
         } e;
-        float G[N_SH][S_MAX * NB + 1];
+        float G[N_SH][kS16GS];
+        float pad_[kS16W];
     };
+    static_assert(!kP39 || (sizeof(SubWarpBuf) / 4) % 32 == 16, "p39: subwarp buffers 16 banks apart");
     __shared__ SubWarpBuf s_wb[8];
 
     const int sid = threadIdx.x >> 4;
@@ -1722,9 +1736,41 @@ __global__ void __launch_bounds__(128, (LMAX == 3 && S_MAX >= 4) ? 5 : 6) ilmlip
     const float* C1_zi = C1p + (int64_t)z_i * S * NB * kC1Pad;
     const int nl0 = n_l.v[0], nl1 = n_l.v[1], nl2 = n_l.v[2], nl3 = n_l.v[3];
     const int off1 = l1_off.v[1], off2 = l1_off.v[2], off3 = l1_off.v[3];
+    // p39: column col's sums for the M rows of G from m0: every sender species' NB C1 values loaded first, then
+    // per species and row the FMAs in basis order with G as float4 (the old loops' terms in their order)
+    auto p39_blk = [&](auto& acc, int m0, int col) {
+        constexpr int M = (int)(sizeof(acc) / sizeof(float));
+        float cv[S_MAX][NB];
+        #pragma unroll
+        for (int zj = 0; zj < S_MAX; ++zj) {
+            const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + col;
+            #pragma unroll
+            for (int k = 0; k < NB; ++k) cv[zj][k] = (zj < S) ? __ldg(Cz + k * kC1Pad) : 0.0f;
+        }
+        #pragma unroll
+        for (int zj = 0; zj < S_MAX; ++zj) {
+            if (zj < S) {
+                #pragma unroll
+                for (int m = 0; m < M; ++m) {
+                    #pragma unroll
+                    for (int k4 = 0; k4 < NB; k4 += 4) {
+                        const float4 g = *reinterpret_cast<const float4*>(&s_wb[sid].G[m0 + m][zj * NB + k4]);
+                        acc[m] = fmaf(cv[zj][k4 + 0], g.x, acc[m]);
+                        acc[m] = fmaf(cv[zj][k4 + 1], g.y, acc[m]);
+                        acc[m] = fmaf(cv[zj][k4 + 2], g.z, acc[m]);
+                        acc[m] = fmaf(cv[zj][k4 + 3], g.w, acc[m]);
+                    }
+                }
+            }
+        }
+    };
 
     float acc0 = 0.0f, acc0_hi = 0.0f;
-    if (slane < nl0) {
+    if (kP39 && slane < nl0) {
+        float a[1] = {0.0f};
+        p39_blk(a, 0, slane);
+        acc0 = a[0];
+    } else if (slane < nl0) {
         for (int zj = 0; zj < S; ++zj) {
             const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + slane;
             const float* G0 = &s_wb[sid].G[0][zj * NB];
@@ -1743,7 +1789,11 @@ __global__ void __launch_bounds__(128, (LMAX == 3 && S_MAX >= 4) ? 5 : 6) ilmlip
 
     float acc1_0 = 0.0f, acc1_1 = 0.0f, acc1_2 = 0.0f;
     float acc1h_0 = 0.0f, acc1h_1 = 0.0f, acc1h_2 = 0.0f;
-    if (slane < nl1) {
+    if (kP39 && slane < nl1) {
+        float a[3] = {0.0f, 0.0f, 0.0f};
+        p39_blk(a, 1, off1 + slane);
+        acc1_0 = a[0]; acc1_1 = a[1]; acc1_2 = a[2];
+    } else if (slane < nl1) {
         for (int zj = 0; zj < S; ++zj) {
             const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off1 + slane;
             const int base = zj * NB;
@@ -1756,7 +1806,11 @@ __global__ void __launch_bounds__(128, (LMAX == 3 && S_MAX >= 4) ? 5 : 6) ilmlip
             }
         }
     }
-    if (slane + 16 < nl1) {
+    if (kP39 && slane + 16 < nl1) {
+        float a[3] = {0.0f, 0.0f, 0.0f};
+        p39_blk(a, 1, off1 + slane + 16);
+        acc1h_0 = a[0]; acc1h_1 = a[1]; acc1h_2 = a[2];
+    } else if (slane + 16 < nl1) {
         for (int zj = 0; zj < S; ++zj) {
             const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off1 + (slane + 16);
             const int base = zj * NB;
@@ -1771,7 +1825,11 @@ __global__ void __launch_bounds__(128, (LMAX == 3 && S_MAX >= 4) ? 5 : 6) ilmlip
     }
 
     float acc2_0 = 0.0f, acc2_1 = 0.0f, acc2_2 = 0.0f, acc2_3 = 0.0f, acc2_4 = 0.0f;
-    if (slane < nl2) {
+    if (kP39 && slane < nl2) {
+        float a[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        p39_blk(a, 4, off2 + slane);
+        acc2_0 = a[0]; acc2_1 = a[1]; acc2_2 = a[2]; acc2_3 = a[3]; acc2_4 = a[4];
+    } else if (slane < nl2) {
         for (int zj = 0; zj < S; ++zj) {
             const float* Cz = C1_zi + (int64_t)zj * NB * kC1Pad + off2 + slane;
             const int base = zj * NB;
