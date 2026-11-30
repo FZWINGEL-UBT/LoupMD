@@ -602,7 +602,7 @@ struct Model {
     // reverse of layer 2's head and layer 1's head into Hb (assign); leaves mb = df2. dual: both halves and the head's
     // parameter gradients (u2, alpha2, W3)
     void l2_head_bwd(bool dual) {
-        const int W = o.H + D.D2f, rows = dual ? 2 * N : N, rpb = 256;
+        const int W = o.H + D.D2f, rows = dual ? 2 * N : N, rpb = 32;  // species column sums: N / 32 blocks (256 rows a block left 90% of the SMs idle)
         const size_t csm = (size_t)S * std::max(o.H, std::max(o.H2, o.Cm)) * sizeof(T);
         k_head_bwd<T><<<nblk((long)N * o.H2), 256, 0, st>>>(N, o.H2, scale, bz.p, par(iu2), dual ? al.p : bsw.p, dual ? be.p : nullptr,
                                                              H2b.p, dual ? 1 : 0, 0);
@@ -727,7 +727,7 @@ struct Model {
         const int ssn = S * S * o.nb;
         const int n2 = 2 * N;
         const size_t csm = (size_t)S * std::max(o.H, std::max(o.H2, o.Cm)) * sizeof(T);
-        const int rpb = 256;
+        const int rpb = 32;
         if (o.var >= 1) {
             l2_head_bwd(true);
             if (o.var == 1) {

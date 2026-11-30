@@ -219,6 +219,35 @@ __device__ __forceinline__ void edge_basis(float vx, float vy, float vz, float r
     radial<float>(r, rc, warp, kNB, phi, dphi);
 }
 
+// geometry of an edge for the backward: Y, the gradients dP of the homogeneous polynomials (grad Y = (dP - l Y u) / r,
+// applied after the contraction with T1: sum T1 grad Y = (sum T1 dP - u sum l T1 Y) / r), phi, phi', u, 1 / r
+struct GeoTc {
+    float ir, u[3];
+    float Y[16], dP[16][3];
+    float phi[kMaxNB], dphi[kMaxNB];
+};
+template <int L>
+__device__ __forceinline__ void edge_geo_tc(float vx, float vy, float vz, float rc, float warp, GeoTc& g) {
+    const float r = sqrtf(vx * vx + vy * vy + vz * vz);
+    g.ir = 1.0f / r;
+    g.u[0] = vx * g.ir; g.u[1] = vy * g.ir; g.u[2] = vz * g.ir;
+    Dn<float> X{g.u[0], {1.0f, 0.0f, 0.0f}}, Yv{g.u[1], {0.0f, 1.0f, 0.0f}}, Z{g.u[2], {0.0f, 0.0f, 1.0f}};
+    Dn<float> o[kMaxLM];
+    sh_poly<float, Dn<float>>(X, Yv, Z, L, o);
+#pragma unroll
+    for (int lm = 0; lm < (L + 1) * (L + 1); ++lm) {
+        g.Y[lm] = o[lm].v;
+        g.dP[lm][0] = o[lm].d[0]; g.dP[lm][1] = o[lm].d[1]; g.dP[lm][2] = o[lm].d[2];
+    }
+    radial<float>(r, rc, warp, kNB, g.phi, g.dphi);
+}
+// silu and its derivative from one fast exponential and reciprocal
+__device__ __forceinline__ void silu_fast(float x, float& s, float& d) {
+    const float sg = __fdividef(1.0f, 1.0f + __expf(-x));
+    s = x * sg;
+    d = sg * (1.0f + x * (1.0f - sg));
+}
+
 // an edge chunk's inputs, per lane: vector, sender species (s -1: no edge) and, for ASM 1, the sender
 struct EIn {
     float x, y, z;
@@ -462,13 +491,13 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                 const int h = 8 * j + 2 * t4 + c;
                 const float al_ = __ldg(alp + h), u_ = __ldg(uu + h);
                 const float za = z[j][c] + al_, zz = z[j][2 + c] + al_;
-                e0 += u_ * silu<float>(za);
-                e1 += u_ * silu<float>(zz);
-                float d1, d2;
-                silu_d<float>(za, d1, d2);
-                zb[j][c] = d1 * w.scale * sw0 * u_;
-                silu_d<float>(zz, d1, d2);
-                zb[j][2 + c] = d1 * w.scale * sw1 * u_;
+                float sa, da, sz, dz;
+                silu_fast(za, sa, da);
+                silu_fast(zz, sz, dz);
+                e0 += u_ * sa;
+                e1 += u_ * sz;
+                zb[j][c] = da * w.scale * sw0 * u_;
+                zb[j][2 + c] = dz * w.scale * sw1 * u_;
             }
         e0 += __shfl_xor_sync(0xffffffffu, e0, 1); e0 += __shfl_xor_sync(0xffffffffu, e0, 2);
         e1 += __shfl_xor_sync(0xffffffffu, e1, 1); e1 += __shfl_xor_sync(0xffffffffu, e1, 2);
@@ -593,8 +622,8 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
             seek(na, nc, nce);
             EIn nxt;
             load(na, nc, nce, nxt);  // in flight while this chunk's products run
-            // one geometry evaluation per edge: Y and phi staged, grad Y, phi' and u kept for the force
-            EdgeGeo<float> geo;
+            // one geometry evaluation per edge: Y and phi staged, dP, phi' and u kept for the force
+            GeoTc geo;
             const int s = lane < ne ? cur.s : -1;
             {
                 float Y[16], phi[kMaxNB];
@@ -603,8 +632,7 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
 #pragma unroll
                 for (int k = 0; k < kMaxNB; ++k) phi[k] = 0.0f;
                 if (lane < ne) {
-                    const float v3[3] = {cur.x, cur.y, cur.z};
-                    edge_geo<float>(v3, w.rc, w.warp, kNB, L, true, geo);
+                    edge_geo_tc<L>(cur.x, cur.y, cur.z, w.rc, w.warp, geo);
 #pragma unroll
                     for (int k = 0; k < NLM; ++k) Y[k] = geo.Y[k];
 #pragma unroll
@@ -666,18 +694,20 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
             float fx = 0.0f, fy = 0.0f, fz = 0.0f;
             if (lane < ne) {
                 const float* tr = sT + lane * TS;
-                float gx = 0.0f, gy = 0.0f, gz = 0.0f, bs = 0.0f;
+                float gx = 0.0f, gy = 0.0f, gz = 0.0f, sl = 0.0f, bs = 0.0f;
 #pragma unroll
                 for (int lm = 0; lm < NLM; ++lm) {
                     const float t = tr[lm];
-                    gx += t * geo.gY[lm][0]; gy += t * geo.gY[lm][1]; gz += t * geo.gY[lm][2];
+                    gx += t * geo.dP[lm][0]; gy += t * geo.dP[lm][1]; gz += t * geo.dP[lm][2];
+                    if (lm > 0) sl += (float)l_of<float>(lm) * t * geo.Y[lm];
                 }
                 const float* t2 = tr + 16 + 8 * s;
 #pragma unroll
                 for (int n = 0; n < kNB; ++n) bs += t2[n] * geo.dphi[n];
-                fx = gx + bs * geo.u[0];
-                fy = gy + bs * geo.u[1];
-                fz = gz + bs * geo.u[2];
+                const float cu = bs - geo.ir * sl;
+                fx = geo.ir * gx + cu * geo.u[0];
+                fy = geo.ir * gy + cu * geo.u[1];
+                fz = geo.ir * gz + cu * geo.u[2];
                 if constexpr (ASM == 0) {
                     const int e = c0 + lane;
                     g[3 * e + 0] = fx; g[3 * e + 1] = fy; g[3 * e + 2] = fz;
