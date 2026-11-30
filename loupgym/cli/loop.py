@@ -118,7 +118,7 @@ def _read_frames(paths, stratum):
 
 
 def _label(args) -> int:
-    from ..active.frames import frame_hash
+    from ..active.frames import frame_id
     from ..active.labellers.loupdft import DEFAULT_PYTHON, LoupDFTLabeller
     from ..active.protocol import Protocol
     from ..active.store import LabelStore
@@ -129,7 +129,7 @@ def _label(args) -> int:
                           loupdft_root=args.loupdft_root, command_prefix=shlex.split(args.prefix),
                           run_job=not args.write_only)
     frames = _read_frames(args.frames, args.stratum)
-    todo = [a for a in frames if store.get(frame_hash(a), lab.protocol_hash) is None]
+    todo = [a for a in frames if store.get(frame_id(a), lab.protocol_hash) is None]
     print(f"{len(frames)} frames, {len(frames) - len(todo)} already in the store under protocol "
           f"{lab.protocol_hash[:12]}, {len(todo)} to label")
     if not todo:

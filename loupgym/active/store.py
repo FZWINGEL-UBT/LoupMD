@@ -25,9 +25,24 @@ from typing import Iterable, Iterator
 import numpy as np
 from ase import Atoms
 
-from .frames import Prediction, frame_hash
+from .frames import Prediction
+from .frames import frame_id as _frame_id
 
 STATUSES = ("ok", "failed", "rejected")
+
+
+def _plain(x):
+    """``x`` with numpy scalars and arrays turned into Python numbers and lists, inside dicts, lists and tuples:
+    tags read back from extxyz are numpy scalars (``time`` comes back as ``int64``), which JSON refuses."""
+    if isinstance(x, dict):
+        return {str(k): _plain(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_plain(v) for v in x]
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    if isinstance(x, np.generic):
+        return x.item()
+    return x
 
 
 @dataclass
@@ -61,13 +76,13 @@ class LabelRecord:
         prov = {k: atoms.info[k] for k in ("trajectory_id", "stratum", "condition", "time") if k in atoms.info}
         prov.update(provenance or {})
         return cls(
-            frame_id=frame_hash(atoms), protocol_hash=protocol_hash, status=status,
+            frame_id=_frame_id(atoms), protocol_hash=protocol_hash, status=status,
             numbers=[int(z) for z in atoms.numbers], positions=lst(atoms.positions), cell=lst(atoms.cell.array),
             pbc=[bool(p) for p in atoms.pbc], energy=None if energy is None else float(energy), forces=lst(forces),
             stress=None if stress is None else lst(np.asarray(stress).reshape(3, 3)),
             energy_d3=None if energy_d3 is None else float(energy_d3), forces_d3=lst(forces_d3),
             stress_d3=None if stress_d3 is None else lst(np.asarray(stress_d3).reshape(3, 3)),
-            details=dict(details or {}), provenance=prov,
+            details=_plain(dict(details or {})), provenance=_plain(prov),
         )
 
     @property
@@ -105,7 +120,7 @@ class LabelRecord:
         return Prediction(e, f, s)
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), separators=(",", ":"), allow_nan=True)
+        return json.dumps(_plain(asdict(self)), separators=(",", ":"), allow_nan=True)
 
     @classmethod
     def from_json(cls, line: str) -> "LabelRecord":

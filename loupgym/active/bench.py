@@ -31,7 +31,7 @@ from typing import Callable, Sequence
 import numpy as np
 
 from .explore import PoolExplorer
-from .frames import atom_errors, force_rmse, frame_hash
+from .frames import atom_errors, force_rmse, frame_id
 from .labellers import ReplayLabeller
 from .loop import Campaign, LoopConfig
 from .protocol import Protocol
@@ -69,7 +69,7 @@ class BenchConfig:
 def twin_campaign(world: World, cfg: LoopConfig, *, log: Callable | None = None) -> Campaign:
     """A campaign over the twin's pool with labels revealed from its truth and the eval-set error as curve."""
     idx = world.index["pool"] + world.index["test"]
-    labeller = ReplayLabeller(TWIN_PROTOCOL, {frame_hash(world.frames[k]): world.truth_prediction(k) for k in idx})
+    labeller = ReplayLabeller(TWIN_PROTOCOL, {frame_id(world.frames[k]): world.truth_prediction(k) for k in idx})
     eval_frames = world.subset("eval")
     eval_ref = [world.truth_prediction(int(a.info["twin_index"])) for a in eval_frames]
 

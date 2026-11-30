@@ -150,6 +150,36 @@ def test_records_keep_d3_apart_and_can_give_labels_without_it(tmp_path):
     assert np.allclose(reference(back.to_atoms(without_d3=True)).forces, p.forces - fd3)
 
 
+def test_records_of_frames_read_back_from_extxyz_store_their_numpy_tags(tmp_path):
+    # the LoupDFT proof of 30 Nov 2026: extxyz gives "time" back as int64, and json.dumps refused the record;
+    # and an empty condition ("condition= time=7") was read back as the condition "time=7", without a time
+    from ase.io import read, write
+    write(tmp_path / "f.extxyz", [tag(_cell(), trajectory_id="t", time=7),
+                                  tag(_cell(1), trajectory_id="t", condition="T300", time=8)])
+    b = read(tmp_path / "f.extxyz", 1)
+    assert (b.info["condition"], b.info["time"]) == ("T300", 8)
+    a = read(tmp_path / "f.extxyz", 0)
+    assert "condition" not in a.info and isinstance(a.info["time"], np.integer) and a.info["time"] == 7
+    details = {"iterations": np.int64(13), "converged": np.bool_(True), "gap": np.float32(0.5),
+               "eig": np.array([1.0, 2.0]), "nested": {"k": (np.int32(2), 3)}}
+    rec = LabelRecord.from_atoms(a, "p", "ok", **_pred(a).__dict__, details=details)
+    store = LabelStore(tmp_path / "s")
+    assert store.add(rec)
+    back = LabelStore(tmp_path / "s").get(frame_id(a), "p")
+    assert back.provenance["time"] == 7 and back.to_atoms().info["time"] == 7
+    assert back.details == {"iterations": 13, "converged": True, "gap": 0.5, "eig": [1.0, 2.0],
+                            "nested": {"k": [2, 3]}}
+    # a tagged frame keeps its identity when its positions hash differently after a file round trip
+    c = _cell(2)
+    c.positions[0, 0] = 1.0000004
+    tag(c, trajectory_id="t", time=9)
+    c.positions[0, 0] = 1.0000006               # as if read back on the other side of the 1e-6 A grid's boundary
+    assert frame_hash(c) != c.info["frame_id"]
+    rc = LabelRecord.from_atoms(c, "p", "ok", **_pred(c).__dict__)
+    assert rc.frame_id == c.info["frame_id"] == frame_id(c)
+    assert store.add(rc) and LabelStore(tmp_path / "s").get(frame_id(c), "p") is not None
+
+
 # ---------------------------------------------------------------- labellers
 def test_function_labeller_retries_once_then_sets_a_frame_aside_and_rejects_bad_labels():
     frames = [tag(_cell(s), trajectory_id="t", time=s) for s in range(4)]

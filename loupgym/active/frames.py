@@ -44,18 +44,28 @@ def frame_hash(atoms: Atoms) -> str:
 
 def tag(atoms: Atoms, *, trajectory_id: str, stratum: str = "production", condition: str = "",
         time: int = 0) -> Atoms:
-    """Tag ``atoms`` in place (and return it): ``frame_id`` and the sampling tags."""
+    """Tag ``atoms`` in place (and return it): ``frame_id`` and the sampling tags. An empty ``condition`` is left
+    out: ASE's extxyz reader takes ``condition= time=3`` for the condition ``"time=3"`` and loses the time."""
     if stratum not in STRATA:
         raise ValueError(f"stratum {stratum!r}: expected one of {STRATA}")
+    if not str(trajectory_id):
+        raise ValueError("trajectory_id: expected a non-empty name")
     atoms.info["frame_id"] = frame_hash(atoms)
     atoms.info["trajectory_id"] = str(trajectory_id)
     atoms.info["stratum"] = stratum
-    atoms.info["condition"] = str(condition)
+    if str(condition):
+        atoms.info["condition"] = str(condition)
+    else:
+        atoms.info.pop("condition", None)
     atoms.info["time"] = int(time)
     return atoms
 
 
 def frame_id(atoms: Atoms) -> str:
+    """The frame's identity: its ``frame_id`` tag, else its hash. Records, jobs and the store key frames by this.
+    The tag survives a file round trip where the hash need not: extxyz writes positions to 8 decimals, and a
+    coordinate within 5e-9 A of a rounding boundary of the hash's 1e-6 A grid hashes differently afterwards
+    (23 of 50 rattled 32-atom cells on 30 Nov 2026). Tag again after moving atoms."""
     fid = atoms.info.get("frame_id")
     return str(fid) if fid else frame_hash(atoms)
 

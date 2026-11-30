@@ -22,7 +22,7 @@ from typing import Sequence
 import numpy as np
 from ase import Atoms
 
-from ..frames import frame_hash
+from ..frames import frame_id
 from ..protocol import Acceptance, Protocol
 from . import Labeller
 
@@ -76,7 +76,7 @@ class LoupDFTLabeller(Labeller):
         rows = []
         for i in ordered_for_restarts(frames):
             a = frames[i]
-            row = {"frame_id": frame_hash(a), "numbers": [int(z) for z in a.numbers],
+            row = {"frame_id": frame_id(a), "numbers": [int(z) for z in a.numbers],
                    "positions": a.positions.tolist(), "cell": a.cell.array.tolist(),
                    "pbc": [bool(p) for p in a.pbc], "trajectory_id": a.info.get("trajectory_id"),
                    "time": int(a.info.get("time", 0)), "vacuum": bool(a.info.get("vacuum", False))}
@@ -121,7 +121,7 @@ class LoupDFTLabeller(Labeller):
             worker = json.loads(wpath.read_text())
         raw = []
         for a in frames:
-            r = lines.get(frame_hash(a))
+            r = lines.get(frame_id(a))
             if r is None:
                 raw.append({"ok": False, "details": {"errors": ["no result from the worker"], "tries": 0}})
                 continue

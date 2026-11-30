@@ -18,7 +18,7 @@ from typing import Callable, Mapping, Sequence
 import numpy as np
 from ase import Atoms
 
-from ..frames import Prediction, frame_hash, stratum
+from ..frames import Prediction, frame_id, stratum
 from ..protocol import Acceptance, Protocol, check_label
 from ..store import LabelRecord
 
@@ -118,12 +118,12 @@ class ReplayLabeller(Labeller):
     @classmethod
     def from_frames(cls, protocol: Protocol, frames: Sequence[Atoms], **kw) -> "ReplayLabeller":
         from ..frames import reference
-        return cls(protocol, {frame_hash(a): reference(a) for a in frames}, **kw)
+        return cls(protocol, {frame_id(a): reference(a) for a in frames}, **kw)
 
     def label(self, frames, *, provenance=None):
         raw = []
         for a in frames:
-            fid = frame_hash(a)
+            fid = frame_id(a)
             self.revealed.append(fid)
             hit = self.source.get(fid)
             if hit is None:
