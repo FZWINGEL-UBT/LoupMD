@@ -343,6 +343,56 @@ ncu census of 600 trainer launches: `k_edge_G` in tangent mode costs 472 us per 
 build (the unrolled accumulation over `kMaxLM x kMaxNB` shared atomics), 28% of the step; `k_species_colsum` 77 us per
 launch is next. Both are trainer work for the next round.
 
+**Forces assembled in the kernel** (round fz5, commit 86bc0fe): `ASM 1` adds g_e to the sender's force by global
+atomics and subtracts the chunk's sum (all edges of one receiver) from the receiver's by a warp sum and one atomic per
+component; the force array starts from the ZBL pair forces (a copy, counted in the kernel time) and the ZBL switch
+edges follow in a small atomic kernel. Same A100, screen held, ns/atom-step, PE 3 PD 2 on FP16 weights:
+
+| shape | kernel, g_e written | + gather | total | kernel, forces in it | saved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| water r_c 3.6, lmax 2 | 5.80 | 2.19 | 7.99 | 6.44 | 19% |
+| water r_c 4.0, lmax 2 | 6.26 | 4.19 | 10.45 | 7.01 | 33% |
+| water r_c 4.5, lmax 2 | 8.83 | 6.92 | 15.75 | 9.93 | 37% |
+| water r_c 4.0, lmax 1 | 3.87 | 4.20 | 8.07 | 4.39 | 46% |
+| water r_c 4.0, lmax 3 | 16.88 | 4.20 | 21.08 | 17.69 | 16% |
+| SrTiO3 r_c 4.6, lmax 2 | 14.16 | 5.17 | 19.33 | 15.55 | 20% |
+| SrTiO3 r_c 4.6, lmax 3 | 32.03 | 5.20 | 37.23 | 34.72 | 7% |
+
+Exact as before (rms diff / rms F 9e-7 to 1.4e-6; the atomics change the summation order). The atomics and the
+receiver sums cost 0.5-1.2 ns inside the kernel. ncu (water r_c 4.0): the receiver sums' shuffles take 4.6% of the
+stall samples, the prefetched species load 6.3%; the hi / lo split is still 21% of the instructions.
+
+**Trainer, rewritten `k_edge_G`** (staged edges, each lane owning its (lm, n) slots, no shared atomics; float64
+gradient checks pass): tangent phase 0.50 -> 0.19 ms per step (one layer), 1.03 -> 0.72 (B2-E); steps 1.33 -> 1.03
+(one layer), 2.30 -> 2.00 (B2-S), 5.30 -> 4.97 ms (B2-E). The screen's remaining 70 native runs moved to this
+trainer (`scr2`), one at a time: two trainers time-sliced on one GPU ran 2-5x slower each (B2-E at r_c 3.6 took
+3.9 s per epoch beside three other jobs against 0.7 s alone).
+
+**`kt_l1` v4** (round fz6, commit 2817e62): G and dG without padding, the 16-byte chunks XOR-swizzled (15.4 KB of
+shared memory per warp at lmax 2, S 2, was 20.3; 41 KB at lmax 3, S 3, was 50); blocks of 4 or 2 warps; PE 3 PD 1
+added. Kernel with the forces inside, PE 3 PD 2 on FP16 weights, ns/atom-step (v3 = fz5's binary, same round):
+
+| shape | v3, 4 warps | v4, 4 warps | v4, 2 warps | v4 PD 1, best |
+| --- | ---: | ---: | ---: | ---: |
+| water r_c 3.6, lmax 2 | 6.44 (fz5) | 6.53 | 6.63 | 5.90 |
+| water r_c 4.0, lmax 2 | 7.02 | 7.13 | 7.98 | 6.32 |
+| water r_c 4.5, lmax 2 | 9.93 (fz5) | 10.10 | 10.82 | 9.13 |
+| water r_c 3.6, lmax 1 | | 4.03 | 4.29 | 3.71 |
+| water r_c 4.0, lmax 1 | 4.39 (fz5) | 4.38 | 4.66 | 4.01 |
+| water r_c 4.0, lmax 3 | 17.69 (fz5) | 15.13 | 17.55 | 11.72 |
+| SrTiO3 r_c 4.0, lmax 2 | | 14.16 | 11.28 | 9.43 |
+| SrTiO3 r_c 4.6, lmax 2 | 15.55 (fz5) | 15.70 | 12.93 | 10.72 |
+| SrTiO3 r_c 4.6, lmax 3 | 34.72 (fz5) | 22.17 | 21.82 | 17.10 |
+
+PD 1 (FP16 activations on FP16 weights): forces rel 4e-4 to 7e-4 against float32, mean signed -8e-5 to 6e-5 (no
+coherent shrink), energy 5e-6 to 4e-5 eV/atom; 8-25% faster. Not exact, so it stays an option for the gate (its error
+is ~50x below the students' force error) and for NVE drift tests, not the default.
+
+Why two-warp blocks did not help water: at 192 registers a warp needs 6,144 of a sub-partition's 16,384 registers,
+so each of the four schedulers holds 2 warps, 8 per SM, whatever the block size (ncu: "Block Limit Registers 4" of 2
+warps). SrTiO3's larger per-warp shared memory (S 3) limited 4-warp blocks to one or two per SM, so there the 2-warp
+form gained 18-20%. v5 (146 registers) allows 3 warps per scheduler.
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),

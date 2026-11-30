@@ -1710,6 +1710,18 @@ static int run_bench(const Opts& o) {
                     fk2.push_back(a); fa2.push_back(b); fr2.push_back(c);
                 }
                 CK(cudaGetLastError());
+#ifdef LOUPT_TC_PROF
+                {
+                    unsigned long long pc[4];
+                    CK(cudaMemcpyFromSymbol(pc, tc::g_tc_prof, sizeof(pc)));
+                    const unsigned long long zero4[4] = {0, 0, 0, 0};
+                    CK(cudaMemcpyToSymbol(tc::g_tc_prof, zero4, sizeof(zero4)));
+                    const double tot = (double)(pc[0] + pc[1] + pc[2] + pc[3]);
+                    std::printf("tc phases pe%d pd%d asm%d nw%d (warp cycles): edges->G %.1f%%, dense fwd %.1f%%, dense rev %.1f%%, "
+                                "edges again %.1f%%; %.0f cycles per tile\n", v.pe, v.pd, v.asmb, v.nw, 100 * pc[0] / tot, 100 * pc[1] / tot,
+                                100 * pc[2] / tot, 100 * pc[3] / tot, tot / std::max<double>(1.0, (double)ntile * (5 + fk2.size() + 1)));
+                }
+#endif
                 const double frel = std::sqrt(fs / std::max(fr, 1e-300)), fmean = fsg / std::max<size_t>(Ft.size(), 1);
                 std::printf("tc pe%d pd%d%s%s nw%d: kernel %.3f ns/atom-step, assemble %.3f, reduce (one block) %.3f; forces max |diff| %.3e, rms "
                             "diff / rms F %.3e, mean signed diff %.2e; energy |diff| / atom %.3e; %d tiles, smem %zu B per block; %zu steps\n",

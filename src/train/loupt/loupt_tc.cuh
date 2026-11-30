@@ -75,6 +75,20 @@ inline void pack_b_hi(const float* B, int Kr, int Nr, int ldb, int KP, int NP_, 
     pack_b(B, Kr, Nr, ldb, KP, NP_, t);
     for (const uint4& v : t) out.push_back(make_uint2(v.x, v.y));
 }
+// -DLOUPT_TC_PROF: per-phase SM cycles summed over warps (lane 0 of each warp): edges -> G, dense forward, dense
+// reverse, edges again. A diagnostic build only (the clock reads and atomics perturb the timing).
+#ifdef LOUPT_TC_PROF
+__device__ unsigned long long g_tc_prof[4];
+#define LOUPT_TCP(k)                                                                            \
+    if (lane == 0) {                                                                            \
+        const long long t_ = clock64();                                                         \
+        atomicAdd(&g_tc_prof[k], (unsigned long long)(t_ - tp_));                               \
+        tp_ = t_;                                                                               \
+    }
+#else
+#define LOUPT_TCP(k)
+#endif
+
 // sender species per edge (a list build would write it beside the senders)
 __global__ void k_esp(int E, const int* __restrict__ snd, const int* __restrict__ zsp, int* __restrict__ esp) {
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
@@ -281,6 +295,9 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
     const int lane = threadIdx.x & 31, wid = threadIdx.x >> 5;
     const int tile = blockIdx.x * NW + wid;
     if (tile >= ntile) return;
+#ifdef LOUPT_TC_PROF
+    long long tp_ = clock64();
+#endif
     __half* sGh = reinterpret_cast<__half*>(smem_raw) + (size_t)wid * Sh::PER_WARP_H;
     __half* sGl = sGh + Sh::G_H;
     const Stg<L, S> st{sGl + Sh::G_H};
@@ -382,6 +399,7 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
         }
     }
     __syncwarp();
+    LOUPT_TCP(0)
 
     // ============================================================ dense forward, rows = the tile's atoms (g8, g8 + 8)
     const int ia0 = ta[g8], ia1 = ta[g8 + 8];
@@ -506,6 +524,7 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
             if (ia1 >= 0) Eml[ia1] = w.scale * e1;
         }
     }
+    LOUPT_TCP(1)
     // ============================================================ reverse: Xb = Zb W1, times istd; dE/dF; Xb scaled into the slots
     float qa, qbb;  // 2 qb / DA per row
     {
@@ -608,6 +627,7 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
         }
     }
     __syncwarp();
+    LOUPT_TCP(2)
 
     // ============================================================ edges again: g_e = dE / dvec_e
     constexpr int NTL = NLM <= 8 ? 1 : 2;
@@ -733,6 +753,7 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
             ca = na; cc = nc; ce = nce; cur = nxt;
         }
     }
+    LOUPT_TCP(3)
 }
 
 }  // namespace tc
