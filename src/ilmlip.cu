@@ -695,7 +695,7 @@ static bool ilmlip_cur_dev_big() {
 #ifndef LOUP_P39_SS16
 #define LOUP_P39_SS16 1
 #endif
-// p37: the sum-swap contraction's (sender species, basis) pairs split evenly over the lane groups (S_MAX >= 3)
+// p37: the sum-swap contraction's (sender species, basis) pairs split evenly over the lane groups (S_MAX == 3, p42)
 #ifndef LOUP_P37_SS
 #define LOUP_P37_SS 1
 #endif
@@ -740,7 +740,8 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_edge_fwd_sumswap_kernel(
     constexpr int N_MG = L2_F4 ? (8 / M_LANES) : (16 / M_LANES);
     constexpr int ACC_N = L3_NB12_EXACT ? 6 : N_MG;
     // p37: G's row stride (16-byte aligned rows with p37 at NB 8 on cc 8.0 / 9.0)
-    constexpr bool kP37 = LOUP_ON_BIG && LOUP_P37_SS && S_MAX >= 3;
+    // p42: only at S_MAX == 3 (with four species each half warp already took two; s21: +6% at S_MAX 4)
+    constexpr bool kP37 = LOUP_ON_BIG && LOUP_P37_SS && S_MAX == 3;
     constexpr bool kP37V = kP37 && LOUP_P37_GS && NB == 8;
     constexpr int kSsGS = kP37V ? (S_MAX * NB + 4) : (S_MAX * NB + 1);
 
