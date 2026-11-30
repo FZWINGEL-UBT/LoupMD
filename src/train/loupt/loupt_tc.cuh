@@ -754,17 +754,18 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                 }
             }
             if constexpr (ASM == 1) {
-#pragma unroll
-                for (int o = 16; o > 0; o >>= 1) {
-                    fx += __shfl_xor_sync(FULL, fx, o);
-                    fy += __shfl_xor_sync(FULL, fy, o);
-                    fz += __shfl_xor_sync(FULL, fz, o);
-                }
+                // the receiver's sum of (fx, fy, fz, 0) over the warp as a reduce-scatter: two values swapped across
+                // lane 16, one across lane 8, then three rounds; lanes 0, 8, 16 hold the x, y, z sums (6 shuffles, was 15)
+                const bool h16 = (lane & 16) != 0, h8 = (lane & 8) != 0;
+                const float p0 = __shfl_xor_sync(FULL, h16 ? fx : fz, 16);
+                const float p1 = __shfl_xor_sync(FULL, h16 ? fy : 0.0f, 16);
+                const float v0 = (h16 ? fz : fx) + p0, v1 = (h16 ? 0.0f : fy) + p1;
+                float v = (h8 ? v1 : v0) + __shfl_xor_sync(FULL, h8 ? v0 : v1, 8);
+                v += __shfl_xor_sync(FULL, v, 4);
+                v += __shfl_xor_sync(FULL, v, 2);
+                v += __shfl_xor_sync(FULL, v, 1);
                 const int ia = __shfl_sync(FULL, myi, a);
-                if (lane == 0) {
-                    float* fi = F + 3 * ia;
-                    atomicAdd(fi, -fx); atomicAdd(fi + 1, -fy); atomicAdd(fi + 2, -fz);
-                }
+                if ((lane & 7) == 0 && lane < 24) atomicAdd(F + 3 * ia + (lane >> 3), -v);
             }
             __syncwarp();
             ca = na; cc = nc; ce = nce; cur = nxt;
