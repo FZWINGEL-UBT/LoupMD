@@ -103,8 +103,24 @@ def teacher_strategy(n_frames: int, model: str) -> str:
     return "full"
 
 
+def reset_system(ff) -> None:
+    """Make ``ff.engine_for`` set the system again on its next call (the neighbour list and plans go).
+
+    An ILMLIP engine (the students' family) keeps the first cell it was given: called on a frame of another cell
+    with the same atoms, ``evaluate`` returned forces 200-1,050 meV/A RMS off a fresh engine's (M0, 30 November
+    2026; the generic family is not affected). Setting the system again gives the fresh engine's forces, so
+    every engine use here does that whenever the cell changes."""
+    if hasattr(ff, "_system"):
+        ff._system = None
+
+
+def _cell_key(a: Atoms):
+    return tuple(bool(p) for p in a.pbc), np.asarray(a.cell.array, dtype=np.float64).tobytes()
+
+
 class BundleModel:
-    """A ``.loup`` bundle as a model: ``predict`` through the engine (``loupgym.data.label_frames_with_teacher``)."""
+    """A ``.loup`` bundle as a model: ``predict`` through the engine (``loupgym.data.label_frames_with_teacher``),
+    with the system set again whenever the cell changes (``reset_system``)."""
 
     def __init__(self, bundle: str | Path, *, head: str | None = None, device: int = 0, forcefield=None):
         self.bundle = Path(bundle)
@@ -120,8 +136,14 @@ class BundleModel:
 
     def predict(self, frames):
         from ..data import label_frames_with_teacher
-        out = []
-        for a in label_frames_with_teacher(frames, self.forcefield(), per_atom=False):
+        ff = self.forcefield()
+        out, last = [], None
+        for raw in frames:
+            key = _cell_key(raw)
+            if key != last or not all(raw.pbc):        # a padded non-periodic frame gets a box of its own
+                reset_system(ff)
+            last = key
+            a = label_frames_with_teacher([raw], ff, per_atom=False)[0]
             s = a.info.get("REF_stress")
             out.append(Prediction(float(a.info["REF_energy"]), np.asarray(a.arrays["REF_forces"]),
                                   None if s is None else np.asarray(s).reshape(3, 3)))

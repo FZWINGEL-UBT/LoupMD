@@ -61,6 +61,8 @@ class EngineExplorer:
         else:
             import loupmd
             ff = loupmd.load(str(student), trusted=True, device=self.device)
+        from .teacher import reset_system
+        reset_system(ff)                         # each trajectory sets its system: a strained cell is a new cell
         return ff.engine_for(atoms, skin=self.skin)
 
     def __call__(self, round_: int, student) -> list[Atoms]:

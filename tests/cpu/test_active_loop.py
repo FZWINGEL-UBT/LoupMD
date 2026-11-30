@@ -224,6 +224,62 @@ class _WalkEngine:
         return self.pos.copy(), np.zeros_like(self.pos), np.zeros_like(self.pos), 0.0
 
 
+class _StickyCellEngine:
+    """Keeps the first cell it is given after ``set_system``, as the ILMLIP engine did in M0: its energy is that
+    cell's first length, so a stale cell shows."""
+
+    sets = 0
+
+    def __init__(self, bundle, device_id=0):
+        self.cell = None
+
+    def set_system(self, numbers, masses, skin=0.5):
+        self.cell = None
+        _StickyCellEngine.sets += 1
+
+    def evaluate(self, positions, cell, compute_stress=True):
+        if self.cell is None:
+            self.cell = np.array(cell, dtype=float)
+        pos = np.asarray(positions, dtype=float)
+        return float(self.cell[0, 0]), -1e-3 * pos, (np.eye(3) * 1e-3 if compute_stress else None)
+
+    def set_state(self, positions, velocities, cell):
+        self.pos = np.array(positions, dtype=float)
+        if self.cell is None:
+            self.cell = np.array(cell, dtype=float)
+
+    def run_langevin(self, n_steps, dt_fs=1.0, temp_k=300.0, friction_per_fs=0.01, seed=0):
+        pass
+
+    def get_state(self):
+        return self.pos.copy(), np.zeros_like(self.pos), np.zeros_like(self.pos), 0.0
+
+
+def test_student_engines_set_their_system_again_when_the_cell_changes(tmp_path):
+    import loupmd
+
+    from loupgym.active.teacher import BundleModel
+
+    ckpt = tmp_path / "s.model"
+    ckpt.write_bytes(b"never unpickled here")
+    ff = loupmd.load(str(ckpt), engine_factory=_StickyCellEngine, trusted=True, probe=lambda path: None,
+                     ensure_bundle=lambda path, numbers, **kw: path.with_name("s.loup"))
+    a = bulk("Cu", cubic=True)
+    b = a.copy()
+    b.set_cell(a.cell.array * 1.02, scale_atoms=True)
+    _StickyCellEngine.sets = 0
+    got = [p.energy for p in BundleModel("s.loup", forcefield=ff).predict([a, a, b, a])]
+    assert got == pytest.approx([a.cell[0, 0], a.cell[0, 0], b.cell[0, 0], a.cell[0, 0]])
+    assert _StickyCellEngine.sets == 3                      # not again for the second frame of the same cell
+    # the explorer: each trajectory sets its system, so the strained condition runs in its own cell
+    conds = [Condition("T300", trajectories=1, frames=1), Condition("strain", strain=1.02, trajectories=1, frames=1)]
+    _StickyCellEngine.sets = 0
+    model = BundleModel("s.loup", forcefield=ff)
+    frames = EngineExplorer([a], conds, seed=1)(0, model)
+    assert _StickyCellEngine.sets == 2 and ff.engine.cell[0, 0] == pytest.approx(a.cell[0, 0] * 1.02)
+    assert np.allclose(frames[-1].cell.array, a.cell.array * 1.02)
+
+
 def test_engine_explorer_tags_trajectories_in_time_order_with_the_conditions(tmp_path):
     base = bulk("Cu", cubic=True)
     conds = [Condition("T300", trajectories=2, frames=3), Condition("strain", stratum="margin", strain=1.02,
