@@ -1616,6 +1616,45 @@ variant.
   waves; at full DRAM bandwidth for its 11.8 MB the water kernel could lose about 4 us of 13.5 (ncu), the others
   about 2. Not built.
 
+### H200 fourth round: the two-warp polarisation MLP against N (Modal, 30 November; rel35's `sm_90` library)
+
+The owner, 30 November: "1 yes 2 sure do it now" (`PLAN.md` O53), 2 being this check of the third round's open knob.
+Two jobs, each on its own profile under FastMACE's budget guard:
+- m4a on `second`: worst case $0.60, metered $0.10, the profile at $29.37;
+- m4b on `sixth`: the guard refused it at a 160 s timeout (worst case $30.03 against the $30 limit); at 135 s the
+  worst case was $0.57, metered $0.13, the profile at $29.55.
+
+Both ran rel35's `sm_90` library (`0.0.4+8fbff573813130e5`, the CUDA 13.3 runtime it ships, driver 620.70.06) on
+p34's defaults: sustained NVE at dt 1e-4, each line its own process with fresh plans. A is the default four-warp
+kernel `lrsk_pol_mlp_tc4`, B is `LOUP_LRSK_MLP4=0` (the two-warp `lrsk_pol_mlp_tc`). A ran first and last with B
+twice between them; the bench sizes got one A and one B. The SM clock had a median of 1,980 MHz under load, at a
+median of 558-590 W (611 W peak) of 700.
+
+| Student | Atoms | A, ns per atom-step (first / last) | B / A |
+| --- | ---: | ---: | ---: |
+| sto | 320,000 | 12.86 / 12.85 | **0.981** |
+| salt | 313,632 | 12.25 / 12.25 | **0.981** |
+| n3 | 319,440 | 13.62 / 13.62 | **0.983** |
+| water | 331,776 | 13.88 / 13.89 | **0.980** |
+| sto | 40,000 | 13.72 / 13.72 | 0.998 |
+| water | 41,472 | 14.80 / 14.80 | 0.995 |
+| sto | 5,000 | 20.84 | 1.023 |
+| water | 5,184 | 21.09 | 1.026 |
+
+- At ~320K atoms the two-warp kernel gains 1.7-2.0% on all four students. sto's 0.981 repeats the third round's
+  number.
+- The crossover lies between 5,000 and 40,000 atoms. At ~40K the gain is 0.2-0.5%; at the bench sizes the four-warp
+  kernel wins by 2.3-2.6%, so the A100's choice there (p14) holds on the H200 too.
+- p44 (prepared, host code only; ledger `ilm-mlp2-big`) uses the two-warp kernel on cc 9.0 from 40,000 atoms on. It
+  adds `pol_mlp2_min_n_`, `LOUP_LRSK_MLP2_MIN_N` to set the size (0 = never), and an explicit `LOUP_LRSK_MLP4` holds
+  at every size. The A100's size waits for s25c (MLP4 off at ~320K, ~80K and ~40K atoms).
+- With B, ~320K atoms run at 12.61 (sto), 12.02 (salt), 13.39 (n3) and 13.61 (water) ns per atom-step: 0.23-0.28 ns
+  off, still 2.0-3.6 ns above 10.
+- rel35's A sides against the third round's 0.0.4 wheel at ~320K (another job and VM): sto 12.85 against 12.88,
+  water 13.88 against 13.80. p35-p42's A100 gains at the bench sizes (0.97-0.99 of the step) do not show at this
+  size on the H200. The two jobs ran on different VMs, so a difference under about 1% is not resolved; h6_plan's
+  rel35 / k35 A / B on an H100 would measure it in one job.
+
 ### Next
 
 State after s23 / s24 (30 November; s24 adopted nothing). On the A100 at the bench sizes the step is, against the
@@ -1675,4 +1714,7 @@ pass):
    failure. Done: the MD loop dropped graphs that a host-finished rebuild leaves valid; fixed in `06746d9` (s19
    above), the test passes.
 7. Integration of s20-s23: p35, p37, p39, p41 and p42 are on the local `release/v1` after `fc63867` as `ilmlip p35`
-   ... `ilmlip p42` (`3ad9750`..`79f2537`, tree identical to the screened `rel35`); not pushed.
+   ... `ilmlip p42` (`3ad9750`..`79f2537`, tree identical to the screened `rel35`); pushed with `216368e` on 30 November.
+8. H200 fourth round (above): the two-warp polarisation MLP gains 1.7-2.0% at ~320K atoms on all four students
+   and loses 2.3-2.6% at the bench sizes. p44 (prepared, ledger `ilm-mlp2-big`) makes it the cc 9.0 default from
+   40,000 atoms on; the A100's size waits for s25c.

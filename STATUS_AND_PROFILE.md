@@ -4222,3 +4222,16 @@ pair yet take about 2.2 us each per step: the ZBL forward on its own stream cost
 kernels (rejected, `ilm-zbl-cap`). The 16-lane precontract (1.027-1.048) and the two-warp polarisation MLP
 (1.014-1.027) still lose at the bench sizes. Nothing from s24 is adopted; what is left is under about 1% each, apart
 from the tensor-core radial contraction the owner deferred (9.4).
+
+### 9.9 H200 fourth round: the two-warp polarisation MLP at large N (30 November)
+
+Two short jobs on `second` and `sixth` with rel35's `sm_90` library (the owner's go, `PLAN.md` O53). They were metered
+at $0.10 and $0.13, which leaves the profiles at $29.37 and $29.55.
+
+- **Results:** `LOUP_LRSK_MLP4=0` against the default four-warp kernel read 0.980-0.983 at ~320K atoms on all four
+  students, 0.995-0.998 at ~40K and 1.023-1.026 at the bench sizes (sto, water).
+- **Size rule:** the A100's choice holds at the bench sizes. From some size between 5,000 and 40,000 atoms on, the
+  two-warp kernel is faster on the H200. p44 (prepared, host code only) uses it on cc 9.0 from 40,000 atoms on
+  (ledger `ilm-mlp2-big`); the A100's size waits for its own measurement (s25c).
+- **Against 10 ns:** with p44 at ~320K the step is 12.61 (sto), 12.02 (salt), 13.39 (n3) and 13.61 (water) ns per
+  atom-step, still above 10 ns.
