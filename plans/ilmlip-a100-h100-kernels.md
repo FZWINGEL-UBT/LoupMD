@@ -1586,9 +1586,40 @@ functions identical to k35's. Big-forms `sm_120` library: gates 11 / 11, MD pari
   200 steps), so they are not per-step costs. Per step a burst runs the 13 network kernels, `zbl_fwd`, `zbl_bwd` and
   `nve_mid_step_skin_zero`.
 
+### Screen s24 (A100-SXM4-40GB, 30 November; A = B = rel35, the variant's variables on B)
+
+The per-step kernels of a burst are the 13 network kernels, `zbl_fwd`, `zbl_bwd` and `nve_mid_step_skin_zero`
+(s23). The two ZBL kernels return at once when no pair is inside a ZBL radius, yet take 3.1-3.2 us each under ncu at
+base clock (about 2.2 us in nsys). s24 tried the existing knobs around them and re-screened two switches rejected
+before p25-p42. Two rounds at NVE dt 1e-4 (sustained), one at real dt; gates 11 / 11 and MD parity 8 / 8 with every
+variant.
+
+| Step against rel35 | sto | salt | n3 | water |
+| --- | --- | --- | --- | --- |
+| ZST (`LOUP_ZBL_STREAM=1`) | 1.033 | 1.075 | 1.033 | 1.031 |
+| ZST, real dt | 1.028 | 1.055 | 1.026 | 1.024 |
+| Z25 (`LOUP_ZBL_PER_SM=0.25`, 27 CTAs) | 0.998 | 0.996 | 0.997 | 0.998 |
+| Z25, real dt | 0.998 | 0.996 | 0.997 | 0.998 |
+| Z1 (1 per SM, 108 CTAs; control) | 1.000 | 1.000 | 1.000 | 1.000 |
+| ZST + Z25 | 1.031 | 1.072 | 1.030 | 1.030 |
+| PRE16 (`LOUP_ILMLIP_PRE_SW16=1`) | 1.044 | 1.048 | 1.032 | 1.027 |
+| MLP40 (`LOUP_LRSK_MLP4=0`) | 1.027 | 1.014 | 1.014 | 1.024 |
+
+- ZST is rejected: the fork and join cost the step 5-11 us, more than the 2.2 us kernel they hide (ledger
+  `ilm-zbl-stream`). The ZBL backward cannot leave the stream for these students: their edge kernels add into the FP64
+  forces with plain read-modify-writes.
+- Z25 gains 0.2-0.4% (each ZBL kernel 3.15 -> 2.85 us under ncu), but with a close pair anywhere both kernels scan
+  every row on 27 CTAs, about 46 rows per warp against about 10: rejected for that tail (ledger `ilm-zbl-cap`).
+- The 16-lane precontract and the two-warp polarisation MLP still lose at the bench sizes.
+- The compaction restructure (item 3 below) was looked at again: at sto's 5,000 rows all row warps already sit in one
+  wave (about 46 per SM), so four warps per row trade three chunk latencies in one wave for one chunk in about three
+  waves; at full DRAM bandwidth for its 11.8 MB the water kernel could lose about 4 us of 13.5 (ncu), the others
+  about 2. Not built.
+
 ### Next
 
-State after s23 (30 November). On the A100 at the bench sizes the step is, against the unpatched library
+State after s23 / s24 (30 November; s24 adopted nothing). On the A100 at the bench sizes the step is, against the
+unpatched library
 (`efdf7c2`, products of s12, s15, s18, s19 and s23): sto 0.858, salt 0.858, n3 0.897, water 0.866 sustained at
 dt 1e-4; at real dt, with the graph fix, 0.822 (sto), 0.809 (salt), 0.844 (n3) and 0.835 (water). These are products
 of ratios from different sessions, not one A / B. After s18 the state was 0.874 / 0.863 / 0.903 / 0.894 (dt 1e-4).
@@ -1612,7 +1643,11 @@ pass):
    bound by the register file; its 8 B spill sits outside the edge loop.
 3. The compaction (water's dual kernel 19.2 us, about 10% of its kernel time, at half the DRAM bandwidth) needs
    another structure: several warps per row with the chunks' counts exchanged in shared memory before the stores
-   (order kept), or no per-step compaction at all. Neither is estimated beyond "a few us on water".
+   (order kept), or no per-step compaction at all. Neither is estimated beyond "a few us on water". s24's look: the
+   kernel is 13.5 us on water and 6.5-7.1 us on the others under ncu at base clock (5.1% / 2.8-3.0% of the kernel
+   time); at full DRAM bandwidth water's 11.8 MB would take about 7.6 us, so a restructure is worth at most about
+   1.5% on water and 1% elsewhere, and more warps per row do not shorten the critical path at sto's size (one wave
+   of 46 row warps per SM now). Three prefetch forms have failed on it.
 4. Tensor-core radial contraction in `pol_bwd_q16(_c2)` / `pol_fwd_q16(_c2)`. In the backward kernel the FP32 pipe is
    at 73%, and 88 of the edge loop's 221 FP32 instructions are the radial contraction (W g and W dg). Estimate for
    water: the contraction for one warp's 32 edges costs about 352 FP32 issue cycles now, against about 192 for

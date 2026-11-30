@@ -4215,3 +4215,10 @@ The release set rel35 (p35, p37, p39, p41, p42; on the local `release/v1` as `3a
 s23: the step 0.982 / 0.994 / 0.993 / 0.969 (sto / salt / n3 / water) sustained at dt 1e-4 and 0.983 / 0.994 /
 0.991 / 0.972 at real dt; gates 11 / 11 and MD parity 8 / 8 on the A100 and on the 5060 Ti's big-forms build. Ledger
 entries `ilm-pol-chain` to `ilm-ss-split-s3`. Not pushed.
+
+s24 (same day, A = B = rel35) tried the launch knobs around the two ZBL kernels, which return at once without a close
+pair yet take about 2.2 us each per step: the ZBL forward on its own stream costs the step 3-7.5% (rejected, ledger
+`ilm-zbl-stream`), a 27-CTA cap gains 0.2-0.4% but would make a step with a close pair several times slower in those
+kernels (rejected, `ilm-zbl-cap`). The 16-lane precontract (1.027-1.048) and the two-warp polarisation MLP
+(1.014-1.027) still lose at the bench sizes. Nothing from s24 is adopted; what is left is under about 1% each, apart
+from the tensor-core radial contraction the owner deferred (9.4).
