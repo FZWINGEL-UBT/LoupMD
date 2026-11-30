@@ -4247,6 +4247,7 @@ work into kernels that run anyway removes both launches (`LOUP_ZBL_FOLD=0` resto
   dt 1e-4 and 0.984-0.995 at real dt; 0.989-0.995 at 40K-332K atoms. Adopted, A100 only (ledger `ilm-zbl-fold-node`,
   `7760ff4` on the local `release/v1`, not pushed). Each existing lf2 message kernel is kept as it was, with a fold
   twin beside it, so the `sm_90` and `sm_120` code of the kernels that run there is unchanged.
-- **Open:** salt gains under ncu (0.978) but not in the step; its lf1 node kernels carry the fold inline. p45c
-  (plain + twin for them too) and p44b (the two-warp polarisation MLP on cc 8.0 from 10,000 atoms, after s25c /
-  s26e found it 0.8-1.7% faster from about 11,000 atoms on) wait for s27.
+- **s27:** p45c (the lf1 node kernels as plain + twin, the ZBL flag read per thread) is 0.6-1.5% slower than p45
+  and rejected (ledger `ilm-zbl-flag-thread`); salt keeps p45's tie. p44b (the two-warp polarisation MLP on cc 8.0
+  from 10,000 atoms on; host code only, `170efc7`) reads 0.990-0.992 at 11K-23K atoms and 1.000 at the bench
+  size: adopted.

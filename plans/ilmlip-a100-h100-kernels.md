@@ -1692,11 +1692,33 @@ and MD parity 8 / 8 with every library and variant. A = rel35; three rounds at d
 - Salt's step does not follow its kernel sum (0.999 against 0.978 under ncu). Its lf1 node kernels carry the fold
   inline in p45 and read 1.055 / 1.088 (backward / forward), 1.036 / 1.037 with the fold off. p45c gives them the
   plain + twin split and reads the flag per thread (each thread's own `ld.global.cg` at the kernel start instead of
-  thread 0's load before the first barrier); it is built and checked locally and waits for s27.
+  thread 0's load before the first barrier): rejected in s27 below.
 - The two-warp polarisation MLP on the A100 (s25c, s26e; rel35 with `LOUP_LRSK_MLP4=0` on B): 0.983 (sto 320,000),
   0.984 (water 331,776), 0.987 (sto 78,125), 0.988 (water 81,000), 0.989 (sto 40,000), 1.002 (sto 20,480), 0.992
   (water 23,328), 0.990 (sto 10,985), 0.990 (water 11,664); 1.014-1.027 at the bench sizes (s24). p44b (host code
-  only) takes it on cc 8.0 from 10,000 atoms on; s27d checks that it engages there and not at the bench sizes.
+  only) takes it on cc 8.0 from 10,000 atoms on; s27d below.
+
+### Screen s27 (A100-SXM4-40GB, 30 November): p45c, p44b
+
+p45c (on p45): the lf1 node kernels as plain kernel plus fold twin, like the lf2 message kernels, and every fold twin
+reads the ZBL flag per thread (an `ld.global.cg` into a register at the kernel start) instead of thread 0 into shared
+memory before the block's first barrier. p45cm = p45c + p44 + p44b. Gates 11 / 11 and MD parity 8 / 8 in every
+screen.
+
+| Step | sto | salt | n3 | water |
+| --- | --- | --- | --- | --- |
+| p45c against p45, dt 1e-4 (three rounds) | 1.015 | 1.008 | 1.010 | 1.007 |
+| p45c against p45, real dt (two rounds) | 1.011 | 1.006 | 1.010 | 1.006 |
+| p45c against rel35 (two rounds) | 1.000 | 1.010 | 0.982 | 0.993 |
+
+| p44b: p45cm against p45c (two rounds, dt 1e-4) | sto 5,000 | sto 10,985 | water 11,664 | water 23,328 |
+| --- | --- | --- | --- | --- |
+| b / a | 1.000 | 0.990 | 0.990 | 0.992 |
+
+- p45c is rejected (ledger `ilm-zbl-flag-thread`). Under ncu (s27n) every fold twin is 0.2-1.4 us slower than
+  p45's, the lf2 twins too, where only the flag read changed (n3's L3 backward 23.83 -> 25.00 us, water's L2 forward
+  13.03 -> 13.96): the volatile load at the top of every thread costs more than thread 0's load and the barrier.
+- p44b engages from 10,000 atoms and not at the bench size; adopted (`170efc7` on the local `release/v1`).
 
 ### Next
 
@@ -1760,8 +1782,10 @@ pass):
    ... `ilmlip p42` (`3ad9750`..`79f2537`, tree identical to the screened `rel35`); pushed with `216368e` on 30 November.
 8. H200 fourth round (above): the two-warp polarisation MLP gains 1.7-2.0% at ~320K atoms on all four students
    and loses 2.3-2.6% at the bench sizes. p44 (`53a0d83`, ledger `ilm-mlp2-big`) makes it the cc 9.0 default from
-   40,000 atoms on. On the A100 (s25c / s26e) it gains 0.8-1.7% from about 11,000 atoms on; p44b (cc 8.0 from
-   10,000 atoms) waits for s27d.
+   40,000 atoms on. On the A100 (s25c / s26e) it gains 0.8-1.7% from about 11,000 atoms on; p44b (`170efc7`)
+   makes it the cc 8.0 default from 10,000 atoms (s27d: 0.990-0.992 at 11K-23K, 1.000 at 5K).
 9. s25 / s26 (above): the ZBL fold in the edge kernels (p43f) is rejected, in the node kernels (p45, `7760ff4`)
    adopted for cc 8.0: 0.981-0.987 of the step on sto, n3 and water, 0.989-0.995 at 40K-320K atoms. p45c (the lf1
-   node kernels as plain + twin, salt's case) waits for s27.
+   node kernels as plain + twin, the flag per thread) lost 0.6-1.5% against p45 in s27: rejected.
+10. p46 (the per-step f32 compaction inside the 32-lane sum-swap, cc 8.0; sto and salt): built on p45 + p44 + p44b,
+    SASS checked (`sm_120` identical), local checks and the A100 screen s28 pending.

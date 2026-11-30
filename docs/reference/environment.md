@@ -172,8 +172,8 @@ gates in that form. Most are read when an engine is made; the MD-loop switches a
 | `LOUP_LRSK_Q16`, `LOUP_LRSK_Q32` | `0`; `1` | FastLR-SK polarisation forward: `0` without the 16-lane multipole kernel; `1` the 32-lane form (rejected on the A100, ledger `ilm-q32`) | `src/ilmlip_lrsk_fast.cu` |
 | `LOUP_LRSK_HEADS_PER_SM` | `a` or `a,b` | FastLR-SK heads kernels: at most `a` blocks per multiprocessor with small staged tables and `b` with large ones (default on compute capability 8.0 and 9.0: 8 and 5.33) | `src/ilmlip.cu` |
 | `LOUP_LRSK_HEADS_SMEM` | `0` | FastLR-SK heads kernels without shared-memory staging (rejected on the A100, ledger `ilm-heads-no-smem`) | `src/ilmlip_lrsk_fast.cu` |
-| `LOUP_LRSK_MLP4` | `0`, `1` | FastLR-SK polarisation MLP on four warps off or on (default on for compute capability 8.0 and 9.0; on 9.0 off from 40,000 atoms on, see `LOUP_LRSK_MLP2_MIN_N`). A set value holds at every size | `src/ilmlip.cu` |
-| `LOUP_LRSK_MLP2_MIN_N` | integer | From this many atoms on, the two-warp polarisation MLP where the four-warp one is the default (default 40,000 on compute capability 9.0, else 0 = never) | `src/ilmlip.cu` |
+| `LOUP_LRSK_MLP4` | `0`, `1` | FastLR-SK polarisation MLP on four warps off or on (default on for compute capability 8.0 and 9.0, off from 40,000 atoms on 9.0 and from 10,000 on 8.0, see `LOUP_LRSK_MLP2_MIN_N`). A set value holds at every size | `src/ilmlip.cu` |
+| `LOUP_LRSK_MLP2_MIN_N` | integer | From this many atoms on, the two-warp polarisation MLP where the four-warp one is the default (default 40,000 on compute capability 9.0, 10,000 on 8.0, else 0 = never) | `src/ilmlip.cu` |
 | `LOUP_P29_FWD_HOIST` | `1` | FastLR-SK layer-1 node forward (four-message form, compute capability 8.0 and 9.0): the feature-scale loads with the A loads (rejected on the A100, ledger `ilm-node-lf1`) | `src/ilmlip_lrsk_fast.cu` |
 | `LOUP_ZBL_STREAM` | `1` | ILMLIP students' ZBL repulsion on its own stream instead of inline on the main one | `src/ilmlip.cu` |
 | `LOUP_ZBL_PER_SM` | number | ILMLIP students' ZBL kernel: at most that many blocks per multiprocessor | `src/ilmlip.cu` |
