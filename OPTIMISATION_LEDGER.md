@@ -5180,6 +5180,9 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
   `1 / 0.894`), NaCl 13,824 151.2 -> 141.0 (`0.933`; `1 / 1.072`). The mesh adds a few ms per step that grow slowly with
   the grid; the direct sum's share grows as N^2: the crossover is between 4,096 and 13,824 atoms on this card, whose
   FP64 rate is 1/64 of FP32.
+- Profile (POLAR-1-M NaCl 4,096, 72^3 mesh, nsys over 14 calls; queue pids 76620, 76962): per force call the direct
+  sum's k-space kernels 3.1 ms; the mesh 7.3 ms, of which the 38 FP64 FFTs 4.5 ms, spreads 1.2, gathers 1.2, k-space
+  kernels 0.3.
 - Status: OFF (opt-in; `direct` stays the default; an `auto` crossover needs the owner's second approval). 5060 Ti only.
 - Sources: `ERSTREAM_IDEAS.md`, `.tmp_o` scripts of the branch (not kept).
 

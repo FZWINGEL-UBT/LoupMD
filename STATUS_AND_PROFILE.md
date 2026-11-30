@@ -4222,3 +4222,22 @@ pair yet take about 2.2 us each per step: the ZBL forward on its own stream cost
 kernels (rejected, `ilm-zbl-cap`). The 16-lane precontract (1.027-1.048) and the two-warp polarisation MLP
 (1.014-1.027) still lose at the bench sizes. Nothing from s24 is adopted; what is left is under about 1% each, apart
 from the tensor-core radial contraction the owner deferred (9.4).
+
+## 10. Ideas from ERStream (30 November 2026, branch `erstream-ideas`, 5060 Ti only)
+
+Design note and attribution: [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) (Yu, Chen, Zhong, arXiv:2611.37665v1).
+
+### 10.1 MACE-POLAR-1's k-space on a smooth-PME mesh (item 1, ledger `pol-spme-mesh`)
+
+`LOUP_POLAR_KSPACE=mesh` (opt-in; the direct k sum stays the default), order 8, at most 0.7 A, FP64 cuFFT, after the
+paper's Methods Eq. 5-6. Gates at 0.7 A: POLAR-1-S 5 / 5, -M 18 / 18, -L 6 / 6 (CPU references), `LOUP_POLAR_FOLD`
+both ways; worst force ratio POLAR-1-L NbCl5_c1 2.21 / 2.30, against 2.26 for the direct sum on the same build.
+MD POLAR-1-M, A B B A both orders, b/a (mesh / direct): NaCl216 1.600, NbCl5 3x3x3 1.243, NaCl 4,096 1.115,
+NaCl 13,824 0.933.
+
+Kernel sums per force call, POLAR-1-M NaCl 4,096 (72^3 mesh; `nsys --cuda-graph-trace=node`, 14 calls; queue pids
+76620, 76962): the direct sum's k-space kernels (`sf_kernel_tiled`, `feat_pass`, `grad_pass`, coefficient and reduce
+kernels) 3.1 ms; the mesh 7.3 ms, of which 4.5 ms are the 38 FP64 FFTs (17 D2Z, 21 Z2D; 118 us each), 1.2 ms the
+spreads, 1.2 ms the gathers, 0.3 ms the k-space kernels. On this card FP64 runs at 1/64 of FP32, so the FFTs dominate;
+GPUs with full FP64 (A100, H100) should move the crossover down (not measured). Open: an `auto` crossover (owner's
+second approval), fewer FFTs (the two spin channels in one complex transform), sm_89 / A100 timing.
