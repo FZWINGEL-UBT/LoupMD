@@ -86,7 +86,7 @@ the D3 mesh (cuFFT execs are captured).
 
 - `LOUP_POLAR_KSPACE=direct|mesh` (read at load and at `set_cell`): `direct` is today's path, kept as the reference.
 - `LOUP_POLAR_MESH_SPACING=<A>` and `LOUP_POLAR_PME_ORDER=4|6|8|10`; mesh dimensions
-  K_a = good_size(max(ceil(|a_a| / h), 2 n_max,a + 1)).
+  K_a = good_size(max(ceil(|a_a| / h), 2 n_max,a + 2, 2 order)).
 - The memory plan (`system_bytes`) counts the meshes.
 
 ### Accuracy and the grid
@@ -106,6 +106,21 @@ on energies, forces and stress (strain-autograd reference). Timing: NaCl216, NbC
 1.4 x 10^4 atoms, or the largest POLAR-1-M whole system that fits on the 16 GB card), A B B A in both orders, fresh
 plan directories; "5060 Ti only" unless the workstations run it. Expected: slower or a tie on NaCl216 and NbCl5
 (the mesh's fixed cost of ~38 FFTs against about 1 ms of direct sum), faster from some 10^4 atoms on.
+
+**Mesh against direct sum (30 November, 5060 Ti; `.tmp_o/cmp_mesh.py`, one engine per side, order 8; queue jobs pid
+58246, 63003, 65471).** The gate's six crystals, largest differences per model at 0.7 A:
+
+| Model | dE (meV/atom) | dF (eV/A) | dS (eV/A^3) | outlier |
+| --- | --- | --- | --- | --- |
+| POLAR-1-S | 2.9e-5 (2.3e-3 on NaNbO3_c1) | 6.6e-6 (1.3e-3 on NaNbO3_c1) | 1.2e-8 | NaNbO3_c0: 1.55 meV/atom, 5.2 eV/A |
+| POLAR-1-M | 4.6e-4 | 1.5e-4 | 3.6e-7 | none |
+| POLAR-1-L | 3.5e-5 | 9.1e-5 | 1.3e-8 | NaNbO3_c0: 2.3e-3 meV/atom, 2.2e-3 eV/A |
+
+On NaCl and NbCl5 the two paths agree to the float32 rounding of the direct sum's phases (forces 4e-7 to 7e-6 eV/A).
+At 0.5 A the differences are the same or larger (POLAR-1-L NaNbO3_c0: 3.0e-3 eV/A), so they are not the mesh's
+interpolation error, which the FP64 numpy reference puts at 1e-8 relative at 0.7 A: they are the models' own
+amplification of rounding on NaNbO3. POLAR-1-S's NaNbO3_c0 is the configuration the gate leaves out (`UNSTABLE`: MACE's
+float32 against float64 diverges there too). 0.4 A was not needed.
 
 ### Owner's decisions (30 November 2026)
 

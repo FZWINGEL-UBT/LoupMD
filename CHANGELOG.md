@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- MACE-POLAR-1's k-space can run on a smooth-PME mesh with FP64 cuFFT transforms (`LOUP_POLAR_KSPACE=mesh`; order 8,
+  grid spacing at most 0.7 Å; the direct k sum stays the default and the reference). The idea is taken from ERStream
+  (Yu, Chen and Zhong, "Scaling charge-aware machine learning molecular dynamics through memory-bounded GPU
+  streaming", arXiv:2611.37665v1, Methods Eq. 5-6); the mesh is built from the D3 dispersion mesh's B-splines and
+  cuFFT loader, now shared (`src/pme_common.cuh`). It passes the 3x gate on POLAR-1-S, -M and -L crystals with
+  `LOUP_POLAR_FOLD` both ways. On an RTX 5060 Ti POLAR-1-M's MD step takes 1.60x the direct sum's time on NaCl 216,
+  1.24x on NbCl5 3x3x3, 1.12x on 4,096 atoms and 0.93x on 13,824 atoms. Design and attribution: `ERSTREAM_IDEAS.md`.
+
 - Distilled students on compute capability 9.0 (H100, H200) take the A100's launch settings and neighbour-list kernels,
   and launch their per-step kernels with programmatic dependent launch (`LOUP_PDL=0` turns that off). On an H200 the
   four benchmark students run at 22 to 26 ns per atom and MD step at real time steps on 3,900 to 5,200 atoms, against

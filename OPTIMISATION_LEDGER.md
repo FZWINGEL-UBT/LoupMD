@@ -562,6 +562,7 @@ Conventions:
 | [pol-hidden-fold-l1](#pol-hidden-fold-l1) | POLAR-1-M / -L: the first hidden vector `h_0[1] = y_0[1] W_p_0[1]` never formed: `W_p_0[1]` composed into layer 1's `W_up_1` and `W_sc_1`, `LR.mix_0_1` and the three m blocks of `LR.src_0`'s l = 1 rows; the reverse adds all four consumers' gradients into `dy_0[1]` | as above (bit 1 = degree 1) | gen + POLAR (M, L) | DEFAULT (5060 Ti only) | S136 | 2 GEMM launches fewer per force call (forward and transpose `3N x 512 x 512`); library ABBA POLAR-1-M NbCl5 `0.9807` (`0.9807` / `0.9807`, 2 rounds, 21.05 -> 20.64 ms), NaCl216 `0.9766` (`0.9752` / `0.9779`, 3 rounds), POLAR-1-L NaCl216 `0.9766` (`0.9759` / `0.9774`); NbCl5 -24 MiB | this file |
 | [pol-zero-sources](#pol-zero-sources) | POLAR-1-L: the long-range source blocks certified exactly zero (every layer's l = 2 rows of `LR.src_t`) skip their forward and reverse `qsrc` GEMMs (the first that runs takes beta 0) | `PolarLR::Impl::src_zero`, `src_block_zero` (`LOUP_POLAR_ZBLK=0` disables) | POLAR (L) | DEFAULT | S136 | GEMM launches 222.4 -> 216.3 per step; library ABBA POLAR-1-L NaCl216 `0.9855` (`0.9852` / `0.9858`, 2 rounds, with the hidden fold off) | this file |
 | [pol-sf-split-fold](#pol-sf-split-fold) | The structure factor's FP64 warp fold of its `2 NL` per-lane partials split: each xor step halves the values a lane carries, so lane L ends with partial `L >> SH`'s warp sum, bit for bit the plain xor fold's, with far fewer FP64 adds | `warp_fold_split` (`src/warp_fold.cuh`) in `sf_kernel_tiled` / `sf_kernel_1` | POLAR | DEFAULT (bit-exact; timed on the 5060 Ti only) | S141 | MD POLAR-1-M NbCl5 19.65 -> 19.22 ms (`0.979`), NaCl216 `0.989`, POLAR-1-L NaCl216 `0.994` | this file |
+| [pol-spme-mesh](#pol-spme-mesh) | MACE-POLAR-1's k-space (monopoles and dipoles, both spins, energy, forces, stress) on a smooth-PME mesh with FP64 cuFFT, after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 5-6); the direct k sum kept as the default and reference | `LOUP_POLAR_KSPACE=mesh`, `LOUP_POLAR_MESH_SPACING` (0.7 A), `LOUP_POLAR_PME_ORDER` (8); `src/polar_mesh.cu`, `src/pme_common.cuh` | POLAR | OFF (opt-in; 5060 Ti only) | ERStream item 1 | mesh against direct: forces 4e-7 to 2e-4 eV/A; gates S 5 / 5, M 18 / 18, L 6 / 6 both `LOUP_POLAR_FOLD`; MD POLAR-1-M b/a NaCl216 `1.600`, NbCl5 `1.243`, 4,096 atoms `1.115`, 13,824 atoms `0.933` | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Loup-S training engine (`loupmd/fasttrain`, 24 November 2026, 5060 Ti only)
 
@@ -851,7 +852,7 @@ Do not retry these unless the stated condition changes.
 | Warp-aggregate `rcv` `atomicAdd`s in `i0_bwd` | untried: 1-2 receivers per 32-edge warp (`SrTiO3`); check `ncu` atomic stall counters first | [i0-bwd-rcv-warp-agg](#i0-bwd-rcv-warp-agg) |
 | Active-edge compaction (`101 us`) & `tune_l1` re-check | untried: `compute_and_count_active` + `scatter_active_edges` (`tmp_vec_len` round-trip); re-check `w'`/`i0_bwd` carveouts | [comp-active-edge-tighten](#comp-active-edge-tighten), [mem-l1-carveout-retune](#mem-l1-carveout-retune) |
 | Gate reference cache | done (tooling): `python/test_gate.py` caches the MACE float64 / float32 references and PolarMACE's finite-difference stress, keyed by model sha256, head, set, reference device (GPU model, compute capability, CUDA version; a reference from another GPU is not reused), MACE / torch versions, stress step and every configuration's atoms; `--no-ref-cache` recomputes, an unreadable entry is recomputed. POLAR-1-S crystals gate 40 -> 6 s on a repeat; the float32 bound is then fixed between runs. Test: `tests/test_gate_cache.py` | `python/test_gate.py` |
-| POLAR k-space on a mesh (smooth PME) | untried, post-release (`PLAN.md` §11). Our `src/polar.cu` sums directly over the k-vectors (N x K, K growing with the volume, so O(N^2) in large cells) and has no tiled mode. symmetrix 0.3.0 (`wcwitt/symmetrix` `53933df`, `pair_style symmetrix/mace/polar`) runs MACE-POLAR-1's electrostatics as SPME with defaults it validated for the 1.85/A k-space cutoff: grid spacing at most 0.7 A, B-spline order 8, the direct sum kept as an option. Start from the D3 mesh (`src/dispersion/d3_mesh.cuh`); gate POLAR-1-S/M/L both ways (`LOUP_POLAR_FOLD=0`) and against the direct sum | external prior art, 16 Nov |
+| POLAR k-space on a mesh (smooth PME) | built as [pol-spme-mesh](#pol-spme-mesh) (30 November 2026, after ERStream, arXiv:2611.37665v1): opt-in `LOUP_POLAR_KSPACE=mesh`, gated on S / M / L, faster from about 10^4 atoms on the 5060 Ti. Open: an `auto` crossover (owner's approval), FP64-light spreading, the sm_89 / A100 timing | external prior art, 16 Nov; ERStream |
 | Per-GEMM power-of-two scale for the FP16 hybrid | untried, post-release (`PLAN.md` §11). The hybrid's cross term overflows at operands of 32,752 or more and is guarded ([gemm-hybrid-cubin](#gemm-hybrid-cubin)). symmetrix's `float32-mixed` (`1771c84`, `mace_foundation_cuda.hpp`) splits fp32 operands into fp16 hi / lo on the fly, takes one power-of-two scale per GEMM from a device-side amax, and pre-splits the weights at load. Its README warns that one extremely close contact then degrades all forces (one scale per system), so it is off by default there. Test: the 3x gate on every family plus a close-contact case; the scale must not hide an overflow silently (PLAN §2) | external prior art, 16 Nov |
 | FP16 storage of the higher spline coefficients | untried, low priority. symmetrix's mixed mode stores the `c2`, `c3` coefficients of its layer-1 splines as `__half2` and refuses a model whose coefficients exceed 6e4 at load (`1771c84`, `mace_foundation_cuda.hpp` `R1Block`). Our packed tables already hold the 5e-4 relative-error guard; the gain would be table bandwidth in `spline_forward_inter1` / `w'` (L2-bound on the 5060 Ti). Test: `LOUP_DEBUG_PACK=1` error, then the 3x gate with every forced spline variant | external prior art, 16 Nov |
 | GEMM plans timed in the captured graph | not built. S45: six fresh isolated tunings land within 2.7% (`POLAR-1-S` `NaCl216`) / 1.3% (`MH-1`). S51: own-kernel alternatives forced per shape group inside the graph (`POLAR-1-M` `NaCl216`) lose 1-8.5% or tie (M=1080's one-order `0.975` / `0.989` did not reproduce in a both-order repeat); cuBLAS algorithm alternatives untested | [meas-plan-variance](#meas-plan-variance) |
@@ -5141,6 +5142,46 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
 - Other GPUs: not measured.
 - Status: DEFAULT (bit-exact; timed on the 5060 Ti only).
 - Sources: this file.
+
+<a id="pol-spme-mesh"></a>
+#### pol-spme-mesh: MACE-POLAR-1's k-space on a smooth-PME mesh (after ERStream)
+- Switch: `LOUP_POLAR_KSPACE=direct|mesh` (read at load, `src/polar.cu`; anything else is refused), with
+  `LOUP_POLAR_MESH_SPACING` (A, default 0.7) and `LOUP_POLAR_PME_ORDER` (4, 6, 8, 10; default 8). The mesh needs cuFFT
+  (opened with `dlopen`; the package preloads it from the wheels when the switch is set).
+- Stage: ERStream item 1 (30 November 2026, branch `erstream-ideas`; owner's choices 1a 2a 3a in `ERSTREAM_IDEAS.md`).
+- Prior art: ERStream (Yu, Chen, Zhong, "Scaling charge-aware machine learning molecular dynamics through
+  memory-bounded GPU streaming", arXiv:2611.37665v1, Methods "Electrostatic barrier partition", Eq. 5-6, p. 13, and
+  the half-spectrum workspace, p. 14): learned charges' long range on an FP64 SPME mesh with cuFFT. SPME itself is
+  Essmann et al. (1995); the B-splines, moduli and cuFFT loader are the D3 mesh's (S6-D06), moved to
+  `src/pme_common.cuh`; the grid settings (0.7 A, order 8) are symmetrix 0.3.0's for the same cutoff. What differs
+  from ERStream (smeared monopoles and dipoles, two spins, the hard kcut, eight feature projections, the SCF, Fukui
+  equilibration) is in `ERSTREAM_IDEAS.md`.
+- What: the direct sum keeps its k-set (half space, |k| <= 1.8467 / A) and costs N x K, K growing with the volume.
+  The mesh spreads each channel's monopoles (B-spline weights) and dipoles (their position derivatives) onto a real
+  grid, one D2Z, multiplies in k-space by the kernel of the density basis times the feature basis on the direct
+  sum's own k-vectors (the mask 0 < k^2 <= kcut^2 with K_a >= 2 n_max + 2, so no k-vector is lost or aliased in the
+  half spectrum), Z2D and gathers potentials and their gradients. Per force call: the two SCF steps' features (two
+  widths, l = 0 and 1, per spin), the Coulomb energy of the total charge, and the features' reverse; about 38 FFTs.
+  Stress: the radial part on the spectrum plus the per-atom dipole term. Spline weights in float from the 32-bit
+  fixed-point fractions, grid sums and FFTs in FP64.
+- Results (mesh against direct, one engine per side, `--set crystals`, order 8; queue jobs pid 58246, 63003, 65471):
+  NaCl and NbCl5 agree to the direct sum's float32 phase rounding (forces 4e-7 to 7e-6 eV/A, stress <= 1.3e-8
+  eV/A^3); NaNbO3 up to 1.5e-4 eV/A (POLAR-1-M) and 2.2e-3 (POLAR-1-L NaNbO3_c0), larger at 0.5 A than at 0.7 A, so
+  the model's amplification, not the mesh (the FP64 numpy reference puts the mesh's own error at 1e-8 relative at
+  0.7 A); POLAR-1-S NaNbO3_c0 5 eV/A (the gate's `UNSTABLE` configuration).
+- Gates (0.7 A, order 8, 5060 Ti; queue pids S 69039 / 71174, M 71403 / 71618, L 71703 / 71898, direct baseline
+  73208): POLAR-1-S 5 / 5 (worst force / stress ratio 0.36 / 0.36 with `LOUP_POLAR_FOLD=0`, 0.41 / 0.39 with `=1`),
+  POLAR-1-M 18 / 18 (1.46 / 1.44 and 1.46 / 1.65, NaNbO3), POLAR-1-L 6 / 6 with CPU references (2.21 / 1.45 and
+  2.30 / 1.33; NbCl5_c1's force ratio, which the direct sum on the same build and plans gives as 2.26).
+  The coarsest grid tried passed, so 0.5 / 0.4 A were not gated (owner's choice 1a).
+- Measured (5060 Ti only; POLAR-1-M, Langevin 300 K, 1 fs, skin 0.5, fresh plan directory per process, A B B A in
+  both orders; queue pids 73407, 74054, 74987, 75906), direct -> mesh ms/step: NaCl216 4.00 -> 6.41 (`1.600`; reverse
+  order `1 / 0.622`), NbCl5 3x3x3 (1,944) 17.49 -> 21.74 (`1.243`; `1 / 0.805`), NaCl 4,096 39.52 -> 44.05 (`1.114`;
+  `1 / 0.894`), NaCl 13,824 151.2 -> 141.0 (`0.933`; `1 / 1.072`). The mesh adds a few ms per step that grow slowly with
+  the grid; the direct sum's share grows as N^2: the crossover is between 4,096 and 13,824 atoms on this card, whose
+  FP64 rate is 1/64 of FP32.
+- Status: OFF (opt-in; `direct` stays the default; an `auto` crossover needs the owner's second approval). 5060 Ti only.
+- Sources: `ERSTREAM_IDEAS.md`, `.tmp_o` scripts of the branch (not kept).
 
 ### Measurements without a switch
 

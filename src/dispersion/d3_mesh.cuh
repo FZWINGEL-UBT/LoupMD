@@ -1,5 +1,5 @@
 // The mesh of the split sum: smooth PME (plan task S6-D06, decisions D78, D79), included by d3_pair.cu inside its
-// anonymous namespace after d3_split.cuh (needs <cufft.h> and <dlfcn.h> included before).
+// anonymous namespace after d3_split.cuh (needs src/pme_common.cuh included before).
 //
 // Per component (a channel c of C6, or of C8 with the values scaled by sqrt(3) Q_i): the values v_i spread on a
 // K0 x K1 x K2 mesh over the cell with cardinal B-splines of order P (Essmann et al. 1995), a real-to-complex FFT,
@@ -8,68 +8,18 @@
 // into dE/dv_i (into dE/dCN_i through dv_i/dCN_i) and the force; the virial as the direct k sum's. cuFFT is opened
 // with dlopen when a mesh is first made (D79), so the library loads and every other method runs without it.
 
-struct CufftApi {
-    cufftResult (*plan3d)(cufftHandle*, int, int, int, cufftType) = nullptr;
-    cufftResult (*set_stream)(cufftHandle, cudaStream_t) = nullptr;
-    cufftResult (*d2z)(cufftHandle, cufftDoubleReal*, cufftDoubleComplex*) = nullptr;
-    cufftResult (*z2d)(cufftHandle, cufftDoubleComplex*, cufftDoubleReal*) = nullptr;
-    cufftResult (*destroy)(cufftHandle) = nullptr;
-    std::string error;
-};
-
-inline const CufftApi& cufft_api() {
-    static const CufftApi api = [] {
-        CufftApi a;
-        void* h = nullptr;
-        for (const char* name : {"libcufft.so.12", "libcufft.so.13", "libcufft.so"})
-            if ((h = dlopen(name, RTLD_NOW | RTLD_LOCAL)) != nullptr) break;
-        if (!h) {
-            a.error = "cuFFT (libcufft.so.12) was not found: install it with pip install 'cuda-toolkit[cufft]' at the "
-                      "version of the CUDA runtime, or use long_range='none'";
-            return a;
-        }
-        a.plan3d = reinterpret_cast<decltype(a.plan3d)>(dlsym(h, "cufftPlan3d"));
-        a.set_stream = reinterpret_cast<decltype(a.set_stream)>(dlsym(h, "cufftSetStream"));
-        a.d2z = reinterpret_cast<decltype(a.d2z)>(dlsym(h, "cufftExecD2Z"));
-        a.z2d = reinterpret_cast<decltype(a.z2d)>(dlsym(h, "cufftExecZ2D"));
-        a.destroy = reinterpret_cast<decltype(a.destroy)>(dlsym(h, "cufftDestroy"));
-        if (!a.plan3d || !a.set_stream || !a.d2z || !a.z2d || !a.destroy) a.error = "cuFFT lacks a needed function";
-        return a;
-    }();
-    return api;
-}
+// The cuFFT loader, the B-splines, the moduli and the mesh sizes live in src/pme_common.cuh (shared with MACE-POLAR-1's
+// mesh, ERSTREAM_IDEAS.md item 1); d3_pair.cu includes it before its namespaces.
+using loup::pme::CufftApi;
+using loup::pme::cufft_api;
+using loup::pme::bspline;
+using loup::pme::MeshDims;
+using loup::pme::pme_moduli;
+using loup::pme::pme_good_size;
 
 #define CF(x) do { cufftResult r_ = (x); if (r_ != CUFFT_SUCCESS) \
     throw std::runtime_error(std::string("D3 mesh: cuFFT error ") + std::to_string((int)r_) + " at " + __FILE__ + \
                              ":" + std::to_string(__LINE__)); } while (0)
-
-// Cardinal B-spline weights of order P at the offset w in [0, 1) and their w-derivatives (Essmann et al. 1995).
-template <int P>
-__device__ __forceinline__ void bspline(float w, float* m, float* dm) {
-    m[P - 1] = 0.0f;
-    m[1] = w;
-    m[0] = 1.0f - w;
-#pragma unroll
-    for (int j = 3; j < P; ++j) {
-        const float div = 1.0f / (j - 1);
-        m[j - 1] = div * w * m[j - 2];
-#pragma unroll
-        for (int k = 1; k < j - 1; ++k) m[j - k - 1] = div * ((w + k) * m[j - k - 2] + (j - k - w) * m[j - k - 1]);
-        m[0] = div * (1.0f - w) * m[0];
-    }
-    dm[0] = -m[0];
-#pragma unroll
-    for (int j = 1; j < P; ++j) dm[j] = m[j - 1] - m[j];
-    const float div = 1.0f / (P - 1);
-    m[P - 1] = div * w * m[P - 2];
-#pragma unroll
-    for (int k = 1; k < P - 1; ++k) m[P - k - 1] = div * ((w + k) * m[P - k - 2] + (P - k - w) * m[P - k - 1]);
-    m[0] = div * (1.0f - w) * m[0];
-}
-
-struct MeshDims {
-    int k[3];
-};
 
 __device__ __forceinline__ float comp_scale(int i, bool c8, const float4* ps, const float* r2r4) {
     return c8 ? 1.7320508f * r2r4[__float_as_int(ps[i].w)] : 1.0f;
@@ -200,41 +150,5 @@ __global__ void pme_gather_kernel(int n, int nc, int c, bool c8, MeshDims d, con
         for (int b = 0; b < 3; ++b)
             force_s[3 * i + b] -= v * (ga[0] * g.inv[3 * b] + ga[1] * g.inv[3 * b + 1] + ga[2] * g.inv[3 * b + 2]);
         dedcn[i] += phi * scale * dqc[(size_t)i * nc + c];
-    }
-}
-
-// Host: the Euler-spline moduli |b(m)|^2 of order P along an axis of K points.
-inline std::vector<double> pme_moduli(int K, int P) {
-    // M_P at the integers by M_n(x) = (x M_{n-1}(x) + (n - x) M_{n-1}(x - 1)) / (n - 1), M_2(1) = 1
-    std::vector<double> mp(P + 1, 0.0);
-    mp[1] = 1.0;
-    for (int n = 3; n <= P; ++n) {
-        std::vector<double> cur(P + 1, 0.0);
-        for (int x = 1; x < n; ++x) cur[x] = (x * mp[x] + (n - x) * mp[x - 1]) / (n - 1);
-        mp = cur;
-    }
-    std::vector<double> out(K);
-    for (int m = 0; m < K; ++m) {
-        double re = 0.0, im = 0.0;
-        for (int k = 0; k <= P - 2; ++k) {
-            const double a = 2.0 * M_PI * m * k / K;
-            re += mp[k + 1] * std::cos(a);
-            im += mp[k + 1] * std::sin(a);
-        }
-        const double den = re * re + im * im;
-        out[m] = den > 1e-14 ? 1.0 / den : 0.0;
-    }
-    for (int m = 0; m < K; ++m)          // a zero of the denominator (odd orders at K / 2): the neighbours' mean
-        if (out[m] == 0.0) out[m] = 0.5 * (out[(m + K - 1) % K] + out[(m + 1) % K]);
-    return out;
-}
-
-// Host: the smallest K >= k whose prime factors are 2, 3 and 5.
-inline int pme_good_size(int k) {
-    for (int n = std::max(k, 1);; ++n) {
-        int r = n;
-        for (int p : {2, 3, 5})
-            while (r % p == 0) r /= p;
-        if (r == 1) return n;
     }
 }

@@ -89,6 +89,21 @@ the long-range term has no k = 0 Coulomb contribution, which amounts to a unifor
 box large enough for the interaction between the images to be negligible. Up to 0.0.2 the POLAR-1 models refused
 `charge` and `spin_multiplicity` and ran every cell as a neutral singlet.
 
+### MACE-POLAR-1's k-space on a mesh
+
+By default MACE-POLAR-1's long-range terms are summed directly over the k-vectors inside the model's cutoff
+(1.85 / Å). The number of k-vectors grows with the volume, so at fixed density this sum costs O(N²). With
+`LOUP_POLAR_KSPACE=mesh` the same terms (monopoles and dipoles, both spin channels, energy, forces and stress) run on
+a smooth-PME mesh instead: B-spline order 8, grid spacing at most 0.7 Å, FP64 cuFFT transforms. The idea of taking
+learned charges' electrostatics to an FP64 SPME mesh comes from ERStream (Yu, Chen and Zhong, arXiv:2611.37665v1,
+Methods Eq. 5-6); what LoupMD took from it and what differs is set out in
+[ERSTREAM_IDEAS.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/ERSTREAM_IDEAS.md).
+
+The mesh is opt-in. It passes the accuracy gate for POLAR-1-S, -M and -L, but on an RTX 5060 Ti it is slower than the
+direct sum up to a few thousand atoms (POLAR-1-M: 1.60x the step time on NaCl 216, 1.12x on 4,096 atoms) and faster
+from about 10⁴ atoms (0.93x on 13,824 atoms). `LOUP_POLAR_MESH_SPACING` and `LOUP_POLAR_PME_ORDER` change the grid
+([environment variables](../reference/environment.md)).
+
 ## The bundle and its cache
 
 The engine does not read PyTorch checkpoints. At the first evaluation or run, the model is exported to a `.loup`

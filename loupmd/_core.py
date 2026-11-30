@@ -433,6 +433,10 @@ class LoupEngine:
         self._n = 0
         self.dispersion = None      # the resolved Dispersion record set_dispersion installed
         os.environ[kernels.PLUGIN_PATH_VARIABLE] = kernels.plugin_search_path()   # where the engine finds plugins
+        if os.environ.get("LOUP_POLAR_KSPACE") == "mesh":
+            # After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6: MACE-POLAR-1's k-space on a cuFFT
+            # mesh (ERSTREAM_IDEAS.md item 1); the library opens cuFFT by name as for the D3 split sum (D79)
+            ensure_cufft()
         self._h = self._lib.loup_create(os.fsencode(str(loup_path)), int(device_id))
         if not self._h:
             _fail("loup_create")

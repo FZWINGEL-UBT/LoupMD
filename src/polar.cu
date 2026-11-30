@@ -4,12 +4,14 @@
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 
 #include "bundle.hpp"
 #include "model.hpp"
+#include "polar_mesh.hpp"
 #include "warp_fold.cuh"
 
 namespace loup {
@@ -1298,6 +1300,10 @@ struct PolarLR::Impl {
     bool have_cell = false;
     int K = 0, K_cap = 0;
     float* kinfo = nullptr;
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6: the k-space on an FP64 SPME mesh
+    // (ERSTREAM_IDEAS.md item 1). LOUP_POLAR_KSPACE=mesh, read at load; the direct k sum stays the default and the
+    // reference. LOUP_POLAR_MESH_SPACING (A, default 0.7) and LOUP_POLAR_PME_ORDER (4, 6, 8, 10; default 8).
+    std::unique_ptr<PolarMesh> mesh;
     double* minv = nullptr;
     unsigned* fracu = nullptr;
     // system
@@ -1509,6 +1515,26 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
             P.bc.b0[s] = (float)(P.p0f[s] * P.cl_f[s][0] * y0);
             P.bc.b1[s] = (float)(P.p1f[s] * P.cl_f[s][1] * y1c);
             P.bc.sf2[s] = (float)(P.sigma_f[s] * P.sigma_f[s]);
+        }
+        P.mesh.reset();
+        const char* ks = std::getenv("LOUP_POLAR_KSPACE");
+        if (ks && std::string(ks) == "mesh") {
+            PolarMeshConsts mc{};
+            mc.d0 = P.p0d * P.cl_d[0] * y0;
+            mc.d1 = P.p1d * P.cl_d[1] * y1c;
+            for (int s = 0; s < 2; ++s) {
+                mc.c0[s] = P.p0f[s] * P.cl_f[s][0] * y0;
+                mc.c1[s] = P.p1f[s] * P.cl_f[s][1] * y1c;
+                mc.sf2[s] = P.sigma_f[s] * P.sigma_f[s];
+            }
+            mc.sd2 = P.sigma_d * P.sigma_d;
+            mc.FC = P.FC;
+            mc.kcut = P.kcut;
+            const char* sp = std::getenv("LOUP_POLAR_MESH_SPACING");
+            const char* po = std::getenv("LOUP_POLAR_PME_ORDER");
+            P.mesh = std::make_unique<PolarMesh>(mc, po ? std::atoi(po) : 8, sp ? std::atof(sp) : 0.7);
+        } else if (ks && std::string(ks) != "direct" && *ks) {
+            throw std::invalid_argument("LOUP_POLAR_KSPACE must be direct or mesh");
         }
     }
     // dot_l^T applied to each l's column block of a [rows, R] weight (block l: columns off[l] .. off[l] + (2l + 1) C)
@@ -1796,6 +1822,16 @@ bool PolarLR::set_cell(const double* c) {
         info.insert(info.end(), rec, rec + KI);
         ++K;
     }
+    if (P.mesh) {
+        if (!P.minv) CUDA_CHECK_THROW(cudaMalloc(&P.minv, 9 * sizeof(double)));
+        P.K = K;
+        double minv_m[9];
+        for (int d = 0; d < 3; ++d)
+            for (int j = 0; j < 3; ++j) minv_m[3 * d + j] = inv[3 * j + d];
+        CUDA_CHECK_THROW(cudaMemcpy(P.minv, minv_m, sizeof(minv_m), cudaMemcpyHostToDevice));
+        P.mesh->set_cell(c, inv, P.vol, nmax);
+        return true;
+    }
     if (K > P.K_cap) {
         if (P.kinfo) cudaFree(P.kinfo);
         P.K_cap = K + K / 4 + 64;
@@ -1840,7 +1876,7 @@ size_t PolarLR::system_bytes() const {
     const Impl& P = *p_;
     const size_t per_k = (size_t)KI * sizeof(float) + 2 * 16 * sizeof(double) + 16 * sizeof(float) +
                          P.steps.size() * (32 * sizeof(float) + 16 * sizeof(double));
-    return P.sys_bytes + P.bwd_zero_bytes + (size_t)P.K_cap * per_k;
+    return P.sys_bytes + P.bwd_zero_bytes + (size_t)P.K_cap * per_k + (P.mesh ? P.mesh->bytes() : 0);
 }
 
 void PolarLR::free_system() {
@@ -2102,6 +2138,11 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     const auto grad_pass_e = P.mono ? &grad_pass_kernel<1, false, true> : &grad_pass_kernel<1, false>;
     const auto grad_pass_f = P.mono ? &grad_pass_kernel<2, true, true> : &grad_pass_kernel<2, true>;
     auto features = [&](const float* q, double* SFq, float* AB, float* pot) {
+        if (P.mesh) {  // ERSTREAM_IDEAS.md item 1: the same raw features from the mesh
+            P.mesh->features(st, N, P.fracu, q, P.f16);
+            pot_fwd_kernel<<<blocks_for((int64_t)N * 16), 256, 0, st>>>(N, P.fc, P.f16, q, pot);
+            return;
+        }
         double* SCq = SFq;
         double* SSq = SFq + (size_t)P.K_cap * 8;
         sf8(st, N, K, P.kinfo, P.fracu, q, SCq, SSq);
@@ -2287,21 +2328,27 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     }
     // ---------------- Coulomb energy
     qtot_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.qfin, P.qt);
-    sf4(st, N, K, P.kinfo, P.fracu, P.qt, P.SC, P.SS);
-    energy_kernel<<<blocks_for(K), 256, 0, st>>>(K, P.kinfo, alpha, e_scale, P.SC, P.SS, energy);
+    if (!P.mesh) {  // the mesh adds the energy in its reverse pass below
+        sf4(st, N, K, P.kinfo, P.fracu, P.qt, P.SC, P.SS);
+        energy_kernel<<<blocks_for(K), 256, 0, st>>>(K, P.kinfo, alpha, e_scale, P.SC, P.SS, energy);
+    }
 
     // ================= backward
     // Coulomb: dqt -> dq (both spins), direct position gradient
     CUDA_CHECK_THROW(cudaMemsetAsync(P.bwd_zero_slab, 0, P.bwd_zero_bytes, st));
-    bwd_coef_kernel<<<blocks_for(K), 256, 0, st>>>(K, 1, 1, P.kinfo, alpha, beta, e_scale, nullptr, nullptr, P.SC, P.SS,
-                                                   P.dk);
-    if (compute_stress)
-        lr_virial_kernel<<<blocks_for(K), 256, 0, st>>>(K, 1, P.kinfo, P.bc, alpha, beta, e_scale, P.SC, P.SS, nullptr,
-                                                        nullptr, virial);
-    grad_pass_e<<<kgrid, 128, 0, st>>>(N, K, kc, P.kinfo, P.fracu, P.qt, 4, P.dk, nullptr, nullptr, P.dq2, 8, forces,
-                                       P.kpart);
-    if (kgrid.y > 1)
-        k_reduce_kernel<<<blocks_for((int64_t)N * 11), 256, 0, st>>>(N, (int)kgrid.y, 11, 4, P.kpart, P.dq2, 8, forces);
+    if (P.mesh) {
+        P.mesh->energy(st, N, P.fracu, P.qt, energy, P.dq2, forces, compute_stress ? virial : nullptr);
+    } else {
+        bwd_coef_kernel<<<blocks_for(K), 256, 0, st>>>(K, 1, 1, P.kinfo, alpha, beta, e_scale, nullptr, nullptr, P.SC, P.SS,
+                                                       P.dk);
+        if (compute_stress)
+            lr_virial_kernel<<<blocks_for(K), 256, 0, st>>>(K, 1, P.kinfo, P.bc, alpha, beta, e_scale, P.SC, P.SS, nullptr,
+                                                            nullptr, virial);
+        grad_pass_e<<<kgrid, 128, 0, st>>>(N, K, kc, P.kinfo, P.fracu, P.qt, 4, P.dk, nullptr, nullptr, P.dq2, 8, forces,
+                                           P.kpart);
+        if (kgrid.y > 1)
+            k_reduce_kernel<<<blocks_for((int64_t)N * 11), 256, 0, st>>>(N, (int)kgrid.y, 11, 4, P.kpart, P.dq2, 8, forces);
+    }
     // dq2[:, 0:4] holds dE/dqt: both spins get it
     spin_grad_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.dq2, P.dq);
     // local electron energy backward
@@ -2427,18 +2474,22 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         }
         // pot = (features(q_in) - si(q_in)) / norms
         pot_bwd_kernel<<<blocks_for((int64_t)N * 2), 256, 0, st>>>(N, P.fc, P.dpot, P.g16, P.dq2);
-        sf16(st, N, K, P.kinfo, P.fracu, P.g16, P.SC, P.SS);
-        // features_from_q again for rho is not needed: the backward coefficients take GA/GB only
-        bwd_coef_kernel<<<blocks_for(K), 256, 0, st>>>(K, 2, 0, P.kinfo, alpha, beta, e_scale, P.SC, P.SS, nullptr,
-                                                       nullptr, P.dk);
-        if (compute_stress)
-            lr_virial_kernel<<<blocks_for(K), 256, 0, st>>>(K, 0, P.kinfo, P.bc, alpha, beta, e_scale, s.SFq,
-                                                            s.SFq + (size_t)P.K_cap * 8, P.SC, P.SS, virial);
-        grad_pass_f<<<kgrid, 128, 0, st>>>(N, K, kc, P.kinfo, P.fracu, s.qin, 8, P.dk, P.g16, s.AB, P.dq2, 8, forces,
-                                           P.kpart);
-        if (kgrid.y > 1)
-            k_reduce_kernel<<<blocks_for((int64_t)N * 11), 256, 0, st>>>(N, (int)kgrid.y, 11, 8, P.kpart, P.dq2, 8,
-                                                                          forces);
+        if (P.mesh) {
+            P.mesh->features_bwd(st, N, P.fracu, s.qin, P.g16, P.dq2, forces, compute_stress ? virial : nullptr);
+        } else {
+            sf16(st, N, K, P.kinfo, P.fracu, P.g16, P.SC, P.SS);
+            // features_from_q again for rho is not needed: the backward coefficients take GA/GB only
+            bwd_coef_kernel<<<blocks_for(K), 256, 0, st>>>(K, 2, 0, P.kinfo, alpha, beta, e_scale, P.SC, P.SS, nullptr,
+                                                           nullptr, P.dk);
+            if (compute_stress)
+                lr_virial_kernel<<<blocks_for(K), 256, 0, st>>>(K, 0, P.kinfo, P.bc, alpha, beta, e_scale, s.SFq,
+                                                                s.SFq + (size_t)P.K_cap * 8, P.SC, P.SS, virial);
+            grad_pass_f<<<kgrid, 128, 0, st>>>(N, K, kc, P.kinfo, P.fracu, s.qin, 8, P.dk, P.g16, s.AB, P.dq2, 8, forces,
+                                               P.kpart);
+            if (kgrid.y > 1)
+                k_reduce_kernel<<<blocks_for((int64_t)N * 11), 256, 0, st>>>(N, (int)kgrid.y, 11, 8, P.kpart, P.dq2, 8,
+                                                                              forces);
+        }
         // dq_in -> becomes dE/d q_{i} for the step before
         CUDA_CHECK_THROW(cudaMemcpyAsync(P.dq, P.dq2, (size_t)N * 8 * sizeof(float), cudaMemcpyDeviceToDevice, st));
         if (i > 0) CUDA_CHECK_THROW(cudaMemsetAsync(P.dpot, 0, (size_t)N * 16 * sizeof(float), st));
