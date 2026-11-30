@@ -1302,8 +1302,8 @@ static int run_gradcheck(const Opts& o0) {
 // the block's shared memory would pass 160 KB); returns the shared memory per block. PE / PD: precision of the edge /
 // dense products; ASM 1: forces assembled in the kernel (atomics into F; snd = senders), ASM 0: g_e written to g.
 template <int L, int S, int PE, int PD, int ASM, int NWQ>
-static size_t tc_go(int ntile, const int* ta, const int* tz, const tc::TcW& w, const int* row, const int* esp, const float* vec,
-                    const float* sw, float* Eml, float* g, const int* snd, float* F, cudaStream_t st) {
+static size_t tc_go(int ntile, const int* ta, const int* tz, const tc::TcW& w, const int* row, const float4* vec4,
+                    const float* sw, float* Eml, float* g, float* F, cudaStream_t st) {
     using Sh = tc::TcShape<L, S>;
     constexpr size_t PW = (size_t)Sh::PER_WARP_H * 2;
     constexpr int NW = (size_t)NWQ * PW <= 160 * 1024 ? NWQ : (2 * PW <= 160 * 1024 ? 2 : 1);
@@ -1314,11 +1314,11 @@ static size_t tc_go(int ntile, const int* ta, const int* tz, const tc::TcW& w, c
         CK(cudaFuncSetAttribute(tc::kt_l1<L, S, NW, PE, PD, ASM>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
         attr = true;
     }
-    tc::kt_l1<L, S, NW, PE, PD, ASM><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, esp, vec, sw, Eml, g, snd, F);
+    tc::kt_l1<L, S, NW, PE, PD, ASM><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, vec4, sw, Eml, g, F);
     return smem;
 }
-using TcFn = size_t (*)(int, const int*, const int*, const tc::TcW&, const int*, const int*, const float*, const float*, float*, float*,
-                        const int*, float*, cudaStream_t);
+using TcFn = size_t (*)(int, const int*, const int*, const tc::TcW&, const int*, const float4*, const float*, float*, float*,
+                        float*, cudaStream_t);
 static TcFn tc_pick(int L, int S, int pe, int pd, int asmb, int nw) {
 #define LOUPT_TC(LV, SV)                                                                    \
     if (L == LV && S == SV) {                                                               \
@@ -1639,10 +1639,10 @@ static int run_bench(const Opts& o) {
                 tw.scale = m.scale; tw.c0 = m.c0(); tw.K = m.Ksn(); tw.rc = (float)o.rc; tw.warp = (float)o.warp; tw.softnorm = o.softnorm;
                 return tw;
             };
-            // sender species per edge
-            Buf<int> desp;
-            desp.alloc((size_t)m.E);
-            tc::k_esp<<<nblk(m.E), 256, 0, m.st>>>(m.E, m.bsnd.p, m.bz.p, desp.p);
+            // packed edge vectors + (sender << 3 | sender_species) in one float4 per edge
+            Buf<float4> dvec4;
+            dvec4.alloc((size_t)m.E);
+            tc::k_pack_edges<<<nblk(m.E), 256, 0, m.st>>>(m.E, m.bsnd.p, m.bz.p, m.bvec.p, dvec4.p);
             // species-sorted tiles of 16 atoms
             std::vector<int> hz;
             m.bz.down(hz, (size_t)N);
@@ -1678,12 +1678,12 @@ static int run_bench(const Opts& o) {
             for (const Var v : {Var{3, 3, false, 0, 4}, Var{3, 2, true, 0, 4}, Var{1, 1, false, 0, 4}, Var{3, 3, false, 1, 4},
                                 Var{3, 2, true, 1, 4}, Var{3, 2, true, 1, 2}, Var{3, 1, true, 1, 4}, Var{3, 1, true, 1, 2}}) {
                 TcFn fn = tc_pick(o.L, m.S, v.pe, v.pd, v.asmb, v.nw);
-                smem_used = fn(0, nullptr, nullptr, tc::TcW{}, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, m.st);
+                smem_used = fn(0, nullptr, nullptr, tc::TcW{}, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, m.st);
                 const tc::TcW tw = weights(v.rounded, v.pd);
                 auto tl = [&]() {
                     if (v.asmb)  // part of the kernel's cost: the force array is initialised every step
                         CK(cudaMemcpyAsync(m.F.p, m.bFz.p, 3 * (size_t)N * sizeof(T), cudaMemcpyDeviceToDevice, m.st));
-                    fn(ntile, dta.p, dtz.p, tw, m.brow.p, desp.p, m.bvec.p, m.bsw.p, m.Eml.p, m.g_e.p, m.bsnd.p, m.F.p, m.st);
+                    fn(ntile, dta.p, dtz.p, tw, m.brow.p, dvec4.p, m.bsw.p, m.Eml.p, m.g_e.p, m.F.p, m.st);
                 };
                 auto asmf = [&]() { if (v.asmb) assemble_in(); else assemble(); };
                 const std::vector<T>& Fr = v.rounded ? FrefR : Fref;

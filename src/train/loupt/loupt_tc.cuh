@@ -89,10 +89,15 @@ __device__ unsigned long long g_tc_prof[4];
 #define LOUPT_TCP(k)
 #endif
 
-// sender species per edge (a list build would write it beside the senders)
-__global__ void k_esp(int E, const int* __restrict__ snd, const int* __restrict__ zsp, int* __restrict__ esp) {
+// packed edge vector + (sender << 3 | sender_species) in one float4 (a list build would write it directly)
+__global__ void k_pack_edges(int E, const int* __restrict__ snd, const int* __restrict__ zsp, const float* __restrict__ vec,
+                             float4* __restrict__ vec4) {
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
-    if (e < E) esp[e] = zsp[snd[e]];
+    if (e < E) {
+        const int j = snd[e];
+        const unsigned meta = ((unsigned)j << 3) | (unsigned)(zsp[j] & 7);
+        vec4[e] = make_float4(vec[3 * e], vec[3 * e + 1], vec[3 * e + 2], __uint_as_float(meta));
+    }
 }
 
 __device__ __forceinline__ uint32_t h2u(__half2 h) { return *reinterpret_cast<uint32_t*>(&h); }
@@ -240,36 +245,116 @@ __device__ __forceinline__ void stage_edge(const Stg<L, S>& st, int e, const flo
     }
 }
 
+// fast reciprocal and inverse square root (one Newton step -> full float32 accuracy, no IEEE div/sqrt)
+__device__ __forceinline__ float fast_rcp(float a) {
+    float r = __fdividef(1.0f, a);
+    return r * (2.0f - a * r);
+}
+__device__ __forceinline__ float fast_rsqrt(float r2) {
+    float ir = rsqrtf(r2);
+    return ir * (1.5f - 0.5f * r2 * ir * ir);
+}
+// radial basis phi (forward: no derivatives) and phi + dphi/dr (backward)
+__device__ __forceinline__ void radial_val_tc(float r, float irc, float warp, float (&phi)[kMaxNB]) {
+    float t = r * irc;
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    const float t2 = t * t, t4 = t2 * t2, t5 = t4 * t, t6 = t5 * t, t7 = t6 * t;
+    const float env = (t < 1.0f) ? (1.0f - 21.0f * t5 + 35.0f * t6 - 15.0f * t7) : 0.0f;
+    const float iden = fast_rcp(1.0f + warp * t);
+    const float w = ((1.0f + warp) * t) * iden;
+    const float x = 2.0f * w - 1.0f;
+    float tm2 = 1.0f, tm1 = x;
+    phi[0] = env;
+    phi[1] = x * env;
+#pragma unroll
+    for (int n = 2; n < kNB; ++n) {
+        const float tn = 2.0f * x * tm1 - tm2;
+        tm2 = tm1; tm1 = tn;
+        phi[n] = tn * env;
+    }
+}
+__device__ __forceinline__ void radial_tc(float r, float irc, float warp, float (&phi)[kMaxNB], float (&dphi)[kMaxNB]) {
+    float t = r * irc;
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    const float t2 = t * t, t4 = t2 * t2, t5 = t4 * t, t6 = t5 * t, t7 = t6 * t;
+    const float env = (t < 1.0f) ? (1.0f - 21.0f * t5 + 35.0f * t6 - 15.0f * t7) : 0.0f;
+    const float denv = (t < 1.0f) ? (-105.0f * t4 + 210.0f * t5 - 105.0f * t6) : 0.0f;
+    const float iden = fast_rcp(1.0f + warp * t);
+    const float w = ((1.0f + warp) * t) * iden;
+    const float dw = ((1.0f + warp) * iden) * iden;
+    const float x = 2.0f * w - 1.0f, dx = 2.0f * dw;
+    float tm2 = 1.0f, tm1 = x, dm2 = 0.0f, dm1 = 1.0f;
+    phi[0] = env;
+    dphi[0] = denv * irc;
+    phi[1] = x * env;
+    dphi[1] = (dx * env + x * denv) * irc;
+#pragma unroll
+    for (int n = 2; n < kNB; ++n) {
+        const float tn = 2.0f * x * tm1 - tm2;
+        const float dn = 2.0f * tm1 + 2.0f * x * dm1 - dm2;
+        tm2 = tm1; tm1 = tn; dm2 = dm1; dm1 = dn;
+        phi[n] = tn * env;
+        dphi[n] = (dn * dx * env + tn * denv) * irc;
+    }
+}
 // Y and phi of an edge vector (no gradients)
 template <int L>
-__device__ __forceinline__ void edge_basis(float vx, float vy, float vz, float rc, float warp, float (&Y)[16], float (&phi)[kMaxNB]) {
-    const float r = sqrtf(vx * vx + vy * vy + vz * vz), ir = 1.0f / r;
+__device__ __forceinline__ void edge_basis(float vx, float vy, float vz, float irc, float warp, float (&Y)[16], float (&phi)[kMaxNB]) {
+    const float r2 = vx * vx + vy * vy + vz * vz;
+    const float ir = fast_rsqrt(r2), r = r2 * ir;
     sh_poly<float, float>(vx * ir, vy * ir, vz * ir, L, Y);
-    float dphi[kMaxNB];
-    radial<float>(r, rc, warp, kNB, phi, dphi);
+    radial_val_tc(r, irc, warp, phi);
 }
 
-// geometry of an edge for the backward: Y, the gradients dP of the homogeneous polynomials (grad Y = (dP - l Y u) / r,
-// applied after the contraction with T1: sum T1 grad Y = (sum T1 dP - u sum l T1 Y) / r), phi, phi', u, 1 / r
+// geometry of an edge for the backward: u, 1 / r and phi' kept across the edge products; Y and phi are staged.
+// Analytic sum_lm t_lm grad P_lm(u) (no dual numbers, no stored dP); by Euler's theorem for homogeneous polynomials of
+// degree l, sum_lm l t_lm Y_lm = u . g, so Y is not needed either.
 struct GeoTc {
     float ir, u[3];
-    float Y[16], dP[16][3];
-    float phi[kMaxNB], dphi[kMaxNB];
+    float dphi[kMaxNB];
 };
 template <int L>
-__device__ __forceinline__ void edge_geo_tc(float vx, float vy, float vz, float rc, float warp, GeoTc& g) {
-    const float r = sqrtf(vx * vx + vy * vy + vz * vz);
-    g.ir = 1.0f / r;
+__device__ __forceinline__ void edge_geo_tc(float vx, float vy, float vz, float irc, float warp, GeoTc& g, float (&Y)[16],
+                                            float (&phi)[kMaxNB]) {
+    const float r2 = vx * vx + vy * vy + vz * vz;
+    g.ir = fast_rsqrt(r2);
+    const float r = r2 * g.ir;
     g.u[0] = vx * g.ir; g.u[1] = vy * g.ir; g.u[2] = vz * g.ir;
-    Dn<float> X{g.u[0], {1.0f, 0.0f, 0.0f}}, Yv{g.u[1], {0.0f, 1.0f, 0.0f}}, Z{g.u[2], {0.0f, 0.0f, 1.0f}};
-    Dn<float> o[kMaxLM];
-    sh_poly<float, Dn<float>>(X, Yv, Z, L, o);
-#pragma unroll
-    for (int lm = 0; lm < (L + 1) * (L + 1); ++lm) {
-        g.Y[lm] = o[lm].v;
-        g.dP[lm][0] = o[lm].d[0]; g.dP[lm][1] = o[lm].d[1]; g.dP[lm][2] = o[lm].d[2];
+    sh_poly<float, float>(g.u[0], g.u[1], g.u[2], L, Y);
+    radial_tc(r, irc, warp, phi, g.dphi);
+}
+template <int L>
+__device__ __forceinline__ void sh_contract(const float (&u)[3], const float* t, float& gx, float& gy, float& gz) {
+    constexpr float S3 = 1.7320508075688772f, S5 = 2.23606797749979f, S56 = 0.9128709291752769f,
+                    S38 = 0.6123724356957945f, C1 = 1.7320508075688772f, C2 = 2.23606797749979f,
+                    C3 = 2.6457513110645907f;
+    const float x = u[0], y = u[1], z = u[2];
+    gx = gy = gz = 0.0f;
+    if constexpr (L >= 1) {
+        gx = C1 * t[1];
+        gy = C1 * t[2];
+        gz = C1 * t[3];
     }
-    radial<float>(r, rc, warp, kNB, g.phi, g.dphi);
+    if constexpr (L >= 2) {
+        constexpr float K2 = C2 * S3;
+        const float t4 = t[4], t5 = t[5], t6 = t[6], t7 = t[7], t8 = t[8];
+        gx += K2 * (t4 * z + t5 * y - t8 * x) - C2 * t6 * x;
+        gy += K2 * (t5 * x + t7 * z) + (2.0f * C2) * t6 * y;
+        gz += K2 * (t4 * x + t7 * y + t8 * z) - C2 * t6 * z;
+    }
+    if constexpr (L >= 3) {
+        constexpr float A3 = C3 * S56 * 0.5f * S3, B3 = C3 * S5 * S3, D3 = C3 * S38;
+        const float x2 = x * x, y2 = y * y, z2 = z * z;
+        const float z2mx2 = z2 - x2, xz = x * z, xy = x * y, yz = y * z;
+        const float f4 = 4.0f * y2 - x2 - z2;
+        const float t9 = t[9], t10 = t[10], t11 = t[11], t12 = t[12], t13 = t[13], t14 = t[14], t15 = t[15];
+        gx += (3.0f * A3) * t9 * z2mx2 + B3 * t10 * yz + D3 * t11 * (f4 - 2.0f * x2)
+            - (3.0f * C3) * t12 * xy - (2.0f * D3) * t13 * xz - B3 * t14 * xy - (6.0f * A3) * t15 * xz;
+        gy += B3 * t10 * xz + (8.0f * D3) * t11 * xy + C3 * t12 * (3.0f * y2 - 1.5f * (x2 + z2))
+            + (8.0f * D3) * t13 * yz + (0.5f * B3) * t14 * z2mx2;
+        gz += (6.0f * A3) * t9 * xz + B3 * t10 * xy - (2.0f * D3) * t11 * xz
+            - (3.0f * C3) * t12 * yz + D3 * t13 * (f4 - 2.0f * z2) + B3 * t14 * yz + (3.0f * A3) * t15 * z2mx2;
+    }
 }
 // silu and its derivative from one fast exponential and reciprocal
 __device__ __forceinline__ void silu_fast(float x, float& s, float& d) {
@@ -317,9 +402,9 @@ __host__ __device__ constexpr int kt_minb() {
 
 template <int L, int S, int NW, int PE, int PD, int ASM>
 __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW w,
-                                                 const int* __restrict__ row, const int* __restrict__ esp, const float* __restrict__ vec,
+                                                 const int* __restrict__ row, const float4* __restrict__ vec4,
                                                  const float* __restrict__ sw, float* __restrict__ Eml, float* __restrict__ g,
-                                                 const int* __restrict__ snd, float* __restrict__ F) {
+                                                 float* __restrict__ F) {
     using Sh = TcShape<L, S>;
     constexpr int NLM = Sh::NLM, DT = Sh::DT, DK = Sh::DK, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS,
                   TS = Sh::TS;
@@ -357,13 +442,15 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
         ca = 0; cc = __shfl_sync(FULL, my0, 0); ce = __shfl_sync(FULL, my1, 0);
         seek(ca, cc, ce);
     };
+    const float irc = 1.0f / w.rc;
     auto load = [&](int ca, int cc, int ce, EIn& r) {
         r.x = 1.0f; r.y = 0.0f; r.z = 0.0f; r.s = -1; r.j = 0;
         if (ca < 16 && lane < ce - cc) {
-            const int e = cc + lane;
-            r.x = __ldg(vec + 3 * e); r.y = __ldg(vec + 3 * e + 1); r.z = __ldg(vec + 3 * e + 2);
-            r.s = __ldg(esp + e);
-            if constexpr (ASM == 1) r.j = __ldg(snd + e);
+            const float4 v = __ldg(vec4 + cc + lane);
+            const unsigned meta = __float_as_uint(v.w);
+            r.x = v.x; r.y = v.y; r.z = v.z;
+            r.s = (int)(meta & 7u);
+            if constexpr (ASM == 1) r.j = (int)(meta >> 3);
         }
     };
 
@@ -389,7 +476,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
                     for (int k = 0; k < 16; ++k) Y[k] = 0.0f;
 #pragma unroll
                     for (int k = 0; k < kMaxNB; ++k) phi[k] = 0.0f;
-                    if (lane < ne) edge_basis<L>(cur.x, cur.y, cur.z, w.rc, w.warp, Y, phi);
+                    if (lane < ne) edge_basis<L>(cur.x, cur.y, cur.z, irc, w.warp, Y, phi);
                     stage_edge<L, S>(st, lane, Y, phi, lane < ne ? cur.s : -1);
                 }
                 __syncwarp();
@@ -468,7 +555,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
         fin(P, Px);
     };
     float F0 = 1.0f, F1a = 0.0f, F1 = 1.0f, F1b = 0.0f;
-    float xn[DT][4];
+    uint32_t xnh[DK][4], xnl[DK][4];
     {
         float feat[DT][4];
         zero(feat);
@@ -506,50 +593,57 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
             sn_F<float>(q1 / DA, w.c0, w.K, F1, F1b, f2);
         }
 #pragma unroll
-        for (int j = 0; j < DT; ++j) {
-            const float fa = j < CT ? F0 : F0 * F0, fb = j < CT ? F1 : F1 * F1;
-            xn[j][0] = feat[j][0] * fa;  // the normalisation is folded into W1f and alphaf
-            xn[j][1] = feat[j][1] * fa;
-            xn[j][2] = feat[j][2] * fb;
-            xn[j][3] = feat[j][3] * fb;
+        for (int ks = 0; ks < DK; ++ks) {
+            const int j0 = 2 * ks, j1 = 2 * ks + 1;
+            const float fa0 = j0 < CT ? F0 : F0 * F0, fb0_ = j0 < CT ? F1 : F1 * F1;
+            const float fa1 = j1 < CT ? F0 : F0 * F0, fb1_ = j1 < CT ? F1 : F1 * F1;
+            float x0[4] = {feat[j0][0] * fa0, feat[j0][1] * fa0, feat[j0][2] * fb0_, feat[j0][3] * fb0_};
+            float x1[4] = {feat[j1][0] * fa1, feat[j1][1] * fa1, feat[j1][2] * fb1_, feat[j1][3] * fb1_};
+            frag(x0, x1, xnh[ks], xnl[ks]);
 #pragma unroll
-            for (int e = 0; e < 4; ++e) slot[(j * 4 + e) * 32 + lane] = feat[j][e];  // raw features, for dE/dF
+            for (int e = 0; e < 4; ++e) {
+                slot[(j0 * 4 + e) * 32 + lane] = feat[j0][e];  // raw features, for dE/dF
+                slot[(j1 * 4 + e) * 32 + lane] = feat[j1][e];
+            }
         }
     }
-    // MLP
-    float zb[8][4];
+    // MLP (computed in two halves of 32 hidden units so z and zx stay at 32 registers instead of 64)
+    uint32_t zbh[4][4], zbl[4][4];
     {
-        float z[8][4], zx[8][4];
-        zero(z);
-        zero(zx);
-#pragma unroll
-        for (int ks = 0; ks < DK; ++ks) {
-            uint32_t ah[4], al[4];
-            frag(xn[2 * ks], xn[2 * ks + 1], ah, al);
-            const size_t pb = (size_t)ks * 8 * 32 + lane;
-#pragma unroll
-            for (int j = 0; j < 8; ++j) mma_w<PD>(z[j], zx[j], ah, al, ldw<PD>(w.W1T, pb + j * 32));
-        }
-        fin(z, zx);
         const float* alp = w.alpha + zt * kH;
         const float* uu = w.u + zt * kH;
         const float sw0 = ia0 >= 0 ? sw[ia0] : 0.0f, sw1 = ia1 >= 0 ? sw[ia1] : 0.0f;
         float e0 = 0.0f, e1 = 0.0f;
 #pragma unroll
-        for (int j = 0; j < 8; ++j)
+        for (int jh = 0; jh < 2; ++jh) {
+            float z[4][4], zx[4][4];
+            zero(z);
+            zero(zx);
 #pragma unroll
-            for (int c = 0; c < 2; ++c) {
-                const int h = 8 * j + 2 * t4 + c;
-                const float al_ = __ldg(alp + h), u_ = __ldg(uu + h);
-                const float za = z[j][c] + al_, zz = z[j][2 + c] + al_;
-                float sa, da, sz, dz;
-                silu_fast(za, sa, da);
-                silu_fast(zz, sz, dz);
-                e0 += u_ * sa;
-                e1 += u_ * sz;
-                zb[j][c] = da * w.scale * sw0 * u_;
-                zb[j][2 + c] = dz * w.scale * sw1 * u_;
+            for (int ks = 0; ks < DK; ++ks) {
+                const size_t pb = ((size_t)ks * 8 + 4 * jh) * 32 + lane;
+#pragma unroll
+                for (int j = 0; j < 4; ++j) mma_w<PD>(z[j], zx[j], xnh[ks], xnl[ks], ldw<PD>(w.W1T, pb + j * 32));
             }
+            fin(z, zx);
+#pragma unroll
+            for (int j = 0; j < 4; ++j)
+#pragma unroll
+                for (int c = 0; c < 2; ++c) {
+                    const int h = 8 * (4 * jh + j) + 2 * t4 + c;
+                    const float al_ = __ldg(alp + h), u_ = __ldg(uu + h);
+                    const float za = z[j][c] + al_, zz = z[j][2 + c] + al_;
+                    float sa, da, sz, dz;
+                    silu_fast(za, sa, da);
+                    silu_fast(zz, sz, dz);
+                    e0 += u_ * sa;
+                    e1 += u_ * sz;
+                    z[j][c] = da * w.scale * sw0 * u_;
+                    z[j][2 + c] = dz * w.scale * sw1 * u_;
+                }
+            frag(z[0], z[1], zbh[2 * jh], zbl[2 * jh]);
+            frag(z[2], z[3], zbh[2 * jh + 1], zbl[2 * jh + 1]);
+        }
         e0 += __shfl_xor_sync(0xffffffffu, e0, 1); e0 += __shfl_xor_sync(0xffffffffu, e0, 2);
         e1 += __shfl_xor_sync(0xffffffffu, e1, 1); e1 += __shfl_xor_sync(0xffffffffu, e1, 2);
         if (t4 == 0) {
@@ -561,33 +655,36 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
     // ============================================================ reverse: Xb = Zb W1, times istd; dE/dF; Xb scaled into the slots
     float qa, qbb;  // 2 qb / DA per row
     {
-        float xb[DT][4], xbx[DT][4];
-        zero(xb);
-        zero(xbx);
-#pragma unroll
-        for (int ks = 0; ks < kH / 16; ++ks) {
-            uint32_t ah[4], al[4];
-            frag(zb[2 * ks], zb[2 * ks + 1], ah, al);
-            const size_t pb = (size_t)ks * DT * 32 + lane;
-#pragma unroll
-            for (int j = 0; j < DT; ++j) mma_w<PD>(xb[j], xbx[j], ah, al, ldw<PD>(w.W1, pb + j * 32));
-        }
-        fin(xb, xbx);  // dE/dX (W1f carries istd)
         float fb0 = 0.0f, fb1 = 0.0f;
 #pragma unroll
-        for (int j = 0; j < DT; ++j) {
-            const float ka = j < CT ? 1.0f : 2.0f * F0, kb = j < CT ? 1.0f : 2.0f * F1;
-            const float* fs = slot + (j * 4) * 32 + lane;
-            fb0 += ka * (fs[0] * xb[j][0] + fs[32] * xb[j][1]);
-            fb1 += kb * (fs[64] * xb[j][2] + fs[96] * xb[j][3]);
-            // dE/dA'_0 = F Xb_0, dE/dd' = F^2 Xb_d
-            const float ma = j < CT ? F0 : F0 * F0, mb = j < CT ? F1 : F1 * F1;
-            xb[j][0] *= ma; xb[j][1] *= ma; xb[j][2] *= mb; xb[j][3] *= mb;
+        for (int jb = 0; jb < DT; jb += 4) {
+            float xb[4][4], xbx[4][4];
+            zero(xb);
+            zero(xbx);
+#pragma unroll
+            for (int ks = 0; ks < kH / 16; ++ks) {
+                const size_t pb = ((size_t)ks * DT + jb) * 32 + lane;
+#pragma unroll
+                for (int j = 0; j < 4; ++j)
+                    if (jb + j < DT) mma_w<PD>(xb[j], xbx[j], zbh[ks], zbl[ks], ldw<PD>(w.W1, pb + j * 32));
+            }
+            fin(xb, xbx);  // dE/dX (W1f carries istd)
+#pragma unroll
+            for (int j = 0; j < 4; ++j)
+                if (jb + j < DT) {
+                    const int jj = jb + j;
+                    const float ka = jj < CT ? 1.0f : 2.0f * F0, kb = jj < CT ? 1.0f : 2.0f * F1;
+                    const float* fs = slot + (jj * 4) * 32 + lane;
+                    fb0 += ka * (fs[0] * xb[j][0] + fs[32] * xb[j][1]);
+                    fb1 += kb * (fs[64] * xb[j][2] + fs[96] * xb[j][3]);
+                    // dE/dA'_0 = F Xb_0, dE/dd' = F^2 Xb_d
+                    const float ma = jj < CT ? F0 : F0 * F0, mb = jj < CT ? F1 : F1 * F1;
+                    slot[(jj * 4 + 0) * 32 + lane] = xb[j][0] * ma;
+                    slot[(jj * 4 + 1) * 32 + lane] = xb[j][1] * ma;
+                    slot[(jj * 4 + 2) * 32 + lane] = xb[j][2] * mb;
+                    slot[(jj * 4 + 3) * 32 + lane] = xb[j][3] * mb;
+                }
         }
-#pragma unroll
-        for (int j = 0; j < DT; ++j)
-#pragma unroll
-            for (int e = 0; e < 4; ++e) slot[(j * 4 + e) * 32 + lane] = xb[j][e];
         fb0 += __shfl_xor_sync(0xffffffffu, fb0, 1); fb0 += __shfl_xor_sync(0xffffffffu, fb0, 2);
         fb1 += __shfl_xor_sync(0xffffffffu, fb1, 1); fb1 += __shfl_xor_sync(0xffffffffu, fb1, 2);
         const float DA = (float)(NLM * kC);
@@ -675,7 +772,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
             seek(na, nc, nce);
             EIn nxt;
             load(na, nc, nce, nxt);  // in flight while this chunk's products run
-            // one geometry evaluation per edge: Y and phi staged, dP, phi' and u kept for the force
+            // one geometry evaluation per edge: Y and phi staged, u, 1 / r and phi' kept for the force
             GeoTc geo;
             const int s = lane < ne ? cur.s : -1;
             {
@@ -684,13 +781,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
                 for (int k = 0; k < 16; ++k) Y[k] = 0.0f;
 #pragma unroll
                 for (int k = 0; k < kMaxNB; ++k) phi[k] = 0.0f;
-                if (lane < ne) {
-                    edge_geo_tc<L>(cur.x, cur.y, cur.z, w.rc, w.warp, geo);
-#pragma unroll
-                    for (int k = 0; k < NLM; ++k) Y[k] = geo.Y[k];
-#pragma unroll
-                    for (int k = 0; k < kNB; ++k) phi[k] = geo.phi[k];
-                }
+                if (lane < ne) edge_geo_tc<L>(cur.x, cur.y, cur.z, irc, w.warp, geo, Y, phi);
                 stage_edge<L, S>(st, lane, Y, phi, s);
             }
             __syncwarp();
@@ -749,19 +840,15 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntil
             if (lane < ne) {
                 const float* tr = sT + lane * TS;
                 const int sw = Sh::tsw(lane);
-                float gx = 0.0f, gy = 0.0f, gz = 0.0f, sl = 0.0f, bs = 0.0f;
+                float gx, gy, gz, bs = 0.0f;
                 float tv[(NLM + 3) / 4 * 4];
 #pragma unroll
                 for (int q = 0; q < (NLM + 3) / 4; ++q) {
                     const float4 v4 = *reinterpret_cast<const float4*>(tr + ((4 * q) ^ sw));
                     tv[4 * q] = v4.x; tv[4 * q + 1] = v4.y; tv[4 * q + 2] = v4.z; tv[4 * q + 3] = v4.w;
                 }
-#pragma unroll
-                for (int lm = 0; lm < NLM; ++lm) {
-                    const float t = tv[lm];
-                    gx += t * geo.dP[lm][0]; gy += t * geo.dP[lm][1]; gz += t * geo.dP[lm][2];
-                    if (lm > 0) sl += (float)l_of<float>(lm) * t * geo.Y[lm];
-                }
+                sh_contract<L>(geo.u, tv, gx, gy, gz);
+                const float sl = geo.u[0] * gx + geo.u[1] * gy + geo.u[2] * gz;
                 const int c2 = 16 + 8 * s;
                 static_assert(kNB % 4 == 0, "phi' read as float4");
 #pragma unroll

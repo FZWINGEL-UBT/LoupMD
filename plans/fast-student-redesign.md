@@ -467,6 +467,35 @@ step: one layer 0.96 / 0.97 (unchanged), B2-S 1.86 -> 1.82 (optimiser 0.44 -> 0.
 0.59 -> 0.46, reverse forces 0.97 -> 0.60, reverse params 1.49 -> 1.09, optimiser 1.01 -> 0.75). ncu census of B2-E
 now: `k_g2e_xm_gather` 16.8%, `k_soap_eig` 16.5%, `k_g2e_fwd` 11.8%, `k_soap_a` 5.0%, the cuBLAS GEMMs ~20% together.
 
+**`kt_l1` v9** (round fz13, 30 November 22:00 local, A100, screen held): four changes together: (1) `float4`-packed
+edges `{vx, vy, vz, (j << 3) | s}` (one 128-bit `__ldg` instead of five 32-bit loads across three arrays), (2) fast
+`rsqrtf` and `__fdividef` with one Newton step for the radial basis, precomputed `1 / r_c`, and a value-only radial
+helper in the forward pass, (3) analytic `sh_contract<L>` ($L = 1, 2, 3$) using Euler's theorem for homogeneous
+polynomials ($\sum_m l t_{lm} Y_{lm} = \mathbf{u} \cdot \mathbf{g}$), dropping `Dn<float>` and shrinking `GeoTc` from
+84 to 12 floats, and (4) two-half MLP forward and backward with pre-split `xnh/xnl` and `zbh/zbl`. A B A B against v8
+on water r_c 4.0 lmax 2 (repeats within 0.006 ns), ns/atom-step: PE 3 PD 2 forces in kernel 4 warps **5.92 -> 4.97**
+(-16%), PE 3 PD 1 **4.73 -> 3.97** (-16%), PE 3 PD 2 g_e written **5.69 -> 4.80**, PE 3 PD 3 forces in kernel
+**6.41 -> 5.46**. Every shape, v9, forces in the kernel (best block size; v8 for comparison):
+
+| shape | v8 PE 3 PD 2 | v9 PE 3 PD 2 | v9 PE 3 PD 1 |
+| --- | ---: | ---: | ---: |
+| water r_c 3.6, lmax 2 | 5.03 | 4.44 | 3.63 |
+| water r_c 4.0, lmax 2 | 5.92 | 4.97 | 3.97 |
+| water r_c 4.5, lmax 2 | 7.83 | 6.52 | 5.80 |
+| water r_c 3.6, lmax 1 | 3.49 | 3.08 | 2.88 |
+| water r_c 4.0, lmax 1 | 3.78 | 3.33 | 3.11 |
+| water r_c 4.0, lmax 3 | 14.04 | 11.95 | 8.21 |
+| SrTiO3 r_c 4.0, lmax 2 | 10.59 (2 warps) | 9.21 (2 warps) | 7.43 |
+| SrTiO3 r_c 4.6, lmax 2 | 12.01 (2 warps) | 10.46 (2 warps) | 8.32 |
+| SrTiO3 r_c 4.6, lmax 3 | 17.57 | 14.88 | 11.41 |
+
+Exact on every shape (PE 3 forces rms diff / rms F 1.8e-6 to 6.0e-6, mean signed diff -1.9e-6 to 4.5e-7, energy
+< 7e-7 eV/atom; ZBL switch edges included). ncu (water r_c 4.0, 4 warps): 168 registers, theoretical occupancy 18.75%
+(3 blocks), IPC **2.02** (v8 1.88), issue slots **49.7%** busy, no eligible warp 49.3%, executed instructions 496M
+(v8 549M), `cur.s` stall down from 5.2% to 1.1%; still 870K local spill requests (84 B in the dense reverse loop). Top
+remaining items by instruction share: `split` (~23%), `fin` (6.2%), edge-cursor `seek` shuffles (3.9% of stalls).
+
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
