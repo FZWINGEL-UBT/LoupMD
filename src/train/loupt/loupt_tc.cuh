@@ -168,9 +168,10 @@ __device__ __forceinline__ void frag(const float (&c0)[4], const float (&c1)[4],
 
 template <int L, int S>
 struct TcShape {
-    static constexpr int NLM = (L + 1) * (L + 1), SN = 8 * S, SNP = (SN + 15) / 16 * 16, NC = SNP / 8, LMG = 16 * SNP, YS = 24,
-                         FS = SNP + 8, DIN = kC + L * kK2, DT = DIN / 8, DK = DIN / 16, CT = kC / 8, KSN = SNP / 16, NTS = SNP / 8,
-                         TS = 16 + SNP + 1;
+    static constexpr int NLM = (L + 1) * (L + 1), SN = 8 * S, SNP = (SN + 15) / 16 * 16, NC = SNP / 8, LMG = 16 * SNP,
+                         DIN = kC + L * kK2, DT = DIN / 8, DK = DIN / 16, CT = kC / 8, KSN = SNP / 16, NTS = SNP / 8,
+                         TS = 16 + SNP;
+    static_assert(TS == 32 || TS == 48, "T row swizzle covers 32 and 48 floats a row");
     static constexpr int G_H = NLM * LMG;                    // halves, one of hi / lo
     // G (and dG) without padding, swizzled: per lm 16 atoms x SNP halves; the 16-byte chunk (atom, c = sn / 8) sits in
     // the 128-byte line (atom / 8) NC + c, at slot (atom ^ lm) & 7. ldmatrix over 8 atoms (dense phase) and over 8 lm
@@ -178,11 +179,21 @@ struct TcShape {
     __device__ static __forceinline__ int gofs(int lm, int atom, int sn) {
         return lm * LMG + (((atom >> 3) * NC + (sn >> 3)) << 6) + (((atom ^ lm) & 7) << 3) + (sn & 7);
     }
-    static constexpr int HALF_H = 16 * (2 * YS + 2 * FS);    // staging of 16 edges: Y hi, Y lo, Phi hi, Phi lo
-    static constexpr int STG_H = 2 * HALF_H;                 // 32 edges; T rows (fp32) and the feature slots alias it
+    // staging of 16 edges, rows without padding: Y hi, Y lo (16 halves a row), Phi hi, Phi lo (SNP halves a row); the
+    // 16-byte chunks of a row XOR-swizzled by the row so that ldmatrix over 8 rows hits 8 bank groups
+    static constexpr int HALF_H = 16 * (2 * 16 + 2 * SNP);
+    static constexpr int SLOT_H = DT * 4 * 32 * 2;           // the dense phase's feature slots (fp32) alias the staging
+    static constexpr int STG_H = 2 * HALF_H > SLOT_H ? 2 * HALF_H : SLOT_H;  // 32 edges; T rows (fp32) alias it too
     static constexpr int PER_WARP_H = 2 * G_H + STG_H + 16;  // + a zero row
     static_assert(16 * TS * 4 <= HALF_H * 2, "T rows of one half fit before the second staging half");
-    static_assert(DT * 4 * 32 * 4 <= STG_H * 2, "feature slots fit in the staging");
+    // T rows: TS floats per edge, column c of row r at c ^ tsw(r). tsw permutes the row bits so that both the per-lane
+    // row reads (32 rows, one column) and the fragment writes (rows g8, columns 2 t4) hit 32 distinct banks:
+    // TS 32: bank bits 0 / 1-2 / 3-4 <- r0 / r3-r4 / r1-r2; TS 48 (rows alternate bank halves): bits 0 / 1-2 / 3 <- r1 / r3-r4 / r2
+    __device__ static __forceinline__ int tsw(int r) {
+        if constexpr (TS == 32) return (r & 1) | ((r & 6) << 2) | ((r >> 2) & 6);
+        else return ((r >> 1) & 1) | ((r & 4) << 1) | ((r >> 2) & 6);
+    }
+    __device__ static __forceinline__ int tofs(int r, int c) { return r * TS + (c ^ tsw(r)); }
     static_assert(PER_WARP_H % 8 == 0, "16-byte alignment");
 };
 
@@ -191,10 +202,16 @@ template <int L, int S>
 struct Stg {
     using Sh = TcShape<L, S>;
     __half* b;
-    __device__ __forceinline__ __half* yh(int e) const { return b + (e >> 4) * Sh::HALF_H + (e & 15) * Sh::YS; }
-    __device__ __forceinline__ __half* yl(int e) const { return yh(e) + 16 * Sh::YS; }
-    __device__ __forceinline__ __half* fh(int e) const { return b + (e >> 4) * Sh::HALF_H + 32 * Sh::YS + (e & 15) * Sh::FS; }
-    __device__ __forceinline__ __half* fl(int e) const { return fh(e) + 16 * Sh::FS; }
+    // column c (a multiple of 8 for ldmatrix rows and vector stores) of edge e's row
+    __device__ __forceinline__ __half* yh(int e, int c) const {
+        return b + (e >> 4) * Sh::HALF_H + (e & 15) * 16 + ((((c >> 3) ^ (e >> 2)) & 1) << 3) + (c & 7);
+    }
+    __device__ __forceinline__ __half* yl(int e, int c) const { return yh(e, c) + 16 * 16; }
+    __device__ __forceinline__ __half* fh(int e, int c) const {
+        constexpr int RPL = 8 / Sh::NC;  // rows per 128-byte line
+        return b + (e >> 4) * Sh::HALF_H + 2 * 16 * 16 + (e & 15) * Sh::SNP + ((((c >> 3) ^ (e / RPL)) & (Sh::NC - 1)) << 3) + (c & 7);
+    }
+    __device__ __forceinline__ __half* fl(int e, int c) const { return fh(e, c) + 16 * Sh::SNP; }
 };
 
 // stage one edge's bases (lane = edge): Y (lm 0..15, zero past NLM) and the species-masked Phi (sn 0..SNP-1)
@@ -207,20 +224,18 @@ __device__ __forceinline__ void stage_edge(const Stg<L, S>& st, int e, const flo
         if (2 * k < Sh::NLM) split(Y[2 * k], Y[2 * k + 1], h[k], l[k]);
         else h[k] = l[k] = 0u;  // past (L + 1)^2: zero, no split
     }
-    uint4* yh = reinterpret_cast<uint4*>(st.yh(e));
-    uint4* yl = reinterpret_cast<uint4*>(st.yl(e));
-    yh[0] = make_uint4(h[0], h[1], h[2], h[3]); yh[1] = make_uint4(h[4], h[5], h[6], h[7]);
-    yl[0] = make_uint4(l[0], l[1], l[2], l[3]); yl[1] = make_uint4(l[4], l[5], l[6], l[7]);
+    *reinterpret_cast<uint4*>(st.yh(e, 0)) = make_uint4(h[0], h[1], h[2], h[3]);
+    *reinterpret_cast<uint4*>(st.yh(e, 8)) = make_uint4(h[4], h[5], h[6], h[7]);
+    *reinterpret_cast<uint4*>(st.yl(e, 0)) = make_uint4(l[0], l[1], l[2], l[3]);
+    *reinterpret_cast<uint4*>(st.yl(e, 8)) = make_uint4(l[4], l[5], l[6], l[7]);
     uint32_t ph[4], pl[4];
 #pragma unroll
     for (int k = 0; k < 4; ++k) split(phi[2 * k], phi[2 * k + 1], ph[k], pl[k]);
-    uint4* fh = reinterpret_cast<uint4*>(st.fh(e));
-    uint4* fl = reinterpret_cast<uint4*>(st.fl(e));
 #pragma unroll
     for (int sb = 0; sb < Sh::NTS; ++sb) {
         const bool on = (sb == s);
-        fh[sb] = on ? make_uint4(ph[0], ph[1], ph[2], ph[3]) : make_uint4(0u, 0u, 0u, 0u);
-        fl[sb] = on ? make_uint4(pl[0], pl[1], pl[2], pl[3]) : make_uint4(0u, 0u, 0u, 0u);
+        *reinterpret_cast<uint4*>(st.fh(e, 8 * sb)) = on ? make_uint4(ph[0], ph[1], ph[2], ph[3]) : make_uint4(0u, 0u, 0u, 0u);
+        *reinterpret_cast<uint4*>(st.fl(e, 8 * sb)) = on ? make_uint4(pl[0], pl[1], pl[2], pl[3]) : make_uint4(0u, 0u, 0u, 0u);
     }
 }
 
@@ -364,15 +379,15 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                 for (int ks = 0; ks < nks; ++ks) {
                     uint32_t ah[4], al[4];
                     const int ea = 16 * ks + r8 + 8 * (mat >> 1), la = 8 * (mat & 1);
-                    ldsm4t(ah, st.yh(ea) + la);
-                    if (PE >= 2) ldsm4t(al, st.yl(ea) + la);
+                    ldsm4t(ah, st.yh(ea, la));
+                    if (PE >= 2) ldsm4t(al, st.yl(ea, la));
                     const int eb = 16 * ks + r8 + 8 * (mat & 1);
 #pragma unroll
                     for (int jp = 0; jp < NTS / 2; ++jp) {
                         uint32_t bh[4], bl[4] = {0u, 0u, 0u, 0u};
                         const int sb = 16 * jp + 8 * (mat >> 1);
-                        ldsm4t(bh, st.fh(eb) + sb);
-                        if (PE >= 3) ldsm4t(bl, st.fl(eb) + sb);
+                        ldsm4t(bh, st.fh(eb, sb));
+                        if (PE >= 3) ldsm4t(bl, st.fl(eb, sb));
                         mma_p<PE>(G[2 * jp], Gx[2 * jp], ah, al, bh[0], bh[1], bl[0], bl[1]);
                         mma_p<PE>(G[2 * jp + 1], Gx[2 * jp + 1], ah, al, bh[2], bh[3], bl[2], bl[3]);
                     }
@@ -670,8 +685,8 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
 #pragma unroll
                 for (int ks = 0; ks < KSN; ++ks) {
                     uint32_t ah[4], al[4], bh[4], bl[4] = {0u, 0u, 0u, 0u};
-                    ldsm4(ah, st.fh(ea) + 16 * ks + acol);
-                    if (PE >= 2) ldsm4(al, st.fl(ea) + 16 * ks + acol);
+                    ldsm4(ah, st.fh(ea, 16 * ks + acol));
+                    if (PE >= 2) ldsm4(al, st.fl(ea, 16 * ks + acol));
                     const int lmb = r8 + 8 * (mat >> 1), snb = 16 * ks + 8 * (mat & 1);
                     ldsm4(bh, lmb < NLM ? sGh + Sh::gofs(lmb, a, snb) : sZero);
                     if (PE >= 3) ldsm4(bl, lmb < NLM ? sGl + Sh::gofs(lmb, a, snb) : sZero);
@@ -681,8 +696,8 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                 // T2 = Y dG: K = lm (one k step)
                 {
                     uint32_t ah[4], al[4];
-                    ldsm4(ah, st.yh(ea) + acol);
-                    if (PE >= 2) ldsm4(al, st.yl(ea) + acol);
+                    ldsm4(ah, st.yh(ea, acol));
+                    if (PE >= 2) ldsm4(al, st.yl(ea, acol));
                     const int lmb = r8 + 8 * (mat & 1);
 #pragma unroll
                     for (int jp = 0; jp < NTS / 2; ++jp) {
@@ -697,33 +712,35 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                 fin(T1, T1x);
                 fin(T2, T2x);
                 __syncwarp();  // this half's staging is read; its T rows go there
-                float* r0 = sT + (16 * ms + g8) * TS;
-                float* r1 = r0 + 8 * TS;
+                const int q0 = 16 * ms + g8, q1 = q0 + 8;
 #pragma unroll
                 for (int j = 0; j < NTL; ++j) {
-                    r0[8 * j + 2 * t4] = T1[j][0]; r0[8 * j + 2 * t4 + 1] = T1[j][1];
-                    r1[8 * j + 2 * t4] = T1[j][2]; r1[8 * j + 2 * t4 + 1] = T1[j][3];
+                    const int c = 8 * j + 2 * t4;
+                    sT[Sh::tofs(q0, c)] = T1[j][0]; sT[Sh::tofs(q0, c + 1)] = T1[j][1];
+                    sT[Sh::tofs(q1, c)] = T1[j][2]; sT[Sh::tofs(q1, c + 1)] = T1[j][3];
                 }
 #pragma unroll
                 for (int j = 0; j < NTS; ++j) {
-                    r0[16 + 8 * j + 2 * t4] = T2[j][0]; r0[16 + 8 * j + 2 * t4 + 1] = T2[j][1];
-                    r1[16 + 8 * j + 2 * t4] = T2[j][2]; r1[16 + 8 * j + 2 * t4 + 1] = T2[j][3];
+                    const int c = 16 + 8 * j + 2 * t4;
+                    sT[Sh::tofs(q0, c)] = T2[j][0]; sT[Sh::tofs(q0, c + 1)] = T2[j][1];
+                    sT[Sh::tofs(q1, c)] = T2[j][2]; sT[Sh::tofs(q1, c + 1)] = T2[j][3];
                 }
             }
             __syncwarp();
             float fx = 0.0f, fy = 0.0f, fz = 0.0f;
             if (lane < ne) {
                 const float* tr = sT + lane * TS;
+                const int sw = Sh::tsw(lane);
                 float gx = 0.0f, gy = 0.0f, gz = 0.0f, sl = 0.0f, bs = 0.0f;
 #pragma unroll
                 for (int lm = 0; lm < NLM; ++lm) {
-                    const float t = tr[lm];
+                    const float t = tr[lm ^ sw];
                     gx += t * geo.dP[lm][0]; gy += t * geo.dP[lm][1]; gz += t * geo.dP[lm][2];
                     if (lm > 0) sl += (float)l_of<float>(lm) * t * geo.Y[lm];
                 }
-                const float* t2 = tr + 16 + 8 * s;
+                const int c2 = 16 + 8 * s;
 #pragma unroll
-                for (int n = 0; n < kNB; ++n) bs += t2[n] * geo.dphi[n];
+                for (int n = 0; n < kNB; ++n) bs += tr[(c2 + n) ^ sw] * geo.dphi[n];
                 const float cu = bs - geo.ir * sl;
                 fx = geo.ir * gx + cu * geo.u[0];
                 fy = geo.ir * gy + cu * geo.u[1];
