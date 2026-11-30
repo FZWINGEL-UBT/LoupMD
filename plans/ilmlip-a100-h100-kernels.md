@@ -1645,7 +1645,8 @@ median of 558-590 W (611 W peak) of 700.
   number.
 - The crossover lies between 5,000 and 40,000 atoms. At ~40K the gain is 0.2-0.5%; at the bench sizes the four-warp
   kernel wins by 2.3-2.6%, so the A100's choice there (p14) holds on the H200 too.
-- p44 (prepared, host code only; ledger `ilm-mlp2-big`) uses the two-warp kernel on cc 9.0 from 40,000 atoms on. It
+- p44 (host code only, `53a0d83` on the local `release/v1`; ledger `ilm-mlp2-big`) uses the two-warp kernel on cc
+  9.0 from 40,000 atoms on. It
   adds `pol_mlp2_min_n_`, `LOUP_LRSK_MLP2_MIN_N` to set the size (0 = never), and an explicit `LOUP_LRSK_MLP4` holds
   at every size. The A100's size waits for s25c (MLP4 off at ~320K, ~80K and ~40K atoms).
 - With B, ~320K atoms run at 12.61 (sto), 12.02 (salt), 13.39 (n3) and 13.61 (water) ns per atom-step: 0.23-0.28 ns
@@ -1716,5 +1717,5 @@ pass):
 7. Integration of s20-s23: p35, p37, p39, p41 and p42 are on the local `release/v1` after `fc63867` as `ilmlip p35`
    ... `ilmlip p42` (`3ad9750`..`79f2537`, tree identical to the screened `rel35`); pushed with `216368e` on 30 November.
 8. H200 fourth round (above): the two-warp polarisation MLP gains 1.7-2.0% at ~320K atoms on all four students
-   and loses 2.3-2.6% at the bench sizes. p44 (prepared, ledger `ilm-mlp2-big`) makes it the cc 9.0 default from
+   and loses 2.3-2.6% at the bench sizes. p44 (`53a0d83`, ledger `ilm-mlp2-big`) makes it the cc 9.0 default from
    40,000 atoms on; the A100's size waits for s25c.

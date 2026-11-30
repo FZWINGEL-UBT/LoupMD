@@ -188,7 +188,8 @@ about 320,000 atoms (no rebuilds, a time step of 1e-4 fs) the step is 12.9 (SrTi
 Beyond that the cost per atom stays flat: 12.7 ns for SrTiO₃ at 5,000,000 atoms (about 85 GB) and 13.6 ns for water
 at 2.65M. The accuracy gate and the MD parity check pass with the variables. From about 40,000 atoms on, adding
 `LOUP_LRSK_MLP4=0` (the two-warp polarisation MLP) takes another 1.7-2.0% off the step on all four students; at
-the bench sizes it costs 2.3-2.6%. The H100 has not been timed.
+the bench sizes it costs 2.3-2.6%. The next release does this by itself on compute capability 9.0
+(`LOUP_LRSK_MLP2_MIN_N`, default 40,000). The H100 has not been timed.
 
 ## Built-in fast dispersion (Options B, C, and D)
 
