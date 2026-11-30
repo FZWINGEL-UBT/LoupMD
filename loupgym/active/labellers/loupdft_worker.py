@@ -102,6 +102,8 @@ def _calculator(protocol, cell, attempt, pseudos=None):
         scf["scf_max_iter"] = int(2 * scf.get("scf_max_iter", 100))
     kw = dict(pseudopotentials=pseudos or dict(protocol["pseudopotentials"]), ecut=float(protocol["ecut_ev"]),
               kpts=_kpts(protocol, cell), xc=protocol["xc"].lower(), d3=False, reuse=True, scf=scf or None)
+    if protocol.get("kshift"):
+        kw["kshift"] = tuple(int(s) for s in protocol["kshift"])
     if protocol.get("smearing"):
         kw["smearing"] = (protocol["smearing"][0], float(protocol["smearing"][1]))
     if protocol.get("spin"):
@@ -215,7 +217,8 @@ def main(argv=None):
                     calc.close()
                     calc, calc_key = None, None
                     continue
-                r["details"].update(tries=attempt + 1, errors=errors, kpts=list(_kpts(protocol, atoms.cell.array)))
+                r["details"].update(tries=attempt + 1, errors=errors, kpts=list(_kpts(protocol, atoms.cell.array)),
+                                    kshift=list(protocol.get("kshift") or (0, 0, 0)))
                 line = {"frame_id": fr["frame_id"], "ok": True, **r}
                 break
             if line is None:

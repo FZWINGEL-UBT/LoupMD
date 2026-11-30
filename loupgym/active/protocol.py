@@ -41,6 +41,7 @@ class Protocol:
     ecut_ev: float | None = None
     kpts: tuple[int, int, int] | None = None              # Monkhorst-Pack divisions; or
     kspacing: float | None = None                         # the largest k spacing (1/A, 2 pi included)
+    kshift: tuple[int, int, int] | None = None            # Monkhorst-Pack shift per axis: 1 = half a step
     smearing: tuple[str, float] | None = None             # (name, width in eV)
     spin: bool = False
     hubbard: tuple[tuple[str, str, float], ...] = ()      # (element, shell, U in eV)
@@ -56,14 +57,17 @@ class Protocol:
             raise ValueError(f"functional {self.xc!r}: expected one of {XC}")
         if self.kpts is not None and self.kspacing is not None:
             raise ValueError("give kpts or kspacing, not both")
+        if self.kshift is not None and (len(self.kshift) != 3 or any(int(s) not in (0, 1) for s in self.kshift)):
+            raise ValueError(f"kshift {self.kshift!r}: three values, each 0 or 1 (half a step)")
 
     # ---- serialisation and hash
     def to_dict(self) -> dict:
         d = asdict(self)
         for k in ("pseudopotentials", "pseudo_sha256", "hubbard", "scf"):
             d[k] = [list(x) for x in d[k]]
-        if d["kpts"] is not None:
-            d["kpts"] = list(d["kpts"])
+        for k in ("kpts", "kshift"):
+            if d[k] is not None:
+                d[k] = list(d[k])
         if d["smearing"] is not None:
             d["smearing"] = list(d["smearing"])
         return d
@@ -73,8 +77,9 @@ class Protocol:
         d = dict(d)
         for k in ("pseudopotentials", "pseudo_sha256", "hubbard", "scf"):
             d[k] = tuple(tuple(x) for x in d.get(k, ()))
-        if d.get("kpts") is not None:
-            d["kpts"] = tuple(int(k) for k in d["kpts"])
+        for k in ("kpts", "kshift"):
+            if d.get(k) is not None:
+                d[k] = tuple(int(x) for x in d[k])
         if d.get("smearing") is not None:
             d["smearing"] = (str(d["smearing"][0]), float(d["smearing"][1]))
         return cls(**d)
@@ -84,6 +89,8 @@ class Protocol:
         d.pop("name")
         d.pop("pseudopotentials")          # paths differ between machines; the files' hashes do not
         d["xc"] = d["xc"].lower()
+        if not any(d["kshift"] or ()):
+            d.pop("kshift")                # no shift: the hash of protocols written before the field existed
         return d
 
     def hash(self) -> str:

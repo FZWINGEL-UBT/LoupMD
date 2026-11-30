@@ -93,6 +93,31 @@ def test_protocol_hash_follows_physics_and_pseudo_files_not_paths_or_names(tmp_p
     assert Protocol(code="replay").hash() == Protocol(code="replay", name="x").hash()
 
 
+def test_a_k_point_shift_enters_the_hash_and_reaches_the_worker_s_calculator(monkeypatch):
+    import sys
+    import types
+
+    from loupgym.active.labellers import loupdft_worker as w
+
+    base = Protocol(code="loupdft", xc="pbe", ecut_ev=1142.9, kpts=(1, 1, 1))
+    shifted = Protocol(**{**base.__dict__, "kshift": (1, 1, 1)})
+    assert "kshift" not in base.hashed_fields()          # no shift: hashes written before the field still hold
+    assert Protocol(**{**base.__dict__, "kshift": (0, 0, 0)}).hash() == base.hash()
+    assert shifted.hash() != base.hash()
+    assert Protocol.from_dict(json.loads(json.dumps(shifted.to_dict()))).kshift == (1, 1, 1)
+    with pytest.raises(ValueError):
+        Protocol(**{**base.__dict__, "kshift": (2, 0, 0)})
+    made = []
+    fake = types.ModuleType("loupdft.calculator")
+    fake.LoupDFT = lambda **kw: made.append(kw) or kw
+    monkeypatch.setitem(sys.modules, "loupdft", types.ModuleType("loupdft"))
+    monkeypatch.setitem(sys.modules, "loupdft.calculator", fake)
+    w._calculator(shifted.to_dict(), np.eye(3) * 11.7, 0, {"Sr": "Sr.upf"})
+    w._calculator(base.to_dict(), np.eye(3) * 11.7, 0, {"Sr": "Sr.upf"})
+    assert made[0]["kshift"] == (1, 1, 1) and made[0]["kpts"] == (1, 1, 1)
+    assert "kshift" not in made[1]
+
+
 def test_check_label_names_each_failed_acceptance_check():
     acc = Acceptance()
     f = np.zeros((4, 3))
