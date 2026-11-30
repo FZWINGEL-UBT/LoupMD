@@ -78,13 +78,29 @@ def _kpts(protocol, cell):
     return tuple(max(1, int(np.ceil(np.linalg.norm(b) / ks - 1e-9))) for b in rec)
 
 
-def _calculator(protocol, cell, attempt):
+def pseudopotentials(protocol, pseudo_dir=None) -> dict:
+    """{element: file} of the protocol, each checked against the protocol's SHA-256. ``pseudo_dir``: look the
+    files up by name in that folder instead of at the protocol's paths (a job run on another machine)."""
+    out = {}
+    hashes = dict(protocol.get("pseudo_sha256", []))
+    for el, path in protocol["pseudopotentials"]:
+        p = Path(pseudo_dir) / Path(path).name if pseudo_dir else Path(path)
+        if not p.is_file():
+            raise SystemExit(f"pseudopotential of {el}: no file {p}")
+        expected = hashes.get(el)
+        if expected and _sha256(p) != expected:
+            raise SystemExit(f"pseudopotential {p}: SHA-256 differs from the protocol's")
+        out[el] = str(p)
+    return out
+
+
+def _calculator(protocol, cell, attempt, pseudos=None):
     from loupdft.calculator import LoupDFT
 
     scf = {str(k): v for k, v in protocol.get("scf", [])}
     if attempt > 0:
         scf["scf_max_iter"] = int(2 * scf.get("scf_max_iter", 100))
-    kw = dict(pseudopotentials=dict(protocol["pseudopotentials"]), ecut=float(protocol["ecut_ev"]),
+    kw = dict(pseudopotentials=pseudos or dict(protocol["pseudopotentials"]), ecut=float(protocol["ecut_ev"]),
               kpts=_kpts(protocol, cell), xc=protocol["xc"].lower(), d3=False, reuse=True, scf=scf or None)
     if protocol.get("smearing"):
         kw["smearing"] = (protocol["smearing"][0], float(protocol["smearing"][1]))
@@ -148,6 +164,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("job_dir", type=Path)
     p.add_argument("--loupdft-root", default=os.environ.get("LOUPDFT_ROOT"), help="LoupDFT checkout (on sys.path)")
+    p.add_argument("--pseudo-dir", default=None,
+                   help="folder holding the protocol's pseudopotential files by name (a job run elsewhere)")
     args = p.parse_args(argv)
     if args.loupdft_root:
         sys.path.insert(0, str(args.loupdft_root))
@@ -156,10 +174,7 @@ def main(argv=None):
     job = json.loads((args.job_dir / "job.json").read_text())
     protocol = job["protocol"]
     want_stress_default = bool(protocol.get("stress", True))
-    for el, path in protocol["pseudopotentials"]:
-        expected = dict(protocol.get("pseudo_sha256", [])).get(el)
-        if expected and _sha256(path) != expected:
-            raise SystemExit(f"pseudopotential {path}: SHA-256 differs from the protocol's")
+    pseudos = pseudopotentials(protocol, args.pseudo_dir)
     results = args.job_dir / "results.jsonl"
     done = set()
     if results.exists():
@@ -190,7 +205,7 @@ def main(argv=None):
                 if attempt > 0 or calc is None or key != calc_key:
                     if calc is not None:
                         calc.close()
-                    calc, calc_key = _calculator(protocol, atoms.cell.array, attempt), key
+                    calc, calc_key = _calculator(protocol, atoms.cell.array, attempt, pseudos), key
                 try:
                     r = label_frame(atoms, protocol, want_stress, calc)
                 except Exception as err:  # noqa: BLE001 - one failed try; the next starts cold

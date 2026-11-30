@@ -280,6 +280,21 @@ def test_loupdft_labeller_runs_its_worker_command_and_reads_what_it_wrote(tmp_pa
     assert "fake_worker.py" in (lab.jobs[-1] / "worker.log").read_text()
 
 
+def test_loupdft_worker_finds_the_protocols_pseudopotentials_by_name_in_another_folder(tmp_path):
+    from loupgym.active.labellers import loupdft_worker as w
+    proto = _ldft_protocol(tmp_path).with_pseudo_hashes().to_dict()
+    assert w.pseudopotentials(proto) == {"Cu": str(tmp_path / "Cu.upf")}
+    vm = tmp_path / "vm"
+    vm.mkdir()
+    with pytest.raises(SystemExit):
+        w.pseudopotentials(proto, vm)                    # no file there
+    (vm / "Cu.upf").write_text("pseudo")
+    assert w.pseudopotentials(proto, vm) == {"Cu": str(vm / "Cu.upf")}
+    (vm / "Cu.upf").write_text("another pseudo")
+    with pytest.raises(SystemExit):
+        w.pseudopotentials(proto, vm)                    # same name, other content
+
+
 def test_loupdft_labeller_refuses_a_protocol_of_another_code(tmp_path):
     with pytest.raises(ValueError):
         ldft.LoupDFTLabeller(Protocol(code="qe"), tmp_path)
