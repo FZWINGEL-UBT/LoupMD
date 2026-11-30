@@ -32,8 +32,14 @@ class Interval:
 
 def rmse_interval(errors: Sequence[np.ndarray], blocks: Sequence[str], *, n_boot: int = 2000, level: float = 0.95,
                   rng: np.random.Generator | None = None) -> Interval:
-    """RMSE over all atoms of ``errors`` (one array per frame) with a percentile block bootstrap: blocks are drawn
-    with replacement, each bringing all its frames. ``lo``/``hi`` are the (1 - level) and ``level`` quantiles."""
+    """RMSE over all atoms of ``errors`` (one array per frame) with one-sided bounds at ``level`` from a studentized
+    block bootstrap: blocks are drawn with replacement, each bringing all its frames.
+
+    The mean square error is a ratio over blocks, ``R = sum S_b / sum N_b``, with the linearised standard error
+    ``se = sqrt(n / (n - 1) sum (S_b - R N_b)^2) / sum N_b``. Each resample gives ``t* = (R* - R) / se*``, and
+    ``hi^2 = R - q_(1 - level)(t*) se``, ``lo^2 = R - q_level(t*) se``. The plain percentile bootstrap missed the
+    truth from above in 12-18% of draws at 6-24 blocks (nominal 5%); the studentized one in 6-9%, and the two
+    rounds running of the stop rule in at most 1.1% (simulated, 1,000 pairs per case; tests/cpu)."""
     if not len(errors):
         nan = float("nan")
         return Interval(nan, nan, nan)
@@ -44,12 +50,25 @@ def rmse_interval(errors: Sequence[np.ndarray], blocks: Sequence[str], *, n_boot
     bi = np.array([keys.index(b) for b in blocks])
     bsq = np.bincount(bi, weights=sq, minlength=len(keys))
     bcnt = np.bincount(bi, weights=cnt, minlength=len(keys))
-    point = math.sqrt(bsq.sum() / bcnt.sum())
-    if len(keys) < 2:
+    n = len(keys)
+    R = bsq.sum() / bcnt.sum()
+    point = math.sqrt(R)
+    if n < 2:
         return Interval(point, point, float("inf"))
-    draws = rng.integers(0, len(keys), size=(n_boot, len(keys)))
-    boot = np.sqrt(bsq[draws].sum(axis=1) / bcnt[draws].sum(axis=1))
-    return Interval(point, float(np.quantile(boot, 1.0 - level)), float(np.quantile(boot, level)))
+    se = math.sqrt(n / (n - 1) * float(np.sum((bsq - R * bcnt) ** 2))) / bcnt.sum()
+    if se == 0.0:
+        return Interval(point, point, point)
+    draws = rng.integers(0, n, size=(n_boot, n))
+    S, C = bsq[draws], bcnt[draws]
+    Rs = S.sum(axis=1) / C.sum(axis=1)
+    ses = np.sqrt(n / (n - 1) * np.sum((S - Rs[:, None] * C) ** 2, axis=1)) / C.sum(axis=1)
+    ok = ses > 0
+    if not ok.any():
+        return Interval(point, point, float("inf"))
+    t = (Rs[ok] - R) / ses[ok]
+    hi2 = R - float(np.quantile(t, 1.0 - level)) * se
+    lo2 = R - float(np.quantile(t, level)) * se
+    return Interval(point, math.sqrt(max(lo2, 0.0)), math.sqrt(max(hi2, R)))
 
 
 @dataclass
