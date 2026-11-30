@@ -7,7 +7,7 @@ short design here, approved by the owner before it is built; the results go to `
 
 | item | paper | state |
 | --- | --- | --- |
-| 1. Smooth-PME reciprocal space for MACE-POLAR-1 | Methods, "Electrostatic barrier partition", Eq. 5-6 (p. 13); Fig. 1b | design below, awaiting approval |
+| 1. Smooth-PME reciprocal space for MACE-POLAR-1 | Methods, "Electrostatic barrier partition", Eq. 5-6 (p. 13); Fig. 1b | approved 30 Nov (1a 2a 3a), building |
 | 2. Electrostatic barrier with tile rematerialisation | Sec. II.A, Algorithm 1, Eq. 1-3, Fig. 1 (pp. 2-4); conditions p. 12 | not designed yet (after item 1) |
 | 3. Pair-response tensor / Born effective charges | Methods, Eq. 7 and 10, "Local Jacobian contractions" (pp. 13-14) | not designed yet (after item 2) |
 
@@ -107,7 +107,19 @@ on energies, forces and stress (strain-autograd reference). Timing: NaCl216, NbC
 plan directories; "5060 Ti only" unless the workstations run it. Expected: slower or a tie on NaCl216 and NbCl5
 (the mesh's fixed cost of ~38 FFTs against about 1 ms of direct sum), faster from some 10^4 atoms on.
 
-### Trade-offs and choices for the owner
+### Owner's decisions (30 November 2026)
+
+"1 a 2a 3 a": the grid is the coarsest of 0.7 / 0.5 / 0.4 A at order 8 that passes the 3x gate; `direct` stays the
+default, `mesh` opt-in, an `auto` crossover only after timing and a second approval; float spline weights with FP64
+sums and FFTs. On scope (choice 4) the owner asked: "the whole point of this is to enable tiled mode for polar no?"
+Answer: the mesh is what makes a tiled POLAR worth having (the direct sum's N x K cost and its K-long buffers would
+dominate exactly the cells the tiled mode is for), but the mesh alone does not tile anything: the engine refuses
+long-range bundles in tiled calls (`src/engine.cu`, `can_tile` and `sweeps_possible`). Tiling POLAR is the barrier
+of item 2, and POLAR fits it in a wider form than the paper's (see item 2's preliminary note below). Item 1 is built
+for whole systems first, with the mesh's interface written for the tiled caller: positions, charges and per-atom
+feature gradients in, per-atom features, dq and forces out, nothing that needs a tile's activations.
+
+### Trade-offs and choices for the owner (as asked)
 
 1. **Grid default.** (a) Gate-driven: the coarsest of 0.7 / 0.5 / 0.4 A at order 8 that passes the 3x gate
    (recommended; may cost 3-8x the mesh points of 0.7 A). (b) symmetrix's 0.7 A at order 8 as the default, accepting a
@@ -118,3 +130,22 @@ plan directories; "5060 Ti only" unless the workstations run it. Expected: slowe
 3. **Precision.** (a) float spline weights, FP64 mesh sums and FFTs, as the D3 mesh (recommended; the 5060 Ti runs
    FP64 at 1/64 rate). (b) everything FP64, as the paper.
 4. **Scope.** Whole systems only. MACE-POLAR-1 has no tiled mode today, and item 2 is where tiles meet the mesh.
+
+## Item 2, preliminary: where MACE-POLAR-1 meets the barrier (not yet a design)
+
+The paper's conditions (p. 12) exclude models that equilibrate charges self-consistently or feed long-range features
+back into the layers. MACE-POLAR-1 does both, but only *after* its message-passing backbone: everything in
+`PolarLR::record` (sources, mixer, Fukui equilibration, the two SCF steps' MLPs and readouts, the electron energy,
+the k-space) acts per atom or through global sums and the k-space, with no neighbour term. The backbone's layer
+outputs h_t (t = 0 .. L - 1) are its only input. So the barrier can sit between the tiled backbone and a
+whole-system head:
+
+- forward sweeps (the existing tiled sweeps) write h_t of the owned atoms and drop the edge activations;
+- the head runs once over all atoms (per-atom arrays, the mesh of item 1, Fukui sums): energy and dE/dh_t;
+- backward sweeps rebuild each tile and run its VJP with the cotangent dE/dh_t.
+
+What crosses is not the paper's 8 bytes per atom but h_t and dE/dh_t, (lmax + 1)^2 C floats per layer and atom, plus
+the head's own per-atom state; on the order of 10-50 kB per atom for POLAR-1-S/M/L (to be counted exactly in the
+design). That is still O(N) and free of the edge activations that limit whole systems. This replaces the brief's
+"do not force it" with a concrete shape, to be designed and approved as item 2's first target, before the
+single-charge Loup-S / ILMLIP student head.
