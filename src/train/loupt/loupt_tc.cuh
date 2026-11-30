@@ -154,10 +154,16 @@ __device__ __forceinline__ void frag(const float (&c0)[4], const float (&c1)[4],
 
 template <int L, int S>
 struct TcShape {
-    static constexpr int NLM = (L + 1) * (L + 1), SN = 8 * S, SNP = (SN + 15) / 16 * 16, SGS = SNP + 8, LMS = 16 * SGS + 8, YS = 24,
+    static constexpr int NLM = (L + 1) * (L + 1), SN = 8 * S, SNP = (SN + 15) / 16 * 16, NC = SNP / 8, LMG = 16 * SNP, YS = 24,
                          FS = SNP + 8, DIN = kC + L * kK2, DT = DIN / 8, DK = DIN / 16, CT = kC / 8, KSN = SNP / 16, NTS = SNP / 8,
                          TS = 16 + SNP + 1;
-    static constexpr int G_H = NLM * LMS;                    // halves, one of hi / lo
+    static constexpr int G_H = NLM * LMG;                    // halves, one of hi / lo
+    // G (and dG) without padding, swizzled: per lm 16 atoms x SNP halves; the 16-byte chunk (atom, c = sn / 8) sits in
+    // the 128-byte line (atom / 8) NC + c, at slot (atom ^ lm) & 7. ldmatrix over 8 atoms (dense phase) and over 8 lm
+    // (edge backward) then hit 8 different slots: no bank conflicts, and 9.2 KB instead of 14.1 KB at lmax 2, S 2.
+    __device__ static __forceinline__ int gofs(int lm, int atom, int sn) {
+        return lm * LMG + (((atom >> 3) * NC + (sn >> 3)) << 6) + (((atom ^ lm) & 7) << 3) + (sn & 7);
+    }
     static constexpr int HALF_H = 16 * (2 * YS + 2 * FS);    // staging of 16 edges: Y hi, Y lo, Phi hi, Phi lo
     static constexpr int STG_H = 2 * HALF_H;                 // 32 edges; T rows (fp32) and the feature slots alias it
     static constexpr int PER_WARP_H = 2 * G_H + STG_H + 16;  // + a zero row
@@ -239,7 +245,7 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                                                  const float* __restrict__ sw, float* __restrict__ Eml, float* __restrict__ g,
                                                  const int* __restrict__ snd, float* __restrict__ F) {
     using Sh = TcShape<L, S>;
-    constexpr int NLM = Sh::NLM, SGS = Sh::SGS, LMS = Sh::LMS, DT = Sh::DT, DK = Sh::DK, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS,
+    constexpr int NLM = Sh::NLM, DT = Sh::DT, DK = Sh::DK, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS,
                   TS = Sh::TS;
     constexpr unsigned FULL = 0xffffffffu;
     extern __shared__ __align__(16) unsigned char smem_raw[];
@@ -335,13 +341,13 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                 uint32_t h, l;
                 if (g8 < NLM) {
                     split(G[j][0], G[j][1], h, l);
-                    *reinterpret_cast<uint32_t*>(sGh + g8 * LMS + a * SGS + sn) = h;
-                    *reinterpret_cast<uint32_t*>(sGl + g8 * LMS + a * SGS + sn) = l;
+                    *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(g8, a, sn)) = h;
+                    *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(g8, a, sn)) = l;
                 }
                 if (g8 + 8 < NLM) {
                     split(G[j][2], G[j][3], h, l);
-                    *reinterpret_cast<uint32_t*>(sGh + (g8 + 8) * LMS + a * SGS + sn) = h;
-                    *reinterpret_cast<uint32_t*>(sGl + (g8 + 8) * LMS + a * SGS + sn) = l;
+                    *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(g8 + 8, a, sn)) = h;
+                    *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(g8 + 8, a, sn)) = l;
                 }
             }
         }
@@ -359,8 +365,8 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
 #pragma unroll
         for (int ks = 0; ks < KSN; ++ks) {
             uint32_t ah[4], al[4];
-            ldsm4(ah, sGh + lm * LMS + arow * SGS + 16 * ks + acol);
-            if (PD >= 2) ldsm4(al, sGl + lm * LMS + arow * SGS + 16 * ks + acol);
+            ldsm4(ah, sGh + Sh::gofs(lm, arow, 16 * ks + acol));
+            if (PD >= 2) ldsm4(al, sGl + Sh::gofs(lm, arow, 16 * ks + acol));
             const size_t pb = ((size_t)(zt * KSN + ks) * CT) * 32 + lane;
 #pragma unroll
             for (int j = 0; j < CT; ++j) mma_w<PD>(A[j], Ax[j], ah, al, ldw<PD>(w.C1[l], pb + j * 32));
@@ -565,11 +571,11 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
             const int sn = 8 * j + 2 * t4;
             uint32_t h, lo;
             split(gb[j][0], gb[j][1], h, lo);
-            *reinterpret_cast<uint32_t*>(sGh + lm * LMS + g8 * SGS + sn) = h;
-            *reinterpret_cast<uint32_t*>(sGl + lm * LMS + g8 * SGS + sn) = lo;
+            *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(lm, g8, sn)) = h;
+            *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(lm, g8, sn)) = lo;
             split(gb[j][2], gb[j][3], h, lo);
-            *reinterpret_cast<uint32_t*>(sGh + lm * LMS + (g8 + 8) * SGS + sn) = h;
-            *reinterpret_cast<uint32_t*>(sGl + lm * LMS + (g8 + 8) * SGS + sn) = lo;
+            *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(lm, g8 + 8, sn)) = h;
+            *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(lm, g8 + 8, sn)) = lo;
         }
     }
     __syncwarp();
@@ -619,8 +625,8 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                     ldsm4(ah, st.fh(ea) + 16 * ks + acol);
                     if (PE >= 2) ldsm4(al, st.fl(ea) + 16 * ks + acol);
                     const int lmb = r8 + 8 * (mat >> 1), snb = 16 * ks + 8 * (mat & 1);
-                    ldsm4(bh, lmb < NLM ? sGh + lmb * LMS + a * SGS + snb : sZero);
-                    if (PE >= 3) ldsm4(bl, lmb < NLM ? sGl + lmb * LMS + a * SGS + snb : sZero);
+                    ldsm4(bh, lmb < NLM ? sGh + Sh::gofs(lmb, a, snb) : sZero);
+                    if (PE >= 3) ldsm4(bl, lmb < NLM ? sGl + Sh::gofs(lmb, a, snb) : sZero);
                     mma_p<PE>(T1[0], T1x[0], ah, al, bh[0], bh[1], bl[0], bl[1]);
                     if (NTL == 2) mma_p<PE>(T1[NTL - 1], T1x[NTL - 1], ah, al, bh[2], bh[3], bl[2], bl[3]);
                 }
@@ -634,8 +640,8 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                     for (int jp = 0; jp < NTS / 2; ++jp) {
                         uint32_t bh[4], bl[4] = {0u, 0u, 0u, 0u};
                         const int snb = 16 * jp + 8 * (mat >> 1);
-                        ldsm4t(bh, lmb < NLM ? sGh + lmb * LMS + a * SGS + snb : sZero);
-                        if (PE >= 3) ldsm4t(bl, lmb < NLM ? sGl + lmb * LMS + a * SGS + snb : sZero);
+                        ldsm4t(bh, lmb < NLM ? sGh + Sh::gofs(lmb, a, snb) : sZero);
+                        if (PE >= 3) ldsm4t(bl, lmb < NLM ? sGl + Sh::gofs(lmb, a, snb) : sZero);
                         mma_p<PE>(T2[2 * jp], T2x[2 * jp], ah, al, bh[0], bh[1], bl[0], bl[1]);
                         mma_p<PE>(T2[2 * jp + 1], T2x[2 * jp + 1], ah, al, bh[2], bh[3], bl[2], bl[3]);
                     }

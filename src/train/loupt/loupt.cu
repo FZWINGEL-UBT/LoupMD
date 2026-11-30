@@ -1285,43 +1285,42 @@ static int run_gradcheck(const Opts& o0) {
 // the list are fixed (no positions, no rebuild, no ZBL pairs), so this is the model part of an MD step. A check first:
 // the repeated system's energy per replica and replica 0's forces against the frame's own.
 #ifndef LOUPT_F64
-// tensor-core fused pass (loupt_tc.cuh): one launch of kt_l1 for a shape; 4 warps per block, 2 where a warp's
-// shared memory passes 25 KB. PE / PD: precision of the edge / dense products.
-// ASM 1: forces assembled in the kernel (atomics into F; snd = senders); ASM 0: g_e written to g.
-template <int L, int S, int PE, int PD, int ASM>
-static void tc_go(int ntile, const int* ta, const int* tz, const tc::TcW& w, const int* row, const int* esp, const float* vec,
-                  const float* sw, float* Eml, float* g, const int* snd, float* F, cudaStream_t st) {
+// tensor-core fused pass (loupt_tc.cuh): one launch of kt_l1 for a shape. NWQ warps per block asked for (fewer where
+// the block's shared memory would pass 160 KB); returns the shared memory per block. PE / PD: precision of the edge /
+// dense products; ASM 1: forces assembled in the kernel (atomics into F; snd = senders), ASM 0: g_e written to g.
+template <int L, int S, int PE, int PD, int ASM, int NWQ>
+static size_t tc_go(int ntile, const int* ta, const int* tz, const tc::TcW& w, const int* row, const int* esp, const float* vec,
+                    const float* sw, float* Eml, float* g, const int* snd, float* F, cudaStream_t st) {
     using Sh = tc::TcShape<L, S>;
-    constexpr int NW = Sh::PER_WARP_H * 2 <= 25 * 1024 ? 4 : 2;
-    const size_t smem = (size_t)NW * Sh::PER_WARP_H * 2;
+    constexpr size_t PW = (size_t)Sh::PER_WARP_H * 2;
+    constexpr int NW = (size_t)NWQ * PW <= 160 * 1024 ? NWQ : (2 * PW <= 160 * 1024 ? 2 : 1);
+    const size_t smem = (size_t)NW * PW;
+    if (ntile <= 0) return smem;
     static bool attr = false;
     if (!attr) {
         CK(cudaFuncSetAttribute(tc::kt_l1<L, S, NW, PE, PD, ASM>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
         attr = true;
     }
     tc::kt_l1<L, S, NW, PE, PD, ASM><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, esp, vec, sw, Eml, g, snd, F);
+    return smem;
 }
-using TcFn = void (*)(int, const int*, const int*, const tc::TcW&, const int*, const int*, const float*, const float*, float*, float*,
-                      const int*, float*, cudaStream_t);
-static TcFn tc_pick(int L, int S, int pe, int pd, int asmb) {
-#define LOUPT_TC(LV, SV)                                                     \
-    if (L == LV && S == SV) {                                                \
-        if (pe == 3 && pd == 3 && !asmb) return tc_go<LV, SV, 3, 3, 0>;      \
-        if (pe == 3 && pd == 2 && !asmb) return tc_go<LV, SV, 3, 2, 0>;      \
-        if (pe == 1 && pd == 1 && !asmb) return tc_go<LV, SV, 1, 1, 0>;      \
-        if (pe == 3 && pd == 3 && asmb) return tc_go<LV, SV, 3, 3, 1>;       \
-        if (pe == 3 && pd == 2 && asmb) return tc_go<LV, SV, 3, 2, 1>;       \
+using TcFn = size_t (*)(int, const int*, const int*, const tc::TcW&, const int*, const int*, const float*, const float*, float*, float*,
+                        const int*, float*, cudaStream_t);
+static TcFn tc_pick(int L, int S, int pe, int pd, int asmb, int nw) {
+#define LOUPT_TC(LV, SV)                                                                    \
+    if (L == LV && S == SV) {                                                               \
+        if (pe == 3 && pd == 3 && !asmb) return tc_go<LV, SV, 3, 3, 0, 4>;                  \
+        if (pe == 3 && pd == 2 && !asmb) return tc_go<LV, SV, 3, 2, 0, 4>;                  \
+        if (pe == 1 && pd == 1 && !asmb) return tc_go<LV, SV, 1, 1, 0, 4>;                  \
+        if (pe == 3 && pd == 3 && asmb && nw == 4) return tc_go<LV, SV, 3, 3, 1, 4>;        \
+        if (pe == 3 && pd == 2 && asmb && nw == 4) return tc_go<LV, SV, 3, 2, 1, 4>;        \
+        if (pe == 3 && pd == 2 && asmb && nw == 2) return tc_go<LV, SV, 3, 2, 1, 2>;        \
+        if (pe == 3 && pd == 1 && asmb && nw == 4) return tc_go<LV, SV, 3, 1, 1, 4>;        \
+        if (pe == 3 && pd == 1 && asmb && nw == 2) return tc_go<LV, SV, 3, 1, 1, 2>;        \
     }
     LOUPT_TC(1, 2) LOUPT_TC(2, 2) LOUPT_TC(3, 2) LOUPT_TC(1, 3) LOUPT_TC(2, 3) LOUPT_TC(3, 3)
 #undef LOUPT_TC
     return nullptr;
-}
-static size_t tc_smem(int L, int S) {
-    auto f = [](int pw) { const int nw = pw * 2 <= 25 * 1024 ? 4 : 2; return (size_t)nw * pw * 2; };
-#define LOUPT_TS(LV, SV) if (L == LV && S == SV) return f(tc::TcShape<LV, SV>::PER_WARP_H);
-    LOUPT_TS(1, 2) LOUPT_TS(2, 2) LOUPT_TS(3, 2) LOUPT_TS(1, 3) LOUPT_TS(2, 3) LOUPT_TS(3, 3)
-#undef LOUPT_TS
-    return 0;
 }
 #endif
 
@@ -1661,9 +1660,12 @@ static int run_bench(const Opts& o) {
             auto assemble_in = [&]() {
                 if (m.Ez) tc::k_zsw_atomic<<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bsnd.p, m.bdsw.p, m.Eml.p, m.F.p);
             };
-            struct Var { int pe, pd; bool rounded; int asmb; };
-            for (const Var v : {Var{3, 3, false, 0}, Var{3, 2, true, 0}, Var{1, 1, false, 0}, Var{3, 3, false, 1}, Var{3, 2, true, 1}}) {
-                TcFn fn = tc_pick(o.L, m.S, v.pe, v.pd, v.asmb);
+            struct Var { int pe, pd; bool rounded; int asmb, nw; };
+            size_t smem_used = 0;
+            for (const Var v : {Var{3, 3, false, 0, 4}, Var{3, 2, true, 0, 4}, Var{1, 1, false, 0, 4}, Var{3, 3, false, 1, 4},
+                                Var{3, 2, true, 1, 4}, Var{3, 2, true, 1, 2}, Var{3, 1, true, 1, 4}, Var{3, 1, true, 1, 2}}) {
+                TcFn fn = tc_pick(o.L, m.S, v.pe, v.pd, v.asmb, v.nw);
+                smem_used = fn(0, nullptr, nullptr, tc::TcW{}, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, m.st);
                 const tc::TcW tw = weights(v.rounded, v.pd);
                 auto tl = [&]() {
                     if (v.asmb)  // part of the kernel's cost: the force array is initialised every step
@@ -1709,13 +1711,13 @@ static int run_bench(const Opts& o) {
                 }
                 CK(cudaGetLastError());
                 const double frel = std::sqrt(fs / std::max(fr, 1e-300)), fmean = fsg / std::max<size_t>(Ft.size(), 1);
-                std::printf("tc pe%d pd%d%s%s: kernel %.3f ns/atom-step, assemble %.3f, reduce (one block) %.3f; forces max |diff| %.3e, rms diff / "
-                            "rms F %.3e, mean signed diff %.2e; energy |diff| / atom %.3e; %d tiles, smem %zu B per block; %zu steps\n",
-                            v.pe, v.pd, v.rounded ? " (FP16 weights)" : "", v.asmb ? " [forces in kernel]" : "", med(fk2) * ns, med(fa2) * ns,
-                            med(fr2) * ns, fe, frel, fmean, ee, ntile, tc_smem(o.L, m.S), fk2.size());
-                std::printf("RESULT_TC {\"name\": \"%s\", \"pe\": %d, \"pd\": %d, \"rounded\": %d, \"asm\": %d, \"kernel_ns\": %.4f, "
-                            "\"assemble_ns\": %.4f, \"ferr\": %.3e, \"frel\": %.3e, \"eerr\": %.3e}\n",
-                            o.name.c_str(), v.pe, v.pd, v.rounded ? 1 : 0, v.asmb, med(fk2) * ns, med(fa2) * ns, fe, frel, ee);
+                std::printf("tc pe%d pd%d%s%s nw%d: kernel %.3f ns/atom-step, assemble %.3f, reduce (one block) %.3f; forces max |diff| %.3e, rms "
+                            "diff / rms F %.3e, mean signed diff %.2e; energy |diff| / atom %.3e; %d tiles, smem %zu B per block; %zu steps\n",
+                            v.pe, v.pd, v.rounded ? " (FP16 weights)" : "", v.asmb ? " [forces in kernel]" : "", v.nw, med(fk2) * ns,
+                            med(fa2) * ns, med(fr2) * ns, fe, frel, fmean, ee, ntile, smem_used, fk2.size());
+                std::printf("RESULT_TC {\"name\": \"%s\", \"pe\": %d, \"pd\": %d, \"rounded\": %d, \"asm\": %d, \"nw\": %d, \"kernel_ns\": "
+                            "%.4f, \"assemble_ns\": %.4f, \"ferr\": %.3e, \"frel\": %.3e, \"eerr\": %.3e}\n",
+                            o.name.c_str(), v.pe, v.pd, v.rounded ? 1 : 0, v.asmb, v.nw, med(fk2) * ns, med(fa2) * ns, fe, frel, ee);
             }
         }
 #endif
