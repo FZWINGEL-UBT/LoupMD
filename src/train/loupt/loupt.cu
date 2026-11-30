@@ -29,6 +29,7 @@
 #include "loupt_host.hpp"
 #include "loupt_kernels.cuh"
 #include "loupt_fused.cuh"
+#include "loupt_tc.cuh"
 #include "../lrsk/lrsk_full_soap.cuh"
 
 #define CK(x)                                                                                          \
@@ -524,7 +525,7 @@ struct Model {
             k_gather_edges<T><<<nblk(E), 256, 0, st>>>(s, ds.rcv.p, ds.snd.p, ds.rev.p, ds.vec.p, brcv.p, bsnd.p, brev.p, bvec.p);
             const int warps = 4;
             const size_t sm = (size_t)warps * blk * sizeof(T);
-            k_edge_G<T><<<nblk(N, warps), warps * 32, sm, st>>>(N, D, (T)o.rc, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, 0, nullptr, nullptr,
+            k_edge_G<T, 0><<<nblk(N, warps), warps * 32, sm, st>>>(N, D, (T)o.rc, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, 0, nullptr, nullptr,
                                                                 nullptr, ds.G.p + (size_t)ds.da[f0] * blk);
         }
         CK(cudaStreamSynchronize(st));
@@ -716,7 +717,7 @@ struct Model {
         k_sym_eps<T><<<nblk(9 * B), 64, 0, st>>>(B, dV.p, eps.p);
         const size_t blk = (size_t)D.nlm * S * o.nb;
         const int warps = 4;
-        k_edge_G<T><<<nblk(N, warps), warps * 32, (size_t)warps * blk * sizeof(T), st>>>(N, D, (T)o.rc, (T)o.warp, brow.p, bsnd.p, bz.p,
+        k_edge_G<T, 1><<<nblk(N, warps), warps * 32, (size_t)warps * blk * sizeof(T), st>>>(N, D, (T)o.rc, (T)o.warp, brow.p, bsnd.p, bz.p,
                                                                                           bvec.p, 1, dF.p, eps.p, bafr.p, Gd.p);
         swdot.zero(N, st);
         if (Ez) k_zsw_tangent<T><<<nblk(Ez), 256, 0, st>>>(Ez, bzedge.p, brcv.p, bsnd.p, bvec.p, bdsw.p, dF.p, eps.p, bafr.p, swdot.p);
@@ -1284,6 +1285,44 @@ static int run_gradcheck(const Opts& o0) {
 // of the given shape: per step G from the edge vectors, the forward, the force and virial reverse. Edge vectors and
 // the list are fixed (no positions, no rebuild, no ZBL pairs), so this is the model part of an MD step. A check first:
 // the repeated system's energy per replica and replica 0's forces against the frame's own.
+#ifndef LOUPT_F64
+// tensor-core fused pass (loupt_tc.cuh): one launch of kt_l1 for a shape; 4 warps per block, 2 where a warp's
+// shared memory passes 25 KB
+template <int L, int S, int PREC>
+static void tc_go(int ntile, const int* ta, const int* tz, const tc::TcW& w, const int* row, const int* snd, const int* zsp,
+                  const float* vec, const float* sw, float* Eml, float* g, cudaStream_t st) {
+    using Sh = tc::TcShape<L, S>;
+    constexpr int NW = Sh::PER_WARP_H * 2 <= 25 * 1024 ? 4 : 2;
+    const size_t smem = (size_t)NW * Sh::PER_WARP_H * 2;
+    static bool attr = false;
+    if (!attr) {
+        CK(cudaFuncSetAttribute(tc::kt_l1<L, S, NW, PREC>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+        attr = true;
+    }
+    tc::kt_l1<L, S, NW, PREC><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, snd, zsp, vec, sw, Eml, g);
+}
+using TcFn = void (*)(int, const int*, const int*, const tc::TcW&, const int*, const int*, const int*, const float*, const float*,
+                      float*, float*, cudaStream_t);
+static TcFn tc_pick(int L, int S, int prec) {
+#define LOUPT_TC(LV, SV)                                                            \
+    if (L == LV && S == SV) {                                                       \
+        if (prec == 1) return tc_go<LV, SV, 1>;                                     \
+        if (prec == 2) return tc_go<LV, SV, 2>;                                     \
+        if (prec == 3) return tc_go<LV, SV, 3>;                                     \
+    }
+    LOUPT_TC(1, 2) LOUPT_TC(2, 2) LOUPT_TC(3, 2) LOUPT_TC(1, 3) LOUPT_TC(2, 3) LOUPT_TC(3, 3)
+#undef LOUPT_TC
+    return nullptr;
+}
+static size_t tc_smem(int L, int S) {
+    auto f = [](int pw) { const int nw = pw * 2 <= 25 * 1024 ? 4 : 2; return (size_t)nw * pw * 2; };
+#define LOUPT_TS(LV, SV) if (L == LV && S == SV) return f(tc::TcShape<LV, SV>::PER_WARP_H);
+    LOUPT_TS(1, 2) LOUPT_TS(2, 2) LOUPT_TS(3, 2) LOUPT_TS(1, 3) LOUPT_TS(2, 3) LOUPT_TS(3, 3)
+#undef LOUPT_TS
+    return 0;
+}
+#endif
+
 static int run_bench(const Opts& o) {
     auto all = load_extxyz(o.train);
     std::set<int> zset;
@@ -1336,7 +1375,7 @@ static int run_bench(const Opts& o) {
     const size_t blk = (size_t)m.D.nlm * m.S * o.nb;
     const int warps = 4;
     auto step_G = [&]() {
-        k_edge_G<T><<<nblk(N, warps), warps * 32, (size_t)warps * blk * sizeof(T), m.st>>>(N, m.D, (T)o.rc, (T)o.warp, m.brow.p, m.bsnd.p,
+        k_edge_G<T, 0><<<nblk(N, warps), warps * 32, (size_t)warps * blk * sizeof(T), m.st>>>(N, m.D, (T)o.rc, (T)o.warp, m.brow.p, m.bsnd.p,
                                                                                          m.bz.p, m.bvec.p, 0, nullptr, nullptr, nullptr, m.bG.p);
     };
     for (int w = 0; w < 5; ++w) { step_G(); m.forward(); m.reverse_forces(); }
@@ -1345,7 +1384,7 @@ static int run_bench(const Opts& o) {
     for (auto& e : ev) CK(cudaEventCreate(&e));
     std::vector<double> tg, tf, tr, tt;
     const auto t0 = Clock::now();
-    while ((int)tt.size() < o.bench_steps || secs(t0) < 3.0) {
+    while (o.bench_steps > 0 && ((int)tt.size() < o.bench_steps || secs(t0) < 3.0)) {
         CK(cudaEventRecord(ev[0], m.st));
         step_G();
         CK(cudaEventRecord(ev[1], m.st));
@@ -1359,7 +1398,8 @@ static int run_bench(const Opts& o) {
         tg.push_back(a); tf.push_back(b); tr.push_back(c); tt.push_back(a + b + c);
     }
     CK(cudaGetLastError());
-    auto med = [](std::vector<double> v) {  // median of the second half (sustained)
+    auto med = [](std::vector<double> v) -> double {  // median of the second half (sustained); 0 when untimed
+        if (v.empty()) return 0.0;
         v.erase(v.begin(), v.begin() + v.size() / 2);
         std::sort(v.begin(), v.end());
         return v[v.size() / 2];
@@ -1454,7 +1494,7 @@ static int run_bench(const Opts& o) {
         CK(cudaStreamSynchronize(m.st));
         std::vector<double> fk, ftot;
         const auto t1 = Clock::now();
-        while ((int)ftot.size() < o.bench_steps || secs(t1) < 3.0) {
+        while (o.bench_steps > 0 && ((int)ftot.size() < o.bench_steps || secs(t1) < 3.0)) {
             CK(cudaEventRecord(ev[0], m.st));
             launch();
             CK(cudaEventRecord(ev[1], m.st));
@@ -1469,6 +1509,120 @@ static int run_bench(const Opts& o) {
         f_ns = med(ftot) * ns; f_k = med(fk) * ns;
         std::printf("fused force pass: %.3f ns/atom-step (fused kernel %.3f, assemble + reduce %.3f); %zu steps\n", f_ns, f_k, f_ns - f_k,
                     ftot.size());
+#ifndef LOUPT_F64
+        // tensor-core fused pass (kt_l1), shapes nb 8, C 32, K2 16, H 64, no nu3
+        bool tc_ok = o.nb == 8 && C == 32 && o.K2 == 16 && H == 64 && m.D.K3 == 0 && m.S >= 2 && m.S <= 3 && o.L >= 1 && o.L <= 3;
+        for (int l = 1; l <= o.L && tc_ok; ++l) tc_ok = m.P.np[l] == 32;
+        if (tc_ok) {
+            const int SNP = (SN + 15) / 16 * 16;
+            std::vector<uint4> pk;
+            size_t pC1[4], pC1T[4], pWpT[4], pWp[4], pW1T, pW1;
+            std::vector<float> tmp;
+            for (int l = 0; l <= o.L; ++l) {
+                const float* c1 = hp.data() + m.slots[m.iC1[l]].off;  // [S*SN, C]
+                pC1[l] = pk.size();
+                for (int zi = 0; zi < m.S; ++zi) tc::pack_b(c1 + (size_t)zi * SN * C, SN, C, C, SNP, C, pk);
+                pC1T[l] = pk.size();
+                for (int zi = 0; zi < m.S; ++zi) {
+                    tmp.assign((size_t)C * SN, 0.0f);
+                    for (int sn = 0; sn < SN; ++sn)
+                        for (int c = 0; c < C; ++c) tmp[(size_t)c * SN + sn] = c1[((size_t)zi * SN + sn) * C + c];
+                    tc::pack_b(tmp.data(), C, SN, SN, C, SNP, pk);
+                }
+            }
+            for (int l = 1; l <= o.L; ++l) {
+                const float* wp = hp.data() + m.slots[m.iWp[l]].off;  // [np, C]
+                const int np = m.P.np[l];
+                tmp.assign((size_t)C * np, 0.0f);
+                for (int k = 0; k < np; ++k)
+                    for (int c = 0; c < C; ++c) tmp[(size_t)c * np + k] = wp[(size_t)k * C + c];
+                pWpT[l] = pk.size();
+                tc::pack_b(tmp.data(), C, np, np, C, np, pk);
+                pWp[l] = pk.size();
+                tc::pack_b(wp, np, C, C, np, C, pk);
+            }
+            {
+                const float* w1 = hp.data() + m.slots[m.iW1].off;  // [H, Din]
+                tmp.assign((size_t)Din * H, 0.0f);
+                for (int h = 0; h < H; ++h)
+                    for (int d = 0; d < Din; ++d) tmp[(size_t)d * H + h] = w1[(size_t)h * Din + d];
+                pW1T = pk.size();
+                tc::pack_b(tmp.data(), Din, H, H, Din, H, pk);
+                pW1 = pk.size();
+                tc::pack_b(w1, H, Din, Din, H, Din, pk);
+            }
+            Buf<uint4> dpk;
+            dpk.up(pk);
+            tc::TcW tw{};
+            for (int l = 0; l <= o.L; ++l) { tw.C1[l] = dpk.p + pC1[l]; tw.C1T[l] = dpk.p + pC1T[l]; }
+            for (int l = 1; l <= o.L; ++l) { tw.WpT[l] = dpk.p + pWpT[l]; tw.Wp[l] = dpk.p + pWp[l]; }
+            tw.W1T = dpk.p + pW1T; tw.W1 = dpk.p + pW1;
+            tw.alpha = m.par(m.ial); tw.u = m.par(m.iu); tw.mu = m.mu.p; tw.istd = m.istd.p;
+            tw.scale = m.scale; tw.c0 = m.c0(); tw.K = m.Ksn(); tw.rc = (float)o.rc; tw.warp = (float)o.warp; tw.softnorm = o.softnorm;
+            // species-sorted tiles of 16 atoms
+            std::vector<int> hz;
+            m.bz.down(hz, (size_t)N);
+            std::vector<int> tat, tzv;
+            for (int z = 0; z < m.S; ++z) {
+                int k = 0;
+                for (int i = 0; i < N; ++i)
+                    if (hz[i] == z) {
+                        if (k % 16 == 0) tzv.push_back(z);
+                        tat.push_back(i);
+                        ++k;
+                    }
+                while (k % 16) { tat.push_back(-1); ++k; }
+            }
+            const int ntile = (int)tzv.size();
+            Buf<int> dta, dtz;
+            dta.up(tat);
+            dtz.up(tzv);
+            for (int prec : {3, 2, 1}) {
+                TcFn fn = tc_pick(o.L, m.S, prec);
+                auto tl = [&]() {
+                    fn(ntile, dta.p, dtz.p, tw, m.brow.p, m.bsnd.p, m.bz.p, m.bvec.p, m.bsw.p, m.Eml.p, m.g_e.p, m.st);
+                };
+                m.g_e.zero(3 * (size_t)m.E, m.st);
+                m.Eml.zero((size_t)N, m.st);
+                tl(); rest();
+                CK(cudaStreamSynchronize(m.st));
+                CK(cudaGetLastError());
+                std::vector<T> Ft, Et;
+                m.F.down(Ft, 3 * (size_t)N); m.Eg.down(Et, 1);
+                double fe = 0, fs = 0, fr = 0;
+                for (size_t k = 0; k < Ft.size(); ++k) {
+                    const double d = (double)Ft[k] - (double)Fref[k];
+                    fe = std::max(fe, std::fabs(d));
+                    fs += d * d;
+                    fr += (double)Fref[k] * (double)Fref[k];
+                }
+                const double ee = std::fabs((double)Et[0] - (double)Eref[0]) / N;
+                for (int k = 0; k < 5; ++k) { tl(); rest(); }
+                CK(cudaStreamSynchronize(m.st));
+                std::vector<double> fk2, ft2;
+                const auto t2 = Clock::now();
+                while (o.bench_steps > 0 && ((int)ft2.size() < o.bench_steps || secs(t2) < 3.0)) {
+                    CK(cudaEventRecord(ev[0], m.st));
+                    tl();
+                    CK(cudaEventRecord(ev[1], m.st));
+                    rest();
+                    CK(cudaEventRecord(ev[2], m.st));
+                    CK(cudaEventSynchronize(ev[2]));
+                    float a, b;
+                    CK(cudaEventElapsedTime(&a, ev[0], ev[1])); CK(cudaEventElapsedTime(&b, ev[1], ev[2]));
+                    fk2.push_back(a); ft2.push_back(a + b);
+                }
+                CK(cudaGetLastError());
+                std::printf("tc%d force pass: %.3f ns/atom-step (kernel %.3f); forces max |diff| %.3e, rms diff / rms F %.3e; energy |diff| / "
+                            "atom %.3e; %d tiles, smem %zu B per block; %zu steps\n",
+                            prec, med(ft2) * ns, med(fk2) * ns, fe, std::sqrt(fs / std::max(fr, 1e-300)), ee, ntile, tc_smem(o.L, m.S),
+                            ft2.size());
+                std::printf("RESULT_TC {\"name\": \"%s\", \"prec\": %d, \"ns\": %.4f, \"kernel_ns\": %.4f, \"ferr\": %.3e, \"frel\": %.3e, "
+                            "\"eerr\": %.3e}\n",
+                            o.name.c_str(), prec, med(ft2) * ns, med(fk2) * ns, fe, std::sqrt(fs / std::max(fr, 1e-300)), ee);
+            }
+        }
+#endif
     }
     std::printf("RESULT {\"name\": \"%s\", \"bench\": 1, \"N\": %d, \"edges_per_atom\": %.3f, \"params\": %ld, \"ns\": %.4f, \"ns_G\": %.4f, "
                 "\"ns_fwd\": %.4f, \"ns_rev\": %.4f, \"fused_ns\": %.4f, \"fused_kernel_ns\": %.4f, \"fused_ferr\": %.3e}\n",

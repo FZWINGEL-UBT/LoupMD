@@ -156,7 +156,7 @@ struct Dims {
 // ============================================================================== edge passes, layer 1
 // G_i[lm, s, n] = sum_e b_e[lm, n] (mode 0); Gdot_i = sum_e (db_e/dvec_e) . w_e (mode 1), w_e = (v_j - v_i) + eps_g vec_e
 // one warp per receiver; shared accumulator [S][nlm][nb]
-template <typename T>
+template <typename T, int MODE>
 __global__ void k_edge_G(int N, Dims D, T rc, T warp, const int* __restrict__ row, const int* __restrict__ snd,
                          const int* __restrict__ zsp, const T* __restrict__ vec, int mode, const T* __restrict__ v,
                          const T* __restrict__ eps, const int* __restrict__ afr, T* __restrict__ G) {
@@ -172,10 +172,10 @@ __global__ void k_edge_G(int N, Dims D, T rc, T warp, const int* __restrict__ ro
         const int e0 = row[i], e1 = row[i + 1];
         for (int e = e0 + lane; e < e1; e += 32) {
             EdgeGeo<T> g;
-            edge_geo<T>(vec + 3 * e, rc, warp, D.nb, D.L, mode == 1, g);
+            edge_geo<T>(vec + 3 * e, rc, warp, D.nb, D.L, MODE == 1, g);
             const int j = snd[e], s = zsp[j];
             T* a = acc + s * D.nlm * D.nb;
-            if (mode == 0) {
+            if constexpr (MODE == 0) {
 #pragma unroll
                 for (int lm = 0; lm < kMaxLM; ++lm)
                     if (lm < D.nlm)
