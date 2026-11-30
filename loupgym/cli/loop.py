@@ -135,7 +135,10 @@ def _label(args) -> int:
     if not todo:
         return 0
     if args.read_job:
-        records = lab.read_job(todo, Path(args.read_job), {"source": "loupgym loop label"})
+        records = lab.read_job(todo, Path(args.read_job), {"source": "loupgym loop label"}, missing="skip")
+        if lab.missing:
+            print(f"{lab.missing} frames have no result in the job: not stored; read it again later or label "
+                  f"them anew")
     else:
         records = lab.label(todo, provenance={"source": "loupgym loop label"})
         if args.write_only:

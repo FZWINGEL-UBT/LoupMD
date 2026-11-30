@@ -244,6 +244,14 @@ def test_loupdft_jobs_go_by_trajectory_in_time_order_and_results_come_back_in_fr
     assert [r.status for r in recs] == ["ok", "failed", "ok", "failed", "failed"]
     assert recs[3].details["errors"] == ["no result from the worker"]
     assert recs[0].details["iterations"] == 9 and recs[0].provenance["job"] == str(job)
+    assert lab.missing == 2
+    # a job read while it runs, or after its machine was lost: frames without a line stay unlabelled
+    part = lab.read_job(frames, job, [{"round": k} for k in range(5)], missing="skip")
+    assert [frame_id(r) for r in (frames[0], frames[1], frames[2])] == [r.frame_id for r in part]
+    assert [r.status for r in part] == ["ok", "failed", "ok"] and lab.missing == 2
+    assert [r.provenance["round"] for r in part] == [0, 1, 2]
+    with pytest.raises(ValueError):
+        lab.read_job(frames, job, missing="retry")
 
 
 def test_loupdft_labeller_runs_its_worker_command_and_reads_what_it_wrote(tmp_path, monkeypatch):

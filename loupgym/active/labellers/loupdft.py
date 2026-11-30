@@ -16,6 +16,7 @@ import os
 import shlex
 import subprocess
 from collections import OrderedDict
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Sequence
 
@@ -105,7 +106,12 @@ class LoupDFTLabeller(Labeller):
         finally:
             log.close()
 
-    def read_job(self, frames: Sequence[Atoms], job_dir: Path, provenance=None):
+    def read_job(self, frames: Sequence[Atoms], job_dir: Path, provenance=None, *, missing: str = "fail"):
+        """Records of ``frames`` from the job's ``results.jsonl``. A frame without a result line is a ``failed``
+        record (``missing="fail"``, after the worker has finished) or left out (``"skip"``: a job read while it
+        runs or after its machine was lost, whose frames can be labelled later); ``self.missing`` counts them."""
+        if missing not in ("fail", "skip"):
+            raise ValueError(f"missing={missing!r}: expected 'fail' or 'skip'")
         lines = {}
         path = Path(job_dir) / "results.jsonl"
         if path.exists():
@@ -119,9 +125,14 @@ class LoupDFTLabeller(Labeller):
         wpath = Path(job_dir) / "worker.json"
         if wpath.exists():
             worker = json.loads(wpath.read_text())
-        raw = []
-        for a in frames:
+        raw, keep = [], []
+        self.missing = 0
+        for i, a in enumerate(frames):
             r = lines.get(frame_id(a))
+            self.missing += r is None
+            if r is None and missing == "skip":
+                continue
+            keep.append(i)
             if r is None:
                 raw.append({"ok": False, "details": {"errors": ["no result from the worker"], "tries": 0}})
                 continue
@@ -135,7 +146,9 @@ class LoupDFTLabeller(Labeller):
             if r.get("wall_s"):
                 self.counts["seconds"] += float(r["wall_s"])
             raw.append(out)
-        return self._finish(frames, raw, provenance)
+        if provenance is not None and not isinstance(provenance, Mapping):
+            provenance = [provenance[i] for i in keep]
+        return self._finish([frames[i] for i in keep], raw, provenance)
 
     def label(self, frames, *, provenance=None):
         job_dir = self.write_job(frames)
