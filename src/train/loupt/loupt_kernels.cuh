@@ -999,30 +999,64 @@ __global__ void k_split2(long rows, int H, int D2, const T* __restrict__ In2b, c
 // ============================================================================== B2-E: equivariant aggregation of scalar senders
 // Edge basis of edge e (receiver's view): Bb[e][lm nb + n] = Y_lm(u_e) phi_n(r_e) (mode 0), its tangent along w_e
 // Bd = Ydot phi + Y dphi (u.w) (mode 1). The reverse edge's basis is (-1)^l times either.
+// One warp per 32 edges: each lane evaluates one edge's geometry and stages its factors in shared memory (mode 0: Y, phi;
+// mode 1: Ydot, phi, Y, dphi (u.w)); the warp then writes the 32 edges' rows, which are contiguous, element by element
+// (coalesced; the old form wrote one row per thread, 288 bytes apart).
 template <typename T>
-__global__ void k_edge_basis(int E, Dims D, T rc, T warp, const int* __restrict__ rcv, const int* __restrict__ snd,
-                             const T* __restrict__ vec, int mode, const T* __restrict__ v, const T* __restrict__ eps,
-                             const int* __restrict__ afr, T* __restrict__ Bout) {
-    const int e = blockIdx.x * blockDim.x + threadIdx.x;
-    if (e >= E) return;
-    EdgeGeo<T> g;
-    edge_geo<T>(vec + 3 * e, rc, warp, D.nb, D.L, mode == 1, g);
-    const int nbs = D.nlm * D.nb;
-    T* b = Bout + (size_t)e * nbs;
-    if (mode == 0) {
-        for (int lm = 0; lm < D.nlm; ++lm)
-            for (int n = 0; n < D.nb; ++n) b[lm * D.nb + n] = g.Y[lm] * g.phi[n];
-        return;
+constexpr int kEbW = sizeof(T) == 4 ? 4 : 2;  // warps per block (shared memory: 30.7 KB either way)
+template <typename T>
+__global__ void __launch_bounds__(32 * kEbW<T>) k_edge_basis(int E, Dims D, T rc, T warp, const int* __restrict__ rcv,
+                                                             const int* __restrict__ snd, const T* __restrict__ vec, int mode,
+                                                             const T* __restrict__ v, const T* __restrict__ eps,
+                                                             const int* __restrict__ afr, T* __restrict__ Bout) {
+    constexpr int W = kEbW<T>, LA = kMaxLM + 1, LP = kMaxNB + 1;
+    __shared__ T sA[W][32 * LA], sA2[W][32 * LA], sP[W][32 * LP], sP2[W][32 * LP];
+    const int lane = threadIdx.x & 31, wid = threadIdx.x >> 5;
+    const long eb = ((long)blockIdx.x * W + wid) * 32;
+    if (eb >= E) return;
+    const int ne = (E - eb) < 32 ? (int)(E - eb) : 32, nlm = D.nlm, nb = D.nb;
+    T* a = sA[wid] + lane * LA;
+    T* a2 = sA2[wid] + lane * LA;
+    T* p = sP[wid] + lane * LP;
+    T* p2 = sP2[wid] + lane * LP;
+    if (lane < ne) {
+        const int e = (int)eb + lane;
+        EdgeGeo<T> g;
+        edge_geo<T>(vec + 3 * e, rc, warp, nb, D.L, mode == 1, g);
+        if (mode == 0) {
+#pragma unroll
+            for (int lm = 0; lm < kMaxLM; ++lm)
+                if (lm < nlm) { a[lm] = g.Y[lm]; a2[lm] = (T)0; }
+#pragma unroll
+            for (int n = 0; n < kMaxNB; ++n)
+                if (n < nb) { p[n] = g.phi[n]; p2[n] = (T)0; }
+        } else {
+            const int i = rcv[e], j = snd[e];
+            const T* ep = eps + 9 * afr[i];
+            const T* ve = vec + 3 * e;
+            T w[3];
+#pragma unroll
+            for (int c = 0; c < 3; ++c)
+                w[c] = v[3 * j + c] - v[3 * i + c] + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
+            const T uw = g.u[0] * w[0] + g.u[1] * w[1] + g.u[2] * w[2];
+#pragma unroll
+            for (int lm = 0; lm < kMaxLM; ++lm)
+                if (lm < nlm) {
+                    a[lm] = g.gY[lm][0] * w[0] + g.gY[lm][1] * w[1] + g.gY[lm][2] * w[2];
+                    a2[lm] = g.Y[lm];
+                }
+#pragma unroll
+            for (int n = 0; n < kMaxNB; ++n)
+                if (n < nb) { p[n] = g.phi[n]; p2[n] = g.dphi[n] * uw; }
+        }
     }
-    const int i = rcv[e], j = snd[e];
-    const T* ep = eps + 9 * afr[i];
-    const T* ve = vec + 3 * e;
-    T w[3];
-    for (int c = 0; c < 3; ++c) w[c] = v[3 * j + c] - v[3 * i + c] + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
-    const T uw = g.u[0] * w[0] + g.u[1] * w[1] + g.u[2] * w[2];
-    for (int lm = 0; lm < D.nlm; ++lm) {
-        const T Yd = g.gY[lm][0] * w[0] + g.gY[lm][1] * w[1] + g.gY[lm][2] * w[2];
-        for (int n = 0; n < D.nb; ++n) b[lm * D.nb + n] = Yd * g.phi[n] + g.Y[lm] * g.dphi[n] * uw;
+    __syncwarp();
+    const int nbs = nlm * nb, tot = ne * nbs;
+    T* out = Bout + (size_t)eb * nbs;
+    const T *A = sA[wid], *A2 = sA2[wid], *P = sP[wid], *P2 = sP2[wid];
+    for (int f = lane; f < tot; f += 32) {
+        const int el = f / nbs, idx = f - el * nbs, lm = idx / nb, n = idx - lm * nb;
+        out[f] = A[el * LA + lm] * P[el * LP + n] + A2[el * LA + lm] * P2[el * LP + n];
     }
 }
 
@@ -1094,17 +1128,28 @@ __global__ void k_g2e_force(int E, Dims D, T rc, T warp, const int* __restrict__
     EdgeGeo<T> geo;
     edge_geo<T>(vec + 3 * e, rc, warp, D.nb, D.L, true, geo);
     const int i = rcv[e], j = snd[e], Cm = D.Cm;
-    const T* x = xm + (size_t)j * Cm;
+    // the sender's xm in registers (Cm <= 32; the old loop reloaded it for every (lm, n))
+    T xr[32];
+#pragma unroll
+    for (int k = 0; k < 32; ++k) xr[k] = k < Cm ? xm[(size_t)j * Cm + k] : (T)0;
     T gx = (T)0, gy = (T)0, gz = (T)0, bs = (T)0;
     for (int lm = 0; lm < D.nlm; ++lm) {
         const int l = l_of<T>(lm), m = lm - l * l, m2 = 2 * l + 1;
         const T* gb = (const T*)G2eb.p[l] + ((size_t)i * m2 + m) * D.nb * Cm;
         T a = (T)0, b = (T)0;
-        for (int n = 0; n < D.nb; ++n) {
-            T dd = (T)0;
-            for (int k = 0; k < Cm; ++k) dd += gb[n * Cm + k] * x[k];
-            a += dd * geo.phi[n];
-            b += dd * geo.dphi[n];
+#pragma unroll
+        for (int n = 0; n < kMaxNB; ++n) {
+            if (n < D.nb) {
+                T dd0 = (T)0, dd1 = (T)0;
+#pragma unroll
+                for (int k = 0; k < 32; k += 2) {
+                    if (k < Cm) dd0 += gb[n * Cm + k] * xr[k];
+                    if (k + 1 < Cm) dd1 += gb[n * Cm + k + 1] * xr[k + 1];
+                }
+                const T dd = dd0 + dd1;
+                a += dd * geo.phi[n];
+                b += dd * geo.dphi[n];
+            }
         }
         gx += a * geo.gY[lm][0]; gy += a * geo.gY[lm][1]; gz += a * geo.gY[lm][2];
         bs += b * geo.Y[lm];
@@ -1115,36 +1160,60 @@ __global__ void k_g2e_force(int E, Dims D, T rc, T warp, const int* __restrict__
 }
 
 // sender gather through the reverse edges: xmb_i[k] = sum_{e in row(i)} sum_{lm,n} (-1)^l (Bb[e] G2eb_j + Bd[e] G2edb_j),
-// xmdb_i[k] = sum_e (-1)^l Bb[e] G2edb_j (dual). One warp per atom, lane = k (Cm <= 32). Assigns.
+// xmdb_i[k] = sum_e (-1)^l Bb[e] G2edb_j (dual). One block of kXmW warps per atom (Cm <= 32); in a warp lane = h Cm + k
+// with H = 32 / Cm groups, group (warp, h) takes every (kXmW H)-th edge, and the groups' sums are added in a fixed order
+// (deterministic). The old form ran one warp per atom with lanes past Cm idle: ~8 warps per SM, latency-bound. Assigns.
+constexpr int kXmW = 4;
 template <typename T>
-__global__ void k_g2e_xm_gather(int N, Dims D, const int* __restrict__ row, const int* __restrict__ snd, const T* __restrict__ Bb,
-                                const T* __restrict__ Bd, LPtr G2eb, int dual, T* __restrict__ xmb) {
-    const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
-    if (i >= N) return;
-    const int nbs = D.nlm * D.nb, Cm = D.Cm;
+__global__ void __launch_bounds__(kXmW * 32) k_g2e_xm_gather(int N, Dims D, const int* __restrict__ row, const int* __restrict__ snd,
+                                                             const T* __restrict__ Bb, const T* __restrict__ Bd, LPtr G2eb, int dual,
+                                                             T* __restrict__ xmb) {
+    __shared__ T red[2][kXmW * 32];
+    const int i = blockIdx.x, lane = threadIdx.x & 31, wid = threadIdx.x >> 5;
+    const int nb = D.nb, nbs = D.nlm * nb, Cm = D.Cm, H = 32 / Cm;
+    const int h = lane / Cm, k = lane - h * Cm, G = kXmW * H;
     T a = (T)0, ad = (T)0;
-    if (lane < Cm) {
-        for (int e = row[i]; e < row[i + 1]; ++e) {
+    if (h < H) {
+        const int e1 = row[i + 1];
+        for (int e = row[i] + wid * H + h; e < e1; e += G) {
             const int j = snd[e];
             const T* b = Bb + (size_t)e * nbs;
             const T* bd = dual ? Bd + (size_t)e * nbs : nullptr;
             for (int lm = 0; lm < D.nlm; ++lm) {
                 const int l = l_of<T>(lm), m = lm - l * l, m2 = 2 * l + 1;
                 const T sg = (l & 1) ? (T)-1 : (T)1;
-                const size_t rb = ((size_t)j * m2 + m) * D.nb * Cm + lane;
+                const size_t rb = ((size_t)j * m2 + m) * nb * Cm + k;
                 const T* gb = (const T*)G2eb.p[l] + rb;
-                const T* gdb = (const T*)G2eb.p[l] + (size_t)N * m2 * D.nb * Cm + rb;
-                for (int n = 0; n < D.nb; ++n) {
-                    a += sg * b[lm * D.nb + n] * gb[n * Cm];
+                const T* gdb = (const T*)G2eb.p[l] + (size_t)N * m2 * nb * Cm + rb;
+                T s = (T)0, sd = (T)0;
+#pragma unroll 4
+                for (int n = 0; n < nb; ++n) {
+                    const T bv = b[lm * nb + n];
+                    s += bv * gb[n * Cm];
                     if (dual) {
-                        a += sg * bd[lm * D.nb + n] * gdb[n * Cm];
-                        ad += sg * b[lm * D.nb + n] * gdb[n * Cm];
+                        const T gd = gdb[n * Cm];
+                        s += bd[lm * nb + n] * gd;
+                        sd += bv * gd;
                     }
                 }
+                a += sg * s;
+                ad += sg * sd;
             }
         }
-        xmb[(size_t)i * Cm + lane] = a;
-        if (dual) xmb[(size_t)N * Cm + (size_t)i * Cm + lane] = ad;
+    }
+    red[0][threadIdx.x] = a;
+    red[1][threadIdx.x] = ad;
+    __syncthreads();
+    if (threadIdx.x < Cm) {
+        T s = (T)0, sd = (T)0;
+        for (int w = 0; w < kXmW; ++w)
+            for (int hh = 0; hh < H; ++hh) {
+                const int t = w * 32 + hh * Cm + threadIdx.x;
+                s += red[0][t];
+                sd += red[1][t];
+            }
+        xmb[(size_t)i * Cm + threadIdx.x] = s;
+        if (dual) xmb[(size_t)N * Cm + (size_t)i * Cm + threadIdx.x] = sd;
     }
 }
 

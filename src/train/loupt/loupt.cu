@@ -332,6 +332,7 @@ struct Model {
     Buf<T> soap_ws, opt_sc;
     Buf<double> norm2, loss_acc;
     size_t eig_smem = 0;
+    bool eig_qs = false;  // k_soap_eig<T, true>: Q^T of the 128-dim Jacobi in shared memory
     int step = 0;
     double soap_b1 = 0.98, soap_b2 = 0.98, adam_b1 = 0.85, adam_b2 = 0.96, ema_dmax = 0.96;
     // capacity
@@ -577,7 +578,7 @@ struct Model {
             k_m_fwd<T><<<nblk((long)N * o.Cm), 256, 0, st>>>(N, D, par(iW2), G2.p + ofs * ne, mvec.p + ofs * o.Cm);
         } else {
             const int nbs = D.nlm * o.nb, K2e = o.K2e;
-            k_edge_basis<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc, (T)o.warp, brcv.p, bsnd.p, bvec.p, tangent ? 1 : 0, dF.p, eps.p,
+            k_edge_basis<T><<<nblk(E, 32 * kEbW<T>), 32 * kEbW<T>, 0, st>>>(E, D, (T)o.rc, (T)o.warp, brcv.p, bsnd.p, bvec.p, tangent ? 1 : 0, dF.p, eps.p,
                                                           bafr.p, tangent ? Bd.p : Bb.p);
             const size_t sm = (size_t)kG2eChunk * (2 * nbs + 2 * o.Cm) * sizeof(T);
             k_g2e_fwd<T><<<N, 256, sm, st>>>(N, D, brow.p, bsnd.p, Bb.p, Bd.p, xm.p, tangent ? 1 : 0, lp(G2e));
@@ -666,7 +667,7 @@ struct Model {
             } else {
                 l2e_bwd_to_G2eb(false);
                 k_g2e_force<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc, (T)o.warp, brcv.p, bsnd.p, bvec.p, lp(G2eb), xm.p, g_e.p);
-                k_g2e_xm_gather<T><<<nblk((long)N * 32), 256, 0, st>>>(N, D, brow.p, bsnd.p, Bb.p, nullptr, lp(G2eb), 0, xmb.p);
+                k_g2e_xm_gather<T><<<N, kXmW * 32, 0, st>>>(N, D, brow.p, bsnd.p, Bb.p, nullptr, lp(G2eb), 0, xmb.p);
             }
             gemm<T>(cb, false, false, N, o.H, o.Cm, (T)1, xmb.p, o.Cm, par(iWx), o.H, (T)1, Hb.p, o.H);
         } else {
@@ -737,7 +738,7 @@ struct Model {
                                                                    bafr.p, xmb.p);
             } else {
                 l2e_bwd_to_G2eb(true);
-                k_g2e_xm_gather<T><<<nblk((long)N * 32), 256, 0, st>>>(N, D, brow.p, bsnd.p, Bb.p, Bd.p, lp(G2eb), 1, xmb.p);
+                k_g2e_xm_gather<T><<<N, kXmW * 32, 0, st>>>(N, D, brow.p, bsnd.p, Bb.p, Bd.p, lp(G2eb), 1, xmb.p);
             }
             gemm<T>(cb, true, false, o.Cm, o.H, n2, (T)1, xmb.p, o.Cm, Hh.p, o.H, (T)1, grd(iWx), o.H);
             k_species_colsum<T><<<nblk(N, rpb), 256, csm, st>>>(N, o.Cm, S, bz.p, xmb.p, nullptr, nullptr, nullptr, (T)1, grd(ibx), rpb);
@@ -838,8 +839,16 @@ struct Model {
         for (const auto& e : he) max_d = std::max(max_d, e.y == 0 ? mats[e.x].m : mats[e.x].n);
         eig_smem = 2u * lrsk_opt::TS * lrsk_opt::LDV * sizeof(T);
         if (std::is_same<T, float>::value && max_d > lrsk_opt::TS && max_d <= 128) {
-            eig_smem = std::max(eig_smem, (size_t)128u * 129u * sizeof(T));
-            CK(cudaFuncSetAttribute(lrsk_opt::k_soap_eig<T>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)eig_smem));
+            int dev = 0, optin = 0;
+            CK(cudaGetDevice(&dev));
+            CK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
+            const size_t qs = (size_t)(128u * 129u + 128u * 128u) * sizeof(T);
+            eig_qs = qs <= (size_t)optin;
+            eig_smem = std::max(eig_smem, eig_qs ? qs : (size_t)128u * 129u * sizeof(T));
+            if (eig_qs)
+                CK(cudaFuncSetAttribute(lrsk_opt::k_soap_eig<T, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)eig_smem));
+            else
+                CK(cudaFuncSetAttribute(lrsk_opt::k_soap_eig<T>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)eig_smem));
         }
         if (std::is_same<T, double>::value) {  // 2 TS LDV doubles exceed the default 48 KB (float64 build: checks only)
             const int sm = (int)(2u * lrsk_opt::TS * lrsk_opt::LDV * sizeof(T));
@@ -875,8 +884,12 @@ struct Model {
             lrsk_opt::k_soap_a<T><<<n_units, 256, smem, st>>>(d_mats.p, units.p, pdesc.p, opt_sc.p, soap_ws.p, lr, soap_b2, 1e-8, refresh);
             if (refresh) {
                 const int maxsw = (step <= 1) ? 30 : 4;
-                if (n_eunits > 0)
-                    lrsk_opt::k_soap_eig<T><<<n_eunits, 256, eig_smem, st>>>(d_mats.p, eunits.p, soap_ws.p, maxsw, 1e-4);
+                if (n_eunits > 0) {
+                    if (eig_qs)
+                        lrsk_opt::k_soap_eig<T, true><<<n_eunits, 256, eig_smem, st>>>(d_mats.p, eunits.p, soap_ws.p, maxsw, 1e-4);
+                    else
+                        lrsk_opt::k_soap_eig<T><<<n_eunits, 256, eig_smem, st>>>(d_mats.p, eunits.p, soap_ws.p, maxsw, 1e-4);
+                }
                 lrsk_opt::k_soap_ap<T><<<n_units, 256, smem, st>>>(d_mats.p, units.p, pdesc.p, opt_sc.p, soap_ws.p, lr, soap_b2, 1e-8);
             }
         }

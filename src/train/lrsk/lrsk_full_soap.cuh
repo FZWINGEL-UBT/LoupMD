@@ -1004,7 +1004,10 @@ __global__ void __launch_bounds__(256) k_soap_a(
     }
 }
 
-template <typename T>
+// QS: the 128-dim Jacobi keeps Q^T in shared memory (after B: (128 x 129 + 128 x 128) floats of dynamic shared memory)
+// instead of the W3 / W4 scratch in global memory, whose rotations put an L2 round trip into each of a sweep's 127
+// rounds. Same arithmetic, same results.
+template <typename T, bool QS = false>
 __global__ void __launch_bounds__(256) k_soap_eig(
     const SoapMat* __restrict__ mats, const int2* __restrict__ eig_units,
     T* __restrict__ ws, int maxsw, double tol
@@ -1037,7 +1040,7 @@ __global__ void __launch_bounds__(256) k_soap_eig(
         bmm_any<T>(B, d, Q, 1, d, tmp, d, 1, d, d, d, T(1), T(0), S0, S1);
         if constexpr (std::is_same<T, float>::value) {
             if (d <= 128) {
-                T* Qt = is_left ? (ws + mt.W3) : (ws + mt.W4);
+                T* Qt = QS ? (S0 + 128 * 129) : (is_left ? (ws + mt.W3) : (ws + mt.W4));
                 jacobi_smem_128<T>(B, Q, Qt, d, maxsw, tol, S0);
                 return;
             }
