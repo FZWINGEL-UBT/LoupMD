@@ -275,6 +275,8 @@ private:
     // Launch caps sized at load (defaults: the 36-SM tuning; LOUP_LRSK_HEADS_PER_SM / LOUP_ZBL_PER_SM scale them)
     unsigned heads_cap_small_ = 216u, heads_cap_large_ = 144u, zbl_cap_ = 128u;
     bool pol_mlp4_ = false;
+    // p44: from this many atoms on, the two-warp polarisation MLP even where pol_mlp4_ is set (0 = never)
+    int pol_mlp2_min_n_ = 0;
     cudaEvent_t zbl_ev_fork_ = nullptr;
     cudaEvent_t zbl_ev_join_ = nullptr;
 

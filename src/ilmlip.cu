@@ -8234,6 +8234,9 @@ void IlmlipModel::load(const Bundle& b) {
                 heads_cap_small_ = std::max(1u, (unsigned)std::lround(8.0 * sms));
                 heads_cap_large_ = std::max(1u, (unsigned)std::lround(5.33 * sms));
                 pol_mlp4_ = true;
+                // p44 (ledger ilm-mlp2-big): on cc 9.0 the two-warp MLP from 40,000 atoms on (H200: 0.980-0.983
+                // at ~320K atoms, 0.995-0.998 at ~40K, 1.023-1.026 at 5K)
+                if (cc_maj == 9) pol_mlp2_min_n_ = 40000;
             }
             if (const char* e = std::getenv("LOUP_LRSK_HEADS_PER_SM"); e && *e) {
                 double a = 0.0, b = 0.0;
@@ -8241,7 +8244,11 @@ void IlmlipModel::load(const Bundle& b) {
                 if (a > 0.0) heads_cap_small_ = std::max(1u, (unsigned)std::lround(a * sms));
                 if (b > 0.0) heads_cap_large_ = std::max(1u, (unsigned)std::lround(b * sms));
             }
-            if (const char* e = std::getenv("LOUP_LRSK_MLP4"); e && *e) pol_mlp4_ = (e[0] == '1');
+            if (const char* e = std::getenv("LOUP_LRSK_MLP4"); e && *e) {
+                pol_mlp4_ = (e[0] == '1');
+                pol_mlp2_min_n_ = 0;  // p44: an explicit choice holds at every size
+            }
+            if (const char* e = std::getenv("LOUP_LRSK_MLP2_MIN_N"); e && *e) pol_mlp2_min_n_ = std::atoi(e);
             if (const char* e = std::getenv("LOUP_ZBL_PER_SM"); e && *e) {
                 const double x = std::strtod(e, nullptr);
                 if (x > 0.0) zbl_cap_ = std::max(1u, (unsigned)std::lround(x * sms));
@@ -9655,7 +9662,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                         in.species, h_last, d_lrsk_pol_cHL_, d_lrsk_pol_rHL_, d_lrsk_pol_b0_, d_lrsk_pol_u_,
                         use_zbl_switch_ ? d_e_zbl_ : nullptr, fbuf,
                         in.energy, in.atom_energy, need_grad ? d_w_zbl_ : nullptr, need_grad ? d_dh_[0] : nullptr,
-                        pol_mlp4_);
+                        pol_mlp4_ && !(pol_mlp2_min_n_ > 0 && N >= pol_mlp2_min_n_));
                     if (!need_grad) return;
                 } else {
                     const bool do_pol_h2 = lrsk_pol_h2_ && (bool)in.gemm_h2_row && (N >= 128);
