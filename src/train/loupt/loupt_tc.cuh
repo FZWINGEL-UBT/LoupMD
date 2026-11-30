@@ -186,12 +186,13 @@ struct TcShape {
     static constexpr int STG_H = 2 * HALF_H > SLOT_H ? 2 * HALF_H : SLOT_H;  // 32 edges; T rows (fp32) alias it too
     static constexpr int PER_WARP_H = 2 * G_H + STG_H + 16;  // + a zero row
     static_assert(16 * TS * 4 <= HALF_H * 2, "T rows of one half fit before the second staging half");
-    // T rows: TS floats per edge, column c of row r at c ^ tsw(r). tsw permutes the row bits so that both the per-lane
-    // row reads (32 rows, one column) and the fragment writes (rows g8, columns 2 t4) hit 32 distinct banks:
-    // TS 32: bank bits 0 / 1-2 / 3-4 <- r0 / r3-r4 / r1-r2; TS 48 (rows alternate bank halves): bits 0 / 1-2 / 3 <- r1 / r3-r4 / r2
+    // T rows: TS floats per edge, column c of row r at c ^ tsw(r); tsw moves only whole groups of 4 columns, so a lane
+    // reads its row as float4 (each quarter warp's 8 rows on 8 distinct 16-byte bank groups) and the fragments are
+    // written as float2 (each half warp's 16 stores on 16 distinct 8-byte bank pairs):
+    // TS 32: groups XOR (r1 r0 r2) (bits 4 3 2); TS 48 (rows alternate bank halves): groups XOR (r2 r1) (bits 3 2)
     __device__ static __forceinline__ int tsw(int r) {
-        if constexpr (TS == 32) return (r & 1) | ((r & 6) << 2) | ((r >> 2) & 6);
-        else return ((r >> 1) & 1) | ((r & 4) << 1) | ((r >> 2) & 6);
+        if constexpr (TS == 32) return (((r & 3) << 1) | ((r >> 2) & 1)) << 2;
+        else return ((r >> 1) & 3) << 2;
     }
     __device__ static __forceinline__ int tofs(int r, int c) { return r * TS + (c ^ tsw(r)); }
     static_assert(PER_WARP_H % 8 == 0, "16-byte alignment");
@@ -297,8 +298,25 @@ __global__ void k_zsw_atomic(int Ez, const int* __restrict__ zedge, const int* _
     }
 }
 
+// Blocks per SM the launch bounds ask for: 12 warps (3 per scheduler, so at most 168 registers) where shared memory lets
+// that many in, else as many as it allows (no register cap that buys nothing). Without it the 4-warp form took 185
+// registers (2 warps per scheduler) and v6's smaller shared memory gained nothing there.
+template <int L, int S, int NW>
+__host__ __device__ constexpr int kt_minb() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    constexpr int smem = 233472;
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
+    constexpr int smem = 167936;
+#else
+    constexpr int smem = 102400;
+#endif
+    constexpr int per = NW * TcShape<L, S>::PER_WARP_H * 2 + 1024;
+    constexpr int bs = smem / per, bw = 12 / NW;
+    return bs < 1 ? 1 : (bs < bw ? bs : bw);
+}
+
 template <int L, int S, int NW, int PE, int PD, int ASM>
-__global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW w,
+__global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_l1(int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW w,
                                                  const int* __restrict__ row, const int* __restrict__ esp, const float* __restrict__ vec,
                                                  const float* __restrict__ sw, float* __restrict__ Eml, float* __restrict__ g,
                                                  const int* __restrict__ snd, float* __restrict__ F) {
@@ -716,14 +734,14 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
 #pragma unroll
                 for (int j = 0; j < NTL; ++j) {
                     const int c = 8 * j + 2 * t4;
-                    sT[Sh::tofs(q0, c)] = T1[j][0]; sT[Sh::tofs(q0, c + 1)] = T1[j][1];
-                    sT[Sh::tofs(q1, c)] = T1[j][2]; sT[Sh::tofs(q1, c + 1)] = T1[j][3];
+                    *reinterpret_cast<float2*>(sT + Sh::tofs(q0, c)) = make_float2(T1[j][0], T1[j][1]);
+                    *reinterpret_cast<float2*>(sT + Sh::tofs(q1, c)) = make_float2(T1[j][2], T1[j][3]);
                 }
 #pragma unroll
                 for (int j = 0; j < NTS; ++j) {
                     const int c = 16 + 8 * j + 2 * t4;
-                    sT[Sh::tofs(q0, c)] = T2[j][0]; sT[Sh::tofs(q0, c + 1)] = T2[j][1];
-                    sT[Sh::tofs(q1, c)] = T2[j][2]; sT[Sh::tofs(q1, c + 1)] = T2[j][3];
+                    *reinterpret_cast<float2*>(sT + Sh::tofs(q0, c)) = make_float2(T2[j][0], T2[j][1]);
+                    *reinterpret_cast<float2*>(sT + Sh::tofs(q1, c)) = make_float2(T2[j][2], T2[j][3]);
                 }
             }
             __syncwarp();
@@ -732,15 +750,25 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                 const float* tr = sT + lane * TS;
                 const int sw = Sh::tsw(lane);
                 float gx = 0.0f, gy = 0.0f, gz = 0.0f, sl = 0.0f, bs = 0.0f;
+                float tv[(NLM + 3) / 4 * 4];
+#pragma unroll
+                for (int q = 0; q < (NLM + 3) / 4; ++q) {
+                    const float4 v4 = *reinterpret_cast<const float4*>(tr + ((4 * q) ^ sw));
+                    tv[4 * q] = v4.x; tv[4 * q + 1] = v4.y; tv[4 * q + 2] = v4.z; tv[4 * q + 3] = v4.w;
+                }
 #pragma unroll
                 for (int lm = 0; lm < NLM; ++lm) {
-                    const float t = tr[lm ^ sw];
+                    const float t = tv[lm];
                     gx += t * geo.dP[lm][0]; gy += t * geo.dP[lm][1]; gz += t * geo.dP[lm][2];
                     if (lm > 0) sl += (float)l_of<float>(lm) * t * geo.Y[lm];
                 }
                 const int c2 = 16 + 8 * s;
+                static_assert(kNB % 4 == 0, "phi' read as float4");
 #pragma unroll
-                for (int n = 0; n < kNB; ++n) bs += tr[(c2 + n) ^ sw] * geo.dphi[n];
+                for (int q = 0; q < kNB / 4; ++q) {
+                    const float4 v4 = *reinterpret_cast<const float4*>(tr + ((c2 + 4 * q) ^ sw));
+                    bs += v4.x * geo.dphi[4 * q] + v4.y * geo.dphi[4 * q + 1] + v4.z * geo.dphi[4 * q + 2] + v4.w * geo.dphi[4 * q + 3];
+                }
                 const float cu = bs - geo.ir * sl;
                 fx = geo.ir * gx + cu * geo.u[0];
                 fy = geo.ir * gy + cu * geo.u[1];

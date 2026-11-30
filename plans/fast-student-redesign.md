@@ -393,6 +393,80 @@ so each of the four schedulers holds 2 warps, 8 per SM, whatever the block size 
 warps). SrTiO3's larger per-warp shared memory (S 3) limited 4-warp blocks to one or two per SM, so there the 2-warp
 form gained 18-20%. v5 (146 registers) allows 3 warps per scheduler.
 
+**`kt_l1` v5** (round fz7, commit 0f04402): the force through grad P (homogeneous polynomials: grad Y = (dP - l Y u) / r,
+so the backward keeps dP and Y instead of the projected gradients), a fast SiLU (`__expf`, `__fdividef`); 146
+registers at PE 3 PD 2 (v4 192). A B A B against v4 on water r_c 4.0 lmax 2 (same round, screen held), forces in the
+kernel, PE 3 PD 2: 4 warps 7.13 -> 6.64, 2 warps 7.94 -> 7.34; PD 1 4 warps 6.33 -> 5.88, 2 warps 6.50 -> 5.74; g_e
+written 6.35 -> 5.90. Every shape, v5, ns/atom-step:
+
+| shape | PE 3 PD 2, 4 warps | PE 3 PD 2, 2 warps | PE 3 PD 1, best |
+| --- | ---: | ---: | ---: |
+| water r_c 3.6, lmax 2 | 6.13 | 6.57 | 5.28 |
+| water r_c 4.0, lmax 2 | 6.64 | 7.34 | 5.74 |
+| water r_c 4.5, lmax 2 | 9.63 | 9.74 | 8.25 |
+| water r_c 3.6, lmax 1 | 3.85 | 4.03 | 3.36 |
+| water r_c 4.0, lmax 1 | 4.16 | 4.32 | 3.63 |
+| water r_c 4.0, lmax 3 | 14.43 | 15.88 | 10.19 |
+| SrTiO3 r_c 4.0, lmax 2 | 13.04 | 10.41 | 8.76 |
+| SrTiO3 r_c 4.6, lmax 2 | 14.36 | 11.78 | 9.74 |
+| SrTiO3 r_c 4.6, lmax 3 | 20.34 | 20.29 | 15.33 |
+
+ncu (water r_c 4.0, 2 warps): 146 registers, theoretical occupancy 15.6% (registers would allow 12 warps per SM,
+shared memory 10), IPC 1.47, no eligible warp in 63% of the cycles. Trainer with the species sums on all SMs (ms per
+step): one layer 0.95 (was 1.03), B2-S 1.85 (2.00), B2-E 4.83 (4.97). ncu census of B2-E: `k_g2e_xm_gather` 22.7%
+(one warp per atom, lanes past Cm = 16 idle: ~8 warps per SM), `k_soap_eig` 18.1% (the 128-dim Jacobi, every 8th
+step), `k_g2e_fwd` 8.6%, `k_g2e_force` 8.2%, `k_edge_basis` 6.5% (each thread writes a 288-byte row).
+
+**`kt_l1` v6 / v7** (rounds fz8 / fz9, commits 9ce2936, a7f3dde): staging rows and T rows without padding
+(XOR-swizzled; 13.3 KB of shared memory per warp at lmax 2, S 2) and the receiver force sums as a reduce-scatter (6
+shuffles, one atomic instruction). Both near neutral on their own (water r_c 4.0 lmax 2, forces in the kernel, PE 3 PD
+2, 4 warps: v5 6.65, v6 6.50, v7 6.49): the 4-warp kernel compiled to 185 registers, 2 warps per scheduler, so the
+smaller shared memory bought no occupancy. (The VM `ft-a100-1` was lost to Colab's idle timeout at ~20:20 with fz9's
+timing half done and fz10 not started; round fz11 on `ft-a100-2` repeats both.)
+
+**`kt_l1` v8** (round fz11, 30 November 21:00 local, A100, nothing else on the GPU): v8a = launch bounds asking for 12
+warps per SM where shared memory lets them in (`kt_minb`: at most 168 registers at lmax 2, S 2; 84 bytes of spills at
+PE 3 PD 2); v8 = v8a + the backward's T rows read as `float4` and written as `float2` (the swizzle moves whole groups
+of 4 columns). A B C A B C on water r_c 4.0 lmax 2 (repeats within 0.01 ns), ns/atom-step:
+
+| variant | v7 | v8a | v8 |
+| --- | ---: | ---: | ---: |
+| PE 3 PD 2, forces in the kernel, 4 warps | 6.49 | 6.18 | 5.92 |
+| PE 3 PD 2, forces in the kernel, 2 warps | 7.44 | 7.08 | 6.76 |
+| PE 3 PD 1, forces in the kernel, 4 warps | 5.81 | 5.01 | 4.73 |
+| PE 3 PD 2, g_e written | 6.13 | 5.97 | 5.69 |
+| PE 1 PD 1, g_e written | 4.50 | 4.45 | 4.19 |
+
+Every shape, v8, forces in the kernel (best block size; v5 for comparison):
+
+| shape | v5 PE 3 PD 2 | v8 PE 3 PD 2 | v8 PE 3 PD 1 |
+| --- | ---: | ---: | ---: |
+| water r_c 3.6, lmax 2 | 6.13 | 5.03 | 4.26 |
+| water r_c 4.0, lmax 2 | 6.64 | 5.92 | 4.73 |
+| water r_c 4.5, lmax 2 | 9.63 | 7.83 | 7.04 |
+| water r_c 3.6, lmax 1 | 3.85 | 3.49 | 3.30 |
+| water r_c 4.0, lmax 1 | 4.16 | 3.78 | 3.55 |
+| water r_c 4.0, lmax 3 | 14.43 | 14.04 (v7 14.44) | 10.16 |
+| SrTiO3 r_c 4.0, lmax 2 | 10.41 (2 warps) | 10.59 (2 warps) | 8.61 |
+| SrTiO3 r_c 4.6, lmax 2 | 11.78 (2 warps) | 12.01 (2 warps) | 9.57 |
+| SrTiO3 r_c 4.6, lmax 3 | 20.29 | 17.57 (v7 17.98) | 14.46 |
+
+Exact on every shape (PE 3 forces rms diff / rms F 4.5e-7 to 1.2e-6, mean signed diff -6e-7 to -2e-6; ZBL switch
+edges included); SrTiO3 lmax 2 lost ~2% (its 2-warp form). ncu (water r_c 4.0, 4 warps): 168 registers, theoretical
+occupancy 18.75% (3 blocks, by registers and shared memory alike), IPC 1.88 (v5 1.47), issue slots 46% busy, no
+eligible warp 53% of cycles, 870K local spill requests. By source line: the split's lo half 9.8% of instructions
+(7.2% of stalls), `fin` 5.5%, FP16 conversions ~10%, the backward's species read (the prefetched `esp`) 5.2% of stalls,
+the edge cursor's shuffles 3.3%, dual-number arithmetic in the backward geometry 2.8% of instructions. Per-phase cycle
+shares (`-DLOUPT_TC_PROF`, water lmax 2, PE 3 PD 2, forces in the kernel): edges -> G 28%, dense forward 12%, dense
+reverse 17%, edges again 43%.
+
+**Trainer, B2-E kernels** (sender gather on 4 warps per atom, coalesced edge-basis rows, sender vector in registers in
+the force kernel, SOAP eigen-update with Q^T in shared memory; float64 gradient checks pass for B2-E at Cm 8 / 16 / 32,
+the close-contact set, one layer and B2-S, worst relative 6e-7). A B A B against HEAD's trainer, water r_c 4.0, ms per
+step: one layer 0.96 / 0.97 (unchanged), B2-S 1.86 -> 1.82 (optimiser 0.44 -> 0.39), **B2-E 4.87 -> 3.60** (forward
+0.59 -> 0.46, reverse forces 0.97 -> 0.60, reverse params 1.49 -> 1.09, optimiser 1.01 -> 0.75). ncu census of B2-E
+now: `k_g2e_xm_gather` 16.8%, `k_soap_eig` 16.5%, `k_g2e_fwd` 11.8%, `k_soap_a` 5.0%, the cuBLAS GEMMs ~20% together.
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
