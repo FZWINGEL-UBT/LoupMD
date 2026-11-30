@@ -4235,3 +4235,18 @@ at $0.10 and $0.13, which leaves the profiles at $29.37 and $29.55.
   cc 9.0 from 40,000 atoms on (ledger `ilm-mlp2-big`); the A100's size waits for its own measurement (s25c).
 - **Against 10 ns:** with p44 at ~320K the step is 12.61 (sto), 12.02 (salt), 13.39 (n3) and 13.61 (water) ns per
   atom-step, still above 10 ns.
+
+### 9.10 A100 s25 / s26: the ZBL fold (30 November)
+
+The two ZBL kernels return at once without a close pair but cost about 2.2 us each per step (s24). Folding their
+work into kernels that run anyway removes both launches (`LOUP_ZBL_FOLD=0` restores them):
+
+- **In the edge kernels (p43f, s25):** 0.985-0.993 of the step at the bench sizes, but 1.002-1.007 from 40,000 atoms
+  on, because the fold sits in kernels whose time grows with N. Rejected (ledger `ilm-zbl-fold`).
+- **In the L1 node kernels (p45, s26; cc 8.0 code only):** 0.987 (sto), 0.999 (salt), 0.981 (n3), 0.987 (water) at
+  dt 1e-4 and 0.984-0.995 at real dt; 0.989-0.995 at 40K-332K atoms. Adopted, A100 only (ledger `ilm-zbl-fold-node`,
+  `7760ff4` on the local `release/v1`, not pushed). Each existing lf2 message kernel is kept as it was, with a fold
+  twin beside it, so the `sm_90` and `sm_120` code of the kernels that run there is unchanged.
+- **Open:** salt gains under ncu (0.978) but not in the step; its lf1 node kernels carry the fold inline. p45c
+  (plain + twin for them too) and p44b (the two-warp polarisation MLP on cc 8.0 from 10,000 atoms, after s25c /
+  s26e found it 0.8-1.7% faster from about 11,000 atoms on) wait for s27.

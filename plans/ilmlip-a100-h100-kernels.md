@@ -1648,13 +1648,55 @@ median of 558-590 W (611 W peak) of 700.
 - p44 (host code only, `53a0d83` on the local `release/v1`; ledger `ilm-mlp2-big`) uses the two-warp kernel on cc
   9.0 from 40,000 atoms on. It
   adds `pol_mlp2_min_n_`, `LOUP_LRSK_MLP2_MIN_N` to set the size (0 = never), and an explicit `LOUP_LRSK_MLP4` holds
-  at every size. The A100's size waits for s25c (MLP4 off at ~320K, ~80K and ~40K atoms).
+  at every size. The A100's size: s25c / s26e below.
 - With B, ~320K atoms run at 12.61 (sto), 12.02 (salt), 13.39 (n3) and 13.61 (water) ns per atom-step: 0.23-0.28 ns
   off, still 2.0-3.6 ns above 10.
 - rel35's A sides against the third round's 0.0.4 wheel at ~320K (another job and VM): sto 12.85 against 12.88,
   water 13.88 against 13.80. p35-p42's A100 gains at the bench sizes (0.97-0.99 of the step) do not show at this
   size on the H200. The two jobs ran on different VMs, so a difference under about 1% is not resolved; h6_plan's
   rel35 / k35 A / B on an H100 would measure it in one job.
+
+### Screens s25 and s26 (A100-SXM4-40GB, 30 November): the ZBL fold, the two-warp MLP on the A100
+
+The two ZBL kernels return at once without a close pair yet cost the step about 2.2 us each (s24). Both folds below
+do their work inside kernels that run anyway, so neither ZBL kernel is launched; `LOUP_ZBL_FOLD=0` restores them.
+p43f (s25) put the forward at the end of the sum-swap edge forward and the backward at the end of the precontract
+(cc 8.0 / 9.0). p45 (s26) put them at the end of the L1 node forward and backward kernels (cc 8.0 only). Gates 11 / 11
+and MD parity 8 / 8 with every library and variant. A = rel35; three rounds at dt 1e-4, two at real dt, sustained.
+
+| Step against rel35 | sto | salt | n3 | water |
+| --- | --- | --- | --- | --- |
+| p43f (s25) | 0.993 | 0.985 | 0.987 | 0.986 |
+| p43f, real dt | 0.993 | 0.985 | 0.989 | 0.986 |
+| p43f, `LOUP_ZBL_FOLD=0` | 1.011 | 1.029 | 1.015 | 1.003 |
+| p43f, ncu kernel sum (base clock) | 0.989 | 0.982 | 0.982 | 0.980 |
+| p45 (s26) | 0.987 | 0.999 | 0.981 | 0.987 |
+| p45, real dt | 0.986 | 0.995 | 0.984 | 0.988 |
+| p45, `LOUP_ZBL_FOLD=0` | 1.006 | 1.029 | 1.000 | 1.000 |
+| p45, ncu kernel sum (base clock) | 0.980 | 0.978 | 0.979 | 0.978 |
+
+| Large cells against rel35 (two rounds, dt 1e-4) | sto 40,000 | sto 320,000 | water 41,472 | water 331,776 |
+| --- | --- | --- | --- | --- |
+| p43f (s26d) | 1.004 | 1.007 | - | 1.002 |
+| p45 (s26c) | 0.995 | 0.994 | 0.989 | 0.992 |
+
+- p43f is rejected (ledger `ilm-zbl-fold`): its per-row work sits in edge kernels whose time grows with N (s25n:
+  water's 16-lane sum-swap 1.038, the precontract 1.013), while the two kernels it removes cost the same at every
+  size, so it loses from 40,000 atoms on.
+- p45 is adopted for cc 8.0 (ledger `ilm-zbl-fold-node`, `7760ff4` on the local `release/v1`). A node kernel's rows
+  are atoms, and without a close pair the fold costs one flag read per thread; it gains at every size measured.
+- Adding the fold's parameter to the existing lf2 message kernels changed their SASS on `sm_90` and `sm_120` too,
+  where the fold is compiled out: NVVM numbers virtual registers in an order keyed to the mangled name. The committed
+  form keeps each kernel as rel35 has it (its body in a `*_body.cuh`) and adds a `_zf_kernel` twin that carries the
+  fold; `sm_120` `ilmlip.cu` is identical to rel35.
+- Salt's step does not follow its kernel sum (0.999 against 0.978 under ncu). Its lf1 node kernels carry the fold
+  inline in p45 and read 1.055 / 1.088 (backward / forward), 1.036 / 1.037 with the fold off. p45c gives them the
+  plain + twin split and reads the flag per thread (each thread's own `ld.global.cg` at the kernel start instead of
+  thread 0's load before the first barrier); it is built and checked locally and waits for s27.
+- The two-warp polarisation MLP on the A100 (s25c, s26e; rel35 with `LOUP_LRSK_MLP4=0` on B): 0.983 (sto 320,000),
+  0.984 (water 331,776), 0.987 (sto 78,125), 0.988 (water 81,000), 0.989 (sto 40,000), 1.002 (sto 20,480), 0.992
+  (water 23,328), 0.990 (sto 10,985), 0.990 (water 11,664); 1.014-1.027 at the bench sizes (s24). p44b (host code
+  only) takes it on cc 8.0 from 10,000 atoms on; s27d checks that it engages there and not at the bench sizes.
 
 ### Next
 
@@ -1718,4 +1760,8 @@ pass):
    ... `ilmlip p42` (`3ad9750`..`79f2537`, tree identical to the screened `rel35`); pushed with `216368e` on 30 November.
 8. H200 fourth round (above): the two-warp polarisation MLP gains 1.7-2.0% at ~320K atoms on all four students
    and loses 2.3-2.6% at the bench sizes. p44 (`53a0d83`, ledger `ilm-mlp2-big`) makes it the cc 9.0 default from
-   40,000 atoms on; the A100's size waits for s25c.
+   40,000 atoms on. On the A100 (s25c / s26e) it gains 0.8-1.7% from about 11,000 atoms on; p44b (cc 8.0 from
+   10,000 atoms) waits for s27d.
+9. s25 / s26 (above): the ZBL fold in the edge kernels (p43f) is rejected, in the node kernels (p45, `7760ff4`)
+   adopted for cc 8.0: 0.981-0.987 of the step on sto, n3 and water, 0.989-0.995 at 40K-320K atoms. p45c (the lf1
+   node kernels as plain + twin, salt's case) waits for s27.

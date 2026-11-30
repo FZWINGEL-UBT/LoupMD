@@ -177,6 +177,7 @@ gates in that form. Most are read when an engine is made; the MD-loop switches a
 | `LOUP_P29_FWD_HOIST` | `1` | FastLR-SK layer-1 node forward (four-message form, compute capability 8.0 and 9.0): the feature-scale loads with the A loads (rejected on the A100, ledger `ilm-node-lf1`) | `src/ilmlip_lrsk_fast.cu` |
 | `LOUP_ZBL_STREAM` | `1` | ILMLIP students' ZBL repulsion on its own stream instead of inline on the main one | `src/ilmlip.cu` |
 | `LOUP_ZBL_PER_SM` | number | ILMLIP students' ZBL kernel: at most that many blocks per multiprocessor | `src/ilmlip.cu` |
+| `LOUP_ZBL_FOLD` | `0` | ILMLIP FastLR-SK students on compute capability 8.0: `0` runs the two ZBL kernels instead of the ZBL work folded into the L1 node kernels (default folded; other GPUs always run the two kernels) | `src/ilmlip.cu` |
 | `LOUP_PDL` | `0`, `1` | ILMLIP students on compute capability 9.0: the per-step kernels launched with programmatic dependent launch, so each one's start and weight staging overlap the previous kernel's last wave (default on; `0` gives plain launches; timed on an H200, not on an H100) | `src/pdl.cuh` |
 | `LOUP_H2_SPLITK_KPS`, `LOUP_H2ROW_BM` | `1` to `4`; `32`, `64`, `128` | the per-row two-half GEMM: the fewest K steps per split-K slice (default 4); the row tile forced | `src/hgemm2.cu` |
 | `LOUP_FT_PROFILE` | `1` | FastLR-SK training library: prints the phase times of two training steps (the eighth and ninth) | `src/train/lrsk/lrsk_full_train.cu` |
