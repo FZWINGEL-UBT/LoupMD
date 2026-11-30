@@ -155,59 +155,114 @@ struct Dims {
 
 // ============================================================================== edge passes, layer 1
 // G_i[lm, s, n] = sum_e b_e[lm, n] (mode 0); Gdot_i = sum_e (db_e/dvec_e) . w_e (mode 1), w_e = (v_j - v_i) + eps_g vec_e
-// one warp per receiver; shared accumulator [S][nlm][nb]
+// One warp per receiver. Each lane evaluates one edge's geometry (32 edges per chunk) and stages its factors in shared
+// memory: mode 0 b = Y[lm] phi[n]; mode 1 db = Yd[lm] phi[n] + Yu[lm] dphi[n] (Yd = gY . w, Yu = Y (u . w)). Then every
+// lane owns the (lm, n) slots lane, lane + 32, ... of the [S][nlm][nb] accumulator and adds the chunk's edges to them:
+// no shared atomics (the old form issued nlm x nb atomics per lane and edge, all lanes on the same addresses).
+// Shared memory per warp: edgeG_warp_smem(); launch through run_edge_G().
+template <typename T, int MODE>
+__host__ __device__ inline size_t edgeG_warp_smem(const Dims& D) {
+    const size_t stage = (size_t)32 * (D.nlm + D.nb) * (MODE == 1 ? 2 : 1);
+    return ((size_t)D.S * D.nlm * D.nb + stage) * sizeof(T) + 32 * sizeof(int);
+}
 template <typename T, int MODE>
 __global__ void k_edge_G(int N, Dims D, T rc, T warp, const int* __restrict__ row, const int* __restrict__ snd,
                          const int* __restrict__ zsp, const T* __restrict__ vec, int mode, const T* __restrict__ v,
                          const T* __restrict__ eps, const int* __restrict__ afr, T* __restrict__ G) {
     extern __shared__ unsigned char smem_raw[];
-    T* acc_all = reinterpret_cast<T*>(smem_raw);
-    const int warps = blockDim.x >> 5, wid = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int wid = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int warps = blockDim.x >> 5;
     const int i = blockIdx.x * warps + wid;
-    const int blk = D.S * D.nlm * D.nb;
-    T* acc = acc_all + wid * blk;
+    const int nlm = D.nlm, nb = D.nb, blk1 = nlm * nb, blk = D.S * blk1;
+    unsigned char* base = smem_raw + (size_t)wid * edgeG_warp_smem<T, MODE>(D);
+    T* acc = reinterpret_cast<T*>(base);
+    T* sA = acc + blk;            // [32][nlm]   Y (mode 0) or Yd (mode 1)
+    T* sB = sA + 32 * nlm;        // [32][nb]    phi
+    T* sA2 = sB + 32 * nb;        // [32][nlm]   Yu (mode 1)
+    T* sB2 = sA2 + 32 * nlm;      // [32][nb]    dphi (mode 1)
+    int* ssp = reinterpret_cast<int*>(MODE == 1 ? sB2 + 32 * nb : sA2);
     for (int k = lane; k < blk; k += 32) acc[k] = (T)0;
-    __syncwarp();
-    if (i < N) {
-        const int e0 = row[i], e1 = row[i + 1];
-        for (int e = e0 + lane; e < e1; e += 32) {
+    if (i >= N) return;  // whole warp leaves together (i is warp-uniform)
+    constexpr int kSlots = (kMaxLM * kMaxNB + 31) / 32;
+    int slm[kSlots], sn[kSlots];
+#pragma unroll
+    for (int t = 0; t < kSlots; ++t) {
+        const int k = lane + 32 * t;
+        slm[t] = k < blk1 ? k / nb : -1;
+        sn[t] = k < blk1 ? k % nb : 0;
+    }
+    const int e0 = row[i], e1 = row[i + 1];
+    T vi[3] = {(T)0, (T)0, (T)0};
+    const T* ep = nullptr;
+    if constexpr (MODE == 1) {
+        vi[0] = v[3 * i]; vi[1] = v[3 * i + 1]; vi[2] = v[3 * i + 2];
+        ep = eps + 9 * afr[i];
+    }
+    for (int c = e0; c < e1; c += 32) {
+        const int ne = min(32, e1 - c);
+        __syncwarp();
+        if (lane < ne) {
+            const int e = c + lane;
             EdgeGeo<T> g;
-            edge_geo<T>(vec + 3 * e, rc, warp, D.nb, D.L, MODE == 1, g);
-            const int j = snd[e], s = zsp[j];
-            T* a = acc + s * D.nlm * D.nb;
+            edge_geo<T>(vec + 3 * e, rc, warp, nb, D.L, MODE == 1, g);
+            const int j = snd[e];
+            ssp[lane] = zsp[j];
             if constexpr (MODE == 0) {
 #pragma unroll
                 for (int lm = 0; lm < kMaxLM; ++lm)
-                    if (lm < D.nlm)
+                    if (lm < nlm) sA[lane * nlm + lm] = g.Y[lm];
 #pragma unroll
-                        for (int n = 0; n < kMaxNB; ++n)
-                            if (n < D.nb) atomicAdd(a + lm * D.nb + n, g.Y[lm] * g.phi[n]);
+                for (int n = 0; n < kMaxNB; ++n)
+                    if (n < nb) sB[lane * nb + n] = g.phi[n];
             } else {
-                const T* ep = eps + 9 * afr[i];
+                const T x0 = vec[3 * e], x1 = vec[3 * e + 1], x2 = vec[3 * e + 2];
                 T w[3];
+#pragma unroll
                 for (int k = 0; k < 3; ++k)
-                    w[k] = v[3 * j + k] - v[3 * i + k] + ep[3 * k] * vec[3 * e] + ep[3 * k + 1] * vec[3 * e + 1] + ep[3 * k + 2] * vec[3 * e + 2];
+                    w[k] = v[3 * j + k] - vi[k] + ep[3 * k] * x0 + ep[3 * k + 1] * x1 + ep[3 * k + 2] * x2;
                 const T uw = g.u[0] * w[0] + g.u[1] * w[1] + g.u[2] * w[2];
 #pragma unroll
-                for (int lm = 0; lm < kMaxLM; ++lm) {
-                    if (lm < D.nlm) {
-                        const T Yd = g.gY[lm][0] * w[0] + g.gY[lm][1] * w[1] + g.gY[lm][2] * w[2];
-                        const T Yu = g.Y[lm] * uw;
-#pragma unroll
-                        for (int n = 0; n < kMaxNB; ++n)
-                            if (n < D.nb) atomicAdd(a + lm * D.nb + n, Yd * g.phi[n] + Yu * g.dphi[n]);
+                for (int lm = 0; lm < kMaxLM; ++lm)
+                    if (lm < nlm) {
+                        sA[lane * nlm + lm] = g.gY[lm][0] * w[0] + g.gY[lm][1] * w[1] + g.gY[lm][2] * w[2];
+                        sA2[lane * nlm + lm] = g.Y[lm] * uw;
                     }
+#pragma unroll
+                for (int n = 0; n < kMaxNB; ++n)
+                    if (n < nb) { sB[lane * nb + n] = g.phi[n]; sB2[lane * nb + n] = g.dphi[n]; }
+            }
+        }
+        __syncwarp();
+        for (int q = 0; q < ne; ++q) {
+            T* a = acc + ssp[q] * blk1;
+            const T* A = sA + q * nlm;
+            const T* Bq = sB + q * nb;
+#pragma unroll
+            for (int t = 0; t < kSlots; ++t) {
+                if (slm[t] >= 0) {
+                    T val = A[slm[t]] * Bq[sn[t]];
+                    if constexpr (MODE == 1) val += sA2[q * nlm + slm[t]] * sB2[q * nb + sn[t]];
+                    a[lane + 32 * t] += val;
                 }
             }
         }
     }
     __syncwarp();
-    if (i < N)
-        for (int k = lane; k < blk; k += 32) {
-            // shared layout [s][lm][n] -> global [lm][s][n]
-            const int s = k / (D.nlm * D.nb), rem = k % (D.nlm * D.nb), lm = rem / D.nb, n = rem % D.nb;
-            G[(size_t)i * blk + (lm * D.S + s) * D.nb + n] = acc[k];
-        }
+    for (int k = lane; k < blk; k += 32) {
+        // shared layout [s][lm][n] -> global [lm][s][n]
+        const int s = k / blk1, rem = k % blk1, lm = rem / nb, n = rem % nb;
+        G[(size_t)i * blk + (lm * D.S + s) * nb + n] = acc[k];
+    }
+}
+template <typename T, int MODE>
+inline void run_edge_G(int N, const Dims& D, T rc, T warp, const int* row, const int* snd, const int* zsp, const T* vec,
+                       const T* v, const T* eps, const int* afr, T* G, cudaStream_t st) {
+    const size_t per = edgeG_warp_smem<T, MODE>(D);
+    int warps = (int)(48 * 1024 / per);
+    warps = warps < 1 ? 1 : (warps > 4 ? 4 : warps);
+    const int nb = (N + warps - 1) / warps;
+    if (nb > 0)
+        k_edge_G<T, MODE><<<nb, warps * 32, per * warps, st>>>(N, D, rc, warp, row, snd, zsp, vec, MODE, v, eps, afr, G);
 }
 
 // g_e += sum_{lm,n} dG_i[lm, s_j, n] db_e[lm,n]/dvec_e   (one thread per edge)

@@ -14,6 +14,9 @@
 //   edges again:                      T1 = Phi dG^T, T2 = Y dG,  g_e = sum_lm T1 grad Y_lm + u sum_n T2[s_e, n] phi'_n
 //                                     (one geometry evaluation per edge, kept in registers across the products)
 // The edge loops prefetch the next chunk's vectors and sender species while the current chunk's products run.
+// ASM 0 writes g_e (a later gather assembles the forces); ASM 1 assembles them here: F_snd += g_e by global atomics,
+// F_rcv -= sum over the chunk's edges (all of one receiver) by a warp reduction and one atomic per component. F must
+// hold the other force terms (ZBL pairs) or zero before the launch; the ZBL switch edges follow in k_zsw_atomic.
 //
 // Fixed shapes of this version: nb 8, C 32, K2 16 (np 32), H 64, no nu3, lmax 1..3, S 1..4.
 #pragma once
@@ -210,16 +213,31 @@ __device__ __forceinline__ void edge_basis(float vx, float vy, float vz, float r
     radial<float>(r, rc, warp, kNB, phi, dphi);
 }
 
-// an edge chunk's inputs, per lane: vector and sender species (s -1: no edge)
+// an edge chunk's inputs, per lane: vector, sender species (s -1: no edge) and, for ASM 1, the sender
 struct EIn {
     float x, y, z;
-    int s;
+    int s, j;
 };
 
-template <int L, int S, int NW, int PE, int PD>
+// ZBL switch edges for ASM 1: g_e = Eml_i dsw_e, F_snd += g_e, F_rcv -= g_e
+__global__ void k_zsw_atomic(int Ez, const int* __restrict__ zedge, const int* __restrict__ rcv, const int* __restrict__ snd,
+                             const float* __restrict__ dsw, const float* __restrict__ Eml, float* __restrict__ F) {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= Ez) return;
+    const int e = zedge[k], i = rcv[e], j = snd[e];
+    const float em = Eml[i];
+    for (int c = 0; c < 3; ++c) {
+        const float v = em * dsw[3 * k + c];
+        atomicAdd(F + 3 * j + c, v);
+        atomicAdd(F + 3 * i + c, -v);
+    }
+}
+
+template <int L, int S, int NW, int PE, int PD, int ASM>
 __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW w,
                                                  const int* __restrict__ row, const int* __restrict__ esp, const float* __restrict__ vec,
-                                                 const float* __restrict__ sw, float* __restrict__ Eml, float* __restrict__ g) {
+                                                 const float* __restrict__ sw, float* __restrict__ Eml, float* __restrict__ g,
+                                                 const int* __restrict__ snd, float* __restrict__ F) {
     using Sh = TcShape<L, S>;
     constexpr int NLM = Sh::NLM, SGS = Sh::SGS, LMS = Sh::LMS, DT = Sh::DT, DK = Sh::DK, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS,
                   TS = Sh::TS;
@@ -241,9 +259,10 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
 
     // edge chunks of the tile, in order: lanes 0..15 hold atom lane's edge range; a cursor (atom ca, chunk start cc,
     // atom end ce) is warp-uniform; padded atoms (-1) have no edges
-    int my0 = 0, my1 = 0;
+    int my0 = 0, my1 = 0, myi = -1;
     if (lane < 16) {
         const int i = ta[lane];
+        myi = i;
         if (i >= 0) { my0 = __ldg(row + i); my1 = __ldg(row + i + 1); }
     }
     auto seek = [&](int& ca, int& cc, int& ce) {  // forward to the next non-empty chunk (ca 16: none left)
@@ -254,11 +273,12 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
         seek(ca, cc, ce);
     };
     auto load = [&](int ca, int cc, int ce, EIn& r) {
-        r.x = 1.0f; r.y = 0.0f; r.z = 0.0f; r.s = -1;
+        r.x = 1.0f; r.y = 0.0f; r.z = 0.0f; r.s = -1; r.j = 0;
         if (ca < 16 && lane < ce - cc) {
             const int e = cc + lane;
             r.x = __ldg(vec + 3 * e); r.y = __ldg(vec + 3 * e + 1); r.z = __ldg(vec + 3 * e + 2);
             r.s = __ldg(esp + e);
+            if constexpr (ASM == 1) r.j = __ldg(snd + e);
         }
     };
 
@@ -637,8 +657,8 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                 }
             }
             __syncwarp();
+            float fx = 0.0f, fy = 0.0f, fz = 0.0f;
             if (lane < ne) {
-                const int e = c0 + lane;
                 const float* tr = sT + lane * TS;
                 float gx = 0.0f, gy = 0.0f, gz = 0.0f, bs = 0.0f;
 #pragma unroll
@@ -649,9 +669,29 @@ __global__ void __launch_bounds__(NW * 32) kt_l1(int ntile, const int* __restric
                 const float* t2 = tr + 16 + 8 * s;
 #pragma unroll
                 for (int n = 0; n < kNB; ++n) bs += t2[n] * geo.dphi[n];
-                g[3 * e + 0] = gx + bs * geo.u[0];
-                g[3 * e + 1] = gy + bs * geo.u[1];
-                g[3 * e + 2] = gz + bs * geo.u[2];
+                fx = gx + bs * geo.u[0];
+                fy = gy + bs * geo.u[1];
+                fz = gz + bs * geo.u[2];
+                if constexpr (ASM == 0) {
+                    const int e = c0 + lane;
+                    g[3 * e + 0] = fx; g[3 * e + 1] = fy; g[3 * e + 2] = fz;
+                } else {
+                    float* fj = F + 3 * cur.j;
+                    atomicAdd(fj, fx); atomicAdd(fj + 1, fy); atomicAdd(fj + 2, fz);
+                }
+            }
+            if constexpr (ASM == 1) {
+#pragma unroll
+                for (int o = 16; o > 0; o >>= 1) {
+                    fx += __shfl_xor_sync(FULL, fx, o);
+                    fy += __shfl_xor_sync(FULL, fy, o);
+                    fz += __shfl_xor_sync(FULL, fz, o);
+                }
+                const int ia = __shfl_sync(FULL, myi, a);
+                if (lane == 0) {
+                    float* fi = F + 3 * ia;
+                    atomicAdd(fi, -fx); atomicAdd(fi + 1, -fy); atomicAdd(fi + 2, -fz);
+                }
             }
             __syncwarp();
             ca = na; cc = nc; ce = nce; cur = nxt;

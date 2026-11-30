@@ -525,10 +525,8 @@ struct Model {
             k_gather_atoms<T><<<nblk(N), 256, 0, st>>>(s, ds.zsp.p, ds.rowstart.p, ds.mol.p, ds.sw.p, ds.ez.p, ds.Fz.p, ds.Fref.p, ds.ei.p,
                                                       ds.arms.p, bz.p, brow.p, bmol.p, bafr.p, bsw.p, bez.p, bFz.p, bFref.p, bei.p, barms.p);
             k_gather_edges<T><<<nblk(E), 256, 0, st>>>(s, ds.rcv.p, ds.snd.p, ds.rev.p, ds.vec.p, brcv.p, bsnd.p, brev.p, bvec.p);
-            const int warps = 4;
-            const size_t sm = (size_t)warps * blk * sizeof(T);
-            k_edge_G<T, 0><<<nblk(N, warps), warps * 32, sm, st>>>(N, D, (T)o.rc, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, 0, nullptr, nullptr,
-                                                                nullptr, ds.G.p + (size_t)ds.da[f0] * blk);
+            run_edge_G<T, 0>(N, D, (T)o.rc, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, nullptr, nullptr, nullptr,
+                             ds.G.p + (size_t)ds.da[f0] * blk, st);
         }
         CK(cudaStreamSynchronize(st));
         CK(cudaGetLastError());
@@ -717,10 +715,7 @@ struct Model {
     // ------------------------------------------------------------------------------------- tangent and parameter reverse
     void tangent() {
         k_sym_eps<T><<<nblk(9 * B), 64, 0, st>>>(B, dV.p, eps.p);
-        const size_t blk = (size_t)D.nlm * S * o.nb;
-        const int warps = 4;
-        k_edge_G<T, 1><<<nblk(N, warps), warps * 32, (size_t)warps * blk * sizeof(T), st>>>(N, D, (T)o.rc, (T)o.warp, brow.p, bsnd.p, bz.p,
-                                                                                          bvec.p, 1, dF.p, eps.p, bafr.p, Gd.p);
+        run_edge_G<T, 1>(N, D, (T)o.rc, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, dF.p, eps.p, bafr.p, Gd.p, st);
         swdot.zero(N, st);
         if (Ez) k_zsw_tangent<T><<<nblk(Ez), 256, 0, st>>>(Ez, bzedge.p, brcv.p, bsnd.p, bvec.p, bdsw.p, dF.p, eps.p, bafr.p, swdot.p);
         k_alpha_beta<T><<<nblk(N), 256, 0, st>>>(N, bar_en.p, bsw.p, swdot.p, al.p, be.p);
@@ -1292,27 +1287,30 @@ static int run_gradcheck(const Opts& o0) {
 #ifndef LOUPT_F64
 // tensor-core fused pass (loupt_tc.cuh): one launch of kt_l1 for a shape; 4 warps per block, 2 where a warp's
 // shared memory passes 25 KB. PE / PD: precision of the edge / dense products.
-template <int L, int S, int PE, int PD>
+// ASM 1: forces assembled in the kernel (atomics into F; snd = senders); ASM 0: g_e written to g.
+template <int L, int S, int PE, int PD, int ASM>
 static void tc_go(int ntile, const int* ta, const int* tz, const tc::TcW& w, const int* row, const int* esp, const float* vec,
-                  const float* sw, float* Eml, float* g, cudaStream_t st) {
+                  const float* sw, float* Eml, float* g, const int* snd, float* F, cudaStream_t st) {
     using Sh = tc::TcShape<L, S>;
     constexpr int NW = Sh::PER_WARP_H * 2 <= 25 * 1024 ? 4 : 2;
     const size_t smem = (size_t)NW * Sh::PER_WARP_H * 2;
     static bool attr = false;
     if (!attr) {
-        CK(cudaFuncSetAttribute(tc::kt_l1<L, S, NW, PE, PD>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+        CK(cudaFuncSetAttribute(tc::kt_l1<L, S, NW, PE, PD, ASM>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
         attr = true;
     }
-    tc::kt_l1<L, S, NW, PE, PD><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, esp, vec, sw, Eml, g);
+    tc::kt_l1<L, S, NW, PE, PD, ASM><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, esp, vec, sw, Eml, g, snd, F);
 }
 using TcFn = void (*)(int, const int*, const int*, const tc::TcW&, const int*, const int*, const float*, const float*, float*, float*,
-                      cudaStream_t);
-static TcFn tc_pick(int L, int S, int pe, int pd) {
+                      const int*, float*, cudaStream_t);
+static TcFn tc_pick(int L, int S, int pe, int pd, int asmb) {
 #define LOUPT_TC(LV, SV)                                                     \
     if (L == LV && S == SV) {                                                \
-        if (pe == 3 && pd == 3) return tc_go<LV, SV, 3, 3>;                  \
-        if (pe == 3 && pd == 2) return tc_go<LV, SV, 3, 2>;                  \
-        if (pe == 1 && pd == 1) return tc_go<LV, SV, 1, 1>;                  \
+        if (pe == 3 && pd == 3 && !asmb) return tc_go<LV, SV, 3, 3, 0>;      \
+        if (pe == 3 && pd == 2 && !asmb) return tc_go<LV, SV, 3, 2, 0>;      \
+        if (pe == 1 && pd == 1 && !asmb) return tc_go<LV, SV, 1, 1, 0>;      \
+        if (pe == 3 && pd == 3 && asmb) return tc_go<LV, SV, 3, 3, 1>;       \
+        if (pe == 3 && pd == 2 && asmb) return tc_go<LV, SV, 3, 2, 1>;       \
     }
     LOUPT_TC(1, 2) LOUPT_TC(2, 2) LOUPT_TC(3, 2) LOUPT_TC(1, 3) LOUPT_TC(2, 3) LOUPT_TC(3, 3)
 #undef LOUPT_TC
@@ -1376,11 +1374,8 @@ static int run_bench(const Opts& o) {
     std::printf("check: E frame %.6f, E repeated / %d %.6f; replica 0 forces max |diff| %.3e (max |F| %.3e)\n", (double)hE1[0], nc,
                 (double)hEb[0] / nc, fd, fm);
     // timing
-    const size_t blk = (size_t)m.D.nlm * m.S * o.nb;
-    const int warps = 4;
     auto step_G = [&]() {
-        k_edge_G<T, 0><<<nblk(N, warps), warps * 32, (size_t)warps * blk * sizeof(T), m.st>>>(N, m.D, (T)o.rc, (T)o.warp, m.brow.p, m.bsnd.p,
-                                                                                         m.bz.p, m.bvec.p, 0, nullptr, nullptr, nullptr, m.bG.p);
+        run_edge_G<T, 0>(N, m.D, (T)o.rc, (T)o.warp, m.brow.p, m.bsnd.p, m.bz.p, m.bvec.p, nullptr, nullptr, nullptr, m.bG.p, m.st);
     };
     for (int w = 0; w < 5; ++w) { step_G(); m.forward(); m.reverse_forces(); }
     CK(cudaStreamSynchronize(m.st));
@@ -1460,12 +1455,18 @@ static int run_bench(const Opts& o) {
         if (!gp) die("the fused pass takes nlm * S * nb <= 768");
         const int warps_f = 4;
         const size_t smem = (size_t)warps_f * FL.per_warp * sizeof(T);
+        int smax = 0, dev = 0;
+        CK(cudaGetDevice(&dev));
+        CK(cudaDeviceGetAttribute(&smax, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
+        const bool kf_ok = smem <= (size_t)smax;
+        if (!kf_ok) std::printf("fused pass skipped: %zu B of shared memory per block, this GPU has %d\n", smem, smax);
         auto launch = [&]() {
+            if (!kf_ok) return;
             const dim3 grid(nblk(N, warps_f));
 #define LOUPT_KF(GPV, CPLV)                                                                                                         \
     if (gp == GPV && cpl == CPLV) {                                                                                                 \
         static bool attr = false;                                                                                                   \
-        if (!attr) { CK(cudaFuncSetAttribute(kf_l1<T, GPV, CPLV>, cudaFuncAttributeMaxDynamicSharedMemorySize, 160 * 1024)); attr = true; } \
+        if (!attr) { CK(cudaFuncSetAttribute(kf_l1<T, GPV, CPLV>, cudaFuncAttributeMaxDynamicSharedMemorySize, smax)); attr = true; }       \
         kf_l1<T, GPV, CPLV><<<grid, warps_f * 32, smem, m.st>>>(N, m.D, m.P, w, FL, m.brow.p, m.bsnd.p, m.bz.p, m.bvec.p, m.bsw.p,     \
                                                                 m.Eml.p, m.g_e.p);                                                  \
     }
@@ -1656,16 +1657,25 @@ static int run_bench(const Opts& o) {
                 k_frame_reduce<T><<<1, 256, 0, m.st>>>(1, m.baoff.p, m.bz.p, m.bsw.p, m.Eml.p, m.bez.p, m.e0z.p, m.vir_a.p, m.bVz.p, m.Eg.p,
                                                        m.Vg.p, m.enode.p);
             };
-            struct Var { int pe, pd; bool rounded; };
-            for (const Var v : {Var{3, 3, false}, Var{3, 2, true}, Var{1, 1, false}}) {
-                TcFn fn = tc_pick(o.L, m.S, v.pe, v.pd);
+            // ASM 1: F starts from the ZBL pair forces, the kernel adds the edges, k_zsw_atomic the switch edges
+            auto assemble_in = [&]() {
+                if (m.Ez) tc::k_zsw_atomic<<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bsnd.p, m.bdsw.p, m.Eml.p, m.F.p);
+            };
+            struct Var { int pe, pd; bool rounded; int asmb; };
+            for (const Var v : {Var{3, 3, false, 0}, Var{3, 2, true, 0}, Var{1, 1, false, 0}, Var{3, 3, false, 1}, Var{3, 2, true, 1}}) {
+                TcFn fn = tc_pick(o.L, m.S, v.pe, v.pd, v.asmb);
                 const tc::TcW tw = weights(v.rounded, v.pd);
-                auto tl = [&]() { fn(ntile, dta.p, dtz.p, tw, m.brow.p, desp.p, m.bvec.p, m.bsw.p, m.Eml.p, m.g_e.p, m.st); };
+                auto tl = [&]() {
+                    if (v.asmb)  // part of the kernel's cost: the force array is initialised every step
+                        CK(cudaMemcpyAsync(m.F.p, m.bFz.p, 3 * (size_t)N * sizeof(T), cudaMemcpyDeviceToDevice, m.st));
+                    fn(ntile, dta.p, dtz.p, tw, m.brow.p, desp.p, m.bvec.p, m.bsw.p, m.Eml.p, m.g_e.p, m.bsnd.p, m.F.p, m.st);
+                };
+                auto asmf = [&]() { if (v.asmb) assemble_in(); else assemble(); };
                 const std::vector<T>& Fr = v.rounded ? FrefR : Fref;
                 const std::vector<T>& Er = v.rounded ? ErefR : Eref;
                 m.g_e.zero(3 * (size_t)m.E, m.st);
                 m.Eml.zero((size_t)N, m.st);
-                tl(); assemble(); reduce();
+                tl(); asmf(); reduce();
                 CK(cudaStreamSynchronize(m.st));
                 CK(cudaGetLastError());
                 std::vector<T> Ft, Et;
@@ -1679,7 +1689,7 @@ static int run_bench(const Opts& o) {
                     fsg += d * (Fr[k] >= 0 ? 1.0 : -1.0);  // signed along the force: a coherent shrink shows here
                 }
                 const double ee = std::fabs((double)Et[0] - (double)Er[0]) / N;
-                for (int k = 0; k < 5; ++k) { tl(); assemble(); reduce(); }
+                for (int k = 0; k < 5; ++k) { tl(); asmf(); reduce(); }
                 CK(cudaStreamSynchronize(m.st));
                 std::vector<double> fk2, fa2, fr2;
                 const auto t2 = Clock::now();
@@ -1687,7 +1697,7 @@ static int run_bench(const Opts& o) {
                     CK(cudaEventRecord(ev[0], m.st));
                     tl();
                     CK(cudaEventRecord(ev[1], m.st));
-                    assemble();
+                    asmf();
                     CK(cudaEventRecord(ev[2], m.st));
                     reduce();
                     CK(cudaEventRecord(ev[3], m.st));
@@ -1699,13 +1709,13 @@ static int run_bench(const Opts& o) {
                 }
                 CK(cudaGetLastError());
                 const double frel = std::sqrt(fs / std::max(fr, 1e-300)), fmean = fsg / std::max<size_t>(Ft.size(), 1);
-                std::printf("tc pe%d pd%d%s: kernel %.3f ns/atom-step, assemble %.3f, reduce (one block) %.3f; forces max |diff| %.3e, rms diff / "
+                std::printf("tc pe%d pd%d%s%s: kernel %.3f ns/atom-step, assemble %.3f, reduce (one block) %.3f; forces max |diff| %.3e, rms diff / "
                             "rms F %.3e, mean signed diff %.2e; energy |diff| / atom %.3e; %d tiles, smem %zu B per block; %zu steps\n",
-                            v.pe, v.pd, v.rounded ? " (FP16 weights)" : "", med(fk2) * ns, med(fa2) * ns, med(fr2) * ns, fe, frel, fmean, ee,
-                            ntile, tc_smem(o.L, m.S), fk2.size());
-                std::printf("RESULT_TC {\"name\": \"%s\", \"pe\": %d, \"pd\": %d, \"rounded\": %d, \"kernel_ns\": %.4f, \"assemble_ns\": %.4f, "
-                            "\"ferr\": %.3e, \"frel\": %.3e, \"eerr\": %.3e}\n",
-                            o.name.c_str(), v.pe, v.pd, v.rounded ? 1 : 0, med(fk2) * ns, med(fa2) * ns, fe, frel, ee);
+                            v.pe, v.pd, v.rounded ? " (FP16 weights)" : "", v.asmb ? " [forces in kernel]" : "", med(fk2) * ns, med(fa2) * ns,
+                            med(fr2) * ns, fe, frel, fmean, ee, ntile, tc_smem(o.L, m.S), fk2.size());
+                std::printf("RESULT_TC {\"name\": \"%s\", \"pe\": %d, \"pd\": %d, \"rounded\": %d, \"asm\": %d, \"kernel_ns\": %.4f, "
+                            "\"assemble_ns\": %.4f, \"ferr\": %.3e, \"frel\": %.3e, \"eerr\": %.3e}\n",
+                            o.name.c_str(), v.pe, v.pd, v.rounded ? 1 : 0, v.asmb, med(fk2) * ns, med(fa2) * ns, fe, frel, ee);
             }
         }
 #endif
