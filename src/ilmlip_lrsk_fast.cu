@@ -66,6 +66,9 @@ __device__ __forceinline__ double warp_sum_d(double v) {
     return v;
 }
 
+#include "ilmlip_zbl_math.cuh"  // p45
+#include "ilmlip_zbl_fold.cuh"  // p45
+
 __device__ __forceinline__ int8_t exp_from_am(float am) {
     int e = -100;
     if (am > 0.0f && isfinite(am)) {
@@ -312,13 +315,18 @@ __global__ void LOUP_P29_LB lrsk_l1_node_fwd_lf1_kernel(
     const float* __restrict__ A2, const float* __restrict__ A3,
     const float* __restrict__ W1T,
     const float* __restrict__ mu_x, const float* __restrict__ inv_std_x,
-    float* __restrict__ x_out, int8_t* __restrict__ eA_x_out, float* __restrict__ I1_out) {
+    float* __restrict__ x_out, int8_t* __restrict__ eA_x_out, float* __restrict__ I1_out,
+    ZblFold zf) {  // p45: zf
     ::loup::pdl_trigger();  // p11
     extern __shared__ float s_W1[];  // [n_msg * m1d]
     constexpr int APB = NL16 ? 8 : 4;
     const int tid = threadIdx.y * (NL16 ? 16 : 32) + threadIdx.x;
     for (int idx = tid; idx < n_msg * m1d; idx += 128) s_W1[idx] = __ldg(W1T + idx);
     ::loup::pdl_wait();  // p11: everything above reads only weights
+#if LOUP_ZF_DEV
+    __shared__ int s_zf;  // p45: the ZBL flag, read once per block
+    if (tid == 0) s_zf = (zf.flag != nullptr) ? __ldcg(zf.flag) : 0;
+#endif
     __syncthreads();
 
     const int lx = threadIdx.x, ay = threadIdx.y;
@@ -500,6 +508,9 @@ __global__ void LOUP_P29_LB lrsk_l1_node_fwd_lf1_kernel(
         am = fmaxf(am, __shfl_xor_sync(rmask, am, 1));
         if (lx == 0) eA_x_out[i] = exp_from_am_h2(am);
     }
+#if LOUP_ZF_DEV
+    if (zf.flag != nullptr && s_zf != 0) zbl_node_fwd_row<NL16 ? 16 : 32>(zf, i, lx, rmask);  // p45
+#endif
 }
 
 template <int LMAX, bool NL16, bool NM4 = false>
@@ -511,7 +522,7 @@ __global__ void LOUP_P29_LB lrsk_l1_node_bwd_lf1_kernel(
     const float* __restrict__ inv_std_x, const float* __restrict__ dx,
     const float* __restrict__ dI1, const float* __restrict__ W1T,
     float* __restrict__ dA0, float* __restrict__ dA1,
-    float* __restrict__ dA2, float* __restrict__ dA3) {
+    float* __restrict__ dA2, float* __restrict__ dA3, ZblFold zf) {  // p45: zf
     ::loup::pdl_trigger();  // p11
     extern __shared__ float s_W1[];  // [n_msg * m1d]
     constexpr int APB = NL16 ? 8 : 4;
@@ -519,6 +530,10 @@ __global__ void LOUP_P29_LB lrsk_l1_node_bwd_lf1_kernel(
     const int tid = threadIdx.y * (NL16 ? 16 : 32) + threadIdx.x;
     for (int idx = tid; idx < n_msg * m1d; idx += 128) s_W1[idx] = __ldg(W1T + idx);
     ::loup::pdl_wait();  // p11: everything above reads only weights
+#if LOUP_ZF_DEV
+    __shared__ int s_zf;  // p45: the ZBL flag, read once per block
+    if (tid == 0) s_zf = (zf.flag != nullptr) ? __ldcg(zf.flag) : 0;
+#endif
     __syncthreads();
 
     const int lx = threadIdx.x, ay = threadIdx.y;
@@ -756,6 +771,9 @@ __global__ void LOUP_P29_LB lrsk_l1_node_bwd_lf1_kernel(
         }
     }
 #undef P29G
+#if LOUP_ZF_DEV
+    if (zf.flag != nullptr && s_zf != 0) zbl_node_bwd_row<NL16 ? 16 : 32>(zf, i, lx, rmask);  // p45
+#endif
 }
 
 // =================================================================================================
@@ -5358,7 +5376,7 @@ void launch_l1_node_fwd_lf1_lrsk(
     int nl0, int nl1, int nl2, int nl3, int m1d,
     const float* A0, const float* A1, const float* A2, const float* A3,
     const float* W1T, const float* mu_x, const float* inv_std_x,
-    float* x_out, int8_t* eA_x_out, float* I1_out) {
+    float* x_out, int8_t* eA_x_out, float* I1_out, const ZblFold& zf) {
     const bool use16 = nl16 || (nl0 <= 32 && nl1 <= 16 && nl2 <= 16 && nl3 <= 16);
     const size_t smem = (size_t)n_msg * m1d * sizeof(float);
     const dim3 blk(use16 ? 16u : 32u, use16 ? 8u : 4u);
@@ -5366,11 +5384,11 @@ void launch_l1_node_fwd_lf1_lrsk(
     const bool nm4 = (n_msg == 4);  // p29: the kernels' four-message form (cc 8.0 / 9.0 use it)
     const bool fh = nm4 && p29_fwd_hoist();
     if (lmax == 2) {
-        if (use16) ::loup::pdl_launch(nm4 ? (fh ? &lrsk_l1_node_fwd_lf1_kernel<2, true, true, true> : &lrsk_l1_node_fwd_lf1_kernel<2, true, true>) : &lrsk_l1_node_fwd_lf1_kernel<2, true, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
-        else       ::loup::pdl_launch(nm4 ? (fh ? &lrsk_l1_node_fwd_lf1_kernel<2, false, true, true> : &lrsk_l1_node_fwd_lf1_kernel<2, false, true>) : &lrsk_l1_node_fwd_lf1_kernel<2, false, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
+        if (use16) ::loup::pdl_launch(nm4 ? (fh ? &lrsk_l1_node_fwd_lf1_kernel<2, true, true, true> : &lrsk_l1_node_fwd_lf1_kernel<2, true, true>) : &lrsk_l1_node_fwd_lf1_kernel<2, true, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out, zf);
+        else       ::loup::pdl_launch(nm4 ? (fh ? &lrsk_l1_node_fwd_lf1_kernel<2, false, true, true> : &lrsk_l1_node_fwd_lf1_kernel<2, false, true>) : &lrsk_l1_node_fwd_lf1_kernel<2, false, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out, zf);
     } else {
-        if (use16) ::loup::pdl_launch(nm4 ? (fh ? &lrsk_l1_node_fwd_lf1_kernel<3, true, true, true> : &lrsk_l1_node_fwd_lf1_kernel<3, true, true>) : &lrsk_l1_node_fwd_lf1_kernel<3, true, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
-        else       ::loup::pdl_launch(nm4 ? (fh ? &lrsk_l1_node_fwd_lf1_kernel<3, false, true, true> : &lrsk_l1_node_fwd_lf1_kernel<3, false, true>) : &lrsk_l1_node_fwd_lf1_kernel<3, false, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out);
+        if (use16) ::loup::pdl_launch(nm4 ? (fh ? &lrsk_l1_node_fwd_lf1_kernel<3, true, true, true> : &lrsk_l1_node_fwd_lf1_kernel<3, true, true>) : &lrsk_l1_node_fwd_lf1_kernel<3, true, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out, zf);
+        else       ::loup::pdl_launch(nm4 ? (fh ? &lrsk_l1_node_fwd_lf1_kernel<3, false, true, true> : &lrsk_l1_node_fwd_lf1_kernel<3, false, true>) : &lrsk_l1_node_fwd_lf1_kernel<3, false, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, W1T, mu_x, inv_std_x, x_out, eA_x_out, I1_out, zf);
     }
 }
 
@@ -5380,19 +5398,26 @@ void launch_l1_node_bwd_lf1_lrsk(
     int nl0, int nl1, int nl2, int nl3, int m1d,
     const float* A0, const float* A1, const float* A2, const float* A3,
     const float* inv_std_x, const float* dx, const float* dI1, const float* W1T,
-    float* dA0, float* dA1, float* dA2, float* dA3) {
+    float* dA0, float* dA1, float* dA2, float* dA3, const ZblFold& zf) {
     const bool use16 = nl16 || (nl0 <= 32 && nl1 <= 16 && nl2 <= 16 && nl3 <= 16);
     const size_t smem = (size_t)n_msg * m1d * sizeof(float);
     const dim3 blk(use16 ? 16u : 32u, use16 ? 8u : 4u);
     const dim3 grid((unsigned)((N + (use16 ? 7 : 3)) / (use16 ? 8 : 4)));
     const bool nm4 = (n_msg == 4);  // p29: the kernels' four-message form (cc 8.0 / 9.0 use it)
     if (lmax == 2) {
-        if (use16) ::loup::pdl_launch(nm4 ? &lrsk_l1_node_bwd_lf1_kernel<2, true, true> : &lrsk_l1_node_bwd_lf1_kernel<2, true, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
-        else       ::loup::pdl_launch(nm4 ? &lrsk_l1_node_bwd_lf1_kernel<2, false, true> : &lrsk_l1_node_bwd_lf1_kernel<2, false, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
+        if (use16) ::loup::pdl_launch(nm4 ? &lrsk_l1_node_bwd_lf1_kernel<2, true, true> : &lrsk_l1_node_bwd_lf1_kernel<2, true, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3, zf);
+        else       ::loup::pdl_launch(nm4 ? &lrsk_l1_node_bwd_lf1_kernel<2, false, true> : &lrsk_l1_node_bwd_lf1_kernel<2, false, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3, zf);
     } else {
-        if (use16) ::loup::pdl_launch(nm4 ? &lrsk_l1_node_bwd_lf1_kernel<3, true, true> : &lrsk_l1_node_bwd_lf1_kernel<3, true, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
-        else       ::loup::pdl_launch(nm4 ? &lrsk_l1_node_bwd_lf1_kernel<3, false, true> : &lrsk_l1_node_bwd_lf1_kernel<3, false, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3);
+        if (use16) ::loup::pdl_launch(nm4 ? &lrsk_l1_node_bwd_lf1_kernel<3, true, true> : &lrsk_l1_node_bwd_lf1_kernel<3, true, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3, zf);
+        else       ::loup::pdl_launch(nm4 ? &lrsk_l1_node_bwd_lf1_kernel<3, false, true> : &lrsk_l1_node_bwd_lf1_kernel<3, false, false>, grid, blk, smem, st, N, n_feat_pad, n_msg, nl0, nl1, nl2, nl3, m1d, A0, A1, A2, A3, inv_std_x, dx, dI1, W1T, dA0, dA1, dA2, dA3, zf);
     }
+}
+
+// p45: the binary version of this translation unit's code for the current device (80: sm_80, with the ZBL fold)
+int zf_binary_version() {
+    cudaFuncAttributes fa{};
+    if (cudaFuncGetAttributes(&fa, (const void*)&lrsk_l1_node_fwd_lf1_kernel<3, true, true>) != cudaSuccess) return 0;
+    return fa.binaryVersion;
 }
 
 void launch_bias_silu_exp(

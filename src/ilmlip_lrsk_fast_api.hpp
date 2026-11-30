@@ -1,6 +1,7 @@
 #pragma once
 #include <cuda_runtime.h>
 #include <cstdint>
+#include "ilmlip_zbl_fold.hpp"  // p45
 
 namespace loup {
 namespace lrsk_fast {
@@ -59,7 +60,7 @@ void launch_l1_node_fwd_lf1_lrsk(
     int nl0, int nl1, int nl2, int nl3, int m1d,
     const float* A0, const float* A1, const float* A2, const float* A3,
     const float* W1T, const float* mu_x, const float* inv_std_x,
-    float* x_out, int8_t* eA_x_out, float* I1_out);
+    float* x_out, int8_t* eA_x_out, float* I1_out, const ZblFold& zf);
 
 void launch_l1_node_bwd_lf1_lrsk(
     cudaStream_t st, int lmax, bool nl16,
@@ -67,7 +68,10 @@ void launch_l1_node_bwd_lf1_lrsk(
     int nl0, int nl1, int nl2, int nl3, int m1d,
     const float* A0, const float* A1, const float* A2, const float* A3,
     const float* inv_std_x, const float* dx, const float* dI1, const float* W1T,
-    float* dA0, float* dA1, float* dA2, float* dA3);
+    float* dA0, float* dA1, float* dA2, float* dA3, const ZblFold& zf);
+
+// p45: the binary version of the FastLR-SK translation unit's code for the current device (80: with the ZBL fold)
+int zf_binary_version();
 
 // Fused readout bias + SiLU + optional hgemm2 row exponent (eA_out)
 void launch_bias_silu_exp(

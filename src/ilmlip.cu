@@ -283,55 +283,8 @@ __device__ __forceinline__ void unpack_sh16(const float4 Yv[4], int lmax, float*
     }
 }
 
-__device__ __forceinline__ double eval_zbl_pair_val_d(double r, double rs, double zz, double au) {
-    if (r >= rs) return 0.0;
-    const double u = r / rs;
-    const double u2 = u * u;
-    const double u6 = u2 * u2 * u2;
-    const double tau = 1.0 - 28.0 * u6 + 48.0 * u6 * u - 21.0 * u6 * u2;
-    const double x = r / au;
-    const double phi = 0.18175 * exp(-3.19980 * x) + 0.50986 * exp(-0.94229 * x) +
-                       0.28022 * exp(-0.40290 * x) + 0.02817 * exp(-0.20162 * x);
-    return 0.5 * (14.39964547842567 * zz / r) * phi * tau;
-}
-
-__device__ __forceinline__ double eval_zbl_pair_deriv_d(double r, double rs, double zz, double au) {
-    if (r >= rs) return 0.0;
-    const double inv_rs = 1.0 / rs;
-    const double u = r * inv_rs;
-    const double u2 = u * u;
-    const double u5 = u2 * u2 * u;
-    const double u6 = u5 * u;
-    const double omu = 1.0 - u;
-    const double tau = 1.0 - 28.0 * u6 + 48.0 * u6 * u - 21.0 * u6 * u2;
-    const double dtau_dr = (-168.0 * u5 * omu * omu) * inv_rs;
-    const double inv_au = 1.0 / au;
-    const double x = r * inv_au;
-    const double e0 = 0.18175 * exp(-3.19980 * x);
-    const double e1 = 0.50986 * exp(-0.94229 * x);
-    const double e2 = 0.28022 * exp(-0.40290 * x);
-    const double e3 = 0.02817 * exp(-0.20162 * x);
-    const double phi = e0 + e1 + e2 + e3;
-    const double dphi_dr = -(3.19980 * e0 + 0.94229 * e1 + 0.40290 * e2 + 0.20162 * e3) * inv_au;
-    const double inv_r = 1.0 / r;
-    return 0.5 * (14.39964547842567 * zz * inv_r) * ((-phi * inv_r + dphi_dr) * tau + phi * dtau_dr);
-}
-
-__device__ __forceinline__ void zbl_exact_vec(
-    int i, int j, float4 vl, const double* pos64,
-    double& rx, double& ry, double& rz, double& rd) {
-    rx = (double)vl.x; ry = (double)vl.y; rz = (double)vl.z;
-    rd = fmax(sqrt(rx * rx + ry * ry + rz * rz), 1e-8);
-    if (pos64) {
-        const double px = pos64[(int64_t)i * 3 + 0] - pos64[(int64_t)j * 3 + 0];
-        const double py = pos64[(int64_t)i * 3 + 1] - pos64[(int64_t)j * 3 + 1];
-        const double pz = pos64[(int64_t)i * 3 + 2] - pos64[(int64_t)j * 3 + 2];
-        if (fabs(px - rx) < 1e-3 && fabs(py - ry) < 1e-3 && fabs(pz - rz) < 1e-3) {
-            rx = px; ry = py; rz = pz;
-            rd = sqrt(rx * rx + ry * ry + rz * rz);
-        }
-    }
-}
+#include "ilmlip_zbl_math.cuh"  // p45: shared with ilmlip_lrsk_fast.cu
+#include "ilmlip_zbl_fold.cuh"  // p45
 
 __device__ __noinline__ double3 eval_zbl_force_cold(
     int i, int j, float4 vl, const double* pos64, float wz_i, double rs, double zz, double au) {
@@ -674,6 +627,34 @@ static bool ilmlip_cur_dev_a100_defaults() {
     if (cudaDeviceGetAttribute(&ma, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) return false;
     if (cudaDeviceGetAttribute(&mi, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess) return false;
     return (ma == 8 && mi == 0) || (ma == 9 && mi == 0);
+}
+// p45: whether the FastLR-SK node kernels this device runs carry the ZBL fold (ilmlip_zbl_fold.hpp): the A100
+// (cc 8.0) running sm_80 code in both translation units, or every device in a build with -DLOUP_ZF_DEV=1. The
+// binary versions guard against a library without sm_80 code (the ZBL kernels would be left out with no fold).
+static bool ilmlip_zf_dev() {
+#if LOUP_ZF_DEV
+    return true;
+#else
+    static int cache[64];
+    static bool init = false;
+    if (!init) {
+        for (int& c : cache) c = -1;
+        init = true;
+    }
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0) return false;
+    if (dev < 64 && cache[dev] >= 0) return cache[dev] != 0;
+    int ma = 0, mi = 0;
+    bool ok = cudaDeviceGetAttribute(&ma, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+              cudaDeviceGetAttribute(&mi, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess && ma == 8 && mi == 0;
+    if (ok) {
+        cudaFuncAttributes fa{};
+        ok = cudaFuncGetAttributes(&fa, (const void*)ilmlip_zbl_fwd_kernel) == cudaSuccess && fa.binaryVersion == 80 &&
+             lrsk_fast::zf_binary_version() == 80;
+    }
+    if (dev < 64) cache[dev] = ok ? 1 : 0;
+    return ok;
+#endif
 }
 // p25: whether the current device runs the cc 8.0 / 9.0 device code (A100 / H100)
 static bool ilmlip_cur_dev_big() {
@@ -9271,6 +9252,42 @@ void IlmlipModel::record(const GenericPassInputs& in) {
         : l2_c_bytes;
     const bool use_smem_c2_lf2 = (lf2_c_bytes <= (lf2_dual_g ? 16384u : 57344u));
 
+    // p45: which FastLR-SK L1 node kernels run (2a / 2g below). On cc 8.0 they take the ZBL forward / backward
+    // (ilmlip_zbl_fold.hpp), and the step launches neither ZBL kernel; LOUP_ZBL_FOLD=0 keeps the two kernels.
+    const int lrsk_nm = lrsk_i_stride_;
+    const bool lrsk_lf1_v5 = fast_l1_node_lf1_ && (max_nl_ <= 32) && (lrsk_c1_ > 0) && (lrsk_c2_ == 0) && (lrsk_nm <= 4) &&
+                             ((size_t)lrsk_nm * msg_in_dim_[1] * sizeof(float) <= 32768u) && (msg_in_dim_[0] == n_inv1_);
+    const size_t lrsk_lf2_smem_l = (lfeat_ == 2 && (lmsg_ == 1 || lmsg_ == 2))
+        ? (size_t)(msg_in_dim_[1] + (lmsg_ == 2 ? msg_in_dim_[2] : 0)) * lrsk_nm * sizeof(float)
+        : 0;
+    const bool lrsk_lf2_fused = fast_l1_node_lf2_ && !no_lf2_fast && (max_nl_ <= 32) && (lmsg_ == 1 || lmsg_ == 2) &&
+                                (lrsk_nm <= 4) && (msg_in_dim_[0] == n_inv1_) && (lrsk_lf2_smem_l <= 24576u) &&
+                                (lrsk_c1_ > 0) && (lrsk_c2_ > 0 || lmsg_ == 1);
+    const char* zfold_env = std::getenv("LOUP_ZBL_FOLD");
+    const bool zbl_fold = has_lrsk_ && lrsk_fast_sym_ && use_l1_sumswap && use_zbl_switch_ && (in.energy_only == 0) &&
+                          (zbl_stream_ == nullptr) && (lrsk_lf1_v5 || lrsk_lf2_fused) &&
+                          !(zfold_env && zfold_env[0] == '0') && ilmlip_zf_dev();
+    ZblFold zf_fwd, zf_bwd;
+    if (zbl_fold) {
+        zf_fwd.flag = d_zbl_flag_;
+        zf_fwd.row_ptr = in.act_row_ptr;
+        zf_fwd.row_end = row_end1;
+        zf_fwd.senders = in.act_senders;
+        zf_fwd.vec_len = in.act_vec_len;
+        zf_fwd.species = in.species;
+        zf_fwd.pos64 = in.pos64;
+        zf_fwd.rs_pair = d_rs_pair_;
+        zf_fwd.zz_pair = d_zz_pair_;
+        zf_fwd.au_pair = d_au_pair_;
+        zf_fwd.S = S_;
+        zf_fwd.n_rows = N;
+        zf_bwd = zf_fwd;
+        zf_fwd.e_zbl = d_e_zbl_;
+        zf_bwd.w_zbl = d_w_zbl_;
+        zf_bwd.forces = in.forces;
+        zf_bwd.virial = in.compute_stress ? in.virial : nullptr;
+    }
+
     // 1. Layer-1 Edge Forward (ZBL decoupled via d_zbl_flag_ on sumswap path -> <=80 regs!)
     const float a0_s0 = a0_ / sigma0_;
     const float inv_d1_s0k = 1.0f / ((float)D_A1_ * sigma0_ * sigma0_ * kappa_ * kappa_);
@@ -9333,7 +9350,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
         };
         if (lmax_ == 2) disp_nb(std::integral_constant<int, 2>{});
         else            disp_nb(std::integral_constant<int, 3>{});
-        if (use_zbl_switch_) {
+        if (use_zbl_switch_ && !zbl_fold) {  // p45: else the L1 node forward runs it
             if (zbl_stream_) {
                 CUDA_CHECK_THROW(cudaEventRecord(zbl_ev_fork_, st));
                 CUDA_CHECK_THROW(cudaStreamWaitEvent(zbl_stream_, zbl_ev_fork_, 0));
@@ -9426,18 +9443,10 @@ void IlmlipModel::record(const GenericPassInputs& in) {
     if (has_lrsk_) {
         if (in.n_ghost > 0) throw std::runtime_error("ilmlip lrsk: ghost atoms not yet supported");
         if (lrsk_fast_sym_) {
-            const int nm = lrsk_i_stride_;
-            const bool use_lrsk_lf1_v5 = fast_l1_node_lf1_ && (max_nl_ <= 32) && (lrsk_c1_ > 0) &&
-                                         (lrsk_c2_ == 0) && (nm <= 4) &&
-                                         ((size_t)nm * msg_in_dim_[1] * sizeof(float) <= 32768u) &&
-                                         (msg_in_dim_[0] == n_inv1_);
-            const size_t lf2_smem_l = (lfeat_ == 2 && (lmsg_ == 1 || lmsg_ == 2))
-                ? (size_t)(msg_in_dim_[1] + (lmsg_ == 2 ? msg_in_dim_[2] : 0)) * nm * sizeof(float)
-                : 0;
-            const bool use_lrsk_lf2_fused = fast_l1_node_lf2_ && !no_lf2_fast && (max_nl_ <= 32) &&
-                                            (lmsg_ == 1 || lmsg_ == 2) && (nm <= 4) &&
-                                            (msg_in_dim_[0] == n_inv1_) && (lf2_smem_l <= 24576u) &&
-                                            (lrsk_c1_ > 0) && (lrsk_c2_ > 0 || lmsg_ == 1);
+            const int nm = lrsk_nm;  // p45: computed before the edge forward
+            const bool use_lrsk_lf1_v5 = lrsk_lf1_v5;
+            const size_t lf2_smem_l = lrsk_lf2_smem_l;
+            const bool use_lrsk_lf2_fused = lrsk_lf2_fused;
             const bool lf2_nl16 = (max_nl_ <= 16);
 
             // 2a. Fused Layer-1 Node Forward + W_p1/W_p2 + Standardization + eA_x!
@@ -9446,7 +9455,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                     st, lmax_, (max_nl_ <= 16), N, n_feat_pad_, nm,
                     n_l_[0], n_l_[1], n_l_[2], n_l_[3], msg_in_dim_[1],
                     d_A1_[0], d_A1_[1], d_A1_[2], d_A1_[3],
-                    d_lrsk_W_p1_T_, d_mu_x_, d_inv_std_x_, d_x_, d_eA_x_, d_lrsk_I1_);
+                    d_lrsk_W_p1_T_, d_mu_x_, d_inv_std_x_, d_x_, d_eA_x_, d_lrsk_I1_, zf_fwd);
             } else if (use_lrsk_lf2_fused) {
                 Ptr4 pIr{{d_lrsk_I0_dum_, d_lrsk_I1_, d_lrsk_I2_, nullptr}};
                 auto launch_lf2f = [&](auto lm_tag, auto lmsg_tag) {
@@ -9457,40 +9466,68 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                             const dim3 grid((unsigned)((N + 7) / 8));
                             const dim3 blk(16, 8);
                             auto kfn = ilmlip_l1_node_fwd_lf2_msg_L2_kernel<LMSG, 4, true, true, false>;
+                            auto kfz = ilmlip_l1_node_fwd_lf2_msg_L2_zf_kernel<LMSG, 4, true, true, false>;  // p45: the ZBL-fold twin
                             if (lf2_smem_l > 20480u)
-                                CUDA_CHECK_THROW(cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
-                            kfn<<<grid, blk, lf2_smem_l, st>>>(
-                                N, n_feat_pad_, nm, nl4, mid4, cA1, nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_,
-                                d_mu_x_, d_inv_std_x_, d_x_, nullptr, nullptr, pIr, d_eA_x_);
+                                CUDA_CHECK_THROW(cudaFuncSetAttribute(zbl_fold ? (const void*)kfz : (const void*)kfn,
+                                                                      cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
+                            if (zbl_fold)
+                                kfz<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_,
+                                    d_mu_x_, d_inv_std_x_, d_x_, nullptr, nullptr, pIr, d_eA_x_, zf_fwd);
+                            else
+                                kfn<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_,
+                                    d_mu_x_, d_inv_std_x_, d_x_, nullptr, nullptr, pIr, d_eA_x_);
                         } else {
                             const dim3 grid((unsigned)((N + 3) / 4));
                             const dim3 blk(32, 4);
                             auto kfn = ilmlip_l1_node_fwd_lf2_msg_L2_kernel<LMSG, 4, true, false, false>;
+                            auto kfz = ilmlip_l1_node_fwd_lf2_msg_L2_zf_kernel<LMSG, 4, true, false, false>;  // p45: the ZBL-fold twin
                             if (lf2_smem_l > 20480u)
-                                CUDA_CHECK_THROW(cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
-                            kfn<<<grid, blk, lf2_smem_l, st>>>(
-                                N, n_feat_pad_, nm, nl4, mid4, cA1, nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_,
-                                d_mu_x_, d_inv_std_x_, d_x_, nullptr, nullptr, pIr, d_eA_x_);
+                                CUDA_CHECK_THROW(cudaFuncSetAttribute(zbl_fold ? (const void*)kfz : (const void*)kfn,
+                                                                      cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
+                            if (zbl_fold)
+                                kfz<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_,
+                                    d_mu_x_, d_inv_std_x_, d_x_, nullptr, nullptr, pIr, d_eA_x_, zf_fwd);
+                            else
+                                kfn<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_,
+                                    d_mu_x_, d_inv_std_x_, d_x_, nullptr, nullptr, pIr, d_eA_x_);
                         }
                     } else {
                         if (lf2_nl16) {
                             const dim3 grid((unsigned)((N + 7) / 8));
                             const dim3 blk(16, 8);
                             auto kfn = ilmlip_l1_node_fwd_lf2_msg_L3_kernel<LMSG, 4, true, true, false>;
+                            auto kfz = ilmlip_l1_node_fwd_lf2_msg_L3_zf_kernel<LMSG, 4, true, true, false>;  // p45: the ZBL-fold twin
                             if (lf2_smem_l > 12288u)
-                                CUDA_CHECK_THROW(cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
-                            kfn<<<grid, blk, lf2_smem_l, st>>>(
-                                N, n_feat_pad_, nm, nl4, mid4, cA1, nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_,
-                                d_mu_x_, d_inv_std_x_, d_x_, nullptr, nullptr, pIr, d_eA_x_);
+                                CUDA_CHECK_THROW(cudaFuncSetAttribute(zbl_fold ? (const void*)kfz : (const void*)kfn,
+                                                                      cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
+                            if (zbl_fold)
+                                kfz<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_,
+                                    d_mu_x_, d_inv_std_x_, d_x_, nullptr, nullptr, pIr, d_eA_x_, zf_fwd);
+                            else
+                                kfn<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_,
+                                    d_mu_x_, d_inv_std_x_, d_x_, nullptr, nullptr, pIr, d_eA_x_);
                         } else {
                             const dim3 grid((unsigned)((N + 3) / 4));
                             const dim3 blk(32, 4);
                             auto kfn = ilmlip_l1_node_fwd_lf2_msg_L3_kernel<LMSG, 4, true, false, false>;
+                            auto kfz = ilmlip_l1_node_fwd_lf2_msg_L3_zf_kernel<LMSG, 4, true, false, false>;  // p45: the ZBL-fold twin
                             if (lf2_smem_l > 12288u)
-                                CUDA_CHECK_THROW(cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
-                            kfn<<<grid, blk, lf2_smem_l, st>>>(
-                                N, n_feat_pad_, nm, nl4, mid4, cA1, nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_,
-                                d_mu_x_, d_inv_std_x_, d_x_, nullptr, nullptr, pIr, d_eA_x_);
+                                CUDA_CHECK_THROW(cudaFuncSetAttribute(zbl_fold ? (const void*)kfz : (const void*)kfn,
+                                                                      cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
+                            if (zbl_fold)
+                                kfz<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_,
+                                    d_mu_x_, d_inv_std_x_, d_x_, nullptr, nullptr, pIr, d_eA_x_, zf_fwd);
+                            else
+                                kfn<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_,
+                                    d_mu_x_, d_inv_std_x_, d_x_, nullptr, nullptr, pIr, d_eA_x_);
                         }
                     }
                 };
@@ -9757,7 +9794,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                     n_l_[0], n_l_[1], n_l_[2], n_l_[3], msg_in_dim_[1],
                     d_A1_[0], d_A1_[1], d_A1_[2], d_A1_[3],
                     d_inv_std_x_, d_dx_, d_lrsk_dI1_, d_lrsk_W_p1_T_,
-                    d_dA1_[0], d_dA1_[1], d_dA1_[2], d_dA1_[3]);
+                    d_dA1_[0], d_dA1_[1], d_dA1_[2], d_dA1_[3], zf_bwd);
             } else if (use_lrsk_lf2_fused) {
                 CPtr4 cdIr{{d_lrsk_dI0_dum_, d_lrsk_dI1_, d_lrsk_dI2_, nullptr}};
                 auto launch_lf2b = [&](auto lm_tag, auto lmsg_tag) {
@@ -9768,40 +9805,68 @@ void IlmlipModel::record(const GenericPassInputs& in) {
                             const dim3 grid((unsigned)((N + 7) / 8));
                             const dim3 blk(16, 8);
                             auto kfn = ilmlip_l1_node_bwd_lf2_msg_L2_kernel<LMSG, 4, true, true, false>;
+                            auto kfz = ilmlip_l1_node_bwd_lf2_msg_L2_zf_kernel<LMSG, 4, true, true, false>;  // p45: the ZBL-fold twin
                             if (lf2_smem_l > 12288u)
-                                CUDA_CHECK_THROW(cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
-                            kfn<<<grid, blk, lf2_smem_l, st>>>(
-                                N, n_feat_pad_, nm, nl4, mid4, cA1, d_inv_std_x_, d_dx_, cdIr,
-                                nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_, pdA1);
+                                CUDA_CHECK_THROW(cudaFuncSetAttribute(zbl_fold ? (const void*)kfz : (const void*)kfn,
+                                                                      cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
+                            if (zbl_fold)
+                                kfz<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, d_inv_std_x_, d_dx_, cdIr,
+                                    nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_, pdA1, zf_bwd);
+                            else
+                                kfn<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, d_inv_std_x_, d_dx_, cdIr,
+                                    nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_, pdA1);
                         } else {
                             const dim3 grid((unsigned)((N + 3) / 4));
                             const dim3 blk(32, 4);
                             auto kfn = ilmlip_l1_node_bwd_lf2_msg_L2_kernel<LMSG, 4, true, false, false>;
+                            auto kfz = ilmlip_l1_node_bwd_lf2_msg_L2_zf_kernel<LMSG, 4, true, false, false>;  // p45: the ZBL-fold twin
                             if (lf2_smem_l > 12288u)
-                                CUDA_CHECK_THROW(cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
-                            kfn<<<grid, blk, lf2_smem_l, st>>>(
-                                N, n_feat_pad_, nm, nl4, mid4, cA1, d_inv_std_x_, d_dx_, cdIr,
-                                nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_, pdA1);
+                                CUDA_CHECK_THROW(cudaFuncSetAttribute(zbl_fold ? (const void*)kfz : (const void*)kfn,
+                                                                      cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
+                            if (zbl_fold)
+                                kfz<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, d_inv_std_x_, d_dx_, cdIr,
+                                    nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_, pdA1, zf_bwd);
+                            else
+                                kfn<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, d_inv_std_x_, d_dx_, cdIr,
+                                    nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_, pdA1);
                         }
                     } else {
                         if (lf2_nl16) {
                             const dim3 grid((unsigned)((N + 7) / 8));
                             const dim3 blk(16, 8);
                             auto kfn = ilmlip_l1_node_bwd_lf2_msg_L3_kernel<LMSG, 4, true, true, false>;
+                            auto kfz = ilmlip_l1_node_bwd_lf2_msg_L3_zf_kernel<LMSG, 4, true, true, false>;  // p45: the ZBL-fold twin
                             if (lf2_smem_l > 12288u)
-                                CUDA_CHECK_THROW(cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
-                            kfn<<<grid, blk, lf2_smem_l, st>>>(
-                                N, n_feat_pad_, nm, nl4, mid4, cA1, d_inv_std_x_, d_dx_, cdIr,
-                                nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_, pdA1);
+                                CUDA_CHECK_THROW(cudaFuncSetAttribute(zbl_fold ? (const void*)kfz : (const void*)kfn,
+                                                                      cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
+                            if (zbl_fold)
+                                kfz<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, d_inv_std_x_, d_dx_, cdIr,
+                                    nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_, pdA1, zf_bwd);
+                            else
+                                kfn<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, d_inv_std_x_, d_dx_, cdIr,
+                                    nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_, pdA1);
                         } else {
                             const dim3 grid((unsigned)((N + 3) / 4));
                             const dim3 blk(32, 4);
                             auto kfn = ilmlip_l1_node_bwd_lf2_msg_L3_kernel<LMSG, 4, true, false, false>;
+                            auto kfz = ilmlip_l1_node_bwd_lf2_msg_L3_zf_kernel<LMSG, 4, true, false, false>;  // p45: the ZBL-fold twin
                             if (lf2_smem_l > 12288u)
-                                CUDA_CHECK_THROW(cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
-                            kfn<<<grid, blk, lf2_smem_l, st>>>(
-                                N, n_feat_pad_, nm, nl4, mid4, cA1, d_inv_std_x_, d_dx_, cdIr,
-                                nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_, pdA1);
+                                CUDA_CHECK_THROW(cudaFuncSetAttribute(zbl_fold ? (const void*)kfz : (const void*)kfn,
+                                                                      cudaFuncAttributeMaxDynamicSharedMemorySize, (int)lf2_smem_l));
+                            if (zbl_fold)
+                                kfz<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, d_inv_std_x_, d_dx_, cdIr,
+                                    nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_, pdA1, zf_bwd);
+                            else
+                                kfn<<<grid, blk, lf2_smem_l, st>>>(
+                                    N, n_feat_pad_, nm, nl4, mid4, cA1, d_inv_std_x_, d_dx_, cdIr,
+                                    nullptr, d_lrsk_W_p1_T_, d_lrsk_W_p2_T_, pdA1);
                         }
                     }
                 };
@@ -11634,7 +11699,7 @@ void IlmlipModel::record(const GenericPassInputs& in) {
         };
         if (lmax_ == 2) disp_nb(std::integral_constant<int, 2>{});
         else            disp_nb(std::integral_constant<int, 3>{});
-        if (use_zbl_switch_) {
+        if (use_zbl_switch_ && !zbl_fold) {  // p45: else the L1 node backward ran it
             if (zbl_bwd_async) {
                 CUDA_CHECK_THROW(cudaStreamWaitEvent(st, zbl_ev_join_, 0));
             } else if (in.compute_stress) {
