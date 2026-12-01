@@ -1132,6 +1132,13 @@ __global__ void add8_to_kernel(int N, const float* __restrict__ x, int ldx, cons
 }
 
 // dq[a][ch*4 + m] += g[a][m] for both spin channels (g has row stride 8, its first 4 columns used)
+// ERSTREAM_IDEAS.md item 3: dq2[:, 0:4] += seed (the Born passes)
+__global__ void charge_seed_kernel(int N, const float* __restrict__ seed, float* __restrict__ dq2) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N * 4) return;
+    dq2[(i / 4) * 8 + i % 4] += seed[i];
+}
+
 __global__ void spin_grad_kernel(int N, const float* __restrict__ g, float* __restrict__ dq) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N * 4) return;
@@ -1320,6 +1327,7 @@ struct PolarLR::Impl {
     float *qsrc = nullptr, *fm[3] = {}, *dfm[3] = {}, *fx1 = nullptr, *fz2 = nullptr,
           *fk = nullptr, *q0 = nullptr, *f16 = nullptr, *g16 = nullptr, *dq = nullptr, *dq2 = nullptr,
           *dq0 = nullptr, *dpot = nullptr, *dfk = nullptr, *dfx = nullptr, *qt = nullptr, *qfin = nullptr;
+    const float* charge_seed = nullptr;  // ERSTREAM_IDEAS.md item 3: the Born passes' adjoint of qt (set_charge_seed)
     double *SC = nullptr, *SS = nullptr;  // per k structure factors
     float* dk = nullptr;                  // per k backward coefficients
     double* red = nullptr;                              // fukui reductions, 8 per use
@@ -1776,6 +1784,9 @@ int PolarLR::rows() const { return p_->N; }
 
 int PolarLR::le_lmax() const { return p_->add_le ? std::max(p_->le_lq, p_->le_lv) : -1; }
 void PolarLR::disable_h2_row() { p_->h2_row = false; }
+// After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 7 (ERSTREAM_IDEAS.md item 3): the Born passes' seed
+void PolarLR::set_charge_seed(const float* seed) { p_->charge_seed = seed; }
+const float* PolarLR::qt() const { return p_->qt; }
 
 // k-vectors as graph_longrange.compute_k_vectors_flat (rcell = 2 pi inv(cell^T)), with the GTO basis per k
 bool PolarLR::set_cell(const double* c) {
@@ -2421,6 +2432,11 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         if (kgrid.y > 1)
             k_reduce_kernel<<<blocks_for((int64_t)N * 11), 256, 0, st>>>(N, (int)kgrid.y, 11, 4, P.kpart, P.dq2, 8, forces);
     }
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 7 (ERSTREAM_IDEAS.md item 3): a Born pass adds
+    // d mu_a / d qt (the positions' component a on the monopole, e_a on the dipole) to dE/dqt; the backward is linear in
+    // its seeds, so its forces less a plain pass's are -d mu_a / dr through the charges and dipoles
+    if (P.charge_seed)
+        charge_seed_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.charge_seed, P.dq2);
     // dq2[:, 0:4] holds dE/dqt: both spins get it
     spin_grad_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.dq2, P.dq);
     // local electron energy backward

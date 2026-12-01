@@ -706,7 +706,8 @@ FP32 optimizer steps of the Loup-S student (status [section 7][s7]); "ms" is ms 
 | [tile-overhead-screen](#tile-overhead-screen) | Receiver cap below the plan's; CUDA graphs per tile bucket; list builds without host round trips | - | generic, tiled | REJECTED | S5 | cap: 0.68-0.73 s at 320,000 atoms for 8,192-65,536, the largest fastest; graphs and device list builds bounded at 1.5% and 1% of a step (estimated from measured phases) | [§6.23][s623] |
 | tile-lists-across-steps | The tiled state (plan, kept lists, whole-system buffers) stays between tiled calls until an atom moves skin/2; a kept call refreshes the tiles' positions on the device | none | generic, tiled | ADOPTED | S5 | NVE 320,000 atoms: 1.120 s per step (3.50 us/atom, 2.1x the whole-system call per atom), 55 list builds in 1,000 steps | [§6.18][s618] |
 | [tile-strained-lists](#tile-strained-lists) | The tiled state's lists kept across a change of the cell (a barostat, LAMMPS's `fix npt` through the pair style) while the strain since their build leaves the atoms room: the whole system's variable-cell rule on the displacement from x0 F less its mean; the rows' places refreshed in the new cell | none | generic, tiled | ADOPTED | O42, D99 | MH-1 50,820 atoms, `fix npt` through the pair style: 491 -> 412.4 / 413.2 ms per step (a fixed cell with the virial: 410.4 / 413.2); no list build in 30 measured steps, before one per step | [§6.41][s641] |
-| [tile-polar-barrier](#tile-polar-barrier) | MACE-POLAR-1 in the tiled call: forward sweeps over every layer, one whole-system long-range head (`SweepHead`), backward sweeps with the head's dE/dh as the adjoint, after ERStream's electrostatic barrier (Yu, Chen, Zhong, arXiv:2611.37665v1, Sec. II.A, Algorithm 1); the hidden fold runs in the tiles (`sweep_extras`) | none (the tiled call; `LOUP_POLAR_KSPACE` as whole calls) | POLAR, tiled | ADOPTED (5060 Ti only) | ERStream item 2 | tiled against whole dE <= 1.5e-7 eV/atom, dF <= 4.7e-6 eV/A; POLAR-1-M 46,656 NaCl atoms in 27 tiles (whole: 31.7 GB) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
+| [tile-polar-barrier](#tile-polar-barrier) | MACE-POLAR-1 in the tiled call: forward sweeps over every layer, one whole-system long-range head (`SweepHead`), backward sweeps with the head's dE/dh as the adjoint, after ERStream's electrostatic barrier (Yu, Chen, Zhong, arXiv:2611.37665v1, Sec. II.A, Algorithm 1); the hidden fold runs in the tiles (`sweep_extras`); host state and wavefront mode since 1 December | none (the tiled call; `LOUP_POLAR_KSPACE` as whole calls; `LOUP_TILE_HOST_STATE`) | POLAR, tiled | ADOPTED (5060 Ti only) | ERStream item 2 | tiled against whole dE <= 1.5e-7 eV/atom, dF <= 4.7e-6 eV/A; POLAR-1-M 46,656 NaCl atoms in 27 tiles (whole: 31.7 GB); host state 8.98 instead of 10.52 GB, 1.74 instead of 0.71 s | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
+| [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
 
@@ -5596,7 +5597,7 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
   (one layer) included. Folded layers' further inputs (`GenericModel::sweep_extras`: POLAR-1-L layer 2 reads layer
   0's degree 2) are gathered per tile before F_t and B_t and their gradients scattered after B_t. The tile workspace
   allocates PolarLR for the whole system's rows (`set_lr_rows`, `lr_resize`); the memory plan adds the head's rows,
-  scratch and k-space to the global state. Wavefront, host state and open domains are refused for long range. The
+  scratch and k-space to the global state. Open domains are refused for long range. The
   tiled call drops the two-half FP16 GEMMs on a non-finite result and runs again from a fresh workspace and tiled
   state (a retry on the kept state was finite but wrong: POLAR-1-S 13,824 atoms 0.97 eV/atom off, queue pid 9627).
 - Results (5060 Ti only): `tests/gpu/test_polar_tiled.py`, NaCl 512 atoms sheared, 8 tiles, against the whole call on
@@ -5607,9 +5608,41 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
   46,656 atoms in 27 tiles (13.8 GB budget) 1.036, kept call 0.709 s, whole 31.7 GB; POLAR-1-S 110,592 atoms in 27
   tiles of 12,288: 1.055, 0.679 s, 93 kB per atom, whole 33.8 GB.
   The head's whole-system buffers (about 140 kB per atom for POLAR-1-M) limit the reach, not the layer state (33 kB).
-- Status: ADOPTED (the tiled call takes long-range bundles). 5060 Ti only. Open: design B or a chunked head for reach;
+- Host state and wavefront (1 December 2026, owner's request "make sure wavefront and host state also works"): the
+  layers' x / dx in mapped pinned host memory in host-row order, the head reading them over the bus (`head_atom`,
+  `tile_gather_rows_f64_kernel`), extras from host rows, no pipeline or alias; planned only where no device cap fits.
+  Against the whole call (S direct, M mesh fold, L direct fold): dE <= 1.1e-7 eV/atom, dF <= 3.8e-6 eV/A, dS <= 3.1e-8
+  eV/A^3; plan within 6% both ways (POLAR-1-M 8,000 atoms 3,051 / 2,928 MB). POLAR-1-M 46,656 atoms: 1.74 s and
+  8.98 GB peak with it, 0.71 s and 10.52 GB without; POLAR-1-S 110,592 atoms 0.955 s, 9.83 GB, plan / peak 1.058. The
+  wavefront mode runs the barrier order (reported `LOUP_EXEC_TILED`).
+- Status: ADOPTED (the tiled call takes long-range bundles, device or host state). 5060 Ti only. Open: design B or a chunked head for reach;
   the tiled MD loop and LAMMPS's `capacity tiled` with POLAR are not tested yet.
 - Sources: `ERSTREAM_IDEAS.md`, STATUS §10.2, `tests/gpu/test_polar_tiled.py`.
+
+#### polar-born-charges: Born effective charges of MACE-POLAR-1 (after ERStream)
+- Stage: ERStream item 3 (1 December 2026, branch `erstream-ideas`; owner's choices "1 a 2 tiled calls too 3 try it
+  out").
+- Prior art: ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7 and 10): Z*_i = s q_i I + a pair term of
+  the raw local charges' Jacobian, s fitted to DFPT. POLAR-1's charges are global (Fukui step, SCF) and it has atomic
+  dipoles, so here every dependence is differentiated and no s is applied.
+- What: `PolarLR::set_charge_seed` adds a seed s [n, 4] to dE/dqt before the head's backward; the backward is linear in
+  its seeds, so a seeded pass less a plain pass is -d(s . qt)/dr (`charge_gradients`, streamed seeds, uncaptured whole
+  passes or tiled calls with the seed mapped to the head's rows, host state included). Born charges: frame "given"
+  (d mu/dr of MACE's `dipole`, 3 + 3 + 1 passes, sum rule exact, sublattice sums = zone-centre Z*) and frame "atom"
+  (each atom's minimum image, 3 passes per atom, `atoms=` subsets). A pass that ends non-finite with the two-half FP16
+  GEMMs on drops them (`drop_hybrid`) and every pass runs again (SrTiO3: a seed of the positions drives POLAR-1-S's
+  backward beyond binary16; single Z up to 32 e).
+- Results (5060 Ti only, `tests/gpu/test_polar_born.py`): given frame against MACE float64 autograd of `dipole`, NaCl 64 atoms: dZ 1.3e-6 e (S), 2.5e-6 e (M), sum rule
+  4e-8; SrTiO3 3x3x3 POLAR-1-S after the FP16 fall-back: 4e-4 e on |Z| up to 32 e; atom frame against central
+  differences 6e-4 to 1.1e-3 e, image move 3e-8 e (given: 0.59 e); tiled (8 tiles, device and host state)
+  against whole 4e-6 to 7e-6 e. Zone-centre charges (sublattice sums of the given frame) converge with the cell;
+  the atom frame does not (POLAR-1-S Na 0.62, 0.57, 0.34 e at 64, 216, 512 atoms). Against DFPT (QE 7.6 ph.x,
+  PBE): NaCl 1.100 vs S 0.489, M 0.770, L 0.674; SrTiO3 Sr / Ti / O par / O perp 2.55 / 7.25 / -5.76 / -2.02 vs
+  M 0.73 / 0.53 / -0.81 / -0.23. The paper's single factor s fits NaCl only (M 1.43); on SrTiO3 M needs s = 7.1
+  and misses by 44% rms: not adopted. POLAR-1-L's charges on perfect SrTiO3 are +69 e for Sr (MACE float64 the
+  same).
+- Status: ADOPTED as an output (off by default, not on the MD path). 5060 Ti only.
+- Sources: `ERSTREAM_IDEAS.md` item 3, STATUS §10.3, `tests/gpu/test_polar_born.py`.
 
 [s621]: STATUS_AND_PROFILE.md#621-tile-gemm-size-buckets-16-november-2026-0410
 [s634]: STATUS_AND_PROFILE.md#634-tiled-md-on-the-device-and-where-the-tiled-calls-time-goes-16-november-2026-planmd-o31

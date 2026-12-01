@@ -4267,6 +4267,37 @@ POLAR-1-S's forces on randomly displaced NaCl grow with the cell (median |F| 0.1
 in whole and tiled calls, direct and mesh alike; MACE's float64 torch gives the same (1,728 atoms: |F|max 3.005 both),
 so this is the model, not the engine.
 
+Host state and wavefront for long-range bundles (1 December 2026, owner's request): every layer's x / dx in mapped
+pinned host memory in host-row order, the head reading and writing it over the bus (`head_atom`, gathered positions,
+scattered forces), extras gathered from host rows, no copy pipeline and no gradient alias; the plan takes it only
+where no device cap fits (or forced). Against the whole call (S direct, M mesh fold, L direct fold; two calls): dE <=
+1.1e-7 eV/atom, dF <= 3.8e-6 eV/A, dS <= 3.1e-8 eV/A^3; plan within 6% of the peak both ways (POLAR-1-M 8,000 atoms:
+3,051 / 2,928 MB host state, 3,316 / 3,192 MB device). POLAR-1-M 46,656 atoms, 27 tiles: device state 0.71 s, peak
+10.52 GB; host state 1.74 s, peak 8.98 GB (plan / peak 1.042), 1.79 GB host; auto picks it at a 0.72 budget fraction
+and refuses at 0.65. POLAR-1-S 110,592 atoms, host state: 0.955 s, peak 9.83 GB, 1.058. 13,824 atoms: head 233 ms
+over the bus against 64 ms on the device, sweeps about 2x. The wavefront mode runs the barrier order and reports
+`LOUP_EXEC_TILED`.
+
 Pre-existing flake seen on the way: `test_memory_plan.py::test_the_tiled_plan_is_the_calls_device_peak[0.25]` fails
 now and then with the 0.9 case's peak (3,274 MB against a plan of 2,238 MB) on the base commit's library too: the
 free-memory reading lags the previous engine's release.
+
+
+### 10.3 Born effective charges of MACE-POLAR-1 (item 3, ledger `polar-born-charges`)
+
+`LoupEngine.born_charges` / `loup_born_charges[_tiled]`: Z* = d mu / dr from the final charges and atomic dipoles,
+by seeded backward passes (`PolarLR::set_charge_seed`; `charge_gradients` streams seeds through uncaptured whole
+passes or tiled calls, device or host state), after the paper's Methods Eq. 7 without its scale factor. Default frame
+"given" (MACE's `dipole` derivative, seven passes, sum rule exact; sublattice sums = zone-centre Z*); `frame="atom"`
+(minimum image per atom, three passes per atom). Checks (`tests/gpu/test_polar_born.py`, 8 passed): against MACE
+float64 autograd 1.3e-6 / 2.5e-6 e (S / M); SrTiO3 POLAR-1-S 4e-4 e on |Z| up to 32 e after dropping the two-half
+GEMMs (a seeded backward overflowed binary16); tiled against whole 4e-6 to 7e-6 e. The atom frame does not converge
+with the cell (POLAR-1-S Na 0.62, 0.57, 0.34 e at 64, 216, 512 atoms); the zone-centre charges do (to 1e-3 e from
+3^3 to 5^3). Against QE 7.6 ph.x (PBE, PseudoDojo NC, 90 Ry): NaCl 1.100 (S 0.489, M 0.770, L 0.674); SrTiO3 Sr 2.55,
+Ti 7.25, O 5.76 / 2.02 (M 0.73, 0.53, 0.81 / 0.23; S = q: 3.49, 0.71, 1.40). One scale factor s fits NaCl only; on
+SrTiO3 POLAR-1-M needs 7.1 and misses by 44% rms, so none is applied. POLAR-1-L gives q(Sr) = +69 e on perfect SrTiO3,
+as MACE float64 does.
+
+The tiled and memory-plan tests rerun with this work: `test_tiled.py` 62 passed (host state and wavefront included), `test_memory_plan.py` 9 of 10;
+`test_memory_plan.py::test_the_tiled_plan_is_the_calls_device_peak[0.25]` fails by itself with the same numbers on
+the branch's library of 30 November, before this work (plan 2,238 MB, peak 3,274 MB; another program held 2.2 GB of the card).

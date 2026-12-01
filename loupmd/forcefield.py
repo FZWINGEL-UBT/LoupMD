@@ -192,11 +192,6 @@ class ForceField:
             if capacity.state == "host":
                 reasons.append("state='host' (the tiled state in pinned host memory) is not in this version (plan "
                                "task S5-T07)")
-            # After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1: long-range models tile with
-            # one whole-system head between the sweeps (ERSTREAM_IDEAS.md item 2); the wavefront is not built for them
-            if capacity.mode == "wavefront" and self.long_range:
-                reasons.append(f"capacity mode 'wavefront' with {self.name}: the wavefront is not built for long-range "
-                               "models")
             if reasons:
                 raise PlanRefused(reasons, next_step="Use capacity 'auto', 'whole' or 'tiled' with state 'auto' or "
                                   "'device'.")
@@ -232,6 +227,11 @@ class ForceField:
             receivers = capacity.receivers or (plan.receivers if plan is not None else 0)
             tiled = TiledEngine(engine, receivers, capacity.memory_fraction, wavefront=mode == "wavefront")
             tiled.set_system(atoms.numbers, atoms.get_masses(), skin=float(skin))
+            # After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1 (ERSTREAM_IDEAS.md item 2): a
+            # long-range model's wavefront runs the tiled call's order around its whole-system head, which reads every
+            # atom's rows of every layer at once
+            if mode == "wavefront" and self.long_range:
+                mode = "tiled"
             self.last_execution = {"mode": mode, "receivers": receivers, "plan": plan}
             return tiled
         self.last_execution["plan"] = plan

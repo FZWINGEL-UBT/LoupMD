@@ -54,6 +54,13 @@ public:
     int le_lmax() const;
     // disable per-row two-half GEMMs on non-finite fallback (GenericModel::drop_w2t_half)
     void disable_h2_row();
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 7 (ERSTREAM_IDEAS.md item 3): Born effective
+    // charges. `seed` (device [N, 4], the record's rows, or nullptr): an extra adjoint of the final charges summed over
+    // both spins (monopole, then the l = 1 components in e3nn's (y, z, x) order), added to the Coulomb energy's in the
+    // next record calls, so that the backward pass differentiates E + seed . qt. qt(): those charges [N, 4] after a
+    // record.
+    void set_charge_seed(const float* seed);
+    const float* qt() const;
 
 private:
     struct Impl;

@@ -2548,6 +2548,8 @@ void GenericModel::lr_resize(int n) {
 }
 
 size_t GenericModel::lr_bytes() const { return lr_ ? lr_->system_bytes() : 0; }
+void GenericModel::lr_set_charge_seed(const float* seed) { if (lr_) lr_->set_charge_seed(seed); }
+const float* GenericModel::lr_qt() const { return lr_ ? lr_->qt() : nullptr; }
 bool GenericModel::lr_mesh_on() const { return lr_ && lr_->mesh_on(); }
 double GenericModel::lr_row_bytes() const { return lr_ ? lr_->row_bytes() : 0.0; }
 size_t GenericModel::lr_kspace_bytes() const { return lr_ ? lr_->kspace_bytes() : 0; }

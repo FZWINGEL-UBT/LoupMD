@@ -546,6 +546,107 @@ class LoupEngine:
                          ctypes.byref(energy), _ptr(forces), _ptr(stress), ctypes.byref(tiles)), name)
         return float(energy.value), forces, stress, int(tiles.value)
 
+    def born_charges(self, positions, cell, atomic_numbers=None, receivers: int | None = None, skin: float = 0.5,
+                     atoms=None, frame: str = "given", asr: str = "none"):
+        """Born effective charges of a long-range model (MACE-POLAR-1): ``loup_born_charges`` on the system of
+        ``set_system``, or with ``receivers`` (0: the memory plan's cap) ``loup_born_charges_tiled`` in tiled calls on
+        ``atomic_numbers``. After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 7 (ERSTREAM_IDEAS.md item
+        3): ``Z[i, a, b] = d mu_a / d r_ib`` with ``mu = sum_j (q_j d_j + p_j)`` from the model's final charges and
+        atomic dipoles, every dependence differentiated, no scale fitted.
+
+        ``frame="given"`` (default): ``d_j`` is the position as passed, so ``Z`` is the derivative of MACE's
+        ``dipole`` output: seven force passes in all, the sum rule exact. A single atom's ``Z`` depends on which
+        images the positions name (a charge one cell length from its neighbour counts at that distance), but the sum
+        over a sublattice of a crystal, divided by the number of cells, is the zone-centre Born charge that DFPT
+        reports, independent of the images wherever every site is centrosymmetric (rock salt, cubic perovskites).
+        ``frame="atom"``: ``d_j`` is the minimum image of ``r_j - r_i``, atom i's own frame, so no image choice enters
+        (an isolated atom's displacement); three force passes per atom, ``atoms`` (indices) limits them to some.
+        POLAR-1's charge equilibration answers a single atom's move across the whole cell, so this frame does not
+        converge with the cell size (POLAR-1-S NaCl: Na 0.62, 0.57, 0.34 e at 64, 216, 512 atoms) and its sum rule is
+        off by 0.05-0.14 e per atom; ``asr="simple"`` spreads that deviation evenly over the atoms (every atom formed:
+        ``atoms`` must be None), as phonon codes do with DFPT charges.
+
+        Returns ``(Z [m, 3, 3] in e, charges [n, 4] (q, p_x, p_y, p_z), dipole [3] in e A, asr_deviation)``, the last
+        ``sum_i Z_i - Q I`` [3, 3] before any correction, or None when ``atoms`` picks a subset. A seeded pass whose
+        adjoints leave binary16's range drops the engine's two-half FP16 GEMMs, as a non-finite evaluation does. Not
+        part of the MD loop."""
+        lib = self._lib
+        frames = {"atom": 0, "given": 1}
+        if frame not in frames:
+            raise InputError(f"frame must be 'atom' or 'given', got {frame!r}")
+        if asr not in ("none", "simple"):
+            raise InputError(f"asr must be 'none' or 'simple', got {asr!r}")
+        if asr != "none" and atoms is not None:
+            raise InputError("asr='simple' needs every atom's Z (atoms=None)")
+        cel = _array(cell, (3, 3), "cell")
+        if receivers is None:
+            n = self._n
+        else:
+            if atomic_numbers is None:
+                raise InputError("born_charges with receivers needs atomic_numbers (the tiled call's system)")
+            z = np.ascontiguousarray(atomic_numbers, dtype=np.int32)
+            n = int(z.shape[0])
+        pos = _array(positions, (n, 3), "positions")
+        if atoms is None:
+            sel, m, sel_p = None, n, None
+        else:
+            sel = np.ascontiguousarray(np.atleast_1d(atoms), dtype=np.int32)
+            if sel.ndim != 1 or sel.size == 0 or sel.min() < 0 or sel.max() >= n:
+                raise InputError(f"atoms must be indices in [0, {n})")
+            m, sel_p = int(sel.size), sel.ctypes.data_as(_c_int_p)
+        z_out, q_out, mu = np.empty((m, 3, 3)), np.empty((n, 4)), np.empty(3)
+        if receivers is None:
+            lib.loup_born_charges.argtypes = [ctypes.c_void_p, _c_double_p, _c_double_p, ctypes.c_int, ctypes.c_int,
+                                              _c_int_p, _c_double_p, _c_double_p, _c_double_p]
+            self._check(lib.loup_born_charges(self._h, _ptr(pos), _ptr(cel), frames[frame], m if sel is not None else 0,
+                                              sel_p, _ptr(z_out), _ptr(q_out), _ptr(mu)), "loup_born_charges")
+        else:
+            lib.loup_born_charges_tiled.argtypes = [ctypes.c_void_p, ctypes.c_int, _c_int_p, _c_double_p, _c_double_p,
+                                                    ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_int,
+                                                    _c_int_p, _c_double_p, _c_double_p, _c_double_p]
+            self._check(lib.loup_born_charges_tiled(self._h, n, z.ctypes.data_as(_c_int_p), _ptr(pos), _ptr(cel),
+                                                    int(receivers), float(skin), frames[frame],
+                                                    m if sel is not None else 0, sel_p, _ptr(z_out), _ptr(q_out),
+                                                    _ptr(mu)), "loup_born_charges_tiled")
+        dev = None
+        if sel is None:
+            dev = z_out.sum(axis=0) - q_out[:, 0].sum() * np.eye(3)
+            if asr == "simple":
+                z_out -= dev / n
+        return z_out, q_out, mu, dev
+
+    def charge_gradients(self, positions, cell, seeds, atomic_numbers=None, receivers: int | None = None,
+                         skin: float = 0.5):
+        """``loup_charge_gradients`` (``_tiled`` with ``receivers``): for seeds ``[k, n, 4]`` (weights of q, p_x, p_y,
+        p_z per atom) the gradients ``[k, n, 3]`` of each weighted sum of the final charges and atomic dipoles, with
+        the weights held fixed, and the charges ``[n, 4]``. ERSTREAM_IDEAS.md item 3."""
+        lib = self._lib
+        cel = _array(cell, (3, 3), "cell")
+        if receivers is None:
+            n = self._n
+        else:
+            if atomic_numbers is None:
+                raise InputError("charge_gradients with receivers needs atomic_numbers")
+            z = np.ascontiguousarray(atomic_numbers, dtype=np.int32)
+            n = int(z.shape[0])
+        pos = _array(positions, (n, 3), "positions")
+        s = np.ascontiguousarray(seeds, dtype=np.float64).reshape(-1, n, 4)
+        k = s.shape[0]
+        grads, q = np.empty((k, n, 3)), np.empty((n, 4))
+        if receivers is None:
+            lib.loup_charge_gradients.argtypes = [ctypes.c_void_p, _c_double_p, _c_double_p, ctypes.c_int,
+                                                  _c_double_p, _c_double_p, _c_double_p]
+            self._check(lib.loup_charge_gradients(self._h, _ptr(pos), _ptr(cel), k, _ptr(s), _ptr(grads), _ptr(q)),
+                        "loup_charge_gradients")
+        else:
+            lib.loup_charge_gradients_tiled.argtypes = [ctypes.c_void_p, ctypes.c_int, _c_int_p, _c_double_p,
+                                                        _c_double_p, ctypes.c_int, ctypes.c_double, ctypes.c_int,
+                                                        _c_double_p, _c_double_p, _c_double_p]
+            self._check(lib.loup_charge_gradients_tiled(self._h, n, z.ctypes.data_as(_c_int_p), _ptr(pos), _ptr(cel),
+                                                        int(receivers), float(skin), k, _ptr(s), _ptr(grads),
+                                                        _ptr(q)), "loup_charge_gradients_tiled")
+        return grads, q
+
     def has_tiled_md(self) -> bool:
         """Whether the library has the tiled MD loop on the device (``loup_tiled_run``, PLAN.md O31)."""
         return hasattr(self._lib, "loup_tiled_run")

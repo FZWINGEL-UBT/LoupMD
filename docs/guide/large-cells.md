@@ -76,8 +76,12 @@ Sec. II.A); what LoupMD took and what differs is in
 [ERSTREAM_IDEAS.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/ERSTREAM_IDEAS.md). The forces are the
 whole cell's to float32 rounding. The long-range part's own per-atom buffers stay whole, so the reach is smaller than
 for short-range models: on a 16 GB card POLAR-1-M runs 46,656 NaCl atoms in tiles, where the whole cell would need
-32 GB, and POLAR-1-S 110,592 atoms (34 GB whole). The wavefront, the host state (`state="host"`), barostats and LAMMPS's `capacity tiled` are not built for
-these models.
+32 GB, and POLAR-1-S 110,592 atoms (34 GB whole). Where the tiles' state does not fit on the GPU, the plan keeps
+every layer's output in pinned host memory, and the long-range part reads it there over the bus: POLAR-1-M's
+46,656 atoms then need 9.0 instead of 10.5 GB on the card and take 1.7 instead of 0.7 s per force call. The
+wavefront cannot hold every layer's output for the whole cell, so `capacity="wavefront"` runs these models in the
+plain tiled order and the report says "tiled". Barostats and LAMMPS's `capacity tiled` are not built for these
+models.
 
 ## The wavefront
 
@@ -137,8 +141,8 @@ memory give other limits: the plan decides from what it measures on the machine.
   rebuilt once an atom has moved, beyond what the strain and a uniform shift explain, more than
   (r<sub>list</sub> (1 − |F − I|) − r<sub>max</sub>) / 2, with F the cell's deformation since the build,
   r<sub>max</sub> the model's cutoff and r<sub>list</sub> = r<sub>max</sub> + skin.
-- **Models:** models with two or more interaction layers and no long-range terms. `MACE-POLAR-1` always
-  runs whole.
+- **Models:** short-range models with two or more interaction layers, and `MACE-POLAR-1` (its long-range part
+  whole, above).
 - **Restarts:** a restart records the mode, and a resume uses the same one. A whole-cell restart cannot be read by
   the tiled engine, and a tiled restart cannot be read by the whole-cell engine.
 

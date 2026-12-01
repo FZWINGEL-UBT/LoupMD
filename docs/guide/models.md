@@ -108,6 +108,23 @@ forces one, and `LOUP_DEBUG_POLAR_KSPACE=1` prints the timings. Without cuFFT th
 `LOUP_POLAR_MESH_SPACING` and `LOUP_POLAR_PME_ORDER` change the grid
 ([environment variables](../reference/environment.md)).
 
+### MACE-POLAR-1's Born effective charges
+
+`LoupEngine.born_charges(positions, cell)` returns the Born effective charges Z\*<sub>i,ab</sub> = ∂μ<sub>a</sub>/∂r<sub>i,b</sub>
+of a MACE-POLAR-1 model, with μ the cell's dipole from the model's final charges and atomic dipoles, as MACE's own
+`dipole` output forms it. Every dependence of the charges on the positions is differentiated (the message passing,
+the charge equilibration and the self-consistent steps), by seeded backward passes: seven force calls in all. It is
+not part of the MD loop. With `receivers=` it runs in tiled calls, so it reaches the cells the tiled mode reaches.
+The idea comes from ERStream (Yu, Chen and Zhong, arXiv:2611.37665v1, Methods Eq. 7), whose charges are local and
+are scaled by a factor fitted to DFPT; POLAR-1's are not local, so LoupMD differentiates all of it and fits nothing.
+
+Z\* of a single atom depends on which periodic images the positions name. Summed over a sublattice of a crystal and
+divided by the number of cells, it is the zone-centre Born charge that DFPT reports, and the sum over all atoms is
+the total charge. `frame="atom"` measures each atom's charges from the atom itself (minimum image; three force calls
+per atom, `atoms=` picks some). POLAR-1's charge equilibration answers one atom's move across the whole cell, so that
+frame does not converge with the cell size. How the models' charges compare with DFPT is in
+[ERSTREAM_IDEAS.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/ERSTREAM_IDEAS.md).
+
 ## The bundle and its cache
 
 The engine does not read PyTorch checkpoints. At the first evaluation or run, the model is exported to a `.loup`

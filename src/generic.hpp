@@ -323,6 +323,10 @@ public:
     // the long-range part's device bytes (in system_bytes), per row, of the cell's k-space, and its first call's GEMM
     // timing scratch per row (the tiled memory plan, ERSTREAM_IDEAS.md item 2); 0 without it
     size_t lr_bytes() const;
+    // ERSTREAM_IDEAS.md item 3 (after ERStream, arXiv:2611.37665v1, Methods Eq. 7): the Born passes' seed on the final
+    // charges and those charges (PolarLR::set_charge_seed, PolarLR::qt)
+    void lr_set_charge_seed(const float* seed);
+    const float* lr_qt() const;
     bool lr_mesh_on() const;
     // any of the two-half FP16 GEMMs still on (drop_w2t_half turns them off)
     bool two_half_on() const { return w2t_half_ || w2f_half_ || lin_half_ || polar_h2_; }

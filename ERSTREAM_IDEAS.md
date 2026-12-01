@@ -275,8 +275,18 @@ Design A, with one deviation on choice 2:
   tile rows before F_t and B_t and scatters their gradients after B_t. No extra weights, and tiled and whole calls take
   the same path, so `LOUP_POLAR_HFOLD` keeps one meaning. Tests compare both with the fold on and off.
 - **k-space.** The head tunes like a whole call (`LOUP_POLAR_KSPACE=auto`, item 1); `direct` and `mesh` force a path.
-- **Refused for long-range bundles, with a message:** the wavefront, the host state (`LOUP_TILE_HOST_STATE`), open
-  domains (LAMMPS domain decomposition).
+- **Host state (`LOUP_TILE_HOST_STATE`, O32; owner's request of 1 December 2026).** Every layer's output and
+  gradient rows live in pinned host memory, mapped into the device for a long-range bundle: the head reads and writes
+  them over the bus in host-row order (`head_atom` maps a host row to its atom; the positions are gathered into that
+  order each call, `tile_gather_rows_f64_kernel`, and the head's forces scattered back). The folded layers' extras are
+  gathered and scattered from host rows. The copy pipeline and the gradient alias stay off for long-range bundles (the
+  head needs every layer's rows at once). The memory plan takes the host state for a long-range bundle only where no
+  device cap fits (or when forced), counting the head's whole-system buffers and 56 B per atom of head arrays; the two
+  short-range host-state rules (small caps, 2^20 atoms) do not apply.
+- **Wavefront (`LOUP_TILE_WAVEFRONT=1`, `capacity wavefront`).** Accepted for long-range bundles and run in the
+  barrier order, reported as `LOUP_EXEC_TILED`: the head needs every atom's rows of every layer, which the wavefront's
+  row pool does not hold. The Python force field reports such a mode as "tiled".
+- **Refused for long-range bundles, with a message:** open domains (LAMMPS domain decomposition).
 - **Memory plan.** `plan_execution_impl` adds the head's whole-system buffers (PolarLR's per-atom rows and scratch,
   its k-space and mesh) to the global state, counts every layer's x / dx, and takes the probe's long-range bytes out of
   the tile workspace.
@@ -306,6 +316,17 @@ no reference at these sizes. The head's whole-system buffers (about 140 kB per a
 layer state (33 kB), limit the tiled cell. Design B, or chunking the head's per-atom stages around its global
 stages, is the way further.
 
+**Host state and wavefront (5060 Ti only, 1 December 2026).** `tests/gpu/test_polar_tiled.py`: the host state
+against the whole call (POLAR-1-S direct, M mesh with the fold, L direct with the fold; two calls each): dE <= 1.1e-7
+eV/atom, dF <= 3.8e-6 eV/A, dS <= 3.1e-8 eV/A^3; the wavefront mode runs and reports the barrier order; the memory plan
+within 6% of the peak with the host state on and off (POLAR-1-M 8,000 atoms: plan 3,051 MB, peak 2,928 MB with it;
+3,316 / 3,192 MB without); 12 passed. POLAR-1-M 46,656 atoms, 27 tiles: device state 0.71 s per call, peak 10.52 GB;
+host state 1.74 s, peak 8.98 GB (plan / peak 1.042), 1.79 GB of host memory, first call 29 s; the auto plan picks the
+host state at a 0.72 budget fraction and refuses at 0.65. POLAR-1-S 110,592 atoms with the host state: 0.955 s, peak
+9.83 GB, plan / peak 1.058. At 13,824 atoms the head takes 233 ms over the bus against 64 ms on the device and the
+sweeps about twice their device time. At 46,656 atoms host and device state differ by 1e-3 eV/A in force; at 13,824
+atoms both are within 2.5e-5 / 4.3e-5 eV/A of the whole call, float32 ordering on POLAR-1-S's large forces.
+
 ### The student single-charge head (the brief's "clean target")
 
 This is a charge-aware Loup-S / ILMLIP student with one learned charge per atom: training in `loupgym distill` /
@@ -330,7 +351,7 @@ engine change, and is about as large as Design A. Choice 3 below.
    dipoles. I will put that to you with item 3's design.
 4. **The k-space default in tiled calls.** Recommended: the mesh, with `direct` behind the switch.
 
-## Item 3: Born effective charges for MACE-POLAR-1 (design for approval)
+## Item 3: Born effective charges for MACE-POLAR-1 (built 1 December 2026; design below as proposed)
 
 ### What the paper does
 
@@ -379,3 +400,91 @@ reference.
    (b) Both at once.
 3. **Calibration.** (a) Recommended: none now. (b) A fitted factor s against DFPT, as the paper does, which needs
    reference Born charges we do not have yet.
+
+### Owner's decisions (1 December 2026)
+
+"1 a 2 tiled calls too 3 try it out 4 as a follow up": definition 1(a), d mu / dr with the SCF's final charges and
+atomic dipoles; tiled calls as well as whole systems; try a calibration factor against DFPT; the student charge head
+as a follow-up of its own.
+
+### As built
+
+- **Seeded passes.** `PolarLR::set_charge_seed(s)` adds a seed s [n, 4] (weights of q and the l = 1 components, both
+  spins summed) to dE/dqt before the head's backward (`charge_seed_kernel`). The backward is linear in its seeds, so a
+  seeded force pass less a plain one is -d(s . qt)/dr with s held fixed. `charge_gradients` in `src/engine.cu` streams
+  the seeds (no n^2 buffers): uncaptured whole-system passes on the sorted rows, or tiled calls with the seed mapped to
+  the head's row order (device or host state). Public: `loup_charge_gradients[_tiled]`,
+  `LoupEngine.charge_gradients`, for any linear function of the charges.
+- **Born charges.** `loup_born_charges[_tiled]`, `LoupEngine.born_charges`, off by default and not on the MD path.
+  Z*_{i,ab} = q_i delta_ab + sum_j d_ij,a dq_j / dr_ib + sum_j dp_j,a / dr_ib, in one of two frames:
+  - `frame="given"` (default): d_ij = r_j as passed, the derivative of MACE's own `dipole`; 3 dipole seeds, 3
+    charge seeds and a plain pass, seven force passes in all; the sum rule sum_i Z*_i = Q I is exact.
+  - `frame="atom"`: d_ij = the minimum image of r_j - r_i (nearest of the 27 images around the rounded fractional
+    coordinates); 3 seeds per atom, `atoms=` limits them; `asr="simple"` spreads the sum rule's deviation evenly, as
+    phonon codes do with DFPT charges.
+- **FP16 fall-back.** A seed of the positions drives POLAR-1-S's backward on SrTiO3 beyond the two-half GEMMs'
+  binary16 range (single Z* up to 32 e). A pass that ends non-finite with them on drops them for the engine
+  (`drop_hybrid`, as a non-finite evaluation does) and every pass runs again, the plain one too.
+
+### What the definition turned out to need
+
+The proposal's "independent of the wrapping where the response decays within the cell" does not hold for POLAR-1:
+its charge equilibration and SCF answer a single atom's move across the whole cell.
+
+- With the positions as given, moving one atom by a lattice vector changes Z* by 0.26-0.6 e (NaCl 64 atoms).
+- The atom frame removes that choice, but it is an isolated displacement's response, and in POLAR-1 that does not
+  converge with the cell. POLAR-1-S NaCl Na: 0.62, 0.57, 0.34 e at 64, 216 and 512 atoms. The sum rule is off by
+  -0.06, -0.10 and -0.14 e per atom (POLAR-1-M: -0.059, -0.055, -0.052).
+- What DFPT reports is the zone-centre charge: a whole sublattice displaced, Z*_s = (1/N_cells) sum_{i in s} d mu /
+  dr_i. In the given frame that sum is exact and image-independent wherever every site is centrosymmetric (rock salt,
+  cubic perovskites), because no site's charge can then change at first order under a zone-centre displacement.
+  It converges with the cell: NaCl from 3^3 to 5^3 primitive cells, SrTiO3 from 2^3 to 4^3, identical to 1e-3 e.
+  Hence the given frame as the default.
+
+A consequence for any point-charge model, the paper's included: in a centrosymmetric crystal the zone-centre Z* of
+a site is its charge plus the response of the atomic dipoles, and with no dipoles it is the charge itself. POLAR-1-S
+(l = 0 only) gives Z* = q exactly on both crystals.
+
+### Checks (5060 Ti only, `tests/gpu/test_polar_born.py`, 8 tests)
+
+- Given frame against MACE float64 autograd of `dipole` (CPU), NaCl 64 atoms rattled and sheared: dZ 1.3e-6 e
+  (POLAR-1-S), 2.5e-6 e (M); sum rule 4e-8; cell dipole 3e-6 to 8e-6 e A.
+- SrTiO3 3x3x3 rattled 0.005 A, POLAR-1-S, after the FP16 fall-back: dZ 4e-4 e on |Z| up to 32 e, sum rule 4e-6.
+- Atom frame against central differences (h = 0.01 A) of mu_i from the engine's charges, images held fixed: 6e-4 to
+  1.1e-3 e.
+- Atom frame under a lattice-vector move of one atom: 3e-8 e (given: 0.59 e); a subset's rows against the full call:
+  7e-9 e; `asr="simple"` leaves the sum at Q I to 2e-15.
+- Tiled calls (NaCl 512 atoms, 8 tiles of 100, device and host state) against the whole system: 4e-6 e (atom frame),
+  7e-6 e (given), charges 7e-7.
+- Zone-centre sums of perfect NaCl at 3^3 and 4^3 primitive cells agree to 1e-4 e.
+
+### Against DFPT (calibration tried, not adopted)
+
+QE 7.6 `pw.x` + `ph.x` at Gamma (`epsil`), PBE, PseudoDojo NC SR 0.4 standard, 90 Ry, 6x6x6 k-points, at the
+models' geometries (NaCl a = 5.64 A, cubic SrTiO3 a = 3.905 A); 39 s and 154 s on 8 cores of the PC. Model values:
+zone-centre sums of the given frame on perfect supercells.
+
+| Site | DFPT (ASR applied) | POLAR-1-S | POLAR-1-M | POLAR-1-L |
+|---|---|---|---|---|
+| Na / Cl | +-1.100 | +-0.489 | +-0.770 | +-0.674 |
+| Sr | 2.551 | 3.486 | 0.734 | (q = +69) |
+| Ti | 7.252 | 0.709 | 0.533 | |
+| O parallel | -5.758 | -1.399 | -0.813 | |
+| O perpendicular | -2.022 | -1.399 | -0.227 | |
+
+The DFPT values match the literature (SrTiO3, LDA: 2.55, 7.26, -5.73, -2.04). POLAR-1-L gives q(Sr) = +69 e on
+perfect SrTiO3, and MACE float64 gives the same charges (69.20 against 69.20), so the model, not the engine, is off
+there.
+
+The paper's single factor s (least squares over the diagonal components, Z_DFPT ~ s Z_model):
+
+- NaCl alone fits any s exactly (one number): S 2.25, M 1.43, L 1.63.
+- SrTiO3: POLAR-1-M needs s = 7.1 and still misses by 2.0 e rms (44% of |Z_DFPT|: Ti 3.8 against 7.25, Sr 5.2
+  against 2.55); POLAR-1-S s = 1.5, 3.4 e rms (77%).
+- Both crystals together: S 1.52 (76%), M 4.70 (64%).
+
+No factor fits more than one crystal, and none reproduces SrTiO3's anomalous charges (Ti 7.25 against a formal +4),
+which come from charge flow along the Ti-O bonds. In these models that flow can only enter through the atomic
+dipoles, and they answer weakly and with the wrong sign for Ti (POLAR-1-M: Z*(Ti) 0.53 below q 1.49). So no s is
+applied: `born_charges` returns the models' own d mu / dr. The student charge head (item 2's "clean target", the
+owner's follow-up) is where a calibration against DFPT, or training on Born charges, would belong.
