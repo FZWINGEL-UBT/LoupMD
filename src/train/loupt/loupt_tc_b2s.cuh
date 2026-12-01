@@ -19,6 +19,8 @@ constexpr int kCm = 16, kH2 = 32;
 
 struct TcW2s {
     TcW l1;
+    const void* WpT3[4];  // K3=8 extra rows of Wp_l^T: l=1 [32][16] (2 ks x 2 nt), l=2 [32][32] (2 ks x 4 nt)
+    const void* Wp3[4];   // K3=8 extra rows of Wp_l:   l=1 [16][32] (1 ks x 4 nt), l=2 [32][32] (2 ks x 4 nt)
     const void* WxT;      // [64][16] -> 4 k-steps x 2 n-tiles
     const void* Wx;       // [16][64] -> 1 k-step  x 8 n-tiles
     const void* W3T;      // [80][32] -> 5 k-steps x 4 n-tiles (istd2 folded into cols 64..79)
@@ -27,6 +29,7 @@ struct TcW2s {
     const float* W2;      // [8 * 16]
     const float* alpha2;  // [S * 32]
     const float* u2;      // [S * 32]
+    const float* istd;    // K3>0: [Din] applied to feat/xb so W1 stays unfolded (no FP16 overflow on tiny-std nu3)
 };
 
 struct TcB2sBufs {
@@ -40,15 +43,86 @@ struct TcB2sBufs {
     float* dHb;      // [ntile * 8 * 4 * 32]
     float* dXmMb;    // [N * 32]: [0..15] xm, [16..31] mb (128B = 1 L1 cache line per atom)
     float* dXmb;     // [N * 16]
+    float* dPq3;     // K3=8: [ntile * (3*16*16 + 5*16*32)] = [ntile * 3328]
+    float* dPq3b;    // K3=8: [ntile * 3328]
 };
 
+// Per-tile offsets inside dPq3 / dPq3b (3328 floats/tile):
+//   l=1 (m=0..2, 16 cols [P112|Q112]): ((m * 16 + a) * 16 + c)            -> 0..767
+//   l=2 (m=0..4, 32 cols [R112|A|B|C]): 768 + ((m * 16 + a) * 32 + c)     -> 768..3327
+__device__ __forceinline__ int pq3_o1(int m, int a, int c) { return (m * 16 + a) * 16 + c; }
+__device__ __forceinline__ int pq3_o2(int m, int a, int c) { return 768 + (m * 16 + a) * 32 + c; }
+
+__device__ __noinline__ void eval_n3_one(const float* __restrict__ pq3, int a, int k, float& t112, float& t222) {
+    float p[3], q[3], q2r[5], M[9];
+#pragma unroll
+    for (int m = 0; m < 3; ++m) { p[m] = pq3[pq3_o1(m, a, k)]; q[m] = pq3[pq3_o1(m, a, 8 + k)]; }
+#pragma unroll
+    for (int m = 0; m < 5; ++m) q2r[m] = pq3[pq3_o2(m, a, k)];
+    l2mat<float>(q2r, 1, M);
+    t112 = p[0] * (M[0] * q[0] + M[1] * q[1] + M[2] * q[2])
+         + p[1] * (M[3] * q[0] + M[4] * q[1] + M[5] * q[2])
+         + p[2] * (M[6] * q[0] + M[7] * q[1] + M[8] * q[2]);
+    float qa[5], qb[5], qc[5], MA[9], MB[9], MC[9], AB[9];
+#pragma unroll
+    for (int m = 0; m < 5; ++m) {
+        qa[m] = pq3[pq3_o2(m, a, 8 + k)];
+        qb[m] = pq3[pq3_o2(m, a, 16 + k)];
+        qc[m] = pq3[pq3_o2(m, a, 24 + k)];
+    }
+    l2mat<float>(qa, 1, MA); l2mat<float>(qb, 1, MB); l2mat<float>(qc, 1, MC);
+    mm3<float>(MA, MB, AB);
+    t222 = tr3<float>(AB, MC);
+}
+
+__device__ __noinline__ void bwd_n3_one(const float* __restrict__ pq3, float* __restrict__ pq3b, int a, int k, float xb112, float xb222) {
+    float p[3], q[3], q2r[5], M[9];
+#pragma unroll
+    for (int m = 0; m < 3; ++m) { p[m] = pq3[pq3_o1(m, a, k)]; q[m] = pq3[pq3_o1(m, a, 8 + k)]; }
+#pragma unroll
+    for (int m = 0; m < 5; ++m) q2r[m] = pq3[pq3_o2(m, a, k)];
+    l2mat<float>(q2r, 1, M);
+    float Gm[9], rb[5];
+#pragma unroll
+    for (int aa = 0; aa < 3; ++aa) {
+        pq3b[pq3_o1(aa, a, k)] = xb112 * (M[3 * aa] * q[0] + M[3 * aa + 1] * q[1] + M[3 * aa + 2] * q[2]);
+        pq3b[pq3_o1(aa, a, 8 + k)] = xb112 * (M[aa] * p[0] + M[3 + aa] * p[1] + M[6 + aa] * p[2]);
+#pragma unroll
+        for (int bb = 0; bb < 3; ++bb) Gm[3 * aa + bb] = xb112 * p[aa] * q[bb];
+    }
+    l2adj<float>(Gm, rb);
+#pragma unroll
+    for (int m = 0; m < 5; ++m) pq3b[pq3_o2(m, a, k)] = rb[m];
+    float qa[5], qb[5], qc[5], MA[9], MB[9], MC[9];
+#pragma unroll
+    for (int m = 0; m < 5; ++m) {
+        qa[m] = pq3[pq3_o2(m, a, 8 + k)];
+        qb[m] = pq3[pq3_o2(m, a, 16 + k)];
+        qc[m] = pq3[pq3_o2(m, a, 24 + k)];
+    }
+    l2mat<float>(qa, 1, MA); l2mat<float>(qb, 1, MB); l2mat<float>(qc, 1, MC);
+    auto tbar = [&](const float* P1, const float* P2, int off) {
+        float Y1[9], Yt[9], q5[5];
+        mm3<float>(P1, P2, Y1);
+#pragma unroll
+        for (int aa = 0; aa < 3; ++aa)
+#pragma unroll
+            for (int bb = 0; bb < 3; ++bb) Yt[3 * aa + bb] = xb222 * Y1[3 * bb + aa];
+        l2adj<float>(Yt, q5);
+#pragma unroll
+        for (int m = 0; m < 5; ++m) pq3b[pq3_o2(m, a, off + k)] = q5[m];
+    };
+    tbar(MB, MC, 8); tbar(MC, MA, 16); tbar(MA, MB, 24);
+}
+
 // ========================================================================= Kernel 1: L1 forward + xm
-template <int L, int S, int NW, int PE, int PD>
+template <int L, int S, int NW, int PE, int PD, int K3 = 0>
 __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k1(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2s w2,
     const int* __restrict__ row, const float4* __restrict__ vec4, float* __restrict__ Eml, TcB2sBufs b) {
     using Sh = TcShape<L, S>;
-    constexpr int NLM = Sh::NLM, DT = Sh::DT, DK = Sh::DK, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS;
+    constexpr int NLM = Sh::NLM, DT = Sh::DT + (K3 ? 2 : 0), DK = DT / 2, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS;
+    constexpr int DT2 = CT + 2 * L;
     constexpr unsigned FULL = 0xffffffffu;
     const TcW& w = w2.l1;
     extern __shared__ __align__(16) unsigned char smem_raw[];
@@ -56,7 +130,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k1(
     const int tile = blockIdx.x * NW + wid;
     if (tile >= ntile) return;
 
-    __half* sGh = reinterpret_cast<__half*>(smem_raw) + (size_t)wid * Sh::PER_WARP_H;
+    __half* sGh = reinterpret_cast<__half*>(smem_raw) + (size_t)wid * (2 * Sh::G_H + ((DT * 4 * 32 * 2 > Sh::STG_H) ? (DT * 4 * 32 * 2) : Sh::STG_H) + 16);
     __half* sGl = sGh + Sh::G_H;
     const Stg<L, S> st{sGl + Sh::G_H};
     const int g8 = lane >> 2, t4 = lane & 3, mat = lane >> 3, r8 = lane & 7;
@@ -226,7 +300,57 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k1(
                 for (int j = 0; j < 2; ++j)
 #pragma unroll
                     for (int e = 0; e < 4; ++e) feat[CT + 2 * (l - 1) + j][e] += P[j][e] * P[j + 2][e];
+                if constexpr (K3 > 0) {
+                    float* pq3 = b.dPq3 + (size_t)tile * 3328;
+                    if (l == 1) {
+                        float Q3[2][4], Q3x[2][4];
+                        zero(Q3); zero(Q3x);
+#pragma unroll
+                        for (int ks = 0; ks < kC / 16; ++ks) {
+                            uint32_t ah[4], al[4];
+                            frag<PD>(A[2 * ks], A[2 * ks + 1], ah, al);
+                            const size_t pb = (size_t)ks * 2 * 32 + lane;
+                            mma_w<PD>(Q3[0], Q3x[0], ah, al, ldw<PD>(w2.WpT3[1], pb));
+                            mma_w<PD>(Q3[1], Q3x[1], ah, al, ldw<PD>(w2.WpT3[1], pb + 32));
+                        }
+                        fin(Q3, Q3x);
+                        const int m = lm - 1;
+#pragma unroll
+                        for (int j = 0; j < 2; ++j) {
+                            const int c = 8 * j + 2 * t4;
+                            pq3[pq3_o1(m, g8, c)] = Q3[j][0]; pq3[pq3_o1(m, g8, c + 1)] = Q3[j][1];
+                            pq3[pq3_o1(m, g8 + 8, c)] = Q3[j][2]; pq3[pq3_o1(m, g8 + 8, c + 1)] = Q3[j][3];
+                        }
+                    } else if (l == 2) {
+                        float Q3[4][4], Q3x[4][4];
+                        zero(Q3); zero(Q3x);
+#pragma unroll
+                        for (int ks = 0; ks < kC / 16; ++ks) {
+                            uint32_t ah[4], al[4];
+                            frag<PD>(A[2 * ks], A[2 * ks + 1], ah, al);
+                            const size_t pb = (size_t)ks * 4 * 32 + lane;
+#pragma unroll
+                            for (int j = 0; j < 4; ++j) mma_w<PD>(Q3[j], Q3x[j], ah, al, ldw<PD>(w2.WpT3[2], pb + j * 32));
+                        }
+                        fin(Q3, Q3x);
+                        const int m = lm - 4;
+#pragma unroll
+                        for (int j = 0; j < 4; ++j) {
+                            const int c = 8 * j + 2 * t4;
+                            pq3[pq3_o2(m, g8, c)] = Q3[j][0]; pq3[pq3_o2(m, g8, c + 1)] = Q3[j][1];
+                            pq3[pq3_o2(m, g8 + 8, c)] = Q3[j][2]; pq3[pq3_o2(m, g8 + 8, c + 1)] = Q3[j][3];
+                        }
+                    }
+                }
             }
+        }
+        if constexpr (K3 > 0) {
+            __syncwarp();
+            const float* pq3 = b.dPq3 + (size_t)tile * 3328;
+            eval_n3_one(pq3, g8, 2 * t4, feat[DT2][0], feat[DT2 + 1][0]);
+            eval_n3_one(pq3, g8, 2 * t4 + 1, feat[DT2][1], feat[DT2 + 1][1]);
+            eval_n3_one(pq3, g8 + 8, 2 * t4, feat[DT2][2], feat[DT2 + 1][2]);
+            eval_n3_one(pq3, g8 + 8, 2 * t4 + 1, feat[DT2][3], feat[DT2 + 1][3]);
         }
         q0 += __shfl_xor_sync(FULL, q0, 1); q0 += __shfl_xor_sync(FULL, q0, 2);
         q1 += __shfl_xor_sync(FULL, q1, 1); q1 += __shfl_xor_sync(FULL, q1, 2);
@@ -242,10 +366,16 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k1(
 #pragma unroll
         for (int ks = 0; ks < DK; ++ks) {
             const int j0 = 2 * ks, j1 = 2 * ks + 1;
-            const float fa0 = j0 < CT ? F0 : F0 * F0, fb0_ = j0 < CT ? F1 : F1 * F1;
-            const float fa1 = j1 < CT ? F0 : F0 * F0, fb1_ = j1 < CT ? F1 : F1 * F1;
-            float x0[4] = {feat[j0][0] * fa0, feat[j0][1] * fa0, feat[j0][2] * fb0_, feat[j0][3] * fb0_};
-            float x1[4] = {feat[j1][0] * fa1, feat[j1][1] * fa1, feat[j1][2] * fb1_, feat[j1][3] * fb1_};
+            const float fa0 = j0 < CT ? F0 : (j0 < DT2 ? F0 * F0 : F0 * F0 * F0);
+            const float fb0_ = j0 < CT ? F1 : (j0 < DT2 ? F1 * F1 : F1 * F1 * F1);
+            const float fa1 = j1 < CT ? F0 : (j1 < DT2 ? F0 * F0 : F0 * F0 * F0);
+            const float fb1_ = j1 < CT ? F1 : (j1 < DT2 ? F1 * F1 : F1 * F1 * F1);
+            const float s0a = K3 > 0 ? __ldg(w2.istd + 8 * j0 + 2 * t4) : 1.0f;
+            const float s0b = K3 > 0 ? __ldg(w2.istd + 8 * j0 + 2 * t4 + 1) : 1.0f;
+            const float s1a = K3 > 0 ? __ldg(w2.istd + 8 * j1 + 2 * t4) : 1.0f;
+            const float s1b = K3 > 0 ? __ldg(w2.istd + 8 * j1 + 2 * t4 + 1) : 1.0f;
+            float x0[4] = {feat[j0][0] * fa0 * s0a, feat[j0][1] * fa0 * s0b, feat[j0][2] * fb0_ * s0a, feat[j0][3] * fb0_ * s0b};
+            float x1[4] = {feat[j1][0] * fa1 * s1a, feat[j1][1] * fa1 * s1b, feat[j1][2] * fb1_ * s1a, feat[j1][3] * fb1_ * s1b};
             frag<PD>(x0, x1, xnh[ks], xnl[ks]);
 #pragma unroll
             for (int e = 0; e < 4; ++e) {
@@ -664,13 +794,15 @@ __global__ void __launch_bounds__(128) kt_b2s_k2b(
 }
 
 // ========================================================================= Kernel 3: Hb += xmb Wx + L1 dense rev + pure L1 edges bwd
-template <int L, int S, int NW, int PE, int PD, int ASM>
+template <int L, int S, int NW, int PE, int PD, int ASM, int K3 = 0>
 __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k3(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2s w2,
     const int* __restrict__ row, const float4* __restrict__ vec4, TcB2sBufs b,
     float* __restrict__ g, float* __restrict__ F) {
     using Sh = TcShape<L, S>;
-    constexpr int NLM = Sh::NLM, DT = Sh::DT, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS, TS = Sh::TS;
+    constexpr int NLM = Sh::NLM, DT = Sh::DT + (K3 ? 2 : 0), CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS, TS = Sh::TS;
+    constexpr int DT2 = CT + 2 * L;
+    constexpr int STG_K3_H = (DT * 4 * 32 * 2 > Sh::STG_H) ? (DT * 4 * 32 * 2) : Sh::STG_H;
     constexpr unsigned FULL = 0xffffffffu;
     const TcW& w = w2.l1;
 
@@ -679,10 +811,10 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k3(
     const int tile = blockIdx.x * NW + wid;
     if (tile >= ntile) return;
 
-    __half* sGh = reinterpret_cast<__half*>(smem_raw) + (size_t)wid * Sh::PER_WARP_H;
+    __half* sGh = reinterpret_cast<__half*>(smem_raw) + (size_t)wid * (2 * Sh::G_H + STG_K3_H + 16);
     __half* sGl = sGh + Sh::G_H;
     const Stg<L, S> st{sGl + Sh::G_H};
-    __half* sZero = st.b + Sh::STG_H;
+    __half* sZero = st.b + STG_K3_H;
     float* sT = reinterpret_cast<float*>(st.b);
     float* slot = reinterpret_cast<float*>(st.b);
     const int g8 = lane >> 2, t4 = lane & 3, mat = lane >> 3, r8 = lane & 7;
@@ -778,15 +910,20 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k3(
             for (int j = 0; j < 4; ++j)
                 if (jb + j < DT) {
                     const int jj = jb + j;
-                    const float ka = jj < CT ? 1.0f : 2.0f * F0, kb = jj < CT ? 1.0f : 2.0f * F1;
+                    const float sa_ = K3 > 0 ? __ldg(w2.istd + 8 * jj + 2 * t4) : 1.0f;
+                    const float sb_ = K3 > 0 ? __ldg(w2.istd + 8 * jj + 2 * t4 + 1) : 1.0f;
+                    const float x0 = xb[j][0] * sa_, x1 = xb[j][1] * sb_, x2 = xb[j][2] * sa_, x3 = xb[j][3] * sb_;
+                    const float ka = jj < CT ? 1.0f : (jj < DT2 ? 2.0f * F0 : 3.0f * F0 * F0);
+                    const float kb = jj < CT ? 1.0f : (jj < DT2 ? 2.0f * F1 : 3.0f * F1 * F1);
                     const float* fs = slot + (jj * 4) * 32 + lane;
-                    fb0 += ka * (fs[0] * xb[j][0] + fs[32] * xb[j][1]);
-                    fb1 += kb * (fs[64] * xb[j][2] + fs[96] * xb[j][3]);
-                    const float ma = jj < CT ? F0 : F0 * F0, mb = jj < CT ? F1 : F1 * F1;
-                    slot[(jj * 4 + 0) * 32 + lane] = xb[j][0] * ma;
-                    slot[(jj * 4 + 1) * 32 + lane] = xb[j][1] * ma;
-                    slot[(jj * 4 + 2) * 32 + lane] = xb[j][2] * mb;
-                    slot[(jj * 4 + 3) * 32 + lane] = xb[j][3] * mb;
+                    fb0 += ka * (fs[0] * x0 + fs[32] * x1);
+                    fb1 += kb * (fs[64] * x2 + fs[96] * x3);
+                    const float ma = jj < CT ? F0 : (jj < DT2 ? F0 * F0 : F0 * F0 * F0);
+                    const float mb = jj < CT ? F1 : (jj < DT2 ? F1 * F1 : F1 * F1 * F1);
+                    slot[(jj * 4 + 0) * 32 + lane] = x0 * ma;
+                    slot[(jj * 4 + 1) * 32 + lane] = x1 * ma;
+                    slot[(jj * 4 + 2) * 32 + lane] = x2 * mb;
+                    slot[(jj * 4 + 3) * 32 + lane] = x3 * mb;
                 }
         }
         fb0 += __shfl_xor_sync(FULL, fb0, 1); fb0 += __shfl_xor_sync(FULL, fb0, 2);
@@ -794,6 +931,15 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k3(
         const float DA = (float)(NLM * kC);
         qa = w.softnorm ? 2.0f * F1a * fb0 / DA : 0.0f;
         qbb = w.softnorm ? 2.0f * F1b * fb1 / DA : 0.0f;
+        if constexpr (K3 > 0) {
+            const float* pq3 = b.dPq3 + (size_t)tile * 3328;
+            float* pq3b = b.dPq3b + (size_t)tile * 3328;
+            bwd_n3_one(pq3, pq3b, g8, 2 * t4, slot[(DT2 * 4 + 0) * 32 + lane], slot[((DT2 + 1) * 4 + 0) * 32 + lane]);
+            bwd_n3_one(pq3, pq3b, g8, 2 * t4 + 1, slot[(DT2 * 4 + 1) * 32 + lane], slot[((DT2 + 1) * 4 + 1) * 32 + lane]);
+            bwd_n3_one(pq3, pq3b, g8 + 8, 2 * t4, slot[(DT2 * 4 + 2) * 32 + lane], slot[((DT2 + 1) * 4 + 2) * 32 + lane]);
+            bwd_n3_one(pq3, pq3b, g8 + 8, 2 * t4 + 1, slot[(DT2 * 4 + 3) * 32 + lane], slot[((DT2 + 1) * 4 + 3) * 32 + lane]);
+            __syncwarp();
+        }
     }
 
     const int arow = r8 + 8 * (mat & 1), acol = 8 * (mat >> 1);
@@ -858,6 +1004,35 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k3(
                 const size_t pb = (size_t)ks * CT * 32 + lane;
 #pragma unroll
                 for (int j = 0; j < CT; ++j) mma_w<PD>(Ab[j], abx[j], ah, al, ldw<PD>(w.Wp[l], pb + j * 32));
+            }
+            if constexpr (K3 > 0) {
+                const float* pq3b = b.dPq3b + (size_t)tile * 3328;
+                if (l == 1) {
+                    const int m = lm - 1;
+                    float q0[4] = {pq3b[pq3_o1(m, g8, 2 * t4)], pq3b[pq3_o1(m, g8, 2 * t4 + 1)],
+                                   pq3b[pq3_o1(m, g8 + 8, 2 * t4)], pq3b[pq3_o1(m, g8 + 8, 2 * t4 + 1)]};
+                    float q1[4] = {pq3b[pq3_o1(m, g8, 8 + 2 * t4)], pq3b[pq3_o1(m, g8, 8 + 2 * t4 + 1)],
+                                   pq3b[pq3_o1(m, g8 + 8, 8 + 2 * t4)], pq3b[pq3_o1(m, g8 + 8, 8 + 2 * t4 + 1)]};
+                    uint32_t ah[4], al[4];
+                    frag<PD>(q0, q1, ah, al);
+#pragma unroll
+                    for (int j = 0; j < CT; ++j) mma_w<PD>(Ab[j], abx[j], ah, al, ldw<PD>(w2.Wp3[1], (size_t)j * 32 + lane));
+                } else if (l == 2) {
+                    const int m = lm - 4;
+#pragma unroll
+                    for (int ks = 0; ks < 2; ++ks) {
+                        const int co = 16 * ks;
+                        float q0[4] = {pq3b[pq3_o2(m, g8, co + 2 * t4)], pq3b[pq3_o2(m, g8, co + 2 * t4 + 1)],
+                                       pq3b[pq3_o2(m, g8 + 8, co + 2 * t4)], pq3b[pq3_o2(m, g8 + 8, co + 2 * t4 + 1)]};
+                        float q1[4] = {pq3b[pq3_o2(m, g8, co + 8 + 2 * t4)], pq3b[pq3_o2(m, g8, co + 8 + 2 * t4 + 1)],
+                                       pq3b[pq3_o2(m, g8 + 8, co + 8 + 2 * t4)], pq3b[pq3_o2(m, g8 + 8, co + 8 + 2 * t4 + 1)]};
+                        uint32_t ah[4], al[4];
+                        frag<PD>(q0, q1, ah, al);
+                        const size_t pb = (size_t)ks * CT * 32 + lane;
+#pragma unroll
+                        for (int j = 0; j < CT; ++j) mma_w<PD>(Ab[j], abx[j], ah, al, ldw<PD>(w2.Wp3[2], pb + j * 32));
+                    }
+                }
             }
             fin(Ab, abx);
         }
