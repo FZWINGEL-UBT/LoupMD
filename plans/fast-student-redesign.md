@@ -689,6 +689,14 @@ Next: fuse `B2-V` (+ `P1`) directly into `kt_b2s_k2`/`k2b` (pre-contracting $g(r
 - Bottleneck in `P1` v1: per-tile FP32 DRAM staging of `dPu/dPb/dAp/dPub` adds +13 ns (`R=16`) / +26 ns (`R=32`) to
   `k1 + k3`. Reusing `sGh/sGl` shared memory (or running `B2-V` without `P1` first) avoids this DRAM traffic.
 
+**Blackwell B200 (`sm_100a`) translation notes (for Phase 4)**:
+- Prefer **`tcgen05.mma` + TMEM (256 KB/SM)** over Hopper's `wgmma` (deprecated on `sm_100a`): single-thread async MMA
+  issuance into TMEM decouples accumulators from the register file, unlocking warp-specialized overlap (1 warp issuing
+  dense/`P1` MMAs in TMEM while other warps execute SIMT radial/SH edge passes) and keeping `P1` staging on-chip.
+- **`tcgen05.mma.kind::tf32`** (~1.1 PFLOPS, full FP32 exponent) avoids FP16 overflow and reduces Ozaki split count.
+- **TMA multicast (`cta_group::2`)** halves weight traffic across paired SMs; **Cluster Launch Control (`try_cancel`)**
+  eliminates neighbor-count tail imbalance in persistent kernels.
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
