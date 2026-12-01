@@ -38,8 +38,7 @@ struct TcB2sBufs {
     uint32_t* dHhh;  // [ntile * 4 * 4 * 32]
     uint32_t* dHhl;  // [ntile * 4 * 4 * 32]
     float* dHb;      // [ntile * 8 * 4 * 32]
-    float* dXm;      // [N * 16]
-    float* dMb;      // [N * 16]
+    float* dXmMb;    // [N * 32]: [0..15] xm, [16..31] mb (128B = 1 L1 cache line per atom)
     float* dXmb;     // [N * 16]
 };
 
@@ -256,8 +255,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k1(
         }
     }
 
-    // MLP1 forward -> E1, dSilud, dHhh/dHhl, and xm = Hh Wx^T + bx
-    uint32_t hhh[4][4], hhl[4][4];
+    // MLP1 forward -> E1, dSilud, dHhh/dHhl, and xm = Hh Wx^T + bx (accumulated inside jh loop to avoid spills)
     {
         const float* alp = w.alpha + zt * kH;
         const float* uu = w.u + zt * kH;
@@ -265,6 +263,9 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k1(
         uint32_t* hhDst = b.dHhh + (size_t)tile * 4 * 4 * 32 + lane;
         uint32_t* hlDst = b.dHhl + (size_t)tile * 4 * 4 * 32 + lane;
         float e0 = 0.0f, e1 = 0.0f;
+        float xm[2][4], xmx[2][4];
+        zero(xm);
+        zero(xmx);
 #pragma unroll
         for (int jh = 0; jh < 2; ++jh) {
             float z[4][4], zx[4][4];
@@ -295,15 +296,20 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k1(
                     z[j][2 + c] = sz;
                 }
             }
-            frag<PD>(z[0], z[1], hhh[2 * jh], hhl[2 * jh]);
-            frag<PD>(z[2], z[3], hhh[2 * jh + 1], hhl[2 * jh + 1]);
 #pragma unroll
-            for (int k = 0; k < 2; ++k)
+            for (int k = 0; k < 2; ++k) {
+                uint32_t hh[4], hl[4];
+                frag<PD>(z[2 * k], z[2 * k + 1], hh, hl);
+                const int ks_x = 2 * jh + k;
 #pragma unroll
                 for (int e = 0; e < 4; ++e) {
-                    hhDst[((2 * jh + k) * 4 + e) * 32] = hhh[2 * jh + k][e];
-                    if constexpr (PD >= 2) hlDst[((2 * jh + k) * 4 + e) * 32] = hhl[2 * jh + k][e];
+                    hhDst[(ks_x * 4 + e) * 32] = hh[e];
+                    if constexpr (PD >= 2) hlDst[(ks_x * 4 + e) * 32] = hl[e];
                 }
+                const size_t pbx = (size_t)ks_x * 2 * 32 + lane;
+                mma_w<PD>(xm[0], xmx[0], hh, hl, ldw<PD>(w2.WxT, pbx));
+                mma_w<PD>(xm[1], xmx[1], hh, hl, ldw<PD>(w2.WxT, pbx + 32));
+            }
         }
         e0 += __shfl_xor_sync(FULL, e0, 1); e0 += __shfl_xor_sync(FULL, e0, 2);
         e1 += __shfl_xor_sync(FULL, e1, 1); e1 += __shfl_xor_sync(FULL, e1, 2);
@@ -311,32 +317,20 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2s_k1(
             if (ia0 >= 0) Eml[ia0] = w.scale * e0;
             if (ia1 >= 0) Eml[ia1] = w.scale * e1;
         }
-    }
-    // xm = Hh Wx^T + bx[zt] (K = 64, N = 16)
-    {
-        float xm[2][4], xmx[2][4];
-        zero(xm);
-        zero(xmx);
-#pragma unroll
-        for (int ks = 0; ks < 4; ++ks) {
-            const size_t pb = (size_t)ks * 2 * 32 + lane;
-            mma_w<PD>(xm[0], xmx[0], hhh[ks], hhl[ks], ldw<PD>(w2.WxT, pb));
-            mma_w<PD>(xm[1], xmx[1], hhh[ks], hhl[ks], ldw<PD>(w2.WxT, pb + 32));
-        }
         fin(xm, xmx);
         const float* bx = w2.bx + zt * kCm;
 #pragma unroll
         for (int j = 0; j < 2; ++j) {
             const int c = 8 * j + 2 * t4;
             const float b0 = __ldg(bx + c), b1 = __ldg(bx + c + 1);
-            if (ia0 >= 0) *reinterpret_cast<float2*>(b.dXm + (size_t)ia0 * kCm + c) = make_float2(xm[j][0] + b0, xm[j][1] + b1);
-            if (ia1 >= 0) *reinterpret_cast<float2*>(b.dXm + (size_t)ia1 * kCm + c) = make_float2(xm[j][2] + b0, xm[j][3] + b1);
+            if (ia0 >= 0) *reinterpret_cast<float2*>(b.dXmMb + (size_t)ia0 * 32 + c) = make_float2(xm[j][0] + b0, xm[j][1] + b1);
+            if (ia1 >= 0) *reinterpret_cast<float2*>(b.dXmMb + (size_t)ia1 * 32 + c) = make_float2(xm[j][2] + b0, xm[j][3] + b1);
         }
     }
 }
 
-// ========================================================================= Kernel 2: B2-S gather + Head 2 fwd/bwd
-// 4 warps/block, shared sPhi (zero shuffles in inner loop, 2-edge software prefetch per half-warp).
+// ========================================================================= Kernel 2: B2-S TC gather + Head 2 fwd/bwd
+// 4 warps/block, 32-edge radial eval, tensor-core G2 = Phi^T @ Xm (m16n8k16, PE 3 exact).
 template <int PD>
 __global__ void __launch_bounds__(128) kt_b2s_k2(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2s w2,
@@ -346,8 +340,11 @@ __global__ void __launch_bounds__(128) kt_b2s_k2(
     const TcW& w = w2.l1;
     __shared__ float sW2[kNB * kCm];
     __shared__ float sM[4][16 * kCm];
-    __shared__ float sPhi[4][16][kNB];
-    __shared__ int sJ[4][16];
+    __shared__ __half sPhiH[4][32][kNB];
+    __shared__ __half sPhiL[4][32][kNB];
+    __shared__ __half sXmH[4][32][24];
+    __shared__ __half sXmL[4][32][24];
+    __shared__ int sJ[4][32];
     if (threadIdx.x < kNB * kCm) sW2[threadIdx.x] = __ldg(w2.W2 + threadIdx.x);
     __syncthreads();
 
@@ -355,7 +352,8 @@ __global__ void __launch_bounds__(128) kt_b2s_k2(
     const int tile = blockIdx.x * 4 + wid;
     if (tile >= ntile) return;
 
-    const int g8 = lane >> 2, t4 = lane & 3, hw = lane >> 4, k = lane & 15;
+    const int g8 = lane >> 2, t4 = lane & 3, mat = lane >> 3, r8 = lane & 7;
+    const int k4 = lane & 3, e8 = lane >> 2;
     const int zt = tz[tile];
     const int* ta = tatom + tile * 16;
     const float irc = 1.0f / w.rc;
@@ -369,11 +367,13 @@ __global__ void __launch_bounds__(128) kt_b2s_k2(
 
     for (int a = 0; a < 16; ++a) {
         const int c0 = __shfl_sync(FULL, my0, a), c1 = __shfl_sync(FULL, my1, a);
-        float g2[kNB];
-#pragma unroll
-        for (int n = 0; n < kNB; ++n) g2[n] = 0.0f;
-        for (int cc = c0; cc < c1; cc += 16) {
-            const int ne = min(16, c1 - cc);
+        float G2[2][4], G2x[2][4];
+        zero(G2);
+        zero(G2x);
+        for (int cc = c0; cc < c1; cc += 32) {
+            const int ne = min(32, c1 - cc);
+            const int nks = (ne + 15) >> 4;
+            const int ne16 = nks << 4;
             if (lane < ne) {
                 const float4 v = __ldg(vec4 + cc + lane);
                 sJ[wid][lane] = (int)(__float_as_uint(v.w) >> 3);
@@ -382,32 +382,60 @@ __global__ void __launch_bounds__(128) kt_b2s_k2(
                 float phi[kMaxNB];
                 radial_val_tc(r2 * ir, irc, w.warp, phi);
 #pragma unroll
-                for (int n = 0; n < kNB; ++n) sPhi[wid][lane][n] = phi[n];
+                for (int q = 0; q < kNB / 2; ++q) {
+                    uint32_t h, l;
+                    split<3>(phi[2 * q], phi[2 * q + 1], h, l);
+                    *reinterpret_cast<uint32_t*>(&sPhiH[wid][lane][2 * q]) = h;
+                    *reinterpret_cast<uint32_t*>(&sPhiL[wid][lane][2 * q]) = l;
+                }
+            } else if (lane < ne16) {
+                *reinterpret_cast<uint4*>(&sPhiH[wid][lane][0]) = make_uint4(0u, 0u, 0u, 0u);
+                *reinterpret_cast<uint4*>(&sPhiL[wid][lane][0]) = make_uint4(0u, 0u, 0u, 0u);
             }
             __syncwarp();
-            // 2 edges per half-warp in flight at once (4 coalesced 64-byte xm loads per warp)
-            for (int tb = 0; tb < ne; tb += 4) {
-                const int t0 = tb + hw, t1 = tb + 2 + hw;
-                const float x0 = t0 < ne ? __ldg(b.dXm + (size_t)sJ[wid][t0] * kCm + k) : 0.0f;
-                const float x1 = t1 < ne ? __ldg(b.dXm + (size_t)sJ[wid][t1] * kCm + k) : 0.0f;
-                if (t0 < ne) {
-#pragma unroll
-                    for (int n = 0; n < kNB; ++n) g2[n] += sPhi[wid][t0][n] * x0;
+            for (int eb = 0; eb < ne16; eb += 8) {
+                const int e = eb + e8;
+                if (e < ne) {
+                    const float4 xv = __ldg(reinterpret_cast<const float4*>(b.dXmMb + (size_t)sJ[wid][e] * 32) + k4);
+                    uint32_t h0, l0, h1, l1;
+                    split<3>(xv.x, xv.y, h0, l0);
+                    split<3>(xv.z, xv.w, h1, l1);
+                    *reinterpret_cast<uint2*>(&sXmH[wid][e][4 * k4]) = make_uint2(h0, h1);
+                    *reinterpret_cast<uint2*>(&sXmL[wid][e][4 * k4]) = make_uint2(l0, l1);
+                } else {
+                    *reinterpret_cast<uint2*>(&sXmH[wid][e][4 * k4]) = make_uint2(0u, 0u);
+                    *reinterpret_cast<uint2*>(&sXmL[wid][e][4 * k4]) = make_uint2(0u, 0u);
                 }
-                if (t1 < ne) {
-#pragma unroll
-                    for (int n = 0; n < kNB; ++n) g2[n] += sPhi[wid][t1][n] * x1;
-                }
+            }
+            __syncwarp();
+            for (int ks = 0; ks < nks; ++ks) {
+                uint32_t ah[4], al[4], bh[4], bl[4];
+                const int ea = 16 * ks + r8 + 8 * (mat >> 1);
+                ldsm4t(ah, &sPhiH[wid][ea][0]);
+                ldsm4t(al, &sPhiL[wid][ea][0]);
+                const int eb = 16 * ks + r8 + 8 * (mat & 1);
+                const int sb = 8 * (mat >> 1);
+                ldsm4t(bh, &sXmH[wid][eb][sb]);
+                ldsm4t(bl, &sXmL[wid][eb][sb]);
+                mma_p<3>(G2[0], G2x[0], ah, al, bh[0], bh[1], bl[0], bl[1]);
+                mma_p<3>(G2[1], G2x[1], ah, al, bh[2], bh[3], bl[2], bl[3]);
             }
             __syncwarp();
         }
-#pragma unroll
-        for (int n = 0; n < kNB; ++n) g2[n] += __shfl_xor_sync(FULL, g2[n], 16);
-        if (hw == 0) {
-            float mv = 0.0f;
-#pragma unroll
-            for (int n = 0; n < kNB; ++n) mv += sW2[n * kCm + k] * g2[n];
-            sm[a * kCm + k] = mv;
+        fin(G2, G2x);
+        float v0 = G2[0][0] * sW2[g8 * kCm + 2 * t4];
+        float v1 = G2[0][1] * sW2[g8 * kCm + 2 * t4 + 1];
+        float v2 = G2[1][0] * sW2[g8 * kCm + 8 + 2 * t4];
+        float v3 = G2[1][1] * sW2[g8 * kCm + 8 + 2 * t4 + 1];
+        v0 += __shfl_xor_sync(FULL, v0, 16); v0 += __shfl_xor_sync(FULL, v0, 8); v0 += __shfl_xor_sync(FULL, v0, 4);
+        v1 += __shfl_xor_sync(FULL, v1, 16); v1 += __shfl_xor_sync(FULL, v1, 8); v1 += __shfl_xor_sync(FULL, v1, 4);
+        v2 += __shfl_xor_sync(FULL, v2, 16); v2 += __shfl_xor_sync(FULL, v2, 8); v2 += __shfl_xor_sync(FULL, v2, 4);
+        v3 += __shfl_xor_sync(FULL, v3, 16); v3 += __shfl_xor_sync(FULL, v3, 8); v3 += __shfl_xor_sync(FULL, v3, 4);
+        if (g8 == 0) {
+            sm[a * kCm + 2 * t4] = v0;
+            sm[a * kCm + 2 * t4 + 1] = v1;
+            sm[a * kCm + 8 + 2 * t4] = v2;
+            sm[a * kCm + 8 + 2 * t4 + 1] = v3;
         }
     }
     __syncwarp();
@@ -514,15 +542,15 @@ __global__ void __launch_bounds__(128) kt_b2s_k2(
 #pragma unroll
         for (int j = 0; j < 2; ++j) {
             const int c = 8 * j + 2 * t4;
-            if (ia0 >= 0) *reinterpret_cast<float2*>(b.dMb + (size_t)ia0 * kCm + c) = make_float2(mb[j][0], mb[j][1]);
-            if (ia1 >= 0) *reinterpret_cast<float2*>(b.dMb + (size_t)ia1 * kCm + c) = make_float2(mb[j][2], mb[j][3]);
+            if (ia0 >= 0) *reinterpret_cast<float2*>(b.dXmMb + (size_t)ia0 * 32 + kCm + c) = make_float2(mb[j][0], mb[j][1]);
+            if (ia1 >= 0) *reinterpret_cast<float2*>(b.dXmMb + (size_t)ia1 * 32 + kCm + c) = make_float2(mb[j][2], mb[j][3]);
         }
     }
 }
 
-// ========================================================================= Kernel 2b: fused xmb gather + L2 radial forces
-// 1 warp per atom, 4 warps/block, small shared memory (~5.5 KB/block -> high occupancy).
-// Both dMb[j, k] and dXm[j, k] are 100% coalesced 64-byte loads per half-warp.
+// ========================================================================= Kernel 2b: high-occupancy float2 4-edge SIMT xmb + L2 forces
+// 1 warp per atom, 4 warps/block, 32-edge radial eval (all 32 lanes active), 4 edges/iter (8 threads/edge, float2 loads
+// of interleaved dXmMb [N][32] from one 128B L1 cache line), 3 shuffles per 4 edges, ~10.7 KB/block smem.
 template <int ASM>
 __global__ void __launch_bounds__(128) kt_b2s_k2b(
     int N, TcW2s w2, const int* __restrict__ row, const float4* __restrict__ vec4, TcB2sBufs b,
@@ -530,30 +558,32 @@ __global__ void __launch_bounds__(128) kt_b2s_k2b(
     constexpr unsigned FULL = 0xffffffffu;
     const TcW& w = w2.l1;
     __shared__ float sW2[kNB * kCm];
-    __shared__ float sPhi[4][16][kNB];
-    __shared__ float sDphi[4][16][kNB];
-    __shared__ float sU[4][16][3];
-    __shared__ int sJ[4][16];
+    __shared__ float sPhi[4][32][kNB];
+    __shared__ float sDphi[4][32][kNB];
+    __shared__ float sU[4][32][3];
+    __shared__ int sJ[4][32];
     if (threadIdx.x < kNB * kCm) sW2[threadIdx.x] = __ldg(w2.W2 + threadIdx.x);
     __syncthreads();
 
     const int lane = threadIdx.x & 31, wid = threadIdx.x >> 5;
     const int i = blockIdx.x * 4 + wid;
     if (i >= N) return;
-    const int hw = lane >> 4, k = lane & 15;
+    const int g4 = lane >> 3, k8 = lane & 7;
     const float irc = 1.0f / w.rc;
 
-    const float mb_i = __ldg(b.dMb + (size_t)i * kCm + k);
-    float g2b_i[kNB], g2[kNB];
+    const float2 mbi = __ldg(reinterpret_cast<const float2*>(b.dXmMb + (size_t)i * 32 + kCm) + k8);
+    float g2bx[kNB], g2by[kNB], g2x[kNB], g2y[kNB];
 #pragma unroll
     for (int n = 0; n < kNB; ++n) {
-        g2b_i[n] = sW2[n * kCm + k] * mb_i;
-        g2[n] = 0.0f;
+        g2bx[n] = sW2[n * kCm + 2 * k8] * mbi.x;
+        g2by[n] = sW2[n * kCm + 2 * k8 + 1] * mbi.y;
+        g2x[n] = 0.0f;
+        g2y[n] = 0.0f;
     }
     float rfx = 0.0f, rfy = 0.0f, rfz = 0.0f;
     const int c0 = __ldg(row + i), c1 = __ldg(row + i + 1);
-    for (int cc = c0; cc < c1; cc += 16) {
-        const int ne = min(16, c1 - cc);
+    for (int cc = c0; cc < c1; cc += 32) {
+        const int ne = min(32, c1 - cc);
         if (lane < ne) {
             const float4 v = __ldg(vec4 + cc + lane);
             sJ[wid][lane] = (int)(__float_as_uint(v.w) >> 3);
@@ -569,26 +599,30 @@ __global__ void __launch_bounds__(128) kt_b2s_k2b(
             }
         }
         __syncwarp();
-        for (int tb = 0; tb < ne; tb += 2) {
-            const int t = tb + hw;
+        for (int tb = 0; tb < ne; tb += 4) {
+            const int t = tb + g4;
             float dot = 0.0f;
             int j = 0;
             if (t < ne) {
                 j = sJ[wid][t];
-                const float mbv = __ldg(b.dMb + (size_t)j * kCm + k);
-                const float xmv = __ldg(b.dXm + (size_t)j * kCm + k);
+                const float* base = b.dXmMb + (size_t)j * 32;
+                const float2 xv = __ldg(reinterpret_cast<const float2*>(base) + k8);
+                const float2 mv = __ldg(reinterpret_cast<const float2*>(base + kCm) + k8);
+                float dx = 0.0f, dy = 0.0f;
 #pragma unroll
                 for (int n = 0; n < kNB; ++n) {
-                    g2[n] += sPhi[wid][t][n] * mbv;
-                    dot += g2b_i[n] * sDphi[wid][t][n];
+                    const float ph = sPhi[wid][t][n], dp = sDphi[wid][t][n];
+                    g2x[n] += ph * mv.x;
+                    g2y[n] += ph * mv.y;
+                    dx += g2bx[n] * dp;
+                    dy += g2by[n] * dp;
                 }
-                dot *= xmv;
+                dot = dx * xv.x + dy * xv.y;
             }
-            dot += __shfl_xor_sync(FULL, dot, 8);
             dot += __shfl_xor_sync(FULL, dot, 4);
             dot += __shfl_xor_sync(FULL, dot, 2);
             dot += __shfl_xor_sync(FULL, dot, 1);
-            if (k == 0 && t < ne) {
+            if (k8 == 0 && t < ne) {
                 const float fx = dot * sU[wid][t][0], fy = dot * sU[wid][t][1], fz = dot * sU[wid][t][2];
                 if constexpr (ASM == 0) {
                     const int e = cc + t;
@@ -603,17 +637,25 @@ __global__ void __launch_bounds__(128) kt_b2s_k2b(
         __syncwarp();
     }
 #pragma unroll
-    for (int n = 0; n < kNB; ++n) g2[n] += __shfl_xor_sync(FULL, g2[n], 16);
-    if (hw == 0) {
-        float xv = 0.0f;
+    for (int n = 0; n < kNB; ++n) {
+        g2x[n] += __shfl_xor_sync(FULL, g2x[n], 16);
+        g2x[n] += __shfl_xor_sync(FULL, g2x[n], 8);
+        g2y[n] += __shfl_xor_sync(FULL, g2y[n], 16);
+        g2y[n] += __shfl_xor_sync(FULL, g2y[n], 8);
+    }
+    if (g4 == 0) {
+        float vx = 0.0f, vy = 0.0f;
 #pragma unroll
-        for (int n = 0; n < kNB; ++n) xv += sW2[n * kCm + k] * g2[n];
-        b.dXmb[(size_t)i * kCm + k] = xv;
+        for (int n = 0; n < kNB; ++n) {
+            vx += sW2[n * kCm + 2 * k8] * g2x[n];
+            vy += sW2[n * kCm + 2 * k8 + 1] * g2y[n];
+        }
+        *reinterpret_cast<float2*>(b.dXmb + (size_t)i * kCm + 2 * k8) = make_float2(vx, vy);
     }
     if constexpr (ASM == 1) {
-        rfx += __shfl_xor_sync(FULL, rfx, 16);
-        rfy += __shfl_xor_sync(FULL, rfy, 16);
-        rfz += __shfl_xor_sync(FULL, rfz, 16);
+        rfx += __shfl_xor_sync(FULL, rfx, 16); rfx += __shfl_xor_sync(FULL, rfx, 8);
+        rfy += __shfl_xor_sync(FULL, rfy, 16); rfy += __shfl_xor_sync(FULL, rfy, 8);
+        rfz += __shfl_xor_sync(FULL, rfz, 16); rfz += __shfl_xor_sync(FULL, rfz, 8);
         if (lane == 0) {
             float* fi = F + 3 * i;
             atomicAdd(fi, -rfx); atomicAdd(fi + 1, -rfy); atomicAdd(fi + 2, -rfz);

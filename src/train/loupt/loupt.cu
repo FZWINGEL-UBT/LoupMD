@@ -1960,14 +1960,14 @@ static int run_bench(const Opts& o) {
             const size_t gh_n = (size_t)ntile * m.D.nlm * 16 * SNP;
             const int DT = Din / 8;
             Buf<__half> bGh, bGl;
-            Buf<float> bFeat, bF0, bSilud, bHb, bXm, bMb, bXmb;
+            Buf<float> bFeat, bF0, bSilud, bHb, bXmMb, bXmb;
             Buf<uint32_t> bHhh, bHhl;
             bGh.alloc(gh_n); bGl.alloc(gh_n);
             bFeat.alloc((size_t)ntile * DT * 4 * 32); bF0.alloc((size_t)ntile * 4 * 32);
             bSilud.alloc((size_t)ntile * 8 * 4 * 32); bHb.alloc((size_t)ntile * 8 * 4 * 32);
             bHhh.alloc((size_t)ntile * 4 * 4 * 32); bHhl.alloc((size_t)ntile * 4 * 4 * 32);
-            bXm.alloc((size_t)N * Cm); bMb.alloc((size_t)N * Cm); bXmb.alloc((size_t)N * Cm);
-            tc::TcB2sBufs bufs{bGh.p, bGl.p, bFeat.p, bF0.p, bSilud.p, bHhh.p, bHhl.p, bHb.p, bXm.p, bMb.p, bXmb.p};
+            bXmMb.alloc((size_t)N * 32); bXmb.alloc((size_t)N * Cm);
+            tc::TcB2sBufs bufs{bGh.p, bGl.p, bFeat.p, bF0.p, bSilud.p, bHhh.p, bHhl.p, bHb.p, bXmMb.p, bXmb.p};
 
             auto assemble = [&]() {
                 if (m.Ez) k_zsw_force<T><<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bdsw.p, m.Eml.p, m.g_e.p);

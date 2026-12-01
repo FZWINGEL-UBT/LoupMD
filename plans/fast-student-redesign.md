@@ -600,6 +600,18 @@ owner's +50% bar (water <= 34 vs `W0` 22.9, SrTiO3 <= 15 vs `S0d` 9.9).
 instruction-count bound. Moving `k2` (`Phi^T Xm`) and `k2b` (`Phi^T Mb` and `Xm B_i^T`) to 32-edge tensor-core
 `mma.sync` tiles + eliminating `k1` spills is v3.
 
+**B2-S v3 & v4** (rounds fz16–fz17, 1 December 2026, A100):
+- v3 (fz16): 32-edge tensor-core `k2` (`G2 = Phi^T Xm` via `m16n8k16`, `PE 3`) cut `k2` 9–14% on every shape
+  (244M vs 304M insts; water $r_c$ 4.5 `2.93 -> 2.58 ns`), while tensor-core `k2b` dropped occupancy (`52% -> 35%`,
+  80 regs) and stalled on serial staging + 32-lane atomic bursts (`5.79 -> 6.77 ns`).
+- v4 (fz17): keeps tensor-core `k2` and replaces `k2b` with a high-occupancy 32-edge `float2` 4-edges/iter SIMT
+  kernel (8 threads/edge, 3 shuffles/4 edges, 71 regs, 40.8% occ, 484M vs 734M insts) reading interleaved
+  `dXmMb[N][32]` (128 B = one L1 cache line per atom). A B A B vs v2 on water $r_c$ 4.5 (`PE 3 PD 2 ASM 1 nw4`):
+  **15.57 -> 14.76 ns** (-5.2%, `k2` 2.93 -> 2.63, `k2b` 5.79 -> 5.27). Full v4 table (`PE 3 PD 2 ASM 1`, best `nw`):
+  water $r_c$ 3.6 / 4.0 / 4.5 $l_{\max}$ 2 **9.32 / 10.78 / 14.75 ns** (9.6–10.3x faster than unfused), $r_c$ 4.0
+  $l_{\max}$ 1 **9.87 ns**; SrTiO3 $r_c$ 4.0 / 4.6 $l_{\max}$ 2 **14.90 / 17.57 ns** (`nw2`), $r_c$ 4.6 $l_{\max}$ 3
+  **24.18 ns** (`nw2`). Exact on every shape (`2.7e-6`–`2.0e-5` rel).
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
