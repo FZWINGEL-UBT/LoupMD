@@ -8,6 +8,7 @@
 //        --gradcheck  (float64 build): forces, stress and parameter gradients against central differences
 
 #include <cublas_v2.h>
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -29,9 +30,11 @@
 #include "loupt_host.hpp"
 #include "loupt_kernels.cuh"
 #include "loupt_fused.cuh"
+#ifndef LOUPT_NO_TC
 #include "loupt_tc.cuh"
 #include "loupt_tc_b2s.cuh"
 #include "loupt_tc_b2e.cuh"
+#endif
 #include "../lrsk/lrsk_full_soap.cuh"
 
 #define CK(x)                                                                                          \
@@ -99,6 +102,7 @@ void gemm<double>(cublasHandle_t h, bool tA, bool tB, int M, int N, int K, doubl
 struct Opts {
     double rc = 4.0, warp = 2.0, a0 = 0.05, kappa = 16.0;
     int nb = 8, L = 2, C = 32, K2 = 16, K3 = 0, H = 64, softnorm = 1;
+    int pblock = 0, pR = 16;
     int var = 0, Cm = 16, H2 = 32, C2 = 32, K2e = 16;
     double z_c = 10.0;
     std::string rs_pair;
@@ -322,6 +326,7 @@ struct Model {
     long ntot = 0;
     int iC1[4], iWp[4], iW1, ial, iu, iWx = -1, ibx = -1, iW2 = -1, iW3 = -1, ial2 = -1, iu2 = -1;
     int iC2[4] = {-1, -1, -1, -1}, iU2[4] = {-1, -1, -1, -1}, iV2[4] = {-1, -1, -1, -1};  // B2-E
+    int iWpi[3] = {-1, -1, -1}, iWpo[3] = {-1, -1, -1}, iWlin[3] = {-1, -1, -1};          // P-block
     Buf<T> p, g, ema, mm, vv, vmax, dir;
     Buf<T> mu, istd, istd2, e0z;
     // optimizer
@@ -346,6 +351,7 @@ struct Model {
     Buf<T> bsw, bez, bFz, bFref, bei, barms, bvec, bdsw, bE, bS, bvol, bw, bnat, bVz, bG;
     // per-atom work
     Buf<T> Gx[4], A[4], Ah[4], Ab[4], Ahb[4], PQ[4], PQb[4], Gxb[4];
+    Buf<T> Ap[4], Apb[4], PU[4], PUb[4], PB[4], PBb[4];  // P-block
     Buf<T> dG, Gd, qf, X, Xn, Xb, Xnb, Z1, Hh, Hb, Z1b, Eml;
     Buf<T> xm, xmb, G2, G2b, mvec, mb, In2, In2b, Z2, H2h, H2b, Z2b;
     Buf<T> Bb, Bd, G2e[4], G2eb[4], A2[4], A2b[4], PQ2[4], PQ2b[4];  // B2-E
@@ -381,6 +387,16 @@ struct Model {
         if (D.n3) { P.np[1] += 2 * D.K3; P.np[2] += 4 * D.K3; }
         const int ssn = S * S * o.nb;
         for (int l = 0; l <= o.L; ++l) iC1[l] = add("C1_" + std::to_string(l), ssn, o.C, 1);
+        if (o.pblock) {
+            if (o.L < 2) die("--pblock requires lmax >= 2");
+            if (o.pR <= 0) die("--pR must be positive");
+            const int nout[3] = {3, 2, 3};
+            for (int l = 0; l <= 2; ++l) {
+                iWpi[l] = add("Wpi_" + std::to_string(l), 2 * o.pR, o.C, 1);
+                iWpo[l] = add("Wpo_" + std::to_string(l), o.C, nout[l] * o.pR, 1);
+                iWlin[l] = add("Wlin_" + std::to_string(l), o.C, o.C, 1);
+            }
+        }
         for (int l = 1; l <= o.L; ++l) iWp[l] = add("Wp_" + std::to_string(l), P.np[l], o.C, 1);
         iW1 = add("W1", o.H, D.Din, 1);
         ial = add("alpha", S, o.H, 0);
@@ -417,6 +433,14 @@ struct Model {
             for (long k = 0; k < slots[idx].n; ++k) h[slots[idx].off + k] = (T)(sd * nd(rng));
         };
         for (int l = 0; l <= o.L; ++l) fill(iC1[l], 1.0 / std::sqrt((double)o.nb));
+        if (o.pblock) {
+            const int nout[3] = {3, 2, 3};
+            for (int l = 0; l <= 2; ++l) {
+                fill(iWpi[l], 1.0 / std::sqrt((double)o.C));
+                fill(iWpo[l], 0.1 / std::sqrt((double)(nout[l] * o.pR)));
+                fill(iWlin[l], 0.1 / std::sqrt((double)o.C));
+            }
+        }
         for (int l = 1; l <= o.L; ++l) fill(iWp[l], 1.0 / std::sqrt((double)o.C));
         fill(iW1, 1.0 / std::sqrt((double)D.Din));
         fill(iu, 1.0 / std::sqrt((double)o.H));
@@ -454,6 +478,17 @@ struct Model {
             Gx[l].alloc(r2 * ssn); Gxb[l].alloc(r2 * ssn);
             A[l].alloc(r2 * o.C); Ah[l].alloc(r2 * o.C); Ab[l].alloc(r2 * o.C); Ahb[l].alloc(r2 * o.C);
             if (l >= 1) { PQ[l].alloc(r2 * P.np[l]); PQb[l].alloc(r2 * P.np[l]); }
+        }
+        if (o.pblock) {
+            const int nout[3] = {3, 2, 3};
+            for (int l = 0; l <= o.L; ++l) {
+                const size_t r2 = dup * (size_t)R(l, N);
+                Ap[l].alloc(r2 * o.C); Apb[l].alloc(r2 * o.C);
+                if (l <= 2) {
+                    PU[l].alloc(r2 * 2 * o.pR); PUb[l].alloc(r2 * 2 * o.pR);
+                    PB[l].alloc(r2 * nout[l] * o.pR); PBb[l].alloc(r2 * nout[l] * o.pR);
+                }
+            }
         }
         const size_t gsz = (size_t)N * D.nlm * S * o.nb;
         dG.alloc(gsz); Gd.alloc(gsz); qf.alloc(4 * (size_t)N);
@@ -551,16 +586,64 @@ struct Model {
             gemm<T>(cb, false, false, r, o.C, ssn, (T)1, Gx[l].p + ofs * ssn, ssn, par(iC1[l]), o.C, (T)0, A[l].p + ofs * o.C, o.C);
         }
     }
+    // atom-centered equivariant moment-refinement P-block: Ah -> Ap (forward / tangent) and Apb -> Ahb (reverse / dual)
+    void pblock_fwd(bool tangent) {
+        if (!o.pblock) return;
+        const int nout[3] = {3, 2, 3};
+        for (int l = 0; l <= 2; ++l) {
+            const int r = R(l, N);
+            const size_t ofs = tangent ? (size_t)r : 0;
+            gemm<T>(cb, false, true, r, 2 * o.pR, o.C, (T)1, Ah[l].p + ofs * o.C, o.C, par(iWpi[l]), o.C, (T)0,
+                    PU[l].p + ofs * 2 * o.pR, 2 * o.pR);
+        }
+        k_pblock_bilin_fwd<T><<<nblk((long)N * o.pR), 256, 0, st>>>(N, o.pR, lp(PU), lp(PB), tangent ? 1 : 0);
+        for (int l = 0; l <= 2; ++l) {
+            const int r = R(l, N), nb_l = nout[l] * o.pR;
+            const size_t ofs = tangent ? (size_t)r : 0;
+            CK(cudaMemcpyAsync(Ap[l].p + ofs * o.C, Ah[l].p + ofs * o.C, (size_t)r * o.C * sizeof(T), cudaMemcpyDeviceToDevice, st));
+            gemm<T>(cb, false, true, r, o.C, o.C, (T)1, Ah[l].p + ofs * o.C, o.C, par(iWlin[l]), o.C, (T)1, Ap[l].p + ofs * o.C, o.C);
+            gemm<T>(cb, false, true, r, o.C, nb_l, (T)1, PB[l].p + ofs * nb_l, nb_l, par(iWpo[l]), nb_l, (T)1, Ap[l].p + ofs * o.C, o.C);
+        }
+        if (o.L == 3) {
+            const int r = R(3, N);
+            const size_t ofs = tangent ? (size_t)r : 0;
+            CK(cudaMemcpyAsync(Ap[3].p + ofs * o.C, Ah[3].p + ofs * o.C, (size_t)r * o.C * sizeof(T), cudaMemcpyDeviceToDevice, st));
+        }
+    }
+    void pblock_bwd(bool dual) {
+        if (!o.pblock) return;
+        const int nout[3] = {3, 2, 3};
+        for (int l = 0; l <= 2; ++l) {
+            const int r = (dual ? 2 : 1) * R(l, N), nb_l = nout[l] * o.pR;
+            CK(cudaMemcpyAsync(Ahb[l].p, Apb[l].p, (size_t)r * o.C * sizeof(T), cudaMemcpyDeviceToDevice, st));
+            gemm<T>(cb, false, false, r, o.C, o.C, (T)1, Apb[l].p, o.C, par(iWlin[l]), o.C, (T)1, Ahb[l].p, o.C);
+            if (dual) gemm<T>(cb, true, false, o.C, o.C, r, (T)1, Apb[l].p, o.C, Ah[l].p, o.C, (T)1, grd(iWlin[l]), o.C);
+            gemm<T>(cb, false, false, r, nb_l, o.C, (T)1, Apb[l].p, o.C, par(iWpo[l]), nb_l, (T)0, PBb[l].p, nb_l);
+            if (dual) gemm<T>(cb, true, false, o.C, nb_l, r, (T)1, Apb[l].p, o.C, PB[l].p, nb_l, (T)1, grd(iWpo[l]), nb_l);
+        }
+        k_pblock_bilin_bwd<T><<<nblk((long)N * o.pR), 256, 0, st>>>(N, o.pR, lp(PU), lp(PBb), lp(PUb), dual ? 1 : 0);
+        for (int l = 0; l <= 2; ++l) {
+            const int r = (dual ? 2 : 1) * R(l, N);
+            gemm<T>(cb, false, false, r, o.C, 2 * o.pR, (T)1, PUb[l].p, 2 * o.pR, par(iWpi[l]), o.C, (T)1, Ahb[l].p, o.C);
+            if (dual) gemm<T>(cb, true, false, 2 * o.pR, o.C, r, (T)1, PUb[l].p, 2 * o.pR, Ah[l].p, o.C, (T)1, grd(iWpi[l]), o.C);
+        }
+        if (o.L == 3) {
+            const int r = (dual ? 2 : 1) * R(3, N);
+            CK(cudaMemcpyAsync(Ahb[3].p, Apb[3].p, (size_t)r * o.C * sizeof(T), cudaMemcpyDeviceToDevice, st));
+        }
+    }
     // from A to h (both halves if tangent: the elementwise kernels recompute the primal rows, the GEMMs run the tangent rows)
     void l1_rest(bool tangent, int upto = 99) {
         k_softnorm_fwd<T><<<nblk((long)N * 32), 256, 0, st>>>(N, D, o.softnorm, c0(), Ksn(), lp(A), lp(Ah), qf.p, tangent ? 1 : 0);
         if (upto <= 0) return;
+        pblock_fwd(tangent);
+        Buf<T>* Aeff = o.pblock ? Ap : Ah;
         for (int l = 1; l <= o.L; ++l) {
             const int r = R(l, N);
             const size_t ofs = tangent ? (size_t)r : 0;
-            gemm<T>(cb, false, true, r, P.np[l], o.C, (T)1, Ah[l].p + ofs * o.C, o.C, par(iWp[l]), o.C, (T)0, PQ[l].p + ofs * P.np[l], P.np[l]);
+            gemm<T>(cb, false, true, r, P.np[l], o.C, (T)1, Aeff[l].p + ofs * o.C, o.C, par(iWp[l]), o.C, (T)0, PQ[l].p + ofs * P.np[l], P.np[l]);
         }
-        k_feat_fwd<T><<<nblk((long)N * D.Din * (tangent ? 2 : 1)), 256, 0, st>>>(N, D, P, lp(Ah), lp(PQ), X.p, tangent ? 1 : 0);
+        k_feat_fwd<T><<<nblk((long)N * D.Din * (tangent ? 2 : 1)), 256, 0, st>>>(N, D, P, lp(Aeff), lp(PQ), X.p, tangent ? 1 : 0);
         if (upto <= 1) return;
         k_norm<T><<<nblk((long)N * D.Din * (tangent ? 2 : 1)), 256, 0, st>>>(N, tangent ? 2L * N : (long)N, D.Din, X.p, mu.p, istd.p, Xn.p, 0);
         const size_t ofs = tangent ? (size_t)N : 0;
@@ -590,9 +673,10 @@ struct Model {
                 const size_t ol = tangent ? (size_t)r : 0;
                 gemm<T>(cb, false, false, r, o.C2, ne, (T)1, G2e[l].p + ol * ne, ne, par(iC2[l]), o.C2, (T)0, A2[l].p + ol * o.C2, o.C2);
                 if (l >= 1) {
+                    Buf<T>* Aeff = o.pblock ? Ap : Ah;
                     gemm<T>(cb, false, true, r, K2e, o.C2, (T)1, A2[l].p + ol * o.C2, o.C2, par(iU2[l]), o.C2, (T)0,
                             PQ2[l].p + ol * 2 * K2e, 2 * K2e);
-                    gemm<T>(cb, false, true, r, K2e, o.C, (T)1, Ah[l].p + ol * o.C, o.C, par(iV2[l]), o.C, (T)0,
+                    gemm<T>(cb, false, true, r, K2e, o.C, (T)1, Aeff[l].p + ol * o.C, o.C, par(iV2[l]), o.C, (T)0,
                             PQ2[l].p + ol * 2 * K2e + K2e, 2 * K2e);
                 }
             }
@@ -629,9 +713,10 @@ struct Model {
         k_f2_bwd<T><<<nblk((long)N * D.D2f), 256, 0, st>>>(N, D, lp(PQ2), mb.p, lp(PQ2b), lp(A2b), dual ? 1 : 0);
         for (int l = 1; l <= o.L; ++l) {
             const int r = (dual ? 2 : 1) * R(l, N);
+            Buf<T>* Aeff = o.pblock ? Ap : Ah;
             if (dual) {
                 gemm<T>(cb, true, false, K2e, o.C2, r, (T)1, PQ2b[l].p, 2 * K2e, A2[l].p, o.C2, (T)1, grd(iU2[l]), o.C2);
-                gemm<T>(cb, true, false, K2e, o.C, r, (T)1, PQ2b[l].p + K2e, 2 * K2e, Ah[l].p, o.C, (T)1, grd(iV2[l]), o.C);
+                gemm<T>(cb, true, false, K2e, o.C, r, (T)1, PQ2b[l].p + K2e, 2 * K2e, Aeff[l].p, o.C, (T)1, grd(iV2[l]), o.C);
             }
             gemm<T>(cb, false, false, r, o.C2, K2e, (T)1, PQ2b[l].p, 2 * K2e, par(iU2[l]), o.C2, (T)0, A2b[l].p, o.C2);
         }
@@ -641,13 +726,14 @@ struct Model {
             gemm<T>(cb, false, true, r, ne, o.C2, (T)1, A2b[l].p, o.C2, par(iC2[l]), o.C2, (T)0, G2eb[l].p, ne);
         }
     }
-    // B2-E's share of layer 1's Ahb (the V2 projections), after layer 1's own Ahb GEMMs
+    // B2-E's share of layer 1's Ahb/Apb (the V2 projections), after layer 1's own Ahb/Apb GEMMs
     void l2e_add_Ahb(bool dual) {
         if (o.var != 2) return;
         const int K2e = o.K2e;
+        Buf<T>* Aeffb = o.pblock ? Apb : Ahb;
         for (int l = 1; l <= o.L; ++l) {
             const int r = (dual ? 2 : 1) * R(l, N);
-            gemm<T>(cb, false, false, r, o.C, K2e, (T)1, PQ2b[l].p + K2e, 2 * K2e, par(iV2[l]), o.C, (T)1, Ahb[l].p, o.C);
+            gemm<T>(cb, false, false, r, o.C, K2e, (T)1, PQ2b[l].p + K2e, 2 * K2e, par(iV2[l]), o.C, (T)1, Aeffb[l].p, o.C);
         }
     }
     void forward() {
@@ -679,10 +765,12 @@ struct Model {
         k_silu_bwd<T><<<nblk((long)N * o.H), 256, 0, st>>>(N, o.H, Z1.p, Hb.p, Z1b.p, 0);
         gemm<T>(cb, false, false, N, D.Din, o.H, (T)1, Z1b.p, o.H, par(iW1), D.Din, (T)0, Xnb.p, D.Din);
         k_norm<T><<<nblk((long)N * D.Din), 256, 0, st>>>(N, N, D.Din, Xnb.p, mu.p, istd.p, Xb.p, 1);
-        k_feat_bwd<T><<<nblk((long)N * D.Din), 256, 0, st>>>(N, D, P, lp(PQ), Xb.p, lp(PQb), lp(Ahb), 0);
+        Buf<T>* Aeffb = o.pblock ? Apb : Ahb;
+        k_feat_bwd<T><<<nblk((long)N * D.Din), 256, 0, st>>>(N, D, P, lp(PQ), Xb.p, lp(PQb), lp(Aeffb), 0);
         for (int l = 1; l <= o.L; ++l)
-            gemm<T>(cb, false, false, R(l, N), o.C, P.np[l], (T)1, PQb[l].p, P.np[l], par(iWp[l]), o.C, (T)0, Ahb[l].p, o.C);
+            gemm<T>(cb, false, false, R(l, N), o.C, P.np[l], (T)1, PQb[l].p, P.np[l], par(iWp[l]), o.C, (T)0, Aeffb[l].p, o.C);
         l2e_add_Ahb(false);
+        pblock_bwd(false);
         k_softnorm_bwd<T><<<nblk((long)N * 32), 256, 0, st>>>(N, D, o.softnorm, c0(), Ksn(), lp(A), lp(Ahb), lp(Ab), qf.p, 0);
         for (int l = 0; l <= o.L; ++l) {
             const int r = R(l, N);
@@ -755,13 +843,16 @@ struct Model {
         gemm<T>(cb, true, false, o.H, D.Din, n2, (T)1, Z1b.p, o.H, Xn.p, D.Din, (T)1, grd(iW1), D.Din);
         gemm<T>(cb, false, false, n2, D.Din, o.H, (T)1, Z1b.p, o.H, par(iW1), D.Din, (T)0, Xnb.p, D.Din);
         k_norm<T><<<nblk((long)n2 * D.Din), 256, 0, st>>>(n2, n2, D.Din, Xnb.p, mu.p, istd.p, Xb.p, 1);
-        k_feat_bwd<T><<<nblk((long)N * D.Din), 256, 0, st>>>(N, D, P, lp(PQ), Xb.p, lp(PQb), lp(Ahb), 1);
+        Buf<T>* Aeff = o.pblock ? Ap : Ah;
+        Buf<T>* Aeffb = o.pblock ? Apb : Ahb;
+        k_feat_bwd<T><<<nblk((long)N * D.Din), 256, 0, st>>>(N, D, P, lp(PQ), Xb.p, lp(PQb), lp(Aeffb), 1);
         for (int l = 1; l <= o.L; ++l) {
             const int r2 = 2 * R(l, N);
-            gemm<T>(cb, true, false, P.np[l], o.C, r2, (T)1, PQb[l].p, P.np[l], Ah[l].p, o.C, (T)1, grd(iWp[l]), o.C);
-            gemm<T>(cb, false, false, r2, o.C, P.np[l], (T)1, PQb[l].p, P.np[l], par(iWp[l]), o.C, (T)0, Ahb[l].p, o.C);
+            gemm<T>(cb, true, false, P.np[l], o.C, r2, (T)1, PQb[l].p, P.np[l], Aeff[l].p, o.C, (T)1, grd(iWp[l]), o.C);
+            gemm<T>(cb, false, false, r2, o.C, P.np[l], (T)1, PQb[l].p, P.np[l], par(iWp[l]), o.C, (T)0, Aeffb[l].p, o.C);
         }
         l2e_add_Ahb(true);
+        pblock_bwd(true);
         k_softnorm_bwd<T><<<nblk((long)N * 32), 256, 0, st>>>(N, D, o.softnorm, c0(), Ksn(), lp(A), lp(Ahb), lp(Ab), qf.p, 1);
         for (int l = 0; l <= o.L; ++l) {
             const int r2 = 2 * R(l, N);
@@ -985,6 +1076,8 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--K2") o.K2 = std::atoi(need(i));
         else if (a == "--K3") o.K3 = std::atoi(need(i));
         else if (a == "--H") o.H = std::atoi(need(i));
+        else if (a == "--pblock") o.pblock = std::atoi(need(i));
+        else if (a == "--pR") o.pR = std::atoi(need(i));
         else if (a == "--layer2") { const std::string v = need(i); o.var = (v == "S") ? 1 : (v == "E" ? 2 : 0); }
         else if (a == "--Cm") o.Cm = std::atoi(need(i));
         else if (a == "--H2") o.H2 = std::atoi(need(i));
@@ -1301,7 +1394,7 @@ static int run_gradcheck(const Opts& o0) {
 // of the given shape: per step G from the edge vectors, the forward, the force and virial reverse. Edge vectors and
 // the list are fixed (no positions, no rebuild, no ZBL pairs), so this is the model part of an MD step. A check first:
 // the repeated system's energy per replica and replica 0's forces against the frame's own.
-#ifndef LOUPT_F64
+#if !defined(LOUPT_F64) && !defined(LOUPT_NO_TC)
 // tensor-core fused pass (loupt_tc.cuh): one launch of kt_l1 for a shape. NWQ warps per block asked for (fewer where
 // the block's shared memory would pass 160 KB); returns the shared memory per block. PE / PD: precision of the edge /
 // dense products; ASM 1: forces assembled in the kernel (atomics into F; snd = senders), ASM 0: g_e written to g.
@@ -1617,7 +1710,7 @@ static int run_bench(const Opts& o) {
         f_ns = med(ftot) * ns; f_k = med(fk) * ns;
         std::printf("fused force pass: %.3f ns/atom-step (fused kernel %.3f, assemble + reduce %.3f); %zu steps\n", f_ns, f_k, f_ns - f_k,
                     ftot.size());
-#ifndef LOUPT_F64
+#if !defined(LOUPT_F64) && !defined(LOUPT_NO_TC)
         // tensor-core fused pass (kt_l1), shapes nb 8, C 32, K2 16, H 64, no nu3. Variants (PE, PD): (3, 3) on the
         // weights as trained; (3, 2) on weights rounded to FP16 numbers (W1 as W1 istd), against the unfused pass on
         // the same rounded weights; (1, 1) single products, a speed reference only.
@@ -1838,7 +1931,7 @@ static int run_bench(const Opts& o) {
         }
 #endif
     } else if (o.var == 1) {
-#ifndef LOUPT_F64
+#if !defined(LOUPT_F64) && !defined(LOUPT_NO_TC)
         const int SN = m.S * o.nb, C = o.C, H = o.H, Din = m.D.Din, Cm = o.Cm, H2 = o.H2, W = H + Cm, K3 = m.D.K3;
         bool tc_ok = o.nb == 8 && C == 32 && o.K2 == 16 && H == 64 && (K3 == 0 || K3 == 8) && Cm == 16 && H2 == 32 &&
                      tc_b2s_pick(o.L, m.S, K3, 3, 2, 1, 4) != nullptr;
@@ -2112,7 +2205,7 @@ static int run_bench(const Opts& o) {
 #endif
     } else if (o.var == 2 && !o.K3 && o.nb == 8 && o.C == 32 && o.K2 == 16 && o.H == 64 && o.Cm == 16 && o.C2 == 32 && o.K2e == 16 &&
                o.H2 == 32 && o.L >= 1 && o.L <= 3 && m.S >= 2 && m.S <= 3) {
-#ifndef LOUPT_F64
+#if !defined(LOUPT_F64) && !defined(LOUPT_NO_TC)
         m.forward(); m.reverse_forces();
         CK(cudaStreamSynchronize(m.st));
         {
@@ -2496,9 +2589,9 @@ int main(int argc, char** argv) {
         std::fclose(fp);
         std::printf("  loaded %s (%ld params)\n", o.load.c_str(), m.ntot);
     }
-    std::printf("  model: rc %.2f nb %d lmax %d C %d K2 %d K3 %d H %d layer2 %s (Cm %d H2 %d); params %ld; avg edges/atom %.2f; "
+    std::printf("  model: rc %.2f nb %d lmax %d C %d K2 %d K3 %d H %d pblock %d(R%d) layer2 %s (Cm %d H2 %d); params %ld; avg edges/atom %.2f; "
                 "sigma0 %.4g; prep %.1f s\n",
-                o.rc, o.nb, o.L, o.C, o.K2, m.D.K3, o.H, o.var == 1 ? "S" : (o.var == 2 ? "E" : "none"), o.Cm, o.H2, m.ntot,
+                o.rc, o.nb, o.L, o.C, o.K2, m.D.K3, o.H, o.pblock, o.pR, o.var == 1 ? "S" : (o.var == 2 ? "E" : "none"), o.Cm, o.H2, m.ntot,
                 (double)dtr.Ne / dtr.Na, (double)m.sigma0, secs(t0));
     // optimizer, as the FastLR-SK driver (tools/dev/lrsk_experiments/lrsk_full_trainer.py)
     const int bs = o.bs;
@@ -2677,8 +2770,8 @@ int main(int argc, char** argv) {
         std::vector<T> hp, hmu, his, his2;
         m.p.down(hp, m.ntot); m.mu.down(hmu, m.D.Din); m.istd.down(his, m.D.Din);
         if (m.D.D2f) m.istd2.down(his2, m.D.D2f);
-        std::fprintf(fp, "LOUPT1\nrc %.17g\nwarp %.17g\na0 %.17g\nkappa %.17g\nsoftnorm %d\nnb %d\nlmax %d\nC %d\nK2 %d\nK3 %d\nH %d\n", o.rc,
-                     o.warp, o.a0, o.kappa, o.softnorm, o.nb, o.L, o.C, o.K2, m.D.K3, o.H);
+        std::fprintf(fp, "LOUPT1\nrc %.17g\nwarp %.17g\na0 %.17g\nkappa %.17g\nsoftnorm %d\nnb %d\nlmax %d\nC %d\nK2 %d\nK3 %d\nH %d\npblock %d\npR %d\n", o.rc,
+                     o.warp, o.a0, o.kappa, o.softnorm, o.nb, o.L, o.C, o.K2, m.D.K3, o.H, o.pblock, o.pR);
         std::fprintf(fp, "layer2 %d\nCm %d\nH2 %d\nC2 %d\nK2e %d\nscale %.17g\nsigma0 %.17g\nz_c %.17g\nzbl %d\n", o.var, o.Cm, o.H2, o.C2,
                      o.K2e, (double)m.scale, (double)m.sigma0, o.z_c, o.zbl);
         std::fprintf(fp, "species");

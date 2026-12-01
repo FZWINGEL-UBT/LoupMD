@@ -1420,4 +1420,219 @@ __global__ void k_fill(long n, T v, T* __restrict__ p) {
     if (t < n) p[t] = v;
 }
 
+// ============================================================================== atom-centered equivariant P-block (L >= 2)
+// Bilinear O(3)-equivariant couplings on projected moments PU[l] ([N*(2l+1), 2*PR], left u = 0..PR-1, right v = PR..2*PR-1)
+// producing PB[0] ([N, 3*PR]: 0x0->0, 1x1->0, 2x2->0), PB[1] ([3N, 2*PR]: 0x1->1, 1x2->1),
+//           PB[2] ([5N, 3*PR]: 0x2->2, 1x1->2, 2x2->2).
+template <typename T>
+__device__ __forceinline__ void pblock_bilin_eval(T u0, T v0, const T* u1, const T* v1, const T* u2, const T* v2,
+                                                  T& z00, T& z110, T& z220, T* z01, T* z121, T* z02, T* z112, T* z222) {
+    z00 += u0 * v0;
+    for (int m = 0; m < 3; ++m) z110 += u1[m] * v1[m];
+    for (int m = 0; m < 5; ++m) z220 += u2[m] * v2[m];
+    for (int m = 0; m < 3; ++m) z01[m] += u0 * v1[m];
+    T Mu[9], Mv[9], G[9], q[5];
+    l2mat<T>(u2, 1, Mu);
+    l2mat<T>(v2, 1, Mv);
+    for (int a = 0; a < 3; ++a)
+        z121[a] += Mv[3 * a] * u1[0] + Mv[3 * a + 1] * u1[1] + Mv[3 * a + 2] * u1[2];
+    for (int m = 0; m < 5; ++m) z02[m] += u0 * v2[m];
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) G[3 * a + b] = u1[a] * v1[b];
+    l2adj<T>(G, q);
+    for (int m = 0; m < 5; ++m) z112[m] += q[m];
+    mm3<T>(Mu, Mv, G);
+    l2adj<T>(G, q);
+    for (int m = 0; m < 5; ++m) z222[m] += q[m];
+}
+
+template <typename T>
+__device__ __forceinline__ void pblock_bilin_adj(T z00, T z110, T z220, const T* z01, const T* z121, const T* z02, const T* z112,
+                                                 const T* z222, T u0, T v0, const T* u1, const T* v1, const T* u2, const T* v2,
+                                                 T& u0b, T& v0b, T* u1b, T* v1b, T* u2b, T* v2b) {
+    // 0x0 -> 0
+    u0b += z00 * v0;
+    v0b += z00 * u0;
+    // 1x1 -> 0
+    for (int m = 0; m < 3; ++m) { u1b[m] += z110 * v1[m]; v1b[m] += z110 * u1[m]; }
+    // 2x2 -> 0
+    for (int m = 0; m < 5; ++m) { u2b[m] += z220 * v2[m]; v2b[m] += z220 * u2[m]; }
+    // 0x1 -> 1
+    for (int m = 0; m < 3; ++m) { u0b += z01[m] * v1[m]; v1b[m] += u0 * z01[m]; }
+    // 0x2 -> 2
+    for (int m = 0; m < 5; ++m) { u0b += z02[m] * v2[m]; v2b[m] += u0 * z02[m]; }
+    // 1x2 -> 1: z121 = Mv u1
+    T Mu[9], Mv[9], Mz[9], G[9], q[5];
+    l2mat<T>(u2, 1, Mu);
+    l2mat<T>(v2, 1, Mv);
+    for (int a = 0; a < 3; ++a)
+        u1b[a] += Mv[3 * a] * z121[0] + Mv[3 * a + 1] * z121[1] + Mv[3 * a + 2] * z121[2];
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) G[3 * a + b] = z121[a] * u1[b];
+    l2adj<T>(G, q);
+    for (int m = 0; m < 5; ++m) v2b[m] += q[m];
+    // 1x1 -> 2: z112 = l2adj(u1 v1^T)
+    l2mat<T>(z112, 1, Mz);
+    for (int a = 0; a < 3; ++a) {
+        u1b[a] += Mz[3 * a] * v1[0] + Mz[3 * a + 1] * v1[1] + Mz[3 * a + 2] * v1[2];
+        v1b[a] += Mz[3 * a] * u1[0] + Mz[3 * a + 1] * u1[1] + Mz[3 * a + 2] * u1[2];
+    }
+    // 2x2 -> 2: z222 = l2adj(Mu Mv)
+    l2mat<T>(z222, 1, Mz);
+    mm3<T>(Mz, Mv, G);
+    l2adj<T>(G, q);
+    for (int m = 0; m < 5; ++m) u2b[m] += q[m];
+    mm3<T>(Mu, Mz, G);
+    l2adj<T>(G, q);
+    for (int m = 0; m < 5; ++m) v2b[m] += q[m];
+}
+
+template <typename T>
+__global__ void k_pblock_bilin_fwd(int N, int PR, LPtr PU, LPtr PB, int tangent) {
+    const long t = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= (long)N * PR) return;
+    const int i = (int)(t / PR), r = (int)(t % PR), st = 2 * PR;
+    const T* U0 = (const T*)PU.p[0];
+    const T* U1 = (const T*)PU.p[1];
+    const T* U2 = (const T*)PU.p[2];
+    T u0 = U0[(size_t)i * st + r], v0 = U0[(size_t)i * st + PR + r];
+    T u1[3], v1[3], u2[5], v2[5];
+    for (int m = 0; m < 3; ++m) {
+        u1[m] = U1[((size_t)i * 3 + m) * st + r];
+        v1[m] = U1[((size_t)i * 3 + m) * st + PR + r];
+    }
+    for (int m = 0; m < 5; ++m) {
+        u2[m] = U2[((size_t)i * 5 + m) * st + r];
+        v2[m] = U2[((size_t)i * 5 + m) * st + PR + r];
+    }
+    T z00 = (T)0, z110 = (T)0, z220 = (T)0;
+    T z01[3] = {}, z121[3] = {}, z02[5] = {}, z112[5] = {}, z222[5] = {};
+    if (!tangent) {
+        pblock_bilin_eval<T>(u0, v0, u1, v1, u2, v2, z00, z110, z220, z01, z121, z02, z112, z222);
+    } else {
+        const size_t d0 = (size_t)N * st, d1 = (size_t)N * 3 * st, d2 = (size_t)N * 5 * st;
+        T du0 = U0[d0 + (size_t)i * st + r], dv0 = U0[d0 + (size_t)i * st + PR + r];
+        T du1[3], dv1[3], du2[5], dv2[5];
+        for (int m = 0; m < 3; ++m) {
+            du1[m] = U1[d1 + ((size_t)i * 3 + m) * st + r];
+            dv1[m] = U1[d1 + ((size_t)i * 3 + m) * st + PR + r];
+        }
+        for (int m = 0; m < 5; ++m) {
+            du2[m] = U2[d2 + ((size_t)i * 5 + m) * st + r];
+            dv2[m] = U2[d2 + ((size_t)i * 5 + m) * st + PR + r];
+        }
+        pblock_bilin_eval<T>(du0, v0, du1, v1, du2, v2, z00, z110, z220, z01, z121, z02, z112, z222);
+        pblock_bilin_eval<T>(u0, dv0, u1, dv1, u2, dv2, z00, z110, z220, z01, z121, z02, z112, z222);
+    }
+    T* B0 = (T*)PB.p[0];
+    T* B1 = (T*)PB.p[1];
+    T* B2 = (T*)PB.p[2];
+    const size_t io = (size_t)(tangent ? N : 0) + (size_t)i;
+    B0[io * (3 * PR) + r] = z00;
+    B0[io * (3 * PR) + PR + r] = z110;
+    B0[io * (3 * PR) + 2 * PR + r] = z220;
+    for (int m = 0; m < 3; ++m) {
+        B1[(io * 3 + m) * (2 * PR) + r] = z01[m];
+        B1[(io * 3 + m) * (2 * PR) + PR + r] = z121[m];
+    }
+    for (int m = 0; m < 5; ++m) {
+        B2[(io * 5 + m) * (3 * PR) + r] = z02[m];
+        B2[(io * 5 + m) * (3 * PR) + PR + r] = z112[m];
+        B2[(io * 5 + m) * (3 * PR) + 2 * PR + r] = z222[m];
+    }
+}
+
+template <typename T>
+__global__ void k_pblock_bilin_bwd(int N, int PR, LPtr PU, LPtr PBb, LPtr PUb, int dual) {
+    const long t = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= (long)N * PR) return;
+    const int i = (int)(t / PR), r = (int)(t % PR), st = 2 * PR;
+    const T* U0 = (const T*)PU.p[0];
+    const T* U1 = (const T*)PU.p[1];
+    const T* U2 = (const T*)PU.p[2];
+    const T* Bb0 = (const T*)PBb.p[0];
+    const T* Bb1 = (const T*)PBb.p[1];
+    const T* Bb2 = (const T*)PBb.p[2];
+    T u0 = U0[(size_t)i * st + r], v0 = U0[(size_t)i * st + PR + r];
+    T u1[3], v1[3], u2[5], v2[5];
+    for (int m = 0; m < 3; ++m) {
+        u1[m] = U1[((size_t)i * 3 + m) * st + r];
+        v1[m] = U1[((size_t)i * 3 + m) * st + PR + r];
+    }
+    for (int m = 0; m < 5; ++m) {
+        u2[m] = U2[((size_t)i * 5 + m) * st + r];
+        v2[m] = U2[((size_t)i * 5 + m) * st + PR + r];
+    }
+    T z00 = Bb0[(size_t)i * (3 * PR) + r];
+    T z110 = Bb0[(size_t)i * (3 * PR) + PR + r];
+    T z220 = Bb0[(size_t)i * (3 * PR) + 2 * PR + r];
+    T z01[3], z121[3], z02[5], z112[5], z222[5];
+    for (int m = 0; m < 3; ++m) {
+        z01[m] = Bb1[((size_t)i * 3 + m) * (2 * PR) + r];
+        z121[m] = Bb1[((size_t)i * 3 + m) * (2 * PR) + PR + r];
+    }
+    for (int m = 0; m < 5; ++m) {
+        z02[m] = Bb2[((size_t)i * 5 + m) * (3 * PR) + r];
+        z112[m] = Bb2[((size_t)i * 5 + m) * (3 * PR) + PR + r];
+        z222[m] = Bb2[((size_t)i * 5 + m) * (3 * PR) + 2 * PR + r];
+    }
+    T u0b = (T)0, v0b = (T)0, u1b[3] = {}, v1b[3] = {}, u2b[5] = {}, v2b[5] = {};
+    pblock_bilin_adj<T>(z00, z110, z220, z01, z121, z02, z112, z222, u0, v0, u1, v1, u2, v2, u0b, v0b, u1b, v1b, u2b, v2b);
+    T* Ub0 = (T*)PUb.p[0];
+    T* Ub1 = (T*)PUb.p[1];
+    T* Ub2 = (T*)PUb.p[2];
+    if (dual) {
+        const size_t d0 = (size_t)N * st, d1 = (size_t)N * 3 * st, d2 = (size_t)N * 5 * st;
+        const size_t io = (size_t)N + (size_t)i;
+        T du0 = U0[d0 + (size_t)i * st + r], dv0 = U0[d0 + (size_t)i * st + PR + r];
+        T du1[3], dv1[3], du2[5], dv2[5];
+        for (int m = 0; m < 3; ++m) {
+            du1[m] = U1[d1 + ((size_t)i * 3 + m) * st + r];
+            dv1[m] = U1[d1 + ((size_t)i * 3 + m) * st + PR + r];
+        }
+        for (int m = 0; m < 5; ++m) {
+            du2[m] = U2[d2 + ((size_t)i * 5 + m) * st + r];
+            dv2[m] = U2[d2 + ((size_t)i * 5 + m) * st + PR + r];
+        }
+        T dz00 = Bb0[io * (3 * PR) + r];
+        T dz110 = Bb0[io * (3 * PR) + PR + r];
+        T dz220 = Bb0[io * (3 * PR) + 2 * PR + r];
+        T dz01[3], dz121[3], dz02[5], dz112[5], dz222[5];
+        for (int m = 0; m < 3; ++m) {
+            dz01[m] = Bb1[(io * 3 + m) * (2 * PR) + r];
+            dz121[m] = Bb1[(io * 3 + m) * (2 * PR) + PR + r];
+        }
+        for (int m = 0; m < 5; ++m) {
+            dz02[m] = Bb2[(io * 5 + m) * (3 * PR) + r];
+            dz112[m] = Bb2[(io * 5 + m) * (3 * PR) + PR + r];
+            dz222[m] = Bb2[(io * 5 + m) * (3 * PR) + 2 * PR + r];
+        }
+        pblock_bilin_adj<T>(dz00, dz110, dz220, dz01, dz121, dz02, dz112, dz222, du0, dv0, du1, dv1, du2, dv2,
+                            u0b, v0b, u1b, v1b, u2b, v2b);
+        T du0b = (T)0, dv0b = (T)0, du1b[3] = {}, dv1b[3] = {}, du2b[5] = {}, dv2b[5] = {};
+        pblock_bilin_adj<T>(dz00, dz110, dz220, dz01, dz121, dz02, dz112, dz222, u0, v0, u1, v1, u2, v2,
+                            du0b, dv0b, du1b, dv1b, du2b, dv2b);
+        Ub0[d0 + (size_t)i * st + r] = du0b;
+        Ub0[d0 + (size_t)i * st + PR + r] = dv0b;
+        for (int m = 0; m < 3; ++m) {
+            Ub1[d1 + ((size_t)i * 3 + m) * st + r] = du1b[m];
+            Ub1[d1 + ((size_t)i * 3 + m) * st + PR + r] = dv1b[m];
+        }
+        for (int m = 0; m < 5; ++m) {
+            Ub2[d2 + ((size_t)i * 5 + m) * st + r] = du2b[m];
+            Ub2[d2 + ((size_t)i * 5 + m) * st + PR + r] = dv2b[m];
+        }
+    }
+    Ub0[(size_t)i * st + r] = u0b;
+    Ub0[(size_t)i * st + PR + r] = v0b;
+    for (int m = 0; m < 3; ++m) {
+        Ub1[((size_t)i * 3 + m) * st + r] = u1b[m];
+        Ub1[((size_t)i * 3 + m) * st + PR + r] = v1b[m];
+    }
+    for (int m = 0; m < 5; ++m) {
+        Ub2[((size_t)i * 5 + m) * st + r] = u2b[m];
+        Ub2[((size_t)i * 5 + m) * st + PR + r] = v2b[m];
+    }
+}
+
 }  // namespace loupt
