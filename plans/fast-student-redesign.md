@@ -660,6 +660,35 @@ SrTiO3 force RMSE by **-21.7%** over `B2-S n0` (matching `S0d` 9.9 and beating `
 `B2-E n0` at ~3x faster speed) and closes **64%** of the Water $r_c$ 4.5 gap to `B2-E n0` (`32.60 -> 30.63` vs 29.50)
 with zero FP16-rounding degradation (`<= 0.014` meV/Å).
 
+**`B2-V` — Direct 3D Vector + Dipole-Tensor 2-Hop Message Passing (`scr_b2v`, 1 December 2026, A100)**:
+Zero spherical harmonics in Layer 2 (`--layer2 V --Cm 16 --Cv 8`): alongside scalar messages `G2`, sends `Cv = 8`
+Layer-1 $l=1$ vectors $\mathbf{v}_j$ via 4 depthwise radial filters (parallel transport $g_t(r)\mathbf{v}_j$,
+longitudinal dipole-dipole $g_l(r)(\mathbf{v}_j\cdot\hat{u})\hat{u}$, dipole-divergence $g_d(r)(\mathbf{v}_j\cdot\hat{u})$,
+scalar-gradient $g_g(r)x_j\hat{u}$) and contracts with receiver $\mathbf{v}_{r,i}$ into 5 $O(3)$ invariants
+($\mathbf{v}_r\cdot\mathbf{d}_1, \mathbf{v}_r\cdot\mathbf{d}_2, \|\mathbf{d}_1\|^2, \|\mathbf{d}_2\|^2, \mathbf{d}_1\cdot\mathbf{d}_2$).
+Float64 `--gradcheck` passed for `B2-V` (`3.89e-7`) and `B2-V + P1` (`1.09e-6`).
+6-run screen (`C=32, L=2, H=64, Cm=16, Cv=8, H2=32`, valid F RMSE in meV/Å):
+
+| System / cutoff | `B2-S n0` | `B2-E n0` | `B2-E n8` | **`B2-V` (`Cv=8`)** | **`B2-V + P1 (R32)`** | `fast50` ref |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Water $r_c$ 4.0 | 36.69 | 33.25 | 32.60 | **29.15** (close 70.0) | **26.47** (`r16` 26.49, close 71.7) | — |
+| Water $r_c$ 4.5 | 32.60 | 29.50 | 28.72 | **24.80** (close 74.9) | **22.04** (`r16` **22.09**, close **66.2**) | 22.9 (`W0`) |
+| SrTiO3 $r_c$ 4.6 | 12.66 | 9.53 | 8.26 | **9.03** (`r16` 9.05, test 6.51) | **7.32** (`r16` **7.33**, test **5.30**) | 9.9 (`S0d`) |
+
+**Breakthrough**: `B2-V + P1 (R32)` at $l_{\max}=2$ **beats `fast50` `W0` on water** (`22.04` vs `22.9`, close `66.2`)
+and **beats $l_{\max}=3$ `B2-E n8` on SrTiO3** (`7.32` vs `7.45`, test `5.30` vs `S0d` `9.9`), with zero spherical
+harmonics in Layer 2, 16x smaller Layer-2 state than `B2-E`, and `<= 0.05` meV/Å FP16-weight loss (`--round16`).
+Next: fuse `B2-V` (+ `P1`) directly into `kt_b2s_k2`/`k2b` (pre-contracting $g(r) = \sum_n W_{nk}\phi_n(r)$ on the edge).
+
+**Fused tensor-core `B2-S + P1` v1** (round fz22, 1 December 2026, A100, ~330K atoms, `PE 3 PD 2 ASM 1 nw2`, FP32-exact
+`2.7e-6`–`6.0e-5` rel, ZBL switch edges verified):
+- Water $r_c$ 4.5 $l_{\max}$ 2: `R=16` **27.70 ns** (`k1 9.57 + k2 2.60 + k2b 5.13 + k3 10.40`, unfused 165.5 ns, 6.0x);
+  `R=32` **41.06 ns** (`k1 17.19 + k2 2.60 + k2b 5.12 + k3 16.16`, unfused 174.9 ns, 4.3x).
+- SrTiO3 $r_c$ 4.6 $l_{\max}$ 2: `R=16` **29.81 ns** (`k1 10.09 + k2 2.33 + k2b 4.72 + k3 12.67`, unfused 161.5 ns, 5.4x);
+  `R=32` **41.56 ns** (`k1 18.17 + k2 2.33 + k2b 4.71 + k3 16.36`, unfused 170.6 ns, 4.1x).
+- Bottleneck in `P1` v1: per-tile FP32 DRAM staging of `dPu/dPb/dAp/dPub` adds +13 ns (`R=16`) / +26 ns (`R=32`) to
+  `k1 + k3`. Reusing `sGh/sGl` shared memory (or running `B2-V` without `P1` first) avoids this DRAM traffic.
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
