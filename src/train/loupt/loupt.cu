@@ -31,6 +31,7 @@
 #include "loupt_fused.cuh"
 #include "loupt_tc.cuh"
 #include "loupt_tc_b2s.cuh"
+#include "loupt_tc_b2e.cuh"
 #include "../lrsk/lrsk_full_soap.cuh"
 
 #define CK(x)                                                                                          \
@@ -1379,6 +1380,49 @@ static TcB2sFn tc_b2s_pick(int L, int S, int pe, int pd, int asmb, int nw) {
 #undef LOUPT_TC2S
     return nullptr;
 }
+
+template <int L, int S, int PE, int PD, int ASM, int NWQ>
+static size_t tc_b2e_go(int N, int ntile, const int* ta, const int* tz, const int* zsp, const tc::TcW2e& w, const int* row,
+                        const float4* vec4, const float* sw, float* Eml, tc::TcB2eBufs b, float* g, float* F, cudaStream_t st,
+                        cudaEvent_t ev1, cudaEvent_t ev2) {
+    using Sh = tc::TcShape<L, S>;
+    constexpr size_t PW = (size_t)Sh::PER_WARP_H * 2;
+    constexpr int NW = (size_t)NWQ * PW <= 158 * 1024 ? NWQ : (2 * PW <= 158 * 1024 ? 2 : 1);
+    const size_t smem = (size_t)NW * PW;
+    constexpr int NW2 = 4;
+    const size_t smem2 = (size_t)NW2 * tc::B2eK2Smem<L>::PER_WARP_B;
+    if (ntile <= 0) return std::max(smem, smem2);
+    static bool attr = false;
+    if (!attr) {
+        CK(cudaFuncSetAttribute(tc::kt_b2e_k1<L, S, NW, PE, PD>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+        CK(cudaFuncSetAttribute(tc::kt_b2e_k2<L, NW2, ASM>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2));
+        CK(cudaFuncSetAttribute(tc::kt_b2e_k3<L, S, NW, PE, PD, ASM>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+        attr = true;
+    }
+    CK(cudaMemsetAsync(b.dXmb, 0, (size_t)N * tc::kCmE * sizeof(float), st));
+    tc::kt_b2e_k1<L, S, NW, PE, PD><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, vec4, Eml, b);
+    if (ev1) CK(cudaEventRecord(ev1, st));
+    tc::kt_b2e_k2<L, NW2, ASM><<<(N + NW2 - 1) / NW2, NW2 * 32, smem2, st>>>(N, zsp, w, row, vec4, sw, Eml, b, g, F);
+    if (ev2) CK(cudaEventRecord(ev2, st));
+    tc::kt_b2e_k3<L, S, NW, PE, PD, ASM><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, vec4, b, g, F);
+    return std::max(smem, smem2);
+}
+using TcB2eFn = size_t (*)(int, int, const int*, const int*, const int*, const tc::TcW2e&, const int*, const float4*, const float*, float*,
+                           tc::TcB2eBufs, float*, float*, cudaStream_t, cudaEvent_t, cudaEvent_t);
+static TcB2eFn tc_b2e_pick(int L, int S, int pe, int pd, int asmb, int nw) {
+#define LOUPT_TC2E(LV, SV)                                                                     \
+    if (L == LV && S == SV) {                                                                  \
+        if (pe == 3 && pd == 2 && !asmb) return tc_b2e_go<LV, SV, 3, 2, 0, 4>;                 \
+        if (pe == 3 && pd == 3 && asmb && nw == 4) return tc_b2e_go<LV, SV, 3, 3, 1, 4>;       \
+        if (pe == 3 && pd == 2 && asmb && nw == 4) return tc_b2e_go<LV, SV, 3, 2, 1, 4>;       \
+        if (pe == 3 && pd == 2 && asmb && nw == 2) return tc_b2e_go<LV, SV, 3, 2, 1, 2>;       \
+        if (pe == 3 && pd == 1 && asmb && nw == 4) return tc_b2e_go<LV, SV, 3, 1, 1, 4>;       \
+        if (pe == 3 && pd == 1 && asmb && nw == 2) return tc_b2e_go<LV, SV, 3, 1, 1, 2>;       \
+    }
+    LOUPT_TC2E(1, 2) LOUPT_TC2E(2, 2) LOUPT_TC2E(3, 2) LOUPT_TC2E(1, 3) LOUPT_TC2E(2, 3) LOUPT_TC2E(3, 3)
+#undef LOUPT_TC2E
+    return nullptr;
+}
 #endif
 
 static int run_bench(const Opts& o) {
@@ -2050,6 +2094,273 @@ static int run_bench(const Opts& o) {
             CK(cudaEventDestroy(eb[0])); CK(cudaEventDestroy(eb[1])); CK(cudaEventDestroy(eb[2]));
         }
 #endif
+    } else if (o.var == 2 && !o.K3 && o.nb == 8 && o.C == 32 && o.K2 == 16 && o.H == 64 && o.Cm == 16 && o.C2 == 32 && o.K2e == 16 &&
+               o.H2 == 32 && o.L >= 1 && o.L <= 3 && m.S >= 2 && m.S <= 3) {
+#ifndef LOUPT_F64
+        m.forward(); m.reverse_forces();
+        CK(cudaStreamSynchronize(m.st));
+        {
+            const int S = m.S, SN = 8 * S, SNP = (SN + 15) / 16 * 16, Din = m.D.Din, Cm = o.Cm, C2 = o.C2, K2e = o.K2e, H2 = o.H2;
+            const int D2f = m.D.D2f, Win2 = o.H + D2f;
+            std::vector<T> hp, hmu, his, his2;
+            m.p.down(hp, m.ntot); m.mu.down(hmu, Din); m.istd.down(his, Din); m.istd2.down(his2, D2f);
+            auto sl = [&](int idx) { return hp.data() + m.slots[idx].off; };
+            auto r16 = [](float x) { return __half2float(__float2half_rn(x)); };
+            auto tr = [](const float* A, int r, int c) {
+                std::vector<float> B((size_t)r * c);
+                for (int i = 0; i < r; ++i) for (int j = 0; j < c; ++j) B[(size_t)j * r + i] = A[(size_t)i * c + j];
+                return B;
+            };
+            std::vector<float> W1f((size_t)o.H * Din), alf((size_t)S * o.H);
+            for (int h = 0; h < o.H; ++h) {
+                double sh = 0.0;
+                for (int d = 0; d < Din; ++d) {
+                    const float w = sl(m.iW1)[h * Din + d] * his[d];
+                    W1f[h * Din + d] = w;
+                    sh += (double)w * hmu[d];
+                }
+                for (int z = 0; z < S; ++z) alf[z * o.H + h] = (float)(sl(m.ial)[z * o.H + h] - sh);
+            }
+            std::vector<float> W3f((size_t)H2 * Win2);
+            for (int h = 0; h < H2; ++h)
+                for (int q = 0; q < Win2; ++q) W3f[h * Win2 + q] = sl(m.iW3)[h * Win2 + q] * (q < o.H ? 1.0f : his2[q - o.H]);
+            // full-precision reference (already in m.F / m.Eg from unfused pass above) + rounded-weight reference for PD 2 / 1
+            std::vector<T> Fref, Eref, FrefR, ErefR;
+            m.F.down(Fref, 3 * (size_t)N); m.Eg.down(Eref, 1);
+            {
+                std::vector<T> hpR = hp;
+                auto rmat = [&](int idx) {
+                    const auto& s = m.slots[idx];
+                    for (long k = 0; k < s.n; ++k) hpR[s.off + k] = r16(hpR[s.off + k]);
+                };
+                for (int l = 0; l <= o.L; ++l) rmat(m.iC1[l]);
+                for (int l = 1; l <= o.L; ++l) { rmat(m.iWp[l]); rmat(m.iV2[l]); }
+                rmat(m.iWx);
+                for (int h = 0; h < o.H; ++h)
+                    for (int d = 0; d < Din; ++d) hpR[m.slots[m.iW1].off + h * Din + d] = r16(W1f[h * Din + d]) / his[d];
+                CK(cudaMemcpy(m.p.p, hpR.data(), m.ntot * sizeof(T), cudaMemcpyHostToDevice));
+                m.forward();
+                m.reverse_forces();
+                CK(cudaStreamSynchronize(m.st));
+                m.F.down(FrefR, 3 * (size_t)N); m.Eg.down(ErefR, 1);
+                CK(cudaMemcpy(m.p.p, hp.data(), m.ntot * sizeof(T), cudaMemcpyHostToDevice));
+            }
+            struct Pack2e {
+                Buf<uint4> C1[4], C1T[4], WpT[4], Wp[4], W1T, W1, WxT, Wx, V2T[4], V2[4];
+                Buf<uint2> C1h[4], C1Th[4], WpTh[4], Wph[4], W1Th, W1h, WxTh, Wxh, V2Th[4], V2h[4];
+                Buf<float> al;
+            };
+            auto pack = [&](bool rd, Pack2e& pk) {
+                auto go = [&](const float* A, int Kr, int Nr, int ldb, int KP, int NP_, Buf<uint4>& d4, Buf<uint2>& d2) {
+                    std::vector<float> Ar((size_t)Kr * Nr);
+                    for (int k = 0; k < Kr; ++k) for (int n = 0; n < Nr; ++n) {
+                        const float v = A[(size_t)k * ldb + n];
+                        Ar[(size_t)k * Nr + n] = rd ? r16(v) : v;
+                    }
+                    std::vector<uint4> v4; std::vector<uint2> v2;
+                    tc::pack_b(Ar.data(), Kr, Nr, Nr, KP, NP_, v4);
+                    tc::pack_b_hi(Ar.data(), Kr, Nr, Nr, KP, NP_, v2);
+                    d4.up(v4); d2.up(v2);
+                };
+                for (int l = 0; l <= o.L; ++l) {
+                    std::vector<uint4> a4, b4; std::vector<uint2> a2, b2;
+                    for (int z = 0; z < S; ++z) {
+                        const float* c = sl(m.iC1[l]) + (size_t)z * SN * o.C;
+                        std::vector<float> cr(SN * o.C);
+                        for (int k = 0; k < SN * o.C; ++k) cr[k] = rd ? r16(c[k]) : c[k];
+                        const auto ct = tr(cr.data(), SN, o.C);
+                        tc::pack_b(cr.data(), SN, o.C, o.C, SNP, o.C, a4);
+                        tc::pack_b_hi(cr.data(), SN, o.C, o.C, SNP, o.C, a2);
+                        tc::pack_b(ct.data(), o.C, SN, SN, o.C, SNP, b4);
+                        tc::pack_b_hi(ct.data(), o.C, SN, SN, o.C, SNP, b2);
+                    }
+                    pk.C1[l].up(a4); pk.C1h[l].up(a2); pk.C1T[l].up(b4); pk.C1Th[l].up(b2);
+                }
+                for (int l = 1; l <= o.L; ++l) {
+                    const int np = 2 * o.K2;
+                    const auto wpt = tr(sl(m.iWp[l]), np, o.C);
+                    go(wpt.data(), o.C, np, np, o.C, np, pk.WpT[l], pk.WpTh[l]);
+                    go(sl(m.iWp[l]), np, o.C, o.C, np, o.C, pk.Wp[l], pk.Wph[l]);
+                    const auto v2t = tr(sl(m.iV2[l]), K2e, o.C);
+                    go(v2t.data(), o.C, K2e, K2e, o.C, K2e, pk.V2T[l], pk.V2Th[l]);
+                    go(sl(m.iV2[l]), K2e, o.C, o.C, K2e, o.C, pk.V2[l], pk.V2h[l]);
+                }
+                const auto w1t = tr(W1f.data(), o.H, Din);
+                go(w1t.data(), Din, o.H, o.H, Din, o.H, pk.W1T, pk.W1Th);
+                go(W1f.data(), o.H, Din, Din, o.H, Din, pk.W1, pk.W1h);
+                const auto wxt = tr(sl(m.iWx), Cm, o.H);
+                go(wxt.data(), o.H, Cm, Cm, o.H, Cm, pk.WxT, pk.WxTh);
+                go(sl(m.iWx), Cm, o.H, o.H, Cm, o.H, pk.Wx, pk.Wxh);
+                if (!rd) {
+                    pk.al.up(alf);
+                } else {
+                    std::vector<float> alfR((size_t)S * o.H);
+                    for (int h = 0; h < o.H; ++h) {
+                        double sh = 0.0;
+                        for (int d = 0; d < Din; ++d) sh += (double)r16(W1f[h * Din + d]) * hmu[d];
+                        for (int z = 0; z < S; ++z) alfR[z * o.H + h] = (float)(sl(m.ial)[z * o.H + h] - sh);
+                    }
+                    pk.al.up(alfR);
+                }
+            };
+            Pack2e pkF, pkR;
+            pack(false, pkF);
+            pack(true, pkR);
+            Buf<float> dC2T[4], dU2T[4], dW3f, dW3fT;
+            for (int l = 0; l <= o.L; ++l) {
+                const auto c2t = tr(sl(m.iC2[l]), o.nb * Cm, C2);
+                dC2T[l].up(c2t);
+            }
+            for (int l = 1; l <= o.L; ++l) {
+                const auto u2t = tr(sl(m.iU2[l]), K2e, C2);
+                dU2T[l].up(u2t);
+            }
+            dW3f.up(W3f);
+            const auto w3ft = tr(W3f.data(), H2, Win2);
+            dW3fT.up(w3ft);
+            auto weights = [&](bool rd, int pd) {
+                const Pack2e& pk = rd ? pkR : pkF;
+                tc::TcW2e tw{};
+                for (int l = 0; l <= o.L; ++l) {
+                    tw.l1.C1[l] = pd >= 3 ? (const void*)pk.C1[l].p : pk.C1h[l].p;
+                    tw.l1.C1T[l] = pd >= 3 ? (const void*)pk.C1T[l].p : pk.C1Th[l].p;
+                    tw.C2[l] = m.par(m.iC2[l]);
+                    tw.C2T[l] = dC2T[l].p;
+                }
+                for (int l = 1; l <= o.L; ++l) {
+                    tw.l1.WpT[l] = pd >= 3 ? (const void*)pk.WpT[l].p : pk.WpTh[l].p;
+                    tw.l1.Wp[l] = pd >= 3 ? (const void*)pk.Wp[l].p : pk.Wph[l].p;
+                    tw.V2T[l] = pd >= 3 ? (const void*)pk.V2T[l].p : pk.V2Th[l].p;
+                    tw.V2[l] = pd >= 3 ? (const void*)pk.V2[l].p : pk.V2h[l].p;
+                    tw.U2[l] = m.par(m.iU2[l]);
+                    tw.U2T[l] = dU2T[l].p;
+                }
+                tw.l1.W1T = pd >= 3 ? (const void*)pk.W1T.p : pk.W1Th.p;
+                tw.l1.W1 = pd >= 3 ? (const void*)pk.W1.p : pk.W1h.p;
+                tw.l1.alpha = pk.al.p;
+                tw.l1.u = m.par(m.iu);
+                tw.l1.scale = (float)m.scale; tw.l1.c0 = (float)m.c0(); tw.l1.K = (float)m.Ksn();
+                tw.l1.rc = (float)o.rc; tw.l1.warp = (float)o.warp; tw.l1.softnorm = o.softnorm;
+                tw.WxT = pd >= 3 ? (const void*)pk.WxT.p : pk.WxTh.p;
+                tw.Wx = pd >= 3 ? (const void*)pk.Wx.p : pk.Wxh.p;
+                tw.bx = m.par(m.ibx);
+                tw.W3f = dW3f.p;
+                tw.W3fT = dW3fT.p;
+                tw.alpha2 = m.par(m.ial2);
+                tw.u2 = m.par(m.iu2);
+                return tw;
+            };
+            Buf<float4> dvec4;
+            dvec4.alloc(m.E);
+            tc::k_pack_edges<<<nblk(m.E), 256, 0, m.st>>>(m.E, m.bsnd.p, m.bz.p, m.bvec.p, dvec4.p);
+            std::vector<int> zh;
+            m.bz.down(zh, N);
+            std::vector<int> tat, tzv;
+            for (int z = 0; z < S; ++z) {
+                std::vector<int> ls;
+                for (int i = 0; i < N; ++i) if (zh[i] == z) ls.push_back(i);
+                for (size_t k = 0; k < ls.size(); k += 16) {
+                    tzv.push_back(z);
+                    for (int q = 0; q < 16; ++q) tat.push_back(k + q < ls.size() ? ls[k + q] : -1);
+                }
+            }
+            const int ntile = (int)tzv.size();
+            Buf<int> dta, dtz;
+            dta.up(tat); dtz.up(tzv);
+            const size_t gh_n = (size_t)ntile * m.D.nlm * 16 * SNP;
+            const int DT = Din / 8;
+            Buf<__half> bGh, bGl;
+            Buf<float> bFeat, bF0, bF0a, bSilud, bHh, bHb, bXm, bXmb, bQ2, bQ2b, bFb2;
+            bGh.alloc(gh_n); bGl.alloc(gh_n);
+            bFeat.alloc((size_t)ntile * DT * 4 * 32); bF0.alloc((size_t)ntile * 4 * 32); bF0a.alloc(N);
+            bSilud.alloc((size_t)ntile * 8 * 4 * 32);
+            bHh.alloc((size_t)N * o.H); bHb.alloc((size_t)N * o.H);
+            bXm.alloc((size_t)N * Cm); bXmb.alloc((size_t)N * Cm);
+            bQ2.alloc((size_t)N * (m.D.nlm - 1) * K2e); bQ2b.alloc((size_t)N * (m.D.nlm - 1) * K2e);
+            bFb2.alloc(N);
+            tc::TcB2eBufs bufs{bGh.p, bGl.p, bFeat.p, bF0.p, bF0a.p, bSilud.p, bHh.p, bHb.p, bXm.p, bXmb.p, bQ2.p, bQ2b.p, bFb2.p};
+
+            auto assemble = [&]() {
+                if (m.Ez) k_zsw_force<T><<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bdsw.p, m.Eml.p, m.g_e.p);
+                k_force_assemble<T><<<nblk(N), 256, 0, m.st>>>(N, m.brow.p, m.brev.p, m.bvec.p, m.g_e.p, m.bFz.p, m.F.p, m.vir_a.p);
+            };
+            auto assemble_in = [&]() {
+                if (m.Ez) tc::k_zsw_atomic<<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bsnd.p, m.bdsw.p, m.Eml.p, m.F.p);
+            };
+            auto reduce = [&]() {
+                k_frame_reduce<T><<<1, 256, 0, m.st>>>(1, m.baoff.p, m.bz.p, m.bsw.p, m.Eml.p, m.bez.p, m.e0z.p, m.vir_a.p, m.bVz.p, m.Eg.p,
+                                                       m.Vg.p, m.enode.p);
+            };
+            cudaEvent_t eb[2];
+            CK(cudaEventCreate(&eb[0])); CK(cudaEventCreate(&eb[1]));
+            struct Var { int pe, pd; bool rounded; int asmb, nw; };
+            int optin_2e = 0, dev_2e = 0;
+            CK(cudaGetDevice(&dev_2e));
+            CK(cudaDeviceGetAttribute(&optin_2e, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev_2e));
+            for (const Var v : {Var{3, 2, true, 0, 4}, Var{3, 3, false, 1, 4}, Var{3, 2, true, 1, 4}, Var{3, 2, true, 1, 2},
+                                Var{3, 1, true, 1, 4}, Var{3, 1, true, 1, 2}}) {
+                TcB2eFn fn = tc_b2e_pick(o.L, m.S, v.pe, v.pd, v.asmb, v.nw);
+                const size_t smem_used = fn(N, 0, nullptr, nullptr, nullptr, tc::TcW2e{}, nullptr, nullptr, nullptr, nullptr, bufs, nullptr, nullptr, m.st, nullptr, nullptr);
+                if (smem_used + 1024 > (size_t)optin_2e) continue;
+                const tc::TcW2e tw = weights(v.rounded, v.pd);
+                auto tl = [&](bool rec) {
+                    if (v.asmb) CK(cudaMemcpyAsync(m.F.p, m.bFz.p, 3 * (size_t)N * sizeof(T), cudaMemcpyDeviceToDevice, m.st));
+                    fn(N, ntile, dta.p, dtz.p, m.bz.p, tw, m.brow.p, dvec4.p, m.bsw.p, m.Eml.p, bufs, m.g_e.p, m.F.p, m.st,
+                       rec ? eb[0] : nullptr, rec ? eb[1] : nullptr);
+                };
+                auto asmf = [&]() { if (v.asmb) assemble_in(); else assemble(); };
+                const std::vector<T>& Fr = v.rounded ? FrefR : Fref;
+                const std::vector<T>& Er = v.rounded ? ErefR : Eref;
+                m.g_e.zero(3 * (size_t)m.E, m.st);
+                m.Eml.zero((size_t)N, m.st);
+                tl(false); asmf(); reduce();
+                CK(cudaStreamSynchronize(m.st));
+                CK(cudaGetLastError());
+                std::vector<T> Ft, Et;
+                m.F.down(Ft, 3 * (size_t)N); m.Eg.down(Et, 1);
+                double fe = 0, fs = 0, fr = 0, fsg = 0;
+                for (size_t k = 0; k < Ft.size(); ++k) {
+                    const double d = (double)Ft[k] - (double)Fr[k];
+                    fe = std::max(fe, std::fabs(d));
+                    fs += d * d;
+                    fr += (double)Fr[k] * (double)Fr[k];
+                    fsg += d * (Fr[k] >= 0 ? 1.0 : -1.0);
+                }
+                const double ee = std::fabs((double)Et[0] - (double)Er[0]) / N;
+                for (int k = 0; k < 5; ++k) { tl(false); asmf(); reduce(); }
+                CK(cudaStreamSynchronize(m.st));
+                std::vector<double> fk2, fa2, fr2, k1t, k2t, k3t;
+                const auto t2 = Clock::now();
+                while (o.bench_steps > 0 && ((int)fk2.size() < o.bench_steps || secs(t2) < 3.0)) {
+                    CK(cudaEventRecord(ev[0], m.st));
+                    tl(true);
+                    CK(cudaEventRecord(ev[1], m.st));
+                    asmf();
+                    CK(cudaEventRecord(ev[2], m.st));
+                    reduce();
+                    CK(cudaEventRecord(ev[3], m.st));
+                    CK(cudaEventSynchronize(ev[3]));
+                    float a, b_, c, d1, d2, d3;
+                    CK(cudaEventElapsedTime(&a, ev[0], ev[1])); CK(cudaEventElapsedTime(&b_, ev[1], ev[2]));
+                    CK(cudaEventElapsedTime(&c, ev[2], ev[3]));
+                    CK(cudaEventElapsedTime(&d1, ev[0], eb[0])); CK(cudaEventElapsedTime(&d2, eb[0], eb[1]));
+                    CK(cudaEventElapsedTime(&d3, eb[1], ev[1]));
+                    fk2.push_back(a); fa2.push_back(b_); fr2.push_back(c);
+                    k1t.push_back(d1); k2t.push_back(d2); k3t.push_back(d3);
+                }
+                const double frel = std::sqrt(fs / std::max(fr, 1e-300)), fmean = fsg / std::max<size_t>(Ft.size(), 1);
+                std::printf("tc2e pe%d pd%d%s%s nw%d: kernel %.3f ns/atom-step (k1 %.3f k2 %.3f k3 %.3f), assemble %.3f; forces max |diff| %.3e, rms "
+                            "diff / rms F %.3e, mean signed diff %.2e; energy |diff| / atom %.3e; %d tiles, smem %zu B; %zu steps\n",
+                            v.pe, v.pd, v.rounded ? " (FP16 weights)" : "", v.asmb ? " [forces in kernel]" : "", v.nw, med(fk2) * ns,
+                            med(k1t) * ns, med(k2t) * ns, med(k3t) * ns, med(fa2) * ns, fe, frel, fmean, ee, ntile, smem_used, fk2.size());
+                std::printf("RESULT_TC2E {\"name\": \"%s\", \"pe\": %d, \"pd\": %d, \"rounded\": %d, \"asm\": %d, \"nw\": %d, \"kernel_ns\": "
+                            "%.4f, \"k1_ns\": %.4f, \"k2_ns\": %.4f, \"k3_ns\": %.4f, \"assemble_ns\": %.4f, \"ferr\": %.3e, \"frel\": %.3e, \"eerr\": %.3e}\n",
+                            o.name.c_str(), v.pe, v.pd, v.rounded ? 1 : 0, v.asmb, v.nw, med(fk2) * ns, med(k1t) * ns, med(k2t) * ns, med(k3t) * ns,
+                            med(fa2) * ns, fe, frel, ee);
+            }
+            CK(cudaEventDestroy(eb[0])); CK(cudaEventDestroy(eb[1]));
+        }
+#endif
     }
     std::printf("RESULT {\"name\": \"%s\", \"bench\": 1, \"N\": %d, \"edges_per_atom\": %.3f, \"params\": %ld, \"ns\": %.4f, \"ns_G\": %.4f, "
                 "\"ns_fwd\": %.4f, \"ns_rev\": %.4f, \"fused_ns\": %.4f, \"fused_kernel_ns\": %.4f, \"fused_ferr\": %.3e}\n",
@@ -2309,6 +2620,7 @@ int main(int argc, char** argv) {
         m.istd.down(his, m.D.Din);
         if (m.D.D2f) m.istd2.down(his2, m.D.D2f);
         std::vector<T> hr = hp0;
+        int n_ovf = 0;
         for (size_t si = 0; si < m.slots.size(); ++si) {
             const auto& s = m.slots[si];
             if (!s.soap) continue;  // matrices only; biases, u and alpha stay float32
@@ -2318,11 +2630,16 @@ int main(int argc, char** argv) {
                     if ((int)si == m.iW1) sc = his[c];
                     if ((int)si == m.iW3 && c >= o.H) sc = his2[c - o.H];
                     T& x = hr[s.off + (size_t)r * s.cols + c];
-                    x = __half2float(__float2half_rn(x * sc)) / sc;
+                    if (std::fabs((double)x * (double)sc) > 32768.0) {
+                        x = __half2float(__float2half_rn(x));
+                        ++n_ovf;
+                    } else {
+                        x = __half2float(__float2half_rn(x * sc)) / sc;
+                    }
                 }
         }
         CK(cudaMemcpy(m.p.p, hr.data(), m.ntot * sizeof(T), cudaMemcpyHostToDevice));
-        std::printf("  FP16 weights (--round16):\n");
+        std::printf("  FP16 weights (--round16, %d unfolded overflow entries):\n", n_ovf);
         for (size_t k = 0; k < dsets.size(); ++k) {
             const std::string nm = sets[k].first + " r16";
             const Metrics r = rep(nm.c_str(), *dsets[k]);

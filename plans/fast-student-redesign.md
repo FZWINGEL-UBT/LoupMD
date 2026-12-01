@@ -575,7 +575,9 @@ owner's +50% bar (water <= 34 vs `W0` 22.9, SrTiO3 <= 15 vs `S0d` 9.9).
 - SrTiO3 `s_r4.6_L2_S_C32_n0`: valid F 12.66 -> **12.69** (+0.03), test 9.31 -> **9.36**.
 - SrTiO3 `s_r4.6_L2_E_C32_n0`: valid F 9.53 -> **9.56** (+0.03), test 7.00 -> **7.03**.
 - SrTiO3 `s_r4.6_L2_S_C32_n8` / `E_C32_n8`: `nan` under naive FP16 rounding of folded `W1 * istd` because tiny-std
-  $\nu_3$ features overflow FP16 max (65504) -> needs `istd` clamping or `W1` kept at `PD 3` when $\nu_3 > 0$.
+  $\nu_3$ features overflow FP16 max (65504); fixed in fz18 with an overflow guard (leaving the ~300 overflow entries
+  unfolded in FP16): `s_r4.6_L2_S_C32_n8` 10.659 -> **10.660** (+0.001), `s_r4.6_L2_E_C32_n8` 8.265 -> **8.269** (+0.004).
+  All 8/8 Pareto checkpoints lose <= 0.13 meV/Å under FP16 dense weights (`PD 2`).
 
 **Fused tensor-core B2-S v2** (`loupt_tc_b2s.cuh`, round fz15, 4 kernels `k1 / k2 / k2b / k3`, `PE 3 PD 2 ASM 1`,
 ~330K atoms, A100; forces exact to 2.7e-6–2.0e-5 rel, energy < 1.7e-6 eV/atom, ZBL switch edges included):
@@ -611,6 +613,17 @@ instruction-count bound. Moving `k2` (`Phi^T Xm`) and `k2b` (`Phi^T Mb` and `Xm 
   water $r_c$ 3.6 / 4.0 / 4.5 $l_{\max}$ 2 **9.32 / 10.78 / 14.75 ns** (9.6–10.3x faster than unfused), $r_c$ 4.0
   $l_{\max}$ 1 **9.87 ns**; SrTiO3 $r_c$ 4.0 / 4.6 $l_{\max}$ 2 **14.90 / 17.57 ns** (`nw2`), $r_c$ 4.6 $l_{\max}$ 3
   **24.18 ns** (`nw2`). Exact on every shape (`2.7e-6`–`2.0e-5` rel).
+
+**Fused tensor-core B2-E v1** (`loupt_tc_b2e.cuh`, round fz18, 3 kernels `k1 / k2 / k3`, `PE 3 PD 2 ASM 1`, ~330K
+atoms, A100; forces exact to `2.4e-6`–`1.86e-5` rel, energy `< 2.2e-6` eV/atom, ZBL switch edges included):
+- Water $r_c$ 4.0 / 4.5 $l_{\max}$ 2: unfused 233.4 / 295.3 -> **70.06 / 84.69 ns** (`k1` 2.65/3.23, `k2` 64.06/77.10,
+  `k3` 3.36/4.37).
+- SrTiO3 $r_c$ 4.0 / 4.6 $l_{\max}$ 2 (`nw2`): unfused 206.5 / 267.1 -> **75.25 / 89.28 ns** (`k1` 4.10/4.44, `k2`
+  63.88/77.07, `k3` 7.27/7.76); $r_c$ 4.6 $l_{\max}$ 3: unfused 428.7 -> **143.20 ns** (`k2` 117.40).
+- `ncu` (`kt_b2e_k2`, water $r_c$ 4.0): 26.93 ms, 0 spills, 128 regs, 18.5% occ, **4.58B instructions** (IPC 1.44).
+  `k2` is identical at water $r_c$ 4.0 (26.8 e/a) and SrTiO3 $r_c$ 4.0 (19.6 e/a): ~51 ns of `k2` is the per-atom SIMT
+  dense phase (`C2 / C2T / U2 / W3` reading 138 KB of weights per atom -> L2 thrash), while the TC edge loops are only
+  ~13 ns. Moving `kt_b2e_k2` to a cooperative 16-atom tensor-core block (v2) cuts weight traffic 32x.
 
 ## 10. Owner's decisions (30 November 2026)
 
