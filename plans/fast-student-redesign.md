@@ -695,8 +695,8 @@ Next: fuse `B2-V` (+ `P1`) directly into `kt_b2s_k2`/`k2b` (pre-contracting $g(r
 | System / shape | Unfused (ns) | Fused v1 (ns) | Breakdown (`k1 + k2 + k2b + k3`) | Speedup | Valid F (meV/Å) |
 | --- | ---: | ---: | --- | ---: | ---: |
 | Water $r_c$ 3.6 $l_{\max}$ 2 `Cv4` | 130.4 | **16.35** | `2.12 + 4.64 + 6.07 + 3.52` | 8.0x | 37.33 |
-| Water $r_c$ 4.0 $l_{\max}$ 1 `Cv4` | 124.2 | **18.89** | `1.77 + 5.94 + 8.26 + 2.92` | 6.6x | pending |
-| Water $r_c$ 4.0 $l_{\max}$ 1 `Cv8` | 162.8 | **21.56** | `1.78 + 8.83 + 8.13 + 2.82` | 7.6x | pending |
+| Water $r_c$ 4.0 $l_{\max}$ 1 `Cv4` | 124.2 | **18.89** | `1.77 + 5.94 + 8.26 + 2.92` | 6.6x | **34.66** (`r16` 34.75) |
+| Water $r_c$ 4.0 $l_{\max}$ 1 `Cv8` | 162.8 | **21.56** | `1.78 + 8.83 + 8.13 + 2.82` | 7.6x | **32.79** (`r16` 33.01) |
 | Water $r_c$ 4.0 $l_{\max}$ 2 `Cv4` | 158.1 | **20.22** | `2.22 + 5.94 + 8.26 + 3.80` | 7.8x | **30.37** |
 | Water $r_c$ 4.0 $l_{\max}$ 2 `Cv8` | 199.1 | **22.56** | `2.27 + 8.82 + 8.12 + 3.35` | 8.8x | **29.15** |
 | Water $r_c$ 4.5 $l_{\max}$ 2 `Cv4` | 206.3 | **26.64** | `2.82 + 7.78 + 11.38 + 4.66` | 7.7x | **25.84** |
@@ -709,6 +709,28 @@ Bottleneck in `B2-V` v1: `k2 + k2b` is **70–75%** of total time due to 8x redu
 3 scattered neighbor buffers (`dXmMb`, `dVs`, `dVb`), and 50% idle lanes on `Cv4` (4 edges/iter x 8 lanes/edge instead of
 8 edges/iter x 4 lanes/edge). Next (`fz24`): 32-edge parallel radial staging in smem + coalesced `dSend`/`dRecvB` +
 8-edges/iter `Cv4` + 0-spill `k1`.
+
+**`lmax=1 + B2-V` (`scr_b2v_l1`, 1 December 2026, A100)**:
+Water $r_c=4.0$ `Cv4` **34.66** (`r16` 34.75), `Cv8` **32.79** (`r16` 33.01, beats `B2-E L=2` 33.25!); Water $r_c=4.5$
+`Cv8` **28.39** (`r16` 28.59, beats `B2-E L=2 n8` 28.72!); SrTiO3 $r_c=4.6$ `Cv8` **11.35** (`r16` 11.34, test **8.14**,
+beats `B2-S L=2` 12.66!). At $r_c=4.0$, `L=2` adds only ~1.0–1.3 ns over `L=1` while gaining 3.6 meV/Å (`32.79 -> 29.15`).
+
+**Fused tensor-core `B2-V` v2** (round fz24, 1 December 2026, A100, ~330K atoms, `PE 3 PD 2 ASM 1`, best `nw`, FP32-exact
+`2.4e-6`–`3.3e-5` rel, 32-edge parallel radial staging in `k2`/`k2b`, coalesced `dSend`/`dRecvB`, 8-edges/iter `Cv4`,
+`sVraw` staging in `k1`):
+
+| System / shape | `B2-V` v1 (ns) | **`B2-V` v2 (ns)** | Delta | Breakdown (`k1 + k2 + k2b + k3`) | Speedup | Valid F (meV/Å) |
+| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| Water $r_c$ 3.6 `L2 Cv4` | 16.35 | **12.67** | -22.5% | `2.15 + 3.20 + 3.82 + 3.51` | 10.3x | 37.33 |
+| Water $r_c$ 4.0 `L1 Cv4` | 18.89 | **13.59** | -28.0% | `1.81 + 3.89 + 4.95 + 2.95` | 10.9x | 34.66 |
+| Water $r_c$ 4.0 `L1 Cv8` | 21.56 | **16.32** | -24.3% | `1.78 + 5.10 + 6.60 + 2.83` | 11.9x | 32.79 |
+| Water $r_c$ 4.0 `L2 Cv4` | 20.22 | **14.84** | -26.6% | `2.23 + 3.88 + 4.94 + 3.79` | 11.1x | **30.37** |
+| Water $r_c$ 4.0 `L2 Cv8` | 22.56 | **17.28** | -23.4% | `2.24 + 5.10 + 6.59 + 3.35` | 12.3x | **29.15** |
+| Water $r_c$ 4.5 `L2 Cv4` | 26.64 | **19.28** | -27.6% | `2.84 + 5.07 + 6.72 + 4.65` | 11.2x | **25.84** |
+| Water $r_c$ 4.5 `L2 Cv8` | 29.97 | **23.04** | -23.1% | `2.89 + 6.68 + 9.16 + 4.32` | 12.1x | **24.80** |
+| SrTiO3 $r_c$ 4.0 `L2 Cv8` (`nw2`) | 24.62 | **20.64** | -16.2% | `3.56 + 4.45 + 5.47 + 7.16` | 9.0x | **12.80** |
+| SrTiO3 $r_c$ 4.6 `L2 Cv4` (`nw2`) | 29.65 | **22.94** | -22.6% | `4.07 + 4.57 + 6.11 + 8.20` | 9.0x | **9.85** |
+| SrTiO3 $r_c$ 4.6 `L2 Cv8` (`nw2`) | 32.72 | **26.31** | -19.6% | `4.10 + 5.99 + 8.25 + 7.96` | 10.1x | **9.03** |
 
 **Blackwell B200 (`sm_100a`) translation notes (for Phase 4)**:
 - Prefer **`tcgen05.mma` + TMEM (256 KB/SM)** over Hopper's `wgmma` (deprecated on `sm_100a`): single-thread async MMA

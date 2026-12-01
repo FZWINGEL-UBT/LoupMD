@@ -2852,17 +2852,19 @@ static int run_bench(const Opts& o) {
             const size_t gh_n = (size_t)ntile * m.D.nlm * 16 * SNP;
             const int DT = Din / 8;
             Buf<__half> bGh, bGl;
-            Buf<float> bFeat, bF0, bSilud, bHb, bXmMb, bXmb, bVs, bVr, bVb, bVsb, bVrb;
+            Buf<float> bFeat, bF0, bSilud, bHb, bSend, bRecvB, bXmb, bVr, bVsb, bVrb;
             Buf<uint32_t> bHhh, bHhl;
+            const int sstr = Cv == 4 ? tc::b2v_send_stride<4>() : tc::b2v_send_stride<8>();
+            const int rstr = Cv == 4 ? tc::b2v_recv_stride<4>() : tc::b2v_recv_stride<8>();
             bGh.alloc(gh_n); bGl.alloc(gh_n);
             bFeat.alloc((size_t)ntile * DT * 4 * 32); bF0.alloc((size_t)ntile * 4 * 32);
             bSilud.alloc((size_t)ntile * 8 * 4 * 32); bHb.alloc((size_t)ntile * 8 * 4 * 32);
             bHhh.alloc((size_t)ntile * 4 * 4 * 32); bHhl.alloc((size_t)ntile * 4 * 4 * 32);
-            bXmMb.alloc((size_t)N * 32); bXmb.alloc((size_t)N * Cm);
-            bVs.alloc((size_t)N * 3 * Cv); bVr.alloc((size_t)N * 3 * Cv);
-            bVb.alloc((size_t)N * 7 * Cv); bVsb.alloc((size_t)N * 3 * Cv); bVrb.alloc((size_t)N * 3 * Cv);
-            tc::TcB2vBufs bufs{bGh.p, bGl.p, bFeat.p, bF0.p, bSilud.p, bHhh.p, bHhl.p, bHb.p, bXmMb.p, bXmb.p,
-                               bVs.p, bVr.p, bVb.p, bVsb.p, bVrb.p};
+            bSend.alloc((size_t)N * sstr); bRecvB.alloc((size_t)N * rstr);
+            bXmb.alloc((size_t)N * Cm);
+            bVr.alloc((size_t)N * 3 * Cv); bVsb.alloc((size_t)N * 3 * Cv); bVrb.alloc((size_t)N * 3 * Cv);
+            tc::TcB2vBufs bufs{bGh.p, bGl.p, bFeat.p, bF0.p, bSilud.p, bHhh.p, bHhl.p, bHb.p,
+                               bSend.p, bRecvB.p, bXmb.p, bVr.p, bVsb.p, bVrb.p};
 
             auto assemble = [&]() {
                 if (m.Ez) k_zsw_force<T><<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bdsw.p, m.Eml.p, m.g_e.p);
