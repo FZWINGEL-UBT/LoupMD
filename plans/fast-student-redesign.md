@@ -565,6 +565,41 @@ owner's +50% bar (water <= 34 vs `W0` 22.9, SrTiO3 <= 15 vs `S0d` 9.9).
    **B2-E** (equivariant scalar senders), plus `--round16` evaluation of the Pareto front's trained checkpoints to
    verify FP16-rounded dense weights (`PD 2`) cost negligible accuracy.
 
+## 9d. Phase 2: `--round16` & fused tensor-core B2-S (measured, Colab A100, 1 December 2026)
+
+**`--round16` evaluation of Pareto checkpoints** (round fz15, dense weights rounded to FP16 matching `PD 2`):
+- Water `w_r4.5_S_C32_n0`: valid F 32.60 -> **32.68** (+0.08), close 77.65 -> **77.67**.
+- Water `w_r4.5_S_C32_n8`: valid F 31.45 -> **31.58** (+0.13), close 72.44 -> **72.41**.
+- Water `w_r4.0_E_C32_n0`: valid F 33.25 -> **33.30** (+0.05), close 71.49 -> **71.48**.
+- Water `w_r4.5_E_C32_n8`: valid F 28.72 -> **28.79** (+0.07), close 76.97 -> **77.07**.
+- SrTiO3 `s_r4.6_L2_S_C32_n0`: valid F 12.66 -> **12.69** (+0.03), test 9.31 -> **9.36**.
+- SrTiO3 `s_r4.6_L2_E_C32_n0`: valid F 9.53 -> **9.56** (+0.03), test 7.00 -> **7.03**.
+- SrTiO3 `s_r4.6_L2_S_C32_n8` / `E_C32_n8`: `nan` under naive FP16 rounding of folded `W1 * istd` because tiny-std
+  $\nu_3$ features overflow FP16 max (65504) -> needs `istd` clamping or `W1` kept at `PD 3` when $\nu_3 > 0$.
+
+**Fused tensor-core B2-S v2** (`loupt_tc_b2s.cuh`, round fz15, 4 kernels `k1 / k2 / k2b / k3`, `PE 3 PD 2 ASM 1`,
+~330K atoms, A100; forces exact to 2.7e-6–2.0e-5 rel, energy < 1.7e-6 eV/atom, ZBL switch edges included):
+
+| Config | Unfused | B2-S v2 (`PE 3 PD 2`) | Breakdown (`k1 + k2 + k2b + k3`) | `PD 1` | Speedup |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Water $r_c$ 3.6, $l_{\max}$ 2 | 89.09 | **9.74** (nw4) | 1.99 + 1.83 + 3.18 + 2.75 | 8.76 | 9.1x |
+| Water $r_c$ 4.0, $l_{\max}$ 2 | 111.29 | **11.44** (nw4) | 2.07 + 2.22 + 4.21 + 2.94 | 10.40 | 9.7x |
+| Water $r_c$ 4.5, $l_{\max}$ 2 | 143.36 | **15.57** (nw4) | 2.74 + 2.93 + 5.79 + 4.11 | 14.46 | 9.2x |
+| Water $r_c$ 4.0, $l_{\max}$ 1 | 93.95 | **10.55** (nw4) | 1.67 + 2.22 + 4.22 + 2.44 | 9.84 | 8.9x |
+| SrTiO3 $r_c$ 4.0, $l_{\max}$ 2 | 100.46 | **15.39** (nw2) | 3.45 + 1.97 + 3.41 + 6.56 | 13.02 | 6.5x |
+| SrTiO3 $r_c$ 4.6, $l_{\max}$ 2 | 132.76 | **18.32** (nw2) | 3.78 + 2.45 + 4.98 + 7.09 | 15.90 | 7.2x |
+| SrTiO3 $r_c$ 4.6, $l_{\max}$ 3 | 164.00 | **24.95** (nw2) | 6.13 + 2.45 + 5.01 + 11.36 | 19.28 | 6.6x |
+
+`ncu` (water $r_c$ 4.5, `PE 3 PD 2 ASM 1 nw4`):
+- `k1`: 1.10 ms, IPC 2.32, 297M insts, 168 regs, **705K spill requests** (72 B, `hhh/hhl` overlapping `xnh/xnl`).
+- `k2`: 1.17 ms, IPC 2.24, 304M insts, 72 regs, 0 spills, 40.6% occ.
+- `k2b`: **2.41 ms**, IPC **2.59**, **734M insts** (66.6% issue slots!), 55 regs, 0 spills, 52.3% occ.
+- `k3`: 1.70 ms, IPC 2.30, 458M insts, 166 regs, 0 spills, 18.0% occ.
+
+`k2 + k2b` execute **1.04 billion** SIMT instructions (56% of total time on water $r_c$ 4.5) and are purely
+instruction-count bound. Moving `k2` (`Phi^T Xm`) and `k2b` (`Phi^T Mb` and `Xm B_i^T`) to 32-edge tensor-core
+`mma.sync` tiles + eliminating `k1` spills is v3.
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
