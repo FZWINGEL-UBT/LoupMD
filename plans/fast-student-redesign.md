@@ -689,6 +689,27 @@ Next: fuse `B2-V` (+ `P1`) directly into `kt_b2s_k2`/`k2b` (pre-contracting $g(r
 - Bottleneck in `P1` v1: per-tile FP32 DRAM staging of `dPu/dPb/dAp/dPub` adds +13 ns (`R=16`) / +26 ns (`R=32`) to
   `k1 + k3`. Reusing `sGh/sGl` shared memory (or running `B2-V` without `P1` first) avoids this DRAM traffic.
 
+**Fused tensor-core `B2-V` v1** (round fz23, 1 December 2026, A100, ~330K atoms, `PE 3 PD 2 ASM 1`, best `nw`, FP32-exact
+`2.4e-6`–`3.3e-5` rel, ZBL switch edges verified, 0 `k3` spills):
+
+| System / shape | Unfused (ns) | Fused v1 (ns) | Breakdown (`k1 + k2 + k2b + k3`) | Speedup | Valid F (meV/Å) |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Water $r_c$ 3.6 $l_{\max}$ 2 `Cv4` | 130.4 | **16.35** | `2.12 + 4.64 + 6.07 + 3.52` | 8.0x | 37.33 |
+| Water $r_c$ 4.0 $l_{\max}$ 1 `Cv4` | 124.2 | **18.89** | `1.77 + 5.94 + 8.26 + 2.92` | 6.6x | pending |
+| Water $r_c$ 4.0 $l_{\max}$ 1 `Cv8` | 162.8 | **21.56** | `1.78 + 8.83 + 8.13 + 2.82` | 7.6x | pending |
+| Water $r_c$ 4.0 $l_{\max}$ 2 `Cv4` | 158.1 | **20.22** | `2.22 + 5.94 + 8.26 + 3.80` | 7.8x | **30.37** |
+| Water $r_c$ 4.0 $l_{\max}$ 2 `Cv8` | 199.1 | **22.56** | `2.27 + 8.82 + 8.12 + 3.35` | 8.8x | **29.15** |
+| Water $r_c$ 4.5 $l_{\max}$ 2 `Cv4` | 206.3 | **26.64** | `2.82 + 7.78 + 11.38 + 4.66` | 7.7x | **25.84** |
+| Water $r_c$ 4.5 $l_{\max}$ 2 `Cv8` | 262.1 | **29.97** | `2.90 + 11.60 + 11.16 + 4.31` | 8.7x | **24.80** |
+| SrTiO3 $r_c$ 4.0 $l_{\max}$ 2 `Cv8` (`nw2`) | 186.7 | **24.62** | `3.62 + 7.25 + 6.61 + 7.15` | 7.6x | **12.80** |
+| SrTiO3 $r_c$ 4.6 $l_{\max}$ 2 `Cv4` (`nw2`) | 205.9 | **29.65** | `4.08 + 6.99 + 10.37 + 8.21` | 6.9x | **9.85** |
+| SrTiO3 $r_c$ 4.6 $l_{\max}$ 2 `Cv8` (`nw2`) | 264.7 | **32.72** | `4.17 + 10.38 + 10.20 + 7.96` | 8.1x | **9.03** |
+
+Bottleneck in `B2-V` v1: `k2 + k2b` is **70–75%** of total time due to 8x redundant `radial_val_tc`/`radial_tc` per edge,
+3 scattered neighbor buffers (`dXmMb`, `dVs`, `dVb`), and 50% idle lanes on `Cv4` (4 edges/iter x 8 lanes/edge instead of
+8 edges/iter x 4 lanes/edge). Next (`fz24`): 32-edge parallel radial staging in smem + coalesced `dSend`/`dRecvB` +
+8-edges/iter `Cv4` + 0-spill `k1`.
+
 **Blackwell B200 (`sm_100a`) translation notes (for Phase 4)**:
 - Prefer **`tcgen05.mma` + TMEM (256 KB/SM)** over Hopper's `wgmma` (deprecated on `sm_100a`): single-thread async MMA
   issuance into TMEM decouples accumulators from the register file, unlocking warp-specialized overlap (1 warp issuing

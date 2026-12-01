@@ -419,15 +419,18 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
         if (ia >= 0) {
             for (int c = e0; c < e1; c += 4) {
                 const int e = c + g4;
+                float2 xm2 = make_float2(0.0f, 0.0f);
+                float phi[kMaxNB];
+                float u0 = 0.0f, u1 = 0.0f, u2 = 0.0f;
+                int j = -1;
                 if (e < e1) {
                     const float4 v = __ldg(vec4 + e);
-                    const int j = (int)(__float_as_uint(v.w) >> 3);
+                    j = (int)(__float_as_uint(v.w) >> 3);
                     const float r = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
                     const float ir = 1.0f / r;
-                    const float u0 = v.x * ir, u1 = v.y * ir, u2 = v.z * ir;
-                    float phi[kNB];
-                    radial_val(r, irc, warp, phi);
-                    const float2 xm2 = __ldg(reinterpret_cast<const float2*>(b.dXmMb + (size_t)j * 32 + 2 * k8));
+                    u0 = v.x * ir; u1 = v.y * ir; u2 = v.z * ir;
+                    radial_val_tc(r, irc, warp, phi);
+                    xm2 = __ldg(reinterpret_cast<const float2*>(b.dXmMb + (size_t)j * 32 + 2 * k8));
                     float gs0 = 0.0f, gs1 = 0.0f;
 #pragma unroll
                     for (int n = 0; n < kNB; ++n) {
@@ -436,34 +439,34 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
                     }
                     ms0 += gs0 * xm2.x;
                     ms1 += gs1 * xm2.y;
-                    // xj_k8 for scalar-gradient: lane k8 needs xm_j[k8] (lives in lane k8>>1 within same g4 group)
-                    const float xj_lo = __shfl_sync(FULL, xm2.x, (g4 << 3) | (k8 >> 1));
-                    const float xj_hi = __shfl_sync(FULL, xm2.y, (g4 << 3) | (k8 >> 1));
-                    const float xjk = (k8 & 1) ? xj_hi : xj_lo;
-                    if (k8 < CV) {
-                        float gd = 0.0f, gt = 0.0f, gl = 0.0f, gg = 0.0f;
+                }
+                // Unconditional warp shuffle so all 32 lanes participate even when e >= e1
+                const float xj_lo = __shfl_sync(FULL, xm2.x, (g4 << 3) | (k8 >> 1));
+                const float xj_hi = __shfl_sync(FULL, xm2.y, (g4 << 3) | (k8 >> 1));
+                const float xjk = (k8 & 1) ? xj_hi : xj_lo;
+                if (e < e1 && k8 < CV) {
+                    float gd = 0.0f, gt = 0.0f, gl = 0.0f, gg = 0.0f;
 #pragma unroll
-                        for (int n = 0; n < kNB; ++n) {
-                            const int nk = n * CV + k8;
-                            gd += sWvd[nk] * phi[n];
-                            gt += sWvt[nk] * phi[n];
-                            gl += sWvl[nk] * phi[n];
-                            gg += sWvg[nk] * phi[n];
-                        }
-                        const float v0 = __ldg(b.dVs + ((size_t)j * 3 + 0) * CV + k8);
-                        const float v1 = __ldg(b.dVs + ((size_t)j * 3 + 1) * CV + k8);
-                        const float v2 = __ldg(b.dVs + ((size_t)j * 3 + 2) * CV + k8);
-                        const float vu = v0 * u0 + v1 * u1 + v2 * u2;
-                        const float gl_vu = gl * vu;
-                        const float gg_x = gg * xjk;
-                        md += gd * vu;
-                        d1_0 += gt * v0 + gl_vu * u0;
-                        d1_1 += gt * v1 + gl_vu * u1;
-                        d1_2 += gt * v2 + gl_vu * u2;
-                        d2_0 += gg_x * u0;
-                        d2_1 += gg_x * u1;
-                        d2_2 += gg_x * u2;
+                    for (int n = 0; n < kNB; ++n) {
+                        const int nk = n * CV + k8;
+                        gd += sWvd[nk] * phi[n];
+                        gt += sWvt[nk] * phi[n];
+                        gl += sWvl[nk] * phi[n];
+                        gg += sWvg[nk] * phi[n];
                     }
+                    const float v0 = __ldg(b.dVs + ((size_t)j * 3 + 0) * CV + k8);
+                    const float v1 = __ldg(b.dVs + ((size_t)j * 3 + 1) * CV + k8);
+                    const float v2 = __ldg(b.dVs + ((size_t)j * 3 + 2) * CV + k8);
+                    const float vu = v0 * u0 + v1 * u1 + v2 * u2;
+                    const float gl_vu = gl * vu;
+                    const float gg_x = gg * xjk;
+                    md += gd * vu;
+                    d1_0 += gt * v0 + gl_vu * u0;
+                    d1_1 += gt * v1 + gl_vu * u1;
+                    d1_2 += gt * v2 + gl_vu * u2;
+                    d2_0 += gg_x * u0;
+                    d2_1 += gg_x * u1;
+                    d2_2 += gg_x * u2;
                 }
             }
         }
@@ -682,16 +685,18 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
         const int e = c + g4;
         float fx = 0.0f, fy = 0.0f, fz = 0.0f;
         int j = -1;
+        float2 xmj = make_float2(0.0f, 0.0f);
+        float ir = 0.0f, u0 = 0.0f, u1 = 0.0f, u2 = 0.0f, s_rad = 0.0f;
+        float phi[kMaxNB], dphi[kMaxNB];
         if (e < e1) {
             const float4 v = __ldg(vec4 + e);
             j = (int)(__float_as_uint(v.w) >> 3);
             const float r = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
-            const float ir = 1.0f / r;
-            const float u0 = v.x * ir, u1 = v.y * ir, u2 = v.z * ir;
-            float phi[kNB], dphi[kNB];
-            radial_val_d(r, irc, warp, phi, dphi);
+            ir = 1.0f / r;
+            u0 = v.x * ir; u1 = v.y * ir; u2 = v.z * ir;
+            radial_tc(r, irc, warp, phi, dphi);
 
-            const float2 xmj = __ldg(reinterpret_cast<const float2*>(b.dXmMb + (size_t)j * 32 + 2 * k8));
+            xmj = __ldg(reinterpret_cast<const float2*>(b.dXmMb + (size_t)j * 32 + 2 * k8));
             const float2 mbj = __ldg(reinterpret_cast<const float2*>(b.dXmMb + (size_t)j * 32 + 16 + 2 * k8));
             float gs0 = 0.0f, gs1 = 0.0f, dgs0 = 0.0f, dgs1 = 0.0f;
 #pragma unroll
@@ -702,12 +707,13 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
             }
             xmb0 += gs0 * mbj.x;
             xmb1 += gs1 * mbj.y;
-            float s_rad = dgs0 * mbi.x * xmj.x + dgs1 * mbi.y * xmj.y;
-
-            const float xj_lo = __shfl_sync(FULL, xmj.x, (g4 << 3) | (k8 >> 1));
-            const float xj_hi = __shfl_sync(FULL, xmj.y, (g4 << 3) | (k8 >> 1));
-            const float xjk = (k8 & 1) ? xj_hi : xj_lo;
-
+            s_rad = dgs0 * mbi.x * xmj.x + dgs1 * mbi.y * xmj.y;
+        }
+        // Unconditional warp shuffle so all 32 lanes participate even when e >= e1
+        const float xj_lo = __shfl_sync(FULL, xmj.x, (g4 << 3) | (k8 >> 1));
+        const float xj_hi = __shfl_sync(FULL, xmj.y, (g4 << 3) | (k8 >> 1));
+        const float xjk = (k8 & 1) ? xj_hi : xj_lo;
+        if (e < e1) {
             float tx = 0.0f, ty = 0.0f, tz_ = 0.0f;
             if (k8 < CV) {
                 float gd = 0.0f, gt = 0.0f, gl = 0.0f, gg = 0.0f;
