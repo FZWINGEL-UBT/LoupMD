@@ -636,6 +636,30 @@ for `G2e/G2eb`). Exact on all 6 shapes (`2.5e-6`–`1.86e-5` rel), 0 spills on `
   (down from 4.58B), IPC 1.16, 70.5% No Eligible (`PD 2` == `PD 1` on `k2`, confirming dense phase is now ~2 ns and
   the remaining ~37 ns is the low-occupancy edge loops + `xmb` atomics).
 
+**Fused B2-S $\nu_3=8$** (round fz21, 1 December 2026, A100): unfolded `istd` on `feat`/`xb` (eliminating SrTiO3
+FP16 overflow) + `__noinline__` `n3` helpers (0 B spills in `kt_b2s_k3` on `PD 2`). Exact on all 4 shapes (`3.5e-6`–
+`8.6e-6` rel, `PE 3 PD 2 ASM 1 nw2`):
+- Water $r_c$ 4.0 / 4.5 $l_{\max}$ 2: **14.36 ns** / **18.24 ns** (+3.5–3.6 ns vs $\nu_3=0$).
+- SrTiO3 $r_c$ 4.6 $l_{\max}$ 2 / 3: **20.26 ns** (+2.69 ns vs $\nu_3=0$) / **33.84 ns**.
+
+**Atom-centered equivariant `P-block` screen (`scr_p1`, 1 December 2026, A100)**:
+Residual linear + all 8 $O(3)$-equivariant parity-preserving bilinear couplings (`0x0->0`, `1x1->0`, `2x2->0`,
+`0x1->1`, `1x2->1`, `0x2->2`, `1x1->2`, `2x2->2`) on softnormed Layer-1 moments `Ah[0..2]` (`--pblock 1 --pR R`).
+Float64 `--gradcheck` passed for `1-layer + P1` (`2.27e-6`), `B2-S + P1` (`2.75e-6`), and `B2-E + P1` (`1.13e-6`).
+8-run screen (same `scr3` recipe, `C=32, L=2, H=64`, valid F RMSE in meV/Å; `r16` = FP16-rounded dense weights):
+
+| System / cutoff | `B2-S n0` | `B2-S n8` | `B2-S + P1 (R16)` | `B2-S + P1 (R32)` | `B2-E n0` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Water $r_c$ 4.0 | 36.69 | 35.39 | **35.07** (`r16` 35.09) | — | 33.25 |
+| Water $r_c$ 4.5 | 32.60 | 31.45 | **31.04** (`r16` 31.18) | **30.63** (`r16` 30.64) | 29.50 |
+| SrTiO3 $r_c$ 4.6 | 12.66 | 10.66 | **10.26** (`r16` 10.27) | **9.91** (`r16` 9.91) | 9.53 |
+
+`1-layer + P1 (R16)`: water $r_c$ 4.0 **42.53** (vs 43.99 `n0` / 42.95 `n8`), SrTiO3 $r_c$ 4.6 **52.14** (vs 53.38 /
+52.19). `B2-S + P1 (R16) + n8` on SrTiO3: **10.11** (subsumed by `P1 R32` at **9.91**). `B2-S + P1 (R32)` cuts
+SrTiO3 force RMSE by **-21.7%** over `B2-S n0` (matching `S0d` 9.9 and beating `B2-Q` 9.95, within 0.38 meV/Å of
+`B2-E n0` at ~3x faster speed) and closes **64%** of the Water $r_c$ 4.5 gap to `B2-E n0` (`32.60 -> 30.63` vs 29.50)
+with zero FP16-rounding degradation (`<= 0.014` meV/Å).
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
