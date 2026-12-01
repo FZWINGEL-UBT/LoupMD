@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 from . import models
-from .errors import InputError, ModelElementError, PlanRefused
+from .errors import BackendError, InputError, ModelElementError, PlanRefused
 
 
 def probe_checkpoint(path):
@@ -289,6 +289,24 @@ class ForceField:
         refuses the others."""
         engine = self.engine_for(atoms, skin)
         return engine.evaluate_per_atom(atoms.positions, atoms.cell.array, compute_stress=bool(stress))
+
+    def features(self, atoms, skin=0.5, per_layer=False):
+        """Per-atom node features of ``atoms``, ``[n_atoms, width]``: every layer's invariant (l = 0) node features,
+        layer 0's columns first, as mace-torch's ``MACECalculator.get_descriptors(atoms, invariants_only=True)``.
+        ``per_layer=True`` returns one ``[n_atoms, width_t]`` array per layer instead. Generic MACE models without long
+        range: the library refuses the ILMLIP students and MACE-POLAR-1. The engine's device forces are stale
+        afterwards (the next ``evaluate`` computes them)."""
+        import numpy as np
+
+        engine = self.engine_for(atoms, skin)
+        feats = engine.evaluate_features(atoms.positions, atoms.cell.array)
+        if not per_layer:
+            return feats
+        bounds = np.cumsum([0] + list(engine.feature_widths()))
+        if bounds[-1] != feats.shape[1]:
+            raise BackendError(f"the layers' feature widths add up to {bounds[-1]}, the features have {feats.shape[1]}",
+                               call="loup_feature_width")
+        return [feats[:, a:b] for a, b in zip(bounds[:-1], bounds[1:])]
 
 
 def load(model, head=None, *, checkpoint=None, sha256=None, trusted=False, download=False, charge=None,

@@ -147,6 +147,7 @@ gates in that form. Most are read when an engine is made; the MD-loop switches a
 | `LOUP_DEBUG_PACK` | any value | prints the packed tables' relative error per layer | `src/generic.cu` |
 | `LOUP_DEBUG_W2T_HALF`, `LOUP_DEBUG_GOUT`, `LOUP_DEBUG_LIN_AMAX` | any value | print the two-half GEMMs' deviation from FP32, the gate outputs' and the linear maps' largest magnitudes | `src/engine.cu`, `src/generic.cu` |
 | `LOUP_DEBUG_ERRORS` | any value | prints every library error to standard error | `src/engine.cu` |
+| `LOUP_DEBUG_FEATURES` | any value but `0` | prints, at every `loup_evaluate_features` call, which path gives each layer's node features (the layer's product, or the dense projections and product of a compact fused layer) | `src/generic.cu` |
 | `LOUP_DEBUG_JIT`, `LOUP_DEBUG_COMPACT`, `LOUP_DEBUG_ARM` | `1` | print what the run-time compiler builds or reads from its cache, the compacted layers, and why nothing is queued ahead | `src/generic.cu`, `src/jit.cu`, `src/engine.cu` |
 | `LOUP_DEBUG_EVAL_TIMES` | `1` | when a handle is destroyed, prints where its `loup_evaluate` calls spent their time | `src/engine.cu` |
 | `LOUP_DEBUG_GRAPHS`, `LOUP_DEBUG_GEMM`, `LOUP_DEBUG_GEMM_BUCKETS`, `LOUP_DEBUG_SPLINE` | any value | print diagnostics of CUDA graphs, GEMM plans, bucketed GEMM timings and kernel-variant timings | `src/engine.cu`, `src/generic.cu` |

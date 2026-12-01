@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Per-atom node features: `ForceField.features(atoms)` (`LoupEngine.evaluate_features`, C API `loup_feature_width`
+  and `loup_evaluate_features`) returns every layer's invariant (l = 0) node features per atom, `[n_atoms, width]`,
+  as mace-torch's `get_descriptors(atoms, invariants_only=True)`, from one extra energy-only pass outside the captured
+  graphs; the force pass and the MD steps are unchanged. Against MACE float64 the largest deviation per layer is
+  2e-7 to 1.8e-5 of the layer's largest feature (MACE-MH-1, OMAT-0 medium, MPtrj-2022.9, OFF24 medium; MH-1's second
+  layer the largest, 3 to 5 times MACE float32's own), alike with the chain fold, the compact layers, the species
+  tables and the two-half GEMMs on or off. Generic MACE models without long range; MACE-POLAR-1, the ILMLIP students
+  and tiled execution are refused.
 - Distilled students on compute capability 9.0 (H100, H200) take the A100's launch settings and neighbour-list kernels,
   and launch their per-step kernels with programmatic dependent launch (`LOUP_PDL=0` turns that off). On an H200 the
   four benchmark students run at 22 to 26 ns per atom and MD step at real time steps on 3,900 to 5,200 atoms, against

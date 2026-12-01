@@ -212,6 +212,11 @@ struct GenericPassInputs {
     bool defer_f32_flush = false;  // when true, arch=ilmlip skips ilmlip_add_forces_f32_kernel (fused into MD 2nd half!)
     double* atom_energy = nullptr;  // energy_only (S6-T08): also each row's readout and ZBL energy [N], added
                                     // to (the caller zeroes it); the fused product + readout kernel is not used
+    // energy_only (loup_evaluate_features): also every layer's scalar node features, [N, features_width()] row-major,
+    // layer t's from column features_offset(t) (assigned, rows < N); the last layer's readout does not run (in.energy
+    // is then not the model's energy), and no fused product + readout kernel. Not with atom_energy.
+    float* features = nullptr;
+    float* features_scratch = nullptr;  // features_scratch_floats(N) floats, or nullptr where that is 0
     const double* cell_vol_dev = nullptr;  // live device cell volume (variable-cell NPT), or nullptr
     double cell_vol_host = 0.0;            // host cell volume (used when cell_vol_dev == nullptr)
     const double* cell_h_dev = nullptr;    // live device 3x3 cell (variable-cell NPT), or nullptr
@@ -355,6 +360,18 @@ public:
     size_t sweep_keep_floats(int N) const;
     // The compiled product kernels this bundle uses, one signature per layer, joined by ';' (loup_get_info).
     std::string kernel_signature() const;
+    // Per-atom node features (loup_evaluate_features): layer t's scalar (l = 0) output node features, MACE's
+    // node_feats after the layer's product block (skip connection included), out_width(t) of them, the layers'
+    // concatenated in order. features_refusal(): why the model has none (empty: it has them).
+    std::string features_refusal() const;
+    int features_width() const;
+    int features_offset(int t) const;
+    // What a features pass needs beyond the system's buffers: the fused paths' weights the fast pass never uses (the
+    // folded readout's W_p[0] / W_sc[0], a fused compact layer's dense projections and product weights), kept on the
+    // host from load and uploaded by the first call (synchronous copies: the caller holds the device order); and the
+    // scratch floats of N rows (a fused compact layer's dense projections), 0 when none.
+    void prepare_features();
+    size_t features_scratch_floats(int N) const;
 
     // Per-system buffers (N atoms); edge buffers grow with ensure_edges (call outside graph capture).
     void alloc_system(int N);

@@ -119,6 +119,23 @@ int loup_evaluate2(
     double* out_atom_energies
 );
 
+// Per-atom node features: for every atom the invariant (l = 0) node features of each layer, as mace-torch's
+// MACECalculator.get_descriptors(atoms, invariants_only=True) gives them: layer t's columns are the scalar channels of
+// MACE's node_feats after interaction t and its product block (skip connection included), the layers' concatenated in
+// order (layer 0 first). For the generic MACE bundles without long range; refused for the ILMLIP students and
+// MACE-POLAR-1.
+// loup_feature_width returns the features per atom (the sum of the layers' scalar channels) and writes each layer's
+// count to out_layer_widths[0 .. min(n_layers, max_layers) - 1] (may be NULL; n_layers from loup_get_info); -1 where
+// the model has none, with the reason in loup_last_error.
+int loup_feature_width(const LoupHandle* h, int* out_layer_widths, int max_layers);
+// loup_evaluate_features: positions [n_atoms, 3] in A and cell [3, 3] (row-major, A) as loup_evaluate (the
+// positions replace the system's, MD velocities are kept, the neighbour list is rebuilt only when needed); writes
+// out_features [n_atoms, width] (row-major, caller order). One extra energy-only pass of the whole system, outside the
+// captured graphs, whose fused product + readout kernels are replaced by the paths that form the features (the
+// normal force pass and the MD steps are unchanged); float32 arithmetic. The device forces are stale afterwards (a run
+// that follows starts with a force pass of its own). Not for tiled execution or an open domain.
+int loup_evaluate_features(LoupHandle* h, const double* positions, const double* cell, double* out_features);
+
 // Evaluate ahead (0 off, the default; 1 on): after a loup_evaluate call the engine queues the next call's force pass
 // on its GPU stream, held back until that call has written its positions, so the call itself launches nothing. It
 // is for a caller that integrates on the host and calls loup_evaluate every step, such as the LAMMPS pair style:
