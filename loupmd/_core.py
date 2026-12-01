@@ -440,6 +440,10 @@ class LoupEngine:
         self._h = self._lib.loup_create(os.fsencode(str(loup_path)), int(device_id))
         if not self._h:
             _fail("loup_create")
+        if os.environ.get("LOUP_POLAR_KSPACE") != "direct" and self.info().has_long_range:
+            # After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A: a long-range model's tiled call runs
+            # its whole-system head on the mesh (ERSTREAM_IDEAS.md item 2), which opens cuFFT when first made
+            ensure_cufft()
 
     def __del__(self):
         if getattr(self, "_h", None):

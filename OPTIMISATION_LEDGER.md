@@ -562,7 +562,7 @@ Conventions:
 | [pol-hidden-fold-l1](#pol-hidden-fold-l1) | POLAR-1-M / -L: the first hidden vector `h_0[1] = y_0[1] W_p_0[1]` never formed: `W_p_0[1]` composed into layer 1's `W_up_1` and `W_sc_1`, `LR.mix_0_1` and the three m blocks of `LR.src_0`'s l = 1 rows; the reverse adds all four consumers' gradients into `dy_0[1]` | as above (bit 1 = degree 1) | gen + POLAR (M, L) | DEFAULT (5060 Ti only) | S136 | 2 GEMM launches fewer per force call (forward and transpose `3N x 512 x 512`); library ABBA POLAR-1-M NbCl5 `0.9807` (`0.9807` / `0.9807`, 2 rounds, 21.05 -> 20.64 ms), NaCl216 `0.9766` (`0.9752` / `0.9779`, 3 rounds), POLAR-1-L NaCl216 `0.9766` (`0.9759` / `0.9774`); NbCl5 -24 MiB | this file |
 | [pol-zero-sources](#pol-zero-sources) | POLAR-1-L: the long-range source blocks certified exactly zero (every layer's l = 2 rows of `LR.src_t`) skip their forward and reverse `qsrc` GEMMs (the first that runs takes beta 0) | `PolarLR::Impl::src_zero`, `src_block_zero` (`LOUP_POLAR_ZBLK=0` disables) | POLAR (L) | DEFAULT | S136 | GEMM launches 222.4 -> 216.3 per step; library ABBA POLAR-1-L NaCl216 `0.9855` (`0.9852` / `0.9858`, 2 rounds, with the hidden fold off) | this file |
 | [pol-sf-split-fold](#pol-sf-split-fold) | The structure factor's FP64 warp fold of its `2 NL` per-lane partials split: each xor step halves the values a lane carries, so lane L ends with partial `L >> SH`'s warp sum, bit for bit the plain xor fold's, with far fewer FP64 adds | `warp_fold_split` (`src/warp_fold.cuh`) in `sf_kernel_tiled` / `sf_kernel_1` | POLAR | DEFAULT (bit-exact; timed on the 5060 Ti only) | S141 | MD POLAR-1-M NbCl5 19.65 -> 19.22 ms (`0.979`), NaCl216 `0.989`, POLAR-1-L NaCl216 `0.994` | this file |
-| [pol-spme-mesh](#pol-spme-mesh) | MACE-POLAR-1's k-space (monopoles and dipoles, both spins, energy, forces, stress) on a smooth-PME mesh with FP64 cuFFT, after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 5-6); the direct k sum kept as the default and reference | `LOUP_POLAR_KSPACE=mesh`, `LOUP_POLAR_MESH_SPACING` (0.7 A), `LOUP_POLAR_PME_ORDER` (8); `src/polar_mesh.cu`, `src/pme_common.cuh` | POLAR | OFF (opt-in; 5060 Ti only) | ERStream item 1 | mesh against direct: forces 4e-7 to 2e-4 eV/A; gates S 5 / 5, M 18 / 18, L 6 / 6 both `LOUP_POLAR_FOLD`; MD POLAR-1-M b/a NaCl216 `1.600`, NbCl5 `1.243`, 4,096 atoms `1.115`, 13,824 atoms `0.933` | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
+| [pol-spme-mesh](#pol-spme-mesh) | MACE-POLAR-1's k-space (monopoles and dipoles, both spins, energy, forces, stress) on a smooth-PME mesh with FP64 cuFFT, after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 5-6); since 30 November `auto` (the default) times both paths at the system's size and keeps the faster | `LOUP_POLAR_KSPACE=auto|direct|mesh`, `LOUP_DEBUG_POLAR_KSPACE`, `LOUP_POLAR_MESH_SPACING` (0.7 A), `LOUP_POLAR_PME_ORDER` (8); `src/polar_mesh.cu`, `src/pme_common.cuh` | POLAR | ADOPTED as `auto` (5060 Ti; A100 timed) | ERStream item 1 | mesh against direct: forces 4e-7 to 2e-4 eV/A; gates S 5 / 5, M 18 / 18, L 6 / 6 both `LOUP_POLAR_FOLD`; MD POLAR-1-M b/a NaCl216 `1.600`, NbCl5 `1.243`, 4,096 atoms `1.115`, 13,824 atoms `0.933`; A100 NaCl216 `1.313`, 13,824 `0.800`, POLAR-1-S 4,096 `1.962` | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Loup-S training engine (`loupmd/fasttrain`, 24 November 2026, 5060 Ti only)
 
@@ -706,6 +706,7 @@ FP32 optimizer steps of the Loup-S student (status [section 7][s7]); "ms" is ms 
 | [tile-overhead-screen](#tile-overhead-screen) | Receiver cap below the plan's; CUDA graphs per tile bucket; list builds without host round trips | - | generic, tiled | REJECTED | S5 | cap: 0.68-0.73 s at 320,000 atoms for 8,192-65,536, the largest fastest; graphs and device list builds bounded at 1.5% and 1% of a step (estimated from measured phases) | [§6.23][s623] |
 | tile-lists-across-steps | The tiled state (plan, kept lists, whole-system buffers) stays between tiled calls until an atom moves skin/2; a kept call refreshes the tiles' positions on the device | none | generic, tiled | ADOPTED | S5 | NVE 320,000 atoms: 1.120 s per step (3.50 us/atom, 2.1x the whole-system call per atom), 55 list builds in 1,000 steps | [§6.18][s618] |
 | [tile-strained-lists](#tile-strained-lists) | The tiled state's lists kept across a change of the cell (a barostat, LAMMPS's `fix npt` through the pair style) while the strain since their build leaves the atoms room: the whole system's variable-cell rule on the displacement from x0 F less its mean; the rows' places refreshed in the new cell | none | generic, tiled | ADOPTED | O42, D99 | MH-1 50,820 atoms, `fix npt` through the pair style: 491 -> 412.4 / 413.2 ms per step (a fixed cell with the virial: 410.4 / 413.2); no list build in 30 measured steps, before one per step | [§6.41][s641] |
+| [tile-polar-barrier](#tile-polar-barrier) | MACE-POLAR-1 in the tiled call: forward sweeps over every layer, one whole-system long-range head (`SweepHead`), backward sweeps with the head's dE/dh as the adjoint, after ERStream's electrostatic barrier (Yu, Chen, Zhong, arXiv:2611.37665v1, Sec. II.A, Algorithm 1); the hidden fold runs in the tiles (`sweep_extras`) | none (the tiled call; `LOUP_POLAR_KSPACE` as whole calls) | POLAR, tiled | ADOPTED (5060 Ti only) | ERStream item 2 | tiled against whole dE <= 1.5e-7 eV/atom, dF <= 4.7e-6 eV/A; POLAR-1-M 46,656 NaCl atoms in 27 tiles (whole: 31.7 GB) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
 
@@ -852,7 +853,7 @@ Do not retry these unless the stated condition changes.
 | Warp-aggregate `rcv` `atomicAdd`s in `i0_bwd` | untried: 1-2 receivers per 32-edge warp (`SrTiO3`); check `ncu` atomic stall counters first | [i0-bwd-rcv-warp-agg](#i0-bwd-rcv-warp-agg) |
 | Active-edge compaction (`101 us`) & `tune_l1` re-check | untried: `compute_and_count_active` + `scatter_active_edges` (`tmp_vec_len` round-trip); re-check `w'`/`i0_bwd` carveouts | [comp-active-edge-tighten](#comp-active-edge-tighten), [mem-l1-carveout-retune](#mem-l1-carveout-retune) |
 | Gate reference cache | done (tooling): `python/test_gate.py` caches the MACE float64 / float32 references and PolarMACE's finite-difference stress, keyed by model sha256, head, set, reference device (GPU model, compute capability, CUDA version; a reference from another GPU is not reused), MACE / torch versions, stress step and every configuration's atoms; `--no-ref-cache` recomputes, an unreadable entry is recomputed. POLAR-1-S crystals gate 40 -> 6 s on a repeat; the float32 bound is then fixed between runs. Test: `tests/test_gate_cache.py` | `python/test_gate.py` |
-| POLAR k-space on a mesh (smooth PME) | built as [pol-spme-mesh](#pol-spme-mesh) (30 November 2026, after ERStream, arXiv:2611.37665v1): opt-in `LOUP_POLAR_KSPACE=mesh`, gated on S / M / L, faster from about 10^4 atoms on the 5060 Ti. Open: an `auto` crossover (owner's approval), FP64-light spreading, the sm_89 / A100 timing | external prior art, 16 Nov; ERStream |
+| POLAR k-space on a mesh (smooth PME) | built as [pol-spme-mesh](#pol-spme-mesh) (30 November 2026, after ERStream, arXiv:2611.37665v1): gated on S / M / L, faster from about 10^4 atoms on the 5060 Ti and the A100; `auto` (owner's request, 30 November) picks per system. Open: FP64-light spreading, fewer FFTs, the sm_89 timing | external prior art, 16 Nov; ERStream |
 | Per-GEMM power-of-two scale for the FP16 hybrid | untried, post-release (`PLAN.md` §11). The hybrid's cross term overflows at operands of 32,752 or more and is guarded ([gemm-hybrid-cubin](#gemm-hybrid-cubin)). symmetrix's `float32-mixed` (`1771c84`, `mace_foundation_cuda.hpp`) splits fp32 operands into fp16 hi / lo on the fly, takes one power-of-two scale per GEMM from a device-side amax, and pre-splits the weights at load. Its README warns that one extremely close contact then degrades all forces (one scale per system), so it is off by default there. Test: the 3x gate on every family plus a close-contact case; the scale must not hide an overflow silently (PLAN §2) | external prior art, 16 Nov |
 | FP16 storage of the higher spline coefficients | untried, low priority. symmetrix's mixed mode stores the `c2`, `c3` coefficients of its layer-1 splines as `__half2` and refuses a model whose coefficients exceed 6e4 at load (`1771c84`, `mace_foundation_cuda.hpp` `R1Block`). Our packed tables already hold the 5e-4 relative-error guard; the gain would be table bandwidth in `spline_forward_inter1` / `w'` (L2-bound on the 5060 Ti). Test: `LOUP_DEBUG_PACK=1` error, then the 3x gate with every forced spline variant | external prior art, 16 Nov |
 | GEMM plans timed in the captured graph | not built. S45: six fresh isolated tunings land within 2.7% (`POLAR-1-S` `NaCl216`) / 1.3% (`MH-1`). S51: own-kernel alternatives forced per shape group inside the graph (`POLAR-1-M` `NaCl216`) lose 1-8.5% or tie (M=1080's one-order `0.975` / `0.989` did not reproduce in a both-order repeat); cuBLAS algorithm alternatives untested | [meas-plan-variance](#meas-plan-variance) |
@@ -5145,7 +5146,7 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
 
 <a id="pol-spme-mesh"></a>
 #### pol-spme-mesh: MACE-POLAR-1's k-space on a smooth-PME mesh (after ERStream)
-- Switch: `LOUP_POLAR_KSPACE=direct|mesh` (read at load, `src/polar.cu`; anything else is refused), with
+- Switch: `LOUP_POLAR_KSPACE=auto|direct|mesh` (read at load, `src/polar.cu`; anything else is refused), with
   `LOUP_POLAR_MESH_SPACING` (A, default 0.7) and `LOUP_POLAR_PME_ORDER` (4, 6, 8, 10; default 8). The mesh needs cuFFT
   (opened with `dlopen`; the package preloads it from the wheels when the switch is set).
 - Stage: ERStream item 1 (30 November 2026, branch `erstream-ideas`; owner's choices 1a 2a 3a in `ERSTREAM_IDEAS.md`).
@@ -5183,7 +5184,18 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
 - Profile (POLAR-1-M NaCl 4,096, 72^3 mesh, nsys over 14 calls; queue pids 76620, 76962): per force call the direct
   sum's k-space kernels 3.1 ms; the mesh 7.3 ms, of which the 38 FP64 FFTs 4.5 ms, spreads 1.2, gathers 1.2, k-space
   kernels 0.3.
-- Status: OFF (opt-in; `direct` stays the default; an `auto` crossover needs the owner's second approval). 5060 Ti only.
+- A100 (Colab A100-SXM4-40GB, 30 November; same bench, A B B A in both orders), b/a = mesh / direct: POLAR-1-M
+  NaCl216 `1.313` / `1.315`, NbCl5 `1.135` / `1.139`, NaCl 4,096 `1.032` / `1.040`, 13,824 `0.800` / `0.803`, 32,768
+  `0.613` / `0.614` (direct 300.9, mesh 184.5 ms per step); POLAR-1-S NaCl216 `2.229` / `2.257`, 4,096 `1.962` /
+  `1.961`, 32,768 `0.747` / `0.747`. The mesh does not always win there either.
+- Auto (owner's request, 30 November 2026: "maybe just add an automatic tune in the beginning that tests at the atom
+  count whether mesh is faster and turns it on if it is?"): `LOUP_POLAR_KSPACE=auto`, the default, builds both paths at
+  load (the direct sum alone without cuFFT) and, in the first uncaptured pass at a new atom or k-vector count, times
+  one features pass per path (warm-up, best of three, CUDA events) and keeps the faster. `LOUP_DEBUG_POLAR_KSPACE=1`
+  prints it: POLAR-1-S NaCl216 direct 0.050 ms, mesh 0.393 ms -> direct; 13,824 atoms direct 3.18, mesh 3.09 -> mesh;
+  POLAR-1-M 13,824 atoms direct 4.83, mesh 3.09 -> mesh (queue pids 74344, 95927). Memory: auto holds both paths'
+  k-space buffers (the memory plan counts both). Timing auto against the forced paths: STATUS §10.1.
+- Status: ADOPTED as `auto` (the default since 30 November 2026); `direct` and `mesh` force a path. 5060 Ti and A100.
 - Sources: `ERSTREAM_IDEAS.md`, `.tmp_o` scripts of the branch (not kept).
 
 ### Measurements without a switch
@@ -5570,6 +5582,34 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
 <a id="tile-overhead-screen"></a>**tile-overhead-screen** (REJECTED, 16 November 2026, 5060 Ti only). S5-T10 listed a receiver-cap screen, graphs per bucket and list builds without host round trips as the way to the 1M-atom speed. The cap screen: kept calls change by under 7% from 8,192 to 65,536 receivers at 320,000 atoms and by under 3% from 16,384 to 49,152 at 1,081,600, the largest cap fastest or tied, so the plan keeps the largest cap that fits. 46 more tiles cost 48 ms, so launches are at most about 1 ms per tile and graphs could save at most 1.5% at the plan's caps; a list rebuild with timed plans costs 190 ms, about 1% of a step at a rebuild every 20 steps. Neither was built. The cost left is the halo: the last-layer sweep is 65% of a kept call. Status §6.23.
 
 <a id="tile-strained-lists"></a>**tile-strained-lists** (ADOPTED, 20 November 2026, 5060 Ti only; LT6 (a) of `LAMMPS_TILED_PLAN.md`, the owner's go D99). Before, any cell not bit for bit the build's dropped the tiled state: the plan, a probe at cap 0, and every tile's list. LAMMPS's `fix npt` through the tiled pair style changes the box in every step, so each step planned and built lists: 491 against 424 ms per step on MH-1 at 50,820 atoms (+16%, §6.40). Now the lists stay while r_list (1 - |F - 1|_F) > r_max and every atom lies within (r_list (1 - |F - 1|_F) - r_max) / 2 of x0 F + t (F = h0^-1 h, t the mean displacement, so the box's dilation about its centre does not count), the variable-cell step's rule; `tile_place_rows_cell_kernel` places each tile's rows in the new cell from the kept offsets. No new device memory. Against the whole call at the strained cell: dE 3.5e-9 to 1.7e-8 eV/atom, dF at most 3.6e-6 eV/Å. MH-1 at 50,820 atoms (8 tiles of at most 12,288), 10 + 30 steps, two rounds: `fix npt` through the pair style 412.4 and 413.2 ms per step, a fixed cell with the virial in every step 410.4 and 413.2, no list build in the measured steps (before: one per step, 491 ms). Status §6.41.
+
+<a id="tile-polar-barrier"></a>
+#### tile-polar-barrier: MACE-POLAR-1 in the tiled call (after ERStream)
+- Stage: ERStream item 2 (30 November - 1 December 2026, branch `erstream-ideas`; owner's choices "1 a 2a", design A
+  in `ERSTREAM_IDEAS.md`, with the hidden fold run in the tiles instead of choice 2a's duplicate weights).
+- Prior art: ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Sec. II.A, Algorithm 1, Eq. 1-3, Fig. 1): a force call
+  split at an electrostatic barrier, tiles forward, one global long-range stage, tiles backward with its adjoint.
+  The tiled engine is LoupMD's (S5); what crosses the barrier here is every layer's output and gradient, not the
+  paper's raw charge and its adjoint.
+- What: for long-range bundles the plain order is F_0 .. F_{L-1}, `SweepHead` (`PolarLR::record` on the whole
+  system, N = n_atoms, h = x[t], dh = dx[t]), B_{L-1} .. B_0; every layer hands its output on (`hand_`), POLAR-1-S
+  (one layer) included. Folded layers' further inputs (`GenericModel::sweep_extras`: POLAR-1-L layer 2 reads layer
+  0's degree 2) are gathered per tile before F_t and B_t and their gradients scattered after B_t. The tile workspace
+  allocates PolarLR for the whole system's rows (`set_lr_rows`, `lr_resize`); the memory plan adds the head's rows,
+  scratch and k-space to the global state. Wavefront, host state and open domains are refused for long range. The
+  tiled call drops the two-half FP16 GEMMs on a non-finite result and runs again from a fresh workspace and tiled
+  state (a retry on the kept state was finite but wrong: POLAR-1-S 13,824 atoms 0.97 eV/atom off, queue pid 9627).
+- Results (5060 Ti only): `tests/gpu/test_polar_tiled.py`, NaCl 512 atoms sheared, 8 tiles, against the whole call on
+  the same path, S / M / L x direct / mesh x `LOUP_POLAR_HFOLD` 0 / 3: dE <= 1.5e-7 eV/atom, dF <= 4.7e-6 eV/A,
+  dS <= 2.9e-8 eV/A^3 (queue pid 97932); NaCl 13,824 atoms after the FP16 fall-back: S dE 1.2e-6, M 6e-9 eV/atom
+  (pids 74344, 95927). Plan against peak: POLAR-1-M 8,000 atoms 1.039; 32,768 atoms in 27 tiles of 4,096 (10.6 GB
+  budget, another program held about 5 GB) 1.040, kept call 0.515 s, peak 225 kB per atom, the whole system 22.3 GB;
+  46,656 atoms in 27 tiles (13.8 GB budget) 1.036, kept call 0.709 s, whole 31.7 GB; POLAR-1-S 110,592 atoms in 27
+  tiles of 12,288: 1.055, 0.679 s, 93 kB per atom, whole 33.8 GB.
+  The head's whole-system buffers (about 140 kB per atom for POLAR-1-M) limit the reach, not the layer state (33 kB).
+- Status: ADOPTED (the tiled call takes long-range bundles). 5060 Ti only. Open: design B or a chunked head for reach;
+  the tiled MD loop and LAMMPS's `capacity tiled` with POLAR are not tested yet.
+- Sources: `ERSTREAM_IDEAS.md`, STATUS §10.2, `tests/gpu/test_polar_tiled.py`.
 
 [s621]: STATUS_AND_PROFILE.md#621-tile-gemm-size-buckets-16-november-2026-0410
 [s634]: STATUS_AND_PROFILE.md#634-tiled-md-on-the-device-and-where-the-tiled-calls-time-goes-16-november-2026-planmd-o31

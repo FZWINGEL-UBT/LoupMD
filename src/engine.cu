@@ -994,6 +994,11 @@ struct LoupHandle {
     int atom_cap = 0;
     bool tile_workspace = false;  // the handle holds the tiled call's workspace (set up by it, kept between calls)
     bool tile_fold_req = false;   // list 20: the next domain set up folds in its sweeps (ledger tile-chain-fold)
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): the next domain set up is a
+    // long-range model's tile workspace (tile_lr_setup), its long-range part allocated for tile_lr_rows whole-system
+    // rows (0: the domain's own; the memory plan's probe)
+    bool tile_lr_setup = false;
+    int tile_lr_rows = 0;
     // loup_set_execution (kept by loup_set_system): mode, receiver cap (0: the plan's), fraction of free device
     // memory a plan may use; and how the last tiled call ran (loup_get_execution).
     int exec_mode = LOUP_EXEC_AUTO;
@@ -2382,6 +2387,15 @@ struct DomainSweep {
     const char4* pack_in = nullptr;
     char4* pack_out = nullptr;
     const char4* restore_code = nullptr;
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1 (ERSTREAM_IDEAS.md item 2): the head sweep
+    // (GenericPassInputs::SweepHead), on the whole system: no edges; its rows, species, positions, forces and every
+    // layer's output rows and their gradient accumulators
+    int head_n = 0;
+    const int* head_species = nullptr;
+    const double* head_pos = nullptr;
+    double* head_forces = nullptr;
+    const std::vector<std::vector<float*>>* lr_h = nullptr;
+    const std::vector<std::vector<float*>>* lr_dh = nullptr;
 };
 __global__ void tile_pack_active_codes_kernel(int N, float r_max, const int* __restrict__ row_ptr,
                                               const int* __restrict__ act_row_ptr,
@@ -2461,7 +2475,10 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
     const float r_outer = fmaxf(r_max1, r_max2);
     const float r_inner = fminf(r_max1, r_max2);
     const bool use_dual_r2 = use_ilmlip_compact && (r_inner < r_outer - 1e-6f);
-    if (use_ilmlip_compact) {
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): the head sweep has no edges
+    const bool head = sweep && sweep->kind == loup::GenericPassInputs::SweepHead;
+    if (head) {
+    } else if (use_ilmlip_compact) {
         if (delta_f32_ready && !h->disp_cell_dev && h->d_ref_vec_snd && h->d_delta_f32 && !ilmlip_no_f32_compact) {
             // p13: LOUP_COMPACT_PF=1|2 (prefetching compaction; unset or 0: the current kernels)
             static const int compact_pf = [] {
@@ -2556,6 +2573,16 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
     in.cell_h_dev = (h->disp_cell_dev && h->d_celldev) ? h->d_celldev->h : nullptr;
     for (int k = 0; k < 9; ++k) in.cell_h_host[k] = h->cell.c[k];
     in.pos64 = h->d_pos64;
+    if (head) {  // the whole system (ERSTREAM_IDEAS.md item 2)
+        in.N = sweep->head_n;
+        in.n_ghost = 0;
+        in.E_cap = 0;
+        in.species = sweep->head_species;
+        in.pos64 = sweep->head_pos;
+        in.forces = sweep->head_forces;
+        in.lr_h = sweep->lr_h;
+        in.lr_dh = sweep->lr_dh;
+    }
     in.gemm = [h](bool transB, int M, int Nc, int K, float alpha, const float* A, int lda, const float* B, int ldb,
                   float beta, float* C, int ldc) {
         sgemm_rm(h, false, transB, M, Nc, K, alpha, A, lda, B, ldb, beta, C, ldc);
@@ -3075,7 +3102,10 @@ static int set_system_impl(LoupHandle* h, int n_atoms, const int* atomic_numbers
         const char* lim = std::getenv("LOUP_DEBUG_EDGE_LIMIT");
         h->edge_limit = (lim && *lim) ? std::max(1LL, std::atoll(lim)) : 536870911LL;
     }
-    if ((n_ghost > 0 || domain) && !(h->gen && h->gen->sweeps_possible())) {
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): a long-range model's domains are
+    // the tiled call's own (its head is whole-system); open domains (LAMMPS) stay refused for it
+    if ((n_ghost > 0 || domain) &&
+        !(h->gen && h->gen->sweeps_possible() && (!h->gen->has_lr() || h->tile_lr_setup))) {
         loup::set_error("an open domain needs a bundle of the generic path without long range");
         return -1;
     }
@@ -3113,6 +3143,9 @@ static int set_system_impl(LoupHandle* h, int n_atoms, const int* atomic_numbers
         try {
             h->gen->use_chain_fold(!domain || h->tile_fold_req, domain && h->tile_fold_req);
             h->gen->share_layer_buffers(domain);  // a domain only sweeps: one arena for its layers' own buffers
+            // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): a tile workspace's
+            // long-range part for the whole system's head
+            h->gen->set_lr_rows(domain ? h->tile_lr_rows : 0);
         } catch (const std::exception& e) {
             loup::set_error("%s", e.what());
             return -1;
@@ -5853,7 +5886,7 @@ static int set_domain_impl(LoupHandle* h, int n_local, int n_ghost, const int* a
         loup::set_error("n_local must be positive and n_ghost not negative, got %d and %d", n_local, n_ghost);
         return -1;
     }
-    if (!(h->gen && h->gen->sweeps_possible())) {
+    if (!(h->gen && h->gen->sweeps_possible() && (!h->gen->has_lr() || h->tile_lr_setup))) {
         loup::set_error("an open domain needs a bundle of the generic path without long range");
         return -1;
     }
@@ -5864,7 +5897,7 @@ static int evaluate_domain_impl(LoupHandle* h, const double* positions, const do
                                 double* out_energy_ev, double* out_forces, double* out_stress) {
     if (!h || h->N <= 0) { loup::set_error("no domain is set (call loup_debug_set_domain first)"); return -1; }
     if (h->disp) { loup::set_error("the dispersion term has no open domains (PLAN.md S6-D09)"); return -1; }
-    if (!(h->gen && h->gen->sweeps_available())) {
+    if (!(h->gen && h->gen->sweeps_available()) || h->gen->has_lr()) {
         loup::set_error("the handle's model has no sweeps (generic path without long range and chain fold)");
         return -1;
     }
@@ -6485,6 +6518,7 @@ struct TiledState {
     DeviceArena list_arena;  // O32: the lists' device arrays (tile-list-arena)
     DeviceArena slot_arena, cslot_arena;  // O32: the slots' (act_slots, cact_slots)
     std::vector<TileList> lists;
+    DeviceBufferGuard whole_species;  // ERSTREAM_IDEAS.md item 2: [n] the head's species (long-range models)
     DeviceBufferGuard whole_pos, ref_pos, disp2;  // [n, 3] this call's and the build's positions; one 64-bit word
     std::vector<DeviceBufferGuard> x, dx;         // [(L - 1) * 4] layer outputs and their gradients, whole system
     DeviceBufferGuard forces, adj[4];
@@ -6883,8 +6917,12 @@ static int restore_tile_list(LoupHandle* h, const TileList& t) {
     return 0;
 }
 
-// Tiles are domains: their systems do not fold (set_system_impl), so only the long range rules the sweeps out.
-static bool can_tile(const LoupHandle* h) { return h->gen && h->gen->sweeps_possible() && h->gen->n_layers() >= 2; }
+// Tiles are domains: their systems do not fold (set_system_impl). After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A,
+// Algorithm 1 (ERSTREAM_IDEAS.md item 2): long-range models tile too, one layer (POLAR-1-S) included, with the
+// long-range part as a whole-system head between the forward and the backward sweeps.
+static bool can_tile(const LoupHandle* h) {
+    return h->gen && h->gen->sweeps_possible() && (h->gen->n_layers() >= 2 || h->gen->has_lr());
+}
 // list 20 (ledger tile-chain-fold): the skip-chain fold in the tiled call's plain order on the device (two-layer models
 // where the fold is built), unless LOUP_TILE_FOLD=0; the call and the memory plan apply the same rule
 static bool tile_fold_enabled() {
@@ -7035,8 +7073,12 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     }
     if (!(skin >= 0.0) || !std::isfinite(skin)) { loup::set_error("skin must be finite and not negative"); return -1; }
     if ((h->exec_mode == LOUP_EXEC_TILED || h->exec_mode == LOUP_EXEC_WAVEFRONT) && !can_tile(h)) {
-        loup::set_error("the tiled mode needs a bundle of the generic path without long range and with two or more "
-                        "layers");
+        loup::set_error("the tiled mode needs a bundle of the generic path with two or more layers or a long-range "
+                        "part");
+        return -1;
+    }
+    if (h->exec_mode == LOUP_EXEC_WAVEFRONT && h->gen->has_lr()) {
+        loup::set_error("the wavefront mode is not built for long-range models (MACE-POLAR-1); use the tiled mode");
         return -1;
     }
     if (h->exec_mode == LOUP_EXEC_WAVEFRONT && h->gen->n_layers() != 2) {
@@ -7072,10 +7114,30 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     }
     TileDomain d;
     host_domain(tp, widest, atomic_numbers, positions, cell, r_list, d);
-    if (set_domain_impl(h, d.n_local, d.n_ghost(), d.z.data(), skin) != 0) return -1;
+    const bool lr = h->gen->has_lr();
+    {
+        struct LrSetup {
+            LoupHandle* h;
+            ~LrSetup() { h->tile_lr_setup = false; }
+        } lr_setup{h};
+        h->tile_lr_setup = lr;
+        h->tile_lr_rows = 0;  // the probe's long-range part on its own rows: lr_row_b below scales it
+        if (set_domain_impl(h, d.n_local, d.n_ghost(), d.z.data(), skin) != 0) return -1;
+    }
     h->tile_workspace = true;
     if (upload_positions(h, d.place.data(), d.box) < 0) return -1;
     if (rebuild_neighbors(h) != 0) return -1;
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Eq. 2 (ERSTREAM_IDEAS.md item 2): the head's long-range
+    // buffers are the whole system's, not a tile's: per atom (the probe's per row), the k-space of the true cell (the
+    // mesh's grid, or the direct sum's k-vectors) and the head's first-call GEMM timing scratch
+    double lr_probe_b = 0.0, lr_row_b = 0.0, lr_fixed_b = 0.0, lr_scratch_row_b = 0.0;
+    if (lr) {
+        if (h->gen->set_cell(cell)) h->invalidate_graphs();
+        lr_probe_b = (double)h->gen->lr_bytes();
+        lr_row_b = h->gen->lr_row_bytes();
+        lr_fixed_b = (double)h->gen->lr_kspace_bytes();
+        lr_scratch_row_b = h->gen->lr_scratch_row_bytes();
+    }
     // Bytes per row (locals and ghosts alike), per edge of capacity, and those that do not scale; kPlanAllowance as
     // in loup_plan_memory.
     constexpr double kPlanAllowance = 64.0 * 1024.0 * 1024.0;
@@ -7103,6 +7165,7 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     const double budget = (double)free_b + handle_system_bytes(h);  // the probe's buffers go when the call sets up
     const double allowed = h->exec_fraction * budget;
     const double n = n_atoms;
+    const double lr_whole = (lr_row_b + lr_scratch_row_b) * n + lr_fixed_b;  // the head's (ERSTREAM_IDEAS.md item 2)
     // The tiled call: the whole system's layer outputs, their gradients and the forces; each tile's kept list
     // (rows: species, positions, row map; edges: senders, receivers, pairs, shifts); the workspace for the widest
     // domain, whose ghost rows grow with a tile's surface; the adjoint buffers.
@@ -7113,9 +7176,10 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     bool alias_plan = L == 2;  // O32: the host state's dx on x's rows (the call's rule: pipeline, two layers)
     if (const char* e = std::getenv("LOUP_TILE_HOST_PIPE")) alias_plan = alias_plan && std::atoi(e) != 0;
     if (const char* e = std::getenv("LOUP_TILE_HOST_ALIAS")) alias_plan = alias_plan && std::atoi(e) != 0;
+    const int L_hand = lr ? L : L - 1;  // with the long range the last layer's output too (item 2)
     for (int l = 0; l < 4; ++l) {
         double widest_l = 0.0;
-        for (int t = 0; t + 1 < L; ++t)
+        for (int t = 0; t < L_hand; ++t)
             if (l <= h->gen->out_lmax(t)) {
                 const double w = (double)(2 * l + 1) * h->gen->out_width(t);
                 layer_per_atom += 2.0 * w * sizeof(float);
@@ -7137,16 +7201,16 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     // skip-chain fold is built (a whole system folds and never forms them: 4% of OMAT-0 medium's rows, 7% of
     // OMOL-0's). Measured against the system itself: within 1% from 20,000 atoms (status §6.35).
     const double whole = (row_b - (h->gen->chain_fold_built() ? layer_per_atom : 0.0)) * n +
-                         edge_b * edge_cap(n * epl) + fixed_b;
+                         edge_b * edge_cap(n * epl) + fixed_b + (lr ? lr_row_b * n + lr_fixed_b : 0.0);
     // O32: with the layer state in host memory the device holds four ring slots of a layer's rows instead
     double ring_per_row = 0.0;
-    for (int t = 0; t + 1 < L; ++t) {
+    for (int t = 0; t < L_hand; ++t) {
         double w = 0.0;
         for (int l = 0; l <= h->gen->out_lmax(t); ++l) w += (double)(2 * l + 1) * h->gen->out_width(t) * sizeof(float);
         ring_per_row = std::max(ring_per_row, w);
     }
     bool wave_forced = false;
-    const bool wave = wave_try(h, n_atoms, &wave_forced);
+    const bool wave = !lr && wave_try(h, n_atoms, &wave_forced);  // never with the long range (item 2)
     const double ghost0 = (double)widest_rows - c0;
     // O32: the device lists' edge arrays per edge: 8 B compact (10% over, as the host lists'), else kTileFullEdgeB
     const double dev_edge_b = device_compact() ? 8.0 * 1.1 : (double)kTileFullEdgeB;
@@ -7209,7 +7273,8 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // list 20: the plain order (not the wavefront's pool) folds
         const bool fold_here = fold_dev && layer_rows == n;
         if (fold_here) ws += (fold_row_un + fold_adj_row - adj_per_row) * rows;
-        global = n * 3.0 * sizeof(double) + layer_rows * (fold_here ? fold_per_atom : layer_per_atom) + kept;
+        global = n * 3.0 * sizeof(double) + layer_rows * (fold_here ? fold_per_atom : layer_per_atom) + kept +
+                 lr_whole + (lr ? 4.0 * n : 0.0);  // the head's buffers and the whole system's species (item 2)
         return 0;
     };
     static const int kCaps[] = {65536, 49152, 32768, 24576, 16384, 12288, 8192, 6144, 4096};
@@ -7241,6 +7306,7 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     constexpr double kHostStateShare = 2.0 / 3.0;
     int hs_force = -1;
     if (const char* e = std::getenv("LOUP_TILE_HOST_STATE")) hs_force = std::atoi(e) != 0 ? 1 : 0;
+    if (lr) hs_force = 0;  // the long range keeps the layer state on the device (ERSTREAM_IDEAS.md item 2)
     // The host state's form (O32): 1 the plain order's (whole system, pipelined), 2 the wavefront's row pool as blocks
     // (when the wavefront applies: the plain order's first unless the wavefront is forced)
     const int hs_first = wave && wave_forced ? 2 : 1;
@@ -7409,7 +7475,7 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             return -1;
         // list 20: the plain order on the device folds (the call's rule)
         const bool fold_x = fold_dev && hstate == 0 && !shape.wave;
-        const double row_ws_b = ((double)h->sys_atom_bytes + (double)h->gen->system_bytes() +
+        const double row_ws_b = ((double)h->sys_atom_bytes + (double)h->gen->system_bytes() - lr_probe_b +
                                  (double)h->cub_tmp_bytes) / h->atom_cap + (fold_x ? fold_row_sh : 0.0);
         const double rows_max = (double)shape.widest_rows, e_max = (double)shape.max_local * epl;
         const bool compact = host ? host_compact() : device_compact();
@@ -7422,6 +7488,7 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         if (shape.wave) kept += 4.0 * (double)shape.rows_total;
         if (hstate == 0) kept += (shape.wave ? (double)shape.pool_rows : n) * (fold_x ? fold_per_atom : layer_per_atom);
         else if (hstate == 1) kept += 4.0 * ring_per_row * rows_max;
+        if (lr) kept += lr_whole + 4.0 * n;  // the head's buffers and the whole system's species (item 2)
         // what the call adds within the fraction's reserve (its rules: the slots' set-up in the tiled call)
         // What the call must hold has to fit as well: the search above counts 32 B a kept row and n / cap tiles, and
         // a plan of thousands of tiles holds more (13,720,000 atoms at cap 4,096: 12.4 GiB against 11.8 allowed).
@@ -7540,11 +7607,24 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         return -1;
     }
     if (!(h->gen && h->gen->sweeps_possible())) {
-        loup::set_error("the tiled call needs a bundle of the generic path without long range");
+        loup::set_error("the tiled call needs a bundle of the generic path");
         return -1;
     }
     const int L = h->gen->n_layers();
-    if (L < 2) { loup::set_error("the tiled call needs a model of two or more layers, this one has %d", L); return -1; }
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1 (ERSTREAM_IDEAS.md item 2): a long-range model
+    // (MACE-POLAR-1) tiles its message-passing layers around one whole-system head, the long-range part, which reads
+    // every layer's output: forward sweeps of every layer, the head, backward sweeps of every layer (Lh layers hand on
+    // their outputs). The layer state stays on the device (no host state, no wavefront).
+    const bool lr = h->gen->has_lr();
+    const int Lh = lr ? L : L - 1;
+    if (L < 2 && !lr) {
+        loup::set_error("the tiled call needs a model of two or more layers, this one has %d", L);
+        return -1;
+    }
+    if (h->exec_mode == LOUP_EXEC_WAVEFRONT && lr) {
+        loup::set_error("the wavefront mode is not built for long-range models (MACE-POLAR-1); use the tiled mode");
+        return -1;
+    }
     if (h->exec_mode == LOUP_EXEC_WAVEFRONT && L != 2) {
         loup::set_error("the wavefront mode needs a model of two layers (this one has %d); use the tiled mode", L);
         return -1;
@@ -7659,8 +7739,16 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // wavefront forced) its row pool. LOUP_TILE_HOST_STATE=1|0 forces it.
         bool host_state = h->tile_host_state != 0;
         if (const char* e = std::getenv("LOUP_TILE_HOST_STATE")) host_state = std::atoi(e) != 0;
+        if (lr && host_state) {
+            if (std::getenv("LOUP_TILE_HOST_STATE")) {
+                loup::set_error("LOUP_TILE_HOST_STATE: a long-range model's tiled call keeps its layer state on the "
+                                "device");
+                return -1;
+            }
+            host_state = false;
+        }
         // list 21 (ledger tile-fold-plan): not where the plan kept a folding plain order on the device (tile_wave_off)
-        const bool wave_ok = wave_try(h, n_atoms, &wave_forced) && (wave_forced || !h->tile_wave_off);
+        const bool wave_ok = !lr && wave_try(h, n_atoms, &wave_forced) && (wave_forced || !h->tile_wave_off);
         const bool wave_on = wave_ok && (!host_state || wave_forced || h->tile_host_state == 2);
         loup::TilePlan plan;
         try {
@@ -7692,12 +7780,25 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                            h->gen->chain_fold_on() == fold_want;
         if (!reuse) {
             h->tile_fold_req = fold_want;
+            h->tile_lr_setup = lr;
+            h->tile_lr_rows = lr ? n_atoms : 0;  // the head's long-range part: the whole system's rows (item 2)
             const int rc = set_domain_impl(h, alls[widest].n_local, alls[widest].n_ghost(), alls[widest].z.data(), skin);
             h->tile_fold_req = false;
+            h->tile_lr_setup = false;
+            h->tile_lr_rows = 0;
             if (rc != 0) return -1;
             h->tile_workspace = true;
         }
+        if (lr) h->gen->lr_resize(n_atoms);  // a kept workspace (or the plan's probe) of another system's rows
         tick("workspace set-up");
+        if (tile_times && lr) {  // ERSTREAM_IDEAS.md item 2: the head's size and the hidden fold's further inputs
+            std::fprintf(stderr, "tile long-range head: %d rows, %.0f MB\n", n_atoms,
+                         (double)h->gen->lr_bytes() / 1e6);
+            for (int t = 0; t < L; ++t)
+                for (const auto& e : h->gen->sweep_extras(t))
+                    std::fprintf(stderr, "tile hidden fold: layer %d also reads layer %d's degree %d\n", t, e.first,
+                                 e.second);
+        }
         if (tile_times)
             std::fprintf(stderr, "tile workspace: widest domain %d locals + %d ghosts (%lld tiles, grid %d x %d x %d), "
                          "skip-chain fold %s\n", alls[widest].n_local, alls[widest].n_ghost(), (long long)T,
@@ -7891,11 +7992,23 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         };
         const size_t pos_bytes = (size_t)n_atoms * 3 * sizeof(double);
         // The whole system's positions, layer outputs, their gradients and the forces, on the device
-        st->x = std::vector<DeviceBufferGuard>((size_t)(L - 1) * 4);
-        st->dx = std::vector<DeviceBufferGuard>((size_t)(L - 1) * 4);
+        st->x = std::vector<DeviceBufferGuard>((size_t)Lh * 4);
+        st->dx = std::vector<DeviceBufferGuard>((size_t)Lh * 4);
         // disp2: the largest squared displacement's bits, then (LT6 (a)) the summed displacements of a strained cell
         int fail = alloc(st->whole_pos, pos_bytes) | alloc(st->ref_pos, pos_bytes) |
                    alloc(st->disp2, 4 * sizeof(double)) | alloc(st->forces, pos_bytes);
+        if (lr && !fail) {  // the head's species: the model's species index of each atom, in the caller's order
+            std::vector<int> sp((size_t)n_atoms);
+            const std::vector<int>& zs = h->gen->atomic_numbers();
+            for (int i = 0; i < n_atoms; ++i) {
+                const auto it = std::find(zs.begin(), zs.end(), atomic_numbers[i]);
+                sp[(size_t)i] = it == zs.end() ? 0 : (int)(it - zs.begin());
+            }
+            fail |= alloc(st->whole_species, (size_t)n_atoms * sizeof(int));
+            if (!fail)
+                CUDA_CHECK(cudaMemcpy(st->whole_species.p, sp.data(), (size_t)n_atoms * sizeof(int),
+                                      cudaMemcpyHostToDevice));
+        }
         if (st->host_state) {
             st->hx = std::vector<HostBufferGuard>((size_t)(L - 1) * 4);
             st->hdx = std::vector<HostBufferGuard>((size_t)(L - 1) * 4);
@@ -7914,7 +8027,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         st->alias = st->pipe && !st->wave && L == 2;
         if (const char* e = std::getenv("LOUP_TILE_HOST_ALIAS")) st->alias = st->alias && std::atoi(e) != 0;
         size_t widest_w = 0;
-        for (int t = 0; t + 1 < L; ++t)
+        for (int t = 0; t < Lh; ++t)
             for (int l = 0; l < h->gen->hand_count(t); ++l) {
                 const size_t bytes = (size_t)layer_rows * width(t, l) * sizeof(float);
                 widest_w = std::max(widest_w, (size_t)width(t, l));
@@ -7947,7 +8060,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         }
         for (int l = 0; l < 4; ++l) {
             size_t floats = 0;
-            for (int t = 0; t + 1 < L; ++t)
+            for (int t = 0; t < Lh; ++t)
                 if (l < h->gen->hand_count(t)) floats = std::max(floats, (size_t)max_rows * width(t, l));
             if (floats) fail |= alloc(st->adj[l], floats * sizeof(float));
         }
@@ -8206,7 +8319,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 par_rows(n_atoms, w, [&](int64_t a, int64_t b) { std::memset(d + a * w, 0, (size_t)(b - a) * w * 4); });
             }
     }
-    for (int t = 0; !hs && !wave && t + 1 < L; ++t)
+    for (int t = 0; !hs && !wave && t < Lh; ++t)
         for (int l = 0; l < h->gen->hand_count(t); ++l)
             CUDA_CHECK(cudaMemsetAsync(dx[(size_t)t * 4 + l].p, 0, (size_t)n_atoms * width(t, l) * sizeof(float),
                                        h->stream));
@@ -8839,10 +8952,28 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             t.act_slot = -1;
         }
     };
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): under the long-range hidden fold
+    // a layer may read an earlier layer's output besides the previous one's (GenericModel::sweep_extras): all its
+    // rows in, and their gradient (all rows) added out after the backward sweep
+    auto gather_extras = [&](const TileList& t, int layer) {
+        for (const auto& e : h->gen->sweep_extras(layer)) {
+            const int w = width(e.first, e.second);
+            tile_gather_rows_kernel<<<grid((int64_t)t.rows * w), 256, 0, h->stream>>>(
+                t.rows, w, row_x(t), fx(e.first, e.second), h->gen->hand(e.first, e.second));
+        }
+    };
+    auto scatter_extras = [&](const TileList& t, int layer) {
+        for (const auto& e : h->gen->sweep_extras(layer)) {
+            const int w = width(e.first, e.second);
+            tile_scatter_add_rows_kernel<float><<<grid((int64_t)t.rows * w), 256, 0, h->stream>>>(
+                t.rows, w, row_x(t), h->gen->hand_grad(e.first, e.second), fdx(e.first, e.second));
+        }
+    };
     auto forward = [&](const TileList& t, int layer) -> int {
         if (restore_tile_list(h, t) != 0) return -1;
         if (layer == 0) energy += t.e0;
         if (gather_input(t, layer - 1) != 0) return -1;
+        gather_extras(t, layer);
         DomainSweep sw;
         sw.kind = loup::GenericPassInputs::SweepForward;
         sw.layer = layer;
@@ -8889,6 +9020,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     auto backward = [&](const TileList& t, int layer, int64_t q) -> int {
         if (restore_tile_list(h, t) != 0) return -1;
         if (gather_input(t, layer - 1) != 0) return -1;
+        gather_extras(t, layer);
         DomainSweep sw;
         sw.kind = loup::GenericPassInputs::SweepBackward;
         sw.layer = layer;
@@ -8931,7 +9063,33 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             if (issue_adj(q + 1, layer) != 0) return -1;
         }
         if (scatter_grad(t, layer - 1) != 0) return -1;
+        scatter_extras(t, layer);
         fold_forces(t);
+        return 0;
+    };
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1 (ERSTREAM_IDEAS.md item 2): the barrier. The
+    // long-range part (POLAR's sources, Fukui equilibration, SCF and k-space, on the path LOUP_POLAR_KSPACE=auto
+    // picks at this size) once on the whole system, on every layer's output rows; it adds its energy, k-space
+    // forces and virial, and dE/dh into every layer's gradient rows, the backward sweeps' adjoints. What crosses is
+    // every layer's output and its gradient, not the paper's q_raw and w (ERSTREAM_IDEAS.md: POLAR-1 reads the
+    // backbone's features, not one charge per atom).
+    auto head = [&]() -> int {
+        if (h->gen->set_cell(cell)) h->invalidate_graphs();
+        std::vector<std::vector<float*>> hv((size_t)L), dhv((size_t)L);
+        for (int t = 0; t < L; ++t)
+            for (int l = 0; l < h->gen->hand_count(t); ++l) {
+                hv[(size_t)t].push_back(fx(t, l));
+                dhv[(size_t)t].push_back(fdx(t, l));
+            }
+        DomainSweep sw;
+        sw.kind = loup::GenericPassInputs::SweepHead;
+        sw.head_n = n_atoms;
+        sw.head_species = static_cast<const int*>(st->whole_species.p);
+        sw.head_pos = static_cast<const double*>(st->whole_pos.p);
+        sw.head_forces = static_cast<double*>(d_forces.p);
+        sw.lr_h = &hv;
+        sw.lr_dh = &dhv;
+        record_force_pass(h, stress, false, &sw);
         return 0;
     };
 
@@ -8943,6 +9101,17 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             if ((s.sweep == 1 ? forward(t, 0) : s.sweep == 2 ? last(t, 0) : backward(t, 0, 0)) != 0) return -1;
         }
         tick("wavefront sweeps");
+    } else if (lr) {  // ERSTREAM_IDEAS.md item 2: every layer forward, the whole-system head, every layer backward
+        for (int layer = 0; layer < L; ++layer)
+            for (int i : ord_f)
+                if (forward(lists[(size_t)i], layer) != 0) return -1;
+        tick("forward sweeps");
+        if (head() != 0) return -1;
+        tick("long-range head");
+        for (int layer = L - 1; layer >= 0; --layer)
+            for (int64_t q = 0; q < T; ++q)
+                if (backward(lists[(size_t)ord_b[(size_t)q]], layer, q) != 0) return -1;
+        tick("backward sweeps");
     } else {
         for (int layer = 0; layer + 1 < L; ++layer) {  // forward sweeps
             for (int i : ord_f)
@@ -8979,6 +9148,26 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         CUDA_CHECK(cudaStreamSynchronize(h->stream));
         CUDA_CHECK(cudaGetLastError());
         energy += e;
+    }
+    // As the whole-system call (drop_hybrid): a non-finite result with the two-half FP16 GEMMs or the hybrid cubin
+    // loaded drops them for this engine and runs the call again (ERSTREAM_IDEAS.md item 2: tiled POLAR-1-S/M from
+    // about 14,000 atoms on the 5060 Ti, where the whole call also falls back).
+    if (h->gen && (h->gen->two_half_on() || h->hyb.loaded)) {
+        bool finite = std::isfinite(energy);
+        for (int i = 0; finite && i < 6; ++i) finite = std::isfinite(virial[i]);
+        if (finite) {
+            std::vector<double> fh((size_t)n_atoms * 3);
+            CUDA_CHECK(cudaMemcpy(fh.data(), d_forces.p, fh.size() * sizeof(double), cudaMemcpyDeviceToHost));
+            for (double v : fh) finite = finite && std::isfinite(v);
+        }
+        // The retry starts as a first call, from a fresh workspace and tiled state: those kept from the FP16 attempt
+        // gave finite but wrong results (POLAR-1-S NaCl 13,824 atoms in 8 tiles: 0.97 eV/atom off the whole call;
+        // queue pid 9627), and a fresh tiled state on the kept workspace failed (invalid argument).
+        if (!finite && drop_hybrid(h)) {
+            h->free_system();
+            return evaluate_tiled_impl(h, n_atoms, atomic_numbers, positions, cell, receivers, skin, out_energy_ev,
+                                       out_forces, out_stress, out_tiles, d_positions, d_out_forces, out_virial);
+        }
     }
 
     if (out_energy_ev) *out_energy_ev = energy;

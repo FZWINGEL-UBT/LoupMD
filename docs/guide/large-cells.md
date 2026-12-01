@@ -66,6 +66,19 @@ error. `capacity="tiled"` forces tiles. `lm.md` and the command line take the mo
 `capacity=lm.config.CapacityConfig(mode="tiled", receivers=8192)`, which fixes their size. `memory_fraction` (default 0.9) is the share of the free GPU memory the plan may use. The planned figure
 is what the call will hold, within a few percent (`docs/validation/capacity.md` in the repository).
 
+## Long-range models (MACE-POLAR-1)
+
+MACE-POLAR-1's long-range part (its charge equilibration, SCF and k-space) needs the whole cell, but its
+message-passing layers do not. In tiles the layers run tile by tile as for any model, every layer's output is kept for
+the whole cell, and the long-range part runs once on the whole cell between the forward and the backward sweeps. The
+idea of splitting the force call at such a barrier comes from ERStream (Yu, Chen and Zhong, arXiv:2611.37665v1,
+Sec. II.A); what LoupMD took and what differs is in
+[ERSTREAM_IDEAS.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/ERSTREAM_IDEAS.md). The forces are the
+whole cell's to float32 rounding. The long-range part's own per-atom buffers stay whole, so the reach is smaller than
+for short-range models: on a 16 GB card POLAR-1-M runs 46,656 NaCl atoms in tiles, where the whole cell would need
+32 GB, and POLAR-1-S 110,592 atoms (34 GB whole). The wavefront, the host state (`state="host"`), barostats and LAMMPS's `capacity tiled` are not built for
+these models.
+
 ## The wavefront
 
 The plain tiled call needs every layer's output and its gradient for the whole cell: on the GPU while they fit,

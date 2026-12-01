@@ -40,6 +40,16 @@ public:
     // the caller composed with the hidden chain (float32 device arrays [C, C] and [(2l + 1) C, 8]; the mixer array
     // stays the caller's). Source blocks certified exactly zero are skipped (with LOUP_POLAR_ZBLK). Call after load.
     void set_hidden_fold(int t, int l, const float* mix, const float* src_block);
+    // the k-space path in use: the mesh (LOUP_POLAR_KSPACE=mesh, or auto's pick) or the direct sum
+    bool mesh_on() const;
+    int rows() const;  // the rows of the allocated system (0: none)
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A: the whole-system head of the tiled call.
+    // The memory plan's parts of system_bytes (ERSTREAM_IDEAS.md item 2): the per-row buffers per row, the k-space's
+    // (the cell's: the direct sum's k-vectors or the mesh), and the widest per-row buffer in floats (the GEMM
+    // timing's scratch in a first call)
+    double row_bytes() const;
+    size_t kspace_bytes() const;
+    int widest_row_floats() const;
     // the highest degree of the last layer's features that the electron energy reads (-1 without it)
     int le_lmax() const;
     // disable per-row two-half GEMMs on non-finite fallback (GenericModel::drop_w2t_half)

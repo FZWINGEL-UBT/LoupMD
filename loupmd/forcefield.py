@@ -192,11 +192,14 @@ class ForceField:
             if capacity.state == "host":
                 reasons.append("state='host' (the tiled state in pinned host memory) is not in this version (plan "
                                "task S5-T07)")
-            if capacity.mode in ("tiled", "wavefront") and self.long_range:
-                reasons.append(f"capacity mode {capacity.mode!r} with {self.name}: the k-space terms of a long-range "
-                               "model need the whole cell")
+            # After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1: long-range models tile with
+            # one whole-system head between the sweeps (ERSTREAM_IDEAS.md item 2); the wavefront is not built for them
+            if capacity.mode == "wavefront" and self.long_range:
+                reasons.append(f"capacity mode 'wavefront' with {self.name}: the wavefront is not built for long-range "
+                               "models")
             if reasons:
-                raise PlanRefused(reasons, next_step="Use capacity 'auto' or 'whole' with state 'auto' or 'device'.")
+                raise PlanRefused(reasons, next_step="Use capacity 'auto', 'whole' or 'tiled' with state 'auto' or "
+                                  "'device'.")
         numbers = sorted({int(z) for z in atoms.numbers} | {int(z) for z in extra_elements})
         self.check_elements(numbers)
         factory = self._engine_factory
@@ -219,7 +222,7 @@ class ForceField:
         self.last_execution = {"mode": "whole", "receivers": 0, "plan": None}
         mode = capacity.mode if capacity is not None else "whole"
         plan = None
-        if mode == "auto" and not self.long_range and hasattr(engine, "plan_execution"):
+        if mode == "auto" and hasattr(engine, "plan_execution"):
             engine.set_execution(capacity.exec_mode, capacity.receivers or 0, capacity.memory_fraction)
             plan = engine.plan_execution(atoms.numbers, atoms.positions, atoms.cell.array, float(skin))
             mode = "tiled" if plan.mode == _core.LOUP_EXEC_TILED else "whole"

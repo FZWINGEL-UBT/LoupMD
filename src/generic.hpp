@@ -231,8 +231,16 @@ struct GenericPassInputs {
     //                               t = 0.
     // A sweep writes the forces of its own edges only (receiver and sender rows), zeroing nothing of `forces`,
     // `virial` and `energy`: the caller zeroes them once.
-    enum Sweep { SweepAll = 0, SweepForward = 1, SweepLast = 2, SweepBackward = 3 };
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1 (ERSTREAM_IDEAS.md item 2): a
+    // long-range model's tiled call crosses one barrier per force call. Its plain order is SweepForward 0 .. L - 1
+    // (the last layer included: its output is handed on like the others'), SweepHead once on the whole system, then
+    // SweepBackward L - 1 .. 0 (no SweepLast). SweepHead runs the long-range part alone (no edges): N whole-system
+    // rows, species and pos64 the whole system's, lr_h[t][l] / lr_dh[t][l] every layer's output rows and the
+    // gradient accumulators it adds dE/dh into (the backward sweeps' adjoints), energy / forces / virial added to.
+    enum Sweep { SweepAll = 0, SweepForward = 1, SweepLast = 2, SweepBackward = 3, SweepHead = 4 };
     int sweep = SweepAll;
+    const std::vector<std::vector<float*>>* lr_h = nullptr;
+    const std::vector<std::vector<float*>>* lr_dh = nullptr;
     int sweep_layer = 0;
     const float* adjoint_in[4] = {nullptr, nullptr, nullptr, nullptr};
     // O31 (tiled): a buffer of GenericModel::sweep_keep_floats(N) floats the caller keeps per domain for layer 0's
@@ -299,11 +307,33 @@ public:
     float* hand_grad(int t, int i) const { return hand_[(size_t)t][(size_t)i].g; }
     int hand_width(int t, int i) const { return hand_[(size_t)t][(size_t)i].w; }
     bool hand_locals(int t, int i) const { return hand_[(size_t)t][(size_t)i].locals; }
-    // Sweeps need every layer's output to exist (not with the long range) or, with the skip-chain fold, the fold's
-    // hand-over (use_chain_fold(on, true)).
-    bool sweeps_available() const { return lr_ == nullptr && ilmlip_ == nullptr && (!chain_fold_ || fold_sweeps_); }
-    // Whether the model can sweep once the fold is off (use_chain_fold(false)): every model without long range.
-    bool sweeps_possible() const { return lr_ == nullptr && ilmlip_ == nullptr; }
+    // Sweeps need every layer's output to exist or, with the skip-chain fold, the fold's hand-over (use_chain_fold(on,
+    // true)). After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): long-range
+    // models sweep too, in the tiled call's order with its whole-system head (SweepHead); open domains (LAMMPS) and
+    // the wavefront stay refused for them (the engine's checks).
+    bool sweeps_available() const { return ilmlip_ == nullptr && (!chain_fold_ || fold_sweeps_); }
+    // Whether the model can sweep once the fold is off (use_chain_fold(false)): every model of the generic path.
+    bool sweeps_possible() const { return ilmlip_ == nullptr; }
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): the long-range
+    // part's own system for the tiled call's whole-system head. set_lr_rows(n) before alloc_system makes the next
+    // systems allocate it for n rows (0: the system's own); lr_resize(n) re-allocates it alone when it holds other
+    // than n rows.
+    void set_lr_rows(int n) { lr_rows_ = n; }
+    void lr_resize(int n);
+    // the long-range part's device bytes (in system_bytes), per row, of the cell's k-space, and its first call's GEMM
+    // timing scratch per row (the tiled memory plan, ERSTREAM_IDEAS.md item 2); 0 without it
+    size_t lr_bytes() const;
+    bool lr_mesh_on() const;
+    // any of the two-half FP16 GEMMs still on (drop_w2t_half turns them off)
+    bool two_half_on() const { return w2t_half_ || w2f_half_ || lin_half_ || polar_h2_; }
+    double lr_row_bytes() const;
+    size_t lr_kspace_bytes() const;
+    double lr_scratch_row_bytes() const;
+    // Layer t's further inputs under the long-range hidden fold (setup_lr_fold), in sweeps: (layer v, degree l) of
+    // earlier layers' outputs that layer t's x or skip reads besides layer t - 1's (x_extra, sc_extra; POLAR-1-L:
+    // layer 2 reads layer 0's degree 2). Their rows are hand(v, l), all rows of the domain; the backward sweep of t
+    // adds into hand_grad(v, l), which it zeroes first.
+    const std::vector<std::pair<int, int>>& sweep_extras(int t) const { return extras_[(size_t)t]; }
     // The skip-chain fold (S57, S73) of the systems allocated from now on: on only where setup_chain_fold built it.
     // The fold's composed weights sit beside the plain ones, so a handle switches per system: whole systems fold,
     // tile domains (which sweep) only with `sweeps` (list 20: two-layer models, whose sweeps then hand on the fold's
@@ -461,6 +491,8 @@ private:
         int w;
         bool locals;
     };
+    std::vector<std::vector<std::pair<int, int>>> extras_;  // sweep_extras
+    int lr_rows_ = 0;                                         // set_lr_rows
     std::vector<std::vector<Hand>> hand_;  // list 20: per layer, what its sweeps hand on (hand_count)
     double fold_delta_[2] = {0.0, 0.0};    // list 20: fold_delta_bytes (unshared, shared)
     std::vector<int> fold_hand_w_;         // list 20: fold_hand_widths

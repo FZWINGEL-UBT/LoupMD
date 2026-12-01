@@ -7,14 +7,24 @@ short design here, approved by the owner before it is built; the results go to `
 
 | item | paper | state |
 | --- | --- | --- |
-| 1. Smooth-PME reciprocal space for MACE-POLAR-1 | Methods, "Electrostatic barrier partition", Eq. 5-6 (p. 13); Fig. 1b | built (`5a1b8ff`): opt-in, gated S / M / L |
-| 2. Electrostatic barrier with tile rematerialisation | Sec. II.A, Algorithm 1, Eq. 1-3, Fig. 1 (pp. 2-4); conditions p. 12 | designed 30 Nov, waiting for approval |
-| 3. Pair-response tensor / Born effective charges | Methods, Eq. 7 and 10, "Local Jacobian contractions" (pp. 13-14) | not designed yet (after item 2) |
+| 1. Smooth-PME reciprocal space for MACE-POLAR-1 | Methods, "Electrostatic barrier partition", Eq. 5-6 (p. 13); Fig. 1b | built (`5a1b8ff`), gated S / M / L; `auto` default since 30 Nov (owner's request) |
+| 2. Electrostatic barrier with tile rematerialisation | Sec. II.A, Algorithm 1, Eq. 1-3, Fig. 1 (pp. 2-4); conditions p. 12 | built 30 Nov - 1 Dec (design A; hidden fold in the tiles instead of choice 2a, see below) |
+| 3. Pair-response tensor / Born effective charges | Methods, Eq. 7 and 10, "Local Jacobian contractions" (pp. 13-14) | designed 1 Dec, waiting for approval |
 
 ## Prior art: ERStream
 
 What LoupMD takes from the paper, item by item, and what is not the paper's. This section is kept exact: every source
 comment of the form `After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), <section>: <what>` points to a row here.
+
+**Item 2 (tiled POLAR at an electrostatic barrier).**
+- Taken: splitting the force call at a barrier between local, tiled work and one global long-range stage, with the
+  local work's activations rematerialised in a reverse sweep that takes the global stage's adjoint as its cotangent
+  (Sec. II.A, Algorithm 1, Eq. 1-3, Fig. 1, pp. 2-4).
+- Not from the paper: the tiled engine itself (tile plans, kept lists, sweeps per layer, the memory plan; LoupMD's
+  S5 stage, November 2026), which predates the paper; the whole-system head is LoupMD's `PolarLR::record` unchanged.
+- Differs: what crosses the barrier is every layer's output h_t and its gradient (MACE-POLAR-1's SCF, Fukui
+  equilibration and electron energy read them), not the paper's raw charge and its adjoint (16 bytes per atom); the
+  paper's conditions (p. 12) exclude such models, and the barrier sits after the whole backbone instead.
 
 **Item 1 (SPME for learned charges).**
 - Taken: the decision to evaluate the long-range energy of *learned* charges with smooth particle-mesh Ewald on a
@@ -122,6 +132,36 @@ interpolation error, which the FP64 numpy reference puts at 1e-8 relative at 0.7
 amplification of rounding on NaNbO3. POLAR-1-S's NaNbO3_c0 is the configuration the gate leaves out (`UNSTABLE`: MACE's
 float32 against float64 diverges there too). 0.4 A was not needed.
 
+**MD timing, mesh against direct (30 November, 5060 Ti only; A B B A, fresh plan directories; queue pids 73407,
+74054, 74987, 75906).** POLAR-1-M, b/a = mesh / direct per step: NaCl216 1.600, NbCl5 1.243, NaCl 4,096 atoms 1.115,
+NaCl 13,824 atoms 0.933.
+
+**A100 (Colab, A100-SXM4-40GB, 30 November; same script, both orders; results kept in WSL
+`~/loup_dc/erstream_a100/results/out/ers/results.txt`).** b/a = mesh / direct, A-B order / B-A order:
+
+| Model | Cell | Atoms | b/a |
+| --- | --- | --- | --- |
+| POLAR-1-M | NaCl | 216 | 1.313 / 1.315 |
+| POLAR-1-M | NbCl5 | 1,944 | 1.135 / 1.139 |
+| POLAR-1-M | NaCl | 4,096 | 1.032 / 1.040 |
+| POLAR-1-M | NaCl | 13,824 | 0.800 / 0.803 |
+| POLAR-1-M | NaCl | 32,768 | 0.613 / 0.614 (direct 300.9 ms, mesh 184.5 ms per step) |
+| POLAR-1-S | NaCl | 216 | 2.229 / 2.257 |
+| POLAR-1-S | NaCl | 4,096 | 1.962 / 1.961 |
+| POLAR-1-S | NaCl | 32,768 | 0.747 / 0.747 |
+
+The mesh does not always win on the A100 either: the crossover lies between 4,096 and 13,824 atoms for POLAR-1-M and
+between 4,096 and 32,768 for POLAR-1-S, and it moves with the model, the cell's density and the GPU.
+
+**Auto (owner's request, 30 November: "maybe just add an automatic tune in the beginning that tests at the atom count
+whether mesh is faster and turns it on if it is?").** `LOUP_POLAR_KSPACE=auto` is the default. A load builds the mesh
+beside the direct sum (without cuFFT, the direct sum alone, with one note on stderr). The first uncaptured pass at a
+new atom or k-vector count times one k-space features pass per path (a warm-up, then the best of three, with CUDA
+events) and keeps the faster one; whole and tiled calls tune alike. `LOUP_DEBUG_POLAR_KSPACE=1` prints both times and
+the pick. `direct` and `mesh` force a path, as before. The tune times the features pass only. Picks and MD timing (5060 Ti, POLAR-1-M,
+A B B A both orders; queue pids 3305, 4335): NaCl216 picks direct, auto / direct 1.004 and 1.005; NaCl 13,824 picks
+mesh (direct 4.83 ms, mesh 3.09 ms per features pass), auto / mesh 1.002 and 1.000. The tune costs nothing measurable.
+
 ### Owner's decisions (30 November 2026)
 
 "1 a 2a 3 a": the grid is the coarsest of 0.7 / 0.5 / 0.4 A at order 8 that passes the 3x gate; `direct` stays the
@@ -222,6 +262,50 @@ inside the backward sweeps. This saves about one third for POLAR-1-L (fm plus h_
 nothing for M (two layers, the same width). It rewrites the head into three pieces. It would be the way to go further
 (the paper's 16 bytes per atom are out of reach while the electron energy reads h_{L-1}), not the first step.
 
+### As built (30 November - 1 December 2026)
+
+Design A, with one deviation on choice 2:
+
+- **Sweeps.** For a long-range bundle the tiled call runs F_0 .. F_{L-1}, one whole-system head
+  (`SweepHead`: `PolarLR::record` on all `n_atoms` rows with h = x[t], dh = dx[t]), then B_{L-1} .. B_0. Every layer
+  hands its output to a whole-system array (`hand_`), including the last. POLAR-1-S (one layer) tiles too.
+- **Hidden fold (deviation from 2a).** Instead of keeping unfolded weights beside the folded ones, the tiles run the
+  folded math as the whole system does. A folded layer reads earlier layers' outputs (`x_extra` / `sc_extra`);
+  `GenericModel::sweep_extras(t)` names them (POLAR-1-L: layer 2 reads layer 0's degree 2), the engine gathers their
+  tile rows before F_t and B_t and scatters their gradients after B_t. No extra weights, and tiled and whole calls take
+  the same path, so `LOUP_POLAR_HFOLD` keeps one meaning. Tests compare both with the fold on and off.
+- **k-space.** The head tunes like a whole call (`LOUP_POLAR_KSPACE=auto`, item 1); `direct` and `mesh` force a path.
+- **Refused for long-range bundles, with a message:** the wavefront, the host state (`LOUP_TILE_HOST_STATE`), open
+  domains (LAMMPS domain decomposition).
+- **Memory plan.** `plan_execution_impl` adds the head's whole-system buffers (PolarLR's per-atom rows and scratch,
+  its k-space and mesh) to the global state, counts every layer's x / dx, and takes the probe's long-range bytes out of
+  the tile workspace.
+- **FP16 fall-back.** At large N the two-half FP16 GEMMs overflow (POLAR-1-S/M from about 13,824 NaCl atoms on the
+  5060 Ti; the whole call drops them there too). The tiled call now does as the whole call: a
+  non-finite result drops them and the call runs again, from a fresh workspace and tiled state. A first version that
+  kept the tiled state gave finite, wrong results (POLAR-1-S 13,824 atoms: 0.97 eV/atom off; queue pid 9627); with the
+  fresh state the retry matches the whole call (S: dE 1.2e-6 eV/atom, dF 3.7e-3 on |F| up to 140 eV/A; M: dE 6e-9,
+  dF 1.1e-4 on |F| up to 1.7; queue pids 74344, 95927).
+
+**Checks (5060 Ti only).** `tests/gpu/test_polar_tiled.py`, NaCl 4x4x4 sheared, 8 tiles of 100 receivers, against
+the whole call on the same path: POLAR-1-S/M/L, direct and mesh, fold on and off: dE <= 1.5e-7 eV/atom, dF <= 4.7e-6
+eV/A, dS <= 2.9e-8 eV/A^3 (queue pid 97932); a kept workspace with moved atoms; the refusals; the plan within 6% of the
+kept call's peak (POLAR-1-M 8,000 atoms, 8 tiles: plan/peak 1.039).
+
+POLAR-1-S's forces grow with the cell on randomly displaced NaCl (median |F| 0.15 eV/A at 512 atoms, 1.1 at 1,728,
+19 at 13,824), on the whole and the tiled call and on both k-space paths alike. MACE itself (float64, CPU) gives the
+same (1,728 atoms: |F|max 3.005 both, dF 3.3e-4), so it is the model's behaviour, not the engine's.
+
+**Reach (5060 Ti, `.tmp_o/tiled_scale.py`, NaCl displaced 0.04 A, the plan's cap).** POLAR-1-M 32,768 atoms in 27
+tiles of 4,096 (10.6 GB budget; another program held about 5 GB): kept call 0.515 s, plan / peak 1.040, 225 kB per
+atom, the whole system 22.3 GB. With 13.8 GB free: POLAR-1-M 46,656 atoms in 27 tiles, kept call 0.709 s, plan / peak
+1.036 (whole 31.7 GB); POLAR-1-S 110,592 atoms in 27 tiles of 12,288, 0.679 s, 1.055, 93 kB per atom (whole 33.8 GB).
+POLAR-1-M at 110,592 atoms does not fit. On these cells POLAR-1-S's largest force reaches 4e4 eV/A and both
+models' energy per atom drifts with the size, following the trend MACE itself shows on smaller cells (above); there is
+no reference at these sizes. The head's whole-system buffers (about 140 kB per atom for POLAR-1-M), not the
+layer state (33 kB), limit the tiled cell. Design B, or chunking the head's per-atom stages around its global
+stages, is the way further.
+
 ### The student single-charge head (the brief's "clean target")
 
 This is a charge-aware Loup-S / ILMLIP student with one learned charge per atom: training in `loupgym distill` /
@@ -245,3 +329,53 @@ engine change, and is about as large as Design A. Choice 3 below.
    where Z* needs its own definition: POLAR's charges depend on the whole cell through the SCF, and it has atomic
    dipoles. I will put that to you with item 3's design.
 4. **The k-space default in tiled calls.** Recommended: the mesh, with `direct` behind the switch.
+
+## Item 3: Born effective charges for MACE-POLAR-1 (design for approval)
+
+### What the paper does
+
+ERStream (Methods, Eq. 7 and 10, "Local Jacobian contractions") writes the Born charge of atom i as the neutralised
+charge plus a pair term of the *raw* charges' position derivatives, scaled by one calibration factor s:
+Z*_i = s q_i I + (s / 2) sum_{j != i} (r_ij (x) dq_i^raw / dr_ij - r_ji (x) dq_j^raw / dr_ji). Because the raw
+charges come from a local network, the pair term is local, needs no position operator, and its sum over atoms is
+zero, so sum_i Z*_pair,i = Q I (the acoustic sum rule; the paper reports 1e-14 e in FP64). The row term is a strain
+derivative of each raw charge (six forward-mode strain JVPs per tile, Eq. 10). s is fitted to DFPT Born charges on a
+calibration set; the paper's charges are point charges with no atomic dipoles.
+
+### Where MACE-POLAR-1 departs
+
+MACE-POLAR-1's charges are not local: the Fukui equilibration and the two SCF steps couple every atom through the
+k-space, and every atom also carries a dipole (the l = 1 charge components, both spins). The paper's pair term on the
+backbone's raw sources alone would leave out the SCF's response, which is the physics the model was built for.
+
+### Proposal
+
+Z*_{i,ab} = d mu_a / d r_{i,b}, with mu = sum_j (q_j r_j + p_j) the cell's dipole from the model's final charges q_j
+(both spins summed) and atomic dipoles p_j, everything differentiated (backbone, sources, Fukui, SCF). With the total
+charge Q fixed by the Fukui step, sum_j dq_j / dr_i = 0, so this equals q_i I + sum_j (r_j - r_i) (x) dq_j / dr_i +
+sum_j dp_j / dr_i, the same split as the paper's Eq. 7 (direct term plus response), and sum_i Z*_i = Q I follows
+from translation invariance. In a periodic cell the r_j are the atoms' positions as given (no wrapping inside a call);
+the result is independent of the choice where the charge response decays within the cell (ionic crystals), which the
+tests check by comparing two wrappings.
+
+Computation: three extra reverse passes per call, one per Cartesian component a, seeded with d mu_a / d(q_j, p_j) =
+(r_j,a, e_a) at the head instead of dE = 1, through the head's backward and the layers' backward to the positions. No
+new kernels beyond the seed and a pass that skips the energy's own seed; about 3x a force call's backward. No
+calibration factor (MACE-POLAR-1's charges are trained as physical charges; a fitted s can come later).
+
+Interface: off by default. `loup_born_charges(handle, positions, cell, out[N x 9], out_dipole[3])`, Python
+`LoupEngine.born_charges(positions, cell)` -> (N, 3, 3) and the cell dipole. Not inside the MD loop.
+
+Tests: (1) finite differences of mu (central, h = 1e-3 A, FP64 on the host from the engine's charges and dipoles)
+against Z* on NaCl, NbCl5 and a NaNbO3 cell, POLAR-1-S/M/L; (2) the sum rule sum_i Z*_i = Q I; (3) two wrappings of
+the same cell give the same Z*; (4) MACE's own torch autograd of the same mu on a small cell (float64, CPU) as the
+reference.
+
+### Choices for the owner
+
+1. **Definition.** (a) Recommended: d mu / d r with the SCF's charges and dipoles, as above. (b) The paper's local
+   pair form on the backbone's raw sources only: cheaper and strictly local, but it leaves out the SCF and the dipoles.
+2. **Scope.** (a) Recommended: whole systems first, tiled calls (three more backward sweeps after the head) after.
+   (b) Both at once.
+3. **Calibration.** (a) Recommended: none now. (b) A fitted factor s against DFPT, as the paper does, which needs
+   reference Born charges we do not have yet.

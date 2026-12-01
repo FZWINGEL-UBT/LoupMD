@@ -51,7 +51,7 @@ def test_the_mesh_matches_the_direct_k_sum(name, atoms):
     zs = sorted(set(atoms.get_atomic_numbers().tolist()))
     bundle = ensure_loup_bundle(find_model(MODEL), zs)
     res = {}
-    for side, env in (("direct", {}), ("mesh", {"LOUP_POLAR_KSPACE": "mesh"})):
+    for side, env in (("direct", {"LOUP_POLAR_KSPACE": "direct"}), ("mesh", {"LOUP_POLAR_KSPACE": "mesh"})):
         eng = _engine(bundle, **env)
         eng.set_system(atoms.get_atomic_numbers(), atoms.get_masses(), skin=0.5)
         res[side] = eng.evaluate(atoms.positions, atoms.cell.array, compute_stress=True)
@@ -81,7 +81,7 @@ def test_the_mesh_follows_a_cell_change_on_the_same_engine():
 
 
 @pytest.mark.parametrize("env,reason", [
-    ({"LOUP_POLAR_KSPACE": "fft"}, "LOUP_POLAR_KSPACE must be direct or mesh"),
+    ({"LOUP_POLAR_KSPACE": "fft"}, "LOUP_POLAR_KSPACE must be auto, direct or mesh"),
     ({"LOUP_POLAR_KSPACE": "mesh", "LOUP_POLAR_PME_ORDER": "5"}, "LOUP_POLAR_PME_ORDER must be 4, 6, 8 or 10"),
 ], ids=["kspace", "order"])
 def test_bad_mesh_settings_are_refused_at_load(env, reason):
@@ -89,3 +89,28 @@ def test_bad_mesh_settings_are_refused_at_load(env, reason):
     bundle = ensure_loup_bundle(find_model(MODEL), sorted(set(at.get_atomic_numbers().tolist())))
     with pytest.raises(BackendError, match=reason):
         _engine(bundle, **env)
+
+
+def test_auto_times_both_paths_and_keeps_the_one_it_names(capfd):
+    """LOUP_POLAR_KSPACE=auto (the default): the first call times one features pass per path at the system's size,
+    names its pick under LOUP_DEBUG_POLAR_KSPACE=1, and gives that path's result."""
+    _, at = _cells()[0]
+    bundle = ensure_loup_bundle(find_model(MODEL), sorted(set(at.get_atomic_numbers().tolist())))
+    os.environ["LOUP_DEBUG_POLAR_KSPACE"] = "1"
+    try:
+        eng = _engine(bundle)
+        eng.set_system(at.get_atomic_numbers(), at.get_masses(), skin=0.5)
+        got = eng.evaluate(at.positions, at.cell.array, compute_stress=True)
+        del eng
+    finally:
+        os.environ.pop("LOUP_DEBUG_POLAR_KSPACE", None)
+    err = capfd.readouterr().err
+    line = [ln for ln in err.splitlines() if "POLAR k-space auto at" in ln]
+    assert len(line) == 1, err
+    pick = line[0].rsplit(": ", 1)[1].strip()
+    assert pick in ("direct", "mesh")
+    eng = _engine(bundle, LOUP_POLAR_KSPACE=pick)
+    eng.set_system(at.get_atomic_numbers(), at.get_masses(), skin=0.5)
+    ref = eng.evaluate(at.positions, at.cell.array, compute_stress=True)
+    assert abs(got[0] - ref[0]) / len(at) < 1e-6
+    assert np.abs(got[1] - ref[1]).max() < 2e-5
