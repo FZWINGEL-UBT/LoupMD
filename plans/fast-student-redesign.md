@@ -505,7 +505,65 @@ size, PE 3 PD 2): water r_c 3.6 / 4.0 / 4.5 lmax 2 **4.32 / 4.83 / 6.33**, lmax 
 rms diff / rms F 2.2e-6 to 1.9e-5, energy < 2e-6 eV/atom). ncu (water r_c 4.0, 4 warps): duration **2.05 ms** (v9
 2.13), IPC **2.06**, issue slots **50.6%** busy, executed instructions 486M, local spill requests down to 581K (56 B).
 
+## 9c. Phase 1 accuracy screen (measured, Colab A100, 30 November 2026)
 
+All 94 runs of section 7.1 completed (84 native CUDA runs across `scr1`/`scr2`/`scr3`, 400 epochs water / 150 epochs
+SrTiO3; 10 B2-Q runs with the LR-SK trainer at $r_{\max 2} = r_{\max}$). Valid force RMSE in meV/Å; bold passes the
+owner's +50% bar (water <= 34 vs `W0` 22.9, SrTiO3 <= 15 vs `S0d` 9.9).
+
+**Water** ($l_{\max}=2$, $H=64$, $C_{\text{msg}}=16$; close-test F in parentheses where recorded by `scr3`):
+
+| $r_c$ (Å) | L2 | C 32, $\nu_3$ 0 | C 32, $\nu_3$ 8 | C 64, $\nu_3$ 0 | C 64, $\nu_3$ 8 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 3.6 | none | 50.98 | 49.79 | 50.70 | 49.64 |
+| 3.6 | S | 44.11 | 42.86 | 44.06 | 42.75 |
+| 3.6 | E | 40.51 | 39.52 | 40.42 | 39.47 |
+| 3.6 | Q (no field) | 43.33 (C 16) | — | 42.91 (C 32) | — |
+| 4.0 | none | 43.99 | 42.95 | 43.64 (83.0) | 42.80 (83.8) |
+| 4.0 | S | 36.69 (79.7) | 35.39 (75.6) | 36.23 (76.2) | 35.19 (75.6) |
+| 4.0 | E | **33.25** (71.5) | **32.60** (76.2) | **32.99** (71.2) | **32.33** (75.5) |
+| 4.0 | Q (no field) | 36.65 (C 16) | — | 35.66 (C 32) | — |
+| 4.5 | none | 39.51 (82.0) | 38.12 (79.0) | 38.87 (80.6) | 38.05 (78.6) |
+| 4.5 | S | **32.60** (77.6) | **31.45** (72.4) | **32.10** (78.5) | **31.13** (79.3) |
+| 4.5 | E | **29.50** (72.0) | **28.72** (77.0) | **29.37** (70.7) | **28.55** (74.9) |
+| 4.5 | Q (no field) | **32.38** (C 16) | — | **31.43** (C 32) | — |
+
+**SrTiO3** ($H=64$, $C_{\text{msg}}=16$; B2-Q has the polarisation field on, native B2-S/B2-E have no field):
+
+| $r_c$ (Å) | $l_{\max}$ | L2 | C 32, $\nu_3$ 0 | C 32, $\nu_3$ 8 | C 64, $\nu_3$ 0 | C 64, $\nu_3$ 8 |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 4.0 | 2 | none | 85.66 | 83.57 | 85.76 | 84.00 |
+| 4.0 | 2 | S | 17.40 | 15.64 | 17.09 | 15.73 |
+| 4.0 | 2 | E | **13.57** | **12.42** | **13.39** | **12.68** |
+| 4.0 | 2 | Q | **14.11** (C 16) | — | — | — |
+| 4.0 | 3 | none | 83.88 | 81.86 | 83.58 | 82.79 |
+| 4.0 | 3 | S | 15.24 | **14.25** | 15.38 | **14.59** |
+| 4.0 | 3 | E | **12.23** | **11.63** | **12.65** | **11.92** |
+| 4.0 | 3 | Q | **14.01** (C 16) | — | — | — |
+| 4.6 | 2 | none | 53.38 | 52.19 | 53.26 | 52.01 |
+| 4.6 | 2 | S | **12.66** | **10.66** | **12.25** | **10.44** |
+| 4.6 | 2 | E | **9.53** | **8.26** | **9.38** | **8.23** |
+| 4.6 | 2 | Q | **9.95** (C 16) | — | — | — |
+| 4.6 | 3 | none | 51.82 | 51.17 | 51.72 | 51.01 |
+| 4.6 | 3 | S | **10.74** | **9.37** | **10.65** | **9.65** |
+| 4.6 | 3 | E | **8.33** | **7.45** | **8.44** | **7.79** |
+| 4.6 | 3 | Q | **10.09** (C 16) | — | — | — |
+
+**Key findings from Phase 1:**
+1. **Both systems clear the Phase 1 gate without B2-Q (no polarisation field needed even on SrTiO3).** On SrTiO3 at
+   $r_c=4.6$ Å, $l_{\max}=2$, scalar messages **B2-S** reach **10.66 meV/Å** ($\nu_3=8$) / **12.66** ($\nu_3=0$), and
+   **B2-E** reaches **9.53** ($\nu_3=0$) / **8.26** ($\nu_3=8$), beating `sto_final` (`S0d`, 9.9 meV/Å) and `B2-Q`
+   (9.95 meV/Å). At $l_{\max}=3$, `s_r4.6_L3_E_C32_n8` reaches **7.45 meV/Å**.
+2. **Water Pareto front**:
+   - Cheapest L2 passing the bar: **`w_r4.5_S_C32_n0`** (**32.60 meV/Å**) / **`n8`** (**31.45**, close 72.4 — matches
+     `B2-Q` 31.43).
+   - Shortest cutoff passing the bar: **`w_r4.0_E_C32_n0`** (**33.25**, close 71.5) / **`n8`** (**32.60**).
+   - Best accuracy: **`w_r4.5_E_C32_n0`** (**29.50**, close 72.0) / **`n8`** (**28.72**).
+3. **$C = 32$ is the clear sweet spot**: $C = 64$ adds <= 0.5 meV/Å on water and is neutral-to-worse on SrTiO3.
+   $\nu_3 = 8$ consistently saves 0.8–2.0 meV/Å on both systems.
+4. **Next (Phase 2)**: build fused tensor-core engine kernels for **B2-S** (scalar messages on the shared edges) and
+   **B2-E** (equivariant scalar senders), plus `--round16` evaluation of the Pareto front's trained checkpoints to
+   verify FP16-rounded dense weights (`PD 2`) cost negligible accuracy.
 
 ## 10. Owner's decisions (30 November 2026)
 
