@@ -89,6 +89,42 @@ the long-range term has no k = 0 Coulomb contribution, which amounts to a unifor
 box large enough for the interaction between the images to be negligible. Up to 0.0.2 the POLAR-1 models refused
 `charge` and `spin_multiplicity` and ran every cell as a neutral singlet.
 
+### MACE-POLAR-1's k-space on a mesh
+
+MACE-POLAR-1's long-range terms can be summed directly over the k-vectors inside the model's cutoff (1.85 / Å) or
+run on a smooth-PME mesh: monopoles and dipoles, both spin channels, energy, forces and stress, with B-spline order 8,
+grid spacing at most 0.7 Å and FP64 cuFFT transforms. The number of k-vectors grows with the volume, so at fixed
+density the direct sum costs O(N²), and the mesh wins on large cells. The idea of taking learned charges'
+electrostatics to an FP64 SPME mesh comes from ERStream (Yu, Chen and Zhong, arXiv:2611.37665v1, Methods Eq. 5-6);
+what LoupMD took from it and what differs is set out in
+[ERSTREAM_IDEAS.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/ERSTREAM_IDEAS.md).
+
+Both paths pass the accuracy gate for POLAR-1-S, -M and -L. Which one is faster depends on the size, the model and the
+GPU: POLAR-1-M's MD step on the mesh takes 1.60x the direct sum's time on NaCl 216 and 0.93x on 13,824 atoms on an
+RTX 5060 Ti, 1.31x and 0.80x on an A100; POLAR-1-S on the A100 takes 1.96x on 4,096 atoms and 0.75x on 32,768. So by
+default (`LOUP_POLAR_KSPACE=auto`) the engine times both paths at the system's size in its first pass, and again when
+the atom count or the cell's k-vector count changes, and keeps the faster. `LOUP_POLAR_KSPACE=direct` or `mesh`
+forces one, and `LOUP_DEBUG_POLAR_KSPACE=1` prints the timings. Without cuFFT the direct sum runs alone.
+`LOUP_POLAR_MESH_SPACING` and `LOUP_POLAR_PME_ORDER` change the grid
+([environment variables](../reference/environment.md)).
+
+### MACE-POLAR-1's Born effective charges
+
+`LoupEngine.born_charges(positions, cell)` returns the Born effective charges Z\*<sub>i,ab</sub> = ∂μ<sub>a</sub>/∂r<sub>i,b</sub>
+of a MACE-POLAR-1 model, with μ the cell's dipole from the model's final charges and atomic dipoles, as MACE's own
+`dipole` output forms it. Every dependence of the charges on the positions is differentiated (the message passing,
+the charge equilibration and the self-consistent steps), by seeded backward passes: seven force calls in all. It is
+not part of the MD loop. With `receivers=` it runs in tiled calls, so it reaches the cells the tiled mode reaches.
+The idea comes from ERStream (Yu, Chen and Zhong, arXiv:2611.37665v1, Methods Eq. 7), whose charges are local and
+are scaled by a factor fitted to DFPT; POLAR-1's are not local, so LoupMD differentiates all of it and fits nothing.
+
+Z\* of a single atom depends on which periodic images the positions name. Summed over a sublattice of a crystal and
+divided by the number of cells, it is the zone-centre Born charge that DFPT reports, and the sum over all atoms is
+the total charge. `frame="atom"` measures each atom's charges from the atom itself (minimum image; three force calls
+per atom, `atoms=` picks some). POLAR-1's charge equilibration answers one atom's move across the whole cell, so that
+frame does not converge with the cell size. How the models' charges compare with DFPT is in
+[ERSTREAM_IDEAS.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/ERSTREAM_IDEAS.md).
+
 ## The bundle and its cache
 
 The engine does not read PyTorch checkpoints. At the first evaluation or run, the model is exported to a `.loup`
@@ -122,8 +158,8 @@ Every model runs the same kernels (the "generic" kernels of 0.0.1). Version 0.0.
 MACE-OMAT-0 medium, selected with `LOUP_GENERIC=0` and gated with `loupmd validate --specialised`. They are gone:
 the generic kernels have since overtaken them. `LOUP_GENERIC` is now ignored, `loupmd validate --specialised` is
 refused, and a bundle that was exported for the specialised kernels is refused with a message to export it again
-(the bundle cache does that by itself). Per-atom energies and the tiled execution need a short-range model:
-MACE-POLAR-1 has neither.
+(the bundle cache does that by itself). Per-atom energies need a short-range model:
+MACE-POLAR-1 has no per-atom energies. It runs in tiles with its long-range part on the whole cell ([large cells](large-cells.md)).
 
 ## Kernel plugins
 

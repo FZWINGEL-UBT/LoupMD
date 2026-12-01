@@ -2,14 +2,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 
 #include "bundle.hpp"
 #include "model.hpp"
+#include "polar_mesh.hpp"
 #include "warp_fold.cuh"
 
 namespace loup {
@@ -1129,6 +1132,13 @@ __global__ void add8_to_kernel(int N, const float* __restrict__ x, int ldx, cons
 }
 
 // dq[a][ch*4 + m] += g[a][m] for both spin channels (g has row stride 8, its first 4 columns used)
+// ERSTREAM_IDEAS.md item 3: dq2[:, 0:4] += seed (the Born passes)
+__global__ void charge_seed_kernel(int N, const float* __restrict__ seed, float* __restrict__ dq2) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N * 4) return;
+    dq2[(i / 4) * 8 + i % 4] += seed[i];
+}
+
 __global__ void spin_grad_kernel(int N, const float* __restrict__ g, float* __restrict__ dq) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N * 4) return;
@@ -1298,6 +1308,18 @@ struct PolarLR::Impl {
     bool have_cell = false;
     int K = 0, K_cap = 0;
     float* kinfo = nullptr;
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6: the k-space on an FP64 SPME mesh
+    // (ERSTREAM_IDEAS.md item 1). Built for LOUP_POLAR_KSPACE=mesh and auto (the default), read at load; the direct k
+    // sum stays the reference. LOUP_POLAR_MESH_SPACING (A, default 0.7), LOUP_POLAR_PME_ORDER (4/6/8/10, default 8).
+    std::unique_ptr<PolarMesh> mesh;
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6: the mesh path this choice can take; the
+    // choice itself is LoupMD's (ERSTREAM_IDEAS.md item 1, owner's request, 30 November 2026). LOUP_POLAR_KSPACE=auto
+    // (the default) times the k-space features on both paths at the system's size in its first uncaptured pass (and
+    // again when the atom or k-vector count changes) and keeps the faster; direct and mesh force one. ks_mode 0 auto,
+    // 1 direct, 2 mesh; use_mesh the path in use; tuned_N / tuned_K the sizes it was timed at
+    int ks_mode = 0;
+    bool use_mesh = false;
+    int tuned_N = -1, tuned_K = -1;
     double* minv = nullptr;
     unsigned* fracu = nullptr;
     // system
@@ -1305,6 +1327,7 @@ struct PolarLR::Impl {
     float *qsrc = nullptr, *fm[3] = {}, *dfm[3] = {}, *fx1 = nullptr, *fz2 = nullptr,
           *fk = nullptr, *q0 = nullptr, *f16 = nullptr, *g16 = nullptr, *dq = nullptr, *dq2 = nullptr,
           *dq0 = nullptr, *dpot = nullptr, *dfk = nullptr, *dfx = nullptr, *qt = nullptr, *qfin = nullptr;
+    const float* charge_seed = nullptr;  // ERSTREAM_IDEAS.md item 3: the Born passes' adjoint of qt (set_charge_seed)
     double *SC = nullptr, *SS = nullptr;  // per k structure factors
     float* dk = nullptr;                  // per k backward coefficients
     double* red = nullptr;                              // fukui reductions, 8 per use
@@ -1510,6 +1533,41 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
             P.bc.b1[s] = (float)(P.p1f[s] * P.cl_f[s][1] * y1c);
             P.bc.sf2[s] = (float)(P.sigma_f[s] * P.sigma_f[s]);
         }
+        P.mesh.reset();
+        const char* ks = std::getenv("LOUP_POLAR_KSPACE");
+        const std::string kss = ks ? ks : "";
+        P.ks_mode = kss == "mesh" ? 2 : kss == "direct" ? 1 : 0;
+        if (!kss.empty() && kss != "auto" && P.ks_mode == 0)
+            throw std::invalid_argument("LOUP_POLAR_KSPACE must be auto, direct or mesh");
+        {
+            PolarMeshConsts mc{};
+            mc.d0 = P.p0d * P.cl_d[0] * y0;
+            mc.d1 = P.p1d * P.cl_d[1] * y1c;
+            for (int s = 0; s < 2; ++s) {
+                mc.c0[s] = P.p0f[s] * P.cl_f[s][0] * y0;
+                mc.c1[s] = P.p1f[s] * P.cl_f[s][1] * y1c;
+                mc.sf2[s] = P.sigma_f[s] * P.sigma_f[s];
+            }
+            mc.sd2 = P.sigma_d * P.sigma_d;
+            mc.FC = P.FC;
+            mc.kcut = P.kcut;
+            const char* sp = std::getenv("LOUP_POLAR_MESH_SPACING");
+            const char* po = std::getenv("LOUP_POLAR_PME_ORDER");
+            if (P.ks_mode == 2) {
+                P.mesh = std::make_unique<PolarMesh>(mc, po ? std::atoi(po) : 8, sp ? std::atof(sp) : 0.7);
+            } else if (P.ks_mode == 0) {
+                // auto: without cuFFT (or with bad mesh settings) the direct sum alone, with one note on stderr
+                try {
+                    P.mesh = std::make_unique<PolarMesh>(mc, po ? std::atoi(po) : 8, sp ? std::atof(sp) : 0.7);
+                } catch (const std::exception& e) {
+                    static bool noted = false;
+                    if (!noted) std::fprintf(stderr, "loupmd: MACE-POLAR-1 k-space on the direct sum: %s\n", e.what());
+                    noted = true;
+                    P.mesh.reset();
+                }
+            }
+            P.use_mesh = P.ks_mode == 2;
+        }
     }
     // dot_l^T applied to each l's column block of a [rows, R] weight (block l: columns off[l] .. off[l] + (2l + 1) C)
     auto blocks_of = [&](const std::vector<std::vector<float>>& dots) {
@@ -1712,8 +1770,23 @@ void PolarLR::set_hidden_fold(int t, int l, const float* mix, const float* src_b
     }
 }
 
+bool PolarLR::mesh_on() const { return p_->use_mesh; }
+double PolarLR::row_bytes() const {
+    const Impl& P = *p_;
+    return P.N > 0 ? (double)(P.sys_bytes + P.bwd_zero_bytes) / P.N : 0.0;
+}
+size_t PolarLR::kspace_bytes() const { return system_bytes() - (p_->sys_bytes + p_->bwd_zero_bytes); }
+int PolarLR::widest_row_floats() const {
+    const Impl& P = *p_;
+    return std::max({(2 * P.lmax + 1) * P.C, 2 * P.C, P.max_mlp_w});
+}
+int PolarLR::rows() const { return p_->N; }
+
 int PolarLR::le_lmax() const { return p_->add_le ? std::max(p_->le_lq, p_->le_lv) : -1; }
 void PolarLR::disable_h2_row() { p_->h2_row = false; }
+// After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 7 (ERSTREAM_IDEAS.md item 3): the Born passes' seed
+void PolarLR::set_charge_seed(const float* seed) { p_->charge_seed = seed; }
+const float* PolarLR::qt() const { return p_->qt; }
 
 // k-vectors as graph_longrange.compute_k_vectors_flat (rcell = 2 pi inv(cell^T)), with the GTO basis per k
 bool PolarLR::set_cell(const double* c) {
@@ -1796,6 +1869,16 @@ bool PolarLR::set_cell(const double* c) {
         info.insert(info.end(), rec, rec + KI);
         ++K;
     }
+    if (P.mesh) {
+        if (!P.minv) CUDA_CHECK_THROW(cudaMalloc(&P.minv, 9 * sizeof(double)));
+        P.K = K;
+        double minv_m[9];
+        for (int d = 0; d < 3; ++d)
+            for (int j = 0; j < 3; ++j) minv_m[3 * d + j] = inv[3 * j + d];
+        CUDA_CHECK_THROW(cudaMemcpy(P.minv, minv_m, sizeof(minv_m), cudaMemcpyHostToDevice));
+        P.mesh->set_cell(c, inv, P.vol, nmax);
+        if (P.ks_mode == 2) return true;  // auto: the direct sum's k-vectors too, for the timing and its pick
+    }
     if (K > P.K_cap) {
         if (P.kinfo) cudaFree(P.kinfo);
         P.K_cap = K + K / 4 + 64;
@@ -1840,7 +1923,7 @@ size_t PolarLR::system_bytes() const {
     const Impl& P = *p_;
     const size_t per_k = (size_t)KI * sizeof(float) + 2 * 16 * sizeof(double) + 16 * sizeof(float) +
                          P.steps.size() * (32 * sizeof(float) + 16 * sizeof(double));
-    return P.sys_bytes + P.bwd_zero_bytes + (size_t)P.K_cap * per_k;
+    return P.sys_bytes + P.bwd_zero_bytes + (size_t)P.K_cap * per_k + (P.mesh ? P.mesh->bytes() : 0);
 }
 
 void PolarLR::free_system() {
@@ -2102,6 +2185,11 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     const auto grad_pass_e = P.mono ? &grad_pass_kernel<1, false, true> : &grad_pass_kernel<1, false>;
     const auto grad_pass_f = P.mono ? &grad_pass_kernel<2, true, true> : &grad_pass_kernel<2, true>;
     auto features = [&](const float* q, double* SFq, float* AB, float* pot) {
+        if (P.use_mesh) {  // ERSTREAM_IDEAS.md item 1: the same raw features from the mesh
+            P.mesh->features(st, N, P.fracu, q, P.f16);
+            pot_fwd_kernel<<<blocks_for((int64_t)N * 16), 256, 0, st>>>(N, P.fc, P.f16, q, pot);
+            return;
+        }
         double* SCq = SFq;
         double* SSq = SFq + (size_t)P.K_cap * 8;
         sf8(st, N, K, P.kinfo, P.fracu, q, SCq, SSq);
@@ -2159,6 +2247,42 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     // ---------------- SCF
     const float* qcur = P.q0;
     float* pot_last = nullptr;
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6: the mesh against the direct sum.
+    // ERSTREAM_IDEAS.md item 1, LOUP_POLAR_KSPACE=auto: at a new size, outside stream capture, time one features pass
+    // per path (a warm-up, then the best of three; the outputs are scratch the pass below overwrites) and keep the
+    // faster path. LOUP_DEBUG_POLAR_KSPACE=1 prints the timings.
+    if (P.ks_mode == 0 && P.mesh && (P.tuned_N != N || P.tuned_K != K)) {
+        cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
+        CUDA_CHECK_THROW(cudaStreamIsCapturing(st, &cs));
+        if (cs == cudaStreamCaptureStatusNone && !P.steps.empty() && P.steps[0].AB) {
+            Impl::Step& s0 = P.steps[0];
+            cudaEvent_t e0, e1;
+            CUDA_CHECK_THROW(cudaEventCreate(&e0));
+            CUDA_CHECK_THROW(cudaEventCreate(&e1));
+            float best[2] = {1e30f, 1e30f};
+            for (int side = 0; side < 2; ++side) {
+                P.use_mesh = side == 1;
+                features(P.q0, s0.SFq, s0.AB, s0.pot);
+                for (int r = 0; r < 3; ++r) {
+                    CUDA_CHECK_THROW(cudaEventRecord(e0, st));
+                    features(P.q0, s0.SFq, s0.AB, s0.pot);
+                    CUDA_CHECK_THROW(cudaEventRecord(e1, st));
+                    CUDA_CHECK_THROW(cudaEventSynchronize(e1));
+                    float ms = 0.0f;
+                    CUDA_CHECK_THROW(cudaEventElapsedTime(&ms, e0, e1));
+                    best[side] = std::min(best[side], ms);
+                }
+            }
+            cudaEventDestroy(e0);
+            cudaEventDestroy(e1);
+            P.use_mesh = best[1] < best[0];
+            P.tuned_N = N;
+            P.tuned_K = K;
+            if (const char* d = std::getenv("LOUP_DEBUG_POLAR_KSPACE"); d && d[0] == '1')
+                std::fprintf(stderr, "loupmd: POLAR k-space auto at %d atoms, %d k-vectors: direct %.3f ms, mesh %.3f ms "
+                             "per features pass: %s\n", N, K, best[0], best[1], P.use_mesh ? "mesh" : "direct");
+        }
+    }
     for (int i = 0; i < P.n_rec; ++i) {
         Impl::Step& s = P.steps[i];
         const Impl::Update& U = P.upd[i];
@@ -2287,21 +2411,32 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     }
     // ---------------- Coulomb energy
     qtot_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.qfin, P.qt);
-    sf4(st, N, K, P.kinfo, P.fracu, P.qt, P.SC, P.SS);
-    energy_kernel<<<blocks_for(K), 256, 0, st>>>(K, P.kinfo, alpha, e_scale, P.SC, P.SS, energy);
+    if (!P.use_mesh) {  // the mesh adds the energy in its reverse pass below
+        sf4(st, N, K, P.kinfo, P.fracu, P.qt, P.SC, P.SS);
+        energy_kernel<<<blocks_for(K), 256, 0, st>>>(K, P.kinfo, alpha, e_scale, P.SC, P.SS, energy);
+    }
 
     // ================= backward
     // Coulomb: dqt -> dq (both spins), direct position gradient
     CUDA_CHECK_THROW(cudaMemsetAsync(P.bwd_zero_slab, 0, P.bwd_zero_bytes, st));
-    bwd_coef_kernel<<<blocks_for(K), 256, 0, st>>>(K, 1, 1, P.kinfo, alpha, beta, e_scale, nullptr, nullptr, P.SC, P.SS,
-                                                   P.dk);
-    if (compute_stress)
-        lr_virial_kernel<<<blocks_for(K), 256, 0, st>>>(K, 1, P.kinfo, P.bc, alpha, beta, e_scale, P.SC, P.SS, nullptr,
-                                                        nullptr, virial);
-    grad_pass_e<<<kgrid, 128, 0, st>>>(N, K, kc, P.kinfo, P.fracu, P.qt, 4, P.dk, nullptr, nullptr, P.dq2, 8, forces,
-                                       P.kpart);
-    if (kgrid.y > 1)
-        k_reduce_kernel<<<blocks_for((int64_t)N * 11), 256, 0, st>>>(N, (int)kgrid.y, 11, 4, P.kpart, P.dq2, 8, forces);
+    if (P.use_mesh) {
+        P.mesh->energy(st, N, P.fracu, P.qt, energy, P.dq2, forces, compute_stress ? virial : nullptr);
+    } else {
+        bwd_coef_kernel<<<blocks_for(K), 256, 0, st>>>(K, 1, 1, P.kinfo, alpha, beta, e_scale, nullptr, nullptr, P.SC, P.SS,
+                                                       P.dk);
+        if (compute_stress)
+            lr_virial_kernel<<<blocks_for(K), 256, 0, st>>>(K, 1, P.kinfo, P.bc, alpha, beta, e_scale, P.SC, P.SS, nullptr,
+                                                            nullptr, virial);
+        grad_pass_e<<<kgrid, 128, 0, st>>>(N, K, kc, P.kinfo, P.fracu, P.qt, 4, P.dk, nullptr, nullptr, P.dq2, 8, forces,
+                                           P.kpart);
+        if (kgrid.y > 1)
+            k_reduce_kernel<<<blocks_for((int64_t)N * 11), 256, 0, st>>>(N, (int)kgrid.y, 11, 4, P.kpart, P.dq2, 8, forces);
+    }
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 7 (ERSTREAM_IDEAS.md item 3): a Born pass adds
+    // d mu_a / d qt (the positions' component a on the monopole, e_a on the dipole) to dE/dqt; the backward is linear in
+    // its seeds, so its forces less a plain pass's are -d mu_a / dr through the charges and dipoles
+    if (P.charge_seed)
+        charge_seed_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.charge_seed, P.dq2);
     // dq2[:, 0:4] holds dE/dqt: both spins get it
     spin_grad_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.dq2, P.dq);
     // local electron energy backward
@@ -2427,18 +2562,22 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         }
         // pot = (features(q_in) - si(q_in)) / norms
         pot_bwd_kernel<<<blocks_for((int64_t)N * 2), 256, 0, st>>>(N, P.fc, P.dpot, P.g16, P.dq2);
-        sf16(st, N, K, P.kinfo, P.fracu, P.g16, P.SC, P.SS);
-        // features_from_q again for rho is not needed: the backward coefficients take GA/GB only
-        bwd_coef_kernel<<<blocks_for(K), 256, 0, st>>>(K, 2, 0, P.kinfo, alpha, beta, e_scale, P.SC, P.SS, nullptr,
-                                                       nullptr, P.dk);
-        if (compute_stress)
-            lr_virial_kernel<<<blocks_for(K), 256, 0, st>>>(K, 0, P.kinfo, P.bc, alpha, beta, e_scale, s.SFq,
-                                                            s.SFq + (size_t)P.K_cap * 8, P.SC, P.SS, virial);
-        grad_pass_f<<<kgrid, 128, 0, st>>>(N, K, kc, P.kinfo, P.fracu, s.qin, 8, P.dk, P.g16, s.AB, P.dq2, 8, forces,
-                                           P.kpart);
-        if (kgrid.y > 1)
-            k_reduce_kernel<<<blocks_for((int64_t)N * 11), 256, 0, st>>>(N, (int)kgrid.y, 11, 8, P.kpart, P.dq2, 8,
-                                                                          forces);
+        if (P.use_mesh) {
+            P.mesh->features_bwd(st, N, P.fracu, s.qin, P.g16, P.dq2, forces, compute_stress ? virial : nullptr);
+        } else {
+            sf16(st, N, K, P.kinfo, P.fracu, P.g16, P.SC, P.SS);
+            // features_from_q again for rho is not needed: the backward coefficients take GA/GB only
+            bwd_coef_kernel<<<blocks_for(K), 256, 0, st>>>(K, 2, 0, P.kinfo, alpha, beta, e_scale, P.SC, P.SS, nullptr,
+                                                           nullptr, P.dk);
+            if (compute_stress)
+                lr_virial_kernel<<<blocks_for(K), 256, 0, st>>>(K, 0, P.kinfo, P.bc, alpha, beta, e_scale, s.SFq,
+                                                                s.SFq + (size_t)P.K_cap * 8, P.SC, P.SS, virial);
+            grad_pass_f<<<kgrid, 128, 0, st>>>(N, K, kc, P.kinfo, P.fracu, s.qin, 8, P.dk, P.g16, s.AB, P.dq2, 8, forces,
+                                               P.kpart);
+            if (kgrid.y > 1)
+                k_reduce_kernel<<<blocks_for((int64_t)N * 11), 256, 0, st>>>(N, (int)kgrid.y, 11, 8, P.kpart, P.dq2, 8,
+                                                                              forces);
+        }
         // dq_in -> becomes dE/d q_{i} for the step before
         CUDA_CHECK_THROW(cudaMemcpyAsync(P.dq, P.dq2, (size_t)N * 8 * sizeof(float), cudaMemcpyDeviceToDevice, st));
         if (i > 0) CUDA_CHECK_THROW(cudaMemsetAsync(P.dpot, 0, (size_t)N * 16 * sizeof(float), st));

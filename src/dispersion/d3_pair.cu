@@ -23,6 +23,8 @@
 #include <cufft.h>
 #include <dlfcn.h>
 
+#include "pme_common.cuh"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -1081,7 +1083,7 @@ private:
     // the moduli, the grids and the two cuFFT plans (their work areas are allocated here, outside capture).
     void prepare_mesh(const double cell[9]) {
         const CufftApi& api = cufft_api();
-        if (!api.error.empty()) throw std::invalid_argument("D3 split sum: " + api.error);
+        if (!api.error.empty()) throw std::invalid_argument("D3 split sum: " + api.error + ", or use long_range='none'");
         for (int a = 0; a < 3; ++a) {
             const double len = std::sqrt(cell[3 * a] * cell[3 * a] + cell[3 * a + 1] * cell[3 * a + 1] +
                                          cell[3 * a + 2] * cell[3 * a + 2]);

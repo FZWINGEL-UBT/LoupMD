@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- MACE-POLAR-1's k-space can run on a smooth-PME mesh with FP64 cuFFT transforms (order 8, grid spacing at most
+  0.7 Å). The idea is taken from ERStream (Yu, Chen and Zhong, "Scaling charge-aware machine learning molecular
+  dynamics through memory-bounded GPU streaming", arXiv:2611.37665v1, Methods Eq. 5-6); the mesh is built from the D3
+  dispersion mesh's B-splines and cuFFT loader, now shared (`src/pme_common.cuh`). It passes the 3x gate on
+  POLAR-1-S, -M and -L crystals with `LOUP_POLAR_FOLD` both ways. Which path is faster depends on the size, the model
+  and the GPU (POLAR-1-M's MD step on the mesh: 1.60x the direct sum's time on NaCl 216 and 0.93x on 13,824 atoms on
+  an RTX 5060 Ti, 1.31x and 0.80x on an A100), so by default (`LOUP_POLAR_KSPACE=auto`) the engine times both at the
+  system's size in its first pass and keeps the faster; `direct` and `mesh` force one, `LOUP_DEBUG_POLAR_KSPACE=1`
+  prints the timings. Design and attribution: `ERSTREAM_IDEAS.md`.
+- MACE-POLAR-1 runs in the tiled call (`evaluate_tiled`): the message-passing layers tile by
+  tile, the long-range part as one whole-system stage between the forward and the backward sweeps, after ERStream's
+  electrostatic barrier (Sec. II.A, Algorithm 1). On an RTX 5060 Ti POLAR-1-M runs 46,656 NaCl atoms in tiles,
+  where the whole system would need 32 GB, and POLAR-1-S 110,592 atoms (34 GB whole). With the host state
+  (`LOUP_TILE_HOST_STATE`, or the plan where nothing fits on the device) every layer's output stays in pinned host
+  memory and the long-range stage reads it over the bus: POLAR-1-M 46,656 atoms in 9.0 instead of 10.5 GB, 1.7 instead
+  of 0.7 s per call. The wavefront mode is accepted and runs these models in the plain tiled order. LAMMPS's domain
+  decomposition stays refused for long-range models.
+- Born effective charges of MACE-POLAR-1 (`LoupEngine.born_charges`, `loup_born_charges`, `loup_born_charges_tiled`;
+  off the MD path), after ERStream (Methods Eq. 7): Z* = dμ/dr from the model's final charges and atomic dipoles,
+  every dependence differentiated by seeded backward passes (`loup_charge_gradients[_tiled]` for any linear function
+  of the charges), in whole and tiled calls, device or host state. The default frame is the derivative of MACE's own
+  `dipole` (seven force passes, sum rule exact; its sums over a crystal's sublattices are the zone-centre Born
+  charges); `frame="atom"` takes each atom's minimum-image frame (three passes per atom, `atoms=` picks some). No
+  calibration factor: against DFPT see `ERSTREAM_IDEAS.md`. A seeded pass whose adjoints leave binary16's range drops
+  the two-half FP16 GEMMs, as a non-finite evaluation does.
+- The tiled call drops the two-half FP16 GEMMs and runs again when a result is non-finite, as the whole call does.
+
 - Distilled students on compute capability 9.0 (H100, H200) take the A100's launch settings and neighbour-list kernels,
   and launch their per-step kernels with programmatic dependent launch (`LOUP_PDL=0` turns that off). On an H200 the
   four benchmark students run at 22 to 26 ns per atom and MD step at real time steps on 3,900 to 5,200 atoms, against
