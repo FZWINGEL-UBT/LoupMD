@@ -30,6 +30,13 @@ struct TcW2v {
     const float* Wvg;     // [8 * CV]
     const float* alpha2;  // [S * 32]
     const float* u2;      // [S * 32]
+    // Optional P-block (PR > 0, L == 2):
+    const void* WpiT[3];  // [32][2*PR]
+    const void* Wpi[3];   // [2*PR][32]
+    const void* WpoT[3];  // [nout_l*PR][32], nout = {3, 2, 3}
+    const void* Wpo[3];   // [32][nout_l*PR]
+    const void* WlinPT[3];  // [32][32] = (I + Wlin_l)^T
+    const void* WlinP[3];   // [32][32] = (I + Wlin_l)
 };
 
 template <int CV>
@@ -39,6 +46,11 @@ __host__ __device__ constexpr int b2v_send_stride() {
 template <int CV>
 __host__ __device__ constexpr int b2v_recv_stride() {
     return CV == 4 ? 44 : 72;
+}
+template <int L, int S, int NB, int PR>
+__host__ __device__ constexpr int b2v_per_warp_h() {
+    using Sh = TcShape<L, S, NB>;
+    return Sh::PER_WARP_H;
 }
 
 struct TcB2vBufs {
@@ -56,15 +68,20 @@ struct TcB2vBufs {
     float* dVr;      // [N * 3 * CV]
     float* dVsb;     // [N * 3 * CV]
     float* dVrb;     // [N * 3 * CV]
+    // Optional P-block (PR > 0, L == 2): high-occupancy per-tile staging (dPu reused in-place for pub)
+    float* dPu;      // [ntile * 9 * 16 * 2 * PR]
+    float* dPb;      // [ntile * 24 * 16 * PR]
+    float* dAp;      // [ntile * 9 * 16 * 32]
 };
 
-// ========================================================================= Kernel 1: L1 forward + xm + vs + vr
-template <int L, int S, int NW, int PE, int PD, int CV>
+// ========================================================================= Kernel 1: L1 forward (+ optional smem P1) + xm + vs + vr
+template <int L, int S, int NW, int PE, int PD, int CV, int NB = 8, int PR = 0>
 __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k1(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v w2,
     const int* __restrict__ row, const float4* __restrict__ vec4, float* __restrict__ Eml, TcB2vBufs b) {
-    using Sh = TcShape<L, S>;
+    using Sh = TcShape<L, S, NB>;
     constexpr int NLM = Sh::NLM, DT = Sh::DT, DK = DT / 2, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS;
+    constexpr int PWH = b2v_per_warp_h<L, S, NB, PR>();
     constexpr unsigned FULL = 0xffffffffu;
     const TcW& w = w2.l1;
     extern __shared__ __align__(16) unsigned char smem_raw[];
@@ -72,9 +89,9 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k1(
     const int tile = blockIdx.x * NW + wid;
     if (tile >= ntile) return;
 
-    __half* sGh = reinterpret_cast<__half*>(smem_raw) + (size_t)wid * Sh::PER_WARP_H;
+    __half* sGh = reinterpret_cast<__half*>(smem_raw) + (size_t)wid * PWH;
     __half* sGl = sGh + Sh::G_H;
-    const Stg<L, S> st{sGl + Sh::G_H};
+    const Stg<L, S, NB> st{sGl + Sh::G_H};
     const int g8 = lane >> 2, t4 = lane & 3, mat = lane >> 3, r8 = lane & 7;
     const int zt = tz[tile];
     const int* ta = tatom + tile * 16;
@@ -123,8 +140,8 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k1(
                     for (int k = 0; k < 16; ++k) Y[k] = 0.0f;
 #pragma unroll
                     for (int k = 0; k < kMaxNB; ++k) phi[k] = 0.0f;
-                    if (lane < ne) edge_basis<L>(cur.x, cur.y, cur.z, irc, w.warp, Y, phi);
-                    stage_edge<L, S, PE>(st, lane, Y, phi, lane < ne ? cur.s : -1);
+                    if (lane < ne) edge_basis<L, NB>(cur.x, cur.y, cur.z, irc, w.warp, Y, phi);
+                    stage_edge<L, S, PE, NB>(st, lane, Y, phi, lane < ne ? cur.s : -1);
                 }
                 __syncwarp();
                 const int nks = (ne + 15) >> 4;
@@ -217,7 +234,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k1(
     constexpr int SSTR = b2v_send_stride<CV>();
     static_assert(3 * NVT * 4 * 32 * 4 <= Sh::STG_H * 2, "vraw staging fits in st.b");
     float* sVraw = reinterpret_cast<float*>(st.b);
-    {
+    if constexpr (PR == 0) {
         float feat[DT][4];
         zero(feat);
         float q0 = 0.0f, q1 = 0.0f;
@@ -322,6 +339,157 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k1(
                 ft[(j1 * 4 + e) * 32] = feat[j1][e];
             }
         }
+    } else {
+        // Post-softnorm P-block fused path (PR = 16, L == 2): high-occupancy dPu/dPb/dAp staging
+        static_assert(L == 2 && PR == 16, "B2-V P1 supports L==2, PR==16");
+        constexpr int NPU_T = (2 * PR) / 8;  // 4
+        float* pu = b.dPu + (size_t)tile * 9 * 16 * (2 * PR);
+        float* pb = b.dPb + (size_t)tile * 24 * 16 * PR;
+        float* ap = b.dAp + (size_t)tile * 9 * 16 * 32;
+        float q0 = 0.0f, q1 = 0.0f;
+#pragma unroll
+        for (int lm = 0; lm < 9; ++lm) {
+            const int l = l_of<float>(lm);
+            float A[CT][4];
+            load_A(lm, A);
+#pragma unroll
+            for (int j = 0; j < CT; ++j) {
+                q0 += A[j][0] * A[j][0] + A[j][1] * A[j][1];
+                q1 += A[j][2] * A[j][2] + A[j][3] * A[j][3];
+                *reinterpret_cast<float2*>(ap + p1_ap_o(lm, g8, 8 * j + 2 * t4)) = make_float2(A[j][0], A[j][1]);
+                *reinterpret_cast<float2*>(ap + p1_ap_o(lm, g8 + 8, 8 * j + 2 * t4)) = make_float2(A[j][2], A[j][3]);
+            }
+            float U[NPU_T][4], Ux[NPU_T][4];
+            zero(U); zero(Ux);
+#pragma unroll
+            for (int ks = 0; ks < kC / 16; ++ks) {
+                uint32_t ah[4], al[4];
+                frag<PD>(A[2 * ks], A[2 * ks + 1], ah, al);
+                const size_t pbi = (size_t)ks * NPU_T * 32 + lane;
+#pragma unroll
+                for (int j = 0; j < NPU_T; ++j) mma_w<PD>(U[j], Ux[j], ah, al, ldw<PD>(w2.WpiT[l], pbi + j * 32));
+            }
+            fin(U, Ux);
+#pragma unroll
+            for (int j = 0; j < NPU_T; ++j) {
+                const int c = 8 * j + 2 * t4;
+                *reinterpret_cast<float2*>(pu + p1_pu_o<PR>(lm, g8, c)) = make_float2(U[j][0], U[j][1]);
+                *reinterpret_cast<float2*>(pu + p1_pu_o<PR>(lm, g8 + 8, c)) = make_float2(U[j][2], U[j][3]);
+            }
+        }
+        q0 += __shfl_xor_sync(FULL, q0, 1); q0 += __shfl_xor_sync(FULL, q0, 2);
+        q1 += __shfl_xor_sync(FULL, q1, 1); q1 += __shfl_xor_sync(FULL, q1, 2);
+        const float DA = (float)(NLM * kC);
+        if (w.softnorm) {
+            float f2;
+            sn_F<float>(q0 / DA, w.c0, w.K, F0, F1a, f2);
+            sn_F<float>(q1 / DA, w.c0, w.K, F1, F1b, f2);
+        }
+        float* fdst = b.dF0 + (size_t)tile * 4 * 32 + lane;
+        fdst[0] = F0; fdst[32] = F1a; fdst[64] = F1; fdst[96] = F1b;
+        for (int lm = 0; lm < 9; ++lm) {
+            for (int c = 2 * t4; c < 2 * PR; c += 8) {
+                float2 v0 = *reinterpret_cast<float2*>(pu + p1_pu_o<PR>(lm, g8, c));
+                float2 v1 = *reinterpret_cast<float2*>(pu + p1_pu_o<PR>(lm, g8 + 8, c));
+                *reinterpret_cast<float2*>(pu + p1_pu_o<PR>(lm, g8, c)) = make_float2(v0.x * F0, v0.y * F0);
+                *reinterpret_cast<float2*>(pu + p1_pu_o<PR>(lm, g8 + 8, c)) = make_float2(v1.x * F1, v1.y * F1);
+            }
+        }
+        __syncwarp();
+        for (int idx = lane; idx < 16 * PR; idx += 32) eval_p1_one<PR>(pu, pb, idx / PR, idx % PR);
+        __syncwarp();
+        float feat[DT][4];
+        zero(feat);
+#pragma unroll
+        for (int lm = 0; lm < 9; ++lm) {
+            const int l = l_of<float>(lm);
+            const int nout = (l == 1) ? 2 : 3;
+            const int nks = (nout * PR) / 16;
+            float Ah[CT][4], Ap[CT][4], Apx[CT][4];
+            zero(Ap); zero(Apx);
+#pragma unroll
+            for (int j = 0; j < CT; ++j) {
+                const float2 r0 = *reinterpret_cast<const float2*>(ap + p1_ap_o(lm, g8, 8 * j + 2 * t4));
+                const float2 r1 = *reinterpret_cast<const float2*>(ap + p1_ap_o(lm, g8 + 8, 8 * j + 2 * t4));
+                Ah[j][0] = r0.x * F0; Ah[j][1] = r0.y * F0; Ah[j][2] = r1.x * F1; Ah[j][3] = r1.y * F1;
+            }
+#pragma unroll
+            for (int ks = 0; ks < kC / 16; ++ks) {
+                uint32_t ah[4], al[4];
+                frag<PD>(Ah[2 * ks], Ah[2 * ks + 1], ah, al);
+                const size_t pbl = (size_t)ks * CT * 32 + lane;
+#pragma unroll
+                for (int j = 0; j < CT; ++j) mma_w<PD>(Ap[j], Apx[j], ah, al, ldw<PD>(w2.WlinPT[l], pbl + j * 32));
+            }
+            for (int ks = 0; ks < nks; ++ks) {
+                const int c0 = 16 * ks + 2 * t4;
+                const float2 a0 = *reinterpret_cast<const float2*>(pb + p1_pb_o<PR>(lm, g8, c0));
+                const float2 a1 = *reinterpret_cast<const float2*>(pb + p1_pb_o<PR>(lm, g8 + 8, c0));
+                const float2 b0 = *reinterpret_cast<const float2*>(pb + p1_pb_o<PR>(lm, g8, c0 + 8));
+                const float2 b1 = *reinterpret_cast<const float2*>(pb + p1_pb_o<PR>(lm, g8 + 8, c0 + 8));
+                float p0[4] = {a0.x, a0.y, a1.x, a1.y}, p1[4] = {b0.x, b0.y, b1.x, b1.y};
+                uint32_t ah[4], al[4];
+                frag<PD>(p0, p1, ah, al);
+                const size_t pbo = (size_t)ks * CT * 32 + lane;
+#pragma unroll
+                for (int j = 0; j < CT; ++j) mma_w<PD>(Ap[j], Apx[j], ah, al, ldw<PD>(w2.WpoT[l], pbo + j * 32));
+            }
+            fin(Ap, Apx);
+#pragma unroll
+            for (int j = 0; j < CT; ++j) {
+                *reinterpret_cast<float2*>(ap + p1_ap_o(lm, g8, 8 * j + 2 * t4)) = make_float2(Ap[j][0], Ap[j][1]);
+                *reinterpret_cast<float2*>(ap + p1_ap_o(lm, g8 + 8, 8 * j + 2 * t4)) = make_float2(Ap[j][2], Ap[j][3]);
+            }
+            if (l == 0) {
+#pragma unroll
+                for (int j = 0; j < CT; ++j)
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) feat[j][e] = Ap[j][e];
+            } else {
+                float P[4][4];
+                load_PQ(l, Ap, P);
+#pragma unroll
+                for (int j = 0; j < 2; ++j)
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) feat[CT + 2 * (l - 1) + j][e] += P[j][e] * P[j + 2][e];
+                if (l == 1) {
+                    const int m = lm - 1;
+                    float vr_t[NVT][4], vx[NVT][4];
+                    zero(vr_t); zero(vx);
+#pragma unroll
+                    for (int ks = 0; ks < kC / 16; ++ks) {
+                        uint32_t ah[4], al[4];
+                        frag<PD>(Ap[2 * ks], Ap[2 * ks + 1], ah, al);
+                        const size_t pbv = (size_t)ks * NVT * 32 + lane;
+#pragma unroll
+                        for (int j = 0; j < NVT; ++j) mma_w<PD>(vr_t[j], vx[j], ah, al, ldw<PD>(w2.WvT, pbv + j * 32));
+                    }
+                    fin(vr_t, vx);
+                    if constexpr (CV == 8) {
+                        if (ia0 >= 0) {
+                            *reinterpret_cast<float2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * 8 + 2 * t4) = make_float2(vr_t[0][0], vr_t[0][1]);
+                            *reinterpret_cast<float2*>(b.dVr + ((size_t)ia0 * 3 + m) * 8 + 2 * t4) = make_float2(vr_t[1][0], vr_t[1][1]);
+                        }
+                        if (ia1 >= 0) {
+                            *reinterpret_cast<float2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * 8 + 2 * t4) = make_float2(vr_t[0][2], vr_t[0][3]);
+                            *reinterpret_cast<float2*>(b.dVr + ((size_t)ia1 * 3 + m) * 8 + 2 * t4) = make_float2(vr_t[1][2], vr_t[1][3]);
+                        }
+                    } else {
+                        if (t4 < 2) {
+                            if (ia0 >= 0) *reinterpret_cast<float2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * 4 + 2 * t4) = make_float2(vr_t[0][0], vr_t[0][1]);
+                            if (ia1 >= 0) *reinterpret_cast<float2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * 4 + 2 * t4) = make_float2(vr_t[0][2], vr_t[0][3]);
+                        } else {
+                            if (ia0 >= 0) *reinterpret_cast<float2*>(b.dVr + ((size_t)ia0 * 3 + m) * 4 + 2 * (t4 - 2)) = make_float2(vr_t[0][0], vr_t[0][1]);
+                            if (ia1 >= 0) *reinterpret_cast<float2*>(b.dVr + ((size_t)ia1 * 3 + m) * 4 + 2 * (t4 - 2)) = make_float2(vr_t[0][2], vr_t[0][3]);
+                        }
+                    }
+                }
+            }
+        }
+#pragma unroll
+        for (int ks = 0; ks < DK; ++ks) {
+            frag<PD>(feat[2 * ks], feat[2 * ks + 1], xnh[ks], xnl[ks]);
+        }
     }
 
     // MLP1 forward -> E1, dSilud, dHhh/dHhl, and xm
@@ -395,7 +563,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k1(
 
 // ========================================================================= Kernel 2: B2-V 32-edge radial staging + Head 2 TC fwd/bwd
 // 4 warps/block (128 threads), 1 warp per 16-atom tile.
-template <int PD, int CV>
+template <int PD, int CV, int NB = 8>
 __global__ void __launch_bounds__(128) kt_b2v_k2(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v w2,
     const int* __restrict__ row, const float4* __restrict__ vec4, const float* __restrict__ sw,
@@ -409,18 +577,18 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
     constexpr int W3T_N = 4 + K2S;                // 7 (CV=4 -> 112 cols) or 8 (CV=8 -> 128 cols)
     constexpr int W3_NT = W3T_N * 2;              // 14 or 16 n-tiles of 8 cols
 
-    __shared__ float sW2[kNB * kCm];
-    __shared__ float sWvd[kNB * CV], sWvt[kNB * CV], sWvl[kNB * CV], sWvg[kNB * CV];
+    __shared__ float sW2[NB * kCm];
+    __shared__ float sWvd[NB * CV], sWvt[NB * CV], sWvl[NB * CV], sWvg[NB * CV];
     __shared__ float sM[4][16][D2P];
     __shared__ float sD1[4][16][3][CV];
     __shared__ float sD2[4][16][3][CV];
     __shared__ int sJ[4][32];
     __shared__ float sUx[4][32], sUy[4][32], sUz[4][32];
-    __shared__ float sPhi[4][kNB][32];
+    __shared__ float sPhi[4][NB][32];
 
     const int tid = threadIdx.x, lane = tid & 31, wid = tid >> 5;
-    if (tid < kNB * kCm) sW2[tid] = w2.W2[tid];
-    if (tid < kNB * CV) {
+    if (tid < NB * kCm) sW2[tid] = w2.W2[tid];
+    if (tid < NB * CV) {
         sWvd[tid] = w2.Wvd[tid]; sWvt[tid] = w2.Wvt[tid];
         sWvl[tid] = w2.Wvl[tid]; sWvg[tid] = w2.Wvg[tid];
     }
@@ -454,15 +622,15 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
                     if (lane < ne) {
                         const float4 v = __ldg(vec4 + c + lane);
                         sJ[wid][lane] = (int)(__float_as_uint(v.w) >> 3);
-                        const float r = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
-                        const float ir = 1.0f / r;
+                        const float r2 = v.x * v.x + v.y * v.y + v.z * v.z;
+                        const float ir = fast_rsqrt(r2), r = r2 * ir;
                         sUx[wid][lane] = v.x * ir;
                         sUy[wid][lane] = v.y * ir;
                         sUz[wid][lane] = v.z * ir;
                         float phi[kMaxNB];
-                        radial_val_tc(r, irc, warp, phi);
+                        radial_val_tc<NB>(r, irc, warp, phi);
 #pragma unroll
-                        for (int n = 0; n < kNB; ++n) sPhi[wid][n][lane] = phi[n];
+                        for (int n = 0; n < NB; ++n) sPhi[wid][n][lane] = phi[n];
                     }
                     __syncwarp();
                     for (int q = 0; q < ne; q += 4) {
@@ -478,7 +646,7 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
                             const float v2 = __ldg(sj + 32 + k8);
                             float gs0 = 0.0f, gs1 = 0.0f, gd = 0.0f, gt = 0.0f, gl = 0.0f, gg = 0.0f;
 #pragma unroll
-                            for (int n = 0; n < kNB; ++n) {
+                            for (int n = 0; n < NB; ++n) {
                                 const float pn = sPhi[wid][n][qe];
                                 gs0 += sW2[n * kCm + 2 * k8] * pn;
                                 gs1 += sW2[n * kCm + 2 * k8 + 1] * pn;
@@ -542,15 +710,15 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
                     if (lane < ne) {
                         const float4 v = __ldg(vec4 + c + lane);
                         sJ[wid][lane] = (int)(__float_as_uint(v.w) >> 3);
-                        const float r = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
-                        const float ir = 1.0f / r;
+                        const float r2 = v.x * v.x + v.y * v.y + v.z * v.z;
+                        const float ir = fast_rsqrt(r2), r = r2 * ir;
                         sUx[wid][lane] = v.x * ir;
                         sUy[wid][lane] = v.y * ir;
                         sUz[wid][lane] = v.z * ir;
                         float phi[kMaxNB];
-                        radial_val_tc(r, irc, warp, phi);
+                        radial_val_tc<NB>(r, irc, warp, phi);
 #pragma unroll
-                        for (int n = 0; n < kNB; ++n) sPhi[wid][n][lane] = phi[n];
+                        for (int n = 0; n < NB; ++n) sPhi[wid][n][lane] = phi[n];
                     }
                     __syncwarp();
                     for (int q = 0; q < ne; q += 8) {
@@ -567,7 +735,7 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
                             float gs0 = 0.0f, gs1 = 0.0f, gs2 = 0.0f, gs3 = 0.0f;
                             float gd = 0.0f, gt = 0.0f, gl = 0.0f, gg = 0.0f;
 #pragma unroll
-                            for (int n = 0; n < kNB; ++n) {
+                            for (int n = 0; n < NB; ++n) {
                                 const float pn = sPhi[wid][n][qe];
                                 const int woff = n * kCm + 4 * k4;
                                 gs0 += sW2[woff + 0] * pn;
@@ -770,22 +938,22 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
 // ========================================================================= Kernel 2b: fused xmb + vsb gather + L2 scalar & vector forces
 // 1 warp per atom i (4 warps/block). 32-edge parallel radial staging in smem (0 redundant radial_tc).
 // CV=8: 4 edges/iter x 8 lanes/edge. CV=4: 8 edges/iter x 4 lanes/edge (100% lane utilization).
-template <int ASM, int CV>
+template <int ASM, int CV, int NB = 8>
 __global__ void __launch_bounds__(128) kt_b2v_k2b(
     int N, TcW2v w2, const int* __restrict__ row, const float4* __restrict__ vec4,
     TcB2vBufs b, float* __restrict__ g, float* __restrict__ F) {
     constexpr unsigned FULL = 0xffffffffu;
     constexpr int SSTR = b2v_send_stride<CV>();
     constexpr int RSTR = b2v_recv_stride<CV>();
-    __shared__ float sW2[kNB * kCm];
-    __shared__ float sWvd[kNB * CV], sWvt[kNB * CV], sWvl[kNB * CV], sWvg[kNB * CV];
+    __shared__ float sW2[NB * kCm];
+    __shared__ float sWvd[NB * CV], sWvt[NB * CV], sWvl[NB * CV], sWvg[NB * CV];
     __shared__ int sJ[4][32];
     __shared__ float sUx[4][32], sUy[4][32], sUz[4][32], sIr[4][32];
-    __shared__ float sPhi[4][kNB][32], sDphi[4][kNB][32];
+    __shared__ float sPhi[4][NB][32], sDphi[4][NB][32];
 
     const int tid = threadIdx.x, lane = tid & 31, wid = tid >> 5;
-    if (tid < kNB * kCm) sW2[tid] = w2.W2[tid];
-    if (tid < kNB * CV) {
+    if (tid < NB * kCm) sW2[tid] = w2.W2[tid];
+    if (tid < NB * CV) {
         sWvd[tid] = w2.Wvd[tid]; sWvt[tid] = w2.Wvt[tid];
         sWvl[tid] = w2.Wvl[tid]; sWvg[tid] = w2.Wvg[tid];
     }
@@ -816,14 +984,14 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
             if (lane < ne) {
                 const float4 v = __ldg(vec4 + c + lane);
                 sJ[wid][lane] = (int)(__float_as_uint(v.w) >> 3);
-                const float r = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
-                const float ir = 1.0f / r;
+                const float r2 = v.x * v.x + v.y * v.y + v.z * v.z;
+                const float ir = fast_rsqrt(r2), r = r2 * ir;
                 sUx[wid][lane] = v.x * ir; sUy[wid][lane] = v.y * ir; sUz[wid][lane] = v.z * ir;
                 sIr[wid][lane] = ir;
                 float phi[kMaxNB], dphi[kMaxNB];
-                radial_tc(r, irc, warp, phi, dphi);
+                radial_tc<NB>(r, irc, warp, phi, dphi);
 #pragma unroll
-                for (int n = 0; n < kNB; ++n) {
+                for (int n = 0; n < NB; ++n) {
                     sPhi[wid][n][lane] = phi[n];
                     sDphi[wid][n][lane] = dphi[n];
                 }
@@ -845,7 +1013,7 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
                     float gd = 0.0f, gt = 0.0f, gl = 0.0f, gg = 0.0f;
                     float dgd = 0.0f, dgt = 0.0f, dgl = 0.0f, dgg = 0.0f;
 #pragma unroll
-                    for (int n = 0; n < kNB; ++n) {
+                    for (int n = 0; n < NB; ++n) {
                         const float pn = sPhi[wid][n][qe], dpn = sDphi[wid][n][qe];
                         const float w0 = sW2[n * kCm + 2 * k8], w1 = sW2[n * kCm + 2 * k8 + 1];
                         gs0 += w0 * pn; gs1 += w1 * pn;
@@ -952,14 +1120,14 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
             if (lane < ne) {
                 const float4 v = __ldg(vec4 + c + lane);
                 sJ[wid][lane] = (int)(__float_as_uint(v.w) >> 3);
-                const float r = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
-                const float ir = 1.0f / r;
+                const float r2 = v.x * v.x + v.y * v.y + v.z * v.z;
+                const float ir = fast_rsqrt(r2), r = r2 * ir;
                 sUx[wid][lane] = v.x * ir; sUy[wid][lane] = v.y * ir; sUz[wid][lane] = v.z * ir;
                 sIr[wid][lane] = ir;
                 float phi[kMaxNB], dphi[kMaxNB];
-                radial_tc(r, irc, warp, phi, dphi);
+                radial_tc<NB>(r, irc, warp, phi, dphi);
 #pragma unroll
-                for (int n = 0; n < kNB; ++n) {
+                for (int n = 0; n < NB; ++n) {
                     sPhi[wid][n][lane] = phi[n];
                     sDphi[wid][n][lane] = dphi[n];
                 }
@@ -982,7 +1150,7 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
                     float gd = 0.0f, gt = 0.0f, gl = 0.0f, gg = 0.0f;
                     float dgd = 0.0f, dgt = 0.0f, dgl = 0.0f, dgg = 0.0f;
 #pragma unroll
-                    for (int n = 0; n < kNB; ++n) {
+                    for (int n = 0; n < NB; ++n) {
                         const float pn = sPhi[wid][n][qe], dpn = sDphi[wid][n][qe];
                         const int woff = n * kCm + 4 * k4;
                         const float w0 = sW2[woff + 0], w1 = sW2[woff + 1], w2_ = sW2[woff + 2], w3 = sW2[woff + 3];
@@ -1076,14 +1244,15 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
     }
 }
 
-// ========================================================================= Kernel 3: Hb += xmb Wx + L1 dense rev (+ vsb/vrb) + pure L1 edges bwd
-template <int L, int S, int NW, int PE, int PD, int ASM, int CV>
+// ========================================================================= Kernel 3: Hb += xmb Wx + L1 dense rev (+ optional smem P1 + vsb/vrb) + pure L1 edges bwd
+template <int L, int S, int NW, int PE, int PD, int ASM, int CV, int NB = 8, int PR = 0>
 __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k3(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v w2,
     const int* __restrict__ row, const float4* __restrict__ vec4, TcB2vBufs b,
     float* __restrict__ g, float* __restrict__ F) {
-    using Sh = TcShape<L, S>;
+    using Sh = TcShape<L, S, NB>;
     constexpr int NLM = Sh::NLM, DT = Sh::DT, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS, TS = Sh::TS;
+    constexpr int PWH = b2v_per_warp_h<L, S, NB, PR>();
     constexpr unsigned FULL = 0xffffffffu;
     const TcW& w = w2.l1;
 
@@ -1092,9 +1261,9 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k3(
     const int tile = blockIdx.x * NW + wid;
     if (tile >= ntile) return;
 
-    __half* sGh = reinterpret_cast<__half*>(smem_raw) + (size_t)wid * Sh::PER_WARP_H;
+    __half* sGh = reinterpret_cast<__half*>(smem_raw) + (size_t)wid * PWH;
     __half* sGl = sGh + Sh::G_H;
-    const Stg<L, S> st{sGl + Sh::G_H};
+    const Stg<L, S, NB> st{sGl + Sh::G_H};
     __half* sZero = st.b + Sh::STG_H;
     float* sT = reinterpret_cast<float*>(st.b);
     float* slot = reinterpret_cast<float*>(st.b);
@@ -1170,7 +1339,7 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k3(
     const float F0 = fsrc[0], F1a = fsrc[32], F1 = fsrc[64], F1b = fsrc[96];
     __syncwarp();
 
-    float qa, qbb;
+    float qa = 0.0f, qbb = 0.0f;
     {
         float fb0 = 0.0f, fb1 = 0.0f;
 #pragma unroll
@@ -1189,50 +1358,59 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k3(
             for (int j = 0; j < 4; ++j)
                 if (jb + j < DT) {
                     const int jj = jb + j;
-                    const float ka = jj < CT ? 1.0f : 2.0f * F0;
-                    const float kb = jj < CT ? 1.0f : 2.0f * F1;
-                    const float* fs = slot + (jj * 4) * 32 + lane;
-                    fb0 += ka * (fs[0] * xb[j][0] + fs[32] * xb[j][1]);
-                    fb1 += kb * (fs[64] * xb[j][2] + fs[96] * xb[j][3]);
-                    const float ma = jj < CT ? F0 : F0 * F0;
-                    const float mb = jj < CT ? F1 : F1 * F1;
-                    slot[(jj * 4 + 0) * 32 + lane] = xb[j][0] * ma;
-                    slot[(jj * 4 + 1) * 32 + lane] = xb[j][1] * ma;
-                    slot[(jj * 4 + 2) * 32 + lane] = xb[j][2] * mb;
-                    slot[(jj * 4 + 3) * 32 + lane] = xb[j][3] * mb;
+                    if constexpr (PR == 0) {
+                        const float ka = jj < CT ? 1.0f : 2.0f * F0;
+                        const float kb = jj < CT ? 1.0f : 2.0f * F1;
+                        const float* fs = slot + (jj * 4) * 32 + lane;
+                        fb0 += ka * (fs[0] * xb[j][0] + fs[32] * xb[j][1]);
+                        fb1 += kb * (fs[64] * xb[j][2] + fs[96] * xb[j][3]);
+                        const float ma = jj < CT ? F0 : F0 * F0;
+                        const float mb = jj < CT ? F1 : F1 * F1;
+                        slot[(jj * 4 + 0) * 32 + lane] = xb[j][0] * ma;
+                        slot[(jj * 4 + 1) * 32 + lane] = xb[j][1] * ma;
+                        slot[(jj * 4 + 2) * 32 + lane] = xb[j][2] * mb;
+                        slot[(jj * 4 + 3) * 32 + lane] = xb[j][3] * mb;
+                    } else {
+                        slot[(jj * 4 + 0) * 32 + lane] = xb[j][0];
+                        slot[(jj * 4 + 1) * 32 + lane] = xb[j][1];
+                        slot[(jj * 4 + 2) * 32 + lane] = xb[j][2];
+                        slot[(jj * 4 + 3) * 32 + lane] = xb[j][3];
+                    }
                 }
         }
-        // Add B2-V's exact share of softnorm fb: (1 / F0) * sum_{m,k} (vs * vsb + vr * vrb)
-        if (w.softnorm) {
-            constexpr int SSTR = b2v_send_stride<CV>();
-            float fv0 = 0.0f, fv1 = 0.0f;
-            if (2 * t4 < CV) {
+        if constexpr (PR == 0) {
+            // Add B2-V's exact share of softnorm fb: (1 / F0) * sum_{m,k} (vs * vsb + vr * vrb)
+            if (w.softnorm) {
+                constexpr int SSTR = b2v_send_stride<CV>();
+                float fv0 = 0.0f, fv1 = 0.0f;
+                if (2 * t4 < CV) {
 #pragma unroll
-                for (int m = 0; m < 3; ++m) {
-                    if (ia0 >= 0) {
-                        const float2 vs0 = __ldg(reinterpret_cast<const float2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * CV + 2 * t4));
-                        const float2 vsb0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia0 * 3 + m) * CV + 2 * t4));
-                        const float2 vr0 = __ldg(reinterpret_cast<const float2*>(b.dVr + ((size_t)ia0 * 3 + m) * CV + 2 * t4));
-                        const float2 vrb0 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia0 * 3 + m) * CV + 2 * t4));
-                        fv0 += vs0.x * vsb0.x + vs0.y * vsb0.y + vr0.x * vrb0.x + vr0.y * vrb0.y;
-                    }
-                    if (ia1 >= 0) {
-                        const float2 vs1 = __ldg(reinterpret_cast<const float2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * CV + 2 * t4));
-                        const float2 vsb1 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia1 * 3 + m) * CV + 2 * t4));
-                        const float2 vr1 = __ldg(reinterpret_cast<const float2*>(b.dVr + ((size_t)ia1 * 3 + m) * CV + 2 * t4));
-                        const float2 vrb1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia1 * 3 + m) * CV + 2 * t4));
-                        fv1 += vs1.x * vsb1.x + vs1.y * vsb1.y + vr1.x * vrb1.x + vr1.y * vrb1.y;
+                    for (int m = 0; m < 3; ++m) {
+                        if (ia0 >= 0) {
+                            const float2 vs0 = __ldg(reinterpret_cast<const float2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * CV + 2 * t4));
+                            const float2 vsb0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia0 * 3 + m) * CV + 2 * t4));
+                            const float2 vr0 = __ldg(reinterpret_cast<const float2*>(b.dVr + ((size_t)ia0 * 3 + m) * CV + 2 * t4));
+                            const float2 vrb0 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia0 * 3 + m) * CV + 2 * t4));
+                            fv0 += vs0.x * vsb0.x + vs0.y * vsb0.y + vr0.x * vrb0.x + vr0.y * vrb0.y;
+                        }
+                        if (ia1 >= 0) {
+                            const float2 vs1 = __ldg(reinterpret_cast<const float2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * CV + 2 * t4));
+                            const float2 vsb1 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia1 * 3 + m) * CV + 2 * t4));
+                            const float2 vr1 = __ldg(reinterpret_cast<const float2*>(b.dVr + ((size_t)ia1 * 3 + m) * CV + 2 * t4));
+                            const float2 vrb1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia1 * 3 + m) * CV + 2 * t4));
+                            fv1 += vs1.x * vsb1.x + vs1.y * vsb1.y + vr1.x * vrb1.x + vr1.y * vrb1.y;
+                        }
                     }
                 }
+                fb0 += fv0 / F0;
+                fb1 += fv1 / F1;
             }
-            fb0 += fv0 / F0;
-            fb1 += fv1 / F1;
+            fb0 += __shfl_xor_sync(FULL, fb0, 1); fb0 += __shfl_xor_sync(FULL, fb0, 2);
+            fb1 += __shfl_xor_sync(FULL, fb1, 1); fb1 += __shfl_xor_sync(FULL, fb1, 2);
+            const float DA = (float)(NLM * kC);
+            qa = w.softnorm ? 2.0f * F1a * fb0 / DA : 0.0f;
+            qbb = w.softnorm ? 2.0f * F1b * fb1 / DA : 0.0f;
         }
-        fb0 += __shfl_xor_sync(FULL, fb0, 1); fb0 += __shfl_xor_sync(FULL, fb0, 2);
-        fb1 += __shfl_xor_sync(FULL, fb1, 1); fb1 += __shfl_xor_sync(FULL, fb1, 2);
-        const float DA = (float)(NLM * kC);
-        qa = w.softnorm ? 2.0f * F1a * fb0 / DA : 0.0f;
-        qbb = w.softnorm ? 2.0f * F1b * fb1 / DA : 0.0f;
     }
 
     const int arow = r8 + 8 * (mat & 1), acol = 8 * (mat >> 1);
@@ -1264,106 +1442,313 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k3(
         }
         fin(P, Px);
     };
+    if constexpr (PR == 0) {
 #pragma unroll
-    for (int lm = 0; lm < NLM; ++lm) {
-        const int l = l_of<float>(lm);
-        float A[CT][4], Ab[CT][4];
-        load_A(lm, A);
-        if (l == 0) {
+        for (int lm = 0; lm < NLM; ++lm) {
+            const int l = l_of<float>(lm);
+            float A[CT][4], Ab[CT][4];
+            load_A(lm, A);
+            if (l == 0) {
 #pragma unroll
-            for (int j = 0; j < CT; ++j)
+                for (int j = 0; j < CT; ++j)
 #pragma unroll
-                for (int e = 0; e < 4; ++e) Ab[j][e] = slot[(j * 4 + e) * 32 + lane];
-        } else {
-            float P[4][4], PB[4][4];
-            load_PQ(l, A, P);
+                    for (int e = 0; e < 4; ++e) Ab[j][e] = slot[(j * 4 + e) * 32 + lane];
+            } else {
+                float P[4][4], PB[4][4];
+                load_PQ(l, A, P);
 #pragma unroll
-            for (int j = 0; j < 2; ++j)
+                for (int j = 0; j < 2; ++j)
 #pragma unroll
-                for (int e = 0; e < 4; ++e) {
-                    const float xd = slot[((CT + 2 * (l - 1) + j) * 4 + e) * 32 + lane];
-                    PB[j][e] = xd * P[j + 2][e];
-                    PB[j + 2][e] = xd * P[j][e];
+                    for (int e = 0; e < 4; ++e) {
+                        const float xd = slot[((CT + 2 * (l - 1) + j) * 4 + e) * 32 + lane];
+                        PB[j][e] = xd * P[j + 2][e];
+                        PB[j + 2][e] = xd * P[j][e];
+                    }
+                float abx[CT][4];
+                zero(Ab); zero(abx);
+#pragma unroll
+                for (int ks = 0; ks < kNP / 16; ++ks) {
+                    uint32_t ah[4], al[4];
+                    frag<PD>(PB[2 * ks], PB[2 * ks + 1], ah, al);
+                    const size_t pb = (size_t)ks * CT * 32 + lane;
+#pragma unroll
+                    for (int j = 0; j < CT; ++j) mma_w<PD>(Ab[j], abx[j], ah, al, ldw<PD>(w.Wp[l], pb + j * 32));
                 }
-            float abx[CT][4];
-            zero(Ab); zero(abx);
-#pragma unroll
-            for (int ks = 0; ks < kNP / 16; ++ks) {
-                uint32_t ah[4], al[4];
-                frag<PD>(PB[2 * ks], PB[2 * ks + 1], ah, al);
-                const size_t pb = (size_t)ks * CT * 32 + lane;
-#pragma unroll
-                for (int j = 0; j < CT; ++j) mma_w<PD>(Ab[j], abx[j], ah, al, ldw<PD>(w.Wp[l], pb + j * 32));
-            }
-            if (l == 1) {
-                const int m = lm - 1;
-                float v0[4] = {0.0f, 0.0f, 0.0f, 0.0f}, v1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                if constexpr (CV == 8) {
-                    if (ia0 >= 0) {
-                        const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia0 * 3 + m) * 8 + 2 * t4));
-                        const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia0 * 3 + m) * 8 + 2 * t4));
-                        v0[0] = a0.x * F0; v0[1] = a0.y * F0; v1[0] = a1.x * F0; v1[1] = a1.y * F0;
-                    }
-                    if (ia1 >= 0) {
-                        const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia1 * 3 + m) * 8 + 2 * t4));
-                        const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia1 * 3 + m) * 8 + 2 * t4));
-                        v0[2] = a0.x * F1; v0[3] = a0.y * F1; v1[2] = a1.x * F1; v1[3] = a1.y * F1;
-                    }
-                } else {  // CV == 4: v0 holds [vsb(0..3) | vrb(4..7)], v1 = 0
-                    if (t4 < 2) {
+                if (l == 1) {
+                    const int m = lm - 1;
+                    float v0[4] = {0.0f, 0.0f, 0.0f, 0.0f}, v1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    if constexpr (CV == 8) {
                         if (ia0 >= 0) {
-                            const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia0 * 3 + m) * 4 + 2 * t4));
-                            v0[0] = a0.x * F0; v0[1] = a0.y * F0;
+                            const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia0 * 3 + m) * 8 + 2 * t4));
+                            const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia0 * 3 + m) * 8 + 2 * t4));
+                            v0[0] = a0.x * F0; v0[1] = a0.y * F0; v1[0] = a1.x * F0; v1[1] = a1.y * F0;
                         }
                         if (ia1 >= 0) {
-                            const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia1 * 3 + m) * 4 + 2 * t4));
-                            v0[2] = a0.x * F1; v0[3] = a0.y * F1;
+                            const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia1 * 3 + m) * 8 + 2 * t4));
+                            const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia1 * 3 + m) * 8 + 2 * t4));
+                            v0[2] = a0.x * F1; v0[3] = a0.y * F1; v1[2] = a1.x * F1; v1[3] = a1.y * F1;
                         }
                     } else {
-                        if (ia0 >= 0) {
-                            const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia0 * 3 + m) * 4 + 2 * (t4 - 2)));
-                            v0[0] = a1.x * F0; v0[1] = a1.y * F0;
-                        }
-                        if (ia1 >= 0) {
-                            const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia1 * 3 + m) * 4 + 2 * (t4 - 2)));
-                            v0[2] = a1.x * F1; v0[3] = a1.y * F1;
+                        if (t4 < 2) {
+                            if (ia0 >= 0) {
+                                const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia0 * 3 + m) * 4 + 2 * t4));
+                                v0[0] = a0.x * F0; v0[1] = a0.y * F0;
+                            }
+                            if (ia1 >= 0) {
+                                const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia1 * 3 + m) * 4 + 2 * t4));
+                                v0[2] = a0.x * F1; v0[3] = a0.y * F1;
+                            }
+                        } else {
+                            if (ia0 >= 0) {
+                                const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia0 * 3 + m) * 4 + 2 * (t4 - 2)));
+                                v0[0] = a1.x * F0; v0[1] = a1.y * F0;
+                            }
+                            if (ia1 >= 0) {
+                                const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia1 * 3 + m) * 4 + 2 * (t4 - 2)));
+                                v0[2] = a1.x * F1; v0[3] = a1.y * F1;
+                            }
                         }
                     }
+                    uint32_t ah[4], al[4];
+                    frag<PD>(v0, v1, ah, al);
+#pragma unroll
+                    for (int j = 0; j < CT; ++j) mma_w<PD>(Ab[j], abx[j], ah, al, ldw<PD>(w2.Wv, (size_t)j * 32 + lane));
                 }
-                uint32_t ah[4], al[4];
-                frag<PD>(v0, v1, ah, al);
-#pragma unroll
-                for (int j = 0; j < CT; ++j) mma_w<PD>(Ab[j], abx[j], ah, al, ldw<PD>(w2.Wv, (size_t)j * 32 + lane));
+                fin(Ab, abx);
             }
-            fin(Ab, abx);
-        }
 #pragma unroll
-        for (int j = 0; j < CT; ++j) {
-            Ab[j][0] += qa * A[j][0]; Ab[j][1] += qa * A[j][1];
-            Ab[j][2] += qbb * A[j][2]; Ab[j][3] += qbb * A[j][3];
-        }
-        float gb[NTS][4], gbx[NTS][4];
-        zero(gb); zero(gbx);
+            for (int j = 0; j < CT; ++j) {
+                Ab[j][0] += qa * A[j][0]; Ab[j][1] += qa * A[j][1];
+                Ab[j][2] += qbb * A[j][2]; Ab[j][3] += qbb * A[j][3];
+            }
+            float gb[NTS][4], gbx[NTS][4];
+            zero(gb); zero(gbx);
 #pragma unroll
-        for (int ks = 0; ks < kC / 16; ++ks) {
-            uint32_t ah[4], al[4];
-            frag<PD>(Ab[2 * ks], Ab[2 * ks + 1], ah, al);
-            const size_t pb = ((size_t)(zt * (kC / 16) + ks) * NTS) * 32 + lane;
+            for (int ks = 0; ks < kC / 16; ++ks) {
+                uint32_t ah[4], al[4];
+                frag<PD>(Ab[2 * ks], Ab[2 * ks + 1], ah, al);
+                const size_t pb = ((size_t)(zt * (kC / 16) + ks) * NTS) * 32 + lane;
 #pragma unroll
-            for (int j = 0; j < NTS; ++j) mma_w<PD>(gb[j], gbx[j], ah, al, ldw<PD>(w.C1T[l], pb + j * 32));
+                for (int j = 0; j < NTS; ++j) mma_w<PD>(gb[j], gbx[j], ah, al, ldw<PD>(w.C1T[l], pb + j * 32));
+            }
+            fin(gb, gbx);
+            __syncwarp();
+#pragma unroll
+            for (int j = 0; j < NTS; ++j) {
+                const int sn = 8 * j + 2 * t4;
+                uint32_t h, lo;
+                split<PE>(gb[j][0], gb[j][1], h, lo);
+                *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(lm, g8, sn)) = h;
+                if constexpr (PE >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(lm, g8, sn)) = lo;
+                split<PE>(gb[j][2], gb[j][3], h, lo);
+                *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(lm, g8 + 8, sn)) = h;
+                if constexpr (PE >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(lm, g8 + 8, sn)) = lo;
+            }
         }
-        fin(gb, gbx);
+    } else {
+        // Post-softnorm P-block reverse (PR == 16, L == 2): high-occupancy dPu/dPb/dAp (in-place dPu <- pub)
+        float* pu = b.dPu + (size_t)tile * 9 * 16 * (2 * PR);
+        float* pb = b.dPb + (size_t)tile * 24 * 16 * PR;
+        float* ap = b.dAp + (size_t)tile * 9 * 16 * 32;
+        // Pass 1: Ap -> Apb (overwrite dAp) and pbb = Apb @ Wpo[l] (overwrite dPb)
+#pragma unroll
+        for (int lm = 0; lm < 9; ++lm) {
+            const int l = l_of<float>(lm);
+            float Ap[CT][4], Apb[CT][4];
+#pragma unroll
+            for (int j = 0; j < CT; ++j) {
+                const float2 a0 = *reinterpret_cast<const float2*>(ap + p1_ap_o(lm, g8, 8 * j + 2 * t4));
+                const float2 a1 = *reinterpret_cast<const float2*>(ap + p1_ap_o(lm, g8 + 8, 8 * j + 2 * t4));
+                Ap[j][0] = a0.x; Ap[j][1] = a0.y; Ap[j][2] = a1.x; Ap[j][3] = a1.y;
+            }
+            if (l == 0) {
+#pragma unroll
+                for (int j = 0; j < CT; ++j)
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) Apb[j][e] = slot[(j * 4 + e) * 32 + lane];
+            } else {
+                float P[4][4], PB[4][4];
+                load_PQ(l, Ap, P);
+#pragma unroll
+                for (int j = 0; j < 2; ++j)
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) {
+                        const float xd = slot[((CT + 2 * (l - 1) + j) * 4 + e) * 32 + lane];
+                        PB[j][e] = xd * P[j + 2][e];
+                        PB[j + 2][e] = xd * P[j][e];
+                    }
+                float abx[CT][4];
+                zero(Apb); zero(abx);
+#pragma unroll
+                for (int ks = 0; ks < kNP / 16; ++ks) {
+                    uint32_t ah[4], al[4];
+                    frag<PD>(PB[2 * ks], PB[2 * ks + 1], ah, al);
+                    const size_t pbp = (size_t)ks * CT * 32 + lane;
+#pragma unroll
+                    for (int j = 0; j < CT; ++j) mma_w<PD>(Apb[j], abx[j], ah, al, ldw<PD>(w.Wp[l], pbp + j * 32));
+                }
+                if (l == 1) {
+                    const int m = lm - 1;
+                    float v0[4] = {0.0f, 0.0f, 0.0f, 0.0f}, v1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    if constexpr (CV == 8) {
+                        if (ia0 >= 0) {
+                            const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia0 * 3 + m) * 8 + 2 * t4));
+                            const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia0 * 3 + m) * 8 + 2 * t4));
+                            v0[0] = a0.x; v0[1] = a0.y; v1[0] = a1.x; v1[1] = a1.y;
+                        }
+                        if (ia1 >= 0) {
+                            const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia1 * 3 + m) * 8 + 2 * t4));
+                            const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia1 * 3 + m) * 8 + 2 * t4));
+                            v0[2] = a0.x; v0[3] = a0.y; v1[2] = a1.x; v1[3] = a1.y;
+                        }
+                    } else {
+                        if (t4 < 2) {
+                            if (ia0 >= 0) {
+                                const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia0 * 3 + m) * 4 + 2 * t4));
+                                v0[0] = a0.x; v0[1] = a0.y;
+                            }
+                            if (ia1 >= 0) {
+                                const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia1 * 3 + m) * 4 + 2 * t4));
+                                v0[2] = a0.x; v0[3] = a0.y;
+                            }
+                        } else {
+                            if (ia0 >= 0) {
+                                const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia0 * 3 + m) * 4 + 2 * (t4 - 2)));
+                                v0[0] = a1.x; v0[1] = a1.y;
+                            }
+                            if (ia1 >= 0) {
+                                const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia1 * 3 + m) * 4 + 2 * (t4 - 2)));
+                                v0[2] = a1.x; v0[3] = a1.y;
+                            }
+                        }
+                    }
+                    uint32_t ah[4], al[4];
+                    frag<PD>(v0, v1, ah, al);
+#pragma unroll
+                    for (int j = 0; j < CT; ++j) mma_w<PD>(Apb[j], abx[j], ah, al, ldw<PD>(w2.Wv, (size_t)j * 32 + lane));
+                }
+                fin(Apb, abx);
+            }
+#pragma unroll
+            for (int j = 0; j < CT; ++j) {
+                *reinterpret_cast<float2*>(ap + p1_ap_o(lm, g8, 8 * j + 2 * t4)) = make_float2(Apb[j][0], Apb[j][1]);
+                *reinterpret_cast<float2*>(ap + p1_ap_o(lm, g8 + 8, 8 * j + 2 * t4)) = make_float2(Apb[j][2], Apb[j][3]);
+            }
+            const int nout = (l == 1) ? 2 : 3;
+            const int nnt = (nout * PR) / 8;  // 4 or 6
+            for (int jb = 0; jb < nnt; jb += 4) {
+                float pbb[4][4], pbbx[4][4];
+                zero(pbb); zero(pbbx);
+#pragma unroll
+                for (int ks = 0; ks < kC / 16; ++ks) {
+                    uint32_t ah[4], al[4];
+                    frag<PD>(Apb[2 * ks], Apb[2 * ks + 1], ah, al);
+                    const size_t pbo = ((size_t)ks * nnt + jb) * 32 + lane;
+#pragma unroll
+                    for (int j = 0; j < 4; ++j)
+                        if (jb + j < nnt) mma_w<PD>(pbb[j], pbbx[j], ah, al, ldw<PD>(w2.Wpo[l], pbo + j * 32));
+                }
+                fin(pbb, pbbx);
+#pragma unroll
+                for (int j = 0; j < 4; ++j)
+                    if (jb + j < nnt) {
+                        const int c = 8 * (jb + j) + 2 * t4;
+                        *reinterpret_cast<float2*>(pb + p1_pb_o<PR>(lm, g8, c)) = make_float2(pbb[j][0], pbb[j][1]);
+                        *reinterpret_cast<float2*>(pb + p1_pb_o<PR>(lm, g8 + 8, c)) = make_float2(pbb[j][2], pbb[j][3]);
+                    }
+            }
+        }
         __syncwarp();
+        // In-place bwd_p1_one: dPu <- pub
+        for (int idx = lane; idx < 16 * PR; idx += 32) bwd_p1_one<PR>(pu, pb, pu, idx / PR, idx % PR);
+        __syncwarp();
+        // Pass 2: Ab_hat = Apb @ WlinP[l] + pub @ Wpi[l] (overwrite dAp) and accumulate softnorm fb = sum(Ab_hat . A_raw)
+        constexpr int KPU = (2 * PR) / 16;  // 2
+        float fb0 = 0.0f, fb1 = 0.0f;
 #pragma unroll
-        for (int j = 0; j < NTS; ++j) {
-            const int sn = 8 * j + 2 * t4;
-            uint32_t h, lo;
-            split<PE>(gb[j][0], gb[j][1], h, lo);
-            *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(lm, g8, sn)) = h;
-            if constexpr (PE >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(lm, g8, sn)) = lo;
-            split<PE>(gb[j][2], gb[j][3], h, lo);
-            *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(lm, g8 + 8, sn)) = h;
-            if constexpr (PE >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(lm, g8 + 8, sn)) = lo;
+        for (int lm = 0; lm < 9; ++lm) {
+            const int l = l_of<float>(lm);
+            float A[CT][4], Apb[CT][4], Abh[CT][4], abhx[CT][4];
+            load_A(lm, A);
+#pragma unroll
+            for (int j = 0; j < CT; ++j) {
+                const float2 r0 = *reinterpret_cast<const float2*>(ap + p1_ap_o(lm, g8, 8 * j + 2 * t4));
+                const float2 r1 = *reinterpret_cast<const float2*>(ap + p1_ap_o(lm, g8 + 8, 8 * j + 2 * t4));
+                Apb[j][0] = r0.x; Apb[j][1] = r0.y; Apb[j][2] = r1.x; Apb[j][3] = r1.y;
+            }
+            zero(Abh); zero(abhx);
+#pragma unroll
+            for (int ks = 0; ks < kC / 16; ++ks) {
+                uint32_t ah[4], al[4];
+                frag<PD>(Apb[2 * ks], Apb[2 * ks + 1], ah, al);
+                const size_t pbl = (size_t)ks * CT * 32 + lane;
+#pragma unroll
+                for (int j = 0; j < CT; ++j) mma_w<PD>(Abh[j], abhx[j], ah, al, ldw<PD>(w2.WlinP[l], pbl + j * 32));
+            }
+#pragma unroll
+            for (int ks = 0; ks < KPU; ++ks) {
+                const int c0 = 16 * ks + 2 * t4;
+                const float2 a0 = *reinterpret_cast<const float2*>(pu + p1_pu_o<PR>(lm, g8, c0));
+                const float2 a1 = *reinterpret_cast<const float2*>(pu + p1_pu_o<PR>(lm, g8 + 8, c0));
+                const float2 b0 = *reinterpret_cast<const float2*>(pu + p1_pu_o<PR>(lm, g8, c0 + 8));
+                const float2 b1 = *reinterpret_cast<const float2*>(pu + p1_pu_o<PR>(lm, g8 + 8, c0 + 8));
+                float u0[4] = {a0.x, a0.y, a1.x, a1.y}, u1[4] = {b0.x, b0.y, b1.x, b1.y};
+                uint32_t ah[4], al[4];
+                frag<PD>(u0, u1, ah, al);
+                const size_t pbi = (size_t)ks * CT * 32 + lane;
+#pragma unroll
+                for (int j = 0; j < CT; ++j) mma_w<PD>(Abh[j], abhx[j], ah, al, ldw<PD>(w2.Wpi[l], pbi + j * 32));
+            }
+            fin(Abh, abhx);
+#pragma unroll
+            for (int j = 0; j < CT; ++j) {
+                fb0 += Abh[j][0] * A[j][0] + Abh[j][1] * A[j][1];
+                fb1 += Abh[j][2] * A[j][2] + Abh[j][3] * A[j][3];
+                *reinterpret_cast<float2*>(ap + p1_ap_o(lm, g8, 8 * j + 2 * t4)) = make_float2(Abh[j][0], Abh[j][1]);
+                *reinterpret_cast<float2*>(ap + p1_ap_o(lm, g8 + 8, 8 * j + 2 * t4)) = make_float2(Abh[j][2], Abh[j][3]);
+            }
+        }
+        fb0 += __shfl_xor_sync(FULL, fb0, 1); fb0 += __shfl_xor_sync(FULL, fb0, 2);
+        fb1 += __shfl_xor_sync(FULL, fb1, 1); fb1 += __shfl_xor_sync(FULL, fb1, 2);
+        const float DA = (float)(NLM * kC);
+        qa = w.softnorm ? 2.0f * F1a * fb0 / DA : 0.0f;
+        qbb = w.softnorm ? 2.0f * F1b * fb1 / DA : 0.0f;
+        // Pass 3: Ab = F * Ab_hat + qa * A_raw -> dG = Ab @ C1T[l] into sGh/sGl
+#pragma unroll
+        for (int lm = 0; lm < 9; ++lm) {
+            const int l = l_of<float>(lm);
+            float A[CT][4], Ab[CT][4];
+            load_A(lm, A);
+#pragma unroll
+            for (int j = 0; j < CT; ++j) {
+                const float2 r0 = *reinterpret_cast<const float2*>(ap + p1_ap_o(lm, g8, 8 * j + 2 * t4));
+                const float2 r1 = *reinterpret_cast<const float2*>(ap + p1_ap_o(lm, g8 + 8, 8 * j + 2 * t4));
+                Ab[j][0] = F0 * r0.x + qa * A[j][0]; Ab[j][1] = F0 * r0.y + qa * A[j][1];
+                Ab[j][2] = F1 * r1.x + qbb * A[j][2]; Ab[j][3] = F1 * r1.y + qbb * A[j][3];
+            }
+            float gb[NTS][4], gbx[NTS][4];
+            zero(gb); zero(gbx);
+#pragma unroll
+            for (int ks = 0; ks < kC / 16; ++ks) {
+                uint32_t ah[4], al[4];
+                frag<PD>(Ab[2 * ks], Ab[2 * ks + 1], ah, al);
+                const size_t pbc = ((size_t)(zt * (kC / 16) + ks) * NTS) * 32 + lane;
+#pragma unroll
+                for (int j = 0; j < NTS; ++j) mma_w<PD>(gb[j], gbx[j], ah, al, ldw<PD>(w.C1T[l], pbc + j * 32));
+            }
+            fin(gb, gbx);
+            __syncwarp();
+#pragma unroll
+            for (int j = 0; j < NTS; ++j) {
+                const int sn = 8 * j + 2 * t4;
+                uint32_t h, lo;
+                split<PE>(gb[j][0], gb[j][1], h, lo);
+                *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(lm, g8, sn)) = h;
+                if constexpr (PE >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(lm, g8, sn)) = lo;
+                split<PE>(gb[j][2], gb[j][3], h, lo);
+                *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(lm, g8 + 8, sn)) = h;
+                if constexpr (PE >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(lm, g8 + 8, sn)) = lo;
+            }
         }
     }
     __syncwarp();
@@ -1406,8 +1791,8 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k3(
                 for (int q = 0; q < 16; ++q) Y[q] = 0.0f;
 #pragma unroll
                 for (int q = 0; q < kMaxNB; ++q) phi[q] = 0.0f;
-                if (lane < ne) edge_geo_tc<L>(cur.x, cur.y, cur.z, irc, w.warp, geo, Y, phi);
-                stage_edge<L, S, PE>(st, lane, Y, phi, s);
+                if (lane < ne) edge_geo_tc<L, NB>(cur.x, cur.y, cur.z, irc, w.warp, geo, Y, phi);
+                stage_edge<L, S, PE, NB>(st, lane, Y, phi, s);
             }
             __syncwarp();
             const int nms = (ne + 15) >> 4;
@@ -1471,9 +1856,9 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k3(
                 }
                 sh_contract<L>(geo.u, tv, gx, gy, gz);
                 const float sl = geo.u[0] * gx + geo.u[1] * gy + geo.u[2] * gz;
-                const int c2 = 16 + 8 * s;
+                const int c2 = 16 + NB * s;
 #pragma unroll
-                for (int q = 0; q < kNB / 4; ++q) {
+                for (int q = 0; q < NB / 4; ++q) {
                     const float4 v4 = *reinterpret_cast<const float4*>(tr + ((c2 + 4 * q) ^ sw));
                     bs += v4.x * geo.dphi[4 * q] + v4.y * geo.dphi[4 * q + 1] + v4.z * geo.dphi[4 * q + 2] + v4.w * geo.dphi[4 * q + 3];
                 }

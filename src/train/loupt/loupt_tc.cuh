@@ -181,11 +181,12 @@ __device__ __forceinline__ void frag(const float (&c0)[4], const float (&c1)[4],
     split<PREC>(c1[2], c1[3], ah[3], al[3]);
 }
 
-template <int L, int S>
+template <int L, int S, int NB = 8>
 struct TcShape {
-    static constexpr int NLM = (L + 1) * (L + 1), SN = 8 * S, SNP = (SN + 15) / 16 * 16, NC = SNP / 8, LMG = 16 * SNP,
+    static constexpr int NLM = (L + 1) * (L + 1), SN = NB * S, SNP = (SN + 15) / 16 * 16, NC = SNP / 8, LMG = 16 * SNP,
                          DIN = kC + L * kK2, DT = DIN / 8, DK = DIN / 16, CT = kC / 8, KSN = SNP / 16, NTS = SNP / 8,
                          TS = 16 + SNP;
+    static_assert(NB == 4 || NB == 8, "NB must be 4 or 8");
     static_assert(TS == 32 || TS == 48, "T row swizzle covers 32 and 48 floats a row");
     static constexpr int G_H = NLM * LMG;                    // halves, one of hi / lo
     // G (and dG) without padding, swizzled: per lm 16 atoms x SNP halves; the 16-byte chunk (atom, c = sn / 8) sits in
@@ -214,9 +215,9 @@ struct TcShape {
 };
 
 // staging rows of edge e (two halves of 16 edges)
-template <int L, int S>
+template <int L, int S, int NB = 8>
 struct Stg {
-    using Sh = TcShape<L, S>;
+    using Sh = TcShape<L, S, NB>;
     __half* b;
     // column c (a multiple of 8 for ldmatrix rows and vector stores) of edge e's row
     __device__ __forceinline__ __half* yh(int e, int c) const {
@@ -231,9 +232,9 @@ struct Stg {
 };
 
 // stage one edge's bases (lane = edge): Y (lm 0..15, zero past NLM) and the species-masked Phi (sn 0..SNP-1)
-template <int L, int S, int PE = 3>
-__device__ __forceinline__ void stage_edge(const Stg<L, S>& st, int e, const float (&Y)[16], const float* phi, int s) {
-    using Sh = TcShape<L, S>;
+template <int L, int S, int PE = 3, int NB = 8>
+__device__ __forceinline__ void stage_edge(const Stg<L, S, NB>& st, int e, const float (&Y)[16], const float* phi, int s) {
+    using Sh = TcShape<L, S, NB>;
     uint32_t h[8], l[8];
 #pragma unroll
     for (int k = 0; k < 8; ++k) {
@@ -246,15 +247,31 @@ __device__ __forceinline__ void stage_edge(const Stg<L, S>& st, int e, const flo
         *reinterpret_cast<uint4*>(st.yl(e, 0)) = make_uint4(l[0], l[1], l[2], l[3]);
         *reinterpret_cast<uint4*>(st.yl(e, 8)) = make_uint4(l[4], l[5], l[6], l[7]);
     }
-    uint32_t ph[4], pl[4];
+    if constexpr (NB == 8) {
+        uint32_t ph[4], pl[4];
 #pragma unroll
-    for (int k = 0; k < 4; ++k) split<PE>(phi[2 * k], phi[2 * k + 1], ph[k], pl[k]);
+        for (int k = 0; k < 4; ++k) split<PE>(phi[2 * k], phi[2 * k + 1], ph[k], pl[k]);
 #pragma unroll
-    for (int sb = 0; sb < Sh::NTS; ++sb) {
-        const bool on = (sb == s);
-        *reinterpret_cast<uint4*>(st.fh(e, 8 * sb)) = on ? make_uint4(ph[0], ph[1], ph[2], ph[3]) : make_uint4(0u, 0u, 0u, 0u);
-        if constexpr (PE >= 2)
-            *reinterpret_cast<uint4*>(st.fl(e, 8 * sb)) = on ? make_uint4(pl[0], pl[1], pl[2], pl[3]) : make_uint4(0u, 0u, 0u, 0u);
+        for (int sb = 0; sb < Sh::NTS; ++sb) {
+            const bool on = (sb == s);
+            *reinterpret_cast<uint4*>(st.fh(e, 8 * sb)) = on ? make_uint4(ph[0], ph[1], ph[2], ph[3]) : make_uint4(0u, 0u, 0u, 0u);
+            if constexpr (PE >= 2)
+                *reinterpret_cast<uint4*>(st.fl(e, 8 * sb)) = on ? make_uint4(pl[0], pl[1], pl[2], pl[3]) : make_uint4(0u, 0u, 0u, 0u);
+        }
+    } else {  // NB == 4: two species per 8-half uint4 block
+        uint32_t ph[2], pl[2];
+        split<PE>(phi[0], phi[1], ph[0], pl[0]);
+        split<PE>(phi[2], phi[3], ph[1], pl[1]);
+#pragma unroll
+        for (int sb = 0; sb < Sh::NTS; ++sb) {
+            const bool on0 = (2 * sb == s);
+            const bool on1 = (2 * sb + 1 == s);
+            *reinterpret_cast<uint4*>(st.fh(e, 8 * sb)) = make_uint4(
+                on0 ? ph[0] : 0u, on0 ? ph[1] : 0u, on1 ? ph[0] : 0u, on1 ? ph[1] : 0u);
+            if constexpr (PE >= 2)
+                *reinterpret_cast<uint4*>(st.fl(e, 8 * sb)) = make_uint4(
+                    on0 ? pl[0] : 0u, on0 ? pl[1] : 0u, on1 ? pl[0] : 0u, on1 ? pl[1] : 0u);
+        }
     }
 }
 
@@ -268,6 +285,7 @@ __device__ __forceinline__ float fast_rsqrt(float r2) {
     return ir * (1.5f - 0.5f * r2 * ir * ir);
 }
 // radial basis phi (forward: no derivatives) and phi + dphi/dr (backward)
+template <int NB = kNB>
 __device__ __forceinline__ void radial_val_tc(float r, float irc, float warp, float (&phi)[kMaxNB]) {
     float t = r * irc;
     t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
@@ -280,12 +298,13 @@ __device__ __forceinline__ void radial_val_tc(float r, float irc, float warp, fl
     phi[0] = env;
     phi[1] = x * env;
 #pragma unroll
-    for (int n = 2; n < kNB; ++n) {
+    for (int n = 2; n < NB; ++n) {
         const float tn = 2.0f * x * tm1 - tm2;
         tm2 = tm1; tm1 = tn;
         phi[n] = tn * env;
     }
 }
+template <int NB = kNB>
 __device__ __forceinline__ void radial_tc(float r, float irc, float warp, float (&phi)[kMaxNB], float (&dphi)[kMaxNB]) {
     float t = r * irc;
     t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
@@ -302,7 +321,7 @@ __device__ __forceinline__ void radial_tc(float r, float irc, float warp, float 
     phi[1] = x * env;
     dphi[1] = dx_env_irc + x * denv_irc;
 #pragma unroll
-    for (int n = 2; n < kNB; ++n) {
+    for (int n = 2; n < NB; ++n) {
         const float tn = 2.0f * x * tm1 - tm2;
         const float dn = 2.0f * tm1 + 2.0f * x * dm1 - dm2;
         tm2 = tm1; tm1 = tn; dm2 = dm1; dm1 = dn;
@@ -311,12 +330,12 @@ __device__ __forceinline__ void radial_tc(float r, float irc, float warp, float 
     }
 }
 // Y and phi of an edge vector (no gradients)
-template <int L>
+template <int L, int NB = kNB>
 __device__ __forceinline__ void edge_basis(float vx, float vy, float vz, float irc, float warp, float (&Y)[16], float (&phi)[kMaxNB]) {
     const float r2 = vx * vx + vy * vy + vz * vz;
     const float ir = fast_rsqrt(r2), r = r2 * ir;
     sh_poly<float, float>(vx * ir, vy * ir, vz * ir, L, Y);
-    radial_val_tc(r, irc, warp, phi);
+    radial_val_tc<NB>(r, irc, warp, phi);
 }
 
 // geometry of an edge for the backward: u, 1 / r and phi' kept across the edge products; Y and phi are staged.
@@ -326,7 +345,7 @@ struct GeoTc {
     float ir, u[3];
     float dphi[kMaxNB];
 };
-template <int L>
+template <int L, int NB = kNB>
 __device__ __forceinline__ void edge_geo_tc(float vx, float vy, float vz, float irc, float warp, GeoTc& g, float (&Y)[16],
                                             float (&phi)[kMaxNB]) {
     const float r2 = vx * vx + vy * vy + vz * vz;
@@ -334,7 +353,7 @@ __device__ __forceinline__ void edge_geo_tc(float vx, float vy, float vz, float 
     const float r = r2 * g.ir;
     g.u[0] = vx * g.ir; g.u[1] = vy * g.ir; g.u[2] = vz * g.ir;
     sh_poly<float, float>(g.u[0], g.u[1], g.u[2], L, Y);
-    radial_tc(r, irc, warp, phi, g.dphi);
+    radial_tc<NB>(r, irc, warp, phi, g.dphi);
 }
 template <int L>
 __device__ __forceinline__ void sh_contract(const float (&u)[3], const float* t, float& gx, float& gy, float& gz) {

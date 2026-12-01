@@ -1566,45 +1566,61 @@ static TcB2sFn tc_b2s_pick(int L, int S, int K3, int PR, int pe, int pd, int asm
     return nullptr;
 }
 
-template <int L, int S, int PE, int PD, int ASM, int NWQ, int CV>
+template <int L, int S, int PE, int PD, int ASM, int NWQ, int CV, int NB = 8, int PR = 0>
 static size_t tc_b2v_go(int N, int ntile, const int* ta, const int* tz, const tc::TcW2v& w, const int* row, const float4* vec4,
                         const float* sw, float* Eml, tc::TcB2vBufs b, float* g, float* F, cudaStream_t st, cudaEvent_t ev1,
                         cudaEvent_t ev2, cudaEvent_t ev3) {
-    using Sh = tc::TcShape<L, S>;
-    constexpr size_t PW = (size_t)Sh::PER_WARP_H * 2;
+    constexpr size_t PW = (size_t)tc::b2v_per_warp_h<L, S, NB, PR>() * 2;
     constexpr int NW = (size_t)NWQ * PW <= 158 * 1024 ? NWQ : (2 * PW <= 158 * 1024 ? 2 : 1);
     const size_t smem = (size_t)NW * PW;
     if (ntile <= 0) return smem;
     static bool attr = false;
     if (!attr) {
-        CK(cudaFuncSetAttribute(tc::kt_b2v_k1<L, S, NW, PE, PD, CV>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
-        CK(cudaFuncSetAttribute(tc::kt_b2v_k3<L, S, NW, PE, PD, ASM, CV>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+        CK(cudaFuncSetAttribute(tc::kt_b2v_k1<L, S, NW, PE, PD, CV, NB, PR>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+        CK(cudaFuncSetAttribute(tc::kt_b2v_k3<L, S, NW, PE, PD, ASM, CV, NB, PR>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
         attr = true;
     }
-    tc::kt_b2v_k1<L, S, NW, PE, PD, CV><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, vec4, Eml, b);
+    tc::kt_b2v_k1<L, S, NW, PE, PD, CV, NB, PR><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, vec4, Eml, b);
     if (ev1) CK(cudaEventRecord(ev1, st));
-    tc::kt_b2v_k2<PD, CV><<<(ntile + 3) / 4, 128, 0, st>>>(ntile, ta, tz, w, row, vec4, sw, Eml, b);
+    tc::kt_b2v_k2<PD, CV, NB><<<(ntile + 3) / 4, 128, 0, st>>>(ntile, ta, tz, w, row, vec4, sw, Eml, b);
     if (ev2) CK(cudaEventRecord(ev2, st));
-    tc::kt_b2v_k2b<ASM, CV><<<(N + 3) / 4, 128, 0, st>>>(N, w, row, vec4, b, g, F);
+    tc::kt_b2v_k2b<ASM, CV, NB><<<(N + 3) / 4, 128, 0, st>>>(N, w, row, vec4, b, g, F);
     if (ev3) CK(cudaEventRecord(ev3, st));
-    tc::kt_b2v_k3<L, S, NW, PE, PD, ASM, CV><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, vec4, b, g, F);
+    tc::kt_b2v_k3<L, S, NW, PE, PD, ASM, CV, NB, PR><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, vec4, b, g, F);
     return smem;
 }
 using TcB2vFn = size_t (*)(int, int, const int*, const int*, const tc::TcW2v&, const int*, const float4*, const float*, float*,
                            tc::TcB2vBufs, float*, float*, cudaStream_t, cudaEvent_t, cudaEvent_t, cudaEvent_t);
-static TcB2vFn tc_b2v_pick(int L, int S, int CV, int pe, int pd, int asmb, int nw) {
-#define LOUPT_TC2V(LV, SV, CVV)                                                                    \
-    if (L == LV && S == SV && CV == CVV) {                                                         \
-        if (pe == 3 && pd == 2 && !asmb) return tc_b2v_go<LV, SV, 3, 2, 0, 4, CVV>;                \
-        if (pe == 3 && pd == 3 && asmb && nw == 4) return tc_b2v_go<LV, SV, 3, 3, 1, 4, CVV>;      \
-        if (pe == 3 && pd == 2 && asmb && nw == 4) return tc_b2v_go<LV, SV, 3, 2, 1, 4, CVV>;      \
-        if (pe == 3 && pd == 2 && asmb && nw == 2) return tc_b2v_go<LV, SV, 3, 2, 1, 2, CVV>;      \
-        if (pe == 3 && pd == 1 && asmb && nw == 4) return tc_b2v_go<LV, SV, 3, 1, 1, 4, CVV>;      \
-        if (pe == 3 && pd == 1 && asmb && nw == 2) return tc_b2v_go<LV, SV, 3, 1, 1, 2, CVV>;      \
+static TcB2vFn tc_b2v_pick(int L, int S, int CV, int NB, int PR, int pe, int pd, int asmb, int nw) {
+#define LOUPT_TC2V(LV, SV, CVV)                                                                            \
+    if (L == LV && S == SV && CV == CVV && NB == 8 && PR == 0) {                                           \
+        if (pe == 3 && pd == 2 && !asmb) return tc_b2v_go<LV, SV, 3, 2, 0, 4, CVV, 8, 0>;                  \
+        if (pe == 3 && pd == 3 && asmb && nw == 4) return tc_b2v_go<LV, SV, 3, 3, 1, 4, CVV, 8, 0>;        \
+        if (pe == 3 && pd == 2 && asmb && nw == 4) return tc_b2v_go<LV, SV, 3, 2, 1, 4, CVV, 8, 0>;        \
+        if (pe == 3 && pd == 2 && asmb && nw == 2) return tc_b2v_go<LV, SV, 3, 2, 1, 2, CVV, 8, 0>;        \
+        if (pe == 3 && pd == 1 && asmb && nw == 4) return tc_b2v_go<LV, SV, 3, 1, 1, 4, CVV, 8, 0>;        \
+        if (pe == 3 && pd == 1 && asmb && nw == 2) return tc_b2v_go<LV, SV, 3, 1, 1, 2, CVV, 8, 0>;        \
     }
     LOUPT_TC2V(1, 2, 4) LOUPT_TC2V(1, 2, 8) LOUPT_TC2V(1, 3, 4) LOUPT_TC2V(1, 3, 8)
     LOUPT_TC2V(2, 2, 4) LOUPT_TC2V(2, 2, 8) LOUPT_TC2V(2, 3, 4) LOUPT_TC2V(2, 3, 8)
 #undef LOUPT_TC2V
+#define LOUPT_TC2V_NB4(SV, CVV)                                                                            \
+    if (L == 2 && S == SV && CV == CVV && NB == 4 && PR == 0) {                                            \
+        if (pe == 3 && pd == 2 && !asmb) return tc_b2v_go<2, SV, 3, 2, 0, 4, CVV, 4, 0>;                   \
+        if (pe == 3 && pd == 2 && asmb && nw == 4) return tc_b2v_go<2, SV, 3, 2, 1, 4, CVV, 4, 0>;         \
+        if (pe == 3 && pd == 2 && asmb && nw == 2) return tc_b2v_go<2, SV, 3, 2, 1, 2, CVV, 4, 0>;         \
+    }
+    LOUPT_TC2V_NB4(2, 4) LOUPT_TC2V_NB4(2, 8) LOUPT_TC2V_NB4(3, 4) LOUPT_TC2V_NB4(3, 8)
+#undef LOUPT_TC2V_NB4
+#define LOUPT_TC2V_P1(SV, CVV, NBV)                                                                        \
+    if (L == 2 && S == SV && CV == CVV && NB == NBV && PR == 16) {                                         \
+        if (pe == 3 && pd == 2 && !asmb) return tc_b2v_go<2, SV, 3, 2, 0, 2, CVV, NBV, 16>;                \
+        if (pe == 3 && pd == 2 && asmb && nw == 4) return tc_b2v_go<2, SV, 3, 2, 1, 4, CVV, NBV, 16>;      \
+        if (pe == 3 && pd == 2 && asmb && nw == 2) return tc_b2v_go<2, SV, 3, 2, 1, 2, CVV, NBV, 16>;      \
+    }
+    LOUPT_TC2V_P1(2, 4, 8) LOUPT_TC2V_P1(2, 8, 8) LOUPT_TC2V_P1(3, 4, 8) LOUPT_TC2V_P1(3, 8, 8)
+    LOUPT_TC2V_P1(3, 8, 4)
+#undef LOUPT_TC2V_P1
     return nullptr;
 }
 
@@ -2668,8 +2684,10 @@ static int run_bench(const Opts& o) {
 #if !defined(LOUPT_F64) && !defined(LOUPT_NO_TC)
         const int SN = m.S * o.nb, C = o.C, H = o.H, Din = m.D.Din, Cm = o.Cm, Cv = o.Cv, H2 = o.H2;
         const int D2f = m.D.D2f, W = H + D2f, D2p = (D2f + 15) / 16 * 16, Wp_ = H + D2p;
-        bool tc_ok = !o.pblock && m.D.K3 == 0 && o.nb == 8 && C == 32 && o.K2 == 16 && H == 64 && Cm == 16 && H2 == 32 &&
-                     tc_b2v_pick(o.L, m.S, Cv, 3, 2, 1, 4) != nullptr;
+        const int pR_eff = o.pblock ? o.pR : 0;
+        bool tc_ok = m.D.K3 == 0 && (o.nb == 8 || o.nb == 4) && C == 32 && o.K2 == 16 && H == 64 && Cm == 16 && H2 == 32 &&
+                     (pR_eff == 0 || (pR_eff == 16 && o.L == 2)) &&
+                     tc_b2v_pick(o.L, m.S, Cv, o.nb, pR_eff, 3, 2, 1, 2) != nullptr;
         if (tc_ok) {
             m.forward(); m.reverse_forces();
             std::vector<T> Fref, Eref, hp, hmu, histd, histd2;
@@ -2685,6 +2703,7 @@ static int run_bench(const Opts& o) {
                 std::vector<uint2> v2;
                 std::vector<float> alphaf;
                 size_t C1[4], C1T[4], WpT[4], Wp[4], W1T, W1, WxT, Wx, WvT, Wv, W3T, W3;
+                size_t WpiT[3], Wpi[3], WpoT[3], Wpo[3], WlinPT[3], WlinP[3];
             };
             auto build = [&](const std::vector<T>& hw) {
                 Packs2v P{};
@@ -2769,6 +2788,34 @@ static int run_bench(const Opts& o) {
                     P.W3T = add(tmp.data(), W, H2, H2, Wp_, H2);
                     P.W3 = add(w3f.data(), H2, W, W, H2, Wp_);
                 }
+                if (pR_eff > 0) {
+                    const int nout[3] = {3, 2, 3};
+                    for (int l = 0; l < 3; ++l) {
+                        const float* wpi = hw.data() + m.slots[m.iWpi[l]].off;  // [2*PR, C]
+                        tmp.assign((size_t)C * (2 * pR_eff), 0.0f);
+                        for (int k = 0; k < 2 * pR_eff; ++k)
+                            for (int c = 0; c < C; ++c) tmp[(size_t)c * (2 * pR_eff) + k] = wpi[(size_t)k * C + c];
+                        P.WpiT[l] = add(tmp.data(), C, 2 * pR_eff, 2 * pR_eff, C, 2 * pR_eff);
+                        P.Wpi[l] = add(wpi, 2 * pR_eff, C, C, 2 * pR_eff, C);
+                        const float* wpo = hw.data() + m.slots[m.iWpo[l]].off;  // [C, nout*PR]
+                        const int np = nout[l] * pR_eff;
+                        tmp.assign((size_t)np * C, 0.0f);
+                        for (int c = 0; c < C; ++c)
+                            for (int k = 0; k < np; ++k) tmp[(size_t)k * C + c] = wpo[(size_t)c * np + k];
+                        P.WpoT[l] = add(tmp.data(), np, C, C, np, C);
+                        P.Wpo[l] = add(wpo, C, np, np, C, np);
+                        const float* wlin = hw.data() + m.slots[m.iWlin[l]].off;  // [C, C]
+                        std::vector<float> lp((size_t)C * C), lpt((size_t)C * C);
+                        for (int r = 0; r < C; ++r)
+                            for (int c = 0; c < C; ++c) {
+                                const float v = wlin[(size_t)r * C + c] + (r == c ? 1.0f : 0.0f);
+                                lp[(size_t)r * C + c] = v;
+                                lpt[(size_t)c * C + r] = v;
+                            }
+                        P.WlinPT[l] = add(lpt.data(), C, C, C, C, C);
+                        P.WlinP[l] = add(lp.data(), C, C, C, C, C);
+                    }
+                }
                 return P;
             };
             std::vector<T> hpr = hp;
@@ -2791,6 +2838,21 @@ static int run_bench(const Opts& o) {
             for (int idx : {m.iWx, m.iWvs, m.iWvr}) {
                 const auto& s = m.slots[idx];
                 for (long k = 0; k < (long)s.n; ++k) hpr[s.off + k] = r16(hpr[s.off + k]);
+            }
+            if (pR_eff > 0) {
+                for (int l = 0; l < 3; ++l) {
+                    for (int idx : {m.iWpi[l], m.iWpo[l]}) {
+                        const auto& s = m.slots[idx];
+                        for (long k = 0; k < (long)s.n; ++k) hpr[s.off + k] = r16(hpr[s.off + k]);
+                    }
+                    const auto& sl = m.slots[m.iWlin[l]];
+                    for (int r = 0; r < C; ++r)
+                        for (int c = 0; c < C; ++c) {
+                            const float id = r == c ? 1.0f : 0.0f;
+                            T& x = hpr[sl.off + (size_t)r * C + c];
+                            x = r16(x + id) - id;
+                        }
+                }
             }
             {
                 const auto& s = m.slots[m.iW3];
@@ -2829,6 +2891,13 @@ static int run_bench(const Opts& o) {
                 tw.bx = m.par(m.ibx); tw.W2 = m.par(m.iW2);
                 tw.Wvd = m.par(m.iWvd); tw.Wvt = m.par(m.iWvt); tw.Wvl = m.par(m.iWvl); tw.Wvg = m.par(m.iWvg);
                 tw.alpha2 = m.par(m.ial2); tw.u2 = m.par(m.iu2);
+                if (pR_eff > 0) {
+                    for (int l = 0; l < 3; ++l) {
+                        tw.WpiT[l] = at(P.WpiT[l]); tw.Wpi[l] = at(P.Wpi[l]);
+                        tw.WpoT[l] = at(P.WpoT[l]); tw.Wpo[l] = at(P.Wpo[l]);
+                        tw.WlinPT[l] = at(P.WlinPT[l]); tw.WlinP[l] = at(P.WlinP[l]);
+                    }
+                }
                 return tw;
             };
             Buf<float4> dvec4;
@@ -2852,7 +2921,7 @@ static int run_bench(const Opts& o) {
             const size_t gh_n = (size_t)ntile * m.D.nlm * 16 * SNP;
             const int DT = Din / 8;
             Buf<__half> bGh, bGl;
-            Buf<float> bFeat, bF0, bSilud, bHb, bSend, bRecvB, bXmb, bVr, bVsb, bVrb;
+            Buf<float> bFeat, bF0, bSilud, bHb, bSend, bRecvB, bXmb, bVr, bVsb, bVrb, bPu, bPb, bAp;
             Buf<uint32_t> bHhh, bHhl;
             const int sstr = Cv == 4 ? tc::b2v_send_stride<4>() : tc::b2v_send_stride<8>();
             const int rstr = Cv == 4 ? tc::b2v_recv_stride<4>() : tc::b2v_recv_stride<8>();
@@ -2863,8 +2932,13 @@ static int run_bench(const Opts& o) {
             bSend.alloc((size_t)N * sstr); bRecvB.alloc((size_t)N * rstr);
             bXmb.alloc((size_t)N * Cm);
             bVr.alloc((size_t)N * 3 * Cv); bVsb.alloc((size_t)N * 3 * Cv); bVrb.alloc((size_t)N * 3 * Cv);
+            if (pR_eff > 0) {
+                bPu.alloc((size_t)ntile * 9 * 16 * 2 * pR_eff);
+                bPb.alloc((size_t)ntile * 24 * 16 * pR_eff);
+                bAp.alloc((size_t)ntile * 9 * 16 * 32);
+            }
             tc::TcB2vBufs bufs{bGh.p, bGl.p, bFeat.p, bF0.p, bSilud.p, bHhh.p, bHhl.p, bHb.p,
-                               bSend.p, bRecvB.p, bXmb.p, bVr.p, bVsb.p, bVrb.p};
+                               bSend.p, bRecvB.p, bXmb.p, bVr.p, bVsb.p, bVrb.p, bPu.p, bPb.p, bAp.p};
 
             auto assemble = [&]() {
                 if (m.Ez) k_zsw_force<T><<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bdsw.p, m.Eml.p, m.g_e.p);
@@ -2885,7 +2959,8 @@ static int run_bench(const Opts& o) {
             CK(cudaDeviceGetAttribute(&optin_2v, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev_2v));
             for (const Var v : {Var{3, 2, true, 0, 4}, Var{3, 3, false, 1, 4}, Var{3, 2, true, 1, 4}, Var{3, 2, true, 1, 2},
                                 Var{3, 1, true, 1, 4}, Var{3, 1, true, 1, 2}}) {
-                TcB2vFn fn = tc_b2v_pick(o.L, m.S, Cv, v.pe, v.pd, v.asmb, v.nw);
+                TcB2vFn fn = tc_b2v_pick(o.L, m.S, Cv, o.nb, pR_eff, v.pe, v.pd, v.asmb, v.nw);
+                if (!fn) continue;
                 const size_t smem_used = fn(N, 0, nullptr, nullptr, tc::TcW2v{}, nullptr, nullptr, nullptr, nullptr, bufs, nullptr, nullptr, m.st, nullptr, nullptr, nullptr);
                 if (smem_used + 1024 > (size_t)optin_2v) continue;
                 const tc::TcW2v tw = weights(v.rounded, v.pd);
