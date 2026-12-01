@@ -1382,27 +1382,27 @@ static TcB2sFn tc_b2s_pick(int L, int S, int pe, int pd, int asmb, int nw) {
 }
 
 template <int L, int S, int PE, int PD, int ASM, int NWQ>
-static size_t tc_b2e_go(int N, int ntile, const int* ta, const int* tz, const int* zsp, const tc::TcW2e& w, const int* row,
+static size_t tc_b2e_go(int N, int ntile, const int* ta, const int* tz, const int* /*zsp*/, const tc::TcW2e& w, const int* row,
                         const float4* vec4, const float* sw, float* Eml, tc::TcB2eBufs b, float* g, float* F, cudaStream_t st,
                         cudaEvent_t ev1, cudaEvent_t ev2) {
     using Sh = tc::TcShape<L, S>;
     constexpr size_t PW = (size_t)Sh::PER_WARP_H * 2;
     constexpr int NW = (size_t)NWQ * PW <= 158 * 1024 ? NWQ : (2 * PW <= 158 * 1024 ? 2 : 1);
     const size_t smem = (size_t)NW * PW;
-    constexpr int NW2 = 4;
-    const size_t smem2 = (size_t)NW2 * tc::B2eK2Smem<L>::PER_WARP_B;
+    constexpr int NW2 = tc::B2eK2Smem<L>::NW2;
+    const size_t smem2 = tc::B2eK2Smem<L>::TOTAL_B;
     if (ntile <= 0) return std::max(smem, smem2);
     static bool attr = false;
     if (!attr) {
         CK(cudaFuncSetAttribute(tc::kt_b2e_k1<L, S, NW, PE, PD>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
-        CK(cudaFuncSetAttribute(tc::kt_b2e_k2<L, NW2, ASM>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2));
+        CK(cudaFuncSetAttribute(tc::kt_b2e_k2<L, PD, ASM>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2));
         CK(cudaFuncSetAttribute(tc::kt_b2e_k3<L, S, NW, PE, PD, ASM>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
         attr = true;
     }
     CK(cudaMemsetAsync(b.dXmb, 0, (size_t)N * tc::kCmE * sizeof(float), st));
     tc::kt_b2e_k1<L, S, NW, PE, PD><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, vec4, Eml, b);
     if (ev1) CK(cudaEventRecord(ev1, st));
-    tc::kt_b2e_k2<L, NW2, ASM><<<(N + NW2 - 1) / NW2, NW2 * 32, smem2, st>>>(N, zsp, w, row, vec4, sw, Eml, b, g, F);
+    tc::kt_b2e_k2<L, PD, ASM><<<ntile, NW2 * 32, smem2, st>>>(ntile, ta, tz, w, row, vec4, sw, Eml, b, g, F);
     if (ev2) CK(cudaEventRecord(ev2, st));
     tc::kt_b2e_k3<L, S, NW, PE, PD, ASM><<<(ntile + NW - 1) / NW, NW * 32, smem, st>>>(ntile, ta, tz, w, row, vec4, b, g, F);
     return std::max(smem, smem2);
@@ -2133,11 +2133,14 @@ static int run_bench(const Opts& o) {
                     const auto& s = m.slots[idx];
                     for (long k = 0; k < s.n; ++k) hpR[s.off + k] = r16(hpR[s.off + k]);
                 };
-                for (int l = 0; l <= o.L; ++l) rmat(m.iC1[l]);
-                for (int l = 1; l <= o.L; ++l) { rmat(m.iWp[l]); rmat(m.iV2[l]); }
+                for (int l = 0; l <= o.L; ++l) { rmat(m.iC1[l]); rmat(m.iC2[l]); }
+                for (int l = 1; l <= o.L; ++l) { rmat(m.iWp[l]); rmat(m.iV2[l]); rmat(m.iU2[l]); }
                 rmat(m.iWx);
                 for (int h = 0; h < o.H; ++h)
                     for (int d = 0; d < Din; ++d) hpR[m.slots[m.iW1].off + h * Din + d] = r16(W1f[h * Din + d]) / his[d];
+                for (int h = 0; h < H2; ++h)
+                    for (int q = 0; q < Win2; ++q)
+                        hpR[m.slots[m.iW3].off + h * Win2 + q] = r16(W3f[h * Win2 + q]) / (q < o.H ? 1.0f : his2[q - o.H]);
                 CK(cudaMemcpy(m.p.p, hpR.data(), m.ntot * sizeof(T), cudaMemcpyHostToDevice));
                 m.forward();
                 m.reverse_forces();
@@ -2147,7 +2150,9 @@ static int run_bench(const Opts& o) {
             }
             struct Pack2e {
                 Buf<uint4> C1[4], C1T[4], WpT[4], Wp[4], W1T, W1, WxT, Wx, V2T[4], V2[4];
+                Buf<uint4> C2[4], C2T[4], U2T[4], U2[4], W3fT, W3f;
                 Buf<uint2> C1h[4], C1Th[4], WpTh[4], Wph[4], W1Th, W1h, WxTh, Wxh, V2Th[4], V2h[4];
+                Buf<uint2> C2h[4], C2Th[4], U2Th[4], U2h[4], W3fTh, W3fh;
                 Buf<float> al;
             };
             auto pack = [&](bool rd, Pack2e& pk) {
@@ -2175,6 +2180,9 @@ static int run_bench(const Opts& o) {
                         tc::pack_b_hi(ct.data(), o.C, SN, SN, o.C, SNP, b2);
                     }
                     pk.C1[l].up(a4); pk.C1h[l].up(a2); pk.C1T[l].up(b4); pk.C1Th[l].up(b2);
+                    const auto c2t = tr(sl(m.iC2[l]), o.nb * Cm, C2);
+                    go(sl(m.iC2[l]), o.nb * Cm, C2, C2, o.nb * Cm, C2, pk.C2[l], pk.C2h[l]);
+                    go(c2t.data(), C2, o.nb * Cm, o.nb * Cm, C2, o.nb * Cm, pk.C2T[l], pk.C2Th[l]);
                 }
                 for (int l = 1; l <= o.L; ++l) {
                     const int np = 2 * o.K2;
@@ -2184,6 +2192,9 @@ static int run_bench(const Opts& o) {
                     const auto v2t = tr(sl(m.iV2[l]), K2e, o.C);
                     go(v2t.data(), o.C, K2e, K2e, o.C, K2e, pk.V2T[l], pk.V2Th[l]);
                     go(sl(m.iV2[l]), K2e, o.C, o.C, K2e, o.C, pk.V2[l], pk.V2h[l]);
+                    const auto u2t = tr(sl(m.iU2[l]), K2e, C2);
+                    go(u2t.data(), C2, K2e, K2e, C2, K2e, pk.U2T[l], pk.U2Th[l]);
+                    go(sl(m.iU2[l]), K2e, C2, C2, K2e, C2, pk.U2[l], pk.U2h[l]);
                 }
                 const auto w1t = tr(W1f.data(), o.H, Din);
                 go(w1t.data(), Din, o.H, o.H, Din, o.H, pk.W1T, pk.W1Th);
@@ -2191,6 +2202,9 @@ static int run_bench(const Opts& o) {
                 const auto wxt = tr(sl(m.iWx), Cm, o.H);
                 go(wxt.data(), o.H, Cm, Cm, o.H, Cm, pk.WxT, pk.WxTh);
                 go(sl(m.iWx), Cm, o.H, o.H, Cm, o.H, pk.Wx, pk.Wxh);
+                const auto w3ft = tr(W3f.data(), H2, Win2);
+                go(w3ft.data(), Win2, H2, H2, Win2, H2, pk.W3fT, pk.W3fTh);
+                go(W3f.data(), H2, Win2, Win2, H2, Win2, pk.W3f, pk.W3fh);
                 if (!rd) {
                     pk.al.up(alf);
                 } else {
@@ -2206,34 +2220,22 @@ static int run_bench(const Opts& o) {
             Pack2e pkF, pkR;
             pack(false, pkF);
             pack(true, pkR);
-            Buf<float> dC2T[4], dU2T[4], dW3f, dW3fT;
-            for (int l = 0; l <= o.L; ++l) {
-                const auto c2t = tr(sl(m.iC2[l]), o.nb * Cm, C2);
-                dC2T[l].up(c2t);
-            }
-            for (int l = 1; l <= o.L; ++l) {
-                const auto u2t = tr(sl(m.iU2[l]), K2e, C2);
-                dU2T[l].up(u2t);
-            }
-            dW3f.up(W3f);
-            const auto w3ft = tr(W3f.data(), H2, Win2);
-            dW3fT.up(w3ft);
             auto weights = [&](bool rd, int pd) {
                 const Pack2e& pk = rd ? pkR : pkF;
                 tc::TcW2e tw{};
                 for (int l = 0; l <= o.L; ++l) {
                     tw.l1.C1[l] = pd >= 3 ? (const void*)pk.C1[l].p : pk.C1h[l].p;
                     tw.l1.C1T[l] = pd >= 3 ? (const void*)pk.C1T[l].p : pk.C1Th[l].p;
-                    tw.C2[l] = m.par(m.iC2[l]);
-                    tw.C2T[l] = dC2T[l].p;
+                    tw.C2[l] = pd >= 3 ? (const void*)pk.C2[l].p : pk.C2h[l].p;
+                    tw.C2T[l] = pd >= 3 ? (const void*)pk.C2T[l].p : pk.C2Th[l].p;
                 }
                 for (int l = 1; l <= o.L; ++l) {
                     tw.l1.WpT[l] = pd >= 3 ? (const void*)pk.WpT[l].p : pk.WpTh[l].p;
                     tw.l1.Wp[l] = pd >= 3 ? (const void*)pk.Wp[l].p : pk.Wph[l].p;
                     tw.V2T[l] = pd >= 3 ? (const void*)pk.V2T[l].p : pk.V2Th[l].p;
                     tw.V2[l] = pd >= 3 ? (const void*)pk.V2[l].p : pk.V2h[l].p;
-                    tw.U2[l] = m.par(m.iU2[l]);
-                    tw.U2T[l] = dU2T[l].p;
+                    tw.U2T[l] = pd >= 3 ? (const void*)pk.U2T[l].p : pk.U2Th[l].p;
+                    tw.U2[l] = pd >= 3 ? (const void*)pk.U2[l].p : pk.U2h[l].p;
                 }
                 tw.l1.W1T = pd >= 3 ? (const void*)pk.W1T.p : pk.W1Th.p;
                 tw.l1.W1 = pd >= 3 ? (const void*)pk.W1.p : pk.W1h.p;
@@ -2244,8 +2246,8 @@ static int run_bench(const Opts& o) {
                 tw.WxT = pd >= 3 ? (const void*)pk.WxT.p : pk.WxTh.p;
                 tw.Wx = pd >= 3 ? (const void*)pk.Wx.p : pk.Wxh.p;
                 tw.bx = m.par(m.ibx);
-                tw.W3f = dW3f.p;
-                tw.W3fT = dW3fT.p;
+                tw.W3f = pd >= 3 ? (const void*)pk.W3f.p : pk.W3fh.p;
+                tw.W3fT = pd >= 3 ? (const void*)pk.W3fT.p : pk.W3fTh.p;
                 tw.alpha2 = m.par(m.ial2);
                 tw.u2 = m.par(m.iu2);
                 return tw;

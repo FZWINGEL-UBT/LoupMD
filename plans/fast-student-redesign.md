@@ -625,6 +625,17 @@ atoms, A100; forces exact to `2.4e-6`–`1.86e-5` rel, energy `< 2.2e-6` eV/atom
   dense phase (`C2 / C2T / U2 / W3` reading 138 KB of weights per atom -> L2 thrash), while the TC edge loops are only
   ~13 ns. Moving `kt_b2e_k2` to a cooperative 16-atom tensor-core block (v2) cuts weight traffic 32x.
 
+**B2-E v2** (round fz19, 1 December 2026, A100): cooperative 16-atom tensor-core `kt_b2e_k2` (8 warps/block for
+$l_{\max} \le 2$, 4 for $l_{\max}=3$; all dense B2-E matrices `C2/C2T/U2/U2T/W3f/W3fT` on `m16n8k16` `PD 2`, zero DRAM
+for `G2e/G2eb`). Exact on all 6 shapes (`2.5e-6`–`1.86e-5` rel), 0 spills on `PD 2`:
+- Water $r_c$ 4.0 / 4.5 $l_{\max}$ 2: `70.06 ->` **45.45 ns** (`k2` 64.06 -> 39.45; 5.1x vs unfused) / `84.69 ->`
+  **60.63 ns** (`k2` 77.10 -> 53.03; 4.9x vs unfused).
+- SrTiO3 $r_c$ 4.0 / 4.6 $l_{\max}$ 2 (`nw2`): `75.25 ->` **48.58 ns** / `89.28 ->` **54.44 ns** (`k2` 77.07 -> 42.24;
+  4.9x vs unfused); $r_c$ 4.6 $l_{\max}$ 3: `143.20 ->` **98.03 ns** (`k2` 117.40 -> 72.25; 4.4x vs unfused).
+- `ncu` (`kt_b2e_k2` v2, water $r_c$ 4.0): 16.69 ms (down from 26.93), 0 spills, 218 regs, 12.2% occ, 2.26B insts
+  (down from 4.58B), IPC 1.16, 70.5% No Eligible (`PD 2` == `PD 1` on `k2`, confirming dense phase is now ~2 ns and
+  the remaining ~37 ns is the low-occupancy edge loops + `xmb` atomics).
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
