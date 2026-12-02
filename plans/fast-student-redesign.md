@@ -1940,6 +1940,17 @@ costs 13.6 ns in `k1 + k3`).
 the zero-new-tile form keeps ~95% of the gain. SOAP-Muon (lr 0.01) hurts outside the metal: SrTiO3 A2 6.90 (SOAP 6.14),
 Cv 8 / nb 8 + A2 5.97 (5.60), water Cv 8 + A2 24.27 (23.95). SOAP-Muon stays a metal-only option until round ia says more.
 
+
+**Round ic, local half (2 Dec).** SrTiO3 lmax 3 + A2: rc2 3.2 (drops the Sr-Ti shell from layer 2) **6.55** (ks1 6.39),
+one layer 16.19 (lmax 2 one layer 18.28); water rc2 3.6 28.35 (A2 at rc2 4.4 24.68): water needs the second hop, SrTiO3
+does not need its third shell. ic1 / ic5 / ic7 died on cutoff checks (r0 > rc; ron2 with rc2 = rc), rerun in round id.
+
+Sixth literature pass (2 Dec): PEACE (arXiv 2611.11544, LLNL), a local ACE / GRACE-FS-style model (body order 4, lmax 4,
+rc 6, learned per-polynomial radial transforms and density exponents E = sum sign(rho)|rho|^a) matches GRACE 1L at a
+tenth of the parameters and runs 0.107 us/atom-step on an H100, 0.36 on an A100: 10-35x slower than this engine. Taken:
+its argument that one layer with high body order closes most of the gap, which round id tests on SrTiO3 (one layer + K3
++ triples at rc 4.6-5.5).
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
