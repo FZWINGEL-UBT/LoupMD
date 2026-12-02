@@ -115,7 +115,7 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                 if (opt & 64) {  // the fold: OPT 67 (PD 2, or PD 1 with prec 1), 99 (rounded G); bits 2 / 4 dropped
                     // the K3 / PD 3 instances: S 3 C0 1 (SrTiO3), S 2 C0 1 / 2 (water; S + C0 <= 4: G's 16 columns)
                     if constexpr ((S == 3 && C0 == 1) || (S == 2 && (C0 == 1 || C0 == 2)) || (S == 2 && C0 == 0 && NB == 8) ||
-                                  (S == 4 && C0 == 0 && NB == 4) || (S == 0 && C0 * NB == 16)) {
+                                  (S == 4 && C0 == 0 && NB == 4) || (S == 0 && C0 * NB == 16) || (L == 1 && S == 3 && C0 == 0)) {
                         if constexpr (NW == 2) {
                             // hv 1048576 (bit 20; with bit 15): PD 3, the weights' low halves too (a third MMA per weight
                             // product in kt_v16_k1 / k3; their packs uint4)
@@ -450,6 +450,8 @@ static TcV16Fn tc_v16_pick_impl(int L, int S, int C0, int CV, int NB, int NB0, i
     LOUPT_V16(3, 1, 8, 4, 3) LOUPT_V16G(3, 3, 1, 8, 4, 3, 4)
     // SrTiO3 c0 1 at lmax 1 without K3 (the one-layer B200 demonstration's cheaper shape: 4 lm rows, Din 24)
     LOUPT_V16G(1, 3, 1, 4, 4, 3, 4)
+    // the same without layer 0 (no k0 / k0b; G's 3 columns): the demonstration's cheapest shape
+    LOUPT_V16G(1, 3, 0, 4, 4, 1, 4)
 #undef LOUPT_V16G
 #undef LOUPT_V16
 #undef LOUPT_V16N
