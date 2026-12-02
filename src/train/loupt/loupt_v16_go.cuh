@@ -49,7 +49,8 @@ static inline void v16_lean_note(int opt, int prec, int ran) {
 // V16 (loupt_tc_v16.cuh): the candidate student's pass, PE 3 / PD 2, forces in the kernels. ev[0..4] are recorded after
 // k0, k1, k2, k2b and k3 (k0b follows). row0 / vec4_0: the full list (layer 0, r < r0); row1: r < rc1; row2: r < rc2.
 // g_v16_l2h (Cv 4): bit 0 runs kt_v16_k2h, bit 1 kt_v16_k2bh (two atoms a warp) in place of kt_v16_k2 / kt_v16_k2b;
-// bit 8 (with bits 0 and 4) kt_v16_k2h's pipelined part 1, bit 9 (with bit 1) kt_v16_k2bp, bit 10 its 4-edge batches.
+// bit 8 (with bits 0 and 4) kt_v16_k2h's pipelined part 1, bit 9 (with bit 1) kt_v16_k2bp, bit 10 its 4-edge batches,
+// bit 23 (with bits 1 and 9) its half form: each pair's force once, atomics to j.
 extern int g_v16_l2h;
 extern int g_v16_k3g;  // --k3g 123:8/ppp on the K3 fold at lmax 3 (OPT & 512)
 extern int g_v16_k3p;  // --k3-paths 1, K3 8: the fold's kernels with the three-body features (OPT & 128; S 3 C0 1 only);
@@ -272,7 +273,11 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     if constexpr (CV == 4) {
         if ((g_v16_l2h & 2) && (g_v16_l2h & 512)) {  // bit 9: kt_v16_k2bp, 4 rounds a warp; bit 10: 4 edges a batch
             const int gp = (N + 31) / 32;
-            if ((g_v16_l2h & 1024) && (g_v16_l2h & 4194304)) tc::kt_v16_k2bp<NB2, 4, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
+            if (g_v16_l2h & 8388608) {  // bit 23: each pair's force once (HALF), 2 edges a batch (bit 10: 4)
+                if (g_v16_l2h & 1024) tc::kt_v16_k2bp<NB2, 1, 4, 4, true><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
+                else tc::kt_v16_k2bp<NB2, 1, 4, 2, true><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
+            }
+            else if ((g_v16_l2h & 1024) && (g_v16_l2h & 4194304)) tc::kt_v16_k2bp<NB2, 4, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
             else if ((g_v16_l2h & 1024) && (g_v16_l2h & 2097152)) tc::kt_v16_k2bp<NB2, 3, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
             else if (g_v16_l2h & 1024) tc::kt_v16_k2bp<NB2, 1, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
             else tc::kt_v16_k2bp<NB2, 1, 4, 2><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);

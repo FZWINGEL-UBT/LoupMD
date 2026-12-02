@@ -1971,6 +1971,13 @@ with rc2 5.0 11.15: salt keeps rc 6.0 and a full-width second hop. Water nbv 2 C
 Metal rc2 3.6 Cv 8 nbv 8 + A2 55.42 (Cv 4 57.97). ih's four lmax-2 jobs died on the lmax-3 triple flags; rerun
 without them as round ii.
 
+**Leto p43 (2 Dec; ns per atom-step, sm_89, mean of both orders, 40,000 / 163,840 SrTiO3 atoms).** ks1 21.3 / 24.1,
+A1 22.9 / 25.5, A2 24.3 / 26.6 (k3 +2.2 of A2's +3.0), A2 at rc2 3.2 23.5 / 25.7, A2 at rc 4.0 23.7 / 25.8, u3r
+17.1 / 19.9. A2 buys ~0.3-0.8 meV/A on SrTiO3 for +3 ns; inside the 15 meV/A bar u3r (7.86) stays the trade, ~8.2 ns on
+the A100 at the 2.1 ratio. Engine-only memory (bench printout, `d7613cf`): ks1 2.7, A2 3.5, u3r 2.2 KB per atom.
+kt_v16_k2bp's half form (l2h bit 23: each pair's force once, atomics to j; 155 registers on sm_80, no spill) matches
+the full form's forces to every printed digit on ks1 / A2 / u3r; its timing is p44.
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
