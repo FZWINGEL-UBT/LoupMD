@@ -1935,6 +1935,11 @@ costs 13.6 ns in `k1 + k3`).
 - **TMA multicast (`cta_group::2`)** halves weight traffic across paired SMs; **Cluster Launch Control (`try_cancel`)**
   eliminates neighbor-count tail imbalance in persistent kernels.
 
+
+**Round ib (2 Dec, local, aliased A2).** SrTiO3 Cv 8 / nb 8 + A2 **5.60** (new columns 5.50): on the best SrTiO3 layout
+the zero-new-tile form keeps ~95% of the gain. SOAP-Muon (lr 0.01) hurts outside the metal: SrTiO3 A2 6.90 (SOAP 6.14),
+Cv 8 / nb 8 + A2 5.97 (5.60), water Cv 8 + A2 24.27 (23.95). SOAP-Muon stays a metal-only option until round ia says more.
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
