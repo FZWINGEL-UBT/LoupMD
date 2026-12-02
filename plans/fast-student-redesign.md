@@ -2543,3 +2543,21 @@ larger of its elements' cut-offs), fewer edges everywhere, needs the trainer; (3
 pair, r) for the radial part and its derivative (JET-MLIPs, arXiv 2611.31865), replacing basis + envelope arithmetic;
 (4) keep the edge step a rank-1 product and all mixing on per-atom tensor-core GEMMs (already the V16 layout).
 BF16x9 / TF32x3 GEMMs (NVIDIA blog, Oct 2026) concern GEMM-bound models, not this one.
+
+**B200 below 1 ns/atom-step (2 Dec 2026 late; the owner's feasibility demonstration, accuracy not required).** The
+one-layer pass needed a chunked instance for shapes without K3 (c9b8dbc: OPT 99 | 2048 / | 4096 at lmax 1; before, ONE
+fell to OPT 99, ran k1's two-layer form and skipped k2 / k2b, 3.5-6 eV/A off) and an instance without layer 0
+(3695b6a: S 3 C0 0, no k0b). B200, PD2N, SB, three passes each (results 20261202-221240 / -223019 / -223951):
+
+| one-layer shape (SrTiO3) | B200 ns/atom-step | k1 / k3 | engine vs trainer | valid F (1,500 epochs) |
+|---|---|---|---|---|
+| lmax 1, no K3, no layer 0, rc 3.3 | **0.75** (MMA backward 1.00) | 0.39 / 0.30 | 2.36 meV/A | 132.0 (kh8) |
+| same, rc 3.6 | 0.81 | 0.42 / 0.33 | 2.41 | 126.1 (kh9) |
+| lmax 1, no K3, layer 0 c 1, rc 3.3 | 1.09 | 0.41 / 0.41 | 2.55 | 51.5 (kg11) |
+| lmax 2, K3 8, rc 3.3 | 1.50 | 0.60 / 0.64 | 6.56 | 34.9 |
+| lmax 2, rc 5.0 (in the bar) | 2.98 | 1.15 / 1.37 | 13.6 | 12.0 |
+| lmax 3, rc 5.0 (in the bar) | 3.78 | 1.34 / 1.97 | 4.60 | 10.4 (3,000 ep: 10.1) |
+
+Without the compressed layer 0 the one-layer student loses most of its accuracy (51 -> 132 meV/A); the sub-ns shape is
+a speed demonstration only. Round kh also put the one-layer lmax 3 student inside the bar at rc 4.8 (11.87) and rc 4.6
+(13.48); rc 4.4 15.08. Two-layer 3.2 / 3.2 (kf8 again, no --ron2): 17.85.
