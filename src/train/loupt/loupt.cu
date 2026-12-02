@@ -148,6 +148,10 @@ struct Opts {
     double gc_h = 1e-5;  // gradcheck parameter step (relative); 1e-6 sits on the round-off floor of the water loss
     std::string bench;   // "nx,ny,nz": time a force pass on the first --train frame repeated so (no training)
     int bench_steps = 100;
+    // --md-init: Langevin stability blocks on one frame of this file with the --load weights (no training)
+    std::string md_init, md_rep = "1,1,1";
+    int md_frame = 0, md_blocks = 10, md_seed = 1;
+    double md_temp = 300.0, md_ramp = 0.0, md_dt = 0.5, md_ps = 2.0, md_friction = 0.002, md_check = 100.0, md_tmax = 3.0;
     int phase_times = 0;  // --phase-times: time each phase of every training step (synchronises per step)
     int round16 = 0;      // --round16: also evaluate with the weight matrices rounded to FP16 numbers
     int g16 = 0;          // --g16: layer 1's G rounded to binary16 in the forward (the engine's k3 at bit 15); the
@@ -2144,6 +2148,18 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--gc-h") o.gc_h = std::atof(need(i));
         else if (a == "--bench") o.bench = need(i);
         else if (a == "--bench-steps") o.bench_steps = std::atoi(need(i));
+        else if (a == "--md-init") o.md_init = need(i);
+        else if (a == "--md-frame") o.md_frame = std::atoi(need(i));
+        else if (a == "--md-rep") o.md_rep = need(i);
+        else if (a == "--md-blocks") o.md_blocks = std::atoi(need(i));
+        else if (a == "--md-seed") o.md_seed = std::atoi(need(i));
+        else if (a == "--md-temp") o.md_temp = std::atof(need(i));
+        else if (a == "--md-ramp") o.md_ramp = std::atof(need(i));
+        else if (a == "--md-dt") o.md_dt = std::atof(need(i));
+        else if (a == "--md-ps") o.md_ps = std::atof(need(i));
+        else if (a == "--md-friction") o.md_friction = std::atof(need(i));
+        else if (a == "--md-check") o.md_check = std::atof(need(i));
+        else if (a == "--md-tmax") o.md_tmax = std::atof(need(i));
         else if (a == "--phase-times") o.phase_times = 1;
         else if (a == "--round16") o.round16 = 1;
         else if (a == "--g16") o.g16 = 1;
@@ -5799,10 +5815,172 @@ static int run_bench(const Opts& o) {
     return 0;
 }
 
+// ----------------------------------------------------------------------------------------- MD stability (--md-init)
+// Langevin blocks from fresh Maxwell-Boltzmann velocities on frame --md-frame of --md-init (repeated --md-rep), with the
+// --load weights, as tools/fasttiers/ftbench.py blocks: BAOAB, friction --md-friction per fs, edges rebuilt every step.
+// A block is blown when the energy, a force or the temperature turns non-finite or T exceeds --md-tmax times the set
+// temperature (checked every --md-check fs; the onset is the end of the check interval it shows in). --md-ramp T1:
+// the set temperature rises linearly from --md-temp to T1 over each block, so the onset temperature is a label.
+// --train only gives the species order the checkpoint was trained with.
+static int run_md(const Opts& o) {
+    if (o.load.empty()) die("--md-init needs --load");
+    std::vector<int> zs;
+    {
+        auto all = load_extxyz(o.train);
+        std::set<int> zset;
+        for (auto& f : all) for (int z : f.Z) zset.insert(z);
+        zs.assign(zset.begin(), zset.end());
+    }
+    std::vector<Frame> one(1);
+    {
+        auto init = load_extxyz(o.md_init);
+        if (o.md_frame < 0 || o.md_frame >= (int)init.size()) die("--md-frame out of range for", o.md_init);
+        one[0] = init[o.md_frame];
+    }
+    for (int z : one[0].Z)
+        if (!std::binary_search(zs.begin(), zs.end(), z)) die("--md-init has a species the --train set lacks:", o.md_init);
+    assign_species(one, zs);
+    int rep[3] = {1, 1, 1};
+    if (std::sscanf(o.md_rep.c_str(), "%d,%d,%d", &rep[0], &rep[1], &rep[2]) != 3 || rep[0] < 1 || rep[1] < 1 || rep[2] < 1)
+        die("--md-rep takes nx,ny,nz", o.md_rep);
+    if (rep[0] * rep[1] * rep[2] > 1) {
+        const EdgeList L0 = build_edges(one[0], o.rc);
+        Frame g;
+        EdgeList G;
+        replicate(one[0], L0, rep, g, G);
+        for (int k = 0; k < 3; ++k) g.pbc[k] = one[0].pbc[k];
+        one[0] = g;
+    }
+    Frame& fr = one[0];
+    fr.has_mol = false; fr.has_ei = false; fr.has_S = false; fr.has_F = false; fr.has_E = false; fr.w = 1.0;
+    const int n = fr.n;
+    const ZblCfg zc = make_zbl(o, zs);
+    std::vector<double> e0(zs.size(), 0.0);
+    Model<T> m;
+    m.setup_dims(o, zs);
+    m.init_params(o.seed);
+    m.scale = (T)1;
+    m.dup = 1;
+    Dataset<T> ds;
+    std::vector<EdgeList> pre(1);
+    pre[0] = build_edges(fr, o.rc);
+    build_dataset(ds, one, o, zc, e0, &pre);
+    m.compute_G(ds);
+    calibrate(m, ds);
+    load_checkpoint(m, o, zs);
+    const double conv = 9.648533212e-3, kB = 8.617333262e-5;  // eV/amu -> A^2/fs^2; eV/K
+    std::vector<double> mass(n), x(3 * (size_t)n), v(3 * (size_t)n), F(3 * (size_t)n);
+    for (int a = 0; a < n; ++a) mass[a] = kMass[fr.Z[a]];
+    const std::vector<double> x0 = fr.pos;
+    std::vector<T> hE, hF;
+    double rmin = 0.0;
+    auto force = [&](double& E) -> bool {  // F, E and rmin (shortest edge) at fr.pos
+        pre[0] = build_edges(fr, o.rc);
+        rmin = 1e30;
+        for (size_t e = 0; e < pre[0].rcv.size(); ++e) {
+            const double* d = &pre[0].vec[3 * e];
+            rmin = std::min(rmin, std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+        }
+        build_dataset(ds, one, o, zc, e0, &pre);
+        m.compute_G(ds);
+        int z0 = 0;
+        m.load_batch(ds, m.make_seg(ds, &z0, 1));
+        m.forward();
+        m.reverse_forces();
+        m.Eg.down(hE, 1);
+        m.F.down(hF, 3 * (size_t)n);
+        E = (double)hE[0];
+        bool ok = std::isfinite(E);
+        for (size_t k = 0; k < F.size(); ++k) { F[k] = (double)hF[k]; ok = ok && std::isfinite(F[k]); }
+        return ok;
+    };
+    auto temperature = [&]() {
+        double s = 0.0;
+        for (int a = 0; a < n; ++a)
+            for (int k = 0; k < 3; ++k) s += mass[a] * v[3 * a + k] * v[3 * a + k];
+        return s / conv / (3.0 * n * kB);
+    };
+    const double dt = o.md_dt, c1 = std::exp(-o.md_friction * dt), c2 = std::sqrt(1.0 - c1 * c1);
+    const int ch = std::max(1, (int)std::lround(o.md_check / dt));
+    const int nch = std::max(1, (int)std::lround(o.md_ps * 1000.0 / dt) / ch);
+    const double T1 = o.md_ramp > 0.0 ? o.md_ramp : o.md_temp;
+    auto tset = [&](long step) { return o.md_temp + (T1 - o.md_temp) * (double)step / (double)(nch * ch); };
+    std::printf("md: %d atoms (%d x %d x %d of frame %d), rc %.2f, T %.0f -> %.0f K, dt %.2f fs, %d blocks of %.2f ps, friction %.4f/fs, "
+                "blown at T > %.1f T_set (checked every %d steps)\n",
+                n, rep[0], rep[1], rep[2], o.md_frame, o.rc, o.md_temp, T1, dt, o.md_blocks, nch * ch * dt / 1000.0, o.md_friction,
+                o.md_tmax, ch);
+    std::vector<long> onsets;
+    std::vector<double> onsetT;
+    int blown = 0;
+    long steps = 0;
+    double rmin_all = 1e30, fmax_all = 0.0, tsum = 0.0, tsum_n = 0.0;
+    const auto t0 = Clock::now();
+    for (int b = 0; b < o.md_blocks; ++b) {
+        std::mt19937_64 rng(1000003ull * (unsigned long long)o.md_seed + 7919ull * (unsigned long long)b + 17ull);
+        std::normal_distribution<double> nd(0.0, 1.0);
+        fr.pos = x0;
+        for (int a = 0; a < n; ++a) {
+            const double s = std::sqrt(kB * o.md_temp / mass[a] * conv);
+            for (int k = 0; k < 3; ++k) v[3 * a + k] = s * nd(rng);
+        }
+        double E = 0.0;
+        bool ok = force(E);
+        long bad = -1;
+        double Tbad = 0.0, Tnow = temperature(), rmin_b = rmin, fmax_b = 0.0;
+        for (int c = 0; c < nch && bad < 0; ++c) {
+            for (int s = 0; s < ch; ++s) {
+                const long step = (long)c * ch + s;
+                const double Ts = tset(step + 1);
+                for (int a = 0; a < n; ++a) {
+                    const double am = conv / mass[a], sg = c2 * std::sqrt(kB * Ts / mass[a] * conv);
+                    for (int k = 0; k < 3; ++k) {
+                        const size_t q = 3 * (size_t)a + k;
+                        v[q] += 0.5 * dt * F[q] * am;
+                        fr.pos[q] += 0.5 * dt * v[q];
+                        v[q] = c1 * v[q] + sg * nd(rng);
+                        fr.pos[q] += 0.5 * dt * v[q];
+                    }
+                }
+                ok = force(E);
+                for (int a = 0; a < n; ++a) {
+                    const double am = conv / mass[a];
+                    for (int k = 0; k < 3; ++k) v[3 * (size_t)a + k] += 0.5 * dt * F[3 * (size_t)a + k] * am;
+                }
+                ++steps;
+                if (!ok) break;
+                rmin_b = std::min(rmin_b, rmin);
+                for (double f : F) fmax_b = std::max(fmax_b, std::fabs(f));
+            }
+            Tnow = temperature();
+            const double Ts = tset((long)(c + 1) * ch);
+            if (!ok || !std::isfinite(E) || !std::isfinite(Tnow) || Tnow > o.md_tmax * Ts) { bad = (long)(c + 1) * ch; Tbad = Ts; }
+            else { tsum += Tnow / Ts; tsum_n += 1.0; }
+        }
+        rmin_all = std::min(rmin_all, rmin_b);
+        fmax_all = std::max(fmax_all, fmax_b);
+        if (bad >= 0) { ++blown; onsets.push_back(bad); onsetT.push_back(Tbad); }
+        std::printf("  block %d: %s; rmin %.3f A, max |F| %.2f eV/A, T end %.0f K; %.1f s\n", b,
+                    bad >= 0 ? ("blown at " + std::to_string(bad * dt) + " fs (T_set " + std::to_string((int)Tbad) + " K)").c_str() : "ok",
+                    rmin_b, fmax_b, Tnow, secs(t0));
+        std::fflush(stdout);
+    }
+    std::printf("RESULT_MD {\"load\": \"%s\", \"init\": \"%s\", \"frame\": %d, \"rep\": \"%s\", \"N\": %d, \"T0\": %.1f, \"T1\": %.1f, "
+                "\"dt\": %.3f, \"ps\": %.3f, \"blocks\": %d, \"steps_per_block\": %d, \"check\": %d, \"blown\": %d, \"onsets\": [",
+                o.load.c_str(), o.md_init.c_str(), o.md_frame, o.md_rep.c_str(), n, o.md_temp, T1, dt, nch * ch * dt / 1000.0, o.md_blocks,
+                nch * ch, ch, blown);
+    for (size_t k = 0; k < onsets.size(); ++k) std::printf("%s%ld", k ? ", " : "", onsets[k]);
+    std::printf("], \"onset_T\": [");
+    for (size_t k = 0; k < onsetT.size(); ++k) std::printf("%s%.1f", k ? ", " : "", onsetT[k]);
+    std::printf("], \"rmin\": %.4f, \"fmax\": %.4f, \"T_ratio_mean\": %.4f, \"steps\": %ld, \"wall_s\": %.1f}\n", rmin_all, fmax_all,
+                tsum_n > 0 ? tsum / tsum_n : 0.0, steps, secs(t0));
+    return 0;
+}
+
 int main(int argc, char** argv) {
     Opts o = parse(argc, argv);
     if (o.train.empty()) die("--train is required");
     if (o.gradcheck) return run_gradcheck(o);
+    if (!o.md_init.empty()) return run_md(o);
     const bool v16b = o.var == 3 && o.C == 16;  // V16 (loupt_tc_v16.cuh): layer-2 flat-top switch, compressed layer 0
     if (!o.bench.empty() && (o.ron > 0.0 || (o.ron2 > 0.0 && !v16b)))
         die("--bench: the fused engines have no flat-top switch yet (V16: on layer 2 only)");

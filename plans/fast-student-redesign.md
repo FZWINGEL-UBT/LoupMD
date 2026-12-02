@@ -2592,3 +2592,35 @@ cut-offs to a target neighbour count (2601.21147, up to 2x on MACE / NequIP), FA
 fused edge reductions, register accumulation with FP32 emulation). Tensor-product-free equivariance (Geodite
 2601.15492, NEMP 2508.16086) and learned TP skipping (BranchIP 2610.02013) target wider models than ours. GRACE / ACE
 Pareto truncation review: 2611.22444. Next to try: per-atom teacher energies and dynamic cut-offs in the trainer.
+
+**One layer: the ablation and the MD margin (2 Dec 2026 late).** Why the V16 one-layer SrTiO3 student beats the old
+one-layer S1 students (lmax 3, rc 5.0, 1,500 epochs, valid F meV/A): full 10.39; without K3 11.82; without layer 0
+38.38; without both 39.47 (old S1a, r 5.5: 30.6). Layer 0 (the two-body scalar pass whose per-atom output layer 1
+reads from its neighbours) is the gain; K3 adds ~12%.
+
+MD margin (hgmn-metanet section 7's ramp: Langevin 900 -> 5,000 K over 4 ps, friction 0.01/fs, dt 1 fs, frame 0 of
+valid, 2 blocks x 3 seeds; `--md-init` brought over from hgmn-metanet 474a779; local 5060 Ti). Mean onset (a
+surviving block counts at 5,000 K); within-checkpoint sd ~300 K as in the zoo:
+
+| student | epochs | valid F | onset K |
+|---|---|---|---|
+| two layers u3r rc2 3.0 (iz1) | 600 | 8.60 | 4,675 (3 of 6 blocks survive) |
+| one layer lmax 2 rc 4.7 (ki8) | 3,000 | 14.28 | 3,650 |
+| two layers u3r (es0) | 600 | 7.83 | 3,565 |
+| one layer lmax 3 rc 4.4 (kh2) | 1,500 | 15.08 | 3,548 |
+| one layer lmax 3 rc 5.0 (kh7) | 3,000 | 10.14 | 3,514 |
+| one layer lmax 2 rc 4.6 (ki7) | 6,000 | 14.95 | 3,087 |
+| one layer lmax 3 rc 5.0 (kg3) | 1,500 | 10.39 | 3,070 |
+| one layer lmax 2 rc 5.0 (kg4 / kf6) | 3,000 / 1,500 | 12.01 / 12.02 | 3,001 / 2,796 |
+| one layer lmax 2 rc 4.6 (kf4 / kg6) | 1,500 / 3,000 | 15.30 / 15.06 | 2,933 / 2,660 |
+| one layer lmax 2 rc 4.8 (ki9) | 3,000 | 13.46 | 2,352 |
+| one layer lmax 3 rc 4.4 (ki3) | 3,000 | 14.76 | 2,250 |
+| two layers rc 3.3 / 3.0 (kf1) | 1,500 | 15.28 | 2,156 (4 blocks) |
+
+Every block blew far above SrTiO3's 600 K training data (first onset 1,925 K). Training length has no consistent sign
+here (rc 4.4 lmax 3: 3,548 -> 2,250 at 1,500 -> 3,000 epochs; rc 5.0 lmax 3: 3,070 -> 3,514; rc 4.6 lmax 2: 2,933 /
+2,660 / 3,087 at 1,500 / 3,000 / 6,000), and neighbouring cut-offs differ by ~1,300 K (ki8 3,650 against ki9 2,352):
+the margin varies per run (seed-like), so a finalist needs its own label and more than one training seed. The
+two-layer u3r students were trained 600 epochs (screen length), so the one- against two-layer comparison is not at
+equal training. Parity of the MD build (-DLOUPT_NO_TC -DLOUPT_MAXL=4, as the screen's loupt_f32_es) with the logged
+valid F was not printed by the probe; the onsets sit in the zoo's range (median 3,730 K).
