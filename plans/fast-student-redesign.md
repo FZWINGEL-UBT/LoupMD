@@ -2114,6 +2114,19 @@ k3 grows with the edges faster than the error falls. The cheap end is the two-ho
 3. Expected: 6-6.5 ns conservative inside the bar on SrTiO3 with 1 and 2; 5.0 needs a layer-2 redesign on top. Water is
    harder (bar margin 1.45x, needs the second hop).
 
+**Layer 2's next item (design, not built).** Production layer 2 is already packed (kt_v16_k2h with next-pass records,
+kt_v16_k2bp four rounds a warp, FP16 send / receive rows). kt_v16_k2bp's zero-atomic form computes each pair's force
+twice, once from each end (g_ij and g_ji at atom i, again at atom j), and reads j's send and receive rows (~144 B) per
+directed edge. A half list in k2b (each pair once, +F to i in registers, -F to j by atomics) halves that arithmetic and
+the gathers; the per-direction sums xmb / vsb stay directed. Estimate -0.8 to -1.2 ns on the A100 if the atomics on F
+stay cheap (3 floats per pair). Check by an instruction census of kt_v16_k2bp first.
+
+**Seventh literature pass (2 Dec).** SevenNet-Nano (arXiv 2604.10887): a distilled small SevenNet, the same trade our
+students make; node-space equivariant message passing (Chem. Sci. 2026, d5sc07248d): tensor products moved from edges to
+nodes, which our layer 1 already does (G per atom, dense products per tile); custom Allegro kernels (Digital Discovery
+2026, arXiv 2504.16068): up to 18x over PyTorch, still well above this engine's cost per atom-step. Nothing here moves
+the cheap end; the half list above and the generated feature stage stay first.
+
 **Multiple time stepping (owner: try, low priority).** A direct-force head on layer 2's vectors (forward only, ~3.5-4.5 ns)
 for the inner steps and the conservative student every k steps (Bigi, Langer, Ceriotti, arXiv 2412.11569): ~4.5-5.5 ns
 effective at k = 8. It has never worked for the owner so far; it gets a prototype only after the conservative items,
