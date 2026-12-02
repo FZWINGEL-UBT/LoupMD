@@ -2093,10 +2093,13 @@ k3 grows with the edges faster than the error falls. The cheap end is the two-ho
 **Conservative route (the focus):**
 1. Model: lmax 2, rc 4.0, rc2 3.2 (rounds ig local, p42 leto): ~6.5-7 ns at an estimated 8-9 meV/A on SrTiO3.
 2. Engine, ~1-1.5 ns together (estimates): half lists in layer 1 (an edge's radial basis and Y_lm serve both directions,
-   Y(-r) = (-1)^l Y(r): about a third of k1 / k3's per-edge work); layer 2's send / receive buffers in FP16 (k2b is a
-   gather, leto / A100 ratio 1.4, so memory-bound: about -0.8 ns); k0 folded into k1 (-0.3 ns); PD 1 (measured -4%).
-3. Expected: 5.5-6 ns conservative inside the bar on SrTiO3; 5.0 needs every item at its good end. Water is harder
-   (bar margin 1.45x, needs the second hop).
+   Y(-r) = (-1)^l Y(r): about a third of k1 / k3's per-edge work); k0 folded into k1 (-0.3 ns); PD 1 (measured -4%).
+   Correction (same day): layer 2's send / receive buffers are FP16 already (`dSend`, `dRecvB`), so that item is gone.
+   rc2 3.7 -> 3.2 saved only 0.7 of k2 + k2b's 7.0 ns on leto (about half the layer-2 edges): layer 2's cost is mostly
+   per atom (a warp per atom over 8-15 edges, staging, reductions), not per edge. The next layer-2 item is packing more
+   atoms per warp or a different split of k2 / k2b, after an instruction census of the two kernels.
+3. Expected: 6-6.5 ns conservative inside the bar on SrTiO3 with 1 and 2; 5.0 needs a layer-2 redesign on top. Water is
+   harder (bar margin 1.45x, needs the second hop).
 
 **Multiple time stepping (owner: try, low priority).** A direct-force head on layer 2's vectors (forward only, ~3.5-4.5 ns)
 for the inner steps and the conservative student every k steps (Bigi, Langer, Ceriotti, arXiv 2412.11569): ~4.5-5.5 ns
