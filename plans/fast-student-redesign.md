@@ -1964,6 +1964,13 @@ fast: at 163,840 atoms ks1 24.0, u3r 19.9 ns (k0 / k0b 3x), so the A100 figures 
 up to ~15%. NVML peaks include the bench's trainer (26-40 KB per atom), not the engine's footprint.
 Build (`301b4d8`): `src/train/loupt/build.sh` train 23 s, bench 50 s (V16 in 8 parallel units, lean variant set).
 
+**Rounds ig / ih (2 Dec; 600 epochs unless noted).** SrTiO3 rc 4.0 rc2 3.2: lmax 3 + A2 7.10, lmax 2 8.51 (local ig);
+lmax 3 + A2, Cv 8 nb 8 K16 at rc 4.3 rc2 3.2 **5.72** (rc2 3.7: 5.40), so dropping the third shell costs ~6% on the
+best layout. Salt best layout (nbv 8 Cv 8 K16 + A2): rc 6.0 / rc2 5.95 **7.16** (rc 6.5: 7.23), rc 5.75 9.74, rc 6.0
+with rc2 5.0 11.15: salt keeps rc 6.0 and a full-width second hop. Water nbv 2 Cv 8 K16 + A2 23.83 (nbv 4 23.95).
+Metal rc2 3.6 Cv 8 nbv 8 + A2 55.42 (Cv 4 57.97). ih's four lmax-2 jobs died on the lmax-3 triple flags; rerun
+without them as round ii.
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),

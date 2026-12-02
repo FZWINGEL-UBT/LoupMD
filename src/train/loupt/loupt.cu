@@ -4188,6 +4188,17 @@ static int run_bench(const Opts& o) {
             bAdj.alloc(k3g1 ? (size_t)ntile * (k3g2 ? 22 : 15) * 4 * 32 : 1);  // g_v16_k3g is set per variant below
             tc::TcB2v16Bufs bufs{bGh.p, bGl.p, bFeat.p, bF0.p, bSilud.p, bHhh.p, bHhl.p, bHb.p, bSend.p, bRecvB.p,
                                  bXmb.p, bVr.p, bVsb.p, bVrb.p, bS0.p, bDs.p, bAdj.p};
+            {
+                // the engine's own memory: per-tile staging, per-atom layer state, the three edge lists (float4 + rows)
+                const double tile_b = 4.0 * 32 * 4 * ((double)(Din / 8) + 1 + 4 + 4 + 2 + 2 + (k3g1 ? (k3g2 ? 22 : 15) : 0)) +
+                                      2.0 * 2.0 * (double)m.D.nlm * 16 * SNP;
+                const double atom_b = 2.0 * (sstr + rstr) + 4.0 * (16 + 9.0 * Cv + 2.0 * std::max(C0, 1)) + 8.0;  // + tile maps
+                const double list_b = 16.0 * ((double)m.E + (sp1 ? E1 : 0) + (sp2 ? E2 : 0)) + 4.0 * (N + 1) * (1 + sp1 + sp2);
+                const double tot = tile_b * ntile + atom_b * N + list_b;
+                std::printf("v16 bytes/atom: tiles %.0f (%d tiles), state %.0f, lists %.0f (%.1f + %.1f + %.1f edges); total %.0f B = %.2f GB per 1M atoms\n",
+                            tile_b * ntile / N, ntile, atom_b, list_b / N, (double)m.E / N, sp1 ? (double)E1 / N : 0.0,
+                            sp2 ? (double)E2 / N : 0.0, tot / N, tot / N * 1e6 / 1e9);
+            }
             auto assemble_in = [&]() {
                 if (m.Ez) tc::k_zsw_atomic<<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bsnd.p, m.bdsw.p, m.Eml.p, m.F.p);
             };
