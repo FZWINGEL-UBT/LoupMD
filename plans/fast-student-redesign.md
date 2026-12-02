@@ -2291,3 +2291,34 @@ tile-halo staging of the senders' rows (owner's question, 2 Dec) could win at mo
 layer is bound by its arithmetic or its gathers; the time is the per-atom dependent chain, staging (splits, shared
 stores, syncs) and occupancy (k2bp 134-200 registers). 5 ns needs less work per step: fewer edges (round ir, rc 4.0 /
 4.1 on SrTiO3), the narrow widths (round iq) with engine instances, and shorter per-atom chains in layer 2.
+
+**One layer without A2 on the A100 (Modal, `.tmp_o/modal_v16/results/20261202-171229`, $0.16, both orders within
+0.3%).** Layers 0 + 1 = total - k2 - k2b (the bench runs the two-layer build; a one-layer head is not in these), ns/atom-step
+at 320K: lmax 2 rc 4.6 / 5.0 / 5.5 6.76 / 8.59 / 8.88; lmax 3 7.54 / 9.24 / 9.48. Accuracy (600-epoch local screens, valid
+F): rounds is / it, lmax 3 rc 5.0 11.98, lmax 2 rc 5.0 13.43, lmax 2 rc 4.6 15.71 (just over the bar). So **one layer
+moves the SrTiO3 front**: 8.6 ns at 13.4 and 9.2 ns at 12.0 meV/A, against u3r 9.94 at 7.86; rc 4.6 (6.8-7.5 ns) needs
+~1 meV/A more. Rounds ir (rc 4.0 8.54, rc 4.1 8.26 on u3r, k2 unchanged) and iq (1,500 epochs: SrTiO3 C 8 + diets 9.37,
+C 4 lmax 3 8.06, C 4 + diets 11.21; water C 8 25.35, C 8 + diets 27.71) are inside both bars, timings pending. Pareto
+plot: `plans/figs/pareto_2dec_c.png`.
+
+**Learned rank-R radial (`--rad-rank R`, Loup-M16 part B, 2 Dec).** G is linear in the radial functions, so R learned
+combinations per (receiver species, sender column) give Gp[i, lm, s, k] = sum_n Wr[zi, s, k, n] G[i, lm, s, n], shared
+over l; C1 then reads R columns a block instead of nb (`k_rad_proj` / `k_rad_back` / `k_rad_wgrad`). It is a low-rank
+factorisation of C1, but in the engine it halves Phi (16 -> 8 columns at R 2 from nb 4) and so k1 / k3's edge MMAs and
+staging. Float64 gradchecks on leto (`.tmp_o/v16/gc_rr.sh`, sm_89): SrTiO3 B2-V R 2, water B2-V nb 8 R 2, metal with
+layer-0 columns (`--l0-cs 1 --l0-c 2`) R 3, one-layer SrTiO3 lmax 3 R 2: all pass, worst relative 1.0e-6 (Wr 7e-10).
+Round iu (600 epochs): u3r R 2 from nb 4 9.80 (base id7 7.86): +1.9 meV/A, still 5 under the bar.
+
+**Round it complete (one layer, no A2, 600 epochs, valid F):** lmax 2 rc 4.6 / 4.8 / 5.5: 15.71 / 14.71 / 12.11;
+lmax 3 rc 4.6 / 4.8: 14.12 / 13.15 (rc 5.5 running). On the A100's layers 0 + 1 times, **lmax 3 rc 4.6 is 7.54 ns at
+14.12** and lmax 2 rc 5.5 8.88 at 12.11. Layer 1's head runs inside k1, so a one-layer model is k0 + k1 + k3 + k0b:
+these times include the head (k1 still writes the unused layer-2 sender rows, a slight overestimate). Round iv: 1,500-epoch
+confirmations, R 2, cs4 and K3 16 on that point.
+
+**Tenth literature pass (2 Dec).** Wisevolve Potential Engine (arXiv 2610.17366): NEP at a median 109M atom-steps/s on
+an RTX 5090 (9.2 ns/atom-step; 142M on 15M-atom Si), 3.5x over GPUMD 5.9; the paper names only model-shape
+specialisation, persistent bound contexts and FP32 potentials, no ablations, no equivariant features. So the scalar-
+descriptor state of the art sits at ~7-10 ns: the V16 engine at 7.5-10 ns with l <= 3 features is already in that
+class. ILMlip (2611.33538): 1.16e7 atom-steps/s on a B200 (86 ns). Low-rank compression of MTP radial tensors
+(2509.04440) and CP-decomposed tensor products (TDN, 2507.01131) report parameter / complexity cuts, no kernel timings;
+nothing on learned low-rank radials in message passing with measured speed.

@@ -826,6 +826,72 @@ __global__ void k_l0_wgrad(long rows, Dims D, const T* __restrict__ dGc2, const 
     if (threadIdx.x == 0) gW[blockIdx.x] += red[0];
 }
 
+// --rad-rank R: a learned rank-R radial for layer 1. G is linear in the radial functions, so R learned combinations
+// of the nb functions per (receiver species zi, sender column s) give Gp[i, lm, s, k] = sum_n Wr[zi, s, k, n]
+// G[i, lm, s, n]; C1 then sees R columns per block instead of nb. Wr is [S][Fc][R][nb], shared over l.
+// G rows: (i, lm), row width Fc nb; Gp rows: Fc R. Rows of the tangent half follow at rows..2 rows (atom = row / nlm % N).
+template <typename T>
+__global__ void k_rad_proj(long rows, int N, Dims D, int R, const int* __restrict__ zsp, const T* __restrict__ Wr,
+                           const T* __restrict__ G, T* __restrict__ Gp) {
+    const long tot = rows * D.Fc * R;
+    const long t = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= tot) return;
+    const int k = (int)(t % R);
+    const long q = t / R;
+    const int s = (int)(q % D.Fc);
+    const long row = q / D.Fc;
+    const int zi = zsp[(int)((row / D.nlm) % N)];
+    const T* w = Wr + (((size_t)zi * D.Fc + s) * R + k) * D.nb;
+    const T* g = G + ((size_t)row * D.Fc + s) * D.nb;
+    T acc = (T)0;
+    for (int n = 0; n < D.nb; ++n) acc += w[n] * g[n];
+    Gp[t] = acc;
+}
+// adjoint: dG[i, lm, s, n] = sum_k Wr[zi, s, k, n] dGp[i, lm, s, k]
+template <typename T>
+__global__ void k_rad_back(long rows, int N, Dims D, int R, const int* __restrict__ zsp, const T* __restrict__ Wr,
+                           const T* __restrict__ dGp, T* __restrict__ dG) {
+    const long tot = rows * D.Fc * D.nb;
+    const long t = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= tot) return;
+    const int n = (int)(t % D.nb);
+    const long q = t / D.nb;
+    const int s = (int)(q % D.Fc);
+    const long row = q / D.Fc;
+    const int zi = zsp[(int)((row / D.nlm) % N)];
+    const T* w = Wr + ((size_t)zi * D.Fc + s) * R * D.nb + n;
+    const T* d = dGp + ((size_t)row * D.Fc + s) * R;
+    T acc = (T)0;
+    for (int k = 0; k < R; ++k) acc += w[(size_t)k * D.nb] * d[k];
+    dG[t] = acc;
+}
+// gWr[zi, s, k, n] += sum over atoms of species zi, lm, both halves: dGp2[h, s, k] G_h[s, n] (G_h: Gpri / Gtan rows)
+// one block per Wr entry; dGp2 holds 2 rows rows (primal, then tangent)
+template <typename T>
+__global__ void k_rad_wgrad(long rows, int N, Dims D, int R, const int* __restrict__ zsp, const T* __restrict__ dGp2,
+                            const T* __restrict__ Gpri, const T* __restrict__ Gtan, T* __restrict__ gWr) {
+    __shared__ T red[256];
+    const int n = blockIdx.x % D.nb;
+    const int k = (blockIdx.x / D.nb) % R;
+    const int s = (blockIdx.x / (D.nb * R)) % D.Fc;
+    const int zi = blockIdx.x / (D.nb * R * D.Fc);
+    T acc = (T)0;
+    for (long hr = threadIdx.x; hr < 2 * rows; hr += blockDim.x) {
+        const bool tan = hr >= rows;
+        const long row = tan ? hr - rows : hr;
+        if (zsp[(int)(row / D.nlm)] != zi) continue;
+        const T* G = tan ? Gtan : Gpri;
+        acc += dGp2[((size_t)hr * D.Fc + s) * R + k] * G[((size_t)row * D.Fc + s) * D.nb + n];
+    }
+    red[threadIdx.x] = acc;
+    __syncthreads();
+    for (int h = blockDim.x / 2; h > 0; h >>= 1) {
+        if ((int)threadIdx.x < h) red[threadIdx.x] += red[threadIdx.x + h];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) gWr[blockIdx.x] += red[0];
+}
+
 struct LPtr {
     void* p[kNL];
 };

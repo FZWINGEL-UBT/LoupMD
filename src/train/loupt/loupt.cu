@@ -127,6 +127,7 @@ struct Opts {
     int pblock = 0, pR = 16;
     int var = 0, Cm = 16, Cv = 8, nb2 = 4, H2 = 32, C2 = 32, K2e = 16;
     int nbv = 0;  // --nbv: B2-V layer 2's own radial count (0: --nb); layer 1 keeps --nb
+    int rr = 0;   // --rad-rank R: layer 1's learned rank-R radial (Wr per receiver species and sender column; 0: off)
     double z_c = 10.0;
     std::string rs_pair;
     int zbl = 1;
@@ -679,8 +680,12 @@ struct Model {
     Buf<T> gs_sum, gs_cnt, gs_grad, dnet, dtrq;
     Buf<T> feat, featd, fbar;  // MicroHop-L layer 0: w_j, its tangent, d L / d w_j
     Buf<T> Gc, Gdc, dGf, dGc2;  // --l0-c: compressed G and Gd, the full adjoint, both halves' compressed adjoint
+    Buf<T> Gr, Gdr, dGr, dGr2;  // --rad-rank: projected G and Gd, the primal adjoint, both halves' adjoint
+    int iWr = -1;
 
     int R(int l, int N) const { return N * (2 * l + 1); }
+    int nbe() const { return o.rr > 0 ? o.rr : o.nb; }  // radial columns per block that C1 sees
+    Dims Dr() const { Dims d = D; d.nb = nbe(); return d; }
     T* par(int idx) { return p.p + slots[idx].off; }
     T* grd(int idx) { return g.p + slots[idx].off; }
 
@@ -919,8 +924,13 @@ struct Model {
             CK(cudaMemcpyToSymbol(c_gidx, gi.data(), gi.size() * sizeof(int)));
             std::printf("--k3g: quadrature orthonormality %.2e; Din %d (was %d)\n", orth, D.Din, P.gx0);
         }
-        const int ssn = S * D.Fc * o.nb;
+        const int ssn = S * D.Fc * nbe();
         for (int l = 0; l <= o.L; ++l) iC1[l] = add("C1_" + std::to_string(l), ssn, o.C, 1);
+        if (o.rr > 0) {
+            if (o.rr >= o.nb) die("--rad-rank must be below --nb");
+            if (o.var == 2) die("--rad-rank is not implemented for --layer2 E");
+            iWr = add("Wr", S * D.Fc * o.rr, o.nb, 0);
+        }
         if (o.pblock) {
             if (o.L < 2) die("--pblock requires lmax >= 2");
             if (o.pR <= 0) die("--pR must be positive");
@@ -1007,7 +1017,8 @@ struct Model {
         auto fill = [&](int idx, double sd) {
             for (long k = 0; k < slots[idx].n; ++k) h[slots[idx].off + k] = (T)(sd * nd(rng));
         };
-        for (int l = 0; l <= o.L; ++l) fill(iC1[l], 1.0 / std::sqrt((double)o.nb));
+        for (int l = 0; l <= o.L; ++l) fill(iC1[l], 1.0 / std::sqrt((double)nbe()));
+        if (o.rr > 0) fill(iWr, 1.0 / std::sqrt((double)o.nb));
         if (o.pblock) {
             const int nout[3] = {3, 2, 3};
             for (int l = 0; l <= 2; ++l) {
@@ -1087,7 +1098,7 @@ struct Model {
         bsw.alloc(N); bez.alloc(N); bFz.alloc(3 * (size_t)N); bFref.alloc(3 * (size_t)N); bei.alloc(N); barms.alloc(3 * (size_t)N);
         bvec.alloc(3 * (size_t)E); bdsw.alloc(3 * (size_t)std::max(Z, 1)); bE.alloc(B); bS.alloc(9 * (size_t)B); bvol.alloc(B);
         bw.alloc(B); bnat.alloc(B); bVz.alloc(9 * (size_t)B);
-        const int ssn = S * D.Fc * o.nb;
+        const int ssn = S * D.Fc * nbe();
         for (int l = 0; l <= o.L; ++l) {
             const size_t r2 = dup * (size_t)R(l, N);
             Gx[l].alloc(r2 * ssn); Gxb[l].alloc(r2 * ssn);
@@ -1109,6 +1120,10 @@ struct Model {
         const size_t gszc = (size_t)N * D.nlm * D.Fc * o.nb;
         dG.alloc(gszc); Gd.alloc(gsz); qf.alloc(4 * (size_t)N);
         if (D.c0) { Gc.alloc(gszc); Gdc.alloc(gszc); dGf.alloc(gsz); dGc2.alloc(2 * gszc); }
+        if (o.rr > 0) {
+            const size_t gszr = (size_t)N * D.nlm * D.Fc * o.rr;
+            Gr.alloc(gszr); Gdr.alloc(gszr); dGr.alloc(gszr); dGr2.alloc(2 * gszr);
+        }
         if (D.Fq) { feat.alloc((size_t)N * D.Fq); featd.alloc((size_t)N * D.Fq); fbar.alloc((size_t)N * D.Fq); }
         X.alloc(n2 * D.Din); Xn.alloc(n2 * D.Din); Xb.alloc(n2 * D.Din); Xnb.alloc(n2 * D.Din);
         Z1.alloc(n2 * o.H); Hh.alloc(n2 * o.H); Hb.alloc(n2 * o.H); Z1b.alloc(n2 * o.H); Eml.alloc(n2);
@@ -1243,7 +1258,8 @@ struct Model {
 
     // layer 1 up to A (tangent = 1: the tangent rows from Gd)
     void l1_A(bool tangent) {
-        const int ssn = S * D.Fc * o.nb;
+        const int ssn = S * D.Fc * nbe();
+        const Dims Dk = Dr();
         const T* gsrc = tangent ? Gd.p : bG.p;
         if (D.c0) {  // --l0-c: the layer-0 columns mixed by the current Wl0
             T* gc = tangent ? Gdc.p : Gc.p;
@@ -1255,10 +1271,16 @@ struct Model {
             const long ng = (long)N * D.nlm * (D.c0 ? D.Fc : D.F) * o.nb;
             k_round_half<T><<<nblk(ng), 256, 0, st>>>(ng, const_cast<T*>(gsrc));
         }
+        if (o.rr > 0) {  // --rad-rank: the learned radial combinations
+            T* gr = tangent ? Gdr.p : Gr.p;
+            const long rows = (long)N * D.nlm;
+            k_rad_proj<T><<<nblk(rows * D.Fc * o.rr), 256, 0, st>>>(rows, N, D, o.rr, bz.p, par(iWr), gsrc, gr);
+            gsrc = gr;
+        }
         for (int l = 0; l <= o.L; ++l) {
             const int r = R(l, N);
             const size_t ofs = tangent ? (size_t)r : 0;
-            k_build_gx<T><<<nblk((long)r * ssn), 256, 0, st>>>(N, D, l, bz.p, gsrc, Gx[l].p + ofs * ssn);
+            k_build_gx<T><<<nblk((long)r * ssn), 256, 0, st>>>(N, Dk, l, bz.p, gsrc, Gx[l].p + ofs * ssn);
             gemm<T>(cb, false, false, r, o.C, ssn, (T)1, Gx[l].p + ofs * ssn, ssn, par(iC1[l]), o.C, (T)0, A[l].p + ofs * o.C, o.C);
         }
     }
@@ -1497,7 +1519,7 @@ struct Model {
 
     // ------------------------------------------------------------------------------------- forces
     void reverse_forces() {
-        const int ssn = S * D.Fc * o.nb;
+        const int ssn = S * D.Fc * nbe();
         g_e.zero(3 * (size_t)E, st);
         if (o.var >= 1) {
             if (o.var == 5) {
@@ -1580,7 +1602,11 @@ struct Model {
         for (int l = 0; l <= o.L; ++l) {
             const int r = R(l, N);
             gemm<T>(cb, false, true, r, ssn, o.C, (T)1, Ab[l].p, o.C, par(iC1[l]), o.C, (T)0, Gxb[l].p, ssn);
-            k_extract_dG<T><<<nblk((long)r * D.Fc * o.nb), 256, 0, st>>>(N, D, l, bz.p, Gxb[l].p, dG.p);
+            k_extract_dG<T><<<nblk((long)r * D.Fc * nbe()), 256, 0, st>>>(N, Dr(), l, bz.p, Gxb[l].p, o.rr > 0 ? dGr.p : dG.p);
+        }
+        if (o.rr > 0) {  // --rad-rank: back through the learned radial combinations
+            const long rows = (long)N * D.nlm;
+            k_rad_back<T><<<nblk(rows * D.Fc * o.nb), 256, 0, st>>>(rows, N, D, o.rr, bz.p, par(iWr), dGr.p, dG.p);
         }
         if (D.c0)
             k_l0_expand<T><<<nblk((long)N * D.nlm * D.F * o.nb), 256, 0, st>>>((long)N * D.nlm, D, par(iWl0), dG.p, dGf.p);
@@ -1631,7 +1657,7 @@ struct Model {
         l2_fwd(true);
     }
     void reverse_params() {
-        const int ssn = S * D.Fc * o.nb;
+        const int ssn = S * D.Fc * nbe();
         const int n2 = 2 * N;
         const size_t csm = (size_t)S * std::max(o.H, std::max(o.H2, o.Cm)) * sizeof(T);
         const int rpb = 32;
@@ -1723,8 +1749,25 @@ struct Model {
             const int r2 = 2 * R(l, N);
             gemm<T>(cb, true, false, ssn, o.C, r2, (T)1, Gx[l].p, ssn, Ab[l].p, o.C, (T)1, grd(iC1[l]), o.C);
         }
+        if (o.rr > 0) {  // --rad-rank: Wr from the projected adjoint (both halves) against the unprojected G and Gd
+            const long rows = (long)N * D.nlm;
+            const size_t gr = (size_t)rows * D.Fc * o.rr;
+            const Dims Dk = Dr();
+            for (int l = 0; l <= o.L; ++l) {
+                const int r = R(l, N);
+                gemm<T>(cb, false, true, 2 * r, ssn, o.C, (T)1, Ab[l].p, o.C, par(iC1[l]), o.C, (T)0, Gxb[l].p, ssn);
+                k_extract_dG<T><<<nblk((long)r * D.Fc * o.rr), 256, 0, st>>>(N, Dk, l, bz.p, Gxb[l].p, dGr2.p);
+                k_extract_dG<T><<<nblk((long)r * D.Fc * o.rr), 256, 0, st>>>(N, Dk, l, bz.p, Gxb[l].p + (size_t)r * ssn, dGr2.p + gr);
+            }
+            const T* gp = D.c0 ? Gc.p : bG.p;
+            const T* gt = D.c0 ? Gdc.p : Gd.p;
+            k_rad_wgrad<T><<<S * D.Fc * o.rr * o.nb, 256, 0, st>>>(rows, N, D, o.rr, bz.p, dGr2.p, gp, gt, grd(iWr));
+            if (D.c0)  // Wl0 below needs the unprojected adjoint of both halves
+                k_rad_back<T><<<nblk(2 * rows * D.Fc * o.nb), 256, 0, st>>>(2 * rows, N, D, o.rr, bz.p, par(iWr), dGr2.p, dGc2.p);
+        }
         if (D.c0) {  // Wl0: the adjoint of G' (Ab C1^T, both halves) against the full G (primal) and Gd (tangent)
             const size_t gc = (size_t)N * D.nlm * D.Fc * o.nb;
+            if (o.rr == 0)
             for (int l = 0; l <= o.L; ++l) {
                 const int r = R(l, N);
                 gemm<T>(cb, false, true, 2 * r, ssn, o.C, (T)1, Ab[l].p, o.C, par(iC1[l]), o.C, (T)0, Gxb[l].p, ssn);
@@ -2071,6 +2114,7 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--Cv") o.Cv = std::atoi(need(i));
         else if (a == "--nb2") o.nb2 = std::atoi(need(i));
         else if (a == "--nbv") o.nbv = std::atoi(need(i));
+        else if (a == "--rad-rank") o.rr = std::atoi(need(i));
         else if (a == "--H2") o.H2 = std::atoi(need(i));
         else if (a == "--C2") o.C2 = std::atoi(need(i));
         else if (a == "--K2e") o.K2e = std::atoi(need(i));
@@ -2818,6 +2862,7 @@ static void load_checkpoint(Model<T>& m, const Opts& o, const std::vector<int>& 
 }
 
 static int run_bench(const Opts& o) {
+    if (o.rr > 0) die("--bench: the engines have no --rad-rank layer 1 yet");
     auto all = load_extxyz(o.train);
     std::set<int> zset;
     for (auto& f : all) for (int z : f.Z) zset.insert(z);
@@ -6151,6 +6196,7 @@ int main(int argc, char** argv) {
                      o.K2e, (double)m.scale, (double)m.sigma0, o.z_c, o.zbl);
         if (m.D.n3 != 2) std::fprintf(fp, "k3paths %d\n", m.D.n3);  // older readers: two paths
         if (m.D2.nb != o.nb) std::fprintf(fp, "nbv %d\n", m.D2.nb);  // B2-V layer 2's own radial count (--nbv)
+        if (o.rr > 0) std::fprintf(fp, "radrank %d\n", o.rr);  // C1 has rank columns per block; Wr maps nb to them
         std::fprintf(fp, "species");
         for (int z : zs) std::fprintf(fp, " %d", z);
         std::fprintf(fp, "\nrs");
