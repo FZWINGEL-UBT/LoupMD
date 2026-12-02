@@ -1947,3 +1947,55 @@ costs 13.6 ns in `k1 + k3`).
 5. **Engine speed work approved**: edge selection without compaction, the cheaper rebuild and fewer launches, also for
    today's fast50 students.
 6. Not yet asked: H200 confirmation at phase 4 (Modal spend) stays the owner's go.
+
+## 11. Workflow from here (2 Dec 2026, owner: "think deeply about the current workflow")
+
+Figures: `plans/figs/pareto_2dec.png` (per-system fronts, engine-measured A100 points against trainer-only points at an
+estimated cost) and `plans/figs/metal_levers_2dec.png`; script `plans/figs/pareto_2dec.py`.
+
+**What the fronts say.**
+1. The accuracy bar is far behind us and the speed target is not. SrTiO3 is at 5.5-7.1 meV/A against a bar of 15,
+   water 23.6-25.4 against 34, while every engine point sits at 10-18 ns/atom-step on the A100 against section 2's
+   1.9 ns. Rounds hm-ia spent almost everything on the accuracy axis at roughly fixed cost.
+2. The cheap end is unexplored. No point lies left of 10 ns; the triples, Cv 8 and data were only ever added to
+   mid-cost layouts. The same levers on cheaper layouts (shorter rc / rc2, two-shell or no layer 2, lmax 2 + K3, one
+   layer for water) may buy more Pareto area than further steps at the expensive end.
+3. The trainer has run ahead of the engine. The best points of every system (metal 48.8, SrTiO3 5.5, water 23.6, salt
+   7.7) have no measured cost; the dashed fronts rest on estimates (+3-30% per feature) the engine has not checked.
+4. Decisions are made inside the noise. Seed spread is ~1% (metal 55.5 / 55.2, SrTiO3 6.14 / 6.20, water 25.42 /
+   25.14); SrTiO3 / water / salt are ranked on 30 validation frames, and the same validation set has chosen among ~400
+   runs (winner's curse). Energies and stresses are not checked when a run is picked (valid E moves 2.5x between
+   optimizer runs of equal force error: hw4 1042 against hw1 425).
+5. MD is not in the loop. The owner's bar asks for stable blocks; no Loup-T student has run MD yet.
+
+**The loop, per system.**
+- **A. Cost on every point.** A cost model fitted to the 25 A100 / ~40 leto timings (per kernel: edges at rc and rc2,
+  lm tiles, n tiles, Cv, nbv, layer-0 width, triple columns), checked on held-out timings; offline sm_80 census for
+  registers / spills of new instances. Every screen result is reported as (valid F, estimated ns). Leto is kept free of
+  screens in timing windows, which time the front's new points (leto / A100 kernel ratios are known).
+- **B. Successive halving instead of single runs.** Rung 1: 200 epochs, one seed, many configs; the best third to
+  rung 2 (600 epochs); the front's candidates to rung 3 (1,500 epochs, two seeds). A difference under 2% is a tie unless
+  two seeds agree. Validation sets grow to >= 120 frames for SrTiO3, water and salt (new teacher frames, same
+  generators); teacher-test stays untouched until the final report. Guard rails: valid E and S within +10% of the base.
+- **C. Data as a lever with a learning curve.** The metal and the salt gain 5-10% per doubling, SrTiO3 and water were
+  capacity-bound at the older layouts (round d); with the triples' extra capacity the curves are re-measured (1x / 2x
+  / 4x frames, two seeds) on the best engine-feasible layout. Teacher frames cost ~1 GPU-min per 10 frames locally
+  (MH-1), so 4x the metal is ~5 h on the local 5060 Ti. Later: frames from student MD (failure regions).
+- **D. Port only what the front wants, through the generated feature stage.** Order by front value per ns: aliased
+  (1 2 3) / (2 3 3) (zero new tiles), then new columns, then lmax 4's second m tile (metal only). The generator (spec
+  -> k1 rows, k3 pre-pass and adjoints in a scratch buffer, host packing) is the enabler; its first gate is today's
+  OPT 451 reproduced exactly.
+- **E. Cost axis work.** Section 2's budget is still 5-8x away: k1 / k3 run at 168 registers and ~18% occupancy,
+  layer 2 (k2 + k2b) is a third of a step. Each engine speed-up moves every point left at once; it gets equal time
+  with B-C.
+- **F. Finalists.** Per system 2-3 points of the front: 1,500-3,000 epochs, SOAP-Muon (+ polish where it helps), three
+  seeds, pick on valid, report on test; engine time on leto and in one bundled A100 job (owner's OK); MD gate: Langevin
+  blocks at each system's training temperatures (stable, energy drift in NVE, one observable against the teacher: RDF
+  for water / salt, lattice constant for SrTiO3 / metal).
+- **G. Generality.** The four systems span an oxide, a molecular liquid, an ionic melt and a metal; a fifth, held out
+  from the design (e.g. a surface or interface cell), tests the recipe once the fronts settle.
+
+**Order of work.** (1) cost model and the fronts with estimates on every point (CPU, now); (2) cheap-end screen with
+triples on all four systems (workstations, after round ia); (3) metal and SrTiO3 data curves (local GPU, frames in
+3-min reservations) and bigger validation sets; (4) the generated feature stage, then the aliased triples on the
+engine; (5) the MD gate on the measured front points; (6) finalists.
