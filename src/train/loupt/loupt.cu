@@ -2746,6 +2746,7 @@ static TcB2eFn tc_b2e_pick(int L, int S, int pe, int pd, int asmb, int nw) {
 
 int g_v16_l2h = 0, g_v16_k3g = 0, g_v16_k3p = 0;  // see loupt_v16_go.cuh
 #include "loupt_v16_go.cuh"
+tc::V16Il g_v16_il0 = {nullptr, nullptr, nullptr};  // the bench's index list of the full list (bit 24)
 #ifdef LOUPT_V16_SPLIT
 #define LOUPT_V16_DECL(p) TcV16Fn tc_v16_pick_p##p(int, int, int, int, int, int, int, int);
 LOUPT_V16_DECL(0) LOUPT_V16_DECL(1) LOUPT_V16_DECL(2) LOUPT_V16_DECL(3)
@@ -4154,6 +4155,57 @@ static int run_bench(const Opts& o) {
             const float4* p_vec4_1 = sp1 ? dvec4_1.p : dvec4.p;
             const int* p_row2 = sp2 ? drow2.p : m.brow.p;
             const float4* p_vec4_2 = sp2 ? dvec4_2.p : dvec4.p;
+            // the full list as an index list (l2h bit 24, k0 / k0b): sender << 5 | image code, the vector rebuilt from the
+            // frame's positions and at most 32 shifts; refused (float4 list kept) if an edge matches no shift
+            Buf<unsigned> dil0;
+            Buf<float4> dpos4, dsh4;
+            {
+                CK(cudaStreamSynchronize(m.st));
+                std::vector<int> hrow, hz2;
+                std::vector<float4> hvec;
+                m.brow.down(hrow, (size_t)N + 1);
+                dvec4.down(hvec, (size_t)m.E);
+                m.bz.down(hz2, (size_t)N);
+                auto hbits_f = [](unsigned u) { float f; std::memcpy(&f, &u, 4); return f; };
+                auto hbits_u = [](float f) { unsigned u; std::memcpy(&u, &f, 4); return u; };
+                const Frame& fr = big[0];
+                std::vector<float4> hpos((size_t)N), hsh;
+                bool ok = fr.n == N;
+                for (int a = 0; ok && a < N; ++a)
+                    hpos[a] = make_float4((float)fr.pos[3 * a], (float)fr.pos[3 * a + 1], (float)fr.pos[3 * a + 2],
+                                          hbits_f((unsigned)hz2[a]));
+                std::vector<unsigned> hil((size_t)m.E);
+                double worst = 0.0;
+                for (int i = 0; ok && i < N; ++i)
+                    for (int e = hrow[i]; ok && e < hrow[i + 1]; ++e) {
+                        const float4 v = hvec[e];
+                        const unsigned k = hbits_u(v.w) >> 3;
+                        // vec = x_i - x_k(image) (build_edges), so the shift is vec - (x_i - x_k)
+                        const double sx = v.x - (fr.pos[3 * i] - fr.pos[3 * k]), sy = v.y - (fr.pos[3 * i + 1] - fr.pos[3 * k + 1]),
+                                     sz = v.z - (fr.pos[3 * i + 2] - fr.pos[3 * k + 2]);
+                        int c = 0;
+                        for (; c < (int)hsh.size(); ++c)
+                            if (std::fabs(hsh[c].x - sx) + std::fabs(hsh[c].y - sy) + std::fabs(hsh[c].z - sz) < 1e-3) break;
+                        if (c == (int)hsh.size()) {
+                            if (c == 32) { ok = false; break; }
+                            hsh.push_back(make_float4((float)sx, (float)sy, (float)sz, 0.0f));
+                        }
+                        hil[e] = (k << 5) | (unsigned)c;
+                        const double rx = hpos[i].x - hpos[k].x + hsh[c].x - v.x, ry = hpos[i].y - hpos[k].y + hsh[c].y - v.y,
+                                     rz = hpos[i].z - hpos[k].z + hsh[c].z - v.z;
+                        worst = std::max(worst, std::sqrt(rx * rx + ry * ry + rz * rz));
+                    }
+                if (ok && (size_t)N < (1u << 27)) {
+                    const size_t nsh = hsh.size();
+                    hsh.resize(32, make_float4(0.0f, 0.0f, 0.0f, 0.0f));
+                    dil0.up(hil); dpos4.up(hpos); dsh4.up(hsh);
+                    g_v16_il0 = {dil0.p, dpos4.p, dsh4.p};
+                    std::printf("v16 index list: 4 B an edge, %zu shifts, worst rebuilt-vector error %.2e A\n", nsh, worst);
+                } else {
+                    g_v16_il0 = {nullptr, nullptr, nullptr};
+                    std::printf("v16 index list: refused (atom order or more than 32 shifts); bit 24 runs the float4 list\n");
+                }
+            }
             std::printf("v16: layer 0 c0 %d (nb0 %d, r0 %.2f); rc1 %.2f: %.2f edges/atom; rc2 %.2f (ron2 %.2f): %.2f edges/atom; list %.2f\n",
                         C0, C0 ? nb0 : 0, C0 ? o.r0 : 0.0, m.o.rc1, (double)E1 / N, m.o.rc2, m.o.ron2, (double)E2 / N, (double)m.E / N);
             std::vector<int> hz, tat, tzv;

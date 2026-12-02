@@ -280,12 +280,34 @@ __device__ __forceinline__ void k3_a2g(const float (&a)[5][4], float (&g)[5][4])
     }
 }
 
+// Index list (2 Dec 2026): an edge as 4 B (sender << 5 | image code) instead of a 16 B float4; its vector is rebuilt from
+// the positions (16 B an atom, L2-resident) and a table of at most 32 lattice shifts. Above ~100K atoms the float4 lists
+// stream from DRAM in every kernel that walks them (k0 / k0b at 164K atoms: ~400 B an atom, x3 against 40K).
+struct V16Il {
+    const unsigned* il;  // [E] sender << 5 | code
+    const float4* pos;   // [N] x, y, z, species (as bits)
+    const float4* sh;    // [32] shift vectors
+};
+template <bool IL>
+__device__ __forceinline__ float4 v16_edge(const float4* __restrict__ vec4, const V16Il& x, int e, const float4& pi) {
+    if constexpr (IL) {
+        const unsigned u = __ldg(x.il + e);
+        const unsigned k = u >> 5;
+        const float4 pk = __ldg(x.pos + k), s = __ldg(x.sh + (u & 31u));
+        return make_float4(pi.x - pk.x + s.x, pi.y - pk.y + s.y, pi.z - pk.z + s.z,  // vec = x_i - x_k(image)
+                           __uint_as_float((k << 3) | (__float_as_uint(pk.w) & 7u)));
+    } else {
+        return __ldg(vec4 + e);
+    }
+}
+
 // ========================================================================= Kernel 0: layer-0 features s_j (8 lanes an atom)
 // U > 1: a lane's edges e, e + 8, ... in batches of U, the batch's records loaded before their use (same sums, same
 // order); one record at a time left each lane waiting on every load (stall sampling, 1 Dec: 34 cycles a issue)
-template <int C0, int NB0, int U = 1>
+template <int C0, int NB0, int U = 1, bool IL = false>
 __global__ void __launch_bounds__(256) kt_v16_k0(int N, TcW2v16 w2, const int* __restrict__ row, const float4* __restrict__ vec4,
-                                                 const int* __restrict__ zat, float* __restrict__ dS0, float* __restrict__ dDs) {
+                                                 const int* __restrict__ zat, float* __restrict__ dS0, float* __restrict__ dDs,
+                                                 V16Il xl) {
     constexpr unsigned FULL = 0xffffffffu;
     __shared__ float sW[C0 * 16];
     if (threadIdx.x < C0 * 16) sW[threadIdx.x] = w2.W0s[threadIdx.x];
@@ -296,13 +318,14 @@ __global__ void __launch_bounds__(256) kt_v16_k0(int N, TcW2v16 w2, const int* _
 #pragma unroll
     for (int c = 0; c < C0; ++c) acc[c] = 0.0f;
     if (j < N) {
+        const float4 pj = IL ? __ldg(xl.pos + j) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         const int e1 = __ldg(row + j + 1);
         for (int e = __ldg(row + j) + k8; e < e1; e += 8 * U) {
             float4 vb[U];
 #pragma unroll
             for (int t = 0; t < U; ++t) {
                 vb[t] = make_float4(1.0e10f, 0.0f, 0.0f, 0.0f);  // beyond r0: skipped
-                if (e + 8 * t < e1) vb[t] = __ldg(vec4 + e + 8 * t);
+                if (e + 8 * t < e1) vb[t] = v16_edge<IL>(vec4, xl, e + 8 * t, pj);
             }
 #pragma unroll
             for (int t = 0; t < U; ++t) {
@@ -339,9 +362,10 @@ __global__ void __launch_bounds__(256) kt_v16_k0(int N, TcW2v16 w2, const int* _
 // ========================================================================= Kernel 0b: layer-0 forces (8 lanes an atom)
 // F_j -= sum_{k: r_jk < r0} (sum_c dDs_j[c] A_c + dDs_k[c] B_c) u_jk,
 //   A_c = sum_n W0s[c][z_k][n] phi0_n'(r_jk) (j receives from k), B_c = sum_n W0s[c][z_j][n] phi0_n'(r_jk) (k from j)
-template <int C0, int NB0, int U = 1>
+template <int C0, int NB0, int U = 1, bool IL = false>
 __global__ void __launch_bounds__(256) kt_v16_k0b(int N, TcW2v16 w2, const int* __restrict__ row, const float4* __restrict__ vec4,
-                                                  const int* __restrict__ zat, const float* __restrict__ dDs, float* __restrict__ F) {
+                                                  const int* __restrict__ zat, const float* __restrict__ dDs, float* __restrict__ F,
+                                                  V16Il xl) {
     constexpr unsigned FULL = 0xffffffffu;
     __shared__ float sW[C0 * 16];
     if (threadIdx.x < C0 * 16) sW[threadIdx.x] = w2.W0s[threadIdx.x];
@@ -354,6 +378,7 @@ __global__ void __launch_bounds__(256) kt_v16_k0b(int N, TcW2v16 w2, const int* 
         float dsj[C0];
 #pragma unroll
         for (int c = 0; c < C0; ++c) dsj[c] = __ldg(dDs + (size_t)j * C0 + c);
+        const float4 pj = IL ? __ldg(xl.pos + j) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         const int e1 = __ldg(row + j + 1);
         for (int e = __ldg(row + j) + k8; e < e1; e += 8 * U) {
             float4 vb[U];
@@ -361,7 +386,7 @@ __global__ void __launch_bounds__(256) kt_v16_k0b(int N, TcW2v16 w2, const int* 
 #pragma unroll
             for (int t = 0; t < U; ++t) {
                 vb[t] = make_float4(1.0e10f, 0.0f, 0.0f, 0.0f);  // beyond r0: skipped
-                if (e + 8 * t < e1) vb[t] = __ldg(vec4 + e + 8 * t);
+                if (e + 8 * t < e1) vb[t] = v16_edge<IL>(vec4, xl, e + 8 * t, pj);
             }
 #pragma unroll
             for (int t = 0; t < U; ++t) {  // the senders' dDs, all of the batch's before their use

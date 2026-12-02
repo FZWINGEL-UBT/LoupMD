@@ -1982,7 +1982,9 @@ k2b is bound by its gathers and latency, not by the force arithmetic the half fo
 have different forward counts, so batches diverge, and the atomics to j add traffic. Kept behind bit 23, off.
 Why the per-atom cost grows from 40K to 164K atoms: the memory-bound kernels lose L2 residency (k0 / k0b x3: the full
 list, ~400 B per atom, is 16 MB at 40K and 65 MB at 164K; k1 / k2 +15%; k3, tensor-core bound, flat; clocks equal).
-p45 times ks1 / u3r at 10,10,10 and 12,12,12 to check that it levels off.
+p45 (leto, RTX 4000 Ada 20 GB) confirms the plateau: ks1 24.0 / 24.0 ns at 164K / 320K atoms (553K: the bench's
+trainer runs out of memory), u3r 19.9 / 20.0 / 19.9 at 164K / 320K / 553K; k0 / k0b stay at 1.34. Large-system
+figures are the 164K ones. Next: k0 / k0b on an index list (4 B an edge, vectors from L2-resident positions; bit 24).
 
 ## 10. Owner's decisions (30 November 2026)
 

@@ -26,6 +26,7 @@
 
 using namespace loupt;
 extern int g_v16_l2h, g_v16_k3g, g_v16_k3p;  // defined in loupt.cu
+extern tc::V16Il g_v16_il0;                    // the full list (layer 0) as an index list, when the bench made one
 constexpr int kV16Parts = 8;
 #ifdef LOUPT_V16_ALL
 #define LOUPT_V16_NW4(...) if (nw == 4) { __VA_ARGS__ }
@@ -233,9 +234,12 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         }
     });
     const bool l0u = (g_v16_l2h & 8192) != 0;  // bit 13: kt_v16_k0 / k0b's records (and k0b's dDs) in batches of 4
+    // bit 24 (with bit 13, when the host made one: g_v16_il0): k0 / k0b read the index list (4 B an edge)
+    const bool l0i = l0u && (g_v16_l2h & 16777216) && g_v16_il0.il;
     if constexpr (C0 > 0) {
-        if (l0u) tc::kt_v16_k0<C0, NB0, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs);
-        else tc::kt_v16_k0<C0, NB0><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs);
+        if (l0i) tc::kt_v16_k0<C0, NB0, 4, true><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs, g_v16_il0);
+        else if (l0u) tc::kt_v16_k0<C0, NB0, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs, g_v16_il0);
+        else tc::kt_v16_k0<C0, NB0><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs, g_v16_il0);
     }
     if (ev) CK(cudaEventRecord(ev[0], st));
     with_cfg([&](auto o, auto t, auto pe, auto pd) {
@@ -299,8 +303,9 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     });
     if (ev) CK(cudaEventRecord(ev[4], st));
     if constexpr (C0 > 0) {
-        if (l0u) tc::kt_v16_k0b<C0, NB0, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dDs, F);
-        else tc::kt_v16_k0b<C0, NB0><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dDs, F);
+        if (l0i) tc::kt_v16_k0b<C0, NB0, 4, true><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dDs, F, g_v16_il0);
+        else if (l0u) tc::kt_v16_k0b<C0, NB0, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dDs, F, g_v16_il0);
+        else tc::kt_v16_k0b<C0, NB0><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dDs, F, g_v16_il0);
     }
     return smem;
 }
