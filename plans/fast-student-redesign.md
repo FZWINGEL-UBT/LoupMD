@@ -1985,6 +1985,10 @@ list, ~400 B per atom, is 16 MB at 40K and 65 MB at 164K; k1 / k2 +15%; k3, tens
 p45 (leto, RTX 4000 Ada 20 GB) confirms the plateau: ks1 24.0 / 24.0 ns at 164K / 320K atoms (553K: the bench's
 trainer runs out of memory), u3r 19.9 / 20.0 / 19.9 at 164K / 320K / 553K; k0 / k0b stay at 1.34. Large-system
 figures are the 164K ones. Next: k0 / k0b on an index list (4 B an edge, vectors from L2-resident positions; bit 24).
+**Leto p46 (index list in k0 / k0b, A B B A):** 164K atoms ks1 23.90 -> 22.35 (-6.5%), u3r 19.79 -> 18.19 (-8.1%);
+320K ks1 -6.0%, u3r -7.4% (k0 1.34 -> 0.40-0.50, k0b 1.37 -> 0.57-0.66); 40K (list L2-resident) ks1 +1.3%, u3r
++2.5%. Adopt for large systems (an engine would pick it from ~100K atoms, or from the list's size against L2); next
+the same list for k1 / k3 (list 1) and k2 / k2b (list 2), which grow 0.8 / 0.6 ns from 40K to 164K.
 
 ## 10. Owner's decisions (30 November 2026)
 
