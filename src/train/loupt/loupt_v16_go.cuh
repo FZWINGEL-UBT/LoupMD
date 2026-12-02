@@ -194,6 +194,15 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                             return;
                         }
 #endif
+                        if constexpr (L == 1) {  // lmax 1 without K3 (the one-layer B200 demonstration): chunked OPT 99
+                            if (g_v16_ch && (opt & 32) && !g_v16_k3p) {
+                                using I2147 = std::integral_constant<int, 99 | 2048>;
+                                using I6243 = std::integral_constant<int, 99 | 2048 | 4096>;  // + k3's lane-per-edge backward
+                                if constexpr (NB == 4) { if (g_v16_sb && prec == 0) { fn(I6243{}, I2{}, I3{}, I2{}); return; } }
+                                fn(I2147{}, I2{}, I3{}, I2{});
+                                return;
+                            }
+                        }
                     }
                     if (opt & 32) fn(I99{}, I2{}, I3{}, I2{});
                     else if (prec == 1) fn(I67{}, I2{}, I3{}, I1{});
@@ -439,6 +448,8 @@ static TcV16Fn tc_v16_pick_impl(int L, int S, int C0, int CV, int NB, int NB0, i
     LOUPT_V16G(3, 0, 2, 8, 8, 3, 4) LOUPT_V16G(3, 0, 2, 4, 8, 3, 8) LOUPT_V16G(3, 0, 2, 8, 8, 3, 8)
     // SrTiO3 c0 1 with layer 2 at Cv 8 (round ig4: u3r + Cv 8 7.30 against 7.86), lmax 2 and lmax 3
     LOUPT_V16(3, 1, 8, 4, 3) LOUPT_V16G(3, 3, 1, 8, 4, 3, 4)
+    // SrTiO3 c0 1 at lmax 1 without K3 (the one-layer B200 demonstration's cheaper shape: 4 lm rows, Din 24)
+    LOUPT_V16G(1, 3, 1, 4, 4, 3, 4)
 #undef LOUPT_V16G
 #undef LOUPT_V16
 #undef LOUPT_V16N

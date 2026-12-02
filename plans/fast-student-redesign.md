@@ -2534,3 +2534,12 @@ needs a third less: k1's edge loop is next (k1 and k3 now equal).
 Round kf-kg (SrTiO3 valid F, 1,500 epochs): **one layer at rc 5.0 12.02 (inside the bar)**, rc 4.6 15.30, rc 3.3 34.88
 (the B200 demonstration's shape), lmax 3 rc 4.2 18.22; two layers rc / rc2 3.4 / 3.0 13.14, 3.3 / 3.0 15.28, 3.2 / 3.0
 19.41, 3.3 / 2.8 17.48. Round kg maps the one-layer frontier at rc 4.4-5.5, lmax 3, r0 3.6-4.2 and 3,000 epochs.
+
+**Literature pass (2 Dec 2026 night).** No published MLIP below ~2 ns/atom-step was found (fastest equivariant:
+ILMlip S on a B200, arXiv 2611.33538, ~45 ns through LAMMPS at 1M atoms; NEP / Wisevolve, not equivariant, ~7-9 ns on an
+RTX 5090, arXiv 2610.17366). Candidates for the edge loops: (1) one pair object per unordered bond for both directions
+(ILMlip: Y_lm(-r) = (-1)^l Y_lm(r)), halving edge_basis in k1 and k3; (2) per-element cut-offs (ILMlip: a pair uses the
+larger of its elements' cut-offs), fewer edges everywhere, needs the trainer; (3) a cubic Hermite table over (species
+pair, r) for the radial part and its derivative (JET-MLIPs, arXiv 2611.31865), replacing basis + envelope arithmetic;
+(4) keep the edge step a rank-1 product and all mixing on per-atom tensor-core GEMMs (already the V16 layout).
+BF16x9 / TF32x3 GEMMs (NVIDIA blog, Oct 2026) concern GEMM-bound models, not this one.
