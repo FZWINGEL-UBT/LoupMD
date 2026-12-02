@@ -365,7 +365,25 @@ inline void replicate(const Frame& f, const EdgeList& L, const int rep[3], Frame
     g.vol = f.vol * nc;
     g.Z.resize(g.n); g.sp.resize(g.n); g.pos.resize(3 * (size_t)g.n);
     G.rcv.resize(ne * nc); G.snd.resize(ne * nc); G.rev.resize(ne * nc); G.vec.resize(3 * ne * nc); G.row.assign(g.n + 1, 0);
-    auto cid = [&](int c0, int c1, int c2) { return (c0 * rep[1] + c1) * rep[2] + c2; };
+    // LOUPT_BENCH_MORTON=1: unit cells in Morton (Z-curve) order instead of row-major, so that a cell's neighbours
+    // sit nearby in memory (the large-cell L2 question, plan 9e p47)
+    std::vector<int> rank(nc);
+    for (int c = 0; c < nc; ++c) rank[c] = c;
+    if (const char* mo = std::getenv("LOUPT_BENCH_MORTON"); mo && std::atoi(mo) == 1) {
+        auto code = [&](int c) {
+            const int c0 = c / (rep[1] * rep[2]), c1 = (c / rep[2]) % rep[1], c2 = c % rep[2];
+            unsigned long long m = 0;
+            for (int b = 0; b < 20; ++b)
+                m |= ((unsigned long long)((c0 >> b) & 1) << (3 * b + 2)) | ((unsigned long long)((c1 >> b) & 1) << (3 * b + 1))
+                     | ((unsigned long long)((c2 >> b) & 1) << (3 * b));
+            return m;
+        };
+        std::vector<int> ord(nc);
+        for (int c = 0; c < nc; ++c) ord[c] = c;
+        std::sort(ord.begin(), ord.end(), [&](int a, int b) { return code(a) < code(b); });
+        for (int r = 0; r < nc; ++r) rank[ord[r]] = r;
+    }
+    auto cid = [&](int c0, int c1, int c2) { return rank[(c0 * rep[1] + c1) * rep[2] + c2]; };
     for (int c0 = 0; c0 < rep[0]; ++c0)
         for (int c1 = 0; c1 < rep[1]; ++c1)
             for (int c2 = 0; c2 < rep[2]; ++c2) {

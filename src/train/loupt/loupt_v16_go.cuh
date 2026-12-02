@@ -344,6 +344,8 @@ static TcV16Fn tc_v16_pick_impl(int L, int S, int C0, int CV, int NB, int NB0, i
     LOUPT_V16G(3, 0, 2, 4, 8, 3, 4) LOUPT_V16G(2, 0, 2, 4, 8, 3, 8)  // the salt's layout at lmax 3 / at nbv 8
     // NbMoTaW at lmax 3 (round ho: Cv 8 60.1, nbv 8 60.9, both 58.9 against 61.4): layer 2 at Cv 8 / nbv 8 / both
     LOUPT_V16G(3, 0, 2, 8, 8, 3, 4) LOUPT_V16G(3, 0, 2, 4, 8, 3, 8) LOUPT_V16G(3, 0, 2, 8, 8, 3, 8)
+    // SrTiO3 c0 1 with layer 2 at Cv 8 (round ig4: u3r + Cv 8 7.30 against 7.86), lmax 2 and lmax 3
+    LOUPT_V16(3, 1, 8, 4, 3) LOUPT_V16G(3, 3, 1, 8, 4, 3, 4)
 #undef LOUPT_V16G
 #undef LOUPT_V16
 #undef LOUPT_V16N
