@@ -15,8 +15,11 @@ TARGET_NS = 5.0
 
 # (label, valid F meV/A, A100 ns/atom-step) measured on the V16 engine (Modal A100, 2 Dec)
 MEAS = {
-    "SrTiO3": [("u3 lmax 2", 7.14, 10.00), ("ks1 lmax 3 (L2 caps)", 6.39, 10.64), ("u3r rc2 3.2 (L2 caps)", 7.86, 9.44)],
-    "Water": [("wl1 lmax 2", 25.42, 15.19)],
+    "SrTiO3": [("u3 lmax 2", 7.14, 10.00), ("ks1 lmax 3 (L2 caps)", 6.39, 10.66),
+               ("u3r rc2 3.2 (caps + packed rows)", 7.86, 9.17)],
+    # water: round iw (1,500 epochs), capped base with G's low halves; packed rows where measured
+    "Water": [("wl1 rc 4.5 / 4.4", 25.58, 14.27), ("rc 4.0 / 3.9 (packed)", 30.00, 10.19),
+              ("rc 4.0 / 3.6 (packed)", 32.14, 9.50)],
     "Molten salt": [("sf8 rc 6", 9.25, 12.22), ("sg5 rc 6 lmax 3", 8.51, 12.46), ("sf1 rc 6.5", 8.87, 12.82),
                     ("sf4 rc 6.5 lmax 3", 8.38, 13.08)],
     "NbMoTaW metal": [("hm1 lmax 2", 71.37, 12.47), ("hn1 lmax 3", 58.61, 12.67), ("hn3 two-shell L2", 59.25, 10.89),
@@ -56,7 +59,8 @@ LETO = {"SrTiO3": [("A2 engine", 6.14, 24.30 / 2.1), ("A2 rc 4.0", 6.62, 23.73 /
 
 OFF = {("SrTiO3", "A2 engine"): (-8, -13), ("SrTiO3", "A2 rc2 3.2"): (8, -12), ("SrTiO3", "A2 rc 4.0"): (8, 5),
        ("SrTiO3", "ks1 lmax 3 (L2 caps)"): (-8, -10), ("SrTiO3", "u3 lmax 2"): (6, 4),
-       ("SrTiO3", "u3r rc2 3.2 (L2 caps)"): (-8, 5),
+       ("SrTiO3", "u3r rc2 3.2 (caps + packed rows)"): (-8, 5),
+       ("Water", "rc 4.0 / 3.6 (packed)"): (-8, 5), ("Water", "rc 4.0 / 3.9 (packed)"): (6, -8),
        ("SrTiO3", "lmax 2 Cv 8 nb 8 K 16"): (6, 5), ("SrTiO3", "1 layer lmax 3 rc 5.0"): (6, -1),
        ("SrTiO3", "1 layer lmax 2 rc 5.0"): (6, 3), ("SrTiO3", "1 layer lmax 2 rc 4.6"): (6, 4),
        ("SrTiO3", "1 layer lmax 3 rc 4.6 (1,500 ep)"): (-8, -12), ("SrTiO3", "1 layer lmax 2 rc 5.5"): (-8, -3),
@@ -151,8 +155,8 @@ h = [Line2D([], [], color=BLUE, lw=2, marker="o", ms=7, mec=SURF, label="measure
             label="trainer only, cost estimated (bar = range; front dashed incl. one layer)"),
      Line2D([], [], color=GRAY, lw=0, marker="s", ms=7, mec=SURF, label="deployed fast50 student")]
 fig.legend(handles=h, loc="upper center", ncol=2, frameon=False, fontsize=9, labelcolor=INK2, bbox_to_anchor=(0.5, 0.995))
-fig.suptitle("Loup-T accuracy vs speed, 2 Dec 2026 (late; SrTiO3 at 320K atoms, layer-2 caps)", x=0.01, y=0.905, ha="left",
-             fontsize=13, color=INK, fontweight="bold")
+fig.suptitle("Loup-T accuracy vs speed, 2 Dec 2026 (evening; layer-2 caps, packed layer-2 rows, water cutoffs)", x=0.01,
+             y=0.905, ha="left", fontsize=13, color=INK, fontweight="bold")
 fig.tight_layout(rect=(0, 0, 1, 0.88))
-fig.savefig(os.path.join(HERE, "pareto_2dec_d.png"), dpi=150, facecolor=SURF)
+fig.savefig(os.path.join(HERE, "pareto_2dec_e.png"), dpi=150, facecolor=SURF)
 print("ok")

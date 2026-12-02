@@ -95,7 +95,27 @@ struct TcB2v16Bufs {
     float* dS0;      // [N * C0]  layer-0 features s_j
     float* dDs;      // [N * C0]  dE / ds_j
     float* dAdj;     // [ntile * 15 * 4 * 32] k3 scratch: the (1 2 3) triple's adjoints of P1 / P2 / P3 (OPT & 512)
+    // pk (LOUPT_V16_PACK, Cv 4, the PL + P3 k2h and k2bp forms only; 2 Dec 2026): lane-owned 16-byte slots, so a
+    // layer-2 lane reads its share of a row in one or two loads instead of 5 / 8 (LoupMD's I_pack4 rows):
+    //   dSend  slot k (halves 8k .. 8k + 7):  xm[4k .. 4k + 3], xm[k] (copy), vs[0][k], vs[1][k], vs[2][k]
+    //   dRecvB slot k (halves 8k .. 8k + 7):  mb[4k .. 4k + 3], md[k], d1b[0][k], d1b[1][k], d1b[2][k];
+    //          halves 32 + 4k .. + 3:          d2b[0][k], d2b[1][k], d2b[2][k], 0
+    // k1 writes xm and vs; the xm[k] copies are written by k2h for its own atoms (in k1 they made it spill 16 B, sm_80
+    // lmax 2 OPT 451), and k2h's own gathers take xm[k] from the edge group's first lane by shuffle (v16_pk_xk); k2bp,
+    // after k2h, reads the copies (the shuffle cost it 0.15 ns on the A100). lmax 2 only (see tc_v16_go).
+    int pk;
 };
+// packed dSend positions (pk): xm[c]; vs[m][k]
+__device__ __forceinline__ int v16_pk_xm(int c) { return 8 * (c >> 2) + (c & 3); }
+__device__ __forceinline__ int v16_pk_vs(int m, int k) { return 8 * k + 5 + m; }
+// xm[k4] of the row whose slot-k4 xm halves this lane holds (xu: xm[4 k4 .. 4 k4 + 3]); gm: the 4 lanes of the edge
+__device__ __forceinline__ __half v16_pk_xk(uint2 xu, int lane, unsigned gm) {
+    const int src = lane & ~3, k4 = lane & 3;
+    const uint32_t a = __shfl_sync(gm, xu.x, src), b = __shfl_sync(gm, xu.y, src);
+    const uint32_t w = (k4 & 2) ? b : a;
+    const __half2 h = *reinterpret_cast<const __half2*>(&w);
+    return (k4 & 1) ? __high2half(h) : __low2half(h);
+}
 
 // radial basis with the trainer's flat-top switch (ron > 0: env = 1 - 10u^3 + 15u^4 - 6u^5, u = (r - ron) / (rc - ron),
 // iwid = 1 / (rc - ron); the Chebyshev argument stays t = r / rc); ron = 0: the standard envelope
@@ -465,7 +485,9 @@ __device__ __forceinline__ void v16_tile_bar(int tib) {
 // ========================================================================= Kernel 1: L1 edges (+ layer-0 feature blocks) -> G + dense fwd + head 1
 // TW warps a tile: the edges (by atoms) and the copy of G out are split between them; the dense forward and the head
 // run on the tile's first warp.
-template <int L, int S, int C0, int NW, int PE, int PD, int CV, int NB, int OPT = 0, int TW = 1>
+// PK: write dSend in the packed layout (TcB2v16Bufs::pk; a template so that the old layout's instances keep their code:
+// a runtime pk cost lmax 3's k1 26% on the A100)
+template <int L, int S, int C0, int NW, int PE, int PD, int CV, int NB, int OPT = 0, int TW = 1, bool PK = false>
 __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v16 w2,
     const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ Eml, TcB2v16Bufs b, V16Il xl) {
@@ -921,7 +943,17 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
             } else {
                 const float v00 = sVraw[(m * 4 + 0) * 32 + lane], v01 = sVraw[(m * 4 + 1) * 32 + lane];
                 const float v02 = sVraw[(m * 4 + 2) * 32 + lane], v03 = sVraw[(m * 4 + 3) * 32 + lane];
-                if (t4 < 2) {
+                if (PK && t4 < 2) {  // vs[m][k] at 8 k + 5 + m, k = 2 t4, 2 t4 + 1
+                    const int k = 2 * t4;
+                    if (ia0 >= 0) {
+                        __half* d = b.dSend + (size_t)ia0 * SSTR;
+                        d[v16_pk_vs(m, k)] = __float2half_rn(v00 * F0); d[v16_pk_vs(m, k + 1)] = __float2half_rn(v01 * F0);
+                    }
+                    if (ia1 >= 0) {
+                        __half* d = b.dSend + (size_t)ia1 * SSTR;
+                        d[v16_pk_vs(m, k)] = __float2half_rn(v02 * F1); d[v16_pk_vs(m, k + 1)] = __float2half_rn(v03 * F1);
+                    }
+                } else if (t4 < 2) {
                     if (ia0 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * 4 + 2 * t4) = __float22half2_rn(make_float2(v00 * F0, v01 * F0));
                     if (ia1 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * 4 + 2 * t4) = __float22half2_rn(make_float2(v02 * F1, v03 * F1));
                 } else {
@@ -1024,8 +1056,9 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
     for (int j = 0; j < 2; ++j) {
         const int c = 8 * j + 2 * t4;
         const float b0 = __ldg(bx + c), b1 = __ldg(bx + c + 1);
-        if (ia0 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia0 * SSTR + c) = __float22half2_rn(make_float2(xm[j][0] + b0, xm[j][1] + b1));
-        if (ia1 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia1 * SSTR + c) = __float22half2_rn(make_float2(xm[j][2] + b0, xm[j][3] + b1));
+        const int pc = PK ? v16_pk_xm(c) : c;  // xm[c], xm[c + 1]: one slot (c even)
+        if (ia0 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia0 * SSTR + pc) = __float22half2_rn(make_float2(xm[j][0] + b0, xm[j][1] + b1));
+        if (ia1 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia1 * SSTR + pc) = __float22half2_rn(make_float2(xm[j][2] + b0, xm[j][3] + b1));
     }
     V16P(4)
     if (!more) break;
@@ -1385,15 +1418,20 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
         if (2 * t4 < CV) {
 #pragma unroll
             for (int m = 0; m < 3; ++m) {
+                auto vsp = [&](int ia) {  // vs[m][2 t4 .. + 1] of atom ia, either layout
+                    const __half* s = b.dSend + (size_t)ia * SSTR;
+                    if (CV == 4 && b.pk) return make_float2(__half2float(__ldg(s + v16_pk_vs(m, 2 * t4))), __half2float(__ldg(s + v16_pk_vs(m, 2 * t4 + 1))));
+                    return __half22float2(__ldg(reinterpret_cast<const __half2*>(s + 16 + m * CV + 2 * t4)));
+                };
                 if (ia0 >= 0) {
-                    const float2 vs0 = __half22float2(__ldg(reinterpret_cast<const __half2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * CV + 2 * t4)));
+                    const float2 vs0 = vsp(ia0);
                     const float2 vsb0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia0 * 3 + m) * CV + 2 * t4));
                     const float2 vr0 = __ldg(reinterpret_cast<const float2*>(b.dVr + ((size_t)ia0 * 3 + m) * CV + 2 * t4));
                     const float2 vrb0 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia0 * 3 + m) * CV + 2 * t4));
                     sdot0 += vs0.x * vsb0.x + vs0.y * vsb0.y + vr0.x * vrb0.x + vr0.y * vrb0.y;
                 }
                 if (ia1 >= 0) {
-                    const float2 vs1 = __half22float2(__ldg(reinterpret_cast<const __half2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * CV + 2 * t4)));
+                    const float2 vs1 = vsp(ia1);
                     const float2 vsb1 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia1 * 3 + m) * CV + 2 * t4));
                     const float2 vr1 = __ldg(reinterpret_cast<const float2*>(b.dVr + ((size_t)ia1 * 3 + m) * CV + 2 * t4));
                     const float2 vrb1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia1 * 3 + m) * CV + 2 * t4));

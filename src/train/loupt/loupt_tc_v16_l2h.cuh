@@ -10,7 +10,8 @@ namespace tc {
 // ========================================================================= Kernel 2, two atoms a pass
 // PROBE (2 Dec 2026, timing only, wrong forces): 1 reads the receiver's own send row in place of j's (the same
 // instructions without the scattered gather), to measure what the sender gathers cost
-template <int PD, int CV, int NB = 8, int MINB = 1, int P3 = 0, int PL = 0, int PROBE = 0>
+// PK: the packed rows of TcB2v16Bufs::pk (PL + P3 only)
+template <int PD, int CV, int NB = 8, int MINB = 1, int P3 = 0, int PL = 0, int PROBE = 0, bool PK = false>
 __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v16 w2,
     const int* __restrict__ row, const float4* __restrict__ vec4, const float* __restrict__ sw,
@@ -33,6 +34,7 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
     __shared__ float sUx[4][2][32], sUy[4][2][32], sUz[4][2][32];
     __shared__ float sPhi[4][2][NB][32];
     static_assert(CV == 4, "kt_v16_k2h: Cv 4 only");
+    static_assert(!PK || (PL && P3), "kt_v16_k2h: packed rows on the PL + P3 form only");
 
     const int tid = threadIdx.x, lane = tid & 31, wid = tid >> 5;
     if (tid < NB * kCm) sW2[tid] = w2.W2[tid];
@@ -145,12 +147,25 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
                             hx[t] = hv0[t] = hv1[t] = hv2[t] = __ushort_as_half((unsigned short)0);
                             if (qe < ne) {
                                 const __half* sj = b.dSend + (size_t)(PROBE ? ia : sJ[wid][h][qe]) * SSTR;
-                                xu[t] = __ldg(reinterpret_cast<const uint2*>(sj + 4 * k4));
-                                hx[t] = __ldg(sj + k4);
-                                hv0[t] = __ldg(sj + 16 + k4);
-                                hv1[t] = __ldg(sj + 20 + k4);
-                                hv2[t] = __ldg(sj + 24 + k4);
+                                if constexpr (PK) {  // slot k4: xm[4 k4 ..], -, vs[0..2][k4] in one 16-byte load
+                                    const uint4 s = __ldg(reinterpret_cast<const uint4*>(sj + 8 * k4));
+                                    xu[t] = make_uint2(s.x, s.y);
+                                    hv0[t] = __high2half(*reinterpret_cast<const __half2*>(&s.z));
+                                    hv1[t] = __low2half(*reinterpret_cast<const __half2*>(&s.w));
+                                    hv2[t] = __high2half(*reinterpret_cast<const __half2*>(&s.w));
+                                } else {
+                                    xu[t] = __ldg(reinterpret_cast<const uint2*>(sj + 4 * k4));
+                                    hx[t] = __ldg(sj + k4);
+                                    hv0[t] = __ldg(sj + 16 + k4);
+                                    hv1[t] = __ldg(sj + 20 + k4);
+                                    hv2[t] = __ldg(sj + 24 + k4);
+                                }
                             }
+                        }
+                        if constexpr (PK) {  // xm[k4] from the edge group's first lane (its slot 0)
+                            const unsigned gm = 0xFu << (lane & 28);
+    #pragma unroll
+                            for (int t = 0; t < 4; ++t) hx[t] = v16_pk_xk(xu[t], lane, gm);
                         }
     #pragma unroll
                         for (int t = 0; t < 4; ++t) {
@@ -459,7 +474,40 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
         // 3p. all lanes: lane l writes atom a = l >> 1: mb_s columns 8 (l & 1) .. + 7, Cv channels k = 2 (l & 1), k + 1
         const int a = lane >> 1, hh = lane & 1, k = 2 * hh;
         const int ia = __shfl_sync(FULL, myi, a);
-        if (ia >= 0) {
+        if (PK && ia >= 0) {  // packed: this lane's slots k, k + 1 (mb 8 hh .. + 7 exactly) and their d2b halves
+            const float* ma = sM[wid][a] + kCm;
+            float o1[2][3], o2[2][3];
+#pragma unroll
+            for (int s = 0; s < 2; ++s) {
+                const int kk = k + s;
+                const float g0 = ma[CV + kk], g1 = ma[2 * CV + kk], g2 = ma[3 * CV + kk], g3 = ma[4 * CV + kk], g4 = ma[5 * CV + kk];
+#pragma unroll
+                for (int m = 0; m < 3; ++m) {
+                    const float2 r_ = m == 0 ? pv0 : (m == 1 ? pv1 : pv2);
+                    const float rv = s ? r_.y : r_.x;
+                    const float d1 = sD1[wid][a][m][kk], d2 = sD2[wid][a][m][kk];
+                    o1[s][m] = g0 * rv + 2.0f * g2 * d1 + g4 * d2;
+                    o2[s][m] = g1 * rv + 2.0f * g3 * d2 + g4 * d1;
+                    b.dVrb[((size_t)ia * 3 + m) * CV + kk] = g0 * d1 + g1 * d2;
+                }
+            }
+            auto h2u = [](float x, float y) { const __half2 v = __floats2half2_rn(x, y); return *reinterpret_cast<const uint32_t*>(&v); };
+            __half* rdst = b.dRecvB + (size_t)ia * RSTR;
+            const float* mbs = sM[wid][a] + 4 * k;
+#pragma unroll
+            for (int s = 0; s < 2; ++s)
+                *reinterpret_cast<uint4*>(rdst + 8 * (k + s)) =
+                    make_uint4(h2u(mbs[4 * s + 0], mbs[4 * s + 1]), h2u(mbs[4 * s + 2], mbs[4 * s + 3]),
+                               h2u(ma[k + s], o1[s][0]), h2u(o1[s][1], o1[s][2]));
+            *reinterpret_cast<uint4*>(rdst + 32 + 4 * k) =
+                make_uint4(h2u(o2[0][0], o2[0][1]), h2u(o2[0][2], 0.0f), h2u(o2[1][0], o2[1][1]), h2u(o2[1][2], 0.0f));
+            // the send row's xm[k] copies for k2bp (slots k, k + 1, half 4): k1 leaves them out (they made it spill);
+            // k2h's own gathers take xm[k] by shuffle, so no reader of this kernel needs them
+            __half* sdst = b.dSend + (size_t)ia * SSTR;
+            const __half2 xk = *reinterpret_cast<const __half2*>(sdst + k);  // xm[k], xm[k + 1]: slot 0, halves k, k + 1
+            sdst[8 * k + 4] = __low2half(xk);
+            sdst[8 * k + 12] = __high2half(xk);
+        } else if (ia >= 0) {
             __half2* r2 = reinterpret_cast<__half2*>(b.dRecvB + (size_t)ia * RSTR);
 #pragma unroll
             for (int t = 0; t < 4; ++t) {
@@ -716,7 +764,8 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2bh(
 // gather j's send row, form the dphi radial and the force terms, and add the pair's force to j by atomics. Each
 // 32-edge chunk is permuted in shared memory, forward edges first, so a batch diverges at most once a half.
 // PROBE (timing only, wrong forces): bit 0 reads i's own receive row in place of j's, bit 1 i's own send row
-template <int NB = 8, int MINB = 1, int R = 4, int EB = 2, bool HALF = false, int PROBE = 0>
+// PK: the packed rows of TcB2v16Bufs::pk (three loads an edge a lane in place of 13)
+template <int NB = 8, int MINB = 1, int R = 4, int EB = 2, bool HALF = false, int PROBE = 0, bool PK = false>
 __global__ void __launch_bounds__(128, MINB) kt_v16_k2bp(
     int N, TcW2v16 w2, const int* __restrict__ row, const float4* __restrict__ vec4, TcB2v16Bufs b, float* __restrict__ F, V16Il xl) {
     constexpr unsigned FULL = 0xffffffffu;
@@ -808,23 +857,38 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2bp(
         const int nmax = max(nall, __shfl_xor_sync(FULL, nall, 16));
         const __half* si = b.dSend + (size_t)ic * SSTR;
         const __half* ri = b.dRecvB + (size_t)ic * RSTR;
-        const uint2 mbi_u = __ldg(reinterpret_cast<const uint2*>(ri + 4 * k4));
+        uint2 mbi_u, xmi_u;
+        float mb_d_i, xik, vi0, vi1, vi2;
+        float vd1b_i[3], vd2b_i[3];
+        if constexpr (PK) {
+            auto lo = [](uint32_t u) { return __low2float(*reinterpret_cast<const __half2*>(&u)); };
+            auto hi = [](uint32_t u) { return __high2float(*reinterpret_cast<const __half2*>(&u)); };
+            const uint4 rr = __ldg(reinterpret_cast<const uint4*>(ri + 8 * k4));
+            const uint2 r2 = __ldg(reinterpret_cast<const uint2*>(ri + 32 + 4 * k4));
+            const uint4 ss = __ldg(reinterpret_cast<const uint4*>(si + 8 * k4));
+            mbi_u = make_uint2(rr.x, rr.y);
+            mb_d_i = lo(rr.z); vd1b_i[0] = hi(rr.z); vd1b_i[1] = lo(rr.w); vd1b_i[2] = hi(rr.w);
+            vd2b_i[0] = lo(r2.x); vd2b_i[1] = hi(r2.x); vd2b_i[2] = lo(r2.y);
+            xmi_u = make_uint2(ss.x, ss.y);
+            xik = lo(ss.z); vi0 = hi(ss.z); vi1 = lo(ss.w); vi2 = hi(ss.w);  // xm[k4]: k2h's copy
+        } else {
+            mbi_u = __ldg(reinterpret_cast<const uint2*>(ri + 4 * k4));
+            mb_d_i = __half2float(__ldg(ri + 16 + k4));
+#pragma unroll
+            for (int m = 0; m < 3; ++m) {
+                vd1b_i[m] = __half2float(__ldg(ri + 16 + (1 + m) * 4 + k4));
+                vd2b_i[m] = __half2float(__ldg(ri + 16 + (4 + m) * 4 + k4));
+            }
+            xmi_u = __ldg(reinterpret_cast<const uint2*>(si + 4 * k4));
+            xik = __half2float(__ldg(si + k4));
+            vi0 = __half2float(__ldg(si + 16 + k4));
+            vi1 = __half2float(__ldg(si + 20 + k4));
+            vi2 = __half2float(__ldg(si + 24 + k4));
+        }
         const float2 mbi_a = __half22float2(*reinterpret_cast<const __half2*>(&mbi_u.x));
         const float2 mbi_b = __half22float2(*reinterpret_cast<const __half2*>(&mbi_u.y));
-        const float mb_d_i = __half2float(__ldg(ri + 16 + k4));
-        float vd1b_i[3], vd2b_i[3];
-#pragma unroll
-        for (int m = 0; m < 3; ++m) {
-            vd1b_i[m] = __half2float(__ldg(ri + 16 + (1 + m) * 4 + k4));
-            vd2b_i[m] = __half2float(__ldg(ri + 16 + (4 + m) * 4 + k4));
-        }
-        const uint2 xmi_u = __ldg(reinterpret_cast<const uint2*>(si + 4 * k4));
         const float2 xmi_a = __half22float2(*reinterpret_cast<const __half2*>(&xmi_u.x));
         const float2 xmi_b = __half22float2(*reinterpret_cast<const __half2*>(&xmi_u.y));
-        const float xik = __half2float(__ldg(si + k4));
-        const float vi0 = __half2float(__ldg(si + 16 + k4));
-        const float vi1 = __half2float(__ldg(si + 20 + k4));
-        const float vi2 = __half2float(__ldg(si + 24 + k4));
         float xmb0 = 0.0f, xmb1 = 0.0f, xmb2 = 0.0f, xmb3 = 0.0f, xmb_v = 0.0f;
         float vsb0 = 0.0f, vsb1 = 0.0f, vsb2 = 0.0f;
         float rfx = 0.0f, rfy = 0.0f, rfz = 0.0f;
@@ -882,15 +946,30 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2bp(
                         jj[t] = j;
                         const __half* sj = b.dSend + (size_t)((PROBE & 2) ? ic : j) * SSTR;
                         const __half* rj = b.dRecvB + (size_t)((PROBE & 1) ? ic : j) * RSTR;
-                        if (!HALF || qe < nf) {
-                            xu[t] = __ldg(reinterpret_cast<const uint2*>(sj + 4 * k4));
-                            hx[t] = __ldg(sj + k4);
-                            hv0[t] = __ldg(sj + 16 + k4); hv1[t] = __ldg(sj + 20 + k4); hv2[t] = __ldg(sj + 24 + k4);
+                        if constexpr (PK) {
+                            auto lo = [](uint32_t u) { return __low2half(*reinterpret_cast<const __half2*>(&u)); };
+                            auto hi = [](uint32_t u) { return __high2half(*reinterpret_cast<const __half2*>(&u)); };
+                            if (!HALF || qe < nf) {
+                                const uint4 s = __ldg(reinterpret_cast<const uint4*>(sj + 8 * k4));
+                                xu[t] = make_uint2(s.x, s.y);
+                                hx[t] = lo(s.z); hv0[t] = hi(s.z); hv1[t] = lo(s.w); hv2[t] = hi(s.w);  // hx: k2h's copy
+                            }
+                            const uint4 rr = __ldg(reinterpret_cast<const uint4*>(rj + 8 * k4));
+                            const uint2 r2 = __ldg(reinterpret_cast<const uint2*>(rj + 32 + 4 * k4));
+                            mu[t] = make_uint2(rr.x, rr.y);
+                            hmd[t] = lo(rr.z); hd10[t] = hi(rr.z); hd11[t] = lo(rr.w); hd12[t] = hi(rr.w);
+                            hd20[t] = lo(r2.x); hd21[t] = hi(r2.x); hd22[t] = lo(r2.y);
+                        } else {
+                            if (!HALF || qe < nf) {
+                                xu[t] = __ldg(reinterpret_cast<const uint2*>(sj + 4 * k4));
+                                hx[t] = __ldg(sj + k4);
+                                hv0[t] = __ldg(sj + 16 + k4); hv1[t] = __ldg(sj + 20 + k4); hv2[t] = __ldg(sj + 24 + k4);
+                            }
+                            mu[t] = __ldg(reinterpret_cast<const uint2*>(rj + 4 * k4));
+                            hmd[t] = __ldg(rj + 16 + k4);
+                            hd10[t] = __ldg(rj + 20 + k4); hd11[t] = __ldg(rj + 24 + k4); hd12[t] = __ldg(rj + 28 + k4);
+                            hd20[t] = __ldg(rj + 32 + k4); hd21[t] = __ldg(rj + 36 + k4); hd22[t] = __ldg(rj + 40 + k4);
                         }
-                        mu[t] = __ldg(reinterpret_cast<const uint2*>(rj + 4 * k4));
-                        hmd[t] = __ldg(rj + 16 + k4);
-                        hd10[t] = __ldg(rj + 20 + k4); hd11[t] = __ldg(rj + 24 + k4); hd12[t] = __ldg(rj + 28 + k4);
-                        hd20[t] = __ldg(rj + 32 + k4); hd21[t] = __ldg(rj + 36 + k4); hd22[t] = __ldg(rj + 40 + k4);
                     }
                 }
 #pragma unroll

@@ -87,6 +87,14 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     static const size_t smem_pad = [] { const char* e = std::getenv("LOUPT_V16_SMEM_PAD"); return e ? (size_t)std::atol(e) : (size_t)0; }();
     const size_t smem = (tw2 ? smem2 : smem1) + smem_pad;
     if (ntile <= 0) return smem;
+    // the packed dSend / dRecvB rows (TcB2v16Bufs::pk) where layer 2 runs the PL + P3 k2h and the plain k2bp forms (bits
+    // 0 4 8 + 1 9, none of 2 3 10 23 27-30); any other layer 2 keeps the old rows. Default since 2 Dec 2026 (A100: u3r
+    // 9.47 -> 9.10, ks1 11.17 -> 10.76 ns, water -4-5%, forces identical); LOUPT_V16_PACK=0 the old rows
+    static const bool pk_env = [] { const char* e = std::getenv("LOUPT_V16_PACK"); return !e || std::atoi(e) != 0; }();
+    constexpr int pk_need = 1 | 16 | 256 | 2 | 512;
+    constexpr int pk_bar = 4 | 8 | 1024 | 8388608 | 134217728 | 268435456 | 536870912 | 1073741824;
+    // lmax 2 only: lmax 3's packed k1 (OPT 451) runs 2.69 against 2.15 ns on the A100 (106 against 114 registers)
+    b.pk = (L == 2 && CV == 4 && pk_env && (g_v16_l2h & pk_need) == pk_need && (g_v16_l2h & pk_bar) == 0) ? 1 : 0;
     auto with_cfg = [&](auto fn) {  // fn(OPT, TW, PE, PD)
         using I0 = std::integral_constant<int, 0>; using I1 = std::integral_constant<int, 1>;
         using I2 = std::integral_constant<int, 2>; using I3 = std::integral_constant<int, 3>;
@@ -221,6 +229,8 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         if (!attr) {
             const int sm = (int)((TW == 2 ? smem2 : smem1) + smem_pad);  // LOUPT_V16_SMEM_PAD included
             CK(cudaFuncSetAttribute(tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW>, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
+            if constexpr (CV == 4)
+                CK(cudaFuncSetAttribute(tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
             CK(cudaFuncSetAttribute(tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW>, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
             if constexpr ((O & 8) != 0) {
                 int dev = 0, sms = 0, nb = 0;
@@ -249,7 +259,14 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         constexpr int O = decltype(o)::value, TW = decltype(t)::value, TPB = NW / TW, PEk = decltype(pe)::value, PDk = decltype(pd)::value;
         int g1 = (ntile + TPB - 1) / TPB;
         if constexpr ((O & 8) != 0) g1 = std::max(1, std::min(g1, nres_k1[O][TW]));
-        tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW><<<g1, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, Eml, b, l1i);
+        bool done = false;
+        if constexpr (CV == 4) {  // the packed dSend rows: their own instance (PK), the old layout's keeps its code
+            if (b.pk) {
+                tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW, true><<<g1, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, Eml, b, l1i);
+                done = true;
+            }
+        }
+        if (!done) tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW><<<g1, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, Eml, b, l1i);
     });
     if (ev) CK(cudaEventRecord(ev[1], st));
     const int mb = (g_v16_l2h & 8) ? 6 : (g_v16_l2h & 4) ? 5 : 1;  // bits 2 / 3: __launch_bounds__(128, 5 / 6)
@@ -264,7 +281,15 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
             {
                 // bits 21 / 22: launch bounds 4 / 5 (137 registers allow 3 blocks of 128 threads an SM); both: bound 4
                 // here and k2bp's bound 4 (A100 2 Dec: k2h bound 4 -15%, k2bp bound 4 -9%, k2h bound 5 +35%)
-                if (g_v16_l2h & 2097152)
+                if (b.pk) {  // the packed rows (LOUPT_V16_PACK), bounds as below
+                    if (g_v16_l2h & 2097152)
+                        tc::kt_v16_k2h<PD, CV, NB2, 4, 1, 1, 0, true><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
+                    else if (g_v16_l2h & 4194304)
+                        tc::kt_v16_k2h<PD, CV, NB2, 5, 1, 1, 0, true><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
+                    else
+                        tc::kt_v16_k2h<PD, CV, NB2, 1, 1, 1, 0, true><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
+                }
+                else if (g_v16_l2h & 2097152)
                     tc::kt_v16_k2h<PD, CV, NB2, 4, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
                 else if (g_v16_l2h & 4194304)
                     tc::kt_v16_k2h<PD, CV, NB2, 5, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
@@ -287,7 +312,12 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
             tc::kt_v16_k2bt<NB2, 1, 8><<<(N + 31) / 32, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
         } else if ((g_v16_l2h & 2) && (g_v16_l2h & 512)) {  // bit 9: kt_v16_k2bp, 4 rounds a warp; bit 10: 4 edges a batch
             const int gp = (N + 31) / 32;
-            if (g_v16_l2h & 8388608) {  // bit 23: each pair's force once (HALF), 2 edges a batch (bit 10: 4)
+            if (b.pk) {  // the packed rows (LOUPT_V16_PACK): the production form (EB 2), bounds as below
+                if (g_v16_l2h & 4194304) tc::kt_v16_k2bp<NB2, 4, 4, 2, false, 0, true><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
+                else if (g_v16_l2h & 2097152) tc::kt_v16_k2bp<NB2, 3, 4, 2, false, 0, true><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
+                else tc::kt_v16_k2bp<NB2, 1, 4, 2, false, 0, true><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
+            }
+            else if (g_v16_l2h & 8388608) {  // bit 23: each pair's force once (HALF), 2 edges a batch (bit 10: 4)
                 if (g_v16_l2h & 1024) tc::kt_v16_k2bp<NB2, 1, 4, 4, true><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
                 else tc::kt_v16_k2bp<NB2, 1, 4, 2, true><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
             }

@@ -2307,7 +2307,11 @@ over l; C1 then reads R columns a block instead of nb (`k_rad_proj` / `k_rad_bac
 factorisation of C1, but in the engine it halves Phi (16 -> 8 columns at R 2 from nb 4) and so k1 / k3's edge MMAs and
 staging. Float64 gradchecks on leto (`.tmp_o/v16/gc_rr.sh`, sm_89): SrTiO3 B2-V R 2, water B2-V nb 8 R 2, metal with
 layer-0 columns (`--l0-cs 1 --l0-c 2`) R 3, one-layer SrTiO3 lmax 3 R 2: all pass, worst relative 1.0e-6 (Wr 7e-10).
-Round iu (600 epochs): u3r R 2 from nb 4 9.80 (base id7 7.86): +1.9 meV/A, still 5 under the bar.
+Round iu (600 epochs): u3r R 2 from nb 4 9.80 (base id7 7.86): +1.9 meV/A, still 5 under the bar; nb 8 R 2 8.91,
+nb 8 R 4 7.83 (= base: R 4 from nb 8 buys no accuracy over nb 4). **Verdict for SrTiO3: no engine work.** Its Phi row is
+S 4 x nb 4 = 16 columns, exactly the MMA's K 16 (`TcShape` pads SN up to 16), so R 2's 8 columns pad back to 16 and
+k1 / k3 gain nothing; R only pays where SN > 16 (water nb 8 x 2 species = 16: none either; the salt c0 2 x nb 8 and
+metal 4 species x nb 4-8 = 32: R 2-4 would halve Phi there). Kept as a trainer option for those systems.
 
 **Round it complete (one layer, no A2, 600 epochs, valid F):** lmax 2 rc 4.6 / 4.8 / 5.5: 15.71 / 14.71 / 12.11;
 lmax 3 rc 4.6 / 4.8: 14.12 / 13.15 (rc 5.5 running). On the A100's layers 0 + 1 times, **lmax 3 rc 4.6 is 7.54 ns at
@@ -2339,3 +2343,62 @@ descriptor state of the art sits at ~7-10 ns: the V16 engine at 7.5-10 ns with l
 class. ILMlip (2611.33538): 1.16e7 atom-steps/s on a B200 (86 ns). Low-rank compression of MTP radial tensors
 (2509.04440) and CP-decomposed tensor products (TDN, 2507.01131) report parameter / complexity cuts, no kernel timings;
 nothing on learned low-rank radials in message passing with measured speed.
+
+**Water cutoffs (round iw, 1,500 epochs, leto / murphy / trillian; A100 timings Modal
+`.tmp_o/modal_v16/results/20261202-174355`, $0.15, random weights, 331,776 atoms, both orders within 0.01 ns).** wl1's
+shape (lmax 2, nb 8, nbv 4, Cv 4); timed on the capped base with G's low halves, **2:24650739** (= 24683507 - bit 15;
+the caps take 15.11 -> 14.27 ns at wl1's cutoffs).
+
+| rc / rc2 | valid F (bar 34) | A100 ns/atom-step | k1 / k2 / k2b / k3 |
+| --- | ---: | ---: | --- |
+| 4.5 / 4.4 (wl1) | 25.58 | 14.27 | 2.66 / 2.82 / 4.75 / 3.99 |
+| 4.0 / 3.9 | 30.00 | 10.52 | 2.00 / 2.15 / 3.46 / 2.86 |
+| 4.0 / 3.6 | 32.14 | **9.74** | 2.00 / 1.93 / 2.90 / 2.86 |
+| 4.0 / 3.2 | 34.83 (fails) | 8.53 | 2.00 / 1.47 / 2.13 / 2.87 |
+| 3.6 / 3.2 | 40.56 | 8.26 | 1.92 / 1.47 / 2.13 / 2.68 |
+| 3.3 / 3.2 | (running) | 7.98 | 1.84 / 1.47 / 2.13 / 2.48 |
+
+Water loses accuracy fast below rc2 3.6 (hydrogen bonds sit at 1.8-2.0 / 2.8 A O-O, their second shell at 3.2-3.6),
+and wl1's 3,000 epochs bought only 0.16 over 1,500. Layer 2 saturates at rc2 3.2 (k2 + k2b 3.6 ns, SrTiO3's u3r
+values): below it only k1 / k3 move. Water's front: 9.74 ns at 32.1. rc 3.6 = rc2 is refused by the trainer (the
+switch is keyed by the cutoff, --ron2 must equal --ron). Part 2 queued: lmax 3 at 4.0 / 3.6, 4.2 / 3.6, 4.0 / 3.4,
+3.8 / 3.6.
+
+**Eleventh literature pass (2 Dec, kernels).** FlashTP (ICML 2025) and the O(3) sparse kernel generator (arXiv
+2501.13986) fuse the CG tensor product with the neighbour sum so no edge intermediate reaches DRAM, which V16 does by
+construction; the generator's gradient identity for force backward is the same reverse-over-edges k3 uses. Neither
+reports atom-steps per second. Nothing there beyond LoupMD's own ledger.
+
+**Kernels from LoupMD's foundation-model path (2 Dec, user: "look once more into the loupmd kernels ... headroom without
+any new architecture").** A read of LoupMD's generic engine and ledger against V16 ranked: (1) lane-owned 16-byte rows
+for layer 2's gathers (LoupMD `I_pack4`, `ilm-ss16-banks`): k2bp read 13 scalar / 8-byte loads an edge a lane from j's
+send and receive rows, k2h 5; (2) vectorised phi / dphi staging; (3) hoisting round r + 1's own-row loads; (4)
+re-screening k2bp's half form (bit 23) on the A100; (5) double-buffered edge staging in k1, then k3; (6) FP16-accumulated
+cross terms for registers; (7) constant-stride weight addressing in the dense phases; (8) k0 / k0b at 16 lanes an atom.
+Geometry recompute in k3 stays (LoupMD recomputes too; basis math 0.13 ns of k3); k3's atomics are an upper bound of
+~0.4 ns (no A100 timing of `V16_ABL_NOATOM` yet). **(1) built as `LOUPT_V16_PACK=1`** (TcB2v16Bufs::pk; production
+PL + P3 k2h and plain k2bp only, other forms keep the old rows): dSend slot k = xm[4k..4k+3], xm[k], vs[0..2][k];
+dRecvB slot k = mb[4k..4k+3], md[k], d1b[0..2][k], then d2b[0..2][k] at 32 + 4k. k2bp: 3 loads an edge a lane (two
+16-byte, one 8-byte), k2h 1. sm_80 census: k2bp bound 1 / 3 148 / 146 -> 144 / 141, bound 4 still 128 + 16 B stack;
+k2h bound 5's stack 88 -> 48 B.
+
+**Packed rows on the A100: adopted, default for lmax 2 (Modal rounds 1-4, `results/20261202-175739`, `-180441`, ...,
+`-182136`; $0.17 + 3 x $0.13, A B B A, forces identical to every printed digit).** Final design: k1 writes xm and vs
+into the packed slots only (template `PK`, so the unpacked k1 instances keep their exact SASS: 102 / 114 registers);
+k2h takes xm[k] by a shuffle from its edge group's first lane and writes the copy xm[k] at 8k + 4 for its own atoms;
+k2bp reads the copies. Packing is on only for lmax 2 (`L == 2`, `CV == 4`, production k2h / k2bp bits); lmax 3 keeps
+the old rows. Rounds that lost: runtime `pk` branches in k1 spilled lmax 2's k1 16 B (k1 2.00 -> 2.53 ns) and took lmax
+3's k1 from 114 to 106 registers (2.15 -> 2.69 ns, also with index selects); copies written in k1 spilled its PK
+instance; the shuffle inside k2bp instead of the copies cost k2b ~0.15 ns (2.14 against 2.00). Round 4 (final):
+
+| case | old rows | packed | k2 / k2b old -> packed |
+| --- | ---: | ---: | --- |
+| SrTiO3 u3r 320K (7.86) | 9.46 | **9.17** | 1.48 / 2.20 -> 1.37 / 2.00 |
+| SrTiO3 ks1 320K (6.39, lmax 3) | 10.66 | 10.66 | packing off |
+| water 4.0 / 3.6 (32.1) | 9.76 | **9.50** | |
+| water 4.0 / 3.9 (30.0) | 10.55 | **10.19** | |
+
+Layer 2 loses 7-9% (k2) and 9% (k2b): the gathers were bound by load instructions, not bytes. k2bp's half form
+(bit 23) re-screened on the capped base: k2b 2.20 -> 2.41, rejected on the A100 too. `LOUPT_V16_PACK=0` keeps the old
+rows. Open: a packed lmax 3 k1 that keeps 114 registers. Water at rc < 4.0 fails whatever the width (rc 3.6 / 3.2:
+lmax 3 40.1, Cv 8 40.1; 3.3 / 3.2 47.7).
