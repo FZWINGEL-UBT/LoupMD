@@ -2165,3 +2165,12 @@ the cheap end; the half list above and the generated feature stage stay first.
 for the inner steps and the conservative student every k steps (Bigi, Langer, Ceriotti, arXiv 2412.11569): ~4.5-5.5 ns
 effective at k = 8. It has never worked for the owner so far; it gets a prototype only after the conservative items,
 and needs an energy-drift gate besides the force gate.
+
+**Eighth literature pass (2 Dec, after p45-p47).** Thaler and Keller (arXiv 2602.19873): GPU-native compressed
+neighbour lists for MLIPs, atoms sorted along a space-filling curve, the list held as clusters of atoms with 8-bit
+masks of interacting partners, about 4 B per particle. p46 / p47 say where such a list pays here: in the pure-gather
+kernels (k0 / k0b, -6 to -8% at 164K atoms from a 4x smaller list), not in the tensor-core kernels k1 / k3, whose edge
+loads are coalesced rows and whose index form lost 2 ns. A cluster list would shrink layer 0's list again and keep its
+sender gathers cluster-local; worth a prototype only once layer 0 is again a visible share (now 1.1 of ~19 ns on u3r).
+The larger idea it backs is the space-filling-curve order itself: atoms sorted along a curve keep a tile's senders
+within a few L2 lines, which is what the large-cell growth (p43-p45) loses.
