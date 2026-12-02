@@ -2166,6 +2166,35 @@ for the inner steps and the conservative student every k steps (Bigi, Langer, Ce
 effective at k = 8. It has never worked for the owner so far; it gets a prototype only after the conservative items,
 and needs an energy-drift gate besides the force gate.
 
+**Realignment (2 Dec evening, owner: "realign again and think of ways to get to 5 ns/atom-step within our accuracy
+gate").** Where we are, u3r (lmax 2, rc 4.3, rc2 3.2, k0 index list; SrTiO3 7.86 meV/A at 600 epochs) on leto at
+40K atoms (p47): k0 0.51, k1 4.72, k2 3.57, k2b 3.43, k3 5.78, k0b 0.66 = 18.7 ns. Scaled per kernel with the
+A100 ratios of 1 Dec (k1 2.98, k3 2.23, k2 1.93, k2b 1.41, k0 / k0b 3.3), not one 2.1: k0 + k0b 0.35, k1 1.58,
+k3 2.59, k2 1.85, k2b 2.43 = **~8.8 ns on the A100**; layer 2 is half of it (4.3), layer 1 4.2, layer 0 0.35.
+Gap to 5 ns: 3.8 ns. Readings:
+1. The bar is spent unevenly: SrTiO3 sits at half its bar (7.86 / 15), water is the binding system (cheap layouts
+   24-25 / 34, 1.4x). Every diet has to be screened on water first.
+2. leto ranks the kernels differently from the A100: tensor-core k1 / k3 run 2.2-3x faster there, layer 2's SIMT
+   gathers only 1.4-1.9x. On the A100 layer 2 is the largest share, and layer 1 barely moves with its edge count
+   (1 Dec: k3 3.49 / 3.60 / 3.55 at 33 / 25 / 20 edges), so leto's "one layer at long rc is dominated" (k3 growing
+   with edges) does not carry over: one layer at rc 5.0 + A2 (11.28 on SrTiO3) may sit near 5-6 ns on the A100. It
+   fails water (one layer loses 55-100% there), so it is a per-system option, not the architecture.
+3. Layer 2's cost is per atom (staging, reductions, gathers of ~16 edges), and Cm 16 / Cv 4 / H2 32 are hard-coded
+   in the engine, as are H 32 and K2 8 in layer 1.
+Levers, with estimates on the A100:
+- (a) Diets, screen first (round il, local, no code): H 32 -> 16, H2 32 -> 16, Cm / Cv 16 / 4 -> 8 / 2, on SrTiO3
+  and water. Earlier: Cm 8 Cv 2 +1.1 on SrTiO3's C1. If water holds: layer 2 -1 to -1.5, layer 1 -0.5 to -1.
+- (b) Layer 2 on tensor cores: each message sum is linear in the senders' rows, M_i = sum_e Phi(e)^T F_j(e) with
+  Phi the edge's radial-times-angular columns (R_n, u R_n, u u R_n) and F_j j's FP16 row, so a receiver's
+  aggregation is one m16n8k16 product per 16 edges, like layer 1's G; the backward is two more (dF = Phi dG^T,
+  dPhi = F dG^T). Removes the per-lane staging and shuffles that dominate k2h / k2bp. Estimate 4.3 -> ~2.
+  Needs an instruction census of k2h / k2bp first, then a bench prototype beside them.
+- (c) Small engine items: k0 folded into k1, k0b into k3, PD 1: -0.3 to -0.5.
+- (d) Per system: SrTiO3 one layer rc 5.0 + A2, needs an A100 reading (bench supports --layer2 none?).
+- (e) Multiple time stepping: owner's low priority, last.
+(a) + (c) reach ~6-6.5; 5 needs (b) as well, or (a) deeper than water allows. Order: il screens now; census of
+k2h / k2bp; (b) prototype on leto; diet engine instances for what il keeps; one bundled Colab A100 job at the end.
+
 **Eighth literature pass (2 Dec, after p45-p47).** Thaler and Keller (arXiv 2602.19873): GPU-native compressed
 neighbour lists for MLIPs, atoms sorted along a space-filling curve, the list held as clusters of atoms with 8-bit
 masks of interacting partners, about 4 B per particle. p46 / p47 say where such a list pays here: in the pure-gather
