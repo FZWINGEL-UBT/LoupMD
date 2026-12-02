@@ -1872,3 +1872,4 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
 
 #include "loupt_tc_v16_l2.cuh"
 #include "loupt_tc_v16_l2h.cuh"
+#include "loupt_tc_v16_l2t.cuh"

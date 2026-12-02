@@ -255,7 +255,9 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     const int mb = (g_v16_l2h & 8) ? 6 : (g_v16_l2h & 4) ? 5 : 1;  // bits 2 / 3: __launch_bounds__(128, 5 / 6)
     if constexpr (CV == 4) {
         const int g2 = (ntile + 3) / 4;
-        if (g_v16_l2h & 1) {
+        if (g_v16_l2h & 134217728) {  // bit 27: kt_v16_k2t, the radial filters on tensor cores (PL + P3 path)
+            tc::kt_v16_k2t<PD, NB2><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
+        } else if (g_v16_l2h & 1) {
             if (mb == 6) tc::kt_v16_k2h<PD, CV, NB2, 6><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
             else if (mb == 5) tc::kt_v16_k2h<PD, CV, NB2, 5><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
             else if ((g_v16_l2h & 16) && (g_v16_l2h & 256))  // bit 8: next-pass records and batched gathers (PL)
@@ -278,7 +280,9 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     }
     if (ev) CK(cudaEventRecord(ev[2], st));
     if constexpr (CV == 4) {
-        if ((g_v16_l2h & 2) && (g_v16_l2h & 512)) {  // bit 9: kt_v16_k2bp, 4 rounds a warp; bit 10: 4 edges a batch
+        if (g_v16_l2h & 268435456) {  // bit 28: kt_v16_k2bt, k2bp's full form with the radial filters on tensor cores
+            tc::kt_v16_k2bt<NB2, 1, 8><<<(N + 31) / 32, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
+        } else if ((g_v16_l2h & 2) && (g_v16_l2h & 512)) {  // bit 9: kt_v16_k2bp, 4 rounds a warp; bit 10: 4 edges a batch
             const int gp = (N + 31) / 32;
             if (g_v16_l2h & 8388608) {  // bit 23: each pair's force once (HALF), 2 edges a batch (bit 10: 4)
                 if (g_v16_l2h & 1024) tc::kt_v16_k2bp<NB2, 1, 4, 4, true><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);

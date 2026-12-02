@@ -2238,3 +2238,32 @@ loads are coalesced rows and whose index form lost 2 ns. A cluster list would sh
 sender gathers cluster-local; worth a prototype only once layer 0 is again a visible share (now 1.1 of ~19 ns on u3r).
 The larger idea it backs is the space-filling-curve order itself: atoms sorted along a curve keep a tile's senders
 within a few L2 lines, which is what the large-cell growth (p43-p45) loses.
+
+**Diet screens, rounds io (leto) and in (local), 2 Dec, valid F (meV/A).** Water: C 8 25.77, C 4 27.89, C 4 lmax 3
+26.83 (base 25.0-25.2, bar 34). SrTiO3: C 8 8.48, C 4 9.70, C 4 lmax 3 8.66; all diets (H 16, H2 16, Cm 8 Cv 2) + K3 4
+9.50, + nb 3 10.47; at 1,500 epochs all 8.78, all + K3 4 8.92, all + K3 4 + nb 3 10.00 (u3r 7.86-8.01, bar 15). Every
+diet stays inside both bars; water's C 4 (the narrowest layer 1) keeps 6 meV/A of margin. Width is not what limits the
+route (see the profile: at most ~0.6 ns from C / H), so the diets wait for the engine items below.
+**leto phase profile (p51, sm_89, 320K):** u3r k1 edge basis + stage 44.5%, edge MMA + G 38.6%; k3 edge geometry +
+stage 32.1%, edge MMA + T 22.2%, dense reverse 16.7%; ks1 the same within 2-6 points. leto agrees with the A100 profile.
+
+**Ninth literature pass (2 Dec, tensor-core-native kernels).** FACTO (arXiv 2611.03276, ByteDance) is the closest to
+this engine: no radial MLP, so the edge filter xi = W phi(r) is linear and runs as a GEMM (edges x n_basis) x (n_basis x
+channels); channel mixing moved onto atoms; receiver-owned register accumulation, no atomics; BF16x3 for the dense
+products (BF16x3 keeps NVE drift at FP32's level, one-pass TF32 raises fluctuation 7x and drift 15x; NVIDIA's PET-MAD
+note says the same for TF32x3 against TF32). FlashCart (2610.06409): Cartesian and spherical forms cost the same at rank
+<= 3; receiver-sorted VJPs. OpenEquivariance, FlashTP, LunaTP, NequIP / Allegro kernels: SIMT, none puts the tensor
+product on tensor cores with edges as K. Published equivariant speeds are 2-20 us/atom; only NEP-type descriptor
+engines (GPUMD, ~7-9 ns/atom-step on an RTX 5090) are in our range. No paper on monomial bases in FP16.
+**What it changes here.** Layer 2's per-edge SIMT work in kt_v16_k2h is two parts per lane and edge: the 8 depthwise
+radial filters of its channel (8 NB = 32 FMAs at NB 4, the larger part) and the products with j's row (~22 FMAs). The
+filters are FACTO's linear filter: (edges x NB) x (NB x 32 columns) is one m16n8k16 product (hi / lo split, 3 MMAs an n
+tile) per 16 edge slots. With columns ordered (channel = column >> 1, filter = 2 n_tile + (column & 1)), lane (g8, t4) of
+the accumulator receives exactly the 8 filters of channel t4 for edge rows g8 and g8 + 8, which is k2h's lane-to-channel
+map: rows 0-7 are 8 edge slots of atom 2p, rows 8-15 of atom 2p + 1, and the products stay as they are.
+**kt_v16_k2t (variant bit 27, `loupt_tc_v16_l2t.cuh`, 2 Dec):** k2h's PL + P3 path with that filter product; the same
+function (checked against the trainer's forces in the bench), no retraining. The same move applies to kt_v16_k2bp (phi
+and dphi filters, twice the FMAs) and, through the edge stage, to k1 / k3. B2-VT's full per-atom tensor M_i = sum_e
+b_e m_j^T is the MMA-native layer 2 in form, but its backward needs j's whole dM (448 values, ~900 B an edge) where
+B2-V's depthwise radial weights reduce j's seed to 44 halves (88 B): B2-V with tensor-core filters is the route, not
+B2-VT (whose old engine never got under 28 ns).
