@@ -1989,10 +1989,9 @@ figures are the 164K ones. Next: k0 / k0b on an index list (4 B an edge, vectors
 320K ks1 -6.0%, u3r -7.4% (k0 1.34 -> 0.40-0.50, k0b 1.37 -> 0.57-0.66); 40K (list L2-resident) ks1 +1.3%, u3r
 +2.5%. Adopt for large systems (an engine would pick it from ~100K atoms, or from the list's size against L2); next
 the same list for k1 / k3 (list 1) and k2 / k2b (list 2), which grow 0.8 / 0.6 ns from 40K to 164K.
-**Leto p47 (2 Dec; bits 24 / +25 / +26 cumulative, both orders, 5,5,5 / 8,8,8 / 10,10,10 = 5K / 20K / 40K atoms,
-`d21c33f`):** bit 24 alone ks1 24.3 -> 22.8, u3r 20.1 -> 18.7 at 40K (here at 8,8,8 and 10,10,10 k0 / k0b already
-run 3x, so the 40K cells of this run sit on the slow side of p46's 40K); adding bit 25 (k1 / k3) costs +2.1 ns on
-ks1 (k1 6.37 -> 7.59, k3 7.49 -> 8.48) and +1.3 on u3r, at 5K as well; bit 26 (k2h / k2bp) +0.0-0.3 (k2bp +0.15).
+**Leto p47 (2 Dec; bits 24 / +25 / +26 cumulative, both orders, 5,5,5 / 8,8,8 / 10,10,10 = 40K / 164K / 320K atoms
+(the frame has 320 atoms), `d21c33f`):** bit 24 alone ks1 24.3 -> 22.8, u3r 20.1 -> 18.7 at 320K; adding bit 25
+(k1 / k3) costs +2.1 ns on ks1 (k1 6.37 -> 7.59, k3 7.49 -> 8.48) and +1.3 on u3r, at 40K as well; bit 26 (k2h / k2bp) +0.0-0.3 (k2bp +0.15).
 k1 / k3 lose because their edge loads are already coalesced 16 B rows at a tile's receivers, and the index form adds
 a shuffle for the receiver, a dependent gather of the sender's position and a shift lookup on the critical path of
 tensor-core kernels; k0 / k0b, pure gathers, gain from the 4x smaller list. Frel unchanged everywhere (3.17e-3 ks1,
@@ -2168,7 +2167,7 @@ and needs an energy-drift gate besides the force gate.
 
 **Realignment (2 Dec evening, owner: "realign again and think of ways to get to 5 ns/atom-step within our accuracy
 gate").** Where we are, u3r (lmax 2, rc 4.3, rc2 3.2, k0 index list; SrTiO3 7.86 meV/A at 600 epochs) on leto at
-40K atoms (p47): k0 0.51, k1 4.72, k2 3.57, k2b 3.43, k3 5.78, k0b 0.66 = 18.7 ns. Scaled per kernel with the
+320K atoms (10,10,10, p47; the A100 ratios are from 320K too): k0 0.51, k1 4.72, k2 3.57, k2b 3.43, k3 5.78, k0b 0.66 = 18.7 ns. Scaled per kernel with the
 A100 ratios of 1 Dec (k1 2.98, k3 2.23, k2 1.93, k2b 1.41, k0 / k0b 3.3), not one 2.1: k0 + k0b 0.35, k1 1.58,
 k3 2.59, k2 1.85, k2b 2.43 = **~8.8 ns on the A100**; layer 2 is half of it (4.3), layer 1 4.2, layer 0 0.35.
 Gap to 5 ns: 3.8 ns. Readings:
