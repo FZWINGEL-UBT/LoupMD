@@ -26,6 +26,9 @@
 
 using namespace loupt;
 extern int g_v16_l2h, g_v16_k3g, g_v16_k3p;  // defined in loupt.cu
+// g_v16_ch (LOUPT_V16_CH=1): k1 / k3 in chunks of <= 16 edges, two a pass (OPT & 2048; the PD 3 fold instances 451 /
+// 483); g_v16_one (LOUPT_V16_ONE=1, with g_v16_ch): the one-layer pass, k0 + k1 + k3 + k0b with kt_v16_k1 / k3<ONE>
+extern int g_v16_ch, g_v16_one;
 extern tc::V16Il g_v16_il0, g_v16_il1, g_v16_il2;  // lists 0 / 1 / 2 as index lists, when the bench made them
 constexpr int kV16Parts = 8;
 #ifdef LOUPT_V16_ALL
@@ -116,6 +119,7 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                             // product in kt_v16_k1 / k3; their packs uint4)
                             if ((g_v16_l2h & 1048576) && (opt & 32)) {
                                 if (g_v16_k3p == 2 && g_v16_k3g) { if constexpr (L == 3) { if (g_v16_k3g == 2) fn(std::integral_constant<int, 2019>{}, I2{}, I3{}, I3{}); else fn(std::integral_constant<int, 995>{}, I2{}, I3{}, I3{}); } }
+                                else if (g_v16_k3p == 2 && g_v16_ch) fn(std::integral_constant<int, 483 | 2048>{}, I2{}, I3{}, I3{});
                                 else if (g_v16_k3p == 2) fn(std::integral_constant<int, 483>{}, I2{}, I3{}, I3{});
 #ifdef LOUPT_V16_ALL
                                 else if (g_v16_k3p) fn(std::integral_constant<int, 227>{}, I2{}, I3{}, I3{});
@@ -126,6 +130,7 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                             // hv 1048576 without bit 15: PD 3 with G's low halves kept for k3 (OPT 451 / 195 / 67)
                             if (g_v16_l2h & 1048576) {
                                 if (g_v16_k3p == 2 && g_v16_k3g) { if constexpr (L == 3) { if (g_v16_k3g == 2) fn(std::integral_constant<int, 1987>{}, I2{}, I3{}, I3{}); else fn(std::integral_constant<int, 963>{}, I2{}, I3{}, I3{}); } }
+                                else if (g_v16_k3p == 2 && g_v16_ch) fn(std::integral_constant<int, 451 | 2048>{}, I2{}, I3{}, I3{});
                                 else if (g_v16_k3p == 2) fn(std::integral_constant<int, 451>{}, I2{}, I3{}, I3{});
 #ifdef LOUPT_V16_ALL
                                 else if (g_v16_k3p) fn(std::integral_constant<int, 195>{}, I2{}, I3{}, I3{});
@@ -149,6 +154,14 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                 else fn(I963{}, I2{}, I3{}, I2{});
                                 return;
                             }
+                        }
+                        if (g_v16_k3p == 2 && g_v16_ch && (opt & 32)) {  // chunked OPT 483 at PD 2 and the lower precisions
+                            using I2531 = std::integral_constant<int, 483 | 2048>;
+                            if (prec == 4) fn(I2531{}, I2{}, I1{}, I1{});
+                            else if (prec == 2) fn(I2531{}, I2{}, I2{}, I2{});
+                            else if (prec == 3) fn(I2531{}, I2{}, I2{}, I1{});
+                            else fn(I2531{}, I2{}, I3{}, I2{});
+                            return;
                         }
                         if (g_v16_k3p == 2) {  // OPT 451 / 483: + tr(A^3) (OPT & 256)
                             using I451 = std::integral_constant<int, 451>; using I483 = std::integral_constant<int, 483>;
@@ -232,6 +245,10 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
             if constexpr (CV == 4)
                 CK(cudaFuncSetAttribute(tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
             CK(cudaFuncSetAttribute(tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW>, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
+            if constexpr ((O & 2048) != 0) {
+                CK(cudaFuncSetAttribute(tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW, false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
+                CK(cudaFuncSetAttribute(tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
+            }
             if constexpr ((O & 8) != 0) {
                 int dev = 0, sms = 0, nb = 0;
                 CK(cudaGetDevice(&dev));
@@ -260,6 +277,13 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         int g1 = (ntile + TPB - 1) / TPB;
         if constexpr ((O & 8) != 0) g1 = std::max(1, std::min(g1, nres_k1[O][TW]));
         bool done = false;
+        if constexpr ((O & 2048) != 0) {
+            if (g_v16_one) {
+                tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW, false, true><<<g1, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, Eml, b, l1i);
+                done = true;
+            }
+        }
+        if (done) return;
         if constexpr (CV == 4) {  // the packed dSend rows: their own instance (PK), the old layout's keeps its code
             if (b.pk) {
                 tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW, true><<<g1, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, Eml, b, l1i);
@@ -270,7 +294,9 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     });
     if (ev) CK(cudaEventRecord(ev[1], st));
     const int mb = (g_v16_l2h & 8) ? 6 : (g_v16_l2h & 4) ? 5 : 1;  // bits 2 / 3: __launch_bounds__(128, 5 / 6)
-    if constexpr (CV == 4) {
+    if (g_v16_one) {
+        // one layer: no k2 / k2b
+    } else if constexpr (CV == 4) {
         const int g2 = (ntile + 3) / 4;
         if (g_v16_l2h & 134217728) {  // bit 27: kt_v16_k2t, the radial filters on tensor cores (PL + P3 path)
             tc::kt_v16_k2t<PD, NB2><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
@@ -307,7 +333,8 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         tc::kt_v16_k2<PD, CV, NB2><<<(ntile + 3) / 4, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
     }
     if (ev) CK(cudaEventRecord(ev[2], st));
-    if constexpr (CV == 4) {
+    if (g_v16_one) {
+    } else if constexpr (CV == 4) {
         if (g_v16_l2h & 268435456) {  // bit 28: kt_v16_k2bt, k2bp's full form with the radial filters on tensor cores
             tc::kt_v16_k2bt<NB2, 1, 8><<<(N + 31) / 32, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
         } else if ((g_v16_l2h & 2) && (g_v16_l2h & 512)) {  // bit 9: kt_v16_k2bp, 4 rounds a warp; bit 10: 4 edges a batch
@@ -347,6 +374,12 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     if (ev) CK(cudaEventRecord(ev[3], st));
     with_cfg([&](auto o, auto t, auto pe, auto pd) {
         constexpr int O = decltype(o)::value, TW = decltype(t)::value, TPB = NW / TW, PEk = decltype(pe)::value, PDk = decltype(pd)::value;
+        if constexpr ((O & 2048) != 0) {
+            if (g_v16_one) {
+                tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW, true><<<(ntile + TPB - 1) / TPB, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, F, b, l1i);
+                return;
+            }
+        }
         tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW><<<(ntile + TPB - 1) / TPB, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, F, b, l1i);
     });
     if (ev) CK(cudaEventRecord(ev[4], st));

@@ -2476,3 +2476,24 @@ try for **under 1 ns on the B200 with a one-layer model, as a demonstration** (i
 one-layer cost there is k0 + k1 + k3 + k0b ~2.5 ns; the route is a short cutoff, lmax 2, no layer 0 and section 9's
 fused one-layer kernel (forward, head and reverse in one pass: no G store / reload, no second tile start, no layer-2
 sends); round kb screens one-layer SrTiO3 at rc 3.8-4.2 for the shape.
+
+**One-layer engine path and chunked edges (2 Dec 2026 night).** `LOUPT_V16_ONE=1` (bench) runs the one-layer student:
+k1 without the vector sends, dSend, dVr, dHh or xm; k3 with dE/dh1 = scale u1 (no Wx, dHb, dXmb or dVsb); no k2 / k2b.
+The bench checks it against the trainer with u2 zeroed (2.67 meV/A at PD 3). `LOUPT_V16_CH=1` (OPT 2048, on the fold
+OPT 483 / 451 at PD 3 and PD 2) runs k1's and k3's edges in chunks of at most 16 (one MMA k step), two chunks a pass,
+so consecutive atoms share a pass. Two-layer forces are identical to the per-atom loop's. The gain is small: k1 -2%,
+k3 -6% at rc 3.6 (leto), k3 -11% at rc 3.6 on the A100 (2.63 -> 2.35), +5% at rc 4.3. CH stays opt-in. The production
+instances' sm_80 SASS is unchanged apart from branch offsets: the same 11,336 k1 instructions, and k3's md5 matches.
+
+Round kb-kd (SrTiO3, one layer, valid F at 600 epochs): layer 0 is required. Without it: rc 4.2 71.9, 3.6 120.5. With
+it, lmax 2: rc 4.2 20.2, 4.0 23.8, 3.8 25.8, 3.6 29.1, 3.4 32.6. lmax 3 at rc 3.6: 28.0. Two layers at short cutoffs:
+rc / rc2 3.4 / 3.2 **11.77**, 3.3 / 3.2 14.05, and 3.6 / 3.2 at 1,500 epochs 9.43.
+
+Measured one-layer cost (A100-SXM4, 320K atoms, PD 2 = 2:23634931, `.tmp_o/modal_v16/results/20261202-203146`,
+`-203600`): rc 3.6 **3.97 ns** (k0 0.29, k1 1.16, k3 2.11, k0b 0.39), rc 3.3 3.60, rc 4.0 5.03, rc 4.6 5.85; PD 3 4.78.
+PD 2 deviates 7.46 meV/A from the FP32 trainer (FP16 weights; fine under `--round16`). At the B200's measured 2.0x
+that is ~2.0 ns, so the demonstration needs half. ncu at rc 3.6 PD 2, in warp instructions an atom: k0 82, k0b 111,
+k1 393, k3 588, 1,174 in all. At full issue that is 1.93 ns on the A100 and 1.04 ns on the B200. Issue is the limit:
+k3 runs 166 registers at 12 warps an SM (issue slots 47% busy), k1 118 registers (57%). So the route needs both more
+issue (fewer registers or more independent work a warp) and ~25% fewer instructions: the fused one-layer kernel,
+cheaper staging, and k0 / k0b folded into the tile kernels.

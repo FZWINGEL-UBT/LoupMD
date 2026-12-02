@@ -498,7 +498,9 @@ __device__ __forceinline__ void v16_tile_bar(int tib) {
 #else
 #define LOUPT_K1_LB(NW) __launch_bounds__(NW * 32)
 #endif
-template <int L, int S, int C0, int NW, int PE, int PD, int CV, int NB, int OPT = 0, int TW = 1, bool PK = false>
+// ONE: the one-layer student (no layer 2): no vector sends (C1V / Wv), no dSend / dVr / dHhh / dHhl rows, no xm; k3's
+// head gradient is scale u1 (kt_v16_k3<..., ONE>)
+template <int L, int S, int C0, int NW, int PE, int PD, int CV, int NB, int OPT = 0, int TW = 1, bool PK = false, bool ONE = false>
 __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v16 w2,
     const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ Eml, TcB2v16Bufs b, V16Il xl) {
@@ -611,12 +613,18 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
         }
     };
 
+    // OPT & 2048 (CH): the edges in chunks of <= 16 (one MMA k step), two chunks a pass; consecutive atoms' chunks share
+    // a pass (a pass an atom left half the lanes idle at ~15 edges an atom: SrTiO3 at rc 3.6, leto 2 Dec)
+    constexpr bool CH = (OPT & 2048) != 0;
+    static_assert(!CH || ((OPT & 2) != 0 && !PT), "k1 chunked edges: raw-record prefetch, no persistent tiles");
     int ca, cc, ce;
     first(ca, cc, ce);
     EV cur, nxt;
     float4 rn, rm;  // OPT & 2: raw records of the pass after cur and of the one after that
     int na = ca, nc = cc + 32, nce = ce;
-    if constexpr ((OPT & 2) != 0) {
+    if constexpr (CH) {
+        (void)nce;
+    } else if constexpr ((OPT & 2) != 0) {
         seek(na, nc, nce);
         load_r(ca, cc, ce, rn);
         decode(rn, cur);
@@ -638,7 +646,109 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
     }
 
     // 1. L1 edges (r < rc1) -> G
-    {
+    auto store_G = [&](int a, float (&G)[NTS][4]) {
+#pragma unroll
+        for (int j = 0; j < NTS; ++j) {
+            const int sn = 8 * j + 2 * t4;
+            uint32_t h, l;
+            if (g8 < NLM) {
+                split<PD>(G[j][0], G[j][1], h, l);
+                *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(g8, a, sn)) = h;
+                if constexpr (PD >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(g8, a, sn)) = l;
+            }
+            if (g8 + 8 < NLM) {
+                split<PD>(G[j][2], G[j][3], h, l);
+                *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(g8 + 8, a, sn)) = h;
+                if constexpr (PD >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(g8 + 8, a, sn)) = l;
+            }
+        }
+    };
+    if constexpr (CH) {
+        // chunks of this warp's atoms (a = sub, sub + TW, ...; at least one each, so every atom's G is stored): lane a < 16
+        // holds atom a's count; chunk k's atom is the number of atoms whose inclusive chunk count is <= k
+        int n_a = 0, nch = 0;
+        if (lane < 16) {
+            n_a = my1 - my0;
+            nch = (lane % TW == sub) ? max(1, (n_a + 15) >> 4) : 0;
+        }
+        int incl = nch;
+#pragma unroll
+        for (int d = 1; d < 16; d <<= 1) {
+            const int t = __shfl_up_sync(FULL, incl, d);
+            if (lane >= d) incl += t;
+        }
+        const int pre = incl - nch, total = __shfl_sync(FULL, incl, 15), npass = (total + 1) >> 1;
+        auto katom = [&](int k) { return __popc(__ballot_sync(FULL, lane < 16 && incl <= k)); };
+        auto crec = [&](int p, float4& v) {  // this lane's raw record of pass p (chunk 2 p + lane / 16)
+            const int k = 2 * p + (lane >> 4);
+            const int a0 = katom(2 * p), a1 = katom(2 * p + 1);
+            const int a = (lane < 16 ? a0 : a1) & 15;
+            const int q = k - __shfl_sync(FULL, pre, a);
+            const int ne_ = __shfl_sync(FULL, n_a, a) - 16 * q;
+            const int e = __shfl_sync(FULL, my0, a) + 16 * q + (lane & 15);
+            v = make_float4(1.0f, 0.0f, 0.0f, __uint_as_float(0xffffffffu));
+            rec(a, e, k < total && (lane & 15) < ne_, v);
+        };
+        crec(0, rn);
+        decode(rn, cur);
+        load_q(cur);
+        crec(1, rn);
+        int curA = -1;
+        float G[NTS][4], Gx[NTS][4];
+        zero(G); zero(Gx);
+        for (int p = 0; p < npass; ++p) {
+            crec(p + 2, rm);
+            decode(rn, nxt);
+            load_q(nxt);
+            {
+                float Y[16], phi[kMaxNB];
+#pragma unroll
+                for (int k = 0; k < 16; ++k) Y[k] = 0.0f;
+#pragma unroll
+                for (int k = 0; k < kMaxNB; ++k) phi[k] = 0.0f;
+                if (cur.s >= 0) edge_basis<L, NB>(cur.x, cur.y, cur.z, irc, w.warp, Y, phi);
+                stage_edge_v16<L, S, C0, PE, NB, (PE >= 3 ? PE : 1)>(st, lane, Y, phi, cur.s, cur.q);
+            }
+            __syncwarp();
+            V16P(0)
+#pragma unroll
+            for (int ks = 0; ks < 2; ++ks) {
+                const int k = 2 * p + ks;
+                if (k >= total) break;
+                const int A = katom(k);
+                if (A != curA) {
+                    if (curA >= 0) {
+                        fin(G, Gx);
+                        store_G(curA, G);
+                        zero(G); zero(Gx);
+                    }
+                    curA = A;
+                }
+                uint32_t ah[4], al[4];
+                const int ea = 16 * ks + r8 + 8 * (mat >> 1), la = 8 * (mat & 1);
+                ldsm4t(ah, st.yh(ea, la));
+                if constexpr (PE >= 2) ldsm4t(al, st.yl(ea, la));
+                const int eb = 16 * ks + r8 + 8 * (mat & 1);
+#pragma unroll
+                for (int jp = 0; jp < NTS / 2; ++jp) {
+                    uint32_t bh[4], bl[4] = {0u, 0u, 0u, 0u};
+                    const int sb = 16 * jp + 8 * (mat >> 1);
+                    ldsm4t(bh, st.fh(eb, sb));
+                    if constexpr (PE >= 3) ldsm4t(bl, st.fl(eb, sb));
+                    mma_p<PE>(G[2 * jp], Gx[2 * jp], ah, al, bh[0], bh[1], bl[0], bl[1]);
+                    mma_p<PE>(G[2 * jp + 1], Gx[2 * jp + 1], ah, al, bh[2], bh[3], bl[2], bl[3]);
+                }
+            }
+            __syncwarp();
+            V16P(1)
+            cur = nxt;
+            rn = rm;
+        }
+        if (curA >= 0) {
+            fin(G, Gx);
+            store_G(curA, G);
+        }
+    } else {
         for (int a = sub; a < 16; a += TW) {
             float G[NTS][4], Gx[NTS][4];
             zero(G); zero(Gx);
@@ -833,12 +943,14 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
 #pragma unroll
                         for (int e = 0; e < 4; ++e) g1k[m][e] = P[0][e];
                     }
-                    float vr_t[NVT][4];
-                    load_GW(lm, w2.C1V, vr_t);
+                    if constexpr (!ONE) {
+                        float vr_t[NVT][4];
+                        load_GW(lm, w2.C1V, vr_t);
 #pragma unroll
-                    for (int j = 0; j < NVT; ++j)
+                        for (int j = 0; j < NVT; ++j)
 #pragma unroll
-                        for (int e = 0; e < 4; ++e) sVraw[((m * NVT + j) * 4 + e) * 32 + lane] = vr_t[j][e];
+                            for (int e = 0; e < 4; ++e) sVraw[((m * NVT + j) * 4 + e) * 32 + lane] = vr_t[j][e];
+                    }
                     if (m == 2) k3_smat(pk, qk, sk);
                 } else if (K3P && l == 2) {
                     const int m = lm - 4;
@@ -886,7 +998,7 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
                             if (m3 == 6) k3g233_t(g2h, g2r, g2s, feat[FG + 1]);
                         }
                     }
-                    if (l == 1) {
+                    if (!ONE && l == 1) {
                         const int m = lm - 1;
                         float vr_t[NVT][4];
                         load_GW(lm, w2.C1V, vr_t);
@@ -915,7 +1027,7 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
                 load_PQ(l, A, P);
 #pragma unroll
                 for (int e = 0; e < 4; ++e) feat[CT + (l - 1)][e] += P[0][e] * P[1][e];
-                if (l == 1) {
+                if (!ONE && l == 1) {
                     const int m = lm - 1;
                     float vr_t[NVT][4], vx[NVT][4];
                     zero(vr_t); zero(vx);
@@ -943,7 +1055,7 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
         fdst[0] = F0; fdst[32] = F1a; fdst[64] = F1; fdst[96] = F1b;
         // softnormed vs -> FP16 dSend[16 + m CV + k], vr -> dVr
 #pragma unroll
-        for (int m = 0; m < 3; ++m) {
+        for (int m = 0; m < (ONE ? 0 : 3); ++m) {
             if constexpr (CV == 8) {
                 const float s00 = sVraw[((m * 2 + 0) * 4 + 0) * 32 + lane], s01 = sVraw[((m * 2 + 0) * 4 + 1) * 32 + lane];
                 const float s02 = sVraw[((m * 2 + 0) * 4 + 2) * 32 + lane], s03 = sVraw[((m * 2 + 0) * 4 + 3) * 32 + lane];
@@ -1048,6 +1160,7 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
         if (ia1 >= 0) Eml[ia1] = w.scale * e1;
     }
 
+    if constexpr (!ONE) {
     uint32_t hh[2][4], hl[2][4];
     frag<PD>(h1[0], h1[1], hh[0], hl[0]);
     frag<PD>(h1[2], h1[3], hh[1], hl[1]);
@@ -1077,6 +1190,7 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
         if (ia0 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia0 * SSTR + pc) = __float22half2_rn(make_float2(xm[j][0] + b0, xm[j][1] + b1));
         if (ia1 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia1 * SSTR + pc) = __float22half2_rn(make_float2(xm[j][2] + b0, xm[j][3] + b1));
     }
+    }  // !ONE
     V16P(4)
     if (!more) break;
     decode(r0n, cur);
@@ -1100,7 +1214,7 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
 #define LOUPT_K3_MINB 1
 #endif
 #endif
-template <int L, int S, int C0, int NW, int PE, int PD, int CV, int NB, int OPT = 0, int TW = 1>
+template <int L, int S, int C0, int NW, int PE, int PD, int CV, int NB, int OPT = 0, int TW = 1, bool ONE = false>
 __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k3(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v16 w2,
     const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ F, TcB2v16Bufs b, V16Il xl) {
@@ -1241,12 +1355,12 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
     uint32_t zbh[2][4], zbl[2][4];
     {
         float m0[4] = {0.0f, 0.0f, 0.0f, 0.0f}, m1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        if (ia0 >= 0) {
+        if (!ONE && ia0 >= 0) {
             const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dXmb + (size_t)ia0 * kCm + 2 * t4));
             const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dXmb + (size_t)ia0 * kCm + 8 + 2 * t4));
             m0[0] = a0.x; m0[1] = a0.y; m1[0] = a1.x; m1[1] = a1.y;
         }
-        if (ia1 >= 0) {
+        if (!ONE && ia1 >= 0) {
             const float2 a0 = __ldg(reinterpret_cast<const float2*>(b.dXmb + (size_t)ia1 * kCm + 2 * t4));
             const float2 a1 = __ldg(reinterpret_cast<const float2*>(b.dXmb + (size_t)ia1 * kCm + 8 + 2 * t4));
             m0[2] = a0.x; m0[3] = a0.y; m1[2] = a1.x; m1[3] = a1.y;
@@ -1303,6 +1417,15 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
         }
         float hb[4][4], hbx[4][4];
         zero(hb); zero(hbx);
+        if constexpr (ONE) {  // one layer: dE/dh1 = scale u1 (kt_v16_k1's Eml)
+            const float* u1 = w.u + zt * kH16;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const float ua = w.scale * __ldg(u1 + 8 * j + 2 * t4), ub = w.scale * __ldg(u1 + 8 * j + 2 * t4 + 1);
+                hb[j][0] = ua * sd[j][0]; hb[j][1] = ub * sd[j][1]; hb[j][2] = ua * sd[j][2]; hb[j][3] = ub * sd[j][3];
+            }
+            (void)hbSrc; (void)mh; (void)ml;
+        } else {
 #pragma unroll
         for (int j = 0; j < 4; ++j) mma_w<PD>(hb[j], hbx[j], mh, ml, ldw<PD>(w2.Wx, j * 32 + lane));
         fin(hb, hbx);
@@ -1310,6 +1433,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
         for (int j = 0; j < 4; ++j)
 #pragma unroll
             for (int e = 0; e < 4; ++e) hb[j][e] = (hb[j][e] + hbSrc[(j * 4 + e) * 32]) * sd[j][e];
+        }
         frag<PD>(hb[0], hb[1], zbh[0], zbl[0]);
         frag<PD>(hb[2], hb[3], zbh[1], zbl[1]);
     }
@@ -1434,7 +1558,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
             sdot1 += mult * (xb[j][2] * f10 * fa1 + xb[j][3] * f11 * fa1);
             xb[j][0] *= fa0; xb[j][1] *= fa0; xb[j][2] *= fa1; xb[j][3] *= fa1;
         }
-        if (2 * t4 < CV) {
+        if (!ONE && 2 * t4 < CV) {
 #pragma unroll
             for (int m = 0; m < 3; ++m) {
                 auto vsp = [&](int ia) {  // vs[m][2 t4 .. + 1] of atom ia, either layout
@@ -1628,7 +1752,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
 #pragma unroll
                         for (int j = 0; j < NTS; ++j) mma_w<PD>(gb[j], gbx[j], ah, al, ldw<PD>(w2.C1FT[l], pbT + j * 32));
                     }
-                    if (l == 1) {
+                    if (!ONE && l == 1) {
                         const int m = lm - 1;
                         float vb0[4] = {0.0f, 0.0f, 0.0f, 0.0f}, vb1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                         if constexpr (CV == 8) {
@@ -1685,7 +1809,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
                 frag<PD>(pqb[0], pqb[1], ah, al);
 #pragma unroll
                 for (int j = 0; j < CT; ++j) mma_w<PD>(Ab[j], Abx[j], ah, al, ldw<PD>(w.Wp[l], j * 32 + lane));
-                if (l == 1) {
+                if (!ONE && l == 1) {
                     const int m = lm - 1;
                     float vb0[4] = {0.0f, 0.0f, 0.0f, 0.0f}, vb1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                     if constexpr (CV == 8) {
@@ -1761,7 +1885,181 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
     //    (atoms sub, sub + TW, ... of the tile)
     if (lane < 8) reinterpret_cast<uint32_t*>(sZero)[lane] = 0u;
     __syncwarp();
-    {
+    // OPT & 2048 (CH): chunks of <= 16 edges, two a pass (see kt_v16_k1); lanes 0-15 hold chunk 2 p (atom A0), lanes
+    // 16-31 chunk 2 p + 1 (atom A1), each MMA row block q of a pass reads its own atom's adjoint rows
+    constexpr bool CH = (OPT & 2048) != 0;
+    static_assert(!CH || ((OPT & 2) != 0 && (OPT & 4) == 0), "k3 chunked edges: raw-record prefetch, prologue here");
+    if constexpr (CH) {
+        int n_a = 0, nch = 0;
+        if (lane < 16) {
+            n_a = my1 - my0;
+            nch = (lane % TW == sub) ? ((n_a + 15) >> 4) : 0;
+        }
+        int incl = nch;
+#pragma unroll
+        for (int d = 1; d < 16; d <<= 1) {
+            const int t = __shfl_up_sync(FULL, incl, d);
+            if (lane >= d) incl += t;
+        }
+        const int pre = incl - nch, total = __shfl_sync(FULL, incl, 15), npass = (total + 1) >> 1;
+        auto katom = [&](int k) { return __popc(__ballot_sync(FULL, lane < 16 && incl <= k)); };
+        auto crec = [&](int p, float4& v) {
+            const int k = 2 * p + (lane >> 4);
+            const int a0 = katom(2 * p), a1 = katom(2 * p + 1);
+            const int a = (lane < 16 ? a0 : a1) & 15;
+            const int q = k - __shfl_sync(FULL, pre, a);
+            const int ne_ = __shfl_sync(FULL, n_a, a) - 16 * q;
+            const int e = __shfl_sync(FULL, my0, a) + 16 * q + (lane & 15);
+            v = make_float4(1.0f, 0.0f, 0.0f, __uint_as_float(0xffffffffu));
+            rec(a, e, k < total && (lane & 15) < ne_, v);
+        };
+        crec(0, rn);
+        decode(rn, cur);
+        load_q(cur);
+        crec(1, rn);
+        for (int p = 0; p < npass; ++p) {
+            crec(p + 2, rm);
+            decode(rn, nxt);
+            load_q(nxt);
+            const int A0 = katom(2 * p), A1 = katom(2 * p + 1);
+            const bool two = 2 * p + 1 < total;
+            const int s = cur.s;
+            GeoTc geo;
+            float Y[16], phi[kMaxNB];
+#pragma unroll
+            for (int k = 0; k < 16; ++k) Y[k] = 0.0f;
+#pragma unroll
+            for (int k = 0; k < kMaxNB; ++k) phi[k] = 0.0f;
+            if (s >= 0) edge_geo_tc<L, NB>(cur.x, cur.y, cur.z, irc, w.warp, geo, Y, phi);
+            stage_edge_v16<L, S, C0, PE, NB>(st, lane, Y, phi, s, cur.q);
+            __syncwarp();
+            V16P(3)
+            const int nq = two ? 2 : 1;
+            for (int q = 0; q < nq; ++q) {
+                const int a = q == 0 ? A0 : A1;
+                float T1[2][4], T1x[2][4], T2[NTS][4], T2x[NTS][4];
+                zero(T1); zero(T1x); zero(T2); zero(T2x);
+                const int eb = 16 * q + r8 + 8 * (mat & 1);
+#pragma unroll
+                for (int ks = 0; ks < KSN; ++ks) {
+                    uint32_t ah[4], al[4];
+                    const int sb = 16 * ks + 8 * (mat >> 1);
+                    ldsm4(ah, st.fh(eb, sb));
+                    if constexpr (PE >= 2) ldsm4(al, st.fl(eb, sb));
+                    const int lm = r8 + 8 * (mat >> 1), sn = 16 * ks + 8 * (mat & 1);
+                    uint32_t bh[4], bl[4] = {0u, 0u, 0u, 0u};
+                    const __half* pH = lm < NLM ? (sGh + Sh::gofs(lm, a, sn)) : sZero;
+                    ldsm4(bh, pH);
+                    if constexpr (PE >= 3) {
+                        const __half* pL = lm < NLM ? (sGl + Sh::gofs(lm, a, sn)) : sZero;
+                        ldsm4(bl, pL);
+                    }
+                    mma_p<PE>(T1[0], T1x[0], ah, al, bh[0], bh[1], bl[0], bl[1]);
+                    mma_p<PE>(T1[1], T1x[1], ah, al, bh[2], bh[3], bl[2], bl[3]);
+                }
+                {
+                    uint32_t ah[4], al[4];
+                    const int lb = 8 * (mat >> 1);
+                    ldsm4(ah, st.yh(eb, lb));
+                    if constexpr (PE >= 2) ldsm4(al, st.yl(eb, lb));
+                    const int lm = r8 + 8 * (mat & 1);
+#pragma unroll
+                    for (int jp = 0; jp < NTS / 2; ++jp) {
+                        const int sn = 16 * jp + 8 * (mat >> 1);
+                        uint32_t bh[4], bl[4] = {0u, 0u, 0u, 0u};
+                        const __half* pH = lm < NLM ? (sGh + Sh::gofs(lm, a, sn)) : sZero;
+                        ldsm4t(bh, pH);
+                        if constexpr (PE >= 3) {
+                            const __half* pL = lm < NLM ? (sGl + Sh::gofs(lm, a, sn)) : sZero;
+                            ldsm4t(bl, pL);
+                        }
+                        mma_p<PE>(T2[2 * jp], T2x[2 * jp], ah, al, bh[0], bh[1], bl[0], bl[1]);
+                        mma_p<PE>(T2[2 * jp + 1], T2x[2 * jp + 1], ah, al, bh[2], bh[3], bl[2], bl[3]);
+                    }
+                }
+                fin(T1, T1x); fin(T2, T2x);
+                if (q == 0) __syncwarp();
+                const int q0 = 16 * q + g8, q1 = q0 + 8;
+#pragma unroll
+                for (int j = 0; j < 2; ++j) {
+                    const int c = 8 * j + 2 * t4;
+                    *reinterpret_cast<float2*>(sT + Sh::tofs(q0, c)) = make_float2(T1[j][0], T1[j][1]);
+                    *reinterpret_cast<float2*>(sT + Sh::tofs(q1, c)) = make_float2(T1[j][2], T1[j][3]);
+                }
+#pragma unroll
+                for (int j = 0; j < NTS; ++j) {
+                    const int c = 16 + 8 * j + 2 * t4;
+                    *reinterpret_cast<float2*>(sT + Sh::tofs(q0, c)) = make_float2(T2[j][0], T2[j][1]);
+                    *reinterpret_cast<float2*>(sT + Sh::tofs(q1, c)) = make_float2(T2[j][2], T2[j][3]);
+                }
+            }
+            __syncwarp();
+            V16P(4)
+            float fx = 0.0f, fy = 0.0f, fz = 0.0f;
+            if (s >= 0) {
+                const float* tr = sT + lane * TS;
+                const int sw_ = Sh::tsw(lane);
+                float gx, gy, gz, bs = 0.0f;
+                float tv[(NLM + 3) / 4 * 4];
+#pragma unroll
+                for (int q = 0; q < (NLM + 3) / 4; ++q) {
+                    const float4 v4 = *reinterpret_cast<const float4*>(tr + ((4 * q) ^ sw_));
+                    tv[4 * q] = v4.x; tv[4 * q + 1] = v4.y; tv[4 * q + 2] = v4.z; tv[4 * q + 3] = v4.w;
+                }
+                sh_contract<L>(geo.u, tv, gx, gy, gz);
+                const float sl = geo.u[0] * gx + geo.u[1] * gy + geo.u[2] * gz;
+                if constexpr (S > 0) {
+                    const int c2 = 16 + NB * s;
+#pragma unroll
+                    for (int q = 0; q < NB / 4; ++q) {
+                        const float4 v4 = *reinterpret_cast<const float4*>(tr + ((c2 + 4 * q) ^ sw_));
+                        bs += v4.x * geo.dphi[4 * q] + v4.y * geo.dphi[4 * q + 1] + v4.z * geo.dphi[4 * q + 2] + v4.w * geo.dphi[4 * q + 3];
+                    }
+                }
+#pragma unroll
+                for (int c = 0; c < C0; ++c) {
+                    const int cc2 = 16 + NB * (S + c);
+                    float dsum = 0.0f, psum = 0.0f;
+#pragma unroll
+                    for (int q = 0; q < NB / 4; ++q) {
+                        const float4 v4 = *reinterpret_cast<const float4*>(tr + ((cc2 + 4 * q) ^ sw_));
+                        dsum += v4.x * geo.dphi[4 * q] + v4.y * geo.dphi[4 * q + 1] + v4.z * geo.dphi[4 * q + 2] + v4.w * geo.dphi[4 * q + 3];
+                        psum += v4.x * phi[4 * q] + v4.y * phi[4 * q + 1] + v4.z * phi[4 * q + 2] + v4.w * phi[4 * q + 3];
+                    }
+                    bs += cur.q[c] * dsum;
+                    atomicAdd(b.dDs + (size_t)cur.j * C0 + c, psum);
+                }
+                const float cu = bs - geo.ir * sl;
+                fx = geo.ir * gx + cu * geo.u[0];
+                fy = geo.ir * gy + cu * geo.u[1];
+                fz = geo.ir * gz + cu * geo.u[2];
+                float* fj = F + 3 * cur.j;
+                atomicAdd(fj, fx); atomicAdd(fj + 1, fy); atomicAdd(fj + 2, fz);
+            }
+            {  // the receivers: each half warp's sum (one sum when both chunks are one atom's)
+#pragma unroll
+                for (int o = 8; o >= 1; o >>= 1) {
+                    fx += __shfl_xor_sync(FULL, fx, o);
+                    fy += __shfl_xor_sync(FULL, fy, o);
+                    fz += __shfl_xor_sync(FULL, fz, o);
+                }
+                const bool same = two && A0 == A1;
+                if (same) {
+                    fx += __shfl_xor_sync(FULL, fx, 16);
+                    fy += __shfl_xor_sync(FULL, fy, 16);
+                    fz += __shfl_xor_sync(FULL, fz, 16);
+                }
+                const int ia = __shfl_sync(FULL, myi, (lane < 16 ? A0 : A1) & 15);
+                if ((lane & 15) == 0 && (lane == 0 || (two && !same))) {
+                    atomicAdd(F + 3 * ia, -fx); atomicAdd(F + 3 * ia + 1, -fy); atomicAdd(F + 3 * ia + 2, -fz);
+                }
+            }
+            __syncwarp();
+            V16P(5)
+            cur = nxt;
+            rn = rm;
+        }
+    } else {
         if constexpr ((OPT & 2) != 0) {
             if constexpr ((OPT & 4) == 0) { prologue_a(); prologue_b(); }
         } else {

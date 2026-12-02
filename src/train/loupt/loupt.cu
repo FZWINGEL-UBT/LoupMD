@@ -2791,6 +2791,7 @@ static TcB2eFn tc_b2e_pick(int L, int S, int pe, int pd, int asmb, int nw) {
 }
 
 int g_v16_l2h = 0, g_v16_k3g = 0, g_v16_k3p = 0;  // see loupt_v16_go.cuh
+int g_v16_ch = 0, g_v16_one = 0;  // LOUPT_V16_CH / LOUPT_V16_ONE (bench; see loupt_v16_go.cuh)
 #include "loupt_v16_go.cuh"
 tc::V16Il g_v16_il0 = {nullptr, nullptr, nullptr}, g_v16_il1 = {nullptr, nullptr, nullptr}, g_v16_il2 = {nullptr, nullptr, nullptr};  // bench index lists (bits 24-26)
 #ifdef LOUPT_V16_SPLIT
@@ -3928,6 +3929,20 @@ static int run_bench(const Opts& o) {
         if (!pick4 && !pick2) {
             std::printf("v16: no engine for this shape (C 16, K2 8, H 32, Cm 16, H2 32, lmax 2, S 3, nb 4, Cv 4, --l0-c 0..2, no dipoles)\n");
         } else {
+            {  // LOUPT_V16_CH=1: chunked edges; LOUPT_V16_ONE=1 (implies CH): the one-layer pass, checked against this
+               // model with layer 2's head output u2 zeroed (layer 2 then adds nothing to E or F)
+                const char* ech = std::getenv("LOUPT_V16_CH");
+                const char* eone = std::getenv("LOUPT_V16_ONE");
+                g_v16_one = (eone && std::atoi(eone) != 0) ? 1 : 0;
+                g_v16_ch = (g_v16_one || (ech && std::atoi(ech) != 0)) ? 1 : 0;
+                if (g_v16_one) {
+                    std::vector<T> hz;
+                    m.p.down(hz, m.ntot);
+                    for (long k = 0; k < m.slots[m.iu2].n; ++k) hz[m.slots[m.iu2].off + k] = (T)0;
+                    m.p.up(hz);
+                }
+                if (g_v16_ch || g_v16_one) std::printf("v16 chunked edges %d, one layer %d (u2 zeroed)\n", g_v16_ch, g_v16_one);
+            }
             m.forward(); m.reverse_forces();
             std::vector<T> Fref, Eref, hp, hmu, histd, histd2;
             m.F.down(Fref, 3 * (size_t)N); m.Eg.down(Eref, 1);
