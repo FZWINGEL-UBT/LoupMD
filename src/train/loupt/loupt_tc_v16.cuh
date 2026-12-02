@@ -1207,7 +1207,8 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
                        // every point -2..-4% on the A100, deviation unchanged; fourth A100 job, 2 Dec), 1 elsewhere
                        // (sm_89 holds lmax 3 at 3 blocks by shared memory, and the cap cost its k3 +3..6%: v16_p40)
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
-#define LOUPT_K3_MINB 6
+#define LOUPT_K3_MINB 7  // was 6; 7 (and 8, the same times): k3 -10% again, u3r 9.04 -> 8.72 ns, one-layer rc 3.6
+                         // 3.99 -> 3.76, deviation unchanged (A100 80GB PCIe, 2 Dec night, results/20261202-205051)
 #elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1200
 #define LOUPT_K3_MINB 7  // sm_100 (B200): 151 -> 128 registers + 16 B stack, 6 -> 7 blocks an SM, k3 -10.6% (Modal B200, 2 Dec)
 #else
@@ -1253,6 +1254,13 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
     const Stg<L, SF, NB> st{sGl + Sh::G_H + sub * Sh::STG_H};
     __half* sZero = sGl + Sh::G_H + TW * Sh::STG_H;
     float* sT = reinterpret_cast<float*>(st.b);
+    // OPT & 4096 (SB): the L1 edges backward one edge a lane in FP32 (no staging, no MMAs): with G's 16 columns and k3
+    // reading only G's high halves (OPT & 32), dG's row lm goes to the row's own hi and lo slots as FP32 (512 B each:
+    // columns 0-7 / 8-15 of the tile's 16 atoms), written in place as the dense reverse finishes the row
+    constexpr bool SB = (OPT & 4096) != 0;
+    static_assert(!SB || ((OPT & 32) != 0 && FOLD && NTS == 2 && NB == 4 && 16 * Sh::SNP * 2 == 16 * 8 * 4),
+                  "k3 lane-per-edge backward: G high halves only, fold, 16 columns, NB 4");
+    auto sb_row = [&](int lm, int j) { return reinterpret_cast<float*>((j == 0 ? sGh : sGl) + lm * (16 * Sh::SNP)); };
     const int g8 = lane >> 2, t4 = lane & 3, mat = lane >> 3, r8 = lane & 7;
     const int zt = tz[tile];
     const int* ta = tatom + tile * 16;
@@ -1531,6 +1539,16 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
     // OPT & 64: the adjoint of G's row lm, gb (NTS n tiles of 8 sn), into sGh (/ sGl for PE 3) as the unfolded path stores it
     auto store_gb = [&](int lm, float (&gb)[NTS][4]) {
         __syncwarp();
+        if constexpr (SB) {  // FP32 rows for the lane-per-edge backward: columns 8 j' .. 8 j' + 7 of row lm in half j' of the
+                             // row's hi / lo slots (sGh / sGl), atom a's 8 at floats 8 a .. 8 a + 7 (see sb_row)
+#pragma unroll
+            for (int j = 0; j < NTS; ++j) {
+                float* rw = sb_row(lm, j) + 2 * t4;
+                *reinterpret_cast<float2*>(rw + 8 * g8) = make_float2(gb[j][0], gb[j][1]);
+                *reinterpret_cast<float2*>(rw + 8 * (g8 + 8)) = make_float2(gb[j][2], gb[j][3]);
+            }
+            return;
+        }
 #pragma unroll
         for (int j = 0; j < NTS; ++j) {
             const int sn = 8 * j + 2 * t4;
@@ -1889,7 +1907,105 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
     // 16-31 chunk 2 p + 1 (atom A1), each MMA row block q of a pass reads its own atom's adjoint rows
     constexpr bool CH = (OPT & 2048) != 0;
     static_assert(!CH || ((OPT & 2) != 0 && (OPT & 4) == 0), "k3 chunked edges: raw-record prefetch, prologue here");
-    if constexpr (CH) {
+    static_assert(!SB || ((OPT & 2) != 0 && (OPT & 4) == 0), "k3 lane-per-edge backward: raw-record prefetch, prologue here");
+    if constexpr (SB) {
+        // OPT & 4096 (SB): one edge a lane in FP32, the warp's atoms' edges packed 32 a pass (flat index f = 32 p + lane over
+        // atoms sub, sub + TW, ... in order); the receivers' sums by a segmented reduction over the lanes
+        int n_a = 0, ne = 0;
+        if (lane < 16) {
+            n_a = my1 - my0;
+            ne = (lane % TW == sub) ? n_a : 0;
+        }
+        int incl = ne;
+#pragma unroll
+        for (int d = 1; d < 16; d <<= 1) {
+            const int t = __shfl_up_sync(FULL, incl, d);
+            if (lane >= d) incl += t;
+        }
+        const int pre = incl - ne, total = __shfl_sync(FULL, incl, 15), npass = (total + 31) >> 5;
+        // flat edge f's atom: the number of atoms whose inclusive count is <= f (binary search on lanes 0-15); 16: none
+        auto frec = [&](int p, float4& v, int& af) {
+            const int f = 32 * p + lane;
+            int a = 0;
+#pragma unroll
+            for (int stp = 8; stp >= 1; stp >>= 1) {
+                const int iv = __shfl_sync(FULL, incl, a + stp - 1);
+                if (iv <= f) a += stp;
+            }
+            const bool live = f < total;
+            af = live ? a : 16;
+            const int e = __shfl_sync(FULL, my0, a & 15) + f - __shfl_sync(FULL, pre, a & 15);
+            v = make_float4(1.0f, 0.0f, 0.0f, __uint_as_float(0xffffffffu));
+            rec(a & 15, e, live, v);
+        };
+        int an = 16, am = 16, ac = 16;
+        frec(0, rn, ac);
+        decode(rn, cur);
+        load_q(cur);
+        frec(1, rn, an);
+        const int cq = NB * S;
+        for (int p = 0; p < npass; ++p) {
+            frec(p + 2, rm, am);
+            decode(rn, nxt);
+            load_q(nxt);
+            const int s = cur.s;
+            float fx = 0.0f, fy = 0.0f, fz = 0.0f;
+            if (s >= 0) {
+                // dE/dY_lm = sum_n phi_n (dG[lm][s n] + q dG[lm][C0 n]); dE/dPhi_c = sum_lm Y_lm dG[lm][c] for the sender's
+                // block (c = NB s + n) and the layer-0 block (c = NB S + n), from the FP32 rows of sb_row
+                GeoTc geo;
+                float Y[16], phi[kMaxNB];
+                edge_geo_tc<L, NB>(cur.x, cur.y, cur.z, irc, w.warp, geo, Y, phi);
+                const int cs = NB * s;
+                const float* rs = sb_row(0, cs >> 3) + 8 * ac + (cs & 7);
+                const float* rq = sb_row(0, cq >> 3) + 8 * ac + (cq & 7);
+                const float qv = C0 > 0 ? cur.q[0] : 0.0f;
+                float tv[16], ts[4] = {0.0f, 0.0f, 0.0f, 0.0f}, tq[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#pragma unroll
+                for (int lm = 0; lm < NLM; ++lm) {
+                    const float4 gs = *reinterpret_cast<const float4*>(rs + lm * (8 * Sh::SNP));
+                    float t = gs.x * phi[0] + gs.y * phi[1] + gs.z * phi[2] + gs.w * phi[3];
+                    ts[0] += Y[lm] * gs.x; ts[1] += Y[lm] * gs.y; ts[2] += Y[lm] * gs.z; ts[3] += Y[lm] * gs.w;
+                    if constexpr (C0 > 0) {
+                        const float4 gq = *reinterpret_cast<const float4*>(rq + lm * (8 * Sh::SNP));
+                        t += qv * (gq.x * phi[0] + gq.y * phi[1] + gq.z * phi[2] + gq.w * phi[3]);
+                        tq[0] += Y[lm] * gq.x; tq[1] += Y[lm] * gq.y; tq[2] += Y[lm] * gq.z; tq[3] += Y[lm] * gq.w;
+                    }
+                    tv[lm] = t;
+                }
+                float gx, gy, gz;
+                sh_contract<L>(geo.u, tv, gx, gy, gz);
+                const float sl = geo.u[0] * gx + geo.u[1] * gy + geo.u[2] * gz;
+                float bs = ts[0] * geo.dphi[0] + ts[1] * geo.dphi[1] + ts[2] * geo.dphi[2] + ts[3] * geo.dphi[3];
+                if constexpr (C0 > 0) {
+                    bs += qv * (tq[0] * geo.dphi[0] + tq[1] * geo.dphi[1] + tq[2] * geo.dphi[2] + tq[3] * geo.dphi[3]);
+                    atomicAdd(b.dDs + (size_t)cur.j * C0, tq[0] * phi[0] + tq[1] * phi[1] + tq[2] * phi[2] + tq[3] * phi[3]);
+                }
+                const float cu = bs - geo.ir * sl;
+                fx = geo.ir * gx + cu * geo.u[0];
+                fy = geo.ir * gy + cu * geo.u[1];
+                fz = geo.ir * gz + cu * geo.u[2];
+                float* fj = F + 3 * cur.j;
+                atomicAdd(fj, fx); atomicAdd(fj + 1, fy); atomicAdd(fj + 2, fz);
+            }
+            // the receivers: lanes of one atom are consecutive; segmented sums, then each segment's first lane
+#pragma unroll
+            for (int o = 1; o < 32; o <<= 1) {
+                const float x = __shfl_down_sync(FULL, fx, o), y = __shfl_down_sync(FULL, fy, o), z = __shfl_down_sync(FULL, fz, o);
+                const int oa = __shfl_down_sync(FULL, ac, o);
+                if (lane + o < 32 && oa == ac) { fx += x; fy += y; fz += z; }
+            }
+            const int pa = __shfl_up_sync(FULL, ac, 1);
+            const int ia = __shfl_sync(FULL, myi, ac & 15);
+            if (ac < 16 && (lane == 0 || pa != ac)) {
+                atomicAdd(F + 3 * ia, -fx); atomicAdd(F + 3 * ia + 1, -fy); atomicAdd(F + 3 * ia + 2, -fz);
+            }
+            cur = nxt;
+            rn = rm;
+            ac = an;
+            an = am;
+        }
+    } else if constexpr (CH) {
         int n_a = 0, nch = 0;
         if (lane < 16) {
             n_a = my1 - my0;
@@ -1924,6 +2040,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
             const int A0 = katom(2 * p), A1 = katom(2 * p + 1);
             const bool two = 2 * p + 1 < total;
             const int s = cur.s;
+            float fx = 0.0f, fy = 0.0f, fz = 0.0f;
             GeoTc geo;
             float Y[16], phi[kMaxNB];
 #pragma unroll
@@ -1995,7 +2112,6 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
             }
             __syncwarp();
             V16P(4)
-            float fx = 0.0f, fy = 0.0f, fz = 0.0f;
             if (s >= 0) {
                 const float* tr = sT + lane * TS;
                 const int sw_ = Sh::tsw(lane);

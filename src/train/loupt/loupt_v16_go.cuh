@@ -29,6 +29,8 @@ extern int g_v16_l2h, g_v16_k3g, g_v16_k3p;  // defined in loupt.cu
 // g_v16_ch (LOUPT_V16_CH=1): k1 / k3 in chunks of <= 16 edges, two a pass (OPT & 2048; the PD 3 fold instances 451 /
 // 483); g_v16_one (LOUPT_V16_ONE=1, with g_v16_ch): the one-layer pass, k0 + k1 + k3 + k0b with kt_v16_k1 / k3<ONE>
 extern int g_v16_ch, g_v16_one;
+// g_v16_sb (LOUPT_V16_SB=1, with g_v16_ch, PD 2): kt_v16_k3's edges backward one edge a lane in FP32 (OPT & 4096)
+extern int g_v16_sb;
 extern tc::V16Il g_v16_il0, g_v16_il1, g_v16_il2;  // lists 0 / 1 / 2 as index lists, when the bench made them
 constexpr int kV16Parts = 8;
 #ifdef LOUPT_V16_ALL
@@ -119,6 +121,14 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                             // product in kt_v16_k1 / k3; their packs uint4)
                             if ((g_v16_l2h & 1048576) && (opt & 32)) {
                                 if (g_v16_k3p == 2 && g_v16_k3g) { if constexpr (L == 3) { if (g_v16_k3g == 2) fn(std::integral_constant<int, 2019>{}, I2{}, I3{}, I3{}); else fn(std::integral_constant<int, 995>{}, I2{}, I3{}, I3{}); } }
+                                else if (g_v16_k3p == 2 && g_v16_sb) {  // + k3's lane-per-edge backward (NB 4 shapes)
+                                    if constexpr (NB == 4) {
+                                        if (g_v16_ch) fn(std::integral_constant<int, 483 | 2048 | 4096>{}, I2{}, I3{}, I3{});
+                                        else fn(std::integral_constant<int, 483 | 4096>{}, I2{}, I3{}, I3{});
+                                    } else {
+                                        fn(std::integral_constant<int, 483>{}, I2{}, I3{}, I3{});
+                                    }
+                                }
                                 else if (g_v16_k3p == 2 && g_v16_ch) fn(std::integral_constant<int, 483 | 2048>{}, I2{}, I3{}, I3{});
                                 else if (g_v16_k3p == 2) fn(std::integral_constant<int, 483>{}, I2{}, I3{}, I3{});
 #ifdef LOUPT_V16_ALL
@@ -157,7 +167,12 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                         }
                         if (g_v16_k3p == 2 && g_v16_ch && (opt & 32)) {  // chunked OPT 483 at PD 2 and the lower precisions
                             using I2531 = std::integral_constant<int, 483 | 2048>;
-                            if (prec == 4) fn(I2531{}, I2{}, I1{}, I1{});
+                            using I6627 = std::integral_constant<int, 483 | 2048 | 4096>;  // + k3's lane-per-edge backward
+                            if (g_v16_sb && (prec == 0 || prec == 2)) {  // prec 2: k1's edges at PE 2 (k3's are FP32)
+                                if constexpr (NB == 4) { if (prec == 2) fn(I6627{}, I2{}, I2{}, I2{}); else fn(I6627{}, I2{}, I3{}, I2{}); }
+                                else fn(I2531{}, I2{}, I3{}, I2{});
+                            }
+                            else if (prec == 4) fn(I2531{}, I2{}, I1{}, I1{});
                             else if (prec == 2) fn(I2531{}, I2{}, I2{}, I2{});
                             else if (prec == 3) fn(I2531{}, I2{}, I2{}, I1{});
                             else fn(I2531{}, I2{}, I3{}, I2{});

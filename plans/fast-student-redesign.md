@@ -2497,3 +2497,22 @@ k1 393, k3 588, 1,174 in all. At full issue that is 1.93 ns on the A100 and 1.04
 k3 runs 166 registers at 12 warps an SM (issue slots 47% busy), k1 118 registers (57%). So the route needs both more
 issue (fewer registers or more independent work a warp) and ~25% fewer instructions: the fused one-layer kernel,
 cheaper staging, and k0 / k0b folded into the tile kernels.
+
+**k3 at 7 blocks an SM on sm_80, and k3's lane-per-edge backward (2 Dec 2026 night).** `LOUPT_K3_MINB` on sm_80 is
+now 7 (8 gives the same times): k3 -10% again; u3r HI 9.04 -> 8.72 ns, one-layer rc 3.6 3.99 -> 3.76 (A100 80GB PCIe,
+`results/20261202-205051`), deviations unchanged. `LOUPT_V16_SB=1` (OPT 4096; NB 4 shapes with G's high halves and the
+fold; PD 2 and PD 3, with or without CH) replaces k3's edge backward MMA with per-lane FP32: store_gb writes dG's rows
+in FP32 into their own G slots (read before), and each lane takes one edge: dE/dY_lm = sum_n phi_n (dG[lm][s,n] +
+q dG[lm][C0,n]), dE/dphi from the same rows (18 float4 shared loads, ~150 FMAs an edge). Edges are packed flat, 32 a
+pass across the warp's 16 atoms (prefix sum, a binary search for each lane's atom, a segmented shuffle sum for the
+receivers' forces). Forces are identical to the MMA path at every variant (local sm_120 and A100). A100-SXM4 40GB,
+320K atoms (`results/20261202-211138`, two passes): one-layer rc 3.6 3.81 -> **3.43** (k3 1.91 -> 1.53), rc 3.3
+**3.18**; two-layer CH PD 2 rc 3.6 7.15, rc 3.3 6.94; **u3r HI (PD 3) 8.79 -> 8.42** (k3 2.66 -> 2.29, 4.83 meV/A
+unchanged); u3r PD 2 7.90 (12.3 meV/A). The chunked packing (16-edge chunks) gave k3 1.61 at rc 3.6; flat 1.53. ncu of
+the flat k3 (one layer, rc 3.3): 115M instructions (MMA path 188M at rc 3.6), 128 registers, 25% theoretical
+occupancy. With k1 at PE 2 (2:23766003) SB is 3.40 but deviates 18.7-20.7 meV/A: rejected. SB stays opt-in until the
+B200 and water (NB 8, no SB yet) are measured.
+
+Round ke-kf (SrTiO3 valid F, 1,500 epochs unless noted): two-layer rc / rc2 3.4 / 3.2 11.33, 3.3 / 3.2 **13.34** (inside
+the bar), 3.4 / 3.0 13.10 (600), 3.5 / 3.2 10.55 (600); one-layer lmax 2 rc 3.6 28.80, rc 4.2 19.72. So one layer stays
+outside the 15 bar up to rc 4.2; the B200 one-layer demo reports its accuracy, not the bar.

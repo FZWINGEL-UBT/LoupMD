@@ -2792,6 +2792,7 @@ static TcB2eFn tc_b2e_pick(int L, int S, int pe, int pd, int asmb, int nw) {
 
 int g_v16_l2h = 0, g_v16_k3g = 0, g_v16_k3p = 0;  // see loupt_v16_go.cuh
 int g_v16_ch = 0, g_v16_one = 0;  // LOUPT_V16_CH / LOUPT_V16_ONE (bench; see loupt_v16_go.cuh)
+int g_v16_sb = 0;                  // LOUPT_V16_SB (bench, with CH at PD 2)
 #include "loupt_v16_go.cuh"
 tc::V16Il g_v16_il0 = {nullptr, nullptr, nullptr}, g_v16_il1 = {nullptr, nullptr, nullptr}, g_v16_il2 = {nullptr, nullptr, nullptr};  // bench index lists (bits 24-26)
 #ifdef LOUPT_V16_SPLIT
@@ -3935,13 +3936,15 @@ static int run_bench(const Opts& o) {
                 const char* eone = std::getenv("LOUPT_V16_ONE");
                 g_v16_one = (eone && std::atoi(eone) != 0) ? 1 : 0;
                 g_v16_ch = (g_v16_one || (ech && std::atoi(ech) != 0)) ? 1 : 0;
+                const char* esb = std::getenv("LOUPT_V16_SB");  // with CH at PD 2: k3's lane-per-edge FP32 backward
+                g_v16_sb = (esb && std::atoi(esb) != 0) ? 1 : 0;
                 if (g_v16_one) {
                     std::vector<T> hz;
                     m.p.down(hz, m.ntot);
                     for (long k = 0; k < m.slots[m.iu2].n; ++k) hz[m.slots[m.iu2].off + k] = (T)0;
                     m.p.up(hz);
                 }
-                if (g_v16_ch || g_v16_one) std::printf("v16 chunked edges %d, one layer %d (u2 zeroed)\n", g_v16_ch, g_v16_one);
+                if (g_v16_ch || g_v16_one || g_v16_sb) std::printf("v16 chunked edges %d, one layer %d (u2 zeroed), lane-per-edge k3 %d\n", g_v16_ch, g_v16_one, g_v16_sb);
             }
             m.forward(); m.reverse_forces();
             std::vector<T> Fref, Eref, hp, hmu, histd, histd2;
