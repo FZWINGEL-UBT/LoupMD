@@ -2561,3 +2561,34 @@ fell to OPT 99, ran k1's two-layer form and skipped k2 / k2b, 3.5-6 eV/A off) an
 Without the compressed layer 0 the one-layer student loses most of its accuracy (51 -> 132 meV/A); the sub-ns shape is
 a speed demonstration only. Round kh also put the one-layer lmax 3 student inside the bar at rc 4.8 (11.87) and rc 4.6
 (13.48); rc 4.4 15.08. Two-layer 3.2 / 3.2 (kf8 again, no --ron2): 17.85.
+
+**A100 round 8 (2 Dec 2026 late; results 20261202-224749): one layer beats two inside the SrTiO3 bar.** PD2N, SB, two
+passes (identical to 0.01 ns). The one-layer pass has no k2 / k2b, so a wider cut-off on one layer costs less than the
+second layer did:
+
+| SrTiO3 student | A100 ns/atom-step (k0 / k1 / k3 / k0b) | valid F meV/A |
+|---|---|---|
+| one layer, lmax 2, rc 4.6 | **5.01** (0.47 / 1.64 / 2.35 / 0.53) | 15.30 (1,500 ep), 15.06 (3,000) |
+| one layer, lmax 2, rc 5.0 | 6.52 | 12.0 |
+| one layer, lmax 3, rc 4.4 | 6.08 | 15.08 (1,500) |
+| one layer, lmax 3, rc 4.6 | 6.59 | 13.48 (1,500) |
+| one layer, lmax 3, rc 4.8 | 7.64 | 11.87 (1,500) |
+| one layer, lmax 3, rc 5.0 | 8.50 | 10.14 (3,000) |
+| two layers u3r HI SB (lmax 2, rc 4.3) | 8.39 (round 7) | in the bar |
+| one layer, lmax 1, no K3, rc 3.3 (layer 0 / none) | 2.26 / 1.59 | 51.5 / 132 |
+
+The 5 ns point is one layer at lmax 2, rc 4.6, 0.06 meV/A above the bar; round ki trains it longer and at rc 4.7 / 4.8.
+k3 is the largest kernel in every one-layer shape (45-55%).
+
+**Literature pass 2 (2 Dec 2026 late; abstracts unless noted).** Still nothing published below ~10 ns/atom-step on one
+GPU. Closest design: DPA4C (arXiv 2608.19041, Aug 2026; partly read): one equivariant layer, 6 A, a quintic Hermite
+radial table shared across species with per-type-pair coefficients, one fused kernel (CSR edges by receiver, a warp an
+atom, messages in registers, backward recomputes messages, forces without atomics); Nano ~61 ns/atom-step on an H20 at
+OMat24 force MAE 140 meV/A. Its companion (2610.23643) names the single 6 A field as the medium-range accuracy limit,
+as our one-layer cut-off scan shows. For the student's accuracy at no inference cost: Hessian-vector-product
+distillation (2501.09009, ICLR 2025; truncated sparse Hessians 2609.20510), the teacher's per-atom energies as targets
+(2502.05379), teacher-labelled synthetic structures (2506.10956, SevenNet-Nano 2604.10887). For edges: smooth dynamic
+cut-offs to a target neighbour count (2601.21147, up to 2x on MACE / NequIP), FACTO (2611.03276: atom-side mixing,
+fused edge reductions, register accumulation with FP32 emulation). Tensor-product-free equivariance (Geodite
+2601.15492, NEMP 2508.16086) and learned TP skipping (BranchIP 2610.02013) target wider models than ours. GRACE / ACE
+Pareto truncation review: 2611.22444. Next to try: per-atom teacher energies and dynamic cut-offs in the trainer.
