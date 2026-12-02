@@ -2456,3 +2456,23 @@ weights (`--e-sched 1`: energy 1 -> 4000 up to the tail, forces 100; `2`: energy
 step schedule stays the default) and a richer learned radial (nb 12 with `--rad-rank`, the linear form of its per-pair
 radial MLP for 2-3 species). Its fingerprint chemistry equals a learned species table for per-system students (a
 learned map on independent fingerprints spans any table); it matters only for one model over many elements.
+Round es (600 epochs SrTiO3, 1,500 water; valid F): SrTiO3 base 7.83, `--e-sched 1` 8.28, `2` 8.73, nb 12 + rad-rank 4
+7.90; water (rc 4.2 / 3.2 / 2.6) base 32.84, `1` 32.91, `2` 33.50, nb 12 + rad-rank 8 32.49. No gain worth its cost:
+the defaults stay.
+
+**SrTiO3 cutoffs, round jb (600 epochs, valid F, r0 = rc):** rc / rc2 3.8 / 3.2 **8.96**, 3.6 / 3.2 9.76, 4.0 / 2.8
+11.11, 3.6 / 3.0 11.30, 3.6 / 2.8 13.49, 3.4 / 2.8 15.73 (over the bar). Layer 2's cutoff matters more than layer 1's:
+3.2 holds SrTiO3 near 9-10 down to rc 3.6.
+
+**B200 (Modal, sm_100, 148 SMs at 1,965 MHz: SMs x clock 1.91x the A100; `.tmp_o/modal_v16/results/20261202-192839`
+with ncu, `-195115`; $1.02 in all).** The A100 builds' kernels run 2.0x the A100, as latency-bound code should: the
+engine's issue rate scales with SMs and clock, not with the tensor cores. Two sm_100 changes (now the defaults,
+`__CUDA_ARCH__` 1000-1199): k3 at 7 blocks an SM (151 -> 128 registers + 16 B stack: k3 -10.6%) and k1 at 9 (110 -> 96
+registers: k1 -4% after k3's cap; `LOUPT_K1_LB`: an explicit second launch-bounds argument of 1 moved k1 to 192
+registers, +45%, so elsewhere the macro gives none). Bit 24 (k3's two warps a tile) off on the B200. ns/atom-step at
+320K: **u3r 4.23** (k0 0.14, k1 0.93, k2 0.69, k2b 1.00, k3 1.30, k0b 0.18), **water 4.2 / 3.2 4.23**; u3r at 878K
+4.05. sm_80 SASS of u3r's and water's k1 / k3 unchanged by the macros (md5 against 7b746fb's build). Owner, same night:
+try for **under 1 ns on the B200 with a one-layer model, as a demonstration** (it need not meet the bar). Today's
+one-layer cost there is k0 + k1 + k3 + k0b ~2.5 ns; the route is a short cutoff, lmax 2, no layer 0 and section 9's
+fused one-layer kernel (forward, head and reverse in one pass: no G store / reload, no second tile start, no layer-2
+sends); round kb screens one-layer SrTiO3 at rc 3.8-4.2 for the shape.

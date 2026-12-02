@@ -487,8 +487,19 @@ __device__ __forceinline__ void v16_tile_bar(int tib) {
 // run on the tile's first warp.
 // PK: write dSend in the packed layout (TcB2v16Bufs::pk; a template so that the old layout's instances keep their code:
 // a runtime pk cost lmax 3's k1 26% on the A100)
+// LOUPT_K1_MINB: minimum resident blocks of k1's NW 2 instances. 9 on sm_100 (B200: k1 110 -> 96 registers + 16 B stack,
+// 8 -> 9 blocks an SM, k1 -4% at 320K; Modal B200, 2 Dec 2026). Elsewhere unset: no second launch-bounds argument at all,
+// since an explicit 1 changed nvcc's allocation (k1 to 192 registers, +45% on the B200)
+#if !defined(LOUPT_K1_MINB) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1200
+#define LOUPT_K1_MINB 9
+#endif
+#ifdef LOUPT_K1_MINB
+#define LOUPT_K1_LB(NW) __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K1_MINB : 1)
+#else
+#define LOUPT_K1_LB(NW) __launch_bounds__(NW * 32)
+#endif
 template <int L, int S, int C0, int NW, int PE, int PD, int CV, int NB, int OPT = 0, int TW = 1, bool PK = false>
-__global__ void __launch_bounds__(NW * 32) kt_v16_k1(
+__global__ void LOUPT_K1_LB(NW) kt_v16_k1(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v16 w2,
     const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ Eml, TcB2v16Bufs b, V16Il xl) {
     constexpr int SF = S + C0;
@@ -1083,6 +1094,8 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
                        // (sm_89 holds lmax 3 at 3 blocks by shared memory, and the cap cost its k3 +3..6%: v16_p40)
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
 #define LOUPT_K3_MINB 6
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1200
+#define LOUPT_K3_MINB 7  // sm_100 (B200): 151 -> 128 registers + 16 B stack, 6 -> 7 blocks an SM, k3 -10.6% (Modal B200, 2 Dec)
 #else
 #define LOUPT_K3_MINB 1
 #endif
