@@ -2267,3 +2267,18 @@ and dphi filters, twice the FMAs) and, through the edge stage, to k1 / k3. B2-VT
 b_e m_j^T is the MMA-native layer 2 in form, but its backward needs j's whole dM (448 values, ~900 B an edge) where
 B2-V's depthwise radial weights reduce j's seed to 44 halves (88 B): B2-V with tensor-core filters is the route, not
 B2-VT (whose old engine never got under 28 ns).
+**Measured: rejected (Modal A100-SXM4-40GB, `.tmp_o/modal_v16/results/20261202-165840`, $0.12, both orders within
+0.1%).** Forces identical to production; ns/atom-step at 320K:
+
+| model | production | + k2t (bit 27) | + k2bt (bit 28) | both |
+| --- | ---: | ---: | ---: | ---: |
+| u3r | 9.94 (k2 1.73, k2b 2.42) | 9.99 (k2 1.78) | 11.33 (k2b 3.81) | 11.38 |
+| ks1 | 11.19 (k2 1.96, k2b 2.77) | 11.23 (k2 2.00) | 12.50 (k2b 4.07) | 12.54 |
+
+k2t is 3% slower than k2h: removing 32 of ~60 FMAs a lane and edge saved nothing, so k2h is not issue-bound on its
+filters. Its time is the gathers of j's rows and the per-atom chain (records -> rows -> sums -> head). k2bt is 58% slower:
+one atom a warp round, with lanes staging one edge each, leaves half the warp idle on ~16-edge rows, and it doubles the
+rounds; k2bp's two atoms a warp were worth more than its filter FMAs. **Layer 2's cost is latency and gathers, not
+arithmetic: tensor cores do not help it.** What could: fewer bytes gathered per edge (j's receive row is 88 B of FP16:
+an 8-bit or shared-exponent form), or more independent gathers in flight per warp (k2h's PL already prefetches records).
+The engine's next item moves to layer 1's edge stage (~2.0 ns of the 5.0 in k1 + k3).
