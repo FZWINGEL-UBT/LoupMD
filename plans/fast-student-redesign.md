@@ -2516,3 +2516,21 @@ B200 and water (NB 8, no SB yet) are measured.
 Round ke-kf (SrTiO3 valid F, 1,500 epochs unless noted): two-layer rc / rc2 3.4 / 3.2 11.33, 3.3 / 3.2 **13.34** (inside
 the bar), 3.4 / 3.0 13.10 (600), 3.5 / 3.2 10.55 (600); one-layer lmax 2 rc 3.6 28.80, rc 4.2 19.72. So one layer stays
 outside the 15 bar up to rc 4.2; the B200 one-layer demo reports its accuracy, not the bar.
+
+**Fused one-layer kernel rejected; register caps; B200 measurement (2 Dec 2026 night).** `kt_v16_k13` (k1's body then
+k3's on the same tile, G kept in shared memory; patch in `.tmp_o/v16/fused_k13.patch`, not committed): forces
+identical, but k1 + k3 2.69 ns against 2.55 separately (A100-SXM4, rc 3.3, `results/20261202-213457`). ncu: DRAM 23%
+busy, so the intermediates' round trip (~1.3 KB an atom) never cost much; the fused kernel runs k1's half at k3's 128
+registers (25% occupancy) and spills 200-380 B. Turning the kernels into device functions also changed the SASS of
+1,170 of 1,278 k1 / k3 instances (one-layer +1%), so the refactor was reverted with it. Register caps on the A100
+(`results/20261202-220336`, one layer rc 3.3, SB): k3 MINB 10 / 12 +0.21 / +0.31 ns, k1 MINB 8 / 10 / 12 +0.02 / +0.04 /
++0.10; the defaults stay. Bit 24 off (PD 2 = 2:6857715) gains on the A100 too: k0b 0.36 -> 0.28, one layer rc 3.3 **3.10**.
+
+B200 (`results/20261202-221240`, $0.47): one layer rc 3.3 SB **1.49 ns** (k0 0.105, k1 0.595, k3 0.634, k0b 0.141;
+MMA backward 1.69), rc 3.6 1.61; two-layer u3r **4.21 -> 3.88** with SB (k3 1.29 -> 0.97), two-layer rc 3.3 / 3.2 SB
+3.27. B200 / A100 2.08 for the one-layer pass, k3 (FP32) 2.29. k3 MINB 8 on sm_100: the same. The <1 ns demonstration
+needs a third less: k1's edge loop is next (k1 and k3 now equal).
+
+Round kf-kg (SrTiO3 valid F, 1,500 epochs): **one layer at rc 5.0 12.02 (inside the bar)**, rc 4.6 15.30, rc 3.3 34.88
+(the B200 demonstration's shape), lmax 3 rc 4.2 18.22; two layers rc / rc2 3.4 / 3.0 13.14, 3.3 / 3.0 15.28, 3.2 / 3.0
+19.41, 3.3 / 2.8 17.48. Round kg maps the one-layer frontier at rc 4.4-5.5, lmax 3, r0 3.6-4.2 and 3,000 epochs.
