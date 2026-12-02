@@ -151,6 +151,11 @@ struct Opts {
     std::string r16only;  // --r16-only name,name,...: --round16 rounds only these slots (which matrix is sensitive)
     std::string load;     // --load PATH: load a .loupt checkpoint before evaluating / training
     std::string k3g;      // --k3g "l1l2l3:K,...": generic Gaunt triple products (trainer only)
+    int opt = 0;          // --opt soap (0, default) | muon (1) | soapmuon (2, SOAP's update orthogonalised) | kron (3,
+                          // PSGD-Kron): the optimizer of the matrices (the rest: cautious Adam)
+    double kron_plr = 0.1;  // --kron-plr: PSGD-Kron's preconditioner step
+    double muon_b = 0.95; // --muon-b: Muon's momentum (Nesterov)
+    int polish = 0, polish_m = 20;  // --polish N: N full-batch L-BFGS iterations after the run (memory --polish-m)
 };
 
 // ============================================================================================ dataset
@@ -336,6 +341,271 @@ __global__ void k_gather_frames(BatchSeg bs, const T* Eref, const T* Sref, const
 }
 
 // ============================================================================================ model
+// --opt muon (Jordan et al. 2024; Moonlight's scale 0.2 sqrt(max(rows, cols)), so that Adam's learning rates carry
+// over): Nesterov momentum of the clipped gradient, normalised, five quintic Newton-Schulz steps (3.4445, -4.7750,
+// 2.0315) towards the nearest semi-orthogonal matrix, decoupled weight decay, the weights' EMA as elsewhere. One CTA per
+// matrix, oriented m <= n (element (i, j) at i xi + j xj); X, Y [m n], A, B [m m] in the workspace.
+struct MuonMat { int param, m, n; long xi, xj, X, Y, A, B; };
+// --opt kron (PSGD-Kron, see Opts::opt): one CTA of 256 threads per matrix, everything in the global workspace
+struct KronMat { int param, m, n; long xi, xj, Ql, Qr, G, A, B, P, T1, T2, T3; };
+__device__ __forceinline__ unsigned long long kr_mix(unsigned long long z) {
+    z += 0x9e3779b97f4a7c15ULL;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+template <typename T>
+__device__ T kr_normal(unsigned long long key) {
+    const unsigned long long h1 = kr_mix(key), h2 = kr_mix(h1 ^ 0x5851f42d4c957f2dULL);
+    const double u1 = ((double)(h1 >> 11) + 0.5) * (1.0 / 9007199254740992.0);
+    const double u2 = ((double)(h2 >> 11) + 0.5) * (1.0 / 9007199254740992.0);
+    return (T)(sqrt(-2.0 * log(u1)) * cos(6.283185307179586 * u2));
+}
+template <typename T>  // C[R x N] = sum_k A(r, k) B(k, c), A(r, k) at A[r ar + k ak], B(k, c) at B[k bk + c bc]; C apart
+__device__ void kr_mm(T* C, int R, int N, int K, const T* A, long ar, long ak, const T* B, long bk, long bc) {
+    for (int t = threadIdx.x; t < R * N; t += blockDim.x) {
+        const int r = t / N, c = t % N;
+        T s = (T)0;
+        for (int k = 0; k < K; ++k) s += A[r * ar + k * ak] * B[k * bk + c * bc];
+        C[t] = s;
+    }
+    __syncthreads();
+}
+template <typename T>
+__device__ T kr_bsum(T v, T* red) {
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    __syncthreads();
+    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = v;
+    __syncthreads();
+    T r = (T)0;
+    for (int w = 0; w < 8; ++w) r += red[w];
+    __syncthreads();
+    return r;
+}
+template <typename T>
+__device__ T kr_bmax(T v, T* red) {
+    for (int o = 16; o > 0; o >>= 1) { const T w = __shfl_xor_sync(0xffffffffu, v, o); v = w > v ? w : v; }
+    __syncthreads();
+    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = v;
+    __syncthreads();
+    T r = red[0];
+    for (int w = 1; w < 8; ++w) r = red[w] > r ? red[w] : r;
+    __syncthreads();
+    return r;
+}
+// Q -= plr triu(T1 - T2) Q / lb(T1 + T2) (d x d, d <= 256); T1, T2 overwritten, T3 scratch
+template <typename T>
+__device__ void kr_qupd(T* Q, T* T1, T* T2, T* T3, int d, T plr, T* red, T* sx, T* sy, int* si) {
+    T mx = (T)0;
+    for (int t = threadIdx.x; t < d * d; t += blockDim.x) {
+        const T a = T1[t], b = T2[t];
+        T1[t] = a - b;
+        T2[t] = a + b;
+        const T ab = a + b < (T)0 ? -(a + b) : a + b;
+        mx = ab > mx ? ab : mx;
+    }
+    const T nrm = kr_bmax(mx, red);
+    if (!(nrm > (T)0)) return;
+    if (threadIdx.x < d) {  // column norms of T2 / nrm
+        T s = (T)0;
+        for (int i = 0; i < d; ++i) { const T v = T2[i * d + threadIdx.x] / nrm; s += v * v; }
+        sx[threadIdx.x] = s;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        int b = 0;
+        for (int j = 1; j < d; ++j) if (sx[j] > sx[b]) b = j;
+        *si = b;
+    }
+    __syncthreads();
+    const int ib = *si;
+    if (threadIdx.x < d) {  // x = (column ib)^T A
+        T s = (T)0;
+        for (int i = 0; i < d; ++i) s += (T2[i * d + ib] / nrm) * (T2[i * d + threadIdx.x] / nrm);
+        sy[threadIdx.x] = s;
+    }
+    __syncthreads();
+    const T xn = sqrt(kr_bsum(threadIdx.x < d ? sy[threadIdx.x] * sy[threadIdx.x] : (T)0, red));
+    T yk = (T)0;
+    if (threadIdx.x < d && xn > (T)0) {
+        for (int j = 0; j < d; ++j) yk += sy[j] * T2[threadIdx.x * d + j] / nrm;
+        yk /= xn;
+    }
+    const T lb = sqrt(kr_bsum(yk * yk, red)) * nrm;
+    const T f = plr / (lb > (T)1e-30 ? lb : (T)1e-30);
+    for (int t = threadIdx.x; t < d * d; t += blockDim.x) {
+        const int r = t / d, c = t % d;
+        T s = (T)0;
+        for (int k = r; k < d; ++k) s += T1[r * d + k] * Q[k * d + c];
+        T3[t] = f * s;
+    }
+    __syncthreads();
+    for (int t = threadIdx.x; t < d * d; t += blockDim.x) Q[t] -= T3[t];
+    __syncthreads();
+}
+template <typename T>
+__global__ void __launch_bounds__(256) k_kron(const lrsk_opt::PDesc<T>* __restrict__ d, const KronMat* __restrict__ mats,
+                                             const T* __restrict__ sc, T* __restrict__ ws, double lr, double wd, double b1,
+                                             double inv_bc1, double plr, int do_upd, int init, unsigned long long seed) {
+    __shared__ T red[8], sx[256], sy[256];
+    __shared__ int si;
+    const KronMat mt = mats[blockIdx.x];
+    const lrsk_opt::PDesc<T> q = d[mt.param];
+    const int m = mt.m, n = mt.n, mn = m * n;
+    T* Ql = ws + mt.Ql;
+    T* Qr = ws + mt.Qr;
+    T* G = ws + mt.G;
+    T* A = ws + mt.A;
+    T* B = ws + mt.B;
+    T* P = ws + mt.P;
+    T* T1 = ws + mt.T1;
+    T* T2 = ws + mt.T2;
+    T* T3 = ws + mt.T3;
+    const T coef = sc[0], bb = (T)b1, ibc = (T)inv_bc1;
+    T s4 = (T)0;
+    for (int t = threadIdx.x; t < mn; t += blockDim.x) {
+        const int i = t / n, j = t % n;
+        const long e = (long)i * mt.xi + (long)j * mt.xj;
+        const T g = q.g[e] * coef;
+        const T mo = bb * q.m[e] + ((T)1 - bb) * g;
+        q.m[e] = mo;
+        const T gg = mo * ibc;
+        G[t] = gg;
+        s4 += gg * gg * gg * gg;
+    }
+    __syncthreads();
+    if (init) {
+        const T mean4 = kr_bsum(s4, red) / (T)mn;
+        const T qs = mean4 > (T)0 ? (T)pow((double)mean4, -1.0 / 16.0) : (T)1;
+        for (int t = threadIdx.x; t < m * m; t += blockDim.x) Ql[t] = (t / m == t % m) ? qs : (T)0;
+        for (int t = threadIdx.x; t < n * n; t += blockDim.x) Qr[t] = (t / n == t % n) ? qs : (T)0;
+        __syncthreads();
+    }
+    if (do_upd) {
+        kr_mm<T>(P, m, n, m, Ql, m, 1, G, n, 1);  // P = Ql G
+        kr_mm<T>(A, m, n, n, P, n, 1, Qr, 1, n);  // A = P Qr^T
+        const unsigned long long key0 = kr_mix(seed ^ (0x632be59bd9b4e019ULL * (unsigned long long)(blockIdx.x + 1)));
+        for (int t = threadIdx.x; t < mn; t += blockDim.x) B[t] = kr_normal<T>(key0 + (unsigned long long)t);
+        __syncthreads();
+        for (int j = threadIdx.x; j < n; j += blockDim.x)  // B <- Ql^-T B (Ql^T lower triangular: rows top down)
+            for (int i = 0; i < m; ++i) {
+                T v = B[i * n + j];
+                for (int k = 0; k < i; ++k) v -= Ql[k * m + i] * B[k * n + j];
+                B[i * n + j] = v / Ql[i * m + i];
+            }
+        __syncthreads();
+        for (int i = threadIdx.x; i < m; i += blockDim.x)  // B <- B Qr^-1 (Qr upper triangular: columns left to right)
+            for (int j = 0; j < n; ++j) {
+                T v = B[i * n + j];
+                for (int k = 0; k < j; ++k) v -= B[i * n + k] * Qr[k * n + j];
+                B[i * n + j] = v / Qr[j * n + j];
+            }
+        __syncthreads();
+        kr_mm<T>(T1, m, m, n, A, n, 1, A, 1, n);  // A A^T
+        kr_mm<T>(T2, m, m, n, B, n, 1, B, 1, n);  // B B^T
+        kr_qupd<T>(Ql, T1, T2, T3, m, (T)plr, red, sx, sy, &si);
+        kr_mm<T>(T1, n, n, m, A, 1, n, A, n, 1);  // A^T A
+        kr_mm<T>(T2, n, n, m, B, 1, n, B, n, 1);  // B^T B
+        kr_qupd<T>(Qr, T1, T2, T3, n, (T)plr, red, sx, sy, &si);
+    }
+    kr_mm<T>(P, m, n, m, Ql, m, 1, G, n, 1);  // Ql G
+    kr_mm<T>(A, m, n, m, Ql, 1, m, P, n, 1);  // Ql^T Ql G
+    kr_mm<T>(P, m, n, n, A, n, 1, Qr, 1, n);  // ... Qr^T
+    kr_mm<T>(A, m, n, n, P, n, 1, Qr, n, 1);  // ... Qr
+    T ss = (T)0;
+    for (int t = threadIdx.x; t < mn; t += blockDim.x) ss += A[t] * A[t];
+    const T rms = sqrt(kr_bsum(ss, red) / (T)mn);
+    const T clipf = rms > (T)1.1 ? (T)1.1 / rms : (T)1;
+    const T step = (T)lr * clipf;
+    const T dec = wd > 0.0 ? (T)(1.0 - lr * wd) : (T)1;
+    const T omd = sc[3];
+    for (int t = threadIdx.x; t < mn; t += blockDim.x) {
+        const int i = t / n, j = t % n;
+        const long e = (long)i * mt.xi + (long)j * mt.xj;
+        const T pn = q.p[e] * dec - step * A[t];
+        q.p[e] = pn;
+        if (q.ema) q.ema[e] -= omd * (q.ema[e] - pn);
+    }
+}
+template <typename T>
+__global__ void k_axpy1(long n, const T* __restrict__ x, T* __restrict__ y) {  // y += x
+    const long t = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t < n) y[t] += x[t];
+}
+template <typename T>
+__global__ void __launch_bounds__(256) k_muon(const lrsk_opt::PDesc<T>* __restrict__ d, const MuonMat* __restrict__ mats,
+                                             const T* __restrict__ sc, T* __restrict__ ws, double lr, double wd, double beta,
+                                             int from_dir) {
+    __shared__ double red[8];
+    const MuonMat mt = mats[blockIdx.x];
+    const lrsk_opt::PDesc<T> q = d[mt.param];
+    const int tid = threadIdx.x, m = mt.m, n = mt.n, mn = m * n;
+    T* X = ws + mt.X;
+    T* Y = ws + mt.Y;
+    T* A = ws + mt.A;
+    T* B = ws + mt.B;
+    const T coef = sc[0], b = (T)beta;
+    double acc = 0.0;
+    for (int t = tid; t < mn; t += 256) {
+        const int i = t / n, j = t % n;
+        const long e = (long)i * mt.xi + (long)j * mt.xj;
+        T u;
+        if (from_dir) {  // --opt soapmuon: SOAP's update (its prep did the weight decay and the momentum)
+            u = q.dir[e];
+        } else {
+            const T g = q.g[e] * coef;
+            const T mo = b * q.m[e] + g;
+            q.m[e] = mo;
+            u = g + b * mo;
+        }
+        X[t] = u;
+        acc += (double)u * (double)u;
+    }
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    if ((tid & 31) == 0) red[tid >> 5] = acc;
+    __syncthreads();
+    double tot = 0.0;
+    for (int w = 0; w < 8; ++w) tot += red[w];
+    const T inv = (T)(1.0 / (sqrt(tot) + 1e-7));
+    for (int t = tid; t < mn; t += 256) X[t] *= inv;
+    __syncthreads();
+    const T ca = (T)3.4445, cb = (T)-4.7750, cc = (T)2.0315;
+    for (int it = 0; it < 5; ++it) {
+        for (int t = tid; t < m * m; t += 256) {  // A = X X^T
+            const int i = t / m, j = t % m;
+            T s = (T)0;
+            for (int k = 0; k < n; ++k) s += X[i * n + k] * X[j * n + k];
+            A[t] = s;
+        }
+        __syncthreads();
+        for (int t = tid; t < m * m; t += 256) {  // B = cb A + cc A A
+            const int i = t / m, j = t % m;
+            T s = (T)0;
+            for (int k = 0; k < m; ++k) s += A[i * m + k] * A[k * m + j];
+            B[t] = cb * A[t] + cc * s;
+        }
+        __syncthreads();
+        for (int t = tid; t < mn; t += 256) {  // Y = ca X + B X
+            const int i = t / n, j = t % n;
+            T s = (T)0;
+            for (int k = 0; k < m; ++k) s += B[i * m + k] * X[k * n + j];
+            Y[t] = ca * X[t] + s;
+        }
+        __syncthreads();
+        T* tmp = X; X = Y; Y = tmp;
+    }
+    const T step = (T)(lr * 0.2 * sqrt((double)(m > n ? m : n)));
+    const T dec = (wd > 0.0 && !from_dir) ? (T)(1.0 - lr * wd) : (T)1;
+    const T omd = sc[3];
+    for (int t = tid; t < mn; t += 256) {
+        const int i = t / n, j = t % n;
+        const long e = (long)i * mt.xi + (long)j * mt.xj;
+        const T pn = q.p[e] * dec - step * X[t];
+        q.p[e] = pn;
+        if (q.ema) q.ema[e] -= omd * (q.ema[e] - pn);
+    }
+}
+
 template <typename T>
 struct Model {
     Opts o;
@@ -372,6 +642,13 @@ struct Model {
     Buf<lrsk_opt::PDesc<T>> pdesc;
     Buf<int> soap_pids, adam_pids;
     int n_soap = 0, n_adam = 0;
+    Buf<MuonMat> d_muon;
+    Buf<T> muon_ws;
+    int n_muon = 0;
+    Buf<KronMat> d_kron;
+    Buf<T> kron_ws;
+    int n_kron = 0;
+    std::mt19937_64 kron_rng{20261202};
     std::vector<lrsk_opt::SoapMat> mats;
     Buf<lrsk_opt::SoapMat> d_mats;
     Buf<int2> units, eunits;
@@ -1473,17 +1750,52 @@ struct Model {
         std::vector<int2> hu, he;
         long ws = 0;
         auto al16 = [](long x) { return (x + 15L) & ~15L; };
+        std::vector<MuonMat> mu;
+        long mws = 0;
+        std::vector<KronMat> kr;
+        long kws = 0;
         for (size_t i = 0; i < slots.size(); ++i) {
             const Slot& s = slots[i];
             lrsk_opt::PDesc<T> d{};
             d.p = p.p + s.off; d.g = g.p + s.off; d.ema = ema.p + s.off; d.m = mm.p + s.off; d.v = vv.p + s.off;
             d.vmax = vmax.p + s.off; d.dir = dir.p + s.off; d.n = s.n; d.is_soap = s.soap; d.is_ro = 0;
             pd[i] = d;
-            if (s.soap) {
+            if (s.soap && (o.opt == 1 || o.opt == 2)) {
+                MuonMat mt{};
+                mt.param = (int)i;
+                if (s.rows <= s.cols) { mt.m = s.rows; mt.n = s.cols; mt.xi = s.cols; mt.xj = 1; }
+                else { mt.m = s.cols; mt.n = s.rows; mt.xi = 1; mt.xj = s.cols; }
+                const long mn = (long)mt.m * mt.n, mm2 = (long)mt.m * mt.m;
+                mt.X = mws; mws = al16(mws + mn);
+                mt.Y = mws; mws = al16(mws + mn);
+                mt.A = mws; mws = al16(mws + mm2);
+                mt.B = mws; mws = al16(mws + mm2);
+                mu.push_back(mt);
+            }
+            if (s.soap && o.opt == 3) {
+                KronMat mt{};
+                mt.param = (int)i;
+                if (s.rows <= s.cols) { mt.m = s.rows; mt.n = s.cols; mt.xi = s.cols; mt.xj = 1; }
+                else { mt.m = s.cols; mt.n = s.rows; mt.xi = 1; mt.xj = s.cols; }
+                if (mt.n > 256) die("--opt kron: matrices up to 256 on a side");
+                const long mn = (long)mt.m * mt.n, nn = (long)mt.n * mt.n;
+                mt.Ql = kws; kws = al16(kws + (long)mt.m * mt.m);
+                mt.Qr = kws; kws = al16(kws + nn);
+                mt.G = kws; kws = al16(kws + mn);
+                mt.A = kws; kws = al16(kws + mn);
+                mt.B = kws; kws = al16(kws + mn);
+                mt.P = kws; kws = al16(kws + mn);
+                mt.T1 = kws; kws = al16(kws + nn);
+                mt.T2 = kws; kws = al16(kws + nn);
+                mt.T3 = kws; kws = al16(kws + nn);
+                kr.push_back(mt);
+            } else if (s.soap && o.opt == 1) {
+            } else if (s.soap) {
                 sp.push_back((int)i);
                 lrsk_opt::SoapMat mt{};
                 mt.param = (int)i;
                 mt.off = 0;
+                mt.to_dir = o.opt == 2 ? 1 : 0;
                 if (s.rows <= s.cols) { mt.m = s.rows; mt.n = s.cols; mt.xi = s.cols; mt.xj = 1; }
                 else { mt.m = s.cols; mt.n = s.rows; mt.xi = 1; mt.xj = s.cols; }
                 mt.pm = (soap_max_dim == 0 || mt.m <= soap_max_dim) ? 1 : 0;
@@ -1517,6 +1829,30 @@ struct Model {
             }
         }
         pdesc.up(pd);
+        n_muon = (int)mu.size();
+        if (n_muon) {
+            d_muon.up(mu);
+            muon_ws.alloc(mws);
+            muon_ws.zero(mws, st);
+            int mmax = 0;
+            for (const auto& q : mu) mmax = std::max(mmax, q.m);
+            if (o.opt == 2)
+                std::printf("--opt soapmuon: %d matrices (smaller side up to %d), SOAP's update orthogonalised; the other parameters cautious Adam\n",
+                            n_muon, mmax);
+            else
+                std::printf("--opt muon: %d matrices (smaller side up to %d), momentum %.3f; the other parameters cautious Adam\n",
+                            n_muon, mmax, o.muon_b);
+        }
+        n_kron = (int)kr.size();
+        if (n_kron) {
+            d_kron.up(kr);
+            kron_ws.alloc(kws);
+            kron_ws.zero(kws, st);
+            int nmax = 0;
+            for (const auto& q : kr) nmax = std::max(nmax, q.n);
+            std::printf("--opt kron: %d matrices (larger side up to %d), preconditioner step %.3g; the other parameters cautious Adam\n",
+                        n_kron, nmax, o.kron_plr);
+        }
         n_soap = (int)sp.size(); n_adam = (int)ap.size();
         soap_pids.up(sp); adam_pids.up(ap);
         if (!mats.empty()) d_mats.up(mats);
@@ -1581,6 +1917,15 @@ struct Model {
                 }
                 lrsk_opt::k_soap_ap<T><<<n_units, 256, smem, st>>>(d_mats.p, units.p, pdesc.p, opt_sc.p, soap_ws.p, lr, soap_b2, 1e-8);
             }
+        }
+        if (n_muon > 0)
+            k_muon<T><<<n_muon, 256, 0, st>>>(pdesc.p, d_muon.p, opt_sc.p, muon_ws.p, lr, wd, o.muon_b, o.opt == 2 ? 1 : 0);
+        if (n_kron > 0) {
+            const double prob = step <= 500 ? 1.0 : std::max(0.03, std::exp(-0.001 * (step - 500)));
+            const int upd = (step == 1 || std::uniform_real_distribution<double>(0.0, 1.0)(kron_rng) < prob) ? 1 : 0;
+            const double ibc = 1.0 / (1.0 - std::pow(0.9, (double)step));
+            k_kron<T><<<n_kron, 256, 0, st>>>(pdesc.p, d_kron.p, opt_sc.p, kron_ws.p, lr, wd, 0.9, ibc, o.kron_plr, upd,
+                                             step == 1 ? 1 : 0, (unsigned long long)o.seed * 1000003ULL + (unsigned long long)step);
         }
         for (const auto& q : masked_rows) {  // SOAP's rotations may leak a little into the frozen rows
             CK(cudaMemsetAsync(p.p + q.first, 0, q.second * sizeof(T), st));
@@ -1690,6 +2035,11 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--K3") o.K3 = std::atoi(need(i));
         else if (a == "--k3-paths") o.k3p = std::atoi(need(i));
         else if (a == "--k3g") o.k3g = need(i);
+        else if (a == "--opt") { const std::string v = need(i); o.opt = v == "muon" ? 1 : (v == "soap" ? 0 : (v == "soapmuon" ? 2 : (v == "kron" ? 3 : -1))); if (o.opt < 0) die("--opt takes soap, muon, soapmuon or kron"); }
+        else if (a == "--kron-plr") o.kron_plr = std::atof(need(i));
+        else if (a == "--muon-b") o.muon_b = std::atof(need(i));
+        else if (a == "--polish") o.polish = std::atoi(need(i));
+        else if (a == "--polish-m") o.polish_m = std::atoi(need(i));
         else if (a == "--H") o.H = std::atoi(need(i));
         else if (a == "--pblock") o.pblock = std::atoi(need(i));
         else if (a == "--pR") o.pR = std::atoi(need(i));
@@ -5699,6 +6049,120 @@ int main(int argc, char** argv) {
     }
     // EMA weights, then E0 on the residuals of the calibration frames (regime weight 1)
     CK(cudaMemcpy(m.p.p, m.ema.p, m.ntot * sizeof(T), cudaMemcpyDeviceToDevice));
+    if (o.polish > 0) {
+        // --polish N: full-batch L-BFGS (two-loop recursion, memory --polish-m, Armijo backtracking) on the tail's loss
+        // (we 4000, wf 100, ws max(w_stress, 30), no weight decay) from the EMA weights; masked slots and rows stay put
+        const auto tp = Clock::now();
+        typename Model<T>::LossW w{};
+        w.we = 4000.0; w.wf = 100.0;
+        w.ws = dtr.has_S && o.w_stress > 0 ? std::max(o.w_stress, 30.0) : 0.0;
+        w.wm = dtr.has_mol ? o.mol_loss * 0.5 : 0.0;
+        w.net_s = net_s; w.trq_s = trq_s;
+        const long n = m.ntot;
+        Buf<T> gacc;
+        gacc.alloc(n);
+        std::vector<int> all(Ntr);
+        std::iota(all.begin(), all.end(), 0);
+        const int nbat = (Ntr + bs - 1) / bs;
+        long nev = 0;
+        auto fg = [&](const std::vector<double>& x, std::vector<double>& gx) -> double {
+            std::vector<T> hx(x.begin(), x.end());
+            CK(cudaMemcpy(m.p.p, hx.data(), n * sizeof(T), cudaMemcpyHostToDevice));
+            gacc.zero(n, m.st);
+            m.loss_acc.zero(1, m.st);
+            for (int b = 0; b < nbat; ++b) {
+                const int nb = std::min(bs, Ntr - b * bs);
+                m.load_batch(dtr, m.make_seg(dtr, all.data() + (size_t)b * bs, nb));
+                m.g.zero(n, m.st);
+                m.grads(w);
+                k_axpy1<T><<<nblk(n), 256, 0, m.st>>>(n, m.g.p, gacc.p);
+            }
+            std::vector<T> hg;
+            gacc.down(hg, n);
+            std::vector<double> l;
+            m.loss_acc.down(l, 1);
+            gx.assign(n, 0.0);
+            for (long i = 0; i < n; ++i) gx[i] = (double)hg[i] / nbat;
+            for (int si : m.masked) for (long i = 0; i < m.slots[si].n; ++i) gx[m.slots[si].off + i] = 0.0;
+            for (const auto& q : m.masked_rows) for (long i = 0; i < q.second; ++i) gx[q.first + i] = 0.0;
+            ++nev;
+            return l[0] / nbat;
+        };
+        auto dot = [&](const std::vector<double>& a, const std::vector<double>& b) {
+            double r = 0.0;
+            for (long i = 0; i < n; ++i) r += a[i] * b[i];
+            return r;
+        };
+        std::vector<double> x(n), gx, xn, gn, d(n), q(n);
+        {
+            std::vector<T> h;
+            m.p.down(h, n);
+            for (long i = 0; i < n; ++i) x[i] = (double)h[i];
+        }
+        double f = fg(x, gx);
+        const double f0 = f;
+        std::vector<std::vector<double>> Sm, Ym;
+        std::vector<double> rho;
+        const int M = std::max(1, o.polish_m);
+        int it = 0;
+        double t = 0.0;
+        for (; it < o.polish; ++it) {
+            q = gx;
+            std::vector<double> al(Sm.size());
+            for (int k = (int)Sm.size() - 1; k >= 0; --k) {
+                al[k] = rho[k] * dot(Sm[k], q);
+                for (long i = 0; i < n; ++i) q[i] -= al[k] * Ym[k][i];
+            }
+            double gam;
+            if (!Sm.empty()) gam = dot(Sm.back(), Ym.back()) / std::max(dot(Ym.back(), Ym.back()), 1e-300);
+            else {  // first step: at most 1e-3 on any parameter
+                double gmax = 0.0;
+                for (long i = 0; i < n; ++i) gmax = std::max(gmax, std::fabs(gx[i]));
+                gam = 1e-3 / std::max(gmax, 1e-300);
+            }
+            for (long i = 0; i < n; ++i) q[i] *= gam;
+            for (int k = 0; k < (int)Sm.size(); ++k) {
+                const double be = rho[k] * dot(Ym[k], q);
+                for (long i = 0; i < n; ++i) q[i] += Sm[k][i] * (al[k] - be);
+            }
+            for (long i = 0; i < n; ++i) d[i] = -q[i];
+            double gd = dot(gx, d);
+            if (!(gd < 0.0)) {  // not a descent direction: restart from the scaled gradient
+                Sm.clear(); Ym.clear(); rho.clear();
+                double gmax = 0.0;
+                for (long i = 0; i < n; ++i) gmax = std::max(gmax, std::fabs(gx[i]));
+                for (long i = 0; i < n; ++i) d[i] = -gx[i] * 1e-3 / std::max(gmax, 1e-300);
+                gd = dot(gx, d);
+            }
+            t = 1.0;
+            bool ok = false;
+            double fn = f;
+            for (int ls = 0; ls < 14; ++ls) {
+                xn = x;
+                for (long i = 0; i < n; ++i) xn[i] += t * d[i];
+                fn = fg(xn, gn);
+                if (std::isfinite(fn) && fn <= f + 1e-4 * t * gd) { ok = true; break; }
+                t *= 0.3;
+            }
+            if (!ok) { std::printf("  polish: no decrease along the L-BFGS direction at iteration %d; stopping\n", it); break; }
+            std::vector<double> sv(n), yv(n);
+            for (long i = 0; i < n; ++i) { sv[i] = xn[i] - x[i]; yv[i] = gn[i] - gx[i]; }
+            const double sy = dot(sv, yv);
+            if (sy > 1e-12 * std::sqrt(dot(sv, sv) * dot(yv, yv))) {
+                Sm.push_back(sv); Ym.push_back(yv); rho.push_back(1.0 / sy);
+                if ((int)Sm.size() > M) { Sm.erase(Sm.begin()); Ym.erase(Ym.begin()); rho.erase(rho.begin()); }
+            }
+            x.swap(xn); gx.swap(gn); f = fn;
+            if ((it + 1) % 25 == 0 || it == 0)
+                std::printf("    polish %4d/%d | %6.1f s | loss %.5f (step %.3g, %ld passes)\n", it + 1, o.polish, secs(tp), f, t, nev);
+        }
+        {
+            std::vector<T> hx(x.begin(), x.end());
+            CK(cudaMemcpy(m.p.p, hx.data(), n * sizeof(T), cudaMemcpyHostToDevice));
+            CK(cudaMemcpy(m.ema.p, m.p.p, n * sizeof(T), cudaMemcpyDeviceToDevice));
+        }
+        std::printf("  polish: %d L-BFGS iterations, %ld full passes, %.1f s; tail loss %.5f -> %.5f\n", it, nev, secs(tp), f0, f);
+    }
     std::vector<double> zero_e0(zs.size(), 0.0), Ep;
     evaluate(m, dtr, zero_e0, &Ep);
     std::vector<Frame> resid;

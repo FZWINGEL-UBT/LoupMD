@@ -1848,6 +1848,35 @@ compares frame 0's energy with that of the frame under a fixed rotation (positio
 At lmax 3 the new couplings are (1 2 3) and (2 3 3) (K3 has (1 1 2) and (2 2 2) only); at lmax 4 (1 3 4), (2 2 4),
 (3 3 4), (2 4 4), (4 4 4). Round hu screens them (`bin/loupt_f32_k3g`, LOUPT_MAXL 4, no TC).
 
+**Optimizers (2 Dec, owner: Muon might rank differently on the metal; SOAP-Muon, PSGD-Kron, SOAP -> L-BFGS suggested).**
+Every SOAP matrix of the metal layouts has its smaller side <= 32 (12 matrices), so `soap_max_dim` 128 never leaves a
+side unpreconditioned. Three trainer options (no change to the default path):
+- `--opt muon` (`patch_muon.py`): the SOAP matrices get Nesterov momentum (`--muon-b`, 0.95) of the clipped gradient,
+  normalised, five quintic Newton-Schulz steps (3.4445, -4.7750, 2.0315), Moonlight's scale 0.2 sqrt(max(rows, cols)) so
+  that the learning rates carry over, decoupled weight decay, the weights' EMA; one CTA per matrix (`k_muon`). The rest
+  stays cautious Adam. 30-epoch smoke on the metal (40 frames): loss 1.04 against SOAP's 1.08 at lr 0.01, 0.94 at 0.02.
+- `--opt soapmuon` (`patch_soapmuon.py`): SOAP's update (Adam in the Kronecker eigenbasis, rotated back) is stored in
+  `dir` (`SoapMat.to_dir`, `lrsk_full_soap.cuh`; zero in the lrsk trainer) and orthogonalised by `k_muon(from_dir)` before
+  it is applied. arXiv 2607.02499 (NequIP / Allegro on water and CDP): SOAP and SOAP-Muon best, Muon alone partial.
+- `--polish N` (`patch_polish.py`): after the run, N full-batch L-BFGS iterations (memory `--polish-m` 20, Armijo
+  backtracking, first step at most 1e-3 per parameter) on the tail's loss (we 4000) from the EMA weights, masked slots
+  held; one pass over the 720 metal frames is ~0.4 s. Smoke: tail loss 1.107 -> 1.084 in 60 iterations (SOAP), Muon lr
+  0.02 + polish 0.901 -> 0.845 (train F 91.8, valid 142.1 against the SOAP base's 103.6 / 146.3 at 40 frames).
+- `--opt kron` (`patch_kron.py`): PSGD-Kron in the whitening form of kron.py, one CTA per matrix (oriented m <= n,
+  n <= 256): upper-triangular Ql, Qr from (mean G^4)^(-1/16) I; debiased momentum (b1 0.9); with probability 1 for 500
+  steps, then max(0.03, exp(-0.001 (t - 500))): A = Ql G Qr^T, conjB = Ql^-T V Qr^-1 (V hashed Box-Muller normals),
+  Q -= plr triu(T1 - T2) Q / lb(T1 + T2) (`--kron-plr` 0.1; lb kron.py's spectral-norm lower bound); update Ql^T Ql G
+  Qr^T Qr with its RMS clipped at 1.1, decoupled weight decay, EMA.
+Smokes (metal, 40 frames, 30 epochs; train F / valid F): SOAP 103.1-103.7 / 143-146; Muon lr 0.02 + polish 60 91.8 /
+142.1; SOAP-Muon lr 0.02 101.3 / 144.4 (0.005: 135.6 / 178.4); PSGD-Kron lr 0.01 86.6 / 134.7, 0.003 94.8 / 142.1, 0.001
+161.8 / 220.2. Kron's 30 epochs took 0.8 s against SOAP's 1.5 s (SOAP's eigendecompositions dominate at these sizes).
+Round hv (`bin/loupt_f32_hv`) screens Muon and the polish on the hr2 base, SrTiO3 and water; round hw
+(`bin/loupt_f32_kr`) SOAP-Muon at lr 0.01 / 0.02 / 0.04 and Kron at 0.003 / 0.01 / 0.02.
+
+**Round hu (`--k3g`, metal at 720 frames, valid F against hr2's 58.6).** (1 2 3) K 8 57.0 (-2.7%); (2 3 3) K 8 57.8
+(-1.4%); both 56.1 (-4.2%); both at K 16 55.4 (-5.5%): the metal keeps gaining with triple-product capacity, the first
+lever since lmax that is not saturated.
+
 **Later.** Run one water screen of the winner's switch settings: the flat-top switch touches radial resolution, so
 the owner's water rule applies. P1 and grid / PME second layers stay rejected, as antigravity argued (P1 alone
 costs 13.6 ns in `k1 + k3`).

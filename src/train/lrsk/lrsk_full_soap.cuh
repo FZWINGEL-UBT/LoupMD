@@ -49,6 +49,7 @@ struct SoapMat {
     long V;
     long Lp;        // partial m*m chunks when nch > 1 && pm
     long W1, W2, W3, W4; // scratch for general (!use_smem) path
+    int to_dir;     // 1: store the update U in dir instead of applying it (loupt --opt soapmuon orthogonalises it)
 };
 
 // =============================================================================
@@ -860,6 +861,7 @@ __device__ void soap_apply_smem(
             const int r = r0 + i, c = c0t + j;
             if (r < m && c < nc) {
                 const long idx = mt.off + (long)r * xi + (long)(c0 + c) * xj;
+                if (mt.to_dir) { q.dir[idx] = acc[i][j]; continue; }
                 const T pnew = q.p[idx] - f * acc[i][j];
                 q.p[idx] = pnew;
                 if (do_ema) q.ema[idx] -= omd * (q.ema[idx] - pnew);
@@ -923,6 +925,7 @@ __device__ void soap_apply_general(
     for (long k = threadIdx.x; k < (long)m * n; k += blockDim.x) {
         const int r = (int)(k / n), c = (int)(k % n);
         const long idx = mt.off + (long)r * xi + (long)c * xj;
+        if (mt.to_dir) { q.dir[idx] = U[k]; continue; }
         const T pnew = q.p[idx] - f * U[k];
         q.p[idx] = pnew;
         if (do_ema) q.ema[idx] -= omd * (q.ema[idx] - pnew);
