@@ -2015,3 +2015,63 @@ estimated cost) and `plans/figs/metal_levers_2dec.png`; script `plans/figs/paret
 triples on all four systems (workstations, after round ia); (3) metal and SrTiO3 data curves (local GPU, frames in
 3-min reservations) and bigger validation sets; (4) the generated feature stage, then the aliased triples on the
 engine; (5) the MD gate on the measured front points; (6) finalists.
+
+
+## 12. Tiled design for Loup-T: large cells at the model's speed (2 Dec 2026, owner: "is it possible to make host-list and host state modes faster? To still have our speed limited by the model?")
+
+Estimates, nothing measured; Loup-T is not yet a LoupMD model class. Anchors from LoupMD's `STATUS_AND_PROFILE.md`
+(§6.22 and O31 / O32): compact host lists 8 B per edge (13.7M atoms 11.2 GiB), host lists within half of
+`MemAvailable`, the pinned host state within 60%, the wavefront's row pool 11-26% of the atoms, OMAT-0 medium's
+whole-cell layer state ~7.8 KB per atom (2.0-3.3M atoms on the 16 GB card with host lists; 13.7-20.5M with the
+wavefront on this PC, 38 GiB `MemAvailable`).
+
+**Bytes per atom (estimated).** Edges with a 0.5 A skin: SrTiO3 C1 (rc 4.3) ~39, one-layer rc 5.0 ~58, water rc 4.5
+~52, salt rc 6.5 ~46, metal rc 5.0 ~35, i.e. 280-470 B of 8-B host lists. Two-hop state between tiles (layer-1
+outputs dSend 64-80 B + dVr 48 B, adjoints dXmb 64 B + dVsb / dVrb 96-192 B) ~350-550 B; one layer none. Base x / v / f /
+type ~100 B. Per-tile working memory (G, features, layer-2 buffers) 2-3 KB per atom, for the tiles in flight only.
+
+| Mode | Device / atom | Host / atom | 5060 Ti 16 GB, 38 GiB host | A100 80 GB, 512 GB host |
+| --- | --- | --- | --- | --- |
+| in core | 2.5-3.5 KB | - | ~5M | ~25-30M |
+| two-hop, plain tiled, all on the device | ~0.9 KB | - | ~15M | ~80M |
+| two-hop, plain, host lists + host state | slots | 0.8-1.0 KB | ~25M | ~300M |
+| two-hop, wavefront, host lists | band ~0.05-0.1 KB | 0.4-0.5 KB | ~40M | ~400M+ |
+| one layer, plain, host lists | slots | 0.55-0.6 KB | ~45M | ~450M |
+| one layer, lists rebuilt on the device | slots | 0.1-0.15 KB | ~150-200M | ~2-3B |
+
+**The problem is the bus, not capacity.** At ~25 GB/s (PCIe 4 x16, the 5060 Ti's PCIe 5 x8) LoupMD's host modes move
+~1-1.5 KB per atom-step for Loup-T (lists 300-470 B, two-hop state 0.7-1 KB over forward and backward): 40-60 ns per
+atom-step against 5-10 ns of model on the A100, so 3-5x slower than in core. MACE (~2 us per atom-step) does not notice
+the same bytes. Overlap alone cannot hide it. Budget for a model-bound run: bytes per atom-step <= 25 GB/s x model
+time, ~250 B on the A100 (10 ns), ~600-750 B on the 5060 Ti (~25-30 ns, from the leto ratios).
+
+**Design (cut the bytes, then overlap):**
+
+1. **No lists over the bus.** Rebuild each tile's list on the device from a cell list (28-52 edges per atom, ~1-2 ns
+   per atom). Where lists must persist across the skin's lifetime: atoms in space-filling-curve order and neighbours as
+   16-bit offsets from the tile base, 2 B instead of 8 B per edge (~80 B per atom; ~200M atoms on a 16 GB card), so
+   host lists are not needed.
+2. **Only the halo's layer state.** A two-hop model needs layer-1 outputs and adjoints only where another tile reads
+   them: an rc2 (~3.7 A) shell at the tile faces, ~10% of the atoms in 1M-atom tiles, ~0.5 KB -> ~50 B per atom. With
+   the wavefront the band stays on the device (~0.1 KB per atom) and never goes to the host.
+3. **Narrow types.** Layer outputs and adjoints in FP16 / BF16; positions as float32 offsets from the tile origin;
+   forces float32 back.
+4. **Stream only what changes.** The integrator runs on the device per tile; a tile's x and v (types once) go in and
+   out, ~50-60 B per atom-step (~2.5 ns at 25 GB/s), double-buffered behind the previous tile's compute.
+
+Result: ~60-120 B per atom-step instead of 1-1.5 KB, inside both budgets, with host RAM the capacity limit: ~0.15-0.2
+KB per atom on the host, ~150-200M atoms on this PC, ~2B with 512 GB. Tiles stay large (working memory ~3 GB per 1M
+atoms) so the halo stays ~10%.
+
+**Where it breaks.** Small tiles (the two-hop halo grows; ~60% extra layer-1 work at 65K atoms). Multi-step
+communication-avoiding tiles (k steps with a k x (rc + rc2) halo) cost more recomputation than they save for two-hop
+models; one layer with very large tiles only. On NVLink-C2C hosts (GH200, ~450 GB/s) even today's host modes would be
+model-bound.
+
+**Steps.** (a) Bandwidth test first: pinned-host <-> device copy rate on the 5060 Ti and leto, and a one-layer tile
+pipeline (device cell-list rebuild + double-buffered x / v / f streams) overlapping a fake compute kernel of 5 / 10 /
+25 ns per atom: does 60-120 B per atom-step stay hidden? Timing on leto (no timing on the local GPU). (b) Loup-T as a
+LoupMD model class (one layer first: tiles independent, no wavefront). (c) Device list rebuild and 16-bit lists in
+LoupMD's tiled engine. (d) Two-hop: the halo-only state and the FP16 band, on the existing wavefront and row pool.
+(e) Measured capacities against the table above. This is LoupMD tiled-engine work in the release repo's design; it
+starts after the students' front settles, unless the owner moves it up.
