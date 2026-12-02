@@ -2075,3 +2075,30 @@ LoupMD model class (one layer first: tiles independent, no wavefront). (c) Devic
 LoupMD's tiled engine. (d) Two-hop: the halo-only state and the FP16 band, on the existing wavefront and row pool.
 (e) Measured capacities against the table above. This is LoupMD tiled-engine work in the release repo's design; it
 starts after the students' front settles, unless the owner moves it up.
+
+
+## 13. Route to 5 ns per atom-step on the A100 (2 Dec 2026)
+
+Owner: "can you think of a way to get to 5 ns/atom-step on A100 whilst keeping our accuracy gate?"; on multiple time
+stepping: "never worked so far; you can try it but keep focusing on conservative models". The gate is the owner's bar
+(SrTiO3 <= 15, water <= 34 meV/A valid F). C1 on the A100 is 9.75 ns: layer 0 0.76, layer 1 4.43 (k1 1.57, k3 2.86),
+layer 2 4.54 (k2 1.86, k2b 2.68).
+
+**Measured on leto (v16_p41, sm_89, ns per atom-step at 40,000 SrTiO3 atoms; A100 ~ leto / 2.1 for this engine):**
+ks1 20.8, rc2 3.2 20.1, lmax 2 + rc2 3.2 (u3r) 16.7; one layer (total - k2 - k2b) rc 4.3 ~13.8, rc 4.6 ~16.2, rc 5.0
+~21.6, rc 5.5 ~22.6. Round id (local, valid F): one layer + A2 rc 4.6 13.79, rc 5.0 11.28 (+ cs4 10.56, K16 10.56), rc 5.5
+9.14; two-hop rc 4.0 + A2 6.62, rc2 3.2 + nbv 2 6.73, lmax 2 rc2 3.2 7.86. One-layer students at long rc are dominated:
+k3 grows with the edges faster than the error falls. The cheap end is the two-hop lmax 2 student.
+
+**Conservative route (the focus):**
+1. Model: lmax 2, rc 4.0, rc2 3.2 (rounds ig local, p42 leto): ~6.5-7 ns at an estimated 8-9 meV/A on SrTiO3.
+2. Engine, ~1-1.5 ns together (estimates): half lists in layer 1 (an edge's radial basis and Y_lm serve both directions,
+   Y(-r) = (-1)^l Y(r): about a third of k1 / k3's per-edge work); layer 2's send / receive buffers in FP16 (k2b is a
+   gather, leto / A100 ratio 1.4, so memory-bound: about -0.8 ns); k0 folded into k1 (-0.3 ns); PD 1 (measured -4%).
+3. Expected: 5.5-6 ns conservative inside the bar on SrTiO3; 5.0 needs every item at its good end. Water is harder
+   (bar margin 1.45x, needs the second hop).
+
+**Multiple time stepping (owner: try, low priority).** A direct-force head on layer 2's vectors (forward only, ~3.5-4.5 ns)
+for the inner steps and the conservative student every k steps (Bigi, Langer, Ceriotti, arXiv 2412.11569): ~4.5-5.5 ns
+effective at k = 8. It has never worked for the owner so far; it gets a prototype only after the conservative items,
+and needs an energy-drift gate besides the force gate.
