@@ -528,6 +528,11 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
     int tile = blockIdx.x * TPB + tib;
     if (tile >= ntile) return;
     V16P_INIT
+    // the tile's species, loaded before the record chain: read at the loop's top it was issued after the prologue's
+    // records and its first use waited (ncu on the A100, 2 Dec: 3.9% of k1's stall samples). lmax 2 only: at lmax 3
+    // the early load cost k1 2.15 -> 2.63 ns on the A100 (ks1, 2 Dec), at lmax 2 it gained 0.01-0.02 ns
+    constexpr bool HZ = (L == 2);
+    int zt_n = HZ ? __ldg(tz + tile) : 0;
 
     __half* sGh = reinterpret_cast<__half*>(smem_raw) + (size_t)tib * PTH;
     __half* sGl = sGh + Sh::G_H;
@@ -611,13 +616,14 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
     }
     const int tstep = gridDim.x * TPB;
     for (;;) {  // the warp's tiles (one unless PT)
-    const int zt = tz[tile];
+    const int zt = HZ ? zt_n : tz[tile];
     const int* ta = tatom + tile * 16;
     const int next = tile + tstep;
     const bool more = PT && next < ntile;
     int ta_n = -1;  // PT: the next tile's atoms
     if constexpr (PT) {
         if (more && lane < 16) ta_n = __ldg(tatom + (size_t)next * 16 + lane);
+        if (HZ && more) zt_n = __ldg(tz + next);
     }
 
     // 1. L1 edges (r < rc1) -> G

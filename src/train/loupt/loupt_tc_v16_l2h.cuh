@@ -140,19 +140,19 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
                     for (int qb = g4; qb < ne; qb += 16) {
                         uint2 xu[4];
                         __half hx[4], hv0[4], hv1[4], hv2[4];
+                        uint32_t wsz[4], wsw[4];  // PK: the loaded words kept whole, halves read at use (as in k2bp)
     #pragma unroll
                         for (int t = 0; t < 4; ++t) {
                             const int qe = qb + 4 * t;
                             xu[t] = make_uint2(0u, 0u);
                             hx[t] = hv0[t] = hv1[t] = hv2[t] = __ushort_as_half((unsigned short)0);
+                            wsz[t] = wsw[t] = 0u;
                             if (qe < ne) {
                                 const __half* sj = b.dSend + (size_t)(PROBE ? ia : sJ[wid][h][qe]) * SSTR;
                                 if constexpr (PK) {  // slot k4: xm[4 k4 ..], -, vs[0..2][k4] in one 16-byte load
                                     const uint4 s = __ldg(reinterpret_cast<const uint4*>(sj + 8 * k4));
                                     xu[t] = make_uint2(s.x, s.y);
-                                    hv0[t] = __high2half(*reinterpret_cast<const __half2*>(&s.z));
-                                    hv1[t] = __low2half(*reinterpret_cast<const __half2*>(&s.w));
-                                    hv2[t] = __high2half(*reinterpret_cast<const __half2*>(&s.w));
+                                    wsz[t] = s.z; wsw[t] = s.w;
                                 } else {
                                     xu[t] = __ldg(reinterpret_cast<const uint2*>(sj + 4 * k4));
                                     hx[t] = __ldg(sj + k4);
@@ -175,7 +175,14 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
                                 const float2 xm_a = __half22float2(*reinterpret_cast<const __half2*>(&xu[t].x));
                                 const float2 xm_b = __half22float2(*reinterpret_cast<const __half2*>(&xu[t].y));
                                 const float xjk = __half2float(hx[t]);
-                                const float v0 = __half2float(hv0[t]), v1 = __half2float(hv1[t]), v2 = __half2float(hv2[t]);
+                                float v0, v1, v2;
+                                if constexpr (PK) {
+                                    v0 = __high2float(*reinterpret_cast<const __half2*>(&wsz[t]));
+                                    v1 = __low2float(*reinterpret_cast<const __half2*>(&wsw[t]));
+                                    v2 = __high2float(*reinterpret_cast<const __half2*>(&wsw[t]));
+                                } else {
+                                    v0 = __half2float(hv0[t]); v1 = __half2float(hv1[t]); v2 = __half2float(hv2[t]);
+                                }
                                 float gs0 = 0.0f, gs1 = 0.0f, gs2 = 0.0f, gs3 = 0.0f;
                                 float gd = 0.0f, gt = 0.0f, gl = 0.0f, gg = 0.0f;
             #pragma unroll
@@ -932,14 +939,21 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2bp(
                 int jj[EB];
                 __half hx[EB], hv0[EB], hv1[EB], hv2[EB], hmd[EB];
                 __half hd10[EB], hd11[EB], hd12[EB], hd20[EB], hd21[EB], hd22[EB];
+                // PK: the loaded words kept whole (halves read at use): split into one half a register, the compiler
+                // packed them back with PRMTs that waited on the loads and spilled six halves (ncu on the A100, 2 Dec)
+                uint32_t wsz[EB], wsw[EB], wrz[EB], wrw[EB], wr2x[EB], wr2y[EB];
 #pragma unroll
                 for (int t = 0; t < EB; ++t) {
                     const int qe = qb + 4 * t;
                     const __half z = __ushort_as_half((unsigned short)0);
                     xu[t] = make_uint2(0u, 0u); mu[t] = xu[t];
                     jj[t] = 0;
-                    hx[t] = hv0[t] = hv1[t] = hv2[t] = hmd[t] = z;
-                    hd10[t] = hd11[t] = hd12[t] = hd20[t] = hd21[t] = hd22[t] = z;
+                    if constexpr (PK) {
+                        wsz[t] = wsw[t] = wrz[t] = wrw[t] = wr2x[t] = wr2y[t] = 0u;
+                    } else {
+                        hx[t] = hv0[t] = hv1[t] = hv2[t] = hmd[t] = z;
+                        hd10[t] = hd11[t] = hd12[t] = hd20[t] = hd21[t] = hd22[t] = z;
+                    }
                     if (qe < ne) {
                         const int q = HALF ? (int)sPerm[wid][h][qe] : qe;
                         const int j = sJ[wid][h][q];
@@ -947,18 +961,15 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2bp(
                         const __half* sj = b.dSend + (size_t)((PROBE & 2) ? ic : j) * SSTR;
                         const __half* rj = b.dRecvB + (size_t)((PROBE & 1) ? ic : j) * RSTR;
                         if constexpr (PK) {
-                            auto lo = [](uint32_t u) { return __low2half(*reinterpret_cast<const __half2*>(&u)); };
-                            auto hi = [](uint32_t u) { return __high2half(*reinterpret_cast<const __half2*>(&u)); };
                             if (!HALF || qe < nf) {
                                 const uint4 s = __ldg(reinterpret_cast<const uint4*>(sj + 8 * k4));
                                 xu[t] = make_uint2(s.x, s.y);
-                                hx[t] = lo(s.z); hv0[t] = hi(s.z); hv1[t] = lo(s.w); hv2[t] = hi(s.w);  // hx: k2h's copy
+                                wsz[t] = s.z; wsw[t] = s.w;  // hx, v0 | v1, v2 (hx: k2h's copy)
                             }
                             const uint4 rr = __ldg(reinterpret_cast<const uint4*>(rj + 8 * k4));
                             const uint2 r2 = __ldg(reinterpret_cast<const uint2*>(rj + 32 + 4 * k4));
                             mu[t] = make_uint2(rr.x, rr.y);
-                            hmd[t] = lo(rr.z); hd10[t] = hi(rr.z); hd11[t] = lo(rr.w); hd12[t] = hi(rr.w);
-                            hd20[t] = lo(r2.x); hd21[t] = hi(r2.x); hd22[t] = lo(r2.y);
+                            wrz[t] = rr.z; wrw[t] = rr.w; wr2x[t] = r2.x; wr2y[t] = r2.y;  // md, d10 | d11, d12 | d20, d21 | d22
                         } else {
                             if (!HALF || qe < nf) {
                                 xu[t] = __ldg(reinterpret_cast<const uint2*>(sj + 4 * k4));
@@ -991,9 +1002,17 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2bp(
                         xmb0 += gs0 * mbj_a.x; xmb1 += gs1 * mbj_a.y;
                         xmb2 += gs2 * mbj_b.x; xmb3 += gs3 * mbj_b.y;
 
-                        const float mb_d_j = __half2float(hmd[t]);
-                        const float d1bj0 = __half2float(hd10[t]), d1bj1 = __half2float(hd11[t]), d1bj2 = __half2float(hd12[t]);
-                        const float d2bj0 = __half2float(hd20[t]), d2bj1 = __half2float(hd21[t]), d2bj2 = __half2float(hd22[t]);
+                        auto flo = [](uint32_t u) { return __low2float(*reinterpret_cast<const __half2*>(&u)); };
+                        auto fhi = [](uint32_t u) { return __high2float(*reinterpret_cast<const __half2*>(&u)); };
+                        float mb_d_j, d1bj0, d1bj1, d1bj2, d2bj0, d2bj1, d2bj2;
+                        if constexpr (PK) {
+                            mb_d_j = flo(wrz[t]); d1bj0 = fhi(wrz[t]); d1bj1 = flo(wrw[t]); d1bj2 = fhi(wrw[t]);
+                            d2bj0 = flo(wr2x[t]); d2bj1 = fhi(wr2x[t]); d2bj2 = flo(wr2y[t]);
+                        } else {
+                            mb_d_j = __half2float(hmd[t]);
+                            d1bj0 = __half2float(hd10[t]); d1bj1 = __half2float(hd11[t]); d1bj2 = __half2float(hd12[t]);
+                            d2bj0 = __half2float(hd20[t]); d2bj1 = __half2float(hd21[t]); d2bj2 = __half2float(hd22[t]);
+                        }
                         const float qj = d1bj0 * u0 + d1bj1 * u1 + d1bj2 * u2;
                         const float qgj = d2bj0 * u0 + d2bj1 * u1 + d2bj2 * u2;
                         const float c_u = gl * qj - gd * mb_d_j;
@@ -1013,8 +1032,13 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2bp(
                         }
                         const float2 xmj_a = __half22float2(*reinterpret_cast<const __half2*>(&xu[t].x));
                         const float2 xmj_b = __half22float2(*reinterpret_cast<const __half2*>(&xu[t].y));
-                        const float xjk = __half2float(hx[t]);
-                        const float vj0 = __half2float(hv0[t]), vj1 = __half2float(hv1[t]), vj2 = __half2float(hv2[t]);
+                        float xjk, vj0, vj1, vj2;
+                        if constexpr (PK) {
+                            xjk = flo(wsz[t]); vj0 = fhi(wsz[t]); vj1 = flo(wsw[t]); vj2 = fhi(wsw[t]);
+                        } else {
+                            xjk = __half2float(hx[t]);
+                            vj0 = __half2float(hv0[t]); vj1 = __half2float(hv1[t]); vj2 = __half2float(hv2[t]);
+                        }
                         const float p = vj0 * u0 + vj1 * u1 + vj2 * u2;
                         const float q_ = vd1b_i[0] * u0 + vd1b_i[1] * u1 + vd1b_i[2] * u2;
                         const float qg = vd2b_i[0] * u0 + vd2b_i[1] * u1 + vd2b_i[2] * u2;

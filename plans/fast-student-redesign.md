@@ -2402,3 +2402,57 @@ Layer 2 loses 7-9% (k2) and 9% (k2b): the gathers were bound by load instruction
 (bit 23) re-screened on the capped base: k2b 2.20 -> 2.41, rejected on the A100 too. `LOUPT_V16_PACK=0` keeps the old
 rows. Open: a packed lmax 3 k1 that keeps 114 registers. Water at rc < 4.0 fails whatever the width (rc 3.6 / 3.2:
 lmax 3 40.1, Cv 8 40.1; 3.3 / 3.2 47.7).
+
+**Water cutoffs, round iw part 2 (1,500 epochs, valid F meV/A):** lmax 3 at 4.0 / 3.6 31.36 (lmax 2 32.14), 4.2 / 3.6
+30.52, 4.0 / 3.4 **33.40** (inside the bar by 0.6), 3.8 / 3.6 34.17 (fails). Layer 1's cutoff buys more than layer 2's:
+round ix pairs rc 4.2-4.6 with rc2 3.0-3.4. Training length barely moves water (wl1 25.58 at 1,500, 25.42 at 3,000).
+SrTiO3 without layer 0 at u3r's caps (round iy, lmax 2, nb 4, rc 4.3 / 3.2): 15.93, just outside 15.
+
+**A100 upper bounds and water shapes (Modal `results/20261202-183534`, $0.16; packed rows).** k3 without its
+atomics (`V16_ABL_NOATOM`): u3r 2.976 -> 2.902, water 4.0 / 3.6 2.867 -> 2.846: the atomics are 2.5% / 0.7% of k3,
+not a target. A trivial edge basis (`LOUPT_PROBE_L1`): k3 -0.13 (u3r) / -0.36 ns (water, nb 8), k1 +0.06 / +0.09
+(layout noise): the basis math is small. Water k3 grows with the 16-edge MMA blocks, not the 32-lane passes (rc 4.0
+-> 4.4: ~26.8 -> 35.7 edges an atom, passes +64%, blocks +35%, k3 2.87 -> 3.82 = +33%), so packing edges of several
+atoms into one pass (a quarter of the lanes idle at SrTiO3's 24 edges) buys little: the MMA blocks cannot mix atoms.
+Dropped. Water shapes (ns): 4.0 / 3.4 8.88, 4.2 / 3.2 **8.76**, 4.2 / 3.4 9.36, 4.2 / 3.6 10.00, 4.4 / 3.0 9.45, 4.4 /
+3.2 9.78, 4.4 / 3.4 10.38, 4.6 / 3.2 10.17. Round ix (1,500 epochs): 4.2 / 3.2 **32.76** (inside 34), 4.4 / 3.2
+31.45, 4.2 / 3.4 31.79. Water's front: 32.76 @ 8.76, 31.79 @ 9.36, 31.45 @ 9.78, 30.52 @ 10.00, 30.00 @ 10.19.
+
+**Twelfth literature pass (2 Dec evening).** FACTO (ByteDance Seed, arXiv 2611.03276): an atom-centred equivariant
+foundation model that keeps every learned projection on atoms, so an edge carries only elementwise products of
+atom-projected features with shared geometry (rho, xi, chi, Y computed once per pass and reused by every block);
+receiver-owned forward sums without atomics; BF16x3 tensor-core FP32 emulation of the atom projections. Speeds: FACTO-XL
+~380 ms at 21,952 Si atoms (~17 us an atom-step); custom aggregation alone <= 1.0x at large N, BF16x3 the gain (1.44x
+combined). V16 already has both (receiver rows, hi / lo FP16 splits; layer 2 is FACTO's form). Its shared-geometry
+store does not pay here: per-edge rows from k1 for k3 would be ~1.5 KB an atom of traffic (~1 ns at A100 bandwidth),
+more than recomputing.
+
+**Stall-profile fixes: adopted (ncu on the Modal A100, `results/20261202-184510`; A B B A against dfb619b,
+`results/20261202-191240` and `-191849`, $0.13 each, forces and energies identical to every printed digit).** ncu
+(`--clock-control none`, SASS-level stall samples): issued IPC k3 1.85, k1 1.93, k2bp 2.31, k2h 1.97, occupancy 15-24%;
+the stalls are HMMA dependency chains (k1, k3) and global loads (k2bp long_sb ~28%). In k2bp the packed rows' halves
+were split one a register and packed back by PRMTs that waited on the loads (one PRMT 9.7% of k2bp's samples) and
+spilled six halves; k2h / k2bp now keep the loaded words whole and read halves at use (sm_80 SASS of the packed k2bp:
+PRMT 301 -> 35, STL / LDL 49 / 49 -> 7 / 7; k2h PRMT 203 -> 119, 125 -> 121 registers). k1 loads the tile's species
+before the record chain (3.9% of k1's samples waited on it), lmax 2 only: at lmax 3 the early load took k1 2.15 -> 2.63.
+ns/atom-step at 320K: u3r 9.19 -> **9.12** (k2 1.370 -> 1.350, k2b 2.003 -> 1.972), water 4.2 / 3.2 8.78 -> **8.73**,
+ks1 10.67 -> 10.68 (tie). Remaining kernel items (estimates): s0 in the position row's w (one gather fewer in k1 / k3,
+~0.1), dXmb tile-major (~0.06), hiding k1 / k3's start-up chains (~0.2-0.3 if it works), k3's HMMA chains (~0.2-0.4):
+kernels alone end near 8.2-8.7 ns on u3r; 5 ns needs less work per step.
+
+**SrTiO3 cutoffs, round iz (600 epochs, valid F, r0 = rc):** rc 4.0 / 3.2 8.49, 4.0 / 3.0 9.62, 4.1 / 3.0 9.44, 4.0 /
+3.0 nbv 2 9.97, 3.8 / 3.0 10.12, u3r with rc2 3.0 8.60 (u3r 7.86, bar 15). Water (1,500): 4.2 / 3.0 34.00 (fails), 4.3 /
+3.2 32.22, 4.2 / 3.2 nbv 2 32.96. SrTiO3 has margin down to rc 3.8: round jb goes to 3.4 / 2.8.
+
+**Thirteenth literature pass: DeepTensorMoment (arXiv 2611.40243, IAPCM, 30 Nov).** Its smallest model (K16-M3, 180K
+parameters; the paper's "XXS" is not defined, this is the best match) is one layer of atom-centred moments P_l = sum_e
+H_e Y_l, l <= 2, 16 channels at rc 6 A, a power-spectrum readout (per-channel norms, no cross-channel products) and a
+4 x 64 MLP: NEP-like. The edge weights come from a 3 x 256 radial MLP on 16 Gaussians and pair features of a fixed
+18-number orbital fingerprint per element (c_ij = [chi_i, chi_j, chi_i chi_j, |chi_i - chi_j|, chi_i + chi_j]), which
+tabulates per pair at inference. Speed: up to 105.5M atom-steps/s on an RTX 5090 (~9.5 ns; model not named), with the
+5090 ~2x the A100 in its own table (~19 ns on the A100); accuracy 155 meV/A force RMSE on its alloy set. Not ported: our
+one-layer screens are this class and lose 3-9x on SrTiO3. Tested instead (round es, workstations): its geometric loss
+weights (`--e-sched 1`: energy 1 -> 4000 up to the tail, forces 100; `2`: energy 0.1 -> 4000 and forces 100 -> 30; the
+step schedule stays the default) and a richer learned radial (nb 12 with `--rad-rank`, the linear form of its per-pair
+radial MLP for 2-3 species). Its fingerprint chemistry equals a learned species table for per-system students (a
+learned map on independent fingerprints spans any table); it matters only for one model over many elements.

@@ -127,6 +127,7 @@ struct Opts {
     int pblock = 0, pR = 16;
     int var = 0, Cm = 16, Cv = 8, nb2 = 4, H2 = 32, C2 = 32, K2e = 16;
     int nbv = 0;  // --nbv: B2-V layer 2's own radial count (0: --nb); layer 1 keeps --nb
+    int esched = 0;  // --e-sched: 0 step (we 1 -> 4000 at the tail), 1 geometric we 1 -> 4000, 2 we 0.1 -> 4000 and wf 100 -> 30
     int rr = 0;   // --rad-rank R: layer 1's learned rank-R radial (Wr per receiver species and sender column; 0: off)
     double z_c = 10.0;
     std::string rs_pair;
@@ -2131,6 +2132,7 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--lr-final") o.lr_final = std::atof(need(i));
         else if (a == "--w-stress") o.w_stress = std::atof(need(i));
         else if (a == "--w-ei") o.w_ei = std::atof(need(i));
+        else if (a == "--e-sched") o.esched = std::atoi(need(i));
         else if (a == "--weight-decay") o.weight_decay = std::atof(need(i));
         else if (a == "--grad-clip") o.grad_clip = std::atof(need(i));
         else if (a == "--ema") o.ema = std::atof(need(i));
@@ -5908,6 +5910,12 @@ int main(int argc, char** argv) {
             typename Model<T>::LossW w{};
             if (t < tail) { w.we = 1.0; w.wf = 100.0; w.ws = o.w_stress; w.wm = o.mol_loss; }
             else { w.we = 4000.0; w.wf = 100.0; w.ws = dtr.has_S && o.w_stress > 0 ? std::max(o.w_stress, 30.0) : 0.0; w.wm = o.mol_loss * 0.5; }
+            if (o.esched > 0) {  // --e-sched: geometric weights up to the tail (DeepTensorMoment, arXiv 2611.40243, eq. S46)
+                const double p = std::min(1.0, t / std::max(1e-9, tail));
+                auto geo = [p](double a, double b) { return std::pow(a, 1.0 - p) * std::pow(b, p); };
+                if (o.esched == 1) { w.we = geo(1.0, 4000.0); w.wf = 100.0; }      // energy ramps smoothly, forces fixed
+                else { w.we = geo(0.1, 4000.0); w.wf = geo(100.0, 30.0); }        // both move (the paper's shape)
+            }
             if (!dtr.has_S) w.ws = 0;
             if (o.w_ei > 0 && dtr.has_ei) {
                 const double u = t / std::max(1.0, (double)o.epochs);
