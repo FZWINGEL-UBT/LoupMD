@@ -2194,6 +2194,11 @@ Levers, with estimates on the A100:
 - (e) Multiple time stepping: owner's low priority, last.
 (a) + (c) reach ~6-6.5; 5 needs (b) as well, or (a) deeper than water allows. Order: il screens now; census of
 k2h / k2bp; (b) prototype on leto; diet engine instances for what il keeps; one bundled Colab A100 job at the end.
+Owner, same evening: **each system may get its own model, but every one should aim at 5 ns/atom-step.** So (d) is in:
+leto p50 times the one-layer SrTiO3 proxy (V16 at lmax 3 + A2, rc 4.6 / 5.0 / 5.5; one layer = k0 + k1 + k3 + k0b).
+Static census (sm_80 SASS, part 1, `.tmp_o/v16/census_l2.py`): kt_v16_k2h has its head on tensor cores (80 HMMA) but
+its edge sums in FP32 FMAs (533-783 static FFMA, 108-153 LDG); kt_v16_k2bp has no MMA at all (555-1036 FFMA, 80-109
+LDG, 134-200 registers, some instances spill). Layer 2's edge work is SIMT end to end: (b) targets exactly that.
 
 **Eighth literature pass (2 Dec, after p45-p47).** Thaler and Keller (arXiv 2602.19873): GPU-native compressed
 neighbour lists for MLIPs, atoms sorted along a space-filling curve, the list held as clusters of atoms with 8-bit
