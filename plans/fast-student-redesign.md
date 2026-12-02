@@ -1903,7 +1903,25 @@ rows, t += S_c P3_c over l 3's), and `kt_v16_k3` adds the triples' adjoints into
 by C1FT (after one pre-pass recomputing the slot tiles; each TW 2 warp keeps only its own rows' adjoints, ~30 registers).
 Leto float64 gradchecks (`ka_smoke.sh`): metal lmax 3 (ppp + ppq), a mix of aliased and new slots, lmax 4 (134 / 224 /
 334 aliased), water, SrTiO3: all PASS (worst relative 1.2e-6, rotation |dE| <= 2.4e-13). 30-epoch metal smoke: new
-columns valid F 131.7, aliased 130.8. Round hy (local 5060 Ti, owner: use the local GPU too) screens the aliased forms.
+columns valid F 131.7, aliased 130.8. Round hy (local 5060 Ti, owner: use the local GPU too; one seed, 600 epochs; A2 =
+123:8/ppp + 233:8/ppq, A4 = A2 + 123:8/qqq + 233:8/qqp): **metal** (1 2 3) ppp 57.7 (new columns 57.0), A2 57.1 (56.1),
+A4 56.9; **SrTiO3** A2 **6.14** / A4 6.20 (new columns 6.32, base 6.71); **water** A2 24.68 / A4 24.57 (24.37, base
+25.25). Aliasing keeps the whole gain on SrTiO3, ~75% on water, ~2/3 on the metal: the zero-new-tile engine form is a
+frontier candidate by itself, new columns a further step for the metal.
+
+**Rounds hv / hw / hx / hz (2 Dec; valid F, meV/A).** Optimizers on the metal's hr2 base (SOAP lr 0.01, 58.6): Muon
+59.97 / 60.44 (lr 0.02) / 60.31 (beta 0.9), worse; **SOAP-Muon** 57.37 (lr 0.01) / 57.45 (0.02) / 72.0 (0.04), -2.1%;
+PSGD-Kron 59.42 (0.003) / 59.07 (0.01) / NaN (0.02); the full-batch L-BFGS polish of the EMA weights 58.38 (200
+iterations, -0.4%) / 58.80 (600), SOAP-Muon + polish **57.17** (-2.4%); the polish does nothing on SrTiO3 (7.37 -> 7.41)
+or water (25.25 -> 25.34). SOAP-Muon is the one optimizer change that helps; it is not yet checked on other systems or
+with the triples. Triple capacity (hx, new columns): metal lmax 4 Cv 8 / nbv 8 with all seven lmax 4 paths at K 8
+**48.84** (HL4G 49.5: -1.3%; the best metal student), the five at K 16 49.74 (no gain); lmax 3 K 32 55.66 (K 16 55.4,
+seed 2 55.68: saturated at K 16); (1 2 3) alone K 16 56.41 / K 32 56.55 (K 8 57.0); lmax 3 Cv 8 / nbv 8 + K 16 **53.03**
+(55.35: -4.2%). SrTiO3: K 16 5.97 (K 8 6.32), Cv 8 / nb 8 + K 8 **5.50** (6.05: -9%), (1 2 3) K 16 6.45. Water: K 16
+24.17 (K 8 24.37), Cv 8 + K 8 **23.56** (Cv 8 24.47: -3.7%). Salt: K 16 **7.69** (K 8 7.89, base 8.38). Aliased (hz,
+local): SrTiO3 A2 seed 2 6.20 (seed 1 6.14), at 1,500 epochs 5.99; metal lmax 3 Cv 8 / nbv 8 + A2 54.53 (new columns K
+16 53.03, base 55.35); water Cv 8 + A2 23.95 (new 23.56); salt A2 7.96 (new 7.89). The triples hold on every system and
+every layout; the aliased form keeps half to all of the gain at no new projection tiles.
 
 **Later.** Run one water screen of the winner's switch settings: the flat-top switch touches radial resolution, so
 the owner's water rule applies. P1 and grid / PME second layers stay rejected, as antigravity argued (P1 alone
