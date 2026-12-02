@@ -26,7 +26,7 @@
 
 using namespace loupt;
 extern int g_v16_l2h, g_v16_k3g, g_v16_k3p;  // defined in loupt.cu
-extern tc::V16Il g_v16_il0;                    // the full list (layer 0) as an index list, when the bench made one
+extern tc::V16Il g_v16_il0, g_v16_il1, g_v16_il2;  // lists 0 / 1 / 2 as index lists, when the bench made them
 constexpr int kV16Parts = 8;
 #ifdef LOUPT_V16_ALL
 #define LOUPT_V16_NW4(...) if (nw == 4) { __VA_ARGS__ }
@@ -236,6 +236,9 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     const bool l0u = (g_v16_l2h & 8192) != 0;  // bit 13: kt_v16_k0 / k0b's records (and k0b's dDs) in batches of 4
     // bit 24 (with bit 13, when the host made one: g_v16_il0): k0 / k0b read the index list (4 B an edge)
     const bool l0i = l0u && (g_v16_l2h & 16777216) && g_v16_il0.il;
+    // bit 25: k1 / k3 read list 1 as an index list (a kernel argument; empty: the float4 list); bit 26: k2 / k2b list 2
+    const tc::V16Il l1i = (g_v16_l2h & 33554432) ? g_v16_il1 : tc::V16Il{nullptr, nullptr, nullptr};
+    const tc::V16Il l2i = (g_v16_l2h & 67108864) ? g_v16_il2 : tc::V16Il{nullptr, nullptr, nullptr};
     if constexpr (C0 > 0) {
         if (l0i) tc::kt_v16_k0<C0, NB0, 4, true><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs, g_v16_il0);
         else if (l0u) tc::kt_v16_k0<C0, NB0, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs, g_v16_il0);
@@ -246,27 +249,27 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         constexpr int O = decltype(o)::value, TW = decltype(t)::value, TPB = NW / TW, PEk = decltype(pe)::value, PDk = decltype(pd)::value;
         int g1 = (ntile + TPB - 1) / TPB;
         if constexpr ((O & 8) != 0) g1 = std::max(1, std::min(g1, nres_k1[O][TW]));
-        tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW><<<g1, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, Eml, b);
+        tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW><<<g1, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, Eml, b, l1i);
     });
     if (ev) CK(cudaEventRecord(ev[1], st));
     const int mb = (g_v16_l2h & 8) ? 6 : (g_v16_l2h & 4) ? 5 : 1;  // bits 2 / 3: __launch_bounds__(128, 5 / 6)
     if constexpr (CV == 4) {
         const int g2 = (ntile + 3) / 4;
         if (g_v16_l2h & 1) {
-            if (mb == 6) tc::kt_v16_k2h<PD, CV, NB2, 6><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
-            else if (mb == 5) tc::kt_v16_k2h<PD, CV, NB2, 5><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
+            if (mb == 6) tc::kt_v16_k2h<PD, CV, NB2, 6><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
+            else if (mb == 5) tc::kt_v16_k2h<PD, CV, NB2, 5><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
             else if ((g_v16_l2h & 16) && (g_v16_l2h & 256))  // bit 8: next-pass records and batched gathers (PL)
             {
                 // bits 21 / 22: launch bounds 4 / 5 (137 registers allow 3 blocks of 128 threads an SM)
                 if (g_v16_l2h & 4194304)
-                    tc::kt_v16_k2h<PD, CV, NB2, 5, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
+                    tc::kt_v16_k2h<PD, CV, NB2, 5, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
                 else if (g_v16_l2h & 2097152)
-                    tc::kt_v16_k2h<PD, CV, NB2, 4, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
+                    tc::kt_v16_k2h<PD, CV, NB2, 4, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
                 else
-                    tc::kt_v16_k2h<PD, CV, NB2, 1, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
+                    tc::kt_v16_k2h<PD, CV, NB2, 1, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
             }
-            else if (g_v16_l2h & 16) tc::kt_v16_k2h<PD, CV, NB2, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
-            else tc::kt_v16_k2h<PD, CV, NB2, 1, 0><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
+            else if (g_v16_l2h & 16) tc::kt_v16_k2h<PD, CV, NB2, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
+            else tc::kt_v16_k2h<PD, CV, NB2, 1, 0><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
         } else {
             tc::kt_v16_k2<PD, CV, NB2><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
         }
@@ -278,13 +281,13 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         if ((g_v16_l2h & 2) && (g_v16_l2h & 512)) {  // bit 9: kt_v16_k2bp, 4 rounds a warp; bit 10: 4 edges a batch
             const int gp = (N + 31) / 32;
             if (g_v16_l2h & 8388608) {  // bit 23: each pair's force once (HALF), 2 edges a batch (bit 10: 4)
-                if (g_v16_l2h & 1024) tc::kt_v16_k2bp<NB2, 1, 4, 4, true><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
-                else tc::kt_v16_k2bp<NB2, 1, 4, 2, true><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
+                if (g_v16_l2h & 1024) tc::kt_v16_k2bp<NB2, 1, 4, 4, true><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
+                else tc::kt_v16_k2bp<NB2, 1, 4, 2, true><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
             }
-            else if ((g_v16_l2h & 1024) && (g_v16_l2h & 4194304)) tc::kt_v16_k2bp<NB2, 4, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
-            else if ((g_v16_l2h & 1024) && (g_v16_l2h & 2097152)) tc::kt_v16_k2bp<NB2, 3, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
-            else if (g_v16_l2h & 1024) tc::kt_v16_k2bp<NB2, 1, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
-            else tc::kt_v16_k2bp<NB2, 1, 4, 2><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
+            else if ((g_v16_l2h & 1024) && (g_v16_l2h & 4194304)) tc::kt_v16_k2bp<NB2, 4, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
+            else if ((g_v16_l2h & 1024) && (g_v16_l2h & 2097152)) tc::kt_v16_k2bp<NB2, 3, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
+            else if (g_v16_l2h & 1024) tc::kt_v16_k2bp<NB2, 1, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
+            else tc::kt_v16_k2bp<NB2, 1, 4, 2><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
         } else if (g_v16_l2h & 2) {
             const int gb = (N + 7) / 8;
             if (mb == 6) tc::kt_v16_k2bh<NB2, 6><<<gb, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
@@ -299,7 +302,7 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     if (ev) CK(cudaEventRecord(ev[3], st));
     with_cfg([&](auto o, auto t, auto pe, auto pd) {
         constexpr int O = decltype(o)::value, TW = decltype(t)::value, TPB = NW / TW, PEk = decltype(pe)::value, PDk = decltype(pd)::value;
-        tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW><<<(ntile + TPB - 1) / TPB, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, F, b);
+        tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW><<<(ntile + TPB - 1) / TPB, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, F, b, l1i);
     });
     if (ev) CK(cudaEventRecord(ev[4], st));
     if constexpr (C0 > 0) {

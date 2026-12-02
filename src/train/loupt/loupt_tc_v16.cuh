@@ -468,7 +468,7 @@ __device__ __forceinline__ void v16_tile_bar(int tib) {
 template <int L, int S, int C0, int NW, int PE, int PD, int CV, int NB, int OPT = 0, int TW = 1>
 __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v16 w2,
-    const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ Eml, TcB2v16Bufs b) {
+    const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ Eml, TcB2v16Bufs b, V16Il xl) {
     constexpr int SF = S + C0;
     using Sh = TcShape16<L, SF, NB>;
     constexpr int NLM = Sh::NLM, DT = Sh::DT, DK = Sh::DK, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS;
@@ -512,10 +512,10 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
     const Stg<L, SF, NB> st{sGl + Sh::G_H + sub * Sh::STG_H};
     const int g8 = lane >> 2, t4 = lane & 3, mat = lane >> 3, r8 = lane & 7;
 
-    int my0 = 0, my1 = 0;
+    int my0 = 0, my1 = 0, myi = 0;  // myi: lane l < 16's atom (the index list's receiver)
     if (lane < 16) {
         const int i = tatom[tile * 16 + lane];
-        if (i >= 0) { my0 = __ldg(row1 + i); my1 = __ldg(row1 + i + 1); }
+        if (i >= 0) { my0 = __ldg(row1 + i); my1 = __ldg(row1 + i + 1); myi = i; }
     }
     auto seek = [&](int& ca, int& cc, int& ce) {  // atoms sub, sub + TW, ... of the tile
         while (cc >= ce && (ca += TW) < 16) { cc = __shfl_sync(FULL, my0, ca); ce = __shfl_sync(FULL, my1, ca); }
@@ -524,14 +524,25 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
         ca = sub; cc = __shfl_sync(FULL, my0, sub); ce = __shfl_sync(FULL, my1, sub);
         seek(ca, cc, ce);
     };
+    // one edge record of atom ca: the float4 list, or the index list (xl.il, warp-uniform) with ca's position
+    auto rec = [&](int ca, int e, bool live, float4& v) {
+        if (xl.il) {
+            const int ri = __shfl_sync(FULL, myi, ca & 15);
+            if (live) v = v16_edge<true>(vec4_1, xl, e, __ldg(xl.pos + ri));
+        } else if (live) {
+            v = __ldg(vec4_1 + e);
+        }
+    };
     const float irc = 1.0f / w.rc;
     struct EV { float x, y, z; int s, j; float q[C0 > 0 ? C0 : 1]; };
     auto load = [&](int ca, int cc, int ce, EV& r) {
         r.x = 1.0f; r.y = 0.0f; r.z = 0.0f; r.s = -1; r.j = 0;
 #pragma unroll
         for (int c = 0; c < (C0 > 0 ? C0 : 1); ++c) r.q[c] = 0.0f;
-        if (ca < 16 && lane < ce - cc) {
-            const float4 v = __ldg(vec4_1 + cc + lane);
+        const bool live = ca < 16 && lane < ce - cc;
+        float4 v = make_float4(1.0f, 0.0f, 0.0f, 0.0f);
+        rec(ca, cc + lane, live, v);
+        if (live) {
             const unsigned meta = __float_as_uint(v.w);
             r.x = v.x; r.y = v.y; r.z = v.z;
             r.s = (int)(meta & 7u);
@@ -544,7 +555,7 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
     // s_j one pass ahead (s_j's address needs the record); a record of all-ones meta is no edge
     auto load_r = [&](int ca, int cc, int ce, float4& v) {
         v = make_float4(1.0f, 0.0f, 0.0f, __uint_as_float(0xffffffffu));
-        if (ca < 16 && lane < ce - cc) v = __ldg(vec4_1 + cc + lane);
+        rec(ca, cc + lane, ca < 16 && lane < ce - cc, v);
     };
     auto decode = [&](const float4& v, EV& r) {
         const unsigned meta = __float_as_uint(v.w);
@@ -696,9 +707,9 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
             return;
         }
     }
-    int my0n = 0, my1n = 0;  // PT: the next tile's rows
+    int my0n = 0, my1n = 0, myin = 0;  // PT: the next tile's rows
     if constexpr (PT) {
-        if (ta_n >= 0) { my0n = __ldg(row1 + ta_n); my1n = __ldg(row1 + ta_n + 1); }
+        if (ta_n >= 0) { my0n = __ldg(row1 + ta_n); my1n = __ldg(row1 + ta_n + 1); myin = ta_n; }
     }
 
     // 2. Dense forward (C 16, K2 8, H 32)
@@ -939,7 +950,7 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
     float4 r0n = make_float4(1.0f, 0.0f, 0.0f, __uint_as_float(0xffffffffu));  // PT: the next tile's first records
     if constexpr (PT) {
         if (more) {
-            my0 = my0n; my1 = my1n;
+            my0 = my0n; my1 = my1n; myi = myin;
             first(ca, cc, ce);
             na = ca; nc = cc + 32; nce = ce;
             seek(na, nc, nce);
@@ -1040,7 +1051,7 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
 template <int L, int S, int C0, int NW, int PE, int PD, int CV, int NB, int OPT = 0, int TW = 1>
 __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k3(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v16 w2,
-    const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ F, TcB2v16Bufs b) {
+    const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ F, TcB2v16Bufs b, V16Il xl) {
     constexpr int SF = S + C0;
     using Sh = TcShape16<L, SF, NB>;
     constexpr int NLM = Sh::NLM, DT = Sh::DT, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS, TS = Sh::TS;
@@ -1097,12 +1108,23 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
         while (cc_ >= ce_ && (ca_ += TW) < 16) { cc_ = __shfl_sync(FULL, my0, ca_); ce_ = __shfl_sync(FULL, my1, ca_); }
     };
     struct EV { float x, y, z; int s, j; float q[C0 > 0 ? C0 : 1]; };
+    // one edge record of atom ca_: the float4 list, or the index list (xl.il, warp-uniform) with ca_'s position
+    auto rec = [&](int ca_, int e, bool live, float4& v) {
+        if (xl.il) {
+            const int ri = __shfl_sync(FULL, myi, ca_ & 15);
+            if (live) v = v16_edge<true>(vec4_1, xl, e, __ldg(xl.pos + ri));
+        } else if (live) {
+            v = __ldg(vec4_1 + e);
+        }
+    };
     auto load = [&](int ca_, int cc_, int ce_, EV& r) {
         r.x = 1.0f; r.y = 0.0f; r.z = 0.0f; r.s = -1; r.j = 0;
 #pragma unroll
         for (int c = 0; c < (C0 > 0 ? C0 : 1); ++c) r.q[c] = 0.0f;
-        if (ca_ < 16 && lane < ce_ - cc_) {
-            const float4 v = __ldg(vec4_1 + cc_ + lane);
+        const bool live = ca_ < 16 && lane < ce_ - cc_;
+        float4 v = make_float4(1.0f, 0.0f, 0.0f, 0.0f);
+        rec(ca_, cc_ + lane, live, v);
+        if (live) {
             const unsigned meta = __float_as_uint(v.w);
             r.x = v.x; r.y = v.y; r.z = v.z;
             r.s = (int)(meta & 7u);
@@ -1115,7 +1137,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
     // and s_j one pass ahead (s_j's address needs the record); a record of all-ones meta is no edge
     auto load_r = [&](int ca_, int cc_, int ce_, float4& v) {
         v = make_float4(1.0f, 0.0f, 0.0f, __uint_as_float(0xffffffffu));
-        if (ca_ < 16 && lane < ce_ - cc_) v = __ldg(vec4_1 + cc_ + lane);
+        rec(ca_, cc_ + lane, ca_ < 16 && lane < ce_ - cc_, v);
     };
     auto decode = [&](const float4& v, EV& r) {
         const unsigned meta = __float_as_uint(v.w);

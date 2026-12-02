@@ -12,7 +12,7 @@ template <int PD, int CV, int NB = 8, int MINB = 1, int P3 = 0, int PL = 0>
 __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v16 w2,
     const int* __restrict__ row, const float4* __restrict__ vec4, const float* __restrict__ sw,
-    float* __restrict__ Eml, TcB2v16Bufs b) {
+    float* __restrict__ Eml, TcB2v16Bufs b, V16Il xl) {
     constexpr unsigned FULL = 0xffffffffu;
     constexpr int SSTR = b2v_send_stride<CV>();
     constexpr int RSTR = b2v_recv_stride<CV>();
@@ -53,6 +53,8 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
         myi = ta[lane];
         if (myi >= 0) { my0 = __ldg(row + myi); my1 = __ldg(row + myi + 1); }
     }
+    // edge e of atom ia: the float4 list, or the index list (xl.il, warp-uniform) with ia's position
+    auto ev = [&](int ia, int e) { return xl.il ? v16_edge<true>(vec4, xl, e, __ldg(xl.pos + ia)) : __ldg(vec4 + e); };
 
     // 1. 32-edge parallel radial staging + pre-contracted scalar & dipole-tensor gather for each atom a = 0..15
     // Register-cache radial weights per lane (eliminates 24-48 smem reads per edge!)
@@ -96,8 +98,8 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
                 const int ia = __shfl_sync(FULL, myi, a);
                 const int e0 = __shfl_sync(FULL, my0, a), e1 = __shfl_sync(FULL, my1, a);
                 const int nall = ia >= 0 ? e1 - e0 : 0;
-                if (hl < nall) pf0 = __ldg(vec4 + e0 + hl);
-                if (hl + 16 < nall) pf1 = __ldg(vec4 + e0 + hl + 16);
+                if (hl < nall) pf0 = ev(ia, e0 + hl);
+                if (hl + 16 < nall) pf1 = ev(ia, e0 + hl + 16);
             };
             auto stage = [&](int sl, const float4& v) {
                 sJ[wid][h][sl] = (int)(__float_as_uint(v.w) >> 3);
@@ -127,7 +129,7 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
                         if (hl < ne) stage(hl, pf0);
                         if (hl + 16 < ne) stage(hl + 16, pf1);
                     } else {
-                        for (int sl = hl; sl < ne; sl += 16) stage(sl, __ldg(vec4 + e0 + c + sl));
+                        for (int sl = hl; sl < ne; sl += 16) stage(sl, ev(ia, e0 + c + sl));
                     }
                     __syncwarp();
                     if (c == 0 && p < 7) prefetch(p + 1);
@@ -245,7 +247,7 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
                 for (int c = 0; c < nmax; c += 32) {
                     const int ne = max(0, min(32, nall - c));
                     for (int sl = hl; sl < ne; sl += 16) {
-                        const float4 v = __ldg(vec4 + e0 + c + sl);
+                        const float4 v = ev(ia, e0 + c + sl);
                         sJ[wid][h][sl] = (int)(__float_as_uint(v.w) >> 3);
                         const float r2 = v.x * v.x + v.y * v.y + v.z * v.z;
                         const float ir = fast_rsqrt(r2), r = r2 * ir;
@@ -713,7 +715,7 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2bh(
 // 32-edge chunk is permuted in shared memory, forward edges first, so a batch diverges at most once a half.
 template <int NB = 8, int MINB = 1, int R = 4, int EB = 2, bool HALF = false>
 __global__ void __launch_bounds__(128, MINB) kt_v16_k2bp(
-    int N, TcW2v16 w2, const int* __restrict__ row, const float4* __restrict__ vec4, TcB2v16Bufs b, float* __restrict__ F) {
+    int N, TcW2v16 w2, const int* __restrict__ row, const float4* __restrict__ vec4, TcB2v16Bufs b, float* __restrict__ F, V16Il xl) {
     constexpr unsigned FULL = 0xffffffffu;
     constexpr int CV = 4;
     constexpr int SSTR = b2v_send_stride<CV>();
@@ -744,11 +746,14 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2bp(
         nall = iw + a < N ? e1 - e0 : 0;
     };
     float4 pf0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), pf1 = pf0;
+    // edge e of atom ia: the float4 list, or the index list (xl.il, warp-uniform) with ia's position
+    auto ev = [&](int ia, int e) { return xl.il ? v16_edge<true>(vec4, xl, e, __ldg(xl.pos + ia)) : __ldg(vec4 + e); };
     auto prefetch = [&](int r) {
         int e0, nall;
         edges(r, e0, nall);
-        if (hl < nall) pf0 = __ldg(vec4 + e0 + hl);
-        if (hl + 16 < nall) pf1 = __ldg(vec4 + e0 + hl + 16);
+        const int ia = iw + 2 * r + h;
+        if (hl < nall) pf0 = ev(ia, e0 + hl);
+        if (hl + 16 < nall) pf1 = ev(ia, e0 + hl + 16);
     };
     prefetch(0);
     __syncthreads();
@@ -827,7 +832,7 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2bp(
                 if (hl < ne) stage(hl, pf0);
                 if (hl + 16 < ne) stage(hl + 16, pf1);
             } else {
-                for (int sl = hl; sl < ne; sl += 16) stage(sl, __ldg(vec4 + e0 + c + sl));
+                for (int sl = hl; sl < ne; sl += 16) stage(sl, ev(i, e0 + c + sl));
             }
             __syncwarp();
             if (c == 0 && r + 1 < R) prefetch(r + 1);
