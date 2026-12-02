@@ -2315,6 +2315,23 @@ lmax 3 rc 4.6 / 4.8: 14.12 / 13.15 (rc 5.5 running). On the A100's layers 0 + 1 
 these times include the head (k1 still writes the unused layer-2 sender rows, a slight overestimate). Round iv: 1,500-epoch
 confirmations, R 2, cs4 and K3 16 on that point.
 
+**Layer-2 occupancy caps on the A100: adopted (Modal `.tmp_o/modal_v16/results/20261202-172844` and `-173355`,
+$0.11 + $0.12, both orders within 0.3%, forces identical to every printed digit).** sm_80 census: k2h bound 1 / 4 / 5 =
+130 / 124 / 96 + 88 B stack registers (3 / 4 / 5 blocks an SM); k2bp's production form (EB 2) bound 1 / 3 / 4 = 148 /
+146 / 128 + 16 B stack. ns/atom-step:
+
+| model, cell | production 2:18392051 | k2h bound 4 (bit 21) 2:20489203 | + k2bp bound 4 (bits 21 + 22) 2:24683507 |
+| --- | ---: | ---: | ---: |
+| u3r 320K | 9.89 (k2 1.72, k2b 2.40) | 9.64 (k2 1.47) | **9.44** (k2b 2.19) |
+| ks1 320K | 11.16 (k2 1.95, k2b 2.75) | 10.85 (k2 1.66) | **10.64** (k2b 2.53) |
+| u3r 135K | 10.50 | 10.18 | **9.98** |
+| u3r 40K | 11.78 | 11.85 | **11.65** |
+
+(k2h bound 5 alone: k2 +36%, its spill.) On leto (sm_89, p21) neither cap moved k2bp and k2h stays at 3 blocks
+(shared memory), so occupancy matters on the A100 only: **2:24683507 is the A100 base from here** (bits 21 + 22 now mean
+k2h bound 4 + k2bp bound 4). This backs the V17 proposal's register argument for layer 2 (the 4-block k2bp still spills
+16 B: a scalar / vector split could reach 4-5 blocks without it).
+
 **Tenth literature pass (2 Dec).** Wisevolve Potential Engine (arXiv 2610.17366): NEP at a median 109M atom-steps/s on
 an RTX 5090 (9.2 ns/atom-step; 142M on 15M-atom Si), 3.5x over GPUMD 5.9; the paper names only model-shape
 specialisation, persistent bound contexts and FP32 potentials, no ablations, no equivariant features. So the scalar-

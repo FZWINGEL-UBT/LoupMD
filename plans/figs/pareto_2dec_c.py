@@ -15,7 +15,7 @@ TARGET_NS = 5.0
 
 # (label, valid F meV/A, A100 ns/atom-step) measured on the V16 engine (Modal A100, 2 Dec)
 MEAS = {
-    "SrTiO3": [("u3 lmax 2", 7.14, 10.00), ("ks1 lmax 3", 6.39, 10.59), ("u3r rc2 3.2", 7.86, 9.94)],
+    "SrTiO3": [("u3 lmax 2", 7.14, 10.00), ("ks1 lmax 3 (L2 caps)", 6.39, 10.64), ("u3r rc2 3.2 (L2 caps)", 7.86, 9.44)],
     "Water": [("wl1 lmax 2", 25.42, 15.19)],
     "Molten salt": [("sf8 rc 6", 9.25, 12.22), ("sg5 rc 6 lmax 3", 8.51, 12.46), ("sf1 rc 6.5", 8.87, 12.82),
                     ("sf4 rc 6.5 lmax 3", 8.38, 13.08)],
@@ -26,7 +26,8 @@ MEAS = {
 # within 0.3%); the readout head of a one-layer build is not in it, so these are slight lower bounds. Errors from
 # the 600-epoch local screens (rounds is / it).
 ONEL = {"SrTiO3": [("1 layer lmax 3 rc 5.0", 11.98, 9.25), ("1 layer lmax 2 rc 5.0", 13.43, 8.59),
-                   ("1 layer lmax 2 rc 4.6", 15.71, 6.76)]}
+                   ("1 layer lmax 2 rc 4.6", 15.71, 6.76), ("1 layer lmax 3 rc 4.6 (1,500 ep)", 13.89, 7.54),
+                   ("1 layer lmax 2 rc 5.5", 12.11, 8.88), ("1 layer lmax 3 rc 5.5", 10.59, 9.48)]}
 REF = {"SrTiO3": [("fast50 sto_final", 9.9, 22.47)], "Water": [("fast50 water_zG", 22.9, 25.78)]}
 
 
@@ -54,9 +55,12 @@ EST = {
 LETO = {"SrTiO3": [("A2 engine", 6.14, 24.30 / 2.1), ("A2 rc 4.0", 6.62, 23.73 / 2.1), ("A2 rc2 3.2", 6.55, 23.54 / 2.1)]}
 
 OFF = {("SrTiO3", "A2 engine"): (-8, -13), ("SrTiO3", "A2 rc2 3.2"): (8, -12), ("SrTiO3", "A2 rc 4.0"): (8, 5),
-       ("SrTiO3", "ks1 lmax 3"): (-8, -4), ("SrTiO3", "u3 lmax 2"): (6, 4), ("SrTiO3", "u3r rc2 3.2"): (-8, 5),
-       ("SrTiO3", "lmax 2 Cv 8 nb 8 K 16"): (6, 5), ("SrTiO3", "1 layer lmax 3 rc 5.0"): (6, 4),
-       ("SrTiO3", "1 layer lmax 2 rc 5.0"): (-8, 4), ("SrTiO3", "1 layer lmax 2 rc 4.6"): (6, 4),
+       ("SrTiO3", "ks1 lmax 3 (L2 caps)"): (-8, -10), ("SrTiO3", "u3 lmax 2"): (6, 4),
+       ("SrTiO3", "u3r rc2 3.2 (L2 caps)"): (-8, 5),
+       ("SrTiO3", "lmax 2 Cv 8 nb 8 K 16"): (6, 5), ("SrTiO3", "1 layer lmax 3 rc 5.0"): (6, -1),
+       ("SrTiO3", "1 layer lmax 2 rc 5.0"): (6, 3), ("SrTiO3", "1 layer lmax 2 rc 4.6"): (6, 4),
+       ("SrTiO3", "1 layer lmax 3 rc 4.6 (1,500 ep)"): (-8, -12), ("SrTiO3", "1 layer lmax 2 rc 5.5"): (-8, -3),
+       ("SrTiO3", "1 layer lmax 3 rc 5.5"): (6, -4),
        ("NbMoTaW metal", "A2 aliased"): (-6, -12),
        ("NbMoTaW metal", "K 8"): (6, 5), ("Water", "lmax 2 Cv 8 K 16"): (-6, 6)}
 
@@ -142,13 +146,13 @@ for ax, sys_ in zip(axes.flat, MEAS):
 h = [Line2D([], [], color=BLUE, lw=2, marker="o", ms=7, mec=SURF, label="measured on the engine (Pareto front solid)"),
      Line2D([], [], color=BLUE, lw=0, marker="D", ms=7, mfc=SURF, mec=BLUE, mew=2, label="engine on leto, A100 = leto / 2.1"),
      Line2D([], [], color=GREEN, lw=0, marker="^", ms=8, mec=SURF,
-            label="one layer: A100 kernels of layers 0 + 1 (head not built yet)"),
+            label="one layer: A100 kernels of layers 0 + 1 (head in k1; 600-ep screens unless noted)"),
      Line2D([], [], color=ORANGE, lw=2, ls=(0, (4, 3)), marker="o", ms=7, mfc=SURF, mec=ORANGE,
             label="trainer only, cost estimated (bar = range; front dashed incl. one layer)"),
      Line2D([], [], color=GRAY, lw=0, marker="s", ms=7, mec=SURF, label="deployed fast50 student")]
 fig.legend(handles=h, loc="upper center", ncol=2, frameon=False, fontsize=9, labelcolor=INK2, bbox_to_anchor=(0.5, 0.995))
-fig.suptitle("Loup-T accuracy vs speed, 2 Dec 2026 (late; 40K-atom timings)", x=0.01, y=0.905, ha="left",
+fig.suptitle("Loup-T accuracy vs speed, 2 Dec 2026 (late; SrTiO3 at 320K atoms, layer-2 caps)", x=0.01, y=0.905, ha="left",
              fontsize=13, color=INK, fontweight="bold")
 fig.tight_layout(rect=(0, 0, 1, 0.88))
-fig.savefig(os.path.join(HERE, "pareto_2dec_c.png"), dpi=150, facecolor=SURF)
+fig.savefig(os.path.join(HERE, "pareto_2dec_d.png"), dpi=150, facecolor=SURF)
 print("ok")

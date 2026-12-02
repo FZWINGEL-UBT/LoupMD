@@ -262,11 +262,12 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
             else if (mb == 5) tc::kt_v16_k2h<PD, CV, NB2, 5><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
             else if ((g_v16_l2h & 16) && (g_v16_l2h & 256))  // bit 8: next-pass records and batched gathers (PL)
             {
-                // bits 21 / 22: launch bounds 4 / 5 (137 registers allow 3 blocks of 128 threads an SM)
-                if (g_v16_l2h & 4194304)
-                    tc::kt_v16_k2h<PD, CV, NB2, 5, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
-                else if (g_v16_l2h & 2097152)
+                // bits 21 / 22: launch bounds 4 / 5 (137 registers allow 3 blocks of 128 threads an SM); both: bound 4
+                // here and k2bp's bound 4 (A100 2 Dec: k2h bound 4 -15%, k2bp bound 4 -9%, k2h bound 5 +35%)
+                if (g_v16_l2h & 2097152)
                     tc::kt_v16_k2h<PD, CV, NB2, 4, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
+                else if (g_v16_l2h & 4194304)
+                    tc::kt_v16_k2h<PD, CV, NB2, 5, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
                 else if (g_v16_l2h & 536870912)  // bit 29: gather probe (timing only, wrong forces)
                     tc::kt_v16_k2h<PD, CV, NB2, 1, 1, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
                 else
