@@ -3871,7 +3871,8 @@ static int run_bench(const Opts& o) {
                                 (o.l0cs && C0 * o.nb == 16);  // with_cfg's K3 / PD 3 instances (--l0-cs: S 0)
         const bool k3p = m.D.K3 == 8 && (m.D.n3 == 1 || m.D.n3 == 3) && !o.softnorm && fold_shape;
         const bool k3a = k3p && m.D.n3 == 3;  // + tr(A^3): Wp_2 32 rows (P | Q | R112 | A222)
-        const bool k3g1 = o.k3g == "123:8/ppp" && k3a && o.L == 3 && o.K2 == 8;  // OPT & 512 (no new columns)
+        const bool k3g2 = o.k3g == "123:8/ppp,233:8/ppq" && k3a && o.L == 3 && o.K2 == 8;  // A2: OPT & 1536
+        const bool k3g1 = (o.k3g == "123:8/ppp" && k3a && o.L == 3 && o.K2 == 8) || k3g2;  // OPT & 512 (no new columns)
         const bool shape_ok = (o.k3g.empty() || k3g1) && (m.D.K3 == 0 || k3p) && !o.pblock && o.K2 == 8 && H == 32 && Cm == 16 && H2 == 32 && o.ron == 0.0 &&
                               (C0 > 0 ? !m.D.l0dip : m.D.Fq == 0) && o.hub.empty() && o.b2v_terms == "dtlg";
         TcV16Fn pick4 = shape_ok ? tc_v16_pick(o.L, o.l0cs ? 0 : m.S, C0, Cv, o.nb, nb0, 4, m.D2.nb) : nullptr;
@@ -4184,7 +4185,7 @@ static int run_bench(const Opts& o) {
             bXmb.alloc((size_t)N * 16);
             bVr.alloc((size_t)N * 3 * Cv); bVsb.alloc((size_t)N * 3 * Cv); bVrb.alloc((size_t)N * 3 * Cv);
             bS0.alloc((size_t)N * std::max(C0, 1)); bDs.alloc((size_t)N * std::max(C0, 1));
-            bAdj.alloc(k3g1 ? (size_t)ntile * 15 * 4 * 32 : 1);  // g_v16_k3g is set per variant below
+            bAdj.alloc(k3g1 ? (size_t)ntile * (k3g2 ? 22 : 15) * 4 * 32 : 1);  // g_v16_k3g is set per variant below
             tc::TcB2v16Bufs bufs{bGh.p, bGl.p, bFeat.p, bF0.p, bSilud.p, bHhh.p, bHhl.p, bHb.p, bSend.p, bRecvB.p,
                                  bXmb.p, bVr.p, bVsb.p, bVrb.p, bS0.p, bDs.p, bAdj.p};
             auto assemble_in = [&]() {
@@ -4241,7 +4242,7 @@ static int run_bench(const Opts& o) {
                 }
                 g_v16_l2h = hv;
                 g_v16_k3p = k3p ? (k3a ? 2 : 1) : 0;
-                g_v16_k3g = k3g1 ? 1 : 0;
+                g_v16_k3g = k3g2 ? 2 : (k3g1 ? 1 : 0);
                 TcV16Fn fn = nw == 4 ? pick4 : pick2;
                 if (!fn) continue;
                 const size_t smem_used = fn(N, 0, nullptr, nullptr, tc::TcW2v16{}, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
@@ -5671,8 +5672,8 @@ int main(int argc, char** argv) {
     if (!o.bench.empty() && o.l0 && !(v16b && o.l0c >= 1 && !o.l0dip))
         die("--bench: the fused engines have no layer 0 (--l0) yet (V16: --l0-c with --l0-dip 0)");
     if (!o.bench.empty() && !o.hub.empty()) die("--bench: the fused engines have no HubNet (--hub) yet");
-    if (!o.bench.empty() && !o.k3g.empty() && o.k3g != "123:8/ppp")
-        die("--bench: of the --k3g paths the fused engines run 123:8/ppp only (lmax 3, --k3-paths 3)");
+    if (!o.bench.empty() && !o.k3g.empty() && o.k3g != "123:8/ppp" && o.k3g != "123:8/ppp,233:8/ppq")
+        die("--bench: of the --k3g paths the fused engines run 123:8/ppp and 123:8/ppp,233:8/ppq only (lmax 3, --k3-paths 3)");
     if (!o.bench.empty()) return run_bench(o);
     const auto t0 = Clock::now();
     auto tr_all = load_extxyz(o.train);

@@ -105,7 +105,7 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                             // hv 1048576 (bit 20; with bit 15): PD 3, the weights' low halves too (a third MMA per weight
                             // product in kt_v16_k1 / k3; their packs uint4)
                             if ((g_v16_l2h & 1048576) && (opt & 32)) {
-                                if (g_v16_k3p == 2 && g_v16_k3g) { if constexpr (L == 3) fn(std::integral_constant<int, 995>{}, I2{}, I3{}, I3{}); }
+                                if (g_v16_k3p == 2 && g_v16_k3g) { if constexpr (L == 3) { if (g_v16_k3g == 2) fn(std::integral_constant<int, 2019>{}, I2{}, I3{}, I3{}); else fn(std::integral_constant<int, 995>{}, I2{}, I3{}, I3{}); } }
                                 else if (g_v16_k3p == 2) fn(std::integral_constant<int, 483>{}, I2{}, I3{}, I3{});
 #ifdef LOUPT_V16_ALL
                                 else if (g_v16_k3p) fn(std::integral_constant<int, 227>{}, I2{}, I3{}, I3{});
@@ -115,7 +115,7 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                             }
                             // hv 1048576 without bit 15: PD 3 with G's low halves kept for k3 (OPT 451 / 195 / 67)
                             if (g_v16_l2h & 1048576) {
-                                if (g_v16_k3p == 2 && g_v16_k3g) { if constexpr (L == 3) fn(std::integral_constant<int, 963>{}, I2{}, I3{}, I3{}); }
+                                if (g_v16_k3p == 2 && g_v16_k3g) { if constexpr (L == 3) { if (g_v16_k3g == 2) fn(std::integral_constant<int, 1987>{}, I2{}, I3{}, I3{}); else fn(std::integral_constant<int, 963>{}, I2{}, I3{}, I3{}); } }
                                 else if (g_v16_k3p == 2) fn(std::integral_constant<int, 451>{}, I2{}, I3{}, I3{});
 #ifdef LOUPT_V16_ALL
                                 else if (g_v16_k3p) fn(std::integral_constant<int, 195>{}, I2{}, I3{}, I3{});
@@ -127,6 +127,13 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                         if constexpr (L == 3) {
                             if (g_v16_k3p == 2 && g_v16_k3g) {  // OPT 963 / 995: + --k3g 123:8/ppp (OPT & 512)
                                 using I963 = std::integral_constant<int, 963>; using I995 = std::integral_constant<int, 995>;
+                                using I1987 = std::integral_constant<int, 1987>; using I2019 = std::integral_constant<int, 2019>;
+                                if (g_v16_k3g == 2) {  // A2: + 233:8/ppq (OPT & 1024)
+                                    if (opt & 32) fn(I2019{}, I2{}, I3{}, I2{});
+                                    else if (prec == 1) fn(I1987{}, I2{}, I3{}, I1{});
+                                    else fn(I1987{}, I2{}, I3{}, I2{});
+                                    return;
+                                }
                                 if (opt & 32) fn(I995{}, I2{}, I3{}, I2{});
                                 else if (prec == 1) fn(I963{}, I2{}, I3{}, I1{});
                                 else fn(I963{}, I2{}, I3{}, I2{});
