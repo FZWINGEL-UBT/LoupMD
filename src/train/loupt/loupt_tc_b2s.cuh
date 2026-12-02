@@ -64,7 +64,7 @@ struct TcB2sBufs {
 __device__ __forceinline__ int pq3_o1(int m, int a, int c) { return (m * 16 + a) * 16 + c; }
 __device__ __forceinline__ int pq3_o2(int m, int a, int c) { return 768 + (m * 16 + a) * 32 + c; }
 
-__device__ __noinline__ void eval_n3_one(const float* __restrict__ pq3, int a, int k, float& t112, float& t222) {
+static __device__ __noinline__ void eval_n3_one(const float* __restrict__ pq3, int a, int k, float& t112, float& t222) {
     float p[3], q[3], q2r[5], M[9];
 #pragma unroll
     for (int m = 0; m < 3; ++m) { p[m] = pq3[pq3_o1(m, a, k)]; q[m] = pq3[pq3_o1(m, a, 8 + k)]; }
@@ -86,7 +86,7 @@ __device__ __noinline__ void eval_n3_one(const float* __restrict__ pq3, int a, i
     t222 = tr3<float>(AB, MC);
 }
 
-__device__ __noinline__ void bwd_n3_one(const float* __restrict__ pq3, float* __restrict__ pq3b, int a, int k, float xb112, float xb222) {
+static __device__ __noinline__ void bwd_n3_one(const float* __restrict__ pq3, float* __restrict__ pq3b, int a, int k, float xb112, float xb222) {
     float p[3], q[3], q2r[5], M[9];
 #pragma unroll
     for (int m = 0; m < 3; ++m) { p[m] = pq3[pq3_o1(m, a, k)]; q[m] = pq3[pq3_o1(m, a, 8 + k)]; }

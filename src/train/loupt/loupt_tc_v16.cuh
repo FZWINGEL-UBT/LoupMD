@@ -16,6 +16,7 @@
 
 #include "loupt_tc_b2v.cuh"
 #include "loupt_tc_b2vt_c16.cuh"
+#include "loupt_tc_k3g_gen.cuh"
 
 namespace loupt {
 namespace tc {
@@ -93,6 +94,7 @@ struct TcB2v16Bufs {
     float* dVrb;     // [N * 3 * CV]
     float* dS0;      // [N * C0]  layer-0 features s_j
     float* dDs;      // [N * C0]  dE / ds_j
+    float* dAdj;     // [ntile * 15 * 4 * 32] k3 scratch: the (1 2 3) triple's adjoints of P1 / P2 / P3 (OPT & 512)
 };
 
 // radial basis with the trainer's flat-top switch (ron > 0: env = 1 - 10u^3 + 15u^4 - 6u^5, u = (r - ron) / (rc - ron),
@@ -459,7 +461,12 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
     // OPT & 256 (with 128): --k3-paths 3: also tr(M(a222)^3) a k, a sixth feature tile (Din 48); C1F[2] 4 n tiles
     constexpr bool K3A = (OPT & 256) != 0;
     static_assert(!K3A || K3P, "tr(A^3) runs with the p M q path");
-    constexpr int DTK = DT + (K3P ? 1 : 0) + (K3A ? 1 : 0), DKK = (DTK + 1) / 2;
+    // OPT & 512 (with 128, lmax 3): --k3g 123:8/ppp, sum G(a b c) P1_a P2_b P3_c of the power spectrum's P columns, a
+    // feature tile after K3's (FG)
+    constexpr bool G1 = (OPT & 512) != 0;
+    static_assert(!G1 || (K3P && L == 3), "the (1 2 3) triple runs on the K3 fold at lmax 3");
+    constexpr int FG = CT + L + 1 + (K3A ? 1 : 0);
+    constexpr int DTK = DT + (K3P ? 1 : 0) + (K3A ? 1 : 0) + (G1 ? 1 : 0), DKK = (DTK + 1) / 2;
     constexpr int TPB = NW / TW, PTH = v16_tile_h<L, SF, NB, TW>();
     constexpr int SSTR = b2v_send_stride<CV>();
     constexpr unsigned FULL = 0xffffffffu;
@@ -719,6 +726,8 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
         zero(feat);
         float pk[3][4], qk[3][4], sk[5][4];  // K3P: p112 / q112 of the l 1 rows, then s_m(p, q) for the l 2 rows
         float ak[5][4];  // K3A: a222 of the l 2 rows
+        float g1k[3][4], g1s[7][4];  // G1: P1 of the l 1 rows, then S_c = sum G P1_a P2_b
+        zero(g1s);
         float q0 = 0.0f, q1 = 0.0f;
 #pragma unroll
         for (int lm = 0; lm < NLM; ++lm) {
@@ -741,6 +750,10 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
                         pk[m][e] = P[2][e];
                         qk[m][e] = P[3][e];
                     }
+                    if constexpr (G1) {
+#pragma unroll
+                        for (int e = 0; e < 4; ++e) g1k[m][e] = P[0][e];
+                    }
                     float vr_t[NVT][4];
                     load_GW(lm, w2.C1V, vr_t);
 #pragma unroll
@@ -757,6 +770,7 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
                         feat[CT + 1][e] += P[0][e] * P[1][e];
                         feat[CT + L][e] += P[2][e] * sk[m][e];
                     }
+                    if constexpr (G1) k3g123_s(m, g1k, P[0], g1s);
                     if constexpr (K3A) {
 #pragma unroll
                         for (int e = 0; e < 4; ++e) ak[m][e] = P[K3A ? 3 : 0][e];
@@ -774,6 +788,13 @@ __global__ void __launch_bounds__(NW * 32) kt_v16_k1(
                     load_GW(lm, w2.C1F[l], P);
 #pragma unroll
                     for (int e = 0; e < 4; ++e) feat[CT + (l - 1)][e] += P[0][e] * P[1][e];
+                    if constexpr (G1) {
+                        if (l == 3) {
+                            const int m3 = l == 3 ? lm - 9 : 0;
+#pragma unroll
+                            for (int e = 0; e < 4; ++e) feat[FG][e] += g1s[m3][e] * P[0][e];
+                        }
+                    }
                     if (l == 1) {
                         const int m = lm - 1;
                         float vr_t[NVT][4];
@@ -988,7 +1009,10 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
     static_assert(!K3P || (FOLD && (OPT & 16) == 0), "the three-body features run on the fold, without OPT 16");
     constexpr bool K3A = (OPT & 256) != 0;  // with 128: --k3-paths 3 (tr(M(a)^3), see kt_v16_k1)
     static_assert(!K3A || K3P, "tr(A^3) runs with the p M q path");
-    constexpr int DTK = DT + (K3P ? 1 : 0) + (K3A ? 1 : 0);
+    constexpr bool G1 = (OPT & 512) != 0;  // with 128, lmax 3: --k3g 123:8/ppp (see kt_v16_k1)
+    static_assert(!G1 || (K3P && L == 3), "the (1 2 3) triple runs on the K3 fold at lmax 3");
+    constexpr int FG = CT + L + 1 + (K3A ? 1 : 0);
+    constexpr int DTK = DT + (K3P ? 1 : 0) + (K3A ? 1 : 0) + (G1 ? 1 : 0);
     constexpr int NT2 = K3A ? 4 : 3;  // C1F[2]'s n tiles
     constexpr int TPB = NW / TW, PTH = v16_tile_h<L, SF, NB, TW>();
     constexpr int SSTR = b2v_send_stride<CV>();
@@ -1321,6 +1345,8 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
         // K3P: the three-body columns' adjoints before the rows: p112 / q112's (l 1 rows) need r112, r112's (l 2 rows)
         // p112 / q112; each warp recomputes the columns it needs from G (KSN 1: a few products a row)
         float pbk[3][4], qbk[3][4], rbk[5][4], abk[5][4];  // abk: K3A's a222 adjoints (l 2 warp)
+        // G1: the triple's bars of P1 / P2 / P3 (lm rows 1-15) go to b.dAdj in the pre-pass and are read back by row
+        float* adj = b.dAdj + (size_t)tile * 15 * 4 * 32 + lane;
         if constexpr (K3P) {
             float pk[3][4], qk[3][4];
 #pragma unroll
@@ -1364,6 +1390,43 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
                 }
                 k3_mvec(rk, xb[CT + L], pk, qk, pbk, qbk);
             }
+            if constexpr (G1) {  // P1 / P2 / P3 recomputed from G (tile 0 of each fold), then t's bars
+                float p1[3][4], p2[5][4], p3[7][4];
+#pragma unroll
+                for (int m = 0; m < 3; ++m) {
+                    float R[1][4];
+                    load_GWt(1 + m, w2.C1F[1], 4, 0, R);
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) p1[m][e] = R[0][e];
+                }
+#pragma unroll
+                for (int m = 0; m < 5; ++m) {
+                    float R[1][4];
+                    load_GWt(4 + m, w2.C1F[2], NT2, 0, R);
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) p2[m][e] = R[0][e];
+                }
+#pragma unroll
+                for (int m = 0; m < 7; ++m) {
+                    float R[1][4];
+                    load_GWt(9 + m, w2.C1F[3], 2, 0, R);
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) p3[m][e] = R[0][e];
+                }
+                float gb1[3][4], gb2[5][4], gb3[7][4];
+                k3g123_adj(xb[FG], p1, p2, p3, gb1, gb2, gb3);
+                if (TW == 1 || sub == 0) {  // TW 2: both warps hold the same values; one writes
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) {
+#pragma unroll
+                        for (int m = 0; m < 3; ++m) adj[((0 + m) * 4 + e) * 32] = gb1[m][e];
+#pragma unroll
+                        for (int m = 0; m < 5; ++m) adj[((3 + m) * 4 + e) * 32] = gb2[m][e];
+#pragma unroll
+                        for (int m = 0; m < 7; ++m) adj[((8 + m) * 4 + e) * 32] = gb3[m][e];
+                    }
+                }
+            }
             // TW 2: the other warp's rows of G are read above, and the lm loop overwrites each row with its adjoint
             // (store_gb): wait for both warps' reads first
             if constexpr (TW == 2) tbar();
@@ -1393,6 +1456,10 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
                     for (int e = 0; e < 4; ++e) {
                         pqb[0][e] = xb[fj][e] * P[1][e];
                         pqb[1][e] = xb[fj][e] * P[0][e];
+                    }
+                    if constexpr (G1) {
+#pragma unroll
+                        for (int e = 0; e < 4; ++e) pqb[0][e] += adj[((lm - 1) * 4 + e) * 32];  // rows 1-15 = slots 0-14
                     }
                     frag<PD>(pqb[0], pqb[1], ah, al);
                     if (K3P && l <= 2) {  // C1FT[l]: [S][2 ks][NTS][32]; k step 1: (p112b, q112b) on l 1, (r112b, 0) on l 2

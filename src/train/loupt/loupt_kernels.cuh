@@ -968,7 +968,7 @@ struct ProjLayout {
 };
 
 // --k3g's Gaunt table: the harmonics (sh_poly at lmax kMaxL, double) at n unit vectors
-__global__ void k_sh_points(int n, const double* __restrict__ u, double* __restrict__ Y) {
+static __global__ void k_sh_points(int n, const double* __restrict__ u, double* __restrict__ Y) {
     const int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= n) return;
     double o[kMaxLM];

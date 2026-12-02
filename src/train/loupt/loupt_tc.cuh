@@ -90,7 +90,7 @@ __device__ unsigned long long g_tc_prof[16];  // [0..3] the tc pass; V16: [4..9]
 #endif
 
 // packed edge vector + (sender << 3 | sender_species) in one float4 (a list build would write it directly)
-__global__ void k_pack_edges(int E, const int* __restrict__ snd, const int* __restrict__ zsp, const float* __restrict__ vec,
+static __global__ void k_pack_edges(int E, const int* __restrict__ snd, const int* __restrict__ zsp, const float* __restrict__ vec,
                              float4* __restrict__ vec4) {
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e < E) {
@@ -402,7 +402,7 @@ struct EIn {
 };
 
 // ZBL switch edges for ASM 1: g_e = Eml_i dsw_e, F_snd += g_e, F_rcv -= g_e
-__global__ void k_zsw_atomic(int Ez, const int* __restrict__ zedge, const int* __restrict__ rcv, const int* __restrict__ snd,
+static __global__ void k_zsw_atomic(int Ez, const int* __restrict__ zedge, const int* __restrict__ rcv, const int* __restrict__ snd,
                              const float* __restrict__ dsw, const float* __restrict__ Eml, float* __restrict__ F) {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= Ez) return;

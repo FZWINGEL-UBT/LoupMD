@@ -28,6 +28,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "loupt_host.hpp"
@@ -907,6 +908,9 @@ struct Model {
                         }
                 g.ne = (int)gv.size() - g.e0;
                 if (g.ne == 0) die("--k3g: a path with an empty Gaunt table");
+                if (std::getenv("LOUPT_K3G_DUMP"))  // the table for the engine's generated contractions
+                    for (int e = g.e0; e < g.e0 + g.ne; ++e)
+                        std::printf("GAUNT %d%d%d %d %d %d %.17g\n", g.l[0], g.l[1], g.l[2], gi[e] & 255, (gi[e] >> 8) & 255, gi[e] >> 16, gv[e]);
                 std::printf("--k3g path (%d %d %d) K %d: %d Gaunt entries, X columns %d..%d, slots at columns %d %d %d%s\n", g.l[0],
                             g.l[1], g.l[2], g.K, g.ne, g.x0, g.x0 + g.K - 1, g.off[0], g.off[1], g.off[2], g.alias ? " (aliased)" : "");
             }
@@ -2740,260 +2744,33 @@ static TcB2eFn tc_b2e_pick(int L, int S, int pe, int pd, int asmb, int nw) {
     return nullptr;
 }
 
-// V16 (loupt_tc_v16.cuh): the candidate student's pass, PE 3 / PD 2, forces in the kernels. ev[0..4] are recorded after
-// k0, k1, k2, k2b and k3 (k0b follows). row0 / vec4_0: the full list (layer 0, r < r0); row1: r < rc1; row2: r < rc2.
-// g_v16_l2h (Cv 4): bit 0 runs kt_v16_k2h, bit 1 kt_v16_k2bh (two atoms a warp) in place of kt_v16_k2 / kt_v16_k2b;
-// bit 8 (with bits 0 and 4) kt_v16_k2h's pipelined part 1, bit 9 (with bit 1) kt_v16_k2bp, bit 10 its 4-edge batches.
-static int g_v16_l2h = 0;
-static int g_v16_k3p = 0;  // --k3-paths 1, K3 8: the fold's kernels with the three-body features (OPT & 128; S 3 C0 1 only);
-                           // 2: --k3-paths 3, also tr(A^3) (OPT & 256)
-template <int L, int S, int C0, int NWQ, int CV, int NB, int NB0, int NB2 = NB>  // NB2: layer 2's radial count (--nbv)
-static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc::TcW2v16& w, const int* row1, const float4* vec4_1,
-                        const int* row2, const float4* vec4_2, const int* row0, const float4* vec4_0, const int* zat, const float* sw,
-                        float* Eml, tc::TcB2v16Bufs b, float* F, cudaStream_t st, cudaEvent_t* ev) {
-    constexpr int PD = 2;  // kt_v16_k2 / k2h; kt_v16_k1 / k3 take PE / PD from with_cfg
-    constexpr size_t PW = (size_t)tc::TcShape16<L, S + C0, NB>::PER_WARP_H * 2;
-    constexpr int NW = (size_t)NWQ * PW <= 158 * 1024 ? NWQ : (2 * PW <= 158 * 1024 ? 2 : 1);
-    // g_v16_l2h bit 5: kt_v16_k3's G by cp.async (overlaps its first dense steps); bit 6: kt_v16_k1 / k3 load the raw
-    // edge records two passes ahead and s_j one pass ahead; bit 7: two warps a tile (with bits 5 and 6)
-    // bit 11 (with bit 6): kt_v16_k3's edge prologue before its dense reverse (OPT 4); bit 12 (with bit 6, one warp a
-    // tile): kt_v16_k1's persistent warps (OPT 8)
-    const bool tw2 = (g_v16_l2h & 128) != 0 && NW % 2 == 0;
-    int opt = (g_v16_l2h >> 5) & 3;
-    if ((opt & 2) && (g_v16_l2h & 2048)) opt |= 4;
-    if ((opt & 2) && (g_v16_l2h & 4096) && !tw2) opt |= 8;
-    // bit 14 (with bit 6): kt_v16_k3 recomputes silu' (no dSilud, OPT 16); bit 15 (with bit 6): G's high halves only
-    // between k1 and k3 (k3's A from them, OPT 32; changes the forces at the 1e-4 level)
-    if ((opt & 2) && (g_v16_l2h & 16384)) opt |= 16;
-    if ((opt & 2) && (g_v16_l2h & 32768)) opt |= 32;
-    // bits 16-18: kt_v16_k1 / k3's precision (TW 2 at OPT 3 / 7 only; elsewhere PE 3 PD 2): 65536 PD 1 (the dense
-    // products' activations one binary16 rounded to nearest, not a high / low pair), 131072 PE 2 (the edge products
-    // without the B operand's low halves, B rounded to nearest), 262144 PE 1 PD 1 (every operand one rounded binary16)
-    const int prec = (g_v16_l2h & 262144) ? 4 : ((g_v16_l2h & 131072) ? 2 : 0) | ((g_v16_l2h & 65536) ? 1 : 0);
-    // bit 19 (TW 2 with bits 5 and 6; softnorm 0 only): Wp / Wv folded into C1 (OPT 64): kt_v16_k1 forms P / Q and vr
-    // from G in one product each, kt_v16_k3 forms dG without A: OPT 67 (with PD 1 when bit 16), 99 (with bit 15)
-    if ((opt & 3) == 3 && tw2 && (g_v16_l2h & 524288)) opt |= 64;
-    constexpr size_t smem1 = (size_t)NW * PW, smem2 = (size_t)(NW / 2) * tc::v16_tile_h<L, S + C0, NB, 2>() * 2;
-    // LOUPT_V16_SMEM_PAD (dev, bytes): unused dynamic shared memory on k1 / k3 (occupancy experiments)
-    static const size_t smem_pad = [] { const char* e = std::getenv("LOUPT_V16_SMEM_PAD"); return e ? (size_t)std::atol(e) : (size_t)0; }();
-    const size_t smem = (tw2 ? smem2 : smem1) + smem_pad;
-    if (ntile <= 0) return smem;
-    auto with_cfg = [&](auto fn) {  // fn(OPT, TW, PE, PD)
-        using I0 = std::integral_constant<int, 0>; using I1 = std::integral_constant<int, 1>;
-        using I2 = std::integral_constant<int, 2>; using I3 = std::integral_constant<int, 3>;
-        using I6 = std::integral_constant<int, 6>; using I7 = std::integral_constant<int, 7>;
-        using I10 = std::integral_constant<int, 10>; using I14 = std::integral_constant<int, 14>;
-        using I18 = std::integral_constant<int, 18>; using I50 = std::integral_constant<int, 50>;
-        using I19 = std::integral_constant<int, 19>; using I51 = std::integral_constant<int, 51>;
-        using I23 = std::integral_constant<int, 23>; using I55 = std::integral_constant<int, 55>;
-        using I35 = std::integral_constant<int, 35>; using I39 = std::integral_constant<int, 39>;
-        using I67 = std::integral_constant<int, 67>; using I99 = std::integral_constant<int, 99>;
-        if constexpr (NW % 2 == 0) {
-            if (tw2) {  // TW 2: OPT 3, 7 (bit 2), 19 (bit 4), 23 (2, 4), 35 (5), 39 (2, 5), 51 (4, 5), 55 (2, 4, 5)
-                if (opt & 64) {  // the fold: OPT 67 (PD 2, or PD 1 with prec 1), 99 (rounded G); bits 2 / 4 dropped
-                    // the K3 / PD 3 instances: S 3 C0 1 (SrTiO3), S 2 C0 1 / 2 (water; S + C0 <= 4: G's 16 columns)
-                    if constexpr ((S == 3 && C0 == 1) || (S == 2 && (C0 == 1 || C0 == 2)) || (S == 2 && C0 == 0 && NB == 8) ||
-                                  (S == 4 && C0 == 0 && NB == 4) || (S == 0 && C0 * NB == 16)) {
-                        if constexpr (NW == 2) {
-                            // hv 1048576 (bit 20; with bit 15): PD 3, the weights' low halves too (a third MMA per weight
-                            // product in kt_v16_k1 / k3; their packs uint4)
-                            if ((g_v16_l2h & 1048576) && (opt & 32)) {
-                                if (g_v16_k3p == 2) fn(std::integral_constant<int, 483>{}, I2{}, I3{}, I3{});
-                                else if (g_v16_k3p) fn(std::integral_constant<int, 227>{}, I2{}, I3{}, I3{});
-                                else fn(I99{}, I2{}, I3{}, I3{});
-                                return;
-                            }
-                            // hv 1048576 without bit 15: PD 3 with G's low halves kept for k3 (OPT 451 / 195 / 67)
-                            if (g_v16_l2h & 1048576) {
-                                if (g_v16_k3p == 2) fn(std::integral_constant<int, 451>{}, I2{}, I3{}, I3{});
-                                else if (g_v16_k3p) fn(std::integral_constant<int, 195>{}, I2{}, I3{}, I3{});
-                                else fn(I67{}, I2{}, I3{}, I3{});
-                                return;
-                            }
-                        }
-                        if (g_v16_k3p == 2) {  // OPT 451 / 483: + tr(A^3) (OPT & 256)
-                            using I451 = std::integral_constant<int, 451>; using I483 = std::integral_constant<int, 483>;
-                            if (opt & 32) fn(I483{}, I2{}, I3{}, I2{});
-                            else if (prec == 1) fn(I451{}, I2{}, I3{}, I1{});
-                            else fn(I451{}, I2{}, I3{}, I2{});
-                            return;
-                        }
-                        if (g_v16_k3p) {  // OPT 195 / 227: the same with the three-body features (OPT & 128)
-                            using I195 = std::integral_constant<int, 195>; using I227 = std::integral_constant<int, 227>;
-                            if (opt & 32) fn(I227{}, I2{}, I3{}, I2{});
-                            else if (prec == 1) fn(I195{}, I2{}, I3{}, I1{});
-                            else fn(I195{}, I2{}, I3{}, I2{});
-                            return;
-                        }
-                    }
-                    if (opt & 32) fn(I99{}, I2{}, I3{}, I2{});
-                    else if (prec == 1) fn(I67{}, I2{}, I3{}, I1{});
-                    else fn(I67{}, I2{}, I3{}, I2{});
-                    return;
-                }
-                if (prec != 0 && (opt & ~4) == 3) {
-                    auto go = [&](auto oo) {
-                        switch (prec) {
-                            case 1: fn(oo, I2{}, I3{}, I1{}); break;
-                            case 2: fn(oo, I2{}, I2{}, I2{}); break;
-                            case 3: fn(oo, I2{}, I2{}, I1{}); break;
-                            default: fn(oo, I2{}, I1{}, I1{}); break;
-                        }
-                    };
-                    if (opt & 4) go(I7{});
-                    else go(I3{});
-                    return;
-                }
-                if ((opt & 32) && (opt & 16) && (opt & 4)) fn(I55{}, I2{}, I3{}, I2{});
-                else if ((opt & 32) && (opt & 16)) fn(I51{}, I2{}, I3{}, I2{});
-                else if ((opt & 32) && (opt & 4)) fn(I39{}, I2{}, I3{}, I2{});
-                else if (opt & 32) fn(I35{}, I2{}, I3{}, I2{});
-                else if ((opt & 16) && (opt & 4)) fn(I23{}, I2{}, I3{}, I2{});
-                else if (opt & 16) fn(I19{}, I2{}, I3{}, I2{});
-                else if (opt & 4) fn(I7{}, I2{}, I3{}, I2{});
-                else fn(I3{}, I2{}, I3{}, I2{});
-                return;
-            }
-        }
-        switch (opt & ~1) {  // with bits 2 / 3 / 4 / 5, G by cp.async (bit 0) is dropped: it did not gain on leto (1 Dec)
-            case 6: fn(I6{}, I1{}, I3{}, I2{}); return;
-            case 10: fn(I10{}, I1{}, I3{}, I2{}); return;
-            case 14: fn(I14{}, I1{}, I3{}, I2{}); return;
-            case 18: fn(I18{}, I1{}, I3{}, I2{}); return;
-            case 50: case 34: fn(I50{}, I1{}, I3{}, I2{}); return;
-            default: break;
-        }
-        switch (opt) {
-            case 1: fn(I1{}, I1{}, I3{}, I2{}); break;
-            case 2: fn(I2{}, I1{}, I3{}, I2{}); break;
-            case 3: fn(I3{}, I1{}, I3{}, I2{}); break;
-            default: fn(I0{}, I1{}, I3{}, I2{}); break;
-        }
-    };
-    static int nres_k1[64][3] = {};  // OPT 8: resident blocks of kt_v16_k1 (all SMs), by OPT and TW
-    with_cfg([&](auto o, auto t, auto pe, auto pd) {
-        constexpr int O = decltype(o)::value, TW = decltype(t)::value, PEk = decltype(pe)::value, PDk = decltype(pd)::value;
-        static bool attr = false;
-        if (!attr) {
-            const int sm = (int)((TW == 2 ? smem2 : smem1) + smem_pad);  // LOUPT_V16_SMEM_PAD included
-            CK(cudaFuncSetAttribute(tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW>, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
-            CK(cudaFuncSetAttribute(tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW>, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
-            if constexpr ((O & 8) != 0) {
-                int dev = 0, sms = 0, nb = 0;
-                CK(cudaGetDevice(&dev));
-                CK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
-                CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW>, NW * 32, sm));
-                nres_k1[O][TW] = nb * sms;
-                std::printf("v16 k1 persistent: %d blocks an SM x %d SMs\n", nb, sms);
-            }
-            attr = true;
-        }
-    });
-    const bool l0u = (g_v16_l2h & 8192) != 0;  // bit 13: kt_v16_k0 / k0b's records (and k0b's dDs) in batches of 4
-    if constexpr (C0 > 0) {
-        if (l0u) tc::kt_v16_k0<C0, NB0, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs);
-        else tc::kt_v16_k0<C0, NB0><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs);
-    }
-    if (ev) CK(cudaEventRecord(ev[0], st));
-    with_cfg([&](auto o, auto t, auto pe, auto pd) {
-        constexpr int O = decltype(o)::value, TW = decltype(t)::value, TPB = NW / TW, PEk = decltype(pe)::value, PDk = decltype(pd)::value;
-        int g1 = (ntile + TPB - 1) / TPB;
-        if constexpr ((O & 8) != 0) g1 = std::max(1, std::min(g1, nres_k1[O][TW]));
-        tc::kt_v16_k1<L, S, C0, NW, PEk, PDk, CV, NB, O, TW><<<g1, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, Eml, b);
-    });
-    if (ev) CK(cudaEventRecord(ev[1], st));
-    const int mb = (g_v16_l2h & 8) ? 6 : (g_v16_l2h & 4) ? 5 : 1;  // bits 2 / 3: __launch_bounds__(128, 5 / 6)
-    if constexpr (CV == 4) {
-        const int g2 = (ntile + 3) / 4;
-        if (g_v16_l2h & 1) {
-            if (mb == 6) tc::kt_v16_k2h<PD, CV, NB2, 6><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
-            else if (mb == 5) tc::kt_v16_k2h<PD, CV, NB2, 5><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
-            else if ((g_v16_l2h & 16) && (g_v16_l2h & 256))  // bit 8: next-pass records and batched gathers (PL)
-            {
-                // bits 21 / 22: launch bounds 4 / 5 (137 registers allow 3 blocks of 128 threads an SM)
-                if (g_v16_l2h & 4194304)
-                    tc::kt_v16_k2h<PD, CV, NB2, 5, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
-                else if (g_v16_l2h & 2097152)
-                    tc::kt_v16_k2h<PD, CV, NB2, 4, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
-                else
-                    tc::kt_v16_k2h<PD, CV, NB2, 1, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
-            }
-            else if (g_v16_l2h & 16) tc::kt_v16_k2h<PD, CV, NB2, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
-            else tc::kt_v16_k2h<PD, CV, NB2, 1, 0><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
-        } else {
-            tc::kt_v16_k2<PD, CV, NB2><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
-        }
-    } else {
-        tc::kt_v16_k2<PD, CV, NB2><<<(ntile + 3) / 4, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b);
-    }
-    if (ev) CK(cudaEventRecord(ev[2], st));
-    if constexpr (CV == 4) {
-        if ((g_v16_l2h & 2) && (g_v16_l2h & 512)) {  // bit 9: kt_v16_k2bp, 4 rounds a warp; bit 10: 4 edges a batch
-            const int gp = (N + 31) / 32;
-            if ((g_v16_l2h & 1024) && (g_v16_l2h & 4194304)) tc::kt_v16_k2bp<NB2, 4, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
-            else if ((g_v16_l2h & 1024) && (g_v16_l2h & 2097152)) tc::kt_v16_k2bp<NB2, 3, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
-            else if (g_v16_l2h & 1024) tc::kt_v16_k2bp<NB2, 1, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
-            else tc::kt_v16_k2bp<NB2, 1, 4, 2><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
-        } else if (g_v16_l2h & 2) {
-            const int gb = (N + 7) / 8;
-            if (mb == 6) tc::kt_v16_k2bh<NB2, 6><<<gb, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
-            else if (mb == 5) tc::kt_v16_k2bh<NB2, 5><<<gb, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
-            else tc::kt_v16_k2bh<NB2, 1><<<gb, 128, 0, st>>>(N, w, row2, vec4_2, b, F);
-        } else {
-            tc::kt_v16_k2b<1, CV, NB2><<<(N + 3) / 4, 128, 0, st>>>(N, w, row2, vec4_2, b, nullptr, F);
-        }
-    } else {
-        tc::kt_v16_k2b<1, CV, NB2><<<(N + 3) / 4, 128, 0, st>>>(N, w, row2, vec4_2, b, nullptr, F);
-    }
-    if (ev) CK(cudaEventRecord(ev[3], st));
-    with_cfg([&](auto o, auto t, auto pe, auto pd) {
-        constexpr int O = decltype(o)::value, TW = decltype(t)::value, TPB = NW / TW, PEk = decltype(pe)::value, PDk = decltype(pd)::value;
-        tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW><<<(ntile + TPB - 1) / TPB, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, F, b);
-    });
-    if (ev) CK(cudaEventRecord(ev[4], st));
-    if constexpr (C0 > 0) {
-        if (l0u) tc::kt_v16_k0b<C0, NB0, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dDs, F);
-        else tc::kt_v16_k0b<C0, NB0><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dDs, F);
-    }
-    return smem;
-}
-using TcV16Fn = size_t (*)(int, int, const int*, const int*, const tc::TcW2v16&, const int*, const float4*, const int*, const float4*,
-                           const int*, const float4*, const int*, const float*, float*, tc::TcB2v16Bufs, float*, cudaStream_t, cudaEvent_t*);
+int g_v16_l2h = 0, g_v16_k3g = 0, g_v16_k3p = 0;  // see loupt_v16_go.cuh
+#include "loupt_v16_go.cuh"
+#ifdef LOUPT_V16_SPLIT
+#define LOUPT_V16_DECL(p) TcV16Fn tc_v16_pick_p##p(int, int, int, int, int, int, int, int);
+LOUPT_V16_DECL(0) LOUPT_V16_DECL(1) LOUPT_V16_DECL(2) LOUPT_V16_DECL(3)
+LOUPT_V16_DECL(4) LOUPT_V16_DECL(5) LOUPT_V16_DECL(6) LOUPT_V16_DECL(7)
+#undef LOUPT_V16_DECL
 static TcV16Fn tc_v16_pick(int L, int S, int C0, int CV, int NB, int NB0, int nw, int NB2) {
-#define LOUPT_V16N(SV, C0V, CVV, NBV, NB0V, NB2V)                                                 \
-    if (L == 2 && S == SV && C0 == C0V && CV == CVV && NB == NBV && NB0 == NB0V && NB2 == NB2V) { \
-        if (nw == 4) return tc_v16_go<2, SV, C0V, 4, CVV, NBV, NB0V, NB2V>;                        \
-        if (nw == 2) return tc_v16_go<2, SV, C0V, 2, CVV, NBV, NB0V, NB2V>;                        \
-    }
-#define LOUPT_V16(SV, C0V, CVV, NBV, NB0V) LOUPT_V16N(SV, C0V, CVV, NBV, NB0V, NBV)
-    LOUPT_V16(3, 0, 4, 4, 1) LOUPT_V16(3, 1, 4, 4, 3) LOUPT_V16(3, 2, 4, 4, 3) LOUPT_V16(0, 4, 4, 4, 3)  // S 0 C0 4: --l0-cs
-    LOUPT_V16(2, 1, 4, 4, 3) LOUPT_V16(2, 2, 4, 4, 3)  // two species (water) with layer 0 c0 1 / 2
-    LOUPT_V16(2, 2, 8, 4, 3)  // water c0 2 with layer 2 at Cv 8 (kt_v16_k2 / k2b)
-    LOUPT_V16(2, 0, 4, 8, 1)  // water without layer 0 at nb 8 (2 x 8 = 16 G columns)
-    LOUPT_V16N(2, 0, 4, 8, 1, 4)  // the same with layer 2 at nb 4 (--nbv 4)
-    LOUPT_V16N(2, 0, 4, 8, 1, 2)  // ... and at nb 2 (--nbv 2)
-    LOUPT_V16N(3, 1, 4, 4, 3, 2)  // SrTiO3 c0 1 with layer 2 at nb 2 (--nbv 2: 7.54 against 7.48 at nb 4)
-    // lmax 3 (SrTiO3 K3P3 + --lmax 3: 6.39 against 7.14 at 1,500 epochs): the l 3 rows' power spectrum, same G columns
-#define LOUPT_V16G(LV, SV, C0V, CVV, NBV, NB0V, NB2V)                                                      \
-    if (L == LV && S == SV && C0 == C0V && CV == CVV && NB == NBV && NB0 == NB0V && NB2 == NB2V) {          \
-        if (nw == 4) return tc_v16_go<LV, SV, C0V, 4, CVV, NBV, NB0V, NB2V>;                               \
-        if (nw == 2) return tc_v16_go<LV, SV, C0V, 2, CVV, NBV, NB0V, NB2V>;                               \
-    }
-    LOUPT_V16G(3, 3, 1, 4, 4, 3, 4)
-    // water nb 8 / nbv 4 without layer 0 (round p: + Cv 8 25.03, + lmax 3 25.36 against 26.10), and both
-    LOUPT_V16G(3, 2, 0, 4, 8, 1, 4) LOUPT_V16G(2, 2, 0, 8, 8, 1, 4) LOUPT_V16G(3, 2, 0, 8, 8, 1, 4)
-    // molten LiCl-NaCl-KCl without layer 0: 4 species x nb 4 = 16 G columns
-    LOUPT_V16G(2, 4, 0, 4, 4, 1, 4)
-    // ... with layer 0 through --l0-cs: c0 2 x nb 8 (layer 2 at nb 4), c0 4 x nb 4 (the latter also had a non-fold instance)
-    LOUPT_V16G(2, 0, 2, 4, 8, 3, 4)
-    LOUPT_V16G(3, 0, 2, 4, 8, 3, 4) LOUPT_V16G(2, 0, 2, 4, 8, 3, 8)  // the salt's layout at lmax 3 / at nbv 8
-    // NbMoTaW at lmax 3 (round ho: Cv 8 60.1, nbv 8 60.9, both 58.9 against 61.4): layer 2 at Cv 8 / nbv 8 / both
-    LOUPT_V16G(3, 0, 2, 8, 8, 3, 4) LOUPT_V16G(3, 0, 2, 4, 8, 3, 8) LOUPT_V16G(3, 0, 2, 8, 8, 3, 8)
-#undef LOUPT_V16G
-#undef LOUPT_V16
-#undef LOUPT_V16N
+    static TcV16Fn (*const parts[])(int, int, int, int, int, int, int, int) = {
+        tc_v16_pick_p0, tc_v16_pick_p1, tc_v16_pick_p2, tc_v16_pick_p3,
+        tc_v16_pick_p4, tc_v16_pick_p5, tc_v16_pick_p6, tc_v16_pick_p7};
+    static_assert(sizeof(parts) / sizeof(parts[0]) == kV16Parts, "kV16Parts");
+    for (auto p : parts)
+        if (TcV16Fn f = p(L, S, C0, CV, NB, NB0, nw, NB2)) return f;
     return nullptr;
 }
+#else
+template <int... P>
+static TcV16Fn tc_v16_pick_all(std::integer_sequence<int, P...>, int L, int S, int C0, int CV, int NB, int NB0, int nw, int NB2) {
+    TcV16Fn f = nullptr;
+    ((f = f ? f : tc_v16_pick_impl<P>(L, S, C0, CV, NB, NB0, nw, NB2)), ...);
+    return f;
+}
+static TcV16Fn tc_v16_pick(int L, int S, int C0, int CV, int NB, int NB0, int nw, int NB2) {
+    return tc_v16_pick_all(std::make_integer_sequence<int, kV16Parts>{}, L, S, C0, CV, NB, NB0, nw, NB2);
+}
+#endif
 #endif
 
 // --load: a checkpoint's scale, sigma0, e0, mu / istd (/ istd2) and parameters (after calibrate, which it overrides)
@@ -4094,7 +3871,8 @@ static int run_bench(const Opts& o) {
                                 (o.l0cs && C0 * o.nb == 16);  // with_cfg's K3 / PD 3 instances (--l0-cs: S 0)
         const bool k3p = m.D.K3 == 8 && (m.D.n3 == 1 || m.D.n3 == 3) && !o.softnorm && fold_shape;
         const bool k3a = k3p && m.D.n3 == 3;  // + tr(A^3): Wp_2 32 rows (P | Q | R112 | A222)
-        const bool shape_ok = (m.D.K3 == 0 || k3p) && !o.pblock && o.K2 == 8 && H == 32 && Cm == 16 && H2 == 32 && o.ron == 0.0 &&
+        const bool k3g1 = o.k3g == "123:8/ppp" && k3a && o.L == 3 && o.K2 == 8;  // OPT & 512 (no new columns)
+        const bool shape_ok = (o.k3g.empty() || k3g1) && (m.D.K3 == 0 || k3p) && !o.pblock && o.K2 == 8 && H == 32 && Cm == 16 && H2 == 32 && o.ron == 0.0 &&
                               (C0 > 0 ? !m.D.l0dip : m.D.Fq == 0) && o.hub.empty() && o.b2v_terms == "dtlg";
         TcV16Fn pick4 = shape_ok ? tc_v16_pick(o.L, o.l0cs ? 0 : m.S, C0, Cv, o.nb, nb0, 4, m.D2.nb) : nullptr;
         TcV16Fn pick2 = shape_ok ? tc_v16_pick(o.L, o.l0cs ? 0 : m.S, C0, Cv, o.nb, nb0, 2, m.D2.nb) : nullptr;
@@ -4394,7 +4172,7 @@ static int run_bench(const Opts& o) {
             dta.up(tat); dtz.up(tzv);
             const size_t gh_n = (size_t)ntile * m.D.nlm * 16 * SNP;
             Buf<__half> bGh, bGl, bSend, bRecvB;
-            Buf<float> bFeat, bF0, bSilud, bHb, bXmb, bVr, bVsb, bVrb, bS0, bDs;
+            Buf<float> bFeat, bF0, bSilud, bHb, bXmb, bVr, bVsb, bVrb, bS0, bDs, bAdj;
             Buf<uint32_t> bHhh, bHhl;
             const int sstr = Cv == 4 ? tc::b2v_send_stride<4>() : tc::b2v_send_stride<8>();
             const int rstr = Cv == 4 ? tc::b2v_recv_stride<4>() : tc::b2v_recv_stride<8>();
@@ -4406,8 +4184,9 @@ static int run_bench(const Opts& o) {
             bXmb.alloc((size_t)N * 16);
             bVr.alloc((size_t)N * 3 * Cv); bVsb.alloc((size_t)N * 3 * Cv); bVrb.alloc((size_t)N * 3 * Cv);
             bS0.alloc((size_t)N * std::max(C0, 1)); bDs.alloc((size_t)N * std::max(C0, 1));
+            bAdj.alloc(k3g1 ? (size_t)ntile * 15 * 4 * 32 : 1);  // g_v16_k3g is set per variant below
             tc::TcB2v16Bufs bufs{bGh.p, bGl.p, bFeat.p, bF0.p, bSilud.p, bHhh.p, bHhl.p, bHb.p, bSend.p, bRecvB.p,
-                                 bXmb.p, bVr.p, bVsb.p, bVrb.p, bS0.p, bDs.p};
+                                 bXmb.p, bVr.p, bVsb.p, bVrb.p, bS0.p, bDs.p, bAdj.p};
             auto assemble_in = [&]() {
                 if (m.Ez) tc::k_zsw_atomic<<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bsnd.p, m.bdsw.p, m.Eml.p, m.F.p);
             };
@@ -4462,6 +4241,7 @@ static int run_bench(const Opts& o) {
                 }
                 g_v16_l2h = hv;
                 g_v16_k3p = k3p ? (k3a ? 2 : 1) : 0;
+                g_v16_k3g = k3g1 ? 1 : 0;
                 TcV16Fn fn = nw == 4 ? pick4 : pick2;
                 if (!fn) continue;
                 const size_t smem_used = fn(N, 0, nullptr, nullptr, tc::TcW2v16{}, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
@@ -5891,7 +5671,8 @@ int main(int argc, char** argv) {
     if (!o.bench.empty() && o.l0 && !(v16b && o.l0c >= 1 && !o.l0dip))
         die("--bench: the fused engines have no layer 0 (--l0) yet (V16: --l0-c with --l0-dip 0)");
     if (!o.bench.empty() && !o.hub.empty()) die("--bench: the fused engines have no HubNet (--hub) yet");
-    if (!o.bench.empty() && !o.k3g.empty()) die("--bench: the fused engines have no --k3g paths yet");
+    if (!o.bench.empty() && !o.k3g.empty() && o.k3g != "123:8/ppp")
+        die("--bench: of the --k3g paths the fused engines run 123:8/ppp only (lmax 3, --k3-paths 3)");
     if (!o.bench.empty()) return run_bench(o);
     const auto t0 = Clock::now();
     auto tr_all = load_extxyz(o.train);
