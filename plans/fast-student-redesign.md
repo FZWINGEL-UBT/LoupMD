@@ -1951,6 +1951,19 @@ tenth of the parameters and runs 0.107 us/atom-step on an H100, 0.36 on an A100:
 its argument that one layer with high body order closes most of the gap, which round id tests on SrTiO3 (one layer + K3
 + triples at rc 4.6-5.5).
 
+**Rounds id / ie / if and leto's p41 / p42 (2 Dec; valid F, meV/A; times leto sm_89 ns per atom-step at 40,000
+SrTiO3 atoms).** One layer on SrTiO3 (A2, lmax 3): rc 4.6 13.79, 5.0 11.28 (+ cs4 10.56, K16 10.56), 5.5 9.14 (+ cs4
+9.22); timed one-layer passes (total - k2 - k2b) ~13.8 / 16.2 / 21.6 / 22.6 ns at rc 4.3 / 4.6 / 5.0 / 5.5 against ks1's
+two-hop 20.8: dominated. Two-hop: rc 4.0 + A2 6.62, rc2 3.2 + nbv 2 6.73, lmax 2 rc2 3.2 (u3r) 7.86 at 16.7 ns (rc 4.0:
+16.4); the A2 engine path (OPT 963) 22.4 ns, frel 1.77e-3. Water rc 4.0: 28.77 (A2) / 29.96 (lmax 2) against 24.68 at
+4.6. Round ie: SrTiO3 Cv 8 nb 8 K16 seed 2 5.47 (seed 1 5.40), 1,500 epochs **5.07**; water Cv 8 K16 1,500 epochs
+**23.01**; salt nbv 8 K16 seed 2 7.54 (7.51), nbv 8 Cv 8 K16 **7.23**, rc 6.0 / rc2 5.95 + A2 7.98 (rc 5.5 lost 2.3x
+in ic); metal rc2 3.6 + A2 57.97, at rc 4.6 59.50, lmax 4 all-7 at 1,500 epochs 48.81 (48.84 at 600: no gain); the
+one-layer metal died again after layer 0's line (ie3; not rerun, one layer is dominated). The 40,000-atom bench reads
+fast: at 163,840 atoms ks1 24.0, u3r 19.9 ns (k0 / k0b 3x), so the A100 figures measured at 40,000 are optimistic by
+up to ~15%. NVML peaks include the bench's trainer (26-40 KB per atom), not the engine's footprint.
+Build (`301b4d8`): `src/train/loupt/build.sh` train 23 s, bench 50 s (V16 in 8 parallel units, lean variant set).
+
 ## 10. Owner's decisions (30 November 2026)
 
 1. **Accuracy bar**: "even +50% would be fine" of fast50's force RMSE (water valid F <= ~34 meV/A, sto <= ~15),
