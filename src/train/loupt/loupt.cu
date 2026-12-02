@@ -7,7 +7,8 @@
 //        [recipe: --epochs 1200 --bs 4 --lr-peak 0.008 --lr-final 1e-4 --w-stress 30 --w-ei 1 --mol-loss 18 ...]
 //        --gradcheck  (float64 build): forces, stress and parameter gradients against central differences, and frame 0's
 //                     energy under a rotation
-//        --k3g 123:8,233:8  generic triple products of layer 1's l projections (Gaunt-coupled, trainer only)
+//        --k3g 123:8,233:8  generic triple products of layer 1's l projections (Gaunt-coupled, trainer only); a path's
+//                           /xyz (e.g. 123:8/ppp) puts slots on the power spectrum's P (p) / Q (q) columns, n = new
 
 #include <cublas_v2.h>
 #include <cuda_fp16.h>
@@ -798,7 +799,7 @@ struct Model {
         for (int l = 0; l < kNL; ++l) P.np[l] = 0;
         for (int l = 1; l <= o.L; ++l) P.np[l] = 2 * o.K2;
         if (D.n3) { P.np[1] += 2 * D.K3; P.np[2] += (D.n3 == 2 ? 4 : D.n3 >= 3 ? 2 : 1) * D.K3; }
-        P.ng = 0; P.gx0 = D.Din;
+        P.ng = 0; P.gx0 = D.Din; P.galias = 0;
         if (!o.k3g.empty()) {
             // --k3g "l1l2l3:K,...": K new columns of PQ_l1, PQ_l2, PQ_l3 each (after the power spectrum's and the K3
             // paths'), coupled to a scalar by the Gaunt table of sh_poly itself (sphere quadrature, exact to degree 15)
@@ -821,7 +822,23 @@ struct Model {
                     die("--k3g: l1 l2 l3 must couple to a scalar (triangle, even sum)");
                 g.K = std::atoi(t.c_str() + 4);
                 if (g.K < 1 || g.K > 64) die("--k3g: K in 1..64");
-                for (int s3 = 0; s3 < 3; ++s3) { g.off[s3] = P.np[g.l[s3]]; P.np[g.l[s3]] += g.K; }
+                // optional /xyz: slot s on n (K new columns), p (the power spectrum's P columns of l_s), q (its Q columns)
+                const size_t sl = t.find('/');
+                if (sl != std::string::npos && t.size() != sl + 4) die("--k3g: l1l2l3:K/xyz, x y z in n (new), p (P), q (Q)");
+                g.alias = 0;
+                for (int s3 = 0; s3 < 3; ++s3) {
+                    const char ch = sl == std::string::npos ? 'n' : t[sl + 1 + s3];
+                    if (ch == 'p' || ch == 'q') {
+                        if (g.K > o.K2) die("--k3g: slots on P / Q take K <= K2");
+                        g.off[s3] = ch == 'p' ? 0 : o.K2;
+                        g.alias |= 1 << s3;
+                    } else if (ch == 'n') {
+                        g.off[s3] = P.np[g.l[s3]]; P.np[g.l[s3]] += g.K;
+                    } else {
+                        die("--k3g: slot letters n, p, q");
+                    }
+                }
+                P.galias |= g.alias;
                 g.x0 = D.Din;
                 D.Din += g.K;
             }
@@ -890,8 +907,8 @@ struct Model {
                         }
                 g.ne = (int)gv.size() - g.e0;
                 if (g.ne == 0) die("--k3g: a path with an empty Gaunt table");
-                std::printf("--k3g path (%d %d %d) K %d: %d Gaunt entries, X columns %d..%d\n", g.l[0], g.l[1], g.l[2], g.K, g.ne,
-                            g.x0, g.x0 + g.K - 1);
+                std::printf("--k3g path (%d %d %d) K %d: %d Gaunt entries, X columns %d..%d, slots at columns %d %d %d%s\n", g.l[0],
+                            g.l[1], g.l[2], g.K, g.ne, g.x0, g.x0 + g.K - 1, g.off[0], g.off[1], g.off[2], g.alias ? " (aliased)" : "");
             }
             if ((int)gv.size() > kMaxGE) die("--k3g: Gaunt table over 3072 entries");
             CK(cudaMemcpyToSymbol(c_gval, gv.data(), gv.size() * sizeof(double)));
@@ -1550,6 +1567,7 @@ struct Model {
         k_norm<T><<<nblk((long)N * D.Din), 256, 0, st>>>(N, N, D.Din, Xnb.p, mu.p, istd.p, Xb.p, 1);
         Buf<T>* Aeffb = o.pblock ? Apb : Ahb;
         k_feat_bwd<T><<<nblk((long)N * D.Din), 256, 0, st>>>(N, D, P, lp(PQ), Xb.p, lp(PQb), lp(Aeffb), 0);
+        if (P.galias) k_feat_bwd_gal<T><<<nblk((long)N * (D.Din - P.gx0)), 256, 0, st>>>(N, D, P, lp(PQ), Xb.p, lp(PQb), 0);
         for (int l = 1; l <= o.L; ++l)
             gemm<T>(cb, false, false, R(l, N), o.C, P.np[l], (T)1, PQb[l].p, P.np[l], par(iWp[l]), o.C, (T)0, Aeffb[l].p, o.C);
         l2e_add_Ahb(false);
@@ -1688,6 +1706,7 @@ struct Model {
         Buf<T>* Aeff = o.pblock ? Ap : Ah;
         Buf<T>* Aeffb = o.pblock ? Apb : Ahb;
         k_feat_bwd<T><<<nblk((long)N * D.Din), 256, 0, st>>>(N, D, P, lp(PQ), Xb.p, lp(PQb), lp(Aeffb), 1);
+        if (P.galias) k_feat_bwd_gal<T><<<nblk((long)N * (D.Din - P.gx0)), 256, 0, st>>>(N, D, P, lp(PQ), Xb.p, lp(PQb), 1);
         for (int l = 1; l <= o.L; ++l) {
             const int r2 = 2 * R(l, N);
             gemm<T>(cb, true, false, P.np[l], o.C, r2, (T)1, PQb[l].p, P.np[l], Aeff[l].p, o.C, (T)1, grd(iWp[l]), o.C);

@@ -1836,7 +1836,7 @@ l 1-3), per-atom work beside the engine's edge pass.
 
 **Round ht: the recipe is not the floor (2 Dec).** On the hr2 base (lmax 3, 720 frames, valid 58.6): weight decay 0 59.0,
 5e-5 58.2; lr peak 0.005 59.1, 0.02 58.0; nb 12 57.7 (+2K parameters, trainer-only). Every point within -1.5% / +0.9%, about
-the seed spread (hr1 / hr6 55.5 / 55.2). ht6 (weight decay 0, 1,500 epochs) still running.
+the seed spread (hr1 / hr6 55.5 / 55.2). ht6 (weight decay 0, 1,500 epochs) 57.6 (-1.8%): length is not the floor either.
 
 **`--k3g`: generic Gaunt triple products (2 Dec, trainer only, `patch_k3g.py`).** `--k3g 123:8,233:8,...` adds per path K
 new columns to `PQ_l1`, `PQ_l2`, `PQ_l3` (each slot its own projection) and K invariants `t_k = sum G(l1 a, l2 b, l3 c)
@@ -1875,7 +1875,35 @@ Round hv (`bin/loupt_f32_hv`) screens Muon and the polish on the hr2 base, SrTiO
 
 **Round hu (`--k3g`, metal at 720 frames, valid F against hr2's 58.6).** (1 2 3) K 8 57.0 (-2.7%); (2 3 3) K 8 57.8
 (-1.4%); both 56.1 (-4.2%); both at K 16 55.4 (-5.5%): the metal keeps gaining with triple-product capacity, the first
-lever since lmax that is not saturated.
+lever since lmax that is not saturated. At lmax 4 the five triples at K 8 (`HL4G`: (1 2 3), (2 3 3), (1 3 4), (2 2 4),
+(3 3 4)) give **51.9** (hs1 lmax 4 55.6: -6.5%) and with Cv 8 + nbv 8 **49.5** (test 48.9; hs4 53.0: -6.5%; hr2 -15.5%),
+the best metal student so far. The lever is general (lmax 3, (1 2 3) + (2 3 3) at K 8, 600 epochs): **SrTiO3** 6.32
+(n5 6.71: -5.8%; better than the 1,500-epoch seeds sh1 / sh2 6.44 / 6.41), **water** 24.37 (hs9 25.25: -3.5%; round16
+25.46 against 26.19), **salt** 7.89 (lmax 3 8.38: -5.8%). Float64 gradchecks of (4 4 4) alone and of all seven lmax 4
+paths together (Cv 8 / nbv 8, `gc_444.sh`): PASS (worst relative 1.2e-7 / 4.7e-7, rotation |dE| 2e-13 / 6e-13). Round hx
+(`bin/loupt_f32_kr`, queued behind hv / hw) scales them: K 16 on the lmax 4 set, all seven lmax 4 paths at K 8, lmax 3 at
+K 32 and on Cv 8 / nbv 8 at K 16, a seed of hu4, SrTiO3 / water / salt at K 16 and on their best layouts.
+
+**Cost of the triples in the V16 engine (estimate, not ported).** Per atom the contraction is small (K x Gaunt entries x
+3 multiplies: lmax 3 at K 8 ~1.5K multiply-adds forward, the adjoint ~3x), and nothing is added per edge: the triples
+read layer 1's projections, and their adjoints join the projections' adjoints before the edge pass. What costs is the
+projections' width and the registers: `kt_v16_k1` forms P / Q one n tile (8 columns) and one m at a time in mma
+fragments, so (1 2 3) at K 8 adds one n tile to C1F[1], C1F[2] and C1F[3] and (2 3 3) one to C1F[2] and two to C1F[3]
+(lmax 3: +5 n tiles on 16 rows a warp). The contraction can run in the K3P style without holding every m: after l 1 and
+l 2, S_c = sum G(a b c) P_a Q_b (7 fragments for (1 2 3)), and at l 3's row c t += S_c R_c; (2 3 3) needs Q's 5 fragments
+during l 3 plus one l 3 projection held whole (7) and a 7-fragment accumulator, ~19 fragments (76 registers) on top of
+k1's 168: likely through shared memory (16 rows x 8 columns x 7 m x 4 B = 3.5 KB a warp a tile).
+
+**Aliased slots (2 Dec, `patch_k3galias.py`): the engine-friendly form.** `--k3g 123:8/ppp` puts a path's slots on the
+power spectrum's own P (`p`, offset 0) or Q (`q`, offset K2) columns of each l (`n`: new columns, the default); K <= K2.
+Their bars are added with atomics in `k_feat_bwd_gal`, launched after `k_feat_bwd` has written those columns
+(`k3g_col_bwd` shared by both). In the V16 engine such a path needs no new projection tiles: `kt_v16_k1` already forms
+P and Q at every lm row, so the forward is the contraction alone (hold P1's 3 fragments, S_c = sum G P1_a P2_b over l 2's
+rows, t += S_c P3_c over l 3's), and `kt_v16_k3` adds the triples' adjoints into the P / Q adjoints it already multiplies
+by C1FT (after one pre-pass recomputing the slot tiles; each TW 2 warp keeps only its own rows' adjoints, ~30 registers).
+Leto float64 gradchecks (`ka_smoke.sh`): metal lmax 3 (ppp + ppq), a mix of aliased and new slots, lmax 4 (134 / 224 /
+334 aliased), water, SrTiO3: all PASS (worst relative 1.2e-6, rotation |dE| <= 2.4e-13). 30-epoch metal smoke: new
+columns valid F 131.7, aliased 130.8. Round hy (local 5060 Ti, owner: use the local GPU too) screens the aliased forms.
 
 **Later.** Run one water screen of the winner's switch settings: the flat-top switch touches radial resolution, so
 the owner's water rule applies. P1 and grid / PME second layers stay rejected, as antigravity argued (P1 alone

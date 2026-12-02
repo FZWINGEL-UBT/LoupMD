@@ -953,7 +953,7 @@ __device__ __forceinline__ T tr3(const T* A, const T* B) {  // tr(A B)
 // (c_gval / c_gidx entries [e0, e0 + ne): a | b << 8 | c << 16, the m indices within l[0], l[1], l[2]); P, Q, R are
 // K columns of PQ_l[0], PQ_l[1], PQ_l[2] from off[0..2] (each slot its own columns); X columns [x0, x0 + K)
 constexpr int kMaxGP = 8, kMaxGE = 3072;
-struct GPath { int l[3], off[3], K, x0, e0, ne; };
+struct GPath { int l[3], off[3], K, x0, e0, ne, alias; };  // alias: bit s = slot s on P / Q columns (atomics)
 __constant__ double c_gval[kMaxGE];
 __constant__ int c_gidx[kMaxGE];
 
@@ -963,6 +963,7 @@ struct ProjLayout {
     int xoff_d[kNL];   // X column of d_l (l >= 1)
     int xoff_t112, xoff_t222;
     int ng, gx0;       // --k3g paths and their first X column (Din without them)
+    int galias;        // some --k3g path has aliased slots (k_feat_bwd_gal)
     GPath gp[kMaxGP];
 };
 
@@ -1088,6 +1089,52 @@ __global__ void k_feat_fwd(int N, Dims D, ProjLayout P, LPtr Ah, LPtr PQ, T* __r
     X[t] = out;
 }
 
+// --k3g reverse of path g's column k on atom i: the bars of its three slots (and on dual passes of their tangents);
+// slots aliased onto the power spectrum's P / Q columns (g.alias) add with atomics, after k_feat_bwd wrote those
+template <typename T>
+__device__ void k3g_col_bwd(int N, const ProjLayout& P, const GPath& g, int i, int k, T xb, T xdb, int dual, LPtr PQ, LPtr PQb) {
+    constexpr int M9 = 2 * kMaxL + 1;
+    T v[3][M9], vd[3][M9], vb[3][M9], vdb[3][M9];
+    for (int s = 0; s < 3; ++s) {
+        const int l = g.l[s], m2 = 2 * l + 1, np = P.np[l];
+        const T* pq = (const T*)PQ.p[l];
+        const size_t base = (size_t)i * m2 * np + g.off[s] + k, dbase = (size_t)N * m2 * np + base;
+        for (int m = 0; m < m2; ++m) {
+            v[s][m] = pq[base + m * np];
+            vd[s][m] = dual ? pq[dbase + m * np] : (T)0;
+            vb[s][m] = vdb[s][m] = (T)0;
+        }
+    }
+    for (int e = g.e0; e < g.e0 + g.ne; ++e) {
+        const int ix = c_gidx[e], a = ix & 255, b = (ix >> 8) & 255, cc = ix >> 16;
+        const T gv = (T)c_gval[e];
+        const T A = v[0][a], B = v[1][b], Cr = v[2][cc];
+        const T BC = gv * B * Cr, AC = gv * A * Cr, AB = gv * A * B;
+        vb[0][a] += xb * BC; vb[1][b] += xb * AC; vb[2][cc] += xb * AB;
+        if (dual) {  // Tdot = G (Ad B C + A Bd C + A B Cd)
+            const T Ad = vd[0][a], Bd = vd[1][b], Cd = vd[2][cc];
+            vb[0][a] += xdb * gv * (Bd * Cr + B * Cd);
+            vb[1][b] += xdb * gv * (Ad * Cr + A * Cd);
+            vb[2][cc] += xdb * gv * (Ad * B + A * Bd);
+            vdb[0][a] += xdb * BC; vdb[1][b] += xdb * AC; vdb[2][cc] += xdb * AB;
+        }
+    }
+    for (int s = 0; s < 3; ++s) {
+        const int l = g.l[s], m2 = 2 * l + 1, np = P.np[l];
+        T* pb = (T*)PQb.p[l];
+        const size_t base = (size_t)i * m2 * np + g.off[s] + k, dbase = (size_t)N * m2 * np + base;
+        for (int m = 0; m < m2; ++m) {
+            if ((g.alias >> s) & 1) {
+                atomicAdd(pb + base + m * np, vb[s][m]);
+                if (dual) atomicAdd(pb + dbase + m * np, vdb[s][m]);
+            } else {
+                pb[base + m * np] = vb[s][m];
+                if (dual) pb[dbase + m * np] = vdb[s][m];
+            }
+        }
+    }
+}
+
 // reverse of k_feat_fwd: writes PQb (every column it reads) and Ahb_0; one thread per (atom, feature column)
 template <typename T>
 __global__ void k_feat_bwd(int N, Dims D, ProjLayout P, LPtr PQ, const T* __restrict__ Xb, LPtr PQb, LPtr Ahb, int dual) {
@@ -1120,45 +1167,11 @@ __global__ void k_feat_bwd(int N, Dims D, ProjLayout P, LPtr PQ, const T* __rest
         }
     } else if (c >= P.gx0) {
         // --k3g: the bars of P, Q, R (and on dual passes of their tangents); this thread owns its columns of all three
+        // (a path with aliased slots: k_feat_bwd_gal, launched after this kernel)
         int p = 0;
         while (p + 1 < P.ng && c >= P.gp[p + 1].x0) ++p;
-        const GPath& g = P.gp[p];
-        const int k = c - g.x0;
-        constexpr int M9 = 2 * kMaxL + 1;
-        T v[3][M9], vd[3][M9], vb[3][M9], vdb[3][M9];
-        for (int s = 0; s < 3; ++s) {
-            const int l = g.l[s], m2 = 2 * l + 1, np = P.np[l];
-            const T* pq = (const T*)PQ.p[l];
-            const size_t base = (size_t)i * m2 * np + g.off[s] + k, dbase = (size_t)N * m2 * np + base;
-            for (int m = 0; m < m2; ++m) {
-                v[s][m] = pq[base + m * np];
-                vd[s][m] = dual ? pq[dbase + m * np] : (T)0;
-                vb[s][m] = vdb[s][m] = (T)0;
-            }
-        }
-        for (int e = g.e0; e < g.e0 + g.ne; ++e) {
-            const int ix = c_gidx[e], a = ix & 255, b = (ix >> 8) & 255, cc = ix >> 16;
-            const T gv = (T)c_gval[e];
-            const T A = v[0][a], B = v[1][b], Cr = v[2][cc];
-            const T BC = gv * B * Cr, AC = gv * A * Cr, AB = gv * A * B;
-            vb[0][a] += xb * BC; vb[1][b] += xb * AC; vb[2][cc] += xb * AB;
-            if (dual) {  // Tdot = G (Ad B C + A Bd C + A B Cd)
-                const T Ad = vd[0][a], Bd = vd[1][b], Cd = vd[2][cc];
-                vb[0][a] += xdb * gv * (Bd * Cr + B * Cd);
-                vb[1][b] += xdb * gv * (Ad * Cr + A * Cd);
-                vb[2][cc] += xdb * gv * (Ad * B + A * Bd);
-                vdb[0][a] += xdb * BC; vdb[1][b] += xdb * AC; vdb[2][cc] += xdb * AB;
-            }
-        }
-        for (int s = 0; s < 3; ++s) {
-            const int l = g.l[s], m2 = 2 * l + 1, np = P.np[l];
-            T* pb = (T*)PQb.p[l];
-            const size_t base = (size_t)i * m2 * np + g.off[s] + k, dbase = (size_t)N * m2 * np + base;
-            for (int m = 0; m < m2; ++m) {
-                pb[base + m * np] = vb[s][m];
-                if (dual) pb[dbase + m * np] = vdb[s][m];
-            }
-        }
+        if (P.gp[p].alias) return;
+        k3g_col_bwd<T>(N, P, P.gp[p], i, c - P.gp[p].x0, xb, xdb, dual, PQ, PQb);
     } else {
         const int c3 = c - D.C - D.L * D.K2;
         const int path = c3 / D.K3, k = c3 % D.K3;
@@ -1311,6 +1324,21 @@ __global__ void k_feat_bwd(int N, Dims D, ProjLayout P, LPtr PQ, const T* __rest
 }
 
 // Y = (X - mu) * istd on rows [0, N) and Xd * istd on the tangent rows; or the reverse (bwd = 1): Xb = Ynb * istd
+// --k3g paths with aliased slots (after k_feat_bwd): one thread per (atom, --k3g column), atomics into the shared columns
+template <typename T>
+__global__ void k_feat_bwd_gal(int N, Dims D, ProjLayout P, LPtr PQ, const T* __restrict__ Xb, LPtr PQb, int dual) {
+    const int nx = D.Din - P.gx0;
+    const long t = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= (long)N * nx) return;
+    const int i = (int)(t / nx), c = P.gx0 + (int)(t % nx);
+    int p = 0;
+    while (p + 1 < P.ng && c >= P.gp[p + 1].x0) ++p;
+    if (!P.gp[p].alias) return;
+    const size_t ix = (size_t)i * D.Din + c;
+    const T xb = Xb[ix], xdb = dual ? Xb[(size_t)N * D.Din + ix] : (T)0;
+    k3g_col_bwd<T>(N, P, P.gp[p], i, c - P.gp[p].x0, xb, xdb, dual, PQ, PQb);
+}
+
 template <typename T>
 __global__ void k_norm(long rows_primal, long rows_total, int D, const T* __restrict__ X, const T* __restrict__ mu,
                        const T* __restrict__ istd, T* __restrict__ Y, int bwd) {
