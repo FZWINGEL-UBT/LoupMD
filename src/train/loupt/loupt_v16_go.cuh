@@ -267,6 +267,8 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                     tc::kt_v16_k2h<PD, CV, NB2, 5, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
                 else if (g_v16_l2h & 2097152)
                     tc::kt_v16_k2h<PD, CV, NB2, 4, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
+                else if (g_v16_l2h & 536870912)  // bit 29: gather probe (timing only, wrong forces)
+                    tc::kt_v16_k2h<PD, CV, NB2, 1, 1, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
                 else
                     tc::kt_v16_k2h<PD, CV, NB2, 1, 1, 1><<<g2, 128, 0, st>>>(ntile, ta, tz, w, row2, vec4_2, sw, Eml, b, l2i);
             }
@@ -291,6 +293,10 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
             else if ((g_v16_l2h & 1024) && (g_v16_l2h & 4194304)) tc::kt_v16_k2bp<NB2, 4, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
             else if ((g_v16_l2h & 1024) && (g_v16_l2h & 2097152)) tc::kt_v16_k2bp<NB2, 3, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
             else if (g_v16_l2h & 1024) tc::kt_v16_k2bp<NB2, 1, 4, 4><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
+            else if (g_v16_l2h & 536870912)  // bit 29: gather probe, no j rows (timing only, wrong forces)
+                tc::kt_v16_k2bp<NB2, 1, 4, 2, false, 3><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
+            else if (g_v16_l2h & 1073741824)  // bit 30: gather probe, j's send rows only (no receive rows)
+                tc::kt_v16_k2bp<NB2, 1, 4, 2, false, 1><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
             else tc::kt_v16_k2bp<NB2, 1, 4, 2><<<gp, 128, 0, st>>>(N, w, row2, vec4_2, b, F, l2i);
         } else if (g_v16_l2h & 2) {
             const int gb = (N + 7) / 8;

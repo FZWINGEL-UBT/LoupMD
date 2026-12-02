@@ -332,6 +332,14 @@ __device__ __forceinline__ void radial_tc(float r, float irc, float warp, float 
 // Y and phi of an edge vector (no gradients)
 template <int L, int NB = kNB>
 __device__ __forceinline__ void edge_basis(float vx, float vy, float vz, float irc, float warp, float (&Y)[16], float (&phi)[kMaxNB]) {
+#ifdef LOUPT_PROBE_L1  // timing probe (wrong forces): the edge's basis as trivial values, staging and MMAs unchanged
+    const int nlm = (L + 1) * (L + 1);
+#pragma unroll
+    for (int k = 0; k < 16; ++k) Y[k] = k < nlm ? vx : 0.0f;
+#pragma unroll
+    for (int n = 0; n < NB; ++n) phi[n] = vy;
+    return;
+#endif
     const float r2 = vx * vx + vy * vy + vz * vz;
     const float ir = fast_rsqrt(r2), r = r2 * ir;
     sh_poly<float, float>(vx * ir, vy * ir, vz * ir, L, Y);
@@ -348,6 +356,15 @@ struct GeoTc {
 template <int L, int NB = kNB>
 __device__ __forceinline__ void edge_geo_tc(float vx, float vy, float vz, float irc, float warp, GeoTc& g, float (&Y)[16],
                                             float (&phi)[kMaxNB]) {
+#ifdef LOUPT_PROBE_L1  // timing probe (wrong forces)
+    g.ir = 1.0f; g.u[0] = vx; g.u[1] = vy; g.u[2] = vz;
+    const int nlm = (L + 1) * (L + 1);
+#pragma unroll
+    for (int k = 0; k < 16; ++k) Y[k] = k < nlm ? vx : 0.0f;
+#pragma unroll
+    for (int n = 0; n < NB; ++n) { phi[n] = vy; g.dphi[n] = vz; }
+    return;
+#endif
     const float r2 = vx * vx + vy * vy + vz * vz;
     g.ir = fast_rsqrt(r2);
     const float r = r2 * g.ir;

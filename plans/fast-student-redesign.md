@@ -2282,3 +2282,12 @@ rounds; k2bp's two atoms a warp were worth more than its filter FMAs. **Layer 2'
 arithmetic: tensor cores do not help it.** What could: fewer bytes gathered per edge (j's receive row is 88 B of FP16:
 an 8-bit or shared-exponent form), or more independent gathers in flight per warp (k2h's PL already prefetches records).
 The engine's next item moves to layer 1's edge stage (~2.0 ns of the 5.0 in k1 + k3).
+**Bound probes (Modal A100, `.tmp_o/modal_v16/results/20261202-170732`, $0.11, timing only, wrong forces).** Bit 29:
+k2h / k2bp read the receiver's own rows instead of j's (same instructions, no scattered gathers): u3r layer 2 4.14 ->
+3.70 ns (k2 1.73 -> 1.63, k2b 2.41 -> 2.08), ks1 4.71 -> 4.08. Bit 30 (k2bp without j's receive rows): -0.09 / -0.13.
+`-DLOUPT_PROBE_L1` (layer 1's basis as trivial values, staging and MMAs kept): k3 -0.13 (u3r) / -0.29 (ks1), k1 not
+lower (NaN inputs; unreliable). So the sender gathers are 10-13% of layer 2 and the basis arithmetic a few % of layer 1:
+tile-halo staging of the senders' rows (owner's question, 2 Dec) could win at most ~0.2-0.4 ns and is not built. Neither
+layer is bound by its arithmetic or its gathers; the time is the per-atom dependent chain, staging (splits, shared
+stores, syncs) and occupancy (k2bp 134-200 registers). 5 ns needs less work per step: fewer edges (round ir, rc 4.0 /
+4.1 on SrTiO3), the narrow widths (round iq) with engine instances, and shorter per-atom chains in layer 2.

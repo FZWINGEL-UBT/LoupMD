@@ -8,7 +8,9 @@ namespace loupt {
 namespace tc {
 
 // ========================================================================= Kernel 2, two atoms a pass
-template <int PD, int CV, int NB = 8, int MINB = 1, int P3 = 0, int PL = 0>
+// PROBE (2 Dec 2026, timing only, wrong forces): 1 reads the receiver's own send row in place of j's (the same
+// instructions without the scattered gather), to measure what the sender gathers cost
+template <int PD, int CV, int NB = 8, int MINB = 1, int P3 = 0, int PL = 0, int PROBE = 0>
 __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v16 w2,
     const int* __restrict__ row, const float4* __restrict__ vec4, const float* __restrict__ sw,
@@ -142,7 +144,7 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2h(
                             xu[t] = make_uint2(0u, 0u);
                             hx[t] = hv0[t] = hv1[t] = hv2[t] = __ushort_as_half((unsigned short)0);
                             if (qe < ne) {
-                                const __half* sj = b.dSend + (size_t)sJ[wid][h][qe] * SSTR;
+                                const __half* sj = b.dSend + (size_t)(PROBE ? ia : sJ[wid][h][qe]) * SSTR;
                                 xu[t] = __ldg(reinterpret_cast<const uint2*>(sj + 4 * k4));
                                 hx[t] = __ldg(sj + k4);
                                 hv0[t] = __ldg(sj + 16 + k4);
@@ -713,7 +715,8 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2bh(
 // row); only forward edges (j > i, or j == i with a lexically positive vector: the other image is the reverse edge)
 // gather j's send row, form the dphi radial and the force terms, and add the pair's force to j by atomics. Each
 // 32-edge chunk is permuted in shared memory, forward edges first, so a batch diverges at most once a half.
-template <int NB = 8, int MINB = 1, int R = 4, int EB = 2, bool HALF = false>
+// PROBE (timing only, wrong forces): bit 0 reads i's own receive row in place of j's, bit 1 i's own send row
+template <int NB = 8, int MINB = 1, int R = 4, int EB = 2, bool HALF = false, int PROBE = 0>
 __global__ void __launch_bounds__(128, MINB) kt_v16_k2bp(
     int N, TcW2v16 w2, const int* __restrict__ row, const float4* __restrict__ vec4, TcB2v16Bufs b, float* __restrict__ F, V16Il xl) {
     constexpr unsigned FULL = 0xffffffffu;
@@ -877,8 +880,8 @@ __global__ void __launch_bounds__(128, MINB) kt_v16_k2bp(
                         const int q = HALF ? (int)sPerm[wid][h][qe] : qe;
                         const int j = sJ[wid][h][q];
                         jj[t] = j;
-                        const __half* sj = b.dSend + (size_t)j * SSTR;
-                        const __half* rj = b.dRecvB + (size_t)j * RSTR;
+                        const __half* sj = b.dSend + (size_t)((PROBE & 2) ? ic : j) * SSTR;
+                        const __half* rj = b.dRecvB + (size_t)((PROBE & 1) ? ic : j) * RSTR;
                         if (!HALF || qe < nf) {
                             xu[t] = __ldg(reinterpret_cast<const uint2*>(sj + 4 * k4));
                             hx[t] = __ldg(sj + k4);
