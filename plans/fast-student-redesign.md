@@ -2195,6 +2195,26 @@ Levers, with estimates on the A100:
 k2h / k2bp; (b) prototype on leto; diet engine instances for what il keeps; one bundled Colab A100 job at the end.
 Owner, same evening: **each system may get its own model, but every one should aim at 5 ns/atom-step.** So (d) is in:
 leto p50 times the one-layer SrTiO3 proxy (V16 at lmax 3 + A2, rc 4.6 / 5.0 / 5.5; one layer = k0 + k1 + k3 + k0b).
+**A100 reading (Modal A100-SXM4-40GB, `.tmp_o/modal_v16/results/20261202-155615`, $0.21, 239 s on the GPU; both
+orders within 0.3%), ns/atom-step at 320K atoms (40K in brackets):**
+
+| model | k0 | k1 | k2 | k2b | k3 | k0b | total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ks1 (lmax 3, rc2 3.7) | 0.36 | 2.15 | 1.95 | 2.76 | 3.50 | 0.44 | 11.14 (13.2) |
+| u3r (lmax 2, rc2 3.2) | 0.35 | 2.01 | 1.72 | 2.41 | 2.97 | 0.44 | **9.90** (11.9) |
+| u3r Cv 8 (old k2 / k2b) | 0.36 | 2.00 | 3.12 | 3.70 | 3.00 | 0.44 | 12.61 |
+| u3r Morton order | 0.35 | 2.01 | 1.73 | 2.41 | 2.98 | 0.44 | 9.92 |
+| lmax 3 + A2, rc 4.6 / 5.0 / 5.5 (layers 0 + 1 only) | 0.42 / 0.47 / 0.51 | 2.61 / 3.20 / 3.24 | | | 6.01 / 6.83 / 6.93 | 0.60 / 0.66 / 0.70 | 9.6 / 11.2 / 11.4 |
+
+Readings: (1) the per-kernel estimate (8.8) was 11% low; leto / A100 is 1.89 on u3r (k1 2.35, k3 1.94, k2 2.08, k2b
+1.42). (2) 40K reads 20% slower than 320K on the A100 (2,500 tiles: tail waves), the opposite of leto. (3) Morton
+order: no gain at all (the replicated row-major order is local enough); dropped. (4) Cv 8 on the old layer-2 kernels
++2.7 ns for 0.56 meV/A on SrTiO3: dropped (SrTiO3 has margin). (5) **The one-layer route does not reach 5 ns**: A2
+doubles k3 (6.0-6.9), so one layer + A2 costs as much as u3r's two layers; without A2 (13.31 at rc 5.0, inside the
+bar) layers 0 + 1 alone are ~7 ns by these rows. Layer 1 by itself (k1 + k3 = 5.0 ns on u3r) is the whole 5 ns
+budget: **5 ns needs layer 1 roughly halved as well as layer 2** (4.1 ns). k3 is the largest kernel; its per-tile
+dense reverse (not its edges) is what to attack, with the diets of round il and the k0 / k0b folds.
+
 Static census (sm_80 SASS, part 1, `.tmp_o/v16/census_l2.py`): kt_v16_k2h has its head on tensor cores (80 HMMA) but
 its edge sums in FP32 FMAs (533-783 static FFMA, 108-153 LDG); kt_v16_k2bp has no MMA at all (555-1036 FFMA, 80-109
 LDG, 134-200 registers, some instances spill). Layer 2's edge work is SIMT end to end: (b) targets exactly that.
