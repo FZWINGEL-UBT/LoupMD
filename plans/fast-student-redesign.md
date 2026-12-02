@@ -1976,7 +1976,13 @@ A1 22.9 / 25.5, A2 24.3 / 26.6 (k3 +2.2 of A2's +3.0), A2 at rc2 3.2 23.5 / 25.7
 17.1 / 19.9. A2 buys ~0.3-0.8 meV/A on SrTiO3 for +3 ns; inside the 15 meV/A bar u3r (7.86) stays the trade, ~8.2 ns on
 the A100 at the 2.1 ratio. Engine-only memory (bench printout, `d7613cf`): ks1 2.7, A2 3.5, u3r 2.2 KB per atom.
 kt_v16_k2bp's half form (l2h bit 23: each pair's force once, atomics to j; 155 registers on sm_80, no spill) matches
-the full form's forces to every printed digit on ks1 / A2 / u3r; its timing is p44.
+the full form's forces to every printed digit on ks1 / A2 / u3r. **Rejected by p44** (leto, both orders, 5,5,5 and
+8,8,8): k2b 3.90 -> 4.07 (2 edges a batch) / 4.97 (4) on ks1 at 8,8,8, u3r 3.44 -> 3.48 / 4.17; slower on every row.
+k2b is bound by its gathers and latency, not by the force arithmetic the half form halves; the two half-warps' atoms
+have different forward counts, so batches diverge, and the atomics to j add traffic. Kept behind bit 23, off.
+Why the per-atom cost grows from 40K to 164K atoms: the memory-bound kernels lose L2 residency (k0 / k0b x3: the full
+list, ~400 B per atom, is 16 MB at 40K and 65 MB at 164K; k1 / k2 +15%; k3, tensor-core bound, flat; clocks equal).
+p45 times ks1 / u3r at 10,10,10 and 12,12,12 to check that it levels off.
 
 ## 10. Owner's decisions (30 November 2026)
 
