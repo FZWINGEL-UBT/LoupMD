@@ -78,7 +78,7 @@ inline void pack_b_hi(const float* B, int Kr, int Nr, int ldb, int KP, int NP_, 
 // -DLOUPT_TC_PROF: per-phase SM cycles summed over warps (lane 0 of each warp): edges -> G, dense forward, dense
 // reverse, edges again. A diagnostic build only (the clock reads and atomics perturb the timing).
 #ifdef LOUPT_TC_PROF
-__device__ unsigned long long g_tc_prof[4];
+__device__ unsigned long long g_tc_prof[16];  // [0..3] the tc pass; V16: [4..9] kt_v16_k1, [10..15] kt_v16_k3
 #define LOUPT_TCP(k)                                                                            \
     if (lane == 0) {                                                                            \
         const long long t_ = clock64();                                                         \

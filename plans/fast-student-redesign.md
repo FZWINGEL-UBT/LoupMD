@@ -732,6 +732,1126 @@ beats `B2-S L=2` 12.66!). At $r_c=4.0$, `L=2` adds only ~1.0–1.3 ns over `L=1`
 | SrTiO3 $r_c$ 4.6 `L2 Cv4` (`nw2`) | 29.65 | **22.94** | -22.6% | `4.07 + 4.57 + 6.11 + 8.20` | 9.0x | **9.85** |
 | SrTiO3 $r_c$ 4.6 `L2 Cv8` (`nw2`) | 32.72 | **26.31** | -19.6% | `4.10 + 5.99 + 8.25 + 7.96` | 10.1x | **9.03** |
 
+**`NB=4` + compact `P1 (R=16)` + `C=16` screen (`scr_b2v_exp`) & fused benchmarks (`fz25`, `fz27`, 1 December 2026, A100,
+~330K atoms, `PE 3 PD 2 ASM 1`, FP32-exact)**:
+- **SrTiO3 $r_c=4.6$ `B2-V nb=4`** (`SNP` 32 -> 16): `Cv4` **16.90 ns** (`2.96+3.91+5.03+5.00`, -26.3% vs `nb=8`);
+  `Cv8` **19.93 ns** (`2.95+5.54+6.59+4.85`, -24.3% vs `nb=8`), valid F **9.51 meV/Å** (`r16` 9.52, test **6.88**) —
+  **faster AND more accurate than `fast50` `S0d` (22.47 ns / 9.9 meV/Å)**!
+- **Water $r_c=4.5$ `B2-V Cv8 nb=4`**: **20.50 ns**, valid F 28.65 (Water needs `nb=8` in Layer 1 for sharp O–H bond).
+- **`C=16` Layer 1 (`B2-V Cv8`)**: Water $r_c=4.0$ **29.46** (+0.31 vs `C=32`); SrTiO3 $r_c=4.6$ **9.19** (+0.16 vs `C=32`).
+- **Fused `B2-V + P1 (R=16)` (`fz27`, FP32-exact `2.6e-6`–`1.2e-4` rel, ZBL verified)**:
+  - Water $r_c=4.0$ `Cv4 + P1 R16`: **34.21 ns**
+  - Water $r_c=4.5$ `Cv4 + P1 R16`: **38.14 ns**, valid F **23.33** (`r16` 23.40, close 70.7)
+  - Water $r_c=4.5$ `Cv8 + P1 R16`: **40.30 ns** (7.5x over unfused, 1.5x faster & 7.0 meV/Å better than `B2-E`), valid F **22.51** (`r16` **22.52**, **beats `W0` 22.9**!)
+  - SrTiO3 $r_c=4.6$ `Cv8 + P1 R16`: **47.29 ns**, valid F **7.50** (`r16` **7.49**, test **5.38**, crushes `S0d` 9.9!)
+  - SrTiO3 $r_c=4.6$ `Cv4 + P1 R16`: valid F **8.05** (test 5.86, stress 0.049)
+  - SrTiO3 $r_c=4.6$ `Cv8 nb=4 + P1 R16`: **39.84 ns**
+
+**`B2-V` v3 (`fz32`, 1 December 2026, A100, ~330K atoms; FP16 `dSend`/`dRecvB`, zero-atomic `k2b`, register-cached
+radial weights): invalid run, a bug.** The first launch of fz32 never ran (its script had every shell variable
+blanked; build failed in 0.02 s); rerun with fz27's settings. That build's results are void: v3's `k2` / `k2b` take
+`1 / w2.rc2` (a field added at 19:07 for the B2-V16 work, after leto's exact check of 19:02), and `run_bench` never set
+it for B2-V (only the B2-VT setups did), so `irc = inf`: every layer-2 `phi` was 0 and `dphi` NaN (`0 * inf`), the
+layer-2 energy was missing (4e-3 to 1.5e-2 eV/atom) and the forces NaN (`rms diff / rms F nan`). Fixed (`tw.rc2`).
+Its timings (same instruction work; NaN costs nothing extra), best `PD 2` against v2: water $r_c$ 4.0 `Cv4`
+**15.74** (v2 14.84), `Cv8` 16.97 (17.28); $r_c$ 4.5 `Cv4` 19.94 (19.28), `Cv8` 22.30 (23.04); SrTiO3 $r_c$ 4.6
+`nb4 Cv4` 17.23 (16.90), `nb4 Cv8` 20.23 (19.93), `nb8 Cv8` 25.77 (26.31). `k2` gains 5-9% (register-cached radial
+weights: water 4.0 `Cv4` 3.88 -> 3.68, `Cv8` 5.10 -> 4.66); `k2b` loses up to 23% on `Cv4` (4.94 -> 6.07): its
+zero-atomic form computes both directions' force terms on every edge, and FP16 halves bytes but not load
+instructions (each element is still one scalar `__ldg`, now plus a conversion), while `k2b` is issue-bound. The
+spills in the build log are all in the `P1 (R=16)` instances of `k1` / `k3` (not timed in fz32, not changed by v3).
+To re-time after the fix, with v2 in the same job.
+
+**Short second hop (`--rc2`, 1 December 2026, Modal A100 trainer screen, 150 epochs, profile `third`, $0.80).**
+`B2-V` with layer 2 on the edges inside `rc2 < rc` only (layer 1 keeps the full cutoff; float64 gradcheck on leto:
+worst relative error 1.1e-6 at rc 4.0 / rc2 3.3). SrTiO3 rc 4.6, nb 4, C 16 K2 8 H 32, `Cv4`, valid F after
+`--round16` (train / test): lmax 2 rc2 4.6 **11.75** (14.63 / 8.63), 4.0 **12.91** (15.76 / 9.47), 3.5 **14.65**
+(17.47 / 11.13); lmax 1 rc2 4.6 14.94, 4.0 17.08, 3.5 19.93. Water rc 4.0 same widths, valid F (close): rc2 4.0 31.41
+(73.97), 3.6 33.54 (75.37), 3.3 35.58 (78.20), 3.0 37.31 (75.53); rc 4.5 / rc2 3.3 32.74 (75.96). Train F > valid F
+throughout (capacity-limited, as the full-hop runs). Reading: SrTiO3 lmax 2 rc2 3.5 passes the 15 bar with little
+margin (600 epochs should give ~13.7); lmax 1 with a short hop fails; water fails at 3.3 and is borderline at 3.6.
+Estimated engine time for SrTiO3 lmax 2 rc2 3.5, C 16: ~10.7 ns (k2 + k2b on ~15 instead of ~33 edges); the fused
+engine has no inner-edge prefix yet, so this is not measured.
+
+**`B2-V` v2 (HEAD 31f5668) vs v3 with `tw.rc2` fixed, same job (1 December 2026, Modal profile `fifth`, $0.36;
+asked `A100-40GB`, placed on an A100-SXM4-80GB; v2 v3 v3 v2, passes within 0.4%).** Best `PD 2` (`k2` / `k2b`),
+v2 -> v3: SrTiO3 nb4 `Cv4` 17.00 -> 16.98 (3.88 / 5.28 -> 3.92 / 5.24), nb4 `Cv8` 20.25 -> 20.02 (`k2` 5.48 -> 5.20),
+nb8 `Cv8` 26.01 -> 25.54 (`k2` 5.96 -> 5.38); water rc 4.0 `Cv4` 14.56 -> 15.40 (`k2b` 4.93 -> 6.01), `Cv8` 16.93 ->
+16.69; rc 4.5 `Cv4` 19.09 -> 19.70, `Cv8` 22.73 -> 22.13. Exact: no NaN after the fix; v3's FP16 messages raise water
+`frel` 3.5e-6 -> 2-4e-5 (SrTiO3 ~1e-4 both), energy <= 1.2e-6 eV/atom. Verdict: v3 wins 1-2% on `Cv8`, ties SrTiO3
+`Cv4`, loses 3-6% on water `Cv4` (zero-atomic `k2b`); a mix (v3 `k2`, v2 `k2b` for `Cv4`) would take the best of each.
+
+### 9e. Route to SrTiO3 <= 15 meV/Å at < 10 ns on the A100 (decided 1 December 2026, after antigravity's proposals)
+
+**Checked facts.**
+- Envelope (`radial()`): `1 - 21t^5 + 35t^6 - 15t^7`, t = r / rc. Weight of a shell at r: rc 4.6 gives the 3.38 Å
+  Sr-Ti shell 0.27, the 3.90 Å shell 0.076, and the 4.36 Å Ti-O shell ~0.001. Ti's ~24 edges in that last shell cost
+  full time in `k1` / `k3` and contribute almost nothing. rc2 3.5 gives the 3.38 Å shell ~0.0005, so the short hop
+  measured above is effectively Ti-O + Sr-O / O-O only.
+- Edges per atom, SrTiO3 `train.xyz` (366 frames x 320 atoms, ase neighbour list; mean, O / Ti / Sr max):
+  rc2 3.5 14.8; 3.7 15.7; 3.8 16.4; rc 4.0 19.8; 4.2 22.1 (Ti max 36); 4.25 23.1 (Ti max 39); 4.3 24.2 (Ti max 42);
+  4.6 32.5 (31% of atoms > 32). The thermal shells overlap: there is no edge-free gap, and antigravity's
+  "0% > 32 at 4.25-4.30" holds for one valid frame, not the train set.
+- B2-V's `Wvg` filter already *is* B2-EF's field: `vd2 = sum_j Wvg phi(r) x_j u_ij`, with invariants `vr . vd2`
+  (B2-EF's `p . E`) and `vd2 . vd2` (the diagonal of B2-EF's Gram). B2-EF = B2-V with the vector-sender filters
+  (`Wvd`, `Wvt`, `Wvl`) removed, plus cross-channel Gram terms. B2-V-Trim = B2-V with `Wvd` and `Wvg` removed.
+  Both can be screened as masks on B2-V without writing a new layer.
+- No `C = 16` layer 1 has ever been timed on an A100. The fused B2-V engine requires C 32, K2 16, H 64 and
+  rc2 = rc (`tc_ok`). Antigravity's `loupt_tc_b2v_c16.cuh` (C 16 + split lists, built on v3) has never been
+  compiled. Every C 16 time in the proposals is a factor taken from elsewhere.
+- Measured `k1 + k3` gap from vector senders (water rc 4.0, C 32): B2-S 2.07 + 2.94 against B2-V 2.23 + 3.79, so
+  about 1.0 ns. Measured `k2 + k2b`: B2-S 2.22 + 4.21 against B2-V 3.88 + 4.94.
+
+**Verdict on the three proposals.**
+- B2-S-Gate is dropped. Scalar senders lose ~2.8 meV/Å to B2-V at the full hop (12.66 vs 9.85, C 32). C 16 and the
+  short hop cost B2-V another ~1 and ~2.9, so B2-S would land near 16-17. The FiLM gate's gain is a guess.
+- B2-EF and B2-V-Trim are screened as B2-V ablations first (masks); a new layer only if the ablation is close.
+- The shifted ("flat-top") switch is the strongest idea, and it applies to *both* hops, not only layer 1. A flat-top
+  rc2 ~3.7 brings the Sr-Ti shell into layer 2 for +6% edges. A flat-top rc ~4.2 keeps the 3.90 shell at a useful
+  weight with ~32% fewer layer-1 edges.
+- Antigravity's totals (5.8-9.4 ns) stack unmeasured factors: C 16 from elsewhere, single-k-step TC batches, and k2b
+  scaled by FMA counts. k2b is issue-bound with a large per-atom intercept. Estimate from the measured per-edge slopes
+  (water rc 4.0 -> 4.5) applied to the measured SrTiO3 nb 4 Cv4 breakdown, B2-V v2, rc 4.2 / rc2 3.7: k1 ~2.2,
+  k2 ~2.35, k2b ~2.9, k3 ~3.9, total ~11.4 ns at C 32. At C 16, k1 + k3 x 0.6-0.8 gives ~9.0-10.2 ns. B2-EF
+  (no vector senders) saves roughly another 1-1.5 ns. These are estimates; Stage 2 measures the largest unknown.
+- The `--round16` energy offset is real hygiene: refit `e0[z]` after rounding at export. It moves no forces.
+
+**Stage 1: trainer screen (no engines; SrTiO3, 600 epochs, Modal A100, ~$0.6).**
+Code: `--ron` / `--ron2` (flat-top C2 switch `1 - 10u^3 + 15u^4 - 6u^5`, u = (r - r_on) / (rc - r_on), for each hop's
+`radial()` calls); `--b2v-terms` (a subset of `d,t,l,g`; masked filters' weights zero and frozen); e0 refit after
+`--round16`, printed beside the rounded energy. Float64 `--gradcheck` on leto for each switch.
+Runs, all B2-V C 16 K2 8 H 32 nb 4 Cv4 unless noted:
+1. rc 4.6 / rc2 3.5, standard envelope: the 600-epoch anchor of 14.65.
+2. rc 4.6 / rc2 3.7 with r_on2 3.0: the Sr-Ti shell back in layer 2.
+3. rc 4.2 with r_on 3.3 / rc2 3.5 standard: the short layer 1 alone.
+4. rc 4.2 with r_on 3.3 / rc2 3.7 with r_on2 3.0: **main candidate**.
+5. Run 4 at C 32 K2 16 H 64: accuracy headroom.
+6. Run 4 with terms `g`: the B2-EF core, Cv4.
+7. Run 4 with terms `g`, Cv8.
+8. Run 4 with terms `t,l`: B2-V-Trim.
+
+Decision: take the cheapest configuration with valid F <= 13.5 after `--round16`. That leaves 1.5 meV/Å for seed
+noise and the engine's FP16 rounding. Prefer `g` (no vector senders) if it is within 0.5 of run 4. Add the
+cross-channel Gram only if `g` needs that last margin.
+
+**Stage 1 result (1 December 2026, Modal profile `fourth`, $0.59, `.tmp_o/modal_ron/results/20261201-200512/`;
+landed on A100 80GB PCIe, which does not matter for a trainer screen; one seed each).** Valid F after `--round16`
+(raw valid / test), meV/Å:
+
+| run | layer 1 | layer 2 | terms, width | valid r16 | raw / test |
+| --- | --- | --- | --- | ---: | --- |
+| 1 | rc 4.6 | rc2 3.5 | dtlg, C 16 | 13.73 | 13.69 / 10.40 |
+| 2 | rc 4.6 | rc2 3.7, r_on2 3.0 | dtlg, C 16 | **12.39** | 12.34 / 9.22 |
+| 3 | rc 4.2, r_on 3.3 | rc2 3.5 | dtlg, C 16 | 15.90 | 15.81 / 12.28 |
+| 4 | rc 4.2, r_on 3.3 | rc2 3.7, r_on2 3.0 | dtlg, C 16 | 14.60 | 14.34 / 11.00 |
+| 5 | as 4 | as 4 | dtlg, C 32 | 13.47 | 13.43 / 10.33 |
+| 6 | as 4 | as 4 | g, Cv4 | 16.41 | 16.26 / 12.45 |
+| 7 | as 4 | as 4 | g, Cv8 | 16.86 | 16.23 / 12.74 |
+| 8 | as 4 | as 4 | tl, Cv4 | 16.35 | 16.29 / 12.18 |
+
+Run 1 reproduces the 150-epoch prediction (~13.7). Readings:
+- The flat-top **second** hop helps: rc2 3.7 with r_on2 3.0 gains 1.3 over rc2 3.5 (run 2 vs 1).
+- The flat-top **first** hop hurts: rc 4.2 with r_on 3.3 loses 2.1-2.3 against rc 4.6 with the standard envelope
+  (run 3 vs 1, 4 vs 2), although it gives the 3.38 and 3.90 Å shells more weight. Layer 1 keeps the standard
+  envelope at rc 4.6.
+- Both masks lose ~1.8-2.0 against all four filters (runs 6 and 8 vs 4), and Cv8 does not rescue `g`. B2-EF and
+  B2-V-Trim are dropped; PolField-Analytic, bounded by run 6, too.
+- C 32 gains 1.1 at the main configuration (run 5 vs 4).
+- The e0 refit after `--round16` works: the rounded energies of 1.0-2.2 meV/atom fall to 0.03-0.2.
+
+**Decision: run 2** (rc 4.6 standard envelope, rc2 3.7 with r_on2 3.0, all four B2-V filters, C 16 K2 8 H 32, nb 4,
+Cv4). It is the only C 16 configuration under 13.5, with 1.1 to spare. Run 5 passes by 0.03 only and costs a C 32
+layer 1. Its engine cost: layer 1 as the rc 4.6 anchor (C 32 `k1` 2.96 + `k3` 5.00) times Stage 2's C 16 factor,
+plus `k2` + `k2b` on ~15.7 inner edges (~2.35 + ~2.9, estimated): ~10.0-11.6 ns for a factor of 0.6-0.8.
+Stage 3 for it: the inner-edge prefix for rc2 and the flat-top switch on layer 2's radial only. Water needs its own
+check of the flat-top second hop (rc 4.0, rc2 3.6 with r_on2 ~3.0) before the switch goes into a shared default.
+
+**Stage 2 result (1 December 2026, Modal profile `fifth`, $0.14, A100-SXM4-40GB,
+`.tmp_o/modal_c16/results/20261201-201107/out/c16.log`; order vt vt16 vt16 vt, passes within 0.2%).** A proxy
+instead of the never-compiled `loupt_tc_b2v_c16.cuh`: B2-VT's layer 1 at C 32 (`loupt_vt`) against B2-VT16's at
+C 16 (`loupt_vt16`), on the same inputs. Best variant of each (forces in kernel), `k1` + `k3` in ns/atom-step:
+
+| config | C 32 | C 16 | ratio | `k1` alone |
+| --- | --- | --- | ---: | ---: |
+| SrTiO3 rc 4.6, nb 4 | 3.17 + 5.07 = 8.24 | 2.13 + 3.37 = 5.50 | 0.67 | 0.67 |
+| SrTiO3 rc 4.6, nb 8 | 4.60 + 8.34 = 12.94 | 3.48 + 7.37 = 10.85 | 0.84 | 0.76 |
+| water rc 4.0, nb 8 | 2.46 + 3.65 = 6.12 | 1.89 + 3.19 = 5.08 | 0.83 | 0.77 |
+
+VT16's `k3` is a design of its own (three kernels, no `k2b`), so only `k1`'s ratio is clean. At the winner's nb 4,
+C 16 costs 0.67 of C 32. Estimate for run 2: layer 1 as B2-V v2 at C 32 (`k1` 2.96 + `k3` 5.00) x 0.67 = ~5.3 ns,
+plus `k2` + `k2b` on ~15.7 inner edges (~2.35 + ~2.9, not measured) = **~10.6 ns**; with `k2b` folded into `k3`
+(~-0.5) ~10.1. That is just over the target. Stage 3 measures it; the inner-edge `k2` / `k2b` times are the
+largest remaining unknown.
+
+**MicroHop-L kill screen, round 1 (1 December 2026, Modal profile `fourth`, $0.39,
+`.tmp_o/modal_l0/results/20261201-202303/`).** Trainer: `--l0 nb0 --r0 r0 [--l0-dip 0]` (linear layer-0 sender
+features in layer 1's G: per-species radial sums of j's own edges inside r0, optionally the per-species dipole Gram;
+float64 gradcheck on leto passed, worst parameter error 2.2e-6, also on top of B2-V with the flat-top rc2). One-layer
+models (`--layer2 none`), SrTiO3 rc 4.6, nb 4, 600 epochs, valid F after `--round16` (test):
+
+| run | width | layer 0 | valid r16 (test) |
+| --- | --- | --- | --- |
+| m1 | C 16 | none | 56.48 (45.76) |
+| m6 | C 32 | none | 55.95 (45.10) |
+| m2 | C 16 | nb0 2, r0 3.1, dipoles | 25.23 (20.24) |
+| m3 | C 16 | nb0 2, r0 3.7, dipoles | 19.89 (15.15) |
+| m5 | C 16 | nb0 2, r0 3.7, no dipoles | 18.19 (13.81) |
+| m4 | C 16 | nb0 3, r0 4.3, dipoles | **17.37** (13.10) |
+| m7 | C 32 | nb0 2, r0 3.7, dipoles | 18.14 (13.67) |
+
+**Round 2** (same day, profile `fourth`, $0.99 at the H100-priced fallback, `.tmp_o/modal_l0/results/20261201-203957/`;
+`nd` = no dipole Gram):
+
+| run | model | layer 0 | valid r16 (test r16) |
+| --- | --- | --- | --- |
+| n5 | one layer C 16 + K3 8 | none | 55.04 (44.52) |
+| n1 | one layer C 16 | nb0 3, r0 4.3, nd | 17.85 (13.60) |
+| n2 | one layer C 16 | nb0 4, r0 4.6, nd | 17.45 (13.10) |
+| n3 | one layer C 32 | nb0 3, r0 4.3, nd | 15.99 (12.09) |
+| n4 | one layer C 16 + K3 8 | nb0 3, r0 4.3, nd | 15.92 (11.94) |
+| n6 | **run 2** (B2-V, rc2 3.7 / r_on2 3.0) | nb0 3, r0 4.3, nd | **9.04** (6.55) |
+| n7 | run 2 | nb0 3, r0 4.3, dipoles | 9.09 (6.53) |
+
+**Layer 0 on top of the two-hop winner takes run 2 from 12.39 / 12.58 (two seeds) to 9.04**, under the 9.9 stretch
+bar. One-layer models with layer 0 stall at ~16-18 (C 32 or K3 each gain ~1.9). The dipole Gram is neutral at
+r0 4.3. Caveat for the engine: this is the upper bound of the linear form. Each of the Fq = 9 feature blocks gets
+its own C1 rows, so layer 1's G has F nb = 48 columns per lm instead of S nb = 12, about 3-4x the G and C1 work
+in `k1` / `k3`. The engine form compresses the features to c0 sender scalars per atom, s_j = W0 w_j, so G has
+(S + c0) nb columns: c0 = 1 at nb 4 is 16 columns, the K = 16 the MMAs already pad to. Next screen: run 2 + layer 0
+with c0 = 1 / 2 (trainer: a learned W0 between the precomputed feature G and C1; its gradient is a GEMM of the G
+adjoint against the feature G, primal and tangent rows).
+
+Readings of round 1: the one-layer model without K3 is body-order-limited (C 32 gains nothing), and the layer-0
+features cut its error by ~3x; larger r0 helps (25.2 / 19.9 / 17.4 at 3.1 / 3.7 / 4.3); the dipole Gram hurts (m5 vs m3);
+C 32 gains ~1.7. Best 17.4: short of 15, far from the 12.4 of the Stage-1 winner. m8 (layer 0 on the winner) was
+refused by the trainer's guard because r0 3.7 equals rc2 with r_on2 (the switch is keyed by the cutoff).
+
+**Width screen on run 2 (1 December 2026, Modal profile `fifth`, $0.45, `.tmp_o/modal_width/results/20261201-203957/`;
+GPU fallback A100 / A100-80GB / H100 after the A100 queue stalled).** Run 2's settings, 600 epochs, valid F after
+`--round16` (test):
+
+| run | layer 1 | layer 2 | valid r16 (test) |
+| --- | --- | --- | --- |
+| run 2 | C 16 K2 8 H 32 | Cm 16 H2 32 | 12.39 (9.22) |
+| w4 (seed 2) | C 16 K2 8 H 32 | Cm 16 H2 32 | 12.58 (9.38) |
+| w2 | C 16 K2 8 H 32 | **Cm 8** H2 32 | **12.86** (9.50) |
+| w1 | **C 8** K2 4 H 16 | Cm 16 H2 32 | 14.15 (10.56) |
+| w3 | C 8 K2 4 H 16 | Cm 8 H2 16 | 14.77 (10.99) |
+
+Seed spread ~0.2. Layer 2 narrows to Cm 8 for ~0.4 (still 0.6 under 13.5); layer 1 at C 8 costs ~1.7 and fails
+the 13.5 bar. Candidate for Stage 3: run 2 with Cm 8, if the engine's `k2` / `k2b` time falls with Cm (the fused
+B2-V engine accepts Cm 16 only today; Cv 4 -> 8 raised `k2` + `k2b` 8.94 -> 12.13, so the message width matters).
+
+**Stage 2: measure C 16 on the A100 (in parallel with Stage 1).** Every candidate rests on a C 16 layer 1, and its
+speed is the largest unknown. Get `loupt_tc_b2v_c16.cuh` compiling with v2's `k2b` (v3's loses 3-6% on Cv4). Check
+it exact (frel, eerr) against the trainer's FP32 forward. Time it at rc2 = rc against committed v2 C 32 in one job on
+an **A100-SXM4-40GB**. The job script must check the GPU name and stop on any other card, since Modal placed
+`A100-40GB` on an 80GB card on 1 Dec.
+
+**Stage 3: the winner's engine.** Add an inner-edge prefix for rc2: each row's edges sorted by r, with a per-row
+inner count. Add the flat-top switch to the engine's radial. If `g` wins, drop the vector senders (no `Wvs`, `vs`,
+`vsb`; `dSend` scalars only). Optionally fold `k2b` into `k3`. Gate: < 10 ns on A100-40GB in an A B B A job against
+committed v2; frel <= 1e-4 and energy < 1e-6 eV/atom against the trainer; float64 gradcheck already passed.
+
+**Antigravity's second set (MicroHop-E2, PolField-Analytic, BondGraph-2H, Bipartite-MO), reviewed 1 Dec.**
+- **MicroHop-E2** (a scalar 3.1 Å layer 0, then the l <= 2 layer last, fused forward + backward in one `kt_l1`-style
+  kernel, with sender scalars s_j filling G's 16 columns): the speed case rests on a measured shape. Water `kt_l1`
+  (SNP 16) is 4.32 / 4.83 / 6.33 ns at 19.6 / 26.8 / 38.2 edges per atom. SrTiO3's one-layer 10.46 is SNP 32
+  (nb 8, S 3), and MicroHop's (c, n) columns are SNP 16. Accuracy has no evidence: hop 1 carries only radial and
+  dipole-norm scalars of a 3.1 Å shell, where B2-S's messages carry l <= 2 three-body information from 4.6 Å. It
+  needs a new trainer layer. Next candidate if the B2-V route stalls near 10 ns, and the most promising route to
+  ~2 ns.
+- **PolField-Analytic**: the premise is not in the data. In Phase 1 the old B2-Q (field on) reached 9.95, while B2-E
+  without a field reached 9.53 and B2-S n8 10.66 ("no polarisation field needed even on SrTiO3"). Its layer 2
+  (K = 2-4 scalar charges, fixed analytic radial kernels, `p . E`, `|E|^2`) is a restriction of B2-V terms `g`, so
+  Stage 1 runs 6 / 7 bound its accuracy from above.
+- **BondGraph-2H** (rc = rc2 = 3.2-3.6): shorter layer-1 cutoffs cost a lot in every measured family (SrTiO3
+  rc 4.0 vs 4.6: B2-E 13.57 vs 9.53, B2-S 17.40 vs 12.66). The train set at 3.2 Å has mean 12.1 edges and Sr max 18,
+  not "max 14". Low prior; at most one flat-top run (rc = rc2 3.7, r_on 3.0) after Stage 1.
+- **Bipartite-MO** (layer 2 on metal-O pairs only, ~7 edges per atom): rc2 3.5 already has the Sr-Ti shell at weight
+  ~0 and gave 14.65. Removing O-O (8 of O's 14 inner edges) is likely to cost more. It is a cost lever to try only
+  if Stage 1 leaves accuracy margin.
+
+**Antigravity's third set (VLF-MLIP, SK-Net, PM-NO), reviewed 1 Dec.** Its premise misreads Stage 1: the masks were
+run on run 4 (14.60), not the 12.39 winner, and only two subsets were tested (`g` alone, `t,l`); no scalar channel
+was dropped. "Every channel is needed" is not established, only that neither subset suffices.
+- **VLF-MLIP** (quadratic charge + dipole latent field, z* = (A + J)^-1 b, Hellmann-Feynman forces): expanded, its
+  coupling is a quadratic form in neighbour fields with analytic kernels J and an environment-dependent metric
+  A_i^-1, i.e. a restriction of B2-V's `g` / `d` invariants with fixed radial shapes and a quadratic instead of an
+  MLP readout. Run 6 (`g`, learned filters, MLP) bounds that near 16.4; Phase 1 found no gain from a field (B2-Q
+  9.95 vs B2-E 9.53). Speed: without a warm start the solve needs ~8-10 sparse products (~0.5-1 ns each), so exact
+  forces cost more than B2-V's `k2 + k2b`; the 4-5 ns figure needs XL-BOMD / Drude dynamics inside the engine's own
+  MD loop, which `loup_evaluate`, the LAMMPS pair style and the minimiser cannot use, and which changes the
+  dynamics. Training needs an adjoint solve per force tangent and a positive-definite A + J everywhere. A new
+  trainer with a weak accuracy prior: not now; a candidate for water's induction later.
+- **SK-Net** (s + p 4x4 Slater-Koster hoppings): the Cartesian blocks u and uu^T *are* the l = 1, 2 harmonics, so
+  hop 1 is Loup-T's layer 1 with C = 4 copies and ~4 radial functions each (against C 16 x S nb), and hop 2 carries
+  B2-V's four couplings plus l = 2 sender transport. That last part is measured: B2-VT (vector + tensor senders)
+  4,4 nb 4 reached 9.87 against B2-V Cv4 nb 4's ~10.6 at 150 epochs, ~0.7 better. Evaluating Y_lm is not where
+  the time goes. The 5-6 ns total stacks per-hop estimates below every measured kernel of comparable work. What
+  it does raise is worth a cheap screen: how lean can hop 1 be? Run 2 at C 8 (and layer 2 at Cm 8) in the
+  trainer costs ~$0.1 a run.
+- **PM-NO** (grid / FFT second layer): grid and PME second layers were already rejected above, and the field
+  evidence is negative for bulk SrTiO3. A long-range / slab idea, not a route to 10 ns.
+Verdict: the route stays Stage 3 on run 2. The open question is speed, and run 2 has 1.1 meV/Å of accuracy margin
+to spend on narrower widths.
+
+**Antigravity's fourth set (HubNet, Delta-Coulomb, Shell-1L), reviewed 1 Dec.**
+- **HubNet** (only Ti / Sr, or water's O, carry energies and layer-2 nodes; O / H are neighbours only): a change of
+  the cost structure, not of the physics. The edge counts check out (rc 4.6: Ti ~43, Sr ~27 -> 13.9 layer-1 edges
+  per system atom, against 32.5; hub-hub graph ~14 per hub -> 5.6 per system atom), and the 0.43 / ~0.25 scalings of
+  measured `k1 + k3` and `k2 + k2b` are fair first estimates: ~4.9 ns at C 16 Cv4. The O-centred three-body terms
+  (Ti-O-Ti at O) stay representable from Ti's centre (O at 1.95 Å and Ti' at 3.90 Å in the same descriptor). The
+  question is accuracy per hub, so it earns a kill test. Trainer work: freeze O's rows of the energy heads (`u`,
+  `alpha`, `u2`, `alpha2`) at 0, mask O's sender features (`xm`, `vs`) and their gradients in forward, tangent and
+  reverse, float64 gradcheck. `--w-ei 0` on both arms (the recipe fits the teacher's per-atom energies, which a hub
+  partition cannot match). The hub-hub graph needs rc2 >= ~4.2 (Ti-Ti and Sr-Sr at 3.90 Å).
+- **Shell-1L** (one layer, l <= 2 inside 3.8 Å plus l <= 1 out to 7 Å): its kill test needs no code (one-layer
+  C 32 at rc 6.5 / 7.5, nb 8, ~$0.2). Prior: the one-layer gap is neighbour state, not range. rc 4.0 -> 4.6 took
+  the one-layer model 85.7 -> 53.4 by adding the 3.38 / 3.90 Å cation shells, and MicroHop-L's radial sums of the
+  neighbours' own shells took it 56 -> 17.4 at the same cutoff. Expect > 30. Worth the $0.2 because it separates
+  "missing range" from "missing neighbour state" and so also decides Delta-Coulomb's path A.
+- **Delta-Coulomb** (fixed-charge DSF / Wolf to 7.5 Å + pair splines + short-range residual): the labels are MH-1
+  `omat_pbe`, a short-range MACE, so the forces hold no Coulomb tail as such, only what the teacher learned within
+  its receptive field. In Phase 1 a learned long-range field (B2-Q, LR-SK charges) never beat the field-free B2-E,
+  at rc 4.0 (14.11 vs 13.57) or 4.6 (9.95 vs 9.53), and two fixed species charges are less flexible than learned
+  ones. Path B (short 2-layer residual) has that evidence against it; path A waits on Shell-1L. Last in line.
+Order after MicroHop round 2 (run 2 + layer 0 = 9.04): the compressed layer-0 screen first, since it turns that
+3.4 meV/Å into speed on the route already chosen; HubNet's kill test next; Shell-1L only as a $0.2 side check
+(round 2 already shows the one-layer gap is neighbour state: 56 -> 16-18 at the same cutoff); Delta-Coulomb last.
+
+**Workstation screen, round a (1 Dec, evening; leto / murphy / trillian, float32 `LOUPT_NO_TC` sm_86 + sm_89 build,
+one shared queue `/mnt/homes/zwingel/loupt_screen`, scripts `.tmp_o/ws_hub/`).** A 600-epoch SrTiO3 run takes
+87-133 s there (leto 0.14 s/epoch, A100 0.17): screens no longer need Modal. Trainer: `--hub Z,Z` (HubNet: non-hub
+rows of `u` / `u2` frozen at 0 after every optimiser step, non-hub rows of `xm` / `vs` and of their adjoints zeroed
+in forward, tangent and both reverses; B2-V only), float64 gradcheck worst 2.2e-8 (`.tmp_o/ws_hub/gc_hub.out`).
+All runs: run 2 (C16V4, rc 4.6, nb 4, 600 epochs), valid F / valid E (meV/Å, meV/atom):
+
+| Run | rc2 / r_on2 | `--w-ei` | Layer 0 | Valid F | Valid E |
+|---|---|---|---|---|---|
+| h0 control | 3.7 / 3.0 | 0 | - | 12.60 | 48.8 |
+| h1 HubNet (Ti, Sr) | 3.7 / 3.0 | 0 | - | 74.68 | 733 |
+| h2 control | 4.4 / 4.0 | 0 | - | 10.90 | 45.8 |
+| h3 HubNet | 4.4 / 4.0 | 0 | - | 66.47 | 705 |
+| h4 control | 3.7 / 3.0 | 0 | nb0 3, r0 4.3 | 9.16 | 46.9 |
+| h5 HubNet | 4.4 / 4.0 | 0 | nb0 3, r0 4.3 | 18.25 | 92 |
+| e1 (layer 1 rc 4.3) | 3.7 / 3.0 | 1 | nb0 3, r0 4.3 | 9.68 | 31.8 |
+| e2 (layer 1 rc 4.0) | 3.7 / 3.0 | 1 | nb0 3, r0 4.0 | 10.15 | 56.2 |
+| e3 (Cm 8) | 3.7 / 3.0 | 1 | nb0 3, r0 4.3 | 9.28 | 67.4 |
+| e4 (rc 4.3, Cm 8) | 3.7 / 3.0 | 1 | nb0 3, r0 4.3 | 9.53 | 38.6 |
+
+HubNet as proposed is killed: a 15x energy error says the hub-centred l <= 2 terms cannot carry O's own energy
+(O-O at 2.76 Å); layer 0, which hands the hubs each O's neighbourhood, recovers most of it (66 -> 18) but not all.
+Two by-products: rc2 4.4 beats 3.7 by 1.7 (12.60 -> 10.90) in the all-atom model, and the layer-1 cutoff costs
+0.6 at 4.3 and 1.1 at 4.0 with layer 0 on (against n6's 9.04 on Modal; round b reruns n6 on the workstations),
+while Cm 8 costs nothing measurable (9.28; at rc 4.3 9.53, within the ~0.3 seed spread of e1).
+Next (round b): `--l0-c` (compressed layer 0) at c0 1 / 2 on rc 4.6 / 4.3 / 4.0 and Cm 8, and `--hub-mode` 1 (every
+atom keeps its layer-1 energy, layer 2 hub-hub) / 2 (every atom sends, only hubs receive layer 2), the cheap halves
+of HubNet that keep O's energy.
+
+**Round b (1 Dec, 21:09-21:20; workstations + seed-2 replicas on the local 5060 Ti, accuracy only).** Trainer:
+`--l0-c c0` (a learned `Wl0`, c0 x Fq, mixes layer 0's Fq feature columns of G into c0 before C1; the dataset keeps
+the full G, the batch and the tangent compress it with the current `Wl0`; force path through `Wl0^T`; `Wl0`'s
+gradient from both halves of the adjoint of G' against [G; Gd]) and `--hub-mode`; float64 gradchecks pass (worst
+7.7e-7 water, `Wl0` <= 7e-8; `.tmp_o/ws_hub/gc_l0c.out`). Layer 0 nb0 3, r0 4.3 (4.0 at rc 4.0), no dipoles
+(Fq 9); rc2 3.7 / r_on2 3.0; valid F:
+
+| Layer-1 rc | Uncompressed (Fq 9) | c0 1 | c0 2 | c0 2, Cm 8 | c0 1, Cm 8 |
+|---|---|---|---|---|---|
+| 4.6 | 9.02 (seed 2: 9.05; Modal 9.04) | 8.72 | **8.44** | (uncompr. Cm 8: 9.28, seed 2 9.22) | |
+| 4.3 | 9.68 (seed 2: 9.45) | 9.00 | **8.88 / 8.81** (2 seeds) | **8.87** | 9.50 |
+| 4.0 | 10.15 | | 9.55 | 9.39 | |
+
+Compression is not a cost: two learned columns fit better than nine fixed ones (8.44 against 9.02 at rc 4.6, with
+7,938 parameters against 11,952), and C1 sees 20 columns a species block (16 at c0 1). **c0 2 at rc 4.3, Cm 8 gives
+8.87**, 1.0 under the 9.9 stretch and 0.15 from Cm 16; the earlier budget puts rc 4.3 near 9.2-9.7 ns on the A100
+before the narrower C1 and Cm 8 are counted. Seed spread is 0.0-0.2 (seed 2 on the 5060 Ti: uncompressed rc 4.3
+Cm 8 9.53 against 9.53, all-atom control rc2 4.4 10.99 against 10.90).
+
+HubNet's cheap halves, `--w-ei 0`, against all-atom controls at the same settings:
+
+| Run | rc2 / r_on2 | Layer 0 | HubNet | Control |
+|---|---|---|---|---|
+| mode 1 (layer 2 hub-hub) | 4.4 / 4.0 | - | 17.15 | 10.90 |
+| mode 1 | 4.4 / 4.0 | nb0 3 | 11.74 | 9.16 |
+| mode 2 (only hubs receive) | 3.7 / 3.0 | - | 16.68 | 12.60 |
+| mode 2 | 4.4 / 4.0 | - | 12.67 | 10.90 |
+| mode 2 | 4.4 / 4.0 | nb0 3 | 10.58 | 9.16 |
+
+Every form loses 1.4-6 meV/Å; mode 2 at rc2 4.4 (about run 2's layer-2 edge count) does no better than the
+all-atom model at rc2 3.7 (10.58 against 9.16 with layer 0). HubNet is dropped. With layer 0 on, rc2 4.4 no longer
+helps the all-atom model (9.16 = 9.16), so rc2 stays 3.7.
+**Decision: the candidate is run 2 + layer 0 (nb0 3, r0 4.3, no dipoles) + `--l0-c 2` at layer-1 rc 4.3, Cm 8.**
+Next: its engine kernels (layer 0's linear features and `Wl0` folded into layer 1's edge pass) and an A100 timing,
+and the water check of the switch / layer-0 settings (the owner's water rule).
+
+**Stage 3 result: the V16 engine (1 December 2026, uncommitted; `src/train/loupt/loupt_tc_v16.cuh`, the generated
+`loupt_tc_v16_l2.cuh` and `loupt_tc_v16_l2h.cuh` (`.tmp_o/v16/gen_v16_l2*.py`), harness branch `--layer2 V --C 16`
+with `--bench`).** Six kernels: `k0` (layer 0's sender scalars s_j = W0s phi0(r_jk), 8 lanes an atom), `k1` (VT16's
+layer-1 pass, G's c0 feature blocks staged as phi s_j; xm and vs messages in FP16), `k2` / `k2b` (B2-V v3's layer 2
+at H 32, flat-top rc2 switch, inner list), `k3` (VT16's reverse + Z1b + dE/ds_j by atomics), `k0b` (layer-0 forces,
+gather, no atomics). `k2h` / `k2bh` run layer 2 with two atoms a warp (one per half-warp: the inner list's ~16 edges
+left half of each warp idle); `k2h` with `P3` also prefetches dVr once a tile and writes dRecvB / dVrb with all
+lanes. Cm 16, Cv 4 only; c0 0 / 1 / 2. Variants: `LOUPT_V16_VARIANTS=nw:bits` (bit 0 `k2h`, 1 `k2bh`, 4 `P3`;
+bits 2 / 3, launch bounds 5 / 6, spill and lose).
+
+Exactness against the trainer on FP16-rounded weights (8,640 and 320K atoms, the same): frel 1.2e-4 (c0 2),
+2.0e-4 (c0 1), 3.9-4.1e-4 (no layer 0); energy 1.6e-6 eV/atom without layer 0, 1.7-2.3e-5 with it; noise-like
+(mean signed error 1-3e-5 against an rms of ~1e-3). Committed B2-V v3 C 32 reads 1.1e-4 / 4.1e-6 on the same check,
+so the energy bar of < 1e-6 lies below the FP16-message floor of both engines. Layer 0's tenfold energy excess is
+neither FP16 underflow (s_j 0.5-2.3) nor a rounding mismatch (the reference rounds C1's layer-0 rows too); 2e-5 eV/atom
+is 0.02 meV/atom. All variants agree to the last digit printed.
+
+**A100 (1 December 2026, Modal profile `fifth`, $0.10, A100-SXM4-40GB, `.tmp_o/modal_v16/results/20261201-221402/out/
+v16.log`; order v2 V16 V16 v2, passes within 0.1%; 320K atoms, best variant nw 2 + `k2h` + `k2bh`, without `P3`),
+ns/atom-step:**
+
+| configuration | k0 | k1 | k2 | k2b | k3 | k0b | total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| committed B2-V v2, C 32, rc 4.6 | | 2.97 | 3.91 | 5.28 | 4.99 | | 17.14 |
+| V16 c0 1, rc 4.3, r0 4.3 | 0.38 | 2.03 | 2.30 | 2.73 | 3.60 | 0.45 | **11.50** |
+| V16 c0 2, rc 4.3, r0 4.3 | 0.43 | 3.72 | 2.30 | 2.74 | 8.05 | 0.49 | 17.73 |
+| V16 c0 1, rc 4.0, r0 4.0 | 0.33 | 2.02 | 2.30 | 2.73 | 3.55 | 0.39 | 11.33 |
+| V16 run 2 (rc 4.6, no layer 0) | 0.05 | 2.13 | 2.30 | 2.73 | 3.49 | 0.01 | 10.72 |
+
+One atom a warp (`k2`, `k2b`): 2.45 and 3.50, so two atoms a warp save 0.92 ns on the A100. Readings:
+- c0 1 runs at 1.49x committed v2 and misses the 10 ns gate by 1.5 ns. c0 2 doubles `k1` + `k3` (SNP 32: 20
+  columns a species block) for 6.2 ns more and 0.1-0.6 meV/Å less error: **the engine takes c0 1** (9.00 at Cm 16).
+- `k1` and `k3` barely move with layer-1 edges (33.1 / 24.7 / 20.2 edges: `k3` 3.49 / 3.60 / 3.55): their per-tile
+  dense work dominates, so a shorter rc1 buys nothing on the A100. Layer 2 (`k2` + `k2b` 5.0) is the largest share.
+- leto / A100 per kernel: `k1` 2.98, `k3` 2.23, `k2` 1.93, `k2b` 1.41, `k0` / `k0b` 3.1-3.5 (memory-bound).
+  `P3`, written after the job, takes leto's `k2` 4.45 -> 4.01 at 320K (-10%, exact): ~11.3 ns expected on the A100.
+
+Levers left for < 10 ns, none measured yet: `k3`'s and `k1`'s fixed per-tile work (dense reverse, Z1b, sdot; 5.6 ns
+together, flat in edges); Cm 8 (the candidate's width, 9.50 at c0 1: smaller messages in `k2` / `k2b` / `k3`, the
+head-2 MMAs K 48 -> 32); `k2b` (2.73); `k0` / `k0b` (0.83, bandwidth: `k0` could ride the per-step edge packing).
+A sender embedding (c0 4 learned channels in place of the 3 species blocks + c0, SNP 16) would give c0 2's accuracy
+room at c0 1's cost, if a trainer screen agrees.
+
+**Stage 3, round 2: kernel tuning on leto (1 December 2026, uncommitted; RTX 4000 Ada, sm_89, C1 at 320K atoms,
+`.tmp_o/v16/v16_p4.sh` .. `v16_p10.sh`, each variant list run forward and reversed in one process).** New
+`g_v16_l2h` bits (`LOUPT_V16_VARIANTS=2:<bits>`): 32 `k3` loads G by cp.async; 64 `k1` / `k3` load the raw edge
+records two passes ahead; 128 two warps a tile (TW 2); 256 `k2h`'s pipelined gather; 512 `k2bp` (4 atoms a block,
+2-edge batches; 1024: 4-edge batches); 2048 `k3`'s edge prologue before its dense reverse; 4096 persistent `k1`
+warps (TW 1); 8192 `k0` / `k0b` in 4-edge batches; 16384 `k3` recomputes silu' from the head MMA instead of reading
+`dSilud` (exact: 256 B an atom less); 32768 G crosses from `k1` to `k3` as one binary16 rounded to nearest instead
+of the high / low pair (576 B an atom less). Leto is DRAM-bound (360 GB/s): byte cuts gain there, latency hiding
+(cp.async alone, the early prologue +0.8%, persistent `k1` +2.8%) does not, and 4-edge `k2bp` batches spill (+15%).
+TW 2 first ran 2x slower: a barrier id in a register makes ptxas reserve 16 named barriers (one block an SM on
+sm_89); immediate ids (`v16_tile_bar`) fixed it. ns/atom-step, mean of both orders (frel against the trainer on
+FP16 weights; mean signed error ~-2.5e-5 unless noted):
+
+| hv | what | total | k1 | k3 | frel |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 19 | round 1's base (`k2h` P3, `k2bh`) | 24.6 | | | 1.96e-4 |
+| 9203 | + prefetch, TW 2, `k2h` PL, `k2bp`, `k0` U 4 | 22.69 | 5.28 | 7.14 | 1.96e-4 |
+| 25587 | + silu' recomputed | 21.97 | 4.88 | 6.80 | 1.96e-4 |
+| 58355 | + G as one binary16, truncated (the pair's high half) | 20.51 | 4.15 | 6.06 | 4.89e-4, mean signed -1.04e-3 |
+| 58355 | + G as one binary16, rounded to nearest | 20.55-20.63 | 4.20 | 6.06 | 2.73e-4 |
+| 60403 | + `k3`'s early prologue | 20.54 | 4.21 | 6.01 | 2.73e-4 |
+
+With silu' recomputed the early prologue gains a little in both orders (-0.4%, `k3` -1.2%; -0.7% on 25587), where
+it lost before. Rejected again on the new base: 4-edge `k2bp` batches (59379, +3.3%) and persistent `k1` (13139 against
+9043, +0.7%). The truncated high half shrank every force by 0.1% (the tensor-core truncation bias again); rounding G
+to nearest in `k1`'s copy-out removes the bias (mean signed -2.8e-5) at the same speed. Against the trainer on FP32 weights
+the rounded G moves frel 3.163e-3 -> 3.181e-3 (+0.6%): FP16 weights dominate. 24.6 -> 20.55 on leto is -16%;
+scaled per kernel by round 1's leto / A100 ratios this is ~9.6 ns on the A100, an upper bound on the gain, since
+the A100 has 4.3x leto's bandwidth and byte cuts weigh less there.
+
+**A100, round 2 (1 December 2026, Modal profile `fifth`, $0.08, A100-SXM4-40GB, `.tmp_o/modal_v16b/results/
+20261201-233127/out/v16b.log`; every variant in one process, forward and reversed, the two passes within 0.1%; h3
+reads 11.485 against job 1's 11.498), C1 at 320K atoms, ns/atom-step:**
+
+| hv | k0 | k1 | k2 | k2b | k3 | k0b | total | frel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 (job 1's best) | 0.38 | 2.03 | 2.30 | 2.73 | 3.60 | 0.44 | 11.49 | 1.96e-4 |
+| 19 (+ P3) | 0.38 | 2.03 | 1.88 | 2.73 | 3.60 | 0.44 | 11.06 | 1.96e-4 |
+| **9203** (prefetch, TW 2, PL, `k2bp`, U 4) | 0.36 | 1.62 | 1.86 | 2.68 | 2.93 | 0.40 | **9.86** | 1.96e-4 |
+| 25587 (+ silu' recomputed) | 0.36 | 1.58 | 1.86 | 2.68 | 3.11 | 0.40 | 10.00 | 1.96e-4 |
+| 58355 (+ rounded G) | 0.36 | 1.55 | 1.86 | 2.68 | 3.03 | 0.40 | 9.89 | 2.73e-4 |
+| **60403** (+ early prologue) | 0.36 | 1.55 | 1.86 | 2.68 | 2.96 | 0.40 | **9.81** | 2.73e-4 |
+| 59379 (58355 + 4-edge `k2bp`) | 0.36 | 1.55 | 1.86 | 3.28 | 3.03 | 0.40 | 10.49 | 2.73e-4 |
+| 9043 / 25427 / 58195 (TW 1) | 0.36 | 1.65-1.72 | 1.86 | 2.68 | 3.01-3.34 | 0.40 | 9.97-10.37 | |
+| 13139 (TW 1, persistent `k1`) | 0.36 | 1.94 | 1.86 | 2.68 | 3.34 | 0.40 | 10.59 | 1.96e-4 |
+
+At r0 = rc 4.0: h3 11.32, h58355 9.74, h60403 9.67. **The 10 ns goal is met with exact forces: h9203, 9.86
+ns/atom-step (C1, valid F 9.00 meV/Å), 1.17x faster than job 1.** Two leto results reverse on the A100, where `k3`
+is bound by its dense work rather than DRAM: recomputing silu' saves leto 3% and costs the A100 1.4% (`k3` +0.17),
+and the early prologue, a loss on leto, gains 0.07 on the A100. TW 2 with the record prefetch takes 20% off both
+`k1` and `k3`; 4-edge `k2bp` batches and persistent `k1` lose on both GPUs. Not instantiated yet: rounded G without
+the silu' recompute (TW 2 OPT 35, and 39 with the early prologue), the likely best at ~9.7.
+
+**Stage 3, round 3: cheaper `k1` / `k3` arithmetic (1-2 December 2026, the owner's go "Go try 1 and 2"; no
+multiple time stepping).** New `g_v16_l2h` bits for TW 2 at OPT 3 / 7: 65536 PD 1 (the dense activations enter the
+MMAs as one binary16 rounded to nearest, not a high / low pair), 131072 PE 2 (the edge products drop the B operand's
+low halves; B operands rounded to nearest, since a high half alone is truncated), 262144 PE 1 PD 1. `stage_edge_v16`
+splits Phi with its own PF (`k1` uses Phi as the B operand, `k3` as the A operand). Leto (`.tmp_o/v16/v16_p11.sh`,
+both orders): 9203 22.70, 74739 (PD 1) 20.54 (-9.5%), 140275 (PE 2) 22.49, 205811 (PE 2 PD 1) 20.35, 271347 (PE 1
+PD 1) 20.18, 41971 / 44019 (rounded G, no silu' recompute) 21.08 / 21.13. A100 (Modal `fifth`, $0.10,
+`.tmp_o/modal_v16c/results/20261201-235732/out/v16c.log`, both orders within 0.1%), C1 at 320K atoms, ns/atom-step;
+frel against the trainer on FP16 weights / on FP32 weights, mean signed error on FP16 weights:
+
+| hv | what | k1 | k3 | total | frel FP16 w | frel FP32 w | mean signed |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 9203 | round 2's exact best | 1.62 | 2.94 | 9.87 | 1.96e-4 | 3.16e-3 | -2.5e-5 |
+| 60403 | + rounded G, silu' recomputed, early prologue | 1.55 | 2.96 | 9.82 | 2.73e-4 | 3.18e-3 | -2.8e-5 |
+| **41971** | rounded G, no silu' recompute | 1.57 | 2.86 | **9.75** | 2.73e-4 | 3.18e-3 | -2.8e-5 |
+| 44019 | 41971 + early prologue | 1.57 | 2.87 | 9.76 | 2.73e-4 | 3.18e-3 | -2.8e-5 |
+| **74739** | 9203 + PD 1 | 1.40 | 2.64 | **9.36** | 1.30e-3 | 3.32e-3 | -2.6e-4 |
+| 140275 | PE 2 | 1.54 | 2.81 | 9.66 | 2.05e-3 | 3.96e-3 | +9.3e-4 |
+| 205811 | PE 2 PD 1 | 1.30 | 2.56 | 9.17 | 2.43e-3 | 4.05e-3 | +7.6e-4 |
+| 271347 | PE 1 PD 1 | 1.29 | 2.49 | 9.09 | 3.38e-3 | 4.94e-3 | +1.6e-3 |
+
+At r0 = rc 4.0: 9203 9.72, 44019 9.61, 74739 9.20 (mean signed +2.0e-4: the sign follows the weights, so PD 1 adds
+noise, not the truncation bias). On the A100 PD 1 buys 5% (`k1` -13%, `k3` -10%) for 5% more deviation from the
+FP32-weight trainer, and the FP16 weights stay the larger term (3.16e-3 of 3.32e-3; the trainer's `r16` column puts
+FP16 weights at +0.04 meV/Å valid F). PE 2 halves the edge MMAs for little time and a 1e-3 mean signed error; PE 1
+PD 1 costs 56% more deviation for 3% over PD 1. **Exact best: 41971, 9.75. Fastest with a small, unbiased cost:
+74739, 9.36.** The bench replicates one frame of random-init weights, so mean signed errors average 320
+environments only.
+
+**Trainer screens, rounds o-q (1-2 December 2026, workstation queue `.tmp_o/ws_hub/gen_jobs.py`, 600 epochs, sto, valid
+F meV/Å).** One layer + learned layer 0 (the owner's "Go try 1"), `--layer2 none`, C 16 K2 8 H 32, layer 0 `--l0 3
+--l0-dip 0`:
+
+| run | c0 | K3 | rc | r0 | valid F |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| o0 (uncompressed) | | | 4.6 | 4.3 | 18.06 |
+| o1 / o2 / o3 | 1 / 2 / 4 | | 4.6 | 4.3 | 17.82 / 16.67 / 15.02 |
+| o4 / o5 | 1 / 2 | 8 | 4.6 | 4.3 | 15.53 / 14.40 |
+| o7 | 1 | | 5.0 | 4.3 | 15.97 |
+| o9 / p8 (seed 2) | 2 | 8 | 5.0 | 4.3 | 12.43 / 12.21 |
+| p1 / p2 | 1 | 8 | 5.0 / 5.5 | 4.3 | 13.31 / 11.89 |
+| p7 | 1 | 8 | 5.0 | 5.0 | 12.14 |
+| p4 | 4 | 8 | 5.0 | 4.3 | 11.10 |
+| p5 | 2 | 8 | 5.5 | 4.3 | 11.31 |
+| q7 | 4 | 8 | 5.5 | 5.0 | 10.35 |
+
+Train F (13.8 on p4, with the 600 K frames) stays above valid F: one-layer students underfit, so more teacher frames or
+Hessian rows (literature scan, 2 Dec: Amin et al. 2501.09009) would not help them; capacity or training would.
+c0 >= 2 costs 32 G columns (S + c0 = 5 species-feature blocks), which doubles `k1` / `k3`'s edge and G work.
+
+`--l0-cs 1` (new, 2 Dec, float64 gradchecks pass on sto one / two layers, K3, dipoles, water, worst relative 3.3e-6
+on the layer-2 V case): the species one-hot goes into layer 0's mixing instead of its own G block, so G has c0 nb
+columns whatever the element count (c0 4: the 16 columns of C1's c0 1 with 3 species; `D.Sp` = 0, `D.Fw` = F mixed
+columns). Results: two layers (C1 base) cs4 8.88 against control 9.08, cs2 10.96; one layer cs4 + K3 + rc 5.0 12.52
+(p4, c4 with one-hot blocks, 11.10), at rc 5.5 / r0 5.0 11.84 (q7 10.35), cs8 (32 columns) 10.18. cs4 matches C1 on
+two layers at C1's cost and is element-count independent; on one layer it costs 1.5 against the one-hot blocks.
+
+Antigravity's ideas on C1 (round q): `--softnorm 0` 8.86 / 9.20 over two seeds against the control's 9.08 / 9.30, no
+loss, so Wp (np = 2 K2 = C) can be folded into C1 in the engine (see the fold below); Cm 8 Cv 2 10.15 (+1.1, rejected
+unless layer 2 needs to shrink). Training length: C1 softnorm 0 at 1,500 epochs 8.48 (600: 8.86); one layer cs4 at
+1,500 11.06 (600: 11.84).
+
+**Stage 3, round 4: the Wp / Wv fold and the `--l0-cs` engine (2 December 2026, leto, `.tmp_o/v16/v16_p12.sh` /
+`v16_p13.sh`, both orders, C1 at 320K atoms, random-init weights, softnorm 0).** New `g_v16_l2h` bit 524288 (TW 2,
+bits 5 and 6, softnorm 0 only; OPT 67, or 99 with rounded G): with no softnorm and np = 2 K2 = C = 16, `Wp_l` and `Wv`
+fold into C1 (`C1F_l[z] = C1_l[z] Wp_l^T`, `C1V[z] = C1_1[z] [Wvs^T | Wvr^T]`, packed in double from the unrounded
+weights, so binary16 rounding happens once): `k1` forms P / Q and vr straight from G, `k3` forms dG as
+`(xb Q, xb P) C1F^T (+ vb C1V^T)` without A. Leto, ns/atom-step:
+
+| hv | what | k1 | k3 | total | frel FP32 w | mean signed (FP32 w) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 9203 | round 2's exact best | 5.28 | 7.10 | 22.62 / 22.85 | 2.94e-3 | +2.8e-3 |
+| 566259 | 41971 + fold | 4.40 | 4.68 | 19.34 / 19.54 | 7.6e-4 | +2.6e-6 |
+| 599027 | 74739 (PD 1) + fold | 4.21 | 4.61 | 19.08 / 19.20 | 1.1e-3 | -2.4e-4 |
+
+-15% on leto (`k3` -34%), and four times closer to the FP32-weight trainer: the unfolded path's error was the
+binary16 rounding of C1 and Wp separately. Against the trainer on FP16-rounded weights the fold reads 2.8e-3 with a
+mean signed -2.8e-3, which is that reference's own bias (the new `fmean_fp32w` column shows it). Expected on the A100
+from round 3's ratios: about 9.1 (566259) and 8.7 (599027), not measured yet.
+
+`--l0-cs` engine (S 0, C0 4: `kt_v16_k0` adds the sender's species row `W0b[c][z_j]`; the instance `LOUPT_V16(0, 4,
+4, 4, 3)`): exact (frel against FP32 weights 6.2e-4 to 8.5e-4), but 23.65 at 9203 (+4.6% against C1) and 21.2-21.5 with
+the fold (+11%, `k3` 6.4 against 4.7). With cs4 at C1's accuracy on SrTiO3 (8.64 at 1,500 epochs, below), it is the
+element-count-independent option, not a SrTiO3 gain.
+
+Round r (600 epochs unless noted): C1 softnorm 0 at 3,000 epochs 8.43 (1,500: 8.48, so training saturates near
+1,500), seed 2 at 1,500 8.73; **C1 softnorm 0 + K3 8 (both three-body paths, Din 48) 7.51** against 8.86 / 9.20
+without; cs4 at 1,500 8.64. K3 is the largest accuracy lever since layer 2. The full K3 (`p M q` and `tr(A B C)`)
+needs about 80 floats a thread in `k3`'s backward (the 5 l = 2 components of A, B, C and their adjoints for 4 (atom,
+k) pairs), so the engine takes `--k3-paths 1` first (new trainer option: the `p112^T M(r112) q112` path alone, PQ1 +
+2 K3, PQ2 + K3, Din + K3), which fits in registers: `k1` keeps p, q of the l = 1 rows and then `s_m = p^T E_m q`, `k3`
+recomputes the three-body columns per warp (KSN 1: a few products) and forms their adjoints before the rows. Water
+(round w, C 16 nb 4, rc 4.0): control 34.85, flat-top switch from 3.7 35.33; C1 layer 0 (rc 4.3, rc2 3.7) 32.30,
+softnorm 0 32.44, cs4 32.17, rc 4.5 31.66, **rc 4.5 / rc2 4.0 / ron2 3.3 30.60** (-12% against the control).
+
+Round s (`bin/loupt_f32_k3p`, 600 epochs): `--k3-paths 1` K3 8 8.15 / 8.03 (seed 2), K3 16 7.99, 1,500 epochs 7.75
+(both paths there: 7.24); without layer 0 (plain species blocks, rc 4.3) 13.45, + K3 path 0 12.88: K3 does not replace
+layer 0. Path 0 carries ~0.95 of the ~1.45 meV/Å that both paths take off C1 softnorm 0; K3 4 with both paths (7.72,
+r9) beats K3 8 path 0 at the same parameter count (7,993).
+
+**K3 path-0 engine (OPT 195 / 227, S 3 C0 1, fold only; `g_v16_k3p`).** `k1`: C1F[1] has 4 n tiles (P | Q | P112 |
+Q112), C1F[2] 3 (P | Q | R112); features Din 40 (DTK 5, the head's third k step on a zero tile 5, W1T rows 40-47
+zero). `k3`: C1FT[l] two k steps (K 32: R112 padded 24 -> 32); a pre-pass recomputes p112, q112 (and on the l = 2 warp
+s_m(p, q), r112) from G and forms `r112b_m = x s_m`, `p112b = x M(r) q`, `q112b = x M(r) p`; the l = 1 rows take
+(p112b, q112b) and the l = 2 rows (r112b, 0) as the second k step's A fragment. The first build read the other warp's
+G rows in the pre-pass while that warp overwrote its rows with their adjoints (`store_gb`): forces varied between
+identical runs (frel 2.0e-3 / 2.9e-3, max |diff| 15-18 at 566259; 2e-2, max 137 at 599027). A tile barrier (`tbar`)
+after the pre-pass fixed it (`.tmp_o/v16/v16_p14c.sh`, three runs, both orders): 566259 + K3 frel against FP32
+weights 4.7e-4 (C1 fold 7.6e-4), max |diff| against the FP16-weight trainer 0.036, identical in every run; 599027 + K3
+5.3e-4 (C1 fold 1.1e-3). Leto ns/atom-step: 566259 19.63-19.81 against 19.33-19.40 without K3 (+1.8%: `k1` 4.50 /
+4.40, `k3` 4.91-4.98 / 4.67-4.70), 599027 19.21-19.31 against 19.07-19.11 (+1%). Expected on the A100 from round 3's
+ratios: ~9.2 (566259 + K3) and ~8.8 (599027 + K3), for valid F ~8.1 against ~9.0 (600 epochs).
+
+Round t (600 epochs): water w6 + K3 path 0 29.81, + both paths 29.41 (w6 30.60: K3 takes 3-4% off water against
+11-16% off SrTiO3); SrTiO3 layer 2 at rc2 3.2 / ron2 2.9 (no Ti-Sr shell, 12.0 against 15.7 layer-2 edges an atom):
+K3 path 0 8.33 (+0.24), without K3 9.70 (+0.67). Layer 1 at rc 3.6 needs rc2 < rc (rc2 = rc takes ron2 = ron): rerun
+as u5 / u6.
+
+**`--k3-paths 3`: p M q and tr(M(a)^3) (2 December 2026).** tr(A B C) with one projection a in all three slots: PQ2
+carries R112 and A222 (np2 + 2 K3), and the trainer's tr(A B C) code runs with the three offsets aliased (the reverse
+sums the three slot adjoints into the one column; float64 gradcheck worst 3.7e-7, `.tmp_o/ws_hub/gc_k3a.sh`). In the
+engine (OPT bit 256: 451 / 483) tr(M(a)^3) = sum_m a_m g_m with g_m = <M(a)^2, E_m> and a's adjoint 3 x g_m, per
+thread from a's 5 components: `k1` gets C1F[2]'s fourth n tile and a sixth feature tile (Din 48: the head's third k
+step is no longer half zero), `k3`'s l = 2 warp recomputes a in its pre-pass and puts a222b into the zero half of the
+l = 2 rows' second k step. Round u: **7.48 / 7.54 (seed 2), 1,500 epochs 7.14** (params 8,377; tr(A B C) 7.51 / 7.71
+and 7.24 at 8,633; path 0 alone 8.09 and 7.75); FP16 weights (`r16`) 7.58 / 7.58. Leto (`.tmp_o/v16/v16_p15.sh`, both
+orders, ns/atom-step):
+
+| config | 566259 | 599027 | frel FP32 w (566259 / 599027) |
+| --- | ---: | ---: | ---: |
+| K3 path 0, rc2 3.7 | 19.70 / 19.95 | 19.26 / 19.46 | 4.7e-4 / 5.3e-4 |
+| K3 paths 3, rc2 3.7 | 19.74 / 20.04 | 19.32 / 19.60 | 9.6e-4 / 1.05e-3 |
+| K3 path 0, rc2 3.2 | 19.02 / 19.15 | 18.60 / 18.68 | 4.6e-4 / 5.1e-4 |
+| K3 paths 3, rc2 3.2 | 19.17 / 19.22 | 18.73 / 18.76 | 9.6e-4 / 1.05e-3 |
+
+tr(A^3) costs 0.3-0.5% (`k1` +0.1); its deviation from the FP32-weight trainer doubles (max |diff| 0.10 against
+0.036; the cubic feature carries FP16 rounding of a three times) but stays below round 3's accepted 3.2e-3. Layer 2
+at rc2 3.2 saves 3.5% (`k2` -0.25, `k2b` -0.45) for +0.24 meV/Å with K3 path 0.
+
+Rounds u-x (600 epochs): paths 3 at rc2 3.2 7.80 (+0.29 for -3.5%: about neutral); K3 16 7.50 / 7.53, K3 4 8.02 (K3 8
+is the sweet spot); `--k3-paths 4` (+ the five-body |M(a) p|^2 = p^T M(a)^2 p on the same projections; gradcheck
+worst 1e-7) 7.49 / 7.94: no gain; layer 1 at rc 3.6 (rc2 3.55, r0 3.5) 9.93 with K3 path 0, 11.31 without: the 3.90
+shell matters. Water: paths 3 29.58 (r16 31.28; seed 2 in round x).
+
+**The engine on trained checkpoints (`--bench` with `--load`, new; `.tmp_o/v16/v16_p16.sh`, leto, correctness only).**
+rms diff / rms F against the FP32-weight trainer on the first train frame (10,10,10):
+
+| checkpoint | 566259 | 599027 (PD 1) |
+| --- | ---: | ---: |
+| r1 (C1 softnorm 0, 3,000 epochs) | 3.4e-3 | 9.8e-3 |
+| s1 (K3 path 0) | 2.4e-3 | 5.8e-3 |
+| u1 / u2 (K3 paths 3) | 2.2e-3 / 3.2e-3 | 5.9e-3 / 7.5e-3 |
+
+tr(A^3) is as exact in the engine as C1. **PD 1 is not a small cost on trained weights**: 6-10e-3 of rms F (0.75 eV/Å)
+is 4-7 meV/Å RMS, as large as the model's own error, where random-init weights read 1.1e-3. Round 3's "fastest with a
+small, unbiased cost" (74739, and 599027 here) is withdrawn; 566259's 2-3e-3 (1.6-2.5 meV/Å; 1.5-2.7e-3 against the
+trainer on FP16-rounded unfolded weights, which is not the fold's rounding) adds ~0.2-0.4 meV/Å to valid F in
+quadrature. Precision changes are judged on trained checkpoints from now on.
+
+Rounds x / y (2 December): **K3 paths 3 saturates at 1,500 epochs**: 7.14 / 7.13 (seed 2), 3,000 epochs 7.17 (r16
+7.19-7.23); learning rate 0.006 / 0.015 7.54 / 7.59 and weight decay 1e-4 / 4e-4 7.51 / 7.43 against 7.48 / 7.54
+(noise). `--k3-paths 4` at 1,500 epochs 7.16 (no gain, confirmed). Water (600 epochs, w6 30.60): paths 3 seed 2 29.56
+(r16 29.97), path 0 seed 2 29.68 (r16 31.49), paths 4 29.10 (r16 31.40): K3 takes 3-5% off water.
+
+**The engine on water (S 2, c0 1; new instance `LOUPT_V16(2, 1, 4, 4, 3)`, fold kernels on S 2 as on S 3;
+`.tmp_o/v16/v16_p17.sh`, 8,8,8 = 331,776 atoms, 37.9 layer-1 edges an atom).** rms diff / rms F against the FP32-weight
+trainer at 566259: w6 8.2e-3, t1 (K3 path 0) 3.6e-3, u4 / x4 (paths 3) 8.1e-3 / 3.3e-3. Leto beside the own screen
+jobs (not a clean timing): 53.8 ns/atom-step for w6, 54.2-54.3 with K3 (`k1` 12.0-12.3, `k2` 4.1, `k2b` 12.6, `k3`
+13.8-14.0, `k0b` 9.2): water's cost is its edge count, and K3 adds 1%. Folding W1's FP16 rounding into alpha (the MMAs
+read r16(W1 istd), so alpha = al - r16(W1 istd) mu) changed no deviation in the fourth digit
+(`.tmp_o/v16/v16_p18.sh`): the deviation is the weights' rounding itself.
+
+**PD 3 on the fold (hv 1048576 = bit 20, with bit 15; `.tmp_o/v16/patch_pd3.py`).** `kt_v16_k1` / `k3` read the
+unrounded weights' uint4 packs (high and low halves, a third MMA per weight product), alpha exact; `kt_v16_k2` / `k2h`
+keep W3's high halves. Instances: OPT 99 / 227 / 483 at PD 3, two warps a block, S 2 / 3 with c0 1. Leto free,
+`.tmp_o/v16/v16_p19.sh` (rms diff / rms F against the FP32-weight trainer; ns/atom-step):
+
+| checkpoint | 566259 | 1614835 (PD 3) | time |
+| --- | ---: | ---: | ---: |
+| water w6 (C1) | 8.2e-3 | **1.2e-3** | 25.06 -> 25.35 (+1.2%) |
+| water u4 / x4 (K3 paths 3) | 8.1e-3 / 3.3e-3 | **1.3e-3 / 1.3e-3** | 25.65 -> 26.00 (+1.4%) |
+| SrTiO3 r1 (C1, 3,000 epochs) | 3.4e-3 | 2.9e-3 | 19.40 -> 19.61 (+1.1%) |
+| SrTiO3 u1 / u2 (K3 paths 3) | 2.2e-3 / 3.2e-3 | 1.4e-3 / 2.3e-3 | 19.87 -> 20.20 (+1.7%) |
+
+Energy error per atom falls to 0-5e-5 eV. Water's deviation was the weights' rounding (8e-3 of water's rms F would
+add ~3 meV/Å to 29.6 in quadrature); SrTiO3's rest is G's high halves between `k1` and `k3` (bit 15): 533491 (G high
+and low, PD 2) reads r1 1.9e-3 / u1 1.6e-3 but costs +8.7% (`k1` +0.9, `k3` +0.75; `.tmp_o/v16/v16_p20.sh`), too much
+for ~0.2 meV/Å. **PD 3 (1614835) is the fold's precision from now on**; water timings of `v16_p17` (53.8 ns) were
+taken beside the own screen jobs and are void: leto free reads 25.1 (w6) and 25.7 (u4) ns/atom-step for water at rc 4.5
+(37.9 layer-1 edges an atom), 1.3x SrTiO3 for 1.5x its edges.
+
+**Round z: can K3 buy layer 2 down? (600 epochs, K3 paths 3 = 7.48 / 7.54.)** Layer 2 is 38% of the leto step
+(`k2` 3.8 + `k2b` 3.8 of 19.7), and most of it does not scale with its edges (rc2 3.7 -> 3.2, 24% fewer edges, saves
+7%: per-edge slopes `k2` 0.07 / `k2b` 0.12 ns, intercepts ~2.7 / ~1.9 ns). Filter subsets: `dtl` 7.70, `tlg` 7.64,
+`tl` 8.13, `g` 8.42 (before K3 the two-filter masks lost ~1.8; now 0.6-0.9, but they save only a few of `k2`'s
+per-edge FMAs and one gather); Cm 8 7.92, Cm 8 Cv 2 8.08, H2 16 7.68 (the cheapest at +0.17, but kH2 32 / kCm 16 are
+the layer-2 kernels' lane layout). No layer 2: rc 4.3 18.13, rc 4.6 15.75 (round o's c0 1 + K3 15.53; layer 2
+carries ~8 meV/Å that K3 does not replace, and longer layer-1 cutoffs cost more `k1` / `k3` edges than layer 2 costs).
+**The shape stands**; the remaining layer-2 lever is its per-atom intercept in the kernels, not the architecture.
+Census of leto's sm_89 build (`cuobjdump --dump-resource-usage`): the production `kt_v16_k2h<2, 4, 4, 1, 1, 1>` (P3,
+PL) holds 137 registers and 27,136 B of shared memory a 128-thread block: 3 blocks, 12 warps an SM (25%); `kt_v16_k2bp
+<4, 1, 4, 4>` 204 registers: 2 blocks, 8 warps an SM. Its dense head is ~8 MMAs an atom; an instruction count of the
+gather passes (~4,200 warp instructions a 16-atom tile) puts the measured 3.8 ns at ~18% issue efficiency, so both
+kernels wait on their sender gathers at that occupancy. Launch bounds 5 / 6 (hv bits 2 / 3) spill. Probe (hv bit 21:
+`k2h` bound 4 = 125 registers, no spill; `k2bp` bound 3 = 168, 8 B stack; bit 22: 5 / 4, 96-184 B stack;
+`.tmp_o/v16/v16_p21.sh`, leto free, u1, both orders): `k2bp` at 3 blocks an SM reads 3.87-3.91 ns as at 2, bit 22
+costs `k2` +0.8; forces identical. **Occupancy is not `k2bp`'s limit on leto** (shared-memory / LSU traffic or the
+sender atomics are the next suspects); `k2h` stays at 3 blocks on the 4000 Ada (27 KB shared each against 100 KB),
+so bit 21 is left for the A100 (164 KB) in v16d.
+
+Water at 1,500 epochs (round z): K3 paths 3 **29.01 / 29.12** (two seeds; r16 29.78 / 29.29), C1 without K3 30.14 (600
+epochs: 29.58 / 29.56 and 30.60): water saturates earlier than SrTiO3 (-0.5 against -0.35 / -0.4). Round e (`--ema`,
+the weights' EMA decay cap, new; default 0.96 at bs 4): 0.99 / 0.995 / 0.998 / 0.999 read 7.47 / 7.52 / 7.41 / 7.47
+(seed 2 at 0.99: 7.61 against 7.54): noise, the schedule's lr-final 5e-5 already averages; the default stays.
+At 1,500 epochs (e5, 0.998) 7.18 / r16 7.45 against 7.14 / 7.13 without: EMA is closed.
+
+Water round wz (600 epochs, K3 paths 3 base u4 = 29.58 / 29.56 on two seeds): **c0 2 + rc2 4.4 / ron2 3.7 27.57**
+(r16 27.75; -2.0), c0 2 alone 28.52 (r16 28.68), rc2 4.4 / ron2 3.7 alone 28.58 (r16 29.60), rc 4.8 29.08 but r16
+36.15 (layer 0's longer reach rounds badly), EMA 0.99 29.53 (noise). The two gains add. Layer 0 at c0 2 fills the
+16 G columns that S 2 at c0 1 pads to 12 (S + C0 = 4, the shape of SrTiO3's S 3 C1), so `k1` / `k3` cost nothing
+extra once the engine has an `S 2 C0 2` instance with the fold / K3 / PD 3 paths; rc2 4.4 adds layer-2 edges
+(`k2` / `k2b` scale with them: (4.4 / 4.0)^3 = 1.33x the edges in a uniform liquid; to be timed).
+Engine: `LOUPT_V16(2, 2, 4, 4, 3)` with with_cfg's fold / K3 / PD 3 branch and the host's `fold_shape` opened to S 2 C0 2
+(`.tmp_o/v16/v16_p22.sh`, leto free, trained checkpoints, 8,8,8 replicas, both orders; ns an atom-step at 1614835, PD 3
+force deviation from the trainer in brackets):
+
+| water, K3 paths 3 | rc2 edges / atom | ns (fwd / rev) | `k0 + k0b` | `k1` | `k2` | `k2b` | `k3` | dev. | valid F (600 ep) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| c0 1, rc2 4.0 (u4) | 26.3 | 26.29 / 26.54 | 3.97 | 5.44 | 4.13 | 5.56 | 7.18 | 1.3e-3 | 29.58 / 29.56 |
+| c0 1, rc2 4.4 (wz1) | 35.4 | 28.98 / 29.10 | 3.98 | 5.49 | 5.05 | 7.20 | 7.25 | 1.7e-3 | 28.58 |
+| c0 2, rc2 4.0 (wz2) | 26.3 | 27.24 | 4.02 | 5.57 | 4.17 | 5.64 | 7.82 | 1.5e-3 | 28.52 |
+| c0 2, rc2 4.4 (wz3) | 35.4 | 29.89 / 29.90 | 4.02 | 5.61 | 5.09 | 7.32 | 7.85 | 1.7e-3 | 27.57 / 27.80 |
+
+c0 2 is not free: `k3` +0.64 ns (its per-edge `dDs` atomics double with C0) and `k1` +0.12 (dS0 gathers); rc2 4.4 costs
+`k2` +0.92 and `k2b` +1.65 (+34% edges). c0 2 + rc2 4.4 = +13.6% for -6.4% force error (two seeds); at 1,500 epochs
+**26.85** (r16 27.83; c0 1 rc2 4.0: 29.01 / 29.12, -7.6%). Round wy (600 epochs): ron2 3.3 27.90 (no gain), r0 4.5 27.66
+(none), c0 3 27.11 / 27.37 (S 2 + c0 3 = 5 G groups, not free), rc2 4.2 / ron2 3.5 28.25, **Cv 8 26.82** (r16 26.87,
+-0.9; the V16 engine's layer 2 is Cv 4 only), layer-0 basis nb0 4 27.08 (r16 28.08, -0.6; k0 / k0b only); rc2 4.5 / 4.8
+are refused (rc2 <= rc, and at rc2 = rc the switch is the layer-1 one).
+
+**Round d: both systems are capacity-bound, not data-bound** (random nested subsets, `subset_xyz.py` seed 1, at the
+full set's optimizer steps). SrTiO3 K3 paths 3: 366 frames 7.14 / 7.13, 183 7.54 (1,500 epochs on 183: 7.70), 92
+8.03: about -5.5% per doubling, so twice the frames would give ~6.8. The 7.14 model's **training** error is 8.81
+(r16 8.87) against 7.14 on valid: it underfits (the active-learning frames are the hard ones). Water (wz3 shape): 135
+frames at 6,000 epochs 27.75, 270 at 3,000 27.46, 540 at 1,500 26.85 (+2.3% at half, +3.4% at a quarter). More labels buy little; width or new
+features do. Round h screens which width buys the most per ns.
+
+Round h (widths, 600 epochs; SrTiO3 base u1 7.48, water base wz3 / wy1 27.69): SrTiO3 H 64 7.22, H2 64 7.27, K2 16
+7.37, K3 16 7.41, C 32 7.56, H 64 + H2 64 8.97 (worse); water H 64 27.21, H2 64 27.11 (r16 31.02: the wide head
+rounds badly), K2 16 27.23, C 32 27.73. **No width pays**: at most -0.26 / -0.5, C 32 nothing on either. SrTiO3
+underfits (train 8.81) yet no width helps, so its floor is in the features (body order, angular / radial
+resolution) or in the labels' own noise, not in the widths. Water's gains so far are all information (second-hop
+range and vectors, layer-0 features).
+
+Cv 8 on the engine (new `LOUPT_V16(2, 2, 8, 4, 3)`; layer 2's Cv 4 bits refused for Cv != 4, so Cv 8 runs the
+generic `kt_v16_k2` / `kt_v16_k2b` with any of `k1` / `k3`'s bits; `.tmp_o/v16/v16_p23.sh`, leto free, both orders):
+wy7 (Cv 8, 26.82) 39.88 / 40.26 ns at hv 1614048 (PD 3 deviation 1.4e-3; `k2` 11.2, `k2b` 11.2) against wz3 (Cv 4,
+27.57) 31.36 / 31.45 on the same generic kernels and 29.87 / 29.88 on the tuned ones (`k2` 5.1, `k2b` 7.3): **+33% for
+-3.1%, rejected**; a Cv 8 port of `k2h` / `k2bp` would have to halve layer 2 to pay.
+
+**Round n (information, 600 epochs): resolution is the limit, not width.** Water (base 27.69): **nb 8 24.38** (r16
+24.69; -3.3, -12%), nb 6 26.01, Cv 8 + nb0 4 26.47, Cv 8 + nb0 4 + H 64 + K2 16 25.37. SrTiO3 (base 7.48): **lmax 3
+6.71** (r16 6.74; -0.77, -10%), Cv 8 7.01, nb 8 7.20, nb 6 7.31, nb0 4 7.62. Water wants radial resolution (its O-H /
+H-H / O-O shells crowd inside 3 Å), SrTiO3 angular resolution (octahedral tilts and the l = 3 components of the
+perovskite cage). Both cost `k1` / `k3`: nb 8 doubles G's columns (S + C0 groups x nb), lmax 3 takes G's rows 9 ->
+16. Round m tries nb 8 at 16 columns (2 groups x 8: water without layer 0, or `--l0-cs` c0 2) and confirms both seeds.
+
+Literature, 2 Dec: FACTO (ByteDance Seed, arXiv 2611.03276) is the published design closest to this one: edges carry
+only radial weights and gathers, dense mixing on atoms (factorised scalar attention `psi(q_i) . sum_j rho_ij . s_j`;
+tensor-to-scalar feedback `sum_m (T U)_m (T V)_m`; geometric injection `sum_j (p_j . xi_ij) Y(r_ij)`; tensor transport
+`sum_j chi_ij (W x_j) . (A_j . Y(r_ij)) M_j`), receiver-owned forward sums without atomics, BF16x3 FP32 emulation
+(our PD 3 with binary16). Its smallest model runs 53.7 calls/s on 8,000 Si atoms (about 2.3 us an atom-step): a
+foundation-model scale, not a new speed regime. Our B2-V layer 2 already has its terms at l = 1 (`Gvg` injection,
+`Gvt` transport, `Gvl` alignment, `Gvd` feedback); FACTO's one extra is the cross-channel alignment gate
+`(A_j . u) M_j` (A, M two projections of the sender's vectors), which would add Cv^2 products an edge to the kernels
+that already make half the A100 step. Geodite (arXiv 2601.15492, no tensor products, 53 us an atom-step) brings
+nothing at this scale.
+
+Round m (600 epochs; water base 27.69, SrTiO3 base 7.48): water nb 8 seed 2 24.88 (confirms 24.38), nb 8 without
+layer 0 (S 2 C0 0: 2 groups x 8 = G's 16 columns, the engine's present `k1` / `k3` width) 25.54 (r16 26.59), nb 8
+`--l0-cs` c0 2 25.86 (r16 26.06), cs c0 4 25.02, nb 8 at rc2 4.0 25.70, **nb 12 23.86**; SrTiO3 lmax 3 seed 2 6.64
+(confirms 6.71), lmax 3 + nb 8 6.47, lmax 3 + Cv 8 6.42, nb 8 cs c0 2 8.11 (SrTiO3 needs its species blocks).
+
+nb 8 water on the engine (new `LOUPT_V16(2, 0, 4, 8, 1)` and the fold branch for S 2 C0 0 NB 8; census `v16_b24.sh`:
+no spills, `k1` / `k3` 168 / 166 registers as S 2 C0 2 NB 4, `k2h` 167 with 31.7 KB shared, `k2bp<8,1,4,4>` 240;
+timing `.tmp_o/v16/v16_p25.sh`, leto free, both orders): m2 (25.54) 27.46 / 28.06 ns at hv 1614835 against wz3 (27.57)
+29.24 / 29.43. Dropping layer 0 saves its 4.0 ns (`k0` + `k0b`), `k3` drops 0.6 (no C0 atomics), but layer 2 at nb 8
+costs +2.8 in `k2b` (9.9 against 7.1: its radial filters are per-edge SIMT work, nb x Cv per term) and +0.4 in `k2`.
+Net **-1.6 ns (-5.5%) for -7.4% error**: a Pareto step over wz3. But m2's PD 3 deviation is 7.7e-3 (wz3 1.65e-3,
+about 6.6 against 1.4 meV/A), and its r16 26.59 says the same: this model is rounding-sensitive. Next: layer 2 back at
+nb 4 with layer 1 at nb 8 (B2-V's own radial count) to take back `k2b`'s 2.8, and a look at which rounding m2 is
+sensitive to before the engine counts it.
+
+`--nbv N` (trainer, 2 Dec): B2-V layer 2's own radial count; layer 1 keeps `--nb`. The model holds a second `Dims`
+(`D2`, D with nb = nbv) that every layer-2 kernel of var 3 takes (`k_g2_fwd`, `k_m_fwd` / `bwd`, `k_w2_grad`,
+`k_gv_fwd`, `k_gv_contract_fwd` / `bwd`, `k_wv_grad`, `k_edge_force2`, `k_edge_force_v`, `k_xm_gather`, `k_v_gather`);
+W2 / Wvd / Wvt / Wvl / Wvg are [nbv][Cm / Cv]; checkpoints write `nbv` when it differs from nb. Float64 gradchecks
+on leto pass (worst relative parameter gradient 3.3e-6 / 7.8e-7 / 2.0e-7 / 1.0e-7: water V without nbv, water nb 8 /
+nbv 4, the same with K3 paths 3 at rc 4.5 / rc2 4.4, SrTiO3 nbv 6 with layer 0 c0 1). Engine: `tc_v16_go` takes
+`NB2` (default NB) for `k2` / `k2h` / `k2b` / `k2bh` / `k2bp`, which read W2 / Wv* in the trainer's layout already;
+instance `LOUPT_V16N(2, 0, 4, 8, 1, 4)` (water without layer 0, layer 1 at nb 8, layer 2 at nb 4); the B2-V C 32
+engine refuses `--nbv`. Round nv screens it; `v16_p26.sh` times it. Job k3 (nb 8 without layer 0 at rc2 4.0 / ron2
+3.3) reads 27.19 against m2's 25.54 at rc2 4.4: without layer 0 water needs the longer second hop.
+
+Round k (600 epochs unless noted): water nb 8 without layer 0 seed 2 25.69 (r16 26.37), 1,500 epochs 25.43 (r16
+**28.30**: longer training makes it more rounding-sensitive, and buys little), kappa 24 25.61, nb 12 without layer 0
+25.06, rc2 4.0 27.19; SrTiO3 lmax 3 at 1,500 epochs **6.39** (best K3P3 7.14 / 7.13), lmax 3 without K3 7.61 (K3 stays),
+**lmax 3 + Cv 8 + nb 8 6.05** at 600 epochs (-19% on 7.48). Round nv (600 epochs): water nb 8 / nbv 4 **26.10 / 25.96**
+(r16 26.48 / 26.38; m2 nb 8 in both layers 25.54 / 25.69), nbv 6 25.80 (r16 27.34), nb 12 / nbv 4 25.39 (r16 25.72).
+
+nbv 4 on the engine (`.tmp_o/v16/v16_p26.sh`, leto free, both orders, ns an atom-step at hv 1614835): nv1 **24.87 /
+25.15** (`k2b` 7.2, as wz3's), m2 28.29 / 28.41, wz3 29.88 / 29.93. **Water's new point: 26.0 meV/A at 25.0 ns
+against wz3's 27.7 at 29.9 (-6% error, -16% time).** PD 3 deviation 4.9e-3 (m2 7.7e-3, wz3 1.65e-3): about 8 meV/A
+of rms difference, which would add ~1.3 meV/A in quadrature; `v16_p27.sh` looks for its source. The fold's K3 / PD 3
+path takes G's 16 columns only (S + C0 groups x NB), so nb 12 (24 columns) and c0 2 at nb 8 (32) need a wider fold;
+`TcShape` takes NB 4 or 8.
+
+Where the deviation comes from (`.tmp_o/v16/v16_p27.sh`, bench frame, rms diff / rms F): G's low halves at PD 2
+(533491) move nv1 only 1.63e-2 -> 1.57e-2 (m2 1.57 -> 1.36, wz3 4.3 -> 3.9e-3), the generic layer-2 kernels (1614048)
+match the tuned ones exactly, PD 3 cuts it 3x (nv1 4.9e-3, nv2 9.7e-3, m2 7.7e-3, wz3 1.65e-3). On validation frames
+(`v16_p28.sh`, every 3rd of 30, 648 atoms, new `v16 dev` line in meV/A, rms over components as the trainer's RMSE):
+
+| model | valid F | PD 3 (1614835) | PD 2 (566259) | engine F at PD 3 (quadrature) |
+| --- | ---: | ---: | ---: | ---: |
+| wz3 (c0 2 nb 4) | 27.57 | 1.28-1.47 | 3.4-3.9 | 27.6 |
+| m2 (nb 8) | 25.54 | 5.9-6.6 | 12.1-13.3 | 26.3 |
+| nv1 (nb 8 / nbv 4) | 26.10 | 3.7-4.6 | 13.2-15.8 | 26.4 |
+| nv2 (seed 2) | 25.96 | 7.5-8.6 | 20.8-23.8 | 27.2 |
+
+On the engine nb 8 / nbv 4 is ~26.8 against wz3's 27.6 (-3% error at -16% time): still a Pareto step, but the
+rounding takes half the gain, and differs 2x between seeds. PD 2's large deviations are the fold's rounding (C1 Wp^T
+products), which `--round16` (unfolded weights) does not see. The PD 3 rest is most likely G's binary16 (bit 15:
+`k3` reads G's high halves): `--g16` (trainer) rounds layer 1's G to binary16 in the forward, straight-through, so
+an evaluation measures its cost on the whole validation set and training makes the model robust to it (round g).
+
+Rounds ls / rq / g (600 epochs unless noted). SrTiO3 (base 7.48): lmax 3 + Cv 8 + nb 8 at 1,500 epochs **5.85**
+(best K3P3 7.14), seed 2 6.13 (ks3 6.05), with nbv 4 6.08 (layer 2's nb 8 is free to drop), lmax 3 + nb 8 / nbv 4
+6.43, lmax 3 + Cv 8 (nbv 8) 6.42, lmax 3 + nbv 8 6.63, without layer 0 11.91 (lmax 3) / 10.35 (+ Cv 8 + nb 8): SrTiO3
+needs its layer 0. Weight rounding by slot (`--r16-only`, nv1): only C1 moves it (26.10 -> 26.47, all slots 26.48);
+Wp, W1, Wx / W2, Wvs / Wvr, Wv*, W3 alone change nothing. `--g16` evaluations: wz3 27.57 -> 29.16, nv1 26.10 -> 27.05,
+nv2 25.96 -> 27.47, m2 25.54 -> 27.20, SrTiO3 u1 7.48 -> 8.00; trained with it: water nb 8 / nbv 4 26.38 / 26.32,
+SrTiO3 K3P3 7.70. These are far larger than the engine's own deviation (wz3 1.4 meV/A at PD 3), so `--g16` rounds more
+than the engine does; `v16_p30.sh` benches the engine against the `--g16` trainer to settle it.
+
+`v16_p30.sh` (leto, PD 3, validation frames): the engine's force deviation from the trainer is wz3 1.33-1.47 meV/A
+against the FP32 trainer and 8.8-9.4 against the `--g16` trainer, nv1 3.7-4.6 against 7.0-7.7, SrTiO3 u1 0.59-0.78
+against 2.4-3.0. `--g16` is not the engine's rounding (the engine keeps G as high and low halves in k1's forward; only
+k3's recomputed A reads the high halves), so training with it only adds error: dropped. What is left of nv1's
+deviation adds in quadrature to a 26 meV/A error (26.10 -> 26.4, ~1%): not worth chasing now.
+
+Round p (600 epochs unless noted), water: nb 8 / nbv 4 at 1,500 epochs 25.52 / 25.63 (seed 2), but with FP16 weights
+27.71 / 27.90 (+2.2; at 600 epochs +0.4): the long run's C1 grows more rounding-sensitive (the engine at PD 3 reads the
+weights' low halves, so its deviation, not r16, is the measure; to check). + Cv 8 **25.03** (-1.07 against nv1 26.10),
++ lmax 3 25.36 (-0.74), wz3 + lmax 3 26.76 (-0.81 against 27.57). Water gains from Cv 8 and lmax 3 a few % each, SrTiO3
+10% from lmax 3. Round wq queues both together (two seeds, 1,500 epochs) and weight decay 3e-4 at length.
+
+**lmax 3 on the engine** (`.tmp_o/v16/patch_l3eng.py`, `v16_p31.sh`; 2 Dec). The trainer's features are [A0 | d_1 ..
+d_L | t112 | t222] and the K3 paths read only the l 1 / 2 rows, so lmax 3 adds d_3, the l 3 rows' power spectrum through
+a plain C1F[3] (P | Q, 2 n tiles), and moves the K3 columns to tiles CT + L / CT + L + 1 in kt_v16_k1 / k3. The edge
+MMA already staged 16 Y columns, so the l 3 rows of G cost no edge work; kt_v16_k3's two-warp split gives lm 9-12 to
+warp 0 (l 0 / 1) and 13-15 to warp 1 (l 2). Registers k1 168 / 168, k3 166 -> 176, no spills. SrTiO3 ks1 (K3P3 +
+lmax 3, 1,500 epochs, 6.39) against u1 (lmax 2): deviation from the FP32 trainer 0.77-0.91 against 0.59-0.78 meV/A
+(PD 3), timing on leto (free, both orders) **23.97 / 23.99 against 20.35 / 20.44 ns** (+17.6%; k1 4.64 -> 6.18, k3 5.30
+-> 7.41, the rest unchanged): -10.5% force error for +17.6% time, a new point on the accurate side (A100 ~11 ns by
+the k1 / k3 share; against 7.14 at ~9.4 ns). The same instance is the base for SrTiO3's Cv 8 (lmax 3 + Cv 8 600 epochs
+6.42 against 6.71 / 6.64); nb 8 (5.83 with Cv 8 at 1,500 epochs) needs 32 G columns.
+
+Third system (round sa, queued): molten LiCl-NaCl-KCl at 1,200 K from `~/loup-s-stage0/molten-salt` (216 atoms,
+4 species, 152 training frames labelled by the MACE teacher; valid production2 30 frames, test production3 60; on NFS as
+`data/ms`); rms F 0.50 eV/A, 12.4 edges an atom at 5.0 A (the melt is half as dense as water). Literature for scale:
+short-range molten NaCl models reach ~8.5 meV/A against DFT, long-range channels ~30% less (arXiv 2606.01598); our
+teacher is short-range itself, so a local student matches its physics. With 4 species the engine's 16 G columns allow
+no layer 0 (4 x nb 4) or `--l0-cs` (c0 4 x nb 4, c0 2 x nb 8); round sa screens those against SrTiO3's best structure
+(c0 1: 20 columns), cutoffs 5.0-6.0, one layer, lmax 3, K3 off.
+
+Round sa (1,500 epochs, ~80 s each: 0.054 s an epoch): the melt is range-bound. Valid F at rc 5.0 / rc2 4.4 **50.1**
+(seed 2 51.4; train 40.5, so it underfits), rc 5.5 / 4.8 27.1, rc 6.0 / 5.0 **16.2**; at rc 5.0 nothing else moves it
+much: no layer 0 56.5, `--l0-cs` c0 4 49.2, c0 2 + nb 8 / nbv 4 46.2, lmax 3 50.8, K3 off 50.6, r0 5.0 48.7 (E 1.1-1.6
+meV/atom, S ~0.3 meV/A^3 throughout). Round sb scans rc 6.5-8.0, rc2 5.0-6.0, layer 0's r0 6.0, the engine's 16-column
+layouts at rc 7 and one layer at rc 8.
+
+Round sb (1,500 epochs): layer 1 saturates at rc 6 (6.0 / rc2 5.0 16.2, 6.5 16.8, 7.0 17.6, 7.5 / 5.5 17.4), layer 2's
+range helps (rc 7 / rc2 6.0 **14.6**), radial resolution helps at range (rc 7 nb 8 / nbv 4 **14.0**), layer 0 matters
+(rc 7 without it 20.2, `--l0-cs` c0 4 17.9, r0 6.0 16.9 against 17.6); rc 8 / rc2 6 18.4 (nb 4 spread thin). rc2 = rc
+needs --ron2 = --ron (0) and the one-layer runs need rc2 >= rc: sb4 / sb11 / sb12 died at the start (rerun as sc12-14).
+Round sc combines rc 7 / rc2 6 with nb 8 and tries the engine's 16-column layouts at that range (`--l0-cs` c0 2 x nb 8,
+c0 4 x nb 4, no layer 0).
+
+Engine on the salt (`v16_p32.sh`, instance S 4 c0 0 nb 4, leto, both orders): rc 5.0 / rc2 4.4 13.20 / 13.23 ns, rc 6.0
+/ 5.0 15.89, rc 7.0 / 5.0 19.00 / 19.12, rc 7.0 / 6.0 21.77 (deviation 0.33 meV/A at rc 5 on sa4; at larger rc sa4's
+rc-5 weights give nonsense forces, frel stays ~1e-3, so these are timings only). The melt at rc 7 costs what SrTiO3
+costs at rc 4.3.
+
+Water on the engine (`v16_p32.sh`): lmax 3 (p3, 25.36) 29.70 / 29.84 against nv1 24.80 / 24.95 ns (+20%; k1 5.47 ->
+7.33, k3 7.06 -> 10.15) for -2.8% error: **not worth it for water**. The production layer-2 bits (k2h / k2bp) are Cv 4
+only, so Cv 8 runs on hv 1614048 (generic layer 2): `v16_p33.sh`. Engine deviation grows with training: p1 (1,500
+epochs) 6.3-7.2 meV/A against nv1's 3.7-4.6 (lmax 3 p3 3.3-3.8), as the FP16-weight error did (+2.2 against +0.4).
+Round wq (water): lmax 3 + Cv 8 24.47 / 24.52 (seed 2), at 1,500 epochs 24.22 (FP16 weights 27.60); Cv 8 at 1,500
+epochs 24.86 (26.15); weight decay 3e-4 at 1,500 epochs 25.49 (27.02, gap +1.5 against +2.2): the long runs gain ~1
+meV/A in the trainer and lose it again in rounding. Suspect: k3's P / Q recomputed from G rounded to one binary16
+(OPT 32), the operation `--g16` showed C1 to be sensitive to; `patch_pd3g.py` adds PD 3 with G's low halves kept (hv
+1582067), `v16_p33.sh` measures deviation and cost.
+
+**`v16_p33.sh`: G's low halves kept for k3 make the engine exact.** Deviation from the FP32 trainer at hv 1582067
+(PD 3, bit 15 off) against 1614835: water nv1 0.08 against 3.66-4.60 meV/A, p1 (1,500 epochs) 0.17-0.19 against
+6.29-7.20, Cv 8 p5 / wq5 / wq3 (lmax 3) 0.08-0.09 against 4.1-6.2 (generic layer 2, 1581280 / 1614048), SrTiO3 u1 /
+ks1 0.05-0.06 against 0.68-0.87; frel 1e-4 against 5e-3. The whole PD 3 residual was k3's P / Q from G rounded to one
+binary16, and C1's sensitivity to it grows with training. Cost (leto, both orders): water 25.42 / 25.63 against 24.71
+/ 24.94 ns (+2.8%; k1 +0.5, k3 +0.15), SrTiO3 21.86 / 21.89 against 20.27 / 20.38 (+7.6%; k1 +0.9, k3 +0.7). Water
+takes it (the effective error of every water model drops by ~0.3-0.9 meV/A, and length pays again: p1 25.52 reaches the
+engine instead of ~26.4); SrTiO3 does not (0.7 meV/A on 7.1 is 0.5% in quadrature). Round wl trains water to 3,000
+epochs. Water at Cv 8 on the generic layer-2 kernels: 34.96 / 35.07 against nv1 on the same kernels 26.38 / 26.53
+(+32%; k2 5.7 -> 11.1, k2b 8.2 -> 11.1) for -4%: not worth it without Cv 8 versions of k2h / k2bp, and even then a
+poor trade.
+
+Round sc (molten salt, 1,500 epochs, rc 7 / rc2 6 / ron2 5.2 unless named; valid F in meV/A, FP16 weights in
+brackets): nb 8 / nbv 4 with c0 1 (40 G columns) 9.95 (rc 6.5 10.56); the engine's 16-column layouts: `--l0-cs` c0 2
+x nb 8 / nbv 4 **9.75** (10.18; seed 2 9.97), c0 4 x nb 4 15.74, no layer 0 x nb 4 15.71 (nb 8 is what the melt needs,
+not layer 0's columns); on the c0 2 x nb 8 layout nbv 8 9.54 (9.69), Cv 8 **9.39** (9.62), rc 6 / rc2 5.95 10.11,
+rc2 6.5 10.40; r0 6.0 died at the start (r0 must differ from rc2 with the flat-top switch). One layer: rc 8 31.7, rc 6
+29.0; nb 4 / c0 1 at rc 6 / rc2 5.95 11.82. E ~0.24 meV/atom, S 0.03-0.04 meV/A^3 throughout (summ.py prints both x
+1,000).
+
+`--rc-ang` (`.tmp_o/v16/patch_rcang.py`; binary `loupt_f32_rca`, a superset of `loupt_f32_nbv`): `edge_geo` multiplies
+layer 1's l >= 1 harmonics by a C2 switch from `--ron-ang` (default rc_ang - 0.6) to `--rc-ang`, with the gradient's
+Y s' u term; keyed by layer 1's cutoff like the flat-top switch, so it needs rc2 < rc; the --bench engines refuse it.
+float64 gradchecks on leto (`gc_rcang.sh`): water with K3 paths 3, the salt's `--l0-cs` layout, SrTiO3 at lmax 3 all
+pass (worst relative 4.2e-7). Round ra screens it.
+
+Round ra (salt, the c0 2 x nb 8 layout at rc 7 / rc2 6, 1,500 epochs; without the switch 9.75, seed 2 9.97): rc-ang
+6.0 9.87 (angular edges 62% of 34.7), 5.5 **10.45** (seed 2 10.35; 48%), 5.0 11.07 (36%; ron-ang 4.0 11.45, nbv 8
+10.85, rc 8 11.40), 4.5 12.59. The far shell's angular part carries information: rc-ang 5.5 costs 6% of the error
+while rc 6 / rc2 5.95 without the switch (sc6) costs 4% and needs no new engine path, and rc-ang 6.0's saving (38% of
+layer 1's edges onto a radial-only path, at best ~3 ns of 25.3) roughly matches what rc 6 saves outright. **Rejected
+before any engine work.** Train / valid on sc3: 8.45 / 9.75 meV/A (gap 15%): the salt student is capacity- and
+range-bound more than data-bound.
+
+Round sd (salt, the c0 2 x nb 8 layout, 1,500 epochs unless named; seed spread on rc 7 / 6 is 9.75-9.97): 3,000
+epochs 9.86 (length buys nothing on the melt); nbv 8 at 3,000 epochs 9.58, seed 2 at 1,500 10.04 (with sc9's 9.54:
+within the seed spread); lmax 3 **9.35**; K3 off 10.22; rc 6.0 / rc2 5.5 11.81 (layer 2 needs its 6 A); **rc 6.5 /
+rc2 6.0 9.83** (layer 1 saturates by 6.5 once rc2 is 6: 27.8 edges an atom against 34.7); r0 5.0 9.73. Water with
+`--rc-ang` (round ra, nb 8 / nbv 4, 1,500 epochs, against p1 25.52): 4.0 26.43, 3.5 27.13, rejected there too.
+`v16_p35.sh` (leto free, both orders, PD 3 with G's high halves, deviation 0.31-0.67 meV/A): rc 7 / 6 24.99 / 25.49 ns
+(9.75), **rc 6.5 / 6 22.23 / 22.49** (9.83: -11% time, same error; k1 5.0 -> 4.1, k3 9.3 -> 7.6), **rc 6 / 5.95 20.71 /
+20.82** (10.11: -17% for +4%), K3 off at rc 7 / 6 24.54 / 24.54 (10.22: dominated; K3 costs 0.4 ns for 5%). On the A100
+(leto's tensor-core kernels run 2.4-2.9x slower) rc 6.5 / 6 should land near 8-9 ns. Round se seeds the cheap ranges;
+round sf trains them on 3.6x the data.
+
+Round se (152 frames, c0 2 x nb 8): rc 6.5 / 6 over three seeds 9.83 / 10.04 / 9.82 (mean 9.90 against rc 7 / 6's
+9.86), rc 6 / 5.95 10.11 / 10.19, rc 6.25 / 6 9.82, rc 6.5 / rc2 6.25 9.82, ron2 4.8 9.71, 5.5 10.00, **lmax 3 at rc 6.5
+9.09**. Round sf: the salt folder holds 400 more teacher frames of the training replicas (transport0 / 1, split=train,
+1,200 K, mh1-omat; replicas 2 / 3 are valid / test), so `data/ms/train_big.xyz` = 552 frames, valid / test unchanged.
+600 epochs (2.2x the frame visits of 1,500 on 152): rc 6.5 / 6 **8.87** (seed 2 9.05; 1,200 epochs 8.79), rc 7 / 6
+8.84, **lmax 3 8.38**, nbv 8 8.65, K3 off 9.40, rc 6 / 5.95 9.25. Data is the salt's largest single lever (-10% at no
+inference cost); lmax 3 holds its -6 to -8% on the larger set (SrTiO3 -10.5%, water -2.8%), nbv 8 now -3.5%.
+`patch_inst3.py` adds the engine instances (3, 0, 2, 4, 8, 3, 4) and (2, 0, 2, 4, 8, 3, 8) to price both; round sg
+tries the radial warp, the recipe on 552 frames and lmax 3 seeds.
+
+`v16_p36.sh` (leto free, both orders, rc 6.5 / 6, the 552-frame checkpoints; deviation at G's high halves 0.38-0.53, low
+halves 0.05 meV/A): lmax 2 22.10 / 22.45 ns, **lmax 3 25.15 / 25.41** (+13.5%; k1 4.0 -> 5.5, k3 7.5 -> 9.2; smem 17,440
+-> 26,656 B), nbv 8 24.46 / 24.54 (+10%; k2b 5.4 -> 7.3). Round sg (552 frames, 600 epochs, against 8.87 / 9.05): lmax
+3 seed 2 **8.26** (8.38 seed 1), lmax 3 + nbv 8 8.05, lmax 3 at rc 6 / 5.95 8.51, warp 1 9.29, warp 2 9.41 (the salt's
+warp 0 stays), rc 6.25 9.09, ron2 4.8 8.96, lr-peak 0.005 9.00, bs 8 9.01, w-stress 10 9.01. **Salt frontier on leto
+(552 frames): rc 6 / 5.95 20.8 ns 9.25; rc 6.5 / 6 22.3 ns 8.96; rc 6 / 5.95 lmax 3 ~23.7 ns (est.) 8.51; rc 6.5 / 6
+lmax 3 25.3 ns 8.32**; nbv 8 is dominated by lmax 3 (+10% for -3.5% against +13.5% for -7%). lmax 3's shared memory
+leaves sm_89 3 blocks a SM (100 KB) where its registers allow 6; the A100 (164 KB) is register-bound at both lmax, so
+leto may overstate lmax 3's cost: `v16_p37.sh` pads lmax 2's shared memory to lmax 3's (`LOUPT_V16_SMEM_PAD`,
+`patch_smempad.py`) to measure that share.
+
+`v16_p37b.sh` (leto free, both orders, salt rc 6.5 / 6, 552-frame checkpoints; the pad also enters k1 / k3's
+`cudaFuncAttributeMaxDynamicSharedMemorySize`, which the first try missed): lmax 2 unpadded 21.85 / 22.22 ns (5 blocks a
+SM), +4,608 B 22.38 / 22.57 (4 blocks, +2.0%), +9,216 B = lmax 3's 26,656 B 23.40 / 23.47 (3 blocks, +6.4%), lmax 3 25.02
+/ 25.10 (+13.8%; `v16_p37.sh`). **Half of lmax 3's cost on leto (1.4 of 3.0 ns) is occupancy lost to shared memory**,
+the extra work is +7.3%. On the A100 (164 KB a SM) shared memory does not bind at either lmax, so lmax 3 should cost
+there ~+7% plus whatever its registers take (k3 176 against 166 registers on SrTiO3: at 64 threads a block 5 against
+6 blocks a SM if sm_80 matches). Seeds (round sh): SrTiO3 lmax 3 at 1,500 epochs
+6.39 / 6.44 / 6.41 (lmax 2 7.14 / 7.13: -10%); salt (552 frames) rc 6 / 5.95 lmax 2 9.25 / 9.30, lmax 3 8.51 / 8.37;
+rc 6.5 / 6 lmax 2 8.87 / 9.05 / 8.97, lmax 3 8.38 / 8.26 / 8.20.
+
+sm_80 census (leto CPU, `loupt_sp.cu` -c -arch=sm_80, 15 min; `cuobjdump --dump-resource-usage`), the production
+instances (NW 2, PE 3, PD 3, TW 2; OPT 483 = PD 3 with G's high halves and K3 paths 3, 451 = G's low halves kept), no
+spills anywhere:
+
+| instance | OPT 483 k1 / k3 | OPT 451 k1 / k3 | A100 blocks a SM (64 threads), 483 |
+| --- | ---: | ---: | --- |
+| SrTiO3 (S 3 C0 1 NB 4) lmax 2 | 168 / 166 | 149 / 168 | 6 / 6 |
+| SrTiO3 lmax 3 | 168 / **172** | **188** / 168 | 6 / **5** |
+| salt (S 0 C0 2 NB 8) lmax 2 | 168 / 165 | 149 / 168 | 6 / 6 |
+| salt lmax 3 | 168 / **172** | **188** / 168 | 6 / **5** |
+
+On the A100 (and H200: 64K registers, 64 threads a block, cap 170 for 6 blocks) lmax 3's k3 loses a block to its
+registers, where shared memory still allows 6 ((26,656 + 1,024 reserved) x 6 = 166,080 B of 167,936).
+`LOUPT_K3_MINB` (`.tmp_o/v16/patch_k3minb.py`, compile-time, default 1: no change) gives k3's NW 2 instances
+`__launch_bounds__(64, LOUPT_K3_MINB)`; with 6 every k3 instance compiles to 168 registers, STACK 0 (leto sm_80 census,
+14.5 min). The A100 bundle `.tmp_o/modal_v16e` builds both and times SrTiO3 lmax 2 / 3 and the salt's lmax 3 on each
+(launch held for the owner's OK). k1 at lmax 3 with G's low halves (188: 5 blocks) matters only for water, which stays
+at lmax 2.
+
+Round wl (water, nb 8 / nbv 4, G's low halves now exact in the engine): 3,000 epochs 25.42 (seed 2 25.14) against
+1,500 epochs 25.52 (p1); nbv 2 at 1,500 epochs 26.26, at 3,000 25.98; lr-final 3e-5 at 3,000 25.60. Length buys ~1%
+on water at no inference cost.
+
+Engine on the salt's layouts (`.tmp_o/v16/v16_p34.sh`, `patch_cs_fold.py`: the fold / K3 / PD 3 path for `--l0-cs`,
+template S 0 with c0 x nb = 16, instance (2, 0, 2, 4, 8, 3, 4); leto free, both orders, rc 7 / rc2 6): c0 2 x nb 8
+(sc3) **25.34 / 25.68 ns** with G's high halves (deviation from the FP32 trainer 0.57-0.67 meV/A) or 26.13 / 26.39
+with the low halves (0.05-0.07); c0 4 x nb 4 27.84 / 28.03 (0.13-0.14); no layer 0 21.62 / 21.61 (0.21-0.25). The
+salt's frontier on leto: 9.75 meV/A (rms F 0.50 eV/A, so 2%) at ~25.5 ns, 15.7 at 21.6 ns; the melt at rc 7 costs
+what water costs. Round sd runs the c0 2 x nb 8 layout to 3,000 epochs (also with nbv 8), lmax 3, K3 off, rc 6.0 /
+5.5 and 6.5 / 6.0, layer 0's r0 5.0.
+
+nbv 2 on the engine (`.tmp_o/v16/v16_p29.sh`, leto free, both orders, PD 3): SrTiO3 nvs2 19.88 against u1 20.20 ns
+(`k2b` 3.84 -> 3.52; error 7.54 against 7.48, deviation 1.13 against 0.74 meV/A on the bench frame); water nv6 (nbv 2,
+26.54) 23.99 / 24.07 against nv1 (nbv 4) 25.13 (`k2b` 7.3 -> 6.5, `k2` 5.1 -> 4.8): -4.4% time for +2% error, another
+point on the frontier, not a clear win.
+
+Literature, 2 Dec (second pass): triplet envelope functions (arXiv 2602.02228) multiply each edge by a MEAM-style
+screening product over common neighbours and drop screened edges (2x inference on 6 A water); here they would prune
+the second-hop edges layer 2 needs for water (rc2 4.4 beats 4.0 by 1.7 meV/A), so not adopted. Edge Cluster Expansion
+with radial rotary attention (arXiv 2607.10664) is a foundation-scale design (ps/day on an A800), nothing at this scale.
+Third pass (2 Dec, evening): FlashCart (arXiv 2610.06409) writes the tensor products in Cartesian STF components and
+fuses them receiver-sorted in Triton, with no atomics and no edge-message tensor; that is the engine's layout already, and
+at rank 3 its op count ties sparse Clebsch-Gordan (609 against 615); its smallest models run at ~8 us/atom on a
+Blackwell card, three orders of magnitude off this scale. TrimSO(2) (arXiv 2610.20029) fuses SO(2) convolutions'
+rotations into gather / reduce for training at C 128; nothing for inference at C 16. Molten-salt MLIP papers (FLiNaK MTP
+at 5.5 A, NeuralIL) find local models adequate for dense melts, which matches round sb / sc: range in layer 2 and radial
+resolution, not long-range terms. Idea taken from the salt's edge counts instead: `--rc-ang` (round ra) keeps layer 1's
+l >= 1 harmonics inside a shorter radius, so the far shell would need only a radial-only engine path.
+Fourth pass (2 Dec, night): FACTO (arXiv 2611.03276, ByteDance) keeps learned state and channel mixing on atoms, with
+factorised scalar attention (psi(q_i) * sum_j rho_ij * s_j, s_j = psi(k_j) v_j formed once an atom), tensor-to-scalar
+dot-product feedback, geometric tensor injection and scalar-weighted tensor transport, receiver-owned register
+accumulation without atomics and BF16x3 GEMMs; that is this engine's layout (K2 / K3, receiver tiles, PD 3), and its
+smallest model (FACTO-OAM-S) runs ~150 calls/s on 1,000 Si atoms (~6.7 us an atom). Geodite (arXiv 2601.15492, inner
+products of steerable features instead of CG products, 192 channels, 4 layers) runs 53 us an atom on an A100. Nothing
+new at this scale; distillation papers (SevenNet-Nano 2604.10887, Hessian distillation 2501.09009) stay at us an atom.
+
+**Fourth system: a dense metal (2 Dec).** NbMoTaW, the bcc refractory high-entropy alloy (a classic MLIP benchmark:
+SNAP, MTP), labelled by the salt's teacher (MH-1 omat_pbe) with `.tmp_o/hea/gen_hea.py`: teacher lattice constant 3.2348 A
+(scan of replica 0's occupation, zero pressure; PBE's, above experiment's ~3.21); replicas = random near-equiatomic
+occupations of a 5 x 5 x 5 bcc cell (250 atoms, seeds 1000 + r), each at a0 x 0.985 / 1 / 1.015 (+-13 GPa) and 300 / 1200
+/ 2400 K, ASE Langevin 2 fs, friction 0.02 / fs, 400 steps burn-in, 10 frames 50 steps apart, labels in float64 (energy,
+forces, stress as the salt's REF_* keys; on the salt's m00 frame this calculator reproduces REF_stress / REF_energy to
+5e-6 eV, so the conventions agree). Replicas 0-3 train (360 frames), 4 valid (90), 5 test (90); rms F 1.23 eV/A; NFS
+`data/hea` (+ valid split by temperature). Local 5060 Ti under `local_gpu.py`, 15 reservations of ~3 min (cuEquivariance
+on the float32 MD calculator: 61 s a trajectory against 128 s).
+
+Round hm (600 epochs, the salt's layout `--l0-cs 1 --l0-c 2 --nb 8 --nbv 4`, lmax 2 unless named, valid F meV/A; bcc
+shells 2.80 (8), 3.235 (6), 4.57 (12), 5.36 (24), 5.60 (8): 26 edges an atom to 5.2 A, 47 at 5.5, 58 at 6.0): rc 5.0 /
+rc2 4.6 **74.9** (train 66.7), 5.2 76.9, 5.5 77.6, 6.0 80.7: range does not help a metal. At rc 5.5: **lmax 3 62.9 (-19%,
+train 55.1)**, no layer 0 97.3 (+25%), K3 off 82.7 (+7%), 1,500 epochs 75.9 (-2%); layer 2 over the first two shells
+(rc 5.0 / rc2 3.6) 77.3 (+3%). The metal is the hardest of the four relative to its forces (6% of rms F against the
+salt's 1.7%) and capacity-bound in angle and body order (lmax 3, layer 0 and K3 each matter more than anywhere else), as
+bcc transition metals' directional d bonding suggests; training length is saturated.
+
+Round hn (lmax 3, rc 5.0 / rc2 4.6 / ron2 3.9 unless named; valid F, train F): **61.4 / 61.1 (seed 2), train 53.9**; rc
+4.6 62.4, rc 4.4 63.3; layer 2 over two shells (rc2 3.6) 62.2 (+1.3%, a cheaper layer 2); nbv 8 60.9 (-0.9%), Cv 8 60.1
+(-2.2%, train 51.7); warp 1 62.3; layer 0 to r0 4.8 61.5; c0 4 x nb 4 68.9 (+12%); lmax 2 + nbv 8 73.4. **Half the data
+(180 frames) 67.8 (+10%; train 52.7)**: data is the larger lever left, as on the salt. By temperature (hn1): 300 K 27.5,
+1200 K 49.7, 2400 K 90.0 meV/A. The engine-compatible capacity levers give 1-2% each; lmax 4 (trainer `kMaxLM` 16,
+`sh_poly` and the invariant paths stop at l 3; an engine L 4 tile would need ~41 KB of shared memory) waits for the
+data's answer.
+
+The engine on leto (`v16_p38.sh`, the salt's instances, ns/atom-step at 5,5,5 / 8,8,8 replicas, both orders): hm1 (lmax 2)
+20.97 / 21.36 and 23.50 / 23.56; hn1 (lmax 3) 24.45 / 24.71 and 27.42 / 27.49; **hn3 (lmax 3, two-shell layer 2, 14
+layer-2 edges an atom against 25) 21.59 / 21.68 and 24.62 / 24.69**; hn9 (lmax 2, nbv 8) 23.76 / 23.86; the salt's sf1
+22.69 at 5,5,5 for reference; deviation from the FP32 trainer 1.0-2.1 meV/A with G's high halves, 0.11-0.27 with the low.
+hn3 is the metal's frontier point: -17% error against lmax 2 for +2-5% time.
+
+Round ho (lmax 3, rc 5.0 / rc2 4.6): **Cv 8 + nbv 8 58.9** (best), rc2 3.6 + Cv 8 60.9, 1,500 epochs 61.4, batch 2 61.1.
+Round hp on that layout: seed 2 **58.2** (so ~58.5), layer 0 at nb0 4 59.4 (the base with nb0 4 61.2), r0 3.6 58.6:
+layer 0's basis and range are saturated. Cv 8 runs layer 2 on the generic `kt_v16_k2` / `k2b` kernels: its variants
+drop the Cv 4-only bits (787: 1614835 -> 1614048, 1582067 -> 1581280); the S 0 C0 2 lmax 3 instances at Cv 8 / nbv 8 /
+both are in `loupt.cu` (dev on leto: ho1 0.76 / 0.08 meV/A). Leto timing of these (`v16_p39.sh`, with hn1 on the generic
+kernels for the path's own price), the fourth A100 job (`.tmp_o/modal_v16e`, the owner's yes of 2 Dec: every system's
+frontier points with the metal's hm1 / hn1 / hn3 / ho1), round hq (trainer-only oracles: H 64, K2 16, C 32, Cm 32, H2
+64, K3 16, k3 paths 4 / 1 on the best layout: which width the metal lacks beyond the engine's v16 layout) and the
+720-frame data round are running.
+
+Fifth literature pass (2 Dec): an April 2026 NEP-against-GRACE comparison on multicomponent alloys (arXiv 2604.01642)
+finds GRACE slightly more accurate and NEP ~60x faster; tabGAP's embedded-atom density term (arXiv 2203.08458 and its
+sequel) was 4x faster than its 2+3-body form and more accurate, most for liquids. Layer 0 is our counterpart (the
+metal's largest single lever) and round hp found it saturated at nb0 3.
+
+**Leto, the metal's capacity levers (`v16_p39.sh`, loupt_v16f, ns/atom-step at 5,5,5 / 8,8,8, means of both orders;
+valid F at 360 frames):** hn3 (rc2 3.6) 21.5 / 24.5 (62.2); hn1 (base) 24.4 / 27.4 (61.4); hn1 on the generic layer-2
+kernels 26.0 / 29.3; hn4 (nbv 8) 26.9 / 29.5 (60.9); ho2 (rc2 3.6 + Cv 8) 27.5 / 31.1 (60.9); hn5 (Cv 8) 32.1 / 35.4
+(60.1); ho1 (Cv 8 + nbv 8) 34.0 / 37.2 (58.5). Cv 8 doubles layer 2 (k2 + k2b 9.6 -> 18.6 ns), 1.6 of it the generic
+path. Deviation from the FP32 trainer 0.76-2.05 meV/A (G high halves), 0.08-0.26 (low).
+
+**Fourth A100 job (Modal `fifth`, A100-SXM4-80GB, $0.54, `.tmp_o/modal_v16e/results/20261202-101035/out/v16e.log`;
+both orders within 0.1%; ns/atom-step, the default build / the `LOUPT_K3_MINB=6` build):**
+
+| system | point | default | k3 capped |
+| --- | --- | ---: | ---: |
+| SrTiO3 | u3 (lmax 2) | 10.45 | **10.00** |
+| SrTiO3 | ks1 (lmax 3, 6.39) | 10.95 | 10.59 |
+| SrTiO3 | u3 + lmax 3's shared memory | 10.49 | |
+| water | wl1 (G low / high halves) | 15.23 / 15.15 | |
+| salt | sf8 (rc 6 / 5.95) | 12.22 | |
+| salt | sg5 (rc 6, lmax 3) | 12.81 | 12.46 |
+| salt | sf1 (rc 6.5 / 6) | 12.82 | |
+| salt | sf4 (rc 6.5 / 6, lmax 3) | 13.52 | 13.08 |
+| metal | hm1 (lmax 2: 74.9, 720 frames 71.4) | 12.47 | |
+| metal | hn1 (lmax 3: 61.4, 720 frames 58.6) | 13.05 | 12.67 |
+| metal | hn3 (rc2 3.6: 62.2, 720 frames 59.3) | 11.28 | **10.89** |
+| metal | ho1 (Cv 8 + nbv 8: 58.5, 720 frames 55.3) | 18.52 | 18.14 |
+| metal | hn1 on the generic layer-2 kernels | 14.38 | |
+
+Deviations as on leto (G high halves 0.31-2.12 meV/A, low 0.05-0.26; water 7.0-7.3 / 0.15), identical on the capped
+build. **The k3 cap (`__launch_bounds__(64, 6)` on the NW 2 instances, k3 at 168 registers) is 2.0-4.3% faster on
+every point, lmax 2 included, and changes no deviation: adopt it for sm_80** (leto's sm_89 still to be timed). The
+metal on the A100: hn3 at 10.9 ns is the frontier point; Cv 8 costs +66% here (+40% on leto) for -6%, so it stays off
+the engine path; the generic layer-2 kernels cost +10% on the A100. Every system now runs at 10-15 ns/atom-step on an
+A100 with one engine.
+
+**Round hq (trainer-only width oracles on Cv 8 + nbv 8, ~58.5):** H 64 60.8, K2 16 58.2, C 32 58.0, Cm 32 59.1, H2 64
+59.4, K3 16 58.6, k3 paths 4 59.4, k3 paths 1 59.3: **no width helps** (the metal is not width-bound). **Round hr (720
+frames, 600 epochs):** Cv 8 + nbv 8 55.5 / 55.2 (seed 2), lmax 3 base 58.6, rc2 3.6 59.3, rc2 3.6 + Cv 8 56.5, lmax 2
+71.4: twice the data -4.6 to -7.2% (half the data had cost +10%), so data saturates too; by temperature (hr1) 24.8 /
+45.1 / 81.2 meV/A at 300 / 1200 / 2400 K. Relative to the teacher's rms force per temperature (0.60 / 1.21 / 1.66 eV/A)
+the error is flat, 4.1-5.4%: no hot-frame failure, an expressivity floor. The one lever that moved the metal was angular
+order (lmax 2 -> 3: -18%); cubic environments have no l 1-3 bond-order invariants and l 4 is the first (Steinhardt's
+Q4), so the next oracle is **lmax 4** (`patch_maxl4.py`: `-DLOUPT_MAXL=4` trainer builds with l 4's power spectrum, the
+K3 paths unchanged; the harmonics checked by `check_y4.py`; float64 gradchecks `gc_l4.sh`).
+
+**lmax 4 (2 Dec).** `patch_maxl4.py`: `LOUPT_MAXL` (3 default, 4 for trainer builds with `-DLOUPT_NO_TC`; an `#error`
+guards the engine sections), `kNL` / `kMaxLM` from it, the trainer's per-l arrays sized `[kNL]`, `l_of` to l 4, sh_poly's
+l 4 rows (real Y_4m x sqrt(4 pi), homogeneous of degree 4 as edge_geo's Euler-theorem gradient needs; `check_y4.py`:
+sum_m Y^2 = 9, orthonormal, power spectrum rotation-invariant to 1e-16). Leto (`gc_l4.sh`): float64 gradchecks PASS at
+lmax 4 on the metal (worst relative 2.2e-6), water (2.7e-6), SrTiO3 (6.4e-9) and at lmax 3 on the same build (3.3e-8);
+the default build of the patched source and the lmax 4 build at lmax 3 train as bin/loupt_f32_rca within its run-to-run
+spread (atomics: the same binary 144.0 / 146.2 valid F on a 30-epoch check), and hs5 (hr2 on the lmax 4 binary) 58.56
+against 58.61. Round hs (bin/loupt_f32_l4, valid F meV/A, against lmax 3): **metal** 720 frames base 55.6 (58.6, -5.1%),
+two-shell layer 2 **55.8 (59.3, -5.8%)**, Cv 8 + nbv 8 **53.0** (55.3; by temperature 23.8 / 43.5 / 77.2), 360 frames
+59.0 (61.4); **SrTiO3** 6.91 (6.71 / 6.64: worse); **salt** 8.30 (8.38); **water** 25.20 (25.25). lmax 4 is a metal lever
+only: the two-shell layer 2 at lmax 4 matches Cv 8 + nbv 8 at lmax 3 (18.1 ns on the A100). The engine holds 16 Y columns
+(`stage_edge_v16`, one m tile of G, `v16_owns_lm`); 25 need a second tile and ~38 KB a tile (4 blocks an SM on the A100
+against 6): estimated +20-25% on the A100 for the metal's -6%. Held.
+
+**k3 cap default.** Leto sm_89 (`v16_p40.sh`, both orders): `LOUPT_K3_MINB=6` costs lmax 3's k3 +3-6% there (u3 -0.6%,
+ks1 +1.3%, sf4 +1.8%, hn1 +1.6%, hn3 +1.9% in total), since sm_89 holds lmax 3 at 3 blocks by shared memory. The default
+is now 6 on `__CUDA_ARCH__ == 800` only, 1 elsewhere (`loupt_tc_v16.cuh`); the sm_80 census of the default build
+(`c80def.sh`): every k3 NW 2 instance at 168 registers, no stack.
+
+**Why the metal trails the teacher (2 Dec).** At 720 frames the lmax 3 base fits its own training set only to 54.7 meV/A
+(valid 58.6; 540K force labels for 10.8K parameters): it underfits, and no width helps (round hq), so the limit is the
+functional form. Learning curve 67.8 / 61.4 / 58.6 at 180 / 360 / 720 frames: a three-point fit a + b N^-alpha levels at
+~56 (alpha 1.2). What moved the metal is angular order and body order only (lmax 2 -> 3 -18%, 3 -> 4 -5%, layer 0 off +25%,
+K3 off +7%); the student's invariants are power spectra (pairs of neighbours) plus K3's l <= 2 triples, the teacher
+(MH-1: 512 node channels, two equivariant layers with higher-order products) much more. Round ht checks the recipe (never
+tuned on the metal: weight decay 0 / 5e-5, lr peak 0.005 / 0.02, nb 12, weight decay 0 at 1,500 epochs); the
+architectural candidate is higher-body-order invariants on layer 1's densities (ACE B-basis / MTP-style contractions with
+l 1-3), per-atom work beside the engine's edge pass.
+
+**Round ht: the recipe is not the floor (2 Dec).** On the hr2 base (lmax 3, 720 frames, valid 58.6): weight decay 0 59.0,
+5e-5 58.2; lr peak 0.005 59.1, 0.02 58.0; nb 12 57.7 (+2K parameters, trainer-only). Every point within -1.5% / +0.9%, about
+the seed spread (hr1 / hr6 55.5 / 55.2). ht6 (weight decay 0, 1,500 epochs) still running.
+
+**`--k3g`: generic Gaunt triple products (2 Dec, trainer only, `patch_k3g.py`).** `--k3g 123:8,233:8,...` adds per path K
+new columns to `PQ_l1`, `PQ_l2`, `PQ_l3` (each slot its own projection) and K invariants `t_k = sum G(l1 a, l2 b, l3 c)
+P_a Q_b R_c`. G is the Gaunt table of the trainer's own harmonics: `sh_poly` evaluated on the device at a 16 x 32
+Gauss-Legendre / equal-phi grid (exact to degree 15), averaged over the sphere, entries above 1e-12 in constant memory
+(`c_gval`, `c_gidx`); the setup checks the grid's orthonormality of the harmonics. Forward and reverse (with the dual
+half) in `k_feat_fwd` / `k_feat_bwd`, one thread per (atom, column) owning its P, Q, R columns. `--gradcheck` now also
+compares frame 0's energy with that of the frame under a fixed rotation (positions and cell). `--bench` refuses `--k3g`.
+At lmax 3 the new couplings are (1 2 3) and (2 3 3) (K3 has (1 1 2) and (2 2 2) only); at lmax 4 (1 3 4), (2 2 4),
+(3 3 4), (2 4 4), (4 4 4). Round hu screens them (`bin/loupt_f32_k3g`, LOUPT_MAXL 4, no TC).
+
+**Later.** Run one water screen of the winner's switch settings: the flat-top switch touches radial resolution, so
+the owner's water rule applies. P1 and grid / PME second layers stay rejected, as antigravity argued (P1 alone
+costs 13.6 ns in `k1 + k3`).
+
 **Blackwell B200 (`sm_100a`) translation notes (for Phase 4)**:
 - Prefer **`tcgen05.mma` + TMEM (256 KB/SM)** over Hopper's `wgmma` (deprecated on `sm_100a`): single-thread async MMA
   issuance into TMEM decouples accumulators from the register file, unlocking warp-specialized overlap (1 warp issuing

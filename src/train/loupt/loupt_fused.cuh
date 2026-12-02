@@ -11,10 +11,10 @@ namespace loupt {
 
 template <typename T>
 struct FusedL1 {
-    const T* C1[4];   // [S * S*nb, C]   (rows zi*SN + s*nb + n)
-    const T* C1T[4];  // [S, C, S*nb]    C1T[(zi*C + c)*SN + sn] = C1[(zi*SN + sn)*C + c]
-    const T* Wp[4];   // [np_l, C]
-    const T* WpT[4];  // [C, np_l]
+    const T* C1[kNL];   // [S * S*nb, C]   (rows zi*SN + s*nb + n)
+    const T* C1T[kNL];  // [S, C, S*nb]    C1T[(zi*C + c)*SN + sn] = C1[(zi*SN + sn)*C + c]
+    const T* Wp[kNL];   // [np_l, C]
+    const T* WpT[kNL];  // [C, np_l]
     const T* W1;      // [H, Din]
     const T* W1T;     // [Din, H]
     const T* alpha;   // [S, H]
@@ -32,7 +32,7 @@ struct FusedSmem {
     int G;            // [nlm SN]  (G, then dG)
     int A;            // [nlm ldA] (Ah, then Ab)
     int PQ, PQb;      // [sum_l (2l+1) np_l]
-    int pqoff[4];
+    int pqoff[kNL];
     int ldA, per_warp;
 };
 
@@ -134,7 +134,7 @@ __global__ void __launch_bounds__(128) kf_l1(int N, Dims D, ProjLayout P, FusedL
 #pragma unroll
         for (int j = 0; j < CPL; ++j) A[lm][j] = (T)0;
 #pragma unroll
-    for (int l = 0; l < 4; ++l) {
+    for (int l = 0; l < kNL; ++l) {
         if (l <= D.L) {
             const T* c1 = w.C1[l] + (size_t)zi * SN * C;
             for (int sn = 0; sn < SN; ++sn) {
@@ -323,7 +323,7 @@ __global__ void __launch_bounds__(128) kf_l1(int N, Dims D, ProjLayout P, FusedL
 #pragma unroll
     for (int j = 0; j < CPL; ++j) Ab[0][j] = sX[lane + 32 * j];
 #pragma unroll
-    for (int l = 1; l < 4; ++l) {
+    for (int l = 1; l < kNL; ++l) {
         if (l <= D.L) {
             const int np = P.np[l];
             const T* wp = w.Wp[l];

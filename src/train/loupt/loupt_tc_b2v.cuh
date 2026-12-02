@@ -16,7 +16,8 @@ namespace tc {
 
 struct TcW2v {
     TcW l1;
-    const void* WxT;      // [64][16]
+    float rc2;            // Layer 2 cutoff (rc >= l1.rc = rc1)
+    const void* WxT;      // [H][16]
     const void* Wx;       // [16][64]
     const void* WvT;      // [32][2*CV] = [Wvs^T | Wvr^T] (padded to 16 cols when CV=4 -> 2 n-tiles)
     const void* Wv;       // [2*CV][32] = [Wvs; Wvr]
@@ -45,7 +46,7 @@ __host__ __device__ constexpr int b2v_send_stride() {
 }
 template <int CV>
 __host__ __device__ constexpr int b2v_recv_stride() {
-    return CV == 4 ? 44 : 72;
+    return CV == 4 ? 48 : 72;
 }
 template <int L, int S, int NB, int PR>
 __host__ __device__ constexpr int b2v_per_warp_h() {
@@ -62,8 +63,8 @@ struct TcB2vBufs {
     uint32_t* dHhh;  // [ntile * 4 * 4 * 32]
     uint32_t* dHhl;  // [ntile * 4 * 4 * 32]
     float* dHb;      // [ntile * 8 * 4 * 32]
-    float* dSend;    // [N * SSTR]: [0..15] xm, [16 + m*CV + k] vs[m][k]
-    float* dRecvB;   // [N * RSTR]: [0..15] mb_s, [16 + slot*CV + k] vb[slot][k] (0=mb_d, 1..3=vd1b, 4..6=vd2b)
+    __half* dSend;   // [N * SSTR] FP16: [0..15] xm, [16 + m*CV + k] vs[m][k] (64B/80B per atom!)
+    __half* dRecvB;  // [N * RSTR] FP16: [0..15] mb_s, [16 + slot*CV + k] vb[slot][k] (96B/144B per atom!)
     float* dXmb;     // [N * 16]
     float* dVr;      // [N * 3 * CV]
     float* dVsb;     // [N * 3 * CV]
@@ -303,11 +304,11 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k1(
                 const float r02 = sVraw[((m * 2 + 1) * 4 + 2) * 32 + lane];
                 const float r03 = sVraw[((m * 2 + 1) * 4 + 3) * 32 + lane];
                 if (ia0 >= 0) {
-                    *reinterpret_cast<float2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * 8 + 2 * t4) = make_float2(s00 * F0, s01 * F0);
+                    *reinterpret_cast<__half2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * 8 + 2 * t4) = __float22half2_rn(make_float2(s00 * F0, s01 * F0));
                     *reinterpret_cast<float2*>(b.dVr + ((size_t)ia0 * 3 + m) * 8 + 2 * t4) = make_float2(r00 * F0, r01 * F0);
                 }
                 if (ia1 >= 0) {
-                    *reinterpret_cast<float2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * 8 + 2 * t4) = make_float2(s02 * F1, s03 * F1);
+                    *reinterpret_cast<__half2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * 8 + 2 * t4) = __float22half2_rn(make_float2(s02 * F1, s03 * F1));
                     *reinterpret_cast<float2*>(b.dVr + ((size_t)ia1 * 3 + m) * 8 + 2 * t4) = make_float2(r02 * F1, r03 * F1);
                 }
             } else {  // CV == 4: cols 0..3 = vs (t4 < 2), cols 4..7 = vr (t4 >= 2)
@@ -316,8 +317,8 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k1(
                 const float v02 = sVraw[(m * 4 + 2) * 32 + lane];
                 const float v03 = sVraw[(m * 4 + 3) * 32 + lane];
                 if (t4 < 2) {
-                    if (ia0 >= 0) *reinterpret_cast<float2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * 4 + 2 * t4) = make_float2(v00 * F0, v01 * F0);
-                    if (ia1 >= 0) *reinterpret_cast<float2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * 4 + 2 * t4) = make_float2(v02 * F1, v03 * F1);
+                    if (ia0 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * 4 + 2 * t4) = __float22half2_rn(make_float2(v00 * F0, v01 * F0));
+                    if (ia1 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * 4 + 2 * t4) = __float22half2_rn(make_float2(v02 * F1, v03 * F1));
                 } else {
                     if (ia0 >= 0) *reinterpret_cast<float2*>(b.dVr + ((size_t)ia0 * 3 + m) * 4 + 2 * (t4 - 2)) = make_float2(v00 * F0, v01 * F0);
                     if (ia1 >= 0) *reinterpret_cast<float2*>(b.dVr + ((size_t)ia1 * 3 + m) * 4 + 2 * (t4 - 2)) = make_float2(v02 * F1, v03 * F1);
@@ -467,17 +468,17 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k1(
                     fin(vr_t, vx);
                     if constexpr (CV == 8) {
                         if (ia0 >= 0) {
-                            *reinterpret_cast<float2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * 8 + 2 * t4) = make_float2(vr_t[0][0], vr_t[0][1]);
+                            *reinterpret_cast<__half2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * 8 + 2 * t4) = __float22half2_rn(make_float2(vr_t[0][0], vr_t[0][1]));
                             *reinterpret_cast<float2*>(b.dVr + ((size_t)ia0 * 3 + m) * 8 + 2 * t4) = make_float2(vr_t[1][0], vr_t[1][1]);
                         }
                         if (ia1 >= 0) {
-                            *reinterpret_cast<float2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * 8 + 2 * t4) = make_float2(vr_t[0][2], vr_t[0][3]);
+                            *reinterpret_cast<__half2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * 8 + 2 * t4) = __float22half2_rn(make_float2(vr_t[0][2], vr_t[0][3]));
                             *reinterpret_cast<float2*>(b.dVr + ((size_t)ia1 * 3 + m) * 8 + 2 * t4) = make_float2(vr_t[1][2], vr_t[1][3]);
                         }
                     } else {
                         if (t4 < 2) {
-                            if (ia0 >= 0) *reinterpret_cast<float2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * 4 + 2 * t4) = make_float2(vr_t[0][0], vr_t[0][1]);
-                            if (ia1 >= 0) *reinterpret_cast<float2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * 4 + 2 * t4) = make_float2(vr_t[0][2], vr_t[0][3]);
+                            if (ia0 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * 4 + 2 * t4) = __float22half2_rn(make_float2(vr_t[0][0], vr_t[0][1]));
+                            if (ia1 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * 4 + 2 * t4) = __float22half2_rn(make_float2(vr_t[0][2], vr_t[0][3]));
                         } else {
                             if (ia0 >= 0) *reinterpret_cast<float2*>(b.dVr + ((size_t)ia0 * 3 + m) * 4 + 2 * (t4 - 2)) = make_float2(vr_t[0][0], vr_t[0][1]);
                             if (ia1 >= 0) *reinterpret_cast<float2*>(b.dVr + ((size_t)ia1 * 3 + m) * 4 + 2 * (t4 - 2)) = make_float2(vr_t[0][2], vr_t[0][3]);
@@ -555,8 +556,8 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k1(
         for (int j = 0; j < 2; ++j) {
             const int c = 8 * j + 2 * t4;
             const float b0 = __ldg(bx + c), b1 = __ldg(bx + c + 1);
-            if (ia0 >= 0) *reinterpret_cast<float2*>(b.dSend + (size_t)ia0 * SSTR + c) = make_float2(xm[j][0] + b0, xm[j][1] + b1);
-            if (ia1 >= 0) *reinterpret_cast<float2*>(b.dSend + (size_t)ia1 * SSTR + c) = make_float2(xm[j][2] + b0, xm[j][3] + b1);
+            if (ia0 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia0 * SSTR + c) = __float22half2_rn(make_float2(xm[j][0] + b0, xm[j][1] + b1));
+            if (ia1 >= 0) *reinterpret_cast<__half2*>(b.dSend + (size_t)ia1 * SSTR + c) = __float22half2_rn(make_float2(xm[j][2] + b0, xm[j][3] + b1));
         }
     }
 }
@@ -599,7 +600,7 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
     const int zt = tz[tile];
     const int* ta = tatom + tile * 16;
     const int g8 = lane >> 2, t4 = lane & 3;
-    const float irc = 1.0f / w2.l1.rc, warp = w2.l1.warp;
+    const float irc = 1.0f / w2.rc2, warp = w2.l1.warp;
 
     int my0 = 0, my1 = 0, myi = -1;
     if (lane < 16) {
@@ -608,6 +609,26 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
     }
 
     // 1. 32-edge parallel radial staging + pre-contracted scalar & dipole-tensor gather for each atom a = 0..15
+    // Register-cache radial weights per lane (eliminates 24-48 smem reads per edge!)
+    float rw0[NB], rw1[NB], rw2[NB], rw3[NB], rwd[NB], rwt[NB], rwl[NB], rwg[NB];
+    if constexpr (CV == 8) {
+        const int k8 = lane & 7;
+#pragma unroll
+        for (int n = 0; n < NB; ++n) {
+            rw0[n] = sW2[n * kCm + 2 * k8]; rw1[n] = sW2[n * kCm + 2 * k8 + 1];
+            const int nk = n * 8 + k8;
+            rwd[n] = sWvd[nk]; rwt[n] = sWvt[nk]; rwl[n] = sWvl[nk]; rwg[n] = sWvg[nk];
+        }
+    } else {
+        const int k4 = lane & 3;
+#pragma unroll
+        for (int n = 0; n < NB; ++n) {
+            const int woff = n * kCm + 4 * k4;
+            rw0[n] = sW2[woff + 0]; rw1[n] = sW2[woff + 1]; rw2[n] = sW2[woff + 2]; rw3[n] = sW2[woff + 3];
+            const int nk = n * 4 + k4;
+            rwd[n] = sWvd[nk]; rwt[n] = sWvt[nk]; rwl[n] = sWvl[nk]; rwg[n] = sWvg[nk];
+        }
+    }
     for (int a = 0; a < 16; ++a) {
         const int ia = __shfl_sync(FULL, myi, a);
         const int e0 = __shfl_sync(FULL, my0, a), e1 = __shfl_sync(FULL, my1, a);
@@ -638,23 +659,22 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
                         if (qe < ne) {
                             const int j = sJ[wid][qe];
                             const float u0 = sUx[wid][qe], u1 = sUy[wid][qe], u2 = sUz[wid][qe];
-                            const float* sj = b.dSend + (size_t)j * SSTR;
-                            const float2 xm2 = __ldg(reinterpret_cast<const float2*>(sj + 2 * k8));
-                            const float xjk = __ldg(sj + k8);
-                            const float v0 = __ldg(sj + 16 + k8);
-                            const float v1 = __ldg(sj + 24 + k8);
-                            const float v2 = __ldg(sj + 32 + k8);
+                            const __half* sj = b.dSend + (size_t)j * SSTR;
+                            const float2 xm2 = __half22float2(__ldg(reinterpret_cast<const __half2*>(sj + 2 * k8)));
+                            const float xjk = __half2float(__ldg(sj + k8));
+                            const float v0 = __half2float(__ldg(sj + 16 + k8));
+                            const float v1 = __half2float(__ldg(sj + 24 + k8));
+                            const float v2 = __half2float(__ldg(sj + 32 + k8));
                             float gs0 = 0.0f, gs1 = 0.0f, gd = 0.0f, gt = 0.0f, gl = 0.0f, gg = 0.0f;
 #pragma unroll
                             for (int n = 0; n < NB; ++n) {
                                 const float pn = sPhi[wid][n][qe];
-                                gs0 += sW2[n * kCm + 2 * k8] * pn;
-                                gs1 += sW2[n * kCm + 2 * k8 + 1] * pn;
-                                const int nk = n * 8 + k8;
-                                gd += sWvd[nk] * pn;
-                                gt += sWvt[nk] * pn;
-                                gl += sWvl[nk] * pn;
-                                gg += sWvg[nk] * pn;
+                                gs0 += rw0[n] * pn;
+                                gs1 += rw1[n] * pn;
+                                gd += rwd[n] * pn;
+                                gt += rwt[n] * pn;
+                                gl += rwl[n] * pn;
+                                gg += rwg[n] * pn;
                             }
                             ms0 += gs0 * xm2.x;
                             ms1 += gs1 * xm2.y;
@@ -726,30 +746,30 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
                         if (qe < ne) {
                             const int j = sJ[wid][qe];
                             const float u0 = sUx[wid][qe], u1 = sUy[wid][qe], u2 = sUz[wid][qe];
-                            const float* sj = b.dSend + (size_t)j * SSTR;
-                            const float4 xm4 = __ldg(reinterpret_cast<const float4*>(sj + 4 * k4));
-                            const float xjk = __ldg(sj + k4);
-                            const float v0 = __ldg(sj + 16 + k4);
-                            const float v1 = __ldg(sj + 20 + k4);
-                            const float v2 = __ldg(sj + 24 + k4);
+                            const __half* sj = b.dSend + (size_t)j * SSTR;
+                            const uint2 xm_u = __ldg(reinterpret_cast<const uint2*>(sj + 4 * k4));
+                            const float2 xm_a = __half22float2(*reinterpret_cast<const __half2*>(&xm_u.x));
+                            const float2 xm_b = __half22float2(*reinterpret_cast<const __half2*>(&xm_u.y));
+                            const float xjk = __half2float(__ldg(sj + k4));
+                            const float v0 = __half2float(__ldg(sj + 16 + k4));
+                            const float v1 = __half2float(__ldg(sj + 20 + k4));
+                            const float v2 = __half2float(__ldg(sj + 24 + k4));
                             float gs0 = 0.0f, gs1 = 0.0f, gs2 = 0.0f, gs3 = 0.0f;
                             float gd = 0.0f, gt = 0.0f, gl = 0.0f, gg = 0.0f;
 #pragma unroll
                             for (int n = 0; n < NB; ++n) {
                                 const float pn = sPhi[wid][n][qe];
-                                const int woff = n * kCm + 4 * k4;
-                                gs0 += sW2[woff + 0] * pn;
-                                gs1 += sW2[woff + 1] * pn;
-                                gs2 += sW2[woff + 2] * pn;
-                                gs3 += sW2[woff + 3] * pn;
-                                const int nk = n * 4 + k4;
-                                gd += sWvd[nk] * pn;
-                                gt += sWvt[nk] * pn;
-                                gl += sWvl[nk] * pn;
-                                gg += sWvg[nk] * pn;
+                                gs0 += rw0[n] * pn;
+                                gs1 += rw1[n] * pn;
+                                gs2 += rw2[n] * pn;
+                                gs3 += rw3[n] * pn;
+                                gd += rwd[n] * pn;
+                                gt += rwt[n] * pn;
+                                gl += rwl[n] * pn;
+                                gg += rwg[n] * pn;
                             }
-                            ms0 += gs0 * xm4.x; ms1 += gs1 * xm4.y;
-                            ms2 += gs2 * xm4.z; ms3 += gs3 * xm4.w;
+                            ms0 += gs0 * xm_a.x; ms1 += gs1 * xm_a.y;
+                            ms2 += gs2 * xm_b.x; ms3 += gs3 * xm_b.y;
                             const float vu = v0 * u0 + v1 * u1 + v2 * u2;
                             const float gl_vu = gl * vu;
                             const float gg_x = gg * xjk;
@@ -908,12 +928,12 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
     }
     __syncwarp();
 
-    // 3. Write mb_s to dRecvB[ia, 0..15], and run b2v_inv_bwd -> dRecvB[ia, 16 + slot*CV + k], dVrb[ia, 0..2, k]
+    // 3. Write mb_s to FP16 dRecvB[ia, 0..15], and run b2v_inv_bwd -> FP16 dRecvB[ia, 16 + slot*CV + k], dVrb[ia, 0..2, k]
     for (int a = 0; a < 16; ++a) {
         const int ia = __shfl_sync(FULL, myi, a);
         if (ia < 0) continue;
-        float* rdst = b.dRecvB + (size_t)ia * RSTR;
-        if (lane < kCm) rdst[lane] = sM[wid][a][lane];
+        __half* rdst = b.dRecvB + (size_t)ia * RSTR;
+        if (lane < kCm) rdst[lane] = __float2half_rn(sM[wid][a][lane]);
         if (lane < CV) {
             const int k = lane;
             const float gd = sM[wid][a][kCm + k];
@@ -922,14 +942,14 @@ __global__ void __launch_bounds__(128) kt_b2v_k2(
             const float g2 = sM[wid][a][kCm + 3 * CV + k];
             const float g3 = sM[wid][a][kCm + 4 * CV + k];
             const float g4_ = sM[wid][a][kCm + 5 * CV + k];
-            rdst[16 + 0 * CV + k] = gd;
+            rdst[16 + 0 * CV + k] = __float2half_rn(gd);
 #pragma unroll
             for (int m = 0; m < 3; ++m) {
                 const float r_ = __ldg(b.dVr + ((size_t)ia * 3 + m) * CV + k);
                 const float d1_ = sD1[wid][a][m][k], d2_ = sD2[wid][a][m][k];
                 b.dVrb[((size_t)ia * 3 + m) * CV + k] = g0 * d1_ + g1 * d2_;
-                rdst[16 + (1 + m) * CV + k] = g0 * r_ + 2.0f * g2 * d1_ + g4_ * d2_;
-                rdst[16 + (4 + m) * CV + k] = g1 * r_ + 2.0f * g3 * d2_ + g4_ * d1_;
+                rdst[16 + (1 + m) * CV + k] = __float2half_rn(g0 * r_ + 2.0f * g2 * d1_ + g4_ * d2_);
+                rdst[16 + (4 + m) * CV + k] = __float2half_rn(g1 * r_ + 2.0f * g3 * d2_ + g4_ * d1_);
             }
         }
     }
@@ -961,19 +981,36 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
 
     const int i = blockIdx.x * 4 + wid;
     if (i >= N) return;
-    const float irc = 1.0f / w2.l1.rc, warp = w2.l1.warp;
+    const float irc = 1.0f / w2.rc2, warp = w2.l1.warp;
     const int e0 = __ldg(row + i), e1 = __ldg(row + i + 1);
-    const float* ri = b.dRecvB + (size_t)i * RSTR;
+    const __half* si = b.dSend + (size_t)i * SSTR;
+    const __half* ri = b.dRecvB + (size_t)i * RSTR;
 
     if constexpr (CV == 8) {
         const int g4 = lane >> 3, k8 = lane & 7;
-        const float2 mbi = __ldg(reinterpret_cast<const float2*>(ri + 2 * k8));
-        const float mb_d_i = __ldg(ri + 16 + k8);
+        float rw0[NB], rw1[NB], rwd[NB], rwt[NB], rwl[NB], rwg[NB];
+#pragma unroll
+        for (int n = 0; n < NB; ++n) {
+            rw0[n] = sW2[n * kCm + 2 * k8]; rw1[n] = sW2[n * kCm + 2 * k8 + 1];
+            const int nk = n * 8 + k8;
+            rwd[n] = sWvd[nk]; rwt[n] = sWvt[nk]; rwl[n] = sWvl[nk]; rwg[n] = sWvg[nk];
+        }
+        const float2 mbi = __half22float2(__ldg(reinterpret_cast<const __half2*>(ri + 2 * k8)));
+        const float mb_d_i = __half2float(__ldg(ri + 16 + k8));
         float vd1b_i[3], vd2b_i[3];
 #pragma unroll
         for (int m = 0; m < 3; ++m) {
-            vd1b_i[m] = __ldg(ri + 16 + (1 + m) * 8 + k8);
-            vd2b_i[m] = __ldg(ri + 16 + (4 + m) * 8 + k8);
+            vd1b_i[m] = __half2float(__ldg(ri + 16 + (1 + m) * 8 + k8));
+            vd2b_i[m] = __half2float(__ldg(ri + 16 + (4 + m) * 8 + k8));
+        }
+        float2 xmi = make_float2(0.0f, 0.0f);
+        float xik = 0.0f, vi0 = 0.0f, vi1 = 0.0f, vi2 = 0.0f;
+        if constexpr (ASM == 1) {
+            xmi = __half22float2(__ldg(reinterpret_cast<const __half2*>(si + 2 * k8)));
+            xik = __half2float(__ldg(si + k8));
+            vi0 = __half2float(__ldg(si + 16 + k8));
+            vi1 = __half2float(__ldg(si + 24 + k8));
+            vi2 = __half2float(__ldg(si + 32 + k8));
         }
         float xmb0 = 0.0f, xmb1 = 0.0f, xmb_v = 0.0f;
         float vsb0 = 0.0f, vsb1 = 0.0f, vsb2 = 0.0f;
@@ -1004,54 +1041,40 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
                 if (qe < ne) {
                     j = sJ[wid][qe];
                     const float u0 = sUx[wid][qe], u1 = sUy[wid][qe], u2 = sUz[wid][qe], ir = sIr[wid][qe];
-                    const float* sj = b.dSend + (size_t)j * SSTR;
-                    const float* rj = b.dRecvB + (size_t)j * RSTR;
-                    const float2 xmj = __ldg(reinterpret_cast<const float2*>(sj + 2 * k8));
-                    const float2 mbj = __ldg(reinterpret_cast<const float2*>(rj + 2 * k8));
-                    const float xjk = __ldg(sj + k8);
+                    const __half* sj = b.dSend + (size_t)j * SSTR;
+                    const __half* rj = b.dRecvB + (size_t)j * RSTR;
+                    const float2 xmj = __half22float2(__ldg(reinterpret_cast<const __half2*>(sj + 2 * k8)));
+                    const float2 mbj = __half22float2(__ldg(reinterpret_cast<const __half2*>(rj + 2 * k8)));
+                    const float xjk = __half2float(__ldg(sj + k8));
                     float gs0 = 0.0f, gs1 = 0.0f, dgs0 = 0.0f, dgs1 = 0.0f;
                     float gd = 0.0f, gt = 0.0f, gl = 0.0f, gg = 0.0f;
                     float dgd = 0.0f, dgt = 0.0f, dgl = 0.0f, dgg = 0.0f;
 #pragma unroll
                     for (int n = 0; n < NB; ++n) {
                         const float pn = sPhi[wid][n][qe], dpn = sDphi[wid][n][qe];
-                        const float w0 = sW2[n * kCm + 2 * k8], w1 = sW2[n * kCm + 2 * k8 + 1];
-                        gs0 += w0 * pn; gs1 += w1 * pn;
-                        dgs0 += w0 * dpn; dgs1 += w1 * dpn;
-                        const int nk = n * 8 + k8;
-                        const float wd = sWvd[nk], wt = sWvt[nk], wl = sWvl[nk], wg = sWvg[nk];
-                        gd += wd * pn; gt += wt * pn; gl += wl * pn; gg += wg * pn;
-                        dgd += wd * dpn; dgt += wt * dpn; dgl += wl * dpn; dgg += wg * dpn;
+                        gs0 += rw0[n] * pn; gs1 += rw1[n] * pn;
+                        dgs0 += rw0[n] * dpn; dgs1 += rw1[n] * dpn;
+                        gd += rwd[n] * pn; gt += rwt[n] * pn; gl += rwl[n] * pn; gg += rwg[n] * pn;
+                        dgd += rwd[n] * dpn; dgt += rwt[n] * dpn; dgl += rwl[n] * dpn; dgg += rwg[n] * dpn;
                     }
                     xmb0 += gs0 * mbj.x;
                     xmb1 += gs1 * mbj.y;
-                    float s_rad = dgs0 * mbi.x * xmj.x + dgs1 * mbi.y * xmj.y;
 
-                    const float vj0 = __ldg(sj + 16 + k8);
-                    const float vj1 = __ldg(sj + 24 + k8);
-                    const float vj2 = __ldg(sj + 32 + k8);
+                    const float vj0 = __half2float(__ldg(sj + 16 + k8));
+                    const float vj1 = __half2float(__ldg(sj + 24 + k8));
+                    const float vj2 = __half2float(__ldg(sj + 32 + k8));
+                    const float mb_d_j = __half2float(__ldg(rj + 16 + k8));
+                    const float d1bj0 = __half2float(__ldg(rj + 16 + 8 + k8));
+                    const float d1bj1 = __half2float(__ldg(rj + 16 + 16 + k8));
+                    const float d1bj2 = __half2float(__ldg(rj + 16 + 24 + k8));
+                    const float d2bj0 = __half2float(__ldg(rj + 16 + 32 + k8));
+                    const float d2bj1 = __half2float(__ldg(rj + 16 + 40 + k8));
+                    const float d2bj2 = __half2float(__ldg(rj + 16 + 48 + k8));
+
                     const float p = vj0 * u0 + vj1 * u1 + vj2 * u2;
                     const float q_ = vd1b_i[0] * u0 + vd1b_i[1] * u1 + vd1b_i[2] * u2;
                     const float qg = vd2b_i[0] * u0 + vd2b_i[1] * u1 + vd2b_i[2] * u2;
                     const float gt_v = vd1b_i[0] * vj0 + vd1b_i[1] * vj1 + vd1b_i[2] * vj2;
-                    s_rad += dgd * mb_d_i * p + dgt * gt_v + dgl * p * q_ + dgg * xjk * qg;
-                    const float c_v = (gd * mb_d_i + gl * q_) * ir;
-                    const float c_l = gl * p * ir;
-                    const float c_g = gg * xjk * ir;
-                    const float tx = c_v * (vj0 - p * u0) + c_l * (vd1b_i[0] - q_ * u0) + c_g * (vd2b_i[0] - qg * u0);
-                    const float ty = c_v * (vj1 - p * u1) + c_l * (vd1b_i[1] - q_ * u1) + c_g * (vd2b_i[1] - qg * u1);
-                    const float tz_ = c_v * (vj2 - p * u2) + c_l * (vd1b_i[2] - q_ * u2) + c_g * (vd2b_i[2] - qg * u2);
-                    fx = s_rad * u0 + tx;
-                    fy = s_rad * u1 + ty;
-                    fz = s_rad * u2 + tz_;
-
-                    const float mb_d_j = __ldg(rj + 16 + k8);
-                    const float d1bj0 = __ldg(rj + 16 + 8 + k8);
-                    const float d1bj1 = __ldg(rj + 16 + 16 + k8);
-                    const float d1bj2 = __ldg(rj + 16 + 24 + k8);
-                    const float d2bj0 = __ldg(rj + 16 + 32 + k8);
-                    const float d2bj1 = __ldg(rj + 16 + 40 + k8);
-                    const float d2bj2 = __ldg(rj + 16 + 48 + k8);
                     const float qj = d1bj0 * u0 + d1bj1 * u1 + d1bj2 * u2;
                     const float qgj = d2bj0 * u0 + d2bj1 * u1 + d2bj2 * u2;
                     const float c_u = gl * qj - gd * mb_d_j;
@@ -1059,18 +1082,45 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
                     vsb1 += gt * d1bj1 + c_u * u1;
                     vsb2 += gt * d1bj2 + c_u * u2;
                     xmb_v -= gg * qgj;
-                }
-                fx += __shfl_xor_sync(FULL, fx, 4); fx += __shfl_xor_sync(FULL, fx, 2); fx += __shfl_xor_sync(FULL, fx, 1);
-                fy += __shfl_xor_sync(FULL, fy, 4); fy += __shfl_xor_sync(FULL, fy, 2); fy += __shfl_xor_sync(FULL, fy, 1);
-                fz += __shfl_xor_sync(FULL, fz, 4); fz += __shfl_xor_sync(FULL, fz, 2); fz += __shfl_xor_sync(FULL, fz, 1);
-                if (k8 == 0 && qe < ne) {
+
                     if constexpr (ASM == 0) {
+                        float s_rad = dgs0 * mbi.x * xmj.x + dgs1 * mbi.y * xmj.y
+                                    + dgd * mb_d_i * p + dgt * gt_v + dgl * p * q_ + dgg * xjk * qg;
+                        const float c_v = (gd * mb_d_i + gl * q_) * ir;
+                        const float c_l = gl * p * ir;
+                        const float c_g = gg * xjk * ir;
+                        fx = s_rad * u0 + c_v * (vj0 - p * u0) + c_l * (vd1b_i[0] - q_ * u0) + c_g * (vd2b_i[0] - qg * u0);
+                        fy = s_rad * u1 + c_v * (vj1 - p * u1) + c_l * (vd1b_i[1] - q_ * u1) + c_g * (vd2b_i[1] - qg * u1);
+                        fz = s_rad * u2 + c_v * (vj2 - p * u2) + c_l * (vd1b_i[2] - q_ * u2) + c_g * (vd2b_i[2] - qg * u2);
+                    } else {
+                        // Zero-atomic symmetric force on atom i: -g_{i->j}(u) + g_{j->i}(-u)
+                        const float pi = vi0 * u0 + vi1 * u1 + vi2 * u2;
+                        const float gt_ji = d1bj0 * vi0 + d1bj1 * vi1 + d1bj2 * vi2;
+                        const float s_rad = dgs0 * (mbi.x * xmj.x + mbj.x * xmi.x)
+                                          + dgs1 * (mbi.y * xmj.y + mbj.y * xmi.y)
+                                          + dgt * (gt_v + gt_ji)
+                                          + dgl * (p * q_ + pi * qj)
+                                          + dgd * (mb_d_i * p - mb_d_j * pi)
+                                          + dgg * (xjk * qg - xik * qgj);
+                        const float c_vj = (gd * mb_d_i + gl * q_) * ir;
+                        const float c_vi = (gl * qj - gd * mb_d_j) * ir;
+                        const float c_li = gl * p * ir;
+                        const float c_lj = gl * pi * ir;
+                        const float c_gi = gg * xjk * ir;
+                        const float c_gj = -gg * xik * ir;
+                        const float s_u = s_rad - c_vj * p - c_vi * pi - c_li * q_ - c_lj * qj - c_gi * qg - c_gj * qgj;
+                        rfx += s_u * u0 + c_vj * vj0 + c_vi * vi0 + c_li * vd1b_i[0] + c_lj * d1bj0 + c_gi * vd2b_i[0] + c_gj * d2bj0;
+                        rfy += s_u * u1 + c_vj * vj1 + c_vi * vi1 + c_li * vd1b_i[1] + c_lj * d1bj1 + c_gi * vd2b_i[1] + c_gj * d2bj1;
+                        rfz += s_u * u2 + c_vj * vj2 + c_vi * vi2 + c_li * vd1b_i[2] + c_lj * d1bj2 + c_gi * vd2b_i[2] + c_gj * d2bj2;
+                    }
+                }
+                if constexpr (ASM == 0) {
+                    fx += __shfl_xor_sync(FULL, fx, 4); fx += __shfl_xor_sync(FULL, fx, 2); fx += __shfl_xor_sync(FULL, fx, 1);
+                    fy += __shfl_xor_sync(FULL, fy, 4); fy += __shfl_xor_sync(FULL, fy, 2); fy += __shfl_xor_sync(FULL, fy, 1);
+                    fz += __shfl_xor_sync(FULL, fz, 4); fz += __shfl_xor_sync(FULL, fz, 2); fz += __shfl_xor_sync(FULL, fz, 1);
+                    if (k8 == 0 && qe < ne) {
                         const int e = c + qe;
                         g[3 * e + 0] += fx; g[3 * e + 1] += fy; g[3 * e + 2] += fz;
-                    } else {
-                        float* fj = F + 3 * j;
-                        atomicAdd(fj, fx); atomicAdd(fj + 1, fy); atomicAdd(fj + 2, fz);
-                        rfx += fx; rfy += fy; rfz += fz;
                     }
                 }
             }
@@ -1093,23 +1143,49 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
             b.dVsb[((size_t)i * 3 + 2) * 8 + k8] = vsb2;
         }
         if constexpr (ASM == 1) {
-            rfx += __shfl_xor_sync(FULL, rfx, 16); rfx += __shfl_xor_sync(FULL, rfx, 8);
-            rfy += __shfl_xor_sync(FULL, rfy, 16); rfy += __shfl_xor_sync(FULL, rfy, 8);
-            rfz += __shfl_xor_sync(FULL, rfz, 16); rfz += __shfl_xor_sync(FULL, rfz, 8);
+            auto red32 = [](float x) {
+                x += __shfl_xor_sync(FULL, x, 16); x += __shfl_xor_sync(FULL, x, 8);
+                x += __shfl_xor_sync(FULL, x, 4); x += __shfl_xor_sync(FULL, x, 2);
+                x += __shfl_xor_sync(FULL, x, 1);
+                return x;
+            };
+            rfx = red32(rfx); rfy = red32(rfy); rfz = red32(rfz);
             if (lane == 0) {
-                float* fi = F + 3 * i;
-                atomicAdd(fi, -rfx); atomicAdd(fi + 1, -rfy); atomicAdd(fi + 2, -rfz);
+                F[3 * i + 0] -= rfx;
+                F[3 * i + 1] -= rfy;
+                F[3 * i + 2] -= rfz;
             }
         }
     } else {  // CV == 4: 8 edges/iter x 4 lanes/edge (100% lane utilization)
         const int g8e = lane >> 2, k4 = lane & 3;
-        const float4 mbi4 = __ldg(reinterpret_cast<const float4*>(ri + 4 * k4));
-        const float mb_d_i = __ldg(ri + 16 + k4);
+        float rw0[NB], rw1[NB], rw2[NB], rw3[NB], rwd[NB], rwt[NB], rwl[NB], rwg[NB];
+#pragma unroll
+        for (int n = 0; n < NB; ++n) {
+            const int woff = n * kCm + 4 * k4;
+            rw0[n] = sW2[woff + 0]; rw1[n] = sW2[woff + 1]; rw2[n] = sW2[woff + 2]; rw3[n] = sW2[woff + 3];
+            const int nk = n * 4 + k4;
+            rwd[n] = sWvd[nk]; rwt[n] = sWvt[nk]; rwl[n] = sWvl[nk]; rwg[n] = sWvg[nk];
+        }
+        const uint2 mbi_u = __ldg(reinterpret_cast<const uint2*>(ri + 4 * k4));
+        const float2 mbi_a = __half22float2(*reinterpret_cast<const __half2*>(&mbi_u.x));
+        const float2 mbi_b = __half22float2(*reinterpret_cast<const __half2*>(&mbi_u.y));
+        const float mb_d_i = __half2float(__ldg(ri + 16 + k4));
         float vd1b_i[3], vd2b_i[3];
 #pragma unroll
         for (int m = 0; m < 3; ++m) {
-            vd1b_i[m] = __ldg(ri + 16 + (1 + m) * 4 + k4);
-            vd2b_i[m] = __ldg(ri + 16 + (4 + m) * 4 + k4);
+            vd1b_i[m] = __half2float(__ldg(ri + 16 + (1 + m) * 4 + k4));
+            vd2b_i[m] = __half2float(__ldg(ri + 16 + (4 + m) * 4 + k4));
+        }
+        float2 xmi_a = make_float2(0.0f, 0.0f), xmi_b = make_float2(0.0f, 0.0f);
+        float xik = 0.0f, vi0 = 0.0f, vi1 = 0.0f, vi2 = 0.0f;
+        if constexpr (ASM == 1) {
+            const uint2 xmi_u = __ldg(reinterpret_cast<const uint2*>(si + 4 * k4));
+            xmi_a = __half22float2(*reinterpret_cast<const __half2*>(&xmi_u.x));
+            xmi_b = __half22float2(*reinterpret_cast<const __half2*>(&xmi_u.y));
+            xik = __half2float(__ldg(si + k4));
+            vi0 = __half2float(__ldg(si + 16 + k4));
+            vi1 = __half2float(__ldg(si + 20 + k4));
+            vi2 = __half2float(__ldg(si + 24 + k4));
         }
         float xmb0 = 0.0f, xmb1 = 0.0f, xmb2 = 0.0f, xmb3 = 0.0f, xmb_v = 0.0f;
         float vsb0 = 0.0f, vsb1 = 0.0f, vsb2 = 0.0f;
@@ -1140,11 +1216,15 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
                 if (qe < ne) {
                     j = sJ[wid][qe];
                     const float u0 = sUx[wid][qe], u1 = sUy[wid][qe], u2 = sUz[wid][qe], ir = sIr[wid][qe];
-                    const float* sj = b.dSend + (size_t)j * SSTR;
-                    const float* rj = b.dRecvB + (size_t)j * RSTR;
-                    const float4 xmj4 = __ldg(reinterpret_cast<const float4*>(sj + 4 * k4));
-                    const float4 mbj4 = __ldg(reinterpret_cast<const float4*>(rj + 4 * k4));
-                    const float xjk = __ldg(sj + k4);
+                    const __half* sj = b.dSend + (size_t)j * SSTR;
+                    const __half* rj = b.dRecvB + (size_t)j * RSTR;
+                    const uint2 xmj_u = __ldg(reinterpret_cast<const uint2*>(sj + 4 * k4));
+                    const float2 xmj_a = __half22float2(*reinterpret_cast<const __half2*>(&xmj_u.x));
+                    const float2 xmj_b = __half22float2(*reinterpret_cast<const __half2*>(&xmj_u.y));
+                    const uint2 mbj_u = __ldg(reinterpret_cast<const uint2*>(rj + 4 * k4));
+                    const float2 mbj_a = __half22float2(*reinterpret_cast<const __half2*>(&mbj_u.x));
+                    const float2 mbj_b = __half22float2(*reinterpret_cast<const __half2*>(&mbj_u.y));
+                    const float xjk = __half2float(__ldg(sj + k4));
                     float gs0 = 0.0f, gs1 = 0.0f, gs2 = 0.0f, gs3 = 0.0f;
                     float dgs0 = 0.0f, dgs1 = 0.0f, dgs2 = 0.0f, dgs3 = 0.0f;
                     float gd = 0.0f, gt = 0.0f, gl = 0.0f, gg = 0.0f;
@@ -1152,45 +1232,29 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
 #pragma unroll
                     for (int n = 0; n < NB; ++n) {
                         const float pn = sPhi[wid][n][qe], dpn = sDphi[wid][n][qe];
-                        const int woff = n * kCm + 4 * k4;
-                        const float w0 = sW2[woff + 0], w1 = sW2[woff + 1], w2_ = sW2[woff + 2], w3 = sW2[woff + 3];
-                        gs0 += w0 * pn; gs1 += w1 * pn; gs2 += w2_ * pn; gs3 += w3 * pn;
-                        dgs0 += w0 * dpn; dgs1 += w1 * dpn; dgs2 += w2_ * dpn; dgs3 += w3 * dpn;
-                        const int nk = n * 4 + k4;
-                        const float wd = sWvd[nk], wt = sWvt[nk], wl = sWvl[nk], wg = sWvg[nk];
-                        gd += wd * pn; gt += wt * pn; gl += wl * pn; gg += wg * pn;
-                        dgd += wd * dpn; dgt += wt * dpn; dgl += wl * dpn; dgg += wg * dpn;
+                        gs0 += rw0[n] * pn; gs1 += rw1[n] * pn; gs2 += rw2[n] * pn; gs3 += rw3[n] * pn;
+                        dgs0 += rw0[n] * dpn; dgs1 += rw1[n] * dpn; dgs2 += rw2[n] * dpn; dgs3 += rw3[n] * dpn;
+                        gd += rwd[n] * pn; gt += rwt[n] * pn; gl += rwl[n] * pn; gg += rwg[n] * pn;
+                        dgd += rwd[n] * dpn; dgt += rwt[n] * dpn; dgl += rwl[n] * dpn; dgg += rwg[n] * dpn;
                     }
-                    xmb0 += gs0 * mbj4.x; xmb1 += gs1 * mbj4.y;
-                    xmb2 += gs2 * mbj4.z; xmb3 += gs3 * mbj4.w;
-                    float s_rad = dgs0 * mbi4.x * xmj4.x + dgs1 * mbi4.y * xmj4.y
-                                + dgs2 * mbi4.z * xmj4.z + dgs3 * mbi4.w * xmj4.w;
+                    xmb0 += gs0 * mbj_a.x; xmb1 += gs1 * mbj_a.y;
+                    xmb2 += gs2 * mbj_b.x; xmb3 += gs3 * mbj_b.y;
 
-                    const float vj0 = __ldg(sj + 16 + k4);
-                    const float vj1 = __ldg(sj + 20 + k4);
-                    const float vj2 = __ldg(sj + 24 + k4);
+                    const float vj0 = __half2float(__ldg(sj + 16 + k4));
+                    const float vj1 = __half2float(__ldg(sj + 20 + k4));
+                    const float vj2 = __half2float(__ldg(sj + 24 + k4));
+                    const float mb_d_j = __half2float(__ldg(rj + 16 + k4));
+                    const float d1bj0 = __half2float(__ldg(rj + 16 + 4 + k4));
+                    const float d1bj1 = __half2float(__ldg(rj + 16 + 8 + k4));
+                    const float d1bj2 = __half2float(__ldg(rj + 16 + 12 + k4));
+                    const float d2bj0 = __half2float(__ldg(rj + 16 + 16 + k4));
+                    const float d2bj1 = __half2float(__ldg(rj + 16 + 20 + k4));
+                    const float d2bj2 = __half2float(__ldg(rj + 16 + 24 + k4));
+
                     const float p = vj0 * u0 + vj1 * u1 + vj2 * u2;
                     const float q_ = vd1b_i[0] * u0 + vd1b_i[1] * u1 + vd1b_i[2] * u2;
                     const float qg = vd2b_i[0] * u0 + vd2b_i[1] * u1 + vd2b_i[2] * u2;
                     const float gt_v = vd1b_i[0] * vj0 + vd1b_i[1] * vj1 + vd1b_i[2] * vj2;
-                    s_rad += dgd * mb_d_i * p + dgt * gt_v + dgl * p * q_ + dgg * xjk * qg;
-                    const float c_v = (gd * mb_d_i + gl * q_) * ir;
-                    const float c_l = gl * p * ir;
-                    const float c_g = gg * xjk * ir;
-                    const float tx = c_v * (vj0 - p * u0) + c_l * (vd1b_i[0] - q_ * u0) + c_g * (vd2b_i[0] - qg * u0);
-                    const float ty = c_v * (vj1 - p * u1) + c_l * (vd1b_i[1] - q_ * u1) + c_g * (vd2b_i[1] - qg * u1);
-                    const float tz_ = c_v * (vj2 - p * u2) + c_l * (vd1b_i[2] - q_ * u2) + c_g * (vd2b_i[2] - qg * u2);
-                    fx = s_rad * u0 + tx;
-                    fy = s_rad * u1 + ty;
-                    fz = s_rad * u2 + tz_;
-
-                    const float mb_d_j = __ldg(rj + 16 + k4);
-                    const float d1bj0 = __ldg(rj + 16 + 4 + k4);
-                    const float d1bj1 = __ldg(rj + 16 + 8 + k4);
-                    const float d1bj2 = __ldg(rj + 16 + 12 + k4);
-                    const float d2bj0 = __ldg(rj + 16 + 16 + k4);
-                    const float d2bj1 = __ldg(rj + 16 + 20 + k4);
-                    const float d2bj2 = __ldg(rj + 16 + 24 + k4);
                     const float qj = d1bj0 * u0 + d1bj1 * u1 + d1bj2 * u2;
                     const float qgj = d2bj0 * u0 + d2bj1 * u1 + d2bj2 * u2;
                     const float c_u = gl * qj - gd * mb_d_j;
@@ -1198,18 +1262,47 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
                     vsb1 += gt * d1bj1 + c_u * u1;
                     vsb2 += gt * d1bj2 + c_u * u2;
                     xmb_v -= gg * qgj;
-                }
-                fx += __shfl_xor_sync(FULL, fx, 2); fx += __shfl_xor_sync(FULL, fx, 1);
-                fy += __shfl_xor_sync(FULL, fy, 2); fy += __shfl_xor_sync(FULL, fy, 1);
-                fz += __shfl_xor_sync(FULL, fz, 2); fz += __shfl_xor_sync(FULL, fz, 1);
-                if (k4 == 0 && qe < ne) {
+
                     if constexpr (ASM == 0) {
+                        float s_rad = dgs0 * mbi_a.x * xmj_a.x + dgs1 * mbi_a.y * xmj_a.y
+                                    + dgs2 * mbi_b.x * xmj_b.x + dgs3 * mbi_b.y * xmj_b.y
+                                    + dgd * mb_d_i * p + dgt * gt_v + dgl * p * q_ + dgg * xjk * qg;
+                        const float c_v = (gd * mb_d_i + gl * q_) * ir;
+                        const float c_l = gl * p * ir;
+                        const float c_g = gg * xjk * ir;
+                        fx = s_rad * u0 + c_v * (vj0 - p * u0) + c_l * (vd1b_i[0] - q_ * u0) + c_g * (vd2b_i[0] - qg * u0);
+                        fy = s_rad * u1 + c_v * (vj1 - p * u1) + c_l * (vd1b_i[1] - q_ * u1) + c_g * (vd2b_i[1] - qg * u1);
+                        fz = s_rad * u2 + c_v * (vj2 - p * u2) + c_l * (vd1b_i[2] - q_ * u2) + c_g * (vd2b_i[2] - qg * u2);
+                    } else {
+                        const float pi = vi0 * u0 + vi1 * u1 + vi2 * u2;
+                        const float gt_ji = d1bj0 * vi0 + d1bj1 * vi1 + d1bj2 * vi2;
+                        const float s_rad = dgs0 * (mbi_a.x * xmj_a.x + mbj_a.x * xmi_a.x)
+                                          + dgs1 * (mbi_a.y * xmj_a.y + mbj_a.y * xmi_a.y)
+                                          + dgs2 * (mbi_b.x * xmj_b.x + mbj_b.x * xmi_b.x)
+                                          + dgs3 * (mbi_b.y * xmj_b.y + mbj_b.y * xmi_b.y)
+                                          + dgt * (gt_v + gt_ji)
+                                          + dgl * (p * q_ + pi * qj)
+                                          + dgd * (mb_d_i * p - mb_d_j * pi)
+                                          + dgg * (xjk * qg - xik * qgj);
+                        const float c_vj = (gd * mb_d_i + gl * q_) * ir;
+                        const float c_vi = (gl * qj - gd * mb_d_j) * ir;
+                        const float c_li = gl * p * ir;
+                        const float c_lj = gl * pi * ir;
+                        const float c_gi = gg * xjk * ir;
+                        const float c_gj = -gg * xik * ir;
+                        const float s_u = s_rad - c_vj * p - c_vi * pi - c_li * q_ - c_lj * qj - c_gi * qg - c_gj * qgj;
+                        rfx += s_u * u0 + c_vj * vj0 + c_vi * vi0 + c_li * vd1b_i[0] + c_lj * d1bj0 + c_gi * vd2b_i[0] + c_gj * d2bj0;
+                        rfy += s_u * u1 + c_vj * vj1 + c_vi * vi1 + c_li * vd1b_i[1] + c_lj * d1bj1 + c_gi * vd2b_i[1] + c_gj * d2bj1;
+                        rfz += s_u * u2 + c_vj * vj2 + c_vi * vi2 + c_li * vd1b_i[2] + c_lj * d1bj2 + c_gi * vd2b_i[2] + c_gj * d2bj2;
+                    }
+                }
+                if constexpr (ASM == 0) {
+                    fx += __shfl_xor_sync(FULL, fx, 2); fx += __shfl_xor_sync(FULL, fx, 1);
+                    fy += __shfl_xor_sync(FULL, fy, 2); fy += __shfl_xor_sync(FULL, fy, 1);
+                    fz += __shfl_xor_sync(FULL, fz, 2); fz += __shfl_xor_sync(FULL, fz, 1);
+                    if (k4 == 0 && qe < ne) {
                         const int e = c + qe;
                         g[3 * e + 0] += fx; g[3 * e + 1] += fy; g[3 * e + 2] += fz;
-                    } else {
-                        float* fj = F + 3 * j;
-                        atomicAdd(fj, fx); atomicAdd(fj + 1, fy); atomicAdd(fj + 2, fz);
-                        rfx += fx; rfy += fy; rfz += fz;
                     }
                 }
             }
@@ -1235,10 +1328,17 @@ __global__ void __launch_bounds__(128) kt_b2v_k2b(
             b.dVsb[((size_t)i * 3 + 2) * 4 + k4] = vsb2;
         }
         if constexpr (ASM == 1) {
-            rfx = red8(rfx); rfy = red8(rfy); rfz = red8(rfz);
+            auto red32 = [](float x) {
+                x += __shfl_xor_sync(FULL, x, 16); x += __shfl_xor_sync(FULL, x, 8);
+                x += __shfl_xor_sync(FULL, x, 4); x += __shfl_xor_sync(FULL, x, 2);
+                x += __shfl_xor_sync(FULL, x, 1);
+                return x;
+            };
+            rfx = red32(rfx); rfy = red32(rfy); rfz = red32(rfz);
             if (lane == 0) {
-                float* fi = F + 3 * i;
-                atomicAdd(fi, -rfx); atomicAdd(fi + 1, -rfy); atomicAdd(fi + 2, -rfz);
+                F[3 * i + 0] -= rfx;
+                F[3 * i + 1] -= rfy;
+                F[3 * i + 2] -= rfz;
             }
         }
     }
@@ -1387,14 +1487,14 @@ __global__ void __launch_bounds__(NW * 32, (kt_minb<L, S, NW>())) kt_b2v_k3(
 #pragma unroll
                     for (int m = 0; m < 3; ++m) {
                         if (ia0 >= 0) {
-                            const float2 vs0 = __ldg(reinterpret_cast<const float2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * CV + 2 * t4));
+                            const float2 vs0 = __half22float2(__ldg(reinterpret_cast<const __half2*>(b.dSend + (size_t)ia0 * SSTR + 16 + m * CV + 2 * t4)));
                             const float2 vsb0 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia0 * 3 + m) * CV + 2 * t4));
                             const float2 vr0 = __ldg(reinterpret_cast<const float2*>(b.dVr + ((size_t)ia0 * 3 + m) * CV + 2 * t4));
                             const float2 vrb0 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia0 * 3 + m) * CV + 2 * t4));
                             fv0 += vs0.x * vsb0.x + vs0.y * vsb0.y + vr0.x * vrb0.x + vr0.y * vrb0.y;
                         }
                         if (ia1 >= 0) {
-                            const float2 vs1 = __ldg(reinterpret_cast<const float2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * CV + 2 * t4));
+                            const float2 vs1 = __half22float2(__ldg(reinterpret_cast<const __half2*>(b.dSend + (size_t)ia1 * SSTR + 16 + m * CV + 2 * t4)));
                             const float2 vsb1 = __ldg(reinterpret_cast<const float2*>(b.dVsb + ((size_t)ia1 * 3 + m) * CV + 2 * t4));
                             const float2 vr1 = __ldg(reinterpret_cast<const float2*>(b.dVr + ((size_t)ia1 * 3 + m) * CV + 2 * t4));
                             const float2 vrb1 = __ldg(reinterpret_cast<const float2*>(b.dVrb + ((size_t)ia1 * 3 + m) * CV + 2 * t4));
