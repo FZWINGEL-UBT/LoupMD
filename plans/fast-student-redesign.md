@@ -2215,6 +2215,17 @@ bar) layers 0 + 1 alone are ~7 ns by these rows. Layer 1 by itself (k1 + k3 = 5.
 budget: **5 ns needs layer 1 roughly halved as well as layer 2** (4.1 ns). k3 is the largest kernel; its per-tile
 dense reverse (not its edges) is what to attack, with the diets of round il and the k0 / k0b folds.
 
+**A100 phase profile (2 Dec, `-DLOUPT_TC_PROF` one-unit build, Modal `.tmp_o/modal_v16/results/20261202-164234`,
+u3r at 320K; shares of each kernel's warp cycles).** k1 (2.04 ns): edge basis + stage 50.7%, edge MMA + G 29.9%, G out
+4.7%, dense forward 9.3%, head 5.3%. k3 (2.97 ns): Z1b + Xb 11.8%, G in 2.3%, dense reverse 18.8%, edge geometry + stage
+33.2%, edge MMA + T 20.4%, contract + atomics 13.5%. ks1 and 40K the same within a few points. So of layer 1's 5.0 ns,
+the per-edge SIMT work (basis, Y, staging the Phi rows; recomputed in k3) is ~2.0 ns, the edge MMAs ~1.2, the force
+contraction ~0.4, and everything C and H touch (dense forward / reverse, head, Z1b) only ~1.2. Narrowing C 16 -> 8
+(io: +0.5 meV/A on SrTiO3, +0.6 on water) buys at most ~0.6 ns; the per-edge SIMT work in both layers (~2.0 in layer
+1, ~4.1 in layer 2: ~6 of 9.9 ns) is the target. Order: (1) layer 2 on tensor cores; (2) the edge stage: Y and phi once
+(k1 keeps them for k3, or a cheaper basis evaluated in packed FP16), the Phi rows' hi / lo split only where the force
+error needs it; (3) the narrow widths (C 8 / H 16) last.
+
 Static census (sm_80 SASS, part 1, `.tmp_o/v16/census_l2.py`): kt_v16_k2h has its head on tensor cores (80 HMMA) but
 its edge sums in FP32 FMAs (533-783 static FFMA, 108-153 LDG); kt_v16_k2bp has no MMA at all (555-1036 FFMA, 80-109
 LDG, 134-200 registers, some instances spill). Layer 2's edge work is SIMT end to end: (b) targets exactly that.
