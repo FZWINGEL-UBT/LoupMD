@@ -1982,8 +1982,11 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
 #define LOUPT_K3_MB(L) LOUPT_K3_MINB
 #endif
 #endif
+// nb >= 8 keeps LOUPT_K3_MINB: at lmax 2 the 9-block cap (96 registers on sm_100a) spilled ~25 LDL / STL into each edge
+// pass of the SB backward (census, 3 Dec); nb 4 unchanged
+#define LOUPT_K3_MBN(L, NB) ((NB) >= 8 ? LOUPT_K3_MINB : LOUPT_K3_MB(L))
 template <int L, int S, int C0, int NW, int PE, int PD, int CV, int NB, int OPT = 0, int TW = 1, bool ONE = false>
-__global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_k3(
+__global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MBN(L, NB) : 1) kt_v16_k3(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v16 w2,
     const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ F, TcB2v16Bufs b, V16Il xl) {
     constexpr int SF = S + C0;
@@ -3056,7 +3059,12 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
               if constexpr (S == 0) {
                 // --l0-cs (S 0): C0 channel blocks, channel c's weighted by the sender's s_j[c]; NB in float4 groups (columns
                 // NB c .. NB c + NB - 1 of the row, slot (NB c) / HC)
-                float tv[16], U[C0 > 0 ? C0 : 1][NB];
+                // NB >= 8 (FU): each channel's U row is reduced (dE/dr radial sum, dE/ds_j atomic) right after its lm loop,
+                // so NB floats of U live instead of C0 NB (nb 8 lmax 2: k3 spilled 104 B on sm_80, 112-160 B on sm_100a,
+                // 3 Dec); same sums in the same order. NB 4 keeps the two-loop form (its SASS unchanged).
+                constexpr bool FU = NB >= 8;
+                float tv[16], U[FU ? 1 : (C0 > 0 ? C0 : 1)][NB];
+                float bs = 0.0f;
 #pragma unroll
                 for (int lm = 0; lm < NLM; ++lm) tv[lm] = 0.0f;
                 float sw = 1.0f, dsw = 0.0f;  // SHELL: the band s(r) on l >= 1 (OPT & 32768: l >= 2)
@@ -3065,9 +3073,10 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
 #pragma unroll
                 for (int c = 0; c < C0; ++c) {
                     const int cc = NB * c;
+                    const int cu_ = FU ? 0 : c;
                     const float* rc_ = sb_row(0, cc / HC) + HC * ac + (cc % HC);
 #pragma unroll
-                    for (int n = 0; n < NB; ++n) U[c][n] = 0.0f;
+                    for (int n = 0; n < NB; ++n) U[cu_][n] = 0.0f;
 #pragma unroll
                     for (int lm = 0; lm < NLM; ++lm) {
                         const float yl = (SHELL && lm >= LM0) ? sw * Y[lm] : Y[lm];
@@ -3077,10 +3086,17 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
                             const float4 g4 = *reinterpret_cast<const float4*>(rc_ + 4 * g + lm * (8 * Sh::SNP));
                             const float e = g4.x * phi[4 * g] + g4.y * phi[4 * g + 1] + g4.z * phi[4 * g + 2] + g4.w * phi[4 * g + 3];
                             d = g == 0 ? e : d + e;
-                            U[c][4 * g] += yl * g4.x; U[c][4 * g + 1] += yl * g4.y;
-                            U[c][4 * g + 2] += yl * g4.z; U[c][4 * g + 3] += yl * g4.w;
+                            U[cu_][4 * g] += yl * g4.x; U[cu_][4 * g + 1] += yl * g4.y;
+                            U[cu_][4 * g + 2] += yl * g4.z; U[cu_][4 * g + 3] += yl * g4.w;
                         }
                         tv[lm] += cur.q[c] * d;
+                    }
+                    if constexpr (FU) {
+                        float ud = U[0][0] * geo.dphi[0], up = U[0][0] * phi[0];
+#pragma unroll
+                        for (int n = 1; n < NB; ++n) { ud += U[0][n] * geo.dphi[n]; up += U[0][n] * phi[n]; }
+                        bs += cur.q[c] * ud;
+                        atomicAdd(b.dDs + (size_t)cur.j * C0 + c, up);
                     }
                 }
                 float bsw = 0.0f;  // SHELL: d s / dr sum_{l >= 1} Y_lm t_lm (radial), t_lm s (angular)
@@ -3092,14 +3108,15 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
                 float gx, gy, gz;
                 sh_contract<L>(geo.u, tv, gx, gy, gz);
                 const float sl = geo.u[0] * gx + geo.u[1] * gy + geo.u[2] * gz;
-                float bs = 0.0f;
+                if constexpr (!FU) {
 #pragma unroll
-                for (int c = 0; c < C0; ++c) {
-                    float ud = U[c][0] * geo.dphi[0], up = U[c][0] * phi[0];
+                    for (int c = 0; c < C0; ++c) {
+                        float ud = U[c][0] * geo.dphi[0], up = U[c][0] * phi[0];
 #pragma unroll
-                    for (int n = 1; n < NB; ++n) { ud += U[c][n] * geo.dphi[n]; up += U[c][n] * phi[n]; }
-                    bs += cur.q[c] * ud;
-                    atomicAdd(b.dDs + (size_t)cur.j * C0 + c, up);
+                        for (int n = 1; n < NB; ++n) { ud += U[c][n] * geo.dphi[n]; up += U[c][n] * phi[n]; }
+                        bs += cur.q[c] * ud;
+                        atomicAdd(b.dDs + (size_t)cur.j * C0 + c, up);
+                    }
                 }
                 const float cu = bs + bsw - geo.ir * sl;
                 fx = geo.ir * gx + cu * geo.u[0];
