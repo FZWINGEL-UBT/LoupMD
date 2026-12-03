@@ -3062,3 +3062,51 @@ Precision (`h2_acc.py`, float16 emulation vs float64, 200K edges, rc 4.7): Y / p
 production (expanded) envelope in FP16 is noise near rc (+-6e-3 where the value is 1e-5: energy steps at the cut-off);
 the factored form stays exact to 1e-6 there. Verdict: h2 geometry is a small item (~4-6%), behind the factored
 envelope (free) and the contraction itself.
+
+**FP16 backward contraction, offline census (3 Dec, `census_h2.cu` bwc_*, `c16_acc.py`).** Two edges a lane that share
+receiver and sender species (edges sorted by species within a receiver, segments padded to even length: ~4% padding at
+~12 edges per segment), so both read the same dG rows, stored as binary16 in shared memory; HFMA2 with the row element
+broadcast by the operand selector (.H0_H0 / .H1_H1). SASS per edge, k3 SB chain (geometry + contraction + tail), I/O
+subtracted:
+
+| | sm_80 | sm_100a |
+| --- | ---: | ---: |
+| production (FP32; FFMA2 contraction on sm_100) | 286.5 | 228.5 |
+| geometry FP16 (bw2_h2) | 267 | 207 |
+| geometry + contraction FP16, tail FP32 (bwc_h2c) | **192.5** (-33%) | 191 (-16%) |
+| everything FP16 to the force (bwc_h2full) | **151** (-47%) | 151 (-34%) |
+
+Per edge that is 2.9-4.2 warp instructions of k3's 15.4 on the A100, 1.2-2.4 on the B200 (FFMA2 already pairs the
+contraction there). Precision, float16 emulation vs float64, random unit-scale dG, per-edge force relative RMS error:
+FP32 1.9e-7; geometry FP16 1.18e-3; **contraction FP16 only (geometry FP32, its outputs rounded once) 5.7e-4**;
+geometry + contraction 1.30e-3; all FP16 1.49e-3. For scale: plain-FP16 operands (a16) took the trained kob from
+1.5e-3 to 5.8e-3 of rms F at the atom (round k). Estimate: FP16 contraction alone adds about what a16 added (2-4
+meV/A in quadrature), FP16 geometry roughly twice that; to be measured in the engine on trained weights with an NVE
+drift run. The cheapest-risk form is FP32 geometry + FP16 contraction.
+
+**More tensor-core work in layer 1 (3 Dec, design notes; estimates).** Today HMMA is 0.5 of 27.5 warp instructions per
+edge. Two restructurings put per-edge FP work on the tensor cores:
+
+1. *Monomial backward for k3.* E_e = sum_{lm,col} dG[lm,col] Y_lm(u) Phi_col(r) = Mono(u)^T Cm Phi(r), with Mono = (1,
+   x, y, z, xx, yy, zz, xy, xz, yz) and Cm = Q^T dG (10 x 16 per receiver: one small atom-level product from dG and the
+   fixed Y -> monomial map Q). Per edge only v = Cm Phi and w = Cm dPhi/dr are needed: two products over the receiver's
+   edges with the edges on M and the 16 G columns on K, 4 HMMA per 16 edges (FP16 operands, FP32 accumulation: Phi and
+   Cm rounded once). Then dE/dvec = (dMono/du contracted with v) projected by (I - u u^T)/r + (Mono . w) u. Y never
+   appears in the backward; dE/dY and dE/dphi (the ~150 SIMT FMAs an edge) are gone. Phi / dPhi rows can be built in
+   registers in the A-fragment layout (a lane holds two columns of two edges: Chebyshev T2, T3 directly as polynomials
+   at NB 4), so no shared-memory staging. Estimate: k3 15.4 -> ~8 warp instructions per edge (geometry ~3.8 with 4x
+   lane redundancy for r, tail ~1.9, shuffles ~0.75, HMMA 0.25, loads/atomics ~1.3), layer 1 27.5 -> ~20, a one-layer
+   step -15 to -20%. The existing MMA backward (edge MMA for T, smem staging, Y kept) lost to SB at lmax 2 and tied at
+   lmax 3 under a16 (round k: 2.333 vs 2.382); this form removes its staging and the dE/dY half.
+2. *Sender features on the MMA's N side.* Phi_col = phi_n(r) z_j[c] with z_j = (species one-hot, C0 learned sender
+   columns). Today k1 stages (S + C0) x nb Phi columns an edge, so learned sender columns cost per edge (c0 2 doubled
+   k1 + k3). Instead G_i = (Y (x) phi)^T Z: A = Y (x) phi (36 values an edge at lmax 2 / nb 4, independent of C0),
+   B = the gathered sender rows z_j (FP16, loaded, not computed). C0 then grows N, which the tensor cores absorb. Break-
+   even near C0 4-6 at nb 4, clearly ahead at nb 8 or C0 8. This is the engine form of the one-layer accuracy lever
+   (l0c 1 -> 3 -> 8: 14.23 -> 11.74 -> 11.68; ko5 C 32 l0c 8 10.42) and of DRA follow-up 2. The backward mirrors it
+   (dE/d(Y (x) phi) = dG Z^T, K = S + C0 padded to 16) and combines with item 1.
+
+Layer 2 is left out: its filters on tensor cores (k2t / k2bt) lost because layer 2 is bound by gathers and the per-atom
+chain, and under the 20 / 40 meV/A bars (owner, 3 Dec) the one-layer student is the main line again.
+Next: an offline census of item 1 (k3 monomial backward, sm_80 / sm_100a), then a B200 round with a16 to set it against
+SB.
