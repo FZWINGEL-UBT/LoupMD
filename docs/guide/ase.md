@@ -93,7 +93,7 @@ Every class takes ASE's arguments in ASE's units, and these keywords besides:
 | `Inhomogeneous_NPTBerendsen` | as `NPTBerendsen`, with `mask=(1, 1, 1)` | experimental; the angles stay |
 | `LangevinBAOAB` | `temperature_K`, `externalstress` (a scalar), `hydrostatic=False`, `T_tau`, `P_tau` | experimental |
 | `IsotropicMTKNPT` | `temperature_K`, `pressure_au`, `tdamp`, `pdamp`, `tchain`, `pchain`, `tloop`, `ploop` | experimental; chains of at most 8 links |
-| `MTKNPT` | as `IsotropicMTKNPT`, with the full cell | experimental |
+| `MTKNPT` | as `IsotropicMTKNPT`, with the full cell | experimental; the barostat chain counts the cell's 6 degrees of freedom as ASE 3.30 does (ASE 3.27 to 3.29 counted 9, so their trajectories differ) |
 
 What differs from ASE:
 

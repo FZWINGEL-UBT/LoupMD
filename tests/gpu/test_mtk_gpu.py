@@ -1,6 +1,8 @@
-"""Martyna-Tobias-Klein NPT on the GPU (plan task S4-T09): ASE 3.27's ``IsotropicMTKNPT`` (the cell keeps its
+"""Martyna-Tobias-Klein NPT on the GPU (plan task S4-T09): ASE 3.30's ``IsotropicMTKNPT`` (the cell keeps its
 shape) and ``MTKNPT`` (the full cell), Nose-Hoover chains on the atoms and on the cell, in the variable-cell
-step. The scheme is deterministic, so ASE's classes driven by ``lm.calc`` take the same steps."""
+step. The scheme is deterministic, so ASE's classes driven by ``lm.calc`` take the same steps. ASE up to 3.29 gave
+the full cell's barostat chain 9 degrees of freedom, 3.30 the symmetric cell momentum's 6; the engine counts 6, so
+the full-cell comparison needs ASE 3.30."""
 from __future__ import annotations
 
 import numpy as np
@@ -41,7 +43,12 @@ def _conserved(rows):
                          ids=["isotropic", "full-cell", "isotropic-2x2-4x3"])
 def test_the_engine_takes_ase_s_steps(sto_bundle, model_path, full, chains):
     """The plan's criterion: the volume agrees with ASE's class to 1e-5 relative after 200 steps."""
+    import ase
     from ase.md.nose_hoover_chain import MTKNPT, IsotropicMTKNPT
+
+    if full and tuple(int(x) for x in ase.__version__.split(".")[:2]) < (3, 30):
+        pytest.skip(f"ASE {ase.__version__} counts 9 degrees of freedom in the full cell's barostat chain; the engine "
+                    "counts ASE 3.30's 6")
 
     tchain, pchain, tloop, ploop = chains
     at, steps = _strained(), 200

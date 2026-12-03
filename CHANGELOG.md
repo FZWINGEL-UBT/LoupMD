@@ -12,6 +12,13 @@
   when it loads such a bundle. Retrained with the fixed trainer on the same data, the fine-tune drifts +4.2 meV/ps at
   0.5 fs and +0.3 at 0.25 fs; its test force error is 15.66 meV/Å (15.61 before), its energy error 0.45 meV/atom
   (0.35 before, 0.50 for the foundation model).
+- Changed: the full-cell MTK barostat (`MTKNPT`, `lm.integrators.MTK` with `cell_mode="full"`) gives its
+  Nose-Hoover chain the 6 degrees of freedom of the symmetric cell momentum, as ASE 3.30 does: the chain's first
+  mass, its force and its energy in the conserved quantity use 6 kT where ASE 3.27 to 3.29 and LoupMD 0.0.4 used 9.
+  The engine takes ASE 3.30's `MTKNPT` steps; ASE's older versions differ in the trajectory and in the conserved
+  quantity. The isotropic barostat is unchanged.
+- The release build compiles each file's GPU architectures in parallel (nvcc's `--threads`) and the engine and
+  training libraries in one `make`.
 - Distilled students on compute capability 9.0 (H100, H200) take the A100's launch settings and neighbour-list kernels,
   and launch their per-step kernels with programmatic dependent launch (`LOUP_PDL=0` turns that off). On an H200 the
   four benchmark students run at 22 to 26 ns per atom and MD step at real time steps on 3,900 to 5,200 atoms, against

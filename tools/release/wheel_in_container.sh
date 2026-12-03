@@ -13,11 +13,9 @@ echo "nvcc $(nvcc --version | grep -o 'V[0-9][0-9.]*'), g++ $(g++ -dumpfullversi
 archs=()
 if [ -n "${WHEEL_ARCHS:-}" ]; then archs=("WHEEL_ARCHS=$WHEEL_ARCHS"); else unset WHEEL_ARCHS; fi
 start=$(date +%s)
-make -j"${LOUPMD_WHEEL_JOBS:-4}" wheel-lib "${archs[@]}" > build-lib.log 2>&1 || { tail -30 build-lib.log; exit 1; }
-echo "library built in $(( $(date +%s) - start )) s"
-start=$(date +%s)
-make -j"${LOUPMD_WHEEL_JOBS:-4}" wheel-train-libs "${archs[@]}" > build-train.log 2>&1 || { tail -30 build-train.log; exit 1; }
-echo "training libraries built in $(( $(date +%s) - start )) s"
+# One make for the engine and the training libraries, so the long files of both compile side by side.
+make -j"${LOUPMD_WHEEL_JOBS:-6}" wheel-lib wheel-train-libs "${archs[@]}" > build-lib.log 2>&1 || { tail -30 build-lib.log; exit 1; }
+echo "libraries built in $(( $(date +%s) - start )) s"
 
 # What the package ships beside its modules (pyproject.toml, package-data): the library, the tensor-core kernel
 # files it loads from its own folder, the kernel manifest, and what `loupmd build-kernels` compiles a plugin from.

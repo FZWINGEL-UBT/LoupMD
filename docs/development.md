@@ -81,7 +81,7 @@ CUDA 13.3 development image on Rocky Linux 8, about 12 GB) is made on first use 
 | `LOUPMD_WHEEL_REF` | the commit to build | `HEAD` |
 | `LOUPMD_WHEEL_ARCHS` | the compute capabilities, for a quick build (for example `"89 120"`) | all six |
 | `LOUPMD_WHEEL_IMAGE` | the name of the build image | `loupmd-wheel-build:cuda13.3-rocky8` |
-| `LOUPMD_WHEEL_JOBS` | the number of `make` jobs in the container | 4 |
+| `LOUPMD_WHEEL_JOBS` | the number of `make` jobs in the container; each nvcc compiles its architectures in parallel threads (`WHEEL_THREADS` in the `Makefile`) | 6 |
 | `LOUPMD_WHEEL_MAX_BYTES` | the largest wheel the build accepts | 100000000 (PyPI's limit per file) |
 | `DOCKER` | the docker command | `docker` |
 

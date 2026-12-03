@@ -34,7 +34,7 @@ echo "building the wheel of $commit"
 name=loupmd-wheel-$$
 trap '"$docker" rm -f "$name" > /dev/null 2>&1 || true' EXIT
 git -C "$root" archive --format=tar "$commit" | "$docker" run -i --name "$name" \
-    -e WHEEL_ARCHS="${LOUPMD_WHEEL_ARCHS:-}" -e LOUPMD_WHEEL_JOBS="${LOUPMD_WHEEL_JOBS:-4}" \
+    -e WHEEL_ARCHS="${LOUPMD_WHEEL_ARCHS:-}" -e LOUPMD_WHEEL_JOBS="${LOUPMD_WHEEL_JOBS:-6}" \
     -e LOUPMD_WHEEL_MAX_BYTES="${LOUPMD_WHEEL_MAX_BYTES:-}" "$image" \
     bash -euo pipefail -c 'mkdir -p /work && tar -x -C /work && cd /work && bash tools/release/wheel_in_container.sh'
 mkdir -p "$out"

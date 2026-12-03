@@ -1341,7 +1341,8 @@ __global__ void baoab_cell_second_kernel(
 // scalings (the second half's is where scale_velocities_kernel reads it), [8..16] and [17..25] the atom kick's
 // matrices (v <- v KD + dt/2 f/m KR), [26..34] and [35..43] the drift's (x <- x DG + dt v DR), [44..49] sum m v v.
 // Counts: `ndof` stands where ASE has 3 N (and ndof / 3 where it has N), as in nhc_half_kernel; the barostat
-// chain's own counts are ASE's (first mass 9 kT pdamp^2 in both modes; force and energy 1 kT isotropic, 9 kT full).
+// chain's own counts are ASE 3.30's: isotropic first mass 9 kT pdamp^2, force and energy 1 kT; full cell 6 kT for
+// all three (the cell momentum is symmetric: 6 degrees of freedom; ASE up to 3.29 counted 9 there).
 constexpr int kMtkMaxChain = 8;
 constexpr int kMtkP = 1, kMtkChains = 10;
 constexpr int kMtkKd = 8, kMtkKr = 17, kMtkDg = 26, kMtkDr = 35, kMtkScale = 6, kMtkK = 44;
@@ -1431,9 +1432,10 @@ struct MtkChains {
     double Q[kMtkMaxChain], R[kMtkMaxChain];
     double *eta, *p_eta, *xi, *p_xi;
 };
-__device__ void mtk_chains(int tchain, int pchain, int ndof, double q_t, double r_p, double* state, MtkChains* c) {
+__device__ void mtk_chains(int tchain, int pchain, int ndof, int full, double q_t, double r_p, double* state,
+                           MtkChains* c) {
     for (int j = 0; j < tchain; ++j) c->Q[j] = j == 0 ? (double)ndof * q_t : q_t;
-    for (int j = 0; j < pchain; ++j) c->R[j] = j == 0 ? 9.0 * r_p : r_p;
+    for (int j = 0; j < pchain; ++j) c->R[j] = j == 0 ? (full ? 6.0 : 9.0) * r_p : r_p;
     c->eta = state + kMtkChains;
     c->p_eta = c->eta + tchain;
     c->xi = c->p_eta + tchain;
@@ -1460,8 +1462,8 @@ __global__ void mtk_first_kernel(
     double* p = state + kMtkP;
     const int np = full ? 9 : 1;
     MtkChains c;
-    mtk_chains(tchain, pchain, ndof, q_t, r_p, state, &c);
-    const double sb = nhc_chain(pchain, ploop, dt2, kT, full ? 9.0 : 1.0, c.R, c.xi, c.p_xi, mtk_cell_k2(full, p, w));
+    mtk_chains(tchain, pchain, ndof, full, q_t, r_p, state, &c);
+    const double sb = nhc_chain(pchain, ploop, dt2, kT, full ? 6.0 : 1.0, c.R, c.xi, c.p_xi, mtk_cell_k2(full, p, w));
     for (int i = 0; i < np; ++i) p[i] *= sb;
     double* tensor = work + kMtkK;
     const double st = nhc_chain(tchain, tloop, dt2, kT, (double)ndof, c.Q, c.eta, c.p_eta,
@@ -1569,13 +1571,13 @@ __global__ void mtk_second_kernel(
     double* p = state + kMtkP;
     const int np = full ? 9 : 1;
     MtkChains c;
-    mtk_chains(tchain, pchain, ndof, q_t, r_p, state, &c);
+    mtk_chains(tchain, pchain, ndof, full, q_t, r_p, state, &c);
     double* tensor = work + kMtkK;
     mtk_kick_cell(full, dt2, ndof, pressure, cell->volume, tensor, virial, p);
     work[1] = nhc_chain(tchain, tloop, dt2, kT, (double)ndof, c.Q, c.eta, c.p_eta,
                         tensor[0] + tensor[3] + tensor[5]);
     for (int i = 0; i < 6; ++i) tensor[i] = 0.0;
-    const double sb = nhc_chain(pchain, ploop, dt2, kT, full ? 9.0 : 1.0, c.R, c.xi, c.p_xi, mtk_cell_k2(full, p, w));
+    const double sb = nhc_chain(pchain, ploop, dt2, kT, full ? 6.0 : 1.0, c.R, c.xi, c.p_xi, mtk_cell_k2(full, p, w));
     for (int i = 0; i < np; ++i) p[i] *= sb;
     // ASE's get_conserved_energy beside the atoms' total energy
     double energy = (double)ndof * kT * c.eta[0];
@@ -1583,7 +1585,7 @@ __global__ void mtk_second_kernel(
         if (j > 0) energy += kT * c.eta[j];
         energy += 0.5 * c.p_eta[j] * c.p_eta[j] / c.Q[j];
     }
-    energy += (full ? 9.0 : 1.0) * kT * c.xi[0];
+    energy += (full ? 6.0 : 1.0) * kT * c.xi[0];
     for (int j = 0; j < pchain; ++j) {
         if (j > 0) energy += kT * c.xi[j];
         energy += 0.5 * c.p_xi[j] * c.p_xi[j] / c.R[j];
