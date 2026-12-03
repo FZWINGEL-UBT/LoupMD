@@ -33,7 +33,8 @@ extern int g_v16_ch, g_v16_one;
 extern int g_v16_sb;
 extern int g_v16_pair;  // LOUPT_V16_PAIR (with g_v16_sb): OPT & 8192, k3's edge-paired binary16 contraction
 // S-G width diets on the one-layer K3 fold (lmax 2, S 0 c0 4 nb 4, prec 0, SB): 1 = H 16; 6 = C 8 K2 4; 15 = C 8 K2 4 K3 4
-// H 16 (OPT | diet << 22); set by the bench from the student's widths
+// H 16 (OPT | diet << 22); lmax 1 without K3 (S 0 c0 4 nb 4, SB, prec 0 / 2 / 3 / 4): 1 = H 16; 6 = C 8 K2 4; 7 = C 8 K2 4
+// H 16; set by the bench from the student's widths
 extern int g_v16_diet;
 extern int g_v16_fuse0;  // LOUPT_V16_FUSE0=1 (E4): k0b runs inside the tail sweep (kt_v16_k0b_tail), not here
 extern tc::V16Il g_v16_il0, g_v16_il1, g_v16_il2;
@@ -283,6 +284,23 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                         if constexpr (S == 0 && C0 == 4)
                                             fn(std::integral_constant<int, 99 | 2048 | 4096 | 16384>{}, I2{}, I3{}, I2{});
                                         return;
+                                    }
+                                    if constexpr (S == 0 && C0 == 4) {
+                                        // sub-1 ns track (3 Dec 2026): width diets (OPT bits 22-24: 1 H 16, 6 C 8 K2 4, 7 both)
+                                        // and the lower precisions (prec 4 a16 = PE 1 PD 1, 3 = PE 2 PD 1, 2 = PE 2) with
+                                        // the lane-per-edge k3, as at lmax 2
+                                        if (g_v16_sb && (prec == 0 || prec == 2 || prec == 3 || prec == 4)) {
+                                            auto pr = [&](auto I) {
+                                                if (prec == 4) fn(I, I2{}, I1{}, I1{});
+                                                else if (prec == 3) fn(I, I2{}, I2{}, I1{});
+                                                else if (prec == 2) fn(I, I2{}, I2{}, I2{});
+                                                else fn(I, I2{}, I3{}, I2{});
+                                            };
+                                            if (g_v16_diet == 1) { pr(std::integral_constant<int, 6243 | (1 << 22)>{}); return; }
+                                            if (g_v16_diet == 6) { pr(std::integral_constant<int, 6243 | (6 << 22)>{}); return; }
+                                            if (g_v16_diet == 7) { pr(std::integral_constant<int, 6243 | (7 << 22)>{}); return; }
+                                            if (!g_v16_diet) { pr(I6243{}); return; }
+                                        }
                                     }
                                     if (g_v16_sb && prec == 0) { fn(I6243{}, I2{}, I3{}, I2{}); return; }
                                 }

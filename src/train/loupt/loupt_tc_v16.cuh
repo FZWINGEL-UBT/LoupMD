@@ -1176,8 +1176,9 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
     // OPT & 1024 (with 512): --k3g 123:8/ppp,233:8/ppq, also sum G(b c d) P2_b P3_c Q3_d (feature tile FG + 1)
     constexpr bool G2 = (OPT & 1024) != 0;
     static_assert(!G2 || G1, "the (2 3 3) triple runs with the (1 2 3) one");
-    static_assert(DW == 0 || (FOLD && K3P && K3A && L == 2 && !G1 && (OPT & 16) == 0),  // run one-layer only (the host)
-                  "width diets: the one-layer K3 fold at lmax 2 (--k3-paths 3), silu' stored");
+    // lmax 1 (no K3, 3 Dec 2026, the sub-1 ns B200 track): H 16, C 8 K2 4 (the l 1 features in columns 0-3 of tile CT)
+    static_assert(DW == 0 || (FOLD && !G1 && (OPT & 16) == 0 && ((K3P && K3A && L == 2) || (!K3P && L == 1 && !DK34))),
+                  "width diets: the one-layer K3 fold at lmax 2 (--k3-paths 3) or the lmax 1 fold, silu' stored");
     static_assert(!DK34 || DK24, "K3 4 packs with K2 4");
     constexpr int DTK = DT + (DK34 ? 1 : (K3P ? 1 : 0) + (K3A ? 1 : 0)) + (G1 ? 1 : 0) + (G2 ? 1 : 0), DKK = (DTK + 1) / 2;
     constexpr int XK3A = DK34 ? DT : DT + 1;  // the tr(A^3) feature tile (diets; the K3 p M q tile is DT)
@@ -1631,6 +1632,15 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
                     for (int j = 0; j < CT; ++j)
 #pragma unroll
                         for (int e = 0; e < 4; ++e) feat[j][e] = A[j][e];
+                } else if (!K3P && l == 1) {  // lmax 1: P | Q one tile, no K3
+                    float P[1][4];
+                    load_GW(lm, w2.C1F[1], P);
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) {
+                        const float o = __shfl_xor_sync(FULL, P[0][e], 2);
+                        if (t4 < 2) feat[CT][e] += P[0][e] * o;  // the l 1 features: columns 0-3 (4-7 stay zero)
+                    }
+                } else if (!K3P) {
                 } else if (l == 1) {
                     const int m = lm - 1;
                     float P[DK34 ? 2 : 3][4];  // P | Q, then P112 | Q112 (K3 4) or P112, Q112
@@ -2007,13 +2017,14 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MBN(L, NB) : 1) kt
     constexpr bool G2 = (OPT & 1024) != 0;  // with 512: + 233:8/ppq (see kt_v16_k1)
     static_assert(!G2 || G1, "the (2 3 3) triple runs with the (1 2 3) one");
     constexpr int NADJ = G2 ? 22 : 15;  // b.dAdj rows a tile: P1 / P2 / P3 (15), + Q3 (7)
-    static_assert(DW == 0 || (FOLD && K3P && K3A && L == 2 && !G1 && (OPT & 16) == 0),  // run one-layer only (the host)
-                  "width diets: the one-layer K3 fold at lmax 2 (--k3-paths 3), silu' stored");
+    // lmax 1 (no K3, 3 Dec 2026, the sub-1 ns B200 track): H 16, C 8 K2 4 (the l 1 features in columns 0-3 of tile CT)
+    static_assert(DW == 0 || (FOLD && !G1 && (OPT & 16) == 0 && ((K3P && K3A && L == 2) || (!K3P && L == 1 && !DK34))),
+                  "width diets: the one-layer K3 fold at lmax 2 (--k3-paths 3) or the lmax 1 fold, silu' stored");
     static_assert(!DK34 || DK24, "K3 4 packs with K2 4");
     constexpr int DTK = DT + (DK34 ? 1 : (K3P ? 1 : 0) + (K3A ? 1 : 0)) + (G1 ? 1 : 0) + (G2 ? 1 : 0);
     constexpr int XK3A = DK34 ? DT : DT + 1;  // diets: the tr(A^3) feature tile (p M q: DT)
     // C1F[1] / C1F[2]'s n tiles: (P | Q | P112 | Q112), (P | Q | R112 | A222); K2 4: P | Q one tile; K3 4: the pairs too
-    constexpr int NT1 = DK34 ? 2 : (DK24 ? 3 : 4);
+    constexpr int NT1 = DK34 ? 2 : (DK24 ? (K3P ? 3 : 1) : 4);  // lmax 1 (no K3): P | Q only
     constexpr int NT2 = DK34 ? 2 : (DK24 ? (K3A ? 3 : 2) : (K3A ? 4 : 3));
     constexpr int TPB = NW / TW, PTH = v16_tile_h<L, SF, NB, TW>();
     constexpr int SSTR = b2v_send_stride<CV>();
@@ -2585,7 +2596,10 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MBN(L, NB) : 1) kt
                         const float o = __shfl_xor_sync(FULL, PQ[0][e], 2);   // Q on t4 0 / 1, P on t4 2 / 3
                         const float xo = __shfl_xor_sync(FULL, xb[CT][e], 2);
                         pqb[e] = (own ? xb[CT][e] : xo) * o;                 // Pb = x Q, Qb = x P
-                        if constexpr (DK34) {
+                        if constexpr (!K3P) {  // lmax 1: C1FT[1] K 8 (rows 8-15 zero), one k step
+                            k0[e] = 0.0f;
+                            k1[e] = 0.0f;
+                        } else if constexpr (DK34) {
                             k0[e] = l == 1 ? (t4 < 2 ? pbk[m1][e] : qbk[m1][e]) : (t4 < 2 ? rbk[m2][e] : abk[m2][e]);
                             k1[e] = 0.0f;
                         } else {
@@ -2593,12 +2607,12 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MBN(L, NB) : 1) kt
                             k1[e] = l == 1 ? qbk[m1][e] : abk[m2][e];
                         }
                     }
-                    constexpr int KS3 = DK34 ? 1 : 2;  // C1FT[l]: [S][KS3 ks][NTS][32]
+                    constexpr int KS3 = (DK34 || !K3P) ? 1 : 2;  // C1FT[l]: [S][KS3 ks][NTS][32]
                     const size_t pb0 = (size_t)(zt * KS3 * NTS) * 32 + lane;
                     frag<PD>(pqb, k0, ah, al);
 #pragma unroll
                     for (int j = 0; j < NTS; ++j) mma_w<PD>(gb[j], gbx[j], ah, al, ldw<PD>(w2.C1FT[l], pb0 + j * 32));
-                    if constexpr (!DK34) {
+                    if constexpr (KS3 == 2) {
                         float zz[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                         frag<PD>(k1, zz, ah, al);
 #pragma unroll
