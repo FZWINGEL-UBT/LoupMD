@@ -3107,7 +3107,6 @@ static TcB2eFn tc_b2e_pick(int L, int S, int pe, int pd, int asmb, int nw) {
 int g_v16_l2h = 0, g_v16_k3g = 0, g_v16_k3p = 0;  // see loupt_v16_go.cuh
 int g_v16_ch = 0, g_v16_one = 0;  // LOUPT_V16_CH / LOUPT_V16_ONE (bench; see loupt_v16_go.cuh)
 int g_v16_sb = 0;                  // LOUPT_V16_SB (bench, with CH at PD 2)
-int g_v16_fuse0 = 0;               // LOUPT_V16_FUSE0=1 (bench, E4): k0b fused into the tail-table sweep (kt_v16_k0b_tail)
 int g_v16_pair = 0;                // LOUPT_V16_PAIR (bench, with SB): k3's edge-paired binary16 contraction (OPT & 8192)
 #include "loupt_v16_go.cuh"
 tc::V16Il g_v16_il0 = {nullptr, nullptr, nullptr}, g_v16_il1 = {nullptr, nullptr, nullptr}, g_v16_il2 = {nullptr, nullptr, nullptr};  // bench index lists (bits 24-26)
@@ -4723,18 +4722,6 @@ static int run_bench(const Opts& o) {
                         dtab.up(ht4);
                     }
                     if (tail_on) { dtrow.up(htrow); dtil.up(ht); std::printf("v16 tail: rt %.2f, K %d, %.1f pairs/atom (full list, 4 B each)\n", o.tail_rc, o.tail_k, tail_epa); }
-                    g_v16_fuse0 = 0;
-                    if (const char* ef = std::getenv("LOUPT_V16_FUSE0"); ef && std::atoi(ef) != 0) {
-                        // E4: k0b inside the tail-table sweep; its list (the full list at rt) must hold every edge inside r0
-                        if (!tail_on || tail_cheb || C0 <= 0 || nb0 != 3 || !(C0 == 1 || C0 == 2 || C0 == 4) || !(o.r0 < o.tail_rc)) {
-                            std::fprintf(stderr, "LOUPT_V16_FUSE0: needs the tail table (--tail-rc, not LOUPT_V16_TAIL_CHEB), layer 0 with "
-                                                 "c0 1 / 2 / 4 and nb0 3, and r0 < tail rc (tail %d, c0 %d, nb0 %d, r0 %.2f)\n",
-                                         (int)tail_on, C0, nb0, o.r0);
-                            std::exit(1);
-                        }
-                        g_v16_fuse0 = 1;
-                        std::printf("v16 E4: k0b fused into the tail sweep (LOUPT_V16_FUSE0)\n");
-                    }
                     std::printf("v16 index lists: 4 B an edge, %zu shifts, worst rebuilt-vector error %.2e A\n", nsh, worst);
                 } else {
                     std::printf("v16 index lists: refused (atom order or more than 32 shifts); bits 24-26 run the float4 lists\n");
@@ -4785,20 +4772,9 @@ static int run_bench(const Opts& o) {
                             tile_b * ntile / N, ntile, atom_b, list_b / N, (double)m.E / N, sp1 ? (double)E1 / N : 0.0,
                             sp2 ? (double)E2 / N : 0.0, tot / N, tot / N * 1e6 / 1e9);
             }
-            const tc::TcW2v16* fuse_w = nullptr;  // E4: the variant's weights (W0s, r0, warp) for kt_v16_k0b_tail
             auto assemble_in = [&]() {  // ZBL switch edges; --tail-rc: the pair tail (timed with them, "zbl")
                 if (m.Ez) tc::k_zsw_atomic<<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bsnd.p, m.bdsw.p, m.Eml.p, m.F.p);
-                if (tail_on && g_v16_fuse0) {  // E4: the tail + layer 0's forces in one sweep (k0b skipped in the engine)
-                    const float rt2 = (float)(o.tail_rc * o.tail_rc), idu = (float)(tail_ni / (o.tail_rc * o.tail_rc));
-                    auto go = [&](auto kern) {
-                        kern<<<(N + 31) / 32, 256, 0, m.st>>>(N, *fuse_w, dtrow.p, dtil.p, dpos4.p, dsh4.p, dtab.p, m.S, tail_ni, rt2, idu,
-                                                              bDs.p, m.et.p, m.F.p);
-                    };
-                    if (C0 == 4) go(tc::kt_v16_k0b_tail<4, 3>);
-                    else if (C0 == 2) go(tc::kt_v16_k0b_tail<2, 3>);
-                    else go(tc::kt_v16_k0b_tail<1, 3>);
-                }
-                else if (tail_on && tail_cheb)
+                if (tail_on && tail_cheb)
                     k_v16_tail<T><<<(int)(((long)N * 8 + 255) / 256), 256, 0, m.st>>>(N, dtrow.p, dtil.p, dpos4.p, dsh4.p, m.par(m.iWt), m.S,
                                                                                     o.tail_k, (float)o.tail_rc, (float)o.tail_amp, m.et.p, m.F.p);
                 else if (tail_on) {  // default: the table (LOUPT_V16_TAIL_CHEB=1: the Chebyshev form), LOUPT_V16_TAIL_LPA lanes an atom
@@ -4879,7 +4855,6 @@ static int run_bench(const Opts& o) {
                     continue;
                 }
                 const tc::TcW2v16 tw = (hv & 1048576) ? weights(false, true) : weights(true);
-                fuse_w = &tw;
                 auto tl = [&](bool rec) {
                     CK(cudaMemcpyAsync(m.F.p, m.bFz.p, 3 * (size_t)N * sizeof(T), cudaMemcpyDeviceToDevice, m.st));
                     fn(N, ntile, dta.p, dtz.p, tw, p_row1, p_vec4_1, p_row2, p_vec4_2, m.brow.p, dvec4.p, m.bz.p, m.bsw.p, m.Eml.p, bufs,
