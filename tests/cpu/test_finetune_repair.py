@@ -88,3 +88,6 @@ def test_not_a_bundle(tmp_path):
     (tmp_path / "x.loup").write_bytes(b"nope")
     with pytest.raises(InputError):
         cutoff_bias(tmp_path / "x.loup")
+    with pytest.raises(InputError):
+        cutoff_bias(tmp_path / "missing.loup")
+    assert main(["repair", str(tmp_path / "missing.loup")]) == 1

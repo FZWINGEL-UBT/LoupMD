@@ -70,6 +70,8 @@ def _bias_rows(data, ents):
 def cutoff_bias(path) -> dict:
     """``{"bias_max": largest |weight| on the bias rows, "column_at_rmax": the bias column's largest |value| at r_max,
     "discontinuous": whether the energy steps at the cutoff}`` of a bundle."""
+    if not Path(path).is_file():
+        raise InputError(f"{path}: no such file")
     data = Path(path).read_bytes()
     ents = _entries(data)
     rows = _bias_rows(data, ents)
