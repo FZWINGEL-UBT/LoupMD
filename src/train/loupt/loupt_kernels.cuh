@@ -127,6 +127,7 @@ __constant__ int c_sw_on;
 // 1 - 10u^3 + 15u^4 - 6u^5 up to r_c, 0 beyond (edge_geo, where rc is layer 1's cutoff)
 __constant__ double c_ang[3];
 __constant__ int c_ang_on;
+__constant__ int c_ang_lm0;  // --rc-ang-lmin L: first switched lm = L^2 (1: l >= 1)
 
 // radial basis phi_n(r) and dphi_n/dr (FastLR-SK _chebyshev)
 template <typename T>
@@ -212,7 +213,7 @@ __device__ __forceinline__ void edge_geo(const T* vec, T rc, T warp, int nb, int
         }
 #pragma unroll
         for (int lm = 1; lm < kMaxLM; ++lm) {
-            if (lm < nlm) {
+            if (lm < nlm && lm >= c_ang_lm0) {
                 if (grad) {
 #pragma unroll
                     for (int k = 0; k < 3; ++k) g.gY[lm][k] = g.gY[lm][k] * s + g.Y[lm] * ds * g.u[k];

@@ -114,6 +114,7 @@ void gemm<double>(cublasHandle_t h, bool tA, bool tB, int M, int N, int K, doubl
 struct Opts {
     double rc = 4.0, rc1 = 0.0, rc2 = 0.0, warp = 2.0, a0 = 0.05, kappa = 16.0;
     double ron = 0.0, ron2 = -1.0;  // --ron / --ron2: flat-top switch onsets (0: polynomial envelope; ron2 -1: as ron)
+    int ang_lmin = 1;  // --rc-ang-lmin L: --rc-ang switches l >= L only
     double rc_ang = 0.0, ron_ang = -1.0;  // --rc-ang / --ron-ang: layer 1's l >= 1 harmonics off from ron_ang to rc_ang (0: off)
     std::string b2v_terms = "dtlg";  // --b2v-terms: B2-V filters kept (d Wvd, t Wvt, l Wvl, g Wvg); others frozen at 0
     int l0 = 0, l0dip = 1, l0c = 0;  // --l0 nb0 (MicroHop-L layer 0: linear sender features inside --r0; 0 off), --l0-dip
@@ -837,6 +838,9 @@ struct Model {
             const int aon = o.rc_ang > 0.0 ? 1 : 0;
             CK(cudaMemcpyToSymbol(c_ang, an, sizeof(an)));
             CK(cudaMemcpyToSymbol(c_ang_on, &aon, sizeof(aon)));
+            if (o.ang_lmin < 1 || o.ang_lmin > o.L) die("--rc-ang-lmin takes 1 .. lmax");
+            const int lm0 = o.ang_lmin * o.ang_lmin;
+            CK(cudaMemcpyToSymbol(c_ang_lm0, &lm0, sizeof(lm0)));
         }
         zs = zs_;
         S = (int)zs.size();
@@ -2312,6 +2316,7 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--ron2") o.ron2 = std::atof(need(i));
         else if (a == "--rc-ang") o.rc_ang = std::atof(need(i));
         else if (a == "--ron-ang") o.ron_ang = std::atof(need(i));
+        else if (a == "--rc-ang-lmin") o.ang_lmin = std::atoi(need(i));
         else if (a == "--b2v-terms") o.b2v_terms = need(i);
         else if (a == "--l0") o.l0 = std::atoi(need(i));
         else if (a == "--r0") o.r0 = std::atof(need(i));
