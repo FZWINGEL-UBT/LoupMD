@@ -236,6 +236,26 @@ nb 8), water kx13 36.49 (rc 4.0)):
   kw9 (dipole on the shell shape), kx14 / kx15 water; quadrupole and form b not built.
 - S-I (salt one layer rc 6.5) first try refused `--nbv` with `--layer2 none`; rerun with `--nbv 0` queued (chunk kf).
 
+**Round kz, rest (3 Dec):** S-D water pair cuts (control kx13 rc 4.0 36.49): HH 3.0 / OH 4.0 37.11, HH 2.6 / OH 3.6 43.21,
+HH 2.6 / OH 3.2 51.75, rc 5.0 HH 2.6 / OH 3.6 41.82: **rejected** (no edges to save on water). S-E kze3 (kx9 nb 8 rank 3)
+16.61 against kx9 nb 4 17.14: rank 3 is free at nb 8. Round ku (S-C follow-ups): ku5 two layers + l = 0 shell to 5.5
+(angular 3.3 / 3.2, diet layer 2) **9.39**, the best student so far; ku4 shell 5.0 14.05; ku3 lmax 1 shell r0 5.5
+22.70 (kx5 35.8). ks0-3 (shell at nb 4): 13.07 / 12.74 / 14.47 / 15.84 against nb 8 11.78 / 11.25 / 12.85: nb 8 is worth
+1.3-1.6. Water A1: kx14 + dipole 33.66 (35.11), kx15 + dipole 37.77 (39.18): -4%, misses A1's water line.
+
+**New one-layer ideas (3 Dec, owner asked how to give a one-layer student more information more cheaply):**
+1. **Species-only density shell** (building: `--shell-species`): beyond rc-ang the shell's l = 0 rows carry only the
+   sender's species, so each shell edge is a fixed function of (z_i, z_j, r) feeding the nonlinear readout (EAM-like
+   density, many-body, unlike the additive tail) and the engine can sweep it from tables at tail cost (~6 ps an edge
+   instead of ~32). Pass: within ~+1.5 meV/A of kyc1 / kyc2 (11.78 / 11.25).
+2. **Latent charges + damped Coulomb**: q_i from the one-layer features, E += sum q_i q_j erfc(r / sigma) / r (cut and
+   shifted, ~8 A); pair sweep from tables plus a dq/dx pass over the short edges. For SrTiO3 (ionic) and water.
+3. **Richer per-atom sender summaries** (A1 continued): quadrupole columns, dipole columns on the shell (kw8 / kw9),
+   form b; per-atom work compressed by --l0-cs, per-edge cost nearly flat.
+4. **Two-radius layer 0**: a short bond range and a 5.5-6.5 A environment range plus |p_j|^2, compressed to c0 4: a
+   second hop at the cost of one or two columns (r0 5.5 already helped: 11.25 vs 11.78).
+5. **l = 1 to 5.5 without l = 2** (`--rc-ang-lmin 2`, engine path exists): ku0-2 rerunning.
+
 ---------------------------------------------------------------------------------------------------------------------
 
 ## 2. Accuracy ideas
