@@ -296,8 +296,13 @@ template <int NB = kNB>
 __device__ __forceinline__ void radial_val_tc(float r, float irc, float warp, float (&phi)[kMaxNB]) {
     float t = r * irc;
     t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+#ifdef LOUPT_ENV_EXPANDED
     const float t2 = t * t, t4 = t2 * t2, t5 = t4 * t;
     const float env = (t < 1.0f) ? (1.0f - t5 * (21.0f - t * (35.0f - 15.0f * t))) : 0.0f;
+#else  // factored (1 - t)^3 (1 + 3t + 6t^2 + 10t^3 + 15t^4): exactly 0 at t = 1 without a select (census g1, 3 Dec 2026)
+    const float omt = 1.0f - t;
+    const float env = (omt * omt) * omt * fmaf(t, fmaf(t, fmaf(t, fmaf(t, 15.0f, 10.0f), 6.0f), 3.0f), 1.0f);
+#endif
     const float iden = fast_rcp(1.0f + warp * t);
     const float w = ((1.0f + warp) * t) * iden;
     const float x = 2.0f * w - 1.0f;
@@ -315,9 +320,15 @@ template <int NB = kNB>
 __device__ __forceinline__ void radial_tc(float r, float irc, float warp, float (&phi)[kMaxNB], float (&dphi)[kMaxNB]) {
     float t = r * irc;
     t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+#ifdef LOUPT_ENV_EXPANDED
     const float t2 = t * t, t4 = t2 * t2, t5 = t4 * t, omt = 1.0f - t;
     const float env = (t < 1.0f) ? (1.0f - t5 * (21.0f - t * (35.0f - 15.0f * t))) : 0.0f;
     const float denv_irc = (t < 1.0f) ? (-105.0f * t4 * omt * omt * irc) : 0.0f;
+#else  // factored envelope (see radial_val_tc); env' = -105 t^4 (1 - t)^2, also 0 at t = 1
+    const float t2 = t * t, omt = 1.0f - t, omt2 = omt * omt;
+    const float env = omt2 * omt * fmaf(t, fmaf(t, fmaf(t, fmaf(t, 15.0f, 10.0f), 6.0f), 3.0f), 1.0f);
+    const float denv_irc = ((-105.0f * irc) * (t2 * t2)) * omt2;
+#endif
     const float iden = fast_rcp(1.0f + warp * t);
     const float w = ((1.0f + warp) * t) * iden;
     const float dw = ((1.0f + warp) * iden) * iden;

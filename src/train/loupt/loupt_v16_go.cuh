@@ -31,6 +31,7 @@ extern int g_v16_l2h, g_v16_k3g, g_v16_k3p;  // defined in loupt.cu
 extern int g_v16_ch, g_v16_one;
 // g_v16_sb (LOUPT_V16_SB=1, with g_v16_ch, PD 2): kt_v16_k3's edges backward one edge a lane in FP32 (OPT & 4096)
 extern int g_v16_sb;
+extern int g_v16_pair;  // LOUPT_V16_PAIR (with g_v16_sb): OPT & 8192, k3's edge-paired binary16 contraction
 extern tc::V16Il g_v16_il0, g_v16_il1, g_v16_il2;  // lists 0 / 1 / 2 as index lists, when the bench made them
 constexpr int kV16Parts = 8;
 #ifdef LOUPT_V16_ALL
@@ -172,7 +173,10 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                             // lane-per-edge backward too (3 Dec: without it B200 k3 ran 1.04 -> 1.37 ns at prec 4)
                             if (NB == 4 && g_v16_sb && (prec == 0 || prec == 2 || prec == 3 || prec == 4)) {
                                 if constexpr (NB == 4) {
-                                    if (prec == 4) fn(I6627{}, I2{}, I1{}, I1{});
+                                    using I14819 = std::integral_constant<int, 483 | 2048 | 4096 | 8192>;  // + paired FP16
+                                    if (g_v16_pair && prec == 4) fn(I14819{}, I2{}, I1{}, I1{});
+                                    else if (g_v16_pair && prec == 0) fn(I14819{}, I2{}, I3{}, I2{});
+                                    else if (prec == 4) fn(I6627{}, I2{}, I1{}, I1{});
                                     else if (prec == 3) fn(I6627{}, I2{}, I2{}, I1{});
                                     else if (prec == 2) fn(I6627{}, I2{}, I2{}, I2{});
                                     else fn(I6627{}, I2{}, I3{}, I2{});
@@ -205,7 +209,11 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                             if (g_v16_ch && (opt & 32) && !g_v16_k3p) {
                                 using I2147 = std::integral_constant<int, 99 | 2048>;
                                 using I6243 = std::integral_constant<int, 99 | 2048 | 4096>;  // + k3's lane-per-edge backward
-                                if constexpr (NB == 4) { if (g_v16_sb && prec == 0) { fn(I6243{}, I2{}, I3{}, I2{}); return; } }
+                                using I14435 = std::integral_constant<int, 99 | 2048 | 4096 | 8192>;  // + paired FP16
+                                if constexpr (NB == 4) {
+                                    if (g_v16_sb && g_v16_pair && prec == 0) { fn(I14435{}, I2{}, I3{}, I2{}); return; }
+                                    if (g_v16_sb && prec == 0) { fn(I6243{}, I2{}, I3{}, I2{}); return; }
+                                }
                                 fn(I2147{}, I2{}, I3{}, I2{});
                                 return;
                             }
@@ -307,6 +315,9 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         constexpr int O = decltype(o)::value, TW = decltype(t)::value, TPB = NW / TW, PEk = decltype(pe)::value, PDk = decltype(pd)::value;
         int g1 = (ntile + TPB - 1) / TPB;
         if constexpr ((O & 8) != 0) g1 = std::max(1, std::min(g1, nres_k1[O][TW]));
+        if constexpr ((O & 8192) == 0) {  // the paired list's dead records need the OPT 8192 kernels
+            if (g_v16_pair) { std::fprintf(stderr, "LOUPT_V16_PAIR: this shape / precision has no edge-paired k3 (OPT %d)\n", O); std::abort(); }
+        }
         bool done = false;
         if constexpr ((O & 2048) != 0) {
             if (g_v16_one) {
@@ -481,6 +492,8 @@ static TcV16Fn tc_v16_pick_impl(int L, int S, int C0, int CV, int NB, int NB0, i
     LOUPT_V16G(1, 3, 1, 4, 4, 3, 4)
     // the same without layer 0 (no k0 / k0b; G's 3 columns): the demonstration's cheapest shape
     LOUPT_V16G(1, 3, 0, 4, 4, 1, 4)
+    // lmax 1 with layer 0 through --l0-cs (c0 4 x nb 4; round kx: + tail 41.5, + rc 3.6 35.8 meV/A)
+    LOUPT_V16G(1, 0, 4, 4, 4, 3, 4)
 #undef LOUPT_V16G
 #undef LOUPT_V16
 #undef LOUPT_V16N

@@ -365,8 +365,9 @@ __device__ __forceinline__ void v16_pend_issue(const float4* __restrict__ vec4, 
         P.v = __ldg(vec4 + e);
     }
 }
+template <bool PAD = false>  // PAD: an index entry of all ones is a dead record (the edge-paired list 1, OPT & 8192)
 __device__ __forceinline__ float4 v16_pend_finish(const V16Il& x, const V16Pend& P) {
-    if (x.il && P.live) {
+    if (x.il && P.live && (!PAD || P.u != 0xffffffffu)) {
         const unsigned k = P.u >> 5;
         const float4 pi = __ldg(x.pos + P.ri), pk = __ldg(x.pos + k), s = __ldg(x.sh + (P.u & 31u));
         return make_float4(pi.x - pk.x + s.x, pi.y - pk.y + s.y, pi.z - pk.z + s.z,
@@ -374,10 +375,11 @@ __device__ __forceinline__ float4 v16_pend_finish(const V16Il& x, const V16Pend&
     }
     return P.v;
 }
-template <bool IL>
+template <bool IL, bool PAD = false>  // PAD: see v16_pend_finish
 __device__ __forceinline__ float4 v16_edge(const float4* __restrict__ vec4, const V16Il& x, int e, const float4& pi) {
     if constexpr (IL) {
         const unsigned u = __ldg(x.il + e);
+        if (PAD && u == 0xffffffffu) return v16_dead_rec();
         const unsigned k = u >> 5;
         const float4 pk = __ldg(x.pos + k), s = __ldg(x.sh + (u & 31u));
         return make_float4(pi.x - pk.x + s.x, pi.y - pk.y + s.y, pi.z - pk.z + s.z,  // vec = x_i - x_k(image)
@@ -638,6 +640,7 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
     using Sh = TcShape16<L, SF, NB>;
     constexpr int NLM = Sh::NLM, DT = Sh::DT, DK = Sh::DK, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS;
     static_assert(TW == 1 || (TW == 2 && NW % 2 == 0), "two warps a tile: NW even");
+    static_assert((OPT & 8192) == 0 || (OPT & 2048) != 0, "the edge-paired list 1 (dead records) with the chunked loop only");
     // OPT & 8: persistent warps (grid = the resident blocks; a warp's tiles tile, tile + gridDim.x TPB, ...): the next
     // tile's atoms are loaded during the edges, its rows during the dense forward's start and its first records during
     // the head, so its edge loop starts on loaded records (stall sampling, 1 Dec: ~30% of k1's samples were waits in
@@ -698,7 +701,7 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
     auto rec = [&](int ca, int e, bool live, float4& v) {
         if (xl.il) {
             const int ri = __shfl_sync(FULL, myi, ca & 15);
-            if (live) v = v16_edge<true>(vec4_1, xl, e, __ldg(xl.pos + ri));
+            if (live) v = v16_edge<true, (OPT & 8192) != 0>(vec4_1, xl, e, __ldg(xl.pos + ri));
         } else if (live) {
             v = __ldg(vec4_1 + e);
         }
@@ -1433,6 +1436,10 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
     static_assert(!SB || ((OPT & 32) != 0 && FOLD && NTS == 2 && NB == 4 && 16 * Sh::SNP * 2 == 16 * 8 * 4),
                   "k3 lane-per-edge backward: G high halves only, fold, 16 columns, NB 4");
     auto sb_row = [&](int lm, int j) { return reinterpret_cast<float*>((j == 0 ? sGh : sGl) + lm * (16 * Sh::SNP)); };
+    // OPT & 8192 (SP, with SB): two edges a lane in binary16 (HFMA2) for the dG contraction; list 1 sorted by sender species
+    // within each receiver, every (receiver, species) run padded to even length with dead records (bench: LOUPT_V16_PAIR)
+    constexpr bool SP = (OPT & 8192) != 0;
+    static_assert(!SP || SB, "the edge-paired backward runs on the lane-per-edge one");
     const int g8 = lane >> 2, t4 = lane & 3, mat = lane >> 3, r8 = lane & 7;
     const int zt = tz[tile];
     const int* ta = tatom + tile * 16;
@@ -1458,7 +1465,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
     auto rec = [&](int ca_, int e, bool live, float4& v) {
         if (xl.il) {
             const int ri = __shfl_sync(FULL, myi, ca_ & 15);
-            if (live) v = v16_edge<true>(vec4_1, xl, e, __ldg(xl.pos + ri));
+            if (live) v = v16_edge<true, (OPT & 8192) != 0>(vec4_1, xl, e, __ldg(xl.pos + ri));
         } else if (live) {
             v = __ldg(vec4_1 + e);
         }
@@ -2080,7 +2087,207 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
     constexpr bool CH = (OPT & 2048) != 0;
     static_assert(!CH || ((OPT & 2) != 0 && (OPT & 4) == 0), "k3 chunked edges: raw-record prefetch, prologue here");
     static_assert(!SB || ((OPT & 2) != 0 && (OPT & 4) == 0), "k3 lane-per-edge backward: raw-record prefetch, prologue here");
-    if constexpr (SB) {
+    if constexpr (SP) {
+        // OPT & 8192 (SP): edges a and b of one receiver and one sender species on a lane (list 1 sorted and padded, so pairs
+        // 2k, 2k + 1 of a receiver share dG's rows); geometry and the tail in FP32, the dG contraction in binary16 with both
+        // edges in one half2 (HFMA2, each dG value broadcast from its row's half2). Census 3 Dec 2026: 286.5 -> 192.5 SASS a
+        // lane-edge on sm_80, 228.5 -> 191 on sm_100a; per-edge force error 5.7e-4 relative (FP32 1.9e-7)
+        // 1. this warp's atoms' dG rows to binary16 in place: atom a's 8 columns of row lm, slot j (floats 8 a .. 8 a + 7)
+        //    as 4 half2 in floats 8 a .. 8 a + 3, scaled by 2^k so that the atom's max |dG| is in [2^10, 2^11)
+        float isc = 1.0f;  // lanes a and a + 16: atom a's 1 / scale
+        {
+            const int a = lane & 15, j = lane >> 4;
+            const bool mine = (a % TW) == sub;
+            float mx = 0.0f;
+            if (mine) {
+#pragma unroll
+                for (int lm = 0; lm < NLM; ++lm) {
+                    const float* rw = sb_row(lm, j) + 8 * a;
+                    const float4 x0 = *reinterpret_cast<const float4*>(rw), x1 = *reinterpret_cast<const float4*>(rw + 4);
+                    mx = fmaxf(mx, fmaxf(fmaxf(fmaxf(fabsf(x0.x), fabsf(x0.y)), fmaxf(fabsf(x0.z), fabsf(x0.w))),
+                                         fmaxf(fmaxf(fabsf(x1.x), fabsf(x1.y)), fmaxf(fabsf(x1.z), fabsf(x1.w)))));
+                }
+            }
+            mx = fmaxf(mx, __shfl_xor_sync(FULL, mx, 16));
+            int k = 10 - ((int)((__float_as_uint(mx) >> 23) & 255u) - 127);
+            k = k < -120 ? -120 : (k > 120 ? 120 : k);
+            const float sc = __uint_as_float((unsigned)(127 + k) << 23);
+            isc = __uint_as_float((unsigned)(127 - k) << 23);
+            if (mine) {
+#pragma unroll
+                for (int lm = 0; lm < NLM; ++lm) {
+                    float* rw = sb_row(lm, j) + 8 * a;
+                    const float4 x0 = *reinterpret_cast<const float4*>(rw), x1 = *reinterpret_cast<const float4*>(rw + 4);
+                    const __half2 h0 = __floats2half2_rn(x0.x * sc, x0.y * sc), h1 = __floats2half2_rn(x0.z * sc, x0.w * sc),
+                                  h2 = __floats2half2_rn(x1.x * sc, x1.y * sc), h3 = __floats2half2_rn(x1.z * sc, x1.w * sc);
+                    uint4 u;
+                    u.x = *reinterpret_cast<const uint32_t*>(&h0); u.y = *reinterpret_cast<const uint32_t*>(&h1);
+                    u.z = *reinterpret_cast<const uint32_t*>(&h2); u.w = *reinterpret_cast<const uint32_t*>(&h3);
+                    *reinterpret_cast<uint4*>(rw) = u;
+                }
+            }
+            __syncwarp();
+        }
+        // 2. pairs packed 32 a pass over atoms sub, sub + TW, ... (flat pair f = 32 p + lane); receivers' sums as in SB
+        int n_a = 0, ne = 0;
+        if (lane < 16) {
+            n_a = (my1 - my0) >> 1;
+            ne = (lane % TW == sub) ? n_a : 0;
+        }
+        int incl = ne;
+#pragma unroll
+        for (int d = 1; d < 16; d <<= 1) {
+            const int t = __shfl_up_sync(FULL, incl, d);
+            if (lane >= d) incl += t;
+        }
+        const int pre = incl - ne, total = __shfl_sync(FULL, incl, 15), npass = (total + 31) >> 5;
+        auto fpend = [&](int p, V16Pend& PA, V16Pend& PB) {  // stage 1 of flat pair 32 p + lane's two records
+            const int f = 32 * p + lane;
+            int a = 0;
+#pragma unroll
+            for (int stp = 8; stp >= 1; stp >>= 1) {
+                const int iv = __shfl_sync(FULL, incl, a + stp - 1);
+                if (iv <= f) a += stp;
+            }
+            const bool live = f < total;
+            const int e = __shfl_sync(FULL, my0, a & 15) + 2 * (f - __shfl_sync(FULL, pre, a & 15));
+            const int ri = __shfl_sync(FULL, myi, a & 15);
+            v16_pend_issue(vec4_1, xl, e, live, ri, PA);
+            v16_pend_issue(vec4_1, xl, e + 1, live, ri, PB);
+            PA.af = live ? a : 16;
+        };
+        int an = 16, am = 16, ac = 16;
+        constexpr bool TWO = L >= LOUPT_K3_TWO_MINL;
+        V16Pend PA, PB;
+        EV curb, nxtb;
+        float4 rnb, rmb;
+        fpend(0, PA, PB);
+        rn = v16_pend_finish(xl, PA); rnb = v16_pend_finish<true>(xl, PB);
+        ac = PA.af;
+        decode(rn, cur); decode(rnb, curb);
+        load_q(cur); load_q(curb);
+        fpend(1, PA, PB);
+        rn = v16_pend_finish(xl, PA); rnb = v16_pend_finish<true>(xl, PB);
+        an = PA.af;
+        if constexpr (TWO) fpend(2, PA, PB);
+        const int cq = NB * S;
+        constexpr int RS = 8 * Sh::SNP;  // a row's stride in floats (= half2)
+        LOUPT_UNROLL(LOUPT_K3_UNR)
+        for (int p = 0; p < npass; ++p) {
+            if constexpr (!TWO) fpend(p + 2, PA, PB);
+            rm = v16_pend_finish(xl, PA); rmb = v16_pend_finish<true>(xl, PB);
+            am = PA.af;
+            if constexpr (TWO) fpend(p + 3, PA, PB);
+            decode(rn, nxt); decode(rnb, nxtb);
+            load_q(nxt); load_q(nxtb);
+            const int s = cur.s;
+            const bool bl = curb.s >= 0;
+            const float iscl = __shfl_sync(FULL, isc, ac & 15);
+            float fx = 0.0f, fy = 0.0f, fz = 0.0f;
+            if (s >= 0) {
+                GeoTc ga, gb;
+                float Ya[16], Yb[16], pa[kMaxNB], pb[kMaxNB];
+                edge_geo_tc<L, NB>(cur.x, cur.y, cur.z, irc, w.warp, ga, Ya, pa);
+                edge_geo_tc<L, NB>(curb.x, curb.y, curb.z, irc, w.warp, gb, Yb, pb);
+                V16P(3)
+                __half2 Y2[NLM], p2[4];
+#pragma unroll
+                for (int lm = 0; lm < NLM; ++lm) Y2[lm] = __floats2half2_rn(Ya[lm], Yb[lm]);
+#pragma unroll
+                for (int n = 0; n < 4; ++n) p2[n] = __floats2half2_rn(pa[n], pb[n]);
+                // blocks: k < KS the sender's species block (weight 1), then channel c's block (weight q_c of the sender)
+                constexpr int KS = S > 0 ? 1 : 0, NBK = KS + C0;
+                const float* rb[NBK > 0 ? NBK : 1];
+                __half2 wq[C0 > 0 ? C0 : 1];
+                if constexpr (KS) rb[0] = sb_row(0, (NB * s) >> 3) + 8 * ac + (((NB * s) & 7) >> 1);
+#pragma unroll
+                for (int c = 0; c < C0; ++c) {
+                    const int cc = NB * (S + c);
+                    rb[KS + c] = sb_row(0, cc >> 3) + 8 * ac + ((cc & 7) >> 1);
+                    wq[c] = __floats2half2_rn(cur.q[c], curb.q[c]);
+                }
+                const __half2 z2 = __float2half2_rn(0.0f);
+                __half2 tv2[NLM], U2[NBK > 0 ? NBK : 1][4];
+#pragma unroll
+                for (int k = 0; k < NBK; ++k) { U2[k][0] = z2; U2[k][1] = z2; U2[k][2] = z2; U2[k][3] = z2; }
+#pragma unroll
+                for (int lm = 0; lm < NLM; ++lm) {
+                    __half2 t = z2;
+#pragma unroll
+                    for (int k = 0; k < NBK; ++k) {
+                        const uint2 us = *reinterpret_cast<const uint2*>(rb[k] + lm * RS);
+                        const __half2 g01 = *reinterpret_cast<const __half2*>(&us.x), g23 = *reinterpret_cast<const __half2*>(&us.y);
+                        const __half2 g[4] = {__low2half2(g01), __high2half2(g01), __low2half2(g23), __high2half2(g23)};
+                        __half2 a = __hmul2(g[0], p2[0]);
+#pragma unroll
+                        for (int n = 1; n < 4; ++n) a = __hfma2(g[n], p2[n], a);
+                        if (k < KS) t = __hadd2(t, a);
+                        else t = __hfma2(wq[k - KS], a, t);
+#pragma unroll
+                        for (int n = 0; n < 4; ++n) U2[k][n] = __hfma2(Y2[lm], g[n], U2[k][n]);
+                    }
+                    tv2[lm] = t;
+                }
+                // the FP32 tail of one edge (h 0: edge a, 1: edge b), unscaled by iscl at the end; dd[c]: dE/ds_j[c]
+                auto tail = [&](int h, const GeoTc& g, const float (&ph)[kMaxNB], const EV& r, float& ox, float& oy, float& oz,
+                                float (&dd)[C0 > 0 ? C0 : 1]) {
+                    float tv[16];
+#pragma unroll
+                    for (int lm = 0; lm < NLM; ++lm) { const float2 f2 = __half22float2(tv2[lm]); tv[lm] = h ? f2.y : f2.x; }
+                    float gx, gy, gz;
+                    sh_contract<L>(g.u, tv, gx, gy, gz);
+                    const float sl = g.u[0] * gx + g.u[1] * gy + g.u[2] * gz;
+                    float bs = 0.0f;
+#pragma unroll
+                    for (int k = 0; k < NBK; ++k) {
+                        float u[4];
+#pragma unroll
+                        for (int n = 0; n < 4; ++n) { const float2 f2 = __half22float2(U2[k][n]); u[n] = h ? f2.y : f2.x; }
+                        const float ud = u[0] * g.dphi[0] + u[1] * g.dphi[1] + u[2] * g.dphi[2] + u[3] * g.dphi[3];
+                        if (k < KS) {
+                            bs += ud;
+                        } else {
+                            bs += r.q[k - KS] * ud;
+                            dd[k - KS] = (u[0] * ph[0] + u[1] * ph[1] + u[2] * ph[2] + u[3] * ph[3]) * iscl;
+                        }
+                    }
+                    const float cu = bs - g.ir * sl;
+                    ox = (g.ir * gx + cu * g.u[0]) * iscl;
+                    oy = (g.ir * gy + cu * g.u[1]) * iscl;
+                    oz = (g.ir * gz + cu * g.u[2]) * iscl;
+                };
+                float dda[C0 > 0 ? C0 : 1], ddb[C0 > 0 ? C0 : 1], bx, by, bz;
+                tail(0, ga, pa, cur, fx, fy, fz, dda);
+                tail(1, gb, pb, curb, bx, by, bz, ddb);
+                V16P(4)
+#pragma unroll
+                for (int c = 0; c < C0; ++c) atomicAdd(b.dDs + (size_t)cur.j * C0 + c, dda[c]);
+                v16_add3<L>(F, cur.j, fx, fy, fz);
+                if (bl) {
+#pragma unroll
+                    for (int c = 0; c < C0; ++c) atomicAdd(b.dDs + (size_t)curb.j * C0 + c, ddb[c]);
+                    v16_add3<L>(F, curb.j, bx, by, bz);
+                    fx += bx; fy += by; fz += bz;
+                }
+            }
+            const int pa_ = __shfl_up_sync(FULL, ac, 1);
+            const bool head = lane == 0 || pa_ != ac;
+            const unsigned later = __ballot_sync(FULL, head) & ~((2u << lane) - 1u);
+            const int send = later ? __ffs(later) - 1 : 32;
+#pragma unroll
+            for (int o = 1; o < 32; o <<= 1) {
+                const float x = __shfl_down_sync(FULL, fx, o), y = __shfl_down_sync(FULL, fy, o), z = __shfl_down_sync(FULL, fz, o);
+                if (lane + o < send) { fx += x; fy += y; fz += z; }
+            }
+            const int ia = __shfl_sync(FULL, myi, ac & 15);
+            if (ac < 16 && head) v16_add3<L>(F, ia, -fx, -fy, -fz);
+            V16P(5)
+            cur = nxt; curb = nxtb;
+            rn = rm; rnb = rmb;
+            ac = an;
+            an = am;
+        }
+    } else if constexpr (SB) {
         // OPT & 4096 (SB): one edge a lane in FP32, the warp's atoms' edges packed 32 a pass (flat index f = 32 p + lane over
         // atoms sub, sub + TW, ... in order); the receivers' sums by a segmented reduction over the lanes
         int n_a = 0, ne = 0;
@@ -2142,6 +2349,39 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
                 float Y[16], phi[kMaxNB];
                 edge_geo_tc<L, NB>(cur.x, cur.y, cur.z, irc, w.warp, geo, Y, phi);
                 V16P(3)  // SB phases: 3 record fetch + geometry, 4 rows + contraction, 5 atomics + receivers' sums
+              if constexpr (S == 0) {
+                // --l0-cs (S 0): C0 channel blocks, channel c's weighted by the sender's s_j[c]
+                float tv[16], U[C0 > 0 ? C0 : 1][4];
+#pragma unroll
+                for (int lm = 0; lm < NLM; ++lm) tv[lm] = 0.0f;
+#pragma unroll
+                for (int c = 0; c < C0; ++c) {
+                    const int cc = NB * c;
+                    const float* rc_ = sb_row(0, cc >> 3) + 8 * ac + (cc & 7);
+                    U[c][0] = U[c][1] = U[c][2] = U[c][3] = 0.0f;
+#pragma unroll
+                    for (int lm = 0; lm < NLM; ++lm) {
+                        const float4 g4 = *reinterpret_cast<const float4*>(rc_ + lm * (8 * Sh::SNP));
+                        tv[lm] += cur.q[c] * (g4.x * phi[0] + g4.y * phi[1] + g4.z * phi[2] + g4.w * phi[3]);
+                        U[c][0] += Y[lm] * g4.x; U[c][1] += Y[lm] * g4.y; U[c][2] += Y[lm] * g4.z; U[c][3] += Y[lm] * g4.w;
+                    }
+                }
+                float gx, gy, gz;
+                sh_contract<L>(geo.u, tv, gx, gy, gz);
+                const float sl = geo.u[0] * gx + geo.u[1] * gy + geo.u[2] * gz;
+                float bs = 0.0f;
+#pragma unroll
+                for (int c = 0; c < C0; ++c) {
+                    bs += cur.q[c] * (U[c][0] * geo.dphi[0] + U[c][1] * geo.dphi[1] + U[c][2] * geo.dphi[2] + U[c][3] * geo.dphi[3]);
+                    atomicAdd(b.dDs + (size_t)cur.j * C0 + c, U[c][0] * phi[0] + U[c][1] * phi[1] + U[c][2] * phi[2] + U[c][3] * phi[3]);
+                }
+                const float cu = bs - geo.ir * sl;
+                fx = geo.ir * gx + cu * geo.u[0];
+                fy = geo.ir * gy + cu * geo.u[1];
+                fz = geo.ir * gz + cu * geo.u[2];
+                V16P(4)
+                v16_add3<L>(F, cur.j, fx, fy, fz);
+              } else {
                 const int cs = NB * s;
                 const float* rs = sb_row(0, cs >> 3) + 8 * ac + (cs & 7);
                 const float* rq = sb_row(0, cq >> 3) + 8 * ac + (cq & 7);
@@ -2201,6 +2441,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
                 fz = geo.ir * gz + cu * geo.u[2];
                 V16P(4)
                 v16_add3<L>(F, cur.j, fx, fy, fz);
+              }
             }
             // the receivers: lanes of one atom are consecutive; segmented sums, then each segment's first lane. The
             // segment's end from one ballot of the heads (was a shuffle of ac at each of the five steps: ncu, B200 round

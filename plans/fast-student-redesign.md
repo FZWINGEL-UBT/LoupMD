@@ -3129,3 +3129,38 @@ the better tool. Tensor cores pay once G widens: the SB contraction costs lm x (
 lmax 2, NB 4, C0 1; ~650 at C0 8; ~1,150 at lmax 3, NB 8, C0 4), while a staged MMA form costs ~staging + tail,
 nearly flat in C0. So the tensor-core layout belongs with the accuracy levers (more learned sender columns, nb 8,
 lmax 3: item 2 of the notes above), not with today's narrow shape.
+
+## Round kx (3 Dec, leto / trillian / murphy): one-layer students under the 20 / 40 meV/A bars
+
+One layer, `--q16 0` (a16 is acceptable under the new bars), SrTiO3 from km0's recipe (3,000 epochs), water one layer
+(`--layer2 none --nb 8`, 1,500 epochs). cs4 = `--l0-c 4 --l0-cs 1` (layer 0's four learned channels replace the
+species one-hot columns: engine shape S 0, C0 4); t = `--tail-rc 5.5`. Valid F RMSE in meV/A (r16 = FP16-rounded
+weights, within 0.3 of FP32 everywhere).
+
+| job | shape | valid F | test F |
+| --- | --- | ---: | ---: |
+| kx0 | SrTiO3 lmax 1 rc 3.3 (C0 1) | 51.96 | 41.03 |
+| kx1 | + l0c 3 | 47.87 | 37.63 |
+| kx2 | cs4 | 48.78 | 38.21 |
+| kx3 | cs4 + t | 41.46 | 33.17 |
+| kx4 | cs4 + t + nb 8 | **39.51** | 31.86 |
+| kx5 | rc 3.6 cs4 + t | **35.84** | 29.10 |
+| kx11 | rc 3.3 cs4 + t, melt data | 47.14 | 38.27 |
+| kx6 | lmax 2 (K3) rc 3.3 cs4 + t | **31.46** | 25.02 |
+| kx7 | lmax 2 rc 3.6 cs4 + t | 25.70 | 20.88 |
+| kx8 | lmax 2 rc 4.0 cs4 + t | 20.26 | 16.01 |
+| kx9 | lmax 2 rc 4.2 cs4 + t | **17.14** | 13.11 |
+| kx10 | lmax 2 rc 4.7 cs4, melt data | 16.82 | 13.20 |
+| kx12 | water rc 4.5 | 32.76 | 33.08 |
+| kx13 | water rc 4.0 | 36.49 | 37.10 |
+| kx14 | water rc 4.0 + t | 35.11 | 35.50 |
+| kx15 | water rc 3.6 + t | 39.18 | 39.94 |
+| kx16 | water rc 4.5 + t | 32.34 | 32.67 |
+
+Under the 40 bar: SrTiO3 lmax 1 needs cs4 + tail + (nb 8 or rc 3.6); lmax 2 rc 3.3 cs4 + t has margin (31.5). Under
+20: lmax 2 rc 4.2 cs4 + t (17.1). The tail is worth 7 meV/A at lmax 1 rc 3.3 (48.8 -> 41.5); melt data does not
+help the valid set. Water one layer passes 40 down to rc 3.6 + tail (39.2, marginal); rc 4.0 + t 35.1.
+
+cs4 is an engine shape the FP32 lane-per-edge k3 (SB) did not handle (it assumed a species block + one channel);
+SB and the new paired k3 now take C0 channel blocks for S 0. For S 0 the pairing needs no species sort, only each
+receiver's list padded to even length (every edge of a receiver reads the same dG rows).

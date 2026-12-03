@@ -3099,6 +3099,7 @@ static TcB2eFn tc_b2e_pick(int L, int S, int pe, int pd, int asmb, int nw) {
 int g_v16_l2h = 0, g_v16_k3g = 0, g_v16_k3p = 0;  // see loupt_v16_go.cuh
 int g_v16_ch = 0, g_v16_one = 0;  // LOUPT_V16_CH / LOUPT_V16_ONE (bench; see loupt_v16_go.cuh)
 int g_v16_sb = 0;                  // LOUPT_V16_SB (bench, with CH at PD 2)
+int g_v16_pair = 0;                // LOUPT_V16_PAIR (bench, with SB): k3's edge-paired binary16 contraction (OPT & 8192)
 #include "loupt_v16_go.cuh"
 tc::V16Il g_v16_il0 = {nullptr, nullptr, nullptr}, g_v16_il1 = {nullptr, nullptr, nullptr}, g_v16_il2 = {nullptr, nullptr, nullptr};  // bench index lists (bits 24-26)
 #ifdef LOUPT_V16_SPLIT
@@ -4290,6 +4291,11 @@ static int run_bench(const Opts& o) {
                 const char* esb = std::getenv("LOUPT_V16_SB");  // with CH at PD 2: k3's lane-per-edge FP32 backward
                 // the one-layer pass takes it by default (production since round k; LOUPT_V16_SB=0 turns it off)
                 g_v16_sb = esb ? (std::atoi(esb) != 0 ? 1 : 0) : (g_v16_one ? 1 : 0);
+                // LOUPT_V16_PAIR=1 (with SB): list 1 sorted by sender species within each receiver, runs padded to even
+                // length with dead records; k3 contracts dG for two edges a lane in binary16
+                const char* epr = std::getenv("LOUPT_V16_PAIR");
+                g_v16_pair = (g_v16_sb && epr && std::atoi(epr) != 0) ? 1 : 0;
+                if (g_v16_pair) std::printf("v16 edge-paired binary16 k3 contraction (list 1 species-sorted, padded)\n");
                 if (g_v16_one) {
                     std::vector<T> hz;
                     m.p.down(hz, m.ntot);
@@ -4541,7 +4547,7 @@ static int run_bench(const Opts& o) {
             Buf<int> drow1, drow2;
             dvec4.alloc((size_t)m.E);
             tc::k_pack_edges<<<nblk(m.E), 256, 0, m.st>>>(m.E, m.bsnd.p, m.bz.p, m.bvec.p, dvec4.p);
-            const bool sp1 = m.o.rc1 < o.rc - 1e-6, sp2 = m.o.rc2 < o.rc - 1e-6;
+            const bool sp1 = m.o.rc1 < o.rc - 1e-6 || g_v16_pair, sp2 = m.o.rc2 < o.rc - 1e-6;  // the paired list: its own
             int E1 = m.E, E2 = m.E;
             if (sp1 || sp2) {
                 CK(cudaStreamSynchronize(m.st));
@@ -4549,13 +4555,32 @@ static int run_bench(const Opts& o) {
                 std::vector<float4> hvec;
                 m.brow.down(hrow, (size_t)N + 1);
                 dvec4.down(hvec, (size_t)m.E);
-                auto cut = [&](double rcut, Buf<int>& drow, Buf<float4>& dv) {
+                auto cut = [&](double rcut, Buf<int>& drow, Buf<float4>& dv, bool pair = false) {
                     std::vector<int> hr((size_t)N + 1, 0);
                     std::vector<float4> hv;
-                    hv.reserve((size_t)m.E);
+                    hv.reserve((size_t)m.E + (pair ? 8 * (size_t)N : 0));
                     const float rsq = (float)(rcut * rcut);
                     for (int i = 0; i < N; ++i) {
                         hr[i] = (int)hv.size();
+                        if (pair) {  // by sender species (meta & 7), each species' run padded to even length (--l0-cs, no
+                                     // species blocks in G: one run a receiver)
+                            const bool bysp = !o.l0cs;
+                            float4 dead;
+                            dead.x = 1.0f; dead.y = 0.0f; dead.z = 0.0f;
+                            const unsigned ones = 0xffffffffu;
+                            std::memcpy(&dead.w, &ones, 4);
+                            for (unsigned sp = 0; sp < (bysp ? 8u : 1u); ++sp) {
+                                size_t n0 = hv.size();
+                                for (int e = hrow[i]; e < hrow[i + 1]; ++e) {
+                                    const float4 v = hvec[e];
+                                    unsigned meta;
+                                    std::memcpy(&meta, &v.w, 4);
+                                    if ((!bysp || (meta & 7u) == sp) && v.x * v.x + v.y * v.y + v.z * v.z < rsq) hv.push_back(v);
+                                }
+                                if ((hv.size() - n0) & 1) hv.push_back(dead);
+                            }
+                            continue;
+                        }
                         for (int e = hrow[i]; e < hrow[i + 1]; ++e) {
                             const float4 v = hvec[e];
                             if (v.x * v.x + v.y * v.y + v.z * v.z < rsq) hv.push_back(v);
@@ -4565,7 +4590,8 @@ static int run_bench(const Opts& o) {
                     drow.up(hr); dv.up(hv);
                     return (int)hv.size();
                 };
-                if (sp1) E1 = cut(m.o.rc1, drow1, dvec4_1);
+                if (sp1) E1 = cut(std::min(m.o.rc1, o.rc), drow1, dvec4_1, g_v16_pair != 0);
+                if (g_v16_pair) std::printf("v16 paired list 1: %.2f records/atom (dead records included)\n", (double)E1 / N);
                 if (sp2) E2 = cut(m.o.rc2, drow2, dvec4_2);
             }
             const int* p_row1 = sp1 ? drow1.p : m.brow.p;
@@ -4608,6 +4634,7 @@ static int run_bench(const Opts& o) {
                     for (int i = 0; ok && i < N; ++i)
                         for (int e = hrow[i]; ok && e < hrow[i + 1]; ++e) {
                             const float4 v = hvec[e];
+                            if (hbits_u(v.w) == 0xffffffffu) { hil[e] = 0xffffffffu; continue; }  // a dead record (paired list)
                             const unsigned k = hbits_u(v.w) >> 3;
                             // vec = x_i - x_k(image) (build_edges), so the shift is vec - (x_i - x_k)
                             const double sx = v.x - (fr.pos[3 * i] - fr.pos[3 * k]), sy = v.y - (fr.pos[3 * i + 1] - fr.pos[3 * k + 1]),

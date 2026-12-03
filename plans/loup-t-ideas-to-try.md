@@ -1,0 +1,475 @@
+# Loup-T: ideas to try (sorted 3 Dec 2026)
+
+One ranked list of untested ideas for the fast students. Sources: five outside documents screened on 3 Dec (**DR1**
+"new architectures": SplinACE-L0V, Schur-Polar, SoftProj; **DR2** orientation-aware layer 0; **DR3** nine ideas, arrived
+cut off at its Part 2; **DR4** sparse motif tables, metric tables, local relaxation; **DR5** B200 co-design: SolidCast,
+FACTO-STF, HyperSpline, WideTC), one paper read in full with its supplement (**P1** = MTP-GPU, Maslov, Logunov,
+Shapeev, Orekhov, arXiv 2612.03837, 2 Dec 2026: moment tensor potentials on CUDA in LAMMPS / MLIP-3) and **own** =
+derived in the sorting session from the records and the kernel sources.
+Nothing in this file was run by the sorting session: the screens of section 4 are written for the engine / trainer
+session. "E" marks an estimate; warp instructions are "wi".
+
+## 0. Where we are
+
+Bars (owner, 3 Dec): ideally < 20 meV/A, must be < 40; a few meV/A of precision error is fine; MD stability still
+required. Targets: < 1 ns/atom-step B200, <= 5 ns A100. Budget: B200 peak issue 4 x 148 x 1.965 = 1,163 wi/ns; at the
+measured 56-60% issue efficiency (km0: 1,343 wi in 2.01 ns = 668/ns) **< 1 ns means ~670 wi per atom in total**.
+
+Round kx, complete (one layer, --q16 0; SrTiO3 3,000 epochs, water 1,500; valid F meV/A; edges per atom):
+
+| SrTiO3 shape | edges | valid F | | water shape (nb 8, c0 2, K3) | edges | valid F |
+| --- | ---: | ---: | --- | --- | ---: | ---: |
+| lmax 1 rc 3.3, l0c 1 | 12 | 51.96 | | rc 4.5 | 38 | 32.76 |
+| + l0-c 3 / l0-cs 4 | 12 | 47.87 / 48.78 | | rc 4.5 + tail 5.5 | 38 | 32.34 |
+| + cs4 + tail 5.5 | 12 | 41.46 | | rc 4.0 | 27 | 36.49 |
+| + nb 8 | 12 | 39.51 | | rc 4.0 + tail | 27 | 35.11 |
+| lmax 1 rc 3.6 cs4 + tail | 15 | 35.84 | | rc 3.6 + tail | 20 | 39.18 |
+| lmax 2 rc 3.3 / 3.6 cs4 + tail | 12 / 15 | 31.46 / 25.70 | | | | |
+| lmax 2 rc 4.0 / 4.2 cs4 + tail | 20 / 22 | 20.26 / **17.14** | | | | |
+| melt data: lmax 2 rc 4.7 cs4 | 36 | 16.82 (no melt: 12.84) | | | | |
+| melt data: lmax 1 rc 3.3 cs4 + tail | 12 | 47.14 (no melt: 41.46) | | | | |
+
+What this says:
+- SrTiO3 below 20 needs rc >= 4.2 (22 edges) today; at 12-15 edges lmax 2 gives 25-32, lmax 1 36-41.
+- Melt data costs +4.0 (rc 4.7) and +5.7 (lmax 1 rc 3.3): the cheapest shape leaves the 40 bar once melt-trained. MD
+  stability without that tax is worth as much as an architecture lever.
+- Water one layer is inside 40 from rc 3.6 + tail; one layer rc 4.5 (32.76) equals the two-layer 4.2 / 3.2 point: one
+  layer is the main line for water too.
+
+Where the time is (B200, measured unless E):
+- one layer lmax 2 K3 rc 3.3: k1 0.60 + k3 0.64; lmax 1 with layer 0: 0.41 + 0.41; k0 + k0b 0.25 (rc 3.3) to 0.40
+  (rc 4.7); pair tail 0.25. Layer 0 + tail = ~0.5 ns, a third of a 1.5 ns step.
+- census: layer 1 = 27.5 wi/edge + 345 wi/atom. At 12-15 edges the per-atom stage (345 wi = 0.52 ns) is as large as
+  all the edge work: **short cut-offs moved the bottleneck from the edges to the atom stage and the radial sweeps**.
+- today's verdicts of the engine session (do not re-propose): monomial backward on `mma.sync` loses at the narrow shape
+  (sm_100a: 10.0-15.6 wi/edge against the SB chain's 7.1; staging = 6 STS + 6 LDSM + 40 SHFL per 32 edges, or 4x
+  repeated geometry), FP16 SIMT contraction wins (6.0; all FP16 4.7); tensor cores pay only once G widens; tcgen05 on the dense
+  GEMM = `mma.sync` rate; solid harmonics that reproduce today's functions cost more SASS (217-236 against 167).
+- A100: one layer lmax 2 rc 4.6 measured 5.01 ns, so the 17 meV/A shape (rc 4.2, cs4, tail) is ~5 ns (E, to bench):
+  the A100 target is close for SrTiO3. The open goal is the B200 below 1 ns, so sm_100-only features are in scope.
+
+What would have to hold for < 1 ns at < 20 meV/A on the B200 (a budget, not a forecast; all E): 12-15 edges at
+8-10 wi/edge (E1 + E2 + FP16 contraction) = 100-150; atom stage 150-200 (E3); two fused radial sweeps 200-230 (E4);
+total 450-580 wi = 0.7-0.87 ns - with the accuracy of those 12-15 edges brought under 20 by A1 / A3 / A4. The atom
+stage is the least understood term.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 1. Ranked queue
+
+| # | id | idea | kind | first step | pass / kill |
+| ---: | --- | --- | --- | --- | --- |
+| 1 | A2 | density bound instead of melt data | stability, accuracy | screen S-A (existing flags) | ramp survives without melt data at <= +1 meV/A |
+| 2 | A3 | minimal layer 2 at 12-15 edges | accuracy per ns | screen S-B (existing flags) | diet two-layer at rc 3.3 / 3.2 stays < 20 |
+| 3 | A4 | radial-only outer shell on the tail sweeps | accuracy per ns | screen S-C (existing flags) | closes > half of 25.7 -> 17.1 |
+| 4 | A1 | directional layer-0 sender columns | accuracy | trainer code + gradcheck | lmax 2 rc 3.6: 25.7 -> < 20 |
+| 5 | E1 | solid-harmonic basis in r^2 (model change) | speed, per edge | offline census, then trainer flag | forward geometry <= ~45 SASS/edge |
+| 6 | E2 | edge accumulation without `mma.sync` staging: (a) SIMT registers, (b) tcgen05 + TMEM | speed, per edge | census rows; one B200 microbench for (b) | k1 edge part <= ~5 wi/edge |
+| 7 | E3 | atom stage (345 wi) | speed, per atom | phase profile at the short shape; screen S-G | per-atom <= ~200 wi |
+| 8 | E4 | radial sweeps fused (k0b + tail; k0 on the tail list) | speed | engine build, low risk | -0.12 ns or better |
+| 9 | A5 | pair cut-offs for water | speed (edges) | screen S-D (existing flags) | <= 36 at <= 18 edges |
+| 10 | A6 | radial rank 1-3 under the new bars | speed (edges) | screen S-E (existing flags) | <= +3 meV/A at the 17-26 shapes |
+| 11 | A7 | lmax 3 at short rc; Lebedev triples | accuracy (accurate end, metal) | screen S-F; census of the atom stage | -10% or more at rc 3.6 / 4.2 |
+| 12 | A8 | sparse triplet tables as a residual | accuracy per ns | linear residual fit, no kernel | closes > 1/3 of a gap |
+| 13 | D1 | teacher locality profile | design tool | teacher evaluations only | - |
+| 14 | A9 | Hessian / finite-difference distillation | accuracy, free at inference | trainer code | - |
+| 15 | E6 | kernel-variant autotuning at load | speed across GPUs and shapes | engine build on the existing instance table | never slower than today's hand-picked default |
+| 16 | W | whole step: list rebuilds, small cells | real throughput | measure on the B200 | - |
+
+### 1b. Implementing session's assessment and working order (3 Dec, evening)
+
+Checked against today's sources before queuing (the sorting session ran nothing):
+- Every screen flag exists. Corrections: `--q16` is off only with `--q16 -1` (the base lines end in `--q16 0`, and
+  `--q16` refuses `--softnorm 1`); the salt base `sf1` is in `jobs_sf.txt`, not `jobs_hs.txt`; the ramp protocol of
+  rounds kh-kn is 900 -> 5,000 K over 4 ps, 2 blocks x 3 seeds (`.tmp_o/md_ramp/one3.sh`), not 300 -> 5,000 K;
+  `--rc-ang` is refused only with a layer 2 at rc2 = rc (one layer: allowed); `--rc-pair` refuses `--tail-rc` (S-D,
+  S-H have no tail, as written). `km4_..._sn1` in the ramp table is `--rad-prior-sn 1` on a softnorm 0 student: no
+  softnorm 1 student has been ramped, as section 2 says.
+- **Already built (E5)**: the edge-paired FP16 contraction in k3 (OPT 8192, `LOUPT_V16_PAIR=1`) and the factored
+  envelope, checked against the trainer locally (forces rms diff / rms F 1.255e-3 -> 1.329e-3 at c0 1 lmax 2 rc 4.7,
+  3.323e-3 -> 3.365e-3 at cs4 lmax 2 rc 4.2; float4 and index lists, PD 2 and a16). The FP32 lane-per-edge k3 (SB)
+  did not handle the kx winners' cs4 shape (S 0, C0 4: it assumed a species block plus one channel); fixed in the same
+  change. Timing: round q (B200 + A100, `.tmp_o/modal_v16/q.sh`), ready, not launched.
+
+Assessment, idea by idea (only where it changes the plan):
+- **A2 (S-A)** stays first, with a caveat the file did not state: softnorm 1 has **no fast engine** (the V16 fold and
+  `--q16` need softnorm 0), so S-A can only prove the mechanism. A pass leads to the fold-compatible bound (trainer
+  code) before anything can be timed. The ramp needs its own softnorm 0 control at the short shape (kx7 has never
+  been ramped; every ramped no-melt student so far was rc 4.4-5.0).
+- **A3 (S-B)**: the screen is cheap and likely passes (two layers at rc 3.3 / 3.2 gave 13.3-14.1). The speed half is
+  the open part: today's layer 2 is 46 wi/edge + 572 wi/atom, and the 8-10 wi/edge diet needs a new tail-type kernel.
+  Order: screen, then an offline census of that kernel, then build.
+- **A4 (S-C)**: fine as written. The rc 5.5 runs train ~3x slower (about 80 edges an atom in the trainer).
+- **A1**: the most valuable trainer code (it targets the 12-15-edge shapes directly). Starts now, while round ky runs.
+- **Engine order changed**: at 12-15 edges the per-atom stage (345 wi) plus layer 0 (~190) and the tail sweep
+  (~170) are about 60% of the step, and the FP16 contraction already trims k3's edge part. So **E4 (fused radial
+  sweeps) and E3 (atom stage) move ahead of E1 / E2**. E2a's census comes next: lane = atom breaks the 16-atom MMA
+  tile that the dense stage reads G from, so the census must count G's hand-off, not the accumulation alone. E1
+  after E2a, and together with FP16 geometry (an r^2 basis without rsqrt suits binary16). E2b stays one B200
+  microbench. E6 is low-risk infrastructure, done when an A/B shows a GPU-dependent winner again.
+
+Working order (three tracks in parallel):
+
+| track | now | next | then |
+| --- | --- | --- | --- |
+| screens (workstations) | round ky: S-A (4 jobs, incl. kappa 3), S-B (b0-b5), S-C (c0-c6, incl. rc-ang 3.9 / ron-ang 3.4), S-H (5 jobs) | S-A ramps (local GPU, with a kx7 softnorm 0 control); round kz: S-D, S-E, S-F, S-G, S-I | screens for A1's columns on kx4 / kx7 / kx9 / water kx13-15 |
+| trainer code | A1 directional sender columns (dipole first), float64 gradcheck | the fold-compatible bound (if S-A passes) | `r0 > rc` / `--rc-ang` on l >= 2 only (if S-C passes) |
+| engine | round q (paired FP16 k3, cs4 shapes; B200 + A100) | E4 fused k0b + tail sweep (census, then build) | E3 phase profile at the short shape; E2a census; E1 census |
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 2. Accuracy ideas
+
+### A1. Directional layer-0 sender columns (DR1, DR2, DR3 independently; own extension)
+
+Layer 0 sends radial scalars s_j only; `--l0-dip` fed invariants of j's dipole and was neutral. No run has sent j's
+environment relative to the outgoing bond. Why it should matter (DR3): across a 180 degree Ti-O-Ti' bridge a
+transverse displacement of Ti' changes the O-Ti' distance only at second order, so a radial s_O is blind to octahedral
+tilts and the polar mode at first order; in water s_O cannot carry a neighbour molecule's orientation. That is what
+B2-V's vector senders carry (-3.6 meV/A over scalar senders).
+- k0 builds p_j = sum_k rho1_{z_j z_k}(r_jk) r_jk (3 values) and Q_j = sum_k rho2(r_jk) Y_2(u_jk) (5 values).
+- Form (a), scalar edge columns: tau_e = p_j . u_e (odd), q_e = sum_m Q_j[m] Y_2m(u_e) (even), entering G like s_j;
+  either one summed column eta_e = s_j + lambda tau_e + mu q_e (today's layout, C0 unchanged) or separate columns.
+- Form (b), vector columns (own): p_j's three components as plain sender columns, T[lm, n, a] = sum_e Y_lm phi_n p_ja,
+  recoupled on the atom by constant Clebsch-Gordan rows folded into C1: the l = 1 rows give new scalars (divergence)
+  and new l = 2 columns (symmetric traceless u (x) p), the l = 0 row gives transport vectors, the l = 2 rows more
+  vectors; natural parity only (no u x p). A superset of (a) at lmax 2. With sender features on the MMA's N side these
+  columns cost no per-edge arithmetic (three more values in the gathered record), but three more sender adjoints.
+- Reverse: k3 adds lambda b_e Q_j[m] to its Y_2m adjoint (reuses sh_contract) and the tau term; 3 + 5 sender adjoints
+  to j; k0b differentiates p_j / Q_j through j's own edges.
+- Caveat: ideal cubic Ti / Sr sites have p = Q = 0; the signal is distortion and the O sites.
+- Test: trainer code + float64 gradcheck; kx4 / kx6 / kx7 / kx9 and water kx13-kx15 as controls; dipole only,
+  quadrupole only, both; forms (a) and (b).
+- Kill: lmax 2 rc 3.6 not below 20 (from 25.7), lmax 1 rc 3.3 not below 30 (from 39.5), water rc 3.6 not below 34.
+
+### A2. MD stability without melt data: a density bound (own reading of the records; ILMlip via DR5; DR1, DR3, DR4)
+
+The soft norm f_i = (a0 / sigma0)(1 + q_i / (sigma0^2 kappa^2))^(-1/2) bounded layer 1's features as the density
+grows; it went off on 2 Dec (`--softnorm 0`: 8.86 / 9.20 against 9.08 / 9.30, and it enables the C1 fold). The ramp
+labels came after that: the 26 labelled SrTiO3 checkpoints (`hgmn-metanet/md_labels.csv`, all the softnorm 0 K3P3
+family; 133 of 156 blocks blown) and the one-layer rounds kf-kn (km0 recipe, softnorm 0; none survived without melt
+data). The
+FastLR-SK students, which keep the bound, were stable in their 300 / 900 K blocks (never ramped). Without a bound nu2
+grows as coordination^2 and K3 as coordination^3 under compression (phi_n is bounded, the sums are not). The
+metanetwork study points the same way (its section 7.2): the head's gain features (lip1, lip2, W1 norm) anticorrelate
+with the onset and close contacts do not explain the failures - feature growth times gain does. Its proposed
+intervention is a gain penalty; bounding the features is the other half. No ramp has been run with the bound on.
+- Step 0: screen S-A, `--softnorm 1` on train.xyz (no melt frames), then the 300 -> 5,000 K ramp.
+- If it holds, make it fold-compatible (own): a scalar f_i from the l = 0 channels after projection,
+  f_i = (1 + sum_c A0_i[c]^2 / (C kappa^2))^(-1/2), applied as A0 <- f A0, d <- f^2 d, t <- f^3 t: a few multiplies an
+  atom, the fold stays. Alternatives of the same family: per-invariant saturation d / sqrt(1 + beta^2 d^2) after
+  projection (DR3); a core-coordination gate between two heads (DR1, DR3); a residual that is exactly zero in the
+  ordinary regime (DR4 idea 7).
+- Kill: ramp survival below the melt-data students' 18 / 18, or more than +1 meV/A against the no-melt control.
+- Adjacent, from the method family P1 serves (MLIP-3's extrapolation control, P1's refs 19-20; not in P1's kernels):
+  an extrapolation grade per atom. The head is linear in its last weights, E_i = scale <u[z], h_i>, so MaxVol picks an
+  active set A[z] (32 x 32) of training environments and gamma_i = max_j |(h_i A^-1)_j| says how far an atom is outside
+  them (gamma > 1: extrapolating); one 32 x 32 product an atom, on the head's tensor-core tile or every few steps. Uses:
+  a run-time monitor that stops or flags a trajectory before it blows up (stability inside the validated domain plus
+  detection outside it - whether that may stand in for surviving the 5,000 K ramp is the owner's call); the selection
+  rule of the active-learning plan; the switch signal for a gate or an exception residual above.
+
+### A3. Minimal layer 2 at 12-15 edges (DR1 Schur-Polar, DR3 QMP-2H, DR2 narrow B2-VT, DR1 Factor-L2; promoted)
+
+At rc 3.6 one layer gives 25.7 and two layers 8.2-8.9; at rc 3.3 / 3.2 two layers gave 13.3-14.1 against one layer's
+31.5. There are 12-17 meV/A between today's layer 2 and the bar, and layer 2 costs 1.83 ns of a 3.3-3.45 ns step. After
+K3 the layer-2 trims cost little: filters `tl` only 8.13, `tlg` 7.64 (all four 7.48); Cm 8 Cv 2 8.08; H2 16 7.68;
+nbv 2 9.09 against 8.91.
+Correction to the earlier entry: "layer 2 is gather-bound, cutting filters buys 1.6%" was measured on k2h / k2bp
+(Cm 16, H2 32 head on tensor cores, 46 wi/edge + 572 wi/atom). A minimal layer 2 - 2-4 scalars and 2 vectors per
+sender in one 16-byte record, 2-4 tabulated radial functions, a quadratic or 8-wide head - is a register sweep of the
+pair-tail kind, and the tail kernel's 0.25 ns at 56.5 pairs is ~3 wi/pair (at 668 wi/ns), forces included. Estimate
+8-10 wi/edge forward + backward, ~140-170 wi/atom at 12-15 edges (0.2-0.25 ns) against 1,124.
+- Forms, in order of loss of generality: B2-V diet (Cm 4, Cv 2, H2 8, nbv 2, filters `tl`); quadratic field readout
+  E2_i = u_i . d_i - 1/2 psi(d_i^T B_i d_i) with d_i = sum_j T(r_ij) u_j and no layer-2 MLP (Schur-Polar / QMP: the
+  square of the summed field keeps the j1-i-j2 products that B2-P / Q lacked); one shared radial bank (B2-VT, R = 1).
+- Step 0: screen S-B. Then an offline census of a tail-type k2 / k2b for the surviving diet.
+- Kill: the diet at rc 3.3 / 3.2 or 3.6 / 3.2 above 20.
+
+### A4. Radial-only outer shell carried by the tail sweeps (own; DR1 ShellSplit and DR3 MP-Tail are relatives)
+
+`--rc-ang` (l >= 1 only inside a shorter radius) cost 3.5% on water (26.43 against 25.52 with l >= 1 cut at 4.0 of
+rc 4.5, where cutting everything at 4.0 costs 15-17%) and 7% on salt: most of the outer shell's information is in
+l = 0. The pair tail, a linear function of the outer l = 0 sums, already gives -7 at lmax 1 rc 3.3. So: full angular
+edges only in a short inner shell, and beyond it a nonlinear l = 0 channel (species- and s_j-resolved radial sums
+into the head) out to the tail range.
+- Engine: outer pairs are radial-only, so they ride the tail-type sweeps (3 wi/pair class): the forward sums in the k0
+  sweep, the force part in the k0b + tail sweep (E4). Estimate +0.15-0.3 ns for an outer shell to 5.5 A. The yardstick
+  is full edges from rc 3.6 to 4.2: +0.28 ns for 25.7 -> 17.1; the outer shell must beat that per ns.
+- The same sweeps give layer 0 the tail's range (r0 up to 5.5 A) at no extra traversal: senders that know their
+  environment to 5.5 A. The trainer requires r0 <= rc today (needs a layer-0 list of its own; the tail has one).
+- Later: l <= 1 in the outer shell (vector sums sum f(r^2) vec, no sqrt), the cheap form of ShellSplit; with layer-1
+  charges and dipoles on the senders it becomes DR3's multipole tail.
+- Step 0: screen S-C (existing flags; `--bench` has no rc-ang path yet).
+- Kill: (rc 5.5, rc-ang 3.6) not better than ~21.
+
+### A5. Pair cut-offs for water (own)
+
+Two thirds of water's atoms are H, whose physics is mostly intramolecular plus one acceptor; the long range sits on
+O-O. Edges per atom at liquid density (E): rc 4.5 for all pairs 38; (H-H 2.6, O-H 3.6, O-O 4.5) 16; (3.0, 4.0, 4.5)
+21; (2.6, 3.2, 4.5) 14. The per-pair test on SrTiO3 (kp1-kp4, at ~5 A) found nothing, but that system has no such
+asymmetry. `--rc-pair` exists (not together with `--tail-rc`; the engine needs per-pair lists and the scaled radial
+argument). Step 0: screen S-D. Kill: above 36 at <= 18 edges (plain rc 4.0: 36.5 at 27 edges).
+Relative (parked): DR4's molecular graph (O-centred graph, H through smooth OH sums).
+
+### A6. Radial rank 1-3 under the new bars (DR2 N8 layout, DR5 FACTO-STF, DR1 SplinACE's moments)
+
+Measured: `--rad-rank 2` 9.80 against 7.86 (two layers), nb 8 R4 = base. Under 20 / 40 a +25% loss is affordable
+where a shape has slack. FACTO-STF's form: nb radials for l = 0, one learned envelope per (l, species) for l >= 1
+(19-21 components an edge at lmax 3 instead of 64-96). The gain exists only where edge work scales with the
+accumulated components: SIMT accumulation (E2a: 19 instead of 36 FMAs an edge, and the same in the contraction); in the
+MMA layout a true N = 8 tile saves a few percent. Step 0: screen S-E. Kill: more than +3 meV/A at the 17-26 shapes.
+
+### A7. Angular and body order at the accurate end (DR3 Lebedev; records)
+
+- lmax 3 one layer at short rc (screen S-F): L3 rc 4.6 13.48 against L2 rc 4.6 15.3 (-12%); lmax 3 fills the 16 rows
+  of an M = 16 accumulate exactly, so in an MMA / tcgen05 accumulate its rows are free; SIMT accumulation pays 64 / 36.
+- Gaunt triples by exact Lebedev quadrature: a product of three l <= 3 functions has degree <= 9, which the 38-point
+  rule integrates exactly: t_abc = sum_q w_q F_a(n_q) F_b(n_q) F_c(n_q), F = Upsilon P (constant 38 x 16 matrix). All
+  even-parity triples at once, exactly invariant; replaces the costly A2 engine path (+3 ns SrTiO3). lmax 4 (metal)
+  needs the 74-point degree-13 rule. Next: census of the atom stage; float64 check against the Gaunt table.
+  The alternative is a generated contraction graph as in P1 (terms grouped by target, targets scheduled by dependency
+  level across the threads, the reverse pass on the reverse schedule). P1's own profile is the warning: at its high
+  levels the backward pass over the graph is 45-75% of the kernel. The quadrature has no graph to walk.
+- Metal note: its error is 4.1-5.4% of rms F at every temperature; the 49-58 figures average frames up to 2,400 K.
+  Per-temperature errors are needed before judging the metal against the 40 bar.
+
+### A8. Sparse triplet tables as a residual (DR2 proposal 4, DR4 proposal 1, DR1 CoreSplit)
+
+Per motif S_ijk = w(q) w(v) T_{z_i z_j z_k}(q, v, c) on (|a|^2, |b|^2, a.b), decorated by the outer atoms'
+environments A = a0 + b0 (rho_j + rho_k) + c0 rho_j rho_k; supports O-Ti-O and Ti-O-Ti (3.6 motifs an atom on the
+ideal lattice; recount on 600 K and melt frames), H-O-H and H-bond motifs in water. DR4 section 3 has the force,
+virial and tangent equations. As a whole student it keeps less than the one-layer lmax 1 student (40-52), so it is a
+residual on a cheap student. Step 0: linear (UF3-style) pair + triplet fit to the energy / force / virial residual of
+a frozen kx3 or kx4 student. Kill: closes less than a third of the gap to the next richer shape.
+The fit is a normal-equation solve; P1 assembles such a system on the GPU (866 coefficients, 476 configurations, 61-80 s
+of assembly on an H200), and the trainer already links cuBLAS.
+
+### A9. Hessian / finite-difference force distillation (DR2; on the open list)
+
+Force differences on displaced copies of training frames as extra targets; no new analytic path. Low priority
+(capacity-bound systems). Per-atom teacher energies are already in the recipe (`--w-ei`).
+
+### D1. Teacher locality profile (own; a design tool, no student involved)
+
+How far does the teacher's force on an atom reach, and in what form? (a) Hessian rows on one or two frames (finite
+differences of teacher forces) -> the cumulative weight of H_ik by distance shell, split into its central pair part
+(what a pair tail can carry) and the rest; (b) environment swap: keep everything within R of atom i, replace the
+displacements beyond R by another frame's, and read the variance of the teacher's force on i: the floor of any model
+with receptive field R. It tells per system whether 17 meV/A at rc 4.2 is a range limit or a capacity limit, and sets
+rc, r0 and the tail range before training anything.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 3. Engine ideas (census first, as always)
+
+### E1. Solid-harmonic basis in r^2 as a model change (DR5; not the form censused on 3 Dec)
+
+The 3 Dec census re-expressed today's functions (unit Y x phi(r)) with solid harmonics, which needs r^-l radials per l
+and breaks the rank-1 row. DR5's form changes the model's basis instead and keeps the row rank-1:
+G = sum_e R_lm(d_e) phi_n(s_e) z_j with d = vec / rc, s = |d|^2, R_lm the regular solid harmonics (l 1: d; l 2: five
+quadratics; plain polynomials of the vector), phi_n(s) = T_n(t(s)) env(s), t from q = 1 / (1 + alpha s) (one
+reciprocal) or t = 2s - 1, env = (1 - s)^3 or a flat-top smoothstep in s. No rsqrt, no r, no unit vector. The
+backward loses the (dP - l Y u) / r projection: dR_m / dd_a = sum_k (M_a)_mk R_k with constant sparse M (14 nonzeros
+at lmax 2, 35 at lmax 3), so g = (2 / rc^2)(sum_m D_m R_m) vec + (1 / rc) sum (M_a)_mk A_m R_k with
+A_m = sum_n dG[m, n] phi_n, D_m = sum_n dG[m, n] dphi_n / ds.
+Estimate: forward geometry ~35 SASS/edge against 73.5, the backward's tail ~25 FMAs shorter (DR5 claims -30-40% FP
+operations). The l >= 1 radial functions become r^l T_n: a different basis to train, accuracy risk low (DR5 reports
+the rational-r^2 radial fits a crowded O-H shell better than Chebyshev in r; unverified). Check (1 - s)^3 against
+the flat envelope: it is 0.13 at 0.7 rc where today's is 0.35. First step: offline census beside census_h2
+(sm_80 / sm_100a); then a trainer basis flag with float64 gradcheck and the kx7 / kx9 / water controls.
+
+### E2. Edge accumulation without `mma.sync` staging
+
+Today HMMA is 0.5 of 27.5 wi/edge; the rest of the tensor-core path is hi / lo splits, staged rows, ldmatrix and
+fragment assembly. At the narrow shape an edge feeds one species block plus the C0 block: 72 products.
+- **(a) SIMT register accumulation (DR5's core claim; agrees with the monomial census).** Form to census: lane = atom
+  (32 same-species atoms a warp, sorted by edge count; each atom's edges in species runs), the active block's
+  accumulators in registers (36 at lmax 2 / nb 4), FFMA2 on sm_100, flushed once per run. No cross-lane reduction, no
+  splits, G exact in FP32 (the single-half G error disappears), and it runs on sm_80. Estimate: geometry + 36-72
+  FMAs, ~3-4 wi/edge forward against 12.1. Risks: 36 accumulators + geometry is ~70-100 registers (occupancy); lmax 3
+  (64 accumulators) does not fit; liquids need the sort by edge count. Variant: two lanes an atom (one shuffle level).
+  DR5's own layout (16-lane subwarps) needs a 36-value reduction per run, which costs more than it saves.
+  Outside evidence for lane = atom at small per-atom state (P1, table S2): on the level-8 alloy model MTP-Kokkos'
+  thread-per-atom path costs 0.039 us/atom-step against 0.067 for MTP-GPU's block of 128 threads per atom (H200, 128K
+  atoms), and the block layout only wins from level 12-16 up, as the per-atom state and graph grow. The same crossover
+  in our terms: registers per atom for the narrow shape, tensor cores (b) once G is wide.
+- **(b) tcgen05 with TMEM accumulators and static block-sparse operands (own; sm_100 only).** The plan dropped the
+  edge product on tcgen05 because M = 64 / 128 pads each receiver 4-8x. Padding costs only tensor-core time, and the
+  tensor cores are ~50x underused (useful work ~20K MACs an atom; a B200 SM does ~3,900 FP16 MACs a cycle and an
+  atom-ns has 291 SM-cycles).
+  - Forward: 8 receivers x 16 lm rows = M 128; each receiver's 16 edge slots of a pass are its own K slice (K 128:
+    eight f16 instructions, each issued by one thread); the zero pattern is static, written once; empty slots write
+    zeros. ~8.5 SM-cycles of tensor-core time per atom-pass. The edge lanes become stateless: geometry, a few 128-bit
+    stores of their Y and Phi rows, nothing kept; G lives in TMEM (16 columns for 8 atoms), not in registers.
+  - Backward: edges on M (8 atoms x 16 edges = 128, no padding): a lane stores its Phi row and reads its own result
+    row with `tcgen05.ld` (thread t = TMEM lane t). That replaces the staged `mma.sync` form's 6 LDSM + 40 SHFL per 32
+    edges by one or two loads a lane, with no repeated geometry. Estimate 6.0 -> ~4 wi/edge at the narrow shape, and
+    flat in G's width (C0 8, nb 8, lmax 3, A1's columns): the accuracy levers stop costing edge instructions.
+  - Precision: plain FP16 operands (a16 class, now allowed) or `kind::tf32`: FP32 bit patterns stored straight from
+    the lanes, no F2H and no packing (~50 thread instructions an edge in the forward), half the FP16 rate, 10-bit
+    mantissa. With tf32 the D of one product can be the A of the next from TMEM (G -> G C1F -> P / Q) without a
+    register round trip. FACTO reports 7x the FP32 energy noise in NVE for TF32 (DR5): NVE drift check required.
+  - Occupancy is the second half of the case: k1 / k3 hold 96-128 registers and issue at 56-60%; stateless lanes need
+    far fewer. A static census cannot show this; it needs a B200 run.
+  - To verify in the PTX ISA: the A-from-TMEM form and tf32 element layout; MN-major descriptors; DR5 says M = 64
+    runs half the datapath and each warp reads only its own 32 TMEM lanes (consistent with the 128-thread layout).
+  - First steps: a tcgen05 row in `census_mono.cu` (compile only, sm_100a); a B200 microbench of the block-sparse
+    accumulate (8 atoms, K 128) against k1's edge-MMA phase, reading registers, occupancy and issue use.
+  - Caveat: at the narrow shape (a) forward + FP16 contraction backward may already be as cheap. (b)'s case is
+    width at flat cost plus occupancy.
+
+### E3. The atom stage (345 wi = 0.52 ns; half the step at 12-15 edges)
+
+- Profile it at the short one-layer shape with the phase clocks (LOUPT_TC_PROF). At u3r the per-atom phases were 19%
+  of k1 (G out 4.7, dense forward 9.3, head 5.3) and 33% of k3 (Z1b + Xb 11.8, G in 2.3, dense reverse 18.8).
+- Re-screen the width diets (C 8, K2 4, K3 4, H 16; screen S-G). Old verdict: inside the bars but only ~0.6 ns on the
+  A100, because C and H touch 1.2 of 5.0 ns. At a 1.5 ns B200 step with a third of it per atom that is no longer small.
+- With diet widths the head and its reverse are ~1.2K FMAs: census a lane-per-atom FFMA2 head (32 atoms a warp, no
+  staging, FP32) against the tensor-core head.
+- The tile's second warp idles through the dense forward and the head (TW 2). Letting it start the next tile's edges
+  measured +0.7-2.8% once (persistent k1); re-measure after the per-edge cuts, when the dense phase is a larger share.
+- Diet by pruning instead of from scratch: prune a trained student to the diet shape (drop the weakest head inputs,
+  hidden units and projections) and refit, as done for MTPs (P1's refs 26 and 28: optimised contraction graphs,
+  post-training pruning with refitting). Costs one short fine-tune; may keep more accuracy than a diet trained cold.
+- If the atom stage becomes small SIMT work (diet head, E2a), re-open the fused k1 + k3: it lost at 128 registers with
+  the tensor-core stages in between (2.69 against 2.55 ns), but P1's whole kernel is this structure - one pass forms the
+  moments, the atom work follows in the same block, and the second pass reads each neighbour's vector, radial values
+  and derivatives back from shared memory ((4 + 2K) values a neighbour) at 32-56 registers a thread in FP32.
+- With E2b: nu2 as a block-sparse tensor-core Gram (P and Q rows stored once from the row lanes, the sum over m done by
+  the product): the full K2 x K2 Gram per l for ~8 thread instructions a row instead of products plus three shuffle
+  levels; K3 and triples through the Lebedev stage (A7).
+
+### E4. Radial sweeps (k0 0.105-0.14, k0b 0.14-0.18, tail 0.25 ns: a third of the short step)
+
+- One backward sweep: k0b and the tail are both radial force sweeps over nested lists; one kernel over the tail list
+  with force 2 vec (V'(u) + (ds_i + ds_j) w'(u)) and one table stencil for both. Estimate -0.12 to -0.15 ns.
+- k0 on the same list with its radial table in u = r^2 (no sqrt, as k_v16_tail_tab): r0 up to the tail range for
+  ~+0.1 ns (A4).
+- s_j in the position record (open item) so k1's sender gather is one load; with A1, p_j in the same 32 bytes.
+- Ghost-halo pre-shifted positions (DR5) for the index-list kernels (k0, k0b, tail): drops the shift-table load and
+  three adds an edge. k1 / k3 read 16-byte float4 records and gain nothing.
+
+### E5. Already planned by the engine session (kept ahead of the outside ideas)
+
+Plain binary16 on the B200 (-14%); FP16 contraction (6.0, all FP16 4.7 wi/edge); factored envelope; sender features
+on the MMA's N side; k0 / k0b fusion. DR5's "QAT-FP16, two MMAs against static FP16 weights" is `--q16` with PD 2.
+
+Check protocol for every precision item here and in E2b (plain binary16, FP16 contraction, tf32), taken from P1's
+single-precision validation: (1) NVE drift judged against a control, the reference-precision trajectory with the last
+digit of its initial velocities changed, which sets the scale of chaotic variation (P1: the FP32 drift never exceeded
+that control's); (2) the energies of the saved frames re-evaluated at reference precision, so the mode's own energy
+noise neither hides nor fakes a drift; (3) sums over atoms (total energy, virial) kept in FP64. Usage note from the
+same tests: with noisy energies conjugate-gradient relaxation stalls in its line search while FIRE converges, so
+relaxations with binary16 students should be force-driven.
+
+### E6. Kernel-variant autotuning at load (P1)
+
+P1 does not hand-pick its kernel variant: for each potential it times the eligible variants (moment arrays in shared
+or global memory, launch bounds for 6 / 8 resident blocks in FP64 and 12 / 16 in FP32) on the actual system and caches
+the winner per device, block size and potential fingerprint. Our choices of the same kind are hand-tabulated per
+architecture and went the other way more than once: k1 / k3 minimum blocks per lmax and GPU, scalar or float2 force
+atomics per lmax on sm_100, chunked edges (k3 -11% at rc 3.6, +5% at rc 4.3 on the A100), the index list in k0 / k0b
+(on at large N, off for the A100 one-layer shape), persistent warps, silu' recomputation (each +-1-3% and
+GPU-dependent). With one model per system and five GPU types in use the table only grows. The instance table and the
+OPT bits are the selection mechanism already; what is missing is the timed choice at model load.
+Warning from P1's own data: its selection (each candidate timed once, close ones a second time) picked a variant
+20-25% slower in one of five launches for 10 of its 62 single-GPU series on the H200; the largest spread, 39%, is a
+two-GPU A100 series. Time each candidate several times, take the minimum, and keep the hand-picked default unless a
+candidate wins clearly.
+
+### W. Whole step (outside the bench convention; decisive below 1 ns)
+
+- List rebuilds: fast50 measured 42 ns/atom per rebuild on the A100 (~0.35 ns per list entry), about every 12 steps.
+  At that rate a 5.5 A tail list (~80 entries with skin) costs about as much as the whole model on the B200 (E; never
+  measured there). Displacement-triggered rebuilds make the 600 K crystal rebuild-free; the tail list can carry a
+  larger skin and rarer rebuilds since its pairs are cheap. DR5's 0.015-0.03 ns amortised figure is ~10x below our
+  measurement and unverified.
+- P1 times the complete LAMMPS loop and shows why the convention matters: with lists built on the host, list
+  construction is 2-22% of a 100-250 ns step (a 1.0 A skin, the rebuild test every step), i.e. tens of ns per
+  atom-step - an order of magnitude above our whole model. Device-built lists are a precondition, not an option.
+- Confirm that the per-step refresh of the float4 edge vectors is inside the quoted kernel figure.
+- Small cells: at ~300 atoms the kernels need ~0.3 us a step against ~2.5 us per eager launch times 5-6 kernels: CUDA
+  Graph + programmatic dependent launch, one persistent kernel, or batched replicas (DR5). Matters only if small-cell
+  MD speed matters (active-learning MD).
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 4. Ready screens for the testing session (existing flags only; not run)
+
+Bases are the job lines in `.tmp_o/ws_hub/jobs_kx.txt` (kx7 = lmax 2 rc 3.6 cs4 + tail; kx9 = rc 4.2; kx4 = lmax 1
+rc 3.3 cs4 + tail + nb 8; kx12 = water one layer rc 4.5) and `orig_kv.txt` (kq3 = two layers rc 3.6 narrow l0cs 4).
+Flags are appended (later flags win). Species numbers: H 1, O 8, Ti 22, Sr 38.
+
+| screen | question | runs |
+| --- | --- | --- |
+| **S-A** density bound | does the soft norm stop the ramp blow-ups without melt data? | kx10's line on train.xyz and kx7, each with `--softnorm 1` and without `--q16` (it needs softnorm 0); optionally `--kappa 3`; then valid F and the 300 -> 5,000 K ramp (6 runs each, as round kn) against the softnorm 0 controls |
+| **S-B** minimal layer 2 | how small can layer 2 be at 12-15 edges and stay < 20? | kq3 + `--tail-rc 5.5 --q16 0` with: (b0) `--rc 3.3 --rc2 3.2 --r0 3.3`; (b1) b0 `--Cm 4 --Cv 2 --H2 8 --nbv 2`; (b2) b0 `--Cm 2 --Cv 2 --H2 8 --nbv 2`; (b3) b1 `--b2v-terms tl`; (b4) b1 `--lmax 1 --K3 0`; (b5) b1 at `--rc 3.6 --rc2 3.2 --r0 3.6` |
+| **S-C** outer shell | is the range beyond the inner shell mostly l = 0? | kx7 with: (c0) `--nb 8` (control); (c1) `--rc 5.5 --rc2 5.5 --rc-ang 3.6 --r0 3.6 --nb 8 --tail-rc 0`; (c2) c1 `--r0 5.5`; (c3) c1 at `--rc 4.6 --rc2 4.6`; (c4) c1 at `--rc-ang 3.3 --r0 3.3`; (c5) c4 `--lmax 1 --K3 0`. The l >= 1 switch runs from rc-ang - 0.6 to rc-ang: also try `--rc-ang 3.9 --ron-ang 3.4` |
+| **S-D** water pairs | do short H-H / O-H cut-offs keep water inside the bar? | kx12 with `--rc-pair`: (d0) `1-1=2.6,1-8=3.6`; (d1) `1-1=3.0,1-8=4.0`; (d2) `1-1=2.6,1-8=3.2`; (d3) d0 at `--rc 5.0 --rc2 5.0 --r0 5.0` |
+| **S-E** radial rank | what does rank 1-3 cost at the 17-26 shapes? | kx7, kx9 `--rad-rank 2`; kx9 `--rad-rank 1`; kx9 `--nb 8 --rad-rank 3`; kx4 `--rad-rank 3` |
+| **S-F** angular order | is lmax 3 worth its rows at short rc? | kx7 `--lmax 3`; kx9 `--lmax 3`; kx9 `--lmax 3 --k3g 123:8/ppp,233:8/ppq` |
+| **S-G** width diets | what do the diets cost under the new bars? | kx7, kx9 with `--C 8 --K2 4 --K3 4 --H 16`; `--H 16` alone; `--C 8 --K2 4` alone |
+| **S-H** which 3.9 A shell | which pair type carries rc 3.6 -> 4.2? | no-tail controls: kx7, kx9 `--tail-rc 0`; kx9 `--tail-rc 0 --rc-pair` with all pairs at 3.6 except one left at 4.2: Ti-Ti (`8-8=3.6,8-22=3.6,8-38=3.6,22-38=3.6,38-38=3.6`), O-O, Sr-Sr |
+| **S-I** salt | one-layer salt with a short angular shell | sf1's line (`jobs_hs.txt`) `--layer2 none --ron2 0 --rc2 6.5` (control); + `--rc-ang 4.5`; + `--rc-ang 3.8` |
+
+Trainer code needed before a screen: A1 (sender dipole / quadrupole columns); the fold-compatible bound of A2; the
+basis flag of E1; r0 > rc (layer 0 on its own list); `--rc-ang` acting on l >= 2 only (outer l <= 1 shell).
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 5. Parked
+
+- **SoftProj-Net (DR1)**: moments (s, v, Q), invariant edge projections through a 16-wide edge MLP, atom MLP. A new
+  model class; its cost counts 0.47 wi/edge for an edge MLP with 16 SiLUs and their derivatives. Revisit if A1 fails
+  and the metal needs l >= 3 cheaply.
+- **Molecular graph for water (DR4)**: O-centred graph, H through smooth OH sums, explicit intramolecular energy
+  (~13 O-O neighbours against 38 edges an atom). Water only; A1's sender vectors are its ingredient. After A5.
+- **Per-receiver-species shapes (own)**: lmax 1 for Sr (a fifth of the atoms, ~27% of the edges at rc 3.3-3.6), lmax 2
+  for Ti and O; tiles are single-species already. At most ~10-15% of the edge work; needs a trainer mask.
+- **Two scalar hops in layer 0 (own)**: s2_j = sum_k w(r_jk) f(s_k) reaches rc + 2 r0 with radial sweeps only;
+  central-force information only, and scalar sender columns saturate early (l0c 1 -> 3 -> 8: 14.23 -> 11.74 -> 11.68).
+- **2D sender tables F(r^2, s_j) (DR3)**: could ride on A1 as a learned nonlinearity on s_j.
+- **Metric bond tables (DR4)**: one radial-like channel after the sum; less state than the lmax 1 student.
+- **Zero-MLP polynomial bond model (DR3)**: covered by A8's linear residual screen.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 6. Screened out, with the reason
+
+- **Stale bars**: DR1-DR3 argue against 15 / 34 and DR5 against "7.8-14.2"; arguments of the kind "+1 meV/A from a wide
+  layer 2" no longer decide anything.
+- **Bottom-up speed estimates (DR1, DR3, DR4, DR5)**: source-level counts without SASS. DR1 allowed ~5 non-FP wi/edge
+  (measured ~14) and 140 wi/atom (layer 1 alone 345) and put a lmax 2 + K3 + vector-L0 student below the measured
+  0.75 ns of the lmax 1 demo. DR5's "audited roofline" is a model output as well.
+- **Layer 0 off (DR5's SolidCast, FACTO-STF, HyperSpline)**: measured 10.4 -> 38.4 for one layer and 9.0 -> 13.5-15.9
+  for two; HyperSpline without layer 0 fails the 40 bar on SrTiO3. Its 270-300 wi "hidden tax" is real (k0 + k0b =
+  0.25-0.40 ns) and is E4's target, not a reason to drop the cheapest accuracy lever.
+- **DR5's wide layer 2 (C 64, 278 wi/atom)**: today's layer 2 measures 46 wi/edge + 572 wi/atom at Cm 16 / Cv 4;
+  tensor-core layer-2 filters measured slower (k2t +3%, k2bt +58%); 64 sender adjoints an edge have no costed delivery
+  path (3 force atomics cost ~3%; water's c0 2, two dDs atomics an edge, added 0.64 ns to k3 on the A100).
+- **DR5's pure-SIMT atom stage (HyperSpline)**: 15-24K MACs an atom are 240-750 wi alone.
+- **Atom-batched tcgen05 as a rate gain (DR1 idea 4)**: tcgen05 = `mma.sync` rate on the dense GEMM; HMMA is 2-4% of
+  the instructions. (E2b is about staging and registers, not rate.)
+- **"Splines give nb 12 for free" (DR1)**: knot count is not rank; SplinACE has 2 radial functions at l 1, 1 at l 2.
+- **Solid harmonics reproducing today's functions (DR1)**: census 217-236 SASS against 167. (E1 is the other form.)
+- **Shuffle reduce-scatter of G (DR3 FS-SHRS)**: ~135 shuffles + adds per 16 edges for what the edge MMA does at 0.5.
+- **Monomial backward on `mma.sync`**: censused and rejected by the engine session today.
+- **One-pass bilinear layer 2, half lists with atomics, B2-Q, HubNet, per-pair cut-offs on SrTiO3 at ~5 A**: measured
+  before; DR1 idea 7 (BondDual) and DR4 idea 4 fall with them.
+- **Independent local relaxation (DR4)**: the term vanishes at every inversion-symmetric site whatever K is.
+- **Explicit four-body paths, reference-response Hamiltonian (DR4), CountSketch channel mixing (DR3)**: no sparse
+  low-rank support in sight; cannot cover melts; width is neither the cost nor the accuracy limit.
+- **Spline tables for the nb 4-6 basis (DR1)**: DR5 and our census agree they lose; the table stays for the pair tail.
+- **Morton order (DR5)**: measured 9.90 against 9.92. **INT8 Ozaki, FP8 / FP4 (DR5)**: out of scope; DR5 itself rules
+  FP8 / FP4 out. **Basis reuse across steps, grid / FFT descriptors (DR5)**: rejected there and here.
+- **DR2 section 3 and DR5 tables at 36-80 neighbours**: not our shapes (12-22 edges).
+- **The moment tensor model and P1's two headline changes**: nothing to adopt. Radial functions evaluated once per
+  neighbour and forces from a second pass without a stored Jacobian are how k1 / k3 already work (phi once per edge,
+  geometry recomputed in k3). As a model MTP sits far off our front: on its four-component bcc alloy P1 measures
+  56 / 67 / 121 / 790 / 2,820 ns per atom-step at levels 4 / 8 / 16 / 24 / 28 (H200, 128K atoms, FP64, full loop; 49-76
+  in FP32 up to level 16) for force-vector errors of 0.72 / 0.51 / 0.27 / 0.21 / 0.20 eV/A against DFT, with the same
+  diminishing returns as our lmax and triples ladder (level 24 -> 28: -4% error for 3.6x the cost). Level-16 Al and Mo
+  cost 100-250 ns. Our students run at 0.75-3.7 ns (kernels only): P1 is a literature point for the manuscript, and it
+  confirms DR5's quoted 250 ns for MTP-GPU on Al.
+- DR3's Part 2 was not received. Citations and hardware latencies in DR5 were not verified, except the one above.
