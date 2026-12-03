@@ -32,6 +32,9 @@ extern int g_v16_ch, g_v16_one;
 // g_v16_sb (LOUPT_V16_SB=1, with g_v16_ch, PD 2): kt_v16_k3's edges backward one edge a lane in FP32 (OPT & 4096)
 extern int g_v16_sb;
 extern int g_v16_pair;  // LOUPT_V16_PAIR (with g_v16_sb): OPT & 8192, k3's edge-paired binary16 contraction
+// S-G width diets on the one-layer K3 fold (lmax 2, S 0 c0 4 nb 4, prec 0, SB): 1 = H 16; 6 = C 8 K2 4; 15 = C 8 K2 4 K3 4
+// H 16 (OPT | diet << 22); set by the bench from the student's widths
+extern int g_v16_diet;
 extern int g_v16_fuse0;  // LOUPT_V16_FUSE0=1 (E4): k0b runs inside the tail sweep (kt_v16_k0b_tail), not here
 extern tc::V16Il g_v16_il0, g_v16_il1, g_v16_il2;
 // LOUPT_V16_SHELL=1 with --rc-ang (bench; A4): the shell list (rc_ang <= r < rc1) and its rows; k1 / k3 at OPT | 16384
@@ -230,6 +233,13 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                                 if (w.ang_lm0 >= 4) { fn(std::integral_constant<int, 483 | 2048 | 4096 | 16384 | 32768>{}, I2{}, I3{}, I2{}); return; }
                                             }
                                             fn(std::integral_constant<int, 483 | 2048 | 4096 | 16384>{}, I2{}, I3{}, I2{});
+                                        }
+                                    }
+                                    else if (g_v16_diet) {  // S-G width diets (OPT bits 22-25, see kt_v16_k1)
+                                        if constexpr (L == 2 && S == 0 && C0 == 4) {
+                                            if (g_v16_diet == 1) fn(std::integral_constant<int, 6627 | (1 << 22)>{}, I2{}, I3{}, I2{});
+                                            else if (g_v16_diet == 6) fn(std::integral_constant<int, 6627 | (6 << 22)>{}, I2{}, I3{}, I2{});
+                                            else if (g_v16_diet == 15) fn(std::integral_constant<int, 6627 | (15 << 22)>{}, I2{}, I3{}, I2{});
                                         }
                                     }
                                     else fn(I6627{}, I2{}, I3{}, I2{});

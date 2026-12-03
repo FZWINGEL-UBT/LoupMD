@@ -3119,6 +3119,7 @@ int g_v16_ch = 0, g_v16_one = 0;  // LOUPT_V16_CH / LOUPT_V16_ONE (bench; see lo
 int g_v16_sb = 0;                  // LOUPT_V16_SB (bench, with CH at PD 2)
 int g_v16_fuse0 = 0;               // LOUPT_V16_FUSE0=1 (bench, E4): k0b fused into the tail-table sweep (kt_v16_k0b_tail)
 int g_v16_pair = 0;                // LOUPT_V16_PAIR (bench, with SB): k3's edge-paired binary16 contraction (OPT & 8192)
+int g_v16_diet = 0;                // S-G width diets on the one-layer K3 fold (1 H 16, 6 C 8 K2 4, 15 + K3 4 H 16)
 #include "loupt_v16_go.cuh"
 int g_v16_shell = 0, g_v16_shell_es = 0;  // LOUPT_V16_SHELL=1 + --rc-ang (bench, A4): see loupt_v16_go.cuh
 // LOUPT_V16_SHELL_K="U:LPA" (U 2 / 4, LPA 8 / 4): the batched shell sweeps kt_v16_shell_f2 / b2 (0: shell_f / _b(n));
@@ -4285,7 +4286,7 @@ static int run_bench(const Opts& o) {
             CK(cudaEventDestroy(eb[0])); CK(cudaEventDestroy(eb[1]));
         }
 #endif
-    } else if (o.var == 3 && o.C == 16) {
+    } else if (o.var == 3 && (o.C == 16 || o.C == 8)) {  // C 8: the S-G width diets
 #if !defined(LOUPT_F64) && !defined(LOUPT_NO_TC)
         // V16 (loupt_tc_v16.cuh): compressed layer 0 (--l0-c, no dipoles), VT16 layer 1 (C 16, K2 8, H 32), B2-V layer 2
         // (Cm 16, H2 32) on an inner list with the flat-top switch; checked against the trainer on FP16-rounded weights
@@ -4297,11 +4298,28 @@ static int run_bench(const Opts& o) {
         const bool fold_shape = (((m.S == 3 && C0 == 1) || (m.S == 2 && (C0 == 1 || C0 == 2)) || (m.S == 2 && C0 == 0 && o.nb == 8) ||
                                  (m.S == 4 && C0 == 0 && o.nb == 4)) && !o.l0cs) ||
                                 (o.l0cs && (C0 * o.nb == 16 || (C0 == 4 && o.nb == 8)));  // with_cfg's K3 / PD 3 instances (--l0-cs: S 0; c0 4 nb 8: 32 G columns)
-        const bool k3p = m.D.K3 == 8 && (m.D.n3 == 1 || m.D.n3 == 3) && !o.softnorm && fold_shape;
+        // S-G width diets (3 Dec 2026): the one-layer K3 fold at lmax 2, S 0 c0 4 nb 4 (kt_v16_k1 / k3 OPT bits 22-25):
+        // 1 = H 16; 6 = C 8 K2 4; 15 = C 8 K2 4 K3 4 H 16. -1: no V16 widths
+        int diet = -1;
+        {
+            const int K3w = m.D.K3;
+            if (C == 16 && o.K2 == 8 && (K3w == 0 || K3w == 8) && H == 32) diet = 0;
+            else {
+                const char* e1 = std::getenv("LOUPT_V16_ONE");
+                const bool one = e1 && std::atoi(e1) != 0;
+                const bool base = one && o.L == 2 && o.l0cs && C0 == 4 && o.nb == 4 && m.D.n3 == 3 && !o.softnorm && o.k3g.empty();
+                if (base && C == 16 && o.K2 == 8 && K3w == 8 && H == 16) diet = 1;
+                else if (base && C == 8 && o.K2 == 4 && K3w == 8 && H == 32) diet = 6;
+                else if (base && C == 8 && o.K2 == 4 && K3w == 4 && H == 16) diet = 15;
+            }
+        }
+        const bool k3p = (m.D.K3 == 8 || (m.D.K3 == 4 && diet == 15)) && (m.D.n3 == 1 || m.D.n3 == 3) && !o.softnorm && fold_shape;
         const bool k3a = k3p && m.D.n3 == 3;  // + tr(A^3): Wp_2 32 rows (P | Q | R112 | A222)
         const bool k3g2 = o.k3g == "123:8/ppp,233:8/ppq" && k3a && o.L == 3 && o.K2 == 8;  // A2: OPT & 1536
         const bool k3g1 = (o.k3g == "123:8/ppp" && k3a && o.L == 3 && o.K2 == 8) || k3g2;  // OPT & 512 (no new columns)
-        const bool shape_ok = (o.k3g.empty() || k3g1) && (m.D.K3 == 0 || k3p) && !o.pblock && o.K2 == 8 && H == 32 && Cm == 16 && H2 == 32 && o.ron == 0.0 &&
+        g_v16_diet = diet > 0 ? diet : 0;
+        if (diet > 0) std::printf("v16 width diet %d (C %d K2 %d K3 %d H %d): OPT | %d << 22\n", diet, C, o.K2, m.D.K3, H, diet);
+        const bool shape_ok = (o.k3g.empty() || k3g1) && (m.D.K3 == 0 || k3p) && !o.pblock && diet >= 0 && Cm == 16 && H2 == 32 && o.ron == 0.0 &&
                               (C0 > 0 ? !m.D.l0dip : m.D.Fq == 0) && o.hub.empty() && o.b2v_terms == "dtlg";
         TcV16Fn pick4 = shape_ok ? tc_v16_pick(o.L, o.l0cs ? 0 : m.S, C0, Cv, o.nb, nb0, 4, m.D2.nb) : nullptr;
         TcV16Fn pick2 = shape_ok ? tc_v16_pick(o.L, o.l0cs ? 0 : m.S, C0, Cv, o.nb, nb0, 2, m.D2.nb) : nullptr;
@@ -4363,24 +4381,24 @@ static int run_bench(const Opts& o) {
                         tmp.assign((size_t)C * SNc, 0.0f);
                         for (int sn = 0; sn < SNc; ++sn)
                             for (int c = 0; c < C; ++c) tmp[(size_t)c * SNc + sn] = c1[((size_t)zi * SNc + sn) * C + c];
-                        add(tmp.data(), C, SNc, SNc, C, SNP);
+                        add(tmp.data(), C, SNc, SNc, (C + 15) / 16 * 16, SNP);  // C 8: K padded to 16 (zero rows)
                     }
                 }
                 for (int l = 1; l <= o.L; ++l) {
                     const float* wp = hw.data() + m.slots[m.iWp[l]].off;
-                    const int np2 = 16;
+                    const int np2 = 2 * o.K2;  // P | Q (the K3 rows past them are not used off the fold)
                     tmp.assign((size_t)C * np2, 0.0f);
                     for (int k = 0; k < np2; ++k)
                         for (int c = 0; c < C; ++c) tmp[(size_t)c * np2 + k] = wp[(size_t)k * C + c];
-                    P.WpT[l] = add(tmp.data(), C, np2, np2, C, np2);
-                    P.Wp[l] = add(wp, np2, C, C, np2, C);
+                    P.WpT[l] = add(tmp.data(), C, np2, np2, (C + 15) / 16 * 16, (np2 + 7) / 8 * 8);
+                    P.Wp[l] = add(wp, np2, C, C, (np2 + 15) / 16 * 16, C);
                 }
                 {  // the fold (softnorm 0): C1F_l[z] = C1_l[z] Wp_l^T [SNc][16], C1V[z] = C1_1[z] [Wvs^T | Wvr^T] [SNc][2 Cv],
                    // in double from the unrounded weights (hp): FP16 rounding happens once, in the packing. k3p: Wp_1 has
                    // 32 rows (P | Q | P112 | Q112), Wp_2 24 (P | Q | R112); C1FT[l] then K 32 (zero rows past 24)
                     const int nv = 2 * Cv;
                     for (int l = 1; l <= o.L; ++l) {
-                        const int np2 = (k3p && l <= 2) ? (l == 1 || k3a ? 32 : 24) : 16, npk = (np2 + 15) / 16 * 16;  // l 3: P | Q
+                        const int np2 = 2 * o.K2 + ((k3p && l <= 2) ? (l == 1 || k3a ? 2 : 1) * m.D.K3 : 0), npk = (np2 + 15) / 16 * 16;  // l 3: P | Q
                         std::vector<float> f((size_t)SNc * np2), ft((size_t)np2 * SNc);
                         const float* c1 = hp.data() + m.slots[m.iC1[l]].off;
                         const float* wp = hp.data() + m.slots[m.iWp[l]].off;  // [np][C]
@@ -4469,7 +4487,7 @@ static int run_bench(const Opts& o) {
                             wvt[(size_t)c * (2 * Cv) + k] = wvs[(size_t)k * C + c];
                             wvt[(size_t)c * (2 * Cv) + Cv + k] = wvr[(size_t)k * C + c];
                         }
-                    P.WvT = add(wvt.data(), C, 2 * Cv, 2 * Cv, C, 2 * Cv);
+                    P.WvT = add(wvt.data(), C, 2 * Cv, 2 * Cv, (C + 15) / 16 * 16, 2 * Cv);
                     P.Wv = add(wv.data(), 2 * Cv, C, C, 16, C);
                 }
                 {
@@ -6551,13 +6569,13 @@ int main(int argc, char** argv) {
     if (o.train.empty()) die("--train is required");
     if (o.gradcheck) return run_gradcheck(o);
     if (!o.md_init.empty()) return run_md(o);
-    const bool v16b = o.var == 3 && o.C == 16;  // V16 (loupt_tc_v16.cuh): layer-2 flat-top switch, compressed layer 0
+    const bool v16b = o.var == 3 && (o.C == 16 || o.C == 8);  // (C 8: width diets) V16 (loupt_tc_v16.cuh): layer-2 flat-top switch, compressed layer 0
     if (!o.bench.empty() && (o.ron > 0.0 || (o.ron2 > 0.0 && !v16b)))
         die("--bench: the fused engines have no flat-top switch yet (V16: on layer 2 only)");
     if (!o.bench.empty() && o.b2v_terms != "dtlg") die("--bench: the fused engines have no --b2v-terms yet");
     if (!o.bench.empty() && o.rc_ang > 0.0 && !(std::getenv("LOUPT_V16_SHELL") && std::atoi(std::getenv("LOUPT_V16_SHELL")) != 0))
         die("--bench: the fused engines have no --rc-ang yet (V16: LOUPT_V16_SHELL=1, the A4 shell)");
-    if (!o.bench.empty() && o.l0cs && !(o.var == 3 && o.C == 16)) die("--bench: of the fused engines only V16 has --l0-cs");
+    if (!o.bench.empty() && o.l0cs && !v16b) die("--bench: of the fused engines only V16 has --l0-cs");
     if (!o.bench.empty() && o.l0dir) die("--bench: the fused engines have no --l0-dir yet");
     if (!o.bench.empty() && o.l0 && !(v16b && o.l0c >= 1 && !o.l0dip))
         die("--bench: the fused engines have no layer 0 (--l0) yet (V16: --l0-c with --l0-dip 0)");

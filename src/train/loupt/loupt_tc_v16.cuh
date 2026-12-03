@@ -1145,7 +1145,14 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
     const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ Eml, TcB2v16Bufs b, V16Il xl) {
     constexpr int SF = S + C0;
     using Sh = TcShape16<L, SF, NB>;
-    constexpr int NLM = Sh::NLM, DT = Sh::DT, DK = Sh::DK, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS;
+    // OPT bits 22-25 (S-G width diets, 3 Dec 2026; the one-layer K3 fold, lmax 2): 1 << 22 H 16 (the head's 2 n tiles),
+    // 1 << 23 C 8 (l = 0 one n tile), 1 << 24 K2 4 (P | Q in one n tile, the l 1 and l 2 features in one feature tile),
+    // 1 << 25 K3 4 (P112 | Q112 and R112 | A222 in one n tile each, the two three-body features in one tile); a packed
+    // tile's halves meet by a lane shuffle (xor 2: columns 0-3 on t4 0 / 1, 4-7 on t4 2 / 3)
+    constexpr int DW = (OPT >> 22) & 15;
+    constexpr bool DH16 = (DW & 1) != 0, DC8 = (DW & 2) != 0, DK24 = (DW & 4) != 0, DK34 = (DW & 8) != 0;
+    constexpr int NLM = Sh::NLM, DK = Sh::DK, CT = DC8 ? 1 : Sh::CT, DT = DK24 ? CT + 1 : Sh::DT, KSN = Sh::KSN, NTS = Sh::NTS;
+    constexpr int NH = DH16 ? 2 : 4;  // the head's n tiles (H / 8)
     static_assert(TW == 1 || (TW == 2 && NW % 2 == 0), "two warps a tile: NW even");
     static_assert((OPT & 8192) == 0 || (OPT & 2048) != 0, "the edge-paired list 1 (dead records) with the chunked loop only");
     // OPT & 8: persistent warps (grid = the resident blocks; a warp's tiles tile, tile + gridDim.x TPB, ...): the next
@@ -1169,7 +1176,11 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
     // OPT & 1024 (with 512): --k3g 123:8/ppp,233:8/ppq, also sum G(b c d) P2_b P3_c Q3_d (feature tile FG + 1)
     constexpr bool G2 = (OPT & 1024) != 0;
     static_assert(!G2 || G1, "the (2 3 3) triple runs with the (1 2 3) one");
-    constexpr int DTK = DT + (K3P ? 1 : 0) + (K3A ? 1 : 0) + (G1 ? 1 : 0) + (G2 ? 1 : 0), DKK = (DTK + 1) / 2;
+    static_assert(DW == 0 || (FOLD && K3P && K3A && L == 2 && !G1 && (OPT & 16) == 0),  // run one-layer only (the host)
+                  "width diets: the one-layer K3 fold at lmax 2 (--k3-paths 3), silu' stored");
+    static_assert(!DK34 || DK24, "K3 4 packs with K2 4");
+    constexpr int DTK = DT + (DK34 ? 1 : (K3P ? 1 : 0) + (K3A ? 1 : 0)) + (G1 ? 1 : 0) + (G2 ? 1 : 0), DKK = (DTK + 1) / 2;
+    constexpr int XK3A = DK34 ? DT : DT + 1;  // the tr(A^3) feature tile (diets; the K3 p M q tile is DT)
     constexpr int TPB = NW / TW, PTH = v16_tile_h<L, SF, NB, TW>();
     constexpr int SSTR = b2v_send_stride<CV>();
     constexpr unsigned FULL = 0xffffffffu;
@@ -1612,6 +1623,60 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
 #pragma unroll
         for (int lm = 0; lm < NLM; ++lm) {
             const int l = l_of<float>(lm);
+            if constexpr (DK24) {  // width diets (lmax 2, K3 fold): packed P | Q tiles, see DW
+                if (l == 0) {
+                    float A[CT][4];
+                    load_A(lm, A);
+#pragma unroll
+                    for (int j = 0; j < CT; ++j)
+#pragma unroll
+                        for (int e = 0; e < 4; ++e) feat[j][e] = A[j][e];
+                } else if (l == 1) {
+                    const int m = lm - 1;
+                    float P[DK34 ? 2 : 3][4];  // P | Q, then P112 | Q112 (K3 4) or P112, Q112
+                    load_GW(lm, w2.C1F[1], P);
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) {
+                        const float o = __shfl_xor_sync(FULL, P[0][e], 2);
+                        if (t4 < 2) feat[CT][e] += P[0][e] * o;  // the l 1 features: columns 0-3 of the tile
+                        if constexpr (DK34) {
+                            const float o3 = __shfl_xor_sync(FULL, P[1][e], 2);
+                            pk[m][e] = t4 < 2 ? P[1][e] : o3;
+                            qk[m][e] = t4 < 2 ? o3 : P[1][e];
+                        } else {
+                            pk[m][e] = P[1][e];
+                            qk[m][e] = P[DK34 ? 1 : 2][e];
+                        }
+                    }
+                    if (m == 2) k3_smat(pk, qk, sk);  // symmetric in p, q: valid on every lane
+                } else {
+                    const int m = lm - 4;
+                    float P[DK34 ? 2 : 3][4];  // P | Q, then R112 | A222 (K3 4) or R112, A222
+                    load_GW(lm, w2.C1F[2], P);
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) {
+                        const float o = __shfl_xor_sync(FULL, P[0][e], 2);
+                        if (t4 >= 2) feat[CT][e] += P[0][e] * o;  // the l 2 features: columns 4-7
+                        if constexpr (DK34) {
+                            if (t4 < 2) feat[DT][e] += P[1][e] * sk[m][e];  // p M q on columns 0-3 (R112 there)
+                            ak[m][e] = P[1][e];                              // A222 on columns 4-7
+                        } else {
+                            feat[DT][e] += P[1][e] * sk[m][e];
+                            ak[m][e] = P[DK34 ? 1 : 2][e];
+                        }
+                    }
+                    if (m == 4) {
+                        float gk[5][4];
+                        k3_a2g(ak, gk);
+#pragma unroll
+                        for (int mm = 0; mm < 5; ++mm)
+#pragma unroll
+                            for (int e = 0; e < 4; ++e)
+                                if (!DK34 || t4 >= 2) feat[XK3A][e] += ak[mm][e] * gk[mm][e];
+                    }
+                }
+                continue;
+            }
             if constexpr (FOLD) {  // softnorm 0: no norms, P / Q and vr straight from G
                 if (l == 0) {
                     float A[CT][4];
@@ -1812,15 +1877,15 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
     }
 
     // 3. Head 1 (H 32) -> E1, dSilud, dHhh / dHhl; xm = h1 WxT + bx (Cm 16) -> FP16 dSend[0..15]
-    const float* al1 = w.alpha + zt * kH16;
-    const float* u1 = w.u + zt * kH16;
-    float z1[4][4], z1x[4][4];
+    const float* al1 = w.alpha + zt * (8 * NH);
+    const float* u1 = w.u + zt * (8 * NH);
+    float z1[NH][4], z1x[NH][4];
     zero(z1); zero(z1x);
 #pragma unroll
-    for (int ks = 0; ks < DKK; ++ks) {  // W1T: [DKK ks][4 nt] (K3P: rows 40-47 zero; K3A: Din 48)
-        const size_t pb = (size_t)ks * 4 * 32 + lane;
+    for (int ks = 0; ks < DKK; ++ks) {  // W1T: [DKK ks][NH nt] (K3P: rows 40-47 zero; K3A: Din 48)
+        const size_t pb = (size_t)ks * NH * 32 + lane;
 #pragma unroll
-        for (int j = 0; j < 4; ++j) mma_w<PD>(z1[j], z1x[j], xnh[ks], xnl[ks], ldw<PD>(w.W1T, pb + j * 32));
+        for (int j = 0; j < NH; ++j) mma_w<PD>(z1[j], z1x[j], xnh[ks], xnl[ks], ldw<PD>(w.W1T, pb + j * 32));
     }
     fin(z1, z1x);
 
@@ -1828,7 +1893,7 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
     float h1[4][4];
     float* sdDst = b.dSilud + (size_t)tile * 4 * 4 * 32 + lane;
 #pragma unroll
-    for (int j = 0; j < 4; ++j) {
+    for (int j = 0; j < NH; ++j) {
 #pragma unroll
         for (int c = 0; c < 2; ++c) {
             const int h = 8 * j + 2 * t4 + c;
@@ -1923,7 +1988,10 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
     const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ F, TcB2v16Bufs b, V16Il xl) {
     constexpr int SF = S + C0;
     using Sh = TcShape16<L, SF, NB>;
-    constexpr int NLM = Sh::NLM, DT = Sh::DT, CT = Sh::CT, KSN = Sh::KSN, NTS = Sh::NTS, TS = Sh::TS;
+    constexpr int DW = (OPT >> 22) & 15;  // width diets: see kt_v16_k1
+    constexpr bool DH16 = (DW & 1) != 0, DC8 = (DW & 2) != 0, DK24 = (DW & 4) != 0, DK34 = (DW & 8) != 0;
+    constexpr int NLM = Sh::NLM, CT = DC8 ? 1 : Sh::CT, DT = DK24 ? CT + 1 : Sh::DT, KSN = Sh::KSN, NTS = Sh::NTS, TS = Sh::TS;
+    constexpr int NH = DH16 ? 2 : 4, KH = NH / 2;  // the head's n tiles; Z1b's k steps
     static_assert(TW == 1 || (TW == 2 && (OPT & 1) && NW % 2 == 0), "two warps a tile: NW even, G by cp.async");
     constexpr bool FOLD = (OPT & 64) != 0;  // softnorm 0: Wp / Wv folded into C1 (w2.C1F / C1FT, w2.C1V / C1VT)
     constexpr bool K3P = (OPT & 128) != 0;  // with 64: --k3-paths 1, K3 8 (see kt_v16_k1)
@@ -1936,8 +2004,14 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
     constexpr bool G2 = (OPT & 1024) != 0;  // with 512: + 233:8/ppq (see kt_v16_k1)
     static_assert(!G2 || G1, "the (2 3 3) triple runs with the (1 2 3) one");
     constexpr int NADJ = G2 ? 22 : 15;  // b.dAdj rows a tile: P1 / P2 / P3 (15), + Q3 (7)
-    constexpr int DTK = DT + (K3P ? 1 : 0) + (K3A ? 1 : 0) + (G1 ? 1 : 0) + (G2 ? 1 : 0);
-    constexpr int NT2 = K3A ? 4 : 3;  // C1F[2]'s n tiles
+    static_assert(DW == 0 || (FOLD && K3P && K3A && L == 2 && !G1 && (OPT & 16) == 0),  // run one-layer only (the host)
+                  "width diets: the one-layer K3 fold at lmax 2 (--k3-paths 3), silu' stored");
+    static_assert(!DK34 || DK24, "K3 4 packs with K2 4");
+    constexpr int DTK = DT + (DK34 ? 1 : (K3P ? 1 : 0) + (K3A ? 1 : 0)) + (G1 ? 1 : 0) + (G2 ? 1 : 0);
+    constexpr int XK3A = DK34 ? DT : DT + 1;  // diets: the tr(A^3) feature tile (p M q: DT)
+    // C1F[1] / C1F[2]'s n tiles: (P | Q | P112 | Q112), (P | Q | R112 | A222); K2 4: P | Q one tile; K3 4: the pairs too
+    constexpr int NT1 = DK34 ? 2 : (DK24 ? 3 : 4);
+    constexpr int NT2 = DK34 ? 2 : (DK24 ? (K3A ? 3 : 2) : (K3A ? 4 : 3));
     constexpr int TPB = NW / TW, PTH = v16_tile_h<L, SF, NB, TW>();
     constexpr int SSTR = b2v_send_stride<CV>();
     constexpr unsigned FULL = 0xffffffffu;
@@ -2130,16 +2204,16 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
         } else {
             const float* sdSrc = b.dSilud + (size_t)tile * 4 * 4 * 32 + lane;
 #pragma unroll
-            for (int j = 0; j < 4; ++j)
+            for (int j = 0; j < NH; ++j)
 #pragma unroll
                 for (int e = 0; e < 4; ++e) sd[j][e] = sdSrc[(j * 4 + e) * 32];
         }
         float hb[4][4], hbx[4][4];
         zero(hb); zero(hbx);
         if constexpr (ONE) {  // one layer: dE/dh1 = scale u1 (kt_v16_k1's Eml)
-            const float* u1 = w.u + zt * kH16;
+            const float* u1 = w.u + zt * (8 * NH);
 #pragma unroll
-            for (int j = 0; j < 4; ++j) {
+            for (int j = 0; j < NH; ++j) {
                 const float ua = w.scale * __ldg(u1 + 8 * j + 2 * t4), ub = w.scale * __ldg(u1 + 8 * j + 2 * t4 + 1);
                 hb[j][0] = ua * sd[j][0]; hb[j][1] = ub * sd[j][1]; hb[j][2] = ua * sd[j][2]; hb[j][3] = ub * sd[j][3];
             }
@@ -2157,11 +2231,11 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
         frag<PD>(hb[2], hb[3], zbh[1], zbl[1]);
     }
 
-    // 2. Xb = Z1b W1 (DT 4 tiles; 5 with K3P)
+    // 2. Xb = Z1b W1 (DT 4 tiles; 5 with K3P; H 16: one k step)
     float xb[DTK][4], xbx[DTK][4];
     zero(xb); zero(xbx);
 #pragma unroll
-    for (int ks = 0; ks < 2; ++ks) {
+    for (int ks = 0; ks < KH; ++ks) {
         const size_t pb = (size_t)ks * DTK * 32 + lane;
 #pragma unroll
         for (int j = 0; j < DTK; ++j) mma_w<PD>(xb[j], xbx[j], zbh[ks], zbl[ks], ldw<PD>(w.W1, pb + j * 32));
@@ -2323,7 +2397,62 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
         float pbk[3][4], qbk[3][4], rbk[5][4], abk[5][4];  // abk: K3A's a222 adjoints (l 2 warp)
         // G1: the triple's bars of P1 / P2 / P3 (lm rows 1-15) go to b.dAdj in the pre-pass and are read back by row
         float* adj = b.dAdj + (size_t)tile * NADJ * 4 * 32 + lane;  // G2: rows 15-21 Q3's bars
-        if constexpr (K3P) {
+        if constexpr (K3P && DK24) {  // width diets: every warp forms all the bars (packed tiles, see kt_v16_k1)
+            float pk[3][4], qk[3][4], rk[5][4], ak[5][4];
+#pragma unroll
+            for (int m = 0; m < 3; ++m) {
+                if constexpr (DK34) {  // P112 | Q112 in tile 1
+                    float R[1][4];
+                    load_GWt(1 + m, w2.C1F[1], NT1, 1, R);
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) {
+                        const float o = __shfl_xor_sync(FULL, R[0][e], 2);
+                        pk[m][e] = t4 < 2 ? R[0][e] : o;
+                        qk[m][e] = t4 < 2 ? o : R[0][e];
+                    }
+                } else {
+                    float R[2][4];
+                    load_GWt(1 + m, w2.C1F[1], NT1, 1, R);
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) { pk[m][e] = R[0][e]; qk[m][e] = R[1][e]; }
+                }
+            }
+#pragma unroll
+            for (int m = 0; m < 5; ++m) {
+                float R[DK34 ? 1 : 2][4];
+                load_GWt(4 + m, w2.C1F[2], NT2, 1, R);
+#pragma unroll
+                for (int e = 0; e < 4; ++e) { rk[m][e] = R[0][e]; ak[m][e] = R[DK34 ? 0 : 1][e]; }
+            }
+            float sk[5][4], gk[5][4];
+            k3_smat(pk, qk, sk);
+            k3_a2g(ak, gk);
+#pragma unroll
+            for (int m = 0; m < 5; ++m)
+#pragma unroll
+                for (int e = 0; e < 4; ++e) {
+                    rbk[m][e] = xb[DT][e] * sk[m][e];               // K3 4: valid on t4 0 / 1 (columns 0-3)
+                    abk[m][e] = 3.0f * xb[XK3A][e] * gk[m][e];      // K3 4: valid on t4 2 / 3
+                }
+            if constexpr (DK34) {  // p112b / q112b need r112 and p M q's bar of the lane's column k: lanes t4 2 / 3 take them
+                                   // from their partner
+                float rr[5][4], xx[4];
+#pragma unroll
+                for (int e = 0; e < 4; ++e) {
+                    const float xo = __shfl_xor_sync(FULL, xb[DT][e], 2);
+                    xx[e] = t4 < 2 ? xb[DT][e] : xo;
+#pragma unroll
+                    for (int m = 0; m < 5; ++m) {
+                        const float ro = __shfl_xor_sync(FULL, rk[m][e], 2);
+                        rr[m][e] = t4 < 2 ? rk[m][e] : ro;
+                    }
+                }
+                k3_mvec(rr, xx, pk, qk, pbk, qbk);
+            } else {
+                k3_mvec(rk, xb[DT], pk, qk, pbk, qbk);
+            }
+            if constexpr (TW == 2) tbar();
+        } else if constexpr (K3P) {
             float pk[3][4], qk[3][4];
 #pragma unroll
             for (int m = 0; m < 3; ++m) {
@@ -2437,9 +2566,41 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
                 const size_t pbT = (size_t)(zt * NTS) * 32 + lane;
                 uint32_t ah[4], al[4];
                 if (l == 0) {
+                    // C 8: C1T[0]'s rows 8-15 are zero (the host pads K to 16), so xb[1] (the next tile) adds nothing
                     frag<PD>(xb[0], xb[1], ah, al);
 #pragma unroll
                     for (int j = 0; j < NTS; ++j) mma_w<PD>(gb[j], gbx[j], ah, al, ldw<PD>(w.C1T[0], pbT + j * 32));
+                } else if constexpr (DK24) {
+                    // width diets: P | Q one tile; dG = (Pb | Qb | the K3 bars) C1FT[l], K = 16 (K3 4) or 24 (K3 8, 2 k steps)
+                    float PQ[1][4];
+                    load_GWt(lm, w2.C1F[l], l == 1 ? NT1 : NT2, 0, PQ);
+                    const bool own = (l == 1) == (t4 < 2);  // this lane's tile-CT column is the row's own l
+                    const int m1 = l == 1 ? lm - 1 : 0, m2 = l == 2 ? lm - 4 : 0;
+                    float pqb[4], k0[4], k1[4];
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) {
+                        const float o = __shfl_xor_sync(FULL, PQ[0][e], 2);   // Q on t4 0 / 1, P on t4 2 / 3
+                        const float xo = __shfl_xor_sync(FULL, xb[CT][e], 2);
+                        pqb[e] = (own ? xb[CT][e] : xo) * o;                 // Pb = x Q, Qb = x P
+                        if constexpr (DK34) {
+                            k0[e] = l == 1 ? (t4 < 2 ? pbk[m1][e] : qbk[m1][e]) : (t4 < 2 ? rbk[m2][e] : abk[m2][e]);
+                            k1[e] = 0.0f;
+                        } else {
+                            k0[e] = l == 1 ? pbk[m1][e] : rbk[m2][e];
+                            k1[e] = l == 1 ? qbk[m1][e] : abk[m2][e];
+                        }
+                    }
+                    constexpr int KS3 = DK34 ? 1 : 2;  // C1FT[l]: [S][KS3 ks][NTS][32]
+                    const size_t pb0 = (size_t)(zt * KS3 * NTS) * 32 + lane;
+                    frag<PD>(pqb, k0, ah, al);
+#pragma unroll
+                    for (int j = 0; j < NTS; ++j) mma_w<PD>(gb[j], gbx[j], ah, al, ldw<PD>(w2.C1FT[l], pb0 + j * 32));
+                    if constexpr (!DK34) {
+                        float zz[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        frag<PD>(k1, zz, ah, al);
+#pragma unroll
+                        for (int j = 0; j < NTS; ++j) mma_w<PD>(gb[j], gbx[j], ah, al, ldw<PD>(w2.C1FT[l], pb0 + (NTS + j) * 32));
+                    }
                 } else {
                     float P[2][4], pqb[2][4];
                     if constexpr (K3P) load_GWt(lm, w2.C1F[l], l == 1 ? 4 : (l == 2 ? NT2 : 2), 0, P);
