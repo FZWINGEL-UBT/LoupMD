@@ -117,6 +117,7 @@ struct Opts {
     double rc_ang = 0.0, ron_ang = -1.0;  // --rc-ang / --ron-ang: layer 1's l >= 1 harmonics off from ron_ang to rc_ang (0: off)
     std::string b2v_terms = "dtlg";  // --b2v-terms: B2-V filters kept (d Wvd, t Wvt, l Wvl, g Wvg); others frozen at 0
     int l0 = 0, l0dip = 1, l0c = 0;  // --l0 nb0 (MicroHop-L layer 0: linear sender features inside --r0; 0 off), --l0-dip
+    int l0dir = 0;  // --l0-dir 1: + directional sender columns tau_e = p_j . u_e (A1, 3 Dec 2026)
     int l0cs = 0;  // --l0-cs 1: --l0-c also mixes the sender-species one-hot columns (no per-species blocks: C1 sees c0 nb columns)
     double r0 = 3.1;  // --l0-c c0: the layer-0 features compressed to c0 learned columns (0: off)
     std::string hub;  // --hub Z,Z: HubNet, only these species carry energy and send layer-2 features (B2-V)
@@ -778,6 +779,7 @@ struct Model {
     Buf<T> F, vir_a, dF, enode, bar_en, swdot, al, be, g_e, Eg, Vg, dV, eps;
     Buf<T> gs_sum, gs_cnt, gs_grad, dnet, dtrq;
     Buf<T> feat, featd, fbar;  // MicroHop-L layer 0: w_j, its tangent, d L / d w_j
+    Buf<T> pdir, pdird, pbar;  // --l0-dir: p_j [Fd][3], its tangent, d L / d p_j
     Buf<T> Gc, Gdc, dGf, dGc2;  // --l0-c: compressed G and Gd, the full adjoint, both halves' compressed adjoint
     Buf<T> Gr, Gdr, dGr, dGr2;  // --rad-rank: projected G and Gd, the primal adjoint, both halves' adjoint
     int iWr = -1;
@@ -891,18 +893,21 @@ struct Model {
         D.var = o.var; D.Cm = o.Cm; D.Cv = o.Cv; D.nb2 = o.nb2; D.H2 = o.H2; D.C2 = o.C2; D.K2e = o.K2e;
         D.nb0 = o.l0; D.l0dip = o.l0 ? (o.l0dip ? 1 : 0) : 0;
         D.Fq = o.l0 ? S * o.l0 + (D.l0dip ? S * (S + 1) / 2 : 0) : 0;
-        D.F = S + D.Fq;
+        if (o.l0dir && !o.l0) die("--l0-dir needs --l0");
+        if (o.l0dir < 0 || o.l0dir > 1) die("--l0-dir takes 0 or 1 (dipole columns)");
+        D.Fd = o.l0dir ? S * o.l0 : 0;
+        D.F = S + D.Fq + D.Fd;
         if (o.l0c && !o.l0) die("--l0-c needs --l0");
         if (o.l0cs && !o.l0c) die("--l0-cs needs --l0-c");
-        if (o.l0c < 0 || (o.l0 && o.l0c >= (o.l0cs ? D.F : D.Fq))) die("--l0-c takes 1 .. (compressed input columns - 1)");
+        if (o.l0c < 0 || (o.l0 && o.l0c >= (o.l0cs ? D.F : D.Fq + D.Fd))) die("--l0-c takes 1 .. (compressed input columns - 1)");
         D.c0 = o.l0 ? o.l0c : 0;
         D.Sp = (D.c0 && o.l0cs) ? 0 : S;  // columns passed through uncompressed (the species one-hot unless --l0-cs)
         D.Fw = D.F - D.Sp;                 // columns Wl0 mixes (Fq, or S + Fq with --l0-cs)
         D.Fc = D.c0 ? D.Sp + D.c0 : D.F;
         if (D.c0) std::printf("layer 0 compressed (--l0-c%s): %d columns -> %d learned columns; C1 sees %d columns a species block\n",
                               o.l0cs ? ", species too" : "", D.Fw, D.c0, D.Fc * o.nb);
-        if (o.l0) std::printf("layer 0 (MicroHop-L): nb0 %d r0 %.3f dipoles %d -> %d sender columns (%d species + %d features)\n",
-                              o.l0, o.r0, D.l0dip, D.F, S, D.Fq);
+        if (o.l0) std::printf("layer 0 (MicroHop-L): nb0 %d r0 %.3f dipoles %d -> %d sender columns (%d species + %d features + %d directional)\n",
+                              o.l0, o.r0, D.l0dip, D.F, S, D.Fq, D.Fd);
         D.D2f = (o.var == 1) ? o.Cm
               : (o.var == 2 ? o.C2 + o.L * o.K2e
               : (o.var == 3 ? o.Cm + 6 * o.Cv
@@ -1252,6 +1257,7 @@ struct Model {
             Gr.alloc(gszr); Gdr.alloc(gszr); dGr.alloc(gszr); dGr2.alloc(2 * gszr);
         }
         if (D.Fq) { feat.alloc((size_t)N * D.Fq); featd.alloc((size_t)N * D.Fq); fbar.alloc((size_t)N * D.Fq); }
+        if (D.Fd) { pdir.alloc((size_t)N * D.Fd * 3); pdird.alloc((size_t)N * D.Fd * 3); pbar.alloc((size_t)N * D.Fd * 3); }
         X.alloc(n2 * D.Din); Xn.alloc(n2 * D.Din); Xb.alloc(n2 * D.Din); Xnb.alloc(n2 * D.Din);
         Z1.alloc(n2 * o.H); Hh.alloc(n2 * o.H); Hb.alloc(n2 * o.H); Z1b.alloc(n2 * o.H); Eml.alloc(n2);
         if (o.var >= 1) {
@@ -1354,19 +1360,19 @@ struct Model {
         }
         if (D.Fq)
             k_l0_feat<T><<<nblk(N, 128), 128, 0, st>>>(N, D, (T)o.r0, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, 0, nullptr, nullptr,
-                                                       nullptr, feat.p, nullptr);
+                                                       nullptr, feat.p, nullptr, pdir.p, nullptr);
     }
     // layer 1's G (mode 0) or its tangent Gd (mode 1, along dF / eps) of the batch in the buffers
     void edge_G(int mode, T* out) {
         if (D.Fq) {
             k_l0_feat<T><<<nblk(N, 128), 128, 0, st>>>(N, D, (T)o.r0, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, mode,
                                                        mode ? dF.p : nullptr, mode ? eps.p : nullptr, mode ? bafr.p : nullptr,
-                                                       feat.p, mode ? featd.p : nullptr);
+                                                       feat.p, mode ? featd.p : nullptr, pdir.p, mode ? pdird.p : nullptr);
             if (mode)
-                run_edge_Gf<T, 1>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, dF.p, eps.p, bafr.p, feat.p, featd.p, out, st);
+                run_edge_Gf<T, 1>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, dF.p, eps.p, bafr.p, feat.p, featd.p, out, st, pdir.p, pdird.p);
             else
                 run_edge_Gf<T, 0>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, nullptr, nullptr, nullptr, feat.p, nullptr,
-                                  out, st);
+                                  out, st, pdir.p, nullptr);
         } else if (mode) {
             run_edge_G<T, 1>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, dF.p, eps.p, bafr.p, out, st);
         } else {
@@ -1808,10 +1814,11 @@ struct Model {
             k_l0_expand<T><<<nblk((long)N * D.nlm * D.F * o.nb), 256, 0, st>>>((long)N * D.nlm, D, par(iWl0), dG.p, dGf.p);
         if (D.Fq) {
             fbar.zero((size_t)N * D.Fq, st);
+            if (D.Fd) pbar.zero((size_t)N * D.Fd * 3, st);
             k_edge_force1f<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bz.p, bvec.p,
                                                             D.c0 ? dGf.p : dG.p, feat.p,
-                                                            g_e.p, fbar.p);
-            k_l0_force<T><<<nblk(N, 128), 128, 0, st>>>(N, D, (T)o.r0, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, fbar.p, g_e.p);
+                                                            g_e.p, fbar.p, pdir.p, pbar.p);
+            k_l0_force<T><<<nblk(N, 128), 128, 0, st>>>(N, D, (T)o.r0, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, fbar.p, g_e.p, pbar.p);
         } else {
             k_edge_force1<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bz.p, bvec.p, dG.p, g_e.p);
         }
@@ -2311,6 +2318,7 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--l0-dip") o.l0dip = std::atoi(need(i));
         else if (a == "--l0-c") o.l0c = std::atoi(need(i));
         else if (a == "--l0-cs") o.l0cs = std::atoi(need(i));
+        else if (a == "--l0-dir") o.l0dir = std::atoi(need(i));
         else if (a == "--hub") o.hub = need(i);
         else if (a == "--hub-mode") o.hub_mode = std::atoi(need(i));
         else if (a == "--warp") o.warp = std::atof(need(i));
@@ -3099,6 +3107,7 @@ static TcB2eFn tc_b2e_pick(int L, int S, int pe, int pd, int asmb, int nw) {
 int g_v16_l2h = 0, g_v16_k3g = 0, g_v16_k3p = 0;  // see loupt_v16_go.cuh
 int g_v16_ch = 0, g_v16_one = 0;  // LOUPT_V16_CH / LOUPT_V16_ONE (bench; see loupt_v16_go.cuh)
 int g_v16_sb = 0;                  // LOUPT_V16_SB (bench, with CH at PD 2)
+int g_v16_fuse0 = 0;               // LOUPT_V16_FUSE0=1 (bench, E4): k0b fused into the tail-table sweep (kt_v16_k0b_tail)
 int g_v16_pair = 0;                // LOUPT_V16_PAIR (bench, with SB): k3's edge-paired binary16 contraction (OPT & 8192)
 #include "loupt_v16_go.cuh"
 tc::V16Il g_v16_il0 = {nullptr, nullptr, nullptr}, g_v16_il1 = {nullptr, nullptr, nullptr}, g_v16_il2 = {nullptr, nullptr, nullptr};  // bench index lists (bits 24-26)
@@ -4714,6 +4723,18 @@ static int run_bench(const Opts& o) {
                         dtab.up(ht4);
                     }
                     if (tail_on) { dtrow.up(htrow); dtil.up(ht); std::printf("v16 tail: rt %.2f, K %d, %.1f pairs/atom (full list, 4 B each)\n", o.tail_rc, o.tail_k, tail_epa); }
+                    g_v16_fuse0 = 0;
+                    if (const char* ef = std::getenv("LOUPT_V16_FUSE0"); ef && std::atoi(ef) != 0) {
+                        // E4: k0b inside the tail-table sweep; its list (the full list at rt) must hold every edge inside r0
+                        if (!tail_on || tail_cheb || C0 <= 0 || nb0 != 3 || !(C0 == 1 || C0 == 2 || C0 == 4) || !(o.r0 < o.tail_rc)) {
+                            std::fprintf(stderr, "LOUPT_V16_FUSE0: needs the tail table (--tail-rc, not LOUPT_V16_TAIL_CHEB), layer 0 with "
+                                                 "c0 1 / 2 / 4 and nb0 3, and r0 < tail rc (tail %d, c0 %d, nb0 %d, r0 %.2f)\n",
+                                         (int)tail_on, C0, nb0, o.r0);
+                            std::exit(1);
+                        }
+                        g_v16_fuse0 = 1;
+                        std::printf("v16 E4: k0b fused into the tail sweep (LOUPT_V16_FUSE0)\n");
+                    }
                     std::printf("v16 index lists: 4 B an edge, %zu shifts, worst rebuilt-vector error %.2e A\n", nsh, worst);
                 } else {
                     std::printf("v16 index lists: refused (atom order or more than 32 shifts); bits 24-26 run the float4 lists\n");
@@ -4764,9 +4785,20 @@ static int run_bench(const Opts& o) {
                             tile_b * ntile / N, ntile, atom_b, list_b / N, (double)m.E / N, sp1 ? (double)E1 / N : 0.0,
                             sp2 ? (double)E2 / N : 0.0, tot / N, tot / N * 1e6 / 1e9);
             }
+            const tc::TcW2v16* fuse_w = nullptr;  // E4: the variant's weights (W0s, r0, warp) for kt_v16_k0b_tail
             auto assemble_in = [&]() {  // ZBL switch edges; --tail-rc: the pair tail (timed with them, "zbl")
                 if (m.Ez) tc::k_zsw_atomic<<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bsnd.p, m.bdsw.p, m.Eml.p, m.F.p);
-                if (tail_on && tail_cheb)
+                if (tail_on && g_v16_fuse0) {  // E4: the tail + layer 0's forces in one sweep (k0b skipped in the engine)
+                    const float rt2 = (float)(o.tail_rc * o.tail_rc), idu = (float)(tail_ni / (o.tail_rc * o.tail_rc));
+                    auto go = [&](auto kern) {
+                        kern<<<(N + 31) / 32, 256, 0, m.st>>>(N, *fuse_w, dtrow.p, dtil.p, dpos4.p, dsh4.p, dtab.p, m.S, tail_ni, rt2, idu,
+                                                              bDs.p, m.et.p, m.F.p);
+                    };
+                    if (C0 == 4) go(tc::kt_v16_k0b_tail<4, 3>);
+                    else if (C0 == 2) go(tc::kt_v16_k0b_tail<2, 3>);
+                    else go(tc::kt_v16_k0b_tail<1, 3>);
+                }
+                else if (tail_on && tail_cheb)
                     k_v16_tail<T><<<(int)(((long)N * 8 + 255) / 256), 256, 0, m.st>>>(N, dtrow.p, dtil.p, dpos4.p, dsh4.p, m.par(m.iWt), m.S,
                                                                                     o.tail_k, (float)o.tail_rc, (float)o.tail_amp, m.et.p, m.F.p);
                 else if (tail_on) {  // default: the table (LOUPT_V16_TAIL_CHEB=1: the Chebyshev form), LOUPT_V16_TAIL_LPA lanes an atom
@@ -4847,6 +4879,7 @@ static int run_bench(const Opts& o) {
                     continue;
                 }
                 const tc::TcW2v16 tw = (hv & 1048576) ? weights(false, true) : weights(true);
+                fuse_w = &tw;
                 auto tl = [&](bool rec) {
                     CK(cudaMemcpyAsync(m.F.p, m.bFz.p, 3 * (size_t)N * sizeof(T), cudaMemcpyDeviceToDevice, m.st));
                     fn(N, ntile, dta.p, dtz.p, tw, p_row1, p_vec4_1, p_row2, p_vec4_2, m.brow.p, dvec4.p, m.bz.p, m.bsw.p, m.Eml.p, bufs,
@@ -6426,6 +6459,7 @@ int main(int argc, char** argv) {
     if (!o.bench.empty() && o.b2v_terms != "dtlg") die("--bench: the fused engines have no --b2v-terms yet");
     if (!o.bench.empty() && o.rc_ang > 0.0) die("--bench: the fused engines have no --rc-ang yet");
     if (!o.bench.empty() && o.l0cs && !(o.var == 3 && o.C == 16)) die("--bench: of the fused engines only V16 has --l0-cs");
+    if (!o.bench.empty() && o.l0dir) die("--bench: the fused engines have no --l0-dir yet");
     if (!o.bench.empty() && o.l0 && !(v16b && o.l0c >= 1 && !o.l0dip))
         die("--bench: the fused engines have no layer 0 (--l0) yet (V16: --l0-c with --l0-dip 0)");
     if (!o.bench.empty() && !o.hub.empty()) die("--bench: the fused engines have no HubNet (--hub) yet");

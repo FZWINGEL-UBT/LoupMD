@@ -612,3 +612,22 @@ Bottom line (FSR 11, 13, round k/m): no measured point inside the SrTiO3 bar is 
 15.30, just outside) or under ~2.4 ns on the B200; water's cheapest in-bar point is 8.73 (A100) / ~4.2 (B200); salt
 and metal sit at 10.9-13 ns on the A100. Sub-1 ns on the B200 exists only for the 132 meV/A demo. The accuracy axis has
 large slack on SrTiO3 (5-8 meV/A available vs bar 15) but the cost axis is 2-5x from the targets.
+
+## 7. After the digest (3 Dec evening; implementing session)
+
+- **Round q** (Modal B200 + A100, cs4 one-layer + tail 5.5): today's base step times; ns/atom-step:
+
+  | shape | B200 | A100 |
+  | --- | ---: | ---: |
+  | lmax 1 rc 3.3 | 1.36 | 3.19 |
+  | lmax 1 rc 3.6 | 1.48 | 3.61 |
+  | lmax 2 rc 3.3 | 1.73 (a16 1.47) | 3.82 (a16 3.49) |
+  | lmax 2 rc 4.2 | 2.30 (a16 2.00) | 5.31 (a16 4.85) |
+
+  The kx5 shape (lmax 1 rc 3.6, 35.8 meV/A) is the first SrTiO3 student under 5 ns on the A100 inside a bar (the 40
+  bar of 3 Dec). The edge-paired FP16 k3 (E5) lost everywhere (k3 +8-48%): rejected.
+- **Round ky S-A** (softnorm 1 = density bound, no melt data): accuracy unchanged at rc 3.6 (25.67 / 25.55 kappa 3 vs
+  25.70); ramps pending. **S-B**: two layers at rc 3.3 / 3.2 + tail 11.32 at 12.7 edges, the diet layer 2 13.40.
+- **A1** (`--l0-dir 1`, directional layer-0 sender columns tau_e = p_j . u_e, dipole form): trainer code and float64
+  gradchecks passed; screens on Colab (round kw).
+

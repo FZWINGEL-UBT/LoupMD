@@ -229,6 +229,7 @@ struct Dims {
     int var;       // 0 none, 1 B2-S, 2 B2-E, 3 B2-V, 4 B2-VT
     int Cm, Cv, nb2, H2, C2, K2e, D2f;
     int F, Fq, nb0, l0dip;  // layer 1's sender columns F = S one-hot + Fq layer-0 features (--l0 nb0; Fq = 0: F = S)
+    int Fd;  // --l0-dir 1: + Fd = S nb0 directional edge columns tau_e = p_j . u_e (F = S + Fq + Fd; A1, 3 Dec 2026)
     int Fc, c0;  // columns C1 sees: F, or Sp + c0 when --l0-c compresses Fw columns with Wl0 (c0 x Fw)
     int Sp, Fw;  // --l0-c: the first Sp columns pass through (S, or 0 with --l0-cs), Wl0 mixes the other Fw = F - Sp
 };
@@ -383,18 +384,23 @@ __global__ void k_edge_force1(int E, Dims D, T rc, T warp, const int* __restrict
 // reverse_params unchanged). Layout feat[j][Fq]; G[i][lm][F][nb], F = S + Fq.
 constexpr int kMaxNB0 = 4;
 constexpr int kMaxFq = kMaxS * kMaxNB0 + kMaxS * (kMaxS + 1) / 2;
-constexpr double kL0Q = 0.5, kL0D = 0.25;
+constexpr double kL0Q = 0.5, kL0D = 0.25, kL0P = 0.5;
+constexpr int kMaxFd = kMaxS * kMaxNB0;  // --l0-dir 1: p_j[s n0] (3 values each), tau_e = p_j . u_e
 __host__ __device__ inline int l0_pair(int s, int s2, int S) { return s * S - s * (s - 1) / 2 + (s2 - s); }  // s <= s2
 
 // mode 0: feat; mode 1: feat and featd = d feat / dt along w_jk = (v_k - v_j) + eps_g vec_jk (one thread per atom)
 template <typename T>
 __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ row, const int* __restrict__ snd,
                           const int* __restrict__ zsp, const T* __restrict__ vec, int mode, const T* __restrict__ v,
-                          const T* __restrict__ eps, const int* __restrict__ afr, T* __restrict__ feat, T* __restrict__ featd) {
+                          const T* __restrict__ eps, const int* __restrict__ afr, T* __restrict__ feat, T* __restrict__ featd,
+                          T* __restrict__ pdir = nullptr, T* __restrict__ pdird = nullptr) {
     const int j = blockIdx.x * blockDim.x + threadIdx.x;
     if (j >= N) return;
     const int S = D.S, nb0 = D.nb0;
     T q[kMaxS * kMaxNB0], qd[kMaxS * kMaxNB0], dd[kMaxS][3], ddd[kMaxS][3];
+    T pp[kMaxFd][3], ppd[kMaxFd][3];  // --l0-dir: p_j[s n0] and its tangent
+    for (int f = 0; f < kMaxFd; ++f)
+        for (int c = 0; c < 3; ++c) { pp[f][c] = (T)0; ppd[f][c] = (T)0; }
     for (int k = 0; k < kMaxS * kMaxNB0; ++k) { q[k] = (T)0; qd[k] = (T)0; }
     for (int s = 0; s < kMaxS; ++s)
         for (int c = 0; c < 3; ++c) { dd[s][c] = (T)0; ddd[s][c] = (T)0; }
@@ -412,6 +418,9 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
         for (int n = 0; n < nb0; ++n) q[s * nb0 + n] += phi[n];
         if (D.l0dip)
             for (int c = 0; c < 3; ++c) dd[s][c] += phi[0] * u[c];
+        if (D.Fd)
+            for (int n = 0; n < nb0; ++n)
+                for (int c = 0; c < 3; ++c) pp[s * nb0 + n][c] += phi[n] * u[c];
         if (mode) {
             T w[3];
             for (int c = 0; c < 3; ++c) w[c] = pair_s<T>(e) * (v[3 * k + c] - vj[c]) + ep[3 * c] * x0 + ep[3 * c + 1] * x1 + ep[3 * c + 2] * x2;
@@ -419,8 +428,17 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
             for (int n = 0; n < nb0; ++n) qd[s * nb0 + n] += dphi[n] * uw;
             if (D.l0dip)
                 for (int c = 0; c < 3; ++c) ddd[s][c] += dphi[0] * uw * u[c] + phi[0] * (w[c] - uw * u[c]) * ir;
+            if (D.Fd)
+                for (int n = 0; n < nb0; ++n)
+                    for (int c = 0; c < 3; ++c) ppd[s * nb0 + n][c] += dphi[n] * uw * u[c] + phi[n] * (w[c] - uw * u[c]) * ir;
         }
     }
+    if (D.Fd)
+        for (int f = 0; f < D.Fd; ++f)
+            for (int c = 0; c < 3; ++c) {
+                pdir[((size_t)j * D.Fd + f) * 3 + c] = (T)kL0P * pp[f][c];
+                if (mode) pdird[((size_t)j * D.Fd + f) * 3 + c] = (T)kL0P * ppd[f][c];
+            }
     T* f = feat + (size_t)j * D.Fq;
     T* fd = mode ? featd + (size_t)j * D.Fq : nullptr;
     for (int k = 0; k < S * nb0; ++k) {
@@ -444,19 +462,21 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
 template <typename T, int MODE>
 __host__ __device__ inline size_t edgeGf_warp_smem(const Dims& D) {
     const size_t stage = (size_t)32 * (D.nlm + D.nb) * (MODE == 1 ? 2 : 1) + (MODE == 1 ? (size_t)32 * D.nlm : 0) +
-                         (size_t)32 * D.Fq * (MODE == 1 ? 2 : 1);
+                         (size_t)32 * (D.Fq + D.Fd) * (MODE == 1 ? 2 : 1);
     return ((size_t)D.F * D.nlm * D.nb + stage) * sizeof(T) + 32 * sizeof(int);
 }
 template <typename T, int MODE>
 __global__ void k_edge_Gf(int N, Dims D, T rc, T warp, const int* __restrict__ row, const int* __restrict__ snd,
                           const int* __restrict__ zsp, const T* __restrict__ vec, const T* __restrict__ v,
                           const T* __restrict__ eps, const int* __restrict__ afr, const T* __restrict__ feat,
-                          const T* __restrict__ featd, T* __restrict__ G) {
+                          const T* __restrict__ featd, T* __restrict__ G, const T* __restrict__ pdir = nullptr,
+                          const T* __restrict__ pdird = nullptr) {
     extern __shared__ unsigned char smem_raw[];
     const int wid = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int warps = blockDim.x >> 5;
     const int i = blockIdx.x * warps + wid;
-    const int nlm = D.nlm, nb = D.nb, blk1 = nlm * nb, S = D.S, Fq = D.Fq, blk = D.F * blk1;
+    // Fq: the sender's own columns; Fd: its directional columns tau_e[f] = p_j[f] . u_e (staged per edge, after Fq)
+    const int nlm = D.nlm, nb = D.nb, blk1 = nlm * nb, S = D.S, Fq = D.Fq + D.Fd, Fq0 = D.Fq, Fd = D.Fd, blk = D.F * blk1;
     unsigned char* base = smem_raw + (size_t)wid * edgeGf_warp_smem<T, MODE>(D);
     T* acc = reinterpret_cast<T*>(base);
     T* sA = acc + blk;            // [32][nlm]   Y (mode 0) or Yd (mode 1)
@@ -493,7 +513,11 @@ __global__ void k_edge_Gf(int N, Dims D, T rc, T warp, const int* __restrict__ r
             edge_geo<T>(vec + 3 * e, rc, warp, nb, D.L, MODE == 1, g);
             const int j = snd[e];
             ssp[lane] = zsp[j];
-            for (int f = 0; f < Fq; ++f) sW[lane * Fq + f] = feat[(size_t)j * Fq + f];
+            for (int f = 0; f < Fq0; ++f) sW[lane * Fq + f] = feat[(size_t)j * Fq0 + f];
+            for (int f = 0; f < Fd; ++f) {
+                const T* pj = pdir + ((size_t)j * Fd + f) * 3;
+                sW[lane * Fq + Fq0 + f] = pj[0] * g.u[0] + pj[1] * g.u[1] + pj[2] * g.u[2];
+            }
             if constexpr (MODE == 0) {
 #pragma unroll
                 for (int lm = 0; lm < kMaxLM; ++lm)
@@ -502,13 +526,23 @@ __global__ void k_edge_Gf(int N, Dims D, T rc, T warp, const int* __restrict__ r
                 for (int n = 0; n < kMaxNB; ++n)
                     if (n < nb) sB[lane * nb + n] = g.phi[n];
             } else {
-                for (int f = 0; f < Fq; ++f) sWd[lane * Fq + f] = featd[(size_t)j * Fq + f];
+                for (int f = 0; f < Fq0; ++f) sWd[lane * Fq + f] = featd[(size_t)j * Fq0 + f];
                 const T x0 = vec[3 * e], x1 = vec[3 * e + 1], x2 = vec[3 * e + 2];
                 T w[3];
 #pragma unroll
                 for (int k = 0; k < 3; ++k)
                     w[k] = pair_s<T>(e) * (v[3 * j + k] - vi[k]) + ep[3 * k] * x0 + ep[3 * k + 1] * x1 + ep[3 * k + 2] * x2;
                 const T uw = g.u[0] * w[0] + g.u[1] * w[1] + g.u[2] * w[2];
+                if (Fd) {  // tau' = p'_j . u + p_j . u',  u' = (w - (u . w) u) / r
+                    const T ir = (T)1 / g.r;
+                    const T ud[3] = {(w[0] - uw * g.u[0]) * ir, (w[1] - uw * g.u[1]) * ir, (w[2] - uw * g.u[2]) * ir};
+                    for (int f = 0; f < Fd; ++f) {
+                        const T* pj = pdir + ((size_t)j * Fd + f) * 3;
+                        const T* pjd = pdird + ((size_t)j * Fd + f) * 3;
+                        sWd[lane * Fq + Fq0 + f] = pjd[0] * g.u[0] + pjd[1] * g.u[1] + pjd[2] * g.u[2] +
+                                                   pj[0] * ud[0] + pj[1] * ud[1] + pj[2] * ud[2];
+                    }
+                }
 #pragma unroll
                 for (int lm = 0; lm < kMaxLM; ++lm)
                     if (lm < nlm) {
@@ -554,7 +588,8 @@ __global__ void k_edge_Gf(int N, Dims D, T rc, T warp, const int* __restrict__ r
 }
 template <typename T, int MODE>
 inline void run_edge_Gf(int N, const Dims& D, T rc, T warp, const int* row, const int* snd, const int* zsp, const T* vec,
-                        const T* v, const T* eps, const int* afr, const T* feat, const T* featd, T* G, cudaStream_t st) {
+                        const T* v, const T* eps, const int* afr, const T* feat, const T* featd, T* G, cudaStream_t st,
+                        const T* pdir = nullptr, const T* pdird = nullptr) {
     const size_t per = edgeGf_warp_smem<T, MODE>(D);
     int warps = (int)(48 * 1024 / per);
     warps = warps < 1 ? 1 : (warps > 4 ? 4 : warps);
@@ -562,7 +597,8 @@ inline void run_edge_Gf(int N, const Dims& D, T rc, T warp, const int* row, cons
         cudaFuncSetAttribute(k_edge_Gf<T, MODE>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)(per * warps));
     const int nb = (N + warps - 1) / warps;
     if (nb > 0)
-        k_edge_Gf<T, MODE><<<nb, warps * 32, per * warps, st>>>(N, D, rc, warp, row, snd, zsp, vec, v, eps, afr, feat, featd, G);
+        k_edge_Gf<T, MODE><<<nb, warps * 32, per * warps, st>>>(N, D, rc, warp, row, snd, zsp, vec, v, eps, afr, feat, featd, G,
+                                                                 pdir, pdird);
 }
 
 // g_e += sum_{lm,n} (dG_i[lm, z_j, n] + sum_f w_j[f] dG_i[lm, S + f, n]) d(Y phi)_e/dvec_e;
@@ -570,15 +606,22 @@ inline void run_edge_Gf(int N, const Dims& D, T rc, T warp, const int* row, cons
 template <typename T>
 __global__ void k_edge_force1f(int E, Dims D, T rc, T warp, const int* __restrict__ rcv, const int* __restrict__ snd,
                                const int* __restrict__ zsp, const T* __restrict__ vec, const T* __restrict__ dG,
-                               const T* __restrict__ feat, T* __restrict__ g, T* __restrict__ fbar) {
+                               const T* __restrict__ feat, T* __restrict__ g, T* __restrict__ fbar,
+                               const T* __restrict__ pdir = nullptr, T* __restrict__ pbar = nullptr) {
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= E) return;
     EdgeGeo<T> geo;
     edge_geo<T>(vec + 3 * e, rc, warp, D.nb, D.L, true, geo);
-    const int i = rcv[e], j = snd[e], s = zsp[j], S = D.S, Fq = D.Fq, Fnb = D.F * D.nb;
+    // columns S .. S + Fq0 - 1: the sender's own features; S + Fq0 .. : tau_e[f] = p_j[f] . u_e (--l0-dir)
+    const int i = rcv[e], j = snd[e], s = zsp[j], S = D.S, Fq0 = D.Fq, Fd = D.Fd, Fq = Fq0 + Fd, Fnb = D.F * D.nb;
     const T* d = dG + (size_t)i * D.nlm * Fnb;
-    const T* wj = feat + (size_t)j * Fq;
-    T fb[kMaxFq];
+    T wj[kMaxFq + kMaxFd];
+    for (int f = 0; f < Fq0; ++f) wj[f] = feat[(size_t)j * Fq0 + f];
+    for (int f = 0; f < Fd; ++f) {
+        const T* pj = pdir + ((size_t)j * Fd + f) * 3;
+        wj[Fq0 + f] = pj[0] * geo.u[0] + pj[1] * geo.u[1] + pj[2] * geo.u[2];
+    }
+    T fb[kMaxFq + kMaxFd];
     for (int f = 0; f < Fq; ++f) fb[f] = (T)0;
     T gx = (T)0, gy = (T)0, gz = (T)0, bs = (T)0;
     for (int lm = 0; lm < D.nlm; ++lm) {
@@ -597,20 +640,34 @@ __global__ void k_edge_force1f(int E, Dims D, T rc, T warp, const int* __restric
         gx += a * geo.gY[lm][0]; gy += a * geo.gY[lm][1]; gz += a * geo.gY[lm][2];
         bs += b * geo.Y[lm];
     }
-    g[3 * e + 0] += gx + bs * geo.u[0];
-    g[3 * e + 1] += gy + bs * geo.u[1];
-    g[3 * e + 2] += gz + bs * geo.u[2];
-    for (int f = 0; f < Fq; ++f) atomicAdd(fbar + (size_t)j * Fq + f, fb[f]);
+    T dx = (T)0, dy = (T)0, dz = (T)0;
+    if (Fd) {  // dtau / dvec_e = (p_j - (p_j . u) u) / r;  pbar_j[f] += (dE / dtau[f]) u
+        const T ir = (T)1 / geo.r;
+        for (int f = 0; f < Fd; ++f) {
+            const T* pj = pdir + ((size_t)j * Fd + f) * 3;
+            const T t = fb[Fq0 + f], pu = wj[Fq0 + f];
+            dx += t * (pj[0] - pu * geo.u[0]) * ir;
+            dy += t * (pj[1] - pu * geo.u[1]) * ir;
+            dz += t * (pj[2] - pu * geo.u[2]) * ir;
+            for (int c = 0; c < 3; ++c) atomicAdd(pbar + ((size_t)j * Fd + f) * 3 + c, t * geo.u[c]);
+        }
+    }
+    g[3 * e + 0] += gx + bs * geo.u[0] + dx;
+    g[3 * e + 1] += gy + bs * geo.u[1] + dy;
+    g[3 * e + 2] += gz + bs * geo.u[2] + dz;
+    for (int f = 0; f < Fq0; ++f) atomicAdd(fbar + (size_t)j * Fq0 + f, fb[f]);
 }
 
 // g_e += sum_f fbar_j[f] d w_j[f] / dvec_e over j's edges inside r0 (one thread per atom j; each edge has one receiver)
 template <typename T>
 __global__ void k_l0_force(int N, Dims D, T r0, T warp, const int* __restrict__ row, const int* __restrict__ snd,
-                           const int* __restrict__ zsp, const T* __restrict__ vec, const T* __restrict__ fbar, T* __restrict__ g) {
+                           const int* __restrict__ zsp, const T* __restrict__ vec, const T* __restrict__ fbar, T* __restrict__ g,
+                           const T* __restrict__ pbar = nullptr) {
     const int j = blockIdx.x * blockDim.x + threadIdx.x;
     if (j >= N) return;
     const int S = D.S, nb0 = D.nb0;
     const T* fb = fbar + (size_t)j * D.Fq;
+    const T* pb = D.Fd ? pbar + (size_t)j * D.Fd * 3 : nullptr;
     T a[kMaxS][3];
     for (int s = 0; s < kMaxS; ++s)
         for (int c = 0; c < 3; ++c) a[s][c] = (T)0;
@@ -650,6 +707,13 @@ __global__ void k_l0_force(int N, Dims D, T r0, T warp, const int* __restrict__ 
             const T ua = u[0] * a[s][0] + u[1] * a[s][1] + u[2] * a[s][2];
             for (int c = 0; c < 3; ++c) gv[c] += dphi[0] * ua * u[c] + phi[0] * ir * (a[s][c] - ua * u[c]);
         }
+        if (D.Fd)  // p_j[s n] = kL0P sum phi_n u: dp / dvec = kL0P (dphi_n u u^T + phi_n (I - u u^T) / r)
+            for (int n = 0; n < nb0; ++n) {
+                const T* b = pb + (size_t)(s * nb0 + n) * 3;
+                const T bu = b[0] * u[0] + b[1] * u[1] + b[2] * u[2];
+                for (int c = 0; c < 3; ++c)
+                    gv[c] += (T)kL0P * (dphi[n] * bu * u[c] + phi[n] * ir * (b[c] - bu * u[c]));
+            }
         g[3 * e + 0] += gv[0]; g[3 * e + 1] += gv[1]; g[3 * e + 2] += gv[2];
     }
 }

@@ -116,6 +116,45 @@ Working order (three tracks in parallel):
 | trainer code | A1 directional sender columns (dipole first), float64 gradcheck | the fold-compatible bound (if S-A passes) | `r0 > rc` / `--rc-ang` on l >= 2 only (if S-C passes) |
 | engine | round q (paired FP16 k3, cs4 shapes; B200 + A100) | E4 fused k0b + tail sweep (census, then build) | E3 phase profile at the short shape; E2a census; E1 census |
 
+### 1c. Results (3 Dec, evening; newest last)
+
+Status (3 Dec 15:10): round q timed (paired k3 rejected); round ky S-A / S-B in, S-C / S-H running on the
+workstations; S-A ramps on the local GPU; A1 built and gradchecked (`--l0-dir 1`, float64: worst relative 1.5e-7 over
+five shapes incl. a V layer 2), its screens (round kw) and round kz (S-D, S-E, S-F, S-G, S-I) on Colab L4 VMs; E4 census
+and build in progress.
+
+**Round q** (Modal, `.tmp_o/modal_v16/q.sh`; SrTiO3 cs4 one-layer + tail 5.5, rc2 3.2; ns/atom-step, two passes in
+opposite orders agree to 0.5%; k3 in brackets):
+
+| shape | B200 SB (FP32 k3) | B200 paired FP16 | A100 SB | A100 paired | valid F (round kx) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| lmax 1 rc 3.3 | **1.36** (0.58) | 1.42 (0.63) | **3.19** | 3.45 | 41.46 (kx3) |
+| lmax 1 rc 3.6 | **1.48** | 1.56 | **3.61** | 3.97 | 35.84 (kx5) |
+| lmax 2 rc 3.3 | **1.73** (0.77) | 2.08 (1.10) | **3.82** (2.00) | 4.39 (2.56) | - |
+| lmax 2 rc 3.3 a16 | **1.47** | 1.84 | **3.49** | 4.00 | - |
+| lmax 2 rc 4.2 | **2.30** (1.05) | 2.81 (1.55) | **5.31** | 6.22 | 17.14 (kx9) |
+| lmax 2 rc 4.2 a16 | **2.00** | 2.49 | **4.85** | 5.70 | - |
+
+- The edge-paired FP16 contraction (E5) **loses everywhere** (k3 +8% to +48%) although the census counted 286.5 ->
+  192.5 SASS a lane-edge on sm_80: rejected as a default (section 6); `LOUPT_V16_PAIR` stays a bench switch.
+- Today's base: the kx5 shape (lmax 1 rc 3.6 + tail, 35.8 meV/A, inside the 40 bar) runs at **3.61 ns on the A100**, the
+  first SrTiO3 point under 5 ns inside a bar; kx7 (lmax 2 rc 3.6 + tail, 25.7) lies between 3.82 (rc 3.3) and 5.31
+  (rc 4.2) and needs its own timing; a16 takes 0.3-0.45 ns off lmax 2. B200: 1.36-1.48 ns for the lmax 1 shapes.
+- Where the short step goes (B200, lmax 1 rc 3.3): k0 0.14, k1 0.42, k3 0.58, k0b 0.20, tail + zbl 0.26: the radial
+  sweeps (k0 + k0b + tail) are 0.60 of 1.36 ns. E4 is worth more than the file's -0.12.
+
+**Round ky, S-A and S-B** (workstations, 3,000 epochs, SrTiO3 train.xyz; valid F meV/A, edges an atom):
+
+| job | shape | edges | valid F | ramp | verdict |
+| --- | --- | ---: | ---: | --- | --- |
+| kx7 (control) | lmax 2 rc 3.6 cs4 + tail, softnorm 0 | 15.3 | 25.70 | running | - |
+| kya1 | kx7 + softnorm 1 | 15.3 | 25.67 | running | accuracy unchanged |
+| kya3 | kya1 + kappa 3 | 15.3 | 25.55 | running | accuracy unchanged |
+| kya0 | lmax 2 rc 4.7 cs4, softnorm 1 | 36.3 | 12.75 | running | control kya4 (softnorm 0, train.xyz) queued |
+| kya2 | kya0 + kappa 3 | 36.3 | 12.75 | running | - |
+| kyb0 | two layers rc 3.3 / 3.2 + tail (kq3 base) | 12.7 | **11.32** | - | passes S-B's < 20 with room |
+| kyb1 | kyb0 diet (Cm 4 Cv 2 H2 8 nbv 2) | 12.7 | **13.40** | - | passes; speed needs the layer-2 kernel (A3) |
+
 ---------------------------------------------------------------------------------------------------------------------
 
 ## 2. Accuracy ideas
@@ -437,6 +476,10 @@ basis flag of E1; r0 > rc (layer 0 on its own list); `--rc-ang` acting on l >= 2
 
 ## 6. Screened out, with the reason
 
+- **Edge-paired binary16 k3 contraction (E5, OPT 8192; round q, 3 Dec)**: slower on both GPUs at every cs4 shape
+  (B200 k3 0.77 -> 1.10 ns at lmax 2 rc 3.3, 1.05 -> 1.55 at rc 4.2; A100 2.00 -> 2.56), although the census cut the
+  lane-edge from 286.5 to 192.5 SASS on sm_80. The per-atom conversion pass, the dead pad records and the two-edge
+  dependency chain cost more than the HFMA2s save. Bench switch `LOUPT_V16_PAIR=1` kept, off by default.
 - **Stale bars**: DR1-DR3 argue against 15 / 34 and DR5 against "7.8-14.2"; arguments of the kind "+1 meV/A from a wide
   layer 2" no longer decide anything.
 - **Bottom-up speed estimates (DR1, DR3, DR4, DR5)**: source-level counts without SASS. DR1 allowed ~5 non-FP wi/edge
