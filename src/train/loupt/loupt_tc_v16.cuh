@@ -308,6 +308,72 @@ struct V16Il {
     const float4* pos;   // [N] x, y, z, species (as bits)
     const float4* sh;    // [32] shift vectors
 };
+// F[3 j .. 3 j + 2] += (x, y, z). On sm_90+ (H100 / H200, B200, sm_120) one of the three adds is a vector add of two
+// floats (red.global.add.v2.f32, which needs 8-byte alignment): (x, y) for even j, (y, z) for odd j, so two atomics instead
+// of three with F's layout unchanged (3 Dec 2026). Earlier GPUs: three scalar atomics. L: the calling instance's lmax; on
+// sm_100 the lmax 2 instances keep three scalar atomics (B200 round g: k3 1.063 -> 1.044 ns without the vector add at
+// lmax 2, lmax 3 a tie, the lmax 1 demo +1%).
+#ifndef LOUPT_K3_TWO_MINL
+#define LOUPT_K3_TWO_MINL 2
+#endif
+template <int L = 0>
+__device__ __forceinline__ void v16_add3(float* F, int j, float x, float y, float z) {
+    float* p = F + 3 * (size_t)j;
+#ifdef V16_ABL_NOATOM  // timing ablation only (wrong forces): every v16_add3 atomic kept out, an upper bound of what
+    if (__float_as_uint(x + y + z) != 0x7fc00123u) return;  // cluster-local force sums could save
+#endif
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1200
+    constexpr bool v2 = L != 2;
+#else
+    constexpr bool v2 = true;
+#endif
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900 && !defined(LOUPT_NO_V2ATOM)
+    if constexpr (!v2) {
+        atomicAdd(p, x); atomicAdd(p + 1, y); atomicAdd(p + 2, z);
+    } else if (j & 1) {
+        atomicAdd(p, x);
+        atomicAdd(reinterpret_cast<float2*>(p + 1), make_float2(y, z));
+    } else {
+        atomicAdd(reinterpret_cast<float2*>(p), make_float2(x, y));
+        atomicAdd(p + 2, z);
+    }
+#else
+    atomicAdd(p, x); atomicAdd(p + 1, y); atomicAdd(p + 2, z);
+#endif
+}
+
+// An edge record fetched in two stages (k1's chunked loop, k3's lane-per-edge loop; 3 Dec 2026): stage 1 loads the index (u) or
+// the float4 record, a pass before stage 2 gathers the sender's position and shift, so the two dependent loads of an
+// index-list edge no longer wait back to back in one pass
+struct V16Pend {
+    float4 v;      // the float4 record (no index list) or the dead record
+    unsigned u;    // index-list entry
+    int ri;        // the receiver's atom
+    int af;        // the lane-per-edge loops' atom slot (16: none)
+    bool live;
+};
+__device__ __forceinline__ float4 v16_dead_rec() { return make_float4(1.0f, 0.0f, 0.0f, __uint_as_float(0xffffffffu)); }
+__device__ __forceinline__ void v16_pend_issue(const float4* __restrict__ vec4, const V16Il& x, int e, bool live, int ri,
+                                               V16Pend& P) {
+    P.live = live;
+    P.ri = ri;
+    P.v = v16_dead_rec();
+    P.u = 0u;
+    if (x.il) {
+        if (live) P.u = __ldg(x.il + e);
+    } else if (live) {
+        P.v = __ldg(vec4 + e);
+    }
+}
+__device__ __forceinline__ float4 v16_pend_finish(const V16Il& x, const V16Pend& P) {
+    if (x.il && P.live) {
+        const unsigned k = P.u >> 5;
+        const float4 pi = __ldg(x.pos + P.ri), pk = __ldg(x.pos + k), s = __ldg(x.sh + (P.u & 31u));
+        return make_float4(pi.x - pk.x + s.x, pi.y - pk.y + s.y, pi.z - pk.z + s.z,
+                           __uint_as_float((k << 3) | (__float_as_uint(pk.w) & 7u)));
+    }
+    return P.v;
+}
 template <bool IL>
 __device__ __forceinline__ float4 v16_edge(const float4* __restrict__ vec4, const V16Il& x, int e, const float4& pi) {
     if constexpr (IL) {
@@ -403,18 +469,41 @@ __global__ void __launch_bounds__(256) kt_v16_k0b(int N, TcW2v16 w2, const int* 
         for (int e = __ldg(row + j) + k8; e < e1; e += 8 * U) {
             float4 vb[U];
             float dkb[U][C0];
+            if constexpr (IL) {
+                // index list: the sender k is in the entry itself, so its dDs loads beside its position instead of after
+                // it (3 Dec 2026: index -> position -> dDs was three dependent loads a batch); dDs of edges beyond r0 is
+                // loaded too but never used (same sums)
+                unsigned ub[U];
 #pragma unroll
-            for (int t = 0; t < U; ++t) {
-                vb[t] = make_float4(1.0e10f, 0.0f, 0.0f, 0.0f);  // beyond r0: skipped
-                if (e + 8 * t < e1) vb[t] = v16_edge<IL>(vec4, xl, e + 8 * t, pj);
-            }
+                for (int t = 0; t < U; ++t) ub[t] = (e + 8 * t < e1) ? __ldg(xl.il + e + 8 * t) : 0xffffffffu;
 #pragma unroll
-            for (int t = 0; t < U; ++t) {  // the senders' dDs, all of the batch's before their use
-                const float4 v = vb[t];
-                const float r2 = v.x * v.x + v.y * v.y + v.z * v.z;
-                const int k = (int)(__float_as_uint(v.w) >> 3);
+                for (int t = 0; t < U; ++t) {
+                    vb[t] = make_float4(1.0e10f, 0.0f, 0.0f, 0.0f);  // beyond r0: skipped
 #pragma unroll
-                for (int c = 0; c < C0; ++c) dkb[t][c] = r2 < r0sq ? __ldg(dDs + (size_t)k * C0 + c) : 0.0f;
+                    for (int c = 0; c < C0; ++c) dkb[t][c] = 0.0f;
+                    if (ub[t] != 0xffffffffu) {
+                        const unsigned k = ub[t] >> 5;
+                        const float4 pk = __ldg(xl.pos + k), s = __ldg(xl.sh + (ub[t] & 31u));
+#pragma unroll
+                        for (int c = 0; c < C0; ++c) dkb[t][c] = __ldg(dDs + (size_t)k * C0 + c);
+                        vb[t] = make_float4(pj.x - pk.x + s.x, pj.y - pk.y + s.y, pj.z - pk.z + s.z,
+                                            __uint_as_float((k << 3) | (__float_as_uint(pk.w) & 7u)));
+                    }
+                }
+            } else {
+#pragma unroll
+                for (int t = 0; t < U; ++t) {
+                    vb[t] = make_float4(1.0e10f, 0.0f, 0.0f, 0.0f);  // beyond r0: skipped
+                    if (e + 8 * t < e1) vb[t] = v16_edge<IL>(vec4, xl, e + 8 * t, pj);
+                }
+#pragma unroll
+                for (int t = 0; t < U; ++t) {  // the senders' dDs, all of the batch's before their use
+                    const float4 v = vb[t];
+                    const float r2 = v.x * v.x + v.y * v.y + v.z * v.z;
+                    const int k = (int)(__float_as_uint(v.w) >> 3);
+#pragma unroll
+                    for (int c = 0; c < C0; ++c) dkb[t][c] = r2 < r0sq ? __ldg(dDs + (size_t)k * C0 + c) : 0.0f;
+                }
             }
 #pragma unroll
             for (int t = 0; t < U; ++t) {
@@ -482,6 +571,45 @@ __device__ __forceinline__ void v16_tile_bar(int tib) {
     }
 }
 
+// Producer / consumer form of v16_tile_bar (TW 2): warp 1 arrives (its earlier shared stores become visible to warp 0
+// at warp 0's bar.sync on the same ID) and goes on, warp 0 waits.
+template <int TPB, int TW>
+__device__ __forceinline__ void v16_tile_arrive(int tib, int sub) {
+    static_assert(TW == 2, "v16_tile_arrive: two warps a tile");
+    if constexpr (TPB == 1) {
+        if (sub == 0) asm volatile("bar.sync 1, 64;" ::: "memory");
+        else asm volatile("bar.arrive 1, 64;" ::: "memory");
+    } else if constexpr (TPB == 2) {
+        if (tib == 0) {
+            if (sub == 0) asm volatile("bar.sync 1, 64;" ::: "memory");
+            else asm volatile("bar.arrive 1, 64;" ::: "memory");
+        } else {
+            if (sub == 0) asm volatile("bar.sync 2, 64;" ::: "memory");
+            else asm volatile("bar.arrive 2, 64;" ::: "memory");
+        }
+    } else {
+        static_assert(TPB <= 4, "v16_tile_arrive: at most four tiles a block");
+        switch (tib) {
+            case 0: if (sub == 0) asm volatile("bar.sync 1, 64;" ::: "memory"); else asm volatile("bar.arrive 1, 64;" ::: "memory"); break;
+            case 1: if (sub == 0) asm volatile("bar.sync 2, 64;" ::: "memory"); else asm volatile("bar.arrive 2, 64;" ::: "memory"); break;
+            case 2: if (sub == 0) asm volatile("bar.sync 3, 64;" ::: "memory"); else asm volatile("bar.arrive 3, 64;" ::: "memory"); break;
+            default: if (sub == 0) asm volatile("bar.sync 4, 64;" ::: "memory"); else asm volatile("bar.arrive 4, 64;" ::: "memory"); break;
+        }
+    }
+}
+
+// unroll factors of k1's chunked and k3's lane-per-edge pass loops (1: none). A factor of the records' pipeline depth
+// lets ptxas rename cur / nxt, rn / rm and ac / an / am instead of moving them (ncu, B200 round g: MOV 38% of the hot k3
+// region around the rotation)
+#ifndef LOUPT_K1_UNR
+#define LOUPT_K1_UNR 1
+#endif
+#ifndef LOUPT_K3_UNR
+#define LOUPT_K3_UNR 1
+#endif
+#define LOUPT_PRAGMA_(x) _Pragma(#x)
+#define LOUPT_UNROLL(n) LOUPT_PRAGMA_(unroll n)
+
 // ========================================================================= Kernel 1: L1 edges (+ layer-0 feature blocks) -> G + dense fwd + head 1
 // TW warps a tile: the edges (by atoms) and the copy of G out are split between them; the dense forward and the head
 // run on the tile's first warp.
@@ -490,18 +618,20 @@ __device__ __forceinline__ void v16_tile_bar(int tib) {
 // LOUPT_K1_MINB: minimum resident blocks of k1's NW 2 instances. 9 on sm_100 (B200: k1 110 -> 96 registers + 16 B stack,
 // 8 -> 9 blocks an SM, k1 -4% at 320K; Modal B200, 2 Dec 2026). Elsewhere unset: no second launch-bounds argument at all,
 // since an explicit 1 changed nvcc's allocation (k1 to 192 registers, +45% on the B200)
-#if !defined(LOUPT_K1_MINB) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1200
-#define LOUPT_K1_MINB 9
-#endif
+// B200 round g (3 Dec 2026): the one-layer lmax 3 instance runs faster at 8 (k1 0.992 -> 0.953 ns, 96 registers with
+// 48-56 B of stack at 9), lmax 2 slower (0.960 -> 0.992), 7 the same as 8: so 8 for one-layer lmax >= 3, else 9.
+// -DLOUPT_K1_MINB=n sets every instance.
 #ifdef LOUPT_K1_MINB
-#define LOUPT_K1_LB(NW) __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K1_MINB : 1)
+#define LOUPT_K1_LB(NW, L, ONE) __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K1_MINB : 1)
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1200
+#define LOUPT_K1_LB(NW, L, ONE) __launch_bounds__(NW * 32, NW == 2 ? ((ONE) && (L) >= 3 ? 8 : 9) : 1)
 #else
-#define LOUPT_K1_LB(NW) __launch_bounds__(NW * 32)
+#define LOUPT_K1_LB(NW, L, ONE) __launch_bounds__(NW * 32)
 #endif
 // ONE: the one-layer student (no layer 2): no vector sends (C1V / Wv), no dSend / dVr / dHhh / dHhl rows, no xm; k3's
 // head gradient is scale u1 (kt_v16_k3<..., ONE>)
 template <int L, int S, int C0, int NW, int PE, int PD, int CV, int NB, int OPT = 0, int TW = 1, bool PK = false, bool ONE = false>
-__global__ void LOUPT_K1_LB(NW) kt_v16_k1(
+__global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v16 w2,
     const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ Eml, TcB2v16Bufs b, V16Il xl) {
     constexpr int SF = S + C0;
@@ -646,20 +776,41 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
     }
 
     // 1. L1 edges (r < rc1) -> G
+    // ARV (LOUPT_K1_ARRIVE, TW 2, chunked edges, OPT & 32): each warp writes its atoms' G to global from the fragments
+    // (h + l / 2048 rounded, as the copy did), and the tile barrier becomes producer / consumer: warp 1 arrives and
+    // exits, only warp 0 (the dense forward's) waits. The copy after the barrier and warp 1's wait go (ncu, B200 round g:
+    // 25% of k1's stall samples sat on the barrier)
+#ifdef LOUPT_K1_ARRIVE
+    constexpr bool ARV = TW == 2 && PD >= 2 && (OPT & 32) != 0 && (OPT & 2048) != 0;
+#else
+    constexpr bool ARV = false;
+#endif
+    auto rnd_hl = [](uint32_t h, uint32_t l) {
+        __half2 hh, ll;
+        *reinterpret_cast<uint32_t*>(&hh) = h;
+        *reinterpret_cast<uint32_t*>(&ll) = l;
+        const float2 fh = __half22float2(hh), fl = __half22float2(ll);
+        return h2u(__floats2half2_rn(fh.x + fl.x * (1.0f / 2048.0f), fh.y + fl.y * (1.0f / 2048.0f)));
+    };
     auto store_G = [&](int a, float (&G)[NTS][4]) {
+        uint32_t* gG = reinterpret_cast<uint32_t*>(b.dGh + (size_t)tile * Sh::G_H);
 #pragma unroll
         for (int j = 0; j < NTS; ++j) {
             const int sn = 8 * j + 2 * t4;
             uint32_t h, l;
             if (g8 < NLM) {
                 split<PD>(G[j][0], G[j][1], h, l);
-                *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(g8, a, sn)) = h;
-                if constexpr (PD >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(g8, a, sn)) = l;
+                const int o = Sh::gofs(g8, a, sn);
+                *reinterpret_cast<uint32_t*>(sGh + o) = h;
+                if constexpr (PD >= 2) *reinterpret_cast<uint32_t*>(sGl + o) = l;
+                if constexpr (ARV) gG[o >> 1] = rnd_hl(h, l);
             }
             if (g8 + 8 < NLM) {
                 split<PD>(G[j][2], G[j][3], h, l);
-                *reinterpret_cast<uint32_t*>(sGh + Sh::gofs(g8 + 8, a, sn)) = h;
-                if constexpr (PD >= 2) *reinterpret_cast<uint32_t*>(sGl + Sh::gofs(g8 + 8, a, sn)) = l;
+                const int o = Sh::gofs(g8 + 8, a, sn);
+                *reinterpret_cast<uint32_t*>(sGh + o) = h;
+                if constexpr (PD >= 2) *reinterpret_cast<uint32_t*>(sGl + o) = l;
+                if constexpr (ARV) gG[o >> 1] = rnd_hl(h, l);
             }
         }
     };
@@ -679,6 +830,7 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
         }
         const int pre = incl - nch, total = __shfl_sync(FULL, incl, 15), npass = (total + 1) >> 1;
         auto katom = [&](int k) { return __popc(__ballot_sync(FULL, lane < 16 && incl <= k)); };
+        // (a two-stage record fetch as in k3's lane-per-edge loop cost k1 +3% on leto, 3 Dec 2026: kept one stage here)
         auto crec = [&](int p, float4& v) {  // this lane's raw record of pass p (chunk 2 p + lane / 16)
             const int k = 2 * p + (lane >> 4);
             const int a0 = katom(2 * p), a1 = katom(2 * p + 1);
@@ -696,6 +848,7 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
         int curA = -1;
         float G[NTS][4], Gx[NTS][4];
         zero(G); zero(Gx);
+        LOUPT_UNROLL(LOUPT_K1_UNR)
         for (int p = 0; p < npass; ++p) {
             crec(p + 2, rm);
             decode(rn, nxt);
@@ -818,6 +971,13 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
             V16P(1)
         }
     }
+    if constexpr (ARV) {
+        v16_tile_arrive<TPB, TW>(tib, sub);
+        if (sub != 0) {
+            V16P_FLUSH(4)
+            return;
+        }
+    } else {
     v16_tile_bar<TPB, TW>(tib);
     {
         constexpr int N4 = Sh::G_H / 8;
@@ -849,6 +1009,7 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
             }
         }
     }
+    }  // ARV
     V16P(2)
     if constexpr (TW > 1) {
         if (sub != 0) {  // the dense forward and the head run on the tile's first warp
@@ -1203,6 +1364,9 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
 // ========================================================================= Kernel 3: Z1b + L1 dense reverse -> dG + L1 edges backward (ASM)
 // TW warps a tile (TW 2 needs OPT & 1): the G copy, the dense reverse (by lm rows) and the edges (by atoms) are split
 // between them; Z1b, Xb and the softnorm dot are computed by each.
+#ifdef LOUPT_K3_MINB  // a -DLOUPT_K3_MINB=n build: n at every lmax
+#define LOUPT_K3_MB(L) LOUPT_K3_MINB
+#endif
 #ifndef LOUPT_K3_MINB  // minimum resident blocks of k3's NW 2 instances: 6 on sm_80 (k3 at 168 registers: k3 -10..-13%,
                        // every point -2..-4% on the A100, deviation unchanged; fourth A100 job, 2 Dec), 1 elsewhere
                        // (sm_89 holds lmax 3 at 3 blocks by shared memory, and the cap cost its k3 +3..6%: v16_p40)
@@ -1215,8 +1379,16 @@ __global__ void LOUPT_K1_LB(NW) kt_v16_k1(
 #define LOUPT_K3_MINB 1
 #endif
 #endif
+// sm_100 default: 9 blocks at lmax 2 (B200 round j, 3 Dec: k3 1.038 -> 1.006 ns, step -1.1%; lmax 3 at 9: +4.7%, so 7)
+#ifndef LOUPT_K3_MB
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1200
+#define LOUPT_K3_MB(L) ((L) == 2 ? 9 : LOUPT_K3_MINB)
+#else
+#define LOUPT_K3_MB(L) LOUPT_K3_MINB
+#endif
+#endif
 template <int L, int S, int C0, int NW, int PE, int PD, int CV, int NB, int OPT = 0, int TW = 1, bool ONE = false>
-__global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k3(
+__global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_k3(
     int ntile, const int* __restrict__ tatom, const int* __restrict__ tz, TcW2v16 w2,
     const int* __restrict__ row1, const float4* __restrict__ vec4_1, float* __restrict__ F, TcB2v16Bufs b, V16Il xl) {
     constexpr int SF = S + C0;
@@ -1924,7 +2096,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
         }
         const int pre = incl - ne, total = __shfl_sync(FULL, incl, 15), npass = (total + 31) >> 5;
         // flat edge f's atom: the number of atoms whose inclusive count is <= f (binary search on lanes 0-15); 16: none
-        auto frec = [&](int p, float4& v, int& af) {
+        auto fpend = [&](int p, V16Pend& P) {  // stage 1 of flat edge 32 p + lane's record
             const int f = 32 * p + lane;
             int a = 0;
 #pragma unroll
@@ -1933,19 +2105,32 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
                 if (iv <= f) a += stp;
             }
             const bool live = f < total;
-            af = live ? a : 16;
             const int e = __shfl_sync(FULL, my0, a & 15) + f - __shfl_sync(FULL, pre, a & 15);
-            v = make_float4(1.0f, 0.0f, 0.0f, __uint_as_float(0xffffffffu));
-            rec(a & 15, e, live, v);
+            const int ri = __shfl_sync(FULL, myi, a & 15);
+            v16_pend_issue(vec4_1, xl, e, live, ri, P);
+            P.af = live ? a : 16;
         };
         int an = 16, am = 16, ac = 16;
-        frec(0, rn, ac);
+        // two-stage record fetch from lmax LOUPT_K3_TWO_MINL on (B200 round f, 3 Dec: lmax 2 / 3 gained with it and the
+        // float2 atomics, the lmax 1 no-layer-0 demo lost 4%); below, pass p + 2's record in one stage
+        constexpr bool TWO = L >= LOUPT_K3_TWO_MINL;
+        V16Pend P2;
+        fpend(0, P2);
+        rn = v16_pend_finish(xl, P2);
+        ac = P2.af;
         decode(rn, cur);
         load_q(cur);
-        frec(1, rn, an);
+        fpend(1, P2);
+        rn = v16_pend_finish(xl, P2);
+        an = P2.af;
+        if constexpr (TWO) fpend(2, P2);
         const int cq = NB * S;
+        LOUPT_UNROLL(LOUPT_K3_UNR)
         for (int p = 0; p < npass; ++p) {
-            frec(p + 2, rm, am);
+            if constexpr (!TWO) fpend(p + 2, P2);
+            rm = v16_pend_finish(xl, P2);  // flat pass p + 2 (TWO: its index loaded a pass ago)
+            am = P2.af;
+            if constexpr (TWO) fpend(p + 3, P2);
             decode(rn, nxt);
             load_q(nxt);
             const int s = cur.s;
@@ -1956,11 +2141,39 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
                 GeoTc geo;
                 float Y[16], phi[kMaxNB];
                 edge_geo_tc<L, NB>(cur.x, cur.y, cur.z, irc, w.warp, geo, Y, phi);
+                V16P(3)  // SB phases: 3 record fetch + geometry, 4 rows + contraction, 5 atomics + receivers' sums
                 const int cs = NB * s;
                 const float* rs = sb_row(0, cs >> 3) + 8 * ac + (cs & 7);
                 const float* rq = sb_row(0, cq >> 3) + 8 * ac + (cq & 7);
                 const float qv = C0 > 0 ? cur.q[0] : 0.0f;
                 float tv[16], ts[4] = {0.0f, 0.0f, 0.0f, 0.0f}, tq[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1200 && !defined(LOUPT_NO_F32X2)
+                // sm_100 (B200): packed FP32 (FFMA2 / FMUL2, two FMAs an instruction; nvcc emits none by itself, census
+                // 3 Dec 2026): the radial channels in pairs (0, 1) and (2, 3), 10 instructions an lm instead of 17
+                {
+                    const float2 p01 = make_float2(phi[0], phi[1]), p23 = make_float2(phi[2], phi[3]);
+                    float2 s01 = make_float2(0.0f, 0.0f), s23 = s01, q01 = s01, q23 = s01;
+#pragma unroll
+                    for (int lm = 0; lm < NLM; ++lm) {
+                        const float4 gs = *reinterpret_cast<const float4*>(rs + lm * (8 * Sh::SNP));
+                        const float2 gs01 = make_float2(gs.x, gs.y), gs23 = make_float2(gs.z, gs.w);
+                        float2 a = __ffma2_rn(gs23, p23, __fmul2_rn(gs01, p01));
+                        const float2 yy = make_float2(Y[lm], Y[lm]);
+                        s01 = __ffma2_rn(yy, gs01, s01);
+                        s23 = __ffma2_rn(yy, gs23, s23);
+                        if constexpr (C0 > 0) {
+                            const float4 gq = *reinterpret_cast<const float4*>(rq + lm * (8 * Sh::SNP));
+                            const float2 gq01 = make_float2(gq.x, gq.y), gq23 = make_float2(gq.z, gq.w);
+                            a = __ffma2_rn(make_float2(qv, qv), __ffma2_rn(gq23, p23, __fmul2_rn(gq01, p01)), a);
+                            q01 = __ffma2_rn(yy, gq01, q01);
+                            q23 = __ffma2_rn(yy, gq23, q23);
+                        }
+                        tv[lm] = a.x + a.y;
+                    }
+                    ts[0] = s01.x; ts[1] = s01.y; ts[2] = s23.x; ts[3] = s23.y;
+                    tq[0] = q01.x; tq[1] = q01.y; tq[2] = q23.x; tq[3] = q23.y;
+                }
+#else
 #pragma unroll
                 for (int lm = 0; lm < NLM; ++lm) {
                     const float4 gs = *reinterpret_cast<const float4*>(rs + lm * (8 * Sh::SNP));
@@ -1973,6 +2186,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
                     }
                     tv[lm] = t;
                 }
+#endif
                 float gx, gy, gz;
                 sh_contract<L>(geo.u, tv, gx, gy, gz);
                 const float sl = geo.u[0] * gx + geo.u[1] * gy + geo.u[2] * gz;
@@ -1985,21 +2199,24 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
                 fx = geo.ir * gx + cu * geo.u[0];
                 fy = geo.ir * gy + cu * geo.u[1];
                 fz = geo.ir * gz + cu * geo.u[2];
-                float* fj = F + 3 * cur.j;
-                atomicAdd(fj, fx); atomicAdd(fj + 1, fy); atomicAdd(fj + 2, fz);
+                V16P(4)
+                v16_add3<L>(F, cur.j, fx, fy, fz);
             }
-            // the receivers: lanes of one atom are consecutive; segmented sums, then each segment's first lane
+            // the receivers: lanes of one atom are consecutive; segmented sums, then each segment's first lane. The
+            // segment's end from one ballot of the heads (was a shuffle of ac at each of the five steps: ncu, B200 round
+            // g, 3 Dec: the sums were 11% of k3's instructions, a quarter of them SHFL); the same sums bit for bit
+            const int pa = __shfl_up_sync(FULL, ac, 1);
+            const bool head = lane == 0 || pa != ac;
+            const unsigned later = __ballot_sync(FULL, head) & ~((2u << lane) - 1u);  // heads after this lane
+            const int send = later ? __ffs(later) - 1 : 32;  // this lane's segment ends before lane send
 #pragma unroll
             for (int o = 1; o < 32; o <<= 1) {
                 const float x = __shfl_down_sync(FULL, fx, o), y = __shfl_down_sync(FULL, fy, o), z = __shfl_down_sync(FULL, fz, o);
-                const int oa = __shfl_down_sync(FULL, ac, o);
-                if (lane + o < 32 && oa == ac) { fx += x; fy += y; fz += z; }
+                if (lane + o < send) { fx += x; fy += y; fz += z; }
             }
-            const int pa = __shfl_up_sync(FULL, ac, 1);
             const int ia = __shfl_sync(FULL, myi, ac & 15);
-            if (ac < 16 && (lane == 0 || pa != ac)) {
-                atomicAdd(F + 3 * ia, -fx); atomicAdd(F + 3 * ia + 1, -fy); atomicAdd(F + 3 * ia + 2, -fz);
-            }
+            if (ac < 16 && head) v16_add3<L>(F, ia, -fx, -fy, -fz);
+            V16P(5)
             cur = nxt;
             rn = rm;
             ac = an;
@@ -2149,8 +2366,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
                 fx = geo.ir * gx + cu * geo.u[0];
                 fy = geo.ir * gy + cu * geo.u[1];
                 fz = geo.ir * gz + cu * geo.u[2];
-                float* fj = F + 3 * cur.j;
-                atomicAdd(fj, fx); atomicAdd(fj + 1, fy); atomicAdd(fj + 2, fz);
+                v16_add3<L>(F, cur.j, fx, fy, fz);
             }
             {  // the receivers: each half warp's sum (one sum when both chunks are one atom's)
 #pragma unroll
@@ -2167,7 +2383,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MINB : 1) kt_v16_k
                 }
                 const int ia = __shfl_sync(FULL, myi, (lane < 16 ? A0 : A1) & 15);
                 if ((lane & 15) == 0 && (lane == 0 || (two && !same))) {
-                    atomicAdd(F + 3 * ia, -fx); atomicAdd(F + 3 * ia + 1, -fy); atomicAdd(F + 3 * ia + 2, -fz);
+                    v16_add3<L>(F, ia, -fx, -fy, -fz);
                 }
             }
             __syncwarp();

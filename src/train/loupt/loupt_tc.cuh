@@ -113,7 +113,14 @@ __device__ __forceinline__ void split(float v0, float v1, uint32_t& h, uint32_t&
         const float h0 = __uint_as_float(__float_as_uint(v0) & 0xffffe000u);
         const float h1 = __uint_as_float(__float_as_uint(v1) & 0xffffe000u);
         h = h2u(__floats2half2_rn(h0, h1));
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1200 && !defined(LOUPT_NO_F32X2)
+        // sm_100: the two lo terms in one FFMA2 + one FMUL2 (both exact: v - h is v's bottom 13 mantissa bits)
+        const float2 d = __fmul2_rn(__ffma2_rn(make_float2(h0, h1), make_float2(-1.0f, -1.0f), make_float2(v0, v1)),
+                                    make_float2(2048.0f, 2048.0f));
+        l = h2u(__floats2half2_rn(d.x, d.y));
+#else
         l = h2u(__floats2half2_rn((v0 - h0) * 2048.0f, (v1 - h1) * 2048.0f));
+#endif
     }
 }
 __device__ __forceinline__ void mma(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {

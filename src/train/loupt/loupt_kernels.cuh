@@ -108,6 +108,20 @@ __device__ __forceinline__ int l_of(int lm) { return lm == 0 ? 0 : (lm < 4 ? 1 :
 // (cast through T on the host). A hop whose r_on is 0 keeps the polynomial envelope 1 - 21t^5 + 35t^6 - 15t^7;
 // otherwise env = 1 below r_on and 1 - 10u^3 + 15u^4 - 6u^5 (C2), u = (r - r_on) / (rc - r_on), up to rc.
 __constant__ double c_sw[4];
+// --rc-pair: rc / rc_ab by species index pair, c_pair_on 0: off (k_force_assemble, k_zsw_force)
+__constant__ double c_pair_sc[kMaxS * kMaxS];
+__constant__ int c_pair_on;
+// --rc-pair: the batch's per-edge rc / rc_ab (k_edge_pair_scale); the force loss's edge tangents are s (v_j - v_i) + eps vec'
+__device__ double* d_pair_esc;
+template <typename T>
+__device__ __forceinline__ T pair_s(int e) {
+    return c_pair_on ? (T)d_pair_esc[e] : (T)1;
+}
+static __global__ void k_edge_pair_scale(int E, const int* __restrict__ rcv, const int* __restrict__ snd, const int* __restrict__ z,
+                                  double* __restrict__ esc) {
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e < E) esc[e] = c_pair_sc[z[rcv[e]] * kMaxS + z[snd[e]]];
+}
 __constant__ int c_sw_on;
 // --rc-ang: {rc1 (the key, cast through T), r_on, r_c}: layer 1's l >= 1 harmonics times s(r), s = 1 below r_on,
 // 1 - 10u^3 + 15u^4 - 6u^5 up to r_c, 0 beyond (edge_geo, where rc is layer 1's cutoff)
@@ -285,7 +299,7 @@ __global__ void k_edge_G(int N, Dims D, T rc, T warp, const int* __restrict__ ro
                 T w[3];
 #pragma unroll
                 for (int k = 0; k < 3; ++k)
-                    w[k] = v[3 * j + k] - vi[k] + ep[3 * k] * x0 + ep[3 * k + 1] * x1 + ep[3 * k + 2] * x2;
+                    w[k] = pair_s<T>(e) * (v[3 * j + k] - vi[k]) + ep[3 * k] * x0 + ep[3 * k + 1] * x1 + ep[3 * k + 2] * x2;
                 const T uw = g.u[0] * w[0] + g.u[1] * w[1] + g.u[2] * w[2];
 #pragma unroll
                 for (int lm = 0; lm < kMaxLM; ++lm)
@@ -400,7 +414,7 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
             for (int c = 0; c < 3; ++c) dd[s][c] += phi[0] * u[c];
         if (mode) {
             T w[3];
-            for (int c = 0; c < 3; ++c) w[c] = v[3 * k + c] - vj[c] + ep[3 * c] * x0 + ep[3 * c + 1] * x1 + ep[3 * c + 2] * x2;
+            for (int c = 0; c < 3; ++c) w[c] = pair_s<T>(e) * (v[3 * k + c] - vj[c]) + ep[3 * c] * x0 + ep[3 * c + 1] * x1 + ep[3 * c + 2] * x2;
             const T uw = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
             for (int n = 0; n < nb0; ++n) qd[s * nb0 + n] += dphi[n] * uw;
             if (D.l0dip)
@@ -493,7 +507,7 @@ __global__ void k_edge_Gf(int N, Dims D, T rc, T warp, const int* __restrict__ r
                 T w[3];
 #pragma unroll
                 for (int k = 0; k < 3; ++k)
-                    w[k] = v[3 * j + k] - vi[k] + ep[3 * k] * x0 + ep[3 * k + 1] * x1 + ep[3 * k + 2] * x2;
+                    w[k] = pair_s<T>(e) * (v[3 * j + k] - vi[k]) + ep[3 * k] * x0 + ep[3 * k + 1] * x1 + ep[3 * k + 2] * x2;
                 const T uw = g.u[0] * w[0] + g.u[1] * w[1] + g.u[2] * w[2];
 #pragma unroll
                 for (int lm = 0; lm < kMaxLM; ++lm)
@@ -643,11 +657,13 @@ __global__ void k_l0_force(int N, Dims D, T r0, T warp, const int* __restrict__ 
 // switch term: g_e += Eml_i dsw_e for the ZBL-switch edges
 template <typename T>
 __global__ void k_zsw_force(int Ez, const int* __restrict__ zedge, const int* __restrict__ rcv, const T* __restrict__ dsw,
-                            const T* __restrict__ Eml, T* __restrict__ g) {
+                            const T* __restrict__ Eml, T* __restrict__ g, const int* __restrict__ z = nullptr,
+                            const int* __restrict__ snd = nullptr) {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= Ez) return;
     const int e = zedge[k];
-    const T em = Eml[rcv[e]];
+    T em = Eml[rcv[e]];
+    if (c_pair_on && z != nullptr) em /= (T)c_pair_sc[z[rcv[e]] * kMaxS + z[snd[e]]];  // --rc-pair: see k_force_assemble
     for (int c = 0; c < 3; ++c) g[3 * e + c] += em * dsw[3 * k + c];
 }
 
@@ -662,25 +678,32 @@ __global__ void k_zsw_tangent(int Ez, const int* __restrict__ zedge, const int* 
     const T* ep = eps + 9 * afr[i];
     T s = (T)0;
     for (int c = 0; c < 3; ++c) {
-        const T w = v[3 * j + c] - v[3 * i + c] + ep[3 * c] * vec[3 * e] + ep[3 * c + 1] * vec[3 * e + 1] + ep[3 * c + 2] * vec[3 * e + 2];
+        const T w = v[3 * j + c] - v[3 * i + c] + (ep[3 * c] * vec[3 * e] + ep[3 * c + 1] * vec[3 * e + 1] + ep[3 * c + 2] * vec[3 * e + 2]) / pair_s<T>(e);  // ZBL: real vector
         s += dsw[3 * k + c] * w;
     }
     atomicAdd(swdot + i, s);
 }
 
+// --rc-pair: rc / rc_ab by species index pair (kMaxS x kMaxS), c_pair_on 0: off. The model's vec is vec * s and g_e its
+// gradient; ZBL adds dsw / s (k_zsw_force), so F uses s g_e and the virial vec' (x) g_e stays exact
+
 // F_i = Fzbl_i + sum_{e in row(i)} (g[rev e] - g[e]);  per-atom virial sum_{e in row(i)} sym(vec_e (x) g_e)
+// (--rc-pair: g scaled by the edge's s in F; z (species index) and snd needed then)
 template <typename T>
 __global__ void k_force_assemble(int N, const int* __restrict__ row, const int* __restrict__ rev, const T* __restrict__ vec,
-                                 const T* __restrict__ g, const T* __restrict__ Fz, T* __restrict__ F, T* __restrict__ vir_a) {
+                                 const T* __restrict__ g, const T* __restrict__ Fz, T* __restrict__ F, T* __restrict__ vir_a,
+                                 const int* __restrict__ z = nullptr, const int* __restrict__ snd = nullptr) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
     T f[3] = {Fz[3 * i], Fz[3 * i + 1], Fz[3 * i + 2]};
     T w[9] = {};
+    const bool pr = c_pair_on && z != nullptr;
     for (int e = row[i]; e < row[i + 1]; ++e) {
         const int r = rev[e];
         const T* ge = g + 3 * e;
         const T* ve = vec + 3 * e;
-        for (int c = 0; c < 3; ++c) f[c] += g[3 * r + c] - ge[c];
+        const T s = pr ? (T)c_pair_sc[z[i] * kMaxS + z[snd[e]]] : (T)1;
+        for (int c = 0; c < 3; ++c) f[c] += s * (g[3 * r + c] - ge[c]);
         for (int a = 0; a < 3; ++a)
             for (int b = 0; b < 3; ++b) w[3 * a + b] += (T)0.5 * (ve[a] * ge[b] + ve[b] * ge[a]);
     }
@@ -693,13 +716,13 @@ template <typename T>
 __global__ void k_frame_reduce(int B, const int* __restrict__ aoff, const int* __restrict__ zsp, const T* __restrict__ sw,
                                const T* __restrict__ Eml, const T* __restrict__ ez, const T* __restrict__ e0,
                                const T* __restrict__ vir_a, const T* __restrict__ Vz, T* __restrict__ Eg,
-                               T* __restrict__ Vg, T* __restrict__ enode) {
+                               T* __restrict__ Vg, T* __restrict__ enode, const T* __restrict__ et = nullptr) {
     const int f = blockIdx.x;
     if (f >= B) return;
     __shared__ double red[10][256];
     double acc[10] = {};
     for (int i = aoff[f] + threadIdx.x; i < aoff[f + 1]; i += blockDim.x) {
-        const T en = sw[i] * Eml[i] + ez[i];
+        const T en = sw[i] * Eml[i] + ez[i] + (et ? et[i] : (T)0);  // et: --tail-rc's pair energy
         enode[i] = en;
         acc[0] += (double)(en + e0[zsp[i]]);
         for (int c = 0; c < 9; ++c) acc[1 + c] += (double)vir_a[9 * i + c];
@@ -1541,7 +1564,7 @@ __global__ void k_g2_fwd(int N, Dims D, T rc, T warp, const int* __restrict__ ro
         if (mode == 1) {
             const T* ep = eps + 9 * afr[i];
             for (int c = 0; c < 3; ++c) {
-                const T w = v[3 * j + c] - v[3 * i + c] + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
+                const T w = pair_s<T>(e) * (v[3 * j + c] - v[3 * i + c]) + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
                 uw += ve[c] / r * w;
             }
         }
@@ -1641,7 +1664,7 @@ __global__ void k_xm_gather(int N, Dims D, T rc, T warp, const int* __restrict__
                 const T* ep = eps + 9 * afr[i];
                 T uw = (T)0;
                 for (int c = 0; c < 3; ++c) {
-                    const T w = v[3 * j + c] - v[3 * i + c] + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
+                    const T w = pair_s<T>(e) * (v[3 * j + c] - v[3 * i + c]) + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
                     uw += ve[c] / r * w;
                 }
                 const T* gdb = G2b + (size_t)N * ne + (size_t)j * ne;
@@ -1723,7 +1746,7 @@ __global__ void __launch_bounds__(32 * kEbW<T>) k_edge_basis(int E, Dims D, T rc
             T w[3];
 #pragma unroll
             for (int c = 0; c < 3; ++c)
-                w[c] = v[3 * j + c] - v[3 * i + c] + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
+                w[c] = pair_s<T>(e) * (v[3 * j + c] - v[3 * i + c]) + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
             const T uw = g.u[0] * w[0] + g.u[1] * w[1] + g.u[2] * w[2];
 #pragma unroll
             for (int lm = 0; lm < kMaxLM; ++lm)
@@ -2358,7 +2381,7 @@ __global__ void k_gv_fwd(int N, Dims D, T rc, T warp, const int* __restrict__ ro
         } else {
             T w[3];
             for (int c = 0; c < 3; ++c)
-                w[c] = v[3 * j + c] - v[3 * i + c] + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
+                w[c] = pair_s<T>(e) * (v[3 * j + c] - v[3 * i + c]) + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
             const T dr = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
             const T du[3] = {(w[0] - dr * u[0]) * ir, (w[1] - dr * u[1]) * ir, (w[2] - dr * u[2]) * ir};
             const T dph_dr = dph * dr;
@@ -2610,7 +2633,7 @@ __global__ void k_v_gather(int N, Dims D, T rc, T warp, const int* __restrict__ 
         if (dual) {
             T w[3];
             for (int c = 0; c < 3; ++c)
-                w[c] = v[3 * i + c] - v[3 * j + c] + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
+                w[c] = pair_s<T>(e) * (v[3 * i + c] - v[3 * j + c]) + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
             // u_e = -u, w_orig = -w -> dr = u_e . w = (-u) . w
             dr = -(u[0] * w[0] + u[1] * w[1] + u[2] * w[2]);
             // du_orig = -du_e = -(w - dr * u_e) / r = -(w + dr * u) / r
@@ -2727,7 +2750,7 @@ __global__ void k_b2vt_gather(int N, Dims D, T rc, T warp, const int* __restrict
             radial<T>(r, rc, warp, nb2, phi, dphi);
             T w[3];
             for (int c = 0; c < 3; ++c)
-                w[c] = v[3 * j + c] - v[3 * i + c] + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
+                w[c] = pair_s<T>(e) * (v[3 * j + c] - v[3 * i + c]) + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
             const T dr = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
             const T du[3] = {(w[0] - dr * u[0]) * ir, (w[1] - dr * u[1]) * ir, (w[2] - dr * u[2]) * ir};
             const T mj = msend[(size_t)j * M2 + q];
@@ -2979,7 +3002,7 @@ __global__ void k_b2vt_send_gather(int N, Dims D, T rc, T warp, const int* __res
         if (dual) {
             T w[3];
             for (int c = 0; c < 3; ++c)
-                w[c] = v[3 * i + c] - v[3 * j + c] + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
+                w[c] = pair_s<T>(e) * (v[3 * i + c] - v[3 * j + c]) + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
             dr = -(u[0] * w[0] + u[1] * w[1] + u[2] * w[2]);
             for (int m = 0; m < 3; ++m) du[m] = -(w[m] + dr * u[m]) * ir;
         }
@@ -3030,7 +3053,7 @@ __global__ void k_b2p_fwd(int N, Dims D, T rc, T warp, T scale, const int* __res
         if (tangent) {
             T w[3];
             for (int m = 0; m < 3; ++m)
-                w[m] = v[3 * j + m] - v[3 * i + m] + ep[3 * m] * ve[0] + ep[3 * m + 1] * ve[1] + ep[3 * m + 2] * ve[2];
+                w[m] = pair_s<T>(e) * (v[3 * j + m] - v[3 * i + m]) + ep[3 * m] * ve[0] + ep[3 * m + 1] * ve[1] + ep[3 * m + 2] * ve[2];
             dr = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
             for (int m = 0; m < 3; ++m) du[m] = (w[m] - dr * u[m]) * ir;
         }
@@ -3170,7 +3193,7 @@ __global__ void k_b2p_bwd(int N, Dims D, T rc, T warp, T scale, const int* __res
         if (dual) {
             T w[3];
             for (int m = 0; m < 3; ++m)
-                w[m] = v[3 * j + m] - v[3 * i + m] + ep[3 * m] * ve[0] + ep[3 * m + 1] * ve[1] + ep[3 * m + 2] * ve[2];
+                w[m] = pair_s<T>(e) * (v[3 * j + m] - v[3 * i + m]) + ep[3 * m] * ve[0] + ep[3 * m + 1] * ve[1] + ep[3 * m + 2] * ve[2];
             dr = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
             for (int m = 0; m < 3; ++m) du[m] = (w[m] - dr * u[m]) * ir;
         }
@@ -3320,7 +3343,7 @@ __global__ void k_b2q_fwd(int N, Dims D, T rc, T warp, T scale, const int* __res
         if (tangent) {
             T w[3];
             for (int m = 0; m < 3; ++m)
-                w[m] = v[3 * j + m] - v[3 * i + m] + ep[3 * m] * ve[0] + ep[3 * m + 1] * ve[1] + ep[3 * m + 2] * ve[2];
+                w[m] = pair_s<T>(e) * (v[3 * j + m] - v[3 * i + m]) + ep[3 * m] * ve[0] + ep[3 * m + 1] * ve[1] + ep[3 * m + 2] * ve[2];
             dr = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
             for (int m = 0; m < 3; ++m) du[m] = (w[m] - dr * u[m]) * ir;
         }
@@ -3481,7 +3504,7 @@ __global__ void k_b2q_bwd(int N, Dims D, T rc, T warp, T scale, const int* __res
         if (dual) {
             T w[3];
             for (int m = 0; m < 3; ++m)
-                w[m] = v[3 * j + m] - v[3 * i + m] + ep[3 * m] * ve[0] + ep[3 * m + 1] * ve[1] + ep[3 * m + 2] * ve[2];
+                w[m] = pair_s<T>(e) * (v[3 * j + m] - v[3 * i + m]) + ep[3 * m] * ve[0] + ep[3 * m + 1] * ve[1] + ep[3 * m + 2] * ve[2];
             dr = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
             for (int m = 0; m < 3; ++m) du[m] = (w[m] - dr * u[m]) * ir;
         }

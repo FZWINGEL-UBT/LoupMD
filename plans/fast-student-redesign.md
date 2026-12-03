@@ -2624,3 +2624,310 @@ the margin varies per run (seed-like), so a finalist needs its own label and mor
 two-layer u3r students were trained 600 epochs (screen length), so the one- against two-layer comparison is not at
 equal training. Parity of the MD build (-DLOUPT_NO_TC -DLOUPT_MAXL=4, as the screen's loupt_f32_es) with the logged
 valid F was not printed by the probe; the onsets sit in the zoo's range (median 3,730 K).
+
+**More data and hot data do not buy MD margin (rounds kk / kl, 3 Dec 2026; `.tmp_o/md_ramp/summ4.out`).** One layer,
+lmax 2, rc 4.7, 3,000 epochs, three training seeds each; teacher frames from MH-1 (omat_pbe head, per-atom energies
+added). The second training set is 2x the frames at the same temperatures. The hot set adds frames at 900 / 1,500 K.
+
+| training set | valid F (meV/A) | mean onset (K), per seed |
+|---|---|---|
+| 1x (ki8, kk4, kk5) | 14.28 / 14.24 / 14.33 | 3,650 / 2,984 / 3,309 (mean 3,314) |
+| 2x (kk1-3) | 13.94 / 13.68 / 13.86 | 2,267 / 3,668 / 2,472 (mean 2,802) |
+| hot (kl1-3) | 14.58 / 14.57 / 14.64 | 2,403 / 2,250 / 2,540 (mean 2,398) |
+
+lmax 3, rc 4.6: 1x 3,292 / 3,052, 2x 4,744 / 2,625, hot 2,762 / 3,992. 2x data buys ~0.4 meV/A; hot frames cost
+~0.3 meV/A at the target temperatures and no margin. The scatter across seeds (~600 K) is larger than any data effect.
+
+**Fourteenth literature pass: MD stability (3 Dec 2026).** Regularity priors for linear ACE (arXiv 2601.15072; Tikhonov
+weights growing with the radial and angular degrees, exp(sigma_n^2 n^2 + sigma_l^2 l^2), a SOAP-like Gaussian broadening
+of sigma ~1 A): Si compression ramp unstable without the prior and stable with it, relaxation failures 11% -> <1%, aspirin
+MD ~10x longer, no fit or inference cost. BSCT / Force Smoothness Deviation (arXiv 2602.04861, ICML 2026): rigid bond
+scans from 0.5x to 2x the covalent-radius sum, FSD = max over the scan of |d/dalpha log(|dF_model|^2 / |dF_ref|^2)|; it ranks
+MD stability at 2,000 K for 1/60 of the MD cost (molecular only, weaker at 3,000-5,000 K). DICE (2611.30229) and
+foundation-model distillation (2611.14948, 2506.10956): distilled students run stable MD where direct fine-tunes did
+not; Hessian distillation (2501.09009). Physics-informed pretraining on simple pair potentials (2602.19592).
+What applies here, none built yet (the session's shell broke):
+1. **Radial regularity prior** in the trainer: weight decay on the radial weights (C1's n columns, W2, layer 0's radial
+   table) scaled by exp(sigma^2 n^2) of the Chebyshev degree n, and by l for the angular rows. A Chebyshev basis with
+   high-n weights left free is the likely source of spurious short-range minima. No inference cost.
+2. **A periodic FSD screen** instead of the 4 ps ramp for ranking: rigid scans of one atom (or a pair) towards a
+   neighbour, from the equilibrium cell down to 0.5x the bond, with the teacher (MH-1) as the reference. The score is FSD
+   above plus the sign of the force at the shortest distances (repulsive or not). Minutes on the CPU against ~1 h of
+   ramps; check its rank correlation with summ4's 30 labelled students before relying on it.
+3. **Teacher-labelled close-contact frames** (2506.10956's synthetic structures): rattle 0.1-0.3 A and compressed cells
+   (0.85-0.95 a), a few percent of the set. The hot frames sampled the teacher's own thermal states, not the student's
+   failure region.
+4. Hessian-vector-product distillation (2501.09009) for the curvature the forces miss; it costs a second-order pass in
+   the native trainer, so after 1-3.
+Order: 2 (the screen, then re-rank the 30 labelled students), 1 and 3 as round km on the lmax 2 rc 4.7 shape with three
+seeds, then the ramp on the screen's best.
+
+**Fifteenth literature pass: cut-offs per atom and per element (3 Dec 2026).** Flexible cut-off learning (arXiv
+2603.10205) trains with randomly sampled per-atom cut-offs, so the cut-off is chosen after training. On molecular
+crystals, optimised per-atom / per-element cut-offs cut the cost by over 60% for under 1% more force error (a MACE variant
+on MAD). Smooth dynamic cut-offs (2601.21147, ICML 2026) shrink each atom's cut-off to a target neighbour count: up to
+2.0x inference for MACE / NequIP / Orb / TensorNet at +2-3 meV/A. Large-radius elements (Cs, Rb) lose the most. For us,
+k1 / k3 scale with the edge count. The one-layer students are bound by the cut-off: rc 4.6 -> 5.0 is 5.0 -> 6.5 ns on
+the A100, 15.3 -> 12.0 meV/A. So a per-species-pair cut-off rc_ab is the closest lever "for any structure": a long rc
+only for the pairs that need it (SrTiO3 Sr-O / O-O; water's O-O hydrogen-bond shell), short for the rest. It needs the
+trainer's edge list and switch keyed by (z_i, z_j) and the engine's lists built with the largest rc_ab and filtered per
+pair. Next to screen after `--rad-prior`: train with sampled per-pair cut-offs (2603.10205's recipe), then pick rc_ab
+per system on valid F against the edge count.
+Sources: [2603.10205](https://arxiv.org/abs/2603.10205), [2601.21147](https://arxiv.org/abs/2601.21147), Allegro kernels
+[2504.16068](https://arxiv.org/abs/2504.16068), CG kernel generator [2501.13986](https://arxiv.org/abs/2501.13986).
+
+**B200 kernels, round f (3 Dec 2026; Modal B200, `results/20261203-010617`, $0.95, three builds x three passes,
+order rotated, forces identical to every printed digit).** sm_100 changes against HEAD ca29c02:
+- (A) `v16_add3`: one of a force row's three atomics as a float2 `atomicAdd`, on sm_90+.
+- (B) A two-stage record fetch in k3's lane-per-edge loop.
+- (C) The SB contraction in packed FP32 (`__ffma2_rn` / `__fmul2_rn`; nvcc emits no FFMA2 by itself).
+
+ns/atom-step at 320K, PD2N, SB:
+
+| shape | HEAD | + A + B (`-DLOUPT_NO_F32X2`) | + C | k3 HEAD -> + C |
+|---|---|---|---|---|
+| one layer lmax 2 rc 4.7 | 2.570 | 2.529 | **2.517** (-2.1%) | 1.138 -> 1.083 |
+| one layer lmax 3 rc 4.6 | 2.967 | 2.894 | **2.805** (-5.5%) | 1.504 -> 1.344 |
+| one layer lmax 2 rc 5.0 | 3.002 | 2.942 | **2.917** (-2.8%) | 1.373 -> 1.289 |
+| demo lmax 1, no layer 0, rc 3.3 | **0.754** | 0.787 | 0.782 (+3.7%) | 0.304 -> 0.331 |
+
+On leto (sm_89) A + B: lmax 3 -1.2% (k3 6.10 -> 5.94), lmax 2 a tie. The demo's loss is A or B: the tree now runs B
+only from lmax `LOUPT_K3_TWO_MINL` (default 2) and `-DLOUPT_NO_V2ATOM` switches A off; round g (`b200g.py`, staged, not
+run) separates them. It also times the packed FP16 split (split<PREC>'s lo terms as one FFMA2 + one FMUL2, exact) and
+k1 at 8 / 7 blocks: k1 on sm_100 sits at 96 registers with 24-56 B of stack in every one-layer instance. Its ncu pass
+asks what bounds k1 / k3 on Blackwell. Neither tree change has run on a GPU yet. Census
+(`.tmp_o/v16/census4.out` / `census5.out`): no new stack, the lmax 2 k3 instance 128 -> 126 registers.
+
+**Blackwell features: what the kernels use and the plan (3 Dec 2026; owner: "implement all of the features and then
+think how to make use of it better").** Today the V16 kernels on sm_100 use only Ampere-era tensor-core forms: warp
+`mma.sync` m16n8k16 FP16 with split operands, `ldmatrix`, `cp.async`, plus the two sm_90+ / sm_100 additions above
+(float2 atomics, FFMA2). Not used: tcgen05 MMA with TMEM accumulators, TMA bulk copies, clusters / distributed shared
+memory, mbarrier pipelines.
+- **tcgen05 (the main one).** k1 / k3 are issue-bound (instruction census: k1 393, k3 588 per atom). tcgen05 removes
+  the per-warp `mma.sync`, the `ldmatrix` of A and the per-lane `ldw` of B in the dense phases: one thread issues an
+  M = 128 product reading both operands from shared memory by descriptor. The dense phase of 128 atoms (8 of today's
+  tiles) becomes NLM x 2 tcgen05 instructions (OPT & 32: A = G's high halves, B high and low). The edge phase (G_i =
+  Y_i^T Phi_i, M = NLM <= 16 a receiver) stays on `mma.sync`: an M = 64 / 128 product would pad each atom's rows 4-8x.
+- **Species concatenation.** With all S species' weights side by side along N (N 32 -> 96 at S 3), every row of the
+  M = 128 product takes its own species' columns: the 3x tensor work is idle-pipe time, and it costs no extra
+  instructions. So tiles need no longer be single-species (`loupt.cu`: species-sorted tiles of 16 atoms).
+- **That is what makes clusters useful.** With species-sorted tiles a receiver's neighbours (mostly other species) sit
+  in far tiles, so neither shared-memory nor cluster-local force sums can catch them. Spatial, mixed-species groups of
+  128 atoms in clusters of 2-4 CTAs would keep most sender forces (and dDs) inside the cluster (`red.shared::cluster`
+  into the owning CTA's rows, one global atomic a row at the end), and make sender gathers (positions, s_j) cache-local.
+  Round h times all force atomics out (`-DV16_ABL_NOATOM`): the upper bound of what this could save.
+- **TMA.** Per tile G is 4.6 KB (lmax 2, high halves): `cp.async.bulk` + mbarrier saves ~9 issue slots a lane, too
+  little alone; it belongs to the tcgen05 port, where operand tiles land in the canonical layout without thread
+  stores. TMA's `gather4` loads 4 rows of a 2-D tensor per instruction; the per-lane LDG of a warp already gathers 32
+  edges per instruction, so it would not reduce issue for the edge records.
+- **Step 1, in round h (`tc05_bench.cu`, `src/train/loupt/bench/`, compiled for sm_100a):** the primitives (TMEM alloc,
+  smem descriptors, `tcgen05.mma.kind::f16`, commit -> mbarrier, `tcgen05.ld`) checked on the B200 against FP64 under
+  four readings of the no-swizzle descriptor's byte offsets, and the dense-phase GEMM timed as tcgen05 (N 32, N 96
+  species-concatenated) against the `mma.sync` form on the same operands. Then: port k3's dense reverse (the largest
+  kernel), then k1's dense forward, then the spatial tiles and the cluster sums.
+
+**B200 round h (3 Dec 2026; `results/20261203-092919`, $0.62).** (1) `tc05_bench`: the tcgen05 primitives work. With the
+no-swizzle K-major layout, the descriptor's LBO is the K-direction core-matrix stride and SBO the 8-row-group stride
+(both placements of the cores pass); D = Ah Bh and the cross term X match FP64 to 1e-6 at N 32 and at the
+species-concatenated N 96. The swapped reading is wrong, and its N 96 case faulted (Xid 13), which stopped the run
+before the rate part: rerun with the valid readings only. (2) All force atomics of `v16_add3` timed out
+(`-DV16_ABL_NOATOM`, wrong forces), ns/atom-step, three passes identical to 0.003:
+
+| shape | current tree | no force atomics | k3 |
+|---|---|---|---|
+| one layer lmax 2 rc 4.7 | 2.478 | 2.405 (-2.9%) | 1.071 -> 0.998 |
+| one layer lmax 3 rc 4.6 | 2.736 | 2.665 (-2.6%) | 1.307 -> 1.244 |
+| demo lmax 1, no layer 0 | 0.764 | 0.740 (-3.1%) | 0.329 -> 0.303 |
+
+So the force atomics cost at most ~3% on the B200; spatial 4-CTA clusters would keep ~66% of the sender edges local
+(SrTiO3 at rc 4.7, `.tmp_o/v16/halo_frac.py`: 49% in a Morton group of 128 atoms, 66% in 512, against 29% in today's
+species-sorted 512): at most ~2%, after the tcgen05 port. The current tree (two-stage fetch from lmax 2, packed FFMA2
+split) is 2.478 / 2.736 against round f's 2.517 / 2.805.
+
+### Round km (3 Dec): radial regularity prior, SrTiO3 lmax 2 rc 4.7, 3,000 epochs
+
+| run | prior | valid F (meV/A) | ramp blown | mean onset |
+|---|---|---|---|---|
+| km0 | none | 14.23 | 6/6 | 2,745 K |
+| km1 | 1e-4 | 15.58 | 6/6 | 2,608 K |
+| km2 | 3e-4 | 16.16 | 6/6 | 2,677 K |
+| km3 | 1e-3 | 17.22 | 6/6 | 2,950 K |
+| km4 | 3e-4, sn 1 | 18.83 | 6/6 | 3,326 K |
+
+No run survives the ramp, and the onsets stay inside the seed spread of identical configs (ki8 3,650 K vs km0 2,745 K).
+The prior costs accuracy and buys no stability. Dropped; `--rad-prior` stays in the trainer, default off.
+
+### B200 round i (3 Dec 2026, Modal, $0.88): k1 producer/consumer barrier, pass-loop unrolls, tcgen05 rate
+
+ns/atom-step, median of three passes (orders a b c d / d c b a / b d a c); forces identical across builds.
+
+| build | L2_47 (k1 / k3) | L3_46 (k1 / k3) | demo |
+|---|---|---|---|
+| a: tree (per-lmax k1 MINB, lmax 2 scalar atomics, ballot segmented sum) | 2.439 (0.973 / 1.037) | 2.686 (0.966-0.973 / 1.299) | 0.764 |
+| b: a + LOUPT_K1_ARRIVE | 2.471 (1.005 / 1.037) | 2.690 | 0.774 |
+| c: a + LOUPT_K1_UNR=2 LOUPT_K3_UNR=2 | 2.623 (1.062 / 1.128) | 3.047 (1.076 / 1.537) | 0.806 |
+| d: b + c | 2.653 | 3.10 | 0.814 |
+
+- Producer/consumer barrier: rejected. The per-element global stores of G (STG.32 per fragment pair) cost k1 3% more
+  than the barrier wait they remove: the 25% barrier stall samples were off the critical path.
+- Unroll 2 of the pass loops: rejected (k3 +9-18%); the rotation MOVs are cheaper than the larger body.
+- tcgen05 against mma.sync on the dense phase's GEMM (tc05_bench): 1.00-1.03 at NLM 9 (N 32 / 96), 0.97 at NLM 16. No
+  rate gain at these sizes; with HMMA at 2-4% of k1 / k3's instructions the port is off the list.
+- Cross-round spread: build a's demo reads 0.764 here and in round h, 0.748 in round g (same code paths): compare only
+  within a round.
+
+Precision (local, correctness only, bench shapes vs the FP32 trainer, rms diff / rms F): production split binary16
+1.3e-3 (L2) / 2.7e-3 (L3); PE 2 3.1e-3 / 3.5e-3; every MMA operand one binary16 (PE 1 PD 1) 3.8e-3 / 4.2e-3. At rms F
+0.6-1.0 eV/A that is ~3-4 meV/A against the student's ~14 meV/A from the teacher (+0.5 meV/A in quadrature). bf16x3 would
+keep fewer bits than the current split for the same three MMAs; single bf16 ~8x the binary16 error.
+
+### Round kn (3 Dec): melt data and per-pair cut-offs (lmax 2 rc 4.7, km0 recipe; ramp 300 -> 5,000 K, 6 runs each)
+
+| run | data / cut-offs | edges/atom | valid_F meV/A | blown | mean onset |
+|---|---|---|---|---|---|
+| km0 | train, rc 4.7 | 36.3 | 14.23 | 6/6 | 2745 K |
+| kg4 | train, rc 5.0 | 48.0 | 12.01 | 6/6 | 3001 K |
+| kn0/1/2 | train_melt (to 5,000 K), seeds 1-3 | 36.3 | 18.85 / 18.96 / 18.99 | 0/6 each | none |
+| kp1 | O-O, Sr-O 5.1 | 49.1 | 13.27 | 6/6 | 3548 K |
+| kp2 | O-* 5.1, cation pairs 4.3 | 49.3 | 12.04 | 6/6 | 2950 K |
+| kp3 | O-O, Sr-O 5.1, cations 4.2 | - | 14.22 | 6/6 | 2745 K |
+| kp4 | O-* 5.0, cations 4.0 | - | 13.14 | 6/6 | 3155 K |
+
+The owner's guess holds: with melt frames in the data no run blows up to 5,000 K (18/18). The near-room-temperature
+valid_F rises from 14.2 to 18.9 meV/A: the same 5k-parameter model now spends capacity on the liquid. Per-pair
+cut-offs buy nothing over a plain rc 5.0 (kp2 = kg4 in error at the same edge count); not taken into the engine.
+Next: the round ko winners (wider channels, short rc, see below) retrained on train_melt to win back the 4.7 meV/A.
+
+### Cell-tiled dense pair blocks (3 Dec): rejected on counts, no prototype
+
+Idea (owner, after the no-neighbour-list transformer question): skip the edge list, run receiver tiles x candidate
+senders from neighbouring cells as dense masked blocks on the tensor cores. `.tmp_o/v16/celltile/pairfrac.py` on a
+320-atom SrTiO3 frame: real pairs are 10-13% of candidates for 8-receiver tiles (rc 3.6-4.7), 4-9% at 16-32, 3-11% on
+cell grids of rc/2 or rc/3 (shared senders spread the tile's box by 2 rc). Executed SASS per opcode (ncu on the 5060 Ti,
+no timing; rc 4.7 minus rc 3.8 over the extra edges): k1 12.1, k3 15.4 warp instructions an edge; of those, elementwise
+FP32 (FMUL / FFMA / FADD: r, envelope, radial basis, harmonics and their derivatives) is 3.8 + 9.2 = 13.0, HMMA 0.5,
+moves / integer / control the rest. The per-pair geometry is elementwise and cannot go to the tensor cores; only the
+sum over senders with h_j does, and it is already the smallest part. Dense tiles multiply the 13 FP instructions by
+8-25x. Putting geometry into a GEMM needs a polynomial expansion (monomials of x_i and x_j about a cell centre, the 0/1
+cut-off mask as the A operand): a degree-8 smooth envelope x Y x radial basis gives 165 monomials x C 16 = 2,640
+columns, ~0.8 MFLOP an atom forward, ~2.4 with the backward, and terms of (5 A)^8 cancelling to 1e-3 lose everything
+in binary16 (FP32 emulation triples it). Verdict: tensor cores pay through channel width (round ko), not pair count.
+What cell tiling could still remove is index work (~5-10 warp instructions an edge), at the price of a per-candidate
+distance test (~150 candidates an atom); that belongs to the edge-overhead work, not a new engine.
+
+### B200 round j (3 Dec, $1.27, results/20261203-105345): k3 minimum blocks, plain binary16
+
+ns/atom-step, three rotated passes (min = mean within 0.1%):
+
+| shape | a | e (k3 MINB 9) | f (10) | g (12) | a16 (PE 1 PD 1) | ae2 (PE 2) |
+|---|---|---|---|---|---|---|
+| L2 rc 4.7 | 2.441 (k1 0.970 k3 1.038) | 2.414 (k3 1.006) | 2.413 | 2.423 | 2.494 (k1 0.694 k3 1.365) | 2.366 (k1 0.893) |
+| L3 rc 4.6 | 2.686 (k3 1.295) | 2.812 (k3 1.422) | 2.823 | 3.028 | 2.333 (k1 0.733 k3 1.173) | 2.633 |
+| demo L1 | 0.767 | 0.767 | 0.767 | 0.767 | 0.980 (k3 0.539) | 0.979 |
+
+Force error vs FP32 trainer: a 1.26e-3 / 2.69e-3, a16 3.83e-3 / 4.18e-3, ae2 3.05e-3 / 3.54e-3 (L2 / L3).
+k3 MINB 9 helps lmax 2 only (-1.1%) and costs lmax 3 +4.7%: per-lmax minimum blocks. Plain binary16 makes k1 -28% (L2)
+/ -24% (L3); its k3 loss at L2 and on the demo was the dispatcher: prec 4 fell back to OPT 2531 (no lane-per-edge
+backward). Fixed (prec 3 / 4 now take OPT 6627 at NB 4); expected L2 ~2.10, L3 below 2.33, pending the next B200 round.
+
+### Round ko (3 Dec): capacity into channels or layers, short cut-offs (km0 recipe, train.xyz, seed 1)
+
+| run | layers | rc (rc2) | width | edges/atom | params | valid_F meV/A |
+|---|---|---|---|---|---|---|
+| km0 | 1 | 4.7 | C 16, l0c 1 | 36.3 | 5.1k | 14.23 |
+| ko6 | 1 | 4.7 | C 16, l0c 8 | 36.3 | 9.2k | 11.68 |
+| ko5 | 1 | 4.7 | C 32 K2 16 H 64, l0c 8 | 36.3 | 21k | 10.42 |
+| ko3 / ko4 | 1 | 4.2 | C 32 / 64, l0c 8 | 22.1 | 21k / 39k | 15.35 / 15.18 |
+| ko1 / ko2 | 1 | 3.8 | C 32 / 64, l0c 8 | 16.4 | 21k / 39k | 20.74 / 20.69 |
+| ko0 | 1 | 3.8 | C 16 | 16.4 | 5.1k | 25.39 |
+| ko7 | 2 | 3.6 (3.6) | C 32, Cm 32 Cv 8 H2 64 | 15.3 | 34k | 7.21 |
+| ko8 | 2 | 4.0 (4.0) | same | 19.8 | 34k | 6.12 |
+| ko9 | 2 | 4.0 (3.2) | same | 19.8 | 34k | 6.66 |
+| koa | 2 | 4.0 (4.0) | C 16, Cm 16 Cv 4 H2 32 (engine shape) | 19.8 | 8.4k | 7.53 |
+
+One layer cannot shorten its cut-off: rc 3.8 costs 6-11 meV/A at any width, and C 64 buys nothing over C 32. Learned
+sender columns are the cheap one-layer win (l0c 1 -> 8: -18%). A second layer at a short cut-off is the winner: rc 3.6
+two layers reach 7.2 meV/A at 15 edges/atom, half km0's error with 42% of its edges. Queued: engine-shape two layers at
+rc 3.6 / 3.8 (kob, kod), wide layer 2 only (koc), l0c 8 (koe); melt-data versions of ko4 / ko5 / ko8. B200 round k
+times the engine's two-layer shapes against the one-layer rc 4.7.
+
+### B200 round k (3 Dec, $1.05, results/20261203-111557): two layers at short cut-offs, binary16 with SB
+
+ns/atom-step, two passes (min = mean within 0.1%); a = per-lmax k3 MINB (9 at lmax 2), b = MINB 7 everywhere:
+
+| shape | edges/atom | a | b | a16 (PE 1 PD 1) | ae2 | a16 breakdown |
+|---|---|---|---|---|---|---|
+| 1L L2 rc 4.7 | 36.3 | 2.415 | 2.444 | **2.081** | 2.338 | k1 0.70 k3 0.95 |
+| 1L L3 rc 4.6 | ~34 | 2.688 | 2.689 | 2.382 | 2.630 | k1 0.74 k3 1.22 |
+| demo L1 rc 3.3 | - | 0.760 | 0.760 | 0.977 | 0.980 | (no SB instance at C0 0) |
+| 2L rc 3.6 / 3.6 | 15.4 / 15.4 | 3.516 | 3.539 | **3.270** | 3.489 | k1 0.51 k2 0.77 k2b 1.11 k3 0.60 |
+| 2L rc 4.0 / 4.0 | 20.2 / 20.2 | 4.211 | 4.233 | 3.927 | 4.167 | |
+| 2L rc 4.3 / 3.2 | 24.7 / 12.0 | 3.689 | 3.720 | 3.407 | 3.637 | k2 0.69 k2b 1.00 |
+
+Force error vs FP32 trainer (a / a16): 1L L2 1.26e-3 / 3.82e-3; 2L36 1.47e-3 / 5.77e-3; 2L40 0.85e-3 / 3.23e-3.
+Adopted: per-lmax k3 MINB (-1.2% 1L L2, -0.6..-0.9% 2L). The prec 3 / 4 SB dispatch fix: 1L L2 a16 2.494 -> 2.081
+(-14% vs production). At lmax 3 the old non-SB a16 path was faster (2.333 vs 2.382): SB's k3 1.22 vs 1.17 there.
+Two layers at rc 3.6 cost 3.27 ns (a16) against 2.08 for one layer at 4.7, for ~half the error (ko7 7.2 wide; engine
+shape kob pending). Layer 2 (k2 0.77 + k2b 1.11) is now 57% of the two-layer step on 15 edges/atom, more than layer 1
+on 36: k2 / k2b never got layer 1's chunked edges / lane-per-edge backward / binary16 work. That is the next kernel
+target: at layer 1's cost per edge, 2L36 would land near 2.3 ns.
+
+### B200 round l (3 Dec, $0.99, results/20261203-113227): existing layer-2 variants, a16, two passes
+
+| hv change | 2L36 total (k2 / k2b) | 2L43 total |
+|---|---|---|
+| production | **3.296** (0.771 / 1.117) | **3.432** |
+| + bit 26 (list-2 index list) | 3.484 (0.899 / 1.175) | 3.612 |
+| + bits 25 26 | 3.619 | 3.837 |
+| + bit 27 (k2t, radial filters on TC) | 3.696 (1.053 / 1.251) | 3.751 |
+| + bit 28 (k2bt) | 4.434 (k2b 2.192) | 4.523 |
+| + bit 23 (each pair once) | 4.040 (k2b 1.789) | 4.069 |
+| - bit 21 / - bit 22 / - both | 3.397 / 3.404 / 3.952 | 3.504 / 3.542 / 4.041 |
+
+Every A100-era layer-2 alternative is slower on the B200 too; production stays. Layer 2 needs new kernels (layer 1's
+chunked edges / lane-per-edge backward), not a switch. lmax 3 at a16: without SB 2.340, with 2.392.
+
+### Trained-weights precision (3 Dec): plain binary16 is not free
+
+kob (two layers rc 3.6, engine shape, valid_F 8.91) in the engine on six validation frames (rms F 0.51-0.79 eV/A):
+split binary16 (6857715) 2.85-3.75 meV/A rms against the FP32 trainer; plain binary16 (7119859) 7.33-7.99 meV/A
+(rel 0.9-1.5e-2, 2-3x the random-weight bench). In quadrature with 8.9 that is +2.9 meV/A: rejected for two layers.
+Even the split form is ~3 meV/A here (rel 2.5-3e-3, vs 1.5e-3 on the bench). One-layer students: slot-mapped loading
+(`--load` of a one-layer checkpoint into the bench's V model) to measure the same.
+
+Layer-2 census (3 Dec, ncu opcodes on the 5060 Ti, counts only; rc 4.3, rc2 3.2 -> 3.8 = 12.0 -> 16.4 edges/atom,
+production hv): k2h 12.3 warp instructions a layer-2 edge + 236 an atom (FFMA 5.4, FMUL 1.3, HADD2 0.9, LDS 0.9);
+k2bp 33.7 an edge + 336 an atom (FFMA 14.5, FMUL 5.4, LEA 2.4, HADD2 2.0, LDS 1.4, FADD 1.1). Layer 2 is 46 an edge
+(layer 1: 27.5) and 572 an atom (layer 1: 345); at 2L36 that is ~1,280 of ~2,050 warp instructions an atom (62%; time
+57%). Unlike layer 1, k2bp's edge cost is mostly real FP32 work (~20 of 34): the per-edge radial filters and their
+adjoints (NB x Cm, the Cv vector terms). Next: factor W2 out of the edge sum (sum_j phi_n s_j[c] per receiver, W2 on
+the atom: 64 FMA an edge in place of filter + product + sum), FFMA2 on the remaining pairs, and the per-atom 572.
+One-layer students, same check (slot-mapped `--load` into the bench's V model, layer 2's head zeroed by the one-layer
+pass): km0 split 2.74-3.42 meV/A, plain binary16 8.35-9.73; kn0 (melt) split 1.05-1.39, plain 6.77-7.38. Plain
+binary16 adds +2.6 (km0) / +1.3 (kn0) meV/A in quadrature: rejected for one layer too. The bench's default stays split
+binary16 for every Cv 4 model (it was plain for one layer for an hour). Two open points: the random-weight bench
+underestimates trained-weight precision error 2-8x (use trained checkpoints for precision decisions), and the split
+form's own error differs 3x between km0 and kn0 (weight scale?): a per-kernel error split would show where it arises.
+
+## 3 Dec: rounds kq / ko tail, FFMA2 census, pair tail (round kt)
+
+Round kq (valid_F meV/A, km0 recipe): 1L rc 4.7 l0c 3 11.74 (km0 l0c 1 14.23, ko6 l0c 8 11.68: three learned
+layer-0 columns take nearly all of eight's gain), l0cs 4 12.84; 2L rc 3.6 narrow l0cs 4 8.78 (kob 8.91). Round ko
+rest: kod 2L rc 3.8 narrow 8.11, koe 2L rc 3.6 narrow l0c 8 8.70, ko8_melt 7.29.
+
+sm_100 FFMA2 (v16_filt8 in layer 2's eight-filter loops, static SASS, CUDA 13.3): production k2bp 13,272 -> 12,824
+instructions (FFMA 2,268 -> 1,372 + 448 FFMA2, MOV 868 -> 896), k2h -3..5%. The loops sit in the edge loop, so the
+executed saving per edge is larger; goes into the next B200 round (forces checked there against the FP32 path).
+
+PENNe (D. E. Shaw, arXiv 2612.04288) read for ideas: 3.3 us per atom-step on an H200 (16.7 ns/day, 1,566 atoms, 1 fs),
+~1000x our students; its Coulomb / Drude / MBD terms need charges, topology and a k-space sum our r2SCAN / local-teacher
+labels do not call for. The transferable point: explicit long-range terms let the network be small. Our form of it:
+--tail-rc, a learned two-body radial term (per species pair, K Chebyshev x (1 - (r/RT)^2)^3) out to RT beside the
+many-body model. Linear in its weights, so the trainer forms each frame's geometry once (energy, force and virial
+columns) and adds three GEMVs; gradcheck (float64) passes 1L and 2L (Wt rel 3e-7), the tail's own forces / virial agree
+with central differences to 1e-9 / 6e-8. Trainer only; the engine would need a SIMT pair kernel over the RT list
+(~8-12 warp instructions per pair, ~3.5x the pairs of the rc 3.6 sphere at RT 5.5). Round kt (8 jobs, leto / trillian /
+murphy): 1L rc 3.8 / 4.2 / 4.7 with and without tails 5.5-6.5, 2L narrow rc 3.6 / 4.0 with tails 5.5 / 6.0.
+
+Build time (owner 3 Dec): build.sh caches the eight V16 part objects (~/.cache/loupt_obj, keyed by nvcc, flags and every
+header), so a trainer-only edit rebuilds only the main unit; SHAPE=L,S,C0,CV,NB,NB0,NB2 builds one layout shape.

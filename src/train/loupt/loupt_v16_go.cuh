@@ -168,10 +168,17 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                         if (g_v16_k3p == 2 && g_v16_ch && (opt & 32)) {  // chunked OPT 483 at PD 2 and the lower precisions
                             using I2531 = std::integral_constant<int, 483 | 2048>;
                             using I6627 = std::integral_constant<int, 483 | 2048 | 4096>;  // + k3's lane-per-edge backward
-                            if (g_v16_sb && (prec == 0 || prec == 2)) {  // prec 2: k1's edges at PE 2 (k3's are FP32)
-                                if constexpr (NB == 4) { if (prec == 2) fn(I6627{}, I2{}, I2{}, I2{}); else fn(I6627{}, I2{}, I3{}, I2{}); }
-                                else fn(I2531{}, I2{}, I3{}, I2{});
+                            // prec 2: k1's edges at PE 2 (k3's are FP32); prec 4 / 3 (PE 1 PD 1 / PE 2 PD 1) keep the
+                            // lane-per-edge backward too (3 Dec: without it B200 k3 ran 1.04 -> 1.37 ns at prec 4)
+                            if (NB == 4 && g_v16_sb && (prec == 0 || prec == 2 || prec == 3 || prec == 4)) {
+                                if constexpr (NB == 4) {
+                                    if (prec == 4) fn(I6627{}, I2{}, I1{}, I1{});
+                                    else if (prec == 3) fn(I6627{}, I2{}, I2{}, I1{});
+                                    else if (prec == 2) fn(I6627{}, I2{}, I2{}, I2{});
+                                    else fn(I6627{}, I2{}, I3{}, I2{});
+                                }
                             }
+                            else if (g_v16_sb && (prec == 0 || prec == 2)) fn(I2531{}, I2{}, I3{}, I2{});
                             else if (prec == 4) fn(I2531{}, I2{}, I1{}, I1{});
                             else if (prec == 2) fn(I2531{}, I2{}, I2{}, I2{});
                             else if (prec == 3) fn(I2531{}, I2{}, I2{}, I1{});
@@ -416,11 +423,21 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
 }
 using TcV16Fn = size_t (*)(int, int, const int*, const int*, const tc::TcW2v16&, const int*, const float4*, const int*, const float4*,
                            const int*, const float4*, const int*, const float*, float*, tc::TcB2v16Bufs, float*, cudaStream_t, cudaEvent_t*);
+// -DLOUPT_V16_SHAPE=L,S,C0,CV,NB,NB0,NB2 (3 Dec 2026): build that one layout shape only (build.sh SHAPE=...; a job that
+// times one model needs one shape, and the other ~26 are most of the bench build's time). Other shapes then pick nullptr.
+#ifdef LOUPT_V16_SHAPE
+constexpr int kV16Only[7] = {LOUPT_V16_SHAPE};
+#define LOUPT_V16_KEEP(a, b, c, d, e, f, g) \
+    (kV16Only[0] == (a) && kV16Only[1] == (b) && kV16Only[2] == (c) && kV16Only[3] == (d) && kV16Only[4] == (e) && \
+     kV16Only[5] == (f) && kV16Only[6] == (g))
+#else
+#define LOUPT_V16_KEEP(a, b, c, d, e, f, g) true
+#endif
 template <int P>
 static TcV16Fn tc_v16_pick_impl(int L, int S, int C0, int CV, int NB, int NB0, int nw, int NB2) {
     constexpr int base_ = __COUNTER__;  // each LOUPT_V16G expansion takes the next value: shape k goes to part k % kV16Parts
 #define LOUPT_V16G(LV, SV, C0V, CVV, NBV, NB0V, NB2V)                                                       \
-    if constexpr ((__COUNTER__ - base_ - 1) % kV16Parts == P) {                                              \
+    if constexpr ((__COUNTER__ - base_ - 1) % kV16Parts == P && LOUPT_V16_KEEP(LV, SV, C0V, CVV, NBV, NB0V, NB2V)) { \
         if (L == LV && S == SV && C0 == C0V && CV == CVV && NB == NBV && NB0 == NB0V && NB2 == NB2V) {      \
             LOUPT_V16_NW4(return tc_v16_go<LV, SV, C0V, 4, CVV, NBV, NB0V, NB2V>;)                          \
             if (nw == 2) return tc_v16_go<LV, SV, C0V, 2, CVV, NBV, NB0V, NB2V>;                             \

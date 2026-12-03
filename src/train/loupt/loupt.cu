@@ -131,6 +131,7 @@ struct Opts {
     int rr = 0;   // --rad-rank R: layer 1's learned rank-R radial (Wr per receiver species and sender column; 0: off)
     double z_c = 10.0;
     std::string rs_pair;
+    std::string rc_pair;  // --rc-pair Za-Zb=rc,...: per-species-pair cut-offs (loupt_host.hpp rc_pair_table)
     int zbl = 1;
     std::string train, valid, test;
     std::vector<std::pair<std::string, std::string>> extra;
@@ -140,6 +141,11 @@ struct Opts {
     int epochs = 100, bs = 4, seed = 1;
     // defaults of the FastLR-SK driver (tools/dev/lrsk_experiments/lrsk_full_trainer.py)
     double lr_peak = 0.008, lr_final = 1e-4, w_stress = 30.0, w_ei = 1.0, weight_decay = 2e-4, grad_clip = 1.0;
+    // --rad-prior LAM [--rad-prior-sn SN] [--rad-prior-sl SL] (3 Dec 2026; after the regularity priors of linear ACE,
+    // arXiv 2601.15072): an extra gradient LAM (exp(SN^2 n^2 + SL^2 l^2) - 1) w on the radial weights (C1_l's rows by
+    // their Chebyshev degree n and the layer's l; W2's rows by n), so high radial degrees pay more. Not part of the
+    // printed loss nor of --gradcheck. 0: off.
+    double rad_prior = 0.0, rad_prior_sn = 0.5, rad_prior_sl = 0.0;
     double ema = 0.0;  // --ema: the weights' EMA decay cap (0: max(0.94, 0.99^bs)); the final weights are the EMA's
     int soap_every = 0, soap_max_dim = 128;  // soap_every 0: max(4, min(16, 12 / max(1, bs / 2)))
     std::string out = "loupt_out", name = "loupt";
@@ -164,7 +170,57 @@ struct Opts {
     double kron_plr = 0.1;  // --kron-plr: PSGD-Kron's preconditioner step
     double muon_b = 0.95; // --muon-b: Muon's momentum (Nesterov)
     int polish = 0, polish_m = 20;  // --polish N: N full-batch L-BFGS iterations after the run (memory --polish-m)
+    // --tail-rc RT [--tail-k K] [--tail-amp A] (3 Dec 2026, after PENNe's explicit pair terms, arXiv 2612.04288): a learned
+    // two-body radial term out to RT beside the many-body model, E_t = sum_pairs sum_k Wt[p(z_i, z_j), k] b_k(r),
+    // b_k = A (1 - (r / RT)^2)^3 T_k(2 r / RT - 1). Trainer only (the engine does not run it yet). 0: off.
+    double tail_rc = 0.0, tail_amp = 0.02;
+    int tail_k = 8;
 };
+
+// --tail-rc: the term is linear in Wt, so each atom's geometry is formed once: TE_i (energy), TF_i (its three force rows)
+// and per frame TV (virial, sum vec (x) dE/dvec as the model's), each against the P K columns (P species pairs)
+inline int tail_pid(int a, int b, int S) {
+    if (a > b) std::swap(a, b);
+    return a * S - a * (a - 1) / 2 + (b - a);
+}
+inline void tail_basis(double r, double rt, int K, double amp, double* b, double* db) {
+    const double x = r / rt, u = 1.0 - x * x, fc = u * u * u, dfc = -6.0 * x * u * u / rt;
+    const double t = 2.0 * x - 1.0, dtdr = 2.0 / rt;
+    double Tm = 1.0, Tk = t, dTm = 0.0, dTk = 1.0;  // T_{k-1}, T_k and d/dt
+    for (int k = 0; k < K; ++k) {
+        const double Tv = k == 0 ? 1.0 : Tk, dTv = k == 0 ? 0.0 : dTk;
+        b[k] = amp * fc * Tv;
+        db[k] = amp * (dfc * Tv + fc * dTv * dtdr);
+        if (k >= 1) {
+            const double Tn = 2.0 * t * Tk - Tm, dTn = 2.0 * Tk + 2.0 * t * dTk - dTm;
+            Tm = Tk; dTm = dTk; Tk = Tn; dTk = dTn;
+        }
+    }
+}
+struct TailGeo { std::vector<double> E, F, V; };
+static TailGeo tail_frame(const Frame& f, const Opts& o, int S) {
+    const EdgeList L = build_edges(f, o.tail_rc);
+    const int K = o.tail_k, PK = S * (S + 1) / 2 * K, n = f.n;
+    TailGeo g;
+    g.E.assign((size_t)n * PK, 0.0); g.F.assign(3 * (size_t)n * PK, 0.0); g.V.assign(9 * (size_t)PK, 0.0);
+    std::vector<double> b(K), db(K);
+    for (size_t e = 0; e < L.rcv.size(); ++e) {
+        const int i = L.rcv[e], j = L.snd[e];
+        const double* v = &L.vec[3 * e];
+        const double r = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        tail_basis(r, o.tail_rc, K, o.tail_amp, b.data(), db.data());
+        const int c0 = tail_pid(f.sp[i], f.sp[j], S) * K;
+        for (int k = 0; k < K; ++k) {
+            const int c = c0 + k;
+            g.E[(size_t)i * PK + c] += 0.5 * b[k];
+            for (int a = 0; a < 3; ++a) {
+                g.F[(3 * (size_t)i + a) * PK + c] -= db[k] * v[a] / r;  // vec = x_i - x_j: F_i = -sum_e phi' vec / r
+                for (int q = 0; q < 3; ++q) g.V[(size_t)(3 * a + q) * PK + c] += 0.5 * db[k] * v[a] * v[q] / r;
+            }
+        }
+    }
+    return g;
+}
 
 // ============================================================================================ dataset
 constexpr int kMaxB = 32;
@@ -179,6 +235,17 @@ __device__ __forceinline__ int seg_of(const int* off, int B, int x) {
     return k;
 }
 
+// --rad-prior: g += lam (exp(s2n n^2 + s2l) - 1) p, n = (i / cols) % nbm (s2l already holds sigma_l^2 l^2)
+template <typename T>
+__global__ void k_rad_prior(T* __restrict__ g, const T* __restrict__ p, long n, int cols, int nbm, double lam, double s2n,
+                            double s2l) {
+    for (long i = blockIdx.x * (long)blockDim.x + threadIdx.x; i < n; i += (long)gridDim.x * blockDim.x) {
+        const int deg = (int)((i / cols) % nbm);
+        const double f = lam * (exp(s2n * (double)deg * (double)deg + s2l) - 1.0);
+        g[i] += (T)(f * (double)p[i]);
+    }
+}
+
 template <typename T>
 struct Dataset {
     int nf = 0, Na = 0, Ne = 0, Nz = 0, Nm = 0, S = 0;
@@ -191,6 +258,8 @@ struct Dataset {
     Buf<int> zsp, rowstart, mol, rcv, snd, rev, zedge, hasS;
     Buf<T> sw, ez, Fz, Fref, ei, arms, vec, dsw, Eref, Sref, vol, w, Vz, nat, G;
     bool has_ei = true, has_mol = true, has_S = true;
+    int tPK = 0;          // --tail-rc: P K columns (0: off)
+    Buf<T> tE, tF, tV;    // [Na, PK], [3 Na, PK], [9 nf, PK]
 };
 
 struct HostFrameData {
@@ -200,6 +269,7 @@ struct HostFrameData {
     std::vector<int> mol;
     int n_mol = 0;
     bool has_mol = false;
+    TailGeo tail;
 };
 
 template <typename T>
@@ -215,6 +285,7 @@ void build_dataset(Dataset<T>& ds, const std::vector<Frame>& fs, const Opts& o, 
                 hd[f].L = pre ? (*pre)[f] : build_edges(fs[f], o.rc);
                 hd[f].Z = frame_zbl(fs[f], hd[f].L, zc);
                 hd[f].has_mol = mol_arms(fs[f], hd[f].arms, hd[f].mol, hd[f].n_mol);
+                if (o.tail_rc > 0.0) hd[f].tail = tail_frame(fs[f], o, zc.S);
             }
         });
     for (auto& x : th) x.join();
@@ -267,7 +338,8 @@ void build_dataset(Dataset<T>& ds, const std::vector<Frame>& fs, const Opts& o, 
         if (!F.has_S) ds.has_S = false;
         for (int k = 0; k < ds.ne[f]; ++k) {
             rcv[eo + k] = H.L.rcv[k]; snd[eo + k] = H.L.snd[k]; rev[eo + k] = H.L.rev[k];
-            for (int c = 0; c < 3; ++c) vec[3 * (size_t)(eo + k) + c] = (T)H.L.vec[3 * k + c];
+            const double sc = H.L.sc.empty() ? 1.0 : H.L.sc[k];  // --rc-pair
+            for (int c = 0; c < 3; ++c) vec[3 * (size_t)(eo + k) + c] = (T)(H.L.vec[3 * k + c] * sc);
         }
         for (int k = 0; k < ds.nz[f]; ++k) {
             zedge[zo + k] = H.Z.edge[k];
@@ -289,6 +361,19 @@ void build_dataset(Dataset<T>& ds, const std::vector<Frame>& fs, const Opts& o, 
     ds.hasS.up(hasS);
     ds.sw.up(sw); ds.ez.up(ez); ds.Fz.up(Fz); ds.Fref.up(Fref); ds.ei.up(ei); ds.arms.up(arms); ds.vec.up(vec); ds.dsw.up(dsw);
     ds.Eref.up(Eref); ds.Sref.up(Sref); ds.vol.up(vol); ds.w.up(w); ds.Vz.up(Vz); ds.nat.up(nat);
+    if (o.tail_rc > 0.0) {
+        const int PK = zc.S * (zc.S + 1) / 2 * o.tail_k;
+        ds.tPK = PK;
+        std::vector<T> tE((size_t)a * PK), tF(3 * (size_t)a * PK), tV(9 * (size_t)nf * PK);
+        for (int f = 0; f < nf; ++f) {
+            const TailGeo& g = hd[f].tail;
+            const size_t ao = ds.da[f];
+            for (size_t k = 0; k < g.E.size(); ++k) tE[ao * PK + k] = (T)g.E[k];
+            for (size_t k = 0; k < g.F.size(); ++k) tF[3 * ao * PK + k] = (T)g.F[k];
+            for (size_t k = 0; k < g.V.size(); ++k) tV[9 * (size_t)f * PK + k] = (T)g.V[k];
+        }
+        ds.tE.up(tE); ds.tF.up(tF); ds.tV.up(tV);
+    }
 }
 
 // batch gathers
@@ -673,6 +758,7 @@ struct Model {
     // batch arrays
     Buf<int> bz, brow, bmol, bafr, brcv, bsnd, brev, bzedge, bhasS, baoff, mol_g, nmolg;
     Buf<T> bsw, bez, bFz, bFref, bei, barms, bvec, bdsw, bE, bS, bvol, bw, bnat, bVz, bG;
+    Buf<double> besc;  // --rc-pair: per-edge rc / rc_ab of the batch (d_pair_esc)
     // per-atom work
     Buf<T> Gx[kNL], A[kNL], Ah[kNL], Ab[kNL], Ahb[kNL], PQ[kNL], PQb[kNL], Gxb[kNL];
     Buf<T> Ap[kNL], Apb[kNL], PU[kNL], PUb[kNL], PB[kNL], PBb[kNL];  // P-block
@@ -687,6 +773,8 @@ struct Model {
     Buf<T> Gc, Gdc, dGf, dGc2;  // --l0-c: compressed G and Gd, the full adjoint, both halves' compressed adjoint
     Buf<T> Gr, Gdr, dGr, dGr2;  // --rad-rank: projected G and Gd, the primal adjoint, both halves' adjoint
     int iWr = -1;
+    int iWt = -1, tPK = 0;   // --tail-rc: Wt [P, K], P K columns
+    Buf<T> bTE, bTF, bTV, et;
 
     int R(int l, int N) const { return N * (2 * l + 1); }
     int nbe() const { return o.rr > 0 ? o.rr : o.nb; }  // radial columns per block that C1 sees
@@ -741,6 +829,21 @@ struct Model {
         zs = zs_;
         S = (int)zs.size();
         if (S > kMaxS) die("too many species (max 4)");
+        {  // --rc-pair: rc / rc_ab by species index pair
+            double sc[kMaxS * kMaxS];
+            for (int a = 0; a < kMaxS; ++a)
+                for (int b = 0; b < kMaxS; ++b)
+                    sc[a * kMaxS + b] = (a < S && b < S) ? o.rc / rc_pair(zs[a], zs[b], o.rc) : 1.0;
+            const int on = rc_pair_table().empty() ? 0 : 1;
+            CK(cudaMemcpyToSymbol(c_pair_sc, sc, sizeof(sc)));
+            CK(cudaMemcpyToSymbol(c_pair_on, &on, sizeof(on)));
+            if (on) {
+                std::printf("--rc-pair: rc_ab");
+                for (int a = 0; a < S; ++a)
+                    for (int b = a; b < S; ++b) std::printf(" %d-%d %.2f", zs[a], zs[b], rc_pair(zs[a], zs[b], o.rc));
+                std::printf(" (basis rc %.2f)\n", o.rc);
+            }
+        }
         hubm = 0; hubsend = 0;
         if (o.hub_mode && o.hub.empty()) die("--hub-mode needs --hub");
         if (!o.hub.empty()) {
@@ -1006,6 +1109,11 @@ struct Model {
             }
         }
         if (D.c0) iWl0 = add("Wl0", D.c0, D.Fw, 0);
+        if (o.tail_rc > 0.0) {
+            if (!rc_pair_table().empty()) die("--tail-rc with --rc-pair is not supported");
+            tPK = S * (S + 1) / 2 * o.tail_k;
+            iWt = add("Wt", S * (S + 1) / 2, o.tail_k, 0);
+        }
         CK(cudaStreamCreate(&st));
         CKB(cublasCreate(&cb));
         CKB(cublasSetStream(cb, st));
@@ -1101,6 +1209,10 @@ struct Model {
         brcv.alloc(E); bsnd.alloc(E); brev.alloc(E); bzedge.alloc(std::max(Z, 1)); bhasS.alloc(B); baoff.alloc(B + 1);
         mol_g.alloc(std::max(M, 1)); nmolg.alloc(B);
         bsw.alloc(N); bez.alloc(N); bFz.alloc(3 * (size_t)N); bFref.alloc(3 * (size_t)N); bei.alloc(N); barms.alloc(3 * (size_t)N);
+        if (!rc_pair_table().empty()) {
+            besc.alloc(E);
+            CK(cudaMemcpyToSymbol(d_pair_esc, &besc.p, sizeof(besc.p)));
+        }
         bvec.alloc(3 * (size_t)E); bdsw.alloc(3 * (size_t)std::max(Z, 1)); bE.alloc(B); bS.alloc(9 * (size_t)B); bvol.alloc(B);
         bw.alloc(B); bnat.alloc(B); bVz.alloc(9 * (size_t)B);
         const int ssn = S * D.Fc * nbe();
@@ -1183,6 +1295,9 @@ struct Model {
         gs_sum.alloc((size_t)B * S); gs_cnt.alloc((size_t)B * S); gs_grad.alloc((size_t)B * S);
         dnet.alloc(3 * (size_t)std::max(M, 1)); dtrq.alloc(3 * (size_t)std::max(M, 1));
         bG.alloc(gsz);
+        if (iWt >= 0) {
+            bTE.alloc((size_t)N * tPK); bTF.alloc(3 * (size_t)N * tPK); bTV.alloc(9 * (size_t)B * tPK); et.alloc(N);
+        }
     }
 
     // ------------------------------------------------------------------------------------- batch
@@ -1206,6 +1321,7 @@ struct Model {
         k_gather_atoms<T><<<nblk(N), 256, 0, st>>>(s, ds.zsp.p, ds.rowstart.p, ds.mol.p, ds.sw.p, ds.ez.p, ds.Fz.p, ds.Fref.p, ds.ei.p,
                                                   ds.arms.p, bz.p, brow.p, bmol.p, bafr.p, bsw.p, bez.p, bFz.p, bFref.p, bei.p, barms.p);
         k_gather_edges<T><<<nblk(E), 256, 0, st>>>(s, ds.rcv.p, ds.snd.p, ds.rev.p, ds.vec.p, brcv.p, bsnd.p, brev.p, bvec.p);
+        if (!rc_pair_table().empty()) k_edge_pair_scale<<<nblk(E), 256, 0, st>>>(E, brcv.p, bsnd.p, bz.p, besc.p);
         if (Ez) k_gather_zbl<T><<<nblk(Ez), 256, 0, st>>>(s, ds.zedge.p, ds.dsw.p, bzedge.p, bdsw.p);
         k_gather_frames<T><<<nblk(std::max(M, B + 1)), 256, 0, st>>>(s, ds.Eref.p, ds.Sref.p, ds.vol.p, ds.w.p, ds.nat.p, ds.hasS.p,
                                                                      ds.Vz.p, bE.p, bS.p, bvol.p, bw.p, bnat.p, bhasS.p, bVz.p, baoff.p,
@@ -1215,6 +1331,17 @@ struct Model {
         for (int k = 0; k < s.B; ++k)
             CK(cudaMemcpyAsync(bG.p + (size_t)s.a0[k] * blk, ds.G.p + (size_t)s.da[k] * blk, (size_t)(s.a0[k + 1] - s.a0[k]) * blk * sizeof(T),
                                cudaMemcpyDeviceToDevice, st));
+        if (iWt >= 0) {
+            if (ds.tPK != tPK) die("--tail-rc: the dataset has no tail geometry");
+            const size_t pk = (size_t)tPK * sizeof(T);
+            for (int k = 0; k < s.B; ++k) {
+                const size_t na = (size_t)(s.a0[k + 1] - s.a0[k]);
+                CK(cudaMemcpyAsync(bTE.p + (size_t)s.a0[k] * tPK, ds.tE.p + (size_t)s.da[k] * tPK, na * pk, cudaMemcpyDeviceToDevice, st));
+                CK(cudaMemcpyAsync(bTF.p + 3 * (size_t)s.a0[k] * tPK, ds.tF.p + 3 * (size_t)s.da[k] * tPK, 3 * na * pk,
+                                   cudaMemcpyDeviceToDevice, st));
+                CK(cudaMemcpyAsync(bTV.p + 9 * (size_t)k * tPK, ds.tV.p + 9 * (size_t)s.fr[k] * tPK, 9 * pk, cudaMemcpyDeviceToDevice, st));
+            }
+        }
         if (D.Fq)
             k_l0_feat<T><<<nblk(N, 128), 128, 0, st>>>(N, D, (T)o.r0, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, 0, nullptr, nullptr,
                                                        nullptr, feat.p, nullptr);
@@ -1250,6 +1377,7 @@ struct Model {
             k_gather_atoms<T><<<nblk(N), 256, 0, st>>>(s, ds.zsp.p, ds.rowstart.p, ds.mol.p, ds.sw.p, ds.ez.p, ds.Fz.p, ds.Fref.p, ds.ei.p,
                                                       ds.arms.p, bz.p, brow.p, bmol.p, bafr.p, bsw.p, bez.p, bFz.p, bFref.p, bei.p, barms.p);
             k_gather_edges<T><<<nblk(E), 256, 0, st>>>(s, ds.rcv.p, ds.snd.p, ds.rev.p, ds.vec.p, brcv.p, bsnd.p, brev.p, bvec.p);
+            if (!rc_pair_table().empty()) k_edge_pair_scale<<<nblk(E), 256, 0, st>>>(E, brcv.p, bsnd.p, bz.p, besc.p);
             edge_G(0, ds.G.p + (size_t)ds.da[f0] * blk);
         }
         CK(cudaStreamSynchronize(st));
@@ -1624,9 +1752,15 @@ struct Model {
         } else {
             k_edge_force1<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bz.p, bvec.p, dG.p, g_e.p);
         }
-        if (Ez) k_zsw_force<T><<<nblk(Ez), 256, 0, st>>>(Ez, bzedge.p, brcv.p, bdsw.p, Eml.p, g_e.p);
-        k_force_assemble<T><<<nblk(N), 256, 0, st>>>(N, brow.p, brev.p, bvec.p, g_e.p, bFz.p, F.p, vir_a.p);
-        k_frame_reduce<T><<<B, 256, 0, st>>>(B, baoff.p, bz.p, bsw.p, Eml.p, bez.p, e0z.p, vir_a.p, bVz.p, Eg.p, Vg.p, enode.p);
+        if (Ez) k_zsw_force<T><<<nblk(Ez), 256, 0, st>>>(Ez, bzedge.p, brcv.p, bdsw.p, Eml.p, g_e.p, bz.p, bsnd.p);
+        k_force_assemble<T><<<nblk(N), 256, 0, st>>>(N, brow.p, brev.p, bvec.p, g_e.p, bFz.p, F.p, vir_a.p, bz.p, bsnd.p);
+        if (iWt >= 0) {  // --tail-rc: e_t = TE Wt, F += TF Wt (the virial after the reduce)
+            gemm<T>(cb, false, false, N, 1, tPK, (T)1, bTE.p, tPK, par(iWt), 1, (T)0, et.p, 1);
+            gemm<T>(cb, false, false, 3 * N, 1, tPK, (T)1, bTF.p, tPK, par(iWt), 1, (T)1, F.p, 1);
+        }
+        k_frame_reduce<T><<<B, 256, 0, st>>>(B, baoff.p, bz.p, bsw.p, Eml.p, bez.p, e0z.p, vir_a.p, bVz.p, Eg.p, Vg.p, enode.p,
+                                             iWt >= 0 ? et.p : nullptr);
+        if (iWt >= 0) gemm<T>(cb, false, false, 9 * B, 1, tPK, (T)1, bTV.p, tPK, par(iWt), 1, (T)1, Vg.p, 1);
     }
 
     // ------------------------------------------------------------------------------------- loss
@@ -1780,6 +1914,11 @@ struct Model {
                 k_extract_dG<T><<<nblk((long)r * D.Fc * o.nb), 256, 0, st>>>(N, D, l, bz.p, Gxb[l].p + (size_t)r * ssn, dGc2.p + gc);
             }
             k_l0_wgrad<T><<<D.c0 * D.Fw, 256, 0, st>>>((long)N * D.nlm, D, dGc2.p, bG.p, Gd.p, grd(iWl0));
+        }
+        if (iWt >= 0) {  // --tail-rc: dL/dWt = TE^T bar_en + TF^T dF + TV^T dV
+            gemm<T>(cb, true, false, tPK, 1, N, (T)1, bTE.p, tPK, bar_en.p, 1, (T)1, grd(iWt), 1);
+            gemm<T>(cb, true, false, tPK, 1, 3 * N, (T)1, bTF.p, tPK, dF.p, 1, (T)1, grd(iWt), 1);
+            gemm<T>(cb, true, false, tPK, 1, 9 * B, (T)1, bTV.p, tPK, dV.p, 1, (T)1, grd(iWt), 1);
         }
     }
 
@@ -1966,6 +2105,20 @@ struct Model {
         step += 1;
         for (int si : masked) CK(cudaMemsetAsync(g.p + slots[si].off, 0, slots[si].n * sizeof(T), st));
         for (const auto& q : masked_rows) CK(cudaMemsetAsync(g.p + q.first, 0, q.second * sizeof(T), st));
+        if (o.rad_prior > 0.0) {  // --rad-prior: C1_l rows (receiver, block, n) with n fastest (n = row % nb); W2 rows n
+            auto pri = [&](int idx, int cols, int nbm, int l) {
+                if (idx < 0) return;
+                const Slot& s = slots[idx];
+                const unsigned nblk = (unsigned)std::min<long>(1024, (s.n + 255) / 256);
+                k_rad_prior<T><<<nblk, 256, 0, st>>>(g.p + s.off, p.p + s.off, (long)s.n, cols, nbm, o.rad_prior,
+                                                     o.rad_prior_sn * o.rad_prior_sn,
+                                                     o.rad_prior_sl * o.rad_prior_sl * (double)(l * l));
+                CK(cudaGetLastError());
+            };
+            if (o.rr == 0)
+                for (int l = 0; l <= o.L; ++l) pri(iC1[l], o.C, o.nb, l);
+            pri(iW2, o.Cm, 1 << 30, 0);  // W2 [nb][Cm]: the row is n
+        }
         norm2.zero(1, st);
         dim3 gn(4, (unsigned)slots.size());
         lrsk_opt::k_grad_norm2<T><<<gn, 256, 0, st>>>(pdesc.p, (int)slots.size(), norm2.p);
@@ -2125,7 +2278,11 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--K2e") o.K2e = std::atoi(need(i));
         else if (a == "--z-c") o.z_c = std::atof(need(i));
         else if (a == "--rs-pair") o.rs_pair = need(i);
+        else if (a == "--rc-pair") o.rc_pair = need(i);
         else if (a == "--no-zbl") o.zbl = 0;
+        else if (a == "--tail-rc") o.tail_rc = std::atof(need(i));
+        else if (a == "--tail-k") o.tail_k = std::atoi(need(i));
+        else if (a == "--tail-amp") o.tail_amp = std::atof(need(i));
         else if (a == "--mol-loss") o.mol_loss = std::atof(need(i));
         else if (a == "--regime-weight") { const std::string v = need(i); const size_t e = v.find('='); o.regime_w.emplace_back(v.substr(0, e), std::atof(v.c_str() + e + 1)); }
         else if (a == "--scale-exclude-regime") o.scale_excl.push_back(need(i));
@@ -2138,6 +2295,9 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--w-ei") o.w_ei = std::atof(need(i));
         else if (a == "--e-sched") o.esched = std::atoi(need(i));
         else if (a == "--weight-decay") o.weight_decay = std::atof(need(i));
+        else if (a == "--rad-prior") o.rad_prior = std::atof(need(i));
+        else if (a == "--rad-prior-sn") o.rad_prior_sn = std::atof(need(i));
+        else if (a == "--rad-prior-sl") o.rad_prior_sl = std::atof(need(i));
         else if (a == "--grad-clip") o.grad_clip = std::atof(need(i));
         else if (a == "--ema") o.ema = std::atof(need(i));
         else if (a == "--soap-every") o.soap_every = std::atoi(need(i));
@@ -2166,6 +2326,21 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--r16-only") { o.r16only = need(i); o.round16 = 1; }
         else if (a == "--load") o.load = need(i);
         else die("unknown option", a);
+    }
+    if (!o.rc_pair.empty()) {
+        auto& t = rc_pair_table();
+        t.clear();
+        size_t p = 0;
+        while (p < o.rc_pair.size()) {
+            size_t e = o.rc_pair.find(',', p);
+            if (e == std::string::npos) e = o.rc_pair.size();
+            const std::string s = o.rc_pair.substr(p, e - p);
+            int za = 0, zb = 0;
+            double r = 0;
+            if (std::sscanf(s.c_str(), "%d-%d=%lf", &za, &zb, &r) != 3 || r <= 0.5) die("bad --rc-pair entry", s);
+            t[{std::min(za, zb), std::max(za, zb)}] = r;
+            p = e + 1;
+        }
     }
     return o;
 }
@@ -2278,6 +2453,52 @@ static std::vector<Frame> load_set(const std::string& path, const std::vector<in
     return fs;
 }
 
+// --tail-rc: the tail's forces and virial against central differences of its energy (positions; strain of positions and
+// cell), random weights, the first frame. The parameter gradcheck cannot see a sign slip there (F enters the loss only).
+static void tail_fd_check(const Frame& f0, const Opts& o, int S) {
+    const int PK = S * (S + 1) / 2 * o.tail_k;
+    std::mt19937_64 rng(7);
+    std::normal_distribution<double> nd(0.0, 1.0);
+    std::vector<double> w(PK);
+    for (auto& x : w) x = nd(rng);
+    auto energy = [&](const Frame& f) {
+        const TailGeo g = tail_frame(f, o, S);
+        double e = 0.0;
+        for (int i = 0; i < f.n; ++i) for (int c = 0; c < PK; ++c) e += g.E[(size_t)i * PK + c] * w[c];
+        return e;
+    };
+    const TailGeo g = tail_frame(f0, o, S);
+    const double h = 1e-5;
+    double fmax = 0.0, ferr = 0.0;
+    for (int i = 0; i < std::min(f0.n, 6); ++i)
+        for (int a = 0; a < 3; ++a) {
+            Frame fp = f0, fm = f0;
+            fp.pos[3 * i + a] += h; fm.pos[3 * i + a] -= h;
+            const double fd = -(energy(fp) - energy(fm)) / (2 * h);
+            double an = 0.0;
+            for (int c = 0; c < PK; ++c) an += g.F[(3 * (size_t)i + a) * PK + c] * w[c];
+            fmax = std::max(fmax, std::fabs(fd)); ferr = std::max(ferr, std::fabs(fd - an));
+        }
+    double vmax = 0.0, verr = 0.0;
+    const bool per = f0.pbc[0] && f0.pbc[1] && f0.pbc[2];
+    if (per)
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) {
+                auto strained = [&](double s) {
+                    Frame f = f0;
+                    for (int i = 0; i < f.n; ++i) f.pos[3 * i + a] += s * f0.pos[3 * i + b];
+                    for (int t = 0; t < 3; ++t) f.cell[3 * t + a] += s * f0.cell[3 * t + b];
+                    return f;
+                };
+                const double fd = (energy(strained(h)) - energy(strained(-h))) / (2 * h);
+                double an = 0.0;
+                for (int c = 0; c < PK; ++c) an += g.V[(size_t)(3 * a + b) * PK + c] * w[c];
+                vmax = std::max(vmax, std::fabs(fd)); verr = std::max(verr, std::fabs(fd - an));
+            }
+    std::printf("tail FD check: |F| max %.3e, err %.3e; |V| max %.3e, err %.3e%s\n", fmax, ferr, vmax, verr,
+                per ? "" : " (not periodic: virial skipped)");
+}
+
 // ----------------------------------------------------------------------------------------- gradient check
 static int run_gradcheck(const Opts& o0) {
 #ifndef LOUPT_F64
@@ -2292,6 +2513,7 @@ static int run_gradcheck(const Opts& o0) {
     assign_species(fs, zs);
     for (auto& f : fs) f.w = 1.0;
     const ZblCfg zc = make_zbl(o, zs);
+    if (o.tail_rc > 0.0) tail_fd_check(fs[0], o, (int)zs.size());
     std::vector<double> e0(zs.size(), 0.0);
     Model<T> m;
     m.setup_dims(o, zs);
@@ -2843,6 +3065,8 @@ static void load_checkpoint(Model<T>& m, const Opts& o, const std::vector<int>& 
     FILE* fp = std::fopen(o.load.c_str(), "rb");
     if (!fp) die("cannot open --load", o.load);
     char tok[128];
+    struct FSlot { std::string name; long off; int rows, cols; };
+    std::vector<FSlot> fslots;
     if (std::fscanf(fp, "%127s", tok) != 1 || std::strcmp(tok, "LOUPT1") != 0) die("bad checkpoint header", o.load);
     while (std::fscanf(fp, "%127s", tok) == 1) {
         if (std::strcmp(tok, "scale") == 0) { double v; if (std::fscanf(fp, "%lf", &v) == 1) m.scale = (T)v; }
@@ -2853,7 +3077,11 @@ static void load_checkpoint(Model<T>& m, const Opts& o, const std::vector<int>& 
             m.e0z.up(he0);
         } else if (std::strcmp(tok, "slots") == 0) {
             int ns = 0; if (std::fscanf(fp, "%d", &ns) != 1) die("bad slots", o.load);
-            for (int k = 0; k < ns; ++k) { char sn[64]; long off; int r, c; if (std::fscanf(fp, "%63s %ld %d %d", sn, &off, &r, &c) != 4) die("bad slot", o.load); }
+            for (int k = 0; k < ns; ++k) {
+                char sn[64]; long off; int r, c;
+                if (std::fscanf(fp, "%63s %ld %d %d", sn, &off, &r, &c) != 4) die("bad slot", o.load);
+                fslots.push_back(FSlot{sn, off, r, c});
+            }
         } else if (std::strcmp(tok, "mu") == 0) {
             std::vector<T> h(m.D.Din);
             for (int k = 0; k < m.D.Din; ++k) { double v; if (std::fscanf(fp, "%lf", &v) != 1) die("bad mu", o.load); h[k] = (T)v; }
@@ -2863,14 +3091,42 @@ static void load_checkpoint(Model<T>& m, const Opts& o, const std::vector<int>& 
             for (int k = 0; k < m.D.Din; ++k) { double v; if (std::fscanf(fp, "%lf", &v) != 1) die("bad istd", o.load); h[k] = (T)v; }
             m.istd.up(h);
         } else if (std::strcmp(tok, "istd2") == 0) {
-            std::vector<T> h(m.D.D2f);
-            for (int k = 0; k < m.D.D2f; ++k) { double v; if (std::fscanf(fp, "%lf", &v) != 1) die("bad istd2", o.load); h[k] = (T)v; }
-            if (m.D.D2f) m.istd2.up(h);
+            // one line, the saving model's D2f values (none for a one-layer checkpoint): parse what is there
+            std::string line;
+            for (int ch; (ch = std::fgetc(fp)) != EOF && ch != '\n';) line.push_back((char)ch);
+            std::vector<T> h;
+            const char* s = line.c_str();
+            for (char* e = nullptr;; s = e) { const double v = std::strtod(s, &e); if (e == s) break; h.push_back((T)v); }
+            if (m.D.D2f && (int)h.size() == m.D.D2f) m.istd2.up(h);
+            else if ((int)h.size() != m.D.D2f) std::printf("  --load: istd2 has %zu values, the model %d: kept the model's\n", h.size(), m.D.D2f);
         } else if (std::strcmp(tok, "params") == 0) {
-            long np = 0; if (std::fscanf(fp, "%ld", &np) != 1 || np != m.ntot) die("param count mismatch", o.load);
-            std::vector<T> hp(np);
-            for (long k = 0; k < np; ++k) { double v; if (std::fscanf(fp, "%lf", &v) != 1) die("bad param", o.load); hp[k] = (T)v; }
-            m.p.up(hp);
+            long np = 0; if (std::fscanf(fp, "%ld", &np) != 1) die("bad param count", o.load);
+            std::vector<double> hf(np);
+            for (long k = 0; k < np; ++k) if (std::fscanf(fp, "%lf", &hf[k]) != 1) die("bad param", o.load);
+            if (np == m.ntot) {
+                std::vector<T> hp(hf.begin(), hf.end());
+                m.p.up(hp);
+            } else {
+                // a checkpoint of another layout (a one-layer model into the bench's V model, whose one-layer pass zeroes
+                // layer 2's head): copy the slots that match by name and shape, keep the model's for the rest
+                if (fslots.empty() || o.bench.empty()) die("param count mismatch", o.load);
+                std::vector<T> hp(m.ntot);
+                CK(cudaMemcpy(hp.data(), m.p.p, sizeof(T) * m.ntot, cudaMemcpyDeviceToHost));
+                std::string got, kept;
+                for (const auto& ms : m.slots) {
+                    const FSlot* f = nullptr;
+                    for (const auto& fs : fslots) if (fs.name == ms.name) f = &fs;
+                    if (f && f->rows == ms.rows && f->cols == ms.cols && f->off + ms.n <= np) {
+                        for (long k = 0; k < ms.n; ++k) hp[ms.off + k] = (T)hf[f->off + k];
+                        got += " " + ms.name;
+                    } else {
+                        kept += " " + ms.name;
+                    }
+                }
+                m.p.up(hp);
+                std::printf("  --load by slot (%ld params in the file, %ld in the model): loaded%s; model's own:%s\n", np, m.ntot,
+                            got.c_str(), kept.c_str());
+            }
             break;
         } else {
             int ch;
@@ -3953,7 +4209,8 @@ static int run_bench(const Opts& o) {
                 g_v16_one = (eone && std::atoi(eone) != 0) ? 1 : 0;
                 g_v16_ch = (g_v16_one || (ech && std::atoi(ech) != 0)) ? 1 : 0;
                 const char* esb = std::getenv("LOUPT_V16_SB");  // with CH at PD 2: k3's lane-per-edge FP32 backward
-                g_v16_sb = (esb && std::atoi(esb) != 0) ? 1 : 0;
+                // the one-layer pass takes it by default (production since round k; LOUPT_V16_SB=0 turns it off)
+                g_v16_sb = esb ? (std::atoi(esb) != 0 ? 1 : 0) : (g_v16_one ? 1 : 0);
                 if (g_v16_one) {
                     std::vector<T> hz;
                     m.p.down(hz, m.ntot);
@@ -4359,7 +4616,13 @@ static int run_bench(const Opts& o) {
             // nw 4; then nw 2 with g_v16_l2h (bit 0 k2h, bit 1 k2bh: two atoms a warp; bits 2 / 3 launch bounds 5 / 6)
             // LOUPT_V16_VARIANTS="nw:hv,..." picks the variants (default 4:0,2:0,2:2,2:3,2:19; launch bounds 5 / 6 (hv bits 2 / 3)
             // spill; bit 4: kt_v16_k2h's dVr prefetch and all-lane part 3).
+            // Without it, Cv 4 models run the production variant, split binary16 PE 3 PD 2 (6857715), one and two layers.
+            // Plain binary16 (+ bit 18 = 7119859; B200 round k: one layer 2.41 -> 2.08 ns) was the one-layer default for
+            // an hour on 3 Dec and is not: on trained weights it is 8.4-9.7 meV/A rms off the FP32 trainer (km0; split
+            // 2.7-3.4), 6.8-7.4 (kn0), 7.3-8.0 (kob, two layers), +1.3..2.9 meV/A in quadrature; the random-weight bench
+            // had promised ~3. Other shapes keep the old list.
             std::vector<std::pair<int, int>> vlist = {{4, 0}, {2, 0}, {2, 2}, {2, 3}, {2, 19}};
+            if (Cv == 4) vlist = {{2, 6857715}};
             if (const char* ev_ = std::getenv("LOUPT_V16_VARIANTS")) {
                 vlist.clear();
                 std::string sv(ev_);

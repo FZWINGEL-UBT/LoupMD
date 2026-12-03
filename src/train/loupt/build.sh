@@ -8,6 +8,13 @@
 #
 # ARCH (default sm_120), NVCC (default /usr/local/cuda/bin/nvcc), JOBS (default nproc) from the environment. Extra flags
 # go to every unit: -DLOUPT_F64, -DLOUPT_MAXL=4 (train only), -DLOUPT_V16_ALL (every V16 variant), -Xptxas -v, ...
+#
+# 3 Dec 2026, build time:
+#   SHAPE=L,S,C0,CV,NB,NB0,NB2   bench / full: only that V16 layout shape (-DLOUPT_V16_SHAPE), e.g. SHAPE=2,3,1,4,4,3,4
+#                                for SrTiO3 c0 1 lmax 2; other shapes are then not available to --bench.
+#   The V16 part objects are cached in LOUPT_OBJ_CACHE (default ~/.cache/loupt_obj), keyed by the compiler, the flags and
+#   the contents of every header here (not loupt.cu, which the parts do not include): an edit to loupt.cu alone rebuilds
+#   only the main unit. LOUPT_OBJ_CACHE=off disables it.
 set -euo pipefail
 mode=${1:?"usage: build.sh train|bench|full OUT [nvcc flags]"}
 out=${2:?"usage: build.sh train|bench|full OUT [nvcc flags]"}
@@ -17,6 +24,8 @@ NVCC=${NVCC:-/usr/local/cuda/bin/nvcc}
 ARCH=${ARCH:-sm_120}
 JOBS=${JOBS:-$(nproc)}
 base=(-O3 -std=c++17 -arch="$ARCH" "$@")
+[ -n "${SHAPE:-}" ] && base+=("-DLOUPT_V16_SHAPE=$SHAPE")
+CACHE=${LOUPT_OBJ_CACHE:-$HOME/.cache/loupt_obj}
 t0=$(date +%s)
 case "$mode" in
 train)
@@ -28,11 +37,24 @@ bench|full)
     mainflags=(-DLOUPT_V16_SPLIT)
     [ "$mode" = bench ] && mainflags+=(-DLOUPT_ONLY_B2V -DLOUPT_ONLY_B2VT16)  # with both, no older engine is built
     pids=()
+    key=""
+    if [ "$CACHE" != off ]; then
+        key=$( { "$NVCC" --version; printf '%s\n' "${base[@]}"; cat "$here"/*.cuh "$here"/*.hpp "$here"/loupt_v16_part.cu; } | sha256sum | cut -c1-24)
+        mkdir -p "$CACHE"
+    fi
+    nbuild=0
     for p in 0 1 2 3 4 5 6 7; do
-        "$NVCC" "${base[@]}" -DLOUPT_V16_PART=$p -c "$here/loupt_v16_part.cu" -o "$obj/v16_$p.o" > "$obj/v16_$p.log" 2>&1 &
+        if [ -n "$key" ] && [ -f "$CACHE/v16_${key}_$p.o" ]; then
+            cp "$CACHE/v16_${key}_$p.o" "$obj/v16_$p.o"; : > "$obj/v16_$p.log"
+            continue
+        fi
+        nbuild=$((nbuild + 1))
+        ( "$NVCC" "${base[@]}" -DLOUPT_V16_PART=$p -c "$here/loupt_v16_part.cu" -o "$obj/v16_$p.o" > "$obj/v16_$p.log" 2>&1 \
+          && if [ -n "$key" ]; then cp "$obj/v16_$p.o" "$CACHE/v16_${key}_$p.o.tmp$$" && mv "$CACHE/v16_${key}_$p.o.tmp$$" "$CACHE/v16_${key}_$p.o"; fi ) &
         pids+=($!)
     done
-    split=$(( JOBS > 8 ? JOBS - 8 : 1 ))
+    echo "build.sh: $nbuild of 8 V16 parts to compile (cache ${key:-off})"
+    split=$(( JOBS > nbuild ? JOBS - nbuild : 1 ))
     "$NVCC" "${base[@]}" "${mainflags[@]}" --split-compile=$split -c "$here/loupt.cu" -o "$obj/main.o" > "$obj/main.log" 2>&1 &
     pids+=($!)
     fail=0
