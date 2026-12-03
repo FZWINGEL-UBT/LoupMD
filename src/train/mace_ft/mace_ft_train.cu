@@ -1228,6 +1228,8 @@ struct TrainerFT {
         int64_t total_trainable = 0;
         for (const auto& p : model.params) {
             if (!p.trainable || p.numel == 0) continue;
+            for (const auto& fr : p.frozen)  // frozen elements: no gradient, so no part in the clipping norm either
+                FT_CUDA_CHECK(cudaMemsetAsync(p.d_grad + fr.first, 0, (size_t)fr.second * sizeof(float), stream));
             total_trainable += p.numel;
             grad_norm_sq_kernel<<<(unsigned)((p.numel + 255) / 256), 256, 0, stream>>>(p.numel, p.lr_scale, p.d_grad, d_gnorm_acc);
         }
@@ -1251,6 +1253,12 @@ struct TrainerFT {
             adamw_ema_anchor_kernel<<<(unsigned)((p.numel + 255) / 256), 256, 0, stream>>>(
                 p.numel, lr, beta1, beta2, eps, wd, bc1, bc2, g_scale, anchor_coeff, ema_d,
                 p.d_val, p.d_grad, p.d_m, p.d_v, p.d_ema, p.d_anchor);
+            // weight decay still moves a zero-gradient element; frozen ones go back to their pretrained values
+            for (const auto& fr : p.frozen) {
+                const size_t bytes = (size_t)fr.second * sizeof(float);
+                FT_CUDA_CHECK(cudaMemcpyAsync(p.d_val + fr.first, p.d_anchor + fr.first, bytes, cudaMemcpyDeviceToDevice, stream));
+                FT_CUDA_CHECK(cudaMemcpyAsync(p.d_ema + fr.first, p.d_anchor + fr.first, bytes, cudaMemcpyDeviceToDevice, stream));
+            }
         }
     }
 };

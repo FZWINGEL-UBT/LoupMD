@@ -3,6 +3,7 @@
 // Supports all 18 LoupMD foundation models (generic arch kinds 0..4 + optional PolarLR + ZBL).
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <cuda_runtime.h>
@@ -23,6 +24,9 @@ struct ParamTensor {
     bool is_head = false;
     bool trainable = false;
     float lr_scale = 1.0f;  // compensates for .loup folded 1/(avg_num_neighbors*sqrt(C)) scale
+    // Element ranges {offset, count} that stay at their pretrained values even when the tensor trains: the
+    // per-species bias rows of first_C0 (weights MACE does not have; nonzero ones make the energy step at r_max).
+    std::vector<std::pair<int64_t, int64_t>> frozen;
 };
 
 struct LayerFT {

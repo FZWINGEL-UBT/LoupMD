@@ -1132,6 +1132,24 @@ void GenericModel::load(const Bundle& b) {
                 L->Jt = L->kind >= 2 ? L->J : L->J - 1;
                 const size_t PI = (size_t)Pt * L->intervals;
                 const float4* src = reinterpret_cast<const float4*>(tab.data());
+                // The column before the density is the radial chain's constant (bias) column. MACE's radial MLP has
+                // no bias, so every export writes zero first_C0 rows for it and the load above drops it. Kept means
+                // nonzero rows (loupgym fine-tunes before 0.0.5 trained them): where that column does not vanish at
+                // r_max the energy steps whenever a pair crosses the cutoff, which no force sees, so NVE heats up.
+                if (L->J == L->Q1) {
+                    float worst = 0.0f;
+                    for (int pr = 0; pr < Pt; ++pr) {
+                        const float4 c = src[((size_t)pr * L->intervals + L->intervals - 1) * L->Q1 + L->Q1 - 2];
+                        worst = std::max(worst, std::fabs(c.x + c.y + c.z + c.w));
+                    }
+                    if (worst > 1e-6f)
+                        std::fprintf(stderr,
+                                     "loupmd: warning: layer 0 of this bundle has nonzero weights on the radial bias "
+                                     "column, which is %.3g at r_max: its energy jumps when atoms cross the cutoff "
+                                     "and NVE runs heat up. Bundles from loupgym finetune before 0.0.5 have this; "
+                                     "'loupgym repair BUNDLE -o FIXED.loup' zeroes those weights.\n",
+                                     (double)worst);
+                }
                 std::vector<float4> host(PI * L->Jt);
                 for (size_t pi = 0; pi < PI; ++pi) {
                     const int Jp = L->J - 1, Jh = (Jp + 1) / 2;  // S131: even columns first, then the odd ones

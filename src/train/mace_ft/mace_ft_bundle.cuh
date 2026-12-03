@@ -252,6 +252,12 @@ inline void load_model_ft(const std::string& bundle_path, ModelFT& m) {
             for (int l = 0; l < 4; ++l) {
                 const std::string k = p + "first_C0_" + std::to_string(l);
                 L.p_first_C0[l] = detail::register_param(m, k, b.f32(k, {m.S * L.Jp, L.lin_cols[l]}), false);
+                // Row s * Jp + Jp - 1 multiplies the radial chain's constant column, which does not vanish at r_max
+                // (a radial-MLP bias MACE does not have; exports write zeros). Training it makes the energy step
+                // whenever a pair crosses the cutoff, so it stays frozen.
+                auto& prm = m.params[L.p_first_C0[l]];
+                for (int s = 0; s < m.S; ++s)
+                    prm.frozen.emplace_back((int64_t)(s * L.Jp + L.Jp - 1) * L.lin_cols[l], (int64_t)L.lin_cols[l]);
             }
         }
         // W_lin

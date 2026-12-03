@@ -94,3 +94,23 @@ import loupmd as lm
 ff = lm.load("./ft_out/finetuned.loup")
 res = lm.md("cell.cif", model=ff, temperature_K=300, steps=50_000, output="md_ft")
 ```
+
+## Bundles from 0.0.4: energy conservation
+
+`loupgym finetune` in 0.0.4 also trained the weights of layer 0's radial bias column (the rows of `L0.first_C0_*`
+that multiply the radial chain's constant column). MACE has no such weights and every export writes zeros for them.
+The column is 1 up to the cutoff, so with nonzero weights the energy jumps whenever a pair of atoms crosses `r_max`.
+Forces cannot see the jump: NVE runs heat up at a rate that does not depend on the timestep, while thermostatted
+runs hide it. The trainer now keeps those weights at their pretrained values, and `libloupmd.so` prints a warning when
+it loads a bundle that has them.
+
+Check and repair a bundle trained with 0.0.4:
+
+```bash
+loupgym repair finetuned.loup                       # reports whether the energy steps at the cutoff
+loupgym repair finetuned.loup -o finetuned_fixed.loup
+```
+
+The repaired bundle differs only in those weights. On an OFF24-medium fine-tune the repair brought the NVE drift on
+6,480 atoms from +123 to +1.6 meV/ps (0.5 fs), and its force error on 100 periodic frames of its own system went
+from 26.98 to 26.52 meV/Å.

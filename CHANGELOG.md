@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed: bundles from `loupgym finetune` (the CUDA backend, 0.0.4) did not conserve energy. The trainer also trained
+  the per-species rows of `L0.first_C0_*` that weigh the radial chain's constant column, a radial-MLP bias that MACE
+  does not have and that exports leave at zero. That column is 1 up to the cutoff, so the energy jumped whenever a
+  pair crossed `r_max`; forces cannot see the jump, and NVE runs heated up at a rate that does not depend on the
+  timestep (an OFF24-medium fine-tune on 6,480 atoms: +123 meV/ps at 0.5 fs, +144 at 0.25 fs, against -2.6 and -0.1
+  for the foundation model). The trainer now keeps those rows at their pretrained values. `loupgym repair BUNDLE -o
+  FIXED.loup` zeroes them in a bundle that has them (every other byte unchanged), and the library prints a warning
+  when it loads such a bundle.
 - Distilled students on compute capability 9.0 (H100, H200) take the A100's launch settings and neighbour-list kernels,
   and launch their per-step kernels with programmatic dependent launch (`LOUP_PDL=0` turns that off). On an H200 the
   four benchmark students run at 22 to 26 ns per atom and MD step at real time steps on 3,900 to 5,200 atoms, against
