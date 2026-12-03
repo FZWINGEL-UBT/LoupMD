@@ -199,6 +199,11 @@ blows 1 of 6 (onset 4,795 K). The bound lifts the onset at rc 3.6 by ~650 K (kya
 stays required; A2's fold-compatible bound is not built (section 6). The MaxVol / extrapolation-grade option stays the
 owner's question.
 
+**Owner, 3 Dec (after S-A):** a student that needs melt / high-T frames to survive MD is fine; supplying them is the
+user's job. Screens are judged on accuracy and speed; the ramp runs only on melt-trained finalists (round la trains
+melt versions of kx9 + dipole, the shell r0 5.5, kx9 lmax 3 + k3g and the kx9 diet). A2-style bounds and the MaxVol
+question are closed.
+
 **Round kz (S-E, S-F, S-G) and round kw2 (A1 dipole, form a)** (Colab L4 / T4 VMs and the workstations, 3 Dec, 3,000
 epochs SrTiO3, 1,500 water; valid F meV/A; controls kx7 25.70 (rc 3.6), kx9 17.14 (rc 4.2), kx4 39.51 (lmax 1 rc 3.3
 nb 8), water kx13 36.49 (rc 4.0)):
