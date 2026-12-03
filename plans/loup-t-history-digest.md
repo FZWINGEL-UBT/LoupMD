@@ -630,4 +630,6 @@ large slack on SrTiO3 (5-8 meV/A available vs bar 15) but the cost axis is 2-5x 
   25.70); ramps pending. **S-B**: two layers at rc 3.3 / 3.2 + tail 11.32 at 12.7 edges, the diet layer 2 13.40.
 - **A1** (`--l0-dir 1`, directional layer-0 sender columns tau_e = p_j . u_e, dipole form): trainer code and float64
   gradchecks passed; screens on Colab (round kw).
+- **S-A ramps** (900 -> 5,000 K): every softnorm 1 student without melt data blew (24 / 24 blocks; onset +650 K at
+  rc 3.6, none at rc 4.7 against kx9); melt-trained kx10 1 / 6. A2 rejected: melt data stays required.
 

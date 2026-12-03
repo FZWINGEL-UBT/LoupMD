@@ -147,13 +147,20 @@ opposite orders agree to 0.5%; k3 in brackets):
 
 | job | shape | edges | valid F | ramp | verdict |
 | --- | --- | ---: | ---: | --- | --- |
-| kx7 (control) | lmax 2 rc 3.6 cs4 + tail, softnorm 0 | 15.3 | 25.70 | running | - |
-| kya1 | kx7 + softnorm 1 | 15.3 | 25.67 | running | accuracy unchanged |
-| kya3 | kya1 + kappa 3 | 15.3 | 25.55 | running | accuracy unchanged |
-| kya0 | lmax 2 rc 4.7 cs4, softnorm 1 | 36.3 | 12.75 | running | control kya4 (softnorm 0, train.xyz) queued |
-| kya2 | kya0 + kappa 3 | 36.3 | 12.75 | running | - |
+| kx7 (control) | lmax 2 rc 3.6 cs4 + tail, softnorm 0 | 15.3 | 25.70 | 6 / 6 blown, onset ~1,860 K | - |
+| kya1 | kx7 + softnorm 1 | 15.3 | 25.67 | 6 / 6 blown, ~2,520 K | onset +650 K, still blows: fail |
+| kya3 | kya1 + kappa 3 | 15.3 | 25.55 | 6 / 6 blown, ~1,940 K | fail |
+| kya0 | lmax 2 rc 4.7 cs4, softnorm 1 | 36.3 | 12.75 | 6 / 6 blown, ~3,340 K | fail (kx9 rc 4.2 softnorm 0: 6 / 6, ~3,290 K; kya4 control queued) |
+| kya2 | kya0 + kappa 3 | 36.3 | 12.75 | 6 / 6 blown, ~3,560 K | fail |
 | kyb0 | two layers rc 3.3 / 3.2 + tail (kq3 base) | 12.7 | **11.32** | - | passes S-B's < 20 with room |
 | kyb1 | kyb0 diet (Cm 4 Cv 2 H2 8 nbv 2) | 12.7 | **13.40** | - | passes; speed needs the layer-2 kernel (A3) |
+| kyb2 | kyb0, Cm 2 Cv 2 H2 8 nbv 2 | 12.7 | 13.63 | - | passes |
+
+S-A verdict (ramps 900 -> 5,000 K, 4 ps, 3 seeds x 2 blocks, local GPU, binary of da6bb6e): **fail**. No softnorm 1
+student trained without melt data survives (24 / 24 blocks blown); the melt-trained softnorm 0 kx10 (rc 4.7, 16.82)
+blows 1 of 6 (onset 4,795 K). The bound lifts the onset at rc 3.6 by ~650 K (kya1), kappa 3 takes it back. Melt data
+stays required; A2's fold-compatible bound is not built (section 6). The MaxVol / extrapolation-grade option stays the
+owner's question.
 
 ---------------------------------------------------------------------------------------------------------------------
 
@@ -476,6 +483,10 @@ basis flag of E1; r0 > rc (layer 0 on its own list); `--rc-ang` acting on l >= 2
 
 ## 6. Screened out, with the reason
 
+- **A2, density bound instead of melt data (S-A, round ky, 3 Dec)**: softnorm 1 (and kappa 3) keeps the accuracy (25.67
+  vs 25.70 at rc 3.6) but every no-melt student still blows up in the 900 -> 5,000 K ramp (24 / 24 blocks; onsets
+  2,230-3,975 K against 1,720-2,130 K for kx7); melt-trained kx10 survives 5 of 6. Melt data stays; no fold-compatible
+  bound.
 - **Edge-paired binary16 k3 contraction (E5, OPT 8192; round q, 3 Dec)**: slower on both GPUs at every cs4 shape
   (B200 k3 0.77 -> 1.10 ns at lmax 2 rc 3.3, 1.05 -> 1.55 at rc 4.2; A100 2.00 -> 2.56), although the census cut the
   lane-edge from 286.5 to 192.5 SASS on sm_80. The per-atom conversion pass, the dead pad records and the two-edge
