@@ -204,8 +204,10 @@ inline void tail_basis(double r, double rt, int K, double amp, double* b, double
     }
 }
 struct TailGeo { std::vector<double> E, F, V; };
+// run_bench: the replicated system's tail list made from the frame's own (build_edges is O(n^2) on 10^5 atoms)
+static const EdgeList* g_tail_pre = nullptr;
 static TailGeo tail_frame(const Frame& f, const Opts& o, int S) {
-    const EdgeList L = build_edges(f, o.tail_rc);
+    const EdgeList L = (g_tail_pre && g_tail_pre->row.size() == (size_t)f.n + 1) ? *g_tail_pre : build_edges(f, o.tail_rc);
     const int K = o.tail_k, PK = S * (S + 1) / 2 * K, n = f.n;
     TailGeo g;
     g.E.assign((size_t)n * PK, 0.0); g.F.assign(3 * (size_t)n * PK, 0.0); g.V.assign(9 * (size_t)PK, 0.0);
@@ -3229,7 +3231,14 @@ static int run_bench(const Opts& o) {
     m.scale = (T)1;
     m.dup = 1;
     Dataset<T> ds, d1;
+    EdgeList Ltb;  // --tail-rc: the tail list of the replicated system, by replication
+    if (o.tail_rc > 0.0) {
+        Frame gtb;
+        replicate(one[0], build_edges(one[0], o.tail_rc), rep, gtb, Ltb);
+        g_tail_pre = &Ltb;
+    }
     build_dataset(ds, big, o, zc, e0, &bl);
+    g_tail_pre = nullptr;
     build_dataset(d1, one, o, zc, e0);
     m.compute_G(ds);
     m.compute_G(d1);
@@ -4570,6 +4579,10 @@ static int run_bench(const Opts& o) {
             Buf<float4> dpos4, dsh4;
             Buf<int> dtrow;          // --tail-rc: the full list at the tail cut-off (CSR) and its index entries
             Buf<unsigned> dtil;
+            Buf<float4> dtab;        // the tail as per-pair cubics in r^2 (k_v16_tail_tab)
+            const int tail_ni = 512;
+            const int tail_lpa = std::getenv("LOUPT_V16_TAIL_LPA") ? std::atoi(std::getenv("LOUPT_V16_TAIL_LPA")) : 8;
+            const bool tail_cheb = std::getenv("LOUPT_V16_TAIL_CHEB") && std::atoi(std::getenv("LOUPT_V16_TAIL_CHEB")) != 0;
             bool tail_on = false;
             double tail_epa = 0.0;
             g_v16_il0 = g_v16_il1 = g_v16_il2 = tc::V16Il{nullptr, nullptr, nullptr};
@@ -4619,11 +4632,8 @@ static int run_bench(const Opts& o) {
                 std::vector<unsigned> ht;
                 std::vector<int> htrow;
                 if (ok && o.tail_rc > 0.0 && m.iWt >= 0) {  // --tail-rc: the pair term's own list (V16 index entries)
-                    const EdgeList Lt1 = build_edges(one[0], o.tail_rc);
-                    Frame gt; EdgeList Gt;
-                    replicate(one[0], Lt1, rep, gt, Gt);
-                    bool tok = gt.n == N;
-                    for (int a = 0; tok && a < 3 * N; ++a) tok = std::fabs(gt.pos[a] - fr.pos[a]) < 1e-9;
+                    const EdgeList& Gt = Ltb;
+                    bool tok = Gt.row.size() == (size_t)N + 1;
                     ht.assign(Gt.rcv.size(), 0u);
                     for (size_t e = 0; tok && e < Gt.rcv.size(); ++e) {
                         const int i = Gt.rcv[e], k = Gt.snd[e];
@@ -4651,6 +4661,31 @@ static int run_bench(const Opts& o) {
                     g_v16_il0 = {dil0.p, dpos4.p, dsh4.p};
                     g_v16_il1 = {sp1 ? dil1.p : dil0.p, dpos4.p, dsh4.p};
                     g_v16_il2 = {sp2 ? dil2.p : dil0.p, dpos4.p, dsh4.p};
+                    if (tail_on) {  // the table from the loaded Wt: Hermite cubics in u = r^2 (values and dV/du exact at the nodes)
+                        std::vector<T> hw;
+                        hw.resize((size_t)m.slots[m.iWt].n);
+                        CK(cudaMemcpy(hw.data(), m.par(m.iWt), hw.size() * sizeof(T), cudaMemcpyDeviceToHost));
+                        const int K = o.tail_k, P = m.S * (m.S + 1) / 2, NI = tail_ni;
+                        const double rt = o.tail_rc, du = rt * rt / NI;
+                        std::vector<double> bb(K), db(K);
+                        auto vd = [&](int pp, double u, double& V, double& D) {  // V and dV/du * du
+                            const double r = std::sqrt(u);
+                            tail_basis(std::min(r, rt), rt, K, o.tail_amp, bb.data(), db.data());
+                            V = 0.0; double dr = 0.0;
+                            for (int k = 0; k < K; ++k) { V += (double)hw[(size_t)pp * K + k] * bb[k]; dr += (double)hw[(size_t)pp * K + k] * db[k]; }
+                            if (r >= rt) { V = 0.0; dr = 0.0; }
+                            D = r > 1e-3 ? dr / (2.0 * r) * du : 0.0;
+                        };
+                        std::vector<float4> ht4((size_t)P * NI);
+                        for (int pp = 0; pp < P; ++pp)
+                            for (int i = 0; i < NI; ++i) {
+                                double V0, D0, V1, D1;
+                                vd(pp, i * du, V0, D0); vd(pp, (i + 1) * du, V1, D1);
+                                ht4[(size_t)pp * NI + i] = make_float4((float)V0, (float)D0, (float)(3.0 * (V1 - V0) - 2.0 * D0 - D1),
+                                                                       (float)(2.0 * (V0 - V1) + D0 + D1));
+                            }
+                        dtab.up(ht4);
+                    }
                     if (tail_on) { dtrow.up(htrow); dtil.up(ht); std::printf("v16 tail: rt %.2f, K %d, %.1f pairs/atom (full list, 4 B each)\n", o.tail_rc, o.tail_k, tail_epa); }
                     std::printf("v16 index lists: 4 B an edge, %zu shifts, worst rebuilt-vector error %.2e A\n", nsh, worst);
                 } else {
@@ -4704,9 +4739,19 @@ static int run_bench(const Opts& o) {
             }
             auto assemble_in = [&]() {  // ZBL switch edges; --tail-rc: the pair tail (timed with them, "zbl")
                 if (m.Ez) tc::k_zsw_atomic<<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bsnd.p, m.bdsw.p, m.Eml.p, m.F.p);
-                if (tail_on)
+                if (tail_on && tail_cheb)
                     k_v16_tail<T><<<(int)(((long)N * 8 + 255) / 256), 256, 0, m.st>>>(N, dtrow.p, dtil.p, dpos4.p, dsh4.p, m.par(m.iWt), m.S,
                                                                                     o.tail_k, (float)o.tail_rc, (float)o.tail_amp, m.et.p, m.F.p);
+                else if (tail_on) {  // default: the table (LOUPT_V16_TAIL_CHEB=1: the Chebyshev form), LOUPT_V16_TAIL_LPA lanes an atom
+                    const float rt2 = (float)(o.tail_rc * o.tail_rc), idu = (float)(tail_ni / (o.tail_rc * o.tail_rc));
+                    auto go = [&](auto kern, int lpa) {
+                        kern<<<(int)(((long)N * lpa + 255) / 256), 256, 0, m.st>>>(N, dtrow.p, dtil.p, dpos4.p, dsh4.p, dtab.p, m.S, tail_ni,
+                                                                                    rt2, idu, m.et.p, m.F.p);
+                    };
+                    if (tail_lpa == 32) go(k_v16_tail_tab<T, 32>, 32);
+                    else if (tail_lpa == 16) go(k_v16_tail_tab<T, 16>, 16);
+                    else go(k_v16_tail_tab<T, 8>, 8);
+                }
             };
             auto reduce = [&]() {
                 k_frame_reduce<T><<<1, 256, 0, m.st>>>(1, m.baoff.p, m.bz.p, m.bsw.p, m.Eml.p, m.bez.p, m.e0z.p, m.vir_a.p, m.bVz.p, m.Eg.p,

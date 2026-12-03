@@ -2996,3 +2996,41 @@ kt8 (kob with --nbv 2): 9.09, against 8.91 (the deep-research NB2 = 2 check: no)
 cut-off is short and the second layer carries the environment; one layer gains nothing. In the engine the tail is a pair
 potential over ~53 pairs an atom at 5.5 A (k_v16_tail): engine - FP32 trainer 2.3-2.5 meV/A on trained kt6 (production
 precision; kob 2.9-3.3). B200 round n times it beside 2L36 / 2L40.
+
+**Round kv results (--q16, 3 Dec; valid_F meV/A; "r16" = the FP32-trained model with its weights rounded as the engine
+reads them, the deployed proxy):**
+
+| model | FP32 | r16 | --q16 0.5 | --q16 0 |
+| --- | ---: | ---: | ---: | ---: |
+| kob (2L rc 3.6) | 8.91 | 9.32 | 9.28 (kv0) | **9.07** (kv1) |
+| koa (2L rc 4.0) | 7.53 | 7.76 | 7.61 (kv2) | |
+| kq3 | 8.78 | | 9.03 (kv3) | |
+| kq2 (1L rc 4.7) | 11.74 | | 11.87 (kv4) | |
+| km0 | | 14.27 | 14.32 (kv5) | |
+| kt6 (kob + tail 5.5) | 8.23 | | 8.36 (kv6) | |
+
+FP16-weight training from epoch 0 wins back about half of the rounding loss on two-layer models at zero engine cost;
+one-layer models lose almost nothing to rounding. One-pass layer 2 kill test: kp0 (B2-P) 11.01, kp2 (B2-Q) 10.70 on
+koa's layer 1, against koa 7.53: 1.4x worse, B2-P / B2-Q stay off.
+
+**Pair tail on the B200 (rounds n, o; ns/atom-step, 2,2,2-replicated SrTiO3 at ~320K atoms):** the Chebyshev form
+(k_v16_tail) adds 0.43 ns to 2L36 at 5.5 A (56.5 pairs an atom) and 0.56 ns to 2L40 at 6.0 A (76 pairs). The table
+k_v16_tail_tab (512 Hermite cubics in u = r^2 per species pair, float4 coefficients, no sqrt, built on the host from the
+trained Wt; values and dV/du exact at the nodes) costs 0.256 / 0.320 ns, against 0.378 for the Chebyshev form in the
+same run. The tail list is built by replicating one cell's list (g_tail_pre); building it by brute force on 320K atoms
+timed out round n's first attempt. kt6 at ~3.70 ns and 8.23 meV/A sits slightly below the kob -> koa line (8.38 at 3.70
+ns): a small Pareto win. Round p times LOUPT_V16_TAIL_LPA = 8 / 16 / 32 lanes an atom.
+
+**Round kw results (pair tail, 3 Dec; valid_F meV/A, r16 in brackets):**
+
+| model | no tail | tail |
+| --- | ---: | ---: |
+| kq3 | 8.78 | **8.13** [8.22] (5.5, kw0) |
+| 2L rc 3.4 | 10.85 [11.17] (kw3) | 9.41 [9.69] (5.5, kw1) |
+| 2L rc 3.2 | | 13.84 [14.19] (5.5, kw2) |
+| kob (rc 3.6), seed 1 | 8.91 | 8.23 (5.5, kt6), 8.20 [8.41] (6.5, kw4) |
+| kob, seed 2 | 8.88 [9.05] (kw5) | 8.30 [8.52] (5.5, kw6) |
+
+The tail's gain on kob reproduces across seeds (-0.6 meV/A); a 6.5 A tail is no better than 5.5. It helps more the
+shorter the many-body cut-off (rc 3.4: -1.4), but rc 3.4 + tail (9.41) still loses to rc 3.6 + tail, and rc 3.2
+falls apart: the cut-off stays at 3.6 or above. kq3 + tail (8.13) joins kt6 on the front.

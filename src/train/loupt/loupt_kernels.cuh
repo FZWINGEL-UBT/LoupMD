@@ -852,6 +852,50 @@ __global__ void __launch_bounds__(256) k_v16_tail(int N, const int* __restrict__
     }
 }
 
+// The tail as a table (B200 round n: k_v16_tail's Chebyshev form cost 0.43 ns/atom-step at 56 pairs an atom, latency-bound):
+// per species pair p a cubic in u = r^2 on NI uniform intervals of [0, RT^2], tab[p NI + i] = (a, b, c, d), V = a + f (b +
+// f (c + f d)), f = u / du - i. F_i -= 2 dV/du vec (no square root); E_i = 1/2 sum_j V. Same list and lanes as above
+template <typename T, int LPA = 8>  // LPA lanes an atom (8 / 16 / 32)
+__global__ void __launch_bounds__(256) k_v16_tail_tab(int N, const int* __restrict__ row, const unsigned* __restrict__ il,
+                                                      const float4* __restrict__ pos, const float4* __restrict__ sh,
+                                                      const float4* __restrict__ tab, int S, int NI, float rt2, float idu,
+                                                      T* __restrict__ et, T* __restrict__ F) {
+    const int g = (blockIdx.x * blockDim.x + threadIdx.x) / LPA, sub = threadIdx.x & (LPA - 1);
+    const bool act = g < N;
+    const float4 pi = act ? pos[g] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const int zi = (int)__float_as_uint(pi.w);
+    float e = 0.0f, fx = 0.0f, fy = 0.0f, fz = 0.0f;
+    const int q0 = act ? row[g] : 0, q1 = act ? row[g + 1] : 0;
+    for (int q = q0 + sub; q < q1; q += LPA) {
+        const unsigned u_ = il[q];
+        const float4 pk = pos[u_ >> 5], s = sh[u_ & 31u];
+        const float vx = pi.x - pk.x + s.x, vy = pi.y - pk.y + s.y, vz = pi.z - pk.z + s.z;
+        const float u = vx * vx + vy * vy + vz * vz;
+        if (u >= rt2) continue;
+        const int zj = (int)__float_as_uint(pk.w);
+        const int a = min(zi, zj), b = max(zi, zj);
+        const float t = u * idu;
+        const int i = min((int)t, NI - 1);
+        const float f = t - (float)i;
+        const float4 c = __ldg(tab + (a * S - a * (a - 1) / 2 + (b - a)) * NI + i);
+        const float V = fmaf(f, fmaf(f, fmaf(f, c.w, c.z), c.y), c.x);
+        const float dVdu = fmaf(f, fmaf(f, 3.0f * c.w, 2.0f * c.z), c.y) * idu;
+        e += 0.5f * V;
+        const float k = 2.0f * dVdu;
+        fx = fmaf(-k, vx, fx); fy = fmaf(-k, vy, fy); fz = fmaf(-k, vz, fz);
+    }
+    for (int o = LPA / 2; o; o >>= 1) {
+        e += __shfl_xor_sync(0xffffffffu, e, o);
+        fx += __shfl_xor_sync(0xffffffffu, fx, o);
+        fy += __shfl_xor_sync(0xffffffffu, fy, o);
+        fz += __shfl_xor_sync(0xffffffffu, fz, o);
+    }
+    if (act && sub == 0) {
+        et[g] = (T)e;
+        F[3 * (size_t)g] += (T)fx; F[3 * (size_t)g + 1] += (T)fy; F[3 * (size_t)g + 2] += (T)fz;
+    }
+}
+
 // compressed layer 0 (--l0-c): Gc[row][f'][n] = G[row][f'][n] for the Sp pass-through columns (the S species columns,
 // none with --l0-cs), sum_f Wl0[c][f] G[row][Sp + f][n] for the c0 compressed ones (row = atom nlm + lm; G has D.F
 // columns a row, Gc D.Fc)
