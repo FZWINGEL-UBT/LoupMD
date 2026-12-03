@@ -3120,7 +3120,7 @@ int g_v16_sb = 0;                  // LOUPT_V16_SB (bench, with CH at PD 2)
 int g_v16_fuse0 = 0;               // LOUPT_V16_FUSE0=1 (bench, E4): k0b fused into the tail-table sweep (kt_v16_k0b_tail)
 int g_v16_pair = 0;                // LOUPT_V16_PAIR (bench, with SB): k3's edge-paired binary16 contraction (OPT & 8192)
 #include "loupt_v16_go.cuh"
-int g_v16_shell = 0;  // LOUPT_V16_SHELL=1 + --rc-ang (bench, A4): see loupt_v16_go.cuh
+int g_v16_shell = 0, g_v16_shell_es = 0;  // LOUPT_V16_SHELL=1 + --rc-ang (bench, A4): see loupt_v16_go.cuh
 tc::V16Il g_v16_ilS = {nullptr, nullptr, nullptr};
 const int* g_v16_rowS = nullptr;
 tc::V16Il g_v16_il0 = {nullptr, nullptr, nullptr}, g_v16_il1 = {nullptr, nullptr, nullptr}, g_v16_il2 = {nullptr, nullptr, nullptr};  // bench index lists (bits 24-26)
@@ -4292,7 +4292,7 @@ static int run_bench(const Opts& o) {
         // K3: --k3-paths 1, K3 8 only, on the fold (softnorm 0) of the C1 instance
         const bool fold_shape = (((m.S == 3 && C0 == 1) || (m.S == 2 && (C0 == 1 || C0 == 2)) || (m.S == 2 && C0 == 0 && o.nb == 8) ||
                                  (m.S == 4 && C0 == 0 && o.nb == 4)) && !o.l0cs) ||
-                                (o.l0cs && C0 * o.nb == 16);  // with_cfg's K3 / PD 3 instances (--l0-cs: S 0)
+                                (o.l0cs && (C0 * o.nb == 16 || (C0 == 4 && o.nb == 8)));  // with_cfg's K3 / PD 3 instances (--l0-cs: S 0; c0 4 nb 8: 32 G columns)
         const bool k3p = m.D.K3 == 8 && (m.D.n3 == 1 || m.D.n3 == 3) && !o.softnorm && fold_shape;
         const bool k3a = k3p && m.D.n3 == 3;  // + tr(A^3): Wp_2 32 rows (P | Q | R112 | A222)
         const bool k3g2 = o.k3g == "123:8/ppp,233:8/ppq" && k3a && o.L == 3 && o.K2 == 8;  // A2: OPT & 1536
@@ -4556,6 +4556,7 @@ static int run_bench(const Opts& o) {
                 tw.l1.rc = (float)m.o.rc1; tw.l1.warp = (float)o.warp; tw.l1.softnorm = o.softnorm;
                 tw.rc2 = (float)m.o.rc2; tw.ron2 = (float)m.o.ron2; tw.r0 = (float)o.r0;
                 tw.ron_ang = (float)m.o.ron_ang; tw.rc_ang = (float)m.o.rc_ang;  // A4 shell (OPT & 16384 only)
+                tw.ang_lm0 = m.o.ang_lmin * m.o.ang_lmin;
                 tw.W0s = rounded ? dw0r.p : dw0t.p;
                 tw.W0b = o.l0cs ? dw0b.p : nullptr;  // Wl0 stays FP32 in both references
                 tw.WxT = at(P.WxT); tw.Wx = at(P.Wx); tw.WvT = at(P.WvT); tw.Wv = at(P.Wv);
@@ -4570,13 +4571,14 @@ static int run_bench(const Opts& o) {
             Buf<int> drow1, drow2, drow_s;
             // A4 shell (LOUPT_V16_SHELL=1 with --rc-ang): list 1 cut at rc_ang, the shell rc_ang <= r < rc1 its own list
             const bool shell = m.o.rc_ang > 0.0;
-            g_v16_shell = 0; g_v16_ilS = tc::V16Il{nullptr, nullptr, nullptr}; g_v16_rowS = nullptr;
-            if (shell && !(o.l0cs && C0 == 4 && m.D.nb == 4 && g_v16_one && g_v16_ch && g_v16_sb && !g_v16_pair && m.o.ang_lmin == 1)) {
-                std::fprintf(stderr, "LOUPT_V16_SHELL: needs --l0-cs with c0 4, nb 4, LOUPT_V16_CH=1 ONE=1 SB=1, no LOUPT_V16_PAIR, "
-                                     "--rc-ang-lmin 1\n");
+            g_v16_shell = 0; g_v16_shell_es = 0; g_v16_ilS = tc::V16Il{nullptr, nullptr, nullptr}; g_v16_rowS = nullptr;
+            if (shell && !(o.l0cs && C0 == 4 && (m.D.nb == 4 || m.D.nb == 8) && g_v16_one && g_v16_ch && g_v16_sb && !g_v16_pair)) {
+                std::fprintf(stderr, "LOUPT_V16_SHELL: needs --l0-cs with c0 4, nb 4 or 8, LOUPT_V16_CH=1 ONE=1 SB=1, no LOUPT_V16_PAIR\n");
                 std::exit(1);
             }
-            const double rc1c = shell ? m.o.rc_ang : std::min(m.o.rc1, o.rc);
+            // --rc-ang-lmin >= 2: the band keeps l < L_min, so its edges stay in list 1 (to rc1) and the shell list is empty
+            const bool shell_l = shell && m.o.ang_lmin == 1;
+            const double rc1c = shell_l ? m.o.rc_ang : std::min(m.o.rc1, o.rc);
             int Es = 0;
             dvec4.alloc((size_t)m.E);
             tc::k_pack_edges<<<nblk(m.E), 256, 0, m.st>>>(m.E, m.bsnd.p, m.bz.p, m.bvec.p, dvec4.p);
@@ -4626,9 +4628,14 @@ static int run_bench(const Opts& o) {
                 };
                 if (sp1) E1 = cut(rc1c, drow1, dvec4_1, g_v16_pair != 0);
                 if (shell) {
-                    Es = cut(std::min(m.o.rc1, o.rc), drow_s, dvec4_s, false, m.o.rc_ang);
-                    std::printf("v16 shell: list 1 at rc_ang %.2f (ron_ang %.2f), shell %.2f <= r < %.2f: %.2f edges/atom\n",
-                                m.o.rc_ang, m.o.ron_ang, m.o.rc_ang, std::min(m.o.rc1, o.rc), (double)Es / N);
+                    // --rc-ang-lmin >= 2: an empty shell list (rows only; the l = 0 / 1 band runs on list 1)
+                    Es = cut(std::min(m.o.rc1, o.rc), drow_s, dvec4_s, false, shell_l ? m.o.rc_ang : 1e30);
+                    if (shell_l)
+                        std::printf("v16 shell: list 1 at rc_ang %.2f (ron_ang %.2f), shell %.2f <= r < %.2f: %.2f edges/atom\n",
+                                    m.o.rc_ang, m.o.ron_ang, m.o.rc_ang, std::min(m.o.rc1, o.rc), (double)Es / N);
+                    else
+                        std::printf("v16 shell: --rc-ang-lmin %d: l >= %d off from %.2f to %.2f on list 1 (to %.2f), no shell list\n",
+                                    m.o.ang_lmin, m.o.ang_lmin, m.o.ron_ang, m.o.rc_ang, std::min(m.o.rc1, o.rc));
                 }
                 if (g_v16_pair) std::printf("v16 paired list 1: %.2f records/atom (dead records included)\n", (double)E1 / N);
                 if (sp2) E2 = cut(m.o.rc2, drow2, dvec4_2);
@@ -4697,7 +4704,7 @@ static int run_bench(const Opts& o) {
                 if (ok && sp1) mk(drow1.p, dvec4_1.p, E1, h1);
                 if (ok && sp2) mk(drow2.p, dvec4_2.p, E2, h2);
                 std::vector<unsigned> hs_;
-                if (ok && shell) mk(drow_s.p, dvec4_s.p, Es, hs_);
+                if (ok && shell && Es > 0) mk(drow_s.p, dvec4_s.p, Es, hs_);
                 std::vector<unsigned> ht;
                 std::vector<int> htrow;
                 if (ok && o.tail_rc > 0.0 && m.iWt >= 0) {  // --tail-rc: the pair term's own list (V16 index entries)
@@ -4731,10 +4738,11 @@ static int run_bench(const Opts& o) {
                     g_v16_il1 = {sp1 ? dil1.p : dil0.p, dpos4.p, dsh4.p};
                     g_v16_il2 = {sp2 ? dil2.p : dil0.p, dpos4.p, dsh4.p};
                     if (shell) {
-                        dil_s.up(hs_);
+                        if (Es > 0) dil_s.up(hs_);
                         g_v16_ilS = {dil_s.p, dpos4.p, dsh4.p};
                         g_v16_rowS = drow_s.p;
                         g_v16_shell = 1;
+                        g_v16_shell_es = Es > 0 ? 1 : 0;
                     }
                     if (tail_on) {  // the table from the loaded Wt: Hermite cubics in u = r^2 (values and dV/du exact at the nodes)
                         std::vector<T> hw;
@@ -4833,10 +4841,11 @@ static int run_bench(const Opts& o) {
             bAdj.alloc(k3g1 ? (size_t)ntile * (k3g2 ? 22 : 15) * 4 * 32 : 1);  // g_v16_k3g is set per variant below
             tc::TcB2v16Bufs bufs{bGh.p, bGl.p, bFeat.p, bF0.p, bSilud.p, bHhh.p, bHhl.p, bHb.p, bSend.p, bRecvB.p,
                                  bXmb.p, bVr.p, bVsb.p, bVrb.p, bS0.p, bDs.p, bAdj.p};
-            Buf<float> bShG0, bShDG0;  // A4 shell: G's and dG's l = 0 rows, [N * 16] each
+            Buf<float> bShG0, bShDG0;  // A4 shell: G's and dG's l = 0 rows, [N * C0 nb] each
             if (shell) {
                 if (!g_v16_shell) { std::fprintf(stderr, "LOUPT_V16_SHELL: needs the index lists (refused above)\n"); std::exit(1); }
-                bShG0.alloc((size_t)N * 16); bShDG0.alloc((size_t)N * 16);
+                bShG0.alloc((size_t)N * C0 * m.D.nb); bShDG0.alloc((size_t)N * C0 * m.D.nb);
+                if (!g_v16_shell_es) { CK(cudaMemset(bShG0.p, 0, sizeof(float) * (size_t)N * C0 * m.D.nb)); }
                 bufs.dG0 = bShG0.p; bufs.dDG0 = bShDG0.p;
             }
             {

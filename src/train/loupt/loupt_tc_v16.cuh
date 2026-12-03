@@ -76,6 +76,7 @@ struct TcW2v16 {
     const void* C1V;      // [S][SNP/16 ks][2 CV/8 nt][32]      B = C1_1[z] WvT           [K = sn][N = 2 CV]
     const void* C1VT;     // [S][1 ks][SNP/8 nt][32]            B = (C1_1[z] WvT)^T       [K = 2 CV (pad 16)][N = sn]
     float ron_ang, rc_ang;  // A4 shell (OPT & 16384): list 1's l >= 1 harmonics times s(r), 1 below ron_ang, 0 at rc_ang
+    int ang_lm0;            // L_min^2 of --rc-ang-lmin (1: l >= 1); 4 selects the OPT & 32768 kernels (band on l >= 2)
 };
 
 struct TcB2v16Bufs {
@@ -105,8 +106,8 @@ struct TcB2v16Bufs {
     // lmax 2 OPT 451), and k2h's own gathers take xm[k] from the edge group's first lane by shuffle (v16_pk_xk); k2bp,
     // after k2h, reads the copies (the shuffle cost it 0.15 ns on the A100). lmax 2 only (see tc_v16_go).
     int pk;
-    float* dG0;   // A4 shell (LOUPT_V16_SHELL): [N * 16] the shell's l = 0 row of G (kt_v16_shell_f; k1 adds it)
-    float* dDG0;  // [N * 16] dE / dG's l = 0 row (k3 writes it; kt_v16_shell_b reads it)
+    float* dG0;   // A4 shell (LOUPT_V16_SHELL): [N * C0 NB] the shell's l = 0 row of G (kt_v16_shell_f; k1 adds it)
+    float* dDG0;  // [N * C0 NB] dE / dG's l = 0 row (k3 writes it; kt_v16_shell_b reads it)
 };
 // packed dSend positions (pk): xm[c]; vs[m][k]
 __device__ __forceinline__ int v16_pk_xm(int c) { return 8 * (c >> 2) + (c & 3); }
@@ -624,7 +625,9 @@ __device__ __forceinline__ void v16_k0bt_loop(int qa, int qb, const unsigned* __
 // ron_ang, 0 at rc_ang; the trainer's edge_geo form), and the edges rc_ang <= r < rc1 (the shell list, symmetric, index
 // entries) add only their l = 0 term phi_n(r) s_k[c] to G's lm 0 row (Y00 = 1): kt_v16_shell_f before k1 sums it per
 // receiver into dG0, k1's store_G adds dG0 to the row; k3 writes the row's adjoint dDG0, kt_v16_shell_b (after k3, before
-// k0b) gathers both directions of each pair on the owner: forces and dE/ds_j without atomics. S 0, C0 4, NB 4 only.
+// k0b) gathers both directions of each pair on the owner: forces and dE/ds_j without atomics. S 0, C0 4, NB 4 / 8
+// (dG0 / dDG0 rows [c][n], C0 NB floats an atom). --rc-ang-lmin 2: the band switches l >= 2 only, list 1 runs to rc1
+// and the shell list is empty (kernels not launched).
 __device__ __forceinline__ void v16_ang_sw(float r, float ron, float rca, float& s, float& ds) {
     s = 1.0f; ds = 0.0f;
     if (r >= rca) {
@@ -638,7 +641,7 @@ __device__ __forceinline__ void v16_ang_sw(float r, float ron, float rca, float&
 template <int C0, int NB>
 __global__ void __launch_bounds__(256) kt_v16_shell_f(int N, TcW2v16 w2, const int* __restrict__ row, V16Il xl,
                                                       const float* __restrict__ dS0, float* __restrict__ G0) {
-    static_assert(C0 == 4 && NB == 4, "the shell: c0 4, nb 4");
+    static_assert(C0 == 4 && (NB == 4 || NB == 8), "the shell: c0 4, nb 4 / 8");
     constexpr unsigned FULL = 0xffffffffu;
     const int i = blockIdx.x * 32 + (threadIdx.x >> 3), k8 = threadIdx.x & 7;
     const bool act = i < N;  // no early return: the group's shuffles use the full mask
@@ -674,9 +677,12 @@ __global__ void __launch_bounds__(256) kt_v16_shell_f(int N, TcW2v16 w2, const i
 #pragma unroll
             for (int n = 0; n < NB; ++n) acc[c][n] += __shfl_xor_sync(FULL, acc[c][n], o);
     if (act && k8 == 0) {
-        float4* o = reinterpret_cast<float4*>(G0 + 16 * (size_t)i);
+        float4* o = reinterpret_cast<float4*>(G0 + (size_t)(C0 * NB) * i);
 #pragma unroll
-        for (int c = 0; c < C0; ++c) o[c] = make_float4(acc[c][0], acc[c][1], acc[c][2], acc[c][3]);
+        for (int c = 0; c < C0; ++c)
+#pragma unroll
+            for (int g = 0; g < NB / 4; ++g)
+                o[c * (NB / 4) + g] = make_float4(acc[c][4 * g], acc[c][4 * g + 1], acc[c][4 * g + 2], acc[c][4 * g + 3]);
     }
 }
 // owner j, its shell row (v = x_j - x_k): edge j <- k adds dG0_j . (s_k x dphi) u, edge k <- j dG0_k . (s_j x dphi) (-u)
@@ -749,6 +755,71 @@ __global__ void __launch_bounds__(256, 4) kt_v16_shell_b(int N, TcW2v16 w2, cons
         float4* d = reinterpret_cast<float4*>(dDs) + j;
         const float4 o = *d;
         *d = make_float4(o.x + dd0, o.y + dd1, o.z + dd2, o.w + dd3);
+    }
+}
+
+// NB 8 (kt_v16_shell_b's sums for any NB % 4 == 0): t_n over NB, the rows [c][n] read a float4 at a time
+template <int C0, int NB>
+__global__ void __launch_bounds__(256, 2) kt_v16_shell_bn(int N, TcW2v16 w2, const int* __restrict__ row, V16Il xl,
+                                                       const float* __restrict__ dS0, const float* __restrict__ dG0,
+                                                       float* __restrict__ dDs, float* __restrict__ F) {
+    static_assert(C0 == 4 && NB % 4 == 0 && NB <= kMaxNB, "the shell (generic): c0 4, nb a multiple of 4");
+    constexpr int NQ = NB / 4;
+    constexpr unsigned FULL = 0xffffffffu;
+    const int j = blockIdx.x * 32 + (threadIdx.x >> 3), k8 = threadIdx.x & 7;
+    const bool act = j < N;
+    const float irc = 1.0f / w2.l1.rc, warp = w2.l1.warp;
+    float dd[C0], fx = 0.0f, fy = 0.0f, fz = 0.0f;
+#pragma unroll
+    for (int c = 0; c < C0; ++c) dd[c] = 0.0f;
+    if (act) {
+        const float4 pj = __ldg(xl.pos + j);
+        const float4* gj4 = reinterpret_cast<const float4*>(dG0) + C0 * NQ * (size_t)j;
+        const float4 qj4 = __ldg(reinterpret_cast<const float4*>(dS0) + j);
+        const float qj[4] = {qj4.x, qj4.y, qj4.z, qj4.w};
+        const int e1 = __ldg(row + j + 1);
+#pragma unroll 1
+        for (int e = __ldg(row + j) + k8; e < e1; e += 8) {
+            const float4 v = v16_edge<true>(nullptr, xl, e, pj);
+            const int k = (int)(__float_as_uint(v.w) >> 3);
+            const float4 qk4 = __ldg(reinterpret_cast<const float4*>(dS0) + k);
+            const float qk[4] = {qk4.x, qk4.y, qk4.z, qk4.w};
+            const float4* gk4 = reinterpret_cast<const float4*>(dG0) + C0 * NQ * (size_t)k;
+            const float r2 = v.x * v.x + v.y * v.y + v.z * v.z, ir = rsqrtf(r2), r = r2 * ir;
+            float phi[kMaxNB], dphi[kMaxNB];
+            radial_tc<NB>(r, irc, warp, phi, dphi);
+            float t[NB];  // t_n = sum_c dG0_j[c n] s_k[c] + dG0_k[c n] s_j[c]
+#pragma unroll
+            for (int c = 0; c < C0; ++c) {
+#pragma unroll
+                for (int g = 0; g < NQ; ++g) {
+                    const float4 a = v16_ldg4_nh(gj4 + c * NQ + g), b = __ldg(gk4 + c * NQ + g);
+                    const float u0 = a.x * qk[c] + b.x * qj[c], u1 = a.y * qk[c] + b.y * qj[c];
+                    const float u2 = a.z * qk[c] + b.z * qj[c], u3 = a.w * qk[c] + b.w * qj[c];
+                    if (c == 0) { t[4 * g] = u0; t[4 * g + 1] = u1; t[4 * g + 2] = u2; t[4 * g + 3] = u3; }
+                    else { t[4 * g] += u0; t[4 * g + 1] += u1; t[4 * g + 2] += u2; t[4 * g + 3] += u3; }
+                    dd[c] += b.x * phi[4 * g] + b.y * phi[4 * g + 1] + b.z * phi[4 * g + 2] + b.w * phi[4 * g + 3];
+                }
+                asm volatile("" ::: "memory");  // one channel's rows at a time
+            }
+            float cf = t[0] * dphi[0];
+#pragma unroll
+            for (int n = 1; n < NB; ++n) cf += t[n] * dphi[n];
+            cf *= ir;
+            fx = fmaf(-cf, v.x, fx); fy = fmaf(-cf, v.y, fy); fz = fmaf(-cf, v.z, fz);
+        }
+    }
+#pragma unroll
+    for (int o = 4; o; o >>= 1) {
+        fx += __shfl_xor_sync(FULL, fx, o); fy += __shfl_xor_sync(FULL, fy, o); fz += __shfl_xor_sync(FULL, fz, o);
+#pragma unroll
+        for (int c = 0; c < C0; ++c) dd[c] += __shfl_xor_sync(FULL, dd[c], o);
+    }
+    if (act && k8 == 0) {
+        F[3 * (size_t)j] += fx; F[3 * (size_t)j + 1] += fy; F[3 * (size_t)j + 2] += fz;
+        float4* d = reinterpret_cast<float4*>(dDs) + j;
+        const float4 o = *d;
+        *d = make_float4(o.x + dd[0], o.y + dd[1], o.z + dd[2], o.w + dd[3]);
     }
 }
 
@@ -998,7 +1069,7 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
     constexpr bool CH = (OPT & 2048) != 0;
     static_assert(!CH || ((OPT & 2) != 0 && !PT), "k1 chunked edges: raw-record prefetch, no persistent tiles");
     constexpr bool SHELL = (OPT & 16384) != 0;  // A4 shell (see kt_v16_shell_f)
-    static_assert(!SHELL || (CH && S == 0 && C0 == 4 && NB == 4), "the shell: chunked k1, S 0, c0 4, nb 4");
+    static_assert(!SHELL || (CH && S == 0 && C0 == 4 && (NB == 4 || NB == 8)), "the shell: chunked k1, S 0, c0 4, nb 4 / 8");
     int ca, cc, ce;
     first(ca, cc, ce);
     EV cur, nxt;
@@ -1046,12 +1117,12 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
     };
     auto store_G = [&](int a, float (&G)[NTS][4]) {
         uint32_t* gG = reinterpret_cast<uint32_t*>(b.dGh + (size_t)tile * Sh::G_H);
-        if constexpr (SHELL) {  // the shell's l = 0 sums (row lm 0: lanes g8 0, columns 8 j + 2 t4)
+        if constexpr (SHELL) {  // the shell's l = 0 sums (row lm 0: lanes g8 0, columns 8 j + 2 t4 of C0 NB)
             const int ia = ta[a];
             if (g8 == 0 && ia >= 0) {
 #pragma unroll
                 for (int j = 0; j < NTS; ++j) {
-                    const float2 g0 = __ldg(reinterpret_cast<const float2*>(b.dG0 + 16 * (size_t)ia + 8 * j + 2 * t4));
+                    const float2 g0 = __ldg(reinterpret_cast<const float2*>(b.dG0 + (size_t)(C0 * NB) * ia + 8 * j + 2 * t4));
                     G[j][0] += g0.x; G[j][1] += g0.y;
                 }
             }
@@ -1122,12 +1193,12 @@ __global__ void LOUPT_K1_LB(NW, L, ONE) kt_v16_k1(
 #pragma unroll
                 for (int k = 0; k < kMaxNB; ++k) phi[k] = 0.0f;
                 if (cur.s >= 0) edge_basis<L, NB>(cur.x, cur.y, cur.z, irc, w.warp, Y, phi);
-                if constexpr (SHELL) {  // list 1 is cut at rc_ang: Y_lm s(r) for l >= 1
+                if constexpr (SHELL) {  // list 1 is cut at rc_ang: Y_lm s(r) for l >= 1 (OPT & 32768: l >= 2, --rc-ang-lmin 2)
                     if (cur.s >= 0) {
                         float sw, dsw;
                         v16_ang_sw(sqrtf(cur.x * cur.x + cur.y * cur.y + cur.z * cur.z), w2.ron_ang, w2.rc_ang, sw, dsw);
 #pragma unroll
-                        for (int lm = 1; lm < NLM; ++lm) Y[lm] *= sw;
+                        for (int lm = ((OPT & 32768) ? 4 : 1); lm < NLM; ++lm) Y[lm] *= sw;
                     }
                 }
                 stage_edge_v16<L, S, C0, PE, NB, (PE >= 3 ? PE : 1)>(st, lane, Y, phi, cur.s, cur.q);
@@ -1700,15 +1771,18 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
     // reading only G's high halves (OPT & 32), dG's row lm goes to the row's own hi and lo slots as FP32 (512 B each:
     // columns 0-7 / 8-15 of the tile's 16 atoms), written in place as the dense reverse finishes the row
     constexpr bool SB = (OPT & 4096) != 0;
-    static_assert(!SB || ((OPT & 32) != 0 && FOLD && NTS == 2 && NB == 4 && 16 * Sh::SNP * 2 == 16 * 8 * 4),
-                  "k3 lane-per-edge backward: G high halves only, fold, 16 columns, NB 4");
+    // NB 8 (S 0 C0 4: 32 columns): each slot holds 16 of the row's FP32 columns, atom a's at floats 16 a .. 16 a + 15
+    static_assert(!SB || ((OPT & 32) != 0 && FOLD && Sh::SN == Sh::SNP && (NTS == 2 || NTS == 4) && (NB == 4 || S == 0)),
+                  "k3 lane-per-edge backward: G high halves only, fold, 16 / 32 columns (no padding), NB 4 or S 0");
+    constexpr int HC = 4 * NTS;  // FP32 columns of an atom in one slot (half the row's): 8 at 16 columns, 16 at 32
     auto sb_row = [&](int lm, int j) { return reinterpret_cast<float*>((j == 0 ? sGh : sGl) + lm * (16 * Sh::SNP)); };
     // OPT & 8192 (SP, with SB): two edges a lane in binary16 (HFMA2) for the dG contraction; list 1 sorted by sender species
     // within each receiver, every (receiver, species) run padded to even length with dead records (bench: LOUPT_V16_PAIR)
     constexpr bool SP = (OPT & 8192) != 0;
-    static_assert(!SP || SB, "the edge-paired backward runs on the lane-per-edge one");
+    static_assert(!SP || (SB && NB == 4), "the edge-paired backward runs on the lane-per-edge one, NB 4");
     constexpr bool SHELL = (OPT & 16384) != 0;  // A4 shell (see kt_v16_shell_f)
-    static_assert(!SHELL || (SB && !SP && S == 0 && C0 == 4 && NB == 4), "the shell: lane-per-edge k3, S 0, c0 4, nb 4");
+    static_assert(!SHELL || (SB && !SP && S == 0 && C0 == 4 && (NB == 4 || NB == 8)), "the shell: lane-per-edge k3, S 0, c0 4, nb 4 / 8");
+    static_assert((OPT & 32768) == 0 || (SHELL && L >= 2), "--rc-ang-lmin 2 (OPT & 32768): the shell at lmax >= 2");
     const int g8 = lane >> 2, t4 = lane & 3, mat = lane >> 3, r8 = lane & 7;
     const int zt = tz[tile];
     const int* ta = tatom + tile * 16;
@@ -1991,9 +2065,9 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
                              // row's hi / lo slots (sGh / sGl), atom a's 8 at floats 8 a .. 8 a + 7 (see sb_row)
 #pragma unroll
             for (int j = 0; j < NTS; ++j) {
-                float* rw = sb_row(lm, j) + 2 * t4;
-                *reinterpret_cast<float2*>(rw + 8 * g8) = make_float2(gb[j][0], gb[j][1]);
-                *reinterpret_cast<float2*>(rw + 8 * (g8 + 8)) = make_float2(gb[j][2], gb[j][3]);
+                float* rw = sb_row(lm, (8 * j) / HC) + (8 * j) % HC + 2 * t4;  // HC 8: slot j, columns 2 t4
+                *reinterpret_cast<float2*>(rw + HC * g8) = make_float2(gb[j][0], gb[j][1]);
+                *reinterpret_cast<float2*>(rw + HC * (g8 + 8)) = make_float2(gb[j][2], gb[j][3]);
             }
             return;
         }
@@ -2346,14 +2420,14 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
     }
     tbar();
     V16P(2)
-    if constexpr (SHELL) {  // row lm 0 of dG (FP32 in sb_row) for kt_v16_shell_b: atom a's 16 columns
+    if constexpr (SHELL) {  // row lm 0 of dG (FP32 in sb_row) for kt_v16_shell_b: atom a's C0 NB columns, HC a slot
         if (sub == 0) {
             const int a = lane & 15, jj = lane >> 4, ia = ta[a];
             if (ia >= 0) {
-                const float* rw = sb_row(0, jj) + 8 * a;
-                float4* o = reinterpret_cast<float4*>(b.dDG0 + 16 * (size_t)ia + 8 * jj);
-                o[0] = *reinterpret_cast<const float4*>(rw);
-                o[1] = *reinterpret_cast<const float4*>(rw + 4);
+                const float* rw = sb_row(0, jj) + HC * a;
+                float4* o = reinterpret_cast<float4*>(b.dDG0 + (size_t)(C0 * NB) * ia + HC * jj);
+#pragma unroll
+                for (int q = 0; q < HC / 4; ++q) o[q] = *reinterpret_cast<const float4*>(rw + 4 * q);
             }
         }
     }
@@ -2630,29 +2704,39 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
                 edge_geo_tc<L, NB>(cur.x, cur.y, cur.z, irc, w.warp, geo, Y, phi);
                 V16P(3)  // SB phases: 3 record fetch + geometry, 4 rows + contraction, 5 atomics + receivers' sums
               if constexpr (S == 0) {
-                // --l0-cs (S 0): C0 channel blocks, channel c's weighted by the sender's s_j[c]
-                float tv[16], U[C0 > 0 ? C0 : 1][4];
+                // --l0-cs (S 0): C0 channel blocks, channel c's weighted by the sender's s_j[c]; NB in float4 groups (columns
+                // NB c .. NB c + NB - 1 of the row, slot (NB c) / HC)
+                float tv[16], U[C0 > 0 ? C0 : 1][NB];
 #pragma unroll
                 for (int lm = 0; lm < NLM; ++lm) tv[lm] = 0.0f;
-                float sw = 1.0f, dsw = 0.0f;  // SHELL: the band s(r) on l >= 1
+                float sw = 1.0f, dsw = 0.0f;  // SHELL: the band s(r) on l >= 1 (OPT & 32768: l >= 2)
+                constexpr int LM0 = (OPT & 32768) ? 4 : 1;
                 if constexpr (SHELL) v16_ang_sw(fast_rcp(geo.ir), w2.ron_ang, w2.rc_ang, sw, dsw);
 #pragma unroll
                 for (int c = 0; c < C0; ++c) {
                     const int cc = NB * c;
-                    const float* rc_ = sb_row(0, cc >> 3) + 8 * ac + (cc & 7);
-                    U[c][0] = U[c][1] = U[c][2] = U[c][3] = 0.0f;
+                    const float* rc_ = sb_row(0, cc / HC) + HC * ac + (cc % HC);
+#pragma unroll
+                    for (int n = 0; n < NB; ++n) U[c][n] = 0.0f;
 #pragma unroll
                     for (int lm = 0; lm < NLM; ++lm) {
-                        const float4 g4 = *reinterpret_cast<const float4*>(rc_ + lm * (8 * Sh::SNP));
-                        tv[lm] += cur.q[c] * (g4.x * phi[0] + g4.y * phi[1] + g4.z * phi[2] + g4.w * phi[3]);
-                        const float yl = (SHELL && lm > 0) ? sw * Y[lm] : Y[lm];
-                        U[c][0] += yl * g4.x; U[c][1] += yl * g4.y; U[c][2] += yl * g4.z; U[c][3] += yl * g4.w;
+                        const float yl = (SHELL && lm >= LM0) ? sw * Y[lm] : Y[lm];
+                        float d = 0.0f;
+#pragma unroll
+                        for (int g = 0; g < NB / 4; ++g) {
+                            const float4 g4 = *reinterpret_cast<const float4*>(rc_ + 4 * g + lm * (8 * Sh::SNP));
+                            const float e = g4.x * phi[4 * g] + g4.y * phi[4 * g + 1] + g4.z * phi[4 * g + 2] + g4.w * phi[4 * g + 3];
+                            d = g == 0 ? e : d + e;
+                            U[c][4 * g] += yl * g4.x; U[c][4 * g + 1] += yl * g4.y;
+                            U[c][4 * g + 2] += yl * g4.z; U[c][4 * g + 3] += yl * g4.w;
+                        }
+                        tv[lm] += cur.q[c] * d;
                     }
                 }
                 float bsw = 0.0f;  // SHELL: d s / dr sum_{l >= 1} Y_lm t_lm (radial), t_lm s (angular)
                 if constexpr (SHELL) {
 #pragma unroll
-                    for (int lm = 1; lm < NLM; ++lm) { bsw += Y[lm] * tv[lm]; tv[lm] *= sw; }
+                    for (int lm = LM0; lm < NLM; ++lm) { bsw += Y[lm] * tv[lm]; tv[lm] *= sw; }
                     bsw *= dsw;
                 }
                 float gx, gy, gz;
@@ -2661,8 +2745,11 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MB(L) : 1) kt_v16_
                 float bs = 0.0f;
 #pragma unroll
                 for (int c = 0; c < C0; ++c) {
-                    bs += cur.q[c] * (U[c][0] * geo.dphi[0] + U[c][1] * geo.dphi[1] + U[c][2] * geo.dphi[2] + U[c][3] * geo.dphi[3]);
-                    atomicAdd(b.dDs + (size_t)cur.j * C0 + c, U[c][0] * phi[0] + U[c][1] * phi[1] + U[c][2] * phi[2] + U[c][3] * phi[3]);
+                    float ud = U[c][0] * geo.dphi[0], up = U[c][0] * phi[0];
+#pragma unroll
+                    for (int n = 1; n < NB; ++n) { ud += U[c][n] * geo.dphi[n]; up += U[c][n] * phi[n]; }
+                    bs += cur.q[c] * ud;
+                    atomicAdd(b.dDs + (size_t)cur.j * C0 + c, up);
                 }
                 const float cu = bs + bsw - geo.ir * sl;
                 fx = geo.ir * gx + cu * geo.u[0];

@@ -36,6 +36,7 @@ extern int g_v16_fuse0;  // LOUPT_V16_FUSE0=1 (E4): k0b runs inside the tail swe
 extern tc::V16Il g_v16_il0, g_v16_il1, g_v16_il2;
 // LOUPT_V16_SHELL=1 with --rc-ang (bench; A4): the shell list (rc_ang <= r < rc1) and its rows; k1 / k3 at OPT | 16384
 extern int g_v16_shell;
+extern int g_v16_shell_es;  // the shell list has edges (0 with --rc-ang-lmin >= 2: no shell kernels)
 extern tc::V16Il g_v16_ilS;
 extern const int* g_v16_rowS;  // lists 0 / 1 / 2 as index lists, when the bench made them
 constexpr int kV16Parts = 8;
@@ -121,7 +122,8 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                 if (opt & 64) {  // the fold: OPT 67 (PD 2, or PD 1 with prec 1), 99 (rounded G); bits 2 / 4 dropped
                     // the K3 / PD 3 instances: S 3 C0 1 (SrTiO3), S 2 C0 1 / 2 (water; S + C0 <= 4: G's 16 columns)
                     if constexpr ((S == 3 && C0 == 1) || (S == 2 && (C0 == 1 || C0 == 2)) || (S == 2 && C0 == 0 && NB == 8) ||
-                                  (S == 4 && C0 == 0 && NB == 4) || (S == 0 && C0 * NB == 16) || (L == 1 && S == 3 && C0 == 0)) {
+                                  (S == 4 && C0 == 0 && NB == 4) || (S == 0 && C0 * NB == 16) || (L == 1 && S == 3 && C0 == 0) ||
+                                  (S == 0 && C0 == 4 && NB == 8)) {
                         if constexpr (NW == 2) {
                             // hv 1048576 (bit 20; with bit 15): PD 3, the weights' low halves too (a third MMA per weight
                             // product in kt_v16_k1 / k3; their packs uint4)
@@ -176,6 +178,16 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                             using I6627 = std::integral_constant<int, 483 | 2048 | 4096>;  // + k3's lane-per-edge backward
                             // prec 2: k1's edges at PE 2 (k3's are FP32); prec 4 / 3 (PE 1 PD 1 / PE 2 PD 1) keep the
                             // lane-per-edge backward too (3 Dec: without it B200 k3 ran 1.04 -> 1.37 ns at prec 4)
+                            if constexpr (S == 0 && C0 == 4 && NB == 8) {  // nb 8 (32 G columns): the lane-per-edge k3 at prec 0
+                                if (g_v16_sb && prec == 0) {
+                                    if constexpr (L >= 2) {  // --rc-ang-lmin 2
+                                        if (g_v16_shell && w.ang_lm0 >= 4) { fn(std::integral_constant<int, 483 | 2048 | 4096 | 16384 | 32768>{}, I2{}, I3{}, I2{}); return; }
+                                    }
+                                    if (g_v16_shell) fn(std::integral_constant<int, 483 | 2048 | 4096 | 16384>{}, I2{}, I3{}, I2{});
+                                    else fn(I6627{}, I2{}, I3{}, I2{});
+                                    return;
+                                }
+                            }
                             if (NB == 4 && g_v16_sb && (prec == 0 || prec == 2 || prec == 3 || prec == 4)) {
                                 if constexpr (NB == 4) {
                                     using I14819 = std::integral_constant<int, 483 | 2048 | 4096 | 8192>;  // + paired FP16
@@ -185,8 +197,12 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                     else if (prec == 3) fn(I6627{}, I2{}, I2{}, I1{});
                                     else if (prec == 2) fn(I6627{}, I2{}, I2{}, I2{});
                                     else if (g_v16_shell) {
-                                        if constexpr (S == 0 && C0 == 4)
+                                        if constexpr (S == 0 && C0 == 4) {
+                                            if constexpr (L >= 2) {  // --rc-ang-lmin 2
+                                                if (w.ang_lm0 >= 4) { fn(std::integral_constant<int, 483 | 2048 | 4096 | 16384 | 32768>{}, I2{}, I3{}, I2{}); return; }
+                                            }
                                             fn(std::integral_constant<int, 483 | 2048 | 4096 | 16384>{}, I2{}, I3{}, I2{});
+                                        }
                                     }
                                     else fn(I6627{}, I2{}, I3{}, I2{});
                                 }
@@ -219,6 +235,10 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                 using I2147 = std::integral_constant<int, 99 | 2048>;
                                 using I6243 = std::integral_constant<int, 99 | 2048 | 4096>;  // + k3's lane-per-edge backward
                                 using I14435 = std::integral_constant<int, 99 | 2048 | 4096 | 8192>;  // + paired FP16
+                                if constexpr (S == 0 && C0 == 4 && NB == 8) {  // nb 8: the lane-per-edge k3 (+ shell)
+                                    if (g_v16_sb && prec == 0 && g_v16_shell) { fn(std::integral_constant<int, 99 | 2048 | 4096 | 16384>{}, I2{}, I3{}, I2{}); return; }
+                                    if (g_v16_sb && prec == 0) { fn(I6243{}, I2{}, I3{}, I2{}); return; }
+                                }
                                 if constexpr (NB == 4) {
                                     if (g_v16_sb && g_v16_pair && prec == 0) { fn(I14435{}, I2{}, I3{}, I2{}); return; }
                                     if (g_v16_sb && prec == 0 && g_v16_shell) {
@@ -324,8 +344,9 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         else if (l0u) tc::kt_v16_k0<C0, NB0, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs, g_v16_il0);
         else tc::kt_v16_k0<C0, NB0><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs, g_v16_il0);
     }
-    if constexpr (S == 0 && C0 == 4 && NB == 4) {  // A4 shell: its l = 0 sums before k1
-        if (g_v16_shell) tc::kt_v16_shell_f<4, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, b.dS0, b.dG0);
+    if constexpr (S == 0 && C0 == 4 && (NB == 4 || NB == 8)) {  // A4 shell: its l = 0 sums before k1
+        if (g_v16_shell && g_v16_shell_es)
+            tc::kt_v16_shell_f<4, NB><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, b.dS0, b.dG0);
     }
     if (ev) CK(cudaEventRecord(ev[0], st));
     with_cfg([&](auto o, auto t, auto pe, auto pd) {
@@ -337,7 +358,7 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         }
         if constexpr ((O & 16384) == 0) {
             if (g_v16_shell) {
-                std::fprintf(stderr, "LOUPT_V16_SHELL: no shell instance for this shape / variant (OPT %d; needs S 0 c0 4 nb 4, "
+                std::fprintf(stderr, "LOUPT_V16_SHELL: no shell instance for this shape / variant (OPT %d; needs S 0 c0 4 nb 4 / 8, "
                                      "LOUPT_V16_CH / ONE / SB, prec 0, lmax 2 with --k3-paths 3 or lmax 1 without K3)\n", O);
                 std::exit(1);
             }
@@ -456,9 +477,13 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW><<<(ntile + TPB - 1) / TPB, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, F, b, l1i);
     });
     if (ev) CK(cudaEventRecord(ev[4], st));
-    if constexpr (S == 0 && C0 == 4 && NB == 4) {  // A4 shell: forces and dE/ds_j after k3's atomics, before k0b
-        if (g_v16_shell)
-            tc::kt_v16_shell_b<4, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, b.dS0, b.dDG0, b.dDs, F);
+    if constexpr (S == 0 && C0 == 4 && (NB == 4 || NB == 8)) {  // A4 shell: forces and dE/ds_j after k3's atomics, before k0b
+        if (g_v16_shell && g_v16_shell_es) {
+            if constexpr (NB == 4)
+                tc::kt_v16_shell_b<4, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, b.dS0, b.dDG0, b.dDs, F);
+            else
+                tc::kt_v16_shell_bn<4, NB><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, b.dS0, b.dDG0, b.dDs, F);
+        }
     }
     if constexpr (C0 > 0) {
         if (g_v16_fuse0) {}  // E4: in the bench's tail sweep (kt_v16_k0b_tail)
@@ -523,6 +548,8 @@ static TcV16Fn tc_v16_pick_impl(int L, int S, int C0, int CV, int NB, int NB0, i
     LOUPT_V16G(1, 3, 0, 4, 4, 1, 4)
     // lmax 1 with layer 0 through --l0-cs (c0 4 x nb 4; round kx: + tail 41.5, + rc 3.6 35.8 meV/A)
     LOUPT_V16G(1, 0, 4, 4, 4, 3, 4)
+    // c0 4 x nb 8 (32 G columns; the A4 shell students of round ky, --nb 8), lmax 2 and 1, layer 2 at nb 4 (one layer)
+    LOUPT_V16G(2, 0, 4, 4, 8, 3, 4) LOUPT_V16G(1, 0, 4, 4, 8, 3, 4)
 #undef LOUPT_V16G
 #undef LOUPT_V16
 #undef LOUPT_V16N
