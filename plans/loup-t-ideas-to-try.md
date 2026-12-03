@@ -196,6 +196,66 @@ ns/atom-step, two passes; vec = stored vectors, il = index lists; nb 8 before th
   work, not latency, sets it. A cheap shell needs the species-only (tabulable) shell, round sp.
 - nb 8 lmax 2 is the expensive base (3.51 vs 2.15 on the B200): round u times the spill fix.
 
+**Round s1n: sub-1 ns accuracy** (3 Dec, Modal A100 on sixth + fourth, 6 jobs per container; SrTiO3 lmax 1 one layer,
+3,000 epochs; base kx3 = rc 3.3 cs4 + tail 41.46, kx5 = rc 3.6 35.84; valid F meV/A, r16 = engine FP16 rounding):
+
+| job | change | valid F | r16 |
+| --- | --- | ---: | ---: |
+| s1n0 | kx3 no tail | 48.67 | 48.81 |
+| s1n1 | kx3 full diet (C 8 K2 4 H 16) | 43.20 | 43.99 |
+| s1n2 | kx3 H 16 | 42.00 | 41.97 |
+| s1n3 | kx3 diet, no tail | 51.63 | 51.74 |
+| s1n4 | kx3 rc 3.1 | 54.13 | 54.19 |
+| s1n5 | kx3 rc 3.0 | 67.04 | 67.08 |
+| s1n6 | kx3 + dipole (--l0-dir) | **34.69** | 34.80 |
+| s1n7 | kx3 dipole, diet, no tail | 45.13 | 45.21 |
+| s1n8 | kx5 diet, no tail | 40.78 | 40.84 |
+| s1n9 | kx5 dipole, diet, no tail | **35.15** | 35.18 |
+| s1n10 | kx3 dipole, H 16, no tail | 43.67 | 43.78 |
+| s1n11 | kx3 rc 3.1, dipole, diet | 48.86 | 48.90 |
+
+- Cut-off is the binding lever: rc 3.1 +12.7, rc 3.0 +25.6; no tail +7.2 (kx3), diet +1.7, H 16 +0.5.
+- Under 40 only with dipole columns (s1n6, s1n9) or rc 3.6 (kx5 35.84). The rc 3.0 / no-tail route to <1 ns B200
+  is closed on accuracy. Dipole engine as built costs +49-55% B200, so it needs a cheaper formulation to count.
+- FP16 engine rounding costs 0-0.8 here.
+
+**Round sp / spn: species-only shell and long layer 0** (3 Dec, workstations; SrTiO3 kx7 base, 3,000 epochs; branch
+worktree-agent-ac8137337c63753d6: 2b809ff `--shell-species 1`, a28cdee `--r0` up to `--rc`; float64 gradchecks pass):
+
+| job | shape | valid F | compare |
+| --- | --- | ---: | --- |
+| spc | kyc1 control (full shell 5.5, ang 3.6, nb 8) | 11.90 | kyc1 11.78 |
+| sp0 | species-only shell 5.5, ang 3.6, r0 3.6 | 24.16 | kyc1 11.78; kx7 25.70 |
+| sp1 | sp0, r0 5.5 | 13.94 | kyc2 11.25 |
+| sp2 | ang 3.3, r0 3.3 | 28.67 | kyc4 12.85 |
+| sp3 | species-only shell to 6.5, r0 3.6 | 17.56 | kyc1 11.78 |
+| sp4 | lmax 1, shell 5.5, r0 5.5 | 25.07 | ku3 22.70 |
+| sp5 | sp0 at nb 4 | 24.68 | ks0 13.07 |
+| spn0 | no shell: layer 1 3.6 + tail 5.5, layer 0 to 5.5, nb 4 | 15.07 | kx7 25.70 |
+| spn1 | spn0 at nb 8 | 13.95 | kyc2 11.25; sp1 13.94 |
+
+- Species-only shell fails everywhere: the shell's gain is the senders' layer-0 features (a second hop), not a density.
+  Not tabulable; closed.
+- Layer 0 reaching 5.5 A (radial only) carries ~80% of the shell gain with layer 1 at 3.6 (spn1 13.95). Engine cost
+  not measured (k0/k0b over ~55 edges/atom instead of ~15; V16 bench assumes r0 <= rc1). Against two layers (kyb0
+  11.14-11.31, 2L36 3.27-3.5 ns B200) it needs k0 at 55 edges to stay under ~0.3 ns to be worth an engine path.
+
+**Polish diagnostic** (3 Dec, workstations; exact readout solve, then Levenberg-Marquardt with CG on the
+E/F/S residuals of every weight, from the trained checkpoints; float32 trainer `loupt_f32_pol`; valid F meV/A fp32):
+
+| student | trained | + readout solve | + LM (best valid) | gain | train F trained -> LM | q16 after LM |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| kx7 (one layer rc 3.6) | 25.70 | 25.65 | 25.64 | -0.2% | 28.12 -> 28.02 | 25.67 |
+| kx9 (one layer rc 4.2) | 17.14 | 17.10 | 17.09 | -0.3% | 20.03 -> 19.93 | 17.10 |
+| kyb0 (two layers rc 3.3) | 11.31 | 11.19 | 11.14 | -1.5% | 13.97 -> 13.69 | 11.27 |
+| kyc1 (nb 8 shell) | 11.59 | 11.54 | 11.49 | -0.9% | 14.48 -> 14.30 | 11.60 |
+| kx14 (water rc 4.0) | 34.93 | 34.84 | 34.64 (iter 26, running) | -0.8% | 43.43 -> 43.11 | - |
+
+- Both levers together buy 0.2-1.5%; train F moves as little as valid F. The Adam/SOAP-Muon students sit at their
+  optimum: the error floor is the architecture (capacity), not the optimizer. Train F stays above valid F everywhere.
+- Ideas 1 (variable projection) and 2 (Gauss-Newton / LM) closed for accuracy. Idea 3 (SAM / weight averaging) is
+  pointless while train error >= valid error (nothing to generalise).
+
 **Rounds d / u / a** (Modal, 3 Dec, run in parallel on five profiles; B200 + A100-SXM4-40GB; kernel + zbl ns/atom-step,
 two passes; stored vectors unless "il"):
 

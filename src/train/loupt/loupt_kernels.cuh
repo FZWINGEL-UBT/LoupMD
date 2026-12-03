@@ -2162,7 +2162,7 @@ __global__ void k_f2_bwd(int N, Dims D, LPtr PQ2, const T* __restrict__ f2b, LPt
 
 // ============================================================================== losses (FastLR-SK k_loss_ef_s & co.)
 template <typename T>
-__global__ void k_loss_ef_s(int N, int G, int has_stress, double we, double wf, double ws, const int* __restrict__ afr,
+__global__ void k_loss_ef_s(int N, int G, int GS, int has_stress, double we, double wf, double ws, const int* __restrict__ afr,
                             const T* __restrict__ gw, const T* __restrict__ na_f, const T* __restrict__ vol,
                             const T* __restrict__ E_pred, const T* __restrict__ E_ref, const T* __restrict__ F_pred,
                             const T* __restrict__ F_ref, const T* __restrict__ V_pred, const T* __restrict__ S_ref,
@@ -2191,7 +2191,7 @@ __global__ void k_loss_ef_s(int N, int G, int has_stress, double we, double wf, 
         for (int t = 0; t < 9; ++t) dV[9 * i + t] = (T)0;
         if (has_stress && has_S[i]) {
             const T inv_vol = (T)1 / vol[i];
-            const T s_coef = (T)(ws / (double)(9 * G)) * w_g;
+            const T s_coef = (T)(ws / (double)(9 * GS)) * w_g;  // GS: the batch's frames with stress
             double ls = 0.0;
             for (int t = 0; t < 9; ++t) {
                 const T ds = V_pred[9 * i + t] * inv_vol - S_ref[9 * i + t];
@@ -2212,16 +2212,17 @@ __global__ void k_loss_ei_stats(int N, int S, const int* __restrict__ afr, const
     atomicAdd(gs_cnt + gs, (T)1);
 }
 template <typename T>
-__global__ void k_loss_ei_grad1(int N, int S, double wei, const int* __restrict__ afr, const int* __restrict__ zsp,
+__global__ void k_loss_ei_grad1(int N, int Nlab, const int* __restrict__ has_ei, int S, double wei, const int* __restrict__ afr, const int* __restrict__ zsp,
                                 const T* __restrict__ gw, const T* __restrict__ e_node, const T* __restrict__ ei_ref,
                                 const T* __restrict__ gs_sum, const T* __restrict__ gs_cnt, T* __restrict__ gs_grad,
                                 T* __restrict__ bar_enode, double* __restrict__ loss_acc) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
     const int g = afr[i], gs = g * S + zsp[i];
+    if (has_ei && !has_ei[g]) return;  // a frame without REF_ei (Nlab: the batch's atoms with it)
     const T cnt = gs_cnt[gs] > (T)1 ? gs_cnt[gs] : (T)1;
     const T diff = (e_node[i] - gs_sum[gs] / cnt) - ei_ref[i];
-    const T coef = (T)(wei / (double)N) * gw[g];
+    const T coef = (T)(wei / (double)Nlab) * gw[g];
     const T gr = (T)2 * coef * diff;
     bar_enode[i] += gr;
     atomicAdd(gs_grad + gs, gr / cnt);
