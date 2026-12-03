@@ -3110,3 +3110,22 @@ Layer 2 is left out: its filters on tensor cores (k2t / k2bt) lost because layer
 chain, and under the 20 / 40 meV/A bars (owner, 3 Dec) the one-layer student is the main line again.
 Next: an offline census of item 1 (k3 monomial backward, sm_80 / sm_100a), then a B200 round with a16 to set it against
 SB.
+
+**Monomial tensor-core backward, offline census (3 Dec, `census_mono.cu`): rejected at lmax 2 / NB 4 / C0 1.**
+Warp instructions per edge (I/O subtracted; per-atom Cm build not counted, so the MMA forms are flattered):
+
+| form | sm_80 | sm_100a |
+| --- | ---: | ---: |
+| production SB chain (lane per edge, FP32) | 9.0 | 7.1 |
+| monomial MMA, fragments built in registers (edges on M) | 13.1 | 15.6 |
+| monomial MMA, one edge a lane, rows staged through shared memory + ldmatrix | 9.0 | 10.0 |
+| FP16 SIMT contraction, FP32 geometry (bwc_h2c) | **6.0** | **6.0** |
+| all FP16 (bwc_h2full) | 4.7 | 4.7 |
+
+With edges on the MMA's M the four lanes of a quad repeat each edge's geometry and tail (4x); staged, the
+redistribution (6 STS, 6 LDSM, 40 SHFL per 32 edges, 16 of them to broadcast u) costs what the 144-FMA contraction
+saved. At this size the contraction is too small for tensor cores to pay; FP16 SIMT (HFMA2 with broadcast operands) is
+the better tool. Tensor cores pay once G widens: the SB contraction costs lm x (nb + nb C0) x 2 FMAs an edge (144 at
+lmax 2, NB 4, C0 1; ~650 at C0 8; ~1,150 at lmax 3, NB 8, C0 4), while a staged MMA form costs ~staging + tail,
+nearly flat in C0. So the tensor-core layout belongs with the accuracy levers (more learned sender columns, nb 8,
+lmax 3: item 2 of the notes above), not with today's narrow shape.
