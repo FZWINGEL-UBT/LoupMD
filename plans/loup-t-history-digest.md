@@ -640,4 +640,6 @@ large slack on SrTiO3 (5-8 meV/A available vs bar 15) but the cost axis is 2-5x 
 - **Round s (A4 shell engine, 3 Dec)**: l = 0 shell to 5.5 with angular 3.6 (S-C's 11.78 meV/A shape) runs 3.66 ns on
   the B200 and 8.10 on the A100 (kernel + zbl), +1.3 / +2.9 ns over rc 3.6 + tail (2.33 / 5.25); the shell sweeps
   cost ~5x a tail edge. Table-driven shell next.
+- **Round kz / kw2 (3 Dec)**: lmax 3 + k3g at rc 4.2 15.10 (-12%); width diets all inside +3, full diet at rc 4.2 19.89;
+  radial rank 2 costs +1.5 / +3.0; A1 dipole columns -11 to -17% on SrTiO3 (kx9 + dipole 14.75), -4% on water.
 

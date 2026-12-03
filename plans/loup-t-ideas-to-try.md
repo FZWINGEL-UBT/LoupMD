@@ -199,6 +199,38 @@ blows 1 of 6 (onset 4,795 K). The bound lifts the onset at rc 3.6 by ~650 K (kya
 stays required; A2's fold-compatible bound is not built (section 6). The MaxVol / extrapolation-grade option stays the
 owner's question.
 
+**Round kz (S-E, S-F, S-G) and round kw2 (A1 dipole, form a)** (Colab L4 / T4 VMs and the workstations, 3 Dec, 3,000
+epochs SrTiO3, 1,500 water; valid F meV/A; controls kx7 25.70 (rc 3.6), kx9 17.14 (rc 4.2), kx4 39.51 (lmax 1 rc 3.3
+nb 8), water kx13 36.49 (rc 4.0)):
+
+| job | shape | valid F | vs control | verdict |
+| --- | --- | ---: | ---: | --- |
+| kze0 | kx7 rad-rank 2 | 27.18 | +1.48 | inside S-E's +3 |
+| kze1 | kx9 rad-rank 2 | 20.18 | +3.04 | at the +3 bar: fail |
+| kze2 | kx9 rad-rank 1 | 25.87 | +8.7 | fail |
+| kze4 | kx4 nb 8 rad-rank 3 | 40.38 | +0.87 | inside; lmax 1 is outside the 40 bar anyway |
+| kzf0 | kx7 lmax 3 | 24.90 | -0.80 (-3%) | S-F wants -10%: fail at rc 3.6 |
+| kzf1 | kx9 lmax 3 | 15.79 | -1.35 (-8%) | near miss |
+| kzf2 | kx9 lmax 3 + k3g 123:8/ppp,233:8/ppq | 15.10 | -2.04 (-12%) | **passes** S-F at rc 4.2 |
+| kzg0 | kx7 diet C 8 K2 4 K3 4 H 16 | 27.48 | +1.78 | inside |
+| kzg1 | kx7 H 16 | 25.85 | +0.15 | inside |
+| kzg2 | kx7 C 8 K2 4 | 26.66 | +0.96 | inside |
+| kzg3 | kx9 full diet | **19.89** | +2.75 | inside, and under the 20 target |
+| kzg4 | kx9 H 16 | **17.62** | +0.48 | inside |
+| kzg5 | kx9 C 8 K2 4 | 19.01 | +1.87 | inside |
+| kw1 | kx7 + dipole columns | 22.87 | -2.83 (-11%; Colab control kw0 25.69) | A1 kill: not below 20 |
+| kw4 | kx9 + dipole | 14.75 | -2.39 (-14%) | best rc 4.2 one-layer point |
+| kw3 | kx4 + dipole | 32.74 | -6.77 (-17%) | A1 kill: not below 30 |
+| kw5 | water kx13 + dipole | 34.92 | -1.57 (-4%) | weak on water |
+
+- S-G: every diet stays inside its +3 at both cuts, the full diet at rc 4.2 under 20 (19.89). The engine has no
+  C 8 / K2 4 / K3 4 / H 16 instance yet: build it (owner, 3 Dec: build what an idea needs), then time kx9 diet against
+  kx7 full (25.70) -- same accuracy class question, rc 4.2 diet at 19.9 against rc 3.6 full at 25.7.
+- A1 (dipole, form a) gives -11% to -17% on SrTiO3 and -4% on water: below its kill lines as written, but kw4 (14.75)
+  is the best one-layer rc 4.2 student so far. Pending: kw2 (c0 6; first try died on the T4, fixed in 29122fc), kw8 /
+  kw9 (dipole on the shell shape), kx14 / kx15 water; quadrupole and form b not built.
+- S-I (salt one layer rc 6.5) first try refused `--nbv` with `--layer2 none`; rerun with `--nbv 0` queued (chunk kf).
+
 ---------------------------------------------------------------------------------------------------------------------
 
 ## 2. Accuracy ideas
