@@ -3121,6 +3121,10 @@ int g_v16_fuse0 = 0;               // LOUPT_V16_FUSE0=1 (bench, E4): k0b fused i
 int g_v16_pair = 0;                // LOUPT_V16_PAIR (bench, with SB): k3's edge-paired binary16 contraction (OPT & 8192)
 #include "loupt_v16_go.cuh"
 int g_v16_shell = 0, g_v16_shell_es = 0;  // LOUPT_V16_SHELL=1 + --rc-ang (bench, A4): see loupt_v16_go.cuh
+// LOUPT_V16_SHELL_K="U:LPA" (U 2 / 4, LPA 8 / 4): the batched shell sweeps kt_v16_shell_f2 / b2 (0: shell_f / _b(n));
+// LOUPT_V16_SHELL_VEC=1: on the stored float4 shell list (g_v16_vecS) instead of its index list
+int g_v16_shell_u = 0, g_v16_shell_lpa = 8, g_v16_shell_vec = 0;
+const float4* g_v16_vecS = nullptr;
 tc::V16Il g_v16_ilS = {nullptr, nullptr, nullptr};
 const int* g_v16_rowS = nullptr;
 tc::V16Il g_v16_il0 = {nullptr, nullptr, nullptr}, g_v16_il1 = {nullptr, nullptr, nullptr}, g_v16_il2 = {nullptr, nullptr, nullptr};  // bench index lists (bits 24-26)
@@ -4743,6 +4747,26 @@ static int run_bench(const Opts& o) {
                         g_v16_rowS = drow_s.p;
                         g_v16_shell = 1;
                         g_v16_shell_es = Es > 0 ? 1 : 0;
+                        g_v16_vecS = Es > 0 ? dvec4_s.p : nullptr;
+                        g_v16_shell_u = 0; g_v16_shell_lpa = 8;
+                        if (const char* sk = std::getenv("LOUPT_V16_SHELL_K")) {
+                            int u = 0, lpa = 8;
+                            if (std::sscanf(sk, "%d:%d", &u, &lpa) < 1 || !(u == 0 || u == 2 || u == 4) || !(lpa == 4 || lpa == 8)) {
+                                std::fprintf(stderr, "LOUPT_V16_SHELL_K: \"U:LPA\" with U 0 / 2 / 4, LPA 4 / 8 (got %s)\n", sk);
+                                std::exit(1);
+                            }
+                            g_v16_shell_u = u; g_v16_shell_lpa = lpa;
+                        }
+                        g_v16_shell_vec = std::getenv("LOUPT_V16_SHELL_VEC") && std::atoi(std::getenv("LOUPT_V16_SHELL_VEC")) != 0;
+                        if (g_v16_shell_vec && !g_v16_shell_u) {
+                            std::fprintf(stderr, "LOUPT_V16_SHELL_VEC=1 needs the batched sweeps (LOUPT_V16_SHELL_K=U:LPA)\n");
+                            std::exit(1);
+                        }
+                        if (Es > 0)
+                            std::printf("v16 shell sweeps: %s (%s list)\n",
+                                        g_v16_shell_u ? (std::string("batched U ") + std::to_string(g_v16_shell_u) + " LPA " +
+                                                         std::to_string(g_v16_shell_lpa)).c_str() : "shell_f / shell_b",
+                                        g_v16_shell_vec ? "stored float4" : "index");
                     }
                     if (tail_on) {  // the table from the loaded Wt: Hermite cubics in u = r^2 (values and dV/du exact at the nodes)
                         std::vector<T> hw;

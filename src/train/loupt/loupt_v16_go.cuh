@@ -39,6 +39,34 @@ extern int g_v16_shell;
 extern int g_v16_shell_es;  // the shell list has edges (0 with --rc-ang-lmin >= 2: no shell kernels)
 extern tc::V16Il g_v16_ilS;
 extern const int* g_v16_rowS;  // lists 0 / 1 / 2 as index lists, when the bench made them
+extern int g_v16_shell_u, g_v16_shell_lpa, g_v16_shell_vec;  // LOUPT_V16_SHELL_K / _VEC: the batched shell sweeps
+extern const float4* g_v16_vecS;                              // the shell list as stored float4 records
+// the shell sweeps (S 0, c0 4, NB 4 / 8): shell_f / _b(n), or shell_f2 / b2 at (U, LPA, IL)
+template <int NB, int U, int LPA, bool IL>
+static void v16_shell_launch(bool fwd, int N, const tc::TcW2v16& w, const float* dS0, float* G0, const float* dDG0, float* dDs,
+                             float* F, cudaStream_t st) {
+    const int grid = (N + 256 / LPA - 1) / (256 / LPA);
+    if (fwd) tc::kt_v16_shell_f2<4, NB, U, LPA, IL><<<grid, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, g_v16_vecS, dS0, G0);
+    else tc::kt_v16_shell_b2<4, NB, U, LPA, IL><<<grid, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, g_v16_vecS, dS0, dDG0, dDs, F);
+}
+template <int NB>
+static void v16_shell_sweep(bool fwd, int N, const tc::TcW2v16& w, const float* dS0, float* G0, const float* dDG0, float* dDs,
+                            float* F, cudaStream_t st) {
+    const int u = g_v16_shell_u, lpa = g_v16_shell_lpa;
+    const bool il = !g_v16_shell_vec;
+    if (u == 0) {
+        if (fwd) tc::kt_v16_shell_f<4, NB><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, dS0, G0);
+        else if constexpr (NB == 4) tc::kt_v16_shell_b<4, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, dS0, dDG0, dDs, F);
+        else tc::kt_v16_shell_bn<4, NB><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, dS0, dDG0, dDs, F);
+    }
+#define V16_SH(U_, L_)                                                                                      \
+    else if (u == U_ && lpa == L_) {                                                                         \
+        if (il) v16_shell_launch<NB, U_, L_, true>(fwd, N, w, dS0, G0, dDG0, dDs, F, st);                    \
+        else v16_shell_launch<NB, U_, L_, false>(fwd, N, w, dS0, G0, dDG0, dDs, F, st);                      \
+    }
+    V16_SH(2, 8) V16_SH(4, 8) V16_SH(2, 4) V16_SH(4, 4)
+#undef V16_SH
+}
 constexpr int kV16Parts = 8;
 #ifdef LOUPT_V16_ALL
 #define LOUPT_V16_NW4(...) if (nw == 4) { __VA_ARGS__ }
@@ -346,7 +374,7 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     }
     if constexpr (S == 0 && C0 == 4 && (NB == 4 || NB == 8)) {  // A4 shell: its l = 0 sums before k1
         if (g_v16_shell && g_v16_shell_es)
-            tc::kt_v16_shell_f<4, NB><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, b.dS0, b.dG0);
+            v16_shell_sweep<NB>(true, N, w, b.dS0, b.dG0, nullptr, nullptr, nullptr, st);
     }
     if (ev) CK(cudaEventRecord(ev[0], st));
     with_cfg([&](auto o, auto t, auto pe, auto pd) {
@@ -479,10 +507,7 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     if (ev) CK(cudaEventRecord(ev[4], st));
     if constexpr (S == 0 && C0 == 4 && (NB == 4 || NB == 8)) {  // A4 shell: forces and dE/ds_j after k3's atomics, before k0b
         if (g_v16_shell && g_v16_shell_es) {
-            if constexpr (NB == 4)
-                tc::kt_v16_shell_b<4, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, b.dS0, b.dDG0, b.dDs, F);
-            else
-                tc::kt_v16_shell_bn<4, NB><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, b.dS0, b.dDG0, b.dDs, F);
+            v16_shell_sweep<NB>(false, N, w, b.dS0, nullptr, b.dDG0, b.dDs, F, st);
         }
     }
     if constexpr (C0 > 0) {

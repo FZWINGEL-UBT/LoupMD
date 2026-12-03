@@ -823,6 +823,195 @@ __global__ void __launch_bounds__(256, 2) kt_v16_shell_bn(int N, TcW2v16 w2, con
     }
 }
 
+// ------------------------------------------------------------------------- A4 shell, batched sweeps (3 Dec 2026)
+// Round s (Modal): kt_v16_shell_f / _b cost ~9 / ~24 ps a shell edge on the B200 (41 edges an atom), against ~4 for a tail
+// edge: one edge a lane a pass, its loads back to back (index -> position / s_k / dG0_k -> math), the sums latency-bound.
+// shell_f2 / shell_b2: U edges a lane a pass, their records issued before their use (index entries, then positions, s_k
+// and, in b2, a prefetch of dG0_k's line into L1), LPA lanes an atom (8 or 4), IL false: the stored float4 shell list
+// (16 B an edge, no position gather); f2 ends in a reduce-scatter (each lane stores C0 NB / LPA of G's l = 0 row) instead
+// of an all-reduce of all C0 NB sums. Same sums as shell_f / _b(n) in another order (LOUPT_V16_SHELL_K="U:LPA",
+// LOUPT_V16_SHELL_VEC=1; see loupt_v16_go.cuh).
+// a[0 .. M / LPA) <- the group's sums of a[kl M / LPA ..]: halves exchanged, highest lane bit first
+template <int M, int O>
+__device__ __forceinline__ void v16_rs_step(float (&a)[M], int kl) {
+    if constexpr (O > 0) {
+        constexpr unsigned FULL = 0xffffffffu;
+        constexpr int H = M / 2;
+        const bool up = (kl & O) != 0;
+        float b[H];
+#pragma unroll
+        for (int i = 0; i < H; ++i) {
+            const float send = up ? a[i] : a[i + H];
+            const float keep = up ? a[i + H] : a[i];
+            b[i] = keep + __shfl_xor_sync(FULL, send, O);
+        }
+        if constexpr (H > 1) v16_rs_step<H, O / 2>(b, kl);
+#pragma unroll
+        for (int i = 0; i < H; ++i) a[i] = b[i];
+    }
+}
+// the edge record of shell entry e (dead: far away, sender 0): IL from the index entry u, else the stored float4
+template <bool IL>
+__device__ __forceinline__ float4 v16_sh_rec(const float4* __restrict__ vec4, const V16Il& x, bool live, unsigned u,
+                                             const float4& rv, const float4& pi) {
+    if (!live) return make_float4(1.0e10f, 0.0f, 0.0f, 0.0f);
+    if constexpr (IL) {
+        const unsigned k = u >> 5;
+        const float4 pk = __ldg(x.pos + k), s = __ldg(x.sh + (u & 31u));
+        return make_float4(pi.x - pk.x + s.x, pi.y - pk.y + s.y, pi.z - pk.z + s.z,
+                           __uint_as_float((k << 3) | (__float_as_uint(pk.w) & 7u)));
+    } else {
+        return rv;
+    }
+}
+template <int C0, int NB, int U, int LPA, bool IL>
+__global__ void __launch_bounds__(256) kt_v16_shell_f2(int N, TcW2v16 w2, const int* __restrict__ row, V16Il xl,
+                                                       const float4* __restrict__ vecS, const float* __restrict__ dS0,
+                                                       float* __restrict__ G0) {
+    static_assert(C0 == 4 && (NB == 4 || NB == 8) && (LPA == 4 || LPA == 8), "the shell: c0 4, nb 4 / 8");
+    constexpr int M = C0 * NB, MO = M / LPA;
+    const int i = blockIdx.x * (256 / LPA) + (int)(threadIdx.x / LPA), kl = (int)(threadIdx.x % LPA);
+    const bool act = i < N;  // no early return: the group's shuffles use the full mask
+    const float irc = 1.0f / w2.l1.rc, warp = w2.l1.warp;
+    float acc[M];
+#pragma unroll
+    for (int m = 0; m < M; ++m) acc[m] = 0.0f;
+    if (act) {
+        const float4 pi = IL ? __ldg(xl.pos + i) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        const int e1 = __ldg(row + i + 1);
+#pragma unroll 1
+        for (int e = __ldg(row + i) + kl; e < e1; e += LPA * U) {
+            unsigned ub[U];
+            float4 rb[U];
+#pragma unroll
+            for (int t = 0; t < U; ++t) {
+                const bool lv = e + LPA * t < e1;
+                ub[t] = 0u; rb[t] = make_float4(1.0e10f, 0.0f, 0.0f, 0.0f);
+                if constexpr (IL) { if (lv) ub[t] = __ldg(xl.il + e + LPA * t); }
+                else { if (lv) rb[t] = __ldg(vecS + e + LPA * t); }
+            }
+            float4 vb[U], qb[U];
+#pragma unroll
+            for (int t = 0; t < U; ++t) {
+                const bool lv = e + LPA * t < e1;
+                vb[t] = v16_sh_rec<IL>(vecS, xl, lv, ub[t], rb[t], pi);
+                const int k = IL ? (int)(ub[t] >> 5) : (int)(__float_as_uint(rb[t].w) >> 3);
+                qb[t] = lv ? __ldg(reinterpret_cast<const float4*>(dS0) + k) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            }
+#pragma unroll
+            for (int t = 0; t < U; ++t) {
+                const float4 v = vb[t], q = qb[t];
+                const float r = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+                float phi[kMaxNB];
+                radial_val_tc<NB>(r, irc, warp, phi);  // r beyond rc (dead records): env 0
+#pragma unroll
+                for (int n = 0; n < NB; ++n) {
+                    acc[0 * NB + n] = fmaf(q.x, phi[n], acc[0 * NB + n]);
+                    acc[1 * NB + n] = fmaf(q.y, phi[n], acc[1 * NB + n]);
+                    acc[2 * NB + n] = fmaf(q.z, phi[n], acc[2 * NB + n]);
+                    acc[3 * NB + n] = fmaf(q.w, phi[n], acc[3 * NB + n]);
+                }
+            }
+        }
+    }
+    v16_rs_step<M, LPA / 2>(acc, kl);
+    if (act) {
+        float* o = G0 + (size_t)M * i + kl * MO;
+        if constexpr (MO == 2) {
+            *reinterpret_cast<float2*>(o) = make_float2(acc[0], acc[1]);
+        } else {
+#pragma unroll
+            for (int g = 0; g < MO / 4; ++g)
+                reinterpret_cast<float4*>(o)[g] = make_float4(acc[4 * g], acc[4 * g + 1], acc[4 * g + 2], acc[4 * g + 3]);
+        }
+    }
+}
+__device__ __forceinline__ void v16_prefetch_l1(const void* p) { asm volatile("prefetch.global.L1 [%0];" ::"l"(p)); }
+template <int C0, int NB, int U, int LPA, bool IL>
+__global__ void __launch_bounds__(256, 2) kt_v16_shell_b2(int N, TcW2v16 w2, const int* __restrict__ row, V16Il xl,
+                                                          const float4* __restrict__ vecS, const float* __restrict__ dS0,
+                                                          const float* __restrict__ dG0, float* __restrict__ dDs,
+                                                          float* __restrict__ F) {
+    static_assert(C0 == 4 && (NB == 4 || NB == 8) && (LPA == 4 || LPA == 8), "the shell: c0 4, nb 4 / 8");
+    constexpr int NQ = NB / 4;
+    constexpr unsigned FULL = 0xffffffffu;
+    const int j = blockIdx.x * (256 / LPA) + (int)(threadIdx.x / LPA), kl = (int)(threadIdx.x % LPA);
+    const bool act = j < N;
+    const float irc = 1.0f / w2.l1.rc, warp = w2.l1.warp;
+    float dd[C0], fx = 0.0f, fy = 0.0f, fz = 0.0f;
+#pragma unroll
+    for (int c = 0; c < C0; ++c) dd[c] = 0.0f;
+    if (act) {
+        const float4 pj = IL ? __ldg(xl.pos + j) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        const float4* gj4 = reinterpret_cast<const float4*>(dG0) + C0 * NQ * (size_t)j;
+        const float4 qj4 = __ldg(reinterpret_cast<const float4*>(dS0) + j);
+        const float qj[4] = {qj4.x, qj4.y, qj4.z, qj4.w};
+        const int e1 = __ldg(row + j + 1);
+#pragma unroll 1
+        for (int e = __ldg(row + j) + kl; e < e1; e += LPA * U) {
+            unsigned ub[U];
+            float4 rb[U];
+#pragma unroll
+            for (int t = 0; t < U; ++t) {
+                const bool lv = e + LPA * t < e1;
+                ub[t] = 0u; rb[t] = make_float4(1.0e10f, 0.0f, 0.0f, 0.0f);
+                if constexpr (IL) { if (lv) ub[t] = __ldg(xl.il + e + LPA * t); }
+                else { if (lv) rb[t] = __ldg(vecS + e + LPA * t); }
+            }
+            float4 vb[U], qb[U];
+            int kb[U];
+#pragma unroll
+            for (int t = 0; t < U; ++t) {
+                const bool lv = e + LPA * t < e1;
+                kb[t] = IL ? (int)(ub[t] >> 5) : (int)(__float_as_uint(rb[t].w) >> 3);
+                if (lv) v16_prefetch_l1(reinterpret_cast<const float4*>(dG0) + C0 * NQ * (size_t)kb[t]);
+                vb[t] = v16_sh_rec<IL>(vecS, xl, lv, ub[t], rb[t], pj);
+                qb[t] = lv ? __ldg(reinterpret_cast<const float4*>(dS0) + kb[t]) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            }
+#pragma unroll
+            for (int t = 0; t < U; ++t) {
+                if (e + LPA * t >= e1) continue;
+                const float4 v = vb[t];
+                const float qk[4] = {qb[t].x, qb[t].y, qb[t].z, qb[t].w};
+                const float4* gk4 = reinterpret_cast<const float4*>(dG0) + C0 * NQ * (size_t)kb[t];
+                const float r2 = v.x * v.x + v.y * v.y + v.z * v.z, ir = rsqrtf(r2), r = r2 * ir;
+                float phi[kMaxNB], dphi[kMaxNB];
+                radial_tc<NB>(r, irc, warp, phi, dphi);
+                float tn[NB];  // t_n = sum_c dG0_j[c n] s_k[c] + dG0_k[c n] s_j[c]
+#pragma unroll
+                for (int c = 0; c < C0; ++c) {
+#pragma unroll
+                    for (int g = 0; g < NQ; ++g) {
+                        const float4 a = v16_ldg4_nh(gj4 + c * NQ + g), b = __ldg(gk4 + c * NQ + g);
+                        const float u0 = a.x * qk[c] + b.x * qj[c], u1 = a.y * qk[c] + b.y * qj[c];
+                        const float u2 = a.z * qk[c] + b.z * qj[c], u3 = a.w * qk[c] + b.w * qj[c];
+                        if (c == 0) { tn[4 * g] = u0; tn[4 * g + 1] = u1; tn[4 * g + 2] = u2; tn[4 * g + 3] = u3; }
+                        else { tn[4 * g] += u0; tn[4 * g + 1] += u1; tn[4 * g + 2] += u2; tn[4 * g + 3] += u3; }
+                        dd[c] += b.x * phi[4 * g] + b.y * phi[4 * g + 1] + b.z * phi[4 * g + 2] + b.w * phi[4 * g + 3];
+                    }
+                }
+                float cf = tn[0] * dphi[0];
+#pragma unroll
+                for (int n = 1; n < NB; ++n) cf += tn[n] * dphi[n];
+                cf *= ir;
+                fx = fmaf(-cf, v.x, fx); fy = fmaf(-cf, v.y, fy); fz = fmaf(-cf, v.z, fz);
+            }
+        }
+    }
+#pragma unroll
+    for (int o = LPA / 2; o; o >>= 1) {
+        fx += __shfl_xor_sync(FULL, fx, o); fy += __shfl_xor_sync(FULL, fy, o); fz += __shfl_xor_sync(FULL, fz, o);
+#pragma unroll
+        for (int c = 0; c < C0; ++c) dd[c] += __shfl_xor_sync(FULL, dd[c], o);
+    }
+    if (act && kl == 0) {
+        F[3 * (size_t)j] += fx; F[3 * (size_t)j + 1] += fy; F[3 * (size_t)j + 2] += fz;
+        float4* d = reinterpret_cast<float4*>(dDs) + j;
+        const float4 o = *d;
+        *d = make_float4(o.x + dd[0], o.y + dd[1], o.z + dd[2], o.w + dd[3]);
+    }
+}
+
 template <int C0, int NB0, int U = 4>
 __global__ void __launch_bounds__(256) kt_v16_k0b_tail(int N, TcW2v16 w2, const int* __restrict__ row, const int* __restrict__ rowm,
                                                        const unsigned* __restrict__ il, const float4* __restrict__ pos,
