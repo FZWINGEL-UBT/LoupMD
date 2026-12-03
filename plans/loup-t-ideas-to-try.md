@@ -196,6 +196,33 @@ ns/atom-step, two passes; vec = stored vectors, il = index lists; nb 8 before th
   work, not latency, sets it. A cheap shell needs the species-only (tabulable) shell, round sp.
 - nb 8 lmax 2 is the expensive base (3.51 vs 2.15 on the B200): round u times the spill fix.
 
+**Rounds d / u / a** (Modal, 3 Dec, run in parallel on five profiles; B200 + A100-SXM4-40GB; kernel + zbl ns/atom-step,
+two passes; stored vectors unless "il"):
+
+| round | shape | B200 | A100 | valid F |
+| --- | --- | ---: | ---: | ---: |
+| d (diets, 32fb774) | kx7 full (rc 3.6 + tail) | 2.08 | 4.81 | 25.70 |
+| d | kx7 full diet | 1.95 (-6%) | 4.52 (-6%) | 27.48 |
+| d | kx9 full (rc 4.2 + tail) | 2.49 | 5.89 | 17.14 |
+| d | kx9 H 16 | 2.43 (-2%) | 5.79 (-2%) | 17.62 |
+| d | kx9 C 8 K2 4 | 2.47 (-1%) | 5.74 (-3%) | 19.01 |
+| d | kx9 full diet | 2.39 (-4%) | 5.60 (-5%) | 19.89 |
+| u (k3 nb 8 spill, c3e4bda) | nb 8 lmax 2 rc 3.6 + tail | 3.51 -> **3.21** (-9%) | 6.94 -> 6.94 | - |
+| u | nb 8 lmin 2 (l = 1 to 5.5) | 8.69 -> **7.28** (-16%) | 16.41 -> 15.96 (-3%) | - |
+| u | nb 8 shell (4:8 vec) | 6.07 -> 5.68 (-6%) | 12.02 -> 11.91 (-1%) | 11.78 (kyc1) |
+| a (--l0-dir engine, 0b5f924) | kx7 + dipole | 2.15 -> 3.20 (+49%) | 4.79 -> 9.64 (+101%) | 22.87 |
+| a | kx9 + dipole | 2.56 -> 3.97 (+55%) | 5.87 -> 12.80 (+118%) | 14.75 |
+| a | nb 8 kx7 / kx9 + dipole | 3.52 -> 4.61 / 4.34 -> 5.77 | 6.92 -> 11.10 / 8.48 -> 14.54 | - |
+
+- Diets buy little speed (-1% to -6%): the MMAs they halve are not what bounds k1 / k3 (edge loops, gathers). The kx9
+  full diet (19.89) runs 2.39 / 5.60 against kx7 full (25.70) at 2.08 / 4.81: the rc 4.2 diet buys 23% accuracy for
+  +15% time.
+- The nb 8 spill fix wins on the B200 (-6% to -16%) and ties on the A100: adopted (c3e4bda).
+- The dipole engine as built costs +1.05-1.4 ns on the B200 and doubles the A100 step (estimate was +0.3-0.4 ns):
+  k0b's per-edge dipole adjoints and k3's 4 extra atomics an edge (float4 atomics only on sm_90+, scalar on sm_80).
+  Not merged into fast-tiers; kx9 + dipole (14.75 at 3.97 ns B200) loses to the nb 4 shell (13.07 at ~3.2 ns) and
+  la0 (13.02, needs dipole + lmax 3). Needs a cheaper formulation before it is worth a default.
+
 **Round ky, S-A and S-B** (workstations, 3,000 epochs, SrTiO3 train.xyz; valid F meV/A, edges an atom):
 
 | job | shape | edges | valid F | ramp | verdict |

@@ -644,4 +644,6 @@ large slack on SrTiO3 (5-8 meV/A available vs bar 15) but the cost axis is 2-5x 
   radial rank 2 costs +1.5 / +3.0; A1 dipole columns -11 to -17% on SrTiO3 (kx9 + dipole 14.75), -4% on water.
 - **Round t (shell sweeps)**: lmax 2 shell 5.5 / angular 3.6 3.65 -> 3.23 ns B200, 8.02 -> 7.27 A100, almost all from
   stored-vector lists; still +1.1 / +2.6 ns over the base (2.15 / 4.68). nb 8 lmax 2 base 3.51 / 6.81.
+- **Rounds d / u / a (3 Dec, five Modal profiles in parallel)**: diets -1% to -6% step; k3 nb 8 spill fix -9% (B200
+  base) to -16% (lmin 2), A100 tie, adopted; dipole engine +49-55% B200, +100-118% A100: not merged.
 

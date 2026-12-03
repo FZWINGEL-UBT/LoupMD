@@ -6696,3 +6696,17 @@ smoothstep in k1 / k3 (OPT bit 16384), the shell list's l = 0 rows in `kt_v16_sh
 A100 8.10 against rc 3.6 + tail 2.33 / 5.25 and rc 4.2 + tail 2.84 / 6.55; shell kernels ~32 ps an edge against the
 tail's ~6. Open: table-driven, edge-parallel shell sweeps.
 
+<a id="loupt-v16-k3-nb8"></a>**loupt-v16-k3-nb8** (ADOPTED, B200; tie A100). k3's nb 8 lmax 2 backward reduces each channel's
+U row after its lm loop (8 live floats, not 32) and takes the 7-block minimum on sm_100 (commit c3e4bda); edge-loop spill
+0-1 ops (was 39-51 on sm_100a). Round u: B200 nb 8 base 3.51 -> 3.21, lmin 2 8.69 -> 7.28, shell 6.07 -> 5.68; A100
+6.94 -> 6.94, 16.41 -> 15.96, 12.02 -> 11.91; nb 4 unchanged (SASS identical).
+
+<a id="loupt-v16-diets"></a>**loupt-v16-diets** (MEASURED, kept as engine paths). S-G width diets on the one-layer K3 fold
+(OPT bits 1<<22..25, commit 32fb774). Round d: B200 kx7 2.08 -> 1.95 (full diet), kx9 2.49 -> 2.43 / 2.47 / 2.39 (H 16 /
+C 8 K2 4 / full diet); A100 4.81 -> 4.52, 5.89 -> 5.79 / 5.74 / 5.60. MMAs halve, steps fall 1-6%.
+
+<a id="loupt-v16-l0dir"></a>**loupt-v16-l0dir** (REJECTED as built, not merged; branch worktree-agent-aab9a26f64ae00f5f
+0b5f924). A1 dipole sender columns in the engine (k0 builds P_j, k1 / k3 add P_j . u_e to the sender value, k3 4 adjoint
+atomics an edge, k0b forces through j's edges). Round a: B200 +49% to +55% (kx7 2.15 -> 3.20, kx9 2.56 -> 3.97), A100
++101% to +118%. Estimate was +0.3-0.4 ns.
+
