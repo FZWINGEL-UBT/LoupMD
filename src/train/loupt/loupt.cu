@@ -4490,6 +4490,8 @@ static int run_bench(const Opts& o) {
         TcV16Fn pick2 = shape_ok ? tc_v16_pick(o.L, o.l0cs ? 0 : m.S, C0, Cv, o.nb, nb0, 2, m.D2.nb) : nullptr;
         if (!pick4 && !pick2) {
             std::printf("v16: no engine for this shape (C 16, K2 8, H 32, Cm 16, H2 32, lmax 2, S 3, nb 4, Cv 4, --l0-c 0..2, no dipoles)\n");
+            std::fflush(stdout);
+            std::exit(1);  // 3 Dec audit F11: scripts read rc 0 as a run
         } else {
             {  // LOUPT_V16_CH=1: chunked edges; LOUPT_V16_ONE=1 (implies CH): the one-layer pass, checked against this
                // model with layer 2's head output u2 zeroed (layer 2 then adds nothing to E or F)
@@ -4513,6 +4515,21 @@ static int run_bench(const Opts& o) {
                     m.p.up(hz);
                 }
                 if (g_v16_ch || g_v16_one || g_v16_sb) std::printf("v16 chunked edges %d, one layer %d (u2 zeroed), lane-per-edge k3 %d\n", g_v16_ch, g_v16_one, g_v16_sb);
+            }
+            // random-weight bench (no --load): init_params leaves the pair tail's Wt at 0, so the engine's tail would be
+            // checked against nothing (3 Dec audit F7); random Wt of a trained one's size here, the bench only (training's init unchanged)
+            if (o.load.empty() && m.iWt >= 0) {
+                std::vector<T> hz;
+                m.p.down(hz, m.ntot);
+                bool zero = true;
+                for (long k = 0; k < m.slots[m.iWt].n; ++k) zero = zero && hz[m.slots[m.iWt].off + k] == (T)0;
+                if (zero) {
+                    std::mt19937_64 rng(o.seed + 977);
+                    std::normal_distribution<double> nd(0.0, 5.0);  // trained Wt: |w| ~ 1-50 (kx7, --tail-amp 0.02)
+                    for (long k = 0; k < m.slots[m.iWt].n; ++k) hz[m.slots[m.iWt].off + k] = (T)nd(rng);
+                    m.p.up(hz);
+                    std::printf("v16 bench: random Wt (N(0, 5), %ld weights) for the pair tail\n", (long)m.slots[m.iWt].n);
+                }
             }
             m.forward(); m.reverse_forces();
             std::vector<T> Fref, Eref, hp, hmu, histd, histd2;
@@ -4844,6 +4861,15 @@ static int run_bench(const Opts& o) {
             const int tail_ni = 512;
             const int tail_lpa = std::getenv("LOUPT_V16_TAIL_LPA") ? std::atoi(std::getenv("LOUPT_V16_TAIL_LPA")) : 8;
             const bool tail_cheb = std::getenv("LOUPT_V16_TAIL_CHEB") && std::atoi(std::getenv("LOUPT_V16_TAIL_CHEB")) != 0;
+            if (tail_lpa != 8 && tail_lpa != 16 && tail_lpa != 32) {
+                std::fprintf(stderr, "LOUPT_V16_TAIL_LPA=%d: lanes an atom are 8, 16 or 32\n", tail_lpa);
+                std::exit(1);
+            }
+            if (tail_cheb && o.tail_rc > 0.0 && m.S * (m.S + 1) / 2 * o.tail_k > 512) {  // k_v16_tail's sW[512]
+                std::fprintf(stderr, "LOUPT_V16_TAIL_CHEB: %d species pairs x K %d > 512 weights (k_v16_tail's shared table); "
+                                     "use the table form\n", m.S * (m.S + 1) / 2, o.tail_k);
+                std::exit(1);
+            }
             bool tail_on = false;
             double tail_epa = 0.0;
             g_v16_il0 = g_v16_il1 = g_v16_il2 = tc::V16Il{nullptr, nullptr, nullptr};
@@ -5125,7 +5151,11 @@ static int run_bench(const Opts& o) {
                     if (p1 == std::string::npos) p1 = sv.size();
                     const std::string it = sv.substr(p0, p1 - p0);
                     const size_t c = it.find(':');
-                    if (c != std::string::npos) vlist.push_back({std::atoi(it.substr(0, c).c_str()), std::atoi(it.substr(c + 1).c_str())});
+                    if (c == std::string::npos) {
+                        std::fprintf(stderr, "LOUPT_V16_VARIANTS: entry \"%s\" is not nw:hv\n", it.c_str());
+                        std::exit(1);
+                    }
+                    vlist.push_back({std::atoi(it.substr(0, c).c_str()), std::atoi(it.substr(c + 1).c_str())});
                     p0 = p1 + 1;
                 }
             }

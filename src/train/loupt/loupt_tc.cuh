@@ -23,6 +23,8 @@
 
 #include <cuda_fp16.h>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 #include "loupt_kernels.cuh"
@@ -50,6 +52,11 @@ struct TcW {
 // host: B fragments of a row-major B[K][N] (zero past Kr / Nr) for m16n8k16 .col, per (k step, n tile, lane):
 // {b0 hi, b1 hi, b0 lo, b1 lo}, lo = (b - hi) 2^11
 inline void pack_b(const float* B, int Kr, int Nr, int ldb, int KP, int NP_, std::vector<uint4>& out) {
+    // 3 Dec audit F11: KP / NP_ are the padded widths (a K not a multiple of 16 or an N not of 8 lost its last rows)
+    if (KP % 16 != 0 || NP_ % 8 != 0 || KP < Kr || NP_ < Nr) {
+        std::fprintf(stderr, "pack_b: padded K %d (rows %d) must be a multiple of 16 and N %d (columns %d) of 8\n", KP, Kr, NP_, Nr);
+        std::abort();
+    }
     auto at = [&](int k, int n) -> float { return (k < Kr && n < Nr) ? B[(size_t)k * ldb + n] : 0.0f; };
     auto pair = [&](float v0, float v1, uint32_t& h, uint32_t& l) {
         const __half h0 = __float2half_rn(v0), h1 = __float2half_rn(v1);

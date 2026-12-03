@@ -2066,7 +2066,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MBN(L, NB) : 1) kt
     const int g8 = lane >> 2, t4 = lane & 3, mat = lane >> 3, r8 = lane & 7;
     const int zt = tz[tile];
     const int* ta = tatom + tile * 16;
-    if (lane < 8) reinterpret_cast<uint32_t*>(sZero)[lane] = 0u;
+    if (sub == 0 && lane < 8) reinterpret_cast<uint32_t*>(sZero)[lane] = 0u;
 
     int my0 = 0, my1 = 0, myi = -1;
     if (lane < 16) {
@@ -2805,8 +2805,6 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MBN(L, NB) : 1) kt
 
     // 3. L1 edges backward (r < rc1): forces by atomics on senders, a warp reduction on the receiver; dE/ds_j -> dDs
     //    (atoms sub, sub + TW, ... of the tile)
-    if (lane < 8) reinterpret_cast<uint32_t*>(sZero)[lane] = 0u;
-    __syncwarp();
     // OPT & 2048 (CH): chunks of <= 16 edges, two a pass (see kt_v16_k1); lanes 0-15 hold chunk 2 p (atom A0), lanes
     // 16-31 chunk 2 p + 1 (atom A1), each MMA row block q of a pass reads its own atom's adjoint rows
     constexpr bool CH = (OPT & 2048) != 0;
@@ -3470,7 +3468,7 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MBN(L, NB) : 1) kt
                         }
                     }
                     fin(T1, T1x); fin(T2, T2x);
-                    if (q == 0) __syncwarp();
+                    __syncwarp();
                     const int q0 = 16 * q + g8, q1 = q0 + 8;
 #pragma unroll
                     for (int j = 0; j < 2; ++j) {

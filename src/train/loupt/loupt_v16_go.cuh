@@ -148,6 +148,11 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     constexpr int PD = 2;  // kt_v16_k2 / k2h; kt_v16_k1 / k3 take PE / PD from with_cfg
     constexpr size_t PW = (size_t)tc::TcShape16<L, S + C0, NB>::PER_WARP_H * 2;
     constexpr int NW = (size_t)NWQ * PW <= 158 * 1024 ? NWQ : (2 * PW <= 158 * 1024 ? 2 : 1);
+    // shapes with a lane-per-edge k3 (OPT & 4096; kt_v16_k3's static_assert): 16 / 32 unpadded G columns, NB 4 or S 0.
+    // S 2 C0 1 and lmax 1 S 3 C0 0 (12 columns) instantiated it and failed to compile wherever their shape was built
+    // (3 Dec: one-unit / all-shape builds); they run without SB
+    using ShSB = tc::TcShape16<L, S + C0, NB>;
+    constexpr bool kSB = ShSB::SN == ShSB::SNP && (ShSB::NTS == 2 || ShSB::NTS == 4) && (NB == 4 || S == 0);
     // g_v16_l2h bit 5: kt_v16_k3's G by cp.async (overlaps its first dense steps); bit 6: kt_v16_k1 / k3 load the raw
     // edge records two passes ahead and s_j one pass ahead; bit 7: two warps a tile (with bits 5 and 6)
     // bit 11 (with bit 6): kt_v16_k3's edge prologue before its dense reverse (OPT 4); bit 12 (with bit 6, one warp a
@@ -204,11 +209,12 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                             if ((g_v16_l2h & 1048576) && (opt & 32)) {
                                 if (g_v16_k3p == 2 && g_v16_k3g) { if constexpr (L == 3) { if (g_v16_k3g == 2) fn(std::integral_constant<int, 2019>{}, I2{}, I3{}, I3{}); else fn(std::integral_constant<int, 995>{}, I2{}, I3{}, I3{}); } }
                                 else if (g_v16_k3p == 2 && g_v16_sb) {  // + k3's lane-per-edge backward (NB 4 shapes)
-                                    if constexpr (NB == 4) {
+                                    if constexpr (NB == 4 && kSB) {
                                         if (g_v16_ch) fn(std::integral_constant<int, 483 | 2048 | 4096>{}, I2{}, I3{}, I3{});
                                         else fn(std::integral_constant<int, 483 | 4096>{}, I2{}, I3{}, I3{});
-                                    } else {
-                                        fn(std::integral_constant<int, 483>{}, I2{}, I3{}, I3{});
+                                    } else {  // no SB instance (v16_check_inst: said, or refused when LOUPT_V16_SB is set)
+                                        if (g_v16_ch) fn(std::integral_constant<int, 483 | 2048>{}, I2{}, I3{}, I3{});
+                                        else fn(std::integral_constant<int, 483>{}, I2{}, I3{}, I3{});
                                     }
                                 }
                                 else if (g_v16_k3p == 2 && g_v16_ch) fn(std::integral_constant<int, 483 | 2048>{}, I2{}, I3{}, I3{});
@@ -288,8 +294,8 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                 // prec 2 / 3 / 4 keep the lane-per-edge k3 (audit F3: they ran OPT 2531, prec 2 at PE 3)
                                 if (g_v16_sb && !g_v16_shell && (prec == 2 || prec == 3 || prec == 4)) { pr(I6627{}); return; }
                             }
-                            if (NB == 4 && g_v16_sb && (prec == 0 || prec == 2 || prec == 3 || prec == 4)) {
-                                if constexpr (NB == 4) {
+                            if (NB == 4 && kSB && g_v16_sb && (prec == 0 || prec == 2 || prec == 3 || prec == 4)) {
+                                if constexpr (NB == 4 && kSB) {
                                     using I14819 = std::integral_constant<int, 483 | 2048 | 4096 | 8192>;  // + paired FP16
                                     if (g_v16_pair && prec == 4) fn(I14819{}, I2{}, I1{}, I1{});
                                     else if (g_v16_pair && prec == 0) fn(I14819{}, I2{}, I3{}, I2{});
@@ -358,7 +364,7 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                         return;
                                     }
                                 }
-                                if constexpr (NB == 4) {
+                                if constexpr (NB == 4 && kSB) {
                                     if (g_v16_sb && g_v16_pair && prec == 0) { fn(I14435{}, I2{}, I3{}, I2{}); return; }
                                     if (g_v16_sb && prec == 0 && g_v16_shell) {
                                         if constexpr (S == 0 && C0 == 4)
