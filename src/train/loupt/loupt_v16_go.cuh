@@ -32,6 +32,7 @@ extern int g_v16_ch, g_v16_one;
 // g_v16_sb (LOUPT_V16_SB=1, with g_v16_ch, PD 2): kt_v16_k3's edges backward one edge a lane in FP32 (OPT & 4096)
 extern int g_v16_sb;
 extern int g_v16_pair;  // LOUPT_V16_PAIR (with g_v16_sb): OPT & 8192, k3's edge-paired binary16 contraction
+extern int g_v16_fuse0;  // LOUPT_V16_FUSE0=1 (E4): k0b runs inside the tail sweep (kt_v16_k0b_tail), not here
 extern tc::V16Il g_v16_il0, g_v16_il1, g_v16_il2;  // lists 0 / 1 / 2 as index lists, when the bench made them
 constexpr int kV16Parts = 8;
 #ifdef LOUPT_V16_ALL
@@ -433,7 +434,8 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     });
     if (ev) CK(cudaEventRecord(ev[4], st));
     if constexpr (C0 > 0) {
-        if (l0i) tc::kt_v16_k0b<C0, NB0, 4, true><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dDs, F, g_v16_il0);
+        if (g_v16_fuse0) {}  // E4: in the bench's tail sweep (kt_v16_k0b_tail)
+        else if (l0i) tc::kt_v16_k0b<C0, NB0, 4, true><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dDs, F, g_v16_il0);
         else if (l0u) tc::kt_v16_k0b<C0, NB0, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dDs, F, g_v16_il0);
         else tc::kt_v16_k0b<C0, NB0><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dDs, F, g_v16_il0);
     }

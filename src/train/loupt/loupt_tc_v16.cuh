@@ -539,6 +539,117 @@ __global__ void __launch_bounds__(256) kt_v16_k0b(int N, TcW2v16 w2, const int* 
     if (j < N && k8 < 3) F[3 * (size_t)j + k8] -= (k8 == 0 ? fx : (k8 == 1 ? fy : fz));
 }
 
+// ========================================================================= E4: k0b fused into the tail-table sweep
+// (LOUPT_V16_FUSE0=1, 3 Dec 2026). One pass over the tail's index list (the full list at rt >= r0, 8 lanes an atom,
+// receiver-owned): every edge with u = r^2 < rt^2 adds the tail table's V / dV (k_v16_tail_tab), every edge with u < r0^2
+// k0b's force (dDs of the receiver and of the sender, the same radial_tc and sums as kt_v16_k0b). et and F written once.
+// The host sorts each receiver's entries by distance and gives rowm[g], the first entry at r >= r0 (+ 1e-4): entries
+// [row[g], rowm[g]) run with layer 0's force (R0), the rest the tail alone, so a warp runs the r0 block only while one of
+// its atoms still has r0 edges (one loop with a test per edge ran it on almost every batch). U records a lane a batch,
+// loaded before their use (index -> position; the senders' dDs in the R0 loop).
+template <int C0, int NB0, int U, bool R0>
+__device__ __forceinline__ void v16_k0bt_loop(int qa, int qb, const unsigned* __restrict__ il, const float4* __restrict__ pos,
+                                              const float4* __restrict__ sh, const float4* __restrict__ tab, int S, int NI,
+                                              float rt2, float idu, const float* __restrict__ dDs, const float* sW,
+                                              float r0sq, float ir0, float warp, float4 pi, int zi, const float (&dsj)[C0],
+                                              float& e, float& fx, float& fy, float& fz) {
+    for (int q = qa; q < qb; q += 8 * U) {
+        unsigned ub[U];
+#pragma unroll
+        for (int t = 0; t < U; ++t) ub[t] = (q + 8 * t < qb) ? __ldg(il + q + 8 * t) : 0xffffffffu;
+        float4 vb[U];
+#pragma unroll
+        for (int t = 0; t < U; ++t) {
+            vb[t] = make_float4(1.0e10f, 0.0f, 0.0f, 0.0f);  // beyond rt: skipped
+            if (ub[t] != 0xffffffffu) {
+                const unsigned k = ub[t] >> 5;
+                const float4 pk = __ldg(pos + k), s = __ldg(sh + (ub[t] & 31u));
+                vb[t] = make_float4(pi.x - pk.x + s.x, pi.y - pk.y + s.y, pi.z - pk.z + s.z,
+                                    __uint_as_float((k << 3) | (__float_as_uint(pk.w) & 7u)));
+            }
+        }
+        float dkb[U][R0 ? C0 : 1];
+        if constexpr (R0) {
+#pragma unroll
+            for (int t = 0; t < U; ++t) {  // the senders' dDs inside r0, all of the batch's before their use
+                const float4 v = vb[t];
+                const float u = v.x * v.x + v.y * v.y + v.z * v.z;
+                const int k = (int)(__float_as_uint(v.w) >> 3);
+#pragma unroll
+                for (int c = 0; c < C0; ++c) dkb[t][c] = u < r0sq ? __ldg(dDs + (size_t)k * C0 + c) : 0.0f;
+            }
+        }
+#pragma unroll
+        for (int t = 0; t < U; ++t) {
+            const float4 v = vb[t];
+            const float u = v.x * v.x + v.y * v.y + v.z * v.z;
+            if (u >= rt2) continue;
+            const int zk = (int)(__float_as_uint(v.w) & 7u);
+            // the tail (k_v16_tail_tab): V = a + f (b + f (c + f d)) on interval i of u, F -= 2 dV/du vec
+            const int a = min(zi, zk), b = max(zi, zk);
+            const float tt = u * idu;
+            const int i = min((int)tt, NI - 1);
+            const float f = tt - (float)i;
+            const float4 cf = __ldg(tab + (a * S - a * (a - 1) / 2 + (b - a)) * NI + i);
+            e += 0.5f * fmaf(f, fmaf(f, fmaf(f, cf.w, cf.z), cf.y), cf.x);
+            float coef = 2.0f * fmaf(f, fmaf(f, 3.0f * cf.w, 2.0f * cf.z), cf.y) * idu;
+            if constexpr (R0) {
+                if (u < r0sq) {  // layer 0's force (kt_v16_k0b): coef += (sum_c dDs_j[c] A_c + dDs_k[c] B_c) / r
+                    const float ir = fast_rsqrt(u), r = u * ir;
+                    float phi[kMaxNB], dphi[kMaxNB];
+                    radial_tc<NB0>(r, ir0, warp, phi, dphi);
+                    float c0 = 0.0f;
+#pragma unroll
+                    for (int c = 0; c < C0; ++c) {
+                        float aa = 0.0f, bb = 0.0f;
+#pragma unroll
+                        for (int n = 0; n < NB0; ++n) {
+                            aa += sW[(c * 4 + zk) * 4 + n] * dphi[n];
+                            bb += sW[(c * 4 + zi) * 4 + n] * dphi[n];
+                        }
+                        c0 += dsj[c] * aa + dkb[t][c] * bb;
+                    }
+                    coef = fmaf(c0, ir, coef);
+                }
+            }
+            fx = fmaf(-coef, v.x, fx); fy = fmaf(-coef, v.y, fy); fz = fmaf(-coef, v.z, fz);
+        }
+    }
+}
+template <int C0, int NB0, int U = 4>
+__global__ void __launch_bounds__(256) kt_v16_k0b_tail(int N, TcW2v16 w2, const int* __restrict__ row, const int* __restrict__ rowm,
+                                                       const unsigned* __restrict__ il, const float4* __restrict__ pos,
+                                                       const float4* __restrict__ sh, const float4* __restrict__ tab, int S, int NI,
+                                                       float rt2, float idu, const float* __restrict__ dDs, float* __restrict__ et,
+                                                       float* __restrict__ F) {
+    constexpr unsigned FULL = 0xffffffffu;
+    __shared__ float sW[C0 * 16];
+    if (threadIdx.x < C0 * 16) sW[threadIdx.x] = w2.W0s[threadIdx.x];
+    __syncthreads();
+    const int g = blockIdx.x * 32 + (threadIdx.x >> 3), sub = threadIdx.x & 7;
+    const bool act = g < N;  // no early return: the group's shuffles below use the full mask
+    const float r0 = w2.r0, ir0 = 1.0f / r0, r0sq = r0 * r0, warp = w2.l1.warp;
+    const float4 pi = act ? __ldg(pos + g) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const int zi = (int)(__float_as_uint(pi.w) & 7u);
+    float dsj[C0];
+#pragma unroll
+    for (int c = 0; c < C0; ++c) dsj[c] = act ? __ldg(dDs + (size_t)g * C0 + c) : 0.0f;
+    float e = 0.0f, fx = 0.0f, fy = 0.0f, fz = 0.0f;
+    const int q0 = act ? __ldg(row + g) : 0, qm = act ? __ldg(rowm + g) : 0, q1 = act ? __ldg(row + g + 1) : 0;
+    v16_k0bt_loop<C0, NB0, U, true>(q0 + sub, qm, il, pos, sh, tab, S, NI, rt2, idu, dDs, sW, r0sq, ir0, warp, pi, zi, dsj, e, fx, fy, fz);
+    v16_k0bt_loop<C0, NB0, U, false>(qm + sub, q1, il, pos, sh, tab, S, NI, rt2, idu, dDs, sW, r0sq, ir0, warp, pi, zi, dsj, e, fx, fy, fz);
+    for (int o = 4; o; o >>= 1) {
+        e += __shfl_xor_sync(FULL, e, o);
+        fx += __shfl_xor_sync(FULL, fx, o);
+        fy += __shfl_xor_sync(FULL, fy, o);
+        fz += __shfl_xor_sync(FULL, fz, o);
+    }
+    if (act && sub == 0) {
+        et[g] = e;
+        F[3 * (size_t)g] += fx; F[3 * (size_t)g + 1] += fy; F[3 * (size_t)g + 2] += fz;
+    }
+}
+
 // shared memory of one tile (halves) with TW warps on it: G / dG (hi, lo), a staging area a warp, a zero row
 template <int L, int SF, int NB, int TW>
 __host__ __device__ constexpr int v16_tile_h() {
