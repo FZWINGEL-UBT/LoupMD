@@ -24,7 +24,11 @@ NVCC=${NVCC:-/usr/local/cuda/bin/nvcc}
 ARCH=${ARCH:-sm_120}
 JOBS=${JOBS:-$(nproc)}
 base=(-O3 -std=c++17 -arch="$ARCH" "$@")
-[ -n "${SHAPE:-}" ] && base+=("-DLOUPT_V16_SHAPE=$SHAPE")
+if [ -n "${SHAPE:-}" ]; then
+    IFS=, read -r -a sh <<< "$SHAPE"
+    [ ${#sh[@]} = 7 ] || { echo "build.sh: SHAPE needs seven numbers L,S,C0,CV,NB,NB0,NB2" >&2; exit 2; }
+    for k in 0 1 2 3 4 5 6; do base+=("-DLOUPT_V16_SHAPE_$k=${sh[$k]}"); done
+fi
 CACHE=${LOUPT_OBJ_CACHE:-$HOME/.cache/loupt_obj}
 t0=$(date +%s)
 case "$mode" in

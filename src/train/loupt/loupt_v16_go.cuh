@@ -425,8 +425,13 @@ using TcV16Fn = size_t (*)(int, int, const int*, const int*, const tc::TcW2v16&,
                            const int*, const float4*, const int*, const float*, float*, tc::TcB2v16Bufs, float*, cudaStream_t, cudaEvent_t*);
 // -DLOUPT_V16_SHAPE=L,S,C0,CV,NB,NB0,NB2 (3 Dec 2026): build that one layout shape only (build.sh SHAPE=...; a job that
 // times one model needs one shape, and the other ~26 are most of the bench build's time). Other shapes then pick nullptr.
+// (nvcc splits a -D value at commas, so build.sh passes the seven numbers as LOUPT_V16_SHAPE_0 .. _6)
+#ifdef LOUPT_V16_SHAPE_0
+#define LOUPT_V16_SHAPE
+#endif
 #ifdef LOUPT_V16_SHAPE
-constexpr int kV16Only[7] = {LOUPT_V16_SHAPE};
+constexpr int kV16Only[7] = {LOUPT_V16_SHAPE_0, LOUPT_V16_SHAPE_1, LOUPT_V16_SHAPE_2, LOUPT_V16_SHAPE_3,
+                             LOUPT_V16_SHAPE_4, LOUPT_V16_SHAPE_5, LOUPT_V16_SHAPE_6};
 #define LOUPT_V16_KEEP(a, b, c, d, e, f, g) \
     (kV16Only[0] == (a) && kV16Only[1] == (b) && kV16Only[2] == (c) && kV16Only[3] == (d) && kV16Only[4] == (e) && \
      kV16Only[5] == (f) && kV16Only[6] == (g))
