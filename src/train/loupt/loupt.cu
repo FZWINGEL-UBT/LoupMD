@@ -760,6 +760,7 @@ struct Model {
     Buf<double> norm2, loss_acc;
     size_t eig_smem = 0;
     bool eig_qs = false;  // k_soap_eig<T, true>: Q^T of the 128-dim Jacobi in shared memory
+    bool eig_g128 = false;  // k_soap_eig<T, false, true>: opt-in shared memory under 128 x 129 floats (T4)
     int step = 0;
     double soap_b1 = 0.98, soap_b2 = 0.98, adam_b1 = 0.85, adam_b2 = 0.96, ema_dmax = 0.96;
     // capacity
@@ -2153,8 +2154,10 @@ struct Model {
             CK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
             const size_t qs = (size_t)(128u * 129u + 128u * 128u) * sizeof(T);
             eig_qs = qs <= (size_t)optin;
-            eig_smem = std::max(eig_smem, eig_qs ? qs : (size_t)128u * 129u * sizeof(T));
-            if (eig_qs)
+            eig_g128 = !eig_qs && (size_t)128u * 129u * sizeof(T) > (size_t)optin;  // T4: 64 KB, Jacobi in global memory
+            if (!eig_g128) eig_smem = std::max(eig_smem, eig_qs ? qs : (size_t)128u * 129u * sizeof(T));
+            if (eig_g128) {}
+            else if (eig_qs)
                 CK(cudaFuncSetAttribute(lrsk_opt::k_soap_eig<T, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)eig_smem));
             else
                 CK(cudaFuncSetAttribute(lrsk_opt::k_soap_eig<T>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)eig_smem));
@@ -2210,7 +2213,9 @@ struct Model {
             if (refresh) {
                 const int maxsw = (step <= 1) ? 30 : 4;
                 if (n_eunits > 0) {
-                    if (eig_qs)
+                    if (eig_g128)
+                        lrsk_opt::k_soap_eig<T, false, true><<<n_eunits, 256, eig_smem, st>>>(d_mats.p, eunits.p, soap_ws.p, maxsw, 1e-4);
+                    else if (eig_qs)
                         lrsk_opt::k_soap_eig<T, true><<<n_eunits, 256, eig_smem, st>>>(d_mats.p, eunits.p, soap_ws.p, maxsw, 1e-4);
                     else
                         lrsk_opt::k_soap_eig<T><<<n_eunits, 256, eig_smem, st>>>(d_mats.p, eunits.p, soap_ws.p, maxsw, 1e-4);

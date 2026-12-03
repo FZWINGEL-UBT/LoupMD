@@ -637,4 +637,7 @@ large slack on SrTiO3 (5-8 meV/A available vs bar 15) but the cost axis is 2-5x 
 - **Round ky S-B / S-C / S-H**: two layers rc 3.6 / 3.2 + tail, diet layer 2: **10.43** (15.3 edges); one layer with
   l >= 1 only inside 3.6 A and l = 0 to 5.5 A: **11.78** (r0 5.5: 11.25; angular 3.3: 12.85; lmax 1 angular 3.3:
   24.92); the tail at rc 3.6 is worth 0.56 (26.26 without).
+- **Round s (A4 shell engine, 3 Dec)**: l = 0 shell to 5.5 with angular 3.6 (S-C's 11.78 meV/A shape) runs 3.66 ns on
+  the B200 and 8.10 on the A100 (kernel + zbl), +1.3 / +2.9 ns over rc 3.6 + tail (2.33 / 5.25); the shell sweeps
+  cost ~5x a tail edge. Table-driven shell next.
 

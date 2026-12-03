@@ -151,6 +151,35 @@ rc 3.3), 2.553 -> 2.581 (rc 4.2): **+1.1% to +2.4%**; A100 3.757 -> 3.732, 4.170
 not show: the sweeps are latency-bound (one F and et write, tail batching) and the fused kernel holds 80 registers
 against 64-71. Default off; a GPU-dependent near-tie (E6 material), not the -0.14 ns E4 promised (section 6).
 
+**Round s** (Modal, `.tmp_o/modal_v16/s.sh`, 3 Dec; A4's radial-only outer shell `LOUPT_V16_SHELL=1`, commit 04023a1,
+against the cut-off bases with the pair tail to 5.5; cs4 one layer nb 4, index lists, FP32 k3; kernel + zbl ns/atom-step,
+two passes in opposite orders agree to 0.1%):
+
+| shape | B200 | A100 | valid F (S-C screens, nb 8) |
+| --- | ---: | ---: | ---: |
+| lmax 2 rc 3.6 + tail | **2.33** | **5.25** | 25.7 (kx7) |
+| lmax 2 rc 4.2 + tail | 2.84 | 6.55 | 17.14 (kx9) |
+| lmax 2 shell 5.5, angular 3.6 | 3.66 | 8.10 | **11.78** (kyc1) |
+| lmax 2 shell 5.5, angular 3.6, r0 5.5 | 3.70 | 8.17 | 11.25 (kyc2) |
+| lmax 2 shell 5.0, angular 3.6 | 3.48 | 7.67 | - |
+| lmax 2 shell 5.5, angular 3.3 | 3.54 | 7.79 | 12.85 |
+| lmax 1 rc 3.6 + tail | 1.93 | 4.50 | 35.8 (kx5) |
+| lmax 1 shell 5.5, angular 3.6 | 3.29 | 7.07 | - |
+| lmax 1 shell 5.5, angular 3.3 | 3.19 | 6.74 | 24.92 |
+
+- The shell as built costs **+1.3 ns on the B200 and +2.9 ns on the A100** over the same angular cut with the tail,
+  against the +0.45-0.9 ns projected: k0 0.18 -> 0.56 and k0b 0.28 -> 1.25 (the shell kernels sit in those event
+  windows), k1 +0.15 (the smoothstep), tail 0.25 gone. About 32 ps a shell edge (41 an atom) against ~6 ps a tail
+  edge: the shell kernels are latency-bound per atom (one atom a lane-group, nb 4 rows a channel, no table).
+- All of round s ran on **index lists** (VARIANTS + 50331648, 4 B an edge; the shell needs them), and they cost the
+  bases 12-14% against round q / r's stored vectors on the same B200: lmax 2 rc 4.2 2.55 -> 2.84, lmax 1 rc 3.6
+  1.74 -> 1.93 (k0 0.146 -> 0.177, k1 0.461 -> 0.528, k0b 0.218 -> 0.275). The table compares like with like; against
+  the vector-list bases the shell's cost is +1.6 ns (B200). The shell on stored vectors and a cheaper index-list
+  gather are both open.
+- Per meV/A the shell shape still leads: 11.78 at 3.66 / 8.10 ns against kx9's 17.14 at 2.84 / 6.55. Next: make the
+  shell sweeps table-driven (per species pair R_n(r) tables like the tail, edge-parallel, sorted rows) and time again;
+  the S-B two-layer shape (10.43 at 15.3 edges) needs its diet instance first.
+
 **Round ky, S-A and S-B** (workstations, 3,000 epochs, SrTiO3 train.xyz; valid F meV/A, edges an atom):
 
 | job | shape | edges | valid F | ramp | verdict |

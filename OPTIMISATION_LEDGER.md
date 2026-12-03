@@ -6690,3 +6690,9 @@ an edge (sm_80 and sm_100a), registers 64-71 -> 80; exact against the separate k
 tail 5.5, kernel + zbl, two passes): B200 +1.1% to +2.4%, A100 -0.3% to -1.3% over lmax 1 rc 3.3 / 3.6 and lmax 2
 rc 3.3 / 4.2 (FP32 and a16). Kept as a switch for per-GPU autotuning (E6).
 
+<a id="loupt-v16-shell"></a>**loupt-v16-shell** (MEASURED, B200 + A100, bench only). A4: list 1 cut at --rc-ang, l >= 1
+smoothstep in k1 / k3 (OPT bit 16384), the shell list's l = 0 rows in `kt_v16_shell_f` / `kt_v16_shell_b` (commit
+04023a1). Round s (SrTiO3 cs4 one layer nb 4, kernel + zbl, two passes): lmax 2 shell 5.5 / angular 3.6 B200 3.66 ns,
+A100 8.10 against rc 3.6 + tail 2.33 / 5.25 and rc 4.2 + tail 2.84 / 6.55; shell kernels ~32 ps an edge against the
+tail's ~6. Open: table-driven, edge-parallel shell sweeps.
+
