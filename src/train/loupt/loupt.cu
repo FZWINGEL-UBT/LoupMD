@@ -863,7 +863,8 @@ struct Model {
             if (!std::strchr("dtlg", c)) die("--b2v-terms takes letters of dtlg", o.b2v_terms);
         if (o.b2v_terms != "dtlg" && o.var != 3) die("--b2v-terms is for --layer2 V");
         if (o.l0 < 0 || o.l0 > kMaxNB0) die("--l0 takes 0..4 (layer-0 radial functions)");
-        if (o.l0 && (o.r0 <= 0.0 || o.r0 > o.rc1 + 1e-9)) die("--r0 must be in (0, rc]");
+        // layer 0 walks the full list (to --rc) and keeps r < r0, so r0 may exceed layer 1's --rc1 (3 Dec 2026)
+        if (o.l0 && (o.r0 <= 0.0 || o.r0 > o.rc + 1e-9)) die("--r0 must be in (0, rc]");
         if (o.l0 && ((o.ron > 0.0 && (T)o.r0 == (T)o.rc1) || (o.ron2 > 0.0 && (T)o.r0 == (T)o.rc2)))
             die("--r0 must differ from a cutoff with a flat-top switch (the switch is keyed by the cutoff)");
         {
