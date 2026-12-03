@@ -3039,3 +3039,26 @@ falls apart: the cut-off stays at 3.6 or above. kq3 + tail (8.13) joins kt6 on t
 LOUPT_V16_TAIL_LPA 8 / 16 / 32: 2L36 + 5.5 A tail 0.250 / 0.301-0.303 / 0.448 ns/atom-step, 2L40 + 6.0 A 0.308-0.310 /
 0.352 / 0.468-0.470. Eight lanes an atom stays the default (fewer pairs per lane only add shuffles). With it, 2L36 +
 tail (kt6's shape) is 3.46 + 0.25 = 3.71 ns/atom-step on the B200.
+
+**FP16 per-edge geometry, offline census (3 Dec, `.tmp_o/sh_census/census_h2.cu`, compile only; SASS per edge, two
+edges a thread, kernel I/O subtracted; L 2, NB 4).** Forms: ref = production FP32; g1 = the same in FP32 with the
+envelope factored as (1 - t)^3 (1 + 3t + 6t^2 + 10t^3 + 15t^4); f2 = both edges in one float2 (FFMA2, sm_100); h2 =
+both edges in one half2 (vec, r^2, rsqrt stay FP32; outputs are the MMA's half2 (edge a, edge b) pairs).
+
+| | fwd sm_80 | fwd sm_100a | bwd sm_80 | bwd sm_100a |
+| --- | ---: | ---: | ---: | ---: |
+| ref | 73 | 73.5 | 286.5 | 228.5 |
+| g1 (factored envelope) | 64.5 | 65.5 | 276.5 | 218 |
+| f2 | - | 52.5 | - | 231.5 (f2 + paired tail 252) |
+| h2 | **42** | **42** | **267** | **207** |
+
+(bwd = geometry + the production contraction + sh_contract + assembly.) h2 saves ~31 SASS per edge in the forward and
+~20 in the backward, ~1.6 warp instructions per edge of layer 1's 27.5 (~6%; ~4% of a one-layer rc 4.7 step). The
+backward gains little because the contraction needs the basis back in FP32 (38 HADD2 conversions per two edges). f2
+loses in the backward: register-pair MOVs (69-159) eat the packing. The factored envelope alone saves ~0.6 warp
+instructions per edge at no precision cost. The backward's bulk is the dG contraction (~160 FFMA per edge on sm_80).
+Precision (`h2_acc.py`, float16 emulation vs float64, 200K edges, rc 4.7): Y / phi / dphi computed in FP16 err 5.7e-4 /
+5.2e-4 / 6.6e-4 RMS, 2.9 / 5.9 / 7.1x a single rounding (what plain-FP16 operands already cost the forward). The
+production (expanded) envelope in FP16 is noise near rc (+-6e-3 where the value is 1e-5: energy steps at the cut-off);
+the factored form stays exact to 1e-6 there. Verdict: h2 geometry is a small item (~4-6%), behind the factored
+envelope (free) and the contraction itself.
