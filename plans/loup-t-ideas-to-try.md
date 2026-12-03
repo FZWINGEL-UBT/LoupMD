@@ -123,25 +123,33 @@ workstations; S-A ramps on the local GPU; A1 built and gradchecked (`--l0-dir 1`
 five shapes incl. a V layer 2), its screens (round kw) and round kz (S-D, S-E, S-F, S-G, S-I) on Colab L4 VMs; E4 census
 and build in progress.
 
-**Round q** (Modal, `.tmp_o/modal_v16/q.sh`; SrTiO3 cs4 one-layer + tail 5.5, rc2 3.2; ns/atom-step, two passes in
-opposite orders agree to 0.5%; k3 in brackets):
+**Round q** (Modal, `.tmp_o/modal_v16/q.sh`; SrTiO3 cs4 one-layer + tail 5.5, rc2 3.2; ns/atom-step = the bench's
+"kernel" **plus its "zbl" column** (ZBL switch edges and the pair tail: 0.26 ns on the B200, 0.58 on the A100; a first
+version of this table left it out); two passes in opposite orders agree to 0.5%; k3 in brackets):
 
 | shape | B200 SB (FP32 k3) | B200 paired FP16 | A100 SB | A100 paired | valid F (round kx) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| lmax 1 rc 3.3 | **1.36** (0.58) | 1.42 (0.63) | **3.19** | 3.45 | 41.46 (kx3) |
-| lmax 1 rc 3.6 | **1.48** | 1.56 | **3.61** | 3.97 | 35.84 (kx5) |
-| lmax 2 rc 3.3 | **1.73** (0.77) | 2.08 (1.10) | **3.82** (2.00) | 4.39 (2.56) | - |
-| lmax 2 rc 3.3 a16 | **1.47** | 1.84 | **3.49** | 4.00 | - |
-| lmax 2 rc 4.2 | **2.30** (1.05) | 2.81 (1.55) | **5.31** | 6.22 | 17.14 (kx9) |
-| lmax 2 rc 4.2 a16 | **2.00** | 2.49 | **4.85** | 5.70 | - |
+| lmax 1 rc 3.3 | **1.62** (0.58) | 1.68 (0.63) | **3.78** | 4.04 | 41.46 (kx3) |
+| lmax 1 rc 3.6 | **1.74** | 1.82 | **4.20** | 4.55 | 35.84 (kx5) |
+| lmax 2 rc 3.3 | **1.99** (0.77) | 2.34 (1.10) | **4.40** (2.00) | 4.97 (2.56) | - |
+| lmax 2 rc 3.3 a16 | **1.73** | 2.11 | **4.06** | 4.58 | - |
+| lmax 2 rc 4.2 | **2.55** (1.05) | 3.07 (1.55) | **5.89** | 6.80 | 17.14 (kx9) |
+| lmax 2 rc 4.2 a16 | **2.26** | 2.76 | **5.43** | 6.28 | - |
 
 - The edge-paired FP16 contraction (E5) **loses everywhere** (k3 +8% to +48%) although the census counted 286.5 ->
   192.5 SASS a lane-edge on sm_80: rejected as a default (section 6); `LOUPT_V16_PAIR` stays a bench switch.
-- Today's base: the kx5 shape (lmax 1 rc 3.6 + tail, 35.8 meV/A, inside the 40 bar) runs at **3.61 ns on the A100**, the
-  first SrTiO3 point under 5 ns inside a bar; kx7 (lmax 2 rc 3.6 + tail, 25.7) lies between 3.82 (rc 3.3) and 5.31
-  (rc 4.2) and needs its own timing; a16 takes 0.3-0.45 ns off lmax 2. B200: 1.36-1.48 ns for the lmax 1 shapes.
+- Today's base: the kx5 shape (lmax 1 rc 3.6 + tail, 35.8 meV/A, inside the 40 bar) runs at **4.20 ns on the A100**, the
+  first SrTiO3 point under 5 ns inside a bar; kx7 (lmax 2 rc 3.6 + tail, 25.7) lies between 4.40 (rc 3.3) and 5.89
+  (rc 4.2) and needs its own timing; a16 takes 0.3-0.45 ns off lmax 2. B200: 1.62-1.74 ns for the lmax 1 shapes.
 - Where the short step goes (B200, lmax 1 rc 3.3): k0 0.14, k1 0.42, k3 0.58, k0b 0.20, tail + zbl 0.26: the radial
-  sweeps (k0 + k0b + tail) are 0.60 of 1.36 ns. E4 is worth more than the file's -0.12.
+  sweeps (k0 + k0b + tail) are 0.60 of 1.62 ns.
+
+**Round r** (E4: k0b fused into the tail-table sweep, `LOUPT_V16_FUSE0=1`, commit 9b7dcbf; same shapes and protocol;
+kernel + zbl, separate -> fused): B200 1.614 -> 1.650 (lmax 1 rc 3.3), 1.744 -> 1.786 (rc 3.6), 1.990 -> 2.023 (lmax 2
+rc 3.3), 2.553 -> 2.581 (rc 4.2): **+1.1% to +2.4%**; A100 3.757 -> 3.732, 4.170 -> 4.131, 4.397 -> 4.384, 5.875 ->
+5.801: **-0.3% to -1.3%**. The census's -35% of the sweeps' instructions (152 + 118 -> 187 / 69 SASS an edge) does
+not show: the sweeps are latency-bound (one F and et write, tail batching) and the fused kernel holds 80 registers
+against 64-71. Default off; a GPU-dependent near-tie (E6 material), not the -0.14 ns E4 promised (section 6).
 
 **Round ky, S-A and S-B** (workstations, 3,000 epochs, SrTiO3 train.xyz; valid F meV/A, edges an atom):
 
@@ -483,6 +491,9 @@ basis flag of E1; r0 > rc (layer 0 on its own list); `--rc-ang` acting on l >= 2
 
 ## 6. Screened out, with the reason
 
+- **E4 as built (k0b inside the tail-table sweep; round r, 3 Dec)**: B200 +1.1-2.4%, A100 -0.3-1.3% whole step, against
+  a projected -0.14 ns. Switch `LOUPT_V16_FUSE0=1` kept for E6; the rest of E4 (k0 on the tail list, u = r^2 tables)
+  is not worth building on this evidence.
 - **A2, density bound instead of melt data (S-A, round ky, 3 Dec)**: softnorm 1 (and kappa 3) keeps the accuracy (25.67
   vs 25.70 at rc 3.6) but every no-melt student still blows up in the 900 -> 5,000 K ramp (24 / 24 blocks; onsets
   2,230-3,975 K against 1,720-2,130 K for kx7); melt-trained kx10 survives 5 of 6. Melt data stays; no fold-compatible

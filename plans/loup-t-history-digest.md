@@ -619,17 +619,22 @@ large slack on SrTiO3 (5-8 meV/A available vs bar 15) but the cost axis is 2-5x 
 
   | shape | B200 | A100 |
   | --- | ---: | ---: |
-  | lmax 1 rc 3.3 | 1.36 | 3.19 |
-  | lmax 1 rc 3.6 | 1.48 | 3.61 |
-  | lmax 2 rc 3.3 | 1.73 (a16 1.47) | 3.82 (a16 3.49) |
-  | lmax 2 rc 4.2 | 2.30 (a16 2.00) | 5.31 (a16 4.85) |
+  | lmax 1 rc 3.3 | 1.62 | 3.78 |
+  | lmax 1 rc 3.6 | 1.74 | 4.20 |
+  | lmax 2 rc 3.3 | 1.99 (a16 1.73) | 4.40 (a16 4.06) |
+  | lmax 2 rc 4.2 | 2.55 (a16 2.26) | 5.89 (a16 5.43) |
 
-  The kx5 shape (lmax 1 rc 3.6, 35.8 meV/A) is the first SrTiO3 student under 5 ns on the A100 inside a bar (the 40
-  bar of 3 Dec). The edge-paired FP16 k3 (E5) lost everywhere (k3 +8-48%): rejected.
+  (kernel + the bench's "zbl" column, which holds the ZBL switch edges and the pair tail.) The kx5 shape (lmax 1
+  rc 3.6, 35.8 meV/A) is the first SrTiO3 student under 5 ns on the A100 inside a bar (the 40 bar of 3 Dec). The edge-paired FP16 k3 (E5) lost everywhere (k3 +8-48%): rejected.
 - **Round ky S-A** (softnorm 1 = density bound, no melt data): accuracy unchanged at rc 3.6 (25.67 / 25.55 kappa 3 vs
   25.70); ramps pending. **S-B**: two layers at rc 3.3 / 3.2 + tail 11.32 at 12.7 edges, the diet layer 2 13.40.
 - **A1** (`--l0-dir 1`, directional layer-0 sender columns tau_e = p_j . u_e, dipole form): trainer code and float64
   gradchecks passed; screens on Colab (round kw).
 - **S-A ramps** (900 -> 5,000 K): every softnorm 1 student without melt data blew (24 / 24 blocks; onset +650 K at
   rc 3.6, none at rc 4.7 against kx9); melt-trained kx10 1 / 6. A2 rejected: melt data stays required.
+- **Round r (E4)**: k0b fused into the tail sweep: B200 +1.1-2.4%, A100 -0.3-1.3% (kernel + zbl), against the
+  census's -35% of the sweeps' instructions; default off.
+- **Round ky S-B / S-C / S-H**: two layers rc 3.6 / 3.2 + tail, diet layer 2: **10.43** (15.3 edges); one layer with
+  l >= 1 only inside 3.6 A and l = 0 to 5.5 A: **11.78** (r0 5.5: 11.25; angular 3.3: 12.85; lmax 1 angular 3.3:
+  24.92); the tail at rc 3.6 is worth 0.56 (26.26 without).
 

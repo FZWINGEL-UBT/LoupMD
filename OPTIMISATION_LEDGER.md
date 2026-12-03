@@ -6675,10 +6675,18 @@ dt 1e-4).
 binary16 with a per-atom power-of-two scale, HFMA2 contraction, FP32 geometry and tail. Census 286.5 -> 192.5 SASS a
 lane-edge (sm_80), 228.5 -> 191 (sm_100a); local check against the trainer 1.255e-3 -> 1.329e-3 rms diff / rms F.
 Round q (Modal, SrTiO3 cs4 + tail 5.5, two passes in opposite orders): k3 B200 0.582 -> 0.630 (lmax 1 rc 3.3), 0.768 ->
-1.103 (lmax 2 rc 3.3), 1.046 -> 1.545 (lmax 2 rc 4.2); A100 2.000 -> 2.560 (lmax 2 rc 3.3); whole step +4% to +22%.
+1.103 (lmax 2 rc 3.3), 1.046 -> 1.545 (lmax 2 rc 4.2); A100 2.000 -> 2.560 (lmax 2 rc 3.3); whole step (kernel + zbl)
++3.5% to +20%.
 The switch stays for the bench, off by default.
 
 <a id="loupt-v16-sb-s0"></a>**loupt-v16-sb-s0** (FIX, all GPUs). The FP32 lane-per-edge k3 (SB, OPT 4096) assumed a
 species block plus one layer-0 channel; for `--l0-cs` (S 0, C0 4) it now walks the C0 channel blocks weighted by s_j[c]
 (commit ecec9b4). Round q's SB rows above are this path.
+
+<a id="loupt-v16-fuse0"></a>**loupt-v16-fuse0** (REJECTED as default, B200 + A100). E4: `kt_v16_k0b_tail` walks the tail
+index list once (rows sorted by distance, `rowm` = first entry beyond r0; r0 edges do layer-0 force + tail, the rest
+tail only; 4-edge batches), k0b not launched (`LOUPT_V16_FUSE0=1`, commit 9b7dcbf). Census 152 + 118 -> 187 / 69 SASS
+an edge (sm_80 and sm_100a), registers 64-71 -> 80; exact against the separate kernels. Round r (Modal, SrTiO3 cs4 +
+tail 5.5, kernel + zbl, two passes): B200 +1.1% to +2.4%, A100 -0.3% to -1.3% over lmax 1 rc 3.3 / 3.6 and lmax 2
+rc 3.3 / 4.2 (FP32 and a16). Kept as a switch for per-GPU autotuning (E6).
 
