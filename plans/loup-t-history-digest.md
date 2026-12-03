@@ -647,3 +647,12 @@ large slack on SrTiO3 (5-8 meV/A available vs bar 15) but the cost axis is 2-5x 
 - **Rounds d / u / a (3 Dec, five Modal profiles in parallel)**: diets -1% to -6% step; k3 nb 8 spill fix -9% (B200
   base) to -16% (lmin 2), A100 tie, adopted; dipole engine +49-55% B200, +100-118% A100: not merged.
 
+- **Polish diagnostic (3 Dec)**: exact readout solve + LM on all weights from trained checkpoints: valid F -0.2% (kx7,
+  kx9) to -1.5% (kyb0), water kx14 -0.8%; train F moves alike. Students are at the optimum; limit is capacity.
+- **Round sp / spn (3 Dec)**: species-only shell senders fail (sp0 24.16 vs full shell 11.78): the shell is a second
+  hop. Layer 0 to 5.5 A without a shell gives 13.95 (spn1, nb 8) / 15.07 (nb 4) from kx7 25.70; engine cost unmeasured.
+- **ncu headroom (3 Dec)**: one-layer V16 kernels are latency-bound at low occupancy; ranked levers give 3-10%
+  (k3 9 blocks/SM at lmax 1 measured -3.4% B200); half lists in k1/k3, persistent fusion and FP16 gathers rejected.
+- **Round s1n (3 Dec)**: lmax 1 one layer under the bar needs rc >= 3.3 + tail + dipole (34.69) or rc 3.6 (35.84);
+  rc 3.0 67.0, rc 3.1 54.1, no tail +7; sub-1 ns via smaller cut-offs closed on accuracy.
+

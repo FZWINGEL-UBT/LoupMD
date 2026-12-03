@@ -6710,3 +6710,13 @@ C 8 K2 4 / full diet); A100 4.81 -> 4.52, 5.89 -> 5.79 / 5.74 / 5.60. MMAs halve
 atomics an edge, k0b forces through j's edges). Round a: B200 +49% to +55% (kx7 2.15 -> 3.20, kx9 2.56 -> 3.97), A100
 +101% to +118%. Estimate was +0.3-0.4 ns.
 
+<a id="loupt-v16-ncu-headroom"></a>**loupt-v16-ncu-headroom** (MEASURED, 3 Dec; branch worktree-agent-a83c48a8f1de27813
+412a421, tools/fasttiers/loupt/ncu/). ncu on Modal B200 + A100 (--clock-control none), N 320K, kx7 and lmax 1 rc 3.3.
+ncu sums match the bench within 2-4%. B200 kx7: k0 0.12, k1 0.65, k3 0.83, k0b 0.23, tail 0.25 ns; A100: 0.28, 1.18,
+2.19, 0.43, 0.57. All kernels latency-bound (long scoreboard 18-80%); k1 / k3 at 23-30% occupancy (94-128 regs); A100
+k3 L2 69% (44% of sectors atomics). Levers: (1) k3 9 blocks/SM at lmax 1 MEASURED B200 1.600 -> 1.546, A100 3.770 ->
+3.728 (kx7 none; sm_80 lmax 2 loses 2.21 -> 2.41); (2) FFMA2 in k3's l0-cs contraction (sm_100, -0.04..-0.07 kx7);
+(3) tail prefetch (-0.02..-0.06 B200, -0.05..-0.15 A100); (4) half list for radial sweeps (risky); (5) 12-byte edge
+records (A100 only); (6) PDL. Rejected on census: half list in k1 / k3, persistent fusion, FP16 gathers. Plausible total
+kx7 2.11 -> 2.00-2.07 B200, lmax 1 1.60 -> 1.42-1.50.
+
