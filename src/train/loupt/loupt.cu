@@ -3115,6 +3115,9 @@ int g_v16_sb = 0;                  // LOUPT_V16_SB (bench, with CH at PD 2)
 int g_v16_fuse0 = 0;               // LOUPT_V16_FUSE0=1 (bench, E4): k0b fused into the tail-table sweep (kt_v16_k0b_tail)
 int g_v16_pair = 0;                // LOUPT_V16_PAIR (bench, with SB): k3's edge-paired binary16 contraction (OPT & 8192)
 #include "loupt_v16_go.cuh"
+int g_v16_shell = 0;  // LOUPT_V16_SHELL=1 + --rc-ang (bench, A4): see loupt_v16_go.cuh
+tc::V16Il g_v16_ilS = {nullptr, nullptr, nullptr};
+const int* g_v16_rowS = nullptr;
 tc::V16Il g_v16_il0 = {nullptr, nullptr, nullptr}, g_v16_il1 = {nullptr, nullptr, nullptr}, g_v16_il2 = {nullptr, nullptr, nullptr};  // bench index lists (bits 24-26)
 #ifdef LOUPT_V16_SPLIT
 #define LOUPT_V16_DECL(p) TcV16Fn tc_v16_pick_p##p(int, int, int, int, int, int, int, int);
@@ -4547,6 +4550,7 @@ static int run_bench(const Opts& o) {
                 tw.l1.scale = m.scale; tw.l1.c0 = m.c0(); tw.l1.K = m.Ksn();
                 tw.l1.rc = (float)m.o.rc1; tw.l1.warp = (float)o.warp; tw.l1.softnorm = o.softnorm;
                 tw.rc2 = (float)m.o.rc2; tw.ron2 = (float)m.o.ron2; tw.r0 = (float)o.r0;
+                tw.ron_ang = (float)m.o.ron_ang; tw.rc_ang = (float)m.o.rc_ang;  // A4 shell (OPT & 16384 only)
                 tw.W0s = rounded ? dw0r.p : dw0t.p;
                 tw.W0b = o.l0cs ? dw0b.p : nullptr;  // Wl0 stays FP32 in both references
                 tw.WxT = at(P.WxT); tw.Wx = at(P.Wx); tw.WvT = at(P.WvT); tw.Wv = at(P.Wv);
@@ -4557,11 +4561,21 @@ static int run_bench(const Opts& o) {
                 return tw;
             };
             // lists: the full one (layer 0), r < rc1 (layer 1), r < rc2 (layer 2); rows of one receiver stay contiguous
-            Buf<float4> dvec4, dvec4_1, dvec4_2;
-            Buf<int> drow1, drow2;
+            Buf<float4> dvec4, dvec4_1, dvec4_2, dvec4_s;
+            Buf<int> drow1, drow2, drow_s;
+            // A4 shell (LOUPT_V16_SHELL=1 with --rc-ang): list 1 cut at rc_ang, the shell rc_ang <= r < rc1 its own list
+            const bool shell = m.o.rc_ang > 0.0;
+            g_v16_shell = 0; g_v16_ilS = tc::V16Il{nullptr, nullptr, nullptr}; g_v16_rowS = nullptr;
+            if (shell && !(o.l0cs && C0 == 4 && m.D.nb == 4 && g_v16_one && g_v16_ch && g_v16_sb && !g_v16_pair && m.o.ang_lmin == 1)) {
+                std::fprintf(stderr, "LOUPT_V16_SHELL: needs --l0-cs with c0 4, nb 4, LOUPT_V16_CH=1 ONE=1 SB=1, no LOUPT_V16_PAIR, "
+                                     "--rc-ang-lmin 1\n");
+                std::exit(1);
+            }
+            const double rc1c = shell ? m.o.rc_ang : std::min(m.o.rc1, o.rc);
+            int Es = 0;
             dvec4.alloc((size_t)m.E);
             tc::k_pack_edges<<<nblk(m.E), 256, 0, m.st>>>(m.E, m.bsnd.p, m.bz.p, m.bvec.p, dvec4.p);
-            const bool sp1 = m.o.rc1 < o.rc - 1e-6 || g_v16_pair, sp2 = m.o.rc2 < o.rc - 1e-6;  // the paired list: its own
+            const bool sp1 = rc1c < o.rc - 1e-6 || g_v16_pair, sp2 = m.o.rc2 < o.rc - 1e-6;  // the paired list: its own
             int E1 = m.E, E2 = m.E;
             if (sp1 || sp2) {
                 CK(cudaStreamSynchronize(m.st));
@@ -4569,11 +4583,11 @@ static int run_bench(const Opts& o) {
                 std::vector<float4> hvec;
                 m.brow.down(hrow, (size_t)N + 1);
                 dvec4.down(hvec, (size_t)m.E);
-                auto cut = [&](double rcut, Buf<int>& drow, Buf<float4>& dv, bool pair = false) {
+                auto cut = [&](double rcut, Buf<int>& drow, Buf<float4>& dv, bool pair = false, double rlo = 0.0) {
                     std::vector<int> hr((size_t)N + 1, 0);
                     std::vector<float4> hv;
                     hv.reserve((size_t)m.E + (pair ? 8 * (size_t)N : 0));
-                    const float rsq = (float)(rcut * rcut);
+                    const float rsq = (float)(rcut * rcut), rlsq = (float)(rlo * rlo);
                     for (int i = 0; i < N; ++i) {
                         hr[i] = (int)hv.size();
                         if (pair) {  // by sender species (meta & 7), each species' run padded to even length (--l0-cs, no
@@ -4597,14 +4611,20 @@ static int run_bench(const Opts& o) {
                         }
                         for (int e = hrow[i]; e < hrow[i + 1]; ++e) {
                             const float4 v = hvec[e];
-                            if (v.x * v.x + v.y * v.y + v.z * v.z < rsq) hv.push_back(v);
+                            const float rr = v.x * v.x + v.y * v.y + v.z * v.z;
+                            if (rr < rsq && rr >= rlsq) hv.push_back(v);
                         }
                     }
                     hr[N] = (int)hv.size();
                     drow.up(hr); dv.up(hv);
                     return (int)hv.size();
                 };
-                if (sp1) E1 = cut(std::min(m.o.rc1, o.rc), drow1, dvec4_1, g_v16_pair != 0);
+                if (sp1) E1 = cut(rc1c, drow1, dvec4_1, g_v16_pair != 0);
+                if (shell) {
+                    Es = cut(std::min(m.o.rc1, o.rc), drow_s, dvec4_s, false, m.o.rc_ang);
+                    std::printf("v16 shell: list 1 at rc_ang %.2f (ron_ang %.2f), shell %.2f <= r < %.2f: %.2f edges/atom\n",
+                                m.o.rc_ang, m.o.ron_ang, m.o.rc_ang, std::min(m.o.rc1, o.rc), (double)Es / N);
+                }
                 if (g_v16_pair) std::printf("v16 paired list 1: %.2f records/atom (dead records included)\n", (double)E1 / N);
                 if (sp2) E2 = cut(m.o.rc2, drow2, dvec4_2);
             }
@@ -4615,7 +4635,7 @@ static int run_bench(const Opts& o) {
             // the three lists as index lists (l2h bit 24: k0 / k0b on list 0; bit 25: k1 / k3 on list 1; bit 26: k2 / k2b on
             // list 2): sender << 5 | image code, the vector rebuilt from the frame's positions and one table of at most 32
             // shifts; refused (float4 lists kept) if an edge matches no shift
-            Buf<unsigned> dil0, dil1, dil2;
+            Buf<unsigned> dil0, dil1, dil2, dil_s;
             Buf<float4> dpos4, dsh4;
             Buf<int> dtrow;          // --tail-rc: the full list at the tail cut-off (CSR) and its index entries
             Buf<unsigned> dtil;
@@ -4671,6 +4691,8 @@ static int run_bench(const Opts& o) {
                 if (ok) mk(m.brow.p, dvec4.p, m.E, h0);
                 if (ok && sp1) mk(drow1.p, dvec4_1.p, E1, h1);
                 if (ok && sp2) mk(drow2.p, dvec4_2.p, E2, h2);
+                std::vector<unsigned> hs_;
+                if (ok && shell) mk(drow_s.p, dvec4_s.p, Es, hs_);
                 std::vector<unsigned> ht;
                 std::vector<int> htrow;
                 if (ok && o.tail_rc > 0.0 && m.iWt >= 0) {  // --tail-rc: the pair term's own list (V16 index entries)
@@ -4703,6 +4725,12 @@ static int run_bench(const Opts& o) {
                     g_v16_il0 = {dil0.p, dpos4.p, dsh4.p};
                     g_v16_il1 = {sp1 ? dil1.p : dil0.p, dpos4.p, dsh4.p};
                     g_v16_il2 = {sp2 ? dil2.p : dil0.p, dpos4.p, dsh4.p};
+                    if (shell) {
+                        dil_s.up(hs_);
+                        g_v16_ilS = {dil_s.p, dpos4.p, dsh4.p};
+                        g_v16_rowS = drow_s.p;
+                        g_v16_shell = 1;
+                    }
                     if (tail_on) {  // the table from the loaded Wt: Hermite cubics in u = r^2 (values and dV/du exact at the nodes)
                         std::vector<T> hw;
                         hw.resize((size_t)m.slots[m.iWt].n);
@@ -4800,6 +4828,12 @@ static int run_bench(const Opts& o) {
             bAdj.alloc(k3g1 ? (size_t)ntile * (k3g2 ? 22 : 15) * 4 * 32 : 1);  // g_v16_k3g is set per variant below
             tc::TcB2v16Bufs bufs{bGh.p, bGl.p, bFeat.p, bF0.p, bSilud.p, bHhh.p, bHhl.p, bHb.p, bSend.p, bRecvB.p,
                                  bXmb.p, bVr.p, bVsb.p, bVrb.p, bS0.p, bDs.p, bAdj.p};
+            Buf<float> bShG0, bShDG0;  // A4 shell: G's and dG's l = 0 rows, [N * 16] each
+            if (shell) {
+                if (!g_v16_shell) { std::fprintf(stderr, "LOUPT_V16_SHELL: needs the index lists (refused above)\n"); std::exit(1); }
+                bShG0.alloc((size_t)N * 16); bShDG0.alloc((size_t)N * 16);
+                bufs.dG0 = bShG0.p; bufs.dDG0 = bShDG0.p;
+            }
             {
                 // the engine's own memory: per-tile staging, per-atom layer state, the three edge lists (float4 + rows)
                 const double tile_b = 4.0 * 32 * 4 * ((double)(Din / 8) + 1 + 4 + 4 + 2 + 2 + (k3g1 ? (k3g2 ? 22 : 15) : 0)) +
@@ -6483,7 +6517,8 @@ int main(int argc, char** argv) {
     if (!o.bench.empty() && (o.ron > 0.0 || (o.ron2 > 0.0 && !v16b)))
         die("--bench: the fused engines have no flat-top switch yet (V16: on layer 2 only)");
     if (!o.bench.empty() && o.b2v_terms != "dtlg") die("--bench: the fused engines have no --b2v-terms yet");
-    if (!o.bench.empty() && o.rc_ang > 0.0) die("--bench: the fused engines have no --rc-ang yet");
+    if (!o.bench.empty() && o.rc_ang > 0.0 && !(std::getenv("LOUPT_V16_SHELL") && std::atoi(std::getenv("LOUPT_V16_SHELL")) != 0))
+        die("--bench: the fused engines have no --rc-ang yet (V16: LOUPT_V16_SHELL=1, the A4 shell)");
     if (!o.bench.empty() && o.l0cs && !(o.var == 3 && o.C == 16)) die("--bench: of the fused engines only V16 has --l0-cs");
     if (!o.bench.empty() && o.l0dir) die("--bench: the fused engines have no --l0-dir yet");
     if (!o.bench.empty() && o.l0 && !(v16b && o.l0c >= 1 && !o.l0dip))

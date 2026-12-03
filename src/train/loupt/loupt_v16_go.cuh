@@ -33,7 +33,11 @@ extern int g_v16_ch, g_v16_one;
 extern int g_v16_sb;
 extern int g_v16_pair;  // LOUPT_V16_PAIR (with g_v16_sb): OPT & 8192, k3's edge-paired binary16 contraction
 extern int g_v16_fuse0;  // LOUPT_V16_FUSE0=1 (E4): k0b runs inside the tail sweep (kt_v16_k0b_tail), not here
-extern tc::V16Il g_v16_il0, g_v16_il1, g_v16_il2;  // lists 0 / 1 / 2 as index lists, when the bench made them
+extern tc::V16Il g_v16_il0, g_v16_il1, g_v16_il2;
+// LOUPT_V16_SHELL=1 with --rc-ang (bench; A4): the shell list (rc_ang <= r < rc1) and its rows; k1 / k3 at OPT | 16384
+extern int g_v16_shell;
+extern tc::V16Il g_v16_ilS;
+extern const int* g_v16_rowS;  // lists 0 / 1 / 2 as index lists, when the bench made them
 constexpr int kV16Parts = 8;
 #ifdef LOUPT_V16_ALL
 #define LOUPT_V16_NW4(...) if (nw == 4) { __VA_ARGS__ }
@@ -180,6 +184,10 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                     else if (prec == 4) fn(I6627{}, I2{}, I1{}, I1{});
                                     else if (prec == 3) fn(I6627{}, I2{}, I2{}, I1{});
                                     else if (prec == 2) fn(I6627{}, I2{}, I2{}, I2{});
+                                    else if (g_v16_shell) {
+                                        if constexpr (S == 0 && C0 == 4)
+                                            fn(std::integral_constant<int, 483 | 2048 | 4096 | 16384>{}, I2{}, I3{}, I2{});
+                                    }
                                     else fn(I6627{}, I2{}, I3{}, I2{});
                                 }
                             }
@@ -213,6 +221,11 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                 using I14435 = std::integral_constant<int, 99 | 2048 | 4096 | 8192>;  // + paired FP16
                                 if constexpr (NB == 4) {
                                     if (g_v16_sb && g_v16_pair && prec == 0) { fn(I14435{}, I2{}, I3{}, I2{}); return; }
+                                    if (g_v16_sb && prec == 0 && g_v16_shell) {
+                                        if constexpr (S == 0 && C0 == 4)
+                                            fn(std::integral_constant<int, 99 | 2048 | 4096 | 16384>{}, I2{}, I3{}, I2{});
+                                        return;
+                                    }
                                     if (g_v16_sb && prec == 0) { fn(I6243{}, I2{}, I3{}, I2{}); return; }
                                 }
                                 fn(I2147{}, I2{}, I3{}, I2{});
@@ -311,6 +324,9 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         else if (l0u) tc::kt_v16_k0<C0, NB0, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs, g_v16_il0);
         else tc::kt_v16_k0<C0, NB0><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dS0, b.dDs, g_v16_il0);
     }
+    if constexpr (S == 0 && C0 == 4 && NB == 4) {  // A4 shell: its l = 0 sums before k1
+        if (g_v16_shell) tc::kt_v16_shell_f<4, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, b.dS0, b.dG0);
+    }
     if (ev) CK(cudaEventRecord(ev[0], st));
     with_cfg([&](auto o, auto t, auto pe, auto pd) {
         constexpr int O = decltype(o)::value, TW = decltype(t)::value, TPB = NW / TW, PEk = decltype(pe)::value, PDk = decltype(pd)::value;
@@ -318,6 +334,13 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         if constexpr ((O & 8) != 0) g1 = std::max(1, std::min(g1, nres_k1[O][TW]));
         if constexpr ((O & 8192) == 0) {  // the paired list's dead records need the OPT 8192 kernels
             if (g_v16_pair) { std::fprintf(stderr, "LOUPT_V16_PAIR: this shape / precision has no edge-paired k3 (OPT %d)\n", O); std::abort(); }
+        }
+        if constexpr ((O & 16384) == 0) {
+            if (g_v16_shell) {
+                std::fprintf(stderr, "LOUPT_V16_SHELL: no shell instance for this shape / variant (OPT %d; needs S 0 c0 4 nb 4, "
+                                     "LOUPT_V16_CH / ONE / SB, prec 0, lmax 2 with --k3-paths 3 or lmax 1 without K3)\n", O);
+                std::exit(1);
+            }
         }
         bool done = false;
         if constexpr ((O & 2048) != 0) {
@@ -433,6 +456,10 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
         tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW><<<(ntile + TPB - 1) / TPB, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, F, b, l1i);
     });
     if (ev) CK(cudaEventRecord(ev[4], st));
+    if constexpr (S == 0 && C0 == 4 && NB == 4) {  // A4 shell: forces and dE/ds_j after k3's atomics, before k0b
+        if (g_v16_shell)
+            tc::kt_v16_shell_b<4, 4><<<(N + 31) / 32, 256, 0, st>>>(N, w, g_v16_rowS, g_v16_ilS, b.dS0, b.dDG0, b.dDs, F);
+    }
     if constexpr (C0 > 0) {
         if (g_v16_fuse0) {}  // E4: in the bench's tail sweep (kt_v16_k0b_tail)
         else if (l0i) tc::kt_v16_k0b<C0, NB0, 4, true><<<(N + 31) / 32, 256, 0, st>>>(N, w, row0, vec4_0, zat, b.dDs, F, g_v16_il0);
