@@ -9,7 +9,9 @@
   timestep (an OFF24-medium fine-tune on 6,480 atoms: +123 meV/ps at 0.5 fs, +144 at 0.25 fs, against -2.6 and -0.1
   for the foundation model). The trainer now keeps those rows at their pretrained values. `loupgym repair BUNDLE -o
   FIXED.loup` zeroes them in a bundle that has them (every other byte unchanged), and the library prints a warning
-  when it loads such a bundle.
+  when it loads such a bundle. Retrained with the fixed trainer on the same data, the fine-tune drifts +4.2 meV/ps at
+  0.5 fs and +0.3 at 0.25 fs; its test force error is 15.66 meV/Å (15.61 before), its energy error 0.45 meV/atom
+  (0.35 before, 0.50 for the foundation model).
 - Distilled students on compute capability 9.0 (H100, H200) take the A100's launch settings and neighbour-list kernels,
   and launch their per-step kernels with programmatic dependent launch (`LOUP_PDL=0` turns that off). On an H200 the
   four benchmark students run at 22 to 26 ns per atom and MD step at real time steps on 3,900 to 5,200 atoms, against
