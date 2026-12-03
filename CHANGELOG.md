@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.5 (3 December 2026)
 
 - Fixed: bundles from `loupgym finetune` (the CUDA backend, 0.0.4) did not conserve energy. The trainer also trained
   the per-species rows of `L0.first_C0_*` that weigh the radial chain's constant column, a radial-MLP bias that MACE

@@ -67,6 +67,17 @@ Automatically distill a fast `FastLR-SK` (`arch=ilmlip`) student potential.
 | `--seed N` | `42` | Random seed |
 | `--quiet` | off | Suppress progress output |
 
+### `loupgym repair`
+
+Check a fine-tuned bundle for layer-0 radial-bias weights, which make its energy jump at the cutoff (bundles of
+`loupgym finetune` before 0.0.5; [Bundles from 0.0.4](finetune.md#bundles-from-004-energy-conservation)), and write a
+copy with them set to zero.
+
+| Argument | Default | Meaning |
+| :--- | :--- | :--- |
+| `BUNDLE` | (required) | The `.loup` file to check |
+| `-o`, `--output FIXED.loup` | none | Where to write the repaired copy; without it the command only reports |
+
 ---
 
 ## Python API
@@ -82,6 +93,10 @@ Automatically distill a fast `FastLR-SK` (`arch=ilmlip`) student potential.
 ::: loupgym.finetune.cuda_backend.finetune_cuda
 
 ::: loupgym.finetune.cuda_backend.CudaMaceTrainer
+
+::: loupgym.finetune.repair.cutoff_bias
+
+::: loupgym.finetune.repair.repair
 
 ### Auto-distillation
 
