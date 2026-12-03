@@ -642,4 +642,6 @@ large slack on SrTiO3 (5-8 meV/A available vs bar 15) but the cost axis is 2-5x 
   cost ~5x a tail edge. Table-driven shell next.
 - **Round kz / kw2 (3 Dec)**: lmax 3 + k3g at rc 4.2 15.10 (-12%); width diets all inside +3, full diet at rc 4.2 19.89;
   radial rank 2 costs +1.5 / +3.0; A1 dipole columns -11 to -17% on SrTiO3 (kx9 + dipole 14.75), -4% on water.
+- **Round t (shell sweeps)**: lmax 2 shell 5.5 / angular 3.6 3.65 -> 3.23 ns B200, 8.02 -> 7.27 A100, almost all from
+  stored-vector lists; still +1.1 / +2.6 ns over the base (2.15 / 4.68). nb 8 lmax 2 base 3.51 / 6.81.
 

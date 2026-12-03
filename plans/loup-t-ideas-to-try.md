@@ -180,6 +180,22 @@ two passes in opposite orders agree to 0.1%):
   shell sweeps table-driven (per species pair R_n(r) tables like the tail, edge-parallel, sorted rows) and time again;
   the S-B two-layer shape (10.43 at 15.3 edges) needs its diet instance first.
 
+**Round t** (Modal B200 + A100 80GB PCIe, `.tmp_o/modal_v16/t.sh`, 3 Dec; new shell sweeps `LOUPT_V16_SHELL_K=U:LPA`
+and the stored-vector shell list `LOUPT_V16_SHELL_VEC=1`, commit e4529f5; shell 5.5 / angular 3.6; kernel + zbl
+ns/atom-step, two passes; vec = stored vectors, il = index lists; nb 8 before the k3 spill fix c3e4bda):
+
+| shape | B200 base vec / il | B200 old shell | B200 best new | A100 base vec / il | A100 old shell | A100 best new |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| nb 4 lmax 2 | 2.15 / 2.34 | 3.65 | **3.23** (4:4 vec) | 4.68 / 5.18 | 8.02 | **7.27** (4:4 vec) |
+| nb 4 lmax 1 | 1.75 / 1.93 | 3.28 | **2.88** | 4.06 / 4.43 | 6.99 | **6.36** |
+| nb 8 lmax 2 | 3.51 / 3.82 | 6.29 | **5.79** | 6.81 / 7.51 | 12.32 | **11.55** |
+| nb 8 lmax 1 | 1.89 / 2.05 | 4.47 | **4.08** | 4.17 / 4.60 | 9.30 | **8.77** |
+
+- The new sweeps alone gain ~1% on index lists (4:8 is slower); nearly all of the -0.4 ns (B200) / -0.75 ns (A100)
+  is the stored-vector lists. The shell still costs +1.1 ns (B200) / +2.6 ns (A100) over the base: per-edge sender
+  work, not latency, sets it. A cheap shell needs the species-only (tabulable) shell, round sp.
+- nb 8 lmax 2 is the expensive base (3.51 vs 2.15 on the B200): round u times the spill fix.
+
 **Round ky, S-A and S-B** (workstations, 3,000 epochs, SrTiO3 train.xyz; valid F meV/A, edges an atom):
 
 | job | shape | edges | valid F | ramp | verdict |
