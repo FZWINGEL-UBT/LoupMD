@@ -153,6 +153,15 @@ With `LOUP_LIB` set to the installed library and the models in `LOUPMD_MODELS`, 
   0.0.4's run); `8e20059` does not change the D3 code.
 - `test_mtk_gpu.py` with ASE 3.27.0 against the wheel's library: 5 passed, the full-cell case skipped with its reason.
 
+## The release from PyPI
+
+The owner uploaded the wheel to PyPI on 3 December 2026 (15:18 UTC). PyPI's `loupmd` 0.0.5 lists one file,
+`loupmd-0.0.5-py3-none-manylinux_2_28_x86_64.whl`, 89,624,948 bytes, SHA-256 `fc1f0e4a812d4e5e...`: the wheel of
+the release build above, and the file `pip download loupmd==0.0.5` fetched had the same sum. `pip install
+"loupmd[export]==0.0.5"` by name into a new virtual environment (Python 3.12.3, ASE 3.30.0), with an empty cache:
+`loupmd` and `loupgym` 0.0.5; `loupmd doctor` 9 checks, none failed, no warning; `loupmd md --check gate` (NbCl5,
+MACE-OMAT-0 medium) passed, worst ratios energy 0.61, force 1.21, stress 0.57 of the 3 allowed.
+
 ## Not checked
 
 - The wheel on any GPU but the RTX 5060 Ti. The workstations' GPUs were in use by other jobs while the release was
