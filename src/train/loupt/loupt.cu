@@ -3119,7 +3119,7 @@ int g_v16_ch = 0, g_v16_one = 0;  // LOUPT_V16_CH / LOUPT_V16_ONE (bench; see lo
 int g_v16_sb = 0;                  // LOUPT_V16_SB (bench, with CH at PD 2)
 int g_v16_fuse0 = 0;               // LOUPT_V16_FUSE0=1 (bench, E4): k0b fused into the tail-table sweep (kt_v16_k0b_tail)
 int g_v16_pair = 0;                // LOUPT_V16_PAIR (bench, with SB): k3's edge-paired binary16 contraction (OPT & 8192)
-int g_v16_diet = 0;                // S-G width diets on the one-layer K3 fold (1 H 16, 6 C 8 K2 4, 15 + K3 4 H 16)
+int g_v16_diet = 0;                // S-G width diets on the one-layer K3 fold (1 H 16, 6 C 8 K2 4, 15 + K3 4 H 16); lmax 1: 1, 6, 7 = C 8 K2 4 H 16
 #include "loupt_v16_go.cuh"
 int g_v16_shell = 0, g_v16_shell_es = 0;  // LOUPT_V16_SHELL=1 + --rc-ang (bench, A4): see loupt_v16_go.cuh
 // LOUPT_V16_SHELL_K="U:LPA" (U 2 / 4, LPA 8 / 4): the batched shell sweeps kt_v16_shell_f2 / b2 (0: shell_f / _b(n));
@@ -4311,6 +4311,11 @@ static int run_bench(const Opts& o) {
                 if (base && C == 16 && o.K2 == 8 && K3w == 8 && H == 16) diet = 1;
                 else if (base && C == 8 && o.K2 == 4 && K3w == 8 && H == 32) diet = 6;
                 else if (base && C == 8 && o.K2 == 4 && K3w == 4 && H == 16) diet = 15;
+                // lmax 1, no K3 (sub-1 ns track, 3 Dec 2026): 1 = H 16; 6 = C 8 K2 4; 7 = C 8 K2 4 H 16
+                const bool base1 = one && o.L == 1 && o.l0cs && C0 == 4 && o.nb == 4 && K3w == 0 && !o.softnorm && o.k3g.empty();
+                if (base1 && C == 16 && o.K2 == 8 && H == 16) diet = 1;
+                else if (base1 && C == 8 && o.K2 == 4 && H == 32) diet = 6;
+                else if (base1 && C == 8 && o.K2 == 4 && H == 16) diet = 7;
             }
         }
         const bool k3p = (m.D.K3 == 8 || (m.D.K3 == 4 && diet == 15)) && (m.D.n3 == 1 || m.D.n3 == 3) && !o.softnorm && fold_shape;
@@ -4454,7 +4459,7 @@ static int run_bench(const Opts& o) {
                     for (int h = 0; h < H; ++h)
                         for (int d = 0; d < Din; ++d) tmp[(size_t)d * H + h] = w1f[(size_t)h * Din + d];
                     P.W1T = add(tmp.data(), Din, H, H, (Din + 15) / 16 * 16, H);  // k3p: Din 40, rows 40-47 zero
-                    P.W1 = add(w1f.data(), H, Din, Din, H, Din);
+                    P.W1 = add(w1f.data(), H, Din, Din, H, (Din + 7) / 8 * 8);  // lmax 1 C 8 K2 4: Din 12, two n tiles
                     const float* al = hw.data() + m.slots[m.ial].off;
                     P.alphaf.assign((size_t)m.S * H, 0.0f);
                     P.alphax.assign((size_t)m.S * H, 0.0f);
