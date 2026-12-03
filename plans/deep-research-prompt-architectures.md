@@ -1,7 +1,7 @@
 # Deep research: new architectures for very fast, conservative, per-system MLIP students on A100/B200
 
 ## Who we are and what we have
-We distil a MACE teacher (MACE-MH-1, `omat_pbe` head) into small per-system student potentials (one model per chemical
+We distil MACE teachers (MACE-MH-1 `omat_pbe` for SrTiO3, salt and metal; MACE-OFF24-medium for water) into small per-system student potentials (one model per chemical
 system; benchmark system SrTiO3, also water) for molecular dynamics. Students are trained in our own CUDA C++ trainer
 (hand-written reverse-over-forward for the force-loss gradients) and run in our own CUDA engine. Forces must be
 conservative (F = -dE/dr, exact virial). Direct-force heads and multiple time stepping are out of scope.
@@ -13,6 +13,7 @@ atom-step on a B200 (sm_100, tcgen05/TMEM, 2-CTA MMA, TMA allowed).
 Repository: https://github.com/FZWINGEL-UBT/LoupMD/tree/fast-tiers
 
 Read these before proposing anything; they hold the exact equations, the kernels and every measurement:
+- `plans/loup-t-history-digest.md`: a 600-line digest of the whole project (every idea tried, with numbers and sources). Start here.
 - `plans/loup-t-spec.md`: the student's equations (geometry, layer 1, layer 2 variants, energy/forces/stress, the
   reverse-over-forward loss gradient).
 - `plans/fast-student-redesign.md`: the redesign plan and the log of every round (accuracy tables, B200/A100 timings,

@@ -3034,3 +3034,8 @@ ns): a small Pareto win. Round p times LOUPT_V16_TAIL_LPA = 8 / 16 / 32 lanes an
 The tail's gain on kob reproduces across seeds (-0.6 meV/A); a 6.5 A tail is no better than 5.5. It helps more the
 shorter the many-body cut-off (rc 3.4: -1.4), but rc 3.4 + tail (9.41) still loses to rc 3.6 + tail, and rc 3.2
 falls apart: the cut-off stays at 3.6 or above. kq3 + tail (8.13) joins kt6 on the front.
+
+**B200 round p (3 Dec, `.tmp_o/modal_v16/results/20261203-131106`, $0.52; tail table, lanes per atom, two passes):**
+LOUPT_V16_TAIL_LPA 8 / 16 / 32: 2L36 + 5.5 A tail 0.250 / 0.301-0.303 / 0.448 ns/atom-step, 2L40 + 6.0 A 0.308-0.310 /
+0.352 / 0.468-0.470. Eight lanes an atom stays the default (fewer pairs per lane only add shuffles). With it, 2L36 +
+tail (kt6's shape) is 3.46 + 0.25 = 3.71 ns/atom-step on the B200.
