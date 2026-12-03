@@ -175,6 +175,12 @@ struct Opts {
     // b_k = A (1 - (r / RT)^2)^3 T_k(2 r / RT - 1). Trainer only (the engine does not run it yet). 0: off.
     double tail_rc = 0.0, tail_amp = 0.02;
     int tail_k = 8;
+    // --q16 F (3 Dec 2026): FP16-weight training (straight-through) from fraction F of the epochs on (0: all; -1 off).
+    // The forward and both backward passes run on the weights the V16 engine reads at PD 2 (production 6857715): C1_0,
+    // W1 istd, Wx and W3 (istd2 scaled) rounded to binary16, and the folded C1_l Wp_l^T (l >= 1) / C1_1 Wv^T rounded
+    // once (a constant correction Gx D added beside A Wp^T); the gradient goes to the unrounded master weights. The
+    // final weights carry the rounded direct matrices, so the engine's own rounding changes nothing. Needs softnorm 0.
+    double q16 = -1.0;
 };
 
 // --tail-rc: the term is linear in Wt, so each atom's geometry is formed once: TE_i (energy), TF_i (its three force rows)
@@ -775,6 +781,8 @@ struct Model {
     int iWr = -1;
     int iWt = -1, tPK = 0;   // --tail-rc: Wt [P, K], P K columns
     Buf<T> bTE, bTF, bTV, et;
+    bool q16D = false;                    // --q16: the fold corrections below are added in the passes
+    Buf<T> q16Dp[kNL], q16Dvs, q16Dvr, q16pm;  // r16(C1_l Wp_l^T) - C1_l Wp_l^T [ssn][np_l]; C1_1 Wvs^T, Wvr^T [ssn][Cv]; master copy
 
     int R(int l, int N) const { return N * (2 * l + 1); }
     int nbe() const { return o.rr > 0 ? o.rr : o.nb; }  // radial columns per block that C1 sees
@@ -1473,6 +1481,10 @@ struct Model {
             const int r = R(l, N);
             const size_t ofs = tangent ? (size_t)r : 0;
             gemm<T>(cb, false, true, r, P.np[l], o.C, (T)1, Aeff[l].p + ofs * o.C, o.C, par(iWp[l]), o.C, (T)0, PQ[l].p + ofs * P.np[l], P.np[l]);
+            if (q16D) {  // --q16: PQ = Gx r16(C1 Wp^T)
+                const int ssn = S * D.Fc * nbe();
+                gemm<T>(cb, false, false, r, P.np[l], ssn, (T)1, Gx[l].p + ofs * ssn, ssn, q16Dp[l].p, P.np[l], (T)1, PQ[l].p + ofs * P.np[l], P.np[l]);
+            }
         }
         k_feat_fwd<T><<<nblk((long)N * D.Din * (tangent ? 2 : 1)), 256, 0, st>>>(N, D, P, lp(Aeff), lp(PQ), X.p, tangent ? 1 : 0);
         if (upto <= 1) return;
@@ -1507,6 +1519,11 @@ struct Model {
             const size_t o1 = tangent ? (size_t)r1 : 0;
             gemm<T>(cb, false, true, r1, o.Cv, o.C, (T)1, Aeff[1].p + o1 * o.C, o.C, par(iWvs), o.C, (T)0, vs.p + o1 * o.Cv, o.Cv);
             gemm<T>(cb, false, true, r1, o.Cv, o.C, (T)1, Aeff[1].p + o1 * o.C, o.C, par(iWvr), o.C, (T)0, vr.p + o1 * o.Cv, o.Cv);
+            if (q16D) {  // --q16: v = Gx r16(C1_1 Wv^T)
+                const int ssn = S * D.Fc * nbe();
+                gemm<T>(cb, false, false, r1, o.Cv, ssn, (T)1, Gx[1].p + o1 * ssn, ssn, q16Dvs.p, o.Cv, (T)1, vs.p + o1 * o.Cv, o.Cv);
+                gemm<T>(cb, false, false, r1, o.Cv, ssn, (T)1, Gx[1].p + o1 * ssn, ssn, q16Dvr.p, o.Cv, (T)1, vr.p + o1 * o.Cv, o.Cv);
+            }
             hub_mask(r1, 3, o.Cv, vs.p + o1 * o.Cv);
             k_gv_fwd<T><<<nblk((long)N * D2.nb * o.Cv), 256, 0, st>>>(N, D2, (T)o.rc2, (T)o.warp, brow.p, bsnd.p, bvec.p, xm.p, vs.p,
                                                                       tangent ? 1 : 0, dF.p, eps.p, bafr.p, Gvd.p, Gvt.p, Gvl.p, Gvg.p);
@@ -1644,6 +1661,49 @@ struct Model {
             gemm<T>(cb, false, false, r, o.C, o.Cv, (T)1, vsb.p, o.Cv, par(iWvs), o.C, (T)1, Aeffb[1].p, o.C);
         }
     }
+    // --q16 (Opts::q16): the fold corrections from the current weights, the direct matrices rounded in place
+    void q16_fold() {
+        const int ssn = S * D.Fc * nbe();
+        auto fold = [&](Buf<T>& d, int ia, int ib, int np) {
+            d.alloc((size_t)ssn * np);
+            gemm<T>(cb, false, true, ssn, np, o.C, (T)1, par(ia), o.C, par(ib), o.C, (T)0, d.p, np);
+            k_q16<T><<<nblk((long)ssn * np), 256, 0, st>>>((long)ssn * np, np, d.p, (const T*)nullptr, 0, 1);
+        };
+        for (int l = 1; l <= o.L; ++l) fold(q16Dp[l], iC1[l], iWp[l], P.np[l]);
+        if (o.var == 3 && o.Cv > 0) { fold(q16Dvs, iC1[1], iWvs, o.Cv); fold(q16Dvr, iC1[1], iWvr, o.Cv); }
+        q16D = true;
+    }
+    void q16_round() {
+        auto rq = [&](int idx, int cols, const T* sc, int c0) {
+            if (idx < 0) return;
+            const long n = slots[idx].n;
+            k_q16<T><<<nblk(n), 256, 0, st>>>(n, cols, par(idx), sc, c0, 0);
+        };
+        rq(iC1[0], o.C, nullptr, 0);
+        rq(iW1, D.Din, istd.p, 0);
+        rq(iWx, o.H, nullptr, 0);
+        rq(iW3, o.H + D.D2f, istd2.p, o.H);
+    }
+    void q16_apply() {  // a training step's passes: master weights kept in q16pm
+        q16pm.alloc(ntot);
+        CK(cudaMemcpyAsync(q16pm.p, p.p, ntot * sizeof(T), cudaMemcpyDeviceToDevice, st));
+        q16_fold();
+        q16_round();
+    }
+    void q16_restore() {
+        CK(cudaMemcpyAsync(p.p, q16pm.p, ntot * sizeof(T), cudaMemcpyDeviceToDevice, st));
+        q16D = false;
+    }
+    // dL/dGx += PQb Dp^T (and vsb / vrb Dv^T at layer 1): rows r of layer l from row offset 0
+    void q16_gxb(int l, int r) {
+        if (!q16D || l < 1) return;
+        const int ssn = S * D.Fc * nbe();
+        gemm<T>(cb, false, true, r, ssn, P.np[l], (T)1, PQb[l].p, P.np[l], q16Dp[l].p, P.np[l], (T)1, Gxb[l].p, ssn);
+        if (l == 1 && o.var == 3 && o.Cv > 0) {
+            gemm<T>(cb, false, true, r, ssn, o.Cv, (T)1, vsb.p, o.Cv, q16Dvs.p, o.Cv, (T)1, Gxb[1].p, ssn);
+            gemm<T>(cb, false, true, r, ssn, o.Cv, (T)1, vrb.p, o.Cv, q16Dvr.p, o.Cv, (T)1, Gxb[1].p, ssn);
+        }
+    }
     void forward() {
         l1_A(false);
         l1_rest(false);
@@ -1735,6 +1795,7 @@ struct Model {
         for (int l = 0; l <= o.L; ++l) {
             const int r = R(l, N);
             gemm<T>(cb, false, true, r, ssn, o.C, (T)1, Ab[l].p, o.C, par(iC1[l]), o.C, (T)0, Gxb[l].p, ssn);
+            q16_gxb(l, r);
             k_extract_dG<T><<<nblk((long)r * D.Fc * nbe()), 256, 0, st>>>(N, Dr(), l, bz.p, Gxb[l].p, o.rr > 0 ? dGr.p : dG.p);
         }
         if (o.rr > 0) {  // --rad-rank: back through the learned radial combinations
@@ -1895,6 +1956,7 @@ struct Model {
             for (int l = 0; l <= o.L; ++l) {
                 const int r = R(l, N);
                 gemm<T>(cb, false, true, 2 * r, ssn, o.C, (T)1, Ab[l].p, o.C, par(iC1[l]), o.C, (T)0, Gxb[l].p, ssn);
+                q16_gxb(l, 2 * r);
                 k_extract_dG<T><<<nblk((long)r * D.Fc * o.rr), 256, 0, st>>>(N, Dk, l, bz.p, Gxb[l].p, dGr2.p);
                 k_extract_dG<T><<<nblk((long)r * D.Fc * o.rr), 256, 0, st>>>(N, Dk, l, bz.p, Gxb[l].p + (size_t)r * ssn, dGr2.p + gr);
             }
@@ -1910,6 +1972,7 @@ struct Model {
             for (int l = 0; l <= o.L; ++l) {
                 const int r = R(l, N);
                 gemm<T>(cb, false, true, 2 * r, ssn, o.C, (T)1, Ab[l].p, o.C, par(iC1[l]), o.C, (T)0, Gxb[l].p, ssn);
+                q16_gxb(l, 2 * r);
                 k_extract_dG<T><<<nblk((long)r * D.Fc * o.nb), 256, 0, st>>>(N, D, l, bz.p, Gxb[l].p, dGc2.p);
                 k_extract_dG<T><<<nblk((long)r * D.Fc * o.nb), 256, 0, st>>>(N, D, l, bz.p, Gxb[l].p + (size_t)r * ssn, dGc2.p + gc);
             }
@@ -2283,6 +2346,7 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--tail-rc") o.tail_rc = std::atof(need(i));
         else if (a == "--tail-k") o.tail_k = std::atoi(need(i));
         else if (a == "--tail-amp") o.tail_amp = std::atof(need(i));
+        else if (a == "--q16") o.q16 = std::atof(need(i));
         else if (a == "--mol-loss") o.mol_loss = std::atof(need(i));
         else if (a == "--regime-weight") { const std::string v = need(i); const size_t e = v.find('='); o.regime_w.emplace_back(v.substr(0, e), std::atof(v.c_str() + e + 1)); }
         else if (a == "--scale-exclude-regime") o.scale_excl.push_back(need(i));
@@ -2534,6 +2598,8 @@ static int run_gradcheck(const Opts& o0) {
         for (auto& x : h) x += (T)nd(rng);
         m.p.up(h);
     }
+    // --q16: forces, virial and the parameter gradients all checked with the fold corrections on (held fixed)
+    if (o.q16 >= 0.0) { m.q16_round(); m.q16_fold(); std::printf("gradcheck: --q16 fold corrections on (held fixed)\n"); }
     auto energy_of = [&](const std::vector<Frame>& fr1, double* vir = nullptr, std::vector<double>* F = nullptr) {
         Dataset<T> d1;
         build_dataset(d1, fr1, o, zc, e0);
@@ -3169,6 +3235,10 @@ static int run_bench(const Opts& o) {
     m.compute_G(d1);
     calibrate(m, ds);
     if (!o.load.empty()) load_checkpoint(m, o, zs);  // the check then runs on trained weights
+    if (o.q16 >= 0.0) {  // --q16: the reference is the model as trained (rounded direct matrices, fold corrections)
+        m.q16_round(); m.q16_fold();
+        std::printf("--q16: trainer reference on the rounded weights and folds\n");
+    }
     const int N = ds.Na;
     std::printf("bench: %d atoms (%d x %d x %d of %d), %d edges (%.2f per atom), %d switch edges; rc %.2f lmax %d C %d K2 %d K3 %d H %d "
                 "layer2 %s; params %ld\n",
@@ -4498,6 +4568,10 @@ static int run_bench(const Opts& o) {
             // shifts; refused (float4 lists kept) if an edge matches no shift
             Buf<unsigned> dil0, dil1, dil2;
             Buf<float4> dpos4, dsh4;
+            Buf<int> dtrow;          // --tail-rc: the full list at the tail cut-off (CSR) and its index entries
+            Buf<unsigned> dtil;
+            bool tail_on = false;
+            double tail_epa = 0.0;
             g_v16_il0 = g_v16_il1 = g_v16_il2 = tc::V16Il{nullptr, nullptr, nullptr};
             {
                 CK(cudaStreamSynchronize(m.st));
@@ -4542,6 +4616,32 @@ static int run_bench(const Opts& o) {
                 if (ok) mk(m.brow.p, dvec4.p, m.E, h0);
                 if (ok && sp1) mk(drow1.p, dvec4_1.p, E1, h1);
                 if (ok && sp2) mk(drow2.p, dvec4_2.p, E2, h2);
+                std::vector<unsigned> ht;
+                std::vector<int> htrow;
+                if (ok && o.tail_rc > 0.0 && m.iWt >= 0) {  // --tail-rc: the pair term's own list (V16 index entries)
+                    const EdgeList Lt1 = build_edges(one[0], o.tail_rc);
+                    Frame gt; EdgeList Gt;
+                    replicate(one[0], Lt1, rep, gt, Gt);
+                    bool tok = gt.n == N;
+                    for (int a = 0; tok && a < 3 * N; ++a) tok = std::fabs(gt.pos[a] - fr.pos[a]) < 1e-9;
+                    ht.assign(Gt.rcv.size(), 0u);
+                    for (size_t e = 0; tok && e < Gt.rcv.size(); ++e) {
+                        const int i = Gt.rcv[e], k = Gt.snd[e];
+                        const double sx = Gt.vec[3 * e] - (fr.pos[3 * i] - fr.pos[3 * k]),
+                                     sy = Gt.vec[3 * e + 1] - (fr.pos[3 * i + 1] - fr.pos[3 * k + 1]),
+                                     sz = Gt.vec[3 * e + 2] - (fr.pos[3 * i + 2] - fr.pos[3 * k + 2]);
+                        int c = 0;
+                        for (; c < (int)hsh.size(); ++c)
+                            if (std::fabs(hsh[c].x - sx) + std::fabs(hsh[c].y - sy) + std::fabs(hsh[c].z - sz) < 1e-3) break;
+                        if (c == (int)hsh.size()) {
+                            if (c == 32) { tok = false; break; }
+                            hsh.push_back(make_float4((float)sx, (float)sy, (float)sz, 0.0f));
+                        }
+                        ht[e] = ((unsigned)k << 5) | (unsigned)c;
+                    }
+                    if (tok) { htrow = Gt.row; tail_on = true; tail_epa = (double)Gt.rcv.size() / N; }
+                    else std::printf("v16 tail: list refused (atom order or more than 32 shifts); the bench runs without the tail\n");
+                }
                 if (ok) {
                     const size_t nsh = hsh.size();
                     hsh.resize(32, make_float4(0.0f, 0.0f, 0.0f, 0.0f));
@@ -4551,6 +4651,7 @@ static int run_bench(const Opts& o) {
                     g_v16_il0 = {dil0.p, dpos4.p, dsh4.p};
                     g_v16_il1 = {sp1 ? dil1.p : dil0.p, dpos4.p, dsh4.p};
                     g_v16_il2 = {sp2 ? dil2.p : dil0.p, dpos4.p, dsh4.p};
+                    if (tail_on) { dtrow.up(htrow); dtil.up(ht); std::printf("v16 tail: rt %.2f, K %d, %.1f pairs/atom (full list, 4 B each)\n", o.tail_rc, o.tail_k, tail_epa); }
                     std::printf("v16 index lists: 4 B an edge, %zu shifts, worst rebuilt-vector error %.2e A\n", nsh, worst);
                 } else {
                     std::printf("v16 index lists: refused (atom order or more than 32 shifts); bits 24-26 run the float4 lists\n");
@@ -4601,12 +4702,15 @@ static int run_bench(const Opts& o) {
                             tile_b * ntile / N, ntile, atom_b, list_b / N, (double)m.E / N, sp1 ? (double)E1 / N : 0.0,
                             sp2 ? (double)E2 / N : 0.0, tot / N, tot / N * 1e6 / 1e9);
             }
-            auto assemble_in = [&]() {
+            auto assemble_in = [&]() {  // ZBL switch edges; --tail-rc: the pair tail (timed with them, "zbl")
                 if (m.Ez) tc::k_zsw_atomic<<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, m.brcv.p, m.bsnd.p, m.bdsw.p, m.Eml.p, m.F.p);
+                if (tail_on)
+                    k_v16_tail<T><<<(int)(((long)N * 8 + 255) / 256), 256, 0, m.st>>>(N, dtrow.p, dtil.p, dpos4.p, dsh4.p, m.par(m.iWt), m.S,
+                                                                                    o.tail_k, (float)o.tail_rc, (float)o.tail_amp, m.et.p, m.F.p);
             };
             auto reduce = [&]() {
                 k_frame_reduce<T><<<1, 256, 0, m.st>>>(1, m.baoff.p, m.bz.p, m.bsw.p, m.Eml.p, m.bez.p, m.e0z.p, m.vir_a.p, m.bVz.p, m.Eg.p,
-                                                       m.Vg.p, m.enode.p);
+                                                       m.Vg.p, m.enode.p, tail_on ? m.et.p : nullptr);
             };
             cudaEvent_t eb[5];
             for (auto& e : eb) CK(cudaEventCreate(&e));
@@ -6255,6 +6359,7 @@ int main(int argc, char** argv) {
     if (!o.bench.empty() && !o.hub.empty()) die("--bench: the fused engines have no HubNet (--hub) yet");
     if (!o.bench.empty() && !o.k3g.empty() && o.k3g != "123:8/ppp" && o.k3g != "123:8/ppp,233:8/ppq")
         die("--bench: of the --k3g paths the fused engines run 123:8/ppp and 123:8/ppp,233:8/ppq only (lmax 3, --k3-paths 3)");
+    if (o.q16 >= 0.0 && (o.softnorm != 0 || o.pblock || o.polish > 0)) die("--q16 needs --softnorm 0, no --pblock, no --polish");
     if (!o.bench.empty()) return run_bench(o);
     const auto t0 = Clock::now();
     auto tr_all = load_extxyz(o.train);
@@ -6382,10 +6487,13 @@ int main(int argc, char** argv) {
             }
             if (!dtr.has_mol) w.wm = 0;
             w.net_s = net_s; w.trq_s = trq_s;
+            const bool q16a = o.q16 >= 0.0 && ep >= o.q16 * o.epochs;  // --q16: this step's passes on the rounded weights
             if (!o.phase_times) {
                 m.load_batch(dtr, m.make_seg(dtr, perm.data() + s * bs, bs));
                 m.g.zero(m.ntot, m.st);
+                if (q16a) m.q16_apply();
                 m.grads(w);
+                if (q16a) m.q16_restore();
                 m.opt_step(lr_at(t));
                 continue;
             }
@@ -6395,6 +6503,7 @@ int main(int argc, char** argv) {
             CK(cudaEventRecord(pev[0], m.st));
             m.load_batch(dtr, seg);
             m.g.zero(m.ntot, m.st);
+            if (q16a) m.q16_apply();
             CK(cudaEventRecord(pev[1], m.st));
             m.forward();
             CK(cudaEventRecord(pev[2], m.st));
@@ -6406,6 +6515,7 @@ int main(int argc, char** argv) {
             CK(cudaEventRecord(pev[5], m.st));
             m.reverse_params();
             CK(cudaEventRecord(pev[6], m.st));
+            if (q16a) m.q16_restore();
             m.opt_step(lr_at(t));
             CK(cudaEventRecord(pev[7], m.st));
             CK(cudaEventSynchronize(pev[7]));
@@ -6437,6 +6547,10 @@ int main(int argc, char** argv) {
     }
     // EMA weights, then E0 on the residuals of the calibration frames (regime weight 1)
     CK(cudaMemcpy(m.p.p, m.ema.p, m.ntot * sizeof(T), cudaMemcpyDeviceToDevice));
+    if (o.q16 >= 0.0) {  // --q16: the deployed weights (the engine's rounding then changes nothing) and the fold corrections
+        m.q16_round(); m.q16_fold();
+        std::printf("--q16: final weights rounded (C1_0, W1, Wx, W3), fold corrections on\n");
+    }
     if (o.polish > 0) {
         // --polish N: full-batch L-BFGS (two-loop recursion, memory --polish-m, Armijo backtracking) on the tail's loss
         // (we 4000, wf 100, ws max(w_stress, 30), no weight decay) from the EMA weights; masked slots and rows stay put

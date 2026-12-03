@@ -2931,3 +2931,68 @@ murphy): 1L rc 3.8 / 4.2 / 4.7 with and without tails 5.5-6.5, 2L narrow rc 3.6 
 
 Build time (owner 3 Dec): build.sh caches the eight V16 part objects (~/.cache/loupt_obj, keyed by nvcc, flags and every
 header), so a trainer-only edit rebuilds only the main unit; SHAPE=L,S,C0,CV,NB,NB0,NB2 builds one layout shape.
+
+**Precision 2x2 on trained checkpoints (deep-research follow-up; `.tmp_o/v16/trained/prec2x2.sh`, six validation
+frames, meV/A rms engine - FP32 trainer, local 5060 Ti, correctness only):**
+
+| hv | saved G | dense weights | kob (2L rc 3.6) | km0 (1L rc 4.7) |
+| --- | --- | --- | ---: | ---: |
+| 6857715 (production) | single half (bit 15) | high halves (PD 2) | 2.85-3.75 | 2.74-3.42 |
+| 7906291 | single half | + low halves (PD 3, bit 20) | 1.16-1.31 | 0.72-0.90 |
+| 6824947 | high + low | high halves | 2.60-3.53 | (path bug, below) |
+| 7873523 | high + low | PD 3 | **0.08-0.10** | **0.01-0.02** |
+
+The weights' rounding to binary16 is most of split binary16's error; the G checkpoint is the rest once PD 3 is on; layer
+2's single-binary16 interfaces (dSend / dRecvB) are at most 0.1 meV/A. The rounding also costs against the teacher:
+--round16 valid_F kob 8.91 -> 9.32, koa 7.53 -> 7.76, km0 14.23 -> 14.27. PD 3 was the fold's precision in late
+November (+1.1-1.7% on leto, rows 1356-1371) and fell out of the production hv when the lane-per-edge k3 came in;
+7906291 runs PD 3 with that k3 (OPT 483 | 2048 | 4096). B200 round m times it (and layer 2's FFMA2). Path bug found:
+LOUPT_V16_ONE on an instance without OPT & 2048 (no bit 15) ran the two-layer pass on the unloaded layer 2 (512-783
+meV/A on km0); it now exits with a message.
+
+**B200 round m (Modal, 3 Dec, `.tmp_o/modal_v16/results/20261203-121126`; kernel ns/atom-step, two passes agree to
+0.1-2.5%):**
+
+| shape | a: FFMA2, 6857715 | a: 7906291 (PD 3) | b: no FFMA2, 6857715 |
+| --- | ---: | ---: | ---: |
+| L2_47 (one layer) | 2.41 | 2.49 (+3.2%) | - |
+| 2L36 | 3.45 | 3.58 (+3.6%) | 3.55 (k2 0.755 / k2b 1.114 against 0.730 / 1.088) |
+| 2L40 | 4.15 | 4.27 (+3.0%) | 4.25 |
+| 2L43 | 3.63 | 3.76 (+3.4%) | 3.73 |
+
+FFMA2 in layer 2 is worth 2.3-2.7% of the step (kept, default on sm_100). PD 3 costs 3.0-3.6% on the B200 (k1 and k3),
+more than on leto. Rather than pay it: **--q16, FP16-weight training** (straight-through). The trainer's passes run on the
+weights the engine reads at PD 2: C1_0, W1 istd, Wx and W3 (istd2 scaled) rounded to binary16, and the folded
+C1_l Wp_l^T / C1_1 Wv^T rounded once, as a constant correction Gx D beside A Wp^T (forward, reverse_forces, and the
+reverse-over-forward Gx adjoints of reverse_params); gradients go to the unrounded master weights, the EMA follows the
+master, and the final weights carry the rounded direct matrices so the engine's own rounding changes nothing. Float64
+gradcheck with the corrections on (held fixed): 1L / 2L parameter gradients 1e-8 / 3e-8, forces 1.8e-7 and virial 1.2e-6
+against central differences. Round kv retrains kob / koa / kq2 / kq3 / km0 with --q16 0.5 (kob also --q16 0).
+
+**Two ideas from the outside review, measured before building (3 Dec):**
+- *Solid harmonics r^l Y_lm with radial splines in u = r^2* (static SASS census, sm_100a, standalone copy of edge_basis and
+  k3's SB path, `.tmp_o/sh_census`): today's whole per-edge geometry is 167 SASS (5.2 warp instructions) of 312 forward +
+  backward, not ~13. Solid harmonics + 12 per-(l, n) splines: 217; solid harmonics + Chebyshev with R_ln = phi_n r^-l:
+  236 (and either breaks k1's rank-1 Y_lm Phi_c structure, tripling its B rows); unit-vector Y (one rsqrt) + 4 radial
+  splines in u: 144 (-23 SASS, ~7% of the edge work; spline error 1.4e-6 at 128 intervals). Rejected as proposed; the
+  4-spline radial is a possible small item, after pairing the Chebyshev recurrence into FFMA2.
+- *One-pass bilinear layer 2 (FastLR-SK's receiver-owned pair energy)*: already in the trainer as --layer2 P / Q (var 5 /
+  6; B2-P engine loupt_tc_b2p.cuh), measured 21.56 / 21.32 meV/A against B2-V 9.0-9.9 (SrTiO3 rc 4.6, C 32, 150 epochs).
+  A pair sum cannot form products of two neighbours' messages, which B2-V's head after aggregation does. Estimated
+  0.37-0.43x today's layer-2 instructions, so worth it only near B2-V accuracy; kill test kp0 / kp2 (B2-P / B2-Q on koa's
+  layer 1) in round kv. LR-SK's 9.95 had the polarisation field on (two passes); without it LR-SK matched B2-S only.
+
+**Round kt results (pair tail, km0 recipe, 3,000 epochs, seed 1; valid_F meV/A):**
+
+| model | no tail | tail |
+| --- | ---: | ---: |
+| 1L rc 3.8 l0c 3 | 21.86 (kt0) | 21.71 (5.5), 21.71 (6.5) |
+| 1L rc 4.2 l0c 3 | 16.26 (kt3) | 16.03 (6.0) |
+| 1L rc 4.7 l0c 3 | 11.74 (kq2) | 11.84 (6.5) |
+| 2L rc 3.6 narrow | 8.91 (kob) | **8.23** (5.5, kt6) |
+| 2L rc 4.0 narrow | 7.53 (koa) | 7.41 (6.0, kt7) |
+
+kt8 (kob with --nbv 2): 9.09, against 8.91 (the deep-research NB2 = 2 check: no). The tail helps where the many-body
+cut-off is short and the second layer carries the environment; one layer gains nothing. In the engine the tail is a pair
+potential over ~53 pairs an atom at 5.5 A (k_v16_tail): engine - FP32 trainer 2.3-2.5 meV/A on trained kt6 (production
+precision; kob 2.9-3.3). B200 round n times it beside 2L36 / 2L40.

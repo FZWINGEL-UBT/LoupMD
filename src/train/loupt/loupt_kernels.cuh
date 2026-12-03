@@ -783,6 +783,75 @@ __global__ void k_round_half(long n, T* __restrict__ x) {
     if (i < n) x[i] = (T)__half2float(__float2half_rn((float)x[i]));
 }
 
+// --q16: x[r][c] <- the binary16 number nearest x s / s (s = sc[c - c0] for c >= c0 when sc is given, else 1); diff:
+// x <- that minus x (the fold's correction D = r16(F) - F)
+template <typename T>
+__global__ void k_q16(long n, int cols, T* __restrict__ x, const T* __restrict__ sc, int c0, int diff) {
+    const long i = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const int c = (int)(i % cols);
+    const T s = (sc && c >= c0) ? sc[c - c0] : (T)1;
+    const T v = x[i];
+    const T q = (T)__half2float(__float2half_rn((float)(v * s))) / s;
+    x[i] = diff ? q - v : q;
+}
+
+// --tail-rc in the V16 bench (3 Dec 2026): E_t = 1/2 sum_i sum_{j in N_RT(i)} sum_k Wt[p(z_i, z_j), k] b_k(r_ij), the
+// full list as 4 B index entries (sender << 5 | image code, positions and <= 32 shifts as V16's), eight lanes an atom,
+// receiver-owned (no atomics): et[i] = 1/2 sum_j V_ij, F_i -= sum_j V'_ij vec / r. Wt in shared memory (P K <= 512)
+template <typename T>
+__global__ void __launch_bounds__(256) k_v16_tail(int N, const int* __restrict__ row, const unsigned* __restrict__ il,
+                                                  const float4* __restrict__ pos, const float4* __restrict__ sh,
+                                                  const T* __restrict__ Wt, int S, int K, float rt, float amp,
+                                                  T* __restrict__ et, T* __restrict__ F) {
+    __shared__ float sW[512];
+    const int PK = S * (S + 1) / 2 * K;
+    for (int k = threadIdx.x; k < PK && k < 512; k += blockDim.x) sW[k] = (float)Wt[k];
+    __syncthreads();
+    const int g = (blockIdx.x * blockDim.x + threadIdx.x) >> 3, sub = threadIdx.x & 7;
+    const bool act = g < N;  // no early return: the group's shuffles below use the full mask
+    const float4 pi = act ? pos[g] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const int zi = (int)__float_as_uint(pi.w);
+    const float irt = 1.0f / rt, rt2 = rt * rt;
+    float e = 0.0f, fx = 0.0f, fy = 0.0f, fz = 0.0f;
+    const int q0 = act ? row[g] : 0, q1 = act ? row[g + 1] : 0;
+    for (int q = q0 + sub; q < q1; q += 8) {
+        const unsigned u = il[q];
+        const float4 pk = pos[u >> 5], s = sh[u & 31u];
+        const float vx = pi.x - pk.x + s.x, vy = pi.y - pk.y + s.y, vz = pi.z - pk.z + s.z;
+        const float r2 = vx * vx + vy * vy + vz * vz;
+        if (r2 >= rt2) continue;
+        const float rinv = rsqrtf(r2), r = r2 * rinv;
+        const int zj = (int)__float_as_uint(pk.w);
+        const int a = min(zi, zj), b = max(zi, zj);
+        const float* w = sW + (a * S - a * (a - 1) / 2 + (b - a)) * K;
+        const float x = r * irt, uu = 1.0f - x * x, fc = uu * uu * uu, dfc = -6.0f * x * uu * uu * irt;
+        const float t = 2.0f * x - 1.0f, dtdr = 2.0f * irt;
+        // sum_k w_k T_k(t) and its t-derivative by the recurrence (T_0 = 1, T_1 = t)
+        float Tm = 1.0f, Tk = t, dTm = 0.0f, dTk = 1.0f, sv = w[0], sd = 0.0f;
+        for (int k = 1; k < K; ++k) {
+            sv = fmaf(w[k], Tk, sv);
+            sd = fmaf(w[k], dTk, sd);
+            const float Tn = 2.0f * t * Tk - Tm, dTn = 2.0f * Tk + 2.0f * t * dTk - dTm;
+            Tm = Tk; dTm = dTk; Tk = Tn; dTk = dTn;
+        }
+        const float V = amp * fc * sv, dV = amp * (dfc * sv + fc * sd * dtdr);
+        e += 0.5f * V;
+        const float c = dV * rinv;
+        fx -= c * vx; fy -= c * vy; fz -= c * vz;
+    }
+    for (int o = 4; o; o >>= 1) {
+        e += __shfl_xor_sync(0xffffffffu, e, o);
+        fx += __shfl_xor_sync(0xffffffffu, fx, o);
+        fy += __shfl_xor_sync(0xffffffffu, fy, o);
+        fz += __shfl_xor_sync(0xffffffffu, fz, o);
+    }
+    if (act && sub == 0) {
+        et[g] = (T)e;
+        F[3 * (size_t)g] += (T)fx; F[3 * (size_t)g + 1] += (T)fy; F[3 * (size_t)g + 2] += (T)fz;
+    }
+}
+
 // compressed layer 0 (--l0-c): Gc[row][f'][n] = G[row][f'][n] for the Sp pass-through columns (the S species columns,
 // none with --l0-cs), sum_f Wl0[c][f] G[row][Sp + f][n] for the c0 compressed ones (row = atom nlm + lm; G has D.F
 // columns a row, Gc D.Fc)

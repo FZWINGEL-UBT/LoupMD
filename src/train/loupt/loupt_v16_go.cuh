@@ -410,6 +410,13 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                 tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW, true><<<(ntile + TPB - 1) / TPB, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, F, b, l1i);
                 return;
             }
+        } else {
+            // 3 Dec: the one-layer pass exists only in the chunked instances (OPT & 2048); any other ran the two-layer
+            // pass on the model's unloaded layer 2 (512-783 meV/A off on km0 without hv bit 15)
+            if (g_v16_one) {
+                std::fprintf(stderr, "v16: LOUPT_V16_ONE needs a chunked instance (LOUPT_V16_CH=1 with hv bit 15); OPT %d is not\n", O);
+                std::exit(1);
+            }
         }
         tc::kt_v16_k3<L, S, C0, NW, PEk, PDk, CV, NB, O, TW><<<(ntile + TPB - 1) / TPB, NW * 32, smem, st>>>(ntile, ta, tz, w, row1, vec4_1, F, b, l1i);
     });
