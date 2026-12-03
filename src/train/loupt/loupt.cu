@@ -3117,6 +3117,7 @@ static TcB2eFn tc_b2e_pick(int L, int S, int pe, int pd, int asmb, int nw) {
 int g_v16_l2h = 0, g_v16_k3g = 0, g_v16_k3p = 0;  // see loupt_v16_go.cuh
 int g_v16_ch = 0, g_v16_one = 0;  // LOUPT_V16_CH / LOUPT_V16_ONE (bench; see loupt_v16_go.cuh)
 int g_v16_sb = 0;                  // LOUPT_V16_SB (bench, with CH at PD 2)
+int g_v16_sb_env = 0;              // LOUPT_V16_SB was set: an SB no instance has is refused (v16_check_inst)
 int g_v16_fuse0 = 0;               // LOUPT_V16_FUSE0=1 (bench, E4): k0b fused into the tail-table sweep (kt_v16_k0b_tail)
 int g_v16_pair = 0;                // LOUPT_V16_PAIR (bench, with SB): k3's edge-paired binary16 contraction (OPT & 8192)
 int g_v16_diet = 0;                // S-G width diets on the one-layer K3 fold (1 H 16, 6 C 8 K2 4, 15 + K3 4 H 16); lmax 1: 1, 6, 7 = C 8 K2 4 H 16
@@ -4340,6 +4341,7 @@ static int run_bench(const Opts& o) {
                 const char* esb = std::getenv("LOUPT_V16_SB");  // with CH at PD 2: k3's lane-per-edge FP32 backward
                 // the one-layer pass takes it by default (production since round k; LOUPT_V16_SB=0 turns it off)
                 g_v16_sb = esb ? (std::atoi(esb) != 0 ? 1 : 0) : (g_v16_one ? 1 : 0);
+                g_v16_sb_env = esb ? 1 : 0;
                 // LOUPT_V16_PAIR=1 (with SB): list 1 sorted by sender species within each receiver, runs padded to even
                 // length with dead records; k3 contracts dG for two edges a lane in binary16
                 const char* epr = std::getenv("LOUPT_V16_PAIR");
@@ -4878,7 +4880,10 @@ static int run_bench(const Opts& o) {
             const int sstr = Cv == 4 ? tc::b2v_send_stride<4>() : tc::b2v_send_stride<8>();
             const int rstr = Cv == 4 ? tc::b2v_recv_stride<4>() : tc::b2v_recv_stride<8>();
             bGh.alloc(gh_n); bGl.alloc(gh_n);
-            bFeat.alloc((size_t)ntile * (Din / 8) * 4 * 32); bF0.alloc((size_t)ntile * 4 * 32);
+            // kt_v16_k1 / k3's feature tiles DTK (diets pad each group to 8 columns: lmax 1 C 8 K2 4 has Din 12, DTK 2)
+            const int dt_k = (C == 8 ? 1 : 2) + (o.K2 == 4 ? 1 : o.L);
+            const int dtk = std::max(Din / 8, dt_k + (m.D.K3 == 4 ? 1 : (k3p ? 1 : 0) + (k3a ? 1 : 0)) + (k3g1 ? 1 : 0) + (k3g2 ? 1 : 0));
+            bFeat.alloc((size_t)ntile * dtk * 4 * 32); bF0.alloc((size_t)ntile * 4 * 32);
             bSilud.alloc((size_t)ntile * 4 * 4 * 32); bHb.alloc((size_t)ntile * 4 * 4 * 32);
             bHhh.alloc((size_t)ntile * 2 * 4 * 32); bHhl.alloc((size_t)ntile * 2 * 4 * 32);
             bSend.alloc((size_t)N * sstr); bRecvB.alloc((size_t)N * rstr);
@@ -4897,7 +4902,7 @@ static int run_bench(const Opts& o) {
             }
             {
                 // the engine's own memory: per-tile staging, per-atom layer state, the three edge lists (float4 + rows)
-                const double tile_b = 4.0 * 32 * 4 * ((double)(Din / 8) + 1 + 4 + 4 + 2 + 2 + (k3g1 ? (k3g2 ? 22 : 15) : 0)) +
+                const double tile_b = 4.0 * 32 * 4 * ((double)dtk + 1 + 4 + 4 + 2 + 2 + (k3g1 ? (k3g2 ? 22 : 15) : 0)) +
                                       2.0 * 2.0 * (double)m.D.nlm * 16 * SNP;
                 const double atom_b = 2.0 * (sstr + rstr) + 4.0 * (16 + 9.0 * Cv + 2.0 * std::max(C0, 1)) + 8.0;  // + tile maps
                 const double list_b = 16.0 * ((double)m.E + (sp1 ? E1 : 0) + (sp2 ? E2 : 0)) + 4.0 * (N + 1) * (1 + sp1 + sp2);
@@ -4965,6 +4970,10 @@ static int run_bench(const Opts& o) {
                     p0 = p1 + 1;
                 }
             }
+            // the engine computes no virial: k_frame_reduce would sum the trainer's last per-atom virial (stale) into Vg
+            // (3 Dec audit F9); zeroed, so the engine's Vg is 0, not the reference's
+            m.vir_a.zero(9 * (size_t)N, m.st);
+            std::printf("v16: the engine computes no virial (stress not computed; its Vg is zero)\n");
             for (size_t vv = 0; vv < vlist.size(); ++vv) {
                 const int nw = vlist[vv].first, hv = vlist[vv].second;
                 // layer 2's Cv 4 kernels (k2h / k2bh / k2bp and their bits: 1, 2, 4, 8, 16, 256, 512, 1024, 2^21, 2^22);

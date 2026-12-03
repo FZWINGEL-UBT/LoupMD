@@ -90,6 +90,47 @@ static inline void v16_lean_note(int opt, int prec, int ran) {
     (void)opt; (void)prec; (void)ran;
 #endif
 }
+extern int g_v16_sb_env;  // LOUPT_V16_SB was set (1) / not set (0): an explicit SB that no instance has is refused
+// the 3 Dec 2026 audit (F1-F5): with_cfg ran instances that ignored a requested option (a width diet's full-width
+// instance on the diet's weights, prec bits at PE 3 PD 2, --k3-paths 1 without the K3 features on the lean build, the
+// lane-per-edge k3 dropped). Each launch's instance is checked against the options; a mismatch is refused (exit 1).
+// pe / pd < 0: with_cfg found no instance at all.
+static inline void v16_check_inst(int opt, int pe, int pd, int prec) {
+    auto die = [&](const char* why) {
+        std::fprintf(stderr, "v16: %s (instance OPT %d PE %d PD %d; asked: prec %d, diet %d, --k3-paths %d, SB %d, pair %d, "
+                             "shell %d, hv %d)\n", why, opt, pe, pd, prec, g_v16_diet, g_v16_k3p, g_v16_sb, g_v16_pair, g_v16_shell,
+                     g_v16_l2h);
+        std::exit(1);
+    };
+    if (pe < 0) die("no kernel instance for this combination of options (width diets: no pair / shell / PD 3 / LOUPT_V16_SB=0 "
+                    "below prec 0; prec 1 (hv 65536) has no chunked instance)");
+    if (((opt >> 22) & 15) != g_v16_diet) die("the width diet has no instance with these options (pair, shell, PD 3)");
+    if (opt & 64) {  // the fold: its K3 features must be the ones asked for
+        const int k3 = (opt & 256) ? 2 : ((opt & 128) ? 1 : 0);
+        if (k3 != g_v16_k3p)
+            die(g_v16_k3p == 1 ? "--k3-paths 1 needs the K3 path 1 instances (OPT 195 / 227): build with -DLOUPT_V16_ALL"
+                               : "the instance's K3 features differ from --k3-paths");
+    }
+#ifndef LOUPT_V16_ALL
+    const bool lean_fallback = (opt & 64) == 0;  // the lean build's OPT 0 / 3 (v16_lean_note said so)
+#else
+    const bool lean_fallback = false;
+#endif
+    if (pd == 3) {
+        if (prec != 0) die("PD 3 (hv 1048576) has no lower-precision instances (hv bits 16-18)");
+    } else if (!lean_fallback) {
+        static const int kPe[5] = {3, 3, 2, 2, 1}, kPd[5] = {2, 1, 2, 1, 1};
+        if (prec < 0 || prec > 4 || pe != kPe[prec] || pd != kPd[prec]) die("this instance has no such precision (hv bits 16-18)");
+    }
+    if (g_v16_sb && (opt & 2048) && !(opt & 4096)) {
+        if (g_v16_sb_env) die("LOUPT_V16_SB=1: no lane-per-edge k3 instance for this shape / precision / option");
+        static bool said = false;
+        if (!said) {
+            std::printf("v16: no lane-per-edge k3 (SB) instance for this shape / precision, ran OPT %d\n", opt);
+            said = true;
+        }
+    }
+}
 
 // V16 (loupt_tc_v16.cuh): the candidate student's pass, PE 3 / PD 2, forces in the kernels. ev[0..4] are recorded after
 // k0, k1, k2, k2b and k3 (k0b follows). row0 / vec4_0: the full list (layer 0, r < r0); row1: r < rc1; row2: r < rc2.
@@ -139,6 +180,7 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
     constexpr int pk_bar = 4 | 8 | 1024 | 8388608 | 134217728 | 268435456 | 536870912 | 1073741824;
     // lmax 2 only: lmax 3's packed k1 (OPT 451) runs 2.69 against 2.15 ns on the A100 (106 against 114 registers)
     b.pk = (L == 2 && CV == 4 && pk_env && (g_v16_l2h & pk_need) == pk_need && (g_v16_l2h & pk_bar) == 0) ? 1 : 0;
+    b.sw = sw;  // the one-layer k3's head backward (F8 of the 3 Dec audit: it ran with sw_i = 1)
     auto with_cfg = [&](auto fn) {  // fn(OPT, TW, PE, PD)
         using I0 = std::integral_constant<int, 0>; using I1 = std::integral_constant<int, 1>;
         using I2 = std::integral_constant<int, 2>; using I3 = std::integral_constant<int, 3>;
@@ -210,7 +252,31 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                             using I6627 = std::integral_constant<int, 483 | 2048 | 4096>;  // + k3's lane-per-edge backward
                             // prec 2: k1's edges at PE 2 (k3's are FP32); prec 4 / 3 (PE 1 PD 1 / PE 2 PD 1) keep the
                             // lane-per-edge backward too (3 Dec: without it B200 k3 ran 1.04 -> 1.37 ns at prec 4)
-                            if constexpr (S == 0 && C0 == 4 && NB == 8) {  // nb 8 (32 G columns): the lane-per-edge k3 at prec 0
+                            // prec 0 / 2 / 3 / 4 at its PE / PD (prec 1 has no chunked instance: v16_check_inst refuses it)
+                            auto pr = [&](auto I) {
+                                if (prec == 4) fn(I, I2{}, I1{}, I1{});
+                                else if (prec == 3) fn(I, I2{}, I2{}, I1{});
+                                else if (prec == 2) fn(I, I2{}, I2{}, I2{});
+                                else if (prec == 0) fn(I, I2{}, I3{}, I2{});
+                            };
+                            // S-G width diets first (OPT bits 22-25, see kt_v16_k1; 3 Dec audit F1: any other branch ran the
+                            // full-width instance on the diet's weights): SB at prec 0 / 2 / 3 / 4, SB 0 at prec 0; pair,
+                            // shell and PD 3 have no diet instances (v16_check_inst refuses them)
+                            if constexpr (L == 2 && S == 0 && C0 == 4 && NB == 4) {
+                                if (g_v16_diet) {
+                                    if (g_v16_pair || g_v16_shell) return;
+                                    auto dd = [&](auto D) {
+                                        constexpr int Dv = decltype(D)::value;
+                                        if (g_v16_sb) pr(std::integral_constant<int, 6627 | (Dv << 22)>{});
+                                        else if (prec == 0) fn(std::integral_constant<int, 2531 | (Dv << 22)>{}, I2{}, I3{}, I2{});
+                                    };
+                                    if (g_v16_diet == 1) dd(std::integral_constant<int, 1>{});
+                                    else if (g_v16_diet == 6) dd(std::integral_constant<int, 6>{});
+                                    else if (g_v16_diet == 15) dd(std::integral_constant<int, 15>{});
+                                    return;
+                                }
+                            }
+                            if constexpr (S == 0 && C0 == 4 && NB == 8) {  // nb 8 (32 G columns): the lane-per-edge k3
                                 if (g_v16_sb && prec == 0) {
                                     if constexpr (L >= 2) {  // --rc-ang-lmin 2
                                         if (g_v16_shell && w.ang_lm0 >= 4) { fn(std::integral_constant<int, 483 | 2048 | 4096 | 16384 | 32768>{}, I2{}, I3{}, I2{}); return; }
@@ -219,6 +285,8 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                     else fn(I6627{}, I2{}, I3{}, I2{});
                                     return;
                                 }
+                                // prec 2 / 3 / 4 keep the lane-per-edge k3 (audit F3: they ran OPT 2531, prec 2 at PE 3)
+                                if (g_v16_sb && !g_v16_shell && (prec == 2 || prec == 3 || prec == 4)) { pr(I6627{}); return; }
                             }
                             if (NB == 4 && g_v16_sb && (prec == 0 || prec == 2 || prec == 3 || prec == 4)) {
                                 if constexpr (NB == 4) {
@@ -236,17 +304,9 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                             fn(std::integral_constant<int, 483 | 2048 | 4096 | 16384>{}, I2{}, I3{}, I2{});
                                         }
                                     }
-                                    else if (g_v16_diet) {  // S-G width diets (OPT bits 22-25, see kt_v16_k1)
-                                        if constexpr (L == 2 && S == 0 && C0 == 4) {
-                                            if (g_v16_diet == 1) fn(std::integral_constant<int, 6627 | (1 << 22)>{}, I2{}, I3{}, I2{});
-                                            else if (g_v16_diet == 6) fn(std::integral_constant<int, 6627 | (6 << 22)>{}, I2{}, I3{}, I2{});
-                                            else if (g_v16_diet == 15) fn(std::integral_constant<int, 6627 | (15 << 22)>{}, I2{}, I3{}, I2{});
-                                        }
-                                    }
                                     else fn(I6627{}, I2{}, I3{}, I2{});
                                 }
                             }
-                            else if (g_v16_sb && (prec == 0 || prec == 2)) fn(I2531{}, I2{}, I3{}, I2{});
                             else if (prec == 4) fn(I2531{}, I2{}, I1{}, I1{});
                             else if (prec == 2) fn(I2531{}, I2{}, I2{}, I2{});
                             else if (prec == 3) fn(I2531{}, I2{}, I2{}, I1{});
@@ -274,9 +334,29 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                 using I2147 = std::integral_constant<int, 99 | 2048>;
                                 using I6243 = std::integral_constant<int, 99 | 2048 | 4096>;  // + k3's lane-per-edge backward
                                 using I14435 = std::integral_constant<int, 99 | 2048 | 4096 | 8192>;  // + paired FP16
+                                auto pr = [&](auto I) {  // prec 0 / 2 / 3 / 4 (prec 1: refused by v16_check_inst)
+                                    if (prec == 4) fn(I, I2{}, I1{}, I1{});
+                                    else if (prec == 3) fn(I, I2{}, I2{}, I1{});
+                                    else if (prec == 2) fn(I, I2{}, I2{}, I2{});
+                                    else if (prec == 0) fn(I, I2{}, I3{}, I2{});
+                                };
                                 if constexpr (S == 0 && C0 == 4 && NB == 8) {  // nb 8: the lane-per-edge k3 (+ shell)
                                     if (g_v16_sb && prec == 0 && g_v16_shell) { fn(std::integral_constant<int, 99 | 2048 | 4096 | 16384>{}, I2{}, I3{}, I2{}); return; }
-                                    if (g_v16_sb && prec == 0) { fn(I6243{}, I2{}, I3{}, I2{}); return; }
+                                    if (g_v16_sb && !g_v16_shell) { pr(I6243{}); return; }  // prec 2 / 3 / 4 too (audit F3)
+                                }
+                                if constexpr (S == 0 && C0 == 4 && NB == 4) {  // width diets first (audit F1)
+                                    if (g_v16_diet) {
+                                        if (g_v16_pair || g_v16_shell) return;  // no diet instances: v16_check_inst refuses
+                                        auto dd = [&](auto D) {
+                                            constexpr int Dv = decltype(D)::value;
+                                            if (g_v16_sb) pr(std::integral_constant<int, 6243 | (Dv << 22)>{});
+                                            else if (prec == 0) fn(std::integral_constant<int, 2147 | (Dv << 22)>{}, I2{}, I3{}, I2{});
+                                        };
+                                        if (g_v16_diet == 1) dd(std::integral_constant<int, 1>{});
+                                        else if (g_v16_diet == 6) dd(std::integral_constant<int, 6>{});
+                                        else if (g_v16_diet == 7) dd(std::integral_constant<int, 7>{});
+                                        return;
+                                    }
                                 }
                                 if constexpr (NB == 4) {
                                     if (g_v16_sb && g_v16_pair && prec == 0) { fn(I14435{}, I2{}, I3{}, I2{}); return; }
@@ -286,21 +366,9 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
                                         return;
                                     }
                                     if constexpr (S == 0 && C0 == 4) {
-                                        // sub-1 ns track (3 Dec 2026): width diets (OPT bits 22-24: 1 H 16, 6 C 8 K2 4, 7 both)
-                                        // and the lower precisions (prec 4 a16 = PE 1 PD 1, 3 = PE 2 PD 1, 2 = PE 2) with
-                                        // the lane-per-edge k3, as at lmax 2
-                                        if (g_v16_sb && (prec == 0 || prec == 2 || prec == 3 || prec == 4)) {
-                                            auto pr = [&](auto I) {
-                                                if (prec == 4) fn(I, I2{}, I1{}, I1{});
-                                                else if (prec == 3) fn(I, I2{}, I2{}, I1{});
-                                                else if (prec == 2) fn(I, I2{}, I2{}, I2{});
-                                                else fn(I, I2{}, I3{}, I2{});
-                                            };
-                                            if (g_v16_diet == 1) { pr(std::integral_constant<int, 6243 | (1 << 22)>{}); return; }
-                                            if (g_v16_diet == 6) { pr(std::integral_constant<int, 6243 | (6 << 22)>{}); return; }
-                                            if (g_v16_diet == 7) { pr(std::integral_constant<int, 6243 | (7 << 22)>{}); return; }
-                                            if (!g_v16_diet) { pr(I6243{}); return; }
-                                        }
+                                        // sub-1 ns track (3 Dec 2026): the lower precisions (prec 4 a16 = PE 1 PD 1, 3 = PE 2
+                                        // PD 1, 2 = PE 2) with the lane-per-edge k3, as at lmax 2 (the width diets: above)
+                                        if (g_v16_sb) { pr(I6243{}); return; }
                                     }
                                     if (g_v16_sb && prec == 0) { fn(I6243{}, I2{}, I3{}, I2{}); return; }
                                 }
@@ -365,8 +433,11 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
 #endif
     };
     static int nres_k1[64][3] = {};  // OPT 8: resident blocks of kt_v16_k1 (all SMs), by OPT and TW
+    bool picked = false;
     with_cfg([&](auto o, auto t, auto pe, auto pd) {
         constexpr int O = decltype(o)::value, TW = decltype(t)::value, PEk = decltype(pe)::value, PDk = decltype(pd)::value;
+        v16_check_inst(O, PEk, PDk, prec);
+        picked = true;
         static bool attr = false;
         if (!attr) {
             const int sm = (int)((TW == 2 ? smem2 : smem1) + smem_pad);  // LOUPT_V16_SMEM_PAD included
@@ -389,6 +460,7 @@ static size_t tc_v16_go(int N, int ntile, const int* ta, const int* tz, const tc
             attr = true;
         }
     });
+    if (!picked) v16_check_inst(opt, -1, -1, prec);
     const bool l0u = (g_v16_l2h & 8192) != 0;  // bit 13: kt_v16_k0 / k0b's records (and k0b's dDs) in batches of 4
     // bit 24 (with bit 13, when the host made one: g_v16_il0): k0 / k0b read the index list (4 B an edge)
     const bool l0i = l0u && (g_v16_l2h & 16777216) && g_v16_il0.il;

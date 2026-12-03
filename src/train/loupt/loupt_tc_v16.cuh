@@ -108,6 +108,9 @@ struct TcB2v16Bufs {
     int pk;
     float* dG0;   // A4 shell (LOUPT_V16_SHELL): [N * C0 NB] the shell's l = 0 row of G (kt_v16_shell_f; k1 adds it)
     float* dDG0;  // [N * C0 NB] dE / dG's l = 0 row (k3 writes it; kt_v16_shell_b reads it)
+    // [N] the ZBL switch weight sw_i (tc_v16_go sets it): the one-layer k3 (ONE) seeds its head backward with
+    // scale sw_i u1, as k_frame_reduce weights Eml by sw_i (two layers: kt_v16_k2's dHb carries it)
+    const float* sw;
 };
 // packed dSend positions (pk): xm[c]; vs[m][k]
 __device__ __forceinline__ int v16_pk_xm(int c) { return 8 * (c >> 2) + (c & 3); }
@@ -2224,12 +2227,13 @@ __global__ void __launch_bounds__(NW * 32, NW == 2 ? LOUPT_K3_MBN(L, NB) : 1) kt
         }
         float hb[4][4], hbx[4][4];
         zero(hb); zero(hbx);
-        if constexpr (ONE) {  // one layer: dE/dh1 = scale u1 (kt_v16_k1's Eml)
+        if constexpr (ONE) {  // one layer: dE/dh1 = scale sw_i u1 (kt_v16_k1's Eml, weighted by sw_i in k_frame_reduce)
             const float* u1 = w.u + zt * (8 * NH);
+            const float s0 = ia0 >= 0 ? __ldg(b.sw + ia0) : 0.0f, s1 = ia1 >= 0 ? __ldg(b.sw + ia1) : 0.0f;
 #pragma unroll
             for (int j = 0; j < NH; ++j) {
                 const float ua = w.scale * __ldg(u1 + 8 * j + 2 * t4), ub = w.scale * __ldg(u1 + 8 * j + 2 * t4 + 1);
-                hb[j][0] = ua * sd[j][0]; hb[j][1] = ub * sd[j][1]; hb[j][2] = ua * sd[j][2]; hb[j][3] = ub * sd[j][3];
+                hb[j][0] = ua * s0 * sd[j][0]; hb[j][1] = ub * s0 * sd[j][1]; hb[j][2] = ua * s1 * sd[j][2]; hb[j][3] = ub * s1 * sd[j][3];
             }
             (void)hbSrc; (void)mh; (void)ml;
         } else {
