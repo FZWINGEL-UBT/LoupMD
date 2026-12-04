@@ -914,3 +914,43 @@ large slack on SrTiO3 (5-8 meV/A available vs bar 15) but the cost axis is 2-5x 
   2. **SrTiO3 Pareto crushed across 7.4–35.7 meV/A**: `s12b09_r2` (`7.44 / 5.21 @ 2.878 ns`), `s12b12_r2` (`8.16 / 5.72 @ 2.460 ns`, `-0.125 ns` faster than `s10n11`!), `s12b11_r2` (`9.21 / 6.53 @ 2.288 ns`), `s12b10_r2` (`9.76 / 6.88 @ 2.243 ns`, matching `s10n10`'s `5.155 vs 5.158 ns` on A100-PCIe!), `s10n08_r2` (`18.86 @ 1.519 / 3.333 ns`), `s13n08_r2` (`29.93 @ 1.188 ns`), `s12b14_r2` (`30.30 @ 1.048 ns`).
   3. **Strategic pivot to new architectures**: Pure kernel optimization on fixed architectures is now in the ~1-3% diminishing-returns zone; moving next to untested architectures from [loup-t-ideas-to-try.md](file:///d:/Margraf/LoupMD-fasttiers/plans/loup-t-ideas-to-try.md) (**Schur-Polar induced-field Layer 2**, **Quadrupole + Nonlinear Layer 0**, and `tl`/`Cv=1` minimal Layer 2).
   4. Verified V14b Pareto figure: [pareto_3dec_l.png](file:///d:/Margraf/LoupMD-fasttiers/plans/figs/pareto_3dec_l.png).
+
+
+## 14. `LOUPT_WS` V15 (Zero-Atomic `B2-R`, `A3 TL_ONLY+Cv=1`, Zero-Atomic `--l0-quad 1`) + 7-Way Split Build & Modal `round ws15` (4 Dec 2026)
+
+- **Engine V15 ([loupt_ws.cuh](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/loupt_ws.cuh), [loupt_ws_tc.cuh](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/loupt_ws_tc.cuh), [loupt_ws_part.cu](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/loupt_ws_part.cu), [loupt.cu](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/loupt.cu), [build.sh](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/build.sh))**:
+  - **V15-A (`0efe1b5`)**: Zero-atomic two-pass `B2-R` (`o.var == 7`, Schur-Polar / QMP-2H Field-MLP: `k_ws_b2r_fwd_f16` + `k_ws_b2r_bwd_f16`, `PACK20`, `FUSE_TAIL`, `H2 in {0,8,16}`, `STACK:0`, exact FP32 parity `0.35–0.48 meV/A`, 6/6 sanitizer clean).
+  - **V15-B (`0efe1b5`)**: `A3 TL_ONLY + Cv=1` (`--b2v-terms tl`, `Cv in {1,2}`, 16B/20B `dM`, drops `gd/gg/md/d2`, `STACK:0`, exact parity, 8/8 sanitizer clean).
+  - **V15-C (`007b972`)**: Zero-atomic `--l0-quad 1` (`k0qtab16` rational-$d^2$ spline, 0 `rsqrtf`, warp-uniform `if (W.l0quad)` in TC forward for zero template bloat, `STACK:0` on all production kernels, `0.477–0.877 meV/A` FP32 parity, 8/8 sanitizer clean).
+  - **Dev-speed (`7d5528c`)**: Split `LOUPT_WS` into 7 parallel cached `.cu` units (`loupt_ws_part.cu` + `WsLaunchCtx`), cutting clean `build.sh ws` on `leto` from **`249 s -> 52 s` (`4.8x` faster)** and incremental `loupt.cu` rebuilds to **`30 s` (`8.3x` faster)** with zero warnings and identical bit-for-bit parity.
+  - **Trainer Architecture #5 (`2c945f6`)**: Implemented SpeedForce-inspired Query–Key Layer-2 edge gate (`--qk-dim Dk`) on `B2-R` (`Wq/Wk/bq/bk`), passed 5/5 float64 `--gradcheck`s (`worst rel 6.86e-7..6.24e-6`), deployed to workstations, queued `s16n01..06`.
+
+- **Modal `round ws15` verified timings** (320K SrTiO3 & 331,776 Water; 2 opposite-order passes; **B200 `sixth` `\$0.70` metered, `<= 0.12%` drift**; **A100-SXM4-40GB `second` `\$0.40` metered, `<= 0.31%` drift**):
+
+  | model | architecture | valid / test F (meV/A) | B200 (ns) | A100-SXM4-40GB (ns) | dev B200 / A100 (meV/A) |
+  | --- | --- | ---: | ---: | ---: | ---: |
+  | `s14n13_r2` | SrTiO3 `2L L=1 nol0 3.6/3.4 H2=16 Cv=1 TL` (**NEW FASTEST `<40`!**) | **37.43 / 29.44** | **0.920** | **1.997** | 1.19 / 1.13 |
+  | `s10n05_r2` | SrTiO3 `2L L=1 nol0 3.6/3.2 H2=16` (anchor) | **35.32 / 27.67** | **0.937** | **2.013** | 1.22 / 1.16 |
+  | `s14n09_r2` | SrTiO3 `2L L=1 nol0 3.6/3.4 H2=16 Cv=2 TL` | 36.00 / 28.11 | 0.946 | 2.070 | 0.96 / 1.00 |
+  | `s10n08_r2` | SrTiO3 `2L L=1 diet+dir r0=4.5 H2=16` (anchor) | **18.86 / 14.42** | **1.533** | **3.402** | 1.64 / 1.62 |
+  | `s14n10_r2` | SrTiO3 `2L L=1 diet+dir 3.6/3.4 r0=4.5 H2=16 TL` | 18.69 / 14.34 | 1.612 | 3.582 | 1.45 / 1.43 |
+  | `s15n27_r2` | SrTiO3 `NO-L0 L=1 rc3.6 B2-R rc2=4.5 q2d1 + sep tail` | 27.61 / 21.84 | 1.757 | 3.830 | 1.20 / 1.20 |
+  | `s15n14_r2` | SrTiO3 `2L L=1 diet+dir+quad 3.6/3.4 r0=4.5 TL` (**L=1 `<15`!**) | **14.40 / 10.60** | **2.137** | **4.922** | 1.43 / 1.37 |
+  | `s14n12_r2` | SrTiO3 `2L L=2 full+dir 3.5/3.3 r0=4.0 Cv=1 TL` (**NEW PARETO!**) | **10.44 / 7.39** | **2.140** | **5.006** | 1.54 / 1.04 |
+  | `s14n11_r2` | SrTiO3 `2L L=2 full+dir 3.5/3.3 r0=4.0 Cv=2 TL` (**NEW PARETO!**) | **10.23 / 7.22** | **2.167** | **5.061** | 1.62 / 0.97 |
+  | `s12b10_r2` | SrTiO3 `2L L=2 full+dir 3.5/3.3 r0=4.0` (anchor) | **9.76 / 6.88** | **2.224** | **5.190** | 1.56 / 1.00 |
+  | `s15n26_r2` | SrTiO3 `NO-L0 L=2 rc3.6 B2-R rc2=5.5 q2d1` | 13.47 / 10.01 | 2.520 | 5.811 | 1.74 / 1.71 |
+  | `s15n21_r2` | SrTiO3 `NO-L0 L=1 rc3.6 B2-R rc2=5.5 q4d2` | 18.03 / 13.48 | 2.592 | 5.586 | 0.78 / 0.78 |
+  | `s15n16_r2` | SrTiO3 `2L L=2 full+dir+quad 3.5/3.3 r0=4.0 TL` | **9.38 / 6.57** | 2.685 | 6.211 | 1.66 / 0.84 |
+  | `s15n11_r2` | SrTiO3 `NO-L0 L=2 rc3.6 B2-R rc2=5.5 q4d2` | 11.05 / 8.04 | 3.208 | 7.176 | 1.23 / 1.23 |
+  | `s12b06_w` | Water `1L NO-L0 rc4.2 B2-P q2d1 + FUSE_TAIL` (anchor) | **33.26 / 33.33** | **2.008** | **4.303** | 3.68 / 3.68 |
+  | `s15n25_w` | Water `NO-L0 rc3.3 B2-R q2d1 H2=16` (`dg2` / `dg1`) | **31.48 / 31.61** | **2.697** / 2.582 | **6.108** / 6.060 | 6.25 (`3.35` h0) / 8.46 |
+  | `s15n02_w` | Water `NO-L0 rc3.6 B2-R q2d1 H2=16` | 31.87 / 31.94 | 2.835 | 6.366 | 5.44 / 5.43 |
+  | `s15n01_w` | Water `NO-L0 rc4.2 B2-R q2d1 H2=16` | **31.16 / 31.21** | **3.127** | **6.944** | 4.71 / 4.72 |
+  | `s10n02_w` | Water `1L rc3.8+dir B2-P q2d1` (anchor) | **29.62 / 29.65** | **3.260** | **7.535** | 2.73 / 2.73 |
+
+- **Key takeaways & V16 roadmap**:
+  1. **`A3 TL_ONLY + Cv=1` delivers verified Pareto wins across the SrTiO3 board**: `s14n13_r2` (`37.43 @ 0.920 ns` B200, NEW fastest in-bar), `s14n12_r2` (`10.44 / 7.39 @ 2.140 ns` B200 / `5.006 ns` A100-40GB, `-0.184 ns` faster than `s12b10` on the same GPU!), and `s14n11_r2` (`10.23 / 7.22 @ 2.167 ns` B200 / `5.061 ns` A100-40GB).
+  2. **`B2-R` v1 profiling pinpoints a massive `~0.55 ns` B200 / `~1.1 ns` A100 speedup**: On Water `s15n25_w` (`31.48 meV/A`, ZERO L0, `rc1=3.3`), L1 takes ONLY **`0.977 ns` B200 / `2.19 ns` A100**, while `b2r_fwd` (`1.011 / 2.17 ns`) is `1.50x` slower than `b2p` (`0.673 / 1.45 ns`) and even slower than `b2r_bwd` (`0.759 / 1.77 ns`) despite doing zero derivatives or forces! Root cause: the `H=32, H2=16` MLP epilogue forces `5 blk/SM` and heavy smem/register pressure inside the 68-edge loop, plus `send_q + send_vz` does 2 random neighbor fetches vs `b2p16`'s single `uint4`. Splitting the `0.04 ns` per-atom MLP out + single-`uint4` `b2r16` gather targets **`s15n25_w` `31.48 @ ~2.1 ns` B200 / `~4.8 ns` A100** (and fixing `HFMA2=0` cuts `s15n25_w` `dg=2` parity `6.25 -> 3.35 meV/A`!).
+  3. **`--l0-vec 1` (`A1 Form (b)`) beats `--l0-quad 1` on BOTH accuracy AND engine cost**: `--l0-quad 1` added `+0.37 ns` B200 / `+0.86–0.94 ns` A100 in `k0b` (`s15n16_r2` `9.38 @ 2.685`), whereas **`--l0-vec 1`** (`s15n17_r2`: **`8.42 / 5.76 meV/A`** at `3.5/3.3/4.0`; `s15n20_r2`: **pure 1L `L=1` `25.78 / 20.28 meV/A`**; `s15n19_r2`: **pure 1L `L=2` `18.21 / 14.27 meV/A`**; `s15n05_w`: **`31.80` Water**) reuses existing `k0`/`k0b` (`0.256 ns`, ZERO quad `k0b` tax!) and commutes CG recoupling inside the short `e1` edge sum (only 48 halfs/atom for `L=2`, 16 halfs for `L=1`)!
+  4. Verified V15 Pareto figure: [pareto_3dec_m.png](file:///d:/Margraf/LoupMD-fasttiers/plans/figs/pareto_3dec_m.png).
