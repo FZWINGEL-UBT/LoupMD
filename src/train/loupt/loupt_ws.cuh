@@ -3013,17 +3013,19 @@ __global__ void __launch_bounds__(128, (C == 8 && TWO_L && C0 == 0) ? 5 : ((C ==
 #pragma unroll
             for (int c = 0; c < C; ++c) feat[c] = fmaf(g, sC0[row * C + c], feat[c]);
         }
-        if (W.l0vec) {
-            const int n_ch = (int)W.l0vec_n + (int)W.l0s2_n;
-            for (int ch = 0; ch < n_ch; ++ch) {
-                const float4 gv0 = __ldg(W.Gvx + (size_t)ch * 4 * Np + i);
-                const float gva[4] = {gv0.x, gv0.y, gv0.z, gv0.w};
-                const float* cv0 = W.C1v_0 + ((size_t)ch * W.S + zt) * 4 * C;
+        if constexpr (!HAS_DIR) {
+            if (W.l0vec) {
+                const int n_ch = (!TWO_L && B2P_CM == 0) ? ((int)W.l0vec_n + (int)W.l0s2_n) : 1;
+                for (int ch = 0; ch < n_ch; ++ch) {
+                    const float4 gv0 = __ldg(W.Gvx + (size_t)ch * 4 * Np + i);
+                    const float gva[4] = {gv0.x, gv0.y, gv0.z, gv0.w};
+                    const float* cv0 = W.C1v_0 + ((size_t)ch * W.S + zt) * 4 * C;
 #pragma unroll
-                for (int n = 0; n < 4; ++n) {
-                    const float g = gva[n];
+                    for (int n = 0; n < 4; ++n) {
+                        const float g = gva[n];
 #pragma unroll
-                    for (int c = 0; c < C; ++c) feat[c] = fmaf(g, __ldg(cv0 + n * C + c), feat[c]);
+                        for (int c = 0; c < C; ++c) feat[c] = fmaf(g, __ldg(cv0 + n * C + c), feat[c]);
+                    }
                 }
             }
         }
@@ -3073,27 +3075,29 @@ __global__ void __launch_bounds__(128, (C == 8 && TWO_L && C0 == 0) ? 5 : ((C ==
                     vrm1 = fmaf(g, sC1V[row * 4 + 3], vrm1);
                 }
             }
-            if (W.l0vec) {
-                const int n_ch = (int)W.l0vec_n + (int)W.l0s2_n;
-                for (int ch = 0; ch < n_ch; ++ch) {
-                    const float4 gvm = __ldg(W.Gvx + (size_t)(ch * 4 + 1 + m) * Np + i);
-                    const float gva[4] = {gvm.x, gvm.y, gvm.z, gvm.w};
-                    const float* cv1 = W.C1vF_1 + ((size_t)ch * W.S + zt) * 4 * (2 * K2);
-                    const float* cvv = (TWO_L && ch == 0) ? (W.C1vV + (size_t)zt * 4 * 4) : nullptr;
+            if constexpr (!HAS_DIR) {
+                if (W.l0vec) {
+                    const int n_ch = (!TWO_L && B2P_CM == 0) ? ((int)W.l0vec_n + (int)W.l0s2_n) : 1;
+                    for (int ch = 0; ch < n_ch; ++ch) {
+                        const float4 gvm = __ldg(W.Gvx + (size_t)(ch * 4 + 1 + m) * Np + i);
+                        const float gva[4] = {gvm.x, gvm.y, gvm.z, gvm.w};
+                        const float* cv1 = W.C1vF_1 + ((size_t)ch * W.S + zt) * 4 * (2 * K2);
+                        const float* cvv = (TWO_L && ch == 0) ? (W.C1vV + (size_t)zt * 4 * 4) : nullptr;
 #pragma unroll
-                    for (int n = 0; n < 4; ++n) {
-                        const float g = gva[n];
+                        for (int n = 0; n < 4; ++n) {
+                            const float g = gva[n];
 #pragma unroll
-                        for (int c = 0; c < K2; ++c) {
-                            P[c] = fmaf(g, __ldg(cv1 + n * 2 * K2 + c), P[c]);
-                            Q[c] = fmaf(g, __ldg(cv1 + n * 2 * K2 + K2 + c), Q[c]);
-                        }
-                        if constexpr (TWO_L) {
-                            if (cvv) {
-                                vsm0 = fmaf(g, __ldg(cvv + n * 4 + 0), vsm0);
-                                vsm1 = fmaf(g, __ldg(cvv + n * 4 + 1), vsm1);
-                                vrm0 = fmaf(g, __ldg(cvv + n * 4 + 2), vrm0);
-                                vrm1 = fmaf(g, __ldg(cvv + n * 4 + 3), vrm1);
+                            for (int c = 0; c < K2; ++c) {
+                                P[c] = fmaf(g, __ldg(cv1 + n * 2 * K2 + c), P[c]);
+                                Q[c] = fmaf(g, __ldg(cv1 + n * 2 * K2 + K2 + c), Q[c]);
+                            }
+                            if constexpr (TWO_L) {
+                                if (cvv) {
+                                    vsm0 = fmaf(g, __ldg(cvv + n * 4 + 0), vsm0);
+                                    vsm1 = fmaf(g, __ldg(cvv + n * 4 + 1), vsm1);
+                                    vrm0 = fmaf(g, __ldg(cvv + n * 4 + 2), vrm0);
+                                    vrm1 = fmaf(g, __ldg(cvv + n * 4 + 3), vrm1);
+                                }
                             }
                         }
                     }
@@ -3213,7 +3217,7 @@ __global__ void __launch_bounds__(128, (C == 8 && TWO_L && C0 == 0) ? 5 : ((C ==
             if (fc < SP) store_dg((size_t)fc * Np + i, dG_sp_f32, dG_sp_16);
             else         store_dg((size_t)i * C0 + (fc - SP), dG_c0_f32, dG_c0_16);
         }
-        if constexpr (C0 == 1) {
+        if constexpr (C0 == 1 && !HAS_DIR) {
             if (W.l0vec) {
                 const int n_ch = (int)W.l0vec_n + (int)W.l0s2_n;
                 for (int ch = 0; ch < n_ch; ++ch) {

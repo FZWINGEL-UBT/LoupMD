@@ -285,9 +285,10 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
 #pragma unroll
                 for (int e = 0; e < 4; ++e) feat[nt][e] = (PREC >= 2) ? fmaf(dx[e], 1.0f / 2048.0f, d[e]) : d[e];
             }
-            if constexpr (C0 == 1) {
+            if constexpr (C0 == 1 && !HAS_DIR) {
                 if (W.l0vec) {
-                    const int n_ch = (int)W.l0vec_n + (int)W.l0s2_n;
+                    constexpr bool MULTI_V = (!TWO_L && B2P_CM == 0);
+                    const int n_ch = MULTI_V ? ((int)W.l0vec_n + (int)W.l0s2_n) : 1;
                     for (int ch = 0; ch < n_ch; ++ch) {
                         const size_t g_off = (size_t)ch * 12 * Np;
                         const float4 g0_g  = ok_g  ? __ldg(W.Gvx + g_off + ig)  : make_float4(0,0,0,0);
@@ -328,9 +329,11 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                 for (int e = 0; e < 4; ++e) pq[nt][e] = (PREC >= 2) ? fmaf(dx[e], 1.0f / 2048.0f, d[e]) : d[e];
             }
             float ga_v[8], ga8_v[8];
-            if constexpr (C0 == 1) {
+            if constexpr (C0 == 1 && !HAS_DIR) {
                 if (W.l0vec) {
-                    for (int v = 0; v < (int)W.l0vec_n; ++v) {
+                    constexpr bool MULTI_V = (!TWO_L && B2P_CM == 0);
+                    const int nv = MULTI_V ? (int)W.l0vec_n : 1;
+                    for (int v = 0; v < nv; ++v) {
                         const size_t gv_base = (size_t)v * 12 * Np;
                         const float4 g10_g  = ok_g  ? __ldg(W.Gvx + gv_base + (size_t)(1 + m) * Np + ig)  : make_float4(0,0,0,0);
                         const float4 g10_g8 = ok_g8 ? __ldg(W.Gvx + gv_base + (size_t)(1 + m) * Np + ig8) : make_float4(0,0,0,0);
@@ -338,7 +341,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                         const float4 g11_g8 = ok_g8 ? __ldg(W.Gvx + gv_base + (size_t)(4 + m) * Np + ig8) : make_float4(0,0,0,0);
                         float tv[8]  = {g10_g.x,  g10_g.y,  g10_g.z,  g10_g.w,  g11_g.x,  g11_g.y,  g11_g.z,  g11_g.w};
                         float tv8[8] = {g10_g8.x, g10_g8.y, g10_g8.z, g10_g8.w, g11_g8.x, g11_g8.y, g11_g8.z, g11_g8.w};
-                        if (v == 0) {
+                        if constexpr (!MULTI_V) {
 #pragma unroll
                             for (int r = 0; r < 8; ++r) { ga_v[r] = tv[r]; ga8_v[r] = tv8[r]; }
                         }
@@ -356,23 +359,25 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                             }
                         }
                     }
-                    if (W.l0s2_n) {
-                        const size_t gs_base = (size_t)W.l0vec_n * 12 * Np;
-                        const float4 gs_g  = ok_g  ? __ldg(W.Gvx + gs_base + (size_t)(1 + m) * Np + ig)  : make_float4(0,0,0,0);
-                        const float4 gs_g8 = ok_g8 ? __ldg(W.Gvx + gs_base + (size_t)(1 + m) * Np + ig8) : make_float4(0,0,0,0);
-                        const float ga[4]  = {gs_g.x,  gs_g.y,  gs_g.z,  gs_g.w};
-                        const float ga8[4] = {gs_g8.x, gs_g8.y, gs_g8.z, gs_g8.w};
-                        const float* cs1 = W.C1vF_1 + ((size_t)W.l0vec_n * W.S * 8 + (size_t)zt * 4) * NP1;
+                    if constexpr (MULTI_V) {
+                        if (W.l0s2_n) {
+                            const size_t gs_base = (size_t)W.l0vec_n * 12 * Np;
+                            const float4 gs_g  = ok_g  ? __ldg(W.Gvx + gs_base + (size_t)(1 + m) * Np + ig)  : make_float4(0,0,0,0);
+                            const float4 gs_g8 = ok_g8 ? __ldg(W.Gvx + gs_base + (size_t)(1 + m) * Np + ig8) : make_float4(0,0,0,0);
+                            const float ga[4]  = {gs_g.x,  gs_g.y,  gs_g.z,  gs_g.w};
+                            const float ga8[4] = {gs_g8.x, gs_g8.y, gs_g8.z, gs_g8.w};
+                            const float* cs1 = W.C1vF_1 + ((size_t)W.l0vec_n * W.S * 8 + (size_t)zt * 4) * NP1;
 #pragma unroll
-                        for (int nt = 0; nt < NPT; ++nt) {
-                            const int c0 = 8 * nt + 2 * t, c1 = c0 + 1;
+                            for (int nt = 0; nt < NPT; ++nt) {
+                                const int c0 = 8 * nt + 2 * t, c1 = c0 + 1;
 #pragma unroll
-                            for (int n = 0; n < 4; ++n) {
-                                const float w0 = __ldg(cs1 + n * NP1 + c0), w1 = __ldg(cs1 + n * NP1 + c1);
-                                pq[nt][0] = fmaf(ga[n],  w0, pq[nt][0]);
-                                pq[nt][1] = fmaf(ga[n],  w1, pq[nt][1]);
-                                pq[nt][2] = fmaf(ga8[n], w0, pq[nt][2]);
-                                pq[nt][3] = fmaf(ga8[n], w1, pq[nt][3]);
+                                for (int n = 0; n < 4; ++n) {
+                                    const float w0 = __ldg(cs1 + n * NP1 + c0), w1 = __ldg(cs1 + n * NP1 + c1);
+                                    pq[nt][0] = fmaf(ga[n],  w0, pq[nt][0]);
+                                    pq[nt][1] = fmaf(ga[n],  w1, pq[nt][1]);
+                                    pq[nt][2] = fmaf(ga8[n], w0, pq[nt][2]);
+                                    pq[nt][3] = fmaf(ga8[n], w1, pq[nt][3]);
+                                }
                             }
                         }
                     }
@@ -384,7 +389,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                 float v[4];
 #pragma unroll
                 for (int e = 0; e < 4; ++e) v[e] = (PREC >= 2) ? fmaf(dx[e], 1.0f / 2048.0f, d[e]) : d[e];
-                if constexpr (C0 == 1) {
+                if constexpr (C0 == 1 && !HAS_DIR) {
                     if (W.l0vec && t < 2) {
                         const float* cvv = W.C1vV + (size_t)zt * 8 * 4;
 #pragma unroll
@@ -402,7 +407,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                 ws_mma_w<PREC>(d, dx, ah, al, ws_ldw<PREC>(W.tc_C1V, (size_t)zt * 32 + lane));
                 vs_m[m][0] = (PREC >= 2) ? fmaf(dx[0], 1.0f / 2048.0f, d[0]) : d[0];
                 vs_m[m][1] = (PREC >= 2) ? fmaf(dx[2], 1.0f / 2048.0f, d[2]) : d[2];
-                if constexpr (C0 == 1) {
+                if constexpr (C0 == 1 && !HAS_DIR) {
                     if (W.l0vec && t == 0) {
                         const float* cvv = W.C1vV + (size_t)zt * 8 * 4;
 #pragma unroll
@@ -467,11 +472,12 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
 #pragma unroll
                 for (int e = 0; e < 4; ++e) pq[nt][e] = (PREC >= 2) ? fmaf(dx[e], 1.0f / 2048.0f, d[e]) : d[e];
             }
-            if constexpr (C0 == 1) {
+            if constexpr (C0 == 1 && !HAS_DIR) {
                 if (W.l0vec) {
-                    const int n_ch = (int)W.l0vec_n + (int)W.l0s2_n;
+                    constexpr bool MULTI_V = (!TWO_L && B2P_CM == 0);
+                    const int n_ch = MULTI_V ? ((int)W.l0vec_n + (int)W.l0s2_n) : 1;
                     for (int ch = 0; ch < n_ch; ++ch) {
-                        const int sl2 = (ch < (int)W.l0vec_n) ? (7 + m) : (4 + m);
+                        const int sl2 = (!MULTI_V || ch < (int)W.l0vec_n) ? (7 + m) : (4 + m);
                         const size_t g_off = (size_t)ch * 12 * Np + (size_t)sl2 * Np;
                         const float4 g2_g  = ok_g  ? __ldg(W.Gvx + g_off + ig)  : make_float4(0,0,0,0);
                         const float4 g2_g8 = ok_g8 ? __ldg(W.Gvx + g_off + ig8) : make_float4(0,0,0,0);
@@ -838,7 +844,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                     }
                 }
                 store_dg(0, d0, d1v);
-                if constexpr (C0 == 1) {
+                if constexpr (C0 == 1 && !HAS_DIR) {
                     if (W.l0vec) {
                         const int n_ch = (int)W.l0vec_n + (int)W.l0s2_n;
                         for (int ch = 0; ch < n_ch; ++ch) {
@@ -991,7 +997,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                     ws_frag<PREC>(p3, q3, ah, al);
                     ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 2) * 32 + lane));
                     if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 3) * 32 + lane));
-                    if constexpr (C0 == 1) {
+                    if constexpr (C0 == 1 && !HAS_DIR) {
                         if (W.l0vec) {
                             const int c0 = 2 * t, c1 = c0 + 1;
                             for (int v = 0; v < (int)W.l0vec_n; ++v) {
@@ -1041,7 +1047,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                     ws_frag<PREC>(dpq0, pq1, ah, al);
                     ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 2 + 0) * 32 + lane));
                     if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 2 + 1) * 32 + lane));
-                    if constexpr (C0 == 1) {
+                    if constexpr (C0 == 1 && !HAS_DIR) {
                         if (W.l0vec) {
                             const int c0 = 2 * t, c1 = c0 + 1;
                             for (int v = 0; v < (int)W.l0vec_n; ++v) {
@@ -1101,7 +1107,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                     ws_frag<PREC>(r3, a3, ah, al);
                     ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 2) * 32 + lane));
                     if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 3) * 32 + lane));
-                    if constexpr (C0 == 1) {
+                    if constexpr (C0 == 1 && !HAS_DIR) {
                         if (W.l0vec) {
                             const int n_ch = (int)W.l0vec_n + (int)W.l0s2_n;
                             const int c0 = 2 * t, c1 = c0 + 1;
@@ -1133,7 +1139,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                     ws_frag<PREC>(dpq0, pq1, ah, al);
                     ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 2 + 0) * 32 + lane));
                     if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 2 + 1) * 32 + lane));
-                    if constexpr (C0 == 1) {
+                    if constexpr (C0 == 1 && !HAS_DIR) {
                         if (W.l0vec) {
                             const int n_ch = (int)W.l0vec_n + (int)W.l0s2_n;
                             const int c0 = 2 * t, c1 = c0 + 1;

@@ -842,3 +842,45 @@ Measured on workstation cluster (`leto`, `leeloo`, `murphy`, `trillian`, `corali
   2. Test splitting `LOUPT_WS` L1 edge gather from per-atom TC `G·C1 + nu2/K3 + MLP` if register pressure (`~120 regs`) limits occupancy on B200/A100.
   3. 4-wide `r²` (or rational-warp) radial spline table for `phi_0..3(r) * env(r)` (especially Water `warp=2.0` where `rsqrtf` + warp + Chebyshev + envelope runs every edge).
   4. Shape-specialized compilation (already supported via template specialization / NVRTC in `libloupmd`).
+
+## Executed & Verified Results — Rounds `ws17` / `ws18` / `ws19` (4 Dec 2026)
+
+1. **Whole-MD Engine (`LOUPT_WS` V17 → V18 → V19, `0ce2818`, `fadc117`) — 100% Measured on B200 & Explicit `A100-SXM4-80GB`** (300-step FP64 NVE, `|dE| <= 0.013 meV/at`, 2 opposite-order passes `<= 0.38%` drift; figure: `plans/figs/pareto_3dec_n.png`):
+   - **V18-MD + V18-K1 wins** (3-tier neighbor lists, unified `share_l1_a3`, CSR-sourced L1 inner filter, bin-sorted `p_atom`, `PACK40` B2-R `q4d2`, Water `l1rtab_f`, A100 `fuse_dg=0` default for `b2v_tl`):
+     - **SrTiO3 B200 (320K atoms, 600K NVE, skin `2.0/0.45/0.25`)**:
+       - `s14n13_r2` (`37.43 meV/Å`, 2L `L=1` B2-V TL): **`0.913 ns` exact / `1.237 ns` whole-MD** (`1.84×` faster whole-MD than V16; `0` outer / `0` L2 rebuilds; `integ 0.041`, `reb 0.157`).
+       - `s14n12_r2` (`10.44 meV/Å`, 2L `L=2` B2-V TL `3.5/3.3 r0=4.0`): **`2.393 ns` exact / `2.807 ns` whole-MD** (`-0.254 ns` vs V17; `ws19`: `2.460 / 2.879` before `!HAS_DIR` register fix `167 -> 147` regs).
+       - `s17n05_r2` (`17.64`, 1L `L=1` C=16 linear `spn1+vec1+quad`): `2.381` exact / **`3.107 ns` whole-MD** (beats 2L B2-R `s15n21` `18.03 @ 3.137`).
+       - `s17n15_r2` (`13.49`, 2L `L=2` NO-L0 B2-R DIET): `2.707` exact / **`3.495 ns` whole-MD** (`-0.238 ns` vs V17).
+       - `s16n07_r2` (`9.90`, 2L `L=2` B2-V TL `l0vec1`): `3.511` exact / **`4.191 ns` whole-MD** (`-0.384 ns` vs V17).
+     - **SrTiO3 Explicit Same-SKU `A100-SXM4-80GB` (`ws19` vs `ws17` same-SKU)**:
+       - `s14n13_r2`: **`2.029 ns` exact / `2.653 ns` whole-MD** (**`-0.529 ns`** vs V17 `3.182`!).
+       - `s14n12_r2`: **`5.336 ns` exact / `6.245 ns` whole-MD** (**`-0.578 ns`** vs V17 `6.823`!).
+       - `s16n07_r2`: **`7.906 ns` exact / `9.331 ns` whole-MD** (**`-0.792 ns`** vs V17 `10.123`!).
+     - **Water B200 & `A100-SXM4-80GB` (331,776 atoms, 300K NVE, skin `2.5/0.8/0.35`, `< 34.0 meV/Å` bar)**:
+       - `s12b06w` (`33.26`, 1L B2-P `rc4.2`): **`2.126` / `3.621 ns` whole-MD B200** | **`4.628` / `7.520 ns` whole-MD A100-80GB** (`reb_amort = 0.995 ns` B200, `13/43/57` rebuilds).
+       - `s16n18w` (`31.90`, 2L B2-R DIET `rc2=4.8`): **`2.831` / `4.577 ns` whole-MD B200** | **`6.106` / `9.784 ns` whole-MD A100-80GB** (`-0.512 ns` vs V17).
+       - `s15n08w` (`27.36`, 2L B2-R `C=16 rc1=3.6`): **`3.520` / `5.364 ns` whole-MD B200** | **`7.542` / `11.285 ns` whole-MD A100-80GB** (`-0.326 ns` vs V17).
+
+2. **A10 ("Layer 0+" Sweep A + Sweep B, Pure 1-Layer, ZERO Layer 2) — COMPLETE VERDICT (`s18n`/`s19n` + `ws19`)**:
+   - **Accuracy thesis CONFIRMED (world records with ZERO Layer 2!)**:
+     - **SrTiO3**: `s18n07` (`1L L=2 C=16 r0=5.5 r0b=4.0 rc1=3.6 nodip c2_v2`) = **`6.92 / 4.90 meV/Å`** (world record!); `s19n12` (`r0b=rc1=3.6 c2_v2`) = **`7.07 / 4.95`**; `s19n11` (`DIET c2_v2`, 4.5k params) = **`8.50 / 6.14`**; `s19n03` (`C=16 c1_v1`) = **`9.34 / 6.63`**; `s18n18` (`DIET c1_v1`) = **`11.00 / 7.90`**; `s18n19` (`DIET rc1=3.3`) = **`11.92 / 8.75`**; `s19n04` (`DIET r0=4.5 rc1=3.3`) = **`14.10 / 10.35`**; `s19n02` (`L=1 C=16`) = **`18.00 / 13.58`**; `s19n01` (`L=1 DIET`) = **`19.75 / 14.91`**; `s19n05` (`L=1 DIET r0=4.0 rc1=3.3`) = **`29.39 / 22.68`**.
+     - **Water**: `s19n14w` (`1L L=2 C=16 r0=5.5 r0b=rc1=3.6 nodip c2_v2`, ZERO Layer 2!) = **`30.71 / 31.05 meV/Å` (`close 74.47`)** (beats both 2L B2-R `s16n18w` `31.90` and `s16n16w` `31.27`!); `s19n13w` (`r0b=3.6 rc1=3.3`) = `32.76`; `s19n09w` (`r0b=rc1=3.3`) = `33.39`.
+   - **Real-GPU speed verdict (B200 & A100-80GB `ws19`) — Layer 2 (`B2-V TL` / `B2-R`) wins by `1.8–2.4×` at equal accuracy**:
+     - Verified zero-atomic V19-A/B (`DG=0` `0.066–0.280 meV/Å`, 11/11 `compute-sanitizer` memcheck+racecheck clean, 0 spills on `sm_100`).
+     - Measured B200 exact / whole-MD: `s19n05` (`29.39`) `1.763 / 2.289` (`4.923` A100-80G), `s19n01` (`19.75`) `2.635 / 3.536`, `s19n04` (`14.10`) `3.704 / 4.497`, `s18n18` (`11.00`) `4.264 / 5.211`, `s19n03` (`9.34`) `4.466 / 5.448`, `s19n11` (`8.50`) `6.412 / 7.492`, `s19n12` (`7.07`) `6.793 / 7.873`, `s18n07` (`6.92`) `7.210 / 8.750`; Water `s19n09w` (`33.39`) `7.140 / 9.829`, `s19n14w` (`30.71`) `8.315 / 11.069` (vs 2L `s14n12` `10.44 @ 2.39 / 2.81` and Water 2L `s15n08w` `27.36 @ 3.52 / 5.36`).
+     - **Root causes quantified**: (1) `r0=5.5` Sweep A+B (`56–68` pairs/at, `74–103` w/ skin) costs `1.61–1.74 ns` (`k0+k0b`) vs `1.23 ns` total (`k0+a3+k0b`) for `s14n12`'s `r0=4.0 + rc2=3.3` B2-V TL; (2) `--l0-vec 1/2` CG channels inject 12–24 scalar SIMT `Gvx` slots into Layer 1 (`l1f+l1b` jumps `1.34 -> 2.90 ns` for `c1_v1`, `5.14 ns` for `c2_v2`, and `6.61 ns` on Water vs `0.96 ns` for `s15n08w`); (3) skin amplification hits `r0=5.5` + wide L1 much harder (`+0.52..+1.71 ns` skin tax vs `+0.13 ns` on `s14n12`).
+     - **Takeaway**: Pure-1L Sweep B pushes the **ultra-accuracy `< 7.1 meV/Å` tip** (`s19n12` `7.07`, `s18n07` `6.92`), while **compact 2L (`B2-V TL` on STO, `NO-L0 B2-R` on Water)** remains the undisputed **whole-MD speed-accuracy Pareto winner**!
+
+3. **High-T `train_melt.xyz` Stability Validation (`600 K → 3000 K` Langevin ramp, `5 × 4 ps = 20,000 steps`, 320 atoms)**:
+   - `train.xyz` baselines: `s14n13_old` **2/5 blown** (`2760 K, 2880 K`, `rmin 0.029 Å`), `s18n18_sb` **3/5 blown** (`2340–2940 K`, `rmin 0.056 Å`).
+   - `train_melt.xyz` models: `s18n13_melt` (`45.66 / 36.64`) **0/5 blown** (`rmin 1.486 Å`, `max |F| 16.46 eV/Å`), `s19n06_melt` (1L Sweep B DIET, **`14.75 / 11.62 meV/Å`**) **0/5 blown** (`rmin 1.483 Å`, `max |F| 16.93 eV/Å`), `s18n14_melt` (2L B2-R DIET, `17.21 / 13.92`) **0/5 blown** (`rmin 1.504 Å`, `max |F| 15.22 eV/Å`) — **15/15 blocks survived up to 3000 K!**
+
+4. **SpeedForce QK Edge Gate (`--edge-gate qk`, `s18n08..12`)**:
+   - **DROPPED**: On `s15n21` (`18.03` baseline), QK gates (`d_k=4`, symmetric/asymmetric/L2) scored `22.74–35.19 meV/Å` — strictly worse accuracy than ungated `B2-R` with extra edge work.
+
+5. **Next Highest-ROI Whole-MD Levers (Directly From `ws19` Anatomy)**:
+   - **Water rebuilds (`0.93–1.00 ns` = 28% of `s12b06w` whole-MD!)**: optimize outer/inner bin rebuilds + test wider Water `skin_l1` / fused leapfrog integration (`-0.04 ns`) + skip-check amortizing `Sync`.
+   - **SrTiO3 `< 1.0 ns` whole-MD (`s14n13_r2` is at `1.237 ns` whole-MD / `0.913 ns` exact)**: needs `-0.24 ns` across `a3` (`0.554 ns`), `l1f+l1b` (`0.416 ns`), and `integ+reb+sync` (`0.273 ns` -> fused leapfrog inside `l1b` + inner-rebuild reduction + `L1` split/TC census).
+   - **Fast `< 10 meV/Å` STO whole-MD**: benchmark existing fast 2L `B2-V TL` champions (`s12b11` `9.21`, `s12b12` `8.16`, `s12b09` `7.44` — currently force-only `2.29–2.88 ns` B200 -> likely `~2.7–3.3 ns` whole-MD!) on whole-MD + train `train_melt.xyz` versions of `s14n12` & `s12b12` for rock-solid 3000K high-T accuracy!
+
