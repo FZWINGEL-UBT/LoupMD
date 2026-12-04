@@ -278,7 +278,7 @@ inline double rc_pair_max(double rc) {
 inline EdgeList build_edges(const Frame& f, double rc_model) {
     const bool pairs = !rc_pair_table().empty();
     const double rc = rc_pair_max(rc_model);  // search radius
-    struct E { int i, j, s0, s1, s2; double v[3]; };
+    struct E { int i, j, s0, s1, s2; double r2, v[3]; };
     std::vector<E> es;
     const int n = f.n;
     double inv[9];
@@ -326,14 +326,16 @@ inline EdgeList build_edges(const Frame& f, double rc_model) {
                         for (int k = 0; k < 3; ++k)
                             v[k] = f.pos[3 * i + k] - f.pos[3 * j + k] - (t0 * f.cell[k] + t1 * f.cell[3 + k] + t2 * f.cell[6 + k]);
                         const double r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-                        double rab2 = rc2;
-                        if (pairs) { const double rab = rc_pair(f.Z[i], f.Z[j], rc_model); rab2 = rab * rab; }
-                        if (r2 < rab2 && r2 > 1e-12) es.push_back(E{i, j, t0, t1, t2, {v[0], v[1], v[2]}});
+                        double rab2 = rc2, sc_e = 1.0;
+                        if (pairs) { const double rab = rc_pair(f.Z[i], f.Z[j], rc_model); rab2 = rab * rab; sc_e = rc_model / rab; }
+                        if (r2 < rab2 && r2 > 1e-12) es.push_back(E{i, j, t0, t1, t2, r2 * sc_e * sc_e, {v[0], v[1], v[2]}});
                     }
         }
     }
+    // Sort each receiver's row by ascending effective distance^2 so layer kernels can trim to r < rc_layer in O(log deg).
     std::sort(es.begin(), es.end(), [](const E& a, const E& b) {
         if (a.i != b.i) return a.i < b.i;
+        if (a.r2 != b.r2) return a.r2 < b.r2;
         if (a.j != b.j) return a.j < b.j;
         if (a.s0 != b.s0) return a.s0 < b.s0;
         if (a.s1 != b.s1) return a.s1 < b.s1;
@@ -352,17 +354,30 @@ inline EdgeList build_edges(const Frame& f, double rc_model) {
         L.sc.resize(ne);
         for (size_t e = 0; e < ne; ++e) L.sc[e] = rc_model / rc_pair(f.Z[es[e].i], f.Z[es[e].j], rc_model);
     }
+    std::vector<int> by_key(ne);
+    for (size_t e = 0; e < ne; ++e) by_key[e] = (int)e;
+    auto key_less = [&](int a, int b) {
+        if (es[a].j != es[b].j) return es[a].j < es[b].j;
+        if (es[a].s0 != es[b].s0) return es[a].s0 < es[b].s0;
+        if (es[a].s1 != es[b].s1) return es[a].s1 < es[b].s1;
+        return es[a].s2 < es[b].s2;
+    };
+    for (int a = 0; a < n; ++a)
+        std::sort(by_key.begin() + L.row[a], by_key.begin() + L.row[a + 1], key_less);
     for (size_t e = 0; e < ne; ++e) {
-        const E key{es[e].j, es[e].i, -es[e].s0, -es[e].s1, -es[e].s2, {0, 0, 0}};
-        auto it = std::lower_bound(es.begin() + L.row[key.i], es.begin() + L.row[key.i + 1], key, [](const E& a, const E& b) {
-            if (a.j != b.j) return a.j < b.j;
-            if (a.s0 != b.s0) return a.s0 < b.s0;
-            if (a.s1 != b.s1) return a.s1 < b.s1;
-            return a.s2 < b.s2;
+        const E key{es[e].j, es[e].i, -es[e].s0, -es[e].s1, -es[e].s2, 0.0, {0, 0, 0}};
+        auto it = std::lower_bound(by_key.begin() + L.row[key.i], by_key.begin() + L.row[key.i + 1], -1, [&](int idx, int) {
+            const E& a = es[idx];
+            if (a.j != key.j) return a.j < key.j;
+            if (a.s0 != key.s0) return a.s0 < key.s0;
+            if (a.s1 != key.s1) return a.s1 < key.s1;
+            return a.s2 < key.s2;
         });
-        if (it == es.end() || it->i != key.i || it->j != key.j || it->s0 != key.s0 || it->s1 != key.s1 || it->s2 != key.s2)
+        if (it == by_key.begin() + L.row[key.i + 1]) die("neighbour list is not symmetric");
+        const E& m = es[*it];
+        if (m.i != key.i || m.j != key.j || m.s0 != key.s0 || m.s1 != key.s1 || m.s2 != key.s2)
             die("neighbour list is not symmetric");
-        L.rev[e] = (int)(it - es.begin());
+        L.rev[e] = *it;
     }
     return L;
 }

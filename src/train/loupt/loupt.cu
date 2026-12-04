@@ -289,7 +289,7 @@ struct Dataset {
     std::vector<int> hasS_h, sp_h;          // per frame, per atom species
     std::vector<double> w_h, vol_h;         // regime weights, volumes
     std::vector<std::string> regime;
-    Buf<int> zsp, rowstart, mol, rcv, snd, rev, zedge, hasS;
+    Buf<int> zsp, rowstart, mol, rcv, snd, rev, zedge, hasS, hasEI;
     Buf<T> sw, ez, Fz, Fref, ei, arms, vec, dsw, Eref, Sref, vol, w, Vz, nat, G, Gv;
     // a label's loss is on when any frame carries it; frames without it are masked (hasS / hasEI_h / nm) and the
     // batch normalisations count the labelled frames only (all frames labelled: the same numbers as before)
@@ -410,7 +410,7 @@ void build_dataset(Dataset<T>& ds, const std::vector<Frame>& fs, const Opts& o, 
         nat[f] = (T)F.n;
     }
     ds.zsp.up(zsp); ds.rowstart.up(rowstart); ds.mol.up(mol); ds.rcv.up(rcv); ds.snd.up(snd); ds.rev.up(rev); ds.zedge.up(zedge);
-    ds.hasS.up(hasS);
+    ds.hasS.up(hasS); ds.hasEI.up(ds.hasEI_h);
     ds.ei_mixed = ds.has_ei && std::count(ds.hasEI_h.begin(), ds.hasEI_h.end(), 1) != nf;
     ds.sw.up(sw); ds.ez.up(ez); ds.Fz.up(Fz); ds.Fref.up(Fref); ds.ei.up(ei); ds.arms.up(arms); ds.vec.up(vec); ds.dsw.up(dsw);
     ds.Eref.up(Eref); ds.Sref.up(Sref); ds.vol.up(vol); ds.w.up(w); ds.Vz.up(Vz); ds.nat.up(nat);
@@ -472,13 +472,14 @@ __global__ void k_gather_zbl(BatchSeg bs, const int* zedge, const T* dsw, int* b
 }
 template <typename T>
 __global__ void k_gather_frames(BatchSeg bs, const T* Eref, const T* Sref, const T* vol, const T* w, const T* nat, const int* hasS,
-                                const T* Vz, T* bE, T* bS, T* bvol, T* bw, T* bnat, int* bhasS, T* bVz, int* baoff, int* mol_g,
-                                int* nmolg) {
+                                const int* hasEI, const T* Vz, T* bE, T* bS, T* bvol, T* bw, T* bnat, int* bhasS, int* bhasEI,
+                                T* bVz, int* baoff, int* mol_g, int* nmolg) {
     const int t = blockIdx.x * blockDim.x + threadIdx.x;
     const int M = bs.m0[bs.B];
     if (t < bs.B) {
         const int f = bs.fr[t];
         bE[t] = Eref[f]; bvol[t] = vol[f]; bw[t] = w[f]; bnat[t] = nat[f]; bhasS[t] = hasS[f];
+        if (hasEI && bhasEI) bhasEI[t] = hasEI[f];
         for (int c = 0; c < 9; ++c) { bS[9 * t + c] = Sref[9 * f + c]; bVz[9 * t + c] = Vz[9 * f + c]; }
         nmolg[t] = bs.m0[t + 1] - bs.m0[t];
     }
@@ -1378,7 +1379,7 @@ struct Model {
         Ncap = N; Ecap = E; Bcap = B; Zcap = Z; Mcap = M;
         const size_t n2 = dup * (size_t)N;
         bz.alloc(N); brow.alloc(N + 1); bmol.alloc(N); bafr.alloc(N);
-        brcv.alloc(E); bsnd.alloc(E); brev.alloc(E); bzedge.alloc(std::max(Z, 1)); bhasS.alloc(B); baoff.alloc(B + 1);
+        brcv.alloc(E); bsnd.alloc(E); brev.alloc(E); bzedge.alloc(std::max(Z, 1)); bhasS.alloc(B); bhasEI.alloc(B); baoff.alloc(B + 1);
         mol_g.alloc(std::max(M, 1)); nmolg.alloc(B);
         bsw.alloc(N); bez.alloc(N); bFz.alloc(3 * (size_t)N); bFref.alloc(3 * (size_t)N); bei.alloc(N); barms.alloc(3 * (size_t)N);
         if (!rc_pair_table().empty()) {
@@ -1539,20 +1540,14 @@ struct Model {
             nei_b += ds.hasEI_h[f] ? ds.na[f] : 0;
         }
         ei_mask = ds.ei_mixed;
-        if (ei_mask) {
-            std::vector<int> h(s.B);
-            for (int k = 0; k < s.B; ++k) h[k] = ds.hasEI_h[s.fr[k]];
-            CK(cudaStreamSynchronize(st));  // the previous batch's loss may still read bhasEI
-            bhasEI.up(h);
-        }
         k_gather_atoms<T><<<nblk(N), 256, 0, st>>>(s, ds.zsp.p, ds.rowstart.p, ds.mol.p, ds.sw.p, ds.ez.p, ds.Fz.p, ds.Fref.p, ds.ei.p,
                                                   ds.arms.p, bz.p, brow.p, bmol.p, bafr.p, bsw.p, bez.p, bFz.p, bFref.p, bei.p, barms.p);
         k_gather_edges<T><<<nblk(E), 256, 0, st>>>(s, ds.rcv.p, ds.snd.p, ds.rev.p, ds.vec.p, brcv.p, bsnd.p, brev.p, bvec.p);
         if (!rc_pair_table().empty()) k_edge_pair_scale<<<nblk(E), 256, 0, st>>>(E, brcv.p, bsnd.p, bz.p, besc.p);
         if (Ez) k_gather_zbl<T><<<nblk(Ez), 256, 0, st>>>(s, ds.zedge.p, ds.dsw.p, bzedge.p, bdsw.p);
         k_gather_frames<T><<<nblk(std::max(M, B + 1)), 256, 0, st>>>(s, ds.Eref.p, ds.Sref.p, ds.vol.p, ds.w.p, ds.nat.p, ds.hasS.p,
-                                                                     ds.Vz.p, bE.p, bS.p, bvol.p, bw.p, bnat.p, bhasS.p, bVz.p, baoff.p,
-                                                                     mol_g.p, nmolg.p);
+                                                                     ds.hasEI.p, ds.Vz.p, bE.p, bS.p, bvol.p, bw.p, bnat.p, bhasS.p,
+                                                                     bhasEI.p, bVz.p, baoff.p, mol_g.p, nmolg.p);
         // G of the batch: a copy of the dataset's rows (frames are contiguous per segment)
         const size_t blk = (size_t)D.nlm * D.F * o.nb;
         for (int k = 0; k < s.B; ++k)
