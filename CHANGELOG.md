@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.6 (4 December 2026)
+
+- Fixed: tiled runs of the OFF families (OFF23 S / M / L, OFF23b M, OFF24 M) could stop with "non-finite energy
+  (nan) in the tiled call". Where the GPU's memory keeps the active edges of only some tiles in full, the others
+  keep them in compact slots (8 B per edge) and restore them in later sweeps. The restore picked the radial table
+  of each species pair by a rule older than the single shared table that models whose radial network does not see
+  the species get (the OFF families), and read past that table: every force of such a tile was NaN. It showed on
+  large cells only, at sizes that depend on the free memory (OFF24 medium water: 0.78M to 4.15M atoms on a 16 GB
+  card, 4.9M atoms on a 20 GB one). The restore now uses the same rule as the compaction. With 0.0.5,
+  `LOUP_TILE_KEEP_COMPACT=0` avoids it.
+
 ## 0.0.5 (3 December 2026)
 
 - Fixed: bundles from `loupgym finetune` (the CUDA backend, 0.0.4) did not conserve energy. The trainer also trained
