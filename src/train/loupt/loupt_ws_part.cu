@@ -472,8 +472,11 @@ void ws_launch_l2_fwd(const WsLaunchCtx& x) {
     } else if (x.b2r) {
         float* eg_b2r = x.fuse_eg ? x.Eg : nullptr;
         auto dis_b2r_f = [&](auto cm_c, auto cv_c, auto h_c, auto h2_c, auto sw_c) {
-            k_ws_b2r_fwd_f16<decltype(cm_c)::value, decltype(cv_c)::value, decltype(h_c)::value, decltype(h2_c)::value, 128, decltype(sw_c)::value><<<x.b32, 256, 0, x.st>>>(
-                x.Np, x.blkz, x.perm, x.b2p_row, x.b2p_il, x.W.pos_s, x.W.sh, x.send_q, x.send_vz, x.Hh,
+            constexpr int CMV = decltype(cm_c)::value, CVV = decltype(cv_c)::value;
+            k_ws_b2r_gather_f16<CMV, CVV, 128><<<x.b32, 256, 0, x.st>>>(
+                x.Np, x.perm, x.b2p_row, x.b2p_il, x.W.pos_s, x.W.sh, x.send_q, x.send_vz, x.W, x.b2r_f);
+            k_ws_b2r_atom_f16<CMV, CVV, decltype(h_c)::value, decltype(h2_c)::value, decltype(sw_c)::value><<<x.b128, 128, 0, x.st>>>(
+                x.Np, x.blkz, x.perm, x.b2r_f, x.send_q, x.send_vz, x.Hh,
                 x.sws, x.ezs, x.e0z, x.W, x.Eml, eg_b2r, x.dHh, x.rbar_q, x.rbar_z, x.dsend_dir);
         };
         auto dis_b2r_sw = [&](auto cm_c, auto cv_c, auto h_c, auto h2_c) {

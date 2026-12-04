@@ -554,8 +554,9 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                 if (ok_g) {
                     Eml[ig] = W.scale * e_g;
                     if constexpr (TWO_L) {
+                        const uint32_t sqy_g = (W.b2r && W.Cm == 2 && W.Cv == 1) ? vs_g[2] : pk_h2(xm_g[2] + sBx[2], xm_g[3] + sBx[3]);
                         send_q[ig] = make_uint4(pk_h2(xm_g[0] + sBx[0], xm_g[1] + sBx[1]),
-                                                pk_h2(xm_g[2] + sBx[2], xm_g[3] + sBx[3]), vs_g[0], vs_g[1]);
+                                                sqy_g, vs_g[0], vs_g[1]);
                         send_vz[ig] = vs_g[2];
                     } else if constexpr (B2P_CM == 2 && B2P_CV == 1) {
                         if (b2p16_out) reinterpret_cast<uint2*>(b2p16_out + ig)[1] = make_uint2(pk_h2(xm_g[0] + sBx[0], xm_g[1] + sBx[1]), 0u);
@@ -568,8 +569,9 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                 if (ok_g8) {
                     Eml[ig8] = W.scale * e_g8;
                     if constexpr (TWO_L) {
+                        const uint32_t sqy_g8 = (W.b2r && W.Cm == 2 && W.Cv == 1) ? vs_g8[2] : pk_h2(xm_g8[2] + sBx[2], xm_g8[3] + sBx[3]);
                         send_q[ig8] = make_uint4(pk_h2(xm_g8[0] + sBx[0], xm_g8[1] + sBx[1]),
-                                                 pk_h2(xm_g8[2] + sBx[2], xm_g8[3] + sBx[3]), vs_g8[0], vs_g8[1]);
+                                                 sqy_g8, vs_g8[0], vs_g8[1]);
                         send_vz[ig8] = vs_g8[2];
                     } else if constexpr (B2P_CM == 2 && B2P_CV == 1) {
                         if (b2p16_out) reinterpret_cast<uint2*>(b2p16_out + ig8)[1] = make_uint2(pk_h2(xm_g8[0] + sBx[0], xm_g8[1] + sBx[1]), 0u);

@@ -4511,11 +4511,11 @@ static int run_bench(const Opts& o) {
         const int dg_mode = std::getenv("LOUPT_WS_DG") ? std::atoi(std::getenv("LOUPT_WS_DG")) : 0;  // 0=FP32(PREC3), 1=FP16(PREC1), 2=FP16(PREC2)
         const int dm_fp16 = b2v_tl ? 1 : (std::getenv("LOUPT_WS_DM") ? std::atoi(std::getenv("LOUPT_WS_DM")) : 1);  // 0=FP32, 1=FP16
         Buf<int> d_perm, d_blkz, d_zs, d_wo1, d_wo2, d_row0, d_row2, d_rowt, d_rcvs, d_snds;
-        Buf<float4> d_pos, d_sh, d_v1, d_v2, d_sp0, d_dSP0, d_vs, d_dVs, d_dGsp_f, d_dGc0_f;
+        Buf<float4> d_pos, d_sh, d_v1, d_v2, d_sp0, d_dSP0, d_vs, d_dVs, d_dGsp_f, d_dGc0_f, d_b2r_f, d_dsend_dir;
         Buf<uint4> d_Hh, d_Sd, d_send_q, d_dsend_q, d_Vr, d_dVr, d_PQ1, d_PQ2, d_dM_ab, d_dHh, d_dGsp_16, d_dGc0_16, d_dSP0_16, d_b2p16, d_rbar_q, d_sq0_16, d_dSQ0_16;
         Buf<uint2> d_Sd_tc, d_PQ1_tc, d_PQ2_tc;
         Buf<uint32_t> d_il0, d_il2, d_ilt, d_e1, d_e2, d_send_vz, d_dsend_vz, d_dM_z, d_rbar_z;
-        Buf<float> d_Fzs, d_sws, d_ezs, d_Eml, d_et, d_Fs, d_Eg, d_s0, d_dS0, d_sq0_f, d_dSQ0_f, d_xm, d_dXm, d_dM32, d_dsend_dir;
+        Buf<float> d_Fzs, d_sws, d_ezs, d_Eml, d_et, d_Fs, d_Eg, d_s0, d_dS0, d_sq0_f, d_dSQ0_f, d_xm, d_dXm, d_dM32;
         d_perm.up(wl.perm); d_blkz.up(wl.blk_z); d_zs.up(wl.z_sort);
         d_pos.up(wl.pos_s); d_sh.up(wl.sh);
         d_wo1.up(wl.wo1); d_v1.up(wl.v1); d_e1.up(wl.e1);
@@ -4552,8 +4552,9 @@ static int run_bench(const Opts& o) {
             d_Vr.alloc((size_t)Np); d_dVr.alloc((size_t)Np);
             if (b2r) {
                 d_dVr.zero((size_t)Np, m.st);
+                d_b2r_f.alloc((size_t)Np * 3);
                 d_rbar_q.alloc((size_t)Np); d_rbar_z.alloc((size_t)Np);
-                d_dsend_dir.alloc((size_t)Np * 10);
+                d_dsend_dir.alloc((size_t)Np * 3);
             } else {
                 d_dM_ab.alloc((size_t)Np * 2); d_dM_z.alloc((size_t)Np); d_dM32.alloc((size_t)Np * 18);
             }
@@ -4698,7 +4699,7 @@ static int run_bench(const Opts& o) {
         int cc_maj = 0; cudaDeviceGetAttribute(&cc_maj, cudaDevAttrComputeCapabilityMajor, 0);
         const int fuse_dg = std::getenv("LOUPT_WS_FUSE_DG") ? std::atoi(std::getenv("LOUPT_WS_FUSE_DG")) : (cc_maj == 8 ? 1 : 0);
         const int use_sgi = std::getenv("LOUPT_WS_SGI") ? std::atoi(std::getenv("LOUPT_WS_SGI")) : (cc_maj >= 10 ? 1 : 0);
-        const int use_hfma2 = std::getenv("LOUPT_WS_HFMA2") ? std::atoi(std::getenv("LOUPT_WS_HFMA2")) : (((C0 == 0 && cc_maj >= 8) || (o.warp == 0.0 && cc_maj >= 10)) ? 1 : 0);
+        const int use_hfma2 = std::getenv("LOUPT_WS_HFMA2") ? std::atoi(std::getenv("LOUPT_WS_HFMA2")) : (((C0 == 0 && !b2r && cc_maj >= 8) || (o.warp == 0.0 && cc_maj >= 10)) ? 1 : 0);
         const int carve_smem = std::getenv("LOUPT_WS_SMEM_CARVE") ? std::atoi(std::getenv("LOUPT_WS_SMEM_CARVE")) : 0;
         const int use_b2p16 = std::getenv("LOUPT_WS_B2P16") ? std::atoi(std::getenv("LOUPT_WS_B2P16")) : (dg_mode >= 1 ? 1 : 0);
         const bool b2p_f16 = b2p && (use_b2p16 != 0);
@@ -4732,9 +4733,9 @@ static int run_bench(const Opts& o) {
         ctx.v1 = d_v1.p; ctx.v2 = d_v2.p;
         ctx.sws = d_sws.p; ctx.ezs = d_ezs.p; ctx.e0z = m.e0z.p; ctx.Fzs = d_Fzs.p; ctx.bdsw = m.bdsw.p;
         ctx.s0 = d_s0.p; ctx.Eml = d_Eml.p; ctx.Eg = d_Eg.p; ctx.et = d_et.p; ctx.Fs = d_Fs.p;
-        ctx.dS0 = d_dS0.p; ctx.xm = d_xm.p; ctx.dXm = d_dXm.p; ctx.dM32 = d_dM32.p; ctx.dsend_dir = d_dsend_dir.p;
+        ctx.dS0 = d_dS0.p; ctx.xm = d_xm.p; ctx.dXm = d_dXm.p; ctx.dM32 = d_dM32.p;
         ctx.sp0 = d_sp0.p; ctx.dSP0 = d_dSP0.p; ctx.vs = d_vs.p; ctx.dVs = d_dVs.p;
-        ctx.dGsp_f = d_dGsp_f.p; ctx.dGc0_f = d_dGc0_f.p;
+        ctx.dGsp_f = d_dGsp_f.p; ctx.dGc0_f = d_dGc0_f.p; ctx.b2r_f = d_b2r_f.p; ctx.dsend_dir = d_dsend_dir.p;
         ctx.Hh = d_Hh.p; ctx.dHh = d_dHh.p; ctx.Sd = d_Sd.p; ctx.send_q = d_send_q.p; ctx.dsend_q = d_dsend_q.p;
         ctx.Vr = d_Vr.p; ctx.dVr = d_dVr.p; ctx.PQ1 = d_PQ1.p; ctx.PQ2 = d_PQ2.p; ctx.b2p16 = d_b2p16.p;
         ctx.dGsp_16 = d_dGsp_16.p; ctx.dGc0_16 = d_dGc0_16.p; ctx.dSP0_16 = d_dSP0_16.p;
