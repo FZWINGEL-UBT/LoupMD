@@ -124,6 +124,7 @@ struct Opts {
     int l0 = 0, l0dip = 1, l0c = 0;  // --l0 nb0 (MicroHop-L layer 0: linear sender features inside --r0; 0 off), --l0-dip
     int l0dir = 0;  // --l0-dir 1: + directional sender columns tau_e = p_j . u_e (A1, 3 Dec 2026)
     int l0quad = 0; // --l0-quad 1: + quadrupole sender columns q_e = Q_j : s_2(u_e) (A1, 4 Dec 2026)
+    int l0vec = 0;  // --l0-vec Cv0: A1 Form (b) vector sender columns T[lm, c, a, n] recoupled via CG into A[0..min(L,2)]
     int l0cs = 0;  // --l0-cs 1: --l0-c also mixes the sender-species one-hot columns (no per-species blocks: C1 sees c0 nb columns)
     double r0 = 3.1, r0_short = 0.0;  // --l0-c c0: compressed columns; --r0-short: optional second short-range L0 bank (Idea 4)
     int basis_r2 = 0;  // --basis-r2 1: E1 solid harmonics Y_lm(vec/rc) + s=(r/rc)^2 radial (zero rsqrtf in L1/B2-V/B2-S)
@@ -281,7 +282,7 @@ struct Dataset {
     std::vector<double> w_h, vol_h;         // regime weights, volumes
     std::vector<std::string> regime;
     Buf<int> zsp, rowstart, mol, rcv, snd, rev, zedge, hasS;
-    Buf<T> sw, ez, Fz, Fref, ei, arms, vec, dsw, Eref, Sref, vol, w, Vz, nat, G;
+    Buf<T> sw, ez, Fz, Fref, ei, arms, vec, dsw, Eref, Sref, vol, w, Vz, nat, G, Gv;
     // a label's loss is on when any frame carries it; frames without it are masked (hasS / hasEI_h / nm) and the
     // batch normalisations count the labelled frames only (all frames labelled: the same numbers as before)
     bool has_ei = false, has_mol = false, has_S = false;
@@ -773,7 +774,7 @@ struct Model {
     struct Slot { std::string name; long off, n; int rows, cols, soap; };
     std::vector<Slot> slots;
     long ntot = 0;
-    int iWl0 = -1;
+    int iWl0 = -1, iWl0v = -1, iC1v[3] = {-1, -1, -1};
     int iC1[kNL], iWp[kNL], iW1, ial, iu, iWx = -1, ibx = -1, iW2 = -1, iW3 = -1, ial2 = -1, iu2 = -1;
 #if LOUPT_MAXL >= 4
 #define LOUPT_L_NEG1 {-1, -1, -1, -1, -1}
@@ -833,8 +834,9 @@ struct Model {
     Buf<T> F, vir_a, dF, enode, bar_en, swdot, al, be, g_e, Eg, Vg, dV, eps;
     Buf<T> gs_sum, gs_cnt, gs_grad, dnet, dtrq;
     Buf<T> feat, featd, fbar;  // MicroHop-L layer 0: w_j, its tangent, d L / d w_j
-    Buf<T> pdir, pdird, pbar;  // --l0-dir: p_j [Fd][3], its tangent, d L / d p_j
+    Buf<T> pdir, pdird, pbar;  // --l0-dir / --l0-vec: p_j [Fpv][3], its tangent, d L / d p_j
     Buf<T> qdir, qdird, qbar;  // --l0-quad: Q_j [Fqd][5], its tangent, d L / d Q_j
+    Buf<T> bGv, Gvd_l0, Gvc, Gvdc, dGv, Gvcb, Gvcb2, Gvx[3], Gvxb[3];  // --l0-vec (Form b)
     Buf<T> Gc, Gdc, dGf, dGc2;  // --l0-c: compressed G and Gd, the full adjoint, both halves' compressed adjoint
     Buf<T> Gr, Gdr, dGr, dGr2;  // --rad-rank: projected G and Gd, the primal adjoint, both halves' adjoint
     int iWr = -1;
@@ -961,8 +963,13 @@ struct Model {
         if (o.l0dir < 0 || o.l0dir > 1) die("--l0-dir takes 0 or 1 (dipole columns)");
         if (o.l0quad && !o.l0) die("--l0-quad needs --l0");
         if (o.l0quad < 0 || o.l0quad > 1) die("--l0-quad takes 0 or 1 (quadrupole columns)");
+        if (o.l0vec && !o.l0) die("--l0-vec needs --l0");
+        if (o.l0vec < 0 || o.l0vec > 4) die("--l0-vec takes 0 .. 4");
+        if (o.l0vec && o.rr > 0) die("--l0-vec: drop --rad-rank");
         D.Fd = o.l0dir ? S * o.l0 : 0;
         D.Fqd = o.l0quad ? S * o.l0 : 0;
+        D.Fpv = (o.l0dir || o.l0vec > 0) ? S * o.l0 : 0;
+        D.l0vec = o.l0vec;
         D.F = S + D.Fq + D.Fd + D.Fqd;
         if (o.l0c && !o.l0) die("--l0-c needs --l0");
         if (o.l0cs && !o.l0c) die("--l0-cs needs --l0-c");
@@ -973,8 +980,8 @@ struct Model {
         D.Fc = D.c0 ? D.Sp + D.c0 : D.F;
         if (D.c0) std::printf("layer 0 compressed (--l0-c%s): %d columns -> %d learned columns; C1 sees %d columns a species block\n",
                               o.l0cs ? ", species too" : "", D.Fw, D.c0, D.Fc * o.nb);
-        if (o.l0) std::printf("layer 0 (MicroHop-L): nb0 %d r0 %.3f dipoles %d -> %d sender columns (%d species + %d features + %d dir + %d quad)\n",
-                              o.l0, o.r0, D.l0dip, D.F, S, D.Fq, D.Fd, D.Fqd);
+        if (o.l0) std::printf("layer 0 (MicroHop-L): nb0 %d r0 %.3f dipoles %d -> %d sender columns (%d species + %d features + %d dir + %d quad; vec %d)\n",
+                              o.l0, o.r0, D.l0dip, D.F, S, D.Fq, D.Fd, D.Fqd, D.l0vec);
         D.D2f = (o.var == 1) ? o.Cm
               : (o.var == 2 ? o.C2 + o.L * o.K2e
               : (o.var == 3 ? o.Cm + 6 * o.Cv
@@ -1119,6 +1126,12 @@ struct Model {
         }
         const int ssn = S * D.Fc * nbe();
         for (int l = 0; l <= o.L; ++l) iC1[l] = add("C1_" + std::to_string(l), ssn, o.C, 1);
+        if (D.l0vec > 0) {
+            iWl0v = add("Wl0v", D.l0vec, D.Fpv, 1);
+            const int lv_max = std::min(o.L, 2);
+            for (int l = 0; l <= lv_max; ++l)
+                iC1v[l] = add("C1v_" + std::to_string(l), S * l0v_fv(o.L, D.l0vec, l) * o.nb, o.C, 1);
+        }
         if (o.rr > 0) {
             if (o.rr >= o.nb) die("--rad-rank must be below --nb");
             if (o.var == 2) die("--rad-rank is not implemented for --layer2 E");
@@ -1243,6 +1256,11 @@ struct Model {
         fill(iW1, 1.0 / std::sqrt((double)D.Din));
         fill(iu, 1.0 / std::sqrt((double)o.H));
         if (D.c0) fill(iWl0, 1.0 / std::sqrt((double)D.Fw));
+        if (D.l0vec > 0) {
+            fill(iWl0v, 1.0 / std::sqrt((double)D.Fpv));
+            const int lv_max = std::min(o.L, 2);
+            for (int l = 0; l <= lv_max; ++l) fill(iC1v[l], 0.5 / std::sqrt((double)o.nb));
+        }
         if (o.var >= 1) {
             fill(iWx, 1.0 / std::sqrt((double)o.H));
             if (o.var == 1 || o.var == 3) fill(iW2, 1.0 / std::sqrt((double)D2.nb));
@@ -1351,8 +1369,20 @@ struct Model {
             Gr.alloc(gszr); Gdr.alloc(gszr); dGr.alloc(gszr); dGr2.alloc(2 * gszr);
         }
         if (D.Fq) { feat.alloc((size_t)N * D.Fq); featd.alloc((size_t)N * D.Fq); fbar.alloc((size_t)N * D.Fq); }
-        if (D.Fd) { pdir.alloc((size_t)N * D.Fd * 3); pdird.alloc((size_t)N * D.Fd * 3); pbar.alloc((size_t)N * D.Fd * 3); }
+        if (D.Fpv) { pdir.alloc((size_t)N * D.Fpv * 3); pdird.alloc((size_t)N * D.Fpv * 3); pbar.alloc((size_t)N * D.Fpv * 3); }
         if (D.Fqd) { qdir.alloc((size_t)N * D.Fqd * 5); qdird.alloc((size_t)N * D.Fqd * 5); qbar.alloc((size_t)N * D.Fqd * 5); }
+        if (D.l0vec > 0) {
+            const int nlm_v = l0v_nlm(o.L), lv_max = std::min(o.L, 2);
+            const size_t gvsz = (size_t)N * nlm_v * D.Fpv * 3 * o.nb;
+            const size_t gvcsz = (size_t)N * nlm_v * D.l0vec * 3 * o.nb;
+            bGv.alloc(gvsz); Gvd_l0.alloc(gvsz); dGv.alloc(gvsz);
+            Gvc.alloc(gvcsz); Gvdc.alloc(gvcsz); Gvcb.alloc(gvcsz); Gvcb2.alloc(2 * gvcsz);
+            for (int l = 0; l <= lv_max; ++l) {
+                const size_t r2 = dup * (size_t)R(l, N);
+                const int sv = S * l0v_fv(o.L, D.l0vec, l) * o.nb;
+                Gvx[l].alloc(r2 * sv); Gvxb[l].alloc(r2 * sv);
+            }
+        }
         X.alloc(n2 * D.Din); Xn.alloc(n2 * D.Din); Xb.alloc(n2 * D.Din); Xnb.alloc(n2 * D.Din);
         Z1.alloc(n2 * o.H); Hh.alloc(n2 * o.H); Hb.alloc(n2 * o.H); Z1b.alloc(n2 * o.H); Eml.alloc(n2);
         if (o.var >= 1) {
@@ -1467,6 +1497,12 @@ struct Model {
         for (int k = 0; k < s.B; ++k)
             CK(cudaMemcpyAsync(bG.p + (size_t)s.a0[k] * blk, ds.G.p + (size_t)s.da[k] * blk, (size_t)(s.a0[k + 1] - s.a0[k]) * blk * sizeof(T),
                                cudaMemcpyDeviceToDevice, st));
+        if (D.l0vec > 0) {
+            const size_t vblk = (size_t)l0v_nlm(o.L) * D.Fpv * 3 * o.nb;
+            for (int k = 0; k < s.B; ++k)
+                CK(cudaMemcpyAsync(bGv.p + (size_t)s.a0[k] * vblk, ds.Gv.p + (size_t)s.da[k] * vblk,
+                                   (size_t)(s.a0[k + 1] - s.a0[k]) * vblk * sizeof(T), cudaMemcpyDeviceToDevice, st));
+        }
         if (iWt >= 0) {
             if (ds.tPK != tPK) die("--tail-rc: the dataset has no tail geometry");
             const size_t pk = (size_t)tPK * sizeof(T);
@@ -1483,7 +1519,7 @@ struct Model {
                                                        nullptr, feat.p, nullptr, pdir.p, nullptr, (T)o.r0_short, qdir.p, nullptr);
     }
     // layer 1's G (mode 0) or its tangent Gd (mode 1, along dF / eps) of the batch in the buffers
-    void edge_G(int mode, T* out) {
+    void edge_G(int mode, T* out, T* outv = nullptr) {
         if (D.Fq) {
             k_l0_feat<T><<<nblk(N, 128), 128, 0, st>>>(N, D, (T)o.r0, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, mode,
                                                        mode ? dF.p : nullptr, mode ? eps.p : nullptr, mode ? bafr.p : nullptr,
@@ -1495,6 +1531,13 @@ struct Model {
             else
                 run_edge_Gf<T, 0>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, nullptr, nullptr, nullptr, feat.p, nullptr,
                                   out, st, pdir.p, nullptr, qdir.p, nullptr);
+            if (D.l0vec > 0) {
+                T* gv = outv ? outv : (mode ? Gvd_l0.p : bGv.p);
+                if (mode)
+                    k_edge_Gv<T, 1><<<N, 128, 0, st>>>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bvec.p, dF.p, eps.p, bafr.p, pdir.p, pdird.p, gv);
+                else
+                    k_edge_Gv<T, 0><<<N, 128, 0, st>>>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bvec.p, nullptr, nullptr, nullptr, pdir.p, nullptr, gv);
+            }
         } else if (mode) {
             run_edge_G<T, 1>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, dF.p, eps.p, bafr.p, out, st);
         } else {
@@ -1504,7 +1547,9 @@ struct Model {
     // G of a whole dataset (geometry only), batch by batch of consecutive frames
     void compute_G(Dataset<T>& ds) {
         const size_t blk = (size_t)D.nlm * D.F * o.nb;
+        const size_t vblk = D.l0vec > 0 ? (size_t)l0v_nlm(o.L) * D.Fpv * 3 * o.nb : 0;
         ds.G.alloc((size_t)ds.Na * blk);
+        if (D.l0vec > 0) ds.Gv.alloc((size_t)ds.Na * vblk);
         for (int f0 = 0; f0 < ds.nf; f0 += 16) {
             const int nB = std::min(16, ds.nf - f0);
             std::vector<int> fr(nB);
@@ -1516,7 +1561,7 @@ struct Model {
                                                       ds.arms.p, bz.p, brow.p, bmol.p, bafr.p, bsw.p, bez.p, bFz.p, bFref.p, bei.p, barms.p);
             k_gather_edges<T><<<nblk(E), 256, 0, st>>>(s, ds.rcv.p, ds.snd.p, ds.rev.p, ds.vec.p, brcv.p, bsnd.p, brev.p, bvec.p);
             if (!rc_pair_table().empty()) k_edge_pair_scale<<<nblk(E), 256, 0, st>>>(E, brcv.p, bsnd.p, bz.p, besc.p);
-            edge_G(0, ds.G.p + (size_t)ds.da[f0] * blk);
+            edge_G(0, ds.G.p + (size_t)ds.da[f0] * blk, D.l0vec > 0 ? ds.Gv.p + (size_t)ds.da[f0] * vblk : nullptr);
         }
         CK(cudaStreamSynchronize(st));
         CK(cudaGetLastError());
@@ -1553,6 +1598,27 @@ struct Model {
             const size_t ofs = tangent ? (size_t)r : 0;
             k_build_gx<T><<<nblk((long)r * ssn), 256, 0, st>>>(N, Dk, l, bz.p, gsrc, Gx[l].p + ofs * ssn);
             gemm<T>(cb, false, false, r, o.C, ssn, (T)1, Gx[l].p + ofs * ssn, ssn, par(iC1[l]), o.C, (T)0, A[l].p + ofs * o.C, o.C);
+        }
+        if (D.l0vec > 0) {
+            const int nlm_v = l0v_nlm(o.L), lv_max = std::min(o.L, 2);
+            const long vrows = (long)N * nlm_v;
+            const T* gvsrc = tangent ? Gvd_l0.p : bGv.p;
+            T* gvc = tangent ? Gvdc.p : Gvc.p;
+            k_l0v_compress<T><<<nblk(vrows * D.l0vec * 3 * o.nb), 256, 0, st>>>(vrows, D.Fpv, D.l0vec, o.nb, par(iWl0v), gvsrc, gvc);
+            T* p0 = nullptr; T* p1 = nullptr; T* p2 = nullptr;
+            for (int l = 0; l <= lv_max; ++l) {
+                const int r = R(l, N), sv = S * l0v_fv(o.L, D.l0vec, l) * o.nb;
+                const size_t ofs = tangent ? (size_t)r : 0;
+                T* dst = Gvx[l].p + ofs * sv;
+                CK(cudaMemsetAsync(dst, 0, (size_t)r * sv * sizeof(T), st));
+                if (l == 0) p0 = dst; else if (l == 1) p1 = dst; else p2 = dst;
+            }
+            k_l0v_cg_fwd<T><<<nblk((long)N * D.l0vec * o.nb), 256, 0, st>>>(N, D, bz.p, gvc, p0, p1, p2);
+            for (int l = 0; l <= lv_max; ++l) {
+                const int r = R(l, N), sv = S * l0v_fv(o.L, D.l0vec, l) * o.nb;
+                const size_t ofs = tangent ? (size_t)r : 0;
+                gemm<T>(cb, false, false, r, o.C, sv, (T)1, Gvx[l].p + ofs * sv, sv, par(iC1v[l]), o.C, (T)1, A[l].p + ofs * o.C, o.C);
+            }
         }
     }
     // atom-centered equivariant moment-refinement P-block: Ah -> Ap (forward / tangent) and Apb -> Ahb (reverse / dual)
@@ -1831,6 +1897,7 @@ struct Model {
             k_q16<T><<<nblk(n), 256, 0, st>>>(n, cols, par(idx), sc, c0, 0);
         };
         rq(iC1[0], o.C, nullptr, 0);
+        if (D.l0vec > 0) for (int l = 0; l <= std::min(o.L, 2); ++l) rq(iC1v[l], o.C, nullptr, 0);
         rq(iW1, D.Din, istd.p, 0);
         rq(iWx, o.H, nullptr, 0);
         rq(iWpol, o.H, nullptr, 0);
@@ -1987,13 +2054,24 @@ struct Model {
         }
         if (D.c0)
             k_l0_expand<T><<<nblk((long)N * D.nlm * D.F * o.nb), 256, 0, st>>>((long)N * D.nlm, D, par(iWl0), dG.p, dGf.p);
+        if (D.l0vec > 0) {
+            const int nlm_v = l0v_nlm(o.L), lv_max = std::min(o.L, 2);
+            for (int l = 0; l <= lv_max; ++l) {
+                const int r = R(l, N), sv = S * l0v_fv(o.L, D.l0vec, l) * o.nb;
+                gemm<T>(cb, false, true, r, sv, o.C, (T)1, Ab[l].p, o.C, par(iC1v[l]), o.C, (T)0, Gvxb[l].p, sv);
+            }
+            k_l0v_cg_bwd<T><<<nblk((long)N * D.l0vec * o.nb), 256, 0, st>>>(N, D, bz.p, Gvxb[0].p, Gvxb[1].p, lv_max >= 2 ? Gvxb[2].p : nullptr, Gvcb.p);
+            k_l0v_expand<T><<<nblk((long)N * nlm_v * D.Fpv * 3 * o.nb), 256, 0, st>>>((long)N * nlm_v, D.Fpv, D.l0vec, o.nb, par(iWl0v), Gvcb.p, dGv.p);
+        }
         if (D.Fq) {
             fbar.zero((size_t)N * D.Fq, st);
-            if (D.Fd) pbar.zero((size_t)N * D.Fd * 3, st);
+            if (D.Fpv) pbar.zero((size_t)N * D.Fpv * 3, st);
             if (D.Fqd) qbar.zero((size_t)N * D.Fqd * 5, st);
             k_edge_force1f<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bz.p, bvec.p,
                                                             D.c0 ? dGf.p : dG.p, feat.p,
                                                             g_e.p, fbar.p, pdir.p, pbar.p, qdir.p, qbar.p);
+            if (D.l0vec > 0)
+                k_edge_force1v<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bvec.p, dGv.p, pdir.p, g_e.p, pbar.p);
             k_l0_force<T><<<nblk(N, 128), 128, 0, st>>>(N, D, (T)o.r0, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, fbar.p, g_e.p, pbar.p,
                                                         (T)o.r0_short, qbar.p);
         } else {
@@ -2162,6 +2240,23 @@ struct Model {
         for (int l = 0; l <= o.L; ++l) {
             const int r2 = 2 * R(l, N);
             gemm<T>(cb, true, false, ssn, o.C, r2, (T)1, Gx[l].p, ssn, Ab[l].p, o.C, (T)1, grd(iC1[l]), o.C);
+        }
+        if (D.l0vec > 0) {
+            const int nlm_v = l0v_nlm(o.L), lv_max = std::min(o.L, 2);
+            const size_t gvcsz = (size_t)N * nlm_v * D.l0vec * 3 * o.nb;
+            for (int l = 0; l <= lv_max; ++l) {
+                const int r = R(l, N), sv = S * l0v_fv(o.L, D.l0vec, l) * o.nb;
+                gemm<T>(cb, true, false, sv, o.C, 2 * r, (T)1, Gvx[l].p, sv, Ab[l].p, o.C, (T)1, grd(iC1v[l]), o.C);
+                gemm<T>(cb, false, true, 2 * r, sv, o.C, (T)1, Ab[l].p, o.C, par(iC1v[l]), o.C, (T)0, Gvxb[l].p, sv);
+            }
+            const int sv0 = S * l0v_fv(o.L, D.l0vec, 0) * o.nb;
+            const int sv1 = S * l0v_fv(o.L, D.l0vec, 1) * o.nb;
+            const int sv2 = lv_max >= 2 ? S * l0v_fv(o.L, D.l0vec, 2) * o.nb : 0;
+            k_l0v_cg_bwd<T><<<nblk((long)N * D.l0vec * o.nb), 256, 0, st>>>(N, D, bz.p, Gvxb[0].p, Gvxb[1].p, lv_max >= 2 ? Gvxb[2].p : nullptr, Gvcb2.p);
+            k_l0v_cg_bwd<T><<<nblk((long)N * D.l0vec * o.nb), 256, 0, st>>>(
+                N, D, bz.p, Gvxb[0].p + (size_t)R(0, N) * sv0, Gvxb[1].p + (size_t)R(1, N) * sv1,
+                lv_max >= 2 ? Gvxb[2].p + (size_t)R(2, N) * sv2 : nullptr, Gvcb2.p + gvcsz);
+            k_l0v_wgrad<T><<<D.l0vec * D.Fpv, 256, 0, st>>>((long)N * nlm_v, D.Fpv, D.l0vec, o.nb, Gvcb2.p, bGv.p, Gvd_l0.p, grd(iWl0v));
         }
         if (o.rr > 0) {  // --rad-rank: Wr from the projected adjoint (both halves) against the unprojected G and Gd
             const long rows = (long)N * D.nlm;
@@ -2513,7 +2608,7 @@ static std::vector<ShapeOpt> shape_opts(Opts& o) {
             {"ron2", "--ron2", 'd', &o.ron2}, {"rc_ang", "--rc-ang", 'd', &o.rc_ang}, {"ron_ang", "--ron-ang", 'd', &o.ron_ang},
             {"rc_ang_lmin", "--rc-ang-lmin", 'i', &o.ang_lmin}, {"warp", "--warp", 'd', &o.warp}, {"a0", "--a0", 'd', &o.a0},
             {"kappa", "--kappa", 'd', &o.kappa}, {"l0", "--l0", 'i', &o.l0}, {"l0_dip", "--l0-dip", 'i', &o.l0dip},
-            {"l0_c", "--l0-c", 'i', &o.l0c}, {"l0_dir", "--l0-dir", 'i', &o.l0dir}, {"l0_quad", "--l0-quad", 'i', &o.l0quad}, {"l0_cs", "--l0-cs", 'i', &o.l0cs},
+            {"l0_c", "--l0-c", 'i', &o.l0c}, {"l0_dir", "--l0-dir", 'i', &o.l0dir}, {"l0_quad", "--l0-quad", 'i', &o.l0quad}, {"l0_vec", "--l0-vec", 'i', &o.l0vec}, {"l0_cs", "--l0-cs", 'i', &o.l0cs},
             {"r0", "--r0", 'd', &o.r0}, {"r0_short", "--r0-short", 'd', &o.r0_short}, {"hub", "--hub", 's', &o.hub}, {"hub_mode", "--hub-mode", 'i', &o.hub_mode},
             {"nb", "--nb", 'i', &o.nb}, {"lmax", "--lmax", 'i', &o.L}, {"C", "--C", 'i', &o.C}, {"K2", "--K2", 'i', &o.K2},
             {"K3", "--K3", 'i', &o.K3}, {"H", "--H", 'i', &o.H}, {"softnorm", "--softnorm", 'i', &o.softnorm},
@@ -2605,6 +2700,7 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--l0-cs") o.l0cs = std::atoi(need(i));
         else if (a == "--l0-dir") o.l0dir = std::atoi(need(i));
         else if (a == "--l0-quad") o.l0quad = std::atoi(need(i));
+        else if (a == "--l0-vec") o.l0vec = std::atoi(need(i));
         else if (a == "--hub") o.hub = need(i);
         else if (a == "--hub-mode") o.hub_mode = std::atoi(need(i));
         else if (a == "--warp") o.warp = std::atof(need(i));
@@ -8600,6 +8696,7 @@ int main(int argc, char** argv) {
     if (!o.bench.empty() && o.l0cs && !v16b) die("--bench: of the fused engines only V16 has --l0-cs");
     if (!o.bench.empty() && o.l0dir && !wsb) die("--bench: the fused engines have no --l0-dir yet");
     if (!o.bench.empty() && o.l0quad) die("--bench: the fused engines have no --l0-quad yet");
+    if (!o.bench.empty() && o.l0vec) die("--bench: the fused engines have no --l0-vec yet");
     if (!o.bench.empty() && o.l0 && !(v16b && o.l0c >= 1 && !o.l0dip))
         die("--bench: the fused engines have no layer 0 (--l0) yet (V16: --l0-c with --l0-dip 0)");
     if (!o.bench.empty() && !o.hub.empty()) die("--bench: the fused engines have no HubNet (--hub) yet");

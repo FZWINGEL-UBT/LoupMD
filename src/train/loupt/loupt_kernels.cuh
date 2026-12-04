@@ -322,6 +322,8 @@ struct Dims {
     int F, Fq, nb0, l0dip, l0r2;  // layer 1's sender columns F = S one-hot + Fq layer-0 features (--l0 nb0; l0r2: + short-range r0_short)
     int Fd;  // --l0-dir 1: + Fd = S nb0 directional edge columns tau_e = p_j . u_e (F = S + Fq + Fd; A1, 3 Dec 2026)
     int Fqd; // --l0-quad 1: + Fqd = S nb0 quadrupole edge columns q_e = Q_j : s_2(u_e) (A1, 4 Dec 2026)
+    int Fpv; // pdir vector count = (l0dir || l0vec) ? S nb0 : 0
+    int l0vec; // --l0-vec Cv0: A1 Form (b) vector sender columns T[lm, c, a, n] -> CG recoupled into A[0..min(L,2)]
     int Fc, c0;  // columns C1 sees: F, or Sp + c0 when --l0-c compresses Fw columns with Wl0 (c0 x Fw)
     int Sp, Fw;  // --l0-c: the first Sp columns pass through (S, or 0 with --l0-cs), Wl0 mixes the other Fw = F - Sp
 };
@@ -551,7 +553,7 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
         }
         if (D.l0dip)
             for (int c = 0; c < 3; ++c) dd[s][c] += phi[0] * u[c];
-        if (D.Fd)
+        if (D.Fpv)
             for (int n = 0; n < nb0; ++n)
                 for (int c = 0; c < 3; ++c) pp[s * nb0 + n][c] += phi[n] * u[c];
         T s2[5], gs2[5][3];
@@ -570,7 +572,7 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
                 for (int n = 0; n < nb0; ++n) qd[(S + s) * nb0 + n] += dphis[n] * uw;
             if (D.l0dip)
                 for (int c = 0; c < 3; ++c) ddd[s][c] += dphi[0] * uw * u[c] + phi[0] * (w[c] - uw * u[c]) * ir;
-            if (D.Fd)
+            if (D.Fpv)
                 for (int n = 0; n < nb0; ++n)
                     for (int c = 0; c < 3; ++c) ppd[s * nb0 + n][c] += dphi[n] * uw * u[c] + phi[n] * (w[c] - uw * u[c]) * ir;
             if (D.Fqd) {
@@ -582,11 +584,11 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
             }
         }
     }
-    if (D.Fd)
-        for (int f = 0; f < D.Fd; ++f)
+    if (D.Fpv)
+        for (int f = 0; f < D.Fpv; ++f)
             for (int c = 0; c < 3; ++c) {
-                pdir[((size_t)j * D.Fd + f) * 3 + c] = (T)kL0P * pp[f][c];
-                if (mode) pdird[((size_t)j * D.Fd + f) * 3 + c] = (T)kL0P * ppd[f][c];
+                pdir[((size_t)j * D.Fpv + f) * 3 + c] = (T)kL0P * pp[f][c];
+                if (mode) pdird[((size_t)j * D.Fpv + f) * 3 + c] = (T)kL0P * ppd[f][c];
             }
     T* f = feat + (size_t)j * D.Fq;
     T* fd = mode ? featd + (size_t)j * D.Fq : nullptr;
@@ -863,7 +865,7 @@ __global__ void k_l0_force(int N, Dims D, T r0, T warp, const int* __restrict__ 
     if (j >= N) return;
     const int S = D.S, nb0 = D.nb0, nrad = (D.l0r2 ? 2 : 1) * S * nb0;
     const T* fb = fbar + (size_t)j * D.Fq;
-    const T* pb = D.Fd ? pbar + (size_t)j * D.Fd * 3 : nullptr;
+    const T* pb = D.Fpv ? pbar + (size_t)j * D.Fpv * 3 : nullptr;
     const T* qb0 = D.Fqd ? qbar + (size_t)j * D.Fqd * 5 : nullptr;
     T a[kMaxS][3];
     for (int s = 0; s < kMaxS; ++s)
@@ -909,7 +911,7 @@ __global__ void k_l0_force(int N, Dims D, T r0, T warp, const int* __restrict__ 
             const T ua = u[0] * a[s][0] + u[1] * a[s][1] + u[2] * a[s][2];
             for (int c = 0; c < 3; ++c) gv[c] += dphi[0] * ua * u[c] + phi[0] * ir * (a[s][c] - ua * u[c]);
         }
-        if (D.Fd)  // p_j[s n] = kL0P sum phi_n u: dp / dvec = kL0P (dphi_n u u^T + phi_n (I - u u^T) / r)
+        if (D.Fpv)  // p_j[s n] = kL0P sum phi_n u: dp / dvec = kL0P (dphi_n u u^T + phi_n (I - u u^T) / r)
             for (int n = 0; n < nb0; ++n) {
                 const T* b = pb + (size_t)(s * nb0 + n) * 3;
                 const T bu = b[0] * u[0] + b[1] * u[1] + b[2] * u[2];
@@ -4616,6 +4618,283 @@ __global__ void k_b2r_field_bwd(int N, Dims D, T rc2, T warp, const int* __restr
             vsb[((size_t)i * 3 + m) * Cv + k] += pb0[m][k];
             if (dual) vsb[(((size_t)N + i) * 3 + m) * Cv + k] += pb1[m][k];
         }
+}
+
+// ============================================================================== A1 Form (b): Vector Sender Columns (--l0-vec Cv0)
+// Gv[i, lm, f, a, n] = sum_{e=(i<-j)} Y_{lm}(u_e) phi_n(r_e) pdir_j[f, a]   (lm < nlm_v = (L>=2 ? 9 : 4), f < Fpv, a in 0..2)
+// Compressed by Wl0v[Cv0][Fpv] -> Gvc[i, lm, c, a, n], then exact natural-parity Clebsch-Gordan recoupled on atom i into:
+//   l = 0: (1x1->0) div   = (1/sqrt(3)) (T[1,x] + T[2,y] + T[3,z])          [Cv0 blocks]
+//   l = 1: (0x1->1) trans = sqrt(3) T[0, m]                                 [Cv0 blocks]
+//          (2x1->1) qvec  = sum_b M(T[2,.,b])_{m,b}   (when L >= 2)         [Cv0 blocks]
+//   l = 2: (1x1->2) symtl = l2adj(T[1+a, b])          (when L >= 2)         [Cv0 blocks]
+// Added linearly into A[l] via C1v[l]: A[l] += Gvx[l] @ C1v[l].
+__host__ __device__ inline int l0v_nlm(int L) { return L >= 2 ? 9 : 4; }
+__host__ __device__ inline int l0v_fv(int L, int Cv0, int l) {
+    if (Cv0 <= 0) return 0;
+    if (l == 0) return Cv0;
+    if (l == 1) return (L >= 2 ? 2 : 1) * Cv0;
+    if (l == 2 && L >= 2) return Cv0;
+    return 0;
+}
+
+// One CTA (128 threads) per receiver atom i: evaluates 32-edge chunks into small static smem, accumulates Gv_i[nlm_v][3*Fpv][nb]
+template <typename T, int MODE>
+__global__ void k_edge_Gv(int N, Dims D, T rc, T warp, const int* __restrict__ row, const int* __restrict__ snd,
+                          const T* __restrict__ vec, const T* __restrict__ v, const T* __restrict__ eps,
+                          const int* __restrict__ afr, const T* __restrict__ pdir, const T* __restrict__ pdird,
+                          T* __restrict__ Gv) {
+    const int i = blockIdx.x;
+    if (i >= N) return;
+    const int tid = threadIdx.x;
+    const int Lv = D.L >= 2 ? 2 : 1;
+    const int nlm_v = l0v_nlm(D.L), nb = D.nb, F3 = 3 * D.Fpv;
+    const int total = nlm_v * F3 * nb;
+    T* Gvi = Gv + (size_t)i * total;
+    for (int idx = tid; idx < total; idx += blockDim.x) Gvi[idx] = (T)0;
+    __shared__ T sA[32 * 9], sB[32 * kMaxNB];
+    __shared__ T sA2[32 * 9], sB2[32 * kMaxNB], sY[32 * 9];
+    __shared__ int sj[32];
+    T vi[3] = {(T)0, (T)0, (T)0};
+    const T* ep = nullptr;
+    if constexpr (MODE == 1) {
+        vi[0] = v[3 * i]; vi[1] = v[3 * i + 1]; vi[2] = v[3 * i + 2];
+        ep = eps + 9 * afr[i];
+    }
+    const int e0 = row[i], e1 = row[i + 1];
+    __syncthreads();
+    for (int c = e0; c < e1; c += 32) {
+        const int ne = min(32, e1 - c);
+        if (tid < ne) {
+            const int e = c + tid;
+            EdgeGeo<T> g;
+            edge_geo<T>(vec + 3 * e, rc, warp, nb, Lv, MODE == 1, g);
+            const int j = snd[e];
+            sj[tid] = j;
+            if constexpr (MODE == 0) {
+                for (int lm = 0; lm < nlm_v; ++lm) sA[tid * 9 + lm] = g.Y[lm];
+                for (int n = 0; n < nb; ++n) sB[tid * kMaxNB + n] = g.phi[n];
+            } else {
+                const T x0 = vec[3 * e], x1 = vec[3 * e + 1], x2 = vec[3 * e + 2];
+                T w[3];
+                for (int k = 0; k < 3; ++k)
+                    w[k] = pair_s<T>(e) * (v[3 * j + k] - vi[k]) + ep[3 * k] * x0 + ep[3 * k + 1] * x1 + ep[3 * k + 2] * x2;
+                const T uw = g.u[0] * w[0] + g.u[1] * w[1] + g.u[2] * w[2];
+                for (int lm = 0; lm < nlm_v; ++lm) {
+                    sA[tid * 9 + lm] = g.gY[lm][0] * w[0] + g.gY[lm][1] * w[1] + g.gY[lm][2] * w[2];
+                    sA2[tid * 9 + lm] = g.Y[lm] * uw;
+                    sY[tid * 9 + lm] = g.Y[lm];
+                }
+                for (int n = 0; n < nb; ++n) { sB[tid * kMaxNB + n] = g.phi[n]; sB2[tid * kMaxNB + n] = g.dphi[n]; }
+            }
+        }
+        __syncthreads();
+        for (int idx = tid; idx < total; idx += blockDim.x) {
+            const int n = idx % nb;
+            const int q1 = idx / nb;
+            const int fa = q1 % F3;
+            const int lm = q1 / F3;
+            T acc = (T)0;
+            for (int q = 0; q < ne; ++q) {
+                const int j = sj[q];
+                const T pv = pdir[(size_t)j * F3 + fa];
+                if constexpr (MODE == 0) {
+                    acc += (sA[q * 9 + lm] * sB[q * kMaxNB + n]) * pv;
+                } else {
+                    const T db = sA[q * 9 + lm] * sB[q * kMaxNB + n] + sA2[q * 9 + lm] * sB2[q * kMaxNB + n];
+                    const T y = sY[q * 9 + lm] * sB[q * kMaxNB + n];
+                    acc += db * pv + y * pdird[(size_t)j * F3 + fa];
+                }
+            }
+            Gvi[idx] += acc;
+        }
+        __syncthreads();
+    }
+}
+
+// Compress Gv[rows, Fpv, 3, nb] -> Gvc[rows, Cv0, 3, nb] via Wl0v[Cv0, Fpv]
+template <typename T>
+__global__ void k_l0v_compress(long rows, int Fpv, int Cv0, int nb, const T* __restrict__ W,
+                               const T* __restrict__ Gv, T* __restrict__ Gvc) {
+    const long tot = rows * Cv0 * 3 * nb;
+    const long t = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= tot) return;
+    const int n = (int)(t % nb);
+    const long q1 = t / nb;
+    const int a = (int)(q1 % 3);
+    const long q2 = q1 / 3;
+    const int c = (int)(q2 % Cv0);
+    const long row = q2 / Cv0;
+    const T* w = W + (size_t)c * Fpv;
+    const T* g = Gv + (size_t)row * Fpv * 3 * nb;
+    T acc = (T)0;
+    for (int f = 0; f < Fpv; ++f) acc += w[f] * g[(f * 3 + a) * nb + n];
+    Gvc[t] = acc;
+}
+template <typename T>
+__global__ void k_l0v_expand(long rows, int Fpv, int Cv0, int nb, const T* __restrict__ W,
+                             const T* __restrict__ dGvc, T* __restrict__ dGv) {
+    const long tot = rows * Fpv * 3 * nb;
+    const long t = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= tot) return;
+    const int n = (int)(t % nb);
+    const long q1 = t / nb;
+    const int a = (int)(q1 % 3);
+    const long q2 = q1 / 3;
+    const int f = (int)(q2 % Fpv);
+    const long row = q2 / Fpv;
+    const T* gc = dGvc + (size_t)row * Cv0 * 3 * nb;
+    T acc = (T)0;
+    for (int c = 0; c < Cv0; ++c) acc += W[(size_t)c * Fpv + f] * gc[(c * 3 + a) * nb + n];
+    dGv[t] = acc;
+}
+template <typename T>
+__global__ void k_l0v_wgrad(long rows, int Fpv, int Cv0, int nb, const T* __restrict__ dGvc2,
+                            const T* __restrict__ Gvp, const T* __restrict__ Gvt, T* __restrict__ gW) {
+    __shared__ T red[256];
+    const int c = blockIdx.x / Fpv, f = blockIdx.x % Fpv;
+    const long tot = 2 * rows * 3 * nb;
+    T acc = (T)0;
+    for (long t = threadIdx.x; t < tot; t += blockDim.x) {
+        const int n = (int)(t % nb);
+        const long q1 = t / nb;
+        const int a = (int)(q1 % 3);
+        const long hr = q1 / 3;
+        const bool tan = hr >= rows;
+        const long row = tan ? hr - rows : hr;
+        const T* G = tan ? Gvt : Gvp;
+        acc += dGvc2[((size_t)hr * Cv0 + c) * 3 * nb + a * nb + n] * G[((size_t)row * Fpv + f) * 3 * nb + a * nb + n];
+    }
+    red[threadIdx.x] = acc;
+    __syncthreads();
+    for (int h = blockDim.x / 2; h > 0; h >>= 1) {
+        if ((int)threadIdx.x < h) red[threadIdx.x] += red[threadIdx.x + h];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) gW[blockIdx.x] += red[0];
+}
+
+// Clebsch-Gordan recoupling + species-block placement: Gvc[N, nlm_v, Cv0, 3, nb] -> Gvx0, Gvx1, Gvx2 (caller zeroes Gvx*)
+template <typename T>
+__global__ void k_l0v_cg_fwd(int N, Dims D, const int* __restrict__ zsp, const T* __restrict__ Gvc,
+                             T* __restrict__ Gvx0, T* __restrict__ Gvx1, T* __restrict__ Gvx2) {
+    const int Cv0 = D.l0vec, nb = D.nb, S = D.S, nlm_v = l0v_nlm(D.L);
+    const long tot = (long)N * Cv0 * nb;
+    const long t = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= tot) return;
+    const int n = (int)(t % nb);
+    const long q1 = t / nb;
+    const int c = (int)(q1 % Cv0);
+    const int i = (int)(q1 / Cv0);
+    const int zi = zsp[i];
+    auto gv = [&](int lm, int a) -> T {
+        return Gvc[((((size_t)i * nlm_v + lm) * Cv0 + c) * 3 + a) * nb + n];
+    };
+    const T S3 = (T)1.7320508075688772, invS3 = (T)0.57735026918962576451;
+    const T is2 = (T)0.70710678118654752440, is6 = (T)0.40824829046386301637;
+    // l = 0: (1x1->0)
+    const int Fv0 = l0v_fv(D.L, Cv0, 0), ssn0 = S * Fv0 * nb;
+    Gvx0[(size_t)i * ssn0 + (zi * Fv0 + c) * nb + n] = invS3 * (gv(1, 0) + gv(2, 1) + gv(3, 2));
+    // l = 1: (0x1->1) + (2x1->1 if L>=2)
+    const int Fv1 = l0v_fv(D.L, Cv0, 1), ssn1 = S * Fv1 * nb;
+    for (int m = 0; m < 3; ++m)
+        Gvx1[(size_t)(3 * i + m) * ssn1 + (zi * Fv1 + c) * nb + n] = S3 * gv(0, m);
+    if (D.L >= 2) {
+        const T w0 = (-is6 * gv(6, 0) - is2 * gv(8, 0)) + is2 * gv(5, 1) + is2 * gv(4, 2);
+        const T w1 = is2 * gv(5, 0) + ((T)2 * is6 * gv(6, 1)) + is2 * gv(7, 2);
+        const T w2 = is2 * gv(4, 0) + is2 * gv(7, 1) + (-is6 * gv(6, 2) + is2 * gv(8, 2));
+        Gvx1[(size_t)(3 * i + 0) * ssn1 + (zi * Fv1 + Cv0 + c) * nb + n] = w0;
+        Gvx1[(size_t)(3 * i + 1) * ssn1 + (zi * Fv1 + Cv0 + c) * nb + n] = w1;
+        Gvx1[(size_t)(3 * i + 2) * ssn1 + (zi * Fv1 + Cv0 + c) * nb + n] = w2;
+        // l = 2: (1x1->2)
+        const int Fv2 = l0v_fv(D.L, Cv0, 2), ssn2 = S * Fv2 * nb;
+        T M[9], q5[5];
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) M[3 * a + b] = gv(1 + a, b);
+        l2adj<T>(M, q5);
+        for (int m = 0; m < 5; ++m)
+            Gvx2[(size_t)(5 * i + m) * ssn2 + (zi * Fv2 + c) * nb + n] = q5[m];
+    }
+}
+
+// Exact transpose of k_l0v_cg_fwd: Gvxb0, Gvxb1, Gvxb2 -> Gvcb[N, nlm_v, Cv0, 3, nb]
+template <typename T>
+__global__ void k_l0v_cg_bwd(int N, Dims D, const int* __restrict__ zsp, const T* __restrict__ Gvxb0,
+                             const T* __restrict__ Gvxb1, const T* __restrict__ Gvxb2, T* __restrict__ Gvcb) {
+    const int Cv0 = D.l0vec, nb = D.nb, S = D.S, nlm_v = l0v_nlm(D.L);
+    const long tot = (long)N * Cv0 * nb;
+    const long t = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= tot) return;
+    const int n = (int)(t % nb);
+    const long q1 = t / nb;
+    const int c = (int)(q1 % Cv0);
+    const int i = (int)(q1 / Cv0);
+    const int zi = zsp[i];
+    const T S3 = (T)1.7320508075688772, invS3 = (T)0.57735026918962576451;
+    const T is2 = (T)0.70710678118654752440, is6 = (T)0.40824829046386301637;
+    T tb[9][3];
+    for (int lm = 0; lm < 9; ++lm) for (int a = 0; a < 3; ++a) tb[lm][a] = (T)0;
+    const int Fv0 = l0v_fv(D.L, Cv0, 0), ssn0 = S * Fv0 * nb;
+    const T g0 = Gvxb0[(size_t)i * ssn0 + (zi * Fv0 + c) * nb + n];
+    tb[1][0] += invS3 * g0; tb[2][1] += invS3 * g0; tb[3][2] += invS3 * g0;
+    const int Fv1 = l0v_fv(D.L, Cv0, 1), ssn1 = S * Fv1 * nb;
+    for (int m = 0; m < 3; ++m)
+        tb[0][m] += S3 * Gvxb1[(size_t)(3 * i + m) * ssn1 + (zi * Fv1 + c) * nb + n];
+    if (D.L >= 2) {
+        const T wb0 = Gvxb1[(size_t)(3 * i + 0) * ssn1 + (zi * Fv1 + Cv0 + c) * nb + n];
+        const T wb1 = Gvxb1[(size_t)(3 * i + 1) * ssn1 + (zi * Fv1 + Cv0 + c) * nb + n];
+        const T wb2 = Gvxb1[(size_t)(3 * i + 2) * ssn1 + (zi * Fv1 + Cv0 + c) * nb + n];
+        tb[4][0] += is2 * wb2; tb[4][2] += is2 * wb0;
+        tb[5][0] += is2 * wb1; tb[5][1] += is2 * wb0;
+        tb[6][0] += -is6 * wb0; tb[6][1] += (T)2 * is6 * wb1; tb[6][2] += -is6 * wb2;
+        tb[7][1] += is2 * wb2; tb[7][2] += is2 * wb1;
+        tb[8][0] += -is2 * wb0; tb[8][2] += is2 * wb2;
+        const int Fv2 = l0v_fv(D.L, Cv0, 2), ssn2 = S * Fv2 * nb;
+        T ob[5], Mb[9];
+        for (int m = 0; m < 5; ++m) ob[m] = Gvxb2[(size_t)(5 * i + m) * ssn2 + (zi * Fv2 + c) * nb + n];
+        l2mat<T>(ob, 1, Mb);
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) tb[1 + a][b] += Mb[3 * a + b];
+    }
+    for (int lm = 0; lm < nlm_v; ++lm)
+        for (int a = 0; a < 3; ++a)
+            Gvcb[((((size_t)i * nlm_v + lm) * Cv0 + c) * 3 + a) * nb + n] = tb[lm][a];
+}
+
+// Reverse of k_edge_Gv: differentiates dGv[i, lm, fa, n] into g_e and pbar[j, fa] (one thread per edge)
+template <typename T>
+__global__ void k_edge_force1v(int E, Dims D, T rc, T warp, const int* __restrict__ rcv, const int* __restrict__ snd,
+                               const T* __restrict__ vec, const T* __restrict__ dGv, const T* __restrict__ pdir,
+                               T* __restrict__ g, T* __restrict__ pbar) {
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= E) return;
+    const int Lv = D.L >= 2 ? 2 : 1, nlm_v = l0v_nlm(D.L), F3 = 3 * D.Fpv, nb = D.nb;
+    EdgeGeo<T> geo;
+    edge_geo<T>(vec + 3 * e, rc, warp, nb, Lv, true, geo);
+    const int i = rcv[e], j = snd[e];
+    const T* d = dGv + (size_t)i * nlm_v * F3 * nb;
+    T pj[3 * kMaxFd], pb[3 * kMaxFd];
+    for (int fa = 0; fa < F3; ++fa) { pj[fa] = pdir[(size_t)j * F3 + fa]; pb[fa] = (T)0; }
+    T gx = (T)0, gy = (T)0, gz = (T)0, bs = (T)0;
+    for (int lm = 0; lm < nlm_v; ++lm) {
+        const T* dl = d + (size_t)lm * F3 * nb;
+        T a = (T)0, b = (T)0;
+        for (int n = 0; n < nb; ++n) {
+            T dn = (T)0;
+            const T yp = geo.Y[lm] * geo.phi[n];
+            for (int fa = 0; fa < F3; ++fa) {
+                const T x = dl[(size_t)fa * nb + n];
+                dn += pj[fa] * x;
+                pb[fa] += x * yp;
+            }
+            a += dn * geo.phi[n]; b += dn * geo.dphi[n];
+        }
+        gx += a * geo.gY[lm][0]; gy += a * geo.gY[lm][1]; gz += a * geo.gY[lm][2];
+        bs += b * geo.Y[lm];
+    }
+    g[3 * e + 0] += gx + bs * geo.u[0];
+    g[3 * e + 1] += gy + bs * geo.u[1];
+    g[3 * e + 2] += gz + bs * geo.u[2];
+    for (int fa = 0; fa < F3; ++fa) atomicAdd(pbar + (size_t)j * F3 + fa, pb[fa]);
 }
 
 }  // namespace loupt
