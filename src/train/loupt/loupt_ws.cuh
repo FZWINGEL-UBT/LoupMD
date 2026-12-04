@@ -405,6 +405,7 @@ WS_DEV void ws_add_s2_grad(const float (&q)[5], float x, float y, float z, float
     gz += S3 * (q[0] * x + q[3] * y + q[4] * z) - q[2] * z;
 }
 
+#ifndef LOUPT_WS_HOST_ONLY
 // =========================================================================
 // KERNEL 0: Zero-Atomic LPA=8 Layer-0 Forward (4 B/edge CSR + __shared__ u=r^2 Splines!)
 // Supports C0 in {1, 4}, optional --r0-short (0 extra FLOPs!), optional --l0-dir 1 & --l0-quad 1!
@@ -5220,6 +5221,7 @@ __global__ void __launch_bounds__(128, WS_L1B_MINB) k_ws_l1_bwd_l2(
 // =========================================================================
 // V5 Tensor-Core L=2 (Sp=0, C0=4) Kernels
 #include "loupt_ws_tc.cuh"
+#endif  // !LOUPT_WS_HOST_ONLY
 
 // =========================================================================
 // Host builder for V4 Hybrid Neighbor Lists:
@@ -5463,6 +5465,7 @@ static inline void build_ws_lists(
     out.sh.resize(32, make_float4(0.0f, 0.0f, 0.0f, 0.0f));
 }
 
+#if !defined(LOUPT_WS_HOST_ONLY) && (!defined(LOUPT_WS_PART) || LOUPT_WS_PART == 0)
 // Permuted ZBL switch edges & frame reduce helper
 __global__ void k_ws_zsw(int Ez, const int* __restrict__ zedge, const int* __restrict__ rcv_s,
                          const int* __restrict__ snd_s, const float* __restrict__ dsw,
@@ -5495,6 +5498,40 @@ __global__ void k_ws_reduce(int Np, const int* __restrict__ orig_of, const int* 
     }
     if (threadIdx.x == 0) atomicAdd(Eg, sh[0]);
 }
+#endif
+
+// Split-compilation launch context for build.sh ws (7 parallel units + object cache!)
+struct WsLaunchCtx {
+    int Np, b32, b64, b128;
+    int S, Sp, C0, C, H, H2, Cm, Cv, L;
+    int dg_mode, dm_fp16, carve_smem, Ez;
+    bool l0dir, l0quad, two_l, use_two_l_l1, b2p, b2r, b2v_tl, ok_l2_c4;
+    bool has_sw, b2p_f16, b2p_fuse_tail, b2r_fuse_tail, a3_h2, do_fuse_dg, use_sgi, use_hfma2;
+    bool tail_on, tail_same_r0, do_sep_tail, fuse_eg, first_run;
+    cudaStream_t st;
+    WsWeights W;
+    const int *blkz, *perm, *zs, *wo1, *wo2, *row0, *rowt, *b2p_row, *zedge, *rcvs, *snds;
+    const uint32_t *il0, *ilt, *b2p_il;
+    const float4 *v1, *v2;
+    const float *sws, *ezs, *e0z, *Fzs, *bdsw;
+    float *s0, *Eml, *Eg, *et, *Fs, *dS0, *xm, *dXm, *dM32, *dsend_dir;
+    float4 *sp0, *dSP0, *vs, *dVs, *dGsp_f, *dGc0_f;
+    uint4 *Hh, *dHh, *Sd, *send_q, *dsend_q, *Vr, *dVr, *PQ1, *PQ2, *b2p16, *dGsp_16, *dGc0_16, *dSP0_16, *dM_ab, *rbar_q;
+    uint32_t *send_vz, *dsend_vz, *dM_z, *rbar_z;
+    uint2 *Sd_tc, *PQ1_tc, *PQ2_tc;
+};
+
+void ws_launch_k0(const WsLaunchCtx& x);
+void ws_launch_l1_fwd_r2(const WsLaunchCtx& x);
+void ws_launch_l1_fwd_r1(const WsLaunchCtx& x);
+void ws_launch_l2_fwd(const WsLaunchCtx& x);
+void ws_launch_a3_fdg(const WsLaunchCtx& x);
+void ws_launch_l2_bwd_unfused(const WsLaunchCtx& x);
+void ws_launch_l1_dg(const WsLaunchCtx& x);
+void ws_launch_l1_bwd_r2(const WsLaunchCtx& x);
+void ws_launch_l1_bwd_r1(const WsLaunchCtx& x);
+void ws_launch_k0b_tail(const WsLaunchCtx& x);
+void ws_launch_zbl_red(const WsLaunchCtx& x);
 
 }  // namespace ws
 }  // namespace loupt

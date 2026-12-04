@@ -37,7 +37,35 @@ case "$mode" in
     "$NVCC" "${base[@]}" -DLOUPT_NO_TC --split-compile="$JOBS" "$here/loupt.cu" -lcublas -o "$out"
     ;;
 ws)
-    "$NVCC" "${base[@]}" -DLOUPT_NO_TC -DLOUPT_ENABLE_WS --split-compile="$JOBS" "$here/loupt.cu" -lcublas -o "$out"
+    obj=$(mktemp -d "${TMPDIR:-/tmp}/loupt_ws_build.XXXXXX")
+    trap 'rm -rf "$obj"' EXIT
+    pids=()
+    key=""
+    if [ "$CACHE" != off ]; then
+        key=$( { "$NVCC" --version; printf '%s\n' "${base[@]}"; cat "$here"/loupt_ws.cuh "$here"/loupt_ws_tc.cuh "$here"/loupt_ws_part.cu; } | sha256sum | cut -c1-24)
+        mkdir -p "$CACHE"
+    fi
+    nbuild=0
+    psplit=$(( JOBS / 8 > 1 ? JOBS / 8 : 1 ))
+    for p in 0 1 2 3 4 5 6; do
+        if [ -n "$key" ] && [ -f "$CACHE/ws_${key}_$p.o" ]; then
+            cp "$CACHE/ws_${key}_$p.o" "$obj/ws_$p.o"; : > "$obj/ws_$p.log"
+            continue
+        fi
+        nbuild=$((nbuild + 1))
+        ( "$NVCC" "${base[@]}" -DLOUPT_WS_SPLIT -DLOUPT_WS_PART=$p --split-compile=$psplit -c "$here/loupt_ws_part.cu" -o "$obj/ws_$p.o" > "$obj/ws_$p.log" 2>&1 \
+          && if [ -n "$key" ]; then cp "$obj/ws_$p.o" "$CACHE/ws_${key}_$p.o.tmp$$" && mv "$CACHE/ws_${key}_$p.o.tmp$$" "$CACHE/ws_${key}_$p.o"; fi ) &
+        pids+=($!)
+    done
+    echo "build.sh ws: $nbuild of 7 WS parts to compile (cache ${key:-off})"
+    split=$(( JOBS > nbuild ? JOBS - nbuild : 1 ))
+    "$NVCC" "${base[@]}" -DLOUPT_NO_TC -DLOUPT_ENABLE_WS -DLOUPT_WS_SPLIT --split-compile=$split -c "$here/loupt.cu" -o "$obj/main.o" > "$obj/main.log" 2>&1 &
+    pids+=($!)
+    fail=0
+    for pid in "${pids[@]}"; do wait "$pid" || fail=1; done
+    cat "$obj"/main.log "$obj"/ws_*.log
+    [ $fail = 0 ] || { echo "build.sh ws: a unit failed" >&2; exit 1; }
+    "$NVCC" -arch="$ARCH" "$obj"/main.o "$obj"/ws_*.o -lcublas -o "$out"
     ;;
 bench|full)
     obj=$(mktemp -d "${TMPDIR:-/tmp}/loupt_build.XXXXXX")
