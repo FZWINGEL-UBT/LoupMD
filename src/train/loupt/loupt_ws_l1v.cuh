@@ -41,7 +41,7 @@ __global__ void __launch_bounds__(128, (L == 2) ? 4 : 6) k_ws_l1v_fwd(
             int j; float vx, vy, vz;
             if (!ws_load_edge<false>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
             float ir, ux, uy, uz, phi[4], dp_u[4];
-            ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dp_u);
+            if (!ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dp_u)) continue;
             const float4 spj = __ldg(sp0_in + j);
             const float Vx = spj.x, Vy = spj.y, Vz = spj.z;
             const float uV = ux * Vx + uy * Vy + uz * Vz;
@@ -193,7 +193,7 @@ __global__ void __launch_bounds__(128, (L == 2) ? 4 : 6) k_ws_l1v_bwd(
             int j; float vx, vy, vz;
             if (!ws_load_edge<false>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
             float ir, ux, uy, uz, phi[4], dphi[4];
-            ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi);
+            if (!ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
             const float4 spj = __ldg(sp0_in + j);
             const float Vjx = spj.x, Vjy = spj.y, Vjz = spj.z;
             const float u2  = R2 ? (ux * ux + uy * uy + uz * uz) : 1.0f;

@@ -199,8 +199,7 @@ static inline void ws_launch_l1_fwd_impl(const WsLaunchCtx& x) {
             };
             auto dis_tc_b2p = [&](auto c_c, auto k2_c, auto k3_c, auto h_c, auto sp_c, auto c0_c, auto dir_c) {
                 if (x.use_two_l_l1) {
-                    if constexpr (decltype(c_c)::value == 16)
-                        dis_tc(c_c, k2_c, k3_c, h_c, sp_c, c0_c, dir_c, std::integral_constant<int,0>{}, std::integral_constant<int,0>{}, std::true_type{});
+                    dis_tc(c_c, k2_c, k3_c, h_c, sp_c, c0_c, dir_c, std::integral_constant<int,0>{}, std::integral_constant<int,0>{}, std::true_type{});
                 } else if (!x.b2p) {
                     dis_tc(c_c, k2_c, k3_c, h_c, sp_c, c0_c, dir_c, std::integral_constant<int,0>{}, std::integral_constant<int,0>{}, std::false_type{});
                 } else if (x.Cv == 0) {
@@ -311,11 +310,10 @@ void ws_launch_l1_dg(const WsLaunchCtx& x) {
         } else if (x.ok_l2_c4) {
             auto dis_dgtc = [&](auto c_c, auto k2_c, auto k3_c, auto h_c, auto sp_c, auto c0_c) {
                 if (x.use_two_l_l1) {
-                    if constexpr (decltype(c_c)::value == 16)
-                        k_ws_l1_dG_tc_l2<decltype(c_c)::value, decltype(k2_c)::value, decltype(k3_c)::value, decltype(h_c)::value,
-                                         decltype(sp_c)::value, decltype(c0_c)::value, 0, 0, DG, true><<<x.b64, 128, 0, x.st>>>(
-                            x.Np, x.blkz, x.perm, x.Sd_tc, x.PQ1_tc, x.PQ2_tc, x.dHh, x.dsend_q, x.dsend_vz, x.dVr,
-                            x.sws, x.dXm, x.dVs, x.W, x.dGsp_f, x.dGsp_16, x.dGc0_f, x.dGc0_16);
+                    k_ws_l1_dG_tc_l2<decltype(c_c)::value, decltype(k2_c)::value, decltype(k3_c)::value, decltype(h_c)::value,
+                                     decltype(sp_c)::value, decltype(c0_c)::value, 0, 0, DG, true><<<x.b64, 128, 0, x.st>>>(
+                        x.Np, x.blkz, x.perm, x.Sd_tc, x.PQ1_tc, x.PQ2_tc, x.dHh, x.dsend_q, x.dsend_vz, x.dVr,
+                        x.sws, x.dXm, x.dVs, x.W, x.dGsp_f, x.dGsp_16, x.dGc0_f, x.dGc0_16);
                 } else if (x.Cv == 0) {
                     k_ws_l1_dG_tc_l2<decltype(c_c)::value, decltype(k2_c)::value, decltype(k3_c)::value, decltype(h_c)::value,
                                      decltype(sp_c)::value, decltype(c0_c)::value, 4, 0, DG, false><<<x.b64, 128, 0, x.st>>>(

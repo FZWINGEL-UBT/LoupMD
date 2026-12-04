@@ -75,7 +75,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                 int j; float vx, vy, vz;
                 if (!ws_load_edge<false>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
                 float ir, ux, uy, uz, phi[4], dp_u[4];
-                ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dp_u);
+                if (!ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dp_u)) continue;
                 float w4[4];
                 if constexpr (HAS_DIR) {
 #pragma unroll
@@ -121,7 +121,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                     int j; float vx, vy, vz;
                     if (!ws_load_edge<false>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
                     float ir, ux, uy, uz, phi[4], dp_u[4];
-                    ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dp_u);
+                    if (!ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dp_u)) continue;
                     const float y[9] = { 1.0f, S3*ux, S3*uy, S3*uz,
                                          S15*(ux*uz), S15*(ux*uy), S5*(uy*uy - 0.5f*(ux*ux + uz*uz)),
                                          S15*(uy*uz), (0.5f*S15)*(uz*uz - ux*ux) };
@@ -1751,7 +1751,7 @@ __global__ void __launch_bounds__(128) k_ws_l1_bwd_l2_c04(
         int j; float vx, vy, vz;
         if (!ws_load_edge<false>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
         float ir, ux, uy, uz, phi[4], dphi[4];
-        ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi);
+        if (!ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
 
         float wi[4], wj[4];
         if constexpr (HAS_DIR) {
@@ -1945,7 +1945,7 @@ __global__ void __launch_bounds__(64, 8) k_ws_l1_bwd_l2_c04_sgi(
         int j; float vx, vy, vz;
         if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
         float ir, ux, uy, uz, phi[4], dphi[4];
-        ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi);
+        if (!ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
 
         float wi[4], wj[4];
 #pragma unroll

@@ -3913,7 +3913,7 @@ static int run_bench(const Opts& o) {
         const bool ok_l2_c4 = (o.L == 2 && nb == 4 && m.D.n3 == 3 &&
                                (((o.var == 0 || b2p_ok_dims || b2v_ok_dims || b2r_ok_dims) && C == 16 && K2 == 8 && K3 == 8 && H == 32 &&
                                  ((Sp == 0 && C0 == 4 && nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip) || l2_tc_sp)) ||
-                                ((o.var == 0 || b2p_ok_dims) && C == 8 && K2 == 4 && K3 == 4 && H == 16 &&
+                                ((o.var == 0 || b2p_ok_dims || b2v_ok_dims || b2r_ok_dims) && C == 8 && K2 == 4 && K3 == 4 && H == 16 &&
                                  ((Sp == 0 && C0 == 4 && nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip) || (tc_diet && l2_tc_sp)))));
         const bool ok_l2_b2v = (o.L == 2 && (b2v_ok_dims || b2r_ok_dims || (b2p_ok_dims && !ok_l2_c4)) && !ok_l2_c4 &&
                                 K3 == 4 && m.D.n3 == 3 && nb == 4 && C == 8 && K2 == 4 && H == 16 &&

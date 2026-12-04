@@ -287,10 +287,11 @@ WS_DEV void ws_radial_r2(float r2, float irc, float s_on, float isw, float warp,
 }
 
 template <int NB, bool NEED_D, bool R2, bool HAS_RON = false>
-WS_DEV void ws_edge_geo(float vx, float vy, float vz, float rc, float irc, float ron, float iwid,
+WS_DEV bool ws_edge_geo(float vx, float vy, float vz, float rc, float irc, float ron, float iwid,
                         float s_on, float isw, float warp,
                         float& ir, float& ux, float& uy, float& uz, float (&phi)[NB], float (&dphi)[NB]) {
     const float r2 = vx * vx + vy * vy + vz * vz;
+    if (r2 >= rc * rc) return false;
     if constexpr (R2) {
         ir = irc;
         ux = vx * irc; uy = vy * irc; uz = vz * irc;
@@ -300,6 +301,7 @@ WS_DEV void ws_edge_geo(float vx, float vy, float vz, float rc, float irc, float
         ux = vx * ir; uy = vy * ir; uz = vz * ir;
         ws_radial<NB, NEED_D, HAS_RON>(r2 * ir, rc, irc, ron, iwid, warp, phi, dphi);
     }
+    return true;
 }
 
 // Exact K3 helpers for L=2 (--k3-paths 3): p112 M(r112) q112 and tr(M(a222)^3)
@@ -2782,7 +2784,7 @@ __global__ void __launch_bounds__(128, (C == 8 && TWO_L) ? 4 : 3) k_ws_l1_fwd(
             int j; float vx, vy, vz;
             if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
             float ir, ux, uy, uz, phi[4], dphi_u[4];
-            ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi_u);
+            if (!ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi_u)) continue;
             const float y1 = S3 * ux, y2 = S3 * uy, y3 = S3 * uz;
             if constexpr (SP > 0) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1200 && !defined(LOUPT_NO_F32X2)
@@ -3209,7 +3211,7 @@ __global__ void __launch_bounds__(128, WS_A3F_MINB) k_ws_a3_fwd(
             int j; float vx, vy, vz;
             if (!ws_load_edge<kWsE4>(vec_ws2, W.eid2, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
             float ir, ux, uy, uz, phi[2], dp_u[2];
-            ws_edge_geo<2, false, R2, true>(vx, vy, vz, W.rc2, W.irc2, W.ron2, W.iwid2, W.s_on2, W.isw2, W.warp, ir, ux, uy, uz, phi, dp_u);
+            if (!ws_edge_geo<2, false, R2, true>(vx, vy, vz, W.rc2, W.irc2, W.ron2, W.iwid2, W.s_on2, W.isw2, W.warp, ir, ux, uy, uz, phi, dp_u)) continue;
             const uint4 sq = __ldg(send_q + j);
             const uint32_t svz = __ldg(send_vz + j);
             float xm[4];
@@ -3775,7 +3777,7 @@ __global__ void __launch_bounds__(128, WS_A3B_MINB) k_ws_a3_bwd(
             : pi_reg;
         if (!ws_load_edge<kWsE4>(vec_ws2, W.eid2, (size_t)r * 32 + lane, pi_cur, W.pos_s, sSh, j, vx, vy, vz)) continue;
         float ir, ux, uy, uz, phi[2], dphi[2];
-        ws_edge_geo<2, true, R2, true>(vx, vy, vz, W.rc2, W.irc2, W.ron2, W.iwid2, W.s_on2, W.isw2, W.warp, ir, ux, uy, uz, phi, dphi);
+        if (!ws_edge_geo<2, true, R2, true>(vx, vy, vz, W.rc2, W.irc2, W.ron2, W.iwid2, W.s_on2, W.isw2, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
         float fr = 0.0f, gx = 0.0f, gy = 0.0f, gz = 0.0f;
 
         if constexpr (DM_FP16) {
@@ -3937,7 +3939,7 @@ __global__ void __launch_bounds__(128, WS_A3BDG_MINB) k_ws_a3_bwd_dg_l1(
             : make_float4(0,0,0,0);
         if (!ws_load_edge<kWsE4>(vec_ws2, W.eid2, (size_t)r * 32 + lane, pi_cur, W.pos_s, sSh, j, vx, vy, vz)) continue;
         float ir, ux, uy, uz, phi[2], dphi[2];
-        ws_edge_geo<2, true, R2, true>(vx, vy, vz, W.rc2, W.irc2, W.ron2, W.iwid2, W.s_on2, W.isw2, W.warp, ir, ux, uy, uz, phi, dphi);
+        if (!ws_edge_geo<2, true, R2, true>(vx, vy, vz, W.rc2, W.irc2, W.ron2, W.iwid2, W.s_on2, W.isw2, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
         float fr, gx, gy, gz;
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1200
         ws_a3_bwd_edge_fp16<false, TL_ONLY, CV_V>(tid, j, sW2, sI, send_q, send_vz, dM_ab, dM_z, ux, uy, uz, phi, dphi,
@@ -4345,7 +4347,7 @@ __global__ void __launch_bounds__(128, (C0 == 0) ? 8 : ((C0 == 1 && DG_MODE > 0 
             int j; float vx, vy, vz;
             if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
             float ir, ux, uy, uz, phi[4], dphi[4];
-            ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi);
+            if (!ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
             const float y[4] = {1.0f, S3 * ux, S3 * uy, S3 * uz};
 
             float A[4] = {}, B = 0.0f;
@@ -4597,7 +4599,7 @@ __global__ void __launch_bounds__(64, 4) k_ws_l1_fwd_l2d(
             int j; float vx, vy, vz;
             if (!ws_load_edge<false>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
             float ir, ux, uy, uz, phi[4], dphi_u[4];
-            ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi_u);
+            if (!ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi_u)) continue;
             const float y[9] = { 1.0f, S3*ux, S3*uy, S3*uz,
                                  S15*(ux*uz), S15*(ux*uy), S5*(uy*uy - 0.5f*(ux*ux + uz*uz)),
                                  S15*(uy*uz), (0.5f*S15)*(uz*uz - ux*ux) };
@@ -5087,7 +5089,7 @@ __global__ void __launch_bounds__(128, WS_L1B_MINB) k_ws_l1_bwd_l2(
                 int j; float vx, vy, vz;
                 if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
                 float ir, ux, uy, uz, phi[4], dphi[4];
-                ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi);
+                if (!ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
                 const float y[9] = { 1.0f, S3*ux, S3*uy, S3*uz,
                                      S15*(ux*uz), S15*(ux*uy), S5*(uy*uy - 0.5f*(ux*ux + uz*uz)),
                                      S15*(uy*uz), (0.5f*S15)*(uz*uz - ux*ux) };
@@ -5240,7 +5242,7 @@ __global__ void __launch_bounds__(128, WS_L1B_MINB) k_ws_l1_bwd_l2(
                 int j; float vx, vy, vz;
                 if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
                 float ir, ux, uy, uz, phi[4], dphi[4];
-                ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi);
+                if (!ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
 
                 float wi_c = 0.0f, wj_c = 0.0f;
                 float4 spj_keep = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
