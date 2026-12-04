@@ -4841,13 +4841,13 @@ static int run_bench(const Opts& o) {
         if (use_two_l_l1) {
             const int HB = H / 8;
             d_Hh.alloc((size_t)Np * HB); d_dHh.alloc((size_t)Np * HB);
-            d_send_q.alloc((size_t)Np * ((b2r && Cm == 4 && Cv == 2) ? 2 : 1)); d_send_vz.alloc((size_t)Np);
+            d_send_q.alloc((size_t)Np); d_send_vz.alloc((size_t)Np);
             d_dsend_q.alloc((size_t)Np); d_dsend_vz.alloc((size_t)Np);
             d_Vr.alloc((size_t)Np); d_dVr.alloc((size_t)Np);
             if (b2r) {
                 d_dVr.zero((size_t)Np, m.st);
                 d_b2r_f.alloc((size_t)Np * 3);
-                d_rbar_q.alloc((size_t)Np * ((Cm == 4 && Cv == 2) ? 4 : 1)); d_rbar_z.alloc((size_t)Np);
+                d_rbar_q.alloc((size_t)Np * ((Cm == 4 && Cv == 2) ? 3 : 1)); d_rbar_z.alloc((size_t)Np);
                 d_dsend_dir.alloc((size_t)Np * 3);
             } else {
                 d_dM_ab.alloc((size_t)Np * 2); d_dM_z.alloc((size_t)Np); d_dM32.alloc((size_t)Np * 18);
@@ -5001,7 +5001,7 @@ static int run_bench(const Opts& o) {
         W.eid1 = d_e1.p; W.eid2 = two_l ? d_e2.p : nullptr;
 
         int cc_maj = 0; cudaDeviceGetAttribute(&cc_maj, cudaDevAttrComputeCapabilityMajor, 0);
-        const int fuse_dg = std::getenv("LOUPT_WS_FUSE_DG") ? std::atoi(std::getenv("LOUPT_WS_FUSE_DG")) : (((cc_maj == 8 && !b2v_tl) || (o.L == 1 && C == 8 && b2v_tl && Cv == 1 && o.basis_r2)) ? 1 : 0);
+        const int fuse_dg = std::getenv("LOUPT_WS_FUSE_DG") ? std::atoi(std::getenv("LOUPT_WS_FUSE_DG")) : ((cc_maj == 8 && !b2v_tl) ? 1 : 0);
         const int use_sgi = std::getenv("LOUPT_WS_SGI") ? std::atoi(std::getenv("LOUPT_WS_SGI")) : (cc_maj >= 10 ? 1 : 0);
         const int use_hfma2 = std::getenv("LOUPT_WS_HFMA2") ? std::atoi(std::getenv("LOUPT_WS_HFMA2")) : (((C0 == 0 && !b2r && cc_maj >= 8) || (o.warp == 0.0 && cc_maj >= 10)) ? 1 : 0);
         const int carve_smem = std::getenv("LOUPT_WS_SMEM_CARVE") ? std::atoi(std::getenv("LOUPT_WS_SMEM_CARVE")) : 0;
