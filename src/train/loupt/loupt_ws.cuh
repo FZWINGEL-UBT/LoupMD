@@ -2851,7 +2851,7 @@ __global__ void __launch_bounds__(256, WS_B2RB_MINB) k_ws_b2r_bwd_f16(
 // KERNEL 1 (L = 1): Warp-Striped E2a L1 Forward (V4: coalesced float4 vec_ws + SoA Hh/Sd/PQ + optional --l0-dir & B2-P!)
 // =========================================================================
 template <int FC, int SP, int C0, int C, int K2, int H, bool TWO_L, int DG_MODE, bool HAS_DIR = false, int B2P_CM = 0, bool R2 = false>
-__global__ void __launch_bounds__(128, (C == 8 && TWO_L && C0 == 0) ? 5 : ((C == 8 && TWO_L) ? 4 : 3)) k_ws_l1_fwd(
+__global__ void __launch_bounds__(128, (C == 8 && TWO_L && C0 == 0) ? 6 : ((C == 8 && TWO_L) ? 4 : 3)) k_ws_l1_fwd(
     int Np, const int* __restrict__ blk_z, const int* __restrict__ orig_of,
     const int* __restrict__ w_off, const float4* __restrict__ vec_ws,
     const float* __restrict__ s0_in, const float4* __restrict__ sp0_in,
