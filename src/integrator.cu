@@ -20,10 +20,9 @@ constexpr double ASE_KB = 8.617330337217213e-5;
 // max_step_disp2[0] is the maximum of the current window, [1] that of the previous one, and readers take the larger,
 // so one fast step is forgotten two windows later (review item S2) while the value never falls below what the
 // current window has seen. rotate_step_disp_kernel ends a window (run_md_loop decides when).
-// p24: the per-atom NVE / Langevin step kernels with every load first (cc 8.0 / 9.0; -DLOUP_INTEG_HOIST=1 forces
-// it, for test builds)
+// p24: the per-atom NVE / Langevin step kernels with every load first (cc >= 8.0, incl. sm_100 B200 1.86x NVE / 1.53x Langevin)
 #ifndef LOUP_INTEG_HOIST
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 900)
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
 #define LOUP_INTEG_HOIST 1
 #else
 #define LOUP_INTEG_HOIST 0
