@@ -42,7 +42,7 @@ ws)
     pids=()
     key=""
     if [ "$CACHE" != off ]; then
-        key=$( { "$NVCC" --version; printf '%s\n' "${base[@]}"; cat "$here"/loupt_ws.cuh "$here"/loupt_ws_tc.cuh "$here"/loupt_ws_part.cu; } | sha256sum | cut -c1-24)
+        key=$( { "$NVCC" --version; printf '%s\n' "${base[@]}"; cat "$here"/loupt_ws.cuh "$here"/loupt_ws_tc.cuh "$here"/loupt_ws_l1v.cuh "$here"/loupt_ws_part.cu; } | sha256sum | cut -c1-24)
         mkdir -p "$CACHE"
     fi
     nbuild=0

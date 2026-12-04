@@ -797,5 +797,48 @@ basis flag of E1; r0 > rc (layer 0 on its own list); `--rc-ang` acting on l >= 2
     - **`s15n20_r2`** (**PURE 1L `L=1`**, `C=8 H=16`, `1,456` params, `rc1=3.6 r0=4.5 + --l0-vec 1 --l0-quad 1`): **`25.78 / 20.28 meV/A`** (`-10.06 meV/A` over `kx5` `35.84`, matching `L=2` triples `kx7` `25.70` with `L=1`!).
     - **`s15n30_w`** (`--l0-mlp 16` Water `rc1=3.3 r0=3.3 B2-P`): `34.96` vs `s14n02_w` `35.72` (`-0.76 meV/A`, 5x weaker than `--l0-vec 1` `s15n05_w` `31.80` (`-3.92`) and `B2-R` `s15n25_w` `31.48` (`-4.24`) -> equivariant geometric messages beat scalar L0 MLP 5:1!).
   - **Immediate V16 Engine Priorities (2 massive wins directly unlocked by `ws15` profiling)**:
-    1. **V16-A (`--l0-vec 1` zero-atomic in `LOUPT_WS`)**: Commutes linear CG recoupling inside the short `e1` edge loop (`16` halfs/atom `L=1`, `48` halfs/atom `L=2`), reuses existing `0.256 ns` `k0`/`k0b` (ZERO quad `k0b` tax!), unlocks `s15n17_r2` (`8.42 / 5.76` at `~2.3 ns` B200!!), `s15n20_r2` (`25.78` pure 1L `L=1`), `s15n19_r2` (`18.21` pure 1L `L=2`), and `s15n05_w` (`31.80` Water)!
-    2. **V16-B (`B2-R` v2 split-MLP + single-`uint4` `b2r16` gather + `HFMA2=0` for `warp>0 B2-R`)**: Splits the `0.04 ns` per-atom `H=32, H2=16` MLP out of `k_ws_b2r_fwd_f16` (freeing `sW3`/`sHh` to hit `8 blk/SM` like `b2p`) and packs `send` into 1 `uint4` (`1.011 -> ~0.45 ns` B200, `2.17 -> ~1.0 ns` A100!), pushing `s15n25_w` (`31.48 meV/A`) to `~2.1 ns` B200 / `~4.8 ns` A100!
+    1. **V16-A (`--l0-vec 1` zero-atomic in `LOUPT_WS`)**: Commutes linear CG recoupling inside the short `e1` edge loop (`16` halfs/atom `L=1`, `48` halfs/atom `L=2`), reuses existing `0.256 ns` `k0`/`k0b` (ZERO quad `k0b` tax!), unlocks `s15n17_r2` (`8.42 / 5.76` at `~2.3 ns` B200!!), `s15n18_r2` (`6.50 / 4.49` all-time SrTiO3 record!), `s15n20_r2` (`25.78` pure 1L `L=1`), `s15n19_r2` (`18.21` pure 1L `L=2`), and `s15n05_w` (`31.80` Water)!
+    2. **V16-B2 (`B2-R` split coalesced 1-thread/atom, committed `bf2c0dc`)**: Split `k_ws_b2r_gather_f16` (`REG 29-40, STACK 0, 8 blk/SM`) + 1-thread/atom `k_ws_b2r_atom_f16` (`STACK 0`, zero warp shuffles); `-11.3%` to `-23.0%` faster `a3f` across all 5 variants on 5060 Ti, 8/8 `compute-sanitizer` clean; unlocks `s15n08_w` (`27.36 / 27.43` all-time Water record!) and `s15n25_w` (`31.48`).
+
+## New Architecture & Development-Speed Plan (4 Dec 2026 — "Layer 0+" + Trainer Speedups)
+
+### A10. "Layer 0+" — Early Cheap Hop (Sweep A Scalar Code + Sweep B Code-Weighted Moments), Then 1 Tensor-Core Layer (No Layer 2)
+
+- **Core thesis**: Layer 2's accuracy gain comes from three things: (1) neighbours' directional summaries, (2) reach to ~5.5 Å, and (3) receiver-side products (which Layer 1's `K3` products already provide for any sender features). A scalar/Cartesian radial sweep costs ~4.5–13 ps/pair (~7–10× cheaper per edge than Layer 2's 46 wi/edge), so sending directional environment summaries *before* Layer 1 instead of *after* it trades Layer 2's cost for two cheap sweeps.
+- **Proposed architecture (NO Layer 2)**:
+  1. **Sweep A (long scalar basis-table sweep, `r ≤ 5.5 Å`, shared with pair-tail list)**: accumulate `G_i[species, b]` (`B = 4–8` basis values per pair; per-pair cost scales with `B`, not output columns), then compute per-atom code `c_i = MLP(G_i)` with bounded activations (for melt safety).
+  2. **Sweep B (code-weighted Cartesian moments, `r ≤ 4.0 Å`, `r²` splines, no `rsqrt`)**:
+     - `p_i = Σ R_p(r) c_j u_ij` and (optionally) `Q_i = Σ R_Q(r) c_j (u⊗u − I/3)` — unlike `--l0-vec` / `--l0-quad` (species-weighted), weighting by neighbour code `c_j` turns Sweep B into a **cheap directional second hop** before Layer 1!
+     - Per-atom invariants (`|p|²`, `p·Q·p`, `tr Q²`) feed back into `c_i`.
+  3. **Layer 1 (`rc1 = 3.3–3.6 Å`, `lmax = 1–2`, tensor cores)**: senders carry `c_j, p_j, Q_j` via `--l0-vec` form (b); `K3` at the receiver supplies neighbour-neighbour products.
+  4. **Pair tail as now. No Layer 2.**
+- **Trainer-only diagnostics BEFORE any engine work** (float64 `--gradcheck` on every new op):
+  1. **Ladder Step 0 (existing flags — zero code!)**: `spn1` (`r0 = 5.5 Å`, 1L `L=2`, `13.95` baseline) + `--l0-vec 1` (+ `--l0-quad 1`) — never screened! Also test `L=1` and shrunk `rc1 = 3.3 Å` (12.7 edges/atom).
+  2. **Oracle senders (2 runs)**: freeze a trained 2L student (`s14n12` or `s15n17`, keeping autodiff through it for exact forces) and feed (a) its Layer-1 scalar invariants vs (b) its Layer-2 vector senders as fixed sender columns to a 1L student. Bounds how much scalar codes (Sweep A) vs vector summaries (Sweep B) can close the 1L→2L gap.
+  3. **Ladder Step 1–2**: Sweep A low-rank basis-table `G_i[s, b] -> MLP -> c_i` at `B = 4, 8` (verify it keeps `spn1`'s `13.95`); then add Sweep B code-weighted `p_i` (and `Q_i`), testing both `L=2` and `L=1` and `rc1 = 3.3 Å`.
+  4. **Alternative carrier**: low-rank shell senders (1, 2, 4 columns) between rank-0 (`24.16`) and full-rank (`11.78`).
+  5. **Engine gate before kernel work**: offline instruction census of `k0` at 56 pairs/atom (`r0 = 5.5 Å`) against the tail's ~4.5 ps/pair (~0.25–0.30 ns threshold).
+- **Risks**: Melt extrapolation on nonlinear long-range `c_i = MLP(G_i)` (use bounded activations); Water needs `r`-basis (`--basis-r2 0`) and has benefited less from long scalar range; keep compressed sender gather width to 8–16 halfs/atom.
+
+### D2. Development-Cycle & Trainer Speedups (Target: 2–4× Faster Screening Waves)
+
+Measured on workstation cluster (`leto`, `leeloo`, `murphy`, `trillian`, `coraline`): GPUs read 100% util at only 52–57 W / 130 W (0.8–2.3 GB VRAM) with 1 CPU thread at 100%, because SrTiO3 runs 3,000 epochs (2× past saturation) and every layer walks all edges out to `max(rc)` (4.5× wasted edges on Water `rc1=3.3` inside `rc=5.5`!). Ordered cheapest-first:
+1. **SrTiO3 screening epochs `3000 -> 1500`** (instant `2×`, or `600–1000` with shortened cosine schedule for first-pass ranking, `1500` for finalists; digest shows 1,500 vs 3,000 is 8.48 vs 8.43 / 7.14 vs 7.17).
+2. **`--phase-times` profile** (1,000 epochs, once per model kind: Water `B2-R`, SrTiO3 `2L`, SrTiO3 `1L+l0vec`) to pinpoint the top trainer kernel bottleneck before engineering.
+3. **Distance-sorted static frame edges + per-layer `row_end` (`r0`, `rc1`, `rc2`, `tail`)** in trainer prep: sort each atom's row by `r` once at dataset load, remap `rev_edge`, and loop each layer only to its own `row_end` instead of zeroing out-of-range edges (expected `1.5–2.5×` on Water where `rc1=3.3` is 15 edges inside 68.4 at `5.5 Å`; verify with float64 `--gradcheck`).
+4. **Concurrency / CUDA Graphs**: 2 concurrent jobs per dedicated GPU (NOT `leto` while shared) or CUDA graph capture of the fixed-shape SrTiO3 step (320 atoms/frame) once `--phase-times` confirms launch overhead share.
+
+### W2. Whole-MD Step Optimization & Benchmarking Policy (4 Dec 2026 — User Directive)
+
+- **Benchmarking policy (effective immediately)**: From now on, optimize and measure **whole MD step time (`ns/atom-step`)** (force kernels + skin edges + integration + position refresh + amortized neighbor-list rebuilds + graph launch), not just static exact-cutoff force calls, because force passes (`0.92–2.0 ns` B200) are now fast enough that non-force MD overhead (`~1.2–2.4 ns` today; `~0.25–0.55 ns` after quick `sm_100` hoist + `p12` 1-pass fixes) dominates or rivals the model itself.
+- **Target whole-MD overhead (`0.25–0.55 -> ~0.10–0.15 ns/atom-step` on B200)**, ordered:
+  1. **Fused leapfrog integration inside the last zero-atomic backward kernel (`0.065 -> ~0.02 ns`)**: Because `LOUPT_WS` is zero-atomic, each atom's final force is complete inside its own thread in the last backward pass. Fuse leapfrog kick+drift (`v += dt·F/m`, `x_next = x_prev + dt·v`), skin check, `pos_s` float4 conversion, and Langevin Philox noise there, using double-buffered `pos_prev` / `pos_next` swapped each step. Eliminates 1 kernel launch, force read/zero traffic, and `ws_update_pos_s`.
+  2. **Two-level neighbor lists (`0.15–0.44 -> ~0.06–0.10 ns`)**:
+     - Rare outer bin rebuild (`7.0–7.5 Å` every ~100–200 steps): drop the `54–56%` distance bitonic sort (unneeded by `LOUPT_WS`), use smaller bins with a sphere-trimmed stencil (NOT larger cubic `3×3×3` bins which scan `7,400` vs `4,300 Å³`!).
+     - Frequent inner rebuild = pure distance-filter over the outer list (`~0.55–0.75 ns` / 20 steps = `0.03–0.04 ns/step`), building tight **per-layer lists** (`rc1 + 0.2 Å`, `rc2 + 0.3 Å`) when each layer's own skin runs out.
+  3. **Per-layer tight skins + early cutoff reject (`r² >= rc1²`)**: Avoids paying `1.32–1.70×` Layer-1 skin edges from a shared `0.5–1.0 Å` skin (drops L1 edge inflation to `~1.17×` at `0.2 Å` skin, and skips radial/harmonic work for skin pairs outside `rc1`).
+- **Layer-1 engine levers (census of `LOUPT_WS` `sm_100`/`sm_80` kernels FIRST)**:
+  1. Instruction/register/occupancy census of `k_ws_l1_fwd_tc_l2` and `k_ws_l1_bwd_l2` (note `LOUPT_WS` already uses species-sorted edge ranges and atom-major `16×8` MMA tiles!).
+  2. Test splitting `LOUPT_WS` L1 edge gather from per-atom TC `G·C1 + nu2/K3 + MLP` if register pressure (`~120 regs`) limits occupancy on B200/A100.
+  3. 4-wide `r²` (or rational-warp) radial spline table for `phi_0..3(r) * env(r)` (especially Water `warp=2.0` where `rsqrtf` + warp + Chebyshev + envelope runs every edge).
+  4. Shape-specialized compilation (already supported via template specialization / NVRTC in `libloupmd`).

@@ -324,7 +324,7 @@ WS_DEV void ws_l2mat_adj(const float dM[9], float da[5]) {
 // =========================================================================
 struct WsWeights {
     int S, Sp, C0, Fc, L, nb, nb0, nb2, C, K2, K3, H, Cm, Cv, H2, Din, D2f;
-    bool two_l, b2p, b2r, l0cs, l0dir, l0quad, tail_on, tail_same_r0, basis_r2;
+    bool two_l, b2p, b2r, l0cs, l0dir, l0quad, l0vec, tail_on, tail_same_r0, basis_r2;
     float rc1, irc1, rc2, irc2, ron2, iwid2, s_on2, isw2, r0, ir0, warp, scale;
     float tail_rt2, tail_idu;
     int tail_ni;
@@ -342,6 +342,14 @@ struct WsWeights {
     uint4*  sq0_16;        // [Np]                     (L0 quad Q_i packed 5 FP16 when dg_mode>=1)
     float*  dSQ0_f;        // [Np * 5]                 (L0 quad dQ_i exact FP32 when dg_mode==0)
     uint4*  dSQ0_16;       // [Np]                     (L0 quad dQ_i packed 5 FP16 when dg_mode>=1)
+    // V16-A --l0-vec 1 commuted-CG folded weights & buffers:
+    const float* C1v_0;    // [S][4][C]
+    const float* C1vF_1;   // [S][fv1*4][2*K2+2*K3]    (fv1 = L>=2 ? 2 : 1)
+    const float* C1vF_2;   // [S][4][2*K2+2*K3]        (L==2 only)
+    const float* C1vV;     // [S][fv1*4][4]            (Wvs/Wvr folded, padded to stride 4)
+    float4* Gvx;           // [nslots * Np] SoA        (nslots = L==2 ? 12 : 4)
+    float4* dGvx_f;        // [Np * nslots] AoS        (dg_mode==0)
+    uint4*  dGvx_16;       // [Np * (nslots/2)] AoS    (dg_mode>=1, FP16 packed)
     const float4* ttab64;  // [P * 64]                 (V5 NI=64 FP32 pair tail for fused FP16 k0b!)
     // V5 Tensor-Core packed weight tables (uint2 for PREC<=2, uint4 for PREC==3):
     const void *tc_C0, *tc_C1, *tc_C2, *tc_C1V, *tc_W1, *tc_W1T, *tc_C0T, *tc_C1T, *tc_C2T;
@@ -443,8 +451,12 @@ __global__ void __launch_bounds__(256) k_ws_k0_lpa8(
         if (ln == 0) {
 #pragma unroll
             for (int c = 0; c < C0; ++c) {
-                if constexpr (HAS_DIR) sp0_out[(size_t)i * C0 + c] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-                else                   s0_out[(size_t)i * C0 + c] = 0.0f;
+                if constexpr (HAS_DIR) {
+                    sp0_out[(size_t)i * C0 + c] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                    if constexpr (C0 == 1) { if (s0_out) s0_out[i] = 0.0f; }
+                } else {
+                    s0_out[(size_t)i * C0 + c] = 0.0f;
+                }
             }
             if constexpr (HAS_QUAD && C0 == 1) {
                 for (int m = 0; m < 5; ++m) sq0_f_out[(size_t)i * 5 + m] = 0.0f;
@@ -511,8 +523,12 @@ __global__ void __launch_bounds__(256) k_ws_k0_lpa8(
 #pragma unroll
         for (int c = 0; c < C0; ++c) {
             const float v = acc[c] + (W0b ? W0b[c * S_T + zt] : 0.0f);
-            if constexpr (HAS_DIR) sp0_out[(size_t)i * C0 + c] = make_float4(px[c], py[c], pz[c], v);
-            else                   s0_out[(size_t)i * C0 + c] = v;
+            if constexpr (HAS_DIR) {
+                sp0_out[(size_t)i * C0 + c] = make_float4(px[c], py[c], pz[c], v);
+                if constexpr (C0 == 1) { if (s0_out) s0_out[i] = v; }
+            } else {
+                s0_out[(size_t)i * C0 + c] = v;
+            }
         }
         if constexpr (HAS_QUAD && C0 == 1) {
 #pragma unroll
@@ -754,8 +770,12 @@ __global__ void __launch_bounds__(256, HAS_QUAD ? 5 : WS_K0_MINB) k_ws_k0_lpa8_f
         if (ln == 0) {
 #pragma unroll
             for (int c = 0; c < C0; ++c) {
-                if constexpr (HAS_DIR) sp0_out[(size_t)i * C0 + c] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-                else                   s0_out[(size_t)i * C0 + c] = 0.0f;
+                if constexpr (HAS_DIR) {
+                    sp0_out[(size_t)i * C0 + c] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                    if constexpr (C0 == 1) { if (s0_out) s0_out[i] = 0.0f; }
+                } else {
+                    s0_out[(size_t)i * C0 + c] = 0.0f;
+                }
             }
             if constexpr (HAS_QUAD && C0 == 1) sq0_16_out[i] = make_uint4(0u, 0u, 0u, 0u);
         }
@@ -867,8 +887,12 @@ __global__ void __launch_bounds__(256, HAS_QUAD ? 5 : WS_K0_MINB) k_ws_k0_lpa8_f
 #pragma unroll
         for (int c = 0; c < C0; ++c) {
             const float v = acc[c] + (W0b ? W0b[c * S_T + zt] : 0.0f);
-            if constexpr (HAS_DIR) sp0_out[(size_t)i * C0 + c] = make_float4(px[c], py[c], pz[c], v);
-            else                   s0_out[(size_t)i * C0 + c] = v;
+            if constexpr (HAS_DIR) {
+                sp0_out[(size_t)i * C0 + c] = make_float4(px[c], py[c], pz[c], v);
+                if constexpr (C0 == 1) { if (s0_out) s0_out[i] = v; }
+            } else {
+                s0_out[(size_t)i * C0 + c] = v;
+            }
         }
         if constexpr (HAS_QUAD && C0 == 1)
             sq0_16_out[i] = make_uint4(pk_h2(qq[0], qq[1]), pk_h2(qq[2], qq[3]), pk_h2(qq[4], 0.0f), 0u);
@@ -2876,6 +2900,17 @@ __global__ void __launch_bounds__(128, (C == 8 && TWO_L) ? 4 : 3) k_ws_l1_fwd(
 #pragma unroll
             for (int c = 0; c < C; ++c) feat[c] = fmaf(g, sC0[row * C + c], feat[c]);
         }
+        if (W.l0vec) {
+            const float4 gv0 = __ldg(W.Gvx + i);
+            const float gva[4] = {gv0.x, gv0.y, gv0.z, gv0.w};
+            const float* cv0 = W.C1v_0 + (size_t)zt * 4 * C;
+#pragma unroll
+            for (int n = 0; n < 4; ++n) {
+                const float g = gva[n];
+#pragma unroll
+                for (int c = 0; c < C; ++c) feat[c] = fmaf(g, __ldg(cv0 + n * C + c), feat[c]);
+            }
+        }
     }
 
     uint32_t vs0 = 0u, vs1 = 0u, vs2 = 0u, vr0 = 0u, vr1 = 0u, vr2 = 0u;
@@ -2920,6 +2955,27 @@ __global__ void __launch_bounds__(128, (C == 8 && TWO_L) ? 4 : 3) k_ws_l1_fwd(
                     vsm1 = fmaf(g, sC1V[row * 4 + 1], vsm1);
                     vrm0 = fmaf(g, sC1V[row * 4 + 2], vrm0);
                     vrm1 = fmaf(g, sC1V[row * 4 + 3], vrm1);
+                }
+            }
+            if (W.l0vec) {
+                const float4 gvm = __ldg(W.Gvx + (size_t)(1 + m) * Np + i);
+                const float gva[4] = {gvm.x, gvm.y, gvm.z, gvm.w};
+                const float* cv1 = W.C1vF_1 + (size_t)zt * 4 * (2 * K2);
+                const float* cvv = TWO_L ? (W.C1vV + (size_t)zt * 4 * 4) : nullptr;
+#pragma unroll
+                for (int n = 0; n < 4; ++n) {
+                    const float g = gva[n];
+#pragma unroll
+                    for (int c = 0; c < K2; ++c) {
+                        P[c] = fmaf(g, __ldg(cv1 + n * 2 * K2 + c), P[c]);
+                        Q[c] = fmaf(g, __ldg(cv1 + n * 2 * K2 + K2 + c), Q[c]);
+                    }
+                    if constexpr (TWO_L) {
+                        vsm0 = fmaf(g, __ldg(cvv + n * 4 + 0), vsm0);
+                        vsm1 = fmaf(g, __ldg(cvv + n * 4 + 1), vsm1);
+                        vrm0 = fmaf(g, __ldg(cvv + n * 4 + 2), vrm0);
+                        vrm1 = fmaf(g, __ldg(cvv + n * 4 + 3), vrm1);
+                    }
                 }
             }
         }
@@ -3035,6 +3091,39 @@ __global__ void __launch_bounds__(128, (C == 8 && TWO_L) ? 4 : 3) k_ws_l1_fwd(
             };
             if (fc < SP) store_dg((size_t)fc * Np + i, dG_sp_f32, dG_sp_16);
             else         store_dg((size_t)i * C0 + (fc - SP), dG_c0_f32, dG_c0_16);
+        }
+        if constexpr (C0 == 1) {
+            if (W.l0vec) {
+                float dgv[4][4];
+                const float* cv0 = W.C1v_0 + (size_t)zt * 4 * C;
+                const float* cv1 = W.C1vF_1 + (size_t)zt * 4 * (2 * K2);
+#pragma unroll
+                for (int n = 0; n < 4; ++n) {
+                    float v0 = 0.0f;
+#pragma unroll
+                    for (int c = 0; c < C; ++c) v0 = fmaf(df[c], __ldg(cv0 + n * C + c), v0);
+                    dgv[0][n] = v0;
+#pragma unroll
+                    for (int m = 0; m < 3; ++m) {
+                        float vm = 0.0f;
+#pragma unroll
+                        for (int c = 0; c < K2; ++c)
+                            vm = fmaf(df[C + c] * Q_save[m][c], __ldg(cv1 + n * 2 * K2 + c),
+                                      fmaf(df[C + c] * P_save[m][c], __ldg(cv1 + n * 2 * K2 + K2 + c), vm));
+                        dgv[1 + m][n] = vm;
+                    }
+                }
+                if constexpr (DG_MODE == 0) {
+#pragma unroll
+                    for (int s = 0; s < 4; ++s)
+                        W.dGvx_f[(size_t)i * 4 + s] = make_float4(dgv[s][0], dgv[s][1], dgv[s][2], dgv[s][3]);
+                } else {
+                    W.dGvx_16[(size_t)i * 2 + 0] = make_uint4(pk_h2(dgv[0][0], dgv[0][1]), pk_h2(dgv[0][2], dgv[0][3]),
+                                                              pk_h2(dgv[1][0], dgv[1][1]), pk_h2(dgv[1][2], dgv[1][3]));
+                    W.dGvx_16[(size_t)i * 2 + 1] = make_uint4(pk_h2(dgv[2][0], dgv[2][1]), pk_h2(dgv[2][2], dgv[2][3]),
+                                                              pk_h2(dgv[3][0], dgv[3][1]), pk_h2(dgv[3][2], dgv[3][3]));
+                }
+            }
         }
     }
     } // if (active)
@@ -3957,6 +4046,40 @@ __global__ void __launch_bounds__(128, WS_A3BDG_MINB) k_ws_a3_bwd_dg_l1(
         if (fc < SP) store_dg((size_t)fc * Np + i, dG_sp_f32, dG_sp_16);
         else         store_dg((size_t)i * C0 + (fc - SP), dG_c0_f32, dG_c0_16);
     }
+    if constexpr (C0 == 1) {
+        if (W.l0vec) {
+            float dgv[4][4];
+            const float* cv0 = W.C1v_0 + (size_t)zt * 4 * C;
+            const float* cv1 = W.C1vF_1 + (size_t)zt * 4 * (2 * K2);
+            const float* cvv = W.C1vV + (size_t)zt * 4 * 4;
+#pragma unroll
+            for (int n = 0; n < 4; ++n) {
+                float v0 = 0.0f;
+#pragma unroll
+                for (int c = 0; c < C; ++c) v0 = fmaf(df[c], __ldg(cv0 + n * C + c), v0);
+                dgv[0][n] = v0;
+#pragma unroll
+                for (int m = 0; m < 3; ++m) {
+                    float vm = dvs[m][0] * __ldg(cvv + n * 4 + 0) + dvs[m][1] * __ldg(cvv + n * 4 + 1)
+                             + dvr[m][0] * __ldg(cvv + n * 4 + 2) + dvr[m][1] * __ldg(cvv + n * 4 + 3);
+#pragma unroll
+                    for (int c = 0; c < K2; ++c)
+                        vm = fmaf(dP[m][c], __ldg(cv1 + n * 2 * K2 + c), fmaf(dQ[m][c], __ldg(cv1 + n * 2 * K2 + K2 + c), vm));
+                    dgv[1 + m][n] = vm;
+                }
+            }
+            if constexpr (DG_MODE == 0) {
+#pragma unroll
+                for (int s = 0; s < 4; ++s)
+                    W.dGvx_f[(size_t)i * 4 + s] = make_float4(dgv[s][0], dgv[s][1], dgv[s][2], dgv[s][3]);
+            } else {
+                W.dGvx_16[(size_t)i * 2 + 0] = make_uint4(pk_h2(dgv[0][0], dgv[0][1]), pk_h2(dgv[0][2], dgv[0][3]),
+                                                          pk_h2(dgv[1][0], dgv[1][1]), pk_h2(dgv[1][2], dgv[1][3]));
+                W.dGvx_16[(size_t)i * 2 + 1] = make_uint4(pk_h2(dgv[2][0], dgv[2][1]), pk_h2(dgv[2][2], dgv[2][3]),
+                                                          pk_h2(dgv[3][0], dgv[3][1]), pk_h2(dgv[3][2], dgv[3][3]));
+            }
+        }
+    }
 }
 
 // =========================================================================
@@ -4095,6 +4218,42 @@ __global__ void __launch_bounds__(128) k_ws_l1_dG(
         };
         if (fc < SP) store_dg((size_t)fc * Np + i, dG_sp_f32, dG_sp_16);
         else         store_dg((size_t)i * C0 + (fc - SP), dG_c0_f32, dG_c0_16);
+    }
+    if constexpr (C0 == 1) {
+        if (W.l0vec) {
+            float dgv[4][4];
+            const float* cv0 = W.C1v_0 + (size_t)zt * 4 * C;
+            const float* cv1 = W.C1vF_1 + (size_t)zt * 4 * (2 * K2);
+            const float* cvv = (B2P_CM == 0) ? (W.C1vV + (size_t)zt * 4 * 4) : nullptr;
+#pragma unroll
+            for (int n = 0; n < 4; ++n) {
+                float v0 = 0.0f;
+#pragma unroll
+                for (int c = 0; c < C; ++c) v0 = fmaf(df[c], __ldg(cv0 + n * C + c), v0);
+                dgv[0][n] = v0;
+#pragma unroll
+                for (int m = 0; m < 3; ++m) {
+                    float vm = 0.0f;
+                    if constexpr (B2P_CM == 0)
+                        vm = dvs[m][0] * __ldg(cvv + n * 4 + 0) + dvs[m][1] * __ldg(cvv + n * 4 + 1)
+                           + dvr[m][0] * __ldg(cvv + n * 4 + 2) + dvr[m][1] * __ldg(cvv + n * 4 + 3);
+#pragma unroll
+                    for (int c = 0; c < K2; ++c)
+                        vm = fmaf(dP[m][c], __ldg(cv1 + n * 2 * K2 + c), fmaf(dQ[m][c], __ldg(cv1 + n * 2 * K2 + K2 + c), vm));
+                    dgv[1 + m][n] = vm;
+                }
+            }
+            if constexpr (DG_MODE == 0) {
+#pragma unroll
+                for (int s = 0; s < 4; ++s)
+                    W.dGvx_f[(size_t)i * 4 + s] = make_float4(dgv[s][0], dgv[s][1], dgv[s][2], dgv[s][3]);
+            } else {
+                W.dGvx_16[(size_t)i * 2 + 0] = make_uint4(pk_h2(dgv[0][0], dgv[0][1]), pk_h2(dgv[0][2], dgv[0][3]),
+                                                          pk_h2(dgv[1][0], dgv[1][1]), pk_h2(dgv[1][2], dgv[1][3]));
+                W.dGvx_16[(size_t)i * 2 + 1] = make_uint4(pk_h2(dgv[2][0], dgv[2][1]), pk_h2(dgv[2][2], dgv[2][3]),
+                                                          pk_h2(dgv[3][0], dgv[3][1]), pk_h2(dgv[3][2], dgv[3][3]));
+            }
+        }
     }
 }
 
@@ -5608,7 +5767,7 @@ struct WsLaunchCtx {
     int Np, b32, b64, b128;
     int S, Sp, C0, C, H, H2, Cm, Cv, L;
     int dg_mode, dm_fp16, carve_smem, Ez;
-    bool l0dir, l0quad, two_l, use_two_l_l1, b2p, b2r, b2v_tl, ok_l2_c4;
+    bool l0dir, l0quad, l0vec, two_l, use_two_l_l1, b2p, b2r, b2v_tl, ok_l2_c4;
     bool has_sw, b2p_f16, b2p_fuse_tail, b2r_fuse_tail, a3_h2, do_fuse_dg, use_sgi, use_hfma2;
     bool tail_on, tail_same_r0, do_sep_tail, fuse_eg, first_run;
     cudaStream_t st;
@@ -5625,6 +5784,7 @@ struct WsLaunchCtx {
 };
 
 void ws_launch_k0(const WsLaunchCtx& x);
+void ws_launch_l1v_fwd(const WsLaunchCtx& x);
 void ws_launch_l1_fwd_r2(const WsLaunchCtx& x);
 void ws_launch_l1_fwd_r1(const WsLaunchCtx& x);
 void ws_launch_l2_fwd(const WsLaunchCtx& x);
@@ -5633,6 +5793,7 @@ void ws_launch_l2_bwd_unfused(const WsLaunchCtx& x);
 void ws_launch_l1_dg(const WsLaunchCtx& x);
 void ws_launch_l1_bwd_r2(const WsLaunchCtx& x);
 void ws_launch_l1_bwd_r1(const WsLaunchCtx& x);
+void ws_launch_l1v_bwd(const WsLaunchCtx& x);
 void ws_launch_k0b_tail(const WsLaunchCtx& x);
 void ws_launch_zbl_red(const WsLaunchCtx& x);
 

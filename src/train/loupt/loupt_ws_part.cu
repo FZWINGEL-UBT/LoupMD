@@ -15,8 +15,11 @@ namespace ws {
 }
 
 #if !defined(LOUPT_WS_PART) || LOUPT_WS_PART == 0
+#include "loupt_ws_l1v.cuh"
+
 void ws_launch_k0(const WsLaunchCtx& x) {
     if (x.C0 <= 0) return;
+    const bool has_k0p = x.l0dir || x.l0vec;
     float* eg_zero_k0 = (x.fuse_eg && !x.two_l && !x.b2p && !x.b2r) ? x.Eg : nullptr;
     auto dis_k0 = [&](auto c0_c, auto s_c, auto dir_c, auto ni_c) {
         constexpr int C0_V = decltype(c0_c)::value, S_V = decltype(s_c)::value, NI_V = decltype(ni_c)::value;
@@ -40,19 +43,60 @@ void ws_launch_k0(const WsLaunchCtx& x) {
             go_k0(std::false_type{});
         }
     };
-    if (x.C0 == 1 && x.S == 3 && !x.l0dir)      dis_k0(std::integral_constant<int,1>{}, std::integral_constant<int,3>{}, std::false_type{}, std::integral_constant<int,128>{});
-    else if (x.C0 == 1 && x.S == 3 && x.l0dir)  dis_k0(std::integral_constant<int,1>{}, std::integral_constant<int,3>{}, std::true_type{},  std::integral_constant<int,128>{});
-    else if (x.C0 == 1 && x.S == 2 && !x.l0dir) dis_k0(std::integral_constant<int,1>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
-    else if (x.C0 == 1 && x.S == 2 && x.l0dir)  dis_k0(std::integral_constant<int,1>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
-    else if (x.C0 == 4 && x.S == 3 && !x.l0dir) dis_k0(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::false_type{}, std::integral_constant<int,128>{});
-    else if (x.C0 == 4 && x.S == 3 && x.l0dir)  dis_k0(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::true_type{},  std::integral_constant<int,96>{});
-    else if (x.C0 == 4 && x.S == 2 && !x.l0dir) dis_k0(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
-    else if (x.C0 == 4 && x.S == 2 && x.l0dir)  dis_k0(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
+    if (x.C0 == 1 && x.S == 3 && !has_k0p)      dis_k0(std::integral_constant<int,1>{}, std::integral_constant<int,3>{}, std::false_type{}, std::integral_constant<int,128>{});
+    else if (x.C0 == 1 && x.S == 3 && has_k0p)  dis_k0(std::integral_constant<int,1>{}, std::integral_constant<int,3>{}, std::true_type{},  std::integral_constant<int,128>{});
+    else if (x.C0 == 1 && x.S == 2 && !has_k0p) dis_k0(std::integral_constant<int,1>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
+    else if (x.C0 == 1 && x.S == 2 && has_k0p)  dis_k0(std::integral_constant<int,1>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
+    else if (x.C0 == 4 && x.S == 3 && !has_k0p) dis_k0(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::false_type{}, std::integral_constant<int,128>{});
+    else if (x.C0 == 4 && x.S == 3 && has_k0p)  dis_k0(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::true_type{},  std::integral_constant<int,96>{});
+    else if (x.C0 == 4 && x.S == 2 && !has_k0p) dis_k0(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
+    else if (x.C0 == 4 && x.S == 2 && has_k0p)  dis_k0(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
+}
+
+void ws_launch_l1v_fwd(const WsLaunchCtx& x) {
+    if (!x.l0vec) return;
+    auto go_f = [&](auto l_c, auto sp_c, auto r2_c) {
+        k_ws_l1v_fwd<decltype(l_c)::value, decltype(sp_c)::value, decltype(r2_c)::value><<<x.b128, 128, 0, x.st>>>(
+            x.Np, x.perm, x.wo1, x.v1, x.sp0, x.W, x.W.Gvx);
+    };
+    auto go_sp = [&](auto l_c, auto r2_c) {
+        if (x.Sp == 3) go_f(l_c, std::integral_constant<int,3>{}, r2_c);
+        else           go_f(l_c, std::integral_constant<int,2>{}, r2_c);
+    };
+    auto go_l = [&](auto r2_c) {
+        if (x.L == 2) go_sp(std::integral_constant<int,2>{}, r2_c);
+        else          go_sp(std::integral_constant<int,1>{}, r2_c);
+    };
+    if (x.W.basis_r2) go_l(std::true_type{});
+    else              go_l(std::false_type{});
+}
+
+void ws_launch_l1v_bwd(const WsLaunchCtx& x) {
+    if (!x.l0vec) return;
+    auto go_b = [&](auto l_c, auto sp_c, auto dg_c, auto r2_c) {
+        k_ws_l1v_bwd<decltype(l_c)::value, decltype(sp_c)::value, decltype(dg_c)::value, decltype(r2_c)::value><<<x.b128, 128, 0, x.st>>>(
+            x.Np, x.perm, x.wo1, x.v1, x.sp0, x.W.dGvx_f, x.W.dGvx_16, x.dS0, x.W, x.Fs, x.dSP0, x.dSP0_16);
+    };
+    auto go_dg = [&](auto l_c, auto sp_c, auto r2_c) {
+        if (x.dg_mode == 0) go_b(l_c, sp_c, std::integral_constant<int,0>{}, r2_c);
+        else                go_b(l_c, sp_c, std::integral_constant<int,1>{}, r2_c);
+    };
+    auto go_sp = [&](auto l_c, auto r2_c) {
+        if (x.Sp == 3) go_dg(l_c, std::integral_constant<int,3>{}, r2_c);
+        else           go_dg(l_c, std::integral_constant<int,2>{}, r2_c);
+    };
+    auto go_l = [&](auto r2_c) {
+        if (x.L == 2) go_sp(std::integral_constant<int,2>{}, r2_c);
+        else          go_sp(std::integral_constant<int,1>{}, r2_c);
+    };
+    if (x.W.basis_r2) go_l(std::true_type{});
+    else              go_l(std::false_type{});
 }
 
 void ws_launch_k0b_tail(const WsLaunchCtx& x) {
     float* eg_k0b = (x.fuse_eg && x.tail_same_r0) ? x.Eg : nullptr;
     if (x.C0 > 0) {
+        const bool has_k0p = x.l0dir || x.l0vec;
         auto dis_k0b = [&](auto c0_c, auto s_c, auto dir_c, auto ft_c, auto ni_c) {
             constexpr int C0_V = decltype(c0_c)::value, S_V = decltype(s_c)::value, NI_V = decltype(ni_c)::value;
             constexpr bool DIR_V = decltype(dir_c)::value, FT_V = decltype(ft_c)::value;
@@ -81,14 +125,14 @@ void ws_launch_k0b_tail(const WsLaunchCtx& x) {
             if (x.tail_same_r0) dis_k0b(c0_c, s_c, dir_c, std::true_type{}, ni_c);
             else                dis_k0b(c0_c, s_c, dir_c, std::false_type{}, ni_c);
         };
-        if (x.C0 == 1 && x.S == 3 && !x.l0dir)      dis_k0b_ft(std::integral_constant<int,1>{}, std::integral_constant<int,3>{}, std::false_type{}, std::integral_constant<int,128>{});
-        else if (x.C0 == 1 && x.S == 3 && x.l0dir)  dis_k0b_ft(std::integral_constant<int,1>{}, std::integral_constant<int,3>{}, std::true_type{},  std::integral_constant<int,128>{});
-        else if (x.C0 == 1 && x.S == 2 && !x.l0dir) dis_k0b_ft(std::integral_constant<int,1>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
-        else if (x.C0 == 1 && x.S == 2 && x.l0dir)  dis_k0b_ft(std::integral_constant<int,1>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
-        else if (x.C0 == 4 && x.S == 3 && !x.l0dir) dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::false_type{}, std::integral_constant<int,128>{});
-        else if (x.C0 == 4 && x.S == 3 && x.l0dir)  dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::true_type{},  std::integral_constant<int,96>{});
-        else if (x.C0 == 4 && x.S == 2 && !x.l0dir) dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
-        else if (x.C0 == 4 && x.S == 2 && x.l0dir)  dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
+        if (x.C0 == 1 && x.S == 3 && !has_k0p)      dis_k0b_ft(std::integral_constant<int,1>{}, std::integral_constant<int,3>{}, std::false_type{}, std::integral_constant<int,128>{});
+        else if (x.C0 == 1 && x.S == 3 && has_k0p)  dis_k0b_ft(std::integral_constant<int,1>{}, std::integral_constant<int,3>{}, std::true_type{},  std::integral_constant<int,128>{});
+        else if (x.C0 == 1 && x.S == 2 && !has_k0p) dis_k0b_ft(std::integral_constant<int,1>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
+        else if (x.C0 == 1 && x.S == 2 && has_k0p)  dis_k0b_ft(std::integral_constant<int,1>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
+        else if (x.C0 == 4 && x.S == 3 && !has_k0p) dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::false_type{}, std::integral_constant<int,128>{});
+        else if (x.C0 == 4 && x.S == 3 && has_k0p)  dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::true_type{},  std::integral_constant<int,96>{});
+        else if (x.C0 == 4 && x.S == 2 && !has_k0p) dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
+        else if (x.C0 == 4 && x.S == 2 && has_k0p)  dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
     }
     if (x.do_sep_tail && x.fuse_eg) {
         if (x.S == 3) k_ws_tail_lpa8<3, 128><<<x.b32, 256, 0, x.st>>>(x.Np, x.blkz, x.perm, x.rowt, x.ilt, x.W.pos_s, x.W.sh, x.W.ttab, x.W.tail_rt2, x.W.tail_idu, x.et, x.Fs, x.Eg);
