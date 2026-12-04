@@ -42,9 +42,10 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
     __shared__ float sWx[NEED_SAVE ? (WX_M * H) : 1];
     __shared__ float sBx[NEED_SAVE ? WX_M : 1];
     __shared__ float sE0z;
-    __shared__ float4 sSh[1];
+    __shared__ float4 sSh[kWsE4 ? 32 : 1];
 
     const int tid = threadIdx.x, wid = tid >> 5, lane = tid & 31;
+    if constexpr (kWsE4) { if (tid < 32) sSh[tid] = W.sh[tid]; }
     if (Eg_zero && blockIdx.x == 0 && tid == 0) *Eg_zero = 0.0f;
     const int zt = blk_z[blockIdx.x >> 1];
     const int cm_n = VAR_CM ? W.Cm : WX_M;
@@ -68,12 +69,12 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
         if (i_edge < Np && orig_of[i_edge] >= 0) {
             constexpr float S3 = 1.7320508075688772f, S5 = 2.23606797749979f, S15 = 3.872983346207417f;
             const int w = i_edge >> 5;
-            const float4 pi = make_float4(0,0,0,0);
+            const float4 pi = kWsE4 ? __ldg(W.pos_s + i_edge) : make_float4(0,0,0,0);
             const int e0 = w_off[2 * w], e1 = w_off[2 * w + 1];
 #pragma unroll 1
             for (int r = e0; r < e1; ++r) {
                 int j; float vx, vy, vz;
-                if (!ws_load_edge<false>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
+                if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
                 float ir, ux, uy, uz, phi[4], dp_u[4];
                 if (!ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dp_u)) continue;
                 float w4[4];
@@ -111,7 +112,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
         if (i_edge < Np && orig_of[i_edge] >= 0) {
             constexpr float S3 = 1.7320508075688772f, S5 = 2.23606797749979f, S15 = 3.872983346207417f;
             const int w = i_edge >> 5;
-            const float4 pi = make_float4(0,0,0,0);
+            const float4 pi = kWsE4 ? __ldg(W.pos_s + i_edge) : make_float4(0,0,0,0);
             float b[C0 == 1 ? 9 : 1][4] = {};
             for (int s = 0; s < SP; ++s) {
                 const int e0 = w_off[w * (SP + 1) + s], e1 = w_off[w * (SP + 1) + s + 1];
@@ -119,7 +120,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
 #pragma unroll 1
                 for (int r = e0; r < e1; ++r) {
                     int j; float vx, vy, vz;
-                    if (!ws_load_edge<false>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
+                    if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
                     float ir, ux, uy, uz, phi[4], dp_u[4];
                     if (!ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dp_u)) continue;
                     const float y[9] = { 1.0f, S3*ux, S3*uy, S3*uz,
@@ -1726,12 +1727,16 @@ __global__ void __launch_bounds__(128) k_ws_l1_bwd_l2_c04(
     float* __restrict__ F, float* __restrict__ dS0_out,
     float4* __restrict__ dSP0_out, uint4* __restrict__ dSP0_16_out) {
     __shared__ float4 sSpi[HAS_DIR ? 4 : 1][HAS_DIR ? 128 : 1];  // 2 KB, 0 bank conflicts
-    __shared__ float4 sSh[1];
+    __shared__ float4 sSh[kWsE4 ? 32 : 1];
     const int tid = threadIdx.x;
+    if constexpr (kWsE4) {
+        if (tid < 32) sSh[tid] = W.sh[tid];
+        __syncthreads();
+    }
     const int i = blockIdx.x * 128 + tid;
     if (i >= Np || orig_of[i] < 0) return;
     const int w = i >> 5, lane = i & 31;
-    const float4 pi = make_float4(0,0,0,0);
+    const float4 pi = kWsE4 ? __ldg(W.pos_s + i) : make_float4(0,0,0,0);
     constexpr float S3 = 1.7320508075688772f, S5 = 2.23606797749979f, S15 = 3.872983346207417f;
 
     float qi[4];
@@ -1749,7 +1754,7 @@ __global__ void __launch_bounds__(128) k_ws_l1_bwd_l2_c04(
 #pragma unroll 1
     for (int r = e0; r < e1; ++r) {
         int j; float vx, vy, vz;
-        if (!ws_load_edge<false>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
+        if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
         float ir, ux, uy, uz, phi[4], dphi[4];
         if (!ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
 

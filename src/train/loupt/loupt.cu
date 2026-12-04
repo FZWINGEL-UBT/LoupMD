@@ -39,6 +39,7 @@
 #ifdef LOUPT_WS_SPLIT
 #define LOUPT_WS_HOST_ONLY
 #endif
+#include <cub/cub.cuh>
 #include "loupt_ws.cuh"
 #ifndef LOUPT_WS_SPLIT
 #include "loupt_ws_part.cu"
@@ -119,6 +120,9 @@ void gemm<double>(cublasHandle_t h, bool tA, bool tB, int M, int N, int K, doubl
     if (M == 0 || N == 0) return;
     CKB(cublasDgemm(h, tB ? CUBLAS_OP_T : CUBLAS_OP_N, tA ? CUBLAS_OP_T : CUBLAS_OP_N, N, M, K, &alpha, B, ldb, A, lda, &beta, C, ldc));
 }
+#if !defined(LOUPT_F64) && (!defined(LOUPT_NO_TC) || defined(LOUPT_ENABLE_WS))
+#include "loupt_ws_md.cuh"
+#endif
 
 // ============================================================================================ options
 struct Opts {
@@ -4917,6 +4921,13 @@ static int run_bench(const Opts& o) {
                     o.name.c_str(), dg_mode, dm_fp16, N, Np, k_ns, z_ns, tot_ns,
                     b0, b1, b2, b3, b4, b5, b6,
                     dev_mev, frel, fe, eerr, wl.e1_pa, wl.e2_pa, wl.e0_pa);
+        if (const char* emd = std::getenv("LOUPT_WS_MD"); emd && std::atoi(emd) != 0) {
+            ws::run_ws_md_bench(
+                o.name.c_str(), N, Np, S, Sp, C0,
+                two_l, b2p, b2r, b2p_same_r0, b2r_same_r0, do_sep_tail,
+                m.o.rc1, b2p ? b2p_rc : m.o.rc2, o.r0, o.tail_rc,
+                big[0].cell, big[0].pos, big[0].Z, wl, Fs_out, ctx, run_k, run_zbl_red);
+        }
         for (auto& e : ew) CK(cudaEventDestroy(e));
         for (auto& e : ev) CK(cudaEventDestroy(e));
         return 0;

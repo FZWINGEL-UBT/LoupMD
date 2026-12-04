@@ -16,11 +16,15 @@ __global__ void __launch_bounds__(128, (L == 2) ? 4 : 6) k_ws_l1v_fwd(
     const float4* __restrict__ sp0_in,
     WsWeights W,
     float4* __restrict__ Gvx_out) {
-    __shared__ float4 sSh[1];
+    __shared__ float4 sSh[kWsE4 ? 32 : 1];
+    if constexpr (kWsE4) {
+        if (threadIdx.x < 32) sSh[threadIdx.x] = W.sh[threadIdx.x];
+        __syncthreads();
+    }
     const int i = blockIdx.x * 128 + threadIdx.x;
     if (i >= Np || orig_of[i] < 0) return;
     const int w = i >> 5, lane = i & 31;
-    const float4 pi = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float4 pi = kWsE4 ? __ldg(W.pos_s + i) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 
     constexpr float S3    = 1.7320508075688772f;
     constexpr float S15_2 = 2.7386127875258306f;  // sqrt(15/2)
@@ -39,7 +43,7 @@ __global__ void __launch_bounds__(128, (L == 2) ? 4 : 6) k_ws_l1v_fwd(
 #pragma unroll 1
         for (int r = e0; r < e1; ++r) {
             int j; float vx, vy, vz;
-            if (!ws_load_edge<false>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
+            if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
             float ir, ux, uy, uz, phi[4], dp_u[4];
             if (!ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dp_u)) continue;
             const float4 spj = __ldg(sp0_in + j);
@@ -107,12 +111,16 @@ __global__ void __launch_bounds__(128, (L == 2) ? 4 : 6) k_ws_l1v_bwd(
     float4* __restrict__ dSP0_out, uint4* __restrict__ dSP0_16_out) {
     constexpr int NSLOTS = (L == 2) ? 12 : 4;
     constexpr int NQ16   = NSLOTS / 2;  // 6 for L=2, 2 for L=1
-    __shared__ float4 sSh[1];
+    __shared__ float4 sSh[kWsE4 ? 32 : 1];
     // Thread-private 0-bank-conflict staging of dGvx[i] (ZERO __syncthreads()!)
     __shared__ float    sGi_f[(DG_MODE == 0) ? (NSLOTS * 4) : 1][(DG_MODE == 0) ? 128 : 1];
     __shared__ uint32_t sGi_h[(DG_MODE > 0)  ? (NSLOTS * 2) : 1][(DG_MODE > 0)  ? 128 : 1];
 
     const int tid = threadIdx.x;
+    if constexpr (kWsE4) {
+        if (tid < 32) sSh[tid] = W.sh[tid];
+        __syncthreads();
+    }
     const int i = blockIdx.x * 128 + tid;
     if (i >= Np) return;
     if (orig_of[i] < 0) {
@@ -138,7 +146,7 @@ __global__ void __launch_bounds__(128, (L == 2) ? 4 : 6) k_ws_l1v_bwd(
     }
 
     const int w = i >> 5, lane = i & 31;
-    const float4 pi = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float4 pi = kWsE4 ? __ldg(W.pos_s + i) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
     const float4 spi = __ldg(sp0_in + i);
     const float Vix = spi.x, Viy = spi.y, Viz = spi.z;
 
@@ -191,7 +199,7 @@ __global__ void __launch_bounds__(128, (L == 2) ? 4 : 6) k_ws_l1v_bwd(
 #pragma unroll 1
         for (int r = e0; r < e1; ++r) {
             int j; float vx, vy, vz;
-            if (!ws_load_edge<false>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
+            if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
             float ir, ux, uy, uz, phi[4], dphi[4];
             if (!ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
             const float4 spj = __ldg(sp0_in + j);

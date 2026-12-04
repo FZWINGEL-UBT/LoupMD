@@ -4560,9 +4560,10 @@ __global__ void __launch_bounds__(64, 4) k_ws_l1_fwd_l2d(
     constexpr int C1V_C = (B2P_CM > 0) ? ((B2P_CV > 0) ? 1 : 0) : 4;
     __shared__ float sC0[SNc * 8], sC1[SNc * 16], sC2[SNc * 16], sC1V[(C1V_C > 0) ? (SNc * C1V_C) : 1];
     __shared__ float sW1[DIN * H], sAl[H], sU1[H], sWx[WX_M * H], sBx[WX_M];
-    __shared__ float4 sSh[1];
+    __shared__ float4 sSh[kWsE4 ? 32 : 1];
     __shared__ float sG[2][SP * 9][4][32];  // Only SP slots (27,648 B); b[9][4] in regs, p112/q112/r112/a222 reuse dead sG!
     const int tid = threadIdx.x, wid = tid >> 5, lane = tid & 31;
+    if constexpr (kWsE4) { if (tid < 32) sSh[tid] = W.sh[tid]; }
     if (Eg_zero && blockIdx.x == 0 && tid == 0) *Eg_zero = 0.0f;
     // Note: blocks are 64 threads -> pair of 64-thread blocks shares same species (128-padded!)
     const int zt = blk_z[blockIdx.x >> 1];
@@ -4587,7 +4588,7 @@ __global__ void __launch_bounds__(64, 4) k_ws_l1_fwd_l2d(
     const int i = blockIdx.x * 64 + tid;
     if (i >= Np || orig_of[i] < 0) return;
     const int w = i >> 5;
-    const float4 pi = make_float4(0,0,0,0);
+    const float4 pi = kWsE4 ? __ldg(W.pos_s + i) : make_float4(0,0,0,0);
     constexpr float S3 = 1.7320508075688772f, S5 = 2.23606797749979f, S15 = 3.872983346207417f;
 
     float b[C0 == 1 ? 9 : 1][4] = {};
@@ -4597,7 +4598,7 @@ __global__ void __launch_bounds__(64, 4) k_ws_l1_fwd_l2d(
 #pragma unroll 1
         for (int r = e0; r < e1; ++r) {
             int j; float vx, vy, vz;
-            if (!ws_load_edge<false>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
+            if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
             float ir, ux, uy, uz, phi[4], dphi_u[4];
             if (!ws_edge_geo<4, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi_u)) continue;
             const float y[9] = { 1.0f, S3*ux, S3*uy, S3*uz,
