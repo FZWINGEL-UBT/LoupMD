@@ -4521,6 +4521,8 @@ static int run_bench(const Opts& o) {
         const bool tail_same_r0 = tail_on && C0 > 0 && std::fabs(o.r0 - o.tail_rc) < 1e-6;
         const bool tail_same_b2p = tail_on && !tail_same_r0 && b2p && std::fabs(o.tail_rc - b2p_rc) < 1e-6;
         const bool tail_same_b2r = tail_on && !tail_same_r0 && b2r && std::fabs(o.tail_rc - b2r_rc) < 1e-6;
+        const bool tail_diff_b2r = tail_on && !tail_same_r0 && b2r && (b2r_rc < o.tail_rc - 1e-6) &&
+                                   (!std::getenv("LOUPT_WS_B2R_FTDIFF") || std::atoi(std::getenv("LOUPT_WS_B2R_FTDIFF")) != 0);
         const int tail_ni = tail_same_r0 ? k0_ni : 128;
         Buf<float4> dtab, dtab64;
         Buf<uint2> dtab16;
@@ -4568,7 +4570,7 @@ static int run_bench(const Opts& o) {
                 }
             }
             dtab.up(ht4); dtab64.up(ht64);
-            if (tail_same_b2p || tail_same_b2r) {
+            if (tail_same_b2p || tail_same_b2r || tail_diff_b2r) {
                 std::vector<uint2> ht16((size_t)P * 128);
                 for (size_t k = 0; k < ht4.size(); ++k) {
                     const float4 c = ht4[k];
@@ -4784,7 +4786,7 @@ static int run_bench(const Opts& o) {
         W.b2ptab16_01 = (b2p && Cm >= 2) ? db2ptab16_01.p : nullptr;
         W.b2ptab16_23 = (b2p && (Cm == 4 || (Cm == 2 && Cv == 1))) ? db2ptab16_23.p : nullptr;
         W.b2ptab16_4  = (b2p && (Cm == 1 || (Cm == 2 && Cv == 1))) ? db2ptab16_4.p : nullptr;
-        W.ttab16_128  = (tail_same_b2p || tail_same_b2r) ? dtab16.p : nullptr;
+        W.ttab16_128  = (tail_same_b2p || tail_same_b2r || tail_diff_b2r) ? dtab16.p : nullptr;
         W.b2r_ni = b2r_ni; W.b2r_rc2 = (float)(b2r_rc * b2r_rc);
         W.b2r_idu = b2r ? (float)(b2r_ni / (b2r_rc * b2r_rc)) : 0.0f;
         W.b2rtab16_01 = b2r ? db2rtab16_01.p : nullptr;
@@ -4824,7 +4826,8 @@ static int run_bench(const Opts& o) {
         const int use_b2p16 = std::getenv("LOUPT_WS_B2P16") ? std::atoi(std::getenv("LOUPT_WS_B2P16")) : (dg_mode >= 1 ? 1 : 0);
         const bool b2p_f16 = b2p && (use_b2p16 != 0);
         const bool b2p_fuse_tail = b2p_f16 && tail_same_b2p;
-        const bool b2r_fuse_tail = b2r && tail_same_b2r;
+        const bool b2r_fuse_tail = b2r && (tail_same_b2r || tail_diff_b2r);
+        const bool b2r_fuse_tail_diff = b2r && tail_diff_b2r;
         const bool do_sep_tail = sep_tail && !b2p_fuse_tail && !b2r_fuse_tail;
         const int use_a3h2 = std::getenv("LOUPT_WS_A3H2") ? std::atoi(std::getenv("LOUPT_WS_A3H2")) : (dm_fp16 ? 1 : 0);
         const bool a3_h2 = two_l && (dm_fp16 != 0) && (use_a3h2 != 0);
@@ -4842,7 +4845,7 @@ static int run_bench(const Opts& o) {
         ctx.dg_mode = dg_mode; ctx.dm_fp16 = dm_fp16; ctx.carve_smem = carve_smem; ctx.Ez = m.Ez;
         ctx.l0dir = l0dir; ctx.l0quad = l0quad; ctx.l0vec = l0vec; ctx.two_l = two_l; ctx.use_two_l_l1 = use_two_l_l1;
         ctx.b2p = b2p; ctx.b2r = b2r; ctx.b2v_tl = b2v_tl; ctx.ok_l2_c4 = ok_l2_c4;
-        ctx.has_sw = has_sw; ctx.b2p_f16 = b2p_f16; ctx.b2p_fuse_tail = b2p_fuse_tail; ctx.b2r_fuse_tail = b2r_fuse_tail;
+        ctx.has_sw = has_sw; ctx.b2p_f16 = b2p_f16; ctx.b2p_fuse_tail = b2p_fuse_tail; ctx.b2r_fuse_tail = b2r_fuse_tail; ctx.b2r_fuse_tail_diff = b2r_fuse_tail_diff;
         ctx.a3_h2 = a3_h2; ctx.do_fuse_dg = do_fuse_dg; ctx.use_sgi = use_sgi; ctx.use_hfma2 = use_hfma2;
         ctx.tail_on = tail_on; ctx.tail_same_r0 = tail_same_r0; ctx.do_sep_tail = do_sep_tail; ctx.fuse_eg = fuse_eg;
         ctx.first_run = true; ctx.st = m.st; ctx.W = W;
@@ -4967,7 +4970,7 @@ static int run_bench(const Opts& o) {
         if (const char* emd = std::getenv("LOUPT_WS_MD"); emd && std::atoi(emd) != 0) {
             ws::run_ws_md_bench(
                 o.name.c_str(), N, Np, S, Sp, C0,
-                two_l, b2p, b2r, b2p_same_r0, b2r_same_r0, do_sep_tail,
+                two_l, b2p, b2r, b2p_same_r0, b2r_same_r0, do_sep_tail || b2r_fuse_tail_diff,
                 m.o.rc1, b2p ? b2p_rc : m.o.rc2, o.r0, o.tail_rc,
                 big[0].cell, big[0].pos, big[0].Z, wl, Fs_out, ctx, run_k, run_zbl_red);
         }

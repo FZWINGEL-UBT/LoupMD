@@ -2499,6 +2499,9 @@ __global__ void __launch_bounds__(256, WS_B2RB_MINB) k_ws_b2r_bwd_f16(
     if (active) {
         const float4 pi = __ldg(pos_s + i);
         const float rc2_sq = W.b2r_rc2, idu = W.b2r_idu, two_idu = 2.0f * idu;
+        const float r_lim = FUSE_TAIL ? W.tail_rt2 : rc2_sq;
+        const bool same_rc = (!FUSE_TAIL) || (W.tail_rt2 == rc2_sq);
+        const float two_tidu = FUSE_TAIL ? (2.0f * W.tail_idu) : 0.0f;
         const int e0 = row2[i], e1 = row2[i + 1];
 #pragma unroll 1
         for (int e = e0 + ln; e < e1; e += 8) {
@@ -2508,11 +2511,14 @@ __global__ void __launch_bounds__(256, WS_B2RB_MINB) k_ws_b2r_bwd_f16(
             const float4 sv = sSh[eid & 31u];
             const float vx = pi.x - pj.x + sv.x, vy = pi.y - pj.y + sv.y, vz = pi.z - pj.z + sv.z;
             const float d2 = vx * vx + vy * vy + vz * vz;
-            if (d2 >= rc2_sq) continue;
+            if (d2 >= r_lim) continue;
+            float k_rad = 0.0f, gvx = 0.0f, gvy = 0.0f, gvz = 0.0f;
+            int b2_idx = 0; float b2_f = 0.0f;
+            if (same_rc || d2 < rc2_sq) {
             const float t = d2 * idu;
             const int idx = min((int)t, NI - 1);
             const float f = t - (float)idx;
-            float k_rad = 0.0f, gvx = 0.0f, gvy = 0.0f, gvz = 0.0f;
+            b2_idx = idx; b2_f = f;
             if constexpr (PACK20) {
                 const uint4 rqj = __ldg(rbar_q + j);
                 const uint32_t rzj = __ldg(rbar_z + j);
@@ -2610,14 +2616,22 @@ __global__ void __launch_bounds__(256, WS_B2RB_MINB) k_ws_b2r_bwd_f16(
                           ip0.w, ip1.x, ip1.y, pjx1, pjy1, pjz1, ie1.y, ie1.z, ie1.w, bxj1, byj1, bzj1);
                 }
             }
+            }  // end if (same_rc || d2 < rc2_sq)
+            float kr = two_idu * k_rad;
             if constexpr (FUSE_TAIL) {
                 const int sj = (int)__float_as_uint(pj.w);
                 float V, dV;
-                ws_sp1_vd(sTail[sj * NI + idx], f, V, dV);
+                if (same_rc) {
+                    ws_sp1_vd(sTail[sj * NI + b2_idx], b2_f, V, dV);
+                } else {
+                    const float tt = d2 * W.tail_idu;
+                    const int tidx = min((int)tt, NI - 1);
+                    const float tf = tt - (float)tidx;
+                    ws_sp1_vd(sTail[sj * NI + tidx], tf, V, dV);
+                }
                 e_tail += 0.5f * V;
-                k_rad += dV;
+                kr = fmaf(two_tidu, dV, kr);
             }
-            const float kr = two_idu * k_rad;
             fx = fmaf(-kr, vx, fx - gvx);
             fy = fmaf(-kr, vy, fy - gvy);
             fz = fmaf(-kr, vz, fz - gvz);
@@ -5771,7 +5785,7 @@ struct WsLaunchCtx {
     int S, Sp, C0, C, H, H2, Cm, Cv, L;
     int dg_mode, dm_fp16, carve_smem, Ez;
     bool l0dir, l0quad, l0vec, two_l, use_two_l_l1, b2p, b2r, b2v_tl, ok_l2_c4;
-    bool has_sw, b2p_f16, b2p_fuse_tail, b2r_fuse_tail, a3_h2, do_fuse_dg, use_sgi, use_hfma2;
+    bool has_sw, b2p_f16, b2p_fuse_tail, b2r_fuse_tail, b2r_fuse_tail_diff, a3_h2, do_fuse_dg, use_sgi, use_hfma2;
     bool tail_on, tail_same_r0, do_sep_tail, fuse_eg, first_run;
     cudaStream_t st;
     WsWeights W;

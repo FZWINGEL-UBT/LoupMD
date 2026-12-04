@@ -545,8 +545,10 @@ void ws_launch_l2_bwd_unfused(const WsLaunchCtx& x) {
     if (x.b2r) {
         float* eg_b2rb = (x.fuse_eg && x.b2r_fuse_tail) ? x.Eg : nullptr;
         auto dis_b2r_b = [&](auto cm_c, auto cv_c, auto sw_c, auto ft_c, auto st_c) {
+            const int* r2_ptr = x.b2r_fuse_tail_diff ? x.rowt : x.b2p_row;
+            const uint32_t* il2_ptr = x.b2r_fuse_tail_diff ? x.ilt : x.b2p_il;
             k_ws_b2r_bwd_f16<decltype(cm_c)::value, decltype(cv_c)::value, 128, decltype(sw_c)::value, decltype(ft_c)::value, decltype(st_c)::value><<<x.b32, 256, 0, x.st>>>(
-                x.Np, x.blkz, x.perm, x.b2p_row, x.b2p_il, x.W.pos_s, x.W.sh, x.send_q, x.send_vz,
+                x.Np, x.blkz, x.perm, r2_ptr, il2_ptr, x.W.pos_s, x.W.sh, x.send_q, x.send_vz,
                 x.rbar_q, x.rbar_z, x.dsend_dir, x.W.ttab16_128, x.Fzs, x.W, x.et, eg_b2rb,
                 x.dsend_q, x.dsend_vz, x.Fs);
         };

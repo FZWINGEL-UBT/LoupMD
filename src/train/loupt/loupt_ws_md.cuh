@@ -366,6 +366,112 @@ __global__ void __launch_bounds__(128) k_md_fill_outer_v2(
 // -----------------------------------------------------------------------------
 // 3. Fast 1-Pass Filter Kernels from outer_eid -> CSR (L2/L0/tail) and Warp-Striped (L1/B2V)
 // -----------------------------------------------------------------------------
+// 1-pass FUSED multi-list filter from outer_eid -> up to 3 compact tmp buffers (L1 + L2/B2V + tail/L0)
+// Reads outer_eid and pos_s[j] ONCE, computes d^2 ONCE!
+__global__ void __launch_bounds__(128) k_md_filter_multi(
+    int Np, int nr1, bool by_sp1, float r1_sq, int outer_stride, int tmp1_stride,
+    bool do_l2, float r2_sq, int tmp2_stride,
+    bool do_l3, float r3_sq, int tmp3_stride,
+    const float4* __restrict__ pos_s,
+    const float4* __restrict__ sh_in,
+    const uint32_t* __restrict__ outer_eid,
+    const int* __restrict__ outer_deg,
+    uint32_t* __restrict__ tmp1_eid, int* __restrict__ tmp1_deg,
+    uint32_t* __restrict__ tmp2_eid, int* __restrict__ tmp2_deg,
+    uint32_t* __restrict__ tmp3_eid, int* __restrict__ tmp3_deg,
+    int* __restrict__ ovf3
+) {
+    __shared__ float4 sSh[32];
+    if (threadIdx.x < 32) sSh[threadIdx.x] = sh_in[threadIdx.x];
+    __syncthreads();
+
+    const int sub_id = threadIdx.x >> 4;
+    const int sub_ln = threadIdx.x & 15;
+    const int si = blockIdx.x * 8 + sub_id;
+    if (si >= Np) return;
+
+    const int deg = __ldg(outer_deg + si);
+    if (deg == 0) {
+        if (sub_ln < nr1) tmp1_deg[si * nr1 + sub_ln] = 0;
+        if (sub_ln == 0) {
+            if (do_l2) tmp2_deg[si] = 0;
+            if (do_l3) tmp3_deg[si] = 0;
+        }
+        return;
+    }
+    const float4 pi = __ldg(pos_s + si);
+    const uint32_t* src = outer_eid + (size_t)si * outer_stride;
+    const bool hi_half = ((threadIdx.x & 16) != 0);
+    const unsigned sub_mask = hi_half ? 0xffff0000u : 0x0000ffffu;
+    const unsigned lo_mask  = ((1u << sub_ln) - 1u) << (hi_half ? 16 : 0);
+
+    int cnt1[4] = {0, 0, 0, 0};
+    int cnt2 = 0, cnt3 = 0;
+    for (int k0 = 0; k0 < deg; k0 += 16) {
+        const int k = k0 + sub_ln;
+        int sp1 = -1;
+        bool h2 = false, h3 = false;
+        uint32_t eid = 0u;
+        if (k < deg) {
+            eid = __ldg(src + k);
+            const float4 pj = __ldg(pos_s + (eid >> 5));
+            const float4 sv = sSh[eid & 31u];
+            const float vx = pi.x - pj.x + sv.x, vy = pi.y - pj.y + sv.y, vz = pi.z - pj.z + sv.z;
+            const float d2 = vx * vx + vy * vy + vz * vz;
+            if (d2 < r1_sq) sp1 = by_sp1 ? (int)__float_as_uint(pj.w) : 0;
+            if (do_l2 && d2 < r2_sq) h2 = true;
+            if (do_l3 && d2 < r3_sq) h3 = true;
+        }
+        for (int s = 0; s < nr1; ++s) {
+            const bool hit = (sp1 == s);
+            const unsigned bm = __ballot_sync(sub_mask, hit) & sub_mask;
+            if (bm) {
+                if (hit) {
+                    const int pos = cnt1[s] + __popc(bm & lo_mask);
+                    if (pos < tmp1_stride) tmp1_eid[((size_t)si * nr1 + s) * tmp1_stride + pos] = eid;
+                }
+                cnt1[s] += __popc(bm);
+            }
+        }
+        if (do_l2) {
+            const unsigned bm = __ballot_sync(sub_mask, h2) & sub_mask;
+            if (bm) {
+                if (h2) {
+                    const int pos = cnt2 + __popc(bm & lo_mask);
+                    if (pos < tmp2_stride) tmp2_eid[(size_t)si * tmp2_stride + pos] = eid;
+                }
+                cnt2 += __popc(bm);
+            }
+        }
+        if (do_l3) {
+            const unsigned bm = __ballot_sync(sub_mask, h3) & sub_mask;
+            if (bm) {
+                if (h3) {
+                    const int pos = cnt3 + __popc(bm & lo_mask);
+                    if (pos < tmp3_stride) tmp3_eid[(size_t)si * tmp3_stride + pos] = eid;
+                }
+                cnt3 += __popc(bm);
+            }
+        }
+    }
+    if (sub_ln == 0) {
+        int mx1 = 0;
+        for (int s = 0; s < nr1; ++s) {
+            tmp1_deg[si * nr1 + s] = cnt1[s];
+            if (cnt1[s] > mx1) mx1 = cnt1[s];
+        }
+        if (mx1 > tmp1_stride) atomicMax(ovf3 + 0, mx1);
+        if (do_l2) {
+            tmp2_deg[si] = cnt2;
+            if (cnt2 > tmp2_stride) atomicMax(ovf3 + 1, cnt2);
+        }
+        if (do_l3) {
+            tmp3_deg[si] = cnt3;
+            if (cnt3 > tmp3_stride) atomicMax(ovf3 + 2, cnt3);
+        }
+    }
+}
+
 // 1-pass filter from outer_eid -> compact tmp_eid [Np, nr, tmp_stride] (nr = S if by_sp else 1)
 __global__ void __launch_bounds__(128) k_md_filter_to_tmp(
     int Np, int nr, bool by_sp, float r_cut2, int outer_stride, int tmp_stride,
@@ -723,17 +829,25 @@ void run_ws_md_bench(
     Buf<char4>  d_stencil;
     Buf<int>    d_atom_bin, d_bin_cnt, d_bin_off, d_bin_cur, d_bin_si, d_bin_b, d_outer_deg, d_flags, d_ovf;
     Buf<int>    d_tmp1_deg, d_wmax1, d_woff1, d_wo1;
-    Buf<int>    d_tmp2_deg, d_wmax2, d_woff2, d_wo2;
+    Buf<int>    d_tmp2_deg, d_wmax2, d_woff2, d_wo2, d_tmp3_deg;
     Buf<int>    d_row0, d_row2, d_rowt;
-    Buf<uint32_t> d_outer_eid, d_tmp1_eid, d_e1, d_tmp2_eid, d_e2, d_il0, d_il2, d_ilt;
+    Buf<uint32_t> d_outer_eid, d_tmp1_eid, d_e1, d_tmp2_eid, d_e2, d_tmp3_eid, d_il0, d_il2, d_ilt;
     Buf<unsigned char> d_cub_tmp;
+
+    // Assign fused multi-list filter slots: Slot 1 = L1, Slot 2 = B2V / CSR2 / L0, Slot 3 = tail / L0
+    const int slot2_kind = need_b2v ? 1 : (need_csr2 ? 2 : (need_l0 ? 3 : 0));
+    const double slot2_r = (slot2_kind == 1 || slot2_kind == 2) ? r_l2_list : (slot2_kind == 3 ? r_l0_list : 0.0);
+    const int slot3_kind = need_tail ? 1 : ((need_l0 && slot2_kind != 3) ? 2 : 0);
+    const double slot3_r = (slot3_kind == 1) ? r_tl_list : (slot3_kind == 2 ? r_l0_list : 0.0);
+    const bool need_slot4_l0 = (need_l0 && slot2_kind != 3 && slot3_kind != 2);
+    int tmp3_stride = tmp2_stride;
 
     d_pos64.up(h_pos64); d_vel64.up(h_vel64); d_ref_out.up(h_pos64); d_ref_l2.up(h_pos64); d_ref_l1.up(h_pos64);
     d_mass.up(h_mass); d_invm.up(h_invm); d_ekin.alloc(1); d_epot64.alloc(1);
     d_pos_s.up(wl.pos_s); d_sh.up(h_sh); d_stencil.up(h_stencil);
     d_atom_bin.alloc((size_t)Np); d_bin_cnt.alloc((size_t)n_bins + 1); d_bin_off.alloc((size_t)n_bins + 1);
     d_bin_cur.alloc((size_t)n_bins); d_bin_si.alloc((size_t)Np); d_bin_b.alloc((size_t)Np); d_bin_pos.alloc((size_t)Np);
-    d_outer_deg.alloc((size_t)Np); d_flags.alloc(8); d_ovf.alloc(1);
+    d_outer_deg.alloc((size_t)Np); d_flags.alloc(12); d_ovf.alloc(4);
     d_outer_eid.alloc((size_t)Np * outer_stride);
     d_tmp1_deg.alloc((size_t)Np * nr1); d_tmp1_eid.alloc((size_t)Np * nr1 * tmp1_stride);
     d_wmax1.alloc((size_t)nw * nr1 + 1); d_woff1.alloc((size_t)nw * nr1 + 1); d_wo1.alloc((size_t)nw * (nr1 + 1));
@@ -741,10 +855,14 @@ void run_ws_md_bench(
     d_e1.alloc((size_t)e1_rows_cap * 32);
     if constexpr (!kWsE4) d_v1.alloc((size_t)e1_rows_cap * 32);
 
-    // Shared 1-pass tmp2 buffer for B2-V warp list AND CSR lists (L0/L2/tail)
-    if (need_l2_any) {
+    // 1-pass tmp2 & tmp3 buffers for fused multi-list filter (zero second pos_s gather pass!)
+    if (slot2_kind > 0 || need_slot4_l0) {
         d_tmp2_deg.alloc((size_t)Np + 1);
         d_tmp2_eid.alloc((size_t)Np * tmp2_stride);
+    }
+    if (slot3_kind > 0) {
+        d_tmp3_deg.alloc((size_t)Np + 1);
+        d_tmp3_eid.alloc((size_t)Np * tmp3_stride);
     }
     int e2_rows_cap = 0;
     if (need_b2v) {
@@ -766,7 +884,7 @@ void run_ws_md_bench(
     d_cub_tmp.alloc(cub_bytes);
 
     int* h_flags = nullptr;
-    CK(cudaMallocHost(&h_flags, 8 * sizeof(int)));
+    CK(cudaMallocHost(&h_flags, 12 * sizeof(int)));
 
     const WsLaunchCtx saved_ctx = ctx;
     bool graph_dirty = true;
@@ -861,12 +979,97 @@ void run_ws_md_bench(
         }
     };
 
+    // Single-pass fused inner rebuild of L1 + Slot 2 (B2V/CSR2/L0) + Slot 3 (tail/L0) in ONE outer_eid scan & ONE sync!
     auto rebuild_all_inner = [&]() {
-        rebuild_warp_list(nr1, Sp > 0, r_l1_list, tmp1_stride, d_tmp1_eid, d_tmp1_deg, d_wmax1, d_woff1, d_wo1, d_e1, d_v1, e1_rows_cap, last_e1_rows);
-        if (need_b2v)  rebuild_warp_list(1, false, r_l2_list, tmp2_stride, d_tmp2_eid, d_tmp2_deg, d_wmax2, d_woff2, d_wo2, d_e2, d_v2, e2_rows_cap, last_e2_rows);
-        if (need_l0)   rebuild_csr_list(r_l0_list, d_row0, d_il0, il0_cap, last_il0);
-        if (need_csr2) rebuild_csr_list(r_l2_list, d_row2, d_il2, il2_cap, last_il2);
-        if (need_tail) rebuild_csr_list(r_tl_list, d_rowt, d_ilt, ilt_cap, last_ilt);
+        const float r1_sq = (float)(r_l1_list * r_l1_list);
+        const float r2_sq = (float)(slot2_r * slot2_r);
+        const float r3_sq = (float)(slot3_r * slot3_r);
+        int* row_s2 = (slot2_kind == 2) ? d_row2.p : ((slot2_kind == 3) ? d_row0.p : nullptr);
+        int* row_s3 = (slot3_kind == 1) ? d_rowt.p : ((slot3_kind == 2) ? d_row0.p : nullptr);
+        while (true) {
+            d_ovf.zero(3, st);
+            k_md_filter_multi<<<(Np + 7) / 8, 128, 0, st>>>(
+                Np, nr1, Sp > 0, r1_sq, outer_stride, tmp1_stride,
+                slot2_kind > 0, r2_sq, tmp2_stride,
+                slot3_kind > 0, r3_sq, tmp3_stride,
+                d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
+                d_tmp1_eid.p, d_tmp1_deg.p,
+                slot2_kind > 0 ? d_tmp2_eid.p : nullptr, slot2_kind > 0 ? d_tmp2_deg.p : nullptr,
+                slot3_kind > 0 ? d_tmp3_eid.p : nullptr, slot3_kind > 0 ? d_tmp3_deg.p : nullptr,
+                d_ovf.p);
+            k_md_warp_max<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, nr1, d_tmp1_deg.p, d_wmax1.p);
+            size_t cb = cub_bytes;
+            cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_wmax1.p, d_woff1.p, nw * nr1 + 1, st);
+            if (slot2_kind == 1) {
+                k_md_warp_max<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, 1, d_tmp2_deg.p, d_wmax2.p);
+                cb = cub_bytes;
+                cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_wmax2.p, d_woff2.p, nw + 1, st);
+            } else if (slot2_kind >= 2) {
+                cb = cub_bytes;
+                cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp2_deg.p, row_s2, Np + 1, st);
+            }
+            if (slot3_kind > 0) {
+                cb = cub_bytes;
+                cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp3_deg.p, row_s3, Np + 1, st);
+            }
+            CK(cudaMemcpyAsync(h_flags + 5, d_ovf.p, 3 * sizeof(int), cudaMemcpyDeviceToHost, st));
+            CK(cudaMemcpyAsync(h_flags + 8, d_woff1.p + nw * nr1, sizeof(int), cudaMemcpyDeviceToHost, st));
+            if (slot2_kind == 1) CK(cudaMemcpyAsync(h_flags + 9, d_woff2.p + nw, sizeof(int), cudaMemcpyDeviceToHost, st));
+            else if (slot2_kind >= 2) CK(cudaMemcpyAsync(h_flags + 9, row_s2 + Np, sizeof(int), cudaMemcpyDeviceToHost, st));
+            else h_flags[9] = 0;
+            if (slot3_kind > 0) CK(cudaMemcpyAsync(h_flags + 10, row_s3 + Np, sizeof(int), cudaMemcpyDeviceToHost, st));
+            else h_flags[10] = 0;
+            CK(cudaStreamSynchronize(st));
+
+            bool grew = false;
+            if (h_flags[5] > tmp1_stride) { tmp1_stride = (h_flags[5] + 15) & ~7;  d_tmp1_eid.alloc((size_t)Np * nr1 * tmp1_stride); grew = true; }
+            if (slot2_kind > 0 && h_flags[6] > tmp2_stride) { tmp2_stride = (h_flags[6] + 31) & ~15; d_tmp2_eid.alloc((size_t)Np * tmp2_stride); grew = true; }
+            if (slot3_kind > 0 && h_flags[7] > tmp3_stride) { tmp3_stride = (h_flags[7] + 31) & ~15; d_tmp3_eid.alloc((size_t)Np * tmp3_stride); grew = true; }
+            if (grew) continue;
+
+            // Grow final list buffers if needed, then pack with pure coalesced uint32 copies (ZERO pos_s gathers!)
+            last_e1_rows = h_flags[8];
+            if (last_e1_rows > e1_rows_cap) {
+                e1_rows_cap = (int)(last_e1_rows * 1.30) + 2048;
+                d_e1.alloc((size_t)e1_rows_cap * 32);
+                if constexpr (!kWsE4) d_v1.alloc((size_t)e1_rows_cap * 32);
+                graph_dirty = true;
+            }
+            k_md_pack_warp<<<(nw * 32 + 255) / 256, 256, 0, st>>>(
+                nw, nr1, tmp1_stride, e1_rows_cap, d_woff1.p, d_tmp1_deg.p, d_tmp1_eid.p, d_wo1.p, d_e1.p);
+
+            if (slot2_kind == 1) {
+                last_e2_rows = h_flags[9];
+                if (last_e2_rows > e2_rows_cap) {
+                    e2_rows_cap = (int)(last_e2_rows * 1.30) + 2048;
+                    d_e2.alloc((size_t)e2_rows_cap * 32);
+                    if constexpr (!kWsE4) d_v2.alloc((size_t)e2_rows_cap * 32);
+                    graph_dirty = true;
+                }
+                k_md_pack_warp<<<(nw * 32 + 255) / 256, 256, 0, st>>>(
+                    nw, 1, tmp2_stride, e2_rows_cap, d_woff2.p, d_tmp2_deg.p, d_tmp2_eid.p, d_wo2.p, d_e2.p);
+            } else if (slot2_kind == 2) {
+                last_il2 = h_flags[9];
+                if (last_il2 > il2_cap) { il2_cap = (int)(last_il2 * 1.30) + 8192; d_il2.alloc((size_t)il2_cap); graph_dirty = true; }
+                k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, il2_cap, d_tmp2_deg.p, d_tmp2_eid.p, d_row2.p, d_il2.p);
+            } else if (slot2_kind == 3) {
+                last_il0 = h_flags[9];
+                if (last_il0 > il0_cap) { il0_cap = (int)(last_il0 * 1.30) + 8192; d_il0.alloc((size_t)il0_cap); graph_dirty = true; }
+                k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, il0_cap, d_tmp2_deg.p, d_tmp2_eid.p, d_row0.p, d_il0.p);
+            }
+
+            if (slot3_kind == 1) {
+                last_ilt = h_flags[10];
+                if (last_ilt > ilt_cap) { ilt_cap = (int)(last_ilt * 1.30) + 8192; d_ilt.alloc((size_t)ilt_cap); graph_dirty = true; }
+                k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp3_stride, ilt_cap, d_tmp3_deg.p, d_tmp3_eid.p, d_rowt.p, d_ilt.p);
+            } else if (slot3_kind == 2) {
+                last_il0 = h_flags[10];
+                if (last_il0 > il0_cap) { il0_cap = (int)(last_il0 * 1.30) + 8192; d_il0.alloc((size_t)il0_cap); graph_dirty = true; }
+                k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp3_stride, il0_cap, d_tmp3_deg.p, d_tmp3_eid.p, d_row0.p, d_il0.p);
+            }
+            break;
+        }
+        if (need_slot4_l0) rebuild_csr_list(r_l0_list, d_row0, d_il0, il0_cap, last_il0);
         bind_ctx();
     };
 
