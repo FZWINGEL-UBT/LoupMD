@@ -318,7 +318,7 @@ __device__ __forceinline__ void edge_geo(const T* vec, T rc, T warp, int nb, int
 struct Dims {
     int S, L, nlm, nb, C, K2, K3, n3, H, Din;
     int var;       // 0 none, 1 B2-S, 2 B2-E, 3 B2-V, 4 B2-VT
-    int Cm, Cv, nb2, H2, C2, K2e, D2f;
+    int Cm, Cv, nb2, H2, C2, K2e, D2f, qk_dim;
     int F, Fq, nb0, l0dip, l0r2;  // layer 1's sender columns F = S one-hot + Fq layer-0 features (--l0 nb0; l0r2: + short-range r0_short)
     int Fd;  // --l0-dir 1: + Fd = S nb0 directional edge columns tau_e = p_j . u_e (F = S + Fq + Fd; A1, 3 Dec 2026)
     int Fqd; // --l0-quad 1: + Fqd = S nb0 quadrupole edge columns q_e = Q_j : s_2(u_e) (A1, 4 Dec 2026)
@@ -4091,15 +4091,30 @@ __host__ __device__ __forceinline__ int b2r_d2f(int Cm, int Cv) {
 }
 
 template <typename T>
+__device__ __forceinline__ void b2r_qk_gate(T s, T& g, T& gp, T& gpp) {
+    if (s >= (T)0) {
+        const T e = texp(-s);
+        g = (T)2 / ((T)1 + e);
+    } else {
+        const T e = texp(s);
+        g = (T)2 * e / ((T)1 + e);
+    }
+    gp = g * ((T)1 - (T)0.5 * g);
+    gpp = gp * ((T)1 - g);
+}
+
+template <typename T>
 __global__ void k_b2r_field_fwd(int N, Dims D, T rc2, T warp, const int* __restrict__ row, const int* __restrict__ snd,
                                 const T* __restrict__ vec, const T* __restrict__ xm, const T* __restrict__ vs,
                                 const T* __restrict__ Wss, const T* __restrict__ Wsd, const T* __restrict__ Wdd1,
-                                const T* __restrict__ Wdd2, int tangent, const T* __restrict__ v,
+                                const T* __restrict__ Wdd2, const T* __restrict__ rQ, const T* __restrict__ rK,
+                                int tangent, const T* __restrict__ v,
                                 const T* __restrict__ eps, const int* __restrict__ afr,
                                 T* __restrict__ rphi, T* __restrict__ rE) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
-    const int Cm = D.Cm, Cv = D.Cv, nb2 = D.nb2;
+    const int Cm = D.Cm, Cv = D.Cv, nb2 = D.nb2, Dk = D.qk_dim, QK = Cm * Dk;
+    const T inv_sd = Dk > 0 ? ((T)1 / tsqrt((T)Dk)) : (T)0;
     const T* ep = tangent ? (eps + 9 * afr[i]) : nullptr;
     T ph_acc[32] = {};
     T E_acc[3][16] = {};
@@ -4121,49 +4136,69 @@ __global__ void k_b2r_field_fwd(int N, Dims D, T rc2, T warp, const int* __restr
             for (int m = 0; m < 3; ++m) du[m] = (w[m] - dr * u[m]) * ir;
         }
         for (int c = 0; c < Cm; ++c) {
+            T g = (T)1, dg = (T)0;
+            if (Dk > 0) {
+                const T* qi0 = rQ + (size_t)i * QK + c * Dk;
+                const T* kj0 = rK + (size_t)j * QK + c * Dk;
+                T s = (T)0;
+                for (int d = 0; d < Dk; ++d) s += qi0[d] * kj0[d];
+                T gp, gpp;
+                b2r_qk_gate<T>(s * inv_sd, g, gp, gpp);
+                if (tangent) {
+                    const T* qi1 = rQ + ((size_t)N + i) * QK + c * Dk;
+                    const T* kj1 = rK + ((size_t)N + j) * QK + c * Dk;
+                    T ds = (T)0;
+                    for (int d = 0; d < Dk; ++d) ds += qi1[d] * kj0[d] + qi0[d] * kj1[d];
+                    dg = gp * (ds * inv_sd);
+                }
+            }
             T fss = (T)0, dfss = (T)0;
             for (int n = 0; n < nb2; ++n) {
                 const T w = Wss[n * Cm + c];
                 fss += w * phi[n];
                 if (tangent) dfss += w * dphi[n] * dr;
             }
+            const T fss_g = g * fss;
             const T qj = xm[(size_t)j * Cm + c];
-            if (!tangent) ph_acc[c] += fss * qj;
-            else ph_acc[c] += dfss * qj + fss * xm[((size_t)N + j) * Cm + c];
-        }
-        for (int k = 0; k < Cv; ++k) {
-            T fsd = (T)0, dfsd = (T)0, fdd1 = (T)0, dfdd1 = (T)0, fdd2 = (T)0, dfdd2 = (T)0;
-            for (int n = 0; n < nb2; ++n) {
-                const int nk = n * Cv + k;
-                const T ph = phi[n];
-                fsd += Wsd[nk] * ph;
-                fdd1 += Wdd1[nk] * ph;
-                fdd2 += Wdd2[nk] * ph;
-                if (tangent) {
-                    const T dph = dphi[n] * dr;
-                    dfsd += Wsd[nk] * dph;
-                    dfdd1 += Wdd1[nk] * dph;
-                    dfdd2 += Wdd2[nk] * dph;
+            if (!tangent) ph_acc[c] += fss_g * qj;
+            else ph_acc[c] += (dg * fss + g * dfss) * qj + fss_g * xm[((size_t)N + j) * Cm + c];
+            if (c < Cv) {
+                T fsd = (T)0, dfsd = (T)0, fdd1 = (T)0, dfdd1 = (T)0, fdd2 = (T)0, dfdd2 = (T)0;
+                for (int n = 0; n < nb2; ++n) {
+                    const int nk = n * Cv + c;
+                    const T ph = phi[n];
+                    fsd += Wsd[nk] * ph;
+                    fdd1 += Wdd1[nk] * ph;
+                    fdd2 += Wdd2[nk] * ph;
+                    if (tangent) {
+                        const T dph = dphi[n] * dr;
+                        dfsd += Wsd[nk] * dph;
+                        dfdd1 += Wdd1[nk] * dph;
+                        dfdd2 += Wdd2[nk] * dph;
+                    }
                 }
-            }
-            const T qj = xm[(size_t)j * Cm + k];
-            T pj[3];
-            for (int m = 0; m < 3; ++m) pj[m] = vs[((size_t)j * 3 + m) * Cv + k];
-            const T b = pj[0] * u[0] + pj[1] * u[1] + pj[2] * u[2];
-            if (!tangent) {
-                ph_acc[k] += fsd * b;
-                const T cu = -fsd * qj + fdd2 * b;
-                for (int m = 0; m < 3; ++m) E_acc[m][k] += cu * u[m] + fdd1 * pj[m];
-            } else {
-                const T dqj = xm[((size_t)N + j) * Cm + k];
-                T dpj[3];
-                for (int m = 0; m < 3; ++m) dpj[m] = vs[(((size_t)N + j) * 3 + m) * Cv + k];
-                const T db = dpj[0] * u[0] + dpj[1] * u[1] + dpj[2] * u[2] + pj[0] * du[0] + pj[1] * du[1] + pj[2] * du[2];
-                ph_acc[k] += dfsd * b + fsd * db;
-                const T cu = -fsd * qj + fdd2 * b;
-                const T dcu = -(dfsd * qj + fsd * dqj) + (dfdd2 * b + fdd2 * db);
-                for (int m = 0; m < 3; ++m)
-                    E_acc[m][k] += dcu * u[m] + cu * du[m] + dfdd1 * pj[m] + fdd1 * dpj[m];
+                const T fsd_g = g * fsd, fdd1_g = g * fdd1, fdd2_g = g * fdd2;
+                T pj[3];
+                for (int m = 0; m < 3; ++m) pj[m] = vs[((size_t)j * 3 + m) * Cv + c];
+                const T b = pj[0] * u[0] + pj[1] * u[1] + pj[2] * u[2];
+                if (!tangent) {
+                    ph_acc[c] += fsd_g * b;
+                    const T cu = -fsd_g * qj + fdd2_g * b;
+                    for (int m = 0; m < 3; ++m) E_acc[m][c] += cu * u[m] + fdd1_g * pj[m];
+                } else {
+                    const T dfsd_g = dg * fsd + g * dfsd;
+                    const T dfdd1_g = dg * fdd1 + g * dfdd1;
+                    const T dfdd2_g = dg * fdd2 + g * dfdd2;
+                    const T dqj = xm[((size_t)N + j) * Cm + c];
+                    T dpj[3];
+                    for (int m = 0; m < 3; ++m) dpj[m] = vs[(((size_t)N + j) * 3 + m) * Cv + c];
+                    const T db = dpj[0] * u[0] + dpj[1] * u[1] + dpj[2] * u[2] + pj[0] * du[0] + pj[1] * du[1] + pj[2] * du[2];
+                    ph_acc[c] += dfsd_g * b + fsd_g * db;
+                    const T cu = -fsd_g * qj + fdd2_g * b;
+                    const T dcu = -(dfsd_g * qj + fsd_g * dqj) + (dfdd2_g * b + fdd2_g * db);
+                    for (int m = 0; m < 3; ++m)
+                        E_acc[m][c] += dcu * u[m] + cu * du[m] + dfdd1_g * pj[m] + fdd1_g * dpj[m];
+                }
             }
         }
     }
@@ -4491,13 +4526,15 @@ __global__ void k_b2r_edge_force(int E, Dims D, T rc2, T warp, const int* __rest
                                  const T* __restrict__ vec, const T* __restrict__ xm, const T* __restrict__ vs,
                                  const T* __restrict__ rphib, const T* __restrict__ rEb,
                                  const T* __restrict__ Wss, const T* __restrict__ Wsd, const T* __restrict__ Wdd1,
-                                 const T* __restrict__ Wdd2, T* __restrict__ g) {
+                                 const T* __restrict__ Wdd2, const T* __restrict__ rQ, const T* __restrict__ rK,
+                                 T* __restrict__ g) {
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= E) return;
     const T* ve = vec + 3 * e;
     const T r = tsqrt(ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2]);
     if (r >= rc2) return;
-    const int Cm = D.Cm, Cv = D.Cv, nb2 = D.nb2;
+    const int Cm = D.Cm, Cv = D.Cv, nb2 = D.nb2, Dk = D.qk_dim, QK = Cm * Dk;
+    const T inv_sd = Dk > 0 ? ((T)1 / tsqrt((T)Dk)) : (T)0;
     const int i = rcv[e], j = snd[e];
     const T ir = (T)1 / r;
     const T u[3] = {ve[0] * ir, ve[1] * ir, ve[2] * ir};
@@ -4505,50 +4542,71 @@ __global__ void k_b2r_edge_force(int E, Dims D, T rc2, T warp, const int* __rest
     radial<T>(r, rc2, warp, nb2, phi, dphi);
     T s_rad = (T)0, gu[3] = {};
     for (int c = 0; c < Cm; ++c) {
+        T gw = (T)1;
+        if (Dk > 0) {
+            const T* qi0 = rQ + (size_t)i * QK + c * Dk;
+            const T* kj0 = rK + (size_t)j * QK + c * Dk;
+            T s = (T)0;
+            for (int d = 0; d < Dk; ++d) s += qi0[d] * kj0[d];
+            T gp, gpp;
+            b2r_qk_gate<T>(s * inv_sd, gw, gp, gpp);
+        }
         T dfss = (T)0;
         for (int n = 0; n < nb2; ++n) dfss += Wss[n * Cm + c] * dphi[n];
-        s_rad += dfss * rphib[(size_t)i * Cm + c] * xm[(size_t)j * Cm + c];
-    }
-    for (int k = 0; k < Cv; ++k) {
-        T fsd = (T)0, dfsd = (T)0, dfdd1 = (T)0, fdd2 = (T)0, dfdd2 = (T)0;
-        for (int n = 0; n < nb2; ++n) {
-            const int nk = n * Cv + k;
-            fsd += Wsd[nk] * phi[n];
-            dfsd += Wsd[nk] * dphi[n];
-            dfdd1 += Wdd1[nk] * dphi[n];
-            fdd2 += Wdd2[nk] * phi[n];
-            dfdd2 += Wdd2[nk] * dphi[n];
+        const T phbi = rphib[(size_t)i * Cm + c], qj = xm[(size_t)j * Cm + c];
+        s_rad += (gw * dfss) * phbi * qj;
+        if (c < Cv) {
+            T fsd = (T)0, dfsd = (T)0, dfdd1 = (T)0, fdd2 = (T)0, dfdd2 = (T)0;
+            for (int n = 0; n < nb2; ++n) {
+                const int nk = n * Cv + c;
+                fsd += Wsd[nk] * phi[n];
+                dfsd += Wsd[nk] * dphi[n];
+                dfdd1 += Wdd1[nk] * dphi[n];
+                fdd2 += Wdd2[nk] * phi[n];
+                dfdd2 += Wdd2[nk] * dphi[n];
+            }
+            T Ebi[3], pj[3];
+            for (int m = 0; m < 3; ++m) {
+                Ebi[m] = rEb[((size_t)i * 3 + m) * Cv + c];
+                pj[m] = vs[((size_t)j * 3 + m) * Cv + c];
+            }
+            const T a = Ebi[0] * u[0] + Ebi[1] * u[1] + Ebi[2] * u[2];
+            const T b = pj[0] * u[0] + pj[1] * u[1] + pj[2] * u[2];
+            const T d = Ebi[0] * pj[0] + Ebi[1] * pj[1] + Ebi[2] * pj[2];
+            s_rad += gw * (dfsd * (phbi * b - qj * a) + dfdd1 * d + dfdd2 * a * b);
+            for (int m = 0; m < 3; ++m)
+                gu[m] += gw * (fsd * (phbi * pj[m] - qj * Ebi[m]) + fdd2 * (b * Ebi[m] + a * pj[m]));
         }
-        const T phbi = rphib[(size_t)i * Cm + k], qj = xm[(size_t)j * Cm + k];
-        T Ebi[3], pj[3];
-        for (int m = 0; m < 3; ++m) {
-            Ebi[m] = rEb[((size_t)i * 3 + m) * Cv + k];
-            pj[m] = vs[((size_t)j * 3 + m) * Cv + k];
-        }
-        const T a = Ebi[0] * u[0] + Ebi[1] * u[1] + Ebi[2] * u[2];
-        const T b = pj[0] * u[0] + pj[1] * u[1] + pj[2] * u[2];
-        const T d = Ebi[0] * pj[0] + Ebi[1] * pj[1] + Ebi[2] * pj[2];
-        s_rad += dfsd * (phbi * b - qj * a) + dfdd1 * d + dfdd2 * a * b;
-        for (int m = 0; m < 3; ++m)
-            gu[m] += fsd * (phbi * pj[m] - qj * Ebi[m]) + fdd2 * (b * Ebi[m] + a * pj[m]);
     }
     const T gu_u = gu[0] * u[0] + gu[1] * u[1] + gu[2] * u[2];
     for (int m = 0; m < 3; ++m) g[3 * e + m] += s_rad * u[m] + ir * (gu[m] - gu_u * u[m]);
 }
 
-// Adds sender-gather adjoints into xmb/vsb (which already hold local terms from quad_bwd/inv_bwd) and accumulates gW* when dual==1
+// Adds sender-gather adjoints into xmb/vsb (which already hold local terms from quad_bwd/inv_bwd), writes rQb/rKb if qk_dim>0, and accumulates gW* when dual==1
 template <typename T>
 __global__ void k_b2r_field_bwd(int N, Dims D, T rc2, T warp, const int* __restrict__ row, const int* __restrict__ snd,
                                 const T* __restrict__ vec, const T* __restrict__ xm, const T* __restrict__ vs,
                                 const T* __restrict__ rphib, const T* __restrict__ rEb,
                                 const T* __restrict__ Wss, const T* __restrict__ Wsd, const T* __restrict__ Wdd1,
-                                const T* __restrict__ Wdd2, int dual, const T* __restrict__ v,
+                                const T* __restrict__ Wdd2, const T* __restrict__ rQ, const T* __restrict__ rK,
+                                int dual, const T* __restrict__ v,
                                 const T* __restrict__ eps, const int* __restrict__ afr,
-                                T* __restrict__ xmb, T* __restrict__ vsb,
+                                T* __restrict__ xmb, T* __restrict__ vsb, T* __restrict__ rQb, T* __restrict__ rKb,
                                 T* __restrict__ gWss, T* __restrict__ gWsd, T* __restrict__ gWdd1, T* __restrict__ gWdd2) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
-    const int Cm = D.Cm, Cv = D.Cv, nb2 = D.nb2;
+    const int Cm = D.Cm, Cv = D.Cv, nb2 = D.nb2, Dk = D.qk_dim, QK = Cm * Dk;
+    const T inv_sd = Dk > 0 ? ((T)1 / tsqrt((T)Dk)) : (T)0;
+    if (Dk > 0) {
+        for (int t = 0; t < QK; ++t) {
+            rQb[(size_t)i * QK + t] = (T)0;
+            rKb[(size_t)i * QK + t] = (T)0;
+            if (dual) {
+                rQb[((size_t)N + i) * QK + t] = (T)0;
+                rKb[((size_t)N + i) * QK + t] = (T)0;
+            }
+        }
+    }
     const T* ep = dual ? (eps + 9 * afr[i]) : nullptr;
     T qb0[32] = {}, qb1[32] = {};
     T pb0[3][16] = {}, pb1[3][16] = {};
@@ -4570,90 +4628,209 @@ __global__ void k_b2r_field_bwd(int N, Dims D, T rc2, T warp, const int* __restr
             for (int m = 0; m < 3; ++m) du[m] = (w[m] - dr * u[m]) * ir;
         }
         for (int c = 0; c < Cm; ++c) {
+            T g_ji = (T)1, gp_ji = (T)0, gpp_ji = (T)0, ds_ji = (T)0, dg_ji = (T)0;
+            T g_ij = (T)1, gp_ij = (T)0, gpp_ij = (T)0, ds_ij = (T)0, dg_ij = (T)0;
+            if (Dk > 0) {
+                const T* qj0 = rQ + (size_t)j * QK + c * Dk;
+                const T* ki0 = rK + (size_t)i * QK + c * Dk;
+                const T* qi0 = rQ + (size_t)i * QK + c * Dk;
+                const T* kj0 = rK + (size_t)j * QK + c * Dk;
+                T s_ji = (T)0, s_ij = (T)0;
+                for (int d = 0; d < Dk; ++d) {
+                    s_ji += qj0[d] * ki0[d];
+                    s_ij += qi0[d] * kj0[d];
+                }
+                b2r_qk_gate<T>(s_ji * inv_sd, g_ji, gp_ji, gpp_ji);
+                b2r_qk_gate<T>(s_ij * inv_sd, g_ij, gp_ij, gpp_ij);
+                if (dual) {
+                    const T* qj1 = rQ + ((size_t)N + j) * QK + c * Dk;
+                    const T* ki1 = rK + ((size_t)N + i) * QK + c * Dk;
+                    const T* qi1 = rQ + ((size_t)N + i) * QK + c * Dk;
+                    const T* kj1 = rK + ((size_t)N + j) * QK + c * Dk;
+                    for (int d = 0; d < Dk; ++d) {
+                        ds_ji += qj1[d] * ki0[d] + qj0[d] * ki1[d];
+                        ds_ij += qi1[d] * kj0[d] + qi0[d] * kj1[d];
+                    }
+                    ds_ji *= inv_sd;
+                    ds_ij *= inv_sd;
+                    dg_ji = gp_ji * ds_ji;
+                    dg_ij = gp_ij * ds_ij;
+                }
+            }
+            T g0_ji = (T)0, g1_ji = (T)0, g0_ij = (T)0, g1_ij = (T)0;
             T fss = (T)0, dfss = (T)0;
             for (int n = 0; n < nb2; ++n) {
                 const T w = Wss[n * Cm + c];
                 fss += w * phi[n];
                 if (dual) dfss += w * dphi[n] * dr;
             }
+            const T fss_ji = g_ji * fss;
             const T ph0j = rphib[(size_t)j * Cm + c];
-            qb0[c] += fss * ph0j;
+            const T ph1j = dual ? rphib[((size_t)N + j) * Cm + c] : (T)0;
+            qb0[c] += fss_ji * ph0j;
             if (dual) {
-                const T ph1j = rphib[((size_t)N + j) * Cm + c];
-                qb0[c] += dfss * ph1j;
-                qb1[c] += fss * ph1j;
-                const T ph0i = rphib[(size_t)i * Cm + c], ph1i = rphib[((size_t)N + i) * Cm + c];
-                const T qj = xm[(size_t)j * Cm + c], dqj = xm[((size_t)N + j) * Cm + c];
+                const T dfss_ji = dg_ji * fss + g_ji * dfss;
+                qb0[c] += dfss_ji * ph1j;
+                qb1[c] += fss_ji * ph1j;
+            }
+            const T ph0i = (dual || Dk > 0) ? rphib[(size_t)i * Cm + c] : (T)0;
+            const T ph1i = dual ? rphib[((size_t)N + i) * Cm + c] : (T)0;
+            const T qj = (dual || Dk > 0) ? xm[(size_t)j * Cm + c] : (T)0;
+            const T dqj = dual ? xm[((size_t)N + j) * Cm + c] : (T)0;
+            const T qi = (Dk > 0) ? xm[(size_t)i * Cm + c] : (T)0;
+            const T dqi = (dual && Dk > 0) ? xm[((size_t)N + i) * Cm + c] : (T)0;
+            if (Dk > 0) {
+                const T m_ji = fss * qi;
+                const T m_ij = fss * qj;
+                g0_ji += ph0j * m_ji;
+                g0_ij += ph0i * m_ij;
+                if (dual) {
+                    g0_ji += ph1j * (dfss * qi + fss * dqi);
+                    g1_ji += ph1j * m_ji;
+                    g0_ij += ph1i * (dfss * qj + fss * dqj);
+                    g1_ij += ph1i * m_ij;
+                }
+            }
+            if (dual) {
                 for (int n = 0; n < nb2; ++n) {
-                    const T ph = phi[n], dph = dphi[n] * dr;
+                    const T ph = g_ij * phi[n];
+                    const T dph = dg_ij * phi[n] + g_ij * (dphi[n] * dr);
                     atomicAdd(gWss + n * Cm + c, ph0i * ph * qj + ph1i * (dph * qj + ph * dqj));
                 }
             }
-        }
-        for (int k = 0; k < Cv; ++k) {
-            T fsd = (T)0, dfsd = (T)0, fdd1 = (T)0, dfdd1 = (T)0, fdd2 = (T)0, dfdd2 = (T)0;
-            for (int n = 0; n < nb2; ++n) {
-                const int nk = n * Cv + k;
-                const T ph = phi[n];
-                fsd += Wsd[nk] * ph;
-                fdd1 += Wdd1[nk] * ph;
-                fdd2 += Wdd2[nk] * ph;
+            if (c < Cv) {
+                T fsd = (T)0, dfsd = (T)0, fdd1 = (T)0, dfdd1 = (T)0, fdd2 = (T)0, dfdd2 = (T)0;
+                for (int n = 0; n < nb2; ++n) {
+                    const int nk = n * Cv + c;
+                    const T ph = phi[n];
+                    fsd += Wsd[nk] * ph;
+                    fdd1 += Wdd1[nk] * ph;
+                    fdd2 += Wdd2[nk] * ph;
+                    if (dual) {
+                        const T dph = dphi[n] * dr;
+                        dfsd += Wsd[nk] * dph;
+                        dfdd1 += Wdd1[nk] * dph;
+                        dfdd2 += Wdd2[nk] * dph;
+                    }
+                }
+                const T fsd_ji = g_ji * fsd, fdd1_ji = g_ji * fdd1, fdd2_ji = g_ji * fdd2;
+                T E0j[3];
+                for (int m = 0; m < 3; ++m) E0j[m] = rEb[((size_t)j * 3 + m) * Cv + c];
+                const T E0j_u = E0j[0] * u[0] + E0j[1] * u[1] + E0j[2] * u[2];
+                qb0[c] += fsd_ji * E0j_u;
+                const T cu0 = -fsd_ji * ph0j + fdd2_ji * E0j_u;
+                for (int m = 0; m < 3; ++m) pb0[m][c] += cu0 * u[m] + fdd1_ji * E0j[m];
+                T E1j[3] = {};
+                T E1j_u = (T)0, E1j_du = (T)0;
                 if (dual) {
-                    const T dph = dphi[n] * dr;
-                    dfsd += Wsd[nk] * dph;
-                    dfdd1 += Wdd1[nk] * dph;
-                    dfdd2 += Wdd2[nk] * dph;
+                    const T dfsd_ji = dg_ji * fsd + g_ji * dfsd;
+                    const T dfdd1_ji = dg_ji * fdd1 + g_ji * dfdd1;
+                    const T dfdd2_ji = dg_ji * fdd2 + g_ji * dfdd2;
+                    for (int m = 0; m < 3; ++m) E1j[m] = rEb[(((size_t)N + j) * 3 + m) * Cv + c];
+                    E1j_u = E1j[0] * u[0] + E1j[1] * u[1] + E1j[2] * u[2];
+                    E1j_du = E1j[0] * du[0] + E1j[1] * du[1] + E1j[2] * du[2];
+                    qb0[c] += dfsd_ji * E1j_u + fsd_ji * E1j_du;
+                    qb1[c] += fsd_ji * E1j_u;
+                    const T cu1 = -fsd_ji * ph1j + fdd2_ji * E1j_u;
+                    const T dcu1 = -dfsd_ji * ph1j + dfdd2_ji * E1j_u + fdd2_ji * E1j_du;
+                    for (int m = 0; m < 3; ++m) {
+                        pb0[m][c] += dcu1 * u[m] + cu1 * du[m] + dfdd1_ji * E1j[m];
+                        pb1[m][c] += cu1 * u[m] + fdd1_ji * E1j[m];
+                    }
+                }
+                if (Dk > 0) {
+                    T pi[3];
+                    for (int m = 0; m < 3; ++m) pi[m] = vs[((size_t)i * 3 + m) * Cv + c];
+                    const T bi = pi[0] * u[0] + pi[1] * u[1] + pi[2] * u[2];
+                    const T mphi_r = -fsd * bi;
+                    const T cu_r = fsd * qi + fdd2 * bi;
+                    const T E0j_pi = E0j[0] * pi[0] + E0j[1] * pi[1] + E0j[2] * pi[2];
+                    g0_ji += ph0j * mphi_r + cu_r * E0j_u + fdd1 * E0j_pi;
+                    if (dual) {
+                        T dpi[3];
+                        for (int m = 0; m < 3; ++m) dpi[m] = vs[(((size_t)N + i) * 3 + m) * Cv + c];
+                        const T dbi = dpi[0] * u[0] + dpi[1] * u[1] + dpi[2] * u[2] + pi[0] * du[0] + pi[1] * du[1] + pi[2] * du[2];
+                        const T dmphi_r = -(dfsd * bi + fsd * dbi);
+                        const T dcu_r = dfsd * qi + fsd * dqi + dfdd2 * bi + fdd2 * dbi;
+                        const T E1j_pi = E1j[0] * pi[0] + E1j[1] * pi[1] + E1j[2] * pi[2];
+                        const T E1j_dpi = E1j[0] * dpi[0] + E1j[1] * dpi[1] + E1j[2] * dpi[2];
+                        g0_ji += ph1j * dmphi_r + dcu_r * E1j_u + cu_r * E1j_du + dfdd1 * E1j_pi + fdd1 * E1j_dpi;
+                        g1_ji += ph1j * mphi_r + cu_r * E1j_u + fdd1 * E1j_pi;
+                    }
+                }
+                if (dual || Dk > 0) {
+                    T E0i[3], pj[3];
+                    for (int m = 0; m < 3; ++m) {
+                        E0i[m] = rEb[((size_t)i * 3 + m) * Cv + c];
+                        pj[m] = vs[((size_t)j * 3 + m) * Cv + c];
+                    }
+                    const T b = pj[0] * u[0] + pj[1] * u[1] + pj[2] * u[2];
+                    const T E0i_u = E0i[0] * u[0] + E0i[1] * u[1] + E0i[2] * u[2];
+                    const T E0i_pj = E0i[0] * pj[0] + E0i[1] * pj[1] + E0i[2] * pj[2];
+                    if (Dk > 0) {
+                        const T mphi_f = fsd * b;
+                        const T cu_f = -fsd * qj + fdd2 * b;
+                        g0_ij += ph0i * mphi_f + cu_f * E0i_u + fdd1 * E0i_pj;
+                    }
+                    if (dual) {
+                        T E1i[3], dpj[3];
+                        for (int m = 0; m < 3; ++m) {
+                            E1i[m] = rEb[(((size_t)N + i) * 3 + m) * Cv + c];
+                            dpj[m] = vs[(((size_t)N + j) * 3 + m) * Cv + c];
+                        }
+                        const T db = dpj[0] * u[0] + dpj[1] * u[1] + dpj[2] * u[2] + pj[0] * du[0] + pj[1] * du[1] + pj[2] * du[2];
+                        const T E1i_u = E1i[0] * u[0] + E1i[1] * u[1] + E1i[2] * u[2];
+                        const T E1i_du = E1i[0] * du[0] + E1i[1] * du[1] + E1i[2] * du[2];
+                        const T E1i_pj = E1i[0] * pj[0] + E1i[1] * pj[1] + E1i[2] * pj[2];
+                        const T E1i_dpj = E1i[0] * dpj[0] + E1i[1] * dpj[1] + E1i[2] * dpj[2];
+                        if (Dk > 0) {
+                            const T mphi_f = fsd * b;
+                            const T dmphi_f = dfsd * b + fsd * db;
+                            const T cu_f = -fsd * qj + fdd2 * b;
+                            const T dcu_f = -(dfsd * qj + fsd * dqj) + dfdd2 * b + fdd2 * db;
+                            g0_ij += ph1i * dmphi_f + dcu_f * E1i_u + cu_f * E1i_du + dfdd1 * E1i_pj + fdd1 * E1i_dpj;
+                            g1_ij += ph1i * mphi_f + cu_f * E1i_u + fdd1 * E1i_pj;
+                        }
+                        for (int n = 0; n < nb2; ++n) {
+                            const int nk = n * Cv + c;
+                            const T ph = g_ij * phi[n];
+                            const T dph = dg_ij * phi[n] + g_ij * (dphi[n] * dr);
+                            const T gsd = ph0i * ph * b + ph1i * (dph * b + ph * db)
+                                        - ph * qj * E0i_u - ((dph * qj + ph * dqj) * E1i_u + ph * qj * E1i_du);
+                            const T gdd1 = ph * E0i_pj + dph * E1i_pj + ph * E1i_dpj;
+                            const T gdd2 = ph * b * E0i_u + (dph * b + ph * db) * E1i_u + ph * b * E1i_du;
+                            atomicAdd(gWsd + nk, gsd);
+                            atomicAdd(gWdd1 + nk, gdd1);
+                            atomicAdd(gWdd2 + nk, gdd2);
+                        }
+                    }
                 }
             }
-            const T ph0j = rphib[(size_t)j * Cm + k];
-            T E0j[3];
-            for (int m = 0; m < 3; ++m) E0j[m] = rEb[((size_t)j * 3 + m) * Cv + k];
-            const T E0j_u = E0j[0] * u[0] + E0j[1] * u[1] + E0j[2] * u[2];
-            qb0[k] += fsd * E0j_u;
-            const T cu0 = -fsd * ph0j + fdd2 * E0j_u;
-            for (int m = 0; m < 3; ++m) pb0[m][k] += cu0 * u[m] + fdd1 * E0j[m];
-            if (dual) {
-                const T ph1j = rphib[((size_t)N + j) * Cm + k];
-                T E1j[3];
-                for (int m = 0; m < 3; ++m) E1j[m] = rEb[(((size_t)N + j) * 3 + m) * Cv + k];
-                const T E1j_u = E1j[0] * u[0] + E1j[1] * u[1] + E1j[2] * u[2];
-                const T E1j_du = E1j[0] * du[0] + E1j[1] * du[1] + E1j[2] * du[2];
-                qb0[k] += dfsd * E1j_u + fsd * E1j_du;
-                qb1[k] += fsd * E1j_u;
-                const T cu1 = -fsd * ph1j + fdd2 * E1j_u;
-                const T dcu1 = -dfsd * ph1j + dfdd2 * E1j_u + fdd2 * E1j_du;
-                for (int m = 0; m < 3; ++m) {
-                    pb0[m][k] += dcu1 * u[m] + cu1 * du[m] + dfdd1 * E1j[m];
-                    pb1[m][k] += cu1 * u[m] + fdd1 * E1j[m];
-                }
-                // Parameter grads on forward edge (i <- j)
-                const T ph0i = rphib[(size_t)i * Cm + k], ph1i = rphib[((size_t)N + i) * Cm + k];
-                const T qj = xm[(size_t)j * Cm + k], dqj = xm[((size_t)N + j) * Cm + k];
-                T E0i[3], E1i[3], pj[3], dpj[3];
-                for (int m = 0; m < 3; ++m) {
-                    E0i[m] = rEb[((size_t)i * 3 + m) * Cv + k];
-                    E1i[m] = rEb[(((size_t)N + i) * 3 + m) * Cv + k];
-                    pj[m] = vs[((size_t)j * 3 + m) * Cv + k];
-                    dpj[m] = vs[(((size_t)N + j) * 3 + m) * Cv + k];
-                }
-                const T b = pj[0] * u[0] + pj[1] * u[1] + pj[2] * u[2];
-                const T db = dpj[0] * u[0] + dpj[1] * u[1] + dpj[2] * u[2] + pj[0] * du[0] + pj[1] * du[1] + pj[2] * du[2];
-                const T E0i_u = E0i[0] * u[0] + E0i[1] * u[1] + E0i[2] * u[2];
-                const T E1i_u = E1i[0] * u[0] + E1i[1] * u[1] + E1i[2] * u[2];
-                const T E1i_du = E1i[0] * du[0] + E1i[1] * du[1] + E1i[2] * du[2];
-                const T E0i_pj = E0i[0] * pj[0] + E0i[1] * pj[1] + E0i[2] * pj[2];
-                const T E1i_pj = E1i[0] * pj[0] + E1i[1] * pj[1] + E1i[2] * pj[2];
-                const T E1i_dpj = E1i[0] * dpj[0] + E1i[1] * dpj[1] + E1i[2] * dpj[2];
-                for (int n = 0; n < nb2; ++n) {
-                    const int nk = n * Cv + k;
-                    const T ph = phi[n], dph = dphi[n] * dr;
-                    const T gsd = ph0i * ph * b + ph1i * (dph * b + ph * db)
-                                - ph * qj * E0i_u - ((dph * qj + ph * dqj) * E1i_u + ph * qj * E1i_du);
-                    const T gdd1 = ph * E0i_pj + dph * E1i_pj + ph * E1i_dpj;
-                    const T gdd2 = ph * b * E0i_u + (dph * b + ph * db) * E1i_u + ph * b * E1i_du;
-                    atomicAdd(gWsd + nk, gsd);
-                    atomicAdd(gWdd1 + nk, gdd1);
-                    atomicAdd(gWdd2 + nk, gdd2);
+            if (Dk > 0) {
+                const T s0_ji = (g0_ji * gp_ji + (dual ? g1_ji * gpp_ji * ds_ji : (T)0)) * inv_sd;
+                const T s1_ji = dual ? (g1_ji * gp_ji * inv_sd) : (T)0;
+                const T s0_ij = (g0_ij * gp_ij + (dual ? g1_ij * gpp_ij * ds_ij : (T)0)) * inv_sd;
+                const T s1_ij = dual ? (g1_ij * gp_ij * inv_sd) : (T)0;
+                const T* qj0 = rQ + (size_t)j * QK + c * Dk;
+                const T* kj0 = rK + (size_t)j * QK + c * Dk;
+                T* kb0 = rKb + (size_t)i * QK + c * Dk;
+                T* qb0_p = rQb + (size_t)i * QK + c * Dk;
+                if (!dual) {
+                    for (int d = 0; d < Dk; ++d) {
+                        kb0[d] += s0_ji * qj0[d];
+                        qb0_p[d] += s0_ij * kj0[d];
+                    }
+                } else {
+                    const T* qj1 = rQ + ((size_t)N + j) * QK + c * Dk;
+                    const T* kj1 = rK + ((size_t)N + j) * QK + c * Dk;
+                    T* kb1 = rKb + ((size_t)N + i) * QK + c * Dk;
+                    T* qb1_p = rQb + ((size_t)N + i) * QK + c * Dk;
+                    for (int d = 0; d < Dk; ++d) {
+                        kb0[d] += s0_ji * qj0[d] + s1_ji * qj1[d];
+                        kb1[d] += s1_ji * qj0[d];
+                        qb0_p[d] += s0_ij * kj0[d] + s1_ij * kj1[d];
+                        qb1_p[d] += s1_ij * kj0[d];
+                    }
                 }
             }
         }
