@@ -131,6 +131,7 @@ struct Opts {
     int ang_lmin = 1;  // --rc-ang-lmin L: --rc-ang switches l >= L only
     double rc_ang = 0.0, ron_ang = -1.0;  // --rc-ang / --ron-ang: layer 1's l >= 1 harmonics off from ron_ang to rc_ang (0: off)
     std::string b2v_terms = "dtlg";  // --b2v-terms: B2-V filters kept (d Wvd, t Wvt, l Wvl, g Wvg); others frozen at 0
+    int b2v_bilin = 0;  // --b2v-bilin 1: zero-extra-edge B2-V bilinear/quadratic invariants (xm*ms, ms*ms, cross-channel v)
     int l0 = 0, l0dip = 1, l0c = 0;  // --l0 nb0 (MicroHop-L layer 0: linear sender features inside --r0; 0 off), --l0-dip
     int l0dir = 0;  // --l0-dir 1: + directional sender columns tau_e = p_j . u_e (A1, 3 Dec 2026)
     int l0quad = 0; // --l0-quad 1: + quadrupole sender columns q_e = Q_j : s_2(u_e) (A1, 4 Dec 2026)
@@ -974,7 +975,7 @@ struct Model {
         D.n3 = (o.K3 > 0 && o.L >= 2) ? o.k3p : 0;
         D.K3 = D.n3 ? o.K3 : 0;
         D.H = o.H; D.Din = o.C + o.L * o.K2 + (D.n3 == 4 ? 3 : D.n3 >= 2 ? 2 : D.n3) * D.K3;
-        D.var = o.var; D.Cm = o.Cm; D.Cv = o.Cv; D.nb2 = o.nb2; D.H2 = o.H2; D.C2 = o.C2; D.K2e = o.K2e; D.qk_dim = o.qk_dim;
+        D.var = o.var; D.Cm = o.Cm; D.Cv = o.Cv; D.nb2 = o.nb2; D.H2 = o.H2; D.C2 = o.C2; D.K2e = o.K2e; D.qk_dim = o.qk_dim; D.b2v_bilin = o.b2v_bilin;
         D.nb0 = o.l0; D.l0dip = o.l0 ? o.l0dip : 0; D.l0r2 = (o.l0 && o.r0_short > 0.0) ? 1 : 0;
         if (D.l0dip < 0 || D.l0dip > 2) die("--l0-dip takes 0, 1 (dipole) or 2 (dipole + quadrupole invariants)");
         D.Fq = o.l0 ? (D.l0r2 ? 2 : 1) * S * o.l0 + (D.l0dip >= 1 ? S * (S + 1) / 2 : 0) + (D.l0dip >= 2 ? S * (S + 1) / 2 : 0) : 0;
@@ -1018,9 +1019,11 @@ struct Model {
                               o.l0, o.r0, D.l0dip, D.F, S, D.Fq, D.Fd, D.Fqd, D.l0vec, D.l0mlp, D.l0mlpc, D.l0only_mlp ? " ONLY" : "", D.l0sweepb, o.r0b);
         D.D2f = (o.var == 1) ? o.Cm
               : (o.var == 2 ? o.C2 + o.L * o.K2e
-              : (o.var == 3 ? o.Cm + 6 * o.Cv
+              : (o.var == 3 ? b2v_d2f(o.Cm, o.Cv, o.b2v_bilin)
               : (o.var == 4 ? o.nb2 * (o.Cm + o.Cv) + 5 * o.Cv
               : (o.var == 7 && o.H2 > 0 ? b2r_d2f(o.Cm, o.Cv) : 0))));
+        if (o.b2v_bilin && o.var != 3) die("--b2v-bilin is for --layer2 V");
+        if (o.b2v_bilin < 0 || o.b2v_bilin > 1) die("--b2v-bilin takes 0 or 1");
         if (o.nbv && (o.var != 3 || o.nbv < 1 || o.nbv > kMaxNB)) die("--nbv is for --layer2 V and takes 1 .. 12");
         D2 = D;
         if (o.var == 3 && o.nbv) D2.nb = o.nbv;
@@ -1834,6 +1837,8 @@ struct Model {
                                                                        Gvd.p + ov, Gvt.p + 3 * ov, Gvl.p + 3 * ov, Gvg.p + 3 * ov,
                                                                        mvec.p + ofs * D.D2f, vd1.p + ofs * 3 * o.Cv, vd2.p + ofs * 3 * o.Cv);
             k_b2v_inv_fwd<T><<<nblk((long)N * o.Cv), 256, 0, st>>>(N, D, vr.p, vd1.p, vd2.p, mvec.p, tangent ? 1 : 0);
+            if (o.b2v_bilin)
+                k_b2v_bilin_fwd<T><<<nblk(N), 256, 0, st>>>(N, D, xm.p, vr.p, vd1.p, vd2.p, mvec.p, tangent ? 1 : 0);
         } else if (o.var == 4) {
             Buf<T>* Aeff = o.pblock ? Ap : Ah;
             const int r1 = R(1, N), r2q = 5 * N;
@@ -2103,11 +2108,13 @@ struct Model {
                 k_xm_gather<T><<<nblk((long)N * 32), 256, 0, st>>>(N, D, (T)o.rc, (T)o.warp, brow.p, bsnd.p, bvec.p, G2b.p, 0, nullptr,
                                                                    nullptr, nullptr, xmb.p);
             } else if (o.var == 3) {
+                k_b2v_inv_bwd<T><<<nblk((long)N * o.Cv), 256, 0, st>>>(N, D2, vr.p, vd1.p, vd2.p, mb.p, vrb.p, vd1b.p, vd2b.p, 0);
+                if (o.b2v_bilin)
+                    k_b2v_bilin_bwd<T><<<nblk(N), 256, 0, st>>>(N, D2, xm.p, vr.p, vd1.p, vd2.p, mvec.p, mb.p, vrb.p, vd1b.p, vd2b.p, 0);
                 k_m_bwd<T><<<nblk((long)N * D2.nb * o.Cm), 256, 0, st>>>(N, D2, par(iW2), mb.p, G2b.p, D.D2f);
                 k_edge_force2<T><<<nblk(E, 128), 128, 0, st>>>(E, D2, (T)o.rc2, (T)o.warp, brcv.p, bsnd.p, bvec.p, G2b.p, xm.p, g_e.p);
                 k_xm_gather<T><<<nblk((long)N * 32), 256, 0, st>>>(N, D2, (T)o.rc2, (T)o.warp, brow.p, bsnd.p, bvec.p, G2b.p, 0, nullptr,
                                                                    nullptr, nullptr, xmb.p);
-                k_b2v_inv_bwd<T><<<nblk((long)N * o.Cv), 256, 0, st>>>(N, D2, vr.p, vd1.p, vd2.p, mb.p, vrb.p, vd1b.p, vd2b.p, 0);
                 k_gv_contract_bwd<T><<<nblk((long)N * D2.nb * o.Cv), 256, 0, st>>>(N, D2, par(iWvd), par(iWvt), par(iWvl), par(iWvg),
                                                                                    mb.p, vd1b.p, vd2b.p, Gvdb.p, Gvtb.p, Gvlb.p, Gvgb.p);
                 k_edge_force_v<T><<<nblk(E, 128), 128, 0, st>>>(E, D2, (T)o.rc2, (T)o.warp, brcv.p, bsnd.p, bvec.p,
@@ -2115,6 +2122,8 @@ struct Model {
                 k_v_gather<T><<<nblk((long)N * o.Cv), 256, 0, st>>>(N, D2, (T)o.rc2, (T)o.warp, brow.p, bsnd.p, bvec.p,
                                                                     Gvdb.p, Gvtb.p, Gvlb.p, Gvgb.p, 0, nullptr, nullptr, nullptr,
                                                                     vsb.p, xmb.p);
+                if (o.b2v_bilin)
+                    k_b2v_bilin_xmb_add<T><<<nblk(N), 256, 0, st>>>(N, D2, mvec.p, mb.p, xmb.p, 0);
                 hub_mask(N, 1, o.Cm, xmb.p);
                 hub_mask(R(1, N), 3, o.Cv, vsb.p);
             } else if (o.var == 4) {
@@ -2326,11 +2335,13 @@ struct Model {
                 k_xm_gather<T><<<nblk((long)N * 32), 256, 0, st>>>(N, D, (T)o.rc, (T)o.warp, brow.p, bsnd.p, bvec.p, G2b.p, 1, dF.p, eps.p,
                                                                    bafr.p, xmb.p);
             } else if (o.var == 3) {
+                k_b2v_inv_bwd<T><<<nblk((long)N * o.Cv), 256, 0, st>>>(N, D2, vr.p, vd1.p, vd2.p, mb.p, vrb.p, vd1b.p, vd2b.p, 1);
+                if (o.b2v_bilin)
+                    k_b2v_bilin_bwd<T><<<nblk(N), 256, 0, st>>>(N, D2, xm.p, vr.p, vd1.p, vd2.p, mvec.p, mb.p, vrb.p, vd1b.p, vd2b.p, 1);
                 k_w2_grad<T><<<nblk(n2, rpb), std::max(32, ((D2.nb * o.Cm + 31) / 32) * 32), 0, st>>>(n2, D2, mb.p, G2.p, grd(iW2), rpb, D.D2f);
                 k_m_bwd<T><<<nblk((long)n2 * D2.nb * o.Cm), 256, 0, st>>>(n2, D2, par(iW2), mb.p, G2b.p, D.D2f);
                 k_xm_gather<T><<<nblk((long)N * 32), 256, 0, st>>>(N, D2, (T)o.rc2, (T)o.warp, brow.p, bsnd.p, bvec.p, G2b.p, 1, dF.p, eps.p,
                                                                    bafr.p, xmb.p);
-                k_b2v_inv_bwd<T><<<nblk((long)N * o.Cv), 256, 0, st>>>(N, D2, vr.p, vd1.p, vd2.p, mb.p, vrb.p, vd1b.p, vd2b.p, 1);
                 k_wv_grad<T><<<nblk(n2, rpb), std::max(32, ((D2.nb * o.Cv + 31) / 32) * 32), 0, st>>>(
                     n2, D2, mb.p, vd1b.p, vd2b.p, Gvd.p, Gvt.p, Gvl.p, Gvg.p, grd(iWvd), grd(iWvt), grd(iWvl), grd(iWvg), rpb);
                 k_gv_contract_bwd<T><<<nblk((long)n2 * D2.nb * o.Cv), 256, 0, st>>>(n2, D2, par(iWvd), par(iWvt), par(iWvl), par(iWvg),
@@ -2338,6 +2349,8 @@ struct Model {
                 k_v_gather<T><<<nblk((long)N * o.Cv), 256, 0, st>>>(N, D2, (T)o.rc2, (T)o.warp, brow.p, bsnd.p, bvec.p,
                                                                     Gvdb.p, Gvtb.p, Gvlb.p, Gvgb.p, 1, dF.p, eps.p, bafr.p,
                                                                     vsb.p, xmb.p);
+                if (o.b2v_bilin)
+                    k_b2v_bilin_xmb_add<T><<<nblk(N), 256, 0, st>>>(N, D2, mvec.p, mb.p, xmb.p, 1);
                 hub_mask(n2, 1, o.Cm, xmb.p);
                 hub_mask(2L * R(1, N), 3, o.Cv, vsb.p);
             } else if (o.var == 4) {
@@ -2815,7 +2828,7 @@ static std::vector<ShapeOpt> shape_opts(Opts& o) {
             {"nbv", "--nbv", 'i', &o.nbv}, {"rad_rank", "--rad-rank", 'i', &o.rr}, {"z_c", "--z-c", 'd', &o.z_c},
             {"rs_pair", "--rs-pair", 's', &o.rs_pair}, {"rc_pair", "--rc-pair", 's', &o.rc_pair}, {"zbl", "--no-zbl", 'i', &o.zbl},
             {"tail_rc", "--tail-rc", 'd', &o.tail_rc}, {"tail_k", "--tail-k", 'i', &o.tail_k}, {"tail_amp", "--tail-amp", 'd', &o.tail_amp},
-            {"b2v_terms", "--b2v-terms", 's', &o.b2v_terms}, {"basis_r2", "--basis-r2", 'i', &o.basis_r2}, {"qk_dim", "--qk-dim", 'i', &o.qk_dim}};
+            {"b2v_terms", "--b2v-terms", 's', &o.b2v_terms}, {"b2v_bilin", "--b2v-bilin", 'i', &o.b2v_bilin}, {"basis_r2", "--basis-r2", 'i', &o.basis_r2}, {"qk_dim", "--qk-dim", 'i', &o.qk_dim}};
 }
 static std::string shape_opt_str(const ShapeOpt& e) {
     char b[64];
@@ -2888,6 +2901,7 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--ron-ang") o.ron_ang = std::atof(need(i));
         else if (a == "--rc-ang-lmin") o.ang_lmin = std::atoi(need(i));
         else if (a == "--b2v-terms") o.b2v_terms = need(i);
+        else if (a == "--b2v-bilin") o.b2v_bilin = std::atoi(need(i));
         else if (a == "--l0") o.l0 = std::atoi(need(i));
         else if (a == "--r0") o.r0 = std::atof(need(i));
         else if (a == "--r0-short") o.r0_short = std::atof(need(i));
@@ -3974,7 +3988,7 @@ static int run_bench(const Opts& o) {
         const bool ok_l2_b2v = (o.L == 2 && (b2v_ok_dims || b2r_ok_dims || (b2p_ok_dims && !ok_l2_c4)) && !ok_l2_c4 &&
                                 K3 == 4 && m.D.n3 == 3 && nb == 4 && C == 8 && K2 == 4 && H == 16 &&
                                 Sp == S && (C0 == 0 || (C0 == 1 && nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip)));
-        if (o.softnorm != 0 || o.ron > 0.0 || o.pblock || !o.hub.empty() || !o.k3g.empty() || o.qk_dim > 0 ||
+        if (o.softnorm != 0 || o.ron > 0.0 || o.pblock || !o.hub.empty() || !o.k3g.empty() || o.qk_dim > 0 || o.b2v_bilin > 0 ||
             ((o.l0mlp > 0 || o.l0sweepb > 0) && !l0sb_ok) ||
             (l0vec && !((o.l0vec == 1 || (l0sb_ok && o.l0vec == 2)) && !l0dir && C0 == 1 && Sp == S && (ok_l1 || ok_l2_c4))) ||
             (l0quad && !(C0 == 1 && Sp == S && (ok_l1 || ok_l2_c4))) ||
@@ -4827,13 +4841,13 @@ static int run_bench(const Opts& o) {
         if (use_two_l_l1) {
             const int HB = H / 8;
             d_Hh.alloc((size_t)Np * HB); d_dHh.alloc((size_t)Np * HB);
-            d_send_q.alloc((size_t)Np); d_send_vz.alloc((size_t)Np);
+            d_send_q.alloc((size_t)Np * ((b2r && Cm == 4 && Cv == 2) ? 2 : 1)); d_send_vz.alloc((size_t)Np);
             d_dsend_q.alloc((size_t)Np); d_dsend_vz.alloc((size_t)Np);
             d_Vr.alloc((size_t)Np); d_dVr.alloc((size_t)Np);
             if (b2r) {
                 d_dVr.zero((size_t)Np, m.st);
                 d_b2r_f.alloc((size_t)Np * 3);
-                d_rbar_q.alloc((size_t)Np * ((Cm == 4 && Cv == 2) ? 3 : 1)); d_rbar_z.alloc((size_t)Np);
+                d_rbar_q.alloc((size_t)Np * ((Cm == 4 && Cv == 2) ? 4 : 1)); d_rbar_z.alloc((size_t)Np);
                 d_dsend_dir.alloc((size_t)Np * 3);
             } else {
                 d_dM_ab.alloc((size_t)Np * 2); d_dM_z.alloc((size_t)Np); d_dM32.alloc((size_t)Np * 18);
@@ -4905,7 +4919,7 @@ static int run_bench(const Opts& o) {
         ws::WsWeights W{};
         W.S = S; W.Sp = Sp; W.C0 = C0; W.Fc = Fc; W.L = o.L; W.nb = nb; W.nb0 = nb0; W.nb2 = nb2;
         W.C = C; W.K2 = K2; W.K3 = K3; W.H = H; W.Cm = Cm; W.Cv = Cv; W.H2 = H2; W.Din = Din; W.D2f = D2f;
-        W.two_l = two_l; W.b2p = b2p; W.b2r = b2r; W.l0cs = o.l0cs != 0; W.l0dir = l0dir; W.l0quad = l0quad; W.l0vec = l0vec; W.tail_on = tail_on; W.tail_same_r0 = tail_same_r0;
+        W.two_l = two_l; W.b2p = b2p; W.b2r = b2r; W.b2v_tl = b2v_tl; W.l0cs = o.l0cs != 0; W.l0dir = l0dir; W.l0quad = l0quad; W.l0vec = l0vec; W.tail_on = tail_on; W.tail_same_r0 = tail_same_r0;
         W.basis_r2 = (o.basis_r2 != 0);
         W.l0vec_n = (uint8_t)cv0; W.l0s2_n = (uint8_t)l0s2_n;
         W.rc1 = (float)m.o.rc1; W.irc1 = 1.0f / W.rc1;
@@ -4987,7 +5001,7 @@ static int run_bench(const Opts& o) {
         W.eid1 = d_e1.p; W.eid2 = two_l ? d_e2.p : nullptr;
 
         int cc_maj = 0; cudaDeviceGetAttribute(&cc_maj, cudaDevAttrComputeCapabilityMajor, 0);
-        const int fuse_dg = std::getenv("LOUPT_WS_FUSE_DG") ? std::atoi(std::getenv("LOUPT_WS_FUSE_DG")) : ((cc_maj == 8 && !b2v_tl) ? 1 : 0);
+        const int fuse_dg = std::getenv("LOUPT_WS_FUSE_DG") ? std::atoi(std::getenv("LOUPT_WS_FUSE_DG")) : (((cc_maj == 8 && !b2v_tl) || (o.L == 1 && C == 8 && b2v_tl && Cv == 1 && o.basis_r2)) ? 1 : 0);
         const int use_sgi = std::getenv("LOUPT_WS_SGI") ? std::atoi(std::getenv("LOUPT_WS_SGI")) : (cc_maj >= 10 ? 1 : 0);
         const int use_hfma2 = std::getenv("LOUPT_WS_HFMA2") ? std::atoi(std::getenv("LOUPT_WS_HFMA2")) : (((C0 == 0 && !b2r && cc_maj >= 8) || (o.warp == 0.0 && cc_maj >= 10)) ? 1 : 0);
         const int carve_smem = std::getenv("LOUPT_WS_SMEM_CARVE") ? std::atoi(std::getenv("LOUPT_WS_SMEM_CARVE")) : 0;
@@ -9035,6 +9049,7 @@ int main(int argc, char** argv) {
     if (!o.bench.empty() && o.l0mlp && !wsb) die("--bench: the fused engines have no --l0-mlp yet");
     if (!o.bench.empty() && o.l0sweepb && !wsb) die("--bench: the fused engines have no --l0-sweepb yet");
     if (!o.bench.empty() && o.qk_dim > 0) die("--bench: the fused engines have no --qk-dim yet");
+    if (!o.bench.empty() && o.b2v_bilin > 0) die("--bench: the fused engines have no --b2v-bilin yet");
     if (!o.bench.empty() && o.l0 && !(v16b && ((o.l0c >= 1 && !o.l0dip) || (wsb && o.l0sweepb && o.l0c == -1 && !o.l0dip))))
         die("--bench: the fused engines have no layer 0 (--l0) yet (V16: --l0-c with --l0-dip 0)");
     if (!o.bench.empty() && !o.hub.empty()) die("--bench: the fused engines have no HubNet (--hub) yet");

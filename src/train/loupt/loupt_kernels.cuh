@@ -318,7 +318,7 @@ __device__ __forceinline__ void edge_geo(const T* vec, T rc, T warp, int nb, int
 struct Dims {
     int S, L, nlm, nb, C, K2, K3, n3, H, Din;
     int var;       // 0 none, 1 B2-S, 2 B2-E, 3 B2-V, 4 B2-VT
-    int Cm, Cv, nb2, H2, C2, K2e, D2f, qk_dim;
+    int Cm, Cv, nb2, H2, C2, K2e, D2f, qk_dim, b2v_bilin;
     int F, Fq, nb0, l0dip, l0r2;  // layer 1's sender columns F = S one-hot + Fq layer-0 features (--l0 nb0; l0r2: + short-range r0_short)
     int Fd;  // --l0-dir 1: + Fd = S nb0 directional edge columns tau_e = p_j . u_e (F = S + Fq + Fd; A1, 3 Dec 2026)
     int Fqd; // --l0-quad 1: + Fqd = S nb0 quadrupole edge columns q_e = Q_j : s_2(u_e) (A1, 4 Dec 2026)
@@ -3002,6 +3002,134 @@ __global__ void k_b2v_inv_bwd(int N, Dims D, const T* __restrict__ vr, const T* 
     for (int m = 0; m < 3; ++m) {
         const size_t o = ((size_t)i * 3 + m) * Cv + k;
         vrb[o] = rb[m]; vd1b[o] = ab[m]; vd2b[o] = bb[m];
+    }
+}
+
+// B2-V --b2v-bilin 1: zero-extra-edge receiver-side bilinear & 3-body quadratic scalar/cross-vector invariants:
+//   [xm[c]*ms[c] (Cm), ms[a]*ms[b] (a<=b, Cm*(Cm+1)/2),
+//    cross-channel (Cv>1): vr[a].d1[b] (a!=b), vr[a].d2[b] (a!=b), d1[a].d1[b] (a<b), d2[a].d2[b] (a<b), d1[a].d2[b] (a!=b)]
+__host__ __device__ inline int b2v_d2f(int Cm, int Cv, int bilin) {
+    int d = Cm + 6 * Cv;
+    if (bilin) d += Cm + Cm * (Cm + 1) / 2 + 4 * Cv * (Cv - 1);
+    return d;
+}
+
+template <typename T>
+__global__ void k_b2v_bilin_fwd(int N, Dims D, const T* __restrict__ xm, const T* __restrict__ vr,
+                                const T* __restrict__ vd1, const T* __restrict__ vd2,
+                                T* __restrict__ mvec, int tangent) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    const int Cm = D.Cm, Cv = D.Cv, D2f = D.D2f, base = Cm + 6 * Cv;
+    const T* xm0 = xm + (size_t)i * Cm;
+    const T* ms0 = mvec + (size_t)i * D2f;
+    const T* xm1 = tangent ? (xm + ((size_t)N + i) * Cm) : nullptr;
+    const T* ms1 = tangent ? (mvec + ((size_t)N + i) * D2f) : nullptr;
+    T* out = mvec + ((size_t)(tangent ? N : 0) + i) * D2f + base;
+    int p = 0;
+    for (int c = 0; c < Cm; ++c)
+        out[p++] = tangent ? (xm1[c] * ms0[c] + xm0[c] * ms1[c]) : (xm0[c] * ms0[c]);
+    for (int a = 0; a < Cm; ++a)
+        for (int b = a; b < Cm; ++b)
+            out[p++] = tangent ? (ms1[a] * ms0[b] + ms0[a] * ms1[b]) : (ms0[a] * ms0[b]);
+    if (Cv > 1) {
+        auto dot_ab = [&](const T* A, int a, const T* B, int b) -> T {
+            T s = (T)0;
+            for (int m = 0; m < 3; ++m) {
+                const size_t oa = ((size_t)i * 3 + m) * Cv + a;
+                const size_t ob = ((size_t)i * 3 + m) * Cv + b;
+                if (!tangent) {
+                    s += A[oa] * B[ob];
+                } else {
+                    const size_t oad = (((size_t)N + i) * 3 + m) * Cv + a;
+                    const size_t obd = (((size_t)N + i) * 3 + m) * Cv + b;
+                    s += A[oad] * B[ob] + A[oa] * B[obd];
+                }
+            }
+            return s;
+        };
+        for (int a = 0; a < Cv; ++a) for (int b = 0; b < Cv; ++b) if (a != b) out[p++] = dot_ab(vr, a, vd1, b);
+        for (int a = 0; a < Cv; ++a) for (int b = 0; b < Cv; ++b) if (a != b) out[p++] = dot_ab(vr, a, vd2, b);
+        for (int a = 0; a < Cv; ++a) for (int b = a + 1; b < Cv; ++b) out[p++] = dot_ab(vd1, a, vd1, b);
+        for (int a = 0; a < Cv; ++a) for (int b = a + 1; b < Cv; ++b) out[p++] = dot_ab(vd2, a, vd2, b);
+        for (int a = 0; a < Cv; ++a) for (int b = 0; b < Cv; ++b) if (a != b) out[p++] = dot_ab(vd1, a, vd2, b);
+    }
+}
+
+template <typename T>
+__global__ void k_b2v_bilin_bwd(int N, Dims D, const T* __restrict__ xm, const T* __restrict__ vr,
+                                const T* __restrict__ vd1, const T* __restrict__ vd2,
+                                const T* __restrict__ mvec, T* __restrict__ mb,
+                                T* __restrict__ vrb, T* __restrict__ vd1b, T* __restrict__ vd2b, int dual) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    const int Cm = D.Cm, Cv = D.Cv, D2f = D.D2f, base = Cm + 6 * Cv;
+    const T* xm0 = xm + (size_t)i * Cm;
+    const T* ms0 = mvec + (size_t)i * D2f;
+    const T* xm1 = dual ? (xm + ((size_t)N + i) * Cm) : nullptr;
+    const T* ms1 = dual ? (mvec + ((size_t)N + i) * D2f) : nullptr;
+    T* mb0 = mb + (size_t)i * D2f;
+    T* mb1 = dual ? (mb + ((size_t)N + i) * D2f) : nullptr;
+    const T* g0 = mb0 + base;
+    const T* g1 = dual ? (mb1 + base) : nullptr;
+    int p = 0;
+    for (int c = 0; c < Cm; ++c) {
+        const T w0 = g0[p], w1 = dual ? g1[p] : (T)0; ++p;
+        mb0[c] += w0 * xm0[c] + (dual ? w1 * xm1[c] : (T)0);
+        if (dual) mb1[c] += w1 * xm0[c];
+    }
+    for (int a = 0; a < Cm; ++a) {
+        for (int b = a; b < Cm; ++b) {
+            const T w0 = g0[p], w1 = dual ? g1[p] : (T)0; ++p;
+            mb0[a] += w0 * ms0[b] + (dual ? w1 * ms1[b] : (T)0);
+            mb0[b] += w0 * ms0[a] + (dual ? w1 * ms1[a] : (T)0);
+            if (dual) {
+                mb1[a] += w1 * ms0[b];
+                mb1[b] += w1 * ms0[a];
+            }
+        }
+    }
+    if (Cv > 1) {
+        auto add_dot = [&](const T* A, T* Ab, int a, const T* B, T* Bb, int b) {
+            const T w0 = g0[p], w1 = dual ? g1[p] : (T)0; ++p;
+            for (int m = 0; m < 3; ++m) {
+                const size_t oa = ((size_t)i * 3 + m) * Cv + a;
+                const size_t ob = ((size_t)i * 3 + m) * Cv + b;
+                if (!dual) {
+                    Ab[oa] += w0 * B[ob];
+                    Bb[ob] += w0 * A[oa];
+                } else {
+                    const size_t oad = (((size_t)N + i) * 3 + m) * Cv + a;
+                    const size_t obd = (((size_t)N + i) * 3 + m) * Cv + b;
+                    Ab[oa]  += w0 * B[ob] + w1 * B[obd];
+                    Bb[ob]  += w0 * A[oa] + w1 * A[oad];
+                    Ab[oad] += w1 * B[ob];
+                    Bb[obd] += w1 * A[oa];
+                }
+            }
+        };
+        for (int a = 0; a < Cv; ++a) for (int b = 0; b < Cv; ++b) if (a != b) add_dot(vr, vrb, a, vd1, vd1b, b);
+        for (int a = 0; a < Cv; ++a) for (int b = 0; b < Cv; ++b) if (a != b) add_dot(vr, vrb, a, vd2, vd2b, b);
+        for (int a = 0; a < Cv; ++a) for (int b = a + 1; b < Cv; ++b) add_dot(vd1, vd1b, a, vd1, vd1b, b);
+        for (int a = 0; a < Cv; ++a) for (int b = a + 1; b < Cv; ++b) add_dot(vd2, vd2b, a, vd2, vd2b, b);
+        for (int a = 0; a < Cv; ++a) for (int b = 0; b < Cv; ++b) if (a != b) add_dot(vd1, vd1b, a, vd2, vd2b, b);
+    }
+}
+
+template <typename T>
+__global__ void k_b2v_bilin_xmb_add(int N, Dims D, const T* __restrict__ mvec, const T* __restrict__ mb,
+                                    T* __restrict__ xmb, int dual) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    const int Cm = D.Cm, D2f = D.D2f, base = Cm + 6 * D.Cv;
+    const T* ms0 = mvec + (size_t)i * D2f;
+    const T* ms1 = dual ? (mvec + ((size_t)N + i) * D2f) : nullptr;
+    const T* g0  = mb + (size_t)i * D2f + base;
+    const T* g1  = dual ? (mb + ((size_t)N + i) * D2f + base) : nullptr;
+    for (int c = 0; c < Cm; ++c) {
+        const T w0 = g0[c], w1 = dual ? g1[c] : (T)0;
+        xmb[(size_t)i * Cm + c] += w0 * ms0[c] + (dual ? w1 * ms1[c] : (T)0);
+        if (dual) xmb[((size_t)N + i) * Cm + c] += w1 * ms0[c];
     }
 }
 

@@ -685,10 +685,9 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                 if (ok_g) {
                     Eml[ig] = W.scale * e_g;
                     if constexpr (TWO_L) {
-                        const uint32_t sqy_g = (W.b2r && W.Cm == 2 && W.Cv == 1) ? vs_g[2] : pk_h2(xm_g[2] + sBx[2], xm_g[3] + sBx[3]);
-                        send_q[ig] = make_uint4(pk_h2(xm_g[0] + sBx[0], xm_g[1] + sBx[1]),
-                                                sqy_g, vs_g[0], vs_g[1]);
-                        send_vz[ig] = vs_g[2];
+                        ws_store_send(W, ig, pk_h2(xm_g[0] + sBx[0], xm_g[1] + sBx[1]),
+                                      pk_h2(xm_g[2] + sBx[2], xm_g[3] + sBx[3]),
+                                      vs_g[0], vs_g[1], vs_g[2], send_q, send_vz);
                     } else if constexpr (B2P_CM == 2 && B2P_CV == 1) {
                         if (b2p16_out) reinterpret_cast<uint2*>(b2p16_out + ig)[1] = make_uint2(pk_h2(xm_g[0] + sBx[0], xm_g[1] + sBx[1]), 0u);
                         else { xm_out[(size_t)ig * 2 + 0] = xm_g[0] + sBx[0]; xm_out[(size_t)ig * 2 + 1] = xm_g[1] + sBx[1]; }
@@ -700,10 +699,9 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                 if (ok_g8) {
                     Eml[ig8] = W.scale * e_g8;
                     if constexpr (TWO_L) {
-                        const uint32_t sqy_g8 = (W.b2r && W.Cm == 2 && W.Cv == 1) ? vs_g8[2] : pk_h2(xm_g8[2] + sBx[2], xm_g8[3] + sBx[3]);
-                        send_q[ig8] = make_uint4(pk_h2(xm_g8[0] + sBx[0], xm_g8[1] + sBx[1]),
-                                                 sqy_g8, vs_g8[0], vs_g8[1]);
-                        send_vz[ig8] = vs_g8[2];
+                        ws_store_send(W, ig8, pk_h2(xm_g8[0] + sBx[0], xm_g8[1] + sBx[1]),
+                                      pk_h2(xm_g8[2] + sBx[2], xm_g8[3] + sBx[3]),
+                                      vs_g8[0], vs_g8[1], vs_g8[2], send_q, send_vz);
                     } else if constexpr (B2P_CM == 2 && B2P_CV == 1) {
                         if (b2p16_out) reinterpret_cast<uint2*>(b2p16_out + ig8)[1] = make_uint2(pk_h2(xm_g8[0] + sBx[0], xm_g8[1] + sBx[1]), 0u);
                         else { xm_out[(size_t)ig8 * 2 + 0] = xm_g8[0] + sBx[0]; xm_out[(size_t)ig8 * 2 + 1] = xm_g8[1] + sBx[1]; }
@@ -1612,16 +1610,30 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
         float vg_l[4] = {}, vg8_l[4] = {};
         if constexpr (TWO_L) {
             if (ok_g) {
-                const uint32_t vs_u = (m == 0) ? __ldg(dSend_q + ig).z : ((m == 1) ? __ldg(dSend_q + ig).w : __ldg(dSend_vz + ig));
                 const uint4 dvr_u = __ldg(dVr16 + ig);
                 const uint32_t vr_u = (m == 0) ? dvr_u.x : ((m == 1) ? dvr_u.y : dvr_u.z);
-                unp_h2(vs_u, vg_l[0], vg_l[1]); unp_h2(vr_u, vg_l[2], vg_l[3]);
+                if (!W.b2r && W.b2v_tl && W.Cv == 1) {
+                    const uint4 dsq = __ldg(dSend_q + ig);
+                    vg_l[0] = (m == 0) ? h2_lane(dsq.z, 0) : ((m == 1) ? h2_lane(dsq.z, 1) : h2_lane(dsq.w, 0));
+                    vg_l[1] = 0.0f;
+                } else {
+                    const uint32_t vs_u = (m == 0) ? __ldg(dSend_q + ig).z : ((m == 1) ? __ldg(dSend_q + ig).w : __ldg(dSend_vz + ig));
+                    unp_h2(vs_u, vg_l[0], vg_l[1]);
+                }
+                unp_h2(vr_u, vg_l[2], vg_l[3]);
             }
             if (ok_g8) {
-                const uint32_t vs_u = (m == 0) ? __ldg(dSend_q + ig8).z : ((m == 1) ? __ldg(dSend_q + ig8).w : __ldg(dSend_vz + ig8));
                 const uint4 dvr_u = __ldg(dVr16 + ig8);
                 const uint32_t vr_u = (m == 0) ? dvr_u.x : ((m == 1) ? dvr_u.y : dvr_u.z);
-                unp_h2(vs_u, vg8_l[0], vg8_l[1]); unp_h2(vr_u, vg8_l[2], vg8_l[3]);
+                if (!W.b2r && W.b2v_tl && W.Cv == 1) {
+                    const uint4 dsq = __ldg(dSend_q + ig8);
+                    vg8_l[0] = (m == 0) ? h2_lane(dsq.z, 0) : ((m == 1) ? h2_lane(dsq.z, 1) : h2_lane(dsq.w, 0));
+                    vg8_l[1] = 0.0f;
+                } else {
+                    const uint32_t vs_u = (m == 0) ? __ldg(dSend_q + ig8).z : ((m == 1) ? __ldg(dSend_q + ig8).w : __ldg(dSend_vz + ig8));
+                    unp_h2(vs_u, vg8_l[0], vg8_l[1]);
+                }
+                unp_h2(vr_u, vg8_l[2], vg8_l[3]);
             }
 #pragma unroll
             for (int q = 0; q < 4; ++q) {

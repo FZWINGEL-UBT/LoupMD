@@ -1,15 +1,15 @@
 #pragma once
-// Real GPU Whole-MD Step Harness & True Two-Level Neighbor-List Engine (V17-MD) for LOUPT_WS (4 Dec 2026).
-// Upgrades in V17-MD:
-//   1. Exact FP64 potential energy reduction (k_md_epot64) in eval_etot (eliminates FP32 Eg ULP drift on 331k Water).
-//   2. Bin-sorted outer fill (k_md_fill_outer_v2<LANES>) with optimal K=2.0 bin width (~125 bins, ~5 atoms/bin,
-//      4/8/16-lane subwarps, stencil cached in smem, 8x L1 cache reuse across spatially colocated atoms).
-//   3. True two-level neighbor lists for ALL layers: wide outer bin list (r_outer = rc_max + skin_out,
-//      mathematically exact for all rc_k <= rc_max!) + tight inner L2/L0/tail filter (skin_l2) + tight inner L1
-//      filter (skin_l1), with 1-pass CSR packing (zero second pos_s gather pass).
-//   4. CUDA 13.0 device-side conditional CUDA Graph while-loop (LOUPT_WS_MD_GRAPH=1): runs all non-rebuild
-//      Verlet + Force steps 100% on GPU with ZERO host round-trips, ZERO per-step stream sync, and ZERO CPU
-//      kernel launch overhead, while preserving 100% exact per-step displacement checks!
+// Real GPU Whole-MD Step Harness & True Two-Level Neighbor-List Engine (V20-MD) for LOUPT_WS (4 Dec 2026).
+// Upgrades in V20-MD (on top of V18-MD):
+//   1. V20-MD1: 100% coalesced 16x33 shared-memory transpose in k_md_pack_warp (eliminates 32x uncoalesced read
+//      amplification across tmp_eid rows and skips DRAM reads on padded lanes).
+//   2. V20-MD2: Fused 1-pass k_md_fill_outer_fused<LANES, NR1, DO_L2, DO_L3> writes outer_eid AND tmp1/tmp2/tmp3
+//      directly in the same bin-walk (eliminates redundant k_md_filter_multi pass + pos_s gathers on outer rebuilds!),
+//      plus compile-time templated <NR1, DO_L2, DO_L3> k_md_filter_multi / k_md_filter_csr_to_tmp (0 local-mem spills).
+//   3. V20-MD3: 100% GPU-resident CUDA 13.0 conditional graph rebuilds (IF(h_outer), IF(h_l2), IF(h_l1) inside
+//      WHILE(h_while)) with exact capacity-overflow host fallback -> ZERO host round-trips, ZERO mid-rebuild
+//      cudaStreamSynchronize, and ZERO ungraphed run_k launches across all 300+ MD steps!
+//   4. V20-MD5: Coalesced SoA FP64 pos64/vel64 + constant species inv_m_sp[4] + ref_out.w species in k_md_verlet_step.
 
 // Included inside `namespace loupt` in loupt.cu (after Buf, CK, Clock, secs);
 // <cub/cub.cuh> is included at global scope in loupt.cu.
@@ -23,19 +23,22 @@ struct WsMdCell {
     double inv[9];  // inv(c): frac[k] = x*inv[k] + y*inv[3+k] + z*inv[6+k]
 };
 
+struct WsMdMass {
+    double inv_m[4]; // [0..S-1] = 1/mass, [3] = 0.0 (padding sentinel)
+    double m[4];
+};
+
 // -----------------------------------------------------------------------------
-// 1. Fused Velocity-Verlet mid-step + pos_s update + 3-tier displacement check (V18: float4 coalesced refs!)
+// 1. Fused Velocity-Verlet mid-step + pos_s update + 3-tier displacement check (V20-MD5: SoA FP64 + species inv_m!)
 // -----------------------------------------------------------------------------
 __global__ void k_md_verlet_step(
-    int Np, double dt,
+    int Np, int S, double dt,
     float thresh_out2, float thresh_l2_2, float thresh_l1_2,
     bool check_l2, bool check_l1,
-    const int* __restrict__ orig_of,
-    const int* __restrict__ z_sort,
+    WsMdMass mass_sp,
     const float* __restrict__ Fs,
-    const double* __restrict__ inv_m,
-    double* __restrict__ pos64,
-    double* __restrict__ vel64,
+    double* __restrict__ px64, double* __restrict__ py64, double* __restrict__ pz64,
+    double* __restrict__ vx64, double* __restrict__ vy64, double* __restrict__ vz64,
     const float4* __restrict__ ref_out,
     const float4* __restrict__ ref_l2,
     const float4* __restrict__ ref_l1,
@@ -43,41 +46,38 @@ __global__ void k_md_verlet_step(
     int* __restrict__ flags  // [0]=need_outer, [1]=need_l2, [2]=need_l1
 ) {
     const int si = blockIdx.x * blockDim.x + threadIdx.x;
-    bool active = (si < Np && orig_of[si] >= 0);
     bool trig_out = false, trig_l2 = false, trig_l1 = false;
-    if (active) {
-        const size_t i3 = (size_t)si * 3;
-        const double fx = (double)Fs[i3 + 0], fy = (double)Fs[i3 + 1], fz = (double)Fs[i3 + 2];
-        const double im = inv_m[si];
-        const double vx0 = vel64[i3 + 0], vy0 = vel64[i3 + 1], vz0 = vel64[i3 + 2];
-        const double x0  = pos64[i3 + 0], y0  = pos64[i3 + 1], z0  = pos64[i3 + 2];
-        const float4 ro  = __ldg(ref_out + si);
-        const int sp = z_sort[si];
+    if (si < Np) {
+        const float4 ro = __ldg(ref_out + si);
+        const uint32_t sp = __float_as_uint(ro.w);
+        if ((int)sp < S) {
+            const size_t i3 = (size_t)si * 3;
+            const double fx = (double)Fs[i3 + 0], fy = (double)Fs[i3 + 1], fz = (double)Fs[i3 + 2];
+            const double k  = dt * kMdConv * mass_sp.inv_m[sp];
+            const double vx = vx64[si] + k * fx;
+            const double vy = vy64[si] + k * fy;
+            const double vz = vz64[si] + k * fz;
+            const double x  = px64[si] + dt * vx;
+            const double y  = py64[si] + dt * vy;
+            const double z  = pz64[si] + dt * vz;
 
-        const double k = dt * kMdConv * im;
-        const double vx = vx0 + k * fx;
-        const double vy = vy0 + k * fy;
-        const double vz = vz0 + k * fz;
-        const double x  = x0 + dt * vx;
-        const double y  = y0 + dt * vy;
-        const double z  = z0 + dt * vz;
+            vx64[si] = vx; vy64[si] = vy; vz64[si] = vz;
+            px64[si] = x;  py64[si] = y;  pz64[si] = z;
+            const float xf = (float)x, yf = (float)y, zf = (float)z;
+            pos_s[si] = make_float4(xf, yf, zf, ro.w);
 
-        vel64[i3 + 0] = vx; vel64[i3 + 1] = vy; vel64[i3 + 2] = vz;
-        pos64[i3 + 0] = x;  pos64[i3 + 1] = y;  pos64[i3 + 2] = z;
-        const float xf = (float)x, yf = (float)y, zf = (float)z;
-        pos_s[si] = make_float4(xf, yf, zf, __uint_as_float((uint32_t)sp));
-
-        const float dox = xf - ro.x, doy = yf - ro.y, doz = zf - ro.z;
-        if (dox * dox + doy * doy + doz * doz >= thresh_out2) trig_out = true;
-        if (check_l2) {
-            const float4 r2 = __ldg(ref_l2 + si);
-            const float dl2x = xf - r2.x, dl2y = yf - r2.y, dl2z = zf - r2.z;
-            if (dl2x * dl2x + dl2y * dl2y + dl2z * dl2z >= thresh_l2_2) trig_l2 = true;
-        }
-        if (check_l1) {
-            const float4 r1 = __ldg(ref_l1 + si);
-            const float dl1x = xf - r1.x, dl1y = yf - r1.y, dl1z = zf - r1.z;
-            if (dl1x * dl1x + dl1y * dl1y + dl1z * dl1z >= thresh_l1_2) trig_l1 = true;
+            const float dox = xf - ro.x, doy = yf - ro.y, doz = zf - ro.z;
+            if (dox * dox + doy * doy + doz * doz >= thresh_out2) trig_out = true;
+            if (check_l2) {
+                const float4 r2 = __ldg(ref_l2 + si);
+                const float dl2x = xf - r2.x, dl2y = yf - r2.y, dl2z = zf - r2.z;
+                if (dl2x * dl2x + dl2y * dl2y + dl2z * dl2z >= thresh_l2_2) trig_l2 = true;
+            }
+            if (check_l1) {
+                const float4 r1 = __ldg(ref_l1 + si);
+                const float dl1x = xf - r1.x, dl1y = yf - r1.y, dl1z = zf - r1.z;
+                if (dl1x * dl1x + dl1y * dl1y + dl1z * dl1z >= thresh_l1_2) trig_l1 = true;
+            }
         }
     }
     const unsigned m_out = __ballot_sync(0xffffffffu, trig_out);
@@ -91,20 +91,107 @@ __global__ void k_md_verlet_step(
 }
 
 #if CUDART_VERSION >= 12040
-// Single-thread conditional gate inside GPU while-graph (zero race on cudaGraphSetConditional!)
-__global__ void k_md_check_cond(
-    int* __restrict__ flags,  // [0]=outer, [1]=l2, [2]=l1, [3]=step_cnt, [4]=target_steps
+// V20-MD3: Single-thread pre-rebuild conditional gate inside GPU while-graph
+__global__ void k_md_cond_pre(
+    bool check_l2, bool check_l1, bool gpu_outer, bool gpu_l2, bool gpu_l1,
+    int* __restrict__ flags,
+    cudaGraphConditionalHandle h_outer,
+    cudaGraphConditionalHandle h_l2,
+    cudaGraphConditionalHandle h_l1
+) {
+    const int f0 = flags[0];
+    const int f1 = check_l2 ? flags[1] : 0;
+    const int f2 = check_l1 ? flags[2] : 0;
+    flags[5] = 0;  // ovf_exit
+    if (f0) {
+        flags[9] = 1;
+        if (gpu_outer) {
+            cudaGraphSetConditional(h_outer, 1u);
+            if (gpu_l2) cudaGraphSetConditional(h_l2, 0u);
+            if (gpu_l1) cudaGraphSetConditional(h_l1, 0u);
+        } else {
+            flags[5] = 1;  // host fallback
+            if (gpu_l2) cudaGraphSetConditional(h_l2, 0u);
+            if (gpu_l1) cudaGraphSetConditional(h_l1, 0u);
+        }
+    } else if (f1) {
+        flags[9] = 2;
+        if (gpu_outer) cudaGraphSetConditional(h_outer, 0u);
+        if (gpu_l2) {
+            cudaGraphSetConditional(h_l2, 1u);
+            if (gpu_l1) cudaGraphSetConditional(h_l1, 0u);
+        } else {
+            flags[5] = 1;
+            if (gpu_l1) cudaGraphSetConditional(h_l1, 0u);
+        }
+    } else if (f2) {
+        flags[9] = 3;
+        if (gpu_outer) cudaGraphSetConditional(h_outer, 0u);
+        if (gpu_l2) cudaGraphSetConditional(h_l2, 0u);
+        if (gpu_l1) cudaGraphSetConditional(h_l1, 1u);
+        else        flags[5] = 1;
+    } else {
+        flags[9] = 0;
+        if (gpu_outer) cudaGraphSetConditional(h_outer, 0u);
+        if (gpu_l2) cudaGraphSetConditional(h_l2, 0u);
+        if (gpu_l1) cudaGraphSetConditional(h_l1, 0u);
+    }
+}
+
+// V20-MD3: Single-thread overflow validator for in-graph outer/l2/l1 rebuilds (100% safe host fallback!)
+__global__ void k_md_check_ovf(
+    int kind,  // 1=outer, 2=l2, 3=l1
+    int outer_stride, int tmp1_stride, int tmp2_stride, int tmp3_stride,
+    int e1_cap, int s2_cap, int s3_cap,
+    const int* __restrict__ ovf,     // [0]=outer, [1]=tmp1, [2]=tmp2, [3]=tmp3
+    const int* __restrict__ tot1_p,  // &woff1[nw*nr1]
+    const int* __restrict__ tot2_p,  // &woff2[nw] or &row_s2[Np] or nullptr
+    const int* __restrict__ tot3_p,  // &row_s3[Np] or nullptr
+    int* __restrict__ flags
+) {
+    bool bad = false;
+    if (kind == 1) {
+        if (ovf[0] > outer_stride) bad = true;
+        if (ovf[1] > tmp1_stride)  bad = true;
+        if (tot2_p && ovf[2] > tmp2_stride) bad = true;
+        if (tot3_p && ovf[3] > tmp3_stride) bad = true;
+        if (*tot1_p > e1_cap) bad = true;
+        if (tot2_p && *tot2_p > s2_cap) bad = true;
+        if (tot3_p && *tot3_p > s3_cap) bad = true;
+    } else if (kind == 2) {
+        if (ovf[1] > tmp1_stride) bad = true;
+        if (tot2_p && ovf[2] > tmp2_stride) bad = true;
+        if (tot3_p && ovf[3] > tmp3_stride) bad = true;
+        if (*tot1_p > e1_cap) bad = true;
+        if (tot2_p && *tot2_p > s2_cap) bad = true;
+        if (tot3_p && *tot3_p > s3_cap) bad = true;
+    } else {
+        if (ovf[1] > tmp1_stride) bad = true;
+        if (*tot1_p > e1_cap) bad = true;
+    }
+    if (bad) {
+        flags[5] = 1;  // signal k_md_cond_post to exit to host for realloc!
+    } else {
+        if (kind == 1)      { flags[0] = 0; flags[1] = 0; flags[2] = 0; flags[6] += 1; }
+        else if (kind == 2) { flags[1] = 0; flags[2] = 0; flags[7] += 1; }
+        else                { flags[2] = 0; flags[8] += 1; }
+    }
+}
+
+// V20-MD3: Single-thread post-rebuild conditional gate (runs strictly after all 3 IF rebuild nodes)
+__global__ void k_md_cond_post(
+    int* __restrict__ flags,
     cudaGraphConditionalHandle h_force,
     cudaGraphConditionalHandle h_while
 ) {
-    const int trig = flags[0] | flags[1] | flags[2];
-    const int step = flags[3] + 1;
-    flags[3] = step;
-    if (trig) {
-        cudaGraphSetConditional(h_force, 0u);  // exit to host BEFORE evaluating forces on stale lists
+    if (flags[5] != 0) {
+        // Rare capacity overflow (or host-fallback rebuild): exit to host BEFORE evaluating forces!
+        cudaGraphSetConditional(h_force, 0u);
         cudaGraphSetConditional(h_while, 0u);
     } else {
-        cudaGraphSetConditional(h_force, 1u);  // evaluate forces right here on GPU!
+        const int step = flags[3] + 1;
+        flags[3] = step;
+        cudaGraphSetConditional(h_force, 1u);
         cudaGraphSetConditional(h_while, (step < flags[4]) ? 1u : 0u);
     }
 }
@@ -112,26 +199,29 @@ __global__ void k_md_check_cond(
 
 // Half-kick only (leapfrog startup & synchronous E_kin check)
 __global__ void k_md_half_kick(
-    int Np, double half_dt,
+    int Np, int S, double half_dt, WsMdMass mass_sp,
     const int* __restrict__ orig_of,
+    const int* __restrict__ z_sort,
     const float* __restrict__ Fs,
-    const double* __restrict__ inv_m,
-    double* __restrict__ vel64
+    double* __restrict__ vx64, double* __restrict__ vy64, double* __restrict__ vz64
 ) {
     const int si = blockIdx.x * blockDim.x + threadIdx.x;
     if (si >= Np || orig_of[si] < 0) return;
+    const int sp = z_sort[si];
+    if (sp < 0 || sp >= S) return;
     const size_t i3 = (size_t)si * 3;
-    const double k = half_dt * kMdConv * inv_m[si];
-    vel64[i3 + 0] += k * (double)Fs[i3 + 0];
-    vel64[i3 + 1] += k * (double)Fs[i3 + 1];
-    vel64[i3 + 2] += k * (double)Fs[i3 + 2];
+    const double k = half_dt * kMdConv * mass_sp.inv_m[sp];
+    vx64[si] += k * (double)Fs[i3 + 0];
+    vy64[si] += k * (double)Fs[i3 + 1];
+    vz64[si] += k * (double)Fs[i3 + 2];
 }
 
 // Compute total kinetic energy (eV) in double precision
 __global__ void k_md_ekin(
-    int Np, const int* __restrict__ orig_of,
-    const double* __restrict__ mass,
-    const double* __restrict__ vel64,
+    int Np, int S, WsMdMass mass_sp,
+    const int* __restrict__ orig_of,
+    const int* __restrict__ z_sort,
+    const double* __restrict__ vx64, const double* __restrict__ vy64, const double* __restrict__ vz64,
     double* __restrict__ out_ekin
 ) {
     __shared__ double sh[256];
@@ -139,10 +229,9 @@ __global__ void k_md_ekin(
     const int stride = gridDim.x * 256;
     for (int si = blockIdx.x * 256 + threadIdx.x; si < Np; si += stride) {
         if (orig_of[si] >= 0) {
-            const double vx = vel64[3 * (size_t)si + 0];
-            const double vy = vel64[3 * (size_t)si + 1];
-            const double vz = vel64[3 * (size_t)si + 2];
-            s += 0.5 * mass[si] * (vx * vx + vy * vy + vz * vz) / kMdConv;
+            const int sp = z_sort[si];
+            const double vx = vx64[si], vy = vy64[si], vz = vz64[si];
+            s += 0.5 * mass_sp.m[sp] * (vx * vx + vy * vy + vz * vz) / kMdConv;
         }
     }
     sh[threadIdx.x] = s;
@@ -197,13 +286,13 @@ __global__ void k_md_save_ref(int Np, const float4* __restrict__ pos_s, float4* 
 }
 
 // -----------------------------------------------------------------------------
-// 2. Spatial Cell-List Binning + Bin-Sorted Outer Neighbor Fill (V18-MD)
+// 2. Spatial Cell-List Binning + Fused Bin-Sorted Outer Fill & Filter (V20-MD2)
 // -----------------------------------------------------------------------------
 __global__ void k_md_wrap_and_bin(
     int Np, WsMdCell cell, int nx, int ny, int nz,
     const int* __restrict__ orig_of,
     const int* __restrict__ z_sort,
-    double* __restrict__ pos64,
+    double* __restrict__ px64, double* __restrict__ py64, double* __restrict__ pz64,
     float4* __restrict__ ref_out,
     float4* __restrict__ ref_l2,
     float4* __restrict__ ref_l1,
@@ -215,10 +304,10 @@ __global__ void k_md_wrap_and_bin(
     if (si >= Np) return;
     if (orig_of[si] < 0) {
         atom_bin[si] = -1;
+        ref_out[si] = make_float4(0.0f, 0.0f, 0.0f, __uint_as_float(3u));
         return;
     }
-    const size_t i3 = (size_t)si * 3;
-    const double x0 = pos64[i3 + 0], y0 = pos64[i3 + 1], z0 = pos64[i3 + 2];
+    const double x0 = px64[si], y0 = py64[si], z0 = pz64[si];
     double f0 = x0 * cell.inv[0] + y0 * cell.inv[3] + z0 * cell.inv[6];
     double f1 = x0 * cell.inv[1] + y0 * cell.inv[4] + z0 * cell.inv[7];
     double f2 = x0 * cell.inv[2] + y0 * cell.inv[5] + z0 * cell.inv[8];
@@ -229,7 +318,7 @@ __global__ void k_md_wrap_and_bin(
     const double x = f0 * cell.c[0] + f1 * cell.c[3] + f2 * cell.c[6];
     const double y = f0 * cell.c[1] + f1 * cell.c[4] + f2 * cell.c[7];
     const double z = f0 * cell.c[2] + f1 * cell.c[5] + f2 * cell.c[8];
-    pos64[i3 + 0] = x;   pos64[i3 + 1] = y;   pos64[i3 + 2] = z;
+    px64[si] = x; py64[si] = y; pz64[si] = z;
     const float4 pf = make_float4((float)x, (float)y, (float)z, __uint_as_float((uint32_t)z_sort[si]));
     pos_s[si]   = pf;
     ref_out[si] = pf;
@@ -263,22 +352,28 @@ __global__ void k_md_scatter_bins(
     bin_b[dst] = b;
 }
 
-// Bin-sorted 1-pass LANES-per-atom (LANES in {4, 8, 16}) outer fill!
-// Iterating over bin-sorted p_atom in [0, N) puts all atoms in a CTA in the same/adjacent spatial bins
-// for massive L1 cache hit rate on bin_off / bin_pos / bin_si.
 constexpr int kMaxStSmem = 343;
-template <int LANES>
-__global__ void __launch_bounds__(128) k_md_fill_outer_v2(
-    int N, int nx, int ny, int nz, int n_st, float r_outer2, int outer_stride,
+
+// V20-MD2: Fused 1-pass bin-sorted outer fill + multi-list inner filter!
+// Computes d2 ONCE per candidate pair and writes outer_eid[p_atom] AND tmp1/tmp2/tmp3 in a single pass
+// (eliminates redundant k_md_filter_multi pass and ~215 random pos_s[j] gathers/atom on every outer rebuild!).
+template <int LANES, int NR1, bool DO_L2, bool DO_L3>
+__global__ void __launch_bounds__(128) k_md_fill_outer_fused(
+    int N, int nx, int ny, int nz, int n_st,
+    float r_outer2, float r1_sq, float r2_sq, float r3_sq,
+    bool by_sp1,
+    int outer_stride, int tmp1_stride, int tmp2_stride, int tmp3_stride,
     const char4* __restrict__ stencil,
     const float4* __restrict__ sh_in,
     const int* __restrict__ bin_off,
     const float4* __restrict__ bin_pos,
     const int* __restrict__ bin_si,
     const int* __restrict__ bin_b,
-    uint32_t* __restrict__ outer_eid,
-    int* __restrict__ outer_deg,
-    int* __restrict__ overflow_max
+    uint32_t* __restrict__ outer_eid, int* __restrict__ outer_deg,
+    uint32_t* __restrict__ tmp1_eid,  int* __restrict__ tmp1_deg,
+    uint32_t* __restrict__ tmp2_eid,  int* __restrict__ tmp2_deg,
+    uint32_t* __restrict__ tmp3_eid,  int* __restrict__ tmp3_deg,
+    int* __restrict__ ovf4  // [0]=outer, [1]=tmp1, [2]=tmp2, [3]=tmp3
 ) {
     __shared__ float4 sSh[32];
     __shared__ char4  sSt[kMaxStSmem];
@@ -306,9 +401,12 @@ __global__ void __launch_bounds__(128) k_md_fill_outer_v2(
     const unsigned sub_mask = (((1u << LANES) - 1u) << (sub_in_warp * LANES));
     const unsigned lo_mask  = (((1u << sub_ln) - 1u) << (sub_in_warp * LANES));
 
-    // V18-MD3: index outer_eid & outer_deg by bin-sorted p_atom for 100% contiguous DRAM writes AND reads!
-    uint32_t* dst = outer_eid + (size_t)p_atom * outer_stride;
+    uint32_t* dst_o = outer_eid + (size_t)p_atom * outer_stride;
     int deg = 0;
+    int cnt1[NR1];
+#pragma unroll
+    for (int s = 0; s < NR1; ++s) cnt1[s] = 0;
+    int cnt2 = 0, cnt3 = 0;
 
     for (int s = 0; s < n_st; ++s) {
         const char4 st = n_st_sm ? sSt[s] : __ldg(stencil + s);
@@ -335,7 +433,9 @@ __global__ void __launch_bounds__(128) k_md_fill_outer_v2(
 
         for (int p = p0; p < p1; p += LANES) {
             const int idx = p + sub_ln;
-            bool hit = false;
+            bool hit_o = false;
+            int sp1 = -1;
+            bool h2 = false, h3 = false;
             uint32_t eid = 0u;
             if (idx < p1) {
                 const int sj = __ldg(bin_si + idx);
@@ -346,33 +446,81 @@ __global__ void __launch_bounds__(128) k_md_fill_outer_v2(
                     const float vz = pi.z - pj.z + sv.z;
                     const float d2 = vx * vx + vy * vy + vz * vz;
                     if (d2 < r_outer2 && d2 > 1e-12f) {
-                        hit = true;
+                        hit_o = true;
                         eid = ((uint32_t)sj << 5) | (uint32_t)sc;
+                        if (d2 < r1_sq) sp1 = by_sp1 ? (int)__float_as_uint(pj.w) : 0;
+                        if constexpr (DO_L2) { if (d2 < r2_sq) h2 = true; }
+                        if constexpr (DO_L3) { if (d2 < r3_sq) h3 = true; }
                     }
                 }
             }
-            const unsigned bm = __ballot_sync(sub_mask, hit) & sub_mask;
-            if (bm) {
-                const int cnt = __popc(bm);
-                if (hit) {
-                    const int rk = __popc(bm & lo_mask);
-                    if (deg + rk < outer_stride) dst[deg + rk] = eid;
+            const unsigned bmo = __ballot_sync(sub_mask, hit_o) & sub_mask;
+            if (bmo) {
+                if (hit_o) {
+                    const int rk = __popc(bmo & lo_mask);
+                    if (deg + rk < outer_stride) dst_o[deg + rk] = eid;
                 }
-                deg += cnt;
+                deg += __popc(bmo);
+                // Only run inner ballots when at least 1 outer hit occurred in this subwarp!
+#pragma unroll
+                for (int sp = 0; sp < NR1; ++sp) {
+                    const bool hit = (sp1 == sp);
+                    const unsigned bm = __ballot_sync(sub_mask, hit) & sub_mask;
+                    if (bm) {
+                        if (hit) {
+                            const int pos = cnt1[sp] + __popc(bm & lo_mask);
+                            if (pos < tmp1_stride) tmp1_eid[((size_t)si * NR1 + sp) * tmp1_stride + pos] = eid;
+                        }
+                        cnt1[sp] += __popc(bm);
+                    }
+                }
+                if constexpr (DO_L2) {
+                    const unsigned bm = __ballot_sync(sub_mask, h2) & sub_mask;
+                    if (bm) {
+                        if (h2) {
+                            const int pos = cnt2 + __popc(bm & lo_mask);
+                            if (pos < tmp2_stride) tmp2_eid[(size_t)si * tmp2_stride + pos] = eid;
+                        }
+                        cnt2 += __popc(bm);
+                    }
+                }
+                if constexpr (DO_L3) {
+                    const unsigned bm = __ballot_sync(sub_mask, h3) & sub_mask;
+                    if (bm) {
+                        if (h3) {
+                            const int pos = cnt3 + __popc(bm & lo_mask);
+                            if (pos < tmp3_stride) tmp3_eid[(size_t)si * tmp3_stride + pos] = eid;
+                        }
+                        cnt3 += __popc(bm);
+                    }
+                }
             }
         }
     }
     if (sub_ln == 0) {
         outer_deg[p_atom] = deg;
-        if (deg > outer_stride) atomicMax(overflow_max, deg);
+        if (deg > outer_stride) atomicMax(ovf4 + 0, deg);
+        int mx1 = 0;
+#pragma unroll
+        for (int sp = 0; sp < NR1; ++sp) {
+            tmp1_deg[si * NR1 + sp] = cnt1[sp];
+            if (cnt1[sp] > mx1) mx1 = cnt1[sp];
+        }
+        if (mx1 > tmp1_stride) atomicMax(ovf4 + 1, mx1);
+        if constexpr (DO_L2) {
+            tmp2_deg[si] = cnt2;
+            if (cnt2 > tmp2_stride) atomicMax(ovf4 + 2, cnt2);
+        }
+        if constexpr (DO_L3) {
+            tmp3_deg[si] = cnt3;
+            if (cnt3 > tmp3_stride) atomicMax(ovf4 + 3, cnt3);
+        }
     }
 }
 
 // -----------------------------------------------------------------------------
-// 3. Fast 1-Pass Bin-Sorted Filter Kernels (V18-MD: outer_eid[p_atom] & CSR -> L1/L2/tail)
+// 3. Fast 1-Pass Bin-Sorted Filter & Coalesced Pack Kernels (V20-MD1 + V20-MD2)
 // -----------------------------------------------------------------------------
-// Tiny alias kernel: map L1 species-sorted wo1[w*(nr1+1) + 0..nr1] -> B2-V wo2[2*w .. 2*w+1]
-// so B2-V shares eid1 directly whenever rc2 <= rc1 (zero d_e2, zero L2 rebuilds on s14n13!)
 __global__ void k_md_wo1_to_wo2(int nw, int nr1, const int* __restrict__ wo1, int* __restrict__ wo2) {
     const int w = blockIdx.x * blockDim.x + threadIdx.x;
     if (w < nw) {
@@ -381,12 +529,12 @@ __global__ void k_md_wo1_to_wo2(int nw, int nr1, const int* __restrict__ wo1, in
     }
 }
 
-// 1-pass FUSED bin-sorted multi-list filter from outer_eid[p_atom] -> up to 3 compact tmp buffers
-// Iterating in bin-sorted p_atom order gives contiguous outer_eid reads + 8x L1 cache reuse on pos_s[j]!
+// Templated <NR1, DO_L2, DO_L3> 1-pass bin-sorted multi-list filter (zero local-memory spills on cnt1!)
+template <int NR1, bool DO_L2, bool DO_L3>
 __global__ void __launch_bounds__(128) k_md_filter_multi(
-    int N, int nr1, bool by_sp1, float r1_sq, int outer_stride, int tmp1_stride,
-    bool do_l2, float r2_sq, int tmp2_stride,
-    bool do_l3, float r3_sq, int tmp3_stride,
+    int N, bool by_sp1, float r1_sq, int outer_stride, int tmp1_stride,
+    float r2_sq, int tmp2_stride,
+    float r3_sq, int tmp3_stride,
     const int* __restrict__ bin_si,
     const float4* __restrict__ pos_s,
     const float4* __restrict__ sh_in,
@@ -395,7 +543,7 @@ __global__ void __launch_bounds__(128) k_md_filter_multi(
     uint32_t* __restrict__ tmp1_eid, int* __restrict__ tmp1_deg,
     uint32_t* __restrict__ tmp2_eid, int* __restrict__ tmp2_deg,
     uint32_t* __restrict__ tmp3_eid, int* __restrict__ tmp3_deg,
-    int* __restrict__ ovf3
+    int* __restrict__ ovf4  // writes [1]=tmp1, [2]=tmp2, [3]=tmp3
 ) {
     __shared__ float4 sSh[32];
     if (threadIdx.x < 32) sSh[threadIdx.x] = sh_in[threadIdx.x];
@@ -409,10 +557,10 @@ __global__ void __launch_bounds__(128) k_md_filter_multi(
     const int si  = __ldg(bin_si + p_atom);
     const int deg = __ldg(outer_deg + p_atom);
     if (deg == 0) {
-        if (sub_ln < nr1) tmp1_deg[si * nr1 + sub_ln] = 0;
+        if (sub_ln < NR1) tmp1_deg[si * NR1 + sub_ln] = 0;
         if (sub_ln == 0) {
-            if (do_l2) tmp2_deg[si] = 0;
-            if (do_l3) tmp3_deg[si] = 0;
+            if constexpr (DO_L2) tmp2_deg[si] = 0;
+            if constexpr (DO_L3) tmp3_deg[si] = 0;
         }
         return;
     }
@@ -422,7 +570,9 @@ __global__ void __launch_bounds__(128) k_md_filter_multi(
     const unsigned sub_mask = hi_half ? 0xffff0000u : 0x0000ffffu;
     const unsigned lo_mask  = ((1u << sub_ln) - 1u) << (hi_half ? 16 : 0);
 
-    int cnt1[4] = {0, 0, 0, 0};
+    int cnt1[NR1];
+#pragma unroll
+    for (int s = 0; s < NR1; ++s) cnt1[s] = 0;
     int cnt2 = 0, cnt3 = 0;
     for (int k0 = 0; k0 < deg; k0 += 16) {
         const int k = k0 + sub_ln;
@@ -436,21 +586,22 @@ __global__ void __launch_bounds__(128) k_md_filter_multi(
             const float vx = pi.x - pj.x + sv.x, vy = pi.y - pj.y + sv.y, vz = pi.z - pj.z + sv.z;
             const float d2 = vx * vx + vy * vy + vz * vz;
             if (d2 < r1_sq) sp1 = by_sp1 ? (int)__float_as_uint(pj.w) : 0;
-            if (do_l2 && d2 < r2_sq) h2 = true;
-            if (do_l3 && d2 < r3_sq) h3 = true;
+            if constexpr (DO_L2) { if (d2 < r2_sq) h2 = true; }
+            if constexpr (DO_L3) { if (d2 < r3_sq) h3 = true; }
         }
-        for (int s = 0; s < nr1; ++s) {
+#pragma unroll
+        for (int s = 0; s < NR1; ++s) {
             const bool hit = (sp1 == s);
             const unsigned bm = __ballot_sync(sub_mask, hit) & sub_mask;
             if (bm) {
                 if (hit) {
                     const int pos = cnt1[s] + __popc(bm & lo_mask);
-                    if (pos < tmp1_stride) tmp1_eid[((size_t)si * nr1 + s) * tmp1_stride + pos] = eid;
+                    if (pos < tmp1_stride) tmp1_eid[((size_t)si * NR1 + s) * tmp1_stride + pos] = eid;
                 }
                 cnt1[s] += __popc(bm);
             }
         }
-        if (do_l2) {
+        if constexpr (DO_L2) {
             const unsigned bm = __ballot_sync(sub_mask, h2) & sub_mask;
             if (bm) {
                 if (h2) {
@@ -460,7 +611,7 @@ __global__ void __launch_bounds__(128) k_md_filter_multi(
                 cnt2 += __popc(bm);
             }
         }
-        if (do_l3) {
+        if constexpr (DO_L3) {
             const unsigned bm = __ballot_sync(sub_mask, h3) & sub_mask;
             if (bm) {
                 if (h3) {
@@ -473,32 +624,34 @@ __global__ void __launch_bounds__(128) k_md_filter_multi(
     }
     if (sub_ln == 0) {
         int mx1 = 0;
-        for (int s = 0; s < nr1; ++s) {
-            tmp1_deg[si * nr1 + s] = cnt1[s];
+#pragma unroll
+        for (int s = 0; s < NR1; ++s) {
+            tmp1_deg[si * NR1 + s] = cnt1[s];
             if (cnt1[s] > mx1) mx1 = cnt1[s];
         }
-        if (mx1 > tmp1_stride) atomicMax(ovf3 + 0, mx1);
-        if (do_l2) {
+        if (mx1 > tmp1_stride) atomicMax(ovf4 + 1, mx1);
+        if constexpr (DO_L2) {
             tmp2_deg[si] = cnt2;
-            if (cnt2 > tmp2_stride) atomicMax(ovf3 + 1, cnt2);
+            if (cnt2 > tmp2_stride) atomicMax(ovf4 + 2, cnt2);
         }
-        if (do_l3) {
+        if constexpr (DO_L3) {
             tmp3_deg[si] = cnt3;
-            if (cnt3 > tmp3_stride) atomicMax(ovf3 + 2, cnt3);
+            if (cnt3 > tmp3_stride) atomicMax(ovf4 + 3, cnt3);
         }
     }
 }
 
-// 1-pass bin-sorted filter from outer_eid[p_atom] -> compact tmp_eid [Np, nr, tmp_stride] (nr = S if by_sp else 1)
+// Templated 1-pass bin-sorted filter from outer_eid[p_atom] -> compact tmp_eid [Np, NR, tmp_stride]
+template <int NR>
 __global__ void __launch_bounds__(128) k_md_filter_to_tmp(
-    int N, int nr, bool by_sp, float r_cut2, int outer_stride, int tmp_stride,
+    int N, bool by_sp, float r_cut2, int outer_stride, int tmp_stride,
     const int* __restrict__ bin_si,
     const float4* __restrict__ pos_s,
     const float4* __restrict__ sh_in,
     const uint32_t* __restrict__ outer_eid,
     const int* __restrict__ outer_deg,
     uint32_t* __restrict__ tmp_eid,
-    int* __restrict__ tmp_deg,       // [Np * nr]
+    int* __restrict__ tmp_deg,
     int* __restrict__ overflow_max
 ) {
     __shared__ float4 sSh[32];
@@ -513,7 +666,7 @@ __global__ void __launch_bounds__(128) k_md_filter_to_tmp(
     const int si  = __ldg(bin_si + p_atom);
     const int deg = __ldg(outer_deg + p_atom);
     if (deg == 0) {
-        if (sub_ln < nr) tmp_deg[si * nr + sub_ln] = 0;
+        if (sub_ln < NR) tmp_deg[si * NR + sub_ln] = 0;
         return;
     }
     const float4 pi = __ldg(pos_s + si);
@@ -522,7 +675,9 @@ __global__ void __launch_bounds__(128) k_md_filter_to_tmp(
     const unsigned sub_mask = hi_half ? 0xffff0000u : 0x0000ffffu;
     const unsigned lo_mask  = ((1u << sub_ln) - 1u) << (hi_half ? 16 : 0);
 
-    int cnt_s[4] = {0, 0, 0, 0};
+    int cnt_s[NR];
+#pragma unroll
+    for (int s = 0; s < NR; ++s) cnt_s[s] = 0;
     for (int k0 = 0; k0 < deg; k0 += 16) {
         const int k = k0 + sub_ln;
         int sp_hit = -1;
@@ -536,13 +691,14 @@ __global__ void __launch_bounds__(128) k_md_filter_to_tmp(
                 sp_hit = by_sp ? (int)__float_as_uint(pj.w) : 0;
             }
         }
-        for (int s = 0; s < nr; ++s) {
+#pragma unroll
+        for (int s = 0; s < NR; ++s) {
             const bool hit = (sp_hit == s);
             const unsigned bm = __ballot_sync(sub_mask, hit) & sub_mask;
             if (bm) {
                 if (hit) {
                     const int pos = cnt_s[s] + __popc(bm & lo_mask);
-                    if (pos < tmp_stride) tmp_eid[((size_t)si * nr + s) * tmp_stride + pos] = eid;
+                    if (pos < tmp_stride) tmp_eid[((size_t)si * NR + s) * tmp_stride + pos] = eid;
                 }
                 cnt_s[s] += __popc(bm);
             }
@@ -550,50 +706,54 @@ __global__ void __launch_bounds__(128) k_md_filter_to_tmp(
     }
     if (sub_ln == 0) {
         int mx = 0;
-        for (int s = 0; s < nr; ++s) {
-            tmp_deg[si * nr + s] = cnt_s[s];
+#pragma unroll
+        for (int s = 0; s < NR; ++s) {
+            tmp_deg[si * NR + s] = cnt_s[s];
             if (cnt_s[s] > mx) mx = cnt_s[s];
         }
         if (mx > tmp_stride) atomicMax(overflow_max, mx);
     }
 }
 
-// V18-MD2: 1-pass bin-sorted filter from valid CSR list (L2/L0/tail, 2.5-3.5x fewer edges than outer_eid!) -> tmp_eid
+// Templated 1-pass bin-sorted filter from valid CSR list (L2/L0/tail) -> tmp_eid (8 lanes/atom -> 2x atom parallelism!)
+template <int NR>
 __global__ void __launch_bounds__(128) k_md_filter_csr_to_tmp(
-    int N, int nr, bool by_sp, float r_cut2, int tmp_stride,
+    int N, bool by_sp, float r_cut2, int tmp_stride,
     const int* __restrict__ bin_si,
     const float4* __restrict__ pos_s,
     const float4* __restrict__ sh_in,
     const int* __restrict__ src_row,
     const uint32_t* __restrict__ src_il,
     uint32_t* __restrict__ tmp_eid,
-    int* __restrict__ tmp_deg,       // [Np * nr]
+    int* __restrict__ tmp_deg,
     int* __restrict__ overflow_max
 ) {
     __shared__ float4 sSh[32];
     if (threadIdx.x < 32) sSh[threadIdx.x] = sh_in[threadIdx.x];
     __syncthreads();
 
-    const int sub_id = threadIdx.x >> 4;
-    const int sub_ln = threadIdx.x & 15;
-    const int p_atom = blockIdx.x * 8 + sub_id;
+    const int sub_id = threadIdx.x >> 3;
+    const int sub_ln = threadIdx.x & 7;
+    const int p_atom = blockIdx.x * 16 + sub_id;
     if (p_atom >= N) return;
 
     const int si = __ldg(bin_si + p_atom);
     const int r0 = __ldg(src_row + si), r1 = __ldg(src_row + si + 1);
     const int deg = r1 - r0;
     if (deg == 0) {
-        if (sub_ln < nr) tmp_deg[si * nr + sub_ln] = 0;
+        if (sub_ln < NR) tmp_deg[si * NR + sub_ln] = 0;
         return;
     }
     const float4 pi = __ldg(pos_s + si);
     const uint32_t* src = src_il + r0;
-    const bool hi_half = ((threadIdx.x & 16) != 0);
-    const unsigned sub_mask = hi_half ? 0xffff0000u : 0x0000ffffu;
-    const unsigned lo_mask  = ((1u << sub_ln) - 1u) << (hi_half ? 16 : 0);
+    const int sub_in_warp = (threadIdx.x & 31) >> 3;
+    const unsigned sub_mask = 0xffu << (sub_in_warp * 8);
+    const unsigned lo_mask  = ((1u << sub_ln) - 1u) << (sub_in_warp * 8);
 
-    int cnt_s[4] = {0, 0, 0, 0};
-    for (int k0 = 0; k0 < deg; k0 += 16) {
+    int cnt_s[NR];
+#pragma unroll
+    for (int s = 0; s < NR; ++s) cnt_s[s] = 0;
+    for (int k0 = 0; k0 < deg; k0 += 8) {
         const int k = k0 + sub_ln;
         int sp_hit = -1;
         uint32_t eid = 0u;
@@ -606,13 +766,14 @@ __global__ void __launch_bounds__(128) k_md_filter_csr_to_tmp(
                 sp_hit = by_sp ? (int)__float_as_uint(pj.w) : 0;
             }
         }
-        for (int s = 0; s < nr; ++s) {
+#pragma unroll
+        for (int s = 0; s < NR; ++s) {
             const bool hit = (sp_hit == s);
             const unsigned bm = __ballot_sync(sub_mask, hit) & sub_mask;
             if (bm) {
                 if (hit) {
                     const int pos = cnt_s[s] + __popc(bm & lo_mask);
-                    if (pos < tmp_stride) tmp_eid[((size_t)si * nr + s) * tmp_stride + pos] = eid;
+                    if (pos < tmp_stride) tmp_eid[((size_t)si * NR + s) * tmp_stride + pos] = eid;
                 }
                 cnt_s[s] += __popc(bm);
             }
@@ -620,8 +781,9 @@ __global__ void __launch_bounds__(128) k_md_filter_csr_to_tmp(
     }
     if (sub_ln == 0) {
         int mx = 0;
-        for (int s = 0; s < nr; ++s) {
-            tmp_deg[si * nr + s] = cnt_s[s];
+#pragma unroll
+        for (int s = 0; s < NR; ++s) {
+            tmp_deg[si * NR + s] = cnt_s[s];
             if (cnt_s[s] > mx) mx = cnt_s[s];
         }
         if (mx > tmp_stride) atomicMax(overflow_max, mx);
@@ -663,7 +825,9 @@ __global__ void k_md_warp_max(int nw, int nr, const int* __restrict__ tmp_deg, i
     }
 }
 
-__global__ void k_md_pack_warp(
+// V20-MD1: 100% coalesced 16x33 shared-memory transpose warp packer!
+// Replaces 32x uncoalesced strided reads across 32 atoms with coalesced 16-lane row reads + coalesced 32-lane stores.
+__global__ void __launch_bounds__(128) k_md_pack_warp(
     int nw, int nr, int tmp_stride, int rows_cap,
     const int* __restrict__ woff,
     const int* __restrict__ tmp_deg,
@@ -671,20 +835,39 @@ __global__ void k_md_pack_warp(
     int* __restrict__ wo,
     uint32_t* __restrict__ ew
 ) {
-    const int w = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
-    const int ln = threadIdx.x & 31;
+    __shared__ uint32_t sTile[4][16][33];
+    __shared__ int      sDeg[4][32];
+    const int wid = threadIdx.x >> 5;
+    const int ln  = threadIdx.x & 31;
+    const int w   = blockIdx.x * 4 + wid;
     if (w >= nw) return;
-    const int si = w * 32 + ln;
+    const int si0 = w * 32;
     if (ln <= nr) wo[w * (nr + 1) + ln] = woff[w * nr + ln];
+    const int sub    = ln >> 4;   // 0 or 1 (2 atoms loaded in parallel per warp)
+    const int lane16 = ln & 15;
     for (int s = 0; s < nr; ++s) {
         const int r0 = woff[w * nr + s];
         const int r1 = woff[w * nr + s + 1];
-        const int deg = tmp_deg[si * nr + s];
-        const uint32_t* src = tmp_eid + ((size_t)si * nr + s) * tmp_stride;
-        for (int r = r0; r < r1; ++r) {
-            if (r >= rows_cap) break;
-            const int k = r - r0;
-            ew[(size_t)r * 32 + ln] = (k < deg) ? __ldg(src + k) : 0xffffffffu;
+        const int n_rows = r1 - r0;
+        if (n_rows <= 0) continue;
+        sDeg[wid][ln] = tmp_deg[(si0 + ln) * nr + s];
+        __syncwarp();
+        for (int k0 = 0; k0 < n_rows; k0 += 16) {
+            const int rem = min(16, n_rows - k0);
+            for (int a = sub; a < 32; a += 2) {
+                const int da = sDeg[wid][a];
+                uint32_t v = 0xffffffffu;
+                if (k0 + lane16 < da) {
+                    v = __ldg(tmp_eid + ((size_t)(si0 + a) * nr + s) * tmp_stride + k0 + lane16);
+                }
+                sTile[wid][lane16][a] = v;
+            }
+            __syncwarp();
+            for (int kk = 0; kk < rem; ++kk) {
+                const int r = r0 + k0 + kk;
+                if (r < rows_cap) ew[(size_t)r * 32 + ln] = sTile[wid][kk][ln];
+            }
+            __syncwarp();
         }
     }
 }
@@ -725,8 +908,98 @@ __global__ void k_md_refresh_vec(
     }
 }
 
+// Dispatch helpers for compile-time <NR1, DO_L2, DO_L3>
+inline void launch_fill_outer_fused(
+    int lanes, int nr1, bool do_l2, bool do_l3, cudaStream_t st,
+    int N, int nx, int ny, int nz, int n_st,
+    float r_outer2, float r1_sq, float r2_sq, float r3_sq, bool by_sp1,
+    int outer_stride, int tmp1_stride, int tmp2_stride, int tmp3_stride,
+    const char4* stencil, const float4* sh_in, const int* bin_off,
+    const float4* bin_pos, const int* bin_si, const int* bin_b,
+    uint32_t* outer_eid, int* outer_deg,
+    uint32_t* tmp1_eid, int* tmp1_deg,
+    uint32_t* tmp2_eid, int* tmp2_deg,
+    uint32_t* tmp3_eid, int* tmp3_deg,
+    int* ovf4
+) {
+    auto go_l = [&](auto Lc, auto Nrc) {
+        constexpr int L = decltype(Lc)::value;
+        constexpr int NR = decltype(Nrc)::value;
+        const int ab = 128 / L;
+        const int g = (N + ab - 1) / ab;
+        if (!do_l2 && !do_l3)
+            k_md_fill_outer_fused<L, NR, false, false><<<g, 128, 0, st>>>(N, nx, ny, nz, n_st, r_outer2, r1_sq, r2_sq, r3_sq, by_sp1, outer_stride, tmp1_stride, tmp2_stride, tmp3_stride, stencil, sh_in, bin_off, bin_pos, bin_si, bin_b, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp2_eid, tmp2_deg, tmp3_eid, tmp3_deg, ovf4);
+        else if (do_l2 && !do_l3)
+            k_md_fill_outer_fused<L, NR, true, false><<<g, 128, 0, st>>>(N, nx, ny, nz, n_st, r_outer2, r1_sq, r2_sq, r3_sq, by_sp1, outer_stride, tmp1_stride, tmp2_stride, tmp3_stride, stencil, sh_in, bin_off, bin_pos, bin_si, bin_b, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp2_eid, tmp2_deg, tmp3_eid, tmp3_deg, ovf4);
+        else if (!do_l2 && do_l3)
+            k_md_fill_outer_fused<L, NR, false, true><<<g, 128, 0, st>>>(N, nx, ny, nz, n_st, r_outer2, r1_sq, r2_sq, r3_sq, by_sp1, outer_stride, tmp1_stride, tmp2_stride, tmp3_stride, stencil, sh_in, bin_off, bin_pos, bin_si, bin_b, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp2_eid, tmp2_deg, tmp3_eid, tmp3_deg, ovf4);
+        else
+            k_md_fill_outer_fused<L, NR, true, true><<<g, 128, 0, st>>>(N, nx, ny, nz, n_st, r_outer2, r1_sq, r2_sq, r3_sq, by_sp1, outer_stride, tmp1_stride, tmp2_stride, tmp3_stride, stencil, sh_in, bin_off, bin_pos, bin_si, bin_b, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp2_eid, tmp2_deg, tmp3_eid, tmp3_deg, ovf4);
+    };
+    auto go_nr = [&](auto Lc) {
+        if (nr1 == 1)      go_l(Lc, std::integral_constant<int, 1>{});
+        else if (nr1 == 2) go_l(Lc, std::integral_constant<int, 2>{});
+        else               go_l(Lc, std::integral_constant<int, 3>{});
+    };
+    if (lanes == 16)     go_nr(std::integral_constant<int, 16>{});
+    else if (lanes == 8) go_nr(std::integral_constant<int, 8>{});
+    else                 go_nr(std::integral_constant<int, 4>{});
+}
+
+inline void launch_filter_multi(
+    int nr1, bool do_l2, bool do_l3, cudaStream_t st,
+    int N, bool by_sp1, float r1_sq, int outer_stride, int tmp1_stride,
+    float r2_sq, int tmp2_stride, float r3_sq, int tmp3_stride,
+    const int* bin_si, const float4* pos_s, const float4* sh_in,
+    const uint32_t* outer_eid, const int* outer_deg,
+    uint32_t* tmp1_eid, int* tmp1_deg,
+    uint32_t* tmp2_eid, int* tmp2_deg,
+    uint32_t* tmp3_eid, int* tmp3_deg,
+    int* ovf4
+) {
+    const int g = (N + 7) / 8;
+    auto go = [&](auto Nrc) {
+        constexpr int NR = decltype(Nrc)::value;
+        if (!do_l2 && !do_l3)
+            k_md_filter_multi<NR, false, false><<<g, 128, 0, st>>>(N, by_sp1, r1_sq, outer_stride, tmp1_stride, r2_sq, tmp2_stride, r3_sq, tmp3_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp2_eid, tmp2_deg, tmp3_eid, tmp3_deg, ovf4);
+        else if (do_l2 && !do_l3)
+            k_md_filter_multi<NR, true, false><<<g, 128, 0, st>>>(N, by_sp1, r1_sq, outer_stride, tmp1_stride, r2_sq, tmp2_stride, r3_sq, tmp3_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp2_eid, tmp2_deg, tmp3_eid, tmp3_deg, ovf4);
+        else if (!do_l2 && do_l3)
+            k_md_filter_multi<NR, false, true><<<g, 128, 0, st>>>(N, by_sp1, r1_sq, outer_stride, tmp1_stride, r2_sq, tmp2_stride, r3_sq, tmp3_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp2_eid, tmp2_deg, tmp3_eid, tmp3_deg, ovf4);
+        else
+            k_md_filter_multi<NR, true, true><<<g, 128, 0, st>>>(N, by_sp1, r1_sq, outer_stride, tmp1_stride, r2_sq, tmp2_stride, r3_sq, tmp3_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp2_eid, tmp2_deg, tmp3_eid, tmp3_deg, ovf4);
+    };
+    if (nr1 == 1)      go(std::integral_constant<int, 1>{});
+    else if (nr1 == 2) go(std::integral_constant<int, 2>{});
+    else               go(std::integral_constant<int, 3>{});
+}
+
+inline void launch_filter_to_tmp(
+    int nr, cudaStream_t st, int N, bool by_sp, float r2, int outer_stride, int tmp_stride,
+    const int* bin_si, const float4* pos_s, const float4* sh_in,
+    const uint32_t* outer_eid, const int* outer_deg,
+    uint32_t* tmp_eid, int* tmp_deg, int* ovf_p
+) {
+    const int g = (N + 7) / 8;
+    if (nr == 1)      k_md_filter_to_tmp<1><<<g, 128, 0, st>>>(N, by_sp, r2, outer_stride, tmp_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp_eid, tmp_deg, ovf_p);
+    else if (nr == 2) k_md_filter_to_tmp<2><<<g, 128, 0, st>>>(N, by_sp, r2, outer_stride, tmp_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp_eid, tmp_deg, ovf_p);
+    else              k_md_filter_to_tmp<3><<<g, 128, 0, st>>>(N, by_sp, r2, outer_stride, tmp_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp_eid, tmp_deg, ovf_p);
+}
+
+inline void launch_filter_csr_to_tmp(
+    int nr, cudaStream_t st, int N, bool by_sp, float r2, int tmp_stride,
+    const int* bin_si, const float4* pos_s, const float4* sh_in,
+    const int* src_row, const uint32_t* src_il,
+    uint32_t* tmp_eid, int* tmp_deg, int* ovf_p
+) {
+    const int g = (N + 15) / 16;
+    if (nr == 1)      k_md_filter_csr_to_tmp<1><<<g, 128, 0, st>>>(N, by_sp, r2, tmp_stride, bin_si, pos_s, sh_in, src_row, src_il, tmp_eid, tmp_deg, ovf_p);
+    else if (nr == 2) k_md_filter_csr_to_tmp<2><<<g, 128, 0, st>>>(N, by_sp, r2, tmp_stride, bin_si, pos_s, sh_in, src_row, src_il, tmp_eid, tmp_deg, ovf_p);
+    else              k_md_filter_csr_to_tmp<3><<<g, 128, 0, st>>>(N, by_sp, r2, tmp_stride, bin_si, pos_s, sh_in, src_row, src_il, tmp_eid, tmp_deg, ovf_p);
+}
+
 // -----------------------------------------------------------------------------
-// 4. Whole-MD Driver (V17-MD): live NVE MD with true 2-level lists + CUDA Graph while-loop
+// 4. Whole-MD Driver (V20-MD): 100% GPU-resident conditional graph NVE MD
 // -----------------------------------------------------------------------------
 template <typename RunKFn, typename RunZblFn>
 void run_ws_md_bench(
@@ -743,11 +1016,12 @@ void run_ws_md_bench(
     const int nwarm  = std::getenv("LOUPT_WS_MD_WARM")  ? std::atoi(std::getenv("LOUPT_WS_MD_WARM"))  : 50;
     const double dt  = std::getenv("LOUPT_WS_MD_DT")    ? std::atof(std::getenv("LOUPT_WS_MD_DT"))    : 1.0;
     const double T0  = std::getenv("LOUPT_WS_MD_TEMP")  ? std::atof(std::getenv("LOUPT_WS_MD_TEMP"))  : (S == 3 ? 600.0 : 300.0);
-    const double skin_out = std::getenv("LOUPT_WS_MD_SKIN")   ? std::atof(std::getenv("LOUPT_WS_MD_SKIN"))   : 2.00;
-    const double skin_l2_in = std::getenv("LOUPT_WS_MD_L2SKIN") ? std::atof(std::getenv("LOUPT_WS_MD_L2SKIN")) : (S == 3 ? 0.50 : 0.60);
-    const double skin_l1_in = std::getenv("LOUPT_WS_MD_L1SKIN") ? std::atof(std::getenv("LOUPT_WS_MD_L1SKIN")) : (S == 3 ? 0.25 : 0.35);
-    const int lanes_outer = std::getenv("LOUPT_WS_MD_LANES") ? std::atoi(std::getenv("LOUPT_WS_MD_LANES")) : 4;
+    const double skin_out   = std::getenv("LOUPT_WS_MD_SKIN")   ? std::atof(std::getenv("LOUPT_WS_MD_SKIN"))   : (S == 3 ? 2.00 : 2.50);
+    const double skin_l2_in = std::getenv("LOUPT_WS_MD_L2SKIN") ? std::atof(std::getenv("LOUPT_WS_MD_L2SKIN")) : (S == 3 ? 0.50 : 0.85);
+    const double skin_l1_in = std::getenv("LOUPT_WS_MD_L1SKIN") ? std::atof(std::getenv("LOUPT_WS_MD_L1SKIN")) : (S == 3 ? 0.35 : 0.40);
+    const int lanes_outer = std::getenv("LOUPT_WS_MD_LANES") ? std::atoi(std::getenv("LOUPT_WS_MD_LANES")) : (S == 2 ? 8 : 4);
     const int use_graph = std::getenv("LOUPT_WS_MD_GRAPH") ? std::atoi(std::getenv("LOUPT_WS_MD_GRAPH")) : 1;
+    const int gpu_reb_env = std::getenv("LOUPT_WS_MD_GPUREB") ? std::atoi(std::getenv("LOUPT_WS_MD_GPUREB")) : 1;
 
     const bool need_l0   = (C0 > 0);
     const bool need_b2v  = two_l;
@@ -773,11 +1047,9 @@ void run_ws_md_bench(
     const double r_l2_list = share_l1_a3 ? r_l1_list : (rc2 + skin_l2);
     const double r_l0_list = r0 + skin_l2;
     const double r_tl_list = tail_rc + skin_l2;
-    // Mathematically exact: if |x(t)-ref_out| < 0.5*skin_out and |x(t)-ref_k| < 0.5*skin_k,
-    // every pair with d(t) < rc_k <= rc_max had d(t0) < rc_max + skin_out (in outer_eid) AND d(t1) < rc_k + skin_k!
     const double r_outer   = rc_max + skin_out;
 
-    // V18-MD2: pick smallest valid CSR list (rc_src >= rc1) as L1 inner-filter source (2.5-3.5x fewer edges than outer!)
+    // Pick smallest valid CSR list (rc_src >= rc1) as L1 inner-filter source (2.5-3.5x fewer edges than outer!)
     int l1_src_kind = 0; // 0=outer_eid, 1=d_il2, 2=d_il0, 3=d_ilt
     if (check_l2) {
         double best_rc = 1e9;
@@ -804,7 +1076,7 @@ void run_ws_md_bench(
     const bool is_ortho = (std::fabs(cell.c[1]) + std::fabs(cell.c[2]) + std::fabs(cell.c[3]) +
                            std::fabs(cell.c[5]) + std::fabs(cell.c[6]) + std::fabs(cell.c[7])) < 1e-5;
 
-    // Optimal bin width: default K = 2.0 (bw = r_outer / 2.0 -> rad = 2, n_st <= 125, global min candidates!)
+    // Optimal bin width: default K = 2.0 (bw = r_outer / 2.0 -> rad = 2, n_st <= 125)
     const double bw_env = std::getenv("LOUPT_WS_MD_BW") ? std::atof(std::getenv("LOUPT_WS_MD_BW")) : 0.0;
     const double target_bw = (bw_env > 0.5) ? bw_env : (r_outer / 2.0);
     int nbin_dim[3], rad_dim[3];
@@ -878,54 +1150,57 @@ void run_ws_md_bench(
                     0.0f);
             }
 
-    // Initialize species-sorted FP64 pos, Maxwell-Boltzmann vel (COM zeroed), masses
-    std::vector<double> h_pos64(3 * (size_t)Np, 0.0), h_vel64(3 * (size_t)Np, 0.0);
-    std::vector<double> h_mass((size_t)Np, 1.0), h_invm((size_t)Np, 0.0);
+    // Initialize species-sorted SoA FP64 pos, Maxwell-Boltzmann vel (COM zeroed), and species masses
+    std::vector<double> h_px((size_t)Np, 0.0), h_py((size_t)Np, 0.0), h_pz((size_t)Np, 0.0);
+    std::vector<double> h_vx((size_t)Np, 0.0), h_vy((size_t)Np, 0.0), h_vz((size_t)Np, 0.0);
+    WsMdMass mass_sp{};
+    for (int k = 0; k < 4; ++k) { mass_sp.inv_m[k] = 0.0; mass_sp.m[k] = 1.0; }
     std::mt19937_64 rng(20261204ULL);
     std::normal_distribution<double> nd(0.0, 1.0);
     double p_com[3] = {0.0, 0.0, 0.0}, m_tot = 0.0;
     for (int si = 0; si < Np; ++si) {
         const int oi = wl.perm[si];
         if (oi < 0) continue;
-        h_pos64[3 * (size_t)si + 0] = pos_init[3 * (size_t)oi + 0];
-        h_pos64[3 * (size_t)si + 1] = pos_init[3 * (size_t)oi + 1];
-        h_pos64[3 * (size_t)si + 2] = pos_init[3 * (size_t)oi + 2];
+        h_px[si] = pos_init[3 * (size_t)oi + 0];
+        h_py[si] = pos_init[3 * (size_t)oi + 1];
+        h_pz[si] = pos_init[3 * (size_t)oi + 2];
         const int Z = Z_atom[oi];
+        const int sp = wl.z_sort[si];
         const double m = (Z >= 0 && Z < 87 && kMass[Z] > 0.0) ? kMass[Z] : 16.0;
-        h_mass[si] = m;
-        h_invm[si] = 1.0 / m;
+        if (sp >= 0 && sp < 3) { mass_sp.m[sp] = m; mass_sp.inv_m[sp] = 1.0 / m; }
         const double sig = std::sqrt(kMdKb * T0 * kMdConv / m);
-        for (int c = 0; c < 3; ++c) {
-            const double v = sig * nd(rng);
-            h_vel64[3 * (size_t)si + c] = v;
-            p_com[c] += m * v;
-        }
+        const double vx = sig * nd(rng), vy = sig * nd(rng), vz = sig * nd(rng);
+        h_vx[si] = vx; h_vy[si] = vy; h_vz[si] = vz;
+        p_com[0] += m * vx; p_com[1] += m * vy; p_com[2] += m * vz;
         m_tot += m;
     }
     double ekin0 = 0.0;
     for (int si = 0; si < Np; ++si) {
         if (wl.perm[si] < 0) continue;
-        for (int c = 0; c < 3; ++c) h_vel64[3 * (size_t)si + c] -= p_com[c] / m_tot;
-        const double vx = h_vel64[3 * (size_t)si + 0], vy = h_vel64[3 * (size_t)si + 1], vz = h_vel64[3 * (size_t)si + 2];
-        ekin0 += 0.5 * h_mass[si] * (vx * vx + vy * vy + vz * vz) / kMdConv;
+        const int sp = wl.z_sort[si];
+        h_vx[si] -= p_com[0] / m_tot;
+        h_vy[si] -= p_com[1] / m_tot;
+        h_vz[si] -= p_com[2] / m_tot;
+        ekin0 += 0.5 * mass_sp.m[sp] * (h_vx[si]*h_vx[si] + h_vy[si]*h_vy[si] + h_vz[si]*h_vz[si]) / kMdConv;
     }
     const double T_init = (ekin0 > 0.0) ? (2.0 * ekin0 / (3.0 * N * kMdKb)) : T0;
     const double vsc = (T_init > 1e-12 && T0 > 0.0) ? std::sqrt(T0 / T_init) : 0.0;
-    for (double& v : h_vel64) v *= vsc;
+    for (int si = 0; si < Np; ++si) { h_vx[si] *= vsc; h_vy[si] *= vsc; h_vz[si] *= vsc; }
 
-    // Device buffers
+    // Device buffers (generous initial capacities so in-graph rebuilds never overflow!)
     cudaStream_t st = ctx.st;
     const int nw = Np / 32;
     const int nr1 = (Sp > 0) ? S : 1;
     const double rho = (double)N / std::max(vol, 1.0);
-    int outer_stride = std::max(64, (int)std::ceil(1.65 * rho * (4.0 / 3.0) * 3.14159265 * r_outer * r_outer * r_outer) + 32);
+    int outer_stride = std::max(64, (int)std::ceil(1.85 * rho * (4.0 / 3.0) * 3.14159265 * r_outer * r_outer * r_outer) + 48);
     outer_stride = (outer_stride + 15) & ~15;
-    int tmp1_stride  = std::max(24, (int)std::ceil(1.8 * rho * (4.0 / 3.0) * 3.14159265 * r_l1_list * r_l1_list * r_l1_list) + 16);
+    int tmp1_stride  = std::max(24, (int)std::ceil(2.1 * rho * (4.0 / 3.0) * 3.14159265 * r_l1_list * r_l1_list * r_l1_list) + 24);
+    tmp1_stride = (tmp1_stride + 7) & ~7;
     const double r_l2_max = std::max({need_b2v_sep || need_csr2 ? r_l2_list : 0.0, need_l0 ? r_l0_list : 0.0, need_tail ? r_tl_list : 0.0, 2.0});
-    int tmp2_stride  = std::max(32, (int)std::ceil(1.8 * rho * (4.0 / 3.0) * 3.14159265 * r_l2_max * r_l2_max * r_l2_max) + 16);
+    int tmp2_stride  = std::max(32, (int)std::ceil(2.1 * rho * (4.0 / 3.0) * 3.14159265 * r_l2_max * r_l2_max * r_l2_max) + 32);
     tmp2_stride = (tmp2_stride + 15) & ~15;
 
-    Buf<double> d_pos64, d_vel64, d_mass, d_invm, d_ekin, d_epot64;
+    Buf<double> d_px, d_py, d_pz, d_vx, d_vy, d_vz, d_ekin, d_epot64;
     Buf<float4> d_pos_s, d_ref_out, d_ref_l2, d_ref_l1, d_sh, d_bin_pos, d_v1, d_v2;
     Buf<char4>  d_stencil;
     Buf<int>    d_atom_bin, d_bin_cnt, d_bin_off, d_bin_cur, d_bin_si, d_bin_b, d_outer_deg, d_flags, d_ovf;
@@ -943,21 +1218,24 @@ void run_ws_md_bench(
     const bool need_slot4_l0 = (need_l0 && slot2_kind != 3 && slot3_kind != 2);
     int tmp3_stride = tmp2_stride;
 
-    d_pos64.up(h_pos64); d_vel64.up(h_vel64);
-    d_pos_s.up(wl.pos_s); d_ref_out.up(wl.pos_s); d_ref_l2.up(wl.pos_s); d_ref_l1.up(wl.pos_s);
-    d_mass.up(h_mass); d_invm.up(h_invm); d_ekin.alloc(1); d_epot64.alloc(1);
+    d_px.up(h_px); d_py.up(h_py); d_pz.up(h_pz);
+    d_vx.up(h_vx); d_vy.up(h_vy); d_vz.up(h_vz);
+    std::vector<float4> h_ref_init = wl.pos_s;
+    float pad_w3 = 0.0f; { const uint32_t u3 = 3u; std::memcpy(&pad_w3, &u3, 4); }
+    for (int si = 0; si < Np; ++si) if (wl.perm[si] < 0) h_ref_init[si] = make_float4(0.0f, 0.0f, 0.0f, pad_w3);
+    d_pos_s.up(h_ref_init); d_ref_out.up(h_ref_init); d_ref_l2.up(h_ref_init); d_ref_l1.up(h_ref_init);
+    d_ekin.alloc(1); d_epot64.alloc(1);
     d_sh.up(h_sh); d_stencil.up(h_stencil);
     d_atom_bin.alloc((size_t)Np); d_bin_cnt.alloc((size_t)n_bins + 1); d_bin_off.alloc((size_t)n_bins + 1);
     d_bin_cur.alloc((size_t)n_bins); d_bin_si.alloc((size_t)Np); d_bin_b.alloc((size_t)Np); d_bin_pos.alloc((size_t)Np);
-    d_outer_deg.alloc((size_t)Np); d_flags.alloc(12); d_ovf.alloc(4);
+    d_outer_deg.alloc((size_t)Np); d_flags.alloc(16); d_ovf.alloc(4);
     d_outer_eid.alloc((size_t)Np * outer_stride);
     d_tmp1_deg.alloc((size_t)Np * nr1); d_tmp1_eid.alloc((size_t)Np * nr1 * tmp1_stride);
     d_wmax1.alloc((size_t)nw * nr1 + 1); d_woff1.alloc((size_t)nw * nr1 + 1); d_wo1.alloc((size_t)nw * (nr1 + 1));
-    int e1_rows_cap = nw * nr1 * std::max(8, tmp1_stride / 2);
+    int e1_rows_cap = nw * nr1 * std::max(8, (int)(tmp1_stride * 0.75));
     d_e1.alloc((size_t)e1_rows_cap * 32);
     if constexpr (!kWsE4) d_v1.alloc((size_t)e1_rows_cap * 32);
 
-    // 1-pass tmp2 & tmp3 buffers for fused multi-list filter (zero second pos_s gather pass!)
     if (slot2_kind > 0 || need_slot4_l0) {
         d_tmp2_deg.alloc((size_t)Np + 1);
         d_tmp2_eid.alloc((size_t)Np * tmp2_stride);
@@ -970,14 +1248,14 @@ void run_ws_md_bench(
     if (need_b2v) d_wo2.alloc((size_t)nw * 2);
     if (need_b2v_sep) {
         d_wmax2.alloc((size_t)nw + 1); d_woff2.alloc((size_t)nw + 1);
-        e2_rows_cap = nw * std::max(8, tmp2_stride / 2);
+        e2_rows_cap = nw * std::max(8, (int)(tmp2_stride * 0.75));
         d_e2.alloc((size_t)e2_rows_cap * 32);
         if constexpr (!kWsE4) d_v2.alloc((size_t)e2_rows_cap * 32);
     }
     int il0_cap = 0, il2_cap = 0, ilt_cap = 0;
-    if (need_l0)   { d_row0.alloc((size_t)Np + 1); il0_cap = std::max(1024, (int)(Np * (wl.e0_pa * 2.2 + 16))); d_il0.alloc((size_t)il0_cap); }
-    if (need_csr2) { d_row2.alloc((size_t)Np + 1); il2_cap = std::max(1024, (int)(Np * (wl.e2_pa * 2.2 + 16))); d_il2.alloc((size_t)il2_cap); }
-    if (need_tail) { d_rowt.alloc((size_t)Np + 1); ilt_cap = std::max(1024, (int)(Np * (tmp2_stride + 16)));     d_ilt.alloc((size_t)ilt_cap); }
+    if (need_l0)   { d_row0.alloc((size_t)Np + 1); il0_cap = std::max(1024, (int)(Np * (wl.e0_pa * 2.5 + 24))); d_il0.alloc((size_t)il0_cap); }
+    if (need_csr2) { d_row2.alloc((size_t)Np + 1); il2_cap = std::max(1024, (int)(Np * (wl.e2_pa * 2.5 + 24))); d_il2.alloc((size_t)il2_cap); }
+    if (need_tail) { d_rowt.alloc((size_t)Np + 1); ilt_cap = std::max(1024, (int)(Np * (tmp2_stride + 24)));     d_ilt.alloc((size_t)ilt_cap); }
 
     size_t cb1 = 0, cb2 = 0, cb3 = 0;
     cub::DeviceScan::ExclusiveSum(nullptr, cb1, d_bin_cnt.p, d_bin_off.p, n_bins + 1, st);
@@ -987,7 +1265,7 @@ void run_ws_md_bench(
     d_cub_tmp.alloc(cub_bytes);
 
     int* h_flags = nullptr;
-    CK(cudaMallocHost(&h_flags, 12 * sizeof(int)));
+    CK(cudaMallocHost(&h_flags, 16 * sizeof(int)));
 
     const WsLaunchCtx saved_ctx = ctx;
     bool graph_dirty = true;
@@ -1006,83 +1284,12 @@ void run_ws_md_bench(
     };
     bind_ctx();
 
-    // Helper: 1-pass bin-sorted filter (from valid CSR L2/L0/tail when available, else outer_eid) -> warp-striped list
-    auto rebuild_warp_list = [&](int nr, bool by_sp, double r_cut, int& tmp_stride,
-                                 Buf<uint32_t>& d_tmp_eid, Buf<int>& d_tmp_deg,
-                                 Buf<int>& d_wmax, Buf<int>& d_woff, Buf<int>& d_wo,
-                                 Buf<uint32_t>& d_ew, Buf<float4>& d_vw, int& rows_cap, int& out_rows,
-                                 const int* csr_src_row = nullptr, const uint32_t* csr_src_il = nullptr) {
-        const float r2 = (float)(r_cut * r_cut);
-        while (true) {
-            d_ovf.zero(1, st);
-            if (Np > N) d_tmp_deg.zero((size_t)Np * nr, st);
-            if (csr_src_row && csr_src_il) {
-                k_md_filter_csr_to_tmp<<<(N + 7) / 8, 128, 0, st>>>(
-                    N, nr, by_sp, r2, tmp_stride,
-                    d_bin_si.p, d_pos_s.p, d_sh.p, csr_src_row, csr_src_il,
-                    d_tmp_eid.p, d_tmp_deg.p, d_ovf.p);
-            } else {
-                k_md_filter_to_tmp<<<(N + 7) / 8, 128, 0, st>>>(
-                    N, nr, by_sp, r2, outer_stride, tmp_stride,
-                    d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
-                    d_tmp_eid.p, d_tmp_deg.p, d_ovf.p);
-            }
-            k_md_warp_max<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, nr, d_tmp_deg.p, d_wmax.p);
-            size_t cb = cub_bytes;
-            cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_wmax.p, d_woff.p, nw * nr + 1, st);
-            CK(cudaMemcpyAsync(h_flags + 5, d_ovf.p, sizeof(int), cudaMemcpyDeviceToHost, st));
-            CK(cudaMemcpyAsync(h_flags + 6, d_woff.p + nw * nr, sizeof(int), cudaMemcpyDeviceToHost, st));
-            CK(cudaStreamSynchronize(st));
-            if (h_flags[5] > tmp_stride) {
-                tmp_stride = (h_flags[5] + 15) & ~7;
-                d_tmp_eid.alloc((size_t)Np * nr * tmp_stride);
-                continue;
-            }
-            out_rows = h_flags[6];
-            if (out_rows > rows_cap) {
-                rows_cap = (int)(out_rows * 1.30) + 2048;
-                d_ew.alloc((size_t)rows_cap * 32);
-                if constexpr (!kWsE4) d_vw.alloc((size_t)rows_cap * 32);
-                bind_ctx();
-                graph_dirty = true;
-            }
-            k_md_pack_warp<<<(nw * 32 + 255) / 256, 256, 0, st>>>(
-                nw, nr, tmp_stride, rows_cap, d_woff.p, d_tmp_deg.p, d_tmp_eid.p, d_wo.p, d_ew.p);
-            break;
-        }
-    };
-
-    // Helper: 1-pass bin-sorted filter outer_eid -> CSR list (zero second pos_s gather pass!)
-    auto rebuild_csr_list = [&](double r_cut, Buf<int>& d_row, Buf<uint32_t>& d_il, int& cap, int& out_edges) {
-        const float r2 = (float)(r_cut * r_cut);
-        while (true) {
-            d_ovf.zero(1, st);
-            if (Np > N) d_tmp2_deg.zero((size_t)Np, st);
-            k_md_filter_to_tmp<<<(N + 7) / 8, 128, 0, st>>>(
-                N, 1, false, r2, outer_stride, tmp2_stride,
-                d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
-                d_tmp2_eid.p, d_tmp2_deg.p, d_ovf.p);
-            size_t cb = cub_bytes;
-            cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp2_deg.p, d_row.p, Np + 1, st);
-            CK(cudaMemcpyAsync(h_flags + 5, d_ovf.p, sizeof(int), cudaMemcpyDeviceToHost, st));
-            CK(cudaMemcpyAsync(h_flags + 6, d_row.p + Np, sizeof(int), cudaMemcpyDeviceToHost, st));
-            CK(cudaStreamSynchronize(st));
-            if (h_flags[5] > tmp2_stride) {
-                tmp2_stride = (h_flags[5] + 31) & ~15;
-                d_tmp2_eid.alloc((size_t)Np * tmp2_stride);
-                continue;
-            }
-            out_edges = h_flags[6];
-            if (out_edges > cap) {
-                cap = (int)(out_edges * 1.30) + 8192;
-                d_il.alloc((size_t)cap);
-                bind_ctx();
-                graph_dirty = true;
-            }
-            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, cap, d_tmp2_deg.p, d_tmp2_eid.p, d_row.p, d_il.p);
-            break;
-        }
-    };
+    int* const row_s2 = (slot2_kind == 2) ? d_row2.p : ((slot2_kind == 3) ? d_row0.p : nullptr);
+    int* const row_s3 = (slot3_kind == 1) ? d_rowt.p : ((slot3_kind == 2) ? d_row0.p : nullptr);
+    const int* const tot2_p = (slot2_kind == 1) ? (d_woff2.p + nw) : ((slot2_kind >= 2) ? (row_s2 + Np) : nullptr);
+    const int* const tot3_p = (slot3_kind > 0)  ? (row_s3 + Np) : nullptr;
+    auto get_s2_cap = [&]() -> int { return (slot2_kind == 1) ? e2_rows_cap : ((slot2_kind == 2) ? il2_cap : ((slot2_kind == 3) ? il0_cap : 0)); };
+    auto get_s3_cap = [&]() -> int { return (slot3_kind == 1) ? ilt_cap : ((slot3_kind == 2) ? il0_cap : 0); };
 
     int last_e1_rows = 0, last_e2_rows = 0, last_il0 = 0, last_il2 = 0, last_ilt = 0;
 
@@ -1093,163 +1300,237 @@ void run_ws_md_bench(
         }
     };
 
-    // Single-pass fused bin-sorted inner rebuild of L1 + Slot 2 (B2V/CSR2/L0) + Slot 3 (tail/L0) in ONE scan & ONE sync!
-    auto rebuild_all_inner = [&]() {
+    // Pure-GPU (graph-capturable!) scan + pack tail shared by both host rebuilds and in-graph rebuilds
+    auto emit_scan_and_pack_all = [&]() {
+        k_md_warp_max<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, nr1, d_tmp1_deg.p, d_wmax1.p);
+        size_t cb = cub_bytes;
+        cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_wmax1.p, d_woff1.p, nw * nr1 + 1, st);
+        k_md_pack_warp<<<(nw + 3) / 4, 128, 0, st>>>(nw, nr1, tmp1_stride, e1_rows_cap, d_woff1.p, d_tmp1_deg.p, d_tmp1_eid.p, d_wo1.p, d_e1.p);
+        if (share_l1_a3) k_md_wo1_to_wo2<<<(nw + 255) / 256, 256, 0, st>>>(nw, nr1, d_wo1.p, d_wo2.p);
+
+        if (slot2_kind == 1) {
+            k_md_warp_max<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, 1, d_tmp2_deg.p, d_wmax2.p);
+            cb = cub_bytes;
+            cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_wmax2.p, d_woff2.p, nw + 1, st);
+            k_md_pack_warp<<<(nw + 3) / 4, 128, 0, st>>>(nw, 1, tmp2_stride, e2_rows_cap, d_woff2.p, d_tmp2_deg.p, d_tmp2_eid.p, d_wo2.p, d_e2.p);
+        } else if (slot2_kind == 2) {
+            cb = cub_bytes;
+            cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp2_deg.p, d_row2.p, Np + 1, st);
+            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, il2_cap, d_tmp2_deg.p, d_tmp2_eid.p, d_row2.p, d_il2.p);
+        } else if (slot2_kind == 3) {
+            cb = cub_bytes;
+            cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp2_deg.p, d_row0.p, Np + 1, st);
+            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, il0_cap, d_tmp2_deg.p, d_tmp2_eid.p, d_row0.p, d_il0.p);
+        }
+
+        if (slot3_kind == 1) {
+            cb = cub_bytes;
+            cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp3_deg.p, d_rowt.p, Np + 1, st);
+            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp3_stride, ilt_cap, d_tmp3_deg.p, d_tmp3_eid.p, d_rowt.p, d_ilt.p);
+        } else if (slot3_kind == 2) {
+            cb = cub_bytes;
+            cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp3_deg.p, d_row0.p, Np + 1, st);
+            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp3_stride, il0_cap, d_tmp3_deg.p, d_tmp3_eid.p, d_row0.p, d_il0.p);
+        }
+    };
+
+    // Pure-GPU (graph-capturable!) L1-only rebuild emitter
+    auto emit_inner_l1_gpu = [&]() {
+        const float r1_sq = (float)(r_l1_list * r_l1_list);
+        k_md_save_ref<<<(Np + 255) / 256, 256, 0, st>>>(Np, d_pos_s.p, d_ref_l1.p, nullptr);
+        d_ovf.zero(4, st);
+        if (Np > N) d_tmp1_deg.zero((size_t)Np * nr1, st);
+        const int* srow = (l1_src_kind == 1) ? d_row2.p : ((l1_src_kind == 2) ? d_row0.p : ((l1_src_kind == 3) ? d_rowt.p : nullptr));
+        const uint32_t* sil = (l1_src_kind == 1) ? d_il2.p : ((l1_src_kind == 2) ? d_il0.p : ((l1_src_kind == 3) ? d_ilt.p : nullptr));
+        if (srow && sil) {
+            launch_filter_csr_to_tmp(nr1, st, N, Sp > 0, r1_sq, tmp1_stride, d_bin_si.p, d_pos_s.p, d_sh.p, srow, sil, d_tmp1_eid.p, d_tmp1_deg.p, d_ovf.p + 1);
+        } else {
+            launch_filter_to_tmp(nr1, st, N, Sp > 0, r1_sq, outer_stride, tmp1_stride, d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p, d_tmp1_eid.p, d_tmp1_deg.p, d_ovf.p + 1);
+        }
+        k_md_warp_max<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, nr1, d_tmp1_deg.p, d_wmax1.p);
+        size_t cb = cub_bytes;
+        cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_wmax1.p, d_woff1.p, nw * nr1 + 1, st);
+        k_md_pack_warp<<<(nw + 3) / 4, 128, 0, st>>>(nw, nr1, tmp1_stride, e1_rows_cap, d_woff1.p, d_tmp1_deg.p, d_tmp1_eid.p, d_wo1.p, d_e1.p);
+        if (share_l1_a3) k_md_wo1_to_wo2<<<(nw + 255) / 256, 256, 0, st>>>(nw, nr1, d_wo1.p, d_wo2.p);
+    };
+
+    // Pure-GPU (graph-capturable!) L2+L1 inner rebuild emitter
+    auto emit_inner_l2_gpu = [&]() {
         const float r1_sq = (float)(r_l1_list * r_l1_list);
         const float r2_sq = (float)(slot2_r * slot2_r);
         const float r3_sq = (float)(slot3_r * slot3_r);
-        int* row_s2 = (slot2_kind == 2) ? d_row2.p : ((slot2_kind == 3) ? d_row0.p : nullptr);
-        int* row_s3 = (slot3_kind == 1) ? d_rowt.p : ((slot3_kind == 2) ? d_row0.p : nullptr);
+        k_md_save_ref<<<(Np + 255) / 256, 256, 0, st>>>(Np, d_pos_s.p, d_ref_l2.p, d_ref_l1.p);
+        d_ovf.zero(4, st);
+        if (Np > N) {
+            d_tmp1_deg.zero((size_t)Np * nr1, st);
+            if (slot2_kind > 0) d_tmp2_deg.zero((size_t)Np, st);
+            if (slot3_kind > 0) d_tmp3_deg.zero((size_t)Np, st);
+        }
+        launch_filter_multi(
+            nr1, slot2_kind > 0, slot3_kind > 0, st,
+            N, Sp > 0, r1_sq, outer_stride, tmp1_stride, r2_sq, tmp2_stride, r3_sq, tmp3_stride,
+            d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
+            d_tmp1_eid.p, d_tmp1_deg.p,
+            slot2_kind > 0 ? d_tmp2_eid.p : nullptr, slot2_kind > 0 ? d_tmp2_deg.p : nullptr,
+            slot3_kind > 0 ? d_tmp3_eid.p : nullptr, slot3_kind > 0 ? d_tmp3_deg.p : nullptr,
+            d_ovf.p);
+        emit_scan_and_pack_all();
+    };
+
+    // Pure-GPU (graph-capturable!) fused outer+inner rebuild emitter (ZERO redundant filter_multi!)
+    auto emit_outer_gpu = [&]() {
+        const float r_out2 = (float)(r_outer * r_outer);
+        const float r1_sq  = (float)(r_l1_list * r_l1_list);
+        const float r2_sq  = (float)(slot2_r * slot2_r);
+        const float r3_sq  = (float)(slot3_r * slot3_r);
+        d_bin_cnt.zero((size_t)n_bins + 1, st);
+        d_outer_deg.zero((size_t)Np, st);
+        d_ovf.zero(4, st);
+        if (Np > N) {
+            d_tmp1_deg.zero((size_t)Np * nr1, st);
+            if (slot2_kind > 0) d_tmp2_deg.zero((size_t)Np, st);
+            if (slot3_kind > 0) d_tmp3_deg.zero((size_t)Np, st);
+        }
+        k_md_wrap_and_bin<<<(Np + 255) / 256, 256, 0, st>>>(
+            Np, cell, nx, ny, nz, ctx.perm, ctx.zs,
+            d_px.p, d_py.p, d_pz.p, d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_atom_bin.p, d_bin_cnt.p);
+        size_t cb = cub_bytes;
+        cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_bin_cnt.p, d_bin_off.p, n_bins + 1, st);
+        CK(cudaMemcpyAsync(d_bin_cur.p, d_bin_off.p, (size_t)n_bins * sizeof(int), cudaMemcpyDeviceToDevice, st));
+        k_md_scatter_bins<<<(Np + 255) / 256, 256, 0, st>>>(
+            Np, d_atom_bin.p, d_pos_s.p, d_bin_cur.p, d_bin_pos.p, d_bin_si.p, d_bin_b.p);
+        launch_fill_outer_fused(
+            lanes_outer, nr1, slot2_kind > 0, slot3_kind > 0, st,
+            N, nx, ny, nz, n_st, r_out2, r1_sq, r2_sq, r3_sq, Sp > 0,
+            outer_stride, tmp1_stride, tmp2_stride, tmp3_stride,
+            d_stencil.p, d_sh.p, d_bin_off.p, d_bin_pos.p, d_bin_si.p, d_bin_b.p,
+            d_outer_eid.p, d_outer_deg.p,
+            d_tmp1_eid.p, d_tmp1_deg.p,
+            slot2_kind > 0 ? d_tmp2_eid.p : nullptr, slot2_kind > 0 ? d_tmp2_deg.p : nullptr,
+            slot3_kind > 0 ? d_tmp3_eid.p : nullptr, slot3_kind > 0 ? d_tmp3_deg.p : nullptr,
+            d_ovf.p);
+        emit_scan_and_pack_all();
+    };
+
+    // Helper: 1-pass CSR rebuild for rare 4th slot (need_slot4_l0 only)
+    auto rebuild_csr_list = [&](double r_cut, Buf<int>& d_row, Buf<uint32_t>& d_il, int& cap, int& out_edges) {
+        const float r2 = (float)(r_cut * r_cut);
         while (true) {
-            d_ovf.zero(3, st);
-            if (Np > N) {
-                d_tmp1_deg.zero((size_t)Np * nr1, st);
-                if (slot2_kind > 0) d_tmp2_deg.zero((size_t)Np, st);
-                if (slot3_kind > 0) d_tmp3_deg.zero((size_t)Np, st);
-            }
-            k_md_filter_multi<<<(N + 7) / 8, 128, 0, st>>>(
-                N, nr1, Sp > 0, r1_sq, outer_stride, tmp1_stride,
-                slot2_kind > 0, r2_sq, tmp2_stride,
-                slot3_kind > 0, r3_sq, tmp3_stride,
-                d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
-                d_tmp1_eid.p, d_tmp1_deg.p,
-                slot2_kind > 0 ? d_tmp2_eid.p : nullptr, slot2_kind > 0 ? d_tmp2_deg.p : nullptr,
-                slot3_kind > 0 ? d_tmp3_eid.p : nullptr, slot3_kind > 0 ? d_tmp3_deg.p : nullptr,
-                d_ovf.p);
-            k_md_warp_max<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, nr1, d_tmp1_deg.p, d_wmax1.p);
+            d_ovf.zero(4, st);
+            if (Np > N) d_tmp2_deg.zero((size_t)Np, st);
+            launch_filter_to_tmp(1, st, N, false, r2, outer_stride, tmp2_stride,
+                                 d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
+                                 d_tmp2_eid.p, d_tmp2_deg.p, d_ovf.p + 2);
             size_t cb = cub_bytes;
-            cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_wmax1.p, d_woff1.p, nw * nr1 + 1, st);
-            if (slot2_kind == 1) {
-                k_md_warp_max<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, 1, d_tmp2_deg.p, d_wmax2.p);
-                cb = cub_bytes;
-                cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_wmax2.p, d_woff2.p, nw + 1, st);
-            } else if (slot2_kind >= 2) {
-                cb = cub_bytes;
-                cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp2_deg.p, row_s2, Np + 1, st);
-            }
-            if (slot3_kind > 0) {
-                cb = cub_bytes;
-                cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp3_deg.p, row_s3, Np + 1, st);
-            }
-            CK(cudaMemcpyAsync(h_flags + 5, d_ovf.p, 3 * sizeof(int), cudaMemcpyDeviceToHost, st));
-            CK(cudaMemcpyAsync(h_flags + 8, d_woff1.p + nw * nr1, sizeof(int), cudaMemcpyDeviceToHost, st));
-            if (slot2_kind == 1) CK(cudaMemcpyAsync(h_flags + 9, d_woff2.p + nw, sizeof(int), cudaMemcpyDeviceToHost, st));
-            else if (slot2_kind >= 2) CK(cudaMemcpyAsync(h_flags + 9, row_s2 + Np, sizeof(int), cudaMemcpyDeviceToHost, st));
-            else h_flags[9] = 0;
-            if (slot3_kind > 0) CK(cudaMemcpyAsync(h_flags + 10, row_s3 + Np, sizeof(int), cudaMemcpyDeviceToHost, st));
-            else h_flags[10] = 0;
+            cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp2_deg.p, d_row.p, Np + 1, st);
+            CK(cudaMemcpyAsync(h_flags + 10, d_ovf.p + 2, sizeof(int), cudaMemcpyDeviceToHost, st));
+            CK(cudaMemcpyAsync(h_flags + 11, d_row.p + Np, sizeof(int), cudaMemcpyDeviceToHost, st));
             CK(cudaStreamSynchronize(st));
-
-            bool grew = false;
-            if (h_flags[5] > tmp1_stride) { tmp1_stride = (h_flags[5] + 15) & ~7;  d_tmp1_eid.alloc((size_t)Np * nr1 * tmp1_stride); grew = true; }
-            if (slot2_kind > 0 && h_flags[6] > tmp2_stride) { tmp2_stride = (h_flags[6] + 31) & ~15; d_tmp2_eid.alloc((size_t)Np * tmp2_stride); grew = true; }
-            if (slot3_kind > 0 && h_flags[7] > tmp3_stride) { tmp3_stride = (h_flags[7] + 31) & ~15; d_tmp3_eid.alloc((size_t)Np * tmp3_stride); grew = true; }
-            if (grew) continue;
-
-            // Grow final list buffers if needed, then pack with pure coalesced uint32 copies (ZERO pos_s gathers!)
-            last_e1_rows = h_flags[8];
-            if (last_e1_rows > e1_rows_cap) {
-                e1_rows_cap = (int)(last_e1_rows * 1.30) + 2048;
-                d_e1.alloc((size_t)e1_rows_cap * 32);
-                if constexpr (!kWsE4) d_v1.alloc((size_t)e1_rows_cap * 32);
+            if (h_flags[10] > tmp2_stride) {
+                tmp2_stride = (h_flags[10] + 31) & ~15;
+                d_tmp2_eid.alloc((size_t)Np * tmp2_stride);
+                graph_dirty = true;
+                continue;
+            }
+            out_edges = h_flags[11];
+            if (out_edges > cap) {
+                cap = (int)(out_edges * 1.45) + 8192;
+                d_il.alloc((size_t)cap);
+                bind_ctx();
                 graph_dirty = true;
             }
-            k_md_pack_warp<<<(nw * 32 + 255) / 256, 256, 0, st>>>(
-                nw, nr1, tmp1_stride, e1_rows_cap, d_woff1.p, d_tmp1_deg.p, d_tmp1_eid.p, d_wo1.p, d_e1.p);
-            if (share_l1_a3) {
-                k_md_wo1_to_wo2<<<(nw + 255) / 256, 256, 0, st>>>(nw, nr1, d_wo1.p, d_wo2.p);
-                last_e2_rows = last_e1_rows;
-            }
-
-            if (slot2_kind == 1) {
-                last_e2_rows = h_flags[9];
-                if (last_e2_rows > e2_rows_cap) {
-                    e2_rows_cap = (int)(last_e2_rows * 1.30) + 2048;
-                    d_e2.alloc((size_t)e2_rows_cap * 32);
-                    if constexpr (!kWsE4) d_v2.alloc((size_t)e2_rows_cap * 32);
-                    graph_dirty = true;
-                }
-                k_md_pack_warp<<<(nw * 32 + 255) / 256, 256, 0, st>>>(
-                    nw, 1, tmp2_stride, e2_rows_cap, d_woff2.p, d_tmp2_deg.p, d_tmp2_eid.p, d_wo2.p, d_e2.p);
-            } else if (slot2_kind == 2) {
-                last_il2 = h_flags[9];
-                if (last_il2 > il2_cap) { il2_cap = (int)(last_il2 * 1.30) + 8192; d_il2.alloc((size_t)il2_cap); graph_dirty = true; }
-                k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, il2_cap, d_tmp2_deg.p, d_tmp2_eid.p, d_row2.p, d_il2.p);
-            } else if (slot2_kind == 3) {
-                last_il0 = h_flags[9];
-                if (last_il0 > il0_cap) { il0_cap = (int)(last_il0 * 1.30) + 8192; d_il0.alloc((size_t)il0_cap); graph_dirty = true; }
-                k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, il0_cap, d_tmp2_deg.p, d_tmp2_eid.p, d_row0.p, d_il0.p);
-            }
-
-            if (slot3_kind == 1) {
-                last_ilt = h_flags[10];
-                if (last_ilt > ilt_cap) { ilt_cap = (int)(last_ilt * 1.30) + 8192; d_ilt.alloc((size_t)ilt_cap); graph_dirty = true; }
-                k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp3_stride, ilt_cap, d_tmp3_deg.p, d_tmp3_eid.p, d_rowt.p, d_ilt.p);
-            } else if (slot3_kind == 2) {
-                last_il0 = h_flags[10];
-                if (last_il0 > il0_cap) { il0_cap = (int)(last_il0 * 1.30) + 8192; d_il0.alloc((size_t)il0_cap); graph_dirty = true; }
-                k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp3_stride, il0_cap, d_tmp3_deg.p, d_tmp3_eid.p, d_row0.p, d_il0.p);
-            }
+            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, cap, d_tmp2_deg.p, d_tmp2_eid.p, d_row.p, d_il.p);
             break;
+        }
+    };
+
+    // Host-side rebuilds (used at step 0, in microbench, non-graph mode, and rare overflow recovery!)
+    auto check_and_grow_all = [&](bool check_outer) -> bool {
+        CK(cudaMemcpyAsync(h_flags + 10, d_ovf.p, 4 * sizeof(int), cudaMemcpyDeviceToHost, st));
+        CK(cudaMemcpyAsync(h_flags + 14, d_woff1.p + nw * nr1, sizeof(int), cudaMemcpyDeviceToHost, st));
+        if (tot2_p) CK(cudaMemcpyAsync(h_flags + 15, tot2_p, sizeof(int), cudaMemcpyDeviceToHost, st));
+        else h_flags[15] = 0;
+        int h_tot3 = 0;
+        if (tot3_p) CK(cudaMemcpyAsync(&h_tot3, tot3_p, sizeof(int), cudaMemcpyDeviceToHost, st));
+        CK(cudaStreamSynchronize(st));
+
+        bool retry = false;
+        if (check_outer && h_flags[10] > outer_stride) { outer_stride = (h_flags[10] + 47) & ~15; d_outer_eid.alloc((size_t)Np * outer_stride); retry = true; }
+        if (h_flags[11] > tmp1_stride)                 { tmp1_stride  = (h_flags[11] + 23) & ~7;  d_tmp1_eid.alloc((size_t)Np * nr1 * tmp1_stride); retry = true; }
+        if (slot2_kind > 0 && h_flags[12] > tmp2_stride) { tmp2_stride = (h_flags[12] + 31) & ~15; d_tmp2_eid.alloc((size_t)Np * tmp2_stride); retry = true; }
+        if (slot3_kind > 0 && h_flags[13] > tmp3_stride) { tmp3_stride = (h_flags[13] + 31) & ~15; d_tmp3_eid.alloc((size_t)Np * tmp3_stride); retry = true; }
+
+        last_e1_rows = h_flags[14];
+        if (last_e1_rows > e1_rows_cap) {
+            e1_rows_cap = (int)(last_e1_rows * 1.45) + 4096;
+            d_e1.alloc((size_t)e1_rows_cap * 32);
+            if constexpr (!kWsE4) d_v1.alloc((size_t)e1_rows_cap * 32);
+            retry = true;
+        }
+        if (share_l1_a3) last_e2_rows = last_e1_rows;
+        if (slot2_kind == 1) {
+            last_e2_rows = h_flags[15];
+            if (last_e2_rows > e2_rows_cap) {
+                e2_rows_cap = (int)(last_e2_rows * 1.45) + 4096;
+                d_e2.alloc((size_t)e2_rows_cap * 32);
+                if constexpr (!kWsE4) d_v2.alloc((size_t)e2_rows_cap * 32);
+                retry = true;
+            }
+        } else if (slot2_kind == 2) {
+            last_il2 = h_flags[15];
+            if (last_il2 > il2_cap) { il2_cap = (int)(last_il2 * 1.45) + 8192; d_il2.alloc((size_t)il2_cap); retry = true; }
+        } else if (slot2_kind == 3) {
+            last_il0 = h_flags[15];
+            if (last_il0 > il0_cap) { il0_cap = (int)(last_il0 * 1.45) + 8192; d_il0.alloc((size_t)il0_cap); retry = true; }
+        }
+        if (slot3_kind == 1) {
+            last_ilt = h_tot3;
+            if (last_ilt > ilt_cap) { ilt_cap = (int)(last_ilt * 1.45) + 8192; d_ilt.alloc((size_t)ilt_cap); retry = true; }
+        } else if (slot3_kind == 2) {
+            last_il0 = h_tot3;
+            if (last_il0 > il0_cap) { il0_cap = (int)(last_il0 * 1.45) + 8192; d_il0.alloc((size_t)il0_cap); retry = true; }
+        }
+        if (retry) { bind_ctx(); graph_dirty = true; }
+        return retry;
+    };
+
+    auto do_outer_rebuild = [&]() {
+        while (true) {
+            emit_outer_gpu();
+            if (!check_and_grow_all(true)) break;
         }
         if (need_slot4_l0) rebuild_csr_list(r_l0_list, d_row0, d_il0, il0_cap, last_il0);
         bind_ctx();
     };
 
-    auto do_outer_rebuild = [&]() {
-        while (true) {
-            d_bin_cnt.zero((size_t)n_bins + 1, st);
-            d_outer_deg.zero((size_t)Np, st);
-            d_ovf.zero(1, st);
-            k_md_wrap_and_bin<<<(Np + 255) / 256, 256, 0, st>>>(
-                Np, cell, nx, ny, nz, ctx.perm, ctx.zs,
-                d_pos64.p, d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_atom_bin.p, d_bin_cnt.p);
-            size_t cb = cub_bytes;
-            cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_bin_cnt.p, d_bin_off.p, n_bins + 1, st);
-            CK(cudaMemcpyAsync(d_bin_cur.p, d_bin_off.p, (size_t)n_bins * sizeof(int), cudaMemcpyDeviceToDevice, st));
-            k_md_scatter_bins<<<(Np + 255) / 256, 256, 0, st>>>(
-                Np, d_atom_bin.p, d_pos_s.p, d_bin_cur.p, d_bin_pos.p, d_bin_si.p, d_bin_b.p);
-            const float r_out2 = (float)(r_outer * r_outer);
-            if (lanes_outer == 16) {
-                k_md_fill_outer_v2<16><<<(N + 7) / 8, 128, 0, st>>>(
-                    N, nx, ny, nz, n_st, r_out2, outer_stride, d_stencil.p, d_sh.p,
-                    d_bin_off.p, d_bin_pos.p, d_bin_si.p, d_bin_b.p, d_outer_eid.p, d_outer_deg.p, d_ovf.p);
-            } else if (lanes_outer == 8) {
-                k_md_fill_outer_v2<8><<<(N + 15) / 16, 128, 0, st>>>(
-                    N, nx, ny, nz, n_st, r_out2, outer_stride, d_stencil.p, d_sh.p,
-                    d_bin_off.p, d_bin_pos.p, d_bin_si.p, d_bin_b.p, d_outer_eid.p, d_outer_deg.p, d_ovf.p);
-            } else {
-                k_md_fill_outer_v2<4><<<(N + 31) / 32, 128, 0, st>>>(
-                    N, nx, ny, nz, n_st, r_out2, outer_stride, d_stencil.p, d_sh.p,
-                    d_bin_off.p, d_bin_pos.p, d_bin_si.p, d_bin_b.p, d_outer_eid.p, d_outer_deg.p, d_ovf.p);
-            }
-            CK(cudaMemcpyAsync(h_flags + 5, d_ovf.p, sizeof(int), cudaMemcpyDeviceToHost, st));
-            CK(cudaStreamSynchronize(st));
-            if (h_flags[5] > outer_stride) {
-                outer_stride = (h_flags[5] + 31) & ~15;
-                d_outer_eid.alloc((size_t)Np * outer_stride);
-                continue;
-            }
-            break;
-        }
-        rebuild_all_inner();
-    };
-
     auto do_inner_l2_rebuild = [&]() {
-        k_md_save_ref<<<(Np + 255) / 256, 256, 0, st>>>(Np, d_pos_s.p, d_ref_l2.p, d_ref_l1.p);
-        rebuild_all_inner();
+        while (true) {
+            emit_inner_l2_gpu();
+            if (!check_and_grow_all(false)) break;
+        }
+        if (need_slot4_l0) rebuild_csr_list(r_l0_list, d_row0, d_il0, il0_cap, last_il0);
+        bind_ctx();
     };
 
     auto do_inner_l1_rebuild = [&]() {
-        k_md_save_ref<<<(Np + 255) / 256, 256, 0, st>>>(Np, d_pos_s.p, d_ref_l1.p, nullptr);
-        const int* srow = (l1_src_kind == 1) ? d_row2.p : ((l1_src_kind == 2) ? d_row0.p : ((l1_src_kind == 3) ? d_rowt.p : nullptr));
-        const uint32_t* sil = (l1_src_kind == 1) ? d_il2.p : ((l1_src_kind == 2) ? d_il0.p : ((l1_src_kind == 3) ? d_ilt.p : nullptr));
-        rebuild_warp_list(nr1, Sp > 0, r_l1_list, tmp1_stride, d_tmp1_eid, d_tmp1_deg, d_wmax1, d_woff1, d_wo1, d_e1, d_v1, e1_rows_cap, last_e1_rows, srow, sil);
-        if (share_l1_a3) {
-            k_md_wo1_to_wo2<<<(nw + 255) / 256, 256, 0, st>>>(nw, nr1, d_wo1.p, d_wo2.p);
-            last_e2_rows = last_e1_rows;
+        while (true) {
+            emit_inner_l1_gpu();
+            CK(cudaMemcpyAsync(h_flags + 11, d_ovf.p + 1, sizeof(int), cudaMemcpyDeviceToHost, st));
+            CK(cudaMemcpyAsync(h_flags + 14, d_woff1.p + nw * nr1, sizeof(int), cudaMemcpyDeviceToHost, st));
+            CK(cudaStreamSynchronize(st));
+            bool retry = false;
+            if (h_flags[11] > tmp1_stride) { tmp1_stride = (h_flags[11] + 23) & ~7; d_tmp1_eid.alloc((size_t)Np * nr1 * tmp1_stride); retry = true; }
+            last_e1_rows = h_flags[14];
+            if (last_e1_rows > e1_rows_cap) {
+                e1_rows_cap = (int)(last_e1_rows * 1.45) + 4096;
+                d_e1.alloc((size_t)e1_rows_cap * 32);
+                if constexpr (!kWsE4) d_v1.alloc((size_t)e1_rows_cap * 32);
+                retry = true;
+            }
+            if (share_l1_a3) last_e2_rows = last_e1_rows;
+            if (retry) { bind_ctx(); graph_dirty = true; continue; }
+            break;
         }
-        bind_ctx();
     };
 
     // -------------------------------------------------------------------------
@@ -1272,8 +1553,9 @@ void run_ws_md_bench(
         }
     }
     const double rms_df_mev = 1000.0 * std::sqrt(ss_df / (3.0 * N));
-    std::printf("ws_md init: N=%d bins=%dx%dx%d (n_st=%d lanes=%d ortho=%d) r_out=%.2f r_l2=%.2f r_l1=%.2f (gr=%d sh12=%d l1src=%d) | step0 parity: rms %.4f meV/A max %.3e eV/A\n",
-                N, nx, ny, nz, n_st, lanes_outer, is_ortho ? 1 : 0, r_outer, r_l2_list, r_l1_list, use_graph, share_l1_a3 ? 1 : 0, l1_src_kind, rms_df_mev, max_df);
+    const bool use_gpu_reb = (gpu_reb_env != 0) && !need_slot4_l0;
+    std::printf("ws_md init: N=%d bins=%dx%dx%d (n_st=%d lanes=%d ortho=%d) r_out=%.2f r_l2=%.2f r_l1=%.2f (gr=%d greb=%d sh12=%d l1src=%d) | step0 parity: rms %.4f meV/A max %.3e eV/A\n",
+                N, nx, ny, nz, n_st, lanes_outer, is_ortho ? 1 : 0, r_outer, r_l2_list, r_l1_list, use_graph, use_gpu_reb ? 1 : 0, share_l1_a3 ? 1 : 0, l1_src_kind, rms_df_mev, max_df);
 
     const double e1_live_pa = (double)last_e1_rows * 32.0 / N;
     const double e2_live_pa = need_csr2 ? ((double)last_il2 / N) : (need_b2v ? ((double)last_e2_rows * 32.0 / N) : ((double)last_il0 / N));
@@ -1303,7 +1585,7 @@ void run_ws_md_bench(
     std::vector<double> t_oreb, t_l2reb, t_l1reb;
     for (int k = 0; k < 5; ++k) {
         CK(cudaEventRecord(ev0, st));
-        do_outer_rebuild();
+        emit_outer_gpu();
         CK(cudaEventRecord(ev1, st));
         CK(cudaEventSynchronize(ev1));
         float ms = 0.0f; CK(cudaEventElapsedTime(&ms, ev0, ev1));
@@ -1312,7 +1594,7 @@ void run_ws_md_bench(
     if (check_l2) {
         for (int k = 0; k < 5; ++k) {
             CK(cudaEventRecord(ev0, st));
-            do_inner_l2_rebuild();
+            emit_inner_l2_gpu();
             CK(cudaEventRecord(ev1, st));
             CK(cudaEventSynchronize(ev1));
             float ms = 0.0f; CK(cudaEventElapsedTime(&ms, ev0, ev1));
@@ -1322,7 +1604,7 @@ void run_ws_md_bench(
     if (check_l1) {
         for (int k = 0; k < 5; ++k) {
             CK(cudaEventRecord(ev0, st));
-            do_inner_l1_rebuild();
+            emit_inner_l1_gpu();
             CK(cudaEventRecord(ev1, st));
             CK(cudaEventSynchronize(ev1));
             float ms = 0.0f; CK(cudaEventElapsedTime(&ms, ev0, ev1));
@@ -1346,8 +1628,9 @@ void run_ws_md_bench(
         d_flags.zero(3, st);
         CK(cudaEventRecord(ev0, st));
         k_md_verlet_step<<<(Np + 255) / 256, 256, 0, st>>>(
-            Np, 0.0, thresh_out2, thresh_l2_2, thresh_l1_2, check_l2, check_l1,
-            ctx.perm, ctx.zs, ctx.Fs, d_invm.p, d_pos64.p, d_vel64.p, d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_flags.p);
+            Np, S, 0.0, thresh_out2, thresh_l2_2, thresh_l1_2, check_l2, check_l1,
+            mass_sp, ctx.Fs, d_px.p, d_py.p, d_pz.p, d_vx.p, d_vy.p, d_vz.p,
+            d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_flags.p);
         CK(cudaEventRecord(ev1, st));
         CK(cudaEventSynchronize(ev1));
         float ms = 0.0f; CK(cudaEventElapsedTime(&ms, ev0, ev1));
@@ -1360,7 +1643,6 @@ void run_ws_md_bench(
     // Exact FP64 Total Energy Check (runs only twice: start & end of NVE segment)
     // -------------------------------------------------------------------------
     auto eval_etot = [&](double& epot, double& ekin, double& temp) {
-        // Re-evaluate Eml & et per-atom with fuse_eg=false (zero hot-loop impact!), reduce in FP64
         const bool saved_feg = ctx.fuse_eg;
         ctx.fuse_eg = false;
         refresh_vecs();
@@ -1371,18 +1653,18 @@ void run_ws_md_bench(
                                          ctx.sws, ctx.Eml, ctx.ezs, ctx.e0z, ctx.et, d_epot64.p);
         ctx.fuse_eg = saved_feg;
 
-        k_md_half_kick<<<(Np + 255) / 256, 256, 0, st>>>(Np, +0.5 * dt, ctx.perm, ctx.Fs, d_invm.p, d_vel64.p);
+        k_md_half_kick<<<(Np + 255) / 256, 256, 0, st>>>(Np, S, +0.5 * dt, mass_sp, ctx.perm, ctx.zs, ctx.Fs, d_vx.p, d_vy.p, d_vz.p);
         d_ekin.zero(1, st);
-        k_md_ekin<<<128, 256, 0, st>>>(Np, ctx.perm, d_mass.p, d_vel64.p, d_ekin.p);
+        k_md_ekin<<<128, 256, 0, st>>>(Np, S, mass_sp, ctx.perm, ctx.zs, d_vx.p, d_vy.p, d_vz.p, d_ekin.p);
         CK(cudaMemcpyAsync(&epot, d_epot64.p, sizeof(double), cudaMemcpyDeviceToHost, st));
         CK(cudaMemcpyAsync(&ekin, d_ekin.p, sizeof(double), cudaMemcpyDeviceToHost, st));
         CK(cudaStreamSynchronize(st));
         temp = 2.0 * ekin / (3.0 * N * kMdKb);
-        k_md_half_kick<<<(Np + 255) / 256, 256, 0, st>>>(Np, -0.5 * dt, ctx.perm, ctx.Fs, d_invm.p, d_vel64.p);
+        k_md_half_kick<<<(Np + 255) / 256, 256, 0, st>>>(Np, S, -0.5 * dt, mass_sp, ctx.perm, ctx.zs, ctx.Fs, d_vx.p, d_vy.p, d_vz.p);
     };
 
     // -------------------------------------------------------------------------
-    // CUDA 13.0 Device-Side Conditional While-Graph Builder (zero host sync!)
+    // V20-MD3: 100% GPU-Resident Conditional CUDA Graph Builder (zero host sync!)
     // -------------------------------------------------------------------------
 #if CUDART_VERSION >= 12040
     cudaGraph_t md_graph = nullptr;
@@ -1391,41 +1673,27 @@ void run_ws_md_bench(
         if (md_exec)  { cudaGraphExecDestroy(md_exec); md_exec = nullptr; }
         if (md_graph) { cudaGraphDestroy(md_graph);    md_graph = nullptr; }
     };
-    auto build_md_graph = [&]() {
-        destroy_md_graph();
-        CK(cudaGraphCreate(&md_graph, 0));
-        cudaGraphConditionalHandle h_while = 0, h_force = 0;
-        CK(cudaGraphConditionalHandleCreate(&h_while, md_graph, 1u, cudaGraphCondAssignDefault));
-        CK(cudaGraphConditionalHandleCreate(&h_force, md_graph, 0u, cudaGraphCondAssignDefault));
-
-        cudaGraphNodeParams while_p{};
-        while_p.type = cudaGraphNodeTypeConditional;
-        while_p.conditional.handle = h_while;
-        while_p.conditional.type   = cudaGraphCondTypeWhile;
-        while_p.conditional.size   = 1;
-        cudaGraphNode_t while_node = nullptr;
+    auto add_cond_node = [](cudaGraph_t parent, const std::vector<cudaGraphNode_t>& deps,
+                            cudaGraphConditionalHandle h, cudaGraphConditionalNodeType type,
+                            cudaGraph_t& out_child) -> cudaGraphNode_t {
+        cudaGraphNodeParams p{};
+        p.type = cudaGraphNodeTypeConditional;
+        p.conditional.handle = h;
+        p.conditional.type   = type;
+        p.conditional.size   = 1;
+        cudaGraphNode_t nd = nullptr;
 #if CUDART_VERSION >= 13000
-        CK(cudaGraphAddNode(&while_node, md_graph, nullptr, nullptr, 0, &while_p));
+        CK(cudaGraphAddNode(&nd, parent, deps.empty() ? nullptr : deps.data(), nullptr, deps.size(), &p));
 #else
-        CK(cudaGraphAddNode(&while_node, md_graph, nullptr, 0, &while_p));
+        CK(cudaGraphAddNode(&nd, parent, deps.empty() ? nullptr : deps.data(), deps.size(), &p));
 #endif
-        cudaGraph_t body_g = while_p.conditional.phGraph_out[0];
-
-        // Capture Verlet + CondCheck into body_g
-        CK(cudaStreamBeginCaptureToGraph(st, body_g, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal));
-        k_md_verlet_step<<<(Np + 255) / 256, 256, 0, st>>>(
-            Np, dt, thresh_out2, thresh_l2_2, thresh_l1_2, check_l2, check_l1,
-            ctx.perm, ctx.zs, ctx.Fs, d_invm.p, d_pos64.p, d_vel64.p, d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_flags.p);
-        k_md_check_cond<<<1, 1, 0, st>>>(d_flags.p, h_force, h_while);
-        cudaGraph_t cap_out = nullptr;
-        CK(cudaStreamEndCapture(st, &cap_out));
-
-        // Find leaf node(s) of body_g so IF node runs strictly after k_md_check_cond
-        size_t nnodes = 0;
-        CK(cudaGraphGetNodes(body_g, nullptr, &nnodes));
-        std::vector<cudaGraphNode_t> nodes(nnodes);
-        CK(cudaGraphGetNodes(body_g, nodes.data(), &nnodes));
-        std::vector<cudaGraphNode_t> leaves;
+        out_child = p.conditional.phGraph_out[0];
+        return nd;
+    };
+    auto get_leaves = [](cudaGraph_t g) -> std::vector<cudaGraphNode_t> {
+        size_t nn = 0; CK(cudaGraphGetNodes(g, nullptr, &nn));
+        std::vector<cudaGraphNode_t> nodes(nn), leaves;
+        CK(cudaGraphGetNodes(g, nodes.data(), &nn));
         for (auto nd : nodes) {
             size_t nout = 0;
 #if CUDART_VERSION >= 13000
@@ -1435,20 +1703,81 @@ void run_ws_md_bench(
 #endif
             if (nout == 0) leaves.push_back(nd);
         }
+        return leaves;
+    };
+    auto build_md_graph = [&]() {
+        destroy_md_graph();
+        CK(cudaGraphCreate(&md_graph, 0));
+        cudaGraphConditionalHandle h_while = 0, h_force = 0, h_outer = 0, h_l2 = 0, h_l1 = 0;
+        CK(cudaGraphConditionalHandleCreate(&h_while, md_graph, 1u, cudaGraphCondAssignDefault));
+        CK(cudaGraphConditionalHandleCreate(&h_force, md_graph, 0u, cudaGraphCondAssignDefault));
+        if (use_gpu_reb) CK(cudaGraphConditionalHandleCreate(&h_outer, md_graph, 0u, cudaGraphCondAssignDefault));
+        if (use_gpu_reb && check_l2) CK(cudaGraphConditionalHandleCreate(&h_l2, md_graph, 0u, cudaGraphCondAssignDefault));
+        if (use_gpu_reb && check_l1) CK(cudaGraphConditionalHandleCreate(&h_l1, md_graph, 0u, cudaGraphCondAssignDefault));
 
-        cudaGraphNodeParams if_p{};
-        if_p.type = cudaGraphNodeTypeConditional;
-        if_p.conditional.handle = h_force;
-        if_p.conditional.type   = cudaGraphCondTypeIf;
-        if_p.conditional.size   = 1;
-        cudaGraphNode_t if_node = nullptr;
-#if CUDART_VERSION >= 13000
-        CK(cudaGraphAddNode(&if_node, body_g, leaves.data(), nullptr, leaves.size(), &if_p));
-#else
-        CK(cudaGraphAddNode(&if_node, body_g, leaves.data(), leaves.size(), &if_p));
-#endif
-        cudaGraph_t force_g = if_p.conditional.phGraph_out[0];
+        cudaGraph_t body_g = nullptr;
+        add_cond_node(md_graph, {}, h_while, cudaGraphCondTypeWhile, body_g);
 
+        // Stage 1: Verlet step + pre-rebuild dispatch
+        cudaGraph_t cap_out = nullptr;
+        CK(cudaStreamBeginCaptureToGraph(st, body_g, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal));
+        k_md_verlet_step<<<(Np + 255) / 256, 256, 0, st>>>(
+            Np, S, dt, thresh_out2, thresh_l2_2, thresh_l1_2, check_l2, check_l1,
+            mass_sp, ctx.Fs, d_px.p, d_py.p, d_pz.p, d_vx.p, d_vy.p, d_vz.p,
+            d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_flags.p);
+        k_md_cond_pre<<<1, 1, 0, st>>>(check_l2, check_l1, use_gpu_reb, use_gpu_reb && check_l2, use_gpu_reb && check_l1,
+                                       d_flags.p, h_outer, h_l2, h_l1);
+        CK(cudaStreamEndCapture(st, &cap_out));
+
+        auto pre_leaves = get_leaves(body_g);
+        std::vector<cudaGraphNode_t> reb_nodes;
+
+        // Stage 2: In-graph conditional GPU rebuilds (at most one executes per step!)
+        if (use_gpu_reb) {
+            cudaGraph_t g_out = nullptr;
+            reb_nodes.push_back(add_cond_node(body_g, pre_leaves, h_outer, cudaGraphCondTypeIf, g_out));
+            CK(cudaStreamBeginCaptureToGraph(st, g_out, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal));
+            emit_outer_gpu();
+            k_md_check_ovf<<<1, 1, 0, st>>>(1, outer_stride, tmp1_stride, tmp2_stride, tmp3_stride,
+                                            e1_rows_cap, get_s2_cap(), get_s3_cap(),
+                                            d_ovf.p, d_woff1.p + nw * nr1, tot2_p, tot3_p, d_flags.p);
+            CK(cudaStreamEndCapture(st, &cap_out));
+        }
+        if (use_gpu_reb && check_l2) {
+            cudaGraph_t g_l2 = nullptr;
+            reb_nodes.push_back(add_cond_node(body_g, pre_leaves, h_l2, cudaGraphCondTypeIf, g_l2));
+            CK(cudaStreamBeginCaptureToGraph(st, g_l2, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal));
+            emit_inner_l2_gpu();
+            k_md_check_ovf<<<1, 1, 0, st>>>(2, outer_stride, tmp1_stride, tmp2_stride, tmp3_stride,
+                                            e1_rows_cap, get_s2_cap(), get_s3_cap(),
+                                            d_ovf.p, d_woff1.p + nw * nr1, tot2_p, tot3_p, d_flags.p);
+            CK(cudaStreamEndCapture(st, &cap_out));
+        }
+        if (use_gpu_reb && check_l1) {
+            cudaGraph_t g_l1 = nullptr;
+            reb_nodes.push_back(add_cond_node(body_g, pre_leaves, h_l1, cudaGraphCondTypeIf, g_l1));
+            CK(cudaStreamBeginCaptureToGraph(st, g_l1, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal));
+            emit_inner_l1_gpu();
+            k_md_check_ovf<<<1, 1, 0, st>>>(3, outer_stride, tmp1_stride, tmp2_stride, tmp3_stride,
+                                            e1_rows_cap, 0, 0,
+                                            d_ovf.p, d_woff1.p + nw * nr1, nullptr, nullptr, d_flags.p);
+            CK(cudaStreamEndCapture(st, &cap_out));
+        }
+
+        // Stage 3: Post-rebuild gate (checks overflow & advances step_cnt / h_force / h_while)
+        const auto& post_deps = reb_nodes.empty() ? pre_leaves : reb_nodes;
+        cudaGraphNode_t post_nd = nullptr;
+        void* post_args[3] = { (void*)&d_flags.p, (void*)&h_force, (void*)&h_while };
+        cudaKernelNodeParams kp{};
+        kp.func = (void*)k_md_cond_post;
+        kp.gridDim = dim3(1, 1, 1);
+        kp.blockDim = dim3(1, 1, 1);
+        kp.kernelParams = post_args;
+        CK(cudaGraphAddKernelNode(&post_nd, body_g, post_deps.data(), post_deps.size(), &kp));
+
+        // Stage 4: Force evaluation inside the same GPU graph!
+        cudaGraph_t force_g = nullptr;
+        add_cond_node(body_g, {post_nd}, h_force, cudaGraphCondTypeIf, force_g);
         CK(cudaStreamBeginCaptureToGraph(st, force_g, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal));
         refresh_vecs();
         run_k(false);
@@ -1462,31 +1791,35 @@ void run_ws_md_bench(
     };
 #endif
 
-    // Helper: execute `n_run` NVE steps (either via conditional CUDA Graph or standard stream loop)
+    // Helper: execute `n_run` NVE steps (100% GPU-resident conditional graph or stream fallback)
     auto run_nve_steps = [&](int n_run, int& cnt_outer, int& cnt_l2, int& cnt_l1) {
         if (n_run <= 0) return;
 #if CUDART_VERSION >= 12040
         if (use_graph) {
-            h_flags[0] = 0; h_flags[1] = 0; h_flags[2] = 0; h_flags[3] = 0; h_flags[4] = n_run;
-            CK(cudaMemcpyAsync(d_flags.p, h_flags, 5 * sizeof(int), cudaMemcpyHostToDevice, st));
+            for (int k = 0; k < 10; ++k) h_flags[k] = 0;
+            h_flags[4] = n_run;
+            CK(cudaMemcpyAsync(d_flags.p, h_flags, 10 * sizeof(int), cudaMemcpyHostToDevice, st));
             if (graph_dirty) build_md_graph();
             while (true) {
                 CK(cudaGraphLaunch(md_exec, st));
-                CK(cudaMemcpyAsync(h_flags, d_flags.p, 4 * sizeof(int), cudaMemcpyDeviceToHost, st));
+                CK(cudaMemcpyAsync(h_flags, d_flags.p, 10 * sizeof(int), cudaMemcpyDeviceToHost, st));
                 CK(cudaStreamSynchronize(st));
-                const bool trig = (h_flags[0] || h_flags[1] || h_flags[2]);
-                if (trig) {
-                    if (h_flags[0]) {
+                if (h_flags[5] != 0) {
+                    // Rare capacity overflow (or host-fallback rebuild): grow buffers on host & finish this step
+                    const int kind = h_flags[9];
+                    if (kind == 1 || h_flags[0]) {
                         do_outer_rebuild();
                         ++cnt_outer;
-                    } else if (check_l2 && h_flags[1]) {
+                    } else if (kind == 2 || (check_l2 && h_flags[1])) {
                         do_inner_l2_rebuild();
                         ++cnt_l2;
-                    } else if (check_l1 && h_flags[2]) {
+                    } else if (kind == 3 || (check_l1 && h_flags[2])) {
                         do_inner_l1_rebuild();
                         ++cnt_l1;
                     }
-                    d_flags.zero(3, st);  // preserve flags[3]=step_cnt and flags[4]=target_steps!
+                    h_flags[0] = 0; h_flags[1] = 0; h_flags[2] = 0; h_flags[5] = 0;
+                    h_flags[3] += 1;  // complete this step
+                    CK(cudaMemcpyAsync(d_flags.p, h_flags, 6 * sizeof(int), cudaMemcpyHostToDevice, st));
                     refresh_vecs();
                     run_k(false);
                     run_zbl_red();
@@ -1494,14 +1827,18 @@ void run_ws_md_bench(
                 }
                 if (h_flags[3] >= n_run) break;
             }
+            cnt_outer += h_flags[6];
+            cnt_l2    += h_flags[7];
+            cnt_l1    += h_flags[8];
             return;
         }
 #endif
         d_flags.zero(3, st);
         for (int s = 0; s < n_run; ++s) {
             k_md_verlet_step<<<(Np + 255) / 256, 256, 0, st>>>(
-                Np, dt, thresh_out2, thresh_l2_2, thresh_l1_2, check_l2, check_l1,
-                ctx.perm, ctx.zs, ctx.Fs, d_invm.p, d_pos64.p, d_vel64.p, d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_flags.p);
+                Np, S, dt, thresh_out2, thresh_l2_2, thresh_l1_2, check_l2, check_l1,
+                mass_sp, ctx.Fs, d_px.p, d_py.p, d_pz.p, d_vx.p, d_vy.p, d_vz.p,
+                d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_flags.p);
             CK(cudaMemcpyAsync(h_flags, d_flags.p, 3 * sizeof(int), cudaMemcpyDeviceToHost, st));
             CK(cudaStreamSynchronize(st));
             if (h_flags[0]) {
@@ -1524,7 +1861,7 @@ void run_ws_md_bench(
     };
 
     // Start leapfrog: pull v(0) back to v(-dt/2)
-    k_md_half_kick<<<(Np + 255) / 256, 256, 0, st>>>(Np, -0.5 * dt, ctx.perm, ctx.Fs, d_invm.p, d_vel64.p);
+    k_md_half_kick<<<(Np + 255) / 256, 256, 0, st>>>(Np, S, -0.5 * dt, mass_sp, ctx.perm, ctx.zs, ctx.Fs, d_vx.p, d_vy.p, d_vz.p);
 
     int warm_o = 0, warm_l2 = 0, warm_l1 = 0;
     run_nve_steps(nwarm, warm_o, warm_l2, warm_l1);
