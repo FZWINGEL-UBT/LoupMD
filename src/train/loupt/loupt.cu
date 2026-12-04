@@ -35,7 +35,7 @@
 #include "loupt_host.hpp"
 #include "loupt_kernels.cuh"
 #include "loupt_fused.cuh"
-#ifndef LOUPT_F64
+#if !defined(LOUPT_F64) && !defined(LOUPT_NO_TC)
 #include "loupt_ws.cuh"
 #endif
 #if LOUPT_MAXL > 3 && !defined(LOUPT_NO_TC) && !defined(LOUPT_F64)
@@ -125,6 +125,7 @@ struct Opts {
     int l0dir = 0;  // --l0-dir 1: + directional sender columns tau_e = p_j . u_e (A1, 3 Dec 2026)
     int l0quad = 0; // --l0-quad 1: + quadrupole sender columns q_e = Q_j : s_2(u_e) (A1, 4 Dec 2026)
     int l0vec = 0;  // --l0-vec Cv0: A1 Form (b) vector sender columns T[lm, c, a, n] recoupled via CG into A[0..min(L,2)]
+    int l0mlp = 0, l0mlpc = 1;  // --l0-mlp H0 --l0-mlp-c C0nl: nonlinear per-atom L0 SiLU MLP (0 off; --l0-c -1: MLP-only L0)
     int l0cs = 0;  // --l0-cs 1: --l0-c also mixes the sender-species one-hot columns (no per-species blocks: C1 sees c0 nb columns)
     double r0 = 3.1, r0_short = 0.0;  // --l0-c c0: compressed columns; --r0-short: optional second short-range L0 bank (Idea 4)
     int basis_r2 = 0;  // --basis-r2 1: E1 solid harmonics Y_lm(vec/rc) + s=(r/rc)^2 radial (zero rsqrtf in L1/B2-V/B2-S)
@@ -781,6 +782,7 @@ struct Model {
 #else
 #define LOUPT_L_NEG1 {-1, -1, -1, -1}
 #endif
+    int iW01 = -1, ib01 = -1, iW02 = -1, iC1nl[kNL] = LOUPT_L_NEG1;  // --l0-mlp
     int iC2[kNL] = LOUPT_L_NEG1, iU2[kNL] = LOUPT_L_NEG1, iV2[kNL] = LOUPT_L_NEG1;  // B2-E
     int iWvs = -1, iWvr = -1, iWvd = -1, iWvt = -1, iWvl = -1, iWvg = -1;                 // B2-V
     int iWv1 = -1, iWvc = -1, iWvq = -1;                                                  // B2-VT
@@ -837,6 +839,7 @@ struct Model {
     Buf<T> pdir, pdird, pbar;  // --l0-dir / --l0-vec: p_j [Fpv][3], its tangent, d L / d p_j
     Buf<T> qdir, qdird, qbar;  // --l0-quad: Q_j [Fqd][5], its tangent, d L / d Q_j
     Buf<T> bGv, Gvd_l0, Gvc, Gvdc, dGv, Gvcb, Gvcb2, Gvx[3], Gvxb[3];  // --l0-vec (Form b)
+    Buf<T> Z0nl, H0nl, cnl, cnlb, Gnl, dGnl2, Gnlx[kNL], Gnlxb[kNL];   // --l0-mlp
     Buf<T> Gc, Gdc, dGf, dGc2;  // --l0-c: compressed G and Gd, the full adjoint, both halves' compressed adjoint
     Buf<T> Gr, Gdr, dGr, dGr2;  // --rad-rank: projected G and Gd, the primal adjoint, both halves' adjoint
     int iWr = -1;
@@ -957,8 +960,9 @@ struct Model {
         D.K3 = D.n3 ? o.K3 : 0;
         D.H = o.H; D.Din = o.C + o.L * o.K2 + (D.n3 == 4 ? 3 : D.n3 >= 2 ? 2 : D.n3) * D.K3;
         D.var = o.var; D.Cm = o.Cm; D.Cv = o.Cv; D.nb2 = o.nb2; D.H2 = o.H2; D.C2 = o.C2; D.K2e = o.K2e;
-        D.nb0 = o.l0; D.l0dip = o.l0 ? (o.l0dip ? 1 : 0) : 0; D.l0r2 = (o.l0 && o.r0_short > 0.0) ? 1 : 0;
-        D.Fq = o.l0 ? (D.l0r2 ? 2 : 1) * S * o.l0 + (D.l0dip ? S * (S + 1) / 2 : 0) : 0;
+        D.nb0 = o.l0; D.l0dip = o.l0 ? o.l0dip : 0; D.l0r2 = (o.l0 && o.r0_short > 0.0) ? 1 : 0;
+        if (D.l0dip < 0 || D.l0dip > 2) die("--l0-dip takes 0, 1 (dipole) or 2 (dipole + quadrupole invariants)");
+        D.Fq = o.l0 ? (D.l0r2 ? 2 : 1) * S * o.l0 + (D.l0dip >= 1 ? S * (S + 1) / 2 : 0) + (D.l0dip >= 2 ? S * (S + 1) / 2 : 0) : 0;
         if (o.l0dir && !o.l0) die("--l0-dir needs --l0");
         if (o.l0dir < 0 || o.l0dir > 1) die("--l0-dir takes 0 or 1 (dipole columns)");
         if (o.l0quad && !o.l0) die("--l0-quad needs --l0");
@@ -966,22 +970,30 @@ struct Model {
         if (o.l0vec && !o.l0) die("--l0-vec needs --l0");
         if (o.l0vec < 0 || o.l0vec > 4) die("--l0-vec takes 0 .. 4");
         if (o.l0vec && o.rr > 0) die("--l0-vec: drop --rad-rank");
+        if (o.l0mlp && !o.l0) die("--l0-mlp needs --l0");
+        if (o.l0mlp < 0 || o.l0mlp > 64) die("--l0-mlp takes 0 .. 64");
+        if (o.l0mlp && (o.l0mlpc < 1 || o.l0mlpc > 4)) die("--l0-mlp-c takes 1 .. 4");
+        if (o.l0mlp && o.rr > 0) die("--l0-mlp: drop --rad-rank");
+        D.l0mlp = o.l0mlp; D.l0mlpc = o.l0mlp ? o.l0mlpc : 0;
+        D.l0only_mlp = (o.l0c == -1 && o.l0mlp > 0) ? 1 : 0;
+        if (o.l0c == -1 && !o.l0mlp) die("--l0-c -1 needs --l0-mlp > 0");
+        if (D.l0only_mlp && (o.l0dir || o.l0quad || o.l0cs)) die("--l0-c -1 (MLP-only L0) requires --l0-dir 0 --l0-quad 0 --l0-cs 0");
         D.Fd = o.l0dir ? S * o.l0 : 0;
         D.Fqd = o.l0quad ? S * o.l0 : 0;
         D.Fpv = (o.l0dir || o.l0vec > 0) ? S * o.l0 : 0;
         D.l0vec = o.l0vec;
-        D.F = S + D.Fq + D.Fd + D.Fqd;
-        if (o.l0c && !o.l0) die("--l0-c needs --l0");
-        if (o.l0cs && !o.l0c) die("--l0-cs needs --l0-c");
-        if (o.l0c < 0 || (o.l0 && o.l0c >= (o.l0cs ? D.F : D.Fq + D.Fd + D.Fqd))) die("--l0-c takes 1 .. (compressed input columns - 1)");
-        D.c0 = o.l0 ? o.l0c : 0;
+        D.F = D.l0only_mlp ? S : (S + D.Fq + D.Fd + D.Fqd);
+        if (o.l0c > 0 && !o.l0) die("--l0-c needs --l0");
+        if (o.l0cs && o.l0c <= 0) die("--l0-cs needs --l0-c > 0");
+        if (o.l0c < -1 || (o.l0 && o.l0c > 0 && o.l0c >= (o.l0cs ? D.F : D.Fq + D.Fd + D.Fqd))) die("--l0-c takes 1 .. (compressed input columns - 1), or -1 with --l0-mlp");
+        D.c0 = (o.l0 && o.l0c > 0) ? o.l0c : 0;
         D.Sp = (D.c0 && o.l0cs) ? 0 : S;  // columns passed through uncompressed (the species one-hot unless --l0-cs)
         D.Fw = D.F - D.Sp;                 // columns Wl0 mixes (Fq, or S + Fq with --l0-cs)
         D.Fc = D.c0 ? D.Sp + D.c0 : D.F;
         if (D.c0) std::printf("layer 0 compressed (--l0-c%s): %d columns -> %d learned columns; C1 sees %d columns a species block\n",
                               o.l0cs ? ", species too" : "", D.Fw, D.c0, D.Fc * o.nb);
-        if (o.l0) std::printf("layer 0 (MicroHop-L): nb0 %d r0 %.3f dipoles %d -> %d sender columns (%d species + %d features + %d dir + %d quad; vec %d)\n",
-                              o.l0, o.r0, D.l0dip, D.F, S, D.Fq, D.Fd, D.Fqd, D.l0vec);
+        if (o.l0) std::printf("layer 0 (MicroHop-L): nb0 %d r0 %.3f dip %d -> %d sender columns (%d sp + %d feat + %d dir + %d quad; vec %d; mlp %d->%d%s)\n",
+                              o.l0, o.r0, D.l0dip, D.F, S, D.Fq, D.Fd, D.Fqd, D.l0vec, D.l0mlp, D.l0mlpc, D.l0only_mlp ? " ONLY" : "");
         D.D2f = (o.var == 1) ? o.Cm
               : (o.var == 2 ? o.C2 + o.L * o.K2e
               : (o.var == 3 ? o.Cm + 6 * o.Cv
@@ -1132,6 +1144,13 @@ struct Model {
             for (int l = 0; l <= lv_max; ++l)
                 iC1v[l] = add("C1v_" + std::to_string(l), S * l0v_fv(o.L, D.l0vec, l) * o.nb, o.C, 1);
         }
+        if (D.l0mlp > 0) {
+            iW01 = add("W01", S * D.l0mlp, D.Fq, 1);
+            ib01 = add("b01", S, D.l0mlp, 0);
+            iW02 = add("W02", S * D.l0mlpc, D.l0mlp, 1);
+            for (int l = 0; l <= o.L; ++l)
+                iC1nl[l] = add("C1nl_" + std::to_string(l), S * D.l0mlpc * o.nb, o.C, 1);
+        }
         if (o.rr > 0) {
             if (o.rr >= o.nb) die("--rad-rank must be below --nb");
             if (o.var == 2) die("--rad-rank is not implemented for --layer2 E");
@@ -1261,6 +1280,11 @@ struct Model {
             const int lv_max = std::min(o.L, 2);
             for (int l = 0; l <= lv_max; ++l) fill(iC1v[l], 0.5 / std::sqrt((double)o.nb));
         }
+        if (D.l0mlp > 0) {
+            fill(iW01, 1.0 / std::sqrt((double)D.Fq));
+            fill(iW02, 1.0 / std::sqrt((double)D.l0mlp));
+            for (int l = 0; l <= o.L; ++l) fill(iC1nl[l], 0.5 / std::sqrt((double)o.nb));
+        }
         if (o.var >= 1) {
             fill(iWx, 1.0 / std::sqrt((double)o.H));
             if (o.var == 1 || o.var == 3) fill(iW2, 1.0 / std::sqrt((double)D2.nb));
@@ -1381,6 +1405,17 @@ struct Model {
                 const size_t r2 = dup * (size_t)R(l, N);
                 const int sv = S * l0v_fv(o.L, D.l0vec, l) * o.nb;
                 Gvx[l].alloc(r2 * sv); Gvxb[l].alloc(r2 * sv);
+            }
+        }
+        if (D.l0mlp > 0) {
+            const size_t gnlsz = (size_t)N * D.nlm * D.l0mlpc * o.nb;
+            Z0nl.alloc(n2 * D.l0mlp); H0nl.alloc(n2 * D.l0mlp);
+            cnl.alloc(n2 * D.l0mlpc); cnlb.alloc(n2 * D.l0mlpc);
+            Gnl.alloc(dup * gnlsz); dGnl2.alloc(dup * gnlsz);
+            const int snl = S * D.l0mlpc * o.nb;
+            for (int l = 0; l <= o.L; ++l) {
+                const size_t r2 = dup * (size_t)R(l, N);
+                Gnlx[l].alloc(r2 * snl); Gnlxb[l].alloc(r2 * snl);
             }
         }
         X.alloc(n2 * D.Din); Xn.alloc(n2 * D.Din); Xb.alloc(n2 * D.Din); Xnb.alloc(n2 * D.Din);
@@ -1525,12 +1560,18 @@ struct Model {
                                                        mode ? dF.p : nullptr, mode ? eps.p : nullptr, mode ? bafr.p : nullptr,
                                                        feat.p, mode ? featd.p : nullptr, pdir.p, mode ? pdird.p : nullptr, (T)o.r0_short,
                                                        qdir.p, mode ? qdird.p : nullptr);
-            if (mode)
-                run_edge_Gf<T, 1>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, dF.p, eps.p, bafr.p, feat.p, featd.p, out, st,
-                                  pdir.p, pdird.p, qdir.p, qdird.p);
-            else
-                run_edge_Gf<T, 0>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, nullptr, nullptr, nullptr, feat.p, nullptr,
-                                  out, st, pdir.p, nullptr, qdir.p, nullptr);
+            if (D.F > S) {
+                if (mode)
+                    run_edge_Gf<T, 1>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, dF.p, eps.p, bafr.p, feat.p, featd.p, out, st,
+                                      pdir.p, pdird.p, qdir.p, qdird.p);
+                else
+                    run_edge_Gf<T, 0>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, nullptr, nullptr, nullptr, feat.p, nullptr,
+                                      out, st, pdir.p, nullptr, qdir.p, nullptr);
+            } else if (mode) {
+                run_edge_G<T, 1>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, dF.p, eps.p, bafr.p, out, st);
+            } else {
+                run_edge_G<T, 0>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, nullptr, nullptr, nullptr, out, st);
+            }
             if (D.l0vec > 0) {
                 T* gv = outv ? outv : (mode ? Gvd_l0.p : bGv.p);
                 if (mode)
@@ -1618,6 +1659,24 @@ struct Model {
                 const int r = R(l, N), sv = S * l0v_fv(o.L, D.l0vec, l) * o.nb;
                 const size_t ofs = tangent ? (size_t)r : 0;
                 gemm<T>(cb, false, false, r, o.C, sv, (T)1, Gvx[l].p + ofs * sv, sv, par(iC1v[l]), o.C, (T)1, A[l].p + ofs * o.C, o.C);
+            }
+        }
+        if (D.l0mlp > 0) {
+            const size_t gnlsz = (size_t)N * D.nlm * D.l0mlpc * o.nb;
+            k_l0mlp_fwd<T><<<nblk(N, 128), 128, 0, st>>>(N, D.Fq, D.l0mlp, D.l0mlpc, bz.p, feat.p, tangent ? featd.p : nullptr,
+                                                         par(iW01), par(ib01), par(iW02), Z0nl.p, H0nl.p, cnl.p, tangent ? 1 : 0);
+            T* gnl_dst = Gnl.p + (tangent ? gnlsz : 0);
+            if (tangent)
+                k_edge_Gnl<T, 1><<<N, 128, 0, st>>>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bvec.p, dF.p, eps.p, bafr.p, cnl.p, gnl_dst);
+            else
+                k_edge_Gnl<T, 0><<<N, 128, 0, st>>>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bvec.p, nullptr, nullptr, nullptr, cnl.p, gnl_dst);
+            Dims Dnl = D; Dnl.Fc = D.l0mlpc;
+            const int snl = S * D.l0mlpc * o.nb;
+            for (int l = 0; l <= o.L; ++l) {
+                const int r = R(l, N);
+                const size_t ofs = tangent ? (size_t)r : 0;
+                k_build_gx<T><<<nblk((long)r * snl), 256, 0, st>>>(N, Dnl, l, bz.p, gnl_dst, Gnlx[l].p + ofs * snl);
+                gemm<T>(cb, false, false, r, o.C, snl, (T)1, Gnlx[l].p + ofs * snl, snl, par(iC1nl[l]), o.C, (T)1, A[l].p + ofs * o.C, o.C);
             }
         }
     }
@@ -1898,6 +1957,7 @@ struct Model {
         };
         rq(iC1[0], o.C, nullptr, 0);
         if (D.l0vec > 0) for (int l = 0; l <= std::min(o.L, 2); ++l) rq(iC1v[l], o.C, nullptr, 0);
+        if (D.l0mlp > 0) for (int l = 0; l <= o.L; ++l) rq(iC1nl[l], o.C, nullptr, 0);
         rq(iW1, D.Din, istd.p, 0);
         rq(iWx, o.H, nullptr, 0);
         rq(iWpol, o.H, nullptr, 0);
@@ -2063,15 +2123,33 @@ struct Model {
             k_l0v_cg_bwd<T><<<nblk((long)N * D.l0vec * o.nb), 256, 0, st>>>(N, D, bz.p, Gvxb[0].p, Gvxb[1].p, lv_max >= 2 ? Gvxb[2].p : nullptr, Gvcb.p);
             k_l0v_expand<T><<<nblk((long)N * nlm_v * D.Fpv * 3 * o.nb), 256, 0, st>>>((long)N * nlm_v, D.Fpv, D.l0vec, o.nb, par(iWl0v), Gvcb.p, dGv.p);
         }
+        if (D.l0mlp > 0) {
+            Dims Dnl = D; Dnl.Fc = D.l0mlpc;
+            const int snl = S * D.l0mlpc * o.nb;
+            for (int l = 0; l <= o.L; ++l) {
+                const int r = R(l, N);
+                gemm<T>(cb, false, true, r, snl, o.C, (T)1, Ab[l].p, o.C, par(iC1nl[l]), o.C, (T)0, Gnlxb[l].p, snl);
+                k_extract_dG<T><<<nblk((long)r * D.l0mlpc * o.nb), 256, 0, st>>>(N, Dnl, l, bz.p, Gnlxb[l].p, dGnl2.p);
+            }
+        }
         if (D.Fq) {
             fbar.zero((size_t)N * D.Fq, st);
             if (D.Fpv) pbar.zero((size_t)N * D.Fpv * 3, st);
             if (D.Fqd) qbar.zero((size_t)N * D.Fqd * 5, st);
-            k_edge_force1f<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bz.p, bvec.p,
-                                                            D.c0 ? dGf.p : dG.p, feat.p,
-                                                            g_e.p, fbar.p, pdir.p, pbar.p, qdir.p, qbar.p);
+            if (D.F > S)
+                k_edge_force1f<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bz.p, bvec.p,
+                                                                D.c0 ? dGf.p : dG.p, feat.p,
+                                                                g_e.p, fbar.p, pdir.p, pbar.p, qdir.p, qbar.p);
+            else
+                k_edge_force1<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bz.p, bvec.p, dG.p, g_e.p);
             if (D.l0vec > 0)
                 k_edge_force1v<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bvec.p, dGv.p, pdir.p, g_e.p, pbar.p);
+            if (D.l0mlp > 0) {
+                cnlb.zero((size_t)N * D.l0mlpc, st);
+                k_edge_force1nl<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bvec.p, dGnl2.p, cnl.p, g_e.p, cnlb.p);
+                k_l0mlp_bwd<T><<<nblk(N, 128), 128, 0, st>>>(N, D.Fq, D.l0mlp, D.l0mlpc, bz.p, feat.p, nullptr, Z0nl.p, H0nl.p,
+                                                             par(iW01), par(iW02), cnlb.p, fbar.p, nullptr, nullptr, nullptr, 0);
+            }
             k_l0_force<T><<<nblk(N, 128), 128, 0, st>>>(N, D, (T)o.r0, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, fbar.p, g_e.p, pbar.p,
                                                         (T)o.r0_short, qbar.p);
         } else {
@@ -2257,6 +2335,22 @@ struct Model {
                 N, D, bz.p, Gvxb[0].p + (size_t)R(0, N) * sv0, Gvxb[1].p + (size_t)R(1, N) * sv1,
                 lv_max >= 2 ? Gvxb[2].p + (size_t)R(2, N) * sv2 : nullptr, Gvcb2.p + gvcsz);
             k_l0v_wgrad<T><<<D.l0vec * D.Fpv, 256, 0, st>>>((long)N * nlm_v, D.Fpv, D.l0vec, o.nb, Gvcb2.p, bGv.p, Gvd_l0.p, grd(iWl0v));
+        }
+        if (D.l0mlp > 0) {
+            Dims Dnl = D; Dnl.Fc = D.l0mlpc;
+            const int snl = S * D.l0mlpc * o.nb;
+            const size_t gnlsz = (size_t)N * D.nlm * D.l0mlpc * o.nb;
+            for (int l = 0; l <= o.L; ++l) {
+                const int r = R(l, N);
+                gemm<T>(cb, true, false, snl, o.C, 2 * r, (T)1, Gnlx[l].p, snl, Ab[l].p, o.C, (T)1, grd(iC1nl[l]), o.C);
+                gemm<T>(cb, false, true, 2 * r, snl, o.C, (T)1, Ab[l].p, o.C, par(iC1nl[l]), o.C, (T)0, Gnlxb[l].p, snl);
+                k_extract_dG<T><<<nblk((long)r * D.l0mlpc * o.nb), 256, 0, st>>>(N, Dnl, l, bz.p, Gnlxb[l].p, dGnl2.p);
+                k_extract_dG<T><<<nblk((long)r * D.l0mlpc * o.nb), 256, 0, st>>>(N, Dnl, l, bz.p, Gnlxb[l].p + (size_t)r * snl, dGnl2.p + gnlsz);
+            }
+            cnlb.zero(2 * (size_t)N * D.l0mlpc, st);
+            k_edge_cnlb_dual<T><<<nblk(E, 128), 128, 0, st>>>(N, E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bvec.p, dF.p, eps.p, bafr.p, dGnl2.p, cnlb.p);
+            k_l0mlp_bwd<T><<<nblk(N, 128), 128, 0, st>>>(N, D.Fq, D.l0mlp, D.l0mlpc, bz.p, feat.p, featd.p, Z0nl.p, H0nl.p,
+                                                         par(iW01), par(iW02), cnlb.p, nullptr, grd(iW01), grd(ib01), grd(iW02), 1);
         }
         if (o.rr > 0) {  // --rad-rank: Wr from the projected adjoint (both halves) against the unprojected G and Gd
             const long rows = (long)N * D.nlm;
@@ -2608,7 +2702,7 @@ static std::vector<ShapeOpt> shape_opts(Opts& o) {
             {"ron2", "--ron2", 'd', &o.ron2}, {"rc_ang", "--rc-ang", 'd', &o.rc_ang}, {"ron_ang", "--ron-ang", 'd', &o.ron_ang},
             {"rc_ang_lmin", "--rc-ang-lmin", 'i', &o.ang_lmin}, {"warp", "--warp", 'd', &o.warp}, {"a0", "--a0", 'd', &o.a0},
             {"kappa", "--kappa", 'd', &o.kappa}, {"l0", "--l0", 'i', &o.l0}, {"l0_dip", "--l0-dip", 'i', &o.l0dip},
-            {"l0_c", "--l0-c", 'i', &o.l0c}, {"l0_dir", "--l0-dir", 'i', &o.l0dir}, {"l0_quad", "--l0-quad", 'i', &o.l0quad}, {"l0_vec", "--l0-vec", 'i', &o.l0vec}, {"l0_cs", "--l0-cs", 'i', &o.l0cs},
+            {"l0_c", "--l0-c", 'i', &o.l0c}, {"l0_dir", "--l0-dir", 'i', &o.l0dir}, {"l0_quad", "--l0-quad", 'i', &o.l0quad}, {"l0_vec", "--l0-vec", 'i', &o.l0vec}, {"l0_mlp", "--l0-mlp", 'i', &o.l0mlp}, {"l0_mlp_c", "--l0-mlp-c", 'i', &o.l0mlpc}, {"l0_cs", "--l0-cs", 'i', &o.l0cs},
             {"r0", "--r0", 'd', &o.r0}, {"r0_short", "--r0-short", 'd', &o.r0_short}, {"hub", "--hub", 's', &o.hub}, {"hub_mode", "--hub-mode", 'i', &o.hub_mode},
             {"nb", "--nb", 'i', &o.nb}, {"lmax", "--lmax", 'i', &o.L}, {"C", "--C", 'i', &o.C}, {"K2", "--K2", 'i', &o.K2},
             {"K3", "--K3", 'i', &o.K3}, {"H", "--H", 'i', &o.H}, {"softnorm", "--softnorm", 'i', &o.softnorm},
@@ -2701,6 +2795,8 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--l0-dir") o.l0dir = std::atoi(need(i));
         else if (a == "--l0-quad") o.l0quad = std::atoi(need(i));
         else if (a == "--l0-vec") o.l0vec = std::atoi(need(i));
+        else if (a == "--l0-mlp") o.l0mlp = std::atoi(need(i));
+        else if (a == "--l0-mlp-c") o.l0mlpc = std::atoi(need(i));
         else if (a == "--hub") o.hub = need(i);
         else if (a == "--hub-mode") o.hub_mode = std::atoi(need(i));
         else if (a == "--warp") o.warp = std::atof(need(i));
@@ -3731,7 +3827,7 @@ static int run_bench(const Opts& o) {
                 med(tt) * ns, med(tg) * ns, med(tf) * ns, med(tr) * ns, tt.size(), secs(t0), (double)(tot - fr) / 1e9);
     // fused force pass (one-layer students): checked against the unfused pass on the same weights, then timed
     double f_ns = -1, f_k = -1, f_ferr = -1, f_eerr = -1;
-#ifndef LOUPT_F64
+#if !defined(LOUPT_F64) && !defined(LOUPT_NO_TC)
     if (const char* ews = std::getenv("LOUPT_WS"); ews && std::atoi(ews) != 0) {
         const bool two_l = (o.var == 3), b2p = (o.var == 5);
         const bool l0dir = (o.l0dir != 0);
@@ -8697,6 +8793,7 @@ int main(int argc, char** argv) {
     if (!o.bench.empty() && o.l0dir && !wsb) die("--bench: the fused engines have no --l0-dir yet");
     if (!o.bench.empty() && o.l0quad) die("--bench: the fused engines have no --l0-quad yet");
     if (!o.bench.empty() && o.l0vec) die("--bench: the fused engines have no --l0-vec yet");
+    if (!o.bench.empty() && o.l0mlp) die("--bench: the fused engines have no --l0-mlp yet");
     if (!o.bench.empty() && o.l0 && !(v16b && o.l0c >= 1 && !o.l0dip))
         die("--bench: the fused engines have no layer 0 (--l0) yet (V16: --l0-c with --l0-dip 0)");
     if (!o.bench.empty() && !o.hub.empty()) die("--bench: the fused engines have no HubNet (--hub) yet");
