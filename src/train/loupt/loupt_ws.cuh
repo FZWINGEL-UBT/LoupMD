@@ -327,6 +327,7 @@ WS_DEV void ws_l2mat_adj(const float dM[9], float da[5]) {
 struct WsWeights {
     int S, Sp, C0, Fc, L, nb, nb0, nb2, C, K2, K3, H, Cm, Cv, H2, Din, D2f;
     bool two_l, b2p, b2r, l0cs, l0dir, l0quad, l0vec, tail_on, tail_same_r0, basis_r2;
+    uint8_t l0vec_n, l0s2_n;  // V19-B: packed in 2 existing padding bytes (0 bytes added to sizeof(WsWeights)!)
     float rc1, irc1, rc2, irc2, ron2, iwid2, s_on2, isw2, r0, ir0, warp, scale;
     float tail_rt2, tail_idu;
     int tail_ni;
@@ -3013,14 +3014,17 @@ __global__ void __launch_bounds__(128, (C == 8 && TWO_L && C0 == 0) ? 5 : ((C ==
             for (int c = 0; c < C; ++c) feat[c] = fmaf(g, sC0[row * C + c], feat[c]);
         }
         if (W.l0vec) {
-            const float4 gv0 = __ldg(W.Gvx + i);
-            const float gva[4] = {gv0.x, gv0.y, gv0.z, gv0.w};
-            const float* cv0 = W.C1v_0 + (size_t)zt * 4 * C;
+            const int n_ch = (int)W.l0vec_n + (int)W.l0s2_n;
+            for (int ch = 0; ch < n_ch; ++ch) {
+                const float4 gv0 = __ldg(W.Gvx + (size_t)ch * 4 * Np + i);
+                const float gva[4] = {gv0.x, gv0.y, gv0.z, gv0.w};
+                const float* cv0 = W.C1v_0 + ((size_t)ch * W.S + zt) * 4 * C;
 #pragma unroll
-            for (int n = 0; n < 4; ++n) {
-                const float g = gva[n];
+                for (int n = 0; n < 4; ++n) {
+                    const float g = gva[n];
 #pragma unroll
-                for (int c = 0; c < C; ++c) feat[c] = fmaf(g, __ldg(cv0 + n * C + c), feat[c]);
+                    for (int c = 0; c < C; ++c) feat[c] = fmaf(g, __ldg(cv0 + n * C + c), feat[c]);
+                }
             }
         }
     }
@@ -3070,23 +3074,28 @@ __global__ void __launch_bounds__(128, (C == 8 && TWO_L && C0 == 0) ? 5 : ((C ==
                 }
             }
             if (W.l0vec) {
-                const float4 gvm = __ldg(W.Gvx + (size_t)(1 + m) * Np + i);
-                const float gva[4] = {gvm.x, gvm.y, gvm.z, gvm.w};
-                const float* cv1 = W.C1vF_1 + (size_t)zt * 4 * (2 * K2);
-                const float* cvv = TWO_L ? (W.C1vV + (size_t)zt * 4 * 4) : nullptr;
+                const int n_ch = (int)W.l0vec_n + (int)W.l0s2_n;
+                for (int ch = 0; ch < n_ch; ++ch) {
+                    const float4 gvm = __ldg(W.Gvx + (size_t)(ch * 4 + 1 + m) * Np + i);
+                    const float gva[4] = {gvm.x, gvm.y, gvm.z, gvm.w};
+                    const float* cv1 = W.C1vF_1 + ((size_t)ch * W.S + zt) * 4 * (2 * K2);
+                    const float* cvv = (TWO_L && ch == 0) ? (W.C1vV + (size_t)zt * 4 * 4) : nullptr;
 #pragma unroll
-                for (int n = 0; n < 4; ++n) {
-                    const float g = gva[n];
+                    for (int n = 0; n < 4; ++n) {
+                        const float g = gva[n];
 #pragma unroll
-                    for (int c = 0; c < K2; ++c) {
-                        P[c] = fmaf(g, __ldg(cv1 + n * 2 * K2 + c), P[c]);
-                        Q[c] = fmaf(g, __ldg(cv1 + n * 2 * K2 + K2 + c), Q[c]);
-                    }
-                    if constexpr (TWO_L) {
-                        vsm0 = fmaf(g, __ldg(cvv + n * 4 + 0), vsm0);
-                        vsm1 = fmaf(g, __ldg(cvv + n * 4 + 1), vsm1);
-                        vrm0 = fmaf(g, __ldg(cvv + n * 4 + 2), vrm0);
-                        vrm1 = fmaf(g, __ldg(cvv + n * 4 + 3), vrm1);
+                        for (int c = 0; c < K2; ++c) {
+                            P[c] = fmaf(g, __ldg(cv1 + n * 2 * K2 + c), P[c]);
+                            Q[c] = fmaf(g, __ldg(cv1 + n * 2 * K2 + K2 + c), Q[c]);
+                        }
+                        if constexpr (TWO_L) {
+                            if (cvv) {
+                                vsm0 = fmaf(g, __ldg(cvv + n * 4 + 0), vsm0);
+                                vsm1 = fmaf(g, __ldg(cvv + n * 4 + 1), vsm1);
+                                vrm0 = fmaf(g, __ldg(cvv + n * 4 + 2), vrm0);
+                                vrm1 = fmaf(g, __ldg(cvv + n * 4 + 3), vrm1);
+                            }
+                        }
                     }
                 }
             }
@@ -3206,34 +3215,39 @@ __global__ void __launch_bounds__(128, (C == 8 && TWO_L && C0 == 0) ? 5 : ((C ==
         }
         if constexpr (C0 == 1) {
             if (W.l0vec) {
-                float dgv[4][4];
-                const float* cv0 = W.C1v_0 + (size_t)zt * 4 * C;
-                const float* cv1 = W.C1vF_1 + (size_t)zt * 4 * (2 * K2);
+                const int n_ch = (int)W.l0vec_n + (int)W.l0s2_n;
+                for (int ch = 0; ch < n_ch; ++ch) {
+                    float dgv[4][4];
+                    const float* cv0 = W.C1v_0 + ((size_t)ch * W.S + zt) * 4 * C;
+                    const float* cv1 = W.C1vF_1 + ((size_t)ch * W.S + zt) * 4 * (2 * K2);
 #pragma unroll
-                for (int n = 0; n < 4; ++n) {
-                    float v0 = 0.0f;
+                    for (int n = 0; n < 4; ++n) {
+                        float v0 = 0.0f;
 #pragma unroll
-                    for (int c = 0; c < C; ++c) v0 = fmaf(df[c], __ldg(cv0 + n * C + c), v0);
-                    dgv[0][n] = v0;
+                        for (int c = 0; c < C; ++c) v0 = fmaf(df[c], __ldg(cv0 + n * C + c), v0);
+                        dgv[0][n] = v0;
 #pragma unroll
-                    for (int m = 0; m < 3; ++m) {
-                        float vm = 0.0f;
+                        for (int m = 0; m < 3; ++m) {
+                            float vm = 0.0f;
 #pragma unroll
-                        for (int c = 0; c < K2; ++c)
-                            vm = fmaf(df[C + c] * Q_save[m][c], __ldg(cv1 + n * 2 * K2 + c),
-                                      fmaf(df[C + c] * P_save[m][c], __ldg(cv1 + n * 2 * K2 + K2 + c), vm));
-                        dgv[1 + m][n] = vm;
+                            for (int c = 0; c < K2; ++c)
+                                vm = fmaf(df[C + c] * Q_save[m][c], __ldg(cv1 + n * 2 * K2 + c),
+                                          fmaf(df[C + c] * P_save[m][c], __ldg(cv1 + n * 2 * K2 + K2 + c), vm));
+                            dgv[1 + m][n] = vm;
+                        }
                     }
-                }
-                if constexpr (DG_MODE == 0) {
+                    if constexpr (DG_MODE == 0) {
+                        float4* out_f = W.dGvx_f + (size_t)ch * 4 * Np;
 #pragma unroll
-                    for (int s = 0; s < 4; ++s)
-                        W.dGvx_f[(size_t)i * 4 + s] = make_float4(dgv[s][0], dgv[s][1], dgv[s][2], dgv[s][3]);
-                } else {
-                    W.dGvx_16[(size_t)i * 2 + 0] = make_uint4(pk_h2(dgv[0][0], dgv[0][1]), pk_h2(dgv[0][2], dgv[0][3]),
-                                                              pk_h2(dgv[1][0], dgv[1][1]), pk_h2(dgv[1][2], dgv[1][3]));
-                    W.dGvx_16[(size_t)i * 2 + 1] = make_uint4(pk_h2(dgv[2][0], dgv[2][1]), pk_h2(dgv[2][2], dgv[2][3]),
-                                                              pk_h2(dgv[3][0], dgv[3][1]), pk_h2(dgv[3][2], dgv[3][3]));
+                        for (int s = 0; s < 4; ++s)
+                            out_f[(size_t)i * 4 + s] = make_float4(dgv[s][0], dgv[s][1], dgv[s][2], dgv[s][3]);
+                    } else {
+                        uint4* out_16 = W.dGvx_16 + (size_t)ch * 2 * Np;
+                        out_16[(size_t)i * 2 + 0] = make_uint4(pk_h2(dgv[0][0], dgv[0][1]), pk_h2(dgv[0][2], dgv[0][3]),
+                                                               pk_h2(dgv[1][0], dgv[1][1]), pk_h2(dgv[1][2], dgv[1][3]));
+                        out_16[(size_t)i * 2 + 1] = make_uint4(pk_h2(dgv[2][0], dgv[2][1]), pk_h2(dgv[2][2], dgv[2][3]),
+                                                               pk_h2(dgv[3][0], dgv[3][1]), pk_h2(dgv[3][2], dgv[3][3]));
+                    }
                 }
             }
         }
@@ -5917,10 +5931,11 @@ __global__ void k_ws_reduce(int Np, const int* __restrict__ orig_of, const int* 
 }
 #endif
 
-// V19-A: Layer 0+ Sweep A (scalar MLP) + Sweep B (code-weighted moments) descriptor (PART 0 only -> 0 bytes added to WsWeights!)
+// V19-A/B: Layer 0+ Sweep A (scalar MLP) + Sweep B (code-weighted moments) descriptor (PART 0 only -> 0 bytes added to WsWeights!)
 struct WsL0Sb {
     bool on, l0r2, same_rc1;
-    float r0s2;
+    int c0nl, cv0;              // 1 or 2
+    float r0s2, r0b, ir0b;
     const float4* phi_tab_f;    // [4 * 128] (kL0Q * phi_n on rational d^2 warp NI=128)
     const float4* phis_tab_f;   // [4 * 128] (kL0Q * phis_n on same warp, nullptr if !l0r2)
     const float4* phi_tab_64;   // [4 * 64]  (FP32 NI=64, 4 KB smem, 0 H2F ops)

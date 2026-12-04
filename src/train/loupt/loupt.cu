@@ -3942,7 +3942,11 @@ static int run_bench(const Opts& o) {
         const bool l0sb = (o.l0sweepb > 0);
         const bool l0vec = (o.l0vec > 0);
         const bool has_k0p = l0dir || l0vec;
-        const int S = m.S, C0 = l0sb ? o.l0mlpc : m.D.c0, Sp = o.l0cs ? 0 : S, Fc = Sp + C0, nb = o.nb, nb0 = m.D.nb0;
+        const int c0nl = l0sb ? o.l0mlpc : 0;
+        const int cv0 = l0vec ? o.l0vec : 0;
+        const int l0s2_n = (l0sb && c0nl == 2) ? 1 : 0;
+        const bool l0sb_same_rc1 = l0sb && (std::fabs(o.r0b - m.o.rc1) < 1e-6);
+        const int S = m.S, C0 = l0sb ? 1 : m.D.c0, Sp = o.l0cs ? 0 : S, Fc = Sp + C0, nb = o.nb, nb0 = m.D.nb0;
         const int nb2 = (b2p || b2r) ? o.nb2 : (two_l ? m.D2.nb : 0);
         const int C = o.C, K2 = o.K2, K3 = m.D.K3, H = o.H, Din = m.D.Din, Cm = o.Cm, Cv = o.Cv, H2 = o.H2, D2f = (two_l || (b2r && H2 > 0)) ? m.D.D2f : 0;
         const int SNc = Fc * nb;
@@ -3952,8 +3956,10 @@ static int run_bench(const Opts& o) {
                                  ((Cv == 2 && o.b2v_terms == "dtlg") || ((Cv == 1 || Cv == 2) && b2v_tl));
         const bool b2r_ok_dims = b2r && ((Cm == 2 && (Cv == 0 || Cv == 1)) || (Cm == 4 && (Cv == 0 || Cv == 2))) &&
                                  (H2 == 0 || H2 == 8 || H2 == 16) && nb2 >= 1 && nb2 <= kMaxNB;
-        const bool l0sb_ok = l0sb && m.D.l0only_mlp && !m.D.l0dip && o.l0mlp == 16 && o.l0mlpc == 1 && o.l0vec == 1 &&
-                             nb0 == 4 && m.D.nbb == 4 && !l0dir && !l0quad && !o.l0cs && std::fabs(o.r0b - m.o.rc1) < 1e-6;
+        const bool l0sb_ok = l0sb && m.D.l0only_mlp && !m.D.l0dip && o.l0mlp == 16 &&
+                             (o.l0mlpc == 1 || o.l0mlpc == 2) && o.l0vec == o.l0mlpc &&
+                             nb0 == 4 && m.D.nbb == 4 && !l0dir && !l0quad && !o.l0cs &&
+                             o.r0b <= o.r0 + 1e-6 && (o.var == 0 || o.l0mlpc == 1);
         const bool ok_l1 = (o.L == 1 && K3 == 0 && nb == 4 &&
                             (C0 == 0 || (nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip && ((Sp == S && C0 == 1) || (Sp == 0 && C0 == 4)))) &&
                             ((C == 16 && K2 == 8 && H == 32) || (C == 8 && K2 == 4 && H == 16)) &&
@@ -3970,7 +3976,7 @@ static int run_bench(const Opts& o) {
                                 Sp == S && (C0 == 0 || (C0 == 1 && nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip)));
         if (o.softnorm != 0 || o.ron > 0.0 || o.pblock || !o.hub.empty() || !o.k3g.empty() || o.qk_dim > 0 ||
             ((o.l0mlp > 0 || o.l0sweepb > 0) && !l0sb_ok) ||
-            (l0vec && !(o.l0vec == 1 && !l0dir && C0 == 1 && Sp == S && (ok_l1 || ok_l2_c4))) ||
+            (l0vec && !((o.l0vec == 1 || (l0sb_ok && o.l0vec == 2)) && !l0dir && C0 == 1 && Sp == S && (ok_l1 || ok_l2_c4))) ||
             (l0quad && !(C0 == 1 && Sp == S && (ok_l1 || ok_l2_c4))) ||
             (S != 2 && S != 3) || (!ok_l1 && !ok_l2_b2v && !ok_l2_c4))
             die("LOUPT_WS=1: unsupported model shape");
@@ -4006,9 +4012,10 @@ static int run_bench(const Opts& o) {
         std::vector<float> hW0qd((size_t)std::max(C0, 1) * S * std::max(nb0, 1), 0.0f);
         std::vector<float> hW0b((size_t)std::max(C0, 1) * S, 0.0f);
         const int fv1_v = (o.L >= 2) ? 2 : 1;
-        std::vector<float> hC1v_0((size_t)(l0vec ? S * nb * C : 1), 0.0f);
-        std::vector<float> hC1vF_1((size_t)(l0vec ? S * fv1_v * nb * np1 : 1), 0.0f);
-        std::vector<float> hC1vF_2((size_t)((l0vec && o.L == 2) ? S * nb * np2 : 1), 0.0f);
+        const int n_vch = cv0 + l0s2_n;
+        std::vector<float> hC1v_0((size_t)(l0vec ? n_vch * S * nb * C : 1), 0.0f);
+        std::vector<float> hC1vF_1((size_t)(l0vec ? (cv0 * fv1_v + l0s2_n) * S * nb * np1 : 1), 0.0f);
+        std::vector<float> hC1vF_2((size_t)((l0vec && o.L == 2) ? n_vch * S * nb * np2 : 1), 0.0f);
         std::vector<float> hC1vV((size_t)(l0vec ? S * fv1_v * nb * 4 : 1), 0.0f);
         {
             std::vector<float> c1_eff[3];
@@ -4017,11 +4024,12 @@ static int run_bench(const Opts& o) {
                 c1_eff[l].assign((size_t)S * SNc * C, 0.0f);
                 const float* cs  = hp.data() + m.slots[m.iC1[l]].off;
                 const float* cnl = hp.data() + m.slots[m.iC1nl[l]].off;
-                const int spn = Sp * nb, c0n = C0 * nb;
+                const int spn = Sp * nb;
                 for (int zi = 0; zi < S; ++zi) {
                     std::copy(cs + (size_t)zi * spn * C, cs + (size_t)(zi + 1) * spn * C,
                               c1_eff[l].data() + (size_t)zi * SNc * C);
-                    std::copy(cnl + (size_t)zi * c0n * C, cnl + (size_t)(zi + 1) * c0n * C,
+                    // Slot S holds channel 0 of C1nl[l] (channel 1, if c0nl==2, goes into C1v chunk cv0!)
+                    std::copy(cnl + (size_t)(zi * c0nl) * nb * C, cnl + (size_t)(zi * c0nl + 1) * nb * C,
                               c1_eff[l].data() + ((size_t)zi * SNc + spn) * C);
                 }
                 return c1_eff[l].data();
@@ -4158,26 +4166,73 @@ static int run_bench(const Opts& o) {
                             hW0d[s * nb0 + n] = (float)(kL0P * (double)wl0v[s * nb0 + n]);
                 }
                 const float* c1v0 = hp.data() + m.slots[m.iC1v[0]].off;
-                std::copy(c1v0, c1v0 + (size_t)S * nb * C, hC1v_0.begin());
+                for (int v = 0; v < cv0; ++v)
+                    for (int zi = 0; zi < S; ++zi)
+                        std::copy(c1v0 + (size_t)(zi * cv0 + v) * nb * C,
+                                  c1v0 + (size_t)(zi * cv0 + v + 1) * nb * C,
+                                  hC1v_0.data() + ((size_t)v * S + zi) * nb * C);
+                if (l0s2_n) {
+                    const float* cnl0 = hp.data() + m.slots[m.iC1nl[0]].off;
+                    for (int zi = 0; zi < S; ++zi)
+                        std::copy(cnl0 + (size_t)(zi * c0nl + 1) * nb * C,
+                                  cnl0 + (size_t)(zi * c0nl + 2) * nb * C,
+                                  hC1v_0.data() + ((size_t)cv0 * S + zi) * nb * C);
+                }
                 const float* c1v1 = hp.data() + m.slots[m.iC1v[1]].off;
                 const float* wp1 = hp.data() + m.slots[m.iWp[1]].off;
-                for (int zi = 0; zi < S; ++zi)
-                    for (int r = 0; r < fv1_v * nb; ++r)
-                        for (int k = 0; k < np1; ++k) {
-                            double s = 0.0;
-                            for (int c = 0; c < C; ++c) s += (double)c1v1[((size_t)zi * fv1_v * nb + r) * C + c] * wp1[(size_t)k * C + c];
-                            hC1vF_1[((size_t)zi * fv1_v * nb + r) * np1 + k] = (float)s;
+                const int Fv1 = fv1_v * cv0;
+                for (int v = 0; v < cv0; ++v)
+                    for (int zi = 0; zi < S; ++zi)
+                        for (int blk = 0; blk < fv1_v; ++blk)
+                            for (int n = 0; n < nb; ++n) {
+                                const size_t r_tr  = (size_t)(zi * Fv1 + blk * cv0 + v) * nb + n;
+                                const size_t r_dst = (((size_t)v * S + zi) * fv1_v + blk) * nb + n;
+                                for (int k = 0; k < np1; ++k) {
+                                    double s = 0.0;
+                                    for (int c = 0; c < C; ++c) s += (double)c1v1[r_tr * C + c] * wp1[(size_t)k * C + c];
+                                    hC1vF_1[r_dst * np1 + k] = (float)s;
+                                }
+                            }
+                if (l0s2_n) {
+                    const float* cnl1 = hp.data() + m.slots[m.iC1nl[1]].off;
+                    for (int zi = 0; zi < S; ++zi)
+                        for (int n = 0; n < nb; ++n) {
+                            const size_t r_tr  = (size_t)(zi * c0nl + 1) * nb + n;
+                            const size_t r_dst = ((size_t)cv0 * S * fv1_v + zi) * nb + n;
+                            for (int k = 0; k < np1; ++k) {
+                                double s = 0.0;
+                                for (int c = 0; c < C; ++c) s += (double)cnl1[r_tr * C + c] * wp1[(size_t)k * C + c];
+                                hC1vF_1[r_dst * np1 + k] = (float)s;
+                            }
                         }
+                }
                 if (o.L == 2) {
                     const float* c1v2 = hp.data() + m.slots[m.iC1v[2]].off;
                     const float* wp2 = hp.data() + m.slots[m.iWp[2]].off;
-                    for (int zi = 0; zi < S; ++zi)
-                        for (int n = 0; n < nb; ++n)
-                            for (int k = 0; k < np2; ++k) {
-                                double s = 0.0;
-                                for (int c = 0; c < C; ++c) s += (double)c1v2[((size_t)zi * nb + n) * C + c] * wp2[(size_t)k * C + c];
-                                hC1vF_2[((size_t)zi * nb + n) * np2 + k] = (float)s;
+                    for (int v = 0; v < cv0; ++v)
+                        for (int zi = 0; zi < S; ++zi)
+                            for (int n = 0; n < nb; ++n) {
+                                const size_t r_tr  = (size_t)(zi * cv0 + v) * nb + n;
+                                const size_t r_dst = ((size_t)v * S + zi) * nb + n;
+                                for (int k = 0; k < np2; ++k) {
+                                    double s = 0.0;
+                                    for (int c = 0; c < C; ++c) s += (double)c1v2[r_tr * C + c] * wp2[(size_t)k * C + c];
+                                    hC1vF_2[r_dst * np2 + k] = (float)s;
+                                }
                             }
+                    if (l0s2_n) {
+                        const float* cnl2 = hp.data() + m.slots[m.iC1nl[2]].off;
+                        for (int zi = 0; zi < S; ++zi)
+                            for (int n = 0; n < nb; ++n) {
+                                const size_t r_tr  = (size_t)(zi * c0nl + 1) * nb + n;
+                                const size_t r_dst = ((size_t)cv0 * S + zi) * nb + n;
+                                for (int k = 0; k < np2; ++k) {
+                                    double s = 0.0;
+                                    for (int c = 0; c < C; ++c) s += (double)cnl2[r_tr * C + c] * wp2[(size_t)k * C + c];
+                                    hC1vF_2[r_dst * np2 + k] = (float)s;
+                                }
+                            }
+                    }
                 }
                 if (two_l) {
                     const float* wvs = hp.data() + m.slots[m.iWvs].off;
@@ -4697,7 +4752,7 @@ static int run_bench(const Opts& o) {
         const double e2_disp = (b2p_same_r0 || b2r_same_r0) ? wl.e0_pa : wl.e2_pa;
         std::printf("ws5: N=%d Np=%d (pad %.2f%%) | shifts=%d (err %.2e A) E4=%d M=%d DS=%d | L=%d Sp=%d C0=%d%s C=%d K2=%d K3=%d H=%d %s | e1=%.2f(pad %.3fx) e2=%.2f(pad %.3fx) e0=%.2f(CSR)\n",
                     N, Np, 100.0 * (Np - N) / N, wl.nsh, wl.worst_err, ws::kWsE4 ? 1 : 0, (use_morton || deg_bucket > 0) ? 1 : 0, deg_bucket,
-                    o.L, Sp, C0, l0sb ? "+sb" : ((l0dir && l0quad) ? "+dir+quad" : (l0dir ? "+dir" : (l0quad ? "+quad" : ""))), C, K2, K3, H,
+                    o.L, Sp, C0, l0sb ? (c0nl == 2 ? "+sb2" : "+sb") : ((l0dir && l0quad) ? "+dir+quad" : (l0dir ? "+dir" : (l0quad ? "+quad" : ""))), C, K2, K3, H,
                     two_l ? "B2-V" : (b2r ? "B2-R" : (b2p ? "B2-P" : "1L")), wl.e1_pa, wl.pad1, e2_disp, wl.pad2, wl.e0_pa);
 
         // Permute per-atom ZBL inputs to sorted order
@@ -4729,12 +4784,14 @@ static int run_bench(const Opts& o) {
         if (C0 > 0) {
             d_row0.up(wl.row0); d_il0.up(wl.il0);
             if (has_k0p) {
-                d_sp0.alloc((size_t)Np * C0);
-                if (dg_mode == 0) d_dSP0.alloc((size_t)Np * C0);
-                else              d_dSP0_16.alloc((size_t)Np * (C0 == 4 ? 2 : 1));
+                const int n_sp = std::max(C0, cv0);
+                d_sp0.alloc((size_t)Np * n_sp);
+                if (dg_mode == 0) d_dSP0.alloc((size_t)Np * n_sp);
+                else              d_dSP0_16.alloc(std::max((size_t)Np * (C0 == 4 ? 2 : 1), (size_t)(Np / 2) * n_sp));
             }
             if (!l0dir) {
-                d_s0.alloc((size_t)Np * C0); d_dS0.alloc((size_t)Np * C0);
+                const int n_s0 = std::max(C0, c0nl);
+                d_s0.alloc((size_t)Np * n_s0); d_dS0.alloc((size_t)Np * n_s0);
             }
             if (l0sb) {
                 if (dg_mode == 0) {
@@ -4747,9 +4804,9 @@ static int run_bench(const Opts& o) {
             }
             if (l0vec) {
                 const int nsl = (o.L == 2) ? 12 : 4;
-                d_Gvx.alloc((size_t)nsl * Np);
-                if (dg_mode == 0) d_dGvx_f.alloc((size_t)Np * nsl);
-                else              d_dGvx_16.alloc((size_t)Np * (nsl / 2));
+                d_Gvx.alloc((size_t)n_vch * nsl * Np);
+                if (dg_mode == 0) d_dGvx_f.alloc((size_t)n_vch * Np * nsl);
+                else              d_dGvx_16.alloc((size_t)n_vch * Np * (nsl / 2));
             }
             if (l0quad) {
                 if (dg_mode == 0) { d_sq0_f.alloc((size_t)Np * 5); d_dSQ0_f.alloc((size_t)Np * 5); }
@@ -4850,6 +4907,7 @@ static int run_bench(const Opts& o) {
         W.C = C; W.K2 = K2; W.K3 = K3; W.H = H; W.Cm = Cm; W.Cv = Cv; W.H2 = H2; W.Din = Din; W.D2f = D2f;
         W.two_l = two_l; W.b2p = b2p; W.b2r = b2r; W.l0cs = o.l0cs != 0; W.l0dir = l0dir; W.l0quad = l0quad; W.l0vec = l0vec; W.tail_on = tail_on; W.tail_same_r0 = tail_same_r0;
         W.basis_r2 = (o.basis_r2 != 0);
+        W.l0vec_n = (uint8_t)cv0; W.l0s2_n = (uint8_t)l0s2_n;
         W.rc1 = (float)m.o.rc1; W.irc1 = 1.0f / W.rc1;
         W.rc2 = (two_l || b2p || b2r) ? (float)(b2p ? b2p_rc : m.o.rc2) : 1.0f; W.irc2 = 1.0f / W.rc2;
         W.ron2 = (two_l || b2p) ? (float)m.o.ron2 : 0.0f; W.iwid2 = (W.ron2 > 0.0f) ? (1.0f / (W.rc2 - W.ron2)) : 0.0f;
@@ -4962,8 +5020,10 @@ static int run_bench(const Opts& o) {
         ctx.sb.on = l0sb;
         if (l0sb) {
             ctx.sb.l0r2 = (m.D.l0r2 != 0);
-            ctx.sb.same_rc1 = true;
+            ctx.sb.same_rc1 = l0sb_same_rc1;
+            ctx.sb.c0nl = c0nl; ctx.sb.cv0 = cv0;
             ctx.sb.r0s2 = m.D.l0r2 ? (float)(o.r0_short * o.r0_short) : 0.0f;
+            ctx.sb.r0b = (float)o.r0b; ctx.sb.ir0b = 1.0f / (float)o.r0b;
             ctx.sb.phi_tab_f = d_sb_phi_f.p; ctx.sb.phis_tab_f = m.D.l0r2 ? d_sb_phis_f.p : nullptr;
             ctx.sb.phi_tab_64 = d_sb_phi_64.p; ctx.sb.phis_tab_64 = m.D.l0r2 ? d_sb_phis_64.p : nullptr;
             ctx.sb.W01 = m.par(m.iW01); ctx.sb.b01 = m.par(m.ib01); ctx.sb.W02 = m.par(m.iW02);
