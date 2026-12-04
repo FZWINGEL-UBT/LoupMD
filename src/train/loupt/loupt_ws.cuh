@@ -1901,7 +1901,7 @@ __global__ void __launch_bounds__(256, WS_B2P16_MINB) k_ws_b2p_lpa8_f16(
 //     -> F, et_out/Eg, dsend_q, dsend_vz (0 atomics on F!). For (CM=2,CV=1), packs send+rbar into 20 B/j!
 // =========================================================================
 #ifndef LOUPT_WS_B2R_H2
-#define LOUPT_WS_B2R_H2 0
+#define LOUPT_WS_B2R_H2 1
 #endif
 WS_DEV float2 ws_sp2_val(const uint4 u, float f) {
 #if LOUPT_WS_B2R_H2
@@ -1963,7 +1963,10 @@ WS_DEV void ws_sp1_vd(const uint2 u, float f, float& v, float& dv) {
 #else
 #define WS_B2RG_MINB ((CV == 2) ? 6 : 8)
 #endif
-#define WS_B2RB_MINB ((CV == 2) ? 3 : ((CV == 1) ? 4 : 5))
+#ifndef WS_B2RB_MINB_CV2
+#define WS_B2RB_MINB_CV2 3
+#endif
+#define WS_B2RB_MINB ((CV == 2) ? WS_B2RB_MINB_CV2 : ((CV == 1) ? 4 : 5))
 
 // V23-K1: Arch-optimal split B2-R spline caching:
 //   gather: __ldg on sm_100+ (-0.04 ns B200, -19% 5060 Ti), smem on sm_80 (-0.16..-0.23 ns A100-80GB!)
@@ -2712,10 +2715,8 @@ __global__ void __launch_bounds__(256, WS_B2RB_MINB) k_ws_b2r_bwd_f16(
                 pby[0] = fmaf(c_pi, vy, fmaf(fd1, bEjy, pby[0]));
                 pbz[0] = fmaf(c_pi, vz, fmaf(fd1, bEjz, pbz[0]));
             } else if constexpr (PACK40) {
-                // V18 PACK40: 1 compact 48B cacheline (rbar_q[3*j + 0..2]) -> stays in L2!
+                // V18/V24 PACK40: 1 compact 48B cacheline (rbar_q[3*j + 0..2]); scope sr1/sr2 loads to trim reg live ranges!
                 const uint4 sr0 = __ldg(rbar_q + (size_t)3 * j + 0);
-                const uint4 sr1 = __ldg(rbar_q + (size_t)3 * j + 1);
-                const uint2 sr2 = __ldg(reinterpret_cast<const uint2*>(rbar_q + (size_t)3 * j + 2));
                 float qj0, qj1, bpj0, bpj1;
                 unp_h2(sr0.x, qj0, qj1); unp_h2(sr0.z, bpj0, bpj1);
                 const float4 iq = sIq[la], ibp = sIbp[la];
@@ -2763,6 +2764,7 @@ __global__ void __launch_bounds__(256, WS_B2RB_MINB) k_ws_b2r_bwd_f16(
                     pby[k] = fmaf(c_pi, vy, fmaf(f1, bEjy, pby[k]));
                     pbz[k] = fmaf(c_pi, vz, fmaf(f1, bEjz, pbz[k]));
                 };
+                const uint4 sr1 = __ldg(rbar_q + (size_t)3 * j + 1);
                 const float4 ip0 = sIp0[la], ip1 = sIp1[la], ie1 = sIE1[la];
                 {
                     float pjx0, pjy0, pjz0, bxj0, byj0, bzj0;
@@ -2772,6 +2774,7 @@ __global__ void __launch_bounds__(256, WS_B2RB_MINB) k_ws_b2r_bwd_f16(
                           ip0.x, ip0.y, ip0.z, pjx0, pjy0, pjz0, ip1.z, ip1.w, ie1.x, bxj0, byj0, bzj0);
                 }
                 {
+                    const uint2 sr2 = __ldg(reinterpret_cast<const uint2*>(rbar_q + (size_t)3 * j + 2));
                     float pjx1, pjy1, pjz1, bxj1, byj1, bzj1;
                     unp_h2(sr1.w, pjx1, pjy1); unp_h2(sr2.x, pjz1, bxj1); unp_h2(sr2.y, byj1, bzj1);
                     acc_k(1, hsd.y, dhsd.y, fd1.y, dfd1.y, hd2.y, dhd2.y,

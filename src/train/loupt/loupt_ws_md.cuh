@@ -1054,11 +1054,6 @@ void run_ws_md_bench(
     const double T0  = std::getenv("LOUPT_WS_MD_TEMP")  ? std::atof(std::getenv("LOUPT_WS_MD_TEMP"))  : (S == 3 ? 600.0 : 300.0);
     const double skin_out   = std::getenv("LOUPT_WS_MD_SKIN")   ? std::atof(std::getenv("LOUPT_WS_MD_SKIN"))   : (S == 3 ? 2.00 : 2.50);
     const double skin_l2_in = std::getenv("LOUPT_WS_MD_L2SKIN") ? std::atof(std::getenv("LOUPT_WS_MD_L2SKIN")) : (S == 3 ? 0.50 : 0.85);
-    const double skin_l1_in = std::getenv("LOUPT_WS_MD_L1SKIN") ? std::atof(std::getenv("LOUPT_WS_MD_L1SKIN")) : (S == 3 ? 0.35 : 0.40);
-    const int lanes_outer = std::getenv("LOUPT_WS_MD_LANES") ? std::atoi(std::getenv("LOUPT_WS_MD_LANES")) : 4;
-    const int use_graph = std::getenv("LOUPT_WS_MD_GRAPH") ? std::atoi(std::getenv("LOUPT_WS_MD_GRAPH")) : 1;
-    const int gpu_reb_env = std::getenv("LOUPT_WS_MD_GPUREB") ? std::atoi(std::getenv("LOUPT_WS_MD_GPUREB")) : 1;
-
     const bool need_l0   = (C0 > 0);
     const bool need_b2v  = two_l;
     const bool share_l1_a3 = need_b2v && (rc2 <= rc1 + 1e-6) &&
@@ -1067,6 +1062,13 @@ void run_ws_md_bench(
     const bool need_csr2 = (b2p && !b2p_same_r0) || (b2r && !b2r_same_r0);
     const bool need_tail = sep_tail;
     const bool need_l2_any = need_b2v_sep || need_csr2 || need_l0 || need_tail;
+
+    // V24-MD1: NO-L0 STO (no L2 tier) defaults to 0.45A L1 skin (halves rebuilds 54->~28 -> -4.2% whole-MD!)
+    const double skin_l1_def = (S == 3) ? (need_l2_any ? 0.25 : 0.45) : 0.40;
+    const double skin_l1_in = std::getenv("LOUPT_WS_MD_L1SKIN") ? std::atof(std::getenv("LOUPT_WS_MD_L1SKIN")) : skin_l1_def;
+    const int lanes_outer = std::getenv("LOUPT_WS_MD_LANES") ? std::atoi(std::getenv("LOUPT_WS_MD_LANES")) : 4;
+    const int use_graph = std::getenv("LOUPT_WS_MD_GRAPH") ? std::atoi(std::getenv("LOUPT_WS_MD_GRAPH")) : 1;
+    const int gpu_reb_env = std::getenv("LOUPT_WS_MD_GPUREB") ? std::atoi(std::getenv("LOUPT_WS_MD_GPUREB")) : 1;
 
     double rc_max = rc1;
     if (need_l0)   rc_max = std::max(rc_max, r0);

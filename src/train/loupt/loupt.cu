@@ -5001,7 +5001,8 @@ static int run_bench(const Opts& o) {
         W.eid1 = d_e1.p; W.eid2 = two_l ? d_e2.p : nullptr;
 
         int cc_maj = 0; cudaDeviceGetAttribute(&cc_maj, cudaDevAttrComputeCapabilityMajor, 0);
-        const int fuse_dg = std::getenv("LOUPT_WS_FUSE_DG") ? std::atoi(std::getenv("LOUPT_WS_FUSE_DG")) : ((cc_maj == 8 && !b2v_tl) ? 1 : 0);
+        // V24-K2: Enable L=1 fused a3_bwd+l1_dg by default (7/7 wins -2.4%..-6.0% across C=8 and C=16 b2v_tl + better parity!)
+        const int fuse_dg = std::getenv("LOUPT_WS_FUSE_DG") ? std::atoi(std::getenv("LOUPT_WS_FUSE_DG")) : ((o.L == 1) ? 1 : ((cc_maj == 8 && !b2v_tl) ? 1 : 0));
         const int use_sgi = std::getenv("LOUPT_WS_SGI") ? std::atoi(std::getenv("LOUPT_WS_SGI")) : (cc_maj >= 10 ? 1 : 0);
         const int use_hfma2 = std::getenv("LOUPT_WS_HFMA2") ? std::atoi(std::getenv("LOUPT_WS_HFMA2")) : (((C0 == 0 && !b2r && cc_maj >= 8) || (o.warp == 0.0 && cc_maj >= 10)) ? 1 : 0);
         const int carve_smem = std::getenv("LOUPT_WS_SMEM_CARVE") ? std::atoi(std::getenv("LOUPT_WS_SMEM_CARVE")) : 0;
@@ -5013,7 +5014,7 @@ static int run_bench(const Opts& o) {
         const bool do_sep_tail = sep_tail && !b2p_fuse_tail && !b2r_fuse_tail;
         const int use_a3h2 = std::getenv("LOUPT_WS_A3H2") ? std::atoi(std::getenv("LOUPT_WS_A3H2")) : (dm_fp16 ? 1 : 0);
         const bool a3_h2 = two_l && (dm_fp16 != 0) && (use_a3h2 != 0);
-        const bool do_fuse_dg = (fuse_dg != 0) && two_l && (o.L == 1) && (dm_fp16 == 1) && (!b2v_tl || (W.basis_r2 && dg_mode < 2)) && (C == 8 || std::getenv("LOUPT_WS_FUSE_DG") != nullptr);
+        const bool do_fuse_dg = (fuse_dg != 0) && two_l && (o.L == 1) && (dm_fp16 == 1) && (!b2v_tl || (W.basis_r2 && dg_mode < 2)) && (C == 8 || C == 16);
         const bool fuse_eg = (m.Ez == 0) && (!tail_on || tail_same_r0 || sep_tail) && (two_l || b2p || b2r || C0 > 0 || sep_tail);
         const int b32 = Np / 32, b64 = Np / 64, b128 = Np / 128;
         const int* b2p_row = (b2p_same_r0 || b2r_same_r0) ? d_row0.p : d_row2.p;
