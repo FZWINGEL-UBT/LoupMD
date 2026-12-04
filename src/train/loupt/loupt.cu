@@ -5001,8 +5001,8 @@ static int run_bench(const Opts& o) {
         W.eid1 = d_e1.p; W.eid2 = two_l ? d_e2.p : nullptr;
 
         int cc_maj = 0; cudaDeviceGetAttribute(&cc_maj, cudaDevAttrComputeCapabilityMajor, 0);
-        // V24-K2: Enable L=1 fused a3_bwd+l1_dg by default (7/7 wins -2.4%..-6.0% across C=8 and C=16 b2v_tl + better parity!)
-        const int fuse_dg = std::getenv("LOUPT_WS_FUSE_DG") ? std::atoi(std::getenv("LOUPT_WS_FUSE_DG")) : ((o.L == 1) ? 1 : ((cc_maj == 8 && !b2v_tl) ? 1 : 0));
+        // V24b-K2: Arch-optimal L=1 fuse_dg: wins -2.4..-6.0% on sm_120 (RTX 5060 Ti) and on sm_80 !b2v_tl; unfused wins -0.033..-0.044 ns on sm_100 (B200)!
+        const int fuse_dg = std::getenv("LOUPT_WS_FUSE_DG") ? std::atoi(std::getenv("LOUPT_WS_FUSE_DG")) : ((cc_maj >= 12 && o.L == 1) ? 1 : ((cc_maj == 8 && !b2v_tl) ? 1 : 0));
         const int use_sgi = std::getenv("LOUPT_WS_SGI") ? std::atoi(std::getenv("LOUPT_WS_SGI")) : (cc_maj >= 10 ? 1 : 0);
         const int use_hfma2 = std::getenv("LOUPT_WS_HFMA2") ? std::atoi(std::getenv("LOUPT_WS_HFMA2")) : (((C0 == 0 && !b2r && cc_maj >= 8) || (o.warp == 0.0 && cc_maj >= 10)) ? 1 : 0);
         const int carve_smem = std::getenv("LOUPT_WS_SMEM_CARVE") ? std::atoi(std::getenv("LOUPT_WS_SMEM_CARVE")) : 0;

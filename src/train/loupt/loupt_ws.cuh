@@ -1900,8 +1900,13 @@ __global__ void __launch_bounds__(256, WS_B2P16_MINB) k_ws_b2p_lpa8_f16(
 //   - Pass 2 (k_ws_b2r_bwd_f16): symmetrized pair force + optional FUSE_TAIL + sender adjoints
 //     -> F, et_out/Eg, dsend_q, dsend_vz (0 atomics on F!). For (CM=2,CV=1), packs send+rbar into 20 B/j!
 // =========================================================================
+// V24b-K1: Arch-optimal B2-R spline math: __hfma2 wins -2.0..-2.3% on sm_80 (A100) & -6% on sm_120, FP32 wins -0.025 ns on sm_100 (B200)!
 #ifndef LOUPT_WS_B2R_H2
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1200
+#define LOUPT_WS_B2R_H2 0
+#else
 #define LOUPT_WS_B2R_H2 1
+#endif
 #endif
 WS_DEV float2 ws_sp2_val(const uint4 u, float f) {
 #if LOUPT_WS_B2R_H2

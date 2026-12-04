@@ -884,3 +884,79 @@ Measured on workstation cluster (`leto`, `leeloo`, `murphy`, `trillian`, `corali
    - **SrTiO3 `< 1.0 ns` whole-MD (`s14n13_r2` is at `1.237 ns` whole-MD / `0.913 ns` exact)**: needs `-0.24 ns` across `a3` (`0.554 ns`), `l1f+l1b` (`0.416 ns`), and `integ+reb+sync` (`0.273 ns` -> fused leapfrog inside `l1b` + inner-rebuild reduction + `L1` split/TC census).
    - **Fast `< 10 meV/Å` STO whole-MD**: benchmark existing fast 2L `B2-V TL` champions (`s12b11` `9.21`, `s12b12` `8.16`, `s12b09` `7.44` — currently force-only `2.29–2.88 ns` B200 -> likely `~2.7–3.3 ns` whole-MD!) on whole-MD + train `train_melt.xyz` versions of `s14n12` & `s12b12` for rock-solid 3000K high-T accuracy!
 
+
+## Executed & Verified Results — Rounds `ws20` / `ws21` / `ws22` / `ws23` / `ws24` (4 Dec 2026)
+
+1. **Whole-MD Engine (`LOUPT_WS` V20 → V24b, commits `3d3ff12`, `f326059`, `48e6c38`, plus arch-optimal V24b) — 100% Measured on NVIDIA B200, Explicit `A100-SXM4-80GB` (400W), and `A100-80GB-PCIe` (300W)** (300-step FP64 NVE, `|dE| <= 0.015 meV/at`, 2 opposite-order passes `<= 0.31%` drift on B200; figure: `plans/figs/pareto_3dec_o.png`):
+   - **V20–V21 MD Engine Wins**: Coalesced bin-sorted `k_md_fill_outer` + 1-pass `k_md_filter_multi` + zero-overhead single-branch GPU-resident CUDA Conditional Graph (`WHILE` + `IF(h_reb)` + `IF(h_force)`, eliminating host-sync round trips per step).
+   - **V22–V23 Engine Wins (`f326059`, 10/10 `compute-sanitizer` memcheck + racecheck clean, 0 spills)**:
+     - **`V22-MD1` + `V23-MD1` (`PART_L2` templated Front-Live / Back-Skin L2 CSR + fine `r_outer/2.0` bins + `bin_pos.w`-packed `k_md_fill_outer`)**: Cut Water L2 skin tax by **`-29 to -40%`** (`-0.55 to -0.87 ns` on A100-80GB!) and fine-bin `outer_reb` by **`-12 to -16%`** (`8.2 -> 6.9 ns` B200, `14.8 -> 13.1 ns` A100-80GB) with **0% overhead on STO/L1/L3**. Overall Water rebuilds dropped **`-45%`** (`0.991 -> 0.545 ns` B200 on `s22n03w`/`s22n40w`)!
+     - **`V23-K1` (Arch-optimal split `B2-R`/`B2-P` spline caching)**: `LOUPT_WS_B2RG_LDG=1` on `sm_100+` (`-0.04 ns` B200, `-19.6%` 5060 Ti) / `0` smem on `sm_80` (`-0.16..-0.23 ns` A100-80GB!); `LOUPT_WS_B2RB_LDG=0` & `B2P_LDG=0` smem on `sm_100` (`-0.09..-0.13 ns` B200) / `1` on `sm_80`/`sm_120` (`-0.03 ns` A100).
+     - **`V23-K2` (Fused `L=1 l0vec=1` backward, `LOUPT_WS_FUSE_L1V_BWD=1`, `FWD=0`)**: Reuses `sp0_in.w == s0` inside `k_ws_l1_bwd` with `4.6 KB` read-only smem (`0` spills), cutting `l1b` by **`-20–24%`** (`-0.12 ns` B200 / `-0.21 ns` A100 on `s22n16`/`s22n14`/`s22n21`). Fused forward (`FWD=1`) was proven slower (`+0.33 ns` locally from `+8 KB` smem occupancy drop) and kept off by default.
+   - **V24 → V24b Forensic Cross-GPU A/B Lessons (`ws24` B200 + `A100-80GB-PCIe` + 5060 Ti)**:
+     - **`V24-K1` (`LOUPT_WS_B2R_H2`, `__hfma2` splines in `B2-R`)**: Won **`-2.0 to -2.3%`** (`-0.11 to -0.17 ns`) on A100 (`sm_80`) and **`-6%`** on 5060 Ti (`sm_120`) with `0.420 meV/Å` `DG=0` parity, but regressed `+0.025 ns` on B200 (`sm_100`) -> arch-gated in V24b (`0` on `sm_100`, `1` on `sm_80`/`sm_120`).
+     - **`V24-K2` (`L=1` `LOUPT_WS_FUSE_DG`)**: Won `-2.4 to -6.0%` across 7/7 models on 5060 Ti (`sm_120`), but regressed `+0.033 to +0.044 ns` on B200 (`sm_100`) -> arch-gated in V24b (`1` on `sm_120 L=1` & `sm_80 !b2v_tl`, `0` on `sm_100`).
+     - **`V24-MD1` (STO `NO-L0` `L1` skin `0.45` vs `0.25 Å`)**: Same-GPU A/B (`s21n20` vs `s21n20sk25`) proved **`0.25 Å` beats `0.45 Å` on BOTH B200 (`-0.047 ns`) and A100 (`-0.097 ns`)** because `3.60 + 0.45 = 4.05 Å` enters the `3.905 Å` STO lattice shell (`1.35×` vs `1.15×` edges). Restored `0.25 Å` default for all STO in V24b.
+     - **Water skin optimum**: `2.50 / 0.85 / 0.40` (`4.086` B200 / `8.562` SXM4-80G on `s20n06w`) beat both tighter `2.50 / 0.60 / 0.30` (`+0.066` / `+0.123`) and wider `2.50 / 1.15 / 0.45` (`4.203` / `8.857`).
+
+2. **Wave 3–6 Free Workstation Cluster Architecture Discoveries (`jobs_s20n`–`jobs_s22n`, 44/44 Wave 6 runs complete)**:
+   - **Grand Physical Finding — `l0quad` (`--l0-quad 1`) is the `L=1` Secret Sauce (`-3.6 to -6.4 meV/Å` at ZERO `l0vec` cost!)**:
+     - Ablation `s22n16` (`L=1 DIET v1q` = `17.05`) vs `s22n22` (`v1`, no quad = `23.44`) proved `l0quad` alone gives **`-6.39 meV/Å`** on `L=1` (`K3=0`).
+     - Removing expensive `l0vec` and keeping **`--l0-dir 1 --l0-quad 1` (`+dir+quad`, ZERO `l0vec`)** unlocked a brand-new Pareto family:
+       - **`s22n36`** (`L=1 DIET +dir+quad 35/33 r0=4.0`, 1,556 params): **`18.39 / 13.62 meV/Å`** (`-3.70 meV/Å` vs `s20n38` `22.09`!).
+       - **`s22n37`** (`L=1 C=16 +dir+quad 35/33 r0=4.0`, 3,396 params): **`15.97 / 11.70 meV/Å`** (`-3.60 meV/Å` vs `s22n12` `19.57`, matching `l0vec` `s22n14` `15.85` without `l0vec`!).
+       - **`s22n38`** (`L=1 C=16 +dir+quad 36/34 r0=4.5`): **`15.39 / 11.18 meV/Å`**.
+       - **`s22n42`** (`L=2 DIET +dir+quad 35/33 r0=4.0`, 2,324 params): **`13.04 / 9.23 meV/Å`**.
+     - Contrast on full **`L=2 C=16` (`K3=8`)**: `s22n43` (`35/33 +dir+quad H2=8` = `10.51`) matched `s14n12` (`10.44`) because `L=2 C=16` already computes full `l=2` quadrupolar harmonics natively in Layer 1! Thus `l0quad` uniquely empowers `L=1` (`K3=0`) and `L=2 DIET` (`K3=4`).
+   - **Water Fused-Tail `rc2=4.5/4.8` Revolution (`s20n`–`s22n`)**:
+     - Replacing separate `tail_rc=5.5` with fused `tail_rc = rc2 = 4.5–4.8 Å` (`q4d2`, `NO-L0`, `L=2 C=16`) eliminated the 3rd CSR list and cut outer/L2 rebuilds dramatically:
+       - **`s22n03w`** (`rc1=3.3 rc2=4.5 FT H2=0`, 4,318 params): **`32.48 / 32.81 meV/Å`** (`-0.78 meV/Å` better than 1L `s12b06w` at nearly equal speed!).
+       - **`s22n40w`** (`rc1=3.3 rc2=4.5 FT H2=16`, 4,556 params): **`31.60 / 31.93 meV/Å`** (beats `s16n18w` `31.90` by `-0.30 meV/Å` at `rc2=4.5` speed!).
+       - **`s22n02w`** (`rc1=3.3 rc2=4.8 FT H2=0`): **`31.08 / 31.20 meV/Å`**.
+       - **`s20n06w`** (`rc1=3.3 rc2=4.8 FT H2=16`): **`30.81 / 31.01 meV/Å`**.
+       - **`s20n41w`** (`rc1=3.6 rc2=5.0 FT H2=16`): **`29.30 / 29.52 meV/Å`**.
+     - **Screened on Water `L=1`**: `s22n26w`/`s22n27w` (`L=1 NO-L0`) = `40.40`/`38.71`; `s22n28w` (`L=1 C=16 l0v1q`, `30.60`), `s22n30w` (`29.96`), `s22n39w` (`L=1 +dir+quad`, `31.99`) all proved `l0quad` also rescues `L=1` on Water (`-8.4 to -10.4 meV/Å`!), though `L=2 NO-L0` (`s22n40w`/`s22n02w`/`s20n06w`) stays ~6% faster in whole-MD because `L=2` avoids Layer-0 passes and the 3rd CSR list.
+
+3. **Verified `ws23` & `ws24` Whole-MD Pareto Frontier Tables (100% Actual Measured, 2 Opposite-Order Passes)**:
+   - **SrTiO3 (320,000 atoms, 300-step 600K NVE, skin `2.00/0.45/0.25`)**:
+
+     | Model | Arch (Params) | Valid / Test F (meV/Å) | B200 Exact / Whole-MD (ns) | A100-80GB Exact / Whole-MD (ns, SKU) | Source |
+     | --- | --- | --- | --- | --- | --- |
+     | `s21n20` | 2L `L=1` DIET NO-L0 `36/34 H2=8` (1,292) | `38.28 / 30.11` | **`0.850 / 1.136`** | **`1.938 / 2.548`** (`SXM4`) | `ws23` |
+     | `s14n13` | 2L `L=1` DIET NO-L0 `36/34 H2=16` | `37.43 / 29.44` | `0.910 / 1.186` | `1.947 / 2.564` (`SXM4`) | `ws23` |
+     | `s20n16` | 2L `L=2` DIET NO-L0 `36/34` | `28.06 / 21.85` | **`1.382 / 1.681`** | **`2.899 / 3.550`** (`SXM4`) | `ws23` |
+     | `s21n22` | 2L `L=2` DIET NO-L0 `38/36` | `23.71 / 18.29` | **`1.442 / 1.827`** | **`3.034 / 3.861`** (`SXM4`) | `ws23` |
+     | `s20n38` | 2L `L=1` DIET dir `35/33 r0=4.0` | `22.09 / 16.92` | **`1.499 / 1.869`** | **`3.181 / 4.029`** (`SXM4`) | `ws23` |
+     | `s22n35` | 2L `L=1` DIET `+dir+quad` `33/32` (1,556) | `20.73 / 15.64` | **`1.626 / 2.086`** | `3.736 / 4.796` (`PCIe`) | `ws24` |
+     | `s22n12` | 2L `L=1` C=16 dir `36/34 r0=4.0` | `19.57 / 14.59` | `1.830 / 2.267` | **`3.824 / 4.763`** (`SXM4` `<5ns!`) | `ws23` |
+     | **`s22n36`** | **2L `L=1` DIET `+dir+quad` `35/33` (1,556)** | **`18.39 / 13.62`** | **`1.729 / 2.165`** | **`3.952 / 4.940`** (`PCIe` `<5ns!`) | `ws24` |
+     | `s22n16` | 2L `L=1` DIET `v1q` `35/33` (1,748) | **`17.05 / 12.67`** | **`1.890 / 2.321`** | `4.339 / 5.295` (`SXM4`) | `ws23` |
+     | `s21n18` | 2L `L=2` C=16 NO-L0 `42/40` | `17.07 / 12.83` | `1.855 / 2.400` | **`3.880 / 5.089`** (`SXM4`) | `ws23` |
+     | **`s22n37`** | **2L `L=1` C=16 `+dir+quad` `35/33` (3,396)** | **`15.97 / 11.70`** | **`2.213 / 2.668`** | **`4.770 / 5.793`** (`PCIe`) | `ws24` |
+     | `s22n14` | 2L `L=1` C=16 `v1q` `35/33` (3,780) | `15.85 / 11.51` | `2.241 / 2.678` | `4.949 / 5.895` (`SXM4`) | `ws23` |
+     | **`s14n12`** | **2L `L=2` C=16 dir `35/33 r0=4.0`** | **`10.44 / 7.39`** | **`2.362 / 2.744`** | **`5.131 / 6.005`** (`SXM4`) | `ws23/24` |
+     | **`s12b12`** | **2L `L=2` C=16 dir `38/36 r0=4.5`** | **`8.16 / 5.71`** | **`2.728 / 3.377`** | **`5.970 / 7.554`** (`SXM4`) | `ws23` |
+     | **`s12b09`** | **2L `L=2` C=16 dir `40/38 r0=5.5`** | **`7.44 / 5.21`** | **`3.201 / 3.899`** | **`7.056 / 8.630`** (`SXM4`, `ws21`; `8.960` `PCIe`) | `ws24/21` |
+     | `s18n07` | Pure-1L Sweep B `c2_v2` (world record) | **`6.92 / 4.90`** | `7.210 / 8.750` | `16.880 / 20.184` (`SXM4`) | `ws19` |
+
+   - **Water (331,776 atoms, 300-step 300K NVE, skin `2.50/0.85/0.40`, `< 34.0 meV/Å` bar)**:
+
+     | Model | Arch | Valid / Test F (meV/Å) | B200 Exact / Whole-MD (ns) | A100-80GB Exact / Whole-MD (ns, SKU) | Source |
+     | --- | --- | --- | --- | --- | --- |
+     | `s12b06w` | 1L `B2-P` NO-L0 `rc4.2` | `33.26 / 33.33` | **`2.308 / 3.534`** | **`4.605 / 7.334`** (`SXM4`) | `ws23` |
+     | **`s22n03w`** | **2L `B2-R` `C=16` `rc1=3.3 rc2=4.5` FT `H2=0`** | **`32.48 / 32.81`** | **`2.577 / 3.659`** | **`5.432 / 7.735`** (`SXM4`) | `ws23` |
+     | **`s22n40w`** | **2L `B2-R` `C=16` `rc1=3.3 rc2=4.5` FT `H2=16`** | **`31.60 / 31.93`** | **`2.738 / 3.825`** | **`5.728 / 8.009`** (`PCIe`) | `ws24` |
+     | **`s22n02w`** | **2L `B2-R` `C=16` `rc1=3.3 rc2=4.8` FT `H2=0`** | **`31.08 / 31.20`** | **`2.745 / 3.921`** | **`5.798 / 8.292`** (`SXM4`) | `ws23` |
+     | `s20n06w` | 2L `B2-R` `C=16` `rc1=3.3 rc2=4.8` FT `H2=16` | `30.81 / 31.01` | `2.880 / 4.086` | `6.020 / 8.562` (`SXM4`) | `ws23` |
+     | `s20n41w` | 2L `B2-R` `C=16` `rc1=3.6 rc2=5.0` FT `H2=16` | **`29.30 / 29.52`** | **`3.187 / 4.467`** | **`6.670 / 9.408`** (`SXM4`) | `ws23` |
+     | **`s15n08w`** | **2L `B2-R` `C=16` `rc1=3.6 rc2=5.5` `H2=16`** | **`27.36 / 27.43`** | **`3.567 / 5.017`** | **`7.540 / 10.618`** (`SXM4`) | `ws23` |
+     | **`s15n42w`** | **2L `B2-R` `C=16` `l0nodir` `33/45/55` (world rec)** | **`25.90 / 26.15`** | **`4.368 / 6.143`** | **`10.600 / 14.356`** (`PCIe`; `14.373` `SXM4`) | `ws23/24` |
+
+4. **Next Highest-ROI Whole-MD Levers (Directly From `ws23`/`ws24` Anatomy)**:
+   - **Push `s21n20` (`38.28`) under `1.00 ns` B200 whole-MD** (currently `1.136 ns`: `0.850` exact + `0.053` skin + `0.040` integ + `0.123` reb + `0.070` graph/sync):
+     1. Fuse leapfrog kick+drift+skin-check directly into the end of `NO-L0` `k_ws_l1_bwd` (`-0.040 ns` integ + `-0.025 ns` launch/sync).
+     2. Fuse `k_ws_a3_fwd` + `k_ws_a3_bwd` or 2-stage L1 split (`l1f+l1b` = `0.425 ns`, `a3f+a3b` = `0.377 ns`) + `r_l1` inner filter tuning to recover the last `~0.08 ns`.
+   - **Push Water `B2-R` (`s22n03w` `3.66 ns`, `s22n40w` `3.83 ns`, `s15n08w` `5.02 ns` B200) further**:
+     1. `k_ws_b2r_bwd_f16` (`a3b`) is still **33–38% of total Water force** (`0.84–1.26 ns` B200, `1.90–2.87 ns` A100) at `80 regs / 3 blk/SM` — try 4-lanes/atom (`64` atoms/blk, better L1 neighbor reuse) or FP16x2 dipole-force accumulation to unlock `64 regs / 4 blk/SM` with 0 spills.
+     2. Bin-shared `k_md_fill_outer` (load each neighbor bin into `__shared__` once per home bin instead of `4.5×` per atom) to cut Water `out_reb` (`5.67–6.94 -> ~2.5–3.0 ns` B200, saving another `~0.15 ns` B200 / `~0.30 ns` A100 on Water whole-MD!).
+   - **High-T `train_melt.xyz` retraining of finalists**: Train `train_melt.xyz` versions of `s22n36` (`18.39`), `s22n37` (`15.97`), `s14n12` (`10.44`), and `s12b12` (`8.16`) for 3000K-safe production MD.

@@ -1063,8 +1063,8 @@ void run_ws_md_bench(
     const bool need_tail = sep_tail;
     const bool need_l2_any = need_b2v_sep || need_csr2 || need_l0 || need_tail;
 
-    // V24-MD1: NO-L0 STO (no L2 tier) defaults to 0.45A L1 skin (halves rebuilds 54->~28 -> -4.2% whole-MD!)
-    const double skin_l1_def = (S == 3) ? (need_l2_any ? 0.25 : 0.45) : 0.40;
+    // V24b-MD1: 0.25A STO L1 skin beat 0.45A on both B200 (-0.047 ns) and A100 (-0.097 ns) by avoiding the 3.905A lattice shell!
+    const double skin_l1_def = (S == 3) ? 0.25 : 0.40;
     const double skin_l1_in = std::getenv("LOUPT_WS_MD_L1SKIN") ? std::atof(std::getenv("LOUPT_WS_MD_L1SKIN")) : skin_l1_def;
     const int lanes_outer = std::getenv("LOUPT_WS_MD_LANES") ? std::atoi(std::getenv("LOUPT_WS_MD_LANES")) : 4;
     const int use_graph = std::getenv("LOUPT_WS_MD_GRAPH") ? std::atoi(std::getenv("LOUPT_WS_MD_GRAPH")) : 1;
