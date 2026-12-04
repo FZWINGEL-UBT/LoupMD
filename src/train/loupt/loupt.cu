@@ -3759,11 +3759,23 @@ static int run_bench(const Opts& o) {
             if (l0dir) { dk0ptab.up(hkp); dk0ptab16.up(hkp_16); }
         }
 
-        // B2-P __shared__ Hermite cubic spline table in u = r^2 (f_ss[Cm] | h_sd[Cv] | f_dd1[Cv] | h_dd2[Cv], 128 bins -> 10 KB smem!)
+        // B2-P __shared__ Hermite cubic spline table in u = r^2 (f_ss[Cm] | h_sd[Cv] | f_dd1[Cv] | h_dd2[Cv], 128 bins)
+        // V11-1: Also packs SoA-paired FP16 tables pre-scaled by m.scale (5 KB smem, 2x LDS.128 + 1x LDS.64, FFMA2 on sm_100!)
         const int b2p_ni = 128;
         const double b2p_rc = b2p ? o.rc : 1.0;
         const bool b2p_same_r0 = b2p && C0 > 0 && std::fabs(o.r0 - b2p_rc) < 1e-6;
         Buf<float4> db2ptab;
+        Buf<uint4> db2ptab16_01, db2ptab16_23;
+        Buf<uint2> db2ptab16_4;
+        auto clamp_h = [](double v) -> uint16_t {
+            double c = std::max(-65000.0, std::min(65000.0, v));
+            __half h = __float2half_rn((float)c);
+            uint16_t u; std::memcpy(&u, &h, 2);
+            return u;
+        };
+        auto pk_pair_h2 = [&](double a, double b) -> uint32_t {
+            return (uint32_t)clamp_h(a) | ((uint32_t)clamp_h(b) << 16);
+        };
         if (b2p) {
             const int ntab = Cm + 3 * Cv;
             const double du = b2p_rc * b2p_rc / b2p_ni;
@@ -3802,13 +3814,37 @@ static int run_bench(const Opts& o) {
                 fill_b2p(Cm + 2 * Cv + k, 2, wt.data());
             }
             db2ptab.up(hb);
+            const double sc = (double)m.scale;
+            if (Cm == 2 && Cv == 1) {
+                std::vector<uint4> h01(b2p_ni), h23(b2p_ni);
+                std::vector<uint2> h4(b2p_ni);
+                for (int i = 0; i < b2p_ni; ++i) {
+                    const float4 s0 = hb[0 * b2p_ni + i], s1 = hb[1 * b2p_ni + i];
+                    const float4 s2 = hb[2 * b2p_ni + i], s3 = hb[3 * b2p_ni + i], s4 = hb[4 * b2p_ni + i];
+                    h01[i] = make_uint4(pk_pair_h2(sc * s0.x, sc * s1.x), pk_pair_h2(sc * s0.y, sc * s1.y),
+                                        pk_pair_h2(sc * s0.z, sc * s1.z), pk_pair_h2(sc * s0.w, sc * s1.w));
+                    h23[i] = make_uint4(pk_pair_h2(sc * s2.x, sc * s3.x), pk_pair_h2(sc * s2.y, sc * s3.y),
+                                        pk_pair_h2(sc * s2.z, sc * s3.z), pk_pair_h2(sc * s2.w, sc * s3.w));
+                    h4[i]  = make_uint2(pk_pair_h2(sc * s4.x, sc * s4.y), pk_pair_h2(sc * s4.z, sc * s4.w));
+                }
+                db2ptab16_01.up(h01); db2ptab16_23.up(h23); db2ptab16_4.up(h4);
+            } else {
+                std::vector<uint2> h4(b2p_ni);
+                for (int i = 0; i < b2p_ni; ++i) {
+                    const float4 s0 = hb[i];
+                    h4[i] = make_uint2(pk_pair_h2(sc * s0.x, sc * s0.y), pk_pair_h2(sc * s0.z, sc * s0.w));
+                }
+                db2ptab16_4.up(h4);
+            }
         }
 
         // Pair tail __shared__ spline table (uses exact same rational d^2 warp as k0 when fused into k0b_lpa8, else uniform d^2!)
         const bool tail_on = (o.tail_rc > 0.0 && m.iWt >= 0);
         const bool tail_same_r0 = tail_on && C0 > 0 && std::fabs(o.r0 - o.tail_rc) < 1e-6;
+        const bool tail_same_b2p = tail_on && !tail_same_r0 && b2p && std::fabs(o.tail_rc - b2p_rc) < 1e-6;
         const int tail_ni = tail_same_r0 ? k0_ni : 128;
         Buf<float4> dtab, dtab64;
+        Buf<uint2> dtab16;
         if (tail_on) {
             std::vector<T> hw((size_t)m.slots[m.iWt].n);
             CK(cudaMemcpy(hw.data(), m.par(m.iWt), hw.size() * sizeof(T), cudaMemcpyDeviceToHost));
@@ -3853,6 +3889,14 @@ static int run_bench(const Opts& o) {
                 }
             }
             dtab.up(ht4); dtab64.up(ht64);
+            if (tail_same_b2p) {
+                std::vector<uint2> ht16((size_t)P * 128);
+                for (size_t k = 0; k < ht4.size(); ++k) {
+                    const float4 c = ht4[k];
+                    ht16[k] = make_uint2(pk_pair_h2(c.x, c.y), pk_pair_h2(c.z, c.w));
+                }
+                dtab16.up(ht16);
+            }
         }
 
         // Build V4 Hybrid neighbor lists: coalesced float4 warp-striped for short-range + 4 B/edge CSR for LPA=8 long-range!
@@ -4025,6 +4069,10 @@ static int run_bench(const Opts& o) {
         W.b2p_ni = b2p_ni; W.b2p_rc2 = (float)(b2p_rc * b2p_rc);
         W.b2p_idu = b2p ? (float)(b2p_ni / (b2p_rc * b2p_rc)) : 0.0f;
         W.b2ptab = b2p ? db2ptab.p : nullptr;
+        W.b2ptab16_01 = (b2p && Cm == 2 && Cv == 1) ? db2ptab16_01.p : nullptr;
+        W.b2ptab16_23 = (b2p && Cm == 2 && Cv == 1) ? db2ptab16_23.p : nullptr;
+        W.b2ptab16_4  = b2p ? db2ptab16_4.p : nullptr;
+        W.ttab16_128  = tail_same_b2p ? dtab16.p : nullptr;
         W.warp = (float)o.warp; W.scale = (float)m.scale;
         W.tail_ni = tail_ni; W.tail_rt2 = (float)(o.tail_rc * o.tail_rc);
         W.tail_idu = tail_on ? (float)(tail_ni / (o.tail_rc * o.tail_rc)) : 0.0f;
@@ -4050,7 +4098,11 @@ static int run_bench(const Opts& o) {
                 cudaGetLastError();
             }
         };
-        const bool do_fuse_dg = (fuse_dg != 0) && two_l && (o.L == 1) && (dm_fp16 == 1);
+        const int use_b2p16 = std::getenv("LOUPT_WS_B2P16") ? std::atoi(std::getenv("LOUPT_WS_B2P16")) : (dg_mode >= 1 ? 1 : 0);
+        const bool b2p_f16 = b2p && (use_b2p16 != 0);
+        const bool b2p_fuse_tail = b2p_f16 && tail_same_b2p;
+        const bool do_sep_tail = sep_tail && !b2p_fuse_tail;
+        const bool do_fuse_dg = (fuse_dg != 0) && two_l && (o.L == 1) && (dm_fp16 == 1) && (C == 8 || std::getenv("LOUPT_WS_FUSE_DG") != nullptr);
         const bool fuse_eg = (m.Ez == 0) && (!tail_on || tail_same_r0 || sep_tail) && (two_l || b2p || C0 > 0 || sep_tail);
         const int b32 = Np / 32, b64 = Np / 64, b128 = Np / 128;
         const int* b2p_row = b2p_same_r0 ? d_row0.p : d_row2.p;
@@ -4198,12 +4250,28 @@ static int run_bench(const Opts& o) {
                 float* eg_b2p = fuse_eg ? d_Eg.p : nullptr;
                 auto dis_b2p = [&](auto sw_c) {
                     constexpr bool HSW = decltype(sw_c)::value;
-                    if (Cm == 1 && Cv == 0)
-                        ws::k_ws_b2p_lpa8<1, 0, 128, HSW, false><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, b2p_row, b2p_il, W.pos_s, W.sh, W.b2ptab, W.b2p_rc2, W.b2p_idu, W.scale, d_xm.p, d_vs.p, d_b2p16.p, d_sws.p, d_ezs.p, m.e0z.p, d_Fzs.p, d_Eml.p, eg_b2p, d_dXm.p, d_dVs.p, d_Fs.p);
-                    else if (d_b2p16.p)
-                        ws::k_ws_b2p_lpa8<2, 1, 128, HSW, true> <<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, b2p_row, b2p_il, W.pos_s, W.sh, W.b2ptab, W.b2p_rc2, W.b2p_idu, W.scale, d_xm.p, d_vs.p, d_b2p16.p, d_sws.p, d_ezs.p, m.e0z.p, d_Fzs.p, d_Eml.p, eg_b2p, d_dXm.p, d_dVs.p, d_Fs.p);
-                    else
-                        ws::k_ws_b2p_lpa8<2, 1, 128, HSW, false><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, b2p_row, b2p_il, W.pos_s, W.sh, W.b2ptab, W.b2p_rc2, W.b2p_idu, W.scale, d_xm.p, d_vs.p, d_b2p16.p, d_sws.p, d_ezs.p, m.e0z.p, d_Fzs.p, d_Eml.p, eg_b2p, d_dXm.p, d_dVs.p, d_Fs.p);
+                    if (b2p_f16) {
+                        auto go_b2p16 = [&](auto ft_c, auto st_c) {
+                            constexpr bool FT = decltype(ft_c)::value;
+                            constexpr int ST = decltype(st_c)::value;
+                            if (Cm == 1 && Cv == 0)
+                                ws::k_ws_b2p_lpa8_f16<1, 0, 128, HSW, false, FT, ST><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, b2p_row, b2p_il, W.pos_s, W.sh, W.b2ptab16_01, W.b2ptab16_23, W.b2ptab16_4, W.ttab16_128, W.b2p_rc2, W.b2p_idu, d_xm.p, d_vs.p, d_b2p16.p, d_sws.p, d_ezs.p, m.e0z.p, d_Fzs.p, d_Eml.p, d_et.p, eg_b2p, d_dXm.p, d_dVs.p, d_Fs.p);
+                            else if (d_b2p16.p)
+                                ws::k_ws_b2p_lpa8_f16<2, 1, 128, HSW, true,  FT, ST><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, b2p_row, b2p_il, W.pos_s, W.sh, W.b2ptab16_01, W.b2ptab16_23, W.b2ptab16_4, W.ttab16_128, W.b2p_rc2, W.b2p_idu, d_xm.p, d_vs.p, d_b2p16.p, d_sws.p, d_ezs.p, m.e0z.p, d_Fzs.p, d_Eml.p, d_et.p, eg_b2p, d_dXm.p, d_dVs.p, d_Fs.p);
+                            else
+                                ws::k_ws_b2p_lpa8_f16<2, 1, 128, HSW, false, FT, ST><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, b2p_row, b2p_il, W.pos_s, W.sh, W.b2ptab16_01, W.b2ptab16_23, W.b2ptab16_4, W.ttab16_128, W.b2p_rc2, W.b2p_idu, d_xm.p, d_vs.p, d_b2p16.p, d_sws.p, d_ezs.p, m.e0z.p, d_Fzs.p, d_Eml.p, d_et.p, eg_b2p, d_dXm.p, d_dVs.p, d_Fs.p);
+                        };
+                        if (b2p_fuse_tail && S == 3)      go_b2p16(std::true_type{},  std::integral_constant<int,3>{});
+                        else if (b2p_fuse_tail && S == 2) go_b2p16(std::true_type{},  std::integral_constant<int,2>{});
+                        else                              go_b2p16(std::false_type{}, std::integral_constant<int,3>{});
+                    } else {
+                        if (Cm == 1 && Cv == 0)
+                            ws::k_ws_b2p_lpa8<1, 0, 128, HSW, false><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, b2p_row, b2p_il, W.pos_s, W.sh, W.b2ptab, W.b2p_rc2, W.b2p_idu, W.scale, d_xm.p, d_vs.p, d_b2p16.p, d_sws.p, d_ezs.p, m.e0z.p, d_Fzs.p, d_Eml.p, eg_b2p, d_dXm.p, d_dVs.p, d_Fs.p);
+                        else if (d_b2p16.p)
+                            ws::k_ws_b2p_lpa8<2, 1, 128, HSW, true> <<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, b2p_row, b2p_il, W.pos_s, W.sh, W.b2ptab, W.b2p_rc2, W.b2p_idu, W.scale, d_xm.p, d_vs.p, d_b2p16.p, d_sws.p, d_ezs.p, m.e0z.p, d_Fzs.p, d_Eml.p, eg_b2p, d_dXm.p, d_dVs.p, d_Fs.p);
+                        else
+                            ws::k_ws_b2p_lpa8<2, 1, 128, HSW, false><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, b2p_row, b2p_il, W.pos_s, W.sh, W.b2ptab, W.b2p_rc2, W.b2p_idu, W.scale, d_xm.p, d_vs.p, d_b2p16.p, d_sws.p, d_ezs.p, m.e0z.p, d_Fzs.p, d_Eml.p, eg_b2p, d_dXm.p, d_dVs.p, d_Fs.p);
+                    }
                 };
                 if (has_sw) dis_b2p(std::true_type{});
                 else        dis_b2p(std::false_type{});
@@ -4401,7 +4469,7 @@ static int run_bench(const Opts& o) {
                 else if (C0 == 4 && S == 2 && !l0dir) dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
                 else if (C0 == 4 && S == 2 && l0dir)  dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
             }
-            if (sep_tail && fuse_eg) {
+            if (do_sep_tail && fuse_eg) {
                 if (S == 3) ws::k_ws_tail_lpa8<3, 128><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_rowt.p, d_ilt.p, W.pos_s, W.sh, W.ttab, W.tail_rt2, W.tail_idu, d_et.p, d_Fs.p, d_Eg.p);
                 else        ws::k_ws_tail_lpa8<2, 128><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_rowt.p, d_ilt.p, W.pos_s, W.sh, W.ttab, W.tail_rt2, W.tail_idu, d_et.p, d_Fs.p, d_Eg.p);
             }
@@ -4411,7 +4479,7 @@ static int run_bench(const Opts& o) {
         auto run_zbl_red = [&]() {
             if (fuse_eg) return;
             if (m.Ez > 0) ws::k_ws_zsw<<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, d_rcvs.p, d_snds.p, m.bdsw.p, d_Eml.p, d_Fs.p);
-            if (sep_tail) {
+            if (do_sep_tail) {
                 if (S == 3) ws::k_ws_tail_lpa8<3, 128><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_rowt.p, d_ilt.p, W.pos_s, W.sh, W.ttab, W.tail_rt2, W.tail_idu, d_et.p, d_Fs.p);
                 else        ws::k_ws_tail_lpa8<2, 128><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_rowt.p, d_ilt.p, W.pos_s, W.sh, W.ttab, W.tail_rt2, W.tail_idu, d_et.p, d_Fs.p);
             }
