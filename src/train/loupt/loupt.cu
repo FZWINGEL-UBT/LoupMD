@@ -4516,13 +4516,59 @@ static int run_bench(const Opts& o) {
             }
         }
 
+        // V18: 64-segment exact FP32 cubic spline in r for !basis_r2 (Water warp>0) L1 radial basis (nb == 4)
+        Buf<float4> dl1rtab_f;
+        if (!o.basis_r2 && o.nb == 4) {
+            constexpr int L1NI = 64;
+            const double rc1 = (double)m.o.rc1, irc1 = 1.0 / rc1, dr = rc1 / L1NI, warp = (double)o.warp;
+            auto eval_l1_phi = [&](double r, double ph[4], double dph[4]) {
+                const double t = std::min(std::max(r * irc1, 0.0), 1.0);
+                const double t2 = t * t, t4 = t2 * t2, t5 = t4 * t, t6 = t5 * t, t7 = t6 * t;
+                const double env = (t < 1.0) ? (1.0 - 21.0 * t5 + 35.0 * t6 - 15.0 * t7) : 0.0;
+                const double denv = (t < 1.0) ? (-105.0 * t4 + 210.0 * t5 - 105.0 * t6) : 0.0;
+                double x, dx = 2.0;
+                if (warp == 0.0) { x = 2.0 * t - 1.0; }
+                else {
+                    const double iden = 1.0 / (1.0 + warp * t);
+                    x = 2.0 * (1.0 + warp) * t * iden - 1.0;
+                    dx = 2.0 * (1.0 + warp) * iden * iden;
+                }
+                double tm2 = 1.0, tm1 = x, dm2 = 0.0, dm1 = 1.0;
+                for (int n = 0; n < 4; ++n) {
+                    double tn, dn;
+                    if (n == 0) { tn = 1.0; dn = 0.0; }
+                    else if (n == 1) { tn = x; dn = 1.0; }
+                    else {
+                        tn = 2.0 * x * tm1 - tm2;
+                        dn = 2.0 * x * dm1 + 2.0 * tm1 - dm2;
+                        tm2 = tm1; tm1 = tn; dm2 = dm1; dm1 = dn;
+                    }
+                    ph[n] = tn * env;
+                    dph[n] = (dn * dx * env + tn * denv) * irc1 * dr;
+                }
+            };
+            std::vector<float4> hf(4 * L1NI);
+            for (int i = 0; i < L1NI; ++i) {
+                double p0[4], d0[4], p1[4], d1[4];
+                eval_l1_phi(i * dr, p0, d0);
+                eval_l1_phi((i + 1) * dr, p1, d1);
+                for (int n = 0; n < 4; ++n) {
+                    hf[n * L1NI + i] = make_float4((float)p0[n], (float)d0[n],
+                        (float)(3.0 * (p1[n] - p0[n]) - 2.0 * d0[n] - d1[n]),
+                        (float)(2.0 * (p0[n] - p1[n]) + d0[n] + d1[n]));
+                }
+            }
+            dl1rtab_f.up(hf);
+        }
+
         // Pair tail __shared__ spline table (uses exact same rational d^2 warp as k0 when fused into k0b_lpa8, else uniform d^2!)
         const bool tail_on = (o.tail_rc > 0.0 && m.iWt >= 0);
         const bool tail_same_r0 = tail_on && C0 > 0 && std::fabs(o.r0 - o.tail_rc) < 1e-6;
         const bool tail_same_b2p = tail_on && !tail_same_r0 && b2p && std::fabs(o.tail_rc - b2p_rc) < 1e-6;
         const bool tail_same_b2r = tail_on && !tail_same_r0 && b2r && std::fabs(o.tail_rc - b2r_rc) < 1e-6;
+        const bool md_on = std::getenv("LOUPT_WS_MD") && std::atoi(std::getenv("LOUPT_WS_MD")) != 0;
         const bool tail_diff_b2r = tail_on && !tail_same_r0 && b2r && (b2r_rc < o.tail_rc - 1e-6) &&
-                                   (!std::getenv("LOUPT_WS_B2R_FTDIFF") || std::atoi(std::getenv("LOUPT_WS_B2R_FTDIFF")) != 0);
+                                   (std::getenv("LOUPT_WS_B2R_FTDIFF") ? (std::atoi(std::getenv("LOUPT_WS_B2R_FTDIFF")) != 0) : !md_on);
         const int tail_ni = tail_same_r0 ? k0_ni : 128;
         Buf<float4> dtab, dtab64;
         Buf<uint2> dtab16;
@@ -4668,7 +4714,7 @@ static int run_bench(const Opts& o) {
             if (b2r) {
                 d_dVr.zero((size_t)Np, m.st);
                 d_b2r_f.alloc((size_t)Np * 3);
-                d_rbar_q.alloc((size_t)Np); d_rbar_z.alloc((size_t)Np);
+                d_rbar_q.alloc((size_t)Np * ((Cm == 4 && Cv == 2) ? 3 : 1)); d_rbar_z.alloc((size_t)Np);
                 d_dsend_dir.alloc((size_t)Np * 3);
             } else {
                 d_dM_ab.alloc((size_t)Np * 2); d_dM_z.alloc((size_t)Np); d_dM32.alloc((size_t)Np * 18);
@@ -4795,6 +4841,8 @@ static int run_bench(const Opts& o) {
         W.b2rtab16_67 = (b2r && Cv == 2) ? db2rtab16_67.p : nullptr;
         W.b2rtab16_89 = (b2r && Cv == 2) ? db2rtab16_89.p : nullptr;
         W.b2rtab16_u2 = (b2r && Cv == 1) ? db2rtab16_u2.p : nullptr;
+        W.l1_idu = (!o.basis_r2 && o.nb == 4) ? (64.0f / W.rc1) : 0.0f;
+        W.l1rtab_f = (!o.basis_r2 && o.nb == 4) ? dl1rtab_f.p : nullptr;
         W.Wpol = (b2r && H2 == 0) ? dWpol.p : nullptr;
         W.bpol = (b2r && H2 == 0) ? m.par(m.ibpol) : nullptr;
         W.warp = (float)o.warp; W.scale = (float)m.scale;

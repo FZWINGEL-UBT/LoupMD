@@ -24,11 +24,11 @@ struct WsMdCell {
 };
 
 // -----------------------------------------------------------------------------
-// 1. Fused Velocity-Verlet mid-step + pos_s update + 3-tier displacement check
+// 1. Fused Velocity-Verlet mid-step + pos_s update + 3-tier displacement check (V18: float4 coalesced refs!)
 // -----------------------------------------------------------------------------
 __global__ void k_md_verlet_step(
     int Np, double dt,
-    double thresh_out2, double thresh_l2_2, double thresh_l1_2,
+    float thresh_out2, float thresh_l2_2, float thresh_l1_2,
     bool check_l2, bool check_l1,
     const int* __restrict__ orig_of,
     const int* __restrict__ z_sort,
@@ -36,9 +36,9 @@ __global__ void k_md_verlet_step(
     const double* __restrict__ inv_m,
     double* __restrict__ pos64,
     double* __restrict__ vel64,
-    const double* __restrict__ ref_out,
-    const double* __restrict__ ref_l2,
-    const double* __restrict__ ref_l1,
+    const float4* __restrict__ ref_out,
+    const float4* __restrict__ ref_l2,
+    const float4* __restrict__ ref_l1,
     float4* __restrict__ pos_s,
     int* __restrict__ flags  // [0]=need_outer, [1]=need_l2, [2]=need_l1
 ) {
@@ -51,7 +51,7 @@ __global__ void k_md_verlet_step(
         const double im = inv_m[si];
         const double vx0 = vel64[i3 + 0], vy0 = vel64[i3 + 1], vz0 = vel64[i3 + 2];
         const double x0  = pos64[i3 + 0], y0  = pos64[i3 + 1], z0  = pos64[i3 + 2];
-        const double rox = ref_out[i3 + 0], roy = ref_out[i3 + 1], roz = ref_out[i3 + 2];
+        const float4 ro  = __ldg(ref_out + si);
         const int sp = z_sort[si];
 
         const double k = dt * kMdConv * im;
@@ -64,16 +64,19 @@ __global__ void k_md_verlet_step(
 
         vel64[i3 + 0] = vx; vel64[i3 + 1] = vy; vel64[i3 + 2] = vz;
         pos64[i3 + 0] = x;  pos64[i3 + 1] = y;  pos64[i3 + 2] = z;
-        pos_s[si] = make_float4((float)x, (float)y, (float)z, __uint_as_float((uint32_t)sp));
+        const float xf = (float)x, yf = (float)y, zf = (float)z;
+        pos_s[si] = make_float4(xf, yf, zf, __uint_as_float((uint32_t)sp));
 
-        const double dox = x - rox, doy = y - roy, doz = z - roz;
+        const float dox = xf - ro.x, doy = yf - ro.y, doz = zf - ro.z;
         if (dox * dox + doy * doy + doz * doz >= thresh_out2) trig_out = true;
         if (check_l2) {
-            const double dl2x = x - ref_l2[i3 + 0], dl2y = y - ref_l2[i3 + 1], dl2z = z - ref_l2[i3 + 2];
+            const float4 r2 = __ldg(ref_l2 + si);
+            const float dl2x = xf - r2.x, dl2y = yf - r2.y, dl2z = zf - r2.z;
             if (dl2x * dl2x + dl2y * dl2y + dl2z * dl2z >= thresh_l2_2) trig_l2 = true;
         }
         if (check_l1) {
-            const double dl1x = x - ref_l1[i3 + 0], dl1y = y - ref_l1[i3 + 1], dl1z = z - ref_l1[i3 + 2];
+            const float4 r1 = __ldg(ref_l1 + si);
+            const float dl1x = xf - r1.x, dl1y = yf - r1.y, dl1z = zf - r1.z;
             if (dl1x * dl1x + dl1y * dl1y + dl1z * dl1z >= thresh_l1_2) trig_l1 = true;
         }
     }
@@ -183,27 +186,27 @@ __global__ void k_md_epot64(
     if (threadIdx.x == 0) atomicAdd(out_epot, sh[0]);
 }
 
-// Save reference positions on inner rebuild (no wrapping so outer shift codes stay exact!)
-__global__ void k_md_save_ref(int Np, const double* __restrict__ pos64, double* __restrict__ ref_a, double* __restrict__ ref_b) {
-    const size_t t = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (t < (size_t)Np * 3) {
-        const double v = pos64[t];
-        ref_a[t] = v;
-        if (ref_b) ref_b[t] = v;
+// Save float4 reference positions on inner rebuild (no wrapping so outer shift codes stay exact!)
+__global__ void k_md_save_ref(int Np, const float4* __restrict__ pos_s, float4* __restrict__ ref_a, float4* __restrict__ ref_b) {
+    const int si = blockIdx.x * blockDim.x + threadIdx.x;
+    if (si < Np) {
+        const float4 v = __ldg(pos_s + si);
+        ref_a[si] = v;
+        if (ref_b) ref_b[si] = v;
     }
 }
 
 // -----------------------------------------------------------------------------
-// 2. Spatial Cell-List Binning + Bin-Sorted Outer Neighbor Fill (V17-MD)
+// 2. Spatial Cell-List Binning + Bin-Sorted Outer Neighbor Fill (V18-MD)
 // -----------------------------------------------------------------------------
 __global__ void k_md_wrap_and_bin(
     int Np, WsMdCell cell, int nx, int ny, int nz,
     const int* __restrict__ orig_of,
     const int* __restrict__ z_sort,
     double* __restrict__ pos64,
-    double* __restrict__ ref_out,
-    double* __restrict__ ref_l2,
-    double* __restrict__ ref_l1,
+    float4* __restrict__ ref_out,
+    float4* __restrict__ ref_l2,
+    float4* __restrict__ ref_l1,
     float4* __restrict__ pos_s,
     int* __restrict__ atom_bin,
     int* __restrict__ bin_cnt
@@ -227,10 +230,11 @@ __global__ void k_md_wrap_and_bin(
     const double y = f0 * cell.c[1] + f1 * cell.c[4] + f2 * cell.c[7];
     const double z = f0 * cell.c[2] + f1 * cell.c[5] + f2 * cell.c[8];
     pos64[i3 + 0] = x;   pos64[i3 + 1] = y;   pos64[i3 + 2] = z;
-    ref_out[i3 + 0] = x; ref_out[i3 + 1] = y; ref_out[i3 + 2] = z;
-    ref_l2[i3 + 0] = x;  ref_l2[i3 + 1] = y;  ref_l2[i3 + 2] = z;
-    ref_l1[i3 + 0] = x;  ref_l1[i3 + 1] = y;  ref_l1[i3 + 2] = z;
-    pos_s[si] = make_float4((float)x, (float)y, (float)z, __uint_as_float((uint32_t)z_sort[si]));
+    const float4 pf = make_float4((float)x, (float)y, (float)z, __uint_as_float((uint32_t)z_sort[si]));
+    pos_s[si]   = pf;
+    ref_out[si] = pf;
+    ref_l2[si]  = pf;
+    ref_l1[si]  = pf;
 
     int bx = (int)(f0 * nx); if (bx < 0) bx = 0; if (bx >= nx) bx = nx - 1;
     int by = (int)(f1 * ny); if (by < 0) by = 0; if (by >= ny) by = ny - 1;
@@ -302,7 +306,8 @@ __global__ void __launch_bounds__(128) k_md_fill_outer_v2(
     const unsigned sub_mask = (((1u << LANES) - 1u) << (sub_in_warp * LANES));
     const unsigned lo_mask  = (((1u << sub_ln) - 1u) << (sub_in_warp * LANES));
 
-    uint32_t* dst = outer_eid + (size_t)si * outer_stride;
+    // V18-MD3: index outer_eid & outer_deg by bin-sorted p_atom for 100% contiguous DRAM writes AND reads!
+    uint32_t* dst = outer_eid + (size_t)p_atom * outer_stride;
     int deg = 0;
 
     for (int s = 0; s < n_st; ++s) {
@@ -358,20 +363,31 @@ __global__ void __launch_bounds__(128) k_md_fill_outer_v2(
         }
     }
     if (sub_ln == 0) {
-        outer_deg[si] = deg;
+        outer_deg[p_atom] = deg;
         if (deg > outer_stride) atomicMax(overflow_max, deg);
     }
 }
 
 // -----------------------------------------------------------------------------
-// 3. Fast 1-Pass Filter Kernels from outer_eid -> CSR (L2/L0/tail) and Warp-Striped (L1/B2V)
+// 3. Fast 1-Pass Bin-Sorted Filter Kernels (V18-MD: outer_eid[p_atom] & CSR -> L1/L2/tail)
 // -----------------------------------------------------------------------------
-// 1-pass FUSED multi-list filter from outer_eid -> up to 3 compact tmp buffers (L1 + L2/B2V + tail/L0)
-// Reads outer_eid and pos_s[j] ONCE, computes d^2 ONCE!
+// Tiny alias kernel: map L1 species-sorted wo1[w*(nr1+1) + 0..nr1] -> B2-V wo2[2*w .. 2*w+1]
+// so B2-V shares eid1 directly whenever rc2 <= rc1 (zero d_e2, zero L2 rebuilds on s14n13!)
+__global__ void k_md_wo1_to_wo2(int nw, int nr1, const int* __restrict__ wo1, int* __restrict__ wo2) {
+    const int w = blockIdx.x * blockDim.x + threadIdx.x;
+    if (w < nw) {
+        wo2[2 * w + 0] = wo1[w * (nr1 + 1)];
+        wo2[2 * w + 1] = wo1[w * (nr1 + 1) + nr1];
+    }
+}
+
+// 1-pass FUSED bin-sorted multi-list filter from outer_eid[p_atom] -> up to 3 compact tmp buffers
+// Iterating in bin-sorted p_atom order gives contiguous outer_eid reads + 8x L1 cache reuse on pos_s[j]!
 __global__ void __launch_bounds__(128) k_md_filter_multi(
-    int Np, int nr1, bool by_sp1, float r1_sq, int outer_stride, int tmp1_stride,
+    int N, int nr1, bool by_sp1, float r1_sq, int outer_stride, int tmp1_stride,
     bool do_l2, float r2_sq, int tmp2_stride,
     bool do_l3, float r3_sq, int tmp3_stride,
+    const int* __restrict__ bin_si,
     const float4* __restrict__ pos_s,
     const float4* __restrict__ sh_in,
     const uint32_t* __restrict__ outer_eid,
@@ -387,10 +403,11 @@ __global__ void __launch_bounds__(128) k_md_filter_multi(
 
     const int sub_id = threadIdx.x >> 4;
     const int sub_ln = threadIdx.x & 15;
-    const int si = blockIdx.x * 8 + sub_id;
-    if (si >= Np) return;
+    const int p_atom = blockIdx.x * 8 + sub_id;
+    if (p_atom >= N) return;
 
-    const int deg = __ldg(outer_deg + si);
+    const int si  = __ldg(bin_si + p_atom);
+    const int deg = __ldg(outer_deg + p_atom);
     if (deg == 0) {
         if (sub_ln < nr1) tmp1_deg[si * nr1 + sub_ln] = 0;
         if (sub_ln == 0) {
@@ -400,7 +417,7 @@ __global__ void __launch_bounds__(128) k_md_filter_multi(
         return;
     }
     const float4 pi = __ldg(pos_s + si);
-    const uint32_t* src = outer_eid + (size_t)si * outer_stride;
+    const uint32_t* src = outer_eid + (size_t)p_atom * outer_stride;
     const bool hi_half = ((threadIdx.x & 16) != 0);
     const unsigned sub_mask = hi_half ? 0xffff0000u : 0x0000ffffu;
     const unsigned lo_mask  = ((1u << sub_ln) - 1u) << (hi_half ? 16 : 0);
@@ -472,9 +489,10 @@ __global__ void __launch_bounds__(128) k_md_filter_multi(
     }
 }
 
-// 1-pass filter from outer_eid -> compact tmp_eid [Np, nr, tmp_stride] (nr = S if by_sp else 1)
+// 1-pass bin-sorted filter from outer_eid[p_atom] -> compact tmp_eid [Np, nr, tmp_stride] (nr = S if by_sp else 1)
 __global__ void __launch_bounds__(128) k_md_filter_to_tmp(
-    int Np, int nr, bool by_sp, float r_cut2, int outer_stride, int tmp_stride,
+    int N, int nr, bool by_sp, float r_cut2, int outer_stride, int tmp_stride,
+    const int* __restrict__ bin_si,
     const float4* __restrict__ pos_s,
     const float4* __restrict__ sh_in,
     const uint32_t* __restrict__ outer_eid,
@@ -489,16 +507,87 @@ __global__ void __launch_bounds__(128) k_md_filter_to_tmp(
 
     const int sub_id = threadIdx.x >> 4;
     const int sub_ln = threadIdx.x & 15;
-    const int si = blockIdx.x * 8 + sub_id;
-    if (si >= Np) return;
+    const int p_atom = blockIdx.x * 8 + sub_id;
+    if (p_atom >= N) return;
 
-    const int deg = __ldg(outer_deg + si);
+    const int si  = __ldg(bin_si + p_atom);
+    const int deg = __ldg(outer_deg + p_atom);
     if (deg == 0) {
         if (sub_ln < nr) tmp_deg[si * nr + sub_ln] = 0;
         return;
     }
     const float4 pi = __ldg(pos_s + si);
-    const uint32_t* src = outer_eid + (size_t)si * outer_stride;
+    const uint32_t* src = outer_eid + (size_t)p_atom * outer_stride;
+    const bool hi_half = ((threadIdx.x & 16) != 0);
+    const unsigned sub_mask = hi_half ? 0xffff0000u : 0x0000ffffu;
+    const unsigned lo_mask  = ((1u << sub_ln) - 1u) << (hi_half ? 16 : 0);
+
+    int cnt_s[4] = {0, 0, 0, 0};
+    for (int k0 = 0; k0 < deg; k0 += 16) {
+        const int k = k0 + sub_ln;
+        int sp_hit = -1;
+        uint32_t eid = 0u;
+        if (k < deg) {
+            eid = __ldg(src + k);
+            const float4 pj = __ldg(pos_s + (eid >> 5));
+            const float4 sv = sSh[eid & 31u];
+            const float vx = pi.x - pj.x + sv.x, vy = pi.y - pj.y + sv.y, vz = pi.z - pj.z + sv.z;
+            if (vx * vx + vy * vy + vz * vz < r_cut2) {
+                sp_hit = by_sp ? (int)__float_as_uint(pj.w) : 0;
+            }
+        }
+        for (int s = 0; s < nr; ++s) {
+            const bool hit = (sp_hit == s);
+            const unsigned bm = __ballot_sync(sub_mask, hit) & sub_mask;
+            if (bm) {
+                if (hit) {
+                    const int pos = cnt_s[s] + __popc(bm & lo_mask);
+                    if (pos < tmp_stride) tmp_eid[((size_t)si * nr + s) * tmp_stride + pos] = eid;
+                }
+                cnt_s[s] += __popc(bm);
+            }
+        }
+    }
+    if (sub_ln == 0) {
+        int mx = 0;
+        for (int s = 0; s < nr; ++s) {
+            tmp_deg[si * nr + s] = cnt_s[s];
+            if (cnt_s[s] > mx) mx = cnt_s[s];
+        }
+        if (mx > tmp_stride) atomicMax(overflow_max, mx);
+    }
+}
+
+// V18-MD2: 1-pass bin-sorted filter from valid CSR list (L2/L0/tail, 2.5-3.5x fewer edges than outer_eid!) -> tmp_eid
+__global__ void __launch_bounds__(128) k_md_filter_csr_to_tmp(
+    int N, int nr, bool by_sp, float r_cut2, int tmp_stride,
+    const int* __restrict__ bin_si,
+    const float4* __restrict__ pos_s,
+    const float4* __restrict__ sh_in,
+    const int* __restrict__ src_row,
+    const uint32_t* __restrict__ src_il,
+    uint32_t* __restrict__ tmp_eid,
+    int* __restrict__ tmp_deg,       // [Np * nr]
+    int* __restrict__ overflow_max
+) {
+    __shared__ float4 sSh[32];
+    if (threadIdx.x < 32) sSh[threadIdx.x] = sh_in[threadIdx.x];
+    __syncthreads();
+
+    const int sub_id = threadIdx.x >> 4;
+    const int sub_ln = threadIdx.x & 15;
+    const int p_atom = blockIdx.x * 8 + sub_id;
+    if (p_atom >= N) return;
+
+    const int si = __ldg(bin_si + p_atom);
+    const int r0 = __ldg(src_row + si), r1 = __ldg(src_row + si + 1);
+    const int deg = r1 - r0;
+    if (deg == 0) {
+        if (sub_ln < nr) tmp_deg[si * nr + sub_ln] = 0;
+        return;
+    }
+    const float4 pi = __ldg(pos_s + si);
+    const uint32_t* src = src_il + r0;
     const bool hi_half = ((threadIdx.x & 16) != 0);
     const unsigned sub_mask = hi_half ? 0xffff0000u : 0x0000ffffu;
     const unsigned lo_mask  = ((1u << sub_ln) - 1u) << (hi_half ? 16 : 0);
@@ -662,13 +751,16 @@ void run_ws_md_bench(
 
     const bool need_l0   = (C0 > 0);
     const bool need_b2v  = two_l;
+    const bool share_l1_a3 = need_b2v && (rc2 <= rc1 + 1e-6) &&
+                             (!std::getenv("LOUPT_WS_MD_SHARE_L1A3") || std::atoi(std::getenv("LOUPT_WS_MD_SHARE_L1A3")) != 0);
+    const bool need_b2v_sep = need_b2v && !share_l1_a3;
     const bool need_csr2 = (b2p && !b2p_same_r0) || (b2r && !b2r_same_r0);
     const bool need_tail = sep_tail;
-    const bool need_l2_any = need_b2v || need_csr2 || need_l0 || need_tail;
+    const bool need_l2_any = need_b2v_sep || need_csr2 || need_l0 || need_tail;
 
     double rc_max = rc1;
     if (need_l0)   rc_max = std::max(rc_max, r0);
-    if (need_b2v || need_csr2) rc_max = std::max(rc_max, rc2);
+    if (need_b2v_sep || need_csr2) rc_max = std::max(rc_max, rc2);
     if (need_tail) rc_max = std::max(rc_max, tail_rc);
 
     // Effective 3-tier skins: skin_out >= skin_l2 >= skin_l1
@@ -678,12 +770,21 @@ void run_ws_md_bench(
     const bool check_l1  = (skin_l1 < skin_l2 - 1e-6) || (!need_l2_any && skin_l1 < skin_out - 1e-6);
 
     const double r_l1_list = rc1 + skin_l1;
-    const double r_l2_list = rc2 + skin_l2;
+    const double r_l2_list = share_l1_a3 ? r_l1_list : (rc2 + skin_l2);
     const double r_l0_list = r0 + skin_l2;
     const double r_tl_list = tail_rc + skin_l2;
     // Mathematically exact: if |x(t)-ref_out| < 0.5*skin_out and |x(t)-ref_k| < 0.5*skin_k,
     // every pair with d(t) < rc_k <= rc_max had d(t0) < rc_max + skin_out (in outer_eid) AND d(t1) < rc_k + skin_k!
     const double r_outer   = rc_max + skin_out;
+
+    // V18-MD2: pick smallest valid CSR list (rc_src >= rc1) as L1 inner-filter source (2.5-3.5x fewer edges than outer!)
+    int l1_src_kind = 0; // 0=outer_eid, 1=d_il2, 2=d_il0, 3=d_ilt
+    if (check_l2) {
+        double best_rc = 1e9;
+        if (need_csr2 && rc2 >= rc1 - 1e-6 && rc2 < best_rc) { best_rc = rc2; l1_src_kind = 1; }
+        if (need_l0   && r0  >= rc1 - 1e-6 && r0  < best_rc) { best_rc = r0;  l1_src_kind = 2; }
+        if (need_tail && tail_rc >= rc1 - 1e-6 && tail_rc < best_rc) { best_rc = tail_rc; l1_src_kind = 3; }
+    }
 
     // Cell matrix & plane spacings
     WsMdCell cell{};
@@ -820,12 +921,12 @@ void run_ws_md_bench(
     int outer_stride = std::max(64, (int)std::ceil(1.65 * rho * (4.0 / 3.0) * 3.14159265 * r_outer * r_outer * r_outer) + 32);
     outer_stride = (outer_stride + 15) & ~15;
     int tmp1_stride  = std::max(24, (int)std::ceil(1.8 * rho * (4.0 / 3.0) * 3.14159265 * r_l1_list * r_l1_list * r_l1_list) + 16);
-    const double r_l2_max = std::max({need_b2v || need_csr2 ? r_l2_list : 0.0, need_l0 ? r_l0_list : 0.0, need_tail ? r_tl_list : 0.0, 2.0});
+    const double r_l2_max = std::max({need_b2v_sep || need_csr2 ? r_l2_list : 0.0, need_l0 ? r_l0_list : 0.0, need_tail ? r_tl_list : 0.0, 2.0});
     int tmp2_stride  = std::max(32, (int)std::ceil(1.8 * rho * (4.0 / 3.0) * 3.14159265 * r_l2_max * r_l2_max * r_l2_max) + 16);
     tmp2_stride = (tmp2_stride + 15) & ~15;
 
-    Buf<double> d_pos64, d_vel64, d_ref_out, d_ref_l2, d_ref_l1, d_mass, d_invm, d_ekin, d_epot64;
-    Buf<float4> d_pos_s, d_sh, d_bin_pos, d_v1, d_v2;
+    Buf<double> d_pos64, d_vel64, d_mass, d_invm, d_ekin, d_epot64;
+    Buf<float4> d_pos_s, d_ref_out, d_ref_l2, d_ref_l1, d_sh, d_bin_pos, d_v1, d_v2;
     Buf<char4>  d_stencil;
     Buf<int>    d_atom_bin, d_bin_cnt, d_bin_off, d_bin_cur, d_bin_si, d_bin_b, d_outer_deg, d_flags, d_ovf;
     Buf<int>    d_tmp1_deg, d_wmax1, d_woff1, d_wo1;
@@ -835,16 +936,17 @@ void run_ws_md_bench(
     Buf<unsigned char> d_cub_tmp;
 
     // Assign fused multi-list filter slots: Slot 1 = L1, Slot 2 = B2V / CSR2 / L0, Slot 3 = tail / L0
-    const int slot2_kind = need_b2v ? 1 : (need_csr2 ? 2 : (need_l0 ? 3 : 0));
+    const int slot2_kind = need_b2v_sep ? 1 : (need_csr2 ? 2 : (need_l0 ? 3 : 0));
     const double slot2_r = (slot2_kind == 1 || slot2_kind == 2) ? r_l2_list : (slot2_kind == 3 ? r_l0_list : 0.0);
     const int slot3_kind = need_tail ? 1 : ((need_l0 && slot2_kind != 3) ? 2 : 0);
     const double slot3_r = (slot3_kind == 1) ? r_tl_list : (slot3_kind == 2 ? r_l0_list : 0.0);
     const bool need_slot4_l0 = (need_l0 && slot2_kind != 3 && slot3_kind != 2);
     int tmp3_stride = tmp2_stride;
 
-    d_pos64.up(h_pos64); d_vel64.up(h_vel64); d_ref_out.up(h_pos64); d_ref_l2.up(h_pos64); d_ref_l1.up(h_pos64);
+    d_pos64.up(h_pos64); d_vel64.up(h_vel64);
+    d_pos_s.up(wl.pos_s); d_ref_out.up(wl.pos_s); d_ref_l2.up(wl.pos_s); d_ref_l1.up(wl.pos_s);
     d_mass.up(h_mass); d_invm.up(h_invm); d_ekin.alloc(1); d_epot64.alloc(1);
-    d_pos_s.up(wl.pos_s); d_sh.up(h_sh); d_stencil.up(h_stencil);
+    d_sh.up(h_sh); d_stencil.up(h_stencil);
     d_atom_bin.alloc((size_t)Np); d_bin_cnt.alloc((size_t)n_bins + 1); d_bin_off.alloc((size_t)n_bins + 1);
     d_bin_cur.alloc((size_t)n_bins); d_bin_si.alloc((size_t)Np); d_bin_b.alloc((size_t)Np); d_bin_pos.alloc((size_t)Np);
     d_outer_deg.alloc((size_t)Np); d_flags.alloc(12); d_ovf.alloc(4);
@@ -865,8 +967,9 @@ void run_ws_md_bench(
         d_tmp3_eid.alloc((size_t)Np * tmp3_stride);
     }
     int e2_rows_cap = 0;
-    if (need_b2v) {
-        d_wmax2.alloc((size_t)nw + 1); d_woff2.alloc((size_t)nw + 1); d_wo2.alloc((size_t)nw * 2);
+    if (need_b2v) d_wo2.alloc((size_t)nw * 2);
+    if (need_b2v_sep) {
+        d_wmax2.alloc((size_t)nw + 1); d_woff2.alloc((size_t)nw + 1);
         e2_rows_cap = nw * std::max(8, tmp2_stride / 2);
         d_e2.alloc((size_t)e2_rows_cap * 32);
         if constexpr (!kWsE4) d_v2.alloc((size_t)e2_rows_cap * 32);
@@ -894,7 +997,8 @@ void run_ws_md_bench(
         ctx.wo1     = d_wo1.p;
         ctx.W.eid1  = d_e1.p;
         if constexpr (!kWsE4) ctx.v1 = d_v1.p;
-        if (need_b2v)  { ctx.wo2 = d_wo2.p; ctx.W.eid2 = d_e2.p; if constexpr (!kWsE4) ctx.v2 = d_v2.p; }
+        if (share_l1_a3)       { ctx.wo2 = d_wo2.p; ctx.W.eid2 = d_e1.p; if constexpr (!kWsE4) ctx.v2 = d_v1.p; }
+        else if (need_b2v_sep) { ctx.wo2 = d_wo2.p; ctx.W.eid2 = d_e2.p; if constexpr (!kWsE4) ctx.v2 = d_v2.p; }
         if (need_l0)   { ctx.row0 = d_row0.p; ctx.il0 = d_il0.p; }
         if (need_csr2) { ctx.b2p_row = d_row2.p; ctx.b2p_il = d_il2.p; }
         else if (b2p_same_r0 || b2r_same_r0) { ctx.b2p_row = d_row0.p; ctx.b2p_il = d_il0.p; }
@@ -902,18 +1006,27 @@ void run_ws_md_bench(
     };
     bind_ctx();
 
-    // Helper: 1-pass filter outer_eid -> warp-striped list (L1 or B2-V)
+    // Helper: 1-pass bin-sorted filter (from valid CSR L2/L0/tail when available, else outer_eid) -> warp-striped list
     auto rebuild_warp_list = [&](int nr, bool by_sp, double r_cut, int& tmp_stride,
                                  Buf<uint32_t>& d_tmp_eid, Buf<int>& d_tmp_deg,
                                  Buf<int>& d_wmax, Buf<int>& d_woff, Buf<int>& d_wo,
-                                 Buf<uint32_t>& d_ew, Buf<float4>& d_vw, int& rows_cap, int& out_rows) {
+                                 Buf<uint32_t>& d_ew, Buf<float4>& d_vw, int& rows_cap, int& out_rows,
+                                 const int* csr_src_row = nullptr, const uint32_t* csr_src_il = nullptr) {
         const float r2 = (float)(r_cut * r_cut);
         while (true) {
             d_ovf.zero(1, st);
-            k_md_filter_to_tmp<<<(Np + 7) / 8, 128, 0, st>>>(
-                Np, nr, by_sp, r2, outer_stride, tmp_stride,
-                d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
-                d_tmp_eid.p, d_tmp_deg.p, d_ovf.p);
+            if (Np > N) d_tmp_deg.zero((size_t)Np * nr, st);
+            if (csr_src_row && csr_src_il) {
+                k_md_filter_csr_to_tmp<<<(N + 7) / 8, 128, 0, st>>>(
+                    N, nr, by_sp, r2, tmp_stride,
+                    d_bin_si.p, d_pos_s.p, d_sh.p, csr_src_row, csr_src_il,
+                    d_tmp_eid.p, d_tmp_deg.p, d_ovf.p);
+            } else {
+                k_md_filter_to_tmp<<<(N + 7) / 8, 128, 0, st>>>(
+                    N, nr, by_sp, r2, outer_stride, tmp_stride,
+                    d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
+                    d_tmp_eid.p, d_tmp_deg.p, d_ovf.p);
+            }
             k_md_warp_max<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, nr, d_tmp_deg.p, d_wmax.p);
             size_t cb = cub_bytes;
             cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_wmax.p, d_woff.p, nw * nr + 1, st);
@@ -939,14 +1052,15 @@ void run_ws_md_bench(
         }
     };
 
-    // Helper: 1-pass filter outer_eid -> CSR list (zero second pos_s gather pass!)
+    // Helper: 1-pass bin-sorted filter outer_eid -> CSR list (zero second pos_s gather pass!)
     auto rebuild_csr_list = [&](double r_cut, Buf<int>& d_row, Buf<uint32_t>& d_il, int& cap, int& out_edges) {
         const float r2 = (float)(r_cut * r_cut);
         while (true) {
             d_ovf.zero(1, st);
-            k_md_filter_to_tmp<<<(Np + 7) / 8, 128, 0, st>>>(
-                Np, 1, false, r2, outer_stride, tmp2_stride,
-                d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
+            if (Np > N) d_tmp2_deg.zero((size_t)Np, st);
+            k_md_filter_to_tmp<<<(N + 7) / 8, 128, 0, st>>>(
+                N, 1, false, r2, outer_stride, tmp2_stride,
+                d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
                 d_tmp2_eid.p, d_tmp2_deg.p, d_ovf.p);
             size_t cb = cub_bytes;
             cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp2_deg.p, d_row.p, Np + 1, st);
@@ -975,11 +1089,11 @@ void run_ws_md_bench(
     auto refresh_vecs = [&]() {
         if constexpr (!kWsE4) {
             k_md_refresh_vec<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, nr1, d_wo1.p, d_e1.p, d_pos_s.p, d_sh.p, d_v1.p);
-            if (need_b2v) k_md_refresh_vec<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, 1, d_wo2.p, d_e2.p, d_pos_s.p, d_sh.p, d_v2.p);
+            if (need_b2v_sep) k_md_refresh_vec<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, 1, d_wo2.p, d_e2.p, d_pos_s.p, d_sh.p, d_v2.p);
         }
     };
 
-    // Single-pass fused inner rebuild of L1 + Slot 2 (B2V/CSR2/L0) + Slot 3 (tail/L0) in ONE outer_eid scan & ONE sync!
+    // Single-pass fused bin-sorted inner rebuild of L1 + Slot 2 (B2V/CSR2/L0) + Slot 3 (tail/L0) in ONE scan & ONE sync!
     auto rebuild_all_inner = [&]() {
         const float r1_sq = (float)(r_l1_list * r_l1_list);
         const float r2_sq = (float)(slot2_r * slot2_r);
@@ -988,11 +1102,16 @@ void run_ws_md_bench(
         int* row_s3 = (slot3_kind == 1) ? d_rowt.p : ((slot3_kind == 2) ? d_row0.p : nullptr);
         while (true) {
             d_ovf.zero(3, st);
-            k_md_filter_multi<<<(Np + 7) / 8, 128, 0, st>>>(
-                Np, nr1, Sp > 0, r1_sq, outer_stride, tmp1_stride,
+            if (Np > N) {
+                d_tmp1_deg.zero((size_t)Np * nr1, st);
+                if (slot2_kind > 0) d_tmp2_deg.zero((size_t)Np, st);
+                if (slot3_kind > 0) d_tmp3_deg.zero((size_t)Np, st);
+            }
+            k_md_filter_multi<<<(N + 7) / 8, 128, 0, st>>>(
+                N, nr1, Sp > 0, r1_sq, outer_stride, tmp1_stride,
                 slot2_kind > 0, r2_sq, tmp2_stride,
                 slot3_kind > 0, r3_sq, tmp3_stride,
-                d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
+                d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
                 d_tmp1_eid.p, d_tmp1_deg.p,
                 slot2_kind > 0 ? d_tmp2_eid.p : nullptr, slot2_kind > 0 ? d_tmp2_deg.p : nullptr,
                 slot3_kind > 0 ? d_tmp3_eid.p : nullptr, slot3_kind > 0 ? d_tmp3_deg.p : nullptr,
@@ -1037,6 +1156,10 @@ void run_ws_md_bench(
             }
             k_md_pack_warp<<<(nw * 32 + 255) / 256, 256, 0, st>>>(
                 nw, nr1, tmp1_stride, e1_rows_cap, d_woff1.p, d_tmp1_deg.p, d_tmp1_eid.p, d_wo1.p, d_e1.p);
+            if (share_l1_a3) {
+                k_md_wo1_to_wo2<<<(nw + 255) / 256, 256, 0, st>>>(nw, nr1, d_wo1.p, d_wo2.p);
+                last_e2_rows = last_e1_rows;
+            }
 
             if (slot2_kind == 1) {
                 last_e2_rows = h_flags[9];
@@ -1113,13 +1236,19 @@ void run_ws_md_bench(
     };
 
     auto do_inner_l2_rebuild = [&]() {
-        k_md_save_ref<<<((size_t)Np * 3 + 255) / 256, 256, 0, st>>>(Np, d_pos64.p, d_ref_l2.p, d_ref_l1.p);
+        k_md_save_ref<<<(Np + 255) / 256, 256, 0, st>>>(Np, d_pos_s.p, d_ref_l2.p, d_ref_l1.p);
         rebuild_all_inner();
     };
 
     auto do_inner_l1_rebuild = [&]() {
-        k_md_save_ref<<<((size_t)Np * 3 + 255) / 256, 256, 0, st>>>(Np, d_pos64.p, d_ref_l1.p, nullptr);
-        rebuild_warp_list(nr1, Sp > 0, r_l1_list, tmp1_stride, d_tmp1_eid, d_tmp1_deg, d_wmax1, d_woff1, d_wo1, d_e1, d_v1, e1_rows_cap, last_e1_rows);
+        k_md_save_ref<<<(Np + 255) / 256, 256, 0, st>>>(Np, d_pos_s.p, d_ref_l1.p, nullptr);
+        const int* srow = (l1_src_kind == 1) ? d_row2.p : ((l1_src_kind == 2) ? d_row0.p : ((l1_src_kind == 3) ? d_rowt.p : nullptr));
+        const uint32_t* sil = (l1_src_kind == 1) ? d_il2.p : ((l1_src_kind == 2) ? d_il0.p : ((l1_src_kind == 3) ? d_ilt.p : nullptr));
+        rebuild_warp_list(nr1, Sp > 0, r_l1_list, tmp1_stride, d_tmp1_eid, d_tmp1_deg, d_wmax1, d_woff1, d_wo1, d_e1, d_v1, e1_rows_cap, last_e1_rows, srow, sil);
+        if (share_l1_a3) {
+            k_md_wo1_to_wo2<<<(nw + 255) / 256, 256, 0, st>>>(nw, nr1, d_wo1.p, d_wo2.p);
+            last_e2_rows = last_e1_rows;
+        }
         bind_ctx();
     };
 
@@ -1143,8 +1272,8 @@ void run_ws_md_bench(
         }
     }
     const double rms_df_mev = 1000.0 * std::sqrt(ss_df / (3.0 * N));
-    std::printf("ws_md init: N=%d bins=%dx%dx%d (n_st=%d lanes=%d ortho=%d) r_out=%.2f r_l2=%.2f r_l1=%.2f (gr=%d) | step0 parity: rms %.4f meV/A max %.3e eV/A\n",
-                N, nx, ny, nz, n_st, lanes_outer, is_ortho ? 1 : 0, r_outer, r_l2_list, r_l1_list, use_graph, rms_df_mev, max_df);
+    std::printf("ws_md init: N=%d bins=%dx%dx%d (n_st=%d lanes=%d ortho=%d) r_out=%.2f r_l2=%.2f r_l1=%.2f (gr=%d sh12=%d l1src=%d) | step0 parity: rms %.4f meV/A max %.3e eV/A\n",
+                N, nx, ny, nz, n_st, lanes_outer, is_ortho ? 1 : 0, r_outer, r_l2_list, r_l1_list, use_graph, share_l1_a3 ? 1 : 0, l1_src_kind, rms_df_mev, max_df);
 
     const double e1_live_pa = (double)last_e1_rows * 32.0 / N;
     const double e2_live_pa = need_csr2 ? ((double)last_il2 / N) : (need_b2v ? ((double)last_e2_rows * 32.0 / N) : ((double)last_il0 / N));
@@ -1207,9 +1336,12 @@ void run_ws_md_bench(
     if (!t_l1reb.empty()) { std::sort(t_l1reb.begin(), t_l1reb.end()); inner_l1_ns = t_l1reb[t_l1reb.size() / 2]; }
 
     std::vector<double> t_integ;
-    const double thresh_out2 = (0.5 * skin_out) * (0.5 * skin_out);
-    const double thresh_l2_2 = (0.5 * skin_l2)  * (0.5 * skin_l2);
-    const double thresh_l1_2 = (0.5 * skin_l1)  * (0.5 * skin_l1);
+    const double s_out_h = std::max(0.0, 0.5 * skin_out - 1e-4);
+    const double s_l2_h  = std::max(0.0, 0.5 * skin_l2  - 1e-4);
+    const double s_l1_h  = std::max(0.0, 0.5 * skin_l1  - 1e-4);
+    const float thresh_out2 = (float)(s_out_h * s_out_h);
+    const float thresh_l2_2 = (float)(s_l2_h  * s_l2_h);
+    const float thresh_l1_2 = (float)(s_l1_h  * s_l1_h);
     for (int k = 0; k < 30; ++k) {
         d_flags.zero(3, st);
         CK(cudaEventRecord(ev0, st));

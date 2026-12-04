@@ -180,11 +180,11 @@ inline void ws_pack_b_hi(const float* B, int Kr, int Nr, int ldb, int KP, int NP
 }
 
 // Exact Loup-T radial basis (C3 polynomial envelope, optional C2 flat-top switch ron > 0, warp >= 0).
+// Caller guarantees 0 <= r < rc (checked by ws_edge_geo r2 < rc*rc).
 // Returns phi[0..NB-1] and (when NEED_D) dphi[0..NB-1] = d(phi)/dr!
 template <int NB, bool NEED_D, bool HAS_RON = false>
 WS_DEV void ws_radial(float r, float rc, float irc, float ron, float iwid, float warp, float (&phi)[NB], float (&dphi)[NB]) {
-    float t = r * irc;
-    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    const float t = r * irc;
     float env, denv = 0.0f;
     if constexpr (HAS_RON) {
         if (ron > 0.0f) {
@@ -196,15 +196,15 @@ WS_DEV void ws_radial(float r, float rc, float irc, float ron, float iwid, float
                 denv = (u > 0.0f && u < 1.0f) ? (fmaf(-30.0f, u3 * u, fmaf(60.0f, u3, -30.0f * u2)) * rc * iwid) : 0.0f;
         } else {
             const float t2 = t * t, t4 = t2 * t2, t5 = t4 * t, t6 = t5 * t, t7 = t6 * t;
-            env = (t < 1.0f) ? fmaf(-15.0f, t7, fmaf(35.0f, t6, fmaf(-21.0f, t5, 1.0f))) : 0.0f;
+            env = fmaf(-15.0f, t7, fmaf(35.0f, t6, fmaf(-21.0f, t5, 1.0f)));
             if constexpr (NEED_D)
-                denv = (t < 1.0f) ? fmaf(-105.0f, t6, fmaf(210.0f, t5, -105.0f * t4)) : 0.0f;
+                denv = fmaf(-105.0f, t6, fmaf(210.0f, t5, -105.0f * t4));
         }
     } else {
         const float t2 = t * t, t4 = t2 * t2, t5 = t4 * t, t6 = t5 * t, t7 = t6 * t;
-        env = (t < 1.0f) ? fmaf(-15.0f, t7, fmaf(35.0f, t6, fmaf(-21.0f, t5, 1.0f))) : 0.0f;
+        env = fmaf(-15.0f, t7, fmaf(35.0f, t6, fmaf(-21.0f, t5, 1.0f)));
         if constexpr (NEED_D)
-            denv = (t < 1.0f) ? fmaf(-105.0f, t6, fmaf(210.0f, t5, -105.0f * t4)) : 0.0f;
+            denv = fmaf(-105.0f, t6, fmaf(210.0f, t5, -105.0f * t4));
     }
     float x, dx = 2.0f;
     if (warp == 0.0f) {
@@ -233,11 +233,11 @@ WS_DEV void ws_radial(float r, float rc, float irc, float ron, float iwid, float
 }
 
 // E1 (--basis-r2 1): exact s = r^2 / rc^2 radial basis (0 rsqrtf, 0 sqrtf, 0 fdiv when warp == 0!).
+// Caller guarantees 0 <= r2 < rc^2 so 0 <= s < 1.
 // Returns phi[0..NB-1] and (when NEED_D) dphi[0..NB-1] = (2 / rc) * d(phi)/ds so d(phi)/dvec = dphi * (vec / rc).
 template <int NB, bool NEED_D, bool HAS_RON = false>
 WS_DEV void ws_radial_r2(float r2, float irc, float s_on, float isw, float warp, float (&phi)[NB], float (&dphi)[NB]) {
-    float s = r2 * (irc * irc);
-    s = s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s);
+    const float s = r2 * (irc * irc);
     float env, denv = 0.0f;
     if constexpr (HAS_RON) {
         if (s_on > 0.0f) {
@@ -249,15 +249,15 @@ WS_DEV void ws_radial_r2(float r2, float irc, float s_on, float isw, float warp,
                 denv = (u > 0.0f && u < 1.0f) ? (fmaf(-30.0f, u3 * u, fmaf(60.0f, u3, -30.0f * u2)) * isw) : 0.0f;
         } else {
             const float s2 = s * s, s3 = s2 * s;
-            env = (s < 1.0f) ? fmaf(-6.0f, s3 * s2, fmaf(15.0f, s3 * s, fmaf(-10.0f, s3, 1.0f))) : 0.0f;
+            env = fmaf(-6.0f, s3 * s2, fmaf(15.0f, s3 * s, fmaf(-10.0f, s3, 1.0f)));
             if constexpr (NEED_D)
-                denv = (s < 1.0f) ? fmaf(-30.0f, s3 * s, fmaf(60.0f, s3, -30.0f * s2)) : 0.0f;
+                denv = fmaf(-30.0f, s3 * s, fmaf(60.0f, s3, -30.0f * s2));
         }
     } else {
         const float s2 = s * s, s3 = s2 * s;
-        env = (s < 1.0f) ? fmaf(-6.0f, s3 * s2, fmaf(15.0f, s3 * s, fmaf(-10.0f, s3, 1.0f))) : 0.0f;
+        env = fmaf(-6.0f, s3 * s2, fmaf(15.0f, s3 * s, fmaf(-10.0f, s3, 1.0f)));
         if constexpr (NEED_D)
-            denv = (s < 1.0f) ? fmaf(-30.0f, s3 * s, fmaf(60.0f, s3, -30.0f * s2)) : 0.0f;
+            denv = fmaf(-30.0f, s3 * s, fmaf(60.0f, s3, -30.0f * s2));
     }
     float x, dx = 2.0f;
     if (warp == 0.0f) {
@@ -371,6 +371,9 @@ struct WsWeights {
     const uint4* b2rtab16_67;  // [b2r_ni] (f_dd1[0], f_dd1[1]) for CV=2
     const uint4* b2rtab16_89;  // [b2r_ni] (h_dd2[0], h_dd2[1]) for CV=2
     const uint2* b2rtab16_u2;  // [b2r_ni] (h_dd2[0]) for CV=1
+    // V18: 64-segment exact FP32 cubic spline in r for !R2 (Water warp>0) L1 radial basis (4 KB smem, 0 MUFU.RCP, 0 FP16 error!):
+    float l1_idu;
+    const float4* l1rtab_f;    // [4 * 64] (phi[0..3](r) exact FP32 Hermite coeffs on [0, rc1])
     const float* Wpol;         // [H][Npol] (B2-R H2==0 transposed row-major)
     const float* bpol;         // [S][Npol] (B2-R H2==0)
     // Device pointers (flat FP32, per-species where applicable):
@@ -2373,6 +2376,17 @@ __global__ void __launch_bounds__(128, (H2 > 0 || CV == 2) ? 4 : 6) k_ws_b2r_ato
             rbar_z_out[i] = pk_h2(bEy[0], bEz[0]);
             dsend_dir_out[i] = make_float4(dq_dir[0], dq_dir[1], dp_dirx[0], dp_diry[0]);
             reinterpret_cast<float*>(dsend_dir_out + (size_t)Np)[i] = dp_dirz[0];
+        } else if constexpr (CM == 4 && CV == 2) {
+            // V18 PACK40: pack send (q0..3, p0..1) + rbar (bphi0..3, bE0..1) into 3 contiguous uint4s per atom (1 cacheline!)
+            // Grouped by channel (scalars in u0, k=0 vectors in u1.xyz, k=1 vectors in u1.w + u2.xy) for minimal live regs!
+            rbar_q_out[(size_t)3 * i + 0] = make_uint4(pk_h2(qi[0], qi[1]), pk_h2(qi[2], qi[3]),
+                                                       pk_h2(bphi[0], bphi[1]), pk_h2(bphi[2], bphi[3]));
+            rbar_q_out[(size_t)3 * i + 1] = make_uint4(pk_h2(pix[0], piy[0]), pk_h2(piz[0], bEx[0]),
+                                                       pk_h2(bEy[0], bEz[0]), pk_h2(pix[1], piy[1]));
+            rbar_q_out[(size_t)3 * i + 2] = make_uint4(pk_h2(piz[1], bEx[1]), pk_h2(bEy[1], bEz[1]), 0u, 0u);
+            dsend_dir_out[i] = make_float4(dq_dir[0], dq_dir[1], dq_dir[2], dq_dir[3]);
+            dsend_dir_out[(size_t)Np + i] = make_float4(dp_dirx[0], dp_dirx[1], dp_diry[0], dp_diry[1]);
+            reinterpret_cast<float2*>(dsend_dir_out + (size_t)2 * Np)[i] = make_float2(dp_dirz[0], dp_dirz[1]);
         } else {
             const float bp2 = (CM == 4) ? bphi[2] : 0.0f;
             const float bp3 = (CM == 4) ? bphi[3] : 0.0f;
@@ -2427,6 +2441,7 @@ __global__ void __launch_bounds__(256, WS_B2RB_MINB) k_ws_b2r_bwd_f16(
     constexpr bool USE_CV2 = (CV == 2);
     constexpr bool USE_CV1 = (CV == 1);
     constexpr bool PACK20  = (CM == 2 && CV == 1);
+    constexpr bool PACK40  = (CM == 4 && CV == 2);
     __shared__ float4 sSh[32];
     __shared__ __align__(16) uint4 sT01[NI];
     __shared__ __align__(16) uint4 sT23[USE_T23 ? NI : 1];
@@ -2473,6 +2488,21 @@ __global__ void __launch_bounds__(256, WS_B2RB_MINB) k_ws_b2r_bwd_f16(
             sIq[la]  = make_float4(qi0, qi1, bp0, bp1);
             sIp0[la] = make_float4(pix, piy, piz, 0.0f);
             sIp1[la] = make_float4(bEx, bEy, bEz, 0.0f);
+        } else if constexpr (PACK40) {
+            const uint4 sr0 = __ldg(rbar_q + (size_t)3 * i + 0);
+            const uint4 sr1 = __ldg(rbar_q + (size_t)3 * i + 1);
+            const uint2 sr2 = __ldg(reinterpret_cast<const uint2*>(rbar_q + (size_t)3 * i + 2));
+            float qi0, qi1, qi2, qi3, bp0, bp1, bp2, bp3;
+            unp_h2(sr0.x, qi0, qi1); unp_h2(sr0.y, qi2, qi3);
+            unp_h2(sr0.z, bp0, bp1); unp_h2(sr0.w, bp2, bp3);
+            sIq[la]  = make_float4(qi0, qi1, qi2, qi3);
+            sIbp[la] = make_float4(bp0, bp1, bp2, bp3);
+            float px0, py0, pz0, bx0, by0, bz0, px1, py1, pz1, bx1, by1, bz1;
+            unp_h2(sr1.x, px0, py0); unp_h2(sr1.y, pz0, bx0); unp_h2(sr1.z, by0, bz0);
+            unp_h2(sr1.w, px1, py1); unp_h2(sr2.x, pz1, bx1); unp_h2(sr2.y, by1, bz1);
+            sIp0[la] = make_float4(px0, py0, pz0, px1);
+            sIp1[la] = make_float4(py1, pz1, bx0, by0);
+            sIE1[la] = make_float4(bz0, bx1, by1, bz1);
         } else {
             const uint4 sq = __ldg(send_q + i);
             const uint4 rq = __ldg(rbar_q + i);
@@ -2556,6 +2586,72 @@ __global__ void __launch_bounds__(256, WS_B2RB_MINB) k_ws_b2r_bwd_f16(
                 pbx[0] = fmaf(c_pi, vx, fmaf(fd1, bEjx, pbx[0]));
                 pby[0] = fmaf(c_pi, vy, fmaf(fd1, bEjy, pby[0]));
                 pbz[0] = fmaf(c_pi, vz, fmaf(fd1, bEjz, pbz[0]));
+            } else if constexpr (PACK40) {
+                // V18 PACK40: 1 single cacheline (rbar_q[3*j + 0..2]) replaces 4 separate arrays (send_q/vz, rbar_q/z)
+                // and processes k=0 then k=1 sequentially to cut live vector registers in half (0 spills)!
+                const uint4 sr0 = __ldg(rbar_q + (size_t)3 * j + 0);
+                const uint4 sr1 = __ldg(rbar_q + (size_t)3 * j + 1);
+                const uint2 sr2 = __ldg(reinterpret_cast<const uint2*>(rbar_q + (size_t)3 * j + 2));
+                const float4 iq = sIq[la], ibp = sIbp[la];
+                float qj0, qj1, bpj0, bpj1;
+                unp_h2(sr0.x, qj0, qj1); unp_h2(sr0.z, bpj0, bpj1);
+                {
+                    float2 v01, dv01;
+                    ws_sp2_vd(sT01[idx], f, v01, dv01);
+                    k_rad = fmaf(dv01.y, ibp.y * qj1 + bpj1 * iq.y, dv01.x * (ibp.x * qj0 + bpj0 * iq.x));
+                    qb[0] = fmaf(v01.x, bpj0, qb[0]);
+                    qb[1] = fmaf(v01.y, bpj1, qb[1]);
+                }
+                {
+                    float qj2, qj3, bpj2, bpj3;
+                    unp_h2(sr0.y, qj2, qj3); unp_h2(sr0.w, bpj2, bpj3);
+                    float2 v23, dv23;
+                    ws_sp2_vd(sT23[idx], f, v23, dv23);
+                    k_rad = fmaf(dv23.y, ibp.w * qj3 + bpj3 * iq.w, fmaf(dv23.x, ibp.z * qj2 + bpj2 * iq.z, k_rad));
+                    qb[2] = fmaf(v23.x, bpj2, qb[2]);
+                    qb[3] = fmaf(v23.y, bpj3, qb[3]);
+                }
+                float2 hsd, dhsd, fd1, dfd1, hd2, dhd2;
+                ws_sp2_vd(sT45[idx], f, hsd, dhsd);
+                ws_sp2_vd(sT67[idx], f, fd1, dfd1);
+                ws_sp2_vd(sT89[idx], f, hd2, dhd2);
+                const float4 ip0 = sIp0[la], ip1 = sIp1[la], ie1 = sIE1[la];
+                auto acc_k = [&](int k, float hs, float dhs, float f1, float df1, float h2, float dh2,
+                                 float qi_k, float qj_k, float bpi_k, float bpj_k,
+                                 float pix, float piy, float piz, float pjx, float pjy, float pjz,
+                                 float bEix, float bEiy, float bEiz, float bEjx, float bEjy, float bEjz) {
+                    const float aEi = bEix * vx + bEiy * vy + bEiz * vz;
+                    const float bPj = pjx  * vx + pjy  * vy + pjz  * vz;
+                    const float aEj = bEjx * vx + bEjy * vy + bEjz * vz;
+                    const float bPi = pix  * vx + piy  * vy + piz  * vz;
+                    const float sdt = bpi_k * bPj - qj_k * aEi + qi_k * aEj - bpj_k * bPi;
+                    const float dpt = (bEix * pjx + bEiy * pjy + bEiz * pjz) + (bEjx * pix + bEjy * piy + bEjz * piz);
+                    const float d2t = aEi * bPj + aEj * bPi;
+                    k_rad = fmaf(dh2, d2t, fmaf(df1, dpt, fmaf(dhs, sdt, k_rad)));
+                    const float c_pj = fmaf(h2, aEi,  hs * bpi_k);
+                    const float c_Ei = fmaf(h2, bPj, -hs * qj_k);
+                    const float c_Ej = fmaf(h2, bPi,  hs * qi_k);
+                    const float c_pi = fmaf(h2, aEj, -hs * bpj_k);
+                    gvx = fmaf(c_pj, pjx, fmaf(c_Ei, bEix, fmaf(c_Ej, bEjx, fmaf(c_pi, pix, gvx))));
+                    gvy = fmaf(c_pj, pjy, fmaf(c_Ei, bEiy, fmaf(c_Ej, bEjy, fmaf(c_pi, piy, gvy))));
+                    gvz = fmaf(c_pj, pjz, fmaf(c_Ei, bEiz, fmaf(c_Ej, bEjz, fmaf(c_pi, piz, gvz))));
+                    qb[k] = fmaf(hs, aEj, qb[k]);
+                    pbx[k] = fmaf(c_pi, vx, fmaf(f1, bEjx, pbx[k]));
+                    pby[k] = fmaf(c_pi, vy, fmaf(f1, bEjy, pby[k]));
+                    pbz[k] = fmaf(c_pi, vz, fmaf(f1, bEjz, pbz[k]));
+                };
+                {
+                    float pjx0, pjy0, pjz0, bxj0, byj0, bzj0;
+                    unp_h2(sr1.x, pjx0, pjy0); unp_h2(sr1.y, pjz0, bxj0); unp_h2(sr1.z, byj0, bzj0);
+                    acc_k(0, hsd.x, dhsd.x, fd1.x, dfd1.x, hd2.x, dhd2.x, iq.x, qj0, ibp.x, bpj0,
+                          ip0.x, ip0.y, ip0.z, pjx0, pjy0, pjz0, ip1.z, ip1.w, ie1.x, bxj0, byj0, bzj0);
+                }
+                {
+                    float pjx1, pjy1, pjz1, bxj1, byj1, bzj1;
+                    unp_h2(sr1.w, pjx1, pjy1); unp_h2(sr2.x, pjz1, bxj1); unp_h2(sr2.y, byj1, bzj1);
+                    acc_k(1, hsd.y, dhsd.y, fd1.y, dfd1.y, hd2.y, dhd2.y, iq.y, qj1, ibp.y, bpj1,
+                          ip0.w, ip1.x, ip1.y, pjx1, pjy1, pjz1, ie1.y, ie1.z, ie1.w, bxj1, byj1, bzj1);
+                }
             } else {
                 const uint4 sqj = __ldg(send_q + j);
                 const uint4 rqj = __ldg(rbar_q + j);
@@ -2719,7 +2815,7 @@ __global__ void __launch_bounds__(256, WS_B2RB_MINB) k_ws_b2r_bwd_f16(
 // KERNEL 1 (L = 1): Warp-Striped E2a L1 Forward (V4: coalesced float4 vec_ws + SoA Hh/Sd/PQ + optional --l0-dir & B2-P!)
 // =========================================================================
 template <int FC, int SP, int C0, int C, int K2, int H, bool TWO_L, int DG_MODE, bool HAS_DIR = false, int B2P_CM = 0, bool R2 = false>
-__global__ void __launch_bounds__(128, (C == 8 && TWO_L) ? 4 : 3) k_ws_l1_fwd(
+__global__ void __launch_bounds__(128, (C == 8 && TWO_L && C0 == 0) ? 5 : ((C == 8 && TWO_L) ? 4 : 3)) k_ws_l1_fwd(
     int Np, const int* __restrict__ blk_z, const int* __restrict__ orig_of,
     const int* __restrict__ w_off, const float4* __restrict__ vec_ws,
     const float* __restrict__ s0_in, const float4* __restrict__ sp0_in,
@@ -5048,7 +5144,7 @@ __global__ void __launch_bounds__(128) k_ws_l1_dG_l2d(
 }
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
-#define WS_L1B_MINB ((DG_MODE == 0) ? 3 : ((HAS_QUAD) ? 4 : ((C0 == 0 && USE_HFMA2) ? 8 : ((C0 == 1 && !USE_HFMA2) ? 5 : 6))))
+#define WS_L1B_MINB ((DG_MODE == 0) ? 3 : ((HAS_QUAD) ? 4 : ((C0 == 1 && !USE_HFMA2) ? 5 : 6)))
 #else
 #define WS_L1B_MINB ((DG_MODE == 0) ? 3 : ((HAS_QUAD) ? 4 : ((C0 == 1 && !USE_HFMA2) ? 5 : 6)))
 #endif
@@ -5061,9 +5157,15 @@ __global__ void __launch_bounds__(128, WS_L1B_MINB) k_ws_l1_bwd_l2(
     const float4* __restrict__ dG_c0_f32, const uint4* __restrict__ dG_c0_16,
     WsWeights W, const float* __restrict__ Finit, float* __restrict__ F,
     float* __restrict__ dS0_out, float4* __restrict__ dSP0_out, uint4* __restrict__ dSP0_16_out) {
+    constexpr bool USE_L1RTAB = (!R2 && DG_MODE > 0);
     __shared__ float4 sSh[kWsE4 ? 32 : 1];
-    if constexpr (kWsE4) {
-        if (threadIdx.x < 32) sSh[threadIdx.x] = W.sh[threadIdx.x];
+    __shared__ __align__(16) float4 sR[USE_L1RTAB ? 256 : 1];  // [4][64] exact FP32 Hermite cubic (4 KB smem)
+    if constexpr (kWsE4 || USE_L1RTAB) {
+        if constexpr (kWsE4) { if (threadIdx.x < 32) sSh[threadIdx.x] = W.sh[threadIdx.x]; }
+        if constexpr (USE_L1RTAB) {
+            sR[threadIdx.x]       = W.l1rtab_f[threadIdx.x];
+            sR[threadIdx.x + 128] = W.l1rtab_f[threadIdx.x + 128];
+        }
         __syncthreads();
     }
     const int i = blockIdx.x * 128 + threadIdx.x;
@@ -5104,7 +5206,25 @@ __global__ void __launch_bounds__(128, WS_L1B_MINB) k_ws_l1_bwd_l2(
                 int j; float vx, vy, vz;
                 if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
                 float ir, ux, uy, uz, phi[4], dphi[4];
-                if (!ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
+                if constexpr (USE_L1RTAB) {
+                    const float r2 = vx * vx + vy * vy + vz * vz;
+                    if (r2 >= W.rc1 * W.rc1) continue;
+                    ir = rsqrtf(r2 + 1e-30f);
+                    ux = vx * ir; uy = vy * ir; uz = vz * ir;
+                    const float t = (r2 * ir) * W.l1_idu;
+                    const int idx = min((int)t, 63);
+                    const float f = t - (float)idx;
+#pragma unroll
+                    for (int n = 0; n < 4; ++n) {
+                        const float4 c = sR[n * 64 + idx];
+                        const float t2 = fmaf(c.w, f, c.z);
+                        const float t1 = fmaf(t2, f, c.y);
+                        phi[n]  = fmaf(t1, f, c.x);
+                        dphi[n] = fmaf(fmaf(c.w, f, t2), f, t1) * W.l1_idu;
+                    }
+                } else {
+                    if (!ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
+                }
                 const float y[9] = { 1.0f, S3*ux, S3*uy, S3*uz,
                                      S15*(ux*uz), S15*(ux*uy), S5*(uy*uy - 0.5f*(ux*ux + uz*uz)),
                                      S15*(uy*uz), (0.5f*S15)*(uz*uz - ux*ux) };
@@ -5257,7 +5377,25 @@ __global__ void __launch_bounds__(128, WS_L1B_MINB) k_ws_l1_bwd_l2(
                 int j; float vx, vy, vz;
                 if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
                 float ir, ux, uy, uz, phi[4], dphi[4];
-                if (!ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
+                if constexpr (USE_L1RTAB) {
+                    const float r2 = vx * vx + vy * vy + vz * vz;
+                    if (r2 >= W.rc1 * W.rc1) continue;
+                    ir = rsqrtf(r2 + 1e-30f);
+                    ux = vx * ir; uy = vy * ir; uz = vz * ir;
+                    const float t = (r2 * ir) * W.l1_idu;
+                    const int idx = min((int)t, 63);
+                    const float f = t - (float)idx;
+#pragma unroll
+                    for (int n = 0; n < 4; ++n) {
+                        const float4 c = sR[n * 64 + idx];
+                        const float t2 = fmaf(c.w, f, c.z);
+                        const float t1 = fmaf(t2, f, c.y);
+                        phi[n]  = fmaf(t1, f, c.x);
+                        dphi[n] = fmaf(fmaf(c.w, f, t2), f, t1) * W.l1_idu;
+                    }
+                } else {
+                    if (!ws_edge_geo<4, true, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dphi)) continue;
+                }
 
                 float wi_c = 0.0f, wj_c = 0.0f;
                 float4 spj_keep = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
