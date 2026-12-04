@@ -5917,6 +5917,24 @@ __global__ void k_ws_reduce(int Np, const int* __restrict__ orig_of, const int* 
 }
 #endif
 
+// V19-A: Layer 0+ Sweep A (scalar MLP) + Sweep B (code-weighted moments) descriptor (PART 0 only -> 0 bytes added to WsWeights!)
+struct WsL0Sb {
+    bool on, l0r2, same_rc1;
+    float r0s2;
+    const float4* phi_tab_f;    // [4 * 128] (kL0Q * phi_n on rational d^2 warp NI=128)
+    const float4* phis_tab_f;   // [4 * 128] (kL0Q * phis_n on same warp, nullptr if !l0r2)
+    const float4* phi_tab_64;   // [4 * 64]  (FP32 NI=64, 4 KB smem, 0 H2F ops)
+    const float4* phis_tab_64;  // [4 * 64]  (FP32 NI=64, 4 KB smem, nullptr if !l0r2)
+    const float* W01;           // [S * 16 * Fq]
+    const float* b01;           // [S * 16]
+    const float* W02;           // [S * 1 * 16]
+    const float* Wsb;           // [S * S * 1 * 1 * 4]
+    float*  dsilu_f;            // [Np * 16] (dg_mode == 0)
+    uint4*  dsilu_16;           // [Np * 2]  (dg_mode >= 1, 16 FP16)
+    float4* fbar_f;             // [S * Np * (l0r2 ? 2 : 1)] (dg_mode == 0)
+    uint4*  fbar_16;            // [S * Np] (l0r2 ? uint4 : uint2) (dg_mode >= 1)
+};
+
 // Split-compilation launch context for build.sh ws (7 parallel units + object cache!)
 struct WsLaunchCtx {
     int Np, b32, b64, b128;
@@ -5927,6 +5945,7 @@ struct WsLaunchCtx {
     bool tail_on, tail_same_r0, do_sep_tail, fuse_eg, first_run;
     cudaStream_t st;
     WsWeights W;
+    WsL0Sb sb;
     const int *blkz, *perm, *zs, *wo1, *wo2, *row0, *rowt, *b2p_row, *zedge, *rcvs, *snds;
     const uint32_t *il0, *ilt, *b2p_il;
     const float4 *v1, *v2;
