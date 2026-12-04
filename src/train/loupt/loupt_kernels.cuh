@@ -325,6 +325,7 @@ struct Dims {
     int Fpv; // pdir vector count = (l0dir || l0vec) ? S nb0 : 0
     int l0vec; // --l0-vec Cv0: A1 Form (b) vector sender columns T[lm, c, a, n] -> CG recoupled into A[0..min(L,2)]
     int l0mlp, l0mlpc, l0only_mlp;  // --l0-mlp H0 --l0-mlp-c C0nl: nonlinear per-atom L0 MLP; l0only_mlp (--l0-c -1): no linear Fq in G
+    int l0sweepb, nbb;  // --l0-sweepb 1 --r0b r0b: A10 Sweep B code-weighted Cartesian moments p_i = sum R_p(r) c_j u_ij
     int Fc, c0;  // columns C1 sees: F, or Sp + c0 when --l0-c compresses Fw columns with Wl0 (c0 x Fw)
     int Sp, Fw;  // --l0-c: the first Sp columns pass through (S, or 0 with --l0-cs), Wl0 mixes the other Fw = F - Sp
 };
@@ -581,7 +582,7 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
         }
         if (D.l0dip)
             for (int c = 0; c < 3; ++c) dd[s][c] += phi[0] * u[c];
-        if (D.Fpv)
+        if (D.Fpv && !D.l0sweepb)
             for (int n = 0; n < nb0; ++n)
                 for (int c = 0; c < 3; ++c) pp[s * nb0 + n][c] += phi[n] * u[c];
         T s2[5], gs2[5][3];
@@ -603,7 +604,7 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
                 for (int n = 0; n < nb0; ++n) qd[(S + s) * nb0 + n] += dphis[n] * uw;
             if (D.l0dip)
                 for (int c = 0; c < 3; ++c) ddd[s][c] += dphi[0] * uw * u[c] + phi[0] * (w[c] - uw * u[c]) * ir;
-            if (D.Fpv)
+            if (D.Fpv && !D.l0sweepb)
                 for (int n = 0; n < nb0; ++n)
                     for (int c = 0; c < 3; ++c) ppd[s * nb0 + n][c] += dphi[n] * uw * u[c] + phi[n] * (w[c] - uw * u[c]) * ir;
             if (need_s2) {
@@ -618,7 +619,7 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
             }
         }
     }
-    if (D.Fpv)
+    if (D.Fpv && !D.l0sweepb)
         for (int f = 0; f < D.Fpv; ++f)
             for (int c = 0; c < 3; ++c) {
                 pdir[((size_t)j * D.Fpv + f) * 3 + c] = (T)kL0P * pp[f][c];
@@ -913,7 +914,7 @@ __global__ void k_l0_force(int N, Dims D, T r0, T warp, const int* __restrict__ 
     if (j >= N) return;
     const int S = D.S, nb0 = D.nb0, nrad = (D.l0r2 ? 2 : 1) * S * nb0;
     const T* fb = fbar + (size_t)j * D.Fq;
-    const T* pb = D.Fpv ? pbar + (size_t)j * D.Fpv * 3 : nullptr;
+    const T* pb = (D.Fpv && !D.l0sweepb) ? pbar + (size_t)j * D.Fpv * 3 : nullptr;
     const T* qb0 = D.Fqd ? qbar + (size_t)j * D.Fqd * 5 : nullptr;
     T a[kMaxS][3], aq[kMaxS][5];
     for (int s = 0; s < kMaxS; ++s) {
@@ -976,7 +977,7 @@ __global__ void k_l0_force(int N, Dims D, T r0, T warp, const int* __restrict__ 
             const T ua = u[0] * a[s][0] + u[1] * a[s][1] + u[2] * a[s][2];
             for (int c = 0; c < 3; ++c) gv[c] += dphi[0] * ua * u[c] + phi[0] * ir * (a[s][c] - ua * u[c]);
         }
-        if (D.Fpv)  // p_j[s n] = kL0P sum phi_n u: dp / dvec = kL0P (dphi_n u u^T + phi_n (I - u u^T) / r)
+        if (D.Fpv && !D.l0sweepb)  // p_j[s n] = kL0P sum phi_n u: dp / dvec = kL0P (dphi_n u u^T + phi_n (I - u u^T) / r)
             for (int n = 0; n < nb0; ++n) {
                 const T* b = pb + (size_t)(s * nb0 + n) * 3;
                 const T bu = b[0] * u[0] + b[1] * u[1] + b[2] * u[2];
@@ -5465,6 +5466,265 @@ __global__ void k_edge_cnlb_dual(int N, int E, Dims D, T rc, T warp, const int* 
     for (int c = 0; c < C0nl; ++c) {
         atomicAdd(cnlb + (size_t)j * C0nl + c, cb0[c]);
         atomicAdd(cnlb + ((size_t)N + j) * C0nl + c, cb1[c]);
+    }
+}
+
+// ============================================================================== A10 Layer 0+ Sweep B (--l0-sweepb 1 --r0b r0b)
+// Code-weighted Cartesian vector moments from Sweep A nonlinear codes cnl_j[C0nl]:
+//   p_i[c, a] = sum_{e=(i<-j), r_e < r0b} (sum_{k, n} Wsb[z_i, z_j, c, k, n] phi_{b,n}(r_e) cnl_j[k]) u_{e, a}
+// Uses r^2 basis + solid u = vec/r0b when c_basis_r2 != 0 (zero rsqrt), else r basis + unit u = vec/r.
+// Feeds directly into k_edge_Gv -> k_l0v_cg_fwd -> C1v[0..2] -> A[0..L] (D.Fpv = D.l0vec, no Wl0v).
+template <typename T>
+__global__ void k_l0sb_fwd(int N, Dims D, T r0b, T warp, const int* __restrict__ row, const int* __restrict__ snd,
+                           const int* __restrict__ zsp, const T* __restrict__ vec, const T* __restrict__ cnl,
+                           const T* __restrict__ Wsb, int mode, const T* __restrict__ v, const T* __restrict__ eps,
+                           const int* __restrict__ afr, T* __restrict__ pdir, T* __restrict__ pdird) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    const int S = D.S, Cv0 = D.l0vec, C0nl = D.l0mlpc, nbb = D.nbb;
+    const int zi = zsp[i];
+    T p0[4][3] = {}, p1[4][3] = {};
+    T vi[3] = {(T)0, (T)0, (T)0};
+    const T* ep = nullptr;
+    if (mode) { vi[0] = v[3 * i]; vi[1] = v[3 * i + 1]; vi[2] = v[3 * i + 2]; ep = eps + 9 * afr[i]; }
+    const int e0 = row[i], e1 = row_end_rc<T>(e0, row[i + 1], vec, r0b);
+    const T r0b2 = r0b * r0b, irc = (T)1 / r0b;
+    for (int e = e0; e < e1; ++e) {
+        const T x0 = vec[3 * e], x1 = vec[3 * e + 1], x2 = vec[3 * e + 2];
+        const T r2 = x0 * x0 + x1 * x1 + x2 * x2;
+        if (r2 >= r0b2) continue;
+        T u[3], phi[kMaxNB], dphi[kMaxNB], ir = irc;
+        if (c_basis_r2) {
+            u[0] = x0 * irc; u[1] = x1 * irc; u[2] = x2 * irc;
+            radial_r2<T>(r2, r0b, warp, nbb, phi, dphi);
+        } else {
+            const T r = tsqrt(r2);
+            if (r >= r0b) continue;
+            ir = (T)1 / r;
+            u[0] = x0 * ir; u[1] = x1 * ir; u[2] = x2 * ir;
+            radial<T>(r, r0b, warp, nbb, phi, dphi);
+        }
+        const int j = snd[e], zj = zsp[j];
+        T cj0[4], cj1[4];
+        for (int k = 0; k < C0nl; ++k) {
+            cj0[k] = cnl[(size_t)j * C0nl + k];
+            if (mode) cj1[k] = cnl[((size_t)N + j) * C0nl + k];
+        }
+        T uw = (T)0, du[3] = {(T)0, (T)0, (T)0};
+        if (mode) {
+            T w[3];
+            for (int a = 0; a < 3; ++a)
+                w[a] = pair_s<T>(e) * (v[3 * j + a] - vi[a]) + ep[3 * a] * x0 + ep[3 * a + 1] * x1 + ep[3 * a + 2] * x2;
+            uw = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+            if (c_basis_r2) {
+                du[0] = w[0] * irc; du[1] = w[1] * irc; du[2] = w[2] * irc;
+            } else {
+                for (int a = 0; a < 3; ++a) du[a] = (w[a] - uw * u[a]) * ir;
+            }
+        }
+        const size_t zbase = ((size_t)zi * S + zj) * Cv0 * C0nl * nbb;
+        for (int c = 0; c < Cv0; ++c) {
+            T val0 = (T)0, val1 = (T)0;
+            for (int k = 0; k < C0nl; ++k) {
+                const T* wp = Wsb + zbase + ((size_t)c * C0nl + k) * nbb;
+                T rp = (T)0, drp = (T)0;
+                for (int n = 0; n < nbb; ++n) {
+                    rp += wp[n] * phi[n];
+                    if (mode) drp += wp[n] * dphi[n];
+                }
+                val0 += rp * cj0[k];
+                if (mode) val1 += (drp * uw) * cj0[k] + rp * cj1[k];
+            }
+            for (int a = 0; a < 3; ++a) {
+                p0[c][a] += val0 * u[a];
+                if (mode) p1[c][a] += val1 * u[a] + val0 * du[a];
+            }
+        }
+    }
+    for (int c = 0; c < Cv0; ++c)
+        for (int a = 0; a < 3; ++a) {
+            pdir[((size_t)i * Cv0 + c) * 3 + a] = p0[c][a];
+            if (mode) pdird[((size_t)i * Cv0 + c) * 3 + a] = p1[c][a];
+        }
+}
+
+// Force reverse of k_l0sb_fwd: differentiates primal pbar[i, c, a] into g_e and cnlb[j, k] (one thread per edge)
+template <typename T>
+__global__ void k_l0sb_force(int E, Dims D, T r0b, T warp, const int* __restrict__ rcv, const int* __restrict__ snd,
+                             const int* __restrict__ zsp, const T* __restrict__ vec, const T* __restrict__ cnl,
+                             const T* __restrict__ Wsb, const T* __restrict__ pbar,
+                             T* __restrict__ g, T* __restrict__ cnlb) {
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= E) return;
+    if (edge_outside_rc<T>(vec + 3 * e, r0b)) return;
+    const T x0 = vec[3 * e], x1 = vec[3 * e + 1], x2 = vec[3 * e + 2];
+    const T r2 = x0 * x0 + x1 * x1 + x2 * x2;
+    if (r2 >= r0b * r0b) return;
+    const int S = D.S, Cv0 = D.l0vec, C0nl = D.l0mlpc, nbb = D.nbb;
+    T u[3], phi[kMaxNB], dphi[kMaxNB], ir = (T)1 / r0b;
+    if (c_basis_r2) {
+        u[0] = x0 * ir; u[1] = x1 * ir; u[2] = x2 * ir;
+        radial_r2<T>(r2, r0b, warp, nbb, phi, dphi);
+    } else {
+        const T r = tsqrt(r2);
+        if (r >= r0b) return;
+        ir = (T)1 / r;
+        u[0] = x0 * ir; u[1] = x1 * ir; u[2] = x2 * ir;
+        radial<T>(r, r0b, warp, nbb, phi, dphi);
+    }
+    const int i = rcv[e], j = snd[e], zi = zsp[i], zj = zsp[j];
+    T cj[4], cb[4] = {};
+    for (int k = 0; k < C0nl; ++k) cj[k] = cnl[(size_t)j * C0nl + k];
+    const size_t zbase = ((size_t)zi * S + zj) * Cv0 * C0nl * nbb;
+    T gx = (T)0, gy = (T)0, gz = (T)0;
+    for (int c = 0; c < Cv0; ++c) {
+        const T* pb = pbar + ((size_t)i * Cv0 + c) * 3;
+        const T pbu = pb[0] * u[0] + pb[1] * u[1] + pb[2] * u[2];
+        T val_r = (T)0, dval_r = (T)0;
+        for (int k = 0; k < C0nl; ++k) {
+            const T* wp = Wsb + zbase + ((size_t)c * C0nl + k) * nbb;
+            T rp = (T)0, drp = (T)0;
+            for (int n = 0; n < nbb; ++n) { rp += wp[n] * phi[n]; drp += wp[n] * dphi[n]; }
+            val_r += rp * cj[k];
+            dval_r += drp * cj[k];
+            cb[k] += rp * pbu;
+        }
+        const T cu = pbu * (c_basis_r2 ? dval_r : (dval_r - val_r * ir));
+        const T cp = val_r * ir;
+        gx += cu * u[0] + cp * pb[0];
+        gy += cu * u[1] + cp * pb[1];
+        gz += cu * u[2] + cp * pb[2];
+    }
+    g[3 * e + 0] += gx;
+    g[3 * e + 1] += gy;
+    g[3 * e + 2] += gz;
+    for (int k = 0; k < C0nl; ++k) atomicAdd(cnlb + (size_t)j * C0nl + k, cb[k]);
+}
+
+// Dual parameter reverse of k_edge_Gv (when D.l0sweepb): maps Gvcb2 (primal + tangent) -> pbar (primal + tangent)
+template <typename T>
+__global__ void k_edge_pbar_dual(int N, int E, Dims D, T rc, T warp, const int* __restrict__ rcv, const int* __restrict__ snd,
+                                 const T* __restrict__ vec, const T* __restrict__ v, const T* __restrict__ eps,
+                                 const int* __restrict__ afr, const T* __restrict__ dGv2, T* __restrict__ pbar) {
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= E) return;
+    if (edge_outside_rc<T>(vec + 3 * e, rc)) return;
+    const int Lv = D.L >= 2 ? 2 : 1, nlm_v = l0v_nlm(D.L), F3 = 3 * D.l0vec, nb = D.nb;
+    const size_t blk = (size_t)nlm_v * F3 * nb;
+    EdgeGeo<T> geo;
+    edge_geo<T>(vec + 3 * e, rc, warp, nb, Lv, true, geo);
+    const int i = rcv[e], j = snd[e];
+    const T x0 = vec[3 * e], x1 = vec[3 * e + 1], x2 = vec[3 * e + 2];
+    const T* ep = eps + 9 * afr[i];
+    T w[3];
+    for (int k = 0; k < 3; ++k)
+        w[k] = pair_s<T>(e) * (v[3 * j + k] - v[3 * i + k]) + ep[3 * k] * x0 + ep[3 * k + 1] * x1 + ep[3 * k + 2] * x2;
+    const T uw = geo.u[0] * w[0] + geo.u[1] * w[1] + geo.u[2] * w[2];
+    const T* d0 = dGv2 + (size_t)i * blk;
+    const T* d1 = dGv2 + ((size_t)N + i) * blk;
+    T pb0[12] = {}, pb1[12] = {};
+    for (int lm = 0; lm < nlm_v; ++lm) {
+        const T yd = geo.gY[lm][0] * w[0] + geo.gY[lm][1] * w[1] + geo.gY[lm][2] * w[2];
+        const T yu = geo.Y[lm] * uw;
+        const T* dl0 = d0 + (size_t)lm * F3 * nb;
+        const T* dl1 = d1 + (size_t)lm * F3 * nb;
+        for (int n = 0; n < nb; ++n) {
+            const T be = geo.Y[lm] * geo.phi[n];
+            const T bed = yd * geo.phi[n] + yu * geo.dphi[n];
+            for (int fa = 0; fa < F3; ++fa) {
+                pb0[fa] += dl0[(size_t)fa * nb + n] * be + dl1[(size_t)fa * nb + n] * bed;
+                pb1[fa] += dl1[(size_t)fa * nb + n] * be;
+            }
+        }
+    }
+    for (int fa = 0; fa < F3; ++fa) {
+        atomicAdd(pbar + (size_t)j * F3 + fa, pb0[fa]);
+        atomicAdd(pbar + ((size_t)N + j) * F3 + fa, pb1[fa]);
+    }
+}
+
+// Dual parameter reverse of k_l0sb_fwd: maps pbar[2N, Cv0, 3] -> gWsb (via striped block-shared reduction) + cnlb[2N, C0nl]
+template <typename T>
+__global__ void k_l0sb_bwd(int N, int E, Dims D, T r0b, T warp, const int* __restrict__ rcv, const int* __restrict__ snd,
+                           const int* __restrict__ zsp, const T* __restrict__ vec, const T* __restrict__ v,
+                           const T* __restrict__ eps, const int* __restrict__ afr, const T* __restrict__ cnl,
+                           const T* __restrict__ Wsb, const T* __restrict__ pbar,
+                           T* __restrict__ gWsb, T* __restrict__ cnlb, int nst) {
+    extern __shared__ unsigned char smem_raw[];
+    T* sgWsb = reinterpret_cast<T*>(smem_raw);
+    const int S = D.S, Cv0 = D.l0vec, C0nl = D.l0mlpc, nbb = D.nbb;
+    const int nw = S * S * Cv0 * C0nl * nbb;
+    for (int idx = threadIdx.x; idx < nst * nw; idx += blockDim.x) sgWsb[idx] = (T)0;
+    __syncthreads();
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e < E && !edge_outside_rc<T>(vec + 3 * e, r0b)) {
+        const T x0 = vec[3 * e], x1 = vec[3 * e + 1], x2 = vec[3 * e + 2];
+        const T r2 = x0 * x0 + x1 * x1 + x2 * x2;
+        if (r2 < r0b * r0b) {
+            T u[3], phi[kMaxNB], dphi[kMaxNB], ir = (T)1 / r0b;
+            bool ok = true;
+            if (c_basis_r2) {
+                u[0] = x0 * ir; u[1] = x1 * ir; u[2] = x2 * ir;
+                radial_r2<T>(r2, r0b, warp, nbb, phi, dphi);
+            } else {
+                const T r = tsqrt(r2);
+                if (r >= r0b) ok = false;
+                else {
+                    ir = (T)1 / r;
+                    u[0] = x0 * ir; u[1] = x1 * ir; u[2] = x2 * ir;
+                    radial<T>(r, r0b, warp, nbb, phi, dphi);
+                }
+            }
+            if (ok) {
+                const int i = rcv[e], j = snd[e], zi = zsp[i], zj = zsp[j];
+                const T* ep = eps + 9 * afr[i];
+                T w[3];
+                for (int a = 0; a < 3; ++a)
+                    w[a] = pair_s<T>(e) * (v[3 * j + a] - v[3 * i + a]) + ep[3 * a] * x0 + ep[3 * a + 1] * x1 + ep[3 * a + 2] * x2;
+                const T uw = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+                T du[3];
+                if (c_basis_r2) { du[0] = w[0] * ir; du[1] = w[1] * ir; du[2] = w[2] * ir; }
+                else { for (int a = 0; a < 3; ++a) du[a] = (w[a] - uw * u[a]) * ir; }
+                T cj0[4], cj1[4], cb0[4] = {}, cb1[4] = {};
+                for (int k = 0; k < C0nl; ++k) {
+                    cj0[k] = cnl[(size_t)j * C0nl + k];
+                    cj1[k] = cnl[((size_t)N + j) * C0nl + k];
+                }
+                const int zbase = ((zi * S + zj) * Cv0) * C0nl * nbb;
+                const int stripe = (threadIdx.x % nst) * nw;
+                for (int c = 0; c < Cv0; ++c) {
+                    const T* pb0 = pbar + ((size_t)i * Cv0 + c) * 3;
+                    const T* pb1 = pbar + (((size_t)N + i) * Cv0 + c) * 3;
+                    const T p0u = pb0[0] * u[0] + pb0[1] * u[1] + pb0[2] * u[2];
+                    const T p1u = pb1[0] * u[0] + pb1[1] * u[1] + pb1[2] * u[2];
+                    const T p1du = pb1[0] * du[0] + pb1[1] * du[1] + pb1[2] * du[2];
+                    const T p01 = p0u + p1du;
+                    for (int k = 0; k < C0nl; ++k) {
+                        const int base_ck = zbase + (c * C0nl + k) * nbb;
+                        const T* wp = Wsb + base_ck;
+                        T rp = (T)0, drp = (T)0;
+                        for (int n = 0; n < nbb; ++n) {
+                            rp += wp[n] * phi[n];
+                            drp += wp[n] * dphi[n];
+                            const T gw = (phi[n] * p01 + (dphi[n] * uw) * p1u) * cj0[k] + (phi[n] * p1u) * cj1[k];
+                            atomicAdd(sgWsb + stripe + base_ck + n, gw);
+                        }
+                        cb0[k] += rp * p01 + (drp * uw) * p1u;
+                        cb1[k] += rp * p1u;
+                    }
+                }
+                for (int k = 0; k < C0nl; ++k) {
+                    atomicAdd(cnlb + (size_t)j * C0nl + k, cb0[k]);
+                    atomicAdd(cnlb + ((size_t)N + j) * C0nl + k, cb1[k]);
+                }
+            }
+        }
+    }
+    __syncthreads();
+    for (int idx = threadIdx.x; idx < nw; idx += blockDim.x) {
+        T s = (T)0;
+        for (int b = 0; b < nst; ++b) s += sgWsb[b * nw + idx];
+        atomicAdd(gWsb + idx, s);
     }
 }
 
