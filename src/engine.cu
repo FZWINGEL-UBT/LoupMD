@@ -855,6 +855,7 @@ struct LoupHandle {
     bool is_sm120 = false;
     bool is_cc80 = false;  // p14: the A100's ILMLIP defaults (32 neighbour lanes, 64-row readout tiles)
     bool is_cc90 = false;  // p34: cc 9.0 (H100 / H200) takes the same ILMLIP defaults (ilm_a100_defaults)
+    bool is_cc100 = false; // sm_100 (B200): 16-lane one-pass p12 rebuilds (1.53-1.91x faster than 2-pass)
     // The own-SGEMM extensions (sgemm64 / sgemm32 + split-K candidates, the narrow-N rules, N-fastest rasterisation and
     // the N = 96 kernel of sgemm128): on for sm_120 (5060 Ti), and on compute capability 8.0 when no tensor-core cubin
     // is loaded (long-range models, float32 SIMT GEMMs: A100, S82: POLAR-1-S NaCl216 0.870, POLAR-1-M 0.959); with
@@ -2101,8 +2102,8 @@ static bool nl_onepass_on(const LoupHandle* h) {
         return (e && (e[0] == '0' || e[0] == '1')) ? e[0] - '0' : -1;
     }();
     if (v >= 0) return v == 1;
-    // p15: on by default for the ILMLIP students on cc 8.0 (ledger ilm-nl-onepass), and on cc 9.0 (p34)
-    return ilm_a100_defaults(h);
+    // p15: on by default for the ILMLIP students on cc 8.0 (ledger ilm-nl-onepass), cc 9.0 (p34), and cc 10.0 (B200: 1.53-1.91x faster with 16 lanes)
+    return ilm_a100_defaults(h) || h->is_cc100;
 }
 
 // p16: the block size of run_md_loop's per-atom integrator kernels (one thread per atom, warp-level reductions only).
@@ -2963,6 +2964,7 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
             cc80 = cc_maj == 8 && cc_min == 0;
             h->is_cc80 = cc80;
             h->is_cc90 = cc_maj == 9 && cc_min == 0;
+            h->is_cc100 = cc_maj == 10 && cc_min == 0;  // B200 (measured); B300 (10.3) not yet
             const bool cc89 = (cc_maj == 8 && cc_min == 9), cc86 = (cc_maj == 8 && cc_min == 6);
             const bool tuned_cc = h->is_sm120 || cc89 || cc86;
             h->own_ext = tuned_cc;
@@ -2970,7 +2972,7 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
                 h->own_ext = e[0] == '1';
                 own_ext_env = true;
             }
-            h->nb_groups_ok = h->is_sm120 || cc80 || cc89 || cc86;  // 8.9 and 8.6: list 34 (small cells 0.90-0.98)
+            h->nb_groups_ok = h->is_sm120 || cc80 || cc89 || cc86 || h->is_cc100;  // 8.9/8.6 (list 34), 10.0 (B200 16-lane p12)
             if (const char* e = std::getenv("LOUP_NB_GROUPS"); e && (e[0] == '0' || e[0] == '1')) {
                 h->nb_groups_ok = e[0] == '1';
                 nb_groups_env = true;
