@@ -3,6 +3,7 @@
 #
 #   build.sh train OUT [nvcc flags...]   trainer only (-DLOUPT_NO_TC: training, --gradcheck, the trainer's own force
 #                                        pass); what screening jobs need. ~25 s.
+#   build.sh ws    OUT [nvcc flags...]   trainer + LOUPT_WS zero-atomic engine only (-DLOUPT_NO_TC -DLOUPT_ENABLE_WS); ~45 s.
 #   build.sh bench OUT [nvcc flags...]   + the V16 engine for --bench, its layout shapes in 8 units compiled in parallel.
 #   build.sh full  OUT [nvcc flags...]   + the older engines (kt_l1, B2-S / E / V / VT / VT16 / P) in the main unit (slow).
 #
@@ -32,8 +33,11 @@ fi
 CACHE=${LOUPT_OBJ_CACHE:-$HOME/.cache/loupt_obj}
 t0=$(date +%s)
 case "$mode" in
-train)
+    train)
     "$NVCC" "${base[@]}" -DLOUPT_NO_TC --split-compile="$JOBS" "$here/loupt.cu" -lcublas -o "$out"
+    ;;
+ws)
+    "$NVCC" "${base[@]}" -DLOUPT_NO_TC -DLOUPT_ENABLE_WS --split-compile="$JOBS" "$here/loupt.cu" -lcublas -o "$out"
     ;;
 bench|full)
     obj=$(mktemp -d "${TMPDIR:-/tmp}/loupt_build.XXXXXX")
@@ -43,7 +47,7 @@ bench|full)
     pids=()
     key=""
     if [ "$CACHE" != off ]; then
-        key=$( { "$NVCC" --version; printf '%s\n' "${base[@]}"; cat "$here"/*.cuh "$here"/*.hpp "$here"/loupt_v16_part.cu; } | sha256sum | cut -c1-24)
+        key=$( { "$NVCC" --version; printf '%s\n' "${base[@]}"; cat "$here"/loupt_host.hpp "$here"/loupt_kernels.cuh "$here"/loupt_fused.cuh "$here"/loupt_tc*.cuh "$here"/loupt_v16*.cuh "$here"/loupt_v16_part.cu; } | sha256sum | cut -c1-24)
         mkdir -p "$CACHE"
     fi
     nbuild=0
