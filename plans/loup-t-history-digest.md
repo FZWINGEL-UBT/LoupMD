@@ -655,4 +655,43 @@ large slack on SrTiO3 (5-8 meV/A available vs bar 15) but the cost axis is 2-5x 
   (k3 9 blocks/SM at lmax 1 measured -3.4% B200); half lists in k1/k3, persistent fusion and FP16 gathers rejected.
 - **Round s1n (3 Dec)**: lmax 1 one layer under the bar needs rc >= 3.3 + tail + dipole (34.69) or rc 3.6 (35.84);
   rc 3.0 67.0, rc 3.1 54.1, no tail +7; sub-1 ns via smaller cut-offs closed on accuracy.
+- **kw8 / kw9 (3 Dec)**: kx7 + dipole + nb 8 shell 9.35 / 8.60 (r0 5.5): one layer reaches two-layer accuracy, at
+  about twice the two-layer B200 cost.
 
+
+## 8. Zero-atomic warp-striped engine (`LOUPT_WS` V1-V8) & `s2n..s9n` Pareto breakthrough (4 Dec 2026)
+
+- **Engine architecture (`LOUPT_WS=1`, [loupt_ws.cuh](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/loupt_ws.cuh), [loupt_ws_tc.cuh](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/loupt_ws_tc.cuh))**:
+  - Species-sorted atoms padded to 128-thread blocks (uniform species per block, zero warp divergence); zero `atomicAdd` instructions in the entire force pass (symmetric-gather backward on L1, A3/B2-V, B2-P, and L0/k0b).
+  - Hybrid neighbor lists: coalesced `float4` warp-striped for short-range L1 / B2-V (`E4=0` default for HBM B200/A100; `E4=1` opt-in for GDDR), zero-padding 4 B/edge CSR + LPA=8 + `__shared__` rational-`d^2` FP16 Hermite splines for long-range L0 (`k0`/`k0b`), fused pair tail, and single-pass `B2-P` (learned charges & dipoles, `q1` / `q2d1`).
+  - Self-contained `mma.sync.m16n8k16` Tensor-Core L=2 kernels (`k_ws_l1_fwd_tc_l2`, `k_ws_l1_dG_tc_l2`) supporting 1L, `B2-P` (`q1`/`q2d1`), and full-width `2L L=2 B2-V` (`TWO_L=true`), with `STAGE_DG` coalesced 16-byte `uint4` smem flushes (`2.12x` faster `l1dg` on A100), full `C0=1 + --l0-dir 1` support, and `--basis-r2 1` (E1 zero-`rsqrtf` solid harmonics + `s=(r/rc)^2` radial basis; wins on SrTiO3, hurts Water by ~1.5-3 meV/A due to compressing the 0.96 A O-H bond).
+  - Verified on `sm_120`/`sm_100`/`sm_80`: `STACK:0` on all production V8 kernels, `0.64-1.36 meV/A` parity vs exact FP32 trainer on SrTiO3 (`0.15-0.49` FP32 `dg0`), and 12/12 `compute-sanitizer` (`memcheck` 0 errors, `racecheck` 0 hazards).
+
+- **Modal `round ws8` (4 Dec 2026; 320,000-atom SrTiO3 & 331,776-atom Water, 2 opposite-order passes, `<= 0.28%` drift; `ws8_b200_20261204-030914`, `ws8_a100_20261204-030906`)**:
+
+  | Model | System & Shape | valid F / test F (meV/A) | B200 (ns) | A100 (ns) | Parity dev (meV/A) |
+  | --- | --- | ---: | ---: | ---: | ---: |
+  | `s8n01_r2` | SrTiO3 `2L L=1 nol0 3.6/3.2` E1 | **35.71 / 27.20** | **0.905** | **1.997** | 0.97 |
+  | `s8n12_r2` | SrTiO3 `2L L=1 nol0 3.6/3.2 + t45` E1 | 34.13 / 25.91 | 1.155 | 2.557 | 1.28 |
+  | `s8n02_r2` | SrTiO3 `2L L=1 r0=4.5` E1 | **20.80 / 15.97** | **1.418** | **3.466** | 1.23 |
+  | `s6n01` | SrTiO3 `2L L=1 r0=5.5` | 19.08 / 14.22 | 1.631 | 4.136 | 2.82 |
+  | `s8n19_r2` | SrTiO3 `2L L=1 Sp=3 C0=1+dir` E1 | **18.17 / 13.57** | **1.788** | **4.416** | 1.07 |
+  | `s8n04_r2` | SrTiO3 `2L L=1 C=16 H=32` E1 | **16.81 / 12.38** | **1.913** | **4.832** | 1.36 |
+  | `s8n13_r2` | SrTiO3 `2L L=2 diet r0=4.5` E1 | **13.65 / 10.10** | **2.423** | **5.072** | 0.99 |
+  | `s9n02_r2` | SrTiO3 `2L L=2 C=16 r0=4.5` TC E1 | **11.89 / 8.65** | **2.641** | **5.588** | 1.04 |
+  | `s9n01_r2` | SrTiO3 `2L L=2 C=16 r0=5.5` TC E1 | 11.19 / 8.10 | 2.833 | 6.211 | 1.10 |
+  | `s9n12_r2` | SrTiO3 `2L L=2 C=16 Sp=3 C0=1+dir 3.3/3.2` TC E1 | **10.29 / 7.40** | **2.875** | **6.595** | 0.99 |
+  | `s9n11_r2` | SrTiO3 `1L L=2 C=16 Sp=3 C0=1+dir B2-P q2d1` TC E1 | **9.79 / 6.96** | **3.213** | **7.408** | 0.64 |
+  | `s8n08_r2` | SrTiO3 `1L L=2 C=16 C0=4+dir q1` TC E1 | 8.70 / 6.21 | 4.556 | 11.784 | 0.95 |
+  | `s8n24_r2` | SrTiO3 `1L L=2 C=16 C0=4+dir q2d1` TC E1 | 8.44 / 5.96 | 5.034 | 12.653 | 1.01 |
+  | `s7n16_w` | Water `2L L=2 diet 3.6/3.4` | 36.79 / 36.97 | 3.520 | 7.485 | 2.33 |
+  | `s8n17_w` | Water `2L L=2 diet 4.0/3.8` | 34.29 / 34.40 | 4.244 | 8.729 | 2.35 |
+  | `s9n07_w` | Water `2L L=2 C=16 3.8/3.6` TC | **32.48 / 32.62** | **4.425** | **9.148** | 3.60 |
+  | `s8n26_w` | Water `1L L=2 C=16 Sp=2 C0=1 B2-P q2d1` TC | **31.80 / 31.92** | **4.254** | **9.377** | 2.92 |
+  | `s6n15_w` | Water `1L L=2 C=16 C0=4+dir B2-P q2d1` TC | 29.17 / 29.17 | 6.759 | 15.651 | 3.88 |
+
+- **Key architectural takeaways**:
+  1. `Sp=S, C0=1 + --l0-dir 1` replaces `Sp=0, C0=4 + --l0-dir 1` at near-zero extra runtime (`+0.02-0.04 ns` B200 over `C0=1` without `dir`!) while delivering `-0.9` to `-1.1 meV/A` accuracy gain (`s9n11` 9.79/6.96 beats `s8n07` 9.86/7.21 at `1.55x` faster A100; `s9n12` 10.29/7.40 hits `2.875 ns` B200 / `6.595 ns` A100).
+  2. `2L L=2` full-width `C=16, H=32` on Tensor Cores (`TWO_L`) beats `1L + B2-P` on both B200 and A100 (`s9n12` `2.875 / 6.595` vs `s9n11` `3.213 / 7.408`), and on Water `s8n26_w` (`31.80 @ 4.25 B200 / 9.38 A100`) and `s9n07_w` (`32.48 @ 4.43 B200 / 9.15 A100`) cut Water `<34 meV/A` latency by `1.3-1.56x` vs `ws5b`.
+  3. In-flight workstation & local screens (`s9n13_w`, `s9n14_w`, `s9n16..25`) are testing `2L L=2 C=16 Sp=3 C0=1+dir` at `3.6/3.4` (`s9n21`) and `3.8/3.6` (`s9n22`) to beat `2L36 (kob)` (`9.07 @ 3.45 B200 / 7.20 A100`) and `2L40 (koa)` (`7.53 @ 4.15 B200 / 8.65 A100`), plus `Sp=2 C0=1+dir` on Water (`s9n13_w` tracking `~30 meV/A` at `~4.3 ns` B200 / `~9.6 ns` A100).
+  4. Verified Pareto figure: [pareto_3dec_f.png](file:///d:/Margraf/LoupMD-fasttiers/plans/figs/pareto_3dec_f.png).

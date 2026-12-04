@@ -35,6 +35,9 @@
 #include "loupt_host.hpp"
 #include "loupt_kernels.cuh"
 #include "loupt_fused.cuh"
+#ifndef LOUPT_F64
+#include "loupt_ws.cuh"
+#endif
 #if LOUPT_MAXL > 3 && !defined(LOUPT_NO_TC) && !defined(LOUPT_F64)
 #error "-DLOUPT_MAXL=4 is a trainer build: add -DLOUPT_NO_TC (the engine's per-l arrays stop at l 3)"
 #endif
@@ -121,7 +124,8 @@ struct Opts {
     int l0 = 0, l0dip = 1, l0c = 0;  // --l0 nb0 (MicroHop-L layer 0: linear sender features inside --r0; 0 off), --l0-dip
     int l0dir = 0;  // --l0-dir 1: + directional sender columns tau_e = p_j . u_e (A1, 3 Dec 2026)
     int l0cs = 0;  // --l0-cs 1: --l0-c also mixes the sender-species one-hot columns (no per-species blocks: C1 sees c0 nb columns)
-    double r0 = 3.1;  // --l0-c c0: the layer-0 features compressed to c0 learned columns (0: off)
+    double r0 = 3.1, r0_short = 0.0;  // --l0-c c0: compressed columns; --r0-short: optional second short-range L0 bank (Idea 4)
+    int basis_r2 = 0;  // --basis-r2 1: E1 solid harmonics Y_lm(vec/rc) + s=(r/rc)^2 radial (zero rsqrtf in L1/B2-V/B2-S)
     std::string hub;  // --hub Z,Z: HubNet, only these species carry energy and send layer-2 features (B2-V)
     int hub_mode = 0;  // --hub-mode: 0 as --hub says; 1 all keep layer-1 energy, layer 2 hub-hub; 2 ... only hubs receive layer 2
     int nb = 8, L = 2, C = 32, K2 = 16, K3 = 0, H = 64, softnorm = 1;
@@ -862,11 +866,14 @@ struct Model {
         for (char c : o.b2v_terms)
             if (!std::strchr("dtlg", c)) die("--b2v-terms takes letters of dtlg", o.b2v_terms);
         if (o.b2v_terms != "dtlg" && o.var != 3) die("--b2v-terms is for --layer2 V");
-        if (o.l0 < 0 || o.l0 > kMaxNB0) die("--l0 takes 0..4 (layer-0 radial functions)");
+        if (o.l0 < 0 || o.l0 > kMaxNB0) die("--l0 takes 0..6 (layer-0 radial functions)");
         // layer 0 walks the full list (to --rc) and keeps r < r0, so r0 may exceed layer 1's --rc1 (3 Dec 2026)
         if (o.l0 && (o.r0 <= 0.0 || o.r0 > o.rc + 1e-9)) die("--r0 must be in (0, rc]");
+        if (o.r0_short > 0.0 && (!o.l0 || o.r0_short >= o.r0 - 1e-9)) die("--r0-short needs --l0 and 0 < r0-short < r0");
         if (o.l0 && ((o.ron > 0.0 && (T)o.r0 == (T)o.rc1) || (o.ron2 > 0.0 && (T)o.r0 == (T)o.rc2)))
             die("--r0 must differ from a cutoff with a flat-top switch (the switch is keyed by the cutoff)");
+        if (o.r0_short > 0.0 && ((o.ron > 0.0 && (T)o.r0_short == (T)o.rc1) || (o.ron2 > 0.0 && (T)o.r0_short == (T)o.rc2)))
+            die("--r0-short must differ from a cutoff with a flat-top switch");
         {
             const double sw[4] = {(double)(T)o.rc1, o.ron, (double)(T)o.rc2, o.ron2};
             const int on = (o.ron > 0.0 || o.ron2 > 0.0) ? 1 : 0;
@@ -889,6 +896,7 @@ struct Model {
             if (o.ang_lmin < 1 || o.ang_lmin > o.L) die("--rc-ang-lmin takes 1 .. lmax");
             const int lm0 = o.ang_lmin * o.ang_lmin;
             CK(cudaMemcpyToSymbol(c_ang_lm0, &lm0, sizeof(lm0)));
+            CK(cudaMemcpyToSymbol(c_basis_r2, &o.basis_r2, sizeof(o.basis_r2)));
         }
         zs = zs_;
         S = (int)zs.size();
@@ -943,8 +951,8 @@ struct Model {
         D.K3 = D.n3 ? o.K3 : 0;
         D.H = o.H; D.Din = o.C + o.L * o.K2 + (D.n3 == 4 ? 3 : D.n3 >= 2 ? 2 : D.n3) * D.K3;
         D.var = o.var; D.Cm = o.Cm; D.Cv = o.Cv; D.nb2 = o.nb2; D.H2 = o.H2; D.C2 = o.C2; D.K2e = o.K2e;
-        D.nb0 = o.l0; D.l0dip = o.l0 ? (o.l0dip ? 1 : 0) : 0;
-        D.Fq = o.l0 ? S * o.l0 + (D.l0dip ? S * (S + 1) / 2 : 0) : 0;
+        D.nb0 = o.l0; D.l0dip = o.l0 ? (o.l0dip ? 1 : 0) : 0; D.l0r2 = (o.l0 && o.r0_short > 0.0) ? 1 : 0;
+        D.Fq = o.l0 ? (D.l0r2 ? 2 : 1) * S * o.l0 + (D.l0dip ? S * (S + 1) / 2 : 0) : 0;
         if (o.l0dir && !o.l0) die("--l0-dir needs --l0");
         if (o.l0dir < 0 || o.l0dir > 1) die("--l0-dir takes 0 or 1 (dipole columns)");
         D.Fd = o.l0dir ? S * o.l0 : 0;
@@ -1426,14 +1434,14 @@ struct Model {
         }
         if (D.Fq)
             k_l0_feat<T><<<nblk(N, 128), 128, 0, st>>>(N, D, (T)o.r0, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, 0, nullptr, nullptr,
-                                                       nullptr, feat.p, nullptr, pdir.p, nullptr);
+                                                       nullptr, feat.p, nullptr, pdir.p, nullptr, (T)o.r0_short);
     }
     // layer 1's G (mode 0) or its tangent Gd (mode 1, along dF / eps) of the batch in the buffers
     void edge_G(int mode, T* out) {
         if (D.Fq) {
             k_l0_feat<T><<<nblk(N, 128), 128, 0, st>>>(N, D, (T)o.r0, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, mode,
                                                        mode ? dF.p : nullptr, mode ? eps.p : nullptr, mode ? bafr.p : nullptr,
-                                                       feat.p, mode ? featd.p : nullptr, pdir.p, mode ? pdird.p : nullptr);
+                                                       feat.p, mode ? featd.p : nullptr, pdir.p, mode ? pdird.p : nullptr, (T)o.r0_short);
             if (mode)
                 run_edge_Gf<T, 1>(N, D, (T)o.rc1, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, dF.p, eps.p, bafr.p, feat.p, featd.p, out, st, pdir.p, pdird.p);
             else
@@ -1884,7 +1892,7 @@ struct Model {
             k_edge_force1f<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bz.p, bvec.p,
                                                             D.c0 ? dGf.p : dG.p, feat.p,
                                                             g_e.p, fbar.p, pdir.p, pbar.p);
-            k_l0_force<T><<<nblk(N, 128), 128, 0, st>>>(N, D, (T)o.r0, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, fbar.p, g_e.p, pbar.p);
+            k_l0_force<T><<<nblk(N, 128), 128, 0, st>>>(N, D, (T)o.r0, (T)o.warp, brow.p, bsnd.p, bz.p, bvec.p, fbar.p, g_e.p, pbar.p, (T)o.r0_short);
         } else {
             k_edge_force1<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bz.p, bvec.p, dG.p, g_e.p);
         }
@@ -2375,7 +2383,7 @@ static std::vector<ShapeOpt> shape_opts(Opts& o) {
             {"rc_ang_lmin", "--rc-ang-lmin", 'i', &o.ang_lmin}, {"warp", "--warp", 'd', &o.warp}, {"a0", "--a0", 'd', &o.a0},
             {"kappa", "--kappa", 'd', &o.kappa}, {"l0", "--l0", 'i', &o.l0}, {"l0_dip", "--l0-dip", 'i', &o.l0dip},
             {"l0_c", "--l0-c", 'i', &o.l0c}, {"l0_dir", "--l0-dir", 'i', &o.l0dir}, {"l0_cs", "--l0-cs", 'i', &o.l0cs},
-            {"r0", "--r0", 'd', &o.r0}, {"hub", "--hub", 's', &o.hub}, {"hub_mode", "--hub-mode", 'i', &o.hub_mode},
+            {"r0", "--r0", 'd', &o.r0}, {"r0_short", "--r0-short", 'd', &o.r0_short}, {"hub", "--hub", 's', &o.hub}, {"hub_mode", "--hub-mode", 'i', &o.hub_mode},
             {"nb", "--nb", 'i', &o.nb}, {"lmax", "--lmax", 'i', &o.L}, {"C", "--C", 'i', &o.C}, {"K2", "--K2", 'i', &o.K2},
             {"K3", "--K3", 'i', &o.K3}, {"H", "--H", 'i', &o.H}, {"softnorm", "--softnorm", 'i', &o.softnorm},
             {"k3_paths", "--k3-paths", 'i', &o.k3p}, {"k3g", "--k3g", 's', &o.k3g}, {"pblock", "--pblock", 'i', &o.pblock},
@@ -2384,7 +2392,7 @@ static std::vector<ShapeOpt> shape_opts(Opts& o) {
             {"nbv", "--nbv", 'i', &o.nbv}, {"rad_rank", "--rad-rank", 'i', &o.rr}, {"z_c", "--z-c", 'd', &o.z_c},
             {"rs_pair", "--rs-pair", 's', &o.rs_pair}, {"rc_pair", "--rc-pair", 's', &o.rc_pair}, {"zbl", "--no-zbl", 'i', &o.zbl},
             {"tail_rc", "--tail-rc", 'd', &o.tail_rc}, {"tail_k", "--tail-k", 'i', &o.tail_k}, {"tail_amp", "--tail-amp", 'd', &o.tail_amp},
-            {"b2v_terms", "--b2v-terms", 's', &o.b2v_terms}};
+            {"b2v_terms", "--b2v-terms", 's', &o.b2v_terms}, {"basis_r2", "--basis-r2", 'i', &o.basis_r2}};
 }
 static std::string shape_opt_str(const ShapeOpt& e) {
     char b[64];
@@ -2459,6 +2467,8 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--b2v-terms") o.b2v_terms = need(i);
         else if (a == "--l0") o.l0 = std::atoi(need(i));
         else if (a == "--r0") o.r0 = std::atof(need(i));
+        else if (a == "--r0-short") o.r0_short = std::atof(need(i));
+        else if (a == "--basis-r2") o.basis_r2 = std::atoi(need(i));
         else if (a == "--l0-dip") o.l0dip = std::atoi(need(i));
         else if (a == "--l0-c") o.l0c = std::atoi(need(i));
         else if (a == "--l0-cs") o.l0cs = std::atoi(need(i));
@@ -3457,13 +3467,16 @@ static int run_bench(const Opts& o) {
                 (double)hEb[0] / nc, fd, fm);
     // timing
     auto step_G = [&]() { m.edge_G(0, m.bG.p); };  // with layer 0 (--l0): its features and G's feature columns
-    for (int w = 0; w < 5; ++w) { step_G(); m.forward(); m.reverse_forces(); }
-    CK(cudaStreamSynchronize(m.st));
+    const bool ws_only = std::getenv("LOUPT_WS") && std::atoi(std::getenv("LOUPT_WS")) != 0;
+    if (!ws_only) {
+        for (int w = 0; w < 5; ++w) { step_G(); m.forward(); m.reverse_forces(); }
+        CK(cudaStreamSynchronize(m.st));
+    }
     cudaEvent_t ev[4];
     for (auto& e : ev) CK(cudaEventCreate(&e));
     std::vector<double> tg, tf, tr, tt;
     const auto t0 = Clock::now();
-    while (o.bench_steps > 0 && ((int)tt.size() < o.bench_steps || secs(t0) < 3.0)) {
+    while (!ws_only && o.bench_steps > 0 && ((int)tt.size() < o.bench_steps || secs(t0) < 3.0)) {
         CK(cudaEventRecord(ev[0], m.st));
         step_G();
         CK(cudaEventRecord(ev[1], m.st));
@@ -3490,6 +3503,968 @@ static int run_bench(const Opts& o) {
                 med(tt) * ns, med(tg) * ns, med(tf) * ns, med(tr) * ns, tt.size(), secs(t0), (double)(tot - fr) / 1e9);
     // fused force pass (one-layer students): checked against the unfused pass on the same weights, then timed
     double f_ns = -1, f_k = -1, f_ferr = -1, f_eerr = -1;
+#ifndef LOUPT_F64
+    if (const char* ews = std::getenv("LOUPT_WS"); ews && std::atoi(ews) != 0) {
+        const bool two_l = (o.var == 3), b2p = (o.var == 5);
+        const bool l0dir = (o.l0dir != 0);
+        const int S = m.S, C0 = m.D.c0, Sp = o.l0cs ? 0 : S, Fc = Sp + C0, nb = o.nb, nb0 = m.D.nb0;
+        const int nb2 = (two_l || b2p) ? m.D2.nb : 0;
+        const int C = o.C, K2 = o.K2, K3 = m.D.K3, H = o.H, Din = m.D.Din, Cm = o.Cm, Cv = o.Cv, H2 = o.H2, D2f = two_l ? m.D.D2f : 0;
+        const int SNc = Fc * nb;
+        const bool b2p_ok_dims = b2p && ((Cm == 1 && Cv == 0) || (Cm == 2 && Cv == 1)) && nb2 >= 1 && nb2 <= kMaxNB;
+        const bool b2v_ok_dims = two_l && Cm == 4 && Cv == 2 && H2 == 8 && nb2 == 2 && o.b2v_terms == "dtlg";
+        const bool ok_l1 = (o.L == 1 && K3 == 0 && nb == 4 &&
+                            (C0 == 0 || (nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip && ((Sp == S && C0 == 1) || (Sp == 0 && C0 == 4)))) &&
+                            ((C == 16 && K2 == 8 && H == 32) || (C == 8 && K2 == 4 && H == 16)) &&
+                            (o.var == 0 || b2v_ok_dims || (b2p && Cm == 1 && Cv == 0 && nb2 >= 1 && nb2 <= kMaxNB)));
+        const bool l2_tc_sp = (Sp == S && (S == 2 || S == 3) && (C0 == 0 || (C0 == 1 && nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip)));
+        const int tc_diet = std::getenv("LOUPT_WS_TC_DIET") ? std::atoi(std::getenv("LOUPT_WS_TC_DIET")) : 0;
+        const bool ok_l2_c4 = (o.L == 2 && nb == 4 && m.D.n3 == 3 &&
+                               (((o.var == 0 || b2p_ok_dims || b2v_ok_dims) && C == 16 && K2 == 8 && K3 == 8 && H == 32 &&
+                                 ((Sp == 0 && C0 == 4 && nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip) || l2_tc_sp)) ||
+                                ((o.var == 0 || b2p_ok_dims) && C == 8 && K2 == 4 && K3 == 4 && H == 16 &&
+                                 ((Sp == 0 && C0 == 4 && nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip) || (tc_diet && l2_tc_sp)))));
+        const bool ok_l2_b2v = (o.L == 2 && (b2v_ok_dims || (b2p_ok_dims && !ok_l2_c4)) && !ok_l2_c4 &&
+                                K3 == 4 && m.D.n3 == 3 && nb == 4 && C == 8 && K2 == 4 && H == 16 &&
+                                Sp == S && (C0 == 0 || (C0 == 1 && nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip)));
+        if (o.softnorm != 0 || o.ron > 0.0 || o.pblock || !o.hub.empty() || !o.k3g.empty() || (S != 2 && S != 3) || (!ok_l1 && !ok_l2_b2v && !ok_l2_c4))
+            die("LOUPT_WS=1: unsupported model shape");
+        if (o.load.empty() && m.iWt >= 0) {
+            std::vector<T> hz; m.p.down(hz, m.ntot);
+            bool zero = true;
+            for (long k = 0; k < m.slots[m.iWt].n; ++k) zero = zero && hz[m.slots[m.iWt].off + k] == (T)0;
+            if (zero) {
+                std::mt19937_64 rng(o.seed + 977); std::normal_distribution<double> nd(0.0, 5.0);
+                for (long k = 0; k < m.slots[m.iWt].n; ++k) hz[m.slots[m.iWt].off + k] = (T)nd(rng);
+                m.p.up(hz);
+            }
+        }
+        m.forward(); m.reverse_forces();
+        std::vector<T> Fref, Eref, hp, hmu, histd, histd2;
+        m.F.down(Fref, 3 * (size_t)N); m.Eg.down(Eref, 1);
+        m.p.down(hp, m.ntot); m.mu.down(hmu, (size_t)Din); m.istd.down(histd, (size_t)Din);
+        if (two_l) m.istd2.down(histd2, (size_t)D2f);
+
+        // Build host-folded flat FP32 weights
+        const int np1 = 2 * K2 + (o.L == 2 ? 2 * K3 : 0);
+        const int np2 = o.L == 2 ? (2 * K2 + 2 * K3) : 0;
+        const int c1v_cols = two_l ? 4 : (b2p && Cv > 0 ? Cv : 1);
+        std::vector<float> hC1_0((size_t)S * SNc * C), hC1F_1((size_t)S * SNc * np1), hC1F_2((size_t)S * SNc * std::max(np2, 1), 0.0f);
+        std::vector<float> hC1V((size_t)S * SNc * c1v_cols, 0.0f), hW1((size_t)Din * H), hAl((size_t)S * H);
+        std::vector<float> hW3((size_t)(H + std::max(D2f, 1)) * std::max(H2, 1), 0.0f);
+        std::vector<float> hW0s((size_t)std::max(C0, 1) * S * std::max(nb0, 1), 0.0f);
+        std::vector<float> hW0s_sh((size_t)std::max(C0, 1) * S * std::max(nb0, 1), 0.0f);
+        std::vector<float> hW0d((size_t)std::max(C0, 1) * S * std::max(nb0, 1), 0.0f);
+        std::vector<float> hW0b((size_t)std::max(C0, 1) * S, 0.0f);
+        {
+            const float* c10 = hp.data() + m.slots[m.iC1[0]].off;
+            std::copy(c10, c10 + (size_t)S * SNc * C, hC1_0.begin());
+            const float* c11 = hp.data() + m.slots[m.iC1[1]].off;
+            const float* wp1 = hp.data() + m.slots[m.iWp[1]].off;
+            for (int zi = 0; zi < S; ++zi)
+                for (int sn = 0; sn < SNc; ++sn)
+                    for (int k = 0; k < np1; ++k) {
+                        double s = 0.0;
+                        for (int c = 0; c < C; ++c) s += (double)c11[((size_t)zi * SNc + sn) * C + c] * wp1[(size_t)k * C + c];
+                        hC1F_1[((size_t)zi * SNc + sn) * np1 + k] = (float)s;
+                    }
+            if (o.L == 2) {
+                const float* c12 = hp.data() + m.slots[m.iC1[2]].off;
+                const float* wp2 = hp.data() + m.slots[m.iWp[2]].off;
+                for (int zi = 0; zi < S; ++zi)
+                    for (int sn = 0; sn < SNc; ++sn)
+                        for (int k = 0; k < np2; ++k) {
+                            double s = 0.0;
+                            for (int c = 0; c < C; ++c) s += (double)c12[((size_t)zi * SNc + sn) * C + c] * wp2[(size_t)k * C + c];
+                            hC1F_2[((size_t)zi * SNc + sn) * np2 + k] = (float)s;
+                        }
+            }
+            if (two_l) {
+                const float* wvs = hp.data() + m.slots[m.iWvs].off;
+                const float* wvr = hp.data() + m.slots[m.iWvr].off;
+                for (int zi = 0; zi < S; ++zi)
+                    for (int sn = 0; sn < SNc; ++sn)
+                        for (int q = 0; q < 4; ++q) {
+                            const float* wr = q < 2 ? (wvs + (size_t)q * C) : (wvr + (size_t)(q - 2) * C);
+                            double s = 0.0;
+                            for (int c = 0; c < C; ++c) s += (double)c11[((size_t)zi * SNc + sn) * C + c] * wr[c];
+                            hC1V[((size_t)zi * SNc + sn) * 4 + q] = (float)s;
+                        }
+                const float* w3 = hp.data() + m.slots[m.iW3].off;
+                const int Wtot = H + D2f;
+                for (int h = 0; h < H2; ++h)
+                    for (int d = 0; d < Wtot; ++d)
+                        hW3[(size_t)d * H2 + h] = w3[(size_t)h * Wtot + d] * (d < H ? 1.0f : histd2[d - H]);
+            } else if (b2p && Cv > 0) {
+                const float* wvs = hp.data() + m.slots[m.iWvs].off;
+                for (int zi = 0; zi < S; ++zi)
+                    for (int sn = 0; sn < SNc; ++sn)
+                        for (int q = 0; q < Cv; ++q) {
+                            const float* wr = wvs + (size_t)q * C;
+                            double s = 0.0;
+                            for (int c = 0; c < C; ++c) s += (double)c11[((size_t)zi * SNc + sn) * C + c] * wr[c];
+                            hC1V[((size_t)zi * SNc + sn) * Cv + q] = (float)s;
+                        }
+            }
+            const float* w1 = hp.data() + m.slots[m.iW1].off;
+            const float* al = hp.data() + m.slots[m.ial].off;
+            for (int d = 0; d < Din; ++d)
+                for (int h = 0; h < H; ++h) hW1[(size_t)d * H + h] = w1[(size_t)h * Din + d] * histd[d];
+            for (int zi = 0; zi < S; ++zi)
+                for (int h = 0; h < H; ++h) {
+                    double s = al[(size_t)zi * H + h];
+                    for (int d = 0; d < Din; ++d) s -= (double)hW1[(size_t)d * H + h] * hmu[d];
+                    hAl[(size_t)zi * H + h] = (float)s;
+                }
+            if (C0 > 0) {
+                const float* wl0 = hp.data() + m.slots[m.iWl0].off;
+                const int Fw = m.D.Fw, off_q = m.D.Fw - m.D.Fq - m.D.Fd, off_d = m.D.Fw - m.D.Fd;
+                for (int c = 0; c < C0; ++c)
+                    for (int s = 0; s < S; ++s) {
+                        for (int n = 0; n < nb0; ++n) {
+                            hW0s[(c * S + s) * nb0 + n] = (float)(kL0Q * (double)wl0[(size_t)c * Fw + off_q + s * nb0 + n]);
+                            if (m.D.l0r2)
+                                hW0s_sh[(c * S + s) * nb0 + n] = (float)(kL0Q * (double)wl0[(size_t)c * Fw + off_q + (S + s) * nb0 + n]);
+                            if (l0dir)
+                                hW0d[(c * S + s) * nb0 + n] = (float)(kL0P * (double)wl0[(size_t)c * Fw + off_d + s * nb0 + n]);
+                        }
+                        if (off_q) hW0b[c * S + s] = wl0[(size_t)c * Fw + s];
+                    }
+            }
+        }
+        Buf<float> dC1_0, dC1F_1, dC1F_2, dC1V, dW1, dAl, dW3, dW0s, dW0b;
+        dC1_0.up(hC1_0); dC1F_1.up(hC1F_1); dC1F_2.up(hC1F_2); dC1V.up(hC1V);
+        dW1.up(hW1); dAl.up(hAl); dW3.up(hW3); dW0s.up(hW0s); dW0b.up(hW0b);
+
+        // Shared Chebyshev radial helper (with optional flat-top switch ron)
+        auto eval_rad_bank = [&](double r, double rcut, double ron, int n_b, const double* wptr, double& V, double& dr) {
+            if (rcut <= 0.0 || r >= rcut) return;
+            const double t = r / rcut;
+            const double t2 = t * t, t4 = t2 * t2, t5 = t4 * t, t6 = t5 * t, t7 = t6 * t;
+            double env = 1.0 - 21.0 * t5 + 35.0 * t6 - 15.0 * t7;
+            double denv = -105.0 * t4 + 210.0 * t5 - 105.0 * t6;
+            if (ron > 0.0) {
+                const double w = rcut - ron;
+                double uu = (r - ron) / w;
+                uu = uu < 0.0 ? 0.0 : (uu > 1.0 ? 1.0 : uu);
+                const double u2 = uu * uu, u3 = u2 * uu;
+                env = (uu < 1.0) ? (1.0 - 10.0 * u3 + 15.0 * u3 * uu - 6.0 * u3 * u2) : 0.0;
+                denv = (uu > 0.0 && uu < 1.0) ? ((-30.0 * u2 + 60.0 * u3 - 30.0 * u3 * uu) * rcut / w) : 0.0;
+            }
+            const double wrp = o.warp;
+            double x, dx = 2.0;
+            if (wrp == 0.0) {
+                x = 2.0 * t - 1.0;
+            } else {
+                const double iden = 1.0 / (1.0 + wrp * t), opw = 1.0 + wrp;
+                x = 2.0 * opw * t * iden - 1.0;
+                dx = 2.0 * opw * iden * iden;
+            }
+            double tm2 = 1.0, tm1 = x, dm2 = 0.0, dm1 = 1.0;
+            for (int n = 0; n < n_b; ++n) {
+                double tn, dn;
+                if (n == 0) { tn = 1.0; dn = 0.0; }
+                else if (n == 1) { tn = x; dn = 1.0; }
+                else {
+                    tn = 2.0 * x * tm1 - tm2;
+                    dn = 2.0 * x * dm1 + 2.0 * tm1 - dm2;
+                    tm2 = tm1; tm1 = tn; dm2 = dm1; dm1 = dn;
+                }
+                const double w = wptr[n];
+                V  += w * (tn * env);
+                dr += w * ((dn * dx * env + tn * denv) / rcut);
+            }
+        };
+
+        // Layer-0 __shared__ Hermite cubic spline tables in rational d^2 warp x = A*d^2/(d^2+s0)
+        // Gives ~7x finer knot spacing on short covalent bonds (O-H, Ti-O) at NI=64 FP16 (15 KB smem)!
+        const int k0_ni = (C0 == 4 && l0dir && S >= 3) ? 96 : 128;
+        const int k0_ni16 = 64;
+        const double k0_s0 = (o.warp > 0.0) ? 2.5 : 4.0;
+        const double k0_A = C0 > 0 ? ((double)k0_ni * (o.r0 * o.r0 + k0_s0) / (o.r0 * o.r0)) : 1.0;
+        const double k0_A16 = C0 > 0 ? ((double)k0_ni16 * (o.r0 * o.r0 + k0_s0) / (o.r0 * o.r0)) : 1.0;
+        Buf<float4> dk0tab, dk0ptab;
+        Buf<uint2> dk0tab16, dk0ptab16;
+        auto pk_f4_h2 = [](double a, double b, double c, double d) -> uint2 {
+            __half h0 = __float2half_rn((float)a), h1 = __float2half_rn((float)b);
+            __half h2 = __float2half_rn((float)c), h3 = __float2half_rn((float)d);
+            uint16_t u0, u1, u2, u3;
+            std::memcpy(&u0, &h0, 2); std::memcpy(&u1, &h1, 2);
+            std::memcpy(&u2, &h2, 2); std::memcpy(&u3, &h3, 2);
+            return make_uint2((uint32_t)u0 | ((uint32_t)u1 << 16), (uint32_t)u2 | ((uint32_t)u3 << 16));
+        };
+        if (C0 > 0) {
+            const double r0d = o.r0, r0s = m.D.l0r2 ? o.r0_short : 0.0, r02 = r0d * r0d;
+            auto rat_u = [&](double x, double A_, int ni_) {
+                if (x <= 0.0) return 0.0;
+                if (x >= (double)ni_) return r02;
+                return k0_s0 * x / (A_ - x);
+            };
+            auto rat_dudx = [&](double x, double A_) { return k0_s0 * A_ / ((A_ - x) * (A_ - x)); };
+            std::vector<double> w_tmp(nb0), ws_tmp(nb0), wd_tmp(nb0);
+            std::vector<float4> hk0((size_t)C0 * S * k0_ni);
+            std::vector<float4> hkp((size_t)(l0dir ? C0 * S * k0_ni : 1), make_float4(0, 0, 0, 0));
+            std::vector<uint2> hk0_16((size_t)S * k0_ni16 * C0);
+            std::vector<uint2> hkp_16((size_t)(l0dir ? S * k0_ni16 * C0 : 1), make_uint2(0, 0));
+            for (int c = 0; c < C0; ++c) {
+                for (int s = 0; s < S; ++s) {
+                    for (int n = 0; n < nb0; ++n) {
+                        w_tmp[n]  = (double)hW0s[(c * S + s) * nb0 + n];
+                        ws_tmp[n] = (double)hW0s_sh[(c * S + s) * nb0 + n];
+                        wd_tmp[n] = (double)hW0d[(c * S + s) * nb0 + n];
+                    }
+                    auto k0_vd = [&](double u, double dudx, double& V, double& D) {
+                        const double r = std::sqrt(u);
+                        V = 0.0; double dr = 0.0;
+                        eval_rad_bank(r, r0d, 0.0, nb0, w_tmp.data(), V, dr);
+                        if (m.D.l0r2) eval_rad_bank(r, r0s, 0.0, nb0, ws_tmp.data(), V, dr);
+                        D = (r > 0.1) ? (dr / (2.0 * r) * dudx) : 0.0;
+                    };
+                    auto kp_vd = [&](double u, double dudx, double& V, double& D) {
+                        const double r = std::max(std::sqrt(u), 0.3);
+                        double f = 0.0, df = 0.0;
+                        eval_rad_bank(r, r0d, 0.0, nb0, wd_tmp.data(), f, df);
+                        V = f / r;
+                        D = ((r * df - f) / (2.0 * r * r * r)) * dudx;
+                    };
+                    for (int i = 0; i < k0_ni; ++i) {
+                        double V0, D0, V1, D1;
+                        k0_vd(rat_u(i, k0_A, k0_ni), rat_dudx(i, k0_A), V0, D0);
+                        k0_vd(rat_u(i + 1, k0_A, k0_ni), rat_dudx(i + 1, k0_A), V1, D1);
+                        hk0[(size_t)(c * S + s) * k0_ni + i] = make_float4((float)V0, (float)D0,
+                            (float)(3.0 * (V1 - V0) - 2.0 * D0 - D1), (float)(2.0 * (V0 - V1) + D0 + D1));
+                        if (l0dir) {
+                            kp_vd(rat_u(i, k0_A, k0_ni), rat_dudx(i, k0_A), V0, D0);
+                            kp_vd(rat_u(i + 1, k0_A, k0_ni), rat_dudx(i + 1, k0_A), V1, D1);
+                            hkp[(size_t)(c * S + s) * k0_ni + i] = make_float4((float)V0, (float)D0,
+                                (float)(3.0 * (V1 - V0) - 2.0 * D0 - D1), (float)(2.0 * (V0 - V1) + D0 + D1));
+                        }
+                    }
+                    for (int i = 0; i < k0_ni16; ++i) {
+                        double V0, D0, V1, D1;
+                        k0_vd(rat_u(i, k0_A16, k0_ni16), rat_dudx(i, k0_A16), V0, D0);
+                        k0_vd(rat_u(i + 1, k0_A16, k0_ni16), rat_dudx(i + 1, k0_A16), V1, D1);
+                        hk0_16[(size_t)(s * k0_ni16 + i) * C0 + c] = pk_f4_h2(V0, D0,
+                            3.0 * (V1 - V0) - 2.0 * D0 - D1, 2.0 * (V0 - V1) + D0 + D1);
+                        if (l0dir) {
+                            kp_vd(rat_u(i, k0_A16, k0_ni16), rat_dudx(i, k0_A16), V0, D0);
+                            kp_vd(rat_u(i + 1, k0_A16, k0_ni16), rat_dudx(i + 1, k0_A16), V1, D1);
+                            hkp_16[(size_t)(s * k0_ni16 + i) * C0 + c] = pk_f4_h2(V0, D0,
+                                3.0 * (V1 - V0) - 2.0 * D0 - D1, 2.0 * (V0 - V1) + D0 + D1);
+                        }
+                    }
+                }
+            }
+            dk0tab.up(hk0); dk0tab16.up(hk0_16);
+            if (l0dir) { dk0ptab.up(hkp); dk0ptab16.up(hkp_16); }
+        }
+
+        // B2-P __shared__ Hermite cubic spline table in u = r^2 (f_ss[Cm] | h_sd[Cv] | f_dd1[Cv] | h_dd2[Cv], 256 bins!)
+        const int b2p_ni = 256;
+        const double b2p_rc = b2p ? o.rc : 1.0;
+        const bool b2p_same_r0 = b2p && C0 > 0 && std::fabs(o.r0 - b2p_rc) < 1e-6;
+        Buf<float4> db2ptab;
+        if (b2p) {
+            const int ntab = Cm + 3 * Cv;
+            const double du = b2p_rc * b2p_rc / b2p_ni;
+            const float* wss = hp.data() + m.slots[m.iWss].off;
+            const float* wsd = Cv > 0 ? (hp.data() + m.slots[m.iWsd].off) : nullptr;
+            const float* wd1 = Cv > 0 ? (hp.data() + m.slots[m.iWdd1].off) : nullptr;
+            const float* wd2 = Cv > 0 ? (hp.data() + m.slots[m.iWdd2].off) : nullptr;
+            std::vector<float4> hb((size_t)ntab * b2p_ni);
+            std::vector<double> wt(nb2);
+            auto fill_b2p = [&](int slot, int mode, const double* wptr) {
+                auto vd = [&](double u, double& V, double& D) {
+                    const double r = (mode == 0) ? std::sqrt(u) : std::max(std::sqrt(u), 0.3);
+                    double f = 0.0, df = 0.0;
+                    eval_rad_bank(r, b2p_rc, o.ron2, nb2, wptr, f, df);
+                    if (mode == 0) { V = f; D = (r > 0.1) ? (df / (2.0 * r) * du) : 0.0; }
+                    else if (mode == 1) { V = f / r; D = ((r * df - f) / (2.0 * r * r * r)) * du; }
+                    else { const double r2 = r * r; V = f / r2; D = ((r * df - 2.0 * f) / (2.0 * r2 * r2)) * du; }
+                };
+                for (int i = 0; i < b2p_ni; ++i) {
+                    double V0, D0, V1, D1;
+                    vd(i * du, V0, D0); vd((i + 1) * du, V1, D1);
+                    hb[(size_t)slot * b2p_ni + i] = make_float4((float)V0, (float)D0,
+                        (float)(3.0 * (V1 - V0) - 2.0 * D0 - D1), (float)(2.0 * (V0 - V1) + D0 + D1));
+                }
+            };
+            for (int c = 0; c < Cm; ++c) {
+                for (int n = 0; n < nb2; ++n) wt[n] = (double)wss[n * Cm + c];
+                fill_b2p(c, 0, wt.data());
+            }
+            for (int k = 0; k < Cv; ++k) {
+                for (int n = 0; n < nb2; ++n) wt[n] = (double)wsd[n * Cv + k];
+                fill_b2p(Cm + k, 1, wt.data());
+                for (int n = 0; n < nb2; ++n) wt[n] = (double)wd1[n * Cv + k];
+                fill_b2p(Cm + Cv + k, 0, wt.data());
+                for (int n = 0; n < nb2; ++n) wt[n] = (double)wd2[n * Cv + k];
+                fill_b2p(Cm + 2 * Cv + k, 2, wt.data());
+            }
+            db2ptab.up(hb);
+        }
+
+        // Pair tail __shared__ spline table (uses exact same rational d^2 warp as k0 when fused into k0b_lpa8, else uniform d^2!)
+        const bool tail_on = (o.tail_rc > 0.0 && m.iWt >= 0);
+        const bool tail_same_r0 = tail_on && C0 > 0 && std::fabs(o.r0 - o.tail_rc) < 1e-6;
+        const int tail_ni = tail_same_r0 ? k0_ni : 128;
+        Buf<float4> dtab, dtab64;
+        if (tail_on) {
+            std::vector<T> hw((size_t)m.slots[m.iWt].n);
+            CK(cudaMemcpy(hw.data(), m.par(m.iWt), hw.size() * sizeof(T), cudaMemcpyDeviceToHost));
+            const int K = o.tail_k, P = S * (S + 1) / 2;
+            const double rt = o.tail_rc, rt2 = rt * rt, du = rt2 / tail_ni;
+            auto t_rat_u = [&](double x, double A_, int ni_) {
+                if (x <= 0.0) return 0.0;
+                if (x >= (double)ni_) return rt2;
+                return k0_s0 * x / (A_ - x);
+            };
+            auto t_rat_dudx = [&](double x, double A_) { return k0_s0 * A_ / ((A_ - x) * (A_ - x)); };
+            std::vector<double> bb(K), db(K);
+            auto vd = [&](int pp, double u, double dudx, double& V, double& D) {
+                const double r = std::sqrt(u);
+                tail_basis(std::min(r, rt), rt, K, o.tail_amp, bb.data(), db.data());
+                V = 0.0; double dr = 0.0;
+                for (int k = 0; k < K; ++k) { V += (double)hw[(size_t)pp * K + k] * bb[k]; dr += (double)hw[(size_t)pp * K + k] * db[k]; }
+                if (r >= rt) { V = 0.0; dr = 0.0; }
+                D = r > 1e-3 ? dr / (2.0 * r) * dudx : 0.0;
+            };
+            std::vector<float4> ht4((size_t)P * tail_ni), ht64((size_t)P * 64);
+            for (int pp = 0; pp < P; ++pp) {
+                for (int i = 0; i < tail_ni; ++i) {
+                    double V0, D0, V1, D1;
+                    if (tail_same_r0) {
+                        vd(pp, t_rat_u(i, k0_A, tail_ni), t_rat_dudx(i, k0_A), V0, D0);
+                        vd(pp, t_rat_u(i + 1, k0_A, tail_ni), t_rat_dudx(i + 1, k0_A), V1, D1);
+                    } else {
+                        vd(pp, i * du, du, V0, D0); vd(pp, (i + 1) * du, du, V1, D1);
+                    }
+                    ht4[(size_t)pp * tail_ni + i] = make_float4((float)V0, (float)D0,
+                        (float)(3.0 * (V1 - V0) - 2.0 * D0 - D1), (float)(2.0 * (V0 - V1) + D0 + D1));
+                }
+                if (tail_same_r0) {
+                    for (int i = 0; i < 64; ++i) {
+                        double V0, D0, V1, D1;
+                        vd(pp, t_rat_u(i, k0_A16, 64), t_rat_dudx(i, k0_A16), V0, D0);
+                        vd(pp, t_rat_u(i + 1, k0_A16, 64), t_rat_dudx(i + 1, k0_A16), V1, D1);
+                        ht64[(size_t)pp * 64 + i] = make_float4((float)V0, (float)D0,
+                            (float)(3.0 * (V1 - V0) - 2.0 * D0 - D1), (float)(2.0 * (V0 - V1) + D0 + D1));
+                    }
+                }
+            }
+            dtab.up(ht4); dtab64.up(ht64);
+        }
+
+        // Build V4 Hybrid neighbor lists: coalesced float4 warp-striped for short-range + 4 B/edge CSR for LPA=8 long-range!
+        std::vector<int> hz, hrow, hsnd; std::vector<float> hvec;
+        m.bz.down(hz, (size_t)N); m.brow.down(hrow, (size_t)N + 1);
+        m.bsnd.down(hsnd, (size_t)m.E); m.bvec.down(hvec, 3 * (size_t)m.E);
+        ws::WsLists wl;
+        const bool sep_tail = tail_on && !tail_same_r0;
+        const bool sep_b2p = b2p && !b2p_same_r0;
+        const bool use_morton = std::getenv("LOUPT_WS_MORTON") ? (std::atoi(std::getenv("LOUPT_WS_MORTON")) != 0) : false;
+        ws::build_ws_lists(N, S, hz, big[0].pos, hrow, hsnd, hvec, o.r0, m.o.rc1, b2p ? b2p_rc : m.o.rc2, o.tail_rc,
+                           Sp > 0, false, C0 > 0, two_l, sep_b2p,
+                           sep_tail ? &Ltb.row : nullptr, sep_tail ? &Ltb.snd : nullptr, sep_tail ? &Ltb.vec : nullptr, wl, use_morton);
+        if (!wl.ok) die("LOUPT_WS: >32 periodic shifts or Np >= 2^27");
+        const int Np = wl.Np;
+        const double e2_disp = b2p_same_r0 ? wl.e0_pa : wl.e2_pa;
+        std::printf("ws5: N=%d Np=%d (pad %.2f%%) | shifts=%d (err %.2e A) E4=%d M=%d | L=%d Sp=%d C0=%d%s C=%d K2=%d K3=%d H=%d %s | e1=%.2f(pad %.3fx) e2=%.2f(pad %.3fx) e0=%.2f(CSR)\n",
+                    N, Np, 100.0 * (Np - N) / N, wl.nsh, wl.worst_err, ws::kWsE4 ? 1 : 0, use_morton ? 1 : 0,
+                    o.L, Sp, C0, l0dir ? "+dir" : "", C, K2, K3, H,
+                    two_l ? "B2-V" : (b2p ? "B2-P" : "1L"), wl.e1_pa, wl.pad1, e2_disp, wl.pad2, wl.e0_pa);
+
+        // Permute per-atom ZBL inputs to sorted order
+        std::vector<float> hFz, hsw, hez;
+        m.bFz.down(hFz, 3 * (size_t)N); m.bsw.down(hsw, (size_t)N); m.bez.down(hez, (size_t)N);
+        std::vector<float> hFz_s(3 * (size_t)Np, 0.0f), hsw_s((size_t)Np, 0.0f), hez_s((size_t)Np, 0.0f);
+        for (int i = 0; i < Np; ++i) {
+            int oi = wl.perm[i];
+            if (oi >= 0) {
+                hFz_s[3 * i + 0] = hFz[3 * oi + 0]; hFz_s[3 * i + 1] = hFz[3 * oi + 1]; hFz_s[3 * i + 2] = hFz[3 * oi + 2];
+                hsw_s[i] = hsw[oi]; hez_s[i] = hez[oi];
+            }
+        }
+        const int dg_mode = std::getenv("LOUPT_WS_DG") ? std::atoi(std::getenv("LOUPT_WS_DG")) : 0;  // 0=FP32(PREC3), 1=FP16(PREC1), 2=FP16(PREC2)
+        const int dm_fp16 = std::getenv("LOUPT_WS_DM") ? std::atoi(std::getenv("LOUPT_WS_DM")) : 1;  // 0=FP32, 1=FP16
+        Buf<int> d_perm, d_blkz, d_zs, d_wo1, d_wo2, d_row0, d_row2, d_rowt, d_rcvs, d_snds;
+        Buf<float4> d_pos, d_sh, d_v1, d_v2, d_sp0, d_dSP0, d_vs, d_dVs, d_dGsp_f, d_dGc0_f;
+        Buf<uint4> d_Hh, d_Sd, d_send_q, d_dsend_q, d_Vr, d_dVr, d_PQ1, d_PQ2, d_dM_ab, d_dHh, d_dGsp_16, d_dGc0_16, d_dSP0_16;
+        Buf<uint2> d_Sd_tc, d_PQ1_tc, d_PQ2_tc;
+        Buf<uint32_t> d_il0, d_il2, d_ilt, d_e1, d_e2, d_send_vz, d_dsend_vz, d_dM_z;
+        Buf<float> d_Fzs, d_sws, d_ezs, d_Eml, d_et, d_Fs, d_Eg, d_s0, d_dS0, d_xm, d_dXm, d_dM32;
+        d_perm.up(wl.perm); d_blkz.up(wl.blk_z); d_zs.up(wl.z_sort);
+        d_pos.up(wl.pos_s); d_sh.up(wl.sh);
+        d_wo1.up(wl.wo1); d_v1.up(wl.v1); d_e1.up(wl.e1);
+        if (C0 > 0) {
+            d_row0.up(wl.row0); d_il0.up(wl.il0);
+            if (l0dir) {
+                d_sp0.alloc((size_t)Np * C0);
+                if (dg_mode == 0) d_dSP0.alloc((size_t)Np * C0);
+                else              d_dSP0_16.alloc((size_t)Np * (C0 == 4 ? 2 : 1));
+            } else {
+                d_s0.alloc((size_t)Np * C0); d_dS0.alloc((size_t)Np * C0);
+            }
+        }
+        if (two_l) { d_wo2.up(wl.wo2); d_v2.up(wl.v2); d_e2.up(wl.e2); }
+        if (sep_b2p) { d_row2.up(wl.row2); d_il2.up(wl.il2); }
+        if (sep_tail) { d_rowt.up(wl.rowt); d_ilt.up(wl.ilt); }
+        if (m.Ez > 0) {
+            std::vector<int> hrc; m.brcv.down(hrc, (size_t)m.E);
+            std::vector<int> hrc_s((size_t)m.E), hsn_s((size_t)m.E);
+            for (int e = 0; e < m.E; ++e) { hrc_s[e] = wl.inv[hrc[e]]; hsn_s[e] = wl.inv[hsnd[e]]; }
+            d_rcvs.up(hrc_s); d_snds.up(hsn_s);
+        }
+        d_Fzs.up(hFz_s); d_sws.up(hsw_s); d_ezs.up(hez_s);
+        d_Eml.alloc((size_t)Np); d_et.alloc((size_t)Np); d_Fs.alloc(3 * (size_t)Np); d_Eg.alloc(1);
+        if (two_l) {
+            const int HB = H / 8;
+            d_Hh.alloc((size_t)Np * HB); d_dHh.alloc((size_t)Np * HB);
+            d_send_q.alloc((size_t)Np); d_send_vz.alloc((size_t)Np);
+            d_dsend_q.alloc((size_t)Np); d_dsend_vz.alloc((size_t)Np);
+            d_Vr.alloc((size_t)Np); d_dVr.alloc((size_t)Np);
+            d_dM_ab.alloc((size_t)Np * 2); d_dM_z.alloc((size_t)Np); d_dM32.alloc((size_t)Np * 18);
+            if (ok_l2_c4) {
+                const int ntiles = Np / 16;
+                d_Sd_tc.alloc((size_t)ntiles * HB * 32);
+                d_PQ1_tc.alloc((size_t)ntiles * 3 * (np1 / 8) * 32);
+                d_PQ2_tc.alloc((size_t)ntiles * 5 * (np2 / 8) * 32);
+            } else {
+                d_Sd.alloc((size_t)Np * HB);
+                d_PQ1.alloc((size_t)Np * (o.L == 2 ? (K2 == 8 ? 12 : 6) : (K2 == 8 ? 6 : 3)));
+                if (o.L == 2) d_PQ2.alloc((size_t)Np * (K2 == 8 ? 20 : 10));
+            }
+        } else if (b2p) {
+            d_xm.alloc((size_t)Np * Cm); d_dXm.alloc((size_t)Np * Cm);
+            if (Cv > 0) { d_vs.alloc((size_t)Np); d_dVs.alloc((size_t)Np); }
+            if (ok_l2_c4) {
+                const int ntiles = Np / 16;
+                d_Sd_tc.alloc((size_t)ntiles * (H / 8) * 32);
+                d_PQ1_tc.alloc((size_t)ntiles * 3 * (np1 / 8) * 32);
+                d_PQ2_tc.alloc((size_t)ntiles * 5 * (np2 / 8) * 32);
+            } else {
+                const int HB = H / 8;
+                d_Sd.alloc((size_t)Np * HB);
+                d_PQ1.alloc((size_t)Np * (o.L == 2 ? (K2 == 8 ? 12 : 6) : (K2 == 8 ? 6 : 3)));
+                if (o.L == 2) d_PQ2.alloc((size_t)Np * (K2 == 8 ? 20 : 10));
+            }
+        }
+        const int g_f4 = (o.L == 2) ? 9 : 4, g_u4 = (o.L == 2) ? 5 : 2;
+        if (Sp > 0) {
+            if (dg_mode == 0) d_dGsp_f.alloc((size_t)Sp * Np * g_f4);
+            else              d_dGsp_16.alloc((size_t)Sp * Np * g_u4);
+        }
+        if (C0 > 0) {
+            if (dg_mode == 0) d_dGc0_f.alloc((size_t)Np * C0 * g_f4);
+            else              d_dGc0_16.alloc((size_t)Np * C0 * g_u4);
+        }
+
+        // V5 Tensor-Core packed weight tables for ok_l2_c4 (uint4 for dg_mode==0 PREC=3, uint2 for dg_mode>=1 PREC=1/2)
+        Buf<uint4> dTC4_C0, dTC4_C1, dTC4_C2, dTC4_C1V, dTC4_W1, dTC4_W1T, dTC4_C0T, dTC4_C1T, dTC4_C2T;
+        Buf<uint2> dTC2_C0, dTC2_C1, dTC2_C2, dTC2_C1V, dTC2_W1, dTC2_W1T, dTC2_C0T, dTC2_C1T, dTC2_C2T;
+        if (ok_l2_c4) {
+            const int din_p = (Din + 15) / 16 * 16;
+            auto pack_up = [&](auto& dst4, auto& dst2, auto fn) {
+                if (dg_mode == 0) { std::vector<uint4> v; fn(v, true);  dst4.up(v); }
+                else              { std::vector<uint2> v; fn(v, false); dst2.up(v); }
+            };
+            auto do_pack = [](auto& out, bool is4, const float* B, int Kr, int Nr, int ldb, int KP, int NP_, bool tr) {
+                if constexpr (std::is_same_v<std::decay_t<decltype(out)>, std::vector<uint4>>) ws::ws_pack_b(B, Kr, Nr, ldb, KP, NP_, tr, out);
+                else                                                                           ws::ws_pack_b_hi(B, Kr, Nr, ldb, KP, NP_, tr, out);
+                (void)is4;
+            };
+            pack_up(dTC4_C0,  dTC2_C0,  [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1_0.data()  + (size_t)z*SNc*C,   SNc, C,   C,   16,  C,   false); });
+            pack_up(dTC4_C1,  dTC2_C1,  [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1F_1.data() + (size_t)z*SNc*np1, SNc, np1, np1, 16,  np1, false); });
+            pack_up(dTC4_C2,  dTC2_C2,  [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1F_2.data() + (size_t)z*SNc*np2, SNc, np2, np2, 16,  np2, false); });
+            if (two_l)
+                pack_up(dTC4_C1V, dTC2_C1V, [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1V.data() + (size_t)z*SNc*4, SNc, 4, 4, 16, 8, false); });
+            else if (b2p && Cv > 0)
+                pack_up(dTC4_C1V, dTC2_C1V, [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1V.data() + (size_t)z*SNc*Cv, SNc, 1, Cv, 16, 8, false); });
+            pack_up(dTC4_W1,  dTC2_W1,  [&](auto& v, bool f){ do_pack(v, f, hW1.data(), Din, H,   H, din_p, H,   false); });
+            pack_up(dTC4_W1T, dTC2_W1T, [&](auto& v, bool f){ do_pack(v, f, hW1.data(), H,   Din, H, H,     Din, true);  });
+            pack_up(dTC4_C0T, dTC2_C0T, [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1_0.data()  + (size_t)z*SNc*C,   C,   SNc, C,   16,  16,  true); });
+            pack_up(dTC4_C1T, dTC2_C1T, [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1F_1.data() + (size_t)z*SNc*np1, np1, SNc, np1, np1, 16,  true); });
+            pack_up(dTC4_C2T, dTC2_C2T, [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1F_2.data() + (size_t)z*SNc*np2, np2, SNc, np2, np2, 16,  true); });
+        }
+
+        ws::WsWeights W{};
+        W.S = S; W.Sp = Sp; W.C0 = C0; W.Fc = Fc; W.L = o.L; W.nb = nb; W.nb0 = nb0; W.nb2 = nb2;
+        W.C = C; W.K2 = K2; W.K3 = K3; W.H = H; W.Cm = Cm; W.Cv = Cv; W.H2 = H2; W.Din = Din; W.D2f = D2f;
+        W.two_l = two_l; W.b2p = b2p; W.l0cs = o.l0cs != 0; W.l0dir = l0dir; W.tail_on = tail_on; W.tail_same_r0 = tail_same_r0;
+        W.basis_r2 = (o.basis_r2 != 0);
+        W.rc1 = (float)m.o.rc1; W.irc1 = 1.0f / W.rc1;
+        W.rc2 = (two_l || b2p) ? (float)(b2p ? b2p_rc : m.o.rc2) : 1.0f; W.irc2 = 1.0f / W.rc2;
+        W.ron2 = (two_l || b2p) ? (float)m.o.ron2 : 0.0f; W.iwid2 = (W.ron2 > 0.0f) ? (1.0f / (W.rc2 - W.ron2)) : 0.0f;
+        W.s_on2 = (W.ron2 > 0.0f) ? ((W.ron2 * W.irc2) * (W.ron2 * W.irc2)) : 0.0f;
+        W.isw2  = (W.s_on2 > 0.0f) ? (1.0f / (1.0f - W.s_on2)) : 0.0f;
+        W.r0 = (float)o.r0; W.ir0 = C0 > 0 ? (1.0f / W.r0) : 0.0f;
+        W.k0_ni = k0_ni; W.k0_r02 = (float)(o.r0 * o.r0);
+        W.k0_s0 = (float)k0_s0; W.k0_A = (float)k0_A; W.k0_twoAs0 = (float)(2.0 * k0_A * k0_s0);
+        W.k0tab = C0 > 0 ? dk0tab.p : nullptr;
+        W.k0ptab = (C0 > 0 && l0dir) ? dk0ptab.p : nullptr;
+        W.k0_ni16 = k0_ni16; W.k0_A16 = (float)k0_A16; W.k0_twoAs0_16 = (float)(2.0 * k0_A16 * k0_s0);
+        W.k0tab16 = C0 > 0 ? dk0tab16.p : nullptr;
+        W.k0ptab16 = (C0 > 0 && l0dir) ? dk0ptab16.p : nullptr;
+        W.ttab64 = tail_on ? dtab64.p : nullptr;
+        if (ok_l2_c4) {
+            W.tc_C0  = (dg_mode == 0) ? (const void*)dTC4_C0.p  : (const void*)dTC2_C0.p;
+            W.tc_C1  = (dg_mode == 0) ? (const void*)dTC4_C1.p  : (const void*)dTC2_C1.p;
+            W.tc_C2  = (dg_mode == 0) ? (const void*)dTC4_C2.p  : (const void*)dTC2_C2.p;
+            W.tc_C1V = (dg_mode == 0) ? (const void*)dTC4_C1V.p : (const void*)dTC2_C1V.p;
+            W.tc_W1  = (dg_mode == 0) ? (const void*)dTC4_W1.p  : (const void*)dTC2_W1.p;
+            W.tc_W1T = (dg_mode == 0) ? (const void*)dTC4_W1T.p : (const void*)dTC2_W1T.p;
+            W.tc_C0T = (dg_mode == 0) ? (const void*)dTC4_C0T.p : (const void*)dTC2_C0T.p;
+            W.tc_C1T = (dg_mode == 0) ? (const void*)dTC4_C1T.p : (const void*)dTC2_C1T.p;
+            W.tc_C2T = (dg_mode == 0) ? (const void*)dTC4_C2T.p : (const void*)dTC2_C2T.p;
+        }
+        W.b2p_ni = b2p_ni; W.b2p_rc2 = (float)(b2p_rc * b2p_rc);
+        W.b2p_idu = b2p ? (float)(b2p_ni / (b2p_rc * b2p_rc)) : 0.0f;
+        W.b2ptab = b2p ? db2ptab.p : nullptr;
+        W.warp = (float)o.warp; W.scale = (float)m.scale;
+        W.tail_ni = tail_ni; W.tail_rt2 = (float)(o.tail_rc * o.tail_rc);
+        W.tail_idu = tail_on ? (float)(tail_ni / (o.tail_rc * o.tail_rc)) : 0.0f;
+        W.C1_0 = dC1_0.p; W.C1F_1 = dC1F_1.p; W.C1F_2 = dC1F_2.p; W.C1V = dC1V.p;
+        W.W1 = dW1.p; W.alpha = dAl.p; W.u1 = m.par(m.iu);
+        if (two_l || b2p) { W.Wx = m.par(m.iWx); W.bx = m.par(m.ibx); }
+        if (two_l) {
+            W.W2 = m.par(m.iW2); W.Wvd = m.par(m.iWvd); W.Wvt = m.par(m.iWvt); W.Wvl = m.par(m.iWvl); W.Wvg = m.par(m.iWvg);
+            W.W3 = dW3.p; W.al2 = m.par(m.ial2); W.u2 = m.par(m.iu2);
+        }
+        W.W0s = dW0s.p; W.W0b = o.l0cs ? dW0b.p : nullptr; W.ttab = tail_on ? dtab.p : nullptr;
+        W.pos_s = d_pos.p; W.sh = d_sh.p;
+        W.eid1 = d_e1.p; W.eid2 = two_l ? d_e2.p : nullptr;
+
+        int cc_maj = 0; cudaDeviceGetAttribute(&cc_maj, cudaDevAttrComputeCapabilityMajor, 0);
+        const int fuse_dg = std::getenv("LOUPT_WS_FUSE_DG") ? std::atoi(std::getenv("LOUPT_WS_FUSE_DG")) : (cc_maj == 8 ? 1 : 0);
+        const int use_sgi = std::getenv("LOUPT_WS_SGI") ? std::atoi(std::getenv("LOUPT_WS_SGI")) : (cc_maj >= 10 ? 1 : 0);
+        const int carve_smem = std::getenv("LOUPT_WS_SMEM_CARVE") ? std::atoi(std::getenv("LOUPT_WS_SMEM_CARVE")) : 0;
+        auto set_carve = [&](const void* fn) {
+            if (carve_smem) {
+                cudaFuncSetAttribute(fn, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+                cudaGetLastError();
+            }
+        };
+        const bool do_fuse_dg = (fuse_dg != 0) && two_l && (o.L == 1) && (dm_fp16 == 1);
+        const bool fuse_eg = (m.Ez == 0) && (!tail_on || tail_same_r0) && (two_l || b2p || C0 > 0);
+        const int b32 = Np / 32, b64 = Np / 64, b128 = Np / 128;
+        const int* b2p_row = b2p_same_r0 ? d_row0.p : d_row2.p;
+        const uint32_t* b2p_il = b2p_same_r0 ? d_il0.p : d_il2.p;
+        cudaEvent_t ew[8];
+        for (auto& e : ew) CK(cudaEventCreate(&e));
+
+        bool first_run = true;
+        auto run_k = [&](bool rec) {
+            if (rec) CK(cudaEventRecord(ew[0], m.st));
+            // 0. Zero-Atomic LPA=8 Layer-0 Forward (V5 FP16 NI=64 rational-d^2 splines when dg_mode>=1, exact FP32 when dg_mode==0!)
+            float* eg_zero_k0 = (fuse_eg && !two_l && !b2p) ? d_Eg.p : nullptr;
+            if (C0 > 0) {
+                auto dis_k0 = [&](auto c0_c, auto s_c, auto dir_c, auto ni_c) {
+                    if (dg_mode >= 1) {
+                        ws::k_ws_k0_lpa8_f16<decltype(c0_c)::value, decltype(s_c)::value, decltype(dir_c)::value, 64><<<b32, 256, 0, m.st>>>(
+                            Np, d_blkz.p, d_perm.p, d_row0.p, d_il0.p, W.pos_s, W.sh, W.k0tab16, W.k0ptab16, W.k0_r02, W.k0_s0, W.k0_A16, W.W0b, eg_zero_k0, d_s0.p, d_sp0.p);
+                    } else {
+                        ws::k_ws_k0_lpa8<decltype(c0_c)::value, decltype(s_c)::value, decltype(dir_c)::value, decltype(ni_c)::value><<<b32, 256, 0, m.st>>>(
+                            Np, d_blkz.p, d_perm.p, d_row0.p, d_il0.p, W.pos_s, W.sh, W.k0tab, W.k0ptab, W.k0_r02, W.k0_s0, W.k0_A, W.W0b, eg_zero_k0, d_s0.p, d_sp0.p);
+                    }
+                };
+                if (C0 == 1 && S == 3 && !l0dir)            dis_k0(std::integral_constant<int,1>{}, std::integral_constant<int,3>{}, std::false_type{}, std::integral_constant<int,128>{});
+                else if (C0 == 1 && S == 3 && l0dir)        dis_k0(std::integral_constant<int,1>{}, std::integral_constant<int,3>{}, std::true_type{},  std::integral_constant<int,128>{});
+                else if (C0 == 1 && S == 2 && !l0dir)       dis_k0(std::integral_constant<int,1>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
+                else if (C0 == 1 && S == 2 && l0dir)        dis_k0(std::integral_constant<int,1>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
+                else if (C0 == 4 && S == 3 && !l0dir)       dis_k0(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::false_type{}, std::integral_constant<int,128>{});
+                else if (C0 == 4 && S == 3 && l0dir)        dis_k0(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::true_type{},  std::integral_constant<int,96>{});
+                else if (C0 == 4 && S == 2 && !l0dir)       dis_k0(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
+                else if (C0 == 4 && S == 2 && l0dir)        dis_k0(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
+            }
+            if (rec) CK(cudaEventRecord(ew[1], m.st));
+            // 1. L1 fwd
+            float* eg_zero_l1 = (fuse_eg && (two_l || b2p)) ? d_Eg.p : nullptr;
+            float* eg_out_l1  = (fuse_eg && !two_l && !b2p) ? d_Eg.p : nullptr;
+            auto go_l1f = [&](auto dg_c, auto r2_c) {
+                constexpr int DG = decltype(dg_c)::value;
+                constexpr bool R2 = decltype(r2_c)::value;
+                if (o.L == 1) {
+                    auto dis_l1 = [&](auto fc_c, auto sp_c, auto c0_c, auto c_c, auto k2_c, auto h_c, auto tl_c, auto dir_c, auto bcm_c) {
+                        ws::k_ws_l1_fwd<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value,
+                                        decltype(c_c)::value, decltype(k2_c)::value, decltype(h_c)::value,
+                                        decltype(tl_c)::value, DG, decltype(dir_c)::value, decltype(bcm_c)::value, R2><<<b128, 128, 0, m.st>>>(
+                            Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_sws.p, d_ezs.p, m.e0z.p, W,
+                            d_Eml.p, eg_zero_l1, eg_out_l1, d_Hh.p, d_Sd.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_PQ1.p, d_xm.p,
+                            d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                    };
+                    auto dis_shape = [&](auto fc_c, auto sp_c, auto c0_c) {
+                        auto dis_dir = [&](auto c_c, auto k2_c, auto h_c, auto tl_c, auto bcm_c) {
+                            if (l0dir) dis_l1(fc_c, sp_c, c0_c, c_c, k2_c, h_c, tl_c, std::true_type{}, bcm_c);
+                            else       dis_l1(fc_c, sp_c, c0_c, c_c, k2_c, h_c, tl_c, std::false_type{}, bcm_c);
+                        };
+                        if (C == 16 && two_l)       dis_dir(std::integral_constant<int,16>{}, std::integral_constant<int,8>{}, std::integral_constant<int,32>{}, std::true_type{},  std::integral_constant<int,0>{});
+                        else if (C == 8 && two_l)   dis_dir(std::integral_constant<int,8>{},  std::integral_constant<int,4>{}, std::integral_constant<int,16>{}, std::true_type{},  std::integral_constant<int,0>{});
+                        else if (C == 16 && b2p)    dis_dir(std::integral_constant<int,16>{}, std::integral_constant<int,8>{}, std::integral_constant<int,32>{}, std::false_type{}, std::integral_constant<int,1>{});
+                        else if (C == 8 && b2p)     dis_dir(std::integral_constant<int,8>{},  std::integral_constant<int,4>{}, std::integral_constant<int,16>{}, std::false_type{}, std::integral_constant<int,1>{});
+                        else if (C == 16)           dis_dir(std::integral_constant<int,16>{}, std::integral_constant<int,8>{}, std::integral_constant<int,32>{}, std::false_type{}, std::integral_constant<int,0>{});
+                        else                        dis_dir(std::integral_constant<int,8>{},  std::integral_constant<int,4>{}, std::integral_constant<int,16>{}, std::false_type{}, std::integral_constant<int,0>{});
+                    };
+                    if (Sp == 3 && C0 == 0)      dis_shape(std::integral_constant<int,3>{}, std::integral_constant<int,3>{}, std::integral_constant<int,0>{});
+                    else if (Sp == 3 && C0 == 1) dis_shape(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::integral_constant<int,1>{});
+                    else if (Sp == 2 && C0 == 0) dis_shape(std::integral_constant<int,2>{}, std::integral_constant<int,2>{}, std::integral_constant<int,0>{});
+                    else if (Sp == 2 && C0 == 1) dis_shape(std::integral_constant<int,3>{}, std::integral_constant<int,2>{}, std::integral_constant<int,1>{});
+                    else if (Sp == 0 && C0 == 4) dis_shape(std::integral_constant<int,4>{}, std::integral_constant<int,0>{}, std::integral_constant<int,4>{});
+                } else if (ok_l2_c4) {
+                    auto dis_tc = [&](auto c_c, auto k2_c, auto k3_c, auto h_c, auto sp_c, auto c0_c, auto dir_c, auto cm_c, auto cv_c, auto tl_c) {
+                        auto fn = ws::k_ws_l1_fwd_tc_l2<decltype(c_c)::value, decltype(k2_c)::value, decltype(k3_c)::value, decltype(h_c)::value,
+                                                        decltype(sp_c)::value, decltype(c0_c)::value, decltype(dir_c)::value,
+                                                        decltype(cm_c)::value, decltype(cv_c)::value, DG, R2, decltype(tl_c)::value>;
+                        if (first_run) set_carve((const void*)fn);
+                        fn<<<b64, 64, 0, m.st>>>(
+                            Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_sws.p, d_ezs.p, m.e0z.p, W,
+                            d_Eml.p, eg_zero_l1, eg_out_l1, d_Hh.p, d_send_q.p, d_send_vz.p, d_Vr.p,
+                            d_Sd_tc.p, d_PQ1_tc.p, d_PQ2_tc.p, d_xm.p, d_vs.p,
+                            d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                    };
+                    auto dis_tc_b2p = [&](auto c_c, auto k2_c, auto k3_c, auto h_c, auto sp_c, auto c0_c, auto dir_c) {
+                        if (two_l) {
+                            if constexpr (decltype(c_c)::value == 16)
+                                dis_tc(c_c, k2_c, k3_c, h_c, sp_c, c0_c, dir_c, std::integral_constant<int,0>{}, std::integral_constant<int,0>{}, std::true_type{});
+                        } else if (!b2p) {
+                            dis_tc(c_c, k2_c, k3_c, h_c, sp_c, c0_c, dir_c, std::integral_constant<int,0>{}, std::integral_constant<int,0>{}, std::false_type{});
+                        } else if (Cm == 1 && Cv == 0) {
+                            dis_tc(c_c, k2_c, k3_c, h_c, sp_c, c0_c, dir_c, std::integral_constant<int,1>{}, std::integral_constant<int,0>{}, std::false_type{});
+                        } else {
+                            dis_tc(c_c, k2_c, k3_c, h_c, sp_c, c0_c, dir_c, std::integral_constant<int,2>{}, std::integral_constant<int,1>{}, std::false_type{});
+                        }
+                    };
+                    auto dis_tc_l0 = [&](auto c_c, auto k2_c, auto k3_c, auto h_c) {
+                        if (Sp == 0 && C0 == 4 && !l0dir)      dis_tc_b2p(c_c, k2_c, k3_c, h_c, std::integral_constant<int,0>{}, std::integral_constant<int,4>{}, std::false_type{});
+                        else if (Sp == 0 && C0 == 4 && l0dir)  dis_tc_b2p(c_c, k2_c, k3_c, h_c, std::integral_constant<int,0>{}, std::integral_constant<int,4>{}, std::true_type{});
+                        else if (Sp == 3 && C0 == 1 && !l0dir) dis_tc_b2p(c_c, k2_c, k3_c, h_c, std::integral_constant<int,3>{}, std::integral_constant<int,1>{}, std::false_type{});
+                        else if (Sp == 3 && C0 == 1 && l0dir)  dis_tc_b2p(c_c, k2_c, k3_c, h_c, std::integral_constant<int,3>{}, std::integral_constant<int,1>{}, std::true_type{});
+                        else if (Sp == 2 && C0 == 1 && !l0dir) dis_tc_b2p(c_c, k2_c, k3_c, h_c, std::integral_constant<int,2>{}, std::integral_constant<int,1>{}, std::false_type{});
+                        else if (Sp == 2 && C0 == 1 && l0dir)  dis_tc_b2p(c_c, k2_c, k3_c, h_c, std::integral_constant<int,2>{}, std::integral_constant<int,1>{}, std::true_type{});
+                        else if (Sp == 3 && C0 == 0)           dis_tc_b2p(c_c, k2_c, k3_c, h_c, std::integral_constant<int,3>{}, std::integral_constant<int,0>{}, std::false_type{});
+                        else if (Sp == 2 && C0 == 0)           dis_tc_b2p(c_c, k2_c, k3_c, h_c, std::integral_constant<int,2>{}, std::integral_constant<int,0>{}, std::false_type{});
+                    };
+                    if (C == 16) dis_tc_l0(std::integral_constant<int,16>{}, std::integral_constant<int,8>{}, std::integral_constant<int,8>{}, std::integral_constant<int,32>{});
+                    else         dis_tc_l0(std::integral_constant<int,8>{},  std::integral_constant<int,4>{}, std::integral_constant<int,4>{}, std::integral_constant<int,16>{});
+                } else {
+                    auto dis_l2d = [&](auto fc_c, auto sp_c, auto c0_c, auto dir_c) {
+                        constexpr bool HD = decltype(dir_c)::value;
+                        if (!b2p)
+                            ws::k_ws_l1_fwd_l2d<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value, 0, 0, R2, HD><<<b64, 64, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, W, d_Eml.p, eg_zero_l1, d_Hh.p, d_Sd.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_xm.p, d_vs.p, d_PQ1.p, d_PQ2.p);
+                        else if (Cm == 1 && Cv == 0)
+                            ws::k_ws_l1_fwd_l2d<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value, 1, 0, R2, HD><<<b64, 64, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, W, d_Eml.p, eg_zero_l1, d_Hh.p, d_Sd.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_xm.p, d_vs.p, d_PQ1.p, d_PQ2.p);
+                        else
+                            ws::k_ws_l1_fwd_l2d<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value, 2, 1, R2, HD><<<b64, 64, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, W, d_Eml.p, eg_zero_l1, d_Hh.p, d_Sd.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_xm.p, d_vs.p, d_PQ1.p, d_PQ2.p);
+                    };
+                    if (Sp == 3 && C0 == 0)                dis_l2d(std::integral_constant<int,3>{}, std::integral_constant<int,3>{}, std::integral_constant<int,0>{}, std::false_type{});
+                    else if (Sp == 3 && C0 == 1 && !l0dir) dis_l2d(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::integral_constant<int,1>{}, std::false_type{});
+                    else if (Sp == 3 && C0 == 1 && l0dir)  dis_l2d(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::integral_constant<int,1>{}, std::true_type{});
+                    else if (Sp == 2 && C0 == 0)           dis_l2d(std::integral_constant<int,2>{}, std::integral_constant<int,2>{}, std::integral_constant<int,0>{}, std::false_type{});
+                    else if (Sp == 2 && C0 == 1 && !l0dir) dis_l2d(std::integral_constant<int,3>{}, std::integral_constant<int,2>{}, std::integral_constant<int,1>{}, std::false_type{});
+                    else if (Sp == 2 && C0 == 1 && l0dir)  dis_l2d(std::integral_constant<int,3>{}, std::integral_constant<int,2>{}, std::integral_constant<int,1>{}, std::true_type{});
+                }
+            };
+            auto call_l1f = [&](auto r2_c) {
+                if (dg_mode == 0) go_l1f(std::integral_constant<int,0>{}, r2_c);
+                else if (dg_mode == 1) go_l1f(std::integral_constant<int,1>{}, r2_c);
+                else go_l1f(std::integral_constant<int,2>{}, r2_c);
+            };
+            if (W.basis_r2) call_l1f(std::true_type{});
+            else            call_l1f(std::false_type{});
+            if (rec) CK(cudaEventRecord(ew[2], m.st));
+            // 2. A3 fwd (B2-V) OR single-pass B2-P (zero-atomic LPA=8!)
+            if (two_l) {
+                float* eg_a3 = fuse_eg ? d_Eg.p : nullptr;
+                auto go_a3f = [&](auto r2_c) {
+                    constexpr bool R2 = decltype(r2_c)::value;
+                    if (H == 32 && dm_fp16)       ws::k_ws_a3_fwd<32, 1, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_Hh.p, d_sws.p, d_ezs.p, m.e0z.p, W, d_Eml.p, eg_a3, d_dM_ab.p, d_dM_z.p, d_dM32.p, d_dHh.p, d_dVr.p);
+                    else if (H == 32 && !dm_fp16) ws::k_ws_a3_fwd<32, 0, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_Hh.p, d_sws.p, d_ezs.p, m.e0z.p, W, d_Eml.p, eg_a3, d_dM_ab.p, d_dM_z.p, d_dM32.p, d_dHh.p, d_dVr.p);
+                    else if (H == 16 && dm_fp16)  ws::k_ws_a3_fwd<16, 1, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_Hh.p, d_sws.p, d_ezs.p, m.e0z.p, W, d_Eml.p, eg_a3, d_dM_ab.p, d_dM_z.p, d_dM32.p, d_dHh.p, d_dVr.p);
+                    else                          ws::k_ws_a3_fwd<16, 0, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_Hh.p, d_sws.p, d_ezs.p, m.e0z.p, W, d_Eml.p, eg_a3, d_dM_ab.p, d_dM_z.p, d_dM32.p, d_dHh.p, d_dVr.p);
+                };
+                if (W.basis_r2) go_a3f(std::true_type{});
+                else            go_a3f(std::false_type{});
+            } else if (b2p) {
+                float* eg_b2p = fuse_eg ? d_Eg.p : nullptr;
+                if (Cm == 1 && Cv == 0)
+                    ws::k_ws_b2p_lpa8<1, 0, 256><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, b2p_row, b2p_il, W.pos_s, W.sh, W.b2ptab, W.b2p_rc2, W.b2p_idu, W.scale, d_xm.p, d_vs.p, d_sws.p, d_ezs.p, m.e0z.p, d_Fzs.p, d_Eml.p, eg_b2p, d_dXm.p, d_dVs.p, d_Fs.p);
+                else
+                    ws::k_ws_b2p_lpa8<2, 1, 256><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, b2p_row, b2p_il, W.pos_s, W.sh, W.b2ptab, W.b2p_rc2, W.b2p_idu, W.scale, d_xm.p, d_vs.p, d_sws.p, d_ezs.p, m.e0z.p, d_Fzs.p, d_Eml.p, eg_b2p, d_dXm.p, d_dVs.p, d_Fs.p);
+            }
+            if (rec) CK(cudaEventRecord(ew[3], m.st));
+            // 3. A3 bwd (B2-V only; optionally fused with L1 dG for L=1 DM=1!)
+            if (two_l) {
+                if (do_fuse_dg) {
+                    auto go_fdg = [&](auto dg_c, auto r2_c) {
+                        constexpr int DG = decltype(dg_c)::value;
+                        constexpr bool R2 = decltype(r2_c)::value;
+                        auto dis_fdg = [&](auto fc_c, auto sp_c, auto c0_c) {
+                            if (C == 16) ws::k_ws_a3_bwd_dg_l1<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value, 16, 8, 32, DG, R2><<<b128, 128, 0, m.st>>>(
+                                             Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_dM_ab.p, d_dM_z.p, d_Sd.p, d_dHh.p, d_dVr.p, d_PQ1.p, W, d_Fzs.p, d_Fs.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                            else         ws::k_ws_a3_bwd_dg_l1<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value, 8, 4, 16, DG, R2><<<b128, 128, 0, m.st>>>(
+                                             Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_dM_ab.p, d_dM_z.p, d_Sd.p, d_dHh.p, d_dVr.p, d_PQ1.p, W, d_Fzs.p, d_Fs.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                        };
+                        if (Sp == 3 && C0 == 0)      dis_fdg(std::integral_constant<int,3>{}, std::integral_constant<int,3>{}, std::integral_constant<int,0>{});
+                        else if (Sp == 3 && C0 == 1) dis_fdg(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::integral_constant<int,1>{});
+                        else if (Sp == 2 && C0 == 0) dis_fdg(std::integral_constant<int,2>{}, std::integral_constant<int,2>{}, std::integral_constant<int,0>{});
+                        else if (Sp == 2 && C0 == 1) dis_fdg(std::integral_constant<int,3>{}, std::integral_constant<int,2>{}, std::integral_constant<int,1>{});
+                        else if (Sp == 0 && C0 == 4) dis_fdg(std::integral_constant<int,4>{}, std::integral_constant<int,0>{}, std::integral_constant<int,4>{});
+                    };
+                    auto call_fdg = [&](auto r2_c) {
+                        if (dg_mode == 0) go_fdg(std::integral_constant<int,0>{}, r2_c);
+                        else if (dg_mode == 1) go_fdg(std::integral_constant<int,1>{}, r2_c);
+                        else go_fdg(std::integral_constant<int,2>{}, r2_c);
+                    };
+                    if (W.basis_r2) call_fdg(std::true_type{});
+                    else            call_fdg(std::false_type{});
+                } else {
+                    auto go_a3b = [&](auto r2_c) {
+                        constexpr bool R2 = decltype(r2_c)::value;
+                        if (dm_fp16) ws::k_ws_a3_bwd<1, R2><<<b128, 128, 0, m.st>>>(Np, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_dM_ab.p, d_dM_z.p, d_dM32.p, W, d_Fzs.p, d_dsend_q.p, d_dsend_vz.p, d_Fs.p);
+                        else         ws::k_ws_a3_bwd<0, R2><<<b128, 128, 0, m.st>>>(Np, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_dM_ab.p, d_dM_z.p, d_dM32.p, W, d_Fzs.p, d_dsend_q.p, d_dsend_vz.p, d_Fs.p);
+                    };
+                    if (W.basis_r2) go_a3b(std::true_type{});
+                    else            go_a3b(std::false_type{});
+                }
+            }
+            if (rec) CK(cudaEventRecord(ew[4], m.st));
+            // 4. L1 dG (B2-V unfused or B2-P)
+            if ((two_l && !do_fuse_dg) || b2p) {
+                auto go_dg = [&](auto dg_c) {
+                    constexpr int DG = decltype(dg_c)::value;
+                    if (o.L == 1) {
+                        auto dis_dg = [&](auto fc_c, auto sp_c, auto c0_c) {
+                            if (C == 16 && !b2p)      ws::k_ws_l1_dG<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value, 16, 8, 32, DG, 0><<<b128, 128, 0, m.st>>>(
+                                                          Np, d_blkz.p, d_perm.p, d_Sd.p, d_dHh.p, d_dsend_q.p, d_dsend_vz.p, d_dVr.p, d_sws.p, d_dXm.p, d_PQ1.p, W, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                            else if (C == 8 && !b2p)  ws::k_ws_l1_dG<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value, 8, 4, 16, DG, 0><<<b128, 128, 0, m.st>>>(
+                                                          Np, d_blkz.p, d_perm.p, d_Sd.p, d_dHh.p, d_dsend_q.p, d_dsend_vz.p, d_dVr.p, d_sws.p, d_dXm.p, d_PQ1.p, W, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                            else if (C == 16 && b2p)  ws::k_ws_l1_dG<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value, 16, 8, 32, DG, 1><<<b128, 128, 0, m.st>>>(
+                                                          Np, d_blkz.p, d_perm.p, d_Sd.p, d_dHh.p, d_dsend_q.p, d_dsend_vz.p, d_dVr.p, d_sws.p, d_dXm.p, d_PQ1.p, W, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                            else                      ws::k_ws_l1_dG<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value, 8, 4, 16, DG, 1><<<b128, 128, 0, m.st>>>(
+                                                          Np, d_blkz.p, d_perm.p, d_Sd.p, d_dHh.p, d_dsend_q.p, d_dsend_vz.p, d_dVr.p, d_sws.p, d_dXm.p, d_PQ1.p, W, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                        };
+                        if (Sp == 3 && C0 == 0)      dis_dg(std::integral_constant<int,3>{}, std::integral_constant<int,3>{}, std::integral_constant<int,0>{});
+                        else if (Sp == 3 && C0 == 1) dis_dg(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::integral_constant<int,1>{});
+                        else if (Sp == 2 && C0 == 0) dis_dg(std::integral_constant<int,2>{}, std::integral_constant<int,2>{}, std::integral_constant<int,0>{});
+                        else if (Sp == 2 && C0 == 1) dis_dg(std::integral_constant<int,3>{}, std::integral_constant<int,2>{}, std::integral_constant<int,1>{});
+                        else if (Sp == 0 && C0 == 4) dis_dg(std::integral_constant<int,4>{}, std::integral_constant<int,0>{}, std::integral_constant<int,4>{});
+                    } else if (ok_l2_c4) {
+                        auto dis_dgtc = [&](auto c_c, auto k2_c, auto k3_c, auto h_c, auto sp_c, auto c0_c) {
+                            if (two_l) {
+                                if constexpr (decltype(c_c)::value == 16)
+                                    ws::k_ws_l1_dG_tc_l2<decltype(c_c)::value, decltype(k2_c)::value, decltype(k3_c)::value, decltype(h_c)::value,
+                                                        decltype(sp_c)::value, decltype(c0_c)::value, 0, 0, DG, true><<<b64, 128, 0, m.st>>>(
+                                        Np, d_blkz.p, d_perm.p, d_Sd_tc.p, d_PQ1_tc.p, d_PQ2_tc.p,
+                                        d_dHh.p, d_dsend_q.p, d_dsend_vz.p, d_dVr.p,
+                                        d_sws.p, d_dXm.p, d_dVs.p, W,
+                                        d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                            } else if (Cm == 1 && Cv == 0) {
+                                ws::k_ws_l1_dG_tc_l2<decltype(c_c)::value, decltype(k2_c)::value, decltype(k3_c)::value, decltype(h_c)::value,
+                                                    decltype(sp_c)::value, decltype(c0_c)::value, 1, 0, DG, false><<<b64, 128, 0, m.st>>>(
+                                    Np, d_blkz.p, d_perm.p, d_Sd_tc.p, d_PQ1_tc.p, d_PQ2_tc.p,
+                                    d_dHh.p, d_dsend_q.p, d_dsend_vz.p, d_dVr.p,
+                                    d_sws.p, d_dXm.p, d_dVs.p, W,
+                                    d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                            } else {
+                                ws::k_ws_l1_dG_tc_l2<decltype(c_c)::value, decltype(k2_c)::value, decltype(k3_c)::value, decltype(h_c)::value,
+                                                    decltype(sp_c)::value, decltype(c0_c)::value, 2, 1, DG, false><<<b64, 128, 0, m.st>>>(
+                                    Np, d_blkz.p, d_perm.p, d_Sd_tc.p, d_PQ1_tc.p, d_PQ2_tc.p,
+                                    d_dHh.p, d_dsend_q.p, d_dsend_vz.p, d_dVr.p,
+                                    d_sws.p, d_dXm.p, d_dVs.p, W,
+                                    d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                            }
+                        };
+                        auto dis_dgtc_l0 = [&](auto c_c, auto k2_c, auto k3_c, auto h_c) {
+                            if (Sp == 0 && C0 == 4)      dis_dgtc(c_c, k2_c, k3_c, h_c, std::integral_constant<int,0>{}, std::integral_constant<int,4>{});
+                            else if (Sp == 3 && C0 == 1) dis_dgtc(c_c, k2_c, k3_c, h_c, std::integral_constant<int,3>{}, std::integral_constant<int,1>{});
+                            else if (Sp == 2 && C0 == 1) dis_dgtc(c_c, k2_c, k3_c, h_c, std::integral_constant<int,2>{}, std::integral_constant<int,1>{});
+                            else if (Sp == 3 && C0 == 0) dis_dgtc(c_c, k2_c, k3_c, h_c, std::integral_constant<int,3>{}, std::integral_constant<int,0>{});
+                            else if (Sp == 2 && C0 == 0) dis_dgtc(c_c, k2_c, k3_c, h_c, std::integral_constant<int,2>{}, std::integral_constant<int,0>{});
+                        };
+                        if (C == 16) dis_dgtc_l0(std::integral_constant<int,16>{}, std::integral_constant<int,8>{}, std::integral_constant<int,8>{}, std::integral_constant<int,32>{});
+                        else         dis_dgtc_l0(std::integral_constant<int,8>{},  std::integral_constant<int,4>{}, std::integral_constant<int,4>{}, std::integral_constant<int,16>{});
+                    } else {
+                        auto dis_dg_l2d = [&](auto fc_c, auto sp_c, auto c0_c) {
+                            if (!b2p)
+                                ws::k_ws_l1_dG_l2d<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value, DG, 0, 0><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_Sd.p, d_dHh.p, d_dsend_q.p, d_dsend_vz.p, d_dVr.p, d_sws.p, d_dXm.p, d_dVs.p, d_PQ1.p, d_PQ2.p, W, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                            else if (Cm == 1 && Cv == 0)
+                                ws::k_ws_l1_dG_l2d<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value, DG, 1, 0><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_Sd.p, d_dHh.p, d_dsend_q.p, d_dsend_vz.p, d_dVr.p, d_sws.p, d_dXm.p, d_dVs.p, d_PQ1.p, d_PQ2.p, W, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                            else
+                                ws::k_ws_l1_dG_l2d<decltype(fc_c)::value, decltype(sp_c)::value, decltype(c0_c)::value, DG, 2, 1><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_Sd.p, d_dHh.p, d_dsend_q.p, d_dsend_vz.p, d_dVr.p, d_sws.p, d_dXm.p, d_dVs.p, d_PQ1.p, d_PQ2.p, W, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p);
+                        };
+                        if (Sp == 3 && C0 == 0)      dis_dg_l2d(std::integral_constant<int,3>{}, std::integral_constant<int,3>{}, std::integral_constant<int,0>{});
+                        else if (Sp == 3 && C0 == 1) dis_dg_l2d(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::integral_constant<int,1>{});
+                        else if (Sp == 2 && C0 == 0) dis_dg_l2d(std::integral_constant<int,2>{}, std::integral_constant<int,2>{}, std::integral_constant<int,0>{});
+                        else if (Sp == 2 && C0 == 1) dis_dg_l2d(std::integral_constant<int,3>{}, std::integral_constant<int,2>{}, std::integral_constant<int,1>{});
+                    }
+                };
+                if (dg_mode == 0) go_dg(std::integral_constant<int,0>{});
+                else if (dg_mode == 1) go_dg(std::integral_constant<int,1>{});
+                else go_dg(std::integral_constant<int,2>{});
+            }
+            if (rec) CK(cudaEventRecord(ew[5], m.st));
+            // 5. L1 bwd (zero-atomic!)
+            const float* f_init_l1 = (two_l || b2p) ? nullptr : d_Fzs.p;
+            auto go_l1b = [&](auto dg_c, auto r2_c) {
+                constexpr int DG = decltype(dg_c)::value;
+                constexpr bool R2 = decltype(r2_c)::value;
+                if (o.L == 1) {
+                    if (Sp == 3 && C0 == 0)                ws::k_ws_l1_bwd<3, 0, DG, false, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                    else if (Sp == 3 && C0 == 1 && !l0dir) ws::k_ws_l1_bwd<3, 1, DG, false, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                    else if (Sp == 3 && C0 == 1 && l0dir)  ws::k_ws_l1_bwd<3, 1, DG, true,  R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                    else if (Sp == 2 && C0 == 0)           ws::k_ws_l1_bwd<2, 0, DG, false, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                    else if (Sp == 2 && C0 == 1 && !l0dir) ws::k_ws_l1_bwd<2, 1, DG, false, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                    else if (Sp == 2 && C0 == 1 && l0dir)  ws::k_ws_l1_bwd<2, 1, DG, true,  R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                    else if (Sp == 0 && C0 == 4 && !l0dir) ws::k_ws_l1_bwd<0, 4, DG, false, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                    else if (Sp == 0 && C0 == 4 && l0dir)  ws::k_ws_l1_bwd<0, 4, DG, true,  R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                } else if (Sp == 0 && C0 == 4) {
+                    if (!l0dir)                  ws::k_ws_l1_bwd_l2_c04<false, DG, R2><<<b128, 128, 0, m.st>>>(Np, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                    else if (DG > 0 && use_sgi) {
+                        auto fn = ws::k_ws_l1_bwd_l2_c04_sgi<R2>;
+                        if (first_run) set_carve((const void*)fn);
+                        fn<<<b64, 64, 0, m.st>>>(Np, d_perm.p, d_wo1.p, d_v1.p, d_sp0.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dSP0_16.p);
+                    } else                       ws::k_ws_l1_bwd_l2_c04<true,  DG, R2><<<b128, 128, 0, m.st>>>(Np, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                } else {
+                    auto dis_l1b_l2 = [&](auto dgb_c) {
+                        constexpr int DGB = decltype(dgb_c)::value;
+                        if (Sp == 3 && C0 == 0)                ws::k_ws_l1_bwd_l2<3, 0, DGB, R2, false><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                        else if (Sp == 3 && C0 == 1 && !l0dir) ws::k_ws_l1_bwd_l2<3, 1, DGB, R2, false><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                        else if (Sp == 3 && C0 == 1 && l0dir)  ws::k_ws_l1_bwd_l2<3, 1, DGB, R2, true> <<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                        else if (Sp == 2 && C0 == 0)           ws::k_ws_l1_bwd_l2<2, 0, DGB, R2, false><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                        else if (Sp == 2 && C0 == 1 && !l0dir) ws::k_ws_l1_bwd_l2<2, 1, DGB, R2, false><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                        else if (Sp == 2 && C0 == 1 && l0dir)  ws::k_ws_l1_bwd_l2<2, 1, DGB, R2, true> <<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo1.p, d_v1.p, d_s0.p, d_sp0.p, d_dGsp_f.p, d_dGsp_16.p, d_dGc0_f.p, d_dGc0_16.p, W, f_init_l1, d_Fs.p, d_dS0.p, d_dSP0.p, d_dSP0_16.p);
+                    };
+                    if (ok_l2_c4 && DG > 0) dis_l1b_l2(std::integral_constant<int,1>{});
+                    else                    dis_l1b_l2(std::integral_constant<int,DG>{});
+                }
+            };
+            auto call_l1b = [&](auto r2_c) {
+                if (dg_mode == 0) go_l1b(std::integral_constant<int,0>{}, r2_c);
+                else if (dg_mode == 1) go_l1b(std::integral_constant<int,1>{}, r2_c);
+                else go_l1b(std::integral_constant<int,2>{}, r2_c);
+            };
+            if (W.basis_r2) call_l1b(std::true_type{});
+            else            call_l1b(std::false_type{});
+            if (rec) CK(cudaEventRecord(ew[6], m.st));
+            // 6. Zero-Atomic LPA=8 k0b (V5 FP16 NI=64 rational-d^2 + FP16 dSP0 when dg_mode>=1, exact FP32 when dg_mode==0!)
+            float* eg_k0b = (fuse_eg && tail_same_r0) ? d_Eg.p : nullptr;
+            if (C0 > 0) {
+                auto dis_k0b = [&](auto c0_c, auto s_c, auto dir_c, auto ft_c, auto ni_c) {
+                    if (dg_mode >= 1) {
+                        ws::k_ws_k0b_lpa8_f16<decltype(c0_c)::value, decltype(s_c)::value, decltype(dir_c)::value, decltype(ft_c)::value, 64><<<b32, 256, 0, m.st>>>(
+                            Np, d_blkz.p, d_perm.p, d_row0.p, d_il0.p, W.pos_s, W.sh, d_dS0.p, d_dSP0_16.p, W.k0tab16, W.k0ptab16, W.k0_r02, W.k0_s0, W.k0_A16, W.k0_twoAs0_16, W.ttab64, d_et.p, d_Fs.p, eg_k0b);
+                    } else {
+                        ws::k_ws_k0b_lpa8<decltype(c0_c)::value, decltype(s_c)::value, decltype(dir_c)::value, decltype(ft_c)::value, decltype(ni_c)::value><<<b32, 256, 0, m.st>>>(
+                            Np, d_blkz.p, d_perm.p, d_row0.p, d_il0.p, W.pos_s, W.sh, d_dS0.p, d_dSP0.p, W.k0tab, W.k0ptab, W.k0_r02, W.k0_s0, W.k0_A, W.k0_twoAs0, W.ttab, d_et.p, d_Fs.p, eg_k0b);
+                    }
+                };
+                auto dis_k0b_ft = [&](auto c0_c, auto s_c, auto dir_c, auto ni_c) {
+                    if (tail_same_r0) dis_k0b(c0_c, s_c, dir_c, std::true_type{}, ni_c);
+                    else              dis_k0b(c0_c, s_c, dir_c, std::false_type{}, ni_c);
+                };
+                if (C0 == 1 && S == 3 && !l0dir)      dis_k0b_ft(std::integral_constant<int,1>{}, std::integral_constant<int,3>{}, std::false_type{}, std::integral_constant<int,128>{});
+                else if (C0 == 1 && S == 3 && l0dir)  dis_k0b_ft(std::integral_constant<int,1>{}, std::integral_constant<int,3>{}, std::true_type{},  std::integral_constant<int,128>{});
+                else if (C0 == 1 && S == 2 && !l0dir) dis_k0b_ft(std::integral_constant<int,1>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
+                else if (C0 == 1 && S == 2 && l0dir)  dis_k0b_ft(std::integral_constant<int,1>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
+                else if (C0 == 4 && S == 3 && !l0dir) dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::false_type{}, std::integral_constant<int,128>{});
+                else if (C0 == 4 && S == 3 && l0dir)  dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::true_type{},  std::integral_constant<int,96>{});
+                else if (C0 == 4 && S == 2 && !l0dir) dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::false_type{}, std::integral_constant<int,128>{});
+                else if (C0 == 4 && S == 2 && l0dir)  dis_k0b_ft(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::true_type{},  std::integral_constant<int,128>{});
+            }
+            if (rec) CK(cudaEventRecord(ew[7], m.st));
+            first_run = false;
+        };
+        auto run_zbl_red = [&]() {
+            if (fuse_eg) return;
+            if (m.Ez > 0) ws::k_ws_zsw<<<nblk(m.Ez), 256, 0, m.st>>>(m.Ez, m.bzedge.p, d_rcvs.p, d_snds.p, m.bdsw.p, d_Eml.p, d_Fs.p);
+            if (sep_tail) {
+                if (S == 3) ws::k_ws_tail_lpa8<3, 128><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_rowt.p, d_ilt.p, W.pos_s, W.sh, W.ttab, W.tail_rt2, W.tail_idu, d_et.p, d_Fs.p);
+                else        ws::k_ws_tail_lpa8<2, 128><<<b32, 256, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_rowt.p, d_ilt.p, W.pos_s, W.sh, W.ttab, W.tail_rt2, W.tail_idu, d_et.p, d_Fs.p);
+            }
+            d_Eg.zero(1, m.st);
+            ws::k_ws_reduce<<<128, 256, 0, m.st>>>(Np, d_perm.p, d_zs.p, d_sws.p, d_Eml.p, d_ezs.p, m.e0z.p, tail_on ? d_et.p : nullptr, d_Eg.p);
+        };
+
+        // Parity verification vs exact FP32 trainer!
+        d_Eml.zero((size_t)Np, m.st);
+        run_k(false); run_zbl_red();
+        CK(cudaStreamSynchronize(m.st));
+        CK(cudaGetLastError());
+        std::vector<float> Fs_out, Eg_out;
+        d_Fs.down(Fs_out, 3 * (size_t)Np); d_Eg.down(Eg_out, 1);
+        double fe = 0, fs = 0, fr_s = 0, fsg = 0;
+        for (int oi = 0; oi < N; ++oi) {
+            int si = wl.inv[oi];
+            for (int k = 0; k < 3; ++k) {
+                const double r = (double)Fref[3 * oi + k], v = (double)Fs_out[3 * si + k], d = v - r;
+                fe = std::max(fe, std::fabs(d)); fs += d * d; fr_s += r * r;
+                fsg += d * (r >= 0 ? 1.0 : -1.0);
+            }
+        }
+        const double frel = std::sqrt(fs / std::max(fr_s, 1e-300));
+        const double rmsF = std::sqrt(fr_s / (3.0 * N));
+        const double dev_mev = 1000.0 * frel * rmsF;
+        const double eerr = std::fabs((double)Eg_out[0] - (double)Eref[0]) / N;
+        std::printf("ws dev (dg%d dm%d): %.3f meV/A rms vs FP32 trainer (rmsF %.3f eV/A) | frel %.3e max|dF| %.3e eerr/atom %.3e\n",
+                    dg_mode, dm_fp16, dev_mev, rmsF, frel, fe, eerr);
+
+        // Clean timed loop (ZERO inner cudaEventRecord overhead; apples-to-apples with V16!)
+        for (int k = 0; k < 5; ++k) { run_k(false); run_zbl_red(); }
+        CK(cudaStreamSynchronize(m.st));
+        std::vector<double> tk, tz_, ttot;
+        const auto t1 = Clock::now();
+        while (o.bench_steps > 0 && ((int)ttot.size() < o.bench_steps || secs(t1) < 3.0)) {
+            CK(cudaEventRecord(ev[0], m.st));
+            run_k(false);
+            if (!fuse_eg) {
+                CK(cudaEventRecord(ev[1], m.st));
+                run_zbl_red();
+            }
+            CK(cudaEventRecord(ev[2], m.st));
+            CK(cudaEventSynchronize(ev[2]));
+            float tot_ms = 0.0f, a = 0.0f, b_ = 0.0f;
+            CK(cudaEventElapsedTime(&tot_ms, ev[0], ev[2]));
+            if (!fuse_eg) {
+                CK(cudaEventElapsedTime(&a, ev[0], ev[1]));
+                CK(cudaEventElapsedTime(&b_, ev[1], ev[2]));
+            } else {
+                a = tot_ms; b_ = 0.0f;
+            }
+            tk.push_back(a); tz_.push_back(b_); ttot.push_back(tot_ms);
+        }
+        // Separate per-kernel breakdown pass (20 steps, never pollutes total_ns!)
+        std::vector<double> t0v, t1v, t2v, t3v, t4v, t5v, t6v;
+        const int bd_steps = o.bench_steps > 0 ? std::min(20, o.bench_steps) : 0;
+        for (int k = 0; k < bd_steps; ++k) {
+            run_k(true); run_zbl_red();
+            CK(cudaEventSynchronize(ew[7]));
+            float d0, d1, d2, d3, d4, d5, d6;
+            CK(cudaEventElapsedTime(&d0, ew[0], ew[1])); CK(cudaEventElapsedTime(&d1, ew[1], ew[2]));
+            CK(cudaEventElapsedTime(&d2, ew[2], ew[3])); CK(cudaEventElapsedTime(&d3, ew[3], ew[4]));
+            CK(cudaEventElapsedTime(&d4, ew[4], ew[5])); CK(cudaEventElapsedTime(&d5, ew[5], ew[6]));
+            CK(cudaEventElapsedTime(&d6, ew[6], ew[7]));
+            t0v.push_back(d0); t1v.push_back(d1); t2v.push_back(d2); t3v.push_back(d3);
+            t4v.push_back(d4); t5v.push_back(d5); t6v.push_back(d6);
+        }
+        const double k_ns = tk.empty() ? 0.0 : med(tk) * ns;
+        const double z_ns = tz_.empty() ? 0.0 : med(tz_) * ns;
+        const double tot_ns = ttot.empty() ? 0.0 : med(ttot) * ns;
+        const double b0 = t0v.empty() ? 0.0 : med(t0v) * ns, b1 = t1v.empty() ? 0.0 : med(t1v) * ns;
+        const double b2 = t2v.empty() ? 0.0 : med(t2v) * ns, b3 = t3v.empty() ? 0.0 : med(t3v) * ns;
+        const double b4 = t4v.empty() ? 0.0 : med(t4v) * ns, b5 = t5v.empty() ? 0.0 : med(t5v) * ns;
+        const double b6 = t6v.empty() ? 0.0 : med(t6v) * ns;
+        std::printf("ws (dg%d dm%d%s): kernel %.3f ns/atom-step (k0 %.3f l1f %.3f a3f %.3f a3b %.3f l1dg %.3f l1b %.3f k0b %.3f), zbl+red %.3f, total %.3f; %zu steps\n",
+                    dg_mode, dm_fp16, fuse_eg ? " fEg" : "", k_ns, b0, b1, b2, b3, b4, b5, b6, z_ns, tot_ns, ttot.size());
+        std::printf("RESULT_WS {\"name\": \"%s\", \"dg\": %d, \"dm\": %d, \"N\": %d, \"Np\": %d, \"kernel_ns\": %.4f, \"zbl_ns\": %.4f, \"total_ns\": %.4f, "
+                    "\"k0_ns\": %.4f, \"l1f_ns\": %.4f, \"a3f_ns\": %.4f, \"a3b_ns\": %.4f, \"l1dg_ns\": %.4f, \"l1b_ns\": %.4f, \"k0b_ns\": %.4f, "
+                    "\"dev_mev\": %.4f, \"frel\": %.3e, \"ferr\": %.3e, \"eerr\": %.3e, \"e1_pa\": %.3f, \"e2_pa\": %.3f, \"e0_pa\": %.3f}\n",
+                    o.name.c_str(), dg_mode, dm_fp16, N, Np, k_ns, z_ns, tot_ns,
+                    b0, b1, b2, b3, b4, b5, b6,
+                    dev_mev, frel, fe, eerr, wl.e1_pa, wl.e2_pa, wl.e0_pa);
+        for (auto& e : ew) CK(cudaEventDestroy(e));
+        for (auto& e : ev) CK(cudaEventDestroy(e));
+        return 0;
+    }
+#endif
     if (o.var == 0) {
         m.forward(); m.reverse_forces();
         std::vector<T> Fref, Eref;
@@ -7347,14 +8322,15 @@ int main(int argc, char** argv) {
     if (!o.load.empty()) apply_checkpoint_opts(o);
     if (o.gradcheck) return run_gradcheck(o);
     if (!o.md_init.empty()) return run_md(o);
-    const bool v16b = o.var == 3 && (o.C == 16 || o.C == 8);  // (C 8: width diets) V16 (loupt_tc_v16.cuh): layer-2 flat-top switch, compressed layer 0
+    const bool wsb = std::getenv("LOUPT_WS") && std::atoi(std::getenv("LOUPT_WS")) != 0;
+    const bool v16b = wsb || (o.var == 3 && (o.C == 16 || o.C == 8));  // (C 8: width diets) V16 (loupt_tc_v16.cuh) or WS (loupt_ws.cuh)
     if (!o.bench.empty() && (o.ron > 0.0 || (o.ron2 > 0.0 && !v16b)))
         die("--bench: the fused engines have no flat-top switch yet (V16: on layer 2 only)");
     if (!o.bench.empty() && o.b2v_terms != "dtlg") die("--bench: the fused engines have no --b2v-terms yet");
     if (!o.bench.empty() && o.rc_ang > 0.0 && !(std::getenv("LOUPT_V16_SHELL") && std::atoi(std::getenv("LOUPT_V16_SHELL")) != 0))
         die("--bench: the fused engines have no --rc-ang yet (V16: LOUPT_V16_SHELL=1, the A4 shell)");
     if (!o.bench.empty() && o.l0cs && !v16b) die("--bench: of the fused engines only V16 has --l0-cs");
-    if (!o.bench.empty() && o.l0dir) die("--bench: the fused engines have no --l0-dir yet");
+    if (!o.bench.empty() && o.l0dir && !wsb) die("--bench: the fused engines have no --l0-dir yet");
     if (!o.bench.empty() && o.l0 && !(v16b && o.l0c >= 1 && !o.l0dip))
         die("--bench: the fused engines have no layer 0 (--l0) yet (V16: --l0-c with --l0-dip 0)");
     if (!o.bench.empty() && !o.hub.empty()) die("--bench: the fused engines have no HubNet (--hub) yet");

@@ -196,6 +196,12 @@ ns/atom-step, two passes; vec = stored vectors, il = index lists; nb 8 before th
   work, not latency, sets it. A cheap shell needs the species-only (tabulable) shell, round sp.
 - nb 8 lmax 2 is the expensive base (3.51 vs 2.15 on the B200): round u times the spill fix.
 
+**kw8 / kw9: dipole columns on the shell** (3 Dec, Colab round kf; SrTiO3, kx7 + `--l0-dir` + full shell 5.5 /
+angular 3.6, nb 8 shell; valid F meV/A): kw8 r0 3.6 **9.35**, kw9 r0 5.5 **8.60** (shell alone kyc1 11.78 / kyc2 11.25;
+dipole alone kw1 22.87). Best one-layer students so far, level with two layers (kob 8.91, kq3 8.13, koa 7.41-7.53).
+Cost: nb 8 shell 5.68 ns B200 plus the dipole engine as built (+1.05-1.4 ns) against 2L36 3.27-3.5: two layers stay
+cheaper at equal accuracy.
+
 **Round s1n: sub-1 ns accuracy** (3 Dec, Modal A100 on sixth + fourth, 6 jobs per container; SrTiO3 lmax 1 one layer,
 3,000 epochs; base kx3 = rc 3.3 cs4 + tail 41.46, kx5 = rc 3.6 35.84; valid F meV/A, r16 = engine FP16 rounding):
 
@@ -727,3 +733,13 @@ basis flag of E1; r0 > rc (layer 0 on its own list); `--rc-ang` acting on l >= 2
   cost 100-250 ns. Our students run at 0.75-3.7 ns (kernels only): P1 is a literature point for the manuscript, and it
   confirms DR5's quoted 250 ns for MTP-GPU on Al.
 - DR3's Part 2 was not received. Citations and hardware latencies in DR5 were not verified, except the one above.
+
+## Executed & Verified (4 Dec 2026 — `LOUPT_WS` V8, Modal `round ws8`)
+
+- **Idea 2 (Learned charges & dipoles `B2-P`, `--layer2 P`)**: Built in trainer + single-pass zero-atomic LPA=8 spline kernel (`k_ws_b2p_lpa8`). Huge accuracy gain (`s9n11` `9.79 / 6.96` @ `3.213 B200 / 7.408 A100`, Water `s8n26_w` `31.80 / 31.92` @ `4.254 B200 / 9.377 A100`).
+- **Idea 4 (Two-radius Layer 0, `--r0-short`)**: Folded into L0 spline tables at ZERO runtime cost; combined with `Sp=S, C0=1 + --l0-dir 1` to deliver `-1.0 meV/A` across L=1 and L=2 models (`s8n19` 18.17, `s8n22` 12.13, `s9n11` 9.79, `s9n12` 10.29).
+- **E1 (`--basis-r2 1`, zero-`rsqrtf` solid harmonics + `s=(r/rc)^2`)**: Verified by float64 `--gradcheck`; wins on SrTiO3 (cuts `s8n01_r2` to `0.905 ns` B200 & `3.7x` cleaner FP16 parity on `s8n08_r2`), hurts Water on 4/4 head-to-head runs (keep `--basis-r2 0 --warp 2.0` on Water).
+- **Full-width `2L L=2` (`C=16, H=32`) Tensor-Core engine (`TWO_L` + `STAGE_DG`)**: Verified (`s9n12` `10.29 / 7.40` @ `2.875 B200 / 6.595 A100`, `s9n02` `11.89 / 8.65` @ `2.641 B200 / 5.588 A100`, Water `s9n07_w` `32.48 / 32.62` @ `4.425 B200 / 9.148 A100`).
+- **Next high-leverage leads**:
+  1. `s9n21`/`s9n22` (`2L L=2 C=16 Sp=3 C0=1+dir` at `3.6/3.4` and `3.8/3.6`) & Water `s9n13_w`/`s9n14_w`/`s9n24_w` (currently training on free workstations).
+  2. Engine V9: fix the `STACK:8` spill on `k_ws_l1_bwd_l2<HAS_DIR=0>` (`-0.12 ns` B200) and evaluate `__hfma2` in `k_ws_l1_bwd_l2` to push `s8n13_r2` (`13.65 @ 5.072 ns`) under `5.0 ns` A100 and `s9n12_r2` under `6.2 ns` A100.

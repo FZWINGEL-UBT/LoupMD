@@ -128,6 +128,7 @@ __constant__ int c_sw_on;
 __constant__ double c_ang[3];
 __constant__ int c_ang_on;
 __constant__ int c_ang_lm0;  // --rc-ang-lmin L: first switched lm = L^2 (1: l >= 1)
+__constant__ int c_basis_r2; // --basis-r2 1: E1 solid harmonics Y_lm(vec/rc) + s=(r/rc)^2 radial (0 rsqrtf!)
 
 // radial basis phi_n(r) and dphi_n/dr (FastLR-SK _chebyshev)
 template <typename T>
@@ -172,6 +173,51 @@ __device__ __forceinline__ void radial(T r, T rc, T warp, int nb, T* phi, T* dph
     }
 }
 
+// E1 (--basis-r2 1): radial basis phi_n(s) in s = r^2 / rc^2, returning dphi[n] = (2/rc) * d(phi_n)/ds
+// so that d(phi_n)/dvec = dphi[n] * (vec / rc) — identical structural form to dphi/dr * u, with ZERO rsqrtf!
+template <typename T>
+__device__ __forceinline__ void radial_r2(T r2, T rc, T warp, int nb, T* phi, T* dphi) {
+    const T irc = (T)1 / rc, irc2 = irc * irc;
+    T s = r2 * irc2;
+    s = s < (T)0 ? (T)0 : (s > (T)1 ? (T)1 : s);
+    const T s2 = s * s, s3 = s2 * s;
+    T env = (s < (T)1) ? ((T)1 - (T)10 * s3 + (T)15 * s3 * s - (T)6 * s3 * s2) : (T)0;
+    T denv = (s < (T)1) ? (-(T)30 * s2 + (T)60 * s3 - (T)30 * s3 * s) : (T)0;  // d env / ds
+    if (c_sw_on) {
+        const double rd = (double)rc;
+        const T ron = (T)(rd == c_sw[2] ? c_sw[3] : (rd == c_sw[0] ? c_sw[1] : 0.0));
+        if (ron > (T)0) {
+            const T ron_rc = ron * irc, s_on = ron_rc * ron_rc, sw = (T)1 - s_on;
+            T u = (s - s_on) / sw;
+            u = u < (T)0 ? (T)0 : (u > (T)1 ? (T)1 : u);
+            const T u2 = u * u, u3 = u2 * u;
+            env = (u < (T)1) ? ((T)1 - (T)10 * u3 + (T)15 * u3 * u - (T)6 * u3 * u2) : (T)0;
+            denv = (u > (T)0 && u < (T)1) ? ((-(T)30 * u2 + (T)60 * u3 - (T)30 * u3 * u) / sw) : (T)0;
+        }
+    }
+    const T den = (T)1 + warp * s;
+    const T w = ((T)1 + warp) * s / den;
+    const T dw = ((T)1 + warp) / (den * den);
+    const T x = (T)2 * w - (T)1, dx = (T)2 * dw;
+    T tm2 = (T)1, tm1 = x, dm2 = (T)0, dm1 = (T)1;
+    const T two_irc = (T)2 * irc;
+#pragma unroll
+    for (int n = 0; n < kMaxNB; ++n) {
+        if (n < nb) {
+            T tn, dn;
+            if (n == 0) { tn = (T)1; dn = (T)0; }
+            else if (n == 1) { tn = x; dn = (T)1; }
+            else {
+                tn = (T)2 * x * tm1 - tm2;
+                dn = (T)2 * tm1 + (T)2 * x * dm1 - dm2;
+                tm2 = tm1; tm1 = tn; dm2 = dm1; dm1 = dn;
+            }
+            phi[n] = tn * env;
+            dphi[n] = (dn * dx * env + tn * denv) * two_irc;
+        }
+    }
+}
+
 // geometry of one edge: Y_lm, grad_vec Y_lm, phi, dphi, r, u
 template <typename T>
 struct EdgeGeo {
@@ -182,10 +228,54 @@ struct EdgeGeo {
 template <typename T>
 __device__ __forceinline__ void edge_geo(const T* vec, T rc, T warp, int nb, int L, bool grad, EdgeGeo<T>& g) {
     const T vx = vec[0], vy = vec[1], vz = vec[2];
-    g.r = tsqrt(vx * vx + vy * vy + vz * vz);
+    const T r2 = vx * vx + vy * vy + vz * vz;
+    const int nlm = (L + 1) * (L + 1);
+    if (c_basis_r2) {
+        const T irc = (T)1 / rc;
+        g.r = rc;
+        g.u[0] = vx * irc; g.u[1] = vy * irc; g.u[2] = vz * irc;
+        if (grad) {
+            Dn<T> X{g.u[0], {(T)1, (T)0, (T)0}}, Yv{g.u[1], {(T)0, (T)1, (T)0}}, Z{g.u[2], {(T)0, (T)0, (T)1}};
+            Dn<T> o[kMaxLM];
+            sh_poly<T, Dn<T>>(X, Yv, Z, L, o);
+#pragma unroll
+            for (int lm = 0; lm < kMaxLM; ++lm) {
+                if (lm < nlm) {
+                    g.Y[lm] = o[lm].v;
+#pragma unroll
+                    for (int k = 0; k < 3; ++k) g.gY[lm][k] = o[lm].d[k] * irc;
+                }
+            }
+        } else {
+            sh_poly<T, T>(g.u[0], g.u[1], g.u[2], L, g.Y);
+        }
+        if (c_ang_on && (double)rc == c_ang[0]) {
+            const T ron = (T)c_ang[1], rca = (T)c_ang[2];
+            const T s_var = r2 * irc * irc, s_on = (ron * irc) * (ron * irc), s_ca = (rca * irc) * (rca * irc);
+            T sv = (T)1, dsv = (T)0;
+            if (s_var >= s_ca) sv = (T)0;
+            else if (s_var > s_on) {
+                const T sw = s_ca - s_on, q = (s_var - s_on) / sw, q2 = q * q, q3 = q2 * q;
+                sv = (T)1 - (T)10 * q3 + (T)15 * q3 * q - (T)6 * q3 * q2;
+                dsv = ((-(T)30 * q2 + (T)60 * q3 - (T)30 * q3 * q) / sw) * ((T)2 * irc);
+            }
+#pragma unroll
+            for (int lm = 1; lm < kMaxLM; ++lm) {
+                if (lm < nlm && lm >= c_ang_lm0) {
+                    if (grad) {
+#pragma unroll
+                        for (int k = 0; k < 3; ++k) g.gY[lm][k] = g.gY[lm][k] * sv + g.Y[lm] * dsv * g.u[k];
+                    }
+                    g.Y[lm] *= sv;
+                }
+            }
+        }
+        radial_r2<T>(r2, rc, warp, nb, g.phi, g.dphi);
+        return;
+    }
+    g.r = tsqrt(r2);
     const T ir = (T)1 / g.r;
     g.u[0] = vx * ir; g.u[1] = vy * ir; g.u[2] = vz * ir;
-    const int nlm = (L + 1) * (L + 1);
     if (grad) {
         Dn<T> X{g.u[0], {(T)1, (T)0, (T)0}}, Yv{g.u[1], {(T)0, (T)1, (T)0}}, Z{g.u[2], {(T)0, (T)0, (T)1}};
         Dn<T> o[kMaxLM];
@@ -229,7 +319,7 @@ struct Dims {
     int S, L, nlm, nb, C, K2, K3, n3, H, Din;
     int var;       // 0 none, 1 B2-S, 2 B2-E, 3 B2-V, 4 B2-VT
     int Cm, Cv, nb2, H2, C2, K2e, D2f;
-    int F, Fq, nb0, l0dip;  // layer 1's sender columns F = S one-hot + Fq layer-0 features (--l0 nb0; Fq = 0: F = S)
+    int F, Fq, nb0, l0dip, l0r2;  // layer 1's sender columns F = S one-hot + Fq layer-0 features (--l0 nb0; l0r2: + short-range r0_short)
     int Fd;  // --l0-dir 1: + Fd = S nb0 directional edge columns tau_e = p_j . u_e (F = S + Fq + Fd; A1, 3 Dec 2026)
     int Fc, c0;  // columns C1 sees: F, or Sp + c0 when --l0-c compresses Fw columns with Wl0 (c0 x Fw)
     int Sp, Fw;  // --l0-c: the first Sp columns pass through (S, or 0 with --l0-cs), Wl0 mixes the other Fw = F - Sp
@@ -383,8 +473,8 @@ __global__ void k_edge_force1(int E, Dims D, T rc, T warp, const int* __restrict
 // phi0 = radial(r, r0, warp, nb0). Layer 1 then sums Y_lm phi_n w_j[f] into G's columns S + f (k_edge_Gf), next to
 // the one-hot block, so G stays geometry-only (precomputed per dataset, tangent and force reverse extended,
 // reverse_params unchanged). Layout feat[j][Fq]; G[i][lm][F][nb], F = S + Fq.
-constexpr int kMaxNB0 = 4;
-constexpr int kMaxFq = kMaxS * kMaxNB0 + kMaxS * (kMaxS + 1) / 2;
+constexpr int kMaxNB0 = 6;
+constexpr int kMaxFq = 2 * kMaxS * kMaxNB0 + kMaxS * (kMaxS + 1) / 2;
 constexpr double kL0Q = 0.5, kL0D = 0.25, kL0P = 0.5;
 constexpr int kMaxFd = kMaxS * kMaxNB0;  // --l0-dir 1: p_j[s n0] (3 values each), tau_e = p_j . u_e
 __host__ __device__ inline int l0_pair(int s, int s2, int S) { return s * S - s * (s - 1) / 2 + (s2 - s); }  // s <= s2
@@ -394,15 +484,15 @@ template <typename T>
 __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ row, const int* __restrict__ snd,
                           const int* __restrict__ zsp, const T* __restrict__ vec, int mode, const T* __restrict__ v,
                           const T* __restrict__ eps, const int* __restrict__ afr, T* __restrict__ feat, T* __restrict__ featd,
-                          T* __restrict__ pdir = nullptr, T* __restrict__ pdird = nullptr) {
+                          T* __restrict__ pdir = nullptr, T* __restrict__ pdird = nullptr, T r0s = (T)0) {
     const int j = blockIdx.x * blockDim.x + threadIdx.x;
     if (j >= N) return;
-    const int S = D.S, nb0 = D.nb0;
-    T q[kMaxS * kMaxNB0], qd[kMaxS * kMaxNB0], dd[kMaxS][3], ddd[kMaxS][3];
+    const int S = D.S, nb0 = D.nb0, nrad = (D.l0r2 ? 2 : 1) * S * nb0;
+    T q[2 * kMaxS * kMaxNB0], qd[2 * kMaxS * kMaxNB0], dd[kMaxS][3], ddd[kMaxS][3];
     T pp[kMaxFd][3], ppd[kMaxFd][3];  // --l0-dir: p_j[s n0] and its tangent
     for (int f = 0; f < kMaxFd; ++f)
         for (int c = 0; c < 3; ++c) { pp[f][c] = (T)0; ppd[f][c] = (T)0; }
-    for (int k = 0; k < kMaxS * kMaxNB0; ++k) { q[k] = (T)0; qd[k] = (T)0; }
+    for (int k = 0; k < 2 * kMaxS * kMaxNB0; ++k) { q[k] = (T)0; qd[k] = (T)0; }
     for (int s = 0; s < kMaxS; ++s)
         for (int c = 0; c < 3; ++c) { dd[s][c] = (T)0; ddd[s][c] = (T)0; }
     T vj[3] = {(T)0, (T)0, (T)0};
@@ -417,6 +507,12 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
         const int k = snd[e], s = zsp[k];
         const T ir = (T)1 / r, u[3] = {x0 * ir, x1 * ir, x2 * ir};
         for (int n = 0; n < nb0; ++n) q[s * nb0 + n] += phi[n];
+        T phis[kMaxNB], dphis[kMaxNB];
+        const bool in_s = D.l0r2 && r < r0s;
+        if (in_s) {
+            radial<T>(r, r0s, warp, nb0, phis, dphis);
+            for (int n = 0; n < nb0; ++n) q[(S + s) * nb0 + n] += phis[n];
+        }
         if (D.l0dip)
             for (int c = 0; c < 3; ++c) dd[s][c] += phi[0] * u[c];
         if (D.Fd)
@@ -427,6 +523,8 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
             for (int c = 0; c < 3; ++c) w[c] = pair_s<T>(e) * (v[3 * k + c] - vj[c]) + ep[3 * c] * x0 + ep[3 * c + 1] * x1 + ep[3 * c + 2] * x2;
             const T uw = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
             for (int n = 0; n < nb0; ++n) qd[s * nb0 + n] += dphi[n] * uw;
+            if (in_s)
+                for (int n = 0; n < nb0; ++n) qd[(S + s) * nb0 + n] += dphis[n] * uw;
             if (D.l0dip)
                 for (int c = 0; c < 3; ++c) ddd[s][c] += dphi[0] * uw * u[c] + phi[0] * (w[c] - uw * u[c]) * ir;
             if (D.Fd)
@@ -442,14 +540,14 @@ __global__ void k_l0_feat(int N, Dims D, T r0, T warp, const int* __restrict__ r
             }
     T* f = feat + (size_t)j * D.Fq;
     T* fd = mode ? featd + (size_t)j * D.Fq : nullptr;
-    for (int k = 0; k < S * nb0; ++k) {
+    for (int k = 0; k < nrad; ++k) {
         f[k] = (T)kL0Q * q[k];
         if (mode) fd[k] = (T)kL0Q * qd[k];
     }
     if (D.l0dip)
         for (int s = 0; s < S; ++s)
             for (int s2 = s; s2 < S; ++s2) {
-                const int x = S * nb0 + l0_pair(s, s2, S);
+                const int x = nrad + l0_pair(s, s2, S);
                 f[x] = (T)kL0D * (dd[s][0] * dd[s2][0] + dd[s][1] * dd[s2][1] + dd[s][2] * dd[s2][2]);
                 if (mode)
                     fd[x] = (T)kL0D * (ddd[s][0] * dd[s2][0] + ddd[s][1] * dd[s2][1] + ddd[s][2] * dd[s2][2] +
@@ -534,9 +632,10 @@ __global__ void k_edge_Gf(int N, Dims D, T rc, T warp, const int* __restrict__ r
                 for (int k = 0; k < 3; ++k)
                     w[k] = pair_s<T>(e) * (v[3 * j + k] - vi[k]) + ep[3 * k] * x0 + ep[3 * k + 1] * x1 + ep[3 * k + 2] * x2;
                 const T uw = g.u[0] * w[0] + g.u[1] * w[1] + g.u[2] * w[2];
-                if (Fd) {  // tau' = p'_j . u + p_j . u',  u' = (w - (u . w) u) / r
+                if (Fd) {  // tau' = p'_j . u + p_j . u'
                     const T ir = (T)1 / g.r;
-                    const T ud[3] = {(w[0] - uw * g.u[0]) * ir, (w[1] - uw * g.u[1]) * ir, (w[2] - uw * g.u[2]) * ir};
+                    const T pu_s = c_basis_r2 ? (T)0 : uw;
+                    const T ud[3] = {(w[0] - pu_s * g.u[0]) * ir, (w[1] - pu_s * g.u[1]) * ir, (w[2] - pu_s * g.u[2]) * ir};
                     for (int f = 0; f < Fd; ++f) {
                         const T* pj = pdir + ((size_t)j * Fd + f) * 3;
                         const T* pjd = pdird + ((size_t)j * Fd + f) * 3;
@@ -642,11 +741,11 @@ __global__ void k_edge_force1f(int E, Dims D, T rc, T warp, const int* __restric
         bs += b * geo.Y[lm];
     }
     T dx = (T)0, dy = (T)0, dz = (T)0;
-    if (Fd) {  // dtau / dvec_e = (p_j - (p_j . u) u) / r;  pbar_j[f] += (dE / dtau[f]) u
+    if (Fd) {  // dtau / dvec_e = (p_j - (p_j . u) u) / r  (or p_j / rc when c_basis_r2);  pbar_j[f] += (dE / dtau[f]) u
         const T ir = (T)1 / geo.r;
         for (int f = 0; f < Fd; ++f) {
             const T* pj = pdir + ((size_t)j * Fd + f) * 3;
-            const T t = fb[Fq0 + f], pu = wj[Fq0 + f];
+            const T t = fb[Fq0 + f], pu = c_basis_r2 ? (T)0 : wj[Fq0 + f];
             dx += t * (pj[0] - pu * geo.u[0]) * ir;
             dy += t * (pj[1] - pu * geo.u[1]) * ir;
             dz += t * (pj[2] - pu * geo.u[2]) * ir;
@@ -663,10 +762,10 @@ __global__ void k_edge_force1f(int E, Dims D, T rc, T warp, const int* __restric
 template <typename T>
 __global__ void k_l0_force(int N, Dims D, T r0, T warp, const int* __restrict__ row, const int* __restrict__ snd,
                            const int* __restrict__ zsp, const T* __restrict__ vec, const T* __restrict__ fbar, T* __restrict__ g,
-                           const T* __restrict__ pbar = nullptr) {
+                           const T* __restrict__ pbar = nullptr, T r0s = (T)0) {
     const int j = blockIdx.x * blockDim.x + threadIdx.x;
     if (j >= N) return;
-    const int S = D.S, nb0 = D.nb0;
+    const int S = D.S, nb0 = D.nb0, nrad = (D.l0r2 ? 2 : 1) * S * nb0;
     const T* fb = fbar + (size_t)j * D.Fq;
     const T* pb = D.Fd ? pbar + (size_t)j * D.Fd * 3 : nullptr;
     T a[kMaxS][3];
@@ -689,7 +788,7 @@ __global__ void k_l0_force(int N, Dims D, T r0, T warp, const int* __restrict__ 
         // a_s = d L / d d_s = kL0D sum_s' fbar[pair(s, s')] (2 if s = s') d_s'
         for (int s = 0; s < S; ++s)
             for (int s2 = 0; s2 < S; ++s2) {
-                const T c = (T)kL0D * fb[S * nb0 + (s <= s2 ? l0_pair(s, s2, S) : l0_pair(s2, s, S))] * (s == s2 ? (T)2 : (T)1);
+                const T c = (T)kL0D * fb[nrad + (s <= s2 ? l0_pair(s, s2, S) : l0_pair(s2, s, S))] * (s == s2 ? (T)2 : (T)1);
                 for (int k = 0; k < 3; ++k) a[s][k] += c * dd[s2][k];
             }
     }
@@ -703,6 +802,11 @@ __global__ void k_l0_force(int N, Dims D, T r0, T warp, const int* __restrict__ 
         const T ir = (T)1 / r, u[3] = {x0 * ir, x1 * ir, x2 * ir};
         T coef = (T)0;
         for (int n = 0; n < nb0; ++n) coef += fb[s * nb0 + n] * (T)kL0Q * dphi[n];
+        if (D.l0r2 && r < r0s) {
+            T phis[kMaxNB], dphis[kMaxNB];
+            radial<T>(r, r0s, warp, nb0, phis, dphis);
+            for (int n = 0; n < nb0; ++n) coef += fb[(S + s) * nb0 + n] * (T)kL0Q * dphis[n];
+        }
         T gv[3] = {coef * u[0], coef * u[1], coef * u[2]};
         if (D.l0dip) {
             const T ua = u[0] * a[s][0] + u[1] * a[s][1] + u[2] * a[s][2];
@@ -1734,16 +1838,18 @@ __global__ void k_g2_fwd(int N, Dims D, T rc, T warp, const int* __restrict__ ro
     for (int t = 0; t < 8; ++t) acc[t] = (T)0;
     for (int e = row[i]; e < row[i + 1]; ++e) {
         const T* ve = vec + 3 * e;
-        const T r = tsqrt(ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2]);
+        const T r2 = ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2];
+        const T sc = c_basis_r2 ? ((T)1 / rc) : ((T)1 / tsqrt(r2));
         T phi[kMaxNB], dphi[kMaxNB];
-        radial<T>(r, rc, warp, D.nb, phi, dphi);
+        if (c_basis_r2) radial_r2<T>(r2, rc, warp, D.nb, phi, dphi);
+        else radial<T>(tsqrt(r2), rc, warp, D.nb, phi, dphi);
         const int j = snd[e];
         T uw = (T)0;
         if (mode == 1) {
             const T* ep = eps + 9 * afr[i];
             for (int c = 0; c < 3; ++c) {
                 const T w = pair_s<T>(e) * (v[3 * j + c] - v[3 * i + c]) + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
-                uw += ve[c] / r * w;
+                uw += (ve[c] * sc) * w;
             }
         }
         for (int t = 0; t < 8; ++t) {
@@ -1801,9 +1907,11 @@ __global__ void k_edge_force2(int E, Dims D, T rc, T warp, const int* __restrict
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= E) return;
     const T* ve = vec + 3 * e;
-    const T r = tsqrt(ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2]);
+    const T r2 = ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2];
+    const T r_or_rc = c_basis_r2 ? rc : tsqrt(r2);
     T phi[kMaxNB], dphi[kMaxNB];
-    radial<T>(r, rc, warp, D.nb, phi, dphi);
+    if (c_basis_r2) radial_r2<T>(r2, rc, warp, D.nb, phi, dphi);
+    else radial<T>(r_or_rc, rc, warp, D.nb, phi, dphi);
     const int i = rcv[e], j = snd[e];
     const T* gb = G2b + (size_t)i * D.nb * D.Cm;
     const T* x = xm + (size_t)j * D.Cm;
@@ -1813,7 +1921,7 @@ __global__ void k_edge_force2(int E, Dims D, T rc, T warp, const int* __restrict
         for (int k = 0; k < D.Cm; ++k) t += gb[n * D.Cm + k] * x[k];
         s += t * dphi[n];
     }
-    s /= r;
+    s /= r_or_rc;
     for (int c = 0; c < 3; ++c) g[3 * e + c] += s * ve[c];
 }
 // sender gather (reverse of G2 and G2dot w.r.t. xm, xmd), using the list's symmetry (edge (i <- j) <-> (j <- i)):
@@ -1830,9 +1938,11 @@ __global__ void k_xm_gather(int N, Dims D, T rc, T warp, const int* __restrict__
     T a = (T)0, ad = (T)0;
     for (int e = row[i]; e < row[i + 1]; ++e) {
         const T* ve = vec + 3 * e;
-        const T r = tsqrt(ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2]);
+        const T r2 = ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2];
+        const T sc = c_basis_r2 ? ((T)1 / rc) : ((T)1 / tsqrt(r2));
         T phi[kMaxNB], dphi[kMaxNB];
-        radial<T>(r, rc, warp, D.nb, phi, dphi);
+        if (c_basis_r2) radial_r2<T>(r2, rc, warp, D.nb, phi, dphi);
+        else radial<T>(tsqrt(r2), rc, warp, D.nb, phi, dphi);
         const int j = snd[e];
         if (lane < D.Cm) {
             const T* gb = G2b + (size_t)j * ne;
@@ -1843,7 +1953,7 @@ __global__ void k_xm_gather(int N, Dims D, T rc, T warp, const int* __restrict__
                 T uw = (T)0;
                 for (int c = 0; c < 3; ++c) {
                     const T w = pair_s<T>(e) * (v[3 * j + c] - v[3 * i + c]) + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
-                    uw += ve[c] / r * w;
+                    uw += (ve[c] * sc) * w;
                 }
                 const T* gdb = G2b + (size_t)N * ne + (size_t)j * ne;
                 for (int n = 0; n < D.nb; ++n) {
@@ -2539,11 +2649,13 @@ __global__ void k_gv_fwd(int N, Dims D, T rc, T warp, const int* __restrict__ ro
     const T* ep = mode ? (eps + 9 * afr[i]) : nullptr;
     for (int e = row[i]; e < row[i + 1]; ++e) {
         const T* ve = vec + 3 * e;
-        const T r = tsqrt(ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2]);
+        const T r2 = ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2];
+        const T r = c_basis_r2 ? rc : tsqrt(r2);
         const T ir = (T)1 / r;
         const T u[3] = {ve[0] * ir, ve[1] * ir, ve[2] * ir};
         T phi[kMaxNB], dphi[kMaxNB];
-        radial<T>(r, rc, warp, nb, phi, dphi);
+        if (c_basis_r2) radial_r2<T>(r2, rc, warp, nb, phi, dphi);
+        else radial<T>(r, rc, warp, nb, phi, dphi);
         const T ph = phi[n], dph = dphi[n];
         const int j = snd[e];
         const T xj = xm[(size_t)j * Cm + k];
@@ -2562,7 +2674,8 @@ __global__ void k_gv_fwd(int N, Dims D, T rc, T warp, const int* __restrict__ ro
             for (int c = 0; c < 3; ++c)
                 w[c] = pair_s<T>(e) * (v[3 * j + c] - v[3 * i + c]) + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
             const T dr = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
-            const T du[3] = {(w[0] - dr * u[0]) * ir, (w[1] - dr * u[1]) * ir, (w[2] - dr * u[2]) * ir};
+            const T proj = c_basis_r2 ? (T)0 : dr;
+            const T du[3] = {(w[0] - proj * u[0]) * ir, (w[1] - proj * u[1]) * ir, (w[2] - proj * u[2]) * ir};
             const T dph_dr = dph * dr;
             const T dxj = xm[((size_t)N + j) * Cm + k];
             T dvj[3];
@@ -2753,11 +2866,13 @@ __global__ void k_edge_force_v(int E, Dims D, T rc, T warp, const int* __restric
     if (e >= E) return;
     const int nb = D.nb, Cv = D.Cv, Cm = D.Cm;
     const T* ve = vec + 3 * e;
-    const T r = tsqrt(ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2]);
+    const T r2 = ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2];
+    const T r = c_basis_r2 ? rc : tsqrt(r2);
     const T ir = (T)1 / r;
     const T u[3] = {ve[0] * ir, ve[1] * ir, ve[2] * ir};
     T phi[kMaxNB], dphi[kMaxNB];
-    radial<T>(r, rc, warp, nb, phi, dphi);
+    if (c_basis_r2) radial_r2<T>(r2, rc, warp, nb, phi, dphi);
+    else radial<T>(r, rc, warp, nb, phi, dphi);
     const int i = rcv[e], j = snd[e];
     T f[3] = {};
     for (int k = 0; k < Cv; ++k) {
@@ -2778,9 +2893,13 @@ __global__ void k_edge_force_v(int E, Dims D, T rc, T warp, const int* __restric
             const T gt_v = gt[0] * vj[0] + gt[1] * vj[1] + gt[2] * vj[2];
             // radial part along u
             const T s_rad = dph * (gd * p + gt_v + p * q + xj * qg);
-            for (int m = 0; m < 3; ++m) {
-                f[m] += s_rad * u[m]
-                      + ph_r * ((gd + q) * (vj[m] - p * u[m]) + p * (gl[m] - q * u[m]) + xj * (gg[m] - qg * u[m]));
+            if (c_basis_r2) {
+                for (int m = 0; m < 3; ++m)
+                    f[m] += s_rad * u[m] + ph_r * ((gd + q) * vj[m] + p * gl[m] + xj * gg[m]);
+            } else {
+                for (int m = 0; m < 3; ++m)
+                    f[m] += s_rad * u[m]
+                          + ph_r * ((gd + q) * (vj[m] - p * u[m]) + p * (gl[m] - q * u[m]) + xj * (gg[m] - qg * u[m]));
             }
         }
     }
@@ -2802,11 +2921,13 @@ __global__ void k_v_gather(int N, Dims D, T rc, T warp, const int* __restrict__ 
     for (int e = row[j]; e < row[j + 1]; ++e) {
         // e = (j <- i) has vec_e = x_j - x_i; reverse edge e_orig = (i <- j) has u = -u_e, du = -du_e, dr = +dr_e
         const T* ve = vec + 3 * e;
-        const T r = tsqrt(ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2]);
+        const T r2 = ve[0] * ve[0] + ve[1] * ve[1] + ve[2] * ve[2];
+        const T r = c_basis_r2 ? rc : tsqrt(r2);
         const T ir = (T)1 / r;
         const T u[3] = {-ve[0] * ir, -ve[1] * ir, -ve[2] * ir};
         T phi[kMaxNB], dphi[kMaxNB];
-        radial<T>(r, rc, warp, nb, phi, dphi);
+        if (c_basis_r2) radial_r2<T>(r2, rc, warp, nb, phi, dphi);
+        else radial<T>(r, rc, warp, nb, phi, dphi);
         const int i = snd[e];
         T dr = (T)0, du[3] = {};
         if (dual) {
@@ -2815,8 +2936,9 @@ __global__ void k_v_gather(int N, Dims D, T rc, T warp, const int* __restrict__ 
                 w[c] = pair_s<T>(e) * (v[3 * i + c] - v[3 * j + c]) + ep[3 * c] * ve[0] + ep[3 * c + 1] * ve[1] + ep[3 * c + 2] * ve[2];
             // u_e = -u, w_orig = -w -> dr = u_e . w = (-u) . w
             dr = -(u[0] * w[0] + u[1] * w[1] + u[2] * w[2]);
-            // du_orig = -du_e = -(w - dr * u_e) / r = -(w + dr * u) / r
-            for (int m = 0; m < 3; ++m) du[m] = -(w[m] + dr * u[m]) * ir;
+            // du_orig = -du_e = -(w + dr * u) / r  (or -w / rc when c_basis_r2)
+            const T proj = c_basis_r2 ? (T)0 : dr;
+            for (int m = 0; m < 3; ++m) du[m] = -(w[m] + proj * u[m]) * ir;
         }
         for (int n = 0; n < nb; ++n) {
             const T ph = phi[n], dph_dr = dphi[n] * dr;
