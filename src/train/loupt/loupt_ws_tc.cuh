@@ -142,6 +142,20 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                         } else {
                             qj = __ldg(s0_in + j);
                         }
+                        if (W.l0quad) {
+                            constexpr float IS5 = 0.44721359549995793928f;
+                            float qv[5];
+                            if constexpr (DG_MODE == 0) {
+                                const float* qp = W.sq0_f + (size_t)j * 5;
+                                qv[0]=qp[0]; qv[1]=qp[1]; qv[2]=qp[2]; qv[3]=qp[3]; qv[4]=qp[4];
+                            } else {
+                                const uint4 qu = __ldg(W.sq0_16 + j);
+                                float dum;
+                                unp_h2(qu.x, qv[0], qv[1]); unp_h2(qu.y, qv[2], qv[3]); unp_h2(qu.z, qv[4], dum);
+                            }
+                            const float qs = fmaf(qv[0], y[4], fmaf(qv[1], y[5], fmaf(qv[2], y[6], fmaf(qv[3], y[7], qv[4] * y[8]))));
+                            qj = fmaf(IS5, qs, qj);
+                        }
                         const float2 qp01 = __fmul2_rn(make_float2(qj, qj), p01);
                         const float2 qp23 = __fmul2_rn(make_float2(qj, qj), p23);
 #pragma unroll
@@ -164,6 +178,20 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                             qj = fmaf(sp.x, ux, fmaf(sp.y, uy, fmaf(sp.z, uz, sp.w)));
                         } else {
                             qj = __ldg(s0_in + j);
+                        }
+                        if (W.l0quad) {
+                            constexpr float IS5 = 0.44721359549995793928f;
+                            float qv[5];
+                            if constexpr (DG_MODE == 0) {
+                                const float* qp = W.sq0_f + (size_t)j * 5;
+                                qv[0]=qp[0]; qv[1]=qp[1]; qv[2]=qp[2]; qv[3]=qp[3]; qv[4]=qp[4];
+                            } else {
+                                const uint4 qu = __ldg(W.sq0_16 + j);
+                                float dum;
+                                unp_h2(qu.x, qv[0], qv[1]); unp_h2(qu.y, qv[2], qv[3]); unp_h2(qu.z, qv[4], dum);
+                            }
+                            const float qs = fmaf(qv[0], y[4], fmaf(qv[1], y[5], fmaf(qv[2], y[6], fmaf(qv[3], y[7], qv[4] * y[8]))));
+                            qj = fmaf(IS5, qs, qj);
                         }
 #pragma unroll
                         for (int lm = 0; lm < 9; ++lm) {
