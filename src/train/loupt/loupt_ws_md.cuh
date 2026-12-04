@@ -555,20 +555,22 @@ __global__ void k_md_wo1_to_wo2(int nw, int nr1, const int* __restrict__ wo1, in
     }
 }
 
-// Templated <NR1, DO_L2, DO_L3> 1-pass bin-sorted multi-list filter (zero local-memory spills on cnt1!)
+// V22-MD1 + V22-MD3: Templated <NR1, DO_L2, DO_L3> 1-pass bin-sorted multi-list filter
+// with ZERO-MEMMOVE Front-Live / Back-Skin partitioning (packers read live[0..cnt-1] + skin[stride-1..]) + fused ref save!
 template <int NR1, bool DO_L2, bool DO_L3>
 __global__ void __launch_bounds__(128) k_md_filter_multi(
-    int N, bool by_sp1, float r1_sq, int outer_stride, int tmp1_stride,
-    float r2_sq, int tmp2_stride,
-    float r3_sq, int tmp3_stride,
+    int N, bool by_sp1, float r1_sq, float r1_core2, int outer_stride, int tmp1_stride,
+    float r2_sq, float r2_core2, int tmp2_stride,
+    float r3_sq, float r3_core2, int tmp3_stride,
     const int* __restrict__ bin_si,
     const float4* __restrict__ pos_s,
     const float4* __restrict__ sh_in,
     const uint32_t* __restrict__ outer_eid,
     const int* __restrict__ outer_deg,
-    uint32_t* __restrict__ tmp1_eid, int* __restrict__ tmp1_deg,
-    uint32_t* __restrict__ tmp2_eid, int* __restrict__ tmp2_deg,
-    uint32_t* __restrict__ tmp3_eid, int* __restrict__ tmp3_deg,
+    uint32_t* __restrict__ tmp1_eid, int* __restrict__ tmp1_deg, int* __restrict__ tmp1_live,
+    uint32_t* __restrict__ tmp2_eid, int* __restrict__ tmp2_deg, int* __restrict__ tmp2_live,
+    uint32_t* __restrict__ tmp3_eid, int* __restrict__ tmp3_deg, int* __restrict__ tmp3_live,
+    float4* __restrict__ ref_l2_dst, float4* __restrict__ ref_l1_dst,
     int* __restrict__ ovf4  // writes [1]=tmp1, [2]=tmp2, [3]=tmp3
 ) {
     __shared__ float4 sSh[32];
@@ -581,29 +583,33 @@ __global__ void __launch_bounds__(128) k_md_filter_multi(
     if (p_atom >= N) return;
 
     const int si  = __ldg(bin_si + p_atom);
+    const float4 pi = __ldg(pos_s + si);
+    if (sub_ln == 0) {
+        if (ref_l2_dst) ref_l2_dst[si] = pi;
+        if (ref_l1_dst) ref_l1_dst[si] = pi;
+    }
     const int deg = __ldg(outer_deg + p_atom);
     if (deg == 0) {
-        if (sub_ln < NR1) tmp1_deg[si * NR1 + sub_ln] = 0;
+        if (sub_ln < NR1) { tmp1_deg[si * NR1 + sub_ln] = 0; tmp1_live[si * NR1 + sub_ln] = 0; }
         if (sub_ln == 0) {
-            if constexpr (DO_L2) tmp2_deg[si] = 0;
-            if constexpr (DO_L3) tmp3_deg[si] = 0;
+            if constexpr (DO_L2) { tmp2_deg[si] = 0; tmp2_live[si] = 0; }
+            if constexpr (DO_L3) { tmp3_deg[si] = 0; tmp3_live[si] = 0; }
         }
         return;
     }
-    const float4 pi = __ldg(pos_s + si);
     const uint32_t* src = outer_eid + (size_t)p_atom * outer_stride;
     const bool hi_half = ((threadIdx.x & 16) != 0);
     const unsigned sub_mask = hi_half ? 0xffff0000u : 0x0000ffffu;
     const unsigned lo_mask  = ((1u << sub_ln) - 1u) << (hi_half ? 16 : 0);
 
-    int cnt1[NR1];
+    int cnt1[NR1], skn1[NR1];
 #pragma unroll
-    for (int s = 0; s < NR1; ++s) cnt1[s] = 0;
-    int cnt2 = 0, cnt3 = 0;
+    for (int s = 0; s < NR1; ++s) { cnt1[s] = 0; skn1[s] = 0; }
+    int cnt2 = 0, skn2 = 0, cnt3 = 0, skn3 = 0;
     for (int k0 = 0; k0 < deg; k0 += 16) {
         const int k = k0 + sub_ln;
-        int sp1 = -1;
-        bool h2 = false, h3 = false;
+        int sp1_l = -1, sp1_s = -1;
+        bool h2_l = false, h2_s = false, h3_l = false, h3_s = false;
         uint32_t eid = 0u;
         if (k < deg) {
             eid = __ldg(src + k);
@@ -611,40 +617,75 @@ __global__ void __launch_bounds__(128) k_md_filter_multi(
             const float4 sv = sSh[eid & 31u];
             const float vx = pi.x - pj.x + sv.x, vy = pi.y - pj.y + sv.y, vz = pi.z - pj.z + sv.z;
             const float d2 = vx * vx + vy * vy + vz * vz;
-            if (d2 < r1_sq) sp1 = by_sp1 ? (int)__float_as_uint(pj.w) : 0;
-            if constexpr (DO_L2) { if (d2 < r2_sq) h2 = true; }
-            if constexpr (DO_L3) { if (d2 < r3_sq) h3 = true; }
+            if (d2 < r1_sq) {
+                const int sp = by_sp1 ? (int)__float_as_uint(pj.w) : 0;
+                if (d2 < r1_core2) sp1_l = sp; else sp1_s = sp;
+            }
+            if constexpr (DO_L2) {
+                if (d2 < r2_sq) { if (d2 < r2_core2) h2_l = true; else h2_s = true; }
+            }
+            if constexpr (DO_L3) {
+                if (d2 < r3_sq) { if (d2 < r3_core2) h3_l = true; else h3_s = true; }
+            }
         }
 #pragma unroll
         for (int s = 0; s < NR1; ++s) {
-            const bool hit = (sp1 == s);
-            const unsigned bm = __ballot_sync(sub_mask, hit) & sub_mask;
-            if (bm) {
-                if (hit) {
-                    const int pos = cnt1[s] + __popc(bm & lo_mask);
-                    if (pos < tmp1_stride) tmp1_eid[((size_t)si * NR1 + s) * tmp1_stride + pos] = eid;
+            uint32_t* row1 = tmp1_eid + ((size_t)si * NR1 + s) * tmp1_stride;
+            const bool hl = (sp1_l == s);
+            const unsigned bml = __ballot_sync(sub_mask, hl) & sub_mask;
+            if (bml) {
+                if (hl) {
+                    const int pos = cnt1[s] + __popc(bml & lo_mask);
+                    if (pos < tmp1_stride) row1[pos] = eid;
                 }
-                cnt1[s] += __popc(bm);
+                cnt1[s] += __popc(bml);
+            }
+            const bool hs = (sp1_s == s);
+            const unsigned bms = __ballot_sync(sub_mask, hs) & sub_mask;
+            if (bms) {
+                if (hs) {
+                    const int spos = tmp1_stride - 1 - (skn1[s] + __popc(bms & lo_mask));
+                    if (spos >= cnt1[s]) row1[spos] = eid;
+                }
+                skn1[s] += __popc(bms);
             }
         }
         if constexpr (DO_L2) {
-            const unsigned bm = __ballot_sync(sub_mask, h2) & sub_mask;
-            if (bm) {
-                if (h2) {
-                    const int pos = cnt2 + __popc(bm & lo_mask);
-                    if (pos < tmp2_stride) tmp2_eid[(size_t)si * tmp2_stride + pos] = eid;
+            uint32_t* row2 = tmp2_eid + (size_t)si * tmp2_stride;
+            const unsigned bml = __ballot_sync(sub_mask, h2_l) & sub_mask;
+            if (bml) {
+                if (h2_l) {
+                    const int pos = cnt2 + __popc(bml & lo_mask);
+                    if (pos < tmp2_stride) row2[pos] = eid;
                 }
-                cnt2 += __popc(bm);
+                cnt2 += __popc(bml);
+            }
+            const unsigned bms = __ballot_sync(sub_mask, h2_s) & sub_mask;
+            if (bms) {
+                if (h2_s) {
+                    const int spos = tmp2_stride - 1 - (skn2 + __popc(bms & lo_mask));
+                    if (spos >= cnt2) row2[spos] = eid;
+                }
+                skn2 += __popc(bms);
             }
         }
         if constexpr (DO_L3) {
-            const unsigned bm = __ballot_sync(sub_mask, h3) & sub_mask;
-            if (bm) {
-                if (h3) {
-                    const int pos = cnt3 + __popc(bm & lo_mask);
-                    if (pos < tmp3_stride) tmp3_eid[(size_t)si * tmp3_stride + pos] = eid;
+            uint32_t* row3 = tmp3_eid + (size_t)si * tmp3_stride;
+            const unsigned bml = __ballot_sync(sub_mask, h3_l) & sub_mask;
+            if (bml) {
+                if (h3_l) {
+                    const int pos = cnt3 + __popc(bml & lo_mask);
+                    if (pos < tmp3_stride) row3[pos] = eid;
                 }
-                cnt3 += __popc(bm);
+                cnt3 += __popc(bml);
+            }
+            const unsigned bms = __ballot_sync(sub_mask, h3_s) & sub_mask;
+            if (bms) {
+                if (h3_s) {
+                    const int spos = tmp3_stride - 1 - (skn3 + __popc(bms & lo_mask));
+                    if (spos >= cnt3) row3[spos] = eid;
+                }
+                skn3 += __popc(bms);
             }
         }
     }
@@ -652,25 +693,31 @@ __global__ void __launch_bounds__(128) k_md_filter_multi(
         int mx1 = 0;
 #pragma unroll
         for (int s = 0; s < NR1; ++s) {
-            tmp1_deg[si * NR1 + s] = cnt1[s];
-            if (cnt1[s] > mx1) mx1 = cnt1[s];
+            const int tot = cnt1[s] + skn1[s];
+            tmp1_deg[si * NR1 + s]  = tot;
+            tmp1_live[si * NR1 + s] = cnt1[s];
+            if (tot > mx1) mx1 = tot;
         }
         if (mx1 > tmp1_stride) atomicMax(ovf4 + 1, mx1);
         if constexpr (DO_L2) {
-            tmp2_deg[si] = cnt2;
-            if (cnt2 > tmp2_stride) atomicMax(ovf4 + 2, cnt2);
+            const int tot2 = cnt2 + skn2;
+            tmp2_deg[si]  = tot2;
+            tmp2_live[si] = cnt2;
+            if (tot2 > tmp2_stride) atomicMax(ovf4 + 2, tot2);
         }
         if constexpr (DO_L3) {
-            tmp3_deg[si] = cnt3;
-            if (cnt3 > tmp3_stride) atomicMax(ovf4 + 3, cnt3);
+            const int tot3 = cnt3 + skn3;
+            tmp3_deg[si]  = tot3;
+            tmp3_live[si] = cnt3;
+            if (tot3 > tmp3_stride) atomicMax(ovf4 + 3, tot3);
         }
     }
 }
 
-// Templated 1-pass bin-sorted filter from outer_eid[p_atom] -> compact tmp_eid [Np, NR, tmp_stride]
+// V22-MD1 + V22-MD3: Templated 1-pass bin-sorted filter from outer_eid[p_atom] -> compact tmp_eid [Np, NR, tmp_stride]
 template <int NR>
 __global__ void __launch_bounds__(128) k_md_filter_to_tmp(
-    int N, bool by_sp, float r_cut2, int outer_stride, int tmp_stride,
+    int N, bool by_sp, float r_cut2, float r_core2, int outer_stride, int tmp_stride,
     const int* __restrict__ bin_si,
     const float4* __restrict__ pos_s,
     const float4* __restrict__ sh_in,
@@ -678,6 +725,8 @@ __global__ void __launch_bounds__(128) k_md_filter_to_tmp(
     const int* __restrict__ outer_deg,
     uint32_t* __restrict__ tmp_eid,
     int* __restrict__ tmp_deg,
+    int* __restrict__ tmp_live,
+    float4* __restrict__ ref_dst,
     int* __restrict__ overflow_max
 ) {
     __shared__ float4 sSh[32];
@@ -690,43 +739,56 @@ __global__ void __launch_bounds__(128) k_md_filter_to_tmp(
     if (p_atom >= N) return;
 
     const int si  = __ldg(bin_si + p_atom);
+    const float4 pi = __ldg(pos_s + si);
+    if (ref_dst && sub_ln == 0) ref_dst[si] = pi;
     const int deg = __ldg(outer_deg + p_atom);
     if (deg == 0) {
-        if (sub_ln < NR) tmp_deg[si * NR + sub_ln] = 0;
+        if (sub_ln < NR) { tmp_deg[si * NR + sub_ln] = 0; tmp_live[si * NR + sub_ln] = 0; }
         return;
     }
-    const float4 pi = __ldg(pos_s + si);
     const uint32_t* src = outer_eid + (size_t)p_atom * outer_stride;
     const bool hi_half = ((threadIdx.x & 16) != 0);
     const unsigned sub_mask = hi_half ? 0xffff0000u : 0x0000ffffu;
     const unsigned lo_mask  = ((1u << sub_ln) - 1u) << (hi_half ? 16 : 0);
 
-    int cnt_s[NR];
+    int cnt_s[NR], skn_s[NR];
 #pragma unroll
-    for (int s = 0; s < NR; ++s) cnt_s[s] = 0;
+    for (int s = 0; s < NR; ++s) { cnt_s[s] = 0; skn_s[s] = 0; }
     for (int k0 = 0; k0 < deg; k0 += 16) {
         const int k = k0 + sub_ln;
-        int sp_hit = -1;
+        int sp_l = -1, sp_s = -1;
         uint32_t eid = 0u;
         if (k < deg) {
             eid = __ldg(src + k);
             const float4 pj = __ldg(pos_s + (eid >> 5));
             const float4 sv = sSh[eid & 31u];
             const float vx = pi.x - pj.x + sv.x, vy = pi.y - pj.y + sv.y, vz = pi.z - pj.z + sv.z;
-            if (vx * vx + vy * vy + vz * vz < r_cut2) {
-                sp_hit = by_sp ? (int)__float_as_uint(pj.w) : 0;
+            const float d2 = vx * vx + vy * vy + vz * vz;
+            if (d2 < r_cut2) {
+                const int sp = by_sp ? (int)__float_as_uint(pj.w) : 0;
+                if (d2 < r_core2) sp_l = sp; else sp_s = sp;
             }
         }
 #pragma unroll
         for (int s = 0; s < NR; ++s) {
-            const bool hit = (sp_hit == s);
-            const unsigned bm = __ballot_sync(sub_mask, hit) & sub_mask;
-            if (bm) {
-                if (hit) {
-                    const int pos = cnt_s[s] + __popc(bm & lo_mask);
-                    if (pos < tmp_stride) tmp_eid[((size_t)si * NR + s) * tmp_stride + pos] = eid;
+            uint32_t* row = tmp_eid + ((size_t)si * NR + s) * tmp_stride;
+            const bool hl = (sp_l == s);
+            const unsigned bml = __ballot_sync(sub_mask, hl) & sub_mask;
+            if (bml) {
+                if (hl) {
+                    const int pos = cnt_s[s] + __popc(bml & lo_mask);
+                    if (pos < tmp_stride) row[pos] = eid;
                 }
-                cnt_s[s] += __popc(bm);
+                cnt_s[s] += __popc(bml);
+            }
+            const bool hs = (sp_s == s);
+            const unsigned bms = __ballot_sync(sub_mask, hs) & sub_mask;
+            if (bms) {
+                if (hs) {
+                    const int spos = tmp_stride - 1 - (skn_s[s] + __popc(bms & lo_mask));
+                    if (spos >= cnt_s[s]) row[spos] = eid;
+                }
+                skn_s[s] += __popc(bms);
             }
         }
     }
@@ -734,17 +796,19 @@ __global__ void __launch_bounds__(128) k_md_filter_to_tmp(
         int mx = 0;
 #pragma unroll
         for (int s = 0; s < NR; ++s) {
-            tmp_deg[si * NR + s] = cnt_s[s];
-            if (cnt_s[s] > mx) mx = cnt_s[s];
+            const int tot = cnt_s[s] + skn_s[s];
+            tmp_deg[si * NR + s]  = tot;
+            tmp_live[si * NR + s] = cnt_s[s];
+            if (tot > mx) mx = tot;
         }
         if (mx > tmp_stride) atomicMax(overflow_max, mx);
     }
 }
 
-// Templated 1-pass bin-sorted filter from valid CSR list (L2/L0/tail) -> tmp_eid (8 lanes/atom -> 2x atom parallelism!)
+// V22-MD1 + V22-MD3: Templated 1-pass bin-sorted filter from valid CSR list (L2/L0/tail) -> tmp_eid (8 lanes/atom!)
 template <int NR>
 __global__ void __launch_bounds__(128) k_md_filter_csr_to_tmp(
-    int N, bool by_sp, float r_cut2, int tmp_stride,
+    int N, bool by_sp, float r_cut2, float r_core2, int tmp_stride,
     const int* __restrict__ bin_si,
     const float4* __restrict__ pos_s,
     const float4* __restrict__ sh_in,
@@ -752,6 +816,8 @@ __global__ void __launch_bounds__(128) k_md_filter_csr_to_tmp(
     const uint32_t* __restrict__ src_il,
     uint32_t* __restrict__ tmp_eid,
     int* __restrict__ tmp_deg,
+    int* __restrict__ tmp_live,
+    float4* __restrict__ ref_dst,
     int* __restrict__ overflow_max
 ) {
     __shared__ float4 sSh[32];
@@ -764,44 +830,57 @@ __global__ void __launch_bounds__(128) k_md_filter_csr_to_tmp(
     if (p_atom >= N) return;
 
     const int si = __ldg(bin_si + p_atom);
+    const float4 pi = __ldg(pos_s + si);
+    if (ref_dst && sub_ln == 0) ref_dst[si] = pi;
     const int r0 = __ldg(src_row + si), r1 = __ldg(src_row + si + 1);
     const int deg = r1 - r0;
     if (deg == 0) {
-        if (sub_ln < NR) tmp_deg[si * NR + sub_ln] = 0;
+        if (sub_ln < NR) { tmp_deg[si * NR + sub_ln] = 0; tmp_live[si * NR + sub_ln] = 0; }
         return;
     }
-    const float4 pi = __ldg(pos_s + si);
     const uint32_t* src = src_il + r0;
     const int sub_in_warp = (threadIdx.x & 31) >> 3;
     const unsigned sub_mask = 0xffu << (sub_in_warp * 8);
     const unsigned lo_mask  = ((1u << sub_ln) - 1u) << (sub_in_warp * 8);
 
-    int cnt_s[NR];
+    int cnt_s[NR], skn_s[NR];
 #pragma unroll
-    for (int s = 0; s < NR; ++s) cnt_s[s] = 0;
+    for (int s = 0; s < NR; ++s) { cnt_s[s] = 0; skn_s[s] = 0; }
     for (int k0 = 0; k0 < deg; k0 += 8) {
         const int k = k0 + sub_ln;
-        int sp_hit = -1;
+        int sp_l = -1, sp_s = -1;
         uint32_t eid = 0u;
         if (k < deg) {
             eid = __ldg(src + k);
             const float4 pj = __ldg(pos_s + (eid >> 5));
             const float4 sv = sSh[eid & 31u];
             const float vx = pi.x - pj.x + sv.x, vy = pi.y - pj.y + sv.y, vz = pi.z - pj.z + sv.z;
-            if (vx * vx + vy * vy + vz * vz < r_cut2) {
-                sp_hit = by_sp ? (int)__float_as_uint(pj.w) : 0;
+            const float d2 = vx * vx + vy * vy + vz * vz;
+            if (d2 < r_cut2) {
+                const int sp = by_sp ? (int)__float_as_uint(pj.w) : 0;
+                if (d2 < r_core2) sp_l = sp; else sp_s = sp;
             }
         }
 #pragma unroll
         for (int s = 0; s < NR; ++s) {
-            const bool hit = (sp_hit == s);
-            const unsigned bm = __ballot_sync(sub_mask, hit) & sub_mask;
-            if (bm) {
-                if (hit) {
-                    const int pos = cnt_s[s] + __popc(bm & lo_mask);
-                    if (pos < tmp_stride) tmp_eid[((size_t)si * NR + s) * tmp_stride + pos] = eid;
+            uint32_t* row = tmp_eid + ((size_t)si * NR + s) * tmp_stride;
+            const bool hl = (sp_l == s);
+            const unsigned bml = __ballot_sync(sub_mask, hl) & sub_mask;
+            if (bml) {
+                if (hl) {
+                    const int pos = cnt_s[s] + __popc(bml & lo_mask);
+                    if (pos < tmp_stride) row[pos] = eid;
                 }
-                cnt_s[s] += __popc(bm);
+                cnt_s[s] += __popc(bml);
+            }
+            const bool hs = (sp_s == s);
+            const unsigned bms = __ballot_sync(sub_mask, hs) & sub_mask;
+            if (bms) {
+                if (hs) {
+                    const int spos = tmp_stride - 1 - (skn_s[s] + __popc(bms & lo_mask));
+                    if (spos >= cnt_s[s]) row[spos] = eid;
+                }
+                skn_s[s] += __popc(bms);
             }
         }
     }
@@ -809,17 +888,20 @@ __global__ void __launch_bounds__(128) k_md_filter_csr_to_tmp(
         int mx = 0;
 #pragma unroll
         for (int s = 0; s < NR; ++s) {
-            tmp_deg[si * NR + s] = cnt_s[s];
-            if (cnt_s[s] > mx) mx = cnt_s[s];
+            const int tot = cnt_s[s] + skn_s[s];
+            tmp_deg[si * NR + s]  = tot;
+            tmp_live[si * NR + s] = cnt_s[s];
+            if (tot > mx) mx = tot;
         }
         if (mx > tmp_stride) atomicMax(overflow_max, mx);
     }
 }
 
-// Pack tmp_eid [Np, tmp_stride] -> CSR il (zero pos_s loads, pure coalesced 16-lane copy!)
+// V22-MD1: Zero-memmove CSR packer — reads live[0..live-1] then skin[tmp_stride-1..tmp_stride-(deg-live)] directly!
 __global__ void __launch_bounds__(128) k_md_pack_csr(
     int Np, int tmp_stride, int max_edges,
     const int* __restrict__ tmp_deg,
+    const int* __restrict__ tmp_live,
     const uint32_t* __restrict__ tmp_eid,
     const int* __restrict__ csr_row,
     uint32_t* __restrict__ csr_il
@@ -828,13 +910,17 @@ __global__ void __launch_bounds__(128) k_md_pack_csr(
     const int sub_ln = threadIdx.x & 15;
     const int si = blockIdx.x * 8 + sub_id;
     if (si >= Np) return;
-    const int deg = __ldg(tmp_deg + si);
-    if (deg == 0) return;
+    const int deg = min(__ldg(tmp_deg + si), tmp_stride);
+    if (deg <= 0) return;
+    const int live = min(__ldg(tmp_live + si), deg);
     const int off = __ldg(csr_row + si);
     const uint32_t* src = tmp_eid + (size_t)si * tmp_stride;
     for (int k = sub_ln; k < deg; k += 16) {
         const int dst = off + k;
-        if (dst < max_edges) csr_il[dst] = __ldg(src + k);
+        if (dst < max_edges) {
+            const int sk = (k < live) ? k : (tmp_stride - 1 - (k - live));
+            csr_il[dst] = __ldg(src + sk);
+        }
     }
 }
 
@@ -851,18 +937,19 @@ __global__ void k_md_warp_max(int nw, int nr, const int* __restrict__ tmp_deg, i
     }
 }
 
-// V20-MD1: 100% coalesced 16x33 shared-memory transpose warp packer!
-// Replaces 32x uncoalesced strided reads across 32 atoms with coalesced 16-lane row reads + coalesced 32-lane stores.
+// V20-MD1 + V22-MD1: 100% coalesced 16x33 shared-memory transpose warp packer with zero-memmove live/skin reading!
 __global__ void __launch_bounds__(128) k_md_pack_warp(
     int nw, int nr, int tmp_stride, int rows_cap,
     const int* __restrict__ woff,
     const int* __restrict__ tmp_deg,
+    const int* __restrict__ tmp_live,
     const uint32_t* __restrict__ tmp_eid,
     int* __restrict__ wo,
     uint32_t* __restrict__ ew
 ) {
     __shared__ uint32_t sTile[4][16][33];
     __shared__ int      sDeg[4][32];
+    __shared__ int      sLive[4][32];
     const int wid = threadIdx.x >> 5;
     const int ln  = threadIdx.x & 31;
     const int w   = blockIdx.x * 4 + wid;
@@ -876,15 +963,20 @@ __global__ void __launch_bounds__(128) k_md_pack_warp(
         const int r1 = woff[w * nr + s + 1];
         const int n_rows = r1 - r0;
         if (n_rows <= 0) continue;
-        sDeg[wid][ln] = tmp_deg[(si0 + ln) * nr + s];
+        const int d_cl = min(tmp_deg[(si0 + ln) * nr + s], tmp_stride);
+        sDeg[wid][ln]  = d_cl;
+        sLive[wid][ln] = min(tmp_live[(si0 + ln) * nr + s], d_cl);
         __syncwarp();
         for (int k0 = 0; k0 < n_rows; k0 += 16) {
             const int rem = min(16, n_rows - k0);
             for (int a = sub; a < 32; a += 2) {
                 const int da = sDeg[wid][a];
+                const int lv = sLive[wid][a];
+                const int kk = k0 + lane16;
                 uint32_t v = 0xffffffffu;
-                if (k0 + lane16 < da) {
-                    v = __ldg(tmp_eid + ((size_t)(si0 + a) * nr + s) * tmp_stride + k0 + lane16);
+                if (kk < da) {
+                    const int sk = (kk < lv) ? kk : (tmp_stride - 1 - (kk - lv));
+                    v = __ldg(tmp_eid + ((size_t)(si0 + a) * nr + s) * tmp_stride + sk);
                 }
                 sTile[wid][lane16][a] = v;
             }
@@ -956,26 +1048,27 @@ inline void launch_fill_outer(
 
 inline void launch_filter_multi(
     int nr1, bool do_l2, bool do_l3, cudaStream_t st,
-    int N, bool by_sp1, float r1_sq, int outer_stride, int tmp1_stride,
-    float r2_sq, int tmp2_stride, float r3_sq, int tmp3_stride,
+    int N, bool by_sp1, float r1_sq, float r1_core2, int outer_stride, int tmp1_stride,
+    float r2_sq, float r2_core2, int tmp2_stride, float r3_sq, float r3_core2, int tmp3_stride,
     const int* bin_si, const float4* pos_s, const float4* sh_in,
     const uint32_t* outer_eid, const int* outer_deg,
-    uint32_t* tmp1_eid, int* tmp1_deg,
-    uint32_t* tmp2_eid, int* tmp2_deg,
-    uint32_t* tmp3_eid, int* tmp3_deg,
+    uint32_t* tmp1_eid, int* tmp1_deg, int* tmp1_live,
+    uint32_t* tmp2_eid, int* tmp2_deg, int* tmp2_live,
+    uint32_t* tmp3_eid, int* tmp3_deg, int* tmp3_live,
+    float4* ref_l2_dst, float4* ref_l1_dst,
     int* ovf4
 ) {
     const int g = (N + 7) / 8;
     auto go = [&](auto Nrc) {
         constexpr int NR = decltype(Nrc)::value;
         if (!do_l2 && !do_l3)
-            k_md_filter_multi<NR, false, false><<<g, 128, 0, st>>>(N, by_sp1, r1_sq, outer_stride, tmp1_stride, r2_sq, tmp2_stride, r3_sq, tmp3_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp2_eid, tmp2_deg, tmp3_eid, tmp3_deg, ovf4);
+            k_md_filter_multi<NR, false, false><<<g, 128, 0, st>>>(N, by_sp1, r1_sq, r1_core2, outer_stride, tmp1_stride, r2_sq, r2_core2, tmp2_stride, r3_sq, r3_core2, tmp3_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp1_live, tmp2_eid, tmp2_deg, tmp2_live, tmp3_eid, tmp3_deg, tmp3_live, ref_l2_dst, ref_l1_dst, ovf4);
         else if (do_l2 && !do_l3)
-            k_md_filter_multi<NR, true, false><<<g, 128, 0, st>>>(N, by_sp1, r1_sq, outer_stride, tmp1_stride, r2_sq, tmp2_stride, r3_sq, tmp3_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp2_eid, tmp2_deg, tmp3_eid, tmp3_deg, ovf4);
+            k_md_filter_multi<NR, true, false><<<g, 128, 0, st>>>(N, by_sp1, r1_sq, r1_core2, outer_stride, tmp1_stride, r2_sq, r2_core2, tmp2_stride, r3_sq, r3_core2, tmp3_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp1_live, tmp2_eid, tmp2_deg, tmp2_live, tmp3_eid, tmp3_deg, tmp3_live, ref_l2_dst, ref_l1_dst, ovf4);
         else if (!do_l2 && do_l3)
-            k_md_filter_multi<NR, false, true><<<g, 128, 0, st>>>(N, by_sp1, r1_sq, outer_stride, tmp1_stride, r2_sq, tmp2_stride, r3_sq, tmp3_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp2_eid, tmp2_deg, tmp3_eid, tmp3_deg, ovf4);
+            k_md_filter_multi<NR, false, true><<<g, 128, 0, st>>>(N, by_sp1, r1_sq, r1_core2, outer_stride, tmp1_stride, r2_sq, r2_core2, tmp2_stride, r3_sq, r3_core2, tmp3_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp1_live, tmp2_eid, tmp2_deg, tmp2_live, tmp3_eid, tmp3_deg, tmp3_live, ref_l2_dst, ref_l1_dst, ovf4);
         else
-            k_md_filter_multi<NR, true, true><<<g, 128, 0, st>>>(N, by_sp1, r1_sq, outer_stride, tmp1_stride, r2_sq, tmp2_stride, r3_sq, tmp3_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp2_eid, tmp2_deg, tmp3_eid, tmp3_deg, ovf4);
+            k_md_filter_multi<NR, true, true><<<g, 128, 0, st>>>(N, by_sp1, r1_sq, r1_core2, outer_stride, tmp1_stride, r2_sq, r2_core2, tmp2_stride, r3_sq, r3_core2, tmp3_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp1_eid, tmp1_deg, tmp1_live, tmp2_eid, tmp2_deg, tmp2_live, tmp3_eid, tmp3_deg, tmp3_live, ref_l2_dst, ref_l1_dst, ovf4);
     };
     if (nr1 == 1)      go(std::integral_constant<int, 1>{});
     else if (nr1 == 2) go(std::integral_constant<int, 2>{});
@@ -983,27 +1076,27 @@ inline void launch_filter_multi(
 }
 
 inline void launch_filter_to_tmp(
-    int nr, cudaStream_t st, int N, bool by_sp, float r2, int outer_stride, int tmp_stride,
+    int nr, cudaStream_t st, int N, bool by_sp, float r2, float r_core2, int outer_stride, int tmp_stride,
     const int* bin_si, const float4* pos_s, const float4* sh_in,
     const uint32_t* outer_eid, const int* outer_deg,
-    uint32_t* tmp_eid, int* tmp_deg, int* ovf_p
+    uint32_t* tmp_eid, int* tmp_deg, int* tmp_live, float4* ref_dst, int* ovf_p
 ) {
     const int g = (N + 7) / 8;
-    if (nr == 1)      k_md_filter_to_tmp<1><<<g, 128, 0, st>>>(N, by_sp, r2, outer_stride, tmp_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp_eid, tmp_deg, ovf_p);
-    else if (nr == 2) k_md_filter_to_tmp<2><<<g, 128, 0, st>>>(N, by_sp, r2, outer_stride, tmp_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp_eid, tmp_deg, ovf_p);
-    else              k_md_filter_to_tmp<3><<<g, 128, 0, st>>>(N, by_sp, r2, outer_stride, tmp_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp_eid, tmp_deg, ovf_p);
+    if (nr == 1)      k_md_filter_to_tmp<1><<<g, 128, 0, st>>>(N, by_sp, r2, r_core2, outer_stride, tmp_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp_eid, tmp_deg, tmp_live, ref_dst, ovf_p);
+    else if (nr == 2) k_md_filter_to_tmp<2><<<g, 128, 0, st>>>(N, by_sp, r2, r_core2, outer_stride, tmp_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp_eid, tmp_deg, tmp_live, ref_dst, ovf_p);
+    else              k_md_filter_to_tmp<3><<<g, 128, 0, st>>>(N, by_sp, r2, r_core2, outer_stride, tmp_stride, bin_si, pos_s, sh_in, outer_eid, outer_deg, tmp_eid, tmp_deg, tmp_live, ref_dst, ovf_p);
 }
 
 inline void launch_filter_csr_to_tmp(
-    int nr, cudaStream_t st, int N, bool by_sp, float r2, int tmp_stride,
+    int nr, cudaStream_t st, int N, bool by_sp, float r2, float r_core2, int tmp_stride,
     const int* bin_si, const float4* pos_s, const float4* sh_in,
     const int* src_row, const uint32_t* src_il,
-    uint32_t* tmp_eid, int* tmp_deg, int* ovf_p
+    uint32_t* tmp_eid, int* tmp_deg, int* tmp_live, float4* ref_dst, int* ovf_p
 ) {
     const int g = (N + 15) / 16;
-    if (nr == 1)      k_md_filter_csr_to_tmp<1><<<g, 128, 0, st>>>(N, by_sp, r2, tmp_stride, bin_si, pos_s, sh_in, src_row, src_il, tmp_eid, tmp_deg, ovf_p);
-    else if (nr == 2) k_md_filter_csr_to_tmp<2><<<g, 128, 0, st>>>(N, by_sp, r2, tmp_stride, bin_si, pos_s, sh_in, src_row, src_il, tmp_eid, tmp_deg, ovf_p);
-    else              k_md_filter_csr_to_tmp<3><<<g, 128, 0, st>>>(N, by_sp, r2, tmp_stride, bin_si, pos_s, sh_in, src_row, src_il, tmp_eid, tmp_deg, ovf_p);
+    if (nr == 1)      k_md_filter_csr_to_tmp<1><<<g, 128, 0, st>>>(N, by_sp, r2, r_core2, tmp_stride, bin_si, pos_s, sh_in, src_row, src_il, tmp_eid, tmp_deg, tmp_live, ref_dst, ovf_p);
+    else if (nr == 2) k_md_filter_csr_to_tmp<2><<<g, 128, 0, st>>>(N, by_sp, r2, r_core2, tmp_stride, bin_si, pos_s, sh_in, src_row, src_il, tmp_eid, tmp_deg, tmp_live, ref_dst, ovf_p);
+    else              k_md_filter_csr_to_tmp<3><<<g, 128, 0, st>>>(N, by_sp, r2, r_core2, tmp_stride, bin_si, pos_s, sh_in, src_row, src_il, tmp_eid, tmp_deg, tmp_live, ref_dst, ovf_p);
 }
 
 // -----------------------------------------------------------------------------
@@ -1084,9 +1177,9 @@ void run_ws_md_bench(
     const bool is_ortho = (std::fabs(cell.c[1]) + std::fabs(cell.c[2]) + std::fabs(cell.c[3]) +
                            std::fabs(cell.c[5]) + std::fabs(cell.c[6]) + std::fabs(cell.c[7])) < 1e-5;
 
-    // Optimal bin width: default K = 2.0 (bw = r_outer / 2.0 -> rad = 2, n_st <= 125)
+    // V22-MD2: Optimal 3x3x3 cell stencil (bw = r_outer -> rad = 1, n_st <= 27 vs 125; -18% outer_reb on Water!)
     const double bw_env = std::getenv("LOUPT_WS_MD_BW") ? std::atof(std::getenv("LOUPT_WS_MD_BW")) : 0.0;
-    const double target_bw = (bw_env > 0.5) ? bw_env : (r_outer / 2.0);
+    const double target_bw = (bw_env > 0.5) ? bw_env : r_outer;
     int nbin_dim[3], rad_dim[3];
     for (int k = 0; k < 3; ++k) {
         int nb = std::max(1, (int)std::floor(h_plane[k] / target_bw));
@@ -1213,8 +1306,8 @@ void run_ws_md_bench(
     Buf<float4> d_pos_s, d_ref_out, d_ref_l2, d_ref_l1, d_sh, d_bin_pos, d_v1, d_v2;
     Buf<char4>  d_stencil;
     Buf<int>    d_atom_bin, d_bin_cnt, d_bin_off, d_bin_cur, d_bin_si, d_bin_b, d_outer_deg, d_flags, d_ovf;
-    Buf<int>    d_tmp1_deg, d_wmax1, d_woff1, d_wo1;
-    Buf<int>    d_tmp2_deg, d_wmax2, d_woff2, d_wo2, d_tmp3_deg;
+    Buf<int>    d_tmp1_deg, d_tmp1_live, d_wmax1, d_woff1, d_wo1;
+    Buf<int>    d_tmp2_deg, d_tmp2_live, d_wmax2, d_woff2, d_wo2, d_tmp3_deg, d_tmp3_live;
     Buf<int>    d_row0, d_row2, d_rowt;
     Buf<uint32_t> d_outer_eid, d_tmp1_eid, d_e1, d_tmp2_eid, d_e2, d_tmp3_eid, d_il0, d_il2, d_ilt;
     Buf<unsigned char> d_cub_tmp;
@@ -1222,9 +1315,18 @@ void run_ws_md_bench(
     // Assign fused multi-list filter slots: Slot 1 = L1, Slot 2 = B2V / CSR2 / L0, Slot 3 = tail / L0
     const int slot2_kind = need_b2v_sep ? 1 : (need_csr2 ? 2 : (need_l0 ? 3 : 0));
     const double slot2_r = (slot2_kind == 1 || slot2_kind == 2) ? r_l2_list : (slot2_kind == 3 ? r_l0_list : 0.0);
+    const double slot2_base = (slot2_kind == 1 || slot2_kind == 2) ? rc2 : (slot2_kind == 3 ? r0 : 0.0);
     const int slot3_kind = need_tail ? 1 : ((need_l0 && slot2_kind != 3) ? 2 : 0);
     const double slot3_r = (slot3_kind == 1) ? r_tl_list : (slot3_kind == 2 ? r_l0_list : 0.0);
+    const double slot3_base = (slot3_kind == 1) ? tail_rc : (slot3_kind == 2 ? r0 : 0.0);
     const bool need_slot4_l0 = (need_l0 && slot2_kind != 3 && slot3_kind != 2);
+    const int do_part = std::getenv("LOUPT_WS_MD_PART") ? std::atoi(std::getenv("LOUPT_WS_MD_PART")) : 2;
+    const double cpad = std::getenv("LOUPT_WS_MD_CPAD") ? std::atof(std::getenv("LOUPT_WS_MD_CPAD")) : 0.06;
+    const bool part_l1 = (do_part == 1);
+    const bool part_l2 = (do_part >= 1);
+    const double r1_core = part_l1 ? std::min(r_l1_list, rc1 + cpad) : r_l1_list;
+    const double r2_core = part_l2 ? std::min(slot2_r, slot2_base + cpad) : slot2_r;
+    const double r3_core = part_l2 ? std::min(slot3_r, slot3_base + cpad) : slot3_r;
     int tmp3_stride = tmp2_stride;
 
     std::vector<double2> h_pxy((size_t)Np), h_pzv((size_t)Np), h_vyz((size_t)Np);
@@ -1244,7 +1346,7 @@ void run_ws_md_bench(
     d_bin_cur.alloc((size_t)n_bins); d_bin_si.alloc((size_t)Np); d_bin_b.alloc((size_t)Np); d_bin_pos.alloc((size_t)Np);
     d_outer_deg.alloc((size_t)Np); d_flags.alloc(16); d_ovf.alloc(4);
     d_outer_eid.alloc((size_t)Np * outer_stride);
-    d_tmp1_deg.alloc((size_t)Np * nr1); d_tmp1_eid.alloc((size_t)Np * nr1 * tmp1_stride);
+    d_tmp1_deg.alloc((size_t)Np * nr1); d_tmp1_live.alloc((size_t)Np * nr1); d_tmp1_eid.alloc((size_t)Np * nr1 * tmp1_stride);
     d_wmax1.alloc((size_t)nw * nr1 + 1); d_woff1.alloc((size_t)nw * nr1 + 1); d_wo1.alloc((size_t)nw * (nr1 + 1));
     int e1_rows_cap = nw * nr1 * std::max(8, (int)(tmp1_stride * 0.75));
     d_e1.alloc((size_t)e1_rows_cap * 32);
@@ -1252,10 +1354,12 @@ void run_ws_md_bench(
 
     if (slot2_kind > 0 || need_slot4_l0) {
         d_tmp2_deg.alloc((size_t)Np + 1);
+        d_tmp2_live.alloc((size_t)Np + 1);
         d_tmp2_eid.alloc((size_t)Np * tmp2_stride);
     }
     if (slot3_kind > 0) {
         d_tmp3_deg.alloc((size_t)Np + 1);
+        d_tmp3_live.alloc((size_t)Np + 1);
         d_tmp3_eid.alloc((size_t)Np * tmp3_stride);
     }
     int e2_rows_cap = 0;
@@ -1319,91 +1423,90 @@ void run_ws_md_bench(
         k_md_warp_max<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, nr1, d_tmp1_deg.p, d_wmax1.p);
         size_t cb = cub_bytes;
         cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_wmax1.p, d_woff1.p, nw * nr1 + 1, st);
-        k_md_pack_warp<<<(nw + 3) / 4, 128, 0, st>>>(nw, nr1, tmp1_stride, e1_rows_cap, d_woff1.p, d_tmp1_deg.p, d_tmp1_eid.p, d_wo1.p, d_e1.p);
+        k_md_pack_warp<<<(nw + 3) / 4, 128, 0, st>>>(nw, nr1, tmp1_stride, e1_rows_cap, d_woff1.p, d_tmp1_deg.p, d_tmp1_live.p, d_tmp1_eid.p, d_wo1.p, d_e1.p);
         if (share_l1_a3) k_md_wo1_to_wo2<<<(nw + 255) / 256, 256, 0, st>>>(nw, nr1, d_wo1.p, d_wo2.p);
 
         if (slot2_kind == 1) {
             k_md_warp_max<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, 1, d_tmp2_deg.p, d_wmax2.p);
             cb = cub_bytes;
             cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_wmax2.p, d_woff2.p, nw + 1, st);
-            k_md_pack_warp<<<(nw + 3) / 4, 128, 0, st>>>(nw, 1, tmp2_stride, e2_rows_cap, d_woff2.p, d_tmp2_deg.p, d_tmp2_eid.p, d_wo2.p, d_e2.p);
+            k_md_pack_warp<<<(nw + 3) / 4, 128, 0, st>>>(nw, 1, tmp2_stride, e2_rows_cap, d_woff2.p, d_tmp2_deg.p, d_tmp2_live.p, d_tmp2_eid.p, d_wo2.p, d_e2.p);
         } else if (slot2_kind == 2) {
             cb = cub_bytes;
             cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp2_deg.p, d_row2.p, Np + 1, st);
-            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, il2_cap, d_tmp2_deg.p, d_tmp2_eid.p, d_row2.p, d_il2.p);
+            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, il2_cap, d_tmp2_deg.p, d_tmp2_live.p, d_tmp2_eid.p, d_row2.p, d_il2.p);
         } else if (slot2_kind == 3) {
             cb = cub_bytes;
             cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp2_deg.p, d_row0.p, Np + 1, st);
-            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, il0_cap, d_tmp2_deg.p, d_tmp2_eid.p, d_row0.p, d_il0.p);
+            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, il0_cap, d_tmp2_deg.p, d_tmp2_live.p, d_tmp2_eid.p, d_row0.p, d_il0.p);
         }
 
         if (slot3_kind == 1) {
             cb = cub_bytes;
             cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp3_deg.p, d_rowt.p, Np + 1, st);
-            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp3_stride, ilt_cap, d_tmp3_deg.p, d_tmp3_eid.p, d_rowt.p, d_ilt.p);
+            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp3_stride, ilt_cap, d_tmp3_deg.p, d_tmp3_live.p, d_tmp3_eid.p, d_rowt.p, d_ilt.p);
         } else if (slot3_kind == 2) {
             cb = cub_bytes;
             cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp3_deg.p, d_row0.p, Np + 1, st);
-            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp3_stride, il0_cap, d_tmp3_deg.p, d_tmp3_eid.p, d_row0.p, d_il0.p);
+            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp3_stride, il0_cap, d_tmp3_deg.p, d_tmp3_live.p, d_tmp3_eid.p, d_row0.p, d_il0.p);
         }
     };
 
-    // Pure-GPU (graph-capturable!) L1-only rebuild emitter
+    // Pure-GPU (graph-capturable!) L1-only rebuild emitter (V22-MD1+MD3: zero-memmove partition + fused ref_l1 save!)
     auto emit_inner_l1_gpu = [&]() {
         const float r1_sq = (float)(r_l1_list * r_l1_list);
-        k_md_save_ref<<<(Np + 255) / 256, 256, 0, st>>>(Np, d_pos_s.p, d_ref_l1.p, nullptr);
+        const float r1_c2 = (float)(r1_core * r1_core);
         d_ovf.zero(4, st);
-        if (Np > N) d_tmp1_deg.zero((size_t)Np * nr1, st);
+        if (Np > N) { d_tmp1_deg.zero((size_t)Np * nr1, st); d_tmp1_live.zero((size_t)Np * nr1, st); }
         const int* srow = (l1_src_kind == 1) ? d_row2.p : ((l1_src_kind == 2) ? d_row0.p : ((l1_src_kind == 3) ? d_rowt.p : nullptr));
         const uint32_t* sil = (l1_src_kind == 1) ? d_il2.p : ((l1_src_kind == 2) ? d_il0.p : ((l1_src_kind == 3) ? d_ilt.p : nullptr));
         if (srow && sil) {
-            launch_filter_csr_to_tmp(nr1, st, N, Sp > 0, r1_sq, tmp1_stride, d_bin_si.p, d_pos_s.p, d_sh.p, srow, sil, d_tmp1_eid.p, d_tmp1_deg.p, d_ovf.p + 1);
+            launch_filter_csr_to_tmp(nr1, st, N, Sp > 0, r1_sq, r1_c2, tmp1_stride, d_bin_si.p, d_pos_s.p, d_sh.p, srow, sil, d_tmp1_eid.p, d_tmp1_deg.p, d_tmp1_live.p, d_ref_l1.p, d_ovf.p + 1);
         } else {
-            launch_filter_to_tmp(nr1, st, N, Sp > 0, r1_sq, outer_stride, tmp1_stride, d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p, d_tmp1_eid.p, d_tmp1_deg.p, d_ovf.p + 1);
+            launch_filter_to_tmp(nr1, st, N, Sp > 0, r1_sq, r1_c2, outer_stride, tmp1_stride, d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p, d_tmp1_eid.p, d_tmp1_deg.p, d_tmp1_live.p, d_ref_l1.p, d_ovf.p + 1);
         }
         k_md_warp_max<<<(nw * 32 + 255) / 256, 256, 0, st>>>(nw, nr1, d_tmp1_deg.p, d_wmax1.p);
         size_t cb = cub_bytes;
         cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_wmax1.p, d_woff1.p, nw * nr1 + 1, st);
-        k_md_pack_warp<<<(nw + 3) / 4, 128, 0, st>>>(nw, nr1, tmp1_stride, e1_rows_cap, d_woff1.p, d_tmp1_deg.p, d_tmp1_eid.p, d_wo1.p, d_e1.p);
+        k_md_pack_warp<<<(nw + 3) / 4, 128, 0, st>>>(nw, nr1, tmp1_stride, e1_rows_cap, d_woff1.p, d_tmp1_deg.p, d_tmp1_live.p, d_tmp1_eid.p, d_wo1.p, d_e1.p);
         if (share_l1_a3) k_md_wo1_to_wo2<<<(nw + 255) / 256, 256, 0, st>>>(nw, nr1, d_wo1.p, d_wo2.p);
     };
 
-    // Pure-GPU (graph-capturable!) L2+L1 inner rebuild emitter
+    // Pure-GPU (graph-capturable!) L2+L1 inner rebuild emitter (V22-MD1+MD3: zero-memmove partition + fused ref_l2/l1 save!)
     auto emit_inner_l2_gpu = [&]() {
-        const float r1_sq = (float)(r_l1_list * r_l1_list);
-        const float r2_sq = (float)(slot2_r * slot2_r);
-        const float r3_sq = (float)(slot3_r * slot3_r);
-        k_md_save_ref<<<(Np + 255) / 256, 256, 0, st>>>(Np, d_pos_s.p, d_ref_l2.p, d_ref_l1.p);
+        const float r1_sq = (float)(r_l1_list * r_l1_list), r1_c2 = (float)(r1_core * r1_core);
+        const float r2_sq = (float)(slot2_r * slot2_r),     r2_c2 = (float)(r2_core * r2_core);
+        const float r3_sq = (float)(slot3_r * slot3_r),     r3_c2 = (float)(r3_core * r3_core);
         d_ovf.zero(4, st);
         if (Np > N) {
-            d_tmp1_deg.zero((size_t)Np * nr1, st);
-            if (slot2_kind > 0) d_tmp2_deg.zero((size_t)Np, st);
-            if (slot3_kind > 0) d_tmp3_deg.zero((size_t)Np, st);
+            d_tmp1_deg.zero((size_t)Np * nr1, st); d_tmp1_live.zero((size_t)Np * nr1, st);
+            if (slot2_kind > 0) { d_tmp2_deg.zero((size_t)Np, st); d_tmp2_live.zero((size_t)Np, st); }
+            if (slot3_kind > 0) { d_tmp3_deg.zero((size_t)Np, st); d_tmp3_live.zero((size_t)Np, st); }
         }
         launch_filter_multi(
             nr1, slot2_kind > 0, slot3_kind > 0, st,
-            N, Sp > 0, r1_sq, outer_stride, tmp1_stride, r2_sq, tmp2_stride, r3_sq, tmp3_stride,
+            N, Sp > 0, r1_sq, r1_c2, outer_stride, tmp1_stride, r2_sq, r2_c2, tmp2_stride, r3_sq, r3_c2, tmp3_stride,
             d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
-            d_tmp1_eid.p, d_tmp1_deg.p,
-            slot2_kind > 0 ? d_tmp2_eid.p : nullptr, slot2_kind > 0 ? d_tmp2_deg.p : nullptr,
-            slot3_kind > 0 ? d_tmp3_eid.p : nullptr, slot3_kind > 0 ? d_tmp3_deg.p : nullptr,
-            d_ovf.p);
+            d_tmp1_eid.p, d_tmp1_deg.p, d_tmp1_live.p,
+            slot2_kind > 0 ? d_tmp2_eid.p : nullptr, slot2_kind > 0 ? d_tmp2_deg.p : nullptr, slot2_kind > 0 ? d_tmp2_live.p : nullptr,
+            slot3_kind > 0 ? d_tmp3_eid.p : nullptr, slot3_kind > 0 ? d_tmp3_deg.p : nullptr, slot3_kind > 0 ? d_tmp3_live.p : nullptr,
+            d_ref_l2.p, d_ref_l1.p, d_ovf.p);
         emit_scan_and_pack_all();
     };
 
-    // Pure-GPU (graph-capturable!) coalesced 2-pass outer+inner rebuild emitter (V21-MD1)
+    // Pure-GPU (graph-capturable!) coalesced 2-pass outer+inner rebuild emitter (V22-MD1+MD2)
     auto emit_outer_gpu = [&]() {
         const float r_out2 = (float)(r_outer * r_outer);
-        const float r1_sq  = (float)(r_l1_list * r_l1_list);
-        const float r2_sq  = (float)(slot2_r * slot2_r);
-        const float r3_sq  = (float)(slot3_r * slot3_r);
+        const float r1_sq  = (float)(r_l1_list * r_l1_list), r1_c2 = (float)(r1_core * r1_core);
+        const float r2_sq  = (float)(slot2_r * slot2_r),     r2_c2 = (float)(r2_core * r2_core);
+        const float r3_sq  = (float)(slot3_r * slot3_r),     r3_c2 = (float)(r3_core * r3_core);
         d_bin_cnt.zero((size_t)n_bins + 1, st);
         if (Np > N) d_outer_deg.zero((size_t)Np, st);
         d_ovf.zero(4, st);
         if (Np > N) {
-            d_tmp1_deg.zero((size_t)Np * nr1, st);
-            if (slot2_kind > 0) d_tmp2_deg.zero((size_t)Np, st);
-            if (slot3_kind > 0) d_tmp3_deg.zero((size_t)Np, st);
+            d_tmp1_deg.zero((size_t)Np * nr1, st); d_tmp1_live.zero((size_t)Np * nr1, st);
+            if (slot2_kind > 0) { d_tmp2_deg.zero((size_t)Np, st); d_tmp2_live.zero((size_t)Np, st); }
+            if (slot3_kind > 0) { d_tmp3_deg.zero((size_t)Np, st); d_tmp3_live.zero((size_t)Np, st); }
         }
         k_md_wrap_and_bin<<<(Np + 255) / 256, 256, 0, st>>>(
             Np, cell, nx, ny, nz, ctx.perm, ctx.zs,
@@ -1419,24 +1522,26 @@ void run_ws_md_bench(
             d_outer_eid.p, d_outer_deg.p, d_ovf.p + 0);
         launch_filter_multi(
             nr1, slot2_kind > 0, slot3_kind > 0, st,
-            N, Sp > 0, r1_sq, outer_stride, tmp1_stride, r2_sq, tmp2_stride, r3_sq, tmp3_stride,
+            N, Sp > 0, r1_sq, r1_c2, outer_stride, tmp1_stride, r2_sq, r2_c2, tmp2_stride, r3_sq, r3_c2, tmp3_stride,
             d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
-            d_tmp1_eid.p, d_tmp1_deg.p,
-            slot2_kind > 0 ? d_tmp2_eid.p : nullptr, slot2_kind > 0 ? d_tmp2_deg.p : nullptr,
-            slot3_kind > 0 ? d_tmp3_eid.p : nullptr, slot3_kind > 0 ? d_tmp3_deg.p : nullptr,
-            d_ovf.p);
+            d_tmp1_eid.p, d_tmp1_deg.p, d_tmp1_live.p,
+            slot2_kind > 0 ? d_tmp2_eid.p : nullptr, slot2_kind > 0 ? d_tmp2_deg.p : nullptr, slot2_kind > 0 ? d_tmp2_live.p : nullptr,
+            slot3_kind > 0 ? d_tmp3_eid.p : nullptr, slot3_kind > 0 ? d_tmp3_deg.p : nullptr, slot3_kind > 0 ? d_tmp3_live.p : nullptr,
+            nullptr, nullptr, d_ovf.p);
         emit_scan_and_pack_all();
     };
 
     // Helper: 1-pass CSR rebuild for rare 4th slot (need_slot4_l0 only)
     auto rebuild_csr_list = [&](double r_cut, Buf<int>& d_row, Buf<uint32_t>& d_il, int& cap, int& out_edges) {
         const float r2 = (float)(r_cut * r_cut);
+        const double r4_core = do_part ? std::min(r_cut, r0 + cpad) : r_cut;
+        const float r4_c2 = (float)(r4_core * r4_core);
         while (true) {
             d_ovf.zero(4, st);
-            if (Np > N) d_tmp2_deg.zero((size_t)Np, st);
-            launch_filter_to_tmp(1, st, N, false, r2, outer_stride, tmp2_stride,
+            if (Np > N) { d_tmp2_deg.zero((size_t)Np, st); d_tmp2_live.zero((size_t)Np, st); }
+            launch_filter_to_tmp(1, st, N, false, r2, r4_c2, outer_stride, tmp2_stride,
                                  d_bin_si.p, d_pos_s.p, d_sh.p, d_outer_eid.p, d_outer_deg.p,
-                                 d_tmp2_eid.p, d_tmp2_deg.p, d_ovf.p + 2);
+                                 d_tmp2_eid.p, d_tmp2_deg.p, d_tmp2_live.p, nullptr, d_ovf.p + 2);
             size_t cb = cub_bytes;
             cub::DeviceScan::ExclusiveSum(d_cub_tmp.p, cb, d_tmp2_deg.p, d_row.p, Np + 1, st);
             CK(cudaMemcpyAsync(h_flags + 10, d_ovf.p + 2, sizeof(int), cudaMemcpyDeviceToHost, st));
@@ -1455,7 +1560,7 @@ void run_ws_md_bench(
                 bind_ctx();
                 graph_dirty = true;
             }
-            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, cap, d_tmp2_deg.p, d_tmp2_eid.p, d_row.p, d_il.p);
+            k_md_pack_csr<<<(Np + 7) / 8, 128, 0, st>>>(Np, tmp2_stride, cap, d_tmp2_deg.p, d_tmp2_live.p, d_tmp2_eid.p, d_row.p, d_il.p);
             break;
         }
     };
