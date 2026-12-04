@@ -24,14 +24,17 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
     float4* __restrict__ dG_c0_f32, uint4* __restrict__ dG_c0_16) {
     constexpr int PREC = (DG_MODE == 0) ? 3 : ((DG_MODE == 2) ? 2 : 1);
     constexpr bool NEED_SAVE = TWO_L || (B2P_CM > 0);
+    constexpr bool VAR_CM = (!TWO_L && B2P_CM > 0 && B2P_CV == 0);
     constexpr int WX_M = TWO_L ? 4 : ((B2P_CM > 0) ? B2P_CM : 1);
     constexpr bool STAGE_DG = (SP > 0 && !NEED_SAVE && DG_MODE > 0);
     constexpr int NP1 = 2 * K2 + 2 * K3, DIN = C + 2 * K2 + 2 * K3;
     constexpr int CT = C / 8, NPT = NP1 / 8, DT = DIN / 8, DK = (DIN + 15) / 16, HT = H / 8, HK = H / 16;
     constexpr int FC_K = (SP == 0) ? 16 : ((SP + C0) * 4);
-    constexpr bool PACK12 = (NEED_SAVE && SP > 0 && FC_K <= 12);
-    constexpr int LM_STR = PACK12 ? 192 : 256;
-    constexpr int TILE_STR = 9 * LM_STR + 16;  // 1744 or 2320 floats (% 32 == 16 -> 0 bank conflicts!)
+    constexpr bool HAS_HI = (SP == 0) || ((SP + C0) > 2);  // false iff SP==2 && C0==0 (cols 8..15 dead!)
+    constexpr bool PACK8  = (NEED_SAVE && SP > 0 && FC_K <= 8);
+    constexpr bool PACK12 = (!PACK8 && NEED_SAVE && SP > 0 && FC_K <= 12);
+    constexpr int LM_STR = PACK8 ? 128 : (PACK12 ? 192 : 256);
+    constexpr int TILE_STR = 9 * LM_STR + 16;  // 1168, 1744, or 2320 floats (% 32 == 16 -> 0 bank conflicts!)
     constexpr int PQ_STR = NEED_SAVE ? 128 : 256;
     alignas(16) __shared__ float sG[2][2 * TILE_STR];
     __shared__ uint2 sDg[STAGE_DG ? 2 : 1][STAGE_DG ? (SP + C0) : 1][STAGE_DG ? 16 : 1][STAGE_DG ? 9 : 1];
@@ -44,10 +47,11 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
     const int tid = threadIdx.x, wid = tid >> 5, lane = tid & 31;
     if (Eg_zero && blockIdx.x == 0 && tid == 0) *Eg_zero = 0.0f;
     const int zt = blk_z[blockIdx.x >> 1];
+    const int cm_n = VAR_CM ? W.Cm : WX_M;
     if (tid < H) { sAl[tid] = W.alpha[zt * H + tid]; sU1[tid] = W.u1[zt * H + tid]; }
     if constexpr (NEED_SAVE) {
-        for (int k = tid; k < WX_M * H; k += 64) sWx[k] = W.Wx[k];
-        if (tid < WX_M) sBx[tid] = W.bx[zt * WX_M + tid];
+        for (int k = tid; k < cm_n * H; k += 64) sWx[k] = W.Wx[k];
+        if (tid < cm_n) sBx[tid] = W.bx[zt * cm_n + tid];
     }
     if (tid == 0) sE0z = e0z ? e0z[zt] : 0.0f;
     __syncthreads();
@@ -102,8 +106,8 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
             }
         }
     } else {
-        // V10: Register-resident edge accumulation (eliminates 144 LDS/STS per edge!) + FFMA2 on sm_100!
-        constexpr int K_DIM = PACK12 ? 12 : 16;
+        // V10/V14: Register-resident edge accumulation (eliminates 144 LDS/STS per edge!) + FFMA2 on sm_100!
+        constexpr int K_DIM = PACK8 ? 8 : (PACK12 ? 12 : 16);
         if (i_edge < Np && orig_of[i_edge] >= 0) {
             constexpr float S3 = 1.7320508075688772f, S5 = 2.23606797749979f, S15 = 3.872983346207417f;
             const int w = i_edge >> 5;
@@ -219,7 +223,9 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
             const int k0 = 2 * t;
             ws_split<PREC>(gl[k0 * 16 + g],       gl[(k0 + 1) * 16 + g],       ah[0], al[0]);
             ws_split<PREC>(gl[k0 * 16 + g + 8],   gl[(k0 + 1) * 16 + g + 8],   ah[1], al[1]);
-            if constexpr (PACK12) {
+            if constexpr (!HAS_HI) {
+                ah[2] = al[2] = ah[3] = al[3] = 0u;
+            } else if constexpr (PACK12) {
                 if (t < 2) {
                     ws_split<PREC>(gl[(k0+8) * 16 + g],   gl[(k0 + 9) * 16 + g],       ah[2], al[2]);
                     ws_split<PREC>(gl[(k0+8) * 16 + g+8], gl[(k0 + 9) * 16 + g + 8],   ah[3], al[3]);
@@ -463,11 +469,22 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                 else       e_g8 = fmaf(a, (e & 1) ? u1 : u0, e_g8);
                 if constexpr (NEED_SAVE) {
                     const int hh = (e & 1) ? h1 : h0;
+                    if constexpr (VAR_CM) {
 #pragma unroll
-                    for (int cm = 0; cm < WX_M; ++cm) {
-                        const float wx = sWx[cm * H + hh];
-                        if (e < 2) xm_g[cm]  = fmaf(a, wx, xm_g[cm]);
-                        else       xm_g8[cm] = fmaf(a, wx, xm_g8[cm]);
+                        for (int cm = 0; cm < 4; ++cm) {
+                            if (cm < cm_n) {
+                                const float wx = sWx[cm * H + hh];
+                                if (e < 2) xm_g[cm]  = fmaf(a, wx, xm_g[cm]);
+                                else       xm_g8[cm] = fmaf(a, wx, xm_g8[cm]);
+                            }
+                        }
+                    } else {
+#pragma unroll
+                        for (int cm = 0; cm < WX_M; ++cm) {
+                            const float wx = sWx[cm * H + hh];
+                            if (e < 2) xm_g[cm]  = fmaf(a, wx, xm_g[cm]);
+                            else       xm_g8[cm] = fmaf(a, wx, xm_g8[cm]);
+                        }
                     }
                 }
             }
@@ -490,10 +507,20 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
         e_g  += __shfl_xor_sync(0xffffffffu, e_g,  1); e_g  += __shfl_xor_sync(0xffffffffu, e_g,  2);
         e_g8 += __shfl_xor_sync(0xffffffffu, e_g8, 1); e_g8 += __shfl_xor_sync(0xffffffffu, e_g8, 2);
         if constexpr (NEED_SAVE) {
+            if constexpr (VAR_CM) {
 #pragma unroll
-            for (int cm = 0; cm < WX_M; ++cm) {
-                xm_g[cm]  += __shfl_xor_sync(0xffffffffu, xm_g[cm],  1); xm_g[cm]  += __shfl_xor_sync(0xffffffffu, xm_g[cm],  2);
-                xm_g8[cm] += __shfl_xor_sync(0xffffffffu, xm_g8[cm], 1); xm_g8[cm] += __shfl_xor_sync(0xffffffffu, xm_g8[cm], 2);
+                for (int cm = 0; cm < 4; ++cm) {
+                    if (cm < cm_n) {
+                        xm_g[cm]  += __shfl_xor_sync(0xffffffffu, xm_g[cm],  1); xm_g[cm]  += __shfl_xor_sync(0xffffffffu, xm_g[cm],  2);
+                        xm_g8[cm] += __shfl_xor_sync(0xffffffffu, xm_g8[cm], 1); xm_g8[cm] += __shfl_xor_sync(0xffffffffu, xm_g8[cm], 2);
+                    }
+                }
+            } else {
+#pragma unroll
+                for (int cm = 0; cm < WX_M; ++cm) {
+                    xm_g[cm]  += __shfl_xor_sync(0xffffffffu, xm_g[cm],  1); xm_g[cm]  += __shfl_xor_sync(0xffffffffu, xm_g[cm],  2);
+                    xm_g8[cm] += __shfl_xor_sync(0xffffffffu, xm_g8[cm], 1); xm_g8[cm] += __shfl_xor_sync(0xffffffffu, xm_g8[cm], 2);
+                }
             }
             if (t == 0) {
                 if (ok_g) {
@@ -507,7 +534,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                         else { xm_out[(size_t)ig * 2 + 0] = xm_g[0] + sBx[0]; xm_out[(size_t)ig * 2 + 1] = xm_g[1] + sBx[1]; }
                     } else {
 #pragma unroll
-                        for (int cm = 0; cm < B2P_CM; ++cm) xm_out[(size_t)ig * B2P_CM + cm] = xm_g[cm] + sBx[cm];
+                        for (int cm = 0; cm < 4; ++cm) if (cm < cm_n) xm_out[(size_t)ig * cm_n + cm] = xm_g[cm] + sBx[cm];
                     }
                 }
                 if (ok_g8) {
@@ -521,7 +548,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                         else { xm_out[(size_t)ig8 * 2 + 0] = xm_g8[0] + sBx[0]; xm_out[(size_t)ig8 * 2 + 1] = xm_g8[1] + sBx[1]; }
                     } else {
 #pragma unroll
-                        for (int cm = 0; cm < B2P_CM; ++cm) xm_out[(size_t)ig8 * B2P_CM + cm] = xm_g8[cm] + sBx[cm];
+                        for (int cm = 0; cm < 4; ++cm) if (cm < cm_n) xm_out[(size_t)ig8 * cm_n + cm] = xm_g8[cm] + sBx[cm];
                     }
                 }
             }
@@ -570,8 +597,10 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
             auto store_dg = [&](int lm, const float (&d0)[4], const float (&d1v)[4]) {
                 sOut[g * 16 + 2 * t]     = d0[0];  sOut[g * 16 + 2 * t + 1]     = d0[1];
                 sOut[(g+8) * 16 + 2 * t] = d0[2];  sOut[(g+8) * 16 + 2 * t + 1] = d0[3];
-                sOut[g * 16 + 8 + 2 * t]     = d1v[0]; sOut[g * 16 + 8 + 2 * t + 1]     = d1v[1];
-                sOut[(g+8) * 16 + 8 + 2 * t] = d1v[2]; sOut[(g+8) * 16 + 8 + 2 * t + 1] = d1v[3];
+                if constexpr (HAS_HI) {
+                    sOut[g * 16 + 8 + 2 * t]     = d1v[0]; sOut[g * 16 + 8 + 2 * t + 1]     = d1v[1];
+                    sOut[(g+8) * 16 + 8 + 2 * t] = d1v[2]; sOut[(g+8) * 16 + 8 + 2 * t + 1] = d1v[3];
+                }
                 __syncwarp();
                 const int a_w = lane >> 1, h_w = lane & 1, ia = atom_base + a_w;
                 const bool ok_a = (ia < Np && orig_of[ia] >= 0);
@@ -616,10 +645,14 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                 else                   ws_frag<PREC>(df[0], z0,    ah, al);
                 float d0[4] = {}, d0x[4] = {}, d1v[4] = {}, d1x[4] = {};
                 ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C0T, ((size_t)zt * 2 + 0) * 32 + lane));
-                ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C0T, ((size_t)zt * 2 + 1) * 32 + lane));
+                if constexpr (HAS_HI)
+                    ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C0T, ((size_t)zt * 2 + 1) * 32 + lane));
                 if constexpr (PREC >= 2) {
 #pragma unroll
-                    for (int e = 0; e < 4; ++e) { d0[e] = fmaf(d0x[e], 1.0f/2048.0f, d0[e]); d1v[e] = fmaf(d1x[e], 1.0f/2048.0f, d1v[e]); }
+                    for (int e = 0; e < 4; ++e) {
+                        d0[e] = fmaf(d0x[e], 1.0f/2048.0f, d0[e]);
+                        if constexpr (HAS_HI) d1v[e] = fmaf(d1x[e], 1.0f/2048.0f, d1v[e]);
+                    }
                 }
                 store_dg(0, d0, d1v);
             }
@@ -751,10 +784,10 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                     uint32_t ah[4], al[4];
                     ws_frag<PREC>(dp0, dq0, ah, al);
                     ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 0) * 32 + lane));
-                    ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 1) * 32 + lane));
+                    if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 1) * 32 + lane));
                     ws_frag<PREC>(p3, q3, ah, al);
                     ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 2) * 32 + lane));
-                    ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 3) * 32 + lane));
+                    if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 3) * 32 + lane));
                 } else {
                     float pq0[4], pq1[4], dpq0[4];
                     rd_spq(m, 0, pq0); rd_spq(m, 1, pq1);
@@ -763,11 +796,14 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                     uint32_t ah[4], al[4];
                     ws_frag<PREC>(dpq0, pq1, ah, al);
                     ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 2 + 0) * 32 + lane));
-                    ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 2 + 1) * 32 + lane));
+                    if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 2 + 1) * 32 + lane));
                 }
                 if constexpr (PREC >= 2) {
 #pragma unroll
-                    for (int e = 0; e < 4; ++e) { d0[e] = fmaf(d0x[e], 1.0f/2048.0f, d0[e]); d1v[e] = fmaf(d1x[e], 1.0f/2048.0f, d1v[e]); }
+                    for (int e = 0; e < 4; ++e) {
+                        d0[e] = fmaf(d0x[e], 1.0f/2048.0f, d0[e]);
+                        if constexpr (HAS_HI) d1v[e] = fmaf(d1x[e], 1.0f/2048.0f, d1v[e]);
+                    }
                 }
                 store_dg(1 + m, d0, d1v);
             }
@@ -784,10 +820,10 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                     uint32_t ah[4], al[4];
                     ws_frag<PREC>(dp0, dq0, ah, al);
                     ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 0) * 32 + lane));
-                    ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 1) * 32 + lane));
+                    if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 1) * 32 + lane));
                     ws_frag<PREC>(r3, a3, ah, al);
                     ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 2) * 32 + lane));
-                    ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 3) * 32 + lane));
+                    if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 3) * 32 + lane));
                 } else {
                     float pq0[4], pq1[4], dpq0[4];
                     rd_spq(3 + m, 0, pq0); rd_spq(3 + m, 1, pq1);
@@ -796,11 +832,14 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                     uint32_t ah[4], al[4];
                     ws_frag<PREC>(dpq0, pq1, ah, al);
                     ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 2 + 0) * 32 + lane));
-                    ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 2 + 1) * 32 + lane));
+                    if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 2 + 1) * 32 + lane));
                 }
                 if constexpr (PREC >= 2) {
 #pragma unroll
-                    for (int e = 0; e < 4; ++e) { d0[e] = fmaf(d0x[e], 1.0f/2048.0f, d0[e]); d1v[e] = fmaf(d1x[e], 1.0f/2048.0f, d1v[e]); }
+                    for (int e = 0; e < 4; ++e) {
+                        d0[e] = fmaf(d0x[e], 1.0f/2048.0f, d0[e]);
+                        if constexpr (HAS_HI) d1v[e] = fmaf(d1x[e], 1.0f/2048.0f, d1v[e]);
+                    }
                 }
                 store_dg(4 + m, d0, d1v);
             }
@@ -847,6 +886,8 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
     float4* __restrict__ dG_c0_f32, uint4* __restrict__ dG_c0_16) {
     constexpr int PREC = (DG_MODE == 0) ? 3 : ((DG_MODE == 2) ? 2 : 1);
     constexpr int SNc = (SP + C0) * 4;
+    constexpr bool VAR_CM = (!TWO_L && B2P_CM > 0 && B2P_CV == 0);
+    constexpr bool HAS_HI = (SP == 0) || ((SP + C0) > 2);  // false iff SP==2 && C0==0 (skips 50% of C^T MMAs!)
     constexpr int WX_M = TWO_L ? 4 : B2P_CM;
     constexpr int C1V_C = TWO_L ? 4 : ((B2P_CV > 0) ? 1 : 0);
     constexpr bool STAGE_DG = (SP > 0 && DG_MODE > 0);
@@ -860,10 +901,11 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
 
     const int tid = threadIdx.x, wid = tid >> 5, lane = tid & 31;
     const int zt = blk_z[blockIdx.x >> 1];
+    const int cm_n = VAR_CM ? W.Cm : WX_M;
     if constexpr (!TWO_L) {
         if (tid < H) sU1[tid] = W.u1[zt * H + tid];
     }
-    for (int k = tid; k < WX_M * H; k += 128) sWx[k] = W.Wx[k];
+    for (int k = tid; k < cm_n * H; k += 128) sWx[k] = W.Wx[k];
     if constexpr (TWO_L) {
         if (tid < 64) {
             const int q = tid >> 4, sn = tid & 15;
@@ -894,6 +936,14 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
             const uint4 dsq = __ldg(dSend_q + ig8);
             unp_h2(dsq.x, dsm_g8[0], dsm_g8[1]); unp_h2(dsq.y, dsm_g8[2], dsm_g8[3]);
         }
+    } else if constexpr (VAR_CM) {
+#pragma unroll
+        for (int cm = 0; cm < 4; ++cm) {
+            if (cm < cm_n) {
+                dsm_g[cm]  = ok_g  ? __ldg(dXm_in + (size_t)ig  * cm_n + cm) : 0.0f;
+                dsm_g8[cm] = ok_g8 ? __ldg(dXm_in + (size_t)ig8 * cm_n + cm) : 0.0f;
+            }
+        }
     } else {
 #pragma unroll
         for (int cm = 0; cm < B2P_CM; ++cm) {
@@ -918,11 +968,22 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
             dh0 = sc_g  * sU1[h0]; dh1 = sc_g  * sU1[h1];
             dh2 = sc_g8 * sU1[h0]; dh3 = sc_g8 * sU1[h1];
         }
+        if constexpr (VAR_CM) {
 #pragma unroll
-        for (int cm = 0; cm < WX_M; ++cm) {
-            const float wx0 = sWx[cm * H + h0], wx1 = sWx[cm * H + h1];
-            dh0 = fmaf(dsm_g[cm],  wx0, dh0); dh1 = fmaf(dsm_g[cm],  wx1, dh1);
-            dh2 = fmaf(dsm_g8[cm], wx0, dh2); dh3 = fmaf(dsm_g8[cm], wx1, dh3);
+            for (int cm = 0; cm < 4; ++cm) {
+                if (cm < cm_n) {
+                    const float wx0 = sWx[cm * H + h0], wx1 = sWx[cm * H + h1];
+                    dh0 = fmaf(dsm_g[cm],  wx0, dh0); dh1 = fmaf(dsm_g[cm],  wx1, dh1);
+                    dh2 = fmaf(dsm_g8[cm], wx0, dh2); dh3 = fmaf(dsm_g8[cm], wx1, dh3);
+                }
+            }
+        } else {
+#pragma unroll
+            for (int cm = 0; cm < WX_M; ++cm) {
+                const float wx0 = sWx[cm * H + h0], wx1 = sWx[cm * H + h1];
+                dh0 = fmaf(dsm_g[cm],  wx0, dh0); dh1 = fmaf(dsm_g[cm],  wx1, dh1);
+                dh2 = fmaf(dsm_g8[cm], wx0, dh2); dh3 = fmaf(dsm_g8[cm], wx1, dh3);
+            }
         }
         dz[nt][0] = dh0 * sd[0]; dz[nt][1] = dh1 * sd[1];
         dz[nt][2] = dh2 * sd[2]; dz[nt][3] = dh3 * sd[3];
@@ -948,8 +1009,10 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
     auto store_dg = [&](int lm, const float (&d0)[4], const float (&d1v)[4]) {
         so[g * 16 + 2 * t]     = d0[0];  so[g * 16 + 2 * t + 1]     = d0[1];
         so[(g+8) * 16 + 2 * t] = d0[2];  so[(g+8) * 16 + 2 * t + 1] = d0[3];
-        so[g * 16 + 8 + 2 * t]     = d1v[0]; so[g * 16 + 8 + 2 * t + 1]     = d1v[1];
-        so[(g+8) * 16 + 8 + 2 * t] = d1v[2]; so[(g+8) * 16 + 8 + 2 * t + 1] = d1v[3];
+        if constexpr (HAS_HI) {
+            so[g * 16 + 8 + 2 * t]     = d1v[0]; so[g * 16 + 8 + 2 * t + 1]     = d1v[1];
+            so[(g+8) * 16 + 8 + 2 * t] = d1v[2]; so[(g+8) * 16 + 8 + 2 * t + 1] = d1v[3];
+        }
         __syncwarp();
         const int a_w = lane >> 1, h_w = lane & 1, ia = atom_base + a_w;
         const bool ok_a = (ia < Np && orig_of[ia] >= 0);
@@ -996,10 +1059,14 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
         else                   ws_frag<PREC>(df[0], z0,    ah, al);
         float d0[4] = {}, d0x[4] = {}, d1v[4] = {}, d1x[4] = {};
         ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C0T, ((size_t)zt * 2 + 0) * 32 + lane));
-        ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C0T, ((size_t)zt * 2 + 1) * 32 + lane));
+        if constexpr (HAS_HI)
+            ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C0T, ((size_t)zt * 2 + 1) * 32 + lane));
         if constexpr (PREC >= 2) {
 #pragma unroll
-            for (int e = 0; e < 4; ++e) { d0[e] = fmaf(d0x[e], 1.0f/2048.0f, d0[e]); d1v[e] = fmaf(d1x[e], 1.0f/2048.0f, d1v[e]); }
+            for (int e = 0; e < 4; ++e) {
+                d0[e] = fmaf(d0x[e], 1.0f/2048.0f, d0[e]);
+                if constexpr (HAS_HI) d1v[e] = fmaf(d1x[e], 1.0f/2048.0f, d1v[e]);
+            }
         }
         store_dg(0, d0, d1v);
     }
@@ -1122,10 +1189,10 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
             uint32_t ah[4], al[4];
             ws_frag<PREC>(dp0, dq0, ah, al);
             ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 0) * 32 + lane));
-            ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 1) * 32 + lane));
+            if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 1) * 32 + lane));
             ws_frag<PREC>(dp1[m], dq1[m], ah, al);
             ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 2) * 32 + lane));
-            ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 3) * 32 + lane));
+            if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 4 + 3) * 32 + lane));
         } else {
             float pq0[4], dpq0[4];
             rd_pq1(m, 0, pq0);
@@ -1134,11 +1201,14 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
             uint32_t ah[4], al[4];
             ws_frag<PREC>(dpq0, dp1[m], ah, al);
             ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 2 + 0) * 32 + lane));
-            ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 2 + 1) * 32 + lane));
+            if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C1T, ((size_t)zt * 2 + 1) * 32 + lane));
         }
         if constexpr (PREC >= 2) {
 #pragma unroll
-            for (int e = 0; e < 4; ++e) { d0[e] = fmaf(d0x[e], 1.0f/2048.0f, d0[e]); d1v[e] = fmaf(d1x[e], 1.0f/2048.0f, d1v[e]); }
+            for (int e = 0; e < 4; ++e) {
+                d0[e] = fmaf(d0x[e], 1.0f/2048.0f, d0[e]);
+                if constexpr (HAS_HI) d1v[e] = fmaf(d1x[e], 1.0f/2048.0f, d1v[e]);
+            }
         }
         if constexpr (TWO_L) {
             float vg[4] = {}, vg8[4] = {};
@@ -1157,20 +1227,25 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
 #pragma unroll
             for (int q = 0; q < 4; ++q) {
                 const float c0 = sC1V[q * 16 + 2 * t],     c1 = sC1V[q * 16 + 2 * t + 1];
-                const float c8 = sC1V[q * 16 + 8 + 2 * t], c9 = sC1V[q * 16 + 8 + 2 * t + 1];
                 d0[0]  = fmaf(vg[q],  c0, d0[0]);  d0[1]  = fmaf(vg[q],  c1, d0[1]);
                 d0[2]  = fmaf(vg8[q], c0, d0[2]);  d0[3]  = fmaf(vg8[q], c1, d0[3]);
-                d1v[0] = fmaf(vg[q],  c8, d1v[0]); d1v[1] = fmaf(vg[q],  c9, d1v[1]);
-                d1v[2] = fmaf(vg8[q], c8, d1v[2]); d1v[3] = fmaf(vg8[q], c9, d1v[3]);
+                if constexpr (HAS_HI) {
+                    const float c8 = sC1V[q * 16 + 8 + 2 * t], c9 = sC1V[q * 16 + 8 + 2 * t + 1];
+                    d1v[0] = fmaf(vg[q],  c8, d1v[0]); d1v[1] = fmaf(vg[q],  c9, d1v[1]);
+                    d1v[2] = fmaf(vg8[q], c8, d1v[2]); d1v[3] = fmaf(vg8[q], c9, d1v[3]);
+                }
             }
         } else if constexpr (B2P_CV > 0) {
             const float dv_g  = (m == 0) ? dvs_g.x  : ((m == 1) ? dvs_g.y  : dvs_g.z);
             const float dv_g8 = (m == 0) ? dvs_g8.x : ((m == 1) ? dvs_g8.y : dvs_g8.z);
-            const float c0 = sC1V[2 * t], c1 = sC1V[2 * t + 1], c8 = sC1V[8 + 2 * t], c9 = sC1V[8 + 2 * t + 1];
+            const float c0 = sC1V[2 * t], c1 = sC1V[2 * t + 1];
             d0[0]  = fmaf(dv_g,  c0, d0[0]);  d0[1]  = fmaf(dv_g,  c1, d0[1]);
             d0[2]  = fmaf(dv_g8, c0, d0[2]);  d0[3]  = fmaf(dv_g8, c1, d0[3]);
-            d1v[0] = fmaf(dv_g,  c8, d1v[0]); d1v[1] = fmaf(dv_g,  c9, d1v[1]);
-            d1v[2] = fmaf(dv_g8, c8, d1v[2]); d1v[3] = fmaf(dv_g8, c9, d1v[3]);
+            if constexpr (HAS_HI) {
+                const float c8 = sC1V[8 + 2 * t], c9 = sC1V[8 + 2 * t + 1];
+                d1v[0] = fmaf(dv_g,  c8, d1v[0]); d1v[1] = fmaf(dv_g,  c9, d1v[1]);
+                d1v[2] = fmaf(dv_g8, c8, d1v[2]); d1v[3] = fmaf(dv_g8, c9, d1v[3]);
+            }
         }
         store_dg(1 + m, d0, d1v);
     }
@@ -1206,7 +1281,7 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
             uint32_t ah[4], al[4];
             ws_frag<PREC>(dp0, dq0, ah, al);
             ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 0) * 32 + lane));
-            ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 1) * 32 + lane));
+            if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 1) * 32 + lane));
             if constexpr (STAGE_DR2) {
                 const float dr_m[4] = { sDr2[wid][m][0][lane], sDr2[wid][m][1][lane], sDr2[wid][m][2][lane], sDr2[wid][m][3][lane] };
                 ws_frag<PREC>(dr_m, da2[m], ah, al);
@@ -1214,7 +1289,7 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
                 ws_frag<PREC>(dr2[m], da2[m], ah, al);
             }
             ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 2) * 32 + lane));
-            ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 3) * 32 + lane));
+            if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 4 + 3) * 32 + lane));
         } else {
             float pq0[4], dpq0[4];
             rd_pq2(m, 0, pq0);
@@ -1223,11 +1298,14 @@ __global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
             uint32_t ah[4], al[4];
             ws_frag<PREC>(dpq0, dr2[m], ah, al);
             ws_mma_w<PREC>(d0,  d0x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 2 + 0) * 32 + lane));
-            ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 2 + 1) * 32 + lane));
+            if constexpr (HAS_HI) ws_mma_w<PREC>(d1v, d1x, ah, al, ws_ldw<PREC>(W.tc_C2T, ((size_t)zt * 2 + 1) * 32 + lane));
         }
         if constexpr (PREC >= 2) {
 #pragma unroll
-            for (int e = 0; e < 4; ++e) { d0[e] = fmaf(d0x[e], 1.0f/2048.0f, d0[e]); d1v[e] = fmaf(d1x[e], 1.0f/2048.0f, d1v[e]); }
+            for (int e = 0; e < 4; ++e) {
+                d0[e] = fmaf(d0x[e], 1.0f/2048.0f, d0[e]);
+                if constexpr (HAS_HI) d1v[e] = fmaf(d1x[e], 1.0f/2048.0f, d1v[e]);
+            }
         }
         store_dg(4 + m, d0, d1v);
     }

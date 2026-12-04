@@ -872,3 +872,45 @@ large slack on SrTiO3 (5-8 meV/A available vs bar 15) but the cost axis is 2-5x 
   - **`s12b06_w`** (`1L B2-P NO-L0 rc1=4.2 + FUSE_TAIL`): **`valid_F = 33.26 / test_F = 33.33 meV/A`** (`2.75 meV/A` FP32 parity) — breaks the `34.0` Water bar with ZERO L0 (expected `~2.17 ns` B200 / **`~4.65 ns` A100**, first sub-5.0 ns A100 Water model under `34.0`!!).
   - **`s12b09_r2`** (`2L L=2 4.0/3.8 l0=6 H2=16`): **`valid_F = 7.44 / test_F = 5.21 meV/A`** (`test_E = 0.015 meV/atom`, `1.33 meV/A` FP32 parity) — beats `2L40 (koa)` (`7.53`) in accuracy while running `~1.44x` faster (`syn_s12b09` `2.877 / 6.576 ns`)!
   - Verified V12c Pareto figure: [pareto_3dec_j.png](file:///d:/Margraf/LoupMD-fasttiers/plans/figs/pareto_3dec_j.png).
+
+
+## 13. `LOUPT_WS` V13 + V14b (`VAR_CM` + `PACK8/!HAS_HI` + `8 blk/SM HFMA2`) & Modal `round ws13`/`ws14` (4 Dec 2026)
+
+- **Engine V13 (`6f75c9d`) + V14b ([loupt_ws_tc.cuh](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/loupt_ws_tc.cuh), [loupt_ws.cuh](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/loupt_ws.cuh), [loupt.cu](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/loupt.cu))**:
+  - **V13**: Restored `k0` `sm_80` `8 blk/SM REG:31` (`-0.15..-0.30 ns` A100), arch-split `k0b` (`PAIR_ZT` branchless on `sm_80`, fused `uint4` skip on `sm_100`), defaulted `tc_diet=1` for `L=2 C=8 B2-P`, vectorized `k_ws_a3_bwd` (`float2` FFMA2 on `sm_100`, `7 blk/SM` -> L=1 B200 wins `-0.020..-0.050 ns`), native `q2d0`/`q4d0` `k_ws_b2p_lpa8_f16`, and `0.0625f` headroom scaling in `k_ws_l1_bwd_l2<HFMA2>` (enabling Water `HFMA2=1`!).
+  - **V14-1 (`VAR_CM`)**: Unified `B2P_CM in {1,2,4}, B2P_CV==0` into a single `4,0` template with unrolled `cm < cm_n` guard, removing 312 TC/L2D instantiations (cut compile time `381 s -> 140-155 s` / binary `33 MB -> 23 MB` and recovered `ws13`'s `l1dg` I-cache regression completely: `s10n19_r2` `2.707 -> 2.675 ns`, `s12b09_r2` `2.904 -> 2.878 ns`!).
+  - **V14-2 (`PACK8 + !HAS_HI`)**: For `SP==2 && C0==0` (`NO-L0` Water), packed `LM_STR=128` (`sG` `27.9 -> 18.7 KB`), skipped dead `ah[2..3]/al[2..3]` loads, and skipped 100% of dead second-N-tile `d1v`/`d1x` MMAs (`C0T/C1T/C2T` halved!). On `sm_100`, `s12b06_w` `l1f` dropped `0.700 -> 0.519 ns` (`1.35x` faster!) and `k_ws_l1_dG_tc_l2` dropped to `REG=128 STK=0`.
+  - **V14-3/4**: `ws_a3_bwd_edge_fp16<COMPACT>` on `sm_80`; `8 blk/SM` (`REG=64 STK=0`) on `sm_100` `k_ws_l1_bwd_l2<C0=0,HFMA2=1>`; arch-calibrated `use_hfma2 = (C0 == 0 && cc_maj >= 8) || (o.warp == 0.0 && cc_maj >= 10)` (verified by `ws14` A/B: `HFMA2=1` wins `-0.069 B200 / -0.119 A100` on `s12b06w` and `-0.026 B200` on `s12b10_r2`, while `HFMA2=0` wins `-0.085 A100` on `C0>0` `s12b10_r2`).
+  - Verified on `sm_120`/`sm_100`/`sm_80`: all 17 FP32/DG=2 parity checks passed (`frel 2.6e-4..5.2e-4` at `DG=0`), and 9/9 `compute-sanitizer` (`memcheck` 0 errors, `racecheck` 0 hazards).
+
+- **Modal `round ws14` verified timings** (320K SrTiO3 & 331,776 Water; 2 opposite-order passes; **B200 `fourth` `\$1.03` metered, `<= 0.27%` drift**; **A100-80GB-PCIe (300 W) `sixth` `\$0.31` metered, `<= 0.82%` drift**):
+
+  | model | architecture | valid / test F (meV/A) | B200 (ns) | A100-80GB-PCIe (ns) | dev (meV/A) |
+  | --- | --- | ---: | ---: | ---: | ---: |
+  | `s8n01_r2` | SrTiO3 `2L L=1 nol0 3.6/3.2 H2=8` E1 | **35.71 / 28.08** | **0.926** (`0.923` ws12) | 1.901 (`1.805` SXM4) | 1.23 |
+  | `s10n05_r2` | SrTiO3 `2L L=1 nol0 3.6/3.2 H2=16` E1 | **35.32 / 27.67** | **0.943** | 1.950 (`1.856` SXM4) | 1.23 |
+  | `s10n06_r2` | SrTiO3 `2L L=1 nol0 3.6/3.4 H2=16` E1 | **32.11 / 24.48** | **1.019** | 2.134 (`2.029` SXM4) | 1.39 |
+  | `s12b14_r2` | SrTiO3 `2L L=1 nol0 3.8/3.4 H2=16` E1 (**NEW!**) | **30.30 / 24.01** | **1.048** | **2.182** | 1.04 |
+  | `s13n08_r2` | SrTiO3 `2L L=1 nol0 3.6/3.4 + t42 H2=16` E1 (**NEW!**) | **29.93 / 23.41** | **1.188** | **2.499** | 1.63 |
+  | `s8n02_r2` | SrTiO3 `2L L=1 r0=4.5` E1 | **20.80 / 15.97** | **1.378** | 3.062 (`3.037` SXM4) | 1.35 |
+  | `s10n08_r2` | SrTiO3 `2L L=1 diet+dir r0=4.5 H2=16` E1 (**`<20` champ!**) | **18.86 / 14.42** | **1.519** | **3.333** | 1.65 |
+  | `s12b13_r2` | SrTiO3 `2L L=2 3.3/3.2 r0=4.5 H2=8` TC E1 (**NEW!**) | **10.67 / 7.63** | **2.183** | 5.090 | 1.48 |
+  | `s10n10_r2` | SrTiO3 `2L L=2 3.3/3.2 r0=4.5 H2=16` TC E1 | **10.53 / 7.40** | **2.210** (`2.201` ws12) | 5.158 (`4.922` SXM4) | 1.37 |
+  | `s12b10_r2` | SrTiO3 `2L L=2 3.5/3.3 r0=4.0 H2=16` TC E1 (**NEW `<10`!**) | **9.76 / 6.88** | **2.243** | **5.155** (`h0`) | 1.56 / 1.00 |
+  | `s12b11_r2` | SrTiO3 `2L L=2 3.6/3.4 r0=4.0 H2=16` TC E1 (**NEW!**) | **9.21 / 6.53** | **2.288** | **5.347** | 1.36 |
+  | `s12b12_r2` | SrTiO3 `2L L=2 3.8/3.6 r0=4.5 H2=16` TC E1 (**NEW!**) | **8.16 / 5.72** | **2.460** | **5.739** | 1.40 |
+  | `s10n19_r2` | SrTiO3 `2L L=2 3.8/3.6 r0=5.5 H2=16` TC E1 | **7.65 / 5.37** | **2.675** | 6.275 (`6.106` SXM4) | 1.43 |
+  | `s12b09_r2` | SrTiO3 `2L L=2 4.0/3.8 r0=5.5 H2=16` TC E1 (**ALL-TIME RECORD!**) | **7.44 / 5.21** | **2.878** | 6.741 (`6.661` 40GB) | 1.34 |
+  | `s11n23_w` | Water `1L NO-L0 rc4.0 B2-P q2d1 + FUSE_TAIL` | 34.38 / 34.51 | **1.893** | **4.051** | 7.03 |
+  | `s12b06_w` | Water `1L NO-L0 rc4.2 B2-P q2d1 + FUSE_TAIL` (**BREAKS 2.0 ns!**) | **33.26 / 33.33** | **1.998** | **4.287** | 3.68 |
+  | `s11n21_w` | Water `1L rc3.2 NO-dir B2-P q2d1 l0=6 nb2=8` | **31.90 / 31.88** | **2.577** | 5.934 (`5.927` 40GB) | 4.26 |
+  | `s11n20_w` | Water `1L rc3.3 NO-dir B2-P q2d1 l0=6 nb2=8` | **31.30 / 31.30** | **2.668** (`2.623` ws12) | 6.150 (`5.995` 40GB) | 3.77 |
+  | `s12b16_w` | Water `1L rc3.6 NO-dir DIET TC` | 33.39 / 33.45 | **2.797** | 6.437 (`6.421` 40GB) | 3.61 |
+  | `syn_nl44` | Water `1L NO-L0 rc4.4` probe (`s13n13_w` training) | training | **2.107** | **4.525** | 3.25 |
+  | `syn_r033` | Water `1L NO-dir rc3.3 r0=3.3` probe (`s14n02_w` training) | training | **2.311** | **5.185** | 2.96 |
+
+- **Key takeaways**:
+  1. **Water `< 34.0 meV/A` breaks `2.000 ns` on B200**: `s12b06_w` (`33.26 / 33.33`) hits **`1.998 ns` B200 / `4.287 ns` A100-80GB-PCIe** (`-0.196 ns` B200 / `-0.440 ns` A100 vs `ws13`!), and `syn_nl44` (`2.107 / 4.525 ns`) + `syn_r033` (`2.311 / 5.185 ns`) show massive further headroom on Water.
+  2. **SrTiO3 Pareto crushed across 7.4–35.7 meV/A**: `s12b09_r2` (`7.44 / 5.21 @ 2.878 ns`), `s12b12_r2` (`8.16 / 5.72 @ 2.460 ns`, `-0.125 ns` faster than `s10n11`!), `s12b11_r2` (`9.21 / 6.53 @ 2.288 ns`), `s12b10_r2` (`9.76 / 6.88 @ 2.243 ns`, matching `s10n10`'s `5.155 vs 5.158 ns` on A100-PCIe!), `s10n08_r2` (`18.86 @ 1.519 / 3.333 ns`), `s13n08_r2` (`29.93 @ 1.188 ns`), `s12b14_r2` (`30.30 @ 1.048 ns`).
+  3. **Strategic pivot to new architectures**: Pure kernel optimization on fixed architectures is now in the ~1-3% diminishing-returns zone; moving next to untested architectures from [loup-t-ideas-to-try.md](file:///d:/Margraf/LoupMD-fasttiers/plans/loup-t-ideas-to-try.md) (**Schur-Polar induced-field Layer 2**, **Quadrupole + Nonlinear Layer 0**, and `tl`/`Cv=1` minimal Layer 2).
+  4. Verified V14b Pareto figure: [pareto_3dec_l.png](file:///d:/Margraf/LoupMD-fasttiers/plans/figs/pareto_3dec_l.png).
