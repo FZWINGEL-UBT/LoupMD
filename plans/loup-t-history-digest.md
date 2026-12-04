@@ -693,5 +693,46 @@ large slack on SrTiO3 (5-8 meV/A available vs bar 15) but the cost axis is 2-5x 
 - **Key architectural takeaways**:
   1. `Sp=S, C0=1 + --l0-dir 1` replaces `Sp=0, C0=4 + --l0-dir 1` at near-zero extra runtime (`+0.02-0.04 ns` B200 over `C0=1` without `dir`!) while delivering `-0.9` to `-1.1 meV/A` accuracy gain (`s9n11` 9.79/6.96 beats `s8n07` 9.86/7.21 at `1.55x` faster A100; `s9n12` 10.29/7.40 hits `2.875 ns` B200 / `6.595 ns` A100).
   2. `2L L=2` full-width `C=16, H=32` on Tensor Cores (`TWO_L`) beats `1L + B2-P` on both B200 and A100 (`s9n12` `2.875 / 6.595` vs `s9n11` `3.213 / 7.408`), and on Water `s8n26_w` (`31.80 @ 4.25 B200 / 9.38 A100`) and `s9n07_w` (`32.48 @ 4.43 B200 / 9.15 A100`) cut Water `<34 meV/A` latency by `1.3-1.56x` vs `ws5b`.
-  3. In-flight workstation & local screens (`s9n13_w`, `s9n14_w`, `s9n16..25`) are testing `2L L=2 C=16 Sp=3 C0=1+dir` at `3.6/3.4` (`s9n21`) and `3.8/3.6` (`s9n22`) to beat `2L36 (kob)` (`9.07 @ 3.45 B200 / 7.20 A100`) and `2L40 (koa)` (`7.53 @ 4.15 B200 / 8.65 A100`), plus `Sp=2 C0=1+dir` on Water (`s9n13_w` tracking `~30 meV/A` at `~4.3 ns` B200 / `~9.6 ns` A100).
-  4. Verified Pareto figure: [pareto_3dec_f.png](file:///d:/Margraf/LoupMD-fasttiers/plans/figs/pareto_3dec_f.png).
+  3. Verified V8 Pareto figure: [pareto_3dec_f.png](file:///d:/Margraf/LoupMD-fasttiers/plans/figs/pareto_3dec_f.png).
+
+## 9. `LOUPT_WS` V9b (`k0b` occ + `sGi l1_bwd_l2` + `b2p PACK16/!SW/NI128`) & `s9n13..25` Frontier Breakthrough (4 Dec 2026)
+
+- **Engine V9b ([loupt_ws.cuh](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/loupt_ws.cuh), [loupt_ws_tc.cuh](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/loupt_ws_tc.cuh), [loupt.cu](file:///d:/Margraf/LoupMD-fasttiers/src/train/loupt/loupt.cu))**:
+  - **V9-1 (`k_ws_k0b_lpa8_f16`)**: Tightened `C0=1` launch bounds (`3 -> 5/6` blocks/SM), cutting `sm_80` `FUSE_TAIL=1` register usage from `REG:76 -> 39–46, STACK:0` (`+67–100%` occupancy on A100 -> `1.47–1.56x` faster `k0b`, `-0.30 to -0.57 ns` on every `C0=1` model on A100!).
+  - **V9-2 (`k_ws_l1_bwd_l2`)**: Replaced 144 regs of unpacked FP32 `gi/gj` arrays (`REG:168–176, STACK:8`) with packed `uint4` streaming + zero-bank-conflict `sGi_c0[18][128]` / `sGi_sp[18][128]` (`18 KB` smem, zero `__syncthreads()`), keeping exact FP32 dot products (`REG:70–96, STACK:0`, `5–6` blocks/SM = `2.5x` V8 occupancy -> `1.43–1.54x` faster `l1b` on B200!).
+  - **V9-3 (`k_ws_b2p_lpa8`)**: Single-`uint4` FP16 sender gather (`d_b2p16`, halving random neighbor fetches from 4 to 2), zero-load `!HAS_SW` path (skipping `sw_in`, `bez_in`, `Fzs` when ZBL inactive), and `NI=128` (`10.8 KB` vs `22.1 KB` smem) -> `1.19–1.26x` faster `b2p` with `< 0.02 meV/A` parity delta (`0.641` SrTiO3, `2.935` Water).
+  - **V9-4 (`k_ws_a3_fwd`)**: Added `H2 in {8, 16}` template support for free-workstation `s10n` `--H2 16` models.
+  - Verified on `sm_120`/`sm_100`/`sm_80`: `STACK:0` on all `k0b_f16<C0=1>`, `l1_bwd_l2<DG>0>`, `b2p_lpa8`; 15/15 parity checks passed; 14/14 `compute-sanitizer` (`7/7 memcheck 0 errors, 7/7 racecheck 0 hazards`).
+
+- **Modal `round ws9` (4 Dec 2026; 320,000-atom SrTiO3 & 331,776-atom Water, 2 opposite-order passes, `<= 0.32%` drift; `ws9_b200_20261204-042103`, `ws9_a100_20261204-042116`)**:
+
+  | Model | System & Shape | valid F / test F (meV/A) | B200 (ns) | A100 (ns) | Parity dev (meV/A) |
+  | --- | --- | ---: | ---: | ---: | ---: |
+  | `s8n01_r2` | SrTiO3 `2L L=1 nol0 3.6/3.2` E1 (`ws8` lb=8) | **35.71 / 27.20** | **0.905** | **1.997** | 0.97 |
+  | `s8n02_r2` | SrTiO3 `2L L=1 r0=4.5` E1 | **20.80 / 15.97** | **1.428** | **3.195** | 1.23 |
+  | `s8n19_r2` | SrTiO3 `2L L=1 Sp=3 C0=1+dir` E1 | **18.17 / 13.57** | **1.805** | **4.054** | 1.07 |
+  | `s8n04_r2` | SrTiO3 `2L L=1 C=16 H=32` E1 | **16.81 / 12.38** | **1.918** | **4.374** | 1.36 |
+  | `s8n13_r2` | SrTiO3 `2L L=2 diet r0=4.5` E1 (**NEW `< 5 ns` A100!**) | **13.65 / 10.10** | **2.202** | **4.787** | 0.99 |
+  | `s9n18_r2` | SrTiO3 `2L L=2 diet+dir r0=4.5` E1 | 13.05 / 9.54 | 2.357 | 5.059 | 0.99 |
+  | `s9n02_r2` | SrTiO3 `2L L=2 C=16 r0=4.5` TC E1 | **11.89 / 8.65** | **2.409** | **5.288** | 1.04 |
+  | `s9n19_r2` | SrTiO3 `2L L=2 C=16+dir r0=4.5` TC E1 | **10.97 / 7.80** | **2.545** | **5.525** | 0.75 |
+  | `s9n23_r2` | SrTiO3 `2L L=2 C=16+dir 3.6/3.4 r0=4.5` TC E1 | **8.99 / 6.31** | **2.741** | **5.946** | 0.71 |
+  | `s9n21_r2` | SrTiO3 `2L L=2 C=16+dir 3.6/3.4 r0=5.5` TC E1 | **8.57 / 6.07** | **2.981** | **6.504** | 0.76 |
+  | `s9n22_r2` | SrTiO3 `2L L=2 C=16+dir 3.8/3.6 r0=5.5` TC E1 | **8.17 / 5.74** | **3.099** | **6.746** | 0.67 |
+  | `s9n11_r2` | SrTiO3 `1L L=2 C=16+dir rc3.6 B2-P q2d1` TC E1 | 9.79 / 6.96 | 2.962 | 6.552 | 0.64 |
+  | `s9n16_r2` | SrTiO3 `1L L=2 C=16+dir rc3.8 B2-P q2d1` TC E1 | 9.35 / 6.72 | 3.052 | 6.757 | 0.76 |
+  | `s7n16_w` | Water `2L L=2 diet 3.6/3.4` | 36.79 / 36.97 | 3.180 | 6.827 | 2.33 |
+  | `s9n10_w` | Water `1L L=2 C=16 Sp=2 C0=1 rc3.6 B2-P q2d1` TC | **32.58 / 32.65** | **3.469** | **7.718** | 3.60 |
+  | `s9n25_w` | Water `1L L=2 C=16 Sp=2 C0=1+dir rc3.6 B2-P q2d1` TC | **31.18 / 31.31** | **3.709** | **8.177** | 3.85 |
+  | `s8n26_w` | Water `1L L=2 C=16 Sp=2 C0=1 rc3.8 B2-P q2d1` TC | 31.80 / 31.92 | 3.720 | 8.276 | 2.96 |
+  | `s9n13_w` | Water `1L L=2 C=16 Sp=2 C0=1+dir rc3.8 B2-P q2d1` TC | **30.73 / 30.71** | **3.970** | **8.738** | 2.69 |
+  | `s9n07_w` | Water `2L L=2 C=16 3.8/3.6` TC | 32.48 / 32.62 | 4.038 | 8.486 | 3.60 |
+  | `s9n14_w` | Water `2L L=2 C=16+dir 3.8/3.6` TC | 31.70 / 31.74 | 4.309 | 8.952 | 2.82 |
+  | `s9n24_w` | Water `2L L=2 C=16+dir 4.0/3.8` TC | **30.37 / 30.58** | **4.678** | **9.662** | 2.71 |
+
+- **Key takeaways**:
+  1. `s8n13_r2` (`13.65 / 10.10`) broke the `<= 5.0 ns` A100 barrier at **`4.787 ns` A100 / `2.202 ns` B200** (`-0.285 ns` A100, `-0.221 ns` B200 vs V8).
+  2. `2L L=2 C=16 Sp=3 C0=1+dir` (`s9n23` `8.99 @ 2.74/5.95`, `s9n21` `8.57 @ 2.98/6.50`, `s9n22` `8.17 @ 3.10/6.75`) completely dominates `2L36 (kob)` (`9.07 @ 3.45/7.20`), `kt6` (`8.23 @ 3.71/7.75`), `s8n08_r2` (`8.70 @ 4.48/11.78`), and `s8n24_r2` (`8.44 @ 4.85/12.31`) on BOTH B200 and A100.
+  3. On Water, `1L Sp=2 C0=1(+dir) B2-P q2d1` at `rc1=3.6` (`s9n10_w` `32.58 @ 3.47/7.72`, `s9n25_w` `31.18 @ 3.71/8.18`, `close_F 77.05`) and `rc1=3.8` (`s9n13_w` `30.73 @ 3.97/8.74`) slashed `<34 meV/A` latency to `< 3.5 ns` B200 / `< 7.8 ns` A100 (`1.6–1.8x` faster than V8/ws5b `C0=4`).
+  4. Early free-workstation `s10n` screens confirm zero-engine-cost spline upgrades (`--l0 6 --nb2 8 --tail-k 12`: `s10n01` `9.50/6.79` vs `s9n11` `9.79/6.96`, `-0.29 meV/A` for `0.000 ns`) and near-free `--H2 16` (`s10n03` `9.80/6.90` vs `s9n12` `10.29/7.40`, `-0.50 meV/A`).
+  5. Verified V9b Pareto figure: [pareto_3dec_g.png](file:///d:/Margraf/LoupMD-fasttiers/plans/figs/pareto_3dec_g.png).

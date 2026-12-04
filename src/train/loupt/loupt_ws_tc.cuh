@@ -19,7 +19,7 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
     float* __restrict__ Eml, float* __restrict__ Eg_zero, float* __restrict__ Eg_out,
     uint4* __restrict__ Hh16, uint4* __restrict__ send_q, uint32_t* __restrict__ send_vz, uint4* __restrict__ Vr16,
     uint2* __restrict__ Sd_tc, uint2* __restrict__ PQ1_tc, uint2* __restrict__ PQ2_tc,
-    float* __restrict__ xm_out, float4* __restrict__ vs_out,
+    float* __restrict__ xm_out, float4* __restrict__ vs_out, uint4* __restrict__ b2p16_out,
     float4* __restrict__ dG_sp_f32, uint4* __restrict__ dG_sp_16,
     float4* __restrict__ dG_c0_f32, uint4* __restrict__ dG_c0_16) {
     constexpr int PREC = (DG_MODE == 0) ? 3 : ((DG_MODE == 2) ? 2 : 1);
@@ -231,8 +231,13 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
             }
         } else if constexpr (B2P_CV > 0) {
             if (t == 0) {
-                if (ok_g)  vs_out[ig]  = make_float4(vs_m[0][0], vs_m[1][0], vs_m[2][0], 0.0f);
-                if (ok_g8) vs_out[ig8] = make_float4(vs_m[0][1], vs_m[1][1], vs_m[2][1], 0.0f);
+                if (b2p16_out) {
+                    if (ok_g)  reinterpret_cast<uint2*>(b2p16_out + ig )[0] = make_uint2(pk_h2(vs_m[0][0], vs_m[1][0]), pk_h2(vs_m[2][0], 0.0f));
+                    if (ok_g8) reinterpret_cast<uint2*>(b2p16_out + ig8)[0] = make_uint2(pk_h2(vs_m[0][1], vs_m[1][1]), pk_h2(vs_m[2][1], 0.0f));
+                } else {
+                    if (ok_g)  vs_out[ig]  = make_float4(vs_m[0][0], vs_m[1][0], vs_m[2][0], 0.0f);
+                    if (ok_g8) vs_out[ig8] = make_float4(vs_m[0][1], vs_m[1][1], vs_m[2][1], 0.0f);
+                }
             }
         }
 
@@ -411,6 +416,9 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                         send_q[ig] = make_uint4(pk_h2(xm_g[0] + sBx[0], xm_g[1] + sBx[1]),
                                                 pk_h2(xm_g[2] + sBx[2], xm_g[3] + sBx[3]), vs_g[0], vs_g[1]);
                         send_vz[ig] = vs_g[2];
+                    } else if constexpr (B2P_CM == 2 && B2P_CV == 1) {
+                        if (b2p16_out) reinterpret_cast<uint2*>(b2p16_out + ig)[1] = make_uint2(pk_h2(xm_g[0] + sBx[0], xm_g[1] + sBx[1]), 0u);
+                        else { xm_out[(size_t)ig * 2 + 0] = xm_g[0] + sBx[0]; xm_out[(size_t)ig * 2 + 1] = xm_g[1] + sBx[1]; }
                     } else {
 #pragma unroll
                         for (int cm = 0; cm < B2P_CM; ++cm) xm_out[(size_t)ig * B2P_CM + cm] = xm_g[cm] + sBx[cm];
@@ -422,6 +430,9 @@ __global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
                         send_q[ig8] = make_uint4(pk_h2(xm_g8[0] + sBx[0], xm_g8[1] + sBx[1]),
                                                  pk_h2(xm_g8[2] + sBx[2], xm_g8[3] + sBx[3]), vs_g8[0], vs_g8[1]);
                         send_vz[ig8] = vs_g8[2];
+                    } else if constexpr (B2P_CM == 2 && B2P_CV == 1) {
+                        if (b2p16_out) reinterpret_cast<uint2*>(b2p16_out + ig8)[1] = make_uint2(pk_h2(xm_g8[0] + sBx[0], xm_g8[1] + sBx[1]), 0u);
+                        else { xm_out[(size_t)ig8 * 2 + 0] = xm_g8[0] + sBx[0]; xm_out[(size_t)ig8 * 2 + 1] = xm_g8[1] + sBx[1]; }
                     } else {
 #pragma unroll
                         for (int cm = 0; cm < B2P_CM; ++cm) xm_out[(size_t)ig8 * B2P_CM + cm] = xm_g8[cm] + sBx[cm];
