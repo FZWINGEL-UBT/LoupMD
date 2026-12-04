@@ -3907,14 +3907,15 @@ static int run_bench(const Opts& o) {
         const bool sep_tail = tail_on && !tail_same_r0;
         const bool sep_b2p = b2p && !b2p_same_r0;
         const bool use_morton = std::getenv("LOUPT_WS_MORTON") ? (std::atoi(std::getenv("LOUPT_WS_MORTON")) != 0) : false;
+        const int deg_bucket = std::getenv("LOUPT_WS_DSORT") ? std::atoi(std::getenv("LOUPT_WS_DSORT")) : 0;
         ws::build_ws_lists(N, S, hz, big[0].pos, hrow, hsnd, hvec, o.r0, m.o.rc1, b2p ? b2p_rc : m.o.rc2, o.tail_rc,
                            Sp > 0, false, C0 > 0, two_l, sep_b2p,
-                           sep_tail ? &Ltb.row : nullptr, sep_tail ? &Ltb.snd : nullptr, sep_tail ? &Ltb.vec : nullptr, wl, use_morton);
+                           sep_tail ? &Ltb.row : nullptr, sep_tail ? &Ltb.snd : nullptr, sep_tail ? &Ltb.vec : nullptr, wl, use_morton, deg_bucket);
         if (!wl.ok) die("LOUPT_WS: >32 periodic shifts or Np >= 2^27");
         const int Np = wl.Np;
         const double e2_disp = b2p_same_r0 ? wl.e0_pa : wl.e2_pa;
-        std::printf("ws5: N=%d Np=%d (pad %.2f%%) | shifts=%d (err %.2e A) E4=%d M=%d | L=%d Sp=%d C0=%d%s C=%d K2=%d K3=%d H=%d %s | e1=%.2f(pad %.3fx) e2=%.2f(pad %.3fx) e0=%.2f(CSR)\n",
-                    N, Np, 100.0 * (Np - N) / N, wl.nsh, wl.worst_err, ws::kWsE4 ? 1 : 0, use_morton ? 1 : 0,
+        std::printf("ws5: N=%d Np=%d (pad %.2f%%) | shifts=%d (err %.2e A) E4=%d M=%d DS=%d | L=%d Sp=%d C0=%d%s C=%d K2=%d K3=%d H=%d %s | e1=%.2f(pad %.3fx) e2=%.2f(pad %.3fx) e0=%.2f(CSR)\n",
+                    N, Np, 100.0 * (Np - N) / N, wl.nsh, wl.worst_err, ws::kWsE4 ? 1 : 0, (use_morton || deg_bucket > 0) ? 1 : 0, deg_bucket,
                     o.L, Sp, C0, l0dir ? "+dir" : "", C, K2, K3, H,
                     two_l ? "B2-V" : (b2p ? "B2-P" : "1L"), wl.e1_pa, wl.pad1, e2_disp, wl.pad2, wl.e0_pa);
 
@@ -4102,6 +4103,8 @@ static int run_bench(const Opts& o) {
         const bool b2p_f16 = b2p && (use_b2p16 != 0);
         const bool b2p_fuse_tail = b2p_f16 && tail_same_b2p;
         const bool do_sep_tail = sep_tail && !b2p_fuse_tail;
+        const int use_a3h2 = std::getenv("LOUPT_WS_A3H2") ? std::atoi(std::getenv("LOUPT_WS_A3H2")) : (dm_fp16 ? 1 : 0);
+        const bool a3_h2 = two_l && (dm_fp16 != 0) && (use_a3h2 != 0);
         const bool do_fuse_dg = (fuse_dg != 0) && two_l && (o.L == 1) && (dm_fp16 == 1) && (C == 8 || std::getenv("LOUPT_WS_FUSE_DG") != nullptr);
         const bool fuse_eg = (m.Ez == 0) && (!tail_on || tail_same_r0 || sep_tail) && (two_l || b2p || C0 > 0 || sep_tail);
         const int b32 = Np / 32, b64 = Np / 64, b128 = Np / 128;
@@ -4232,17 +4235,20 @@ static int run_bench(const Opts& o) {
             // 2. A3 fwd (B2-V) OR single-pass B2-P (zero-atomic LPA=8!)
             if (two_l) {
                 float* eg_a3 = fuse_eg ? d_Eg.p : nullptr;
-                auto go_a3f = [&](auto r2_c, auto h2_c) {
+                auto go_a3f = [&](auto r2_c, auto h2_c, auto a3h_c) {
                     constexpr bool R2 = decltype(r2_c)::value;
                     constexpr int H2T = decltype(h2_c)::value;
-                    if (H == 32 && dm_fp16)       ws::k_ws_a3_fwd<32, H2T, 1, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_Hh.p, d_sws.p, d_ezs.p, m.e0z.p, W, d_Eml.p, eg_a3, d_dM_ab.p, d_dM_z.p, d_dM32.p, d_dHh.p, d_dVr.p);
-                    else if (H == 32 && !dm_fp16) ws::k_ws_a3_fwd<32, H2T, 0, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_Hh.p, d_sws.p, d_ezs.p, m.e0z.p, W, d_Eml.p, eg_a3, d_dM_ab.p, d_dM_z.p, d_dM32.p, d_dHh.p, d_dVr.p);
-                    else if (H == 16 && dm_fp16)  ws::k_ws_a3_fwd<16, H2T, 1, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_Hh.p, d_sws.p, d_ezs.p, m.e0z.p, W, d_Eml.p, eg_a3, d_dM_ab.p, d_dM_z.p, d_dM32.p, d_dHh.p, d_dVr.p);
-                    else                          ws::k_ws_a3_fwd<16, H2T, 0, R2><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_Hh.p, d_sws.p, d_ezs.p, m.e0z.p, W, d_Eml.p, eg_a3, d_dM_ab.p, d_dM_z.p, d_dM32.p, d_dHh.p, d_dVr.p);
+                    constexpr bool A3H = decltype(a3h_c)::value;
+                    if (H == 32 && dm_fp16)       ws::k_ws_a3_fwd<32, H2T, 1, R2, A3H><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_Hh.p, d_sws.p, d_ezs.p, m.e0z.p, W, d_Eml.p, eg_a3, d_dM_ab.p, d_dM_z.p, d_dM32.p, d_dHh.p, d_dVr.p);
+                    else if (H == 32 && !dm_fp16) ws::k_ws_a3_fwd<32, H2T, 0, R2, false><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_Hh.p, d_sws.p, d_ezs.p, m.e0z.p, W, d_Eml.p, eg_a3, d_dM_ab.p, d_dM_z.p, d_dM32.p, d_dHh.p, d_dVr.p);
+                    else if (H == 16 && dm_fp16)  ws::k_ws_a3_fwd<16, H2T, 1, R2, A3H><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_Hh.p, d_sws.p, d_ezs.p, m.e0z.p, W, d_Eml.p, eg_a3, d_dM_ab.p, d_dM_z.p, d_dM32.p, d_dHh.p, d_dVr.p);
+                    else                          ws::k_ws_a3_fwd<16, H2T, 0, R2, false><<<b128, 128, 0, m.st>>>(Np, d_blkz.p, d_perm.p, d_wo2.p, d_v2.p, d_send_q.p, d_send_vz.p, d_Vr.p, d_Hh.p, d_sws.p, d_ezs.p, m.e0z.p, W, d_Eml.p, eg_a3, d_dM_ab.p, d_dM_z.p, d_dM32.p, d_dHh.p, d_dVr.p);
                 };
                 auto call_a3f = [&](auto r2_c) {
-                    if (H2 == 16) go_a3f(r2_c, std::integral_constant<int,16>{});
-                    else          go_a3f(r2_c, std::integral_constant<int,8>{});
+                    if (H2 == 16 && a3_h2)      go_a3f(r2_c, std::integral_constant<int,16>{}, std::true_type{});
+                    else if (H2 == 16)          go_a3f(r2_c, std::integral_constant<int,16>{}, std::false_type{});
+                    else if (a3_h2)             go_a3f(r2_c, std::integral_constant<int,8>{},  std::true_type{});
+                    else                        go_a3f(r2_c, std::integral_constant<int,8>{},  std::false_type{});
                 };
                 if (W.basis_r2) call_a3f(std::true_type{});
                 else            call_a3f(std::false_type{});
