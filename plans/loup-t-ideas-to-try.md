@@ -11,6 +11,9 @@ session. "E" marks an estimate; warp instructions are "wi".
 
 ## 0. Where we are
 
+> Latest status (5 Dec 2026, 17:40): see the last section, "Executed & Verified Results — `LOUPT_WS` V25 → V33b,
+> Modal `ws25` / `ws27`, Waves 7–15". The text below is the 3 Dec baseline.
+
 Bars (owner, 3 Dec): ideally < 20 meV/A, must be < 40; a few meV/A of precision error is fine; MD stability still
 required. Targets: < 1 ns/atom-step B200, <= 5 ns A100. Budget: B200 peak issue 4 x 148 x 1.965 = 1,163 wi/ns; at the
 measured 56-60% issue efficiency (km0: 1,343 wi in 2.01 ns = 668/ns) **< 1 ns means ~670 wi per atom in total**.
@@ -960,3 +963,181 @@ Measured on workstation cluster (`leto`, `leeloo`, `murphy`, `trillian`, `corali
      1. `k_ws_b2r_bwd_f16` (`a3b`) is still **33–38% of total Water force** (`0.84–1.26 ns` B200, `1.90–2.87 ns` A100) at `80 regs / 3 blk/SM` — try 4-lanes/atom (`64` atoms/blk, better L1 neighbor reuse) or FP16x2 dipole-force accumulation to unlock `64 regs / 4 blk/SM` with 0 spills.
      2. Bin-shared `k_md_fill_outer` (load each neighbor bin into `__shared__` once per home bin instead of `4.5×` per atom) to cut Water `out_reb` (`5.67–6.94 -> ~2.5–3.0 ns` B200, saving another `~0.15 ns` B200 / `~0.30 ns` A100 on Water whole-MD!).
    - **High-T `train_melt.xyz` retraining of finalists**: Train `train_melt.xyz` versions of `s22n36` (`18.39`), `s22n37` (`15.97`), `s14n12` (`10.44`), and `s12b12` (`8.16`) for 3000K-safe production MD.
+
+
+## Executed & Verified Results — `LOUPT_WS` V25 → V33b, Modal `ws25` / `ws27`, Waves 7–15 (5 Dec 2026)
+
+Status at 17:40, 5 Dec: all workstation jobs are finished (queue `jobs_s24n_b.txt`, 150 lines, ends with the 20 Wave 15
+`s31n*` jobs; nothing running on `leto`..`coraline`). Figure: `plans/figs/pareto_3dec_p.png` (B200, `ws27`, pass 1).
+Source state: V33b engine + trainer with `--l1-gram 1` (V34a attempt reverted, copy in `.tmp_o/v34a_attempt/`).
+
+### 1. Engine changes (V25 → V33b) and what they bought
+
+Measured on the local RTX 5060 Ti (sm_120) unless noted; every version passed `DG=0` parity (< 1.2 meV/A vs the FP32
+trainer) and `compute-sanitizer` memcheck (graph on) + racecheck (graph off) before use.
+
+| Version | Change | Effect |
+| --- | --- | --- |
+| V25 | B2-R species-pair splines (`b2r_sp`), cross bilinears (`b2r_x`), quadrupole `Cq=1` (`PACK40Q`, `q4d2Q1`); `V25-MD1` 8-bin-in-flight outer builder; `V25-MD2b` fused force + Verlet graph (C0 = 0) | Measured on Modal `ws25` (table 3a) |
+| V26 | `PACK64Q` (one 64 B line per atom); `V26-K5` SEND32; `V26-K6` p_atom-ordered MD filter; `V26-K7` fused `acc_q`; `V26-MD1` coalesced smem-transpose CSR packer | Local wins, all models |
+| V27 | `V27-K1` coalesced `NB=8` FP32 `dG`; `V27-K2` free FP32 reference VRAM | NB=8 Water models fit and run faster |
+| V28 | `V28-K1` 2-chunk coalesced AoS `dG_sp_f32` + `MINB=3`; `V28-K2` unit-cell-tiled FP32 reference (`LOUPT_WS_LITE`); `V28-K3` port of Wave 10 `--l2-rv/--l2-rq/--l2-skip` | `s25n01w` 22.06 → 21.16 ns whole-MD (`l1dg` 4.48 → 3.55) |
+| V29 | Port of Wave 11 `--l1-eqgate 1` (tensor-core gate GEMM, fwd + bwd) | eqgate models run in `LOUPT_WS` |
+| V30–V31 | Port of Wave 12–13 `--b2r-efg 1/2`, `--b2r-t3`, `--b2r-sp 2`; packed layouts `PACK32EFG1`, `PACK40EFG2`, `PACK64EFG2`, `PACK40Q4D1` | EFG / t3 models run in `LOUPT_WS` |
+| V32 / V32b | `V32-1` 2-thread-per-atom 16-atom Phase 1 (`HALF_TILE`, sG 19.8 KB → 2.5x occupancy); `DG_I16` NB=8 dG; `V32-3` smem transpose for the eqgate bwd | Local wins on L=2 / NB=8 |
+| V33 | `bin_pos`/`peid` spatial outer list | **Reverted**: `pos_s` (5.3 MB) already fits in L2; the indirection cost +0.16 ms fill, +0.04 ms refresh |
+| V33b | `V33b-MD` inner filters at 32 lanes/atom, 2x double-fetch, coalesced 128 B smem flushes; `V33-MD2` Verlet fused into `k_ws_tail_lpa8` (`fv=1` for `do_sep_tail` models); `V33-DG1` spill removal in `k_ws_l1_dG_tc_l2` / `k_ws_l1_bwd_l2` | `k_md_filter_multi` 2.64 → 2.25 ms, `filter_to_tmp` 1.20 → 1.00 ms; whole-MD −0.35 to −1.50 ns (5060 Ti) |
+| V34a (dropped) | float4 smem `W3` rows and no local memory in `k_ws_b2r_atom_f16`, deduplicated spline loads in `acc_efg`, `H2=32` dispatch | Parity and sanitizer clean, but neutral to slower: `s29n12` +1.15 ns, `s30n07w` +0.54 ns, `s30n02w` −0.17 ns. Reverted |
+
+Profiling findings (V33b, 5060 Ti, nsys + ncu):
+- Water: `k_ws_b2r_bwd_f16` is the largest kernel (25–32% of the step), then `l1_fwd_tc_l2`, `b2r_gather`, `l1_dG_tc_l2`.
+  `q2d2` (`Cm=2, Cv=2, Ct=2`) costs +4.8 ns in `a3f + a3b` over `pack20 efg1` (`s30n02w` 17.8 vs `s30n01w` 13.0 ns exact).
+- `k_ws_b2r_gather_f16`: 63.6% long-scoreboard stall, 0.58 eligible warps/scheduler (latency bound on neighbour loads).
+- `k_ws_b2r_atom_f16` (`EXT_RX`, H2=16): 148 regs, 24.8% warps active, 3.6 M local loads — the target of V34a, which
+  removed the local memory but did not speed the step up.
+- `k_ws_eqgate_bwd`: 86.6% DRAM throughput — bandwidth bound, ~3% of the step.
+- ptxas (sm_120, PART 6): 20 of 627 B2-R kernel instances spill 4–36 B — `k_ws_b2r_bwd_f16` `Cq=1` and `Cm=4, Cv=2`
+  variants (80 regs) and four `k_ws_b2r_atom_f16` `Cm=4, Cv=2, H2=0` variants (128 regs); not yet fixed.
+- Water 3-tier skin `2.50/0.85/0.40` re-confirmed optimal on V33b (22.24 ns on `s29n15w` vs 22.36–22.95 for wider L2/L1).
+
+### 2. Architecture waves (workstations, valid / test F in meV/A)
+
+Waves 7–15 (`s23n`–`s31n`). Highlights only; full table: `.tmp_o/parse_leto.py` over `out/s2[3-9]n*`, `out/s3[01]n*`.
+
+- **Wave 7–9 (`s23n`–`s25n`, B2-R extensions)**: `b2r_sp`/`b2r_x` and `Cq=1` quadrupole messages. Water `s23n12w`
+  (`q4d2Q1 55/36`) 25.67; `s25n07w` (NB=8) 22.55; `s25n12w` (`l0dq45`) 21.99. SrTiO3 `s23n23` 8.01, `s24n28` 7.87.
+- **Wave 10 (`s26n`, `--l2-rv/--l2-rq/--l2-skip`)**: `s26n09w` 26.39; small gains on SrTiO3 (`s26n13` 8.90).
+- **Wave 11 (`s27n`, `--l1-eqgate 1`)**: Water `s27n07w` 23.55, `s27n05w` 26.56; SrTiO3 `s27n12` 12.87, `s27n14` 10.38.
+- **Wave 12 (`s28n`, `--b2r-efg 1/2`)**: Water `s28n10w` (NB=8 q4d2Q1) 21.82, `s28n06w` 27.42, `s28n05w` 33.06 at rc 4.2/3.1.
+  SrTiO3 `s28n18` 10.50 (L=1 with q4d2).
+- **Wave 13 (`s29n`, rv4/rq3/skip + eqgate + NB=8)**: Water record **`s29n04w` NB=8 20.46** (`q4d2Q1 55/36`); `s29n15w`
+  (pack20 efg2) 27.24. SrTiO3 record **`s29n12` 6.89** (L=2 C=16 dir, 38/45), `s29n11` 8.31, `s29n18` 12.31.
+- **Wave 14 (`s30n`, `--b2r-sp 2`, `--b2r-t3 1`, `pack20 efg1`)**: Water `s30n12w` 22.86, `s30n10w` 24.48, `s30n09w` 25.41,
+  `s30n08w` 26.66, `s30n01w` 30.56, `s30n07w` (DIET, 2,682 params) 31.90. SrTiO3 `s30n14` 22.60, `s30n15` 26.73, `s30n13` 30.26.
+- **Wave 15 (`s31n`, new `--l1-gram 1`, `--nb2 12`, `--H2 32`)** — `--l1-gram 1` = full symmetric layer-1 Gram matrix
+  `P_a . P_b` (a <= b) from K2 projections (half the projection width, K2(K2+1)/2 invariants); FP64 gradcheck passed in
+  3 configurations (rel. err. <= 1e-7, rotation |diff| <= 1.4e-12).
+
+  | Pair (same shape, gram off / on) | off | on |
+  | --- | --- | --- |
+  | SrTiO3 L=1 genQ dq 36/45 (`s31n02` / `s31n01`) | 17.90 | 17.68 |
+  | Water pack20 efg1 45 (`s31n12w` / `s31n13w`) | 28.14 | 27.88 |
+  | Water DIET pack20 42/31 (`s31n08w` / `s31n09w`) | 33.75 | 33.44 |
+  | Water q4d2Q1 NB=8 55/36 (`s31n19w` / `s31n20w`) | 18.76 | 18.60 |
+
+  New records: **Water `s31n20w` 18.60 / 18.74** and `s31n19w` 18.76 (q4d2Q1, NB=8, `H2=32`, `nb2 12`) — first Water models
+  under 19; **SrTiO3 `s31n07` 6.39 / 4.37** (L=2 C=16 dir gram8, 38/45), `s31n06` 7.62, `s31n05` 8.49, `s31n04` 10.17.
+  Other Water: `s31n16w` 23.71 (gram8 efg2 52/35), `s31n15w` 26.13, `s31n17w` 26.34, `s31n14w` 26.41.
+  Verdict: `--l1-gram 1` gives a small, consistent 0.2–0.3 meV/A gain. `H2=32` alone is also small (direct pair
+  `s31n18w` H2=16 28.26 vs `s31n12w` H2=32 28.14). The 1.7 meV/A step from `s29n04w` (20.46) to `s31n19w` (18.76) comes
+  from the combined change (`b2r-sp 2`, `b2r-t3`, `nb2 12`, `H2=32`, no rv/rq/skip); it has not been split by ablation.
+  **None of the Wave 15 models are timed**: `LOUPT_WS` rejects `--l1-gram 1` and `H2=32` (the V34a `H2=32` port was reverted).
+
+### 3. Modal whole-MD measurements (300-step FP64 NVE; Water 331,776 atoms skin 2.50/0.85/0.40, SrTiO3 320,000 skin 2.00/0.45/0.25)
+
+**3a. `ws25` (V25 engine, 5 Dec 02:00; B200 + `A100-SXM4-80GB` at 400 W; 2 opposite-order passes, drift <= 0.3%)**
+
+| Model | valid F | B200 exact / whole | A100 exact / whole |
+| --- | --- | --- | --- |
+| `s21n20` | 38.28 | 0.850 / **1.114** | 1.926 / 2.446 |
+| `s24n07` | 35.42 | 0.977 / 1.300 | 2.115 / 2.725 |
+| `s23n13` | 29.24 | 1.162 / 1.571 | 2.474 / 3.312 |
+| `s20n16` | 28.06 | 1.368 / 1.634 | 2.973 / 3.544 |
+| `s22n36` | 18.39 | 1.688 / **2.087** | 3.859 / **4.803** |
+| `s23n16` | 17.26 | 2.179 / 2.662 | 4.923 / 6.007 |
+| `s23n19` | 15.96 | 2.001 / 2.445 | 4.405 / 5.449 |
+| `s23n21` | 10.82 | 3.083 / 3.552 | 6.786 / 8.023 |
+| `s14n12` | 10.44 | 2.335 / **2.702** | 5.350 / 6.229 |
+| `s23n22` | 9.47 | 3.064 / 3.494 | 6.779 / 7.918 |
+| `s12b12` | 8.16 | 2.706 / 3.348 | 6.200 / 7.774 |
+| `s23n23` | 8.01 | 3.463 / 4.277 | 7.709 / 9.789 |
+| `s12b09` | 7.44 | 3.162 / 3.838 | 7.302 / 8.949 |
+| Water `s23n05w` | 33.22 | 2.133 / **3.062** | 4.795 / 7.013 |
+| Water `s12b06w` | 33.26 | 2.126 / 3.192 | 4.594 / 7.102 |
+| Water `s22n40w` | 31.60 | 2.605 / 3.552 | 5.708 / 7.900 |
+| Water `s20n41w` | 29.30 | 3.068 / 4.188 | 6.752 / 9.373 |
+| Water `s15n08w` | 27.36 | 3.452 / 4.746 | 7.602 / 10.571 |
+| Water `s23n12w` | 25.67 | 5.131 / 6.416 | 12.668 / 15.814 |
+| Water `s15n42w` | 25.90 | 4.369 / 6.041 | 10.304 / 13.919 |
+
+**3b. `ws27` (V33b engine, 5 Dec 10:00; B200 + `A100-SXM4-80GB` at 500 W). Pass 1 only**: both runs hit the function
+timeout (B200 720 s: 30 of 36 entries; A100 960 s: 31 of 36), so no pass-to-pass drift is available for this round and
+the heaviest Water models (`s29n06w8`, `s27n07w`, `s29n04w4/8`; on A100 `s29n04w8`) are missing. FP64 NVE |dE| <= 0.010 meV/at.
+
+| Model | valid F | B200 exact / whole | A100 exact / whole |
+| --- | --- | --- | --- |
+| `s21n20` | 38.28 | 0.853 / 1.179 | 1.994 / 2.498 |
+| `s14n13` | 37.43 | 0.916 / 1.220 | 2.003 / 2.511 |
+| `s30n13` | 30.26 | 1.739 / 2.079 | 3.651 / 4.189 |
+| `s29n17` | 28.99 | 2.084 / 2.492 | 4.291 / 5.234 |
+| `s29n16` | 25.17 | 2.143 / 2.649 | 4.390 / 5.574 |
+| `s30n14` | 22.60 | 2.975 / 3.478 | 5.498 / 6.405 |
+| `s29n08` | 21.87 | 2.487 / 2.989 | 5.040 / 6.020 |
+| `s29n09` | 18.82 | 2.751 / 3.350 | 5.725 / 6.793 |
+| `s22n36` | 18.39 | 1.758 / **2.223** | 3.939 / **4.939** |
+| `s27n13` | 17.02 | 3.248 / 3.699 | 6.608 / 7.647 |
+| `s29n10` | 15.72 | 2.988 / 3.622 | 6.179 / 7.537 |
+| `s28n17` | 14.64 | 2.676 / 3.296 | 5.478 / 6.771 |
+| `s29n18` | 12.31 | 3.157 / 3.784 | 6.506 / 7.836 |
+| `s28n18` | 10.50 | 3.588 / 4.353 | 7.123 / 8.672 |
+| `s14n12` | 10.44 | 2.685 / **3.188** | 5.024 / **5.998** |
+| `s29n11` | 8.31 | 4.755 / 5.425 | 8.934 / 10.410 |
+| `s12b12` | 8.16 | 3.038 / **3.831** | 5.840 / **7.422** |
+| `s29n12` | 6.89 | 5.233 / **6.426** | 10.138 / **12.605** |
+| Water `s23n05w` | 33.22 | 2.414 / **3.439** | 4.833 / 6.895 |
+| Water `s12b06w` | 33.26 | 2.322 / 3.486 | 4.630 / **6.842** |
+| Water `s28n05w` | 33.06 | 3.371 / 4.441 | 6.590 / 8.660 |
+| Water `s30n07w` | 31.90 | 3.021 / **4.065** | 6.204 / **8.261** |
+| Water `s30n05w` | 30.63 | 3.364 / 4.402 | 6.907 / 8.981 |
+| Water `s30n01w` | 30.56 | 3.377 / **4.431** | 6.772 / **8.828** |
+| Water `s28n09w` | 29.06 | 4.191 / **5.331** | 8.213 / **10.408** |
+| Water `s30n02w` | 28.84 | 4.993 / 6.140 | 9.645 / 11.894 |
+| Water `s27n08w` | 27.87 | 4.224 / **5.460** | 8.447 / **10.787** |
+| Water `s30n11w` | 27.40 | 4.875 / 6.324 | 10.284 / 13.289 |
+| Water `s29n15w` | 27.24 | 4.420 / **5.650** | 8.694 / **11.043** |
+| Water `s30n08w` | 26.66 | 5.503 / 6.658 | 10.556 / 12.801 |
+| Water `s29n06w4` | 25.13 | 5.288 / **6.641** | 10.506 / 13.061 |
+| Water `s29n04w4` | 21.92 | — | 13.657 / **16.561** |
+
+**3c. `ws25` → `ws27` on the same checkpoints — B200 got slower, A100 mostly faster**
+
+| Model | B200 whole `ws25` → `ws27` | A100 whole `ws25` → `ws27` |
+| --- | --- | --- |
+| `s21n20` | 1.114 → 1.179 (+6%) | 2.446 → 2.498 (+2%) |
+| `s22n36` | 2.087 → 2.223 (+7%) | 4.803 → 4.939 (+3%) |
+| `s14n12` | 2.702 → 3.188 (+18%) | 6.229 → 5.998 (−4%) |
+| `s12b12` | 3.348 → 3.831 (+14%) | 7.774 → 7.422 (−5%) |
+| Water `s12b06w` | 3.192 → 3.486 (+9%) | 7.102 → 6.842 (−4%) |
+| Water `s23n05w` | 3.062 → 3.439 (+12%) | 7.013 → 6.895 (−2%) |
+
+On B200 the regression is in the force kernels (exact `s14n12` 2.335 → 2.685: `l1f` 0.655 → 0.826, `l1dg` 0.378 → 0.538;
+`s12b06w` `l1f` 0.616 → 0.729) and in rebuilds (`reb` 0.158 → 0.193 on `s14n12`, 0.634 → 0.694 on `s12b06w`).
+**Not yet attributed.** The two rounds also differ in run settings, so this is not a clean A/B: `ws27` used
+`LOUPT_WS_LITE=1` and `LOUPT_WS_MD_PART=1` for SrTiO3 (`ws25`: LITE off, PART=2), and the A100 ran at a 500 W limit
+(`ws25`: 400 W). The V26–V33 changes were tuned on sm_120; V23/V24 showed several such wins reverse on sm_100.
+
+**Best verified whole-MD points (pick by GPU):**
+- B200 SrTiO3: `s21n20` 38.3 @ **1.114** (`ws25`), `s22n36` 18.4 @ **2.087** (`ws25`), `s14n12` 10.4 @ **2.702** (`ws25`),
+  `s12b12` 8.2 @ 3.348 (`ws25`), `s12b09` 7.4 @ 3.838 (`ws25`), `s29n12` 6.9 @ 6.426 (`ws27`).
+- B200 Water: `s23n05w` 33.2 @ **3.062** (`ws25`), `s22n40w` 31.6 @ 3.552, `s20n41w` 29.3 @ 4.188, `s15n08w` 27.4 @ 4.746,
+  `s29n15w` 27.2 @ 5.650 (`ws27`), `s15n42w` 25.9 @ 6.041, `s29n06w4` 25.1 @ 6.641 (`ws27`).
+- A100-SXM4-80GB SrTiO3: `s21n20` 2.45 (`ws25`), `s22n36` 18.4 @ **4.80** (`ws25`), `s14n12` 10.4 @ **6.00** (`ws27`),
+  `s12b12` 8.2 @ 7.42 (`ws27`).
+- A100-SXM4-80GB Water: `s12b06w` 33.3 @ 6.84 (`ws27`), `s30n07w` 31.9 @ 8.26, `s28n09w` 29.1 @ 10.41, `s27n08w` 27.9 @ 10.79,
+  `s29n15w` 27.2 @ 11.04, `s29n04w4` 21.9 @ 16.56 (all `ws27`).
+
+Neither target is met yet: no model is < 1 ns whole-MD on B200 (best `s21n20` 1.114 at 38.3), and at < 20 meV/A the
+best B200 whole-MD is `s22n36` 2.09 ns.
+
+### 4. Open items (ranked)
+
+1. **Attribute the B200 regression**: rerun `ws25` settings (LITE off, PART=2) on V33b for 4–6 anchors, both passes, then
+   bisect V26 → V33b on sm_100 (cheap: B200 runs of ~6 models fit in one 720 s function). Arch-gate any change that loses on sm_100.
+2. **Rerun the missing `ws27` entries** (`s29n04w4/8`, `s29n06w8`, `s27n07w`) and pass 2, split into two Modal calls.
+3. **Port `H2=32` and `--l1-gram 1` to `LOUPT_WS`** so Wave 15 (`s31n19w/20w` 18.6–18.8 Water, `s31n07` 6.39 SrTiO3)
+   can be timed. `H2=32` alone in V34a was correct; it was reverted only because it came bundled with the slower `b2r_atom` rewrite.
+4. `k_ws_b2r_bwd_f16` spills (4–36 B on `Cq=1` / `Cm=4, Cv=2`) and its 25–32% share of the Water step.
+5. Melt-data retraining of the finalists (`s22n36`, `s14n12`, `s12b12`, `s29n12`/`s31n07`) for high-T MD stability.
+
+Modal spend for `ws27`: B200 ≈ \$1.59, A100-80GB ≈ \$0.81 (estimates from the ledger `~/.fastmace-modal/modal-ledger.csv`;
+the first `ws27` launch at 09:44 died with its WSL shell before reaching Modal and cost nothing).
