@@ -99,6 +99,13 @@ def _load_lib():
         lib.mace_ft_set_optimizer.restype = c_i
         lib.mace_ft_optimizer_info.argtypes = [c_p, c_i64p]
         lib.mace_ft_optimizer_info.restype = c_i
+    if hasattr(lib, "mace_ft_soap_block"):
+        lib.mace_ft_last_grad_norm.argtypes = [c_p]
+        lib.mace_ft_last_grad_norm.restype = c_d
+        lib.mace_ft_soap_block.argtypes = [c_p, c_i, c_i64p, c_fp, c_fp, c_fp, c_fp, c_fp]
+        lib.mace_ft_soap_block.restype = c_i
+        lib.mace_ft_param_set_grad.argtypes = [c_p, c_i, c_fp]
+        lib.mace_ft_param_set_grad.restype = c_i
 
     _LIB_CACHE = lib
     return lib
@@ -433,12 +440,42 @@ class CudaMaceTrainer:
                 "preconditioned_sides", "kind")
         return {k: int(v) for k, v in zip(keys, out)}
 
+    def last_grad_norm(self) -> float:
+        """The global gradient norm the last optimizer step clipped (diagnostics)."""
+        return float(self._lib.mace_ft_last_grad_norm(self._h))
+
+    def soap_block(self, k: int) -> dict:
+        """SOAP block ``k`` (diagnostics): meta data and, for the rotated sides, statistics L/R and bases Q."""
+        meta = np.zeros(8, dtype=np.int64)
+        mp = meta.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))
+        if self._lib.mace_ft_soap_block(self._h, int(k), mp, None, None, None, None, None) != 0:
+            raise RuntimeError(f"mace_ft_soap_block failed: {self._err()}")
+        param, off, m, n, pm, pn, xi, xj = (int(x) for x in meta)
+        Lm = np.zeros((m, m), np.float32) if pm else None
+        Qm = np.zeros((m, m), np.float32) if pm else None
+        Rn = np.zeros((n, n), np.float32) if pn else None
+        Qn = np.zeros((n, n), np.float32) if pn else None
+        V = np.zeros((m, n), np.float32)
+
+        def ptr(a):
+            return None if a is None else _ptr_f(a)
+
+        if self._lib.mace_ft_soap_block(self._h, int(k), mp, ptr(Lm), ptr(Qm), ptr(Rn), ptr(Qn), _ptr_f(V)) != 0:
+            raise RuntimeError(f"mace_ft_soap_block failed: {self._err()}")
+        return dict(param=param, off=off, m=m, n=n, pm=pm, pn=pn, xi=xi, xj=xj, Lm=Lm, Qm=Qm, Rn=Rn, Qn=Qn, V=V)
+
+    def set_grad(self, idx: int, g: np.ndarray) -> None:
+        """Overwrite tensor ``idx``'s gradient (tests drive the optimizer with chosen gradients)."""
+        arr = np.ascontiguousarray(g, dtype=np.float32)
+        if self._lib.mace_ft_param_set_grad(self._h, int(idx), _ptr_f(arr)) != 0:
+            raise RuntimeError(f"mace_ft_param_set_grad failed: {self._err()}")
+
 
 # libloupmd_ft.so optimizer options, in the order of mace_ft_set_optimizer's cfg array, with their defaults.
 _OPT_KEYS = {
     "soap_b1": 0.995, "soap_b2": 0.995, "adam_b1": 0.9, "adam_b2": 0.99, "eps": 1e-8, "weight_decay": 0.0,
     "soap_every": 10, "soap_max_dim": 128, "sweeps_warm": 4, "sweeps_cold": 30, "soap_lr_mult": 1.5,
-    "cautious": 1, "amsgrad": 1, "lr_scale_mode": 0, "min_soap_side": 4,
+    "cautious": 1, "amsgrad": 1, "lr_scale_mode": 0, "min_soap_side": 4, "clip_norm_mode": 0,
 }
 
 

@@ -1325,7 +1325,9 @@ struct TrainerFT {
         int cautious = 1, amsgrad = 1;
         int lr_scale_mode = 0;  // 0: rms/0.1 capped at 1 (as kind 0), 1: rms, 2: 1
         int min_soap_side = 4;
+        int clip_norm_mode = 0;  // 0: norm of the gradients times each tensor's lr factor (as kind 0), 1: raw norm
     } ocfg;
+    double last_gnorm = 0.0;  // kind 0: global gradient norm of the last step (the clip's input)
     struct SoapState {
         bool ready = false;
         std::vector<lrsk_opt::PDesc<float>> pd;
@@ -1343,6 +1345,7 @@ struct TrainerFT {
         int max_side = 0;
         double trunk_ratio = -1.0;
         int step = 0;
+        std::vector<lrsk_opt::SoapMat> h_mats;
         std::vector<void*> allocs;
     } soap;
 
@@ -1473,6 +1476,7 @@ struct TrainerFT {
         soap.n_soap = (int)sp.size();
         soap.n_adam = (int)ap.size();
         soap.n_mats = (int)mats.size();
+        soap.h_mats = mats;
         soap.n_units = (int)hu.size();
         soap.n_eunits = (int)he.size();
         soap.ws_floats = ws;
@@ -1543,7 +1547,15 @@ struct TrainerFT {
         }
         const int np = (int)soap.pd.size();
         FT_CUDA_CHECK(cudaMemsetAsync(soap.d_norm2, 0, sizeof(double), stream));
-        lrsk_opt::k_grad_norm2<float><<<dim3(4, (unsigned)np), 256, 0, stream>>>(soap.d_pd, np, soap.d_norm2);
+        if (ocfg.clip_norm_mode == 1) {
+            lrsk_opt::k_grad_norm2<float><<<dim3(4, (unsigned)np), 256, 0, stream>>>(soap.d_pd, np, soap.d_norm2);
+        } else {  // the folded tensors' raw gradients are 1/scale too large: weigh them as kind 0 does
+            for (const auto& p : model.params) {
+                if (!p.trainable || p.numel == 0) continue;
+                grad_norm_sq_kernel<<<(unsigned)((p.numel + 255) / 256), 256, 0, stream>>>(p.numel, param_lr_factor(p),
+                                                                                          p.d_grad, soap.d_norm2);
+            }
+        }
         lrsk_opt::k_opt_prep<float><<<1, 1, 0, stream>>>(soap.d_norm2, (double)max_grad_norm, (double)lr_head,
                                                          ocfg.adam_b1, ocfg.adam_b2, ocfg.soap_b1, ocfg.soap_b2,
                                                          (double)ema_decay_cap, soap.step, soap.d_sc);
@@ -1585,6 +1597,7 @@ struct TrainerFT {
         FT_CUDA_CHECK(cudaMemcpyAsync(&gnorm_sq, d_gnorm_acc, sizeof(double), cudaMemcpyDeviceToHost, stream));
         FT_CUDA_CHECK(cudaStreamSynchronize(stream));
         const float gnorm = (float)std::sqrt(std::max(0.0, gnorm_sq));
+        last_gnorm = (double)gnorm;
         const float g_scale = (max_grad_norm > 0.0f && gnorm > max_grad_norm) ? (max_grad_norm / (gnorm + 1e-8f)) : 1.0f;
 
         const float beta1 = 0.9f, beta2 = 0.999f, eps = 1e-8f, wd = 1e-6f;
@@ -1807,6 +1820,7 @@ int mace_ft_set_optimizer(void* handle, int kind, const double* cfg, int ncfg) {
             else if (i == 12) o.amsgrad = (int)x;
             else if (i == 13) o.lr_scale_mode = (int)x;
             else if (i == 14) o.min_soap_side = (int)x;
+            else if (i == 15) o.clip_norm_mode = (int)x;
         }
         if (o.lr_scale_mode < 0 || o.lr_scale_mode > 2) throw std::runtime_error("mace_ft: lr_scale_mode must be 0, 1 or 2");
         if (o.soap_every < 1) o.soap_every = 1;
@@ -1825,6 +1839,51 @@ int mace_ft_optimizer_info(void* handle, int64_t* out) {
     out[3] = tr->soap.ws_floats; out[4] = tr->soap.extra_floats; out[5] = tr->soap.max_side;
     out[6] = tr->soap.n_eunits; out[7] = tr->ocfg.kind;
     return 0;
+}
+
+// Diagnostics. The global gradient norm the last step clipped (weighted as the clip mode says).
+double mace_ft_last_grad_norm(void* handle) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr) return -1.0;
+    if (tr->ocfg.kind == 1 && tr->soap.ready) {
+        double n2 = 0.0;
+        if (cudaMemcpy(&n2, tr->soap.d_norm2, sizeof(double), cudaMemcpyDeviceToHost) != cudaSuccess) return -1.0;
+        return std::sqrt(std::max(0.0, n2));
+    }
+    return tr->last_gnorm;
+}
+
+// SOAP block k: meta[8] = param (model index), offset, m, n, pm, pn, xi, xj (oriented, m <= n); copies the left
+// statistics / basis (m x m) and right ones (n x n) of the preconditioned sides and V (m x n) where pointers are given.
+int mace_ft_soap_block(void* handle, int k, int64_t* meta, float* Lm, float* Qm, float* Rn, float* Qn, float* V) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr || !tr->soap.ready || k < 0 || k >= (int)tr->soap.h_mats.size()) return -1;
+    const auto& mt = tr->soap.h_mats[k];
+    try {
+        FT_CUDA_CHECK(cudaStreamSynchronize(tr->stream));
+        if (meta) {
+            const int64_t v[8] = {tr->soap.pd_param[mt.param], mt.off, mt.m, mt.n, mt.pm, mt.pn, mt.xi, mt.xj};
+            std::memcpy(meta, v, sizeof(v));
+        }
+        auto cp = [&](float* dst, long off, long count) {
+            if (dst) FT_CUDA_CHECK(cudaMemcpy(dst, tr->soap.d_ws + off, count * sizeof(float), cudaMemcpyDeviceToHost));
+        };
+        if (mt.pm) { cp(Lm, mt.Lm, (long)mt.m * mt.m); cp(Qm, mt.Qm, (long)mt.m * mt.m); }
+        if (mt.pn) { cp(Rn, mt.Rn, (long)mt.n * mt.n); cp(Qn, mt.Qn, (long)mt.n * mt.n); }
+        cp(V, mt.V, (long)mt.m * mt.n);
+        return 0;
+    } catch (const std::exception& e) { tr->last_err = e.what(); return -1; }
+}
+
+// Overwrite tensor idx's accumulated gradient (tests drive the optimizer with chosen gradients).
+int mace_ft_param_set_grad(void* handle, int idx, const float* g) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr || idx < 0 || idx >= (int)tr->model.params.size()) return -1;
+    const auto& p = tr->model.params[idx];
+    try {
+        FT_CUDA_CHECK(cudaMemcpy(p.d_grad, g, (size_t)p.numel * sizeof(float), cudaMemcpyHostToDevice));
+        return 0;
+    } catch (const std::exception& e) { tr->last_err = e.what(); return -1; }
 }
 
 int mace_ft_zero_grad(void* handle) {
