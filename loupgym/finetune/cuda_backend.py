@@ -661,12 +661,16 @@ class _FrameSampler:
 # loop; "soap" is the recipe adopted from the screen recorded in docs/loupgym/finetune.md.
 CUDA_RECIPES = {
     "legacy": {},
+    # SOAP on 128-wide tiles of every weight matrix (both sides rotated), the Loup-T student's batch-4 betas
+    # (0.995^4 ~ 0.98 for the bases and the SOAP moments, Adam 0.85 / 0.961), refresh every 8 steps, no lr multiplier;
+    # peak lr 5e-4 with the warm-up + cosine schedule (MH-1 / NaMOCl4 round 0, batch 4)
     "soap": {
         "optimizer": "soap",
-        "optimizer_options": {"soap_every": 10, "soap_max_dim": 128, "soap_b1": 0.995, "soap_b2": 0.995,
-                              "adam_b1": 0.9, "adam_b2": 0.99, "soap_lr_mult": 1.5, "lr_scale_mode": 0},
-        "schedule": "cosine_final",
-        "lr_final": 5e-5,
+        "optimizer_options": {"soap_every": 8, "soap_max_dim": 128, "soap_split": 1, "soap_b1": 0.98, "soap_b2": 0.98,
+                              "adam_b1": 0.85, "adam_b2": 0.961, "soap_lr_mult": 1.0, "lr_scale_mode": 0,
+                              "clip_norm_mode": 0},
+        "schedule": "cosine",
+        "lr": 5e-4,
     },
 }
 

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Pure-CUDA fine-tuning (`libloupmd_ft.so`, `loupgym.finetune(..., backend="cuda")`): a stress loss (virial from the
+  force pass's edge derivatives, ASE sign, ZBL included; refused for `PolarLR` models), per-frame weights
+  (`frame_weight` info key, `train_weights`, replay groups with their own weights), the E0 fit on composition
+  fractions with a truncated SVD (`e0_fit="fractions"`) with the replay references shifted alike, and blocked SOAP
+  (`optimizer="soap"`) with the Loup-T student's kernels. SOAP splits every matrix side above `soap_max_dim` (128)
+  into tiles (`soap_split`), so MH-1's 512- and 2048-wide sides are preconditioned too, and clips on the same
+  lr-factor-weighted gradient norm as AdamW. Stresses agree with MACE float64 and `libloupmd.so` to 1.5e-7 eV/Å³;
+  the parity gate checks stresses. On NaMOCl4's round-0 MH-1 data the AdamW engine reproduces the PyTorch
+  `ft_mh1.py` run (valid F 41.95 against 41.06 meV/Å) in about 2 minutes of training instead of about 70; see
+  LoupGYM's fine-tuning page for the SOAP screen and the recommended settings. `--recipe` and `--cuda-option KEY=JSON`
+  on the CLI.
+
 - Per-atom node features: `ForceField.features(atoms)` (`LoupEngine.evaluate_features`, C API `loup_feature_width`
   and `loup_evaluate_features`) returns every layer's invariant (l = 0) node features per atom, `[n_atoms, width]`,
   as mace-torch's `get_descriptors(atoms, invariants_only=True)`, from one extra energy-only pass outside the captured
