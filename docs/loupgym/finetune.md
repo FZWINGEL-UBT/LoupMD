@@ -152,15 +152,15 @@ kept (best) EMA weights; F in meV/Å, E in meV/atom, S and mean pressure error d
 | Run | Optimizer | lr | F | E | S | dP | GPU |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
 | PyTorch `ft_mh1.py` (reference) | AdamW | 5e-4 | 41.06 | 2.40 | 0.064 | -0.019 | RTX 5060 Ti |
-| AdamW | AdamW | 2.5e-4 | | | | | |
-| AdamW | AdamW | 5e-4 | 44.01 | 3.31 | 0.070 | +0.015 | RTX 5060 Ti |
+| AdamW | AdamW | 2.5e-4 | 40.78 | 2.96 | 0.067 | -0.007 | RTX A4000 |
+| AdamW (seeds 42 / 7) | AdamW | 5e-4 | 44.01 / 42.59 | 3.31 / 3.27 | 0.070 / 0.069 | +0.015 / +0.003 | RTX 5060 Ti |
 | AdamW | AdamW | 1e-3 | 53.67 | 4.36 | 0.095 | +0.030 | RTX 5060 Ti |
 | AdamW | AdamW | 2e-3 | 60.31 | 5.70 | 0.154 | +0.078 | RTX 5060 Ti |
 | SOAP, old blocks (one side or none rotated) | SOAP | 1e-3 | 45.50 | 3.08 | 0.064 | +0.013 | RTX 5060 Ti |
 | SOAP, old blocks | SOAP | 2e-3 | 56.57 | 4.37 | 0.090 | +0.056 | RTX 5060 Ti |
 | SOAP, old blocks | SOAP | 4e-3 | 70.09 | 6.02 | 0.106 | +0.072 | RTX 5060 Ti |
 | SOAP 128-tiles, student | SOAP | 2.5e-4 | 40.84 | 2.06 | 0.062 | -0.016 | RTX A4000 |
-| **SOAP 128-tiles, student (`recipe="soap"`)** | SOAP | 5e-4 | **37.26** | 2.25 | 0.055 | -0.008 | RTX A4000 |
+| **SOAP 128-tiles, student (`recipe="soap"`; seeds 42 / 7)** | SOAP | 5e-4 | **37.26 / 37.59** | 2.25 / 2.07 | 0.055 / 0.061 | -0.008 / -0.010 | RTX A4000 / RTX 5060 Ti |
 | SOAP 128-tiles, student | SOAP | 1e-3 | 39.45 | 2.51 | 0.061 | +0.009 | RTX A4000 |
 | SOAP 128-tiles, student | SOAP | 2e-3 | 44.15 | 2.88 | 0.062 | | RTX A4000 |
 | SOAP 64-tiles, student | SOAP | 1e-3 | 41.36 | 2.74 | 0.062 | +0.008 | RTX 5060 Ti |
@@ -169,12 +169,20 @@ kept (best) EMA weights; F in meV/Å, E in meV/atom, S and mean pressure error d
 | 128-tiles, `cosine_final` to 5e-5 | SOAP | 5e-4 | 37.81 | 2.09 | 0.058 | -0.012 | RTX A4000 |
 | 128-tiles, `stress_weight` 30 | SOAP | 5e-4 | 37.04 | 3.79 | 0.089 | +0.117 | RTX A4000 |
 | 128-tiles, loss-proportional sampling | SOAP | 5e-4 | 38.20 | 2.05 | 0.061 | -0.012 | RTX A4000 |
+| 128-tiles, `anchor_weight` 1e-3 | SOAP | 5e-4 | 37.43 | 2.05 | 0.056 | -0.014 | RTX A4000 |
+| 128-tiles, student, batch 1 | SOAP | 5e-4 | 39.51 | 2.39 | 0.057 | +0.003 | RTX 5060 Ti |
 
 Recommended for MH-1: `recipe="soap"` (tiled SOAP, lr 5e-4, warm-up + cosine) with the round-0 loss weights; it beats
-AdamW at every lr tried and the PyTorch reference on forces at the same epochs. A stress weight of 30 (the student's)
+AdamW at every lr tried (best 40.78 at 2.5e-4) and the PyTorch reference on forces at the same epochs. A weaker
+anchor (1e-3) and loss-proportional sampling tie. A stress weight of 30 (the student's)
 loses stress and pressure accuracy for no force gain. The library default stays `legacy` until the recipe has been
-checked on other models. A SOAP step costs more than an AdamW step (eigenbasis refresh every 8 steps); see
-`OPTIMISATION_LEDGER.md`.
+checked on other models. NaMOCl4 round 1 (128 training, 24 validation frames, same settings) confirms it: valid F
+33.12 / 33.06 (seeds 42 / 7, RTX A4000) against AdamW 36.23 (RTX 5060 Ti).
+
+Cost: a training step (batch 4, stress on, backward + optimizer step, refresh every 8 steps amortised; interleaved
+blocks in one process) takes, AdamW / SOAP 128-tiles / 64-tiles / old blocks: 15.0 / 31.8 / 19.3 / 20.2 ms on the RTX
+A4000 and 11.1 / 25.2 / 15.2 / 15.8 ms on the RTX 5060 Ti. The gap between 128- and 64-tiles points at the 128-wide eigenbasis work (not
+profiled); 64-tiles are cheaper but less accurate (41.36 against 39.45 at lr 1e-3).
 
 ## Scoring a fine-tuned bundle in float64
 

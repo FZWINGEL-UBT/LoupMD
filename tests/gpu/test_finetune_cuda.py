@@ -116,31 +116,45 @@ def test_weighted_loss_terms(sto_ft):
 
 
 def test_stress_gradient_finite_differences(sto_ft):
-    """d(loss)/dW of the stress term along a random direction per tensor, against central differences."""
+    """d(loss)/dW of the stress term per tensor against Richardson-extrapolated central differences, along a direction
+    half random, half the gradient (a purely random direction in a 10^5-dimensional tensor is nearly orthogonal to the
+    gradient, and the difference's truncation error then exceeds the derivative)."""
     bundle, frames, z_to_sp = sto_ft
     tr = _trainer(bundle)
+
+    def loss():
+        tr.zero_grad()
+        return tr.backward_batch(b, 0.0, 0.0, 1.0, w_s=1e5)
+
     try:
         g = _graphs(tr, frames[:2], z_to_sp, [1.0, 0.4])
         b = ft.collate_graphs(g)
         params = [(i, nm, n) for i, nm, n, t in tr.list_params() if t and n > 0]
+        # tensors the loss reaches (the species embedding, and for MACE-OMAT-0 layer 0's linear_up and message linear,
+        # enter only folded into layer 0's first_C0 tables, so their gradients are exactly zero)
+        loss()
+        params = [p for p in params if np.any(tr.get_param(p[0], p[2])[1] != 0)]
         rng = np.random.default_rng(1)
         picks = [params[0], params[len(params) // 2], params[-1]]
         for i, name, n in picks:
-            v0, _ = tr.get_param(i, n)
-            d = rng.normal(size=n).astype(np.float32)
+            loss()
+            v0, grad = tr.get_param(i, n)
+            v0, grad = v0.copy(), grad.astype(np.float64)
+            r = rng.normal(size=n)
+            d = grad / np.linalg.norm(grad) + r / np.linalg.norm(r)
             d *= max(float(np.sqrt(np.mean(v0.astype(np.float64) ** 2))), 1e-3) / np.linalg.norm(d) * np.sqrt(n)
-            tr.zero_grad()
-            tr.backward_batch(b, 0.0, 0.0, 1.0, w_s=1e5)
-            _, grad = tr.get_param(i, n)
-            ana = float(np.dot(grad.astype(np.float64), d))
-            vals = []
-            for h in (3e-3, -3e-3):
-                tr.set_param(i, v0 + h * d)
-                tr.zero_grad()
-                vals.append(tr.backward_batch(b, 0.0, 0.0, 1.0, w_s=1e5))
-            tr.set_param(i, v0)
-            fd = (vals[0] - vals[1]) / 6e-3
-            assert ana == pytest.approx(fd, rel=0.05, abs=1e-3 * abs(fd) + 1e-6), name
+            ana = float(np.dot(grad, d))
+
+            def cd(h):
+                vals = []
+                for s in (h, -h):
+                    tr.set_param(i, (v0 + s * d).astype(np.float32))
+                    vals.append(loss())
+                tr.set_param(i, v0)
+                return (vals[0] - vals[1]) / (2 * h)
+
+            fd = (4 * cd(1.5e-3) - cd(3e-3)) / 3
+            assert ana == pytest.approx(fd, rel=0.02), name
     finally:
         tr.close()
 
@@ -160,7 +174,7 @@ def test_no_stress_path_unchanged(sto_ft):
         g_new = tr.get_param(i, n)[1].copy()
     finally:
         tr.close()
-    assert l_new == pytest.approx(l_old, rel=1e-6)
+    assert l_new == pytest.approx(l_old, rel=1e-5)  # float32 atomic sums: run-to-run ~1e-6
     assert np.abs(g_new - g_old).max() <= 1e-4 * np.abs(g_old).max() + 1e-12
 
 
@@ -242,7 +256,9 @@ def test_soap_tiles_match_numpy_reference(sto_ft):
             rels.append(float(np.linalg.norm(p1 - p0 - ref) / np.linalg.norm(ref)))
     finally:
         tr.close()
-    assert np.median(rels) < 1e-4 and max(rels) < 2e-2, rels
+    # step 1 is a sign step (V = gt^2, so u = gt / (|gt| + eps) elementwise): float32 rounding of the rotation flips
+    # the signs of near-zero rotated entries, a few percent of the update; from step 2 on the moments average it out
+    assert np.median(rels) < 1e-4 and rels[0] < 5e-2 and max(rels[1:]) < 2e-2, rels
 
 
 def test_soap_trains_and_round_trips(sto_ft, tmp_path):
@@ -251,7 +267,7 @@ def test_soap_trains_and_round_trips(sto_ft, tmp_path):
     bundle, frames, _ = sto_ft
     try:
         res = ft.finetune_cuda(model=bundle, train_data=frames, valid_data=frames[:2], output=tmp_path / "ft",
-                               strategy="full", epochs=4, lr=2e-3, recipe="soap", energy_weight=10.0,
+                               strategy="full", epochs=6, recipe="soap", energy_weight=10.0,
                                force_weight=100.0, stress_weight=1e4, batch_size=2, grad_accum=1, e0_fit="fractions",
                                best_metric="val_loss", eval_every=1, frame_sampling=True, verbose=False)
     except RuntimeError as error:
