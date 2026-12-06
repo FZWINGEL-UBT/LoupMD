@@ -121,7 +121,7 @@ Options of `finetune_cuda` (Python: `loupgym.finetune(..., cuda_options={...})`;
 | `best_metric` | `val_f` | keep the EMA weights of the best `val_f` or `val_loss` epoch |
 | `eval_every` | `max(1, min(5, epochs // 5))` | validation interval (epochs) |
 | `max_grad_norm`, `ema_decay_cap` | `10`, `0.985` | global clip; EMA decay `min(cap, (1+t)/(10+t))` |
-| `optimizer`, `optimizer_options` | `adamw` | `adamw` or `soap`; options `soap_b1`, `soap_b2`, `adam_b1`, `adam_b2`, `eps`, `weight_decay`, `soap_every`, `soap_max_dim`, `sweeps_warm`, `sweeps_cold`, `soap_lr_mult`, `cautious`, `amsgrad`, `lr_scale_mode`, `min_soap_side` |
+| `optimizer`, `optimizer_options` | `adamw` | `adamw` or `soap`; options `soap_b1`, `soap_b2`, `adam_b1`, `adam_b2`, `eps`, `weight_decay`, `soap_every`, `soap_max_dim`, `sweeps_warm`, `sweeps_cold`, `soap_lr_mult`, `cautious`, `amsgrad`, `lr_scale_mode`, `min_soap_side`, `clip_norm_mode` (0: clip on the gradient norm weighted by each tensor's lr factor, as AdamW; 1: raw norm) |
 | `schedule`, `lr_final` | `cosine`, `5e-5` | `cosine` (warm-up, cosine to 0.05 x peak), `cosine_final` (cosine to `lr_final`), `loupt` (Loup-T piecewise linear per step) |
 | `frame_sampling` | `False` | `True` or `{power, uniform, is_beta, smooth, from_epoch}`: loss-proportional frame sampling with importance weights |
 

@@ -1326,6 +1326,9 @@ struct TrainerFT {
         int lr_scale_mode = 0;  // 0: rms/0.1 capped at 1 (as kind 0), 1: rms, 2: 1
         int min_soap_side = 4;
         int clip_norm_mode = 0;  // 0: norm of the gradients times each tensor's lr factor (as kind 0), 1: raw norm
+        // 1: split a matrix side longer than soap_max_dim into near-equal tiles of at most soap_max_dim (a block-diagonal
+        // Kronecker preconditioner, every side rotated); 0: leave such sides unrotated (one-sided or plain Adam)
+        int soap_split = 1;
     } ocfg;
     double last_gnorm = 0.0;  // kind 0: global gradient norm of the last step (the clip's input)
     struct SoapState {
@@ -1354,16 +1357,31 @@ struct TrainerFT {
         soap = SoapState{};
     }
 
-    struct Blk { long off; int rows, cols; };
+    struct Blk { long off; int rows, cols; long ld; };  // row-major tile: element (i, j) at off + i * ld + j
     // SOAP blocks of model param idx (empty: Adam). Shapes from the layer descriptors; a tensor whose blocks do not
-    // cover it exactly stays with Adam.
+    // cover it exactly stays with Adam. With soap_split, sides above soap_max_dim are cut into near-equal tiles.
     std::vector<Blk> soap_blocks(int idx) const {
         std::vector<Blk> out;
         const ParamTensor& P = model.params[idx];
+        auto cuts = [&](int d) {
+            std::vector<std::pair<int, int>> v;  // (start, length)
+            const int md = ocfg.soap_max_dim;
+            const int k = (ocfg.soap_split && md > 0 && d > md) ? (d + md - 1) / md : 1;
+            for (int t = 0, s = 0; t < k; ++t) {
+                const int len = d / k + (t < d % k ? 1 : 0);
+                v.emplace_back(s, len);
+                s += len;
+            }
+            return v;
+        };
         auto mat = [&](int nb, int r, int c) {
             if (nb <= 0 || r <= 0 || c <= 0 || (long)nb * r * c != P.numel) return false;
             if (std::min(r, c) < ocfg.min_soap_side) return false;
-            for (int b = 0; b < nb; ++b) out.push_back(Blk{(long)b * r * c, r, c});
+            const auto rc = cuts(r), cc = cuts(c);
+            for (int b = 0; b < nb; ++b)
+                for (const auto& ri : rc)
+                    for (const auto& ci : cc)
+                        out.push_back(Blk{(long)b * r * c + (long)ri.first * c + ci.first, ri.second, ci.second, (long)c});
             return true;
         };
         for (const LayerFT& L : model.layers) {
@@ -1429,8 +1447,8 @@ struct TrainerFT {
                     lrsk_opt::SoapMat mt{};
                     mt.param = pid;
                     mt.off = b.off;
-                    if (b.rows <= b.cols) { mt.m = b.rows; mt.n = b.cols; mt.xi = b.cols; mt.xj = 1; }
-                    else { mt.m = b.cols; mt.n = b.rows; mt.xi = 1; mt.xj = b.cols; }
+                    if (b.rows <= b.cols) { mt.m = b.rows; mt.n = b.cols; mt.xi = b.ld; mt.xj = 1; }
+                    else { mt.m = b.cols; mt.n = b.rows; mt.xi = 1; mt.xj = b.ld; }
                     mt.pm = (ocfg.soap_max_dim == 0 || mt.m <= ocfg.soap_max_dim) ? 1 : 0;
                     mt.pn = (ocfg.soap_max_dim == 0 || mt.n <= ocfg.soap_max_dim) ? 1 : 0;
                     mt.use_smem = (mt.m <= lrsk_opt::TS && (!mt.pn || mt.n <= lrsk_opt::TS)) ? 1 : 0;
@@ -1800,7 +1818,8 @@ int mace_ft_param_set(void* handle, int idx, const float* val) {
 
 // Optimizer choice. kind 0: the original AdamW (default), kind 1: blocked SOAP + cautious Adam. cfg (ncfg values, the
 // rest keep their defaults): soap_b1, soap_b2, adam_b1, adam_b2, eps, weight_decay, soap_every, soap_max_dim,
-// sweeps_warm, sweeps_cold, soap_lr_mult, cautious, amsgrad, lr_scale_mode, min_soap_side. Resets the SOAP state
+// sweeps_warm, sweeps_cold, soap_lr_mult, cautious, amsgrad, lr_scale_mode, min_soap_side, clip_norm_mode,
+// soap_split. Resets the SOAP state
 // (call before the first step).
 int mace_ft_set_optimizer(void* handle, int kind, const double* cfg, int ncfg) {
     auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
@@ -1821,6 +1840,7 @@ int mace_ft_set_optimizer(void* handle, int kind, const double* cfg, int ncfg) {
             else if (i == 13) o.lr_scale_mode = (int)x;
             else if (i == 14) o.min_soap_side = (int)x;
             else if (i == 15) o.clip_norm_mode = (int)x;
+            else if (i == 16) o.soap_split = (int)x;
         }
         if (o.lr_scale_mode < 0 || o.lr_scale_mode > 2) throw std::runtime_error("mace_ft: lr_scale_mode must be 0, 1 or 2");
         if (o.soap_every < 1) o.soap_every = 1;

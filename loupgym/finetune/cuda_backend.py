@@ -476,6 +476,7 @@ _OPT_KEYS = {
     "soap_b1": 0.995, "soap_b2": 0.995, "adam_b1": 0.9, "adam_b2": 0.99, "eps": 1e-8, "weight_decay": 0.0,
     "soap_every": 10, "soap_max_dim": 128, "sweeps_warm": 4, "sweeps_cold": 30, "soap_lr_mult": 1.5,
     "cautious": 1, "amsgrad": 1, "lr_scale_mode": 0, "min_soap_side": 4, "clip_norm_mode": 0,
+    "soap_split": 1,
 }
 
 
