@@ -975,7 +975,8 @@ def finetune_cuda(
 
             if (ep % eval_every == 0) or (ep == epochs) or (ep == 1):
                 sc = _eval_graphs_cuda(tr, va_graphs, batch_size=eval_bs, use_ema=True, loss_weights=vw)
-                history.append({"epoch": ep, "loss": ep_loss / max(1, n_chunks),
+                # "loss" is the validation loss (from sc); "train_loss" the epoch's mean training loss
+                history.append({"epoch": ep, "train_loss": ep_loss / max(1, n_chunks),
                                 "lr": lr * _lr_mult(schedule, epochs, float(ep), lr, lr_final),
                                 "time_s": round(time.perf_counter() - t_train0, 2), **sc})
                 s_txt = (f" dP={sc['p_mean_gpa']:+.3f} GPa S={sc['s_gpa']:.3f} GPa" if sc.get("s_gpa") is not None else "")
