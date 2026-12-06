@@ -451,8 +451,14 @@ def finetune(
     device: int = 0,
     seed: int = 42,
     verbose: bool = True,
+    cuda_options: dict | None = None,
 ) -> FinetuneResult:
-    """Fine-tune any LoupMD foundation MACE checkpoint and export a verified ``.loup`` bundle."""
+    """Fine-tune any LoupMD foundation MACE checkpoint and export a verified ``.loup`` bundle.
+
+    ``cuda_options`` passes further keyword arguments to the pure-CUDA backend (``finetune_cuda``: recipe, optimizer,
+    schedule, frame weights, E0 fit, ...); see docs/loupgym/finetune.md."""
+    if cuda_options and backend != "cuda":
+        raise InputError("cuda_options apply to backend='cuda' only")
     if backend not in ("cuda", "pytorch"):
         raise InputError(f"unknown fine-tuning backend {backend!r} (expected 'cuda' or 'pytorch')")
     if backend == "cuda":
@@ -480,6 +486,7 @@ def finetune(
             replay_weight=replay_weight,
             energy_weight=energy_weight,
             force_weight=force_weight,
+            stress_weight=stress_weight,
             batch_size=batch_size,
             grad_accum=grad_accum,
             keep_e0=keep_e0,
@@ -492,6 +499,7 @@ def finetune(
             device=device,
             seed=seed,
             verbose=verbose,
+            **(cuda_options or {}),
         )
 
     import torch

@@ -53,6 +53,11 @@ def add_parser(sub):
     parser.add_argument("--force-weight", type=float, default=100.0, help="force loss weight (default 100.0)")
     parser.add_argument("--stress-weight", type=float, default=None,
                         help="stress loss weight (default auto: 10.0 on periodic frames)")
+    parser.add_argument("--recipe", default=None,
+                        help="cuda backend recipe: legacy or soap (default legacy; see docs/loupgym/finetune.md)")
+    parser.add_argument("--cuda-option", action="append", default=[], metavar="KEY=VALUE",
+                        help="further cuda backend option (JSON value), e.g. e0_fit=\"fractions\", best_metric="
+                             "\"val_loss\", replay_group_weights={\"hull\":0.1,\"other\":0.05} (repeatable)")
 
     parser.add_argument("--batch-size", type=int, default=None, help="training batch size (default auto)")
     parser.add_argument("--grad-accum", type=int, default=None, help="gradient accumulation steps (default auto)")
@@ -81,6 +86,23 @@ def _collapse_list(items):
     if not items:
         return None
     return items[0] if len(items) == 1 else list(items)
+
+
+def _cuda_options(args) -> dict | None:
+    import json
+
+    opts = {}
+    for item in args.cuda_option or []:
+        key, sep, val = item.partition("=")
+        if not sep or not key.strip():
+            raise SystemExit(f"--cuda-option expects KEY=VALUE, got {item!r}")
+        try:
+            opts[key.strip()] = json.loads(val)
+        except json.JSONDecodeError:
+            opts[key.strip()] = val
+    if args.recipe:
+        opts["recipe"] = args.recipe
+    return opts or None
 
 
 def run(args) -> int:
@@ -125,6 +147,7 @@ def run(args) -> int:
         device=int(args.device),
         seed=int(args.seed),
         verbose=not bool(args.quiet),
+        cuda_options=_cuda_options(args),
     )
     if res.gate_passed is False:
         return 1

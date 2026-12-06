@@ -41,8 +41,10 @@ The pure-CUDA trainer supports all 6 foundation model families (all 5 generic la
 4. **Scale-invariant GPU AdamW + Anchor + EMA (`mace_ft_kernels.cuh`):**
    - Automatically rescales each parameter tensor's learning rate and gradient norm contribution by its initial RMS weight scale (`rms / 0.1` when `rms < 0.1`), compensating for `.loup` constant folding of `1 / (avg_num_neighbors * sqrt(C))`.
    - Applies L2 anchor regularization (`--anchor-weight`) toward the pretrained weights to prevent catastrophic forgetting, clips global gradient norm (`10.0`), and tracks an Exponential Moving Average (`decay_cap = 0.985`).
-5. **Active-head E0 alignment & 2-stage schedule:** Fits per-species atomic energy offsets (`E0`) by least squares on the training split before and after training, uses linear warmup + cosine LR decay, and boosts the energy loss weight `20x` in the final 20% of epochs.
-6. **Parity verification:** After saving `finetuned.loup`, evaluates test frames with `libloupmd.so` (`LoupEngine`) and verifies exact energy and force agreement (`dF_max <= 1e-3 eV/Å`).
+5. **Active-head E0 alignment & 2-stage schedule:** Fits per-species atomic energy offsets (`E0`) by least squares on the training split before and after training (`e0_fit`: `counts`, or `fractions` with a truncated SVD), shifts the replay references by the same offsets, uses linear warmup + cosine LR decay, and boosts the energy loss weight `20x` in the final 20% of epochs (`energy_tail_boost`).
+6. **Stress loss:** the virial `sigma = (1/V) sum_e sym(dE/dv_e ⊗ v_e)` (ASE sign, eV/Å³, ZBL included) from the force pass's edge derivatives; its adjoint enters Phase 3a as `bar_edge_dvec += bar_W v_e`. Frames without a stress label (or without a cell) add nothing. Long-range (`PolarLR`) models refuse a stress loss.
+7. **Optimizers:** the scale-invariant AdamW above (`optimizer="adamw"`, default) or blocked SOAP (`optimizer="soap"`): one Kronecker eigenbasis pair per weight block (each e3nn degree is its own `.loup` tensor; species-stacked tensors and the per-path rows of the linear layers get a block each), sides above `soap_max_dim` (128) unrotated, refreshed every `soap_every` (10) steps, cautious AMSGrad-Adam on embeddings, readouts and blocks with a side below 4. The kernels are the Loup-T student trainer's (`src/train/lrsk/lrsk_full_soap.cuh`).
+8. **Parity verification:** After saving `finetuned.loup`, evaluates test frames with `libloupmd.so` (`LoupEngine`) and verifies energy, force and (periodic frames, short-range models) stress agreement (`dE < 0.05 meV/atom`, `dF_max < 1e-3 eV/Å`, `dS_max < 1e-5 eV/Å³`).
 
 ## Verified GPU benchmarks (RTX 5060 Ti, `sm_120`)
 
@@ -82,7 +84,49 @@ To prevent forgetting outside your fine-tuning domain:
 | Training engine | `libloupmd_ft.so` (pure C++/CUDA, zero `torch` when given a `.loup` bundle) | PyTorch (+ optional CuEquivariance) |
 | Speed | **~20× faster** wall-clock on RTX 5060 Ti | Standard PyTorch speed |
 | Output | Verified `finetuned.loup` + `report.json` | `finetuned.model` + exported `finetuned.loup` + 3× float64 gate |
-| Stress loss / LoRA / CPU | Not needed for energy+force fine-tuning (use `--backend pytorch` if you need stress loss, `--strategy lora`, `.model` export, or CPU training) | Supported |
+| Stress loss | Yes (short-range models; refused for `PolarLR`) | Yes |
+| Per-frame weights, replay groups | Yes (`frame_weight` info key, `train_weights`, `replay_group_weights`) | Replay weight only |
+| Optimizers | Scale-invariant AdamW, blocked SOAP | AdamW |
+| LoRA / `.model` export / CPU | No (use `--backend pytorch`) | Supported |
+
+## Stress, frame weights and training options (`--backend cuda`)
+
+Loss of one batch of `G` frames and `N` atoms (`w_g` the frame weight, `s_g` = 1 when frame `g` has a stress label):
+
+```text
+L = energy_weight/G sum_g w_g (dE_g/N_g)^2 + force_weight/(3N) sum_i w_g(i) |dF_i|^2
+  + stress_weight/G sum_g w_g s_g mean_ab(dS_g,ab^2) + anchor_weight mean((W - W0)^2)
+```
+
+E in eV, F in eV/Å, S in eV/Å³ (ASE sign, from `REF_stress`, 3x3 or Voigt-6). `stress_weight=None` (default) means 10
+when every training frame has a stress label and the model is short-range, else 0. Unit mapping: a stress weight `ws`
+here equals `ws` in NaMOCl4's `ft_mh1.py` and in the Loup-T student trainer (which divides by 9 per frame with a
+stress label: the same when every frame has one). An RMS stress error of 1 GPa (1/160.2 eV/Å³) costs
+`ws / 160.2^2` loss units: 3.9 at `ws = 1e5`, 0.0012 at `ws = 30`; a force error of 0.1 eV/Å costs 1 at
+`force_weight = 100`.
+
+Options of `finetune_cuda` (Python: `loupgym.finetune(..., cuda_options={...})`; CLI: `--recipe NAME`,
+`--cuda-option KEY=JSON`):
+
+| Option | Default | Meaning |
+| :--- | :--- | :--- |
+| `recipe` | `legacy` | `legacy` (AdamW, cosine to 0.05 x peak) or `soap` (sets `optimizer`, `optimizer_options`, `schedule`, `lr_final`; explicit options win) |
+| `frame_weight_key` | `frame_weight` | ASE `info` key with a training frame's weight (default 1) |
+| `train_weights`, `replay_weights` | none | weight arrays, one per frame (override the info key) |
+| `replay_group_key`, `replay_group_weights` | `replay_group`, none | replay weight per group, e.g. `{"hull": 0.1, "hull_MO": 0.03, "other": 0.05}`; frames of no listed group take `replay_weight` |
+| `e0_fit`, `e0_rel_cut` | `counts`, `1e-6` | E0 fit on species counts (lstsq) or on composition fractions (truncated SVD) |
+| `replay_e0_shift` | `True` | shift the replay references by the fitted E0 offsets |
+| `energy_tail_boost`, `tail_start` | `20`, `0.8` | energy weight factor after `tail_start` x epochs |
+| `tail_weights` | none | absolute weights after `tail_start`, e.g. `{"energy_weight": 4000}` (replaces the boost) |
+| `best_metric` | `val_f` | keep the EMA weights of the best `val_f` or `val_loss` epoch |
+| `eval_every` | `max(1, min(5, epochs // 5))` | validation interval (epochs) |
+| `max_grad_norm`, `ema_decay_cap` | `10`, `0.985` | global clip; EMA decay `min(cap, (1+t)/(10+t))` |
+| `optimizer`, `optimizer_options` | `adamw` | `adamw` or `soap`; options `soap_b1`, `soap_b2`, `adam_b1`, `adam_b2`, `eps`, `weight_decay`, `soap_every`, `soap_max_dim`, `sweeps_warm`, `sweeps_cold`, `soap_lr_mult`, `cautious`, `amsgrad`, `lr_scale_mode`, `min_soap_side` |
+| `schedule`, `lr_final` | `cosine`, `5e-5` | `cosine` (warm-up, cosine to 0.05 x peak), `cosine_final` (cosine to `lr_final`), `loupt` (Loup-T piecewise linear per step) |
+| `frame_sampling` | `False` | `True` or `{power, uniform, is_beta, smooth, from_epoch}`: loss-proportional frame sampling with importance weights |
+
+`lr_scale_mode` 0 multiplies each tensor's step by `min(1, rms/0.1)` (the folded-weight compensation above), 1 by its
+`rms` (close to PyTorch's step on e3nn-normalised weights), 2 by 1.
 
 ## Using the fine-tuned bundle in LoupMD
 
