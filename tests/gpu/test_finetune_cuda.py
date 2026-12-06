@@ -169,7 +169,7 @@ def test_soap_with_identity_bases_is_adam(sto_ft):
     bundle, frames, z_to_sp = sto_ft
     common = dict(soap_b1=0.9, adam_b1=0.9, soap_b2=0.99, adam_b2=0.99, soap_lr_mult=1.0, cautious=0, amsgrad=0)
     deltas = []
-    for cfg in (dict(soap_max_dim=1, **common), dict(min_soap_side=10**9, **common)):
+    for cfg in (dict(soap_max_dim=1, soap_split=0, **common), dict(min_soap_side=10**9, **common)):
         tr = _trainer(bundle)
         try:
             tr.set_optimizer("soap", **cfg)
@@ -189,6 +189,60 @@ def test_soap_with_identity_bases_is_adam(sto_ft):
         a, s = deltas[1][i], deltas[0][i]
         scale = max(np.abs(a).max(), 1e-30)
         assert np.mean(np.abs(a - s) > 1e-3 * scale) < 1e-3, i
+
+
+def test_soap_tiles_match_numpy_reference(sto_ft):
+    """soap_split cuts sides above soap_max_dim into tiles, every side rotated; driven with chosen gradients, a tile's
+    steps equal a float64 SOAP that takes the trainer's bases (statistics, rotations, Adam step, rotate-back)."""
+    bundle, _, _ = sto_ft
+    tr = _trainer(bundle)
+    if not hasattr(tr._lib, "mace_ft_soap_block"):
+        tr.close()
+        pytest.skip("libloupmd_ft.so predates the SOAP diagnostics")
+    b1 = b2 = 0.95
+    lr, every, eps = 1e-3, 3, 1e-8
+    try:
+        tr.set_optimizer("soap", soap_b1=b1, soap_b2=b2, soap_every=every, soap_max_dim=32, soap_split=1, eps=eps,
+                         soap_lr_mult=1.0, cautious=0, amsgrad=0, lr_scale_mode=2)
+        info = tr.optimizer_info()
+        assert info["max_block_side"] <= 32 and info["preconditioned_sides"] == 2 * info["soap_blocks"]
+        blk = next(b for b in (tr.soap_block(k) for k in range(info["soap_blocks"])) if b["m"] >= 16 and b["n"] >= 16)
+        numel = {i: n for i, _, n, t in tr.list_params()}[blk["param"]]
+        m, n = blk["m"], blk["n"]
+        ix = blk["off"] + np.arange(m)[:, None] * blk["xi"] + np.arange(n)[None, :] * blk["xj"]
+        rng = np.random.default_rng(3)
+        A = rng.normal(size=(m, m)) / np.sqrt(m)
+        B = rng.normal(size=(n, n)) / np.sqrt(n)
+        M = np.zeros((m, n)); V = np.zeros((m, n)); L = np.zeros((m, m)); R = np.zeros((n, n))
+        Qm, Qn = np.eye(m), np.eye(n)
+        tr.zero_grad()
+        rels = []
+        for t in range(1, 13):
+            G = (1e-3 * A @ rng.normal(size=(m, n)) @ B).astype(np.float32)
+            g = np.zeros(numel, np.float32)
+            g[ix] = G
+            tr.set_grad(blk["param"], g)
+            p0 = tr.get_param(blk["param"], numel)[0][ix].astype(np.float64)
+            tr.step(lr, lr, max_grad_norm=0.0, anchor_weight=0.0, ema_decay_cap=0.985)
+            p1 = tr.get_param(blk["param"], numel)[0][ix].astype(np.float64)
+            Gd = G.astype(np.float64)
+            M = b1 * M + (1 - b1) * Gd
+            L = b2 * L + (1 - b2) * Gd @ Gd.T
+            R = b2 * R + (1 - b2) * Gd.T @ Gd
+            if (t - 1) % every == 0:
+                now = next(b for b in (tr.soap_block(k) for k in range(info["soap_blocks"]))
+                           if b["param"] == blk["param"] and b["off"] == blk["off"])
+                assert np.abs(now["Lm"] - L).max() <= 1e-5 * np.abs(L).max()
+                Qm, Qn = now["Qm"].astype(np.float64), now["Qn"].astype(np.float64)
+                assert np.abs(Qm.T @ Qm - np.eye(m)).max() < 1e-3
+            gt = Qm.T @ Gd @ Qn
+            V = b2 * V + (1 - b2) * gt * gt
+            u = (Qm.T @ M @ Qn / (1 - b1**t)) / (np.sqrt(V / (1 - b2**t)) + eps)
+            ref = -lr * Qm @ u @ Qn.T
+            rels.append(float(np.linalg.norm(p1 - p0 - ref) / np.linalg.norm(ref)))
+    finally:
+        tr.close()
+    assert np.median(rels) < 1e-4 and max(rels) < 2e-2, rels
 
 
 def test_soap_trains_and_round_trips(sto_ft, tmp_path):

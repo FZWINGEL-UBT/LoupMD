@@ -1366,7 +1366,8 @@ struct TrainerFT {
         auto cuts = [&](int d) {
             std::vector<std::pair<int, int>> v;  // (start, length)
             const int md = ocfg.soap_max_dim;
-            const int k = (ocfg.soap_split && md > 0 && d > md) ? (d + md - 1) / md : 1;
+            // tiles narrower than min_soap_side would only multiply the blocks: such a max dim leaves sides unrotated
+            const int k = (ocfg.soap_split && md >= std::max(1, ocfg.min_soap_side) && d > md) ? (d + md - 1) / md : 1;
             for (int t = 0, s = 0; t < k; ++t) {
                 const int len = d / k + (t < d % k ? 1 : 0);
                 v.emplace_back(s, len);
