@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <random>
@@ -1443,12 +1444,16 @@ struct TrainerFT {
                         mt.Bn = ws; ws = al16(ws + (long)mt.n * mt.n);
                     }
                     mt.V = ws; ws = al16(ws + (long)mt.m * mt.n);
-                    if (!mt.use_smem) {
-                        const long mn = std::max((long)mt.m * mt.n, std::max((long)mt.m * mt.m, (long)mt.n * mt.n));
+                    if (!mt.use_smem) {  // apply: m x n; eigen refresh: d x d of a preconditioned side only
+                        const long mn = std::max((long)mt.m * mt.n, std::max(mt.pm ? (long)mt.m * mt.m : 0L,
+                                                                              mt.pn ? (long)mt.n * mt.n : 0L));
                         mt.W1 = ws; ws = al16(ws + mn); mt.W2 = ws; ws = al16(ws + mn);
                         mt.W3 = ws; ws = al16(ws + mn); mt.W4 = ws; ws = al16(ws + mn);
                     }
                     soap.max_side = std::max(soap.max_side, mt.n);
+                    if (std::getenv("LOUP_FT_SOAP_VERBOSE"))
+                        std::fprintf(stderr, "soap block %s off %ld: %d x %d (rotated %s%s)\n", P.bundle_key.c_str(),
+                                     (long)b.off, b.rows, b.cols, mt.pm ? "m" : "", mt.pn ? "n" : "");
                     const int mid = (int)mats.size();
                     mats.push_back(mt);
                     for (int ch = 0; ch < mt.nch; ++ch) hu.push_back(make_int2(mid, ch));
