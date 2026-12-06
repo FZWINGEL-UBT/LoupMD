@@ -110,7 +110,7 @@ Options of `finetune_cuda` (Python: `loupgym.finetune(..., cuda_options={...})`;
 
 | Option | Default | Meaning |
 | :--- | :--- | :--- |
-| `recipe` | `legacy` | `legacy` (AdamW, cosine to 0.05 x peak) or `soap` (sets `optimizer`, `optimizer_options`, `schedule`, `lr_final`; explicit options win) |
+| `recipe` | `legacy` | `legacy` (AdamW, cosine to 0.05 x peak) or `soap` (tiled SOAP, see "Recipe screen" below; sets `optimizer`, `optimizer_options`, `schedule`, `lr`; explicit options win) |
 | `frame_weight_key` | `frame_weight` | ASE `info` key with a training frame's weight (default 1) |
 | `train_weights`, `replay_weights` | none | weight arrays, one per frame (override the info key) |
 | `replay_group_key`, `replay_group_weights` | `replay_group`, none | replay weight per group, e.g. `{"hull": 0.1, "hull_MO": 0.03, "other": 0.05}`; frames of no listed group take `replay_weight` |
@@ -121,12 +121,82 @@ Options of `finetune_cuda` (Python: `loupgym.finetune(..., cuda_options={...})`;
 | `best_metric` | `val_f` | keep the EMA weights of the best `val_f` or `val_loss` epoch |
 | `eval_every` | `max(1, min(5, epochs // 5))` | validation interval (epochs) |
 | `max_grad_norm`, `ema_decay_cap` | `10`, `0.985` | global clip; EMA decay `min(cap, (1+t)/(10+t))` |
-| `optimizer`, `optimizer_options` | `adamw` | `adamw` or `soap`; options `soap_b1`, `soap_b2`, `adam_b1`, `adam_b2`, `eps`, `weight_decay`, `soap_every`, `soap_max_dim`, `sweeps_warm`, `sweeps_cold`, `soap_lr_mult`, `cautious`, `amsgrad`, `lr_scale_mode`, `min_soap_side`, `clip_norm_mode` (0: clip on the gradient norm weighted by each tensor's lr factor, as AdamW; 1: raw norm) |
+| `optimizer`, `optimizer_options` | `adamw` | `adamw` or `soap`; options `soap_b1`, `soap_b2`, `adam_b1`, `adam_b2`, `eps`, `weight_decay`, `soap_every`, `soap_max_dim`, `sweeps_warm`, `sweeps_cold`, `soap_lr_mult`, `cautious`, `amsgrad`, `lr_scale_mode`, `min_soap_side`, `soap_split` (1: cut every side longer than `soap_max_dim` into near-equal tiles, each rotated; 0: leave such sides unrotated), `clip_norm_mode` (0: clip on the gradient norm weighted by each tensor's lr factor, as AdamW; 1: raw norm) |
 | `schedule`, `lr_final` | `cosine`, `5e-5` | `cosine` (warm-up, cosine to 0.05 x peak), `cosine_final` (cosine to `lr_final`), `loupt` (Loup-T piecewise linear per step) |
 | `frame_sampling` | `False` | `True` or `{power, uniform, is_beta, smooth, from_epoch}`: loss-proportional frame sampling with importance weights |
 
 `lr_scale_mode` 0 multiplies each tensor's step by `min(1, rms/0.1)` (the folded-weight compensation above), 1 by its
 `rms` (close to PyTorch's step on e3nn-normalised weights), 2 by 1.
+
+### SOAP tiles
+
+SOAP preconditions a weight matrix `G` (m x n) as `Q_L [(Q_L^T M Q_R) / sqrt(V)] Q_R^T` with the eigenbases of
+EMAs of `G G^T` and `G^T G`. A side longer than `soap_max_dim` used to stay unrotated. In MH-1 most sides are longer
+than 128 (`W_up` 128 x 512, `W_lin` 128 x 2048, `W_2`/`W_sc`/`W_p` 512 x 512, ...): 13 of the 33 trained tensors had
+no rotation at all and the others one side only, so "SOAP" was mostly Adam. With `soap_split` 1 (default) every
+long side is cut into near-equal tiles of at most `soap_max_dim` and each tile gets its own bases (a block-diagonal
+Kronecker preconditioner): 636 tiles and 1272 rotated sides for MH-1 at 128. On 150 steps of round-0 data the
+training loss fell to 0.63 with 128-tiles, 0.94 with 64-tiles, 0.98 with the old blocks and 1.47 with AdamW (trillian,
+RTX A4000). The port matches a float64 numpy SOAP that takes the trainer's bases (open loop per step ~1e-5
+relative; `tests/gpu/test_finetune_cuda.py::test_soap_tiles_match_numpy_reference`).
+
+### Recipe screen (MH-1 `matpes_r2scan`, NaMOCl4 round 0, 6 December 2026)
+
+64 training frames, 12 validation frames, replay `replay_noaudit_nomo` (group weights hull 0.1, hull_MO 0.03, other
+0.05), `energy_weight` 1e3, `force_weight` 100, `stress_weight` 1e5, `anchor_weight` 1e-2, batch 4, 40 epochs,
+`e0_fit="fractions"`, `best_metric="val_loss"`, warm-up + cosine. "student" = the Loup-T student's batch-4 betas
+(bases and SOAP moments 0.98, Adam 0.85 / 0.961), refresh every 8 steps, `soap_lr_mult` 1, cautious and AMSGrad on
+(the option defaults). Validation metrics of the
+kept (best) EMA weights; F in meV/Å, E in meV/atom, S and mean pressure error dP in GPa.
+
+| Run | Optimizer | lr | F | E | S | dP | GPU |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| PyTorch `ft_mh1.py` (reference) | AdamW | 5e-4 | 41.06 | 2.40 | 0.064 | -0.019 | RTX 5060 Ti |
+| AdamW | AdamW | 2.5e-4 | | | | | |
+| AdamW | AdamW | 5e-4 | 44.01 | 3.31 | 0.070 | +0.015 | RTX 5060 Ti |
+| AdamW | AdamW | 1e-3 | 53.67 | 4.36 | 0.095 | +0.030 | RTX 5060 Ti |
+| AdamW | AdamW | 2e-3 | 60.31 | 5.70 | 0.154 | +0.078 | RTX 5060 Ti |
+| SOAP, old blocks (one side or none rotated) | SOAP | 1e-3 | 45.50 | 3.08 | 0.064 | +0.013 | RTX 5060 Ti |
+| SOAP, old blocks | SOAP | 2e-3 | 56.57 | 4.37 | 0.090 | +0.056 | RTX 5060 Ti |
+| SOAP, old blocks | SOAP | 4e-3 | 70.09 | 6.02 | 0.106 | +0.072 | RTX 5060 Ti |
+| SOAP 128-tiles, student | SOAP | 2.5e-4 | 40.84 | 2.06 | 0.062 | -0.016 | RTX A4000 |
+| **SOAP 128-tiles, student (`recipe="soap"`)** | SOAP | 5e-4 | **37.26** | 2.25 | 0.055 | -0.008 | RTX A4000 |
+| SOAP 128-tiles, student | SOAP | 1e-3 | 39.45 | 2.51 | 0.061 | +0.009 | RTX A4000 |
+| SOAP 128-tiles, student | SOAP | 2e-3 | 44.15 | 2.88 | 0.062 | | RTX A4000 |
+| SOAP 64-tiles, student | SOAP | 1e-3 | 41.36 | 2.74 | 0.062 | +0.008 | RTX 5060 Ti |
+| SOAP 128-tiles, betas 0.95 | SOAP | 1e-3 | 40.19 | 2.78 | 0.064 | +0.006 | RTX 5060 Ti |
+| SOAP 128-tiles, student, no AMSGrad | SOAP | 1e-3 | 39.84 | 2.47 | 0.060 | +0.009 | RTX 5060 Ti |
+| 128-tiles, `cosine_final` to 5e-5 | SOAP | 5e-4 | 37.81 | 2.09 | 0.058 | -0.012 | RTX A4000 |
+| 128-tiles, `stress_weight` 30 | SOAP | 5e-4 | 37.04 | 3.79 | 0.089 | +0.117 | RTX A4000 |
+| 128-tiles, loss-proportional sampling | SOAP | 5e-4 | 38.20 | 2.05 | 0.061 | -0.012 | RTX A4000 |
+
+Recommended for MH-1: `recipe="soap"` (tiled SOAP, lr 5e-4, warm-up + cosine) with the round-0 loss weights; it beats
+AdamW at every lr tried and the PyTorch reference on forces at the same epochs. A stress weight of 30 (the student's)
+loses stress and pressure accuracy for no force gain. The library default stays `legacy` until the recipe has been
+checked on other models. A SOAP step costs more than an AdamW step (eigenbasis refresh every 8 steps); see
+`OPTIMISATION_LEDGER.md`.
+
+## Scoring a fine-tuned bundle in float64
+
+A fine-tuned `.loup` has no exact MACE `.model` counterpart: the trainer changes the folded tensors (for example
+layer 0's per-species `first_C0` blocks, which fold the embedding, `linear_up`, the radial output layer and
+`linear_1`), and these need not factor back into MACE's parameters. To score it where a float64 MACE calculator is
+expected, use the float64 CPU reference executor of the bundle (the GPU engine's algorithm in torch, autograd forces
+and stress); the base checkpoint is read only for its symmetric-contraction programs:
+
+```python
+from loupmd.ase.ref_calculator import LoupRefCalculator
+
+atoms.calc = LoupRefCalculator("ft_out/finetuned.loup", "mace-mh-1.model")
+```
+
+The fitted E0 of the fine-tune are stored in the bundle, so energies are on the reference of the training labels.
+
+Checks (6 December 2026, CPU, MH-1 `matpes_r2scan`): the untrained bundle against `MACECalculator` float64 on 10
+NaMOCl4 audit-type frames (8-56 atoms) agrees to 1.2e-5 meV/atom, 3.4e-6 eV/Å and 2.2e-6 GPa (the float32 spline
+coefficients); five fine-tuned bundles against the GPU engine (float32) on 24 validation frames agree to 1.1e-3
+meV/atom, 1.8e-5 eV/Å (9e-6 relative) and 3.9e-5 GPa; their energy RMSE against the DFT labels equals the
+trainer's validation E (1.576 / 1.567 / 2.144 meV/atom).
 
 ## Using the fine-tuned bundle in LoupMD
 

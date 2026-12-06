@@ -633,6 +633,18 @@ FP32 optimizer steps of the Loup-S student (status [section 7][s7]); "ms" is ms 
 | [p2-ilmlip-fastlrsk-v41](#p2-ilmlip-fastlrsk-v41) | Phase-2 FastLR-SK architecture + Engine `v41` (`libloupmd.so`) + pure-CUDA trainer `v3`: L1 sum-swap (`smem`), L2 multipole fields (`q16_c4` & half-warp `q16_c2` 8-edge-in-16-lane subwarp for `c=(2,2,0)`), trimmed `l=2,3 -> 8,4` channels for Salt/`n3tbu`, burst MD graph, `LOUP_LRSK_FT_LIB` pure-CUDA trainer | `libloupmd.so` (`v41`); `q16_c2` (`c1=2`); `taper=...,8,4` | ADOPTED (`5060 Ti only` final gate) | RTX 5060 Ti median 3x500 warmed steps <=0.0500 us/at on ALL 4 systems (`SrTiO3 N=5000`: 0.0462 NVE / 0.0490 LGV, 960/960 phonons; `Salt N=3888`: 0.0451 / 0.0474; `n3tbu N=4320`: 0.0464 / 0.0493, test F=20.81 meV/A; `Water N=5184`: 0.0464 / 0.0497, target F=19.78 / test F=21.12 meV/A); 4/4 3x FP32-vs-FP64 gates & 8/8 burst MD parity pass | section 8 |
 | [p2-fast50-arch-rejected](#p2-fast50-arch-rejected) | Phase-2 Fast50 rejected architecture probes: `NodeQ` node-only quadrupole / charge-gradient (`p2_lrsk_v5_nodeQ.py`), Salt `c=(2,2,0)`, and Water tight L1 cutoffs `r_L1=3.5..4.0 A` at `r_L2=5.8 A` | probe scripts | REJECTED (`5060 Ti only` + workstations/Colab) | `NodeQ2`/`NodeQ2_gradG` slower to converge (`21.20 / 22.00` vs `19.78` Water `t_test_target` without gain); Salt `c=(2,2,0)` `9.20–10.02 meV/A` lost to `c=(4,4,0)` `t=[24,16,8,4]` (`8.19–8.40`); tight Water `r_L1` lost accuracy at `c=(2,2,0)` | section 8 |
 
+### MACE fine-tune engine (`libloupmd_ft.so`, 6 December 2026)
+
+Foundation-model fine-tuning on the folded `.loup` tensors (`src/train/mace_ft/`, `finetune(backend="cuda")`);
+MH-1 `matpes_r2scan`, NaMOCl4 round 0 (64 training, 12 validation frames, replay), stress loss on, batch 4, 40
+epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/finetune.md`, "Recipe screen").
+
+| ID | What | Status | Result | Evidence |
+| --- | --- | --- | --- | --- |
+| [mft-soap-tiles](#mft-soap-tiles) | SOAP sides longer than `soap_max_dim` cut into near-equal tiles, each with its own eigenbases (`soap_split` 1), instead of left unrotated | ADOPTED (default `soap_split` 1; RTX A4000 + 5060 Ti) | old SOAP was mostly Adam (13 of 33 MH-1 tensors unrotated, the rest one side): 150-step train loss 0.98 (old) -> 0.63 (128-tiles), AdamW 1.47; 40 epochs valid F 37.3 (tiled, lr 5e-4) against AdamW 44.0 and old SOAP 45.5 (lr 1e-3) | `finetune.md` |
+| [mft-soap-clip](#mft-soap-clip) | SOAP clips on the lr-factor-weighted gradient norm, as AdamW (`clip_norm_mode` 0) | ADOPTED (default) | gradient norms are 800-9000 against the clip at 10, so the clip is always active and its norm sets every step; the weighted norm makes SOAP and AdamW steps comparable | `finetune.md` |
+| [mft-recipe-soap](#mft-recipe-soap) | `recipe="soap"`: 128-tiles, the Loup-T student's batch-4 betas (0.98 / 0.98, Adam 0.85 / 0.961), refresh every 8, lr 5e-4, warm-up + cosine | ADOPTED AS RECIPE (library default stays `legacy`) | valid F 37.26 / E 2.25 / S 0.055 against AdamW 44.01 / 3.31 / 0.070 and PyTorch `ft_mh1.py` 41.06 / 2.40 / 0.064; lr 2.5e-4 / 1e-3 / 2e-3: 40.84 / 39.45 / 44.15; 64-tiles 41.36, betas 0.95 40.19, stress weight 30 37.04 but S 0.089, dP +0.117 GPa | `finetune.md` |
+
 ### Measurements without a switch
 
 | ID | What | Status | Result | Evidence |
@@ -6316,6 +6328,32 @@ spread (0.2-0.5 s), now with no import at all.
 <a id="p2-ilmlip-fastlrsk-v41"></a>**p2-ilmlip-fastlrsk-v41** (ADOPTED, 27 November 2026, `5060 Ti only` final verification). Phase-2 FastLR-SK inference (`ilmlip.cu` / `ilmlip_fast_pathAB.cuh` promoted as `v41` -> `libloupmd.so`) and pure-CUDA trainer `v3` (`lrsk_full_trainer.py` + `lrsk_full_n3tbu.py`). Key pieces: `q16_c2` 8-edge-in-16-lane subwarp L2 multipole forward/backward for Water `c=(2,2,0) nb=(8,8) r=(4.2,5.8)` (`0.285–0.300 -> 0.2407 ms` NVE, `0.2576 ms` LGV = `0.0464 / 0.0497 us/at` on `N=5184`), `l=2,3 -> 8,4` trimmed L1 channel taper (`[24,16,8,4]` on Salt `0.0451 / 0.0474 us/at`, `[16,16,8,4]` on `n3tbu` `0.0464 / 0.0493 us/at`), and `SrTiO3` `t=[16,16,12,8]` (`0.0462 / 0.0490 us/at`, `960/960` phonons PASS). Verified end-to-end on promoted `./libloupmd.so`: 4/4 real 3x FP32-vs-FP64 gates PASS (`E<=0.11x, F<=0.31x, S<=0.59x`), 8/8 50-step NVE & LGV burst MD parity PASS (`dp<=1.46e-6, dv<=5.04e-6`), and all 4 warmed 3x500 median step times <=0.0500 us/at.
 
 <a id="p2-fast50-arch-rejected"></a>**p2-fast50-arch-rejected** (REJECTED, 27 November 2026, `5060 Ti only` + workstations/Colab). Three Fast50 architectural alternatives screened and dropped: (1) `NodeQ` node-only quadrupole contractions & scalar field gradient (`p2_lrsk_v5_nodeQ.py`, self-test <1.5e-11 O(3)): `nodeQ2` (`t_test_target=22.00`, `ctrl64=23.00`, Colab `nq_t4`) and `nodeQ2_gradG` (`21.20 / 22.34`, Colab `nq_l4`) trailed pure `c=(2,2,0) nb=(8,8)` (`19.78 / 20.86`); (2) Salt `c=(2,2,0)` (`9.20–10.02 meV/A`) trailed `c=(4,4,0)` `t=[24,16,8,4]` (`8.19–8.40`); (3) Water tight L1 cutoffs `r_L1=3.5..4.0 A` at `r_L2=5.8 A` degraded `c=(2,2,0)` force RMSE vs `(4.2, 5.8)`.
+
+### MACE fine-tune engine
+
+<a id="mft-soap-tiles"></a>**mft-soap-tiles** (ADOPTED, 6 December 2026, trillian RTX A4000 and the RTX 5060 Ti). The
+fine-tune engine's SOAP rotated a side only when it was at most `soap_max_dim` (128) long. MH-1's trained tensors are
+mostly wider (`W_up` 128 x 512, `first_C0` 65 x 2048, `W_lin` 128 x 2048, `W_2` / `W_sc` / `W_p` 512 x 512): 13 of 33
+had no rotation and the rest one side, so the optimizer was mostly Adam, and `soap_max_dim` 256 changed nothing.
+`soap_split` 1 cuts each long side into near-equal tiles of at most `soap_max_dim` (strided blocks, `xi` / `xj`),
+each tile with its own Kronecker factors and bases: 636 tiles, 1272 rotated sides at 128 (2528 tiles at 64). Parity:
+open loop against a float64 numpy SOAP that takes the trainer's bases, per step ~3e-6 to 8e-6 relative on a 128 x 128
+tile; bases orthogonal to 7.5e-4. 150 steps on round-0 data, last-10 train loss: 128-tiles 0.634, 64-tiles 0.939,
+old blocks 0.981, AdamW 1.471. 40 epochs: tiled lr 5e-4 valid F 37.26 against AdamW 44.01 (best AdamW lr) and old
+SOAP 45.50 at its best lr (1e-3). Tiles narrower than `min_soap_side` are not made (`soap_max_dim` 1 leaves sides
+unrotated). GPU test `test_soap_tiles_match_numpy_reference`.
+
+<a id="mft-soap-clip"></a>**mft-soap-clip** (ADOPTED, 6 December 2026). SOAP clipped the global gradient norm without
+the per-tensor lr factors that AdamW's clip uses; gradient norms of 800-9000 against `max_grad_norm` 10 mean the clip
+is always active, so the definition of the norm sets the step. `clip_norm_mode` 0 (default) weights it as AdamW does;
+1 keeps the raw norm.
+
+<a id="mft-recipe-soap"></a>**mft-recipe-soap** (ADOPTED AS RECIPE, 6 December 2026, RTX A4000 and RTX 5060 Ti). The
+Loup-T student's SOAP recipe scaled to batch 4 (bases and SOAP moments 0.995^4 = 0.98, Adam 0.85 / 0.961, refresh every
+8 steps, `soap_lr_mult` 1) with the tiles and the weighted clip; peak lr screened 2.5e-4 to 2e-3 with the round-0 loss
+weights. Best lr 5e-4: valid F 37.26, E 2.25 meV/atom, S 0.055 GPa, dP -0.008 GPa (AdamW at 5e-4: 44.01 / 3.31 /
+0.070 / +0.015; AdamW at 1e-3 and 2e-3 worse). Variants: `cosine_final` 37.81, loss-proportional sampling 38.20, 64-tiles
+(lr 1e-3) 41.36, betas 0.95 (lr 1e-3) 40.19, the student's stress weight 30 37.04 with S 0.089 and dP +0.117 (rejected).
 
 ### ILMLIP students on A100 / H100
 

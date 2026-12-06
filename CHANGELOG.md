@@ -11,8 +11,11 @@
   lr-factor-weighted gradient norm as AdamW. Stresses agree with MACE float64 and `libloupmd.so` to 1.5e-7 eV/Å³;
   the parity gate checks stresses. On NaMOCl4's round-0 MH-1 data the AdamW engine reproduces the PyTorch
   `ft_mh1.py` run (valid F 41.95 against 41.06 meV/Å) in about 2 minutes of training instead of about 70; see
-  LoupGYM's fine-tuning page for the SOAP screen and the recommended settings. `--recipe` and `--cuda-option KEY=JSON`
-  on the CLI.
+  LoupGYM's fine-tuning page for the SOAP screen and the recommended settings (`recipe="soap"`: tiled SOAP, valid F
+  37.3 against AdamW's 44.0 meV/Å). `--recipe` and `--cuda-option KEY=JSON` on the CLI.
+- `loupmd.ase.ref_calculator.LoupRefCalculator`: a float64 CPU ASE calculator on a `.loup` bundle (the reference
+  executor of `loupmd.export.ref_generic`), for scoring fine-tuned bundles, which have no exact MACE `.model`
+  counterpart. Agrees with MACE float64 on an untrained MH-1 bundle to 1e-5 meV/atom and 3e-6 eV/Å.
 
 - Per-atom node features: `ForceField.features(atoms)` (`LoupEngine.evaluate_features`, C API `loup_feature_width`
   and `loup_evaluate_features`) returns every layer's invariant (l = 0) node features per atom, `[n_atoms, width]`,
