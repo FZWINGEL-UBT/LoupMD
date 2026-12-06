@@ -550,6 +550,89 @@ __global__ void force_loss_kernel(int N, float w_f, float inv_accum,
     bar_F[i] = (float)(2.0 * (double)w_f * gw * diff / denom * (double)inv_accum);
 }
 
+// --------------------------------------------------------------------------- stress (virial) from the edge gradients
+// Edge e of frame g (edges of a frame are contiguous: eoff[g] .. eoff[g+1]) with v_e = pos[rcv] - pos[snd] + shift and
+// g_e = edge_dvec[e] = dE/dv_e. A homogeneous strain eps maps v_e -> (I + eps) v_e, so
+//   dE/d eps_ab = sum_e g_e,a v_e,b   and   sigma = (1/V) sym(sum_e g_e (x) v_e)   [eV/A^3, ASE sign: tensile > 0],
+// which is libloupmd.so's (and MACE's) stress. Frozen ZBL pair terms are in edge_dvec already, so they are included.
+// One block per frame, a fixed summation order (deterministic), double accumulation. S_out [9G] row-major.
+__global__ void virial_per_graph_kernel(const int* __restrict__ eoff, const float4* __restrict__ vec_len,
+                                        const float* __restrict__ edge_dvec, const double* __restrict__ inv_vol,
+                                        double* __restrict__ S_out) {
+    const int g = blockIdx.x;
+    const int e0 = eoff[g], e1 = eoff[g + 1];
+    double w[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    for (int e = e0 + (int)threadIdx.x; e < e1; e += blockDim.x) {
+        const float4 v = vec_len[e];
+        const double gx = edge_dvec[3 * e + 0], gy = edge_dvec[3 * e + 1], gz = edge_dvec[3 * e + 2];
+        const double vx = v.x, vy = v.y, vz = v.z;
+        w[0] += gx * vx; w[1] += gx * vy; w[2] += gx * vz;
+        w[3] += gy * vx; w[4] += gy * vy; w[5] += gy * vz;
+        w[6] += gz * vx; w[7] += gz * vy; w[8] += gz * vz;
+    }
+    __shared__ double sh[9][32];
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+#pragma unroll
+    for (int k = 0; k < 9; ++k) {
+        double x = w[k];
+        for (int off = 16; off > 0; off >>= 1) x += __shfl_down_sync(0xffffffffu, x, off);
+        if (lane == 0) sh[k][warp] = x;
+    }
+    __syncthreads();
+    if (threadIdx.x < 9) {
+        const int k = threadIdx.x;
+        double x = 0.0;
+        const int nw = (blockDim.x + 31) >> 5;
+        for (int i = 0; i < nw; ++i) x += sh[k][i];
+        sh[k][0] = x;
+    }
+    __syncthreads();
+    if (threadIdx.x < 9) {
+        const int a = threadIdx.x / 3, b = threadIdx.x % 3;
+        S_out[9 * g + 3 * a + b] = 0.5 * (sh[3 * a + b][0] + sh[3 * b + a][0]) * inv_vol[g];
+    }
+}
+
+// Stress MSE: L_S = w_s / G * sum_g gw[g] * mask[g] * mean_ab (S_pred - S_ref)_ab^2 (frames without a stress: mask 0).
+// bar_W[g] = dL_S / dW_g with W_g = sum_e g_e (x) v_e (before symmetrisation): (1/V) * sym(dL_S / d sigma).
+__global__ void stress_loss_kernel(int G, float w_s, float inv_accum,
+                                   const double* __restrict__ S_pred, const double* __restrict__ S_ref,
+                                   const float* __restrict__ S_mask, const float* __restrict__ graph_w,
+                                   const double* __restrict__ inv_vol,
+                                   float* __restrict__ bar_W, double* __restrict__ loss_acc) {
+    const int g = blockIdx.x * blockDim.x + threadIdx.x;
+    if (g >= G) return;
+    const double c = (double)w_s * (double)graph_w[g] * (double)S_mask[g];
+    double d[9];
+    double s2 = 0.0;
+#pragma unroll
+    for (int k = 0; k < 9; ++k) {
+        d[k] = (c != 0.0) ? (S_pred[9 * g + k] - S_ref[9 * g + k]) : 0.0;
+        s2 += d[k] * d[k];
+    }
+    if (c != 0.0) atomicAdd(loss_acc, c * s2 / 9.0 / (double)G);
+    const double gs = 2.0 * c / (9.0 * (double)G) * (double)inv_accum * inv_vol[g];
+#pragma unroll
+    for (int a = 0; a < 3; ++a)
+#pragma unroll
+        for (int b = 0; b < 3; ++b)
+            bar_W[9 * g + 3 * a + b] = (float)(gs * 0.5 * (d[3 * a + b] + d[3 * b + a]));
+}
+
+// Adjoint of the virial: bar_edge_dvec[e]_a += sum_b bar_W[g(e)]_ab v_e,b (adds to the force-loss gather's result).
+__global__ void add_stress_bar_edge_kernel(int E, const int* __restrict__ receivers, const int* __restrict__ atom_graph,
+                                           const float4* __restrict__ vec_len, const float* __restrict__ bar_W,
+                                           float* __restrict__ bar_edge_dvec) {
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= E) return;
+    const int g = atom_graph[receivers[e]];
+    const float* B = bar_W + 9 * g;
+    const float4 v = vec_len[e];
+    bar_edge_dvec[3 * e + 0] += B[0] * v.x + B[1] * v.y + B[2] * v.z;
+    bar_edge_dvec[3 * e + 1] += B[3] * v.x + B[4] * v.y + B[5] * v.z;
+    bar_edge_dvec[3 * e + 2] += B[6] * v.x + B[7] * v.y + B[8] * v.z;
+}
+
 __global__ void grad_norm_sq_kernel(int64_t n, float lr_scale, const float* __restrict__ g, double* __restrict__ acc) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     double v = (i < n) ? ((double)g[i] * (double)lr_scale) : 0.0;
@@ -580,6 +663,13 @@ __global__ void adamw_ema_anchor_kernel(
     val[i] = w_new;
     ema[i] = ema_decay * ema[i] + (1.0f - ema_decay) * w_new;
     grad[i] = 0.0f;
+}
+
+// grad += coeff * (w - w0): the anchor as a loss term (SOAP path, before the clip)
+__global__ void anchor_grad_kernel(int64_t n, float coeff, const float* __restrict__ val,
+                                   const float* __restrict__ anchor, float* __restrict__ grad) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) grad[i] += coeff * (val[i] - anchor[i]);
 }
 
 __global__ void add_f64_to_f32_kernel(int64_t n, const double* __restrict__ src, float* __restrict__ dst) {

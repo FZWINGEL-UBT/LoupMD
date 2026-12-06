@@ -23,6 +23,7 @@
 #include "mace_ft_prod_jit.cuh"
 #include "mace_ft_types.hpp"
 #include "polar.hpp"
+#include "../lrsk/lrsk_full_soap.cuh"  // blocked SOAP + cautious Adam (shared with the LR-SK / Loup-T trainers)
 
 namespace loup {
 cudaError_t device_malloc(void** p, size_t bytes) { return cudaMalloc(p, bytes); }
@@ -50,6 +51,10 @@ struct BatchGraphGPU {
     double* d_E_ref = nullptr;     // [G]
     float* d_F_ref = nullptr;      // [3*N]
     double* d_pos64 = nullptr;     // [3*N] (PolarLR)
+    int* d_graph_eoff = nullptr;   // [G+1] edge offsets (the edges of a frame are contiguous)
+    double* d_inv_vol = nullptr;   // [G] 1/V (0 without a periodic cell)
+    double* d_S_ref = nullptr;     // [9*G] reference stress (eV/A^3, ASE sign); null without
+    float* d_S_mask = nullptr;     // [G] 1 where frame g has a stress label and a cell
     std::vector<int> h_graph_natoms;
     std::vector<double> h_cells;   // [9*G] (PolarLR)
 };
@@ -75,7 +80,9 @@ struct TrainerFT {
     float* d_F_pred = nullptr;     // [3*N]
     float* d_bar_E = nullptr;      // [G]
     float* d_bar_F = nullptr;      // [3*N]
-    double* d_loss_acc = nullptr;  // [1]
+    double* d_S_pred = nullptr;    // [9*G] predicted stress (eV/A^3), when want_stress
+    float* d_bar_W = nullptr;      // [9*G] stress-loss adjoint of the per-frame virial sum
+    double* d_loss_acc = nullptr;  // [4]: energy, force, stress terms
     double* d_gnorm_acc = nullptr; // [1]
     std::vector<void*> ws_allocs;
 
@@ -99,7 +106,8 @@ struct TrainerFT {
         dh_lr.clear();
         d_F_lr = nullptr;
         d_h0 = d_bar_h0 = d_edge_dvec = d_bar_edge_dvec = d_F_pred = d_bar_E = d_bar_F = nullptr;
-        d_E_pred = d_loss_acc = d_gnorm_acc = nullptr;
+        d_E_pred = d_loss_acc = d_gnorm_acc = d_S_pred = nullptr;
+        d_bar_W = nullptr;
         N_cap = E_cap = G_cap = 0;
     }
 
@@ -110,6 +118,7 @@ struct TrainerFT {
     }
 
     void destroy() {
+        free_soap();
         polar_lr.reset();
         polar_alloc_N = 0;
         free_ws();
@@ -142,7 +151,9 @@ struct TrainerFT {
         d_F_pred = ws_alloc<float>(3 * Nc);
         d_bar_E = ws_alloc<float>(Gc);
         d_bar_F = ws_alloc<float>(3 * Nc);
-        d_loss_acc = ws_alloc<double>(1);
+        d_S_pred = ws_alloc<double>(9 * Gc);
+        d_bar_W = ws_alloc<float>(9 * Gc);
+        d_loss_acc = ws_alloc<double>(4);
         d_gnorm_acc = ws_alloc<double>(1);
         if (model.has_lr) {
             d_F_lr = ws_alloc<double>(3 * Nc);
@@ -688,11 +699,32 @@ struct TrainerFT {
             scatter_forces_kernel<<<(E + 255) / 256, 256, 0, stream>>>(
                 E, bg.d_senders, bg.d_receivers, d_edge_dvec, d_F_pred);
         }
+        if (want_stress) compute_stress();
+    }
+
+    // Per-frame stress sigma = (1/V) sym(sum_e dE/dv_e (x) v_e) from the force pass's edge gradients (network and
+    // frozen ZBL). PolarLR's k-space energy has no edge form here, so stress is refused for long-range models.
+    bool want_stress = false;
+    void require_stress_ok() const {
+        if (model.has_lr)
+            throw std::runtime_error("mace_ft: stress is not supported for long-range (PolarLR) models; "
+                                     "train them without a stress loss (w_s = 0, no stress output)");
+    }
+    void compute_stress() {
+        require_stress_ok();
+        if (bg.G <= 0) return;
+        virial_per_graph_kernel<<<bg.G, 256, 0, stream>>>(bg.d_graph_eoff, bg.d_vec_len, d_edge_dvec, bg.d_inv_vol,
+                                                          d_S_pred);
+        FT_CUDA_CHECK(cudaGetLastError());
     }
 
     // ----------------------------------------------------------------------- PASS 3 (Exact Double-Backprop: Phase 3a UP + Phase 3b DOWN)
-    void double_backward(bool has_force_loss) {
+    void double_backward(bool force_loss_on, bool stress_loss_on = false) {
         const int N = bg.N, E = bg.E;
+        // Force and stress losses both act on the edge gradients edge_dvec = dE/dv_e. Their adjoints seed
+        // bar_edge_dvec (force: gathered from bar_F; stress: bar_W v_e), which phase 3a propagates; from here on
+        // has_force_loss means "an edge-gradient loss is on".
+        const bool has_force_loss = force_loss_on || stress_loss_on;
 
         // Zero all bar_* and tan_* accumulators
         FT_CUDA_CHECK(cudaMemsetAsync(d_bar_h0, 0, (size_t)N * model.C0 * sizeof(float), stream));
@@ -759,8 +791,14 @@ struct TrainerFT {
 
         // ---- PHASE 3a (UP: t = 0 .. n_layers-1): Reverse of Pass 2 (force loss) ----
         if (has_force_loss && E > 0) {
-            gather_bar_edge_dvec_kernel<<<(E + 255) / 256, 256, 0, stream>>>(
-                E, bg.d_senders, bg.d_receivers, d_bar_F, d_bar_edge_dvec);
+            if (force_loss_on)
+                gather_bar_edge_dvec_kernel<<<(E + 255) / 256, 256, 0, stream>>>(
+                    E, bg.d_senders, bg.d_receivers, d_bar_F, d_bar_edge_dvec);
+            else
+                FT_CUDA_CHECK(cudaMemsetAsync(d_bar_edge_dvec, 0, (size_t)3 * E * sizeof(float), stream));
+            if (stress_loss_on)
+                add_stress_bar_edge_kernel<<<(E + 255) / 256, 256, 0, stream>>>(
+                    E, bg.d_receivers, bg.d_atom_graph, bg.d_vec_len, d_bar_W, d_bar_edge_dvec);
 
             for (int t = 0; t < model.n_layers; ++t) {
                 const LayerFT& L = model.layers[t];
@@ -1133,6 +1171,7 @@ struct TrainerFT {
     }
 
     void configure_strategy(const std::string& strategy) {
+        free_soap();  // the optimizer state follows the trainable set
         for (auto& p : model.params) p.trainable = false;
         const int last = model.n_layers - 1;
         for (int t = 0; t < model.n_layers; ++t) {
@@ -1169,8 +1208,37 @@ struct TrainerFT {
     void upload_batch(int G, int N, int E, const int* species, const int* atom_graph, const int* graph_natoms,
                       const float* graph_w, const int* senders, const int* receivers, const float* vec_len_4,
                       const double* E_ref, const float* F_ref,
-                      const double* pos64 = nullptr, const double* cells = nullptr) {
+                      const double* pos64 = nullptr, const double* cells = nullptr,
+                      const double* S_ref = nullptr, const float* S_mask = nullptr) {
         free_bg();
+        // Per-frame edge offsets (edges must be grouped by frame, as collate_graphs writes them) and 1/V.
+        std::vector<int> eoff(G + 1, 0);
+        {
+            std::vector<int> cnt(G, 0);
+            int prev = 0;
+            for (int e = 0; e < E; ++e) {
+                const int g = atom_graph[receivers[e]];
+                if (g < prev || g < 0 || g >= G)
+                    throw std::runtime_error("mace_ft: edges must be grouped by frame in frame order");
+                prev = g;
+                ++cnt[g];
+            }
+            for (int g = 0; g < G; ++g) eoff[g + 1] = eoff[g] + cnt[g];
+        }
+        std::vector<double> inv_vol(G, 0.0);
+        if (cells) {
+            for (int g = 0; g < G; ++g) {
+                const double* c = cells + 9 * g;
+                const double det = c[0] * (c[4] * c[8] - c[5] * c[7]) - c[1] * (c[3] * c[8] - c[5] * c[6]) +
+                                   c[2] * (c[3] * c[7] - c[4] * c[6]);
+                inv_vol[g] = std::fabs(det) > 1e-9 ? 1.0 / std::fabs(det) : 0.0;
+            }
+        }
+        std::vector<float> mask(G, 0.0f);
+        if (S_ref) {
+            for (int g = 0; g < G; ++g)
+                mask[g] = (inv_vol[g] > 0.0 && (!S_mask || S_mask[g] != 0.0f)) ? 1.0f : 0.0f;
+        }
         bg.G = G; bg.N = N; bg.E = E;
         auto up = [&](const void* src, size_t bytes) -> void* {
             void* p = nullptr;
@@ -1191,7 +1259,13 @@ struct TrainerFT {
         bg.h_graph_natoms.assign(graph_natoms, graph_natoms + G);
         if (pos64) bg.d_pos64 = (double*)up(pos64, (size_t)3 * N * sizeof(double));
         if (cells) bg.h_cells.assign(cells, cells + 9 * G);
+        bg.d_graph_eoff = (int*)up(eoff.data(), (size_t)(G + 1) * sizeof(int));
+        bg.d_inv_vol = (double*)up(inv_vol.data(), (size_t)G * sizeof(double));
+        bg.d_S_mask = (float*)up(mask.data(), (size_t)G * sizeof(float));
+        if (S_ref) bg.d_S_ref = (double*)up(S_ref, (size_t)9 * G * sizeof(double));
         ensure_workspace(N, E, G);
+        // The host vectors above are uploaded asynchronously from pageable memory (staged before return), so they
+        // may go out of scope here.
     }
 
     void zero_grads() {
@@ -1201,35 +1275,306 @@ struct TrainerFT {
         }
     }
 
-    double compute_loss_and_backward(float w_e, float w_f, float inv_accum) {
+    // Loss of the uploaded batch (G frames, frame weight gw[g] = graph_w):
+    //   L = w_e/G sum_g gw (dE_g/N_g)^2 + w_f/(3N) sum_a gw |dF_a|^2 + w_s/G sum_g gw m_g mean_ab dS_g,ab^2,
+    // m_g = 1 where frame g has a stress label; gradients scaled by inv_accum. Returns L; terms[3] = (L_E, L_F, L_S).
+    double compute_loss_and_backward(float w_e, float w_f, float inv_accum, float w_s = 0.0f, double* terms = nullptr) {
+        const bool stress_loss = (w_s > 0.0f) && bg.d_S_ref != nullptr;
+        if (stress_loss) require_stress_ok();
+        want_stress = stress_loss;
         forward_and_force_backward();
-        FT_CUDA_CHECK(cudaMemsetAsync(d_loss_acc, 0, sizeof(double), stream));
+        want_stress = false;
+        FT_CUDA_CHECK(cudaMemsetAsync(d_loss_acc, 0, 4 * sizeof(double), stream));
         FT_CUDA_CHECK(cudaMemsetAsync(d_bar_E, 0, (size_t)bg.G * sizeof(float), stream));
         FT_CUDA_CHECK(cudaMemsetAsync(d_bar_F, 0, (size_t)3 * bg.N * sizeof(float), stream));
 
         if (w_e > 0.0f) {
             energy_loss_kernel<<<(bg.G + 63) / 64, 64, 0, stream>>>(
-                bg.G, w_e, inv_accum, d_E_pred, bg.d_E_ref, bg.d_graph_natoms, bg.d_graph_w, d_bar_E, d_loss_acc);
+                bg.G, w_e, inv_accum, d_E_pred, bg.d_E_ref, bg.d_graph_natoms, bg.d_graph_w, d_bar_E, d_loss_acc + 0);
         }
         if (w_f > 0.0f) {
             force_loss_kernel<<<(3 * bg.N + 255) / 256, 256, 0, stream>>>(
-                bg.N, w_f, inv_accum, d_F_pred, bg.d_F_ref, bg.d_atom_graph, bg.d_graph_w, d_bar_F, d_loss_acc);
+                bg.N, w_f, inv_accum, d_F_pred, bg.d_F_ref, bg.d_atom_graph, bg.d_graph_w, d_bar_F, d_loss_acc + 1);
         }
-        double_backward(w_f > 0.0f);
-        double loss_h = 0.0;
-        FT_CUDA_CHECK(cudaMemcpyAsync(&loss_h, d_loss_acc, sizeof(double), cudaMemcpyDeviceToHost, stream));
+        if (stress_loss) {
+            stress_loss_kernel<<<(bg.G + 63) / 64, 64, 0, stream>>>(
+                bg.G, w_s, inv_accum, d_S_pred, bg.d_S_ref, bg.d_S_mask, bg.d_graph_w, bg.d_inv_vol, d_bar_W,
+                d_loss_acc + 2);
+        }
+        double_backward(w_f > 0.0f, stress_loss);
+        double lh[4] = {0, 0, 0, 0};
+        FT_CUDA_CHECK(cudaMemcpyAsync(lh, d_loss_acc, 4 * sizeof(double), cudaMemcpyDeviceToHost, stream));
         FT_CUDA_CHECK(cudaStreamSynchronize(stream));
-        return loss_h;
+        if (terms) { terms[0] = lh[0]; terms[1] = lh[1]; terms[2] = lh[2]; }
+        return lh[0] + lh[1] + lh[2];
+    }
+
+    // ------------------------------------------------------------------- optimizer: blocked SOAP + cautious Adam
+    // kind 0: the original scale-invariant AdamW (anchor after the clip). kind 1: SOAP on the weight matrices, one
+    // eigenbasis per block (each e3nn degree has its own tensor in the .loup layout; species-stacked tensors and the
+    // per-path rows of W_lin get a block each), cautious (AMSGrad) Adam on the rest (species embedding, readouts,
+    // tensors with a side below min_soap_side); the kernels are lrsk_full_soap.cuh's. The anchor's gradient is added
+    // before the clip, as a loss term (anchor * mean((w - w0)^2)).
+    struct OptCfg {
+        int kind = 0;
+        double soap_b1 = 0.995, soap_b2 = 0.995, adam_b1 = 0.9, adam_b2 = 0.99, eps = 1e-8;
+        double weight_decay = 0.0;  // decoupled, SOAP blocks only
+        int soap_every = 10, soap_max_dim = 128, sweeps_warm = 4, sweeps_cold = 30;
+        double soap_lr_mult = 1.5;
+        int cautious = 1, amsgrad = 1;
+        int lr_scale_mode = 0;  // 0: rms/0.1 capped at 1 (as kind 0), 1: rms, 2: 1
+        int min_soap_side = 4;
+    } ocfg;
+    struct SoapState {
+        bool ready = false;
+        std::vector<lrsk_opt::PDesc<float>> pd;
+        std::vector<int> pd_param;  // pdesc index -> model param index
+        lrsk_opt::PDesc<float>* d_pd = nullptr;
+        lrsk_opt::SoapMat* d_mats = nullptr;
+        int2 *d_units = nullptr, *d_eunits = nullptr;
+        int *d_soap_pids = nullptr, *d_adam_pids = nullptr;
+        int n_units = 0, n_eunits = 0, n_soap = 0, n_adam = 0, n_mats = 0;
+        float* d_ws = nullptr;
+        float* d_sc = nullptr;
+        double* d_norm2 = nullptr;
+        size_t eig_smem = 0;
+        long ws_floats = 0, extra_floats = 0;
+        int max_side = 0;
+        double trunk_ratio = -1.0;
+        int step = 0;
+        std::vector<void*> allocs;
+    } soap;
+
+    void free_soap() {
+        for (void* p : soap.allocs) if (p) cudaFree(p);
+        soap = SoapState{};
+    }
+
+    struct Blk { long off; int rows, cols; };
+    // SOAP blocks of model param idx (empty: Adam). Shapes from the layer descriptors; a tensor whose blocks do not
+    // cover it exactly stays with Adam.
+    std::vector<Blk> soap_blocks(int idx) const {
+        std::vector<Blk> out;
+        const ParamTensor& P = model.params[idx];
+        auto mat = [&](int nb, int r, int c) {
+            if (nb <= 0 || r <= 0 || c <= 0 || (long)nb * r * c != P.numel) return false;
+            if (std::min(r, c) < ocfg.min_soap_side) return false;
+            for (int b = 0; b < nb; ++b) out.push_back(Blk{(long)b * r * c, r, c});
+            return true;
+        };
+        for (const LayerFT& L : model.layers) {
+            for (int l = 0; l < 3; ++l) {
+                if (idx == L.p_W_up[l]) { mat(1, L.C_in, L.C_x); return out; }
+                if (idx == L.p_W_res[l]) { mat(1, L.C_x, L.lin_cols[l]); return out; }
+                if (idx == L.p_W_p[l]) { mat(1, L.C_out, L.C_out); return out; }
+                if (idx == L.p_W_sc[l]) {
+                    const long per = (long)L.C_in * L.C_out;
+                    if (per > 0 && P.numel % per == 0) mat((int)(P.numel / per), L.C_in, L.C_out);
+                    return out;
+                }
+            }
+            for (int l = 0; l < 4; ++l) {
+                if (idx == L.p_first_C0[l]) { mat(model.S, L.Jp, L.lin_cols[l]); return out; }
+                if (idx == L.p_W_lin[l]) { mat(L.n_l3[l], L.C_x, L.lin_cols[l]); return out; }
+                if (idx == L.p_W_skip_msg[l]) { mat(model.S, L.C_msg, L.C_msg); return out; }
+                if (idx == L.p_W_2[l]) { mat(1, L.C_msg, L.C_msg); return out; }
+            }
+            if (idx == L.p_prod_w) {
+                const long per = (long)L.prod_segw * L.C_msg;
+                if (per > 0 && P.numel % per == 0) mat((int)(P.numel / per), L.prod_segw, L.C_msg);
+                return out;
+            }
+        }
+        return out;  // embedding, readouts: Adam
+    }
+
+    float param_lr_factor(const ParamTensor& p) const {
+        if (ocfg.lr_scale_mode == 1) return p.rms > 0.0f ? p.rms : 1.0f;
+        if (ocfg.lr_scale_mode == 2) return 1.0f;
+        return p.lr_scale;
+    }
+
+    void setup_soap() {
+        free_soap();
+        auto dalloc = [&](size_t bytes) {
+            void* p = nullptr;
+            FT_CUDA_CHECK(cudaMalloc(&p, std::max<size_t>(bytes, 16)));
+            FT_CUDA_CHECK(cudaMemset(p, 0, std::max<size_t>(bytes, 16)));
+            soap.allocs.push_back(p);
+            return p;
+        };
+        auto al16 = [](long x) { return (x + 15L) & ~15L; };
+        std::vector<lrsk_opt::SoapMat> mats;
+        std::vector<int2> hu, he;
+        std::vector<int> sp, ap;
+        long ws = 0;
+        for (int i = 0; i < (int)model.params.size(); ++i) {
+            ParamTensor& P = model.params[i];
+            if (!P.trainable || P.numel == 0) continue;
+            const std::vector<Blk> blks = soap_blocks(i);
+            lrsk_opt::PDesc<float> d{};
+            d.p = P.d_val; d.g = P.d_grad; d.ema = P.d_ema; d.m = P.d_m; d.v = P.d_v; d.n = P.numel;
+            d.is_soap = blks.empty() ? 0 : 1;
+            d.lr_scale = 1.0f;
+            const int pid = (int)soap.pd.size();
+            if (d.is_soap) {
+                d.dir = (float*)dalloc((size_t)P.numel * sizeof(float));
+                soap.extra_floats += P.numel;
+                sp.push_back(pid);
+                for (const Blk& b : blks) {
+                    lrsk_opt::SoapMat mt{};
+                    mt.param = pid;
+                    mt.off = b.off;
+                    if (b.rows <= b.cols) { mt.m = b.rows; mt.n = b.cols; mt.xi = b.cols; mt.xj = 1; }
+                    else { mt.m = b.cols; mt.n = b.rows; mt.xi = 1; mt.xj = b.cols; }
+                    mt.pm = (ocfg.soap_max_dim == 0 || mt.m <= ocfg.soap_max_dim) ? 1 : 0;
+                    mt.pn = (ocfg.soap_max_dim == 0 || mt.n <= ocfg.soap_max_dim) ? 1 : 0;
+                    mt.use_smem = (mt.m <= lrsk_opt::TS && (!mt.pn || mt.n <= lrsk_opt::TS)) ? 1 : 0;
+                    mt.nch = (mt.use_smem && !mt.pn && mt.n > lrsk_opt::TS) ? ((mt.n + lrsk_opt::TS - 1) / lrsk_opt::TS) : 1;
+                    if (mt.pm) {
+                        mt.Lm = ws; ws = al16(ws + (long)mt.m * mt.m);
+                        mt.Qm = ws; ws = al16(ws + (long)mt.m * mt.m);
+                        mt.Bm = ws; ws = al16(ws + (long)mt.m * mt.m);
+                        if (mt.nch > 1) { mt.Lp = ws; ws = al16(ws + (long)mt.nch * mt.m * mt.m); }
+                    }
+                    if (mt.pn) {
+                        mt.Rn = ws; ws = al16(ws + (long)mt.n * mt.n);
+                        mt.Qn = ws; ws = al16(ws + (long)mt.n * mt.n);
+                        mt.Bn = ws; ws = al16(ws + (long)mt.n * mt.n);
+                    }
+                    mt.V = ws; ws = al16(ws + (long)mt.m * mt.n);
+                    if (!mt.use_smem) {
+                        const long mn = std::max((long)mt.m * mt.n, std::max((long)mt.m * mt.m, (long)mt.n * mt.n));
+                        mt.W1 = ws; ws = al16(ws + mn); mt.W2 = ws; ws = al16(ws + mn);
+                        mt.W3 = ws; ws = al16(ws + mn); mt.W4 = ws; ws = al16(ws + mn);
+                    }
+                    soap.max_side = std::max(soap.max_side, mt.n);
+                    const int mid = (int)mats.size();
+                    mats.push_back(mt);
+                    for (int ch = 0; ch < mt.nch; ++ch) hu.push_back(make_int2(mid, ch));
+                    if (mt.pm) he.push_back(make_int2(mid, 0));
+                    if (mt.pn) he.push_back(make_int2(mid, 1));
+                }
+            } else {
+                if (ocfg.amsgrad) {
+                    d.vmax = (float*)dalloc((size_t)P.numel * sizeof(float));
+                    soap.extra_floats += P.numel;
+                }
+                ap.push_back(pid);
+            }
+            soap.pd.push_back(d);
+            soap.pd_param.push_back(i);
+        }
+        soap.n_soap = (int)sp.size();
+        soap.n_adam = (int)ap.size();
+        soap.n_mats = (int)mats.size();
+        soap.n_units = (int)hu.size();
+        soap.n_eunits = (int)he.size();
+        soap.ws_floats = ws;
+        soap.d_pd = (lrsk_opt::PDesc<float>*)dalloc(soap.pd.size() * sizeof(lrsk_opt::PDesc<float>));
+        if (!sp.empty()) {
+            soap.d_soap_pids = (int*)dalloc(sp.size() * sizeof(int));
+            FT_CUDA_CHECK(cudaMemcpy(soap.d_soap_pids, sp.data(), sp.size() * sizeof(int), cudaMemcpyHostToDevice));
+        }
+        if (!ap.empty()) {
+            soap.d_adam_pids = (int*)dalloc(ap.size() * sizeof(int));
+            FT_CUDA_CHECK(cudaMemcpy(soap.d_adam_pids, ap.data(), ap.size() * sizeof(int), cudaMemcpyHostToDevice));
+        }
+        if (!mats.empty()) {
+            soap.d_mats = (lrsk_opt::SoapMat*)dalloc(mats.size() * sizeof(lrsk_opt::SoapMat));
+            FT_CUDA_CHECK(cudaMemcpy(soap.d_mats, mats.data(), mats.size() * sizeof(lrsk_opt::SoapMat), cudaMemcpyHostToDevice));
+            soap.d_units = (int2*)dalloc(hu.size() * sizeof(int2));
+            FT_CUDA_CHECK(cudaMemcpy(soap.d_units, hu.data(), hu.size() * sizeof(int2), cudaMemcpyHostToDevice));
+            if (!he.empty()) {
+                soap.d_eunits = (int2*)dalloc(he.size() * sizeof(int2));
+                FT_CUDA_CHECK(cudaMemcpy(soap.d_eunits, he.data(), he.size() * sizeof(int2), cudaMemcpyHostToDevice));
+            }
+            soap.d_ws = (float*)dalloc((size_t)std::max(ws, 1L) * sizeof(float));
+            for (const auto& mt : mats) {
+                if (mt.pm) lrsk_opt::k_init_eye<float><<<(mt.m * mt.m + 127) / 128, 128, 0, stream>>>(soap.d_ws + mt.Qm, mt.m);
+                if (mt.pn) lrsk_opt::k_init_eye<float><<<(mt.n * mt.n + 127) / 128, 128, 0, stream>>>(soap.d_ws + mt.Qn, mt.n);
+            }
+        }
+        int max_d = 0;
+        for (const auto& e : he) max_d = std::max(max_d, e.y == 0 ? mats[e.x].m : mats[e.x].n);
+        soap.eig_smem = 2u * lrsk_opt::TS * lrsk_opt::LDV * sizeof(float);
+        if (max_d > lrsk_opt::TS && max_d <= 128) {
+            soap.eig_smem = std::max(soap.eig_smem, (size_t)128u * 129u * sizeof(float));
+            FT_CUDA_CHECK(cudaFuncSetAttribute(lrsk_opt::k_soap_eig<float>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                               (int)soap.eig_smem));
+        }
+        soap.d_sc = (float*)dalloc(8 * sizeof(float));
+        soap.d_norm2 = (double*)dalloc(sizeof(double));
+        soap.trunk_ratio = -1.0;
+        soap.step = 0;
+        soap.ready = true;
+        FT_CUDA_CHECK(cudaGetLastError());
+    }
+
+    void soap_step(float lr_head, float lr_trunk, float max_grad_norm, float anchor_weight, float ema_decay_cap) {
+        if (!soap.ready) setup_soap();
+        const double ratio = lr_head > 0.0f ? (double)lr_trunk / (double)lr_head : 1.0;
+        if (ratio != soap.trunk_ratio) {  // per-tensor step factors: head/trunk ratio times the folded-scale factor
+            for (size_t k = 0; k < soap.pd.size(); ++k) {
+                const ParamTensor& P = model.params[soap.pd_param[k]];
+                soap.pd[k].lr_scale = (float)((P.is_head ? 1.0 : ratio) * param_lr_factor(P));
+                if (!(soap.pd[k].lr_scale > 0.0f)) soap.pd[k].lr_scale = 1e-30f;  // 0 would mean 1 in the kernels
+            }
+            FT_CUDA_CHECK(cudaMemcpyAsync(soap.d_pd, soap.pd.data(), soap.pd.size() * sizeof(lrsk_opt::PDesc<float>),
+                                          cudaMemcpyHostToDevice, stream));
+            soap.trunk_ratio = ratio;
+        }
+        ++soap.step;
+        ++opt_step;
+        int64_t total_trainable = 0;
+        for (const auto& p : soap.pd) total_trainable += p.n;
+        if (anchor_weight > 0.0f && total_trainable > 0) {
+            const float coeff = 2.0f * anchor_weight / (float)total_trainable;
+            for (const auto& p : model.params) {
+                if (!p.trainable || p.numel == 0) continue;
+                anchor_grad_kernel<<<(unsigned)((p.numel + 255) / 256), 256, 0, stream>>>(p.numel, coeff, p.d_val,
+                                                                                         p.d_anchor, p.d_grad);
+            }
+        }
+        const int np = (int)soap.pd.size();
+        FT_CUDA_CHECK(cudaMemsetAsync(soap.d_norm2, 0, sizeof(double), stream));
+        lrsk_opt::k_grad_norm2<float><<<dim3(4, (unsigned)np), 256, 0, stream>>>(soap.d_pd, np, soap.d_norm2);
+        lrsk_opt::k_opt_prep<float><<<1, 1, 0, stream>>>(soap.d_norm2, (double)max_grad_norm, (double)lr_head,
+                                                         ocfg.adam_b1, ocfg.adam_b2, ocfg.soap_b1, ocfg.soap_b2,
+                                                         (double)ema_decay_cap, soap.step, soap.d_sc);
+        if (soap.n_adam > 0)
+            lrsk_opt::k_caut_adam_compact<float><<<soap.n_adam, 256, 0, stream>>>(
+                soap.d_pd, soap.d_adam_pids, soap.d_sc, ocfg.adam_b1, ocfg.adam_b2, ocfg.eps, ocfg.cautious);
+        if (soap.n_soap > 0 && soap.n_units > 0) {
+            const double lr_s = (double)lr_head * ocfg.soap_lr_mult;
+            lrsk_opt::k_soap_prep_params<float><<<dim3(4, (unsigned)soap.n_soap), 256, 0, stream>>>(
+                soap.d_pd, soap.d_soap_pids, soap.d_sc, (double)lr_head, ocfg.soap_lr_mult, ocfg.weight_decay, ocfg.soap_b1);
+            const int refresh = ((soap.step - 1) % std::max(1, ocfg.soap_every) == 0) ? 1 : 0;
+            const size_t smem = 2u * lrsk_opt::TS * lrsk_opt::LDV * sizeof(float);
+            lrsk_opt::k_soap_a<float><<<soap.n_units, 256, smem, stream>>>(soap.d_mats, soap.d_units, soap.d_pd, soap.d_sc,
+                                                                           soap.d_ws, lr_s, ocfg.soap_b2, ocfg.eps, refresh);
+            if (refresh) {
+                const int maxsw = soap.step <= 1 ? ocfg.sweeps_cold : ocfg.sweeps_warm;
+                if (soap.n_eunits > 0)
+                    lrsk_opt::k_soap_eig<float><<<soap.n_eunits, 256, soap.eig_smem, stream>>>(soap.d_mats, soap.d_eunits,
+                                                                                             soap.d_ws, maxsw, 1e-4);
+                lrsk_opt::k_soap_ap<float><<<soap.n_units, 256, smem, stream>>>(soap.d_mats, soap.d_units, soap.d_pd,
+                                                                               soap.d_sc, soap.d_ws, lr_s, ocfg.soap_b2, ocfg.eps);
+            }
+        }
+        FT_CUDA_CHECK(cudaGetLastError());
+        zero_grads();
     }
 
     void optimizer_step(float lr_head, float lr_trunk, float max_grad_norm, float anchor_weight, float ema_decay_cap) {
+        if (ocfg.kind == 1) { soap_step(lr_head, lr_trunk, max_grad_norm, anchor_weight, ema_decay_cap); return; }
         ++opt_step;
         FT_CUDA_CHECK(cudaMemsetAsync(d_gnorm_acc, 0, sizeof(double), stream));
         int64_t total_trainable = 0;
         for (const auto& p : model.params) {
             if (!p.trainable || p.numel == 0) continue;
             total_trainable += p.numel;
-            grad_norm_sq_kernel<<<(unsigned)((p.numel + 255) / 256), 256, 0, stream>>>(p.numel, p.lr_scale, p.d_grad, d_gnorm_acc);
+            grad_norm_sq_kernel<<<(unsigned)((p.numel + 255) / 256), 256, 0, stream>>>(p.numel, param_lr_factor(p), p.d_grad, d_gnorm_acc);
         }
         double gnorm_sq = 0.0;
         FT_CUDA_CHECK(cudaMemcpyAsync(&gnorm_sq, d_gnorm_acc, sizeof(double), cudaMemcpyDeviceToHost, stream));
@@ -1247,7 +1592,7 @@ struct TrainerFT {
 
         for (auto& p : model.params) {
             if (!p.trainable || p.numel == 0) continue;
-            const float lr = (p.is_head ? lr_head : lr_trunk) * p.lr_scale;
+            const float lr = (p.is_head ? lr_head : lr_trunk) * param_lr_factor(p);
             adamw_ema_anchor_kernel<<<(unsigned)((p.numel + 255) / 256), 256, 0, stream>>>(
                 p.numel, lr, beta1, beta2, eps, wd, bc1, bc2, g_scale, anchor_coeff, ema_d,
                 p.d_val, p.d_grad, p.d_m, p.d_v, p.d_ema, p.d_anchor);
@@ -1352,6 +1697,129 @@ int mace_ft_eval_batch(void* handle, int G, int N, int E,
         tr->last_err = e.what();
         return -1;
     }
+}
+
+// As mace_ft_eval_batch, plus the stress [9G] (eV/A^3, ASE sign, row-major) when out_S is not null (needs cells;
+// frames without a cell get 0). Refused for long-range (PolarLR) models when out_S is given.
+int mace_ft_eval_batch2(void* handle, int G, int N, int E,
+                        const int* species, const int* atom_graph, const int* graph_natoms,
+                        const float* graph_w, const int* senders, const int* receivers, const float* vec_len_4,
+                        const double* pos64, const double* cells,
+                        int use_ema, double* out_E_pred, float* out_F_pred, double* out_S_pred) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr) return -1;
+    std::vector<float*> orig_vals;
+    try {
+        if (use_ema) {
+            orig_vals.reserve(tr->model.params.size());
+            for (auto& p : tr->model.params) { orig_vals.push_back(p.d_val); p.d_val = p.d_ema; }
+        }
+        tr->upload_batch(G, N, E, species, atom_graph, graph_natoms, graph_w, senders, receivers, vec_len_4,
+                         nullptr, nullptr, pos64, cells);
+        tr->want_stress = out_S_pred != nullptr;
+        tr->forward_and_force_backward();
+        tr->want_stress = false;
+        FT_CUDA_CHECK(cudaMemcpy(out_E_pred, tr->d_E_pred, (size_t)G * sizeof(double), cudaMemcpyDeviceToHost));
+        FT_CUDA_CHECK(cudaMemcpy(out_F_pred, tr->d_F_pred, (size_t)3 * N * sizeof(float), cudaMemcpyDeviceToHost));
+        if (out_S_pred)
+            FT_CUDA_CHECK(cudaMemcpy(out_S_pred, tr->d_S_pred, (size_t)9 * G * sizeof(double), cudaMemcpyDeviceToHost));
+        if (use_ema)
+            for (size_t i = 0; i < tr->model.params.size(); ++i) tr->model.params[i].d_val = orig_vals[i];
+        return 0;
+    } catch (const std::exception& e) {
+        tr->want_stress = false;
+        if (use_ema && orig_vals.size() == tr->model.params.size())
+            for (size_t i = 0; i < tr->model.params.size(); ++i) tr->model.params[i].d_val = orig_vals[i];
+        tr->last_err = e.what();
+        return -1;
+    }
+}
+
+// As mace_ft_backward_batch, plus a stress loss: S_ref [9G] (eV/A^3, ASE sign; null = no stress labels), S_mask [G]
+// (1 where frame g has a stress label; null = all frames that have a cell), weight w_s. graph_w [G] is the per-frame
+// weight of all three terms. out_terms [3] (optional) receives the energy, force and stress terms of the loss.
+int mace_ft_backward_batch2(void* handle, int G, int N, int E,
+                            const int* species, const int* atom_graph, const int* graph_natoms,
+                            const float* graph_w, const int* senders, const int* receivers, const float* vec_len_4,
+                            const double* pos64, const double* cells,
+                            const double* E_ref, const float* F_ref, const double* S_ref, const float* S_mask,
+                            float w_e, float w_f, float w_s, float inv_accum, double* out_loss, double* out_terms) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr) return -1;
+    try {
+        tr->upload_batch(G, N, E, species, atom_graph, graph_natoms, graph_w, senders, receivers, vec_len_4,
+                         E_ref, F_ref, pos64, cells, w_s > 0.0f ? S_ref : nullptr, S_mask);
+        const double l = tr->compute_loss_and_backward(w_e, w_f, inv_accum, w_s, out_terms);
+        if (out_loss) *out_loss = l;
+        return 0;
+    } catch (const std::exception& e) {
+        tr->last_err = e.what();
+        return -1;
+    }
+}
+
+// Whole-tensor access (finite-difference checks, tests): val / grad [numel] (either may be null).
+int mace_ft_param_get(void* handle, int idx, float* out_val, float* out_grad) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr || idx < 0 || idx >= (int)tr->model.params.size()) return -1;
+    const auto& p = tr->model.params[idx];
+    try {
+        if (out_val) FT_CUDA_CHECK(cudaMemcpy(out_val, p.d_val, (size_t)p.numel * sizeof(float), cudaMemcpyDeviceToHost));
+        if (out_grad) FT_CUDA_CHECK(cudaMemcpy(out_grad, p.d_grad, (size_t)p.numel * sizeof(float), cudaMemcpyDeviceToHost));
+        return 0;
+    } catch (const std::exception& e) { tr->last_err = e.what(); return -1; }
+}
+
+int mace_ft_param_set(void* handle, int idx, const float* val) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr || idx < 0 || idx >= (int)tr->model.params.size()) return -1;
+    const auto& p = tr->model.params[idx];
+    try {
+        FT_CUDA_CHECK(cudaMemcpy(p.d_val, val, (size_t)p.numel * sizeof(float), cudaMemcpyHostToDevice));
+        return 0;
+    } catch (const std::exception& e) { tr->last_err = e.what(); return -1; }
+}
+
+// Optimizer choice. kind 0: the original AdamW (default), kind 1: blocked SOAP + cautious Adam. cfg (ncfg values, the
+// rest keep their defaults): soap_b1, soap_b2, adam_b1, adam_b2, eps, weight_decay, soap_every, soap_max_dim,
+// sweeps_warm, sweeps_cold, soap_lr_mult, cautious, amsgrad, lr_scale_mode, min_soap_side. Resets the SOAP state
+// (call before the first step).
+int mace_ft_set_optimizer(void* handle, int kind, const double* cfg, int ncfg) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr || kind < 0 || kind > 1) return -1;
+    try {
+        auto& o = tr->ocfg;
+        o = loup_ft::TrainerFT::OptCfg{};
+        o.kind = kind;
+        double* dv[] = {&o.soap_b1, &o.soap_b2, &o.adam_b1, &o.adam_b2, &o.eps, &o.weight_decay};
+        int* iv[] = {&o.soap_every, &o.soap_max_dim, &o.sweeps_warm, &o.sweeps_cold};
+        for (int i = 0; i < ncfg && cfg; ++i) {
+            const double x = cfg[i];
+            if (i < 6) *dv[i] = x;
+            else if (i < 10) *iv[i - 6] = (int)x;
+            else if (i == 10) o.soap_lr_mult = x;
+            else if (i == 11) o.cautious = (int)x;
+            else if (i == 12) o.amsgrad = (int)x;
+            else if (i == 13) o.lr_scale_mode = (int)x;
+            else if (i == 14) o.min_soap_side = (int)x;
+        }
+        if (o.lr_scale_mode < 0 || o.lr_scale_mode > 2) throw std::runtime_error("mace_ft: lr_scale_mode must be 0, 1 or 2");
+        if (o.soap_every < 1) o.soap_every = 1;
+        tr->free_soap();
+        if (kind == 1) tr->setup_soap();
+        return 0;
+    } catch (const std::exception& e) { tr->last_err = e.what(); return -1; }
+}
+
+// out[8]: n_soap_tensors, n_adam_tensors, n_blocks, workspace floats, extra state floats (dir, vmax), max block side,
+// soap-preconditioned sides, kind
+int mace_ft_optimizer_info(void* handle, int64_t* out) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr || !out) return -1;
+    out[0] = tr->soap.n_soap; out[1] = tr->soap.n_adam; out[2] = tr->soap.n_mats;
+    out[3] = tr->soap.ws_floats; out[4] = tr->soap.extra_floats; out[5] = tr->soap.max_side;
+    out[6] = tr->soap.n_eunits; out[7] = tr->ocfg.kind;
+    return 0;
 }
 
 int mace_ft_zero_grad(void* handle) {

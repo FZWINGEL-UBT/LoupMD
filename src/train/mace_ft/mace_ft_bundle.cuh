@@ -141,6 +141,7 @@ inline int register_param(ModelFT& m, const std::string& key, const std::vector<
         for (float v : host) sum_sq += (double)v * (double)v;
         const float rms = (float)std::sqrt(sum_sq / (double)host.size());
         p.lr_scale = (rms > 0.0f && rms < 0.1f) ? (rms / 0.1f) : 1.0f;
+        p.rms = rms;
     }
     const size_t bytes = std::max<size_t>(host.size(), 1) * sizeof(float);
     FT_CUDA_CHECK(cudaMalloc(&p.d_val, bytes));

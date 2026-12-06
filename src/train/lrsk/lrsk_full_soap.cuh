@@ -35,6 +35,7 @@ struct PDesc {
     long n;
     int is_soap;
     int is_ro; // participates in wd_ro L2 regularization
+    T lr_scale; // per-tensor step multiplier (0 = 1; libloupmd_ft.so: head/trunk and folded-scale factors)
 };
 
 struct SoapMat {
@@ -160,7 +161,7 @@ __global__ void __launch_bounds__(256) k_caut_adam_compact(
     const PDesc<T> q = d[pid];
     const int tid = threadIdx.x;
     const T coef = sc[0];
-    const T step_size = sc[1];
+    const T step_size = sc[1] * (q.lr_scale > T(0) ? q.lr_scale : T(1));
     const T bc2s = sc[2];
     const T omd = sc[3];
     const T b1 = (T)b1_d, omb1 = (T)(1.0 - b1_d);
@@ -851,7 +852,7 @@ __device__ void soap_apply_smem(
         __syncthreads();
         smem_gemm<T>(acc, S0, S1, n); // (Qm Ur) Qn^T
     }
-    const T f = (T)lr_mult;
+    const T f = (T)lr_mult * (q.lr_scale > T(0) ? q.lr_scale : T(1));
     const bool do_ema = (q.ema != nullptr);
     #pragma unroll
     for (int i = 0; i < 4; ++i)
@@ -918,7 +919,7 @@ __device__ void soap_apply_general(
         bmm_any<T>(W3, n, Gr, n, 1, Qn, 1, n, m, n, n, T(1), T(0), As, Bs);
         U = W3;
     }
-    const T f = (T)lr_mult;
+    const T f = (T)lr_mult * (q.lr_scale > T(0) ? q.lr_scale : T(1));
     const bool do_ema = (q.ema != nullptr);
     for (long k = threadIdx.x; k < (long)m * n; k += blockDim.x) {
         const int r = (int)(k / n), c = (int)(k % n);

@@ -23,6 +23,7 @@ struct ParamTensor {
     bool is_head = false;
     bool trainable = false;
     float lr_scale = 1.0f;  // compensates for .loup folded 1/(avg_num_neighbors*sqrt(C)) scale
+    float rms = 0.0f;       // RMS of the pretrained values (lr_scale_mode 1)
 };
 
 struct LayerFT {
