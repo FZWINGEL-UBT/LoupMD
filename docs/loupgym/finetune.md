@@ -83,6 +83,34 @@ To prevent forgetting outside your fine-tuning domain:
 | Speed | **~20× faster** wall-clock on RTX 5060 Ti | Standard PyTorch speed |
 | Output | Verified `finetuned.loup` + `report.json` | `finetuned.model` + exported `finetuned.loup` + 3× float64 gate |
 | Stress loss / LoRA / CPU | Not needed for energy+force fine-tuning (use `--backend pytorch` if you need stress loss, `--strategy lora`, `.model` export, or CPU training) | Supported |
+| Optimizers / SWA | AdamW + anchor + EMA | `--optimizer adamw/adam/muon/soap`, `--swa-epochs` |
+
+## Optimizers and SWA (PyTorch backend)
+
+`--backend pytorch` takes the optimizers of the distillation recipes. `--optimizer` names the kind, and
+`--optimizer-options` (or `optimizer=` / `optimizer_options=` in Python) adds any other key of a recipe's
+`optimizer` block:
+
+| `--optimizer` | What it runs |
+| :--- | :--- |
+| `adamw` *(default)* | `torch.optim.AdamW` (weight decay 1e-6), as before |
+| `adam` | `torch.optim.Adam` |
+| `muon` | `loupgym.fasttrain.muon.MuonAdam`: the `matrix` rule (`ns`, `rms`, `normuon`, `soap`) on the weight matrices, Adam on the rest |
+| `soap` | `muon` with `matrix` `soap` (Vyas et al. 2024), as in the `soapNN` recipes |
+
+The matrices are the per-path blocks of every e3nn linear and tensor product (`weight_views`), the radial MLPs'
+layers (e3nn or `nn.Linear`) and the symmetric contractions' `weights_max`; embeddings, readouts and the small
+contraction weights stay with Adam. CuEquivariance is switched off for `muon` / `soap`, since its layouts have no
+such views. The head and trunk groups keep their learning rates (one `MuonAdam` per group).
+
+`--swa-epochs N` adds a stage after `--epochs`: a constant `--swa-lr` (default `--lr / 10`), the energy weight raised
+20× (instead of in the last 20 % of `--epochs`), and the weights averaged at the end of every SWA epoch. The average
+is the result (`report.json`: `final_weights` `swa_average`); without SWA it stays the best EMA weights.
+
+```bash
+loupgym finetune --model mh1 --head matpes_r2scan --backend pytorch --train train.extxyz --valid valid.extxyz \
+    --optimizer soap --lr 1e-4 --epochs 100 --swa-epochs 100 --swa-lr 1e-5 --output ./ft_mh1_soap
+```
 
 ## Using the fine-tuned bundle in LoupMD
 

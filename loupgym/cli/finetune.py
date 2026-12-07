@@ -4,6 +4,7 @@ from __future__ import annotations
 _STRATEGIES = ("auto", "full", "top", "readout", "lora")
 _BACKENDS = ("cuda", "pytorch")
 _DTYPES = ("float32", "float64")
+_OPTIMIZERS = ("adamw", "adam", "muon", "soap")
 
 
 def add_parser(sub):
@@ -41,6 +42,13 @@ def add_parser(sub):
                         help="fine-tuning strategy: auto, full, top, readout, or lora (default auto)")
     parser.add_argument("--epochs", type=int, default=30, help="training epochs (default 30)")
     parser.add_argument("--lr", type=float, default=5e-4, help="peak learning rate for head/adapters (default 5e-4)")
+    parser.add_argument("--optimizer", choices=_OPTIMIZERS, default="adamw",
+                        help="optimizer (--backend pytorch): adamw (default), adam, muon (Loup-S MuonAdam: matrix rule on weight matrices, Adam on the rest) or soap (muon with matrix soap, as the soapNN recipes)")
+    parser.add_argument("--optimizer-options", default=None, metavar="JSON",
+                        help="more keys of a distillation recipe's optimizer block, e.g. '{\"soap_every\": 10, \"soap_betas\": [0.95, 0.95]}'")
+    parser.add_argument("--swa-epochs", type=int, default=0,
+                        help="SWA epochs after --epochs (--backend pytorch): constant --swa-lr, energy weight x20, weights averaged per epoch and the average kept (default 0)")
+    parser.add_argument("--swa-lr", type=float, default=None, help="SWA learning rate (default --lr / 10)")
     parser.add_argument("--trunk-lr-mult", type=float, default=0.25,
                         help="trunk LR multiplier for full/top strategies (default 0.25)")
     parser.add_argument("--lora-rank", type=int, default=8, help="LoRA rank when --strategy lora (default 8)")
@@ -102,6 +110,10 @@ def run(args) -> int:
         strategy=args.strategy,
         epochs=int(args.epochs),
         lr=float(args.lr),
+        optimizer=args.optimizer,
+        optimizer_options=args.optimizer_options,
+        swa_epochs=int(args.swa_epochs),
+        swa_lr=args.swa_lr,
         trunk_lr_mult=float(args.trunk_lr_mult),
         lora_rank=int(args.lora_rank),
         lora_alpha=float(args.lora_alpha),

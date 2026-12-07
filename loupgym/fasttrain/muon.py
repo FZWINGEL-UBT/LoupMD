@@ -144,8 +144,9 @@ class MuonAdam:
     def __init__(self, model, named_params, momentum=0.95, nesterov=True, scale=0.2, muon_lr_mult=1.0,
                  betas=(0.9, 0.999), eps=1e-8, amsgrad=True, ns_steps=5, ns_polish=0, magma=False, muon_wd=0.0,
                  matrix='ns', adam_rms=False, soap_betas=(0.95, 0.95), soap_every=10, soap_eps=1e-8, soap_dtype='float64', soap_eig='eigh', soap_max_dim=0,
-                 normuon_beta=0.95, cautious=''):
+                 normuon_beta=0.95, cautious='', views=None):
         self.model = model
+        self.views = matrix_views if views is None else views   # (model, name, tensor) -> [b, m, n] views or None
         self.node_energy = None
         self.norms, self.zclip, self.zstat = [], 0.0, None    # pre-clip gradient norms; ZClip's z and state
         if matrix not in ('ns', 'rms', 'soap', 'normuon'):
@@ -169,11 +170,11 @@ class MuonAdam:
             float(muon_lr_mult)
         self.muon, adam = [], []
         for n, p in named_params:
-            (self.muon if matrix_views(model, n, p.data) is not None else adam).append((n, p))
+            (self.muon if self.views(model, n, p.data) is not None else adam).append((n, p))
         self.buf = {n: torch.zeros_like(p) for n, p in self.muon}
         self.adam_params = [p for _, p in adam]
         self.adam = torch.optim.Adam(self.adam_params, lr=1e-3, betas=tuple(betas), eps=float(eps),
-                                     amsgrad=bool(amsgrad))
+                                     amsgrad=bool(amsgrad)) if self.adam_params else None   # None: matrices only
 
     def describe(self) -> str:
         return (f'{self.matrix} on {len(self.muon)} tensors ({sum(p.numel() for _, p in self.muon)} weights), Adam on '
@@ -181,12 +182,13 @@ class MuonAdam:
 
     @torch.no_grad()
     def step(self, grads: Dict[int, torch.Tensor], lr: float):
-        for g in self.adam.param_groups:
+        for g in (self.adam.param_groups if self.adam is not None else ()):
             g['lr'] = lr
         for p in self.adam_params:
             p.grad = grads[id(p)]
         old = [p.data.clone() for p in self.adam_params] if (self.adam_rms or self.cautious) else None
-        self.adam.step()
+        if self.adam is not None:
+            self.adam.step()
         for k, p in enumerate(self.adam_params):
             p.grad = None
             if old is not None:                       # cautious mask; block normalisation (RMS = scale * lr)
@@ -200,8 +202,8 @@ class MuonAdam:
                     p.data.copy_(old[k] + d * (lr * self.scale / rms))
         if self.matrix == 'soap':
             for n, p in self.muon:
-                for j, (P_, G_) in enumerate(zip(matrix_views(self.model, n, p.data),
-                                                 matrix_views(self.model, n, grads[id(p)]))):
+                for j, (P_, G_) in enumerate(zip(self.views(self.model, n, p.data),
+                                                 self.views(self.model, n, grads[id(p)]))):
                     P_.add_(self._soap(n, j, G_).to(P_.dtype), alpha=-lr * self.mult)
             return
         for n, p in self.muon:
@@ -211,10 +213,10 @@ class MuonAdam:
             D = g.add(B, alpha=self.momentum) if self.nesterov else B
             if self.muon_wd > 0:                      # decoupled, before the update (DPA4: 1 - lr wd)
                 p.data.mul_(1.0 - lr * self.mult * self.muon_wd)
-            views = zip(matrix_views(self.model, n, p.data), matrix_views(self.model, n, D))
+            views = zip(self.views(self.model, n, p.data), self.views(self.model, n, D))
             if self.magma:
-                views = zip(matrix_views(self.model, n, p.data), matrix_views(self.model, n, D),
-                            matrix_views(self.model, n, B), matrix_views(self.model, n, g))
+                views = zip(self.views(self.model, n, p.data), self.views(self.model, n, D),
+                            self.views(self.model, n, B), self.views(self.model, n, g))
             for j, v in enumerate(views):
                 P_, D_ = v[0], v[1]
                 m, k = D_.shape[-2:]
@@ -231,7 +233,7 @@ class MuonAdam:
                 else:
                     O = newton_schulz(D_, self.ns_steps, self.ns_polish)
                 if self.cautious == 'all':                # the step is -O: keep components with O * g > 0
-                    gv = matrix_views(self.model, n, g)[j]
+                    gv = self.views(self.model, n, g)[j]
                     msk = (O * gv > 0).to(O.dtype)
                     O = O * msk * (msk[0].numel() / (msk.sum((-2, -1), keepdim=True) + 1.0))
                 if self.magma:

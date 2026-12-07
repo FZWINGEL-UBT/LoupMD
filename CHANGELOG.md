@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- `loupgym finetune --backend pytorch` takes the distillation recipes' optimizers: `--optimizer adamw|adam|muon|soap`
+  and `--optimizer-options JSON` (the keys of a recipe's `optimizer` block). `muon` and `soap` run
+  `fasttrain.muon.MuonAdam`, one per parameter group, on the per-path matrices of e3nn linears and tensor products,
+  the radial MLPs and the symmetric contractions (`finetune.optim.finetune_matrix_views`); CuEquivariance is off
+  for them. `MuonAdam` takes an optional `views` rule and works without Adam tensors.
+- `loupgym finetune --swa-epochs N --swa-lr LR` (`--backend pytorch`): a stage of constant learning rate and 20x
+  energy weight after `--epochs`, whose per-epoch weight average is the result. Both options are refused with the
+  CUDA backend. Defaults leave fine-tuning as it was.
+
 ## 0.0.5 (3 December 2026)
 
 - Fixed: bundles from `loupgym finetune` (the CUDA backend, 0.0.4) did not conserve energy. The trainer also trained
