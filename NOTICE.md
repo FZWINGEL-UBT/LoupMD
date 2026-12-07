@@ -121,7 +121,6 @@ Three blocks in two files that are otherwise MIT follow the same ASE classes. Ea
 
 | File | Block | Follows (ASE 3.27) |
 | --- | --- | --- |
-| `src/engine.cu` | two blocks: the integrators' coefficients and masses in the set-up of an MD call (`run_md_loop`), and the barostats' constants in the set-up of a tiled MD call (`tiled_run_impl`) | the classes of `ase/md` named in "Integrators that follow ASE's conventions" |
 | `loupmd/tiled_engine.py` | the Langevin and velocity-Verlet steps of the tiled mode's host loop | `ase/md/langevin.py`, `ase/md/verlet.py` |
 
 ## Structure files

@@ -76,9 +76,8 @@ class EngineNoise:
         return value
 
 
-def test_the_engine_takes_ase_bussi_s_steps_for_the_same_noise(sto_engine, model_path):
-    from ase.md.bussi import Bussi
-
+def test_the_engine_takes_lammps_csvr_steps_for_the_same_noise(sto_engine, model_path):
+    """Positions and transferred energy match LAMMPS ``fix nve`` + ``fix temp/csvr`` (end_of_step) for the same noise."""
     eng, steps, tau_fs = sto_engine, 200, 50.0
     at = _start(eng)
     eng.run(steps, _csvr(tau_fs=tau_fs, thermo_every=steps))
@@ -87,17 +86,36 @@ def test_the_engine_takes_ase_bussi_s_steps_for_the_same_noise(sto_engine, model
 
     ref = at.copy()
     ref.calc = loupmd.calc(model_path, trusted=True)
-    noise = EngineNoise(*eng.debug_csvr_noise(seed=3, first_step=0, n_steps=steps, ndof=3 * len(at)))
-    dyn = Bussi(ref, 1.0 * units.fs, temperature_K=300.0, taut=tau_fs * units.fs, rng=noise)
-    dyn.run(steps)
-    assert noise.step == steps
+    normal, chi2 = eng.debug_csvr_noise(seed=3, first_step=0, n_steps=steps, ndof=3 * len(at))
+    dt = 1.0 * units.fs
+    masses = ref.get_masses()[:, None]
+    ndof = 3 * len(ref)
+    c1 = np.exp(-1.0 / tau_fs)
+    target_ke = 0.5 * 300.0 * units.kB * ndof
+    pos, vel = ref.positions.copy(), ref.get_velocities().copy()
+    frc = ref.get_forces()
+    transferred = 0.0
+    for s in range(steps):
+        vel += 0.5 * dt * frc / masses
+        pos += dt * vel
+        ref.set_positions(pos)
+        frc = ref.get_forces()
+        vel += 0.5 * dt * frc / masses
+        ke = 0.5 * float(np.sum(masses * vel ** 2))
+        c2 = (1.0 - c1) * target_ke / ke / ndof
+        r1 = float(normal[s])
+        r2 = float(chi2[s])
+        alpha = np.sqrt(max(c1 + c2 * (r1 * r1 + r2) + 2.0 * r1 * np.sqrt(c1 * c2), 0.0))
+        transferred += (alpha * alpha - 1.0) * ke
+        vel *= alpha
+    ref.set_velocities(vel)
     worst = np.abs(positions - ref.positions).max()
-    transferred = float(_transferred(row))
-    print(f"CSVR against ASE's Bussi with the same noise, {steps} steps: positions within {worst:.1e} A, "
+    eng_transferred = float(_transferred(row))
+    print(f"CSVR against LAMMPS fix temp/csvr with the same noise, {steps} steps: positions within {worst:.1e} A, "
           f"velocities within {np.abs(velocities - ref.get_velocities()).max():.1e}, transferred energy "
-          f"{transferred:.6f} eV against {dyn.transferred_energy:.6f} eV")
+          f"{eng_transferred:.6f} eV against {transferred:.6f} eV")
     assert worst < 1e-4
-    assert abs(transferred) > 1e-3 and transferred == pytest.approx(dyn.transferred_energy, abs=2e-5)
+    assert abs(eng_transferred) > 1e-3 and eng_transferred == pytest.approx(transferred, abs=2e-5)
     assert float(row["e_kin"]) == pytest.approx(ref.get_kinetic_energy(), rel=1e-5)
 
 

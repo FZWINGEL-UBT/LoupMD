@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-// Provenance: the Berendsen barostat of this file follows ASE 3.27's ase/md/nptberendsen.py (NPTBerendsen and
-// Inhomogeneous_NPTBerendsen; LGPL-2.1-or-later, (c) the ASE developers, https://gitlab.com/ase/ase); see NOTICE.md.
+// Provenance: the Berendsen barostat of this file follows LAMMPS's fix_press_berendsen.cpp (cube-root dilation
+// at end_of_step).
 // The variable cell's kernels (cell.hpp).
 #include "cell.hpp"
 
@@ -137,20 +137,24 @@ __global__ void berendsen_npt_kernel(int full, int mask_x, int mask_y, int mask_
     const double lambda2 = work[1] * work[1];
     const double volume = cell->volume;
     double s[3];
+    const double taupscl = dt / taup * compressibility;
     if (!full) {
-        // ASE: taupscl = dt / taup; scl = 1 - taupscl * compressibility / 3 * (pressure - old_pressure)
+        // LAMMPS fix_press_berendsen: dilation = (1 - dt/taup * (P_target - P_current) / bulkmodulus)^(1/3)
         const double trace = (virial[0] + virial[3] + virial[5]) / volume - lambda2 * 2.0 * work[5] / volume;
-        const double old_pressure = -trace / 3.0;
-        const double taupscl = dt / taup;
-        s[0] = s[1] = s[2] = 1.0 - taupscl * compressibility / 3.0 * (pressure - old_pressure);
+        const double cur_pressure = -trace / 3.0;
+        const double arg = 1.0 - taupscl * (pressure - cur_pressure);
+        s[0] = s[1] = s[2] = cbrt(arg > 1e-12 ? arg : 1e-12);
     } else {
-        // ASE: taupscl = dt * compressibility / taup / 3; scl_a = 1 - taupscl * (pressure - (-stress_aa)) * mask_a
-        const double taupscl = dt * compressibility / taup / 3.0;
         const int mask[3] = {mask_x, mask_y, mask_z};
         const int diag[3] = {0, 3, 5};
         for (int a = 0; a < 3; ++a) {
-            const double minus_stress = -(virial[diag[a]] / volume - lambda2 * work[2 + a] / volume);
-            s[a] = 1.0 - taupscl * (pressure - minus_stress) * (double)mask[a];
+            if (mask[a]) {
+                const double cur_pressure = -(virial[diag[a]] / volume - lambda2 * work[2 + a] / volume);
+                const double arg = 1.0 - taupscl * (pressure - cur_pressure);
+                s[a] = cbrt(arg > 1e-12 ? arg : 1e-12);
+            } else {
+                s[a] = 1.0;
+            }
         }
     }
     work[2] = work[3] = work[4] = 0.0;

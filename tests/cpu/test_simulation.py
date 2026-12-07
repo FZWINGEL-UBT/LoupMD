@@ -453,7 +453,7 @@ def test_records_as_tables():
     assert integrators.from_data({"type": "CSVR", "tau_fs": 100.0}, timestep_fs=1.0, temperature_K=300.0) == record
     assert integrators.from_data({"type": "NVE"}, timestep_fs=2.0, temperature_K=300.0) == integrators.NVE(
         timestep_fs=2.0)
-    for data, message in (({"type": "Verlet"}, "type 'Verlet' is not one of NVE, Langevin, CSVR, NoseHooverChain, "
+    for data, message in (({"type": "Verlet"}, "type 'Verlet' is not one of NVE, Langevin, BAOAB, CSVR, NoseHooverChain, "
                                                "Berendsen, LangevinBAOAB, MTK"),
                           ({"tau_fs": 1.0}, "type None is not one of"),
                           ({"type": "CSVR", "tau_fs": 100.0, "friction": 1}, "unknown key 'friction' in .integrator. "

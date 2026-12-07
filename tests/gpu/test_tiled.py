@@ -369,6 +369,42 @@ def test_compact_active_slots_give_the_compaction_result(wavefront, host_lists, 
             assert abs(e1 - e0) / len(at) <= 1e-8 and np.abs(f1 - f0).max() <= 1e-5 and np.abs(s1 - s0).max() <= 1e-8
 
 
+@pytest.mark.parametrize("host_lists", ["0", "1"])
+def test_compact_active_slots_of_a_single_table_model_give_the_compaction_result(host_lists, monkeypatch, capfd):
+    """The compact slots' restore with one radial table for every pair (S116's pair_sym 2: the OFF families, whose
+    radial MLP does not see the species). The restore once took pair_sym 2 for 1 and read past the single table:
+    every force non-finite (OFF23 / OFF24 water in tiles, 4 December 2026, from a 4.9M-atom benchmark on an RTX 4000
+    Ada). Against a compaction in every sweep: compact slots only, and one full and one compact slot."""
+    at = _water((2, 2, 1))                             # 2,592 atoms
+    bundle = ensure_loup_bundle(find_model("MACE-OFF23_medium.model"), [1, 8])
+    monkeypatch.setenv("LOUP_NO_HYBRID", "1")
+    monkeypatch.setenv("LOUP_TILE_WAVEFRONT", "0")
+    monkeypatch.setenv("LOUP_TILE_HOST_LISTS", host_lists)
+    monkeypatch.setenv("LOUP_TILE_HOST_STATE", "0")
+    monkeypatch.setenv("LOUP_DEBUG_TILE_TIMES", "1")
+
+    def run(full, compact):
+        monkeypatch.setenv("LOUP_TILE_KEEP_ACTIVE", full)
+        monkeypatch.setenv("LOUP_TILE_KEEP_COMPACT", compact)
+        eng = LoupEngine(bundle)
+        try:
+            capfd.readouterr()
+            out = eng.evaluate_tiled(at.numbers, at.positions, at.cell.array, 400, skin=SKIN)
+            said = [x for x in capfd.readouterr().err.splitlines() if x.startswith("tile compact active slots:")]
+            return out, int(said[0].split(":")[1].split()[0])
+        finally:
+            del eng
+            gc.collect()
+
+    (ref, n0), (comp, n1), (mixed, n2) = run("0", "0"), run("0", "99"), run("1", "1")
+    assert n0 == 0 and n1 >= 2 and n2 == 1
+    e0, f0, s0, t0 = ref
+    assert np.isfinite(e0) and t0 >= 4
+    for e1, f1, s1, t1 in (comp, mixed):
+        assert t1 == t0 and np.isfinite(e1) and np.isfinite(f1).all()
+        assert abs(e1 - e0) / len(at) <= 1e-8 and np.abs(f1 - f0).max() <= 1e-5 and np.abs(s1 - s0).max() <= 1e-8
+
+
 @pytest.mark.parametrize("model", ["mace-omat-0-small.model", "mace-mp-0b3-medium.model"])
 @pytest.mark.parametrize("host_lists", ["0", "1"])
 @pytest.mark.parametrize("pipe", ["alias", "1", "0"])

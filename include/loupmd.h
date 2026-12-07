@@ -12,7 +12,7 @@ typedef struct LoupHandle LoupHandle;
 // caller built against another value must not use the library (loupmd/_core.py refuses it).
 #define LOUP_ABI_VERSION 1
 // The release this source belongs to (the same string as loupmd.__version__).
-#define LOUP_VERSION "0.0.5"
+#define LOUP_VERSION "0.0.6"
 
 int loup_abi_version(void);     // LOUP_ABI_VERSION of the loaded library
 const char* loup_version(void); // LOUP_VERSION "+" 16 hex digits: a hash of the library file (the one in the
@@ -153,8 +153,8 @@ int loup_set_fixed_atoms(LoupHandle* h, const int* fixed);
 // its force pass and rebuilds it only when an atom has moved more than skin/2.
 int loup_run_nve(LoupHandle* h, int n_steps, double dt_fs, LoupMDStats* out_stats);
 
-// Run Langevin steps (ASE's Vanden-Eijnden-Ciccotti scheme; `dt_fs` in fs, `temp_k` in K, `friction_per_fs` in 1/fs,
-// same as ASE's friction=f/units.fs). The noise stream continues across calls; it restarts only in loup_set_system.
+// Run Langevin steps (LAMMPS fix nve + fix langevin, Schneider-Stoll; `dt_fs` in fs, `temp_k` in K,
+// `friction_per_fs` in 1/fs, i.e. 1 / damp). The noise stream continues across calls; it restarts only in loup_set_system.
 int loup_run_langevin(
     LoupHandle* h,
     int n_steps,
@@ -168,25 +168,25 @@ int loup_run_langevin(
 // One run call for every integrator. The caller sets `size` to sizeof(LoupIntegrator), so a library can tell which
 // fields a caller built against another header knows; zero every field it does not use.
 enum {
-    LOUP_NVE = 0,            // velocity Verlet
-    LOUP_LANGEVIN = 1,       // ASE's Vanden-Eijnden-Ciccotti Langevin scheme
-    LOUP_CSVR = 2,           // canonical sampling through velocity rescaling (Bussi), as ASE's Bussi
-    LOUP_NHC = 3,            // Nose-Hoover chain, as ASE's NoseHooverChainNVT
-    LOUP_BERENDSEN_NVT = 4,  // Berendsen thermostat, as ASE's NVTBerendsen (not canonical: for equilibration)
-    LOUP_BERENDSEN_NPT = 5,  // with Berendsen's barostat: ASE's NPTBerendsen (LOUP_CELL_HYDROSTATIC) or its
-                             // Inhomogeneous_NPTBerendsen (LOUP_CELL_FULL with cell_mask), with one force call
-                             // per step: the first kick uses the forces of the cell before its scaling, where
-                             // ASE's classes evaluate again. Experimental. Not with fixed atoms
-    LOUP_BAOAB_NPT = 6,      // Langevin BAOAB with the Langevin-Hoover barostat, as ASE's LangevinBAOAB with
-                             // externalstress: T_tau = 1 / friction_per_fs, P_tau = tau_p_fs (0: 20 T_tau), the
-                             // barostat's mass from ASE's heuristic, external stress -pressure_gpa,
-                             // LOUP_CELL_HYDROSTATIC or LOUP_CELL_FULL. In the full-cell mode the barostat's drag
-                             // on the velocities is Quigley and Probert's (p + Tr(p) / Ndof 1) / W; ASE 3.27
-                             // adds the trace to all nine elements. Experimental. Not with fixed atoms or fix_com
-    LOUP_MTK_NPT = 7         // Martyna-Tobias-Klein: Nose-Hoover chains on the atoms and on the cell, as ASE's
-                             // IsotropicMTKNPT (LOUP_CELL_HYDROSTATIC) and MTKNPT (LOUP_CELL_FULL): tdamp =
-                             // tau_t_fs, pdamp = tau_p_fs, chain_length and p_chain_length (0: 3, at most 8),
-                             // the masses made for mass_temp_k (0: temp_k). Experimental. Not with fixed atoms
+    LOUP_NVE = 0,            // velocity Verlet (LAMMPS fix nve)
+    LOUP_LANGEVIN = 1,       // Langevin thermostat (LAMMPS fix nve + fix langevin, Schneider-Stoll)
+    LOUP_CSVR = 2,           // canonical sampling through velocity rescaling (LAMMPS fix nve + fix temp/csvr)
+    LOUP_NHC = 3,            // Nose-Hoover chain (LAMMPS fix nvt, 2nd-order Trotter)
+    LOUP_BERENDSEN_NVT = 4,  // Berendsen thermostat (LAMMPS fix nve + fix temp/berendsen, end_of_step)
+    LOUP_BERENDSEN_NPT = 5,  // Berendsen thermostat + barostat (LAMMPS fix nve + fix temp/berendsen +
+                             // fix press/berendsen, cube-root dilation at end_of_step). Not with fixed atoms
+    LOUP_BAOAB_NPT = 6,      // Langevin thermostat + Langevin barostat (LAMMPS fix nve + fix langevin +
+                             // fix press/langevin, Gronbech-Jensen & Farago 2014): T_tau = 1 / friction_per_fs,
+                             // P_tau = tau_p_fs (0: 20 T_tau), LOUP_CELL_HYDROSTATIC or LOUP_CELL_FULL.
+                             // Not with fixed atoms
+    LOUP_MTK_NPT = 7,        // Martyna-Tobias-Klein NPT (LAMMPS fix npt, Shinoda-Shiga-Mikami / Tuckerman):
+                             // tdamp = tau_t_fs, pdamp = tau_p_fs, chain_length and p_chain_length (0: 3, at most 8),
+                             // barostat masses made for mass_temp_k (0: temp_k), LOUP_CELL_HYDROSTATIC (iso) or
+                             // LOUP_CELL_FULL (tri). Not with fixed atoms
+    LOUP_BAOAB = 8,          // BAOAB Langevin NVT (LAMMPS EXTRA-FIX/fix_baoab.cpp): B-A-O-A-B with exact
+                             // Ornstein-Uhlenbeck decay, Gaussian noise, friction_per_fs = 1 / damp, optional fix_com
+    LOUP_BAOAB_PRESS_NPT = 9 // BAOAB Langevin + Langevin barostat (LAMMPS fix baoab + fix press/langevin):
+                             // B-A-O-A-B thermostat paired with GJF Langevin barostat, optional fix_com
 };
 enum { LOUP_CELL_HYDROSTATIC = 0, LOUP_CELL_FULL = 1 };
 

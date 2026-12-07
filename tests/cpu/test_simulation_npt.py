@@ -318,7 +318,6 @@ def test_the_baoab_record_and_its_struct():
             (dict(disable_cell_langevin=True), PlanRefused, "LangevinBAOAB.disable_cell_langevin=True is not in"),
             (dict(max_volume_ratio=None), PlanRefused, "LangevinBAOAB.max_volume_ratio=None is not in this"),
             (dict(max_cell_length_A=50.0), PlanRefused, "LangevinBAOAB.max_cell_length_A=50.0 is not in this"),
-            (dict(fixcm=True), InputError, "LangevinBAOAB.fixcm must be False"),
             (dict(friction_per_fs=0.0), InputError, "friction_per_fs must be positive and finite"),
             (dict(cell_mode="cubic"), InputError, "cell_mode must be one of"),
             (dict(barostat_tau_fs=-5.0), InputError, "taup_fs must be positive and finite"),
@@ -326,8 +325,7 @@ def test_the_baoab_record_and_its_struct():
         with pytest.raises(error, match=reason):
             integrators.LangevinBAOAB(**{**base, **fields})
     for fields, reason in ((dict(mask=(1, 1, 0)), "mask is not a setting of Langevin BAOAB NPT"),
-                           (dict(tau_fs=50.0), "tau_fs is not a setting of Langevin BAOAB NPT"),
-                           (dict(fixcm=True), "fixcm must be False for Langevin BAOAB NPT")):
+                           (dict(tau_fs=50.0), "tau_fs is not a setting of Langevin BAOAB NPT")):
         with pytest.raises(InputError, match=reason):
             IntegratorConfig(ensemble="npt", temperature_K=300.0, friction_per_fs=0.02, pressure_GPa=0.0, **fields)
     with pytest.raises(InputError, match="cell_mode belongs to Langevin BAOAB and MTK NPT"):
