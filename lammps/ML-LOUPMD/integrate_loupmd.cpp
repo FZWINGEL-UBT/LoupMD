@@ -226,8 +226,8 @@ IntegrateLoupMD::IntegrateLoupMD(LAMMPS *lmp, int narg, char **arg) :
     ens.seed = (unsigned long long) utils::bnumeric(FLERR, arg[3], false, lmp);
     if (ens.t_start < 0.0 || ens.tau_t <= 0.0)
       error->all(FLERR, "run_style loupmd langevin: T must be >= 0 and damp > 0");
-    lines.push_back(fmt::format("langevin {} K, damp {} ps (run_style loupmd langevin): Langevin, the "
-                                "Vanden-Eijnden-Ciccotti scheme", ens.t_start, ens.tau_t));
+    lines.push_back(fmt::format("langevin {} K, damp {} ps (run_style loupmd langevin): Langevin (LAMMPS "
+                                "fix langevin scheme)", ens.t_start, ens.tau_t));
   } else
     error->all(FLERR, "Unknown run_style loupmd ensemble: {} (nve, langevin T damp seed, or nothing: the ensemble "
                       "is then taken from the input's fixes)", arg[0]);
@@ -348,8 +348,8 @@ void IntegrateLoupMD::read_fixes()
       ens.tau_t = s.t_period;
       ens.seed = (unsigned long long) s.seed;
       if (s.zero) ens.momentum = 1;
-      lines.push_back(fmt::format("fix {} (nve) + fix {} (langevin {} -> {} K, damp {} ps{}): Langevin, the "
-                                  "Vanden-Eijnden-Ciccotti scheme (not fix langevin's own)", integrator->id,
+      lines.push_back(fmt::format("fix {} (nve) + fix {} (langevin {} -> {} K, damp {} ps{}): Langevin (LAMMPS "
+                                  "fix langevin scheme)", integrator->id,
                                   thermostat->id, s.t_start, s.t_stop, s.t_period, s.zero ? ", zero yes" : ""));
     } else if (strcmp(thermostat->style, "temp/csvr") == 0) {
 #ifdef LOUPMD_HAVE_TEMP_CSVR

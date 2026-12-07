@@ -25,9 +25,9 @@ GATE_FORCE_FLOOR_EV_PER_A = 1e-5
 GATE_STRESS_FLOOR_EV_PER_A3 = 1e-7
 
 # Integrator schemes of each ensemble, the first being its default. BUILT are those the engine has.
-SCHEMES = {"nve": ("nve",), "nvt": ("langevin", "csvr", "nose_hoover", "berendsen"),
+SCHEMES = {"nve": ("nve",), "nvt": ("langevin", "baoab", "csvr", "nose_hoover", "berendsen"),
            "npt": ("baoab", "mtk", "berendsen")}
-BUILT = {"nve": ("nve",), "nvt": ("langevin", "csvr", "nose_hoover", "berendsen"),
+BUILT = {"nve": ("nve",), "nvt": ("langevin", "baoab", "csvr", "nose_hoover", "berendsen"),
          "npt": ("baoab", "mtk", "berendsen")}
 BAROSTAT_FIELDS = ("pressure_GPa", "taup_fs", "compressibility_per_GPa", "mask", "cell_mode")
 CELL_MODES = ("hydrostatic", "full")
@@ -77,23 +77,22 @@ def _count(record, field, optional=False, what="an int of at least 1", unit=""):
 
 @dataclass(frozen=True)
 class IntegratorConfig:
-    """What the engine integrates with. ``scheme=None`` takes the ensemble's default (``nve``; ``langevin`` for
+    """What the engine integrates with. All integrators follow LAMMPS's implementations (``fix nve``,
+    ``fix langevin``, ``fix temp/csvr``, ``fix nvt``, ``fix temp/berendsen``, ``fix press/berendsen``,
+    ``fix press/langevin``, ``fix npt``). ``scheme=None`` takes the ensemble's default (``nve``; ``langevin`` for
     NVT). A thermostat's temperature, friction and time constant have no defaults: physics is not chosen silently.
-    ``tau_fs`` is the time constant of the thermostats that have one (``csvr``: ASE's ``taut``; ``nose_hoover``:
-    ASE's ``tdamp``). The Nose-Hoover chain has ``tchain`` thermostats and ``tloop`` sub-steps per half step
-    (ASE's defaults 3 and 1); its thermostat masses are made for ``mass_temperature_K``, by default the
-    ``temperature_K`` the record is made with, and stay when a schedule moves the target.
+    ``tau_fs`` is the time constant of the thermostats that have one (``csvr``, ``nose_hoover``, ``berendsen``).
+    The Nose-Hoover chain has ``tchain`` thermostats and ``tloop`` sub-steps per half step (defaults 3 and 1).
 
-    Ensemble ``npt``, scheme ``baoab`` (the default; ASE's ``LangevinBAOAB`` with a barostat): ``temperature_K``,
-    ``friction_per_fs`` (ASE's ``T_tau`` is its inverse) and ``pressure_GPa``; ``taup_fs`` is ASE's ``P_tau``
-    (``None``: 20 ``T_tau``), ``cell_mode`` ``"hydrostatic"`` (the shape is kept) or ``"full"``. Scheme ``mtk``
-    (ASE's ``IsotropicMTKNPT`` and ``MTKNPT``): ``temperature_K``, ``pressure_GPa``, ``tau_fs`` and ``taup_fs``
-    (ASE's ``tdamp`` and ``pdamp``), the chains ``tchain`` x ``tloop`` and ``pchain`` x ``ploop`` (ASE's defaults
-    3 and 1, at most 8 links), ``mass_temperature_K`` and ``cell_mode`` as above. Scheme
-    ``berendsen`` (ASE's ``NPTBerendsen``) takes ``pressure_GPa``, ``taup_fs`` and the material's
-    ``compressibility_per_GPa``; none has a default. Its ``mask`` (three 0 / 1 entries) lets each cell vector
-    follow its own stress and leaves the masked ones alone (ASE's ``Inhomogeneous_NPTBerendsen``); without it
-    the cell keeps its shape."""
+    Ensemble ``npt``, scheme ``baoab`` (the default; LAMMPS ``fix nve`` + ``fix langevin`` + ``fix press/langevin``,
+    Gronbech-Jensen & Farago): ``temperature_K``, ``friction_per_fs`` (``1 / Tdamp``) and ``pressure_GPa``;
+    ``taup_fs`` is ``Pdamp`` (``None``: ``20 / friction_per_fs``), ``cell_mode`` ``"hydrostatic"`` or ``"full"``.
+    Scheme ``mtk`` (LAMMPS ``fix npt`` ``iso`` / ``tri``): ``temperature_K``, ``pressure_GPa``, ``tau_fs`` and
+    ``taup_fs`` (``tdamp`` and ``pdamp``), the chains ``tchain`` x ``tloop`` and ``pchain`` x ``ploop`` (defaults
+    3 and 1, at most 8 links), ``mass_temperature_K`` and ``cell_mode`` as above. Scheme ``berendsen``
+    (LAMMPS ``fix temp/berendsen`` + ``fix press/berendsen``) takes ``pressure_GPa``, ``taup_fs`` and the
+    material's ``compressibility_per_GPa``; none has a default. Its ``mask`` (three 0 / 1 entries) lets each cell
+    vector follow its own stress and leaves the masked ones alone; without it the cell keeps its shape."""
 
     ensemble: Literal["nve", "nvt", "npt"] = "nvt"
     scheme: str | None = None
@@ -173,7 +172,7 @@ class IntegratorConfig:
                 object.__setattr__(self, "cell_mode", "hydrostatic")
             if self.cell_mode not in CELL_MODES:
                 raise InputError(f"{_name(self, 'cell_mode')} must be one of {CELL_MODES}, got {self.cell_mode!r}")
-        elif scheme == "baoab":
+        elif scheme == "baoab" and self.ensemble == "npt":
             if self.temperature_K is None or self.friction_per_fs is None or self.pressure_GPa is None:
                 raise InputError("IntegratorConfig: Langevin BAOAB NPT needs temperature_K, friction_per_fs and "
                                  "pressure_GPa", why="none has a default")
@@ -193,15 +192,12 @@ class IntegratorConfig:
                 object.__setattr__(self, "cell_mode", "hydrostatic")
             if self.cell_mode not in CELL_MODES:
                 raise InputError(f"{_name(self, 'cell_mode')} must be one of {CELL_MODES}, got {self.cell_mode!r}")
-            if self.fixcm:
-                raise InputError(f"{_name(self, 'fixcm')} must be False for Langevin BAOAB NPT",
-                                 why="BAOAB, as ASE's LangevinBAOAB, does not remove the centre of mass's motion")
-        elif scheme == "langevin":
+        elif scheme in ("langevin", "baoab"):
             if self.temperature_K is None or self.friction_per_fs is None:
-                raise InputError("IntegratorConfig: Langevin needs temperature_K and friction_per_fs",
+                raise InputError(f"IntegratorConfig: {scheme} needs temperature_K and friction_per_fs",
                                  why="neither has a default")
             if self.tau_fs is not None:
-                raise InputError(f"{_name(self, 'tau_fs')}: Langevin has a friction, not a time constant, got "
+                raise InputError(f"{_name(self, 'tau_fs')}: {scheme} has a friction, not a time constant, got "
                                  f"{self.tau_fs!r}")
             _not_negative(self, "temperature_K")
             _positive(self, "friction_per_fs")
@@ -289,7 +285,7 @@ class IntegratorConfig:
                                     cell_mode=(_core.LOUP_CELL_FULL if self.cell_mode == "full"
                                                else _core.LOUP_CELL_HYDROSTATIC),
                                     thermo_every=int(thermo_every), fix_com=int(self.fixcm))
-        if self.scheme == "baoab":
+        if self.scheme == "baoab" and self.ensemble == "npt":
             return _core.integrator(_core.LOUP_BAOAB_NPT, self.timestep_fs, temp_k=float(temperature),
                                     temp_rate_k_per_step=float(rate_K_per_step),
                                     friction_per_fs=float(self.friction_per_fs),
@@ -297,7 +293,12 @@ class IntegratorConfig:
                                     tau_p_fs=0.0 if self.taup_fs is None else float(self.taup_fs),
                                     cell_mode=(_core.LOUP_CELL_FULL if self.cell_mode == "full"
                                                else _core.LOUP_CELL_HYDROSTATIC),
-                                    seed=self.seed, thermo_every=int(thermo_every))
+                                    seed=self.seed, thermo_every=int(thermo_every), fix_com=int(self.fixcm))
+        if self.scheme == "baoab":
+            return _core.integrator(_core.LOUP_BAOAB, self.timestep_fs, temp_k=float(temperature),
+                                    temp_rate_k_per_step=float(rate_K_per_step),
+                                    friction_per_fs=float(self.friction_per_fs), seed=self.seed,
+                                    thermo_every=int(thermo_every), fix_com=int(self.fixcm))
         if self.scheme == "berendsen" and self.ensemble == "npt":
             cell = ({} if self.mask is None else
                     dict(cell_mode=_core.LOUP_CELL_FULL, cell_mask=tuple(int(m) for m in self.mask)))

@@ -1,5 +1,5 @@
-"""The Berendsen thermostat on the GPU (plan task S4-T05): the engine's steps are ASE 3.27's ``NVTBerendsen``
-steps, and the temperature is drawn to the target."""
+"""The Berendsen thermostat on the GPU (LAMMPS fix nve + fix temp/berendsen): velocity rescaling at end_of_step
+without clamping, and the temperature is drawn to the target."""
 from __future__ import annotations
 
 import numpy as np
@@ -25,13 +25,9 @@ def _berendsen(taut_fs=50.0, temp_k=300.0, dt_fs=1.0, **fields):
     return _core.integrator(_core.LOUP_BERENDSEN_NVT, dt_fs, temp_k=temp_k, tau_t_fs=taut_fs, **fields)
 
 
-@pytest.mark.parametrize("start_K,taut_fs", [(300.0, 50.0), (900.0, 2.0)], ids=["gentle", "at-the-bounds"])
-def test_the_engine_takes_ase_s_steps(sto_engine, model_path, start_K, taut_fs):
-    """The plan's criterion: positions within 1e-4 A of ASE's ``NVTBerendsen`` driven by ``lm.calc`` after 200
-    steps. The second case starts three times too hot with a time constant of two steps, so the scale factor
-    sits at ASE's lower bound of 0.9 at first."""
-    from ase.md.nvtberendsen import NVTBerendsen
-
+@pytest.mark.parametrize("start_K,taut_fs", [(300.0, 50.0), (900.0, 2.0)], ids=["gentle", "strong"])
+def test_the_engine_takes_lammps_berendsen_steps(sto_engine, model_path, start_K, taut_fs):
+    """Positions within 1e-4 A of LAMMPS ``fix nve`` + ``fix temp/berendsen`` (end_of_step, unclamped) after 200 steps."""
     eng, steps = sto_engine, 200
     at = _start(eng, temp=start_K)
     eng.run(steps, _berendsen(taut_fs=taut_fs, thermo_every=10))
@@ -40,15 +36,32 @@ def test_the_engine_takes_ase_s_steps(sto_engine, model_path, start_K, taut_fs):
 
     ref = at.copy()
     ref.calc = loupmd.calc(model_path, trusted=True)
-    dyn = NVTBerendsen(ref, 1.0 * units.fs, temperature_K=300.0, taut=taut_fs * units.fs, fixcm=False)
-    dyn.run(steps)
+    dt = 1.0 * units.fs
+    masses = ref.get_masses()[:, None]
+    ndof = 3 * len(ref)
+    pos, vel = ref.positions.copy(), ref.get_velocities().copy()
+    frc = ref.get_forces()
+    transferred = 0.0
+    for _ in range(steps):
+        vel += 0.5 * dt * frc / masses
+        pos += dt * vel
+        ref.set_positions(pos)
+        frc = ref.get_forces()
+        vel += 0.5 * dt * frc / masses
+        ke = 0.5 * float(np.sum(masses * vel ** 2))
+        temp = 2.0 * ke / (ndof * units.kB)
+        lam = np.sqrt(max(1.0 + (1.0 / taut_fs) * (300.0 / temp - 1.0), 0.0))
+        transferred += (lam * lam - 1.0) * ke
+        vel *= lam
+    ref.set_velocities(vel)
     worst = np.abs(positions - ref.positions).max()
-    print(f"Berendsen (taut {taut_fs:g} fs, start {start_K:g} K) against ASE, {steps} steps: positions within "
+    print(f"Berendsen (taut {taut_fs:g} fs, start {start_K:g} K) against LAMMPS, {steps} steps: positions within "
           f"{worst:.1e} A, velocities within {np.abs(velocities - ref.get_velocities()).max():.1e}; temperature "
           f"{rows['temp_k'][0]:.0f} K after 10 steps, {rows['temp_k'][-1]:.0f} K at the end")
     assert worst < 1e-4
     assert float(rows["e_kin"][-1]) == pytest.approx(ref.get_kinetic_energy(), rel=1e-5)
-    assert np.allclose(rows["conserved"], rows["e_pot"] + rows["e_kin"], rtol=1e-15)      # nothing is conserved
+    assert float(rows["conserved"][-1]) == pytest.approx(
+        float(rows["e_pot"][-1]) + float(rows["e_kin"][-1]) - transferred, abs=1e-4)
 
 
 def test_the_temperature_follows_the_target_and_a_ramp(sto_engine):

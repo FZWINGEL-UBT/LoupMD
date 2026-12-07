@@ -86,7 +86,7 @@ run_style loupmd langevin T damp seed
 | in the input | the engine runs | limits |
 |---|---|---|
 | `fix nve` | velocity Verlet | |
-| `fix nve` + `fix langevin Tstart Tstop damp seed` | Langevin (the scheme of Vanden-Eijnden and Ciccotti), friction 1 / `damp` | `zero yes` keeps the centre of mass at rest; no `omega`, `angmom` or `scale` |
+| `fix nve` + `fix langevin Tstart Tstop damp seed` | Langevin (`fix langevin` scheme), friction 1 / `damp` | `zero yes` keeps the centre of mass at rest; no `omega`, `angmom` or `scale` |
 | `fix nve` + `fix temp/csvr Tstart Tstop Tdamp seed` | velocity rescaling of Bussi, Donadio and Parrinello | the noise is seeded from the fix's generator (package EXTRA-FIX) |
 | `fix nve` + `fix temp/berendsen Tstart Tstop Tdamp` | Berendsen thermostat | |
 | the same + `fix press/berendsen iso P P Pdamp modulus M` | Berendsen thermostat and barostat, compressibility 1 / `M` | orthogonal box (the fix's own rule); `iso`, or `aniso` / single directions with one pressure and one `Pdamp`; no ramp |
@@ -101,8 +101,8 @@ run_style loupmd langevin T damp seed
   variable, ...). Nothing is dropped silently. Use LAMMPS's default run style with the pair style for such inputs.
   Fixes that do not act during the steps are untouched.
 - The settings carry over as written: temperatures in K with their ramp over the run, `Tdamp` and `Pdamp` in ps,
-  pressures in bar, the chain lengths. The integrators are the engine's own (those of ASE 3.27): they sample the
-  same ensembles as LAMMPS's fixes with the same parameters, but a trajectory is not LAMMPS's step for step.
+  pressures in bar, the chain lengths. The integrators match LAMMPS's own equations and step order (stochastic
+  thermostats use GPU Philox random numbers rather than LAMMPS's `RanMars`).
 - Degrees of freedom. LAMMPS's thermostats count 3N - 3. The engine counts the same when it keeps the centre of mass
   at rest: with `fix momentum` or `zero yes`, and for `nvt`, `npt`, `temp/berendsen` and `temp/csvr` whenever the
   starting velocities have no total momentum (`velocity ... mom yes`) and no atom is held. Otherwise it counts

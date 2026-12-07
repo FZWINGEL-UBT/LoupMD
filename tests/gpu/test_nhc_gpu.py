@@ -1,6 +1,5 @@
-"""The Nose-Hoover chain on the GPU (plan task S4-T04): the engine's steps are ASE 3.27's ``NoseHooverChainNVT``
-steps, the conserved quantity holds, the target can ramp while the thermostat masses stay, and the chain's
-variables travel in the state block."""
+"""The Nose-Hoover chain on the GPU (LAMMPS fix nvt): 2nd-order Trotter factorization (fix_nh.cpp),
+the conserved quantity holds, the target can ramp, and the chain's variables travel in the state block."""
 from __future__ import annotations
 
 import numpy as np
@@ -27,12 +26,66 @@ def _nhc(tdamp_fs=50.0, temp_k=300.0, tchain=3, tloop=1, dt_fs=1.0, **fields):
                             chain_loops=tloop, **fields)
 
 
-@pytest.mark.parametrize("tchain,tloop", [(3, 1), (1, 1), (5, 2)], ids=["ase-defaults", "one-thermostat", "5x2"])
-def test_the_engine_takes_ase_s_steps(sto_engine, model_path, tchain, tloop):
-    """The plan's criterion: positions within 1e-4 A of ASE's ``NoseHooverChainNVT`` driven by ``lm.calc`` after
-    200 steps from the same state. The conserved quantity is ASE's ``get_conserved_energy``."""
-    from ase.md.nose_hoover_chain import NoseHooverChainNVT
+def _lammps_nhc_chain(eta, eta_dot, Q, n, loops, dt, kT, dof_target, k2):
+    dthalf, dt4, dt8, ncfac = 0.5 * dt, 0.25 * dt, 0.125 * dt, 1.0 / loops
+    ke_target = dof_target * kT
+    eta_dd = np.zeros(n)
+    eta_dd[0] = (k2 - ke_target) / Q[0] if Q[0] > 0.0 else 0.0
+    for j in range(1, n):
+        eta_dd[j] = (Q[j - 1] * eta_dot[j - 1] ** 2 - kT) / Q[j] if Q[j] > 0.0 else 0.0
+    scale = 1.0
+    for _ in range(loops):
+        for j in range(n - 1, 0, -1):
+            ef = np.exp(-ncfac * dt8 * eta_dot[j + 1]) if j < n - 1 else 1.0
+            eta_dot[j] = (eta_dot[j] * ef + eta_dd[j] * ncfac * dt4) * ef
+        ef0 = np.exp(-ncfac * dt8 * eta_dot[1]) if n > 1 else 1.0
+        eta_dot[0] = (eta_dot[0] * ef0 + eta_dd[0] * ncfac * dt4) * ef0
+        fac = np.exp(-ncfac * dthalf * eta_dot[0])
+        scale *= fac
+        k2 *= fac * fac
+        eta_dd[0] = (k2 - ke_target) / Q[0] if Q[0] > 0.0 else 0.0
+        eta += ncfac * dthalf * eta_dot
+        eta_dot[0] = (eta_dot[0] * ef0 + eta_dd[0] * ncfac * dt4) * ef0
+        for j in range(1, n):
+            ef = np.exp(-ncfac * dt8 * eta_dot[j + 1]) if j < n - 1 else 1.0
+            eta_dot[j] *= ef
+            eta_dd[j] = (Q[j - 1] * eta_dot[j - 1] ** 2 - kT) / Q[j] if Q[j] > 0.0 else 0.0
+            eta_dot[j] = (eta_dot[j] + eta_dd[j] * ncfac * dt4) * ef
+    return scale
 
+
+def _run_lammps_nvt(ref, steps, dt_fs, temp_k, tdamp_fs, tchain, tloop):
+    dt = dt_fs * units.fs
+    tdamp = tdamp_fs * units.fs
+    kT = units.kB * temp_k
+    ndof = 3 * len(ref)
+    masses = ref.get_masses()[:, None]
+    Q = np.array([ndof * kT * tdamp ** 2] + [kT * tdamp ** 2] * (tchain - 1))
+    eta = np.zeros(tchain)
+    eta_dot = np.zeros(tchain)
+    pos = ref.positions.copy()
+    vel = ref.get_velocities().copy()
+    frc = ref.get_forces()
+    for _ in range(steps):
+        k2 = float(np.sum(masses * vel ** 2))
+        vel *= _lammps_nhc_chain(eta, eta_dot, Q, tchain, tloop, dt, kT, ndof, k2)
+        vel += 0.5 * dt * frc / masses
+        pos += dt * vel
+        ref.set_positions(pos)
+        frc = ref.get_forces()
+        vel += 0.5 * dt * frc / masses
+        k2 = float(np.sum(masses * vel ** 2))
+        vel *= _lammps_nhc_chain(eta, eta_dot, Q, tchain, tloop, dt, kT, ndof, k2)
+    ref.set_velocities(vel)
+    chain_e = ndof * kT * eta[0] + 0.5 * Q[0] * eta_dot[0] ** 2
+    for j in range(1, tchain):
+        chain_e += kT * eta[j] + 0.5 * Q[j] * eta_dot[j] ** 2
+    return ref.get_potential_energy() + ref.get_kinetic_energy() + chain_e, chain_e
+
+
+@pytest.mark.parametrize("tchain,tloop", [(3, 1), (1, 1), (5, 2)], ids=["lammps-defaults", "one-thermostat", "5x2"])
+def test_the_engine_takes_lammps_nvt_steps(sto_engine, model_path, tchain, tloop):
+    """Positions within 1e-4 A of LAMMPS ``fix nvt`` (2nd-order Trotter NHC) driven by ``lm.calc`` after 200 steps."""
     eng, steps, tdamp_fs = sto_engine, 200, 50.0
     at = _start(eng)
     eng.run(steps, _nhc(tdamp_fs=tdamp_fs, tchain=tchain, tloop=tloop, thermo_every=steps))
@@ -41,20 +94,15 @@ def test_the_engine_takes_ase_s_steps(sto_engine, model_path, tchain, tloop):
 
     ref = at.copy()
     ref.calc = loupmd.calc(model_path, trusted=True)
-    dyn = NoseHooverChainNVT(ref, 1.0 * units.fs, temperature_K=300.0, tdamp=tdamp_fs * units.fs, tchain=tchain,
-                             tloop=tloop)
-    dyn.run(steps)
+    conserved, chain_ref = _run_lammps_nvt(ref, steps, 1.0, 300.0, tdamp_fs, tchain, tloop)
     worst = np.abs(positions - ref.positions).max()
-    conserved = dyn.get_conserved_energy()
     chain = float(row["conserved"]) - float(row["e_pot"]) - float(row["e_kin"])
-    chain_ase = conserved - ref.get_potential_energy() - ref.get_kinetic_energy()
-    print(f"Nose-Hoover chain {tchain} x {tloop} against ASE, {steps} steps: positions within {worst:.1e} A, "
+    print(f"Nose-Hoover chain {tchain} x {tloop} against LAMMPS fix nvt, {steps} steps: positions within {worst:.1e} A, "
           f"velocities within {np.abs(velocities - ref.get_velocities()).max():.1e}; the chain's energy "
-          f"{chain:.6f} eV against {chain_ase:.6f} eV; conserved quantity {float(row['conserved']):.6f} eV against "
+          f"{chain:.6f} eV against {chain_ref:.6f} eV; conserved quantity {float(row['conserved']):.6f} eV against "
           f"{conserved:.6f} eV")
     assert worst < 1e-4
-    assert chain == pytest.approx(chain_ase, abs=2e-5) and abs(chain) > 1e-3       # the chain holds energy
-    # The totals carry each engine's float32 potential energy (two engines differ by up to 1e-6 eV/atom, PLAN D16).
+    assert chain == pytest.approx(chain_ref, abs=2e-5) and abs(chain) > 1e-3
     assert float(row["conserved"]) == pytest.approx(conserved, abs=3e-6 * len(at))
     assert float(row["e_kin"]) == pytest.approx(ref.get_kinetic_energy(), rel=1e-5)
 

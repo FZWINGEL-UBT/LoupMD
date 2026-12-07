@@ -230,16 +230,15 @@ class LangevinBAOAB:
             if getattr(self, name) != default or isinstance(getattr(self, name), bool) != isinstance(default, bool):
                 raise PlanRefused(f"LangevinBAOAB.{name}={getattr(self, name)!r} is not in this version",
                                   why=why, next_step=f"Leave {name} at {default!r}.")
-        if self.fixcm is not False:
-            raise InputError(f"LangevinBAOAB.fixcm must be False, got {self.fixcm!r}",
-                             why="BAOAB, as ASE's LangevinBAOAB, does not remove the centre of mass's motion")
+        if not isinstance(self.fixcm, bool):
+            raise InputError(f"LangevinBAOAB.fixcm must be a bool, got {self.fixcm!r}")
         self._config(seed=0)                                                 # checks the values
 
     def _config(self, *, seed) -> IntegratorConfig:
         return IntegratorConfig(ensemble="npt", scheme="baoab", timestep_fs=self.timestep_fs,
                                 temperature_K=self.temperature_K, friction_per_fs=self.friction_per_fs,
                                 pressure_GPa=self.pressure_GPa, taup_fs=self.barostat_tau_fs,
-                                cell_mode=self.cell_mode, seed=seed, fixcm=False)
+                                cell_mode=self.cell_mode, seed=seed, fixcm=self.fixcm)
 
     def to_config(self, *, seed: int, fixed_atoms: bool = False) -> IntegratorConfig:
         if fixed_atoms:
@@ -293,7 +292,33 @@ class MTK:
         return self._config(seed=seed, fixcm=resolve_fixcm(self.fixcm, fixed_atoms))
 
 
-RECORDS = {"NVE": NVE, "Langevin": Langevin, "CSVR": CSVR, "NoseHooverChain": NoseHooverChain,
+@dataclass(frozen=True, kw_only=True)
+class BAOAB:
+    """BAOAB Langevin NVT thermostat (LAMMPS ``EXTRA-FIX/fix_baoab.cpp``): B-A-O-A-B with exact Ornstein-Uhlenbeck
+    decay and Gaussian noise; ``friction_per_fs`` is ``1 / damp``."""
+
+    timestep_fs: float
+    temperature_K: float
+    friction_per_fs: float
+    fixcm: bool | Literal["auto"] = "auto"
+
+    barostat = False
+
+    def __post_init__(self):
+        self._config(seed=0, fixcm=False)
+        if not isinstance(self.fixcm, bool) and self.fixcm != "auto":
+            raise InputError(f"BAOAB.fixcm must be True, False or 'auto', got {self.fixcm!r}")
+
+    def _config(self, *, seed, fixcm) -> IntegratorConfig:
+        return IntegratorConfig(ensemble="nvt", scheme="baoab", timestep_fs=self.timestep_fs,
+                                temperature_K=self.temperature_K, friction_per_fs=self.friction_per_fs,
+                                seed=seed, fixcm=fixcm)
+
+    def to_config(self, *, seed: int, fixed_atoms: bool = False) -> IntegratorConfig:
+        return self._config(seed=seed, fixcm=resolve_fixcm(self.fixcm, fixed_atoms))
+
+
+RECORDS = {"NVE": NVE, "Langevin": Langevin, "BAOAB": BAOAB, "CSVR": CSVR, "NoseHooverChain": NoseHooverChain,
            "Berendsen": Berendsen, "LangevinBAOAB": LangevinBAOAB, "MTK": MTK}
 
 

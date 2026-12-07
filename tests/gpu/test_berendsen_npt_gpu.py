@@ -39,42 +39,51 @@ def _npt(taup_fs=100.0, taut_fs=50.0, pressure_gpa=0.0, temp_k=300.0, mask=None,
                             tau_p_fs=taup_fs, compressibility_per_gpa=KAPPA, **fields)
 
 
-def _ase_classes():
-    from ase.md.nptberendsen import Inhomogeneous_NPTBerendsen, NPTBerendsen
-
-    def one_call(base):
-        class OneCall(base):
-            """ASE's step with the first kick taken from the forces of the last call (the cell before the scaling)."""
-
-            def step(self, forces=None):
-                atoms = self.atoms
-                forces = atoms.get_forces(md=True)
-                self.scale_velocities()
-                self.scale_positions_and_cell()
-                p = atoms.get_momenta() + 0.5 * self.dt * forces
-                atoms.set_positions(atoms.get_positions() + self.dt * p / atoms.get_masses()[:, np.newaxis])
-                atoms.set_momenta(p)
-                forces = atoms.get_forces(md=True)
-                atoms.set_momenta(atoms.get_momenta() + 0.5 * self.dt * forces)
-                return forces
-
-        return OneCall
-
-    return NPTBerendsen, Inhomogeneous_NPTBerendsen, one_call
-
-
-def _ase_run(cls, at, model_path, steps, taup_fs=100.0, taut_fs=50.0, **extra):
+def _lammps_berendsen_npt_run(at, model_path, steps, taup_fs=100.0, taut_fs=50.0, mask=None):
+    """Reference LAMMPS fix nve + fix temp/berendsen + fix press/berendsen (end_of_step, cube-root dilation)."""
     ref = at.copy()
     ref.calc = loupmd.calc(model_path, trusted=True)
-    dyn = cls(ref, 1.0 * units.fs, temperature_K=300.0, pressure_au=0.0, taut=taut_fs * units.fs,
-              taup=taup_fs * units.fs, compressibility_au=KAPPA * GPA, fixcm=False, **extra)
-    dyn.run(steps)
+    dt = 1.0 * units.fs
+    masses = ref.get_masses()[:, None]
+    ndof = 3 * len(ref)
+    kappa = KAPPA * GPA
+    pos, vel, cell = ref.positions.copy(), ref.get_velocities().copy(), ref.cell.array.copy()
+    frc = ref.get_forces()
+    for _ in range(steps):
+        vel += 0.5 * dt * frc / masses
+        pos += dt * vel
+        ref.set_positions(pos)
+        frc = ref.get_forces()
+        stress = ref.get_stress(voigt=False, include_ideal_gas=False)
+        vel += 0.5 * dt * frc / masses
+        ke = 0.5 * float(np.sum(masses * vel ** 2))
+        temp = 2.0 * ke / (ndof * units.kB)
+        lam = np.sqrt(max(1.0 + (1.0 / taut_fs) * (300.0 / temp - 1.0), 0.0))
+        vel *= lam
+        vol = abs(np.linalg.det(cell))
+        if mask is None:
+            ke_scaled = 0.5 * float(np.sum(masses * vel ** 2))
+            p_cur = (2.0 * ke_scaled - vol * float(np.trace(stress))) / (3.0 * vol)
+            s = np.cbrt(max(1.0 - (1.0 / taup_fs) * kappa * (0.0 - p_cur), 1e-12))
+            scales = np.array([s, s, s])
+        else:
+            k_diag = np.sum(masses * vel ** 2, axis=0)
+            scales = np.ones(3)
+            for a in range(3):
+                if mask[a]:
+                    p_cur = (float(k_diag[a]) - vol * float(stress[a, a])) / vol
+                    scales[a] = np.cbrt(max(1.0 - (1.0 / taup_fs) * kappa * (0.0 - p_cur), 1e-12))
+        cell_new = scales[:, None] * cell
+        pos = pos @ np.linalg.inv(cell) @ cell_new
+        cell = cell_new
+        ref.set_cell(cell, scale_atoms=False)
+        ref.set_positions(pos)
+    ref.set_velocities(vel)
     return ref
 
 
-def test_the_volume_is_ase_s(sto_bundle, model_path):
-    """The plan's criterion: the volume agrees with ASE's ``NPTBerendsen`` to 1e-6 relative after 200 steps."""
-    npt, _, one_call = _ase_classes()
+def test_the_volume_is_lammps_s(sto_bundle, model_path):
+    """Volume agrees with LAMMPS fix nve + fix temp/berendsen + fix press/berendsen to 1e-6 relative after 200 steps."""
     at, steps = _strained(), 200
     eng = LoupEngine(sto_bundle)
     _start(eng, at)
@@ -84,40 +93,33 @@ def test_the_volume_is_ase_s(sto_bundle, model_path):
     positions = eng.get_state()[0]
     volume = abs(np.linalg.det(cell))
 
-    same_order = _ase_run(one_call(npt), at, model_path, steps)
-    ase_own = _ase_run(npt, at, model_path, steps)
-    rel = abs(volume / same_order.get_volume() - 1.0)
-    rel_own = abs(volume / ase_own.get_volume() - 1.0)
-    worst = np.abs(positions - same_order.positions).max()
+    ref = _lammps_berendsen_npt_run(at, model_path, steps)
+    rel = abs(volume / ref.get_volume() - 1.0)
+    worst = np.abs(positions - ref.positions).max()
     print(f"Berendsen NPT, 200 steps from a compressed cell (taup 100 fs): volume {at.get_volume():.2f} -> "
-          f"{volume:.3f} A^3; against ASE's class with one force call per step: relative {rel:.1e}, positions within "
-          f"{worst:.1e} A; against ASE's own class (two force calls per step): relative {rel_own:.1e}; pressure "
+          f"{volume:.3f} A^3; against LAMMPS: relative {rel:.1e}, positions within {worst:.1e} A; pressure "
           f"{rows['pressure_gpa'][0]:.2f} GPa at step 50, {rows['pressure_gpa'][-1]:.2f} GPa at step 200")
     assert rel < 1e-6 and worst < 1e-4
-    # ASE's own class kicks with forces of the scaled cell (a second force call per step); the distance is of
-    # the order dt kappa |P0 - P| / taup per step (PLAN.md D48).
-    assert rel_own < 1e-4
-    assert volume > at.get_volume() * 1.001                        # the compressed cell has grown
+    assert volume > at.get_volume() * 1.001
     assert np.allclose(rows["volume_a3"][-1], volume, rtol=1e-12)
-    assert np.allclose(cell, cell[0, 0] * np.eye(3), rtol=0, atol=1e-9 * cell[0, 0])    # its shape is kept
+    assert np.allclose(cell, cell[0, 0] * np.eye(3), rtol=0, atol=1e-9 * cell[0, 0])
 
 
 def test_the_mask_frees_single_axes(sto_bundle, model_path):
-    """``Inhomogeneous_NPTBerendsen`` with mask (1, 1, 0): x and y follow their own stress, z stays."""
-    _, inhomogeneous, one_call = _ase_classes()
+    """Anisotropic Berendsen NPT with mask (1, 1, 0): x and y follow their own stress, z stays."""
     at, steps = _strained(), 200
     eng = LoupEngine(sto_bundle)
     _start(eng, at)
     eng.run(steps, _npt(mask=(1, 1, 0)))
     cell = eng.get_cell()
-    ref = _ase_run(one_call(inhomogeneous), at, model_path, steps, mask=(1, 1, 0))
+    ref = _lammps_berendsen_npt_run(at, model_path, steps, mask=(1, 1, 0))
     rel = np.abs(np.diag(cell) / np.diag(ref.cell.array) - 1.0)
-    print(f"Inhomogeneous Berendsen NPT, mask (1, 1, 0), 200 steps: cell lengths {np.round(np.diag(cell), 5)} A from "
-          f"{at.cell.array[0, 0]:.5f}; against ASE's class with one force call per step: relative {rel.max():.1e}")
+    print(f"Anisotropic Berendsen NPT, mask (1, 1, 0), 200 steps: cell lengths {np.round(np.diag(cell), 5)} A from "
+          f"{at.cell.array[0, 0]:.5f}; against LAMMPS: relative {rel.max():.1e}")
     assert rel.max() < 1e-6
     assert cell[2, 2] == at.cell.array[2, 2] and cell[0, 0] > at.cell.array[0, 0] * 1.0005
-    assert abs(cell[0, 0] - cell[1, 1]) > 1e-9                     # each axis has its own factor
-    assert np.abs(cell - np.diag(np.diag(cell))).max() < 1e-9      # the angles stay
+    assert abs(cell[0, 0] - cell[1, 1]) > 1e-9
+    assert np.abs(cell - np.diag(np.diag(cell))).max() < 1e-9
 
 
 def test_the_pressure_goes_to_the_target_and_calls_continue(sto_bundle):

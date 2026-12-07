@@ -260,8 +260,7 @@ __global__ void burst_publish_kernel(int burst_steps, const unsigned int* __rest
                                      unsigned int* __restrict__ max_ref_disp2, unsigned int* __restrict__ counter,
                                      int* __restrict__ pub,
                                      unsigned long long* __restrict__ step_counter = nullptr,
-                                     double* __restrict__ target = nullptr,
-                                     double a3 = 0.0, double a4 = 0.0, double a5 = 0.0, double two_fr_kb = 0.0) {
+                                     double* __restrict__ target = nullptr) {
     const int flag  = *flag_final;
     const int done  = (flag == 0) ? burst_steps : (int)(*done_steps);
     const int bad   = *order_err;
@@ -271,11 +270,7 @@ __global__ void burst_publish_kernel(int burst_steps, const unsigned int* __rest
         if (target && target[1] != 0.0) {
             double t_cur = target[0];
             for (int k = 0; k < done; ++k) t_cur += target[1];
-            const double sigma = sqrt(two_fr_kb * fmax(t_cur, 0.0));
             target[0] = t_cur;
-            target[2] = a3 * sigma;
-            target[3] = a4 * sigma;
-            target[4] = a5 * sigma;
         }
     }
     const int rbits = (int)(*max_ref_disp2);
@@ -358,56 +353,74 @@ __global__ void nve_second_half_kernel(int N, double dt_ase, double* __restrict_
                                        float* __restrict__ forces_f32_flush = nullptr,
                                        unsigned int* __restrict__ done_steps = nullptr);
 __global__ void rotate_step_disp_kernel(unsigned int* __restrict__ max_step_disp2);
+__global__ void langevin_setup_kernel(
+    int N, double gamma, double noise_pref, double temp_k,
+    unsigned long long seed, unsigned long long* __restrict__ step_counter,
+    const double* __restrict__ masses, const double* __restrict__ inv_masses,
+    const double* __restrict__ vel64, double* __restrict__ f_lang);
+__global__ void langevin_setup_fixcom_noise_kernel(
+    int N, double noise_pref, double temp_k,
+    unsigned long long seed, unsigned long long* __restrict__ step_counter,
+    const double* __restrict__ masses, const double* __restrict__ inv_masses,
+    double* __restrict__ rnd_pos, double* __restrict__ com);
+__global__ void langevin_setup_fixcom_apply_kernel(
+    int N, double gamma, double inv_n_moving,
+    const double* __restrict__ com, const double* __restrict__ masses,
+    const double* __restrict__ inv_masses, const double* __restrict__ vel64,
+    const double* __restrict__ rnd_pos, double* __restrict__ f_lang);
 __global__ void langevin_first_half_kernel(
-    int N, double dt_ase, double c1, double c2,
-    const double* __restrict__ target, unsigned long long seed, const unsigned long long* __restrict__ step_counter,
-    const double* __restrict__ forces, const double* __restrict__ inv_masses,
-    const double* __restrict__ sqrt_inv_masses, double* __restrict__ pos64,
-    double* __restrict__ vel64, double* __restrict__ rnd_vel_save, unsigned int* __restrict__ max_step_disp2);
+    int N, double dt_ase,
+    const double* __restrict__ forces, const double* __restrict__ f_lang,
+    const double* __restrict__ inv_masses, double* __restrict__ pos64,
+    double* __restrict__ vel64, unsigned int* __restrict__ max_step_disp2);
 __global__ void langevin_first_half_skin_zero_kernel(
-    int N, double dt_ase, double c1, double c2, double half_skin,
-    const double* __restrict__ target, unsigned long long seed, const unsigned long long* __restrict__ step_counter,
-    double* __restrict__ forces, double* __restrict__ energy, double* __restrict__ virial,
-    const double* __restrict__ inv_masses, const double* __restrict__ sqrt_inv_masses,
-    const double* __restrict__ ref_pos64, double* __restrict__ pos64, double* __restrict__ vel64,
-    double* __restrict__ rnd_vel_save, float4* __restrict__ delta_f32,
-    unsigned int* __restrict__ max_step_disp2, int* __restrict__ need_rebuild,
-    const int* __restrict__ skip_if_nz = nullptr);
+    int N, double dt_ase, double half_skin,
+    double* __restrict__ forces, const double* __restrict__ f_lang,
+    double* __restrict__ energy, double* __restrict__ virial,
+    const double* __restrict__ inv_masses, const double* __restrict__ ref_pos64,
+    double* __restrict__ pos64, double* __restrict__ vel64,
+    float4* __restrict__ delta_f32, unsigned int* __restrict__ max_step_disp2,
+    int* __restrict__ need_rebuild, const int* __restrict__ skip_if_nz = nullptr);
 __global__ void langevin_mid_step_skin_zero_kernel(
-    int N, double dt_ase, double c1, double c2, double half_skin,
-    const double* __restrict__ target, double a3, double a4, double a5, double two_fr_kb,
+    int N, double dt_ase, double gamma, double noise_pref, double half_skin,
+    const double* __restrict__ target,
     unsigned long long seed, const unsigned long long* __restrict__ step_counter, unsigned long long step_off,
     double* __restrict__ forces, float* __restrict__ forces_f32_flush,
     double* __restrict__ energy, double* __restrict__ virial,
-    const double* __restrict__ inv_masses, const double* __restrict__ sqrt_inv_masses,
+    const double* __restrict__ masses, const double* __restrict__ inv_masses,
     const double* __restrict__ ref_pos64, double* __restrict__ pos64, double* __restrict__ vel64,
-    double* __restrict__ rnd_vel_save, float4* __restrict__ delta_f32,
+    double* __restrict__ f_lang, float4* __restrict__ delta_f32,
     unsigned int* __restrict__ max_step_disp2,
     const int* __restrict__ skip_if_nz, int* __restrict__ need_rebuild,
     unsigned int* __restrict__ done_steps);
 __global__ void langevin_second_half_kernel(
-    int N, double c1, double c2, double* __restrict__ forces,
-    const double* __restrict__ inv_masses, const double* __restrict__ rnd_vel_save,
-    double* __restrict__ vel64, unsigned long long* __restrict__ step_counter, double* __restrict__ target,
-    double a3, double a4, double a5, double two_fr_kb, const int* __restrict__ skip_if_nz = nullptr,
-    float* __restrict__ forces_f32_flush = nullptr,
+    int N, double dt_ase, double gamma, double noise_pref,
+    unsigned long long seed, unsigned long long* __restrict__ step_counter,
+    int burst_last, int advance, double* __restrict__ target,
+    double* __restrict__ forces, const double* __restrict__ masses, const double* __restrict__ inv_masses,
+    double* __restrict__ f_lang, double* __restrict__ vel64,
+    const int* __restrict__ skip_if_nz = nullptr, float* __restrict__ forces_f32_flush = nullptr,
     unsigned int* __restrict__ done_steps = nullptr);
-__global__ void langevin_noise_kernel(
-    int N, const double* __restrict__ target,
+__global__ void langevin_second_half_fixcom_noise_kernel(
+    int N, double noise_pref, const double* __restrict__ target,
     unsigned long long seed, const unsigned long long* __restrict__ step_counter,
-    const double* __restrict__ masses, const double* __restrict__ sqrt_inv_masses,
-    double* __restrict__ rnd_pos, double* __restrict__ rnd_vel, double* __restrict__ com);
-__global__ void langevin_first_half_fixcom_kernel(
-    int N, double dt_ase, double c1, double c2, double inv_total_mass, const double* __restrict__ com,
-    const double* __restrict__ forces, const double* __restrict__ inv_masses, const double* __restrict__ rnd_pos,
-    double* __restrict__ rnd_vel, double* __restrict__ pos64, double* __restrict__ vel64,
-    unsigned int* __restrict__ max_step_disp2);
+    const double* __restrict__ masses, const double* __restrict__ inv_masses,
+    double* __restrict__ rnd_pos, double* __restrict__ com,
+    const int* __restrict__ skip_if_nz = nullptr);
+__global__ void langevin_second_half_fixcom_apply_kernel(
+    int N, double dt_ase, double gamma, double inv_n_moving, int advance,
+    const double* __restrict__ com, double* __restrict__ forces,
+    const double* __restrict__ masses, const double* __restrict__ inv_masses,
+    const double* __restrict__ rnd_pos, double* __restrict__ f_lang, double* __restrict__ vel64,
+    unsigned long long* __restrict__ step_counter, double* __restrict__ target,
+    const int* __restrict__ skip_if_nz = nullptr, float* __restrict__ forces_f32_flush = nullptr);
 __global__ void momentum_sum_kernel(int N, const double* __restrict__ masses, const double* __restrict__ vel64,
                                     double* __restrict__ com);
 __global__ void momentum_remove_kernel(int N, double inv_total_mass, const double* __restrict__ com,
                                        double* __restrict__ vel64);
 __global__ void kinetic_energy_kernel(int N, const double* __restrict__ masses,
-                                      const double* __restrict__ vel64, double* __restrict__ out_ke);
+                                      const double* __restrict__ vel64, double* __restrict__ out_ke,
+                                      const int* __restrict__ skip_if_nz = nullptr);
 __global__ void min_gradient_kernel(
     int N, int have_previous, const double* __restrict__ forces, const double* __restrict__ inv_masses,
     const double* __restrict__ pos64, const double* __restrict__ x0, const double* __restrict__ g0,
@@ -431,44 +444,57 @@ __global__ void csvr_noise_debug_kernel(unsigned long long seed, unsigned long l
                                         double* __restrict__ normal, double* __restrict__ chi2);
 __global__ void csvr_alpha_kernel(int ndof, double exp_term, double kb, unsigned long long seed,
                                   unsigned long long* __restrict__ step_counter, double* __restrict__ target,
-                                  double* __restrict__ work, double* __restrict__ state);
-__global__ void nhc_half_kernel(int ndof, int tchain, int tloop, double delta, double q, double kb, int advance,
+                                  double* __restrict__ work, double* __restrict__ state,
+                                  const int* __restrict__ skip_if_nz = nullptr);
+__global__ void nhc_half_kernel(int ndof, int tchain, int tloop, double dt_ase, double tdamp, double kb, int advance,
                                 double* __restrict__ target, double* __restrict__ work, double* __restrict__ state);
-__global__ void scale_velocities_kernel(int N, const double* __restrict__ work, double* __restrict__ vel64);
-__global__ void baoab_cell_first_kernel(
-    int full, double dt, double gamma, double ou_unit, double gamma_b, double ou_b_unit, double mass, int ndof,
-    double kb, unsigned long long seed, const unsigned long long* __restrict__ step_counter,
-    double* __restrict__ target, double* __restrict__ state, double* __restrict__ work, CellDev* __restrict__ cell);
-__global__ void baoab_first_kernel(
-    int N, double dt, const double* __restrict__ work, unsigned long long seed,
-    const unsigned long long* __restrict__ step_counter, const double* __restrict__ forces,
-    const double* __restrict__ inv_masses, const double* __restrict__ sqrt_inv_masses,
-    double* __restrict__ pos64, double* __restrict__ vel64, unsigned int* __restrict__ max_step_disp2);
+__global__ void scale_velocities_kernel(int N, const double* __restrict__ work, double* __restrict__ vel64,
+                                        const int* __restrict__ skip_if_nz = nullptr);
+__global__ void press_langevin_first_kernel(
+    int full, double dt_ps, double p_fric, double p_mass, double gjfb, double kb,
+    unsigned long long seed, const unsigned long long* __restrict__ step_counter,
+    const double* __restrict__ target, double* __restrict__ state, CellDev* __restrict__ cell);
 __global__ void kinetic_tensor_kernel(int N, const double* __restrict__ masses, const double* __restrict__ vel64,
                                       double* __restrict__ out);
-__global__ void baoab_cell_second_kernel(
-    int full, int kick, int advance, double dt, int ndof, double ext, const double* __restrict__ virial,
-    const CellDev* __restrict__ cell, double* __restrict__ work, double* __restrict__ state,
-    unsigned long long* __restrict__ step_counter);
+__global__ void press_langevin_second_kernel(
+    int full, int N, double dt_ps, double p_mass, double gjfa, double gjfb, double kb, double p_target_bar,
+    const double* __restrict__ virial, const CellDev* __restrict__ cell,
+    double* __restrict__ target, double* __restrict__ state, unsigned long long* __restrict__ step_counter);
 __global__ void mtk_first_kernel(
-    int full, double dt, int tchain, int tloop, int pchain, int ploop, int ndof, double q_t, double r_p, double w,
-    double kb, double pressure, const double* __restrict__ target, double* __restrict__ state,
+    int full, int n_atoms, double dt_ase, int tchain, int tloop, int pchain, int ploop, int ndof,
+    double tdamp, double r_p, double omega_mass, double kb, double pressure,
+    const double* __restrict__ target, double* __restrict__ state,
     double* __restrict__ work, const double* __restrict__ virial, CellDev* __restrict__ cell);
 __global__ void mtk_first_atoms_kernel(
-    int N, double dt, const double* __restrict__ work, const double* __restrict__ forces,
+    int full, int N, double dt_ase, const double* __restrict__ work, const double* __restrict__ forces,
     const double* __restrict__ inv_masses, double* __restrict__ pos64, double* __restrict__ vel64,
     unsigned int* __restrict__ max_step_disp2);
-__global__ void mtk_kick_kernel(int N, double dt, const double* __restrict__ work, const double* __restrict__ forces,
-                                const double* __restrict__ inv_masses, double* __restrict__ vel64);
+__global__ void mtk_kick_kernel(int full, int N, double dt_ase, const double* __restrict__ work,
+                                const double* __restrict__ forces, const double* __restrict__ inv_masses,
+                                double* __restrict__ vel64);
 __global__ void mtk_second_kernel(
-    int full, double dt, int tchain, int tloop, int pchain, int ploop, int ndof, double q_t, double r_p, double w,
-    double kb, double pressure, double* __restrict__ target, double* __restrict__ state, double* __restrict__ work,
+    int full, int n_atoms, double dt_ase, int tchain, int tloop, int pchain, int ploop, int ndof,
+    double tdamp, double r_p, double omega_mass, double kb, double pressure,
+    double* __restrict__ target, double* __restrict__ state, double* __restrict__ work,
     const double* __restrict__ virial, const CellDev* __restrict__ cell);
 __global__ void berendsen_scale_kernel(int ndof, double dt_over_tau, double kb, double* __restrict__ target,
-                                       double* __restrict__ work);
+                                       double* __restrict__ work, double* __restrict__ state = nullptr,
+                                       const int* __restrict__ skip_if_nz = nullptr);
 __global__ void csvr_first_half_kernel(
     int N, double dt_ase, const double* __restrict__ work, const double* __restrict__ forces,
     const double* __restrict__ inv_masses, double* __restrict__ pos64, double* __restrict__ vel64,
+    unsigned int* __restrict__ max_step_disp2);
+__global__ void baoab_nvt_first_half_kernel(
+    int N, double dt_ase, double c1, double one_minus_c1sq, double kb, int fix_com, int advance,
+    unsigned long long seed, unsigned long long* __restrict__ step_counter,
+    double* __restrict__ target, double* __restrict__ state,
+    const double* __restrict__ forces, const double* __restrict__ masses,
+    const double* __restrict__ inv_masses,
+    double* __restrict__ pos64, double* __restrict__ vel64,
+    double* __restrict__ com, unsigned int* __restrict__ max_step_disp2);
+__global__ void baoab_nvt_fixcom_apply_kernel(
+    int N, double dt_ase, double inv_total_mass, const double* __restrict__ com,
+    double* __restrict__ pos64, double* __restrict__ vel64,
     unsigned int* __restrict__ max_step_disp2);
 }  // namespace loup
 
@@ -1086,6 +1112,9 @@ struct LoupHandle {
     double* d_int_state = nullptr;        // [kIntStateSlots]: the integrator's scalars (see kIntStateSlots)
     double* d_int_work = nullptr;         // [kIntWorkSlots]
     int int_state_kind = -1;              // the LOUP_* kind whose scalars d_int_state holds; -1: none (all zero)
+    bool langevin_f_ready = false;        // d_rnd_vel holds f_lang from setup or previous step's post_force
+    double langevin_f_fr = -1.0;
+    int langevin_f_fixcom = -1;
     MinState min_state;                   // loup_minimize
     unsigned long long pos_epoch = 0;     // counts what moves positions or reorders atoms outside loup_minimize
     bool suppress_reorder = false;        // loup_minimize: its vectors are in the atom order of its start
@@ -1336,6 +1365,7 @@ struct LoupHandle {
         freep(d_need_rebuild); freep(d_max_step_disp2); freep(d_step_counter); freep(d_langevin_target);
         freep(d_int_state); freep(d_int_work);
         int_state_kind = -1;
+        langevin_f_ready = false;
         min_state.release();
         freep(d_rnd_pos); freep(d_com);
         freep(d_ke_f64);
@@ -2778,8 +2808,8 @@ static void store_error(LoupHandle* h, const char* name) {
 // run_md_loop's step kinds beyond the integrators (LOUP_NVE .. LOUP_MTK_NPT are 0 .. 7): the steps of a caller that
 // integrates itself. A step is the list check and the force pass, with the guard, the on-device rebuild and the host
 // fallback of an MD step.
-constexpr int kStepDevice = 8;  // loup_compute_device: on positions the caller wrote on the device
-constexpr int kStepHost = 9;    // loup_evaluate: with the upload from the staging first and the results' copy last
+constexpr int kStepDevice = 10; // loup_compute_device: on positions the caller wrote on the device
+constexpr int kStepHost = 11;   // loup_evaluate: with the upload from the staging first and the results' copy last
 
 extern "C" {  // as its definition below, inside the entry points' block
 static int run_host_step(LoupHandle* h, int stress);  // one kStepHost step (after run_md_loop)
@@ -3378,6 +3408,7 @@ static int set_state_impl(LoupHandle* h, const double* positions, const double* 
     CUDA_CHECK(cudaMemsetAsync(h->d_max_step_disp2, 0, 3 * sizeof(unsigned int), h->stream));
     CUDA_CHECK(cudaMemsetAsync(h->d_int_state, 0, kIntStateSlots * sizeof(double), h->stream));  // a new trajectory
     h->int_state_kind = -1;
+    h->langevin_f_ready = false;
     h->disp_window_steps = 0;
     h->md_steps = 0;
     h->thermo_pending = 0;
@@ -3871,31 +3902,18 @@ static int run_md_loop(
         ++h->pos_epoch;
     }
 
-    // SPDX-SnippetBegin
-    // SPDX-License-Identifier: LGPL-2.1-or-later
-    // Provenance: the integrators' coefficients and masses, up to the end marker, follow ASE 3.27's ase/md classes
-    // (LGPL-2.1-or-later, (c) the ASE developers, https://gitlab.com/ase/ase); see NOTICE.md.
-    // ASE's Langevin coefficients. c3, c4, c5 carry sigma = sqrt(2 gamma kB T), which the first half-kick forms from
-    // the target on the device; here are their factors of sigma.
-    double c1 = 0, c2 = 0, a3 = 0, a4 = 0, a5 = 0, two_fr_kb = 0;
-    if (kind == 1) {
-        const double fr = friction_per_fs / loup::ASE_FS;  // 1/fs -> 1/(ASE time unit), as ASE's friction=f/units.fs
-        c1 = dt_ase / 2.0 - dt_ase * dt_ase * fr / 8.0;
-        c2 = dt_ase * fr / 2.0 - dt_ase * dt_ase * fr * fr / 8.0;
-        two_fr_kb = 2.0 * fr * loup::ASE_KB;
-        a3 = sqrt(dt_ase) / 2.0 - pow(dt_ase, 1.5) * fr / 8.0;
-        a5 = pow(dt_ase, 1.5) / (2.0 * sqrt(3.0));
-        a4 = (fr / 2.0) * a5;
-        // The target of this call's first step (its end point), the change per step, and the first step's noise
-        // coefficients; the second half-kick advances all of them.
+    // LAMMPS integrator coefficients and initial targets.
+    // Langevin (kind 1, and thermostat of kind 6): gamma = friction_per_fs / ASE_FS,
+    // noise_pref = sqrt(24 * gamma * kB / dt_ase) (LAMMPS fix_langevin.cpp).
+    double lang_gamma = 0.0, lang_noise_pref = 0.0;
+    if (kind == 1 || kind == 6) {
+        lang_gamma = friction_per_fs / loup::ASE_FS;
+        lang_noise_pref = sqrt(24.0 * lang_gamma * loup::ASE_KB / dt_ase);
         const double first = temp_k + temp_rate;
-        const double sigma = sqrt(two_fr_kb * (first > 0.0 ? first : 0.0));
-        const double target[5] = {first, temp_rate, a3 * sigma, a4 * sigma, a5 * sigma};
+        const double target[5] = {first, temp_rate, 0.0, 0.0, 0.0};
         CUDA_CHECK(cudaMemcpy(h->d_langevin_target, target, sizeof(target), cudaMemcpyHostToDevice));
     }
-    // CSVR (kind 2): ASE's exp(-dt / taut). The target of the call's first step and its change per step go into the
-    // thermostat target's first two slots; the scaling's own kernel advances them. The transferred energy carries
-    // on from the last CSVR call on this trajectory.
+    // CSVR (kind 2): LAMMPS fix temp/csvr (exp(-dt / tau_t), applied at end_of_step).
     double csvr_exp = 0.0;
     if (kind == 2) {
         csvr_exp = exp(-dt_fs / tau_fs);
@@ -3907,7 +3925,7 @@ static int run_md_loop(
         }
         CUDA_CHECK(cudaMemsetAsync(h->d_int_work, 0, kIntWorkSlots * sizeof(double), h->stream));
     }
-    // Berendsen (kind 4, and 5 with its barostat): the target as for CSVR; it has no state of its own.
+    // Berendsen (kind 4, and 5 with its barostat): LAMMPS fix temp/berendsen (+ fix press/berendsen) at end_of_step.
     if (kind == 4 || kind == 5) {
         const double target[5] = {temp_k + temp_rate, temp_rate, 0.0, 0.0, 0.0};
         CUDA_CHECK(cudaMemcpy(h->d_langevin_target, target, sizeof(target), cudaMemcpyHostToDevice));
@@ -3918,44 +3936,34 @@ static int run_md_loop(
         }
         CUDA_CHECK(cudaMemsetAsync(h->d_int_work, 0, kIntWorkSlots * sizeof(double), h->stream));
     }
-    // Langevin BAOAB NPT (kind 6): ASE's constants. T_tau = 1 / friction; P_tau = tau_p (0: ASE's default of
-    // 20 T_tau); the barostat's mass from ASE's heuristic for a period of P_tau / 4; its thermostat's rate 1 / P_tau.
-    // The external stress is minus the target pressure. The barostat's momentum and the cell force carry on from
-    // the last such call on this trajectory; a first call forms the cell force from the state it finds.
-    double bao_gamma = 0.0, bao_ou = 0.0, bao_gamma_b = 0.0, bao_ou_b = 0.0, bao_mass = 0.0;
-    const int bao_ndof = 3 * N;
-    bool bao_start = false;
-    if (kind == 6) {
-        bao_gamma = friction_per_fs / loup::ASE_FS;
-        bao_ou = sqrt(1.0 - exp(-2.0 * bao_gamma * dt_ase));
-        const double p_tau = (npt->tau_p_fs > 0.0 ? npt->tau_p_fs : 20.0 / friction_per_fs) * loup::ASE_FS;
-        const double c = 1.66 * loup::ASE_FS;
-        bao_mass = pow((p_tau / 4.0) / c * pow((double)N, 1.0 / 6.0), 2.0);
-        bao_gamma_b = 1.0 / p_tau;
-        bao_ou_b = sqrt(1.0 - exp(-2.0 * bao_gamma_b * dt_ase)) * sqrt(bao_mass);
-        const double target[5] = {temp_k + temp_rate, temp_rate, 0.0, 0.0, 0.0};
-        CUDA_CHECK(cudaMemcpy(h->d_langevin_target, target, sizeof(target), cudaMemcpyHostToDevice));
-        if (h->int_state_kind != LOUP_BAOAB_NPT) {
+    // Langevin NPT (kind 6: fix langevin + fix press/langevin; kind 9: fix baoab + fix press/langevin).
+    double pl_dt_ps = 0.0, pl_fric = 0.0, pl_mass = 0.0, pl_gjfa = 0.0, pl_gjfb = 0.0, pl_p_bar = 0.0;
+    if (kind == 6 || kind == 9) {
+        pl_dt_ps = dt_fs * 1e-3;
+        const double p_period_ps = (npt->tau_p_fs > 0.0 ? npt->tau_p_fs : 20.0 / friction_per_fs) * 1e-3;
+        const double t_mass = temp_k > 0.0 ? temp_k : 300.0;
+        pl_fric = p_period_ps;
+        pl_mass = (double)(N + 1) * loup::ASE_KB * t_mass * p_period_ps * p_period_ps;
+        pl_gjfa = (1.0 - 0.5 * pl_fric * pl_dt_ps) / (1.0 + 0.5 * pl_fric * pl_dt_ps);
+        pl_gjfb = 1.0 / (1.0 + 0.5 * pl_fric * pl_dt_ps);
+        pl_p_bar = npt->pressure * (loup::GPA_PER_EV_A3 * 1e4);
+        const int sk = kind == 6 ? LOUP_BAOAB_NPT : LOUP_BAOAB_PRESS_NPT;
+        if (h->int_state_kind != sk) {
             CUDA_CHECK(cudaMemsetAsync(h->d_int_state, 0, kIntStateSlots * sizeof(double), h->stream));
-            h->int_state_kind = LOUP_BAOAB_NPT;
-            bao_start = true;
+            h->int_state_kind = sk;
         }
         CUDA_CHECK(cudaMemsetAsync(h->d_int_work, 0, kIntWorkSlots * sizeof(double), h->stream));
     }
-    // Martyna-Tobias-Klein NPT (kind 7): ASE's masses from the temperature the masses are made for: the
-    // thermostat's unit kT tdamp^2, the barostat chain's kT pdamp^2, the cell's W = (N_f + 3) kT pdamp^2
-    // (isotropic) or (N_f / 3 + 1) kT pdamp^2 (full cell). Chains and cell momentum carry on from the last such
-    // call on this trajectory.
-    double mtk_q = 0.0, mtk_r = 0.0, mtk_w = 0.0;
+    // Martyna-Tobias-Klein NPT (kind 7): LAMMPS fix npt (fix_nh.cpp).
+    // Thermostat chain masses update with T_target (eta_mass_flag=1); barostat and barostat-chain masses are fixed
+    // to mass_temp_k (omega_mass = (N + 1) kT_mass pdamp^2, etap_mass = kT_mass pdamp^2).
+    double mtk_tdamp = 0.0, mtk_r = 0.0, mtk_w = 0.0;
     if (kind == 7) {
-        const double tdamp = tau_fs * loup::ASE_FS, pdamp = npt->tau_p_fs * loup::ASE_FS;
+        mtk_tdamp = tau_fs * loup::ASE_FS;
+        const double pdamp = npt->tau_p_fs * loup::ASE_FS;
         const double kt_mass = loup::ASE_KB * mass_temp_k;
-        mtk_q = kt_mass * tdamp * tdamp;
         mtk_r = kt_mass * pdamp * pdamp;
-        // N_f of this call: h->fix_com is set for it further down, so h->kinetic_dof() would still be the last call's
-        // (a first call with fix_com made W from 3N, later ones from 3N - 3; the tiled MD's W is the same as this one)
-        const int n_f = 3 * (N - h->n_fixed) - (fix_com ? 3 : 0);
-        mtk_w = (npt->full ? (double)n_f / 3.0 + 1.0 : (double)n_f + 3.0) * mtk_r;
+        mtk_w = (double)(N + 1) * mtk_r;
         const double target[5] = {temp_k + temp_rate, temp_rate, 0.0, 0.0, 0.0};
         CUDA_CHECK(cudaMemcpy(h->d_langevin_target, target, sizeof(target), cudaMemcpyHostToDevice));
         if (h->int_state_kind != LOUP_MTK_NPT) {
@@ -3964,12 +3972,10 @@ static int run_md_loop(
         }
         CUDA_CHECK(cudaMemsetAsync(h->d_int_work, 0, kIntWorkSlots * sizeof(double), h->stream));
     }
-    // Nose-Hoover chain (kind 3): the thermostat masses' unit kT_mass tdamp^2 (Q_0 = N_f q, the others q), and the
-    // target as for CSVR. The chain's variables carry on from the last Nose-Hoover call on this trajectory.
-    double nhc_q = 0.0;
+    // Nose-Hoover chain NVT (kind 3): LAMMPS fix nvt (fix_nh.cpp).
+    double nhc_tdamp = 0.0;
     if (kind == 3) {
-        const double tdamp = tau_fs * loup::ASE_FS;
-        nhc_q = loup::ASE_KB * mass_temp_k * tdamp * tdamp;
+        nhc_tdamp = tau_fs * loup::ASE_FS;
         const double target[5] = {temp_k + temp_rate, temp_rate, 0.0, 0.0, 0.0};
         CUDA_CHECK(cudaMemcpy(h->d_langevin_target, target, sizeof(target), cudaMemcpyHostToDevice));
         if (h->int_state_kind != LOUP_NHC) {
@@ -3978,15 +3984,28 @@ static int run_md_loop(
         }
         CUDA_CHECK(cudaMemsetAsync(h->d_int_work, 0, kIntWorkSlots * sizeof(double), h->stream));
     }
-    // SPDX-SnippetEnd
+    // BAOAB Langevin NVT (kind 8) and BAOAB + press/langevin NPT (kind 9): LAMMPS EXTRA-FIX/fix_baoab.cpp
+    double bao_nvt_c1 = 0.0, bao_nvt_1mc1sq = 0.0;
+    if (kind == 8 || kind == 9) {
+        const double gamma = friction_per_fs / loup::ASE_FS;
+        bao_nvt_c1 = exp(-gamma * dt_ase);
+        bao_nvt_1mc1sq = -expm1(-2.0 * gamma * dt_ase);
+        const double target[5] = {temp_k + temp_rate, temp_rate, 0.0, 0.0, 0.0};
+        CUDA_CHECK(cudaMemcpy(h->d_langevin_target, target, sizeof(target), cudaMemcpyHostToDevice));
+        if (kind == 8 && h->int_state_kind != LOUP_BAOAB) {
+            CUDA_CHECK(cudaMemsetAsync(h->d_int_state, 0, kIntStateSlots * sizeof(double), h->stream));
+            h->int_state_kind = LOUP_BAOAB;
+        }
+        CUDA_CHECK(cudaMemsetAsync(h->d_int_work, 0, kIntWorkSlots * sizeof(double), h->stream));
+    }
+    if (kind != 1 && kind != 6 && !ext) h->langevin_f_ready = false;
 
-    // fix_com: the buffers of the two-pass noise, and for NVE the total momentum removed once (the forces of a
-    // periodic system sum to zero to rounding, so it stays removed).
     const double inv_total_mass = fix_com ? 1.0 / h->total_mass : 0.0;
+    const double inv_n_moving = (N - h->n_fixed) > 0 ? 1.0 / (double)(N - h->n_fixed) : 0.0;
     if (fix_com) {
         if (!h->d_com) CUDA_CHECK(cudaMalloc(&h->d_com, 6 * sizeof(double)));
-        if (kind == 1 && !h->d_rnd_pos) CUDA_CHECK(cudaMalloc(&h->d_rnd_pos, (size_t)N * 3 * sizeof(double)));
-        if (kind != 1) {  // NVE and CSVR (whose scaling keeps a zero total momentum zero)
+        if ((kind == 1 || kind == 6) && !h->d_rnd_pos) CUDA_CHECK(cudaMalloc(&h->d_rnd_pos, (size_t)N * 3 * sizeof(double)));
+        if (kind != 1 && kind != 6) {
             CUDA_CHECK(cudaMemsetAsync(h->d_com, 0, 6 * sizeof(double), h->stream));
             loup::momentum_sum_kernel<<<(N + 255) / 256, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_com);
             loup::momentum_remove_kernel<<<(N + 255) / 256, 256, 0, h->stream>>>(N, inv_total_mass, h->d_com,
@@ -4015,7 +4034,7 @@ static int run_md_loop(
     if (flat_ok) CUDA_CHECK(cudaMemsetAsync(h->d_max_step_disp2 + 2, 0, sizeof(unsigned int), h->stream));
 
     auto record_move = [&](bool fuse_zero = false, bool track_max = false) {
-        if (kind == 0 && !var_cell && !host_io && fuse_zero) {
+        if ((kind == 0 || kind == 2 || kind == 4) && !var_cell && !host_io && fuse_zero) {
             loup::nve_first_half_skin_zero_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
                 N, dt_ase, half_skin, h->d_forces_f64, h->d_energy_f64, h->d_virial_grad_f64,
                 h->d_inv_masses, h->d_ref_pos64, h->d_pos64, h->d_vel64,
@@ -4023,98 +4042,67 @@ static int run_md_loop(
             return;
         }
         if (kind == 1 && !fix_com && !var_cell && !host_io && fuse_zero) {
-            loup::langevin_first_half_skin_zero_kernel<<<(N + 31) / 32, 96, 0, h->stream>>>(
-                N, dt_ase, c1, c2, half_skin, h->d_langevin_target, seed, h->d_step_counter,
-                h->d_forces_f64, h->d_energy_f64, h->d_virial_grad_f64,
-                h->d_inv_masses, h->d_sqrt_inv_masses, h->d_ref_pos64, h->d_pos64, h->d_vel64,
-                h->d_rnd_vel, h->d_delta_f32, h->d_max_step_disp2, h->d_need_rebuild);
+            loup::langevin_first_half_skin_zero_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
+                N, dt_ase, half_skin, h->d_forces_f64, h->d_rnd_vel,
+                h->d_energy_f64, h->d_virial_grad_f64,
+                h->d_inv_masses, h->d_ref_pos64, h->d_pos64, h->d_vel64,
+                h->d_delta_f32, h->d_max_step_disp2, h->d_need_rebuild);
             return;
         }
-        if (kind == 1 && fix_com) {
-            // (No CUDA_CHECK inside this lambda: a failed node fails the capture, which is checked.)
-            (void)cudaMemsetAsync(h->d_com, 0, 6 * sizeof(double), h->stream);
-            loup::langevin_noise_kernel<<<(N + 31) / 32, 32, 0, h->stream>>>(
-                N, h->d_langevin_target, seed, h->d_step_counter, h->d_masses, h->d_sqrt_inv_masses, h->d_rnd_pos,
-                h->d_rnd_vel, h->d_com);
-            loup::langevin_first_half_fixcom_kernel<<<gridN, 256, 0, h->stream>>>(
-                N, dt_ase, c1, c2, inv_total_mass, h->d_com, h->d_forces_f64, h->d_inv_masses, h->d_rnd_pos,
-                h->d_rnd_vel, h->d_pos64, h->d_vel64, h->d_max_step_disp2);
-        } else if (kind == 0) {
+        if (kind == 0 || kind == 2 || kind == 4 || kind == 5) {
+            // LAMMPS fix nve initial_integrate (CSVR and Berendsen NVT/NPT act at end_of_step)
             loup::nve_first_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
                 N, dt_ase, h->d_forces_f64, h->d_inv_masses, h->d_pos64, h->d_vel64, h->d_max_step_disp2);
-        } else if (kind == 4) {
-            // The kinetic temperature, lambda from it, then the half-kick on the scaled velocities.
-            loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_int_work);
-            loup::berendsen_scale_kernel<<<1, 1, 0, h->stream>>>(h->kinetic_dof(), dt_fs / tau_fs, loup::ASE_KB,
-                                                                 h->d_langevin_target, h->d_int_work);
-            loup::csvr_first_half_kernel<<<gridN, 256, 0, h->stream>>>(
-                N, dt_ase, h->d_int_work, h->d_forces_f64, h->d_inv_masses, h->d_pos64, h->d_vel64,
-                h->d_max_step_disp2);
+        } else if (kind == 1) {
+            // LAMMPS fix nve initial_integrate with f_cons + f_lang
+            loup::langevin_first_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
+                N, dt_ase, h->d_forces_f64, h->d_rnd_vel, h->d_inv_masses, h->d_pos64, h->d_vel64, h->d_max_step_disp2);
+        } else if (kind == 6) {
+            // LAMMPS fix nve + fix press/langevin initial_integrate + post_integrate remap
+            loup::langevin_first_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
+                N, dt_ase, h->d_forces_f64, h->d_rnd_vel, h->d_inv_masses, h->d_pos64, h->d_vel64, h->d_max_step_disp2);
+            loup::press_langevin_first_kernel<<<1, 1, 0, h->stream>>>(
+                npt->full, pl_dt_ps, pl_fric, pl_mass, pl_gjfb, loup::ASE_KB, seed, h->d_step_counter,
+                h->d_langevin_target, h->d_int_state, h->d_celldev);
+            loup::cell_move_positions_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_celldev, h->d_pos64);
         } else if (kind == 7) {
-            // MTK NPT: the kinetic tensor, one thread for both chains, the cell kick and the step's matrices,
-            // then every atom's scaling, kick and drift (integrator.cu).
+            // LAMMPS fix npt initial_integrate: nhc_press -> nhc_temp -> nh_omega_dot -> nh_v_press -> nve_v -> remap -> nve_x -> remap
             loup::kinetic_tensor_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64,
                                                                       h->d_int_work + 44);
             loup::mtk_first_kernel<<<1, 1, 0, h->stream>>>(
-                npt->full, dt_ase, tchain, tloop, npt->pchain, npt->ploop, h->kinetic_dof(), mtk_q, mtk_r, mtk_w,
+                npt->full, N, dt_ase, tchain, tloop, npt->pchain, npt->ploop, h->kinetic_dof(), mtk_tdamp, mtk_r, mtk_w,
                 loup::ASE_KB, npt->pressure, h->d_langevin_target, h->d_int_state, h->d_int_work,
                 h->d_virial_grad_f64, h->d_celldev);
             loup::mtk_first_atoms_kernel<<<gridN, 256, 0, h->stream>>>(
-                N, dt_ase, h->d_int_work, h->d_forces_f64, h->d_inv_masses, h->d_pos64, h->d_vel64,
-                h->d_max_step_disp2);
-        } else if (kind == 6) {
-            // Langevin BAOAB NPT: one thread for the barostat and the step's matrices, then every atom's B, A, O, A
-            // with the cell's two half steps around them (integrator.cu).
-            loup::baoab_cell_first_kernel<<<1, 1, 0, h->stream>>>(
-                npt->full, dt_ase, bao_gamma, bao_ou, bao_gamma_b, bao_ou_b, bao_mass, bao_ndof, loup::ASE_KB, seed,
-                h->d_step_counter, h->d_langevin_target, h->d_int_state, h->d_int_work, h->d_celldev);
-            loup::baoab_first_kernel<<<(N + 31) / 32, 32, 0, h->stream>>>(
-                N, dt_ase, h->d_int_work, seed, h->d_step_counter, h->d_forces_f64, h->d_inv_masses,
-                h->d_sqrt_inv_masses, h->d_pos64, h->d_vel64, h->d_max_step_disp2);
-        } else if (kind == 5) {
-            // Berendsen NPT: lambda from the kinetic energy; the barostat's factors from the stress of the last
-            // force pass and the scaled velocities' ideal-gas part; the atoms scaled with the cell (the cell
-            // itself follows in cell_derive_kernel below); then the half-kick on the scaled velocities and the
-            // drift. One force call per step, as FastMACE's port: ASE's class kicks with forces of the scaled cell.
-            loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_int_work);
-            if (npt->full) {
-                loup::kinetic_diag_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64,
-                                                                        h->d_int_work + 2);
-            }
-            loup::berendsen_scale_kernel<<<1, 1, 0, h->stream>>>(h->kinetic_dof(), dt_fs / tau_fs, loup::ASE_KB,
-                                                                 h->d_langevin_target, h->d_int_work);
-            loup::berendsen_npt_kernel<<<1, 1, 0, h->stream>>>(
-                npt->full, npt->mask[0], npt->mask[1], npt->mask[2], npt->pressure, dt_fs, npt->tau_p_fs,
-                npt->compressibility, h->d_int_work, h->d_virial_grad_f64, h->d_celldev);
-            loup::cell_move_positions_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_celldev, h->d_pos64);
-            loup::csvr_first_half_kernel<<<gridN, 256, 0, h->stream>>>(
-                N, dt_ase, h->d_int_work, h->d_forces_f64, h->d_inv_masses, h->d_pos64, h->d_vel64,
+                npt->full, N, dt_ase, h->d_int_work, h->d_forces_f64, h->d_inv_masses, h->d_pos64, h->d_vel64,
                 h->d_max_step_disp2);
         } else if (kind == 3) {
-            // The chain for half a step from the kinetic energy; the half-kick on the velocities it scales.
+            // LAMMPS fix nvt initial_integrate: nhc_temp -> nve_v -> nve_x
             loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_int_work);
-            loup::nhc_half_kernel<<<1, 1, 0, h->stream>>>(h->kinetic_dof(), tchain, tloop, 0.5 * dt_ase, nhc_q,
+            loup::nhc_half_kernel<<<1, 1, 0, h->stream>>>(h->kinetic_dof(), tchain, tloop, dt_ase, nhc_tdamp,
                                                           loup::ASE_KB, 0, h->d_langevin_target, h->d_int_work,
                                                           h->d_int_state);
             loup::csvr_first_half_kernel<<<gridN, 256, 0, h->stream>>>(
                 N, dt_ase, h->d_int_work, h->d_forces_f64, h->d_inv_masses, h->d_pos64, h->d_vel64,
                 h->d_max_step_disp2);
-        } else if (kind == 2) {
-            // The kinetic energy, alpha from it and this step's noise, then the half-kick on the scaled velocities.
-            loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_int_work);
-            loup::csvr_alpha_kernel<<<1, 1, 0, h->stream>>>(h->kinetic_dof(), csvr_exp, loup::ASE_KB, seed,
-                                                            h->d_step_counter, h->d_langevin_target, h->d_int_work,
-                                                            h->d_int_state);
-            loup::csvr_first_half_kernel<<<gridN, 256, 0, h->stream>>>(
-                N, dt_ase, h->d_int_work, h->d_forces_f64, h->d_inv_masses, h->d_pos64, h->d_vel64,
-                h->d_max_step_disp2);
-        } else if (kind == 1) {
-            // 32 atoms per block: the FP64 Box-Muller (3 curand_normal2_double per atom) is FP64-throughput bound on
-            // consumer GPUs, so spread the atoms over every SM instead of N / 256 of them; S106: one thread per draw.
-            loup::langevin_first_half_kernel<<<(N + 31) / 32, 96, 0, h->stream>>>(
-                N, dt_ase, c1, c2, h->d_langevin_target, seed, h->d_step_counter,
-                h->d_forces_f64, h->d_inv_masses, h->d_sqrt_inv_masses,
-                h->d_pos64, h->d_vel64, h->d_rnd_vel, h->d_max_step_disp2);
+        } else if (kind == 8 || kind == 9) {
+            // LAMMPS EXTRA-FIX/fix_baoab.cpp: B -> A -> O -> A (+ optional zero-momentum + fix press/langevin if kind 9)
+            if (fix_com) (void)cudaMemsetAsync(h->d_com, 0, 6 * sizeof(double), h->stream);
+            loup::baoab_nvt_first_half_kernel<<<gridN, 256, 0, h->stream>>>(
+                N, dt_ase, bao_nvt_c1, bao_nvt_1mc1sq, loup::ASE_KB, fix_com ? 1 : 0, kind == 8 ? 1 : 0,
+                seed, h->d_step_counter, h->d_langevin_target, h->d_int_state,
+                h->d_forces_f64, h->d_masses, h->d_inv_masses,
+                h->d_pos64, h->d_vel64, h->d_com, h->d_max_step_disp2);
+            if (fix_com) {
+                loup::baoab_nvt_fixcom_apply_kernel<<<gridN, 256, 0, h->stream>>>(
+                    N, dt_ase, inv_total_mass, h->d_com, h->d_pos64, h->d_vel64, h->d_max_step_disp2);
+            }
+            if (kind == 9) {
+                loup::press_langevin_first_kernel<<<1, 1, 0, h->stream>>>(
+                    npt->full, pl_dt_ps, pl_fric, pl_mass, pl_gjfb, loup::ASE_KB, seed, h->d_step_counter,
+                    h->d_langevin_target, h->d_int_state, h->d_celldev);
+                loup::cell_move_positions_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_celldev, h->d_pos64);
+            }
         }
         if (var_cell) {
             // Whoever moves the cell sets this step's deformation; the atoms follow it, then the cell itself and
@@ -4156,38 +4144,79 @@ static int run_md_loop(
         record_force_pass(h, var_cell || ext_stress ? 1 : 0, false, nullptr, zero_slab, delta_ready,
                           ilmlip_f32_flush != nullptr);
         h->disp_cell_dev = false;
-        if (kind == 6) {  // the cell force from the velocities before the last kick, then barostat B
-            loup::kinetic_tensor_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_int_work);
-            loup::baoab_cell_second_kernel<<<1, 1, 0, h->stream>>>(
-                npt->full, 1, 1, dt_ase, bao_ndof, -npt->pressure, h->d_virial_grad_f64, h->d_celldev, h->d_int_work,
-                h->d_int_state, h->d_step_counter);
-        }
-        if (kind == 7) {  // the atom kick, the cell kick with the new stress, both chains
-            loup::mtk_kick_kernel<<<gridN, 256, 0, h->stream>>>(N, dt_ase, h->d_int_work, h->d_forces_f64,
+        if (kind == 7) {  // LAMMPS fix npt final_integrate: nve_v -> nh_v_press -> nh_omega_dot -> nhc_temp -> nhc_press
+            loup::mtk_kick_kernel<<<gridN, 256, 0, h->stream>>>(npt->full, N, dt_ase, h->d_int_work, h->d_forces_f64,
                                                                 h->d_inv_masses, h->d_vel64);
             loup::kinetic_tensor_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64,
                                                                       h->d_int_work + 44);
             loup::mtk_second_kernel<<<1, 1, 0, h->stream>>>(
-                npt->full, dt_ase, tchain, tloop, npt->pchain, npt->ploop, h->kinetic_dof(), mtk_q, mtk_r, mtk_w,
+                npt->full, N, dt_ase, tchain, tloop, npt->pchain, npt->ploop, h->kinetic_dof(), mtk_tdamp, mtk_r, mtk_w,
                 loup::ASE_KB, npt->pressure, h->d_langevin_target, h->d_int_state, h->d_int_work,
                 h->d_virial_grad_f64, h->d_celldev);
             loup::scale_velocities_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_int_work, h->d_vel64);
         } else if (ext) {
             // the caller integrates
-        } else if (kind != 1) {
+        } else if (kind == 1 || kind == 6) {
+            // LAMMPS fix langevin post_force + fix nve final_integrate (+ fix press/langevin post_force & end_of_step)
+            const int adv = (kind == 1) ? 1 : 0;
+            if (fix_com) {
+                (void)cudaMemsetAsync(h->d_com, 0, 6 * sizeof(double), h->stream);
+                loup::langevin_second_half_fixcom_noise_kernel<<<gridN, 256, 0, h->stream>>>(
+                    N, lang_noise_pref, h->d_langevin_target, seed, h->d_step_counter,
+                    h->d_masses, h->d_inv_masses, h->d_rnd_pos, h->d_com, skip_if_nz);
+                loup::langevin_second_half_fixcom_apply_kernel<<<gridN, 256, 0, h->stream>>>(
+                    N, dt_ase, lang_gamma, inv_n_moving, adv, h->d_com, h->d_forces_f64,
+                    h->d_masses, h->d_inv_masses, h->d_rnd_pos, h->d_rnd_vel, h->d_vel64,
+                    h->d_step_counter, h->d_langevin_target, skip_if_nz, ilmlip_f32_flush);
+            } else {
+                loup::langevin_second_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
+                    N, dt_ase, lang_gamma, lang_noise_pref, seed, h->d_step_counter, 0, adv, h->d_langevin_target,
+                    h->d_forces_f64, h->d_masses, h->d_inv_masses, h->d_rnd_vel, h->d_vel64,
+                    skip_if_nz, ilmlip_f32_flush);
+            }
+            if (kind == 6) {
+                loup::press_langevin_second_kernel<<<1, 1, 0, h->stream>>>(
+                    npt->full, N, pl_dt_ps, pl_mass, pl_gjfa, pl_gjfb, loup::ASE_KB, pl_p_bar,
+                    h->d_virial_grad_f64, h->d_celldev, h->d_langevin_target, h->d_int_state, h->d_step_counter);
+            }
+        } else {
             loup::nve_second_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
                 N, dt_ase, h->d_forces_f64, h->d_inv_masses, h->d_vel64, skip_if_nz, ilmlip_f32_flush);
-        } else if (kind == 1) {
-            loup::langevin_second_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
-                N, c1, c2, h->d_forces_f64, h->d_inv_masses, h->d_rnd_vel, h->d_vel64, h->d_step_counter,
-                h->d_langevin_target, a3, a4, a5, two_fr_kb, skip_if_nz, ilmlip_f32_flush);
-        }
-        if (kind == 3) {  // the chain's second half, which also moves the target on
-            loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_int_work);
-            loup::nhc_half_kernel<<<1, 1, 0, h->stream>>>(h->kinetic_dof(), tchain, tloop, 0.5 * dt_ase, nhc_q,
-                                                          loup::ASE_KB, 1, h->d_langevin_target, h->d_int_work,
-                                                          h->d_int_state);
-            loup::scale_velocities_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_int_work, h->d_vel64);
+            if (kind == 2) {  // LAMMPS fix temp/csvr end_of_step
+                loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_int_work, skip_if_nz);
+                loup::csvr_alpha_kernel<<<1, 1, 0, h->stream>>>(h->kinetic_dof(), csvr_exp, loup::ASE_KB, seed,
+                                                                h->d_step_counter, h->d_langevin_target, h->d_int_work,
+                                                                h->d_int_state, skip_if_nz);
+                loup::scale_velocities_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_int_work, h->d_vel64, skip_if_nz);
+            } else if (kind == 4) {  // LAMMPS fix temp/berendsen end_of_step
+                loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_int_work, skip_if_nz);
+                loup::berendsen_scale_kernel<<<1, 1, 0, h->stream>>>(h->kinetic_dof(), dt_fs / tau_fs, loup::ASE_KB,
+                                                                     h->d_langevin_target, h->d_int_work, h->d_int_state, skip_if_nz);
+                loup::scale_velocities_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_int_work, h->d_vel64, skip_if_nz);
+            } else if (kind == 5) {  // LAMMPS fix temp/berendsen + fix press/berendsen end_of_step
+                loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_int_work);
+                if (npt->full) {
+                    loup::kinetic_diag_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_int_work + 2);
+                }
+                loup::berendsen_scale_kernel<<<1, 1, 0, h->stream>>>(h->kinetic_dof(), dt_fs / tau_fs, loup::ASE_KB,
+                                                                     h->d_langevin_target, h->d_int_work, h->d_int_state);
+                loup::scale_velocities_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_int_work, h->d_vel64);
+                loup::berendsen_npt_kernel<<<1, 1, 0, h->stream>>>(
+                    npt->full, npt->mask[0], npt->mask[1], npt->mask[2], npt->pressure, dt_fs, npt->tau_p_fs,
+                    npt->compressibility, h->d_int_work, h->d_virial_grad_f64, h->d_celldev);
+                loup::cell_move_positions_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_celldev, h->d_pos64);
+                loup::cell_derive_kernel<<<1, 1, 0, h->stream>>>(h->d_celldev, h->d_need_rebuild);
+            } else if (kind == 9) {  // LAMMPS fix press/langevin post_force & end_of_step after fix baoab B
+                loup::press_langevin_second_kernel<<<1, 1, 0, h->stream>>>(
+                    npt->full, N, pl_dt_ps, pl_mass, pl_gjfa, pl_gjfb, loup::ASE_KB, pl_p_bar,
+                    h->d_virial_grad_f64, h->d_celldev, h->d_langevin_target, h->d_int_state, h->d_step_counter);
+            } else if (kind == 3) {  // LAMMPS fix nvt final_integrate: nhc_temp
+                loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_int_work);
+                loup::nhc_half_kernel<<<1, 1, 0, h->stream>>>(h->kinetic_dof(), tchain, tloop, dt_ase, nhc_tdamp,
+                                                              loup::ASE_KB, 1, h->d_langevin_target, h->d_int_work,
+                                                              h->d_int_state);
+                loup::scale_velocities_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_int_work, h->d_vel64);
+            }
         }
         if (thermo_every > 0) {  // the row cadence lives on the device: only on / off is baked into the graph
             loup::thermo_kinetic_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_thermo_ctrl);
@@ -4360,7 +4389,7 @@ static int run_md_loop(
             const Body flat_body = [&](cudaGraph_t g) -> int {
                 CaptureScope cap(h);
                 CUDA_CHECK(cap.begin_into(g));
-                const bool fuse_z = (kind == 0) || (kind == 1 && !fix_com);
+                const bool fuse_z = (kind == 0 || kind == 2 || kind == 4) || (kind == 1 && !fix_com);
                 record_move(fuse_z, true);
                 loup::publish_flat_kernel<<<1, 1, 0, h->stream>>>(
                     h->d_need_rebuild, h->d_order_err, h->d_max_step_disp2 + 2, h->d_pub_counter, h->d_pub);
@@ -4411,33 +4440,34 @@ static int run_md_loop(
                             flags + k_steps, ilmlip_f32_flush, nullptr);
                     } else {
                         // Langevin (!fix_com): Step 0 first half -> force pass -> K-1 FUSED mid-steps -> pipelined publish -> final pass & 2nd half!
-                        loup::langevin_first_half_skin_zero_kernel<<<(N + 31) / 32, 96, 0, h->stream>>>(
-                            N, dt_ase, c1, c2, half_skin, h->d_langevin_target, seed, h->d_step_counter,
-                            h->d_forces_f64, h->d_energy_f64, h->d_virial_grad_f64,
-                            h->d_inv_masses, h->d_sqrt_inv_masses, h->d_ref_pos64, h->d_pos64, h->d_vel64,
-                            h->d_rnd_vel, h->d_delta_f32, h->d_max_step_disp2, flags + 1, nullptr);
+                        loup::langevin_first_half_skin_zero_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
+                            N, dt_ase, half_skin, h->d_forces_f64, h->d_rnd_vel,
+                            h->d_energy_f64, h->d_virial_grad_f64,
+                            h->d_inv_masses, h->d_ref_pos64, h->d_pos64, h->d_vel64,
+                            h->d_delta_f32, h->d_max_step_disp2, flags + 1, nullptr);
                         h->disp_cell_dev = false;
                         record_force_pass(h, 0, false, nullptr, false, true, ilmlip_f32_flush != nullptr, flags + 1);
                         for (int s = 1; s < k_steps; ++s) {
-                            loup::langevin_mid_step_skin_zero_kernel<<<(N + 31) / 32, 96, 0, h->stream>>>(
-                                N, dt_ase, c1, c2, half_skin, h->d_langevin_target, a3, a4, a5, two_fr_kb,
-                                seed, h->d_step_counter, (unsigned long long)s,
+                            loup::langevin_mid_step_skin_zero_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
+                                N, dt_ase, lang_gamma, lang_noise_pref, half_skin, h->d_langevin_target,
+                                seed, h->d_step_counter, (unsigned long long)(s - 1),
                                 h->d_forces_f64, ilmlip_f32_flush, h->d_energy_f64, h->d_virial_grad_f64,
-                                h->d_inv_masses, h->d_sqrt_inv_masses, h->d_ref_pos64, h->d_pos64, h->d_vel64,
+                                h->d_masses, h->d_inv_masses, h->d_ref_pos64, h->d_pos64, h->d_vel64,
                                 h->d_rnd_vel, h->d_delta_f32, h->d_max_step_disp2,
                                 flags + s, flags + s + 1, done_steps);
                             if (s == k_steps - 1) {
-                                // Pipelined publish: step_counter & target are not read by final second_half_kernel!
+                                // Pipelined publish: advances step_counter & target by k_steps (when flag == 0);
+                                // final langevin_second_half_kernel reads burst_last=1 (step_counter - 1, target - dt).
                                 loup::burst_publish_kernel<<<1, 1, 0, h->stream>>>(
                                     k_steps, done_steps, flags + k_steps, h->d_order_err, h->d_need_rebuild,
                                     h->d_max_step_disp2 + 2, h->d_pub_counter, h->d_pub,
-                                    h->d_step_counter, h->d_langevin_target, a3, a4, a5, two_fr_kb);
+                                    h->d_step_counter, h->d_langevin_target);
                             }
                             record_force_pass(h, 0, false, nullptr, false, true, ilmlip_f32_flush != nullptr, flags + s + 1);
                         }
                         loup::langevin_second_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
-                            N, c1, c2, h->d_forces_f64, h->d_inv_masses, h->d_rnd_vel, h->d_vel64,
-                            nullptr, nullptr, a3, a4, a5, two_fr_kb,
+                            N, dt_ase, lang_gamma, lang_noise_pref, seed, h->d_step_counter, 1, 0, h->d_langevin_target,
+                            h->d_forces_f64, h->d_masses, h->d_inv_masses, h->d_rnd_vel, h->d_vel64,
                             flags + k_steps, ilmlip_f32_flush, nullptr);
                     }
                     cudaGraph_t captured = nullptr;
@@ -4614,11 +4644,25 @@ static int run_md_loop(
         return 0;
     }
 
-    if (bao_start) {  // LangevinBAOAB.__init__: the cell force of the forces, stress and velocities it starts from
-        loup::kinetic_tensor_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_int_work);
-        loup::baoab_cell_second_kernel<<<1, 1, 0, h->stream>>>(
-            npt->full, 0, 0, dt_ase, bao_ndof, -npt->pressure, h->d_virial_grad_f64, h->d_celldev, h->d_int_work,
-            h->d_int_state, h->d_step_counter);
+    if ((kind == 1 || kind == 6) &&
+        (!h->langevin_f_ready || h->langevin_f_fr != friction_per_fs || h->langevin_f_fixcom != (int)fix_com)) {
+        // LAMMPS FixLangevin::setup(): initial drag + random force before step 1's initial_integrate.
+        if (fix_com) {
+            CUDA_CHECK(cudaMemsetAsync(h->d_com, 0, 6 * sizeof(double), h->stream));
+            loup::langevin_setup_fixcom_noise_kernel<<<gridN, 256, 0, h->stream>>>(
+                N, lang_noise_pref, temp_k, seed, h->d_step_counter,
+                h->d_masses, h->d_inv_masses, h->d_rnd_pos, h->d_com);
+            loup::langevin_setup_fixcom_apply_kernel<<<gridN, 256, 0, h->stream>>>(
+                N, lang_gamma, inv_n_moving, h->d_com, h->d_masses, h->d_inv_masses,
+                h->d_vel64, h->d_rnd_pos, h->d_rnd_vel);
+        } else {
+            loup::langevin_setup_kernel<<<gridN, 256, 0, h->stream>>>(
+                N, lang_gamma, lang_noise_pref, temp_k, seed, h->d_step_counter,
+                h->d_masses, h->d_inv_masses, h->d_vel64, h->d_rnd_vel);
+        }
+        h->langevin_f_ready = true;
+        h->langevin_f_fr = friction_per_fs;
+        h->langevin_f_fixcom = (int)fix_com;
     }
     EventPairGuard evg;
     cudaEvent_t ev0 = evg.e0, ev1 = evg.e1;
@@ -4713,6 +4757,11 @@ static int run_md_loop(
     if (var_cell) {  // the host's cell follows; a cell that moved since the list was built makes the plain check stale
         loup::CellDev c;
         if (download_cell_dev(h, &c) != 0) return -1;
+        if (!(c.volume >= c.v0 / 20.0 && c.volume <= 20.0 * c.v0) || !std::isfinite(c.volume)) {
+            loup::set_error("the cell diverged: its volume is %g A^3, outside [V0 / 20, 20 V0] with V0 = %g A^3 "
+                            "(step %lld)", c.volume, c.v0, h->md_steps + n_steps);
+            return -1;
+        }
         bool moved = false;
         for (int i = 0; i < 9; ++i) moved = moved || c.f[i] != ((i % 4 == 0) ? 1.0 : 0.0);
         h->cell_ref_stale = moved;
@@ -5326,6 +5375,8 @@ static const char* integrator_name(int kind) {
         case LOUP_BERENDSEN_NPT: return "LOUP_BERENDSEN_NPT";
         case LOUP_BAOAB_NPT: return "LOUP_BAOAB_NPT";
         case LOUP_MTK_NPT: return "LOUP_MTK_NPT";
+        case LOUP_BAOAB: return "LOUP_BAOAB";
+        case LOUP_BAOAB_PRESS_NPT: return "LOUP_BAOAB_PRESS_NPT";
         default: return nullptr;
     }
 }
@@ -5415,11 +5466,21 @@ static int integrator_settings(const LoupIntegrator& it, int n_steps, int n_fixe
         loup::set_error("temp_k must be finite and not negative, got %g K", it.temp_k);
         return -1;
     }
-    if (it.kind == LOUP_LANGEVIN && (!std::isfinite(it.friction_per_fs) || it.friction_per_fs < 0.0)) {
+    if ((it.kind == LOUP_LANGEVIN || it.kind == LOUP_BAOAB) &&
+        (!std::isfinite(it.friction_per_fs) || it.friction_per_fs < 0.0)) {
         loup::set_error("friction_per_fs must be finite and not negative, got %g /fs", it.friction_per_fs);
         return -1;
     }
-    if (it.kind == LOUP_BAOAB_NPT) {
+    if (it.kind == LOUP_BAOAB) {
+        if (!std::isfinite(it.temp_rate_k_per_step) || it.temp_k + it.temp_rate_k_per_step * (double)n_steps < 0.0) {
+            loup::set_error("temp_rate_k_per_step must be finite and must not take the target below 0 K: %g K + %d steps "
+                            "of %g K", it.temp_k, n_steps, it.temp_rate_k_per_step);
+            return -1;
+        }
+        return spec(out, 8, it.dt_fs, it.temp_k, it.temp_rate_k_per_step, it.friction_per_fs, it.seed,
+                    it.thermo_every, it.fix_com != 0);
+    }
+    if (it.kind == LOUP_BAOAB_NPT || it.kind == LOUP_BAOAB_PRESS_NPT) {
         // ASE's LangevinBAOAB with a barostat: T_tau = 1 / friction_per_fs, P_tau = tau_p_fs (0: 20 T_tau), the
         // external stress minus pressure_gpa, hydrostatic or the full cell.
         if (!std::isfinite(it.friction_per_fs) || !(it.friction_per_fs > 0.0)) {
@@ -5438,11 +5499,6 @@ static int integrator_settings(const LoupIntegrator& it, int n_steps, int n_fixe
         }
         if (it.cell_mode != LOUP_CELL_HYDROSTATIC && it.cell_mode != LOUP_CELL_FULL) {
             loup::set_error("unknown cell_mode %d (LOUP_CELL_HYDROSTATIC or LOUP_CELL_FULL)", it.cell_mode);
-            return -1;
-        }
-        if (it.fix_com != 0) {
-            loup::set_error("fix_com is not part of LOUP_BAOAB_NPT: ASE's LangevinBAOAB leaves the centre of mass "
-                            "to its thermostat");
             return -1;
         }
         if (!std::isfinite(it.temp_rate_k_per_step) ||
@@ -5464,8 +5520,8 @@ static int integrator_settings(const LoupIntegrator& it, int n_steps, int n_fixe
         npt.pressure = it.pressure_gpa / loup::GPA_PER_EV_A3;
         npt.tau_p_fs = it.tau_p_fs;
         npt.full = it.cell_mode == LOUP_CELL_FULL ? 1 : 0;
-        return spec(out, 6, it.dt_fs, it.temp_k, it.temp_rate_k_per_step, it.friction_per_fs, it.seed,
-                    it.thermo_every, false, 0.0, 0, 1, 0.0, &npt);
+        return spec(out, it.kind, it.dt_fs, it.temp_k, it.temp_rate_k_per_step, it.friction_per_fs, it.seed,
+                    it.thermo_every, it.fix_com != 0, 0.0, 0, 1, 0.0, &npt);
     }
     if ((it.kind == LOUP_CSVR || it.kind == LOUP_NHC || it.kind == LOUP_BERENDSEN_NVT ||
          it.kind == LOUP_BERENDSEN_NPT || it.kind == LOUP_MTK_NPT) &&
@@ -5818,6 +5874,7 @@ static int import_state_impl(LoupHandle* h, const void* buffer, size_t size) {
     CUDA_CHECK(cudaMemcpyAsync(h->d_max_step_disp2, hd.max_step_disp2, sizeof(hd.max_step_disp2), cudaMemcpyHostToDevice, h->stream));
     CUDA_CHECK(cudaMemcpyAsync(h->d_int_state, hd.integrator_state, sizeof(hd.integrator_state), cudaMemcpyHostToDevice, h->stream));
     h->int_state_kind = hd.integrator_kind;
+    h->langevin_f_ready = false;
     h->disp_window_steps = 0;
     h->md_steps = 0;
     h->thermo_pending = 0;
@@ -6508,6 +6565,9 @@ struct TiledMD {
     bool forces_current = false;
     double energy = 0.0;
     int state_kind = -1;          // the integrator whose scalars int_state holds
+    bool langevin_f_ready = false;
+    double langevin_f_fr = -1.0;
+    int langevin_f_fixcom = -1;
     long long md_steps = 0;       // steps since loup_tiled_set_state (the thermo rows' step)
     // LT6 (a), the barostats: the cell on the device (loup::CellDev), the last force call's virial [6] there (valid
     // while virial_current), the cell check's flag; V0 of the volume limits; the cell the cap was planned or set for
@@ -9070,9 +9130,11 @@ static int tiled_set_state_impl(LoupHandle* h, int n_atoms, const int* atomic_nu
         CUDA_CHECK(cudaMemcpyAsync(md->int_state.p, int_state, kIntStateSlots * sizeof(double),
                                    cudaMemcpyHostToDevice, h->stream));
         md->state_kind = int_state_kind;
+    md->langevin_f_ready = false;
     } else {
         CUDA_CHECK(cudaMemsetAsync(md->int_state.p, 0, kIntStateSlots * sizeof(double), h->stream));
         md->state_kind = -1;
+        md->langevin_f_ready = false;
     }
     CUDA_CHECK(cudaStreamSynchronize(h->stream));  // the host vectors go out of scope
     md->z.assign(atomic_numbers, atomic_numbers + n);
@@ -9141,7 +9203,7 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
         }
         if (integrator_settings(*it, n_steps, md->n_fixed, false, &rs) != 0) return -1;
     } else if (kind != LOUP_NVE && kind != LOUP_LANGEVIN && kind != LOUP_CSVR && kind != LOUP_NHC &&
-               kind != LOUP_BERENDSEN_NVT) {
+               kind != LOUP_BERENDSEN_NVT && kind != LOUP_BAOAB) {
         loup::set_error("unknown integrator kind %d", kind);
         return -1;
     }
@@ -9160,7 +9222,7 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
         loup::set_error("Berendsen's tau_t_fs (%g) must be at least dt_fs (%g), as in ASE", tau_fs, dt_fs);
         return -1;
     }
-    if (kind == LOUP_LANGEVIN && !(it->friction_per_fs >= 0.0)) {
+    if ((kind == LOUP_LANGEVIN || kind == LOUP_BAOAB) && !(it->friction_per_fs >= 0.0)) {
         loup::set_error("friction_per_fs must not be negative, got %g", it->friction_per_fs);
         return -1;
     }
@@ -9171,7 +9233,7 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
     const int thermo_every = it->thermo_every > 0 ? it->thermo_every : 0;
     CUDA_CHECK(cudaSetDevice(h->device_id));
     const int N = md->n;
-    const unsigned gridN = (unsigned)((N + 255) / 256), grid32 = (unsigned)((N + 31) / 32);
+    const unsigned gridN = (unsigned)((N + 255) / 256);
     const double dt_ase = dt_fs * loup::ASE_FS;
     const int dof = 3 * (N - md->n_fixed) - (fix_com ? 3 : 0);
     const unsigned long long seed = it->seed;
@@ -9180,7 +9242,6 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
     double* frc = static_cast<double*>(md->forces.p);
     const double* masses = static_cast<const double*>(md->masses.p);
     const double* inv_m = static_cast<const double*>(md->inv_m.p);
-    const double* sqrt_inv_m = static_cast<const double*>(md->sqrt_inv_m.p);
     double* rnd_vel = static_cast<double*>(md->rnd_vel.p);
     double* rnd_pos = static_cast<double*>(md->rnd_pos.p);
     double* com = static_cast<double*>(md->com.p);
@@ -9197,28 +9258,30 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
     if ((!md->forces_current || (npt_kind && !md->virial_current)) && tiled_md_forces(h, md, &tiles, npt_kind) != 0)
         return -1;
 
-    // The coefficients and targets as loup_run sets them (run_md_loop).
-    const bool fresh_state = md->state_kind != kind;  // the integrator's variables start from zero
-    double c1 = 0, c2 = 0, a3 = 0, a4 = 0, a5 = 0, two_fr_kb = 0, csvr_exp = 0, nhc_q = 0;
+    // LAMMPS integrator coefficients and targets as run_md_loop sets them.
+    double lang_gamma = 0.0, lang_noise_pref = 0.0, csvr_exp = 0.0, nhc_tdamp = 0.0;
+    double bao_nvt_c1 = 0.0, bao_nvt_1mc1sq = 0.0;
     const double first = temp_k + temp_rate;
-    if (kind == LOUP_LANGEVIN) {
-        const double fr = it->friction_per_fs / loup::ASE_FS;
-        c1 = dt_ase / 2.0 - dt_ase * dt_ase * fr / 8.0;
-        c2 = dt_ase * fr / 2.0 - dt_ase * dt_ase * fr * fr / 8.0;
-        two_fr_kb = 2.0 * fr * loup::ASE_KB;
-        a3 = sqrt(dt_ase) / 2.0 - pow(dt_ase, 1.5) * fr / 8.0;
-        a5 = pow(dt_ase, 1.5) / (2.0 * sqrt(3.0));
-        a4 = (fr / 2.0) * a5;
-        const double sigma = sqrt(two_fr_kb * (first > 0.0 ? first : 0.0));
-        const double t[5] = {first, temp_rate, a3 * sigma, a4 * sigma, a5 * sigma};
+    if (kind == LOUP_LANGEVIN || kind == LOUP_BAOAB_NPT) {
+        const double fr_fs = kind == LOUP_BAOAB_NPT ? rs.friction : it->friction_per_fs;
+        lang_gamma = fr_fs / loup::ASE_FS;
+        lang_noise_pref = sqrt(24.0 * lang_gamma * loup::ASE_KB / dt_ase);
+        const double t[5] = {first, temp_rate, 0.0, 0.0, 0.0};
         CUDA_CHECK(cudaMemcpyAsync(target, t, sizeof(t), cudaMemcpyHostToDevice, h->stream));
+        if (kind == LOUP_BAOAB_NPT && md->state_kind != kind) {
+            CUDA_CHECK(cudaMemsetAsync(ist, 0, kIntStateSlots * sizeof(double), h->stream));
+            md->state_kind = kind;
+        }
+        CUDA_CHECK(cudaMemsetAsync(work, 0, kIntWorkSlots * sizeof(double), h->stream));
     } else if (kind != LOUP_NVE) {
         const double t[5] = {first, temp_rate, 0.0, 0.0, 0.0};
         CUDA_CHECK(cudaMemcpyAsync(target, t, sizeof(t), cudaMemcpyHostToDevice, h->stream));
         if (kind == LOUP_CSVR) csvr_exp = exp(-dt_fs / tau_fs);
-        if (kind == LOUP_NHC) {
-            const double tdamp = tau_fs * loup::ASE_FS;
-            nhc_q = loup::ASE_KB * mass_temp_k * tdamp * tdamp;
+        if (kind == LOUP_NHC) nhc_tdamp = tau_fs * loup::ASE_FS;
+        if (kind == LOUP_BAOAB) {
+            const double gamma = it->friction_per_fs / loup::ASE_FS;
+            bao_nvt_c1 = exp(-gamma * dt_ase);
+            bao_nvt_1mc1sq = -expm1(-2.0 * gamma * dt_ase);
         }
         if (md->state_kind != kind) {
             CUDA_CHECK(cudaMemsetAsync(ist, 0, kIntStateSlots * sizeof(double), h->stream));
@@ -9226,36 +9289,31 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
         }
         CUDA_CHECK(cudaMemsetAsync(work, 0, kIntWorkSlots * sizeof(double), h->stream));
     }
-    // LT6 (a): the barostats' constants as run_md_loop makes them, and the cell on the device (cell.hpp). The
-    // whole system's kernels run on the tiled MD's arrays; the tiled call stands in for the force pass.
-    double bao_gamma = 0.0, bao_ou = 0.0, bao_gamma_b = 0.0, bao_ou_b = 0.0, bao_mass = 0.0;
-    double mtk_q = 0.0, mtk_r = 0.0, mtk_w = 0.0;
-    const int bao_ndof = 3 * N;
+    if (kind != LOUP_LANGEVIN && kind != LOUP_BAOAB_NPT) md->langevin_f_ready = false;
+
+    double pl_dt_ps = 0.0, pl_fric = 0.0, pl_mass = 0.0, pl_gjfa = 0.0, pl_gjfb = 0.0, pl_p_bar = 0.0;
+    double mtk_tdamp = 0.0, mtk_r = 0.0, mtk_w = 0.0;
     loup::CellDev* celldev = nullptr;
     double* virial_d = nullptr;
     int* flag = nullptr;
     if (npt_kind) {
-        // SPDX-SnippetBegin
-        // SPDX-License-Identifier: LGPL-2.1-or-later
-        // Provenance: the barostats' constants, up to the end marker, follow ASE 3.27's ase/md classes (LGPL-2.1-or-
-        // later, (c) the ASE developers, https://gitlab.com/ase/ase), as run_md_loop's; see NOTICE.md.
         if (kind == LOUP_BAOAB_NPT) {
-            bao_gamma = rs.friction / loup::ASE_FS;
-            bao_ou = sqrt(1.0 - exp(-2.0 * bao_gamma * dt_ase));
-            const double p_tau = (npt->tau_p_fs > 0.0 ? npt->tau_p_fs : 20.0 / rs.friction) * loup::ASE_FS;
-            const double c = 1.66 * loup::ASE_FS;
-            bao_mass = pow((p_tau / 4.0) / c * pow((double)N, 1.0 / 6.0), 2.0);
-            bao_gamma_b = 1.0 / p_tau;
-            bao_ou_b = sqrt(1.0 - exp(-2.0 * bao_gamma_b * dt_ase)) * sqrt(bao_mass);
+            pl_dt_ps = dt_fs * 1e-3;
+            const double p_period_ps = (npt->tau_p_fs > 0.0 ? npt->tau_p_fs : 20.0 / rs.friction) * 1e-3;
+            const double t_mass = temp_k > 0.0 ? temp_k : 300.0;
+            pl_fric = p_period_ps;
+            pl_mass = (double)(N + 1) * loup::ASE_KB * t_mass * p_period_ps * p_period_ps;
+            pl_gjfa = (1.0 - 0.5 * pl_fric * pl_dt_ps) / (1.0 + 0.5 * pl_fric * pl_dt_ps);
+            pl_gjfb = 1.0 / (1.0 + 0.5 * pl_fric * pl_dt_ps);
+            pl_p_bar = npt->pressure * (loup::GPA_PER_EV_A3 * 1e4);
         }
         if (kind == LOUP_MTK_NPT) {
-            const double tdamp = tau_fs * loup::ASE_FS, pdamp = npt->tau_p_fs * loup::ASE_FS;
+            mtk_tdamp = tau_fs * loup::ASE_FS;
+            const double pdamp = npt->tau_p_fs * loup::ASE_FS;
             const double kt_mass = loup::ASE_KB * mass_temp_k;
-            mtk_q = kt_mass * tdamp * tdamp;
             mtk_r = kt_mass * pdamp * pdamp;
-            mtk_w = (npt->full ? (double)dof / 3.0 + 1.0 : (double)dof + 3.0) * mtk_r;
+            mtk_w = (double)(N + 1) * mtk_r;
         }
-        // SPDX-SnippetEnd
         if (!md->celldev.p) CUDA_CHECK(loup::device_malloc(&md->celldev.p, sizeof(loup::CellDev)));
         if (!md->flag.p) CUDA_CHECK(loup::device_malloc(&md->flag.p, sizeof(int)));
         loup::CellDev c{};
@@ -9278,18 +9336,32 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
         celldev = static_cast<loup::CellDev*>(md->celldev.p);
         virial_d = static_cast<double*>(md->virial.p);
         flag = static_cast<int*>(md->flag.p);
-        if (kind == LOUP_BAOAB_NPT && fresh_state) {  // LangevinBAOAB.__init__: the cell force it starts from
-            loup::kinetic_tensor_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work);
-            loup::baoab_cell_second_kernel<<<1, 1, 0, h->stream>>>(npt->full, 0, 0, dt_ase, bao_ndof, -npt->pressure,
-                                                                   virial_d, celldev, work, ist, step);
-        }
         CUDA_CHECK(cudaStreamSynchronize(h->stream));  // `c` goes out of scope
     }
     const double inv_total_mass = fix_com ? 1.0 / md->total_mass : 0.0;
-    if (fix_com && kind != LOUP_LANGEVIN) {  // the total momentum removed once (the forces sum to zero)
+    const double inv_n_moving = (N - md->n_fixed) > 0 ? 1.0 / (double)(N - md->n_fixed) : 0.0;
+    if (fix_com && kind != LOUP_LANGEVIN && kind != LOUP_BAOAB_NPT) {
         CUDA_CHECK(cudaMemsetAsync(com, 0, 6 * sizeof(double), h->stream));
         loup::momentum_sum_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, com);
         loup::momentum_remove_kernel<<<gridN, 256, 0, h->stream>>>(N, inv_total_mass, com, vel);
+    }
+    if (kind == LOUP_LANGEVIN || kind == LOUP_BAOAB_NPT) {
+        const double fr_fs = kind == LOUP_BAOAB_NPT ? rs.friction : it->friction_per_fs;
+        if (!md->langevin_f_ready || md->langevin_f_fr != fr_fs || md->langevin_f_fixcom != (int)fix_com) {
+            if (fix_com) {
+                CUDA_CHECK(cudaMemsetAsync(com, 0, 6 * sizeof(double), h->stream));
+                loup::langevin_setup_fixcom_noise_kernel<<<gridN, 256, 0, h->stream>>>(
+                    N, lang_noise_pref, temp_k, seed, step, masses, inv_m, rnd_pos, com);
+                loup::langevin_setup_fixcom_apply_kernel<<<gridN, 256, 0, h->stream>>>(
+                    N, lang_gamma, inv_n_moving, com, masses, inv_m, vel, rnd_pos, rnd_vel);
+            } else {
+                loup::langevin_setup_kernel<<<gridN, 256, 0, h->stream>>>(
+                    N, lang_gamma, lang_noise_pref, temp_k, seed, step, masses, inv_m, vel, rnd_vel);
+            }
+            md->langevin_f_ready = true;
+            md->langevin_f_fr = fr_fs;
+            md->langevin_f_fixcom = (int)fix_com;
+        }
     }
     CUDA_CHECK(cudaMemsetAsync(disp, 0, 2 * sizeof(unsigned int), h->stream));
     const double volume = std::fabs(md->cell[0] * (md->cell[4] * md->cell[8] - md->cell[5] * md->cell[7]) -
@@ -9307,50 +9379,35 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
         // first half: as record_move of run_md_loop
         if (kind == LOUP_MTK_NPT) {
             loup::kinetic_tensor_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work + 44);
-            loup::mtk_first_kernel<<<1, 1, 0, h->stream>>>(npt->full, dt_ase, tchain, tloop, npt->pchain, npt->ploop,
-                                                           dof, mtk_q, mtk_r, mtk_w, loup::ASE_KB, npt->pressure,
+            loup::mtk_first_kernel<<<1, 1, 0, h->stream>>>(npt->full, N, dt_ase, tchain, tloop, npt->pchain, npt->ploop,
+                                                           dof, mtk_tdamp, mtk_r, mtk_w, loup::ASE_KB, npt->pressure,
                                                            target, ist, work, virial_d, celldev);
-            loup::mtk_first_atoms_kernel<<<gridN, 256, 0, h->stream>>>(N, dt_ase, work, frc, inv_m, pos, vel, disp);
+            loup::mtk_first_atoms_kernel<<<gridN, 256, 0, h->stream>>>(npt->full, N, dt_ase, work, frc, inv_m, pos, vel, disp);
         } else if (kind == LOUP_BAOAB_NPT) {
-            loup::baoab_cell_first_kernel<<<1, 1, 0, h->stream>>>(npt->full, dt_ase, bao_gamma, bao_ou, bao_gamma_b,
-                                                                  bao_ou_b, bao_mass, bao_ndof, loup::ASE_KB, seed,
-                                                                  step, target, ist, work, celldev);
-            loup::baoab_first_kernel<<<grid32, 32, 0, h->stream>>>(N, dt_ase, work, seed, step, frc, inv_m, sqrt_inv_m,
-                                                                   pos, vel, disp);
-        } else if (kind == LOUP_BERENDSEN_NPT) {
-            loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work);
-            if (npt->full) loup::kinetic_diag_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work + 2);
-            loup::berendsen_scale_kernel<<<1, 1, 0, h->stream>>>(dof, dt_fs / tau_fs, loup::ASE_KB, target, work);
-            loup::berendsen_npt_kernel<<<1, 1, 0, h->stream>>>(npt->full, npt->mask[0], npt->mask[1], npt->mask[2],
-                                                               npt->pressure, dt_fs, npt->tau_p_fs,
-                                                               npt->compressibility, work, virial_d, celldev);
+            loup::langevin_first_half_kernel<<<gridN, 256, 0, h->stream>>>(N, dt_ase, frc, rnd_vel, inv_m, pos, vel, disp);
+            loup::press_langevin_first_kernel<<<1, 1, 0, h->stream>>>(
+                npt->full, pl_dt_ps, pl_fric, pl_mass, pl_gjfb, loup::ASE_KB, seed, step, target, ist, celldev);
             loup::cell_move_positions_kernel<<<gridN, 256, 0, h->stream>>>(N, celldev, pos);
-            loup::csvr_first_half_kernel<<<gridN, 256, 0, h->stream>>>(N, dt_ase, work, frc, inv_m, pos, vel, disp);
-        } else if (kind == LOUP_LANGEVIN && fix_com) {
-            CUDA_CHECK(cudaMemsetAsync(com, 0, 6 * sizeof(double), h->stream));
-            loup::langevin_noise_kernel<<<grid32, 32, 0, h->stream>>>(N, target, seed, step, masses, sqrt_inv_m,
-                                                                      rnd_pos, rnd_vel, com);
-            loup::langevin_first_half_fixcom_kernel<<<gridN, 256, 0, h->stream>>>(
-                N, dt_ase, c1, c2, inv_total_mass, com, frc, inv_m, rnd_pos, rnd_vel, pos, vel, disp);
         } else if (kind == LOUP_LANGEVIN) {
-            loup::langevin_first_half_kernel<<<grid32, 96, 0, h->stream>>>(  // S106: 32 atoms, 96 threads per block
-                N, dt_ase, c1, c2, target, seed, step, frc, inv_m, sqrt_inv_m, pos, vel, rnd_vel, disp);
-        } else if (kind == LOUP_NVE) {
-            loup::nve_first_half_kernel<<<gridN, 256, 0, h->stream>>>(N, dt_ase, frc, inv_m, pos, vel, disp);
-        } else {
+            loup::langevin_first_half_kernel<<<gridN, 256, 0, h->stream>>>(N, dt_ase, frc, rnd_vel, inv_m, pos, vel, disp);
+        } else if (kind == LOUP_NHC) {
             loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work);
-            if (kind == LOUP_BERENDSEN_NVT)
-                loup::berendsen_scale_kernel<<<1, 1, 0, h->stream>>>(dof, dt_fs / tau_fs, loup::ASE_KB, target, work);
-            else if (kind == LOUP_NHC)
-                loup::nhc_half_kernel<<<1, 1, 0, h->stream>>>(dof, tchain, tloop, 0.5 * dt_ase, nhc_q, loup::ASE_KB,
-                                                              0, target, work, ist);
-            else
-                loup::csvr_alpha_kernel<<<1, 1, 0, h->stream>>>(dof, csvr_exp, loup::ASE_KB, seed, step, target, work,
-                                                                ist);
+            loup::nhc_half_kernel<<<1, 1, 0, h->stream>>>(dof, tchain, tloop, dt_ase, nhc_tdamp, loup::ASE_KB,
+                                                          0, target, work, ist);
             loup::csvr_first_half_kernel<<<gridN, 256, 0, h->stream>>>(N, dt_ase, work, frc, inv_m, pos, vel, disp);
+        } else if (kind == LOUP_BAOAB) {
+            if (fix_com) CUDA_CHECK(cudaMemsetAsync(com, 0, 6 * sizeof(double), h->stream));
+            loup::baoab_nvt_first_half_kernel<<<gridN, 256, 0, h->stream>>>(
+                N, dt_ase, bao_nvt_c1, bao_nvt_1mc1sq, loup::ASE_KB, fix_com ? 1 : 0, 1,
+                seed, step, target, ist, frc, masses, inv_m, pos, vel, com, disp);
+            if (fix_com) {
+                loup::baoab_nvt_fixcom_apply_kernel<<<gridN, 256, 0, h->stream>>>(
+                    N, dt_ase, inv_total_mass, com, pos, vel, disp);
+            }
+        } else {  // NVE, CSVR, Berendsen NVT, Berendsen NPT
+            loup::nve_first_half_kernel<<<gridN, 256, 0, h->stream>>>(N, dt_ase, frc, inv_m, pos, vel, disp);
         }
-        if (npt_kind) {
-            // the cell follows this step's deformation (cell_derive_kernel), and the tiled call runs in it
+        if (npt_kind && kind != LOUP_BERENDSEN_NPT) {
             CUDA_CHECK(cudaMemsetAsync(flag, 0, sizeof(int), h->stream));
             loup::cell_derive_kernel<<<1, 1, 0, h->stream>>>(celldev, flag);
             loup::CellDev c;
@@ -9371,30 +9428,72 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
         if (tiled_md_forces(h, md, &tiles, npt_kind) != 0) return -1;
         virial_d = static_cast<double*>(md->virial.p);
         // second half: as record_rest
-        if (kind == LOUP_MTK_NPT) {  // the atom kick, the cell kick with the new stress, both chains
-            loup::mtk_kick_kernel<<<gridN, 256, 0, h->stream>>>(N, dt_ase, work, frc, inv_m, vel);
+        if (kind == LOUP_MTK_NPT) {
+            loup::mtk_kick_kernel<<<gridN, 256, 0, h->stream>>>(npt->full, N, dt_ase, work, frc, inv_m, vel);
             loup::kinetic_tensor_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work + 44);
-            loup::mtk_second_kernel<<<1, 1, 0, h->stream>>>(npt->full, dt_ase, tchain, tloop, npt->pchain, npt->ploop,
-                                                            dof, mtk_q, mtk_r, mtk_w, loup::ASE_KB, npt->pressure,
+            loup::mtk_second_kernel<<<1, 1, 0, h->stream>>>(npt->full, N, dt_ase, tchain, tloop, npt->pchain, npt->ploop,
+                                                            dof, mtk_tdamp, mtk_r, mtk_w, loup::ASE_KB, npt->pressure,
                                                             target, ist, work, virial_d, celldev);
             loup::scale_velocities_kernel<<<gridN, 256, 0, h->stream>>>(N, work, vel);
-        } else if (kind == LOUP_LANGEVIN) {
-            loup::langevin_second_half_kernel<<<gridN, 256, 0, h->stream>>>(N, c1, c2, frc, inv_m, rnd_vel, vel, step,
-                                                                            target, a3, a4, a5, two_fr_kb);
-        } else {
-            if (kind == LOUP_BAOAB_NPT) {  // the cell force from the velocities before the last kick, then barostat B
-                loup::kinetic_tensor_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work);
-                loup::baoab_cell_second_kernel<<<1, 1, 0, h->stream>>>(npt->full, 1, 1, dt_ase, bao_ndof,
-                                                                       -npt->pressure, virial_d, celldev, work, ist,
-                                                                       step);
+        } else if (kind == LOUP_LANGEVIN || kind == LOUP_BAOAB_NPT) {
+            const int adv = (kind == LOUP_LANGEVIN) ? 1 : 0;
+            if (fix_com) {
+                CUDA_CHECK(cudaMemsetAsync(com, 0, 6 * sizeof(double), h->stream));
+                loup::langevin_second_half_fixcom_noise_kernel<<<gridN, 256, 0, h->stream>>>(
+                    N, lang_noise_pref, target, seed, step, masses, inv_m, rnd_pos, com);
+                loup::langevin_second_half_fixcom_apply_kernel<<<gridN, 256, 0, h->stream>>>(
+                    N, dt_ase, lang_gamma, inv_n_moving, adv, com, frc, masses, inv_m, rnd_pos, rnd_vel, vel,
+                    step, target);
+            } else {
+                loup::langevin_second_half_kernel<<<gridN, 256, 0, h->stream>>>(
+                    N, dt_ase, lang_gamma, lang_noise_pref, seed, step, 0, adv, target, frc, masses, inv_m, rnd_vel, vel);
             }
+            if (kind == LOUP_BAOAB_NPT) {
+                loup::press_langevin_second_kernel<<<1, 1, 0, h->stream>>>(
+                    npt->full, N, pl_dt_ps, pl_mass, pl_gjfa, pl_gjfb, loup::ASE_KB, pl_p_bar,
+                    virial_d, celldev, target, ist, step);
+            }
+        } else {
             loup::nve_second_half_kernel<<<gridN, 256, 0, h->stream>>>(N, dt_ase, frc, inv_m, vel);
-        }
-        if (kind == LOUP_NHC) {
-            loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work);
-            loup::nhc_half_kernel<<<1, 1, 0, h->stream>>>(dof, tchain, tloop, 0.5 * dt_ase, nhc_q, loup::ASE_KB, 1,
-                                                          target, work, ist);
-            loup::scale_velocities_kernel<<<gridN, 256, 0, h->stream>>>(N, work, vel);
+            if (kind == LOUP_CSVR) {
+                loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work);
+                loup::csvr_alpha_kernel<<<1, 1, 0, h->stream>>>(dof, csvr_exp, loup::ASE_KB, seed, step, target, work, ist);
+                loup::scale_velocities_kernel<<<gridN, 256, 0, h->stream>>>(N, work, vel);
+            } else if (kind == LOUP_BERENDSEN_NVT) {
+                loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work);
+                loup::berendsen_scale_kernel<<<1, 1, 0, h->stream>>>(dof, dt_fs / tau_fs, loup::ASE_KB, target, work, ist);
+                loup::scale_velocities_kernel<<<gridN, 256, 0, h->stream>>>(N, work, vel);
+            } else if (kind == LOUP_BERENDSEN_NPT) {
+                loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work);
+                if (npt->full) loup::kinetic_diag_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work + 2);
+                loup::berendsen_scale_kernel<<<1, 1, 0, h->stream>>>(dof, dt_fs / tau_fs, loup::ASE_KB, target, work, ist);
+                loup::scale_velocities_kernel<<<gridN, 256, 0, h->stream>>>(N, work, vel);
+                loup::berendsen_npt_kernel<<<1, 1, 0, h->stream>>>(npt->full, npt->mask[0], npt->mask[1], npt->mask[2],
+                                                                   npt->pressure, dt_fs, npt->tau_p_fs,
+                                                                   npt->compressibility, work, virial_d, celldev);
+                loup::cell_move_positions_kernel<<<gridN, 256, 0, h->stream>>>(N, celldev, pos);
+                CUDA_CHECK(cudaMemsetAsync(flag, 0, sizeof(int), h->stream));
+                loup::cell_derive_kernel<<<1, 1, 0, h->stream>>>(celldev, flag);
+                loup::CellDev c;
+                int bad = 0;
+                CUDA_CHECK(cudaMemcpyAsync(&c, celldev, sizeof(c), cudaMemcpyDeviceToHost, h->stream));
+                CUDA_CHECK(cudaMemcpyAsync(&bad, flag, sizeof(int), cudaMemcpyDeviceToHost, h->stream));
+                CUDA_CHECK(cudaStreamSynchronize(h->stream));
+                bool finite = std::isfinite(c.volume);
+                for (int i = 0; i < 9; ++i) finite = finite && std::isfinite(c.h[i]);
+                if ((bad & 8) || !finite) {
+                    loup::set_error("the cell diverged: its volume is %g A^3, outside [V0 / 20, 20 V0] with V0 = %g A^3 "
+                                    "(step %lld of the tiled run)", c.volume, c.v0, md->md_steps + 1);
+                    md->forces_current = md->virial_current = false;
+                    return -1;
+                }
+                std::copy(c.h, c.h + 9, md->cell);
+            } else if (kind == LOUP_NHC) {
+                loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, masses, vel, work);
+                loup::nhc_half_kernel<<<1, 1, 0, h->stream>>>(dof, tchain, tloop, dt_ase, nhc_tdamp, loup::ASE_KB, 1,
+                                                              target, work, ist);
+                loup::scale_velocities_kernel<<<gridN, 256, 0, h->stream>>>(N, work, vel);
+            }
         }
         ++md->md_steps;
         if (thermo_every && md->md_steps % thermo_every == 0 && rows && n_rows < max_rows) {
