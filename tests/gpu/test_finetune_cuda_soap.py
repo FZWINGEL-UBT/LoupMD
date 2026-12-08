@@ -423,9 +423,12 @@ class _Reference:
                 self.ema[i] -= omd * (self.ema[i] - w.detach())
 
 
-def _assert_params_close(tr: CudaMaceTrainer, ref: _Reference, rtol: float) -> None:
-    """Values and EMAs within rtol (atol rtol * max|w|) of the reference; prints the largest update difference as a
-    fraction of the tensor's largest update."""
+def _assert_params_close(tr: CudaMaceTrainer, ref: _Reference, rtol: float, max_update_diff: float) -> None:
+    """Values and EMAs within rtol (atol rtol * max|w|) of the reference, and per tensor the largest update difference
+    max|dw_cuda - dw_ref| / max|dw_ref| (dw = w - w0) below ``max_update_diff``.
+
+    The update check is the strict one: three steps move a tensor by ~1e-5..1e-4, while the value check allows
+    ~1e-5 max|w| (~3e-6), i.e. update errors of a few percent."""
     bad, worst = [], (0.0, "none")
     names = {i: name for i, name, _, _ in tr.list_params()}
     for i, w in ref.w.items():
@@ -439,28 +442,14 @@ def _assert_params_close(tr: CudaMaceTrainer, ref: _Reference, rtol: float) -> N
                 rel = diff.max() / max(np.abs(want - w0).max(), 1e-30)
                 worst = max(worst, (rel, names[i]))
     print(f"\n  largest update difference {worst[0]:.2e} of the tensor's largest update ({worst[1]})")
+    if not worst[0] < max_update_diff:
+        bad.append(f"largest update difference {worst[0]:.3g} ({worst[1]}) not below {max_update_diff:g}")
     assert not bad, bad
 
 
-@pytest.mark.parametrize("oc,clip_anchor", [
-    ({}, False),
-    ({"muon_lr_mult": 0.5, "soap_eps": 1e-6}, False),        # applied once (the engine's), and honoured
-    ({"amsgrad": True, "cautious": "adam", "betas": (0.8, 0.99)}, False),
-    ({}, True),
-    ({"soap_eig": "eigh"}, False),
-], ids=["defaults", "lr_mult-soap_eps", "adam_options", "clip-anchor", "eigh"])
-def test_soap_trainer_matches_muonadam(sto_bundle, oc, clip_anchor):
-    """Three steps at lr_head 1e-4 and lr_trunk 2.5e-5 (head and trunk groups of several lr_scale each) against the
-    reference, one refresh (step 1); with clip_anchor the clip is active (half the norm) and the anchor term is as
-    large as the gradient. Steps 2 and 3 keep prod_w's non-square blocks in the first step's range (_in_first_range).
-
-    The reference gets the total gradient, with the anchor term computed from the library's values with the library's
-    coefficient (2 anchor_weight / n_trainable). Its own w - w0 would carry float32 rounding (~1e-8 at coefficient 1,
-    as large as soap_eps) into prod_w's zero eigenspace, whose basis is arbitrary."""
-    oc = {"soap_eig": "jacobi", "soap_every": 100, **oc}
-    tr = _soap_trainer(sto_bundle, **oc)
-    ref = _Reference(tr, oc)
-    frozen = _frozen_rows(tr, sto_bundle)
+def _parity_steps(tr: CudaMaceTrainer, ref: _Reference, bundle: str, clip_anchor: bool) -> None:
+    """Three steps at lr_head 1e-4 and lr_trunk 2.5e-5 on the library and the reference (see the test)."""
+    frozen = _frozen_rows(tr, bundle)
     plan = tr.soap_plan()
     anchor_weight = 0.5 * tr.n_trainable if clip_anchor else 0.0
     coeff = np.float32(2.0) * np.float32(anchor_weight) / np.float32(tr.n_trainable)
@@ -482,7 +471,34 @@ def test_soap_trainer_matches_muonadam(sto_bundle, oc, clip_anchor):
         _set_grads(tr, grads)
         tr.step(1e-4, 2.5e-5, max_grad_norm=clip, anchor_weight=anchor_weight, ema_decay_cap=0.985)
         ref.step(total, 1e-4, 2.5e-5, t, max_grad_norm=clip)
-    _assert_params_close(tr, ref, rtol=1e-5)
+
+
+# max_update_diff: about 3x the measured largest update difference (deterministic across runs): 6.3e-3 (jacobi),
+# 6.4e-4 (jacobi at soap_eps 1e-6), 2.2e-4 (eigh). soap_eps ignored (1e-8 in the 1e-6 case) or lr_scale left out
+# of the SOAP rate gives far more (see the task 6 fix report).
+@pytest.mark.parametrize("oc,clip_anchor,max_update_diff", [
+    ({}, False, 2e-2),
+    ({"muon_lr_mult": 0.5, "soap_eps": 1e-6}, False, 2e-3),  # applied once (the engine's), and honoured
+    ({"amsgrad": True, "cautious": "adam", "betas": (0.8, 0.99)}, False, 2e-2),
+    ({}, True, 2e-2),
+    ({"soap_eig": "eigh"}, False, 1e-3),
+], ids=["defaults", "lr_mult-soap_eps", "adam_options", "clip-anchor", "eigh"])
+def test_soap_trainer_matches_muonadam(sto_bundle, oc, clip_anchor, max_update_diff):
+    """Three steps at lr_head 1e-4 and lr_trunk 2.5e-5 (head and trunk groups of several lr_scale each) against the
+    reference, one refresh (step 1); with clip_anchor the clip is active (half the norm) and the anchor term is as
+    large as the gradient. Steps 2 and 3 keep prod_w's non-square blocks in the first step's range (_in_first_range).
+
+    The reference gets the total gradient, with the anchor term computed from the library's values with the library's
+    coefficient (2 anchor_weight / n_trainable). Its own w - w0 would carry float32 rounding (~1e-8 at coefficient 1,
+    as large as soap_eps) into prod_w's zero eigenspace, whose basis is arbitrary.
+
+    Jacobi's bound is looser: on near-degenerate eigenvalue pairs (relative gaps ~1e-4 for random gradients) the two
+    Jacobi solvers stop at slightly different rotations (L1.W_up_0 is the worst tensor)."""
+    oc = {"soap_eig": "jacobi", "soap_every": 100, **oc}
+    tr = _soap_trainer(sto_bundle, **oc)
+    ref = _Reference(tr, oc)
+    _parity_steps(tr, ref, sto_bundle, clip_anchor)
+    _assert_params_close(tr, ref, rtol=1e-5, max_update_diff=max_update_diff)
 
 
 def test_soap_step_zeroes_gradients(sto_bundle):
