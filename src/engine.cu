@@ -6678,7 +6678,10 @@ __global__ void tile_restore_active_kernel(int N, SplineGrid grid, int S, int pa
         const float len = sqrtf(fx * fx + fy * fy + fz * fz);
         const float4 vl = make_float4(fx, fy, fz, len);
         const int sp_s = species[s];
-        const int p_slab = pair_sym ? loup::sym_pair(sp_s, sp_i, S) : (sp_s * S + sp_i);
+        // loup::table_pair, as scatter_active_edges_kernel: pair_sym 2 (one table for every pair, S116) maps to slab
+        // 0. The open-coded form here took 2 for 1 and read past the single table (NaN energies in the tiled call
+        // with compact slots, OFF23 / OFF24 water, 4 December 2026)
+        const int p_slab = loup::table_pair(pair_sym, sp_s, sp_i, S);
         act_receivers[k] = i;
         act_vec_len[k] = vl;
         int iv;
