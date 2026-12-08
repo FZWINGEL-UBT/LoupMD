@@ -15,6 +15,8 @@ Fine-tuning keeps separate learning rates for the readout head and the trunk, so
 from __future__ import annotations
 
 import json
+import math
+import os
 from typing import Any, Mapping
 
 from loupmd.errors import InputError   # torch is imported lazily: the cuda backend validates options torch-free
@@ -57,6 +59,82 @@ def optimizer_config(optimizer: str | Mapping[str, Any] | None = None, options: 
     if oc["kind"] == "muon" and oc.get("matrix", "ns") not in ("ns", "rms", "soap", "normuon"):
         raise InputError(f"optimizer matrix {oc['matrix']!r}: ns, rms, soap or normuon")
     return oc
+
+
+_CUDA_CAUTIOUS = {"": 0, "adam": 1, "all": 1}   # the CUDA SOAP step applies the mask to its Adam part only
+_CUDA_MATRIX_RULES = ("ns", "rms", "normuon")
+
+
+def _cuda_pair(oc: Mapping[str, Any], key: str, default: tuple[float, float]) -> tuple[float, float]:
+    try:
+        b1, b2 = (float(b) for b in oc.get(key, default))
+    except (TypeError, ValueError) as exc:
+        raise InputError(f"optimizer {key} must be two numbers, got {oc[key]!r}") from exc
+    if not (0.0 <= b1 < 1.0 and 0.0 <= b2 < 1.0):
+        raise InputError(f"optimizer {key} must lie in [0, 1), got ({b1}, {b2})")
+    return b1, b2
+
+
+def cuda_optimizer_config(oc: Mapping[str, Any]) -> dict:
+    """The optimizer block ``oc`` as the CUDA library's ``MaceFtOptConfig`` (torch-free).
+
+    Returns a dict with the struct's field names; ``kind`` is ``"adamw"``, ``"adam"`` or ``"soap"`` (``muon`` with
+    ``matrix="soap"``). Raises :class:`InputError` for what the CUDA kernels do not do: the ``ns``, ``rms`` and
+    ``normuon`` matrix rules, ``amsgrad`` with adam/adamw, a weight decay with adam (torch's Adam adds it to the
+    gradient, the kernel decouples it), ``adam_rms`` under soap, and unknown ``soap_eig`` / ``soap_dtype`` values.
+    Under soap, as on PyTorch, ``momentum``, ``nesterov``, ``scale``, ``ns_steps``, ``ns_polish``, ``magma``,
+    ``normuon_beta``, ``muon_wd`` and ``weight_decay`` have no effect.
+    """
+    oc = optimizer_config(oc)
+    kind = oc["kind"]
+    if kind == "muon":
+        if oc.get("matrix", "ns") != "soap":
+            raise InputError(
+                f"optimizer matrix {oc.get('matrix', 'ns')!r} needs backend='pytorch'; the CUDA backend has "
+                f"adamw, adam and the soap matrix rule ({', '.join(_CUDA_MATRIX_RULES)} are PyTorch-only)")
+        kind = "soap"
+    b1, b2 = _cuda_pair(oc, "betas", (0.9, 0.999))
+    eps = float(oc.get("eps", 1e-8))
+    if not (eps > 0.0 and math.isfinite(eps)):
+        raise InputError(f"optimizer eps must be positive, got {eps}")
+    amsgrad = bool(oc.get("amsgrad", False))
+    wd = 0.0
+    if kind == "soap":
+        if oc.get("adam_rms", False):
+            raise InputError("optimizer soap: adam_rms=True needs backend='pytorch'")
+    else:
+        if amsgrad:
+            raise InputError(f"optimizer {kind}: amsgrad=True needs backend='pytorch'")
+        wd = float(oc.get("weight_decay", 1e-6 if kind == "adamw" else 0.0))
+        if not (wd >= 0.0 and math.isfinite(wd)):
+            raise InputError(f"optimizer weight_decay must be >= 0, got {wd}")
+        if kind == "adam" and wd > 0.0:
+            raise InputError("optimizer adam with weight_decay > 0 needs backend='pytorch' (torch's Adam couples it to "
+                             "the gradient, the CUDA kernel decouples it); use adamw")
+    cautious = oc.get("cautious", "")
+    if cautious not in _CUDA_CAUTIOUS:
+        raise InputError(f"optimizer cautious must be one of {sorted(_CUDA_CAUTIOUS)!r}, got {cautious!r}")
+    soap_b1, soap_b2 = _cuda_pair(oc, "soap_betas", (0.95, 0.95))
+    eig, dtype = oc.get("soap_eig", "eigh"), oc.get("soap_dtype", "float64")
+    if eig not in ("eigh", "jacobi"):
+        raise InputError(f"optimizer soap_eig must be eigh or jacobi, got {eig!r}")
+    if dtype not in ("float64", "float32"):
+        raise InputError(f"optimizer soap_dtype must be float64 or float32, got {dtype!r}")
+    every, max_dim = int(oc.get("soap_every", 10)), int(oc.get("soap_max_dim", 0))
+    if every < 1:
+        raise InputError(f"optimizer soap_every must be >= 1, got {every}")
+    if max_dim < 0:
+        raise InputError(f"optimizer soap_max_dim must be >= 0, got {max_dim}")
+    mult = float(oc.get("muon_lr_mult", 1.0))
+    if not (mult > 0.0 and math.isfinite(mult)):
+        raise InputError(f"optimizer muon_lr_mult must be positive, got {mult}")
+    return {
+        "kind": kind, "beta1": b1, "beta2": b2, "eps": eps, "weight_decay": wd, "amsgrad": int(amsgrad),
+        "cautious": _CUDA_CAUTIOUS[cautious], "soap_beta1": soap_b1, "soap_beta2": soap_b2, "soap_eps": 1e-8,
+        "muon_lr_mult": mult, "jacobi_tol": float(os.environ.get("LOUP_SOAP_TOL", "1e-7")),
+        "soap_every": every, "soap_f64": int(dtype == "float64"), "soap_jacobi": int(eig == "jacobi"),
+        "soap_max_dim": max_dim, "jacobi_sweeps": 30,
+    }
 
 
 def finetune_matrix_views(model: nn.Module, name: str, t: torch.Tensor):

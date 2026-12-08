@@ -15,6 +15,7 @@ from loupgym.finetune.cuda_backend import build_frame_graph, collate_graphs
 from loupgym.finetune.optim import (
     GroupedMuonAdam,
     build_optimizer,
+    cuda_optimizer_config,
     finetune_matrix_views,
     optimizer_config,
 )
@@ -184,3 +185,26 @@ def test_build_frame_graph_reads_voigt_and_full_stress_and_skips_unreadable():
     assert not batch["has_stress"]
     np.testing.assert_allclose(batch["S_ref"][:9], full.ravel())
     assert not batch["S_ref"][9:].any()
+
+
+@pytest.mark.parametrize("oc,kind", [({"kind": "adamw"}, "adamw"), ({"kind": "adam"}, "adam"),
+    ({"kind": "muon", "matrix": "soap"}, "soap"),
+    ({"kind": "muon", "matrix": "soap", "soap_eig": "jacobi", "soap_dtype": "float32"}, "soap")])
+def test_cuda_validator_accepts(oc, kind):
+    c = cuda_optimizer_config(oc)
+    assert c["kind"] == kind
+    if kind == "soap" and "soap_eig" not in oc:
+        assert (c["soap_f64"], c["soap_jacobi"], c["soap_every"], c["soap_max_dim"]) == (1, 0, 10, 0)
+
+
+@pytest.mark.parametrize("oc", [{"kind": "muon"}, {"kind": "muon", "matrix": "rms"},
+    {"kind": "muon", "matrix": "normuon"}, {"kind": "adamw", "amsgrad": True},
+    {"kind": "adam", "weight_decay": 1e-4}, {"kind": "muon", "matrix": "soap", "adam_rms": True}])
+def test_cuda_validator_rejects(oc):
+    with pytest.raises(InputError):
+        cuda_optimizer_config(oc)
+
+
+def test_cuda_validator_soap_ignores_muon_keys_and_maps_cautious():
+    c = cuda_optimizer_config({"kind": "muon", "matrix": "soap", "muon_wd": 0.1, "momentum": 0.9, "cautious": "all"})
+    assert c["cautious"] == 1 and c["kind"] == "soap"

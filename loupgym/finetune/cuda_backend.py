@@ -28,6 +28,23 @@ def _find_ft_library() -> Path:
     )
 
 
+class MaceFtOptConfig(ctypes.Structure):
+    """Mirror of ``MaceFtOptConfig`` (src/train/mace_ft/mace_ft_opt_config.h); keep the field order."""
+
+    _fields_ = [
+        ("kind", ctypes.c_int),
+        ("beta1", ctypes.c_float), ("beta2", ctypes.c_float), ("eps", ctypes.c_float),
+        ("weight_decay", ctypes.c_float),
+        ("amsgrad", ctypes.c_int), ("cautious", ctypes.c_int),
+        ("soap_beta1", ctypes.c_double), ("soap_beta2", ctypes.c_double), ("soap_eps", ctypes.c_double),
+        ("muon_lr_mult", ctypes.c_double), ("jacobi_tol", ctypes.c_double),
+        ("soap_every", ctypes.c_int), ("soap_f64", ctypes.c_int), ("soap_jacobi", ctypes.c_int),
+        ("soap_max_dim", ctypes.c_int), ("jacobi_sweeps", ctypes.c_int),
+    ]
+
+
+_OPT_KINDS = {"adamw": 0, "adam": 1, "soap": 2}
+
 # Which weights to evaluate or save: the live ones, the EMA, or the SWA average.
 W_LIVE, W_EMA, W_SWA = 0, 1, 2
 
@@ -99,6 +116,8 @@ def _load_lib():
     lib.mace_ft_param_get_elem.restype = c_i
     lib.mace_ft_param_set_elem.argtypes = [c_p, c_i, c_i64, c_f]
     lib.mace_ft_param_set_elem.restype = c_i
+    lib.mace_ft_set_optimizer.argtypes = [c_p, ctypes.POINTER(MaceFtOptConfig)]
+    lib.mace_ft_set_optimizer.restype = c_i
     lib.mace_ft_last_error.argtypes = [c_p]
     lib.mace_ft_last_error.restype = c_cp
 
@@ -312,6 +331,12 @@ class CudaMaceTrainer:
         if rc != 0:
             raise RuntimeError(f"mace_ft_backward_batch_s failed: {self._err()}")
         return float(loss.value)
+
+    def set_optimizer(self, cfg: dict) -> None:
+        """Sets the optimizer from ``loupgym.finetune.optim.cuda_optimizer_config``; call before the first step."""
+        c = MaceFtOptConfig(**{**cfg, "kind": _OPT_KINDS[cfg["kind"]]})
+        if self._lib.mace_ft_set_optimizer(self._h, ctypes.byref(c)) != 0:
+            raise RuntimeError(f"mace_ft_set_optimizer failed: {self._err()}")
 
     def step(self, lr_head: float, lr_trunk: float, max_grad_norm: float = 10.0,
              anchor_weight: float = 1e-2, ema_decay_cap: float = 0.985) -> None:

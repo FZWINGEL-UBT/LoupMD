@@ -20,6 +20,7 @@
 #include "mace_ft_bundle.cuh"
 #include "mace_ft_gconv.cuh"
 #include "mace_ft_kernels.cuh"
+#include "mace_ft_optim.cuh"
 #include "mace_ft_prod_jit.cuh"
 #include "mace_ft_types.hpp"
 #include "polar.hpp"
@@ -92,6 +93,7 @@ struct TrainerFT {
 
     int opt_step = 0;
     int swa_n = 0;  // number of snapshots in the SWA average
+    OptimFT optim;  // optimizer configuration (mace_ft_set_optimizer)
     std::string last_err;
 
     TrainerFT() = default;
@@ -1305,7 +1307,7 @@ struct TrainerFT {
         const float gnorm = (float)std::sqrt(std::max(0.0, gnorm_sq));
         const float g_scale = (max_grad_norm > 0.0f && gnorm > max_grad_norm) ? (max_grad_norm / (gnorm + 1e-8f)) : 1.0f;
 
-        const float beta1 = 0.9f, beta2 = 0.999f, eps = 1e-8f, wd = 1e-6f;
+        const float beta1 = optim.cfg.beta1, beta2 = optim.cfg.beta2, eps = optim.cfg.eps, wd = optim.cfg.weight_decay;
         const float bc1 = 1.0f / (1.0f - std::pow(beta1, (float)opt_step));
         const float bc2 = 1.0f / (1.0f - std::pow(beta2, (float)opt_step));
         const float ema_d = std::min(ema_decay_cap, (1.0f + (float)opt_step) / (10.0f + (float)opt_step));
@@ -1495,6 +1497,32 @@ int mace_ft_step(void* handle, float lr_head, float lr_trunk, float max_grad_nor
     if (!tr) return -1;
     try { tr->optimizer_step(lr_head, lr_trunk, max_grad_norm, anchor_weight, ema_decay_cap); return 0; }
     catch (const std::exception& e) { tr->last_err = e.what(); return -1; }
+}
+
+// Optimizer options; before the first step. adamw and adam (decoupled decay 0 by construction: the caller refuses
+// wd > 0 for adam) share the kernel; soap comes with the block engine.
+int mace_ft_set_optimizer(void* handle, const MaceFtOptConfig* cfg) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr) return -1;
+    try {
+        if (!cfg) throw std::runtime_error("mace_ft: null optimizer config");
+        if (tr->opt_step > 0) throw std::runtime_error("mace_ft: the optimizer must be set before the first step");
+        if (cfg->kind < 0 || cfg->kind > 2) throw std::runtime_error("mace_ft: optimizer kind must be 0 (adamw), 1 (adam) or 2 (soap)");
+        if (!(cfg->beta1 >= 0.0f && cfg->beta1 < 1.0f) || !(cfg->beta2 >= 0.0f && cfg->beta2 < 1.0f))
+            throw std::runtime_error("mace_ft: optimizer betas must lie in [0, 1)");
+        if (!(cfg->eps > 0.0f)) throw std::runtime_error("mace_ft: optimizer eps must be positive");
+        if (!(cfg->weight_decay >= 0.0f)) throw std::runtime_error("mace_ft: optimizer weight_decay must be >= 0");
+        if (cfg->kind == loup_ft::OPT_SOAP) throw std::runtime_error("mace_ft: soap: not built yet");
+        if (cfg->amsgrad || cfg->cautious)
+            throw std::runtime_error("mace_ft: amsgrad and cautious are options of soap's Adam part only");
+        if (cfg->kind == loup_ft::OPT_ADAM && cfg->weight_decay > 0.0f)
+            throw std::runtime_error("mace_ft: adam has no weight decay here (the kernel decouples it); use adamw");
+        tr->optim.cfg = *cfg;
+        return 0;
+    } catch (const std::exception& e) {
+        tr->last_err = e.what();
+        return -1;
+    }
 }
 
 int mace_ft_swa_update(void* handle) {
