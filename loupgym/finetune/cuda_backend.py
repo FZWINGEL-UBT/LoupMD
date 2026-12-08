@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import ctypes
+import importlib.util
 import json
 import math
+import os
 import time
 from pathlib import Path
 from typing import Sequence
@@ -49,6 +51,37 @@ _OPT_KINDS = {"adamw": 0, "adam": 1, "soap": 2}
 W_LIVE, W_EMA, W_SWA = 0, 1, 2
 
 _LIB_CACHE = None
+
+
+_CUSOLVER_NAMES = ("libcusolver.so.12", "libcusolver.so.13")
+
+
+def ensure_cusolver() -> str | None:
+    """Make cuSOLVER loadable by its name for the SOAP eigh refresh (the library opens it with dlopen, as
+    ``loupmd._core.ensure_cufft`` does for cuFFT): from the loader path, else preloaded with RTLD_GLOBAL from the
+    nvidia pip wheels (``nvidia/cu13/lib`` of cuda-toolkit 13, or ``nvidia/cusolver/lib``).
+
+    Returns where cuSOLVER will come from: ``LOUP_CUSOLVER_LIB`` when set (the library opens that file and nothing
+    else, so nothing is preloaded), the name or file that loaded, or None (the library then refuses eigh with the
+    install line)."""
+    override = os.environ.get("LOUP_CUSOLVER_LIB")
+    if override:
+        return override
+    candidates = list(_CUSOLVER_NAMES)
+    spec = importlib.util.find_spec("nvidia")
+    for base in (spec.submodule_search_locations or []) if spec is not None else []:
+        for sub in ("cu13/lib", "cusolver/lib"):
+            for name in _CUSOLVER_NAMES:
+                f = Path(base) / sub / name
+                if f.exists():
+                    candidates.append(str(f))
+    for c in candidates:
+        try:
+            ctypes.CDLL(c, mode=ctypes.RTLD_GLOBAL)
+            return c
+        except OSError:
+            pass
+    return None
 
 
 def _load_lib():
@@ -258,6 +291,8 @@ def soap_block_run(w0: np.ndarray, grads: np.ndarray, cfg: dict,
     w = np.empty_like(w0)
     QL = np.empty((b, m, m), dtype=np.float64)
     QR = np.empty((b, n, n), dtype=np.float64)
+    if not cfg.get("soap_jacobi"):
+        ensure_cusolver()
     c = MaceFtOptConfig(**{**cfg, "kind": _OPT_KINDS[cfg["kind"]]})
     err = ctypes.create_string_buffer(1024)
     rc = _load_lib().mace_ft_soap_block_run(b, m, n, grads.shape[0], _ptr_f(w0), _ptr_f(grads), ctypes.byref(c),
@@ -363,6 +398,8 @@ class CudaMaceTrainer:
 
     def set_optimizer(self, cfg: dict) -> None:
         """Sets the optimizer from ``loupgym.finetune.optim.cuda_optimizer_config``; call before the first step."""
+        if cfg["kind"] == "soap" and not cfg.get("soap_jacobi"):
+            ensure_cusolver()
         c = MaceFtOptConfig(**{**cfg, "kind": _OPT_KINDS[cfg["kind"]]})
         if self._lib.mace_ft_set_optimizer(self._h, ctypes.byref(c)) != 0:
             raise RuntimeError(f"mace_ft_set_optimizer failed: {self._err()}")

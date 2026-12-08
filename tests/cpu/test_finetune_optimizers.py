@@ -208,3 +208,42 @@ def test_cuda_validator_rejects(oc):
 def test_cuda_validator_soap_ignores_muon_keys_and_maps_cautious():
     c = cuda_optimizer_config({"kind": "muon", "matrix": "soap", "muon_wd": 0.1, "momentum": 0.9, "cautious": "all"})
     assert c["cautious"] == 1 and c["kind"] == "soap"
+
+
+def test_ensure_cusolver_takes_the_loader_path_then_the_nvidia_wheel(tmp_path, monkeypatch):
+    """The layout of cuda-toolkit[cusolver] 13.2: ``site-packages/nvidia/cu13/lib/libcusolver.so.12``. The library opens
+    cuSOLVER by name, so a wheel's file is preloaded with RTLD_GLOBAL; LOUP_CUSOLVER_LIB comes before both."""
+    import ctypes
+    import importlib.util
+    import types
+
+    from loupgym.finetune import cuda_backend
+
+    lib = tmp_path / "nvidia" / "cu13" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "libcusolver.so.12").write_bytes(b"")
+    wheel = str(lib / "libcusolver.so.12")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: types.SimpleNamespace(
+        submodule_search_locations=[str(tmp_path / "nvidia")]) if name == "nvidia" else None)
+    tried, on_loader_path = [], set()
+
+    def fake_cdll(path, mode=0):  # nothing is opened: names load only when "on the loader path"
+        tried.append((path, mode))
+        if "/" not in path and path not in on_loader_path:
+            raise OSError(f"{path}: cannot open shared object file")
+
+    monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
+    monkeypatch.delenv("LOUP_CUSOLVER_LIB", raising=False)
+    g = ctypes.RTLD_GLOBAL
+    assert cuda_backend.ensure_cusolver() == wheel
+    assert tried == [("libcusolver.so.12", g), ("libcusolver.so.13", g), (wheel, g)]
+    tried.clear()
+    on_loader_path.add("libcusolver.so.12")
+    assert cuda_backend.ensure_cusolver() == "libcusolver.so.12" and tried == [("libcusolver.so.12", g)]
+    tried.clear()
+    monkeypatch.setenv("LOUP_CUSOLVER_LIB", "/own/libcusolver.so")
+    assert cuda_backend.ensure_cusolver() == "/own/libcusolver.so" and not tried
+    monkeypatch.delenv("LOUP_CUSOLVER_LIB")
+    on_loader_path.clear()
+    (lib / "libcusolver.so.12").unlink()
+    assert cuda_backend.ensure_cusolver() is None

@@ -190,6 +190,26 @@ def test_soap_block_float32_within_torch_float32_error():
     assert err <= bound, f"CUDA float32 off by {err / scale:.2e} of max|dw|, bound {bound / scale:.2e}"
 
 
+def test_soap_block_nonsquare_steps_with_the_cuda_basis(monkeypatch):
+    """A non-square block (96 x 160, eigh, float64) over two refreshes, with the CUDA bases put into the reference.
+
+    The 160 side has a 64-fold zero eigenvalue at the first refresh, so eigh's basis there is not unique and the two
+    eigensolvers need not agree on it. The reference therefore steps with the CUDA basis of each refresh in place of
+    torch.linalg.eigh's, and the weight updates after every step must agree as in the square parity test (1e-6)."""
+    torch = pytest.importorskip("torch")
+    every, steps, lr = 2, 4, 1e-3
+    w0, grads = _fixture(1, 96, 160, steps, seed=3)
+    cfg = cuda_optimizer_config({"kind": "muon", "matrix": "soap", "soap_every": every})
+    runs = [soap_block_run(w0, grads[:k], cfg, lr=lr) for k in range(1, steps + 1)]  # bases after step k
+    for k in range(1, steps + 1):
+        bases = [Q for j, (_, QL, QR) in enumerate(runs[:k], 1) if (j - 1) % every == 0 for Q in (QL, QR)]
+        monkeypatch.setattr(torch.linalg, "eigh", lambda A, q=bases: (None, torch.tensor(q.pop(0), device=A.device)))
+        w_ref = _muonadam_soap_ref(w0, grads[:k], "eigh", "float64", soap_every=every, lr=lr)
+        assert not bases  # the reference refreshed exactly where the CUDA run did
+        np.testing.assert_allclose(runs[k - 1][0] - w0, w_ref - w0, rtol=1e-6,
+                                   atol=1e-6 * np.abs(w_ref - w0).max())
+
+
 def test_soap_block_basis_nonsquare_and_512():
     for (b, m, n) in [(2, 16, 40), (1, 512, 512)]:
         w0, grads = _fixture(b, m, n, steps=1, seed=1)
