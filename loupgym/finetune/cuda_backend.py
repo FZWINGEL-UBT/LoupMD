@@ -71,6 +71,11 @@ def _load_lib():
         c_p, c_i, c_i, c_i, c_ip, c_ip, c_ip, c_fp, c_ip, c_ip, c_fp, c_dp, c_dp, c_dp, c_fp, c_f, c_f, c_f, c_dp
     ]
     lib.mace_ft_backward_batch.restype = c_i
+    lib.mace_ft_backward_batch_s.argtypes = [
+        c_p, c_i, c_i, c_i, c_ip, c_ip, c_ip, c_fp, c_ip, c_ip, c_fp, c_dp, c_dp, c_dp, c_fp, c_dp,
+        c_f, c_f, c_f, c_f, c_dp
+    ]
+    lib.mace_ft_backward_batch_s.restype = c_i
     lib.mace_ft_step.argtypes = [c_p, c_f, c_f, c_f, c_f, c_f]
     lib.mace_ft_step.restype = c_i
     lib.mace_ft_save.argtypes = [c_p, c_cp, c_i]
@@ -276,18 +281,23 @@ class CudaMaceTrainer:
         if self._lib.mace_ft_zero_grad(self._h) != 0:
             raise RuntimeError(self._err())
 
-    def backward_batch(self, batch: dict, w_e: float, w_f: float, inv_accum: float = 1.0) -> float:
+    def backward_batch(self, batch: dict, w_e: float, w_f: float, inv_accum: float = 1.0, w_s: float = 0.0) -> float:
+        """Accumulates the gradients of the weighted loss of ``batch`` and returns the loss.
+
+        The stress term (weight ``w_s``) is used only when ``w_s > 0`` and every frame of the batch has a stress.
+        """
         loss = ctypes.c_double()
-        rc = self._lib.mace_ft_backward_batch(
+        with_stress = w_s > 0.0 and bool(batch["has_stress"])
+        rc = self._lib.mace_ft_backward_batch_s(
             self._h, batch["G"], batch["N"], batch["E"],
             _ptr_i(batch["species"]), _ptr_i(batch["atom_graph"]), _ptr_i(batch["graph_natoms"]),
             _ptr_f(batch["graph_w"]), _ptr_i(batch["senders"]), _ptr_i(batch["receivers"]),
             _ptr_f(batch["vec_len"]), _ptr_d(batch["pos64"]), _ptr_d(batch["cells"]),
-            _ptr_d(batch["E_ref"]), _ptr_f(batch["F_ref"]),
-            float(w_e), float(w_f), float(inv_accum), ctypes.byref(loss),
+            _ptr_d(batch["E_ref"]), _ptr_f(batch["F_ref"]), _ptr_d(batch["S_ref"]) if with_stress else None,
+            float(w_e), float(w_f), float(w_s) if with_stress else 0.0, float(inv_accum), ctypes.byref(loss),
         )
         if rc != 0:
-            raise RuntimeError(f"mace_ft_backward_batch failed: {self._err()}")
+            raise RuntimeError(f"mace_ft_backward_batch_s failed: {self._err()}")
         return float(loss.value)
 
     def step(self, lr_head: float, lr_trunk: float, max_grad_norm: float = 10.0,

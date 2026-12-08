@@ -51,6 +51,7 @@ struct BatchGraphGPU {
     float* d_F_ref = nullptr;      // [3*N]
     double* d_pos64 = nullptr;     // [3*N] (PolarLR)
     double* d_inv_vol = nullptr;   // [G] 1/|det(cell_g)|, uploaded when cells are given
+    double* d_S_ref = nullptr;     // [9G] reference stress, uploaded when the batch has one
     std::vector<int> h_graph_natoms;
     std::vector<double> h_cells;   // [9*G] (PolarLR)
 };
@@ -74,6 +75,7 @@ struct TrainerFT {
     float* d_bar_edge_dvec = nullptr; // [3*E]
     double* d_E_pred = nullptr;    // [G]
     double* d_S_pred = nullptr;    // [9G] row-major 3x3 per graph, filled by compute_stress()
+    double* d_bar_S = nullptr;     // [9G] dL/dsigma per graph (stress loss)
     float* d_F_pred = nullptr;     // [3*N]
     float* d_bar_E = nullptr;      // [G]
     float* d_bar_F = nullptr;      // [3*N]
@@ -101,7 +103,7 @@ struct TrainerFT {
         dh_lr.clear();
         d_F_lr = nullptr;
         d_h0 = d_bar_h0 = d_edge_dvec = d_bar_edge_dvec = d_F_pred = d_bar_E = d_bar_F = nullptr;
-        d_E_pred = d_S_pred = d_loss_acc = d_gnorm_acc = nullptr;
+        d_E_pred = d_S_pred = d_bar_S = d_loss_acc = d_gnorm_acc = nullptr;
         N_cap = E_cap = G_cap = 0;
     }
 
@@ -142,6 +144,7 @@ struct TrainerFT {
         d_bar_edge_dvec = ws_alloc<float>(3 * Ec);
         d_E_pred = ws_alloc<double>(Gc);
         d_S_pred = ws_alloc<double>(9 * Gc);
+        d_bar_S = ws_alloc<double>(9 * Gc);
         d_F_pred = ws_alloc<float>(3 * Nc);
         d_bar_E = ws_alloc<float>(Gc);
         d_bar_F = ws_alloc<float>(3 * Nc);
@@ -706,8 +709,11 @@ struct TrainerFT {
     }
 
     // ----------------------------------------------------------------------- PASS 3 (Exact Double-Backprop: Phase 3a UP + Phase 3b DOWN)
-    void double_backward(bool has_force_loss) {
+    // has_force_loss: bar_F is set (the force term); has_stress_loss: bar_S is set (the stress term). Either one drives
+    // the second-order path through bar_edge_dvec.
+    void double_backward(bool has_force_loss, bool has_stress_loss) {
         const int N = bg.N, E = bg.E;
+        const bool dvec = has_force_loss || has_stress_loss;
 
         // Zero all bar_* and tan_* accumulators
         FT_CUDA_CHECK(cudaMemsetAsync(d_bar_h0, 0, (size_t)N * model.C0 * sizeof(float), stream));
@@ -773,9 +779,17 @@ struct TrainerFT {
         }
 
         // ---- PHASE 3a (UP: t = 0 .. n_layers-1): Reverse of Pass 2 (force loss) ----
-        if (has_force_loss && E > 0) {
-            gather_bar_edge_dvec_kernel<<<(E + 255) / 256, 256, 0, stream>>>(
-                E, bg.d_senders, bg.d_receivers, d_bar_F, d_bar_edge_dvec);
+        if (dvec && E > 0) {
+            if (has_force_loss) {
+                gather_bar_edge_dvec_kernel<<<(E + 255) / 256, 256, 0, stream>>>(
+                    E, bg.d_senders, bg.d_receivers, d_bar_F, d_bar_edge_dvec);
+            } else {
+                FT_CUDA_CHECK(cudaMemsetAsync(d_bar_edge_dvec, 0, (size_t)3 * E * sizeof(float), stream));
+            }
+            if (has_stress_loss) {
+                stress_adjoint_kernel<<<(E + 255) / 256, 256, 0, stream>>>(
+                    E, bg.d_senders, bg.d_atom_graph, bg.d_vec_len, bg.d_inv_vol, d_bar_S, d_bar_edge_dvec);
+            }
 
             for (int t = 0; t < model.n_layers; ++t) {
                 const LayerFT& L = model.layers[t];
@@ -949,14 +963,14 @@ struct TrainerFT {
             if (L.readout == 0) {
                 ft_ro_linear_bwd2_kernel<<<(L.C_out + 255) / 256, 256, 0, stream>>>(
                     N, L.C_out, bg.d_atom_graph, d_bar_E, A.hout[0], pval(L.p_ro_w),
-                    has_force_loss ? A.tan_hout[0] : nullptr, A.bar_hout[0],
+                    dvec ? A.tan_hout[0] : nullptr, A.bar_hout[0],
                     ptrain(L.p_ro_w) ? pgrad(L.p_ro_w) : nullptr);
             } else if (L.readout == 1) {
                 const int H = L.ro_H;
                 // Reuse A.hid as bar_pre1
                 ft_ro_mlp_final_bwd2_kernel<<<(H + 255) / 256, 256, 0, stream>>>(
                     N, H, L.ro_act_c, bg.d_atom_graph, d_bar_E, A.pre1, A.act1, pval(L.p_ro_W2),
-                    has_force_loss ? A.tan_dhid1 : nullptr, A.hid,
+                    dvec ? A.tan_dhid1 : nullptr, A.hid,
                     ptrain(L.p_ro_b1) ? pgrad(L.p_ro_b1) : nullptr,
                     ptrain(L.p_ro_W2) ? pgrad(L.p_ro_W2) : nullptr);
                 gemm_nt(N, L.C_out, H, A.hid, pval(L.p_ro_W1), A.bar_hout[0], 1.0f);
@@ -975,7 +989,7 @@ struct TrainerFT {
                 //   d) bar_act1 = bar_pre2 @ Wm^T; grad_Wm += act1^T @ bar_pre2
                 //   e) mid_bwd2(pre1, dh_mid=A.hid, bar_act1=A.act2, tan_dhid1) -> bar_pre1 (stored in A.pre1), grad_b1
                 //   f) bar_hout[0] += bar_pre1 @ W1^T; grad_W1 += hout[0]^T @ bar_pre1
-                if (has_force_loss) {
+                if (dvec) {
                     ft_ro_act_mul_kernel<<<((int64_t)N * H + 255) / 256, 256, 0, stream>>>(
                         (int64_t)N * H, L.ro_act_c, A.pre1, A.tan_dhid1, A.dhid1);  // A.dhid1 = tan_dh_mid
                     gemm_nn(N, H, H, A.dhid1, pval(L.p_ro_Wm), A.tan_dhid2, 0.0f);
@@ -985,7 +999,7 @@ struct TrainerFT {
                 // Reuse A.dhid2 as bar_pre2
                 ft_ro_mlp_final_bwd2_kernel<<<(H + 255) / 256, 256, 0, stream>>>(
                     N, H, L.ro_act_c, bg.d_atom_graph, d_bar_E, A.pre2, A.act2, pval(L.p_ro_W2),
-                    has_force_loss ? A.tan_dhid2 : nullptr, A.dhid2,
+                    dvec ? A.tan_dhid2 : nullptr, A.dhid2,
                     ptrain(L.p_ro_bm) ? pgrad(L.p_ro_bm) : nullptr,
                     ptrain(L.p_ro_W2) ? pgrad(L.p_ro_W2) : nullptr);
                 // bar_act1 -> A.act2
@@ -995,7 +1009,7 @@ struct TrainerFT {
                 // mid_bwd2 -> bar_pre1 in A.dhid1, grad_b1
                 ft_ro_mlp_mid_bwd2_kernel<<<(H + 255) / 256, 256, 0, stream>>>(
                     N, H, L.ro_act_c, A.pre1, A.hid, A.act2,
-                    has_force_loss ? A.tan_dhid1 : nullptr, A.dhid1, A.tan_dhid2,
+                    dvec ? A.tan_dhid1 : nullptr, A.dhid1, A.tan_dhid2,
                     ptrain(L.p_ro_b1) ? pgrad(L.p_ro_b1) : nullptr);
                 gemm_nt(N, L.C_out, H, A.dhid1, pval(L.p_ro_W1), A.bar_hout[0], 1.0f);
                 if (ptrain(L.p_ro_W1))
@@ -1184,7 +1198,7 @@ struct TrainerFT {
     void upload_batch(int G, int N, int E, const int* species, const int* atom_graph, const int* graph_natoms,
                       const float* graph_w, const int* senders, const int* receivers, const float* vec_len_4,
                       const double* E_ref, const float* F_ref,
-                      const double* pos64 = nullptr, const double* cells = nullptr) {
+                      const double* pos64 = nullptr, const double* cells = nullptr, const double* S_ref = nullptr) {
         free_bg();
         bg.G = G; bg.N = N; bg.E = E;
         auto up = [&](const void* src, size_t bytes) -> void* {
@@ -1203,6 +1217,7 @@ struct TrainerFT {
         bg.d_vec_len = (float4*)up(vec_len_4, (size_t)E * sizeof(float4));
         bg.d_E_ref = (double*)up(E_ref, (size_t)G * sizeof(double));
         bg.d_F_ref = (float*)up(F_ref, (size_t)3 * N * sizeof(float));
+        if (S_ref) bg.d_S_ref = (double*)up(S_ref, (size_t)9 * G * sizeof(double));
         bg.h_graph_natoms.assign(graph_natoms, graph_natoms + G);
         if (pos64) bg.d_pos64 = (double*)up(pos64, (size_t)3 * N * sizeof(double));
         if (cells) {
@@ -1226,7 +1241,8 @@ struct TrainerFT {
         }
     }
 
-    double compute_loss_and_backward(float w_e, float w_f, float inv_accum) {
+    double compute_loss_and_backward(float w_e, float w_f, float w_s, float inv_accum) {
+        const bool has_stress_loss = w_s > 0.0f && bg.d_S_ref != nullptr;
         forward_and_force_backward();
         FT_CUDA_CHECK(cudaMemsetAsync(d_loss_acc, 0, sizeof(double), stream));
         FT_CUDA_CHECK(cudaMemsetAsync(d_bar_E, 0, (size_t)bg.G * sizeof(float), stream));
@@ -1240,7 +1256,12 @@ struct TrainerFT {
             force_loss_kernel<<<(3 * bg.N + 255) / 256, 256, 0, stream>>>(
                 bg.N, w_f, inv_accum, d_F_pred, bg.d_F_ref, bg.d_atom_graph, bg.d_graph_w, d_bar_F, d_loss_acc);
         }
-        double_backward(w_f > 0.0f);
+        if (has_stress_loss) {
+            compute_stress();
+            stress_loss_kernel<<<(bg.G + 63) / 64, 64, 0, stream>>>(
+                bg.G, w_s, inv_accum, d_S_pred, bg.d_S_ref, bg.d_graph_w, d_bar_S, d_loss_acc);
+        }
+        double_backward(w_f > 0.0f, has_stress_loss);
         double loss_h = 0.0;
         FT_CUDA_CHECK(cudaMemcpyAsync(&loss_h, d_loss_acc, sizeof(double), cudaMemcpyDeviceToHost, stream));
         FT_CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -1411,24 +1432,39 @@ int mace_ft_zero_grad(void* handle) {
     try { tr->zero_grads(); return 0; } catch (...) { return -1; }
 }
 
-int mace_ft_backward_batch(void* handle, int G, int N, int E,
-                           const int* species, const int* atom_graph, const int* graph_natoms,
-                           const float* graph_w, const int* senders, const int* receivers, const float* vec_len_4,
-                           const double* pos64, const double* cells,
-                           const double* E_ref, const float* F_ref,
-                           float w_e, float w_f, float inv_accum, double* out_loss) {
+// S_ref [9G] (row-major 3x3, eV/A^3) or NULL; the stress term is active only when w_s > 0 and S_ref is given.
+int mace_ft_backward_batch_s(void* handle, int G, int N, int E,
+                             const int* species, const int* atom_graph, const int* graph_natoms,
+                             const float* graph_w, const int* senders, const int* receivers, const float* vec_len_4,
+                             const double* pos64, const double* cells,
+                             const double* E_ref, const float* F_ref, const double* S_ref,
+                             float w_e, float w_f, float w_s, float inv_accum, double* out_loss) {
     auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
     if (!tr) return -1;
     try {
+        const bool stress = w_s > 0.0f && S_ref != nullptr;
+        if (stress && tr->model.has_lr) throw std::runtime_error("stress is not available for long-range models");
+        if (stress && !cells) throw std::runtime_error("mace_ft: stress needs the cells of the batch");
         tr->upload_batch(G, N, E, species, atom_graph, graph_natoms, graph_w, senders, receivers, vec_len_4,
-                         E_ref, F_ref, pos64, cells);
-        const double l = tr->compute_loss_and_backward(w_e, w_f, inv_accum);
+                         E_ref, F_ref, pos64, cells, stress ? S_ref : nullptr);
+        const double l = tr->compute_loss_and_backward(w_e, w_f, w_s, inv_accum);
         if (out_loss) *out_loss = l;
         return 0;
     } catch (const std::exception& e) {
         tr->last_err = e.what();
         return -1;
     }
+}
+
+int mace_ft_backward_batch(void* handle, int G, int N, int E,
+                           const int* species, const int* atom_graph, const int* graph_natoms,
+                           const float* graph_w, const int* senders, const int* receivers, const float* vec_len_4,
+                           const double* pos64, const double* cells,
+                           const double* E_ref, const float* F_ref,
+                           float w_e, float w_f, float inv_accum, double* out_loss) {
+    return mace_ft_backward_batch_s(handle, G, N, E, species, atom_graph, graph_natoms, graph_w, senders, receivers,
+                                    vec_len_4, pos64, cells, E_ref, F_ref, nullptr, w_e, w_f, 0.0f, inv_accum,
+                                    out_loss);
 }
 
 int mace_ft_step(void* handle, float lr_head, float lr_trunk, float max_grad_norm, float anchor_weight, float ema_decay_cap) {

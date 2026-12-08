@@ -602,6 +602,48 @@ __global__ void force_loss_kernel(int N, float w_f, float inv_accum,
     bar_F[i] = (float)(2.0 * (double)w_f * gw * diff / denom * (double)inv_accum);
 }
 
+// Stress MSE (mean over the 9G elements): L_S = w_s / (9G) * sum_g gw[g] * ||S_pred[g] - S_ref[g]||_F^2.
+// bar_S [9G] = dL/dS_pred (not symmetrised; stress_adjoint_kernel does that), scaled by inv_accum.
+__global__ void stress_loss_kernel(int G, float w_s, float inv_accum,
+                                   const double* __restrict__ S_pred, const double* __restrict__ S_ref,
+                                   const float* __restrict__ graph_w,
+                                   double* __restrict__ bar_S, double* __restrict__ loss_acc) {
+    const int g = blockIdx.x * blockDim.x + threadIdx.x;
+    if (g >= G) return;
+    const double gw = (double)graph_w[g];
+    const double denom = 9.0 * (double)G;
+    double sq = 0.0;
+#pragma unroll
+    for (int k = 0; k < 9; ++k) {
+        const double diff = S_pred[9 * g + k] - S_ref[9 * g + k];
+        sq += diff * diff;
+        bar_S[9 * g + k] = 2.0 * (double)w_s * gw * diff / denom * (double)inv_accum;
+    }
+    atomicAdd(loss_acc, (double)w_s * gw * sq / denom);
+}
+
+// Adds the stress term's adjoint to bar_edge_dvec (it runs after the force term's gather, or on zeros):
+// bar_edge_dvec[e]_b += (1/V_g) sum_a vec_{e,a} sym(bar_S_g)_ab, the graph being that of the edge's sender.
+// sigma = sym(sum vec (x) edge_dvec) / V, and vec does not depend on the weights, so this is the only new path.
+__global__ void stress_adjoint_kernel(int E, const int* __restrict__ senders, const int* __restrict__ atom_graph,
+                                      const float4* __restrict__ vec_len, const double* __restrict__ inv_vol,
+                                      const double* __restrict__ bar_S, float* __restrict__ bar_edge_dvec) {
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= E) return;
+    const int g = atom_graph[senders[e]];
+    const double* b = bar_S + 9 * g;
+    const float4 vl = vec_len[e];
+    const double a[3] = {(double)vl.x, (double)vl.y, (double)vl.z};
+    const double w = 0.5 * inv_vol[g];
+#pragma unroll
+    for (int j = 0; j < 3; ++j) {
+        double acc = 0.0;
+#pragma unroll
+        for (int i = 0; i < 3; ++i) acc += a[i] * (b[3 * i + j] + b[3 * j + i]);
+        bar_edge_dvec[3 * e + j] += (float)(w * acc);
+    }
+}
+
 __global__ void grad_norm_sq_kernel(int64_t n, float lr_scale, const float* __restrict__ g, double* __restrict__ acc) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     double v = (i < n) ? ((double)g[i] * (double)lr_scale) : 0.0;
