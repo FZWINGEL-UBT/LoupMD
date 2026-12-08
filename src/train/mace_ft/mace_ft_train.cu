@@ -91,6 +91,7 @@ struct TrainerFT {
     std::vector<const ProdFTKernels*> prod_k;
 
     int opt_step = 0;
+    int swa_n = 0;  // number of snapshots in the SWA average
     std::string last_err;
 
     TrainerFT() = default;
@@ -1268,6 +1269,25 @@ struct TrainerFT {
         return loss_h;
     }
 
+    // First call: swa := val for every trainable tensor (allocated here). After that: swa += (val - swa) / n.
+    void swa_update() {
+        const int n = swa_n + 1;
+        const float inv_n = 1.0f / (float)n;
+        for (auto& p : model.params) {
+            if (!p.trainable) continue;
+            if (!p.d_swa) {
+                FT_CUDA_CHECK(cudaMalloc(&p.d_swa, std::max<int64_t>(p.numel, 1) * sizeof(float)));
+                if (p.numel > 0)
+                    FT_CUDA_CHECK(cudaMemcpyAsync(p.d_swa, p.d_val, (size_t)p.numel * sizeof(float), cudaMemcpyDeviceToDevice, stream));
+            } else if (p.numel > 0) {
+                swa_update_kernel<<<(unsigned)((p.numel + 255) / 256), 256, 0, stream>>>(p.numel, inv_n, p.d_val, p.d_swa);
+            }
+        }
+        FT_CUDA_CHECK(cudaGetLastError());
+        FT_CUDA_CHECK(cudaStreamSynchronize(stream));
+        swa_n = n;
+    }
+
     void optimizer_step(float lr_head, float lr_trunk, float max_grad_norm, float anchor_weight, float ema_decay_cap) {
         ++opt_step;
         FT_CUDA_CHECK(cudaMemsetAsync(d_gnorm_acc, 0, sizeof(double), stream));
@@ -1379,7 +1399,7 @@ int mace_ft_get_e0(void* handle, double* e0_host) {
     return 0;
 }
 
-// weights_sel: 0 live weights, 1 EMA, 2 SWA (not available yet). out_S [9G] (row-major 3x3, eV/A^3) or NULL.
+// weights_sel: 0 live weights, 1 EMA, 2 SWA average (trainable tensors; frozen ones keep their live value). out_S [9G] (row-major 3x3, eV/A^3) or NULL.
 int mace_ft_eval_batch_s(void* handle, int G, int N, int E,
                          const int* species, const int* atom_graph, const int* graph_natoms,
                          const float* graph_w, const int* senders, const int* receivers, const float* vec_len_4,
@@ -1394,12 +1414,15 @@ int mace_ft_eval_batch_s(void* handle, int G, int N, int E,
     };
     try {
         if (weights_sel < 0 || weights_sel > 2) throw std::runtime_error("mace_ft: weights_sel must be 0, 1 or 2");
-        if (weights_sel == 2) throw std::runtime_error("mace_ft: SWA weights are not available");
+        if (weights_sel == 2 && tr->swa_n == 0) throw std::runtime_error("mace_ft: no SWA average yet");
         if (out_S && tr->model.has_lr) throw std::runtime_error("stress is not available for long-range models");
         if (out_S && !cells) throw std::runtime_error("mace_ft: stress needs the cells of the batch");
         if (weights_sel == 1) {
             orig_vals.reserve(tr->model.params.size());
             for (auto& p : tr->model.params) { orig_vals.push_back(p.d_val); p.d_val = p.d_ema; }
+        } else if (weights_sel == 2) {
+            orig_vals.reserve(tr->model.params.size());
+            for (auto& p : tr->model.params) { orig_vals.push_back(p.d_val); if (p.trainable) p.d_val = p.d_swa; }
         }
         tr->upload_batch(G, N, E, species, atom_graph, graph_natoms, graph_w, senders, receivers, vec_len_4,
                          nullptr, nullptr, pos64, cells);
@@ -1474,11 +1497,46 @@ int mace_ft_step(void* handle, float lr_head, float lr_trunk, float max_grad_nor
     catch (const std::exception& e) { tr->last_err = e.what(); return -1; }
 }
 
-int mace_ft_save(void* handle, const char* out_path, int use_ema) {
+int mace_ft_swa_update(void* handle) {
     auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
     if (!tr) return -1;
-    try { loup_ft::save_model_ft(tr->model, out_path, use_ema != 0); return 0; }
+    try { tr->swa_update(); return 0; }
     catch (const std::exception& e) { tr->last_err = e.what(); return -1; }
+}
+
+int mace_ft_swa_count(void* handle) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    return tr ? tr->swa_n : -1;
+}
+
+// weights_sel: 0 live, 1 EMA, 2 SWA average (trainable tensors; frozen ones are saved with their live value).
+int mace_ft_save_sel(void* handle, const char* out_path, int weights_sel) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr) return -1;
+    std::vector<float*> orig_vals;
+    auto restore = [&]() {
+        for (size_t i = 0; i < orig_vals.size(); ++i) tr->model.params[i].d_val = orig_vals[i];
+        orig_vals.clear();
+    };
+    try {
+        if (weights_sel < 0 || weights_sel > 2) throw std::runtime_error("mace_ft: weights_sel must be 0, 1 or 2");
+        if (weights_sel == 2) {
+            if (tr->swa_n == 0) throw std::runtime_error("mace_ft: no SWA average yet");
+            orig_vals.reserve(tr->model.params.size());
+            for (auto& p : tr->model.params) { orig_vals.push_back(p.d_val); if (p.trainable) p.d_val = p.d_swa; }
+        }
+        loup_ft::save_model_ft(tr->model, out_path, weights_sel == 1);
+        restore();
+        return 0;
+    } catch (const std::exception& e) {
+        restore();
+        tr->last_err = e.what();
+        return -1;
+    }
+}
+
+int mace_ft_save(void* handle, const char* out_path, int use_ema) {
+    return mace_ft_save_sel(handle, out_path, use_ema ? 1 : 0);
 }
 
 // Introspection helpers for exact finite-difference gradient verification!
@@ -1509,6 +1567,43 @@ int mace_ft_param_set_elem(void* handle, int idx, int64_t elem, float val) {
     if (elem < 0 || elem >= p.numel) return -1;
     FT_CUDA_CHECK(cudaMemcpy(p.d_val + elem, &val, sizeof(float), cudaMemcpyHostToDevice));
     return 0;
+}
+
+// which: 0 value, 1 gradient, 2 EMA, 3 SWA average, 4 anchor. Copies numel floats; -1 if the buffer does not exist.
+int mace_ft_param_get(void* handle, int idx, int which, float* out) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr) return -1;
+    try {
+        if (idx < 0 || idx >= (int)tr->model.params.size()) throw std::runtime_error("mace_ft: parameter index out of range");
+        if (which < 0 || which > 4) throw std::runtime_error("mace_ft: which must be 0..4");
+        const auto& p = tr->model.params[idx];
+        const float* const src[5] = {p.d_val, p.d_grad, p.d_ema, p.d_swa, p.d_anchor};
+        if (which == 3 && !p.d_swa) throw std::runtime_error("mace_ft: no SWA average yet for this tensor");
+        if (!src[which]) throw std::runtime_error("mace_ft: this tensor has no such buffer");
+        if (p.numel > 0)
+            FT_CUDA_CHECK(cudaMemcpy(out, src[which], (size_t)p.numel * sizeof(float), cudaMemcpyDeviceToHost));
+        return 0;
+    } catch (const std::exception& e) {
+        tr->last_err = e.what();
+        return -1;
+    }
+}
+
+// which: 0 value or 1 gradient. Copies numel floats.
+int mace_ft_param_set(void* handle, int idx, int which, const float* in) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr) return -1;
+    try {
+        if (idx < 0 || idx >= (int)tr->model.params.size()) throw std::runtime_error("mace_ft: parameter index out of range");
+        if (which != 0 && which != 1) throw std::runtime_error("mace_ft: which must be 0 (value) or 1 (gradient)");
+        const auto& p = tr->model.params[idx];
+        if (p.numel > 0)
+            FT_CUDA_CHECK(cudaMemcpy(which == 0 ? p.d_val : p.d_grad, in, (size_t)p.numel * sizeof(float), cudaMemcpyHostToDevice));
+        return 0;
+    } catch (const std::exception& e) {
+        tr->last_err = e.what();
+        return -1;
+    }
 }
 
 const char* mace_ft_last_error(void* handle) {

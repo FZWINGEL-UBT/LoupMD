@@ -676,6 +676,11 @@ __global__ void adamw_ema_anchor_kernel(
     grad[i] = 0.0f;
 }
 
+__global__ void swa_update_kernel(int64_t n, float inv_n, const float* __restrict__ val, float* __restrict__ swa) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) swa[i] += (val[i] - swa[i]) * inv_n;
+}
+
 __global__ void add_f64_to_f32_kernel(int64_t n, const double* __restrict__ src, float* __restrict__ dst) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) dst[i] += (float)src[i];

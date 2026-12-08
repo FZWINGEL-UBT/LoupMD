@@ -21,6 +21,7 @@ struct ParamTensor {
     float* d_v = nullptr;
     float* d_ema = nullptr;
     float* d_anchor = nullptr;
+    float* d_swa = nullptr;  // running average over the SWA snapshots; allocated at the first swa_update (trainable only)
     bool is_head = false;
     bool trainable = false;
     float lr_scale = 1.0f;  // compensates for .loup folded 1/(avg_num_neighbors*sqrt(C)) scale

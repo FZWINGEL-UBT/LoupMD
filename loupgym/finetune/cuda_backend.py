@@ -28,6 +28,9 @@ def _find_ft_library() -> Path:
     )
 
 
+# Which weights to evaluate or save: the live ones, the EMA, or the SWA average.
+W_LIVE, W_EMA, W_SWA = 0, 1, 2
+
 _LIB_CACHE = None
 
 
@@ -80,6 +83,16 @@ def _load_lib():
     lib.mace_ft_step.restype = c_i
     lib.mace_ft_save.argtypes = [c_p, c_cp, c_i]
     lib.mace_ft_save.restype = c_i
+    lib.mace_ft_swa_update.argtypes = [c_p]
+    lib.mace_ft_swa_update.restype = c_i
+    lib.mace_ft_swa_count.argtypes = [c_p]
+    lib.mace_ft_swa_count.restype = c_i
+    lib.mace_ft_save_sel.argtypes = [c_p, c_cp, c_i]
+    lib.mace_ft_save_sel.restype = c_i
+    lib.mace_ft_param_get.argtypes = [c_p, c_i, c_i, c_fp]
+    lib.mace_ft_param_get.restype = c_i
+    lib.mace_ft_param_set.argtypes = [c_p, c_i, c_i, c_fp]
+    lib.mace_ft_param_set.restype = c_i
     lib.mace_ft_param_meta.argtypes = [c_p, c_i, c_cp, c_i, c_i64p, c_ip]
     lib.mace_ft_param_meta.restype = c_i
     lib.mace_ft_param_get_elem.argtypes = [c_p, c_i, c_i64, c_fp, c_fp]
@@ -253,15 +266,15 @@ class CudaMaceTrainer:
             raise RuntimeError(self._err())
 
     def eval_batch(self, batch: dict, use_ema: bool = False) -> tuple[np.ndarray, np.ndarray]:
-        E_out, F_out, _ = self.eval_batch_s(batch, weights=1 if use_ema else 0)
+        E_out, F_out, _ = self.eval_batch_s(batch, weights=W_EMA if use_ema else W_LIVE)
         return E_out, F_out
 
     def eval_batch_s(
-        self, batch: dict, weights: int = 0, stress: bool = False
+        self, batch: dict, weights: int = W_LIVE, stress: bool = False
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
         """Energies ``[G]`` (eV), forces ``[N, 3]`` (eV/A) and, with ``stress``, stresses ``[9G]`` (3x3 row-major, eV/A^3).
 
-        ``weights``: 0 live, 1 EMA, 2 SWA average.
+        ``weights``: ``W_LIVE``, ``W_EMA`` or ``W_SWA`` (the SWA average).
         """
         E_out = np.zeros(batch["G"], dtype=np.float64)
         F_out = np.zeros(batch["N"] * 3, dtype=np.float32)
@@ -308,8 +321,15 @@ class CudaMaceTrainer:
         if rc != 0:
             raise RuntimeError(f"mace_ft_step failed: {self._err()}")
 
-    def save(self, out_path: str | Path, use_ema: bool = True) -> None:
-        rc = self._lib.mace_ft_save(self._h, str(out_path).encode(), int(use_ema))
+    def swa_update(self) -> None:
+        """Adds the live weights of the trainable tensors to the SWA running average."""
+        if self._lib.mace_ft_swa_update(self._h) != 0:
+            raise RuntimeError(f"mace_ft_swa_update failed: {self._err()}")
+
+    def save(self, out_path: str | Path, use_ema: bool = True, weights: int | None = None) -> None:
+        """Writes the bundle. ``weights`` (``W_LIVE``, ``W_EMA``, ``W_SWA``) takes precedence over ``use_ema``."""
+        sel = (W_EMA if use_ema else W_LIVE) if weights is None else int(weights)
+        rc = self._lib.mace_ft_save_sel(self._h, str(out_path).encode(), sel)
         if rc != 0:
             raise RuntimeError(f"mace_ft_save failed: {self._err()}")
 
@@ -322,6 +342,28 @@ class CudaMaceTrainer:
             self._lib.mace_ft_param_meta(self._h, i, buf, 256, ctypes.byref(num), ctypes.byref(tr))
             out.append((i, buf.value.decode(), int(num.value), bool(tr.value)))
         return out
+
+    def _numel(self, idx: int) -> int:
+        num = ctypes.c_int64()
+        if self._lib.mace_ft_param_meta(self._h, int(idx), None, 0, ctypes.byref(num), None) != 0:
+            raise IndexError(f"no parameter tensor {idx}")
+        return int(num.value)
+
+    def get_param(self, idx: int, which: int) -> np.ndarray:
+        """A whole tensor as flat float32: ``which`` 0 value, 1 gradient, 2 EMA, 3 SWA average, 4 anchor."""
+        out = np.empty(self._numel(idx), dtype=np.float32)
+        if self._lib.mace_ft_param_get(self._h, int(idx), int(which), _ptr_f(out)) != 0:
+            raise RuntimeError(f"mace_ft_param_get failed: {self._err()}")
+        return out
+
+    def set_param(self, idx: int, which: int, arr: np.ndarray) -> None:
+        """Overwrites a whole tensor: ``which`` 0 value or 1 gradient."""
+        n = self._numel(idx)
+        a = np.ascontiguousarray(arr, dtype=np.float32).reshape(-1)
+        if a.size != n:
+            raise ValueError(f"tensor {idx} has {n} elements, got {a.size}")
+        if self._lib.mace_ft_param_set(self._h, int(idx), int(which), _ptr_f(a)) != 0:
+            raise RuntimeError(f"mace_ft_param_set failed: {self._err()}")
 
     def get_param_elem(self, idx: int, elem: int) -> tuple[float, float]:
         v, g = ctypes.c_float(), ctypes.c_float()

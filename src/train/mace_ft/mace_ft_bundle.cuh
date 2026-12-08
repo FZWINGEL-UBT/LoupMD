@@ -172,6 +172,7 @@ inline void free_model_ft(ModelFT& m) {
         if (p.d_v) cudaFree(p.d_v);
         if (p.d_ema) cudaFree(p.d_ema);
         if (p.d_anchor) cudaFree(p.d_anchor);
+        if (p.d_swa) cudaFree(p.d_swa);
     }
     m.params.clear();
     for (void* ptr : m.aux_allocs) {
