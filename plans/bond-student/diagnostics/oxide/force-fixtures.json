@@ -1,0 +1,84 @@
+{
+  "pairs": {
+    "columns": 72,
+    "train_meV_A": 231.0526299771057,
+    "valid_meV_A": 201.80852746117776,
+    "valid_by_trajectory": {
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 176.2360618327282,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 245.85040634350895,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 248.8622773395385,
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 173.0129130640043
+    }
+  },
+  "pairs+one6": {
+    "columns": 78,
+    "train_meV_A": 229.2503936182856,
+    "valid_meV_A": 199.97680545861297,
+    "valid_by_trajectory": {
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 174.06747169047426,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 243.66066882053917,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 247.25121190735715,
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 171.52504716139006
+    }
+  },
+  "pairs+one14": {
+    "columns": 86,
+    "train_meV_A": 225.9248840080016,
+    "valid_meV_A": 198.40666681912995,
+    "valid_by_trajectory": {
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 172.80383082059564,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 240.7018145210144,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 245.69845224082988,
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 170.53417808443726
+    }
+  },
+  "pairs+one6+azimuth8": {
+    "columns": 86,
+    "train_meV_A": 224.72696446452775,
+    "valid_meV_A": 196.1363016229208,
+    "valid_by_trajectory": {
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 170.50278179164897,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 240.76994306334785,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 240.98356054507198,
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 168.27218093436394
+    }
+  },
+  "pairs+one14+azimuth8": {
+    "columns": 94,
+    "train_meV_A": 221.3826543383963,
+    "valid_meV_A": 194.44356498759882,
+    "valid_by_trajectory": {
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 169.3143366428082,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 237.65242507862936,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 239.18433541648304,
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 167.07376986013213
+    }
+  },
+  "metadata": {
+    "training": {
+      "file": "train.xyz",
+      "frame_count": 366,
+      "force_components": 351360,
+      "mean_axes_one_witness_two_witnesses": [
+        511.9590163934426,
+        1532.75956284153,
+        1529.9016393442623
+      ],
+      "max_directional_fd_discrepancy": 2.1581289699756923e-08
+    },
+    "validation": {
+      "file": "valid.xyz",
+      "frame_count": 30,
+      "force_components": 28800,
+      "mean_axes_one_witness_two_witnesses": [
+        512.0,
+        1535.6666666666667,
+        1535.3333333333333
+      ],
+      "max_directional_fd_discrepancy": null
+    },
+    "force_component_units": "meV/Angstrom",
+    "scaled_normal_ridge": 1e-07,
+    "fit_targets": "teacher force components only"
+  }
+}

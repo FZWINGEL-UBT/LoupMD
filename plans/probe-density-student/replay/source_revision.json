@@ -1,0 +1,13 @@
+{
+  "commit": "f184ee2f66cbb7c8ff3fa1cafae73efcab36faf0",
+  "base": {
+    "src/train/loupt/loupt.cu": {
+      "clean": "0e07db1552ac170f5319679af371b4df8cea0d95fcd5fbca305f09f4c5c817d0",
+      "measured": "cc69975af5ddc64394c782f4b544240b1003c70b2039fc779cca105a63247966"
+    },
+    "src/train/loupt/loupt_ws_part.cu": {
+      "clean": "166602f82a19bfc83f5731f38b14f9c35b727600e68cb91933faf49c57cf0124",
+      "measured": "5144f6b9d608a0da5e4a0a7ca3c162cc575f010ec7828a0018a998e01c399233"
+    }
+  }
+}

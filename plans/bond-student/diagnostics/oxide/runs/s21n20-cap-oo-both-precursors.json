@@ -1,0 +1,650 @@
+{
+  "trace-1-b0-l0.xyz": {
+    "step": 3738,
+    "hottest": "Ti",
+    "force_norm": 22.49374501405579,
+    "nearest": [
+      {
+        "atoms": [
+          196,
+          199
+        ],
+        "pair": "Ti-O",
+        "r": 1.4558532911136637,
+        "radial_relative_away_force": 44.2053226713481
+      },
+      {
+        "atoms": [
+          196,
+          182
+        ],
+        "pair": "Ti-O",
+        "r": 1.664838123461093,
+        "radial_relative_away_force": 6.842668374651266
+      },
+      {
+        "atoms": [
+          196,
+          197
+        ],
+        "pair": "Ti-O",
+        "r": 1.838008657344099,
+        "radial_relative_away_force": 0.33959887891582596
+      },
+      {
+        "atoms": [
+          196,
+          218
+        ],
+        "pair": "Ti-O",
+        "r": 1.9007746073705833,
+        "radial_relative_away_force": -0.9294597801594564
+      },
+      {
+        "atoms": [
+          196,
+          198
+        ],
+        "pair": "Ti-O",
+        "r": 2.34123920566875,
+        "radial_relative_away_force": -12.748933745342368
+      }
+    ],
+    "pair_minima": {
+      "O-O": {
+        "atoms": [
+          34,
+          277
+        ],
+        "pair": "O-O",
+        "r": 1.6575332806406102,
+        "radial_relative_away_force": 8.221157798408065
+      },
+      "O-Ti": {
+        "atoms": [
+          196,
+          199
+        ],
+        "pair": "Ti-O",
+        "r": 1.4558532911136637,
+        "radial_relative_away_force": 44.2053226713481
+      },
+      "O-Sr": {
+        "atoms": [
+          140,
+          158
+        ],
+        "pair": "Sr-O",
+        "r": 1.9773892859430824,
+        "radial_relative_away_force": 7.0500387871902985
+      },
+      "Ti-Ti": {
+        "atoms": [
+          291,
+          311
+        ],
+        "pair": "Ti-Ti",
+        "r": 3.243657745595619,
+        "radial_relative_away_force": 15.475769080486765
+      },
+      "Ti-Sr": {
+        "atoms": [
+          51,
+          75
+        ],
+        "pair": "Ti-Sr",
+        "r": 2.4106751487817224,
+        "radial_relative_away_force": 4.851658882671765
+      },
+      "Sr-Sr": {
+        "atoms": [
+          160,
+          240
+        ],
+        "pair": "Sr-Sr",
+        "r": 2.9916488728399604,
+        "radial_relative_away_force": 4.588453973014915
+      }
+    }
+  },
+  "trace-1-b1-l0.xyz": {
+    "step": 3121,
+    "hottest": "Ti",
+    "force_norm": 21.91071197093116,
+    "nearest": [
+      {
+        "atoms": [
+          216,
+          217
+        ],
+        "pair": "Ti-O",
+        "r": 1.4789809048948188,
+        "radial_relative_away_force": 40.168038196522915
+      },
+      {
+        "atoms": [
+          216,
+          299
+        ],
+        "pair": "Ti-O",
+        "r": 1.825448359994098,
+        "radial_relative_away_force": -0.4982965813377511
+      },
+      {
+        "atoms": [
+          216,
+          238
+        ],
+        "pair": "Ti-O",
+        "r": 2.060823107279323,
+        "radial_relative_away_force": -0.905535019019214
+      },
+      {
+        "atoms": [
+          216,
+          218
+        ],
+        "pair": "Ti-O",
+        "r": 2.079394138496092,
+        "radial_relative_away_force": -7.826594325833925
+      },
+      {
+        "atoms": [
+          216,
+          219
+        ],
+        "pair": "Ti-O",
+        "r": 2.236966024798596,
+        "radial_relative_away_force": -16.213547140808295
+      }
+    ],
+    "pair_minima": {
+      "O-O": {
+        "atoms": [
+          12,
+          14
+        ],
+        "pair": "O-O",
+        "r": 1.7716452001778003,
+        "radial_relative_away_force": 5.9137880648849
+      },
+      "O-Ti": {
+        "atoms": [
+          216,
+          217
+        ],
+        "pair": "Ti-O",
+        "r": 1.4789809048948188,
+        "radial_relative_away_force": 40.168038196522915
+      },
+      "O-Sr": {
+        "atoms": [
+          63,
+          65
+        ],
+        "pair": "O-Sr",
+        "r": 2.0612793991893903,
+        "radial_relative_away_force": 10.537205393056478
+      },
+      "Ti-Ti": {
+        "atoms": [
+          96,
+          156
+        ],
+        "pair": "Ti-Ti",
+        "r": 3.302580862134739,
+        "radial_relative_away_force": 1.778413062158182
+      },
+      "Ti-Sr": {
+        "atoms": [
+          46,
+          70
+        ],
+        "pair": "Ti-Sr",
+        "r": 2.6809792664280385,
+        "radial_relative_away_force": 9.150630509916088
+      },
+      "Sr-Sr": {
+        "atoms": [
+          175,
+          235
+        ],
+        "pair": "Sr-Sr",
+        "r": 2.813240657967661,
+        "radial_relative_away_force": 6.461270279156183
+      }
+    }
+  },
+  "trace-2-b0-l0.xyz": {
+    "step": 3142,
+    "hottest": "Ti",
+    "force_norm": 21.932445576524042,
+    "nearest": [
+      {
+        "atoms": [
+          216,
+          219
+        ],
+        "pair": "Ti-O",
+        "r": 1.4800040351175028,
+        "radial_relative_away_force": 38.843433832583244
+      },
+      {
+        "atoms": [
+          216,
+          218
+        ],
+        "pair": "Ti-O",
+        "r": 1.8591618009065878,
+        "radial_relative_away_force": -6.366992916879061
+      },
+      {
+        "atoms": [
+          216,
+          299
+        ],
+        "pair": "Ti-O",
+        "r": 2.0411831591439795,
+        "radial_relative_away_force": -18.696677764327788
+      },
+      {
+        "atoms": [
+          216,
+          202
+        ],
+        "pair": "Ti-O",
+        "r": 2.2215721840080054,
+        "radial_relative_away_force": -5.031115102099427
+      },
+      {
+        "atoms": [
+          216,
+          217
+        ],
+        "pair": "Ti-O",
+        "r": 2.3132304968678974,
+        "radial_relative_away_force": -9.05205149805158
+      }
+    ],
+    "pair_minima": {
+      "O-O": {
+        "atoms": [
+          192,
+          269
+        ],
+        "pair": "O-O",
+        "r": 1.5589971837403396,
+        "radial_relative_away_force": 15.649839139289519
+      },
+      "O-Ti": {
+        "atoms": [
+          216,
+          219
+        ],
+        "pair": "Ti-O",
+        "r": 1.4800040351175028,
+        "radial_relative_away_force": 38.843433832583244
+      },
+      "O-Sr": {
+        "atoms": [
+          193,
+          270
+        ],
+        "pair": "O-Sr",
+        "r": 1.9900043955514763,
+        "radial_relative_away_force": 9.42475054223762
+      },
+      "Ti-Ti": {
+        "atoms": [
+          181,
+          186
+        ],
+        "pair": "Ti-Ti",
+        "r": 3.021628663724823,
+        "radial_relative_away_force": 11.99411206063955
+      },
+      "Ti-Sr": {
+        "atoms": [
+          21,
+          120
+        ],
+        "pair": "Ti-Sr",
+        "r": 2.4420322882476877,
+        "radial_relative_away_force": 2.34802731854292
+      },
+      "Sr-Sr": {
+        "atoms": [
+          20,
+          40
+        ],
+        "pair": "Sr-Sr",
+        "r": 3.1861138593413436,
+        "radial_relative_away_force": 7.089640294561558
+      }
+    }
+  },
+  "trace-2-b1-l0.xyz": {
+    "step": 3091,
+    "hottest": "Ti",
+    "force_norm": 20.741152845205065,
+    "nearest": [
+      {
+        "atoms": [
+          201,
+          207
+        ],
+        "pair": "Ti-O",
+        "r": 1.4704036942426773,
+        "radial_relative_away_force": 40.07501674919993
+      },
+      {
+        "atoms": [
+          201,
+          204
+        ],
+        "pair": "Ti-O",
+        "r": 1.8882629242892488,
+        "radial_relative_away_force": -11.405035214320947
+      },
+      {
+        "atoms": [
+          201,
+          284
+        ],
+        "pair": "Ti-O",
+        "r": 1.9585929200098935,
+        "radial_relative_away_force": 4.1079026752602275
+      },
+      {
+        "atoms": [
+          201,
+          223
+        ],
+        "pair": "Ti-O",
+        "r": 2.0137905687096134,
+        "radial_relative_away_force": 0.8608992591629097
+      },
+      {
+        "atoms": [
+          201,
+          203
+        ],
+        "pair": "Ti-O",
+        "r": 2.04135490507338,
+        "radial_relative_away_force": -4.631293738147705
+      }
+    ],
+    "pair_minima": {
+      "O-O": {
+        "atoms": [
+          187,
+          203
+        ],
+        "pair": "O-O",
+        "r": 1.7731357248543556,
+        "radial_relative_away_force": 4.799272813955769
+      },
+      "O-Ti": {
+        "atoms": [
+          201,
+          207
+        ],
+        "pair": "Ti-O",
+        "r": 1.4704036942426773,
+        "radial_relative_away_force": 40.07501674919993
+      },
+      "O-Sr": {
+        "atoms": [
+          240,
+          243
+        ],
+        "pair": "Sr-O",
+        "r": 1.9532079471052561,
+        "radial_relative_away_force": 8.273130055694288
+      },
+      "Ti-Ti": {
+        "atoms": [
+          241,
+          246
+        ],
+        "pair": "Ti-Ti",
+        "r": 3.3719039319365116,
+        "radial_relative_away_force": 9.291129075449343
+      },
+      "Ti-Sr": {
+        "atoms": [
+          221,
+          300
+        ],
+        "pair": "Ti-Sr",
+        "r": 2.6962481008626606,
+        "radial_relative_away_force": 5.283684134583828
+      },
+      "Sr-Sr": {
+        "atoms": [
+          100,
+          115
+        ],
+        "pair": "Sr-Sr",
+        "r": 3.11761148063169,
+        "radial_relative_away_force": 1.4308403876845328
+      }
+    }
+  },
+  "trace-3-b0-l0.xyz": {
+    "step": 3177,
+    "hottest": "Ti",
+    "force_norm": 20.575841262435883,
+    "nearest": [
+      {
+        "atoms": [
+          1,
+          3
+        ],
+        "pair": "Ti-O",
+        "r": 1.4647699708941948,
+        "radial_relative_away_force": 38.99136374434757
+      },
+      {
+        "atoms": [
+          1,
+          2
+        ],
+        "pair": "Ti-O",
+        "r": 1.6524637829507731,
+        "radial_relative_away_force": 1.335744019495869
+      },
+      {
+        "atoms": [
+          1,
+          84
+        ],
+        "pair": "Ti-O",
+        "r": 1.9396195149752813,
+        "radial_relative_away_force": -5.655246929346549
+      },
+      {
+        "atoms": [
+          1,
+          7
+        ],
+        "pair": "Ti-O",
+        "r": 2.15599800970568,
+        "radial_relative_away_force": -6.425353419414098
+      },
+      {
+        "atoms": [
+          1,
+          23
+        ],
+        "pair": "Ti-O",
+        "r": 2.6646440445116055,
+        "radial_relative_away_force": -19.3472580997324
+      }
+    ],
+    "pair_minima": {
+      "O-O": {
+        "atoms": [
+          287,
+          288
+        ],
+        "pair": "O-O",
+        "r": 1.6912491237264027,
+        "radial_relative_away_force": 13.206172005432474
+      },
+      "O-Ti": {
+        "atoms": [
+          1,
+          3
+        ],
+        "pair": "Ti-O",
+        "r": 1.4647699708941948,
+        "radial_relative_away_force": 38.99136374434757
+      },
+      "O-Sr": {
+        "atoms": [
+          103,
+          180
+        ],
+        "pair": "O-Sr",
+        "r": 2.0470113281203943,
+        "radial_relative_away_force": 8.460324827888844
+      },
+      "Ti-Ti": {
+        "atoms": [
+          166,
+          186
+        ],
+        "pair": "Ti-Ti",
+        "r": 3.2850018099766425,
+        "radial_relative_away_force": 7.194790662757475
+      },
+      "Ti-Sr": {
+        "atoms": [
+          31,
+          55
+        ],
+        "pair": "Ti-Sr",
+        "r": 2.4400591449402635,
+        "radial_relative_away_force": 5.550641917874881
+      },
+      "Sr-Sr": {
+        "atoms": [
+          130,
+          150
+        ],
+        "pair": "Sr-Sr",
+        "r": 2.940668412280147,
+        "radial_relative_away_force": 2.055421212081073
+      }
+    }
+  },
+  "trace-3-b1-l0.xyz": {
+    "step": 2926,
+    "hottest": "O",
+    "force_norm": 21.584939162922566,
+    "nearest": [
+      {
+        "atoms": [
+          97,
+          96
+        ],
+        "pair": "O-Ti",
+        "r": 1.4846450794311772,
+        "radial_relative_away_force": 39.87163163786009
+      },
+      {
+        "atoms": [
+          97,
+          91
+        ],
+        "pair": "O-Ti",
+        "r": 2.0793139430239775,
+        "radial_relative_away_force": -21.167874276737606
+      },
+      {
+        "atoms": [
+          97,
+          98
+        ],
+        "pair": "O-O",
+        "r": 2.2209670219707114,
+        "radial_relative_away_force": 20.381623220031074
+      },
+      {
+        "atoms": [
+          97,
+          118
+        ],
+        "pair": "O-O",
+        "r": 2.4272961118673058,
+        "radial_relative_away_force": 18.28132368131655
+      },
+      {
+        "atoms": [
+          97,
+          99
+        ],
+        "pair": "O-O",
+        "r": 2.4389110611101366,
+        "radial_relative_away_force": 14.72685969876735
+      }
+    ],
+    "pair_minima": {
+      "O-O": {
+        "atoms": [
+          238,
+          319
+        ],
+        "pair": "O-O",
+        "r": 2.0428292877461796,
+        "radial_relative_away_force": 1.449393568607369
+      },
+      "O-Ti": {
+        "atoms": [
+          96,
+          97
+        ],
+        "pair": "Ti-O",
+        "r": 1.4846450794311772,
+        "radial_relative_away_force": 39.87163163786009
+      },
+      "O-Sr": {
+        "atoms": [
+          285,
+          289
+        ],
+        "pair": "Sr-O",
+        "r": 1.9549314961926771,
+        "radial_relative_away_force": 10.053619090509029
+      },
+      "Ti-Ti": {
+        "atoms": [
+          236,
+          316
+        ],
+        "pair": "Ti-Ti",
+        "r": 3.4261459686948523,
+        "radial_relative_away_force": -1.5801095472463174
+      },
+      "Ti-Sr": {
+        "atoms": [
+          301,
+          305
+        ],
+        "pair": "Ti-Sr",
+        "r": 2.7909310655661406,
+        "radial_relative_away_force": 11.78097613685379
+      },
+      "Sr-Sr": {
+        "atoms": [
+          55,
+          135
+        ],
+        "pair": "Sr-Sr",
+        "r": 2.9591445208083473,
+        "radial_relative_away_force": 5.643498463664129
+      }
+    }
+  }
+}

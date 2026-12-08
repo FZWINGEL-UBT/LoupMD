@@ -1,0 +1,15 @@
+{
+  "nvcc": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2026 NVIDIA Corporation\nBuilt on Fri_Apr_24_07:22:02_PM_PDT_2026\nCuda compilation tools, release 13.3, V13.3.33\nBuild cuda_13.3.r13.3/compiler.37862127_0\n",
+  "arch": "sm_120",
+  "cache_bits": 16,
+  "sha256": {
+    "stock_probe": "6234bd3b072f80c85dd6d7e62c686ae11681fb20b1f7f3133894562874482570",
+    "rank4_ws": "5f0d2db33ded7e48c4fdec70a165eb423c213772ad14642babecf3b914f6e83d",
+    "replay": "8d2a92bdd392fd3dec7ebe64e0f6dad25a38f90ff6af955098d1b984c946c073",
+    "replay.cu": "ec0d2abfc50c9e4eafdcc98e084af506e9ef79b22d5bccf56c5344e39a46eeaa",
+    "replay.patch": "fd02e6619749312668e5280bb15394707ef5c5def9ad65ed878697cbee78a7b2",
+    "allocation.patch": "2a953dc2b2cce493de1a0f43d8bf4e8fc5a58f795b7aeef965c1eab2a1f27f70",
+    "radial-engine.patch": "3085fda0f8ff8fb9fb323171e7df7e3ba078a6bfc4a2d84e1a348ba9f92983d6",
+    "packed_replay.py": "a95c80d047a51cea89c90c64822645e22ea3d1a41609d90def39a65866c68ce5"
+  }
+}

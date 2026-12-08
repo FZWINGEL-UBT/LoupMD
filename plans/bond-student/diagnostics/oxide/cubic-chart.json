@@ -1,0 +1,46 @@
+{
+  "harmonic": {
+    "columns": 90,
+    "train_meV_A": 339.41310167550284,
+    "valid_meV_A": 247.53951164269893,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 202.58023334453443,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 316.5677216403817,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 197.267522427863,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 327.9226797093275
+    }
+  },
+  "harmonic+cubic": {
+    "columns": 210,
+    "train_meV_A": 245.95853942729144,
+    "valid_meV_A": 191.77016059107055,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 166.59398106782464,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 233.3447283011834,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 162.22682747298742,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 240.96225549418014
+    }
+  },
+  "harmonic+cubic+quartic": {
+    "columns": 360,
+    "train_meV_A": 196.7548682989503,
+    "valid_meV_A": 163.7630106009715,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 140.8796116160399,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 199.20676546331518,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 141.85709960290023,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 203.18858995165147
+    }
+  },
+  "metadata": {
+    "training_frames": 366,
+    "validation_frames": 30,
+    "fd_max": 3.5982890000951784e-09,
+    "rot_trans_covariance_max": 1.2745360322696797e-13,
+    "ideal_shell_cutoff_A": 5.55,
+    "reference_lattice_constant_A": 3.905,
+    "classes": 15,
+    "unique_pair_bonds": 9920,
+    "normalized_ridge": 1e-07
+  }
+}

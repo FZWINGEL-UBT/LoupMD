@@ -342,6 +342,287 @@ __global__ void k_md_ekin(
     if (threadIdx.x == 0) atomicAdd(out_ekin, sh[0]);
 }
 
+// -----------------------------------------------------------------------------
+// U1-Water Analytic Intramolecular Potential (10-term Morse O-H + anharmonic H-O-H angle)
+// Used for symplectic exact-NVE r-RESPA (`LOUPT_WS_U1_RESPA=k`, outer dt = k * inner_dt).
+// -----------------------------------------------------------------------------
+__device__ __host__ __forceinline__ void u1_mol_ef(
+    double ox, double oy, double oz,
+    double h1x, double h1y, double h1z,
+    double h2x, double h2y, double h2z,
+    const WsMdCell& cell,
+    double& e_mol,
+    double& fox, double& foy, double& foz,
+    double& fh1x, double& fh1y, double& fh1z,
+    double& fh2x, double& fh2y, double& fh2z
+) {
+    static constexpr double c_in[10] = {
+        -0.17698778, 5.00087438, 0.01309023, -0.09031104, 1.86813977,
+        -0.51445465, -0.05347808, 0.46195207, -1.0548385, 0.34314409
+    };
+    const double r0 = 0.96, a = 2.2, th0 = 104.5 * 3.14159265358979323846 / 180.0;
+    auto mic = [&](double px, double py, double pz, double& dx, double& dy, double& dz) {
+        const double rx = px - ox, ry = py - oy, rz = pz - oz;
+        double f0 = rx * cell.inv[0] + ry * cell.inv[3] + rz * cell.inv[6];
+        double f1 = rx * cell.inv[1] + ry * cell.inv[4] + rz * cell.inv[7];
+        double f2 = rx * cell.inv[2] + ry * cell.inv[5] + rz * cell.inv[8];
+        f0 -= nearbyint(f0); f1 -= nearbyint(f1); f2 -= nearbyint(f2);
+        dx = f0 * cell.c[0] + f1 * cell.c[3] + f2 * cell.c[6];
+        dy = f0 * cell.c[1] + f1 * cell.c[4] + f2 * cell.c[7];
+        dz = f0 * cell.c[2] + f1 * cell.c[5] + f2 * cell.c[8];
+    };
+    double d1x, d1y, d1z, d2x, d2y, d2z;
+    mic(h1x, h1y, h1z, d1x, d1y, d1z);
+    mic(h2x, h2y, h2z, d2x, d2y, d2z);
+    const double r1 = sqrt(d1x*d1x + d1y*d1y + d1z*d1z), ir1 = 1.0 / r1;
+    const double r2 = sqrt(d2x*d2x + d2y*d2y + d2z*d2z), ir2 = 1.0 / r2;
+    const double u1x = d1x*ir1, u1y = d1y*ir1, u1z = d1z*ir1;
+    const double u2x = d2x*ir2, u2y = d2y*ir2, u2z = d2z*ir2;
+    const double e1 = exp(-a * (r1 - r0)), y1 = 1.0 - e1, dy1 = a * e1;
+    const double e2 = exp(-a * (r2 - r0)), y2 = 1.0 - e2, dy2 = a * e2;
+    double cs = u1x*u2x + u1y*u2y + u1z*u2z;
+    if (cs > 0.999999) cs = 0.999999; else if (cs < -0.999999) cs = -0.999999;
+    const double dt_ang = acos(cs) - th0;
+    const double sn = sqrt(cs * cs < 1.0 - 1e-12 ? (1.0 - cs * cs) : 1e-12);
+    const double k1 = -ir1 / sn, k2 = -ir2 / sn;
+    const double gth1x = k1 * (u2x - cs * u1x), gth1y = k1 * (u2y - cs * u1y), gth1z = k1 * (u2z - cs * u1z);
+    const double gth2x = k2 * (u1x - cs * u2x), gth2y = k2 * (u1y - cs * u2y), gth2z = k2 * (u1z - cs * u2z);
+
+    const double ys = y1 + y2, y2sum = y1*y1 + y2*y2, y12 = y1 * y2, dt2 = dt_ang * dt_ang;
+    e_mol = c_in[0]*ys + c_in[1]*y2sum + c_in[2]*y12 + c_in[3]*dt_ang + c_in[4]*dt2
+          + c_in[5]*dt2*dt_ang + c_in[6]*dt2*dt2 + c_in[7]*ys*dt_ang
+          + c_in[8]*(y1*y1*y1 + y2*y2*y2) + c_in[9]*y12*ys;
+
+    const double py1 = c_in[0] + 2.0*c_in[1]*y1 + c_in[2]*y2 + c_in[7]*dt_ang + 3.0*c_in[8]*y1*y1 + c_in[9]*(2.0*y12 + y2*y2);
+    const double py2 = c_in[0] + 2.0*c_in[1]*y2 + c_in[2]*y1 + c_in[7]*dt_ang + 3.0*c_in[8]*y2*y2 + c_in[9]*(2.0*y12 + y1*y1);
+    const double pt  = c_in[3] + 2.0*c_in[4]*dt_ang + 3.0*c_in[5]*dt2 + 4.0*c_in[6]*dt2*dt_ang + c_in[7]*ys;
+
+    const double gh1x = py1 * dy1 * u1x + pt * gth1x;
+    const double gh1y = py1 * dy1 * u1y + pt * gth1y;
+    const double gh1z = py1 * dy1 * u1z + pt * gth1z;
+    const double gh2x = py2 * dy2 * u2x + pt * gth2x;
+    const double gh2y = py2 * dy2 * u2y + pt * gth2y;
+    const double gh2z = py2 * dy2 * u2z + pt * gth2z;
+    fh1x = -gh1x; fh1y = -gh1y; fh1z = -gh1z;
+    fh2x = -gh2x; fh2y = -gh2y; fh2z = -gh2z;
+    fox  = gh1x + gh2x; foy = gh1y + gh2y; foz = gh1z + gh2z;
+}
+
+__global__ void k_md_u1_epot64(
+    int Nm, WsMdCell cell,
+    const int3* __restrict__ mols,
+    const double2* __restrict__ pxy64, const double2* __restrict__ pzv64,
+    double* __restrict__ out_epot
+) {
+    __shared__ double sh[256];
+    double s = 0.0;
+    const int stride = gridDim.x * 256;
+    for (int mi = blockIdx.x * 256 + threadIdx.x; mi < Nm; mi += stride) {
+        const int3 m = mols[mi];
+        const double2 o_xy = pxy64[m.x],  h1_xy = pxy64[m.y], h2_xy = pxy64[m.z];
+        double e_mol, fox, foy, foz, fh1x, fh1y, fh1z, fh2x, fh2y, fh2z;
+        u1_mol_ef(o_xy.x, o_xy.y, pzv64[m.x].x, h1_xy.x, h1_xy.y, pzv64[m.y].x, h2_xy.x, h2_xy.y, pzv64[m.z].x,
+                  cell, e_mol, fox, foy, foz, fh1x, fh1y, fh1z, fh2x, fh2y, fh2z);
+        s += e_mol;
+    }
+    sh[threadIdx.x] = s;
+    __syncthreads();
+    for (int o = 128; o > 0; o >>= 1) {
+        if (threadIdx.x < o) sh[threadIdx.x] += sh[threadIdx.x + o];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) atomicAdd(out_epot, sh[0]);
+}
+
+// Per-molecule symplectic Velocity-Verlet r-RESPA inner step (1 thread = 1 H2O molecule)
+__global__ void k_md_u1_respa_step(
+    int Nm, int k_sub, double dt_in, double dt_out,
+    float thresh_out2, float thresh_l2_2, float thresh_l1_2,
+    bool check_l2, bool check_l1,
+    double inv_m_o, double inv_m_h, WsMdCell cell,
+    const int3* __restrict__ mols,
+    const float* __restrict__ Fs,
+    double2* __restrict__ pxy64, double2* __restrict__ pzv64, double2* __restrict__ vyz64,
+    const float4* __restrict__ ref_out, const float4* __restrict__ ref_l2, const float4* __restrict__ ref_l1,
+    float4* __restrict__ pos_s, int* __restrict__ flags
+) {
+    const int mi = blockIdx.x * blockDim.x + threadIdx.x;
+    bool trig_out = false, trig_l2 = false, trig_l1 = false;
+    if (mi < Nm) {
+        const int3 m = mols[mi];
+        const int io = m.x, ih1 = m.y, ih2 = m.z;
+        const float4 roo = __ldg(ref_out + io), roh1 = __ldg(ref_out + ih1), roh2 = __ldg(ref_out + ih2);
+        double2 oxy = pxy64[io],  ozv = pzv64[io],  ovyz = vyz64[io];
+        double2 h1xy = pxy64[ih1], h1zv = pzv64[ih1], h1vyz = vyz64[ih1];
+        double2 h2xy = pxy64[ih2], h2zv = pzv64[ih2], h2vyz = vyz64[ih2];
+
+        double ox = oxy.x, oy = oxy.y, oz = ozv.x, ovx = ozv.y, ovy = ovyz.x, ovz = ovyz.y;
+        double h1x = h1xy.x, h1y = h1xy.y, h1z = h1zv.x, h1vx = h1zv.y, h1vy = h1vyz.x, h1vz = h1vyz.y;
+        double h2x = h2xy.x, h2y = h2xy.y, h2z = h2zv.x, h2vx = h2zv.y, h2vy = h2vyz.x, h2vz = h2vyz.y;
+
+        // Full outer kick (handles merged post-half-kick + pre-half-kick across macro-steps)
+        const double ko_out = dt_out * kMdConv * inv_m_o, kh_out = dt_out * kMdConv * inv_m_h;
+        ovx  += ko_out * (double)Fs[3*(size_t)io + 0];  ovy  += ko_out * (double)Fs[3*(size_t)io + 1];  ovz  += ko_out * (double)Fs[3*(size_t)io + 2];
+        h1vx += kh_out * (double)Fs[3*(size_t)ih1 + 0]; h1vy += kh_out * (double)Fs[3*(size_t)ih1 + 1]; h1vz += kh_out * (double)Fs[3*(size_t)ih1 + 2];
+        h2vx += kh_out * (double)Fs[3*(size_t)ih2 + 0]; h2vy += kh_out * (double)Fs[3*(size_t)ih2 + 1]; h2vz += kh_out * (double)Fs[3*(size_t)ih2 + 2];
+
+        const double ko_h = 0.5 * dt_in * kMdConv * inv_m_o, kh_h = 0.5 * dt_in * kMdConv * inv_m_h;
+        double e_mol, fox, foy, foz, fh1x, fh1y, fh1z, fh2x, fh2y, fh2z;
+        u1_mol_ef(ox, oy, oz, h1x, h1y, h1z, h2x, h2y, h2z, cell, e_mol, fox, foy, foz, fh1x, fh1y, fh1z, fh2x, fh2y, fh2z);
+
+        for (int sub = 0; sub < k_sub; ++sub) {
+            ovx += ko_h * fox; ovy += ko_h * foy; ovz += ko_h * foz;
+            h1vx += kh_h * fh1x; h1vy += kh_h * fh1y; h1vz += kh_h * fh1z;
+            h2vx += kh_h * fh2x; h2vy += kh_h * fh2y; h2vz += kh_h * fh2z;
+            ox  += dt_in * ovx;  oy  += dt_in * ovy;  oz  += dt_in * ovz;
+            h1x += dt_in * h1vx; h1y += dt_in * h1vy; h1z += dt_in * h1vz;
+            h2x += dt_in * h2vx; h2y += dt_in * h2vy; h2z += dt_in * h2vz;
+            u1_mol_ef(ox, oy, oz, h1x, h1y, h1z, h2x, h2y, h2z, cell, e_mol, fox, foy, foz, fh1x, fh1y, fh1z, fh2x, fh2y, fh2z);
+            ovx += ko_h * fox; ovy += ko_h * foy; ovz += ko_h * foz;
+            h1vx += kh_h * fh1x; h1vy += kh_h * fh1y; h1vz += kh_h * fh1z;
+            h2vx += kh_h * fh2x; h2vy += kh_h * fh2y; h2vz += kh_h * fh2z;
+        }
+
+        pxy64[io] = make_double2(ox, oy);   pzv64[io] = make_double2(oz, ovx);   vyz64[io] = make_double2(ovy, ovz);
+        pxy64[ih1] = make_double2(h1x, h1y); pzv64[ih1] = make_double2(h1z, h1vx); vyz64[ih1] = make_double2(h1vy, h1vz);
+        pxy64[ih2] = make_double2(h2x, h2y); pzv64[ih2] = make_double2(h2z, h2vx); vyz64[ih2] = make_double2(h2vy, h2vz);
+
+        auto wr_chk = [&](int si, float xf, float yf, float zf, const float4& ro) {
+            pos_s[si] = make_float4(xf, yf, zf, ro.w);
+            float dx = xf - ro.x, dy = yf - ro.y, dz = zf - ro.z;
+            if (dx*dx + dy*dy + dz*dz >= thresh_out2) trig_out = true;
+            if (check_l2) { float4 r2 = __ldg(ref_l2 + si); dx = xf-r2.x; dy = yf-r2.y; dz = zf-r2.z; if (dx*dx+dy*dy+dz*dz >= thresh_l2_2) trig_l2 = true; }
+            if (check_l1) { float4 r1 = __ldg(ref_l1 + si); dx = xf-r1.x; dy = yf-r1.y; dz = zf-r1.z; if (dx*dx+dy*dy+dz*dz >= thresh_l1_2) trig_l1 = true; }
+        };
+        wr_chk(io,  (float)ox,  (float)oy,  (float)oz,  roo);
+        wr_chk(ih1, (float)h1x, (float)h1y, (float)h1z, roh1);
+        wr_chk(ih2, (float)h2x, (float)h2y, (float)h2z, roh2);
+    }
+    const unsigned m_out = __ballot_sync(0xffffffffu, trig_out);
+    const unsigned m_l2  = check_l2 ? __ballot_sync(0xffffffffu, trig_l2) : 0u;
+    const unsigned m_l1  = check_l1 ? __ballot_sync(0xffffffffu, trig_l1) : 0u;
+    if ((threadIdx.x & 31) == 0) {
+        if (m_out) atomicOr(flags + 0, 1);
+        if (m_l2)  atomicOr(flags + 1, 1);
+        if (m_l1)  atomicOr(flags + 2, 1);
+    }
+}
+
+#if CUDART_VERSION >= 12040
+__global__ void k_md_u1_respa_step_cond(
+    int Nm, int k_sub, double dt_in, double dt_out,
+    float thresh_out2, float thresh_l2_2, float thresh_l1_2,
+    bool check_l2, bool check_l1, bool use_gpu_reb,
+    double inv_m_o, double inv_m_h, WsMdCell cell,
+    const int3* __restrict__ mols,
+    const float* __restrict__ Fs,
+    double2* __restrict__ pxy64, double2* __restrict__ pzv64, double2* __restrict__ vyz64,
+    const float4* __restrict__ ref_out, const float4* __restrict__ ref_l2, const float4* __restrict__ ref_l1,
+    float4* __restrict__ pos_s, int* __restrict__ flags,
+    cudaGraphConditionalHandle h_reb, cudaGraphConditionalHandle h_force, cudaGraphConditionalHandle h_while
+) {
+    __shared__ int s_trig[3];
+    if (threadIdx.x < 3) s_trig[threadIdx.x] = 0;
+    __syncthreads();
+    const int mi = blockIdx.x * blockDim.x + threadIdx.x;
+    bool trig_out = false, trig_l2 = false, trig_l1 = false;
+    if (mi < Nm) {
+        const int3 m = mols[mi];
+        const int io = m.x, ih1 = m.y, ih2 = m.z;
+        const float4 roo = __ldg(ref_out + io), roh1 = __ldg(ref_out + ih1), roh2 = __ldg(ref_out + ih2);
+        double2 oxy = pxy64[io],  ozv = pzv64[io],  ovyz = vyz64[io];
+        double2 h1xy = pxy64[ih1], h1zv = pzv64[ih1], h1vyz = vyz64[ih1];
+        double2 h2xy = pxy64[ih2], h2zv = pzv64[ih2], h2vyz = vyz64[ih2];
+
+        double ox = oxy.x, oy = oxy.y, oz = ozv.x, ovx = ozv.y, ovy = ovyz.x, ovz = ovyz.y;
+        double h1x = h1xy.x, h1y = h1xy.y, h1z = h1zv.x, h1vx = h1zv.y, h1vy = h1vyz.x, h1vz = h1vyz.y;
+        double h2x = h2xy.x, h2y = h2xy.y, h2z = h2zv.x, h2vx = h2zv.y, h2vy = h2vyz.x, h2vz = h2vyz.y;
+
+        const double ko_out = dt_out * kMdConv * inv_m_o, kh_out = dt_out * kMdConv * inv_m_h;
+        ovx  += ko_out * (double)Fs[3*(size_t)io + 0];  ovy  += ko_out * (double)Fs[3*(size_t)io + 1];  ovz  += ko_out * (double)Fs[3*(size_t)io + 2];
+        h1vx += kh_out * (double)Fs[3*(size_t)ih1 + 0]; h1vy += kh_out * (double)Fs[3*(size_t)ih1 + 1]; h1vz += kh_out * (double)Fs[3*(size_t)ih1 + 2];
+        h2vx += kh_out * (double)Fs[3*(size_t)ih2 + 0]; h2vy += kh_out * (double)Fs[3*(size_t)ih2 + 1]; h2vz += kh_out * (double)Fs[3*(size_t)ih2 + 2];
+
+        const double ko_h = 0.5 * dt_in * kMdConv * inv_m_o, kh_h = 0.5 * dt_in * kMdConv * inv_m_h;
+        double e_mol, fox, foy, foz, fh1x, fh1y, fh1z, fh2x, fh2y, fh2z;
+        u1_mol_ef(ox, oy, oz, h1x, h1y, h1z, h2x, h2y, h2z, cell, e_mol, fox, foy, foz, fh1x, fh1y, fh1z, fh2x, fh2y, fh2z);
+
+        for (int sub = 0; sub < k_sub; ++sub) {
+            ovx += ko_h * fox; ovy += ko_h * foy; ovz += ko_h * foz;
+            h1vx += kh_h * fh1x; h1vy += kh_h * fh1y; h1vz += kh_h * fh1z;
+            h2vx += kh_h * fh2x; h2vy += kh_h * fh2y; h2vz += kh_h * fh2z;
+            ox  += dt_in * ovx;  oy  += dt_in * ovy;  oz  += dt_in * ovz;
+            h1x += dt_in * h1vx; h1y += dt_in * h1vy; h1z += dt_in * h1vz;
+            h2x += dt_in * h2vx; h2y += dt_in * h2vy; h2z += dt_in * h2vz;
+            u1_mol_ef(ox, oy, oz, h1x, h1y, h1z, h2x, h2y, h2z, cell, e_mol, fox, foy, foz, fh1x, fh1y, fh1z, fh2x, fh2y, fh2z);
+            ovx += ko_h * fox; ovy += ko_h * foy; ovz += ko_h * foz;
+            h1vx += kh_h * fh1x; h1vy += kh_h * fh1y; h1vz += kh_h * fh1z;
+            h2vx += kh_h * fh2x; h2vy += kh_h * fh2y; h2vz += kh_h * fh2z;
+        }
+
+        pxy64[io] = make_double2(ox, oy);   pzv64[io] = make_double2(oz, ovx);   vyz64[io] = make_double2(ovy, ovz);
+        pxy64[ih1] = make_double2(h1x, h1y); pzv64[ih1] = make_double2(h1z, h1vx); vyz64[ih1] = make_double2(h1vy, h1vz);
+        pxy64[ih2] = make_double2(h2x, h2y); pzv64[ih2] = make_double2(h2z, h2vx); vyz64[ih2] = make_double2(h2vy, h2vz);
+
+        auto wr_chk = [&](int si, float xf, float yf, float zf, const float4& ro) {
+            pos_s[si] = make_float4(xf, yf, zf, ro.w);
+            float dx = xf - ro.x, dy = yf - ro.y, dz = zf - ro.z;
+            if (dx*dx + dy*dy + dz*dz >= thresh_out2) trig_out = true;
+            if (check_l2) { float4 r2 = __ldg(ref_l2 + si); dx = xf-r2.x; dy = yf-r2.y; dz = zf-r2.z; if (dx*dx+dy*dy+dz*dz >= thresh_l2_2) trig_l2 = true; }
+            if (check_l1) { float4 r1 = __ldg(ref_l1 + si); dx = xf-r1.x; dy = yf-r1.y; dz = zf-r1.z; if (dx*dx+dy*dy+dz*dz >= thresh_l1_2) trig_l1 = true; }
+        };
+        wr_chk(io,  (float)ox,  (float)oy,  (float)oz,  roo);
+        wr_chk(ih1, (float)h1x, (float)h1y, (float)h1z, roh1);
+        wr_chk(ih2, (float)h2x, (float)h2y, (float)h2z, roh2);
+    }
+    const unsigned m_out = __ballot_sync(0xffffffffu, trig_out);
+    const unsigned m_l2  = check_l2 ? __ballot_sync(0xffffffffu, trig_l2) : 0u;
+    const unsigned m_l1  = check_l1 ? __ballot_sync(0xffffffffu, trig_l1) : 0u;
+    if ((threadIdx.x & 31) == 0) {
+        if (m_out) atomicOr(&s_trig[0], 1);
+        if (m_l2)  atomicOr(&s_trig[1], 1);
+        if (m_l1)  atomicOr(&s_trig[2], 1);
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        const int blk_any = s_trig[0] | (check_l2 ? s_trig[1] : 0) | (check_l1 ? s_trig[2] : 0);
+        if (blk_any) {
+            if (s_trig[0]) atomicOr(flags + 0, 1);
+            if (check_l2 && s_trig[1]) atomicOr(flags + 1, 1);
+            if (check_l1 && s_trig[2]) atomicOr(flags + 2, 1);
+            __threadfence();
+        }
+        if (atomicAdd(flags + 10, 1) == (int)gridDim.x - 1) {
+            __threadfence();
+            flags[10] = 0;
+            const int f0 = atomicAdd(flags + 0, 0);
+            const int f1 = check_l2 ? atomicAdd(flags + 1, 0) : 0;
+            const int f2 = check_l1 ? atomicAdd(flags + 2, 0) : 0;
+            const int any = f0 | f1 | f2;
+            if (use_gpu_reb) {
+                cudaGraphSetConditional(h_reb, any ? 1u : 0u);
+                if (!any) {
+                    const int step = flags[3] + 1;
+                    flags[3] = step;
+                    cudaGraphSetConditional(h_while, (step < flags[4]) ? 1u : 0u);
+                }
+            } else {
+                if (any) {
+                    flags[5] = 1;
+                    flags[9] = f0 ? 1 : (f1 ? 2 : 3);
+                    cudaGraphSetConditional(h_force, 0u);
+                    cudaGraphSetConditional(h_while, 0u);
+                } else {
+                    const int step = flags[3] + 1;
+                    flags[3] = step;
+                    cudaGraphSetConditional(h_while, (step < flags[4]) ? 1u : 0u);
+                }
+            }
+        }
+    }
+}
+#endif
+
 // Exact FP64 potential energy reduction (immune to FP32 atomicAdd ULP loss at |E| ~ 2e8 eV!)
 __global__ void k_md_epot64(
     int Np, bool has_sw, bool tail_on,
@@ -1206,7 +1487,8 @@ void run_ws_md_bench(
     const WsLists& wl,
     const std::vector<float>& Fs_init_host,
     WsLaunchCtx& ctx,
-    RunKFn&& run_k, RunZblFn&& run_zbl_red
+    RunKFn&& run_k, RunZblFn&& run_zbl_red,
+    double b2r_rband = 0.0, bool b2r_band_split = false
 ) {
     const int nsteps = std::getenv("LOUPT_WS_MD_STEPS") ? std::atoi(std::getenv("LOUPT_WS_MD_STEPS")) : 500;
     const int nwarm  = std::getenv("LOUPT_WS_MD_WARM")  ? std::atoi(std::getenv("LOUPT_WS_MD_WARM"))  : 50;
@@ -1419,8 +1701,10 @@ void run_ws_md_bench(
     const bool need_slot4_l0 = (need_l0 && slot2_kind != 3 && slot3_kind != 2);
     const int do_part = std::getenv("LOUPT_WS_MD_PART") ? std::atoi(std::getenv("LOUPT_WS_MD_PART")) : 2;
     const double cpad = std::getenv("LOUPT_WS_MD_CPAD") ? std::atof(std::getenv("LOUPT_WS_MD_CPAD")) : 0.06;
-    const bool part_l2 = (do_part >= 1) && (slot2_kind == 2);
-    const double r2_core = part_l2 ? std::min(slot2_r, slot2_base + cpad) : slot2_r;
+    const bool part_l2 = (slot2_kind == 2) && (b2r_band_split || (do_part >= 1));
+    const double r2_core = !part_l2 ? slot2_r
+                         : (b2r_band_split ? std::min(slot2_r, b2r_rband + skin_l2)
+                                           : std::min(slot2_r, slot2_base + cpad));
     int tmp3_stride = tmp2_stride;
 
     std::vector<double2> h_pxy((size_t)Np), h_pzv((size_t)Np), h_vyz((size_t)Np);
@@ -1489,8 +1773,8 @@ void run_ws_md_bench(
         if (share_l1_a3)       { ctx.wo2 = d_wo2.p; ctx.W.eid2 = d_e1.p; if constexpr (!kWsE4) ctx.v2 = d_v1.p; }
         else if (need_b2v_sep) { ctx.wo2 = d_wo2.p; ctx.W.eid2 = d_e2.p; if constexpr (!kWsE4) ctx.v2 = d_v2.p; }
         if (need_l0)   { ctx.row0 = d_row0.p; ctx.il0 = d_il0.p; }
-        if (need_csr2) { ctx.b2p_row = d_row2.p; ctx.b2p_il = d_il2.p; }
-        else if (b2p_same_r0 || b2r_same_r0) { ctx.b2p_row = d_row0.p; ctx.b2p_il = d_il0.p; }
+        if (need_csr2) { ctx.b2p_row = d_row2.p; ctx.b2p_il = d_il2.p; ctx.b2r_near = b2r_band_split ? d_tmp2_live.p : nullptr; }
+        else if (b2p_same_r0 || b2r_same_r0) { ctx.b2p_row = d_row0.p; ctx.b2p_il = d_il0.p; ctx.b2r_near = nullptr; }
         if (need_tail) { ctx.rowt = d_rowt.p; ctx.ilt = d_ilt.p; }
     };
     bind_ctx();
@@ -1778,8 +2062,97 @@ void run_ws_md_bench(
     const int fv_env = std::getenv("LOUPT_WS_MD_FUSE_VERLET") ? std::atoi(std::getenv("LOUPT_WS_MD_FUSE_VERLET")) : 1;
     const bool fv_nol0 = (C0 == 0) && !ctx.l0dir && !ctx.l0quad && !ctx.l0vec && (Sp == 2 || Sp == 3);
     const bool fv_c0   = (fv_env >= 1) && (C0 > 0) && !ctx.sb.on && !ctx.l0vec && (C0 == 1 || C0 == 4) && (S == 2 || S == 3);
-    const bool use_fuse_verlet = (fv_env != 0) && kWsE4 && use_gpu_reb &&
+    const int u1_respa = std::getenv("LOUPT_WS_U1_RESPA") ? std::max(0, std::atoi(std::getenv("LOUPT_WS_U1_RESPA"))) : 0;
+    const double dt_out = (u1_respa > 0) ? (u1_respa * dt) : dt;
+
+    const bool use_fuse_verlet = (u1_respa == 0) && (fv_env != 0) && kWsE4 && use_gpu_reb &&
         (fv_nol0 || fv_c0) && ctx.fuse_eg;
+
+    // Pair Water H2O molecules for U1-Water r-RESPA & verify FD force accuracy on molecule 0
+    Buf<int3> d_mols;
+    int Nm = 0, mol_sp_o = 1, mol_sp_h = 0;
+    double inv_m_o = 1.0 / 15.9994, inv_m_h = 1.0 / 1.00794;
+    if (u1_respa > 0) {
+        std::vector<int> orig_to_si(N, -1);
+        for (int si = 0; si < Np; ++si) if (wl.perm[si] >= 0) orig_to_si[wl.perm[si]] = si;
+        int ncx = 1, ncy = 1, ncz = 1;
+        for (int r = 0; r < 3; ++r) {
+            double hinv_n = std::sqrt(cell.inv[r]*cell.inv[r] + cell.inv[3+r]*cell.inv[3+r] + cell.inv[6+r]*cell.inv[6+r]);
+            int nc = std::max(1, std::min(48, (int)std::floor(1.0 / (std::max(1e-6, hinv_n) * 1.8))));
+            if (r == 0) ncx = nc; else if (r == 1) ncy = nc; else ncz = nc;
+        }
+        auto wrap_bin = [&](double x, double y, double z, int& bx, int& by, int& bz) {
+            double fx = x*cell.inv[0] + y*cell.inv[3] + z*cell.inv[6]; fx -= std::floor(fx);
+            double fy = x*cell.inv[1] + y*cell.inv[4] + z*cell.inv[7]; fy -= std::floor(fy);
+            double fz = x*cell.inv[2] + y*cell.inv[5] + z*cell.inv[8]; fz -= std::floor(fz);
+            bx = std::min(ncx - 1, std::max(0, (int)(fx * ncx)));
+            by = std::min(ncy - 1, std::max(0, (int)(fy * ncy)));
+            bz = std::min(ncz - 1, std::max(0, (int)(fz * ncz)));
+        };
+        std::vector<std::vector<int>> h_bins((size_t)ncx * ncy * ncz);
+        for (int hj = 0; hj < N; ++hj) {
+            if (Z_atom[hj] != 1) continue;
+            int bx, by, bz;
+            wrap_bin(pos_init[3*(size_t)hj+0], pos_init[3*(size_t)hj+1], pos_init[3*(size_t)hj+2], bx, by, bz);
+            h_bins[((size_t)bx * ncy + by) * ncz + bz].push_back(hj);
+        }
+        std::vector<int3> h_mols;
+        h_mols.reserve(N / 3);
+        for (int oi = 0; oi < N; ++oi) {
+            if (Z_atom[oi] != 8) continue;
+            const double ox = pos_init[3*(size_t)oi+0], oy = pos_init[3*(size_t)oi+1], oz = pos_init[3*(size_t)oi+2];
+            int obx, oby, obz;
+            wrap_bin(ox, oy, oz, obx, oby, obz);
+            int best1 = -1, best2 = -1; double r1 = 1e9, r2 = 1e9;
+            for (int dx_b = -1; dx_b <= 1; ++dx_b) {
+                int bx = (obx + dx_b + ncx) % ncx;
+                for (int dy_b = -1; dy_b <= 1; ++dy_b) {
+                    int by = (oby + dy_b + ncy) % ncy;
+                    for (int dz_b = -1; dz_b <= 1; ++dz_b) {
+                        int bz = (obz + dz_b + ncz) % ncz;
+                        for (int hj : h_bins[((size_t)bx * ncy + by) * ncz + bz]) {
+                            double rx = pos_init[3*(size_t)hj+0]-ox, ry = pos_init[3*(size_t)hj+1]-oy, rz = pos_init[3*(size_t)hj+2]-oz;
+                            double f0 = rx*cell.inv[0]+ry*cell.inv[3]+rz*cell.inv[6]; f0 -= std::nearbyint(f0);
+                            double f1 = rx*cell.inv[1]+ry*cell.inv[4]+rz*cell.inv[7]; f1 -= std::nearbyint(f1);
+                            double f2 = rx*cell.inv[2]+ry*cell.inv[5]+rz*cell.inv[8]; f2 -= std::nearbyint(f2);
+                            double dx = f0*cell.c[0]+f1*cell.c[3]+f2*cell.c[6];
+                            double dy = f0*cell.c[1]+f1*cell.c[4]+f2*cell.c[7];
+                            double dz = f0*cell.c[2]+f1*cell.c[5]+f2*cell.c[8];
+                            double d2 = dx*dx + dy*dy + dz*dz;
+                            if (d2 < r1) { r2 = r1; best2 = best1; r1 = d2; best1 = hj; }
+                            else if (d2 < r2) { r2 = d2; best2 = hj; }
+                        }
+                    }
+                }
+            }
+            if (best1 < 0 || best2 < 0 || r2 > 1.35 * 1.35) {
+                std::fprintf(stderr, "ws_md u1_respa: failed to pair O=%d (r2=%.4f)\n", oi, std::sqrt(r2));
+                std::exit(1);
+            }
+            int sio = orig_to_si[oi], sih1 = orig_to_si[best1], sih2 = orig_to_si[best2];
+            mol_sp_o = wl.z_sort[sio]; mol_sp_h = wl.z_sort[sih1];
+            inv_m_o = mass_sp.inv_m[mol_sp_o]; inv_m_h = mass_sp.inv_m[mol_sp_h];
+            h_mols.push_back(make_int3(sio, sih1, sih2));
+        }
+        Nm = (int)h_mols.size();
+        d_mols.up(h_mols);
+        // Host FP64 FD check on molecule 0
+        int3 m0 = h_mols[0];
+        double e0, fo[3], fh1[3], fh2[3];
+        u1_mol_ef(h_px[m0.x], h_py[m0.x], h_pz[m0.x], h_px[m0.y], h_py[m0.y], h_pz[m0.y], h_px[m0.z], h_py[m0.z], h_pz[m0.z],
+                  cell, e0, fo[0], fo[1], fo[2], fh1[0], fh1[1], fh1[2], fh2[0], fh2[1], fh2[2]);
+        const double hh = 1e-6; double max_fd_err = 0.0;
+        for (int c = 0; c < 3; ++c) {
+            double ep, em, d[9] = {};
+            double ho[3]={h_px[m0.x],h_py[m0.x],h_pz[m0.x]}, hh1[3]={h_px[m0.y],h_py[m0.y],h_pz[m0.y]}, hh2[3]={h_px[m0.z],h_py[m0.z],h_pz[m0.z]};
+            hh1[c] += hh; u1_mol_ef(ho[0],ho[1],ho[2], hh1[0],hh1[1],hh1[2], hh2[0],hh2[1],hh2[2], cell, ep, d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7],d[8]);
+            hh1[c] -= 2*hh; u1_mol_ef(ho[0],ho[1],ho[2], hh1[0],hh1[1],hh1[2], hh2[0],hh2[1],hh2[2], cell, em, d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7],d[8]);
+            max_fd_err = std::max(max_fd_err, std::fabs(fh1[c] + (ep - em) / (2.0 * hh)));
+        }
+        std::printf("ws_md u1_respa: Nm=%d k_sub=%d dt_in=%.3f dt_out=%.3f | FD max|an-fd|=%.3e\n",
+                    Nm, u1_respa, dt, dt_out, max_fd_err);
+        if (!(max_fd_err < 1e-8)) std::exit(2);
+    }
     std::printf("ws_md init: N=%d bins=%dx%dx%d (n_st=%d lanes=%d ortho=%d) r_out=%.2f r_l2=%.2f r_l1=%.2f (gr=%d greb=%d fv=%d sh12=%d l1src=%d) | step0 parity: rms %.4f meV/A max %.3e eV/A\n",
                 N, nx, ny, nz, n_st, lanes_outer, is_ortho ? 1 : 0, r_outer, r_l2_list, r_l1_list, use_graph, use_gpu_reb ? 1 : 0, use_fuse_verlet ? 1 : 0, share_l1_a3 ? 1 : 0, l1_src_kind, rms_df_mev, max_df);
 
@@ -1877,16 +2250,17 @@ void run_ws_md_bench(
         d_epot64.zero(1, st);
         k_md_epot64<<<128, 256, 0, st>>>(Np, ctx.has_sw, ctx.tail_on, ctx.perm, ctx.zs,
                                          ctx.sws, ctx.Eml, ctx.ezs, ctx.e0z, ctx.et, d_epot64.p);
+        if (u1_respa > 0) k_md_u1_epot64<<<128, 256, 0, st>>>(Nm, cell, d_mols.p, d_pxy.p, d_pzv.p, d_epot64.p);
         ctx.fuse_eg = saved_feg;
 
-        k_md_half_kick<<<(Np + 255) / 256, 256, 0, st>>>(Np, S, +0.5 * dt, mass_sp, ctx.perm, ctx.zs, ctx.Fs, d_pzv.p, d_vyz.p);
+        k_md_half_kick<<<(Np + 255) / 256, 256, 0, st>>>(Np, S, +0.5 * dt_out, mass_sp, ctx.perm, ctx.zs, ctx.Fs, d_pzv.p, d_vyz.p);
         d_ekin.zero(1, st);
         k_md_ekin<<<128, 256, 0, st>>>(Np, S, mass_sp, ctx.perm, ctx.zs, d_pzv.p, d_vyz.p, d_ekin.p);
         CK(cudaMemcpyAsync(&epot, d_epot64.p, sizeof(double), cudaMemcpyDeviceToHost, st));
         CK(cudaMemcpyAsync(&ekin, d_ekin.p, sizeof(double), cudaMemcpyDeviceToHost, st));
         CK(cudaStreamSynchronize(st));
         temp = 2.0 * ekin / (3.0 * N * kMdKb);
-        k_md_half_kick<<<(Np + 255) / 256, 256, 0, st>>>(Np, S, -0.5 * dt, mass_sp, ctx.perm, ctx.zs, ctx.Fs, d_pzv.p, d_vyz.p);
+        k_md_half_kick<<<(Np + 255) / 256, 256, 0, st>>>(Np, S, -0.5 * dt_out, mass_sp, ctx.perm, ctx.zs, ctx.Fs, d_pzv.p, d_vyz.p);
     };
 
     // -------------------------------------------------------------------------
@@ -2074,12 +2448,19 @@ void run_ws_md_bench(
             cudaGraph_t body_g = nullptr;
             add_cond_node(md_graph, {}, h_while, cudaGraphCondTypeWhile, body_g);
 
-            // Stage 1: Fused Verlet + disp check + last-block conditional gate (ZERO extra launch!)
+            // Stage 1: Fused Verlet (or U1-Water r-RESPA) + disp check + last-block conditional gate (ZERO extra launch!)
             CK(cudaStreamBeginCaptureToGraph(st, body_g, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal));
-            k_md_verlet_step_cond<<<(Np + 255) / 256, 256, 0, st>>>(
-                Np, S, dt, thresh_out2, thresh_l2_2, thresh_l1_2, check_l2, check_l1, use_gpu_reb,
-                mass_sp, ctx.Fs, d_pxy.p, d_pzv.p, d_vyz.p,
-                d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_flags.p, h_reb, h_force, h_while);
+            if (u1_respa > 0) {
+                k_md_u1_respa_step_cond<<<(Nm + 255) / 256, 256, 0, st>>>(
+                    Nm, u1_respa, dt, dt_out, thresh_out2, thresh_l2_2, thresh_l1_2, check_l2, check_l1, use_gpu_reb,
+                    inv_m_o, inv_m_h, cell, d_mols.p, ctx.Fs, d_pxy.p, d_pzv.p, d_vyz.p,
+                    d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_flags.p, h_reb, h_force, h_while);
+            } else {
+                k_md_verlet_step_cond<<<(Np + 255) / 256, 256, 0, st>>>(
+                    Np, S, dt, thresh_out2, thresh_l2_2, thresh_l1_2, check_l2, check_l1, use_gpu_reb,
+                    mass_sp, ctx.Fs, d_pxy.p, d_pzv.p, d_vyz.p,
+                    d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_flags.p, h_reb, h_force, h_while);
+            }
             CK(cudaStreamEndCapture(st, &cap_out));
 
             auto stage1_leaves = get_leaves(body_g);
@@ -2211,10 +2592,17 @@ void run_ws_md_bench(
 #endif
         d_flags.zero(3, st);
         for (int s = 0; s < n_run; ++s) {
-            k_md_verlet_step<<<(Np + 255) / 256, 256, 0, st>>>(
-                Np, S, dt, thresh_out2, thresh_l2_2, thresh_l1_2, check_l2, check_l1,
-                mass_sp, ctx.Fs, d_pxy.p, d_pzv.p, d_vyz.p,
-                d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_flags.p);
+            if (u1_respa > 0) {
+                k_md_u1_respa_step<<<(Nm + 255) / 256, 256, 0, st>>>(
+                    Nm, u1_respa, dt, dt_out, thresh_out2, thresh_l2_2, thresh_l1_2, check_l2, check_l1,
+                    inv_m_o, inv_m_h, cell, d_mols.p, ctx.Fs, d_pxy.p, d_pzv.p, d_vyz.p,
+                    d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_flags.p);
+            } else {
+                k_md_verlet_step<<<(Np + 255) / 256, 256, 0, st>>>(
+                    Np, S, dt, thresh_out2, thresh_l2_2, thresh_l1_2, check_l2, check_l1,
+                    mass_sp, ctx.Fs, d_pxy.p, d_pzv.p, d_vyz.p,
+                    d_ref_out.p, d_ref_l2.p, d_ref_l1.p, d_pos_s.p, d_flags.p);
+            }
             CK(cudaMemcpyAsync(h_flags, d_flags.p, 3 * sizeof(int), cudaMemcpyDeviceToHost, st));
             CK(cudaStreamSynchronize(st));
             if (h_flags[0]) {
@@ -2236,8 +2624,8 @@ void run_ws_md_bench(
         }
     };
 
-    // Start leapfrog: pull v(0) back to v(-dt/2)
-    k_md_half_kick<<<(Np + 255) / 256, 256, 0, st>>>(Np, S, -0.5 * dt, mass_sp, ctx.perm, ctx.zs, ctx.Fs, d_pzv.p, d_vyz.p);
+    // Start leapfrog / r-RESPA: pull v(0) back to v(-dt_out/2)
+    k_md_half_kick<<<(Np + 255) / 256, 256, 0, st>>>(Np, S, -0.5 * dt_out, mass_sp, ctx.perm, ctx.zs, ctx.Fs, d_pzv.p, d_vyz.p);
 
     int warm_o = 0, warm_l2 = 0, warm_l1 = 0;
     run_nve_steps(nwarm, warm_o, warm_l2, warm_l1);
@@ -2265,15 +2653,16 @@ void run_ws_md_bench(
     const double l1_int  = n_l1 > 0    ? ((double)nsteps / n_l1)    : (double)nsteps;
     const double reb_amort_ns = (n_outer * outer_reb_ns + n_l2 * inner_l2_ns + n_l1 * inner_l1_ns) / std::max(1, nsteps);
 
-    std::printf("ws_md (%d steps, dt=%.2ffs, skin=%.2f/%.2f/%.2f gr=%d): whole_md %.3f ns/atom-step | force_skin %.3f integ %.3f reb_amort %.3f (out %.2fx%d [%.1f], l2 %.2fx%d [%.1f], l1 %.2fx%d [%.1f]) | l1_skin %.2fx | T %.1f->%.1fK dE %+.3f meV/at\n",
-                nsteps, dt, skin_out, skin_l2, skin_l1, use_graph, whole_md_ns, force_skin_ns, integ_ns, reb_amort_ns,
+    const double whole_md_per_inner = (u1_respa > 0) ? (whole_md_ns / u1_respa) : whole_md_ns;
+    std::printf("ws_md (%d steps, dt=%.2ffs%s, skin=%.2f/%.2f/%.2f gr=%d): whole_md %.3f ns/atom-step (eff_inner %.3f) | force_skin %.3f integ %.3f reb_amort %.3f (out %.2fx%d [%.1f], l2 %.2fx%d [%.1f], l1 %.2fx%d [%.1f]) | l1_skin %.2fx | T %.1f->%.1fK dE %+.3f meV/at\n",
+                nsteps, dt_out, u1_respa > 0 ? " respa" : "", skin_out, skin_l2, skin_l1, use_graph, whole_md_ns, whole_md_per_inner, force_skin_ns, integ_ns, reb_amort_ns,
                 outer_reb_ns, n_outer, out_int, inner_l2_ns, n_l2, l2_int, inner_l1_ns, n_l1, l1_int, l1_skin_ratio, T_start, T_end, dE_mev_pa);
-    std::printf("RESULT_WS_MD {\"name\": \"%s\", \"N\": %d, \"steps\": %d, \"dt\": %.3f, \"T0\": %.1f, \"skin_out\": %.3f, \"skin_l2\": %.3f, \"skin_l1\": %.3f, \"graph\": %d, "
+    std::printf("RESULT_WS_MD {\"name\": \"%s\", \"N\": %d, \"steps\": %d, \"dt\": %.3f, \"u1_respa\": %d, \"eff_inner_ns\": %.4f, \"T0\": %.1f, \"skin_out\": %.3f, \"skin_l2\": %.3f, \"skin_l1\": %.3f, \"graph\": %d, "
                 "\"whole_md_ns\": %.4f, \"force_skin_ns\": %.4f, \"integ_ns\": %.4f, \"reb_amort_ns\": %.4f, "
                 "\"outer_reb_ns\": %.4f, \"inner_l2_ns\": %.4f, \"inner_reb_ns\": %.4f, \"n_outer\": %d, \"n_l2\": %d, \"n_inner\": %d, "
                 "\"e1_live_pa\": %.3f, \"e2_live_pa\": %.3f, \"l1_skin_ratio\": %.4f, "
                 "\"step0_rms_mev\": %.4f, \"T_start\": %.2f, \"T_end\": %.2f, \"dE_mev_pa\": %.4f}\n",
-                name, N, nsteps, dt, T0, skin_out, skin_l2, skin_l1, use_graph,
+                name, N, nsteps, dt_out, u1_respa, whole_md_per_inner, T0, skin_out, skin_l2, skin_l1, use_graph,
                 whole_md_ns, force_skin_ns, integ_ns, reb_amort_ns,
                 outer_reb_ns, inner_l2_ns, inner_l1_ns, n_outer, n_l2, n_l1,
                 e1_live_pa, e2_live_pa, l1_skin_ratio,

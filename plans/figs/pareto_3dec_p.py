@@ -1,6 +1,5 @@
-"""Loup-T Pareto (5 Dec 2026): Modal ws27 on B200, LOUPT_WS V33b, Wave 8-14 checkpoints.
-Whole-MD = true 300-step NVE ns/atom-step; exact = force-only. B200 pass 1 only (the run hit the 720 s timeout
-before pass 2; earlier rounds showed <= 0.3% pass-to-pass drift). Faint dotted = previous frontier (ws23-ws25).
+"""Loup-T Pareto (6 Dec 2026): Modal ws29a/ws29b on B200, Waves 15-17 + anchors (2-pass mean).
+Whole-MD = true 300-step NVE ns/atom-step; exact = force-only. Faint dotted = previous ws27 frontier (B200 pass 1).
 Run: python plans/figs/pareto_3dec_p.py
 """
 import os
@@ -13,24 +12,51 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 INK, GRAY, GRID, SURF = "#0b0b0b", "#8e8d87", "#e6e5e1", "#fcfcfb"
 BLUE, ORANGE, GREEN, RED = "#1d6fd0", "#ea6526", "#16967f", "#c23b22"
 
-# (name, valid_F meV/A, exact ns, whole-MD ns)  -- ws27 B200 pass 1
+# (name, valid_F meV/A, exact ns, whole-MD ns) -- ws29a/ws29b B200 2-pass means
 STO = [
-    ("s21n20", 38.28, 0.853, 1.179), ("s14n13", 37.43, 0.916, 1.220), ("s30n13", 30.26, 1.739, 2.079),
-    ("s29n17", 28.99, 2.084, 2.492), ("s29n16", 25.17, 2.143, 2.649), ("s30n14", 22.60, 2.975, 3.478),
-    ("s29n08", 21.87, 2.487, 2.989), ("s29n09", 18.82, 2.751, 3.350), ("s22n36", 18.39, 1.758, 2.223),
-    ("s27n13", 17.02, 3.248, 3.699), ("s29n10", 15.72, 2.988, 3.622), ("s28n17", 14.64, 2.676, 3.296),
-    ("s29n18", 12.31, 3.157, 3.784), ("s28n18", 10.50, 3.588, 4.353), ("s14n12", 10.44, 2.685, 3.188),
-    ("s29n11", 8.31, 4.755, 5.425), ("s12b12", 8.16, 3.038, 3.831), ("s29n12", 6.89, 5.233, 6.426),
+    ("s21n20", 38.28, 0.923, 1.224),
+    ("s30n13", 30.26, 1.800, 2.116),
+    ("s32w16", 29.65, 1.926, 2.285),
+    ("s22n36", 18.39, 1.796, 2.248),
+    ("s32w05", 17.57, 2.314, 2.897),
+    ("s32w15", 8.86, 4.964, 5.759),
+    ("s31n05", 8.49, 4.719, 5.472),
+    ("s12b12", 8.16, 2.848, 3.637),
+    ("s32w06", 8.15, 3.236, 4.187),
+    ("s32w17", 7.73, 6.024, 6.799),
+    ("s31n06", 7.62, 5.657, 6.336),
+    ("s32w09", 6.76, 6.537, 7.881),
+    ("s31n07", 6.39, 6.131, 7.329),
 ]
 WAT = [
-    ("s12b06w", 33.26, 2.322, 3.486), ("s23n05w", 33.22, 2.414, 3.439), ("s28n05w", 33.06, 3.371, 4.441), ("s30n07w", 31.90, 3.021, 4.065),
-    ("s30n05w", 30.63, 3.364, 4.402), ("s30n01w", 30.56, 3.377, 4.431), ("s28n09w", 29.06, 4.191, 5.331),
-    ("s30n02w", 28.84, 4.993, 6.140), ("s27n08w", 27.87, 4.224, 5.460), ("s30n11w", 27.40, 4.875, 6.324),
-    ("s29n15w", 27.24, 4.420, 5.650), ("s30n08w", 26.66, 5.503, 6.658), ("s29n06w4", 25.13, 5.288, 6.641),
+    ("s12b06w", 33.26, 2.176, 3.304),
+    ("s28n05w", 33.06, 3.314, 4.385),
+    ("s32c02w", 31.17, 2.632, 3.811),
+    ("s32w02w", 28.25, 3.775, 5.015),
+    ("s29n15w", 27.24, 4.377, 5.609),
+    ("s32w14w", 25.72, 5.173, 6.518),
+    ("s32w13w", 25.54, 5.636, 7.010),
+    ("s32w07w", 25.17, 5.931, 7.362),
+    ("s31n16w", 23.71, 6.495, 7.939),
+    ("s32w12w", 23.31, 6.108, 7.596),
+    ("s29n04w8", 20.46, 7.885, 9.643),
+    ("s32w11w", 19.28, 8.321, 10.026),
+    ("s32w08w", 18.99, 8.357, 10.154),
+    ("s31n19w", 18.76, 9.086, 10.891),
+    ("s31n20w", 18.60, 9.641, 11.442),
 ]
-# previous frontier, ws25 B200 whole-MD (valid_F, whole ns)
-STO_PREV = [(38.28, 1.114), (37.43, 1.154), (28.06, 1.634), (18.39, 2.087), (10.44, 2.702), (8.16, 3.348), (7.44, 3.838)]
-WAT_PREV = [(33.26, 3.192), (32.48, 3.422), (31.60, 3.552), (30.81, 4.086), (29.30, 4.188), (27.36, 4.746), (25.90, 6.041)]
+
+# Previous ws27 B200 whole-MD frontier (valid_F, whole ns)
+STO_PREV = [
+    (38.28, 1.179), (30.26, 2.079), (28.99, 2.492), (25.17, 2.649),
+    (21.87, 2.989), (18.82, 3.350), (18.39, 2.223), (14.64, 3.296),
+    (12.31, 3.784), (10.50, 4.353), (10.44, 3.188), (8.16, 3.831), (6.89, 6.426),
+]
+WAT_PREV = [
+    (33.26, 3.486), (33.06, 4.441), (31.90, 4.065), (30.63, 4.402),
+    (29.06, 5.331), (28.84, 6.140), (27.87, 5.460), (27.40, 6.324),
+    (26.66, 6.658), (25.13, 6.641),
+]
 
 
 def front(pts):  # pts: (cost, err)
@@ -62,29 +88,62 @@ def panel(ax, rows, prev, color, title, log, bar=None, lab_off=None):
     fw = front([(w, e) for _, e, _, w in rows])
     stairs(ax, fw, color=INK, lw=2.4, zorder=4)
     on = {(w, e) for w, e in fw}
+    lab_off = lab_off or {}
     for nm, e, f, w in rows:
         ax.plot([f, w], [e, e], color=GRAY, lw=0.7, alpha=0.4)
         ax.scatter([f], [e], s=34, facecolors="none", edgecolors=color, alpha=0.6, zorder=5)
         hot = (w, e) in on
         ax.scatter([w], [e], s=70 if hot else 38, color=color if hot else "#bbb", edgecolor=SURF, zorder=7)
         if hot:
-            ax.annotate(f"{nm} {e:.1f} @ {w:.2f}", (w, e), xytext=(5, 4), textcoords="offset points",
-                        fontsize=6.6, color=INK)
+            dx, dy = lab_off.get(nm, (5, 4))
+            ha = "right" if dx < 0 else "left"
+            ax.annotate(f"{nm} {e:.1f} @ {w:.2f}", (w, e), xytext=(dx, dy), textcoords="offset points",
+                        ha=ha, fontsize=6.6, color=INK)
     if bar:
         ax.axhline(bar, color=RED, ls="--", lw=1.2)
     ax.set_title(title, loc="left", fontsize=10, fontweight="bold", color=INK)
     ax.set_xlabel("B200 ns / atom-step (solid = whole 300-step MD, dashed = exact force)", fontsize=8)
     ax.set_ylabel("valid force RMSE, meV/A", fontsize=8.5)
     if log:
-        ax.set_yticks([7, 8, 10, 12, 15, 20, 30, 40])
+        ax.set_yticks([6, 7, 8, 10, 12, 15, 20, 30, 40])
         ax.get_yaxis().set_major_formatter(matplotlib.ticker.ScalarFormatter())
 
 
+STO_OFF = {
+    "s21n20": (8, 5),
+    "s30n13": (6, 4),
+    "s32w16": (6, -9),
+    "s22n36": (-6, -8),
+    "s32w05": (6, 4),
+    "s12b12": (-6, -9),
+    "s32w06": (5, 5),
+    "s31n06": (-6, -10),
+    "s31n07": (6, 4),
+}
+WAT_OFF = {
+    "s12b06w": (6, 4),
+    "s32c02w": (6, 4),
+    "s32w02w": (6, 4),
+    "s29n15w": (6, 4),
+    "s32w14w": (4, 7),
+    "s32w13w": (-8, -9),
+    "s32w07w": (7, -3),
+    "s32w12w": (6, 4),
+    "s29n04w8": (6, 4),
+    "s32w11w": (7, 5),
+    "s32w08w": (-8, 5),
+    "s31n19w": (6, 3),
+    "s31n20w": (-6, -11),
+}
+
 fig, (a, b) = plt.subplots(1, 2, figsize=(17, 7), facecolor=SURF)
-panel(a, STO, STO_PREV, BLUE, "SrTiO3, B200 (320,000 atoms, 600 K NVE)", True)
-panel(b, WAT, WAT_PREV, ORANGE, "Water, B200 (331,776 atoms, 300 K NVE)", False, bar=34.0)
-b.set_ylim(24.5, 34.5)
-fig.suptitle("Loup-T Pareto, Modal ws27 (LOUPT_WS V33b, Wave 8-14; B200 pass 1 only)  -  dotted = ws25 frontier",
+panel(a, STO, STO_PREV, BLUE, "SrTiO3, B200 (320,000 atoms, 600 K NVE)", True, lab_off=STO_OFF)
+panel(b, WAT, WAT_PREV, ORANGE, "Water, B200 (331,776 atoms, 300 K NVE)", False, bar=34.0, lab_off=WAT_OFF)
+a.set_xlim(0.7, 9.2)
+a.set_ylim(5.6, 44.0)
+b.set_xlim(1.8, 13.0)
+b.set_ylim(17.3, 35.0)
+fig.suptitle("Loup-T Pareto, Modal ws29a/ws29b (Waves 15-17 + anchors, B200 2-pass mean)  -  dotted = ws27 frontier",
              fontsize=12, fontweight="bold", color=INK)
 fig.tight_layout(rect=(0, 0, 1, 0.95))
 out = os.path.join(HERE, "pareto_3dec_p.png")

@@ -1,0 +1,54 @@
+{
+  "mode": "compare",
+  "results": {
+    "frames": 30,
+    "atoms": 19440,
+    "force_meV_A_replay_vs_stock": {
+      "rms": 0.986004599754886,
+      "max_abs": 5.863398313522339,
+      "count": 58320,
+      "exact_matches": 1
+    },
+    "force_meV_A_vs_teacher": {
+      "stock": {
+        "rms": 32.40318613674055,
+        "max_abs": 186.7054959925079,
+        "count": 58320,
+        "exact_matches": 0
+      },
+      "replay": {
+        "rms": 32.389185539177504,
+        "max_abs": 184.565659442749,
+        "count": 58320,
+        "exact_matches": 0
+      },
+      "anchor": {
+        "rms": 33.461420476323475,
+        "max_abs": 186.1195523730468,
+        "count": 58320,
+        "exact_matches": 0
+      }
+    },
+    "energy_meV_atom_replay_vs_stock": {
+      "rms": 0.07152969219702685,
+      "max_abs": 0.19290123464088538,
+      "count": 30,
+      "exact_matches": 6
+    },
+    "energy_meV_atom_stock_repeat": {
+      "rms": 0.0,
+      "max_abs": 0.0,
+      "count": 4,
+      "exact_matches": 4
+    }
+  },
+  "sha256": {
+    "valid.xyz": "3b88a456922b0d8941e6072738fc8bd27cfc834ba65b44272e72bc35a060f04c",
+    "water_radial4_basis.txt": "a421ead77d3519b2531a10f815d431843d814b46059593675ab95f9f61b667dc",
+    "water_radial4_calibrated_table.loupt": "4a18fa85007da5e118dc9e560748233b285e1c64e4abd249c79656dd1983581c",
+    "water_s23n05w_original.loupt": "9f6962fc458f0f9a0e649dfda6b13d089cc026cc52cdd0da9aa2b13cd6419e8e",
+    "rank4_ws": "5f0d2db33ded7e48c4fdec70a165eb423c213772ad14642babecf3b914f6e83d",
+    "replay": "8d2a92bdd392fd3dec7ebe64e0f6dad25a38f90ff6af955098d1b984c946c073",
+    "stock_probe": "6234bd3b072f80c85dd6d7e62c686ae11681fb20b1f7f3133894562874482570"
+  }
+}

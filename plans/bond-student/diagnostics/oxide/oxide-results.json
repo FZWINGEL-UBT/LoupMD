@@ -1,0 +1,1415 @@
+{
+  "metric_units": {
+    "E": "meV/atom",
+    "F": "meV/angstrom, component RMSE",
+    "S": "meV/angstrom^3"
+  },
+  "protocol": {
+    "init": "ws_hub/data/sto/valid.xyz frame 0, 320 atoms",
+    "ramp": "900 to 5000 K, Langevin friction .01/fs, dt 1 fs, 4 ps per block, two restarts per seed",
+    "seeds": [
+      1,
+      2,
+      3
+    ],
+    "failure": "temperature >3 times setpoint at a 100-step check, or non-finite",
+    "model": "native FP32 conservative inference"
+  },
+  "models": {
+    "s21n20-original": {
+      "fresh": {
+        "file": "runs/s21n20-original-fresh.log",
+        "scores": {
+          "valid_F": 38.260453,
+          "valid_E": 0.263705,
+          "valid_S": 0.683729,
+          "test_F": 30.201698,
+          "test_E": 0.187455,
+          "test_S": 0.192437,
+          "hot_fresh_F": 10527.669213,
+          "hot_fresh_E": 69.612471,
+          "hot_fresh_S": 52.59881
+        },
+        "source_path": "heads/s21n20/fresh-holdout/log"
+      },
+      "ramp": {
+        "complete_seeds": 3,
+        "attempted_blocks": 6,
+        "survived": 0,
+        "min_distance_A": 0.0702,
+        "max_force_component_eV_A": 1795590.625,
+        "onsets_K": [
+          2950.0,
+          2642.5,
+          2642.5,
+          1925.0,
+          2130.0,
+          2130.0
+        ],
+        "mean_among_failures_K": 2403.3333333333335,
+        "trials": [
+          {
+            "seed": 1,
+            "file": "runs/s21n20-original-seed-1.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "blown at 2000.000000 fs (T_set 2950 K)",
+                "min_distance_A": 0.26,
+                "max_force_component_eV_A": 50491.12,
+                "final_T_K": 59866356.0
+              },
+              {
+                "block": 1,
+                "status": "blown at 1700.000000 fs (T_set 2642 K)",
+                "min_distance_A": 0.155,
+                "max_force_component_eV_A": 108767.35,
+                "final_T_K": 266653703.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_v21/s21n20_r2_2L_l1_diet_nol0_36_34_h28_b2v_cv1_tl.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 2,
+            "onsets": [
+              2000,
+              1700
+            ],
+            "onset_T": [
+              2950.0,
+              2642.5
+            ],
+            "rmin": 0.1549,
+            "fmax": 108767.3516,
+            "T_ratio_mean": 0.9514,
+            "steps": 3700,
+            "wall_s": 24.7,
+            "source_path": "ramps/s21n20-original/seed-1.log"
+          },
+          {
+            "seed": 2,
+            "file": "runs/s21n20-original-seed-2.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "blown at 1700.000000 fs (T_set 2642 K)",
+                "min_distance_A": 0.07,
+                "max_force_component_eV_A": 432565.19,
+                "final_T_K": 3517565266.0
+              },
+              {
+                "block": 1,
+                "status": "blown at 1000.000000 fs (T_set 1925 K)",
+                "min_distance_A": 0.075,
+                "max_force_component_eV_A": 1795590.62,
+                "final_T_K": 6866188207.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_v21/s21n20_r2_2L_l1_diet_nol0_36_34_h28_b2v_cv1_tl.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 2,
+            "onsets": [
+              1700,
+              1000
+            ],
+            "onset_T": [
+              2642.5,
+              1925.0
+            ],
+            "rmin": 0.0702,
+            "fmax": 1795590.625,
+            "T_ratio_mean": 0.9398,
+            "steps": 2700,
+            "wall_s": 15.4,
+            "source_path": "ramps/s21n20-original/seed-2.log"
+          },
+          {
+            "seed": 3,
+            "file": "runs/s21n20-original-seed-3.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "blown at 1200.000000 fs (T_set 2130 K)",
+                "min_distance_A": 0.326,
+                "max_force_component_eV_A": 13444.31,
+                "final_T_K": 3303915.0
+              },
+              {
+                "block": 1,
+                "status": "blown at 1200.000000 fs (T_set 2130 K)",
+                "min_distance_A": 0.118,
+                "max_force_component_eV_A": 337769.78,
+                "final_T_K": 1183759434.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_v21/s21n20_r2_2L_l1_diet_nol0_36_34_h28_b2v_cv1_tl.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 2,
+            "onsets": [
+              1200,
+              1200
+            ],
+            "onset_T": [
+              2130.0,
+              2130.0
+            ],
+            "rmin": 0.118,
+            "fmax": 337769.7812,
+            "T_ratio_mean": 0.9249,
+            "steps": 2400,
+            "wall_s": 12.3,
+            "source_path": "ramps/s21n20-original/seed-3.log"
+          }
+        ]
+      }
+    },
+    "s21n20-proj2": {
+      "archived": {
+        "file": "runs/s21n20-proj2-archived.log",
+        "scores": {
+          "valid_F": 39.248719,
+          "valid_E": 0.253474,
+          "valid_S": 0.64547,
+          "test_F": 30.895925,
+          "test_E": 0.204296,
+          "test_S": 0.183981,
+          "hot_F": 837.72859,
+          "hot_E": 7.295853,
+          "hot_S": 7.429871,
+          "confirm_F": 881.631307,
+          "confirm_E": 10.073217,
+          "confirm_S": 8.018063
+        },
+        "source_path": "heads/s21n20/proj2/eval.log"
+      },
+      "ramp": {
+        "complete_seeds": 3,
+        "attempted_blocks": 6,
+        "survived": 0,
+        "min_distance_A": 0.1221,
+        "max_force_component_eV_A": 83578.4141,
+        "onsets_K": [
+          3975.0,
+          3975.0,
+          3667.5,
+          3155.0,
+          3565.0,
+          3462.5
+        ],
+        "mean_among_failures_K": 3633.3333333333335,
+        "trials": [
+          {
+            "seed": 1,
+            "file": "runs/s21n20-proj2-seed-1.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "blown at 3000.000000 fs (T_set 3975 K)",
+                "min_distance_A": 0.516,
+                "max_force_component_eV_A": 2891.09,
+                "final_T_K": 314699.0
+              },
+              {
+                "block": 1,
+                "status": "blown at 3000.000000 fs (T_set 3975 K)",
+                "min_distance_A": 0.642,
+                "max_force_component_eV_A": 659.22,
+                "final_T_K": 12998.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/heads/s21n20/proj2/s21n20-proj2.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 2,
+            "onsets": [
+              3000,
+              3000
+            ],
+            "onset_T": [
+              3975.0,
+              3975.0
+            ],
+            "rmin": 0.5162,
+            "fmax": 2891.0881,
+            "T_ratio_mean": 0.9869,
+            "steps": 6000,
+            "wall_s": 32.3,
+            "source_path": "ramps/s21n20-proj2/seed-1.log"
+          },
+          {
+            "seed": 2,
+            "file": "runs/s21n20-proj2-seed-2.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "blown at 2700.000000 fs (T_set 3667 K)",
+                "min_distance_A": 0.581,
+                "max_force_component_eV_A": 1008.21,
+                "final_T_K": 22722.0
+              },
+              {
+                "block": 1,
+                "status": "blown at 2200.000000 fs (T_set 3155 K)",
+                "min_distance_A": 0.122,
+                "max_force_component_eV_A": 39606.35,
+                "final_T_K": 40842618.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/heads/s21n20/proj2/s21n20-proj2.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 2,
+            "onsets": [
+              2700,
+              2200
+            ],
+            "onset_T": [
+              3667.5,
+              3155.0
+            ],
+            "rmin": 0.1221,
+            "fmax": 39606.3516,
+            "T_ratio_mean": 0.9975,
+            "steps": 4900,
+            "wall_s": 29.0,
+            "source_path": "ramps/s21n20-proj2/seed-2.log"
+          },
+          {
+            "seed": 3,
+            "file": "runs/s21n20-proj2-seed-3.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "blown at 2600.000000 fs (T_set 3565 K)",
+                "min_distance_A": 0.186,
+                "max_force_component_eV_A": 16072.98,
+                "final_T_K": 16283069.0
+              },
+              {
+                "block": 1,
+                "status": "blown at 2500.000000 fs (T_set 3462 K)",
+                "min_distance_A": 0.139,
+                "max_force_component_eV_A": 83578.41,
+                "final_T_K": 142834213.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/heads/s21n20/proj2/s21n20-proj2.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 2,
+            "onsets": [
+              2600,
+              2500
+            ],
+            "onset_T": [
+              3565.0,
+              3462.5
+            ],
+            "rmin": 0.1385,
+            "fmax": 83578.4141,
+            "T_ratio_mean": 0.9794,
+            "steps": 5100,
+            "wall_s": 33.3,
+            "source_path": "ramps/s21n20-proj2/seed-3.log"
+          }
+        ]
+      }
+    },
+    "s21n20-cap": {
+      "archived": {
+        "file": "runs/s21n20-cap-archived.log",
+        "scores": {
+          "valid_F": 38.260453,
+          "valid_E": 0.263705,
+          "valid_S": 0.683729,
+          "test_F": 30.201698,
+          "test_E": 0.187455,
+          "test_S": 0.192437,
+          "hot_F": 546.277831,
+          "hot_E": 6.970405,
+          "hot_S": 2.754636,
+          "confirm_F": 555.589931,
+          "confirm_E": 8.591379,
+          "confirm_S": 2.805916
+        },
+        "source_path": "cap/s21n20/w0.1o0-original/eval.log"
+      },
+      "fresh": {
+        "file": "runs/s21n20-cap-fresh.log",
+        "scores": {
+          "valid_F": 38.260453,
+          "valid_E": 0.263705,
+          "valid_S": 0.683729,
+          "test_F": 30.201698,
+          "test_E": 0.187455,
+          "test_S": 0.192437,
+          "hot_fresh_F": 564.70462,
+          "hot_fresh_E": 6.699429,
+          "hot_fresh_S": 2.628637
+        },
+        "source_path": "heads/s21n20-cap/fresh-holdout/log"
+      },
+      "ramp": {
+        "complete_seeds": 3,
+        "attempted_blocks": 6,
+        "survived": 3,
+        "min_distance_A": 0.498,
+        "max_force_component_eV_A": 1044.2112,
+        "onsets_K": [
+          4590.0,
+          4487.5,
+          4590.0
+        ],
+        "mean_among_failures_K": 4555.833333333333,
+        "trials": [
+          {
+            "seed": 1,
+            "file": "runs/s21n20-cap-seed-1.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "blown at 3600.000000 fs (T_set 4590 K)",
+                "min_distance_A": 0.535,
+                "max_force_component_eV_A": 749.47,
+                "final_T_K": 15709.0
+              },
+              {
+                "block": 1,
+                "status": "ok",
+                "min_distance_A": 0.725,
+                "max_force_component_eV_A": 185.93,
+                "final_T_K": 5324.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_v21/s21n20_r2_2L_l1_diet_nol0_36_34_h28_b2v_cv1_tl.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 1,
+            "onsets": [
+              3600
+            ],
+            "onset_T": [
+              4590.0
+            ],
+            "rmin": 0.535,
+            "fmax": 749.4677,
+            "T_ratio_mean": 0.9554,
+            "steps": 7600,
+            "wall_s": 45.8,
+            "source_path": "cap/s21n20/w0.1o0-original/seed-1.log"
+          },
+          {
+            "seed": 2,
+            "file": "runs/s21n20-cap-seed-2.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "blown at 3500.000000 fs (T_set 4487 K)",
+                "min_distance_A": 0.501,
+                "max_force_component_eV_A": 1044.21,
+                "final_T_K": 23251.0
+              },
+              {
+                "block": 1,
+                "status": "ok",
+                "min_distance_A": 0.649,
+                "max_force_component_eV_A": 383.01,
+                "final_T_K": 9131.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_v21/s21n20_r2_2L_l1_diet_nol0_36_34_h28_b2v_cv1_tl.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 1,
+            "onsets": [
+              3500
+            ],
+            "onset_T": [
+              4487.5
+            ],
+            "rmin": 0.5015,
+            "fmax": 1044.2112,
+            "T_ratio_mean": 1.0019,
+            "steps": 7500,
+            "wall_s": 47.4,
+            "source_path": "cap/s21n20/w0.1o0-original/seed-2.log"
+          },
+          {
+            "seed": 3,
+            "file": "runs/s21n20-cap-seed-3.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "ok",
+                "min_distance_A": 0.77,
+                "max_force_component_eV_A": 66.82,
+                "final_T_K": 4959.0
+              },
+              {
+                "block": 1,
+                "status": "blown at 3600.000000 fs (T_set 4590 K)",
+                "min_distance_A": 0.498,
+                "max_force_component_eV_A": 919.3,
+                "final_T_K": 25391.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_v21/s21n20_r2_2L_l1_diet_nol0_36_34_h28_b2v_cv1_tl.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 1,
+            "onsets": [
+              3600
+            ],
+            "onset_T": [
+              4590.0
+            ],
+            "rmin": 0.498,
+            "fmax": 919.3002,
+            "T_ratio_mean": 0.9526,
+            "steps": 7600,
+            "wall_s": 43.7,
+            "source_path": "cap/s21n20/w0.1o0-original/seed-3.log"
+          }
+        ]
+      },
+      "precursor_file": "runs/s21n20-cap-precursors.json"
+    },
+    "s21n20-cap-proj2": {
+      "archived": {
+        "file": "runs/s21n20-cap-proj2-archived.log",
+        "scores": {
+          "valid_F": 39.248719,
+          "valid_E": 0.253474,
+          "valid_S": 0.64547,
+          "test_F": 30.895925,
+          "test_E": 0.204296,
+          "test_S": 0.183981,
+          "hot_F": 553.156106,
+          "hot_E": 4.892735,
+          "hot_S": 4.536214,
+          "confirm_F": 563.48071,
+          "confirm_E": 6.885083,
+          "confirm_S": 4.826788
+        },
+        "source_path": "cap/s21n20/w0.1o0-proj2/eval.log"
+      }
+    },
+    "s21n20-cap-strict005": {
+      "archived": {
+        "file": "runs/s21n20-cap-strict005-archived.log",
+        "scores": {
+          "valid_F": 38.260453,
+          "valid_E": 0.257132,
+          "valid_S": 0.683729,
+          "test_F": 30.201698,
+          "test_E": 0.204067,
+          "test_S": 0.192437,
+          "hot_F": 1094.485986,
+          "hot_E": 14.971781,
+          "hot_S": 6.149385,
+          "confirm_F": 1345.259081,
+          "confirm_E": 15.73296,
+          "confirm_S": 6.538389
+        },
+        "source_path": "cap/s21n20/w0.1o0-strict005/eval.log"
+      }
+    },
+    "s21n20-cap-oo-clamp": {
+      "archived": {
+        "file": "runs/s21n20-cap-oo-clamp-archived.log",
+        "scores": {
+          "valid_F": 38.260453,
+          "valid_E": 0.263705,
+          "valid_S": 0.683729,
+          "test_F": 30.201698,
+          "test_E": 0.187455,
+          "test_S": 0.192437,
+          "hot_F": 590.700729,
+          "hot_E": 6.205489,
+          "hot_S": 3.01306,
+          "confirm_F": 595.08464,
+          "confirm_E": 6.912226,
+          "confirm_S": 3.144607,
+          "fresh_F": 608.364216,
+          "fresh_E": 6.259601,
+          "fresh_S": 3.192352
+        },
+        "source_path": "cap/s21n20/oo/cap_only/log"
+      },
+      "fresh": {
+        "file": "runs/s21n20-cap-oo-clamp-archived.log",
+        "scores": {
+          "hot_fresh_E": 6.259601,
+          "hot_fresh_F": 608.364216,
+          "hot_fresh_S": 3.192352
+        },
+        "source_path": "cap/s21n20/oo/cap_only/log"
+      }
+    },
+    "s21n20-cap-oo-core": {
+      "archived": {
+        "file": "runs/s21n20-cap-oo-core-archived.log",
+        "scores": {
+          "valid_F": 38.260453,
+          "valid_E": 0.263705,
+          "valid_S": 0.683729,
+          "test_F": 30.201698,
+          "test_E": 0.187455,
+          "test_S": 0.192437,
+          "hot_F": 544.351553,
+          "hot_E": 7.488982,
+          "hot_S": 2.645257,
+          "confirm_F": 555.205608,
+          "confirm_E": 9.102035,
+          "confirm_S": 2.788582,
+          "fresh_F": 570.637256,
+          "fresh_E": 7.364696,
+          "fresh_S": 2.544515
+        },
+        "source_path": "cap/s21n20/oo/core_only/log"
+      },
+      "fresh": {
+        "file": "runs/s21n20-cap-oo-core-archived.log",
+        "scores": {
+          "hot_fresh_E": 7.364696,
+          "hot_fresh_F": 570.637256,
+          "hot_fresh_S": 2.544515
+        },
+        "source_path": "cap/s21n20/oo/core_only/log"
+      }
+    },
+    "s21n20-cap-oo-both": {
+      "archived": {
+        "file": "runs/s21n20-cap-oo-both-archived.log",
+        "scores": {
+          "valid_F": 38.260453,
+          "valid_E": 0.263705,
+          "valid_S": 0.683729,
+          "test_F": 30.201698,
+          "test_E": 0.187455,
+          "test_S": 0.192437,
+          "hot_F": 577.728176,
+          "hot_E": 6.413324,
+          "hot_S": 2.861978,
+          "confirm_F": 584.610727,
+          "confirm_E": 7.352016,
+          "confirm_S": 3.071795,
+          "fresh_F": 603.8651,
+          "fresh_E": 6.787754,
+          "fresh_S": 3.078386
+        },
+        "source_path": "cap/s21n20/oo/both/log"
+      },
+      "fresh": {
+        "file": "runs/s21n20-cap-oo-both-archived.log",
+        "scores": {
+          "hot_fresh_E": 6.787754,
+          "hot_fresh_F": 603.8651,
+          "hot_fresh_S": 3.078386
+        },
+        "source_path": "cap/s21n20/oo/both/log"
+      },
+      "ramp": {
+        "complete_seeds": 3,
+        "attempted_blocks": 6,
+        "survived": 6,
+        "min_distance_A": 1.3589,
+        "max_force_component_eV_A": 28.7138,
+        "onsets_K": [],
+        "mean_among_failures_K": null,
+        "trials": [
+          {
+            "seed": 1,
+            "file": "runs/s21n20-cap-oo-both-seed-1.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "ok",
+                "min_distance_A": 1.422,
+                "max_force_component_eV_A": 27.43,
+                "final_T_K": 4870.0
+              },
+              {
+                "block": 1,
+                "status": "ok",
+                "min_distance_A": 1.41,
+                "max_force_component_eV_A": 25.92,
+                "final_T_K": 5177.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/cap/s21n20/oo/s21n20-oo.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 0,
+            "onsets": [],
+            "onset_T": [],
+            "rmin": 1.4104,
+            "fmax": 27.429,
+            "T_ratio_mean": 0.9546,
+            "steps": 8000,
+            "wall_s": 50.4,
+            "source_path": "cap/s21n20/oo/seed-1.log"
+          },
+          {
+            "seed": 2,
+            "file": "runs/s21n20-cap-oo-both-seed-2.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "ok",
+                "min_distance_A": 1.359,
+                "max_force_component_eV_A": 23.68,
+                "final_T_K": 4605.0
+              },
+              {
+                "block": 1,
+                "status": "ok",
+                "min_distance_A": 1.388,
+                "max_force_component_eV_A": 28.71,
+                "final_T_K": 4527.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/cap/s21n20/oo/s21n20-oo.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 0,
+            "onsets": [],
+            "onset_T": [],
+            "rmin": 1.3589,
+            "fmax": 28.7138,
+            "T_ratio_mean": 0.9463,
+            "steps": 8000,
+            "wall_s": 40.6,
+            "source_path": "cap/s21n20/oo/seed-2.log"
+          },
+          {
+            "seed": 3,
+            "file": "runs/s21n20-cap-oo-both-seed-3.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "ok",
+                "min_distance_A": 1.401,
+                "max_force_component_eV_A": 28.56,
+                "final_T_K": 4790.0
+              },
+              {
+                "block": 1,
+                "status": "ok",
+                "min_distance_A": 1.419,
+                "max_force_component_eV_A": 26.28,
+                "final_T_K": 5394.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/cap/s21n20/oo/s21n20-oo.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 0,
+            "onsets": [],
+            "onset_T": [],
+            "rmin": 1.4008,
+            "fmax": 28.5573,
+            "T_ratio_mean": 0.9519,
+            "steps": 8000,
+            "wall_s": 35.6,
+            "source_path": "cap/s21n20/oo/seed-3.log"
+          }
+        ]
+      },
+      "precursor_file": "runs/s21n20-cap-oo-both-precursors.json"
+    },
+    "s21n20-weak-modes": {
+      "archived": {
+        "file": "runs/s21n20-weak-modes-archived.log",
+        "scores": {
+          "valid_F": 38.908464,
+          "valid_E": 0.283355,
+          "valid_S": 0.592671,
+          "test_F": 30.777007,
+          "test_E": 0.221686,
+          "test_S": 0.217086,
+          "hot_F": 542.810703,
+          "hot_E": 7.183328,
+          "hot_S": 3.133946,
+          "confirm_F": 586.236466,
+          "confirm_E": 8.299603,
+          "confirm_S": 3.544319
+        },
+        "source_path": "modes/s21n20/weak-proj2-0.02-40/log"
+      }
+    },
+    "s21n20-strong-modes": {
+      "archived": {
+        "file": "runs/s21n20-strong-modes-archived.log",
+        "scores": {
+          "valid_F": 39.560728,
+          "valid_E": 0.266091,
+          "valid_S": 0.727269,
+          "test_F": 31.075996,
+          "test_E": 0.189631,
+          "test_S": 0.24548,
+          "hot_F": 554.818889,
+          "hot_E": 9.594335,
+          "hot_S": 3.244219,
+          "confirm_F": 602.85599,
+          "confirm_E": 10.268656,
+          "confirm_S": 4.057782
+        },
+        "source_path": "modes/s21n20/strong-proj2-0.02-40/log"
+      }
+    },
+    "s22n36-original": {
+      "fresh": {
+        "file": "runs/s22n36-original-fresh.log",
+        "scores": {
+          "valid_F": 18.39931,
+          "valid_E": 0.135215,
+          "valid_S": 0.181112,
+          "test_F": 13.619847,
+          "test_E": 0.097768,
+          "test_S": 0.185081,
+          "hot_fresh_F": 30393.448424,
+          "hot_fresh_E": 218.31196,
+          "hot_fresh_S": 180.072703
+        },
+        "source_path": "heads/s22n36/fresh-holdout/log"
+      },
+      "ramp": {
+        "complete_seeds": 3,
+        "attempted_blocks": 6,
+        "survived": 0,
+        "min_distance_A": 0.0149,
+        "max_force_component_eV_A": 2893984.5,
+        "onsets_K": [
+          2130.0,
+          1925.0,
+          1822.5,
+          1822.5,
+          2130.0,
+          2130.0
+        ],
+        "mean_among_failures_K": 1993.3333333333333,
+        "trials": [
+          {
+            "seed": 1,
+            "file": "runs/s22n36-original-seed-1.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "blown at 1200.000000 fs (T_set 2130 K)",
+                "min_distance_A": 0.015,
+                "max_force_component_eV_A": 2893984.5,
+                "final_T_K": 150258414881.0
+              },
+              {
+                "block": 1,
+                "status": "blown at 1000.000000 fs (T_set 1925 K)",
+                "min_distance_A": 0.065,
+                "max_force_component_eV_A": 1654275.25,
+                "final_T_K": 14683834030.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_v22/s22n36.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 2,
+            "onsets": [
+              1200,
+              1000
+            ],
+            "onset_T": [
+              2130.0,
+              1925.0
+            ],
+            "rmin": 0.0149,
+            "fmax": 2893984.5,
+            "T_ratio_mean": 0.9328,
+            "steps": 2200,
+            "wall_s": 16.6,
+            "source_path": "ramps/s22n36-original/seed-1.log"
+          },
+          {
+            "seed": 2,
+            "file": "runs/s22n36-original-seed-2.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "blown at 900.000000 fs (T_set 1822 K)",
+                "min_distance_A": 0.158,
+                "max_force_component_eV_A": 90515.55,
+                "final_T_K": 104508946.0
+              },
+              {
+                "block": 1,
+                "status": "blown at 900.000000 fs (T_set 1822 K)",
+                "min_distance_A": 0.106,
+                "max_force_component_eV_A": 151501.45,
+                "final_T_K": 1331578680.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_v22/s22n36.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 2,
+            "onsets": [
+              900,
+              900
+            ],
+            "onset_T": [
+              1822.5,
+              1822.5
+            ],
+            "rmin": 0.106,
+            "fmax": 151501.4531,
+            "T_ratio_mean": 0.929,
+            "steps": 1800,
+            "wall_s": 14.0,
+            "source_path": "ramps/s22n36-original/seed-2.log"
+          },
+          {
+            "seed": 3,
+            "file": "runs/s22n36-original-seed-3.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "blown at 1200.000000 fs (T_set 2130 K)",
+                "min_distance_A": 0.057,
+                "max_force_component_eV_A": 2148336.5,
+                "final_T_K": 30357503020.0
+              },
+              {
+                "block": 1,
+                "status": "blown at 1200.000000 fs (T_set 2130 K)",
+                "min_distance_A": 0.031,
+                "max_force_component_eV_A": 1071595.12,
+                "final_T_K": 12644027872.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_v22/s22n36.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 2,
+            "onsets": [
+              1200,
+              1200
+            ],
+            "onset_T": [
+              2130.0,
+              2130.0
+            ],
+            "rmin": 0.031,
+            "fmax": 2148336.5,
+            "T_ratio_mean": 0.9236,
+            "steps": 2400,
+            "wall_s": 17.5,
+            "source_path": "ramps/s22n36-original/seed-3.log"
+          }
+        ]
+      }
+    },
+    "s22n36-cap": {
+      "archived": {
+        "file": "runs/s22n36-cap-archived.log",
+        "scores": {
+          "valid_F": 18.39931,
+          "valid_E": 0.135215,
+          "valid_S": 0.181112,
+          "test_F": 13.619847,
+          "test_E": 0.097768,
+          "test_S": 0.185081,
+          "hot_F": 437.928676,
+          "hot_E": 6.274166,
+          "hot_S": 2.249449,
+          "confirm_F": 454.637942,
+          "confirm_E": 5.331145,
+          "confirm_S": 2.528856
+        },
+        "source_path": "cap/s22n36/w0.1o0-original/eval.log"
+      },
+      "fresh": {
+        "file": "runs/s22n36-cap-fresh.log",
+        "scores": {
+          "valid_F": 18.39931,
+          "valid_E": 0.135215,
+          "valid_S": 0.181112,
+          "test_F": 13.619849,
+          "test_E": 0.097768,
+          "test_S": 0.185081,
+          "hot_fresh_F": 486.76699,
+          "hot_fresh_E": 6.77628,
+          "hot_fresh_S": 2.211346
+        },
+        "source_path": "heads/s22n36-cap/fresh-holdout/log"
+      }
+    },
+    "s20n19-melt": {
+      "archived": {
+        "file": "runs/s20n19-melt-archived.log",
+        "scores": {
+          "valid_F": 14.911696,
+          "valid_E": 0.171672,
+          "valid_S": 0.325749,
+          "test_F": 11.880869,
+          "test_E": 0.119591,
+          "test_S": 0.097627,
+          "hot_train_F": 99.51736,
+          "hot_train_E": 0.945606,
+          "hot_train_S": 0.598324
+        },
+        "source_path": "heads/s20n19/melt/eval.log"
+      },
+      "fresh": {
+        "file": "runs/s20n19-melt-fresh.log",
+        "scores": {
+          "valid_F": 14.911696,
+          "valid_E": 0.171672,
+          "valid_S": 0.325749,
+          "test_F": 11.88087,
+          "test_E": 0.119591,
+          "test_S": 0.097627,
+          "hot_fresh_F": 109.069177,
+          "hot_fresh_E": 1.144074,
+          "hot_fresh_S": 0.672708
+        },
+        "source_path": "heads/s20n19/fresh-holdout/log"
+      },
+      "ramp": {
+        "complete_seeds": 3,
+        "attempted_blocks": 6,
+        "survived": 6,
+        "min_distance_A": 1.2187,
+        "max_force_component_eV_A": 31.0516,
+        "onsets_K": [],
+        "mean_among_failures_K": null,
+        "trials": [
+          {
+            "seed": 1,
+            "file": "runs/s20n19-melt-seed-1.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "ok",
+                "min_distance_A": 1.378,
+                "max_force_component_eV_A": 26.3,
+                "final_T_K": 5048.0
+              },
+              {
+                "block": 1,
+                "status": "ok",
+                "min_distance_A": 1.219,
+                "max_force_component_eV_A": 29.38,
+                "final_T_K": 4794.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_ws20/s20n19_r2_melt_s14n12_2L_l2_c16_dir_35_33_r040_tl.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 0,
+            "onsets": [],
+            "onset_T": [],
+            "rmin": 1.2187,
+            "fmax": 29.3805,
+            "T_ratio_mean": 0.9577,
+            "steps": 8000,
+            "wall_s": 56.8,
+            "source_path": "heads/s20n19/melt/seed-1.log"
+          },
+          {
+            "seed": 2,
+            "file": "runs/s20n19-melt-seed-2.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "ok",
+                "min_distance_A": 1.435,
+                "max_force_component_eV_A": 21.59,
+                "final_T_K": 4660.0
+              },
+              {
+                "block": 1,
+                "status": "ok",
+                "min_distance_A": 1.303,
+                "max_force_component_eV_A": 25.17,
+                "final_T_K": 4709.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_ws20/s20n19_r2_melt_s14n12_2L_l2_c16_dir_35_33_r040_tl.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 0,
+            "onsets": [],
+            "onset_T": [],
+            "rmin": 1.3032,
+            "fmax": 25.1739,
+            "T_ratio_mean": 0.946,
+            "steps": 8000,
+            "wall_s": 59.1,
+            "source_path": "heads/s20n19/melt/seed-2.log"
+          },
+          {
+            "seed": 3,
+            "file": "runs/s20n19-melt-seed-3.log",
+            "per_block": [
+              {
+                "block": 0,
+                "status": "ok",
+                "min_distance_A": 1.436,
+                "max_force_component_eV_A": 23.4,
+                "final_T_K": 4741.0
+              },
+              {
+                "block": 1,
+                "status": "ok",
+                "min_distance_A": 1.308,
+                "max_force_component_eV_A": 31.05,
+                "final_T_K": 4704.0
+              }
+            ],
+            "load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_ws20/s20n19_r2_melt_s14n12_2L_l2_c16_dir_35_33_r040_tl.loupt",
+            "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz",
+            "frame": 0,
+            "rep": "1,1,1",
+            "N": 320,
+            "T0": 900.0,
+            "T1": 5000.0,
+            "dt": 1.0,
+            "ps": 4.0,
+            "blocks": 2,
+            "steps_per_block": 4000,
+            "check": 100,
+            "blown": 0,
+            "onsets": [],
+            "onset_T": [],
+            "rmin": 1.3083,
+            "fmax": 31.0516,
+            "T_ratio_mean": 0.9474,
+            "steps": 8000,
+            "wall_s": 56.5,
+            "source_path": "heads/s20n19/melt/seed-3.log"
+          }
+        ]
+      }
+    },
+    "s20n20-melt": {
+      "fresh": {
+        "file": "runs/s20n20-melt-fresh.log",
+        "scores": {
+          "valid_F": 12.191458,
+          "valid_E": 0.112965,
+          "valid_S": 0.164755,
+          "test_F": 9.594111,
+          "test_E": 0.052472,
+          "test_S": 0.171322,
+          "hot_fresh_F": 94.911506,
+          "hot_fresh_E": 0.825439,
+          "hot_fresh_S": 0.524109
+        },
+        "source_path": "heads/s20n20/fresh-holdout/log"
+      }
+    }
+  },
+  "finite_differences": {
+    "force_error": 5.39654498865616e-09,
+    "virial_error": 1.1238131492063985e-06,
+    "force_analytic": [
+      13.957283855979078,
+      1.788432941229017,
+      -4.497573153881917,
+      -1.022998312143558,
+      0.7754420165662098,
+      4.3337296708940105
+    ],
+    "force_fd": [
+      13.957283853471834,
+      1.788432946625562,
+      -4.497573152661971,
+      -1.0229983132603593,
+      0.7754420153105456,
+      4.333729668815067
+    ],
+    "virial_analytic": [
+      -729.2151788493395,
+      -10.288604322945204,
+      -42.48869569878634,
+      -651.2787386409004,
+      -47.1007855822813,
+      -749.5714193858581
+    ],
+    "virial_fd": [
+      -729.2151799731527,
+      -10.288604335073614,
+      -42.48869563951985,
+      -651.2787392864539,
+      -47.100785603504384,
+      -749.5714202718772
+    ]
+  },
+  "oxygen_finite_differences": {
+    "force_error": 8.12915779135892e-09,
+    "virial_error": 1.5022651496110484e-06,
+    "force_analytic": [
+      6.4619915502676655,
+      -1.6231432756719046,
+      0.8675875188655553,
+      2.6681883884970343,
+      -2.480674362053661,
+      0.7773421991158209
+    ],
+    "force_fd": [
+      6.461991547723755,
+      -1.623143272411198,
+      0.8675875150743194,
+      2.668188396626192,
+      -2.4806743567751255,
+      0.7773421998535922
+    ],
+    "virial_analytic": [
+      -676.9996111570363,
+      39.938537480598626,
+      -32.15084958053545,
+      -698.2105534569231,
+      -26.153707094210098,
+      -650.452896325956
+    ],
+    "virial_fd": [
+      -676.9996126593014,
+      39.93853744788112,
+      -32.15084955030534,
+      -698.21055431305,
+      -26.153707059961558,
+      -650.4528968847012
+    ]
+  },
+  "fresh_holdout": {
+    "sha256": "531dac86c75535793adbbf7f4057e0ac09c6920b7b729e1a3d7fdb16a2ff81cf",
+    "frames": 16,
+    "trajectory_ids": [
+      "valid-20b0c046f7120d812b4b4e35eaec434de575853555c3d639cacbe4521283f265",
+      "valid-7390e25e4712dc3f593e70b02f15def5d10efe62942863a39423b07ad7bfc677"
+    ],
+    "temperatures_K": [
+      "4000.0",
+      "4000.0",
+      "4000.0",
+      "4000.0",
+      "4000.0",
+      "4000.0",
+      "4000.0",
+      "4000.0",
+      "5000.0",
+      "5000.0",
+      "5000.0",
+      "5000.0",
+      "5000.0",
+      "5000.0",
+      "5000.0",
+      "5000.0"
+    ]
+  },
+  "s20n19_historical_timing": [
+    {
+      "path": "modal_v20/results/ws20_a100_80gb_20261204-195707/out/ws20.log",
+      "line": 95,
+      "lane": "ws20_a100_80gb_20261204-195707",
+      "atoms": 320000,
+      "steps": 300,
+      "whole_md_ns": 6.0891
+    },
+    {
+      "path": "modal_v20/results/ws20_a100_80gb_20261204-195707/out/ws20.log",
+      "line": 325,
+      "lane": "ws20_a100_80gb_20261204-195707",
+      "atoms": 320000,
+      "steps": 300,
+      "whole_md_ns": 6.0901
+    },
+    {
+      "path": "modal_v20/results/ws20_b200_20261204-195752/out/ws20.log",
+      "line": 95,
+      "lane": "ws20_b200_20261204-195752",
+      "atoms": 320000,
+      "steps": 300,
+      "whole_md_ns": 2.8131
+    },
+    {
+      "path": "modal_v20/results/ws20_b200_20261204-195752/out/ws20.log",
+      "line": 325,
+      "lane": "ws20_b200_20261204-195752",
+      "atoms": 320000,
+      "steps": 300,
+      "whole_md_ns": 2.8124
+    }
+  ],
+  "cap_reproduction": {
+    "driver": "reproduce.sh",
+    "patch": "short_contacts.patch",
+    "reference_revision": "f184ee2",
+    "radii_A": {
+      "Ti-Ti": 3.44,
+      "Ti-Sr": 2.8,
+      "Sr-Sr": 3.23,
+      "O-O": 2.12
+    },
+    "transition_halfwidth_A": 0.1,
+    "fresh_fixture": "fresh-75031.xyz.gz",
+    "sampling": "make-fresh in reproduce.sh",
+    "joint_case": "s21n20-oo",
+    "charge_screening": "original native ZBL parameters, extending only the O\u2013O switch radius from 0.858 to 2.12 in the joint case"
+  },
+  "s20n19_historical_timing_file": "runs/s20n19-historical-timing.json"
+}

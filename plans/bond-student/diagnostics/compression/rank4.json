@@ -1,0 +1,223 @@
+{
+  "source": "D:\\Margraf\\LoupMD-fasttiers\\.tmp_o\\design_local\\doublefit\\fixed.loupt",
+  "source_sha256": "ee0b4560abbe6b168e6054ca06d39d27359ac5e447831535998fdaa560cbe185",
+  "singular_values": [
+    196.37028589696916,
+    23.31651608661278,
+    21.31466760474498,
+    8.870746914196454,
+    5.337913136210712,
+    2.5908390072290226,
+    1.429084138881586,
+    1.0687088691661908
+  ],
+  "species": [
+    "H",
+    "O"
+  ],
+  "coefficient_shape": [
+    3,
+    2,
+    2,
+    8,
+    16
+  ],
+  "frames": [
+    {
+      "target": 17,
+      "hot": 8,
+      "close": 20
+    },
+    {
+      "target": 17,
+      "hot": 8,
+      "close": 20
+    }
+  ],
+  "normalization": "C1 acts on sums of Y_lm times Chebyshev radial; species-one-hot, no per-edge normalization; factors and rows remain pre-head-standardization",
+  "check_definition": "45 train-only frames disjoint from the 45 geometry-fit frames. Edge RMS is on C1 fields before aggregation and includes zero force labels.",
+  "weights": "sum_m Y^2=2l+1, full Jacobian includes both radial and l(l+1)/r^2 angular terms. Weight each close frame by .03.",
+  "iterations": 67,
+  "models": {
+    "first4": {
+      "relative_coeff_rms": 0.1533434218795471,
+      "fit": {
+        "value": 1.1063721390261276,
+        "value_by_l": [
+          0.25933447748191846,
+          2.3446407440255417,
+          1.0843092377208814
+        ],
+        "radial_derivative": 2.254970738301549,
+        "radial_derivative_by_l": [
+          0.6162600580600679,
+          4.4264431678369425,
+          1.4081942132839236
+        ],
+        "cartesian_jacobian": 2.0023506433109657,
+        "cartesian_jacobian_by_l": [
+          0.6162600580600679,
+          4.034597934266356,
+          1.2038430405180358
+        ]
+      },
+      "check": {
+        "value": 1.1072187215087488,
+        "value_by_l": [
+          0.2596274505061313,
+          2.3461960583458916,
+          1.0852232762092158
+        ],
+        "radial_derivative": 2.254383681656608,
+        "radial_derivative_by_l": [
+          0.6164168282199137,
+          4.425143393975917,
+          1.4077097256371462
+        ],
+        "cartesian_jacobian": 2.0019651604496422,
+        "cartesian_jacobian_by_l": [
+          0.6164168282199137,
+          4.033780021477886,
+          1.2036439320260668
+        ]
+      },
+      "path": "first4.loupt",
+      "sha256": "9a38633f6f4f5c3f9332c5309ea1844560a1ebb4d30574ac9361bf5df364f1fb"
+    },
+    "svd4": {
+      "relative_coeff_rms": 0.031106007184937022,
+      "fit": {
+        "value": 0.46699038590252706,
+        "value_by_l": [
+          0.3541896580128543,
+          0.5985051608204849,
+          0.5657445960345668
+        ],
+        "radial_derivative": 0.7027809606727003,
+        "radial_derivative_by_l": [
+          0.7220252405189196,
+          0.8035430052379889,
+          0.6422278204631561
+        ],
+        "cartesian_jacobian": 0.6441921286630486,
+        "cartesian_jacobian_by_l": [
+          0.7220252405189196,
+          0.7497704636568376,
+          0.5710947890780428
+        ]
+      },
+      "check": {
+        "value": 0.46675099888939303,
+        "value_by_l": [
+          0.3540072126837483,
+          0.5981480744081908,
+          0.565434277090291
+        ],
+        "radial_derivative": 0.702648935938039,
+        "radial_derivative_by_l": [
+          0.7219879668445166,
+          0.803463241050502,
+          0.642029086503393
+        ],
+        "cartesian_jacobian": 0.6439716189291778,
+        "cartesian_jacobian_by_l": [
+          0.7219879668445166,
+          0.7496252985838471,
+          0.5707952728709383
+        ]
+      },
+      "path": "svd4.loupt",
+      "sha256": "26b273d2fd2a49839b73d509173ad4136d46e897bf0e8260140c0c448d04948b"
+    },
+    "edge4": {
+      "relative_coeff_rms": 0.9278823633897096,
+      "fit": {
+        "value": 0.04079973198681613,
+        "value_by_l": [
+          0.022101965971409256,
+          0.05250002640047252,
+          0.05761755459248347
+        ],
+        "radial_derivative": 0.10102289281861986,
+        "radial_derivative_by_l": [
+          0.06895553851507867,
+          0.12420608635785654,
+          0.10719725469548738
+        ],
+        "cartesian_jacobian": 0.08761461059551899,
+        "cartesian_jacobian_by_l": [
+          0.06895553851507867,
+          0.11103409309827018,
+          0.08546749387254253
+        ]
+      },
+      "check": {
+        "value": 0.040661647026628875,
+        "value_by_l": [
+          0.022060118678741344,
+          0.05240331565340213,
+          0.057352862403903866
+        ],
+        "radial_derivative": 0.10126995329331334,
+        "radial_derivative_by_l": [
+          0.06911032592062492,
+          0.1246601565977582,
+          0.1073802868729969
+        ],
+        "cartesian_jacobian": 0.08773908742323655,
+        "cartesian_jacobian_by_l": [
+          0.06911032592062492,
+          0.11140921997274122,
+          0.0854768072913631
+        ]
+      },
+      "path": "edge4.loupt",
+      "sha256": "5de4e245917cac54c64a3a1132e07f475d0ecc8e69b2ad0b03ebc358657d9450"
+    },
+    "first4_reproject": {
+      "relative_coeff_rms": 0.5019683143177882,
+      "fit": {
+        "value": 0.04349931107447164,
+        "value_by_l": [
+          0.01718226475361397,
+          0.0586254886186756,
+          0.06408471721673704
+        ],
+        "radial_derivative": 0.11503478164927758,
+        "radial_derivative_by_l": [
+          0.06165928667800215,
+          0.14355216925832986,
+          0.12710865255955342
+        ],
+        "cartesian_jacobian": 0.0999528023713088,
+        "cartesian_jacobian_by_l": [
+          0.06165928667800215,
+          0.12841197087962464,
+          0.10143323422350854
+        ]
+      },
+      "check": {
+        "value": 0.04319427324758985,
+        "value_by_l": [
+          0.01711990102314731,
+          0.05827804085893771,
+          0.06356674720516335
+        ],
+        "radial_derivative": 0.11516833005400628,
+        "radial_derivative_by_l": [
+          0.061870286579083174,
+          0.1439964517259461,
+          0.12706309138759567
+        ],
+        "cartesian_jacobian": 0.09993794898891292,
+        "cartesian_jacobian_by_l": [
+          0.061870286579083174,
+          0.12875718844299025,
+          0.10120973206089524
+        ]
+      },
+      "path": "first4_reproject.loupt",
+      "sha256": "9d7bf8d46e4353a6579b64e75648410e101f7c93b7df194baa73d34563562bbf"
+    }
+  }
+}

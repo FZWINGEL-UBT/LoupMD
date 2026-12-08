@@ -1,0 +1,12 @@
+  --load: adopted the checkpoint's rc=3.6000000000000001 rc1=3.6000000000000001 rc2=3.3999999999999999 warp=0 kappa=6 nb=4 lmax=1 C=8 K2=4 H=16 softnorm=0 layer2=3 Cm=4 Cv=1 H2=8 nbv=2 b2v_terms=s:tl basis_r2=1
+  --load: the checkpoint does not record b2v_bilin b2r_sp b2r_x b2r_dq b2r_vr b2r_efg b2r_t3 l2_rv l2_rq l2_skip l1_eqgate l1_gram Cq (the command line's kept)
+loupt s21n20: 366 train frames (366 scale), species 8 22 38, rms_f 0.7457, e0 -10.7993 -3.5998 -3.5998, mol scales 0 0
+  loaded /mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_v21/s21n20_r2_2L_l1_diet_nol0_36_34_h28_b2v_cv1_tl.loupt (1292 params)
+  model: rc 3.60 nb 4 lmax 1 C 8 K2 4 K3 0 H 16 pblock 0(R16) layer2 V (Cm 4 Cv 1 H2 8); params 1292; avg edges/atom 15.31; sigma0 1.409; prep 1.9 s
+  trained in 0.0 s (0.000 s/epoch); e0 -10.79882 -3.59961 -3.59961
+  [train] E=0.500 meV/atom F=45.927 meV/A (MAE 32.083) S=0.8518 meV/A^3 frames 366
+  [valid] E=0.264 meV/atom F=38.260 meV/A (MAE 28.689) S=0.6837 meV/A^3 frames 30
+  [test] E=0.187 meV/atom F=30.202 meV/A (MAE 23.176) S=0.1924 meV/A^3 frames 60
+  [hot_fresh] E=69.612 meV/atom F=10527.669 meV/A (MAE 1101.530) S=52.5988 meV/A^3 frames 16
+  saved /mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/heads/s21n20/fresh-holdout/eval/s21n20.loupt
+RESULT {"name": "s21n20", "train_s": 0.000240, "params": 1292, "valid_F": 38.260453, "valid_E": 0.263705, "valid_S": 0.683729, "test_F": 30.201698, "test_E": 0.187455, "test_S": 0.192437, "hot_fresh_F": 10527.669213, "hot_fresh_E": 69.612471, "hot_fresh_S": 52.598810}

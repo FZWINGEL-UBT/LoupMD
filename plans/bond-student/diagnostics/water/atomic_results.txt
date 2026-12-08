@@ -1,0 +1,47 @@
+coefficients {'base': 44, 'control': 69, 'axis': 69, 'distal': 69, 'axis+distal': 94, 'axis+distal+coop': 96, 'axis+distal+donorshift2': 96, 'axis+distal+donorshift4': 98, 'axis+distal+radialshift2': 96, 'axis+distal+radialshift4': 98, 'axis+distal+distalshift2': 96, 'axis+distal+distalshift4': 98}
+whole-frame FD max abs: 0 4.680743472817994e-07
+whole-frame FD max abs: 1 5.483367360170632e-08
+train 12 frames
+train 24 frames
+train 36 frames
+train 48 frames
+train arm audit (all pairs, foreign ids, H degree!=1, O degree!=2, max O degree) [20776    40    40    39     4]
+valid 12 frames
+valid 24 frames
+valid arm audit (all pairs, foreign ids, H degree!=1, O degree!=2, max O degree) [12964     4     4     4     3]
+base all atom/O/H components RMSE meV/A 193.08 252.23 155.28
+base target atom/O/H components RMSE meV/A 182.72 235.31 149.64
+base hot atom/O/H components RMSE meV/A 212.30 283.04 165.99
+control all atom/O/H components RMSE meV/A 192.54 252.13 154.34
+control target atom/O/H components RMSE meV/A 182.14 235.30 148.58
+control hot atom/O/H components RMSE meV/A 211.81 282.79 165.26
+axis all atom/O/H components RMSE meV/A 183.22 239.55 147.19
+axis target atom/O/H components RMSE meV/A 173.31 224.88 140.61
+axis hot atom/O/H components RMSE meV/A 201.59 266.48 159.53
+distal all atom/O/H components RMSE meV/A 150.43 185.56 129.34
+distal target atom/O/H components RMSE meV/A 143.59 175.42 124.66
+distal hot atom/O/H components RMSE meV/A 163.26 204.33 138.22
+axis+distal all atom/O/H components RMSE meV/A 140.17 173.50 120.09
+axis+distal target atom/O/H components RMSE meV/A 133.63 164.17 115.36
+axis+distal hot atom/O/H components RMSE meV/A 152.42 190.80 129.02
+axis+distal+coop all atom/O/H components RMSE meV/A 140.59 173.42 120.87
+axis+distal+coop target atom/O/H components RMSE meV/A 134.05 164.20 116.08
+axis+distal+coop hot atom/O/H components RMSE meV/A 152.82 190.53 129.92
+axis+distal+donorshift2 all atom/O/H components RMSE meV/A 134.06 162.77 117.09
+axis+distal+donorshift2 target atom/O/H components RMSE meV/A 127.66 153.99 112.20
+axis+distal+donorshift2 hot atom/O/H components RMSE meV/A 146.03 179.05 126.31
+axis+distal+donorshift4 all atom/O/H components RMSE meV/A 133.70 162.44 116.70
+axis+distal+donorshift4 target atom/O/H components RMSE meV/A 127.24 153.49 111.83
+axis+distal+donorshift4 hot atom/O/H components RMSE meV/A 145.75 179.00 125.88
+axis+distal+radialshift2 all atom/O/H components RMSE meV/A 139.24 172.17 119.42
+axis+distal+radialshift2 target atom/O/H components RMSE meV/A 132.81 163.13 114.69
+axis+distal+radialshift2 hot atom/O/H components RMSE meV/A 151.29 188.97 128.36
+axis+distal+radialshift4 all atom/O/H components RMSE meV/A 139.39 172.64 119.34
+axis+distal+radialshift4 target atom/O/H components RMSE meV/A 132.90 163.49 114.59
+axis+distal+radialshift4 hot atom/O/H components RMSE meV/A 151.52 189.61 128.31
+axis+distal+distalshift2 all atom/O/H components RMSE meV/A 137.98 169.23 119.33
+axis+distal+distalshift2 target atom/O/H components RMSE meV/A 131.65 160.39 114.61
+axis+distal+distalshift2 hot atom/O/H components RMSE meV/A 149.84 185.64 128.26
+axis+distal+distalshift4 all atom/O/H components RMSE meV/A 137.04 167.83 118.69
+axis+distal+distalshift4 target atom/O/H components RMSE meV/A 130.45 158.50 113.86
+axis+distal+distalshift4 hot atom/O/H components RMSE meV/A 149.36 185.08 127.80

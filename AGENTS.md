@@ -29,6 +29,8 @@ Practical rules, commands, invariants, and hard-won lessons for working on LoupM
 
 ## 2. Build, Environments & Shell Rules (WSL)
 
+- **Always prototype and test new architectures in pure CUDA/C++ (never PyTorch).** When trying out new model architectures, implement and benchmark them directly in pure CUDA/C++; it is far faster than PyTorch and the extra engineering work is worth it.
+- **Preserve the full student contract for mainstream ideas.** Only prioritize speed/accuracy ideas that preserve everything current Loup-T students support (general conservative atomistic PES, exact $F = -\nabla E$, exact virial/stress, NVE/NVT/NPT/relaxation/defects/melting, full atomic dynamics). Ensemble-restricted (NVT-only, equilibrium-only), lattice-tied, or coarse-grained methods are deferred as separate later tracks.
 - **Always build and run in WSL (`wsl bash`).** Local GPU is **RTX 5060 Ti (`sm_120`)**. Do not touch remote workstations unless explicitly instructed.
 - **Build command:**
   ```bash

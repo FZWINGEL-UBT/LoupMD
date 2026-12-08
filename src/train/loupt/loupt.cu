@@ -145,6 +145,7 @@ struct Opts {
     int basis_r2 = 0;  // --basis-r2 1: E1 solid harmonics Y_lm(vec/rc) + s=(r/rc)^2 radial (zero rsqrtf in L1/B2-V/B2-S)
     std::string hub;  // --hub Z,Z: HubNet, only these species carry energy and send layer-2 features (B2-V)
     int hub_mode = 0;  // --hub-mode: 0 as --hub says; 1 all keep layer-1 energy, layer 2 hub-hub; 2 ... only hubs receive layer 2
+    std::string l1_lmax1_z;  // --l1-lmax1-z Z,Z: zero layer-1 l >= 2 channels for listed receiver species (e.g. 38 for Sr)
     int nb = 8, L = 2, C = 32, K2 = 16, K3 = 0, H = 64, softnorm = 1;
     int k3p = 2;  // --k3-paths: 2 = p M q and tr(A B C) a k; 1 = p M q only (PQ2 carries R112 alone); 3 = p M q and
                   // tr(A^3) (PQ2 carries R112 and A222); 4 = 3 + |M(a) p|^2 (five-body, same projections)
@@ -162,6 +163,11 @@ struct Opts {
     int l2_skip = 0; // --l2-skip 1: direct linear skip readout u2lin[S, D2f] . mvec on H2>0 (B2-R & B2-V)
     int l1_eqgate = 0; // --l1-eqgate 1: nonlinear Hh-gated & CG-coupled equivariant messages (vs, vr, qs, qr; L=1 can generate l=2!)
     int l1_gram = 0;   // --l1-gram 1: full symmetric Layer-1 Gram matrix V_a . V_b (a<=b, K2*(K2+1)/2 invariants from K2 cols!)
+    double b2r_rband = 0.0;  // --b2r-rband R: FMR-3 C^2 quintic taper at [R-w, R] for dropped far channels (>0 enables)
+    double b2r_band_w = 0.4; // --b2r-band-w W: taper width in Angstrom (default 0.4)
+    int b2r_far_cm = -1, b2r_far_cv = -1, b2r_far_ct = -1; // --b2r-far-cm/cv/ct: channels kept in far band (<0 keeps all)
+    std::string b2r_far_quiet_z; // --b2r-far-quiet-z Z,Z: sender species whose all B2-R channels taper out beyond rband (U6)
+    int b2r_iter = 1; // --b2r-iter 1|2: FMR-3 Part B damped O(3)-equivariant multipole relay pass
     int nbv = 0;  // --nbv: B2-V layer 2's own radial count (0: --nb); layer 1 keeps --nb
     int esched = 0;  // --e-sched: 0 step (we 1 -> 4000 at the tail), 1 geometric we 1 -> 4000, 2 we 0.1 -> 4000 and wf 100 -> 30
     int rr = 0;   // --rad-rank R: layer 1's learned rank-R radial (Wr per receiver species and sender column; 0: off)
@@ -184,15 +190,15 @@ struct Opts {
     double rad_prior = 0.0, rad_prior_sn = 0.5, rad_prior_sl = 0.0;
     double ema = 0.0;  // --ema: the weights' EMA decay cap (0: max(0.94, 0.99^bs)); the final weights are the EMA's
     int soap_every = 0, soap_max_dim = 128;  // soap_every 0: max(4, min(16, 12 / max(1, bs / 2)))
-    std::string out = "loupt_out", name = "loupt";
+    std::string out = "loupt_out", name = "loupt", dump_pred;
     int gradcheck = 0, max_train = 0, print_every = 0;
     std::string gc_w;  // gradcheck loss weights "we,wf,ws,wei,wm"
     double gc_h = 1e-5;  // gradcheck parameter step (relative); 1e-6 sits on the round-off floor of the water loss
     std::string bench;   // "nx,ny,nz": time a force pass on the first --train frame repeated so (no training)
     int bench_steps = 100;
     // --md-init: Langevin stability blocks on one frame of this file with the --load weights (no training)
-    std::string md_init, md_rep = "1,1,1";
-    int md_frame = 0, md_blocks = 10, md_seed = 1;
+    std::string md_init, md_rep = "1,1,1", md_dump;
+    int md_frame = 0, md_blocks = 10, md_seed = 1, md_dump_every = 50;
     double md_temp = 300.0, md_ramp = 0.0, md_dt = 0.5, md_ps = 2.0, md_friction = 0.002, md_check = 100.0, md_tmax = 3.0;
     int phase_times = 0;  // --phase-times: time each phase of every training step (synchronises per step)
     int round16 = 0;      // --round16: also evaluate with the weight matrices rounded to FP16 numbers
@@ -795,6 +801,8 @@ struct Model {
     std::vector<int> zs;
     int hubm = 0;  // --hub: bit s set for hub species (0: off)
     int hubsend = 0;  // the species that send layer-2 features under --hub (0: all)
+    int l1_lmax1_m = 0;  // --l1-lmax1-z: bit s set for receiver species restricted to Layer-1 lmax=1
+    int l1_lmax1_keep = 0;  // bitmask of species that keep Layer-1 l >= 2 (inverse of l1_lmax1_m)
     T scale = 1, sigma0 = 1;
     cudaStream_t st{};
     cublasHandle_t cb{};
@@ -817,6 +825,7 @@ struct Model {
     int iWqs = -1, iWqr = -1, iWsq = -1, iWqq1 = -1, iWqq2 = -1, iWdq1 = -1, iWdq2 = -1;  // B2-R quadrupole (--Cq, --b2r-dq, --b2r-vr)
     int iW0 = -1, iWsa = -1, iUp = -1, iVp = -1;                                          // B2-Q
     int iWpol = -1, ibpol = -1, iu2lin = -1;                                              // B2-R (H2 == 0) / --l2-skip 1
+    int iWrels = -1, iWrelv = -1;                                                         // FMR-3 Part B (--b2r-iter 2)
     int iWq = -1, ibq = -1, iWk = -1, ibk = -1;                                           // B2-R Q.K edge gate (--qk-dim)
     int iWev = -1, iWeq = -1, iWeqg = -1, ibeqg = -1;                                     // Wave 11 (--l1-eqgate 1)
     int iWpi[3] = {-1, -1, -1}, iWpo[3] = {-1, -1, -1}, iWlin[3] = {-1, -1, -1};          // P-block
@@ -863,6 +872,7 @@ struct Model {
     Buf<T> vs, vsb, vr, vrb, Gvd, Gvdb, Gvt, Gvtb, Gvl, Gvlb, Gvg, Gvgb, vd1, vd1b, vd2, vd2b;  // B2-V
     Buf<T> msend, msendb, Mvt, dMvt, V1, V1b, Vc, Vcb, Vq, Vqb, PQ1, PQ1b, PQc, PQcb, PQq, PQqb;  // B2-VT
     Buf<T> rphi, rphib, rE, rEb, qs, qsb, qr, qrb, rT, rTb, pol, polb, rQ, rQb, rK, rKb;          // B2-R (Schur-Polar / QMP-2H / QK / Quad)
+    Buf<T> rphi0, rE0, xm1, vs1, xm1b, vs1b, rphib_rel, rEb_rel;                                  // FMR-3 Part B (--b2r-iter 2)
     Buf<T> eqev, eqevb, eqeq, eqeqb, eqg, eqgb;                                                   // Wave 11 (--l1-eqgate 1)
     Buf<T> F, vir_a, dF, enode, bar_en, swdot, al, be, g_e, Eg, Vg, dV, eps;
     Buf<T> gs_sum, gs_cnt, gs_grad, dnet, dtrq;
@@ -886,6 +896,14 @@ struct Model {
     int l2_crq() const { return o.l2_rq > 0 ? o.l2_rq : o.Cq; }
     int b2r_ct_v() const { return b2r_ct(o.Cm, o.Cv, o.Cq, o.b2r_efg); }
     int b2r_cdq_v() const { return (o.b2r_dq && o.Cv > 0 && o.Cq > 0) ? std::min(o.Cv, o.Cq) : ((o.Cq == 0 && o.b2r_efg > 0 && o.Cv > 0) ? o.Cv : 0); }
+    int b2r_cm_rel_v() const { return (o.b2r_rband > 0.0 && o.b2r_far_cm >= 0) ? std::min(o.b2r_far_cm, o.Cm) : o.Cm; }
+    int b2r_cv_rel_v() const { return (o.b2r_rband > 0.0 && o.b2r_far_cv >= 0) ? std::min(o.b2r_far_cv, o.Cv) : o.Cv; }
+    Dims b2r_rel_dims() const {
+        Dims dr = D;
+        dr.Cq = 0; dr.b2r_efg = 0; dr.b2r_dq = 0; dr.b2r_rband = 0.0; dr.b2r_far_qmask = 0;
+        if (b2r_cv_rel_v() == 0) dr.Cv = 0;
+        return dr;
+    }
     bool l2_use_vr() const { return (o.var == 3 && o.Cv > 0) || (o.var == 7 && (o.b2r_vr || o.l2_rv > 0) && o.Cv > 0); }
     bool l2_use_qr() const { return (o.var == 7) && ((o.b2r_vr && o.Cq > 0) || o.l2_rq > 0); }
     int eqg_nv_out() const { return (o.Cv > 0 ? o.Cv : 0) + (l2_use_vr() ? l2_crv() : 0); }
@@ -997,6 +1015,30 @@ struct Model {
                         o.w_ei > 0.0 ? "; --w-ei > 0 fits the others' node energies with 0" : "");
         }
         if (o.L > kMaxL || o.nb > kMaxNB) die("lmax <= 3 (4 in a -DLOUPT_MAXL=4 build) and nb <= 12");
+        l1_lmax1_m = 0; l1_lmax1_keep = 0;
+        if (!o.l1_lmax1_z.empty()) {
+            if (o.L < 2) die("--l1-lmax1-z requires --lmax >= 2");
+            size_t a0 = 0;
+            while (a0 <= o.l1_lmax1_z.size()) {
+                size_t b0 = o.l1_lmax1_z.find(',', a0);
+                if (b0 == std::string::npos) b0 = o.l1_lmax1_z.size();
+                const std::string tok = o.l1_lmax1_z.substr(a0, b0 - a0);
+                if (!tok.empty()) {
+                    const auto it = std::find(zs.begin(), zs.end(), std::atoi(tok.c_str()));
+                    if (it == zs.end()) die("--l1-lmax1-z: atomic number not in the training set:", tok);
+                    l1_lmax1_m |= 1 << (int)(it - zs.begin());
+                }
+                a0 = b0 + 1;
+            }
+            l1_lmax1_keep = ((1 << S) - 1) & ~l1_lmax1_m;
+            if (l1_lmax1_m && l1_lmax1_keep == 0) die("--l1-lmax1-z: all species masked (use --lmax 1)");
+            if (l1_lmax1_m) {
+                std::printf("Layer-1 lmax=1 species mask:");
+                for (int q = 0; q < S; ++q)
+                    if ((l1_lmax1_m >> q) & 1) std::printf(" Z%d", zs[q]);
+                std::printf("\n");
+            }
+        }
         if (o.L > 3 && (o.pblock || o.var == 2)) die("lmax 4 is for the power spectrum paths (not --pblock, B2-E)");
         D.S = S; D.L = o.L; D.nlm = (o.L + 1) * (o.L + 1); D.nb = o.nb; D.C = o.C; D.K2 = o.K2; D.l1_gram = o.l1_gram;
         if (o.l1_gram < 0 || o.l1_gram > 1) die("--l1-gram takes 0 or 1");
@@ -1008,6 +1050,23 @@ struct Model {
         D.var = o.var; D.Cm = o.Cm; D.Cv = o.Cv; D.Cq = o.Cq; D.nb2 = o.nb2; D.H2 = o.H2; D.C2 = o.C2; D.K2e = o.K2e;
         D.qk_dim = o.qk_dim; D.b2v_bilin = o.b2v_bilin; D.b2r_sp = o.b2r_sp; D.b2r_x = o.b2r_x; D.b2r_dq = o.b2r_dq; D.b2r_vr = o.b2r_vr; D.b2r_efg = o.b2r_efg; D.b2r_t3 = o.b2r_t3;
         D.l2_rv = o.l2_rv; D.l2_rq = o.l2_rq; D.l2_skip = o.l2_skip;
+        D.b2r_rband = o.b2r_rband; D.b2r_band_w = o.b2r_band_w;
+        D.b2r_far_cm = o.b2r_far_cm; D.b2r_far_cv = o.b2r_far_cv; D.b2r_far_ct = o.b2r_far_ct;
+        D.b2r_iter = o.b2r_iter;
+        D.b2r_cm_rel = b2r_cm_rel_v();
+        D.b2r_cv_rel = b2r_cv_rel_v();
+        D.b2r_far_qmask = 0;
+        if (!o.b2r_far_quiet_z.empty()) {
+            const char* p = o.b2r_far_quiet_z.c_str();
+            while (*p) {
+                if (*p == ',') { ++p; continue; }
+                char* e = nullptr;
+                const long zv = std::strtol(p, &e, 10);
+                if (e == p || zv <= 0) die("--b2r-far-quiet-z: comma-separated atomic numbers Z (e.g. 1)");
+                for (int q = 0; q < S; ++q) if (zs[q] == (int)zv) D.b2r_far_qmask |= (1 << q);
+                p = e;
+            }
+        }
         D.nb0 = o.l0; D.l0dip = o.l0 ? o.l0dip : 0; D.l0r2 = (o.l0 && o.r0_short > 0.0) ? 1 : 0;
         if (D.l0dip < 0 || D.l0dip > 2) die("--l0-dip takes 0, 1 (dipole) or 2 (dipole + quadrupole invariants)");
         D.Fq = o.l0 ? (D.l0r2 ? 2 : 1) * S * o.l0 + (D.l0dip >= 1 ? S * (S + 1) / 2 : 0) + (D.l0dip >= 2 ? S * (S + 1) / 2 : 0) : 0;
@@ -1073,6 +1132,19 @@ struct Model {
         if (o.b2r_efg && b2r_ct_v() > 8) die("--b2r-efg Ct must be <= 8");
         if (o.b2r_t3 < 0 || o.b2r_t3 > 1) die("--b2r-t3 takes 0 or 1");
         if (o.b2r_t3 && o.var != 7) die("--b2r-t3 is for --layer2 R");
+        if (o.b2r_rband < 0.0) die("--b2r-rband must be >= 0");
+        if (o.b2r_rband > 0.0) {
+            if (o.var != 7) die("--b2r-rband is for --layer2 R");
+            if (o.qk_dim > 0) die("--b2r-rband requires --qk-dim 0");
+            if (o.b2r_band_w <= 0.0 || o.b2r_rband <= o.b2r_band_w) die("--b2r-rband must be > --b2r-band-w > 0");
+            if (o.b2r_rband > o.rc2 + 1e-9) die("--b2r-rband must be <= rc2");
+        }
+        if (o.b2r_iter < 1 || o.b2r_iter > 2) die("--b2r-iter takes 1 or 2");
+        if (o.b2r_iter > 1) {
+            if (o.var != 7) die("--b2r-iter > 1 is for --layer2 R");
+            if (o.qk_dim > 0) die("--b2r-iter > 1 requires --qk-dim 0");
+            if (b2r_cm_rel_v() <= 0) die("--b2r-iter 2 requires at least 1 kept far scalar channel (--b2r-far-cm != 0)");
+        }
         if (o.l2_rv < 0 || o.l2_rv > 4) die("--l2-rv takes 0 .. 4");
         if (o.l2_rv && o.var != 3 && o.var != 7) die("--l2-rv is for --layer2 V or R");
         if (o.l2_rv && (o.Cv <= 0 || o.L < 1)) die("--l2-rv requires Cv > 0 and --lmax >= 1");
@@ -1338,6 +1410,10 @@ struct Model {
                     iWk = add("Wk", QK, o.H, 1);
                     ibk = add("bk", S, QK, 0);
                 }
+                if (o.b2r_iter == 2) {
+                    iWrels = add("Wrels", S * b2r_cm_rel_v(), o.Cm, 0);
+                    if (b2r_cv_rel_v() > 0) iWrelv = add("Wrelv", S * b2r_cv_rel_v(), o.Cv, 0);
+                }
             }
             if (o.l1_eqgate > 0) {
                 iWev = add("Wev", 4, o.C, 1);
@@ -1471,6 +1547,10 @@ struct Model {
                 if (o.qk_dim > 0) {
                     fill(iWq, 0.2 / std::sqrt((double)o.H));
                     fill(iWk, 0.2 / std::sqrt((double)o.H));
+                }
+                if (o.b2r_iter == 2) {
+                    fill(iWrels, 0.05 / std::sqrt((double)o.Cm));
+                    if (iWrelv >= 0) fill(iWrelv, 0.05 / std::sqrt((double)o.Cv));
                 }
             }
             if (o.l1_eqgate > 0) {
@@ -1618,6 +1698,16 @@ struct Model {
                     const int QK = o.Cm * o.qk_dim;
                     rQ.alloc(n2 * QK); rQb.alloc(n2 * QK);
                     rK.alloc(n2 * QK); rKb.alloc(n2 * QK);
+                }
+                if (o.b2r_iter == 2) {
+                    rphi0.alloc(n2 * o.Cm);
+                    xm1.alloc(n2 * o.Cm); xm1b.alloc(n2 * o.Cm);
+                    rphib_rel.alloc(n2 * o.Cm);
+                    if (o.Cv > 0) rE0.alloc(n2 * 3 * o.Cv);
+                    if (b2r_cv_rel_v() > 0) {
+                        vs1.alloc(n2 * 3 * o.Cv); vs1b.alloc(n2 * 3 * o.Cv);
+                        rEb_rel.alloc(n2 * 3 * o.Cv);
+                    }
                 }
             }
             if (o.l1_eqgate > 0) {
@@ -1841,6 +1931,7 @@ struct Model {
             const int r = R(l, N);
             const size_t ofs = tangent ? (size_t)r : 0;
             k_build_gx<T><<<nblk((long)r * ssn), 256, 0, st>>>(N, Dk, l, bz.p, gsrc, Gx[l].p + ofs * ssn);
+            if (l >= 2 && l1_lmax1_m) l1_lmax1_mask(r, 2 * l + 1, ssn, Gx[l].p + ofs * ssn);
             gemm<T>(cb, false, false, r, o.C, ssn, (T)1, Gx[l].p + ofs * ssn, ssn, par(iC1[l]), o.C, (T)0, A[l].p + ofs * o.C, o.C);
         }
         if (D.l0mlp > 0) {
@@ -1890,6 +1981,13 @@ struct Model {
                 const int r = R(l, N), sv = S * l0v_fv(o.L, D.l0vec, l) * o.nb;
                 const size_t ofs = tangent ? (size_t)r : 0;
                 gemm<T>(cb, false, false, r, o.C, sv, (T)1, Gvx[l].p + ofs * sv, sv, par(iC1v[l]), o.C, (T)1, A[l].p + ofs * o.C, o.C);
+            }
+        }
+        if (l1_lmax1_m) {
+            for (int l = 2; l <= o.L; ++l) {
+                const int r = R(l, N);
+                const size_t ofs = tangent ? (size_t)r : 0;
+                l1_lmax1_mask(r, 2 * l + 1, o.C, A[l].p + ofs * o.C);
             }
         }
     }
@@ -1966,6 +2064,9 @@ struct Model {
     // HubNet: zero non-hub rows (rows of K columns, `per` rows an atom)
     void hub_mask(long rows, int per, int K, T* Y) {
         if (hubsend) k_hub_mask<T><<<nblk(rows * K), 256, 0, st>>>(rows, N, per, K, bz.p, hubsend, Y);
+    }
+    void l1_lmax1_mask(long rows, int per, int K, T* Y) {
+        if (l1_lmax1_m) k_hub_mask<T><<<nblk(rows * K), 256, 0, st>>>(rows, N, per, K, bz.p, l1_lmax1_keep, Y);
     }
     // Wave 11 (--l1-eqgate 1): nonlinear Hh-gated & CG-coupled equivariant messages (vs, vr, qs, qr)
     void eqgate_fwd(bool tangent) {
@@ -2129,16 +2230,42 @@ struct Model {
                 }
             }
             const int Ct = b2r_ct_v(), Cdq = b2r_cdq_v();
-            k_b2r_field_fwd<T><<<nblk(N), 256, 0, st>>>(N, D, (T)o.rc2, (T)o.warp, bz.p, brow.p, bsnd.p, bvec.p, xm.p,
-                                                        o.Cv > 0 ? vs.p : nullptr, o.Cq > 0 ? qs.p : nullptr,
-                                                        par(iWss), o.Cv > 0 ? par(iWsd) : nullptr,
-                                                        o.Cv > 0 ? par(iWdd1) : nullptr, o.Cv > 0 ? par(iWdd2) : nullptr,
-                                                        Ct > 0 ? par(iWsq) : nullptr, o.Cq > 0 ? par(iWqq1) : nullptr,
-                                                        o.Cq > 0 ? par(iWqq2) : nullptr,
-                                                        Cdq > 0 ? par(iWdq1) : nullptr, Cdq > 0 ? par(iWdq2) : nullptr,
-                                                        o.qk_dim > 0 ? rQ.p : nullptr, o.qk_dim > 0 ? rK.p : nullptr,
-                                                        tangent ? 1 : 0, dF.p, eps.p, bafr.p, rphi.p,
-                                                        o.Cv > 0 ? rE.p : nullptr, Ct > 0 ? rT.p : nullptr);
+            if (o.b2r_iter == 1) {
+                k_b2r_field_fwd<T><<<nblk(N), 256, 0, st>>>(N, D, (T)o.rc2, (T)o.warp, bz.p, brow.p, bsnd.p, bvec.p, xm.p,
+                                                            o.Cv > 0 ? vs.p : nullptr, o.Cq > 0 ? qs.p : nullptr,
+                                                            par(iWss), o.Cv > 0 ? par(iWsd) : nullptr,
+                                                            o.Cv > 0 ? par(iWdd1) : nullptr, o.Cv > 0 ? par(iWdd2) : nullptr,
+                                                            Ct > 0 ? par(iWsq) : nullptr, o.Cq > 0 ? par(iWqq1) : nullptr,
+                                                            o.Cq > 0 ? par(iWqq2) : nullptr,
+                                                            Cdq > 0 ? par(iWdq1) : nullptr, Cdq > 0 ? par(iWdq2) : nullptr,
+                                                            o.qk_dim > 0 ? rQ.p : nullptr, o.qk_dim > 0 ? rK.p : nullptr,
+                                                            tangent ? 1 : 0, dF.p, eps.p, bafr.p, rphi.p,
+                                                            o.Cv > 0 ? rE.p : nullptr, Ct > 0 ? rT.p : nullptr);
+            } else {
+                const int Cmr = b2r_cm_rel_v(), Cvr = b2r_cv_rel_v();
+                const Dims Dr = b2r_rel_dims();
+                k_b2r_field_fwd<T><<<nblk(N), 256, 0, st>>>(N, D, (T)o.rc2, (T)o.warp, bz.p, brow.p, bsnd.p, bvec.p, xm.p,
+                                                            o.Cv > 0 ? vs.p : nullptr, o.Cq > 0 ? qs.p : nullptr,
+                                                            par(iWss), o.Cv > 0 ? par(iWsd) : nullptr,
+                                                            o.Cv > 0 ? par(iWdd1) : nullptr, o.Cv > 0 ? par(iWdd2) : nullptr,
+                                                            Ct > 0 ? par(iWsq) : nullptr, o.Cq > 0 ? par(iWqq1) : nullptr,
+                                                            o.Cq > 0 ? par(iWqq2) : nullptr,
+                                                            Cdq > 0 ? par(iWdq1) : nullptr, Cdq > 0 ? par(iWdq2) : nullptr,
+                                                            nullptr, nullptr, tangent ? 1 : 0, dF.p, eps.p, bafr.p,
+                                                            rphi0.p, o.Cv > 0 ? rE0.p : nullptr, Ct > 0 ? rT.p : nullptr);
+                k_b2r_relay_fwd<T><<<nblk(N), 256, 0, st>>>(N, D, bz.p, rphi0.p, o.Cv > 0 ? rE0.p : nullptr,
+                                                            par(iWrels), iWrelv >= 0 ? par(iWrelv) : nullptr,
+                                                            xm1.p, Cvr > 0 ? vs1.p : nullptr, tangent ? 1 : 0);
+                k_b2r_field_fwd<T><<<nblk(N), 256, 0, st>>>(N, Dr, (T)o.rc2, (T)o.warp, bz.p, brow.p, bsnd.p, bvec.p, xm1.p,
+                                                            Cvr > 0 ? vs1.p : nullptr, nullptr,
+                                                            par(iWss), Cvr > 0 ? par(iWsd) : nullptr,
+                                                            Cvr > 0 ? par(iWdd1) : nullptr, Cvr > 0 ? par(iWdd2) : nullptr,
+                                                            nullptr, nullptr, nullptr, nullptr, nullptr,
+                                                            nullptr, nullptr, tangent ? 1 : 0, dF.p, eps.p, bafr.p,
+                                                            rphi.p, Cvr > 0 ? rE.p : nullptr, nullptr);
+                k_b2r_add_masked<T><<<nblk(N), 256, 0, st>>>(N, o.Cm, Cmr, o.Cv, Cvr, tangent ? N : 0,
+                                                             rphi0.p, rphi.p, o.Cv > 0 ? rE0.p : nullptr, o.Cv > 0 ? rE.p : nullptr);
+            }
             if (o.H2 == 0) {
                 const int Npol = b2r_npol(o.Cm, o.Cv, o.Cq, o.b2r_x, o.b2r_dq, o.l2_rv, o.l2_rq, o.b2r_efg, o.b2r_t3);
                 gemm<T>(cb, false, true, N, Npol, o.H, (T)1, Hh.p + ofs * o.H, o.H, par(iWpol), o.H, (T)0, pol.p + ofs * Npol, Npol);
@@ -2180,6 +2307,80 @@ struct Model {
         k_head_fwd<T><<<nblk(N), 256, 0, st>>>(N, o.H2, scale, bz.p, par(iu2), H2h.p, Eml.p, tangent ? 1 : 0, 1);
         if (o.l2_skip)
             k_head_fwd<T><<<nblk(N), 256, 0, st>>>(N, D.D2f, scale, bz.p, par(iu2lin), mvec.p, Eml.p, tangent ? 1 : 0, 1);
+    }
+    void b2r_field_bwd_exec(bool dual) {
+        const int Ct = b2r_ct_v(), Cdq = b2r_cdq_v();
+        const int rows = dual ? 2 * N : N;
+        size_t sm_b2r = 0, sm_rel = 0;
+        if (dual) {
+            int ns_ = 0, nv_ = 0, nq_ = 0, ndq_ = 0;
+            sm_b2r = b2r_bwd_smem_cfg<T>(D, ns_, nv_, nq_, ndq_);
+        }
+        if (o.b2r_iter == 2) {
+            const int Cmr = b2r_cm_rel_v(), Cvr = b2r_cv_rel_v();
+            const Dims Dr = b2r_rel_dims();
+            if (dual) {
+                int ns_ = 0, nv_ = 0, nq_ = 0, ndq_ = 0;
+                sm_rel = b2r_bwd_smem_cfg<T>(Dr, ns_, nv_, nq_, ndq_);
+            }
+            k_b2r_mask_copy<T><<<nblk(rows), 256, 0, st>>>(rows, o.Cm, Cmr, o.Cv, Cvr,
+                                                            rphib.p, rphib_rel.p,
+                                                            o.Cv > 0 ? rEb.p : nullptr, Cvr > 0 ? rEb_rel.p : nullptr);
+            if (!dual) {
+                k_b2r_edge_force<T><<<nblk(E, 128), 128, 0, st>>>(E, Dr, (T)o.rc2, (T)o.warp, bz.p, brcv.p, bsnd.p, bvec.p, xm1.p,
+                                                                  Cvr > 0 ? vs1.p : nullptr, nullptr,
+                                                                  rphib_rel.p, Cvr > 0 ? rEb_rel.p : nullptr, nullptr,
+                                                                  par(iWss), Cvr > 0 ? par(iWsd) : nullptr,
+                                                                  Cvr > 0 ? par(iWdd1) : nullptr, Cvr > 0 ? par(iWdd2) : nullptr,
+                                                                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, g_e.p);
+            }
+            xm1b.zero((size_t)rows * o.Cm, st);
+            if (Cvr > 0) vs1b.zero((size_t)rows * 3 * o.Cv, st);
+            k_b2r_field_bwd<T><<<nblk(N), 256, sm_rel, st>>>(N, Dr, (T)o.rc2, (T)o.warp, bz.p, brow.p, bsnd.p, bvec.p, xm1.p,
+                                                             Cvr > 0 ? vs1.p : nullptr, nullptr,
+                                                             rphib_rel.p, Cvr > 0 ? rEb_rel.p : nullptr, nullptr,
+                                                             par(iWss), Cvr > 0 ? par(iWsd) : nullptr,
+                                                             Cvr > 0 ? par(iWdd1) : nullptr, Cvr > 0 ? par(iWdd2) : nullptr,
+                                                             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                                             dual ? 1 : 0, dual ? dF.p : nullptr, dual ? eps.p : nullptr, dual ? bafr.p : nullptr,
+                                                             xm1b.p, Cvr > 0 ? vs1b.p : nullptr, nullptr, nullptr, nullptr,
+                                                             dual ? grd(iWss) : nullptr, (dual && Cvr > 0) ? grd(iWsd) : nullptr,
+                                                             (dual && Cvr > 0) ? grd(iWdd1) : nullptr, (dual && Cvr > 0) ? grd(iWdd2) : nullptr,
+                                                             nullptr, nullptr, nullptr, nullptr, nullptr);
+            k_b2r_relay_bwd<T><<<nblk(N), 256, 0, st>>>(N, D, bz.p, rphi0.p, o.Cv > 0 ? rE0.p : nullptr,
+                                                        par(iWrels), iWrelv >= 0 ? par(iWrelv) : nullptr,
+                                                        xm1b.p, Cvr > 0 ? vs1b.p : nullptr,
+                                                        rphib.p, o.Cv > 0 ? rEb.p : nullptr,
+                                                        dual ? grd(iWrels) : nullptr, (dual && iWrelv >= 0) ? grd(iWrelv) : nullptr, dual ? 1 : 0);
+        }
+        if (!dual) {
+            k_b2r_edge_force<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc2, (T)o.warp, bz.p, brcv.p, bsnd.p, bvec.p, xm.p,
+                                                              o.Cv > 0 ? vs.p : nullptr, o.Cq > 0 ? qs.p : nullptr,
+                                                              rphib.p, o.Cv > 0 ? rEb.p : nullptr, Ct > 0 ? rTb.p : nullptr,
+                                                              par(iWss), o.Cv > 0 ? par(iWsd) : nullptr,
+                                                              o.Cv > 0 ? par(iWdd1) : nullptr, o.Cv > 0 ? par(iWdd2) : nullptr,
+                                                              Ct > 0 ? par(iWsq) : nullptr, o.Cq > 0 ? par(iWqq1) : nullptr,
+                                                              o.Cq > 0 ? par(iWqq2) : nullptr,
+                                                              Cdq > 0 ? par(iWdq1) : nullptr, Cdq > 0 ? par(iWdq2) : nullptr,
+                                                              o.qk_dim > 0 ? rQ.p : nullptr, o.qk_dim > 0 ? rK.p : nullptr, g_e.p);
+        }
+        k_b2r_field_bwd<T><<<nblk(N), 256, sm_b2r, st>>>(N, D, (T)o.rc2, (T)o.warp, bz.p, brow.p, bsnd.p, bvec.p, xm.p,
+                                                         o.Cv > 0 ? vs.p : nullptr, o.Cq > 0 ? qs.p : nullptr,
+                                                         rphib.p, o.Cv > 0 ? rEb.p : nullptr, Ct > 0 ? rTb.p : nullptr,
+                                                         par(iWss), o.Cv > 0 ? par(iWsd) : nullptr,
+                                                         o.Cv > 0 ? par(iWdd1) : nullptr, o.Cv > 0 ? par(iWdd2) : nullptr,
+                                                         Ct > 0 ? par(iWsq) : nullptr, o.Cq > 0 ? par(iWqq1) : nullptr,
+                                                         o.Cq > 0 ? par(iWqq2) : nullptr,
+                                                         Cdq > 0 ? par(iWdq1) : nullptr, Cdq > 0 ? par(iWdq2) : nullptr,
+                                                         o.qk_dim > 0 ? rQ.p : nullptr, o.qk_dim > 0 ? rK.p : nullptr,
+                                                         dual ? 1 : 0, dual ? dF.p : nullptr, dual ? eps.p : nullptr, dual ? bafr.p : nullptr,
+                                                         xmb.p, o.Cv > 0 ? vsb.p : nullptr, o.Cq > 0 ? qsb.p : nullptr,
+                                                         o.qk_dim > 0 ? rQb.p : nullptr, o.qk_dim > 0 ? rKb.p : nullptr,
+                                                         dual ? grd(iWss) : nullptr, (dual && o.Cv > 0) ? grd(iWsd) : nullptr,
+                                                         (dual && o.Cv > 0) ? grd(iWdd1) : nullptr, (dual && o.Cv > 0) ? grd(iWdd2) : nullptr,
+                                                         (dual && Ct > 0) ? grd(iWsq) : nullptr, (dual && o.Cq > 0) ? grd(iWqq1) : nullptr,
+                                                         (dual && o.Cq > 0) ? grd(iWqq2) : nullptr,
+                                                         (dual && Cdq > 0) ? grd(iWdq1) : nullptr, (dual && Cdq > 0) ? grd(iWdq2) : nullptr);
     }
     // reverse of layer 2's head and layer 1's head into Hb (assign); leaves mb = df2. dual: both halves and the head's
     // parameter gradients (u2, alpha2, W3)
@@ -2327,6 +2528,7 @@ struct Model {
             gemm<T>(cb, false, true, r, ssn, o.Cv, (T)1, vsb.p, o.Cv, q16Dvs.p, o.Cv, (T)1, Gxb[1].p, ssn);
             gemm<T>(cb, false, true, r, ssn, o.Cv, (T)1, vrb.p, o.Cv, q16Dvr.p, o.Cv, (T)1, Gxb[1].p, ssn);
         }
+        if (l >= 2 && l1_lmax1_m) l1_lmax1_mask(r, 2 * l + 1, ssn, Gxb[l].p);
     }
     void forward() {
         l1_A(false);
@@ -2374,28 +2576,7 @@ struct Model {
                                                            xmb.p, o.Cv > 0 ? vsb.p : nullptr, o.Cq > 0 ? qsb.p : nullptr,
                                                            uvr ? vrb.p : nullptr, uqr ? qrb.p : nullptr, polb.p);
                 gemm<T>(cb, false, false, N, o.H, Npol, (T)1, polb.p, Npol, par(iWpol), o.H, (T)1, Hb.p, o.H);
-                k_b2r_edge_force<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc2, (T)o.warp, bz.p, brcv.p, bsnd.p, bvec.p, xm.p,
-                                                                  o.Cv > 0 ? vs.p : nullptr, o.Cq > 0 ? qs.p : nullptr,
-                                                                  rphib.p, o.Cv > 0 ? rEb.p : nullptr, Ct > 0 ? rTb.p : nullptr,
-                                                                  par(iWss), o.Cv > 0 ? par(iWsd) : nullptr,
-                                                                  o.Cv > 0 ? par(iWdd1) : nullptr, o.Cv > 0 ? par(iWdd2) : nullptr,
-                                                                  Ct > 0 ? par(iWsq) : nullptr, o.Cq > 0 ? par(iWqq1) : nullptr,
-                                                                  o.Cq > 0 ? par(iWqq2) : nullptr,
-                                                                  Cdq > 0 ? par(iWdq1) : nullptr, Cdq > 0 ? par(iWdq2) : nullptr,
-                                                                  o.qk_dim > 0 ? rQ.p : nullptr, o.qk_dim > 0 ? rK.p : nullptr, g_e.p);
-                k_b2r_field_bwd<T><<<nblk(N), 256, 0, st>>>(N, D, (T)o.rc2, (T)o.warp, bz.p, brow.p, bsnd.p, bvec.p, xm.p,
-                                                            o.Cv > 0 ? vs.p : nullptr, o.Cq > 0 ? qs.p : nullptr,
-                                                            rphib.p, o.Cv > 0 ? rEb.p : nullptr, Ct > 0 ? rTb.p : nullptr,
-                                                            par(iWss), o.Cv > 0 ? par(iWsd) : nullptr,
-                                                            o.Cv > 0 ? par(iWdd1) : nullptr, o.Cv > 0 ? par(iWdd2) : nullptr,
-                                                            Ct > 0 ? par(iWsq) : nullptr, o.Cq > 0 ? par(iWqq1) : nullptr,
-                                                            o.Cq > 0 ? par(iWqq2) : nullptr,
-                                                            Cdq > 0 ? par(iWdq1) : nullptr, Cdq > 0 ? par(iWdq2) : nullptr,
-                                                            o.qk_dim > 0 ? rQ.p : nullptr, o.qk_dim > 0 ? rK.p : nullptr,
-                                                            0, nullptr, nullptr, nullptr, xmb.p, o.Cv > 0 ? vsb.p : nullptr,
-                                                            o.Cq > 0 ? qsb.p : nullptr,
-                                                            o.qk_dim > 0 ? rQb.p : nullptr, o.qk_dim > 0 ? rKb.p : nullptr,
-                                                            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+                b2r_field_bwd_exec(false);
             } else {
             l2_head_bwd(false);
             if (o.var == 1) {
@@ -2449,28 +2630,7 @@ struct Model {
                                                           uqr ? qrb.p : (o.Cq > 0 ? qsb.p : nullptr), 0);
                 if (uvr && o.Cv > 0) vsb.zero((size_t)N * 3 * o.Cv, st);
                 if (uqr && o.Cq > 0) qsb.zero((size_t)N * 5 * o.Cq, st);
-                k_b2r_edge_force<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc2, (T)o.warp, bz.p, brcv.p, bsnd.p, bvec.p, xm.p,
-                                                                  o.Cv > 0 ? vs.p : nullptr, o.Cq > 0 ? qs.p : nullptr,
-                                                                  rphib.p, o.Cv > 0 ? rEb.p : nullptr, Ct > 0 ? rTb.p : nullptr,
-                                                                  par(iWss), o.Cv > 0 ? par(iWsd) : nullptr,
-                                                                  o.Cv > 0 ? par(iWdd1) : nullptr, o.Cv > 0 ? par(iWdd2) : nullptr,
-                                                                  Ct > 0 ? par(iWsq) : nullptr, o.Cq > 0 ? par(iWqq1) : nullptr,
-                                                                  o.Cq > 0 ? par(iWqq2) : nullptr,
-                                                                  Cdq > 0 ? par(iWdq1) : nullptr, Cdq > 0 ? par(iWdq2) : nullptr,
-                                                                  o.qk_dim > 0 ? rQ.p : nullptr, o.qk_dim > 0 ? rK.p : nullptr, g_e.p);
-                k_b2r_field_bwd<T><<<nblk(N), 256, 0, st>>>(N, D, (T)o.rc2, (T)o.warp, bz.p, brow.p, bsnd.p, bvec.p, xm.p,
-                                                            o.Cv > 0 ? vs.p : nullptr, o.Cq > 0 ? qs.p : nullptr,
-                                                            rphib.p, o.Cv > 0 ? rEb.p : nullptr, Ct > 0 ? rTb.p : nullptr,
-                                                            par(iWss), o.Cv > 0 ? par(iWsd) : nullptr,
-                                                            o.Cv > 0 ? par(iWdd1) : nullptr, o.Cv > 0 ? par(iWdd2) : nullptr,
-                                                            Ct > 0 ? par(iWsq) : nullptr, o.Cq > 0 ? par(iWqq1) : nullptr,
-                                                            o.Cq > 0 ? par(iWqq2) : nullptr,
-                                                            Cdq > 0 ? par(iWdq1) : nullptr, Cdq > 0 ? par(iWdq2) : nullptr,
-                                                            o.qk_dim > 0 ? rQ.p : nullptr, o.qk_dim > 0 ? rK.p : nullptr,
-                                                            0, nullptr, nullptr, nullptr, xmb.p, o.Cv > 0 ? vsb.p : nullptr,
-                                                            o.Cq > 0 ? qsb.p : nullptr,
-                                                            o.qk_dim > 0 ? rQb.p : nullptr, o.qk_dim > 0 ? rKb.p : nullptr,
-                                                            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+                b2r_field_bwd_exec(false);
             } else {
                 l2e_bwd_to_G2eb(false);
                 k_g2e_force<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc, (T)o.warp, brcv.p, bsnd.p, bvec.p, lp(G2eb), xm.p, g_e.p);
@@ -2499,6 +2659,9 @@ struct Model {
         l2e_add_Ahb(false);
         pblock_bwd(false);
         k_softnorm_bwd<T><<<nblk((long)N * 32), 256, 0, st>>>(N, D, o.softnorm, c0(), Ksn(), lp(A), lp(Ahb), lp(Ab), qf.p, 0);
+        if (l1_lmax1_m) {
+            for (int l = 2; l <= o.L; ++l) l1_lmax1_mask(R(l, N), 2 * l + 1, o.C, Ab[l].p);
+        }
         for (int l = 0; l <= o.L; ++l) {
             const int r = R(l, N);
             gemm<T>(cb, false, true, r, ssn, o.C, (T)1, Ab[l].p, o.C, par(iC1[l]), o.C, (T)0, Gxb[l].p, ssn);
@@ -2630,10 +2793,8 @@ struct Model {
                                                                    grd(iUp), grd(iVp));
             } else if (o.var == 7 && o.H2 == 0) {
                 const int Npol = b2r_npol(o.Cm, o.Cv, o.Cq, o.b2r_x, o.b2r_dq, o.l2_rv, o.l2_rq, o.b2r_efg, o.b2r_t3);
-                const int Ct = b2r_ct_v(), Cdq = b2r_cdq_v();
+                const int Ct = b2r_ct_v();
                 const bool uvr = l2_use_vr(), uqr = l2_use_qr();
-                int ns_ = 0, nv_ = 0, nq_ = 0, ndq_ = 0;
-                const size_t sm_b2r = b2r_bwd_smem_cfg<T>(D, ns_, nv_, nq_, ndq_);
                 k_head_bwd<T><<<nblk((long)N * o.H), 256, 0, st>>>(N, o.H, scale, bz.p, par(iu), al.p, be.p, Hb.p, 1, 0);
                 k_b2r_quad_bwd<T><<<nblk(N), 256, 0, st>>>(N, D, scale, xm.p, o.Cv > 0 ? vs.p : nullptr, o.Cq > 0 ? qs.p : nullptr,
                                                            uvr ? vr.p : nullptr, uqr ? qr.p : nullptr,
@@ -2645,23 +2806,7 @@ struct Model {
                 gemm<T>(cb, true, false, Npol, o.H, n2, (T)1, polb.p, Npol, Hh.p, o.H, (T)1, grd(iWpol), o.H);
                 k_species_colsum<T><<<nblk(N, rpb), 256, csm, st>>>(N, Npol, S, bz.p, polb.p, nullptr, nullptr, nullptr, (T)1, grd(ibpol), rpb);
                 gemm<T>(cb, false, false, n2, o.H, Npol, (T)1, polb.p, Npol, par(iWpol), o.H, (T)1, Hb.p, o.H);
-                k_b2r_field_bwd<T><<<nblk(N), 256, sm_b2r, st>>>(N, D, (T)o.rc2, (T)o.warp, bz.p, brow.p, bsnd.p, bvec.p, xm.p,
-                                                                 o.Cv > 0 ? vs.p : nullptr, o.Cq > 0 ? qs.p : nullptr,
-                                                                 rphib.p, o.Cv > 0 ? rEb.p : nullptr, Ct > 0 ? rTb.p : nullptr,
-                                                                 par(iWss), o.Cv > 0 ? par(iWsd) : nullptr,
-                                                                 o.Cv > 0 ? par(iWdd1) : nullptr, o.Cv > 0 ? par(iWdd2) : nullptr,
-                                                                 Ct > 0 ? par(iWsq) : nullptr, o.Cq > 0 ? par(iWqq1) : nullptr,
-                                                                 o.Cq > 0 ? par(iWqq2) : nullptr,
-                                                                 Cdq > 0 ? par(iWdq1) : nullptr, Cdq > 0 ? par(iWdq2) : nullptr,
-                                                                 o.qk_dim > 0 ? rQ.p : nullptr, o.qk_dim > 0 ? rK.p : nullptr,
-                                                                 1, dF.p, eps.p, bafr.p, xmb.p, o.Cv > 0 ? vsb.p : nullptr,
-                                                                 o.Cq > 0 ? qsb.p : nullptr,
-                                                                 o.qk_dim > 0 ? rQb.p : nullptr, o.qk_dim > 0 ? rKb.p : nullptr,
-                                                                 grd(iWss), o.Cv > 0 ? grd(iWsd) : nullptr,
-                                                                 o.Cv > 0 ? grd(iWdd1) : nullptr, o.Cv > 0 ? grd(iWdd2) : nullptr,
-                                                                 Ct > 0 ? grd(iWsq) : nullptr, o.Cq > 0 ? grd(iWqq1) : nullptr,
-                                                                 o.Cq > 0 ? grd(iWqq2) : nullptr,
-                                                                 Cdq > 0 ? grd(iWdq1) : nullptr, Cdq > 0 ? grd(iWdq2) : nullptr);
+                b2r_field_bwd_exec(true);
             } else {
             l2_head_bwd(true);
             if (o.var == 1) {
@@ -2706,9 +2851,7 @@ struct Model {
                 k_b2vt_unpack_mb<T><<<nblk((long)n2 * M2), 256, 0, st>>>(n2, o.Cm, o.Cv, msendb.p, xmb.p, vsb.p);
             } else if (o.var == 7) {
                 const bool uvr = l2_use_vr(), uqr = l2_use_qr();
-                const int Ct = b2r_ct_v(), Cdq = b2r_cdq_v();
-                int ns_ = 0, nv_ = 0, nq_ = 0, ndq_ = 0;
-                const size_t sm_b2r = b2r_bwd_smem_cfg<T>(D, ns_, nv_, nq_, ndq_);
+                const int Ct = b2r_ct_v();
                 k_b2r_inv_bwd<T><<<nblk(N), 256, 0, st>>>(N, D, xm.p,
                                                           uvr ? vr.p : (o.Cv > 0 ? vs.p : nullptr),
                                                           uqr ? qr.p : (o.Cq > 0 ? qs.p : nullptr),
@@ -2719,23 +2862,7 @@ struct Model {
                                                           uqr ? qrb.p : (o.Cq > 0 ? qsb.p : nullptr), 1);
                 if (uvr && o.Cv > 0) vsb.zero((size_t)n2 * 3 * o.Cv, st);
                 if (uqr && o.Cq > 0) qsb.zero((size_t)n2 * 5 * o.Cq, st);
-                k_b2r_field_bwd<T><<<nblk(N), 256, sm_b2r, st>>>(N, D, (T)o.rc2, (T)o.warp, bz.p, brow.p, bsnd.p, bvec.p, xm.p,
-                                                                 o.Cv > 0 ? vs.p : nullptr, o.Cq > 0 ? qs.p : nullptr,
-                                                                 rphib.p, o.Cv > 0 ? rEb.p : nullptr, Ct > 0 ? rTb.p : nullptr,
-                                                                 par(iWss), o.Cv > 0 ? par(iWsd) : nullptr,
-                                                                 o.Cv > 0 ? par(iWdd1) : nullptr, o.Cv > 0 ? par(iWdd2) : nullptr,
-                                                                 Ct > 0 ? par(iWsq) : nullptr, o.Cq > 0 ? par(iWqq1) : nullptr,
-                                                                 o.Cq > 0 ? par(iWqq2) : nullptr,
-                                                                 Cdq > 0 ? par(iWdq1) : nullptr, Cdq > 0 ? par(iWdq2) : nullptr,
-                                                                 o.qk_dim > 0 ? rQ.p : nullptr, o.qk_dim > 0 ? rK.p : nullptr,
-                                                                 1, dF.p, eps.p, bafr.p, xmb.p, o.Cv > 0 ? vsb.p : nullptr,
-                                                                 o.Cq > 0 ? qsb.p : nullptr,
-                                                                 o.qk_dim > 0 ? rQb.p : nullptr, o.qk_dim > 0 ? rKb.p : nullptr,
-                                                                 grd(iWss), o.Cv > 0 ? grd(iWsd) : nullptr,
-                                                                 o.Cv > 0 ? grd(iWdd1) : nullptr, o.Cv > 0 ? grd(iWdd2) : nullptr,
-                                                                 Ct > 0 ? grd(iWsq) : nullptr, o.Cq > 0 ? grd(iWqq1) : nullptr,
-                                                                 o.Cq > 0 ? grd(iWqq2) : nullptr,
-                                                                 Cdq > 0 ? grd(iWdq1) : nullptr, Cdq > 0 ? grd(iWdq2) : nullptr);
+                b2r_field_bwd_exec(true);
             } else {
                 l2e_bwd_to_G2eb(true);
                 k_g2e_xm_gather<T><<<N, kXmW * 32, 0, st>>>(N, D, brow.p, bsnd.p, Bb.p, Bd.p, lp(G2eb), 1, xmb.p);
@@ -2776,6 +2903,9 @@ struct Model {
         l2e_add_Ahb(true);
         pblock_bwd(true);
         k_softnorm_bwd<T><<<nblk((long)N * 32), 256, 0, st>>>(N, D, o.softnorm, c0(), Ksn(), lp(A), lp(Ahb), lp(Ab), qf.p, 1);
+        if (l1_lmax1_m) {
+            for (int l = 2; l <= o.L; ++l) l1_lmax1_mask(2L * R(l, N), 2 * l + 1, o.C, Ab[l].p);
+        }
         for (int l = 0; l <= o.L; ++l) {
             const int r2 = 2 * R(l, N);
             gemm<T>(cb, true, false, ssn, o.C, r2, (T)1, Gx[l].p, ssn, Ab[l].p, o.C, (T)1, grd(iC1[l]), o.C);
@@ -3178,7 +3308,7 @@ static std::vector<ShapeOpt> shape_opts(Opts& o) {
             {"kappa", "--kappa", 'd', &o.kappa}, {"l0", "--l0", 'i', &o.l0}, {"l0_dip", "--l0-dip", 'i', &o.l0dip},
             {"l0_c", "--l0-c", 'i', &o.l0c}, {"l0_dir", "--l0-dir", 'i', &o.l0dir}, {"l0_quad", "--l0-quad", 'i', &o.l0quad}, {"l0_vec", "--l0-vec", 'i', &o.l0vec}, {"l0_mlp", "--l0-mlp", 'i', &o.l0mlp}, {"l0_mlp_c", "--l0-mlp-c", 'i', &o.l0mlpc}, {"l0_sweepb", "--l0-sweepb", 'i', &o.l0sweepb}, {"r0b", "--r0b", 'd', &o.r0b}, {"l0_cs", "--l0-cs", 'i', &o.l0cs},
             {"r0", "--r0", 'd', &o.r0}, {"r0_short", "--r0-short", 'd', &o.r0_short}, {"hub", "--hub", 's', &o.hub}, {"hub_mode", "--hub-mode", 'i', &o.hub_mode},
-            {"nb", "--nb", 'i', &o.nb}, {"lmax", "--lmax", 'i', &o.L}, {"C", "--C", 'i', &o.C}, {"K2", "--K2", 'i', &o.K2},
+            {"nb", "--nb", 'i', &o.nb}, {"lmax", "--lmax", 'i', &o.L}, {"l1_lmax1_z", "--l1-lmax1-z", 's', &o.l1_lmax1_z}, {"C", "--C", 'i', &o.C}, {"K2", "--K2", 'i', &o.K2},
             {"K3", "--K3", 'i', &o.K3}, {"H", "--H", 'i', &o.H}, {"softnorm", "--softnorm", 'i', &o.softnorm},
             {"k3_paths", "--k3-paths", 'i', &o.k3p}, {"k3g", "--k3g", 's', &o.k3g}, {"pblock", "--pblock", 'i', &o.pblock},
             {"pR", "--pR", 'i', &o.pR}, {"layer2", "--layer2", 'i', &o.var}, {"Cm", "--Cm", 'i', &o.Cm}, {"Cv", "--Cv", 'i', &o.Cv},
@@ -3187,7 +3317,8 @@ static std::vector<ShapeOpt> shape_opts(Opts& o) {
             {"rs_pair", "--rs-pair", 's', &o.rs_pair}, {"rc_pair", "--rc-pair", 's', &o.rc_pair}, {"zbl", "--no-zbl", 'i', &o.zbl},
             {"tail_rc", "--tail-rc", 'd', &o.tail_rc}, {"tail_k", "--tail-k", 'i', &o.tail_k}, {"tail_amp", "--tail-amp", 'd', &o.tail_amp},
             {"b2v_terms", "--b2v-terms", 's', &o.b2v_terms}, {"b2v_bilin", "--b2v-bilin", 'i', &o.b2v_bilin}, {"basis_r2", "--basis-r2", 'i', &o.basis_r2},
-            {"qk_dim", "--qk-dim", 'i', &o.qk_dim}, {"b2r_sp", "--b2r-sp", 'i', &o.b2r_sp}, {"b2r_x", "--b2r-x", 'i', &o.b2r_x}, {"b2r_dq", "--b2r-dq", 'i', &o.b2r_dq}, {"b2r_vr", "--b2r-vr", 'i', &o.b2r_vr}, {"b2r_efg", "--b2r-efg", 'i', &o.b2r_efg}, {"b2r_t3", "--b2r-t3", 'i', &o.b2r_t3}, {"l2_rv", "--l2-rv", 'i', &o.l2_rv}, {"l2_rq", "--l2-rq", 'i', &o.l2_rq}, {"l2_skip", "--l2-skip", 'i', &o.l2_skip}, {"l1_eqgate", "--l1-eqgate", 'i', &o.l1_eqgate}, {"l1_gram", "--l1-gram", 'i', &o.l1_gram}, {"Cq", "--Cq", 'i', &o.Cq}};
+            {"qk_dim", "--qk-dim", 'i', &o.qk_dim}, {"b2r_sp", "--b2r-sp", 'i', &o.b2r_sp}, {"b2r_x", "--b2r-x", 'i', &o.b2r_x}, {"b2r_dq", "--b2r-dq", 'i', &o.b2r_dq}, {"b2r_vr", "--b2r-vr", 'i', &o.b2r_vr}, {"b2r_efg", "--b2r-efg", 'i', &o.b2r_efg}, {"b2r_t3", "--b2r-t3", 'i', &o.b2r_t3}, {"l2_rv", "--l2-rv", 'i', &o.l2_rv}, {"l2_rq", "--l2-rq", 'i', &o.l2_rq}, {"l2_skip", "--l2-skip", 'i', &o.l2_skip}, {"l1_eqgate", "--l1-eqgate", 'i', &o.l1_eqgate}, {"l1_gram", "--l1-gram", 'i', &o.l1_gram}, {"Cq", "--Cq", 'i', &o.Cq},
+            {"b2r_rband", "--b2r-rband", 'd', &o.b2r_rband}, {"b2r_band_w", "--b2r-band-w", 'd', &o.b2r_band_w}, {"b2r_far_cm", "--b2r-far-cm", 'i', &o.b2r_far_cm}, {"b2r_far_cv", "--b2r-far-cv", 'i', &o.b2r_far_cv}, {"b2r_far_ct", "--b2r-far-ct", 'i', &o.b2r_far_ct}, {"b2r_far_quiet_z", "--b2r-far-quiet-z", 's', &o.b2r_far_quiet_z}, {"b2r_iter", "--b2r-iter", 'i', &o.b2r_iter}};
 }
 static std::string shape_opt_str(const ShapeOpt& e) {
     char b[64];
@@ -3251,6 +3382,7 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--extra") { const std::string v = need(i); const size_t e = v.find('='); o.extra.emplace_back(v.substr(0, e), v.substr(e + 1)); }
         else if (a == "--out") o.out = need(i);
         else if (a == "--name") o.name = need(i);
+        else if (a == "--dump-pred") o.dump_pred = need(i);
         else if (a == "--rc") o.rc = std::atof(need(i));
         else if (a == "--rc1") o.rc1 = std::atof(need(i));
         else if (a == "--rc2") o.rc2 = std::atof(need(i));
@@ -3318,11 +3450,19 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--b2r-vr") o.b2r_vr = std::atoi(need(i));
         else if (a == "--b2r-efg") o.b2r_efg = std::atoi(need(i));
         else if (a == "--b2r-t3") o.b2r_t3 = std::atoi(need(i));
+        else if (a == "--b2r-rband") o.b2r_rband = std::atof(need(i));
+        else if (a == "--b2r-band-w") o.b2r_band_w = std::atof(need(i));
+        else if (a == "--b2r-far-cm") o.b2r_far_cm = std::atoi(need(i));
+        else if (a == "--b2r-far-cv") o.b2r_far_cv = std::atoi(need(i));
+        else if (a == "--b2r-far-ct") o.b2r_far_ct = std::atoi(need(i));
+        else if (a == "--b2r-far-quiet-z") o.b2r_far_quiet_z = need(i);
+        else if (a == "--b2r-iter") o.b2r_iter = std::atoi(need(i));
         else if (a == "--l2-rv") o.l2_rv = std::atoi(need(i));
         else if (a == "--l2-rq") o.l2_rq = std::atoi(need(i));
         else if (a == "--l2-skip") o.l2_skip = std::atoi(need(i));
         else if (a == "--l1-eqgate") o.l1_eqgate = std::atoi(need(i));
         else if (a == "--l1-gram") o.l1_gram = std::atoi(need(i));
+        else if (a == "--l1-lmax1-z") o.l1_lmax1_z = need(i);
         else if (a == "--Cv") o.Cv = std::atoi(need(i));
         else if (a == "--Cq") o.Cq = std::atoi(need(i));
         else if (a == "--nb2") o.nb2 = std::atoi(need(i));
@@ -3376,6 +3516,8 @@ static Opts parse(int argc, char** argv) {
         else if (a == "--md-friction") o.md_friction = std::atof(need(i));
         else if (a == "--md-check") o.md_check = std::atof(need(i));
         else if (a == "--md-tmax") o.md_tmax = std::atof(need(i));
+        else if (a == "--md-dump") o.md_dump = need(i);
+        else if (a == "--md-dump-every") o.md_dump_every = std::max(1, std::atoi(need(i)));
         else if (a == "--phase-times") o.phase_times = 1;
         else if (a == "--round16") o.round16 = 1;
         else if (a == "--g16") o.g16 = 1;
@@ -4220,7 +4362,8 @@ static void load_checkpoint(Model<T>& m, const Opts& o, const std::vector<int>& 
 }
 
 static int run_bench(const Opts& o) {
-    if (o.rr > 0) die("--bench: the engines have no --rad-rank layer 1 yet");
+    if (o.rr > 0 && !((std::getenv("LOUPT_WS") && std::atoi(std::getenv("LOUPT_WS")) != 0) && o.rr == 4 && o.nb <= 12))
+        die("--bench: the engines have no --rad-rank layer 1 yet");
     auto all = load_extxyz(o.train);
     std::set<int> zset;
     for (auto& f : all) for (int z : f.Z) zset.insert(z);
@@ -4344,7 +4487,7 @@ static int run_bench(const Opts& o) {
         const int cv0 = l0vec ? o.l0vec : 0;
         const int l0s2_n = (l0sb && c0nl == 2) ? 1 : 0;
         const bool l0sb_same_rc1 = l0sb && (std::fabs(o.r0b - m.o.rc1) < 1e-6);
-        const int S = m.S, C0 = l0sb ? 1 : m.D.c0, Sp = o.l0cs ? 0 : S, Fc = Sp + C0, nb = o.nb, nb0 = m.D.nb0;
+        const int S = m.S, C0 = l0sb ? 1 : m.D.c0, Sp = o.l0cs ? 0 : S, Fc = Sp + C0, nb = m.nbe(), nb0 = m.D.nb0;
         const int nb2 = (b2p || b2r) ? o.nb2 : (two_l ? m.D2.nb : 0);
         const int C = o.C, K2 = o.K2, K3 = m.D.K3, H = o.H, Din = m.D.Din, Cm = o.Cm, Cv = o.Cv, Cq = o.Cq, H2 = o.H2, D2f = (two_l || (b2r && H2 > 0)) ? m.D.D2f : 0;
         const int SNc = Fc * nb;
@@ -4353,20 +4496,22 @@ static int run_bench(const Opts& o) {
         const bool b2v_ok_dims = two_l && Cm == 4 && (H2 == 8 || H2 == 16) && nb2 == 2 &&
                                  ((Cv == 2 && o.b2v_terms == "dtlg") || ((Cv == 1 || Cv == 2) && b2v_tl));
         const bool b2r_ext_dims = (Cm == 2 && Cv == 1) || (Cm == 4 && Cv == 2);
-        const bool b2r_new_efg = b2r && Cq == 0 && o.b2r_efg > 0 && o.b2r_x != 0 && (H2 == 0 || H2 == 16) &&
+        const bool b2r_has_ext_rx = (o.l2_rv > 0 || o.l2_rq > 0 || o.l2_skip > 0 || o.b2r_efg > 0 || o.b2r_t3 > 0);
+        const bool b2r_h2_ok = (H2 == 0 || H2 == 8 || H2 == 16 || (H2 == 32 && o.b2r_x != 0 && b2r_has_ext_rx));
+        const bool b2r_new_efg = b2r && Cq == 0 && o.b2r_efg > 0 && o.b2r_x != 0 && (H2 == 0 || H2 == 16 || H2 == 32) &&
                                  ((Cm == 2 && Cv == 2) || (Cm == 4 && Cv == 1 && o.b2r_efg == 1));
         const bool b2r_ok_dims = b2r && (((Cm == 2 && (Cv == 0 || Cv == 1)) || (Cm == 4 && (Cv == 0 || Cv == 2)) || b2r_new_efg) &&
                                  (Cq == 0 || (Cq == 1 && b2r_ext_dims && (o.L == 2 || o.l1_eqgate > 0))) &&
                                  ((!o.b2r_sp && !o.b2r_x && !o.b2r_vr) || b2r_ext_dims || b2r_new_efg) &&
                                  (!o.b2r_dq || (Cq == 1 && b2r_ext_dims && (o.L == 2 || o.l1_eqgate > 0))) &&
-                                 (H2 == 0 || H2 == 8 || H2 == 16) && nb2 >= 1 && nb2 <= kMaxNB);
+                                 b2r_h2_ok && nb2 >= 1 && nb2 <= kMaxNB);
         const bool l0sb_ok = l0sb && m.D.l0only_mlp && !m.D.l0dip && o.l0mlp == 16 &&
                              (o.l0mlpc == 1 || o.l0mlpc == 2) && o.l0vec == o.l0mlpc &&
                              nb0 == 4 && m.D.nbb == 4 && !l0dir && !l0quad && !o.l0cs &&
                              o.r0b <= o.r0 + 1e-6 && (o.var == 0 || o.l0mlpc == 1);
         const bool ok_l1 = (o.L == 1 && K3 == 0 && nb == 4 &&
                             (C0 == 0 || (nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip && ((Sp == S && C0 == 1) || (Sp == 0 && C0 == 4)))) &&
-                            ((C == 16 && K2 == 8 && H == 32) || (C == 8 && K2 == 4 && H == 16)) &&
+                            ((C == 16 && K2 == 8 && H == 32) || (C == 8 && K2 == 4 && H == 16) || (o.l1_gram == 1 && C == 8 && K2 == 6 && H == 16)) &&
                             (o.var == 0 || b2v_ok_dims || b2r_ok_dims || (b2p && Cm == 1 && Cv == 0 && nb2 >= 1 && nb2 <= kMaxNB)));
         const bool l2_tc_sp = (Sp == S && (S == 2 || S == 3) && (C0 == 0 || (C0 == 1 && nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip)));
         const int tc_diet = std::getenv("LOUPT_WS_TC_DIET") ? std::atoi(std::getenv("LOUPT_WS_TC_DIET")) : 1;
@@ -4379,20 +4524,23 @@ static int run_bench(const Opts& o) {
         const bool ok_l2_b2v = (o.L == 2 && (b2v_ok_dims || b2r_ok_dims || (b2p_ok_dims && !ok_l2_c4)) && !ok_l2_c4 &&
                                 K3 == 4 && m.D.n3 == 3 && nb == 4 && C == 8 && K2 == 4 && H == 16 &&
                                 Sp == S && (C0 == 0 || (C0 == 1 && nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip)));
-        const bool b2r_wave10_ok = b2r && (ok_l2_c4 || ok_l1) && (b2r_ext_dims || b2r_new_efg) && !l0vec && o.b2r_x != 0 && (H2 == 0 || H2 == 16) && o.l2_rv <= 4 && ((o.L == 2 || o.l1_eqgate > 0) ? o.l2_rq <= 3 : o.l2_rq == 0);
+        const bool b2r_wave10_ok = b2r && (ok_l2_c4 || ok_l1) && (b2r_ext_dims || b2r_new_efg) && !l0vec && o.b2r_x != 0 && (H2 == 0 || H2 == 16 || H2 == 32) && o.l2_rv <= 4 && ((o.L == 2 || o.l1_eqgate > 0) ? o.l2_rq <= 3 : o.l2_rq == 0);
         const bool b2v_wave10_ok = two_l && (ok_l2_c4 || ok_l1) && b2v_tl && Cv == 1 && !l0vec && o.l2_rv <= 4;
         const bool eqgate_ok = (o.l1_eqgate == 1) && (ok_l2_c4 || ok_l1) && (two_l || b2r) && !l0vec && Cv > 0 && (two_l || b2r_ext_dims || b2r_new_efg);
         const int b2r_ct_v = b2r ? b2r_ct(Cm, Cv, Cq, o.b2r_efg) : 0;
         const bool b2r_efg_ok = (o.b2r_efg == 1 || o.b2r_efg == 2) && b2r && Cq == 0 && b2r_wave10_ok && (b2r_ct_v == 1 || b2r_ct_v == 2);
+        const bool l1_gram_ok = (o.l1_gram == 1) && !l0vec && (two_l || b2r) &&
+                                ((ok_l1 && !b2p) || (ok_l2_c4 && C == 16 && K2 == 8 && K3 == 8 && H == 32 && Sp == S && (C0 == 0 || C0 == 1)));
         if (o.softnorm != 0 || o.ron > 0.0 || o.pblock || !o.hub.empty() || !o.k3g.empty() || o.qk_dim > 0 || o.b2v_bilin > 0 ||
             ((o.l2_rv > 0 || o.l2_rq > 0) && !(b2r_wave10_ok || (b2v_wave10_ok && o.l2_rq == 0))) ||
-            (o.l2_skip > 0 && !((b2r_wave10_ok && H2 == 16) || b2v_wave10_ok)) ||
-            (o.l1_gram > 0) || (o.l1_eqgate > 0 && !eqgate_ok) || (o.b2r_efg > 0 && !b2r_efg_ok) ||
+            (o.l2_skip > 0 && !((b2r_wave10_ok && (H2 == 16 || H2 == 32)) || b2v_wave10_ok)) ||
+            (o.l1_gram > 0 && !l1_gram_ok) || (o.l1_eqgate > 0 && !eqgate_ok) || (o.b2r_efg > 0 && !b2r_efg_ok) ||
             (o.b2r_sp == 2 && !(b2r && (b2r_ext_dims || b2r_new_efg))) || (o.b2r_t3 > 0 && !b2r_wave10_ok) ||
             (Cq > 0 && !(b2r && Cq == 1 && (ok_l2_c4 || (ok_l1 && o.l1_eqgate > 0)) && !l0vec)) ||
             ((o.l0mlp > 0 || o.l0sweepb > 0) && !l0sb_ok) ||
             (l0vec && !((o.l0vec == 1 || (l0sb_ok && o.l0vec == 2)) && !l0dir && C0 == 1 && Sp == S && (ok_l1 || ok_l2_c4))) ||
             (l0quad && !(C0 == 1 && Sp == S && (ok_l1 || ok_l2_c4))) ||
+            (o.rr != 0 && !(o.rr == 4 && o.nb <= 12 && !l0vec && !l0sb)) ||
             (S != 2 && S != 3) || (!ok_l1 && !ok_l2_b2v && !ok_l2_c4))
             die("LOUPT_WS=1: unsupported model shape");
         if (o.load.empty() && m.iWt >= 0) {
@@ -4420,8 +4568,8 @@ static int run_bench(const Opts& o) {
         if (two_l || (b2r && H2 > 0)) m.istd2.down(histd2, (size_t)D2f);
 
         // Build host-folded flat FP32 weights
-        const int np1 = 2 * K2 + (o.L == 2 ? 2 * K3 : 0);
-        const int np2 = o.L == 2 ? (2 * K2 + 2 * K3) : 0;
+        const int np1 = (o.l1_gram ? K2 : 2 * K2) + (o.L == 2 ? 2 * K3 : 0);
+        const int np2 = o.L == 2 ? ((o.l1_gram ? K2 : 2 * K2) + 2 * K3) : 0;
         const int Crv = (o.l2_rv > 0) ? o.l2_rv : Cv;
         const int Crq = (o.l2_rq > 0) ? o.l2_rq : Cq;
         const bool b2r_use_vr = b2r && (o.b2r_vr || o.l2_rv > 0) && Cv > 0;
@@ -5075,7 +5223,16 @@ static int run_bench(const Opts& o) {
         // V15/V25/V26 B2-R (Schur-Polar / QMP-2H) unscaled FP16 SoA spline tables in u = r^2 (128 bins x Sp2 pair-species!)
         const int b2r_ni = 128;
         const double b2r_rc = b2r ? o.rc2 : 1.0;
-        const bool b2r_same_r0 = b2r && C0 > 0 && std::fabs(o.r0 - b2r_rc) < 1e-6;
+        const bool tail_on_b2r = (o.tail_rc > 0.0 && m.iWt >= 0);
+        const bool tail_same_r0_pre = tail_on_b2r && C0 > 0 && std::fabs(o.r0 - o.tail_rc) < 1e-6;
+        const bool md_on_pre = std::getenv("LOUPT_WS_MD") && std::atoi(std::getenv("LOUPT_WS_MD")) != 0;
+        const bool tail_diff_b2r_pre = tail_on_b2r && !tail_same_r0_pre && b2r && (b2r_rc < o.tail_rc - 1e-6) &&
+                                       (std::getenv("LOUPT_WS_B2R_FTDIFF") ? (std::atoi(std::getenv("LOUPT_WS_B2R_FTDIFF")) != 0) : !md_on_pre);
+        const bool b2r_band_split = b2r && !tail_diff_b2r_pre && o.b2r_rband > 0.0 && o.b2r_rband < b2r_rc - 1e-6 &&
+                                    o.b2r_far_cm == 2 && o.b2r_far_cv == 0 && o.b2r_far_ct == 0 &&
+                                    o.b2r_far_quiet_z.empty() && Cm == 2 && Cv == 1 &&
+                                    (!std::getenv("LOUPT_WS_B2R_BAND_SPLIT") || std::atoi(std::getenv("LOUPT_WS_B2R_BAND_SPLIT")) != 0);
+        const bool b2r_same_r0 = b2r && !b2r_band_split && C0 > 0 && std::fabs(o.r0 - b2r_rc) < 1e-6;
         Buf<uint4> db2rtab16_01, db2rtab16_23, db2rtab16_45, db2rtab16_67, db2rtab16_89, db2rtab16_q01, db2rtab16_dq, db2rtab16_dq1;
         Buf<uint2> db2rtab16_u2, db2rtab16_qu2;
         if (b2r) {
@@ -5095,12 +5252,30 @@ static int run_bench(const Opts& o) {
             const float* wdq2 = Cdq > 0 ? (hp.data() + m.slots[m.iWdq2].off) : nullptr;
             std::vector<float4> hb((size_t)Sp2 * ntab * b2r_ni);
             std::vector<double> wt(nb2);
-            auto fill_b2r = [&](int p_idx, int slot, int mode, const double* wptr) {
+            auto host_band_taper = [&](double r, double& wb, double& dwb) {
+                const double r0b = o.b2r_rband - o.b2r_band_w;
+                if (r <= r0b) { wb = 1.0; dwb = 0.0; return; }
+                if (r >= o.b2r_rband) { wb = 0.0; dwb = 0.0; return; }
+                const double tt = (r - r0b) / o.b2r_band_w, uu = 1.0 - tt, t2 = tt * tt;
+                wb = 1.0 - t2 * tt * (10.0 - 15.0 * tt + 6.0 * t2);
+                dwb = -30.0 * t2 * uu * uu / o.b2r_band_w;
+            };
+            auto fill_b2r = [&](int p_idx, int slot, int mode, const double* wptr, bool tapered) {
                 auto vd = [&](double u, double& V, double& D) {
                     const double rmin = (mode == 3) ? 0.5 : ((mode == 4) ? 0.4 : 0.3);
-                    const double r = (mode == 0) ? std::sqrt(u) : std::max(std::sqrt(u), rmin);
+                    const double r_raw = std::sqrt(u);
+                    const double r = (mode == 0) ? r_raw : std::max(r_raw, rmin);
                     double f = 0.0, df = 0.0;
                     eval_rad_bank(r, b2r_rc, 0.0, nb2, wptr, f, df);
+                    if (tapered && o.b2r_rband > 0.0 && r_raw > o.b2r_rband - o.b2r_band_w) {
+                        if (r_raw >= o.b2r_rband) { f = 0.0; df = 0.0; }
+                        else {
+                            double wb, dwb;
+                            host_band_taper(r_raw, wb, dwb);
+                            df = wb * df + dwb * f;
+                            f = wb * f;
+                        }
+                    }
                     if (mode == 0) { V = f; D = (r > 0.1) ? (df / (2.0 * r) * du) : 0.0; }
                     else if (mode == 1) { V = f / r; D = ((r * df - f) / (2.0 * r * r * r)) * du; }
                     else if (mode == 2) { const double r2 = r * r; V = f / r2; D = ((r * df - 2.0 * f) / (2.0 * r2 * r2)) * du; }
@@ -5115,36 +5290,42 @@ static int run_bench(const Opts& o) {
                         (float)(3.0 * (V1 - V0) - 2.0 * D0 - D1), (float)(2.0 * (V0 - V1) + D0 + D1));
                 }
             };
+            const bool band_on = (o.b2r_rband > 0.0);
             for (int p = 0; p < Sp2; ++p) {
                 const int po = p * nb2;
                 for (int c = 0; c < Cm; ++c) {
+                    const bool tap = band_on && o.b2r_far_cm >= 0 && c >= o.b2r_far_cm;
                     for (int n = 0; n < nb2; ++n) wt[n] = (double)wss[(po + n) * Cm + c];
-                    fill_b2r(p, c, 0, wt.data());
+                    fill_b2r(p, c, 0, wt.data(), tap);
                 }
                 for (int k = 0; k < Cv; ++k) {
+                    const bool tap = band_on && o.b2r_far_cv >= 0 && k >= o.b2r_far_cv;
                     for (int n = 0; n < nb2; ++n) wt[n] = (double)wsd[(po + n) * Cv + k];
-                    fill_b2r(p, Cm + k, 1, wt.data());
+                    fill_b2r(p, Cm + k, 1, wt.data(), tap);
                     for (int n = 0; n < nb2; ++n) wt[n] = (double)wd1[(po + n) * Cv + k];
-                    fill_b2r(p, Cm + Cv + k, 0, wt.data());
+                    fill_b2r(p, Cm + Cv + k, 0, wt.data(), tap);
                     for (int n = 0; n < nb2; ++n) wt[n] = (double)wd2[(po + n) * Cv + k];
-                    fill_b2r(p, Cm + 2 * Cv + k, 2, wt.data());
+                    fill_b2r(p, Cm + 2 * Cv + k, 2, wt.data(), tap);
                 }
                 for (int k = 0; k < Ct; ++k) {
+                    const bool tap = band_on && o.b2r_far_ct >= 0 && k >= o.b2r_far_ct;
                     for (int n = 0; n < nb2; ++n) wt[n] = (double)wsq[(po + n) * Ct + k];
-                    fill_b2r(p, Cm + 3 * Cv + k, 2, wt.data());
+                    fill_b2r(p, Cm + 3 * Cv + k, 2, wt.data(), tap);
                 }
                 for (int k = 0; k < Cq; ++k) {
+                    const bool tap = band_on && o.b2r_far_ct >= 0 && k >= o.b2r_far_ct;
                     for (int n = 0; n < nb2; ++n) wt[n] = (double)wq1[(po + n) * Cq + k];
-                    fill_b2r(p, Cm + 3 * Cv + Ct + k, 0, wt.data());
+                    fill_b2r(p, Cm + 3 * Cv + Ct + k, 0, wt.data(), tap);
                     for (int n = 0; n < nb2; ++n) wt[n] = (double)wq2[(po + n) * Cq + k];
-                    fill_b2r(p, Cm + 3 * Cv + Ct + Cq + k, 3, wt.data());
+                    fill_b2r(p, Cm + 3 * Cv + Ct + Cq + k, 3, wt.data(), tap);
                 }
                 const int dq_off = Cm + 3 * Cv + Ct + 2 * Cq;
                 for (int k = 0; k < Cdq; ++k) {
+                    const bool tap = band_on && ((o.b2r_far_cv >= 0 && k >= o.b2r_far_cv) || (o.b2r_far_ct >= 0 && k >= o.b2r_far_ct));
                     for (int n = 0; n < nb2; ++n) wt[n] = (double)wdq1[(po + n) * Cdq + k];
-                    fill_b2r(p, dq_off + k, 1, wt.data());
+                    fill_b2r(p, dq_off + k, 1, wt.data(), tap);
                     for (int n = 0; n < nb2; ++n) wt[n] = (double)wdq2[(po + n) * Cdq + k];
-                    fill_b2r(p, dq_off + Cdq + k, 4, wt.data());
+                    fill_b2r(p, dq_off + Cdq + k, 4, wt.data(), tap);
                 }
             }
             auto pack_pair_tab = [&](int sa, int sb, Buf<uint4>& dst) {
@@ -5191,47 +5372,102 @@ static int run_bench(const Opts& o) {
 
         // V18/V27: 64-segment exact FP32 cubic spline in r for !basis_r2 (Water warp>0) L1 radial basis (nb == 4 or 8)
         Buf<float4> dl1rtab_f;
-        if (!o.basis_r2 && (o.nb == 4 || o.nb == 8)) {
-            constexpr int L1NI = 64;
-            const double rc1 = (double)m.o.rc1, irc1 = 1.0 / rc1, dr = rc1 / L1NI, warp = (double)o.warp;
-            auto eval_l1_phi = [&](double r, double ph[8], double dph[8]) {
-                const double t = std::min(std::max(r * irc1, 0.0), 1.0);
-                const double t2 = t * t, t4 = t2 * t2, t5 = t4 * t, t6 = t5 * t, t7 = t6 * t;
-                const double env = (t < 1.0) ? (1.0 - 21.0 * t5 + 35.0 * t6 - 15.0 * t7) : 0.0;
-                const double denv = (t < 1.0) ? (-105.0 * t4 + 210.0 * t5 - 105.0 * t6) : 0.0;
-                double x, dx = 2.0;
-                if (warp == 0.0) { x = 2.0 * t - 1.0; }
-                else {
-                    const double iden = 1.0 / (1.0 + warp * t);
-                    x = 2.0 * (1.0 + warp) * t * iden - 1.0;
-                    dx = 2.0 * (1.0 + warp) * iden * iden;
-                }
-                double tm2 = 1.0, tm1 = x, dm2 = 0.0, dm1 = 1.0;
-                for (int n = 0; n < o.nb; ++n) {
-                    double tn, dn;
-                    if (n == 0) { tn = 1.0; dn = 0.0; }
-                    else if (n == 1) { tn = x; dn = 1.0; }
+        if (o.rr == 4 || (!o.basis_r2 && (nb == 4 || nb == 8))) {
+            const double rc1 = (double)m.o.rc1, irc1 = 1.0 / rc1, warp = (double)o.warp;
+            auto eval_l1_phi = [&](double coord, double step_d, double ph[12], double dph[12]) {
+                if (o.basis_r2) {
+                    const double s = std::min(std::max(coord, 0.0), 1.0);
+                    const double s2 = s * s, s3 = s2 * s;
+                    const double env = (s < 1.0) ? (1.0 - 10.0 * s3 + 15.0 * s3 * s - 6.0 * s3 * s2) : 0.0;
+                    const double denv = (s < 1.0) ? (-30.0 * s2 + 60.0 * s3 - 30.0 * s3 * s) : 0.0;
+                    double x, dx = 2.0;
+                    if (warp == 0.0) { x = 2.0 * s - 1.0; }
                     else {
-                        tn = 2.0 * x * tm1 - tm2;
-                        dn = 2.0 * x * dm1 + 2.0 * tm1 - dm2;
-                        tm2 = tm1; tm1 = tn; dm2 = dm1; dm1 = dn;
+                        const double iden = 1.0 / (1.0 + warp * s);
+                        x = 2.0 * (1.0 + warp) * s * iden - 1.0;
+                        dx = 2.0 * (1.0 + warp) * iden * iden;
                     }
-                    ph[n] = tn * env;
-                    dph[n] = (dn * dx * env + tn * denv) * irc1 * dr;
+                    double tm2 = 1.0, tm1 = x, dm2 = 0.0, dm1 = 1.0;
+                    for (int n = 0; n < o.nb; ++n) {
+                        double tn, dn;
+                        if (n == 0) { tn = 1.0; dn = 0.0; }
+                        else if (n == 1) { tn = x; dn = 1.0; }
+                        else {
+                            tn = 2.0 * x * tm1 - tm2;
+                            dn = 2.0 * x * dm1 + 2.0 * tm1 - dm2;
+                            tm2 = tm1; tm1 = tn; dm2 = dm1; dm1 = dn;
+                        }
+                        ph[n] = tn * env;
+                        dph[n] = (dn * dx * env + tn * denv) * step_d;
+                    }
+                } else {
+                    const double t = std::min(std::max(coord * irc1, 0.0), 1.0);
+                    const double t2 = t * t, t4 = t2 * t2, t5 = t4 * t, t6 = t5 * t, t7 = t6 * t;
+                    const double env = (t < 1.0) ? (1.0 - 21.0 * t5 + 35.0 * t6 - 15.0 * t7) : 0.0;
+                    const double denv = (t < 1.0) ? (-105.0 * t4 + 210.0 * t5 - 105.0 * t6) : 0.0;
+                    double x, dx = 2.0;
+                    if (warp == 0.0) { x = 2.0 * t - 1.0; }
+                    else {
+                        const double iden = 1.0 / (1.0 + warp * t);
+                        x = 2.0 * (1.0 + warp) * t * iden - 1.0;
+                        dx = 2.0 * (1.0 + warp) * iden * iden;
+                    }
+                    double tm2 = 1.0, tm1 = x, dm2 = 0.0, dm1 = 1.0;
+                    for (int n = 0; n < o.nb; ++n) {
+                        double tn, dn;
+                        if (n == 0) { tn = 1.0; dn = 0.0; }
+                        else if (n == 1) { tn = x; dn = 1.0; }
+                        else {
+                            tn = 2.0 * x * tm1 - tm2;
+                            dn = 2.0 * x * dm1 + 2.0 * tm1 - dm2;
+                            tm2 = tm1; tm1 = tn; dm2 = dm1; dm1 = dn;
+                        }
+                        ph[n] = tn * env;
+                        dph[n] = (dn * dx * env + tn * denv) * irc1 * step_d;
+                    }
                 }
             };
-            std::vector<float4> hf((size_t)o.nb * L1NI);
-            for (int i = 0; i < L1NI; ++i) {
-                double p0[8], d0[8], p1[8], d1[8];
-                eval_l1_phi(i * dr, p0, d0);
-                eval_l1_phi((i + 1) * dr, p1, d1);
-                for (int n = 0; n < o.nb; ++n) {
-                    hf[n * L1NI + i] = make_float4((float)p0[n], (float)d0[n],
-                        (float)(3.0 * (p1[n] - p0[n]) - 2.0 * d0[n] - d1[n]),
-                        (float)(2.0 * (p0[n] - p1[n]) + d0[n] + d1[n]));
+            if (o.rr == 4) {
+                constexpr int L1NI_PR = ws::WS_L1_PR_NI;
+                const double step_d = o.basis_r2 ? (1.0 / L1NI_PR) : (rc1 / L1NI_PR);
+                const float* wr = hp.data() + m.slots[m.iWr].off;
+                std::vector<float4> hf((size_t)S * Fc * 4 * L1NI_PR);
+                for (int i = 0; i < L1NI_PR; ++i) {
+                    double p0[12], d0[12], p1[12], d1[12];
+                    eval_l1_phi(i * step_d, step_d, p0, d0);
+                    eval_l1_phi((i + 1) * step_d, step_d, p1, d1);
+                    for (int zt = 0; zt < S; ++zt)
+                        for (int fc = 0; fc < Fc; ++fc)
+                            for (int q = 0; q < 4; ++q) {
+                                const float* wrow = wr + (((size_t)zt * Fc + fc) * 4 + q) * o.nb;
+                                double P0 = 0, D0 = 0, P1 = 0, D1 = 0;
+                                for (int n = 0; n < o.nb; ++n) {
+                                    const double w = (double)wrow[n];
+                                    P0 += w * p0[n]; D0 += w * d0[n];
+                                    P1 += w * p1[n]; D1 += w * d1[n];
+                                }
+                                hf[(((size_t)zt * Fc + fc) * 4 + q) * L1NI_PR + i] = make_float4((float)P0, (float)D0,
+                                    (float)(3.0 * (P1 - P0) - 2.0 * D0 - D1),
+                                    (float)(2.0 * (P0 - P1) + D0 + D1));
+                            }
                 }
+                dl1rtab_f.up(hf);
+            } else {
+                constexpr int L1NI = 64;
+                const double step_d = o.basis_r2 ? (1.0 / L1NI) : (rc1 / L1NI);
+                std::vector<float4> hf((size_t)o.nb * L1NI);
+                for (int i = 0; i < L1NI; ++i) {
+                    double p0[12], d0[12], p1[12], d1[12];
+                    eval_l1_phi(i * step_d, step_d, p0, d0);
+                    eval_l1_phi((i + 1) * step_d, step_d, p1, d1);
+                    for (int n = 0; n < o.nb; ++n) {
+                        hf[n * L1NI + i] = make_float4((float)p0[n], (float)d0[n],
+                            (float)(3.0 * (p1[n] - p0[n]) - 2.0 * d0[n] - d1[n]),
+                            (float)(2.0 * (p0[n] - p1[n]) + d0[n] + d1[n]));
+                    }
+                }
+                dl1rtab_f.up(hf);
             }
-            dl1rtab_f.up(hf);
         }
 
         // Pair tail __shared__ spline table (uses exact same rational d^2 warp as k0 when fused into k0b_lpa8, else uniform d^2!)
@@ -5317,7 +5553,8 @@ static int run_bench(const Opts& o) {
         const int deg_bucket = std::getenv("LOUPT_WS_DSORT") ? std::atoi(std::getenv("LOUPT_WS_DSORT")) : 0;
         ws::build_ws_lists(N, S, hz, big[0].pos, hrow, hsnd, hvec, o.r0, m.o.rc1, b2p ? b2p_rc : m.o.rc2, o.tail_rc,
                            Sp > 0, false, C0 > 0, two_l, sep_b2p || sep_b2r,
-                           sep_tail ? &Ltb.row : nullptr, sep_tail ? &Ltb.snd : nullptr, sep_tail ? &Ltb.vec : nullptr, wl, use_morton, deg_bucket);
+                           sep_tail ? &Ltb.row : nullptr, sep_tail ? &Ltb.snd : nullptr, sep_tail ? &Ltb.vec : nullptr, wl, use_morton, deg_bucket,
+                           b2r_band_split ? o.b2r_rband : 0.0);
         if (!wl.ok) die("LOUPT_WS: >32 periodic shifts or Np >= 2^27");
         const int Np = wl.Np;
         const double e2_disp = (b2p_same_r0 || b2r_same_r0) ? wl.e0_pa : wl.e2_pa;
@@ -5353,12 +5590,21 @@ static int run_bench(const Opts& o) {
         }
         const int dg_mode = std::getenv("LOUPT_WS_DG") ? std::atoi(std::getenv("LOUPT_WS_DG")) : 0;  // 0=FP32(PREC3), 1=FP16(PREC1), 2=FP16(PREC2)
         const int dm_fp16 = b2v_tl ? 1 : (std::getenv("LOUPT_WS_DM") ? std::atoi(std::getenv("LOUPT_WS_DM")) : 1);  // 0=FP32, 1=FP16
-        Buf<int> d_perm, d_blkz, d_zs, d_wo1, d_wo2, d_row0, d_row2, d_rowt, d_rcvs, d_snds;
-        Buf<float4> d_pos, d_sh, d_v1, d_v2, d_sp0, d_dSP0, d_vs, d_dVs, d_dGsp_f, d_dGc0_f, d_b2r_f, d_dsend_dir, d_Gvx, d_dGvx_f, d_sb_fbar_f;
-        Buf<uint4> d_Hh, d_Sd, d_send_q, d_dsend_q, d_Vr, d_dVr, d_b2r_sendQ, d_b2r_dSendQ, d_b2r_Qr, d_b2r_dQr, d_PQ1, d_PQ2, d_dM_ab, d_dHh, d_dGsp_16, d_dGc0_16, d_dSP0_16, d_b2p16, d_rbar_q, d_sq0_16, d_dSQ0_16, d_dGvx_16, d_sb_dsilu_16, d_sb_fbar_16;
+        const char* rep_env = std::getenv("LOUPT_WS_REPLAY");
+        const bool rep_shape = ok_l2_c4 && use_two_l_l1 && C0 == 0 && nb == 4 && C == 16 && K2 == 8 && K3 == 8 && !o.l1_gram && dg_mode > 0;
+        int ang_replay = 0;
+        if (rep_env) {
+            const int req = std::atoi(rep_env);
+            if (rep_shape && ((req == 1 && (Sp == 2 || Sp == 3)) || (req == 2 && Sp == 2))) ang_replay = req;
+        } else if (rep_shape && (Sp == 2 || Sp == 3)) {
+            ang_replay = 1;
+        }
+        Buf<int> d_perm, d_blkz, d_zs, d_wo1, d_wo2, d_row0, d_row2, d_row2_near, d_rowt, d_rcvs, d_snds;
+        Buf<float4> d_pos, d_sh, d_v1, d_v2, d_sp0, d_dSP0, d_vs, d_dVs, d_dGsp_f, d_dGc0_f, d_b2r_f, d_b2r_f0, d_b2r_f1, d_dsend_dir, d_dsend_dir_zero, d_Gvx, d_dGvx_f, d_sb_fbar_f;
+        Buf<uint4> d_Hh, d_Sd, d_send_q, d_dsend_q, d_send_q1, d_dsend_q1, d_Vr, d_dVr, d_b2r_sendQ, d_b2r_dSendQ, d_b2r_Qr, d_b2r_dQr, d_PQ1, d_PQ2, d_dM_ab, d_dHh, d_dGsp_16, d_dGc0_16, d_dSP0_16, d_b2p16, d_rbar_q, d_rbar_q1, d_sq0_16, d_dSQ0_16, d_dGvx_16, d_sb_dsilu_16, d_sb_fbar_16;
         Buf<uint2> d_Sd_tc, d_PQ1_tc, d_PQ2_tc;
-        Buf<uint32_t> d_il0, d_il2, d_ilt, d_e1, d_e2, d_send_vz, d_dsend_vz, d_dM_z, d_rbar_z;
-        Buf<float> d_Fzs, d_sws, d_ezs, d_Eml, d_et, d_Fs, d_Eg, d_s0, d_dS0, d_sq0_f, d_dSQ0_f, d_xm, d_dXm, d_dM32, d_sb_dsilu_f;
+        Buf<uint32_t> d_il0, d_il2, d_ilt, d_e1, d_e2, d_send_vz, d_dsend_vz, d_dsend_vz1, d_dM_z, d_rbar_z, d_rbar_z1;
+        Buf<float> d_Fzs, d_sws, d_ezs, d_Eml, d_et, d_Fs, d_F_rel, d_Eg, d_s0, d_dS0, d_sq0_f, d_dSQ0_f, d_xm, d_dXm, d_dM32, d_sb_dsilu_f;
         d_perm.up(wl.perm); d_blkz.up(wl.blk_z); d_zs.up(wl.z_sort);
         d_pos.up(wl.pos_s); d_sh.up(wl.sh);
         d_wo1.up(wl.wo1); d_v1.up(wl.v1); d_e1.up(wl.e1);
@@ -5395,7 +5641,10 @@ static int run_bench(const Opts& o) {
             }
         }
         if (two_l) { d_wo2.up(wl.wo2); d_v2.up(wl.v2); d_e2.up(wl.e2); }
-        if (sep_b2p || sep_b2r) { d_row2.up(wl.row2); d_il2.up(wl.il2); }
+        if (sep_b2p || sep_b2r) {
+            d_row2.up(wl.row2); d_il2.up(wl.il2);
+            if (b2r_band_split && !wl.row2_near.empty()) d_row2_near.up(wl.row2_near);
+        }
         if (sep_tail) { d_rowt.up(wl.rowt); d_ilt.up(wl.ilt); }
         if (m.Ez > 0) {
             std::vector<int> hrc; m.brcv.down(hrc, (size_t)m.E);
@@ -5430,17 +5679,40 @@ static int run_bench(const Opts& o) {
                 d_b2r_f.alloc((size_t)Np * b2r_f_sl);
                 d_rbar_q.alloc((size_t)Np * ((q4d2q1 || cv2e2) ? 4 : (rbar3 ? 3 : 1))); d_rbar_z.alloc((size_t)Np);
                 d_dsend_dir.alloc((size_t)Np * (q4d2q1 ? 4 : 3));
+                if (o.b2r_iter == 2) {
+                    const int cmr = m.b2r_cm_rel_v(), cvr = m.b2r_cv_rel_v();
+                    if (!(Cm == 2 && Cv == 1 && Cq == 1 && cmr == 2 && (cvr == 0 || cvr == 1)))
+                        die("LOUPT_WS --b2r-iter 2 currently supports Cm=2, Cv=1, Cq=1, Cmr=2, Cvr=0|1 only");
+                    d_b2r_f0.alloc((size_t)Np * b2r_f_sl);
+                    d_send_q1.alloc((size_t)Np);
+                    d_rbar_q1.alloc((size_t)Np);
+                    d_dsend_q1.alloc((size_t)Np);
+                    d_F_rel.alloc(3 * (size_t)Np);
+                    if (cvr > 0) {
+                        d_b2r_f1.alloc((size_t)Np * 2);
+                        d_rbar_z1.alloc((size_t)Np);
+                        d_dsend_vz1.alloc((size_t)Np);
+                        d_dsend_dir_zero.alloc((size_t)Np * 2);
+                        d_dsend_dir_zero.zero((size_t)Np * 2, m.st);
+                    }
+                }
             } else {
                 d_dM_ab.alloc((size_t)Np * 2); d_dM_z.alloc((size_t)Np); d_dM32.alloc((size_t)Np * 18);
             }
             if (ok_l2_c4) {
                 const int ntiles = Np / 16;
                 d_Sd_tc.alloc((size_t)ntiles * HB * 32);
-                d_PQ1_tc.alloc((size_t)ntiles * 3 * (np1 / 8) * 32);
-                d_PQ2_tc.alloc((size_t)ntiles * 5 * (np2 / 8) * 32);
+                const size_t pq1_sz = (ang_replay == 1 && Sp == 2) ? ((size_t)ntiles * 3 * 32)
+                                    : (ang_replay > 0)             ? ((size_t)ntiles * 3 * 2 * 32)
+                                                                   : ((size_t)ntiles * 3 * (np1 / 8) * 32);
+                const size_t pq2_sz = (ang_replay == 1 && Sp == 2) ? ((size_t)ntiles * 5 * 32)
+                                    : (ang_replay > 0)             ? ((size_t)ntiles * 5 * 2 * 32)
+                                                                   : ((size_t)ntiles * 5 * (np2 / 8) * 32);
+                d_PQ1_tc.alloc(pq1_sz);
+                d_PQ2_tc.alloc(pq2_sz);
             } else {
                 d_Sd.alloc((size_t)Np * HB);
-                d_PQ1.alloc((size_t)Np * (o.L == 2 ? (K2 == 8 ? 12 : 6) : (K2 == 8 ? 6 : 3)));
+                d_PQ1.alloc((size_t)Np * (o.L == 2 ? (K2 == 8 ? 12 : 6) : ((K2 == 8 && !o.l1_gram) ? 6 : 3)));
                 if (o.L == 2) d_PQ2.alloc((size_t)Np * (K2 == 8 ? 20 : 10));
             }
         } else if (b2p) {
@@ -5503,9 +5775,10 @@ static int run_bench(const Opts& o) {
                 pack_up(dTC4_C2Q, dTC2_C2Q, [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1Q6.data() + (size_t)z*SNc*6, SNc, 6, 6, 16, 8, false); });
             pack_up(dTC4_W1,  dTC2_W1,  [&](auto& v, bool f){ do_pack(v, f, hW1.data(), Din, H,   H, din_p, H,   false); });
             pack_up(dTC4_W1T, dTC2_W1T, [&](auto& v, bool f){ do_pack(v, f, hW1.data(), H,   Din, H, H,     Din, true);  });
-            pack_up(dTC4_C0T, dTC2_C0T, [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1_0.data()  + (size_t)z*SNc*C,   C,   SNc, C,   16,  16,  true); });
-            pack_up(dTC4_C1T, dTC2_C1T, [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1F_1.data() + (size_t)z*SNc*np1, np1, SNc, np1, np1, 16,  true); });
-            pack_up(dTC4_C2T, dTC2_C2T, [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1F_2.data() + (size_t)z*SNc*np2, np2, SNc, np2, np2, 16,  true); });
+            pack_up(dTC4_C0T, dTC2_C0T, [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1_0.data()  + (size_t)z*SNc*C,   C,   SNc, C,   16,    16,  true); });
+            const int np1_p = (np1 + 15) / 16 * 16, np2_p = (np2 + 15) / 16 * 16;
+            pack_up(dTC4_C1T, dTC2_C1T, [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1F_1.data() + (size_t)z*SNc*np1, np1, SNc, np1, np1_p, 16,  true); });
+            pack_up(dTC4_C2T, dTC2_C2T, [&](auto& v, bool f){ for (int z=0; z<S; ++z) do_pack(v, f, hC1F_2.data() + (size_t)z*SNc*np2, np2, SNc, np2, np2_p, 16,  true); });
         }
 
         ws::WsWeights W{};
@@ -5514,6 +5787,10 @@ static int run_bench(const Opts& o) {
         W.Crv = Crv; W.Crq = Crq; W.b2r_npol_v = b2r_npol_v; W.eq_Ng = (o.l1_eqgate > 0) ? m.eqg_ng() : 0; W.b2r_efg = o.b2r_efg; W.b2r_sp = o.b2r_sp;
         W.two_l = two_l; W.b2p = b2p; W.b2r = b2r; W.b2r_x = (o.b2r_x != 0); W.b2r_dq = (o.b2r_dq != 0); W.b2r_vr = b2r_use_vr; W.b2r_use_qr = b2r_use_qr; W.b2r_t3 = (o.b2r_t3 > 0); W.l2_rv_on = (o.l2_rv > 0); W.l2_rq_on = (o.l2_rq > 0); W.l2_skip = (o.l2_skip > 0); W.l1_eqgate = (o.l1_eqgate > 0); W.b2v_tl = b2v_tl; W.l0cs = o.l0cs != 0; W.l0dir = l0dir; W.l0quad = l0quad; W.l0vec = l0vec; W.tail_on = tail_on; W.tail_same_r0 = tail_same_r0;
         W.basis_r2 = (o.basis_r2 != 0);
+        W.l1_gram = (o.l1_gram > 0);
+        W.sto_cap = (S == 3) && std::getenv("LOUPT_WS_STO_CAP") && std::atoi(std::getenv("LOUPT_WS_STO_CAP")) != 0;
+        W.sto_cap_w = std::getenv("LOUPT_WS_STO_CAP_W") ? (float)std::atof(std::getenv("LOUPT_WS_STO_CAP_W")) : 0.10f;
+        if (W.sto_cap && !ws::kWsStoCap) die("LOUPT_WS_STO_CAP=1 requires building with -DLOUPT_WS_ENABLE_STOCAP=1");
         W.l0vec_n = (uint8_t)cv0; W.l0s2_n = (uint8_t)l0s2_n;
         W.rc1 = (float)m.o.rc1; W.irc1 = 1.0f / W.rc1;
         W.rc2 = (two_l || b2p || b2r) ? (float)(b2p ? b2p_rc : m.o.rc2) : 1.0f; W.irc2 = 1.0f / W.rc2;
@@ -5591,8 +5868,16 @@ static int run_bench(const Opts& o) {
         W.b2rtab16_qu2 = (b2r && Cq == 1) ? db2rtab16_qu2.p : nullptr;
         W.b2rtab16_dq  = (b2r && ((Cq == 1 && o.b2r_dq) || (Cq == 0 && o.b2r_efg > 0 && Cv >= 1))) ? db2rtab16_dq.p : nullptr;
         W.b2rtab16_dq1 = (b2r && Cq == 0 && o.b2r_efg > 0 && Cv == 2) ? db2rtab16_dq1.p : nullptr;
-        W.l1_idu = (!o.basis_r2 && (o.nb == 4 || o.nb == 8)) ? (64.0f / W.rc1) : 0.0f;
-        W.l1rtab_f = (!o.basis_r2 && (o.nb == 4 || o.nb == 8)) ? dl1rtab_f.p : nullptr;
+        W.l1_idu = (o.rr == 4) ? (o.basis_r2 ? ((float)ws::WS_L1_PR_NI / (W.rc1 * W.rc1)) : ((float)ws::WS_L1_PR_NI / W.rc1))
+                               : ((!o.basis_r2 && (nb == 4 || nb == 8)) ? (64.0f / W.rc1) : 0.0f);
+        W.l1_pair_rtab = (o.rr == 4);
+        W.l1rtab_f = (o.rr == 4 || (!o.basis_r2 && (nb == 4 || nb == 8))) ? dl1rtab_f.p : nullptr;
+        W.zs = d_zs.p;
+        W.b2r_iter = b2r ? o.b2r_iter : 1;
+        W.b2r_cm_rel = b2r ? m.b2r_cm_rel_v() : 0;
+        W.b2r_cv_rel = b2r ? m.b2r_cv_rel_v() : 0;
+        W.b2r_Wrels = (b2r && o.b2r_iter == 2) ? m.par(m.iWrels) : nullptr;
+        W.b2r_Wrelv = (b2r && o.b2r_iter == 2 && m.iWrelv >= 0) ? m.par(m.iWrelv) : nullptr;
         W.Wpol = (b2r && H2 == 0) ? dWpol.p : nullptr;
         W.bpol = (b2r && H2 == 0) ? m.par(m.ibpol) : nullptr;
         W.warp = (float)o.warp; W.scale = (float)m.scale;
@@ -5641,7 +5926,10 @@ static int run_bench(const Opts& o) {
         ws::WsLaunchCtx ctx{};
         ctx.Np = Np; ctx.b32 = b32; ctx.b64 = b64; ctx.b128 = b128;
         ctx.S = S; ctx.Sp = Sp; ctx.C0 = C0; ctx.C = C; ctx.H = H; ctx.H2 = H2; ctx.Cm = Cm; ctx.Cv = Cv; ctx.Cq = Cq; ctx.L = o.L; ctx.b2r_efg = o.b2r_efg; ctx.b2r_sp = o.b2r_sp;
-        ctx.dg_mode = dg_mode; ctx.dm_fp16 = dm_fp16; ctx.carve_smem = carve_smem; ctx.Ez = m.Ez;
+        ctx.b2r_far_cm = o.b2r_far_cm; ctx.b2r_far_cv = o.b2r_far_cv; ctx.b2r_far_ct = o.b2r_far_ct; ctx.b2r_rband = o.b2r_rband;
+        ctx.b2r_iter = b2r ? o.b2r_iter : 1; ctx.b2r_cm_rel = W.b2r_cm_rel; ctx.b2r_cv_rel = W.b2r_cv_rel;
+        ctx.b2r_tile = std::getenv("LOUPT_WS_B2RB_TILE") ? std::atoi(std::getenv("LOUPT_WS_B2RB_TILE")) : 0;
+        ctx.dg_mode = dg_mode; ctx.dm_fp16 = dm_fp16; ctx.carve_smem = carve_smem; ctx.Ez = m.Ez; ctx.ang_replay = ang_replay;
         ctx.l0dir = l0dir; ctx.l0quad = l0quad; ctx.l0vec = l0vec; ctx.two_l = two_l; ctx.use_two_l_l1 = use_two_l_l1;
         ctx.b2p = b2p; ctx.b2r = b2r; ctx.b2r_x = (o.b2r_x != 0); ctx.b2r_dq = (o.b2r_dq != 0); ctx.b2r_vr = b2r_use_vr; ctx.b2r_t3 = (o.b2r_t3 > 0); ctx.b2v_tl = b2v_tl; ctx.ok_l2_c4 = ok_l2_c4;
         ctx.has_sw = has_sw; ctx.b2p_f16 = b2p_f16; ctx.b2p_fuse_tail = b2p_fuse_tail; ctx.b2r_fuse_tail = b2r_fuse_tail; ctx.b2r_fuse_tail_diff = b2r_fuse_tail_diff;
@@ -5665,7 +5953,7 @@ static int run_bench(const Opts& o) {
             ctx.sb.fbar_16 = (dg_mode >= 1) ? d_sb_fbar_16.p : nullptr;
         }
         ctx.blkz = d_blkz.p; ctx.perm = d_perm.p; ctx.zs = d_zs.p; ctx.wo1 = d_wo1.p; ctx.wo2 = d_wo2.p;
-        ctx.row0 = d_row0.p; ctx.rowt = d_rowt.p; ctx.b2p_row = b2p_row;
+        ctx.row0 = d_row0.p; ctx.rowt = d_rowt.p; ctx.b2p_row = b2p_row; ctx.b2r_near = b2r_band_split ? d_row2_near.p : nullptr;
         ctx.zedge = m.bzedge.p; ctx.rcvs = d_rcvs.p; ctx.snds = d_snds.p;
         ctx.il0 = d_il0.p; ctx.ilt = d_ilt.p; ctx.b2p_il = b2p_il;
         ctx.v1 = d_v1.p; ctx.v2 = d_v2.p;
@@ -5673,13 +5961,15 @@ static int run_bench(const Opts& o) {
         ctx.s0 = d_s0.p; ctx.Eml = d_Eml.p; ctx.Eg = d_Eg.p; ctx.et = d_et.p; ctx.Fs = d_Fs.p;
         ctx.dS0 = d_dS0.p; ctx.xm = d_xm.p; ctx.dXm = d_dXm.p; ctx.dM32 = d_dM32.p;
         ctx.sp0 = d_sp0.p; ctx.dSP0 = d_dSP0.p; ctx.vs = d_vs.p; ctx.dVs = d_dVs.p;
-        ctx.dGsp_f = d_dGsp_f.p; ctx.dGc0_f = d_dGc0_f.p; ctx.b2r_f = d_b2r_f.p; ctx.dsend_dir = d_dsend_dir.p;
+        ctx.dGsp_f = d_dGsp_f.p; ctx.dGc0_f = d_dGc0_f.p; ctx.b2r_f = d_b2r_f.p; ctx.b2r_f0 = d_b2r_f0.p; ctx.b2r_f1 = d_b2r_f1.p; ctx.dsend_dir = d_dsend_dir.p; ctx.dsend_dir_zero = d_dsend_dir_zero.p;
         ctx.Hh = d_Hh.p; ctx.dHh = d_dHh.p; ctx.Sd = d_Sd.p; ctx.send_q = d_send_q.p; ctx.dsend_q = d_dsend_q.p;
+        ctx.send_q1 = d_send_q1.p; ctx.dsend_q1 = d_dsend_q1.p;
         ctx.Vr = d_Vr.p; ctx.dVr = d_dVr.p; ctx.PQ1 = d_PQ1.p; ctx.PQ2 = d_PQ2.p; ctx.b2p16 = d_b2p16.p;
         ctx.dGsp_16 = d_dGsp_16.p; ctx.dGc0_16 = d_dGc0_16.p; ctx.dSP0_16 = d_dSP0_16.p;
-        ctx.dM_ab = d_dM_ab.p; ctx.rbar_q = d_rbar_q.p;
-        ctx.send_vz = d_send_vz.p; ctx.dsend_vz = d_dsend_vz.p; ctx.dM_z = d_dM_z.p; ctx.rbar_z = d_rbar_z.p;
+        ctx.dM_ab = d_dM_ab.p; ctx.rbar_q = d_rbar_q.p; ctx.rbar_q1 = d_rbar_q1.p;
+        ctx.send_vz = d_send_vz.p; ctx.dsend_vz = d_dsend_vz.p; ctx.dsend_vz1 = d_dsend_vz1.p; ctx.dM_z = d_dM_z.p; ctx.rbar_z = d_rbar_z.p; ctx.rbar_z1 = d_rbar_z1.p;
         ctx.Sd_tc = d_Sd_tc.p; ctx.PQ1_tc = d_PQ1_tc.p; ctx.PQ2_tc = d_PQ2_tc.p;
+        ctx.F_rel = d_F_rel.p;
 
         auto run_k = [&](bool rec) {
             if (rec) CK(cudaEventRecord(ew[0], m.st));
@@ -5691,10 +5981,10 @@ static int run_bench(const Opts& o) {
             if (rec) CK(cudaEventRecord(ew[2], m.st));
             ws::ws_launch_l2_fwd(ctx);
             if (rec) CK(cudaEventRecord(ew[3], m.st));
-            if (b2r || (two_l && !do_fuse_dg)) ws::ws_launch_l2_bwd_unfused(ctx);
-            else if (two_l && do_fuse_dg)      ws::ws_launch_a3_fdg(ctx);
+            if (b2r || (two_l && !ctx.do_fuse_dg)) ws::ws_launch_l2_bwd_unfused(ctx);
+            else if (two_l && ctx.do_fuse_dg)      ws::ws_launch_a3_fdg(ctx);
             if (rec) CK(cudaEventRecord(ew[4], m.st));
-            if ((two_l && !do_fuse_dg) || b2p || b2r) ws::ws_launch_l1_dg(ctx);
+            if ((two_l && !ctx.do_fuse_dg) || b2p || b2r) ws::ws_launch_l1_dg(ctx);
             if (rec) CK(cudaEventRecord(ew[5], m.st));
             if (W.basis_r2) ws::ws_launch_l1_bwd_r2(ctx);
             else            ws::ws_launch_l1_bwd_r1(ctx);
@@ -5728,6 +6018,69 @@ static int run_bench(const Opts& o) {
         const double eerr = std::fabs((double)Eg_out[0] - (double)Eref[0]) / N;
         std::printf("ws dev (dg%d dm%d): %.3f meV/A rms vs FP32 trainer (rmsF %.3f eV/A) | frel %.3e max|dF| %.3e eerr/atom %.3e\n",
                     dg_mode, dm_fp16, dev_mev, rmsF, frel, fe, eerr);
+        if (const char* dump_p = std::getenv("LOUPT_WS_DUMP_EF"); dump_p && dump_p[0]) {
+            std::vector<double> buf(2 + 6 * (size_t)N);
+            buf[0] = (double)Eg_out[0]; buf[1] = (double)Eref[0];
+            for (int oi = 0; oi < N; ++oi) {
+                int si = wl.inv[oi];
+                for (int k = 0; k < 3; ++k) {
+                    buf[2 + 3 * (size_t)oi + k] = (double)Fs_out[3 * (size_t)si + k];
+                    buf[2 + 3 * (size_t)N + 3 * (size_t)oi + k] = (double)Fref[3 * (size_t)oi + k];
+                }
+            }
+            FILE* fp = std::fopen(dump_p, "wb");
+            if (!fp) die("LOUPT_WS_DUMP_EF open failed", dump_p);
+            std::fwrite(buf.data(), sizeof(double), buf.size(), fp);
+            std::fclose(fp);
+            for (auto& e : ew) CK(cudaEventDestroy(e));
+            for (auto& e : ev) CK(cudaEventDestroy(e));
+            return 0;
+        }
+
+        if (std::getenv("LOUPT_WS_AUTOTUNE") && std::atoi(std::getenv("LOUPT_WS_AUTOTUNE")) != 0) {
+            auto measure_ms = [&]() -> double {
+                for (int k = 0; k < 4; ++k) { run_k(false); if (!fuse_eg) run_zbl_red(); }
+                CK(cudaStreamSynchronize(m.st));
+                std::vector<double> ts(11);
+                for (int k = 0; k < 11; ++k) {
+                    CK(cudaEventRecord(ev[0], m.st));
+                    run_k(false);
+                    if (!fuse_eg) run_zbl_red();
+                    CK(cudaEventRecord(ev[1], m.st));
+                    CK(cudaEventSynchronize(ev[1]));
+                    float ms = 0.0f;
+                    CK(cudaEventElapsedTime(&ms, ev[0], ev[1]));
+                    ts[k] = (double)ms;
+                }
+                std::sort(ts.begin(), ts.end());
+                return ts[5];
+            };
+            const double def_ms = measure_ms();
+            double best_ms = def_ms;
+            if (b2r && Cm == 4 && Cv == 2 && (Cq == 1 || o.b2r_efg == 2)) {
+                const int old_v = ctx.b2r_tile; ctx.b2r_tile = 1 - old_v;
+                const double cand = measure_ms();
+                if (cand <= 0.985 * best_ms) best_ms = cand; else ctx.b2r_tile = old_v;
+            }
+            if ((cc_maj >= 8 && !(C0 == 0 && !b2r && cc_maj >= 8) && !(o.warp == 0.0 && cc_maj >= 10)) || true) {
+                const bool old_v = ctx.carve_smem; ctx.carve_smem = !old_v;
+                const double cand = measure_ms();
+                if (cand <= 0.985 * best_ms) best_ms = cand; else ctx.carve_smem = old_v;
+            }
+            if (two_l && o.L == 1 && !o.l1_eqgate && dm_fp16 == 1 && (!b2v_tl || (W.basis_r2 && dg_mode < 2)) && (C == 8 || C == 16)) {
+                const bool old_v = ctx.do_fuse_dg; ctx.do_fuse_dg = !old_v;
+                const double cand = measure_ms();
+                if (cand <= 0.985 * best_ms) best_ms = cand; else ctx.do_fuse_dg = old_v;
+            }
+            if (two_l && W.basis_r2 && dg_mode < 2 && dm_fp16 == 1) {
+                const bool old_v = ctx.use_hfma2; ctx.use_hfma2 = !old_v;
+                const double cand = measure_ms();
+                if (cand <= 0.985 * best_ms) best_ms = cand; else ctx.use_hfma2 = old_v;
+            }
+            std::printf("[ws autotune] def=%.3f ms -> best=%.3f ms (%.1f%%) | b2r_tile=%d carve=%d fuse_dg=%d hfma2=%d\n",
+                        def_ms, best_ms, 100.0 * (def_ms - best_ms) / std::max(def_ms, 1e-12),
+                        ctx.b2r_tile, ctx.carve_smem ? 1 : 0, ctx.do_fuse_dg ? 1 : 0, ctx.use_hfma2 ? 1 : 0);
+        }
 
         // Clean timed loop (ZERO inner cudaEventRecord overhead; apples-to-apples with V16!)
         for (int k = 0; k < 5; ++k) { run_k(false); run_zbl_red(); }
@@ -5787,7 +6140,8 @@ static int run_bench(const Opts& o) {
                 o.name.c_str(), N, Np, S, Sp, C0,
                 two_l, b2p, b2r, b2p_same_r0, b2r_same_r0, do_sep_tail || b2r_fuse_tail_diff,
                 m.o.rc1, b2p ? b2p_rc : m.o.rc2, o.r0, o.tail_rc,
-                big[0].cell, big[0].pos, big[0].Z, wl, Fs_out, ctx, run_k, run_zbl_red);
+                big[0].cell, big[0].pos, big[0].Z, wl, Fs_out, ctx, run_k, run_zbl_red,
+                o.b2r_rband, b2r_band_split);
         }
         for (auto& e : ew) CK(cudaEventDestroy(e));
         for (auto& e : ev) CK(cudaEventDestroy(e));
@@ -9583,6 +9937,14 @@ static int run_md(const Opts& o) {
     int blown = 0;
     long steps = 0;
     double rmin_all = 1e30, fmax_all = 0.0, tsum = 0.0, tsum_n = 0.0;
+    FILE* fp_dump = nullptr;
+    if (!o.md_dump.empty()) {
+        fp_dump = std::fopen(o.md_dump.c_str(), "w");
+        if (!fp_dump) die("cannot open --md-dump", o.md_dump);
+    }
+    auto z_sym = [](int z) -> const char* {
+        switch (z) { case 1: return "H"; case 6: return "C"; case 7: return "N"; case 8: return "O"; case 22: return "Ti"; case 38: return "Sr"; default: return "X"; }
+    };
     const auto t0 = Clock::now();
     for (int b = 0; b < o.md_blocks; ++b) {
         std::mt19937_64 rng(1000003ull * (unsigned long long)o.md_seed + 7919ull * (unsigned long long)b + 17ull);
@@ -9619,6 +9981,13 @@ static int run_md(const Opts& o) {
                 if (!ok) break;
                 rmin_b = std::min(rmin_b, rmin);
                 for (double f : F) fmax_b = std::max(fmax_b, std::fabs(f));
+                if (fp_dump && (steps % o.md_dump_every == 0)) {
+                    std::fprintf(fp_dump, "%d\nLattice=\"%.8f %.8f %.8f %.8f %.8f %.8f %.8f %.8f %.8f\" Properties=species:S:1:pos:R:3:REF_forces:R:3 energy=%.8f REF_energy=%.8f pbc=\"T T T\" regime=dagger\n",
+                                 n, fr.cell[0], fr.cell[1], fr.cell[2], fr.cell[3], fr.cell[4], fr.cell[5], fr.cell[6], fr.cell[7], fr.cell[8], E, E);
+                    for (int a = 0; a < n; ++a)
+                        std::fprintf(fp_dump, "%s %.8f %.8f %.8f %.8f %.8f %.8f\n", z_sym(fr.Z[a]),
+                                     fr.pos[3*a+0], fr.pos[3*a+1], fr.pos[3*a+2], F[3*a+0], F[3*a+1], F[3*a+2]);
+                }
             }
             Tnow = temperature();
             const double Ts = tset((long)(c + 1) * ch);
@@ -9633,6 +10002,7 @@ static int run_md(const Opts& o) {
                     rmin_b, fmax_b, Tnow, secs(t0));
         std::fflush(stdout);
     }
+    if (fp_dump) std::fclose(fp_dump);
     std::printf("RESULT_MD {\"load\": \"%s\", \"init\": \"%s\", \"frame\": %d, \"rep\": \"%s\", \"N\": %d, \"T0\": %.1f, \"T1\": %.1f, "
                 "\"dt\": %.3f, \"ps\": %.3f, \"blocks\": %d, \"steps_per_block\": %d, \"check\": %d, \"blown\": %d, \"onsets\": [",
                 o.load.c_str(), o.md_init.c_str(), o.md_frame, o.md_rep.c_str(), n, o.md_temp, T1, dt, nch * ch * dt / 1000.0, o.md_blocks,
@@ -9670,6 +10040,8 @@ int main(int argc, char** argv) {
     if (!o.bench.empty() && ((o.l2_rv > 0 || o.l2_rq > 0 || o.l2_skip > 0 || o.l1_eqgate > 0 || o.b2r_efg > 0 || o.b2r_t3 > 0) && !wsb)) die("--bench: the fused engines have no --l2-rv/--l2-rq/--l2-skip/--l1-eqgate/--b2r-efg/--b2r-t3 yet");
     if (!o.bench.empty() && (o.b2r_dq > 0 || o.b2r_vr > 0) && !wsb) die("--bench: the fused engines have no --b2r-dq/--b2r-vr yet");
     if (!o.bench.empty() && (o.b2r_sp > 0 || o.b2r_x > 0 || o.Cq > 0) && !wsb) die("--bench: the fused engines have no --b2r-sp/--b2r-x/--Cq yet");
+    if (!o.bench.empty() && ((o.b2r_rband > 0.0 && !wsb) || (o.b2r_rband > 0.0 && !o.b2r_far_quiet_z.empty()) || (o.b2r_iter > 1 && !wsb)))
+        die("--bench: FMR-3 banded/relay B2-R requires LOUPT_WS=1 without --b2r-far-quiet-z");
     if (!o.bench.empty() && o.l0 && !(v16b && ((o.l0c >= 1 && !o.l0dip) || (wsb && o.l0sweepb && o.l0c == -1 && !o.l0dip))))
         die("--bench: the fused engines have no layer 0 (--l0) yet (V16: --l0-c with --l0-dip 0)");
     if (!o.bench.empty() && !o.hub.empty()) die("--bench: the fused engines have no HubNet (--hub) yet");
@@ -9742,10 +10114,10 @@ int main(int argc, char** argv) {
     m.compute_G(dtr);
     for (auto& d : dsets) m.compute_G(*d);
     calibrate(m, dtr);
+    std::vector<double> e0c;
     if (!o.load.empty()) {
         // training, --polish and the reports reference the energies to e0 (Eref = E - sum e0) and fit e0 again at the
         // end: the loaded model's own e0 goes into the references instead of the model, so it is not counted twice
-        std::vector<double> e0c;
         load_checkpoint(m, o, zs, &e0c);
         if (!e0c.empty()) {
             m.e0z.zero(zs.size(), m.st);
@@ -10004,15 +10376,36 @@ int main(int argc, char** argv) {
         resid.push_back(q);
     }
     for (auto& q : resid) rp.push_back(&q);
-    const std::vector<double> e0f = fit_e0_minnorm(rp, (int)zs.size());
+    const std::vector<double> e0f = (o.epochs == 0 && !e0c.empty()) ? e0c : fit_e0_minnorm(rp, (int)zs.size());
     std::printf("  trained in %.1f s (%.3f s/epoch); e0", train_s, train_s / std::max(1, o.epochs));
     for (double e : e0f) std::printf(" %.5f", e);
     std::printf("\n");
-    auto rep = [&](const char* nm, const Dataset<T>& d) {
-        const Metrics r = evaluate(m, d, e0f);
+    auto dump_eval_set = [&](const char* nm, const Dataset<T>& ds) {
+        std::vector<double> Ep_s, Fp_s;
+        const Metrics r = evaluate(m, ds, e0f, &Ep_s, &Fp_s);
         std::printf("  [%s] E=%.3f meV/atom F=%.3f meV/A (MAE %.3f) S=%.4f meV/A^3 frames %d\n", nm, r.e_rmse, r.f_rmse, r.f_mae,
                     r.s_rmse, r.nfr);
+        if (!o.dump_pred.empty()) {
+            const std::string p = o.dump_pred + "_" + nm + ".bin";
+            FILE* fp = std::fopen(p.c_str(), "wb");
+            if (!fp) die("cannot write --dump-pred", p);
+            const int32_t nf32 = ds.nf, na32 = ds.Na;
+            std::fwrite(&nf32, sizeof(int32_t), 1, fp);
+            std::fwrite(&na32, sizeof(int32_t), 1, fp);
+            std::vector<int32_t> navec(ds.nf);
+            for (int f = 0; f < ds.nf; ++f) navec[f] = ds.na[f];
+            std::fwrite(navec.data(), sizeof(int32_t), ds.nf, fp);
+            std::fwrite(ds.Eraw.data(), sizeof(double), ds.nf, fp);
+            std::fwrite(Ep_s.data(), sizeof(double), ds.nf, fp);
+            std::fwrite(ds.Fraw.data(), sizeof(double), 3 * (size_t)ds.Na, fp);
+            std::fwrite(Fp_s.data(), sizeof(double), 3 * (size_t)ds.Na, fp);
+            std::fclose(fp);
+            std::printf("  dumped predictions -> %s (%d frames, %d atoms)\n", p.c_str(), nf32, na32);
+        }
         return r;
+    };
+    auto rep = [&](const char* nm, const Dataset<T>& d) {
+        return dump_eval_set(nm, d);
     };
     rep("train", dtr);
     std::string js = "{\"name\": \"" + o.name + "\", \"train_s\": " + std::to_string(train_s) + ", \"params\": " + std::to_string(m.ntot);
@@ -10090,8 +10483,8 @@ int main(int argc, char** argv) {
     }
 #endif
     js += "}";
-    // checkpoint: header (text) + raw parameter block
-    {
+    // checkpoint: header (text) + raw parameter block (skip redundant save on --epochs 0 --load --dump-pred)
+    if (!(o.epochs == 0 && !o.load.empty() && !o.dump_pred.empty())) {
         if (std::system(("mkdir -p '" + o.out + "'").c_str()) != 0) die("cannot create", o.out);
         const std::string path = o.out + "/" + o.name + ".loupt";
         FILE* fp = std::fopen(path.c_str(), "wb");

@@ -1,0 +1,14 @@
+PRIVATE_EXECUTABLE bench_md_v2
+  --load: adopted the checkpoint's rc=4.7999999999999998 rc1=3.2999999999999998 rc2=4.7999999999999998 ron2=0 nb=4 C=16 K2=8 K3=8 H=32 softnorm=0 k3_paths=3 layer2=7 Cm=2 Cv=1 nb2=8 H2=0 z_c=2 rs_pair=s:1-1=1.1,1-8=0.8,8-8=2.0 tail_rc=4.7999999999999998 tail_k=12 b2r_sp=1 b2r_x=1
+  --load: the checkpoint does not record b2r_dq b2r_vr b2r_efg b2r_t3 l2_rv l2_rq l2_skip l1_eqgate l1_gram (the command line's kept)
+  loaded /mnt/d/Margraf/LoupMD-fasttiers/plans/bond-student/weights/water_s23n05w_original.loupt (3934 params)
+bench: 5184 atoms (2 x 2 x 2 of 648), 235872 edges (45.50 per atom), 0 switch edges; rc 4.80 lmax 2 C 16 K2 8 K3 8 H 32 layer2 none; params 3934
+check: E frame -449589.437500 (ws-lite: tiled 8 replicas from unit cell, 0 GB ds VRAM)
+force pass: 0.000 ns/atom-step (G 0.000, forward 0.000, reverse 0.000); 0 steps in 0.0 s; device memory used 1.36 GB
+ws5: N=5184 Np=5248 (pad 1.23%) | shifts=25 (err 5.48e-06 A) E4=1 M=0 DS=0 | L=2 Sp=2 C0=0 C=16 K2=8 K3=8 H=32 B2-R | e1=13.95(pad 1.432x) e2=45.50(pad 1.000x) e0=0.00(CSR)
+ws dev (dg2 dm1): 4.214 meV/A rms vs FP32 trainer (rmsF 0.977 eV/A) | frel 4.313e-03 max|dF| 3.068e-02 eerr/atom 4.823e-04
+ws (dg2 dm1 fEg): kernel 17.241 ns/atom-step (k0 1.475 l1f 4.426 a3f 3.747 a3b 3.494 l1dg 1.988 l1b 3.562 k0b 0.105), zbl+red 0.000, total 17.241; 10947 steps
+RESULT_WS {"name": "loupt", "dg": 2, "dm": 1, "N": 5184, "Np": 5248, "kernel_ns": 17.2407, "zbl_ns": 0.0000, "total_ns": 17.2407, "k0_ns": 1.4753, "l1f_ns": 4.4259, "a3f_ns": 3.7469, "a3b_ns": 3.4938, "l1dg_ns": 1.9877, "l1b_ns": 3.5617, "k0b_ns": 0.1049, "dev_mev": 4.2136, "frel": 4.313e-03, "ferr": 3.068e-02, "eerr": 4.823e-04, "e1_pa": 13.948, "e2_pa": 45.500, "e0_pa": 0.000}
+ws_md init: N=5184 bins=10x10x10 (n_st=125 lanes=4 ortho=1) r_out=7.30 r_l2=5.65 r_l1=3.70 (gr=1 greb=1 fv=1 sh12=0 l1src=1) | step0 parity: rms 2.0747 meV/A max 2.945e-02 eV/A
+ws_md (300 steps, dt=1.00fs, skin=2.50/0.85/0.40 gr=1): whole_md 21.948 ns/atom-step | force_skin 19.593 integ 3.809 reb_amort 7.102 (out 36.51x12 [25.0], l2 20.34x40 [7.5], l1 14.65x60 [5.0]) | l1_skin 1.42x | T 347.1->382.0K dE -0.053 meV/at
+RESULT_WS_MD {"name": "loupt", "N": 5184, "steps": 300, "dt": 1.000, "T0": 300.0, "skin_out": 2.500, "skin_l2": 0.850, "skin_l1": 0.400, "graph": 1, "whole_md_ns": 21.9485, "force_skin_ns": 19.5926, "integ_ns": 3.8086, "reb_amort_ns": 7.1018, "outer_reb_ns": 36.5062, "inner_l2_ns": 20.3395, "inner_reb_ns": 14.6481, "n_outer": 12, "n_l2": 40, "n_inner": 60, "e1_live_pa": 28.370, "e2_live_pa": 73.951, "l1_skin_ratio": 1.4203, "step0_rms_mev": 2.0747, "T_start": 347.11, "T_end": 382.02, "dE_mev_pa": -0.0532}

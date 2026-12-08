@@ -1,0 +1,84 @@
+{
+  "checkpoint_sha256": "6c4bd475cc34eccf6ecfd8f46166c4dbba96960a276503c02306fba7753a3b9d",
+  "training_file_sha256": "15aa0e53e213c36a28f8cff3b9e53a4ddc7012c2492cd6799a76ee26d72b42ff",
+  "validation": {
+    "frames": 30,
+    "force_RMSE_meV_A": 54.43695730701389,
+    "force_MAE_meV_A": 41.76118826983561,
+    "force_RMSE_by_regime_meV_A": {
+      "target": 51.32135366792169,
+      "hot": 60.186246584424595
+    },
+    "energy_RMSE_meV_atom": 0.8823580610112018,
+    "stress_9_RMSE_meV_A3": 1.2485073909345348,
+    "pressure_bias_meV_A3": 2.1511900404800546,
+    "sha256": "3b88a456922b0d8941e6072738fc8bd27cfc834ba65b44272e72bc35a060f04c"
+  },
+  "teacher_test": {
+    "frames": 60,
+    "force_RMSE_meV_A": 54.986297370069266,
+    "force_MAE_meV_A": 42.05397359695955,
+    "force_RMSE_by_regime_meV_A": {
+      "target": 52.548524210729035,
+      "hot": 59.563276454187
+    },
+    "energy_RMSE_meV_atom": 0.6493782564072186,
+    "stress_9_RMSE_meV_A3": 1.1987047787124014,
+    "pressure_bias_meV_A3": 2.061713939933424,
+    "sha256": "72e0c3301cf8eede6ee8ceb5b922826c9f60f6dde696cb3a0b50a3de68f4813a"
+  },
+  "fresh_96637": {
+    "frames": 16,
+    "force_RMSE_meV_A": 55.95260155381009,
+    "force_MAE_meV_A": 42.80661343232722,
+    "force_RMSE_by_regime_meV_A": {
+      "target": 52.07636027171097,
+      "hot": 59.57717635244077
+    },
+    "energy_RMSE_meV_atom": 0.5868752380600114,
+    "stress_9_RMSE_meV_A3": 1.2286985246821158,
+    "pressure_bias_meV_A3": 2.1119567023130226,
+    "sha256": "95103423041d8efc547c67f3154d133cc645e6d9935c56cb44477dc6e4cfe163"
+  },
+  "close": {
+    "frames": 48,
+    "force_RMSE_meV_A": 215.6083858275834,
+    "force_MAE_meV_A": 62.19664066739358,
+    "force_RMSE_by_regime_meV_A": {
+      "close": 215.6083858275834
+    },
+    "energy_RMSE_meV_atom": 1.9217729962918788,
+    "stress_9_RMSE_meV_A3": 1.1370606635266767,
+    "pressure_bias_meV_A3": 1.8081915173170147,
+    "sha256": "a6c3931be503c891c239403d818fb93f85b8dfba9f66b37cd8c6d753d9acac64"
+  },
+  "conservation_checks": [
+    {
+      "validation_index": 0,
+      "max_directional_FD_eV_A": 3.757975601814678e-07,
+      "net_force_max_eV_A": 2.886579864025407e-14,
+      "rotation_permutation_E_abs_eV": 0.0,
+      "rotation_permutation_F_max_eV_A": 2.2182256032010628e-13,
+      "rotation_permutation_stress_max_eV_A3": 3.5973828083069037e-16,
+      "strain_FD_stress_max_eV_A3": 9.674930776231577e-10
+    },
+    {
+      "validation_index": 18,
+      "max_directional_FD_eV_A": 5.244964532691299e-07,
+      "net_force_max_eV_A": 1.1657341758564144e-14,
+      "rotation_permutation_E_abs_eV": 0.0,
+      "rotation_permutation_F_max_eV_A": 2.1471713296250527e-13,
+      "rotation_permutation_stress_max_eV_A3": 4.165504746689308e-16,
+      "strain_FD_stress_max_eV_A3": 5.786529338272517e-10
+    },
+    {
+      "validation_index": 29,
+      "max_directional_FD_eV_A": 1.480280837351522e-07,
+      "net_force_max_eV_A": 4.5852210917018965e-14,
+      "rotation_permutation_E_abs_eV": 0.0,
+      "rotation_permutation_F_max_eV_A": 2.360334150353083e-13,
+      "rotation_permutation_stress_max_eV_A3": 3.2845904815448357e-16,
+      "strain_FD_stress_max_eV_A3": 7.099260042678357e-10
+    }
+  ]
+}

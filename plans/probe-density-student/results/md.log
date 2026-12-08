@@ -1,0 +1,7 @@
+local_gpu: reserved /home/fzwin/.fastmace-local-gpu for 'standalone probe-density NVE pilot' (pid 62786)
+reference force_rms_meV_A=0.00062027667 max_meV_A=0.0029721469 energy_difference_meV_atom=-4.7409001e-05
+whole_md atoms=648 steps=4 ns_atom_step=556.913194 rebuilds=1 T_start=287.4503 T_end=283.0765 dE_meV_atom=0.0752998
+reference force_rms_meV_A=0.0006417928 max_meV_A=0.0058527571 energy_difference_meV_atom=-5.6789956e-05
+whole_md atoms=331776 steps=300 ns_atom_step=138.471957 rebuilds=39 T_start=289.3867 T_end=285.3967 dE_meV_atom=0.01604929
+reference force_rms_meV_A=0.00064024473 max_meV_A=0.006210385 energy_difference_meV_atom=-5.8763807e-05
+whole_md atoms=331776 steps=300 ns_atom_step=139.643759 rebuilds=39 T_start=289.3867 T_end=285.3967 dE_meV_atom=0.01604795

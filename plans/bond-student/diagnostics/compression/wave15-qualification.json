@@ -1,0 +1,659 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "compiler_target": "sm_120",
+  "body": "300-step, 1 fs, 300 K initial water NVE; 331776 atoms; graph on; DG2; three skins 2.50/0.85/0.40 A",
+  "checkpoints": {
+    "wave": {
+      "name": "s31n19w_q4d2Q1_nb8_dq_sp2_t3_eqg_nb212_h232_55_36.loupt",
+      "sha256": "631de8e01d8b2bb028f295d529afe2c95bf202cd6de598942dae53b63980ba06"
+    },
+    "anchor": {
+      "name": "s29n04w_q4d2Q1_nb8_dq_rv4_rq3_skip1_eqg_55_36_h216.loupt",
+      "sha256": "b8265578874318eac6c1a02e5f5931b9443a97f0cbff19c6cc304ab9ab7672a3"
+    }
+  },
+  "timings": {
+    "wave": {
+      "runs": [
+        {
+          "name": "loupt",
+          "N": 331776,
+          "steps": 300,
+          "dt": 1.0,
+          "T0": 300.0,
+          "skin_out": 2.5,
+          "skin_l2": 0.85,
+          "skin_l1": 0.4,
+          "graph": 1,
+          "whole_md_ns": 39.0794,
+          "force_skin_ns": 35.4182,
+          "integ_ns": 0.4333,
+          "reb_amort_ns": 3.3039,
+          "outer_reb_ns": 20.5064,
+          "inner_l2_ns": 11.7306,
+          "inner_reb_ns": 4.7288,
+          "n_outer": 13,
+          "n_l2": 40,
+          "n_inner": 54,
+          "e1_live_pa": 33.728,
+          "e2_live_pa": 105.614,
+          "l1_skin_ratio": 1.3425,
+          "step0_rms_mev": 0.4865,
+          "T_start": 283.59,
+          "T_end": 286.1,
+          "dE_mev_pa": -0.0507
+        },
+        {
+          "name": "loupt",
+          "N": 331776,
+          "steps": 300,
+          "dt": 1.0,
+          "T0": 300.0,
+          "skin_out": 2.5,
+          "skin_l2": 0.85,
+          "skin_l1": 0.4,
+          "graph": 1,
+          "whole_md_ns": 39.2952,
+          "force_skin_ns": 35.4871,
+          "integ_ns": 0.4302,
+          "reb_amort_ns": 3.3392,
+          "outer_reb_ns": 20.5622,
+          "inner_l2_ns": 11.7728,
+          "inner_reb_ns": 4.7501,
+          "n_outer": 13,
+          "n_l2": 41,
+          "n_inner": 53,
+          "e1_live_pa": 33.728,
+          "e2_live_pa": 105.614,
+          "l1_skin_ratio": 1.3425,
+          "step0_rms_mev": 0.4874,
+          "T_start": 283.59,
+          "T_end": 286.08,
+          "dE_mev_pa": -0.051
+        }
+      ],
+      "median_ns_per_atom_step": 39.1873
+    },
+    "anchor": {
+      "runs": [
+        {
+          "name": "loupt",
+          "N": 331776,
+          "steps": 300,
+          "dt": 1.0,
+          "T0": 300.0,
+          "skin_out": 2.5,
+          "skin_l2": 0.85,
+          "skin_l1": 0.4,
+          "graph": 1,
+          "whole_md_ns": 36.0087,
+          "force_skin_ns": 32.3298,
+          "integ_ns": 0.4152,
+          "reb_amort_ns": 3.3186,
+          "outer_reb_ns": 20.4846,
+          "inner_l2_ns": 11.662,
+          "inner_reb_ns": 4.792,
+          "n_outer": 14,
+          "n_l2": 39,
+          "n_inner": 53,
+          "e1_live_pa": 33.728,
+          "e2_live_pa": 105.614,
+          "l1_skin_ratio": 1.3425,
+          "step0_rms_mev": 0.7985,
+          "T_start": 283.42,
+          "T_end": 285.31,
+          "dE_mev_pa": -0.0477
+        },
+        {
+          "name": "loupt",
+          "N": 331776,
+          "steps": 300,
+          "dt": 1.0,
+          "T0": 300.0,
+          "skin_out": 2.5,
+          "skin_l2": 0.85,
+          "skin_l1": 0.4,
+          "graph": 1,
+          "whole_md_ns": 36.1638,
+          "force_skin_ns": 32.3233,
+          "integ_ns": 0.4074,
+          "reb_amort_ns": 3.3225,
+          "outer_reb_ns": 20.5661,
+          "inner_l2_ns": 11.6733,
+          "inner_reb_ns": 4.7843,
+          "n_outer": 14,
+          "n_l2": 39,
+          "n_inner": 53,
+          "e1_live_pa": 33.728,
+          "e2_live_pa": 105.614,
+          "l1_skin_ratio": 1.3425,
+          "step0_rms_mev": 0.7983,
+          "T_start": 283.42,
+          "T_end": 285.32,
+          "dE_mev_pa": -0.0488
+        }
+      ],
+      "median_ns_per_atom_step": 36.08625
+    }
+  },
+  "teacher": {
+    "wave": {
+      "train.fp32": {
+        "rmse": [
+          0.22299249673911442,
+          24.408295268311146,
+          0.35137802455201844
+        ],
+        "frames": 540,
+        "atoms": 349920
+      },
+      "train.round16": {
+        "rmse": [
+          0.29433311954037256,
+          24.49715846180984,
+          0.3456405932898707
+        ],
+        "frames": 540,
+        "atoms": 349920
+      },
+      "valid.fp32": {
+        "rmse": [
+          0.17778066771213638,
+          18.749640284286514,
+          0.3567596087152174
+        ],
+        "frames": 30,
+        "atoms": 19440
+      },
+      "valid.round16": {
+        "rmse": [
+          0.28083311309873166,
+          18.779755019272155,
+          0.3502317005170653
+        ],
+        "frames": 30,
+        "atoms": 19440
+      },
+      "test.fp32": {
+        "rmse": [
+          0.13921274667521516,
+          18.801974204963354,
+          0.34217394503914667
+        ],
+        "frames": 60,
+        "atoms": 38880
+      },
+      "test.round16": {
+        "rmse": [
+          0.2460615955510063,
+          18.844120704399536,
+          0.33576920535758653
+        ],
+        "frames": 60,
+        "atoms": 38880
+      },
+      "close.fp32": {
+        "rmse": [
+          0.22757987230090718,
+          67.43022476969105,
+          0.3660883120073434
+        ],
+        "frames": 48,
+        "atoms": 31104
+      },
+      "close.round16": {
+        "rmse": [
+          0.24884778704658986,
+          67.50782284734767,
+          0.36077714178034426
+        ],
+        "frames": 48,
+        "atoms": 31104
+      }
+    },
+    "anchor": {
+      "train.fp32": {
+        "rmse": [
+          0.5195429208137138,
+          27.2940197370982,
+          0.25015181079683446
+        ],
+        "frames": 540,
+        "atoms": 349920
+      },
+      "train.round16": {
+        "rmse": [
+          0.8728614525992118,
+          27.53472957940583,
+          0.29679656352727524
+        ],
+        "frames": 540,
+        "atoms": 349920
+      },
+      "valid.fp32": {
+        "rmse": [
+          0.5746932327429531,
+          20.2775141426139,
+          0.2558613464330743
+        ],
+        "frames": 30,
+        "atoms": 19440
+      },
+      "valid.round16": {
+        "rmse": [
+          0.9366928277668165,
+          20.530211229222026,
+          0.3031375110841323
+        ],
+        "frames": 30,
+        "atoms": 19440
+      },
+      "test.fp32": {
+        "rmse": [
+          0.5583671496564511,
+          20.442459434462585,
+          0.24351009672447232
+        ],
+        "frames": 60,
+        "atoms": 38880
+      },
+      "test.round16": {
+        "rmse": [
+          0.9220885100222829,
+          20.673728428116103,
+          0.2897514481444613
+        ],
+        "frames": 60,
+        "atoms": 38880
+      },
+      "close.fp32": {
+        "rmse": [
+          0.504893351546492,
+          78.12935693900104,
+          0.2676031278458165
+        ],
+        "frames": 48,
+        "atoms": 31104
+      },
+      "close.round16": {
+        "rmse": [
+          0.8163632266257742,
+          78.15363846488862,
+          0.30872477157498834
+        ],
+        "frames": 48,
+        "atoms": 31104
+      }
+    }
+  },
+  "engine_teacher": {
+    "wave.valid": {
+      "split": "valid",
+      "offset": 0,
+      "frames": 30,
+      "atoms": 19440,
+      "model": "s31n19w_q4d2Q1_nb8_dq_sp2_t3_eqg_nb212_h232_55_36.loupt",
+      "dg": 2,
+      "rep": [
+        1,
+        1,
+        1
+      ],
+      "units": "meV/angstrom",
+      "native_teacher": 18.749648235570888,
+      "engine_teacher": 18.780003683197965,
+      "engine_native": 2.579450609595221
+    },
+    "wave.test": {
+      "split": "test",
+      "offset": 0,
+      "frames": 60,
+      "atoms": 38880,
+      "model": "s31n19w_q4d2Q1_nb8_dq_sp2_t3_eqg_nb212_h232_55_36.loupt",
+      "dg": 2,
+      "rep": [
+        1,
+        1,
+        1
+      ],
+      "units": "meV/angstrom",
+      "native_teacher": 18.80197083055136,
+      "engine_teacher": 18.802472025594536,
+      "engine_native": 2.5730901793941565
+    },
+    "anchor.valid": {
+      "split": "valid",
+      "offset": 0,
+      "frames": 30,
+      "atoms": 19440,
+      "model": "s29n04w_q4d2Q1_nb8_dq_rv4_rq3_skip1_eqg_55_36_h216.loupt",
+      "dg": 2,
+      "rep": [
+        1,
+        1,
+        1
+      ],
+      "units": "meV/angstrom",
+      "native_teacher": 20.27751531550752,
+      "engine_teacher": 20.480035109967545,
+      "engine_native": 3.7184585853704695
+    },
+    "anchor.test": {
+      "split": "test",
+      "offset": 0,
+      "frames": 60,
+      "atoms": 38880,
+      "model": "s29n04w_q4d2Q1_nb8_dq_rv4_rq3_skip1_eqg_55_36_h216.loupt",
+      "dg": 2,
+      "rep": [
+        1,
+        1,
+        1
+      ],
+      "units": "meV/angstrom",
+      "native_teacher": 20.44244917591964,
+      "engine_teacher": 20.65222430002616,
+      "engine_native": 3.7015886878975013
+    }
+  },
+  "sanitizer": {
+    "memcheck": {
+      "lines": [
+        "========= ERROR SUMMARY: 0 errors"
+      ],
+      "md": {
+        "name": "loupt",
+        "N": 5184,
+        "steps": 4,
+        "dt": 1.0,
+        "T0": 300.0,
+        "skin_out": 0.35,
+        "skin_l2": 0.1,
+        "skin_l1": 0.05,
+        "graph": 1,
+        "whole_md_ns": 5661.1442,
+        "force_skin_ns": 2648.463,
+        "integ_ns": 26.0988,
+        "reb_amort_ns": 588.2824,
+        "outer_reb_ns": 974.0555,
+        "inner_l2_ns": 459.6913,
+        "inner_reb_ns": 280.7099,
+        "n_outer": 1,
+        "n_l2": 3,
+        "n_inner": 0,
+        "e1_live_pa": 26.222,
+        "e2_live_pa": 72.096,
+        "l1_skin_ratio": 1.0437,
+        "step0_rms_mev": 0.4917,
+        "T_start": 331.62,
+        "T_end": 360.56,
+        "dE_mev_pa": 7.1753
+      }
+    },
+    "racecheck": {
+      "lines": [
+        "========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)"
+      ],
+      "md": {
+        "name": "race_wave_h232_71095",
+        "N": 648,
+        "steps": 4,
+        "dt": 1.0,
+        "T0": 300.0,
+        "skin_out": 0.35,
+        "skin_l2": 0.1,
+        "skin_l1": 0.05,
+        "graph": 0,
+        "whole_md_ns": 1150978.2434,
+        "force_skin_ns": 920694.516,
+        "integ_ns": 8643.1113,
+        "reb_amort_ns": 221169.8043,
+        "outer_reb_ns": 318111.5139,
+        "inner_l2_ns": 188855.9012,
+        "inner_reb_ns": 113163.901,
+        "n_outer": 1,
+        "n_l2": 3,
+        "n_inner": 0,
+        "e1_live_pa": 27.16,
+        "e2_live_pa": 72.096,
+        "l1_skin_ratio": 1.0436,
+        "step0_rms_mev": 0.4981,
+        "T_start": 292.49,
+        "T_end": 292.34,
+        "dE_mev_pa": -0.0445
+      }
+    }
+  },
+  "binary_sha256": "1c407791fc97cc5f622e700e74210a3e98fb40e369f855e61d645ea31463c0ac",
+  "unmodified_fast_atom_kernel_sha256": "7e4d0ca1a2e0a247bb1a0089a6e3ce865ce55106673a594ef56aa4f5ad308423",
+  "parity": {
+    "name": "loupt",
+    "dg": 0,
+    "dm": 1,
+    "N": 648,
+    "Np": 768,
+    "kernel_ns": 225.6296,
+    "zbl_ns": 0.0,
+    "total_ns": 225.6296,
+    "k0_ns": 7.1111,
+    "l1f_ns": 46.321,
+    "a3f_ns": 81.8765,
+    "a3b_ns": 29.8765,
+    "l1dg_ns": 34.7654,
+    "l1b_ns": 37.9259,
+    "k0b_ns": 0.8889,
+    "dev_mev": 0.4927,
+    "frel": 0.0006646,
+    "ferr": 0.002621,
+    "eerr": 9.645e-05,
+    "e1_pa": 18.448,
+    "e2_pa": 68.269,
+    "e0_pa": 0.0
+  },
+  "round": {
+    "name": "loupt",
+    "dg": 2,
+    "dm": 1,
+    "N": 5184,
+    "Np": 5248,
+    "kernel_ns": 47.8457,
+    "zbl_ns": 0.0,
+    "total_ns": 47.8457,
+    "k0_ns": 0.5802,
+    "l1f_ns": 6.463,
+    "a3f_ns": 13.642,
+    "a3b_ns": 12.1914,
+    "l1dg_ns": 6.7099,
+    "l1b_ns": 9.4815,
+    "k0b_ns": 0.1111,
+    "dev_mev": 2.4686,
+    "frel": 0.00333,
+    "ferr": 0.009219,
+    "eerr": 4.823e-05,
+    "e1_pa": 18.448,
+    "e2_pa": 68.269,
+    "e0_pa": 0.0
+  },
+  "paired_deployed_force": {
+    "valid": {
+      "frames_s31n19w_lower_than_s29n04w8": 30,
+      "frames": 30,
+      "median_gain_mev_per_A": 1.7952784086743243
+    },
+    "test": {
+      "frames_s31n19w_lower_than_s29n04w8": 60,
+      "frames": 60,
+      "median_gain_mev_per_A": 1.8074553561171438
+    }
+  },
+  "small_cell_nve": {
+    "wave.warm1.n4.skin0.35": {
+      "name": "loupt",
+      "N": 5184,
+      "steps": 4,
+      "dt": 1.0,
+      "T0": 300.0,
+      "skin_out": 0.35,
+      "skin_l2": 0.1,
+      "skin_l1": 0.05,
+      "graph": 1,
+      "whole_md_ns": 110.4687,
+      "force_skin_ns": 51.1235,
+      "integ_ns": 1.3086,
+      "reb_amort_ns": 19.0262,
+      "outer_reb_ns": 39.4383,
+      "inner_l2_ns": 12.2222,
+      "inner_reb_ns": 7.642,
+      "n_outer": 1,
+      "n_l2": 3,
+      "n_inner": 0,
+      "e1_live_pa": 26.222,
+      "e2_live_pa": 72.096,
+      "l1_skin_ratio": 1.0437,
+      "step0_rms_mev": 0.4897,
+      "T_start": 331.62,
+      "T_end": 360.56,
+      "dE_mev_pa": 7.1756
+    },
+    "anchor.warm1.n4.skin0.35": {
+      "name": "loupt",
+      "N": 5184,
+      "steps": 4,
+      "dt": 1.0,
+      "T0": 300.0,
+      "skin_out": 0.35,
+      "skin_l2": 0.1,
+      "skin_l1": 0.05,
+      "graph": 1,
+      "whole_md_ns": 102.3361,
+      "force_skin_ns": 44.8827,
+      "integ_ns": 1.2778,
+      "reb_amort_ns": 23.9321,
+      "outer_reb_ns": 34.7099,
+      "inner_l2_ns": 20.3395,
+      "inner_reb_ns": 8.6852,
+      "n_outer": 1,
+      "n_l2": 3,
+      "n_inner": 0,
+      "e1_live_pa": 26.222,
+      "e2_live_pa": 72.096,
+      "l1_skin_ratio": 1.0437,
+      "step0_rms_mev": 0.7913,
+      "T_start": 331.57,
+      "T_end": 360.53,
+      "dE_mev_pa": 7.1714
+    },
+    "wave.warm1.n4.skin2.50": {
+      "name": "loupt",
+      "N": 5184,
+      "steps": 4,
+      "dt": 1.0,
+      "T0": 300.0,
+      "skin_out": 2.5,
+      "skin_l2": 0.85,
+      "skin_l1": 0.4,
+      "graph": 1,
+      "whole_md_ns": 83.8811,
+      "force_skin_ns": 51.2716,
+      "integ_ns": 4.4136,
+      "reb_amort_ns": 4.1713,
+      "outer_reb_ns": 49.0556,
+      "inner_l2_ns": 14.4136,
+      "inner_reb_ns": 16.6852,
+      "n_outer": 0,
+      "n_l2": 0,
+      "n_inner": 1,
+      "e1_live_pa": 33.728,
+      "e2_live_pa": 105.614,
+      "l1_skin_ratio": 1.3425,
+      "step0_rms_mev": 0.4911,
+      "T_start": 331.62,
+      "T_end": 360.56,
+      "dE_mev_pa": 7.1753
+    },
+    "anchor.warm1.n4.skin2.50": {
+      "name": "loupt",
+      "N": 5184,
+      "steps": 4,
+      "dt": 1.0,
+      "T0": 300.0,
+      "skin_out": 2.5,
+      "skin_l2": 0.85,
+      "skin_l1": 0.4,
+      "graph": 1,
+      "whole_md_ns": 71.1888,
+      "force_skin_ns": 46.7716,
+      "integ_ns": 1.3086,
+      "reb_amort_ns": 2.0602,
+      "outer_reb_ns": 42.0309,
+      "inner_l2_ns": 14.4753,
+      "inner_reb_ns": 8.2407,
+      "n_outer": 0,
+      "n_l2": 0,
+      "n_inner": 1,
+      "e1_live_pa": 33.728,
+      "e2_live_pa": 105.614,
+      "l1_skin_ratio": 1.3425,
+      "step0_rms_mev": 0.7758,
+      "T_start": 331.57,
+      "T_end": 360.52,
+      "dE_mev_pa": 7.1722
+    },
+    "wave.warm20.n300.skin2.50": {
+      "name": "loupt",
+      "N": 5184,
+      "steps": 300,
+      "dt": 1.0,
+      "T0": 300.0,
+      "skin_out": 2.5,
+      "skin_l2": 0.85,
+      "skin_l1": 0.4,
+      "graph": 1,
+      "whole_md_ns": 54.06,
+      "force_skin_ns": 51.9753,
+      "integ_ns": 1.3148,
+      "reb_amort_ns": 4.7162,
+      "outer_reb_ns": 46.0123,
+      "inner_l2_ns": 15.5988,
+      "inner_reb_ns": 9.3457,
+      "n_outer": 9,
+      "n_l2": 33,
+      "n_inner": 52,
+      "e1_live_pa": 33.728,
+      "e2_live_pa": 105.614,
+      "l1_skin_ratio": 1.3425,
+      "step0_rms_mev": 0.4903,
+      "T_start": 282.66,
+      "T_end": 287.11,
+      "dE_mev_pa": -0.0625
+    },
+    "anchor.warm20.n300.skin2.50": {
+      "name": "loupt",
+      "N": 5184,
+      "steps": 300,
+      "dt": 1.0,
+      "T0": 300.0,
+      "skin_out": 2.5,
+      "skin_l2": 0.85,
+      "skin_l1": 0.4,
+      "graph": 1,
+      "whole_md_ns": 50.9265,
+      "force_skin_ns": 47.2778,
+      "integ_ns": 8.1296,
+      "reb_amort_ns": 4.6198,
+      "outer_reb_ns": 49.3272,
+      "inner_l2_ns": 14.9136,
+      "inner_reb_ns": 8.3086,
+      "n_outer": 10,
+      "n_l2": 32,
+      "n_inner": 50,
+      "e1_live_pa": 33.728,
+      "e2_live_pa": 105.614,
+      "l1_skin_ratio": 1.3425,
+      "step0_rms_mev": 0.7806,
+      "T_start": 282.57,
+      "T_end": 284.53,
+      "dE_mev_pa": -0.0567
+    }
+  }
+}

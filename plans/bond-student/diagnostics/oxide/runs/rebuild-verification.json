@@ -1,0 +1,19 @@
+{
+  "case": "s21n20-oo",
+  "command": "bash reproduce.sh check s21n20-oo",
+  "canonical_git_revision": "f184ee2f66cbb7c8ff3fa1cafae73efcab36faf0",
+  "compiled_patched_source_sha256": "7a70b2cf82137cfca506f418a9f840f2369d12bf90b43dd775448e66f8b109ad",
+  "finite_difference_output_matches_original_bytewise": true,
+  "finite_difference_output_sha256": "01695fad417fc7e6f7c3d28fa47d7c2f491ba82f0ff6d4cc7b37edad0b325a75",
+  "max_force_direction_error_eV_A": 8.12915779135892e-9,
+  "max_virial_error_eV": 1.5022651496110484e-6,
+  "evaluated_fp32_checkpoint_matches_original_bytewise": true,
+  "evaluated_fp32_checkpoint_sha256": "4b4bd1487dda18325b7e6324a935e6b9a1f133bbae162a731f828a59ef3b474e",
+  "recorded_native_fp32_result": {
+    "valid_F": 38.260453, "valid_E": 0.263705, "valid_S": 0.683729,
+    "test_F": 30.201698, "test_E": 0.187455, "test_S": 0.192437,
+    "fresh_F": 603.865100, "fresh_E": 6.787754, "fresh_S": 3.078386,
+    "hot_F": 577.728176, "hot_E": 6.413324, "hot_S": 2.861978,
+    "confirm_F": 584.610727, "confirm_E": 7.352016, "confirm_S": 3.071795
+  }
+}

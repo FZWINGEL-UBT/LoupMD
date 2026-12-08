@@ -1,0 +1,18 @@
+{
+  "frames": 16,
+  "offset_fit_frames": 64,
+  "offset_eV_atom": -693.7828783535043,
+  "rmse": {
+    "E_meV_atom": 0.6461943701626784,
+    "F_meV_A": 94.0722475297892,
+    "centermass_net_F_meV_A": 85.33279629205954,
+    "centermass_torque_meV": 65.60450463485394,
+    "stress_meV_A3": 0.8353296015221588
+  },
+  "first_frame_sanity": {
+    "energy_abs_eV": 2.1316282072803006e-14,
+    "force_rms_meV_A": 0.00042322465930845086,
+    "net_force_eV_A": 1.1169550816703122e-05,
+    "stress_halved_step_meV_A3": 0.0005400972758482295
+  }
+}

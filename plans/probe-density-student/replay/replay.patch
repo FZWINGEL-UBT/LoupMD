@@ -1,0 +1,87 @@
+--- a/src/train/loupt/loupt_ws_tc.cuh
++++ b/src/train/loupt/loupt_ws_tc.cuh
+@@ -10,7 +10,7 @@
+ //            (and W1^T/C1^T for 1L!), zero smem weights, dead-sG PQ reuse, 0 spills!
+ // =========================================================================
+ template <int C, int K2, int K3, int H, int SP, int C0, bool HAS_DIR, int B2P_CM, int B2P_CV, int DG_MODE, bool R2 = false, bool TWO_L = false, int NB = 4>
+-__global__ void __launch_bounds__(64) k_ws_l1_fwd_tc_l2(
++__global__ void __launch_bounds__(64) replay_k_ws_l1_fwd_tc_l2(
+     int Np, const int* __restrict__ blk_z, const int* __restrict__ orig_of,
+     const int* __restrict__ w_off, const float4* __restrict__ vec_ws,
+     const float* __restrict__ s0_in, const float4* __restrict__ sp0_in,
+@@ -492,6 +492,9 @@
+         for (int m = 0; m < 3; ++m) {
+             uint32_t ah[4], al[4];
+             load_g_frag(1 + m, ah, al);
++            // NB4, two sender species. The upper eight inputs are structural zeros.
++            reinterpret_cast<uint4*>(PQ1_tc)[((size_t)tile_id * 3 + m) * 32 + lane]
++                = make_uint4(ah[0], ah[1], al[0], al[1]);
+             float pq[NPT][4];
+ #pragma unroll
+             for (int nt = 0; nt < NPT; ++nt) {
+@@ -624,7 +627,7 @@
+                 if constexpr (NEED_SAVE) {
+                     if constexpr (C == 16) { if (nt >= 2) dst_s[(nt - 2) * 32 + lane] = pk; }
+                     else                   { if (nt == 1) dst_s[lane] = pk; }
+-                    PQ1_tc[(((size_t)tile_id * 3 + m) * NPT + nt) * 32 + lane] = pk;
++
+                 } else {
+                     dst_s[nt * 32 + lane] = pk;
+                 }
+@@ -658,6 +661,9 @@
+         for (int m = 0; m < 5; ++m) {
+             uint32_t ah[4], al[4];
+             load_g_frag(4 + m, ah, al);
++            // NB4, two sender species. The upper eight inputs are structural zeros.
++            reinterpret_cast<uint4*>(PQ2_tc)[((size_t)tile_id * 5 + m) * 32 + lane]
++                = make_uint4(ah[0], ah[1], al[0], al[1]);
+             float pq[NPT][4];
+ #pragma unroll
+             for (int nt = 0; nt < NPT; ++nt) {
+@@ -740,7 +746,7 @@
+                 if constexpr (NEED_SAVE) {
+                     if constexpr (C == 16) { if (nt >= 2) dst_s[(nt - 2) * 32 + lane] = pk; }
+                     else                   { if (nt == 1) dst_s[lane] = pk; }
+-                    PQ2_tc[(((size_t)tile_id * 5 + m) * NPT + nt) * 32 + lane] = pk;
++
+                 } else {
+                     dst_s[nt * 32 + lane] = pk;
+                 }
+@@ -1443,7 +1449,7 @@
+ // 128 threads = 4 warps = 64 atoms/block (1 warp per 16 atoms), only 4.5 KB smem!
+ // =========================================================================
+ template <int C, int K2, int K3, int H, int SP, int C0, int B2P_CM, int B2P_CV, int DG_MODE, bool TWO_L = false, int NB = 4>
+-__global__ void __launch_bounds__(128, 4) k_ws_l1_dG_tc_l2(
++__global__ void __launch_bounds__(128, 4) replay_k_ws_l1_dG_tc_l2(
+     int Np, const int* __restrict__ blk_z, const int* __restrict__ orig_of,
+     const uint2* __restrict__ Sd_tc, const uint2* __restrict__ PQ1_tc, const uint2* __restrict__ PQ2_tc,
+     const uint4* __restrict__ dHh16, const uint4* __restrict__ dSend_q, const uint32_t* __restrict__ dSend_vz, const uint4* __restrict__ dVr16,
+@@ -1799,12 +1805,24 @@
+     }
+ 
+     auto rd_pq1 = [&](int m, int nt, float (&v)[4]) {
+-        const uint2 u = __ldg(PQ1_tc + (((size_t)tile_id * 3 + m) * NPT + nt) * 32 + lane);
+-        unp_h2(u.x, v[0], v[1]); unp_h2(u.y, v[2], v[3]);
++        const uint4 raw = __ldg(reinterpret_cast<const uint4*>(PQ1_tc) +
++                                ((size_t)tile_id * 3 + m) * 32 + lane);
++        const uint32_t ah[4] = {raw.x, raw.y, 0, 0}, al[4] = {raw.z, raw.w, 0, 0};
++        float d[4] = {}, dx[4] = {};
++        ws_mma_w<2>(d, dx, ah, al, ws_ldw<2>(W.tc_C1, ((size_t)zt * NPT + nt) * 32 + lane));
++        #pragma unroll
++        for (int e = 0; e < 4; ++e)
++            v[e] = __half2float(__float2half_rn(fmaf(dx[e], 1.0f / 2048.0f, d[e])));
+     };
+     auto rd_pq2 = [&](int m, int nt, float (&v)[4]) {
+-        const uint2 u = __ldg(PQ2_tc + (((size_t)tile_id * 5 + m) * NPT + nt) * 32 + lane);
+-        unp_h2(u.x, v[0], v[1]); unp_h2(u.y, v[2], v[3]);
++        const uint4 raw = __ldg(reinterpret_cast<const uint4*>(PQ2_tc) +
++                                ((size_t)tile_id * 5 + m) * 32 + lane);
++        const uint32_t ah[4] = {raw.x, raw.y, 0, 0}, al[4] = {raw.z, raw.w, 0, 0};
++        float d[4] = {}, dx[4] = {};
++        ws_mma_w<2>(d, dx, ah, al, ws_ldw<2>(W.tc_C2, ((size_t)zt * NPT + nt) * 32 + lane));
++        #pragma unroll
++        for (int e = 0; e < 4; ++e)
++            v[e] = __half2float(__float2half_rn(fmaf(dx[e], 1.0f / 2048.0f, d[e])));
+     };
+ 
+     float df1_l[4], df2_l[4];

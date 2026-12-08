@@ -1,0 +1,179 @@
+{
+  "hardware": "GeForce RTX 5060 Ti, sm_120",
+  "build": "All objects rebuilt from repository source via build.py with its cache disabled.",
+  "precision": "WS DG2, one 648-atom periodic water cell per frame",
+  "scope": "Validation indices 0, 7, 21, 29 from valid.xyz.",
+  "runs": {
+    "identity": {
+      "frame_indices": [
+        0,
+        7,
+        21,
+        29
+      ],
+      "force_units": "meV/angstrom",
+      "energy_units": "meV/atom",
+      "sha256": {
+        "water_s23n05w_original.loupt": "9f6962fc458f0f9a0e649dfda6b13d089cc026cc52cdd0da9aa2b13cd6419e8e",
+        "identity4.txt": "5421abeb17eafe7a9f74c07a702aa5fa39968822c5028f874caefb4f0f572124",
+        "valid.xyz": "3b88a456922b0d8941e6072738fc8bd27cfc834ba65b44272e72bc35a060f04c"
+      },
+      "frame_energies_eV": [
+        {
+          "frame": 0,
+          "compact_table_DG2": -449613.8125,
+          "dense_DG2": -449613.84375,
+          "dense_FP32": -449613.90625,
+          "compact_ordinary_basis_FP32": -449613.90625
+        },
+        {
+          "frame": 7,
+          "compact_table_DG2": -449610.65625,
+          "dense_DG2": -449610.65625,
+          "dense_FP32": -449610.75,
+          "compact_ordinary_basis_FP32": -449610.75
+        },
+        {
+          "frame": 21,
+          "compact_table_DG2": -449590.9375,
+          "dense_DG2": -449590.9375,
+          "dense_FP32": -449591.03125,
+          "compact_ordinary_basis_FP32": -449591.03125
+        },
+        {
+          "frame": 29,
+          "compact_table_DG2": -449591.125,
+          "dense_DG2": -449591.125,
+          "dense_FP32": -449591.15625,
+          "compact_ordinary_basis_FP32": -449591.15625
+        }
+      ],
+      "metrics": {
+        "compact_vs_dense_DG2_force": {
+          "rms": 2.583975803857787,
+          "max_abs": 48.64084720611572
+        },
+        "compact_vs_dense_FP32_force": {
+          "rms": 4.166847073016499,
+          "max_abs": 34.581780433654785
+        },
+        "dense_DG2_vs_dense_FP32_force": {
+          "rms": 4.157646349715181,
+          "max_abs": 35.2323055267334
+        },
+        "compact_DG2_vs_teacher_force": {
+          "rms": 34.21650224852146,
+          "max_abs": 175.7965536370849
+        },
+        "dense_DG2_vs_teacher_force": {
+          "rms": 34.17697610231501,
+          "max_abs": 178.21614458709712
+        },
+        "dense_FP32_vs_teacher_force": {
+          "rms": 34.00411912405055,
+          "max_abs": 168.31378653198237
+        },
+        "compact_vs_dense_DG2_energy_per_atom": {
+          "rms": 0.024112654330110672,
+          "max_abs": 0.048225308660221344
+        },
+        "compact_vs_dense_FP32_energy_per_atom": {
+          "rms": 0.12759217358204797,
+          "max_abs": 0.14467592598066403
+        }
+      }
+    },
+    "learned": {
+      "frame_indices": [
+        0,
+        7,
+        21,
+        29
+      ],
+      "force_units": "meV/angstrom",
+      "energy_units": "meV/atom",
+      "sha256": {
+        "water_radial4_table.loupt": "6030a2645cfea7e010e7e163139a44c4419103ab9627d59d578c7c8764f761ff",
+        "water_radial4_basis.txt": "a421ead77d3519b2531a10f815d431843d814b46059593675ab95f9f61b667dc",
+        "water_radial4_dense.loupt": "2cf9da503ed3c77463988b3f93a18259924bec031f76070fe51641c4da48f125",
+        "valid.xyz": "3b88a456922b0d8941e6072738fc8bd27cfc834ba65b44272e72bc35a060f04c"
+      },
+      "frame_energies_eV": [
+        {
+          "frame": 0,
+          "compact_table_DG2": -449613.90625,
+          "dense_DG2": -449613.5,
+          "dense_FP32": -449613.96875,
+          "compact_ordinary_basis_FP32": -241924046848.0
+        },
+        {
+          "frame": 7,
+          "compact_table_DG2": -449610.65625,
+          "dense_DG2": -449610.3125,
+          "dense_FP32": -449610.75,
+          "compact_ordinary_basis_FP32": -246854516736.0
+        },
+        {
+          "frame": 21,
+          "compact_table_DG2": -449591.0625,
+          "dense_DG2": -449590.6875,
+          "dense_FP32": -449591.03125,
+          "compact_ordinary_basis_FP32": -255410651136.0
+        },
+        {
+          "frame": 29,
+          "compact_table_DG2": -449591.03125,
+          "dense_DG2": -449590.65625,
+          "dense_FP32": -449591.03125,
+          "compact_ordinary_basis_FP32": -251774828544.0
+        }
+      ],
+      "metrics": {
+        "compact_vs_dense_DG2_force": {
+          "rms": 1.702861857374934,
+          "max_abs": 9.984582662582397
+        },
+        "compact_vs_dense_FP32_force": {
+          "rms": 1.5611222153428508,
+          "max_abs": 8.243799209594727
+        },
+        "dense_DG2_vs_dense_FP32_force": {
+          "rms": 2.3156473636435466,
+          "max_abs": 12.30621337890625
+        },
+        "compact_DG2_vs_teacher_force": {
+          "rms": 33.420859287463706,
+          "max_abs": 170.76282217651362
+        },
+        "dense_DG2_vs_teacher_force": {
+          "rms": 33.493188142405025,
+          "max_abs": 170.93794062286372
+        },
+        "dense_FP32_vs_teacher_force": {
+          "rms": 33.38809212808626,
+          "max_abs": 169.99368384033198
+        },
+        "compact_vs_dense_DG2_energy_per_atom": {
+          "rms": 0.5797075270067865,
+          "max_abs": 0.6269290123555038
+        },
+        "compact_vs_dense_FP32_energy_per_atom": {
+          "rms": 0.09022129115860118,
+          "max_abs": 0.14467592598066403
+        }
+      }
+    }
+  },
+  "separate_first_frame_numerical_check": {
+    "checkpoint": "ordinary4.loupt, initial zero-shot first-four-channel reprojected checkpoint",
+    "sha256": "bbb08bc749dbf1d601f1e468152a26eb90d838d66d01c56e9dc688d3f680ba6f",
+    "stock_repeated": {
+      "rms_mev_A": 0.00024410565935739778,
+      "max_mev_A": 0.006318092346191406
+    },
+    "table_identity_vs_ordinary_table": {
+      "rms_mev_A": 0.0,
+      "max_mev_A": 0.0
+    }
+  }
+}

@@ -1,0 +1,27 @@
+  --load: adopted the checkpoint's rc=3.6000000000000001 rc1=3.6000000000000001 rc2=3.3999999999999999 warp=0 kappa=6 nb=4 lmax=1 C=8 K2=4 H=16 softnorm=0 layer2=3 Cm=4 Cv=1 H2=8 nbv=2 b2v_terms=s:tl basis_r2=1
+  --load: the checkpoint does not record b2v_bilin b2r_sp b2r_x b2r_dq b2r_vr b2r_efg b2r_t3 l2_rv l2_rq l2_skip l1_eqgate l1_gram Cq (the command line's kept)
+loupt s21n20-strong: 182 train frames (122 scale), species 8 22 38, rms_f 0.7388, e0 -10.8007 -3.6002 -3.6002, mol scales 0 0
+  loaded /mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/heads/s21n20/proj2/s21n20-proj2.loupt (1292 params)
+  model: rc 3.60 nb 4 lmax 1 C 8 K2 4 K3 0 H 16 pblock 0(R16) layer2 V (Cm 4 Cv 1 H2 8); params 1292; avg edges/atom 15.34; sigma0 1.409; prep 1.3 s
+  projecting L-BFGS gradients to rank 128
+    polish    1/40 |    0.1 s | loss 0.49883 (step 1, 2 passes)
+    polish   25/40 |    0.9 s | loss 0.32240 (step 1, 26 passes)
+  polish: 40 L-BFGS iterations, 42 full passes, 1.4 s; tail loss 0.50013 -> 0.29640
+  trained in 0.0 s (0.000 s/epoch); e0 -10.79844 -3.59948 -3.59948
+  [train] E=4.135 meV/atom F=267.433 meV/A (MAE 103.853) S=2.0291 meV/A^3 frames 182
+  [valid] E=0.266 meV/atom F=39.561 meV/A (MAE 29.681) S=0.7273 meV/A^3 frames 30
+  [test] E=0.190 meV/atom F=31.076 meV/A (MAE 23.911) S=0.2455 meV/A^3 frames 60
+  [hot] E=9.594 meV/atom F=554.819 meV/A (MAE 314.263) S=3.2442 meV/A^3 frames 60
+  [confirm] E=10.269 meV/atom F=602.856 meV/A (MAE 318.597) S=4.0578 meV/A^3 frames 60
+  FP16 weights (--round16, 0 unfolded overflow entries):
+  [valid r16] E=0.285 meV/atom F=39.546 meV/A (MAE 29.675) S=0.7448 meV/A^3 frames 30
+  [test r16] E=0.162 meV/atom F=31.069 meV/A (MAE 23.906) S=0.2665 meV/A^3 frames 60
+  [hot r16] E=9.436 meV/atom F=554.787 meV/A (MAE 314.280) S=3.2536 meV/A^3 frames 60
+  [confirm r16] E=10.142 meV/atom F=602.606 meV/A (MAE 318.596) S=4.0539 meV/A^3 frames 60
+  e0 refit on the rounded weights: -10.79833 -3.59944 -3.59944
+  [valid r16 e0] E=0.270 meV/atom
+  [test r16 e0] E=0.199 meV/atom
+  [hot r16 e0] E=9.501 meV/atom
+  [confirm r16 e0] E=10.194 meV/atom
+  saved /mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/modes/s21n20/strong-proj2-0.02-40/s21n20-strong.loupt
+RESULT {"name": "s21n20-strong", "train_s": 0.000131, "params": 1292, "valid_F": 39.560728, "valid_E": 0.266091, "valid_S": 0.727269, "test_F": 31.075996, "test_E": 0.189631, "test_S": 0.245480, "hot_F": 554.818889, "hot_E": 9.594335, "hot_S": 3.244219, "confirm_F": 602.855990, "confirm_E": 10.268656, "confirm_S": 4.057782, "valid_F_r16": 39.545869, "valid_E_r16": 0.285127, "test_F_r16": 31.068817, "test_E_r16": 0.161904, "hot_F_r16": 554.787122, "hot_E_r16": 9.435550, "confirm_F_r16": 602.606172, "confirm_E_r16": 10.142359, "valid_E_r16e0": 0.270491, "test_E_r16e0": 0.198826, "hot_E_r16e0": 9.500693, "confirm_E_r16e0": 10.193595}

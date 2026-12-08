@@ -1,0 +1,15 @@
+  --load: adopted the checkpoint's rc1=3.5 rc2=3.2999999999999998 warp=0 kappa=6 l0=6 l0_dip=0 l0_c=1 l0_dir=1 l0_quad=1 r0=4 r0_short=3 nb=4 lmax=1 C=8 K2=4 H=16 softnorm=0 layer2=3 Cm=4 Cv=1 H2=8 nbv=2 b2v_terms=s:tl basis_r2=1
+  --load: the checkpoint does not record b2v_bilin b2r_sp b2r_x b2r_dq b2r_vr b2r_efg b2r_t3 l2_rv l2_rq l2_skip l1_eqgate l1_gram Cq (the command line's kept)
+loupt cap: 366 train frames (366 scale), species 8 22 38, rms_f 0.7457, e0 -10.7993 -3.5998 -3.5998, mol scales 0 0
+layer 0 compressed (--l0-c): 72 columns -> 1 learned columns; C1 sees 16 columns a species block
+layer 0 (MicroHop-L): nb0 6 r0 4.000 dip 0 -> 75 sender columns (3 sp + 36 feat + 18 dir + 18 quad; vec 0; mlp 0->0; sweepb 0 r0b 4.000)
+  loaded /mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ckpts_v22/s22n36.loupt (1556 params)
+  model: rc 4.00 nb 4 lmax 1 C 8 K2 4 K3 0 H 16 pblock 0(R16) layer2 V (Cm 4 Cv 1 H2 8); params 1556; avg edges/atom 19.82; sigma0 1.506; prep 2.3 s
+  trained in 0.0 s (0.010 s/epoch); e0 -10.79875 -3.59958 -3.59958
+  [train] E=0.202 meV/atom F=25.120 meV/A (MAE 16.546) S=0.2568 meV/A^3 frames 366
+  [valid] E=0.135 meV/atom F=18.399 meV/A (MAE 13.826) S=0.1811 meV/A^3 frames 30
+  [test] E=0.098 meV/atom F=13.620 meV/A (MAE 10.669) S=0.1851 meV/A^3 frames 60
+  [hot] E=6.274 meV/atom F=437.929 meV/A (MAE 256.868) S=2.2494 meV/A^3 frames 60
+  [confirm] E=5.331 meV/atom F=454.638 meV/A (MAE 258.458) S=2.5289 meV/A^3 frames 60
+  saved /mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/cap/s22n36/w0.1o0-original/cap.loupt
+RESULT {"name": "cap", "train_s": 0.010447, "params": 1556, "valid_F": 18.399310, "valid_E": 0.135215, "valid_S": 0.181112, "test_F": 13.619847, "test_E": 0.097768, "test_S": 0.185081, "hot_F": 437.928676, "hot_E": 6.274166, "hot_S": 2.249449, "confirm_F": 454.637942, "confirm_E": 5.331145, "confirm_S": 2.528856}

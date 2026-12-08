@@ -1,0 +1,13 @@
+  --load: adopted the checkpoint's rc=3.6000000000000001 rc1=3.6000000000000001 rc2=3.3999999999999999 warp=0 kappa=6 nb=4 lmax=1 C=8 K2=4 H=16 softnorm=0 layer2=3 Cm=4 Cv=1 H2=8 nbv=2 b2v_terms=s:tl basis_r2=1
+  --load: the checkpoint does not record b2v_bilin b2r_sp b2r_x b2r_dq b2r_vr b2r_efg b2r_t3 l2_rv l2_rq l2_skip l1_eqgate l1_gram Cq (the command line's kept)
+loupt cap: 366 train frames (366 scale), species 8 22 38, rms_f 0.7457, e0 -10.7993 -3.5998 -3.5998, mol scales 0 0
+  loaded /mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/heads/s21n20/proj2/s21n20-proj2.loupt (1292 params)
+  model: rc 3.60 nb 4 lmax 1 C 8 K2 4 K3 0 H 16 pblock 0(R16) layer2 V (Cm 4 Cv 1 H2 8); params 1292; avg edges/atom 15.31; sigma0 1.409; prep 2.2 s
+  trained in 0.0 s (0.000 s/epoch); e0 -10.79829 -3.59943 -3.59943
+  [train] E=0.466 meV/atom F=48.650 meV/A (MAE 33.199) S=0.8528 meV/A^3 frames 366
+  [valid] E=0.253 meV/atom F=39.249 meV/A (MAE 29.446) S=0.6455 meV/A^3 frames 30
+  [test] E=0.204 meV/atom F=30.896 meV/A (MAE 23.743) S=0.1840 meV/A^3 frames 60
+  [hot] E=4.893 meV/atom F=553.156 meV/A (MAE 324.938) S=4.5362 meV/A^3 frames 60
+  [confirm] E=6.885 meV/atom F=563.481 meV/A (MAE 328.901) S=4.8268 meV/A^3 frames 60
+  saved /mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/cap/s21n20/w0.1o0-proj2/cap.loupt
+RESULT {"name": "cap", "train_s": 0.000141, "params": 1292, "valid_F": 39.248719, "valid_E": 0.253474, "valid_S": 0.645470, "test_F": 30.895925, "test_E": 0.204296, "test_S": 0.183981, "hot_F": 553.156106, "hot_E": 4.892735, "hot_S": 4.536214, "confirm_F": 563.480710, "confirm_E": 6.885083, "confirm_S": 4.826788}

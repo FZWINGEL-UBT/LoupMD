@@ -1,0 +1,109 @@
+--- a/src/train/loupt/loupt.cu
++++ b/src/train/loupt/loupt.cu
+@@ -4225,7 +4225,9 @@
+     std::set<int> zset;
+     for (auto& f : all) for (int z : f.Z) zset.insert(z);
+     std::vector<int> zs(zset.begin(), zset.end());
+-    std::vector<Frame> one(all.begin(), all.begin() + 1);
++    const char* frame_index = std::getenv("LOUPT_RANK4_FRAME");
++    const int pick = frame_index ? std::atoi(frame_index) : 0;
++    std::vector<Frame> one = {all.at(pick)};
+     assign_species(one, zs);
+     one[0].has_mol = false; one[0].has_ei = false; one[0].w = 1.0;
+     int rep[3] = {1, 1, 1};
+@@ -5192,6 +5194,23 @@
+         }
+ 
+         // V18/V27: 64-segment exact FP32 cubic spline in r for !basis_r2 (Water warp>0) L1 radial basis (nb == 4 or 8)
++        const char* rank4_path = std::getenv("LOUPT_WS_RANK4");
++        double rank4[4][8] = {};
++        if (rank4_path) {
++            if (!(S == 2 && Sp == 2 && C0 == 0 && o.nb == 4 && !o.basis_r2 && b2r &&
++                  o.L == 2 && C == 16 && K2 == 8 && K3 == 8 && H == 32 && !l0vec &&
++                  std::getenv("LOUPT_WS_DG") && std::atoi(std::getenv("LOUPT_WS_DG")) == 2))
++                die("private rank-4 table requires NB4 L=2 PACK8 DG2 water");
++            auto* in = std::fopen(rank4_path, "r");
++            if (!in) die("cannot open rank-4 radial basis",rank4_path);
++            for (auto& row : rank4) for (double& value : row)
++                if (std::fscanf(in,"%lf",&value) != 1 || !std::isfinite(value))
++                    die("invalid rank-4 radial basis",rank4_path);
++            char extra;
++            if (std::fscanf(in," %c",&extra) != EOF) die("extra rank-4 radial basis data",rank4_path);
++            std::fclose(in);
++            std::printf("ws rank4: NB4 cubic values and derivatives from %s\n",rank4_path);
++        }
+         Buf<float4> dl1rtab_f;
+         if (!o.basis_r2 && (o.nb == 4 || o.nb == 8)) {
+             constexpr int L1NI = 64;
+@@ -5209,7 +5228,7 @@
+                     dx = 2.0 * (1.0 + warp) * iden * iden;
+                 }
+                 double tm2 = 1.0, tm1 = x, dm2 = 0.0, dm1 = 1.0;
+-                for (int n = 0; n < o.nb; ++n) {
++                for (int n = 0; n < (rank4_path ? 8 : o.nb); ++n) {
+                     double tn, dn;
+                     if (n == 0) { tn = 1.0; dn = 0.0; }
+                     else if (n == 1) { tn = x; dn = 1.0; }
+@@ -5220,6 +5239,15 @@
+                     }
+                     ph[n] = tn * env;
+                     dph[n] = (dn * dx * env + tn * denv) * irc1 * dr;
++                }
++                if (rank4_path) {
++                    double mixed[4] = {}, mixed_d[4] = {};
++                    for (int a=0; a<4; ++a) for (int b=0; b<8; ++b) {
++                        mixed[a] += rank4[a][b] * ph[b];
++                        mixed_d[a] += rank4[a][b] * dph[b];
++                    }
++                    std::copy(mixed,mixed+4,ph);
++                    std::copy(mixed_d,mixed_d+4,dph);
+                 }
+             };
+             std::vector<float4> hf((size_t)o.nb * L1NI);
+@@ -5731,6 +5759,20 @@
+         std::printf("ws dev (dg%d dm%d): %.3f meV/A rms vs FP32 trainer (rmsF %.3f eV/A) | frel %.3e max|dF| %.3e eerr/atom %.3e\n",
+                     dg_mode, dm_fp16, dev_mev, rmsF, frel, fe, eerr);
+ 
++        if (const char* dump = std::getenv("LOUPT_RANK4_DUMP")) {
++            if (N != one[0].n || !one[0].has_F) die("force probe requires labelled unit cell");
++            auto* stream = std::fopen(dump,"wb");
++            if (!stream) die("cannot write force probe",dump);
++            std::vector<double> out(2 + 6*(size_t)N);
++            out[0]=Eg_out[0]; out[1]=Eref[0];
++            for (int i=0; i<N; ++i) for (int k=0; k<3; ++k) {
++                out[2+3*i+k]=Fs_out[3*wl.inv[i]+k];
++                out[2+3*N+3*i+k]=Fref[3*i+k];
++            }
++            if (std::fwrite(out.data(),sizeof(double),out.size(),stream) != out.size()) die("short probe write");
++            std::fclose(stream);
++            return 0;
++        }
+         // Clean timed loop (ZERO inner cudaEventRecord overhead; apples-to-apples with V16!)
+         for (int k = 0; k < 5; ++k) { run_k(false); run_zbl_red(); }
+         CK(cudaStreamSynchronize(m.st));
+--- a/src/train/loupt/loupt_ws_tc.cuh
++++ b/src/train/loupt/loupt_ws_tc.cuh
+@@ -128,7 +128,22 @@
+                     int j; float vx, vy, vz;
+                     if (!ws_load_edge<kWsE4>(vec_ws, W.eid1, (size_t)r * 32 + lane, pi, W.pos_s, sSh, j, vx, vy, vz)) continue;
+                     float ir, ux, uy, uz, phi[NB], dp_u[NB];
+-                    if (!ws_edge_geo<NB, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dp_u)) continue;
++                    if constexpr (PACK8 && !R2 && SP == 2 && C0 == 0 && NB == 4 && TWO_L && DG_MODE == 2 && C == 16 && H == 32) {
++                            const float r2 = vx * vx + vy * vy + vz * vz;
++                            if (r2 >= W.rc1 * W.rc1) continue;
++                            ir = rsqrtf(r2 + 1e-30f);
++                            ux = vx * ir; uy = vy * ir; uz = vz * ir;
++                            const float tf = (r2 * ir) * W.l1_idu;
++                            const int idx = min((int)tf, 63);
++                            const float fr = tf - (float)idx;
++#pragma unroll
++                            for (int n = 0; n < NB; ++n) {
++                                const float4 c = __ldg(W.l1rtab_f + n * 64 + idx);
++                                phi[n] = fmaf(fmaf(fmaf(c.w, fr, c.z), fr, c.y), fr, c.x);
++                            }
++                        } else {
++                            if (!ws_edge_geo<NB, false, R2, false>(vx, vy, vz, W.rc1, W.irc1, 0.0f, 0.0f, 0.0f, 0.0f, W.warp, ir, ux, uy, uz, phi, dp_u)) continue;
++                        }
+                     const float y[9] = { 1.0f, S3*ux, S3*uy, S3*uz,
+                                          S15*(ux*uz), S15*(ux*uy), S5*(uy*uy - 0.5f*(ux*ux + uz*uz)),
+                                          S15*(uy*uz), (0.5f*S15)*(uz*uz - ux*ux) };

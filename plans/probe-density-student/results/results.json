@@ -1,0 +1,58 @@
+{
+  "training_frames": 540,
+  "validation_frames": 30,
+  "variants": {
+    "oxygen_only": {
+      "coefficients": 130,
+      "validation_force_meV_A": 150.92426335567947,
+      "ridge": 1e-06
+    },
+    "five_probe_quadratic": {
+      "coefficients": 322,
+      "validation_force_meV_A": 85.07906403379815,
+      "ridge": 1e-08
+    },
+    "five_probe_coupled": {
+      "coefficients": 532,
+      "validation_force_meV_A": 82.84196678016994,
+      "ridge": 1e-08
+    }
+  },
+  "selected": "five_probe_coupled",
+  "validation": {
+    "frames": 30,
+    "energy_meV_atom": 1.6211921812580115,
+    "force_meV_A": 82.84196678015789,
+    "hydrogen_meV_A": 73.72122010295453,
+    "oxygen_meV_A": 98.58365885418236
+  },
+  "test": {
+    "frames": 60,
+    "energy_meV_atom": 1.3512401034007264,
+    "force_meV_A": 83.06084952409198,
+    "hydrogen_meV_A": 73.59369736223242,
+    "oxygen_meV_A": 99.32396280910181
+  },
+  "close": {
+    "frames": 48,
+    "energy_meV_atom": 1.5639166659943964,
+    "force_meV_A": 169.42233251551738,
+    "hydrogen_meV_A": 154.88486442233454,
+    "oxygen_meV_A": 195.27707958371795
+  },
+  "fresh": {
+    "frames": 16,
+    "energy_meV_atom": 1.2829464189335817,
+    "force_meV_A": 84.58507398216841,
+    "hydrogen_meV_A": 74.05868897593263,
+    "oxygen_meV_A": 102.442790844641
+  },
+  "checks": {
+    "permutation_max_force": 2.886579864025407e-15,
+    "reflection_max_force": 2.372962937258194e-13,
+    "image_max_force": 2.9898306053155466e-13,
+    "max_energy_delta_eV": 0.0,
+    "net_force_eV_A": 1.642644751041734e-14,
+    "fd_max_eV_A": 2.4955783661795294e-08
+  }
+}

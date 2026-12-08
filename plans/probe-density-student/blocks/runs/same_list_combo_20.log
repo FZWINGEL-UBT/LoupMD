@@ -1,0 +1,17 @@
+EXACT_INPUT_CACHE forward NB4 DG2
+EXACT_INPUT_CACHE reverse NB4 DG2
+  --load: adopted the checkpoint's rc=4.7999999999999998 rc1=3.2999999999999998 rc2=4.7999999999999998 ron2=0 nb=4 C=16 K2=8 K3=8 H=32 softnorm=0 k3_paths=3 layer2=7 Cm=2 Cv=1 nb2=12 H2=0 z_c=2 rs_pair=s:1-1=1.1,1-8=0.8,8-8=2.0 tail_rc=4.7999999999999998 tail_k=36 b2r_sp=2 b2r_x=1
+  loaded /mnt/d/Margraf/LoupMD-fasttiers/plans/bond-student/weights/water_radial4_calibrated_table.loupt (4126 params)
+bench: 5184 atoms (2 x 2 x 2 of 648), 235872 edges (45.50 per atom), 0 switch edges; rc 4.80 lmax 2 C 16 K2 8 K3 8 H 32 layer2 none; params 4126
+check: E frame -259505930240.000000 (ws-lite: tiled 8 replicas from unit cell, 0 GB ds VRAM)
+force pass: 0.000 ns/atom-step (G 0.000, forward 0.000, reverse 0.000); 0 steps in 0.0 s; device memory used 1.37 GB
+ws rank4: NB4 cubic values and derivatives from /mnt/d/Margraf/LoupMD-fasttiers/plans/bond-student/weights/water_radial4_basis.txt
+ws5: N=5184 Np=5248 (pad 1.23%) | shifts=25 (err 5.48e-06 A) E4=1 M=0 DS=0 | L=2 Sp=2 C0=0 C=16 K2=8 K3=8 H=32 B2-R | e1=13.95(pad 1.432x) e2=45.50(pad 1.000x) e0=0.00(CSR)
+ws dev (dg2 dm1): 5447723355254.743 meV/A rms vs FP32 trainer (rmsF 5447723355.179 eV/A) | frel 1.000e+00 max|dF| 1.440e+10 eerr/atom 4.005e+08
+ws (dg2 dm1 fEg): kernel 17.926 ns/atom-step (k0 0.370 l1f 4.321 a3f 3.994 a3b 4.278 l1dg 2.370 l1b 3.556 k0b 0.117), zbl+red 0.000, total 17.926; 12340 steps
+RESULT_WS {"name": "loupt", "dg": 2, "dm": 1, "N": 5184, "Np": 5248, "kernel_ns": 17.9259, "zbl_ns": 0.0000, "total_ns": 17.9259, "k0_ns": 0.3704, "l1f_ns": 4.3210, "a3f_ns": 3.9938, "a3b_ns": 4.2778, "l1dg_ns": 2.3704, "l1b_ns": 3.5556, "k0b_ns": 0.1173, "dev_mev": 5447723355254.7432, "frel": 1.000e+00, "ferr": 1.440e+10, "eerr": 4.005e+08, "e1_pa": 13.948, "e2_pa": 45.500, "e0_pa": 0.000}
+MOLECULE_SAME_LIST n=15552 rms_mev=0.0150877523 max_mev=0.741958618 repeated_stock_rms_mev=0
+ws_md init: N=5184 bins=10x10x10 (n_st=125 lanes=4 ortho=1) r_out=7.30 r_l2=5.65 r_l1=3.70 (gr=1 greb=1 fv=1 sh12=0 l1src=1) | step0 parity: rms 0.1609 meV/A max 2.112e-03 eV/A
+ws_md (10 steps, dt=1.00fs, skin=2.50/0.85/0.40 gr=1): whole_md 40.024 ns/atom-step | force_skin 30.012 integ 1.296 reb_amort 3.615 (out 36.52x0 [10.0], l2 14.62x1 [10.0], l1 7.18x3 [3.3]) | l1_skin 1.42x | T 358.2->401.8K dE +6.532 meV/at
+RESULT_WS_MD {"name": "loupt", "N": 5184, "steps": 10, "dt": 1.000, "T0": 300.0, "skin_out": 2.500, "skin_l2": 0.850, "skin_l1": 0.400, "graph": 1, "whole_md_ns": 40.0238, "force_skin_ns": 30.0123, "integ_ns": 1.2963, "reb_amort_ns": 3.6154, "outer_reb_ns": 36.5185, "inner_l2_ns": 14.6173, "inner_reb_ns": 7.1790, "n_outer": 0, "n_l2": 1, "n_inner": 3, "e1_live_pa": 28.370, "e2_live_pa": 73.951, "l1_skin_ratio": 1.4203, "step0_rms_mev": 0.1609, "T_start": 358.16, "T_end": 401.76, "dE_mev_pa": 6.5322}
+MOLECULE_MD indexing_rebuilds=12 verified_force_calls=50 max_gather_error=1.17719173e-06

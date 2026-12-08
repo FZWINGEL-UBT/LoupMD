@@ -1,0 +1,46 @@
+--- a/src/train/loupt/loupt_ws_tc.cuh
++++ b/src/train/loupt/loupt_ws_tc.cuh
+@@ -492,9 +492,10 @@
+         for (int m = 0; m < 3; ++m) {
+             uint32_t ah[4], al[4];
+             load_g_frag(1 + m, ah, al);
+-            // NB4, two sender species. The upper eight inputs are structural zeros.
++            // Sixteen live inputs from eight functions and two species.
+             reinterpret_cast<uint4*>(PQ1_tc)[((size_t)tile_id * 3 + m) * 32 + lane]
+-                = make_uint4(ah[0], ah[1], al[0], al[1]);
++                = make_uint4(ah[0], ah[1], ah[2], ah[3]);
++            al[0]=al[1]=al[2]=al[3]=0;
+             float pq[NPT][4];
+ #pragma unroll
+             for (int nt = 0; nt < NPT; ++nt) {
+@@ -661,9 +662,10 @@
+         for (int m = 0; m < 5; ++m) {
+             uint32_t ah[4], al[4];
+             load_g_frag(4 + m, ah, al);
+-            // NB4, two sender species. The upper eight inputs are structural zeros.
++            // Sixteen live inputs from eight functions and two species.
+             reinterpret_cast<uint4*>(PQ2_tc)[((size_t)tile_id * 5 + m) * 32 + lane]
+-                = make_uint4(ah[0], ah[1], al[0], al[1]);
++                = make_uint4(ah[0], ah[1], ah[2], ah[3]);
++            al[0]=al[1]=al[2]=al[3]=0;
+             float pq[NPT][4];
+ #pragma unroll
+             for (int nt = 0; nt < NPT; ++nt) {
+@@ -1807,7 +1809,7 @@
+     auto rd_pq1 = [&](int m, int nt, float (&v)[4]) {
+         const uint4 raw = __ldg(reinterpret_cast<const uint4*>(PQ1_tc) +
+                                 ((size_t)tile_id * 3 + m) * 32 + lane);
+-        const uint32_t ah[4] = {raw.x, raw.y, 0, 0}, al[4] = {raw.z, raw.w, 0, 0};
++        const uint32_t ah[4] = {raw.x, raw.y, raw.z, raw.w}, al[4] = {};
+         float d[4] = {}, dx[4] = {};
+         ws_mma_w<2>(d, dx, ah, al, ws_ldw<2>(W.tc_C1, ((size_t)zt * NPT + nt) * 32 + lane));
+         #pragma unroll
+@@ -1817,7 +1819,7 @@
+     auto rd_pq2 = [&](int m, int nt, float (&v)[4]) {
+         const uint4 raw = __ldg(reinterpret_cast<const uint4*>(PQ2_tc) +
+                                 ((size_t)tile_id * 5 + m) * 32 + lane);
+-        const uint32_t ah[4] = {raw.x, raw.y, 0, 0}, al[4] = {raw.z, raw.w, 0, 0};
++        const uint32_t ah[4] = {raw.x, raw.y, raw.z, raw.w}, al[4] = {};
+         float d[4] = {}, dx[4] = {};
+         ws_mma_w<2>(d, dx, ah, al, ws_ldw<2>(W.tc_C2, ((size_t)zt * NPT + nt) * 32 + lane));
+         #pragma unroll

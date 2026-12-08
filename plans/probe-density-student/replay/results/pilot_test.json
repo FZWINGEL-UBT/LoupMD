@@ -1,0 +1,54 @@
+{
+  "mode": "compare",
+  "results": {
+    "frames": 60,
+    "atoms": 38880,
+    "force_meV_A_replay_vs_stock": {
+      "rms": 0.0,
+      "max_abs": 0.0,
+      "count": 116640,
+      "exact_matches": 116640
+    },
+    "force_meV_A_vs_teacher": {
+      "stock": {
+        "rms": 32.52692268912367,
+        "max_abs": 240.49281621978758,
+        "count": 116640,
+        "exact_matches": 0
+      },
+      "replay": {
+        "rms": 32.52692268912367,
+        "max_abs": 240.49281621978758,
+        "count": 116640,
+        "exact_matches": 0
+      },
+      "anchor": {
+        "rms": 33.43208600515488,
+        "max_abs": 202.420184165802,
+        "count": 116640,
+        "exact_matches": 0
+      }
+    },
+    "energy_meV_atom_replay_vs_stock": {
+      "rms": 0.02490344229655893,
+      "max_abs": 0.09645061732044269,
+      "count": 60,
+      "exact_matches": 50
+    },
+    "energy_meV_atom_stock_repeat": {
+      "rms": 0.0,
+      "max_abs": 0.0,
+      "count": 4,
+      "exact_matches": 4
+    }
+  },
+  "sha256": {
+    "rank4_ws": "b6ecb68e796240ec6ed0aeba8d3bd13e09c3658ccc4115e29aabe79822c1872d",
+    "replay": "6523db8d42763f5a197c126a597382dc900ae0501193d4738e273818cd304fe6",
+    "stock_probe": "645dedcf3907d5569b5c902c11f4d7bdf1709ea4d06c6668d6fc2fa983fb3b1e",
+    "teacher-test.xyz": "72e0c3301cf8eede6ee8ceb5b922826c9f60f6dde696cb3a0b50a3de68f4813a",
+    "water_radial4_basis.txt": "a421ead77d3519b2531a10f815d431843d814b46059593675ab95f9f61b667dc",
+    "water_radial4_calibrated_table.loupt": "4a18fa85007da5e118dc9e560748233b285e1c64e4abd249c79656dd1983581c",
+    "water_s23n05w_original.loupt": "9f6962fc458f0f9a0e649dfda6b13d089cc026cc52cdd0da9aa2b13cd6419e8e"
+  }
+}

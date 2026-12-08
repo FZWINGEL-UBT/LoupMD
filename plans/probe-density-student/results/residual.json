@@ -1,0 +1,12 @@
+{
+  "p43cal": {
+    "native_baseline": 36.07189735580378,
+    "native_plus_probes": 35.26735382008434,
+    "regularization": 1e-08
+  },
+  "p45e160": {
+    "native_baseline": 34.648341783852416,
+    "native_plus_probes": 33.892811051832375,
+    "regularization": 1e-08
+  }
+}

@@ -1,0 +1,1344 @@
+{
+  "training_frame_count": 64,
+  "teacher": "OFF24-medium",
+  "units": {
+    "F_RMSE": "meV/Angstrom per Cartesian component",
+    "E_RMSE_meV_atom": "meV/atom"
+  },
+  "comparisons": {
+    "linear_backbone": {
+      "fitted_energy_terms_excluding_global_offset": 44,
+      "source_result_sha256": "52d1e65df38ecf2430a4181f82607b414f7faca6f76651676c8e65c38d30bc88",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 133.8348837689045,
+          "F_MAE": 102.30880893600133,
+          "by_regime": {
+            "target": 129.08596557422788,
+            "hot": 142.8599150351386
+          },
+          "E_RMSE_meV_atom": 2.537182888594766
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 133.04606050035534,
+          "F_MAE": 101.78065879535457,
+          "by_regime": {
+            "target": 128.38196824865074,
+            "hot": 141.91512640024501
+          },
+          "E_RMSE_meV_atom": 2.5386110751925526
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 133.31179703241153,
+          "F_MAE": 102.26964352245189,
+          "by_regime": {
+            "target": 126.19288869905687,
+            "hot": 140.06935888269507
+          },
+          "E_RMSE_meV_atom": 2.5804802890830967
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 611.9713890599622,
+          "F_MAE": 154.6167744337536,
+          "by_regime": {
+            "close": 611.9713890599622
+          },
+          "E_RMSE_meV_atom": 10.6359890168307
+        }
+      }
+    },
+    "linear_omp16": {
+      "fitted_energy_terms_excluding_global_offset": 60,
+      "source_result_sha256": "52d1e65df38ecf2430a4181f82607b414f7faca6f76651676c8e65c38d30bc88",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 74.97559015061915,
+          "F_MAE": 57.365735287149995,
+          "by_regime": {
+            "target": 71.18221346263951,
+            "hot": 82.03781035851279
+          },
+          "E_RMSE_meV_atom": 1.45225274622607
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 75.5321938019885,
+          "F_MAE": 57.86700767067766,
+          "by_regime": {
+            "target": 72.40919255743854,
+            "hot": 81.41962028886543
+          },
+          "E_RMSE_meV_atom": 1.2580384750465456
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 76.54810579123401,
+          "F_MAE": 58.56934082441401,
+          "by_regime": {
+            "target": 71.34481424641407,
+            "hot": 81.4195460598779
+          },
+          "E_RMSE_meV_atom": 1.1475283718204354
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 280.1952257715717,
+          "F_MAE": 81.81787897114394,
+          "by_regime": {
+            "close": 280.1952257715717
+          },
+          "E_RMSE_meV_atom": 3.800429968222516
+        }
+      }
+    },
+    "linear_omp32": {
+      "fitted_energy_terms_excluding_global_offset": 76,
+      "source_result_sha256": "52d1e65df38ecf2430a4181f82607b414f7faca6f76651676c8e65c38d30bc88",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 67.6415418175363,
+          "F_MAE": 51.602842457740266,
+          "by_regime": {
+            "target": 64.12959630538708,
+            "hot": 74.16821619653999
+          },
+          "E_RMSE_meV_atom": 1.3653586011015346
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 68.20038427988212,
+          "F_MAE": 52.13019911922583,
+          "by_regime": {
+            "target": 65.11514572316172,
+            "hot": 73.98589624160549
+          },
+          "E_RMSE_meV_atom": 1.17667156944384
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 68.95384702983209,
+          "F_MAE": 52.68955947674774,
+          "by_regime": {
+            "target": 64.19270689502365,
+            "hot": 73.40682816956847
+          },
+          "E_RMSE_meV_atom": 0.985615249708287
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 276.8292389334553,
+          "F_MAE": 77.90538643729337,
+          "by_regime": {
+            "close": 276.8292389334553
+          },
+          "E_RMSE_meV_atom": 3.5640405896362535
+        }
+      }
+    },
+    "linear_omp64": {
+      "fitted_energy_terms_excluding_global_offset": 108,
+      "source_result_sha256": "52d1e65df38ecf2430a4181f82607b414f7faca6f76651676c8e65c38d30bc88",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 63.048558176873634,
+          "F_MAE": 47.91654542756908,
+          "by_regime": {
+            "target": 59.69170812741991,
+            "hot": 69.27598448387202
+          },
+          "E_RMSE_meV_atom": 0.972814510072039
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 63.5084200631991,
+          "F_MAE": 48.26037345271852,
+          "by_regime": {
+            "target": 60.50861711266111,
+            "hot": 69.11854141254716
+          },
+          "E_RMSE_meV_atom": 0.7730589039051414
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 64.41163985083499,
+          "F_MAE": 48.869139077422815,
+          "by_regime": {
+            "target": 59.572605917084196,
+            "hot": 68.911706703543
+          },
+          "E_RMSE_meV_atom": 0.7006379728132446
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 253.80886994535783,
+          "F_MAE": 72.80836325739632,
+          "by_regime": {
+            "close": 253.80886994535783
+          },
+          "E_RMSE_meV_atom": 2.744439498603268
+        }
+      }
+    },
+    "linear_omp96": {
+      "fitted_energy_terms_excluding_global_offset": 140,
+      "source_result_sha256": "52d1e65df38ecf2430a4181f82607b414f7faca6f76651676c8e65c38d30bc88",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 60.32970598331694,
+          "F_MAE": 45.92923826345679,
+          "by_regime": {
+            "target": 56.980032648992704,
+            "hot": 66.52497298563792
+          },
+          "E_RMSE_meV_atom": 1.0436240727564632
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 60.89657687869392,
+          "F_MAE": 46.25772281056617,
+          "by_regime": {
+            "target": 57.89055998312711,
+            "hot": 66.50222068704143
+          },
+          "E_RMSE_meV_atom": 0.837565148746591
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 62.07958011604223,
+          "F_MAE": 47.07613006998294,
+          "by_regime": {
+            "target": 57.09544735071755,
+            "hot": 66.69226661757456
+          },
+          "E_RMSE_meV_atom": 0.7884872173601531
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 250.1026042969739,
+          "F_MAE": 69.84981430107169,
+          "by_regime": {
+            "close": 250.1026042969739
+          },
+          "E_RMSE_meV_atom": 2.577241121397083
+        }
+      }
+    },
+    "linear_omp128": {
+      "fitted_energy_terms_excluding_global_offset": 172,
+      "source_result_sha256": "52d1e65df38ecf2430a4181f82607b414f7faca6f76651676c8e65c38d30bc88",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 59.14166940976335,
+          "F_MAE": 45.09738095241848,
+          "by_regime": {
+            "target": 55.77802591004309,
+            "hot": 65.35162456189086
+          },
+          "E_RMSE_meV_atom": 1.0920887923778515
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 59.71464495125776,
+          "F_MAE": 45.388854665070994,
+          "by_regime": {
+            "target": 56.82322162242141,
+            "hot": 65.11343512565345
+          },
+          "E_RMSE_meV_atom": 0.8871609600818338
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 60.99922455647304,
+          "F_MAE": 46.27886726321219,
+          "by_regime": {
+            "target": 56.16319293705703,
+            "hot": 65.47905430056967
+          },
+          "E_RMSE_meV_atom": 0.862810209685624
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 237.89523892850426,
+          "F_MAE": 68.1933634533416,
+          "by_regime": {
+            "close": 237.89523892850426
+          },
+          "E_RMSE_meV_atom": 2.593584886166594
+        }
+      }
+    },
+    "linear_omp192": {
+      "fitted_energy_terms_excluding_global_offset": 236,
+      "source_result_sha256": "52d1e65df38ecf2430a4181f82607b414f7faca6f76651676c8e65c38d30bc88",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 57.725714902625164,
+          "F_MAE": 44.00213172393763,
+          "by_regime": {
+            "target": 54.257475574603056,
+            "hot": 64.1016939838581
+          },
+          "E_RMSE_meV_atom": 1.0368582110541653
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 58.35824597249255,
+          "F_MAE": 44.355109483917715,
+          "by_regime": {
+            "target": 55.51209219559907,
+            "hot": 63.67000753174487
+          },
+          "E_RMSE_meV_atom": 0.8238938951244409
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 59.503131285260956,
+          "F_MAE": 45.16537600623223,
+          "by_regime": {
+            "target": 54.77174322857294,
+            "hot": 63.88506405416901
+          },
+          "E_RMSE_meV_atom": 0.7428241570575295
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 232.14153892712977,
+          "F_MAE": 67.10317453266494,
+          "by_regime": {
+            "close": 232.14153892712977
+          },
+          "E_RMSE_meV_atom": 2.52061514682143
+        }
+      }
+    },
+    "linear_full": {
+      "fitted_energy_terms_excluding_global_offset": 668,
+      "source_result_sha256": "52d1e65df38ecf2430a4181f82607b414f7faca6f76651676c8e65c38d30bc88",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 56.68779093828684,
+          "F_MAE": 43.22736174674713,
+          "by_regime": {
+            "target": 53.18437625972976,
+            "hot": 63.11387460864476
+          },
+          "E_RMSE_meV_atom": 1.0144118264192254
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 57.38775562978396,
+          "F_MAE": 43.6338331205629,
+          "by_regime": {
+            "target": 54.524648745317265,
+            "hot": 62.72311254291313
+          },
+          "E_RMSE_meV_atom": 0.8231031789028784
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 58.69144688296213,
+          "F_MAE": 44.567362129261056,
+          "by_regime": {
+            "target": 54.02963715648644,
+            "hot": 63.00928648357756
+          },
+          "E_RMSE_meV_atom": 0.7129550598782319
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 222.66470803857678,
+          "F_MAE": 65.82846148442708,
+          "by_regime": {
+            "close": 222.66470803857678
+          },
+          "E_RMSE_meV_atom": 2.152639185077849
+        }
+      }
+    },
+    "hierarchical_omp16": {
+      "fitted_energy_terms_excluding_global_offset": 60,
+      "source_result_sha256": "d208bfd98b255b29cafc604d36481adaa6496aed189d506abb5e2b7dfd11c0db",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "nsel": 16,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "source": "pursuit_r4.json",
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 72.18590376198891,
+          "F_MAE": 55.30894954654661,
+          "by_regime": {
+            "target": 68.76839530667652,
+            "hot": 78.57626689843893
+          },
+          "E_RMSE_meV_atom": 1.3426173242794424
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 73.1098539502962,
+          "F_MAE": 56.00904368248974,
+          "by_regime": {
+            "target": 70.03092876076529,
+            "hot": 78.90811281300645
+          },
+          "E_RMSE_meV_atom": 1.1211205587532078
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 74.11044397262323,
+          "F_MAE": 56.77637059190788,
+          "by_regime": {
+            "target": 69.90057463684728,
+            "hot": 78.09369678198873
+          },
+          "E_RMSE_meV_atom": 0.9163652165416718
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 301.5722885901183,
+          "F_MAE": 82.52259030273775,
+          "by_regime": {
+            "close": 301.5722885901183
+          },
+          "E_RMSE_meV_atom": 5.600164712525304
+        }
+      }
+    },
+    "hierarchical_omp32": {
+      "fitted_energy_terms_excluding_global_offset": 76,
+      "source_result_sha256": "d208bfd98b255b29cafc604d36481adaa6496aed189d506abb5e2b7dfd11c0db",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "nsel": 16,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "source": "pursuit_r4.json",
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 65.37639233623347,
+          "F_MAE": 50.161544693503714,
+          "by_regime": {
+            "target": 61.81133896697665,
+            "hot": 71.97871056723929
+          },
+          "E_RMSE_meV_atom": 1.1134773823084112
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 65.8836054813669,
+          "F_MAE": 50.55172116733408,
+          "by_regime": {
+            "target": 62.758510956312364,
+            "hot": 71.72647362561497
+          },
+          "E_RMSE_meV_atom": 0.8570916328130266
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 66.98879695368328,
+          "F_MAE": 51.30360728770048,
+          "by_regime": {
+            "target": 62.44551119513331,
+            "hot": 71.24293625463575
+          },
+          "E_RMSE_meV_atom": 0.7885189533853453
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 269.315375087641,
+          "F_MAE": 74.79233223630965,
+          "by_regime": {
+            "close": 269.315375087641
+          },
+          "E_RMSE_meV_atom": 4.197628982371084
+        }
+      }
+    },
+    "hierarchical_omp64": {
+      "fitted_energy_terms_excluding_global_offset": 108,
+      "source_result_sha256": "d208bfd98b255b29cafc604d36481adaa6496aed189d506abb5e2b7dfd11c0db",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "nsel": 16,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "source": "pursuit_r4.json",
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 58.75906411037629,
+          "F_MAE": 44.8828134595022,
+          "by_regime": {
+            "target": 55.25366884165362,
+            "hot": 65.20695518467095
+          },
+          "E_RMSE_meV_atom": 0.8693002612007197
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 59.1382628582345,
+          "F_MAE": 45.16964423259024,
+          "by_regime": {
+            "target": 56.37829543774825,
+            "hot": 64.30379466825313
+          },
+          "E_RMSE_meV_atom": 0.6685403358411057
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 59.96158323068652,
+          "F_MAE": 45.87723067406962,
+          "by_regime": {
+            "target": 56.10739992268052,
+            "hot": 63.58256522803625
+          },
+          "E_RMSE_meV_atom": 0.6046942478212498
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 249.11482431441377,
+          "F_MAE": 67.27285105456308,
+          "by_regime": {
+            "close": 249.11482431441377
+          },
+          "E_RMSE_meV_atom": 3.103903556654511
+        }
+      }
+    },
+    "hierarchical_omp96": {
+      "fitted_energy_terms_excluding_global_offset": 140,
+      "source_result_sha256": "d208bfd98b255b29cafc604d36481adaa6496aed189d506abb5e2b7dfd11c0db",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "nsel": 16,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "source": "pursuit_r4.json",
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 56.28311751895283,
+          "F_MAE": 43.04944371062627,
+          "by_regime": {
+            "target": 52.997049160306325,
+            "hot": 62.337737475440285
+          },
+          "E_RMSE_meV_atom": 0.8304044212923707
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 56.903558182762985,
+          "F_MAE": 43.43493656531759,
+          "by_regime": {
+            "target": 54.250656202578256,
+            "hot": 61.86903429629875
+          },
+          "E_RMSE_meV_atom": 0.6390330695512911
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 57.64861188525032,
+          "F_MAE": 44.11424060673343,
+          "by_regime": {
+            "target": 53.921973668000014,
+            "hot": 61.148554033108276
+          },
+          "E_RMSE_meV_atom": 0.6059478274111583
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 229.19273103790988,
+          "F_MAE": 64.31915462700266,
+          "by_regime": {
+            "close": 229.19273103790988
+          },
+          "E_RMSE_meV_atom": 2.362135005053307
+        }
+      }
+    },
+    "hierarchical_omp128": {
+      "fitted_energy_terms_excluding_global_offset": 172,
+      "source_result_sha256": "d208bfd98b255b29cafc604d36481adaa6496aed189d506abb5e2b7dfd11c0db",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "nsel": 16,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "source": "pursuit_r4.json",
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 54.43695514348797,
+          "F_MAE": 41.76118388418398,
+          "by_regime": {
+            "target": 51.32136076195023,
+            "hot": 60.186228615571814
+          },
+          "E_RMSE_meV_atom": 0.882598357082788
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 54.98629619632076,
+          "F_MAE": 42.053966721702054,
+          "by_regime": {
+            "target": 52.54852145838407,
+            "hot": 59.563278059925906
+          },
+          "E_RMSE_meV_atom": 0.64915015132355
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 55.95258845225848,
+          "F_MAE": 42.806596343058615,
+          "by_regime": {
+            "target": 52.07634637316604,
+            "hot": 59.57716389219658
+          },
+          "E_RMSE_meV_atom": 0.5866066178927123
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 215.6083804704433,
+          "F_MAE": 62.196631479742145,
+          "by_regime": {
+            "close": 215.6083804704433
+          },
+          "E_RMSE_meV_atom": 1.9221182975681266
+        }
+      }
+    },
+    "hierarchical_omp192": {
+      "fitted_energy_terms_excluding_global_offset": 236,
+      "source_result_sha256": "d208bfd98b255b29cafc604d36481adaa6496aed189d506abb5e2b7dfd11c0db",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "nsel": 16,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "source": "pursuit_r4.json",
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 52.43607292744561,
+          "F_MAE": 40.25491266863159,
+          "by_regime": {
+            "target": 49.445743693328716,
+            "hot": 57.95569077652745
+          },
+          "E_RMSE_meV_atom": 0.851145486279541
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 53.23428832596103,
+          "F_MAE": 40.71056112631375,
+          "by_regime": {
+            "target": 50.82343080576234,
+            "hot": 57.754879646471686
+          },
+          "E_RMSE_meV_atom": 0.6447772606331327
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 54.53152168557745,
+          "F_MAE": 41.5438849115003,
+          "by_regime": {
+            "target": 50.64001218055427,
+            "hot": 58.16324338482616
+          },
+          "E_RMSE_meV_atom": 0.5686393498913223
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 203.41813633143815,
+          "F_MAE": 59.625342436607006,
+          "by_regime": {
+            "close": 203.41813633143815
+          },
+          "E_RMSE_meV_atom": 1.3201771495713723
+        }
+      }
+    },
+    "hierarchical_full": {
+      "fitted_energy_terms_excluding_global_offset": 940,
+      "source_result_sha256": "d208bfd98b255b29cafc604d36481adaa6496aed189d506abb5e2b7dfd11c0db",
+      "settings": {
+        "nr": 6,
+        "lmax": 3,
+        "nt": 64,
+        "nsel": 16,
+        "rc": 4.4,
+        "ridge": 1e-07,
+        "source": "pursuit_r4.json",
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 49.68961650182801,
+          "F_MAE": 38.16416074841149,
+          "by_regime": {
+            "target": 46.74035342542971,
+            "hot": 55.11671876688651
+          },
+          "E_RMSE_meV_atom": 0.8188733823177421
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 50.39248712381713,
+          "F_MAE": 38.599583465978704,
+          "by_regime": {
+            "target": 48.13943737400963,
+            "hot": 54.620485298098906
+          },
+          "E_RMSE_meV_atom": 0.5956579083822242
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 52.11274172455555,
+          "F_MAE": 39.787321153222535,
+          "by_regime": {
+            "target": 48.187802260926965,
+            "hot": 55.76209656533968
+          },
+          "E_RMSE_meV_atom": 0.49396486162119535
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 204.605487648577,
+          "F_MAE": 58.06914603468667,
+          "by_regime": {
+            "close": 204.605487648577
+          },
+          "E_RMSE_meV_atom": 1.2280715573152876
+        }
+      }
+    },
+    "linear_4.8A_omp64": {
+      "fitted_energy_terms_excluding_global_offset": 108,
+      "source_result_sha256": "04312b4e7a4b98e79a95e9af591715bd34c6265958f260b8c6486a97af9ae1da",
+      "settings": {
+        "nr": 7,
+        "lmax": 4,
+        "nt": 64,
+        "rc": 4.8,
+        "ridge": 1e-07,
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 61.695346012327256,
+          "F_MAE": 46.82946592552695,
+          "by_regime": {
+            "target": 57.99583665027135,
+            "hot": 68.49754025665767
+          },
+          "E_RMSE_meV_atom": 1.0440394144783556
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 62.34243733957067,
+          "F_MAE": 47.376877989826056,
+          "by_regime": {
+            "target": 59.243303230659805,
+            "hot": 68.11901735165499
+          },
+          "E_RMSE_meV_atom": 0.8028198894972268
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 63.23756283855325,
+          "F_MAE": 48.11111871836433,
+          "by_regime": {
+            "target": 58.74469608064587,
+            "hot": 67.43173874306143
+          },
+          "E_RMSE_meV_atom": 0.7259613791639232
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 225.69484694554853,
+          "F_MAE": 68.88163909016785,
+          "by_regime": {
+            "close": 225.69484694554853
+          },
+          "E_RMSE_meV_atom": 2.7497720480844126
+        }
+      }
+    },
+    "linear_4.8A_omp128": {
+      "fitted_energy_terms_excluding_global_offset": 172,
+      "source_result_sha256": "04312b4e7a4b98e79a95e9af591715bd34c6265958f260b8c6486a97af9ae1da",
+      "settings": {
+        "nr": 7,
+        "lmax": 4,
+        "nt": 64,
+        "rc": 4.8,
+        "ridge": 1e-07,
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 58.110094660649025,
+          "F_MAE": 44.313510229569864,
+          "by_regime": {
+            "target": 54.73719920715082,
+            "hot": 64.32750073119695
+          },
+          "E_RMSE_meV_atom": 1.0701551171470922
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 58.60117717461196,
+          "F_MAE": 44.65141607278622,
+          "by_regime": {
+            "target": 55.81027604168499,
+            "hot": 63.81786642510568
+          },
+          "E_RMSE_meV_atom": 0.832605738304804
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 59.73203258003498,
+          "F_MAE": 45.55545606289538,
+          "by_regime": {
+            "target": 55.46239959355016,
+            "hot": 63.716196242478944
+          },
+          "E_RMSE_meV_atom": 0.7529232896359437
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 209.69483220197694,
+          "F_MAE": 65.18392014457082,
+          "by_regime": {
+            "close": 209.69483220197694
+          },
+          "E_RMSE_meV_atom": 2.099018856522346
+        }
+      }
+    },
+    "linear_4.8A_full": {
+      "fitted_energy_terms_excluding_global_offset": 1094,
+      "source_result_sha256": "04312b4e7a4b98e79a95e9af591715bd34c6265958f260b8c6486a97af9ae1da",
+      "settings": {
+        "nr": 7,
+        "lmax": 4,
+        "nt": 64,
+        "rc": 4.8,
+        "ridge": 1e-07,
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 52.50016860035489,
+          "F_MAE": 40.06450362566049,
+          "by_regime": {
+            "target": 49.28649685784562,
+            "hot": 58.399362703373875
+          },
+          "E_RMSE_meV_atom": 0.895292410562648
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 53.0400456843592,
+          "F_MAE": 40.531014664063335,
+          "by_regime": {
+            "target": 50.36347676677881,
+            "hot": 58.02395845270293
+          },
+          "E_RMSE_meV_atom": 0.6730285244245573
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 54.26972498817662,
+          "F_MAE": 41.505813953396746,
+          "by_regime": {
+            "target": 50.52623863519125,
+            "hot": 57.771145998364545
+          },
+          "E_RMSE_meV_atom": 0.5324259974756934
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 169.43304798977445,
+          "F_MAE": 57.34049460592339,
+          "by_regime": {
+            "close": 169.43304798977445
+          },
+          "E_RMSE_meV_atom": 1.5191890771959076
+        }
+      }
+    },
+    "flex_dimer_64": {
+      "fitted_energy_terms_excluding_global_offset": 108,
+      "source_result_sha256": "05fb15dfc632da5a33e6d4bf554f88ebe14c738d26b50f257dac9ced36e7bae6",
+      "settings": {
+        "centers": 64,
+        "distance_dimensions": 15,
+        "symmetry_order": 8,
+        "ell": 2.4,
+        "selection": "kmeanspp",
+        "train_count": 64,
+        "ridge": 1e-07
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 111.91018814076816,
+          "F_MAE": 84.92537131550942,
+          "E_RMSE_meV_atom": 1.0705224623004037,
+          "by_regime": {
+            "target": 108.5832454998745,
+            "hot": 118.28367690655521
+          }
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 111.54143275545489,
+          "F_MAE": 84.53560538928657,
+          "E_RMSE_meV_atom": 1.1390329390794793,
+          "by_regime": {
+            "target": 108.31279679432129,
+            "hot": 117.73338423999849
+          }
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 111.16707710730786,
+          "F_MAE": 84.80505073800778,
+          "E_RMSE_meV_atom": 0.9560528517309602,
+          "by_regime": {
+            "target": 105.85495524759644,
+            "hot": 116.23668317142233
+          }
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 499.6553320975798,
+          "F_MAE": 128.2754246205316,
+          "E_RMSE_meV_atom": 7.111719374190314,
+          "by_regime": {
+            "close": 499.6553320975798
+          }
+        }
+      }
+    },
+    "flex_dimer_256": {
+      "fitted_energy_terms_excluding_global_offset": 300,
+      "source_result_sha256": "6a039e4f0a6850d31928f7e34265942fbdca126eab221000d9b8f3035b2f718a",
+      "settings": {
+        "centers": 256,
+        "distance_dimensions": 15,
+        "symmetry_order": 8,
+        "ell": 2.4,
+        "selection": "kmeanspp",
+        "train_count": 64,
+        "ridge": 1e-07
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 102.19037560165637,
+          "F_MAE": 77.67636060472184,
+          "E_RMSE_meV_atom": 0.8766309663314409,
+          "by_regime": {
+            "target": 98.67995532437007,
+            "hot": 108.8721793259576
+          }
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 101.91676012202244,
+          "F_MAE": 77.19773205434704,
+          "E_RMSE_meV_atom": 0.9279197588120262,
+          "by_regime": {
+            "target": 98.37379087065969,
+            "hot": 108.65667269330963
+          }
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 102.18535595301482,
+          "F_MAE": 77.68015269795868,
+          "E_RMSE_meV_atom": 0.7405483635698838,
+          "by_regime": {
+            "target": 96.62776548552506,
+            "hot": 107.45589271772423
+          }
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 442.7632750125695,
+          "F_MAE": 115.69795419447519,
+          "E_RMSE_meV_atom": 5.51820796802886,
+          "by_regime": {
+            "close": 442.7632750125695
+          }
+        }
+      }
+    },
+    "random_flex_dimer_64": {
+      "fitted_energy_terms_excluding_global_offset": 108,
+      "source_result_sha256": "f9275479a49351c0c549933d79a01eb0e1aa6763b33eaad63ed54e37c7d5b0c7",
+      "settings": {
+        "centers": 64,
+        "distance_dimensions": 15,
+        "symmetry_order": 8,
+        "ell": 2.4,
+        "selection": "random",
+        "train_count": 64,
+        "ridge": 1e-07
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 111.60292214908182,
+          "F_MAE": 84.67387266331647,
+          "E_RMSE_meV_atom": 1.028561151268369,
+          "by_regime": {
+            "target": 107.92335170634527,
+            "hot": 118.62013745388707
+          }
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 111.30475864276184,
+          "F_MAE": 84.30023382954168,
+          "E_RMSE_meV_atom": 1.1631012965246421,
+          "by_regime": {
+            "target": 107.7789766318296,
+            "hot": 118.04080769785278
+          }
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 111.14368273874706,
+          "F_MAE": 84.86513719966369,
+          "E_RMSE_meV_atom": 0.9195343178332774,
+          "by_regime": {
+            "target": 104.91680948980989,
+            "hot": 117.03973475679726
+          }
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 511.8651415147389,
+          "F_MAE": 129.41244494246294,
+          "E_RMSE_meV_atom": 7.545218111946338,
+          "by_regime": {
+            "close": 511.8651415147389
+          }
+        }
+      }
+    },
+    "molecular_site_quadratic": {
+      "fitted_energy_terms_excluding_global_offset": 244,
+      "source_result_sha256": "daa104fb04db18975e3079b3e39b17100dca7290494f31799bdc2f184183c11b",
+      "settings": {
+        "channels": 64,
+        "site_centers": 64,
+        "dimer_width": 2.4,
+        "dimension": 16,
+        "site_width": 5.0,
+        "kind": "quadratic",
+        "selection": "kmeanspp",
+        "frames": 64,
+        "ridge": 1e-07
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 103.54777215646072,
+          "F_MAE": 78.3672839845942,
+          "E_RMSE_meV_atom": 0.7961717274872003,
+          "by_regime": {
+            "target": 100.50476203356376,
+            "hot": 109.38011232784666
+          }
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 103.29659939052426,
+          "F_MAE": 78.26168417788821,
+          "E_RMSE_meV_atom": 0.7200903576538603,
+          "by_regime": {
+            "target": 100.36229792084598,
+            "hot": 108.92832803744899
+          }
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 103.39088244540088,
+          "F_MAE": 78.88277364029929,
+          "E_RMSE_meV_atom": 0.5231973952395884,
+          "by_regime": {
+            "target": 98.41403938067671,
+            "hot": 108.13891990609125
+          }
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 477.361512993234,
+          "F_MAE": 119.6582893705141,
+          "E_RMSE_meV_atom": 6.315223184713182,
+          "by_regime": {
+            "close": 477.361512993234
+          }
+        }
+      }
+    },
+    "power_kernel_pca": {
+      "fitted_energy_terms_excluding_global_offset": 316,
+      "source_result_sha256": "d32eb1bbc722a0b27c93588bf27a3a0bc468bb6c1aee9fa61d522662ca705fba",
+      "settings": {
+        "nt": 64,
+        "nr": 6,
+        "lmax": 3,
+        "dim": 40,
+        "m": 96,
+        "rc": 4.4,
+        "sigma": 6.0,
+        "ridge": 1e-07,
+        "method": "pca",
+        "selection": "kmeanspp",
+        "kind": "gaussian",
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 87.05911557226636,
+          "F_MAE": 65.84576555900826,
+          "by_regime": {
+            "target": 82.88847449087474,
+            "hot": 94.85183396132572
+          },
+          "E_RMSE_meV_atom": 1.3260753979504214
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 87.52261405702845,
+          "F_MAE": 66.61059918937073,
+          "by_regime": {
+            "target": 83.29683647264142,
+            "hot": 95.41434892838042
+          },
+          "E_RMSE_meV_atom": 1.308830060513427
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 88.63649216286495,
+          "F_MAE": 67.41651783999367,
+          "by_regime": {
+            "target": 81.76564464795896,
+            "hot": 95.01176159391498
+          },
+          "E_RMSE_meV_atom": 0.9775315474255298
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 396.4996885929944,
+          "F_MAE": 101.33776504818074,
+          "by_regime": {
+            "close": 396.4996885929944
+          },
+          "E_RMSE_meV_atom": 4.2685703992502
+        }
+      }
+    },
+    "geometry_selected_angular_kernel": {
+      "fitted_energy_terms_excluding_global_offset": 220,
+      "source_result_sha256": "ec1ff7034f0fb8a35d981300dbefc65234d43e9dd4fc1cf179d50e61bb7419b9",
+      "settings": {
+        "nt": 64,
+        "nr": 6,
+        "lmax": 3,
+        "dim": 24,
+        "m": 64,
+        "rc": 4.4,
+        "sigma": 4.0,
+        "ridge": 1e-07,
+        "method": "pivot",
+        "selection": "kmeanspp",
+        "kind": "gaussian",
+        "extra": true
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 96.44356561151956,
+          "F_MAE": 72.74274536477795,
+          "by_regime": {
+            "target": 91.71178506290617,
+            "hot": 105.27098842863137
+          },
+          "E_RMSE_meV_atom": 1.2313159693519742
+        },
+        "test": {
+          "n_frame": 60,
+          "F_RMSE": 96.9297769645031,
+          "F_MAE": 73.47364497020683,
+          "by_regime": {
+            "target": 92.50362467670446,
+            "hot": 105.22501523168215
+          },
+          "E_RMSE_meV_atom": 1.0082619361797909
+        },
+        "fresh": {
+          "n_frame": 16,
+          "F_RMSE": 97.85434148478956,
+          "F_MAE": 74.33808460164303,
+          "by_regime": {
+            "target": 89.27111321796616,
+            "hot": 105.7431446462071
+          },
+          "E_RMSE_meV_atom": 0.7885359372380153
+        },
+        "close": {
+          "n_frame": 48,
+          "F_RMSE": 546.0736045159827,
+          "F_MAE": 121.86767338614656,
+          "by_regime": {
+            "close": 546.0736045159827
+          },
+          "E_RMSE_meV_atom": 7.331118575223182
+        }
+      }
+    },
+    "radial_pca_kernel": {
+      "fitted_energy_terms_excluding_global_offset": 204,
+      "source_result_sha256": "e6487d4b9533beb201e1a4d853df425083b009829830a4133eec7ea30a025135",
+      "settings": {
+        "nt": 64,
+        "nr": 6,
+        "lmax": 0,
+        "dim": 16,
+        "m": 64,
+        "rc": 4.4,
+        "sigma": 4.0,
+        "ridge": 1e-07,
+        "method": "pca",
+        "selection": "kmeanspp",
+        "kind": "gaussian",
+        "extra": false
+      },
+      "splits": {
+        "valid": {
+          "n_frame": 30,
+          "F_RMSE": 119.91175334942947,
+          "F_MAE": 92.27912657500161,
+          "by_regime": {
+            "target": 115.2119862731225,
+            "hot": 128.7978346557383
+          },
+          "E_RMSE_meV_atom": 1.7949409463228785
+        }
+      }
+    }
+  }
+}

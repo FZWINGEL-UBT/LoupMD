@@ -1,0 +1,139 @@
+--- a/loupt/loupt.cu
++++ b/loupt/loupt.cu
+@@ -785,8 +785,46 @@
+     }
+ }
+ 
++
++// Private STO inference geometry. The original host distances feed screened-nucleus repulsion.
++template <typename T>
++__global__ void k_cation_cap(int ne, const int* rcv, const int* snd, const int* z, T* v, T* phys, T* jac, T w, T offset, int oxygen) {
++    const int e = blockIdx.x * blockDim.x + threadIdx.x;
++    if (e >= ne) return;
++    const int a=z[rcv[e]], b=z[snd[e]];
++    const T x=v[3*e], y=v[3*e+1], zz=v[3*e+2];
++    phys[3*e]=x; phys[3*e+1]=y; phys[3*e+2]=zz;
++    T tang=1, rad=1;
++    if (((a>0 && b>0) || (oxygen && a==0 && b==0)) && w>0) {
++        const T rc = (a==b ? (a==0 ? (T)2.12 : (a==1 ? (T)3.44 : (T)3.23)) : (T)2.80)+offset;
++        const T r=sqrt(x*x+y*y+zz*zz);
++        if (r<rc && r>(T)1e-10) {
++            const T t=fmax((T)0,(r-rc+2*w)/(2*w));
++            const T rbar=rc-w+w*t*t*t*(2-t);
++            tang=rbar/r; rad=t*t*(3-2*t);
++            v[3*e]=tang*x; v[3*e+1]=tang*y; v[3*e+2]=tang*zz;
++        }
++    }
++    jac[2*e]=tang; jac[2*e+1]=rad;
++}
++template <typename T>
++__global__ void k_cation_back(int ne, const T* phys, const T* jac, T* g) {
++    const int e = blockIdx.x * blockDim.x + threadIdx.x;
++    if (e >= ne) return;
++    const T tang=jac[2*e], rad=jac[2*e+1];
++    if (tang==1 && rad==1) return;
++    const T x=phys[3*e], y=phys[3*e+1], z=phys[3*e+2];
++    const T gx=g[3*e], gy=g[3*e+1], gz=g[3*e+2];
++    const T extra=(rad-tang)*(x*gx+y*gy+z*gz)/(x*x+y*y+z*z);
++    g[3*e]=tang*gx+extra*x; g[3*e+1]=tang*gy+extra*y; g[3*e+2]=tang*gz+extra*z;
++}
+ template <typename T>
+ struct Model {
++    Buf<T> bphys, bjac;
++    const T cap_w = (T)(std::getenv("STO_CAP_WIDTH") ? std::atof(std::getenv("STO_CAP_WIDTH")) : 0.0);
++    const T cap_offset = (T)(std::getenv("STO_CAP_OFFSET") ? std::atof(std::getenv("STO_CAP_OFFSET")) : 0.0);
++    const int cap_oo = std::getenv("STO_OO_CAP") ? std::atoi(std::getenv("STO_OO_CAP")) : 0;
++
+     Opts o;
+     Dims D{};
+     Dims D2{};  // layer 2's dims: D, but with nb = --nbv for B2-V (its radial filters W2 / Wvd / Wvt / Wvl / Wvg)
+@@ -1510,7 +1548,7 @@
+             besc.alloc(E);
+             CK(cudaMemcpyToSymbol(d_pair_esc, &besc.p, sizeof(besc.p)));
+         }
+-        bvec.alloc(3 * (size_t)E); bdsw.alloc(3 * (size_t)std::max(Z, 1)); bE.alloc(B); bS.alloc(9 * (size_t)B); bvol.alloc(B);
++        bvec.alloc(3 * (size_t)E); bphys.alloc(3*(size_t)E); bjac.alloc(2*(size_t)E); bdsw.alloc(3 * (size_t)std::max(Z, 1)); bE.alloc(B); bS.alloc(9 * (size_t)B); bvol.alloc(B);
+         bw.alloc(B); bnat.alloc(B); bVz.alloc(9 * (size_t)B);
+         const int ssn = S * D.Fc * nbe();
+         for (int l = 0; l <= o.L; ++l) {
+@@ -1724,6 +1762,7 @@
+         k_gather_atoms<T><<<nblk(N), 256, 0, st>>>(s, ds.zsp.p, ds.rowstart.p, ds.mol.p, ds.sw.p, ds.ez.p, ds.Fz.p, ds.Fref.p, ds.ei.p,
+                                                   ds.arms.p, bz.p, brow.p, bmol.p, bafr.p, bsw.p, bez.p, bFz.p, bFref.p, bei.p, barms.p);
+         k_gather_edges<T><<<nblk(E), 256, 0, st>>>(s, ds.rcv.p, ds.snd.p, ds.rev.p, ds.vec.p, brcv.p, bsnd.p, brev.p, bvec.p);
++        k_cation_cap<T><<<nblk(E),256,0,st>>>(E,brcv.p,bsnd.p,bz.p,bvec.p,bphys.p,bjac.p,cap_w,cap_offset,cap_oo);
+         if (!rc_pair_table().empty()) k_edge_pair_scale<<<nblk(E), 256, 0, st>>>(E, brcv.p, bsnd.p, bz.p, besc.p);
+         if (Ez) k_gather_zbl<T><<<nblk(Ez), 256, 0, st>>>(s, ds.zedge.p, ds.dsw.p, bzedge.p, bdsw.p);
+         k_gather_frames<T><<<nblk(std::max(M, B + 1)), 256, 0, st>>>(s, ds.Eref.p, ds.Sref.p, ds.vol.p, ds.w.p, ds.nat.p, ds.hasS.p,
+@@ -1804,6 +1843,7 @@
+             k_gather_atoms<T><<<nblk(N), 256, 0, st>>>(s, ds.zsp.p, ds.rowstart.p, ds.mol.p, ds.sw.p, ds.ez.p, ds.Fz.p, ds.Fref.p, ds.ei.p,
+                                                       ds.arms.p, bz.p, brow.p, bmol.p, bafr.p, bsw.p, bez.p, bFz.p, bFref.p, bei.p, barms.p);
+             k_gather_edges<T><<<nblk(E), 256, 0, st>>>(s, ds.rcv.p, ds.snd.p, ds.rev.p, ds.vec.p, brcv.p, bsnd.p, brev.p, bvec.p);
++        k_cation_cap<T><<<nblk(E),256,0,st>>>(E,brcv.p,bsnd.p,bz.p,bvec.p,bphys.p,bjac.p,cap_w,cap_offset,cap_oo);
+             if (!rc_pair_table().empty()) k_edge_pair_scale<<<nblk(E), 256, 0, st>>>(E, brcv.p, bsnd.p, bz.p, besc.p);
+             edge_G(0, ds.G.p + (size_t)ds.da[f0] * blk, pre_gv ? ds.Gv.p + (size_t)ds.da[f0] * vblk : nullptr);
+         }
+@@ -2558,8 +2598,9 @@
+         } else {
+             k_edge_force1<T><<<nblk(E, 128), 128, 0, st>>>(E, D, (T)o.rc1, (T)o.warp, brcv.p, bsnd.p, bz.p, bvec.p, dG.p, g_e.p);
+         }
++        k_cation_back<T><<<nblk(E),256,0,st>>>(E,bphys.p,bjac.p,g_e.p);
+         if (Ez) k_zsw_force<T><<<nblk(Ez), 256, 0, st>>>(Ez, bzedge.p, brcv.p, bdsw.p, Eml.p, g_e.p, bz.p, bsnd.p);
+-        k_force_assemble<T><<<nblk(N), 256, 0, st>>>(N, brow.p, brev.p, bvec.p, g_e.p, bFz.p, F.p, vir_a.p, bz.p, bsnd.p);
++        k_force_assemble<T><<<nblk(N), 256, 0, st>>>(N, brow.p, brev.p, bphys.p, g_e.p, bFz.p, F.p, vir_a.p, bz.p, bsnd.p);
+         if (iWt >= 0) {  // --tail-rc: e_t = TE Wt, F += TF Wt (the virial after the reduce)
+             gemm<T>(cb, false, false, N, 1, tPK, (T)1, bTE.p, tPK, par(iWt), 1, (T)0, et.p, 1);
+             gemm<T>(cb, false, false, 3 * N, 1, tPK, (T)1, bTF.p, tPK, par(iWt), 1, (T)1, F.p, 1);
+@@ -9594,6 +9635,7 @@
+         }
+         double E = 0.0;
+         bool ok = force(E);
++        int cap_trace_level=0;
+         long bad = -1;
+         double Tbad = 0.0, Tnow = temperature(), rmin_b = rmin, fmax_b = 0.0;
+         for (int c = 0; c < nch && bad < 0; ++c) {
+@@ -9611,6 +9653,21 @@
+                     }
+                 }
+                 ok = force(E);
++                if (const char* path=std::getenv("STO_TRACE_PREFIX")) {
++                    constexpr double levels[]={20.,40.,80.,160.,320.,640.};
++                    const auto it=std::max_element(F.begin(),F.end(),[](double x,double y){return std::fabs(x)<std::fabs(y);});
++                    while (cap_trace_level<6 && std::fabs(*it)>levels[cap_trace_level]) {
++                        const std::string file=std::string(path)+"-b"+std::to_string(b)+"-l"+std::to_string(cap_trace_level)+".xyz";
++                        FILE* fp=std::fopen(file.c_str(),"w");
++                        if (!fp) die("trace cannot write",file);
++                        std::fprintf(fp,"%d\nLattice=\"",n);
++                        for(int k=0;k<9;++k) std::fprintf(fp,"%s%.17g",k?" ":"",fr.cell[k]);
++                        std::fprintf(fp,"\" Properties=species:S:1:pos:R:3:pred_F:R:3 step=%ld set_K=%g maxComponent=%g E=%g pbc=\"T T T\"\n",step+1,Ts,*it,E);
++                        for(int a=0;a<n;++a) std::fprintf(fp,"%s %.17g %.17g %.17g %.17g %.17g %.17g\n",fr.Z[a]==8?"O":(fr.Z[a]==22?"Ti":"Sr"),fr.pos[3*a],fr.pos[3*a+1],fr.pos[3*a+2],F[3*a],F[3*a+1],F[3*a+2]);
++                        std::fclose(fp);
++                        ++cap_trace_level;
++                    }
++                }
+                 for (int a = 0; a < n; ++a) {
+                     const double am = conv / mass[a];
+                     for (int k = 0; k < 3; ++k) v[3 * (size_t)a + k] += 0.5 * dt * F[3 * (size_t)a + k] * am;
+@@ -9753,6 +9810,23 @@
+             for (auto& d : dsets) set_eref(*d, e0c);
+         }
+     }
++
++    if (const char* out = std::getenv("STO_CAP_DUMP")) {
++        FILE* fp = std::fopen(out,"wb");
++        if (!fp) die("cannot open cap dump");
++        auto& ds = *dsets.at(0);
++        for (int i=0;i<ds.nf;++i) {
++            m.load_batch(ds,m.make_seg(ds,&i,1)); m.forward(); m.reverse_forces();
++            std::vector<T> en,force,vir;
++            m.Eg.down(en,1); m.F.down(force,3*(size_t)m.N); m.Vg.down(vir,9);
++            for (const auto* v : {&en,&force,&vir}) {
++                std::vector<double> tmp(v->begin(),v->end());
++                if (std::fwrite(tmp.data(),sizeof(double),tmp.size(),fp)!=tmp.size()) die("short dump");
++            }
++        }
++        if (std::fclose(fp)) die("cap file close");
++        return 0;
++    }
+     std::printf("  model: rc %.2f nb %d lmax %d C %d K2 %d K3 %d H %d pblock %d(R%d) layer2 %s (Cm %d Cv %d H2 %d); params %ld; avg edges/atom %.2f; "
+                 "sigma0 %.4g; prep %.1f s\n",
+                 o.rc, o.nb, o.L, o.C, o.K2, m.D.K3, o.H, o.pblock, o.pR,

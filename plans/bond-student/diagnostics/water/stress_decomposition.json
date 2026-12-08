@@ -1,0 +1,62 @@
+{
+  "original": {
+    "valid": {
+      "mean_tensile_diagonal": 0.7130164249360248,
+      "rms_tensile_diagonal": 0.7169614094774447,
+      "deviatoric_component_rmse": 0.083327000354114,
+      "component_rmse": 0.42224156973780136
+    },
+    "test": {
+      "mean_tensile_diagonal": 0.6621696547814859,
+      "rms_tensile_diagonal": 0.675521432377928,
+      "deviatoric_component_rmse": 0.08567756020046723,
+      "component_rmse": 0.3993123833824181
+    },
+    "close": {
+      "mean_tensile_diagonal": 0.6693324127519032,
+      "rms_tensile_diagonal": 0.7035558816500858,
+      "deviatoric_component_rmse": 0.15853897288993582,
+      "component_rmse": 0.43604078417024894
+    }
+  },
+  "balanced": {
+    "valid": {
+      "mean_tensile_diagonal": 0.026820817187372867,
+      "rms_tensile_diagonal": 0.0824325227936576,
+      "deviatoric_component_rmse": 0.08225064855946158,
+      "component_rmse": 0.09502741425413873
+    },
+    "test": {
+      "mean_tensile_diagonal": -0.025129755656699705,
+      "rms_tensile_diagonal": 0.13765184634644273,
+      "deviatoric_component_rmse": 0.08551594230559408,
+      "component_rmse": 0.11674325100810719
+    },
+    "close": {
+      "mean_tensile_diagonal": -0.017284699193040678,
+      "rms_tensile_diagonal": 0.2176500362202042,
+      "deviatoric_component_rmse": 0.15925419876737482,
+      "component_rmse": 0.20286057423903395
+    }
+  },
+  "close_aware": {
+    "valid": {
+      "mean_tensile_diagonal": 0.014391974574542733,
+      "rms_tensile_diagonal": 0.07998313792101709,
+      "deviatoric_component_rmse": 0.08232866368540027,
+      "component_rmse": 0.09439514278528614
+    },
+    "test": {
+      "mean_tensile_diagonal": -0.03837066607433494,
+      "rms_tensile_diagonal": 0.14177195747994714,
+      "deviatoric_component_rmse": 0.08549067394974955,
+      "component_rmse": 0.11835716275303197
+    },
+    "close": {
+      "mean_tensile_diagonal": -0.03028820714364383,
+      "rms_tensile_diagonal": 0.21927729195685028,
+      "deviatoric_component_rmse": 0.15903311104249082,
+      "component_rmse": 0.20327085542160195
+    }
+  }
+}

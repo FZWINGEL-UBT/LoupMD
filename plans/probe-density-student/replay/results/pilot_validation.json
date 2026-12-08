@@ -1,0 +1,23 @@
+{
+  "frames": 30,
+  "atoms": 19440,
+  "force_units": "meV/angstrom",
+  "force_replay_vs_stock": {
+    "rms": 0.0,
+    "max": 0.0
+  },
+  "teacher_replay": {
+    "rms": 32.403198176817334,
+    "max": 186.7054959925079
+  },
+  "teacher_stock": {
+    "rms": 32.403198176817334,
+    "max": 186.7054959925079
+  },
+  "energy_meV_atom_replay_vs_stock": {
+    "rms": 0.01525018161732436,
+    "max": 0.04822530864197531
+  },
+  "identical_force_components": 58320,
+  "force_components": 58320
+}

@@ -1,0 +1,78 @@
+{
+  "bend": {
+    "columns": 227,
+    "train_meV_A": 148.81120598756314,
+    "valid_meV_A": 130.6406885383168,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 112.08752932266773,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 156.92037586806674,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 113.23454802910182,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 164.3367836304091
+    }
+  },
+  "bend+one8": {
+    "columns": 235,
+    "train_meV_A": 148.22238619744007,
+    "valid_meV_A": 130.19136896293722,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 111.84151198700118,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 156.4570802778559,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 112.92881624337302,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 163.39233354798023
+    }
+  },
+  "bend+cross8": {
+    "columns": 235,
+    "train_meV_A": 148.16361959053143,
+    "valid_meV_A": 130.3479599941652,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 111.87914365539362,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 156.8585354365387,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 112.89933231213708,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 163.74535066793786
+    }
+  },
+  "bend+one8+radial8": {
+    "columns": 243,
+    "train_meV_A": 148.0846589524754,
+    "valid_meV_A": 130.06611789273902,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 111.80665422975578,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 156.46050736580804,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 112.83144907960495,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 162.97224338533832
+    }
+  },
+  "bend+one8+cross8": {
+    "columns": 243,
+    "train_meV_A": 147.96457896553514,
+    "valid_meV_A": 130.1138561723914,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 111.8018755914702,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 156.4490512322897,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 112.8127248702461,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 163.24413379957664
+    }
+  },
+  "bend+one8+radial8+cross8": {
+    "columns": 251,
+    "train_meV_A": 147.82806231689588,
+    "valid_meV_A": 129.97888287192404,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 111.75874591638484,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 156.44109159733176,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 112.70863383183877,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 162.80890011774605
+    }
+  },
+  "metadata": {
+    "training_frames": 366,
+    "validation_frames": 30,
+    "max_directional_fd_discrepancy": 2.1581289699756923e-08,
+    "first_frame_TiO_and_triplets": [
+      384,
+      1536
+    ],
+    "normalized_ridge": 1e-07
+  }
+}

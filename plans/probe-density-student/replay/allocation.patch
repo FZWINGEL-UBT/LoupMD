@@ -1,0 +1,43 @@
+--- a/src/train/loupt/loupt.cu
++++ b/src/train/loupt/loupt.cu
+@@ -9,6 +9,10 @@
+ //                     energy under a rotation
+ //        --k3g 123:8,233:8  generic triple products of layer 1's l projections (Gaunt-coupled, trainer only); a path's
+ //                           /xyz (e.g. 123:8/ppp) puts slots on the power spectrum's P (p) / Q (q) columns, n = new
++
++// Supplied only by the exact-cache specialization; other binaries allocate the full banks.
++extern "C" int loupt_exact_cache(int, int, int, int, int, int, int, int, int, int)
++    __attribute__((weak));
+ 
+ #include <cublas_v2.h>
+ #include <cuda_fp16.h>
+@@ -5466,8 +5470,27 @@
+             if (ok_l2_c4) {
+                 const int ntiles = Np / 16;
+                 d_Sd_tc.alloc((size_t)ntiles * HB * 32);
+-                d_PQ1_tc.alloc((size_t)ntiles * 3 * (np1 / 8) * 32);
+-                d_PQ2_tc.alloc((size_t)ntiles * 5 * (np2 / 8) * 32);
++                const int bits = loupt_exact_cache ? loupt_exact_cache(
++                    b2r, ok_l2_c4, C, H, Sp, C0, nb, dg_mode, o.basis_r2, o.l1_eqgate) : 0;
++                auto replay_capacity = [&](int harmonics, int projections) {
++                    const size_t lanes = (size_t)ntiles * harmonics * 32;
++                    if (!bits) return lanes * (projections / 8);
++                    // Four raw density values per lane. Accumulate in bits before rounding.
++                    const size_t vector_bits = 8 * sizeof(uint2);
++                    return (lanes * 4 * bits + vector_bits - 1) / vector_bits;
++                };
++                const bool report = std::getenv("LOUPT_WS_CACHE_REPORT") != nullptr;
++                size_t free_before = 0, free_after = 0, total = 0;
++                if (report) CK(cudaMemGetInfo(&free_before, &total));
++                d_PQ1_tc.alloc(replay_capacity(3, np1));
++                d_PQ2_tc.alloc(replay_capacity(5, np2));
++                if (report) {
++                    CK(cudaMemGetInfo(&free_after, &total));
++                    std::printf("EXACT_CACHE_ALLOCATION {\"replay\":%d,\"bits\":%d,\"padded_atoms\":%d,"
++                                "\"pq1_bytes\":%zu,\"pq2_bytes\":%zu,\"free_delta_bytes\":%lld}\n",
++                                (int)(bits != 0), bits, Np, sizeof(uint2) * d_PQ1_tc.n,
++                                sizeof(uint2) * d_PQ2_tc.n, (long long)free_before - (long long)free_after);
++                }
+             } else {
+                 d_Sd.alloc((size_t)Np * HB);
+                 d_PQ1.alloc((size_t)Np * (o.L == 2 ? (K2 == 8 ? 12 : 6) : (K2 == 8 ? 6 : 3)));

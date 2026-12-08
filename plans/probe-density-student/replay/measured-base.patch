@@ -1,0 +1,95 @@
+diff --git a/src/train/loupt/loupt.cu b/src/train/loupt/loupt.cu
+index 0364b4f..833e943 100644
+--- a/src/train/loupt/loupt.cu
++++ b/src/train/loupt/loupt.cu
+@@ -4353,13 +4353,15 @@ static int run_bench(const Opts& o) {
+         const bool b2v_ok_dims = two_l && Cm == 4 && (H2 == 8 || H2 == 16) && nb2 == 2 &&
+                                  ((Cv == 2 && o.b2v_terms == "dtlg") || ((Cv == 1 || Cv == 2) && b2v_tl));
+         const bool b2r_ext_dims = (Cm == 2 && Cv == 1) || (Cm == 4 && Cv == 2);
+-        const bool b2r_new_efg = b2r && Cq == 0 && o.b2r_efg > 0 && o.b2r_x != 0 && (H2 == 0 || H2 == 16) &&
++        const bool b2r_has_ext_rx = (o.l2_rv > 0 || o.l2_rq > 0 || o.l2_skip > 0 || o.b2r_efg > 0 || o.b2r_t3 > 0);
++        const bool b2r_h2_ok = (H2 == 0 || H2 == 8 || H2 == 16 || (H2 == 32 && o.b2r_x != 0 && b2r_has_ext_rx));
++        const bool b2r_new_efg = b2r && Cq == 0 && o.b2r_efg > 0 && o.b2r_x != 0 && (H2 == 0 || H2 == 16 || H2 == 32) &&
+                                  ((Cm == 2 && Cv == 2) || (Cm == 4 && Cv == 1 && o.b2r_efg == 1));
+         const bool b2r_ok_dims = b2r && (((Cm == 2 && (Cv == 0 || Cv == 1)) || (Cm == 4 && (Cv == 0 || Cv == 2)) || b2r_new_efg) &&
+                                  (Cq == 0 || (Cq == 1 && b2r_ext_dims && (o.L == 2 || o.l1_eqgate > 0))) &&
+                                  ((!o.b2r_sp && !o.b2r_x && !o.b2r_vr) || b2r_ext_dims || b2r_new_efg) &&
+                                  (!o.b2r_dq || (Cq == 1 && b2r_ext_dims && (o.L == 2 || o.l1_eqgate > 0))) &&
+-                                 (H2 == 0 || H2 == 8 || H2 == 16) && nb2 >= 1 && nb2 <= kMaxNB);
++                                 b2r_h2_ok && nb2 >= 1 && nb2 <= kMaxNB);
+         const bool l0sb_ok = l0sb && m.D.l0only_mlp && !m.D.l0dip && o.l0mlp == 16 &&
+                              (o.l0mlpc == 1 || o.l0mlpc == 2) && o.l0vec == o.l0mlpc &&
+                              nb0 == 4 && m.D.nbb == 4 && !l0dir && !l0quad && !o.l0cs &&
+@@ -4379,14 +4381,14 @@ static int run_bench(const Opts& o) {
+         const bool ok_l2_b2v = (o.L == 2 && (b2v_ok_dims || b2r_ok_dims || (b2p_ok_dims && !ok_l2_c4)) && !ok_l2_c4 &&
+                                 K3 == 4 && m.D.n3 == 3 && nb == 4 && C == 8 && K2 == 4 && H == 16 &&
+                                 Sp == S && (C0 == 0 || (C0 == 1 && nb0 >= 1 && nb0 <= kMaxNB0 && !m.D.l0dip)));
+-        const bool b2r_wave10_ok = b2r && (ok_l2_c4 || ok_l1) && (b2r_ext_dims || b2r_new_efg) && !l0vec && o.b2r_x != 0 && (H2 == 0 || H2 == 16) && o.l2_rv <= 4 && ((o.L == 2 || o.l1_eqgate > 0) ? o.l2_rq <= 3 : o.l2_rq == 0);
++        const bool b2r_wave10_ok = b2r && (ok_l2_c4 || ok_l1) && (b2r_ext_dims || b2r_new_efg) && !l0vec && o.b2r_x != 0 && (H2 == 0 || H2 == 16 || H2 == 32) && o.l2_rv <= 4 && ((o.L == 2 || o.l1_eqgate > 0) ? o.l2_rq <= 3 : o.l2_rq == 0);
+         const bool b2v_wave10_ok = two_l && (ok_l2_c4 || ok_l1) && b2v_tl && Cv == 1 && !l0vec && o.l2_rv <= 4;
+         const bool eqgate_ok = (o.l1_eqgate == 1) && (ok_l2_c4 || ok_l1) && (two_l || b2r) && !l0vec && Cv > 0 && (two_l || b2r_ext_dims || b2r_new_efg);
+         const int b2r_ct_v = b2r ? b2r_ct(Cm, Cv, Cq, o.b2r_efg) : 0;
+         const bool b2r_efg_ok = (o.b2r_efg == 1 || o.b2r_efg == 2) && b2r && Cq == 0 && b2r_wave10_ok && (b2r_ct_v == 1 || b2r_ct_v == 2);
+         if (o.softnorm != 0 || o.ron > 0.0 || o.pblock || !o.hub.empty() || !o.k3g.empty() || o.qk_dim > 0 || o.b2v_bilin > 0 ||
+             ((o.l2_rv > 0 || o.l2_rq > 0) && !(b2r_wave10_ok || (b2v_wave10_ok && o.l2_rq == 0))) ||
+-            (o.l2_skip > 0 && !((b2r_wave10_ok && H2 == 16) || b2v_wave10_ok)) ||
++            (o.l2_skip > 0 && !((b2r_wave10_ok && (H2 == 16 || H2 == 32)) || b2v_wave10_ok)) ||
+             (o.l1_gram > 0) || (o.l1_eqgate > 0 && !eqgate_ok) || (o.b2r_efg > 0 && !b2r_efg_ok) ||
+             (o.b2r_sp == 2 && !(b2r && (b2r_ext_dims || b2r_new_efg))) || (o.b2r_t3 > 0 && !b2r_wave10_ok) ||
+             (Cq > 0 && !(b2r && Cq == 1 && (ok_l2_c4 || (ok_l1 && o.l1_eqgate > 0)) && !l0vec)) ||
+diff --git a/src/train/loupt/loupt_ws_part.cu b/src/train/loupt/loupt_ws_part.cu
+index b6deb66..99b3633 100644
+--- a/src/train/loupt/loupt_ws_part.cu
++++ b/src/train/loupt/loupt_ws_part.cu
+@@ -817,11 +817,11 @@ void ws_launch_l2_fwd(const WsLaunchCtx& x) {
+             const bool use_ext_rx = (x.W.l2_rv_on || x.W.l2_rq_on || x.W.l2_skip || efg_ct > 0 || x.b2r_t3);
+             auto go_vr = [&](auto h_c, auto h2_c, auto sw_c, auto xb_c, auto dq_c) {
+                 if constexpr (CAN_NEW_EFG) {
+-                    if constexpr (decltype(xb_c)::value && (decltype(h2_c)::value == 0 || decltype(h2_c)::value == 16)) {
++                    if constexpr (decltype(xb_c)::value && (decltype(h2_c)::value == 0 || decltype(h2_c)::value == 16 || decltype(h2_c)::value == 32)) {
+                         dis_b2r_a(cm_c, cv_c, h_c, h2_c, sw_c, xb_c, cq_c, std::false_type{}, std::false_type{}, std::true_type{}, std::integral_constant<int,NEW_EFG>{});
+                     }
+                 } else if constexpr (CAN_EXT) {
+-                    if constexpr (decltype(xb_c)::value && (decltype(h2_c)::value == 0 || decltype(h2_c)::value == 16)) {
++                    if constexpr (decltype(xb_c)::value && (decltype(h2_c)::value == 0 || decltype(h2_c)::value == 16 || decltype(h2_c)::value == 32)) {
+                         if (use_ext_rx) {
+                             if constexpr (CQV == 0 && !decltype(dq_c)::value) {
+                                 if (efg_ct == 2) {
+@@ -838,10 +838,14 @@ void ws_launch_l2_fwd(const WsLaunchCtx& x) {
+                             return;
+                         }
+                     }
+-                    if (x.b2r_vr) dis_b2r_a(cm_c, cv_c, h_c, h2_c, sw_c, xb_c, cq_c, dq_c, std::true_type{},  std::false_type{}, std::integral_constant<int,0>{});
+-                    else          dis_b2r_a(cm_c, cv_c, h_c, h2_c, sw_c, xb_c, cq_c, dq_c, std::false_type{}, std::false_type{}, std::integral_constant<int,0>{});
++                    if constexpr (decltype(h2_c)::value != 32) {
++                        if (x.b2r_vr) dis_b2r_a(cm_c, cv_c, h_c, h2_c, sw_c, xb_c, cq_c, dq_c, std::true_type{},  std::false_type{}, std::integral_constant<int,0>{});
++                        else          dis_b2r_a(cm_c, cv_c, h_c, h2_c, sw_c, xb_c, cq_c, dq_c, std::false_type{}, std::false_type{}, std::integral_constant<int,0>{});
++                    }
+                 } else {
+-                    dis_b2r_a(cm_c, cv_c, h_c, h2_c, sw_c, xb_c, cq_c, std::false_type{}, std::false_type{}, std::false_type{}, std::integral_constant<int,0>{});
++                    if constexpr (decltype(h2_c)::value != 32) {
++                        dis_b2r_a(cm_c, cv_c, h_c, h2_c, sw_c, xb_c, cq_c, std::false_type{}, std::false_type{}, std::false_type{}, std::integral_constant<int,0>{});
++                    }
+                 }
+             };
+             auto go_dq = [&](auto h_c, auto h2_c, auto sw_c, auto xb_c) {
+@@ -868,12 +872,14 @@ void ws_launch_l2_fwd(const WsLaunchCtx& x) {
+             };
+             auto go_h = [&](auto h_c) {
+                 if constexpr (CAN_NEW_EFG) {
+-                    if (x.H2 == 16) go_xb(h_c, std::integral_constant<int,16>{});
+-                    else            go_xb(h_c, std::integral_constant<int,0>{});
++                    if (x.H2 == 32)      go_xb(h_c, std::integral_constant<int,32>{});
++                    else if (x.H2 == 16) go_xb(h_c, std::integral_constant<int,16>{});
++                    else                 go_xb(h_c, std::integral_constant<int,0>{});
+                 } else {
+-                    if (x.H2 == 16)     go_xb(h_c, std::integral_constant<int,16>{});
+-                    else if (x.H2 == 8) go_xb(h_c, std::integral_constant<int,8>{});
+-                    else                go_xb(h_c, std::integral_constant<int,0>{});
++                    if (x.H2 == 32)      go_xb(h_c, std::integral_constant<int,32>{});
++                    else if (x.H2 == 16) go_xb(h_c, std::integral_constant<int,16>{});
++                    else if (x.H2 == 8)  go_xb(h_c, std::integral_constant<int,8>{});
++                    else                 go_xb(h_c, std::integral_constant<int,0>{});
+                 }
+             };
+             if (x.H == 32) go_h(std::integral_constant<int,32>{});

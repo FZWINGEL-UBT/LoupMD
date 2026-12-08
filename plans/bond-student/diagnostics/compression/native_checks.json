@@ -1,0 +1,29 @@
+[
+  {
+    "file": "train_init.loupt",
+    "params": 4254,
+    "disk_lift_max_abs_per_l": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "file": "ordinary4.loupt",
+    "params": 4126,
+    "disk_lift_max_abs_per_l": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "file": "compact4.loupt",
+    "params": 4126,
+    "disk_lift_max_abs_per_l": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  }
+]

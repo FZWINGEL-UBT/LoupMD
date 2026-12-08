@@ -1,0 +1,7 @@
+  --load: adopted the checkpoint's rc=3.6000000000000001 rc1=3.6000000000000001 rc2=3.3999999999999999 warp=0 kappa=6 nb=4 lmax=1 C=8 K2=4 H=16 softnorm=0 layer2=3 Cm=4 Cv=1 H2=8 nbv=2 rs_pair=s:8-8=2.12 b2v_terms=s:tl basis_r2=1
+  --load: the checkpoint does not record b2v_bilin b2r_sp b2r_x b2r_dq b2r_vr b2r_efg b2r_t3 l2_rv l2_rq l2_skip l1_eqgate l1_gram Cq (the command line's kept)
+  loaded /mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/cap/s21n20/oo/s21n20-oo.loupt (1292 params)
+md: 320 atoms (1 x 1 x 1 of frame 0), rc 3.60, T 900 -> 5000 K, dt 1.00 fs, 2 blocks of 4.00 ps, friction 0.0100/fs, blown at T > 3.0 T_set (checked every 100 steps)
+  block 0: ok; rmin 1.401 A, max |F| 28.56 eV/A, T end 4790 K; 20.6 s
+  block 1: ok; rmin 1.419 A, max |F| 26.28 eV/A, T end 5394 K; 35.6 s
+RESULT_MD {"load": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/design_diag/cap/s21n20/oo/s21n20-oo.loupt", "init": "/mnt/d/Margraf/LoupMD-fasttiers/.tmp_o/ws_hub/data/sto/valid.xyz", "frame": 0, "rep": "1,1,1", "N": 320, "T0": 900.0, "T1": 5000.0, "dt": 1.000, "ps": 4.000, "blocks": 2, "steps_per_block": 4000, "check": 100, "blown": 0, "onsets": [], "onset_T": [], "rmin": 1.4008, "fmax": 28.5573, "T_ratio_mean": 0.9519, "steps": 8000, "wall_s": 35.6}

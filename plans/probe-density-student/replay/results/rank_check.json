@@ -1,0 +1,137 @@
+{
+  "water_s23n05w_original": {
+    "atom_environments": 2592,
+    "nb": 4,
+    "scalar_preactivation_max_abs_delta": 1.5987211554602254e-14,
+    "scalar_raw_density_adjoint_max_abs_delta": 1.4210854715202004e-13,
+    "scalar_preactivation_max_abs": 8.08429771899676,
+    "linear_ranks_l012": {
+      "H": [
+        {
+          "rank": 8,
+          "smallest_over_largest": 0.010154239018082802
+        },
+        {
+          "rank": 8,
+          "smallest_over_largest": 0.007959584787870611,
+          "common_quadratic_hidden_nullity": 0,
+          "quadratic_hidden_smallest_over_largest": 0.003629162559526753
+        },
+        {
+          "rank": 8,
+          "smallest_over_largest": 0.005569648971103592,
+          "common_quadratic_hidden_nullity": 0,
+          "quadratic_hidden_smallest_over_largest": 0.0019405118148280841
+        }
+      ],
+      "O": [
+        {
+          "rank": 8,
+          "smallest_over_largest": 0.009228562119287655
+        },
+        {
+          "rank": 8,
+          "smallest_over_largest": 0.0007962759223003059,
+          "common_quadratic_hidden_nullity": 0,
+          "quadratic_hidden_smallest_over_largest": 1.6728176869865382e-05
+        },
+        {
+          "rank": 8,
+          "smallest_over_largest": 0.0007602635820196478,
+          "common_quadratic_hidden_nullity": 0,
+          "quadratic_hidden_smallest_over_largest": 0.00024289889117982223
+        }
+      ]
+    }
+  },
+  "water_radial4_calibrated_table": {
+    "atom_environments": 2592,
+    "nb": 4,
+    "scalar_preactivation_max_abs_delta": 5.329070518200751e-15,
+    "scalar_raw_density_adjoint_max_abs_delta": 1.9895196601282805e-13,
+    "scalar_preactivation_max_abs": 8.33101008402731,
+    "linear_ranks_l012": {
+      "H": [
+        {
+          "rank": 8,
+          "smallest_over_largest": 0.009660932624355837
+        },
+        {
+          "rank": 8,
+          "smallest_over_largest": 0.014688980091147741,
+          "common_quadratic_hidden_nullity": 0,
+          "quadratic_hidden_smallest_over_largest": 0.003220014532356088
+        },
+        {
+          "rank": 8,
+          "smallest_over_largest": 0.017946817119977965,
+          "common_quadratic_hidden_nullity": 0,
+          "quadratic_hidden_smallest_over_largest": 0.011457472215481495
+        }
+      ],
+      "O": [
+        {
+          "rank": 8,
+          "smallest_over_largest": 0.007111863821090876
+        },
+        {
+          "rank": 8,
+          "smallest_over_largest": 0.0034290233733180104,
+          "common_quadratic_hidden_nullity": 0,
+          "quadratic_hidden_smallest_over_largest": 0.0009621752805967833
+        },
+        {
+          "rank": 8,
+          "smallest_over_largest": 0.004261853199538594,
+          "common_quadratic_hidden_nullity": 0,
+          "quadratic_hidden_smallest_over_largest": 0.0011377577265875227
+        }
+      ]
+    }
+  },
+  "water_wave15_deployed_fit": {
+    "atom_environments": 2592,
+    "nb": 8,
+    "scalar_preactivation_max_abs_delta": 7.771561172376096e-15,
+    "scalar_raw_density_adjoint_max_abs_delta": 8.526512829121202e-14,
+    "scalar_preactivation_max_abs": 3.7713197400796385,
+    "linear_ranks_l012": {
+      "H": [
+        {
+          "rank": 16,
+          "smallest_over_largest": 4.5829488635171506e-06
+        },
+        {
+          "rank": 16,
+          "smallest_over_largest": 0.0005323180716427483,
+          "common_quadratic_hidden_nullity": 0,
+          "quadratic_hidden_smallest_over_largest": 4.6824698749548766e-05
+        },
+        {
+          "rank": 16,
+          "smallest_over_largest": 0.0008977015081409515,
+          "common_quadratic_hidden_nullity": 0,
+          "quadratic_hidden_smallest_over_largest": 0.00019898106949935767
+        }
+      ],
+      "O": [
+        {
+          "rank": 16,
+          "smallest_over_largest": 1.2728658453396336e-05
+        },
+        {
+          "rank": 16,
+          "smallest_over_largest": 1.8504934276503093e-05,
+          "common_quadratic_hidden_nullity": 0,
+          "quadratic_hidden_smallest_over_largest": 5.501891631179955e-07
+        },
+        {
+          "rank": 16,
+          "smallest_over_largest": 6.560906733985002e-05,
+          "common_quadratic_hidden_nullity": 0,
+          "quadratic_hidden_smallest_over_largest": 1.5754135076631817e-05
+        }
+      ]
+    }
+  }
+}

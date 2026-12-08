@@ -1,0 +1,101 @@
+{
+  "bend": {
+    "columns": 227,
+    "train_meV_A": 148.8112059875598,
+    "valid_meV_A": 130.64068853831,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 112.08752932264598,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 156.92037586807098,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 113.23454802910265,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 164.3367836304013
+    }
+  },
+  "bend+one6": {
+    "columns": 233,
+    "train_meV_A": 148.34517104195552,
+    "valid_meV_A": 130.3420289470224,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 111.94051045383976,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 156.62307889986664,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 113.02210429427332,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 163.6891271176589
+    }
+  },
+  "bend+one14": {
+    "columns": 241,
+    "train_meV_A": 148.24216863811648,
+    "valid_meV_A": 130.24577952185084,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 111.9045785199931,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 156.51174676306528,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 112.98824014732713,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 163.43162917271206
+    }
+  },
+  "bend+one6+azimuth8": {
+    "columns": 241,
+    "train_meV_A": 148.25901894222406,
+    "valid_meV_A": 130.24187702770996,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 111.89686291497887,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 156.45937603941007,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 112.92100460374168,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 163.56656265172768
+    }
+  },
+  "bend+one14+azimuth8": {
+    "columns": 249,
+    "train_meV_A": 148.16357377592013,
+    "valid_meV_A": 130.15650403928132,
+    "valid_by_trajectory": {
+      "valid-ed07ac86f9e61158399bc2c26fadecf8a3edee66263d931d91e0795ebb9703b8": 111.86451803902857,
+      "valid-80d66c8568abfb66f0cbf11a63c52802e59ba3b0636915233d6c8119788c3365": 156.36343486579705,
+      "valid-2a127c8bb5ed928821b0699c2509e5e56a0375678330057112fdac59a38b49bc": 112.89477092731042,
+      "valid-30283a1f5e8cb6afa6328d3252f1eba9b70d0c1ee4c634f7ff5fe2aabbf2d2ed": 163.33086083672706
+    }
+  },
+  "metadata": {
+    "training_frames": 366,
+    "validation_frames": 30,
+    "train_stride": 1,
+    "bending_fd_max_abs": 2.0040072823412913e-08,
+    "LMAX": 4,
+    "shells": {
+      "1": [
+        [
+          0,
+          2.24,
+          2.65,
+          1.95
+        ],
+        [
+          2,
+          3.8,
+          4.2,
+          3.38
+        ]
+      ],
+      "0": [
+        [
+          1,
+          2.24,
+          2.65,
+          1.95
+        ],
+        [
+          0,
+          2.96,
+          3.4,
+          2.76
+        ],
+        [
+          2,
+          2.96,
+          3.4,
+          2.76
+        ]
+      ]
+    },
+    "normalized_ridge": 1e-07
+  }
+}

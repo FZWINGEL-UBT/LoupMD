@@ -1,0 +1,14 @@
+========= COMPUTE-SANITIZER
+PACKED_INPUT_12 forward NB4 DG2
+PACKED_INPUT_12 reverse NB4 DG2
+  --load: adopted the checkpoint's rc=4.7999999999999998 rc1=3.2999999999999998 rc2=4.7999999999999998 ron2=0 nb=4 C=16 K2=8 K3=8 H=32 softnorm=0 k3_paths=3 layer2=7 Cm=2 Cv=1 nb2=12 H2=0 z_c=2 rs_pair=s:1-1=1.1,1-8=0.8,8-8=2.0 tail_rc=4.7999999999999998 tail_k=36 b2r_sp=2 b2r_x=1
+  loaded /mnt/d/Margraf/LoupMD-fasttiers/plans/bond-student/weights/water_radial4_calibrated_table.loupt (4126 params)
+bench: 648 atoms (1 x 1 x 1 of 648), 29910 edges (46.16 per atom), 0 switch edges; rc 4.80 lmax 2 C 16 K2 8 K3 8 H 32 layer2 none; params 4126
+check: E frame -241924046848.000000 (ws-lite: tiled 1 replicas from unit cell, 0 GB ds VRAM)
+force pass: 0.000 ns/atom-step (G 0.000, forward 0.000, reverse 0.000); 0 steps in 0.0 s; device memory used 1.50 GB
+ws rank4: NB4 cubic values and derivatives from /mnt/d/Margraf/LoupMD-fasttiers/plans/bond-student/weights/water_radial4_basis.txt
+ws5: N=648 Np=768 (pad 18.52%) | shifts=23 (err 2.29e-06 A) E4=1 M=0 DS=0 | L=2 Sp=2 C0=0 C=16 K2=8 K3=8 H=32 B2-R | e1=13.05(pad 1.510x) e2=46.16(pad 1.000x) e0=0.00(CSR)
+ws dev (dg2 dm1): 5198007236124.561 meV/A rms vs FP32 trainer (rmsF 5198007236.113 eV/A) | frel 1.000e+00 max|dF| 1.326e+10 eerr/atom 3.733e+08
+ws (dg2 dm1 fEg): kernel 3335.358 ns/atom-step (k0 6.519 l1f 1313.630 a3f 557.827 a3b 425.086 l1dg 622.617 l1b 763.407 k0b 0.889), zbl+red 0.000, total 3335.358; 1338 steps
+RESULT_WS {"name": "loupt", "dg": 2, "dm": 1, "N": 648, "Np": 768, "kernel_ns": 3335.3582, "zbl_ns": 0.0000, "total_ns": 3335.3582, "k0_ns": 6.5185, "l1f_ns": 1313.6296, "a3f_ns": 557.8272, "a3b_ns": 425.0864, "l1dg_ns": 622.6173, "l1b_ns": 763.4074, "k0b_ns": 0.8889, "dev_mev": 5198007236124.5605, "frel": 1.000e+00, "ferr": 1.326e+10, "eerr": 3.733e+08, "e1_pa": 13.049, "e2_pa": 46.157, "e0_pa": 0.000}
+========= ERROR SUMMARY: 0 errors
