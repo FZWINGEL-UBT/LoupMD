@@ -519,6 +519,58 @@ __global__ void gather_bar_edge_dvec_kernel(int E, const int* __restrict__ sende
     bar_edge_dvec[3 * e + 2] = bar_F[3 * s + 2] - bar_F[3 * r + 2];
 }
 
+// Stress virial. sigma_g = sym( (1/V_g) * sum_{e in g} vec_e (x) edge_dvec[e] ), the ASE convention sigma = (1/V) dE/d(eps),
+// in energy/length^3. vec_len holds (vec_e, |vec_e|), edge_dvec[e] = dE / d(vec_e) (ZBL included), and the graph of an
+// edge is that of its sender. S_raw [9G] (row-major 3x3, double) is zeroed by the caller.
+// Edges of a graph are contiguous, so a warp whose lanes all belong to one graph reduces in registers first.
+__global__ void stress_virial_kernel(int E, const int* __restrict__ senders, const int* __restrict__ atom_graph,
+                                     const float4* __restrict__ vec_len, const float* __restrict__ edge_dvec,
+                                     double* __restrict__ S_raw) {
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    int g = -1;
+    double v[9];
+#pragma unroll
+    for (int k = 0; k < 9; ++k) v[k] = 0.0;
+    if (e < E) {
+        g = atom_graph[senders[e]];
+        const float4 vl = vec_len[e];
+        const double a[3] = {(double)vl.x, (double)vl.y, (double)vl.z};
+        const double d[3] = {(double)edge_dvec[3 * e + 0], (double)edge_dvec[3 * e + 1], (double)edge_dvec[3 * e + 2]};
+#pragma unroll
+        for (int i = 0; i < 3; ++i)
+#pragma unroll
+            for (int j = 0; j < 3; ++j) v[3 * i + j] = a[i] * d[j];
+    }
+    const unsigned full = 0xffffffffu;
+    const int g0 = __shfl_sync(full, g, 0);
+    if (__all_sync(full, g == g0)) {
+        if (g0 < 0) return;  // the whole warp lies past the last edge
+#pragma unroll
+        for (int k = 0; k < 9; ++k)
+            for (int off = 16; off > 0; off >>= 1) v[k] += __shfl_down_sync(full, v[k], off);
+        if ((threadIdx.x & 31) == 0) {
+#pragma unroll
+            for (int k = 0; k < 9; ++k) atomicAdd(S_raw + 9 * g0 + k, v[k]);
+        }
+    } else if (g >= 0) {
+#pragma unroll
+        for (int k = 0; k < 9; ++k) atomicAdd(S_raw + 9 * g + k, v[k]);
+    }
+}
+
+// In place: S_g <- sym(S_raw_g) / V_g, with inv_vol[g] = 1 / |det(cell_g)|.
+__global__ void stress_finalize_kernel(int G, const double* __restrict__ inv_vol, double* __restrict__ S) {
+    const int g = blockIdx.x * blockDim.x + threadIdx.x;
+    if (g >= G) return;
+    double* s = S + 9 * g;
+    const double w = 0.5 * inv_vol[g];
+    const double xy = s[1] + s[3], xz = s[2] + s[6], yz = s[5] + s[7];
+    s[0] *= inv_vol[g]; s[4] *= inv_vol[g]; s[8] *= inv_vol[g];
+    s[1] = s[3] = w * xy;
+    s[2] = s[6] = w * xz;
+    s[5] = s[7] = w * yz;
+}
+
 // --------------------------------------------------------------------------- loss & AdamW + EMA + Anchor
 // Energy MSE (per-atom normalized): L_E = w_e / G * sum_g gw[g] * ((E_pred[g] - E_ref[g]) / N_g)^2
 // Force MSE:                        L_F = w_f / (3*N) * sum_a gw[g(a)] * ||F_pred[a] - F_ref[a]||^2

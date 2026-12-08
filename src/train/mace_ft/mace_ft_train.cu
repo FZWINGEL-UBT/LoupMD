@@ -50,6 +50,7 @@ struct BatchGraphGPU {
     double* d_E_ref = nullptr;     // [G]
     float* d_F_ref = nullptr;      // [3*N]
     double* d_pos64 = nullptr;     // [3*N] (PolarLR)
+    double* d_inv_vol = nullptr;   // [G] 1/|det(cell_g)|, uploaded when cells are given
     std::vector<int> h_graph_natoms;
     std::vector<double> h_cells;   // [9*G] (PolarLR)
 };
@@ -72,6 +73,7 @@ struct TrainerFT {
     float* d_edge_dvec = nullptr;  // [3*E]
     float* d_bar_edge_dvec = nullptr; // [3*E]
     double* d_E_pred = nullptr;    // [G]
+    double* d_S_pred = nullptr;    // [9G] row-major 3x3 per graph, filled by compute_stress()
     float* d_F_pred = nullptr;     // [3*N]
     float* d_bar_E = nullptr;      // [G]
     float* d_bar_F = nullptr;      // [3*N]
@@ -99,7 +101,7 @@ struct TrainerFT {
         dh_lr.clear();
         d_F_lr = nullptr;
         d_h0 = d_bar_h0 = d_edge_dvec = d_bar_edge_dvec = d_F_pred = d_bar_E = d_bar_F = nullptr;
-        d_E_pred = d_loss_acc = d_gnorm_acc = nullptr;
+        d_E_pred = d_S_pred = d_loss_acc = d_gnorm_acc = nullptr;
         N_cap = E_cap = G_cap = 0;
     }
 
@@ -139,6 +141,7 @@ struct TrainerFT {
         d_edge_dvec = ws_alloc<float>(3 * Ec);
         d_bar_edge_dvec = ws_alloc<float>(3 * Ec);
         d_E_pred = ws_alloc<double>(Gc);
+        d_S_pred = ws_alloc<double>(9 * Gc);
         d_F_pred = ws_alloc<float>(3 * Nc);
         d_bar_E = ws_alloc<float>(Gc);
         d_bar_F = ws_alloc<float>(3 * Nc);
@@ -690,6 +693,18 @@ struct TrainerFT {
         }
     }
 
+    // Stress of every graph (eV/A^3 when the energy is in eV) from the edge gradients that
+    // forward_and_force_backward() left in d_edge_dvec; needs the cells (bg.d_inv_vol).
+    void compute_stress() {
+        if (!bg.d_inv_vol) throw std::runtime_error("mace_ft: stress needs the cells of the batch");
+        FT_CUDA_CHECK(cudaMemsetAsync(d_S_pred, 0, (size_t)9 * bg.G * sizeof(double), stream));
+        if (bg.E > 0) {
+            stress_virial_kernel<<<(bg.E + 255) / 256, 256, 0, stream>>>(
+                bg.E, bg.d_senders, bg.d_atom_graph, bg.d_vec_len, d_edge_dvec, d_S_pred);
+        }
+        stress_finalize_kernel<<<(bg.G + 63) / 64, 64, 0, stream>>>(bg.G, bg.d_inv_vol, d_S_pred);
+    }
+
     // ----------------------------------------------------------------------- PASS 3 (Exact Double-Backprop: Phase 3a UP + Phase 3b DOWN)
     void double_backward(bool has_force_loss) {
         const int N = bg.N, E = bg.E;
@@ -1190,7 +1205,17 @@ struct TrainerFT {
         bg.d_F_ref = (float*)up(F_ref, (size_t)3 * N * sizeof(float));
         bg.h_graph_natoms.assign(graph_natoms, graph_natoms + G);
         if (pos64) bg.d_pos64 = (double*)up(pos64, (size_t)3 * N * sizeof(double));
-        if (cells) bg.h_cells.assign(cells, cells + 9 * G);
+        if (cells) {
+            bg.h_cells.assign(cells, cells + 9 * G);
+            std::vector<double> inv_vol(G, 0.0);
+            for (int g = 0; g < G; ++g) {
+                const double* c = cells + 9 * g;
+                const double det = c[0] * (c[4] * c[8] - c[5] * c[7]) - c[1] * (c[3] * c[8] - c[5] * c[6]) +
+                                   c[2] * (c[3] * c[7] - c[4] * c[6]);
+                if (std::fabs(det) > 1e-12) inv_vol[g] = 1.0 / std::fabs(det);  // no cell: no stress, not inf
+            }
+            bg.d_inv_vol = (double*)up(inv_vol.data(), (size_t)G * sizeof(double));
+        }
         ensure_workspace(N, E, G);
     }
 
@@ -1333,33 +1358,51 @@ int mace_ft_get_e0(void* handle, double* e0_host) {
     return 0;
 }
 
-int mace_ft_eval_batch(void* handle, int G, int N, int E,
-                       const int* species, const int* atom_graph, const int* graph_natoms,
-                       const float* graph_w, const int* senders, const int* receivers, const float* vec_len_4,
-                       const double* pos64, const double* cells,
-                       int use_ema, double* out_E_pred, float* out_F_pred) {
+// weights_sel: 0 live weights, 1 EMA, 2 SWA (not available yet). out_S [9G] (row-major 3x3, eV/A^3) or NULL.
+int mace_ft_eval_batch_s(void* handle, int G, int N, int E,
+                         const int* species, const int* atom_graph, const int* graph_natoms,
+                         const float* graph_w, const int* senders, const int* receivers, const float* vec_len_4,
+                         const double* pos64, const double* cells,
+                         int weights_sel, double* out_E_pred, float* out_F_pred, double* out_S) {
     auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
     if (!tr) return -1;
+    std::vector<float*> orig_vals;
+    auto restore = [&]() {
+        for (size_t i = 0; i < orig_vals.size(); ++i) tr->model.params[i].d_val = orig_vals[i];
+        orig_vals.clear();
+    };
     try {
-        // Optional EMA swap
-        std::vector<float*> orig_vals;
-        if (use_ema) {
+        if (weights_sel < 0 || weights_sel > 2) throw std::runtime_error("mace_ft: weights_sel must be 0, 1 or 2");
+        if (weights_sel == 2) throw std::runtime_error("mace_ft: SWA weights are not available");
+        if (out_S && tr->model.has_lr) throw std::runtime_error("stress is not available for long-range models");
+        if (out_S && !cells) throw std::runtime_error("mace_ft: stress needs the cells of the batch");
+        if (weights_sel == 1) {
             orig_vals.reserve(tr->model.params.size());
             for (auto& p : tr->model.params) { orig_vals.push_back(p.d_val); p.d_val = p.d_ema; }
         }
         tr->upload_batch(G, N, E, species, atom_graph, graph_natoms, graph_w, senders, receivers, vec_len_4,
                          nullptr, nullptr, pos64, cells);
         tr->forward_and_force_backward();
+        if (out_S) tr->compute_stress();
         FT_CUDA_CHECK(cudaMemcpy(out_E_pred, tr->d_E_pred, (size_t)G * sizeof(double), cudaMemcpyDeviceToHost));
         FT_CUDA_CHECK(cudaMemcpy(out_F_pred, tr->d_F_pred, (size_t)3 * N * sizeof(float), cudaMemcpyDeviceToHost));
-        if (use_ema) {
-            for (size_t i = 0; i < tr->model.params.size(); ++i) tr->model.params[i].d_val = orig_vals[i];
-        }
+        if (out_S) FT_CUDA_CHECK(cudaMemcpy(out_S, tr->d_S_pred, (size_t)9 * G * sizeof(double), cudaMemcpyDeviceToHost));
+        restore();
         return 0;
     } catch (const std::exception& e) {
+        restore();
         tr->last_err = e.what();
         return -1;
     }
+}
+
+int mace_ft_eval_batch(void* handle, int G, int N, int E,
+                       const int* species, const int* atom_graph, const int* graph_natoms,
+                       const float* graph_w, const int* senders, const int* receivers, const float* vec_len_4,
+                       const double* pos64, const double* cells,
+                       int use_ema, double* out_E_pred, float* out_F_pred) {
+    return mace_ft_eval_batch_s(handle, G, N, E, species, atom_graph, graph_natoms, graph_w, senders, receivers,
+                                vec_len_4, pos64, cells, use_ema ? 1 : 0, out_E_pred, out_F_pred, nullptr);
 }
 
 int mace_ft_zero_grad(void* handle) {

@@ -61,6 +61,10 @@ def _load_lib():
         c_p, c_i, c_i, c_i, c_ip, c_ip, c_ip, c_fp, c_ip, c_ip, c_fp, c_dp, c_dp, c_i, c_dp, c_fp
     ]
     lib.mace_ft_eval_batch.restype = c_i
+    lib.mace_ft_eval_batch_s.argtypes = [
+        c_p, c_i, c_i, c_i, c_ip, c_ip, c_ip, c_fp, c_ip, c_ip, c_fp, c_dp, c_dp, c_i, c_dp, c_fp, c_dp
+    ]
+    lib.mace_ft_eval_batch_s.restype = c_i
     lib.mace_ft_zero_grad.argtypes = [c_p]
     lib.mace_ft_zero_grad.restype = c_i
     lib.mace_ft_backward_batch.argtypes = [
@@ -85,7 +89,12 @@ def _load_lib():
 
 
 def build_frame_graph(atoms: Atoms, z_to_sp: dict[int, int], r_max: float) -> dict:
-    """Pre-compute directed edge list (vec = pos[rcv] - pos[snd] + shift) matching libloupmd.so."""
+    """Pre-compute directed edge list (vec = pos[rcv] - pos[snd] + shift) matching libloupmd.so.
+
+    ``S_ref`` / ``has_stress`` come from the original frame: a stress needs a periodic cell and ``REF_stress``.
+    """
+    has_stress = bool(all(atoms.pbc)) and "REF_stress" in atoms.info
+    s_ref = np.asarray(atoms.info["REF_stress"], dtype=np.float64).reshape(3, 3).copy() if has_stress else None
     a, _ = _pad_nonperiodic_for_engine(atoms, r_max + 1.0)
     sp = np.array([z_to_sp[int(z)] for z in a.numbers], dtype=np.int32)
     snd, rcv, D = neighbor_list("ijD", a, float(r_max))
@@ -115,6 +124,8 @@ def build_frame_graph(atoms: Atoms, z_to_sp: dict[int, int], r_max: float) -> di
         "E_ref": e_ref,
         "F_ref": np.ascontiguousarray(f_ref, dtype=np.float32),
         "weight": w,
+        "S_ref": s_ref,
+        "has_stress": has_stress,
         "atoms": a,
     }
 
@@ -134,6 +145,7 @@ def collate_graphs(graphs: Sequence[dict]) -> dict:
     cells = np.empty((G, 3, 3), dtype=np.float64)
     E_ref = np.empty(G, dtype=np.float64)
     F_ref = np.empty((N, 3), dtype=np.float32)
+    S_ref = np.zeros((G, 3, 3), dtype=np.float64)
 
     a_off = 0
     e_off = 0
@@ -148,6 +160,8 @@ def collate_graphs(graphs: Sequence[dict]) -> dict:
         cells[gi] = g["cell"]
         E_ref[gi] = g["E_ref"]
         F_ref[a_off : a_off + n] = g["F_ref"]
+        if g["has_stress"]:
+            S_ref[gi] = g["S_ref"]
         if e > 0:
             senders[e_off : e_off + e] = g["senders"] + a_off
             receivers[e_off : e_off + e] = g["receivers"] + a_off
@@ -170,6 +184,8 @@ def collate_graphs(graphs: Sequence[dict]) -> dict:
         "cells": np.ascontiguousarray(cells.reshape(-1)),
         "E_ref": np.ascontiguousarray(E_ref),
         "F_ref": np.ascontiguousarray(F_ref.reshape(-1)),
+        "S_ref": np.ascontiguousarray(S_ref.reshape(-1)),
+        "has_stress": all(g["has_stress"] for g in graphs),
     }
 
 
@@ -232,18 +248,29 @@ class CudaMaceTrainer:
             raise RuntimeError(self._err())
 
     def eval_batch(self, batch: dict, use_ema: bool = False) -> tuple[np.ndarray, np.ndarray]:
+        E_out, F_out, _ = self.eval_batch_s(batch, weights=1 if use_ema else 0)
+        return E_out, F_out
+
+    def eval_batch_s(
+        self, batch: dict, weights: int = 0, stress: bool = False
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        """Energies ``[G]`` (eV), forces ``[N, 3]`` (eV/A) and, with ``stress``, stresses ``[9G]`` (3x3 row-major, eV/A^3).
+
+        ``weights``: 0 live, 1 EMA, 2 SWA average.
+        """
         E_out = np.zeros(batch["G"], dtype=np.float64)
         F_out = np.zeros(batch["N"] * 3, dtype=np.float32)
-        rc = self._lib.mace_ft_eval_batch(
+        S_out = np.zeros(9 * batch["G"], dtype=np.float64) if stress else None
+        rc = self._lib.mace_ft_eval_batch_s(
             self._h, batch["G"], batch["N"], batch["E"],
             _ptr_i(batch["species"]), _ptr_i(batch["atom_graph"]), _ptr_i(batch["graph_natoms"]),
             _ptr_f(batch["graph_w"]), _ptr_i(batch["senders"]), _ptr_i(batch["receivers"]),
             _ptr_f(batch["vec_len"]), _ptr_d(batch["pos64"]), _ptr_d(batch["cells"]),
-            int(use_ema), _ptr_d(E_out), _ptr_f(F_out),
+            int(weights), _ptr_d(E_out), _ptr_f(F_out), _ptr_d(S_out) if stress else None,
         )
         if rc != 0:
-            raise RuntimeError(f"mace_ft_eval_batch failed: {self._err()}")
-        return E_out, F_out.reshape(batch["N"], 3)
+            raise RuntimeError(f"mace_ft_eval_batch_s failed: {self._err()}")
+        return E_out, F_out.reshape(batch["N"], 3), S_out
 
     def zero_grad(self) -> None:
         if self._lib.mace_ft_zero_grad(self._h) != 0:
