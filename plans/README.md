@@ -32,6 +32,7 @@ Read the seven live documents in [`loup-t/`](loup-t/) in this order:
 
 ## Active Strategy & Transfer Plans
 
+- **[`loup-t/tc-unimp-v2-design.md`](loup-t/tc-unimp-v2-design.md)** — Red-team-vetted next-generation student architecture (`TC-UniMP v2` + `TC-UniMP-Lite`) co-designed from all `LOUPT_WS` & `TCE16c` lessons, with Screen-0/1/2 falsification gates.
 - **[`next-2x-student-ideas.md`](next-2x-student-ideas.md)** — Bottleneck math, kill criteria, and experimental screening for the next 2× speedup beyond current `LOUPT_WS` (including `U1-Water` r-RESPA, `FMR-3`, and killed screens).
 - **[`loupmd-foundation-from-student-kernels.md`](loupmd-foundation-from-student-kernels.md)** — Plan for transferring student-kernel wins back into full LoupMD foundation models.
 - **Core `release/v1` docs (shared across branches):** [`stage-0-ground-rules.md`](stage-0-ground-rules.md), [`stage-1-core-api.md`](stage-1-core-api.md), [`baseline-20261115.md`](baseline-20261115.md).
