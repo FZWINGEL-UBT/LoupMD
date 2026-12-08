@@ -1510,35 +1510,44 @@ int mace_ft_step(void* handle, float lr_head, float lr_trunk, float max_grad_nor
 // Optimizer options; before the first step. adamw and adam (decoupled decay 0 by construction: the caller refuses
 // wd > 0 for adam) share the kernel; soap builds its block plan and allocates its state here (OptimFT::build), and
 // weight_decay has no effect under it (as on PyTorch). A refused call leaves the previous optimizer in place.
+// Returns 0; -2 for an option this library cannot run (a bad value, or jacobi with a side above 256); -3 when soap
+// with eigh cannot load cuSOLVER; -1 for anything else (a null handle or config, a call after the first step, the
+// GPU). mace_ft_last_error gives the message.
 int mace_ft_set_optimizer(void* handle, const MaceFtOptConfig* cfg) {
     auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
     if (!tr) return -1;
     try {
         if (!cfg) throw std::runtime_error("mace_ft: null optimizer config");
         if (tr->opt_step > 0) throw std::runtime_error("mace_ft: the optimizer must be set before the first step");
-        if (cfg->kind < 0 || cfg->kind > 2) throw std::runtime_error("mace_ft: optimizer kind must be 0 (adamw), 1 (adam) or 2 (soap)");
+        auto bad = [](const char* what) { throw std::invalid_argument(std::string("mace_ft: ") + what); };
+        if (cfg->kind < 0 || cfg->kind > 2) bad("optimizer kind must be 0 (adamw), 1 (adam) or 2 (soap)");
         if (!(cfg->beta1 >= 0.0f && cfg->beta1 < 1.0f) || !(cfg->beta2 >= 0.0f && cfg->beta2 < 1.0f))
-            throw std::runtime_error("mace_ft: optimizer betas must lie in [0, 1)");
-        if (!(cfg->eps > 0.0f)) throw std::runtime_error("mace_ft: optimizer eps must be positive");
-        if (!(cfg->weight_decay >= 0.0f)) throw std::runtime_error("mace_ft: optimizer weight_decay must be >= 0");
+            bad("optimizer betas must lie in [0, 1)");
+        if (!(cfg->eps > 0.0f)) bad("optimizer eps must be positive");
+        if (!(cfg->weight_decay >= 0.0f)) bad("optimizer weight_decay must be >= 0");
         if (cfg->kind == loup_ft::OPT_SOAP) {
             // soap_every, soap_betas, soap_eps, muon_lr_mult, soap_max_dim, the Jacobi options and jacobi's side
             // limit are checked by SoapEngine::init (OptimFT::build), whose message this call returns.
             if ((cfg->amsgrad != 0 && cfg->amsgrad != 1) || (cfg->cautious != 0 && cfg->cautious != 1))
-                throw std::runtime_error("mace_ft: amsgrad and cautious must be 0 or 1");
+                bad("amsgrad and cautious must be 0 or 1");
             if ((cfg->soap_f64 != 0 && cfg->soap_f64 != 1) || (cfg->soap_jacobi != 0 && cfg->soap_jacobi != 1))
-                throw std::runtime_error("mace_ft: soap_f64 and soap_jacobi must be 0 or 1");
+                bad("soap_f64 and soap_jacobi must be 0 or 1");
         } else {
-            if (cfg->amsgrad || cfg->cautious)
-                throw std::runtime_error("mace_ft: amsgrad and cautious are options of soap's Adam part only");
+            if (cfg->amsgrad || cfg->cautious) bad("amsgrad and cautious are options of soap's Adam part only");
             if (cfg->kind == loup_ft::OPT_ADAM && cfg->weight_decay > 0.0f)
-                throw std::runtime_error("mace_ft: adam has no weight decay here (the kernel decouples it); use adamw");
+                bad("adam has no weight decay here (the kernel decouples it); use adamw");
         }
         loup_ft::OptimFT o;
         o.cfg = *cfg;
         if (cfg->kind == loup_ft::OPT_SOAP) o.build(tr->model, tr->cublas, tr->stream);
         tr->optim = std::move(o);
         return 0;
+    } catch (const loup_ft::CusolverMissing& e) {
+        tr->last_err = e.what();
+        return -3;
+    } catch (const std::invalid_argument& e) {
+        tr->last_err = e.what();
+        return -2;
     } catch (const std::exception& e) {
         tr->last_err = e.what();
         return -1;
@@ -1569,19 +1578,20 @@ int mace_ft_soap_plan(void* handle, int k, int64_t* out8) {
     }
 }
 
-// out4: device memory of the soap optimizer (bytes), sides left unpreconditioned (soap_max_dim), the last refresh's
-// time (ms) and the number of refreshes so far.
-int mace_ft_soap_stats(void* handle, double* out4) {
+// out5: device memory of the soap optimizer (bytes), sides left unpreconditioned (soap_max_dim), the last refresh's
+// time (ms), the number of refreshes so far and the time of all optimizer steps so far, refreshes included (ms).
+int mace_ft_soap_stats(void* handle, double* out5) {
     auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
     if (!tr) return -1;
     try {
-        if (!out4) throw std::runtime_error("mace_ft_soap_stats: null output");
-        const loup_ft::OptimFT& o = tr->optim;
+        if (!out5) throw std::runtime_error("mace_ft_soap_stats: null output");
+        loup_ft::OptimFT& o = tr->optim;
         if (!o.soap) throw std::runtime_error("mace_ft: the optimizer is not soap");
-        out4[0] = (double)o.state_bytes();
-        out4[1] = (double)o.soap->unpreconditioned_sides();
-        out4[2] = o.soap->last_refresh_ms();
-        out4[3] = (double)o.refreshes;
+        out5[0] = (double)o.state_bytes();
+        out5[1] = (double)o.soap->unpreconditioned_sides();
+        out5[2] = o.soap->last_refresh_ms();
+        out5[3] = (double)o.refreshes;
+        out5[4] = o.opt_ms();
         return 0;
     } catch (const std::exception& e) {
         tr->last_err = e.what();
@@ -1592,6 +1602,7 @@ int mace_ft_soap_stats(void* handle, double* out4) {
 // Test hook of the SOAP block engine: `steps` steps on one block stack w0 [b, m, n] held on the host, with the
 // gradients grads [steps, b, m, n], no clip and no EMA. Writes the final weights and the last bases (QL_out [b, m, m],
 // QR_out [b, n, n], float64; NULL skips them). LOUP_DEBUG_SOAP=1 prints the state size and the last refresh time.
+// Returns 0, or -2 / -3 / -1 as mace_ft_set_optimizer, with the message in err.
 int mace_ft_soap_block_run(int b, int m, int n, int steps, const float* w0, const float* grads,
                            const MaceFtOptConfig* cfg, double lr, float* w_out, double* QL_out, double* QR_out,
                            char* err, int err_len) {
@@ -1632,7 +1643,8 @@ int mace_ft_soap_block_run(int b, int m, int n, int steps, const float* w0, cons
     } catch (const std::exception& e) {
         cleanup();
         if (err && err_len > 0) snprintf(err, (size_t)err_len, "%s", e.what());
-        return -1;
+        if (dynamic_cast<const loup_ft::CusolverMissing*>(&e)) return -3;
+        return dynamic_cast<const std::invalid_argument*>(&e) ? -2 : -1;
     }
 }
 

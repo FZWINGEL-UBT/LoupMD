@@ -223,12 +223,53 @@ def test_core_passes_the_cuda_options_through(monkeypatch):
     seen = _capture_cuda_call(monkeypatch)
     loupgym.finetune(model="mh1", train_data="missing.xyz", backend="cuda", lr=1e-4)
     assert seen["optimizer"] is None and seen["swa_epochs"] == 0 and seen["stress_weight"] is None
+    assert seen["optimizer_block"] == {"kind": "adamw"}
     seen = _capture_cuda_call(monkeypatch)
     loupgym.finetune(model="mh1", train_data="missing.xyz", backend="cuda", lr=1e-4, optimizer="soap",
                      optimizer_options={"soap_every": 5}, swa_epochs=3, stress_weight=2.0)
     assert seen["optimizer"] == cuda_optimizer_config(optimizer_config("soap", {"soap_every": 5}))
     assert seen["optimizer"]["kind"] == "soap" and seen["optimizer"]["soap_every"] == 5
+    # report.json's "optimizer" is this block on both backends
+    assert seen["optimizer_block"] == optimizer_config("soap", {"soap_every": 5})
     assert seen["swa_epochs"] == 3 and seen["swa_lr"] == pytest.approx(1e-5) and seen["stress_weight"] == 2.0
+
+
+class _OptLib:
+    """The two calls of ``CudaMaceTrainer.set_optimizer`` into the library: a fixed return code and message."""
+
+    def __init__(self, rc: int, msg: str):
+        self.rc, self.msg = rc, msg
+
+    def mace_ft_set_optimizer(self, handle, cfg):
+        return self.rc
+
+    def mace_ft_last_error(self, handle):
+        return self.msg.encode()
+
+
+def test_set_optimizer_turns_refused_options_and_missing_cusolver_into_input_error(monkeypatch):
+    """Return code -2 (an option the library cannot run) and -3 (no cuSOLVER) are InputErrors, which the CLI prints
+    without a traceback; -1 stays a RuntimeError."""
+    from loupgym.finetune import cuda_backend
+    from loupmd.errors import LoupError
+
+    monkeypatch.setattr(cuda_backend, "ensure_cusolver", lambda: None)
+    tr = object.__new__(cuda_backend.CudaMaceTrainer)
+    tr._h = None
+    jacobi = cuda_optimizer_config({"kind": "muon", "matrix": "soap", "soap_eig": "jacobi"})
+    tr._lib = _OptLib(-2, "SOAP: soap_eig='jacobi' handles sides up to 256 (a side here is 512 wide)")
+    with pytest.raises(InputError, match="up to 256") as refused:
+        tr.set_optimizer(jacobi)
+    assert isinstance(refused.value, LoupError)
+    tr._lib = _OptLib(-3, "cuSOLVER (libcusolver) was not found")
+    with pytest.raises(InputError, match="cuSOLVER") as missing:
+        tr.set_optimizer(cuda_optimizer_config({"kind": "muon", "matrix": "soap"}))
+    assert "pip install 'cuda-toolkit[cusolver]==13.2.2'" in missing.value.next_step
+    assert "restart" in missing.value.next_step and "jacobi" in missing.value.next_step
+    tr._lib = _OptLib(-1, "out of memory")
+    with pytest.raises(RuntimeError, match="mace_ft_set_optimizer failed: out of memory") as other:
+        tr.set_optimizer(jacobi)
+    assert not isinstance(other.value, InputError)
 
 
 def _subparser_help(name: str) -> str:

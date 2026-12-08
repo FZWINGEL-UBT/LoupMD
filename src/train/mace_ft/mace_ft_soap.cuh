@@ -10,6 +10,8 @@
 //   U = Q_L [(Q_L^T M Q_R / (1-b1^t)) / (sqrt(V / (1-b2^t)) + eps)] Q_R^T;  w -= lr * muon_lr_mult * float(U) (+ EMA).
 // A side wider than soap_max_dim (> 0) keeps the identity basis: no statistics, no eigensolver, no GEMMs. The GEMMs
 // are cuBLAS strided-batched calls on contiguous [b, m, n] buffers; G and the GEMM scratch are shared by the blocks.
+// A soap value or a side the engine cannot run throws std::invalid_argument (an option error); a missing cuSOLVER
+// throws CusolverMissing; anything else std::runtime_error.
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
@@ -234,8 +236,9 @@ class SoapEngine {
                 for (Side& s : k.side) {
                     if (!s.on) continue;
                     if (cfg.soap_jacobi && s.d > 256)
-                        throw std::runtime_error("SOAP: soap_eig='jacobi' handles sides up to 256; set soap_max_dim "
-                                                 "<= 256 or use eigh");
+                        throw std::invalid_argument("SOAP: soap_eig='jacobi' handles sides up to 256 (a side here is "
+                                                    + std::to_string(s.d) + " wide); set soap_max_dim <= 256 or use "
+                                                    "eigh");
                     dd_max = std::max(dd_max, (size_t)in.b * s.d * s.d);
                     d_max = std::max(d_max, s.d);
                     s.info = n_eig_;
@@ -370,7 +373,7 @@ class SoapEngine {
     }
 
     static void validate(const MaceFtOptConfig& c) {
-        auto bad = [](const std::string& what) { throw std::runtime_error("SOAP: " + what); };
+        auto bad = [](const std::string& what) { throw std::invalid_argument("SOAP: " + what); };
         if (c.soap_every < 1) bad("soap_every must be >= 1, got " + std::to_string(c.soap_every));
         if (!(c.soap_beta1 >= 0.0 && c.soap_beta1 < 1.0) || !(c.soap_beta2 >= 0.0 && c.soap_beta2 < 1.0))
             bad("soap_betas must lie in [0, 1), got (" + num(c.soap_beta1) + ", " + num(c.soap_beta2) + ")");

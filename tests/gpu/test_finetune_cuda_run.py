@@ -44,16 +44,30 @@ def _write_frames(path, bundle, n: int, seed: int = 0, stress: bool = True):
 
 
 def test_cuda_finetune_soap_swa_stress_smoke(model_path, sto_bundle, tmp_path):
+    """soap on every trainable tensor (strategy full: the trunk's matrices too), the SWA stage and the stress loss."""
     r = loupgym.finetune(model=model_path, trusted=True, train_data=_write_frames(tmp_path, sto_bundle, 12),
-                         backend="cuda", optimizer="soap", swa_epochs=2, epochs=2, lr=1e-4, output=tmp_path / "out")
+                         backend="cuda", strategy="full", optimizer="soap", swa_epochs=2, epochs=2, lr=1e-4,
+                         output=tmp_path / "out")
     rep = r.report
-    print({k: rep[k] for k in ("optimizer", "final_weights", "stress_weight", "swa_lr", "test_metrics",
-                               "gate_metrics", "soap_stats", "history")})
-    assert rep["final_weights"] == "swa_average" and rep["stress_weight"] == 10.0
+    assert rep["strategy"] == "full" and rep["final_weights"] == "swa_average" and rep["stress_weight"] == 10.0
     assert rep["test_metrics"]["s_gpa"] is not None and rep["gate_passed"]
     assert rep["gate_metrics"]["dS_max_ev_a3"] is not None
     assert [h["stage"] for h in rep["history"]][-1] == "swa" and rep["soap_stats"]["refreshes"] >= 1
-    assert rep["swa_epochs"] == 2 and rep["swa_lr"] == pytest.approx(1e-5) and rep["optimizer"]["kind"] == "soap"
+    assert rep["soap_stats"]["opt_ms"] > 0.0
+    assert rep["swa_epochs"] == 2 and rep["swa_lr"] == pytest.approx(1e-5)
+    # the user's block, as on the PyTorch backend; the library's config beside it
+    assert rep["optimizer"] == {"kind": "muon", "matrix": "soap"} and rep["optimizer_cuda"]["kind"] == "soap"
+
+
+def test_cuda_finetune_default_adamw_without_stress(model_path, sto_bundle, tmp_path):
+    """The default branch of finetune_cuda: no optimizer options, no SWA, frames without a stress."""
+    r = loupgym.finetune(model=model_path, trusted=True, epochs=2, backend="cuda", output=tmp_path / "out",
+                         train_data=_write_frames(tmp_path, sto_bundle, 12, stress=False))
+    rep = r.report
+    assert rep["final_weights"] == "best_ema" and rep["stress_weight"] == 0.0 and rep["gate_passed"]
+    assert rep["history"][-1]["stage"] == "main" and rep["swa_epochs"] == 0 and rep["swa_lr"] is None
+    assert rep["optimizer"] == {"kind": "adamw"} and rep["optimizer_cuda"] is None and rep["soap_stats"] is None
+    assert rep["test_metrics"]["s_gpa"] is None
 
 
 # A short default AdamW run through the old C ABI only (c30dc15: create, backward_batch, step, param_get_elem and
@@ -154,7 +168,8 @@ w = sample()
 lib.mace_ft_destroy(h)
 out = Path(out)
 np.savez(out / "values.npz", w0=w0, w=w)
-(out / "result.json").write_text(json.dumps({"meta": meta, "losses": losses, "n_sample": len(where)}))
+(out / "result.json").write_text(json.dumps({"meta": meta, "losses": losses, "n_sample": len(where),
+                                             "has_set_optimizer": hasattr(lib, "mace_ft_set_optimizer")}))
 """
 
 
@@ -189,10 +204,14 @@ def test_default_adamw_path_matches_base_library(sto_bundle, tmp_path):
     lie between 1e-9 and 6e-8 (base-base, new-new and base-new alike), against 5.5e-7 for lr x 1.01 and 1.5e-7 for a
     force weight x 1.01."""
     base = os.environ.get("LOUP_FT_BASE_LIB") or pytest.skip("LOUP_FT_BASE_LIB not set")
+    under_test = _find_ft_library()
+    assert not os.path.samefile(base, under_test), f"LOUP_FT_BASE_LIB is the library under test ({under_test})"
     run = lambda lib, tag: _subprocess_short_adamw(lib, sto_bundle, steps=20, seed=0, out=tmp_path / tag)  # noqa: E731
-    b1, b2, new = run(base, "b1"), run(base, "b2"), run(_find_ft_library(), "new")
-    meta = [json.loads((tmp_path / t / "result.json").read_text())["meta"] for t in ("b1", "new")]
-    assert meta[0] == meta[1]  # the same tensors, sizes and trainable flags, so the same sample
+    b1, b2, new = run(base, "b1"), run(base, "b2"), run(under_test, "new")
+    res = {t: json.loads((tmp_path / t / "result.json").read_text()) for t in ("b1", "new")}
+    # the base library predates the optimizer options, so it is not a build of this tree
+    assert not res["b1"]["has_set_optimizer"] and res["new"]["has_set_optimizer"]
+    assert res["b1"]["meta"] == res["new"]["meta"]  # the same tensors, sizes and trainable flags, so the same sample
     spread = np.median(np.abs(b1 - b2))
     diff = np.median(np.abs(new - b1))
     print(f"default AdamW, 20 steps: median |b1-b2| {spread:.3e}, |new-b1| {diff:.3e}; "

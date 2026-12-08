@@ -54,6 +54,23 @@ _LIB_CACHE = None
 
 
 _CUSOLVER_NAMES = ("libcusolver.so.12", "libcusolver.so.13")
+_CUSOLVER_PIP = "pip install 'cuda-toolkit[cusolver]==13.2.2'"
+
+# Return codes of mace_ft_set_optimizer and mace_ft_soap_block_run besides 0 and -1.
+_RC_OPTION, _RC_NO_CUSOLVER = -2, -3
+
+
+def _optimizer_error(call: str, rc: int, msg: str) -> Exception:
+    """The error for a refused optimizer set-up: :class:`InputError` for an option the library cannot run (-2) and for
+    a missing cuSOLVER (-3), RuntimeError for anything else."""
+    if rc == _RC_NO_CUSOLVER:
+        return InputError(
+            "soap_eig='eigh' needs cuSOLVER, which could not be loaded", why=msg,
+            next_step=f"{_CUSOLVER_PIP}, then restart Python: the library looks for cuSOLVER only once per process. "
+                      "Or use soap_eig='jacobi', which needs no cuSOLVER (sides up to 256).")
+    if rc == _RC_OPTION:
+        return InputError(f"the CUDA backend cannot run these optimizer options: {msg}")
+    return RuntimeError(f"{call} failed: {msg}")
 
 
 def ensure_cusolver() -> str | None:
@@ -306,7 +323,7 @@ def soap_block_run(w0: np.ndarray, grads: np.ndarray, cfg: dict,
     rc = _load_lib().mace_ft_soap_block_run(b, m, n, grads.shape[0], _ptr_f(w0), _ptr_f(grads), ctypes.byref(c),
                                             float(lr), _ptr_f(w), _ptr_d(QL), _ptr_d(QR), err, len(err))
     if rc != 0:
-        raise RuntimeError(f"mace_ft_soap_block_run failed: {err.value.decode()}")
+        raise _optimizer_error("mace_ft_soap_block_run", rc, err.value.decode())
     return w, QL, QR
 
 
@@ -405,12 +422,16 @@ class CudaMaceTrainer:
         return float(loss.value)
 
     def set_optimizer(self, cfg: dict) -> None:
-        """Sets the optimizer from ``loupgym.finetune.optim.cuda_optimizer_config``; call before the first step."""
+        """Sets the optimizer from ``loupgym.finetune.optim.cuda_optimizer_config``; call before the first step.
+
+        Raises :class:`InputError` for options the library refuses (``soap_eig="jacobi"`` with a side above 256 not cut
+        by ``soap_max_dim``, for example) and when ``eigh`` finds no cuSOLVER."""
         if cfg["kind"] == "soap" and not cfg.get("soap_jacobi"):
             ensure_cusolver()
         c = MaceFtOptConfig(**{**cfg, "kind": _OPT_KINDS[cfg["kind"]]})
-        if self._lib.mace_ft_set_optimizer(self._h, ctypes.byref(c)) != 0:
-            raise RuntimeError(f"mace_ft_set_optimizer failed: {self._err()}")
+        rc = self._lib.mace_ft_set_optimizer(self._h, ctypes.byref(c))
+        if rc != 0:
+            raise _optimizer_error("mace_ft_set_optimizer", rc, self._err())
 
     def soap_plan(self) -> list[tuple[int, int, int, int, int, int, int, int]]:
         """The soap optimizer's SOAP block stacks (empty for adamw / adam): per stack (tensor index, b, m, n, offset,
@@ -428,12 +449,13 @@ class CudaMaceTrainer:
 
     def soap_stats(self) -> dict:
         """The soap optimizer's ``state_bytes`` (device memory it allocated), ``unpreconditioned_sides`` (cut by
-        ``soap_max_dim``), ``last_refresh_ms`` (the last basis refresh) and ``refreshes`` (so far)."""
-        buf = (ctypes.c_double * 4)()
+        ``soap_max_dim``), ``last_refresh_ms`` (the last basis refresh), ``refreshes`` (so far) and ``opt_ms`` (the GPU
+        time of all optimizer steps so far, refreshes included)."""
+        buf = (ctypes.c_double * 5)()
         if self._lib.mace_ft_soap_stats(self._h, buf) != 0:
             raise RuntimeError(f"mace_ft_soap_stats failed: {self._err()}")
         return {"state_bytes": int(buf[0]), "unpreconditioned_sides": int(buf[1]), "last_refresh_ms": float(buf[2]),
-                "refreshes": int(buf[3])}
+                "refreshes": int(buf[3]), "opt_ms": float(buf[4])}
 
     def step(self, lr_head: float, lr_trunk: float, max_grad_norm: float = 10.0,
              anchor_weight: float = 1e-2, ema_decay_cap: float = 0.985) -> None:
@@ -582,6 +604,7 @@ def finetune_cuda(
     epochs: int = 30,
     lr: float = 5e-4,
     optimizer: dict | None = None,
+    optimizer_block: dict | None = None,
     swa_epochs: int = 0,
     swa_lr: float | None = None,
     trunk_lr_mult: float = 0.25,
@@ -606,10 +629,12 @@ def finetune_cuda(
     """100% pure-CUDA foundation MACE fine-tuning (zero PyTorch in the training loop).
 
     ``optimizer`` is the output of :func:`loupgym.finetune.optim.cuda_optimizer_config` (adamw, adam or soap); None
-    keeps the trainer's AdamW. ``swa_epochs`` > 0 adds the SWA stage of :func:`loupgym.finetune.core.finetune`
-    (constant ``swa_lr``, default ``lr / 10``; energy weight x20; the average of the weights at the end of every SWA
-    epoch is the result). ``stress_weight`` None is 10 when every training frame has a stress and the model has no
-    long-range part, else 0; a batch with a frame without stress has no stress term.
+    keeps the trainer's AdamW. ``optimizer_block`` is the block it was made from (:func:`.optim.optimizer_config`),
+    which ``report.json`` gives as ``optimizer``, as the PyTorch backend does (``optimizer_cuda`` is the library's
+    config); without it the report names only the kind. ``swa_epochs`` > 0 adds the SWA stage of
+    :func:`loupgym.finetune.core.finetune` (constant ``swa_lr``, default ``lr / 10``; energy weight x20; the average of
+    the weights at the end of every SWA epoch is the result). ``stress_weight`` None is 10 when every training frame
+    has a stress and the model has no long-range part, else 0; a batch with a frame without stress has no stress term.
     """
     from .core import FinetuneResult, _split_frames
 
@@ -619,6 +644,13 @@ def finetune_cuda(
     swa_lr_eff = float(lr) * 0.1 if swa_lr is None else float(swa_lr)
     if swa_epochs and swa_lr_eff <= 0.0:
         raise InputError(f"swa_lr must be positive, not {swa_lr_eff}")
+    if optimizer_block is None:  # a direct call with the library's config only
+        if optimizer is None:
+            optimizer_block = {"kind": "adamw"}
+        elif optimizer["kind"] == "soap":
+            optimizer_block = {"kind": "muon", "matrix": "soap"}
+        else:
+            optimizer_block = {"kind": optimizer["kind"]}
     t0 = time.perf_counter()
 
     def log(msg: str):
@@ -736,6 +768,7 @@ def finetune_cuda(
         tr.save(best_path, use_ema=True)
 
         t_train0 = time.perf_counter()
+        batches_s = 0.0  # wall time of the training batches (backward and optimizer steps), without the evaluations
         swa_note = f" + {swa_epochs} SWA epochs at lr {swa_lr_eff:g}" if swa_epochs else ""
         log(f"[4/5] Pure-CUDA fine-tuning for {epochs} epochs{swa_note} (optimizer {opt_kind}, ws={ws_eff:g})...")
         for ep in range(1, total_ep + 1):
@@ -758,6 +791,7 @@ def finetune_cuda(
             tr.zero_grad()
             ep_loss = 0.0
             n_batches = 0
+            t_batches0 = time.perf_counter()
             for step_idx, s0 in enumerate(range(0, len(perm), bs)):
                 sub = [tr_graphs[int(i)] for i in perm[s0 : s0 + bs]]
                 b = collate_graphs(sub)
@@ -767,6 +801,7 @@ def finetune_cuda(
                 is_step = ((step_idx + 1) % accum == 0) or (step_idx + 1 == n_chunks)
                 if is_step:
                     tr.step(lr_head, lr_trunk, max_grad_norm=10.0, anchor_weight=float(anchor_weight), ema_decay_cap=0.985)
+            batches_s += time.perf_counter() - t_batches0
             if in_swa:
                 tr.swa_update()
 
@@ -790,9 +825,11 @@ def finetune_cuda(
             tr.save(final_path, weights=W_SWA)
         soap_stats = tr.soap_stats() if opt_kind == "soap" else None
         if soap_stats is not None:
+            opt_s = soap_stats["opt_ms"] / 1e3
             log(f"  SOAP: {soap_stats['refreshes']} basis refreshes (last {soap_stats['last_refresh_ms']:.1f} ms), "
                 f"state {soap_stats['state_bytes'] / 1e6:.1f} MB, "
-                f"{soap_stats['unpreconditioned_sides']} sides unpreconditioned")
+                f"{soap_stats['unpreconditioned_sides']} sides unpreconditioned; optimizer steps {opt_s:.2f} s of "
+                f"{batches_s:.2f} s in the training batches ({100.0 * opt_s / max(batches_s, 1e-9):.0f} %)")
     finally:
         tr.close()
 
@@ -854,7 +891,8 @@ def finetune_cuda(
         "strategy": eff_strategy,
         "elements": data_elems,
         "n_total_params": n_total,
-        "optimizer": dict(optimizer) if optimizer is not None else {"kind": "adamw"},
+        "optimizer": dict(optimizer_block),
+        "optimizer_cuda": dict(optimizer) if optimizer is not None else None,
         "epochs": epochs,
         "swa_epochs": swa_epochs,
         "swa_lr": swa_lr_eff if swa_epochs else None,

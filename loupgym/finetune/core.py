@@ -500,6 +500,7 @@ def finetune(
             epochs=epochs,
             lr=lr,
             optimizer=cuda_oc,
+            optimizer_block=oc,
             swa_epochs=swa_epochs,
             swa_lr=swa_lr_eff,
             trunk_lr_mult=trunk_lr_mult,

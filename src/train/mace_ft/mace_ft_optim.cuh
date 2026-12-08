@@ -45,6 +45,10 @@ struct CudaFree {
     void operator()(void* p) const noexcept { cudaFree(p); }
 };
 using DevPtr = std::unique_ptr<void, CudaFree>;
+struct CudaEventDestroy {
+    void operator()(cudaEvent_t e) const noexcept { cudaEventDestroy(e); }
+};
+using EventPtr = std::unique_ptr<CUevent_st, CudaEventDestroy>;
 
 struct OptimFT {
     MaceFtOptConfig cfg = default_opt_config();
@@ -60,6 +64,13 @@ struct OptimFT {
 
     // Device memory the optimizer allocated besides the engine's: descriptors, scalars, AMSGrad maxima.
     size_t state_bytes() const { return (soap ? soap->state_bytes() : 0) + own_bytes_; }
+
+    // Time of all soap steps so far, refreshes included (ms, CUDA events on the stream around each step). The last
+    // step's time is read here or at the next step, so a step does not wait for its own end.
+    double opt_ms() {
+        settle_opt_time();
+        return opt_ms_;
+    }
 
     // The plan (block table of the design, §2), the Adam descriptors, the groups and the engine's state. Throws with
     // the engine's message on a bad soap value (SoapEngine::init validates them) and on a missing cuSOLVER.
@@ -160,6 +171,11 @@ struct OptimFT {
             io_[b.param] = SoapBlockIO{p.d_val, p.d_grad, p.d_ema, 0.0};
         }
 
+        for (EventPtr* e : {&opt_ev0_, &opt_ev1_}) {
+            cudaEvent_t ev = nullptr;
+            soap_k::check(cudaEventCreate(&ev), "cudaEventCreate");
+            e->reset(ev);
+        }
         soap = std::make_unique<SoapEngine>();
         soap->init(plan, cfg, cublas, stream);  // validates the soap values (an empty plan too)
         pre_sides_ = 2 * (int)plan.size() - soap->unpreconditioned_sides();
@@ -187,8 +203,12 @@ struct OptimFT {
             throw std::runtime_error("mace_ft soap: step " + std::to_string(t) + " after step " +
                                      std::to_string(last_t_));
         try {
+            settle_opt_time();
+            soap_k::check(cudaEventRecord(opt_ev0_.get(), stream), "cudaEventRecord");
             step_impl(model, t, lr_head, lr_trunk, max_grad_norm, anchor_weight, ema_cap,
                       d_gnorm_acc ? d_gnorm_acc : (double*)norm_.get(), stream);
+            soap_k::check(cudaEventRecord(opt_ev1_.get(), stream), "cudaEventRecord");
+            opt_pending_ = true;
         } catch (...) {
             failed_ = true;
             throw;
@@ -197,6 +217,15 @@ struct OptimFT {
     }
 
  private:
+    void settle_opt_time() {
+        if (!opt_pending_) return;
+        opt_pending_ = false;
+        float ms = 0.0f;
+        soap_k::check(cudaEventSynchronize(opt_ev1_.get()), "cudaEventSynchronize");
+        soap_k::check(cudaEventElapsedTime(&ms, opt_ev0_.get(), opt_ev1_.get()), "cudaEventElapsedTime");
+        opt_ms_ += ms;
+    }
+
     DevPtr alloc(size_t bytes, const char* what) {
         void* p = nullptr;
         const cudaError_t e = cudaMalloc(&p, std::max<size_t>(bytes, 1));
@@ -273,6 +302,9 @@ struct OptimFT {
     }
 
     DevPtr norm_, sc_, vmax_, desc_, pids_;
+    EventPtr opt_ev0_, opt_ev1_;   // around the last step; opt_pending_ until its time is added to opt_ms_
+    double opt_ms_ = 0.0;
+    bool opt_pending_ = false;
     size_t own_bytes_ = 0;
     std::vector<SoapBlockIO> io_;  // indexed by tensor; lr set per step
     int pre_sides_ = 0;            // preconditioned sides: a refresh step runs an eigensolver when > 0

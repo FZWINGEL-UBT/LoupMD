@@ -2,7 +2,8 @@
 // cuSOLVER for the SOAP eigh refresh (mace_ft_soap.cuh), opened with dlopen on first use, like cuFFT in
 // src/dispersion/d3_mesh.cuh: libloupmd_ft.so links only cuBLAS and the CUDA runtime, so it loads, and every path but
 // SOAP with soap_eig='eigh' runs, without cuSOLVER. LOUP_CUSOLVER_LIB names the library file to open instead of the
-// sonames (and nothing else is tried then).
+// sonames (and nothing else is tried then). The first call settles it for the process: after a failed load, cuSOLVER is
+// not looked for again until the process restarts.
 #include <cusolverDn.h>
 #include <dlfcn.h>
 
@@ -12,6 +13,11 @@
 #include <type_traits>
 
 namespace loup_ft {
+
+// cuSOLVER could not be loaded: mace_ft_set_optimizer and mace_ft_soap_block_run return -3 for it.
+struct CusolverMissing : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 struct CusolverApi {
     decltype(&cusolverDnCreate) create = nullptr;
@@ -24,11 +30,12 @@ struct CusolverApi {
     std::string error;  // why cuSOLVER cannot be used; empty once it is loaded
 };
 
-// The loaded API (opened once per process); throws std::runtime_error with the install hint when it is missing.
+// The loaded API (opened once per process); throws CusolverMissing with the install hint when it is missing.
 inline const CusolverApi& cusolver_api() {
     static const CusolverApi api = [] {
         static const char* hint = "cuSOLVER (libcusolver) was not found: SOAP with soap_eig='eigh' needs it; install it "
-                                  "with pip install 'cuda-toolkit[cusolver]==13.2.2' or use soap_eig='jacobi'";
+                                  "with pip install 'cuda-toolkit[cusolver]==13.2.2' and start a new process (this one "
+                                  "does not look for it again), or use soap_eig='jacobi'";
         CusolverApi a;
         void* h = nullptr;
         const char* path = std::getenv("LOUP_CUSOLVER_LIB");
@@ -51,7 +58,7 @@ inline const CusolverApi& cusolver_api() {
             fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(dlsym(h, name));
             if (!fn && a.error.empty())
                 a.error = std::string("the cuSOLVER library found lacks ") + name + ": SOAP with soap_eig='eigh' needs "
-                          "pip install 'cuda-toolkit[cusolver]==13.2.2', or use soap_eig='jacobi'";
+                          "pip install 'cuda-toolkit[cusolver]==13.2.2' and a new process, or use soap_eig='jacobi'";
         };
         sym(a.create, "cusolverDnCreate");
         sym(a.destroy, "cusolverDnDestroy");
@@ -62,7 +69,7 @@ inline const CusolverApi& cusolver_api() {
         sym(a.syevd, "cusolverDnXsyevd");
         return a;
     }();
-    if (!api.error.empty()) throw std::runtime_error(api.error);
+    if (!api.error.empty()) throw CusolverMissing(api.error);
     return api;
 }
 

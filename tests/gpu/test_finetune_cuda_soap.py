@@ -15,6 +15,7 @@ import pytest
 from loupgym.finetune.cuda_backend import CudaMaceTrainer, build_frame_graph, collate_graphs, soap_block_run
 from loupgym.finetune.optim import cuda_optimizer_config
 from loupmd import ensure_loup_bundle
+from loupmd.errors import InputError
 
 from gpu_support import find_model, srtio3
 
@@ -84,11 +85,12 @@ def test_options_reach_the_step(sto_bundle):
 
 
 def test_set_optimizer_refuses_bad_values_and_late_calls(sto_bundle):
+    """A value the library refuses is an InputError (return code -2); a call after the first step is not."""
     tr = CudaMaceTrainer(sto_bundle, strategy="full")
     base = cuda_optimizer_config({"kind": "adamw"})
     for bad, msg in (({"beta1": 1.0}, "betas"), ({"beta2": -0.1}, "betas"), ({"eps": 0.0}, "eps"),
                      ({"weight_decay": -1.0}, "weight_decay"), ({"amsgrad": 1}, "amsgrad")):
-        with pytest.raises(RuntimeError, match=msg):
+        with pytest.raises(InputError, match=msg):
             tr.set_optimizer({**base, **bad})
     soap = cuda_optimizer_config(_SOAP)
     for bad, msg in (({"soap_every": 0}, "soap_every"), ({"soap_beta2": 1.0}, "soap_betas"),
@@ -97,7 +99,7 @@ def test_set_optimizer_refuses_bad_values_and_late_calls(sto_bundle):
                      ({"soap_jacobi": 1, "jacobi_tol": 0.0}, "LOUP_SOAP_TOL"),
                      ({"soap_jacobi": 1, "jacobi_sweeps": 0}, "jacobi_sweeps"), ({"soap_f64": 2}, "soap_f64"),
                      ({"cautious": 2}, "cautious"), ({"beta1": 1.0}, "betas")):
-        with pytest.raises(RuntimeError, match=msg):
+        with pytest.raises(InputError, match=msg):
             tr.set_optimizer({**soap, **bad})
     assert tr.soap_plan() == []
     tr.set_optimizer(soap)
@@ -107,8 +109,9 @@ def test_set_optimizer_refuses_bad_values_and_late_calls(sto_bundle):
     with pytest.raises(RuntimeError, match="not soap"):
         tr.soap_stats()
     _steps([tr], n=1, seed=0)
-    with pytest.raises(RuntimeError, match="before the first step"):
+    with pytest.raises(RuntimeError, match="before the first step") as late:
         tr.set_optimizer(base)
+    assert not isinstance(late.value, InputError)
 
 
 # ----------------------------------------------------------------------------------------- SOAP block engine (one stack)
@@ -247,36 +250,52 @@ def test_soap_max_dim_keeps_identity_side():
 
 def test_jacobi_rejects_side_above_256():
     cfg = cuda_optimizer_config({"kind": "muon", "matrix": "soap", "soap_eig": "jacobi"})
-    with pytest.raises(RuntimeError, match="up to 256"):
+    with pytest.raises(InputError, match="up to 256"):
         soap_block_run(*_fixture(1, 300, 300, 1, 0), cfg, lr=1e-3)
 
 
+# argv: a bundle. Runs eigh without cuSOLVER (LOUP_CUSOLVER_LIB names no file) on the block engine and on a trainer,
+# then jacobi on both.
 _CUSOLVER_CHILD = r"""
 import json
+import sys
 import numpy as np
-from loupgym.finetune.cuda_backend import soap_block_run
+from loupgym.finetune.cuda_backend import CudaMaceTrainer, soap_block_run
 from loupgym.finetune.optim import cuda_optimizer_config
+from loupmd.errors import InputError
 
+eigh = cuda_optimizer_config({"kind": "muon", "matrix": "soap"})
+jacobi = cuda_optimizer_config({"kind": "muon", "matrix": "soap", "soap_eig": "jacobi"})
 rng = np.random.default_rng(0)
 w0, g = rng.standard_normal((1, 8, 8)).astype(np.float32), rng.standard_normal((1, 1, 8, 8)).astype(np.float32)
-out = {"eigh_error": ""}
-try:
-    soap_block_run(w0, g, cuda_optimizer_config({"kind": "muon", "matrix": "soap"}), 1e-3)
-except RuntimeError as e:
-    out["eigh_error"] = str(e)
-soap_block_run(w0, g, cuda_optimizer_config({"kind": "muon", "matrix": "soap", "soap_eig": "jacobi"}), 1e-3)
+tr = CudaMaceTrainer(sys.argv[1], strategy="full")
+out = {}
+for name, run in (("block", lambda: soap_block_run(w0, g, eigh, 1e-3)), ("trainer", lambda: tr.set_optimizer(eigh))):
+    try:
+        run()
+        out[name] = None
+    except InputError as e:
+        out[name] = {"str": str(e), "next": e.next_step}
+soap_block_run(w0, g, jacobi, 1e-3)
+tr.set_optimizer(jacobi)
 out["jacobi_ok"] = True
 print("RESULT " + json.dumps(out))
 """
 
 
-def test_missing_cusolver_gives_install_hint():
-    """cuSOLVER is opened once per process, so the run without it is a subprocess of its own."""
+def test_missing_cusolver_gives_install_hint(sto_bundle):
+    """cuSOLVER is opened once per process, so the run without it is a subprocess of its own. eigh is then refused with
+    an InputError whose next step has the pip line and says to restart, on the block engine and on the trainer."""
     env = {**os.environ, "LOUP_CUSOLVER_LIB": "/nonexistent/libcusolver.so"}
-    p = subprocess.run([sys.executable, "-c", _CUSOLVER_CHILD], env=env, capture_output=True, text=True, timeout=300)
+    p = subprocess.run([sys.executable, "-c", _CUSOLVER_CHILD, str(sto_bundle)], env=env, capture_output=True,
+                       text=True, timeout=300)
     assert p.returncode == 0, p.stderr[-2000:]
     out = json.loads(next(x for x in p.stdout.splitlines() if x.startswith("RESULT "))[7:])
-    assert "cuda-toolkit[cusolver]" in out["eigh_error"] and out["jacobi_ok"]
+    for where in ("block", "trainer"):
+        assert out[where] is not None, where
+        assert "pip install 'cuda-toolkit[cusolver]==13.2.2'" in out[where]["next"] and "restart" in out[where]["next"]
+        assert "/nonexistent/libcusolver.so" in out[where]["str"]
+    assert out["jacobi_ok"]
 
 
 # --------------------------------------------------------------------------------------------- SOAP in the trainer
@@ -538,8 +557,10 @@ def test_soap_plan_follows_the_block_table(sto_bundle):
 
 def test_mh1_plan_counts(mh1_bundle):
     tr = CudaMaceTrainer(mh1_bundle, strategy="full")
-    with pytest.raises(RuntimeError, match="up to 256"):
+    with pytest.raises(InputError, match="up to 256"):  # MH-1 has 512- and 2048-wide sides
         tr.set_optimizer(cuda_optimizer_config({**_SOAP, "soap_eig": "jacobi"}))
+    tr.set_optimizer(cuda_optimizer_config({**_SOAP, "soap_eig": "jacobi", "soap_max_dim": 256}))  # cut: accepted
+    assert tr.soap_stats()["unpreconditioned_sides"] > 0
     tr.set_optimizer(cuda_optimizer_config(_SOAP))
     plan = tr.soap_plan()
     ms = []
