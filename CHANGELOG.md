@@ -10,12 +10,14 @@
 - `loupgym finetune --swa-epochs N --swa-lr LR` (`--backend pytorch`): a stage of constant learning rate and 20x
   energy weight after `--epochs`, whose per-epoch weight average is the result. Defaults leave fine-tuning as it was.
 - The CUDA fine-tune backend (`--backend cuda`, the default) fits stresses, and runs `--optimizer adam|soap` and
-  `--swa-epochs`. The stress weight is 10 by default when every training frame has a stress (POLAR-1: none); the
-  parity check compares the stress with `libloupmd.so` too (`dS_max < 1e-5 eV/Å³`). SOAP keeps float64 statistics and
-  bases by default (`soap_dtype`, `soap_eig` `eigh` or `jacobi`, `soap_max_dim`); `eigh` needs cuSOLVER
-  (`pip install 'cuda-toolkit[cusolver]==13.2.2'`), which is opened at run time. The `muon` rules `ns`, `rms` and
-  `normuon` stay PyTorch-only. `report.json` adds `optimizer`, `swa_epochs`, `swa_lr`, `final_weights`,
-  `stress_weight` and `soap_stats`. With `adamw`, no SWA and no stress in the data it trains as before.
+  `--swa-epochs`. The stress weight is 10 by default when every training frame has a stress (POLAR-1: none;
+  `--stress-weight 0` trains without it, as before); the parity check compares the stress with `libloupmd.so` too
+  (`dS_max < 1e-5 eV/Å³`). SOAP keeps float64 statistics and bases by default (`soap_dtype`, `soap_eig` `eigh` or
+  `jacobi`, `soap_max_dim`); `eigh` needs cuSOLVER (`pip install 'cuda-toolkit[cusolver]==13.2.2'`), which is opened
+  at run time. The `muon` rules `ns`, `rms` and `normuon` stay PyTorch-only. Options it cannot run raise `InputError`.
+  `report.json` adds `optimizer` (the block, as on PyTorch), `optimizer_cuda`, `swa_epochs`, `swa_lr`,
+  `final_weights`, `stress_weight` and `soap_stats`. With `adamw`, no SWA and no stress in the data it trains as
+  before.
 
 ## 0.0.5 (3 December 2026)
 

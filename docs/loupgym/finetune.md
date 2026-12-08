@@ -116,7 +116,9 @@ On the CUDA backend `soap` takes `soap_betas` (default `[0.95, 0.95]`), `soap_ev
 (0, no limit) and `muon_lr_mult`, and `betas`, `eps`, `amsgrad` and `cautious` for its Adam part. As on PyTorch,
 `momentum`, `nesterov`, `scale`, `ns_steps`, `ns_polish`, `magma`, `normuon_beta`, `muon_wd` and `weight_decay`
 have no effect under `soap`. `amsgrad` with `adam` / `adamw`, and `adam_rms`, need `--backend pytorch`. An option the
-CUDA backend cannot run is refused before training starts.
+CUDA backend cannot run is refused with an `InputError` before training starts, `soap_eig` `jacobi` with a side above
+256 that `soap_max_dim` does not cut among them (MACE-MH-1 has 512- and 2048-wide sides). `report.json` gives the
+optimizer block as `optimizer` on both backends; the CUDA backend adds the library's settings as `optimizer_cuda`.
 
 `--swa-epochs N` adds a stage after `--epochs`, on both backends: a constant `--swa-lr` (default `--lr / 10`), the
 energy weight raised 20× (instead of in the last 20 % of `--epochs`), and the weights averaged at the end of every SWA
@@ -133,7 +135,8 @@ loupgym finetune --model mh1 --head matpes_r2scan --train train.extxyz --valid v
 - **Which tensors.** SOAP preconditions the same per-path blocks as PyTorch for the tensors both backends train:
   `W_lin`, `W_up`, `W_res`, `W_2` and `W_p` per path, `W_skip_msg` and `W_sc` per species. Adam takes the embedding,
   layer 0's radial weights `L0.first_C0_*` and the readouts. `report.json`'s `soap_stats` gives the refresh count,
-  the last refresh time, the optimizer's device memory and the sides left unpreconditioned.
+  the last refresh time, the optimizer's device memory, the sides left unpreconditioned and the GPU time of all
+  optimizer steps (`opt_ms`, refreshes included).
 - **The symmetric contraction (`prod_w`)** is preconditioned as one whole block per species. PyTorch preconditions
   only its highest-correlation part (`weights_max`) and gives the lower orders to Adam; the bundle stores the
   contraction factored, with those rows interleaved, so the CUDA backend does not split them.
@@ -143,11 +146,14 @@ loupgym finetune --model mh1 --head matpes_r2scan --train train.extxyz --valid v
 - **Anchor and clipping.** Under `soap` the anchor term's gradient is added before the gradient-norm clip, so it
   counts in the clip norm. The `adamw` and `adam` path adds it after clipping.
 - **Cost.** The basis refresh, every `soap_every` steps, dominates on large models. On MACE-MH-1 (25 SOAP tensors,
-  741 MB of optimizer state) a float64 `eigh` refresh takes about 580–730 ms, most of it the four 2048-wide sides; a
-  step then takes about 87 ms on average with SOAP at `soap_every` 10, against about 11 ms with AdamW (A100, 4 frames
-  of 112 atoms). To bring it down: a larger `soap_every`; `soap_max_dim` 512, which leaves the 2048-wide sides
-  unpreconditioned; `soap_dtype` `float32`; or `soap_eig` `jacobi`, which handles sides up to 256 (so with
-  `soap_max_dim` 256 or less on MH-1).
+  741 MB of optimizer state) a float64 `eigh` refresh of its 62 matrices takes about 600–700 ms. cuSOLVER takes them
+  one after another, so their number counts as much as their width: the 40 matrices 512 wide take about 340 ms, the
+  four 2048 wide about 240 ms and the 16 of 128 about 60 ms. A step then averages about 90 ms with SOAP at
+  `soap_every` 10, against about 11 ms with AdamW (4 frames of 112 atoms). To bring it down: a larger `soap_every`,
+  or `soap_max_dim` 512, which leaves the 2048-wide sides unpreconditioned and on MH-1 brings the refresh to about
+  400 ms, the state to 285 MB and the average step to about 70 ms. `soap_dtype` `float32` halves the state but saves
+  little time here (a refresh of about 550 ms). These numbers are from an A100; GeForce and RTX cards compute in
+  float64 far more slowly (1/64 of their float32 rate on recent ones), so use `soap_dtype` `float32` there.
 - **cuSOLVER.** `soap_eig` `eigh` opens cuSOLVER when the optimizer is set up; it is not a dependency of the package.
   Install it with
 
@@ -155,11 +161,14 @@ loupgym finetune --model mh1 --head matpes_r2scan --train train.extxyz --valid v
   pip install 'cuda-toolkit[cusolver]==13.2.2'
   ```
 
-  or name the library file with `LOUP_CUSOLVER_LIB`. Without it, `eigh` is refused at set-up with that line;
-  `adamw`, `adam` and `soap` with `jacobi` run without it.
+  or name the library file with `LOUP_CUSOLVER_LIB`. Without it, `eigh` is refused at set-up with an `InputError`
+  that gives that line. Restart Python after installing it: the library looks for cuSOLVER once per process. `adamw`,
+  `adam` and `soap` with `jacobi` run without it.
 - **Logging and tolerance.** At set-up the library prints one line: the SOAP and Adam tensors and weights, the
   learning-rate groups, the dtype and eigensolver, the state size and the unpreconditioned sides. It prints the time of
-  the first refresh; `LOUP_DEBUG_SOAP=1` prints every refresh's time. `LOUP_SOAP_TOL` sets the Jacobi tolerance
+  the first refresh; `LOUP_DEBUG_SOAP=1` prints every refresh's time. After the last epoch the log gives the refresh
+  count and the optimizer's share of the training batches' time (`SOAP: 2 basis refreshes (last 215.2 ms), …;
+  optimizer steps 0.55 s of 0.67 s in the training batches (82 %)`). `LOUP_SOAP_TOL` sets the Jacobi tolerance
   (default 1e-7; up to 30 sweeps, warm-started from the previous basis).
 
 ## Using the fine-tuned bundle in LoupMD
