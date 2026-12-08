@@ -1,13 +1,17 @@
 """CPU tests for the fine-tuning optimizers (``loupgym.finetune.optim``) and their CLI / backend checks."""
 from __future__ import annotations
 
+import numpy as np
 import pytest
 import torch
 import torch.nn as nn
 from e3nn import o3
 
 import loupgym
+from ase.build import bulk
+
 from loupgym.cli import build_parser
+from loupgym.finetune.cuda_backend import build_frame_graph, collate_graphs
 from loupgym.finetune.optim import (
     GroupedMuonAdam,
     build_optimizer,
@@ -153,3 +157,30 @@ def test_bad_swa_settings_are_refused_before_loading():
         loupgym.finetune(model="mh1", train_data="missing.xyz", backend="pytorch", swa_epochs=-1)
     with pytest.raises(InputError, match="swa_lr"):
         loupgym.finetune(model="mh1", train_data="missing.xyz", backend="pytorch", swa_epochs=2, swa_lr=0.0)
+
+
+def _periodic_frame(stress):
+    at = bulk("Cu", "fcc", a=3.6, cubic=True)
+    if stress is not None:
+        at.info["REF_stress"] = stress
+    return at
+
+
+def test_build_frame_graph_reads_voigt_and_full_stress_and_skips_unreadable():
+    full = np.array([[1.0, 0.6, 0.5], [0.6, 2.0, 0.4], [0.5, 0.4, 3.0]])
+    voigt = [1.0, 2.0, 3.0, 0.4, 0.5, 0.6]  # xx yy zz yz xz xy
+    for raw in (voigt, full, full.ravel()):
+        g = build_frame_graph(_periodic_frame(raw), {29: 0}, 5.0)
+        assert g["has_stress"]
+        np.testing.assert_allclose(g["S_ref"], full)
+    for raw in ([1.0, 2.0, 3.0], None):  # malformed, absent: the frame has no stress, building does not fail
+        g = build_frame_graph(_periodic_frame(raw), {29: 0}, 5.0)
+        assert not g["has_stress"] and g["S_ref"] is None
+    open_frame = _periodic_frame(voigt)
+    open_frame.pbc = False
+    assert not build_frame_graph(open_frame, {29: 0}, 5.0)["has_stress"]
+    batch = collate_graphs([build_frame_graph(_periodic_frame(voigt), {29: 0}, 5.0),
+                            build_frame_graph(_periodic_frame(None), {29: 0}, 5.0)])
+    assert not batch["has_stress"]
+    np.testing.assert_allclose(batch["S_ref"][:9], full.ravel())
+    assert not batch["S_ref"][9:].any()

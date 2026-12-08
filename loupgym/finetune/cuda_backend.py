@@ -16,7 +16,7 @@ from loupmd import _core, models
 from loupmd.bundles import ensure_loup_bundle
 from loupmd.errors import InputError, ModelElementError
 from .._lib import find_native_lib
-from ..data import _pad_nonperiodic_for_engine, load_frames_input, normalize_frame
+from ..data import _extract_stress, _pad_nonperiodic_for_engine, load_frames_input, normalize_frame
 
 
 def _find_ft_library() -> Path:
@@ -91,10 +91,10 @@ def _load_lib():
 def build_frame_graph(atoms: Atoms, z_to_sp: dict[int, int], r_max: float) -> dict:
     """Pre-compute directed edge list (vec = pos[rcv] - pos[snd] + shift) matching libloupmd.so.
 
-    ``S_ref`` / ``has_stress`` come from the original frame: a stress needs a periodic cell and ``REF_stress``.
+    ``S_ref`` / ``has_stress`` come from the original frame: a stress needs a periodic cell and a readable ``REF_stress``.
     """
-    has_stress = bool(all(atoms.pbc)) and "REF_stress" in atoms.info
-    s_ref = np.asarray(atoms.info["REF_stress"], dtype=np.float64).reshape(3, 3).copy() if has_stress else None
+    s_ref = _extract_stress(atoms, atoms.info.get("REF_stress")) if all(atoms.pbc) else None
+    has_stress = s_ref is not None  # Voigt-6, 3x3 or 9 values; anything else counts as no stress
     a, _ = _pad_nonperiodic_for_engine(atoms, r_max + 1.0)
     sp = np.array([z_to_sp[int(z)] for z in a.numbers], dtype=np.int32)
     snd, rcv, D = neighbor_list("ijD", a, float(r_max))
