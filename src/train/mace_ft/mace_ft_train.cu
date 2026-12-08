@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <random>
@@ -22,6 +23,7 @@
 #include "mace_ft_kernels.cuh"
 #include "mace_ft_optim.cuh"
 #include "mace_ft_prod_jit.cuh"
+#include "mace_ft_soap.cuh"
 #include "mace_ft_types.hpp"
 #include "polar.hpp"
 
@@ -1521,6 +1523,53 @@ int mace_ft_set_optimizer(void* handle, const MaceFtOptConfig* cfg) {
         return 0;
     } catch (const std::exception& e) {
         tr->last_err = e.what();
+        return -1;
+    }
+}
+
+// Test hook of the SOAP block engine: `steps` steps on one block stack w0 [b, m, n] held on the host, with the
+// gradients grads [steps, b, m, n], no clip and no EMA. Writes the final weights and the last bases (QL_out [b, m, m],
+// QR_out [b, n, n], float64; NULL skips them). LOUP_DEBUG_SOAP=1 prints the state size and the last refresh time.
+int mace_ft_soap_block_run(int b, int m, int n, int steps, const float* w0, const float* grads,
+                           const MaceFtOptConfig* cfg, double lr, float* w_out, double* QL_out, double* QR_out,
+                           char* err, int err_len) {
+    cublasHandle_t cublas = nullptr;
+    float* d_w = nullptr;
+    float* d_g = nullptr;
+    auto cleanup = [&]() {
+        cudaFree(d_w);
+        cudaFree(d_g);
+        if (cublas) cublasDestroy(cublas);
+    };
+    try {
+        if (!cfg || !w0 || !grads || !w_out) throw std::runtime_error("mace_ft_soap_block_run: null argument");
+        if (b < 1 || m < 1 || n < 1 || steps < 1)
+            throw std::runtime_error("mace_ft_soap_block_run: b, m, n and steps must be >= 1");
+        const size_t bmn = (size_t)b * m * n;
+        FT_CUDA_CHECK(cudaMalloc(&d_w, bmn * sizeof(float)));
+        FT_CUDA_CHECK(cudaMalloc(&d_g, (size_t)steps * bmn * sizeof(float)));
+        FT_CUDA_CHECK(cudaMemcpy(d_w, w0, bmn * sizeof(float), cudaMemcpyHostToDevice));
+        FT_CUDA_CHECK(cudaMemcpy(d_g, grads, (size_t)steps * bmn * sizeof(float), cudaMemcpyHostToDevice));
+        FT_CUBLAS_CHECK(cublasCreate(&cublas));
+        FT_CUBLAS_CHECK(cublasSetMathMode(cublas, CUBLAS_PEDANTIC_MATH));
+        {
+            loup_ft::SoapEngine eng;
+            const loup_ft::SoapBlock blk{0, b, m, n, 0, (int64_t)m * n, n, 1, true, true};
+            eng.init({blk}, *cfg, cublas, nullptr);
+            for (int t = 1; t <= steps; ++t)
+                eng.step(t, {{d_w, d_g + (size_t)(t - 1) * bmn, nullptr, lr}}, nullptr, nullptr);
+            FT_CUDA_CHECK(cudaMemcpy(w_out, d_w, bmn * sizeof(float), cudaMemcpyDeviceToHost));
+            eng.copy_basis(0, QL_out, QR_out);
+            const char* dbg = std::getenv("LOUP_DEBUG_SOAP");
+            if (dbg && *dbg && *dbg != '0')
+                fprintf(stderr, "mace_ft soap block %d x %d x %d: state %.2f MB, last refresh %.3f ms\n", b, m, n,
+                        eng.state_bytes() / 1e6, eng.last_refresh_ms());
+        }
+        cleanup();
+        return 0;
+    } catch (const std::exception& e) {
+        cleanup();
+        if (err && err_len > 0) snprintf(err, (size_t)err_len, "%s", e.what());
         return -1;
     }
 }

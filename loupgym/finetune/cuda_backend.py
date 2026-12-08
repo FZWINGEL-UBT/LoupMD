@@ -118,6 +118,10 @@ def _load_lib():
     lib.mace_ft_param_set_elem.restype = c_i
     lib.mace_ft_set_optimizer.argtypes = [c_p, ctypes.POINTER(MaceFtOptConfig)]
     lib.mace_ft_set_optimizer.restype = c_i
+    lib.mace_ft_soap_block_run.argtypes = [
+        c_i, c_i, c_i, c_i, c_fp, c_fp, ctypes.POINTER(MaceFtOptConfig), c_d, c_fp, c_dp, c_dp, c_cp, c_i
+    ]
+    lib.mace_ft_soap_block_run.restype = c_i
     lib.mace_ft_last_error.argtypes = [c_p]
     lib.mace_ft_last_error.restype = c_cp
 
@@ -236,6 +240,31 @@ def _ptr_f(a: np.ndarray):
 
 def _ptr_d(a: np.ndarray):
     return a.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+
+
+def soap_block_run(w0: np.ndarray, grads: np.ndarray, cfg: dict,
+                   lr: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Runs ``len(grads)`` steps of the library's SOAP block engine on one block stack, for tests.
+
+    ``w0`` [b, m, n] and ``grads`` [steps, b, m, n] are float32; ``cfg`` comes from
+    ``loupgym.finetune.optim.cuda_optimizer_config``. No clipping and no EMA. Returns the final weights and the last
+    bases Q_L [b, m, m] and Q_R [b, n, n] (float64)."""
+    w0 = np.ascontiguousarray(w0, dtype=np.float32)
+    grads = np.ascontiguousarray(grads, dtype=np.float32)
+    if w0.ndim != 3 or grads.ndim != 4 or grads.shape[1:] != w0.shape:
+        raise ValueError(f"soap_block_run: w0 must be [b, m, n] and grads [steps, b, m, n], got {w0.shape} and "
+                         f"{grads.shape}")
+    b, m, n = w0.shape
+    w = np.empty_like(w0)
+    QL = np.empty((b, m, m), dtype=np.float64)
+    QR = np.empty((b, n, n), dtype=np.float64)
+    c = MaceFtOptConfig(**{**cfg, "kind": _OPT_KINDS[cfg["kind"]]})
+    err = ctypes.create_string_buffer(1024)
+    rc = _load_lib().mace_ft_soap_block_run(b, m, n, grads.shape[0], _ptr_f(w0), _ptr_f(grads), ctypes.byref(c),
+                                            float(lr), _ptr_f(w), _ptr_d(QL), _ptr_d(QR), err, len(err))
+    if rc != 0:
+        raise RuntimeError(f"mace_ft_soap_block_run failed: {err.value.decode()}")
+    return w, QL, QR
 
 
 class CudaMaceTrainer:
