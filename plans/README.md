@@ -6,14 +6,15 @@ Welcome to the documentation hub for per-system distilled machine-learning inter
 
 ## Quick-Start Reading Order (`loup-t/`)
 
-Read the six live documents in [`loup-t/`](loup-t/) in this order:
+Read the seven live documents in [`loup-t/`](loup-t/) in this order:
 
 1. **[`loup-t/frontier.md`](loup-t/frontier.md)** — Current Pareto champions, accuracy/speed targets, and architecture playbook across SrTiO₃, Water, molten salt, and metal.
-2. **[`loup-t/spec.md`](loup-t/spec.md)** — Canonical mathematical, precision, and engine specification for `Loup-T` (`src/train/loupt/`, `LOUPT_WS`, and `V16`).
-3. **[`loup-t/gpu-kernel-playbook.md`](loup-t/gpu-kernel-playbook.md)** — CUDA roofline (`wi/atom`) models, cross-GPU portability rules (B200/H200/A100/Ada/Blackwell), and whole-MD neighbor-list/NVE recipes.
-4. **[`loup-t/training-and-optimizers.md`](loup-t/training-and-optimizers.md)** — Blocked SOAP + Cautious Adam recipes, loss schedules, gauge centering, and experimental discipline.
-5. **[`loup-t/negative-results.md`](loup-t/negative-results.md)** — Searchable ledger of killed architectures, kernels, precision schemes, and optimizer choices (check **before** proposing new work).
-6. **[`loup-t/backlog.md`](loup-t/backlog.md)** — Strictly open, untried, or in-progress P0/P1/P2 work with concrete next actions and exit gates.
+2. **[`loup-t/spec.md`](loup-t/spec.md)** — Canonical mathematical, precision, and engine specification for mainline `Loup-T` (`src/train/loupt/`, `LOUPT_WS`, and `V16`).
+3. **[`loup-t/tce-and-experimental-architectures.md`](loup-t/tce-and-experimental-architectures.md)** — Complete catalog of all alternative & post-Wave-17 architectures and tries — both wins and dead ends (`TC-Edge` `TCE1–TCE17`, `TCE-Rad`, `TCE-Rad-TS`, `MS1` / `MS1-v2`, `U1-Water` r-RESPA, `Loup-T-DF`, `S-F lmax=3`, Sr-mask, `P3`, `A8`, `S-D`).
+4. **[`loup-t/gpu-kernel-playbook.md`](loup-t/gpu-kernel-playbook.md)** — CUDA roofline (`wi/atom`) models, cross-GPU portability rules (B200/H200/A100/Ada/Blackwell), and whole-MD neighbor-list/NVE recipes.
+5. **[`loup-t/training-and-optimizers.md`](loup-t/training-and-optimizers.md)** — Blocked SOAP + Cautious Adam recipes, `D1` locality profiles, DAgger/melt stability, committee ensembles, and experimental discipline.
+6. **[`loup-t/negative-results.md`](loup-t/negative-results.md)** — Searchable ledger of killed architectures, kernels, precision schemes, and optimizer choices (check **before** proposing new work).
+7. **[`loup-t/backlog.md`](loup-t/backlog.md)** — Strictly open, untried, or in-progress P0/P1/P2/P3 work with concrete next actions and exit gates.
 
 ---
 
@@ -24,7 +25,8 @@ Read the six live documents in [`loup-t/`](loup-t/) in this order:
 | **Gen 1** | **Loup-S** | [`archive/studies/LOUP_S_DESIGN.md`](archive/studies/LOUP_S_DESIGN.md) | First per-system MACE-family student (`s64l0`/`s64r8`, Stage 0–Phase 2) and native `libloupstrain` trainer; established SOAP + gauge-centered distillation. |
 | **Gen 2** | **FastLR-SK** | [`../docs/loupgym/distill.md`](../docs/loupgym/distill.md) | Compact low-rank symmetric-kernel students integrated into the LoupGym distillation pipeline; proved sub-10 ns A100 feasibility and motivated the sub-1 ns B200 redesign. |
 | **Gen 3 (Active)** | **Loup-T (`LOUPT_WS`)** | [`loup-t/`](loup-t/) | Native CUDA C++ trainer (`src/train/loupt/`) and workspace-fused MD engines targeting `< 1.0 ns/atom-step` on B200 and `<= 5.0 ns/atom-step` on A100. |
-| **Gen 3 (Local 5060 Ti tracks)** | **Bond Student** & **Probe-Density Student** | [`bond-student/frontier.md`](bond-student/frontier.md), [`probe-density-student/README.md`](probe-density-student/README.md) | Self-contained experimental tracks exploring bond-explicit water models ([`bond-student/design.md`](bond-student/design.md)) and probe-density kernels on RTX 5060 Ti. *(Do not move these directories; executable scripts hardcode their paths.)* |
+| **Gen 3 (Experimental Tracks)** | **`TC-Edge` (`TCE1–17`), `U1-Water` r-RESPA, `MS1-v2`, `Loup-T-DF`** | [`loup-t/tce-and-experimental-architectures.md`](loup-t/tce-and-experimental-architectures.md) | All-Tensor-Core edge+atom `TCE-Rad` / `TCE-Rad-TS` (`TCE16c` verified on Ada `sm_89`, `TCE17` compiled), `U1-Water` `2.4–2.8×` exact-NVE r-RESPA, plus shelved/killed `MS1-v2` and `Loup-T-DF`. |
+| **Gen 3 (Local 5060 Ti tracks)** | **Bond Student** & **Probe-Density Student** | [`bond-student/frontier.md`](bond-student/frontier.md), [`probe-density-student/README.md`](probe-density-student/README.md) | Self-contained experimental tracks exploring bond-explicit water models (killed), pair-table calibration & STO short-contact caps (won), and 16-bit angular-state replay compression (won) on RTX 5060 Ti. *(Do not move these directories; executable scripts hardcode their paths.)* |
 
 ---
 

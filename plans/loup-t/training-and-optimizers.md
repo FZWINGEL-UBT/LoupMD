@@ -108,6 +108,17 @@ Different systems hit completely different physical bottlenecks (resolution, ran
 - **No long-range polarization field (`B2-Q`) for short-range teachers:** Field-free `B2-E`/`B2-V`/`B2-R` consistently beat `B2-Q` on MH-1 and OFF24-medium labels.
 - **Analytic intramolecular `U1-Water` separation WINS (non-reactive Water):** Subtracting a 10-term analytic Morse O–H + anharmonic H–O–H angle potential removes `68.55%` of raw force RMS (`860.6 -> 270.6 meV/Å`), *improves* neural accuracy (`18.60 -> 18.03 meV/Å` on `u1_dag_s31n20w`), and creates a `4.62×` timescale gap (`9.46 fs` intra vs `43.67 fs` residual) enabling exact-NVE `k=3` r-RESPA (`2.37–2.77×` `ns/day`).
 
+### 2.5 Teacher Locality Profiles (`D1`) & Committee Ensembles (`#2` / `A9`)
+
+- **`D1` Teacher Locality Profiles (explains why `FMR-3` works on STO and fails on Water):**
+  - **SrTiO₃ (`MACE-MH-1` `omat_pbe`, `float64`):** Perturbing all atoms at $r > R$ gives `3.5 Å: 506.6`, `4.0 Å: 299.4`, `4.5 Å: 235.4`, **`5.5 Å: 194.7`** (`Ti=269.1, O=141.8, Sr=66.3`), `6.5 Å: 126.5`, `7.5 Å: 104.2 meV/Å` (shell `[5.5, 6.5] Å` = `168.3 meV/Å`). Yet pairwise DSF differs by only `11 meV/Å` between `5.5` and `7.5 Å`, proving STO's long-range tail is **multi-hop many-body induction** (`FMR-3 Part B` `--b2r-iter 2`).
+  - **Water (`MACE-OFF24-medium`):** Rigid H₂O outer $r_O > R$ gives `3.0 Å: 43.3`, `3.6 Å: 21.2`, `4.5 Å: 17.8`, `5.5 Å: 12.7`, `6.5 Å: 9.1`, `8.0 Å: 4.9 meV/Å`. Crucially, in shell `[3.6, 5.5] Å`, **H-only (`12.25 meV/Å`) nearly equals O-only (`13.38 meV/Å`)** because outer H positions modulate the O–H bond dipole — which is why both `FMR-3` banding/H-quieting and `S-D` shortened H–H/O–H cutoffs fail on Water.
+- **`#2` Checkpoint-Zoo Ensembles & Uncertainty Calibration:**
+  - **STO (Top-3 committee: `fmr2b3 + fmr2b2 + s31n07`):** **`5.412 / 3.782 meV/Å`** (`-13.3% / -12.3%` below best single `6.24 / 4.31`); frame-level committee std correlates with true force error at **Pearson `0.9907` / Spearman `0.9537`** (`valid`) and `0.882 / 0.840` (`test`).
+  - **Water (5-model committee):** **`17.277 / 17.333 meV/Å`** (`-7.0% / -7.3%` below `s31n20w` `18.57 / 18.70`); frame-level std vs error **Pearson `0.9481 / 0.9429`**, Spearman `0.860 / 0.855`.
+  - This strong calibration powers zero-cost on-policy DAgger frame selection (`§2.2`); an additional `A9` committee-FD probe dataset (`sto_train_a9_fd.xyz`, 366 base + 730 probes) and `sto_train_distill50.xyz` (alpha=0.50 ensemble soft-label set) are built in `distill_work/` for future data-limited chemistries.
+- **Angular order (`S-F` `lmax=3`) & per-species masking (`--l1-lmax1-z 38`):** Upgrading `lmax=2 -> 3` cuts STO error `-7.8..-8.7%` (`sf_sto_l3_38_c16` `6.23/4.21`, `sf_fmr2b5_l3` `5.59/3.91`) and Molten Salt `-5.1..-5.9%` (`14.14/14.05`), and breaks `< 10 meV/Å` at just `15.3` edges/at (`sf_sto_l3_36` `9.69/6.95`). Masking Sr to `lmax=1` (`--l1-lmax1-z 38`) **passes** (`<= +0.23 meV/Å`) on `B2-R` (`lmax=2` & `3`) because Layer-2 quadrupoles recover Sr distortion, but **fails** (`+1.52 meV/Å`) on `B2-V`.
+
 ---
 
 ## 3. Evaluation Hygiene & Experimental Discipline

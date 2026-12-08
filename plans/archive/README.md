@@ -1,6 +1,6 @@
 # Distilled-Student Documentation Archive
 
-This directory preserves historical wave logs, closed Gen 1 / Gen 2 studies, research prompts, and old Pareto figure snapshots with zero data loss. All actionable findings have been distilled into the six live documents in [`../loup-t/`](../loup-t/).
+This directory preserves historical wave logs, closed Gen 1 / Gen 2 studies, research prompts, and old Pareto figure snapshots with zero data loss. All actionable findings have been distilled into the seven live documents in [`../loup-t/`](../loup-t/).
 
 ---
 
@@ -10,7 +10,7 @@ This directory preserves historical wave logs, closed Gen 1 / Gen 2 studies, res
 |---|---|---|---|
 | [`logs/fast-student-redesign.md`](logs/fast-student-redesign.md) | 30 Nov – 3 Dec 2026 | Original Loup-T sub-1 ns redesign plan and chronological build/kernel/experiment waves (`FSR` rounds). | [`../loup-t/frontier.md`](../loup-t/frontier.md), [`../loup-t/spec.md`](../loup-t/spec.md), [`../loup-t/gpu-kernel-playbook.md`](../loup-t/gpu-kernel-playbook.md) |
 | [`logs/loup-t-history-digest.md`](logs/loup-t-history-digest.md) | 3 Dec 2026 | Condensed history digest summarizing early Loup-T waves (`FSR`, `DRA`, `SPEC`, `FT`) and ruled-out ideas. | [`../loup-t/frontier.md`](../loup-t/frontier.md), [`../loup-t/negative-results.md`](../loup-t/negative-results.md) |
-| [`logs/loup-t-ideas-to-try.md`](logs/loup-t-ideas-to-try.md) | 3 – 8 Dec 2026 | Ranked queue of ideas from 5 external docs (`DR1`–`DR5`) + `MTP-GPU` (`P1`), with running wave/screen logs appended. | [`../loup-t/backlog.md`](../loup-t/backlog.md), [`../loup-t/negative-results.md`](../loup-t/negative-results.md), [`../loup-t/frontier.md`](../loup-t/frontier.md) |
+| [`logs/loup-t-ideas-to-try.md`](logs/loup-t-ideas-to-try.md) | 3 – 8 Dec 2026 | Ranked queue of ideas (`DR1`–`DR5`, `P1`), `LOUPT_WS` Waves 7–17 (`ws8–ws29`), `FMR-3`, `MS1-v2`, `U1-Water` r-RESPA, and `TC-Edge` (`TCE1–TCE16c`). | [`../loup-t/tce-and-experimental-architectures.md`](../loup-t/tce-and-experimental-architectures.md), [`../loup-t/frontier.md`](../loup-t/frontier.md), [`../loup-t/negative-results.md`](../loup-t/negative-results.md), [`../loup-t/backlog.md`](../loup-t/backlog.md) |
 | [`logs/ilmlip-a100-h100-kernels.md`](logs/ilmlip-a100-h100-kernels.md) | 28 Nov 2026 | Offline register/spill census (`sm_80`, `sm_90`, `sm_120`) and A100/H100 kernel plan for FastLR-SK students. | [`../loup-t/gpu-kernel-playbook.md`](../loup-t/gpu-kernel-playbook.md) |
 | [`logs/deep-research-assessment-2026-12-03.md`](logs/deep-research-assessment-2026-12-03.md) | 3 Dec 2026 | Technical assessment of the three B200 architecture proposals (`A`, `B`, `C`) from the deep-research report. | [`../loup-t/negative-results.md`](../loup-t/negative-results.md), [`../loup-t/gpu-kernel-playbook.md`](../loup-t/gpu-kernel-playbook.md) |
 
