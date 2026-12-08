@@ -155,6 +155,12 @@ def _load_lib():
         c_i, c_i, c_i, c_i, c_fp, c_fp, ctypes.POINTER(MaceFtOptConfig), c_d, c_fp, c_dp, c_dp, c_cp, c_i
     ]
     lib.mace_ft_soap_block_run.restype = c_i
+    lib.mace_ft_soap_plan_size.argtypes = [c_p]
+    lib.mace_ft_soap_plan_size.restype = c_i
+    lib.mace_ft_soap_plan.argtypes = [c_p, c_i, c_i64p]
+    lib.mace_ft_soap_plan.restype = c_i
+    lib.mace_ft_soap_stats.argtypes = [c_p, c_dp]
+    lib.mace_ft_soap_stats.restype = c_i
     lib.mace_ft_last_error.argtypes = [c_p]
     lib.mace_ft_last_error.restype = c_cp
 
@@ -403,6 +409,29 @@ class CudaMaceTrainer:
         c = MaceFtOptConfig(**{**cfg, "kind": _OPT_KINDS[cfg["kind"]]})
         if self._lib.mace_ft_set_optimizer(self._h, ctypes.byref(c)) != 0:
             raise RuntimeError(f"mace_ft_set_optimizer failed: {self._err()}")
+
+    def soap_plan(self) -> list[tuple[int, int, int, int, int, int, int, int]]:
+        """The soap optimizer's SOAP block stacks (empty for adamw / adam): per stack (tensor index, b, m, n, offset,
+        batch stride, row stride, column stride), in elements of the flat tensor, so that
+        ``torch.as_strided(t, (b, m, n), (sb, sm, sn), offset)`` is the stack. Tensors not listed train with Adam."""
+        n = self._lib.mace_ft_soap_plan_size(self._h)
+        if n < 0:
+            raise RuntimeError(f"mace_ft_soap_plan_size failed: {self._err()}")
+        out, buf = [], (ctypes.c_int64 * 8)()
+        for k in range(n):
+            if self._lib.mace_ft_soap_plan(self._h, k, buf) != 0:
+                raise RuntimeError(f"mace_ft_soap_plan failed: {self._err()}")
+            out.append(tuple(int(x) for x in buf))
+        return out
+
+    def soap_stats(self) -> dict:
+        """The soap optimizer's ``state_bytes`` (device memory it allocated), ``unpreconditioned_sides`` (cut by
+        ``soap_max_dim``), ``last_refresh_ms`` (the last basis refresh) and ``refreshes`` (so far)."""
+        buf = (ctypes.c_double * 4)()
+        if self._lib.mace_ft_soap_stats(self._h, buf) != 0:
+            raise RuntimeError(f"mace_ft_soap_stats failed: {self._err()}")
+        return {"state_bytes": int(buf[0]), "unpreconditioned_sides": int(buf[1]), "last_refresh_ms": float(buf[2]),
+                "refreshes": int(buf[3])}
 
     def step(self, lr_head: float, lr_trunk: float, max_grad_norm: float = 10.0,
              anchor_weight: float = 1e-2, ema_decay_cap: float = 0.985) -> None:

@@ -210,6 +210,20 @@ def test_cuda_validator_soap_ignores_muon_keys_and_maps_cautious():
     assert c["cautious"] == 1 and c["kind"] == "soap"
 
 
+def test_soap_eps_reaches_both_backends():
+    """soap_eps is a recipe key MuonAdam honours: the CUDA config carries it, GroupedMuonAdam passes it on."""
+    assert cuda_optimizer_config({"kind": "muon", "matrix": "soap"})["soap_eps"] == 1e-8
+    assert cuda_optimizer_config(optimizer_config("soap", {"soap_eps": 1e-6}))["soap_eps"] == 1e-6
+    for bad in (0.0, -1e-8, float("inf"), float("nan")):
+        with pytest.raises(InputError, match="soap_eps"):
+            cuda_optimizer_config({"kind": "muon", "matrix": "soap", "soap_eps": bad})
+    model = _Toy()
+    named = list(model.named_parameters())
+    opt = build_optimizer(optimizer_config("soap", {"soap_eps": 1e-6}), model,
+                          [{"params": [p for _, p in named], "lr": 1e-3}], named, 1e-3)
+    assert [mo.soap_eps for mo in opt.parts] == [1e-6]
+
+
 def test_ensure_cusolver_takes_the_loader_path_then_the_nvidia_wheel(tmp_path, monkeypatch):
     """The layout of cuda-toolkit[cusolver] 13.2: ``site-packages/nvidia/cu13/lib/libcusolver.so.12``. The library opens
     cuSOLVER by name, so a wheel's file is preloaded with RTLD_GLOBAL; LOUP_CUSOLVER_LIB comes before both."""

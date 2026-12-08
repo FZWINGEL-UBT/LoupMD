@@ -1,19 +1,22 @@
-"""Optimizer options of the CUDA fine-tune library: the explicit AdamW defaults against the implicit ones, and the SOAP
-block engine against ``MuonAdam._soap``."""
+"""Optimizer options of the CUDA fine-tune library: the explicit AdamW defaults against the implicit ones, the SOAP
+block engine against ``MuonAdam._soap``, and the trainer's soap step against ``MuonAdam`` per learning-rate group."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
+import time
 
 import numpy as np
 import pytest
 
 from loupgym.finetune.cuda_backend import CudaMaceTrainer, build_frame_graph, collate_graphs, soap_block_run
 from loupgym.finetune.optim import cuda_optimizer_config
+from loupmd import ensure_loup_bundle
 
-from gpu_support import srtio3
+from gpu_support import find_model, srtio3
 
 Z2SP = {8: 0, 22: 1, 38: 2}  # the bundle of the ``sto_bundle`` fixture: elements sorted by atomic number
 
@@ -87,9 +90,22 @@ def test_set_optimizer_refuses_bad_values_and_late_calls(sto_bundle):
                      ({"weight_decay": -1.0}, "weight_decay"), ({"amsgrad": 1}, "amsgrad")):
         with pytest.raises(RuntimeError, match=msg):
             tr.set_optimizer({**base, **bad})
-    with pytest.raises(RuntimeError, match="soap: not built yet"):
-        tr.set_optimizer(cuda_optimizer_config({"kind": "muon", "matrix": "soap"}))
+    soap = cuda_optimizer_config(_SOAP)
+    for bad, msg in (({"soap_every": 0}, "soap_every"), ({"soap_beta2": 1.0}, "soap_betas"),
+                     ({"soap_eps": 0.0}, "soap_eps"), ({"soap_eps": math.inf}, "soap_eps"),
+                     ({"muon_lr_mult": 0.0}, "muon_lr_mult"), ({"soap_max_dim": -1}, "soap_max_dim"),
+                     ({"soap_jacobi": 1, "jacobi_tol": 0.0}, "LOUP_SOAP_TOL"),
+                     ({"soap_jacobi": 1, "jacobi_sweeps": 0}, "jacobi_sweeps"), ({"soap_f64": 2}, "soap_f64"),
+                     ({"cautious": 2}, "cautious"), ({"beta1": 1.0}, "betas")):
+        with pytest.raises(RuntimeError, match=msg):
+            tr.set_optimizer({**soap, **bad})
+    assert tr.soap_plan() == []
+    tr.set_optimizer(soap)
+    assert tr.soap_plan()
     tr.set_optimizer(cuda_optimizer_config({"kind": "adam"}))  # the failed calls left the trainer usable
+    assert tr.soap_plan() == []
+    with pytest.raises(RuntimeError, match="not soap"):
+        tr.soap_stats()
     _steps([tr], n=1, seed=0)
     with pytest.raises(RuntimeError, match="before the first step"):
         tr.set_optimizer(base)
@@ -261,3 +277,269 @@ def test_missing_cusolver_gives_install_hint():
     assert p.returncode == 0, p.stderr[-2000:]
     out = json.loads(next(x for x in p.stdout.splitlines() if x.startswith("RESULT "))[7:])
     assert "cuda-toolkit[cusolver]" in out["eigh_error"] and out["jacobi_ok"]
+
+
+# --------------------------------------------------------------------------------------------- SOAP in the trainer
+
+_SOAP = {"kind": "muon", "matrix": "soap"}
+
+
+@pytest.fixture(scope="module")
+def mh1_bundle():
+    return ensure_loup_bundle(find_model("mace-mh-1.model"), [3, 15, 16, 17])
+
+
+def _soap_trainer(bundle: str, strategy: str = "full", **oc) -> CudaMaceTrainer:
+    tr = CudaMaceTrainer(bundle, strategy=strategy)
+    tr.set_optimizer(cuda_optimizer_config({**_SOAP, **oc}))
+    return tr
+
+
+def _is_head(name: str, n_layers: int) -> bool:
+    """The readouts and the top layer's W_sc, prod_w and W_p train at lr_head (load_model_ft, mace_ft_bundle.cuh)."""
+    layer, _, leaf = name.partition(".")
+    return leaf.startswith("ro_") or (layer == f"L{n_layers - 1}" and leaf.startswith(("W_sc_", "prod_w", "W_p_")))
+
+
+def _lr_scale(w0: np.ndarray) -> np.float32:
+    """register_param's lr_scale from the pretrained values: rms / 0.1 below an rms of 0.1, else 1 (float32)."""
+    rms = np.float32(np.sqrt(np.sum(w0.astype(np.float64) ** 2) / w0.size))
+    return rms / np.float32(0.1) if np.float32(0.0) < rms < np.float32(0.1) else np.float32(1.0)
+
+
+def _frozen_rows(tr: CudaMaceTrainer, bundle: str) -> dict[int, np.ndarray]:
+    """Per trainable first_C0 tensor, the mask of its frozen elements: row s Jp + Jp - 1 of each species s."""
+    from loupmd.export.bundle import read_bundle
+
+    meta, _ = read_bundle(bundle)
+    out = {}
+    for i, name, n, t in tr.list_params():
+        layer, _, leaf = name.partition(".")
+        if t and leaf.startswith("first_C0_"):
+            jp = int(meta[f"{layer}.J"]) - 1
+            mask = np.zeros((tr.S * jp, n // (tr.S * jp)), dtype=bool)
+            mask[jp - 1::jp] = True
+            out[i] = mask.reshape(-1)
+    return out
+
+
+def _random_grads(tr: CudaMaceTrainer, seed: int, frozen: dict | None = None) -> dict[int, np.ndarray]:
+    """Gradients at a fine-tune's scale (1e-4) for every trainable tensor; zero on the ``frozen`` masks."""
+    rng = np.random.default_rng(100 + seed)
+    out = {}
+    for i, _, n, t in tr.list_params():
+        if t and n > 0:
+            g = (1e-4 * rng.standard_normal(n)).astype(np.float32)
+            if frozen and i in frozen:
+                g[frozen[i]] = 0.0
+            out[i] = g
+    return out
+
+
+def _set_grads(tr: CudaMaceTrainer, grads: dict[int, np.ndarray]) -> None:
+    for i, g in grads.items():
+        tr.set_param(i, 1, g)
+
+
+def _in_first_range(grads: dict, first: dict, plan: list) -> dict:
+    """``grads`` with each non-square SOAP block moved into the range of the ``first`` step's block: rows (m < n)
+    into the first block's row space, columns (m > n) into its column space.
+
+    At the refresh the larger side's statistic (prod_w's R = G^T G: 128 x 128 of rank 29 or 13) has a zero eigenspace,
+    whose basis is arbitrary: Jacobi rotates it by angles that rounding noise decides, so the library and torch end up
+    with different bases there. A later gradient with components in that space then gets a basis-dependent update,
+    since Adam's second moment is elementwise in the rotated basis. Inside the range both bases agree."""
+    out = dict(grads)
+    for p, b, m, n, off, sb, sm, sn in plan:
+        if m == n:
+            continue
+        assert (off, sb, sm, sn) == (0, m * n, n, 1) and grads[p].size == b * m * n  # whole contiguous tensors
+        g1 = first[p].reshape(b, m, n).astype(np.float64)
+        g = grads[p].reshape(b, m, n).astype(np.float64)
+        if m < n:
+            vh = np.linalg.svd(g1, full_matrices=False)[2]          # [b, m, n]: the row space
+            g = (g @ vh.transpose(0, 2, 1)) @ vh
+        else:
+            u = np.linalg.svd(g1, full_matrices=False)[0]           # [b, m, n]: the column space
+            g = u @ (u.transpose(0, 2, 1) @ g)
+        out[p] = g.astype(np.float32).reshape(-1)
+    return out
+
+
+class _Reference:
+    """The trainer's soap step in PyTorch: GroupedMuonAdam's arrangement (one ``MuonAdam`` per (is_head, lr_scale)
+    group, stepped with the group's rate) on torch copies of the trainable tensors, the SOAP views taken from
+    ``soap_plan()`` with ``as_strided``, and the library's order around it: the global clip (norm of grad * lr_scale)
+    on the total gradient first, the EMA after."""
+
+    def __init__(self, tr: CudaMaceTrainer, oc: dict):
+        torch = pytest.importorskip("torch")
+        from loupgym.fasttrain.muon import MuonAdam
+
+        self.torch = torch
+        views: dict[int, list] = {}
+        for p, b, m, n, off, sb, sm, sn in tr.soap_plan():
+            views.setdefault(p, []).append(((b, m, n), (sb, sm, sn), off))
+
+        def view_fn(_model, name, t):
+            v = views.get(int(name))
+            return None if v is None else [t.as_strided(*a) for a in v]
+
+        self.w0, self.w, self.ema, self.scale = {}, {}, {}, {}
+        groups: dict[tuple, list[int]] = {}
+        for i, name, n, t in tr.list_params():
+            if not t or n == 0:
+                continue
+            self.w0[i] = torch.tensor(tr.get_param(i, 0), device="cuda")
+            self.w[i] = torch.nn.Parameter(self.w0[i].clone())
+            self.ema[i] = self.w0[i].clone()
+            self.scale[i] = _lr_scale(tr.get_param(i, 4))
+            groups.setdefault((_is_head(name, tr.n_layers), self.scale[i]), []).append(i)
+        c = cuda_optimizer_config({**_SOAP, **oc})
+        kw = dict(matrix="soap", betas=tuple(oc.get("betas", (0.9, 0.999))), eps=oc.get("eps", 1e-8),
+                  amsgrad=bool(c["amsgrad"]), cautious=oc.get("cautious", ""), muon_lr_mult=c["muon_lr_mult"],
+                  soap_betas=(c["soap_beta1"], c["soap_beta2"]), soap_every=c["soap_every"], soap_eps=c["soap_eps"],
+                  soap_dtype="float64" if c["soap_f64"] else "float32",
+                  soap_eig="jacobi" if c["soap_jacobi"] else "eigh", soap_max_dim=c["soap_max_dim"], views=view_fn)
+        self.parts = [(key, ids, MuonAdam(None, [(str(i), self.w[i]) for i in ids], **kw))
+                      for key, ids in groups.items()]
+        assert len(self.parts) >= 2 and any(k[0] for k, _, _ in self.parts) and not all(k[0] for k, _, _ in self.parts)
+
+    def step(self, grads: dict, lr_head: float, lr_trunk: float, t: int, max_grad_norm: float = 0.0,
+             ema_cap: float = 0.985) -> None:
+        """``grads``: the total gradient, anchor term included."""
+        torch = self.torch
+        g = {i: torch.tensor(grads[i], device="cuda") for i in self.w}
+        if max_grad_norm > 0.0:
+            norm = math.sqrt(sum(float(((x.double() * float(self.scale[i])) ** 2).sum()) for i, x in g.items()))
+            if norm > max_grad_norm:  # the library takes max_grad_norm as float32
+                clip = float(np.float32(float(np.float32(max_grad_norm)) / (norm + 1e-12)))
+                g = {i: x * clip for i, x in g.items()}
+        with torch.no_grad():
+            for (head, scale), ids, mo in self.parts:
+                mo.step({id(self.w[i]): g[i] for i in ids}, float(np.float32(lr_head if head else lr_trunk) * scale))
+            omd = float(np.float32(1.0 - min(ema_cap, (1.0 + t) / (10.0 + t))))
+            for i, w in self.w.items():
+                self.ema[i] -= omd * (self.ema[i] - w.detach())
+
+
+def _assert_params_close(tr: CudaMaceTrainer, ref: _Reference, rtol: float) -> None:
+    """Values and EMAs within rtol (atol rtol * max|w|) of the reference; prints the largest update difference as a
+    fraction of the tensor's largest update."""
+    bad, worst = [], (0.0, "none")
+    names = {i: name for i, name, _, _ in tr.list_params()}
+    for i, w in ref.w.items():
+        w0 = ref.w0[i].cpu().numpy().astype(np.float64)
+        for which, want in ((0, w.detach()), (2, ref.ema[i])):
+            want, got = want.cpu().numpy(), tr.get_param(i, which)
+            diff = np.abs(got.astype(np.float64) - want)
+            if np.any(diff > rtol * np.abs(want) + rtol * np.abs(want).max()):
+                bad.append(f"{names[i]} {'value' if which == 0 else 'EMA'}: max |diff| {diff.max():.3g}")
+            if which == 0:
+                rel = diff.max() / max(np.abs(want - w0).max(), 1e-30)
+                worst = max(worst, (rel, names[i]))
+    print(f"\n  largest update difference {worst[0]:.2e} of the tensor's largest update ({worst[1]})")
+    assert not bad, bad
+
+
+@pytest.mark.parametrize("oc,clip_anchor", [
+    ({}, False),
+    ({"muon_lr_mult": 0.5, "soap_eps": 1e-6}, False),        # applied once (the engine's), and honoured
+    ({"amsgrad": True, "cautious": "adam", "betas": (0.8, 0.99)}, False),
+    ({}, True),
+    ({"soap_eig": "eigh"}, False),
+], ids=["defaults", "lr_mult-soap_eps", "adam_options", "clip-anchor", "eigh"])
+def test_soap_trainer_matches_muonadam(sto_bundle, oc, clip_anchor):
+    """Three steps at lr_head 1e-4 and lr_trunk 2.5e-5 (head and trunk groups of several lr_scale each) against the
+    reference, one refresh (step 1); with clip_anchor the clip is active (half the norm) and the anchor term is as
+    large as the gradient. Steps 2 and 3 keep prod_w's non-square blocks in the first step's range (_in_first_range).
+
+    The reference gets the total gradient, with the anchor term computed from the library's values with the library's
+    coefficient (2 anchor_weight / n_trainable). Its own w - w0 would carry float32 rounding (~1e-8 at coefficient 1,
+    as large as soap_eps) into prod_w's zero eigenspace, whose basis is arbitrary."""
+    oc = {"soap_eig": "jacobi", "soap_every": 100, **oc}
+    tr = _soap_trainer(sto_bundle, **oc)
+    ref = _Reference(tr, oc)
+    frozen = _frozen_rows(tr, sto_bundle)
+    plan = tr.soap_plan()
+    anchor_weight = 0.5 * tr.n_trainable if clip_anchor else 0.0
+    coeff = np.float32(2.0) * np.float32(anchor_weight) / np.float32(tr.n_trainable)
+    first = None
+    for t in range(1, 4):
+        grads = _random_grads(tr, seed=t, frozen=frozen)
+        anchor = {i: coeff * (tr.get_param(i, 0) - tr.get_param(i, 4)) for i in grads}  # the library's; 0 at step 1
+        total = {i: grads[i] + anchor[i] for i in grads}
+        if first is None:
+            first = total
+        else:  # the total, anchor term included, in the first step's range: the gradient set is total - anchor
+            total = _in_first_range(total, first, plan)
+            grads = {i: total[i] - anchor[i] for i in grads}
+            total = {i: grads[i] + anchor[i] for i in grads}
+        clip = 0.0
+        if clip_anchor:  # half the norm the step will see
+            clip = 0.5 * math.sqrt(sum(float(np.sum((x.astype(np.float64) * float(ref.scale[i])) ** 2))
+                                       for i, x in total.items()))
+        _set_grads(tr, grads)
+        tr.step(1e-4, 2.5e-5, max_grad_norm=clip, anchor_weight=anchor_weight, ema_decay_cap=0.985)
+        ref.step(total, 1e-4, 2.5e-5, t, max_grad_norm=clip)
+    _assert_params_close(tr, ref, rtol=1e-5)
+
+
+def test_soap_step_zeroes_gradients(sto_bundle):
+    tr = _soap_trainer(sto_bundle)
+    _set_grads(tr, _random_grads(tr, 0))
+    tr.step(1e-4, 1e-4)
+    assert all(not tr.get_param(i, 1).any() for i, _, _, t in tr.list_params() if t)
+
+
+def test_soap_plan_only_trainable_tensors(sto_bundle):
+    tr = _soap_trainer(sto_bundle, strategy="top")
+    trainable = {i for i, _, _, t in tr.list_params() if t}
+    frozen = {i: tr.get_param(i, 0) for i, _, _, t in tr.list_params() if not t}
+    assert {p for p, *_ in tr.soap_plan()} <= trainable
+    _set_grads(tr, _random_grads(tr, 0))
+    tr.step(1e-4, 1e-4)
+    for i, w in frozen.items():
+        np.testing.assert_array_equal(tr.get_param(i, 0), w)
+
+
+def test_soap_plan_follows_the_block_table(sto_bundle):
+    """OMAT-0 medium (layer 0 first_hidden, kind 2; layer 1 kind 3): per-path W_lin blocks, per-species stacks, prod_w
+    whole per species; layer 0's W_up and W_lin are never read (first_C0 stands in for them), so they stay with Adam."""
+    tr = _soap_trainer(sto_bundle)
+    names = {i: name for i, name, _, _ in tr.list_params()}
+    plan = {names[p]: (b, m, n, off, sb, sm, sn) for p, b, m, n, off, sb, sm, sn in tr.soap_plan()}
+    assert len(plan) == len(tr.soap_plan())  # one block stack per tensor
+    assert plan["L1.W_lin_0"] == (2, 128, 128, 0, 128 * 128, 128, 1)       # path-major: [n_l3 C_x, lin_cols]
+    assert plan["L1.W_lin_1"] == (3, 128, 128, 0, 128 * 128, 128, 1)
+    assert plan["L0.W_skip_msg_2"] == (3, 128, 128, 0, 128 * 128, 128, 1)
+    assert plan["L1.W_sc_0"] == (3, 128, 128, 0, 128 * 128, 128, 1)
+    assert plan["L0.prod_w"] == (3, 29, 128, 0, 29 * 128, 128, 1)
+    assert plan["L1.W_up_1"] == (1, 128, 128, 0, 128 * 128, 128, 1)
+    assert not any(k.startswith(("L0.W_lin_", "L0.W_up_", "L0.first_C0_", "embedding")) or ".ro_" in k for k in plan)
+    assert set(plan) >= {"L0.W_p_0", "L0.W_p_1", "L1.W_p_0", "L1.prod_w", "L1.W_up_0"}
+
+
+def test_mh1_plan_counts(mh1_bundle):
+    tr = CudaMaceTrainer(mh1_bundle, strategy="full")
+    with pytest.raises(RuntimeError, match="up to 256"):
+        tr.set_optimizer(cuda_optimizer_config({**_SOAP, "soap_eig": "jacobi"}))
+    tr.set_optimizer(cuda_optimizer_config(_SOAP))
+    plan = tr.soap_plan()
+    ms = []
+    for t in range(2):  # the refresh at step 1, then a step without one
+        _set_grads(tr, _random_grads(tr, t))
+        t0 = time.perf_counter()
+        tr.step(1e-4, 1e-4)
+        tr.get_param(0, 0)  # synchronises
+        ms.append(1e3 * (time.perf_counter() - t0))
+    s = tr.soap_stats()
+    names = {i: name for i, name, _, _ in tr.list_params()}
+    sides = sorted({max(m, n) for _, b, m, n, *_ in plan}, reverse=True)
+    print(f"\nMH-1 soap plan: {len({p for p, *_ in plan})} tensors, {sum(b * m * n for _, b, m, n, *_ in plan)} "
+          f"weights in {len(plan)} block stacks; state {s['state_bytes'] / 1e6:.1f} MB; unpreconditioned sides "
+          f"{s['unpreconditioned_sides']}; refresh {s['last_refresh_ms']:.1f} ms ({s['refreshes']}); step with the "
+          f"refresh {ms[0]:.1f} ms, without {ms[1]:.1f} ms; widest sides {sides[:4]}; {s}")
+    print("  " + ", ".join(f"{names[p]} {b}x{m}x{n}" for p, b, m, n, *_ in plan))
+    assert s["unpreconditioned_sides"] == 0 and any(max(m, n) == 512 for _, b, m, n, *_ in plan)
+    assert s["refreshes"] == 1 and s["last_refresh_ms"] > 0.0

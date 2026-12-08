@@ -6,7 +6,7 @@
 contractions, and Adam takes the rest. ``soap`` is shorthand for ``{"kind": "muon", "matrix": "soap"}``, as in
 the ``soapNN`` recipes. The other keys are the recipe's: ``betas``, ``eps``, ``amsgrad``, ``weight_decay``
 (AdamW/Adam), and ``momentum``, ``nesterov``, ``scale``, ``muon_lr_mult``, ``ns_steps``, ``ns_polish``, ``magma``,
-``muon_wd``, ``adam_rms``, ``soap_betas``, ``soap_every``, ``soap_dtype``, ``soap_eig``, ``soap_max_dim``,
+``muon_wd``, ``adam_rms``, ``soap_betas``, ``soap_every``, ``soap_eps``, ``soap_dtype``, ``soap_eig``, ``soap_max_dim``,
 ``normuon_beta``, ``cautious`` (``muon``).
 
 Fine-tuning keeps separate learning rates for the readout head and the trunk, so ``muon`` runs one
@@ -25,7 +25,8 @@ OPTIMIZERS = ("adamw", "adam", "muon", "soap")
 _ADAM_KEYS = {"kind", "betas", "eps", "amsgrad", "weight_decay"}
 _MUON_KEYS = _ADAM_KEYS | {
     "momentum", "nesterov", "scale", "muon_lr_mult", "ns_steps", "ns_polish", "magma", "muon_wd", "matrix",
-    "adam_rms", "soap_betas", "soap_every", "soap_dtype", "soap_eig", "soap_max_dim", "normuon_beta", "cautious",
+    "adam_rms", "soap_betas", "soap_every", "soap_eps", "soap_dtype", "soap_eig", "soap_max_dim", "normuon_beta",
+    "cautious",
 }
 
 
@@ -128,9 +129,12 @@ def cuda_optimizer_config(oc: Mapping[str, Any]) -> dict:
     mult = float(oc.get("muon_lr_mult", 1.0))
     if not (mult > 0.0 and math.isfinite(mult)):
         raise InputError(f"optimizer muon_lr_mult must be positive, got {mult}")
+    soap_eps = float(oc.get("soap_eps", 1e-8))
+    if not (soap_eps > 0.0 and math.isfinite(soap_eps)):
+        raise InputError(f"optimizer soap_eps must be positive, got {soap_eps}")
     return {
         "kind": kind, "beta1": b1, "beta2": b2, "eps": eps, "weight_decay": wd, "amsgrad": int(amsgrad),
-        "cautious": _CUDA_CAUTIOUS[cautious], "soap_beta1": soap_b1, "soap_beta2": soap_b2, "soap_eps": 1e-8,
+        "cautious": _CUDA_CAUTIOUS[cautious], "soap_beta1": soap_b1, "soap_beta2": soap_b2, "soap_eps": soap_eps,
         "muon_lr_mult": mult, "jacobi_tol": float(os.environ.get("LOUP_SOAP_TOL", "1e-7")),
         "soap_every": every, "soap_f64": int(dtype == "float64"), "soap_jacobi": int(eig == "jacobi"),
         "soap_max_dim": max_dim, "jacobi_sweeps": 30,
@@ -178,8 +182,9 @@ class GroupedMuonAdam:
                 ns_steps=oc.get("ns_steps", 5), ns_polish=oc.get("ns_polish", 0), magma=oc.get("magma", False),
                 muon_wd=oc.get("muon_wd", 0.0), matrix=oc.get("matrix", "ns"), adam_rms=oc.get("adam_rms", False),
                 soap_betas=tuple(oc.get("soap_betas", (0.95, 0.95))), soap_every=oc.get("soap_every", 10),
-                soap_dtype=oc.get("soap_dtype", "float64"), soap_eig=oc.get("soap_eig", "eigh"),
-                soap_max_dim=oc.get("soap_max_dim", 0), normuon_beta=oc.get("normuon_beta", 0.95),
+                soap_eps=oc.get("soap_eps", 1e-8), soap_dtype=oc.get("soap_dtype", "float64"),
+                soap_eig=oc.get("soap_eig", "eigh"), soap_max_dim=oc.get("soap_max_dim", 0),
+                normuon_beta=oc.get("normuon_beta", 0.95),
                 cautious=oc.get("cautious", ""), views=finetune_matrix_views,
             ))
 

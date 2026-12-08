@@ -95,7 +95,7 @@ struct TrainerFT {
 
     int opt_step = 0;
     int swa_n = 0;  // number of snapshots in the SWA average
-    OptimFT optim;  // optimizer configuration (mace_ft_set_optimizer)
+    OptimFT optim;  // optimizer (mace_ft_set_optimizer): its configuration and, for soap, its plan and state
     std::string last_err;
 
     TrainerFT() = default;
@@ -1293,6 +1293,12 @@ struct TrainerFT {
     }
 
     void optimizer_step(float lr_head, float lr_trunk, float max_grad_norm, float anchor_weight, float ema_decay_cap) {
+        if (optim.cfg.kind == OPT_SOAP) {  // SOAP blocks and the Adam part (OptimFT::step); d_gnorm_acc may be null
+            ++opt_step;
+            optim.step(model, opt_step, lr_head, lr_trunk, max_grad_norm, anchor_weight, ema_decay_cap, d_gnorm_acc,
+                       stream);
+            return;
+        }
         ++opt_step;
         FT_CUDA_CHECK(cudaMemsetAsync(d_gnorm_acc, 0, sizeof(double), stream));
         int64_t total_trainable = 0;
@@ -1502,7 +1508,8 @@ int mace_ft_step(void* handle, float lr_head, float lr_trunk, float max_grad_nor
 }
 
 // Optimizer options; before the first step. adamw and adam (decoupled decay 0 by construction: the caller refuses
-// wd > 0 for adam) share the kernel; soap comes with the block engine.
+// wd > 0 for adam) share the kernel; soap builds its block plan and allocates its state here (OptimFT::build), and
+// weight_decay has no effect under it (as on PyTorch). A refused call leaves the previous optimizer in place.
 int mace_ft_set_optimizer(void* handle, const MaceFtOptConfig* cfg) {
     auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
     if (!tr) return -1;
@@ -1514,12 +1521,67 @@ int mace_ft_set_optimizer(void* handle, const MaceFtOptConfig* cfg) {
             throw std::runtime_error("mace_ft: optimizer betas must lie in [0, 1)");
         if (!(cfg->eps > 0.0f)) throw std::runtime_error("mace_ft: optimizer eps must be positive");
         if (!(cfg->weight_decay >= 0.0f)) throw std::runtime_error("mace_ft: optimizer weight_decay must be >= 0");
-        if (cfg->kind == loup_ft::OPT_SOAP) throw std::runtime_error("mace_ft: soap: not built yet");
-        if (cfg->amsgrad || cfg->cautious)
-            throw std::runtime_error("mace_ft: amsgrad and cautious are options of soap's Adam part only");
-        if (cfg->kind == loup_ft::OPT_ADAM && cfg->weight_decay > 0.0f)
-            throw std::runtime_error("mace_ft: adam has no weight decay here (the kernel decouples it); use adamw");
-        tr->optim.cfg = *cfg;
+        if (cfg->kind == loup_ft::OPT_SOAP) {
+            // soap_every, soap_betas, soap_eps, muon_lr_mult, soap_max_dim, the Jacobi options and jacobi's side
+            // limit are checked by SoapEngine::init (OptimFT::build), whose message this call returns.
+            if ((cfg->amsgrad != 0 && cfg->amsgrad != 1) || (cfg->cautious != 0 && cfg->cautious != 1))
+                throw std::runtime_error("mace_ft: amsgrad and cautious must be 0 or 1");
+            if ((cfg->soap_f64 != 0 && cfg->soap_f64 != 1) || (cfg->soap_jacobi != 0 && cfg->soap_jacobi != 1))
+                throw std::runtime_error("mace_ft: soap_f64 and soap_jacobi must be 0 or 1");
+        } else {
+            if (cfg->amsgrad || cfg->cautious)
+                throw std::runtime_error("mace_ft: amsgrad and cautious are options of soap's Adam part only");
+            if (cfg->kind == loup_ft::OPT_ADAM && cfg->weight_decay > 0.0f)
+                throw std::runtime_error("mace_ft: adam has no weight decay here (the kernel decouples it); use adamw");
+        }
+        loup_ft::OptimFT o;
+        o.cfg = *cfg;
+        if (cfg->kind == loup_ft::OPT_SOAP) o.build(tr->model, tr->cublas, tr->stream);
+        tr->optim = std::move(o);
+        return 0;
+    } catch (const std::exception& e) {
+        tr->last_err = e.what();
+        return -1;
+    }
+}
+
+// The soap optimizer's SOAP block stacks (0 for adamw / adam): block k as out8 = tensor index, b, m, n, offset,
+// batch stride, row stride, column stride (elements: element (i, j, l) of the [b, m, n] view is at off + i sb + j sm
+// + l sn of the tensor).
+int mace_ft_soap_plan_size(void* handle) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    return tr ? (int)tr->optim.plan.size() : -1;
+}
+
+int mace_ft_soap_plan(void* handle, int k, int64_t* out8) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr) return -1;
+    try {
+        if (!out8) throw std::runtime_error("mace_ft_soap_plan: null output");
+        if (k < 0 || k >= (int)tr->optim.plan.size()) throw std::runtime_error("mace_ft: soap plan index out of range");
+        const loup_ft::SoapBlock& b = tr->optim.plan[(size_t)k];
+        const int64_t v[8] = {b.param, b.b, b.m, b.n, b.off, b.sb, b.sm, b.sn};
+        std::copy(v, v + 8, out8);
+        return 0;
+    } catch (const std::exception& e) {
+        tr->last_err = e.what();
+        return -1;
+    }
+}
+
+// out4: device memory of the soap optimizer (bytes), sides left unpreconditioned (soap_max_dim), the last refresh's
+// time (ms) and the number of refreshes so far.
+int mace_ft_soap_stats(void* handle, double* out4) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr) return -1;
+    try {
+        if (!out4) throw std::runtime_error("mace_ft_soap_stats: null output");
+        const loup_ft::OptimFT& o = tr->optim;
+        if (!o.soap) throw std::runtime_error("mace_ft: the optimizer is not soap");
+        out4[0] = (double)o.state_bytes();
+        out4[1] = (double)o.soap->unpreconditioned_sides();
+        out4[2] = o.soap->last_refresh_ms();
+        out4[3] = (double)o.refreshes;
         return 0;
     } catch (const std::exception& e) {
         tr->last_err = e.what();
