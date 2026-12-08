@@ -462,11 +462,13 @@ def finetune(
     ``"soap"`` is ``{"kind": "muon", "matrix": "soap"}``). ``swa_epochs`` > 0 adds a stage after the ``epochs``
     of warmup + cosine: constant ``swa_lr`` (default ``lr / 10``, head/trunk ratio kept), the energy weight raised
     20x (instead of the last 20 % of ``epochs``), and the weights averaged at the end of every SWA epoch; the
-    average is the result. Both need ``backend="pytorch"``.
+    average is the result. Both backends run SWA and the adamw, adam and soap optimizers; the ``muon`` matrix rules
+    ``ns``, ``rms`` and ``normuon`` need ``backend="pytorch"`` (:func:`.optim.cuda_optimizer_config` lists what else
+    the CUDA backend refuses). ``stress_weight`` None is 10 when every training frame has a stress (0 for PolarMACE).
     """
     if backend not in ("cuda", "pytorch"):
         raise InputError(f"unknown fine-tuning backend {backend!r} (expected 'cuda' or 'pytorch')")
-    from .optim import build_optimizer, describe_optimizer, optimizer_config
+    from .optim import build_optimizer, cuda_optimizer_config, describe_optimizer, optimizer_config
 
     oc = optimizer_config(optimizer, optimizer_options)
     swa_epochs = int(swa_epochs)
@@ -475,11 +477,9 @@ def finetune(
     swa_lr_eff = float(lr) * 0.1 if swa_lr is None else float(swa_lr)
     if swa_epochs and swa_lr_eff <= 0.0:
         raise InputError(f"swa_lr must be positive, not {swa_lr_eff}")
-    if backend == "cuda" and (oc != {"kind": "adamw"} or swa_epochs > 0):
-        raise InputError(
-            "optimizer and SWA options need backend='pytorch' (the pure-CUDA trainer runs its own AdamW + EMA)"
-        )
     if backend == "cuda":
+        # no options: the trainer's own AdamW, as before; else the library's config (refuses what it cannot run)
+        cuda_oc = None if oc == {"kind": "adamw"} else cuda_optimizer_config(oc)
         if device < 0:
             raise InputError("backend='cuda' requires a CUDA GPU (device >= 0); pass backend='pytorch' for CPU")
         from .cuda_backend import finetune_cuda
@@ -499,11 +499,15 @@ def finetune(
             strategy=strategy,
             epochs=epochs,
             lr=lr,
+            optimizer=cuda_oc,
+            swa_epochs=swa_epochs,
+            swa_lr=swa_lr_eff,
             trunk_lr_mult=trunk_lr_mult,
             anchor_weight=anchor_weight,
             replay_weight=replay_weight,
             energy_weight=energy_weight,
             force_weight=force_weight,
+            stress_weight=stress_weight,
             batch_size=batch_size,
             grad_accum=grad_accum,
             keep_e0=keep_e0,

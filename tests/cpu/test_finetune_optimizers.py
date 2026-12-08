@@ -1,6 +1,8 @@
 """CPU tests for the fine-tuning optimizers (``loupgym.finetune.optim``) and their CLI / backend checks."""
 from __future__ import annotations
 
+import argparse
+
 import numpy as np
 import pytest
 import torch
@@ -11,7 +13,15 @@ import loupgym
 from ase.build import bulk
 
 from loupgym.cli import build_parser
-from loupgym.finetune.cuda_backend import build_frame_graph, collate_graphs
+from loupgym.finetune.cuda_backend import (
+    W_EMA,
+    W_LIVE,
+    W_SWA,
+    _eval_graphs_cuda,
+    _stress_weight,
+    build_frame_graph,
+    collate_graphs,
+)
 from loupgym.finetune.optim import (
     GroupedMuonAdam,
     build_optimizer,
@@ -147,10 +157,88 @@ def test_cli_finetune_optimizer_and_swa_flags():
         parser.parse_args(["finetune", "--model", "omat0-small", "--train", "a.xyz", "--optimizer", "lion"])
 
 
-@pytest.mark.parametrize("kw", [{"optimizer": "soap"}, {"swa_epochs": 2}, {"optimizer_options": {"eps": 1e-6}}])
-def test_cuda_backend_refuses_optimizer_and_swa_options(kw):
+def test_stress_weight_rule():
+    assert _stress_weight(None, True, False) == 10.0 and _stress_weight(None, False, False) == 0.0
+    assert _stress_weight(None, True, True) == 0.0 and _stress_weight(5.0, False, False) == 0.0
+    assert _stress_weight(5.0, True, False) == 5.0 and _stress_weight(0.0, True, True) == 0.0
+    with pytest.raises(InputError):
+        _stress_weight(5.0, True, True)
+    with pytest.raises(InputError, match="stress_weight"):
+        _stress_weight(-1.0, True, False)
+
+
+def _graph(periodic: bool, stress: bool) -> dict:
+    """A small Cu frame's graph (no GPU)."""
+    at = _periodic_frame([1.0, 2.0, 3.0, 0.4, 0.5, 0.6] if stress else None)
+    at.pbc = periodic
+    return build_frame_graph(at, {29: 0}, 5.0)
+
+
+def test_collate_marks_mixed_batch_without_stress():
+    g1, g2 = _graph(periodic=True, stress=True), _graph(periodic=False, stress=False)
+    assert collate_graphs([g1])["has_stress"] and not collate_graphs([g1, g2])["has_stress"]
+    assert g1["periodic"] and not g2["periodic"]   # g2 is padded into a periodic box for the engine
+
+
+class _FakeTrainer:
+    """``eval_batch_s`` of a trainer that predicts the references, the stresses shifted by ``ds`` eV/A^3."""
+
+    def __init__(self, has_lr: int = 0, ds: float = 1e-3):
+        self.has_lr, self.ds, self.calls = has_lr, ds, []
+
+    def eval_batch_s(self, batch, weights=W_LIVE, stress=False):
+        self.calls.append((weights, stress))
+        s = batch["S_ref"] + self.ds if stress else None
+        return batch["E_ref"].copy(), batch["F_ref"].reshape(-1, 3).copy(), s
+
+
+def test_eval_graphs_reports_stress_rmse_in_gpa_only_for_batches_with_stress():
+    g = _graph(periodic=True, stress=True)
+    tr = _FakeTrainer()
+    sc = _eval_graphs_cuda(tr, [g, g, g], batch_size=2, weights=W_SWA)
+    assert sc["s_gpa"] == pytest.approx(1e-3 * 160.2176634) and sc["f_mev"] == 0.0 and sc["e_mev"] == 0.0
+    assert tr.calls == [(W_SWA, True), (W_SWA, True)]
+    tr = _FakeTrainer()
+    assert _eval_graphs_cuda(tr, [g, _graph(periodic=False, stress=False)], use_ema=True)["s_gpa"] is None
+    assert tr.calls == [(W_EMA, False)]
+    tr = _FakeTrainer(has_lr=1)
+    assert _eval_graphs_cuda(tr, [g])["s_gpa"] is None and tr.calls == [(W_LIVE, False)]
+
+
+@pytest.mark.parametrize("kw", [{"optimizer": "muon"}, {"optimizer": "muon", "optimizer_options": {"matrix": "rms"}}])
+def test_cuda_backend_refuses_muon_rules(kw):
     with pytest.raises(InputError, match="backend='pytorch'"):
         loupgym.finetune(model="mh1", train_data="missing.xyz", backend="cuda", **kw)
+
+
+def _capture_cuda_call(monkeypatch) -> dict:
+    from loupgym.finetune import cuda_backend
+
+    seen = {}
+    monkeypatch.setattr(cuda_backend, "finetune_cuda", lambda **kw: seen.update(kw))
+    return seen
+
+
+def test_core_passes_the_cuda_options_through(monkeypatch):
+    seen = _capture_cuda_call(monkeypatch)
+    loupgym.finetune(model="mh1", train_data="missing.xyz", backend="cuda", lr=1e-4)
+    assert seen["optimizer"] is None and seen["swa_epochs"] == 0 and seen["stress_weight"] is None
+    seen = _capture_cuda_call(monkeypatch)
+    loupgym.finetune(model="mh1", train_data="missing.xyz", backend="cuda", lr=1e-4, optimizer="soap",
+                     optimizer_options={"soap_every": 5}, swa_epochs=3, stress_weight=2.0)
+    assert seen["optimizer"] == cuda_optimizer_config(optimizer_config("soap", {"soap_every": 5}))
+    assert seen["optimizer"]["kind"] == "soap" and seen["optimizer"]["soap_every"] == 5
+    assert seen["swa_epochs"] == 3 and seen["swa_lr"] == pytest.approx(1e-5) and seen["stress_weight"] == 2.0
+
+
+def _subparser_help(name: str) -> str:
+    sub = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+    return sub.choices[name].format_help()
+
+
+def test_cli_help_no_longer_says_pytorch_only():
+    h = build_parser().format_help() + _subparser_help("finetune")
+    assert "soap" in h and "(--backend pytorch)" not in h
 
 
 def test_bad_swa_settings_are_refused_before_loading():

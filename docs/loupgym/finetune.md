@@ -1,6 +1,6 @@
 # Fine-tuning foundation models
 
-`loupgym finetune` (and `loupgym.finetune(...)`) adapts any LoupMD foundation MACE model to your reference energies and forces and writes a verified `.loup` bundle.
+`loupgym finetune` (and `loupgym.finetune(...)`) adapts any LoupMD foundation MACE model to your reference energies, forces and stresses and writes a verified `.loup` bundle.
 
 By default (`backend="cuda"`), the entire training and evaluation loop runs in **`libloupmd_ft.so`** — a pure C++/CUDA double-backprop engine with **zero PyTorch** in the training loop.
 
@@ -41,8 +41,9 @@ The pure-CUDA trainer supports all 6 foundation model families (all 5 generic la
 4. **Scale-invariant GPU AdamW + Anchor + EMA (`mace_ft_kernels.cuh`):**
    - Automatically rescales each parameter tensor's learning rate and gradient norm contribution by its initial RMS weight scale (`rms / 0.1` when `rms < 0.1`), compensating for `.loup` constant folding of `1 / (avg_num_neighbors * sqrt(C))`.
    - Applies L2 anchor regularization (`--anchor-weight`) toward the pretrained weights to prevent catastrophic forgetting, clips global gradient norm (`10.0`), and tracks an Exponential Moving Average (`decay_cap = 0.985`).
-5. **Active-head E0 alignment & 2-stage schedule:** Fits per-species atomic energy offsets (`E0`) by least squares on the training split before and after training, uses linear warmup + cosine LR decay, and boosts the energy loss weight `20x` in the final 20% of epochs.
-6. **Parity verification:** After saving `finetuned.loup`, evaluates test frames with `libloupmd.so` (`LoupEngine`) and verifies exact energy and force agreement (`dF_max <= 1e-3 eV/Å`).
+   - `--optimizer adam` and `--optimizer soap` replace AdamW ([Optimizers and SWA](#optimizers-and-swa)).
+5. **Active-head E0 alignment & 2-stage schedule:** Fits per-species atomic energy offsets (`E0`) by least squares on the training split before and after training, uses linear warmup + cosine LR decay, and boosts the energy loss weight `20x` in the final 20% of epochs (or, with `--swa-epochs`, in the SWA epochs).
+6. **Parity verification:** After saving `finetuned.loup`, evaluates test frames with `libloupmd.so` (`LoupEngine`) and verifies exact energy, force and, on periodic frames, stress agreement (`dF_max < 1e-3 eV/Å`, `dS_max < 1e-5 eV/Å³`).
 
 ## Verified GPU benchmarks (RTX 5060 Ti, `sm_120`)
 
@@ -82,35 +83,84 @@ To prevent forgetting outside your fine-tuning domain:
 | Training engine | `libloupmd_ft.so` (pure C++/CUDA, zero `torch` when given a `.loup` bundle) | PyTorch (+ optional CuEquivariance) |
 | Speed | **~20× faster** wall-clock on RTX 5060 Ti | Standard PyTorch speed |
 | Output | Verified `finetuned.loup` + `report.json` | `finetuned.model` + exported `finetuned.loup` + 3× float64 gate |
-| Stress loss / LoRA / CPU | Not needed for energy+force fine-tuning (use `--backend pytorch` if you need stress loss, `--strategy lora`, `.model` export, or CPU training) | Supported |
-| Optimizers / SWA | AdamW + anchor + EMA | `--optimizer adamw/adam/muon/soap`, `--swa-epochs` |
+| Stress loss | Supported (not for POLAR-1) | Supported |
+| LoRA / `.model` export / CPU | Use `--backend pytorch` | Supported |
+| Optimizers / SWA | `--optimizer adamw/adam/soap` (`muon` with `matrix` `soap` only), `--swa-epochs` | `--optimizer adamw/adam/muon/soap`, `--swa-epochs` |
 
-## Optimizers and SWA (PyTorch backend)
+**Stress.** Both backends fit the stress of periodic frames (`REF_stress`, or `--stress-key`; Voigt-6, 3×3 or 9
+values) with `--stress-weight`. By default the weight is 10 when every training frame, replay frames included, has a
+stress, and 0 otherwise; an explicit weight also applies only then. A batch with a frame without stress gets no stress
+term. POLAR-1 models have no stress on the CUDA backend: the weight is 0, and an explicit weight above 0 is refused.
+`report.json` gives the weight used (`stress_weight`) and the stress RMSE in GPa (`s_gpa`).
 
-`--backend pytorch` takes the optimizers of the distillation recipes. `--optimizer` names the kind, and
+## Optimizers and SWA
+
+Both backends take the optimizers of the distillation recipes. `--optimizer` names the kind, and
 `--optimizer-options` (or `optimizer=` / `optimizer_options=` in Python) adds any other key of a recipe's
 `optimizer` block:
 
-| `--optimizer` | What it runs |
-| :--- | :--- |
-| `adamw` *(default)* | `torch.optim.AdamW` (weight decay 1e-6), as before |
-| `adam` | `torch.optim.Adam` |
-| `muon` | `loupgym.fasttrain.muon.MuonAdam`: the `matrix` rule (`ns`, `rms`, `normuon`, `soap`) on the weight matrices, Adam on the rest |
-| `soap` | `muon` with `matrix` `soap` (Vyas et al. 2024), as in the `soapNN` recipes |
+| `--optimizer` | `--backend pytorch` | `--backend cuda` |
+| :--- | :--- | :--- |
+| `adamw` *(default)* | `torch.optim.AdamW` (weight decay 1e-6), as before | The trainer's AdamW, as before |
+| `adam` | `torch.optim.Adam` | Adam without weight decay (`weight_decay` > 0 is refused: use `adamw`) |
+| `muon` | `loupgym.fasttrain.muon.MuonAdam`: the `matrix` rule (`ns`, `rms`, `normuon`, `soap`) on the weight matrices, Adam on the rest | `matrix` `soap` only; `ns`, `rms` and `normuon` need `--backend pytorch` |
+| `soap` | `muon` with `matrix` `soap` (Vyas et al. 2024), as in the `soapNN` recipes | SOAP in `libloupmd_ft.so` on the weight matrices, Adam on the rest |
 
-The matrices are the per-path blocks of every e3nn linear and tensor product (`weight_views`), the radial MLPs'
-layers (e3nn or `nn.Linear`) and the symmetric contractions' `weights_max`; embeddings, readouts and the small
+On PyTorch the matrices are the per-path blocks of every e3nn linear and tensor product (`weight_views`), the radial
+MLPs' layers (e3nn or `nn.Linear`) and the symmetric contractions' `weights_max`; embeddings, readouts and the small
 contraction weights stay with Adam. CuEquivariance is switched off for `muon` / `soap`, since its layouts have no
 such views. The head and trunk groups keep their learning rates (one `MuonAdam` per group).
 
-`--swa-epochs N` adds a stage after `--epochs`: a constant `--swa-lr` (default `--lr / 10`), the energy weight raised
-20× (instead of in the last 20 % of `--epochs`), and the weights averaged at the end of every SWA epoch. The average
-is the result (`report.json`: `final_weights` `swa_average`); without SWA it stays the best EMA weights.
+On the CUDA backend `soap` takes `soap_betas` (default `[0.95, 0.95]`), `soap_every` (10), `soap_eps` (1e-8),
+`soap_dtype` (`float64`, the default, or `float32`), `soap_eig` (`eigh`, the default, or `jacobi`), `soap_max_dim`
+(0, no limit) and `muon_lr_mult`, and `betas`, `eps`, `amsgrad` and `cautious` for its Adam part. As on PyTorch,
+`momentum`, `nesterov`, `scale`, `ns_steps`, `ns_polish`, `magma`, `normuon_beta`, `muon_wd` and `weight_decay`
+have no effect under `soap`. `amsgrad` with `adam` / `adamw`, and `adam_rms`, need `--backend pytorch`. An option the
+CUDA backend cannot run is refused before training starts.
+
+`--swa-epochs N` adds a stage after `--epochs`, on both backends: a constant `--swa-lr` (default `--lr / 10`), the
+energy weight raised 20× (instead of in the last 20 % of `--epochs`), and the weights averaged at the end of every SWA
+epoch. The validation of the SWA epochs scores the average, and the average is the result (`report.json`:
+`final_weights` `swa_average`); without SWA it stays the best EMA weights (`best_ema`).
 
 ```bash
-loupgym finetune --model mh1 --head matpes_r2scan --backend pytorch --train train.extxyz --valid valid.extxyz \
+loupgym finetune --model mh1 --head matpes_r2scan --train train.extxyz --valid valid.extxyz \
     --optimizer soap --lr 1e-4 --epochs 100 --swa-epochs 100 --swa-lr 1e-5 --output ./ft_mh1_soap
 ```
+
+### SOAP on the CUDA backend
+
+- **Which tensors.** SOAP preconditions the same per-path blocks as PyTorch for the tensors both backends train:
+  `W_lin`, `W_up`, `W_res`, `W_2` and `W_p` per path, `W_skip_msg` and `W_sc` per species. Adam takes the embedding,
+  layer 0's radial weights `L0.first_C0_*` and the readouts. `report.json`'s `soap_stats` gives the refresh count,
+  the last refresh time, the optimizer's device memory and the sides left unpreconditioned.
+- **The symmetric contraction (`prod_w`)** is preconditioned as one whole block per species. PyTorch preconditions
+  only its highest-correlation part (`weights_max`) and gives the lower orders to Adam; the bundle stores the
+  contraction factored, with those rows interleaved, so the CUDA backend does not split them.
+- **The first layer's `W_lin_*`, and its `W_up_*` unless the layer is gated (MH-1, OMOL-0, POLAR-1), are Adam
+  tensors.** That layer computes its output from `first_C0` and never reads them, so they get no gradient. On
+  MACE-MH-1 these are `L0.W_lin_0` to `L0.W_lin_3`; on OMAT-0 medium also `L0.W_up_0`.
+- **Anchor and clipping.** Under `soap` the anchor term's gradient is added before the gradient-norm clip, so it
+  counts in the clip norm. The `adamw` and `adam` path adds it after clipping.
+- **Cost.** The basis refresh, every `soap_every` steps, dominates on large models. On MACE-MH-1 (25 SOAP tensors,
+  741 MB of optimizer state) a float64 `eigh` refresh takes about 580–730 ms, most of it the four 2048-wide sides; a
+  step then takes about 87 ms on average with SOAP at `soap_every` 10, against about 11 ms with AdamW (A100, 4 frames
+  of 112 atoms). To bring it down: a larger `soap_every`; `soap_max_dim` 512, which leaves the 2048-wide sides
+  unpreconditioned; `soap_dtype` `float32`; or `soap_eig` `jacobi`, which handles sides up to 256 (so with
+  `soap_max_dim` 256 or less on MH-1).
+- **cuSOLVER.** `soap_eig` `eigh` opens cuSOLVER when the optimizer is set up; it is not a dependency of the package.
+  Install it with
+
+  ```bash
+  pip install 'cuda-toolkit[cusolver]==13.2.2'
+  ```
+
+  or name the library file with `LOUP_CUSOLVER_LIB`. Without it, `eigh` is refused at set-up with that line;
+  `adamw`, `adam` and `soap` with `jacobi` run without it.
+- **Logging and tolerance.** At set-up the library prints one line: the SOAP and Adam tensors and weights, the
+  learning-rate groups, the dtype and eigensolver, the state size and the unpreconditioned sides. It prints the time of
+  the first refresh; `LOUP_DEBUG_SOAP=1` prints every refresh's time. `LOUP_SOAP_TOL` sets the Jacobi tolerance
+  (default 1e-7; up to 30 sweeps, warm-started from the previous basis).
 
 ## Using the fine-tuned bundle in LoupMD
 

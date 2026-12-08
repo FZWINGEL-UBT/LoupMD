@@ -8,8 +8,14 @@
   the radial MLPs and the symmetric contractions (`finetune.optim.finetune_matrix_views`); CuEquivariance is off
   for them. `MuonAdam` takes an optional `views` rule and works without Adam tensors.
 - `loupgym finetune --swa-epochs N --swa-lr LR` (`--backend pytorch`): a stage of constant learning rate and 20x
-  energy weight after `--epochs`, whose per-epoch weight average is the result. Both options are refused with the
-  CUDA backend. Defaults leave fine-tuning as it was.
+  energy weight after `--epochs`, whose per-epoch weight average is the result. Defaults leave fine-tuning as it was.
+- The CUDA fine-tune backend (`--backend cuda`, the default) fits stresses, and runs `--optimizer adam|soap` and
+  `--swa-epochs`. The stress weight is 10 by default when every training frame has a stress (POLAR-1: none); the
+  parity check compares the stress with `libloupmd.so` too (`dS_max < 1e-5 eV/Å³`). SOAP keeps float64 statistics and
+  bases by default (`soap_dtype`, `soap_eig` `eigh` or `jacobi`, `soap_max_dim`); `eigh` needs cuSOLVER
+  (`pip install 'cuda-toolkit[cusolver]==13.2.2'`), which is opened at run time. The `muon` rules `ns`, `rms` and
+  `normuon` stay PyTorch-only. `report.json` adds `optimizer`, `swa_epochs`, `swa_lr`, `final_weights`,
+  `stress_weight` and `soap_stats`. With `adamw`, no SWA and no stress in the data it trains as before.
 
 ## 0.0.5 (3 December 2026)
 

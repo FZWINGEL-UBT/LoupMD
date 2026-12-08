@@ -43,11 +43,11 @@ def add_parser(sub):
     parser.add_argument("--epochs", type=int, default=30, help="training epochs (default 30)")
     parser.add_argument("--lr", type=float, default=5e-4, help="peak learning rate for head/adapters (default 5e-4)")
     parser.add_argument("--optimizer", choices=_OPTIMIZERS, default="adamw",
-                        help="optimizer (--backend pytorch): adamw (default), adam, muon (Loup-S MuonAdam: matrix rule on weight matrices, Adam on the rest) or soap (muon with matrix soap, as the soapNN recipes)")
+                        help="optimizer: adamw (default), adam, muon (Loup-S MuonAdam: matrix rule on weight matrices, Adam on the rest; the ns, rms and normuon rules need --backend pytorch) or soap (muon with matrix soap, as the soapNN recipes; both backends)")
     parser.add_argument("--optimizer-options", default=None, metavar="JSON",
                         help="more keys of a distillation recipe's optimizer block, e.g. '{\"soap_every\": 10, \"soap_betas\": [0.95, 0.95]}'")
     parser.add_argument("--swa-epochs", type=int, default=0,
-                        help="SWA epochs after --epochs (--backend pytorch): constant --swa-lr, energy weight x20, weights averaged per epoch and the average kept (default 0)")
+                        help="SWA epochs after --epochs: constant --swa-lr, energy weight x20, weights averaged per epoch and the average kept (default 0)")
     parser.add_argument("--swa-lr", type=float, default=None, help="SWA learning rate (default --lr / 10)")
     parser.add_argument("--trunk-lr-mult", type=float, default=0.25,
                         help="trunk LR multiplier for full/top strategies (default 0.25)")
@@ -60,7 +60,7 @@ def add_parser(sub):
     parser.add_argument("--energy-weight", type=float, default=1.0, help="energy loss weight (default 1.0)")
     parser.add_argument("--force-weight", type=float, default=100.0, help="force loss weight (default 100.0)")
     parser.add_argument("--stress-weight", type=float, default=None,
-                        help="stress loss weight (default auto: 10.0 on periodic frames)")
+                        help="stress loss weight (default auto: 10.0 when every training frame has a stress, 0 for POLAR-1)")
 
     parser.add_argument("--batch-size", type=int, default=None, help="training batch size (default auto)")
     parser.add_argument("--grad-accum", type=int, default=None, help="gradient accumulation steps (default auto)")

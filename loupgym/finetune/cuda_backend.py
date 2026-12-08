@@ -172,10 +172,11 @@ def build_frame_graph(atoms: Atoms, z_to_sp: dict[int, int], r_max: float) -> di
     """Pre-compute directed edge list (vec = pos[rcv] - pos[snd] + shift) matching libloupmd.so.
 
     ``S_ref`` / ``has_stress`` come from the original frame: a stress needs a periodic cell and a readable ``REF_stress``.
+    ``periodic`` is False for a frame that was padded into a box for the engine.
     """
     s_ref = _extract_stress(atoms, atoms.info.get("REF_stress")) if all(atoms.pbc) else None
     has_stress = s_ref is not None  # Voigt-6, 3x3 or 9 values; anything else counts as no stress
-    a, _ = _pad_nonperiodic_for_engine(atoms, r_max + 1.0)
+    a, padded = _pad_nonperiodic_for_engine(atoms, r_max + 1.0)
     sp = np.array([z_to_sp[int(z)] for z in a.numbers], dtype=np.int32)
     snd, rcv, D = neighbor_list("ijD", a, float(r_max))
     snd = np.asarray(snd, dtype=np.int32)
@@ -206,6 +207,7 @@ def build_frame_graph(atoms: Atoms, z_to_sp: dict[int, int], r_max: float) -> di
         "weight": w,
         "S_ref": s_ref,
         "has_stress": has_stress,
+        "periodic": not padded,
         "atoms": a,
     }
 
@@ -496,25 +498,51 @@ class CudaMaceTrainer:
             raise RuntimeError(self._err())
 
 
-def _eval_graphs_cuda(tr: CudaMaceTrainer, graphs: Sequence[dict], batch_size: int = 4, use_ema: bool = False) -> dict:
+_EV_A3_TO_GPA = 160.2176634
+
+
+def _stress_weight(stress_weight: float | None, has_dataset_stress: bool, has_lr: bool) -> float:
+    """The stress loss weight of a run, by the PyTorch backend's rule. ``None`` (auto) gives 10 when every training
+    frame has a stress and the model has no long-range part, else 0. An explicit weight applies only when every training
+    frame has a stress. The library has no stress for long-range (POLAR-1) models, so a weight > 0 is refused there."""
+    if stress_weight is None:
+        return 10.0 if (has_dataset_stress and not has_lr) else 0.0
+    w = float(stress_weight)
+    if not (w >= 0.0 and math.isfinite(w)):
+        raise InputError(f"stress_weight must be >= 0, not {stress_weight}")
+    if has_lr and w > 0.0:
+        raise InputError("stress_weight > 0 with a long-range (POLAR-1) model: the CUDA backend has no stress for "
+                         "long-range models; pass stress_weight=0 or leave it unset")
+    return w if has_dataset_stress else 0.0
+
+
+def _eval_graphs_cuda(tr: CudaMaceTrainer, graphs: Sequence[dict], batch_size: int = 4, use_ema: bool = False,
+                      weights: int | None = None) -> dict:
+    """Force (meV/A) and energy (meV/atom) RMSEs, and the stress RMSE (GPa) over the sub-batches whose frames all have
+    a stress (None when there is none, and for long-range models). ``weights`` takes precedence over ``use_ema``."""
     if not graphs:
         return {"f_mev": 0.0, "e_mev": 0.0, "s_gpa": None}
-    f_sq, e_mev = [], []
+    sel = (W_EMA if use_ema else W_LIVE) if weights is None else int(weights)
+    f_sq, e_mev, s_gpa_sq = [], [], []
     for s0 in range(0, len(graphs), batch_size):
         sub = graphs[s0 : s0 + batch_size]
         b = collate_graphs(sub)
-        ep, fp = tr.eval_batch(b, use_ema=use_ema)
+        can_stress = bool(b["has_stress"]) and not tr.has_lr
+        ep, fp, sp = tr.eval_batch_s(b, weights=sel, stress=can_stress)
         off = 0
         for g_i, g in enumerate(sub):
             n = g["N"]
             df = fp[off : off + n] - g["F_ref"]
             f_sq.append((df.astype(np.float64) ** 2).ravel())
             e_mev.append(((float(ep[g_i]) - g["E_ref"]) / max(1, n)) * 1000.0)
+            if can_stress:
+                ds = sp[9 * g_i : 9 * g_i + 9] - np.asarray(g["S_ref"], dtype=np.float64).ravel()
+                s_gpa_sq.append((ds * _EV_A3_TO_GPA) ** 2)
             off += n
     return {
         "f_mev": float(np.sqrt(np.mean(np.concatenate(f_sq))) * 1000.0),
         "e_mev": float(np.sqrt(np.mean(np.square(e_mev)))),
-        "s_gpa": None,
+        "s_gpa": float(np.sqrt(np.mean(np.concatenate(s_gpa_sq)))) if s_gpa_sq else None,
     }
 
 
@@ -553,11 +581,15 @@ def finetune_cuda(
     strategy: str = "auto",
     epochs: int = 30,
     lr: float = 5e-4,
+    optimizer: dict | None = None,
+    swa_epochs: int = 0,
+    swa_lr: float | None = None,
     trunk_lr_mult: float = 0.25,
     anchor_weight: float = 1e-2,
     replay_weight: float = 0.25,
     energy_weight: float = 1.0,
     force_weight: float = 100.0,
+    stress_weight: float | None = None,
     batch_size: int | None = None,
     grad_accum: int | None = None,
     keep_e0: bool = False,
@@ -571,9 +603,22 @@ def finetune_cuda(
     seed: int = 42,
     verbose: bool = True,
 ):
-    """100% pure-CUDA foundation MACE fine-tuning (zero PyTorch in the training loop)."""
+    """100% pure-CUDA foundation MACE fine-tuning (zero PyTorch in the training loop).
+
+    ``optimizer`` is the output of :func:`loupgym.finetune.optim.cuda_optimizer_config` (adamw, adam or soap); None
+    keeps the trainer's AdamW. ``swa_epochs`` > 0 adds the SWA stage of :func:`loupgym.finetune.core.finetune`
+    (constant ``swa_lr``, default ``lr / 10``; energy weight x20; the average of the weights at the end of every SWA
+    epoch is the result). ``stress_weight`` None is 10 when every training frame has a stress and the model has no
+    long-range part, else 0; a batch with a frame without stress has no stress term.
+    """
     from .core import FinetuneResult, _split_frames
 
+    swa_epochs = int(swa_epochs)
+    if swa_epochs < 0:
+        raise InputError(f"swa_epochs must be >= 0, not {swa_epochs}")
+    swa_lr_eff = float(lr) * 0.1 if swa_lr is None else float(swa_lr)
+    if swa_epochs and swa_lr_eff <= 0.0:
+        raise InputError(f"swa_lr must be positive, not {swa_lr_eff}")
     t0 = time.perf_counter()
 
     def log(msg: str):
@@ -644,6 +689,9 @@ def finetune_cuda(
 
     tr = CudaMaceTrainer(base_bundle, strategy=eff_strategy, device=device)
     try:
+        opt_kind = "adamw" if optimizer is None else optimizer["kind"]
+        if optimizer is not None:  # the library takes it only before the first step; None keeps its AdamW as it was
+            tr.set_optimizer(optimizer)
         max_atoms = max(len(a) for a in tr_all)
         is_large = (tr.n_total > 40_000_000) or (tr.has_lr and tr.n_layers >= 3)
         if batch_size is not None:
@@ -662,6 +710,9 @@ def finetune_cuda(
         tr_target_graphs = tr_graphs[: len(tr_frames)]
         va_graphs = [build_frame_graph(a, z_to_sp, tr.r_max) for a in va_frames]
         te_graphs = [build_frame_graph(a, z_to_sp, tr.r_max) for a in te_frames]
+        ws_eff = _stress_weight(stress_weight, all(g["has_stress"] for g in tr_graphs), bool(tr.has_lr))
+        if stress_weight is not None and float(stress_weight) > 0.0 and ws_eff == 0.0:
+            log(f"  stress_weight {stress_weight:g} not used: not every training frame has a stress")
 
         log("[3/5] Zero-shot eval & E0 alignment (pure CUDA)...")
         zero_shot_val = _eval_graphs_cuda(tr, va_graphs, batch_size=max(1, min(4, bs)), use_ema=False)
@@ -677,6 +728,7 @@ def finetune_cuda(
         eval_every = max(1, min(5, epochs // 5))
         warmup_ep = max(1, min(5, epochs // 8))
         tail_ep = max(1, int(math.floor(epochs * 0.80)))
+        total_ep = epochs + swa_epochs
         best_f = float("inf")
         best_ep = 0
         best_path = out_dir / ".best_ema.loup"
@@ -684,16 +736,21 @@ def finetune_cuda(
         tr.save(best_path, use_ema=True)
 
         t_train0 = time.perf_counter()
-        log(f"[4/5] Pure-CUDA fine-tuning for {epochs} epochs...")
-        for ep in range(1, epochs + 1):
-            if ep <= warmup_ep:
+        swa_note = f" + {swa_epochs} SWA epochs at lr {swa_lr_eff:g}" if swa_epochs else ""
+        log(f"[4/5] Pure-CUDA fine-tuning for {epochs} epochs{swa_note} (optimizer {opt_kind}, ws={ws_eff:g})...")
+        for ep in range(1, total_ep + 1):
+            in_swa = ep > epochs
+            if in_swa:  # constant SWA lr; head and trunk keep their ratio
+                lr_mult = swa_lr_eff / float(lr)
+            elif ep <= warmup_ep:
                 lr_mult = 0.2 + 0.8 * (ep / warmup_ep)
             else:
                 frac = min(1.0, (ep - warmup_ep) / max(1, epochs - warmup_ep))
                 lr_mult = 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * frac))
             lr_head = float(lr) * lr_mult
             lr_trunk = (float(lr) if eff_strategy == "top" else float(lr) * float(trunk_lr_mult)) * lr_mult
-            we_cur = float(energy_weight) * (20.0 if (epochs >= 5 and ep > tail_ep) else 1.0)
+            boost = in_swa or (swa_epochs == 0 and epochs >= 5 and ep > tail_ep)
+            we_cur = float(energy_weight) * (20.0 if boost else 1.0)
             wf_cur = float(force_weight)
 
             perm = rng.permutation(len(tr_graphs))
@@ -704,27 +761,43 @@ def finetune_cuda(
             for step_idx, s0 in enumerate(range(0, len(perm), bs)):
                 sub = [tr_graphs[int(i)] for i in perm[s0 : s0 + bs]]
                 b = collate_graphs(sub)
-                ep_loss += tr.backward_batch(b, we_cur, wf_cur, 1.0 / float(accum))
+                ws_b = ws_eff if b["has_stress"] else 0.0  # no stress term for a batch with a frame without stress
+                ep_loss += tr.backward_batch(b, we_cur, wf_cur, 1.0 / float(accum), w_s=ws_b)
                 n_batches += 1
                 is_step = ((step_idx + 1) % accum == 0) or (step_idx + 1 == n_chunks)
                 if is_step:
                     tr.step(lr_head, lr_trunk, max_grad_norm=10.0, anchor_weight=float(anchor_weight), ema_decay_cap=0.985)
+            if in_swa:
+                tr.swa_update()
 
-            if (ep % eval_every == 0) or (ep == epochs) or (ep == 1):
-                sc = _eval_graphs_cuda(tr, va_graphs, batch_size=max(1, min(4, bs)), use_ema=True)
-                history.append({"epoch": ep, "loss": ep_loss / max(1, n_batches), **sc})
-                log(f"  [CUDA ep {ep:3d}/{epochs}] loss={ep_loss / max(1, n_batches):.4f} "
-                    f"val_F={sc['f_mev']:.2f} meV/A val_E={sc['e_mev']:.3f} meV/at")
-                if sc["f_mev"] < best_f:
+            if (ep % eval_every == 0) or ep in (1, epochs, total_ep):
+                # the SWA stage scores the running average, the main stage the EMA
+                sc = _eval_graphs_cuda(tr, va_graphs, batch_size=max(1, min(4, bs)), weights=W_SWA if in_swa else W_EMA)
+                history.append({"epoch": ep, "stage": "swa" if in_swa else "main",
+                                "loss": ep_loss / max(1, n_batches), **sc})
+                s_note = f" val_S={sc['s_gpa']:.4f} GPa" if sc["s_gpa"] is not None else ""
+                log(f"  [CUDA {'SWA ' if in_swa else ''}ep {ep:3d}/{total_ep}] loss={ep_loss / max(1, n_batches):.4f} "
+                    f"val_F={sc['f_mev']:.2f} meV/A val_E={sc['e_mev']:.3f} meV/at{s_note}")
+                if not in_swa and sc["f_mev"] < best_f:
                     best_f = sc["f_mev"]
                     best_ep = ep
                     tr.save(best_path, use_ema=True)
         train_s = time.perf_counter() - t_train0
+        final_weights = "swa_average" if swa_epochs > 0 else "best_ema"
+        final_path = best_path
+        if swa_epochs > 0:
+            final_path = out_dir / ".swa_average.loup"
+            tr.save(final_path, weights=W_SWA)
+        soap_stats = tr.soap_stats() if opt_kind == "soap" else None
+        if soap_stats is not None:
+            log(f"  SOAP: {soap_stats['refreshes']} basis refreshes (last {soap_stats['last_refresh_ms']:.1f} ms), "
+                f"state {soap_stats['state_bytes'] / 1e6:.1f} MB, "
+                f"{soap_stats['unpreconditioned_sides']} sides unpreconditioned")
     finally:
         tr.close()
 
-    # Load best EMA bundle for final E0 polish + test eval + libloupmd.so parity check
-    tr_best = CudaMaceTrainer(best_path, strategy="readout", device=device)
+    # Load the final weights (SWA average or best EMA) for the E0 polish + test eval + libloupmd.so parity check
+    tr_best = CudaMaceTrainer(final_path, strategy="readout", device=device)
     try:
         if not keep_e0:
             _fit_e0_cuda(tr_best, tr_target_graphs, batch_size=max(1, min(4, bs)), use_ema=False)
@@ -735,8 +808,9 @@ def finetune_cuda(
         r_max_val = tr_best.r_max
     finally:
         tr_best.close()
-    if best_path.exists():
-        best_path.unlink()
+    for tmp in {best_path, final_path}:
+        if tmp.exists():
+            tmp.unlink()
 
     # Verify saved .loup loads and matches libloupmd.so inference engine!
     gate_passed = None
@@ -746,19 +820,24 @@ def finetune_cuda(
         eng = _core.LoupEngine(bundle_out, device_id=device)
         try:
             probe = te_graphs[: min(3, len(te_graphs))]
-            de_l, df_l = [], []
+            de_l, df_l, ds_l = [], [], []
             for g in probe:
                 b1 = collate_graphs([g])
-                ep, fp = tr_v.eval_batch(b1, use_ema=False)
+                with_s = g["periodic"] and not tr_v.has_lr  # the stress of periodic frames too (eV/A^3)
+                ep, fp, sp = tr_v.eval_batch_s(b1, weights=W_LIVE, stress=with_s)
                 at = g["atoms"]
                 eng.set_system(at.numbers, at.get_masses(), skin=0.5)
-                en_l, f_l, _ = eng.evaluate(at.positions, at.cell.array, compute_stress=False)
+                en_l, f_l, s_l = eng.evaluate(at.positions, at.cell.array, compute_stress=with_s)
                 de_l.append(abs(float(ep[0]) - float(en_l)) / max(1, len(at)) * 1000.0)
                 df_l.append(float(np.max(np.abs(fp - f_l))))
+                if with_s:
+                    ds_l.append(float(np.max(np.abs(sp - np.asarray(s_l, dtype=np.float64).reshape(-1)))))
             dE = max(de_l) if de_l else 0.0
             dF = max(df_l) if df_l else 0.0
-            gate_passed = (dE < 0.05) and (dF < 1e-3)
-            gate_metrics = {"dE_mev_at": round(dE, 6), "dF_max_ev_a": round(dF, 7), "engine": "libloupmd.so"}
+            dS = max(ds_l) if ds_l else 0.0
+            gate_passed = (dE < 0.05) and (dF < 1e-3) and (not ds_l or dS < 1e-5)
+            gate_metrics = {"dE_mev_at": round(dE, 6), "dF_max_ev_a": round(dF, 7),
+                            "dS_max_ev_a3": round(dS, 8) if ds_l else None, "engine": "libloupmd.so"}
             log(f"[5/5] Saved {bundle_out} | test F={test_metrics['f_mev']:.2f} meV/A E={test_metrics['e_mev']:.3f} meV/at | "
                 f"Engine parity: {'PASS' if gate_passed else 'FAIL'} ({gate_metrics})")
         finally:
@@ -775,6 +854,13 @@ def finetune_cuda(
         "strategy": eff_strategy,
         "elements": data_elems,
         "n_total_params": n_total,
+        "optimizer": dict(optimizer) if optimizer is not None else {"kind": "adamw"},
+        "epochs": epochs,
+        "swa_epochs": swa_epochs,
+        "swa_lr": swa_lr_eff if swa_epochs else None,
+        "final_weights": final_weights,
+        "stress_weight": ws_eff,
+        "soap_stats": soap_stats,
         "best_ep": best_ep,
         "train_time_s": round(train_s, 3),
         "wall_time_s": round(wall_s, 3),
