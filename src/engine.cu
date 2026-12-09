@@ -7606,12 +7606,16 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             if (pick && tiled_at(pick, host, global, ws, hstate) != 0) return -1;
             cap = pick;
         }
-        // list 21 (ledger tile-fold-plan): the device plan is the folded plain order (the host state never folds)
+        // list 21 (ledger tile-fold-plan): the device plan is the folded plain order (the host state folds too since
+        // tiled-modes item 3; the rules below were measured again: tile-host-state-rules)
         const bool dev_folds = fold_dev && hstate == 0 && (!wave || plain_only);
         // O32: a device plan in small tiles loses to the plain host state in tiles four times larger or more with
         // room for the slots (2,560,000 atoms: cap 4,096 on the device 5.73-5.75 s, the host state at 49,152 5.23 s;
         // at 65,536 without slot room 6.49 s; status §6.34), measured with 625 tiles and more only: few tiles keep the
-        // device plan. Not where the device plan folds (dev_folds)
+        // device plan. Not where the device plan folds (dev_folds). Folded against folded (tiled-modes, 9 December
+        // 2026; tile-host-state-rules): 8,008,065 OMAT-0 medium atoms on leto's RTX 4000 Ada at the 5060 Ti's plan
+        // memory, the device wavefront at 6,144 17.05 s, the host state at 16,384 17.26 s (+1.3%; its first call 30 s
+        // against 41 s): within the rule's noise, kept
         // (not with the long range: its host state reads over the bus in the head, and it was measured without it)
         if (cap > 0 && cap < 16384 && n >= 256.0 * cap && hstate == 0 && hs_force != 0 && hs_first == 1 && !dev_folds &&
             !lr) {
@@ -7643,7 +7647,11 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // the host copies cost more than the larger tiles save (320,000 at 0.5 / 0.35 +4.2% / +2.9%, 135,000 at 0.25
         // +10%; at the same cap 320,000 at 0.9: 0.613 against 0.593 s): tile-host-state-larger-cap. Not where the device
         // plan folds (dev_folds; list 21, ledger tile-fold-plan): MH-1 SrTiO3 at 1,050,000 atoms, the folded device plan
-        // at cap 8,192 (lists in host memory) 6.35 s per call, the host state at 12,288 7.25 s (5060 Ti only)
+        // at cap 8,192 (lists in host memory) 6.35 s per call, the host state at 12,288 7.25 s (5060 Ti only). With the
+        // host state folded too (tiled-modes item 3; tile-host-state-rules) the host state's larger cap gains 0.7-1.7%
+        // (MH-1 1,080,000: device 6,144 6.11-6.22 s, host state 12,288 6.07-6.11 s; 1,715,000: 4,096 9.91 s, 8,192
+        // 9.74 s) for 5-7 GiB pinned and a first call 2.6-3.3 s slower, and OMAT-0 medium 1,080,000 loses 3.9%
+        // (49,152 1.92 s, 65,536 1.99 s): kept
         if (cap > 0 && cap < kCaps[0] && n >= 1048576.0 && hstate == 0 && hs_force != 0 && hs_first == 1 && !dev_folds &&
             !lr) {
             int any = 0, with_slots = 0;

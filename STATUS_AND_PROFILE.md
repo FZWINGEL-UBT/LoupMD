@@ -4414,3 +4414,13 @@ Against the unpipelined pool (A B B A B A A B, fresh plans, the pool forced): MH
 505 ms (`0.878`), OMAT-0 medium 1,081,600 in a rod at 16,384 3,253 -> 2,211 ms (`0.680`), 1.13x / 1.18x of the
 folded device pool at the same caps (was 1.29x / 1.73x). No `dx`-onto-`x` alias for
 the pool: a block's outputs and gradients live over the same sweeps.
+
+### 12.6 The device-against-host-state rules after the folds; 12.3M atoms on leto
+
+Both rules hold (ledger [tile-host-state-rules](OPTIMISATION_LEDGER.md#tile-host-state-rules)). Folded against
+folded, the plain host state at a larger cap: OMAT-0 medium 1,080,000 atoms `1.039` (device kept), MH-1 1,080,000
+`0.983` / `0.993` and 1,715,000 `0.983` (the larger-cap rule skips them because the device plan folds; opening it at
+twice the cap was measured and not taken: 1-2% for 5-7 GiB pinned and a slower first call), OMAT-0 medium 8,008,065
+on leto `1.013` (the 256-tile rule's host state, where the host share allows it). On leto at the 5060 Ti's plan
+memory 12,301,875 OMAT-0 atoms run in the plain host state at 65,536: 27.2 s per call (2.21 us/atom); MH-1
+2,560,000 in the host state at 12,288: 16.6 s (6.5 us/atom). The wavefront's host pool at 12.3M: unpipelined (`dcc97d2`) 33,758 / 33,745 ms, pipelined (`a856126`) 30,094 / 30,137 ms, `0.892` (2.45 us/atom; the pipeline's ring slots counted in its plan, 60 B per atom), energies 2.5e-11 eV/atom apart; still 1.11x the plain host state at the same cap.
