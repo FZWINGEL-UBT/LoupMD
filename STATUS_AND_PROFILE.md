@@ -4396,3 +4396,11 @@ host state at 4,096, 18.2 GiB pinned; not run), where 2,560,000 was refused.
 Open after items 1-3: the 12.3M OMAT-0 refusal (the search's estimate is 11% under the exact plan and never tries
 the host pool; item 4 with the estimate fixed), MH-1 runs above 1.08M atoms on the host state (they need the owner's
 go for their pinned memory), and the plan's device-against-host-state rules, measured before the fold.
+
+### 12.4 The exact plan's retry over the host forms (item 4, first part)
+
+Where the capacity plan's search finds a cap by its estimate but nothing fits by the exact figures, the later host
+forms (the plain host state, then the wavefront's host pool) now get the search and the exact check in turn (ledger
+[tile-plan-exact-retry](OPTIMISATION_LEDGER.md#tile-plan-exact-retry)). On this card at 12,500 MiB free the 12.3M
+OMAT-0 plan now reaches the host pool, which this host's memory share refuses (24.1 GiB pinned against 22.9); the
+plans that fit are unchanged.

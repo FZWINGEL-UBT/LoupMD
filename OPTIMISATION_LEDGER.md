@@ -723,6 +723,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-capacity-census](#tile-capacity-census) | Measurement (tiled-modes item 1): `LOUP_DEBUG_PLAN=1` prints each cap the capacity plan tries and the exact plan's device bytes per atom by item; what refuses 12.3M OMAT-0 atoms and MH-1 cubes above 1.08M; GPU idle per tile at cap 4,096 | `LOUP_DEBUG_PLAN=1` (prints only) | tiled (plan) | MEASURED (5060 Ti only) | tiled-modes 1 | OMAT-0 12,301,875 atoms: the search's estimate 10.70 GiB fits at cap 4,096, the exact plan 11.88 of 11.47 GiB does not, so the host pool is never tried; the wavefront pool is 734 of 982 B per atom; 2,560,000 atoms at cap 4,096 (891 tiles): GPU idle 5.4% of the call | this file |
 | [tile-fold-wavefront](#tile-fold-wavefront) | The skip-chain fold in the wavefront's device row pool: layer 0's sweeps hand layer 1's `x` and the readout hidden on in pool rows (`row_slot`), and the plan counts the folded widths for the pool | none (`LOUP_TILE_FOLD=0` keeps the wavefront unfolded) | gen, tiled (folding two-layer models, wavefront) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 2 | MH-1 80,000 atoms (wavefront forced, cap 8,192) B/A `0.852`; OMAT-0 medium 1,081,600 (forced, 16,384) `0.963`; OMAT-0 medium 8,008,065 (the plan's wavefront at 6,144) `0.958`; MH-1 2,100,000 (plan: folded plain order) `1.000` | this file |
 | [tile-fold-host-state](#tile-fold-host-state) | The skip-chain fold with the layer state in host memory: the plain order's host state (pipelined, alias or not) and the wavefront's host pool hand the fold's targets on in host rows; the readout hidden's ghost gradient rows go out as zeros; the plan counts the folded widths for the host rows, ring slots and staging | none (`LOUP_TILE_FOLD=0` keeps the host state unfolded) | gen, tiled (folding two-layer models, host state; never with the long range) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 3 | MH-1 host state 320,000 atoms (16,384) B/A `0.833`, the wavefront's host pool 80,000 (8,192) `0.630`; OMAT-0 medium host state 320,000 (16,384) `0.968`, 1,080,000 (65,536) `0.977`; MH-1 cubes plan to 5,000,000 atoms (was refused from 2.56M) | this file |
+| [tile-plan-exact-retry](#tile-plan-exact-retry) | Where the capacity plan's search finds a cap by its estimate but the exact plan fits at no cap, the host forms after the plan's (the plain host state, then the wavefront's host pool) get the search and the exact check in turn instead of the refusal | none | tiled (plan) | DEFAULT (plan only; 5060 Ti) | tiled-modes 4 | OMAT-0 medium 12,301,875 atoms with the plan held at 12,500 MiB free: the device plan (host lists, cap 4,096) 12.10 of 11.49 GiB exact, so the retry takes the wavefront's host pool, refused on this host by its share (10.04 GiB lists + 14.09 GiB pool against 22.90 GiB, 2/3 of WSL's 34.35); plans that fit (8,008,065, 10,985,000, 12,301,875 at 13.55 GiB free) unchanged | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -5907,6 +5908,27 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
 - Status: DEFAULT (`sm_120`; 5060 Ti only).
 - Sources: this file; `.tmp_o/ab_*_lib_i3.so.jsonl`, `s_i3.log`, `s_i3b.log`, `t_i3a.log`, `census_i3.err`,
   `g_i3.log`.
+
+<a id="tile-plan-exact-retry"></a>
+#### tile-plan-exact-retry: the exact check tries the later host forms (tiled-modes item 4)
+- Switch: none. Code: `src/engine.cu`, `plan_execution_impl` (after the exact section's cap loop: `retry`,
+  `exact_again`; `LOUP_DEBUG_PLAN=1` prints `plan retry N: the exact plan fits at no cap; host form F: cap C`).
+- Stage: `plans/tiled-modes.md` item 4, first part (9 December 2026, the owner's go).
+- What: the search picks the first pass whose estimate fits and the exact section then shrinks the cap; where no cap
+  fits by the exact figures it refused, and the forms after the search's pass were never tried (item 1's census:
+  OMAT-0 medium 12,301,875 atoms, 10.70 GiB estimated at 4,096 with host lists, 11.88 exact against 11.47). Now the
+  next host form (the plain host state, then with the wavefront its host pool, from `hs_first`) gets the search
+  within the host share (`hs_room`) and, at the cap it finds, the exact check again; the refusal reports the last
+  form's exact figures and names the host share where that stopped the host forms. Not where the caller set the cap
+  or `LOUP_TILE_HOST_STATE=0`.
+- Measured (5060 Ti, plan census, `LOUP_DEBUG_PLAN=1`): 12,301,875 atoms with `LOUP_DEBUG_PLAN_FREE=12500`: the
+  device plan 11.51 + 0.59 GiB against 11.49 at 4,096; the retry takes the wavefront's host pool (form 2) and finds
+  no cap within the host share (lists 10.04 + pool 14.09 GiB at 4,096 against 22.90 GiB, 2/3 of WSL's 34.35
+  available), so the plan refuses with the host share named. At the free memory where these plans fit (13.55 GiB),
+  8,008,065, 10,985,000 and 12,301,875 atoms plan as before (host lists; caps 6,144, 6,144, 4,096). The run with
+  more host memory: [tile-wave-host-pipe](#tile-wave-host-pipe).
+- Tests: `test_tiled.py` and `test_capacity.py` pass; `tools/dev/test_gate.py` OMAT-0 medium and MH-1
+  `matpes_r2scan` crystals pass.
 
 ### Dispersion
 

@@ -7678,6 +7678,13 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     // whole-system arrays, and the kept slots, staging buffers and layer-0 results by the call's own rules for the
     // memory the rest leaves. Before, plan and peak differed by -45% to +107% (status §6.35).
     bool exact_fits = true;
+    // tiled-modes item 4: the search's estimate can fit where the exact plan does not (12,301,875 atoms, OMAT-0
+    // medium: the wavefront at 4,096 with host lists, 10.70 GiB estimated, 11.88 exact against 11.47 allowed). The
+    // search stopped at that pass, so the host forms after it were never tried and the plan refused. Where nothing
+    // fits by the exact figures, the forms after the plan's (the plain host state, then the wavefront's host pool)
+    // get the search and the exact check in turn.
+    int retry = 0;
+exact_again:
     for (int cap_i = 0; cap > 0;) {
         TileShape shape;
         const bool wave_on = wave && !h->tile_wave_off && (hstate == 0 || wave_forced || hstate == 2);
@@ -7779,6 +7786,39 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                           (alias_plan ? (double)shape.windows * (double)shape.max_local * rpr_x : 0.5 * n * lpa_x) +
                           6.0 * rpr_x * rows_max;
         break;
+    }
+    if (cap == 0 && h->exec_receivers <= 0 && hs_force != 0 && hstate < (wave ? 2 : 1)) {
+        // the next host form whose search finds a cap: the largest one that fits by the estimate, within the host share
+        const double keep_g = shown_g, keep_w = shown_w;
+        int next = 0;
+        for (int form = std::max(hstate + 1, hs_first); form <= (wave ? 2 : 1) && cap == 0; ++form) {
+            host = host_force != 0;
+            hstate = form;
+            for (int c : kCaps) {
+                if (hs_force != 1 && !hs_room(c, form)) continue;
+                if (tiled_at(c, host, global, ws, form) != 0) return -1;
+                if (!fits(c)) continue;
+                cap = c;
+                break;
+            }
+            next = form;
+        }
+        if (dbg)
+            std::fprintf(stderr, "plan retry %d: the exact plan fits at no cap; host form %d: cap %d\n", retry, next,
+                         cap);
+        if (cap == 0) {  // the refusal reports the exact figures of the last form that had a cap
+            shown_g = keep_g;
+            shown_w = keep_w;
+        } else {
+            if (tiled_at(cap, host, global, ws, hstate) != 0) return -1;
+            h->tile_host_lists = host ? 1 : 0;
+            h->tile_host_state = hstate;
+            h->tile_wave_off = false;
+            plan.host_lists = h->tile_host_lists;
+            plan.host_state = 1;
+            ++retry;
+            goto exact_again;
+        }
     }
     if (cap == 0) {  // nothing fits by the exact figures: no tiled plan (the refusal below, or the whole system)
         h->tile_host_lists = h->tile_host_state = 0;

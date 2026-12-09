@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The tiled capacity plan tries the layer state in host memory (the plain host state, then the wavefront's host pool) where its estimate found a cap that the exact plan does not fit, instead of refusing; the refusal names the host memory share where that stops it.
 - Tiled calls with the layer state in host memory (the host state and the wavefront's host pool) fold the skip chain too, except for MACE-POLAR-1: MH-1 17% (host state) and 37% (host pool) and OMAT-0 medium 2-3% faster on an RTX 5060 Ti, and MH-1 cells of 2.5-5 million atoms now plan on it.
 - Tiled calls in the wavefront order fold the skip chain of two-layer models on GPUs that build the fold (the RTX 5060 Ti), as the plain order on the device did: MH-1 15% and OMAT-0 medium 4% faster there; `LOUP_TILE_FOLD=0` keeps them unfolded.
 - `LOUP_DEBUG_PLAN=1` also prints each receiver cap the tiled capacity plan tries (device memory against the allowed figure, the host state's pinned memory against its share) and the chosen plan's device bytes per atom by item.
