@@ -323,8 +323,9 @@ public:
     // part's own system for the tiled call's whole-system head. set_lr_rows(n) before alloc_system makes the next
     // systems allocate it for n rows (0: the system's own); lr_resize(n) re-allocates it alone when it holds other
     // than n rows.
-    void set_lr_rows(int n) { lr_rows_ = n; }
-    void lr_resize(int n);
+    // tiled-modes list 2 item 1: `chunk` rows at a time for the long-range part's per-row work (0: all at once)
+    void set_lr_rows(int n, int chunk = 0) { lr_rows_ = n; lr_chunk_ = chunk; }
+    void lr_resize(int n, int chunk = 0);
     // the long-range part's device bytes (in system_bytes), per row, of the cell's k-space, and its first call's GEMM
     // timing scratch per row (the tiled memory plan, ERSTREAM_IDEAS.md item 2); 0 without it
     size_t lr_bytes() const;
@@ -338,6 +339,7 @@ public:
     double lr_row_bytes() const;
     size_t lr_kspace_bytes() const;
     double lr_scratch_row_bytes() const;
+    double lr_chunk_row_bytes() const;  // per row of a chunk (set_lr_rows)
     // Layer t's further inputs under the long-range hidden fold (setup_lr_fold), in sweeps: (layer v, degree l) of
     // earlier layers' outputs that layer t's x or skip reads besides layer t - 1's (x_extra, sc_extra; POLAR-1-L:
     // layer 2 reads layer 0's degree 2). Their rows are hand(v, l), all rows of the domain; the backward sweep of t
@@ -514,6 +516,7 @@ private:
     };
     std::vector<std::vector<std::pair<int, int>>> extras_;  // sweep_extras
     int lr_rows_ = 0;                                         // set_lr_rows
+    int lr_chunk_ = 0;
     std::vector<std::vector<Hand>> hand_;  // list 20: per layer, what its sweeps hand on (hand_count)
     double fold_delta_[2] = {0.0, 0.0};    // list 20: fold_delta_bytes (unshared, shared)
     std::vector<int> fold_hand_w_;         // list 20: fold_hand_widths

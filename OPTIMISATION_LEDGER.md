@@ -729,6 +729,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-host-edge3](#tile-host-edge3) | Host tile lists packed to 3 B per edge: a 19-bit sender row and the integer image shift as 5 bits (each component -1..1), decoded per compaction into the senders, Cartesian shifts and codes the 8 B form gave, bit for bit; a tile that does not fit keeps 8 B | `LOUP_TILE_HOST_EDGE3=0` | tiled (host lists) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 5 | pinned lists 822 -> 308 B per atom (OMAT-0 medium 8,008,065 atoms: 6.13 -> 2.30 GiB); 8,008,065 B/A `0.986`, 1,080,000 (host lists forced) `0.995`; 12,301,875 atoms at 12,500 MiB free now plan the wavefront's host pool on the PC (21.7 GiB pinned within its share) | this file |
 | [tile-rows-placed](#tile-rows-placed) | Kept tile rows without their positions: a row keeps its atom, species and integer image shift (12 B instead of 56), and each sweep places the tile's rows from the whole system's positions in this call's cell (one tile's scratch); the tiled MD's positions and forces are the tiled state's (no copies, no second arrays) | none | tiled (device state) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 6 | OMAT-0 medium device state at the limit 948 -> 830 B per atom (cap 4,096); 5060 Ti device-state record 10,985,000 -> 13,720,000 atoms (26.4 s a call, peak 11.05 GiB); 8,008,065 B/A `0.992`, 1,080,000 `0.999`, MH-1 80,000 wavefront `1.013` / `1.005` | this file |
 | [tile-lr-host-pipe](#tile-lr-host-pipe) | MACE-POLAR-1's host state pipelined: the sweeps' next tile's ghost rows gathered on a host thread while the stream runs this one, the gradient rows added on an ordered host worker behind the stream (two pinned slots each way); `LOUP_DEBUG_PLAN=1` counts the long range's bytes per atom by kind | `LOUP_TILE_HOST_PIPE=0` | tiled (long range, host state) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 8 | POLAR-1-M NaCl 46,656 host state 1,683 -> 1,560 ms (`0.927`; device state 698 ms); the head (752 ms against 227 on the device) is unchanged | this file |
+| [tile-lr-chunks](#tile-lr-chunks) | MACE-POLAR-1's tiled head in chunks of 8,192 rows: each SCF step's mixing, readout MLP and their reverse and the electron energy per chunk, the reverse recomputing its chunk's forward; the SCF's sums, the k-space and the degree-l blocks stay whole-system. The plan takes it where no plan fits with the whole head | `LOUP_POLAR_CHUNK=0` (never; `=<rows>` always, in tiled calls) | tiled (long range) | DEFAULT where the whole head does not fit (`sm_120`; 5060 Ti only) | tiled-modes list 2 item 1 | head 138,864 -> 17,576 B per atom (POLAR-1-M) and 71,267 -> 5,288 (S); 5060 Ti capacity POLAR-1-M 54,872 -> 110,592 atoms (device state) and 287,496 (host state), POLAR-1-S 140,608 -> 512,000 / 681,472; 46,656 atoms unchanged `0.997` | this file |
 | [tile-wave-thin](#tile-wave-thin) | The wavefront's grid in layers twice as thin along its axis and blocks sqrt(2) times wider across (FastMACE idea 4): fewer rows in flight between a tile's first and third sweep | `LOUP_TILE_WAVE_THIN=1` (cubic blocks; any f from 1 to 8) | tiled (wavefront) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 7 | row pool 0.229 -> 0.150 of the atoms at 8.0M / cap 6,144 (rows 2.8% fewer); 5060 Ti device-state record 13,720,000 -> 20,480,000 OMAT-0 medium atoms (37.9 s a call); 8,008,065 default plan cap 6,144 -> 16,384 `0.988`; 1,080,000 `1.000`; MH-1 80,000 `0.998` | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
@@ -6185,6 +6186,69 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
   24,565,000 refused in both (10.55 GiB of state and 0.86 of workspace against 11.29). Record run on the card's own
   free memory (another program held 2.9 GB): 20,480,000 atoms (160^3 cells), wavefront 4,096, 6,422 tiles, 37.90 s
   a call (1.85 us per atom), peak 11.04 GiB, lists 5.9 GiB pinned, first call 127 s.
+
+<a id="tile-lr-chunks"></a>
+#### tile-lr-chunks: MACE-POLAR-1's head in chunks (tiled-modes list 2 item 1)
+- Switch: `LOUP_POLAR_CHUNK` (read at each plan): unset, the plan searches again with the head in chunks of 8,192
+  rows where nothing fits with the whole head (systems above 8,192 atoms); `0` never chunks; `<rows>` always chunks
+  tiled calls. Code: `src/polar.cu` (`Impl::rsys`, `rows_c`, `chunk_req`; `alloc_system`'s per-chunk buffers;
+  `record`'s `step_fwd`, the electron energy and the SCF reverse in loops over chunks; `set_chunk`, `chunk`,
+  `chunk_row_bytes`), `src/generic.cu` (`set_lr_rows`, `lr_resize` with the chunk), `src/engine.cu`
+  (`tile_lr_chunk`, `tile_lr_chunk_retry`; `plan_execution_impl`'s `lr_whole` and its second search).
+- Stage: owner's list of 9 December (six ways to store fewer bytes per atom), item 1; item 8 had counted the head's
+  139 kB per atom (POLAR-1-M) against a 33 kB layer state.
+- What: the head's per-row work is row-local except for the SCF's sums (the Fukui constraint, the k-space structure
+  factors). Each SCF step's mixing GEMMs, invariants, readout MLP and readout run per chunk of rows into one chunk's
+  buffers, writing the step's charges and readout outputs (8 + 10 floats per atom) whole; the step's Fukui sums and
+  the next step's k-space pass stay whole-system. The electron energy runs forward and reverse per chunk at the
+  backward's start (its reverse needs only its own forward). The SCF reverse runs per chunk too, first recomputing the
+  chunk's forward of that step (same GEMM sizes, so the same values). Whole-system stay: the degree-l blocks `fm` and
+  their gradients `dfm` (the sources' and mixer's input and output), the charges, potentials and their gradients, the
+  k-space partial sums. One chunk is the path before (row offsets 0): no recompute. Chunked, the per-row
+  exponent cache of the two-half GEMMs is off (the GEMMs read row offsets).
+- Bytes (`LOUP_DEBUG_PLAN=1`, NaCl 46,656 atoms): POLAR-1-M 17,576 B per atom whole plus 109,796 B per chunk row
+  (899 MB at 8,192 rows); POLAR-1-S 5,288 B plus 56,548 B (463 MB).
+- Accuracy (5060 Ti): `test_polar_tiled.py` new `test_the_head_in_chunks_gives_the_whole_system_result` (chunks of 96
+  rows, the last 32; S direct, M mesh hfold 3, L direct hfold 3; device and host state; two calls each): dE <= 1.4e-7
+  eV/atom, dF <= 4.8e-6 eV/A, dS <= 3.1e-8 eV/A^3 against the whole call, as the unchunked tiled path (bounds 1e-6,
+  2e-5, 2e-7); the plan-peak test with chunks of 1,000 rows: plan 2,530 MB against a peak of 2,406 MB (within its 6%).
+  `test_polar_tiled.py`, `test_tiled.py`, `test_capacity.py`, `test_memory_plan.py`, `test_tiled_md.py`: 139 passed;
+  the two unchunked plan-peak cases fail on this and the previous library alike while another program holds 2.9 GB of
+  the card (item 6). The commit's build (a debug line apart): `test_polar_tiled.py` 21 passed, the three plan-peak
+  cases (the chunk case too) refused at 2.2-2.9 GiB allowed (25% of 9.0-11.5 GiB) while other programs held 3.6 GB
+  and more. Gates: OMAT-0 medium and MH-1 `matpes_r2scan` crystals pass; POLAR-1-M crystals default and
+  `LOUP_POLAR_FOLD=0` pass (NaCl, NaNbO3, NbCl5).
+- Measured (5060 Ti; POLAR-1-M NaCl 18^3 cubic cells, 46,656 atoms, 0.03 A rattle, default plan: cap 4,096, 27
+  tiles, device state; quiet reservations, fresh plan directories; A `06cd0b9`'s engine against B; 1 warm-up, 3 timed
+  calls per run, A B B A B A A B): A 699.6, 691.1, 698.0, 691.3 ms; B 691.9, 694.1, 692.7, 692.5 ms; B/A `0.997`
+  (the plan keeps the whole head there). Forced chunks of 8,192 rows at the same size (B's library, A B B A): whole
+  694.7, 701.7 ms; chunks 691.1, 696.3 ms, the plan's cap 4,096 -> 12,288 (8 tiles) with the head's buffers smaller:
+  the recompute (about a third more of the head's row work) costs no more than the larger tiles save there.
+- Capacity (5060 Ti, plans; one process per plan, NaCl cubes, 13.6-14.0 GiB budget while another program held 2.9
+  GB; `.tmp_o/polar_plan.py`):
+
+  | Model | State | Before (`06cd0b9`) | Now |
+  | --- | --- | --- | --- |
+  | POLAR-1-M | device | 54,872 fits, 64,000 refused | 110,592 fits (cap 8,192), 157,464 refused |
+  | POLAR-1-M | host | 64,000 fits (4,096), 74,088 refused | 262,144 fits (4,096; 8.3 GiB pinned), 314,432 refused |
+  | POLAR-1-S | device | 140,608 fits, 175,616 refused | 512,000 fits (6,144), 884,736 refused |
+  | POLAR-1-S | host | 140,608 fits, 175,616 refused | 681,472 fits (4,096; 2.8 GiB pinned), 884,736 refused |
+
+  Calls at the limits (5060 Ti, `lib_c1c`, another program holding 3.6 GB; first call and one more): POLAR-1-M 110,592
+  atoms, device state, 1.78 s (16.1 us per atom, cap 4,096, 64 tiles, peak 9.31 GiB); 262,144 atoms, host state, 8.97 s
+  (34.2 us per atom, 125 tiles, peak 9.44 GiB, first call 150 s); POLAR-1-S 512,000 atoms, device state, 3.21 s (6.3 us
+  per atom, 216 tiles, peak 9.47 GiB); POLAR-1-S 681,472 with the host state was refused at the call (12.2 GiB of budget
+  against the plan's 13.6).
+- Large cells: the forces' largest rows grow with the cell in this NaCl test geometry for both libraries alike
+  (POLAR-1-S 110,592 atoms: fmax 14,269 eV/A on `06cd0b9`, 14,269 whole head and 14,269 in chunks on B, energies
+  within 1.3e-6 eV/atom; POLAR-1-M fmax 17 at 46,656 atoms, 398 at 110,592, 2,294 at 262,144): the model or the
+  k-space at these cell sizes, not the chunks; not looked into further. Chunks of 8,192 there: 685 ms against the
+  whole head's 670 (cap 24,576 against 8,192).
+- What binds now: the plan counts POLAR-1-S's head at 15.3 kB per atom (`LOUP_DEBUG_PLAN=1`, 512,000 atoms) against
+  5.3 kB allocated: its first-call GEMM scratch is still the widest row (the readout MLP's) for every atom, though
+  chunked only `fm`'s width runs whole-system (about 9 kB per atom too many for S, 1.5 kB for M; the plan errs on
+  the safe side: plan 10.65 GiB, peak 9.47 GiB). `fm` / `dfm` (9.2 of POLAR-1-M's 17.6 kB) could go per chunk as well
+  (recomputed from the layer outputs per step, the mixer's reverse into the layer gradients per step). Not done.
 
 ### Dispersion
 

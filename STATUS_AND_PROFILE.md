@@ -4459,6 +4459,21 @@ pool 0.229 -> 0.150 of the atoms at 8.0M (cap 6,144) with 2.8% fewer rows. The 5
 20,480,000 OMAT-0 medium atoms (37.9 s a call, 1.85 us per atom, peak 11.04 GiB; was 13,720,000 after item 6);
 8,008,065 atoms plan at cap 16,384 instead of 6,144 (`0.988`); 1,080,000 and MH-1 80,000 tie.
 
+### 12.12 MACE-POLAR-1's head in chunks (list 2 item 1)
+
+The owner's second list (six ways to store fewer bytes per atom) started with the head: its per-row work (each SCF
+step's mixing and readout MLP and their reverse, the electron energy) now runs in chunks of 8,192 rows where the whole
+head does not fit, the reverse recomputing each chunk's forward (ledger
+[tile-lr-chunks](OPTIMISATION_LEDGER.md#tile-lr-chunks); `LOUP_POLAR_CHUNK`). The head's whole-system bytes: POLAR-1-M
+138,864 -> 17,576 B per atom, POLAR-1-S 71,267 -> 5,288. 5060 Ti capacity (plans): POLAR-1-M 54,872 -> 110,592 atoms
+(device state) and 64,000 -> 262,144 (host state), POLAR-1-S 140,608 -> 512,000 / 681,472. Calls at the limits (5060 Ti,
+`lib_c1c`, another program holding 3.6 GB; first call and one more): POLAR-1-M 110,592 atoms, device state, 1.78 s (16.1
+us per atom, cap 4,096, 64 tiles, peak 9.31 GiB); 262,144 atoms, host state, 8.97 s (34.2 us per atom, 125 tiles, peak
+9.44 GiB, first call 150 s); POLAR-1-S 512,000 atoms, device state, 3.21 s (6.3 us per atom, 216 tiles, peak 9.47 GiB);
+POLAR-1-S 681,472 with the host state was refused at the call (12.2 GiB of budget against the plan's 13.6). The
+46,656-atom call is unchanged (`0.997`); forced chunks there tie (larger tiles pay for the recompute). The owner stopped
+the list after this item (9 December); items 2-6 go to another session.
+
 ### 12.11 Items 9, 10 and 11: below 3%, not done
 
 The owner's rule for these three: only where item 1's census and new measurements say 3% or more.

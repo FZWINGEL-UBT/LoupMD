@@ -70,20 +70,20 @@ is what the call will hold, within a few percent (`docs/validation/capacity.md` 
 
 ## Long-range models (MACE-POLAR-1)
 
-MACE-POLAR-1's long-range part (its charge equilibration, SCF and k-space) needs the whole cell, but its
-message-passing layers do not. In tiles the layers run tile by tile as for any model, every layer's output is kept for
-the whole cell, and the long-range part runs once on the whole cell between the forward and the backward sweeps. The
-idea of splitting the force call at such a barrier comes from ERStream (Yu, Chen and Zhong, arXiv:2611.37665v1,
-Sec. II.A); what LoupMD took and what differs is in
-[ERSTREAM_IDEAS.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/ERSTREAM_IDEAS.md). The forces are the
-whole cell's to float32 rounding. The long-range part's own per-atom buffers stay whole, so the reach is smaller than
-for short-range models: on a 16 GB card POLAR-1-M runs 46,656 NaCl atoms in tiles, where the whole cell would need
-32 GB, and POLAR-1-S 110,592 atoms (34 GB whole). Where the tiles' state does not fit on the GPU, the plan keeps
-every layer's output in pinned host memory, and the long-range part reads it there over the bus: POLAR-1-M's
-46,656 atoms then need 9.0 instead of 10.5 GB on the card and take 1.7 instead of 0.7 s per force call. The
-wavefront cannot hold every layer's output for the whole cell, so `capacity="wavefront"` runs these models in the
-plain tiled order and the report says "tiled". Barostats and LAMMPS's `capacity tiled` are not built for these
-models.
+MACE-POLAR-1's long-range part (its charge equilibration, SCF and k-space) needs the whole cell, but its message-passing
+layers do not. In tiles the layers run tile by tile as for any model, every layer's output is kept for the whole cell,
+and the long-range part runs once on the whole cell between the forward and the backward sweeps. The idea of splitting
+the force call at such a barrier comes from ERStream (Yu, Chen and Zhong, arXiv:2611.37665v1, Sec. II.A); what LoupMD
+took and what differs is in
+[ERSTREAM_IDEAS.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/ERSTREAM_IDEAS.md). The forces are the whole
+cell's to float32 rounding. Where its own per-atom buffers for the whole cell do not fit, the long-range part runs its
+per-atom work in chunks of 8,192 atoms (only its charges, potentials and degree-l features stay whole), so on a 16 GB
+card POLAR-1-M runs 110,592 NaCl atoms in tiles (the whole cell would need 75 GB) and POLAR-1-S 512,000. Where the
+tiles' state does not fit on the GPU, the plan keeps every layer's output in pinned host memory, and the long-range part
+reads it there over the bus: POLAR-1-M's 46,656 atoms then need 9.0 instead of 10.5 GB on the card and take 1.6 instead
+of 0.7 s per force call, and up to 262,144 POLAR-1-M (681,472 POLAR-1-S) atoms plan on the 16 GB card. The wavefront
+cannot hold every layer's output for the whole cell, so `capacity="wavefront"` runs these models in the plain tiled
+order and the report says "tiled". Barostats and LAMMPS's `capacity tiled` are not built for these models.
 
 ## The wavefront
 

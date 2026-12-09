@@ -1031,6 +1031,10 @@ struct LoupHandle {
     // rows (0: the domain's own; the memory plan's probe)
     bool tile_lr_setup = false;
     int tile_lr_rows = 0;
+    // tiled-modes list 2 item 1: the head's per-row work in chunks of tile_lr_chunk rows (0: all rows at once), the
+    // plan's choice (LOUP_POLAR_CHUNK); tile_lr_chunk_retry: the plan's second search with chunks under way
+    int tile_lr_chunk = 0;
+    bool tile_lr_chunk_retry = false;
     // loup_set_execution (kept by loup_set_system): mode, receiver cap (0: the plan's), fraction of free device
     // memory a plan may use; and how the last tiled call ran (loup_get_execution).
     int exec_mode = LOUP_EXEC_AUTO;
@@ -3194,7 +3198,7 @@ static int set_system_impl(LoupHandle* h, int n_atoms, const int* atomic_numbers
             h->gen->share_layer_buffers(domain);  // a domain only sweeps: one arena for its layers' own buffers
             // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): a tile workspace's
             // long-range part for the whole system's head
-            h->gen->set_lr_rows(domain ? h->tile_lr_rows : 0);
+            h->gen->set_lr_rows(domain ? h->tile_lr_rows : 0, domain ? h->tile_lr_chunk : 0);
         } catch (const std::exception& e) {
             loup::set_error("%s", e.what());
             return -1;
@@ -7421,13 +7425,20 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Eq. 2 (ERSTREAM_IDEAS.md item 2): the head's long-range
     // buffers are the whole system's, not a tile's: per atom (the probe's per row), the k-space of the true cell (the
     // mesh's grid, or the direct sum's k-vectors) and the head's first-call GEMM timing scratch
-    double lr_probe_b = 0.0, lr_row_b = 0.0, lr_fixed_b = 0.0, lr_scratch_row_b = 0.0;
+    double lr_probe_b = 0.0, lr_row_b = 0.0, lr_fixed_b = 0.0, lr_scratch_row_b = 0.0, lr_chunk_row_b = 0.0;
+    // tiled-modes list 2 item 1: LOUP_POLAR_CHUNK=<rows> always chunks the head's per-row work (tiled calls), 0
+    // never; unset, a plan that does not fit with the whole head is searched again with chunks of kLrChunk rows
+    constexpr int kLrChunk = 8192;
+    int lr_chunk_env = -1;
+    if (const char* e = std::getenv("LOUP_POLAR_CHUNK")) lr_chunk_env = std::max(0, std::atoi(e));
+    if (!h->tile_lr_chunk_retry) h->tile_lr_chunk = lr && lr_chunk_env > 0 ? lr_chunk_env : 0;
     if (lr) {
         if (h->gen->set_cell(cell)) h->invalidate_graphs();
         lr_probe_b = (double)h->gen->lr_bytes();
         lr_row_b = h->gen->lr_row_bytes();
         lr_fixed_b = (double)h->gen->lr_kspace_bytes();
         lr_scratch_row_b = h->gen->lr_scratch_row_bytes();
+        lr_chunk_row_b = h->gen->lr_chunk_row_bytes();
     }
     // Bytes per row (locals and ghosts alike), per edge of capacity, and those that do not scale; kPlanAllowance as
     // in loup_plan_memory.
@@ -7456,7 +7467,10 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     const double budget = (double)free_b + handle_system_bytes(h);  // the probe's buffers go when the call sets up
     const double allowed = h->exec_fraction * budget;
     const double n = n_atoms;
-    const double lr_whole = (lr_row_b + lr_scratch_row_b) * n + lr_fixed_b;  // the head's (ERSTREAM_IDEAS.md item 2)
+    // the head's (ERSTREAM_IDEAS.md item 2); in chunks (list 2 item 1) the per-row work's buffers for a chunk only
+    const double lr_chunk_rows = h->tile_lr_chunk > 0 ? std::min(n, (double)h->tile_lr_chunk) : n;
+    const double lr_whole = (lr_row_b - lr_chunk_row_b + lr_scratch_row_b) * n + lr_chunk_row_b * lr_chunk_rows +
+                            lr_fixed_b;
     // The tiled call: the whole system's layer outputs, their gradients and the forces; each tile's kept list
     // (rows: species, positions, row map; edges: senders, receivers, pairs, shifts); the workspace for the widest
     // domain, whose ghost rows grow with a tile's surface; the adjoint buffers.
@@ -7963,6 +7977,18 @@ exact_again:
     plan.receivers = cap;
     const bool whole_fits = whole + scratch_row_b * n + scratch_fixed_b <= allowed && n * epl <= (double)h->edge_limit;
     plan.mode = (h->exec_mode == LOUP_EXEC_AUTO && whole_fits) ? LOUP_EXEC_WHOLE : LOUP_EXEC_TILED;
+    if (plan.mode == LOUP_EXEC_TILED && cap == 0 && lr && lr_chunk_env < 0 && !h->tile_lr_chunk_retry &&
+        h->tile_lr_chunk == 0 && n > kLrChunk) {
+        // tiled-modes list 2 item 1: the whole head does not leave room: the same search with the head in chunks
+        h->tile_lr_chunk_retry = true;
+        h->tile_lr_chunk = kLrChunk;
+        if (dbg) std::fprintf(stderr, "plan: no plan with the whole long-range head; again in chunks of %d rows\n",
+                              kLrChunk);
+        const int rc = plan_execution_impl(h, n_atoms, atomic_numbers, positions, cell, skin, out);
+        h->tile_lr_chunk_retry = false;
+        if (rc != 0) h->tile_lr_chunk = 0;
+        return rc;
+    }
     if (plan.mode == LOUP_EXEC_TILED && cap == 0) {
         loup::set_error("%d atoms do not fit the device even in tiles of %d receivers: %.2f GiB of state and "
                         "%.2f GiB of workspace against %.2f GiB allowed (%.0f%% of %.2f GiB)%s%s", n_atoms,
@@ -8191,7 +8217,8 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             if (rc != 0) return -1;
             h->tile_workspace = true;
         }
-        if (lr) h->gen->lr_resize(n_atoms);  // a kept workspace (or the plan's probe) of another system's rows
+        // a kept workspace (or the plan's probe) of another system's rows
+        if (lr) h->gen->lr_resize(n_atoms, h->tile_lr_chunk);
         tick("workspace set-up");
         if (tile_times && lr) {  // ERSTREAM_IDEAS.md item 2: the head's size and the hidden fold's further inputs
             std::fprintf(stderr, "tile long-range head: %d rows, %.0f MB\n", n_atoms,

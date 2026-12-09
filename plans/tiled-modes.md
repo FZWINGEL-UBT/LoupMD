@@ -75,6 +75,7 @@ order at one cap 0.724 in the plain order's favour (80,000 atoms).
 - Item 6 done (9 December): ledger `tile-rows-placed`, status §12.8. Device state at the limit 948 -> 830 B per atom; 5060 Ti record 13,720,000 atoms.
 - Item 8 done (9 December): ledger `tile-lr-host-pipe`, status §12.9. POLAR-1-M 46,656 host state `0.927` (1.68 -> 1.56 s; the head over the bus stays); long range 139 kB per atom against a 33 kB layer state.
 - Item 7 done (9 December): ledger `tile-wave-thin`, status §12.10. Pool 0.229 -> 0.150 of the atoms; 5060 Ti device-state record 20,480,000 atoms; 8.0M `0.988`.
+- List 2 item 1 done (9 December): ledger `tile-lr-chunks`, status §12.12. POLAR-1's head in chunks of 8,192 rows where it does not fit whole: 139 -> 17.6 kB per atom (M), 71 -> 5.3 kB (S); 5060 Ti capacity M 54,872 -> 110,592 (device) / 262,144 (host state), S 140,608 -> 512,000 / 681,472; 46,656 atoms `0.997`. The owner stopped list 2 here; items 2-6 to another session.
 - Items 9, 10, 11 measured and estimated (9 December): below 3%, not done (status §12.11): per-tile gaps under 1.5% at the default plans' caps now (4.9% upper bound at the 20.5M limit); a list rebuild 38-73% of a call, 2.5-4.9% per MD step at one rebuild per 15 steps, about half removable; one-pass tiles 1.37-1.51x the work; two streams bounded by the idle share.
 
 ## Ordered work list
