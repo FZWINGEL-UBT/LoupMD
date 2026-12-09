@@ -50,8 +50,10 @@ def test_csvr_needs_a_temperature_and_a_time_constant():
         IntegratorConfig(scheme="csvr", temperature_K=300, tau_fs=0)
     with pytest.raises(InputError, match="CSVR has a time constant .tau_fs., not a friction, got 0.01"):
         IntegratorConfig(scheme="csvr", temperature_K=300, tau_fs=100.0, friction_per_fs=0.01)
-    with pytest.raises(InputError, match="Langevin has a friction, not a time constant, got 100.0"):
+    with pytest.raises(InputError, match="langevin has a friction, not a time constant, got 100.0"):
         IntegratorConfig(temperature_K=300, friction_per_fs=0.01, tau_fs=100.0)
+    with pytest.raises(InputError, match="baoab has a friction, not a time constant, got 100.0"):
+        IntegratorConfig(scheme="baoab", temperature_K=300, friction_per_fs=0.01, tau_fs=100.0)
     it = record.to_struct(thermo_every=10, temperature_K=250.0, rate_K_per_step=0.5)
     assert (it.kind, it.dt_fs, it.temp_k, it.temp_rate_k_per_step, it.tau_t_fs, it.friction_per_fs, it.seed,
             it.thermo_every, it.fix_com) == (_core.LOUP_CSVR, 0.5, 250.0, 0.5, 100.0, 0.0, 20261001, 10, 0)
