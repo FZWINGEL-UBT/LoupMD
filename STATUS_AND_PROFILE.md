@@ -4441,3 +4441,12 @@ and forces are the state's own (ledger [tile-rows-placed](OPTIMISATION_LEDGER.md
 the limit 948 -> 830 B per atom; the 5060 Ti's device-state record 10,985,000 -> 13,720,000 OMAT-0 medium atoms
 (26.4 s a call, peak 11.05 GiB). Calls tie (8,008,065 `0.992`, 1,080,000 `0.999`, MH-1 80,000 `1.013` / `1.005`).
 The layer pool (about 720 B per atom) is what stands between this and S5-T07's 150 B.
+
+### 12.9 MACE-POLAR-1's host state pipelined; the long range's bytes (item 8)
+
+The long range's host state gathers the next tile's ghost rows on a host thread and adds the gradient rows on an
+ordered worker behind the stream (ledger [tile-lr-host-pipe](OPTIMISATION_LEDGER.md#tile-lr-host-pipe)). POLAR-1-M
+NaCl 46,656 atoms: 1,683 -> 1,560 ms (`0.927`; device state 698 ms). The sweeps gain (forward 317 -> 277 ms, backward
+610 -> 516); the head still reads the layer rows over the bus (752 ms against 227), which only device staging of the
+layer outputs (16 kB per atom) would remove. The long range holds 71 / 139 kB per atom (POLAR-1-S / M; POLAR-1-L
+rows 181 kB) against a layer state of 4 / 33 kB: the head binds POLAR-1's capacity, not the layer state.

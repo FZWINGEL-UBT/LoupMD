@@ -126,7 +126,7 @@ gates in that form. Most are read when an engine is made; the MD-loop switches a
 | `LOUP_TILE_HOST_LISTS` | `0`, `1` | tiled plan: the tile lists' edges on the device, or in pinned host memory | `src/engine.cu` |
 | `LOUP_TILE_HOST_STAGE` | `0`, `1` | tiled call: host lists read over the bus, or copied into device buffers one sweep ahead | `src/engine.cu` |
 | `LOUP_TILE_HOST_STATE` | `0`, `1` | tiled plan: the layer outputs and their gradients never in host memory, or there (a plan that would pin over 90% of the available host memory is refused) | `src/engine.cu` |
-| `LOUP_TILE_HOST_PIPE` | `0` | tiled call: the host state's and the wavefront host pool's copies one after another, not overlapped with the sweeps | `src/engine.cu` |
+| `LOUP_TILE_HOST_PIPE` | `0` | tiled call: the host state's (the long range's too) and the wavefront host pool's copies one after another, not overlapped with the sweeps | `src/engine.cu` |
 | `LOUP_TILE_HOST_ALIAS` | `0` | tiled call: a separate gradient array in the host state | `src/engine.cu` |
 | `LOUP_TILE_HOST_COMPACT` | `0` | tiled call: host lists in the full form (28 B per edge) instead of 8 B | `src/engine.cu` |
 | `LOUP_TILE_HOST_EDGE3` | `0` | tiled call: compact host lists at 8 B per edge instead of 3 B | `src/engine.cu` |

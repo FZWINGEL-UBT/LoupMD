@@ -6691,6 +6691,12 @@ struct TiledState {
     bool wpipe = false;                   // tiled-modes item 4: so for the wavefront's host pool
     size_t pipe_floats = 0;               // floats per ring slot: the widest tile's rows of a layer's orders
     HostPipe hp;
+    // tiled-modes item 8: the long range's host state pipelined: the next tile's ghost rows gathered on a host
+    // thread into lp_in while the stream runs this one, the gradient rows added from lp_out on an ordered worker
+    bool lpipe = false;
+    size_t lp_floats = 0;
+    HostBufferGuard lp_in[2], lp_out[2];
+    std::unique_ptr<EventPairGuard> lp_ev_in, lp_ev_out;
     StageRing ring;
     DeviceBufferGuard pk3_code;  // tiled-modes item 5: [max_edges] char4, a packed list's codes for the compaction
     size_t pk3_bytes = 0;
@@ -6800,6 +6806,10 @@ static void release_tiled_state(LoupHandle* h) {
         for (HostBufferGuard& g : st->hdx) keep_hx(g);
         keep(st->stage_in);
         keep(st->stage_out);
+        for (int k = 0; k < 2; ++k) {
+            keep(st->lp_in[k]);
+            keep(st->lp_out[k]);
+        }
         for (int k = 0; k < 2; ++k) {
             keep(st->hp.in[k]);
             keep(st->hp.out[k]);
@@ -8471,6 +8481,28 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         if (st->host_state)
             fail |= halloc(st->stage_in, (size_t)max_rows * widest_w * sizeof(float)) |
                     halloc(st->stage_out, (size_t)max_rows * widest_w * sizeof(float));
+        // tiled-modes item 8: the long range's host state pipelined (LOUP_TILE_HOST_PIPE=0: one sweep after another);
+        // two staging slots each way of a tile's rows of every output of a layer (the plan's six staging rows)
+        st->lpipe = st->host_state && lr && !st->wave;
+        if (const char* e = std::getenv("LOUP_TILE_HOST_PIPE")) st->lpipe = st->lpipe && std::atoi(e) != 0;
+        if (st->lpipe && !fail) {
+            size_t sumw = 0;
+            for (int t = 0; t < Lh; ++t) {
+                size_t w = 0;
+                for (int l = 0; l < h->gen->hand_count(t); ++l) w += (size_t)width(t, l);
+                sumw = std::max(sumw, w);
+            }
+            st->lp_floats = (size_t)max_rows * sumw;
+            for (int k = 0; k < 2 && !fail; ++k)
+                fail |= halloc(st->lp_in[k], st->lp_floats * sizeof(float)) |
+                        halloc(st->lp_out[k], st->lp_floats * sizeof(float));
+            if (!fail) {
+                st->lp_ev_in.reset(new EventPairGuard());
+                st->lp_ev_out.reset(new EventPairGuard());
+            }
+        }
+        if (tile_times && st->host_state && lr)
+            std::fprintf(stderr, "tile long-range host state pipeline: %s\n", st->lpipe ? "on" : "off");
         if ((st->pipe || st->wpipe) && !fail) {
             size_t sumw = 0;
             for (int t = 0; t + 1 < L; ++t) {
@@ -9504,7 +9536,165 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kD][0], P.down));
         return 0;
     };
+    // tiled-modes item 8: the long range's host state pipelined (st->lpipe). Within a layer's sweep the rows a
+    // tile reads (the previous layer's outputs; in the backward sweeps also this layer's gradients, complete before
+    // the sweep) are not written, so the next tile's ghost rows are gathered on a host thread while the stream runs
+    // this tile (lp_prep, lp_gather), and a tile's gradient rows go out through lp_out to a host worker that adds
+    // them in the tiles' order (lp_scatter). lp_begin: the layer's inputs are in the host rows; lp_end: every add
+    // done (the next backward sweep reads them).
+    const bool lpipe = st->lpipe;
+    const TileList* lp_next = nullptr;  // the sweep's next tile (the loops below)
+    const TileList* lp_tile[2] = {nullptr, nullptr};
+    int lp_layer[2] = {-1, -1};
+    int64_t lp_k = 0, lp_g = 0;
+    std::shared_future<int> lp_in_fut[2], lp_add[2], lp_add_last;
+    auto lp_ev = [&](bool in, int b) {
+        const EventPairGuard& g = in ? *st->lp_ev_in : *st->lp_ev_out;
+        return b ? g.e1 : g.e0;
+    };
+    auto lp_prep = [&](const TileList* tp, int layer, int b) {
+        lp_tile[b] = tp;
+        lp_layer[b] = layer;
+        const cudaEvent_t ev = lp_ev(true, b);
+        float* sp = static_cast<float*>(st->lp_in[b].p);
+        const int dev = h->device_id;
+        lp_in_fut[b] = std::async(std::launch::async, [&, tp, layer, ev, sp, dev]() -> int {
+            if (cudaSetDevice(dev) != cudaSuccess || cudaEventSynchronize(ev) != cudaSuccess) return 1;  // slot free
+            const TileList& t = *tp;
+            const int64_t G = t.rows - t.n_local;
+            const long long t0 = now_us();
+            int64_t off = 0;
+            for (int l = 0; l < h->gen->hand_count(layer); ++l) {
+                const int64_t w = width(layer, l);
+                const float* src = hxp(layer, l);
+                float* sg = sp + off;
+                par_rows(G, w, [&](int64_t a, int64_t e) {
+                    for (int64_t g = a; g < e; ++g)
+                        std::memcpy(sg + g * w, src + (int64_t)t.h_ghost[(size_t)g] * w, w * 4);
+                });
+                off += G * w;
+            }
+            us_gather += now_us() - t0;
+            return 0;
+        }).share();
+    };
+    auto lp_gather = [&](const TileList& t, int layer) -> int {
+        const int b = (int)(lp_k % 2);
+        if (!lp_in_fut[b].valid() || lp_tile[b] != &t || lp_layer[b] != layer) {
+            if (lp_in_fut[b].valid()) (void)lp_in_fut[b].get();
+            lp_prep(&t, layer, b);
+        }
+        const long long w0 = now_us();
+        const int bad = lp_in_fut[b].get();
+        us_wait_in += now_us() - w0;
+        lp_in_fut[b] = std::shared_future<int>();
+        lp_tile[b] = nullptr;
+        if (bad) {
+            loup::set_error("tile host state: a host-side copy failed");
+            return -1;
+        }
+        const float* sp = static_cast<const float*>(st->lp_in[b].p);
+        const int64_t G = t.rows - t.n_local;
+        int64_t off = 0;
+        for (int l = 0; l < h->gen->hand_count(layer); ++l) {
+            const int64_t w = width(layer, l);
+            float* dst = h->gen->hand(layer, l);
+            CUDA_CHECK(cudaMemcpyAsync(dst, hxp(layer, l) + t.hbase * w, (size_t)t.n_local * w * 4,
+                                       cudaMemcpyHostToDevice, h->stream));
+            if (G)
+                CUDA_CHECK(cudaMemcpyAsync(dst + (int64_t)t.n_local * w, sp + off, (size_t)G * w * 4,
+                                           cudaMemcpyHostToDevice, h->stream));
+            off += G * w;
+        }
+        CUDA_CHECK(cudaEventRecord(lp_ev(true, b), h->stream));
+        ++lp_k;
+        if (lp_next) lp_prep(lp_next, layer, (int)(lp_k % 2));
+        return 0;
+    };
+    auto lp_scatter = [&](const TileList& t, int layer) -> int {
+        const int b = (int)(lp_g % 2);
+        if (lp_add[b].valid()) {  // its earlier adds read slot b
+            const long long w0 = now_us();
+            const int bad = lp_add[b].get();
+            us_wait_g += now_us() - w0;
+            lp_add[b] = std::shared_future<int>();
+            if (bad) {
+                loup::set_error("tile host state: a host-side add failed");
+                return -1;
+            }
+        }
+        float* so = static_cast<float*>(st->lp_out[b].p);
+        int64_t off = 0;
+        for (int l = 0; l < h->gen->hand_count(layer); ++l) {
+            const int64_t w = width(layer, l);
+            const int64_t rows = h->gen->hand_locals(layer, l) ? t.n_local : t.rows;
+            CUDA_CHECK(cudaMemcpyAsync(so + off, h->gen->hand_grad(layer, l), (size_t)rows * w * 4,
+                                       cudaMemcpyDeviceToHost, h->stream));
+            off += rows * w;
+        }
+        const cudaEvent_t ev = lp_ev(false, b);
+        CUDA_CHECK(cudaEventRecord(ev, h->stream));
+        const TileList* tp = &t;
+        const std::shared_future<int> prev = lp_add_last;
+        const int dev = h->device_id;
+        lp_add[b] = std::async(std::launch::async, [&, tp, layer, so, ev, prev, dev]() -> int {
+            if (prev.valid() && prev.get() != 0) return 1;  // the tiles' order (their ghost rows overlap)
+            if (cudaSetDevice(dev) != cudaSuccess || cudaEventSynchronize(ev) != cudaSuccess) return 1;
+            const TileList& tt = *tp;
+            const int N = tt.n_local;
+            const long long t0 = now_us();
+            int64_t o = 0;
+            for (int l = 0; l < h->gen->hand_count(layer); ++l) {
+                const int64_t w = width(layer, l);
+                const int64_t rows = h->gen->hand_locals(layer, l) ? N : tt.rows;
+                float* d = hdxp(layer, l);
+                const float* g0 = so + o;
+                auto hrow = [&](int64_t r) { return r < N ? tt.hbase + r : (int64_t)tt.h_ghost[(size_t)(r - N)]; };
+                par_adds(rows, w, hrow, [&](int64_t r) {
+                    float* row = d + hrow(r) * w;
+                    const float* g = g0 + r * w;
+                    for (int64_t c = 0; c < w; ++c) row[c] += g[c];
+                });
+                o += rows * w;
+            }
+            us_add += now_us() - t0;
+            return 0;
+        }).share();
+        lp_add_last = lp_add[b];
+        ++lp_g;
+        return 0;
+    };
+    auto lp_end = [&]() -> int {  // every add of the sweep done
+        if (!lpipe) return 0;
+        int bad = 0;
+        if (lp_add_last.valid()) bad |= lp_add_last.get();
+        for (int b = 0; b < 2; ++b)
+            if (lp_add[b].valid()) {
+                bad |= lp_add[b].get();
+                lp_add[b] = std::shared_future<int>();
+            }
+        lp_add_last = std::shared_future<int>();
+        lp_g = 0;
+        if (bad) {
+            loup::set_error("tile host state: a host-side add failed");
+            return -1;
+        }
+        return 0;
+    };
+    auto lp_begin = [&]() -> int {  // a sweep's start: its inputs written to the host rows, no gather pending
+        if (!lpipe) return 0;
+        for (int b = 0; b < 2; ++b) {
+            if (lp_in_fut[b].valid()) (void)lp_in_fut[b].get();
+            lp_in_fut[b] = std::shared_future<int>();
+            lp_tile[b] = nullptr;
+        }
+        lp_k = 0;
+        if (lp_end() != 0) return -1;
+        CUDA_CHECK(cudaStreamSynchronize(h->stream));
+        return 0;
+    };
     auto gather_input = [&](const TileList& t, int layer) -> int {  // layer `layer`'s output rows, locals and ghosts
+        if (lpipe) return layer < 0 ? 0 : lp_gather(t, layer);  // tiled-modes item 8
         for (int l = 0; layer >= 0 && l < h->gen->hand_count(layer); ++l) {
             const int64_t w = width(layer, l);
             if (!hs) {  // list 20: the fold's readout hidden, the receivers' rows only
@@ -9531,6 +9721,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         return 0;
     };
     auto scatter_grad = [&](const TileList& t, int layer) -> int {  // the gradient of layer `layer`'s output
+        if (lpipe) return layer < 0 ? 0 : lp_scatter(t, layer);  // tiled-modes item 8
         for (int l = 0; layer >= 0 && l < h->gen->hand_count(layer); ++l) {
             const int64_t w = width(layer, l);
             if (!hs) {  // list 20: the fold's readout hidden, the receivers' rows only (the ghosts' are not formed)
@@ -9632,6 +9823,8 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         return 0;
     };
     auto scatter_extras = [&](const TileList& t, int layer) -> int {
+        // tiled-modes item 8: its adds after the worker's (they may add into the same host rows)
+        if (lpipe && !h->gen->sweep_extras(layer).empty() && lp_end() != 0) return -1;
         for (const auto& e : h->gen->sweep_extras(layer)) {
             const int w = width(e.first, e.second);
             if (!hs) {
@@ -9870,15 +10063,28 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         }
         tick("wavefront sweeps");
     } else if (lr) {  // ERSTREAM_IDEAS.md item 2: every layer forward, the whole-system head, every layer backward
-        for (int layer = 0; layer < L; ++layer)
-            for (int i : ord_f)
-                if (forward(lists[(size_t)i], layer) != 0) return -1;
+        for (int layer = 0; layer < L; ++layer) {
+            if (lp_begin() != 0) return -1;  // tiled-modes item 8: lp_next, the pipeline's next tile
+            for (size_t k = 0; k < ord_f.size(); ++k) {
+                lp_next = k + 1 < ord_f.size() ? &lists[(size_t)ord_f[k + 1]] : nullptr;
+                if (forward(lists[(size_t)ord_f[k]], layer) != 0) return -1;
+            }
+        }
         tick("forward sweeps");
         if (head() != 0) return -1;
         tick("long-range head");
-        for (int layer = L - 1; layer >= 0; --layer)
-            for (int64_t q = 0; q < T; ++q)
+        for (int layer = L - 1; layer >= 0; --layer) {
+            if (lp_begin() != 0) return -1;
+            for (int64_t q = 0; q < T; ++q) {
+                lp_next = q + 1 < T ? &lists[(size_t)ord_b[(size_t)q + 1]] : nullptr;
                 if (backward(lists[(size_t)ord_b[(size_t)q]], layer, q) != 0) return -1;
+            }
+            if (lp_end() != 0) return -1;
+        }
+        if (tile_times && lpipe)
+            std::fprintf(stderr, "tile long-range host state (ms): gathers %.1f, adds %.1f; main waits for gathers "
+                                 "%.1f, for adds %.1f\n", us_gather / 1e3, us_add / 1e3, us_wait_in / 1e3,
+                         us_wait_g / 1e3);
         tick("backward sweeps");
     } else {
         for (int layer = 0; layer + 1 < L; ++layer) {  // forward sweeps

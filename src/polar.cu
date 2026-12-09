@@ -1960,13 +1960,19 @@ void PolarLR::alloc_system(int N) {
         zoff += align256(floats * sizeof(float));
         return q;
     };
+    // tiled-modes item 8: the per-atom bytes by kind (LOUP_DEBUG_PLAN=1)
+    const char* dbg_e = std::getenv("LOUP_DEBUG_PLAN");
+    const bool dbg = dbg_e && dbg_e[0] == '1';
+    size_t b_mark = P.sys_bytes, b_l = 0, b_mlp = 0;
     P.fracu = reinterpret_cast<unsigned*>(P.sys(n * 3));
     P.qsrc = P.sys(n * 8);
     P.q0 = P.sys(n * 8);
     P.qfin = P.sys(n * 8);
     P.qt = P.sys(n * 4);
     P.f16 = P.sys(n * 16);
+    const size_t b_kpart0 = P.sys_bytes;
     P.kpart = reinterpret_cast<double*>(P.sys(2 * (size_t)k_splits_max(N) * n * 16));
+    const size_t b_kpart = P.sys_bytes - b_kpart0;
     P.g16 = P.sys(n * 16);
     P.dq = zalloc(n * 8);
     P.dq2 = zalloc(n * 8);
@@ -1977,6 +1983,7 @@ void PolarLR::alloc_system(int N) {
     P.fk = P.sys(n * 2);
     P.dfk = P.sys(n * 10);
     P.dfx = P.sys(n * 16);
+    b_mark = P.sys_bytes;
     for (int l = 0; l <= P.lmax; ++l) {
         P.fm[l] = P.sys(n * (2 * l + 1) * C);
         P.dfm[l] = zalloc(n * (2 * l + 1) * C);
@@ -1990,6 +1997,7 @@ void PolarLR::alloc_system(int N) {
             P.vu[l] = P.sys(n * (2 * l + 1) * C);
         }
     }
+    b_l = P.sys_bytes - b_mark;
     P.dP = P.sys(n * C);
     P.dnl = std::any_of(P.upd.begin(), P.upd.end(), [](const Impl::Update& U) { return !U.tpo_fold; })
                 ? P.sys(n * C)
@@ -1998,6 +2006,7 @@ void PolarLR::alloc_system(int N) {
     P.ds0 = P.sys(n * 64);
     P.dv1 = P.sys(n * 96);
     P.dout = P.sys(n * 10);
+    b_mark = P.sys_bytes;
     P.mlp_d1 = P.sys(n * std::max<size_t>(P.max_mlp_w, 2 * C));
     P.mlp_d2 = P.sys(n * std::max<size_t>(P.max_mlp_w, 2 * C));
     P.qin_le = P.sys(n * 8);
@@ -2010,6 +2019,7 @@ void PolarLR::alloc_system(int N) {
         P.le_act.push_back(k < P.le_mlp.n - 1 ? P.sys(n * P.le_mlp.out[k]) : nullptr);
     }
     P.le_stat = P.sys(n * 2 * P.le_mlp.n);
+    b_mlp = P.sys_bytes - b_mark;
     if (P.h2_row && P.C != 128) {
         size_t need = 0;
         for (int l = 0; l <= P.lmax; ++l)
@@ -2038,6 +2048,7 @@ void PolarLR::alloc_system(int N) {
         }
     }
     P.steps.resize(P.n_rec);
+    const size_t b_shared = P.sys_bytes;
     for (int i = 0; i < P.n_rec; ++i) {
         Impl::Step& s = P.steps[i];
         const Impl::Update& U = P.upd[i];
@@ -2072,6 +2083,15 @@ void PolarLR::alloc_system(int N) {
         s.out = P.sys(n * 10);
     }
     P.N = N;
+    if (dbg && N > 0) {
+        const double a = (double)N, step = P.n_rec ? (double)(P.sys_bytes - b_shared) / P.n_rec / a : 0.0;
+        std::fprintf(stderr, "polar long range per atom: %.0f B rows (%.0f B the degree-l blocks fm/dZ/dnw/Zq/Zv%s, "
+                     "%.0f B k-space partial sums, %.0f B MLP rows, %.0f B the rest), %.0f B backward zero slab "
+                     "(dfm, dq, dpot), %d SCF steps x %.0f B; fixed %.1f MB (k-space and mesh)\n",
+                     (double)P.sys_bytes / a, (double)b_l / a, P.fold ? "" : "/dmix/qu/vu", (double)b_kpart / a,
+                     (double)b_mlp / a, (double)(b_shared - b_l - b_kpart - b_mlp) / a, (double)P.bwd_zero_bytes / a,
+                     P.n_rec, step, (double)kspace_bytes() / 1e6);
+    }
 }
 
 void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,

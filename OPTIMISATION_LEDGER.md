@@ -728,6 +728,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-host-state-rules](#tile-host-state-rules) | Measurement (tiled-modes): the capacity plan's two device-against-host-state rules (256 tiles; the larger cap from 2^20 atoms, skipped where the device plan folds) measured again with the device pool and the host state both folded; 12.3M OMAT-0 medium atoms run on leto | none (comments only) | tiled (plan) | MEASURED (5060 Ti; leto RTX 4000 Ada) | tiled-modes 4 | rules kept: MH-1 1,080,000 / 1,715,000 the host state at 2x the cap `0.993`-`0.983` (5-7 GiB pinned, first call +2.6-3.3 s), OMAT-0 medium 1,080,000 `1.039`, 8,008,065 (leto) `1.013`; 12,301,875 OMAT-0 atoms on leto at the 5060 Ti's plan memory: the plain host state at 65,536 27.2 s (2.21 us/atom) | this file |
 | [tile-host-edge3](#tile-host-edge3) | Host tile lists packed to 3 B per edge: a 19-bit sender row and the integer image shift as 5 bits (each component -1..1), decoded per compaction into the senders, Cartesian shifts and codes the 8 B form gave, bit for bit; a tile that does not fit keeps 8 B | `LOUP_TILE_HOST_EDGE3=0` | tiled (host lists) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 5 | pinned lists 822 -> 308 B per atom (OMAT-0 medium 8,008,065 atoms: 6.13 -> 2.30 GiB); 8,008,065 B/A `0.986`, 1,080,000 (host lists forced) `0.995`; 12,301,875 atoms at 12,500 MiB free now plan the wavefront's host pool on the PC (21.7 GiB pinned within its share) | this file |
 | [tile-rows-placed](#tile-rows-placed) | Kept tile rows without their positions: a row keeps its atom, species and integer image shift (12 B instead of 56), and each sweep places the tile's rows from the whole system's positions in this call's cell (one tile's scratch); the tiled MD's positions and forces are the tiled state's (no copies, no second arrays) | none | tiled (device state) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 6 | OMAT-0 medium device state at the limit 948 -> 830 B per atom (cap 4,096); 5060 Ti device-state record 10,985,000 -> 13,720,000 atoms (26.4 s a call, peak 11.05 GiB); 8,008,065 B/A `0.992`, 1,080,000 `0.999`, MH-1 80,000 wavefront `1.013` / `1.005` | this file |
+| [tile-lr-host-pipe](#tile-lr-host-pipe) | MACE-POLAR-1's host state pipelined: the sweeps' next tile's ghost rows gathered on a host thread while the stream runs this one, the gradient rows added on an ordered host worker behind the stream (two pinned slots each way); `LOUP_DEBUG_PLAN=1` counts the long range's bytes per atom by kind | `LOUP_TILE_HOST_PIPE=0` | tiled (long range, host state) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 8 | POLAR-1-M NaCl 46,656 host state 1,683 -> 1,560 ms (`0.927`; device state 698 ms); the head (752 ms against 227 on the device) is unchanged | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -6094,6 +6095,54 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
   the card's own free memory (another program held 2.9 GB): 13,720,000 OMAT-0 medium atoms, wavefront 4,096, 4,608
   tiles, 26.44 s a call (1.93 us per atom), peak 11.05 GiB, lists 3.9 GiB pinned (first call 80.8 s); the item 5
   library refuses 12,301,875 there (11.52 GiB of state against 11.27 allowed).
+
+<a id="tile-lr-host-pipe"></a>
+#### tile-lr-host-pipe: MACE-POLAR-1's host state pipelined (tiled-modes item 8)
+- Switch: `LOUP_TILE_HOST_PIPE=0` (the same switch as the short-range pipelines) runs the long range's copies and host
+  work one after another. Code: `src/engine.cu` (`TiledState::lpipe`, `lp_in`, `lp_out`, `lp_ev_in`, `lp_ev_out`;
+  `lp_prep`, `lp_gather`, `lp_scatter`, `lp_begin`, `lp_end` in `evaluate_tiled_impl`, the long-range branch's
+  loops); `src/polar.cu` (`PolarLR::alloc_system`'s `LOUP_DEBUG_PLAN=1` line).
+- Stage: `plans/tiled-modes.md` item 8 (9 December 2026).
+- What: with the long range the host state ran one sweep after another: each tile's ghost rows were gathered on the
+  main thread after a stream synchronisation, and each tile's gradient rows were added into the host rows after
+  another. Within one layer's sweep the rows a tile reads (the previous layer's outputs; backward also this layer's
+  gradients, complete before the sweep) are not written, so the next tile's ghosts are gathered on a host thread
+  into one of two pinned slots while the stream runs this tile, and the gradient rows go out to the other pair of
+  slots and are added by a worker in the tiles' order (ghost rows overlap). A sweep starts with one synchronisation
+  and the backward sweep's next layer waits for every add; a layer with fold extras (POLAR-1-L hfold) waits for the
+  worker before its own adds. Pinned: four slots of the widest tile's rows of a layer's outputs (within the plan's
+  six staging rows).
+- Accuracy (5060 Ti): `test_polar_tiled.py` 15 passed (host state S / M / L, direct / mesh, hfold on / off: within
+  1e-6 eV/atom, 2e-5 eV/A, 2e-7 eV/A^3 of the whole call); its two plan-peak cases fail on this and the previous
+  library alike while another program holds 2.9 GB of the card (item 6). Energies of the timed calls within 4e-8
+  eV/atom of each other on both libraries.
+- Measured (5060 Ti; POLAR-1-M NaCl 18^3 cubic cells, 46,656 atoms, 0.03 A rattle, `LOUP_TILE_HOST_STATE=1`, cap
+  4,096, 27 tiles; quiet reservation; A `9817e58`'s engine against B; 1 warm-up, 3 timed calls per run, A B B A B A A B):
+
+  | Side | ms (median per run) |
+  | --- | --- |
+  | A (one sweep after another) | 1,694, 1,686, 1,678, 1,680 |
+  | B (pipelined) | 1,564, 1,556, 1,533, 1,585 |
+
+  B/A `0.927` (1,683 -> 1,560 ms). B with `LOUP_TILE_HOST_PIPE=0`: 1,672 ms; device state: 698 ms (peak 9.80 against
+  8.36 GiB). Phases (`LOUP_DEBUG_TILE_TIMES=1`): forward sweeps 317 -> 277 ms, backward 610 -> 516, the head 742 ->
+  752 (device state: 151, 323, 227). The host threads' work is small (gathers 71-77 ms, adds 66 ms per call); the
+  main thread still waits 212 ms for gathers and 293 ms for adds, which is the bus: the tiles' copies are on the
+  compute stream. The plan's estimate (about 1.0 s) assumed the head's rows staged on the device; that costs the
+  layer outputs' 16 kB per atom of device memory (half of what the host state saves) and is not done.
+- The long range's bytes per atom (`LOUP_DEBUG_PLAN=1`, NaCl 13,824 atoms; the plan's "long range" adds the widest
+  scratch row and the fixed part over the atoms):
+
+  | Model | rows | of which degree-l blocks | MLP rows | per SCF step (2 steps) | backward zero slab | plan's long range | layer state |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | POLAR-1-S | 59,756 B | 10,240 | 15,432 | 13,256 | 2,208 | 71,267 B | 4,096 B |
+  | POLAR-1-M | 119,164 B | 40,960 | 15,432 | 27,592 | 8,352 | 138,864 B | 32,768 B |
+  | POLAR-1-L | 180,633 B | 81,920 | 15,432 | 37,832 | 18,592 | (not printed) | |
+
+  (k-space partial sums 256-512 B, the rest about 7.3 kB; fixed k-space and mesh 68-102 MB.) The head's buffers are
+  4.2x POLAR-1-M's layer state, so the host state (which moves only the layer state) raises its capacity by about
+  20%, and the next step for POLAR-1 capacity is the head: the SCF steps' per-atom rows (two of 27.6 kB) and the
+  degree-l blocks (41 kB) are kept for the backward pass.
 
 ### Dispersion
 
