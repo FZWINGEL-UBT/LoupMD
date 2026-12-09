@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tiled calls keep the build's positions (only the skin check reads them) in float32, and the tiled MD allocates the Langevin noise arrays only for the integrators that use them: 12 B fewer per atom in every tiled call and 68 B fewer in tiled NVE, CSVR, NHC and MTK runs; trajectories and energy drift are unchanged.
 - MACE-POLAR-1's tiled calls run the long-range part's per-atom work in chunks where the whole of it does not fit: POLAR-1-M holds 110,592 NaCl atoms with the layer state on a 16 GB card (was 54,872) and 262,144 with it in host memory, POLAR-1-S 512,000 / 681,472 (was 140,608); `LOUP_POLAR_CHUNK=0` turns it off, `LOUP_POLAR_CHUNK=<rows>` forces it.
 - The wavefront plan uses layers twice as thin along its axis: its row pool is about a third smaller, and the 5060 Ti runs 20,480,000 OMAT-0 medium atoms with the layer state on the GPU (was 10,985,000 in 0.0.7); `LOUP_TILE_WAVE_THIN=1` keeps cubic blocks.
 - MACE-POLAR-1's tiled host state overlaps its host copies and adds with the sweeps (POLAR-1-M 46,656 atoms 7% faster); `LOUP_TILE_HOST_PIPE=0` turns it off.

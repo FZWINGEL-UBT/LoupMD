@@ -734,6 +734,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-host-pool-default](#tile-host-pool-default) | Measurement (tiled-modes list 2 idea 2): the wavefront's host pool as the capacity plan's default where the device pool forces small caps or refuses | none (the plan as it is) | tiled (plan) | MEASURED, kept (5060 Ti; murphy RTX 4000 Ada) | tiled-modes list 2 | the plan already takes the host pool where the device state does not fit (pass 3 and the exact retry): 29,160,000 OMAT-0 medium atoms on the 5060 Ti (host pool at 6,144, 122 B of device memory per atom, 22.8 GiB pinned), 135,000,000 on the 20 GB Ada with 250 GB of host memory (32,768, 108 B per atom, 123 GiB pinned); S5-T07's 150 B met. Where the device pool fits it stays: 26,796,875 atoms on the Ada, device pool at 12,288 58.77 s, host pool at 65,536 66.66 s (`1.134`) | this file |
 | [tile-recompute-l0](#tile-recompute-l0) | Bound (tiled-modes list 2 idea 3): no stored layer-0 outputs; each tile's last-layer sweep runs layer 0's forward on all its rows (locals and ghosts) from a second halo of positions, so only the gradient sums stay | none (not built) | tiled (two-layer models) | NOT BUILT (measured bound, 5060 Ti) | tiled-modes list 2 | saves half the layer state (the device pool's 374 of 556 B per atom at the 5060 Ti's limit: about 187 B); costs layer 0's forward on 0.6-1.7 more rows per atom: OMAT-0 medium +8% (cap 65,536) to +20% (4,096), MH-1 +16-28%, and the ghost rows' edges in the lists (host pool: +190-500 B per atom of pinned lists against about 260 B of blocks saved) | this file |
 | [tile-state-half](#tile-state-half) | Screen (tiled-modes list 2 idea 4): the layer state (layer-0 outputs `x`, their gradient sums `dx`) stored as BF16 or FP16, compute in float32 | none (not built; the screen rounded the float arrays as the storage would, `.tmp_o/d4_screen.diff`) | tiled (device state) | REJECTED (gates fail; 5060 Ti) | tiled-modes list 2 | 3x gates as tiled calls (3 tiles a cell), OMAT-0 medium, MH-1 r2SCAN crystals, MACE-OFF23 medium organic: float32 state 60 of 60 pass (force ratio <= 2.05); BF16 `x` 0 of 60 (forces up to 1.1e-2 eV/A, 31-363x float32's error), FP16 `x` 0 of 60 (up to 1.5e-3 eV/A, 3-43x), with `dx` too worse | this file |
+| [tile-whole-narrow](#tile-whole-narrow) | Fewer and narrower whole-system arrays (tiled-modes list 2 idea 5): the tiled state's reference positions (read only by the skin check) in float32 with the check made conservative by their rounding; the tiled MD without `sqrt_inv_m` (never read) and with the Langevin noise arrays only for the integrators that use them | none | tiled (state, tiled MD) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes list 2 | tiled calls 12 B per atom less (reference positions 24 -> 12 B); tiled MD 168 -> 100 B per atom of whole-system arrays for NVE, CSVR, NHC and MTK (124 / 148 B for Langevin without / with fix_com); NVE drift identical (13,720 atoms 3,000 steps 0.00054 meV/atom/ps both; 109,760 atoms 0.02216 both); 1,080,000-atom call `1.009` / `1.004`, 109,760-atom NVE `1.002`; forced-tiled 13,720 atoms `1.017` / `1.027` (the list rebuild's allocations) | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -6344,6 +6345,42 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
 - Decision: not built (the owner's rule: adopt only if the gates pass). Not tried: 16-bit storage with a scale per
   row or block.
 - Records: status §12.16.
+
+<a id="tile-whole-narrow"></a>
+#### tile-whole-narrow: fewer and narrower whole-system arrays (tiled-modes list 2 idea 5)
+- Switch: none. Code: `src/engine.cu`: `TiledState::ref_pos` (float32) and `ref_tol`, `pos_to_f32_kernel`,
+  `max_disp2_kernel` / `strain_disp_*` reading float32 references, the kept-lists check in `evaluate_tiled_impl`,
+  the plan's exact count of the whole arrays (60 B per atom, was 72); `TiledMD` (no `sqrt_inv_m`; `rnd_vel` and
+  `rnd_pos` allocated in `loup_tiled_run` on first use by Langevin or BAOAB NPT, `rnd_pos` only with fix_com).
+- Stage: `plans/tiled-modes.md`, list 2 idea 5 (adopt only if NVE drift and the gates are neutral).
+- What: the tiled call keeps the build's positions only to test whether an atom has moved half the skin. As float32
+  they are off by at most half an ulp of the largest coordinate per component; the check adds twice sqrt(3) of
+  that (`ref_tol`: 2.1e-4 A for coordinates below 2,048 A; 2.5x in a strained cell) to the displacement it measures,
+  so lists are never kept past the skin (they are rebuilt that much earlier). Forces and energies do not read them.
+  Positions and forces stay float64 (forces float32 and fixed-point positions were not taken: the positions are the
+  MD's own, and the forces feed the integrator). The tiled MD uploaded `sqrt_inv_m` and never read it, and allocated
+  the Langevin noise arrays (48 B per atom) for every integrator.
+- Bytes per atom (device, whole-system arrays): tiled calls 72 -> 60 B (positions and forces 24 each, references
+  12); the tiled MD with its own positions, velocities, forces, masses and inverse masses 168 -> 100 B for NVE,
+  CSVR, NHC and MTK, 124 B for Langevin and BAOAB NPT, 148 B with fix_com. Against the host pool's 108-122 B of
+  plan bytes per atom at capacity (idea 2) the tiled MD's arrays were the larger share; at 135,000,000 atoms 68 B
+  per atom is 8.6 GiB.
+- Measured (5060 Ti, `lib_c1c` = `322e44d` (A) against the change (B), fresh plan directories, `.tmp_o/nve_drift.py`:
+  tiled MD on the device, OMAT-0 medium SrTiO3 from 600 K Maxwell velocities, NVE dt 1 fs, thermo every 20 steps,
+  then 50 Langevin steps with fix_com to run the lazily allocated arrays):
+  - Drift: 13,720 atoms (cap 3,000, 8 tiles) 3,000 steps, A B B A: 0.00054 meV/atom/ps on both sides, total-energy
+    spread 0.02073 / 0.02072 meV per atom, 206 list builds each; 1,500 steps, 16 runs: 0.00242-0.00243 on both
+    sides; 109,760 atoms (cap 16,384) 400 steps, 8 runs: 0.02216-0.02217 on both sides, 31 list builds each.
+  - Speed: OMAT-0 medium 1,080,000 atoms, the default plan (32,768), a warm-up and 3 / 5 calls, A B B A B A A B and
+    B A A B A B B A: 1,917 against 1,935 ms (`1.009`) and 1,925 against 1,932 ms (`1.004`); tiled MD 109,760 atoms
+    196.4 against 196.9 ms per step (`1.002`). Tiled MD forced on 13,720 atoms (a cell the default plan runs whole):
+    29.37 against 29.89 ms per step (`1.017`) and 29.31 against 30.10 (`1.027`). `LOUP_DEBUG_TILE_TIMES=1` puts it in
+    the list rebuild: its kept list builds take 12.4-13.8 ms on A and 19.5-22.2 ms on B, 13.9 ms on B with the noise
+    arrays allocated up front (`lib_d5x`), with a rebuild every 14.4 steps; about 9 ms per rebuild of allocation
+    timing (the rebuild's arenas land elsewhere without the two small arrays), gone at 109,760 atoms.
+  - Tests: `test_tiled.py`, `test_tiled_md.py`, `test_capacity.py`, `test_memory_plan.py` 117 passed. Gates
+    (`tools/dev/test_gate.py`, OMAT-0 medium oxide and MH-1 r2SCAN crystals): pass.
+- Records: status §12.17.
 
 ### Dispersion
 

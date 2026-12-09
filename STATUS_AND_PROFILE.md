@@ -4562,3 +4562,15 @@ A screen rounded the tiled call's device layer state as half-type storage would 
 float32 state all 60 rows pass for each of OMAT-0 medium, MH-1 (r2SCAN crystals) and MACE-OFF23 medium (organic); with
 the layer-0 outputs in BF16 every row fails (forces up to 1.1e-2 eV/A, 31-363x float32 MACE's error), in FP16 every row
 fails too (up to 1.5e-3 eV/A, 3-43x), and rounding the gradient sums as well makes both worse. Not built.
+
+### 12.17 Fewer and narrower whole-system arrays (list 2 idea 5)
+
+The tiled state keeps the build's positions, which only the skin check reads, in float32; the check adds their
+rounding bound to the displacement it measures, so lists are rebuilt that much earlier and never kept past the skin
+(ledger [tile-whole-narrow](OPTIMISATION_LEDGER.md#tile-whole-narrow)). The tiled MD no longer uploads an inverse
+square-root mass array it never read and allocates the Langevin noise arrays only for Langevin and BAOAB NPT. Whole
+arrays per atom: tiled calls 72 -> 60 B, the tiled MD 168 -> 100 B for NVE, CSVR, NHC and MTK (124 / 148 B for
+Langevin without / with fix_com). NVE drift identical (13,720 atoms, 3,000 steps, 0.00054 meV/atom/ps on both sides;
+109,760 atoms 0.02216); 1,080,000-atom calls `1.009` / `1.004`, 109,760-atom tiled MD `1.002`. Tiled MD forced on
+13,720 atoms is 1.7-2.7% slower, all of it in the list rebuild's allocations (about 9 ms a rebuild); the default plan
+runs that cell whole. Positions and forces stay float64.
