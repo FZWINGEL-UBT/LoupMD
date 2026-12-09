@@ -448,6 +448,41 @@ int loup_evaluate_tiled(LoupHandle* h, int n_atoms, const int* atomic_numbers, c
                         const double* cell, int receivers, double skin, double* out_energy_ev, double* out_forces,
                         double* out_stress, long long* out_tiles);
 
+// After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 7 (ERSTREAM_IDEAS.md item 3): Born effective
+// charges of a long-range model (MACE-POLAR-1), off the MD path. Z*_{i,ab} = d mu_a / d r_{i,b} (units of e), with
+// mu = sum_j (q_j d_j + p_j) the cell's dipole: q_j and p_j each atom's final charge and atomic dipole of the
+// long-range part (both spins summed), everything the charges depend on differentiated (backbone, sources, Fukui
+// step, SCF). frame says what d_j is:
+//   LOUP_BORN_FRAME_GIVEN (1): the positions as passed: d mu / dr of MACE's `dipole` output. Three passes in all;
+//     the sum rule holds exactly. A single atom's Z* depends on which images the positions name (a charge a cell
+//     length from its neighbour across a face counts at that distance: 0.4-0.8 e on NaCl), but summed over a
+//     sublattice of a crystal and divided by the number of cells it is the zone-centre Born charge (DFPT's), image
+//     independent where every site is centrosymmetric.
+//   LOUP_BORN_FRAME_ATOM (0): the minimum image of r_j - r_i, atom i's own frame (an isolated atom's displacement).
+//     No image choice enters; three force passes per atom asked for. POLAR-1's charge equilibration answers one
+//     atom's move across the whole cell, so this does not converge with the cell size (POLAR-1-S NaCl: Na 0.62, 0.57,
+//     0.34 e at 64, 216, 512 atoms), and the sum rule is off by 0.05-0.14 e per atom.
+// Both add the dipoles' part (three passes) and a plain pass. selected [n_selected] (NULL: every atom, in order)
+// picks the atoms whose Z* is formed. loup_born_charges on the system of loup_set_system (as loup_evaluate),
+// loup_born_charges_tiled in tiled calls (as loup_evaluate_tiled, which it calls once per pass). Outputs: out_born
+// [n_selected, 3, 3] (row a: d mu_a / d r_i), out_charges [n, 4] (q, p_x, p_y, p_z) or NULL, out_dipole [3] (with
+// the positions as passed) or NULL. Returns 0, or -1 with the reason in the error channel.
+#define LOUP_BORN_FRAME_ATOM 0
+#define LOUP_BORN_FRAME_GIVEN 1
+int loup_born_charges(LoupHandle* h, const double* positions, const double* cell, int frame, int n_selected,
+                      const int* selected, double* out_born, double* out_charges, double* out_dipole);
+int loup_born_charges_tiled(LoupHandle* h, int n_atoms, const int* atomic_numbers, const double* positions,
+                            const double* cell, int receivers, double skin, int frame, int n_selected,
+                            const int* selected, double* out_born, double* out_charges, double* out_dipole);
+// The passes behind it, for any linear function of the final charges: for each of n_seeds seeds s [n, 4] (weights of
+// q, p_x, p_y, p_z per atom), out_grads [n_seeds, n, 3] = d (sum_j s_j . c_j) / dr with the weights held fixed, c_j
+// the atom's (q, p) as out_charges [n, 4] gives them. One plain pass and one per seed.
+int loup_charge_gradients(LoupHandle* h, const double* positions, const double* cell, int n_seeds,
+                          const double* seeds, double* out_grads, double* out_charges);
+int loup_charge_gradients_tiled(LoupHandle* h, int n_atoms, const int* atomic_numbers, const double* positions,
+                                const double* cell, int receivers, double skin, int n_seeds, const double* seeds,
+                                double* out_grads, double* out_charges);
+
 // The tile planner of the tiled mode, on the host: no handle and no GPU. loup_tile_plan divides `n_atoms` atoms at
 // `positions` [n_atoms, 3] in `cell` (rows are the lattice vectors) into tiles of at most `receivers` local atoms
 // and keeps the plan for the calling thread; loup_tile_plan_copy copies it out (an output that is NULL is left

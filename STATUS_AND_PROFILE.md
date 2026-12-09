@@ -4271,3 +4271,84 @@ Audited the distilled-student (`LOUPT_WS` V15–V33b) kernel techniques and offl
   - `gen-active-f32`: zero-FP64 `compute_and_count_active_f32_kernel` tied baseline with `__ldg` (`+37 us` with `__ldcs`) while adding 16 B/edge VRAM and rebuild store traffic.
   - `gen-h2f-coop-split`: cooperative 128-thread `A`-split + `ldmatrix` in `hgemm2f_kernel` regressed `+3.1%` (`MH-1 NbCl5`) / `+2.7%` (`OMAT-0 NbCl5`) by serializing `split2f` outside the `kk` MMA loop.
   - `gen-conv-bwd-blk512`: 512-thread blocks for `gconv_bwd_L1` at `C == 128` regressed `+0.46%`–`+1.73%` from per-warp edge tail imbalance.
+
+---
+
+## 11. Ideas from ERStream (30 November 2026, branch `erstream-ideas`, 5060 Ti only)
+
+Design note and attribution: [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) (Yu, Chen, Zhong, arXiv:2611.37665v1).
+
+### 11.1 MACE-POLAR-1's k-space on a smooth-PME mesh (item 1, ledger `pol-spme-mesh`)
+
+`LOUP_POLAR_KSPACE=mesh` (opt-in; the direct k sum stays the default), order 8, at most 0.7 A, FP64 cuFFT, after the
+paper's Methods Eq. 5-6. Gates at 0.7 A: POLAR-1-S 5 / 5, -M 18 / 18, -L 6 / 6 (CPU references), `LOUP_POLAR_FOLD`
+both ways; worst force ratio POLAR-1-L NbCl5_c1 2.21 / 2.30, against 2.26 for the direct sum on the same build.
+MD POLAR-1-M, A B B A both orders, b/a (mesh / direct): NaCl216 1.600, NbCl5 3x3x3 1.243, NaCl 4,096 1.115,
+NaCl 13,824 0.933.
+
+Kernel sums per force call, POLAR-1-M NaCl 4,096 (72^3 mesh; `nsys --cuda-graph-trace=node`, 14 calls; queue pids
+76620, 76962): the direct sum's k-space kernels (`sf_kernel_tiled`, `feat_pass`, `grad_pass`, coefficient and reduce
+kernels) 3.1 ms; the mesh 7.3 ms, of which 4.5 ms are the 38 FP64 FFTs (17 D2Z, 21 Z2D; 118 us each), 1.2 ms the
+spreads, 1.2 ms the gathers, 0.3 ms the k-space kernels. On this card FP64 runs at 1/64 of FP32, so the FFTs dominate;
+GPUs with full FP64 (A100, H100) should move the crossover down (the A100 below did not: 4,096-13,824 atoms). Open:
+fewer FFTs (the two spin channels in one complex transform), sm_89 timing.
+
+A100 (Colab A100-SXM4-40GB, A B B A both orders), b/a mesh / direct: POLAR-1-M NaCl216 1.313, NbCl5 1.135, 4,096
+atoms 1.032, 13,824 atoms 0.800, 32,768 atoms 0.613; POLAR-1-S NaCl216 2.229, 4,096 atoms 1.962, 32,768 atoms 0.747.
+The mesh does not always win there either, so at the owner's request (30 November) `LOUP_POLAR_KSPACE=auto` became the
+default: the first uncaptured pass at a new size times one k-space features pass per path and keeps the faster
+(POLAR-1-S NaCl216: direct 0.050 ms, mesh 0.393 ms; POLAR-1-M 13,824 atoms: direct 4.83, mesh 3.09). Auto against
+the forced faster path, POLAR-1-M MD, A B B A both orders (5060 Ti; queue pids 3305, 4335): NaCl216 auto / direct
+1.004 and 1.005, NaCl 13,824 auto / mesh 1.002 and 1.000: ties, so the tune's one-off cost does not show.
+
+### 11.2 MACE-POLAR-1 in the tiled call (item 2, ledger `tile-polar-barrier`)
+
+The tiled call takes long-range bundles: forward sweeps over every layer, one whole-system head (`SweepHead`), backward
+sweeps with the head's dE/dh as the adjoint (after the paper's Sec. II.A, Algorithm 1). The hidden fold runs in the
+tiles (`sweep_extras`). Against the whole call on NaCl 512 atoms in 8 tiles, S / M / L x direct / mesh x fold on and
+off: dE <= 1.5e-7 eV/atom, dF <= 4.7e-6 eV/A, dS <= 2.9e-8 eV/A^3 (queue pid 97932). The tiled call now drops the
+two-half FP16 GEMMs on a non-finite result and runs again from a fresh workspace (POLAR-1-S/M overflow them from
+about 13,824 NaCl atoms; the first version's retry on the kept state was 0.97 eV/atom off). POLAR-1-M 32,768 atoms in
+27 tiles: kept call 0.515 s, plan / peak 1.040, 225 kB per atom; the whole system would need 22.3 GB. With
+13.8 GB free: POLAR-1-M 46,656 atoms in 27 tiles, 0.709 s, plan / peak 1.036 (whole 31.7 GB); POLAR-1-S 110,592
+atoms in 27 tiles, 0.679 s, 1.055, 93 kB per atom (whole 33.8 GB). The head's
+whole-system buffers (about 140 kB per atom for POLAR-1-M) are the limit, not the layer state (33 kB).
+
+POLAR-1-S's forces on randomly displaced NaCl grow with the cell (median |F| 0.15 eV/A at 512 atoms, 19 at 13,824)
+in whole and tiled calls, direct and mesh alike; MACE's float64 torch gives the same (1,728 atoms: |F|max 3.005 both),
+so this is the model, not the engine.
+
+Host state and wavefront for long-range bundles (1 December 2026, owner's request): every layer's x / dx in mapped
+pinned host memory in host-row order, the head reading and writing it over the bus (`head_atom`, gathered positions,
+scattered forces), extras gathered from host rows, no copy pipeline and no gradient alias; the plan takes it only
+where no device cap fits (or forced). Against the whole call (S direct, M mesh fold, L direct fold; two calls): dE <=
+1.1e-7 eV/atom, dF <= 3.8e-6 eV/A, dS <= 3.1e-8 eV/A^3; plan within 6% of the peak both ways (POLAR-1-M 8,000 atoms:
+3,051 / 2,928 MB host state, 3,316 / 3,192 MB device). POLAR-1-M 46,656 atoms, 27 tiles: device state 0.71 s, peak
+10.52 GB; host state 1.74 s, peak 8.98 GB (plan / peak 1.042), 1.79 GB host; auto picks it at a 0.72 budget fraction
+and refuses at 0.65. POLAR-1-S 110,592 atoms, host state: 0.955 s, peak 9.83 GB, 1.058. 13,824 atoms: head 233 ms
+over the bus against 64 ms on the device, sweeps about 2x. The wavefront mode runs the barrier order and reports
+`LOUP_EXEC_TILED`.
+
+Pre-existing flake seen on the way: `test_memory_plan.py::test_the_tiled_plan_is_the_calls_device_peak[0.25]` fails
+now and then with the 0.9 case's peak (3,274 MB against a plan of 2,238 MB) on the base commit's library too: the
+free-memory reading lags the previous engine's release.
+
+
+### 11.3 Born effective charges of MACE-POLAR-1 (item 3, ledger `polar-born-charges`)
+
+`LoupEngine.born_charges` / `loup_born_charges[_tiled]`: Z* = d mu / dr from the final charges and atomic dipoles,
+by seeded backward passes (`PolarLR::set_charge_seed`; `charge_gradients` streams seeds through uncaptured whole
+passes or tiled calls, device or host state), after the paper's Methods Eq. 7 without its scale factor. Default frame
+"given" (MACE's `dipole` derivative, seven passes, sum rule exact; sublattice sums = zone-centre Z*); `frame="atom"`
+(minimum image per atom, three passes per atom). Checks (`tests/gpu/test_polar_born.py`, 8 passed): against MACE
+float64 autograd 1.3e-6 / 2.5e-6 e (S / M); SrTiO3 POLAR-1-S 4e-4 e on |Z| up to 32 e after dropping the two-half
+GEMMs (a seeded backward overflowed binary16); tiled against whole 4e-6 to 7e-6 e. The atom frame does not converge
+with the cell (POLAR-1-S Na 0.62, 0.57, 0.34 e at 64, 216, 512 atoms); the zone-centre charges do (to 1e-3 e from
+3^3 to 5^3). Against QE 7.6 ph.x (PBE, PseudoDojo NC, 90 Ry): NaCl 1.100 (S 0.489, M 0.770, L 0.674); SrTiO3 Sr 2.55,
+Ti 7.25, O 5.76 / 2.02 (M 0.73, 0.53, 0.81 / 0.23; S = q: 3.49, 0.71, 1.40). One scale factor s fits NaCl only; on
+SrTiO3 POLAR-1-M needs 7.1 and misses by 44% rms, so none is applied. POLAR-1-L gives q(Sr) = +69 e on perfect SrTiO3,
+as MACE float64 does.
+
+The tiled and memory-plan tests rerun with this work: `test_tiled.py` 62 passed (host state and wavefront included), `test_memory_plan.py` 9 of 10;
+`test_memory_plan.py::test_the_tiled_plan_is_the_calls_device_peak[0.25]` fails by itself with the same numbers on
+the branch's library of 30 November, before this work (plan 2,238 MB, peak 3,274 MB; another program held 2.2 GB of the card).

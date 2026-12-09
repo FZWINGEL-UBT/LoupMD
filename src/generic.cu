@@ -2619,7 +2619,9 @@ void GenericModel::alloc_system(int N) {
     // list 20: what each layer's sweeps hand on (hand_count): its output, or with the fold in sweeps (two layers)
     // the fold's targets, layer 1's x[l] and the last layer's readout hidden
     hand_.assign((size_t)n_layers_, {});
-    for (int t = 0; t + 1 < n_layers_; ++t) {
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): with the long range
+    // the last layer hands on its output too, to the tiled call's whole-system head (SweepHead)
+    for (int t = 0; t + 1 < n_layers_ || (lr_ && t < n_layers_); ++t) {
         const GenericLayer* L = layers_[t];
         if (fold_sweeps_) {
             const GenericLayer* Ln = layers_[t + 1];
@@ -2663,9 +2665,33 @@ void GenericModel::alloc_system(int N) {
             fold_delta_[1] += std::max(a0, a1 - H) + H - std::max(a0, a1);
         }
     }
-    if (lr_) lr_->alloc_system(N);
+    // the hidden fold's further inputs per layer (sweep_extras)
+    extras_.assign((size_t)n_layers_, {});
+    for (int t = 1; t < n_layers_; ++t)
+        for (int l = 0; l < 3; ++l) {
+            auto add = [&](int v) {
+                const std::pair<int, int> e{v, l};
+                auto& ex = extras_[(size_t)t];
+                if (v != t - 1 && std::find(ex.begin(), ex.end(), e) == ex.end()) ex.push_back(e);
+            };
+            for (const auto& e : layers_[t]->x_extra[l]) add(e.src);
+            for (const auto& e : layers_[t]->sc_extra[l]) add(e.src);
+        }
+    if (lr_) lr_->alloc_system(lr_rows_ > 0 ? lr_rows_ : N);
     N_ = N;
 }
+
+void GenericModel::lr_resize(int n) {
+    if (lr_ && n > 0 && lr_->rows() != n) lr_->alloc_system(n);
+}
+
+size_t GenericModel::lr_bytes() const { return lr_ ? lr_->system_bytes() : 0; }
+void GenericModel::lr_set_charge_seed(const float* seed) { if (lr_) lr_->set_charge_seed(seed); }
+const float* GenericModel::lr_qt() const { return lr_ ? lr_->qt() : nullptr; }
+bool GenericModel::lr_mesh_on() const { return lr_ && lr_->mesh_on(); }
+double GenericModel::lr_row_bytes() const { return lr_ ? lr_->row_bytes() : 0.0; }
+size_t GenericModel::lr_kspace_bytes() const { return lr_ ? lr_->kspace_bytes() : 0; }
+double GenericModel::lr_scratch_row_bytes() const { return lr_ ? (double)lr_->widest_row_floats() * sizeof(float) : 0.0; }
 
 void GenericModel::ensure_edges(int E_cap) {
     if (ilmlip_) { edge_bytes_ = 0; return; }
@@ -2699,6 +2725,18 @@ int GenericModel::preloc_pair_sym() const {
 void GenericModel::record(const GenericPassInputs& in) {
     if (ilmlip_) {
         ilmlip_->record(in);
+        return;
+    }
+    if (in.sweep == GenericPassInputs::SweepHead) {
+        // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1 (ERSTREAM_IDEAS.md item 2): the
+        // tiled call's barrier. The long-range part once on the whole system (its SCF, Fukui equilibration and
+        // k-space are global), on every layer's output rows the forward sweeps left; dE/dh into the backward
+        // sweeps' adjoints.
+        if (!lr_ || !in.lr_h || !in.lr_dh || (int)in.lr_h->size() != n_layers_ || (int)in.lr_dh->size() != n_layers_)
+            throw std::logic_error("generic: the head sweep needs a long-range model and every layer's rows");
+        if (lr_->rows() != in.N) throw std::logic_error("generic: the long-range system holds other rows than the head");
+        lr_->record(in.stream, in.N, in.gemm, in.gemm_fork, in.gemm_lane, in.gemm_join, in.species, in.pos64,
+                    *in.lr_h, *in.lr_dh, in.energy, in.forces, in.compute_stress, in.virial, in.gemm_h2_row);
         return;
     }
     const SplineGrid* pg = preloc_grid();
@@ -2876,6 +2914,13 @@ void GenericModel::record(const GenericPassInputs& in) {
             if (sweep_t > 0) zero_layer(sweep_t - 1, false, true);
         }
     }
+    // the hidden fold's further inputs (sweep_extras): the backward sweep adds their gradient (all rows) into dy
+    if (sweep == GenericPassInputs::SweepBackward)
+        for (const auto& e : extras_[(size_t)sweep_t]) {
+            const GenericLayer* K = layers_[e.first];
+            CUDA_CHECK_THROW(cudaMemsetAsync(K->dhout[e.second], 0,
+                                             (size_t)N_ * dimL(e.second) * K->C_out * sizeof(float), st));
+        }
     // S99: a conv layer's forward kernel zeroes its dx rows per receiver; the ghost rows of a domain (senders only,
     // which the backward accumulates into) are zeroed here.
     if (in.n_ghost > 0)
@@ -2890,7 +2935,9 @@ void GenericModel::record(const GenericPassInputs& in) {
     if (sweep != GenericPassInputs::SweepAll) {
         if (!sweeps_available() || in.energy_only)
             throw std::logic_error("generic: a sweep was asked of a model or a pass that has none");
-        const bool layer_ok = sweep == GenericPassInputs::SweepLast || (sweep_t >= 0 && sweep_t < n_layers_ - 1);
+        // with the long range the last layer has forward and backward sweeps of its own and no SweepLast
+        const bool layer_ok = lr_ ? (sweep != GenericPassInputs::SweepLast && sweep_t >= 0 && sweep_t < n_layers_)
+                                  : (sweep == GenericPassInputs::SweepLast || (sweep_t >= 0 && sweep_t < n_layers_ - 1));
         if (!layer_ok) throw std::logic_error("generic: sweep layer out of range");
     } else if (layers_shared_ && !sweep_replay_ && !in.energy_only) {
         // tile-shared-layers: a layer's backward would read forward results a later layer's forward overwrote

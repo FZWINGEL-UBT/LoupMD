@@ -1024,6 +1024,11 @@ struct LoupHandle {
     int atom_cap = 0;
     bool tile_workspace = false;  // the handle holds the tiled call's workspace (set up by it, kept between calls)
     bool tile_fold_req = false;   // list 20: the next domain set up folds in its sweeps (ledger tile-chain-fold)
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): the next domain set up is a
+    // long-range model's tile workspace (tile_lr_setup), its long-range part allocated for tile_lr_rows whole-system
+    // rows (0: the domain's own; the memory plan's probe)
+    bool tile_lr_setup = false;
+    int tile_lr_rows = 0;
     // loup_set_execution (kept by loup_set_system): mode, receiver cap (0: the plan's), fraction of free device
     // memory a plan may use; and how the last tiled call ran (loup_get_execution).
     int exec_mode = LOUP_EXEC_AUTO;
@@ -1201,6 +1206,10 @@ struct LoupHandle {
     double* pass_atom_energy = nullptr;  // a per-atom energy pass (S6-T08) is being recorded: its [N] buffer
     float* pass_features = nullptr;      // a node-features pass (loup_evaluate_features): its [N, width] buffer
     float* pass_features_scratch = nullptr;  // and its scratch (GenericModel::features_scratch_floats), or nullptr
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 7 (ERSTREAM_IDEAS.md item 3): a tiled Born pass
+    // in progress: the seed on the final charges and their copy, both device [n, 4] in the caller's atom order
+    const float* born_seed = nullptr;
+    float* born_qt = nullptr;
 
     // MD step: first half + skin check + guard_step_kernel + one SWITCH node: body 0 the rest (forces + second half)
     // when the list is complete and its rows valid, body 1 (when md_dev_rebuild) the rebuild branch: count +
@@ -2418,6 +2427,15 @@ struct DomainSweep {
     const char4* pack_in = nullptr;
     char4* pack_out = nullptr;
     const char4* restore_code = nullptr;
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1 (ERSTREAM_IDEAS.md item 2): the head sweep
+    // (GenericPassInputs::SweepHead), on the whole system: no edges; its rows, species, positions, forces and every
+    // layer's output rows and their gradient accumulators
+    int head_n = 0;
+    const int* head_species = nullptr;
+    const double* head_pos = nullptr;
+    double* head_forces = nullptr;
+    const std::vector<std::vector<float*>>* lr_h = nullptr;
+    const std::vector<std::vector<float*>>* lr_dh = nullptr;
 };
 __global__ void tile_pack_active_codes_kernel(int N, float r_max, const int* __restrict__ row_ptr,
                                               const int* __restrict__ act_row_ptr,
@@ -2497,7 +2515,10 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
     const float r_outer = fmaxf(r_max1, r_max2);
     const float r_inner = fminf(r_max1, r_max2);
     const bool use_dual_r2 = use_ilmlip_compact && (r_inner < r_outer - 1e-6f);
-    if (use_ilmlip_compact) {
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): the head sweep has no edges
+    const bool head = sweep && sweep->kind == loup::GenericPassInputs::SweepHead;
+    if (head) {
+    } else if (use_ilmlip_compact) {
         if (delta_f32_ready && !h->disp_cell_dev && h->d_ref_vec_snd && h->d_delta_f32 && !ilmlip_no_f32_compact) {
             // p13: LOUP_COMPACT_PF=1|2 (prefetching compaction; unset or 0: the current kernels)
             static const int compact_pf = [] {
@@ -2594,6 +2615,16 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
     in.cell_h_dev = (h->disp_cell_dev && h->d_celldev) ? h->d_celldev->h : nullptr;
     for (int k = 0; k < 9; ++k) in.cell_h_host[k] = h->cell.c[k];
     in.pos64 = h->d_pos64;
+    if (head) {  // the whole system (ERSTREAM_IDEAS.md item 2)
+        in.N = sweep->head_n;
+        in.n_ghost = 0;
+        in.E_cap = 0;
+        in.species = sweep->head_species;
+        in.pos64 = sweep->head_pos;
+        in.forces = sweep->head_forces;
+        in.lr_h = sweep->lr_h;
+        in.lr_dh = sweep->lr_dh;
+    }
     in.gemm = [h](bool transB, int M, int Nc, int K, float alpha, const float* A, int lda, const float* B, int ldb,
                   float beta, float* C, int ldc) {
         sgemm_rm(h, false, transB, M, Nc, K, alpha, A, lda, B, ldb, beta, C, ldc);
@@ -3114,7 +3145,10 @@ static int set_system_impl(LoupHandle* h, int n_atoms, const int* atomic_numbers
         const char* lim = std::getenv("LOUP_DEBUG_EDGE_LIMIT");
         h->edge_limit = (lim && *lim) ? std::max(1LL, std::atoll(lim)) : 536870911LL;
     }
-    if ((n_ghost > 0 || domain) && !(h->gen && h->gen->sweeps_possible())) {
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): a long-range model's domains are
+    // the tiled call's own (its head is whole-system); open domains (LAMMPS) stay refused for it
+    if ((n_ghost > 0 || domain) &&
+        !(h->gen && h->gen->sweeps_possible() && (!h->gen->has_lr() || h->tile_lr_setup))) {
         loup::set_error("an open domain needs a bundle of the generic path without long range");
         return -1;
     }
@@ -3152,6 +3186,9 @@ static int set_system_impl(LoupHandle* h, int n_atoms, const int* atomic_numbers
         try {
             h->gen->use_chain_fold(!domain || h->tile_fold_req, domain && h->tile_fold_req);
             h->gen->share_layer_buffers(domain);  // a domain only sweeps: one arena for its layers' own buffers
+            // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): a tile workspace's
+            // long-range part for the whole system's head
+            h->gen->set_lr_rows(domain ? h->tile_lr_rows : 0);
         } catch (const std::exception& e) {
             loup::set_error("%s", e.what());
             return -1;
@@ -5995,7 +6032,7 @@ static int set_domain_impl(LoupHandle* h, int n_local, int n_ghost, const int* a
         loup::set_error("n_local must be positive and n_ghost not negative, got %d and %d", n_local, n_ghost);
         return -1;
     }
-    if (!(h->gen && h->gen->sweeps_possible())) {
+    if (!(h->gen && h->gen->sweeps_possible() && (!h->gen->has_lr() || h->tile_lr_setup))) {
         loup::set_error("an open domain needs a bundle of the generic path without long range");
         return -1;
     }
@@ -6006,7 +6043,7 @@ static int evaluate_domain_impl(LoupHandle* h, const double* positions, const do
                                 double* out_energy_ev, double* out_forces, double* out_stress) {
     if (!h || h->N <= 0) { loup::set_error("no domain is set (call loup_debug_set_domain first)"); return -1; }
     if (h->disp) { loup::set_error("the dispersion term has no open domains (PLAN.md S6-D09)"); return -1; }
-    if (!(h->gen && h->gen->sweeps_available())) {
+    if (!(h->gen && h->gen->sweeps_available()) || h->gen->has_lr()) {
         loup::set_error("the handle's model has no sweeps (generic path without long range and chain fold)");
         return -1;
     }
@@ -6176,6 +6213,15 @@ static int domain_edges_impl(LoupHandle* h, const double* positions, const doubl
 extern "C++" {
 __global__ void tile_gather_rows_kernel(int rows, int width, const int* __restrict__ row_atom,
                                         const float* __restrict__ whole, float* __restrict__ tile) {
+    const int64_t k = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= (int64_t)rows * width) return;
+    const int r = (int)(k / width), c = (int)(k % width);
+    tile[k] = whole[(int64_t)row_atom[r] * width + c];
+}
+
+// ERSTREAM_IDEAS.md item 2: the long-range head's positions in the host state's row order
+__global__ void tile_gather_rows_f64_kernel(int rows, int width, const int* __restrict__ row_atom,
+                                            const double* __restrict__ whole, double* __restrict__ tile) {
     const int64_t k = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= (int64_t)rows * width) return;
     const int r = (int)(k / width), c = (int)(k % width);
@@ -6613,6 +6659,11 @@ struct TiledState {
     // O32: the layer outputs and their gradients in pinned host memory (plain order), rows in tile order
     bool host_state = false;
     std::vector<HostBufferGuard> hx, hdx;
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1 (ERSTREAM_IDEAS.md item 2): with the
+    // long range the host state is mapped (hx_mapped), and the whole-system head reads and writes its rows over the
+    // bus, in host-row order: each host row's atom, and the head's species, positions and forces in that order
+    bool hx_mapped = false;
+    DeviceBufferGuard head_atom, head_species, head_pos, head_forces;
     // dx takes x's rows (two-layer models with the pipeline; hdx not allocated): a block's gradients are added into
     // a window (host memory, reused across calls) until the block's last reader has its inputs, then folded into x
     bool alias = false;
@@ -6627,6 +6678,7 @@ struct TiledState {
     DeviceArena list_arena;  // O32: the lists' device arrays (tile-list-arena)
     DeviceArena slot_arena, cslot_arena;  // O32: the slots' (act_slots, cact_slots)
     std::vector<TileList> lists;
+    DeviceBufferGuard whole_species;  // ERSTREAM_IDEAS.md item 2: [n] the head's species (long-range models)
     DeviceBufferGuard whole_pos, ref_pos, disp2;  // [n, 3] this call's and the build's positions; one 64-bit word
     std::vector<DeviceBufferGuard> x, dx;         // [(L - 1) * 4] layer outputs and their gradients, whole system
     DeviceBufferGuard forces, adj[4];
@@ -6711,8 +6763,15 @@ static void release_tiled_state(LoupHandle* h) {
                 g.p = nullptr;
             }
         };
-        for (HostBufferGuard& g : st->hx) keep(g);
-        for (HostBufferGuard& g : st->hdx) keep(g);
+        auto keep_hx = [&](HostBufferGuard& g) {  // ERSTREAM_IDEAS.md item 2: mapped with the long range
+            if (!st->hx_mapped) return keep(g);
+            if (g.p && g.n) {
+                h->pinned_spare.mapped.push_back({g.n, g.p});
+                g.p = nullptr;
+            }
+        };
+        for (HostBufferGuard& g : st->hx) keep_hx(g);
+        for (HostBufferGuard& g : st->hdx) keep_hx(g);
         keep(st->stage_in);
         keep(st->stage_out);
         for (int k = 0; k < 2; ++k) {
@@ -7031,8 +7090,12 @@ static int restore_tile_list(LoupHandle* h, const TileList& t) {
     return 0;
 }
 
-// Tiles are domains: their systems do not fold (set_system_impl), so only the long range rules the sweeps out.
-static bool can_tile(const LoupHandle* h) { return h->gen && h->gen->sweeps_possible() && h->gen->n_layers() >= 2; }
+// Tiles are domains: their systems do not fold (set_system_impl). After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A,
+// Algorithm 1 (ERSTREAM_IDEAS.md item 2): long-range models tile too, one layer (POLAR-1-S) included, with the
+// long-range part as a whole-system head between the forward and the backward sweeps.
+static bool can_tile(const LoupHandle* h) {
+    return h->gen && h->gen->sweeps_possible() && (h->gen->n_layers() >= 2 || h->gen->has_lr());
+}
 // list 20 (ledger tile-chain-fold): the skip-chain fold in the tiled call's plain order on the device (two-layer models
 // where the fold is built), unless LOUP_TILE_FOLD=0; the call and the memory plan apply the same rule
 static bool tile_fold_enabled() {
@@ -7183,11 +7246,12 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     }
     if (!(skin >= 0.0) || !std::isfinite(skin)) { loup::set_error("skin must be finite and not negative"); return -1; }
     if ((h->exec_mode == LOUP_EXEC_TILED || h->exec_mode == LOUP_EXEC_WAVEFRONT) && !can_tile(h)) {
-        loup::set_error("the tiled mode needs a bundle of the generic path without long range and with two or more "
-                        "layers");
+        loup::set_error("the tiled mode needs a bundle of the generic path with two or more layers or a long-range "
+                        "part");
         return -1;
     }
-    if (h->exec_mode == LOUP_EXEC_WAVEFRONT && h->gen->n_layers() != 2) {
+    // ERSTREAM_IDEAS.md item 2: a long-range model's wavefront mode is its tiled call's barrier order (evaluate_tiled_impl)
+    if (h->exec_mode == LOUP_EXEC_WAVEFRONT && h->gen->n_layers() != 2 && !h->gen->has_lr()) {
         loup::set_error("the wavefront mode needs a model of two layers (this one has %d); use the tiled mode",
                         h->gen->n_layers());
         return -1;
@@ -7220,10 +7284,30 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     }
     TileDomain d;
     host_domain(tp, widest, atomic_numbers, positions, cell, r_list, d);
-    if (set_domain_impl(h, d.n_local, d.n_ghost(), d.z.data(), skin) != 0) return -1;
+    const bool lr = h->gen->has_lr();
+    {
+        struct LrSetup {
+            LoupHandle* h;
+            ~LrSetup() { h->tile_lr_setup = false; }
+        } lr_setup{h};
+        h->tile_lr_setup = lr;
+        h->tile_lr_rows = 0;  // the probe's long-range part on its own rows: lr_row_b below scales it
+        if (set_domain_impl(h, d.n_local, d.n_ghost(), d.z.data(), skin) != 0) return -1;
+    }
     h->tile_workspace = true;
     if (upload_positions(h, d.place.data(), d.box) < 0) return -1;
     if (rebuild_neighbors(h) != 0) return -1;
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Eq. 2 (ERSTREAM_IDEAS.md item 2): the head's long-range
+    // buffers are the whole system's, not a tile's: per atom (the probe's per row), the k-space of the true cell (the
+    // mesh's grid, or the direct sum's k-vectors) and the head's first-call GEMM timing scratch
+    double lr_probe_b = 0.0, lr_row_b = 0.0, lr_fixed_b = 0.0, lr_scratch_row_b = 0.0;
+    if (lr) {
+        if (h->gen->set_cell(cell)) h->invalidate_graphs();
+        lr_probe_b = (double)h->gen->lr_bytes();
+        lr_row_b = h->gen->lr_row_bytes();
+        lr_fixed_b = (double)h->gen->lr_kspace_bytes();
+        lr_scratch_row_b = h->gen->lr_scratch_row_bytes();
+    }
     // Bytes per row (locals and ghosts alike), per edge of capacity, and those that do not scale; kPlanAllowance as
     // in loup_plan_memory.
     constexpr double kPlanAllowance = 64.0 * 1024.0 * 1024.0;
@@ -7251,6 +7335,7 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     const double budget = (double)free_b + handle_system_bytes(h);  // the probe's buffers go when the call sets up
     const double allowed = h->exec_fraction * budget;
     const double n = n_atoms;
+    const double lr_whole = (lr_row_b + lr_scratch_row_b) * n + lr_fixed_b;  // the head's (ERSTREAM_IDEAS.md item 2)
     // The tiled call: the whole system's layer outputs, their gradients and the forces; each tile's kept list
     // (rows: species, positions, row map; edges: senders, receivers, pairs, shifts); the workspace for the widest
     // domain, whose ghost rows grow with a tile's surface; the adjoint buffers.
@@ -7258,12 +7343,13 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     // whole system, and each kept row a pool row more.
     const int L = h->gen->n_layers();
     double layer_per_atom = 0.0, adj_per_row = 0.0;
-    bool alias_plan = L == 2;  // O32: the host state's dx on x's rows (the call's rule: pipeline, two layers)
+    bool alias_plan = L == 2 && !lr;  // O32: the host state's dx on x's rows (the call's rule: pipeline, two layers)
     if (const char* e = std::getenv("LOUP_TILE_HOST_PIPE")) alias_plan = alias_plan && std::atoi(e) != 0;
     if (const char* e = std::getenv("LOUP_TILE_HOST_ALIAS")) alias_plan = alias_plan && std::atoi(e) != 0;
+    const int L_hand = lr ? L : L - 1;  // with the long range the last layer's output too (item 2)
     for (int l = 0; l < 4; ++l) {
         double widest_l = 0.0;
-        for (int t = 0; t + 1 < L; ++t)
+        for (int t = 0; t < L_hand; ++t)
             if (l <= h->gen->out_lmax(t)) {
                 const double w = (double)(2 * l + 1) * h->gen->out_width(t);
                 layer_per_atom += 2.0 * w * sizeof(float);
@@ -7285,16 +7371,16 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     // skip-chain fold is built (a whole system folds and never forms them: 4% of OMAT-0 medium's rows, 7% of
     // OMOL-0's). Measured against the system itself: within 1% from 20,000 atoms (status §6.35).
     const double whole = (row_b - (h->gen->chain_fold_built() ? layer_per_atom : 0.0)) * n +
-                         edge_b * edge_cap(n * epl) + fixed_b;
+                         edge_b * edge_cap(n * epl) + fixed_b + (lr ? lr_row_b * n + lr_fixed_b : 0.0);
     // O32: with the layer state in host memory the device holds four ring slots of a layer's rows instead
     double ring_per_row = 0.0;
-    for (int t = 0; t + 1 < L; ++t) {
+    for (int t = 0; t < L_hand; ++t) {
         double w = 0.0;
         for (int l = 0; l <= h->gen->out_lmax(t); ++l) w += (double)(2 * l + 1) * h->gen->out_width(t) * sizeof(float);
         ring_per_row = std::max(ring_per_row, w);
     }
     bool wave_forced = false;
-    const bool wave = wave_try(h, n_atoms, &wave_forced);
+    const bool wave = !lr && wave_try(h, n_atoms, &wave_forced);  // never with the long range (item 2)
     const double ghost0 = (double)widest_rows - c0;
     // O32: the device lists' edge arrays per edge: 8 B compact (10% over, as the host lists'), else kTileFullEdgeB
     const double dev_edge_b = device_compact() ? 8.0 * 1.1 : (double)kTileFullEdgeB;
@@ -7329,6 +7415,14 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             return 0;
         }
         if (hstate) {  // O32: the layer state in host memory, four ring slots on the device (HostPipe)
+            // ERSTREAM_IDEAS.md item 2: with the long range no pipeline (no ring slots), and the head's buffers, the
+            // species and its row-order arrays (atom, species, positions, forces: 56 B per atom)
+            if (lr) {
+                hstate_host = n * layer_per_atom + 2.0 * ring_per_row * rows;
+                global = n * 3.0 * sizeof(double) + 32.0 * (n + T * (rows - c)) + 4.0 * (n + T) +
+                         (host ? 0.0 : dev_edge_b * n * epl) + lr_whole + 60.0 * n;
+                return 0;
+            }
             ws += 4.0 * ring_per_row * rows;
             // (the alias: its windows hold up to every block's gradients at once in a grid of tiles, 1,080,000 atoms
             // in 27 tiles 71%, 2,560,000 in 64 nearly all of them, so the search counts both arrays; the plan's own
@@ -7357,7 +7451,8 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // list 20: the plain order (not the wavefront's pool) folds
         const bool fold_here = fold_dev && layer_rows == n;
         if (fold_here) ws += (fold_row_un + fold_adj_row - adj_per_row) * rows;
-        global = n * 3.0 * sizeof(double) + layer_rows * (fold_here ? fold_per_atom : layer_per_atom) + kept;
+        global = n * 3.0 * sizeof(double) + layer_rows * (fold_here ? fold_per_atom : layer_per_atom) + kept +
+                 lr_whole + (lr ? 4.0 * n : 0.0);  // the head's buffers and the whole system's species (item 2)
         return 0;
     };
     static const int kCaps[] = {65536, 49152, 32768, 24576, 16384, 12288, 8192, 6144, 4096};
@@ -7478,7 +7573,9 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // room for the slots (2,560,000 atoms: cap 4,096 on the device 5.73-5.75 s, the host state at 49,152 5.23 s;
         // at 65,536 without slot room 6.49 s; status §6.34), measured with 625 tiles and more only: few tiles keep the
         // device plan. Not where the device plan folds (dev_folds)
-        if (cap > 0 && cap < 16384 && n >= 256.0 * cap && hstate == 0 && hs_force != 0 && hs_first == 1 && !dev_folds) {
+        // (not with the long range: its host state reads over the bus in the head, and it was measured without it)
+        if (cap > 0 && cap < 16384 && n >= 256.0 * cap && hstate == 0 && hs_force != 0 && hs_first == 1 && !dev_folds &&
+            !lr) {
             // at most 8x: at 65,536 the call found no memory left for any slot although the plan's estimate left
             // 4 GB (54 tiles, 6.50 s; the grid fit's split blocks, fixed since by tile-grid-rows: 64 tiles, 5.23 s);
             // 49,152 and 32,768 ran with 64 / 125 slots (5.24 / 5.26 s), 32,768 at the lower peak. Down to 2.5x where
@@ -7508,7 +7605,8 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // +10%; at the same cap 320,000 at 0.9: 0.613 against 0.593 s): tile-host-state-larger-cap. Not where the device
         // plan folds (dev_folds; list 21, ledger tile-fold-plan): MH-1 SrTiO3 at 1,050,000 atoms, the folded device plan
         // at cap 8,192 (lists in host memory) 6.35 s per call, the host state at 12,288 7.25 s (5060 Ti only)
-        if (cap > 0 && cap < kCaps[0] && n >= 1048576.0 && hstate == 0 && hs_force != 0 && hs_first == 1 && !dev_folds) {
+        if (cap > 0 && cap < kCaps[0] && n >= 1048576.0 && hstate == 0 && hs_force != 0 && hs_first == 1 && !dev_folds &&
+            !lr) {
             int any = 0, with_slots = 0;
             double g = 0.0, w = 0.0;
             for (int c : kCaps) {
@@ -7557,7 +7655,7 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             return -1;
         // list 20: the plain order on the device folds (the call's rule)
         const bool fold_x = fold_dev && hstate == 0 && !shape.wave;
-        const double row_ws_b = ((double)h->sys_atom_bytes + (double)h->gen->system_bytes() +
+        const double row_ws_b = ((double)h->sys_atom_bytes + (double)h->gen->system_bytes() - lr_probe_b +
                                  (double)h->cub_tmp_bytes) / h->atom_cap + (fold_x ? fold_row_sh : 0.0);
         const double rows_max = (double)shape.widest_rows, e_max = (double)shape.max_local * epl;
         const bool compact = host ? host_compact() : device_compact();
@@ -7569,7 +7667,9 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         if (!host) kept += n * epl * (compact ? 8.0 : (double)kTileFullEdgeB);
         if (shape.wave) kept += 4.0 * (double)shape.rows_total;
         if (hstate == 0) kept += (shape.wave ? (double)shape.pool_rows : n) * (fold_x ? fold_per_atom : layer_per_atom);
-        else if (hstate == 1) kept += 4.0 * ring_per_row * rows_max;
+        else if (hstate == 1 && !lr) kept += 4.0 * ring_per_row * rows_max;
+        if (lr) kept += lr_whole + 4.0 * n;  // the head's buffers and the whole system's species (item 2)
+        if (lr && hstate == 1) kept += 56.0 * n;  // the head's row-order arrays with the host state (item 2)
         // what the call adds within the fraction's reserve (its rules: the slots' set-up in the tiled call)
         // What the call must hold has to fit as well: the search above counts 32 B a kept row and n / cap tiles, and
         // a plan of thousands of tiles holds more (13,720,000 atoms at cap 4,096: 12.4 GiB against 11.8 allowed).
@@ -7688,12 +7788,24 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         return -1;
     }
     if (!(h->gen && h->gen->sweeps_possible())) {
-        loup::set_error("the tiled call needs a bundle of the generic path without long range");
+        loup::set_error("the tiled call needs a bundle of the generic path");
         return -1;
     }
     const int L = h->gen->n_layers();
-    if (L < 2) { loup::set_error("the tiled call needs a model of two or more layers, this one has %d", L); return -1; }
-    if (h->exec_mode == LOUP_EXEC_WAVEFRONT && L != 2) {
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1 (ERSTREAM_IDEAS.md item 2): a long-range model
+    // (MACE-POLAR-1) tiles its message-passing layers around one whole-system head, the long-range part, which reads
+    // every layer's output: forward sweeps of every layer, the head, backward sweeps of every layer (Lh layers hand on
+    // their outputs). With the host state (O32) the head reads and writes the layer state in mapped host memory.
+    const bool lr = h->gen->has_lr();
+    const int Lh = lr ? L : L - 1;
+    if (L < 2 && !lr) {
+        loup::set_error("the tiled call needs a model of two or more layers, this one has %d", L);
+        return -1;
+    }
+    // The wavefront mode of a long-range model runs this barrier order (the call reports LOUP_EXEC_TILED): the head
+    // reads every layer's rows of every atom at once, so no row of the wavefront's pool could be given back before it,
+    // and the pool would be the whole system.
+    if (h->exec_mode == LOUP_EXEC_WAVEFRONT && L != 2 && !lr) {
         loup::set_error("the wavefront mode needs a model of two layers (this one has %d); use the tiled mode", L);
         return -1;
     }
@@ -7808,7 +7920,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         bool host_state = h->tile_host_state != 0;
         if (const char* e = std::getenv("LOUP_TILE_HOST_STATE")) host_state = std::atoi(e) != 0;
         // list 21 (ledger tile-fold-plan): not where the plan kept a folding plain order on the device (tile_wave_off)
-        const bool wave_ok = wave_try(h, n_atoms, &wave_forced) && (wave_forced || !h->tile_wave_off);
+        const bool wave_ok = !lr && wave_try(h, n_atoms, &wave_forced) && (wave_forced || !h->tile_wave_off);
         const bool wave_on = wave_ok && (!host_state || wave_forced || h->tile_host_state == 2);
         loup::TilePlan plan;
         try {
@@ -7840,12 +7952,25 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                            h->gen->chain_fold_on() == fold_want;
         if (!reuse) {
             h->tile_fold_req = fold_want;
+            h->tile_lr_setup = lr;
+            h->tile_lr_rows = lr ? n_atoms : 0;  // the head's long-range part: the whole system's rows (item 2)
             const int rc = set_domain_impl(h, alls[widest].n_local, alls[widest].n_ghost(), alls[widest].z.data(), skin);
             h->tile_fold_req = false;
+            h->tile_lr_setup = false;
+            h->tile_lr_rows = 0;
             if (rc != 0) return -1;
             h->tile_workspace = true;
         }
+        if (lr) h->gen->lr_resize(n_atoms);  // a kept workspace (or the plan's probe) of another system's rows
         tick("workspace set-up");
+        if (tile_times && lr) {  // ERSTREAM_IDEAS.md item 2: the head's size and the hidden fold's further inputs
+            std::fprintf(stderr, "tile long-range head: %d rows, %.0f MB\n", n_atoms,
+                         (double)h->gen->lr_bytes() / 1e6);
+            for (int t = 0; t < L; ++t)
+                for (const auto& e : h->gen->sweep_extras(t))
+                    std::fprintf(stderr, "tile hidden fold: layer %d also reads layer %d's degree %d\n", t, e.first,
+                                 e.second);
+        }
         if (tile_times)
             std::fprintf(stderr, "tile workspace: widest domain %d locals + %d ghosts (%lld tiles, grid %d x %d x %d), "
                          "skip-chain fold %s\n", alls[widest].n_local, alls[widest].n_ghost(), (long long)T,
@@ -8021,6 +8146,31 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 for (int r = tl.n_local; r < tl.rows; ++r)
                     tl.h_ghost[(size_t)(r - tl.n_local)] = (int)hrow[(size_t)tl.h_row_atom[(size_t)r]];
             }
+            // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): the head runs on
+            // the host rows' order, so each host row's atom and species (the positions and forces each call)
+            if (lr) {
+                std::vector<int> atom_of((size_t)n_atoms), sp_of((size_t)n_atoms);
+                const std::vector<int>& zs = h->gen->atomic_numbers();
+                for (int i = 0; i < n_atoms; ++i) {
+                    atom_of[(size_t)hrow[(size_t)i]] = i;
+                    const auto it = std::find(zs.begin(), zs.end(), atomic_numbers[i]);
+                    sp_of[(size_t)hrow[(size_t)i]] = it == zs.end() ? 0 : (int)(it - zs.begin());
+                }
+                const size_t ib = (size_t)n_atoms * sizeof(int), db = (size_t)n_atoms * 3 * sizeof(double);
+                bool bad = cudaMalloc(&st->head_atom.p, ib) != cudaSuccess ||
+                           cudaMalloc(&st->head_species.p, ib) != cudaSuccess ||
+                           cudaMalloc(&st->head_pos.p, db) != cudaSuccess ||
+                           cudaMalloc(&st->head_forces.p, db) != cudaSuccess;
+                if (bad) {
+                    (void)cudaGetLastError();
+                    release_tiled_state(h);
+                    loup::set_error("tile host state: the head's row order arrays do not fit on the device");
+                    return -1;
+                }
+                st->bytes += 2.0 * ib + 2.0 * db;
+                CUDA_CHECK(cudaMemcpy(st->head_atom.p, atom_of.data(), ib, cudaMemcpyHostToDevice));
+                CUDA_CHECK(cudaMemcpy(st->head_species.p, sp_of.data(), ib, cudaMemcpyHostToDevice));
+            }
         }
         for (TileList& tl : st->lists) std::vector<int>().swap(tl.h_row_atom);
         const int64_t layer_rows = st->wave ? st->pool_rows : n_atoms;
@@ -8039,36 +8189,51 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         };
         const size_t pos_bytes = (size_t)n_atoms * 3 * sizeof(double);
         // The whole system's positions, layer outputs, their gradients and the forces, on the device
-        st->x = std::vector<DeviceBufferGuard>((size_t)(L - 1) * 4);
-        st->dx = std::vector<DeviceBufferGuard>((size_t)(L - 1) * 4);
+        st->x = std::vector<DeviceBufferGuard>((size_t)Lh * 4);
+        st->dx = std::vector<DeviceBufferGuard>((size_t)Lh * 4);
         // disp2: the largest squared displacement's bits, then (LT6 (a)) the summed displacements of a strained cell
         int fail = alloc(st->whole_pos, pos_bytes) | alloc(st->ref_pos, pos_bytes) |
                    alloc(st->disp2, 4 * sizeof(double)) | alloc(st->forces, pos_bytes);
-        if (st->host_state) {
-            st->hx = std::vector<HostBufferGuard>((size_t)(L - 1) * 4);
-            st->hdx = std::vector<HostBufferGuard>((size_t)(L - 1) * 4);
+        if (lr && !fail) {  // the head's species: the model's species index of each atom, in the caller's order
+            std::vector<int> sp((size_t)n_atoms);
+            const std::vector<int>& zs = h->gen->atomic_numbers();
+            for (int i = 0; i < n_atoms; ++i) {
+                const auto it = std::find(zs.begin(), zs.end(), atomic_numbers[i]);
+                sp[(size_t)i] = it == zs.end() ? 0 : (int)(it - zs.begin());
+            }
+            fail |= alloc(st->whole_species, (size_t)n_atoms * sizeof(int));
+            if (!fail)
+                CUDA_CHECK(cudaMemcpy(st->whole_species.p, sp.data(), (size_t)n_atoms * sizeof(int),
+                                      cudaMemcpyHostToDevice));
         }
-        auto halloc = [&](HostBufferGuard& g, size_t bytes) -> int {
-            if (!pinned_take(h, g, bytes)) {
+        if (st->host_state) {
+            st->hx = std::vector<HostBufferGuard>((size_t)Lh * 4);
+            st->hdx = std::vector<HostBufferGuard>((size_t)Lh * 4);
+            st->hx_mapped = lr;  // ERSTREAM_IDEAS.md item 2: the head reads and writes them over the bus
+        }
+        auto halloc = [&](HostBufferGuard& g, size_t bytes, bool mapped = false) -> int {
+            if (!pinned_take(h, g, bytes, mapped)) {
                 loup::set_error("tile host state: %.2f GB of pinned host memory not available", bytes / 1e9);
                 return 1;
             }
             st->host_bytes += (double)bytes;
             return 0;
         };
-        st->pipe = st->host_state && !st->wave;  // the wavefront's host pool: one sweep after another
+        // the wavefront's host pool: one sweep after another; ERSTREAM_IDEAS.md item 2: so is the long range's host state
+        // (its pipeline hands on L - 1 layers around one last-layer sweep, where the long range sweeps every layer)
+        st->pipe = st->host_state && !st->wave && !lr;
         if (const char* e = std::getenv("LOUP_TILE_HOST_PIPE")) st->pipe = st->pipe && std::atoi(e) != 0;
         // O32: with the pipeline on a two-layer model dx takes x's rows; LOUP_TILE_HOST_ALIAS=0 keeps both arrays
         st->alias = st->pipe && !st->wave && L == 2;
         if (const char* e = std::getenv("LOUP_TILE_HOST_ALIAS")) st->alias = st->alias && std::atoi(e) != 0;
         size_t widest_w = 0;
-        for (int t = 0; t + 1 < L; ++t)
+        for (int t = 0; t < Lh; ++t)
             for (int l = 0; l < h->gen->hand_count(t); ++l) {
                 const size_t bytes = (size_t)layer_rows * width(t, l) * sizeof(float);
                 widest_w = std::max(widest_w, (size_t)width(t, l));
                 if (st->host_state)
-                    fail |= halloc(st->hx[(size_t)t * 4 + l], bytes) |
-                            (st->alias ? 0 : halloc(st->hdx[(size_t)t * 4 + l], bytes));
+                    fail |= halloc(st->hx[(size_t)t * 4 + l], bytes, st->hx_mapped) |
+                            (st->alias ? 0 : halloc(st->hdx[(size_t)t * 4 + l], bytes, st->hx_mapped));
                 else
                     fail |= alloc(st->x[(size_t)t * 4 + l], bytes) | alloc(st->dx[(size_t)t * 4 + l], bytes);
             }
@@ -8095,7 +8260,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         }
         for (int l = 0; l < 4; ++l) {
             size_t floats = 0;
-            for (int t = 0; t + 1 < L; ++t)
+            for (int t = 0; t < Lh; ++t)
                 if (l < h->gen->hand_count(t)) floats = std::max(floats, (size_t)max_rows * width(t, l));
             if (floats) fail |= alloc(st->adj[l], floats * sizeof(float));
         }
@@ -8347,14 +8512,14 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     };
     if (hs) {
         CUDA_CHECK(cudaStreamSynchronize(h->stream));  // an earlier call's copies out of the host state
-        for (int t = 0; !st->alias && !wave && t + 1 < L; ++t)  // the wavefront's blocks: zeroed at each sweep 1
+        for (int t = 0; !st->alias && !wave && t < Lh; ++t)  // the wavefront's blocks: zeroed at each sweep 1
             for (int l = 0; l < h->gen->hand_count(t); ++l) {
                 float* d = static_cast<float*>(st->hdx[(size_t)t * 4 + l].p);
                 const int64_t w = width(t, l);
                 par_rows(n_atoms, w, [&](int64_t a, int64_t b) { std::memset(d + a * w, 0, (size_t)(b - a) * w * 4); });
             }
     }
-    for (int t = 0; !hs && !wave && t + 1 < L; ++t)
+    for (int t = 0; !hs && !wave && t < Lh; ++t)
         for (int l = 0; l < h->gen->hand_count(t); ++l)
             CUDA_CHECK(cudaMemsetAsync(dx[(size_t)t * 4 + l].p, 0, (size_t)n_atoms * width(t, l) * sizeof(float),
                                        h->stream));
@@ -8987,10 +9152,62 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             t.act_slot = -1;
         }
     };
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): under the long-range hidden fold
+    // a layer may read an earlier layer's output besides the previous one's (GenericModel::sweep_extras): all its
+    // rows in, and their gradient (all rows) added out after the backward sweep
+    // With the host state (no pipeline with the long range) the rows come from and go to the host rows as
+    // gather_input's and scatter_grad's do.
+    auto gather_extras = [&](const TileList& t, int layer) -> int {
+        for (const auto& e : h->gen->sweep_extras(layer)) {
+            const int w = width(e.first, e.second);
+            float* dst = h->gen->hand(e.first, e.second);
+            if (!hs) {
+                tile_gather_rows_kernel<<<grid((int64_t)t.rows * w), 256, 0, h->stream>>>(
+                    t.rows, w, row_x(t), fx(e.first, e.second), dst);
+                continue;
+            }
+            const float* src = hxp(e.first, e.second);
+            CUDA_CHECK(cudaMemcpyAsync(dst, src + t.hbase * w, (size_t)t.n_local * w * 4, cudaMemcpyHostToDevice,
+                                       h->stream));
+            const int64_t G = t.rows - t.n_local;
+            if (G == 0) continue;
+            CUDA_CHECK(cudaStreamSynchronize(h->stream));  // the staging is free
+            float* sp = static_cast<float*>(st->stage_in.p);
+            par_rows(G, w, [&](int64_t a, int64_t b) {
+                for (int64_t g = a; g < b; ++g) std::memcpy(sp + g * w, src + (int64_t)t.h_ghost[(size_t)g] * w, w * 4);
+            });
+            CUDA_CHECK(cudaMemcpyAsync(dst + (int64_t)t.n_local * w, sp, (size_t)G * w * 4, cudaMemcpyHostToDevice,
+                                       h->stream));
+        }
+        return 0;
+    };
+    auto scatter_extras = [&](const TileList& t, int layer) -> int {
+        for (const auto& e : h->gen->sweep_extras(layer)) {
+            const int w = width(e.first, e.second);
+            if (!hs) {
+                tile_scatter_add_rows_kernel<float><<<grid((int64_t)t.rows * w), 256, 0, h->stream>>>(
+                    t.rows, w, row_x(t), h->gen->hand_grad(e.first, e.second), fdx(e.first, e.second));
+                continue;
+            }
+            float* sp = static_cast<float*>(st->stage_out.p);
+            CUDA_CHECK(cudaMemcpyAsync(sp, h->gen->hand_grad(e.first, e.second), (size_t)t.rows * w * 4,
+                                       cudaMemcpyDeviceToHost, h->stream));
+            CUDA_CHECK(cudaStreamSynchronize(h->stream));
+            float* d = hdxp(e.first, e.second);
+            const int N = t.n_local;
+            auto hrow = [&](int64_t r) { return r < N ? t.hbase + r : (int64_t)t.h_ghost[(size_t)(r - N)]; };
+            par_adds(t.rows, w, hrow, [&](int64_t r) {
+                float* row = d + hrow(r) * w;
+                const float* g = sp + r * w;
+                for (int64_t c = 0; c < w; ++c) row[c] += g[c];
+            });
+        }
+        return 0;
+    };
     auto forward = [&](const TileList& t, int layer) -> int {
         if (restore_tile_list(h, t) != 0) return -1;
         if (layer == 0) energy += t.e0;
-        if (gather_input(t, layer - 1) != 0) return -1;
+        if (gather_input(t, layer - 1) != 0 || gather_extras(t, layer) != 0) return -1;
         DomainSweep sw;
         sw.kind = loup::GenericPassInputs::SweepForward;
         sw.layer = layer;
@@ -9036,7 +9253,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     };
     auto backward = [&](const TileList& t, int layer, int64_t q) -> int {
         if (restore_tile_list(h, t) != 0) return -1;
-        if (gather_input(t, layer - 1) != 0) return -1;
+        if (gather_input(t, layer - 1) != 0 || gather_extras(t, layer) != 0) return -1;
         DomainSweep sw;
         sw.kind = loup::GenericPassInputs::SweepBackward;
         sw.layer = layer;
@@ -9078,8 +9295,80 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kAdjUsed][q % 2], h->stream));
             if (issue_adj(q + 1, layer) != 0) return -1;
         }
-        if (scatter_grad(t, layer - 1) != 0) return -1;
+        if (scatter_grad(t, layer - 1) != 0 || scatter_extras(t, layer) != 0) return -1;
         fold_forces(t);
+        return 0;
+    };
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1 (ERSTREAM_IDEAS.md item 2): the barrier. The
+    // long-range part (POLAR's sources, Fukui equilibration, SCF and k-space, on the path LOUP_POLAR_KSPACE=auto
+    // picks at this size) once on the whole system, on every layer's output rows; it adds its energy, k-space
+    // forces and virial, and dE/dh into every layer's gradient rows, the backward sweeps' adjoints. What crosses is
+    // every layer's output and its gradient, not the paper's q_raw and w (ERSTREAM_IDEAS.md: POLAR-1 reads the
+    // backbone's features, not one charge per atom).
+    auto head = [&]() -> int {
+        if (h->gen->set_cell(cell)) h->invalidate_graphs();
+        std::vector<std::vector<float*>> hv((size_t)L), dhv((size_t)L);
+        for (int t = 0; t < L; ++t)
+            for (int l = 0; l < h->gen->hand_count(t); ++l) {
+                if (hs) {  // the mapped host rows, read and written over the bus
+                    void* a = nullptr;
+                    void* b = nullptr;
+                    CUDA_CHECK(cudaHostGetDevicePointer(&a, hxp(t, l), 0));
+                    CUDA_CHECK(cudaHostGetDevicePointer(&b, hdxp(t, l), 0));
+                    hv[(size_t)t].push_back(static_cast<float*>(a));
+                    dhv[(size_t)t].push_back(static_cast<float*>(b));
+                    continue;
+                }
+                hv[(size_t)t].push_back(fx(t, l));
+                dhv[(size_t)t].push_back(fdx(t, l));
+            }
+        DomainSweep sw;
+        sw.kind = loup::GenericPassInputs::SweepHead;
+        sw.head_n = n_atoms;
+        sw.head_species = static_cast<const int*>(st->whole_species.p);
+        sw.head_pos = static_cast<const double*>(st->whole_pos.p);
+        sw.head_forces = static_cast<double*>(d_forces.p);
+        if (hs) {  // the host rows' order: positions gathered, forces scattered back to the atoms
+            const int* ha = static_cast<const int*>(st->head_atom.p);
+            double* hp = static_cast<double*>(st->head_pos.p);
+            double* hf = static_cast<double*>(st->head_forces.p);
+            tile_gather_rows_f64_kernel<<<grid((int64_t)n_atoms * 3), 256, 0, h->stream>>>(
+                n_atoms, 3, ha, static_cast<const double*>(st->whole_pos.p), hp);
+            CUDA_CHECK(cudaMemsetAsync(hf, 0, (size_t)n_atoms * 3 * sizeof(double), h->stream));
+            sw.head_species = static_cast<const int*>(st->head_species.p);
+            sw.head_pos = hp;
+            sw.head_forces = hf;
+        }
+        sw.lr_h = &hv;
+        sw.lr_dh = &dhv;
+        // ERSTREAM_IDEAS.md item 3 (after ERStream, Methods Eq. 7): a Born pass seeds the final charges, in the head's
+        // row order, and takes them back in the caller's
+        const int* ha = static_cast<const int*>(st->head_atom.p);
+        DeviceBufferGuard seed_rows;
+        if (h->born_seed) {
+            const float* sp = h->born_seed;
+            if (hs) {
+                CUDA_CHECK(cudaMalloc(&seed_rows.p, (size_t)n_atoms * 4 * sizeof(float)));
+                tile_gather_rows_kernel<<<grid((int64_t)n_atoms * 4), 256, 0, h->stream>>>(
+                    n_atoms, 4, ha, h->born_seed, static_cast<float*>(seed_rows.p));
+                sp = static_cast<const float*>(seed_rows.p);
+            }
+            h->gen->lr_set_charge_seed(sp);
+        }
+        record_force_pass(h, stress, false, &sw);
+        h->gen->lr_set_charge_seed(nullptr);
+        if (h->born_qt) {
+            if (hs)
+                tile_scatter_rows_kernel<<<grid((int64_t)n_atoms * 4), 256, 0, h->stream>>>(n_atoms, 4, ha,
+                                                                                         h->gen->lr_qt(), h->born_qt);
+            else
+                CUDA_CHECK(cudaMemcpyAsync(h->born_qt, h->gen->lr_qt(), (size_t)n_atoms * 4 * sizeof(float),
+                                           cudaMemcpyDeviceToDevice, h->stream));
+        }
+        if (hs)
+            tile_scatter_add_rows_kernel<double><<<grid((int64_t)n_atoms * 3), 256, 0, h->stream>>>(
+                n_atoms, 3, ha, static_cast<const double*>(st->head_forces.p), static_cast<double*>(d_forces.p));
+        if (seed_rows.p) CUDA_CHECK(cudaStreamSynchronize(h->stream));  // seed_rows goes out of scope
         return 0;
     };
 
@@ -9091,6 +9380,17 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             if ((s.sweep == 1 ? forward(t, 0) : s.sweep == 2 ? last(t, 0) : backward(t, 0, 0)) != 0) return -1;
         }
         tick("wavefront sweeps");
+    } else if (lr) {  // ERSTREAM_IDEAS.md item 2: every layer forward, the whole-system head, every layer backward
+        for (int layer = 0; layer < L; ++layer)
+            for (int i : ord_f)
+                if (forward(lists[(size_t)i], layer) != 0) return -1;
+        tick("forward sweeps");
+        if (head() != 0) return -1;
+        tick("long-range head");
+        for (int layer = L - 1; layer >= 0; --layer)
+            for (int64_t q = 0; q < T; ++q)
+                if (backward(lists[(size_t)ord_b[(size_t)q]], layer, q) != 0) return -1;
+        tick("backward sweeps");
     } else {
         for (int layer = 0; layer + 1 < L; ++layer) {  // forward sweeps
             for (int i : ord_f)
@@ -9127,6 +9427,26 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         CUDA_CHECK(cudaStreamSynchronize(h->stream));
         CUDA_CHECK(cudaGetLastError());
         energy += e;
+    }
+    // As the whole-system call (drop_hybrid): a non-finite result with the two-half FP16 GEMMs or the hybrid cubin
+    // loaded drops them for this engine and runs the call again (ERSTREAM_IDEAS.md item 2: tiled POLAR-1-S/M from
+    // about 14,000 atoms on the 5060 Ti, where the whole call also falls back).
+    if (h->gen && (h->gen->two_half_on() || h->hyb.loaded)) {
+        bool finite = std::isfinite(energy);
+        for (int i = 0; finite && i < 6; ++i) finite = std::isfinite(virial[i]);
+        if (finite) {
+            std::vector<double> fh((size_t)n_atoms * 3);
+            CUDA_CHECK(cudaMemcpy(fh.data(), d_forces.p, fh.size() * sizeof(double), cudaMemcpyDeviceToHost));
+            for (double v : fh) finite = finite && std::isfinite(v);
+        }
+        // The retry starts as a first call, from a fresh workspace and tiled state: those kept from the FP16 attempt
+        // gave finite but wrong results (POLAR-1-S NaCl 13,824 atoms in 8 tiles: 0.97 eV/atom off the whole call;
+        // queue pid 9627), and a fresh tiled state on the kept workspace failed (invalid argument).
+        if (!finite && drop_hybrid(h)) {
+            h->free_system();
+            return evaluate_tiled_impl(h, n_atoms, atomic_numbers, positions, cell, receivers, skin, out_energy_ev,
+                                       out_forces, out_stress, out_tiles, d_positions, d_out_forces, out_virial);
+        }
     }
 
     if (out_energy_ev) *out_energy_ev = energy;
@@ -9904,6 +10224,309 @@ int loup_debug_domain_edges(LoupHandle* h, const double* positions, const double
     return guarded(h, "loup_debug_domain_edges", [&] {
         return domain_edges_impl(h, positions, cell, capacity, out_receivers, out_senders, out_shifts, out_count,
                                  out_ghost_used);
+    });
+}
+
+// After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 7 (ERSTREAM_IDEAS.md item 3): Born effective charges
+// of MACE-POLAR-1 from its final charges and atomic dipoles qt (both spins summed: monopole, then l = 1 in e3nn's
+// (y, z, x) order, as MACE's compute_total_charge_dipole_permuted). A linear function s . qt of them (weights s held
+// fixed) has the position gradient of a backward pass seeded with s at the head, and the backward is linear in its
+// seeds: a force pass with the energy's seed and s, less a plain pass's forces (forces are -dE/dr), is -d(s . qt)/dr.
+// charge_gradients runs one plain pass and one per seed, uncaptured on the whole system or as tiled calls; `seed`
+// fills seed k's rows [n, 4] (the caller's atom order), `take` receives its gradient [n, 3]. A seeded backward carries
+// adjoints a plain one never does (seeds of a few Angstrom on SrTiO3's large charge response): where a pass ends
+// non-finite with the two-half FP16 GEMMs on, they are dropped for the engine (drop_hybrid, as after a non-finite
+// evaluation) and every pass runs again on the FP32 GEMMs, the plain one too, after `restart` (the consumer forgets
+// what `take` gave it).
+static int charge_gradients(LoupHandle* h, bool tiled, int n_atoms, const int* atomic_numbers,
+                            const double* positions, const double* cell, int receivers, double skin, int n_seeds,
+                            const std::function<void(int, float*)>& seed,
+                            const std::function<int(int, const double*)>& take, const std::function<void()>& restart,
+                            float* qt_out) {
+    if (!h) return -1;
+    if (!positions || !cell) {
+        loup::set_error("positions and cell must be given");
+        return -1;
+    }
+    if (!h->gen || !h->gen->has_lr()) {
+        loup::set_error("charge gradients need a long-range model (MACE-POLAR-1): this model has no charges");
+        return -1;
+    }
+    CUDA_CHECK(cudaSetDevice(h->device_id));
+    if (!tiled) {
+        if (!has_system(h)) return -1;
+        n_atoms = h->N;
+    } else if (n_atoms <= 0) {
+        loup::set_error("n_atoms must be positive");
+        return -1;
+    }
+    const int64_t n = n_atoms;
+    // the passes' rows: the caller's order (tiled; the head maps them) or the system's sorted rows (perm)
+    auto caller = [&](int64_t r) { return tiled ? r : (int64_t)h->perm[(size_t)r]; };
+    DeviceBufferGuard d_seed, d_qt;
+    CUDA_CHECK(cudaMalloc(&d_seed.p, (size_t)n * 4 * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_qt.p, (size_t)n * 4 * sizeof(float)));
+    std::vector<float> s_caller((size_t)n * 4), rows((size_t)n * 4);
+    std::vector<double> f0((size_t)n * 3), fs((size_t)n * 3), fr((size_t)n * 3);
+    struct Reset {  // no seed outlives a pass, whatever happens
+        LoupHandle* h;
+        bool fork;
+        ~Reset() {
+            h->born_seed = nullptr;
+            h->born_qt = nullptr;
+            h->gen->lr_set_charge_seed(nullptr);
+            h->fork_ok = fork;
+        }
+    } reset{h, h->fork_ok};
+    bool retried = false;
+again:
+    if (!tiled) {  // the system's list and GEMM plans for these positions, as a plain evaluation leaves them
+        double e = 0.0;
+        if (evaluate_impl(h, positions, cell, 0, &e, nullptr, nullptr) != 0) return -1;
+        if (h->armed && settle_armed(h) != 0) return -1;  // nothing may wait on the stream (evaluate ahead)
+    }
+    for (int k = -1; k < n_seeds; ++k) {
+        const bool half_before = h->gen->two_half_on();
+        if (k >= 0) {
+            seed(k, s_caller.data());
+            for (int64_t r = 0; r < n; ++r)
+                for (int m = 0; m < 4; ++m) rows[(size_t)(r * 4 + m)] = s_caller[(size_t)(caller(r) * 4 + m)];
+            CUDA_CHECK(cudaMemcpy(d_seed.p, rows.data(), rows.size() * sizeof(float), cudaMemcpyHostToDevice));
+        }
+        double* f = k < 0 ? f0.data() : fs.data();
+        if (tiled) {
+            h->born_seed = k >= 0 ? static_cast<const float*>(d_seed.p) : nullptr;
+            h->born_qt = k < 0 ? static_cast<float*>(d_qt.p) : nullptr;
+            double e = 0.0;
+            long long tiles = 0;
+            if (evaluate_tiled_impl(h, n_atoms, atomic_numbers, positions, cell, receivers, skin, &e, f, nullptr,
+                                    &tiles) != 0)
+                return -1;
+        } else {
+            h->fork_ok = false;
+            h->gen->lr_set_charge_seed(k >= 0 ? static_cast<const float*>(d_seed.p) : nullptr);
+            record_force_pass(h, 0, false);
+            h->gen->lr_set_charge_seed(nullptr);
+            CUDA_CHECK(cudaGetLastError());
+            if (k < 0)
+                CUDA_CHECK(cudaMemcpyAsync(d_qt.p, h->gen->lr_qt(), (size_t)n * 4 * sizeof(float),
+                                           cudaMemcpyDeviceToDevice, h->stream));
+            CUDA_CHECK(cudaMemcpyAsync(fr.data(), h->d_forces_f64, fr.size() * sizeof(double), cudaMemcpyDeviceToHost,
+                                       h->stream));
+            CUDA_CHECK(cudaStreamSynchronize(h->stream));
+            for (int64_t r = 0; r < n; ++r)
+                for (int b = 0; b < 3; ++b) f[caller(r) * 3 + b] = fr[(size_t)(r * 3 + b)];
+        }
+        bool finite = true;
+        for (int64_t i = 0; i < n * 3 && finite; ++i) finite = std::isfinite(f[(size_t)i]);
+        // a tiled call drops the two-half GEMMs by itself and repeats its pass: the earlier passes ran on them
+        const bool dropped_inside = half_before && !h->gen->two_half_on();
+        if (!retried && (dropped_inside || (!finite && drop_hybrid(h)))) {
+            retried = true;
+            restart();
+            goto again;
+        }
+        if (k < 0) {
+            if (!finite) {
+                loup::set_error("non-finite forces in the plain pass of the charge gradients");
+                return -1;
+            }
+            continue;
+        }
+        for (int64_t i = 0; i < n * 3; ++i) {
+            fs[(size_t)i] = f0[(size_t)i] - fs[(size_t)i];
+            if (!std::isfinite(fs[(size_t)i])) {
+                loup::set_error("non-finite charge gradient (seed %d, atom %lld)", k, (long long)(i / 3));
+                return -1;
+            }
+        }
+        if (take(k, fs.data()) != 0) return -1;
+    }
+    if (!tiled) h->forces_current = false;  // the device forces are the last seeded pass's
+    CUDA_CHECK(cudaMemcpy(rows.data(), d_qt.p, rows.size() * sizeof(float), cudaMemcpyDeviceToHost));
+    if (qt_out)
+        for (int64_t r = 0; r < n; ++r)
+            for (int m = 0; m < 4; ++m) qt_out[caller(r) * 4 + m] = rows[(size_t)(r * 4 + m)];
+    return 0;
+}
+
+// The public form of charge_gradients: seeds and charges as (q, p_x, p_y, p_z); the engine's rows are (q, p_y, p_z, p_x)
+static void cart_to_rows(const double* c, float* e) {
+    e[0] = (float)c[0]; e[1] = (float)c[2]; e[2] = (float)c[3]; e[3] = (float)c[1];
+}
+static void rows_to_cart(const float* e, double* c) {
+    c[0] = e[0]; c[1] = e[3]; c[2] = e[1]; c[3] = e[2];
+}
+
+static int system_atoms(LoupHandle* h, bool tiled, int n_atoms, int* n) {
+    if (!h) return -1;
+    if (!tiled && !has_system(h)) return -1;
+    *n = tiled ? n_atoms : h->N;
+    if (*n <= 0) { loup::set_error("n_atoms must be positive"); return -1; }
+    return 0;
+}
+
+static int charge_gradients_api(LoupHandle* h, bool tiled, int n_atoms, const int* atomic_numbers,
+                                const double* positions, const double* cell, int receivers, double skin, int n_seeds,
+                                const double* seeds, double* out_grads, double* out_charges) {
+    int n = 0;
+    if (system_atoms(h, tiled, n_atoms, &n) != 0) return -1;
+    if (n_seeds < 0 || (n_seeds > 0 && (!seeds || !out_grads))) {
+        loup::set_error("seeds and out_grads must be given for n_seeds > 0");
+        return -1;
+    }
+    std::vector<float> qt((size_t)n * 4);
+    auto seed = [&](int k, float* rows) {
+        for (int i = 0; i < n; ++i) cart_to_rows(seeds + ((size_t)k * n + i) * 4, rows + (size_t)i * 4);
+    };
+    auto take = [&](int k, const double* g) {
+        std::copy(g, g + (size_t)n * 3, out_grads + (size_t)k * n * 3);
+        return 0;
+    };
+    if (charge_gradients(h, tiled, n, atomic_numbers, positions, cell, receivers, skin, n_seeds, seed, take, [] {},
+                         qt.data()) != 0)
+        return -1;
+    for (int i = 0; out_charges && i < n; ++i) rows_to_cart(qt.data() + (size_t)i * 4, out_charges + (size_t)i * 4);
+    return 0;
+}
+
+// Z*_{i,ab} = q_i delta_ab + sum_j d_ij,a dq_j / dr_ib + sum_j dp_j,a / dr_ib: the cell dipole mu = sum_j (q_j r_j + p_j)
+// differentiated with each atom's own frame, d_ij the minimum image of r_j - r_i (frame LOUP_BORN_FRAME_ATOM, 3 seeds
+// per atom asked for: its frame's positions on the monopoles), or with the positions as passed (LOUP_BORN_FRAME_GIVEN:
+// d mu / dr of MACE's `dipole` output, 3 seeds, but an atom's charge one cell length away from its neighbour across a
+// face, measured 0.4-0.8 e off the atom's frame on NaCl). The dipoles' part needs no frame: 3 seeds (e_a). The sum
+// over atoms is Q I in the given frame; in the atom's frame it is off by the part of the charges' response that
+// reaches beyond half the cell (POLAR-1's Fukui step and SCF: 0.06-0.08 e per atom on NaCl), which the caller can
+// spread back (loupmd's asr="simple"). Instead of the paper's pair-contracted local charges and its fitted scale s:
+// POLAR-1's charges are global, so every dependence is differentiated, and no scale is applied.
+static int born_impl(LoupHandle* h, bool tiled, int n_atoms, const int* atomic_numbers, const double* positions,
+                     const double* cell, int receivers, double skin, int frame, int n_sel, const int* sel,
+                     double* out_born, double* out_charges, double* out_dipole) {
+    int n = 0;
+    if (system_atoms(h, tiled, n_atoms, &n) != 0) return -1;
+    if (!out_born || !positions || !cell) {
+        loup::set_error("out_born, positions and cell must be given");
+        return -1;
+    }
+    if (frame != LOUP_BORN_FRAME_ATOM && frame != LOUP_BORN_FRAME_GIVEN) {
+        loup::set_error("frame must be LOUP_BORN_FRAME_ATOM (0) or LOUP_BORN_FRAME_GIVEN (1), got %d", frame);
+        return -1;
+    }
+    std::vector<int> atoms;
+    if (sel) {
+        if (n_sel <= 0) { loup::set_error("n_selected must be positive with a selection"); return -1; }
+        atoms.assign(sel, sel + n_sel);
+        for (int i : atoms)
+            if (i < 0 || i >= n) { loup::set_error("selected atom %d out of range [0, %d)", i, n); return -1; }
+    } else {
+        atoms.resize((size_t)n);
+        for (int i = 0; i < n; ++i) atoms[(size_t)i] = i;
+    }
+    const int m = (int)atoms.size();
+    loup::CellMat64 cm{};
+    double vol = 0.0, heights[3];
+    loup::compute_cell_mat(cell, cm, vol, heights);
+    // seeds: 0..2 the dipoles (e_a), then the monopoles' frames: given 3 (r_j,a), atom 3 per selected atom (d_ij,a)
+    const int n_frames = frame == LOUP_BORN_FRAME_GIVEN ? 1 : m;
+    const int n_seeds = 3 + 3 * n_frames;
+    static const int slot[3] = {3, 1, 2};  // x, y, z in the rows' (y, z, x) order
+    auto mic = [&](int i, int j, double* d) {  // the minimum image of r_j - r_i (Cartesian from the nearest fractional)
+        double dr[3], s[3];
+        for (int a = 0; a < 3; ++a) dr[a] = positions[(size_t)j * 3 + a] - positions[(size_t)i * 3 + a];
+        for (int c = 0; c < 3; ++c) s[c] = dr[0] * cm.inv[0 * 3 + c] + dr[1] * cm.inv[1 * 3 + c] + dr[2] * cm.inv[2 * 3 + c];
+        for (int c = 0; c < 3; ++c) s[c] -= std::nearbyint(s[c]);
+        double best = -1.0;  // the nearest of the 27 images around it (sheared cells)
+        for (int x = -1; x <= 1; ++x)
+            for (int y = -1; y <= 1; ++y)
+                for (int z = -1; z <= 1; ++z) {
+                    double v[3];
+                    for (int a = 0; a < 3; ++a)
+                        v[a] = (s[0] + x) * cell[0 * 3 + a] + (s[1] + y) * cell[1 * 3 + a] + (s[2] + z) * cell[2 * 3 + a];
+                    const double r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+                    if (best < 0.0 || r2 < best) { best = r2; std::copy(v, v + 3, d); }
+                }
+    };
+    auto seed = [&](int k, float* rows) {
+        std::fill(rows, rows + (size_t)n * 4, 0.0f);
+        if (k < 3) {
+            for (int j = 0; j < n; ++j) rows[(size_t)j * 4 + slot[k]] = 1.0f;
+            return;
+        }
+        const int f = (k - 3) / 3, a = (k - 3) % 3;
+        for (int j = 0; j < n; ++j) {
+            double d[3];
+            if (frame == LOUP_BORN_FRAME_GIVEN) {
+                d[a] = positions[(size_t)j * 3 + a];
+            } else {
+                mic(atoms[(size_t)f], j, d);
+            }
+            rows[(size_t)j * 4] = (float)d[a];
+        }
+    };
+    std::vector<double> z((size_t)m * 9, 0.0);
+    auto take = [&](int k, const double* g) {
+        if (k < 3 || frame == LOUP_BORN_FRAME_GIVEN) {  // every selected atom's row b of component a
+            const int a = k % 3;
+            for (int s = 0; s < m; ++s)
+                for (int b = 0; b < 3; ++b) z[(size_t)s * 9 + a * 3 + b] += g[(size_t)atoms[(size_t)s] * 3 + b];
+        } else {  // the frame's own atom only
+            const int s = (k - 3) / 3, a = (k - 3) % 3;
+            for (int b = 0; b < 3; ++b) z[(size_t)s * 9 + a * 3 + b] += g[(size_t)atoms[(size_t)s] * 3 + b];
+        }
+        return 0;
+    };
+    std::vector<float> qt((size_t)n * 4);
+    auto restart = [&] { std::fill(z.begin(), z.end(), 0.0); };
+    if (charge_gradients(h, tiled, n, atomic_numbers, positions, cell, receivers, skin, n_seeds, seed, take, restart,
+                         qt.data()) != 0)
+        return -1;
+    for (int s = 0; s < m; ++s) {
+        const double q = qt[(size_t)atoms[(size_t)s] * 4];
+        for (int a = 0; a < 3; ++a) z[(size_t)s * 9 + a * 4] += q;
+    }
+    std::copy(z.begin(), z.end(), out_born);
+    double mu[3] = {0.0, 0.0, 0.0};
+    for (int i = 0; i < n; ++i) {
+        double c[4];
+        rows_to_cart(qt.data() + (size_t)i * 4, c);
+        for (int a = 0; a < 3; ++a) mu[a] += c[0] * positions[(size_t)i * 3 + a] + c[1 + a];
+        if (out_charges) std::copy(c, c + 4, out_charges + (size_t)i * 4);
+    }
+    if (out_dipole) std::copy(mu, mu + 3, out_dipole);
+    return 0;
+}
+
+int loup_charge_gradients(LoupHandle* h, const double* positions, const double* cell, int n_seeds,
+                          const double* seeds, double* out_grads, double* out_charges) {
+    return guarded(h, "loup_charge_gradients", [&] {
+        return charge_gradients_api(h, false, 0, nullptr, positions, cell, 0, 0.0, n_seeds, seeds, out_grads,
+                                    out_charges);
+    });
+}
+
+int loup_charge_gradients_tiled(LoupHandle* h, int n_atoms, const int* atomic_numbers, const double* positions,
+                                const double* cell, int receivers, double skin, int n_seeds, const double* seeds,
+                                double* out_grads, double* out_charges) {
+    return guarded(h, "loup_charge_gradients_tiled", [&] {
+        return charge_gradients_api(h, true, n_atoms, atomic_numbers, positions, cell, receivers, skin, n_seeds, seeds,
+                                    out_grads, out_charges);
+    });
+}
+
+int loup_born_charges(LoupHandle* h, const double* positions, const double* cell, int frame, int n_selected,
+                      const int* selected, double* out_born, double* out_charges, double* out_dipole) {
+    return guarded(h, "loup_born_charges", [&] {
+        return born_impl(h, false, 0, nullptr, positions, cell, 0, 0.0, frame, n_selected, selected, out_born,
+                         out_charges, out_dipole);
+    });
+}
+
+int loup_born_charges_tiled(LoupHandle* h, int n_atoms, const int* atomic_numbers, const double* positions,
+                            const double* cell, int receivers, double skin, int frame, int n_selected,
+                            const int* selected, double* out_born, double* out_charges, double* out_dipole) {
+    return guarded(h, "loup_born_charges_tiled", [&] {
+        return born_impl(h, true, n_atoms, atomic_numbers, positions, cell, receivers, skin, frame, n_selected,
+                         selected, out_born, out_charges, out_dipole);
     });
 }
 
