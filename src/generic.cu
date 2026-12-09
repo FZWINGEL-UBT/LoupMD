@@ -1679,7 +1679,11 @@ void GenericModel::setup_lin_half() {
         CUDA_CHECK_THROW(cudaMalloc(&d_lin_amax_, kLinAmaxSlots * sizeof(unsigned)));
         CUDA_CHECK_THROW(cudaMemset(d_lin_amax_, 0, kLinAmaxSlots * sizeof(unsigned)));
     }
-    if (lr_ || !two_half_switch("LOUP_LIN_HALF")) return;
+    // On H100 / B200 (9.0, 10.0) too: the 9 December 2026 screen, two rounds each, 0.919-0.991 of the short-range
+    // step (MACE-POLAR-1 never takes it); gated there with it on.
+    const char* lh_env = std::getenv("LOUP_LIN_HALF");
+    const bool lh_hopper_blackwell = !(lh_env && (lh_env[0] == '0' || lh_env[0] == '1')) && device_cc_in({{9, 0}, {10, 0}});
+    if (lr_ || !(lh_hopper_blackwell || two_half_switch("LOUP_LIN_HALF"))) return;
     int ex[12];
     for (int i = 0; i < 12; ++i) ex[i] = kLinHalfExp[i];
     if (const char* xe = std::getenv("LOUP_LIN_HALF_EXP"); xe && *xe)

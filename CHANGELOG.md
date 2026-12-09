@@ -91,6 +91,8 @@
   - Every GPU: `LOUP_GATE_FWD_L1` is off by default (MH-1 0.93-0.95 of the step, MACE-POLAR-1-M 0.86-0.91, the
     others unchanged), and MACE-POLAR-1's per-row two-half long-range GEMMs (`LOUP_POLAR_H2`) are opt-in (0.82-0.89
     of the MACE-POLAR-1-M step without them on 12.0, 8.9 and 8.6). The POLAR fold is also on for 8.6 and 8.9.
+  - H100 and B200: the plain linear maps of short-range models on the two-half FP16 GEMMs (`LOUP_LIN_HALF`), as
+    on the other GPUs: 0.95-0.99 of the step on H100, 0.92-0.99 on B200 (two rounds each).
 - Kernels: the conv backward's lower paths with shared algebra and lazily loaded Q (no local-memory spills in
   `gconv_bwd_L1` / `gconv_bwd_L2lp`), the layer-0 force scatter folding a warp of one receiver's atomics into three,
   and the two-half FP16 GEMMs without the inner column test.

@@ -49,7 +49,7 @@ def defaults(cc: int, lr: bool) -> dict[str, str]:
     """The value each GPU-gated switch takes on compute capability ``cc`` (major * 10 + minor) by default."""
     on = lambda b: "1" if b else "0"  # noqa: E731
     d = {
-        "LOUP_W2T_HALF": on(cc in TUNED_GENERIC), "LOUP_LIN_HALF": on(cc in TUNED_GENERIC and not lr),
+        "LOUP_W2T_HALF": on(cc in TUNED_GENERIC), "LOUP_LIN_HALF": on(cc in TUNED_GENERIC | {90, 100} and not lr),
         "LOUP_W2F_HALF": on(cc in TUNED_GENERIC),
         "LOUP_SPECIES_TABLES": on(cc in (TUNED_GENERIC if lr else FOLDS)),
         "LOUP_CONV_TUNE": on(cc in (TUNED_CC if lr else TUNED_GENERIC)),
