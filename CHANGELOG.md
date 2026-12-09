@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Changed: the engine's integrators, thermostats and barostats follow LAMMPS's equations, coefficients and step order
+  (`fix nve`, `fix langevin`, `fix temp/csvr`, `fix nvt` / `fix npt`, `fix temp/berendsen`, `fix press/berendsen`,
+  `fix press/langevin`) in place of ASE's, with `fix baoab` as `LOUP_BAOAB` (NVT) and `LOUP_BAOAB_PRESS_NPT`;
+  stochastic draws stay on the GPU's Philox stream. The saved state's step counter counts the steps taken (a
+  Langevin run of n steps had counted n + 1), and a Langevin run resumed from `loup_export_state` /
+  `loup_import_state` continues the uninterrupted run's trajectory and noise stream: setup recovers the mid-step
+  velocity the uninterrupted run takes its drag from (LAMMPS's own restart recomputes it from the end-of-step
+  velocity instead).
 - `loupgym finetune --backend pytorch` takes the distillation recipes' optimizers: `--optimizer adamw|adam|muon|soap`
   and `--optimizer-options JSON` (the keys of a recipe's `optimizer` block). `muon` and `soap` run
   `fasttrain.muon.MuonAdam`, one per parameter group, on the per-path matrices of e3nn linears and tensor products,
