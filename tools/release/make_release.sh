@@ -19,7 +19,7 @@ root=$(cd "$here/../.." && pwd)
 # Git Bash: with the path conversion off (below) git.exe does not take /d/...; D:/... serves bash, git and docker.
 if command -v cygpath > /dev/null 2>&1; then root=$(cygpath -m "$root"); fi
 ref=${1:-HEAD}
-image=${LOUPMD_WHEEL_IMAGE:-loupmd-wheel-build:cuda13.3-rocky8}
+image=${LOUPMD_WHEEL_IMAGE:-loupmd-wheel-build:cuda13.3.0-rocky8}
 docker=${DOCKER:-docker}
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 native() { if command -v cygpath > /dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi; }

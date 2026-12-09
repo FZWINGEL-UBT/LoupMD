@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.0.7 (9 December 2026)
+
 - Changed: the engine's integrators, thermostats and barostats follow LAMMPS's equations, coefficients and step order
   (`fix nve`, `fix langevin`, `fix temp/csvr`, `fix nvt` / `fix npt`, `fix temp/berendsen`, `fix press/berendsen`,
   `fix press/langevin`) in place of ASE's, with `fix baoab` as `LOUP_BAOAB` (NVT) and `LOUP_BAOAB_PRESS_NPT`;
