@@ -731,6 +731,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-lr-host-pipe](#tile-lr-host-pipe) | MACE-POLAR-1's host state pipelined: the sweeps' next tile's ghost rows gathered on a host thread while the stream runs this one, the gradient rows added on an ordered host worker behind the stream (two pinned slots each way); `LOUP_DEBUG_PLAN=1` counts the long range's bytes per atom by kind | `LOUP_TILE_HOST_PIPE=0` | tiled (long range, host state) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 8 | POLAR-1-M NaCl 46,656 host state 1,683 -> 1,560 ms (`0.927`; device state 698 ms); the head (752 ms against 227 on the device) is unchanged | this file |
 | [tile-lr-chunks](#tile-lr-chunks) | MACE-POLAR-1's tiled head in chunks of 8,192 rows: each SCF step's mixing, readout MLP and their reverse and the electron energy per chunk, the reverse recomputing its chunk's forward; the SCF's sums, the k-space and the degree-l blocks stay whole-system. The plan takes it where no plan fits with the whole head | `LOUP_POLAR_CHUNK=0` (never; `=<rows>` always, in tiled calls) | tiled (long range) | DEFAULT where the whole head does not fit (`sm_120`; 5060 Ti only) | tiled-modes list 2 item 1 | head 138,864 -> 17,576 B per atom (POLAR-1-M) and 71,267 -> 5,288 (S); 5060 Ti capacity POLAR-1-M 54,872 -> 110,592 atoms (device state) and 287,496 (host state), POLAR-1-S 140,608 -> 512,000 / 681,472; 46,656 atoms unchanged `0.997` | this file |
 | [tile-wave-thin](#tile-wave-thin) | The wavefront's grid in layers twice as thin along its axis and blocks sqrt(2) times wider across (FastMACE idea 4): fewer rows in flight between a tile's first and third sweep | `LOUP_TILE_WAVE_THIN=1` (cubic blocks; any f from 1 to 8) | tiled (wavefront) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 7 | row pool 0.229 -> 0.150 of the atoms at 8.0M / cap 6,144 (rows 2.8% fewer); 5060 Ti device-state record 13,720,000 -> 20,480,000 OMAT-0 medium atoms (37.9 s a call); 8,008,065 default plan cap 6,144 -> 16,384 `0.988`; 1,080,000 `1.000`; MH-1 80,000 `0.998` | this file |
+| [tile-host-pool-default](#tile-host-pool-default) | Measurement (tiled-modes list 2 idea 2): the wavefront's host pool as the capacity plan's default where the device pool forces small caps or refuses | none (the plan as it is) | tiled (plan) | MEASURED, kept (5060 Ti; murphy RTX 4000 Ada) | tiled-modes list 2 | the plan already takes the host pool where the device state does not fit (pass 3 and the exact retry): 29,160,000 OMAT-0 medium atoms on the 5060 Ti (host pool at 6,144, 122 B of device memory per atom, 22.8 GiB pinned), 135,000,000 on the 20 GB Ada with 250 GB of host memory (32,768, 108 B per atom, 123 GiB pinned); S5-T07's 150 B met. Where the device pool fits it stays: 26,796,875 atoms on the Ada, device pool at 12,288 58.77 s, host pool at 65,536 66.66 s (`1.134`) | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -6249,6 +6250,41 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
   chunked only `fm`'s width runs whole-system (about 9 kB per atom too many for S, 1.5 kB for M; the plan errs on
   the safe side: plan 10.65 GiB, peak 9.47 GiB). `fm` / `dfm` (9.2 of POLAR-1-M's 17.6 kB) could go per chunk as well
   (recomputed from the layer outputs per step, the mixer's reverse into the layer gradients per step). Not done.
+
+<a id="tile-host-pool-default"></a>
+#### tile-host-pool-default: the wavefront's host pool as the default at capacity (tiled-modes list 2 idea 2)
+- Switch: none; the plan is unchanged (`src/engine.cu` `plan_execution_impl`: pass 3 and the exact plan's retry over
+  the host forms, `tile-plan-exact-retry`).
+- Stage: `plans/tiled-modes.md`, list 2 idea 2 (the owner's standing goal of 9 December 2026): the host pool as the
+  default where the device pool would force small caps or refuse; target S5-T07's 150 B of device memory per atom.
+- Plans (`LOUP_DEBUG_PLAN=1`, OMAT-0 medium SrTiO3 cubes, default fraction, one process per plan; 5060 Ti with
+  `322e44d`, `.tmp_o/j30.sh` / `j31.sh`; murphy's RTX 4000 Ada (20 GB, 250 GB host) with `06cd0b9`,
+  `.tmp_o/ws/d2_ws.sh`). Device bytes per atom: the exact plan's state less the workspace, before the kept slots:
+
+  | GPU (host) | Atoms | Default plan | Device B per atom | Pinned GiB |
+  | --- | --- | --- | --- | --- |
+  | 5060 Ti (39 GB) | 8,008,065 | device pool, 16,384 | 992 (pool 875) | 2.3 (lists) |
+  | | 13,720,000 | device pool, 8,192 | 657 (pool 541) | 3.9 (lists) |
+  | | 20,480,000 | device pool, 4,096 (6,422 tiles) | 494 (pool 374) | 5.9 (lists) |
+  | | 29,160,000 | host pool, 6,144 (6,422 tiles) | 122 | 22.8 |
+  | RTX 4000 Ada, murphy (250 GB) | 82,906,875 | host pool, 65,536 | 113 | 95.8 |
+  | | 109,760,000 | host pool, 65,536 | 110 | 115.9 |
+  | | 135,000,000 | host pool, 32,768 (49,152 does not fit the device) | 108 | 123.4 |
+
+  With the host pool forced the 5060 Ti's device takes 40,000,000 atoms at 49,152 (121 B per atom with the slots)
+  and 69,120,000 at 32,768 (112 B, 10.24 of 10.33 GiB): the card holds about 70M atoms; this PC's host memory (two
+  thirds of 37 GB available) stops the plan near 30M. The host pool's pinned memory per atom is 0.84 kB at 29M
+  (lists 0.31, blocks 0.53) and 1.13-1.24 kB at 83M-110M on caps of 65,536 (larger blocks).
+- Speed where both fit (murphy, free GPU, `gpu_guard.py`, A B B A, a fresh plan directory per run, a first call and 2
+  timed calls): 26,796,875 atoms, A the device pool (`LOUP_TILE_HOST_STATE=0`: 12,288, 2,900 tiles, lists in host
+  memory, peak 17.02 GiB) 58,640 / 58,909 ms (2.19 us per atom), B the host pool (`LOUP_TILE_HOST_STATE=1
+  LOUP_TILE_WAVEFRONT=1`: 65,536, 648 tiles, peak 16.49 GiB) 66,635 / 66,691 ms (2.49 us per atom): `1.134`; the
+  host pool's first call 106-111 s against 141-142 s. Energies 2.1e-10 eV per atom apart.
+- Decision: no change. The host pool is already the plan's default where the device state does not fit, and where
+  the device pool fits, small caps and all, it is 13% faster than the host pool at a cap five times larger. S5-T07's
+  150 B per atom is met by the host pool (108-122 B). The limits now: the host's memory for the pool's blocks and the
+  lists (about 30M atoms on the 39 GB PC), and the device at about 70M (16 GB) or 140M (20 GB).
+- Records: status §12.14.
 
 ### Dispersion
 

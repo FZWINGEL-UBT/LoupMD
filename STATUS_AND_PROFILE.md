@@ -4534,3 +4534,13 @@ the Colab A100 VM was lost between 22:04 and 22:11 while planning 135M atoms (ab
 the keep-alive fails since, `colab ls` lists no session). On the A100 the next step is near the host memory, not the
 device: the lists' share is half of `MemAvailable`. The 5060 Ti's record calls stand: 20,480,000 atoms device state
 (§12.10), 13.7M before.
+
+### 12.14 The wavefront's host pool as the default at capacity (list 2 idea 2): already so, kept
+
+The plan already takes the wavefront's host pool where the device state does not fit (ledger
+[tile-host-pool-default](OPTIMISATION_LEDGER.md#tile-host-pool-default)): OMAT-0 medium 29,160,000 atoms on the 5060 Ti
+plan the host pool at 6,144 with 122 B of device memory per atom and 22.8 GiB pinned (the device state's record was
+20,480,000), and the RTX 4000 Ada with 250 GB of host memory plans 135,000,000 atoms (32,768, 108 B per atom, 123 GiB
+pinned). S5-T07's 150 B per atom is met. Where the device pool fits it stays: 26,796,875 atoms on the Ada, device pool
+at 12,288 58.8 s per call, host pool at 65,536 66.7 s (`1.134`). The 5060 Ti's device would hold about 70M atoms in the
+host pool; this PC's host memory stops it near 30M. No plan change.
