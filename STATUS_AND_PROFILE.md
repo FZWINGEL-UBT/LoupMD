@@ -4458,3 +4458,38 @@ The wavefront's grid now has twice the layers along its axis and blocks sqrt(2) 
 pool 0.229 -> 0.150 of the atoms at 8.0M (cap 6,144) with 2.8% fewer rows. The 5060 Ti's device state now holds
 20,480,000 OMAT-0 medium atoms (37.9 s a call, 1.85 us per atom, peak 11.04 GiB; was 13,720,000 after item 6);
 8,008,065 atoms plan at cap 16,384 instead of 6,144 (`0.988`); 1,080,000 and MH-1 80,000 tie.
+
+### 12.11 Items 9, 10 and 11: below 3%, not done
+
+The owner's rule for these three: only where item 1's census and new measurements say 3% or more.
+
+- Item 9 (per-tile overhead at small caps). Item 1 measured 5.4% GPU idle at cap 4,096 (891 tiles, 2,560,000
+  atoms), about 0.29 ms of gaps per tile and call. After items 4-7 the default plans moved to large caps (8,008,065
+  atoms: 648 tiles of 16,384 instead of 2,016 of 6,144), where that is under 1.5% of a call. Only at the
+  device-state limit are tiles small: 20,480,000 atoms, 6,422 tiles of 4,096, about 1.9 s of 37.9 s (4.9%) if every
+  gap went. CUDA graphs per bucket and fewer syncs would close part of the gaps (the per-tile syncs of the list
+  restore and the slot hand-over stay), about 2% there and less below it. Not done.
+- Item 10 (plan and build time). A list rebuild (every atom moved 0.3 A, past half the skin) against a kept call,
+  5060 Ti, default plans (`.tmp_o/rebuild_time.py`, `LOUP_DEBUG_TILE_TIMES=1`):
+
+  | Case | Kept call | Rebuild call | Extra | Per step at a rebuild every 15 steps |
+  | --- | --- | --- | --- | --- |
+  | OMAT-0 medium 1,080,000 (64 tiles) | 1.95 s | 2.69 s | 0.74 s (38%) | 2.5% |
+  | OMAT-0 medium 8,008,065 (2,016 tiles, before item 7) | 14.73 s | 22.06 s | 7.3 s (50%) | 3.3% |
+  | MH-1 80,000 (14 tiles) | 0.384 s | 0.665 s | 0.28 s (73%) | 4.9% |
+
+  (SrTiO3 at 300 K and skin 0.5 A rebuilds about every 15 steps, status §2.3.) At 8.0M the rebuild is host domains
+  0.97 s, candidate builds 2.40 s, kept list builds 3.63 s (each tile's neighbour list is built twice: candidates,
+  then kept rows), schedule 0.14 s, state allocations 0.22 s; at MH-1 80,000 the active slots' set-up (6 GB
+  allocated again, 112 ms) is 40% of it. What the item lists (parallel host domains, one neighbour build per tile,
+  keeping the state's and slots' allocations) would remove about half: 1.2-2.5% per MD step. Not done. The plan
+  itself (13.6 s at 8.0M, 50.8 s at 20.5M) runs once per MD run, not per rebuild.
+- Item 11 (research, bounds only).
+  - One-pass tiles with a two-cutoff halo (no layer state): layer 0 then runs on every row within the cutoff of a
+    local, with senders within twice it. Rows per atom at reach 6.5 / 13.0 A (OMAT-0 medium SrTiO3, 2,560,000
+    atoms): cap 16,384 2.02 / 3.43, 32,768 1.95 / 3.04, 65,536 1.75 / 2.56. The work per layer pair is then about
+    (rows within the cutoff + 1) / 2 of the current sweeps': 1.51x, 1.48x, 1.37x. Slower at every cap; only a
+    memory option (no layer state), and the device state's layer pool is now 0.15 of the atoms. Stop.
+  - Two tiles at once on two streams: bounded by the GPU's idle share (5.4% at cap 4,096, under 1.5% at the default
+    plans' caps now) and it costs a second tile workspace (0.6-1.6 GiB), which moves plans to smaller caps. Below 3%.
+    Stop.
