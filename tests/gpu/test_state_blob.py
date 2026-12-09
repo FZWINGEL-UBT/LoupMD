@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from gpu_support import maxwell_velocities, srtio3
 
-from loupmd import BackendError, LoupEngine
+from loupmd import BackendError, LoupEngine, _core
 
 HEADER = 640   # StateHeader of src/engine.cu
 LANGEVIN = dict(dt_fs=1.0, temp_k=300.0, friction_per_fs=0.01, seed=5)
@@ -82,6 +82,57 @@ def test_a_resumed_langevin_run_continues_the_uninterrupted_one(sto_bundle):
     restart.set_state(pos, vel, at.cell.array)
     restart.run_langevin(100, **LANGEVIN)
     assert np.abs(restart.get_state()[0] - ref_a).max() > 100.0 * max(diff, 1e-9)
+
+
+def _stochastic(name):
+    """The integrators that draw noise (the ones that advance the step counter), at 300 K."""
+    if name == "langevin":
+        return _core.integrator(_core.LOUP_LANGEVIN, 1.0, temp_k=300.0, friction_per_fs=0.01, seed=5)
+    if name == "langevin_fix_com":
+        return _core.integrator(_core.LOUP_LANGEVIN, 1.0, temp_k=300.0, friction_per_fs=0.01, seed=5, fix_com=1)
+    if name == "baoab_npt":
+        return _core.integrator(_core.LOUP_BAOAB_NPT, 1.0, temp_k=300.0, friction_per_fs=0.02, tau_p_fs=500.0,
+                                pressure_gpa=0.0, cell_mode=_core.LOUP_CELL_HYDROSTATIC, seed=5)
+    if name == "csvr":
+        return _core.integrator(_core.LOUP_CSVR, 1.0, temp_k=300.0, tau_t_fs=100.0, seed=5)
+    return _core.integrator(_core.LOUP_BAOAB, 1.0, temp_k=300.0, friction_per_fs=0.02, seed=5)
+
+
+def _step_counter(eng):
+    return struct.unpack_from("<QQQ", eng.export_state(), 16)[2]
+
+
+@pytest.mark.parametrize("name", ["langevin", "langevin_fix_com", "baoab_npt", "csvr", "baoab"])
+def test_the_step_counter_counts_the_steps_taken(sto_bundle, name):
+    """Langevin's setup draws with the counter and does not advance it (the 51-after-50 regression of 7 Dec)."""
+    eng = _engine(sto_bundle, _atoms())
+    eng.run(30, _stochastic(name))
+    assert _step_counter(eng) == 30
+    eng.run(20, _stochastic(name))
+    assert _step_counter(eng) == 50
+
+
+@pytest.mark.parametrize("name", ["langevin_fix_com", "baoab_npt"])
+def test_a_resumed_run_with_fix_com_or_a_barostat_continues_the_uninterrupted_one(sto_bundle, name):
+    at = _atoms()
+
+    def uninterrupted():
+        eng = _engine(sto_bundle, at)
+        eng.run(50, _stochastic(name))
+        eng.run(50, _stochastic(name))
+        return eng.get_state()[0]
+
+    ref_a, ref_b = uninterrupted(), uninterrupted()
+    first = _engine(sto_bundle, at)
+    first.run(50, _stochastic(name))
+    blob = first.export_state()
+    del first
+    resumed = _engine(sto_bundle, at, start=False)
+    resumed.import_state(blob)
+    resumed.run(50, _stochastic(name))
+    spread = np.abs(ref_a - ref_b).max()
+    diff = np.abs(resumed.get_state()[0] - ref_a).max()
+    assert diff <= max(5.0 * spread, 1e-7), (diff, spread)
 
 
 def _patched(blob, offset, fmt, value):

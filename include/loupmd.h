@@ -343,7 +343,9 @@ int loup_get_state(LoupHandle* h, double* out_positions, double* out_velocities,
 //   smaller than that is refused, and n still holds the size.
 //   loup_import_state needs the same system on the handle (loup_set_system with the same atomic numbers in the
 //   same order) and refuses a block of another atom count, species list, version or length, or a damaged one. It
-//   rebuilds the neighbour list; the next run starts with a force pass.
+//   rebuilds the neighbour list; the next run starts with a force pass. A Langevin run after the import of a block
+//   with a nonzero step counter rebuilds the Langevin force of the block's last step from its velocities and noise
+//   instead of LAMMPS's setup() draw, so it continues the uninterrupted run.
 int loup_export_state(LoupHandle* h, void* buffer, size_t capacity, size_t* written);
 int loup_import_state(LoupHandle* h, const void* buffer, size_t size);
 

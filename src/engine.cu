@@ -357,7 +357,8 @@ __global__ void langevin_setup_kernel(
     int N, double gamma, double noise_pref, double temp_k,
     unsigned long long seed, unsigned long long* __restrict__ step_counter,
     const double* __restrict__ masses, const double* __restrict__ inv_masses,
-    const double* __restrict__ vel64, double* __restrict__ f_lang);
+    const double* __restrict__ vel64, double* __restrict__ f_lang,
+    double half_dt = 0.0, const double* __restrict__ resume_forces = nullptr);
 __global__ void langevin_setup_fixcom_noise_kernel(
     int N, double noise_pref, double temp_k,
     unsigned long long seed, unsigned long long* __restrict__ step_counter,
@@ -367,7 +368,8 @@ __global__ void langevin_setup_fixcom_apply_kernel(
     int N, double gamma, double inv_n_moving,
     const double* __restrict__ com, const double* __restrict__ masses,
     const double* __restrict__ inv_masses, const double* __restrict__ vel64,
-    const double* __restrict__ rnd_pos, double* __restrict__ f_lang);
+    const double* __restrict__ rnd_pos, double* __restrict__ f_lang,
+    double half_dt = 0.0, const double* __restrict__ resume_forces = nullptr);
 __global__ void langevin_first_half_kernel(
     int N, double dt_ase,
     const double* __restrict__ forces, const double* __restrict__ f_lang,
@@ -452,7 +454,7 @@ __global__ void scale_velocities_kernel(int N, const double* __restrict__ work, 
                                         const int* __restrict__ skip_if_nz = nullptr);
 __global__ void press_langevin_first_kernel(
     int full, double dt_ps, double p_fric, double p_mass, double gjfb, double kb,
-    unsigned long long seed, const unsigned long long* __restrict__ step_counter,
+    unsigned long long seed, const unsigned long long* __restrict__ step_counter, unsigned long long step_off,
     const double* __restrict__ target, double* __restrict__ state, CellDev* __restrict__ cell);
 __global__ void kinetic_tensor_kernel(int N, const double* __restrict__ masses, const double* __restrict__ vel64,
                                       double* __restrict__ out);
@@ -1122,6 +1124,8 @@ struct LoupHandle {
     double* d_int_work = nullptr;         // [kIntWorkSlots]
     int int_state_kind = -1;              // the LOUP_* kind whose scalars d_int_state holds; -1: none (all zero)
     bool langevin_f_ready = false;        // d_rnd_vel holds f_lang from setup or previous step's post_force
+    bool langevin_resume = false;         // the state is a restart blob's (loup_import_state, step counter > 0): the
+                                          // Langevin setup rebuilds the post_force of the step the blob ended with
     double langevin_f_fr = -1.0;
     int langevin_f_fixcom = -1;
     MinState min_state;                   // loup_minimize
@@ -1381,6 +1385,7 @@ struct LoupHandle {
         freep(d_int_state); freep(d_int_work);
         int_state_kind = -1;
         langevin_f_ready = false;
+        langevin_resume = false;
         min_state.release();
         freep(d_rnd_pos); freep(d_com);
         freep(d_ke_f64);
@@ -3383,6 +3388,7 @@ static int stage_positions(LoupHandle* h, const double* positions, const double*
     const int NT = h->N + h->n_ghost;
     if (!valid_input(NT, positions, cell, nullptr)) return -1;
     h->forces_current = false;
+    h->langevin_resume = false;
     ++h->pos_epoch;
     memcpy(h->cell_in, cell, sizeof(h->cell_in));
     loup::CellMat64 old_cell = h->cell;
@@ -3455,6 +3461,7 @@ static int set_state_impl(LoupHandle* h, const double* positions, const double* 
     CUDA_CHECK(cudaMemsetAsync(h->d_int_state, 0, kIntStateSlots * sizeof(double), h->stream));  // a new trajectory
     h->int_state_kind = -1;
     h->langevin_f_ready = false;
+    h->langevin_resume = false;
     h->disp_window_steps = 0;
     h->md_steps = 0;
     h->thermo_pending = 0;
@@ -3479,6 +3486,7 @@ static int set_state_impl(LoupHandle* h, const double* positions, const double* 
 // energy of the others is unchanged.
 static int set_fixed_impl(LoupHandle* h, const int* fixed) {
     if (!has_system(h)) return -1;
+    h->langevin_resume = false;
     CUDA_CHECK(cudaSetDevice(h->device_id));
     const int N = h->N;
     int n_fixed = 0;
@@ -4120,7 +4128,7 @@ static int run_md_loop(
         }
         CUDA_CHECK(cudaMemsetAsync(h->d_int_work, 0, kIntWorkSlots * sizeof(double), h->stream));
     }
-    if (kind != 1 && kind != 6 && !ext) h->langevin_f_ready = false;
+    if (kind != 1 && kind != 6 && !ext) h->langevin_f_ready = h->langevin_resume = false;
 
     const double inv_total_mass = fix_com ? 1.0 / h->total_mass : 0.0;
     const double inv_n_moving = (N - h->n_fixed) > 0 ? 1.0 / (double)(N - h->n_fixed) : 0.0;
@@ -4184,7 +4192,7 @@ static int run_md_loop(
             loup::langevin_first_half_kernel<<<gridNv, nveBlk, 0, h->stream>>>(
                 N, dt_ase, h->d_forces_f64, h->d_rnd_vel, h->d_inv_masses, h->d_pos64, h->d_vel64, h->d_max_step_disp2);
             loup::press_langevin_first_kernel<<<1, 1, 0, h->stream>>>(
-                npt->full, pl_dt_ps, pl_fric, pl_mass, pl_gjfb, loup::ASE_KB, seed, h->d_step_counter,
+                npt->full, pl_dt_ps, pl_fric, pl_mass, pl_gjfb, loup::ASE_KB, seed, h->d_step_counter, 1ULL,
                 h->d_langevin_target, h->d_int_state, h->d_celldev);
             loup::cell_move_positions_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_celldev, h->d_pos64);
         } else if (kind == 7) {
@@ -4221,7 +4229,7 @@ static int run_md_loop(
             }
             if (kind == 9) {
                 loup::press_langevin_first_kernel<<<1, 1, 0, h->stream>>>(
-                    npt->full, pl_dt_ps, pl_fric, pl_mass, pl_gjfb, loup::ASE_KB, seed, h->d_step_counter,
+                    npt->full, pl_dt_ps, pl_fric, pl_mass, pl_gjfb, loup::ASE_KB, seed, h->d_step_counter, 0ULL,
                     h->d_langevin_target, h->d_int_state, h->d_celldev);
                 loup::cell_move_positions_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_celldev, h->d_pos64);
             }
@@ -4579,7 +4587,7 @@ static int run_md_loop(
                                 flags + s, flags + s + 1, done_steps);
                             if (s == k_steps - 1) {
                                 // Pipelined publish: advances step_counter & target by k_steps (when flag == 0);
-                                // final langevin_second_half_kernel reads burst_last=1 (step_counter - 1, target - dt).
+                                // final langevin_second_half_kernel reads burst_last=1 (noise index step_counter, target - dt).
                                 loup::burst_publish_kernel<<<1, 1, 0, h->stream>>>(
                                     k_steps, done_steps, flags + k_steps, h->d_order_err, h->d_need_rebuild,
                                     h->d_max_step_disp2 + 2, h->d_pub_counter, h->d_pub,
@@ -4768,7 +4776,11 @@ static int run_md_loop(
 
     if ((kind == 1 || kind == 6) &&
         (!h->langevin_f_ready || h->langevin_f_fr != friction_per_fs || h->langevin_f_fixcom != (int)fix_com)) {
-        // LAMMPS FixLangevin::setup(): initial drag + random force before step 1's initial_integrate.
+        // LAMMPS FixLangevin::setup(): initial drag + random force before step 1's initial_integrate. After
+        // loup_import_state, the post_force of the blob's last step instead (the resumed run continues the
+        // uninterrupted one; the forces are those of the imported positions, from the pass above).
+        const double* resume_forces = h->langevin_resume ? h->d_forces_f64 : nullptr;
+        const double half_dt = 0.5 * dt_ase;
         if (fix_com) {
             CUDA_CHECK(cudaMemsetAsync(h->d_com, 0, 6 * sizeof(double), h->stream));
             loup::langevin_setup_fixcom_noise_kernel<<<gridN, 256, 0, h->stream>>>(
@@ -4776,12 +4788,13 @@ static int run_md_loop(
                 h->d_masses, h->d_inv_masses, h->d_rnd_pos, h->d_com);
             loup::langevin_setup_fixcom_apply_kernel<<<gridN, 256, 0, h->stream>>>(
                 N, lang_gamma, inv_n_moving, h->d_com, h->d_masses, h->d_inv_masses,
-                h->d_vel64, h->d_rnd_pos, h->d_rnd_vel);
+                h->d_vel64, h->d_rnd_pos, h->d_rnd_vel, half_dt, resume_forces);
         } else {
             loup::langevin_setup_kernel<<<gridN, 256, 0, h->stream>>>(
                 N, lang_gamma, lang_noise_pref, temp_k, seed, h->d_step_counter,
-                h->d_masses, h->d_inv_masses, h->d_vel64, h->d_rnd_vel);
+                h->d_masses, h->d_inv_masses, h->d_vel64, h->d_rnd_vel, half_dt, resume_forces);
         }
+        h->langevin_resume = false;
         h->langevin_f_ready = true;
         h->langevin_f_fr = friction_per_fs;
         h->langevin_f_fixcom = (int)fix_com;
@@ -5420,6 +5433,7 @@ static int minimize_impl(LoupHandle* h, const LoupMinimizer* caller, int max_ste
 // coordinates (x <- x old^-1 new, as ASE's set_cell(scale_atoms=True)). Velocities stay.
 static int set_cell_impl(LoupHandle* h, const double* cell, int scale_atoms) {
     if (!has_system(h)) return -1;
+    h->langevin_resume = false;
     if (!h->nl_valid) {
         loup::set_error("no positions (call loup_set_state or loup_evaluate first)");
         return -1;
@@ -5997,6 +6011,7 @@ static int import_state_impl(LoupHandle* h, const void* buffer, size_t size) {
     CUDA_CHECK(cudaMemcpyAsync(h->d_int_state, hd.integrator_state, sizeof(hd.integrator_state), cudaMemcpyHostToDevice, h->stream));
     h->int_state_kind = hd.integrator_kind;
     h->langevin_f_ready = false;
+    h->langevin_resume = hd.step_counter > 0;  // a blob a stochastic run wrote; at 0 the setup is LAMMPS's
     h->disp_window_steps = 0;
     h->md_steps = 0;
     h->thermo_pending = 0;
@@ -9791,7 +9806,7 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
         } else if (kind == LOUP_BAOAB_NPT) {
             loup::langevin_first_half_kernel<<<gridN, 256, 0, h->stream>>>(N, dt_ase, frc, rnd_vel, inv_m, pos, vel, disp);
             loup::press_langevin_first_kernel<<<1, 1, 0, h->stream>>>(
-                npt->full, pl_dt_ps, pl_fric, pl_mass, pl_gjfb, loup::ASE_KB, seed, step, target, ist, celldev);
+                npt->full, pl_dt_ps, pl_fric, pl_mass, pl_gjfb, loup::ASE_KB, seed, step, 1ULL, target, ist, celldev);
             loup::cell_move_positions_kernel<<<gridN, 256, 0, h->stream>>>(N, celldev, pos);
         } else if (kind == LOUP_LANGEVIN) {
             loup::langevin_first_half_kernel<<<gridN, 256, 0, h->stream>>>(N, dt_ase, frc, rnd_vel, inv_m, pos, vel, disp);
