@@ -22,9 +22,13 @@ Fine-tune any LoupMD foundation MACE model and output a verified `.loup` bundle.
 | `--epochs N` | `30` | Number of training epochs |
 | `--lr FLOAT` | `5e-4` | Peak learning rate for readout/head parameters |
 | `--trunk-lr-mult FLOAT` | `0.25` | Learning-rate multiplier for trunk parameters |
+| `--optimizer {adamw,adam,muon,soap}` | `adamw` | Optimizer (`--backend pytorch`); `muon` / `soap` as in the distillation recipes |
+| `--optimizer-options JSON` | none | More keys of a recipe's `optimizer` block, e.g. `'{"soap_every": 10}'` |
+| `--swa-epochs N` | `0` | SWA epochs after `--epochs` (`--backend pytorch`); the averaged weights are the result |
+| `--swa-lr FLOAT` | `--lr / 10` | Constant learning rate of the SWA epochs |
 | `--anchor-weight FLOAT` | `1e-2` | L2 anchor regularization toward pretrained weights |
 | `--replay-weight FLOAT` | `0.25` | Relative loss weight on `--replay-data` |
-| `--energy-weight FLOAT` | `1.0` | Energy loss weight (boosted 20× in final 20% of epochs) |
+| `--energy-weight FLOAT` | `1.0` | Energy loss weight (boosted 20× in final 20% of epochs, or in the SWA epochs) |
 | `--force-weight FLOAT` | `100.0` | Force loss weight |
 | `--stress-weight FLOAT` | auto | Stress loss weight (`--backend pytorch` only) |
 | `--batch-size N` | auto | Training batch size |

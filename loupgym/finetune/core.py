@@ -428,6 +428,10 @@ def finetune(
     strategy: str = "auto",
     epochs: int = 30,
     lr: float = 5e-4,
+    optimizer: str | dict = "adamw",
+    optimizer_options: str | dict | None = None,
+    swa_epochs: int = 0,
+    swa_lr: float | None = None,
     trunk_lr_mult: float = 0.25,
     lora_rank: int = 8,
     lora_alpha: float = 16.0,
@@ -452,9 +456,29 @@ def finetune(
     seed: int = 42,
     verbose: bool = True,
 ) -> FinetuneResult:
-    """Fine-tune any LoupMD foundation MACE checkpoint and export a verified ``.loup`` bundle."""
+    """Fine-tune any LoupMD foundation MACE checkpoint and export a verified ``.loup`` bundle.
+
+    ``optimizer`` / ``optimizer_options`` take a distillation recipe's ``optimizer`` block (:mod:`.optim`;
+    ``"soap"`` is ``{"kind": "muon", "matrix": "soap"}``). ``swa_epochs`` > 0 adds a stage after the ``epochs``
+    of warmup + cosine: constant ``swa_lr`` (default ``lr / 10``, head/trunk ratio kept), the energy weight raised
+    20x (instead of the last 20 % of ``epochs``), and the weights averaged at the end of every SWA epoch; the
+    average is the result. Both need ``backend="pytorch"``.
+    """
     if backend not in ("cuda", "pytorch"):
         raise InputError(f"unknown fine-tuning backend {backend!r} (expected 'cuda' or 'pytorch')")
+    from .optim import build_optimizer, describe_optimizer, optimizer_config
+
+    oc = optimizer_config(optimizer, optimizer_options)
+    swa_epochs = int(swa_epochs)
+    if swa_epochs < 0:
+        raise InputError(f"swa_epochs must be >= 0, not {swa_epochs}")
+    swa_lr_eff = float(lr) * 0.1 if swa_lr is None else float(swa_lr)
+    if swa_epochs and swa_lr_eff <= 0.0:
+        raise InputError(f"swa_lr must be positive, not {swa_lr_eff}")
+    if backend == "cuda" and (oc != {"kind": "adamw"} or swa_epochs > 0):
+        raise InputError(
+            "optimizer and SWA options need backend='pytorch' (the pure-CUDA trainer runs its own AdamW + EMA)"
+        )
     if backend == "cuda":
         if device < 0:
             raise InputError("backend='cuda' requires a CUDA GPU (device >= 0); pass backend='pytorch' for CPU")
@@ -607,7 +631,12 @@ def finetune(
         dtype=train_dt, charge=charge, spin_multiplicity=spin_multiplicity, has_joint_emb=has_joint_emb,
     )
 
-    train_model, used_cueq = _try_enable_cueq(base_model, cls_name, eff_strategy, use_cueq, dev, train_dt)
+    if use_cueq and oc["kind"] == "muon":
+        # The matrix rules need e3nn's weight_views; CuEquivariance's layouts have none (every tensor would get Adam)
+        log("  optimizer 'muon'/'soap': CuEquivariance off, training on the e3nn modules")
+    train_model, used_cueq = _try_enable_cueq(
+        base_model, cls_name, eff_strategy, use_cueq and oc["kind"] != "muon", dev, train_dt
+    )
     del base_model
     gc.collect()
     train_model = _set_model_dtype(train_model, train_dt).to(dev)
@@ -629,7 +658,7 @@ def finetune(
     if not trainable_list:
         raise RuntimeError(f"Strategy {eff_strategy!r} selected 0 trainable parameters")
     anchor = AnchorRegularizer(trainable_list, weight=anchor_weight)
-    opt = torch.optim.AdamW(param_groups, lr=float(lr), weight_decay=1e-6)
+    opt = build_optimizer(oc, train_model, param_groups, trainable_list, lr)
 
     has_dataset_stress = all(bool(getattr(it, "_has_stress", False)) for it in tr_items)
     if stress_weight is None:
@@ -642,13 +671,16 @@ def finetune(
     ema_decay = 0.985
     opt_step = 0
 
-    def _apply_ema():
+    def _apply_weights(src):
         bak = {}
         with torch.no_grad():
             for name, p in trainable_list:
                 bak[name] = p.detach().clone()
-                p.copy_(ema_shadow[name])
+                p.copy_(src[name])
         return bak
+
+    def _apply_ema():
+        return _apply_weights(ema_shadow)
 
     def _restore_from_bak(bak):
         with torch.no_grad():
@@ -661,14 +693,21 @@ def finetune(
     eval_every = max(1, min(5, epochs // 5))
     warmup_ep = max(1, min(5, epochs // 8))
     tail_ep = max(1, int(math.floor(epochs * 0.80)))
+    total_ep = epochs + swa_epochs
+    swa_avg: dict | None = None             # running mean of the weights at the end of each SWA epoch
+    n_swa = 0
     rng = np.random.default_rng(seed)
     history: list[dict] = []
 
-    log(f"[4/6] Fine-tuning {n_trainable:,}/{n_total:,} params for {epochs} epochs (ws={ws_eff})...")
-    for ep in range(1, epochs + 1):
+    swa_note = f" + {swa_epochs} SWA epochs at lr {swa_lr_eff:g}" if swa_epochs else ""
+    log(f"[4/6] Fine-tuning {n_trainable:,}/{n_total:,} params for {epochs} epochs{swa_note} (ws={ws_eff})...")
+    log(f"  optimizer {oc}: {describe_optimizer(opt)}")
+    for ep in range(1, total_ep + 1):
         train_model.train()
-        # Cosine schedule with linear warmup
-        if ep <= warmup_ep:
+        in_swa = ep > epochs
+        if in_swa:                          # constant SWA lr; the groups keep their head/trunk ratio
+            lr_mult = swa_lr_eff / float(lr)
+        elif ep <= warmup_ep:               # cosine schedule with linear warmup
             lr_mult = 0.2 + 0.8 * (ep / warmup_ep)
         else:
             frac = min(1.0, (ep - warmup_ep) / max(1, epochs - warmup_ep))
@@ -676,7 +715,8 @@ def finetune(
         for grp in opt.param_groups:
             grp["lr"] = grp["base_lr"] * lr_mult
 
-        we_cur = float(energy_weight) * (20.0 if (epochs >= 5 and ep > tail_ep) else 1.0)
+        boost = in_swa or (swa_epochs == 0 and epochs >= 5 and ep > tail_ep)
+        we_cur = float(energy_weight) * (20.0 if boost else 1.0)
         wf_cur = float(force_weight)
         perm = rng.permutation(len(tr_items))
         opt.zero_grad(set_to_none=True)
@@ -720,24 +760,36 @@ def finetune(
                     for name, p in trainable_list:
                         ema_shadow[name].mul_(d_eff).add_(p.detach(), alpha=1.0 - d_eff)
 
-        if (ep % eval_every == 0) or (ep == epochs) or (ep == 1):
-            bak = _apply_ema()
+        if in_swa:
+            with torch.no_grad():
+                n_swa += 1
+                if swa_avg is None:
+                    swa_avg = {name: p.detach().clone() for name, p in trainable_list}
+                else:
+                    for name, p in trainable_list:
+                        swa_avg[name].add_(p.detach() - swa_avg[name], alpha=1.0 / n_swa)
+
+        if (ep % eval_every == 0) or (ep == epochs) or (ep == 1) or (ep == total_ep):
+            bak = _apply_weights(swa_avg) if in_swa else _apply_ema()   # SWA stage: score the running average
             sc = _eval_split(train_model, va_items, dev, batch_size=max(1, min(4, bs)))
             _restore_from_bak(bak)
-            history.append({"epoch": ep, "loss": ep_loss / max(1, n_batches), **sc})
-            log(f"  [FT ep {ep:3d}/{epochs}] loss={ep_loss / max(1, n_batches):.4f} val_F={sc['f_mev']:.2f} meV/A val_E={sc['e_mev']:.3f} meV/at")
-            if sc["f_mev"] < best_f:
+            stage = "swa" if in_swa else "main"
+            history.append({"epoch": ep, "stage": stage, "loss": ep_loss / max(1, n_batches), **sc})
+            log(f"  [{'SWA' if in_swa else 'FT'} ep {ep:3d}/{total_ep}] loss={ep_loss / max(1, n_batches):.4f} val_F={sc['f_mev']:.2f} meV/A val_E={sc['e_mev']:.3f} meV/at")
+            if not in_swa and sc["f_mev"] < best_f:
                 best_f = sc["f_mev"]
                 best_ep = ep
                 best_trainable_cpu = {name: t.detach().cpu().clone() for name, t in ema_shadow.items()}
 
-    # Restore best EMA weights + merge LoRA + convert back to clean float64 e3nn .model
+    # Restore the SWA average (or the best EMA weights) + merge LoRA + convert back to clean float64 e3nn .model
+    final_weights = "swa_average" if swa_avg is not None else "best_ema"
+    final_src = swa_avg if swa_avg is not None else best_trainable_cpu
     with torch.no_grad():
         for name, p in trainable_list:
-            p.copy_(best_trainable_cpu[name].to(device=p.device, dtype=p.dtype))
+            p.copy_(final_src[name].to(device=p.device, dtype=p.dtype))
     if eff_strategy == "lora":
         merge_lora_adapters(train_model)
-    del opt, ema_shadow, best_trainable_cpu, anchor
+    del opt, ema_shadow, best_trainable_cpu, anchor, swa_avg, final_src
     gc.collect()
     if device >= 0 and torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -803,6 +855,11 @@ def finetune(
         "elements": data_elems,
         "n_trainable": n_trainable,
         "n_total_params": n_total,
+        "optimizer": oc,
+        "epochs": epochs,
+        "swa_epochs": swa_epochs,
+        "swa_lr": swa_lr_eff if swa_epochs else None,
+        "final_weights": final_weights,
         "best_ep": best_ep,
         "dataset_counts": {"train": len(tr_frames), "replay": len(rp_n), "val": len(va_frames), "test": len(te_frames)},
         "zero_shot_val": zero_shot_val,
