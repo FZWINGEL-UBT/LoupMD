@@ -66,6 +66,7 @@ order at one cap 0.724 in the plain order's favour (80,000 atoms).
 ## Progress
 
 - Item 1 done (9 December): ledger `tile-capacity-census`, status §12.1. 12.3M OMAT-0 atoms: the search's estimate (10.70 GiB) fits at 4,096, the exact plan (11.88 of 11.47) does not, so the host pool is never tried; GPU idle per tile 5.4% at cap 4,096 (2.56M atoms, 891 tiles). `large-cells.md`'s fold sentence fixed.
+- Item 2 done (9 December): ledger `tile-fold-wavefront`, status §12.2. MH-1 80,000 atoms in the wavefront `0.851`, OMAT-0 medium 1,081,600 `0.963` and 8,008,065 (the plan's wavefront) `0.958`; OMAT-0's folded pool is 3% larger per row (10,985,000 atoms still fit).
 
 ## Ordered work list
 

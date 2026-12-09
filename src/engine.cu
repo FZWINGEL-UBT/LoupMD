@@ -7463,8 +7463,8 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 kept += 4.0 * (n + T * (rows - c));
             }
         }
-        // list 20: the plain order (not the wavefront's pool) folds
-        const bool fold_here = fold_dev && layer_rows == n;
+        // list 20: the plain order folds; tiled-modes item 2: the wavefront's device pool too
+        const bool fold_here = fold_dev;
         if (fold_here) ws += (fold_row_un + fold_adj_row - adj_per_row) * rows;
         global = n * 3.0 * sizeof(double) + layer_rows * (fold_here ? fold_per_atom : layer_per_atom) + kept +
                  lr_whole + (lr ? 4.0 * n : 0.0);  // the head's buffers and the whole system's species (item 2)
@@ -7680,8 +7680,8 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         if (tile_shape(positions, n_atoms, cell, cap, r_list + 1e-3, wave_on, wave_forced, hstate == 1 && alias_plan,
                        &shape) != 0)
             return -1;
-        // list 20: the plain order on the device folds (the call's rule)
-        const bool fold_x = fold_dev && hstate == 0 && !shape.wave;
+        // list 20: the plain order on the device folds (the call's rule); tiled-modes item 2: the device pool too
+        const bool fold_x = fold_dev && hstate == 0;
         const double row_ws_b = ((double)h->sys_atom_bytes + (double)h->gen->system_bytes() - lr_probe_b +
                                  (double)h->cub_tmp_bytes) / h->atom_cap + (fold_x ? fold_row_sh : 0.0);
         const double rows_max = (double)shape.widest_rows, e_max = (double)shape.max_local * epl;
@@ -7990,8 +7990,9 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // workspace of an earlier call stays when it is large enough and has the same skin: loup_set_system's path
         // would also empty the cuBLASLt cache, and every tile's GEMM shapes would be looked up again.
         // list 20 (ledger tile-chain-fold): the skip-chain fold in the plain order's sweeps of a two-layer model whose
-        // fold is built, the device state only (neither the host state nor the wavefront); LOUP_TILE_FOLD=0 never
-        const bool fold_want = tile_fold_enabled() && !host_state && !wave && L == 2 && h->gen->chain_fold_built();
+        // fold is built, the device state only; LOUP_TILE_FOLD=0 never. tiled-modes item 2: the wavefront's device
+        // pool folds too (its pool rows hold the fold's targets, by row_slot)
+        const bool fold_want = tile_fold_enabled() && !host_state && L == 2 && h->gen->chain_fold_built();
         const bool reuse = h->tile_workspace && h->skin == skin && (int)alls[widest].atom.size() <= h->atom_cap &&
                            h->gen->chain_fold_on() == fold_want;
         if (!reuse) {

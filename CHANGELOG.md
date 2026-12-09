@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tiled calls in the wavefront order fold the skip chain of two-layer models on GPUs that build the fold (the RTX 5060 Ti), as the plain order on the device did: MH-1 15% and OMAT-0 medium 4% faster there; `LOUP_TILE_FOLD=0` keeps them unfolded.
 - `LOUP_DEBUG_PLAN=1` also prints each receiver cap the tiled capacity plan tries (device memory against the allowed figure, the host state's pinned memory against its share) and the chosen plan's device bytes per atom by item.
 - Changed: the engine's integrators, thermostats and barostats follow LAMMPS's equations, coefficients and step order
   (`fix nve`, `fix langevin`, `fix temp/csvr`, `fix nvt` / `fix npt`, `fix temp/berendsen`, `fix press/berendsen`,

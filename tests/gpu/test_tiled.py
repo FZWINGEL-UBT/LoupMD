@@ -220,7 +220,7 @@ def test_the_wavefront_gives_the_plain_tiled_result_from_a_smaller_row_pool(monk
     n = len(at)
     bundle = ensure_loup_bundle(find_model("mace-omat-0-medium.model"), [8, 22, 38])
     monkeypatch.setenv("LOUP_NO_HYBRID", "1")
-    monkeypatch.setenv("LOUP_TILE_FOLD", "0")          # the wavefront never folds: the plain call's same operations
+    monkeypatch.setenv("LOUP_TILE_FOLD", "0")          # unfolded on both sides (folded: the FOLD_SIDES test)
     monkeypatch.setenv("LOUP_TILE_WAVEFRONT", "0")
     e_p, f_p, s_p, tiles_p = _tiled(bundle, at, 600)
     monkeypatch.setenv("LOUP_TILE_WAVEFRONT", "1")
@@ -422,7 +422,7 @@ def test_layer_state_in_host_memory_gives_the_device_state_result(model, host_li
     moved = at.positions + np.random.default_rng(12).normal(scale=0.01, size=at.positions.shape)
     bundle = ensure_loup_bundle(find_model(model), [8, 22, 38])
     monkeypatch.setenv("LOUP_NO_HYBRID", "1")         # two engines: no hybrid-or-not plan pick between them (D16)
-    monkeypatch.setenv("LOUP_TILE_FOLD", "0")         # the host state never folds: the device state's same operations
+    monkeypatch.setenv("LOUP_TILE_FOLD", "0")         # unfolded on both sides (folded: the FOLD_SIDES test)
     monkeypatch.setenv("LOUP_TILE_WAVEFRONT", "0")
     monkeypatch.setenv("LOUP_TILE_HOST_LISTS", host_lists)
     monkeypatch.setenv("LOUP_TILE_HOST_PIPE", "0" if pipe == "0" else "1")
@@ -456,7 +456,7 @@ def test_host_state_tiles_with_their_own_rows_on_the_device_give_the_device_stat
     moved = at.positions + np.random.default_rng(14).normal(scale=0.01, size=at.positions.shape)
     bundle = ensure_loup_bundle(find_model("mace-omat-0-small.model"), [8, 22, 38])
     monkeypatch.setenv("LOUP_NO_HYBRID", "1")
-    monkeypatch.setenv("LOUP_TILE_FOLD", "0")          # the host state never folds: the device state's same operations
+    monkeypatch.setenv("LOUP_TILE_FOLD", "0")          # unfolded on both sides (folded: the FOLD_SIDES test)
     monkeypatch.setenv("LOUP_TILE_WAVEFRONT", "0")
     monkeypatch.setenv("LOUP_TILE_HOST_ALIAS", alias)
     monkeypatch.setenv("LOUP_DEBUG_TILE_TIMES", "1")
@@ -489,6 +489,7 @@ def test_the_wavefronts_row_pool_in_host_memory_gives_the_device_pool_result(hos
     moved = at.positions + np.random.default_rng(16).normal(scale=0.01, size=at.positions.shape)
     bundle = ensure_loup_bundle(find_model("mace-omat-0-small.model"), [8, 22, 38])
     monkeypatch.setenv("LOUP_NO_HYBRID", "1")
+    monkeypatch.setenv("LOUP_TILE_FOLD", "0")          # unfolded on both sides (folded: the FOLD_SIDES test)
     monkeypatch.setenv("LOUP_TILE_WAVEFRONT", "1")
     monkeypatch.setenv("LOUP_TILE_HOST_LISTS", host_lists)
     monkeypatch.setenv("LOUP_DEBUG_TILE_TIMES", "1")
@@ -523,6 +524,7 @@ def test_the_plan_puts_the_wavefronts_row_pool_in_host_memory_below_the_device_p
     at.positions += np.random.default_rng(17).normal(scale=0.04, size=at.positions.shape)
     bundle = ensure_loup_bundle(find_model("mace-omat-0-small.model"), [8, 22, 38])
     monkeypatch.setenv("LOUP_NO_HYBRID", "1")
+    monkeypatch.setenv("LOUP_TILE_FOLD", "0")          # unfolded on both sides (folded: the FOLD_SIDES test)
     monkeypatch.setenv("LOUP_TILE_WAVEFRONT", "1")
     eng = LoupEngine(bundle)
     try:
@@ -567,6 +569,66 @@ def test_the_plan_puts_the_wavefronts_row_pool_in_host_memory_below_the_device_p
         del ref
         gc.collect()
     assert abs(e1 - e0) / len(at) <= 1e-8 and np.abs(f1 - f0).max() <= 1e-5 and np.abs(s1 - s0).max() <= 1e-8
+
+
+# tiled-modes item 2: (name, env) of a side that folds like the plain order on the device
+FOLD_SIDES = [
+    ("wavefront", {"LOUP_TILE_WAVEFRONT": "1", "LOUP_TILE_HOST_STATE": "0"}),
+]
+
+
+@pytest.mark.parametrize("model", ["mace-mh-1.model", "mace-omat-0-medium.model"])
+@pytest.mark.parametrize("side,env", FOLD_SIDES, ids=[s[0] for s in FOLD_SIDES])
+def test_the_wavefront_and_the_host_state_fold_as_the_plain_order(model, side, env, monkeypatch, capfd):
+    """tiled-modes item 2: the wavefront's device pool folds the skip chain as the plain order on the device does:
+    layer 0's sweeps hand on layer 1's x and the readout hidden (the receivers' rows only) in pool rows. Without
+    hybrids it gives the folded device plain order's numbers at the same cap, in the building call and a kept one,
+    on its own tiles (its plan splits the faces: energy 1e-9 relative, as the unfolded wavefront test).
+    LOUP_TILE_FOLD=0 keeps the unfolded paths (the other tests of this file)."""
+    at = srtio3(1).repeat((32, 6, 6))                  # 5,760 atoms in a rod: several layers of tiles along it
+    at.positions += np.random.default_rng(21).normal(scale=0.04, size=at.positions.shape)
+    moved = at.positions + np.random.default_rng(22).normal(scale=0.01, size=at.positions.shape)
+    head = "omat_pbe" if "mh-1" in model else None
+    bundle = ensure_loup_bundle(find_model(model), [8, 22, 38], head=head)
+    monkeypatch.setenv("LOUP_NO_HYBRID", "1")
+    monkeypatch.delenv("LOUP_TILE_FOLD", raising=False)
+    monkeypatch.delenv("LOUP_CHAIN_FOLD", raising=False)
+    monkeypatch.setenv("LOUP_DEBUG_TILE_TIMES", "1")
+
+    def run(sets):
+        for k in ("LOUP_TILE_WAVEFRONT", "LOUP_TILE_HOST_STATE", "LOUP_TILE_HOST_ALIAS", "LOUP_TILE_HOST_PIPE"):
+            monkeypatch.delenv(k, raising=False)
+        for k, v in sets.items():
+            monkeypatch.setenv(k, v)
+        eng = LoupEngine(bundle)
+        try:
+            capfd.readouterr()
+            out = [eng.evaluate_tiled(at.numbers, x, at.cell.array, 400, skin=SKIN) for x in (at.positions, moved)]
+            return out, eng.last_execution(), capfd.readouterr().err
+        finally:
+            del eng
+            gc.collect()
+
+    (dev, ex_d, err_d) = run({"LOUP_TILE_WAVEFRONT": "0", "LOUP_TILE_HOST_STATE": "0"})
+    said_d = [x for x in err_d.splitlines() if x.startswith("tile workspace:")]
+    if not (said_d and said_d[0].endswith("skip-chain fold on")):
+        pytest.skip("the tiles do not fold on this GPU (the skip-chain fold is not built)")
+    (other, ex_o, err_o) = run(env)
+    said_o = [x for x in err_o.splitlines() if x.startswith("tile workspace:")]
+    assert said_o and said_o[0].endswith("skip-chain fold on"), said_o
+    wave = env["LOUP_TILE_WAVEFRONT"] == "1"
+    assert ("tile wavefront:" in err_o) == wave
+    assert bool(ex_o.host_state) == (env["LOUP_TILE_HOST_STATE"] == "1") and not ex_d.host_state
+    n = len(at)
+    for (e0, f0, s0, t0), (e1, f1, s1, t1) in zip(dev, other):
+        print(f"{side}: tiles {t0} / {t1}, dE {abs(e1 - e0) / n:.2e} eV/atom, dF {np.abs(f1 - f0).max():.2e} eV/A, "
+              f"dS {np.abs(s1 - s0).max():.2e} eV/A^3")
+        assert t1 >= t0 >= 4
+        if wave and not ex_o.host_state:
+            assert abs(e1 - e0) <= 1e-9 * abs(e0)
+        else:  # the host pool's blocks sum in another order (its unfolded test's bound, against the device pool)
+            assert (wave or t1 == t0) and abs(e1 - e0) / n <= 1e-8
+        assert np.abs(f1 - f0).max() <= 1e-5 and np.abs(s1 - s0).max() <= 1e-8
 
 
 def test_kept_layer0_results_give_the_replay_result(monkeypatch, capfd):
@@ -691,6 +753,7 @@ def test_the_plan_moves_the_layer_state_to_host_memory_only_when_the_lists_there
     bundle = ensure_loup_bundle(find_model("mace-omat-0-small.model"), [8, 22, 38])
     monkeypatch.setenv("LOUP_NO_HYBRID", "1")
     monkeypatch.setenv("LOUP_TILE_WAVEFRONT", "0")
+    monkeypatch.setenv("LOUP_TILE_FOLD", "0")          # unfolded on both sides (folded: the FOLD_SIDES test)
     eng = LoupEngine(bundle)
     try:
         def plan(fraction, state=None):
@@ -724,7 +787,6 @@ def test_the_plan_moves_the_layer_state_to_host_memory_only_when_the_lists_there
         del eng
         gc.collect()
     monkeypatch.setenv("LOUP_TILE_HOST_STATE", "0")
-    monkeypatch.setenv("LOUP_TILE_FOLD", "0")          # the host state never folds: the device state's same operations
     ref = LoupEngine(bundle)
     try:
         ref.set_execution(_core.LOUP_EXEC_TILED, below.receivers, 0.9)

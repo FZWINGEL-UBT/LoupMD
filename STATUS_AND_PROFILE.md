@@ -4372,3 +4372,13 @@ device bytes per atom by item (ledger [tile-capacity-census](OPTIMISATION_LEDGER
 - Per-tile overhead: OMAT-0 medium 2,560,000 atoms on the device, cap 4,096 (891 tiles) 4.800 s per call, 8,192
   (441) 4.666 s, 16,384 (288) 4.685 s; in one `nsys` call at 4,096 the GPU is idle 5.4% of the span, in about
   100,000 launch gaps of 2.5 us. Item 9 is worth at most about 5% at the smallest cap.
+
+### 12.2 The fold in the wavefront's device pool (item 2)
+
+The wavefront's device pool now folds the skip chain (ledger
+[tile-fold-wavefront](OPTIMISATION_LEDGER.md#tile-fold-wavefront)); `LOUP_TILE_FOLD=0` keeps it unfolded. Against
+the branch base (A B B A B A A B, fresh plans): MH-1 80,000 atoms with the wavefront forced at 8,192 524.6 -> 446.4
+ms (`0.851`), OMAT-0 medium 1,081,600 forced at 16,384 1,951.0 -> 1,878.6 ms (`0.963`), OMAT-0 medium 8,008,065 at
+the plan's wavefront (6,144) 15.15 -> 14.52 s (`0.958`); MH-1 2,100,000 in a rod, whose plan is the folded plain
+order, ties. Accuracy against the folded plain order on the device: forces within 2.2e-6 eV/A. OMAT-0's folded pool
+is 3% larger per row, about 2% of its device capacity at the margin (10,985,000 atoms still fit).

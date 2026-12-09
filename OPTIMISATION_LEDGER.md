@@ -721,6 +721,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-strained-lists](#tile-strained-lists) | The tiled state's lists kept across a change of the cell (a barostat, LAMMPS's `fix npt` through the pair style) while the strain since their build leaves the atoms room: the whole system's variable-cell rule on the displacement from x0 F less its mean; the rows' places refreshed in the new cell | none | generic, tiled | ADOPTED | O42, D99 | MH-1 50,820 atoms, `fix npt` through the pair style: 491 -> 412.4 / 413.2 ms per step (a fixed cell with the virial: 410.4 / 413.2); no list build in 30 measured steps, before one per step | [§6.41][s641] |
 | [tile-polar-barrier](#tile-polar-barrier) | MACE-POLAR-1 in the tiled call: forward sweeps over every layer, one whole-system long-range head (`SweepHead`), backward sweeps with the head's dE/dh as the adjoint, after ERStream's electrostatic barrier (Yu, Chen, Zhong, arXiv:2611.37665v1, Sec. II.A, Algorithm 1); the hidden fold runs in the tiles (`sweep_extras`); host state and wavefront mode since 1 December | none (the tiled call; `LOUP_POLAR_KSPACE` as whole calls; `LOUP_TILE_HOST_STATE`) | POLAR, tiled | ADOPTED (5060 Ti only) | ERStream item 2 | tiled against whole dE <= 1.5e-7 eV/atom, dF <= 4.7e-6 eV/A; POLAR-1-M 46,656 NaCl atoms in 27 tiles (whole: 31.7 GB); host state 8.98 instead of 10.52 GB, 1.74 instead of 0.71 s | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 | [tile-capacity-census](#tile-capacity-census) | Measurement (tiled-modes item 1): `LOUP_DEBUG_PLAN=1` prints each cap the capacity plan tries and the exact plan's device bytes per atom by item; what refuses 12.3M OMAT-0 atoms and MH-1 cubes above 1.08M; GPU idle per tile at cap 4,096 | `LOUP_DEBUG_PLAN=1` (prints only) | tiled (plan) | MEASURED (5060 Ti only) | tiled-modes 1 | OMAT-0 12,301,875 atoms: the search's estimate 10.70 GiB fits at cap 4,096, the exact plan 11.88 of 11.47 GiB does not, so the host pool is never tried; the wavefront pool is 734 of 982 B per atom; 2,560,000 atoms at cap 4,096 (891 tiles): GPU idle 5.4% of the call | this file |
+| [tile-fold-wavefront](#tile-fold-wavefront) | The skip-chain fold in the wavefront's device row pool: layer 0's sweeps hand layer 1's `x` and the readout hidden on in pool rows (`row_slot`), and the plan counts the folded widths for the pool | none (`LOUP_TILE_FOLD=0` keeps the wavefront unfolded) | gen, tiled (folding two-layer models, wavefront) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 2 | MH-1 80,000 atoms (wavefront forced, cap 8,192) B/A `0.852`; OMAT-0 medium 1,081,600 (forced, 16,384) `0.963`; OMAT-0 medium 8,008,065 (the plan's wavefront at 6,144) `0.958`; MH-1 2,100,000 (plan: folded plain order) `1.000` | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -5817,6 +5818,46 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
 - Status: MEASURED (5060 Ti only). The debug prints stay; nothing else changes.
 - Sources: this file; `plans/tiled-modes.md`; `.tmp_o/census_i1.jsonl`, `census_i1.err`, `ovh.jsonl`,
   `ovh4096_cuda_gpu_trace.csv`.
+
+<a id="tile-fold-wavefront"></a>
+#### tile-fold-wavefront: the skip-chain fold in the wavefront's device row pool (tiled-modes item 2)
+- Switch: none of its own. `LOUP_TILE_FOLD=0` keeps the wavefront unfolded, as before. Code: `src/engine.cu`,
+  `evaluate_tiled_impl` (`fold_want` no longer excludes the wavefront) and `plan_execution_impl` (`tiled_at`'s
+  `fold_here` and the exact section's `fold_x` count the folded widths for the pool's rows too).
+- Stage: `plans/tiled-modes.md` item 2 (9 December 2026, the owner's go for items 1-3).
+- What: the fold's hand-over ([tile-chain-fold](#tile-chain-fold): layer 0's sweeps hand on layer 1's `x` for the
+  degrees layer 0 forms and the readout hidden for the receivers' rows only) already went through the sweeps'
+  gathers and scatters by `row_x(t)`, which is `row_slot` in the wavefront, and through `hand_locals`; so the device
+  pool needed only the call's and the plan's rules. The pool's rows hold the fold's targets instead of layer 0's
+  outputs: MH-1 4.2 KB per row instead of 16.5 KB, OMAT-0 medium about 3% more (its layer 0 has 128 channels on
+  both sides of the fold).
+- Accuracy (5060 Ti, `LOUP_NO_HYBRID=1`): `test_the_wavefront_and_the_host_state_fold_as_the_plain_order` (MH-1
+  omat_pbe and OMAT-0 medium, 5,760 atoms in a rod, cap 400, a building and a kept call) against the folded plain
+  order on the device: energy 0.8-4.6e-9 eV/atom, forces 1.4-2.2e-6 eV/A, stress up to 9e-10 eV/A^3. The A/B's
+  energies differ from the unfolded wavefront's by 1.4e-7 (MH-1) and 2.4-2.5e-8 eV/atom (OMAT-0), the fold's
+  rounding. The tests that compare the wavefront with its host pool pin `LOUP_TILE_FOLD=0` (the host pool folds
+  from item 3). `tools/dev/test_gate.py` (whole system, unchanged path): OMAT-0 medium and MH-1 `matpes_r2scan`
+  crystals pass.
+- Measured (5060 Ti only; quiet reservations, `.tmp_o/ab_case.sh`, a fresh plan directory per run, 1 warm-up and
+  3 timed calls (2 at 2.1M and 8M), medians of the runs, A `lib_base.so` (`2e64d3a`) against B, A B B A B A A B):
+
+  | Model | Atoms | Plan | A (ms) | B (ms) | B/A | Pairs |
+  |---|---|---|---|---|---|---|
+  | MH-1 omat_pbe | 80,000 (rod 80 x 10 x 20) | wavefront forced, cap 8,192, 18 tiles | 524.6 | 446.4 | `0.851` | 0.851 / 0.852 |
+  | OMAT-0 medium | 1,081,600 (rod 208 x 26 x 40) | wavefront forced, 16,384, 96 tiles | 1,951.0 | 1,878.6 | `0.963` | 0.964 / 0.963 |
+  | OMAT-0 medium | 8,008,065 (117^3) | the plan's: wavefront at 6,144, host lists, 2,016 tiles | 15,153.1 | 14,515.7 | `0.958` | 0.956 / 0.957 |
+  | MH-1 omat_pbe | 2,100,000 (rod 140 x 60 x 50) | the plan's: folded plain order at 4,096, host lists, 672 tiles | 12,173.1 | 12,171.3 | `1.000` | 0.993 / 1.001 (same plan) |
+
+  Device peaks: MH-1 80,000 4.59 -> 3.89 GiB; OMAT-0 1,081,600 4.75 -> 4.68; 8,008,065 12.84 -> 12.83.
+- Capacity (plans only, `.tmp_o/census_i2.err`): OMAT-0 medium 10,985,000 still fits at 4,096 (10.80 of 11.46 GiB
+  against 10.60 unfolded); 12,301,875 needs 12.10 GiB folded against 11.88 unfolded (refused either way). The
+  folded pool costs OMAT-0 about 2% of its device capacity at the margin, where the plan cannot fall back to the
+  unfolded wavefront (`LOUP_TILE_FOLD=0` does). MH-1's pool is 3.9x smaller, which matters only for rods (cubes
+  above 1M atoms do not reach 12 layers of tiles).
+- `sm_89`: unchanged by default (the fold is not built there). cc 8.0: folds by default, not measured.
+- Status: DEFAULT (`sm_120`; 5060 Ti only).
+- Sources: this file; `.tmp_o/ab_*_lib_i2.so.jsonl`, `ab_case.sh`, `s_i2.log`, `s_i2b.log`, `t_i2a.log`,
+  `census_i2.err`, `g_i3.log` (gates on the item-3 library, the same whole-system path).
 
 ### Dispersion
 
