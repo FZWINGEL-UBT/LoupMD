@@ -4459,21 +4459,6 @@ pool 0.229 -> 0.150 of the atoms at 8.0M (cap 6,144) with 2.8% fewer rows. The 5
 20,480,000 OMAT-0 medium atoms (37.9 s a call, 1.85 us per atom, peak 11.04 GiB; was 13,720,000 after item 6);
 8,008,065 atoms plan at cap 16,384 instead of 6,144 (`0.988`); 1,080,000 and MH-1 80,000 tie.
 
-### 12.12 MACE-POLAR-1's head in chunks (list 2 item 1)
-
-The owner's second list (six ways to store fewer bytes per atom) started with the head: its per-row work (each SCF
-step's mixing and readout MLP and their reverse, the electron energy) now runs in chunks of 8,192 rows where the whole
-head does not fit, the reverse recomputing each chunk's forward (ledger
-[tile-lr-chunks](OPTIMISATION_LEDGER.md#tile-lr-chunks); `LOUP_POLAR_CHUNK`). The head's whole-system bytes: POLAR-1-M
-138,864 -> 17,576 B per atom, POLAR-1-S 71,267 -> 5,288. 5060 Ti capacity (plans): POLAR-1-M 54,872 -> 110,592 atoms
-(device state) and 64,000 -> 262,144 (host state), POLAR-1-S 140,608 -> 512,000 / 681,472. Calls at the limits (5060 Ti,
-`lib_c1c`, another program holding 3.6 GB; first call and one more): POLAR-1-M 110,592 atoms, device state, 1.78 s (16.1
-us per atom, cap 4,096, 64 tiles, peak 9.31 GiB); 262,144 atoms, host state, 8.97 s (34.2 us per atom, 125 tiles, peak
-9.44 GiB, first call 150 s); POLAR-1-S 512,000 atoms, device state, 3.21 s (6.3 us per atom, 216 tiles, peak 9.47 GiB);
-POLAR-1-S 681,472 with the host state was refused at the call (12.2 GiB of budget against the plan's 13.6). The
-46,656-atom call is unchanged (`0.997`); forced chunks there tie (larger tiles pay for the recompute). The owner stopped
-the list after this item (9 December); items 2-6 go to another session.
-
 ### 12.11 Items 9, 10 and 11: below 3%, not done
 
 The owner's rule for these three: only where item 1's census and new measurements say 3% or more.
@@ -4508,3 +4493,44 @@ The owner's rule for these three: only where item 1's census and new measurement
   - Two tiles at once on two streams: bounded by the GPU's idle share (5.4% at cap 4,096, under 1.5% at the default
     plans' caps now) and it costs a second tile workspace (0.6-1.6 GiB), which moves plans to smaller caps. Below 3%.
     Stop.
+
+### 12.12 MACE-POLAR-1's head in chunks (list 2 item 1)
+
+The owner's second list (six ways to store fewer bytes per atom) started with the head: its per-row work (each SCF
+step's mixing and readout MLP and their reverse, the electron energy) now runs in chunks of 8,192 rows where the whole
+head does not fit, the reverse recomputing each chunk's forward (ledger
+[tile-lr-chunks](OPTIMISATION_LEDGER.md#tile-lr-chunks); `LOUP_POLAR_CHUNK`). The head's whole-system bytes: POLAR-1-M
+138,864 -> 17,576 B per atom, POLAR-1-S 71,267 -> 5,288. 5060 Ti capacity (plans): POLAR-1-M 54,872 -> 110,592 atoms
+(device state) and 64,000 -> 262,144 (host state), POLAR-1-S 140,608 -> 512,000 / 681,472. Calls at the limits (5060 Ti,
+`lib_c1c`, another program holding 3.6 GB; first call and one more): POLAR-1-M 110,592 atoms, device state, 1.78 s (16.1
+us per atom, cap 4,096, 64 tiles, peak 9.31 GiB); 262,144 atoms, host state, 8.97 s (34.2 us per atom, 125 tiles, peak
+9.44 GiB, first call 150 s); POLAR-1-S 512,000 atoms, device state, 3.21 s (6.3 us per atom, 216 tiles, peak 9.47 GiB);
+POLAR-1-S 681,472 with the host state was refused at the call (12.2 GiB of budget against the plan's 13.6). The
+46,656-atom call is unchanged (`0.997`); forced chunks there tie (larger tiles pay for the recompute). The owner stopped
+the list after this item (9 December); items 2-6 go to another session.
+
+### 12.13 Item 12: capacity on leto and an A100 (plans; no record calls)
+
+`06cd0b9`'s engine (items 4-7), OMAT-0 medium SrTiO3 cubes (5 atoms a cell, 0.04 A rattle, skin 0.5), default
+fraction; capacity plans only, each in its own process (`.tmp_o/ws/plan_census.py`, `.tmp_o/a100/job.py`).
+
+| GPU (host) | State | Atoms | Plan | Device GiB (state + workspace) | Pinned GiB |
+| --- | --- | --- | --- | --- | --- |
+| RTX 4000 Ada, leto (250 GB) | device | 26,796,875 | cap 12,288 | 15.85 + 1.24 | lists 7.7 |
+| | device | 31,658,125 | cap 8,192 | 16.25 + 0.90 | lists 9.1 |
+| | device | 40,000,000 | cap 4,096 | 16.59 + 0.60 | lists 11.5 |
+| | device | 49,691,875 | refused: 17.51 + 0.85 against 17.33 allowed | | |
+| | default (host state) | 60,835,000 | cap 65,536 | 11.09 + 5.46 | 75.1 (lists and layer state) |
+| A100-SXM4-40GB, Colab (83 GB) | device | 40,000,000 | cap 32,768 | 31.62 + 2.97 | lists 11.5 |
+| | device | 53,240,000 | cap 32,768 | 31.94 + 2.70 | lists 15.3 |
+| | device | 69,120,000 | cap 24,576 | 32.83 + 2.03 | lists 19.8 |
+| | device | 87,880,000 | cap 8,192 | 33.87 + 0.99 | lists 25.2 |
+| | device | 109,760,000 | cap 4,096 | 34.31 + 0.60 | lists 31.5 |
+
+Device state at the limit: about 445 B per atom on leto (40M) and 336 on the A100 (109.8M; the layer pool is a smaller
+share of a larger cell's atoms at a small cap), lists 308 B per atom pinned. The record calls did not run: leto's GPU
+was taken by another session's training from 21:25 to past 23:20 (the runner waits for a free GPU; it was stopped), and
+the Colab A100 VM was lost between 22:04 and 22:11 while planning 135M atoms (about 39 GiB of host lists on an 83 GB VM;
+the keep-alive fails since, `colab ls` lists no session). On the A100 the next step is near the host memory, not the
+device: the lists' share is half of `MemAvailable`. The 5060 Ti's record calls stand: 20,480,000 atoms device state
+(§12.10), 13.7M before.
