@@ -7,9 +7,34 @@
   `fasttrain.muon.MuonAdam`, one per parameter group, on the per-path matrices of e3nn linears and tensor products,
   the radial MLPs and the symmetric contractions (`finetune.optim.finetune_matrix_views`); CuEquivariance is off
   for them. `MuonAdam` takes an optional `views` rule and works without Adam tensors.
-- `loupgym finetune --swa-epochs N --swa-lr LR` (`--backend pytorch`): a stage of constant learning rate and 20x
-  energy weight after `--epochs`, whose per-epoch weight average is the result. Both options are refused with the
-  CUDA backend. Defaults leave fine-tuning as it was.
+- `loupgym finetune --swa-epochs N --swa-lr LR` (both backends): a stage of constant learning rate and 20x
+  energy weight (the CUDA backend: its tail weights) after `--epochs`, whose per-epoch weight average is the result.
+  With `--backend cuda`, `--optimizer` takes `adamw` or `soap` and `--optimizer-options` the CUDA trainer's options
+  (below); `muon` and `adam` need `--backend pytorch`. Defaults leave fine-tuning as it was.
+- Pure-CUDA fine-tuning (`libloupmd_ft.so`, `loupgym.finetune(..., backend="cuda")`): a stress loss (virial from the
+  force pass's edge derivatives, ASE sign, ZBL included; refused for `PolarLR` models), per-frame weights
+  (`frame_weight` info key, `train_weights`, replay groups with their own weights), the E0 fit on composition
+  fractions with a truncated SVD (`e0_fit="fractions"`) with the replay references shifted alike, and blocked SOAP
+  (`optimizer="soap"`) with the Loup-T student's kernels. SOAP splits every matrix side above `soap_max_dim` (128)
+  into tiles (`soap_split`), so MH-1's 512- and 2048-wide sides are preconditioned too, and clips on the same
+  lr-factor-weighted gradient norm as AdamW. Stresses agree with MACE float64 and `libloupmd.so` to 1.5e-7 eV/Å³;
+  the parity gate checks stresses. On NaMOCl4's round-0 MH-1 data the AdamW engine reproduces the PyTorch
+  `ft_mh1.py` run (valid F 41.95 against 41.06 meV/Å) in about 2 minutes of training instead of about 70; see
+  LoupGYM's fine-tuning page for the SOAP screen and the recommended settings (`recipe="soap"`: tiled SOAP, valid F
+  37.3 against AdamW's 44.0 meV/Å). `--recipe` and `--cuda-option KEY=JSON` on the CLI.
+- `loupmd.ase.ref_calculator.LoupRefCalculator`: a float64 CPU ASE calculator on a `.loup` bundle (the reference
+  executor of `loupmd.export.ref_generic`), for scoring fine-tuned bundles, which have no exact MACE `.model`
+  counterpart. Agrees with MACE float64 on an untrained MH-1 bundle to 1e-5 meV/atom and 3e-6 eV/Å.
+- `loupgym loop` (experimental): the closed active-learning loop's tools for distilled students: the replay
+  benchmark on a synthetic twin, LoupDFT labelling into a label store, and its status (LoupGYM's Active learning page).
+- Per-atom node features: `ForceField.features(atoms)` (`LoupEngine.evaluate_features`, C API `loup_feature_width`
+  and `loup_evaluate_features`) returns every layer's invariant (l = 0) node features per atom, `[n_atoms, width]`,
+  as mace-torch's `get_descriptors(atoms, invariants_only=True)`, from one extra energy-only pass outside the captured
+  graphs; the force pass and the MD steps are unchanged. Against MACE float64 the largest deviation per layer is
+  2e-7 to 1.8e-5 of the layer's largest feature (MACE-MH-1, OMAT-0 medium, MPtrj-2022.9, OFF24 medium; MH-1's second
+  layer the largest, 3 to 5 times MACE float32's own), alike with the chain fold, the compact layers, the species
+  tables and the two-half GEMMs on or off. Generic MACE models without long range; MACE-POLAR-1, the ILMLIP students
+  and tiled execution are refused.
 
 ## 0.0.6 (4 December 2026)
 

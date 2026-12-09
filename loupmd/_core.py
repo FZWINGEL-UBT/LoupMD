@@ -675,6 +675,51 @@ class LoupEngine:
                                              _ptr(forces), _ptr(stress), _ptr(atom)), "loup_evaluate2")
         return float(energy.value), forces, stress, atom
 
+    def _feature_calls(self):
+        """The library with the two calls of the per-atom node features bound; bound here, at first use, so that a
+        library built before them still loads for everything else."""
+        lib = self._lib
+        if not (hasattr(lib, "loup_feature_width") and hasattr(lib, "loup_evaluate_features")):
+            raise BackendError("this libloupmd has no per-atom node features (loup_evaluate_features)",
+                               why="the library was built from an older source tree than the Python package",
+                               next_step="Rebuild the library from this source tree (`make`), or unset LOUP_LIB.")
+        lib.loup_feature_width.argtypes = [ctypes.c_void_p, _c_int_p, ctypes.c_int]
+        lib.loup_feature_width.restype = ctypes.c_int
+        lib.loup_evaluate_features.argtypes = [ctypes.c_void_p, _c_double_p, _c_double_p, _c_double_p]
+        lib.loup_evaluate_features.restype = ctypes.c_int
+        return lib
+
+    def feature_widths(self) -> list[int]:
+        """Each layer's count of per-atom node features (``loup_feature_width``): the scalar channels of its output
+        node features, in the order :meth:`evaluate_features` concatenates them. Refused (``BackendError``) for the
+        ILMLIP students and long-range models."""
+        lib = self._feature_calls()
+        n_layers = max(1, int(self.info().n_layers))
+        widths = (ctypes.c_int * n_layers)()
+        total = int(lib.loup_feature_width(self._h, widths, n_layers))
+        if total < 0:
+            _fail("loup_feature_width", self._h)
+        out = [int(w) for w in widths]
+        if sum(out) != total:
+            raise BackendError(f"loup_feature_width: the layers' widths {out} do not add up to {total}",
+                               call="loup_feature_width")
+        return out
+
+    def evaluate_features(self, positions, cell) -> np.ndarray:
+        """Per-atom node features [n_atoms, width] (``loup_evaluate_features``): every layer's invariant (l = 0)
+        node features, layer 0's first, as mace-torch's ``MACECalculator.get_descriptors(atoms,
+        invariants_only=True)``. One extra energy-only pass; the forces on the device are not those of these
+        positions afterwards."""
+        lib = self._feature_calls()
+        pos = _array(positions, (self._n, 3), "positions")
+        cel = _array(cell, (3, 3), "cell")
+        width = int(lib.loup_feature_width(self._h, None, 0))
+        if width < 0:
+            _fail("loup_feature_width", self._h)
+        out = np.zeros((self._n, width))
+        self._check(lib.loup_evaluate_features(self._h, _ptr(pos), _ptr(cel), _ptr(out)), "loup_evaluate_features")
+        return out
+
     def set_state(self, positions, velocities, cell):
         pos = _array(positions, (self._n, 3), "positions")
         vel = _array(velocities, (self._n, 3), "velocities") if velocities is not None else None

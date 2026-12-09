@@ -27,6 +27,7 @@ struct ParamTensor {
     // Element ranges {offset, count} that stay at their pretrained values even when the tensor trains: the
     // per-species bias rows of first_C0 (weights MACE does not have; nonzero ones make the energy step at r_max).
     std::vector<std::pair<int64_t, int64_t>> frozen;
+    float rms = 0.0f;       // RMS of the pretrained values (lr_scale_mode 1)
 };
 
 struct LayerFT {

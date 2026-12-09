@@ -316,6 +316,7 @@ def auto_distill(
     contact_ranges: Mapping | Sequence[str] | str | None = None,
     zbl_switch_ev: float = 10.0,
     zbl_radii: Mapping | str | None = None,
+    md_weight_key: str | None = None,
 ) -> DistillResult:
     """Automatically analyze a system, select a speed-compliant student, train via pure CUDA, and verify.
 
@@ -330,6 +331,9 @@ def auto_distill(
     - ``zbl_switch_ev``: per-atom ZBL energy (eV) at which the learned energy is switched off (``z_c``).
     - ``zbl_radii``: ``None`` / ``"covalent"`` (``0.65 (r_cov,a + r_cov,b)``), ``"data"`` (0.85 times the data's
       closest pair) or explicit radii such as ``"H-H=1.1,O-H=0.8,O-O=2.0"``.
+
+    ``md_weight_key``: the ``info`` key of per-frame loss weights on the ``md_data`` frames (soft weights of
+    teacher labels from ``loupgym.active``); ``None`` keeps weight 1.
     """
     t_start = time.perf_counter()
     if budget not in BUDGET_PRESETS:
@@ -384,6 +388,7 @@ def auto_distill(
         stress_key=stress_key,
         seed=seed,
         log_fn=log,
+        md_weight_key=md_weight_key,
     )
     if teacher_ff is not None:
         teacher_ff.engine = None

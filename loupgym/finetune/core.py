@@ -411,6 +411,26 @@ def _verify_loup_gate(
         gc.collect()
 
 
+def _cuda_optimizer_args(optimizer, options) -> dict:
+    """``finetune``'s optimizer arguments as ``finetune_cuda`` keywords: ``adamw`` or ``soap`` and the CUDA trainer's
+    options (checked there); the default ``adamw`` without options leaves the recipe's choice."""
+    if isinstance(options, str):
+        try:
+            options = json.loads(options)
+        except json.JSONDecodeError as exc:
+            raise InputError(f"optimizer options are not valid JSON: {exc}") from exc
+    if options is not None and not isinstance(options, dict):
+        raise InputError("optimizer options must be a JSON object")
+    kind = optimizer.get("kind", "adamw") if isinstance(optimizer, dict) else (optimizer or "adamw")
+    extra = {k: v for k, v in optimizer.items() if k != "kind"} if isinstance(optimizer, dict) else {}
+    options = {**extra, **(options or {})}
+    if kind not in ("adamw", "soap"):
+        raise InputError(f"optimizer {kind!r} needs backend='pytorch'; the CUDA backend has 'adamw' and 'soap'")
+    if kind == "adamw" and not options:
+        return {}
+    return {"optimizer": kind, **({"optimizer_options": options} if options else {})}
+
+
 def finetune(
     *,
     model: str | Path,
@@ -455,34 +475,44 @@ def finetune(
     device: int = 0,
     seed: int = 42,
     verbose: bool = True,
+    cuda_options: dict | None = None,
 ) -> FinetuneResult:
     """Fine-tune any LoupMD foundation MACE checkpoint and export a verified ``.loup`` bundle.
 
-    ``optimizer`` / ``optimizer_options`` take a distillation recipe's ``optimizer`` block (:mod:`.optim`;
-    ``"soap"`` is ``{"kind": "muon", "matrix": "soap"}``). ``swa_epochs`` > 0 adds a stage after the ``epochs``
-    of warmup + cosine: constant ``swa_lr`` (default ``lr / 10``, head/trunk ratio kept), the energy weight raised
-    20x (instead of the last 20 % of ``epochs``), and the weights averaged at the end of every SWA epoch; the
-    average is the result. Both need ``backend="pytorch"``.
+    ``optimizer`` / ``optimizer_options``: with ``backend="pytorch"`` a distillation recipe's ``optimizer`` block
+    (:mod:`.optim`; ``"soap"`` is ``{"kind": "muon", "matrix": "soap"}``); with ``backend="cuda"`` the pure-CUDA
+    trainer's ``"adamw"`` or ``"soap"`` and its options (``finetune_cuda``; the default ``"adamw"`` without options
+    leaves the CUDA recipe's choice). ``swa_epochs`` > 0 adds a stage after the ``epochs`` of warmup + cosine:
+    constant ``swa_lr`` (default ``lr / 10``, head/trunk ratio kept), the energy weight raised 20x (instead of the
+    last 20 % of ``epochs``), and the weights averaged at the end of every SWA epoch; the average is the result
+    (both backends). ``cuda_options`` passes further keyword arguments to the pure-CUDA backend (``finetune_cuda``:
+    recipe, schedule, frame weights, E0 fit, ...); see docs/loupgym/finetune.md.
     """
+    if cuda_options and backend != "cuda":
+        raise InputError("cuda_options apply to backend='cuda' only")
     if backend not in ("cuda", "pytorch"):
         raise InputError(f"unknown fine-tuning backend {backend!r} (expected 'cuda' or 'pytorch')")
     from .optim import build_optimizer, describe_optimizer, optimizer_config
 
-    oc = optimizer_config(optimizer, optimizer_options)
     swa_epochs = int(swa_epochs)
     if swa_epochs < 0:
         raise InputError(f"swa_epochs must be >= 0, not {swa_epochs}")
     swa_lr_eff = float(lr) * 0.1 if swa_lr is None else float(swa_lr)
     if swa_epochs and swa_lr_eff <= 0.0:
         raise InputError(f"swa_lr must be positive, not {swa_lr_eff}")
-    if backend == "cuda" and (oc != {"kind": "adamw"} or swa_epochs > 0):
-        raise InputError(
-            "optimizer and SWA options need backend='pytorch' (the pure-CUDA trainer runs its own AdamW + EMA)"
-        )
     if backend == "cuda":
         if device < 0:
             raise InputError("backend='cuda' requires a CUDA GPU (device >= 0); pass backend='pytorch' for CPU")
         from .cuda_backend import finetune_cuda
+
+        copts = dict(cuda_options or {})
+        cuda_opt = _cuda_optimizer_args(optimizer, optimizer_options)
+        clash = sorted(set(cuda_opt) & set(copts))
+        if clash:
+            raise InputError(f"{clash} given both as arguments and in cuda_options")
+        copts.update(cuda_opt)
+        if swa_epochs:
+            copts.update(swa_epochs=swa_epochs, swa_lr=swa_lr)
 
         return finetune_cuda(
             model=model,
@@ -504,6 +534,7 @@ def finetune(
             replay_weight=replay_weight,
             energy_weight=energy_weight,
             force_weight=force_weight,
+            stress_weight=stress_weight,
             batch_size=batch_size,
             grad_accum=grad_accum,
             keep_e0=keep_e0,
@@ -516,7 +547,9 @@ def finetune(
             device=device,
             seed=seed,
             verbose=verbose,
+            **copts,
         )
+    oc = optimizer_config(optimizer, optimizer_options)
 
     import torch
     from mace.tools import AtomicNumberTable

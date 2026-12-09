@@ -12,9 +12,10 @@ from loupmd.errors import LoupError
 
 from . import distill as _distill
 from . import finetune as _finetune
+from . import loop as _loop
 from . import repair as _repair
 
-COMMANDS = (_distill, _finetune, _repair)
+COMMANDS = (_distill, _finetune, _repair, _loop)
 
 
 def build_parser() -> argparse.ArgumentParser:

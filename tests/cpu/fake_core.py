@@ -82,6 +82,21 @@ class SpringEngine:
         self.log.append("evaluate_energy")
         return self._energy()
 
+    FEATURE_WIDTHS = (3, 2)   # two "layers" of per-atom features
+
+    def feature_widths(self):
+        return list(SpringEngine.FEATURE_WIDTHS)
+
+    def evaluate_features(self, positions, cell):
+        """The per-atom features call: [n_atoms, 5] in the atoms' order, layer 0's columns first (the atomic number
+        and the squared distance from the cell's origin; then x and y). As the real engine's, the device positions
+        are these afterwards and the forces are stale."""
+        self.pos = np.array(positions, dtype=float)
+        self.forces_current = False
+        self.log.append("evaluate_features")
+        z = np.asarray(self.numbers, dtype=float)
+        return np.column_stack([z, (self.pos ** 2).sum(axis=1), z * z, self.pos[:, 0], self.pos[:, 1]])
+
     # --- dynamics
     def run(self, n_steps, it):
         assert n_steps > 0

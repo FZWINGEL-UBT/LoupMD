@@ -90,6 +90,7 @@ nav:
       - Overview: loupgym/index.md
       - Fine-tuning foundation models: loupgym/finetune.md
       - Auto-distillation: loupgym/distill.md
+      - Active learning (experimental): loupgym/active.md
       - CLI and Python API: loupgym/reference.md
   - Reference:
       - Command line: reference/cli.md

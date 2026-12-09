@@ -142,10 +142,36 @@ def test_cli_finetune_optimizer_and_swa_flags():
         parser.parse_args(["finetune", "--model", "omat0-small", "--train", "a.xyz", "--optimizer", "lion"])
 
 
-@pytest.mark.parametrize("kw", [{"optimizer": "soap"}, {"swa_epochs": 2}, {"optimizer_options": {"eps": 1e-6}}])
-def test_cuda_backend_refuses_optimizer_and_swa_options(kw):
+@pytest.mark.parametrize("kw", [{"optimizer": "muon"}, {"optimizer": "adam"},
+                                {"optimizer": {"kind": "muon", "matrix": "ns"}}])
+def test_cuda_backend_refuses_the_pytorch_only_optimizers(kw):
     with pytest.raises(InputError, match="backend='pytorch'"):
         loupgym.finetune(model="mh1", train_data="missing.xyz", backend="cuda", **kw)
+
+
+@pytest.mark.parametrize("kw, expected", [
+    ({}, {}),                                                              # the recipe decides
+    ({"optimizer": "soap"}, {"optimizer": "soap"}),
+    ({"optimizer": "soap", "optimizer_options": '{"soap_every": 4}'},
+     {"optimizer": "soap", "optimizer_options": {"soap_every": 4}}),
+    ({"optimizer_options": {"eps": 1e-6}}, {"optimizer": "adamw", "optimizer_options": {"eps": 1e-6}}),
+    ({"swa_epochs": 3, "swa_lr": 1e-5}, {"swa_epochs": 3, "swa_lr": 1e-5}),
+    ({"cuda_options": {"recipe": "soap"}}, {"recipe": "soap"}),
+])
+def test_cuda_backend_takes_optimizer_and_swa_arguments(monkeypatch, kw, expected):
+    from loupgym.finetune import cuda_backend
+
+    seen = {}
+    monkeypatch.setattr(cuda_backend, "finetune_cuda", lambda **k: seen.update(k) or "done")
+    assert loupgym.finetune(model="mh1", train_data="missing.xyz", backend="cuda", **kw) == "done"
+    keys = ("optimizer", "optimizer_options", "swa_epochs", "swa_lr", "recipe")
+    assert {k: seen[k] for k in keys if k in seen} == expected
+
+
+def test_cuda_backend_refuses_an_optimizer_given_twice():
+    with pytest.raises(InputError, match="both as arguments and in cuda_options"):
+        loupgym.finetune(model="mh1", train_data="missing.xyz", backend="cuda", optimizer="soap",
+                         cuda_options={"optimizer": "adamw"})
 
 
 def test_bad_swa_settings_are_refused_before_loading():

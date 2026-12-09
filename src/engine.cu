@@ -1195,6 +1195,8 @@ struct LoupHandle {
     cudaGraph_t energy_graph = nullptr;
     cudaGraphExec_t energy_graph_exec = nullptr;
     double* pass_atom_energy = nullptr;  // a per-atom energy pass (S6-T08) is being recorded: its [N] buffer
+    float* pass_features = nullptr;      // a node-features pass (loup_evaluate_features): its [N, width] buffer
+    float* pass_features_scratch = nullptr;  // and its scratch (GenericModel::features_scratch_floats), or nullptr
 
     // MD step: first half + skin check + guard_step_kernel + one SWITCH node: body 0 the rest (forces + second half)
     // when the list is complete and its rows valid, body 1 (when md_dev_rebuild) the rebuild branch: count +
@@ -2581,6 +2583,8 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
     in.energy_only = energy_only ? 1 : 0;
     in.defer_f32_flush = defer_f32_flush;
     in.atom_energy = energy_only ? h->pass_atom_energy : nullptr;
+    in.features = energy_only ? h->pass_features : nullptr;
+    in.features_scratch = energy_only ? h->pass_features_scratch : nullptr;
     in.cell_vol_dev = (h->disp_cell_dev && h->d_celldev) ? &h->d_celldev->volume : nullptr;
     in.cell_vol_host = h->cell_vol;
     in.cell_h_dev = (h->disp_cell_dev && h->d_celldev) ? h->d_celldev->h : nullptr;
@@ -3769,6 +3773,82 @@ static int evaluate2_impl(
         return -1;
     }
     if (out_energy_ev) *out_energy_ev = h->e0_total + inter_e;
+    return 0;
+}
+
+// Per-atom node features (loup_evaluate_features) of these positions: one uncaptured energy-only pass that also forms
+// every layer's scalar output node features (GenericModel's features pass: the fused product + readout kernels off,
+// a fused compact layer's dense product, the last layer's readout skipped). It reuses the GEMM plans of the energy
+// graph and adds no GEMM shape of its own; the device forces are stale afterwards. A non-finite feature with the
+// hybrid or two-half GEMMs loaded drops them and runs the pass again, as the energy calls do.
+static int features_impl(LoupHandle* h, const double* positions, const double* cell, double* out) {
+    if (!out) {
+        loup::set_error("loup_evaluate_features needs out_features");
+        return -1;
+    }
+    if (!has_system(h)) return -1;
+    if (const std::string why = h->gen->features_refusal(); !why.empty()) {
+        loup::set_error("%s", why.c_str());
+        return -1;
+    }
+    if (h->tile_workspace) {
+        loup::set_error("per-atom node features are computed on a whole system, not in tiled execution (the handle "
+                        "holds a tiled call's workspace; loup_set_system sets a whole system again)");
+        return -1;
+    }
+    const int N = h->N, W = h->gen->features_width();
+    const size_t scratch = h->gen->features_scratch_floats(N);
+    std::vector<float> feats((size_t)N * W);
+    bool finite = false;
+    int bad = -1;
+    for (int attempt = 0; attempt < 2 && !finite; ++attempt) {
+        if (attempt > 0 && !drop_hybrid(h)) break;
+        if (prepare_evaluate(h, positions, cell) != 0) return -1;
+        if (ensure_energy_graph(h) != 0) return -1;
+        struct Pass {  // the buffers go, and the next recorded pass is a plain one, whatever happens
+            LoupHandle* h;
+            DeviceBufferGuard f, s;
+            bool saved_fork;
+            explicit Pass(LoupHandle* h_) : h(h_), saved_fork(h_->fork_ok) {}
+            ~Pass() {
+                h->pass_features = nullptr;
+                h->pass_features_scratch = nullptr;
+                h->fork_ok = saved_fork;
+                const DeviceOrder order(true);  // cudaFree synchronises the device
+                if (f.p) { cudaFree(f.p); f.p = nullptr; }
+                if (s.p) { cudaFree(s.p); s.p = nullptr; }
+            }
+        } pass(h);
+        {
+            const DeviceOrder order(true);  // the first call uploads the features' weights on the legacy stream
+            h->gen->prepare_features();
+            CUDA_CHECK(loup::device_malloc(&pass.f.p, (size_t)N * W * sizeof(float)));
+            if (scratch) CUDA_CHECK(loup::device_malloc(&pass.s.p, scratch * sizeof(float)));
+        }
+        h->pass_features = static_cast<float*>(pass.f.p);
+        h->pass_features_scratch = static_cast<float*>(pass.s.p);
+        h->fork_ok = false;
+        record_force_pass(h, 0, true);
+        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(cudaMemcpyAsync(feats.data(), pass.f.p, feats.size() * sizeof(float), cudaMemcpyDeviceToHost,
+                                   h->stream));
+        CUDA_CHECK(cudaStreamSynchronize(h->stream));
+        h->forces_current = false;
+        bad = -1;
+        for (size_t i = 0; i < feats.size() && bad < 0; ++i)
+            if (!std::isfinite(feats[i])) bad = (int)(i / (size_t)W);
+        finite = bad < 0;
+    }
+    if (!finite) {
+        loup::set_error("non-finite node feature (atom %d; the configuration may be unphysical)",
+                        bad >= 0 ? h->perm[bad] : -1);
+        return -1;
+    }
+    for (int r = 0; r < N; ++r) {
+        const float* src = feats.data() + (size_t)r * W;
+        double* dst = out + (size_t)h->perm[r] * W;
+        for (int j = 0; j < W; ++j) dst[j] = (double)src[j];
+    }
     return 0;
 }
 
@@ -9715,6 +9795,30 @@ int loup_evaluate2(
     return guarded(h, "loup_evaluate2", [&] {
         return evaluate2_impl(h, positions, cell, flags, out_energy_ev, out_forces, out_stress, out_atom_energies);
     }, (flags & ~LOUP_EVAL_STRESS) == 0);
+}
+
+int loup_feature_width(const LoupHandle* h, int* out_layer_widths, int max_layers) {
+    // The error channel is the only state of the handle this call touches.
+    int width = -1;
+    const int rc = guarded(const_cast<LoupHandle*>(h), "loup_feature_width", [&] {
+        if (!h->gen) {
+            loup::set_error("no model is loaded");
+            return -1;
+        }
+        if (const std::string why = h->gen->features_refusal(); !why.empty()) {
+            loup::set_error("%s", why.c_str());
+            return -1;
+        }
+        width = h->gen->features_width();
+        for (int t = 0; out_layer_widths && t < h->gen->n_layers() && t < max_layers; ++t)
+            out_layer_widths[t] = h->gen->out_width(t);
+        return 0;
+    });
+    return rc == 0 ? width : -1;
+}
+
+int loup_evaluate_features(LoupHandle* h, const double* positions, const double* cell, double* out_features) {
+    return guarded(h, "loup_evaluate_features", [&] { return features_impl(h, positions, cell, out_features); });
 }
 
 int loup_run_nve(LoupHandle* h, int n_steps, double dt_fs, LoupMDStats* out_stats) {
