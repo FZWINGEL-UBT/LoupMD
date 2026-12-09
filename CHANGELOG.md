@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tile lists in host memory take 3 B per edge instead of 8 (about 310 instead of 820 B of pinned memory per atom); `LOUP_TILE_HOST_EDGE3=0` keeps 8 B.
 - The wavefront's row pool in host memory overlaps its copies and host work with the sweeps, as the plain host state does: 12% (MH-1) to 32% (OMAT-0 medium, 1.08M atoms) faster on an RTX 5060 Ti; `LOUP_TILE_HOST_PIPE=0` keeps it sequential.
 - The tiled capacity plan tries the layer state in host memory (the plain host state, then the wavefront's host pool) where its estimate found a cap that the exact plan does not fit, instead of refusing; the refusal names the host memory share where that stops it.
 - Tiled calls with the layer state in host memory (the host state and the wavefront's host pool) fold the skip chain too, except for MACE-POLAR-1: MH-1 17% (host state) and 37% (host pool) and OMAT-0 medium 2-3% faster on an RTX 5060 Ti, and MH-1 cells of 2.5-5 million atoms now plan on it.

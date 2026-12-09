@@ -6556,6 +6556,11 @@ struct TileList {
     // O32: the compact form (LOUP_TILE_HOST_COMPACT=0: the full form above): the senders and each edge's integer image
     // shift, 8 B per edge; the compaction's inputs are rebuilt from them on the device (tile_decode_edges_kernel)
     bool compact = false;
+    // tiled-modes item 5: host lists packed to 3 B per edge where every sender row is below 2^19 and every image shift
+    // component is -1, 0 or 1 (LOUP_TILE_HOST_EDGE3=0: the 8 B form): bits 0-18 the sender, 19-23 the shift as
+    // 9 (sx + 1) + 3 (sy + 1) + (sz + 1); decoded per compaction (tile_decode3_kernel). `compact` stays set
+    bool packed3 = false;
+    const unsigned char* h_pk3 = nullptr;  // device view of host_edges (packed3)
     const int* h_csnd = nullptr;  // device views: of host_edges, or of senders and ccode (device lists, compact)
     const char4* h_ccode = nullptr;
     SlotView ccode;      // a compact device list's integer image shifts
@@ -6692,6 +6697,8 @@ struct TiledState {
     size_t pipe_floats = 0;               // floats per ring slot: the widest tile's rows of a layer's orders
     HostPipe hp;
     StageRing ring;
+    DeviceBufferGuard pk3_code;  // tiled-modes item 5: [max_edges] char4, a packed list's codes for the compaction
+    size_t pk3_bytes = 0;
     std::vector<int> z;
     DeviceArena list_arena;  // O32: the lists' device arrays (tile-list-arena)
     DeviceArena slot_arena, cslot_arena;  // O32: the slots' (act_slots, cact_slots)
@@ -6852,6 +6859,44 @@ __global__ void tile_decode_edges_kernel(int N, loup::CellMat64 cell, const int*
     }
 }
 
+// tiled-modes item 5: a compact host list packed to 3 B per edge (the encode's codes and the list's senders); `bad`
+// is set where a sender row reaches 2^19 or a shift component is outside -1..1 (the tile keeps the 8 B form)
+__global__ void tile_pack3_kernel(int E, const int* __restrict__ snd, const char4* __restrict__ code,
+                                  unsigned char* __restrict__ out, int* __restrict__ bad) {
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= E) return;
+    const int j = snd[e];
+    const char4 c = code[e];
+    if (j < 0 || j >= (1 << 19) || c.x < -1 || c.x > 1 || c.y < -1 || c.y > 1 || c.z < -1 || c.z > 1) {
+        *bad = 1;
+        return;
+    }
+    const unsigned v = (unsigned)j | ((unsigned)(9 * (c.x + 1) + 3 * (c.y + 1) + (c.z + 1)) << 19);
+    out[(int64_t)e * 3 + 0] = (unsigned char)(v & 0xffu);
+    out[(int64_t)e * 3 + 1] = (unsigned char)((v >> 8) & 0xffu);
+    out[(int64_t)e * 3 + 2] = (unsigned char)(v >> 16);
+}
+
+// tiled-modes item 5: the compaction's inputs of a packed host list, and its codes for the compact slots: one warp
+// per receiver row (tile_decode_edges_kernel's results, bit for bit)
+__global__ void tile_decode3_kernel(int N, loup::CellMat64 cell, const int* __restrict__ row_ptr,
+                                    const unsigned char* __restrict__ pk, int* __restrict__ senders,
+                                    double* __restrict__ shift, char4* __restrict__ code) {
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = tid >> 5, lane = tid & 31;
+    if (i >= N) return;
+    for (int e = row_ptr[i] + lane; e < row_ptr[i + 1]; e += 32) {
+        const unsigned v = (unsigned)pk[(int64_t)e * 3] | ((unsigned)pk[(int64_t)e * 3 + 1] << 8) |
+                           ((unsigned)pk[(int64_t)e * 3 + 2] << 16);
+        const int t = (int)(v >> 19);
+        const int cx = t / 9 - 1, cy = (t / 3) % 3 - 1, cz = t % 3 - 1;
+        senders[e] = (int)(v & 0x7ffffu);
+        code[e] = make_char4((signed char)cx, (signed char)cy, (signed char)cz, 0);
+        const double sx = (double)cx, sy = (double)cy, sz = (double)cz;
+        for (int k = 0; k < 3; ++k) shift[(int64_t)e * 3 + k] = tile_shift_comp(cell, sx, sy, sz, k);
+    }
+}
+
 extern "C++" {  // declared before record_force_pass, outside this file's C linkage block
 // O32 compact slots: after a compaction of a compact list (scatter_active_edges_kernel's order), each active edge's
 // integer image shift, beside the senders and row pointers the compaction wrote into the slot.
@@ -6917,6 +6962,15 @@ static bool host_compact() {
     const char* e = std::getenv("LOUP_TILE_HOST_COMPACT");
     return !(e && e[0] && std::atoi(e) == 0);
 }
+
+// tiled-modes item 5: compact host lists packed to 3 B per edge; LOUP_TILE_HOST_EDGE3=0 keeps 8 B
+static bool host_edge3() {
+    const char* e = std::getenv("LOUP_TILE_HOST_EDGE3");
+    return host_compact() && !(e && e[0] && std::atoi(e) == 0);
+}
+
+// The host lists' bytes per edge the plan counts: packed, compact or full
+static double host_edge_b() { return host_edge3() ? 3.0 : host_compact() ? 8.0 : (double)kTileFullEdgeB; }
 
 // O32: device lists in the same compact form (senders and integer image shifts on the device, decoded per
 // compaction); LOUP_TILE_DEVICE_COMPACT=0 keeps the full form (kTileFullEdgeB) there
@@ -6987,6 +7041,32 @@ static int build_tile_list(LoupHandle* h, const TileDomain& t, const double* pos
         int bad = 0;
         CUDA_CHECK(cudaMemcpyAsync(&bad, h->d_order_err, sizeof(int), cudaMemcpyDeviceToHost, h->stream));
         CUDA_CHECK(cudaStreamSynchronize(h->stream));
+        if (!bad && host_edge3() && rows <= (1 << 19)) {  // tiled-modes item 5: packed, where it fits
+            DeviceBufferGuard pk;
+            CUDA_CHECK(cudaMalloc(&pk.p, (size_t)E * 3));
+            CUDA_CHECK(cudaMemsetAsync(h->d_order_err, 0, sizeof(int), h->stream));
+            tile_pack3_kernel<<<(E + 255) / 256, 256, 0, h->stream>>>(E, h->d_senders, static_cast<char4*>(code.p),
+                                                                      static_cast<unsigned char*>(pk.p),
+                                                                      h->d_order_err);
+            int bad3 = 0;
+            CUDA_CHECK(cudaMemcpyAsync(&bad3, h->d_order_err, sizeof(int), cudaMemcpyDeviceToHost, h->stream));
+            CUDA_CHECK(cudaStreamSynchronize(h->stream));
+            if (!bad3) {
+                const size_t e = (size_t)E;
+                if (!pinned_take(h, out.host_edges, e * 3, true)) {
+                    loup::set_error("tile list: %.2f GB of pinned host memory not available", e * 3 / 1e9);
+                    return -1;
+                }
+                void* dev = nullptr;
+                CUDA_CHECK(cudaHostGetDevicePointer(&dev, out.host_edges.p, 0));
+                out.h_pk3 = static_cast<const unsigned char*>(dev);
+                CUDA_CHECK(cudaMemcpyAsync(out.host_edges.p, pk.p, e * 3, cudaMemcpyDeviceToHost, h->stream));
+                CUDA_CHECK(cudaStreamSynchronize(h->stream));  // `pk` and `code` go out of scope
+                out.packed3 = true;
+                out.compact = true;
+                bad = 1;  // not the 8 B form below
+            }
+        }
         if (!bad) {
             const size_t e = (size_t)E;
             if (!pinned_take(h, out.host_edges, e * 8, true)) {
@@ -7485,7 +7565,7 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     static const int kCaps[] = {65536, 49152, 32768, 24576, 16384, 12288, 8192, 6144, 4096};
     // O31 (S5-T07): the lists' edge arrays go to pinned host memory only when no cap fits with them on the device,
     // and only within half of the host memory available now (MemAvailable); LOUP_TILE_HOST_LISTS=1|0 forces it.
-    const double host_need = (host_compact() ? 8.0 : (double)kTileFullEdgeB) * n * epl * 1.1;  // O32: compact unless turned off
+    const double host_need = host_edge_b() * n * epl * 1.1;  // O32: compact unless turned off (item 5: packed)
     double host_lists_b = host_need;  // the plan's figure of the lists' edges in host memory (exact below)
     double host_avail = 0.0;
     {
@@ -7722,6 +7802,7 @@ exact_again:
         double kept = (double)shape.rows_total * (4 + 24 + 4 + 24) + 4.0 * (n + (double)shape.tiles) +
                       3.0 * n * 3.0 * sizeof(double) + (fold_x ? fold_adj_row : adj_per_row) * rows_max;
         if (!host) kept += n * epl * (compact ? 8.0 : (double)kTileFullEdgeB);
+        else if (host_edge3()) kept += 4.0 * std::max(e_max, 1.0);  // item 5: a packed list's decoded codes
         if (shape.wave) kept += 4.0 * (double)shape.rows_total;
         if (hstate == 0) kept += (shape.wave ? (double)shape.pool_rows : n) * (fold_x ? fold_per_atom : layer_per_atom);
         else if ((hstate == 1 || (hstate == 2 && wave_pipe)) && !lr) kept += 4.0 * rpr_x * rows_max;
@@ -7803,7 +7884,7 @@ exact_again:
         // the pinned host memory: the lists' edges; the layer outputs of every atom, their gradients (with the alias:
         // the windows the call's schedule opens), the two staging rows and the pipeline's four
         // (the lists: every edge once, in pinned buffers that get 1/32 of room to grow: tile-pinned-headroom)
-        host_lists_b = n * epl * (compact ? 8.0 : (double)kTileFullEdgeB) * (33.0 / 32.0);
+        host_lists_b = n * epl * (host ? host_edge_b() : compact ? 8.0 : (double)kTileFullEdgeB) * (33.0 / 32.0);
         if (hstate == 1)
             hstate_host = 0.5 * n * lpa_x +
                           (alias_plan ? (double)shape.windows * (double)shape.max_local * rpr_x : 0.5 * n * lpa_x) +
@@ -8140,7 +8221,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             }
             max_edges = std::max(max_edges, tl.E);
             st->bytes += (double)tl.rows * (4 + 24 + 4 + 24) + (double)(tl.n_local + 1) * 4;
-            if (host_lists) st->host_bytes += (double)tl.E * (tl.compact ? 8 : kTileFullEdgeB);
+            if (host_lists) st->host_bytes += (double)tl.E * (tl.packed3 ? 3 : tl.compact ? 8 : kTileFullEdgeB);
             else st->bytes += (double)tl.E * (tl.compact ? 8 : kTileFullEdgeB);
         }
         if (max_edges > h->E_cap) {
@@ -8150,10 +8231,10 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         }
         tick(host_lists ? "kept list builds (host edges)" : "kept list builds");
         if (tile_times) {
-            int64_t n_compact = 0;
-            for (const TileList& tl : st->lists) n_compact += tl.compact;
-            std::fprintf(stderr, "tile lists: %s, %lld of %lld compact, %.0f MB of edges\n",
-                         host_lists ? "host" : "device", (long long)n_compact, (long long)T,
+            int64_t n_compact = 0, n_packed = 0;
+            for (const TileList& tl : st->lists) n_compact += tl.compact, n_packed += tl.packed3;
+            std::fprintf(stderr, "tile lists: %s, %lld of %lld compact (%lld packed), %.0f MB of edges\n",
+                         host_lists ? "host" : "device", (long long)n_compact, (long long)T, (long long)n_packed,
                          (host_lists ? st->host_bytes : st->bytes) / 1e6);
         }
         st->n = n_atoms; st->receivers = receivers; st->T = T; st->skin = skin;
@@ -8478,6 +8559,22 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             if (st->stage) {
                 st->bytes += 2.0 * (double)stage_b;
                 avail -= 2.0 * (double)stage_b;
+            }
+            // tiled-modes item 5: a packed list's decoded codes (the compact slots' pack reads them)
+            bool any_packed = false;
+            for (const TileList& tl : st->lists) any_packed = any_packed || tl.packed3;
+            const size_t code_b = any_packed ? (size_t)std::max(st->max_edges, 1) * 4 : 0;
+            if (st->pk3_code.p && (!any_packed || st->pk3_bytes < code_b)) {
+                cudaFree(st->pk3_code.p);
+                st->pk3_code.p = nullptr;
+            }
+            if (any_packed && !st->pk3_code.p) {
+                CUDA_CHECK(loup::device_malloc(&st->pk3_code.p, code_b));
+                st->pk3_bytes = code_b;
+            }
+            if (any_packed) {
+                st->bytes += (double)code_b;
+                avail -= (double)code_b;
             }
             if (tile_times)
                 std::fprintf(stderr, "tile host lists staged: %s (2 x %.0f MB)%s\n", st->stage ? "yes" : "no",
@@ -8850,7 +8947,8 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         const int b = (int)(k % 2);
         CUDA_CHECK(cudaStreamWaitEvent(r.copy, r.used[b], 0));
         if (t.E)
-            CUDA_CHECK(cudaMemcpyAsync(r.buf[b].p, t.host_edges.p, (size_t)t.E * (t.compact ? 8 : kTileFullEdgeB),
+            CUDA_CHECK(cudaMemcpyAsync(r.buf[b].p, t.host_edges.p,
+                                       (size_t)t.E * (t.packed3 ? 3 : t.compact ? 8 : kTileFullEdgeB),
                                        cudaMemcpyHostToDevice, r.copy));
         CUDA_CHECK(cudaEventRecord(r.copied[b], r.copy));
         return 0;
@@ -8864,11 +8962,22 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         h->d_senders = borrow.senders;
         h->d_shift_cart = borrow.shift_cart;
     };
+    // tiled-modes item 5: a packed list's, and its codes into pk3_code
+    auto host_decode3 = [&](const TileList& t, const unsigned char* pk) {
+        char4* code = static_cast<char4*>(st->pk3_code.p);
+        tile_decode3_kernel<<<(unsigned)((t.n_local + 3) / 4), 128, 0, h->stream>>>(
+            t.n_local, h->cell, static_cast<const int*>(t.row_ptr.p), pk, borrow.senders, borrow.shift_cart, code);
+        h->d_senders = borrow.senders;
+        h->d_shift_cart = borrow.shift_cart;
+        return static_cast<const char4*>(code);
+    };
     // A sweep that compacts reads its tile's edges from the staged buffer: returns the buffer (-1 none, -2 error)
     auto stage_use = [&](const TileList& t, DomainSweep& sw) -> int {
         if (sw.active_ready || sw.restore_code) return -1;
         if (!stage) {  // over the bus: a compact list's 8 B per edge, read once by the decode
-            if (t.compact) {
+            if (t.packed3) {
+                sw.pack_in = host_decode3(t, t.h_pk3);
+            } else if (t.compact) {
                 host_decode(t, t.h_csnd, t.h_ccode);
                 sw.pack_in = t.h_ccode;
             }
@@ -8884,7 +8993,9 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         if (cudaStreamWaitEvent(h->stream, r.copied[b], 0) != cudaSuccess) return -2;
         char* dp = static_cast<char*>(r.buf[b].p);
         const size_t e = (size_t)t.E;
-        if (t.compact) {
+        if (t.packed3) {
+            sw.pack_in = host_decode3(t, reinterpret_cast<const unsigned char*>(dp));
+        } else if (t.compact) {
             host_decode(t, reinterpret_cast<const int*>(dp), reinterpret_cast<const char4*>(dp + e * 4));
             sw.pack_in = reinterpret_cast<const char4*>(dp + e * 4);
         } else {

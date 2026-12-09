@@ -4424,3 +4424,11 @@ twice the cap was measured and not taken: 1-2% for 5-7 GiB pinned and a slower f
 on leto `1.013` (the 256-tile rule's host state, where the host share allows it). On leto at the 5060 Ti's plan
 memory 12,301,875 OMAT-0 atoms run in the plain host state at 65,536: 27.2 s per call (2.21 us/atom); MH-1
 2,560,000 in the host state at 12,288: 16.6 s (6.5 us/atom). The wavefront's host pool at 12.3M: unpipelined (`dcc97d2`) 33,758 / 33,745 ms, pipelined (`a856126`) 30,094 / 30,137 ms, `0.892` (2.45 us/atom; the pipeline's ring slots counted in its plan, 60 B per atom), energies 2.5e-11 eV/atom apart; still 1.11x the plain host state at the same cap.
+
+### 12.7 Host tile lists at 3 B per edge (item 5)
+
+Compact host lists are packed to 3 B per edge (19-bit sender row, 5-bit image shift; ledger
+[tile-host-edge3](OPTIMISATION_LEDGER.md#tile-host-edge3)); `LOUP_TILE_HOST_EDGE3=0` keeps 8 B. Pinned lists 822 ->
+308 B per atom (8,008,065 OMAT-0 medium atoms 6.13 -> 2.30 GiB); the calls tie or gain a little (8,008,065 `0.986`,
+1,080,000 with host lists forced `0.995`). 12,301,875 atoms at 12,500 MiB free now plan the wavefront's host pool on
+the PC (21.7 GiB pinned within the share).

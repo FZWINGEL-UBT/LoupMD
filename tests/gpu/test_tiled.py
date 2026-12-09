@@ -240,7 +240,7 @@ def test_the_wavefront_gives_the_plain_tiled_result_from_a_smaller_row_pool(monk
 
 @pytest.mark.parametrize("wavefront", ["0", "1"])
 @pytest.mark.parametrize("keep_active", [None, "0", "1"])
-@pytest.mark.parametrize("stage", ["1", "0", "36"])
+@pytest.mark.parametrize("stage", ["1", "0", "8", "36"])
 def test_tile_lists_in_host_memory_give_the_device_lists_result(wavefront, keep_active, stage, monkeypatch, capfd):
     """O31 (S5-T07): LOUP_TILE_HOST_LISTS=1 keeps the tile lists' edge arrays in mapped pinned host memory. Each
     sweep that compacts a tile's active edges (its first of the call, or every sweep of a tile without a slot:
@@ -248,7 +248,8 @@ def test_tile_lists_in_host_memory_give_the_device_lists_result(wavefront, keep_
     on a copy stream one compaction ahead (LOUP_TILE_HOST_STAGE=1, the default where it fits), or over the bus
     (=0). The host lists are compact (O32: senders and integer image shifts, 8 B per edge, the rest rebuilt on
     the device per compaction) unless LOUP_TILE_HOST_COMPACT=0 ("36": the full form, staged; 28 B per edge since the
-    merge of round6-hardening 13d6337, 36 B before). Same tiles, same
+    merge of round6-hardening 13d6337, 36 B before). Tiled-modes item 5: compact lists are packed to 3 B per edge
+    (19-bit sender row, 5-bit image shift) unless LOUP_TILE_HOST_EDGE3=0 ("8": the 8 B form, staged). Same tiles, same
     kernels: the device lists' numbers up to the order of the float32 atomic sums, in the call that builds the
     lists and in a later call that keeps them."""
     at = srtio3(1).repeat((32, 6, 6))                  # 5,760 atoms in a rod: several layers of tiles along it
@@ -261,6 +262,7 @@ def test_tile_lists_in_host_memory_give_the_device_lists_result(wavefront, keep_
         monkeypatch.setenv("LOUP_TILE_KEEP_ACTIVE", keep_active)
     monkeypatch.setenv("LOUP_TILE_HOST_STAGE", "0" if stage == "0" else "1")
     monkeypatch.setenv("LOUP_TILE_HOST_COMPACT", "0" if stage == "36" else "1")
+    monkeypatch.setenv("LOUP_TILE_HOST_EDGE3", "0" if stage == "8" else "1")
     monkeypatch.setenv("LOUP_DEBUG_TILE_TIMES", "1")
 
     def run(host):
@@ -279,6 +281,10 @@ def test_tile_lists_in_host_memory_give_the_device_lists_result(wavefront, keep_
     assert not ex_d.host_lists and ex_h.host_lists and ex_h.lists_kept
     assert f"tile host lists staged: {'no' if stage == '0' else 'yes'}" in err
     assert (", compact" in err) == (stage != "36")
+    said = [x for x in err.splitlines() if x.startswith("tile lists: host")]
+    n_tiles = said[0].split(" of ")[1].split()[0]
+    assert said[0].startswith(f"tile lists: host, {'0' if stage == '36' else n_tiles} of {n_tiles} compact "
+                              f"({n_tiles if stage in ('0', '1') else '0'} packed)")
     assert "staging out of step" not in err
     for (e0, f0, s0, t0), (e1, f1, s1, t1) in zip(dev, host):
         assert t0 == t1 >= 4

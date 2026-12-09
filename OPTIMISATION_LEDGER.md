@@ -726,6 +726,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-plan-exact-retry](#tile-plan-exact-retry) | Where the capacity plan's search finds a cap by its estimate but the exact plan fits at no cap, the host forms after the plan's (the plain host state, then the wavefront's host pool) get the search and the exact check in turn instead of the refusal | none | tiled (plan) | DEFAULT (plan only; 5060 Ti) | tiled-modes 4 | OMAT-0 medium 12,301,875 atoms with the plan held at 12,500 MiB free: the device plan (host lists, cap 4,096) 12.10 of 11.49 GiB exact, so the retry takes the wavefront's host pool, refused on this host by its share (10.04 GiB lists + 14.09 GiB pool against 22.90 GiB, 2/3 of WSL's 34.35); plans that fit (8,008,065, 10,985,000, 12,301,875 at 13.55 GiB free) unchanged | this file |
 | [tile-wave-host-pipe](#tile-wave-host-pipe) | The wavefront's host pool pipelined: its copies on the two copy streams and its host work (ghost gathers, gradient adds, a block's zeroing) as host functions in stream order, a sweep 2 or 3's rows queued up as soon as the steps they read from are queued, two ring slots each way; the plan counts the four device ring slots and drops the pipeline where only they do not fit | `LOUP_TILE_HOST_PIPE=0` (also the plain host state's) | tiled (wavefront host pool; not the long range) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 4 | MH-1 80,000 atoms (8,192) B/A `0.878`, OMAT-0 medium 1,081,600 in a rod (16,384) `0.680`; no `dx`-onto-`x` alias (a block's `x` and `dx` live over the same sweeps) | this file |
 | [tile-host-state-rules](#tile-host-state-rules) | Measurement (tiled-modes): the capacity plan's two device-against-host-state rules (256 tiles; the larger cap from 2^20 atoms, skipped where the device plan folds) measured again with the device pool and the host state both folded; 12.3M OMAT-0 medium atoms run on leto | none (comments only) | tiled (plan) | MEASURED (5060 Ti; leto RTX 4000 Ada) | tiled-modes 4 | rules kept: MH-1 1,080,000 / 1,715,000 the host state at 2x the cap `0.993`-`0.983` (5-7 GiB pinned, first call +2.6-3.3 s), OMAT-0 medium 1,080,000 `1.039`, 8,008,065 (leto) `1.013`; 12,301,875 OMAT-0 atoms on leto at the 5060 Ti's plan memory: the plain host state at 65,536 27.2 s (2.21 us/atom) | this file |
+| [tile-host-edge3](#tile-host-edge3) | Host tile lists packed to 3 B per edge: a 19-bit sender row and the integer image shift as 5 bits (each component -1..1), decoded per compaction into the senders, Cartesian shifts and codes the 8 B form gave, bit for bit; a tile that does not fit keeps 8 B | `LOUP_TILE_HOST_EDGE3=0` | tiled (host lists) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 5 | pinned lists 822 -> 308 B per atom (OMAT-0 medium 8,008,065 atoms: 6.13 -> 2.30 GiB); 8,008,065 B/A `0.986`, 1,080,000 (host lists forced) `0.995`; 12,301,875 atoms at 12,500 MiB free now plan the wavefront's host pool on the PC (21.7 GiB pinned within its share) | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -6012,6 +6013,38 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
   - The same cell in the wavefront's host pool (forced with `LOUP_TILE_WAVEFRONT=1 LOUP_TILE_HOST_STATE=1`, the
     plan's cap 65,536, 288 tiles, pool 0.49 of the atoms): unpipelined (`dcc97d2`) 33,758 / 33,745 ms, pipelined (`a856126`) 30,094 / 30,137 ms, `0.892` (2.45 us/atom; the pipeline's ring slots counted in its plan, 60 B per atom), energies 2.5e-11 eV/atom apart; still 1.11x the plain host state at the same cap.
 - Records: status §12.6.
+
+<a id="tile-host-edge3"></a>
+#### tile-host-edge3: host tile lists at 3 B per edge (tiled-modes item 5)
+- Switch: `LOUP_TILE_HOST_EDGE3=0` keeps the 8 B compact form (senders and `char4` image shifts). Code:
+  `src/engine.cu` (`tile_pack3_kernel`, `tile_decode3_kernel`, `TileList::packed3` / `h_pk3`,
+  `TiledState::pk3_code`, `host_edge3`, `host_edge_b`; `build_tile_list`, `stage_copy`, `stage_use`; the plan's
+  `host_need`, `host_lists_b` and the codes' buffer in the exact check).
+- Stage: `plans/tiled-modes.md` item 5 (9 December 2026, the owner's "finish open items").
+- What: an open tile domain's edges have sender rows below the tile's row count (at most about 185,000 at cap
+  65,536) and image shifts of -1, 0 or 1 cell; the compact form spent 4 B on the sender and 4 B on the shift. Packed:
+  bits 0-18 the sender row, bits 19-23 the shift as 9 (sx + 1) + 3 (sy + 1) + (sz + 1), three bytes per edge in
+  pinned host memory. The build packs on the device after the 8 B encode (a tile whose rows reach 2^19 or whose shift
+  leaves -1..1 keeps 8 B); each compaction decodes on the device, from the staging buffer or over the bus, into the
+  handle's senders and Cartesian shifts (`tile_shift_comp`, the same bits as the 8 B decode) and the codes the compact
+  slots pack (`pk3_code`, 4 B per edge of the largest tile). `LOUP_DEBUG_TILE_TIMES=1` prints `(N packed)`.
+- Accuracy (5060 Ti): `test_tile_lists_in_host_memory_give_the_device_lists_result` with the packed form (staged,
+  over the bus), the 8 B form and the full form, wavefront on and off, kept slots or not: within its bounds
+  (energy 1e-8 eV/atom, forces 1e-5 eV/A). `test_tiled.py`, `test_capacity.py`, `test_memory_plan.py`: 101 passed;
+  `tools/dev/test_gate.py` OMAT-0 medium and MH-1 `matpes_r2scan` crystals pass. A/B energies 2e-11 eV/atom apart.
+- Measured (5060 Ti only; quiet reservations, `.tmp_o/ab.sh`, a fresh plan directory per run, A `1dac7aa`'s engine
+  (`lib_i4b.so`) against B, A B B A B A A B; another program held about 2 GB of the card, so both plans saw 11.5 GiB
+  free):
+
+  | Case | Plan | A ms (per run) | B ms (per run) | B/A |
+  | --- | --- | --- | --- | --- |
+  | OMAT-0 medium 8,008,065 atoms, the default plan (1 warm-up, 2 timed) | wavefront 6,144, 2,016 tiles, host lists | 15,277, 15,110, 15,075, 15,086 | 14,963, 14,912, 14,953, 14,860 | `0.986` |
+  | OMAT-0 medium 1,080,000, host lists forced (1 warm-up, 3 timed) | plain order 49,152, 45 tiles | 1,950, 1,988, 1,977, 1,948 | 1,977, 1,941, 1,945, 1,963 | `0.995` |
+
+  Pinned lists (plan census): 8,008,065 atoms 6.13 -> 2.30 GiB, 10,985,000 8.40 -> 3.15 GiB (822 -> 308 B per atom
+  with the 1/32 headroom). With the lists that small, 12,301,875 OMAT-0 atoms at 12,500 MiB free (item 4a's case)
+  now plan the wavefront's host pool at 8,192 on the PC: 21.7 GiB pinned within the share of 22.9 (not run here:
+  above the PC's 10 GiB pinned limit).
 
 ### Dispersion
 
