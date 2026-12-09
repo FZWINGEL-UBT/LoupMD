@@ -19,8 +19,10 @@ constexpr double LMP_NKTV2P = 1.6021766208e6;  // bar / (eV/A^3)
 // max_step_disp2[0] is the maximum of the current window, [1] that of the previous one, and readers take the larger,
 // so one fast step is forgotten two windows later (review item S2) while the value never falls below what the
 // current window has seen. rotate_step_disp_kernel ends a window (run_md_loop decides when).
+// p24: the per-atom NVE / Langevin step kernels with every load first: cc 8.0 / 9.0, and cc 10.0 (B200: 1.86x NVE,
+// 1.53x Langevin); not measured elsewhere, so off there (-DLOUP_INTEG_HOIST=1 forces it, for test builds)
 #ifndef LOUP_INTEG_HOIST
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 900)
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 900 || __CUDA_ARCH__ == 1000)
 #define LOUP_INTEG_HOIST 1
 #else
 #define LOUP_INTEG_HOIST 0
@@ -396,12 +398,21 @@ __global__ void nve_second_half_kernel(
 //   final_integrate (fix nve): v += 0.5 * dt * (f_cons + f_lang) / m
 //
 // noise_pref = sqrt(24 * gamma * kB / dt_ase).
+//
+// The noise index: *step_counter counts the steps taken (a restart blob carries it). The post_force of the step that
+// takes the counter from c to c + 1 draws with index c + 1; setup() draws with index c and does not advance the
+// counter, so a setup after a restart at step c draws what the post_force of step c drew.
+// resume_forces (a restart, else nullptr): the post_force of step c took the drag from the velocity before that
+// step's final_integrate, v_h, and the blob holds v = v_h + half_dt / m * (f_cons + f_drag(v_h) + f_ran). The setup
+// solves that for v_h (f_drag = -m * gamma * v_h), so the resumed run's first initial_integrate is the uninterrupted
+// run's.
 
 __global__ void langevin_setup_kernel(
     int N, double gamma, double noise_pref, double temp_k,
     unsigned long long seed, unsigned long long* __restrict__ step_counter,
     const double* __restrict__ masses, const double* __restrict__ inv_masses,
-    const double* __restrict__ vel64, double* __restrict__ f_lang
+    const double* __restrict__ vel64, double* __restrict__ f_lang,
+    double half_dt, const double* __restrict__ resume_forces
 ) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     const unsigned long long step = *step_counter;
@@ -421,11 +432,12 @@ __global__ void langevin_setup_kernel(
             for (int c = 0; c < 3; ++c) {
                 const int idx = i * 3 + c;
                 const double u = curand_uniform_double(&rng) - 0.5;
-                f_lang[idx] = g1 * vel64[idx] + g2 * u;
+                double v = vel64[idx];
+                if (resume_forces) v = (v - half_dt * im * (resume_forces[idx] + g2 * u)) / (1.0 - half_dt * gamma);
+                f_lang[idx] = g1 * v + g2 * u;
             }
         }
     }
-    if (i == 0) *step_counter = step + 1ULL;
 }
 
 __global__ void langevin_setup_fixcom_noise_kernel(
@@ -459,14 +471,14 @@ __global__ void langevin_setup_fixcom_noise_kernel(
         for (int off = 16; off > 0; off >>= 1) s += __shfl_xor_sync(0xffffffffu, s, off);
         if ((threadIdx.x & 31) == 0 && s != 0.0) atomicAdd(com + c, s);
     }
-    if (i == 0) *step_counter = step + 1ULL;
 }
 
 __global__ void langevin_setup_fixcom_apply_kernel(
     int N, double gamma, double inv_n_moving,
     const double* __restrict__ com, const double* __restrict__ masses,
     const double* __restrict__ inv_masses, const double* __restrict__ vel64,
-    const double* __restrict__ rnd_pos, double* __restrict__ f_lang
+    const double* __restrict__ rnd_pos, double* __restrict__ f_lang,
+    double half_dt, const double* __restrict__ resume_forces
 ) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
@@ -479,7 +491,10 @@ __global__ void langevin_setup_fixcom_apply_kernel(
     #pragma unroll
     for (int c = 0; c < 3; ++c) {
         const int idx = i * 3 + c;
-        f_lang[idx] = g1 * vel64[idx] + (rnd_pos[idx] - com[c] * inv_n_moving);
+        const double fr = rnd_pos[idx] - com[c] * inv_n_moving;
+        double v = vel64[idx];
+        if (resume_forces) v = (v - half_dt * im * (resume_forces[idx] + fr)) / (1.0 - half_dt * gamma);
+        f_lang[idx] = g1 * v + fr;
     }
 }
 
@@ -609,7 +624,7 @@ __global__ void langevin_mid_step_skin_zero_kernel(
         const double g1 = -m * gamma;
         const double g2 = (im != 0.0) ? (sqrt(m) * noise_pref * sqrt(fmax(t_cur, 0.0))) : 0.0;
         curandStatePhilox4_32_10_t rng;
-        if (im != 0.0) curand_init(seed, (unsigned long long)i, (*step_counter + step_off) * 16ULL, &rng);
+        if (im != 0.0) curand_init(seed, (unsigned long long)i, (*step_counter + step_off + 1ULL) * 16ULL, &rng);
         double dr[3];
         #pragma unroll
         for (int c = 0; c < 3; ++c) {
@@ -664,7 +679,7 @@ __global__ void langevin_second_half_kernel(
         return;
     }
     const unsigned long long cur_step = *step_counter;
-    const unsigned long long rng_step = burst_last ? (cur_step - 1ULL) : cur_step;
+    const unsigned long long rng_step = burst_last ? cur_step : (cur_step + 1ULL);
     const double t_cur = burst_last ? (target[0] - target[1]) : target[0];
     if (i < N) {
         const double im = inv_masses[i];
@@ -708,7 +723,7 @@ __global__ void langevin_second_half_fixcom_noise_kernel(
 ) {
     if (skip_if_nz && *skip_if_nz) return;
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    const unsigned long long step = *step_counter;
+    const unsigned long long step = *step_counter + 1ULL;  // the index of the step that ends here
     const double t_cur = target[0];
     double fran[3] = {0.0, 0.0, 0.0};
     if (i < N) {
@@ -1112,7 +1127,7 @@ constexpr int kPlangDeriv = 1, kPlangForce = 7, kPlangFran = 13;
 
 __global__ void press_langevin_first_kernel(
     int full, double dt_ps, double p_fric, double p_mass, double gjfb, double kb,
-    unsigned long long seed, const unsigned long long* __restrict__ step_counter,
+    unsigned long long seed, const unsigned long long* __restrict__ step_counter, unsigned long long step_off,
     const double* __restrict__ target, double* __restrict__ state, CellDev* __restrict__ cell
 ) {
     const double temp = fmax(target[0], 0.0);
@@ -1124,7 +1139,7 @@ __global__ void press_langevin_first_kernel(
     for (int i = 0; i < 6; ++i) fran[i] = 0.0;
     if (gamma_p > 0.0) {
         curandStatePhilox4_32_10_t rng;
-        curand_init(seed, 1ULL << 41, step_counter[0] * 16ULL, &rng);
+        curand_init(seed, 1ULL << 41, (step_counter[0] + step_off) * 16ULL, &rng);
         if (!full) {
             const double r = gamma_p * curand_normal2_double(&rng).x;
             fran[0] = fran[1] = fran[2] = r;

@@ -5,7 +5,11 @@
 # additions to libstdc++ are linked statically, so the library asks for no more than Rocky 8's own libstdc++.
 # The library runs on the CUDA runtimes the package pins (cuda-toolkit 13.2.2, and 13.0.3 on Python 3.10, as
 # torch's): every CUDA symbol it imports is in those libraries (PLAN.md D58).
-FROM nvidia/cuda:13.3.1-devel-rockylinux8
+# Pinned to 13.3.0 (nvcc V13.3.33): the 13.3.1 image's nvcc (V13.3.73) built a library that fails most MD runs on an
+# A100 with an illegal address (Xid 13; 0.0.6 on PyPI, 9 December 2026), while the same commit from 13.3.0, in this
+# image or on the development machine, runs clean. The sm_80 SASS of the foundation kernels is identical in both
+# builds; the difference is in what nvcc 13.3.1 emits beside it. Run an A100 smoke before moving this tag.
+FROM nvidia/cuda:13.3.0-devel-rockylinux8
 
 RUN dnf install -y gcc-toolset-13-gcc-c++ make binutils python3.11 python3.11-pip \
     && dnf clean all && rm -rf /var/cache/dnf

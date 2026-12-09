@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.0.7 (9 December 2026)
+
+- Changed: the engine's integrators, thermostats and barostats follow LAMMPS's equations, coefficients and step order
+  (`fix nve`, `fix langevin`, `fix temp/csvr`, `fix nvt` / `fix npt`, `fix temp/berendsen`, `fix press/berendsen`,
+  `fix press/langevin`) in place of ASE's, with `fix baoab` as `LOUP_BAOAB` (NVT) and `LOUP_BAOAB_PRESS_NPT`;
+  stochastic draws stay on the GPU's Philox stream. The saved state's step counter counts the steps taken (a
+  Langevin run of n steps had counted n + 1), and a Langevin run resumed from `loup_export_state` /
+  `loup_import_state` continues the uninterrupted run's trajectory and noise stream: setup recovers the mid-step
+  velocity the uninterrupted run takes its drag from (LAMMPS's own restart recomputes it from the end-of-step
+  velocity instead).
 - `loupgym finetune --backend pytorch` takes the distillation recipes' optimizers: `--optimizer adamw|adam|muon|soap`
   and `--optimizer-options JSON` (the keys of a recipe's `optimizer` block). `muon` and `soap` run
   `fasttrain.muon.MuonAdam`, one per parameter group, on the per-path matrices of e3nn linears and tensor products,
@@ -42,6 +52,53 @@
   layer the largest, 3 to 5 times MACE float32's own), alike with the chain fold, the compact layers, the species
   tables and the two-half GEMMs on or off. Generic MACE models without long range; MACE-POLAR-1, the ILMLIP students
   and tiled execution are refused.
+- MACE-POLAR-1's k-space can run on a smooth-PME mesh with FP64 cuFFT transforms (order 8, grid spacing at most
+  0.7 Å). The idea is taken from ERStream (Yu, Chen and Zhong, "Scaling charge-aware machine learning molecular
+  dynamics through memory-bounded GPU streaming", arXiv:2611.37665v1, Methods Eq. 5-6); the mesh is built from the D3
+  dispersion mesh's B-splines and cuFFT loader, now shared (`src/pme_common.cuh`). It passes the 3x gate on
+  POLAR-1-S, -M and -L crystals with `LOUP_POLAR_FOLD` both ways. Which path is faster depends on the size, the model
+  and the GPU (POLAR-1-M's MD step on the mesh: 1.60x the direct sum's time on NaCl 216 and 0.93x on 13,824 atoms on
+  an RTX 5060 Ti, 1.31x and 0.80x on an A100), so by default (`LOUP_POLAR_KSPACE=auto`) the engine times both at the
+  system's size in its first pass and keeps the faster; `direct` and `mesh` force one, `LOUP_DEBUG_POLAR_KSPACE=1`
+  prints the timings. Design and attribution: `ERSTREAM_IDEAS.md`.
+- MACE-POLAR-1 runs in the tiled call (`evaluate_tiled`): the message-passing layers tile by
+  tile, the long-range part as one whole-system stage between the forward and the backward sweeps, after ERStream's
+  electrostatic barrier (Sec. II.A, Algorithm 1). On an RTX 5060 Ti POLAR-1-M runs 46,656 NaCl atoms in tiles,
+  where the whole system would need 32 GB, and POLAR-1-S 110,592 atoms (34 GB whole). With the host state
+  (`LOUP_TILE_HOST_STATE`, or the plan where nothing fits on the device) every layer's output stays in pinned host
+  memory and the long-range stage reads it over the bus: POLAR-1-M 46,656 atoms in 9.0 instead of 10.5 GB, 1.7 instead
+  of 0.7 s per call. The wavefront mode is accepted and runs these models in the plain tiled order. LAMMPS's domain
+  decomposition stays refused for long-range models.
+- Born effective charges of MACE-POLAR-1 (`LoupEngine.born_charges`, `loup_born_charges`, `loup_born_charges_tiled`;
+  off the MD path), after ERStream (Methods Eq. 7): Z* = dμ/dr from the model's final charges and atomic dipoles,
+  every dependence differentiated by seeded backward passes (`loup_charge_gradients[_tiled]` for any linear function
+  of the charges), in whole and tiled calls, device or host state. The default frame is the derivative of MACE's own
+  `dipole` (seven force passes, sum rule exact; its sums over a crystal's sublattices are the zone-centre Born
+  charges); `frame="atom"` takes each atom's minimum-image frame (three passes per atom, `atoms=` picks some). No
+  calibration factor: against DFPT see `ERSTREAM_IDEAS.md`. A seeded pass whose adjoints leave binary16's range drops
+  the two-half FP16 GEMMs, as a non-finite evaluation does.
+- The tiled call drops the two-half FP16 GEMMs and runs again when a result is non-finite, as the whole call does.
+- Fixed: the 0.0.6 wheel crashed on A100s (illegal memory access in most MD runs). The cause was the release image's
+  compiler, CUDA 13.3.1 (nvcc V13.3.73): the same sources built with 13.3.0 or in WSL run clean. The release build
+  (`tools/release/Dockerfile.wheel`) is pinned to `nvidia/cuda:13.3.0-devel-rockylinux8`, and every release wheel is
+  run on an A100 before it ships.
+- Per-GPU defaults from a screen on six GPUs (`tools/dev/gpu_screen.py`: every GPU-gated switch flipped, the
+  alternative tensor-core cubins, seven foundation models and MACE-POLAR-1-M, ABBA order, a fresh plan cache per run)
+  on an RTX 5060 Ti (12.0), RTX 4000 Ada (8.9), RTX A4000 (8.6), A100 (8.0), H100 (9.0) and B200 (10.0):
+  - H100 and B200: the skip-chain fold is on for short-range models (0.21-0.66 of the step on H100, 0.20-0.64 on
+    B200); for MACE-POLAR-1 the POLAR fold (0.82 / 0.80) and the own-SGEMM extensions (0.96 / 0.85) are on.
+  - B200: tensor-core GEMMs (`gemm_tc_hyb_sm100.cubin`, TF32 + FP16 hybrid; until now a B200 ran every GEMM in
+    float32): 4-14% of the step. The one-pass neighbour rebuilds and the hoisted NVE / Langevin step kernels are on
+    for compute capability 10.0 as on 8.0 and 9.0 (rebuilds 1.53-1.91x, NVE steps 1.86x, Langevin 1.53x faster).
+  - Every GPU: `LOUP_GATE_FWD_L1` is off by default (MH-1 0.93-0.95 of the step, MACE-POLAR-1-M 0.86-0.91, the
+    others unchanged), and MACE-POLAR-1's per-row two-half long-range GEMMs (`LOUP_POLAR_H2`) are opt-in (0.82-0.89
+    of the MACE-POLAR-1-M step without them on 12.0, 8.9 and 8.6). The POLAR fold is also on for 8.6 and 8.9.
+  - H100 and B200: the plain linear maps of short-range models on the two-half FP16 GEMMs (`LOUP_LIN_HALF`), as
+    on the other GPUs: 0.95-0.99 of the step on H100, 0.92-0.99 on B200 (two rounds each).
+- Kernels: the conv backward's lower paths with shared algebra and lazily loaded Q (no local-memory spills in
+  `gconv_bwd_L1` / `gconv_bwd_L2lp`), the layer-0 force scatter folding a warp of one receiver's atomics into three,
+  and the two-half FP16 GEMMs without the inner column test.
+- `tools/dev/gpu_screen.py`: the per-GPU default screen above, for any new GPU.
 
 ## 0.0.6 (4 December 2026)
 

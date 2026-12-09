@@ -789,6 +789,16 @@ struct DevCompose {
 // every family, gated in S75g), 8.9 (RTX 4000 Ada, List 30: 1.14-1.84x across families, gated on leto/leeloo) and
 // 8.6 (RTX A4000, List 33: 0.60-0.92 of the plain path's step with the rest of the tuned set, gated on
 // trillian/coraline); other GPUs keep the plain path.
+static bool device_cc_in(std::initializer_list<std::pair<int, int>> ccs) {
+    int dev = 0, major = 0, minor = 0;
+    CUDA_CHECK_THROW(cudaGetDevice(&dev));
+    CUDA_CHECK_THROW(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
+    CUDA_CHECK_THROW(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev));
+    for (const auto& c : ccs)
+        if (c.first == major && c.second == minor) return true;
+    return false;
+}
+
 bool folds_measured_here() {
     int dev = 0, major = 0, minor = 0;
     CUDA_CHECK_THROW(cudaGetDevice(&dev));
@@ -886,7 +896,9 @@ void GenericModel::setup_polar_h2() {
     const char* e = std::getenv("LOUP_POLAR_H2");
     if (e && (e[0] == '0' || e[0] == '1')) {
         if (e[0] == '0') return;
-    } else if (!device_is_tuned_generic_cc()) {
+    } else {
+        // opt-in since the per-GPU screen of 9 December 2026: MACE-POLAR-1-M 0.82-0.89 of the step without it
+        // on 12.0, 8.9 and 8.6, 1.07-1.09x with it on 9.0 and 10.0
         return;
     }
     if (const char* mm = std::getenv("LOUP_POLAR_H2_MINM"); mm && *mm) polar_h2_min_m_ = std::atoi(mm);
@@ -1667,7 +1679,11 @@ void GenericModel::setup_lin_half() {
         CUDA_CHECK_THROW(cudaMalloc(&d_lin_amax_, kLinAmaxSlots * sizeof(unsigned)));
         CUDA_CHECK_THROW(cudaMemset(d_lin_amax_, 0, kLinAmaxSlots * sizeof(unsigned)));
     }
-    if (lr_ || !two_half_switch("LOUP_LIN_HALF")) return;
+    // On H100 / B200 (9.0, 10.0) too: the 9 December 2026 screen, two rounds each, 0.919-0.991 of the short-range
+    // step (MACE-POLAR-1 never takes it); gated there with it on.
+    const char* lh_env = std::getenv("LOUP_LIN_HALF");
+    const bool lh_hopper_blackwell = !(lh_env && (lh_env[0] == '0' || lh_env[0] == '1')) && device_cc_in({{9, 0}, {10, 0}});
+    if (lr_ || !(lh_hopper_blackwell || two_half_switch("LOUP_LIN_HALF"))) return;
     int ex[12];
     for (int i = 0; i < 12; ++i) ex[i] = kLinHalfExp[i];
     if (const char* xe = std::getenv("LOUP_LIN_HALF_EXP"); xe && *xe)
@@ -2038,7 +2054,9 @@ void GenericModel::setup_chain_fold(const Bundle& b) {
     if (lr_ || nL < 2) return;
     const char* env = std::getenv("LOUP_CHAIN_FOLD");
     if (env && env[0] == '0') return;
-    if (!folds_measured_here() && !(env && env[0] == '1')) return;
+    // cc 9.0 and 10.0 since the per-GPU screen of 9 December 2026: 0.21-0.66 of the step on H100 and B200 (every
+    // short-range family)
+    if (!folds_measured_here() && !device_cc_in({{9, 0}, {10, 0}}) && !(env && env[0] == '1')) return;
     const GenericLayer* last = layers_.back();
     if (!last->ro_folded || last->readout < 1) return;
     for (int t = 0; t < nL - 1; ++t) {
@@ -2619,7 +2637,9 @@ void GenericModel::alloc_system(int N) {
     // list 20: what each layer's sweeps hand on (hand_count): its output, or with the fold in sweeps (two layers)
     // the fold's targets, layer 1's x[l] and the last layer's readout hidden
     hand_.assign((size_t)n_layers_, {});
-    for (int t = 0; t + 1 < n_layers_; ++t) {
+    // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): with the long range
+    // the last layer hands on its output too, to the tiled call's whole-system head (SweepHead)
+    for (int t = 0; t + 1 < n_layers_ || (lr_ && t < n_layers_); ++t) {
         const GenericLayer* L = layers_[t];
         if (fold_sweeps_) {
             const GenericLayer* Ln = layers_[t + 1];
@@ -2663,9 +2683,33 @@ void GenericModel::alloc_system(int N) {
             fold_delta_[1] += std::max(a0, a1 - H) + H - std::max(a0, a1);
         }
     }
-    if (lr_) lr_->alloc_system(N);
+    // the hidden fold's further inputs per layer (sweep_extras)
+    extras_.assign((size_t)n_layers_, {});
+    for (int t = 1; t < n_layers_; ++t)
+        for (int l = 0; l < 3; ++l) {
+            auto add = [&](int v) {
+                const std::pair<int, int> e{v, l};
+                auto& ex = extras_[(size_t)t];
+                if (v != t - 1 && std::find(ex.begin(), ex.end(), e) == ex.end()) ex.push_back(e);
+            };
+            for (const auto& e : layers_[t]->x_extra[l]) add(e.src);
+            for (const auto& e : layers_[t]->sc_extra[l]) add(e.src);
+        }
+    if (lr_) lr_->alloc_system(lr_rows_ > 0 ? lr_rows_ : N);
     N_ = N;
 }
+
+void GenericModel::lr_resize(int n) {
+    if (lr_ && n > 0 && lr_->rows() != n) lr_->alloc_system(n);
+}
+
+size_t GenericModel::lr_bytes() const { return lr_ ? lr_->system_bytes() : 0; }
+void GenericModel::lr_set_charge_seed(const float* seed) { if (lr_) lr_->set_charge_seed(seed); }
+const float* GenericModel::lr_qt() const { return lr_ ? lr_->qt() : nullptr; }
+bool GenericModel::lr_mesh_on() const { return lr_ && lr_->mesh_on(); }
+double GenericModel::lr_row_bytes() const { return lr_ ? lr_->row_bytes() : 0.0; }
+size_t GenericModel::lr_kspace_bytes() const { return lr_ ? lr_->kspace_bytes() : 0; }
+double GenericModel::lr_scratch_row_bytes() const { return lr_ ? (double)lr_->widest_row_floats() * sizeof(float) : 0.0; }
 
 void GenericModel::ensure_edges(int E_cap) {
     if (ilmlip_) { edge_bytes_ = 0; return; }
@@ -2699,6 +2743,18 @@ int GenericModel::preloc_pair_sym() const {
 void GenericModel::record(const GenericPassInputs& in) {
     if (ilmlip_) {
         ilmlip_->record(in);
+        return;
+    }
+    if (in.sweep == GenericPassInputs::SweepHead) {
+        // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A, Algorithm 1 (ERSTREAM_IDEAS.md item 2): the
+        // tiled call's barrier. The long-range part once on the whole system (its SCF, Fukui equilibration and
+        // k-space are global), on every layer's output rows the forward sweeps left; dE/dh into the backward
+        // sweeps' adjoints.
+        if (!lr_ || !in.lr_h || !in.lr_dh || (int)in.lr_h->size() != n_layers_ || (int)in.lr_dh->size() != n_layers_)
+            throw std::logic_error("generic: the head sweep needs a long-range model and every layer's rows");
+        if (lr_->rows() != in.N) throw std::logic_error("generic: the long-range system holds other rows than the head");
+        lr_->record(in.stream, in.N, in.gemm, in.gemm_fork, in.gemm_lane, in.gemm_join, in.species, in.pos64,
+                    *in.lr_h, *in.lr_dh, in.energy, in.forces, in.compute_stress, in.virial, in.gemm_h2_row);
         return;
     }
     const SplineGrid* pg = preloc_grid();
@@ -2876,6 +2932,13 @@ void GenericModel::record(const GenericPassInputs& in) {
             if (sweep_t > 0) zero_layer(sweep_t - 1, false, true);
         }
     }
+    // the hidden fold's further inputs (sweep_extras): the backward sweep adds their gradient (all rows) into dy
+    if (sweep == GenericPassInputs::SweepBackward)
+        for (const auto& e : extras_[(size_t)sweep_t]) {
+            const GenericLayer* K = layers_[e.first];
+            CUDA_CHECK_THROW(cudaMemsetAsync(K->dhout[e.second], 0,
+                                             (size_t)N_ * dimL(e.second) * K->C_out * sizeof(float), st));
+        }
     // S99: a conv layer's forward kernel zeroes its dx rows per receiver; the ghost rows of a domain (senders only,
     // which the backward accumulates into) are zeroed here.
     if (in.n_ghost > 0)
@@ -2890,7 +2953,9 @@ void GenericModel::record(const GenericPassInputs& in) {
     if (sweep != GenericPassInputs::SweepAll) {
         if (!sweeps_available() || in.energy_only)
             throw std::logic_error("generic: a sweep was asked of a model or a pass that has none");
-        const bool layer_ok = sweep == GenericPassInputs::SweepLast || (sweep_t >= 0 && sweep_t < n_layers_ - 1);
+        // with the long range the last layer has forward and backward sweeps of its own and no SweepLast
+        const bool layer_ok = lr_ ? (sweep != GenericPassInputs::SweepLast && sweep_t >= 0 && sweep_t < n_layers_)
+                                  : (sweep == GenericPassInputs::SweepLast || (sweep_t >= 0 && sweep_t < n_layers_ - 1));
         if (!layer_ok) throw std::logic_error("generic: sweep layer out of range");
     } else if (layers_shared_ && !sweep_replay_ && !in.energy_only) {
         // tile-shared-layers: a layer's backward would read forward results a later layer's forward overwrote
@@ -3033,7 +3098,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                                  (int64_t)L->n_l3[l] * Cx * Cm, 0.0f, L->msgf[l], 4 * l);
                 join();
             } else {
-                // gemm_gate_fwd_l1 (LOUP_GATE_FWD_L1, default 1 on sm_120; whole passes only): a later kind-4
+                // gemm_gate_fwd_l1 (LOUP_GATE_FWD_L1, default 0 since the 9 December 2026 screen; whole passes only): a later kind-4
                 // layer's residual-free degrees l > lmax_x store gout_l from their lin_l GEMM's epilogue (gate_vform;
                 // 1: own sgemm128 forced above 1,600 rows, none below, 2: where it is the plan), as layer 0; the l = 0
                 // projection and residual, whose sum the epilogues' gate logits read, first.

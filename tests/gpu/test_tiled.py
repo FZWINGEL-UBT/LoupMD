@@ -760,11 +760,7 @@ def test_a_forced_host_state_beyond_the_host_memory_is_refused(monkeypatch):
         gc.collect()
 
 
-def test_the_tiled_call_is_refused_for_long_range_models():
-    at = _oxide(1)
-    bundle = ensure_loup_bundle(find_model("MACE-POLAR-1-S.model"), [8, 22, 38])
-    with pytest.raises(BackendError, match="the tiled call needs a bundle of the generic path without long range"):
-        _tiled(bundle, at, 100)
+# Long-range models (MACE-POLAR-1) tile since ERSTREAM_IDEAS.md item 2: tests/gpu/test_polar_tiled.py.
 
 
 _COUNT_TIMINGS = r"""

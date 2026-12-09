@@ -6,7 +6,7 @@
 #
 # The tree that is built is `git archive` of a commit: nothing uncommitted is in the wheel.
 #   LOUPMD_WHEEL_REF     the commit (default HEAD)
-#   LOUPMD_WHEEL_IMAGE   the build image's name (default loupmd-wheel-build:cuda13.3-rocky8; built on first use from
+#   LOUPMD_WHEEL_IMAGE   the build image's name (default loupmd-wheel-build:cuda13.3.0-rocky8; built on first use from
 #                        tools/release/Dockerfile.wheel, about 10 GB)
 #   LOUPMD_WHEEL_ARCHS   the compute capabilities, for a quick build (for example "89 120"; default: all six)
 #   LOUPMD_WHEEL_MAX_BYTES the largest wheel the build accepts (default 100000000, PyPI's limit per file)
@@ -19,7 +19,7 @@ root=$(cd "$here/../.." && pwd)
 if command -v cygpath > /dev/null 2>&1; then root=$(cygpath -m "$root"); fi
 out=${1:-$root/dist}
 ref=${LOUPMD_WHEEL_REF:-HEAD}
-image=${LOUPMD_WHEEL_IMAGE:-loupmd-wheel-build:cuda13.3-rocky8}
+image=${LOUPMD_WHEEL_IMAGE:-loupmd-wheel-build:cuda13.3.0-rocky8}
 docker=${DOCKER:-docker}
 
 # Git Bash rewrites arguments that look like paths; the container's paths must stay as they are, and the host's

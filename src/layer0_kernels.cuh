@@ -405,9 +405,22 @@ __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0
                     fz += zg * vl.z;
                 }
             }
-            atomicAdd(forces + m_rcv * 3 + 0, -(double)fx);
-            atomicAdd(forces + m_rcv * 3 + 1, -(double)fy);
-            atomicAdd(forces + m_rcv * 3 + 2, -(double)fz);
+            if (cnt == 32 && __all_sync(0xffffffffu, m_rcv == __shfl_sync(0xffffffffu, m_rcv, 0))) {
+                const bool u16 = (lane & 16) != 0, u8 = (lane & 8) != 0;
+                const double d0 = (double)(u16 ? -fz : -fx) + (double)__shfl_xor_sync(0xffffffffu, u16 ? -fx : -fz, 16);
+                const double d1 = (double)(u16 ? 0.0f : -fy) + (double)__shfl_xor_sync(0xffffffffu, u16 ? -fy : 0.0f, 16);
+                double r = (u8 ? d1 : d0) + __shfl_xor_sync(0xffffffffu, u8 ? d0 : d1, 8);
+                r += __shfl_xor_sync(0xffffffffu, r, 4);
+                r += __shfl_xor_sync(0xffffffffu, r, 2);
+                r += __shfl_xor_sync(0xffffffffu, r, 1);
+                if (lane == 0) atomicAdd(forces + m_rcv * 3 + 0, r);
+                else if (lane == 8) atomicAdd(forces + m_rcv * 3 + 1, r);
+                else if (lane == 16) atomicAdd(forces + m_rcv * 3 + 2, r);
+            } else {
+                atomicAdd(forces + m_rcv * 3 + 0, -(double)fx);
+                atomicAdd(forces + m_rcv * 3 + 1, -(double)fy);
+                atomicAdd(forces + m_rcv * 3 + 2, -(double)fz);
+            }
             atomicAdd(forces + m_snd * 3 + 0, (double)fx);
             atomicAdd(forces + m_snd * 3 + 1, (double)fy);
             atomicAdd(forces + m_snd * 3 + 2, (double)fz);

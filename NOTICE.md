@@ -20,7 +20,8 @@ of compute capability 8.0; they were built from FastMACE's sources `fastmace/ker
 `hybrid_f16.h` (MIT, © 2026 Fabian Zwingel) with `-DFM_HYBRID_F16`. The `gemm_tc_*` cubins are LoupMD's own
 builds from `cubins/src/gemm_tc.cu` and `cubins/src/hybrid_f16.h` (derived from the same FastMACE sources), with
 their recipe in `cubins/src/build_gemm_tc.sh` and its record in `cubins/src/gemm_tc.build.txt`.
-`gemm_tc_hyb_sm80.cubin` is the default on compute capability 8.0 (the A100); the engine loads the others only
+`gemm_tc_hyb_sm80.cubin` is the default on compute capability 8.0 (the A100) and `gemm_tc_hyb_sm100.cubin` on 10.0
+(the B200); the engine loads the others only
 when `LOUP_HYBRID_CUBIN` names them (testing, until they are gated and adopted). `cubins/src/fastf32_rn.h`
 (a 3xTF32 variant that rounds the split to nearest; it derives a class from CUTLASS's `MmaTensorOpFastF32`) is
 compiled into none of the tracked cubins: the recipe does not set `LOUP_TC_SPLIT_RN`.
@@ -34,6 +35,7 @@ compiled into none of the tracked cubins: the recipe does not set `LOUP_TC_SPLIT
 | `cubins/gemm_tc_3x_sm80.cubin` | `d816cb2a75dc8f1f9c3713e253f33633d03f89cc5b246135da76471b850aec08` | `cubins/src/gemm_tc.cu`: 3xTF32, 6 tiles, with beta | as above |
 | `cubins/gemm_tc_hyb_sm90.cubin` | `c244a049203e158230a261c4467521cd3041140812f22036959684c9acf38668` | `cubins/src/gemm_tc.cu`: TF32 + FP16 hybrid, 3 tiles | as above |
 | `cubins/gemm_tc_hyb_sm120.cubin` | `c40b86ddacf3da3252e6d4594888c0fc01a1de9b41cdc2eb21f8a0d4e1ff46b5` | `cubins/src/gemm_tc.cu`: TF32 + FP16 hybrid, 3 tiles | as above |
+| `cubins/gemm_tc_hyb_sm100.cubin` | `778bdcc9ad33ae7ec01ac273b578af0d5ada79d5210b7b6c5e04844efadd5da3` | `cubins/src/gemm_tc.cu`: TF32 + FP16 hybrid, 6 tiles, with beta (compute capability 10.0) | as above |
 
 What the hybrid kernels compute: the product of two float32 matrices, each element split into an 11-bit high
 part and a low part. The high-by-high products run on TF32 tensor cores and the two cross products in one FP16

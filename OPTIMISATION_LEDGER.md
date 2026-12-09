@@ -562,6 +562,7 @@ Conventions:
 | [pol-hidden-fold-l1](#pol-hidden-fold-l1) | POLAR-1-M / -L: the first hidden vector `h_0[1] = y_0[1] W_p_0[1]` never formed: `W_p_0[1]` composed into layer 1's `W_up_1` and `W_sc_1`, `LR.mix_0_1` and the three m blocks of `LR.src_0`'s l = 1 rows; the reverse adds all four consumers' gradients into `dy_0[1]` | as above (bit 1 = degree 1) | gen + POLAR (M, L) | DEFAULT (5060 Ti only) | S136 | 2 GEMM launches fewer per force call (forward and transpose `3N x 512 x 512`); library ABBA POLAR-1-M NbCl5 `0.9807` (`0.9807` / `0.9807`, 2 rounds, 21.05 -> 20.64 ms), NaCl216 `0.9766` (`0.9752` / `0.9779`, 3 rounds), POLAR-1-L NaCl216 `0.9766` (`0.9759` / `0.9774`); NbCl5 -24 MiB | this file |
 | [pol-zero-sources](#pol-zero-sources) | POLAR-1-L: the long-range source blocks certified exactly zero (every layer's l = 2 rows of `LR.src_t`) skip their forward and reverse `qsrc` GEMMs (the first that runs takes beta 0) | `PolarLR::Impl::src_zero`, `src_block_zero` (`LOUP_POLAR_ZBLK=0` disables) | POLAR (L) | DEFAULT | S136 | GEMM launches 222.4 -> 216.3 per step; library ABBA POLAR-1-L NaCl216 `0.9855` (`0.9852` / `0.9858`, 2 rounds, with the hidden fold off) | this file |
 | [pol-sf-split-fold](#pol-sf-split-fold) | The structure factor's FP64 warp fold of its `2 NL` per-lane partials split: each xor step halves the values a lane carries, so lane L ends with partial `L >> SH`'s warp sum, bit for bit the plain xor fold's, with far fewer FP64 adds | `warp_fold_split` (`src/warp_fold.cuh`) in `sf_kernel_tiled` / `sf_kernel_1` | POLAR | DEFAULT (bit-exact; timed on the 5060 Ti only) | S141 | MD POLAR-1-M NbCl5 19.65 -> 19.22 ms (`0.979`), NaCl216 `0.989`, POLAR-1-L NaCl216 `0.994` | this file |
+| [pol-spme-mesh](#pol-spme-mesh) | MACE-POLAR-1's k-space (monopoles and dipoles, both spins, energy, forces, stress) on a smooth-PME mesh with FP64 cuFFT, after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 5-6); since 30 November `auto` (the default) times both paths at the system's size and keeps the faster | `LOUP_POLAR_KSPACE=auto|direct|mesh`, `LOUP_DEBUG_POLAR_KSPACE`, `LOUP_POLAR_MESH_SPACING` (0.7 A), `LOUP_POLAR_PME_ORDER` (8); `src/polar_mesh.cu`, `src/pme_common.cuh` | POLAR | ADOPTED as `auto` (5060 Ti; A100 timed) | ERStream item 1 | mesh against direct: forces 4e-7 to 2e-4 eV/A; gates S 5 / 5, M 18 / 18, L 6 / 6 both `LOUP_POLAR_FOLD`; MD POLAR-1-M b/a NaCl216 `1.600`, NbCl5 `1.243`, 4,096 atoms `1.115`, 13,824 atoms `0.933`; A100 NaCl216 `1.313`, 13,824 `0.800`, POLAR-1-S 4,096 `1.962` | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Loup-S training engine (`loupmd/fasttrain`, 24 November 2026, 5060 Ti only)
 
@@ -718,6 +719,8 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-overhead-screen](#tile-overhead-screen) | Receiver cap below the plan's; CUDA graphs per tile bucket; list builds without host round trips | - | generic, tiled | REJECTED | S5 | cap: 0.68-0.73 s at 320,000 atoms for 8,192-65,536, the largest fastest; graphs and device list builds bounded at 1.5% and 1% of a step (estimated from measured phases) | [§6.23][s623] |
 | tile-lists-across-steps | The tiled state (plan, kept lists, whole-system buffers) stays between tiled calls until an atom moves skin/2; a kept call refreshes the tiles' positions on the device | none | generic, tiled | ADOPTED | S5 | NVE 320,000 atoms: 1.120 s per step (3.50 us/atom, 2.1x the whole-system call per atom), 55 list builds in 1,000 steps | [§6.18][s618] |
 | [tile-strained-lists](#tile-strained-lists) | The tiled state's lists kept across a change of the cell (a barostat, LAMMPS's `fix npt` through the pair style) while the strain since their build leaves the atoms room: the whole system's variable-cell rule on the displacement from x0 F less its mean; the rows' places refreshed in the new cell | none | generic, tiled | ADOPTED | O42, D99 | MH-1 50,820 atoms, `fix npt` through the pair style: 491 -> 412.4 / 413.2 ms per step (a fixed cell with the virial: 410.4 / 413.2); no list build in 30 measured steps, before one per step | [§6.41][s641] |
+| [tile-polar-barrier](#tile-polar-barrier) | MACE-POLAR-1 in the tiled call: forward sweeps over every layer, one whole-system long-range head (`SweepHead`), backward sweeps with the head's dE/dh as the adjoint, after ERStream's electrostatic barrier (Yu, Chen, Zhong, arXiv:2611.37665v1, Sec. II.A, Algorithm 1); the hidden fold runs in the tiles (`sweep_extras`); host state and wavefront mode since 1 December | none (the tiled call; `LOUP_POLAR_KSPACE` as whole calls; `LOUP_TILE_HOST_STATE`) | POLAR, tiled | ADOPTED (5060 Ti only) | ERStream item 2 | tiled against whole dE <= 1.5e-7 eV/atom, dF <= 4.7e-6 eV/A; POLAR-1-M 46,656 NaCl atoms in 27 tiles (whole: 31.7 GB); host state 8.98 instead of 10.52 GB, 1.74 instead of 0.71 s | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
+| [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
 
@@ -868,7 +871,7 @@ Do not retry these unless the stated condition changes.
 | Warp-aggregate `rcv` `atomicAdd`s in `i0_bwd` | untried: 1-2 receivers per 32-edge warp (`SrTiO3`); check `ncu` atomic stall counters first | [i0-bwd-rcv-warp-agg](#i0-bwd-rcv-warp-agg) |
 | Active-edge compaction (`101 us`) & `tune_l1` re-check | untried: `compute_and_count_active` + `scatter_active_edges` (`tmp_vec_len` round-trip); re-check `w'`/`i0_bwd` carveouts | [comp-active-edge-tighten](#comp-active-edge-tighten), [mem-l1-carveout-retune](#mem-l1-carveout-retune) |
 | Gate reference cache | done (tooling): `python/test_gate.py` caches the MACE float64 / float32 references and PolarMACE's finite-difference stress, keyed by model sha256, head, set, reference device (GPU model, compute capability, CUDA version; a reference from another GPU is not reused), MACE / torch versions, stress step and every configuration's atoms; `--no-ref-cache` recomputes, an unreadable entry is recomputed. POLAR-1-S crystals gate 40 -> 6 s on a repeat; the float32 bound is then fixed between runs. Test: `tests/test_gate_cache.py` | `python/test_gate.py` |
-| POLAR k-space on a mesh (smooth PME) | untried, post-release (`PLAN.md` §11). Our `src/polar.cu` sums directly over the k-vectors (N x K, K growing with the volume, so O(N^2) in large cells) and has no tiled mode. symmetrix 0.3.0 (`wcwitt/symmetrix` `53933df`, `pair_style symmetrix/mace/polar`) runs MACE-POLAR-1's electrostatics as SPME with defaults it validated for the 1.85/A k-space cutoff: grid spacing at most 0.7 A, B-spline order 8, the direct sum kept as an option. Start from the D3 mesh (`src/dispersion/d3_mesh.cuh`); gate POLAR-1-S/M/L both ways (`LOUP_POLAR_FOLD=0`) and against the direct sum | external prior art, 16 Nov |
+| POLAR k-space on a mesh (smooth PME) | built as [pol-spme-mesh](#pol-spme-mesh) (30 November 2026, after ERStream, arXiv:2611.37665v1): gated on S / M / L, faster from about 10^4 atoms on the 5060 Ti and the A100; `auto` (owner's request, 30 November) picks per system. Open: FP64-light spreading, fewer FFTs, the sm_89 timing | external prior art, 16 Nov; ERStream |
 | Per-GEMM power-of-two scale for the FP16 hybrid | untried, post-release (`PLAN.md` §11). The hybrid's cross term overflows at operands of 32,752 or more and is guarded ([gemm-hybrid-cubin](#gemm-hybrid-cubin)). symmetrix's `float32-mixed` (`1771c84`, `mace_foundation_cuda.hpp`) splits fp32 operands into fp16 hi / lo on the fly, takes one power-of-two scale per GEMM from a device-side amax, and pre-splits the weights at load. Its README warns that one extremely close contact then degrades all forces (one scale per system), so it is off by default there. Test: the 3x gate on every family plus a close-contact case; the scale must not hide an overflow silently (PLAN §2) | external prior art, 16 Nov |
 | FP16 storage of the higher spline coefficients | untried, low priority. symmetrix's mixed mode stores the `c2`, `c3` coefficients of its layer-1 splines as `__half2` and refuses a model whose coefficients exceed 6e4 at load (`1771c84`, `mace_foundation_cuda.hpp` `R1Block`). Our packed tables already hold the 5e-4 relative-error guard; the gain would be table bandwidth in `spline_forward_inter1` / `w'` (L2-bound on the 5060 Ti). Test: `LOUP_DEBUG_PACK=1` error, then the 3x gate with every forced spline variant | external prior art, 16 Nov |
 | GEMM plans timed in the captured graph | not built. S45: six fresh isolated tunings land within 2.7% (`POLAR-1-S` `NaCl216`) / 1.3% (`MH-1`). S51: own-kernel alternatives forced per shape group inside the graph (`POLAR-1-M` `NaCl216`) lose 1-8.5% or tie (M=1080's one-order `0.975` / `0.989` did not reproduce in a both-order repeat); cuBLAS algorithm alternatives untested | [meas-plan-variance](#meas-plan-variance) |
@@ -4933,6 +4936,104 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
 - Status: DEFAULT on the local `release/v1` (5060 Ti only).
 - Sources: this file, [§6.39][s639].
 
+<a id="gen-conv-bwd-lp-algebra"></a>
+#### gen-conv-bwd-lp-algebra: backward conv x1-lower-first ordering, shared `A`/`w_xx`/`pull_R0`, and prologue raise scaling
+- Switch: none (`codegen/gen_generic.py` `emit_conv_bwd_lp` -> `gconv_bwd_L0/L1/L1s/L2lp`).
+- Stage: release (7 December 2026), 5060 Ti only.
+- Design: emits the `x1` `lower` paths (1, 4, 7) first so `A = xx*nx + xy*ny + xz*nz` is computed once instead of 3x and the shared scalar `w_xx` is accumulated across all three paths before a single `pull_G` and `dx1` FMA update; flushes `dx1` atomics before the `x0` paths; folds the constant `2.0`/`3.0` raise factors into `M` in the once-per-atom `s_q` prologue; factors `x0` out of the four `x0` paths' radial pull (`pull_R0`). `gconv_bwd_L1<true, 128, true>` inner-loop SASS drops 455 -> 436 instructions (`WANT_DX=0`: 400 -> 388).
+- Measured (5060 Ti, ABBA, `bench_md.py` / `bench_family.py`): OMAT-0 medium SrTiO3 7.528 -> 7.438 ms/step (`0.9880`, -90 us, wins both orders); OFF23 medium water 6.880 -> 6.796 ms/step (`0.9878`, -84 us).
+- Gates (3x): OMAT-0 medium/small, OFF23 medium, MH-1 crystals (two-half ON and OFF) all PASS; `tests/gpu/test_jit.py` + `tests/gpu/test_engine.py` 40 passed.
+- Status: DEFAULT (5060 Ti only; sm_89 not measured).
+- Sources: this file, `STATUS_AND_PROFILE.md`.
+
+<a id="gen-conv-bwd-sbasis"></a>
+#### gen-conv-bwd-sbasis: staging backward cubic basis (`s1..ndt_hb`) in per-warp shared memory
+- Switch: none (reverted).
+- Stage: release (7 December 2026), 5060 Ti only.
+- Design: NVCC sank the 17 edge-invariant `s1..ndt_hb` instructions inside `gconv_bwd_L1`'s channel loop. Staging them in 512 B per-warp `s_basis[16][2]` cut inner-loop SASS 436 -> 425 and eliminated the 8 B outer-loop stack frame (and cut `gconv_bwd_L2` 126 -> 96 regs), but added a `lane == 0` branch, `__syncwarp()`, and 2 `LDS.128` per channel iteration.
+- Measured (5060 Ti, ABBA vs `gen-conv-bwd-lp-algebra`): OMAT-0 medium SrTiO3 7.438 -> 7.469 ms (+31 us), NbCl5 1.651 -> 1.666 ms (+15 us); OFF23-L water216 tie (2.881 -> 2.876 ms).
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
+<a id="gen-first-bwd-rcv-fold"></a>
+#### gen-first-bwd-rcv-fold: 4-slot FP64 split-fold warp aggregation of receiver force atomics in `first_bwd_edge_kernel`
+- Switch: none (`src/layer0_kernels.cuh` `first_bwd_edge_kernel`).
+- Stage: release (7 December 2026), 5060 Ti only.
+- Design: when all 32 lanes of an edge-parallel warp share the same receiver (`cnt == 32 && __all_sync(...)`), reduces `-(double)fx/fy/fz` via a 4-slot FP64 split fold (6 FP64 adds/warp) and issues 3 FP64 `atomicAdd`s (lanes 0, 8, 16) instead of 96 serialized same-address FP64 `atomicAdd`s. Zero register/stack/smem increase (stays 80 regs, 0 stack).
+- Measured (5060 Ti, ABBA on top of `gen-conv-bwd-lp-algebra`): OMAT-0 medium SrTiO3 7.445 -> 7.420 ms/step (`0.9967`, -25 us; ~6.4% on `first_bwd_edge_kernel`); OMAT-0 small SrTiO3 (vs baseline) 4.233 -> 4.209 ms/step (`0.9942`, -24 us).
+- Gates (3x): OMAT-0 medium/small, OFF23 medium, MH-1 crystals all PASS; `tests/gpu/test_jit.py` + `tests/gpu/test_engine.py` 40 passed.
+- Status: DEFAULT (5060 Ti only; sm_89 not measured).
+- Sources: this file, `STATUS_AND_PROFILE.md`.
+
+<a id="gen-conv-fwd-sacc"></a>
+#### gen-conv-fwd-sacc: thread-private zero-bank-conflict `s_acc` staging in `gconv_fwd_L1<R=1, PAIR=true, C=128>`
+- Switch: none (reverted).
+- Stage: release (7 December 2026), 5060 Ti only.
+- Design: adapted from `LOUPT_WS` V9b's `sGi` staging: moved `acc[21..39]` into `__shared__ float s_acc[19][128]` (9.7 KB, zero bank conflicts, zero `__syncthreads()`), cutting registers 102 -> 80 (occupancy 33.3% -> 50%, 16 -> 24 warps/SM) and `gconv_fwd_L2a` 96 -> 80 regs.
+- Measured (5060 Ti, ABBA with forced `LOUP_CONV_FWD_VARIANT=0`): OMAT-0 medium NbCl5 1.677 -> 1.693 ms (`1.0096`), SrTiO3 7.897 -> 8.039 ms (`1.0180`). The kernel is L2-bandwidth bound; the extra `LDS`/`STS` traffic and smaller L1 cache outweighed the occupancy gain.
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
+<a id="gen-h2f-tail-unbranch"></a>
+#### gen-h2f-tail-unbranch: remove redundant inner-loop `j >= jn` branch in `hgemm2f_kernel` and `hgemm2f_row_kernel`
+- Switch: none (`src/hgemm2.cu`).
+- Stage: release (7 December 2026), 5060 Ti only.
+- Design: `B` is already zero-padded to multiples of 64 by `hgemm2_split_pad` and epilogue stores already guard `j < jn`, so removing `if (j >= jn) continue;` inside the K-loop's `j` MMA loop eliminates all 33 `WARPSYNC` and 26 inner `BRA` instructions from `hgemm2f_kernel<1, 0, TAIL=true>` (inner K-loop SASS 1,033 -> 925 instructions, -10.5%). Bit-identical outputs.
+- Measured (5060 Ti, ABBA combined A+C+D vs baseline): MH-1 (`omat_pbe`) NbCl5 10.250 -> 10.139 ms/step (`0.9892`, -111 us, wins both orders).
+- Gates (3x): OMAT-0 medium/small, OFF23 medium, MH-1 crystals (two-half ON and OFF) all PASS; `tests/gpu/test_jit.py` + `tests/gpu/test_engine.py` 40 passed.
+- Status: DEFAULT (5060 Ti only; sm_89 not measured).
+- Sources: this file, `STATUS_AND_PROFILE.md`.
+
+<a id="gen-conv-bwd-ordered-lazy-q"></a>
+#### gen-conv-bwd-ordered-lazy-q: execution-ordered `s_q` staging and lazy `float4` loads in `emit_conv_bwd_lp` (+ `_cart1_fwd` simplification)
+- Switch: none (`codegen/gen_generic.py` -> `src/generated_conv.cuh`).
+- Stage: release (8 December 2026), 5060 Ti only.
+- Design: `emit_conv_bwd_lp` previously staged `s_q` in path order and loaded all 10 `float4` (`Q0..Q9`, 40 floats) at the top of the `ch` loop, pushing `gconv_bwd_L1<true, 128/224/256, true>` to `STACK:8` at the 64-register cap and `gconv_bwd_L1<true, 0, true>` to `REG:128`. Reordering `s_q` slots to match execution order (`x1` lower, `x1` raise, `x0`) and emitting each `const float4 Q{idx} = sq4[{idx}];` lazily before its first consumer eliminates all `STACK:8` spills (`STACK:8 -> 0` on `gconv_bwd_L1` and `gconv_bwd_L2lp`), cuts `gconv_bwd_L1<true, 0, true>` `128 -> 96` regs, and cuts `gconv_bwd_L1<true, 128, true>` inner-loop SASS `436 -> 413` instructions (-9.2% vs pre-pass 455). Also simplified `_cart1_fwd`'s `qq[2]` expression from `2*pc1*u2 - (pc0*u1 + pc2*u3)` to `fmaf(3.0f * pc1, u2, -dd)`.
+- Measured (5060 Ti, ABBA on top of Pass 1): OMAT-0 medium SrTiO3 `7.447 -> 7.375 ms/step` (`0.9902`, -72 us; `7.338 ms/step` final with `_cart1_fwd`), NbCl5 `1.648 -> 1.644 ms/step` (`0.9975`); OFF23 medium water tie (`6.754 -> 6.762 ms/step`).
+- Gates (3x): OMAT-0 medium/small, OFF23 medium, MH-1 crystals (two-half ON and OFF) all PASS; `sm_80`, `sm_89`, `sm_90`, `sm_120` cross-compilation verified.
+- Status: DEFAULT (5060 Ti only; sm_89 not measured).
+- Sources: this file, `STATUS_AND_PROFILE.md`.
+
+<a id="gen-l0-bwd-tc"></a>
+#### gen-l0-bwd-tc: tensor-core layer-0 backward (`first_bwd_edge_tc_kernel`, `J == 65`)
+- Switch: none (reverted).
+- Stage: release (8 December 2026), 5060 Ti only.
+- Design: computed `GY = PA @ G^T` and `GD = PD @ G^T` (`16 x 16` from `16 x 64`) via `mma.sync.m16n8k16` two-half FP16 (`H*H` FP32-acc + `jam4` + `H*L + L*H` FP16-acc). v1 (`REG:166, STACK:0`, per-K `warp_max`) passed OMAT-0 medium 3x gate 18/18 but regressed `+66 us` on SrTiO3 (`7.477` vs `7.411 ms`). v2 (`REG:124, STACK:0`, 4 blocks/SM, fixed `kSPa=64`/`kSPd=8`, fused `accX` across K=64) passed 18/18 and tied SIMT (`7.415` vs `7.419 ms` on OMAT-0 medium SrTiO3, `4.204` vs `4.214 ms` on OMAT-0 small). v3 (half-warp coalesced `table` staging into `s_p[4][16][17]`, `REG:124, STACK:0, SHARED:20480`) regressed `+147 us` (`7.546` vs `7.399 ms`) due to smem/barrier overhead. Confirms `first_bwd_edge_kernel` (SIMT, 80 regs, 32-lane coalesced `table` loads) is memory-bound on reading the spline table (`1 KB/edge`).
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
+<a id="gen-conv-bwd-l1-sender"></a>
+#### gen-conv-bwd-l1-sender: sender-owned zero-atomic full `gconv_bwd_L1` (`gconv_bwd_L1r`)
+- Switch: none (reverted).
+- Stage: release (8 December 2026), 5060 Ti only.
+- Design: extended S135's pruned `gconv_bwd_L1sr` (2 floats/ch) to full `L1` (`40` floats/ch `dmid0..3`), staging `x0/x1` in `s_red[0]` and accumulating `dx0/dx1` in registers with fixed-order 4-warp reduction (`REG:96, STACK:0, SHARED:9216` for `C=128`). Passed OMAT-0 medium 3x gate 18/18 and halved run-to-run force jitter on NbCl5 (`2.97e-7 -> 1.65e-7 eV/A`, remaining jitter from `first_bwd_edge_kernel` FP64 atomics), but regressed `+24.3%` on NbCl5 (`1.650 -> 2.051 ms`) and `+38.4%` on SrTiO3 (`7.441 -> 10.296 ms`) because gathering 40 floats/ch of `dmid` per edge costs ~10x more L2/DRAM read traffic than 4 FP32 `atomicAdd`s/ch to `dx`.
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
+<a id="gen-active-f32"></a>
+#### gen-active-f32: zero-FP64 `ref_vec_snd` + `delta_f32` active-edge count for foundation models
+- Switch: none (reverted).
+- Stage: release (8 December 2026), 5060 Ti only.
+- Design: allocated `d_ref_vec_snd` for generic models and ran `compute_and_count_active_f32_kernel` when `delta_f32_ready`. Passed OMAT-0 medium 3x gate 18/18. With `__ldcs` (L2-bypassing), regressed `+37 us` on OFF23-S water (`2.713 -> 2.750 ms`). With `__ldg` against baseline `./libloupmd.so` (which avoids populating `d_ref_vec_snd` on rebuilds), tied on OFF23-S water and OMAT-0 small SrTiO3 while adding 16 B/edge VRAM and rebuild store traffic.
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
+<a id="gen-h2f-coop-split"></a>
+#### gen-h2f-coop-split: cooperative `A`-split + `ldmatrix` in `hgemm2f_kernel`
+- Switch: none (reverted).
+- Stage: release (8 December 2026), 5060 Ti only.
+- Design: replaced per-warp `split2f` (32 calls/thread) + `LDS.64` with cooperative 128-thread `LDG.128` prefetch + 16 `split2f`/thread + `STS.128` into `stage_a` in `ldmatrix` layout (`REG:255, STACK:0`). Passed OMAT-0 medium and MH-1 crystals 3x gates, but regressed MH-1 NbCl5 `+3.1%` (`10.129 -> 10.440 ms`), OMAT-0 NbCl5 `+2.7%` (`1.640 -> 1.685 ms`), and SrTiO3 `+0.6%` (`7.379 -> 7.422 ms`): moving `split2f` out of the `kk` loop serialized it after `HMMA` instead of overlapping it with tensor-core issue.
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
+<a id="gen-conv-bwd-blk512"></a>
+#### gen-conv-bwd-blk512: 512-thread blocks for `gconv_bwd_L1` at `C == 128`
+- Switch: none (reverted).
+- Stage: release (8 December 2026), 5060 Ti only.
+- Design: tested `512` vs `256` threads/block at `C == 128` (same 32 warps/SM occupancy, half smem `47` vs `94 KB`, 9x larger L1 cache). ABBA regressed across all systems: OMAT-0 NbCl5 `1.634 -> 1.662 ms` (`+1.73%`), SrTiO3 `7.359 -> 7.393 ms` (`+0.46%`), OFF23 medium water `6.762 -> 6.859 ms` (`+1.4%`) due to per-warp edge tail imbalance at 16 warps/atom.
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
 ### MACE-POLAR-1 long range
 
 <a id="pol-double-sf"></a>
@@ -5158,6 +5259,60 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
 - Other GPUs: not measured.
 - Status: DEFAULT (bit-exact; timed on the 5060 Ti only).
 - Sources: this file.
+
+<a id="pol-spme-mesh"></a>
+#### pol-spme-mesh: MACE-POLAR-1's k-space on a smooth-PME mesh (after ERStream)
+- Switch: `LOUP_POLAR_KSPACE=auto|direct|mesh` (read at load, `src/polar.cu`; anything else is refused), with
+  `LOUP_POLAR_MESH_SPACING` (A, default 0.7) and `LOUP_POLAR_PME_ORDER` (4, 6, 8, 10; default 8). The mesh needs cuFFT
+  (opened with `dlopen`; the package preloads it from the wheels when the switch is set).
+- Stage: ERStream item 1 (30 November 2026, branch `erstream-ideas`; owner's choices 1a 2a 3a in `ERSTREAM_IDEAS.md`).
+- Prior art: ERStream (Yu, Chen, Zhong, "Scaling charge-aware machine learning molecular dynamics through
+  memory-bounded GPU streaming", arXiv:2611.37665v1, Methods "Electrostatic barrier partition", Eq. 5-6, p. 13, and
+  the half-spectrum workspace, p. 14): learned charges' long range on an FP64 SPME mesh with cuFFT. SPME itself is
+  Essmann et al. (1995); the B-splines, moduli and cuFFT loader are the D3 mesh's (S6-D06), moved to
+  `src/pme_common.cuh`; the grid settings (0.7 A, order 8) are symmetrix 0.3.0's for the same cutoff. What differs
+  from ERStream (smeared monopoles and dipoles, two spins, the hard kcut, eight feature projections, the SCF, Fukui
+  equilibration) is in `ERSTREAM_IDEAS.md`.
+- What: the direct sum keeps its k-set (half space, |k| <= 1.8467 / A) and costs N x K, K growing with the volume.
+  The mesh spreads each channel's monopoles (B-spline weights) and dipoles (their position derivatives) onto a real
+  grid, one D2Z, multiplies in k-space by the kernel of the density basis times the feature basis on the direct
+  sum's own k-vectors (the mask 0 < k^2 <= kcut^2 with K_a >= 2 n_max + 2, so no k-vector is lost or aliased in the
+  half spectrum), Z2D and gathers potentials and their gradients. Per force call: the two SCF steps' features (two
+  widths, l = 0 and 1, per spin), the Coulomb energy of the total charge, and the features' reverse; about 38 FFTs.
+  Stress: the radial part on the spectrum plus the per-atom dipole term. Spline weights in float from the 32-bit
+  fixed-point fractions, grid sums and FFTs in FP64.
+- Results (mesh against direct, one engine per side, `--set crystals`, order 8; queue jobs pid 58246, 63003, 65471):
+  NaCl and NbCl5 agree to the direct sum's float32 phase rounding (forces 4e-7 to 7e-6 eV/A, stress <= 1.3e-8
+  eV/A^3); NaNbO3 up to 1.5e-4 eV/A (POLAR-1-M) and 2.2e-3 (POLAR-1-L NaNbO3_c0), larger at 0.5 A than at 0.7 A, so
+  the model's amplification, not the mesh (the FP64 numpy reference puts the mesh's own error at 1e-8 relative at
+  0.7 A); POLAR-1-S NaNbO3_c0 5 eV/A (the gate's `UNSTABLE` configuration).
+- Gates (0.7 A, order 8, 5060 Ti; queue pids S 69039 / 71174, M 71403 / 71618, L 71703 / 71898, direct baseline
+  73208): POLAR-1-S 5 / 5 (worst force / stress ratio 0.36 / 0.36 with `LOUP_POLAR_FOLD=0`, 0.41 / 0.39 with `=1`),
+  POLAR-1-M 18 / 18 (1.46 / 1.44 and 1.46 / 1.65, NaNbO3), POLAR-1-L 6 / 6 with CPU references (2.21 / 1.45 and
+  2.30 / 1.33; NbCl5_c1's force ratio, which the direct sum on the same build and plans gives as 2.26).
+  The coarsest grid tried passed, so 0.5 / 0.4 A were not gated (owner's choice 1a).
+- Measured (5060 Ti only; POLAR-1-M, Langevin 300 K, 1 fs, skin 0.5, fresh plan directory per process, A B B A in
+  both orders; queue pids 73407, 74054, 74987, 75906), direct -> mesh ms/step: NaCl216 4.00 -> 6.41 (`1.600`; reverse
+  order `1 / 0.622`), NbCl5 3x3x3 (1,944) 17.49 -> 21.74 (`1.243`; `1 / 0.805`), NaCl 4,096 39.52 -> 44.05 (`1.114`;
+  `1 / 0.894`), NaCl 13,824 151.2 -> 141.0 (`0.933`; `1 / 1.072`). The mesh adds a few ms per step that grow slowly with
+  the grid; the direct sum's share grows as N^2: the crossover is between 4,096 and 13,824 atoms on this card, whose
+  FP64 rate is 1/64 of FP32.
+- Profile (POLAR-1-M NaCl 4,096, 72^3 mesh, nsys over 14 calls; queue pids 76620, 76962): per force call the direct
+  sum's k-space kernels 3.1 ms; the mesh 7.3 ms, of which the 38 FP64 FFTs 4.5 ms, spreads 1.2, gathers 1.2, k-space
+  kernels 0.3.
+- A100 (Colab A100-SXM4-40GB, 30 November; same bench, A B B A in both orders), b/a = mesh / direct: POLAR-1-M
+  NaCl216 `1.313` / `1.315`, NbCl5 `1.135` / `1.139`, NaCl 4,096 `1.032` / `1.040`, 13,824 `0.800` / `0.803`, 32,768
+  `0.613` / `0.614` (direct 300.9, mesh 184.5 ms per step); POLAR-1-S NaCl216 `2.229` / `2.257`, 4,096 `1.962` /
+  `1.961`, 32,768 `0.747` / `0.747`. The mesh does not always win there either.
+- Auto (owner's request, 30 November 2026: "maybe just add an automatic tune in the beginning that tests at the atom
+  count whether mesh is faster and turns it on if it is?"): `LOUP_POLAR_KSPACE=auto`, the default, builds both paths at
+  load (the direct sum alone without cuFFT) and, in the first uncaptured pass at a new atom or k-vector count, times
+  one features pass per path (warm-up, best of three, CUDA events) and keeps the faster. `LOUP_DEBUG_POLAR_KSPACE=1`
+  prints it: POLAR-1-S NaCl216 direct 0.050 ms, mesh 0.393 ms -> direct; 13,824 atoms direct 3.18, mesh 3.09 -> mesh;
+  POLAR-1-M 13,824 atoms direct 4.83, mesh 3.09 -> mesh (queue pids 74344, 95927). Memory: auto holds both paths'
+  k-space buffers (the memory plan counts both). Timing auto against the forced paths: STATUS §11.1.
+- Status: ADOPTED as `auto` (the default since 30 November 2026); `direct` and `mesh` force a path. 5060 Ti and A100.
+- Sources: `ERSTREAM_IDEAS.md`, `.tmp_o` scripts of the branch (not kept).
 
 ### Measurements without a switch
 
@@ -5543,6 +5698,66 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
 <a id="tile-overhead-screen"></a>**tile-overhead-screen** (REJECTED, 16 November 2026, 5060 Ti only). S5-T10 listed a receiver-cap screen, graphs per bucket and list builds without host round trips as the way to the 1M-atom speed. The cap screen: kept calls change by under 7% from 8,192 to 65,536 receivers at 320,000 atoms and by under 3% from 16,384 to 49,152 at 1,081,600, the largest cap fastest or tied, so the plan keeps the largest cap that fits. 46 more tiles cost 48 ms, so launches are at most about 1 ms per tile and graphs could save at most 1.5% at the plan's caps; a list rebuild with timed plans costs 190 ms, about 1% of a step at a rebuild every 20 steps. Neither was built. The cost left is the halo: the last-layer sweep is 65% of a kept call. Status §6.23.
 
 <a id="tile-strained-lists"></a>**tile-strained-lists** (ADOPTED, 20 November 2026, 5060 Ti only; LT6 (a) of `LAMMPS_TILED_PLAN.md`, the owner's go D99). Before, any cell not bit for bit the build's dropped the tiled state: the plan, a probe at cap 0, and every tile's list. LAMMPS's `fix npt` through the tiled pair style changes the box in every step, so each step planned and built lists: 491 against 424 ms per step on MH-1 at 50,820 atoms (+16%, §6.40). Now the lists stay while r_list (1 - |F - 1|_F) > r_max and every atom lies within (r_list (1 - |F - 1|_F) - r_max) / 2 of x0 F + t (F = h0^-1 h, t the mean displacement, so the box's dilation about its centre does not count), the variable-cell step's rule; `tile_place_rows_cell_kernel` places each tile's rows in the new cell from the kept offsets. No new device memory. Against the whole call at the strained cell: dE 3.5e-9 to 1.7e-8 eV/atom, dF at most 3.6e-6 eV/Å. MH-1 at 50,820 atoms (8 tiles of at most 12,288), 10 + 30 steps, two rounds: `fix npt` through the pair style 412.4 and 413.2 ms per step, a fixed cell with the virial in every step 410.4 and 413.2, no list build in the measured steps (before: one per step, 491 ms). Status §6.41.
+
+<a id="tile-polar-barrier"></a>
+#### tile-polar-barrier: MACE-POLAR-1 in the tiled call (after ERStream)
+- Stage: ERStream item 2 (30 November - 1 December 2026, branch `erstream-ideas`; owner's choices "1 a 2a", design A
+  in `ERSTREAM_IDEAS.md`, with the hidden fold run in the tiles instead of choice 2a's duplicate weights).
+- Prior art: ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Sec. II.A, Algorithm 1, Eq. 1-3, Fig. 1): a force call
+  split at an electrostatic barrier, tiles forward, one global long-range stage, tiles backward with its adjoint.
+  The tiled engine is LoupMD's (S5); what crosses the barrier here is every layer's output and gradient, not the
+  paper's raw charge and its adjoint.
+- What: for long-range bundles the plain order is F_0 .. F_{L-1}, `SweepHead` (`PolarLR::record` on the whole
+  system, N = n_atoms, h = x[t], dh = dx[t]), B_{L-1} .. B_0; every layer hands its output on (`hand_`), POLAR-1-S
+  (one layer) included. Folded layers' further inputs (`GenericModel::sweep_extras`: POLAR-1-L layer 2 reads layer
+  0's degree 2) are gathered per tile before F_t and B_t and their gradients scattered after B_t. The tile workspace
+  allocates PolarLR for the whole system's rows (`set_lr_rows`, `lr_resize`); the memory plan adds the head's rows,
+  scratch and k-space to the global state. Open domains are refused for long range. The
+  tiled call drops the two-half FP16 GEMMs on a non-finite result and runs again from a fresh workspace and tiled
+  state (a retry on the kept state was finite but wrong: POLAR-1-S 13,824 atoms 0.97 eV/atom off, queue pid 9627).
+- Results (5060 Ti only): `tests/gpu/test_polar_tiled.py`, NaCl 512 atoms sheared, 8 tiles, against the whole call on
+  the same path, S / M / L x direct / mesh x `LOUP_POLAR_HFOLD` 0 / 3: dE <= 1.5e-7 eV/atom, dF <= 4.7e-6 eV/A,
+  dS <= 2.9e-8 eV/A^3 (queue pid 97932); NaCl 13,824 atoms after the FP16 fall-back: S dE 1.2e-6, M 6e-9 eV/atom
+  (pids 74344, 95927). Plan against peak: POLAR-1-M 8,000 atoms 1.039; 32,768 atoms in 27 tiles of 4,096 (10.6 GB
+  budget, another program held about 5 GB) 1.040, kept call 0.515 s, peak 225 kB per atom, the whole system 22.3 GB;
+  46,656 atoms in 27 tiles (13.8 GB budget) 1.036, kept call 0.709 s, whole 31.7 GB; POLAR-1-S 110,592 atoms in 27
+  tiles of 12,288: 1.055, 0.679 s, 93 kB per atom, whole 33.8 GB.
+  The head's whole-system buffers (about 140 kB per atom for POLAR-1-M) limit the reach, not the layer state (33 kB).
+- Host state and wavefront (1 December 2026, owner's request "make sure wavefront and host state also works"): the
+  layers' x / dx in mapped pinned host memory in host-row order, the head reading them over the bus (`head_atom`,
+  `tile_gather_rows_f64_kernel`), extras from host rows, no pipeline or alias; planned only where no device cap fits.
+  Against the whole call (S direct, M mesh fold, L direct fold): dE <= 1.1e-7 eV/atom, dF <= 3.8e-6 eV/A, dS <= 3.1e-8
+  eV/A^3; plan within 6% both ways (POLAR-1-M 8,000 atoms 3,051 / 2,928 MB). POLAR-1-M 46,656 atoms: 1.74 s and
+  8.98 GB peak with it, 0.71 s and 10.52 GB without; POLAR-1-S 110,592 atoms 0.955 s, 9.83 GB, plan / peak 1.058. The
+  wavefront mode runs the barrier order (reported `LOUP_EXEC_TILED`).
+- Status: ADOPTED (the tiled call takes long-range bundles, device or host state). 5060 Ti only. Open: design B or a chunked head for reach;
+  the tiled MD loop and LAMMPS's `capacity tiled` with POLAR are not tested yet.
+- Sources: `ERSTREAM_IDEAS.md`, STATUS §11.2, `tests/gpu/test_polar_tiled.py`.
+
+#### polar-born-charges: Born effective charges of MACE-POLAR-1 (after ERStream)
+- Stage: ERStream item 3 (1 December 2026, branch `erstream-ideas`; owner's choices "1 a 2 tiled calls too 3 try it
+  out").
+- Prior art: ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7 and 10): Z*_i = s q_i I + a pair term of
+  the raw local charges' Jacobian, s fitted to DFPT. POLAR-1's charges are global (Fukui step, SCF) and it has atomic
+  dipoles, so here every dependence is differentiated and no s is applied.
+- What: `PolarLR::set_charge_seed` adds a seed s [n, 4] to dE/dqt before the head's backward; the backward is linear in
+  its seeds, so a seeded pass less a plain pass is -d(s . qt)/dr (`charge_gradients`, streamed seeds, uncaptured whole
+  passes or tiled calls with the seed mapped to the head's rows, host state included). Born charges: frame "given"
+  (d mu/dr of MACE's `dipole`, 3 + 3 + 1 passes, sum rule exact, sublattice sums = zone-centre Z*) and frame "atom"
+  (each atom's minimum image, 3 passes per atom, `atoms=` subsets). A pass that ends non-finite with the two-half FP16
+  GEMMs on drops them (`drop_hybrid`) and every pass runs again (SrTiO3: a seed of the positions drives POLAR-1-S's
+  backward beyond binary16; single Z up to 32 e).
+- Results (5060 Ti only, `tests/gpu/test_polar_born.py`): given frame against MACE float64 autograd of `dipole`, NaCl 64 atoms: dZ 1.3e-6 e (S), 2.5e-6 e (M), sum rule
+  4e-8; SrTiO3 3x3x3 POLAR-1-S after the FP16 fall-back: 4e-4 e on |Z| up to 32 e; atom frame against central
+  differences 6e-4 to 1.1e-3 e, image move 3e-8 e (given: 0.59 e); tiled (8 tiles, device and host state)
+  against whole 4e-6 to 7e-6 e. Zone-centre charges (sublattice sums of the given frame) converge with the cell;
+  the atom frame does not (POLAR-1-S Na 0.62, 0.57, 0.34 e at 64, 216, 512 atoms). Against DFPT (QE 7.6 ph.x,
+  PBE): NaCl 1.100 vs S 0.489, M 0.770, L 0.674; SrTiO3 Sr / Ti / O par / O perp 2.55 / 7.25 / -5.76 / -2.02 vs
+  M 0.73 / 0.53 / -0.81 / -0.23. The paper's single factor s fits NaCl only (M 1.43); on SrTiO3 M needs s = 7.1
+  and misses by 44% rms: not adopted. POLAR-1-L's charges on perfect SrTiO3 are +69 e for Sr (MACE float64 the
+  same).
+- Status: ADOPTED as an output (off by default, not on the MD path). 5060 Ti only.
+- Sources: `ERSTREAM_IDEAS.md` item 3, STATUS §11.3, `tests/gpu/test_polar_born.py`.
 
 [s621]: STATUS_AND_PROFILE.md#621-tile-gemm-size-buckets-16-november-2026-0410
 [s634]: STATUS_AND_PROFILE.md#634-tiled-md-on-the-device-and-where-the-tiled-calls-time-goes-16-november-2026-planmd-o31
