@@ -732,6 +732,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-lr-chunks](#tile-lr-chunks) | MACE-POLAR-1's tiled head in chunks of 8,192 rows: each SCF step's mixing, readout MLP and their reverse and the electron energy per chunk, the reverse recomputing its chunk's forward; the SCF's sums, the k-space and the degree-l blocks stay whole-system. The plan takes it where no plan fits with the whole head | `LOUP_POLAR_CHUNK=0` (never; `=<rows>` always, in tiled calls) | tiled (long range) | DEFAULT where the whole head does not fit (`sm_120`; 5060 Ti only) | tiled-modes list 2 item 1 | head 138,864 -> 17,576 B per atom (POLAR-1-M) and 71,267 -> 5,288 (S); 5060 Ti capacity POLAR-1-M 54,872 -> 110,592 atoms (device state) and 287,496 (host state), POLAR-1-S 140,608 -> 512,000 / 681,472; 46,656 atoms unchanged `0.997` | this file |
 | [tile-wave-thin](#tile-wave-thin) | The wavefront's grid in layers twice as thin along its axis and blocks sqrt(2) times wider across (FastMACE idea 4): fewer rows in flight between a tile's first and third sweep | `LOUP_TILE_WAVE_THIN=1` (cubic blocks; any f from 1 to 8) | tiled (wavefront) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 7 | row pool 0.229 -> 0.150 of the atoms at 8.0M / cap 6,144 (rows 2.8% fewer); 5060 Ti device-state record 13,720,000 -> 20,480,000 OMAT-0 medium atoms (37.9 s a call); 8,008,065 default plan cap 6,144 -> 16,384 `0.988`; 1,080,000 `1.000`; MH-1 80,000 `0.998` | this file |
 | [tile-host-pool-default](#tile-host-pool-default) | Measurement (tiled-modes list 2 idea 2): the wavefront's host pool as the capacity plan's default where the device pool forces small caps or refuses | none (the plan as it is) | tiled (plan) | MEASURED, kept (5060 Ti; murphy RTX 4000 Ada) | tiled-modes list 2 | the plan already takes the host pool where the device state does not fit (pass 3 and the exact retry): 29,160,000 OMAT-0 medium atoms on the 5060 Ti (host pool at 6,144, 122 B of device memory per atom, 22.8 GiB pinned), 135,000,000 on the 20 GB Ada with 250 GB of host memory (32,768, 108 B per atom, 123 GiB pinned); S5-T07's 150 B met. Where the device pool fits it stays: 26,796,875 atoms on the Ada, device pool at 12,288 58.77 s, host pool at 65,536 66.66 s (`1.134`) | this file |
+| [tile-recompute-l0](#tile-recompute-l0) | Bound (tiled-modes list 2 idea 3): no stored layer-0 outputs; each tile's last-layer sweep runs layer 0's forward on all its rows (locals and ghosts) from a second halo of positions, so only the gradient sums stay | none (not built) | tiled (two-layer models) | NOT BUILT (measured bound, 5060 Ti) | tiled-modes list 2 | saves half the layer state (the device pool's 374 of 556 B per atom at the 5060 Ti's limit: about 187 B); costs layer 0's forward on 0.6-1.7 more rows per atom: OMAT-0 medium +8% (cap 65,536) to +20% (4,096), MH-1 +16-28%, and the ghost rows' edges in the lists (host pool: +190-500 B per atom of pinned lists against about 260 B of blocks saved) | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -6285,6 +6286,38 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
   150 B per atom is met by the host pool (108-122 B). The limits now: the host's memory for the pool's blocks and the
   lists (about 30M atoms on the 39 GB PC), and the device at about 70M (16 GB) or 140M (20 GB).
 - Records: status §12.14.
+
+<a id="tile-recompute-l0"></a>
+#### tile-recompute-l0: recompute layer 0 instead of storing it (tiled-modes list 2 idea 3): not built
+- Switch: none (the owner's list named `LOUP_TILE_RECOMPUTE_L0`; not built).
+- Stage: `plans/tiled-modes.md`, list 2 idea 3 (the owner's standing goal of 9 December 2026).
+- What it would be: a two-layer model's tiled call stores layer 0's outputs (`x`) of every atom (or of the
+  wavefront's pool rows) between the tile's first sweep and its neighbours' last-layer sweeps, and their gradient
+  sums (`dx`) until the tile's layer-0 backward sweep. Recomputing `x` instead means the last-layer sweep runs layer
+  0's forward on all of its rows, ghosts included, which needs every ghost row's own senders (a second halo of
+  positions and the ghost rows' edges in the tile's list); `dx` stays. (Item 11's one-pass tile, which drops `dx`
+  too, was bounded at 1.37-1.51x the sweeps' work.)
+- Measured (5060 Ti, `lib_c1c` = `322e44d`, device state in the plain order, `LOUP_DEBUG_TILE_TIMES=1`, a warm-up
+  and 2 calls, `.tmp_o/j32.sh`): per call, layer 0's forward sweeps / the last layer's / layer 0's backward:
+
+  | Case | Cap (tiles) | Call | Layer 0 forward | Last layer | Layer 0 backward |
+  | --- | --- | --- | --- | --- | --- |
+  | OMAT-0 medium 1,080,000 | 65,536 (27) | 1,970 ms | 232-238 ms (12%) | 1,268-1,300 ms | 409-418 ms |
+  | OMAT-0 medium 1,080,000 | 16,384 (125) | 1,917 ms | 219-223 ms (11.5%) | 1,266-1,268 ms | 396 ms |
+  | MH-1 320,000 | 16,384 (27) | 1,797 ms | 297 ms (16.5%) | 880 ms | 608-611 ms |
+
+  Rows per atom (locals and ghosts) from the plan census (`.tmp_o/j30.sh`): 1.62-1.64 at 65,536, 2.05 at 16,384,
+  2.61-2.69 at 4,096-6,144 (OMAT-0 medium, 8M-29M atoms).
+- Bound: layer 0's forward on (rows per atom - 1) more rows: OMAT-0 medium +0.63 x 12% = +7.6% at 65,536, +12% at
+  16,384, +20% at 4,096; MH-1 +16% to +28%; before the second halo's list builds, slots and workspace. Bytes: half
+  the layer state, which matters only where the layer state is on the device: the device pool at the 5060 Ti's
+  device-state limit (20,480,000 atoms, cap 4,096) holds 374 of its 556 B per atom (about 187 B saved, 34%). With
+  the layer state in host memory (the wavefront's host pool, which the plan already takes past the device state's
+  limit: list 2 idea 2) the blocks' half is about 0.26 kB per atom of pinned memory at 29.16M atoms, while the ghost
+  rows' edges would add (rows per atom - 1) x 308 B = 190-500 B per atom of pinned lists. Not built: the call cost
+  is well above 3% at every cap, and the capacity it buys (the device state's limit) is already passed by the host
+  pool at 122 B of device memory per atom.
+- Records: status §12.15.
 
 ### Dispersion
 

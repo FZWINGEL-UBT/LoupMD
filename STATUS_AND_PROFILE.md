@@ -4544,3 +4544,13 @@ plan the host pool at 6,144 with 122 B of device memory per atom and 22.8 GiB pi
 pinned). S5-T07's 150 B per atom is met. Where the device pool fits it stays: 26,796,875 atoms on the Ada, device pool
 at 12,288 58.8 s per call, host pool at 65,536 66.7 s (`1.134`). The 5060 Ti's device would hold about 70M atoms in the
 host pool; this PC's host memory stops it near 30M. No plan change.
+
+### 12.15 Recompute layer 0 instead of storing it (list 2 idea 3): bounded, not built
+
+Recomputing layer 0's outputs in the last-layer sweep (ledger [tile-recompute-l0](OPTIMISATION_LEDGER.md#tile-recompute-l0))
+would save half the layer state, but layer 0's forward then runs on every row of a tile, ghosts included: 1.6-2.7 rows
+per atom where it now runs on one. Layer 0's forward is 11.5-12% of an OMAT-0 medium call and 16.5% of an MH-1 call
+(5060 Ti, 1,080,000 / 320,000 atoms), so the bound is +8% (OMAT-0 medium, cap 65,536) to +20% (cap 4,096) and
++16-28% for MH-1, before the second halo's lists. The bytes it saves (about 187 B per atom at the device state's
+limit) buy capacity only where the layer state is on the device, and the wavefront's host pool already carries the
+plan past that limit (idea 2). Not built.
