@@ -789,6 +789,16 @@ struct DevCompose {
 // every family, gated in S75g), 8.9 (RTX 4000 Ada, List 30: 1.14-1.84x across families, gated on leto/leeloo) and
 // 8.6 (RTX A4000, List 33: 0.60-0.92 of the plain path's step with the rest of the tuned set, gated on
 // trillian/coraline); other GPUs keep the plain path.
+static bool device_cc_in(std::initializer_list<std::pair<int, int>> ccs) {
+    int dev = 0, major = 0, minor = 0;
+    CUDA_CHECK_THROW(cudaGetDevice(&dev));
+    CUDA_CHECK_THROW(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
+    CUDA_CHECK_THROW(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev));
+    for (const auto& c : ccs)
+        if (c.first == major && c.second == minor) return true;
+    return false;
+}
+
 bool folds_measured_here() {
     int dev = 0, major = 0, minor = 0;
     CUDA_CHECK_THROW(cudaGetDevice(&dev));
@@ -886,7 +896,9 @@ void GenericModel::setup_polar_h2() {
     const char* e = std::getenv("LOUP_POLAR_H2");
     if (e && (e[0] == '0' || e[0] == '1')) {
         if (e[0] == '0') return;
-    } else if (!device_is_tuned_generic_cc()) {
+    } else {
+        // opt-in since the per-GPU screen of 9 December 2026: MACE-POLAR-1-M 0.82-0.89 of the step without it
+        // on 12.0, 8.9 and 8.6, 1.07-1.09x with it on 9.0 and 10.0
         return;
     }
     if (const char* mm = std::getenv("LOUP_POLAR_H2_MINM"); mm && *mm) polar_h2_min_m_ = std::atoi(mm);
@@ -2038,7 +2050,9 @@ void GenericModel::setup_chain_fold(const Bundle& b) {
     if (lr_ || nL < 2) return;
     const char* env = std::getenv("LOUP_CHAIN_FOLD");
     if (env && env[0] == '0') return;
-    if (!folds_measured_here() && !(env && env[0] == '1')) return;
+    // cc 9.0 and 10.0 since the per-GPU screen of 9 December 2026: 0.21-0.66 of the step on H100 and B200 (every
+    // short-range family)
+    if (!folds_measured_here() && !device_cc_in({{9, 0}, {10, 0}}) && !(env && env[0] == '1')) return;
     const GenericLayer* last = layers_.back();
     if (!last->ro_folded || last->readout < 1) return;
     for (int t = 0; t < nL - 1; ++t) {
