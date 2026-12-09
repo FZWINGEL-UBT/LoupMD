@@ -4352,3 +4352,23 @@ as MACE float64 does.
 The tiled and memory-plan tests rerun with this work: `test_tiled.py` 62 passed (host state and wavefront included), `test_memory_plan.py` 9 of 10;
 `test_memory_plan.py::test_the_tiled_plan_is_the_calls_device_peak[0.25]` fails by itself with the same numbers on
 the branch's library of 30 November, before this work (plan 2,238 MB, peak 3,274 MB; another program held 2.2 GB of the card).
+
+## 12. Large-cell modes: census, the fold in the wavefront and the host state (9 December 2026, branch `tiled-modes`, 5060 Ti only)
+
+The work list is `plans/tiled-modes.md`; the owner's go of 9 December covers its items 1-3.
+
+### 12.1 What binds the capacity plan (item 1)
+
+`LOUP_DEBUG_PLAN=1` now prints each cap the plan's search tries and, for the cap it settles on, the exact plan's
+device bytes per atom by item (ledger [tile-capacity-census](OPTIMISATION_LEDGER.md#tile-capacity-census)).
+
+- OMAT-0 medium 12,301,875 atoms is refused by the exact plan, not by the search: the search's estimate puts the
+  wavefront at cap 4,096 with host lists at 10.70 GiB (allowed 11.47), so pass 3 (the pool in host memory) is never
+  tried; the exact plan counts 11.88 GiB. The pool is 734 of the 982 B per atom, the tile rows 174 B, the
+  whole-system arrays 72 B.
+- MH-1 cubes from 2.56M atoms are refused: the folded plain order needs 10.30 GiB of state and 4.22 GiB of workspace
+  at 4,096 (MH-1's workspace is 3.3-4.9 GiB), the unfolded host state 39.5 GiB of pinned memory against 22.8; the
+  wavefront does not apply to cubes (fewer than 12 layers of tiles).
+- Per-tile overhead: OMAT-0 medium 2,560,000 atoms on the device, cap 4,096 (891 tiles) 4.800 s per call, 8,192
+  (441) 4.666 s, 16,384 (288) 4.685 s; in one `nsys` call at 4,096 the GPU is idle 5.4% of the span, in about
+  100,000 launch gaps of 2.5 us. Item 9 is worth at most about 5% at the smallest cap.

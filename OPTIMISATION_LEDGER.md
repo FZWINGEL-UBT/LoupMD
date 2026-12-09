@@ -720,6 +720,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | tile-lists-across-steps | The tiled state (plan, kept lists, whole-system buffers) stays between tiled calls until an atom moves skin/2; a kept call refreshes the tiles' positions on the device | none | generic, tiled | ADOPTED | S5 | NVE 320,000 atoms: 1.120 s per step (3.50 us/atom, 2.1x the whole-system call per atom), 55 list builds in 1,000 steps | [§6.18][s618] |
 | [tile-strained-lists](#tile-strained-lists) | The tiled state's lists kept across a change of the cell (a barostat, LAMMPS's `fix npt` through the pair style) while the strain since their build leaves the atoms room: the whole system's variable-cell rule on the displacement from x0 F less its mean; the rows' places refreshed in the new cell | none | generic, tiled | ADOPTED | O42, D99 | MH-1 50,820 atoms, `fix npt` through the pair style: 491 -> 412.4 / 413.2 ms per step (a fixed cell with the virial: 410.4 / 413.2); no list build in 30 measured steps, before one per step | [§6.41][s641] |
 | [tile-polar-barrier](#tile-polar-barrier) | MACE-POLAR-1 in the tiled call: forward sweeps over every layer, one whole-system long-range head (`SweepHead`), backward sweeps with the head's dE/dh as the adjoint, after ERStream's electrostatic barrier (Yu, Chen, Zhong, arXiv:2611.37665v1, Sec. II.A, Algorithm 1); the hidden fold runs in the tiles (`sweep_extras`); host state and wavefront mode since 1 December | none (the tiled call; `LOUP_POLAR_KSPACE` as whole calls; `LOUP_TILE_HOST_STATE`) | POLAR, tiled | ADOPTED (5060 Ti only) | ERStream item 2 | tiled against whole dE <= 1.5e-7 eV/atom, dF <= 4.7e-6 eV/A; POLAR-1-M 46,656 NaCl atoms in 27 tiles (whole: 31.7 GB); host state 8.98 instead of 10.52 GB, 1.74 instead of 0.71 s | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
+| [tile-capacity-census](#tile-capacity-census) | Measurement (tiled-modes item 1): `LOUP_DEBUG_PLAN=1` prints each cap the capacity plan tries and the exact plan's device bytes per atom by item; what refuses 12.3M OMAT-0 atoms and MH-1 cubes above 1.08M; GPU idle per tile at cap 4,096 | `LOUP_DEBUG_PLAN=1` (prints only) | tiled (plan) | MEASURED (5060 Ti only) | tiled-modes 1 | OMAT-0 12,301,875 atoms: the search's estimate 10.70 GiB fits at cap 4,096, the exact plan 11.88 of 11.47 GiB does not, so the host pool is never tried; the wavefront pool is 734 of 982 B per atom; 2,560,000 atoms at cap 4,096 (891 tiles): GPU idle 5.4% of the call | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -5773,6 +5774,49 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
 [s637]: STATUS_AND_PROFILE.md#637-lammpss-nvt-and-npt-at-the-engines-step-time-19-november-2026-planmd-o40
 [s639]: STATUS_AND_PROFILE.md#639-the-benchmarks-warm-up-and-systems-without-a-rebuild-20-november-2026-planmd-o41
 [s641]: STATUS_AND_PROFILE.md#641-barostats-in-tiled-mode-20-november-2026-planmd-o42-d99
+
+<a id="tile-capacity-census"></a>
+#### tile-capacity-census: what binds the capacity plan, and the GPU's idle time per tile (tiled-modes item 1)
+- Switch: none. `LOUP_DEBUG_PLAN=1` now also prints every cap the plan's search tries (`plan try:` state and
+  workspace against the allowed device memory; `plan host room:` the host state's pinned bytes against two thirds of
+  `MemAvailable`) and, for the cap it settles on, the exact plan's device bytes per atom by item (`plan census:`).
+  Code: `src/engine.cu`, `plan_execution_impl` (`fits`, `hs_room`, the exact section). Plans only; no call changes.
+- Stage: `plans/tiled-modes.md` item 1 (9 December 2026), the owner's go for items 1-3.
+- Plans (5060 Ti, 12.7 GiB free of 16 GB, 34-35 GiB `MemAvailable`; cubes of SrTiO3, 0.04 A rattle;
+  `.tmp_o/plan_census.py`, `census_job.sh`, `census_i1.err`):
+
+  | Model | Atoms | Plan | Device per atom (exact plan) |
+  |---|---|---|---|
+  | OMAT-0 medium | 8,008,065 | wavefront at 6,144, host lists, 2,016 tiles; 9.37 of 11.48 GiB | tile rows 152 B, whole arrays 72, pool 937 (0.229 of the atoms), adjoint 3 |
+  | OMAT-0 medium | 10,985,000 | wavefront at 4,096, 3,825 tiles; 10.60 of 11.48 GiB | tile rows 163 B, whole 72, pool 745 (0.182), adjoint 2 |
+  | OMAT-0 medium | 12,301,875 | refused: the exact plan at 4,096 needs 11.88 of 11.47 GiB | tile rows 174 B, whole 72, pool 734 (0.179), adjoint 2; workspace 0.63 GiB |
+  | OMAT-0 medium | 20,480,000 | refused: 13.58 GiB at 4,096; the host pool 16.71 + 19.12 GiB against 22.6 | - |
+  | MH-1 (omat_pbe) | 1,080,000 | folded plain order at 6,144, lists on the device; 8.57 of 11.39 GiB | tile rows 145 B, whole 72, list edges 796, state 4,224, adjoint 25; workspace 3.28 GiB |
+  | MH-1 | 2,560,000 | refused: folded state 10.30 + workspace 4.22 GiB at 4,096; the unfolded host state 39.5 GiB against 22.8 | - |
+  | MH-1 | 5,000,000 | refused (20.2 GiB state at 4,096) | - |
+
+  The `LOUP_TILE_FOLD=0` plans are the same for OMAT-0 (its wavefront does not fold); MH-1 1,080,000 then takes the
+  host state at 8,192 with 16.3 GiB pinned.
+- What binds 12.3M OMAT-0 atoms: the search's estimate (`tiled_at`) puts the wavefront at 4,096 with host lists at
+  9.74 + 0.96 = 10.70 GiB, inside the 11.47 allowed, so the passes stop there and never reach pass 3 (the pool in
+  host memory). The exact plan (`tile_shape`'s rows and pool) then counts 11.88 GiB, 1.18 GiB (11%) more than the
+  estimate, and refuses. The refusal's text ("the layer state in host memory would exceed two thirds") comes from the
+  plain host state's check (47 GiB against 23), not from the host pool. By the 20.48M figures the host pool at
+  12.3M would need about 10.0 GiB of lists and 11.5 GiB of pool, near the 23 GiB share: no host-state run was made
+  (above the pinned records so far).
+- What the device holds per atom at the limit: the wavefront's pool is 734-937 B per atom (about 4.1 KB per pool
+  row, 18-23% of the atoms), the tile rows 152-174 B (2.5-2.8 rows per atom at 4,096-6,144), the whole-system arrays
+  72 B. S5-T07's 150 B per atom therefore needs the pool off the device (item 4) and the tile rows narrowed (item 6).
+- Per-tile overhead (quiet reservation, `.tmp_o/ovh_job.sh`; OMAT-0 medium 2,560,000 atoms, device state,
+  `LOUP_TILE_HOST_STATE=0`, one library, fresh plan directories, median of 3 calls): cap 4,096 (891 tiles)
+  4.800 s, 8,192 (441) 4.666 s, 16,384 (288) 4.685 s; 32,768 ran out of device memory. One `nsys` call at 4,096
+  (`--cuda-graph-trace=node`, `.tmp_o/busy.py`): span 4.785 s, GPU busy 4.526 s (94.6%), idle 259 ms in 102,929
+  gaps between operations, of which 160 gaps of 50 us or more add to 22 ms: about 0.29 ms of idle GPU per tile, in
+  2.5 us launch gaps rather than host waits. Item 9 (per-tile overhead) is therefore worth at most about 5% at
+  cap 4,096, and less at the plan's larger caps.
+- Status: MEASURED (5060 Ti only). The debug prints stay; nothing else changes.
+- Sources: this file; `plans/tiled-modes.md`; `.tmp_o/census_i1.jsonl`, `census_i1.err`, `ovh.jsonl`,
+  `ovh4096_cuda_gpu_trace.csv`.
 
 ### Dispersion
 

@@ -7512,14 +7512,26 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     const double slot_room = 1.5 * 8.0 * n * epl;
     double shown_g = 0.0, shown_w = 0.0;  // the last estimate tried (for the refusal's message)
     bool host_short = false;              // a host state step was left out for the host memory
+    // LOUP_DEBUG_PLAN=1 (tiled-modes item 1): every cap the search tries, and what binds it
+    const bool dbg = std::getenv("LOUP_DEBUG_PLAN") && std::getenv("LOUP_DEBUG_PLAN")[0] == '1';
     auto fits = [&](double c) {  // the tile's own list stays within the edge limit, with 10% for its densest region
         if (std::isfinite(global)) { shown_g = global; shown_w = ws; }
-        return global + ws <= allowed && std::min(c, n) * epl * 1.1 <= (double)h->edge_limit;
+        const bool ok = global + ws <= allowed && std::min(c, n) * epl * 1.1 <= (double)h->edge_limit;
+        if (dbg)
+            std::fprintf(stderr, "plan try: cap %6.0f hstate %d host lists %d plain_only %d: state %.2f + workspace "
+                         "%.2f GiB against %.2f allowed: %s\n", c, hstate, (int)host, (int)plain_only,
+                         global / 1073741824.0, ws / 1073741824.0, allowed / 1073741824.0, ok ? "fits" : "no");
+        return ok;
     };
     auto hs_room = [&](double c, int form) {  // the host side of the host state's step at cap c
         double g = 0.0, w = 0.0;
         tiled_at(c, true, g, w, form);
         const bool ok = host_need + hstate_host <= kHostStateShare * host_avail;
+        if (dbg)
+            std::fprintf(stderr, "plan host room: cap %6.0f form %d: lists %.2f + layer state %.2f GiB against %.2f "
+                         "(2/3 of %.2f available): %s\n", c, form, host_need / 1073741824.0,
+                         hstate_host / 1073741824.0, kHostStateShare * host_avail / 1073741824.0,
+                         host_avail / 1073741824.0, ok ? "fits" : "no");
         host_short |= !ok;
         return ok;
     };
@@ -7690,6 +7702,23 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // a plan of thousands of tiles holds more (13,720,000 atoms at cap 4,096: 12.4 GiB against 11.8 allowed).
         // Then the next smaller cap, or the refusal below. A cap the caller set is taken as it is.
         exact_fits = exact_ws + kept <= allowed;
+        if (dbg) {  // tiled-modes item 1: the device bytes per atom by item at this cap
+            const double rows_b = (double)shape.rows_total * (4 + 24 + 4 + 24) + 4.0 * (n + (double)shape.tiles) +
+                                  (shape.wave ? 4.0 * (double)shape.rows_total : 0.0);
+            const double lists_b = host ? 0.0 : n * epl * (compact ? 8.0 : (double)kTileFullEdgeB);
+            const double layer_b = hstate == 0 ? (shape.wave ? (double)shape.pool_rows : n) *
+                                                     (fold_x ? fold_per_atom : layer_per_atom)
+                                               : (hstate == 1 && !lr ? 4.0 * ring_per_row * rows_max : 0.0);
+            std::fprintf(stderr, "plan census: cap %d hstate %d host lists %d wave %d fold %d: %lld tiles, %.3f rows "
+                         "per atom, pool %.3f of the atoms, %.1f edges per atom; per atom: tile rows %.1f B, whole "
+                         "arrays 72 B, device list edges %.1f B, layer state %.1f B, adjoint rows %.1f B, long range "
+                         "%.1f B; workspace %.2f GiB; device %.2f of %.2f GiB allowed: %s\n", cap, hstate, (int)host,
+                         (int)shape.wave, (int)fold_x, (long long)shape.tiles, (double)shape.rows_total / n,
+                         shape.wave ? (double)shape.pool_rows / n : 1.0, epl, rows_b / n, lists_b / n, layer_b / n,
+                         (fold_x ? fold_adj_row : adj_per_row) * rows_max / n, lr ? (lr_whole + 4.0 * n) / n : 0.0,
+                         exact_ws / 1073741824.0, (exact_ws + kept) / 1073741824.0, allowed / 1073741824.0,
+                         exact_fits ? "fits" : "no");
+        }
         if (!exact_fits && h->exec_receivers <= 0) {
             while (cap_i < (int)(sizeof(kCaps) / sizeof(kCaps[0])) && kCaps[cap_i] >= cap) ++cap_i;
             if (cap_i < (int)(sizeof(kCaps) / sizeof(kCaps[0]))) {

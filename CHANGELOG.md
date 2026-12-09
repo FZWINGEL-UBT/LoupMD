@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `LOUP_DEBUG_PLAN=1` also prints each receiver cap the tiled capacity plan tries (device memory against the allowed figure, the host state's pinned memory against its share) and the chosen plan's device bytes per atom by item.
 - Changed: the engine's integrators, thermostats and barostats follow LAMMPS's equations, coefficients and step order
   (`fix nve`, `fix langevin`, `fix temp/csvr`, `fix nvt` / `fix npt`, `fix temp/berendsen`, `fix press/berendsen`,
   `fix press/langevin`) in place of ASE's, with `fix baoab` as `LOUP_BAOAB` (NVT) and `LOUP_BAOAB_PRESS_NPT`;

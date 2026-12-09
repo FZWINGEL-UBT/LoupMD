@@ -63,6 +63,10 @@ order at one cap 0.724 in the plain order's favour (80,000 atoms).
 8. Not tiled-speed work, left as they are: LT6 (b) (waits for a user case), S5-T12 (B) (post-release), three-layer
    models in the wavefront (OMOL-0 only), D3 in tiled MD (host loop).
 
+## Progress
+
+- Item 1 done (9 December): ledger `tile-capacity-census`, status §12.1. 12.3M OMAT-0 atoms: the search's estimate (10.70 GiB) fits at 4,096, the exact plan (11.88 of 11.47) does not, so the host pool is never tried; GPU idle per tile 5.4% at cap 4,096 (2.56M atoms, 891 tiles). `large-cells.md`'s fold sentence fixed.
+
 ## Ordered work list
 
 Gains are estimates from the measurements named, not results. "Risk" covers correctness and the machine (pinned host
