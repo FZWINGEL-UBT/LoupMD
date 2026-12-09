@@ -571,20 +571,26 @@ def test_the_plan_puts_the_wavefronts_row_pool_in_host_memory_below_the_device_p
     assert abs(e1 - e0) / len(at) <= 1e-8 and np.abs(f1 - f0).max() <= 1e-5 and np.abs(s1 - s0).max() <= 1e-8
 
 
-# tiled-modes item 2: (name, env) of a side that folds like the plain order on the device
+# tiled-modes items 2 and 3: (name, env) of a side that folds like the plain order on the device
 FOLD_SIDES = [
     ("wavefront", {"LOUP_TILE_WAVEFRONT": "1", "LOUP_TILE_HOST_STATE": "0"}),
+    ("wavefront_host_pool", {"LOUP_TILE_WAVEFRONT": "1", "LOUP_TILE_HOST_STATE": "1"}),
+    ("host_state_alias", {"LOUP_TILE_WAVEFRONT": "0", "LOUP_TILE_HOST_STATE": "1"}),
+    ("host_state_no_alias", {"LOUP_TILE_WAVEFRONT": "0", "LOUP_TILE_HOST_STATE": "1", "LOUP_TILE_HOST_ALIAS": "0"}),
+    ("host_state_no_pipe", {"LOUP_TILE_WAVEFRONT": "0", "LOUP_TILE_HOST_STATE": "1", "LOUP_TILE_HOST_PIPE": "0"}),
 ]
 
 
 @pytest.mark.parametrize("model", ["mace-mh-1.model", "mace-omat-0-medium.model"])
 @pytest.mark.parametrize("side,env", FOLD_SIDES, ids=[s[0] for s in FOLD_SIDES])
 def test_the_wavefront_and_the_host_state_fold_as_the_plain_order(model, side, env, monkeypatch, capfd):
-    """tiled-modes item 2: the wavefront's device pool folds the skip chain as the plain order on the device does:
-    layer 0's sweeps hand on layer 1's x and the readout hidden (the receivers' rows only) in pool rows. Without
-    hybrids it gives the folded device plain order's numbers at the same cap, in the building call and a kept one,
-    on its own tiles (its plan splits the faces: energy 1e-9 relative, as the unfolded wavefront test).
-    LOUP_TILE_FOLD=0 keeps the unfolded paths (the other tests of this file)."""
+    """tiled-modes items 2 and 3: the wavefront (row pool on the device or in host memory) and the plain order's host
+    state fold the skip chain as the plain order on the device does: layer 0's sweeps hand on layer 1's x and the
+    readout hidden (the receivers' rows only), in pool rows or host rows. Without hybrids each gives the folded
+    device plain order's numbers at the same cap, in the building call and a kept one: the host state on the same
+    tiles up to the order of the float32 sums (1e-8 eV/atom), the wavefront's device pool on its own tiles (its plan
+    splits the faces: energy 1e-9 relative, as the unfolded wavefront test) and its host pool at 1e-8 eV/atom (its
+    blocks sum in another order). LOUP_TILE_FOLD=0 keeps the unfolded paths (the other tests of this file)."""
     at = srtio3(1).repeat((32, 6, 6))                  # 5,760 atoms in a rod: several layers of tiles along it
     at.positions += np.random.default_rng(21).normal(scale=0.04, size=at.positions.shape)
     moved = at.positions + np.random.default_rng(22).normal(scale=0.01, size=at.positions.shape)

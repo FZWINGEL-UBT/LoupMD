@@ -4382,3 +4382,17 @@ ms (`0.851`), OMAT-0 medium 1,081,600 forced at 16,384 1,951.0 -> 1,878.6 ms (`0
 the plan's wavefront (6,144) 15.15 -> 14.52 s (`0.958`); MH-1 2,100,000 in a rod, whose plan is the folded plain
 order, ties. Accuracy against the folded plain order on the device: forces within 2.2e-6 eV/A. OMAT-0's folded pool
 is 3% larger per row, about 2% of its device capacity at the margin (10,985,000 atoms still fit).
+
+### 12.3 The fold with the layer state in host memory (item 3)
+
+The plain order's host state and the wavefront's host pool now fold the skip chain (ledger
+[tile-fold-host-state](OPTIMISATION_LEDGER.md#tile-fold-host-state)), except with the long range; `LOUP_TILE_FOLD=0`
+keeps them unfolded. Against the branch base (A B B A B A A B, fresh plans, host state forced): MH-1 320,000 atoms at
+16,384 2,119 -> 1,765 ms (`0.833`), MH-1 80,000 in the wavefront's host pool at 8,192 916 -> 578 ms (`0.631`),
+OMAT-0 medium 320,000 at 16,384 551 -> 534 ms (`0.968`), 1,080,000 at 65,536 1,974 -> 1,928 ms (`0.977`). Forces
+within 2.5e-6 eV/A of the folded device plain order. MH-1 cubes now plan up to 5,000,000 atoms on this card (the
+host state at 4,096, 18.2 GiB pinned; not run), where 2,560,000 was refused.
+
+Open after items 1-3: the 12.3M OMAT-0 refusal (the search's estimate is 11% under the exact plan and never tries
+the host pool; item 4 with the estimate fixed), MH-1 runs above 1.08M atoms on the host state (they need the owner's
+go for their pinned memory), and the plan's device-against-host-state rules, measured before the fold.

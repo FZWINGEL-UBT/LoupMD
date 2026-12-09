@@ -722,6 +722,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-polar-barrier](#tile-polar-barrier) | MACE-POLAR-1 in the tiled call: forward sweeps over every layer, one whole-system long-range head (`SweepHead`), backward sweeps with the head's dE/dh as the adjoint, after ERStream's electrostatic barrier (Yu, Chen, Zhong, arXiv:2611.37665v1, Sec. II.A, Algorithm 1); the hidden fold runs in the tiles (`sweep_extras`); host state and wavefront mode since 1 December | none (the tiled call; `LOUP_POLAR_KSPACE` as whole calls; `LOUP_TILE_HOST_STATE`) | POLAR, tiled | ADOPTED (5060 Ti only) | ERStream item 2 | tiled against whole dE <= 1.5e-7 eV/atom, dF <= 4.7e-6 eV/A; POLAR-1-M 46,656 NaCl atoms in 27 tiles (whole: 31.7 GB); host state 8.98 instead of 10.52 GB, 1.74 instead of 0.71 s | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 | [tile-capacity-census](#tile-capacity-census) | Measurement (tiled-modes item 1): `LOUP_DEBUG_PLAN=1` prints each cap the capacity plan tries and the exact plan's device bytes per atom by item; what refuses 12.3M OMAT-0 atoms and MH-1 cubes above 1.08M; GPU idle per tile at cap 4,096 | `LOUP_DEBUG_PLAN=1` (prints only) | tiled (plan) | MEASURED (5060 Ti only) | tiled-modes 1 | OMAT-0 12,301,875 atoms: the search's estimate 10.70 GiB fits at cap 4,096, the exact plan 11.88 of 11.47 GiB does not, so the host pool is never tried; the wavefront pool is 734 of 982 B per atom; 2,560,000 atoms at cap 4,096 (891 tiles): GPU idle 5.4% of the call | this file |
 | [tile-fold-wavefront](#tile-fold-wavefront) | The skip-chain fold in the wavefront's device row pool: layer 0's sweeps hand layer 1's `x` and the readout hidden on in pool rows (`row_slot`), and the plan counts the folded widths for the pool | none (`LOUP_TILE_FOLD=0` keeps the wavefront unfolded) | gen, tiled (folding two-layer models, wavefront) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 2 | MH-1 80,000 atoms (wavefront forced, cap 8,192) B/A `0.852`; OMAT-0 medium 1,081,600 (forced, 16,384) `0.963`; OMAT-0 medium 8,008,065 (the plan's wavefront at 6,144) `0.958`; MH-1 2,100,000 (plan: folded plain order) `1.000` | this file |
+| [tile-fold-host-state](#tile-fold-host-state) | The skip-chain fold with the layer state in host memory: the plain order's host state (pipelined, alias or not) and the wavefront's host pool hand the fold's targets on in host rows; the readout hidden's ghost gradient rows go out as zeros; the plan counts the folded widths for the host rows, ring slots and staging | none (`LOUP_TILE_FOLD=0` keeps the host state unfolded) | gen, tiled (folding two-layer models, host state; never with the long range) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 3 | MH-1 host state 320,000 atoms (16,384) B/A `0.833`, the wavefront's host pool 80,000 (8,192) `0.630`; OMAT-0 medium host state 320,000 (16,384) `0.968`, 1,080,000 (65,536) `0.977`; MH-1 cubes plan to 5,000,000 atoms (was refused from 2.56M) | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -5858,6 +5859,54 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
 - Status: DEFAULT (`sm_120`; 5060 Ti only).
 - Sources: this file; `.tmp_o/ab_*_lib_i2.so.jsonl`, `ab_case.sh`, `s_i2.log`, `s_i2b.log`, `t_i2a.log`,
   `census_i2.err`, `g_i3.log` (gates on the item-3 library, the same whole-system path).
+
+<a id="tile-fold-host-state"></a>
+#### tile-fold-host-state: the skip-chain fold with the layer state in host memory (tiled-modes item 3)
+- Switch: none of its own. `LOUP_TILE_FOLD=0` keeps the host state unfolded, as before. Code: `src/engine.cu`,
+  `evaluate_tiled_impl` (`fold_want` is `!host_state || !lr`; the pipelined `put_grad` zeroes the readout hidden's
+  ghost gradient rows before the slot's copy; the unpipelined `scatter_grad` adds only the receivers' rows of that
+  target) and `plan_execution_impl` (`tiled_at`'s `fold_hs`: the folded widths per host row, ring slot and staging
+  row, and the folded tile workspace, for both host forms; the exact section's `fold_x` for the host state too).
+- Stage: `plans/tiled-modes.md` item 3 (9 December 2026, the owner's go for items 1-3).
+- What: the host state's gathers, ring slots and alias windows run over the hand-over list (`hand_count`, `hand_x`,
+  `hand_grad`, `hand_width`), so folded they carry layer 1's `x` for the degrees layer 0 forms and the readout
+  hidden instead of layer 0's outputs. The readout hidden's gradient has the receivers' rows only
+  (`hand_locals`): the host adds took every row of the slot, so its ghost rows are zeroed on the device before the
+  pipelined copy (`put_grad`) and left out of the unpipelined adds (`scatter_grad`, which the wavefront's host pool
+  also uses). Not with the long range (MACE-POLAR-1's head reads layer 0's outputs in host memory).
+- Accuracy (5060 Ti, `LOUP_NO_HYBRID=1`): `test_the_wavefront_and_the_host_state_fold_as_the_plain_order` (MH-1
+  omat_pbe and OMAT-0 medium; sides: the wavefront's host pool, the host state with the alias, without it, without
+  the pipeline) against the folded plain order on the device: energy 0.7e-10-8.3e-9 eV/atom, forces 0.7-2.5e-6
+  eV/A, stress up to 1.5e-9 eV/A^3. The host-pool side's energy is held at 1e-8 eV/atom, its unfolded test's bound
+  (8.3e-9 for OMAT-0 medium's kept call). Tiled suite (`test_tiled.py`, `test_polar_tiled.py`, `test_capacity.py`,
+  `test_memory_plan.py`, `test_tiled_md.py`): 124 passed after
+  `test_the_plan_moves_the_layer_state_to_host_memory_only_when_the_lists_there_are_not_enough` pinned
+  `LOUP_TILE_FOLD=0` on both sides (it had compared the folded host state with an unfolded device state, 1.7e-8
+  eV/atom apart). `tools/dev/test_gate.py`: OMAT-0 medium and MH-1 `matpes_r2scan` crystals pass.
+- Measured (5060 Ti only; quiet reservations, `.tmp_o/ab_case.sh`, a fresh plan directory per run, 1 warm-up and 3
+  timed calls, A `lib_base.so` (`2e64d3a`) against B, A B B A B A A B; the host state forced with
+  `LOUP_TILE_HOST_STATE=1`, lists on the device):
+
+  | Model | Atoms | Form, cap | A (ms) | B (ms) | B/A | Pairs |
+  |---|---|---|---|---|---|---|
+  | MH-1 omat_pbe | 80,000 (rod 80 x 10 x 20) | wavefront host pool, 8,192, 18 tiles | 915.9 | 577.6 | `0.631` | 0.630 / 0.630 |
+  | MH-1 omat_pbe | 320,000 (40^3) | host state, 16,384, 27 tiles | 2,119.4 | 1,765.0 | `0.833` | 0.833 / 0.833 |
+  | OMAT-0 medium | 320,000 (40^3) | host state, 16,384, 27 tiles | 551.4 | 534.0 | `0.968` | 0.971 / 0.967 |
+  | OMAT-0 medium | 1,080,000 (60^3) | host state, 65,536, 27 tiles | 1,974.1 | 1,928.2 | `0.977` | 0.974 / 0.982 |
+
+  Device peaks: MH-1 320,000 8.47 -> 7.51 GiB, 80,000 4.01 -> 3.74; OMAT-0 320,000 5.40 -> 5.32, 1,080,000 9.05
+  -> 8.82. The host pool gains most: it is unpipelined, so its 3.9x smaller MH-1 rows cut bus time one for one.
+- Capacity (plans only, `.tmp_o/census_i3.err`): MH-1 cubes at 2,560,000 atoms now plan the folded host state at
+  8,192 (343 tiles; 10.7 GiB pinned, 7.0 GiB device state, 4.1 GiB workspace) and 5,000,000 at 4,096 (1,362
+  tiles; 18.2 GiB pinned), both refused before (the unfolded host state needed 39.5 and 77 GiB). Neither was run:
+  5,000,000 would pin more than any MH-1 record so far (16.3 GB at 1,080,000 atoms). The host state's ring rows
+  are 51 instead of 382 B per atom (MH-1 at 8,192). OMAT-0 medium's plans are unchanged (its host state was not
+  the binding form at 8M-20M). The plan's default rules between the device plan and the host state are
+  unchanged; the folded host state's lower cost may move their thresholds (not measured).
+- `sm_89`: unchanged by default (the fold is not built there). cc 8.0: folds by default, not measured.
+- Status: DEFAULT (`sm_120`; 5060 Ti only).
+- Sources: this file; `.tmp_o/ab_*_lib_i3.so.jsonl`, `s_i3.log`, `s_i3b.log`, `t_i3a.log`, `census_i3.err`,
+  `g_i3.log`.
 
 ### Dispersion
 

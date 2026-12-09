@@ -7411,6 +7411,10 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         c = std::min(c, n);
         const double rows = c + ghost0 * std::pow(c / c0, 2.0 / 3.0), T = std::ceil(n / c);
         ws = row_b * rows + edge_b * edge_cap(c * epl) + fixed_b + adj_per_row * rows;
+        // tiled-modes item 3: the host state (both forms) folds as the device state does, not with the long range
+        const bool fold_hs = hstate && fold_dev && !lr;
+        const double lpa_h = fold_hs ? fold_per_atom : layer_per_atom, rpr_h = fold_hs ? fold_adj_row : ring_per_row;
+        if (fold_hs) ws += (fold_row_un + fold_adj_row - adj_per_row) * rows;
         if (hstate == 2) {  // O32: the wavefront's row pool in host memory, as blocks of a tile's locals (no pipeline)
             int64_t pool = -1, block_rows = 0;
             try {
@@ -7424,7 +7428,7 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 global = std::numeric_limits<double>::infinity();
                 return 0;
             }
-            hstate_host = (double)block_rows * layer_per_atom + 2.0 * ring_per_row * rows;
+            hstate_host = (double)block_rows * lpa_h + 2.0 * rpr_h * rows;
             global = n * 3.0 * sizeof(double) + 32.0 * (n + T * (rows - c)) + 4.0 * (n + T) +
                      (host ? 0.0 : dev_edge_b * n * epl);
             return 0;
@@ -7438,11 +7442,11 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                          (host ? 0.0 : dev_edge_b * n * epl) + lr_whole + 60.0 * n;
                 return 0;
             }
-            ws += 4.0 * ring_per_row * rows;
+            ws += 4.0 * rpr_h * rows;
             // (the alias: its windows hold up to every block's gradients at once in a grid of tiles, 1,080,000 atoms
             // in 27 tiles 71%, 2,560,000 in 64 nearly all of them, so the search counts both arrays; the plan's own
             // figure follows the call's window schedule: tile_shape)
-            hstate_host = n * layer_per_atom + 6.0 * ring_per_row * rows;
+            hstate_host = n * lpa_h + 6.0 * rpr_h * rows;
             global = n * 3.0 * sizeof(double) + 32.0 * (n + T * (rows - c)) + 4.0 * (n + T) +
                      (host ? 0.0 : dev_edge_b * n * epl);
             return 0;
@@ -7680,8 +7684,10 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         if (tile_shape(positions, n_atoms, cell, cap, r_list + 1e-3, wave_on, wave_forced, hstate == 1 && alias_plan,
                        &shape) != 0)
             return -1;
-        // list 20: the plain order on the device folds (the call's rule); tiled-modes item 2: the device pool too
-        const bool fold_x = fold_dev && hstate == 0;
+        // list 20: the plain order on the device folds (the call's rule); tiled-modes items 2 and 3: the device pool
+        // and the host state too (not the long range's host state)
+        const bool fold_x = fold_dev && (hstate == 0 || !lr);
+        const double lpa_x = fold_x ? fold_per_atom : layer_per_atom, rpr_x = fold_x ? fold_adj_row : ring_per_row;
         const double row_ws_b = ((double)h->sys_atom_bytes + (double)h->gen->system_bytes() - lr_probe_b +
                                  (double)h->cub_tmp_bytes) / h->atom_cap + (fold_x ? fold_row_sh : 0.0);
         const double rows_max = (double)shape.widest_rows, e_max = (double)shape.max_local * epl;
@@ -7694,7 +7700,7 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         if (!host) kept += n * epl * (compact ? 8.0 : (double)kTileFullEdgeB);
         if (shape.wave) kept += 4.0 * (double)shape.rows_total;
         if (hstate == 0) kept += (shape.wave ? (double)shape.pool_rows : n) * (fold_x ? fold_per_atom : layer_per_atom);
-        else if (hstate == 1 && !lr) kept += 4.0 * ring_per_row * rows_max;
+        else if (hstate == 1 && !lr) kept += 4.0 * rpr_x * rows_max;
         if (lr) kept += lr_whole + 4.0 * n;  // the head's buffers and the whole system's species (item 2)
         if (lr && hstate == 1) kept += 56.0 * n;  // the head's row-order arrays with the host state (item 2)
         // what the call adds within the fraction's reserve (its rules: the slots' set-up in the tiled call)
@@ -7708,7 +7714,7 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             const double lists_b = host ? 0.0 : n * epl * (compact ? 8.0 : (double)kTileFullEdgeB);
             const double layer_b = hstate == 0 ? (shape.wave ? (double)shape.pool_rows : n) *
                                                      (fold_x ? fold_per_atom : layer_per_atom)
-                                               : (hstate == 1 && !lr ? 4.0 * ring_per_row * rows_max : 0.0);
+                                               : (hstate == 1 && !lr ? 4.0 * rpr_x * rows_max : 0.0);
             std::fprintf(stderr, "plan census: cap %d hstate %d host lists %d wave %d fold %d: %lld tiles, %.3f rows "
                          "per atom, pool %.3f of the atoms, %.1f edges per atom; per atom: tile rows %.1f B, whole "
                          "arrays 72 B, device list edges %.1f B, layer state %.1f B, adjoint rows %.1f B, long range "
@@ -7769,9 +7775,9 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // (the lists: every edge once, in pinned buffers that get 1/32 of room to grow: tile-pinned-headroom)
         host_lists_b = n * epl * (compact ? 8.0 : (double)kTileFullEdgeB) * (33.0 / 32.0);
         if (hstate == 1)
-            hstate_host = 0.5 * n * layer_per_atom +
-                          (alias_plan ? (double)shape.windows * (double)shape.max_local * ring_per_row
-                                      : 0.5 * n * layer_per_atom) + 6.0 * ring_per_row * rows_max;
+            hstate_host = 0.5 * n * lpa_x +
+                          (alias_plan ? (double)shape.windows * (double)shape.max_local * rpr_x : 0.5 * n * lpa_x) +
+                          6.0 * rpr_x * rows_max;
         break;
     }
     if (cap == 0) {  // nothing fits by the exact figures: no tiled plan (the refusal below, or the whole system)
@@ -7991,8 +7997,10 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // would also empty the cuBLASLt cache, and every tile's GEMM shapes would be looked up again.
         // list 20 (ledger tile-chain-fold): the skip-chain fold in the plain order's sweeps of a two-layer model whose
         // fold is built, the device state only; LOUP_TILE_FOLD=0 never. tiled-modes item 2: the wavefront's device
-        // pool folds too (its pool rows hold the fold's targets, by row_slot)
-        const bool fold_want = tile_fold_enabled() && !host_state && L == 2 && h->gen->chain_fold_built();
+        // pool folds too (its pool rows hold the fold's targets, by row_slot). tiled-modes item 3: so does the host
+        // state (plain order and the wavefront's host pool), whose host rows then hold them; not with the long range,
+        // whose head reads the layer outputs themselves
+        const bool fold_want = tile_fold_enabled() && (!host_state || !lr) && L == 2 && h->gen->chain_fold_built();
         const bool reuse = h->tile_workspace && h->skin == skin && (int)alls[widest].atom.size() <= h->atom_cap &&
                            h->gen->chain_fold_on() == fold_want;
         if (!reuse) {
@@ -8945,6 +8953,11 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         int64_t off = 0;
         for (int l = 0; l < h->gen->hand_count(layer); ++l) {
             const int64_t w = width(layer, l);
+            // tiled-modes item 3: the fold's readout hidden has the receivers' gradient rows only; its ghost rows go
+            // out as zeros (the host adds take every row of the slot)
+            if (h->gen->hand_locals(layer, l) && t.rows > t.n_local)
+                CUDA_CHECK(cudaMemsetAsync(h->gen->hand_grad(layer, l) + (int64_t)t.n_local * w, 0,
+                                           (size_t)(t.rows - t.n_local) * w * 4, h->stream));
             dcopy(static_cast<float*>(P.b[b].p) + off, h->gen->hand_grad(layer, l), (int64_t)t.rows * w);
             off += (int64_t)t.rows * w;
         }
@@ -9137,14 +9150,16 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 continue;
             }
             if (drain() != 0) return -1;
+            // tiled-modes item 3: the fold's readout hidden has the receivers' gradient rows only
+            const int64_t rows = h->gen->hand_locals(layer, l) ? t.n_local : t.rows;
             float* sp = static_cast<float*>(st->stage_out.p);
-            CUDA_CHECK(cudaMemcpyAsync(sp, h->gen->hand_grad(layer, l), (size_t)t.rows * w * 4,
+            CUDA_CHECK(cudaMemcpyAsync(sp, h->gen->hand_grad(layer, l), (size_t)rows * w * 4,
                                        cudaMemcpyDeviceToHost, h->stream));
             CUDA_CHECK(cudaStreamSynchronize(h->stream));
             float* d = hdxp(layer, l);
             const int N = t.n_local;
             auto hrow = [&](int64_t r) { return r < N ? t.hbase + r : (int64_t)t.h_ghost[(size_t)(r - N)]; };
-            par_adds(t.rows, w, hrow, [&](int64_t r) {
+            par_adds(rows, w, hrow, [&](int64_t r) {
                 float* row = d + hrow(r) * w;
                 const float* g = sp + r * w;
                 for (int64_t c = 0; c < w; ++c) row[c] += g[c];

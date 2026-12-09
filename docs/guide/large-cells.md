@@ -4,8 +4,9 @@ LoupMD runs the whole cell in one pass when it fits the GPU. A larger cell is sp
 of at most `receivers` atoms plus the atoms within the model's reach around it. The forces are the same as the
 whole-cell call to float32 rounding: the plan's bounds are 1e-7 eV/atom and 1e-5 eV/A with the hybrid GEMMs off
 (PLAN.md D60). On GPUs that build it (such as the RTX 5060 Ti), a whole-cell run folds the chain of matrix products
-between two layers into one, and so do the tiles of a two-layer model when their state stays on the GPU (the
-plain order, and since 9 December 2026 the wavefront's row pool); the folded and unfolded orders of the same products differ by about 2e-6 eV/A in the forces.
+between two layers into one, and so do the tiles of a two-layer model, wherever their state is kept (on the GPU
+in the plain order and, since 9 December 2026, in the wavefront's row pool and in host memory; not MACE-POLAR-1's
+state in host memory); the folded and unfolded orders of the same products differ by about 2e-6 eV/A in the forces.
 
 ## Choosing the mode
 
