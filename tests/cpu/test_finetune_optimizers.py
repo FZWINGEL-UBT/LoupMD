@@ -142,8 +142,16 @@ def test_cli_finetune_optimizer_and_swa_flags():
         parser.parse_args(["finetune", "--model", "omat0-small", "--train", "a.xyz", "--optimizer", "lion"])
 
 
-@pytest.mark.parametrize("kw", [{"optimizer": "muon"}, {"optimizer": "adam"},
-                                {"optimizer": {"kind": "muon", "matrix": "ns"}}])
+@pytest.mark.parametrize("kw", [
+    {"optimizer": "muon"}, {"optimizer": "adam"}, {"optimizer": {"kind": "muon", "matrix": "ns"}},
+    {"optimizer_options": {"eps": 1e-6}},                     # the CUDA AdamW's constants are fixed
+    {"optimizer_options": {"betas": [0.9, 0.99]}},
+    {"optimizer_options": {"soap_every": 4}},                 # adamw has no SOAP options
+    {"optimizer": "soap", "optimizer_options": {"cautious": "all"}},
+    {"optimizer": "soap", "optimizer_options": {"soap_eig": "eigh"}},
+    {"optimizer": "soap", "optimizer_options": {"muon_wd": 0.1}},
+    {"optimizer": "soap", "optimizer_options": {"adam_rms": True}},
+])
 def test_cuda_backend_refuses_the_pytorch_only_optimizers(kw):
     with pytest.raises(InputError, match="backend='pytorch'"):
         loupgym.finetune(model="mh1", train_data="missing.xyz", backend="cuda", **kw)
@@ -154,7 +162,17 @@ def test_cuda_backend_refuses_the_pytorch_only_optimizers(kw):
     ({"optimizer": "soap"}, {"optimizer": "soap"}),
     ({"optimizer": "soap", "optimizer_options": '{"soap_every": 4}'},
      {"optimizer": "soap", "optimizer_options": {"soap_every": 4}}),
-    ({"optimizer_options": {"eps": 1e-6}}, {"optimizer": "adamw", "optimizer_options": {"eps": 1e-6}}),
+    ({"optimizer_options": {"eps": 1e-8, "betas": [0.9, 0.999]}}, {}),  # the CUDA AdamW's own constants
+    ({"optimizer_options": {"lr_scale_mode": 2}}, {"optimizer": "adamw", "optimizer_options": {"lr_scale_mode": 2}}),
+    # the PyTorch recipe's names, translated; the keys PyTorch's soap ignores are dropped
+    ({"optimizer": "soap", "optimizer_options": {"betas": [0.9, 0.95], "soap_betas": [0.99, 0.98], "eps": 1e-7,
+                                                 "weight_decay": 0.01, "amsgrad": False, "cautious": "adam",
+                                                 "soap_eig": "jacobi", "momentum": 0.9, "soap_max_dim": 64}},
+     {"optimizer": "soap", "optimizer_options": {"adam_b1": 0.9, "adam_b2": 0.95, "soap_b1": 0.99, "soap_b2": 0.98,
+                                                 "eps": 1e-7, "weight_decay": 0.01, "amsgrad": 0, "cautious": 1,
+                                                 "soap_max_dim": 64}}),
+    ({"optimizer": {"kind": "muon", "matrix": "soap", "soap_betas": [0.9, 0.9]}},
+     {"optimizer": "soap", "optimizer_options": {"soap_b1": 0.9, "soap_b2": 0.9}}),
     ({"swa_epochs": 3, "swa_lr": 1e-5}, {"swa_epochs": 3, "swa_lr": 1e-5}),
     ({"cuda_options": {"recipe": "soap"}}, {"recipe": "soap"}),
 ])

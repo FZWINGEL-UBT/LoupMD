@@ -11,6 +11,13 @@
   energy weight (the CUDA backend: its tail weights) after `--epochs`, whose per-epoch weight average is the result.
   With `--backend cuda`, `--optimizer` takes `adamw` or `soap` and `--optimizer-options` the CUDA trainer's options
   (below); `muon` and `adam` need `--backend pytorch`. Defaults leave fine-tuning as it was.
+- `--optimizer-options` takes the same names on both backends: with `--backend cuda` the PyTorch recipe's `betas`,
+  `soap_betas`, `cautious` (`""` / `"adam"`) and `amsgrad` become the CUDA trainer's `adam_b1/2`, `soap_b1/2` and
+  flags, the keys PyTorch's `soap` ignores are dropped, and what the CUDA trainer does not do (another `eps` or
+  `betas` for its AdamW, whose constants are fixed; `soap_eig="eigh"`; `cautious="all"`; `muon_wd`) is an InputError
+  instead of being ignored.
+- The CUDA fine-tune library times its optimizer steps on the GPU (`mace_ft_optimizer_time`); the log and
+  `report.json` (`optimizer_time`) give the ms per step and the share of the training batches' time.
 - Pure-CUDA fine-tuning (`libloupmd_ft.so`, `loupgym.finetune(..., backend="cuda")`): a stress loss (virial from the
   force pass's edge derivatives, ASE sign, ZBL included; refused for `PolarLR` models), per-frame weights
   (`frame_weight` info key, `train_weights`, replay groups with their own weights), the E0 fit on composition

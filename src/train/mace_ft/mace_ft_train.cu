@@ -97,6 +97,36 @@ struct TrainerFT {
     int opt_step = 0;
     std::string last_err;
 
+    // Optimizer time: CUDA events around each mace_ft_step; a step's time is read at the next step or query, when it
+    // has finished (the backward passes between steps synchronize anyway)
+    cudaEvent_t ev_opt0 = nullptr, ev_opt1 = nullptr;
+    bool opt_timing_pending = false;
+    double opt_ms_total = 0.0;
+    int64_t opt_steps_timed = 0;
+
+    void fold_opt_time() {
+        if (!opt_timing_pending) return;
+        float ms = 0.0f;
+        FT_CUDA_CHECK(cudaEventSynchronize(ev_opt1));
+        FT_CUDA_CHECK(cudaEventElapsedTime(&ms, ev_opt0, ev_opt1));
+        opt_ms_total += (double)ms;
+        ++opt_steps_timed;
+        opt_timing_pending = false;
+    }
+
+    void timed_optimizer_step(float lr_head, float lr_trunk, float max_grad_norm, float anchor_weight,
+                              float ema_decay_cap) {
+        if (!ev_opt0) {
+            FT_CUDA_CHECK(cudaEventCreate(&ev_opt0));
+            FT_CUDA_CHECK(cudaEventCreate(&ev_opt1));
+        }
+        fold_opt_time();
+        FT_CUDA_CHECK(cudaEventRecord(ev_opt0, stream));
+        optimizer_step(lr_head, lr_trunk, max_grad_norm, anchor_weight, ema_decay_cap);
+        FT_CUDA_CHECK(cudaEventRecord(ev_opt1, stream));
+        opt_timing_pending = true;
+    }
+
     TrainerFT() = default;
     ~TrainerFT() { destroy(); }
 
@@ -119,6 +149,9 @@ struct TrainerFT {
     }
 
     void destroy() {
+        if (ev_opt0) { cudaEventDestroy(ev_opt0); ev_opt0 = nullptr; }
+        if (ev_opt1) { cudaEventDestroy(ev_opt1); ev_opt1 = nullptr; }
+        opt_timing_pending = false;
         free_soap();
         polar_lr.reset();
         polar_alloc_N = 0;
@@ -1890,6 +1923,17 @@ int mace_ft_optimizer_info(void* handle, int64_t* out) {
     return 0;
 }
 
+// Diagnostics. The GPU time of the optimizer steps so far (ms, summed) and their number; waits for the last one.
+int mace_ft_optimizer_time(void* handle, double* out_ms, int64_t* out_steps) {
+    auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
+    if (!tr || !out_ms || !out_steps) return -1;
+    try { tr->fold_opt_time(); }
+    catch (const std::exception& e) { tr->last_err = e.what(); return -1; }
+    *out_ms = tr->opt_ms_total;
+    *out_steps = tr->opt_steps_timed;
+    return 0;
+}
+
 // Diagnostics. The global gradient norm the last step clipped (weighted as the clip mode says).
 double mace_ft_last_grad_norm(void* handle) {
     auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
@@ -1964,7 +2008,7 @@ int mace_ft_backward_batch(void* handle, int G, int N, int E,
 int mace_ft_step(void* handle, float lr_head, float lr_trunk, float max_grad_norm, float anchor_weight, float ema_decay_cap) {
     auto* tr = reinterpret_cast<loup_ft::TrainerFT*>(handle);
     if (!tr) return -1;
-    try { tr->optimizer_step(lr_head, lr_trunk, max_grad_norm, anchor_weight, ema_decay_cap); return 0; }
+    try { tr->timed_optimizer_step(lr_head, lr_trunk, max_grad_norm, anchor_weight, ema_decay_cap); return 0; }
     catch (const std::exception& e) { tr->last_err = e.what(); return -1; }
 }
 
