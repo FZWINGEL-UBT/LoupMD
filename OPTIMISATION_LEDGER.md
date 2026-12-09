@@ -729,6 +729,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-host-edge3](#tile-host-edge3) | Host tile lists packed to 3 B per edge: a 19-bit sender row and the integer image shift as 5 bits (each component -1..1), decoded per compaction into the senders, Cartesian shifts and codes the 8 B form gave, bit for bit; a tile that does not fit keeps 8 B | `LOUP_TILE_HOST_EDGE3=0` | tiled (host lists) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 5 | pinned lists 822 -> 308 B per atom (OMAT-0 medium 8,008,065 atoms: 6.13 -> 2.30 GiB); 8,008,065 B/A `0.986`, 1,080,000 (host lists forced) `0.995`; 12,301,875 atoms at 12,500 MiB free now plan the wavefront's host pool on the PC (21.7 GiB pinned within its share) | this file |
 | [tile-rows-placed](#tile-rows-placed) | Kept tile rows without their positions: a row keeps its atom, species and integer image shift (12 B instead of 56), and each sweep places the tile's rows from the whole system's positions in this call's cell (one tile's scratch); the tiled MD's positions and forces are the tiled state's (no copies, no second arrays) | none | tiled (device state) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 6 | OMAT-0 medium device state at the limit 948 -> 830 B per atom (cap 4,096); 5060 Ti device-state record 10,985,000 -> 13,720,000 atoms (26.4 s a call, peak 11.05 GiB); 8,008,065 B/A `0.992`, 1,080,000 `0.999`, MH-1 80,000 wavefront `1.013` / `1.005` | this file |
 | [tile-lr-host-pipe](#tile-lr-host-pipe) | MACE-POLAR-1's host state pipelined: the sweeps' next tile's ghost rows gathered on a host thread while the stream runs this one, the gradient rows added on an ordered host worker behind the stream (two pinned slots each way); `LOUP_DEBUG_PLAN=1` counts the long range's bytes per atom by kind | `LOUP_TILE_HOST_PIPE=0` | tiled (long range, host state) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 8 | POLAR-1-M NaCl 46,656 host state 1,683 -> 1,560 ms (`0.927`; device state 698 ms); the head (752 ms against 227 on the device) is unchanged | this file |
+| [tile-wave-thin](#tile-wave-thin) | The wavefront's grid in layers twice as thin along its axis and blocks sqrt(2) times wider across (FastMACE idea 4): fewer rows in flight between a tile's first and third sweep | `LOUP_TILE_WAVE_THIN=1` (cubic blocks; any f from 1 to 8) | tiled (wavefront) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 7 | row pool 0.229 -> 0.150 of the atoms at 8.0M / cap 6,144 (rows 2.8% fewer); 5060 Ti device-state record 13,720,000 -> 20,480,000 OMAT-0 medium atoms (37.9 s a call); 8,008,065 default plan cap 6,144 -> 16,384 `0.988`; 1,080,000 `1.000`; MH-1 80,000 `0.998` | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -6143,6 +6144,47 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
   4.2x POLAR-1-M's layer state, so the host state (which moves only the layer state) raises its capacity by about
   20%, and the next step for POLAR-1 capacity is the head: the SCF steps' per-atom rows (two of 27.6 kB) and the
   degree-l blocks (41 kB) are kept for the backward pass.
+
+<a id="tile-wave-thin"></a>
+#### tile-wave-thin: thin wavefront layers (tiled-modes item 7)
+- Switch: `LOUP_TILE_WAVE_THIN=f` (read at each plan; 1 to 8, default 2; 1 = the cubic blocks before). Code:
+  `src/tile_plan.cu` (`rule_grid`, `fit_grid`, `plan_tiles`: the thinning applies to plans with boundary skins, which
+  only the wavefront asks for).
+- Stage: `plans/tiled-modes.md` item 7 (FastMACE idea 4), done because item 6 left the device pool at about 720 of
+  830 B per atom.
+- What: the wavefront keeps a tile's rows from its first sweep to its third, and the tiles in flight are about two
+  layers of blocks along axis 0: thinner layers, fewer rows. The grid rule now takes blocks f times thinner along
+  axis 0 and sqrt(f) times wider across (the same volume, so the same atoms per block), and `fit_grid`'s scoring
+  (rows with the halo of each trial grid) picks among the scaled grids as before.
+- CPU census first (`.tmp_o/thin.cpp`, the planner and the schedule on the host; SrTiO3, reach 6.501 A):
+
+  | Atoms, cap | Grid | Tiles | Rows per atom | Widest domain | Row pool (of the atoms) |
+  | --- | --- | --- | --- | --- | --- |
+  | 8,008,065, 6,144, cubic | 12 x 12 x 12 | 2,016 | 2.462 | 10,985 | 0.229 |
+  | the same, f = 2 | 22 x 8 x 8 | 1,542 | 2.392 | 13,932 | 0.150 |
+  | 13,720,000, 4,096, cubic | 16 x 16 x 16 | 4,608 | 2.660 | 8,640 | 0.168 |
+  | the same, f = 2 | 30 x 11 x 11 | 3,872 | 2.658 | 10,240 | 0.107 |
+
+  (f = 3 at 13.7M: pool 0.079 but rows 3.010, +13%.)
+- Accuracy (5060 Ti): `test_tiled.py`, `test_capacity.py`, `test_memory_plan.py`, `test_tiled_md.py` pass after two
+  test changes: the rod test's wavefront now makes 18 tiles against the plain order's 32 (its bound for other tiles
+  is 5e-8 eV/atom; 8.7e-9 and 1.0e-8 seen, forces 3e-6 eV/A), and the forced host pool beyond the host memory is
+  tested with `LOUP_TILE_WAVE_THIN=1` (the thin plan's pool fits 39 GiB). `tools/dev/test_gate.py` OMAT-0 medium and
+  MH-1 `matpes_r2scan` crystals pass.
+- Measured (5060 Ti; quiet reservations, `.tmp_o/ab.sh`, fresh plan directories, A `d8f5a6c`'s engine against B,
+  A B B A B A A B):
+
+  | Case | A plan | B plan | A ms (per run) | B ms (per run) | B/A |
+  | --- | --- | --- | --- | --- | --- |
+  | OMAT-0 medium 8,008,065, default plan | wavefront 6,144, 2,016 tiles | wavefront 16,384, 648 tiles | 14,744, 14,625, 14,570, 14,586 | 14,600, 14,545, 14,346, 14,347 | `0.988` |
+  | OMAT-0 medium 1,080,000, default plan | 32,768, 64 tiles | the same | 1,891, 1,887, 1,885, 1,889 | 1,877, 1,889, 1,893, 1,894 | `1.000` |
+  | MH-1 SrTiO3 80,000, wavefront 8,192 | 18 tiles | 16 tiles | 454.0, 455.3, 455.4, 447.0 | 457.9, 459.6, 434.5, 455.7 | `0.998` |
+
+- Capacity (OMAT-0 medium, device state forced, `LOUP_DEBUG_PLAN_FREE=13000`): 13,720,000 atoms cap 4,096 -> 12,288
+  (9.88 GiB); 16,875,000 refused -> 8,192 (10.23); 20,480,000 refused -> 4,096 (10.61 GiB, 556 B per atom);
+  24,565,000 refused in both (10.55 GiB of state and 0.86 of workspace against 11.29). Record run on the card's own
+  free memory (another program held 2.9 GB): 20,480,000 atoms (160^3 cells), wavefront 4,096, 6,422 tiles, 37.90 s
+  a call (1.85 us per atom), peak 11.04 GiB, lists 5.9 GiB pinned, first call 127 s.
 
 ### Dispersion
 

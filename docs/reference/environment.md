@@ -129,6 +129,7 @@ gates in that form. Most are read when an engine is made; the MD-loop switches a
 | `LOUP_TILE_HOST_PIPE` | `0` | tiled call: the host state's (the long range's too) and the wavefront host pool's copies one after another, not overlapped with the sweeps | `src/engine.cu` |
 | `LOUP_TILE_HOST_ALIAS` | `0` | tiled call: a separate gradient array in the host state | `src/engine.cu` |
 | `LOUP_TILE_HOST_COMPACT` | `0` | tiled call: host lists in the full form (28 B per edge) instead of 8 B | `src/engine.cu` |
+| `LOUP_TILE_WAVE_THIN` | `2` | tiled call: the wavefront's layers this many times thinner along its axis than cubic blocks (1 to 8; 1: cubic) | `src/tile_plan.cu` |
 | `LOUP_TILE_HOST_EDGE3` | `0` | tiled call: compact host lists at 8 B per edge instead of 3 B | `src/engine.cu` |
 | `LOUP_TILE_DEVICE_COMPACT` | `0` | tiled call: device lists in the full form (28 B per edge) instead of 8 B | `src/engine.cu` |
 | `LOUP_TILE_SHARE_LAYERS` | `0` | tiled call: every layer's buffers its own instead of one arena the layers share | `src/generic.cu` |

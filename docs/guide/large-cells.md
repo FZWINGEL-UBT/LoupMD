@@ -116,14 +116,16 @@ repository has the full record):
 | 5,000,000 | tiles, lists and layer state in host memory | 216 (32,768) | 11.33 GiB | 22.07 GiB | 10.105 |
 | 8,008,065 | wavefront, lists in host memory | 2,016 (6,144) | 11.62 GiB | 5.94 GiB | 16.906 |
 | 10,985,000 | wavefront, lists in host memory | 3,825 (4,096) | 11.58 GiB | 8.15 GiB | 24.206 |
+| 20,480,000 | wavefront, lists in host memory | 6,422 (4,096) | 11.04 GiB | 5.9 GiB | 37.898 |
 
 The 1,080,000-atom row is from 22 November 2026, when the tiles' folded state began to stay on the GPU. Before
 that, `auto` put the lists and the layer state in host memory there: 27 tiles of 65,536, 8.34 GiB, 5.58 GiB pinned,
 2.164 s. The other rows are older than the tiles' skip-chain fold, which takes about 5% off OMAT-0 medium's tiled
 calls on this card.
 
-121,945 atoms is the largest cube that runs whole there, and 10,985,000 the largest the plan accepts; 12,301,875
-atoms are refused. With OMAT-0 small, 20,480,000 atoms ran (24.5 s per force call). Other models, cards and host
+121,945 atoms is the largest cube that runs whole there. The 20,480,000-atom row is from 9 December 2026 (tiles in
+thin wavefront layers, 3 B per host list edge, 12 B per tile row; with 2.9 GB of the card held by another program);
+24,565,000 atoms are refused. With OMAT-0 small, 20,480,000 atoms ran (24.5 s per force call). Other models, cards and host
 memory give other limits: the plan decides from what it measures on the machine.
 
 ## What the tiled mode runs

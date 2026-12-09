@@ -4450,3 +4450,11 @@ NaCl 46,656 atoms: 1,683 -> 1,560 ms (`0.927`; device state 698 ms). The sweeps 
 610 -> 516); the head still reads the layer rows over the bus (752 ms against 227), which only device staging of the
 layer outputs (16 kB per atom) would remove. The long range holds 71 / 139 kB per atom (POLAR-1-S / M; POLAR-1-L
 rows 181 kB) against a layer state of 4 / 33 kB: the head binds POLAR-1's capacity, not the layer state.
+
+### 12.10 Thin wavefront layers (item 7)
+
+The wavefront's grid now has twice the layers along its axis and blocks sqrt(2) times wider across
+(`LOUP_TILE_WAVE_THIN=1` restores cubic blocks; ledger [tile-wave-thin](OPTIMISATION_LEDGER.md#tile-wave-thin)). Row
+pool 0.229 -> 0.150 of the atoms at 8.0M (cap 6,144) with 2.8% fewer rows. The 5060 Ti's device state now holds
+20,480,000 OMAT-0 medium atoms (37.9 s a call, 1.85 us per atom, peak 11.04 GiB; was 13,720,000 after item 6);
+8,008,065 atoms plan at cap 16,384 instead of 6,144 (`0.988`); 1,080,000 and MH-1 80,000 tie.

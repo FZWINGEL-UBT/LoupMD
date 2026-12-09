@@ -603,7 +603,8 @@ def test_the_wavefront_and_the_host_state_fold_as_the_plain_order(model, side, e
     device plain order's numbers at the same cap, in the building call and a kept one: the host state on the same
     tiles up to the order of the float32 sums (1e-8 eV/atom), the wavefront's device pool on its own tiles (its plan
     splits the faces: energy 1e-9 relative, as the unfolded wavefront test) and its host pool at 1e-8 eV/atom (its
-    blocks sum in another order). LOUP_TILE_FOLD=0 keeps the unfolded paths (the other tests of this file)."""
+    blocks sum in another order). Where the wavefront's thin layers (tiled-modes item 7) make other tiles than the
+    plain order, 5e-8 eV/atom. LOUP_TILE_FOLD=0 keeps the unfolded paths (the other tests of this file)."""
     at = srtio3(1).repeat((32, 6, 6))                  # 5,760 atoms in a rod: several layers of tiles along it
     at.positions += np.random.default_rng(21).normal(scale=0.04, size=at.positions.shape)
     moved = at.positions + np.random.default_rng(22).normal(scale=0.01, size=at.positions.shape)
@@ -642,8 +643,11 @@ def test_the_wavefront_and_the_host_state_fold_as_the_plain_order(model, side, e
     for (e0, f0, s0, t0), (e1, f1, s1, t1) in zip(dev, other):
         print(f"{side}: tiles {t0} / {t1}, dE {abs(e1 - e0) / n:.2e} eV/atom, dF {np.abs(f1 - f0).max():.2e} eV/A, "
               f"dS {np.abs(s1 - s0).max():.2e} eV/A^3")
-        assert t1 >= t0 >= 4
-        if wave and not ex_o.host_state:
+        # tiled-modes item 7: the wavefront's thin layers may make fewer tiles than the plain order's cubic blocks
+        assert t0 >= 4 and t1 >= 4 and (wave or t1 >= t0)
+        if t1 != t0:  # other tiles (item 7: 18 thin layers against 32): float32 sums grouped otherwise (1e-8 seen)
+            assert abs(e1 - e0) / n <= 5e-8
+        elif wave and not ex_o.host_state:
             assert abs(e1 - e0) <= 1e-9 * abs(e0)
         else:  # the host pool's blocks sum in another order (its unfolded test's bound, against the device pool)
             assert (wave or t1 == t0) and abs(e1 - e0) / n <= 1e-8
@@ -830,6 +834,7 @@ def test_a_forced_host_state_beyond_the_host_memory_is_refused(monkeypatch):
     bundle = ensure_loup_bundle(find_model("mace-omat-0-medium.model"), [8, 22, 38])
     monkeypatch.setenv("LOUP_TILE_HOST_STATE", "1")
     monkeypatch.setenv("LOUP_TILE_WAVEFRONT", "1")
+    monkeypatch.setenv("LOUP_TILE_WAVE_THIN", "1")  # tiled-modes item 7: the cubic blocks' larger pool (42 GB)
     eng = LoupEngine(bundle)
     try:
         eng.set_execution(_core.LOUP_EXEC_TILED, 0, 0.9)

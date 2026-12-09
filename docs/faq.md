@@ -60,7 +60,7 @@ With `capacity="auto"` (the default) a cell that does not fit in 90% of the free
 65,536 atoms; still larger cells keep parts of their state in host memory. The tiled mode runs every integrator,
 the barostats included (with a dispersion term NVE and Langevin only).
 `capacity="whole"` forces the whole cell and fails with the engine's out-of-memory error when it does not fit. On a
-16 GB card with 39 GiB of host memory, OMAT-0 medium ran 121,945 atoms whole and 10,985,000 in tiles. See
+16 GB card with 39 GiB of host memory, OMAT-0 medium ran 121,945 atoms whole and 20,480,000 in tiles. See
 [large cells](guide/large-cells.md).
 
 ## The run stopped with a non-finite energy. What happened?

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The wavefront plan uses layers twice as thin along its axis: its row pool is about a third smaller, and the 5060 Ti runs 20,480,000 OMAT-0 medium atoms with the layer state on the GPU (was 10,985,000 in 0.0.7); `LOUP_TILE_WAVE_THIN=1` keeps cubic blocks.
 - MACE-POLAR-1's tiled host state overlaps its host copies and adds with the sweeps (POLAR-1-M 46,656 atoms 7% faster); `LOUP_TILE_HOST_PIPE=0` turns it off.
 - Tiled calls keep 12 B per tile row instead of 56 and share the tiled MD's position and force arrays: 13,720,000 OMAT-0 medium atoms fit the 5060 Ti's device state (was 10,985,000).
 - Tile lists in host memory take 3 B per edge instead of 8 (about 310 instead of 820 B of pinned memory per atom); `LOUP_TILE_HOST_EDGE3=0` keeps 8 B.

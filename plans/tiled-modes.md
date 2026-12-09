@@ -74,6 +74,7 @@ order at one cap 0.724 in the plain order's favour (80,000 atoms).
 - Item 5 done (9 December): ledger `tile-host-edge3`, status §12.7. Pinned lists 822 -> 308 B per atom; 8,008,065 `0.986`, 1,080,000 `0.995`.
 - Item 6 done (9 December): ledger `tile-rows-placed`, status §12.8. Device state at the limit 948 -> 830 B per atom; 5060 Ti record 13,720,000 atoms.
 - Item 8 done (9 December): ledger `tile-lr-host-pipe`, status §12.9. POLAR-1-M 46,656 host state `0.927` (1.68 -> 1.56 s; the head over the bus stays); long range 139 kB per atom against a 33 kB layer state.
+- Item 7 done (9 December): ledger `tile-wave-thin`, status §12.10. Pool 0.229 -> 0.150 of the atoms; 5060 Ti device-state record 20,480,000 atoms; 8.0M `0.988`.
 
 ## Ordered work list
 
