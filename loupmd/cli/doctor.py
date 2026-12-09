@@ -20,7 +20,8 @@ OK, WARN, FAIL = "ok", "warn", "FAIL"
 RUNTIME_LIBRARIES = ("libcudart.so.13", "libcublas.so.13", "libcublasLt.so.13")
 MIN_COMPUTE_CAPABILITY = 80           # PLAN.md A5: the own SGEMM needs cp.async, the hybrid GEMMs TF32 tensor cores
 CUBIN_OF_MAJOR = {8: "tf32x3_hyb_sm80.cubin", 9: "tf32x3_hyb_sm90.cubin", 12: "tf32x3_hyb_sm120.cubin"}
-CUBIN_OF_CAPABILITY = {80: "gemm_tc_hyb_sm80.cubin"}      # the file the engine loads on 8.0 (src/engine.cu)
+CUBIN_OF_CAPABILITY = {80: "gemm_tc_hyb_sm80.cubin",       # the files the engine loads on 8.0 and 10.0 (src/engine.cu)
+                       100: "gemm_tc_hyb_sm100.cubin"}
 
 
 @dataclass(frozen=True)

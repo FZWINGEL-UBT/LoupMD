@@ -602,6 +602,9 @@ struct HybCubin {
         // gated (S75g); other 8.x GPUs, not measured with it, keep the FastMACE cubin.
         if (maj == 8) cname = (min == 0) ? "gemm_tc_hyb_sm80.cubin" : "tf32x3_hyb_sm80.cubin";
         else if (maj == 9) cname = "tf32x3_hyb_sm90.cubin";
+        // cc 10.0 (B200): LoupMD's own sm_100 build of the A100's set (6 tiles, beta); before it, 10.x had no
+        // tensor-core GEMMs at all and ran every GEMM in float32
+        else if (maj == 10 && min == 0) cname = "gemm_tc_hyb_sm100.cubin";
         else if (maj == 12) cname = "tf32x3_hyb_sm120.cubin";
         else return;
 
