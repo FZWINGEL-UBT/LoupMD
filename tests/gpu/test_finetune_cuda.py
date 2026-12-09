@@ -278,6 +278,8 @@ def test_soap_trains_and_round_trips(sto_ft, tmp_path):
     assert rep["gate_passed"], rep["gate_metrics"]
     assert rep["gate_metrics"]["dS_max_ev_a3"] is not None
     assert rep["settings"]["optimizer_info"]["soap_blocks"] > 0
+    ot = rep["optimizer_time"]  # the SOAP steps timed on the GPU, a share of the training batches
+    assert ot["steps"] > 0 and ot["ms_per_step"] > 0 and 0 < ot["share_of_batches"] < 1
     assert rep["valid_metrics"]["loss"] < rep["after_e0_val"]["loss"]
 
 
@@ -310,13 +312,36 @@ def test_radial_bias_rows_stay_frozen(sto_ft, tmp_path, recipe):
     assert rep["bias_max"] == 0.0 and not rep["discontinuous"], rep
 
 
-def test_swa_stage_averages_and_round_trips(sto_ft, tmp_path):
+def test_swa_stage_averages_and_round_trips(sto_ft, tmp_path, monkeypatch):
     """--swa-epochs on the CUDA backend: the SWA epochs run after the main ones at the SWA lr, are scored on the
-    running average, and the average is the exported bundle (which passes the parity gate)."""
+    running average, and the average is the exported bundle (which passes the parity gate). The weights saved as the
+    result are the mean of the three per-epoch snapshots, and differ from each of them."""
     bundle, frames, _ = sto_ft
+    snapshots, saved = [], []
+    add, save = ft._SwaAverage.add, ft.CudaMaceTrainer.save
+
+    def recording_add(self):
+        snapshots.append([self.tr.get_param(i, n)[0].copy() for i, n in self.params])
+        add(self)
+
+    def recording_save(self, out_path, use_ema=True):
+        if not use_ema:  # the SWA result first, then the export after the E0 polish (readout strategy)
+            saved.append([self.get_param(i, n)[0].copy() for i, _, n, t in self.list_params() if t])
+        save(self, out_path, use_ema=use_ema)
+
+    monkeypatch.setattr(ft._SwaAverage, "add", recording_add)
+    monkeypatch.setattr(ft.CudaMaceTrainer, "save", recording_save)
     res = _short_run(bundle, frames, tmp_path / "ft", epochs=3, swa_epochs=3, swa_lr=2e-4)
     rep = res.report
     assert rep["final_weights"] == "swa_average"
+    assert len(snapshots) == 3 and len(saved) == 2
+    moved = 0
+    for k, out in enumerate(saved[0]):
+        snaps = np.stack([np.asarray(sn[k], dtype=np.float64) for sn in snapshots])
+        mean = snaps.mean(axis=0)
+        np.testing.assert_allclose(out, mean, rtol=0, atol=1e-7 + 1e-6 * float(np.max(np.abs(mean))))
+        moved += int(np.max(np.abs(snaps[0] - snaps[2])) > 0)
+    assert moved > 0  # the SWA epochs moved the weights, so the mean is not one snapshot
     assert rep["settings"]["swa_epochs"] == 3 and rep["settings"]["swa_lr"] == pytest.approx(2e-4)
     stages = [(h["epoch"], h["stage"]) for h in rep["history"]]
     assert stages == [(1, "main"), (2, "main"), (3, "main"), (4, "swa"), (5, "swa"), (6, "swa")]

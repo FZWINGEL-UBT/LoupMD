@@ -411,9 +411,78 @@ def _verify_loup_gate(
         gc.collect()
 
 
+# The CUDA trainer's own option names (finetune_cuda's optimizer_options, cuda_backend._OPT_KEYS) pass through as they
+# are; the PyTorch recipe's names that mean the same are translated. The CUDA AdamW has fixed constants (those of the
+# PyTorch recipe's defaults); its SOAP has Adam (adam_b1/b2, eps, weight_decay, amsgrad, cautious) on the tensors it
+# does not rotate, and float32 Jacobi rotations.
+_CUDA_OWN_KEYS = frozenset({
+    "soap_b1", "soap_b2", "adam_b1", "adam_b2", "eps", "weight_decay", "soap_every", "soap_max_dim", "sweeps_warm",
+    "sweeps_cold", "soap_lr_mult", "cautious", "amsgrad", "lr_scale_mode", "min_soap_side", "clip_norm_mode",
+    "soap_split",
+})
+_CUDA_ADAMW_FIXED = {"betas": (0.9, 0.999), "eps": 1e-8, "weight_decay": 1e-6, "amsgrad": False}
+# PyTorch's soap ignores these (they belong to the other matrix rules), so the CUDA backend drops them too
+_SOAP_IGNORED_KEYS = frozenset({"momentum", "nesterov", "scale", "ns_steps", "ns_polish", "magma", "normuon_beta"})
+_CUDA_CAUTIOUS = {"": 0, "adam": 1}  # the CUDA SOAP masks its Adam part only (PyTorch's "all" masks the rotated too)
+
+
+def _pair(options: dict, key: str) -> tuple[float, float]:
+    v = options[key]
+    if not (isinstance(v, (list, tuple)) and len(v) == 2):
+        raise InputError(f"optimizer option {key} must be a pair [b1, b2], got {v!r}")
+    return float(v[0]), float(v[1])
+
+
+def _cuda_optimizer_options(kind: str, options: dict) -> dict:
+    """``options`` (the PyTorch recipe's names and/or the CUDA trainer's own) as the CUDA trainer's options for
+    ``kind`` (``adamw`` or ``soap``); InputError for what the CUDA trainer does not do."""
+    if kind == "adamw":
+        out = {}
+        for key, value in options.items():
+            if key == "lr_scale_mode":
+                out[key] = value
+                continue
+            if key not in _CUDA_ADAMW_FIXED:
+                raise InputError(f"optimizer adamw: option {key!r} needs backend='pytorch' (the CUDA AdamW takes "
+                                 f"lr_scale_mode and the fixed {_CUDA_ADAMW_FIXED})")
+            given = _pair(options, key) if key == "betas" else (bool(value) if key == "amsgrad" else float(value))
+            if given != _CUDA_ADAMW_FIXED[key]:
+                raise InputError(f"optimizer adamw: {key}={value!r} needs backend='pytorch'; the CUDA AdamW has "
+                                 f"{key}={_CUDA_ADAMW_FIXED[key]!r} (or use optimizer 'soap', whose Adam part takes it)")
+        return out
+    out = {}
+    for key, value in options.items():
+        if key in _SOAP_IGNORED_KEYS or (key == "matrix" and value == "soap"):
+            continue
+        if key == "betas":
+            out["adam_b1"], out["adam_b2"] = _pair(options, key)
+        elif key == "soap_betas":
+            out["soap_b1"], out["soap_b2"] = _pair(options, key)
+        elif key == "cautious" and isinstance(value, str):
+            if value not in _CUDA_CAUTIOUS:
+                raise InputError(f"optimizer soap: cautious={value!r} needs backend='pytorch'; the CUDA backend has "
+                                 f"{sorted(_CUDA_CAUTIOUS)} (it masks the Adam part only)")
+            out["cautious"] = _CUDA_CAUTIOUS[value]
+        elif key == "amsgrad":
+            out["amsgrad"] = int(bool(value))
+        elif key == "soap_eig" and value == "jacobi" or key == "soap_dtype" and value == "float32":
+            continue  # what the CUDA SOAP does anyway
+        elif key in _CUDA_OWN_KEYS:
+            out[key] = value
+        elif key in ("soap_eig", "soap_dtype"):
+            raise InputError(f"optimizer soap: {key}={value!r} needs backend='pytorch'; the CUDA SOAP rotates with "
+                             "float32 Jacobi sweeps (soap_eig 'jacobi', soap_dtype 'float32')")
+        elif key == "adam_rms" and not value:
+            continue
+        else:
+            raise InputError(f"optimizer soap: option {key!r} needs backend='pytorch'")
+    return out
+
+
 def _cuda_optimizer_args(optimizer, options) -> dict:
     """``finetune``'s optimizer arguments as ``finetune_cuda`` keywords: ``adamw`` or ``soap`` and the CUDA trainer's
-    options (checked there); the default ``adamw`` without options leaves the recipe's choice."""
+    options, the PyTorch recipe's option names translated (``betas``, ``soap_betas``, ``cautious``, ...); the
+    default ``adamw`` without options leaves the recipe's choice."""
     if isinstance(options, str):
         try:
             options = json.loads(options)
@@ -424,8 +493,11 @@ def _cuda_optimizer_args(optimizer, options) -> dict:
     kind = optimizer.get("kind", "adamw") if isinstance(optimizer, dict) else (optimizer or "adamw")
     extra = {k: v for k, v in optimizer.items() if k != "kind"} if isinstance(optimizer, dict) else {}
     options = {**extra, **(options or {})}
+    if kind == "muon" and options.get("matrix") == "soap":
+        kind = "soap"
     if kind not in ("adamw", "soap"):
         raise InputError(f"optimizer {kind!r} needs backend='pytorch'; the CUDA backend has 'adamw' and 'soap'")
+    options = _cuda_optimizer_options(kind, options)
     if kind == "adamw" and not options:
         return {}
     return {"optimizer": kind, **({"optimizer_options": options} if options else {})}

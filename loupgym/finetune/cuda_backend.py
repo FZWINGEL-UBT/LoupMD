@@ -99,6 +99,9 @@ def _load_lib():
         lib.mace_ft_set_optimizer.restype = c_i
         lib.mace_ft_optimizer_info.argtypes = [c_p, c_i64p]
         lib.mace_ft_optimizer_info.restype = c_i
+    if hasattr(lib, "mace_ft_optimizer_time"):
+        lib.mace_ft_optimizer_time.argtypes = [c_p, c_dp, c_i64p]
+        lib.mace_ft_optimizer_time.restype = c_i
     if hasattr(lib, "mace_ft_soap_block"):
         lib.mace_ft_last_grad_norm.argtypes = [c_p]
         lib.mace_ft_last_grad_norm.restype = c_d
@@ -440,6 +443,15 @@ class CudaMaceTrainer:
                 "preconditioned_sides", "kind")
         return {k: int(v) for k, v in zip(keys, out)}
 
+    def optimizer_time(self) -> tuple[float, int] | None:
+        """GPU time of the optimizer steps so far (ms, summed) and their number; None with an older library."""
+        if not hasattr(self._lib, "mace_ft_optimizer_time"):
+            return None
+        ms, n = ctypes.c_double(), ctypes.c_int64()
+        if self._lib.mace_ft_optimizer_time(self._h, ctypes.byref(ms), ctypes.byref(n)) != 0:
+            raise RuntimeError(f"mace_ft_optimizer_time failed: {self._err()}")
+        return float(ms.value), int(n.value)
+
     def last_grad_norm(self) -> float:
         """The global gradient norm the last optimizer step clipped (diagnostics)."""
         return float(self._lib.mace_ft_last_grad_norm(self._h))
@@ -481,6 +493,33 @@ _OPT_KEYS = {
 
 
 GPA_PER_EV_A3 = 160.21766208
+
+
+class _SwaAverage:
+    """The SWA running mean (float64, host) of a trainer's trained tensors, one snapshot per ``add``."""
+
+    def __init__(self, tr: CudaMaceTrainer):
+        self.tr = tr
+        self.params = [(i, n) for i, _, n, t in tr.list_params() if t]
+        self.mean: list[np.ndarray] | None = None
+        self.n = 0
+
+    def add(self) -> None:
+        cur = [self.tr.get_param(i, n)[0].astype(np.float64) for i, n in self.params]
+        self.n += 1
+        if self.mean is None:
+            self.mean = cur
+        else:
+            for a, c in zip(self.mean, cur):
+                a += (c - a) / self.n
+
+    def swap_in(self, vals: list[np.ndarray] | None = None) -> list[np.ndarray]:
+        """Put ``vals`` (default: the mean) into the trained tensors; returns what was there."""
+        old = []
+        for (i, n), v in zip(self.params, self.mean if vals is None else vals):
+            old.append(self.tr.get_param(i, n)[0])
+            self.tr.set_param(i, v.astype(np.float32))
+        return old
 
 
 def _bundle_species(path) -> list[int]:
@@ -950,18 +989,10 @@ def finetune_cuda(
         steps_per_ep = max(1, math.ceil(len(tr_graphs) / bs))
         per_step_lr = schedule == "loupt"
         total_ep = epochs + swa_epochs
-        # SWA: running mean (float64, host) of the trained tensors at the end of each SWA epoch
-        swa_params = [(i, n) for i, _, n, t in tr.list_params() if t] if swa_epochs else []
-        swa_avg: list[np.ndarray] | None = None
-        n_swa = 0
-
-        def _swap_in(vals: list[np.ndarray]) -> list[np.ndarray]:
-            """Put ``vals`` into the trained tensors; returns what was there."""
-            old = []
-            for (i, n), v in zip(swa_params, vals):
-                old.append(tr.get_param(i, n)[0])
-                tr.set_param(i, v.astype(np.float32))
-            return old
+        # SWA: running mean of the trained tensors at the end of each SWA epoch
+        swa = _SwaAverage(tr) if swa_epochs else None
+        batch_s = 0.0  # wall time of the training batches (backward passes and optimizer steps)
+        opt_t0 = tr.optimizer_time()
 
         swa_note = f" + {swa_epochs} SWA epochs at lr {swa_lr_eff:g}" if swa_epochs else ""
         log(f"[4/5] Pure-CUDA fine-tuning for {epochs} epochs{swa_note}...")
@@ -984,6 +1015,7 @@ def finetune_cuda(
                 batches = [perm[s0 : s0 + bs] for s0 in range(0, len(perm), bs)]
                 fac = np.ones(len(batches))
             n_chunks = len(batches)
+            t_batches0 = time.perf_counter()
             tr.zero_grad()
             ep_loss = 0.0
             losses = []
@@ -1001,25 +1033,21 @@ def finetune_cuda(
                 if is_step:
                     tr.step(lr_head, lr_trunk, max_grad_norm=float(max_grad_norm), anchor_weight=float(anchor_weight),
                             ema_decay_cap=float(ema_decay_cap))
+            tr.optimizer_time()  # waits for the last step, so batch_s covers it
+            batch_s += time.perf_counter() - t_batches0
             if sampler is not None:
                 sampler.update(batches, losses, fac)
             if not np.isfinite(ep_loss):
                 raise RuntimeError(f"non-finite training loss in epoch {ep}")
 
             if in_swa:
-                n_swa += 1
-                cur = [tr.get_param(i, n)[0].astype(np.float64) for i, n in swa_params]
-                if swa_avg is None:
-                    swa_avg = cur
-                else:
-                    for a, c in zip(swa_avg, cur):
-                        a += (c - a) / n_swa
+                swa.add()
 
             if (ep % eval_every == 0) or (ep == epochs) or (ep == 1) or (ep == total_ep):
                 if in_swa:  # the SWA stage scores the running average
-                    old = _swap_in(swa_avg)
+                    old = swa.swap_in()
                     sc = _eval_graphs_cuda(tr, va_graphs, batch_size=eval_bs, use_ema=False, loss_weights=vw)
-                    _swap_in(old)
+                    swa.swap_in(old)
                 else:
                     sc = _eval_graphs_cuda(tr, va_graphs, batch_size=eval_bs, use_ema=True, loss_weights=vw)
                 ep_lr = lr * (swa_lr_eff / lr if in_swa else _lr_mult(schedule, epochs, float(ep), lr, lr_final))
@@ -1036,11 +1064,20 @@ def finetune_cuda(
                     best_ep = ep
                     tr.save(best_path, use_ema=True)
         final_weights = "best_ema"
-        if swa_avg is not None:  # the SWA average is the result (as in the PyTorch backend)
-            _swap_in(swa_avg)
+        if swa is not None and swa.mean is not None:  # the SWA average is the result (as in the PyTorch backend)
+            swa.swap_in()
             tr.save(best_path, use_ema=False)
             final_weights = "swa_average"
         train_s = time.perf_counter() - t_train0
+        opt_time = None
+        opt_t1 = tr.optimizer_time()
+        if opt_t0 is not None and opt_t1 is not None and opt_t1[1] > opt_t0[1]:
+            ms, n = opt_t1[0] - opt_t0[0], opt_t1[1] - opt_t0[1]
+            opt_time = {"steps": n, "ms_per_step": round(ms / n, 4),
+                        "share_of_batches": round(ms / 1e3 / batch_s, 4) if batch_s > 0 else None}
+            share = "" if opt_time["share_of_batches"] is None else f", {opt_time['share_of_batches']:.0%} of the " \
+                f"training batches' {batch_s:.1f} s"
+            log(f"  optimizer ({optimizer}): {opt_time['ms_per_step']:.2f} ms per step over {n} steps{share}")
     finally:
         tr.close()
 
@@ -1125,6 +1162,7 @@ def finetune_cuda(
         "best_ep": best_ep,
         "final_weights": final_weights,
         "train_time_s": round(train_s, 3),
+        "optimizer_time": opt_time,
         "wall_time_s": round(wall_s, 3),
         "zero_shot_val": zero_shot_val,
         "after_e0_val": after_e0_val,

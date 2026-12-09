@@ -97,6 +97,14 @@ With `--backend cuda` (the default), `--optimizer` is `adamw` (the scale-invaria
 table below). `--optimizer adamw` without options, the default, leaves the choice to `--recipe`: `--recipe soap` is
 the screened SOAP setting. `muon` and `adam` exist on the PyTorch backend only.
 
+The PyTorch recipe's option names work here too. `betas` and `soap_betas` become the CUDA SOAP's `adam_b1/2` (its
+Adam part) and `soap_b1/2`; `cautious` `"adam"` and `amsgrad` become its flags; `eps`, `weight_decay`,
+`soap_every` and `soap_max_dim` mean the same on both backends. The keys PyTorch's `soap` ignores (`momentum`,
+`ns_steps`, ...) are dropped. The CUDA AdamW has fixed constants, those of the PyTorch default (betas (0.9, 0.999),
+eps 1e-8, weight decay 1e-6), so other values for it are refused, as are `soap_eig="eigh"` (the CUDA SOAP rotates
+with float32 Jacobi sweeps), `cautious="all"` and `muon_wd`. The log and `report.json` (`optimizer_time`) give the
+GPU time per optimizer step and its share of the training batches.
+
 `--backend pytorch` takes the optimizers of the distillation recipes. `--optimizer` names the kind, and
 `--optimizer-options` (or `optimizer=` / `optimizer_options=` in Python) adds any other key of a recipe's
 `optimizer` block:
