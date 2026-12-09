@@ -72,6 +72,7 @@ order at one cap 0.724 in the plain order's favour (80,000 atoms).
 - Item 4, second part (9 December): ledger `tile-wave-host-pipe`, status §12.5. The host pool pipelined: MH-1 80,000 `0.878`, OMAT-0 medium 1,081,600 `0.680` against the unpipelined pool; no alias (a block's `x` and `dx` live over the same sweeps).
 - Rules re-measured (9 December): ledger `tile-host-state-rules`, status §12.6. Both device-against-host-state rules kept (OMAT-0 1.08M `1.039`, MH-1 1.08M / 1.7M `0.98`-`0.99` for 5-7 GiB pinned, OMAT-0 8M on leto `1.013`). 12.3M OMAT-0 atoms run on leto (plain host state, 2.21 us/atom).
 - Item 5 done (9 December): ledger `tile-host-edge3`, status §12.7. Pinned lists 822 -> 308 B per atom; 8,008,065 `0.986`, 1,080,000 `0.995`.
+- Item 6 done (9 December): ledger `tile-rows-placed`, status §12.8. Device state at the limit 948 -> 830 B per atom; 5060 Ti record 13,720,000 atoms.
 
 ## Ordered work list
 

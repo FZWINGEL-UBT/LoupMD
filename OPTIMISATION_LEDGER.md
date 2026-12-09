@@ -727,6 +727,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-wave-host-pipe](#tile-wave-host-pipe) | The wavefront's host pool pipelined: its copies on the two copy streams and its host work (ghost gathers, gradient adds, a block's zeroing) as host functions in stream order, a sweep 2 or 3's rows queued up as soon as the steps they read from are queued, two ring slots each way; the plan counts the four device ring slots and drops the pipeline where only they do not fit | `LOUP_TILE_HOST_PIPE=0` (also the plain host state's) | tiled (wavefront host pool; not the long range) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 4 | MH-1 80,000 atoms (8,192) B/A `0.878`, OMAT-0 medium 1,081,600 in a rod (16,384) `0.680`; no `dx`-onto-`x` alias (a block's `x` and `dx` live over the same sweeps) | this file |
 | [tile-host-state-rules](#tile-host-state-rules) | Measurement (tiled-modes): the capacity plan's two device-against-host-state rules (256 tiles; the larger cap from 2^20 atoms, skipped where the device plan folds) measured again with the device pool and the host state both folded; 12.3M OMAT-0 medium atoms run on leto | none (comments only) | tiled (plan) | MEASURED (5060 Ti; leto RTX 4000 Ada) | tiled-modes 4 | rules kept: MH-1 1,080,000 / 1,715,000 the host state at 2x the cap `0.993`-`0.983` (5-7 GiB pinned, first call +2.6-3.3 s), OMAT-0 medium 1,080,000 `1.039`, 8,008,065 (leto) `1.013`; 12,301,875 OMAT-0 atoms on leto at the 5060 Ti's plan memory: the plain host state at 65,536 27.2 s (2.21 us/atom) | this file |
 | [tile-host-edge3](#tile-host-edge3) | Host tile lists packed to 3 B per edge: a 19-bit sender row and the integer image shift as 5 bits (each component -1..1), decoded per compaction into the senders, Cartesian shifts and codes the 8 B form gave, bit for bit; a tile that does not fit keeps 8 B | `LOUP_TILE_HOST_EDGE3=0` | tiled (host lists) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 5 | pinned lists 822 -> 308 B per atom (OMAT-0 medium 8,008,065 atoms: 6.13 -> 2.30 GiB); 8,008,065 B/A `0.986`, 1,080,000 (host lists forced) `0.995`; 12,301,875 atoms at 12,500 MiB free now plan the wavefront's host pool on the PC (21.7 GiB pinned within its share) | this file |
+| [tile-rows-placed](#tile-rows-placed) | Kept tile rows without their positions: a row keeps its atom, species and integer image shift (12 B instead of 56), and each sweep places the tile's rows from the whole system's positions in this call's cell (one tile's scratch); the tiled MD's positions and forces are the tiled state's (no copies, no second arrays) | none | tiled (device state) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 6 | OMAT-0 medium device state at the limit 948 -> 830 B per atom (cap 4,096); 5060 Ti device-state record 10,985,000 -> 13,720,000 atoms (26.4 s a call, peak 11.05 GiB); 8,008,065 B/A `0.992`, 1,080,000 `0.999`, MH-1 80,000 wavefront `1.013` / `1.005` | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -6045,6 +6046,54 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
   with the 1/32 headroom). With the lists that small, 12,301,875 OMAT-0 atoms at 12,500 MiB free (item 4a's case)
   now plan the wavefront's host pool at 8,192 on the PC: 21.7 GiB pinned within the share of 22.9 (not run here:
   above the PC's 10 GiB pinned limit).
+
+<a id="tile-rows-placed"></a>
+#### tile-rows-placed: tile rows without positions, the tiled MD's arrays shared (tiled-modes item 6)
+- Code: `src/engine.cu` (`tile_place_kernel`, `TilePlace`, `TileDomain::shift`, `TileList::img`, `TiledState::tpos`,
+  `wpos`, `frc`, `cur_cell`; `build_tile_list`, `restore_tile_list`, the keep check, the state allocations, the plan's
+  exact check). No switch (the old per-tile arrays are gone).
+- Stage: `plans/tiled-modes.md` item 6 (9 December 2026, the owner's "finish open items"), toward S5-T07's
+  150 B per atom.
+- What: a kept tile held each row's position (24 B) and its offset from its atom's position at the build (24 B), and
+  each call refreshed the positions from the whole system's (`tile_place_rows_kernel`, a strained cell's
+  `tile_place_rows_cell_kernel`). A row now keeps its integer image shift S (`char4`), and `restore_tile_list` places
+  the sweeping tile's rows into one scratch (`tpos`, the widest tile's rows): position + S0 h0 + S1 h1 + S2 h2 - org,
+  in `host_domain`'s order and rounding with this call's cell, so the build's place bit for bit in the build's cell
+  and the strained place otherwise. Rows 56 -> 12 B (species, row atom, image). The tiled MD passes device positions
+  and forces: the state reads and writes them (`wpos`, `frc`) instead of copying into its own arrays, which it then
+  does not allocate (48 B per atom less in MD; the plan keeps counting them).
+- Accuracy (5060 Ti): `test_tiled.py`, `test_capacity.py`, `test_memory_plan.py`, `test_tiled_md.py`,
+  `test_polar_tiled.py`: 132 passed, 2 failed (`test_the_tiled_polar_plan_is_the_calls_device_peak[0|1]`: 8,000
+  POLAR-1-M atoms do not fit 25% of 9.74 GiB free; another program held 2.9 GB of the card; the item 5 library fails
+  the same way then); `tools/dev/test_gate.py` OMAT-0 medium and MH-1 `matpes_r2scan` crystals pass. A/B energies
+  4e-13 to 2e-10 eV/atom apart.
+- Measured (5060 Ti only; quiet reservations, `.tmp_o/ab.sh`, fresh plan directories, A `6834ff2`'s engine
+  (`lib_i5.so`) against B):
+
+  | Case | Order | A ms (per run) | B ms (per run) | B/A |
+  | --- | --- | --- | --- | --- |
+  | OMAT-0 medium 8,008,065, default plan (wavefront 6,144, host lists) | A B B A B A A B | 14,834, 14,844, 14,886, 14,849 | 14,716, 14,718, 14,754, 14,780 | `0.992` |
+  | OMAT-0 medium 1,080,000, default plan (32,768, 64 tiles) | A B B A B A A B | 1,944, 1,901, 1,900, 1,960 | 1,898, 1,947, 1,943, 1,909 | `0.999` |
+  | MH-1 SrTiO3 80,000, wavefront 8,192 | A B B A B A A B | 454.7, 453.6, 457.2, 453.7 | 463.1, 456.1, 470.0, 453.4 | `1.013` |
+  | the same again | B A A B A B B A | 453.1, 460.0, 453.3, 451.9 | 454.8, 453.8, 463.9, 454.1 | `1.005` |
+
+  (MH-1: the medians of the eight runs are 453.7 and 454.5 ms; one slow run on each side; the placement is one
+  small kernel per tile sweep.)
+- Capacity (OMAT-0 medium SrTiO3, device state forced, `LOUP_DEBUG_PLAN_FREE=13000`, plan census):
+
+  | Atoms | item 5 (`6834ff2`) | item 6 |
+  | --- | --- | --- |
+  | 10,985,000 | cap 4,096, 10.62 GiB (1,038 B per atom) | cap 6,144, 10.39 GiB (1,016) |
+  | 12,301,875 | refused: 11.52 GiB of state (1,006 B per atom) | cap 4,096, 10.55 GiB (921) |
+  | 13,720,000 | refused: 12.11 GiB (948) | cap 4,096, 10.61 GiB (830) |
+  | 15,243,125 | refused | refused: 11.83 GiB (833) |
+
+  The device state at the limit: 948 -> 830 B per atom (tile rows 2.7 per atom x 44 B less). What is left is the
+  wavefront's layer pool (about 720 B per atom here) and the whole arrays (72), not the rows, so S5-T07's
+  150 B per atom needs the host pool (item 4) or the host state. Record on the 5060 Ti with the device state, run on
+  the card's own free memory (another program held 2.9 GB): 13,720,000 OMAT-0 medium atoms, wavefront 4,096, 4,608
+  tiles, 26.44 s a call (1.93 us per atom), peak 11.05 GiB, lists 3.9 GiB pinned (first call 80.8 s); the item 5
+  library refuses 12,301,875 there (11.52 GiB of state against 11.27 allowed).
 
 ### Dispersion
 

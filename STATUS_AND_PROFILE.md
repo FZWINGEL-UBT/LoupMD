@@ -4432,3 +4432,12 @@ Compact host lists are packed to 3 B per edge (19-bit sender row, 5-bit image sh
 308 B per atom (8,008,065 OMAT-0 medium atoms 6.13 -> 2.30 GiB); the calls tie or gain a little (8,008,065 `0.986`,
 1,080,000 with host lists forced `0.995`). 12,301,875 atoms at 12,500 MiB free now plan the wavefront's host pool on
 the PC (21.7 GiB pinned within the share).
+
+### 12.8 Tile rows without positions, the tiled MD's arrays shared (item 6)
+
+A kept tile row holds its atom, species and image shift (12 B instead of 56); each sweep places the tile's rows from
+the whole positions in this call's cell (bit for bit the build's place in its cell). The tiled MD's device positions
+and forces are the state's own (ledger [tile-rows-placed](OPTIMISATION_LEDGER.md#tile-rows-placed)). Device state at
+the limit 948 -> 830 B per atom; the 5060 Ti's device-state record 10,985,000 -> 13,720,000 OMAT-0 medium atoms
+(26.4 s a call, peak 11.05 GiB). Calls tie (8,008,065 `0.992`, 1,080,000 `0.999`, MH-1 80,000 `1.013` / `1.005`).
+The layer pool (about 720 B per atom) is what stands between this and S5-T07's 150 B.

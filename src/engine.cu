@@ -6292,36 +6292,29 @@ __global__ void tile_map_rows_kernel(int rows, const int* __restrict__ row_atom,
 }  // extern "C++"
 
 extern "C++" {
-// A kept tile's device positions from the whole system's: row r is atom row_atom[r] moved by its fixed image offset.
-__global__ void tile_place_rows_kernel(int rows, const int* __restrict__ row_atom, const double* __restrict__ offset,
-                                       const double* __restrict__ whole, double* __restrict__ pos) {
-    const int64_t k = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (k >= (int64_t)rows * 3) return;
-    const int r = (int)(k / 3), c = (int)(k % 3);
-    pos[k] = whole[(int64_t)row_atom[r] * 3 + c] + offset[k];
-}
-
-// LT6 (a): a kept tile's rows in a cell h other than the build's h0. Row r's place is its atom's position + S h - org
-// (TileDomain), and offset = S h0 - org was kept at the build, so S = rint((offset + org) h0^-1) and the place in
-// h is position + offset + S (h - h0). Every edge of an open domain has a zero shift, so the edges need nothing.
-struct TileCellMove {
-    double inv0[9];  // h0^-1 (frac = x inv0)
-    double dh[9];    // h - h0
-    double org[3];   // the tile's origin
+// tiled-modes item 6: a tile's row positions, placed for each sweep instead of kept per tile (24 B a row): row r is
+// atom row_atom[r] moved by its integer image shift S in the cell h of this call, less the tile's origin, in the
+// order and rounding of host_domain (position + S0 h0 + S1 h1 + S2 h2, then - org): in the build's cell the place
+// the list was built on, bit for bit; in a strained cell (LT6 (a)) position + S h - org, the kept lists' place there.
+// Every edge of an open domain has a zero shift, so the edges need nothing.
+struct TilePlace {
+    double h[9];    // the cell of this call (row vectors)
+    double org[3];  // the tile's origin
 };
-__global__ void tile_place_rows_cell_kernel(int rows, const int* __restrict__ row_atom,
-                                            const double* __restrict__ offset, const double* __restrict__ whole,
-                                            TileCellMove m, double* __restrict__ pos) {
+__global__ void tile_place_kernel(int rows, const int* __restrict__ row_atom, const char4* __restrict__ img,
+                                  const double* __restrict__ whole, TilePlace p, double* __restrict__ pos) {
     const int r = blockIdx.x * blockDim.x + threadIdx.x;
     if (r >= rows) return;
-    const double o0 = offset[(int64_t)r * 3 + 0], o1 = offset[(int64_t)r * 3 + 1], o2 = offset[(int64_t)r * 3 + 2];
-    const double a0 = o0 + m.org[0], a1 = o1 + m.org[1], a2 = o2 + m.org[2];
-    double s[3];
-    for (int k = 0; k < 3; ++k) s[k] = rint(a0 * m.inv0[k] + a1 * m.inv0[3 + k] + a2 * m.inv0[6 + k]);
     const int64_t a = row_atom[r];
-    const double o[3] = {o0, o1, o2};
-    for (int c = 0; c < 3; ++c)
-        pos[(int64_t)r * 3 + c] = whole[a * 3 + c] + o[c] + (s[0] * m.dh[c] + s[1] * m.dh[3 + c] + s[2] * m.dh[6 + c]);
+    const char4 sv = img[r];
+    const double s0 = (double)sv.x, s1 = (double)sv.y, s2 = (double)sv.z;
+    for (int c = 0; c < 3; ++c) {
+        double x = whole[a * 3 + c];
+        x = __dadd_rn(x, __dmul_rn(s0, p.h[c]));
+        x = __dadd_rn(x, __dmul_rn(s1, p.h[3 + c]));
+        x = __dadd_rn(x, __dmul_rn(s2, p.h[6 + c]));
+        pos[(int64_t)r * 3 + c] = __dsub_rn(x, p.org[c]);
+    }
 }
 
 // LT6 (a): the displacements d = x - x0 F of a strained cell (F = h0^-1 h, row vectors), summed into sum[0..2] for
@@ -6384,6 +6377,7 @@ struct TileDomain {        // one tile as an open domain: locals, then the ghost
     std::vector<int> atom;           // [n_local + n_ghost] the whole system's atom of each row (caller order)
     std::vector<int> z;
     std::vector<double> place;       // [rows, 3] positions in the domain's box
+    std::vector<int> shift;          // [rows, 3] each row's integer image shift S (tiled-modes item 6)
     double box[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     double org[3] = {0, 0, 0};       // the domain's origin: a row's place is its atom's position + S h - org
     int n_ghost() const { return (int)atom.size() - n_local; }
@@ -6400,6 +6394,7 @@ static void host_domain(const loup::TilePlan& plan, int64_t k, const int* atomic
     auto add = [&](int a, const int32_t* s) {
         all.atom.push_back(a);
         all.z.push_back(atomic_numbers[a]);
+        all.shift.insert(all.shift.end(), s, s + 3);
         for (int c = 0; c < 3; ++c)
             all.place.push_back(positions[(int64_t)a * 3 + c] + s[0] * cell[c] + s[1] * cell[3 + c] +
                                 s[2] * cell[6 + c]);
@@ -6547,7 +6542,7 @@ struct TileList {
     std::vector<int> perm, species_start, species_count;
     // O32: one allocation (blk) cut into the arrays below (tile-slot-block's rounding: about 2 MB per allocation)
     DeviceBufferGuard blk;
-    SlotView species, pos, row_ptr, senders, shift, row_atom;
+    SlotView species, row_ptr, senders, shift, row_atom;  // item 6: no positions (TiledState::tpos per sweep)
     // O31 (S5-T07): with host lists the edge arrays (senders, shifts: kTileFullEdgeB per edge) live in one block of
     // mapped pinned host memory instead of `senders` and `shift`, and the pointers below are its device view
     HostBufferGuard host_edges;
@@ -6564,7 +6559,7 @@ struct TileList {
     const int* h_csnd = nullptr;  // device views: of host_edges, or of senders and ccode (device lists, compact)
     const char4* h_ccode = nullptr;
     SlotView ccode;      // a compact device list's integer image shifts
-    SlotView offset;  // [rows, 3] a row's place in the tile less its atom's position at the build
+    SlotView img;  // [rows] char4: a row's integer image shift S (tile_place_kernel; tiled-modes item 6)
     DeviceBufferGuard row_slot;  // the wavefront (S5-T08): [rows] each row's atom's row in the pool of x and dx
     // The active edges (r < r_max) of this call's positions: compacted in the tile's first sweep of a call into a
     // slot of TiledState::act_slots when one is free, read from it by its later sweeps (O31: the compaction ran in
@@ -6705,6 +6700,12 @@ struct TiledState {
     std::vector<TileList> lists;
     DeviceBufferGuard whole_species;  // ERSTREAM_IDEAS.md item 2: [n] the head's species (long-range models)
     DeviceBufferGuard whole_pos, ref_pos, disp2;  // [n, 3] this call's and the build's positions; one 64-bit word
+    // tiled-modes item 6: the positions of this call (whole_pos, or the tiled MD's own array: whole_pos is then not
+    // allocated), the forces (forces, or the tiled MD's), the cell, and the sweeping tile's row positions
+    const double* wpos = nullptr;
+    double* frc = nullptr;
+    double cur_cell[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    DeviceBufferGuard tpos;  // [max_rows, 3]
     std::vector<DeviceBufferGuard> x, dx;         // [(L - 1) * 4] layer outputs and their gradients, whole system
     DeviceBufferGuard forces, adj[4];
     // The wavefront (S5-T08, two-layer models): the sweeps in the order of loup::wavefront_schedule, and x and dx
@@ -7011,10 +7012,9 @@ static int build_tile_list(LoupHandle* h, const TileDomain& t, const double* pos
     const size_t eb = (size_t)E * sizeof(int), row_b = (size_t)rows * sizeof(int);
     const bool full_dev = !host_lists && !dev_compact;
     if (!alloc_slot(out.blk, {{&out.species, row_b},
-                              {&out.pos, (size_t)rows * 3 * sizeof(double)},
                               {&out.row_ptr, (size_t)(N + 1) * sizeof(int)},
                               {&out.row_atom, row_b},
-                              {&out.offset, (size_t)rows * 3 * sizeof(double)},
+                              {&out.img, (size_t)rows * 4},
                               {&out.senders, (dev_compact || full_dev) ? eb : 0},
                               {&out.ccode, dev_compact ? eb : 0},
                               {&out.shift, full_dev ? (size_t)E * 3 * sizeof(double) : 0}},
@@ -7023,8 +7023,7 @@ static int build_tile_list(LoupHandle* h, const TileDomain& t, const double* pos
         loup::set_error("tile list: out of device memory");
         return -1;
     }
-    if (keep(out.species, h->d_species, row_b) || keep(out.pos, h->d_pos64, (size_t)rows * 3 * sizeof(double)) ||
-        keep(out.row_ptr, h->d_row_ptr, (size_t)(N + 1) * sizeof(int)))
+    if (keep(out.species, h->d_species, row_b) || keep(out.row_ptr, h->d_row_ptr, (size_t)(N + 1) * sizeof(int)))
         return -1;
     if (dev_compact) {
         if (keep(out.ccode, dcode.p, eb) || keep(out.senders, h->d_senders, eb)) return -1;
@@ -7108,19 +7107,24 @@ static int build_tile_list(LoupHandle* h, const TileDomain& t, const double* pos
         return -1;
     }
     std::vector<int> map(rows);
-    std::vector<double> offset((size_t)rows * 3);
+    std::vector<char4> img((size_t)rows);
     for (int dst = 0; dst < rows; ++dst) {
         const int src = h->perm[dst];
         map[dst] = t.atom[src];
-        for (int c = 0; c < 3; ++c)
-            offset[(size_t)dst * 3 + c] = t.place[(size_t)src * 3 + c] - positions[(int64_t)map[dst] * 3 + c];
+        const int* sv = &t.shift[(size_t)src * 3];
+        if (std::abs(sv[0]) > 127 || std::abs(sv[1]) > 127 || std::abs(sv[2]) > 127) {
+            loup::set_error("tile list: an image shift beyond 127 cells");
+            return -1;
+        }
+        img[(size_t)dst] = make_char4((signed char)sv[0], (signed char)sv[1], (signed char)sv[2], 0);
     }
+    (void)positions;
     CUDA_CHECK(cudaMemcpyAsync(out.row_atom.p, map.data(), (size_t)rows * sizeof(int), cudaMemcpyHostToDevice,
                                h->stream));
     out.h_row_atom = map;
-    CUDA_CHECK(cudaMemcpyAsync(out.offset.p, offset.data(), offset.size() * sizeof(double), cudaMemcpyHostToDevice,
+    CUDA_CHECK(cudaMemcpyAsync(out.img.p, img.data(), img.size() * sizeof(char4), cudaMemcpyHostToDevice,
                                h->stream));
-    CUDA_CHECK(cudaStreamSynchronize(h->stream));  // `map` and `offset` go out of scope
+    CUDA_CHECK(cudaStreamSynchronize(h->stream));  // `map` and `img` go out of scope
     return 0;
 }
 
@@ -7175,7 +7179,16 @@ static int restore_tile_list(LoupHandle* h, const TileList& t) {
     // handle its buffers back when the tiled call ends) instead of copying them in: about 170 MB per sweep and tile
     // at 65,536 receivers (O31 profile).
     h->d_species = static_cast<int*>(t.species.p);
-    h->d_pos64 = static_cast<double*>(t.pos.p);
+    {  // tiled-modes item 6: the rows' positions of this call, into the state's scratch
+        const TiledState* st = h->tiled_state;
+        TilePlace p{};
+        std::copy(st->cur_cell, st->cur_cell + 9, p.h);
+        std::copy(t.org, t.org + 3, p.org);
+        tile_place_kernel<<<(unsigned)((t.rows + 255) / 256), 256, 0, h->stream>>>(
+            t.rows, static_cast<const int*>(t.row_atom.p), static_cast<const char4*>(t.img.p), st->wpos, p,
+            static_cast<double*>(st->tpos.p));
+        h->d_pos64 = static_cast<double*>(st->tpos.p);
+    }
     h->d_row_ptr = static_cast<int*>(t.row_ptr.p);
     const bool host = t.host_edges.p != nullptr;  // O31: only the active-edge compaction reads these
     h->d_senders = host ? t.h_senders : static_cast<int*>(t.senders.p);
@@ -7799,8 +7812,10 @@ exact_again:
         const double exact_ws = row_ws_b * rows_max + edge_b * edge_cap(e_max) + fixed_b;
         // kept lists (rows; edges unless they are in host memory), positions, reference positions and forces, the
         // adjoint rows, the layer state (whole system, the wavefront's pool, or the host state's four ring slots)
-        double kept = (double)shape.rows_total * (4 + 24 + 4 + 24) + 4.0 * (n + (double)shape.tiles) +
-                      3.0 * n * 3.0 * sizeof(double) + (fold_x ? fold_adj_row : adj_per_row) * rows_max;
+        // tiled-modes item 6: 12 B a kept row (species, row_atom, image shift) and one tile's row positions
+        double kept = (double)shape.rows_total * (4 + 4 + 4) + 4.0 * (n + (double)shape.tiles) +
+                      3.0 * n * 3.0 * sizeof(double) + (fold_x ? fold_adj_row : adj_per_row) * rows_max +
+                      24.0 * rows_max;
         if (!host) kept += n * epl * (compact ? 8.0 : (double)kTileFullEdgeB);
         else if (host_edge3()) kept += 4.0 * std::max(e_max, 1.0);  // item 5: a packed list's decoded codes
         if (shape.wave) kept += 4.0 * (double)shape.rows_total;
@@ -7819,7 +7834,7 @@ exact_again:
             exact_fits = true;
         }
         if (dbg) {  // tiled-modes item 1: the device bytes per atom by item at this cap
-            const double rows_b = (double)shape.rows_total * (4 + 24 + 4 + 24) + 4.0 * (n + (double)shape.tiles) +
+            const double rows_b = (double)shape.rows_total * (4 + 4 + 4) + 4.0 * (n + (double)shape.tiles) +
                                   (shape.wave ? 4.0 * (double)shape.rows_total : 0.0);
             const double lists_b = host ? 0.0 : n * epl * (compact ? 8.0 : (double)kTileFullEdgeB);
             const double layer_b = hstate == 0 ? (shape.wave ? (double)shape.pool_rows : n) *
@@ -8038,11 +8053,18 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     if ((same_cell || strained) && receivers <= 0) receivers = st->receivers;  // the kept cap while the lists may stay
     bool keep = (same_cell || strained) && receivers == st->receivers;
     if (keep) {
-        CUDA_CHECK(cudaMemcpyAsync(st->whole_pos.p, d_positions ? d_positions : positions,
-                                   (size_t)n_atoms * 3 * sizeof(double),
-                                   d_positions ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice, h->stream));
+        // tiled-modes item 6: the tiled MD's positions as they are; the caller's host positions into whole_pos
+        if (!d_positions) {
+            if (!st->whole_pos.p) {
+                CUDA_CHECK(cudaMalloc(&st->whole_pos.p, (size_t)n_atoms * 3 * sizeof(double)));
+                st->bytes += (double)n_atoms * 3 * sizeof(double);
+            }
+            CUDA_CHECK(cudaMemcpyAsync(st->whole_pos.p, positions, (size_t)n_atoms * 3 * sizeof(double),
+                                       cudaMemcpyHostToDevice, h->stream));
+        }
+        st->wpos = d_positions ? d_positions : static_cast<const double*>(st->whole_pos.p);
         CUDA_CHECK(cudaMemsetAsync(st->disp2.p, 0, 4 * sizeof(double), h->stream));
-        const double* wp = static_cast<const double*>(st->whole_pos.p);
+        const double* wp = st->wpos;
         const double* rp = static_cast<const double*>(st->ref_pos.p);
         unsigned long long* bits_d = static_cast<unsigned long long*>(st->disp2.p);
         if (same_cell) {
@@ -8198,6 +8220,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 t.atom.push_back(all.atom[r]);
                 t.z.push_back(all.z[r]);
                 t.place.insert(t.place.end(), &all.place[(size_t)r * 3], &all.place[(size_t)r * 3 + 3]);
+                t.shift.insert(t.shift.end(), &all.shift[(size_t)r * 3], &all.shift[(size_t)r * 3 + 3]);
             }
             max_rows = std::max(max_rows, (int)t.atom.size());
             TileDomain().atom.swap(all.atom);  // the candidates' host copy is no longer needed
@@ -8220,7 +8243,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 return -1;
             }
             max_edges = std::max(max_edges, tl.E);
-            st->bytes += (double)tl.rows * (4 + 24 + 4 + 24) + (double)(tl.n_local + 1) * 4;
+            st->bytes += (double)tl.rows * (4 + 4 + 4) + (double)(tl.n_local + 1) * 4;
             if (host_lists) st->host_bytes += (double)tl.E * (tl.packed3 ? 3 : tl.compact ? 8 : kTileFullEdgeB);
             else st->bytes += (double)tl.E * (tl.compact ? 8 : kTileFullEdgeB);
         }
@@ -8390,8 +8413,11 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         st->x = std::vector<DeviceBufferGuard>((size_t)Lh * 4);
         st->dx = std::vector<DeviceBufferGuard>((size_t)Lh * 4);
         // disp2: the largest squared displacement's bits, then (LT6 (a)) the summed displacements of a strained cell
-        int fail = alloc(st->whole_pos, pos_bytes) | alloc(st->ref_pos, pos_bytes) |
-                   alloc(st->disp2, 4 * sizeof(double)) | alloc(st->forces, pos_bytes);
+        // tiled-modes item 6: whole_pos and forces only where the caller has no device array of its own (tiled MD);
+        // the rows' positions of one tile at a time
+        int fail = (d_positions ? 0 : alloc(st->whole_pos, pos_bytes)) | alloc(st->ref_pos, pos_bytes) |
+                   alloc(st->disp2, 4 * sizeof(double)) | (d_out_forces ? 0 : alloc(st->forces, pos_bytes)) |
+                   alloc(st->tpos, (size_t)std::max(max_rows, 1) * 3 * sizeof(double));
         if (lr && !fail) {  // the head's species: the model's species index of each atom, in the caller's order
             std::vector<int> sp((size_t)n_atoms);
             const std::vector<int>& zs = h->gen->atomic_numbers();
@@ -8470,30 +8496,16 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             if (floats) fail |= alloc(st->adj[l], floats * sizeof(float));
         }
         if (fail) { release_tiled_state(h); return -1; }
-        CUDA_CHECK(cudaMemcpyAsync(st->whole_pos.p, positions, pos_bytes, cudaMemcpyHostToDevice, h->stream));
-        CUDA_CHECK(cudaMemcpyAsync(st->ref_pos.p, st->whole_pos.p, pos_bytes, cudaMemcpyDeviceToDevice, h->stream));
+        if (!d_positions)
+            CUDA_CHECK(cudaMemcpyAsync(st->whole_pos.p, positions, pos_bytes, cudaMemcpyHostToDevice, h->stream));
+        st->wpos = d_positions ? d_positions : static_cast<const double*>(st->whole_pos.p);
+        CUDA_CHECK(cudaMemcpyAsync(st->ref_pos.p, st->wpos, pos_bytes, cudaMemcpyDeviceToDevice, h->stream));
         st->act_keep = -1;
         st->act_slots.clear();
         ++h->tile_list_builds;
         tick("state allocations");
-    } else if (same_cell) {
-        for (TileList& t : st->lists)
-            tile_place_rows_kernel<<<blocks((int64_t)t.rows * 3), 256, 0, h->stream>>>(
-                t.rows, static_cast<const int*>(t.row_atom.p), static_cast<const double*>(t.offset.p),
-                static_cast<const double*>(st->whole_pos.p), static_cast<double*>(t.pos.p));
-        tick("kept lists refreshed");
-    } else {  // LT6 (a): the kept lists' rows placed in the strained cell
-        TileCellMove m{};
-        std::copy(st->ref_inv, st->ref_inv + 9, m.inv0);
-        for (int i = 0; i < 9; ++i) m.dh[i] = cell[i] - st->cell[i];
-        for (TileList& t : st->lists) {
-            std::copy(t.org, t.org + 3, m.org);
-            tile_place_rows_cell_kernel<<<blocks(t.rows), 256, 0, h->stream>>>(
-                t.rows, static_cast<const int*>(t.row_atom.p), static_cast<const double*>(t.offset.p),
-                static_cast<const double*>(st->whole_pos.p), m, static_cast<double*>(t.pos.p));
-        }
-        tick("kept lists refreshed (strained cell)");
     }
+    std::copy(cell, cell + 9, st->cur_cell);  // tiled-modes item 6: the sweeps place the rows in this cell
     h->E_graph = st->max_edges;  // the edge kernels' grid: every tile's edges
     h->invalidate_graphs();
     const int64_t T = st->T;
@@ -8501,7 +8513,15 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     std::vector<TileList>& lists = st->lists;
     std::vector<DeviceBufferGuard>& x = st->x;
     std::vector<DeviceBufferGuard>& dx = st->dx;
-    DeviceBufferGuard& d_forces = st->forces;
+    // tiled-modes item 6: the forces into the tiled MD's own array where it passes one
+    if (!d_out_forces && !st->forces.p) {
+        CUDA_CHECK(cudaMalloc(&st->forces.p, (size_t)n_atoms * 3 * sizeof(double)));
+        st->bytes += (double)n_atoms * 3 * sizeof(double);
+    }
+    st->frc = d_out_forces ? d_out_forces : static_cast<double*>(st->forces.p);
+    struct ForcesView {
+        double* p;
+    } d_forces{st->frc};
     DeviceBufferGuard* adj = st->adj;
     ++st->calls;
     if (st->act_keep < 0) {
@@ -9776,14 +9796,14 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         sw.kind = loup::GenericPassInputs::SweepHead;
         sw.head_n = n_atoms;
         sw.head_species = static_cast<const int*>(st->whole_species.p);
-        sw.head_pos = static_cast<const double*>(st->whole_pos.p);
+        sw.head_pos = st->wpos;
         sw.head_forces = static_cast<double*>(d_forces.p);
         if (hs) {  // the host rows' order: positions gathered, forces scattered back to the atoms
             const int* ha = static_cast<const int*>(st->head_atom.p);
             double* hp = static_cast<double*>(st->head_pos.p);
             double* hf = static_cast<double*>(st->head_forces.p);
             tile_gather_rows_f64_kernel<<<grid((int64_t)n_atoms * 3), 256, 0, h->stream>>>(
-                n_atoms, 3, ha, static_cast<const double*>(st->whole_pos.p), hp);
+                n_atoms, 3, ha, st->wpos, hp);
             CUDA_CHECK(cudaMemsetAsync(hf, 0, (size_t)n_atoms * 3 * sizeof(double), h->stream));
             sw.head_species = static_cast<const int*>(st->head_species.p);
             sw.head_pos = hp;
@@ -9922,7 +9942,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     if (out_forces)
         CUDA_CHECK(cudaMemcpyAsync(out_forces, d_forces.p, (size_t)n_atoms * 3 * sizeof(double),
                                    cudaMemcpyDeviceToHost, h->stream));
-    if (d_out_forces)
+    if (d_out_forces && d_out_forces != d_forces.p)
         CUDA_CHECK(cudaMemcpyAsync(d_out_forces, d_forces.p, (size_t)n_atoms * 3 * sizeof(double),
                                    cudaMemcpyDeviceToDevice, h->stream));
     CUDA_CHECK(cudaStreamSynchronize(h->stream));
