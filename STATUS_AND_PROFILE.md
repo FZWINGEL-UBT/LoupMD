@@ -4404,3 +4404,13 @@ forms (the plain host state, then the wavefront's host pool) now get the search 
 [tile-plan-exact-retry](OPTIMISATION_LEDGER.md#tile-plan-exact-retry)). On this card at 12,500 MiB free the 12.3M
 OMAT-0 plan now reaches the host pool, which this host's memory share refuses (24.1 GiB pinned against 22.9); the
 plans that fit are unchanged.
+
+### 12.5 The wavefront's host pool pipelined (item 4, second part)
+
+The wavefront's host pool runs its copies on the two copy streams and its host gathers, adds and zeroing as host
+functions in their stream order, the next sweeps' rows queued as soon as the steps they read from are (ledger
+[tile-wave-host-pipe](OPTIMISATION_LEDGER.md#tile-wave-host-pipe)); `LOUP_TILE_HOST_PIPE=0` keeps the old order.
+Against the unpipelined pool (A B B A B A A B, fresh plans, the pool forced): MH-1 80,000 atoms at 8,192 575 ->
+505 ms (`0.878`), OMAT-0 medium 1,081,600 in a rod at 16,384 3,253 -> 2,211 ms (`0.680`), 1.13x / 1.18x of the
+folded device pool at the same caps (was 1.29x / 1.73x). No `dx`-onto-`x` alias for
+the pool: a block's outputs and gradients live over the same sweeps.

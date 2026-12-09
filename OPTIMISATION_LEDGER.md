@@ -724,6 +724,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-fold-wavefront](#tile-fold-wavefront) | The skip-chain fold in the wavefront's device row pool: layer 0's sweeps hand layer 1's `x` and the readout hidden on in pool rows (`row_slot`), and the plan counts the folded widths for the pool | none (`LOUP_TILE_FOLD=0` keeps the wavefront unfolded) | gen, tiled (folding two-layer models, wavefront) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 2 | MH-1 80,000 atoms (wavefront forced, cap 8,192) B/A `0.852`; OMAT-0 medium 1,081,600 (forced, 16,384) `0.963`; OMAT-0 medium 8,008,065 (the plan's wavefront at 6,144) `0.958`; MH-1 2,100,000 (plan: folded plain order) `1.000` | this file |
 | [tile-fold-host-state](#tile-fold-host-state) | The skip-chain fold with the layer state in host memory: the plain order's host state (pipelined, alias or not) and the wavefront's host pool hand the fold's targets on in host rows; the readout hidden's ghost gradient rows go out as zeros; the plan counts the folded widths for the host rows, ring slots and staging | none (`LOUP_TILE_FOLD=0` keeps the host state unfolded) | gen, tiled (folding two-layer models, host state; never with the long range) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 3 | MH-1 host state 320,000 atoms (16,384) B/A `0.833`, the wavefront's host pool 80,000 (8,192) `0.630`; OMAT-0 medium host state 320,000 (16,384) `0.968`, 1,080,000 (65,536) `0.977`; MH-1 cubes plan to 5,000,000 atoms (was refused from 2.56M) | this file |
 | [tile-plan-exact-retry](#tile-plan-exact-retry) | Where the capacity plan's search finds a cap by its estimate but the exact plan fits at no cap, the host forms after the plan's (the plain host state, then the wavefront's host pool) get the search and the exact check in turn instead of the refusal | none | tiled (plan) | DEFAULT (plan only; 5060 Ti) | tiled-modes 4 | OMAT-0 medium 12,301,875 atoms with the plan held at 12,500 MiB free: the device plan (host lists, cap 4,096) 12.10 of 11.49 GiB exact, so the retry takes the wavefront's host pool, refused on this host by its share (10.04 GiB lists + 14.09 GiB pool against 22.90 GiB, 2/3 of WSL's 34.35); plans that fit (8,008,065, 10,985,000, 12,301,875 at 13.55 GiB free) unchanged | this file |
+| [tile-wave-host-pipe](#tile-wave-host-pipe) | The wavefront's host pool pipelined: its copies on the two copy streams and its host work (ghost gathers, gradient adds, a block's zeroing) as host functions in stream order, a sweep 2 or 3's rows queued up as soon as the steps they read from are queued, two ring slots each way; the plan counts the four device ring slots and drops the pipeline where only they do not fit | `LOUP_TILE_HOST_PIPE=0` (also the plain host state's) | tiled (wavefront host pool; not the long range) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 4 | MH-1 80,000 atoms (8,192) B/A `0.878`, OMAT-0 medium 1,081,600 in a rod (16,384) `0.680`; no `dx`-onto-`x` alias (a block's `x` and `dx` live over the same sweeps) | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -5929,6 +5930,47 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
   more host memory: [tile-wave-host-pipe](#tile-wave-host-pipe).
 - Tests: `test_tiled.py` and `test_capacity.py` pass; `tools/dev/test_gate.py` OMAT-0 medium and MH-1
   `matpes_r2scan` crystals pass.
+
+<a id="tile-wave-host-pipe"></a>
+#### tile-wave-host-pipe: the wavefront's host pool pipelined (tiled-modes item 4)
+- Switch: `LOUP_TILE_HOST_PIPE=0` runs the pool's copies and host work one after another, as before (the same switch
+  as the plain host state's). Code: `src/engine.cu`, `evaluate_tiled_impl` (`st->wpipe`; `w_host`, `w_prep`,
+  `w_advance`, `w_take`, `w_down`; `HostPipe::kU` / `kD`) and `plan_execution_impl` (`pipe_plan`, `wave_pipe`,
+  `Handle::tile_wave_pipe`). `LOUP_DEBUG_TILE_TIMES=1` prints `tile wavefront host pool pipeline: on|off`.
+- Stage: `plans/tiled-modes.md` item 4, second part (9 December 2026, the owner's go).
+- What: the pool (blocks of a tile's locals in pinned memory, O32) had the main thread wait for every copy: a sweep
+  1's outputs down and the block's gradient rows zeroed, a sweep 2's ghost rows gathered on the host and its
+  gradients added into their blocks, a sweep 3's adjoints up. Now the copies run on the plain host state's two copy
+  streams and the host work as `cudaLaunchHostFunc` functions in their stream order (the main thread never waits):
+  down (ring slot b, two slots) a sweep 1's outputs into its block, then the block's gradient rows zeroed, and a
+  sweep 2's gradients through a pinned staging slot, then added on the host; up (ring slot a, two slots) a sweep 2's
+  inputs (the locals' block and the ghosts gathered into a pinned staging slot) or a sweep 3's adjoints. Work down
+  waits for everything queued up (a block's earlier holder still reading it) and work up for everything queued down
+  (`kU` / `kD`, the latest event on each stream). The rows of the next sweeps 2 and 3 are queued as soon as the steps
+  they read from are queued (from the schedule: a sweep 2 after its own and its ghosts' sweeps 1, a sweep 3 after
+  the last sweep 2 that adds into its block), at most two ahead. A host function's failure is flagged and reported
+  after the sweeps; a guard waits for both streams on every return. The plan counts the four device ring slots in
+  the exact check and the four pinned stagings in the host share; where the pool fits only without the slots it
+  plans the pool unpipelined (`tile_wave_pipe`).
+- No alias: the plain host state's `dx`-onto-`x` windows rest on a block's outputs being dead before its gradients
+  start; in the pool the sweeps 2 that read a block's `x` are the ones that add into its `dx`, so both live over the
+  same steps and nothing is saved.
+- Accuracy (5060 Ti, `LOUP_NO_HYBRID=1`): `test_the_wavefronts_row_pool_in_host_memory_gives_the_device_pool_result`
+  now with `LOUP_TILE_HOST_PIPE` 0 and 1 (lists on the device and in host memory; the pipeline's on/off line
+  checked) and `test_the_wavefront_and_the_host_state_fold_as_the_plain_order` with a host-pool side without the
+  pipeline: within their bounds (energy 1e-8 eV/atom, forces 1e-5 eV/A). A/B energies 2-3e-11 eV/atom apart.
+  `test_tiled.py`: 78 passed; `tools/dev/test_gate.py` OMAT-0 medium and MH-1 `matpes_r2scan` crystals pass.
+- Measured (5060 Ti only; quiet reservations, `.tmp_o/ab.sh`, a fresh plan directory per run, 1 warm-up and 3 timed
+  calls, A the unpipelined pool (`lib_i4a.so`, `dcc97d2`) against B, A B B A B A A B, the pool forced with
+  `LOUP_TILE_WAVEFRONT=1 LOUP_TILE_HOST_STATE=1`, lists on the device):
+
+  | Case | Cap (tiles) | A ms (per run) | B ms (per run) | B/A |
+  | --- | --- | --- | --- | --- |
+  | MH-1 SrTiO3 80,000 atoms in a rod | 8,192 (18) | 569, 573, 585, 572 | 502, 513, 504, 500 | `0.878` |
+  | OMAT-0 medium 1,081,600 atoms in a rod | 16,384 (96) | 3,219, 3,170, 3,354, 3,270 | 2,190, 2,174, 2,256, 2,226 | `0.680` |
+
+  Peak device memory +0.09 / +0.19 GiB (the ring slots). The folded device pool at the same caps (item 2's runs,
+  status §12.2) took 446 / 1,878 ms: the host pool is now 1.13x / 1.18x of it (was 1.29x / 1.73x).
 
 ### Dispersion
 

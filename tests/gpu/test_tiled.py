@@ -478,12 +478,15 @@ def test_host_state_tiles_with_their_own_rows_on_the_device_give_the_device_stat
         assert abs(e1 - e0) / len(at) <= 1e-8 and np.abs(f1 - f0).max() <= 1e-5 and np.abs(s1 - s0).max() <= 1e-8
 
 
+@pytest.mark.parametrize("pipe", ["0", "1"])
 @pytest.mark.parametrize("host_lists", ["0", "1"])
-def test_the_wavefronts_row_pool_in_host_memory_gives_the_device_pool_result(host_lists, monkeypatch, capfd):
+def test_the_wavefronts_row_pool_in_host_memory_gives_the_device_pool_result(host_lists, pipe, monkeypatch, capfd):
     """O32: with the wavefront and LOUP_TILE_HOST_STATE=1 the row pool is in pinned host memory as blocks of a
-    tile's locals, taken at the tile's first sweep and given back at its last (the device pool's schedule); the
-    sweeps run one after another with the plain host state's copies and host adds. Same tiles and kernels: the
-    device pool's numbers up to the order of the float32 sums, in the building call and a kept one."""
+    tile's locals, taken at the tile's first sweep and given back at its last (the device pool's schedule). With
+    LOUP_TILE_HOST_PIPE=0 the sweeps run one after another with the plain host state's copies and host adds; by
+    default (tiled-modes item 4) the copies and the host work run on the copy streams beside the sweeps. Same tiles
+    and kernels: the device pool's numbers up to the order of the float32 sums, in the building call and a kept
+    one."""
     at = srtio3(1).repeat((32, 6, 6))                  # 5,760 atoms in a rod: several layers of tiles along it
     at.positions += np.random.default_rng(15).normal(scale=0.04, size=at.positions.shape)
     moved = at.positions + np.random.default_rng(16).normal(scale=0.01, size=at.positions.shape)
@@ -492,6 +495,7 @@ def test_the_wavefronts_row_pool_in_host_memory_gives_the_device_pool_result(hos
     monkeypatch.setenv("LOUP_TILE_FOLD", "0")          # unfolded on both sides (folded: the FOLD_SIDES test)
     monkeypatch.setenv("LOUP_TILE_WAVEFRONT", "1")
     monkeypatch.setenv("LOUP_TILE_HOST_LISTS", host_lists)
+    monkeypatch.setenv("LOUP_TILE_HOST_PIPE", pipe)
     monkeypatch.setenv("LOUP_DEBUG_TILE_TIMES", "1")
 
     def run(state):
@@ -509,6 +513,7 @@ def test_the_wavefronts_row_pool_in_host_memory_gives_the_device_pool_result(hos
     assert "tile wavefront:" in err_d and "tile wavefront host pool:" not in err_d
     pool = [x for x in err_h.splitlines() if x.startswith("tile wavefront host pool:")]
     assert pool and "tile wavefront:" in err_h
+    assert f"tile wavefront host pool pipeline: {'on' if pipe == '1' else 'off'}" in err_h
     print(pool[0])
     assert not ex_d.host_state and ex_h.host_state and ex_h.lists_kept
     for (e0, f0, s0, t0), (e1, f1, s1, t1) in zip(dev, host):
@@ -575,6 +580,8 @@ def test_the_plan_puts_the_wavefronts_row_pool_in_host_memory_below_the_device_p
 FOLD_SIDES = [
     ("wavefront", {"LOUP_TILE_WAVEFRONT": "1", "LOUP_TILE_HOST_STATE": "0"}),
     ("wavefront_host_pool", {"LOUP_TILE_WAVEFRONT": "1", "LOUP_TILE_HOST_STATE": "1"}),
+    ("wavefront_host_pool_no_pipe",
+     {"LOUP_TILE_WAVEFRONT": "1", "LOUP_TILE_HOST_STATE": "1", "LOUP_TILE_HOST_PIPE": "0"}),
     ("host_state_alias", {"LOUP_TILE_WAVEFRONT": "0", "LOUP_TILE_HOST_STATE": "1"}),
     ("host_state_no_alias", {"LOUP_TILE_WAVEFRONT": "0", "LOUP_TILE_HOST_STATE": "1", "LOUP_TILE_HOST_ALIAS": "0"}),
     ("host_state_no_pipe", {"LOUP_TILE_WAVEFRONT": "0", "LOUP_TILE_HOST_STATE": "1", "LOUP_TILE_HOST_PIPE": "0"}),

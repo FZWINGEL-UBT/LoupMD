@@ -69,6 +69,7 @@ order at one cap 0.724 in the plain order's favour (80,000 atoms).
 - Item 2 done (9 December): ledger `tile-fold-wavefront`, status §12.2. MH-1 80,000 atoms in the wavefront `0.851`, OMAT-0 medium 1,081,600 `0.963` and 8,008,065 (the plan's wavefront) `0.958`; OMAT-0's folded pool is 3% larger per row (10,985,000 atoms still fit).
 - Item 3 done (9 December): ledger `tile-fold-host-state`, status §12.3. Host state MH-1 320,000 `0.833`, OMAT-0 medium 320,000 `0.968` and 1,080,000 `0.977`; the wavefront's host pool MH-1 80,000 `0.631`. MH-1 cubes plan up to 5,000,000 atoms (18.2 GiB pinned; not run).
 - Item 4, first part (9 December): ledger `tile-plan-exact-retry`, status §12.4. The exact plan's refusal now retries the later host forms; 12.3M OMAT-0 atoms at 12,500 MiB free reach the host pool, refused here by the host share (24.1 GiB pinned against 22.9).
+- Item 4, second part (9 December): ledger `tile-wave-host-pipe`, status §12.5. The host pool pipelined: MH-1 80,000 `0.878`, OMAT-0 medium 1,081,600 `0.680` against the unpipelined pool; no alias (a block's `x` and `dx` live over the same sweeps).
 
 ## Ordered work list
 
