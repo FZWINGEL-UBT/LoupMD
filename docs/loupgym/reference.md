@@ -22,15 +22,17 @@ Fine-tune any LoupMD foundation MACE model and output a verified `.loup` bundle.
 | `--epochs N` | `30` | Number of training epochs |
 | `--lr FLOAT` | `5e-4` | Peak learning rate for readout/head parameters |
 | `--trunk-lr-mult FLOAT` | `0.25` | Learning-rate multiplier for trunk parameters |
-| `--optimizer {adamw,adam,muon,soap}` | `adamw` | Optimizer (`--backend pytorch`); `muon` / `soap` as in the distillation recipes |
-| `--optimizer-options JSON` | none | More keys of a recipe's `optimizer` block, e.g. `'{"soap_every": 10}'` |
-| `--swa-epochs N` | `0` | SWA epochs after `--epochs` (`--backend pytorch`); the averaged weights are the result |
+| `--optimizer {adamw,adam,muon,soap}` | `adamw` | Optimizer: `adamw` or `soap` on both backends (CUDA: `adamw` without options leaves `--recipe`'s choice); `muon` / `adam` need `--backend pytorch` ([Optimizers and SWA](finetune.md#optimizers-and-swa)) |
+| `--optimizer-options JSON` | none | PyTorch: more keys of a distillation recipe's `optimizer` block; CUDA: the trainer's options; e.g. `'{"soap_every": 10}'` |
+| `--swa-epochs N` | `0` | SWA epochs after `--epochs` (both backends); the averaged weights are the result |
 | `--swa-lr FLOAT` | `--lr / 10` | Constant learning rate of the SWA epochs |
 | `--anchor-weight FLOAT` | `1e-2` | L2 anchor regularization toward pretrained weights |
 | `--replay-weight FLOAT` | `0.25` | Relative loss weight on `--replay-data` |
 | `--energy-weight FLOAT` | `1.0` | Energy loss weight (boosted 20× in final 20% of epochs, or in the SWA epochs) |
 | `--force-weight FLOAT` | `100.0` | Force loss weight |
-| `--stress-weight FLOAT` | auto | Stress loss weight (`--backend pytorch` only) |
+| `--stress-weight FLOAT` | auto | Stress loss weight (eV/Å³; auto: 10 when every training frame has a stress, short-range models) |
+| `--recipe {legacy,soap}` | `legacy` | CUDA backend recipe ([Fine-tuning](finetune.md), "Recipe screen") |
+| `--cuda-option KEY=JSON` | none | Further `finetune_cuda` option, e.g. `e0_fit="fractions"` (repeatable) |
 | `--batch-size N` | auto | Training batch size |
 | `--grad-accum N` | auto | Gradient accumulation steps |
 | `--keep-e0` | off | Skip least-squares per-species E0 alignment |
@@ -81,6 +83,16 @@ copy with them set to zero.
 | :--- | :--- | :--- |
 | `BUNDLE` | (required) | The `.loup` file to check |
 | `-o`, `--output FIXED.loup` | none | Where to write the repaired copy; without it the command only reports |
+
+### `loupgym loop` (experimental)
+
+Tools of the closed active-learning loop ([Active learning](active.md)).
+
+| Action | Main options | What it does |
+| :--- | :--- | :--- |
+| `bench` | `--seeds`, `--arms` (`S0,S1,S2,S3`, ablations, or `all`), `--batch`, `--cap`, `--preset`, `--taus` (meV/Å), `--stop-target` (meV/Å), `--world KEY=VALUE`, `-o DIR` | Replay benchmark on the synthetic twin: learning curves, `B*(tau)`, DFT saving factors over seeds, the stop-rule check; writes `bench.json`, `runs.json`, `bench.md` |
+| `label` | `--frames FILE` (repeatable), `--protocol JSON`, `--store DIR`, `--loupdft-root`, `--python`, `--prefix`, `--write-only`, `--read-job DIR` | Labels the frames not yet in the store under the protocol with the LoupDFT worker and adds one record per frame |
+| `status` | `--store DIR` | Records per protocol hash and status (`ok`, `failed`, `rejected`) |
 
 ---
 

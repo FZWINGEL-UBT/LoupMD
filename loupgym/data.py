@@ -356,8 +356,12 @@ def prepare_datasets(
     stress_key: str | None = None,
     seed: int = 42,
     log_fn=None,
+    md_weight_key: str | None = None,
 ) -> PreparedData:
-    """Ingest, normalize, sample, label, and align any valid combination of inputs."""
+    """Ingest, normalize, sample, label, and align any valid combination of inputs.
+
+    ``md_weight_key``: the ``info`` key of a per-frame loss weight on the MD frames (the active-learning loop's
+    soft weights of teacher labels, ``loupgym.active``); frames without it get 1. ``None`` (default): weight 1."""
     struct_frames = load_frames_input(structure)
     md_raw = load_frames_input(md_data)
     dft_raw = load_frames_input(dft_data)
@@ -392,6 +396,9 @@ def prepare_datasets(
         if log_fn is not None:
             log_fn(f"  Labeling {len(md_unlabeled)} MD frames with teacher...")
         md_norm.extend(label_frames_with_teacher(md_unlabeled, teacher_ff, per_atom=True, weight=1.0))
+    if md_weight_key:
+        for at in md_norm:
+            at.info["distill_weight"] = float(at.info.get(md_weight_key, 1.0))
 
     # Subsample MD if huge? Keep up to max(n_md_frames * 2, len) or all if <= 600
     if len(md_norm) > max(400, n_md_frames * 3):

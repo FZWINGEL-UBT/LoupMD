@@ -192,6 +192,13 @@ struct GenericLayer {
         float* W = nullptr;
     };
     std::vector<YTerm> x_extra[3], sc_extra[3];
+    // Node features (GenericModel::prepare_features): what the fused paths never upload, on the host from load until
+    // the first features pass uploads it. ro_folded: W_p[0] and W_sc[0] (composed into ro_W1 / ro_W1_sc at load); a
+    // fused compact layer (feat_dense: lin_compact and ro_folded, whose kernel drops the channels the readout does not
+    // read): its dense W_lin[l] and product weights, for the dense product the features pass runs in its place.
+    std::vector<float> fh_wp0, fh_wsc0, fh_wlin[4], fh_prodw;
+    float *f_wp0 = nullptr, *f_wsc0 = nullptr, *f_wlin[4] = {}, *f_prodw = nullptr;
+    bool feat_dense = false;
 
     ~GenericLayer() {
         for (void* p : weights) cudaFree(p);
@@ -673,6 +680,52 @@ __global__ void dmm_kernel(int M, int N, int K, const double* __restrict__ A, co
 __global__ void d2f_kernel(int64_t n, const double* __restrict__ in, float* __restrict__ out) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) out[i] = (float)in[i];
+}
+
+// Node features (loup_evaluate_features): C[M, Nc] (+)= A[M, K] W[K, Nc], row strides lda (0: every row reads A's
+// first), ldw, ldc. A plain FP32 tiled product of its own, so that the features pass adds no GEMM shape to the plans
+// the engine tunes and stores; 32 x 32 tiles, 32 x 8 threads, four rows each.
+constexpr int kFeatTile = 32;
+__global__ void __launch_bounds__(256) feat_linear_kernel(int M, int K, int Nc, const float* __restrict__ A,
+                                                          int64_t lda, const float* __restrict__ W, int64_t ldw,
+                                                          float* __restrict__ C, int64_t ldc, int accumulate) {
+    __shared__ float As[kFeatTile][kFeatTile + 1];
+    __shared__ float Ws[kFeatTile][kFeatTile + 1];
+    const int tx = threadIdx.x, ty = threadIdx.y;
+    const int row0 = blockIdx.x * kFeatTile, col0 = blockIdx.y * kFeatTile;  // rows on x: up to 2^31 - 1 tiles
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (int k0 = 0; k0 < K; k0 += kFeatTile) {
+        for (int i = ty; i < kFeatTile; i += 8) {
+            const int r = row0 + i, k = k0 + tx, kk = k0 + i, c = col0 + tx;
+            As[i][tx] = (r < M && k < K) ? A[(int64_t)r * lda + k] : 0.0f;
+            Ws[i][tx] = (kk < K && c < Nc) ? W[(int64_t)kk * ldw + c] : 0.0f;
+        }
+        __syncthreads();
+#pragma unroll 8
+        for (int k = 0; k < kFeatTile; ++k) {
+            const float w = Ws[k][tx];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) acc[j] = fmaf(As[ty + 8 * j][k], w, acc[j]);
+        }
+        __syncthreads();
+    }
+    const int c = col0 + tx;
+    if (c >= Nc) return;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int r = row0 + ty + 8 * j;
+        if (r >= M) continue;
+        float* out = C + (int64_t)r * ldc + c;
+        *out = accumulate ? *out + acc[j] : acc[j];
+    }
+}
+
+void feat_linear(cudaStream_t st, int M, int K, int Nc, const float* A, int64_t lda, const float* W, int64_t ldw,
+                 float* C, int64_t ldc, bool accumulate) {
+    if (M <= 0 || Nc <= 0) return;
+    const dim3 grid((unsigned)((M + kFeatTile - 1) / kFeatTile), (unsigned)((Nc + kFeatTile - 1) / kFeatTile));
+    feat_linear_kernel<<<grid, dim3(kFeatTile, 8), 0, st>>>(M, K, Nc, A, lda, W, ldw, C, ldc, accumulate ? 1 : 0);
+    CUDA_CHECK_THROW(cudaGetLastError());
 }
 
 // Load-time weight composition in double on the device (S57 skip-chain fold, S59 species tables). Temporaries live
@@ -1307,6 +1360,8 @@ void GenericModel::load(const Bundle& b) {
                 const auto row1 = b.f32(p + "ro_W1", {L->C_out, L->ro_H});
                 if (L->ro_folded) {
                     h_roW1 = fold_mat(h_wp0.data(), L->C_out, L->C_out, row1.data(), L->ro_H);
+                    L->fh_wp0 = h_wp0;    // node features (prepare_features)
+                    L->fh_wsc0 = h_wsc0;  // empty without the skip
                     if (L->sc_has[0]) {
                         const int Ss = L->sc_species ? S_ : 1;
                         std::vector<float> fsc((size_t)Ss * L->C_in * L->ro_H);
@@ -1350,6 +1405,11 @@ void GenericModel::load(const Bundle& b) {
                 if (compact_layout(C, proj, K, h_prodw, Sp, L->prod_segw, fused ? &h_roW1 : nullptr, L->ro_H, !fused,
                                    cl)) {
                     const int kept = cl.kept, W0 = cl.width[0], ncols = fused ? W0 : C, npw = fused ? kept : C;
+                    if (fused) {  // node features: the dense product of every channel (prepare_features)
+                        L->feat_dense = true;
+                        L->fh_prodw = h_prodw;
+                        for (int l = 0; l < 4; ++l) L->fh_wlin[l] = proj[l];
+                    }
                     std::vector<float> pw((size_t)Sp * L->prod_segw * ncols, 0.0f);
                     for (size_t r = 0; r < (size_t)Sp * L->prod_segw; ++r)
                         for (int j = 0; j < npw; ++j) pw[r * ncols + j] = h_prodw[r * C + cl.order[j]];
@@ -2116,6 +2176,66 @@ std::string GenericModel::kernel_signature() const {
         out += (L && L->prod && L->prod->sig) ? L->prod->sig : "?";
     }
     return out;
+}
+
+// Node features. A layer's output hout_t = y_t W_p_t + h_in_t W_sc_t (MACE's product block: linear of the symmetric
+// contraction plus the interaction's skip; no skip for kinds 0 / 2) maps each degree onto itself, so its scalar part
+// needs only the scalars: F_t = y_t[0] W_p_t[0] + F_{t-1} W_sc_t[0] (F_{-1} = the species embedding, per species when
+// the skip is). The product output y_t is formed by every path of the energy-only pass once the fused product +
+// readout kernels are off, whatever the skip-chain fold (which never forms hout_t), the species tables or the
+// two-half GEMMs do; so the features pass forms F_t from y_t right after layer t's forward, the same way under every
+// switch. Only a fused compact layer's y_t lacks the channels its readout does not read: there the features pass runs
+// the dense projections and product (feat_dense).
+std::string GenericModel::features_refusal() const {
+    if (ilmlip_) return "per-atom node features are not built for the ILMLIP students (arch=ilmlip)";
+    if (lr_) return "per-atom node features are not built for long-range models (MACE-POLAR-1)";
+    if (layers_.empty()) return "no model is loaded";
+    return {};
+}
+
+int GenericModel::features_width() const {
+    if (ilmlip_ || lr_) return 0;
+    int w = 0;
+    for (const GenericLayer* L : layers_) w += L->C_out;
+    return w;
+}
+
+int GenericModel::features_offset(int t) const {
+    int off = 0;
+    for (int k = 0; k < t; ++k) off += layers_[k]->C_out;
+    return off;
+}
+
+void GenericModel::prepare_features() {
+    for (GenericLayer* L : layers_) {
+        auto up = [&](std::vector<float>& host, float*& dev) {
+            if (dev || host.empty()) return;
+            dev = upload(L->weights, host);
+            std::vector<float>().swap(host);
+        };
+        up(L->fh_wp0, L->f_wp0);
+        up(L->fh_wsc0, L->f_wsc0);
+        if (L->feat_dense) {
+            up(L->fh_prodw, L->f_prodw);
+            for (int l = 0; l < 4; ++l) up(L->fh_wlin[l], L->f_wlin[l]);
+        }
+    }
+    if (const char* d = std::getenv("LOUP_DEBUG_FEATURES"); d && *d && *d != '0')   // which path each layer takes
+        for (size_t t = 0; t < layers_.size(); ++t)
+            fprintf(stderr, "loupmd: node features layer %zu: %s%s\n", t,
+                    layers_[t]->feat_dense ? "dense projections and product (compact fused layer)" : "the layer's product",
+                    layers_[t]->f_wp0 ? "; W_p, W_sc kept from the readout fold" : "");
+}
+
+size_t GenericModel::features_scratch_floats(int N) const {
+    size_t n = 0;
+    for (const GenericLayer* L : layers_)
+        if (L->feat_dense) {
+            size_t m = 0;
+            for (int l = 0; l < 4; ++l) m += (size_t)N * dimL(l) * L->C_msg;
+            n = std::max(n, m);
+        }
+    return n;
 }
 
 float* GenericModel::ilmlip_forces_f32() const {
@@ -3021,9 +3141,26 @@ void GenericModel::record(const GenericPassInputs& in) {
             join();
         }
         const float* Dp = (L->kind == 2 || L->kind == 3) ? L->D : nullptr;
+        if (in.features && L->feat_dense) {
+            // Node features: a fused compact layer's own product leaves out the channels its readout does not read,
+            // so the features pass forms y from the dense projections and product weights (the LOUP_LIN_COMPACT=0
+            // path; kind 1: msgf = lin) and skips the layer's readout (its energy is not needed).
+            if (!in.features_scratch || !L->f_prodw) throw std::logic_error("generic: features pass not prepared");
+            float* lin_d[4];
+            size_t o = 0;
+            for (int l = 0; l < 4; ++l) {
+                lin_d[l] = in.features_scratch + o;
+                o += (size_t)N * dimL(l) * Cm;
+                feat_linear(st, N * dimL(l), L->n_l3[l] * Cx, Cm, L->mid[l], (int64_t)L->n_l3[l] * Cx, L->f_wlin[l], Cm,
+                            lin_d[l], Cm, false);
+            }
+            launch_prod(L->prod, false, st, N, Cm, lin_d, Dp, L->f_prodw,
+                        L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species, L->y, nullptr, nullptr);
+            return;
+        }
         // the fused product + readout kernel runs one thread per channel (<= 512)
         const bool ro1_fused = L->ro_folded && L->readout == 1 && L->ro_H == 16 && L->prod->ro1_128 != nullptr &&
-                               L->C_out <= 512 && !in.atom_energy;
+                               L->C_out <= 512 && !in.atom_energy && !in.features;
         if (ro1_fused) {
             if (L->sc_has[0] && !chain_fold_) {  // with the S57 fold, hid already holds the skip's share
                 if (L->sc_species) {
@@ -3138,6 +3275,8 @@ void GenericModel::record(const GenericPassInputs& in) {
             }
             if (L->lmax_out > 0) join();
         }
+        // node features: the last layer's readout is not needed (nor its GEMM shapes, which the fused kernel takes)
+        if (in.features && t == n_layers_ - 1) return;
         // readout (energy) and its gradient seed into dhout[0] (or dhid directly when ro_folded); S73: a folded
         // layer's linear readout ran with its fold targets
         if (L->readout == 0) {
@@ -3630,7 +3769,38 @@ void GenericModel::record(const GenericPassInputs& in) {
         // The readouts of every layer, the long range and ZBL. Nothing is differentiated, except inside the two
         // calls that fuse their backward with the forward (the last layer's product + readout kernel, the long
         // range): their gradients are not used.
-        for (int t = 0; t < n_layers_; ++t) forward_layer(t, in.energy);
+        if (in.features && (in.atom_energy || lr_ || sweep != GenericPassInputs::SweepAll))
+            throw std::logic_error("generic: a features pass is a whole energy-only pass of a short-range model");
+        // Node features (features_refusal's comment): F_t from y_t right after layer t's forward, before a layer that
+        // shares its buffers (tile-shared-layers) can overwrite y_t
+        const int fw = features_width();
+        auto layer_features = [&](int t) {
+            const GenericLayer* L = layers_[t];
+            const int Co = L->C_out, off = features_offset(t);
+            const float* Wp = L->W_p[0] ? L->W_p[0] : L->f_wp0;
+            if (!Wp) throw std::logic_error("generic: features pass not prepared (W_p)");
+            feat_linear(st, N, Co, Co, L->y[0], Co, Wp, Co, in.features + off, fw, false);
+            if (!L->sc_has[0]) return;  // kinds 0 / 2: the skip acts on the message, already in y
+            const float* Wsc = L->W_sc[0] ? L->W_sc[0] : L->f_wsc0;
+            if (!Wsc) throw std::logic_error("generic: features pass not prepared (W_sc)");
+            const int Cin = L->C_in;
+            if (t > 0 && !L->sc_species) {
+                feat_linear(st, N, Cin, Co, in.features + features_offset(t - 1), fw, Wsc, Co, in.features + off, fw,
+                            true);
+                return;
+            }
+            for (int s = 0; s < S; ++s) {  // rows grouped by species: layer 0's input is the species' embedding row
+                if (count[s] == 0) continue;
+                const int64_t r0 = start[s];
+                const float* A = t == 0 ? d_embedding_ + (int64_t)s * C0_ : in.features + r0 * fw + features_offset(t - 1);
+                feat_linear(st, count[s], Cin, Co, A, t == 0 ? 0 : fw, Wsc + (L->sc_species ? (int64_t)s * Cin * Co : 0),
+                            Co, in.features + r0 * fw + off, fw, true);
+            }
+        };
+        for (int t = 0; t < n_layers_; ++t) {
+            forward_layer(t, in.energy);
+            if (in.features) layer_features(t);
+        }
         if (lr_) {
             std::vector<std::vector<float*>> hs, dhs;
             for (auto* L : layers_) {

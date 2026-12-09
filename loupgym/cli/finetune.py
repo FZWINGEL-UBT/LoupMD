@@ -43,11 +43,11 @@ def add_parser(sub):
     parser.add_argument("--epochs", type=int, default=30, help="training epochs (default 30)")
     parser.add_argument("--lr", type=float, default=5e-4, help="peak learning rate for head/adapters (default 5e-4)")
     parser.add_argument("--optimizer", choices=_OPTIMIZERS, default="adamw",
-                        help="optimizer (--backend pytorch): adamw (default), adam, muon (Loup-S MuonAdam: matrix rule on weight matrices, Adam on the rest) or soap (muon with matrix soap, as the soapNN recipes)")
+                        help="optimizer: adamw (default) or soap on both backends (cuda: adamw without --optimizer-options leaves the --recipe choice); adam and muon (Loup-S MuonAdam: matrix rule on weight matrices, Adam on the rest) need --backend pytorch")
     parser.add_argument("--optimizer-options", default=None, metavar="JSON",
                         help="more keys of a distillation recipe's optimizer block, e.g. '{\"soap_every\": 10, \"soap_betas\": [0.95, 0.95]}'")
     parser.add_argument("--swa-epochs", type=int, default=0,
-                        help="SWA epochs after --epochs (--backend pytorch): constant --swa-lr, energy weight x20, weights averaged per epoch and the average kept (default 0)")
+                        help="SWA epochs after --epochs (both backends): constant --swa-lr, energy weight x20, weights averaged per epoch and the average kept (default 0)")
     parser.add_argument("--swa-lr", type=float, default=None, help="SWA learning rate (default --lr / 10)")
     parser.add_argument("--trunk-lr-mult", type=float, default=0.25,
                         help="trunk LR multiplier for full/top strategies (default 0.25)")
@@ -61,6 +61,11 @@ def add_parser(sub):
     parser.add_argument("--force-weight", type=float, default=100.0, help="force loss weight (default 100.0)")
     parser.add_argument("--stress-weight", type=float, default=None,
                         help="stress loss weight (default auto: 10.0 on periodic frames)")
+    parser.add_argument("--recipe", default=None,
+                        help="cuda backend recipe: legacy or soap (default legacy; see docs/loupgym/finetune.md)")
+    parser.add_argument("--cuda-option", action="append", default=[], metavar="KEY=VALUE",
+                        help="further cuda backend option (JSON value), e.g. e0_fit=\"fractions\", best_metric="
+                             "\"val_loss\", replay_group_weights={\"hull\":0.1,\"other\":0.05} (repeatable)")
 
     parser.add_argument("--batch-size", type=int, default=None, help="training batch size (default auto)")
     parser.add_argument("--grad-accum", type=int, default=None, help="gradient accumulation steps (default auto)")
@@ -89,6 +94,23 @@ def _collapse_list(items):
     if not items:
         return None
     return items[0] if len(items) == 1 else list(items)
+
+
+def _cuda_options(args) -> dict | None:
+    import json
+
+    opts = {}
+    for item in args.cuda_option or []:
+        key, sep, val = item.partition("=")
+        if not sep or not key.strip():
+            raise SystemExit(f"--cuda-option expects KEY=VALUE, got {item!r}")
+        try:
+            opts[key.strip()] = json.loads(val)
+        except json.JSONDecodeError:
+            opts[key.strip()] = val
+    if args.recipe:
+        opts["recipe"] = args.recipe
+    return opts or None
 
 
 def run(args) -> int:
@@ -137,6 +159,7 @@ def run(args) -> int:
         device=int(args.device),
         seed=int(args.seed),
         verbose=not bool(args.quiet),
+        cuda_options=_cuda_options(args),
     )
     if res.gate_passed is False:
         return 1
