@@ -450,7 +450,6 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
                 split2f(*reinterpret_cast<const float2*>(s + 8 * 128 + o1), sA, ah[3], al[3]);
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
-                    if (j >= jn) continue;
                     const int jp = j >> 1, jb = 2 * (j & 1);
                     if constexpr (RV == 0) {
                         mma16816(accP[i][j], ah, bh[jp][jb], bh[jp][jb + 1]);
@@ -1139,7 +1138,6 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
                 split2f(*reinterpret_cast<const float2*>(s + 8 * 128 + o1), sc1, ah[3], al[3]);
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
-                    if (j >= jn) continue;
                     const int jp = j >> 1, jb = 2 * (j & 1);
                     float d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                     mma16816(d, ah, bh[jp][jb], bh[jp][jb + 1]);

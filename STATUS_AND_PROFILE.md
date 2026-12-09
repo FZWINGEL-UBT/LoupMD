@@ -4251,3 +4251,23 @@ work into kernels that run anyway removes both launches (`LOUP_ZBL_FOLD=0` resto
   and rejected (ledger `ilm-zbl-flag-thread`); salt keeps p45's tie. p44b (the two-warp polarisation MLP on cc 8.0
   from 10,000 atoms on; host code only, `170efc7`) reads 0.990-0.992 at 11K-23K atoms and 1.000 at the bench
   size: adopted.
+
+---
+
+## 10. Foundation Kernel Pass (7 December 2026, RTX 5060 Ti only)
+
+Audited the distilled-student (`LOUPT_WS` V15–V33b) kernel techniques and offline SASS of `LoupMD-release`'s generic foundation kernels (`gconv_fwd_L1`, `gconv_bwd_L1`, `first_bwd_edge_kernel`, `hgemm2f_kernel`).
+
+- **Adopted (all 3× gates PASS on `OMAT-0 medium/small`, `OFF23 medium`, `MH-1` crystals with two-half ON and OFF; `tests/gpu/test_jit.py` + `tests/gpu/test_engine.py` 40/40 PASS):**
+  1. `gen-conv-bwd-lp-algebra` (`codegen/gen_generic.py`): `x1` lower paths emitted first with hoisted `A = x1 · n`, shared `w_xx` across paths 1/4/7 for both `pull_G` and `dx1`, `2×`/`3×` raise scaling folded into the `s_q` prologue, and `x0` factored out of `pull_R0` (`gconv_bwd_L1` inner-loop SASS `455 -> 436`). ABBA: `OMAT-0 medium SrTiO3` `7.528 -> 7.438 ms/step` (`0.9880`), `OFF23 medium water` `6.880 -> 6.796 ms/step` (`0.9878`).
+  2. `gen-first-bwd-rcv-fold` (`src/layer0_kernels.cuh`): 4-slot FP64 split-fold warp aggregation of uniform-receiver `forces` `atomicAdd`s in `first_bwd_edge_kernel` (80 regs, 0 stack). ABBA: `OMAT-0 medium SrTiO3` `7.445 -> 7.420 ms/step` (`0.9967`; combined `-108 us` vs `7.528 ms` baseline), `OMAT-0 small SrTiO3` `4.233 -> 4.209 ms/step` (`0.9942`).
+  3. `gen-h2f-tail-unbranch` (`src/hgemm2.cu`): removed redundant `if (j >= jn) continue;` inside the K-loop of `hgemm2f_kernel` / `hgemm2f_row_kernel` (`TAIL=true` inner K-loop SASS `1,033 -> 925`, eliminating 33 `WARPSYNC` and 26 `BRA`). ABBA (combined vs baseline): `MH-1 NbCl5` `10.250 -> 10.139 ms/step` (`0.9892`).
+  4. `gen-conv-bwd-ordered-lazy-q` (`codegen/gen_generic.py`, 8 December 2026): reordered `s_q` slots in `emit_conv_bwd_lp` to match execution order (`x1` lower, `x1` raise, `x0`) and loaded each `float4 Q` lazily before its consumer (`gconv_bwd_L1` & `gconv_bwd_L2lp` `STACK:8 -> 0`, `gconv_bwd_L1<128>` inner-loop SASS `436 -> 413`, general `C` `128 -> 96` regs), plus `_cart1_fwd` `qq[2]` simplification (`fmaf(3.0f * pc1, u2, -dd)`). ABBA: `OMAT-0 medium SrTiO3` `7.447 -> 7.375 ms/step` (`0.9902`, `-72 us`; final installed build `7.338 ms/step`, `-190 us` / `-2.52%` vs `7.528 ms` baseline), `NbCl5` `1.648 -> 1.644 ms/step` (`0.9975`). Cross-compilation verified on `sm_80`, `sm_89`, `sm_90`, and `sm_120`.
+- **Rejected (logged in `OPTIMISATION_LEDGER.md`):**
+  - `gen-conv-bwd-sbasis`: staging `s1..ndt_hb` in 512 B per-warp smem cut SASS (`436 -> 425`) and stack (`8 -> 0 B`) but lost `+31 us` on `OMAT-0 medium SrTiO3` (`7.469` vs `7.438 ms`).
+  - `gen-conv-fwd-sacc`: `LOUPT_WS` V9b thread-private `s_acc[19][128]` staging in `gconv_fwd_L1<R=1, PAIR=true, C=128>` cut regs (`102 -> 80`, occupancy `33% -> 50%`) but regressed forced variant 0 by `+0.96%` (`NbCl5`) / `+1.80%` (`SrTiO3`).
+  - `gen-l0-bwd-tc`: tensor-core `first_bwd_edge_tc_kernel` (`J == 65`) passed 3x gate 18/18; v1 `+66 us`, v2 (`REG:124`) tied SIMT (`7.415` vs `7.419 ms` SrTiO3, `4.204` vs `4.214 ms` small), v3 (coalesced `s_p` staging) `+147 us` — confirms `first_bwd_edge_kernel` is memory-bound on the `1 KB/edge` spline table.
+  - `gen-conv-bwd-l1-sender`: sender-owned zero-atomic full `gconv_bwd_L1r` (`REG:96, STACK:0`) passed 3x gate 18/18 but regressed `+24.3%` (`NbCl5`) / `+38.4%` (`SrTiO3`) due to gathering 40 floats/ch of `dmid` per edge vs 4 `atomicAdd`s/ch.
+  - `gen-active-f32`: zero-FP64 `compute_and_count_active_f32_kernel` tied baseline with `__ldg` (`+37 us` with `__ldcs`) while adding 16 B/edge VRAM and rebuild store traffic.
+  - `gen-h2f-coop-split`: cooperative 128-thread `A`-split + `ldmatrix` in `hgemm2f_kernel` regressed `+3.1%` (`MH-1 NbCl5`) / `+2.7%` (`OMAT-0 NbCl5`) by serializing `split2f` outside the `kk` MMA loop.
+  - `gen-conv-bwd-blk512`: 512-thread blocks for `gconv_bwd_L1` at `C == 128` regressed `+0.46%`–`+1.73%` from per-warp edge tail imbalance.

@@ -534,7 +534,7 @@ def emit_conv_fwd(lx, groups=(0, 1, 2), name=None, l3s=(0, 1, 2, 3)):
             ls += [f"        acc[{A1 + m}] = fmaf(w{j121}{s}, fmaf(u{m + 1}{s}, dd{s}, -pc{m}{s}), acc[{A1 + m}]);"
                    for m in range(3)]
             qq = [f"fmaf(pc0{s}, u3{s}, pc2{s} * u1{s})", f"fmaf(pc0{s}, u2{s}, pc1{s} * u1{s})",
-                  f"{i3} * fmaf(pc1{s}, u2{s} + u2{s}, -fmaf(pc0{s}, u1{s}, pc2{s} * u3{s}))",
+                  f"{i3} * fmaf(3.0f * pc1{s}, u2{s}, -dd{s})",
                   f"fmaf(pc1{s}, u3{s}, pc2{s} * u2{s})", f"fmaf(pc2{s}, u3{s}, -pc0{s} * u1{s})"]
             ls.append("        const float " + ", ".join(f"qq{m}{s} = {qq[m]}" for m in range(5)) + ";")
             ls += [f"        acc[{A2 + m}] = fmaf(w{j112}{s}, qq{m}{s}, acc[{A2 + m}]);" for m in range(5)]
@@ -737,13 +737,23 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None):
     n_paths = len(paths)
     xl = min(lx, 1)
     name = name or (f"gconv_bwd_L{lx}" if lx <= 1 else "gconv_bwd_L2lp")
-    slots = []
-    n_slots = 0
+    raw_slots = []
     for k, (l1, l2, l3) in enumerate(paths):
         if l1 > 1 or l3 not in l3s:
             continue
         form = _lp_form(l1, l2, l3)
         sz = 2 * l3 + 1
+        raw_slots.append((k, l1, l2, l3, form, sz))
+    # Order s_q slots to match execution order (x1 lower, x1 raise, x0) so lazy float4 loads stay live only across
+    # adjacent paths instead of holding all 40 floats live at the top of the channel loop.
+    ordered_raw = (
+        [s for s in raw_slots if s[1] == 1 and s[4] == "lower"]
+        + [s for s in raw_slots if s[1] == 1 and s[4] != "lower"]
+        + [s for s in raw_slots if s[1] == 0]
+    )
+    slots = []
+    n_slots = 0
+    for k, l1, l2, l3, form, sz in ordered_raw:
         slots.append((k, l1, l2, l3, form, n_slots, sz))
         n_slots += sz
     QS = ((n_slots + 3) // 4) * 4
@@ -753,6 +763,8 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None):
     pro = ["  for (int ch = tid; ch < C; ch += blockDim.x) {"]
     for k, l1, l2, l3, form, q0, sz in slots:
         M = fit_conversion(l1, l2, l3)
+        if form == "raise" and l3 >= 2:
+            M = M * float(l3)
         _, j = slot[k]
         n = count[l3]
         for o in range(2 * l3 + 1):
@@ -765,22 +777,24 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None):
 
     ch_body = []
     ch_body.append(f"      const float4* sq4 = reinterpret_cast<const float4*>(s_q + ch * {QS});")
-    for idx in range(QS // 4):
-        ch_body.append(f"      const float4 Q{idx} = sq4[{idx}];")
+    loaded_q = set()
+    def _ensure_q(q0, sz, indent="      "):
+        for idx in range(q0 // 4, (q0 + sz - 1) // 4 + 1):
+            if idx not in loaded_q:
+                loaded_q.add(idx)
+                ch_body.append(f"{indent}const float4 Q{idx} = sq4[{idx}];")
     def q_ref(s_idx):
         return f"Q{s_idx // 4}.{['x', 'y', 'z', 'w'][s_idx % 4]}"
 
-    ch_body.append("      const float x0 = __ldg(x0_p + (int64_t)snd * C + ch);")
-    ch_body.append("      float dx0_acc = 0.0f;")
-    if xl >= 1:
-        ch_body.append("      const float xx = __ldg(x1_p + ((int64_t)snd * 3 + 0) * C + ch);")
-        ch_body.append("      const float xy = __ldg(x1_p + ((int64_t)snd * 3 + 1) * C + ch);")
-        ch_body.append("      const float xz = __ldg(x1_p + ((int64_t)snd * 3 + 2) * C + ch);")
-        ch_body.append("      float dx1_0 = 0.0f, dx1_1 = 0.0f, dx1_2 = 0.0f;")
+    slots_x1_lo = [s for s in slots if s[1] == 1 and s[4] == "lower"]
+    slots_x1_hi = [s for s in slots if s[1] == 1 and s[4] != "lower"]
+    slots_x0 = [s for s in slots if s[1] == 0]
 
-    for k, l1, l2, l3, form, q0, sz in slots:
+    def _emit_slot(s):
+        k, l1, l2, l3, form, q0, sz = s
+        _ensure_q(q0, sz, "      ")
         ch_body.append(f"      {{ // path {k} ({l1},{l2},{l3}) {form}")
-        ch_body += _decode_into(k, [("const float w", W_BWD), ("const float dw", DW_BWD)], "        ")
+        ch_body.extend(_decode_into(k, [("const float w", W_BWD), ("const float dw", DW_BWD)], "        "))
         qs = [q_ref(q0 + i) for i in range(sz)]
         if l3 == 1 and form != "raise":
             ch_body.append(f"        const float h = {qs[0]} * nx + {qs[1]} * ny + {qs[2]} * nz;")
@@ -807,68 +821,86 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None):
         if form == "scalar":
             if l3 == 0:
                 ch_body.append(f"        if (WANT_DX) dx0_acc = fmaf(w, {qs[0]}, dx0_acc);")
-                ch_body.append(f"        pull_R = fmaf(dw, x0 * {qs[0]}, pull_R);")
+                ch_body.append(f"        pull_R0 = fmaf(dw, {qs[0]}, pull_R0);")
             elif l3 == 1:
                 ch_body.append("        const float wx = w * x0;")
                 ch_body.append(f"        pull_Gx = fmaf(wx, {qs[0]}, pull_Gx); pull_Gy = fmaf(wx, {qs[1]}, pull_Gy); pull_Gz = fmaf(wx, {qs[2]}, pull_Gz);")
                 ch_body.append("        if (WANT_DX) dx0_acc = fmaf(w, h, dx0_acc);")
-                ch_body.append("        pull_R = fmaf(dw, x0 * h, pull_R);")
+                ch_body.append("        pull_R0 = fmaf(dw, h, pull_R0);")
             else:
                 ch_body.append(f"        const float wx = {float(l3):.1f}f * w * x0;")
                 ch_body.append("        pull_Gx = fmaf(wx, vx, pull_Gx); pull_Gy = fmaf(wx, vy, pull_Gy); pull_Gz = fmaf(wx, vz, pull_Gz);")
                 ch_body.append("        if (WANT_DX) dx0_acc = fmaf(w, h, dx0_acc);")
-                ch_body.append("        pull_R = fmaf(dw, x0 * h, pull_R);")
+                ch_body.append("        pull_R0 = fmaf(dw, h, pull_R0);")
         elif form == "raise":
             if l3 == 1:
                 ch_body.append(f"        pull_R = fmaf(dw, xx * {qs[0]} + xy * {qs[1]} + xz * {qs[2]}, pull_R);")
                 ch_body.append(f"        if (WANT_DX) {{ dx1_0 = fmaf(w, {qs[0]}, dx1_0); dx1_1 = fmaf(w, {qs[1]}, dx1_1); dx1_2 = fmaf(w, {qs[2]}, dx1_2); }}")
             elif l3 == 2:
-                ch_body.append("        pull_R = fmaf(dw, 2.0f * (xx * vx + xy * vy + xz * vz), pull_R);")
-                ch_body.append("        const float w2 = 2.0f * w;")
-                ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(w2, vx, dx1_0); dx1_1 = fmaf(w2, vy, dx1_1); dx1_2 = fmaf(w2, vz, dx1_2); }")
-                ch_body.append(f"        pull_Gx = fmaf(w2, {qs[0]} * xx + {qs[1]} * xy + {qs[2]} * xz, pull_Gx);")
-                ch_body.append(f"        pull_Gy = fmaf(w2, {qs[1]} * xx + {qs[3]} * xy + {qs[4]} * xz, pull_Gy);")
-                ch_body.append(f"        pull_Gz = fmaf(w2, {qs[2]} * xx + {qs[4]} * xy + qzz * xz, pull_Gz);")
+                ch_body.append("        pull_R = fmaf(dw, xx * vx + xy * vy + xz * vz, pull_R);")
+                ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(w, vx, dx1_0); dx1_1 = fmaf(w, vy, dx1_1); dx1_2 = fmaf(w, vz, dx1_2); }")
+                ch_body.append(f"        pull_Gx = fmaf(w, {qs[0]} * xx + {qs[1]} * xy + {qs[2]} * xz, pull_Gx);")
+                ch_body.append(f"        pull_Gy = fmaf(w, {qs[1]} * xx + {qs[3]} * xy + {qs[4]} * xz, pull_Gy);")
+                ch_body.append(f"        pull_Gz = fmaf(w, {qs[2]} * xx + {qs[4]} * xy + qzz * xz, pull_Gz);")
             else:
-                ch_body.append("        pull_R = fmaf(dw, 3.0f * (xx * vx + xy * vy + xz * vz), pull_R);")
-                ch_body.append("        const float w3 = 3.0f * w, w6 = 6.0f * w;")
-                ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(w3, vx, dx1_0); dx1_1 = fmaf(w3, vy, dx1_1); dx1_2 = fmaf(w3, vz, dx1_2); }")
-                ch_body.append("        pull_Gx = fmaf(w6, Qxx * xx + Qxy * xy + Qxz * xz, pull_Gx);")
-                ch_body.append("        pull_Gy = fmaf(w6, Qxy * xx + Qyy * xy + Qyz * xz, pull_Gy);")
-                ch_body.append("        pull_Gz = fmaf(w6, Qxz * xx + Qyz * xy + Qzz * xz, pull_Gz);")
+                ch_body.append("        pull_R = fmaf(dw, xx * vx + xy * vy + xz * vz, pull_R);")
+                ch_body.append("        const float w2 = 2.0f * w;")
+                ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(w, vx, dx1_0); dx1_1 = fmaf(w, vy, dx1_1); dx1_2 = fmaf(w, vz, dx1_2); }")
+                ch_body.append("        pull_Gx = fmaf(w2, Qxx * xx + Qxy * xy + Qxz * xz, pull_Gx);")
+                ch_body.append("        pull_Gy = fmaf(w2, Qxy * xx + Qyy * xy + Qyz * xz, pull_Gy);")
+                ch_body.append("        pull_Gz = fmaf(w2, Qxz * xx + Qyz * xy + Qzz * xz, pull_Gz);")
         else:  # lower
             k_inv = 1.0 / (2 * l3 + 1)
-            ch_body.append("        const float A = xx * nx + xy * ny + xz * nz;")
             if l3 == 0:
-                ch_body.append(f"        const float wq = w * {qs[0]};")
-                ch_body.append("        pull_Gx = fmaf(wq, xx, pull_Gx); pull_Gy = fmaf(wq, xy, pull_Gy); pull_Gz = fmaf(wq, xz, pull_Gz);")
-                ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(wq, nx, dx1_0); dx1_1 = fmaf(wq, ny, dx1_1); dx1_2 = fmaf(wq, nz, dx1_2); }")
+                ch_body.append(f"        w_xx = fmaf(w, {qs[0]}, w_xx);")
                 ch_body.append(f"        pull_R = fmaf(dw, A * {qs[0]}, pull_R);")
             elif l3 == 1:
                 ch_body.append(f"        const float B = xx * {qs[0]} + xy * {qs[1]} + xz * {qs[2]};")
-                ch_body.append(f"        pull_R = fmaf(dw, A * h - {lit(k_inv)} * B, pull_R);")
-                ch_body.append(f"        const float wh = w * h, wA = w * A, wk = w * {lit(k_inv)};")
-                ch_body.append(f"        pull_Gx = fmaf(wh, xx, fmaf(wA, {qs[0]}, pull_Gx));")
-                ch_body.append(f"        pull_Gy = fmaf(wh, xy, fmaf(wA, {qs[1]}, pull_Gy));")
-                ch_body.append(f"        pull_Gz = fmaf(wh, xz, fmaf(wA, {qs[2]}, pull_Gz));")
-                ch_body.append(f"        if (WANT_DX) {{ dx1_0 = fmaf(wh, nx, fmaf(-wk, {qs[0]}, dx1_0)); dx1_1 = fmaf(wh, ny, fmaf(-wk, {qs[1]}, dx1_1)); dx1_2 = fmaf(wh, nz, fmaf(-wk, {qs[2]}, dx1_2)); }}")
+                ch_body.append(f"        pull_R = fmaf(dw, fmaf(-{lit(k_inv)}, B, A * h), pull_R);")
+                ch_body.append("        w_xx = fmaf(w, h, w_xx);")
+                ch_body.append(f"        const float wA = w * A, wk = w * {lit(k_inv)};")
+                ch_body.append(f"        pull_Gx = fmaf(wA, {qs[0]}, pull_Gx);")
+                ch_body.append(f"        pull_Gy = fmaf(wA, {qs[1]}, pull_Gy);")
+                ch_body.append(f"        pull_Gz = fmaf(wA, {qs[2]}, pull_Gz);")
+                ch_body.append(f"        if (WANT_DX) {{ dx1_0 = fmaf(-wk, {qs[0]}, dx1_0); dx1_1 = fmaf(-wk, {qs[1]}, dx1_1); dx1_2 = fmaf(-wk, {qs[2]}, dx1_2); }}")
             else:  # l3 == 2
                 ch_body.append("        const float B2 = xx * vx + xy * vy + xz * vz;")
-                ch_body.append(f"        pull_R = fmaf(dw, A * h - {lit(2.0 * k_inv)} * B2, pull_R);")
-                ch_body.append(f"        const float wh = w * h, wA2 = 2.0f * w * A, wk2 = {lit(2.0 * k_inv)} * w;")
-                ch_body.append(f"        pull_Gx = fmaf(wh, xx, fmaf(wA2, vx, fmaf(-wk2, {qs[0]} * xx + {qs[1]} * xy + {qs[2]} * xz, pull_Gx)));")
-                ch_body.append(f"        pull_Gy = fmaf(wh, xy, fmaf(wA2, vy, fmaf(-wk2, {qs[1]} * xx + {qs[3]} * xy + {qs[4]} * xz, pull_Gy)));")
-                ch_body.append(f"        pull_Gz = fmaf(wh, xz, fmaf(wA2, vz, fmaf(-wk2, {qs[2]} * xx + {qs[4]} * xy + qzz * xz, pull_Gz)));")
-                ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(wh, nx, fmaf(-wk2, vx, dx1_0)); dx1_1 = fmaf(wh, ny, fmaf(-wk2, vy, dx1_1)); dx1_2 = fmaf(wh, nz, fmaf(-wk2, vz, dx1_2)); }")
+                ch_body.append(f"        pull_R = fmaf(dw, fmaf(-{lit(2.0 * k_inv)}, B2, A * h), pull_R);")
+                ch_body.append("        w_xx = fmaf(w, h, w_xx);")
+                ch_body.append(f"        const float wA2 = 2.0f * w * A, wk2 = {lit(2.0 * k_inv)} * w;")
+                ch_body.append(f"        pull_Gx = fmaf(wA2, vx, fmaf(-wk2, {qs[0]} * xx + {qs[1]} * xy + {qs[2]} * xz, pull_Gx));")
+                ch_body.append(f"        pull_Gy = fmaf(wA2, vy, fmaf(-wk2, {qs[1]} * xx + {qs[3]} * xy + {qs[4]} * xz, pull_Gy));")
+                ch_body.append(f"        pull_Gz = fmaf(wA2, vz, fmaf(-wk2, {qs[2]} * xx + {qs[4]} * xy + qzz * xz, pull_Gz));")
+                ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(-wk2, vx, dx1_0); dx1_1 = fmaf(-wk2, vy, dx1_1); dx1_2 = fmaf(-wk2, vz, dx1_2); }")
         ch_body.append("      }")
 
-    ch_body.append("      if (WANT_DX) {")
-    ch_body.append("        atomicAdd(dx0_p + (int64_t)snd * C + ch, dx0_acc);")
-    if xl >= 1:
+    if xl >= 1 and (slots_x1_lo or slots_x1_hi):
+        ch_body.append("      const float xx = __ldg(x1_p + ((int64_t)snd * 3 + 0) * C + ch);")
+        ch_body.append("      const float xy = __ldg(x1_p + ((int64_t)snd * 3 + 1) * C + ch);")
+        ch_body.append("      const float xz = __ldg(x1_p + ((int64_t)snd * 3 + 2) * C + ch);")
+        ch_body.append("      float dx1_0 = 0.0f, dx1_1 = 0.0f, dx1_2 = 0.0f;")
+        if slots_x1_lo:
+            ch_body.append("      const float A = xx * nx + xy * ny + xz * nz;")
+            ch_body.append("      float w_xx = 0.0f;")
+            for s in slots_x1_lo:
+                _emit_slot(s)
+            ch_body.append("      pull_Gx = fmaf(w_xx, xx, pull_Gx); pull_Gy = fmaf(w_xx, xy, pull_Gy); pull_Gz = fmaf(w_xx, xz, pull_Gz);")
+            ch_body.append("      if (WANT_DX) { dx1_0 = fmaf(w_xx, nx, dx1_0); dx1_1 = fmaf(w_xx, ny, dx1_1); dx1_2 = fmaf(w_xx, nz, dx1_2); }")
+        for s in slots_x1_hi:
+            _emit_slot(s)
+        ch_body.append("      if (WANT_DX) {")
         ch_body.append("        atomicAdd(dx1_p + ((int64_t)snd * 3 + 0) * C + ch, dx1_0);")
         ch_body.append("        atomicAdd(dx1_p + ((int64_t)snd * 3 + 1) * C + ch, dx1_1);")
         ch_body.append("        atomicAdd(dx1_p + ((int64_t)snd * 3 + 2) * C + ch, dx1_2);")
-    ch_body.append("      }")
+        ch_body.append("      }")
+
+    if slots_x0:
+        ch_body.append("      const float x0 = __ldg(x0_p + (int64_t)snd * C + ch);")
+        ch_body.append("      float dx0_acc = 0.0f, pull_R0 = 0.0f;")
+        for s in slots_x0:
+            _emit_slot(s)
+        ch_body.append("      pull_R = fmaf(x0, pull_R0, pull_R);")
+        ch_body.append("      if (WANT_DX) atomicAdd(dx0_p + (int64_t)snd * C + ch, dx0_acc);")
 
     x_args = ", ".join(f"const float* __restrict__ x{l}_p" for l in range(xl + 1))
     dm_args = ", ".join(f"const float* __restrict__ dmid{l}" for l in range(4))
@@ -1069,6 +1101,7 @@ __global__ void __launch_bounds__(128) gconv_bwd_L1sr(
   }}
 }}
 """
+
 
 def emit_conv_bwd_L2(groups=(0, 1, 2)):
     lx = 2

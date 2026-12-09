@@ -4933,6 +4933,104 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
 - Status: DEFAULT on the local `release/v1` (5060 Ti only).
 - Sources: this file, [§6.39][s639].
 
+<a id="gen-conv-bwd-lp-algebra"></a>
+#### gen-conv-bwd-lp-algebra: backward conv x1-lower-first ordering, shared `A`/`w_xx`/`pull_R0`, and prologue raise scaling
+- Switch: none (`codegen/gen_generic.py` `emit_conv_bwd_lp` -> `gconv_bwd_L0/L1/L1s/L2lp`).
+- Stage: release (7 December 2026), 5060 Ti only.
+- Design: emits the `x1` `lower` paths (1, 4, 7) first so `A = xx*nx + xy*ny + xz*nz` is computed once instead of 3x and the shared scalar `w_xx` is accumulated across all three paths before a single `pull_G` and `dx1` FMA update; flushes `dx1` atomics before the `x0` paths; folds the constant `2.0`/`3.0` raise factors into `M` in the once-per-atom `s_q` prologue; factors `x0` out of the four `x0` paths' radial pull (`pull_R0`). `gconv_bwd_L1<true, 128, true>` inner-loop SASS drops 455 -> 436 instructions (`WANT_DX=0`: 400 -> 388).
+- Measured (5060 Ti, ABBA, `bench_md.py` / `bench_family.py`): OMAT-0 medium SrTiO3 7.528 -> 7.438 ms/step (`0.9880`, -90 us, wins both orders); OFF23 medium water 6.880 -> 6.796 ms/step (`0.9878`, -84 us).
+- Gates (3x): OMAT-0 medium/small, OFF23 medium, MH-1 crystals (two-half ON and OFF) all PASS; `tests/gpu/test_jit.py` + `tests/gpu/test_engine.py` 40 passed.
+- Status: DEFAULT (5060 Ti only; sm_89 not measured).
+- Sources: this file, `STATUS_AND_PROFILE.md`.
+
+<a id="gen-conv-bwd-sbasis"></a>
+#### gen-conv-bwd-sbasis: staging backward cubic basis (`s1..ndt_hb`) in per-warp shared memory
+- Switch: none (reverted).
+- Stage: release (7 December 2026), 5060 Ti only.
+- Design: NVCC sank the 17 edge-invariant `s1..ndt_hb` instructions inside `gconv_bwd_L1`'s channel loop. Staging them in 512 B per-warp `s_basis[16][2]` cut inner-loop SASS 436 -> 425 and eliminated the 8 B outer-loop stack frame (and cut `gconv_bwd_L2` 126 -> 96 regs), but added a `lane == 0` branch, `__syncwarp()`, and 2 `LDS.128` per channel iteration.
+- Measured (5060 Ti, ABBA vs `gen-conv-bwd-lp-algebra`): OMAT-0 medium SrTiO3 7.438 -> 7.469 ms (+31 us), NbCl5 1.651 -> 1.666 ms (+15 us); OFF23-L water216 tie (2.881 -> 2.876 ms).
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
+<a id="gen-first-bwd-rcv-fold"></a>
+#### gen-first-bwd-rcv-fold: 4-slot FP64 split-fold warp aggregation of receiver force atomics in `first_bwd_edge_kernel`
+- Switch: none (`src/layer0_kernels.cuh` `first_bwd_edge_kernel`).
+- Stage: release (7 December 2026), 5060 Ti only.
+- Design: when all 32 lanes of an edge-parallel warp share the same receiver (`cnt == 32 && __all_sync(...)`), reduces `-(double)fx/fy/fz` via a 4-slot FP64 split fold (6 FP64 adds/warp) and issues 3 FP64 `atomicAdd`s (lanes 0, 8, 16) instead of 96 serialized same-address FP64 `atomicAdd`s. Zero register/stack/smem increase (stays 80 regs, 0 stack).
+- Measured (5060 Ti, ABBA on top of `gen-conv-bwd-lp-algebra`): OMAT-0 medium SrTiO3 7.445 -> 7.420 ms/step (`0.9967`, -25 us; ~6.4% on `first_bwd_edge_kernel`); OMAT-0 small SrTiO3 (vs baseline) 4.233 -> 4.209 ms/step (`0.9942`, -24 us).
+- Gates (3x): OMAT-0 medium/small, OFF23 medium, MH-1 crystals all PASS; `tests/gpu/test_jit.py` + `tests/gpu/test_engine.py` 40 passed.
+- Status: DEFAULT (5060 Ti only; sm_89 not measured).
+- Sources: this file, `STATUS_AND_PROFILE.md`.
+
+<a id="gen-conv-fwd-sacc"></a>
+#### gen-conv-fwd-sacc: thread-private zero-bank-conflict `s_acc` staging in `gconv_fwd_L1<R=1, PAIR=true, C=128>`
+- Switch: none (reverted).
+- Stage: release (7 December 2026), 5060 Ti only.
+- Design: adapted from `LOUPT_WS` V9b's `sGi` staging: moved `acc[21..39]` into `__shared__ float s_acc[19][128]` (9.7 KB, zero bank conflicts, zero `__syncthreads()`), cutting registers 102 -> 80 (occupancy 33.3% -> 50%, 16 -> 24 warps/SM) and `gconv_fwd_L2a` 96 -> 80 regs.
+- Measured (5060 Ti, ABBA with forced `LOUP_CONV_FWD_VARIANT=0`): OMAT-0 medium NbCl5 1.677 -> 1.693 ms (`1.0096`), SrTiO3 7.897 -> 8.039 ms (`1.0180`). The kernel is L2-bandwidth bound; the extra `LDS`/`STS` traffic and smaller L1 cache outweighed the occupancy gain.
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
+<a id="gen-h2f-tail-unbranch"></a>
+#### gen-h2f-tail-unbranch: remove redundant inner-loop `j >= jn` branch in `hgemm2f_kernel` and `hgemm2f_row_kernel`
+- Switch: none (`src/hgemm2.cu`).
+- Stage: release (7 December 2026), 5060 Ti only.
+- Design: `B` is already zero-padded to multiples of 64 by `hgemm2_split_pad` and epilogue stores already guard `j < jn`, so removing `if (j >= jn) continue;` inside the K-loop's `j` MMA loop eliminates all 33 `WARPSYNC` and 26 inner `BRA` instructions from `hgemm2f_kernel<1, 0, TAIL=true>` (inner K-loop SASS 1,033 -> 925 instructions, -10.5%). Bit-identical outputs.
+- Measured (5060 Ti, ABBA combined A+C+D vs baseline): MH-1 (`omat_pbe`) NbCl5 10.250 -> 10.139 ms/step (`0.9892`, -111 us, wins both orders).
+- Gates (3x): OMAT-0 medium/small, OFF23 medium, MH-1 crystals (two-half ON and OFF) all PASS; `tests/gpu/test_jit.py` + `tests/gpu/test_engine.py` 40 passed.
+- Status: DEFAULT (5060 Ti only; sm_89 not measured).
+- Sources: this file, `STATUS_AND_PROFILE.md`.
+
+<a id="gen-conv-bwd-ordered-lazy-q"></a>
+#### gen-conv-bwd-ordered-lazy-q: execution-ordered `s_q` staging and lazy `float4` loads in `emit_conv_bwd_lp` (+ `_cart1_fwd` simplification)
+- Switch: none (`codegen/gen_generic.py` -> `src/generated_conv.cuh`).
+- Stage: release (8 December 2026), 5060 Ti only.
+- Design: `emit_conv_bwd_lp` previously staged `s_q` in path order and loaded all 10 `float4` (`Q0..Q9`, 40 floats) at the top of the `ch` loop, pushing `gconv_bwd_L1<true, 128/224/256, true>` to `STACK:8` at the 64-register cap and `gconv_bwd_L1<true, 0, true>` to `REG:128`. Reordering `s_q` slots to match execution order (`x1` lower, `x1` raise, `x0`) and emitting each `const float4 Q{idx} = sq4[{idx}];` lazily before its first consumer eliminates all `STACK:8` spills (`STACK:8 -> 0` on `gconv_bwd_L1` and `gconv_bwd_L2lp`), cuts `gconv_bwd_L1<true, 0, true>` `128 -> 96` regs, and cuts `gconv_bwd_L1<true, 128, true>` inner-loop SASS `436 -> 413` instructions (-9.2% vs pre-pass 455). Also simplified `_cart1_fwd`'s `qq[2]` expression from `2*pc1*u2 - (pc0*u1 + pc2*u3)` to `fmaf(3.0f * pc1, u2, -dd)`.
+- Measured (5060 Ti, ABBA on top of Pass 1): OMAT-0 medium SrTiO3 `7.447 -> 7.375 ms/step` (`0.9902`, -72 us; `7.338 ms/step` final with `_cart1_fwd`), NbCl5 `1.648 -> 1.644 ms/step` (`0.9975`); OFF23 medium water tie (`6.754 -> 6.762 ms/step`).
+- Gates (3x): OMAT-0 medium/small, OFF23 medium, MH-1 crystals (two-half ON and OFF) all PASS; `sm_80`, `sm_89`, `sm_90`, `sm_120` cross-compilation verified.
+- Status: DEFAULT (5060 Ti only; sm_89 not measured).
+- Sources: this file, `STATUS_AND_PROFILE.md`.
+
+<a id="gen-l0-bwd-tc"></a>
+#### gen-l0-bwd-tc: tensor-core layer-0 backward (`first_bwd_edge_tc_kernel`, `J == 65`)
+- Switch: none (reverted).
+- Stage: release (8 December 2026), 5060 Ti only.
+- Design: computed `GY = PA @ G^T` and `GD = PD @ G^T` (`16 x 16` from `16 x 64`) via `mma.sync.m16n8k16` two-half FP16 (`H*H` FP32-acc + `jam4` + `H*L + L*H` FP16-acc). v1 (`REG:166, STACK:0`, per-K `warp_max`) passed OMAT-0 medium 3x gate 18/18 but regressed `+66 us` on SrTiO3 (`7.477` vs `7.411 ms`). v2 (`REG:124, STACK:0`, 4 blocks/SM, fixed `kSPa=64`/`kSPd=8`, fused `accX` across K=64) passed 18/18 and tied SIMT (`7.415` vs `7.419 ms` on OMAT-0 medium SrTiO3, `4.204` vs `4.214 ms` on OMAT-0 small). v3 (half-warp coalesced `table` staging into `s_p[4][16][17]`, `REG:124, STACK:0, SHARED:20480`) regressed `+147 us` (`7.546` vs `7.399 ms`) due to smem/barrier overhead. Confirms `first_bwd_edge_kernel` (SIMT, 80 regs, 32-lane coalesced `table` loads) is memory-bound on reading the spline table (`1 KB/edge`).
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
+<a id="gen-conv-bwd-l1-sender"></a>
+#### gen-conv-bwd-l1-sender: sender-owned zero-atomic full `gconv_bwd_L1` (`gconv_bwd_L1r`)
+- Switch: none (reverted).
+- Stage: release (8 December 2026), 5060 Ti only.
+- Design: extended S135's pruned `gconv_bwd_L1sr` (2 floats/ch) to full `L1` (`40` floats/ch `dmid0..3`), staging `x0/x1` in `s_red[0]` and accumulating `dx0/dx1` in registers with fixed-order 4-warp reduction (`REG:96, STACK:0, SHARED:9216` for `C=128`). Passed OMAT-0 medium 3x gate 18/18 and halved run-to-run force jitter on NbCl5 (`2.97e-7 -> 1.65e-7 eV/A`, remaining jitter from `first_bwd_edge_kernel` FP64 atomics), but regressed `+24.3%` on NbCl5 (`1.650 -> 2.051 ms`) and `+38.4%` on SrTiO3 (`7.441 -> 10.296 ms`) because gathering 40 floats/ch of `dmid` per edge costs ~10x more L2/DRAM read traffic than 4 FP32 `atomicAdd`s/ch to `dx`.
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
+<a id="gen-active-f32"></a>
+#### gen-active-f32: zero-FP64 `ref_vec_snd` + `delta_f32` active-edge count for foundation models
+- Switch: none (reverted).
+- Stage: release (8 December 2026), 5060 Ti only.
+- Design: allocated `d_ref_vec_snd` for generic models and ran `compute_and_count_active_f32_kernel` when `delta_f32_ready`. Passed OMAT-0 medium 3x gate 18/18. With `__ldcs` (L2-bypassing), regressed `+37 us` on OFF23-S water (`2.713 -> 2.750 ms`). With `__ldg` against baseline `./libloupmd.so` (which avoids populating `d_ref_vec_snd` on rebuilds), tied on OFF23-S water and OMAT-0 small SrTiO3 while adding 16 B/edge VRAM and rebuild store traffic.
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
+<a id="gen-h2f-coop-split"></a>
+#### gen-h2f-coop-split: cooperative `A`-split + `ldmatrix` in `hgemm2f_kernel`
+- Switch: none (reverted).
+- Stage: release (8 December 2026), 5060 Ti only.
+- Design: replaced per-warp `split2f` (32 calls/thread) + `LDS.64` with cooperative 128-thread `LDG.128` prefetch + 16 `split2f`/thread + `STS.128` into `stage_a` in `ldmatrix` layout (`REG:255, STACK:0`). Passed OMAT-0 medium and MH-1 crystals 3x gates, but regressed MH-1 NbCl5 `+3.1%` (`10.129 -> 10.440 ms`), OMAT-0 NbCl5 `+2.7%` (`1.640 -> 1.685 ms`), and SrTiO3 `+0.6%` (`7.379 -> 7.422 ms`): moving `split2f` out of the `kk` loop serialized it after `HMMA` instead of overlapping it with tensor-core issue.
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
+<a id="gen-conv-bwd-blk512"></a>
+#### gen-conv-bwd-blk512: 512-thread blocks for `gconv_bwd_L1` at `C == 128`
+- Switch: none (reverted).
+- Stage: release (8 December 2026), 5060 Ti only.
+- Design: tested `512` vs `256` threads/block at `C == 128` (same 32 warps/SM occupancy, half smem `47` vs `94 KB`, 9x larger L1 cache). ABBA regressed across all systems: OMAT-0 NbCl5 `1.634 -> 1.662 ms` (`+1.73%`), SrTiO3 `7.359 -> 7.393 ms` (`+0.46%`), OFF23 medium water `6.762 -> 6.859 ms` (`+1.4%`) due to per-warp edge tail imbalance at 16 warps/atom.
+- Status: REJECTED (5060 Ti only).
+- Sources: this file.
+
 ### MACE-POLAR-1 long range
 
 <a id="pol-double-sf"></a>
