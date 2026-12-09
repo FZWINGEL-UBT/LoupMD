@@ -76,6 +76,25 @@
   calibration factor: against DFPT see `ERSTREAM_IDEAS.md`. A seeded pass whose adjoints leave binary16's range drops
   the two-half FP16 GEMMs, as a non-finite evaluation does.
 - The tiled call drops the two-half FP16 GEMMs and runs again when a result is non-finite, as the whole call does.
+- Fixed: the 0.0.6 wheel crashed on A100s (illegal memory access in most MD runs). The cause was the release image's
+  compiler, CUDA 13.3.1 (nvcc V13.3.73): the same sources built with 13.3.0 or in WSL run clean. The release build
+  (`tools/release/Dockerfile.wheel`) is pinned to `nvidia/cuda:13.3.0-devel-rockylinux8`, and every release wheel is
+  run on an A100 before it ships.
+- Per-GPU defaults from a screen on six GPUs (`tools/dev/gpu_screen.py`: every GPU-gated switch flipped, the
+  alternative tensor-core cubins, seven foundation models and MACE-POLAR-1-M, ABBA order, a fresh plan cache per run)
+  on an RTX 5060 Ti (12.0), RTX 4000 Ada (8.9), RTX A4000 (8.6), A100 (8.0), H100 (9.0) and B200 (10.0):
+  - H100 and B200: the skip-chain fold is on for short-range models (0.21-0.66 of the step on H100, 0.20-0.64 on
+    B200); for MACE-POLAR-1 the POLAR fold (0.82 / 0.80) and the own-SGEMM extensions (0.96 / 0.85) are on.
+  - B200: tensor-core GEMMs (`gemm_tc_hyb_sm100.cubin`, TF32 + FP16 hybrid; until now a B200 ran every GEMM in
+    float32): 4-14% of the step. The one-pass neighbour rebuilds and the hoisted NVE / Langevin step kernels are on
+    for compute capability 10.0 as on 8.0 and 9.0 (rebuilds 1.53-1.91x, NVE steps 1.86x, Langevin 1.53x faster).
+  - Every GPU: `LOUP_GATE_FWD_L1` is off by default (MH-1 0.93-0.95 of the step, MACE-POLAR-1-M 0.86-0.91, the
+    others unchanged), and MACE-POLAR-1's per-row two-half long-range GEMMs (`LOUP_POLAR_H2`) are opt-in (0.82-0.89
+    of the MACE-POLAR-1-M step without them on 12.0, 8.9 and 8.6). The POLAR fold is also on for 8.6 and 8.9.
+- Kernels: the conv backward's lower paths with shared algebra and lazily loaded Q (no local-memory spills in
+  `gconv_bwd_L1` / `gconv_bwd_L2lp`), the layer-0 force scatter folding a warp of one receiver's atomics into three,
+  and the two-half FP16 GEMMs without the inner column test.
+- `tools/dev/gpu_screen.py`: the per-GPU default screen above, for any new GPU.
 
 ## 0.0.6 (4 December 2026)
 
