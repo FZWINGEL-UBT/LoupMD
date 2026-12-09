@@ -733,6 +733,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-wave-thin](#tile-wave-thin) | The wavefront's grid in layers twice as thin along its axis and blocks sqrt(2) times wider across (FastMACE idea 4): fewer rows in flight between a tile's first and third sweep | `LOUP_TILE_WAVE_THIN=1` (cubic blocks; any f from 1 to 8) | tiled (wavefront) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes 7 | row pool 0.229 -> 0.150 of the atoms at 8.0M / cap 6,144 (rows 2.8% fewer); 5060 Ti device-state record 13,720,000 -> 20,480,000 OMAT-0 medium atoms (37.9 s a call); 8,008,065 default plan cap 6,144 -> 16,384 `0.988`; 1,080,000 `1.000`; MH-1 80,000 `0.998` | this file |
 | [tile-host-pool-default](#tile-host-pool-default) | Measurement (tiled-modes list 2 idea 2): the wavefront's host pool as the capacity plan's default where the device pool forces small caps or refuses | none (the plan as it is) | tiled (plan) | MEASURED, kept (5060 Ti; murphy RTX 4000 Ada) | tiled-modes list 2 | the plan already takes the host pool where the device state does not fit (pass 3 and the exact retry): 29,160,000 OMAT-0 medium atoms on the 5060 Ti (host pool at 6,144, 122 B of device memory per atom, 22.8 GiB pinned), 135,000,000 on the 20 GB Ada with 250 GB of host memory (32,768, 108 B per atom, 123 GiB pinned); S5-T07's 150 B met. Where the device pool fits it stays: 26,796,875 atoms on the Ada, device pool at 12,288 58.77 s, host pool at 65,536 66.66 s (`1.134`) | this file |
 | [tile-recompute-l0](#tile-recompute-l0) | Bound (tiled-modes list 2 idea 3): no stored layer-0 outputs; each tile's last-layer sweep runs layer 0's forward on all its rows (locals and ghosts) from a second halo of positions, so only the gradient sums stay | none (not built) | tiled (two-layer models) | NOT BUILT (measured bound, 5060 Ti) | tiled-modes list 2 | saves half the layer state (the device pool's 374 of 556 B per atom at the 5060 Ti's limit: about 187 B); costs layer 0's forward on 0.6-1.7 more rows per atom: OMAT-0 medium +8% (cap 65,536) to +20% (4,096), MH-1 +16-28%, and the ghost rows' edges in the lists (host pool: +190-500 B per atom of pinned lists against about 260 B of blocks saved) | this file |
+| [tile-state-half](#tile-state-half) | Screen (tiled-modes list 2 idea 4): the layer state (layer-0 outputs `x`, their gradient sums `dx`) stored as BF16 or FP16, compute in float32 | none (not built; the screen rounded the float arrays as the storage would, `.tmp_o/d4_screen.diff`) | tiled (device state) | REJECTED (gates fail; 5060 Ti) | tiled-modes list 2 | 3x gates as tiled calls (3 tiles a cell), OMAT-0 medium, MH-1 r2SCAN crystals, MACE-OFF23 medium organic: float32 state 60 of 60 pass (force ratio <= 2.05); BF16 `x` 0 of 60 (forces up to 1.1e-2 eV/A, 31-363x float32's error), FP16 `x` 0 of 60 (up to 1.5e-3 eV/A, 3-43x), with `dx` too worse | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -6318,6 +6319,31 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
   is well above 3% at every cap, and the capacity it buys (the device state's limit) is already passed by the host
   pool at 122 B of device memory per atom.
 - Records: status §12.15.
+
+<a id="tile-state-half"></a>
+#### tile-state-half: BF16 / FP16 storage of the layer state (tiled-modes list 2 idea 4): gates fail, not built
+- Switch: none. The screen (not committed; `.tmp_o/d4_screen.diff`, `LOUP_TILE_STATE_ROUND`) rounded the device
+  layer state as half-type storage would hold it, the arrays staying float: `bf16x` / `fp16x` each stored layer-0
+  output (`x`, the device state's and the wavefront's device pool's scatter), `bf16xd` / `fp16xd` also each add into
+  the gradient sums (`dx`, a compare-and-swap that rounds the sum). Compute stays float32 throughout.
+- Stage: `plans/tiled-modes.md`, list 2 idea 4 (adopt only if the 3x gates pass).
+- Gate: `tools/dev/test_gate.py` with every evaluation a tiled call (`.tmp_o/tiled_gate.py`: `evaluate_tiled` at
+  ceil(n / 3) receivers, so every cell runs in 3 tiles with ghosts and the state on the path), 5060 Ti, `322e44d`
+  plus the screen, the cached MACE float64 / float32 references; 60 rows a variant (20 cells x the conv variants):
+
+  | Model (set) | float32 state | BF16 `x` | BF16 `x`, `dx` | FP16 `x` | FP16 `x`, `dx` |
+  | --- | --- | --- | --- | --- | --- |
+  | OMAT-0 medium (oxide) | pass | fail: forces to 1.06e-2 eV/A (90-363x), energy to 0.43 meV/atom | fail: 1.17e-2 (125-536x) | fail: 1.27e-3 (12-43x), 0.042 meV/atom | fail: 1.96e-3 (13-67x) |
+  | MH-1 (r2SCAN crystals) | pass | fail: 6.5e-3 (81-244x), 0.13 meV/atom | fail: 8.7e-3 (99-386x) | fail: 1.05e-3 (13-30x), 0.007 meV/atom | fail: 1.47e-3 (18-47x) |
+  | MACE-OFF23 medium (organic) | pass | fail: 6.3e-3 (31-107x), 0.071 meV/atom | fail: 8.6e-3 (39-141x) | fail: 1.52e-3 (3-16x), 0.013 meV/atom | fail: 1.48e-3 (5-29x) |
+
+  (In brackets: the ratio of LoupMD's largest force error to float32 MACE's, against the rule's 3; the float32
+  state's rows reach 2.05.) Every row of every half variant fails, the stress too in most.
+- Would have saved: half the layer state (`x` only: a quarter): at the 5060 Ti's device-state limit 187 B (93 B) of
+  556 B per atom, on the host pool's blocks 0.26 kB (0.13 kB) of 0.84 kB pinned per atom at 29.16M atoms.
+- Decision: not built (the owner's rule: adopt only if the gates pass). Not tried: 16-bit storage with a scale per
+  row or block.
+- Records: status §12.16.
 
 ### Dispersion
 

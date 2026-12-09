@@ -4554,3 +4554,11 @@ per atom where it now runs on one. Layer 0's forward is 11.5-12% of an OMAT-0 me
 +16-28% for MH-1, before the second halo's lists. The bytes it saves (about 187 B per atom at the device state's
 limit) buy capacity only where the layer state is on the device, and the wavefront's host pool already carries the
 plan past that limit (idea 2). Not built.
+
+### 12.16 BF16 / FP16 storage of the layer state (list 2 idea 4): gates fail, not built
+
+A screen rounded the tiled call's device layer state as half-type storage would (ledger
+[tile-state-half](OPTIMISATION_LEDGER.md#tile-state-half)) and ran the 3x gates as tiled calls (3 tiles a cell). With the
+float32 state all 60 rows pass for each of OMAT-0 medium, MH-1 (r2SCAN crystals) and MACE-OFF23 medium (organic); with
+the layer-0 outputs in BF16 every row fails (forces up to 1.1e-2 eV/A, 31-363x float32 MACE's error), in FP16 every row
+fails too (up to 1.5e-3 eV/A, 3-43x), and rounding the gradient sums as well makes both worse. Not built.

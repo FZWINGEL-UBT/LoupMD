@@ -80,6 +80,7 @@ order at one cap 0.724 in the plain order's favour (80,000 atoms).
 - Items 9, 10, 11 measured and estimated (9 December): below 3%, not done (status §12.11): per-tile gaps under 1.5% at the default plans' caps now (4.9% upper bound at the 20.5M limit); a list rebuild 38-73% of a call, 2.5-4.9% per MD step at one rebuild per 15 steps, about half removable; one-pass tiles 1.37-1.51x the work; two streams bounded by the idle share.
 - List 2 idea 2 measured (9-10 December): ledger `tile-host-pool-default`, status §12.14. The plan already takes the host pool where the device state does not fit: 5060 Ti 29,160,000 OMAT-0 medium atoms (122 B of device memory per atom, 22.8 GiB pinned), Ada with 250 GB 135,000,000 (108 B, 123 GiB); S5-T07's 150 B met. Where the device pool fits it is faster (26.8M atoms on the Ada `1.134` for the host pool). No change.
 - List 2 idea 3 bounded (9 December): ledger `tile-recompute-l0`, status §12.15. Layer 0's forward is 11.5-12% of an OMAT-0 medium call and 16.5% of MH-1's; running it on 1.6-2.7 rows per atom costs +8% to +28%; saves about 187 B per atom at the device state's limit, which the host pool already passes. Not built.
+- List 2 idea 4 rejected (9 December): ledger `tile-state-half`, status §12.16. The 3x gates as tiled calls with the layer state rounded as BF16 / FP16 storage: every row fails for OMAT-0 medium, MH-1 and MACE-OFF23 medium (BF16 31-536x float32's force error, FP16 3-67x); float32 passes 60 of 60. Not built.
 
 ## Ordered work list
 
