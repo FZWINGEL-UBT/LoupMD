@@ -2,6 +2,7 @@
 
 ## 0.0.8 (10 December 2026)
 
+- Fixed: the fine-tuning library (`loupgym`, `libloupmd_ft.so`) of the 0.0.7 wheel does not load: it links POLAR-1's code without its smooth-PME mesh (`undefined symbol: loup::PolarMesh::energy`). The library now links `polar_mesh.o` too.
 - The wavefront's row pool in host memory keeps four tiles' copies in flight each way instead of two: another 5% faster on an RTX 5060 Ti (`LOUP_TILE_WAVE_RING`).
 - The wavefront's row pool in host memory packs its blocks and runs its host-side copies a sweep ahead: 24% faster on an RTX 5060 Ti (3.4M OMAT-0 atoms), 11% on an RTX 4000 Ada (26.8M), a quarter to a third less pinned memory, and larger tiles where the host memory binds (29M atoms on 39 GiB: 8,192 instead of 6,144 receivers).
 - Tiled calls keep the build's positions (only the skin check reads them) in float32, and the tiled MD allocates the Langevin noise arrays only for the integrators that use them: 12 B fewer per atom in every tiled call and 68 B fewer in tiled NVE, CSVR, NHC and MTK runs; trajectories and energy drift are unchanged.

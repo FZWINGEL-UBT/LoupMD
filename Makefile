@@ -111,7 +111,7 @@ build/libloup_lrsk_full_train_v3.so: $(LRSK_TRAIN_OBJS)
 	$(NVCC) -shared $(TRAIN_GENCODE) $(LRSK_TRAIN_OBJS) -lcublas -lcudart -o $@
 
 # Full pure-CUDA foundation MACE fine-tuning library (libloupmd_ft.so): zero PyTorch, never part of libloupmd.so.
-MACE_FT_OBJS = $(OBJDIR)/train/mace_ft/mace_ft_train.o $(OBJDIR)/bundle.o $(OBJDIR)/jit.o $(OBJDIR)/polar.o $(OBJDIR)/hgemm2.o
+MACE_FT_OBJS = $(OBJDIR)/train/mace_ft/mace_ft_train.o $(OBJDIR)/bundle.o $(OBJDIR)/jit.o $(OBJDIR)/polar.o $(OBJDIR)/polar_mesh.o $(OBJDIR)/hgemm2.o
 $(OBJDIR)/train/mace_ft/mace_ft_train.o: src/train/mace_ft/mace_ft_train.cu | $(OBJDIR)
 	@mkdir -p $(dir $@)
 	$(NVCC) -O3 -std=c++17 $(TRAIN_GENCODE) -Iinclude -Isrc -Isrc/train/mace_ft -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP $(CPPFLAGS) -MF $(@:.o=.d) -c $< -o $@
@@ -126,7 +126,7 @@ $(OBJDIR)/libloupmd_ft.so: $(MACE_FT_OBJS)
 WHEEL_TRAIN_LIBS = $(WHEELDIR)/libloupstrain.so $(WHEELDIR)/libloup_lrsk_full_train_v3.so $(WHEELDIR)/libloupmd_ft.so
 WHEEL_TRAIN_OBJS = $(WHEELDIR)/train/strain/strain.o $(patsubst src/%.cu,$(WHEELDIR)/%.o,$(LRSK_TRAIN_SRCS)) \
                    $(WHEELDIR)/train/mace_ft/mace_ft_train.o
-WHEEL_FT_OBJS = $(WHEELDIR)/train/mace_ft/mace_ft_train.o $(WHEELDIR)/bundle.o $(WHEELDIR)/jit.o $(WHEELDIR)/polar.o \
+WHEEL_FT_OBJS = $(WHEELDIR)/train/mace_ft/mace_ft_train.o $(WHEELDIR)/bundle.o $(WHEELDIR)/jit.o $(WHEELDIR)/polar.o $(WHEELDIR)/polar_mesh.o \
                 $(WHEELDIR)/hgemm2.o
 .PHONY: wheel-train-libs
 wheel-train-libs: $(WHEEL_TRAIN_LIBS)
