@@ -484,15 +484,18 @@ def test_host_state_tiles_with_their_own_rows_on_the_device_give_the_device_stat
         assert abs(e1 - e0) / len(at) <= 1e-8 and np.abs(f1 - f0).max() <= 1e-5 and np.abs(s1 - s0).max() <= 1e-8
 
 
+@pytest.mark.parametrize("slack", ["0", "3"])
 @pytest.mark.parametrize("pipe", ["0", "1"])
 @pytest.mark.parametrize("host_lists", ["0", "1"])
-def test_the_wavefronts_row_pool_in_host_memory_gives_the_device_pool_result(host_lists, pipe, monkeypatch, capfd):
+def test_the_wavefronts_row_pool_in_host_memory_gives_the_device_pool_result(host_lists, pipe, slack, monkeypatch,
+                                                                              capfd):
     """O32: with the wavefront and LOUP_TILE_HOST_STATE=1 the row pool is in pinned host memory as blocks of a
     tile's locals, taken at the tile's first sweep and given back at its last (the device pool's schedule). With
     LOUP_TILE_HOST_PIPE=0 the sweeps run one after another with the plain host state's copies and host adds; by
     default (tiled-modes item 4) the copies and the host work run on the copy streams beside the sweeps. Same tiles
     and kernels: the device pool's numbers up to the order of the float32 sums, in the building call and a kept
-    one."""
+    one; also with the host pool's schedule slack (census E3: LOUP_TILE_WAVE_SLACK, sweeps 1 earlier and sweeps 3
+    later) off and wider than the default."""
     at = srtio3(1).repeat((32, 6, 6))                  # 5,760 atoms in a rod: several layers of tiles along it
     at.positions += np.random.default_rng(15).normal(scale=0.04, size=at.positions.shape)
     moved = at.positions + np.random.default_rng(16).normal(scale=0.01, size=at.positions.shape)
@@ -502,6 +505,7 @@ def test_the_wavefronts_row_pool_in_host_memory_gives_the_device_pool_result(hos
     monkeypatch.setenv("LOUP_TILE_WAVEFRONT", "1")
     monkeypatch.setenv("LOUP_TILE_HOST_LISTS", host_lists)
     monkeypatch.setenv("LOUP_TILE_HOST_PIPE", pipe)
+    monkeypatch.setenv("LOUP_TILE_WAVE_SLACK", slack)
     monkeypatch.setenv("LOUP_DEBUG_TILE_TIMES", "1")
 
     def run(state):
@@ -825,12 +829,13 @@ def test_the_plan_moves_the_layer_state_to_host_memory_only_when_the_lists_there
 def test_a_forced_host_state_beyond_the_host_memory_is_refused(monkeypatch):
     """O32: LOUP_TILE_HOST_STATE=1 skips the plan's 60% limit, but a plan that would pin more than 90% of the available
     host memory is refused instead of pinning it (8,008,065 atoms with the wavefront's host pool forced planned 42.1 GB
-    against 40.1 GB available and took the WSL distro down). Skips where the host has room for that plan."""
+    against 40.1 GB available and took the WSL distro down; since the host pool's blocks are packed, census E1, those
+    atoms plan 27.7 GB and 16,875,000 plan 42.3 GB). Skips where the host has room for that plan."""
     with open("/proc/meminfo") as f:
         avail = next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:"))
     if avail > 45e9:
         pytest.skip(f"{avail / 1e9:.0f} GB of host memory available: the forced plan of 42 GB would fit")
-    at = srtio3(117)
+    at = srtio3(150)
     bundle = ensure_loup_bundle(find_model("mace-omat-0-medium.model"), [8, 22, 38])
     monkeypatch.setenv("LOUP_TILE_HOST_STATE", "1")
     monkeypatch.setenv("LOUP_TILE_WAVEFRONT", "1")

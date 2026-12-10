@@ -4574,3 +4574,14 @@ Langevin without / with fix_com). NVE drift identical (13,720 atoms, 3,000 steps
 109,760 atoms 0.02216); 1,080,000-atom calls `1.009` / `1.004`, 109,760-atom tiled MD `1.002`. Tiled MD forced on
 13,720 atoms is 1.7-2.7% slower, all of it in the list rebuild's allocations (about 9 ms a rebuild); the default plan
 runs that cell whole. Positions and forces stay float64.
+
+### 12.18 The wavefront's host pool packed and with slack (census E1-E3)
+
+Census after list 2: the host mode's largest item in time was the wavefront's host pool (3,407,360 OMAT-0 atoms at cap
+16,384: 8,815 ms a call against 6,160 with the pool on the device), in bytes its blocks of the most locals per tile
+(1.48x the device pool's rows). Ledger [tile-host-pool-pack](OPTIMISATION_LEDGER.md#tile-host-pool-pack): blocks of a
+tile's own locals packed by best fit, the gradients down and their adds on a stream of their own, and slack in the
+schedule (every sweep 1 one sweep 2 earlier, every sweep 3 one later, `LOUP_TILE_WAVE_SLACK`). Host pool 8,815 -> 6,710
+ms (`0.761`), the device pool unchanged; 26,796,875 atoms on an RTX 4000 Ada (murphy, cap 65,536, host pool forced):
+66,555 -> 59,190 ms (`0.889`, A B B A); pool rows 1,389,000 -> 1,046,742; 29,160,000 atoms now plan cap 8,192 (was
+6,144).

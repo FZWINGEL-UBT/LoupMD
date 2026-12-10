@@ -82,6 +82,7 @@ order at one cap 0.724 in the plain order's favour (80,000 atoms).
 - List 2 idea 3 bounded (9 December): ledger `tile-recompute-l0`, status §12.15. Layer 0's forward is 11.5-12% of an OMAT-0 medium call and 16.5% of MH-1's; running it on 1.6-2.7 rows per atom costs +8% to +28%; saves about 187 B per atom at the device state's limit, which the host pool already passes. Not built.
 - List 2 idea 4 rejected (9 December): ledger `tile-state-half`, status §12.16. The 3x gates as tiled calls with the layer state rounded as BF16 / FP16 storage: every row fails for OMAT-0 medium, MH-1 and MACE-OFF23 medium (BF16 31-536x float32's force error, FP16 3-67x); float32 passes 60 of 60. Not built.
 - List 2 idea 5 done (10 December): ledger `tile-whole-narrow`, status §12.17. Float32 reference positions (skin check made conservative), no unused `sqrt_inv_m`, Langevin noise arrays on first use: tiled calls 72 -> 60 B per atom, tiled MD 168 -> 100 B (NVE, CSVR, NHC, MTK); NVE drift identical; 1.08M calls `1.009` / `1.004`, 110k tiled MD `1.002`. Forces and positions stay float64.
+- Census after list 2, items E1-E3 done (10 December): ledger `tile-host-pool-pack`, status §12.18. Host pool blocks packed by best fit (rows 1.48x -> 1.12x the device pool), a gradient stream, schedule slack 1: 3.4M atoms 8,815 -> 6,710 ms (`0.761`), 26,796,875 atoms on an RTX 4000 Ada (murphy, cap 65,536, host pool forced): 66,555 -> 59,190 ms (`0.889`, A B B A); 29.16M atoms cap 6,144 -> 8,192.
 
 ## Ordered work list
 

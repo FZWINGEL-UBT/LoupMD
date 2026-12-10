@@ -6612,7 +6612,9 @@ struct StageRing {
 // behind the sweeps; the events order slot reuse, `tile_out[i]` marks tile i's forward outputs written to the host.
 struct HostPipe {
     cudaStream_t copy = nullptr, down = nullptr;  // host to device, device to host
-    // kU / kD (tiled-modes item 4, the wavefront's host pool): the latest work queued up / down ([0] only)
+    cudaStream_t gdn = nullptr;  // census E2: the wavefront's host pool: a sweep 2's gradients down and their adds
+    // kU / kD (tiled-modes item 4, the wavefront's host pool): the latest work queued up / down ([0] only; kD[1]: on
+    // gdn)
     enum { kIn, kInUsed, kG, kGh, kFwd, kOut, kAdjIn, kAdjUsed, kU, kD, kEv };
     cudaEvent_t ev[kEv][2] = {};
     DeviceBufferGuard a[2], b[2];
@@ -6633,6 +6635,7 @@ struct HostPipe {
         if (copy) return 0;
         if (cudaStreamCreateWithFlags(&copy, cudaStreamNonBlocking) != cudaSuccess) return -1;
         if (cudaStreamCreateWithFlags(&down, cudaStreamNonBlocking) != cudaSuccess) return -1;
+        if (cudaStreamCreateWithFlags(&gdn, cudaStreamNonBlocking) != cudaSuccess) return -1;
         for (auto& e : ev)
             for (auto& x : e)
                 if (cudaEventCreateWithFlags(&x, cudaEventDisableTiming) != cudaSuccess) return -1;
@@ -6641,12 +6644,14 @@ struct HostPipe {
     ~HostPipe() {
         if (copy) cudaStreamSynchronize(copy);
         if (down) cudaStreamSynchronize(down);
+        if (gdn) cudaStreamSynchronize(gdn);
         for (auto& e : ev)
             for (auto& x : e)
                 if (x) cudaEventDestroy(x);
         for (cudaEvent_t x : tile_out) cudaEventDestroy(x);
         if (copy) cudaStreamDestroy(copy);
         if (down) cudaStreamDestroy(down);
+        if (gdn) cudaStreamDestroy(gdn);
     }
 };
 
@@ -7251,31 +7256,110 @@ static bool wave_try(const LoupHandle* h, int64_t n_atoms, bool* forced) {
     return h->gen->n_layers() == 2 && (ask == 1 || (ask < 0 && n_atoms >= (1 << 20)));
 }
 
+// tiled-modes census E1: the wavefront's host pool (O32) as one block per tile in flight, each of its own locals, at
+// the best-fitting free place (the smallest free run that holds it, else the pool's end; freed runs merge): the rows
+// the pool takes and every tile's first row (`base`, when given). Blocks of the most locals per tile took 1.48x the
+// device pool's rows on 3,407,360 atoms at cap 16,384 (125 blocks of 11,112 rows against 937,024).
+static int64_t host_block_layout(const std::vector<loup::SweepStep>& steps, const int64_t* counts, int64_t T,
+                                 std::vector<int64_t>* base) {
+    std::map<int64_t, int64_t> fr;  // free runs: first row -> rows
+    std::vector<int64_t> b((size_t)T, 0);
+    int64_t top = 0;
+    for (const loup::SweepStep& st : steps) {
+        const int64_t n = counts[st.tile];
+        if (n <= 0) continue;
+        if (st.sweep == 1) {
+            auto best = fr.end();
+            for (auto it = fr.begin(); it != fr.end(); ++it)
+                if (it->second >= n && (best == fr.end() || it->second < best->second)) best = it;
+            if (best != fr.end()) {
+                const int64_t at = best->first, len = best->second;
+                fr.erase(best);
+                if (len > n) fr[at + n] = len - n;
+                b[(size_t)st.tile] = at;
+            } else if (!fr.empty() && std::prev(fr.end())->first + std::prev(fr.end())->second == top) {
+                const int64_t at = std::prev(fr.end())->first;  // the free run at the end grows
+                fr.erase(std::prev(fr.end()));
+                b[(size_t)st.tile] = at;
+                top = at + n;
+            } else {
+                b[(size_t)st.tile] = top;
+                top += n;
+            }
+        } else if (st.sweep == 3) {
+            int64_t at = b[(size_t)st.tile], len = n;
+            auto nx = fr.lower_bound(at);
+            if (nx != fr.end() && nx->first == at + len) {
+                len += nx->second;
+                nx = fr.erase(nx);
+            }
+            if (nx != fr.begin()) {
+                auto pv = std::prev(nx);
+                if (pv->first + pv->second == at) {
+                    at = pv->first;
+                    len += pv->second;
+                    fr.erase(pv);
+                }
+            }
+            fr[at] = len;
+        }
+    }
+    if (base) base->swap(b);
+    return top;
+}
+
+// tiled-modes census E3: the wavefront's host pool: its schedule with slack. A sweep 2 reads the outputs of sweeps 1
+// the schedule puts right before it, and a sweep 3 the adds of the sweep 2 right before it; on the device that costs
+// nothing, from the host pool it costs a copy down, the host's work and a copy up between them (3,407,360 atoms at cap
+// 16,384: the GPU idle 2.9 s of a 8.5 s call). Here every sweep 1 runs `slack` sweeps 2 earlier and every sweep 3
+// `slack` sweeps 2 later (the order is otherwise kept; both moves keep the schedule valid), for a few tiles more in
+// flight: 8,480 -> 6,690 ms a call there at slack 1, 6,790 at 2, 6,770 at 4 and 8, pool rows +6.7% at 1.
+// LOUP_TILE_WAVE_SLACK=n (default 1; 0 the schedule as it is).
+static int wave_host_slack() {
+    const char* e = std::getenv("LOUP_TILE_WAVE_SLACK");
+    return e && e[0] ? std::max(0, std::atoi(e)) : 1;
+}
+static std::vector<loup::SweepStep> wavefront_slack(const std::vector<loup::SweepStep>& steps, int slack) {
+    if (slack <= 0) return steps;
+    int64_t n2 = 0;
+    for (const loup::SweepStep& st : steps) n2 += st.sweep == 2;
+    // each sweep 1 and 3 by the sweep 2 it goes before (1) or after (3): before[i] / after[i] for the i-th sweep 2
+    std::vector<std::vector<loup::SweepStep>> before((size_t)n2 + 1), after((size_t)n2 + 1);
+    std::vector<loup::SweepStep> twos;
+    twos.reserve((size_t)n2);
+    for (const loup::SweepStep& st : steps) {
+        const int64_t i = (int64_t)twos.size();  // the sweeps 2 before this step
+        if (st.sweep == 1) before[(size_t)std::max<int64_t>(0, i - slack)].push_back(st);
+        else if (st.sweep == 2) twos.push_back(st);
+        else after[(size_t)std::min<int64_t>(n2, i + slack)].push_back(st);  // after the (i + slack)-th sweep 2
+    }
+    std::vector<loup::SweepStep> out;
+    out.reserve(steps.size());
+    for (int64_t i = 0; i <= n2; ++i) {
+        // the sweeps 3 that follow the i-th sweep 2 (1-based: after[i] for i >= 1; after[0]: before any sweep 2)
+        for (const loup::SweepStep& st : after[(size_t)i]) out.push_back(st);
+        if (i == n2) break;
+        for (const loup::SweepStep& st : before[(size_t)i]) out.push_back(st);
+        out.push_back(twos[(size_t)i]);
+    }
+    return out;
+}
+
 // The row pool of the wavefront on the plan of `receivers` per tile, or -1 when that plan gets the plain sweeps.
-// block_rows (O32, the pool in host memory): the rows of its block form, a block of the most locals per tile in flight.
+// block_rows (O32, the pool in host memory): the rows of its block form (host_block_layout).
 static int64_t wave_pool_rows(const double* positions, int n_atoms, const double* cell, int receivers, double reach,
                               bool forced, int64_t* block_rows = nullptr) {
     const loup::TilePlan plan = loup::plan_tiles(positions, n_atoms, cell, receivers, 0, nullptr, reach, nullptr, reach);
     const int64_t T = plan.tiles();
     if (!(forced || plan.grid[0] >= 12) || T < 2) return -1;
     std::vector<int64_t> needs_ptr, needs, ready, counts((size_t)T);
-    int64_t max_local = 0;
-    for (int64_t k = 0; k < T; ++k) {
-        counts[(size_t)k] = plan.local_ptr[(size_t)k + 1] - plan.local_ptr[(size_t)k];
-        max_local = std::max(max_local, counts[(size_t)k]);
-    }
+    for (int64_t k = 0; k < T; ++k) counts[(size_t)k] = plan.local_ptr[(size_t)k + 1] - plan.local_ptr[(size_t)k];
     loup::tile_dependencies(plan, needs_ptr, needs, ready);
     int64_t peak = 0;
     const std::vector<loup::SweepStep> steps =
         loup::wavefront_schedule(T, needs_ptr.data(), needs.data(), ready.data(), counts.data(), 1, &peak);
-    if (block_rows) {
-        int64_t open = 0, most = 0;
-        for (const loup::SweepStep& s : steps) {
-            open += s.sweep == 1 ? 1 : s.sweep == 3 ? -1 : 0;
-            most = std::max(most, open);
-        }
-        *block_rows = most * max_local;
-    }
+    if (block_rows)
+        *block_rows = host_block_layout(wavefront_slack(steps, wave_host_slack()), counts.data(), T, nullptr);
     return peak;
 }
 
@@ -7288,7 +7372,7 @@ struct TileShape {
     bool wave = false;
 };
 static int tile_shape(const double* positions, int n_atoms, const double* cell, int receivers, double reach,
-                      bool wave_on, bool wave_forced, bool count_windows, TileShape* out) {
+                      bool wave_on, bool wave_forced, bool count_windows, TileShape* out, bool host_pool = false) {
     loup::TilePlan plan;
     try {
         plan = loup::plan_tiles(positions, n_atoms, cell, receivers, 0, nullptr, reach, nullptr, wave_on ? reach : 0.0);
@@ -7313,8 +7397,9 @@ static int tile_shape(const double* positions, int n_atoms, const double* cell, 
         std::vector<int64_t> needs_ptr, needs, ready;
         loup::tile_dependencies(plan, needs_ptr, needs, ready);
         int64_t peak = 0, open = 0, most = 0;
-        const std::vector<loup::SweepStep> steps =
+        std::vector<loup::SweepStep> steps =
             loup::wavefront_schedule(s.tiles, needs_ptr.data(), needs.data(), ready.data(), counts.data(), 1, &peak);
+        if (host_pool) steps = wavefront_slack(steps, wave_host_slack());  // census E3: the call's order
         for (const loup::SweepStep& st : steps) {
             open += st.sweep == 1 ? 1 : st.sweep == 3 ? -1 : 0;
             most = std::max(most, open);
@@ -7834,7 +7919,7 @@ exact_again:
         TileShape shape;
         const bool wave_on = wave && !h->tile_wave_off && (hstate == 0 || wave_forced || hstate == 2);
         if (tile_shape(positions, n_atoms, cell, cap, r_list + 1e-3, wave_on, wave_forced, hstate == 1 && alias_plan,
-                       &shape) != 0)
+                       &shape, hstate == 2) != 0)
             return -1;
         // list 20: the plain order on the device folds (the call's rule); tiled-modes items 2 and 3: the device pool
         // and the host state too (not the long range's host state)
@@ -8357,28 +8442,17 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             st->wave = true;
             st->pool_rows = peak;
             if (st->host_state) {
-                // O32: the pool in host memory as blocks of the most locals per tile, a tile's locals in one block
-                // (its rows in the tile's row order) from its sweep 1 to its sweep 3: the ghost rows' blocks are
-                // held as long as the device pool's rows would be (the same schedule)
-                int64_t max_local = 0, n_blocks = 0;
-                for (const TileList& tl : st->lists) max_local = std::max<int64_t>(max_local, tl.n_local);
-                std::vector<int64_t> free_blocks;
-                std::vector<int64_t> block_of((size_t)T, -1);
-                for (const loup::SweepStep& s : st->steps) {
-                    if (s.sweep == 1) {
-                        int64_t b;
-                        if (!free_blocks.empty()) { b = free_blocks.back(); free_blocks.pop_back(); }
-                        else b = n_blocks++;
-                        block_of[(size_t)s.tile] = b;
-                        st->lists[(size_t)s.tile].hbase = b * max_local;
-                    } else if (s.sweep == 3) {
-                        free_blocks.push_back(block_of[(size_t)s.tile]);
-                    }
-                }
-                st->pool_rows = n_blocks * max_local;
+                // O32: the pool in host memory, a tile's locals in one block (its rows in the tile's row order)
+                // from its sweep 1 to its sweep 3, packed by best fit (host_block_layout, census E1): the ghost rows'
+                // blocks are held as long as the device pool's rows would be (the same schedule)
+                st->steps = wavefront_slack(st->steps, wave_host_slack());  // census E3
+                std::vector<int64_t> cnt((size_t)T), hb;
+                for (int64_t k = 0; k < T; ++k) cnt[(size_t)k] = st->lists[(size_t)k].n_local;
+                st->pool_rows = host_block_layout(st->steps, cnt.data(), T, &hb);
+                for (int64_t k = 0; k < T; ++k) st->lists[(size_t)k].hbase = hb[(size_t)k];
                 if (tile_times)
-                    std::fprintf(stderr, "tile wavefront host pool: %lld blocks of %lld rows (device pool %lld)\n",
-                                 (long long)n_blocks, (long long)max_local, (long long)peak);
+                    std::fprintf(stderr, "tile wavefront host pool: %lld rows (device pool %lld)\n",
+                                 (long long)st->pool_rows, (long long)peak);
             } else {
                 DeviceBufferGuard d_slot;
                 CUDA_CHECK(cudaMalloc(&d_slot.p, (size_t)n_atoms * sizeof(int)));
@@ -9404,19 +9478,28 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     // ev[kU] / ev[kD] mark the latest work queued on each copy stream: work down waits for everything queued up (a
     // block's earlier holder's reads) and work up for everything queued down (the outputs and adds it reads). The
     // inputs of a sweep 2 or 3 go up as soon as the steps they read from are queued (w_ready), at most two ahead.
+    // Census E2: a sweep 2's gradients go down and are added on a stream of their own (P.gdn, after the latest work
+    // down: the blocks' zeroing), ev[kD][1] its latest work: a sweep 2's inputs, which no add touches, wait for the
+    // outputs down only, a sweep 3's adjoints for both streams (3,407,360 atoms at cap 16,384: the sweeps 2 waited
+    // for the adds before them).
     const bool wpipe = st->wpipe;
     std::atomic<int> w_err{0};
+    std::atomic<int64_t> w_ns[3] = {{0}, {0}, {0}};  // LOUP_DEBUG_TILE_TIMES: the host functions' time per stream
     struct WHostFn {
         std::function<int()> fn;
         std::atomic<int>* err;
+        std::atomic<int64_t>* ns;
     };
     auto w_host = [&](cudaStream_t s, std::function<int()> fn) -> int {
-        auto* f = new WHostFn{std::move(fn), &w_err};
+        auto* f = new WHostFn{std::move(fn), &w_err, &w_ns[s == P.copy ? 0 : s == P.down ? 1 : 2]};
         const cudaError_t e = cudaLaunchHostFunc(
             s,
             [](void* v) {
                 auto* q = static_cast<WHostFn*>(v);
+                const auto t0 = std::chrono::steady_clock::now();
                 if (q->fn() != 0) q->err->store(1);
+                q->ns->fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now() - t0).count());
                 delete q;
             },
             f);
@@ -9429,17 +9512,19 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     };
     std::vector<int64_t> w_cons, w_ready;  // the sweeps 2 and 3 (their steps), and the last step each reads from
     if (wpipe) {
-        int64_t max_loc = 1;
-        for (const TileList& tl : lists) max_loc = std::max<int64_t>(max_loc, tl.n_local);
-        std::vector<int> owner;                              // per block: the tile that holds it
+        std::map<int64_t, int> owner;  // the blocks held (census E1: packed): first host row -> its tile
+        auto owner_of = [&](int64_t g) -> int {
+            auto it = owner.upper_bound(g);
+            if (it == owner.begin()) return -1;
+            --it;
+            return g < it->first + lists[(size_t)it->second].n_local ? it->second : -1;
+        };
         std::vector<int64_t> fwd_step((size_t)T, -1), last_add((size_t)T, -1);
         for (size_t k = 0; k < st->steps.size(); ++k) {
             const loup::SweepStep& sp = st->steps[k];
             const TileList& tl = lists[(size_t)sp.tile];
             if (sp.sweep == 1) {
-                const size_t blk = (size_t)(tl.hbase / max_loc);
-                if (owner.size() <= blk) owner.resize(blk + 1, -1);
-                owner[blk] = sp.tile;
+                if (tl.n_local > 0) owner[tl.hbase] = sp.tile;
                 fwd_step[(size_t)sp.tile] = (int64_t)k;
                 continue;
             }
@@ -9448,8 +9533,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 int64_t r = fwd_step[(size_t)sp.tile];
                 last_add[(size_t)sp.tile] = (int64_t)k;
                 for (int g : tl.h_ghost) {
-                    const size_t blk = (size_t)(g / max_loc);
-                    const int o = blk < owner.size() ? owner[blk] : -1;
+                    const int o = owner_of(g);
                     if (o < 0) continue;
                     r = std::max(r, fwd_step[(size_t)o]);
                     last_add[(size_t)o] = std::max(last_add[(size_t)o], (int64_t)k);
@@ -9457,6 +9541,10 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 w_ready.push_back(r);
             } else {  // every add into its block (the schedule puts its sweep 3 after them)
                 w_ready.push_back(last_add[(size_t)sp.tile]);
+                if (tl.n_local > 0) {
+                    const auto it = owner.find(tl.hbase);
+                    if (it != owner.end() && it->second == sp.tile) owner.erase(it);
+                }
             }
         }
     }
@@ -9469,6 +9557,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         const int b = (int)(m % 2);
         CUDA_CHECK(cudaStreamWaitEvent(P.copy, P.ev[HostPipe::kInUsed][b], 0));  // its last reader took slot a[b]
         CUDA_CHECK(cudaStreamWaitEvent(P.copy, P.ev[HostPipe::kD][0], 0));
+        if (sp.sweep == 3) CUDA_CHECK(cudaStreamWaitEvent(P.copy, P.ev[HostPipe::kD][1], 0));
         float* da = static_cast<float*>(P.a[b].p);
         int64_t off = 0;
         if (sp.sweep == 2) {  // layer 0's outputs: the locals' block, the ghosts gathered on the host first
@@ -9535,9 +9624,9 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             off += rows * w;
         }
         CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kFwd][b], h->stream));
-        CUDA_CHECK(cudaStreamWaitEvent(P.down, P.ev[HostPipe::kFwd][b], 0));
         const TileList* tp = &t;
         if (!grad) {  // into the tile's block, after its earlier holder's reads; then its gradient rows zeroed
+            CUDA_CHECK(cudaStreamWaitEvent(P.down, P.ev[HostPipe::kFwd][b], 0));
             CUDA_CHECK(cudaStreamWaitEvent(P.down, P.ev[HostPipe::kU][0], 0));
             off = 0;
             for (int l = 0; l < h->gen->hand_count(0); ++l) {
@@ -9555,11 +9644,14 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                     return 0;
                 }) != 0)
                 return -1;
+            CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kD][0], P.down));
         } else {  // through the pinned staging, then added into the rows' blocks on the host
             float* so = static_cast<float*>(P.out[b].p);
-            CUDA_CHECK(cudaMemcpyAsync(so, P.b[b].p, (size_t)off * 4, cudaMemcpyDeviceToHost, P.down));
-            CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kOut][b], P.down));
-            if (w_host(P.down, [&, tp, so]() -> int {
+            CUDA_CHECK(cudaStreamWaitEvent(P.gdn, P.ev[HostPipe::kFwd][b], 0));
+            CUDA_CHECK(cudaStreamWaitEvent(P.gdn, P.ev[HostPipe::kD][0], 0));  // the blocks' zeroing
+            CUDA_CHECK(cudaMemcpyAsync(so, P.b[b].p, (size_t)off * 4, cudaMemcpyDeviceToHost, P.gdn));
+            CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kOut][b], P.gdn));
+            if (w_host(P.gdn, [&, tp, so]() -> int {
                     const TileList& tt = *tp;
                     const int N = tt.n_local;
                     int64_t o = 0;
@@ -9581,8 +9673,8 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                     return 0;
                 }) != 0)
                 return -1;
+            CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kD][1], P.gdn));
         }
-        CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kD][0], P.down));
         return 0;
     };
     // tiled-modes item 8: the long range's host state pipelined (st->lpipe). Within a layer's sweep the rows a
@@ -10093,6 +10185,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             if (!p) return;
             cudaStreamSynchronize(p->copy);
             cudaStreamSynchronize(p->down);
+            cudaStreamSynchronize(p->gdn);
         }
     } wait_copies{wpipe ? &P : nullptr};
     if (wave) {  // two-layer models: sweep 1 is layer 0 forward, 2 the last layer, 3 layer 0 backward
@@ -10105,10 +10198,14 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         if (wpipe) {
             CUDA_CHECK(cudaStreamSynchronize(P.copy));
             CUDA_CHECK(cudaStreamSynchronize(P.down));
+            CUDA_CHECK(cudaStreamSynchronize(P.gdn));
             if (w_err.load() != 0) {
                 loup::set_error("tile host pool: a host-side copy failed");
                 return -1;
             }
+            if (tile_times)
+                std::fprintf(stderr, "tile host pool host functions: gathers %.1f ms, zeroing %.1f ms, adds %.1f ms\n",
+                             w_ns[0].load() * 1e-6, w_ns[1].load() * 1e-6, w_ns[2].load() * 1e-6);
         }
         tick("wavefront sweeps");
     } else if (lr) {  // ERSTREAM_IDEAS.md item 2: every layer forward, the whole-system head, every layer backward

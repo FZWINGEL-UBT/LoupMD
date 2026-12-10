@@ -735,6 +735,7 @@ epochs; valid F of the kept EMA weights in meV/Å (details in `docs/loupgym/fine
 | [tile-recompute-l0](#tile-recompute-l0) | Bound (tiled-modes list 2 idea 3): no stored layer-0 outputs; each tile's last-layer sweep runs layer 0's forward on all its rows (locals and ghosts) from a second halo of positions, so only the gradient sums stay | none (not built) | tiled (two-layer models) | NOT BUILT (measured bound, 5060 Ti) | tiled-modes list 2 | saves half the layer state (the device pool's 374 of 556 B per atom at the 5060 Ti's limit: about 187 B); costs layer 0's forward on 0.6-1.7 more rows per atom: OMAT-0 medium +8% (cap 65,536) to +20% (4,096), MH-1 +16-28%, and the ghost rows' edges in the lists (host pool: +190-500 B per atom of pinned lists against about 260 B of blocks saved) | this file |
 | [tile-state-half](#tile-state-half) | Screen (tiled-modes list 2 idea 4): the layer state (layer-0 outputs `x`, their gradient sums `dx`) stored as BF16 or FP16, compute in float32 | none (not built; the screen rounded the float arrays as the storage would, `.tmp_o/d4_screen.diff`) | tiled (device state) | REJECTED (gates fail; 5060 Ti) | tiled-modes list 2 | 3x gates as tiled calls (3 tiles a cell), OMAT-0 medium, MH-1 r2SCAN crystals, MACE-OFF23 medium organic: float32 state 60 of 60 pass (force ratio <= 2.05); BF16 `x` 0 of 60 (forces up to 1.1e-2 eV/A, 31-363x float32's error), FP16 `x` 0 of 60 (up to 1.5e-3 eV/A, 3-43x), with `dx` too worse | this file |
 | [tile-whole-narrow](#tile-whole-narrow) | Fewer and narrower whole-system arrays (tiled-modes list 2 idea 5): the tiled state's reference positions (read only by the skin check) in float32 with the check made conservative by their rounding; the tiled MD without `sqrt_inv_m` (never read) and with the Langevin noise arrays only for the integrators that use them | none | tiled (state, tiled MD) | DEFAULT (`sm_120`; 5060 Ti only) | tiled-modes list 2 | tiled calls 12 B per atom less (reference positions 24 -> 12 B); tiled MD 168 -> 100 B per atom of whole-system arrays for NVE, CSVR, NHC and MTK (124 / 148 B for Langevin without / with fix_com); NVE drift identical (13,720 atoms 3,000 steps 0.00054 meV/atom/ps both; 109,760 atoms 0.02216 both); 1,080,000-atom call `1.009` / `1.004`, 109,760-atom NVE `1.002`; forced-tiled 13,720 atoms `1.017` / `1.027` (the list rebuild's allocations) | this file |
+| [tile-host-pool-pack](#tile-host-pool-pack) | The wavefront's host pool packed and with slack (tiled-modes census E1-E3): blocks of a tile's own locals by best fit instead of blocks of the most locals per tile; a sweep 2's gradients down and added on a stream of their own; every sweep 1 one sweep 2 earlier and every sweep 3 one later | `LOUP_TILE_WAVE_SLACK` | tiled (wavefront host pool) | DEFAULT (`sm_120`, `sm_89`) | tiled-modes census | 3,407,360 OMAT-0 atoms at cap 16,384 (5060 Ti): pool rows 1,389,000 -> 1,046,742, 8,815 -> 6,710 ms a call (`0.761`; device pool 6,160); 26,796,875 atoms on an RTX 4000 Ada (murphy, cap 65,536, host pool forced): 66,555 -> 59,190 ms (`0.889`, A B B A); 29,160,000 atoms: cap 6,144 -> 8,192; 8,008,065 atoms forced: 42.1 -> 27.7 GB pinned | this file |
 | [polar-born-charges](#polar-born-charges) | Born effective charges of MACE-POLAR-1 by seeded backward passes (Z* = d mu / dr from the final charges and atomic dipoles), after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 7); whole and tiled calls, device and host state; not on the MD path | `LoupEngine.born_charges(frame="given"|"atom", atoms=, asr=)`, `loup_born_charges[_tiled]`, `loup_charge_gradients[_tiled]` | POLAR | ADOPTED as an output, off by default (5060 Ti only) | ERStream item 3 | "given" frame against MACE float64 autograd: 1.3e-6 (S) / 2.5e-6 e (M); sum rule 4e-8; tiled 7e-6 e; a DFPT scale factor s tried and not adopted (SrTiO3 44-77% off) | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 
 ### Dispersion (Stage 6D)
@@ -6381,6 +6382,39 @@ Since list 21 ([tile-fold-plan](#tile-fold-plan), 22 November 2026, 5060 Ti only
   - Tests: `test_tiled.py`, `test_tiled_md.py`, `test_capacity.py`, `test_memory_plan.py` 117 passed. Gates
     (`tools/dev/test_gate.py`, OMAT-0 medium oxide and MH-1 r2SCAN crystals): pass.
 - Records: status §12.17.
+
+<a id="tile-host-pool-pack"></a>
+#### tile-host-pool-pack: the wavefront's host pool packed and with slack (tiled-modes census E1-E3)
+- Switch: `LOUP_TILE_WAVE_SLACK=n` (default 1; 0 the device pool's order). Code: `src/engine.cu`: `host_block_layout`,
+  `wavefront_slack` / `wave_host_slack`, `wave_pool_rows` and `tile_shape` (`host_pool`) for the plan, the call's host
+  pool set-up, `HostPipe::gdn` and the host pool pipeline (`w_prep`, `w_down`, the owners of `w_ready` by first row).
+- Stage: `plans/tiled-modes.md`, the census after list 2 (the host mode's largest items in bytes and in time).
+- Census (5060 Ti, OMAT-0 medium SrTiO3, `3ba0c3f`): 3,407,360 atoms at cap 16,384 run the wavefront in 6,160 ms a call
+  with the row pool on the device and 8,815 ms with it in host memory (`1.43`); at 29,160,000 atoms the default plan
+  (host pool, lists in host memory) stops at cap 6,144 for the host memory (lists 8.93 + layer state 14.43 GiB against
+  23.89). The host pool took blocks of the most locals per tile: 125 blocks of 11,112 rows for a device pool of 937,024
+  rows (1.48x). In the call nsys shows the GPU idle 3.1 s of 9 s, the copy engines busy in only 0.8 s of it: a sweep 2
+  waited for its tiles' outputs to go down, its ghosts to be gathered on the host and the rows to go up, all queued
+  right before it (the schedule puts the sweeps 1 a sweep 2 needs just before it), and a sweep 3 for the adds of the
+  sweep 2 just before it. The host functions themselves take 0.49 s (gathers), 0.34 s (zeroing) and 0.96 s (adds)
+  a call.
+- E1, packed blocks: each tile's locals one block of its own size at the best-fitting free place (freed runs merge):
+  981,059 rows (1.05x the device pool); speed neutral (8,825 -> 8,799 ms).
+- E2, the gradients on their own stream (`gdn`): a sweep 2's inputs (layer 0's outputs, which no add touches) wait for
+  the outputs down only, a sweep 3's adjoints for both: 8,783 -> 8,531 ms (`0.971`, A B B A).
+- E3, slack: every sweep 1 one sweep 2 earlier and every sweep 3 one later (the order otherwise kept): slack 0 / 1 / 2
+  / 4 / 8: 8,481 / 6,708 / 6,829 / 6,770 / 6,725 ms, pool rows 981,059 / 1,046,742 / 1,088,441 / 1,162,739 /
+  1,216,389; a larger lag for the sweeps 3 alone (2, 3) did not help. GPU idle 1.1 s of 6.9 s with slack 1.
+- Together (`lib_d5` A against the change B, fresh plan directories, a warm-up and 3 calls, A B B A): host pool 8,815 ->
+  6,710 ms (`0.761`); the device pool 6,177 -> 6,156 ms (`0.997`, untouched). 26,796,875 atoms on an RTX 4000 Ada
+  (murphy, cap 65,536, host pool forced): 66,555 -> 59,190 ms (`0.889`, A B B A). Capacity: 29,160,000 atoms plan cap
+  8,192 (layer state 14.09 GiB pinned) instead of 6,144; 8,008,065 atoms with the host pool forced
+  (`LOUP_TILE_WAVE_THIN=1`) plan 27.7 GB of pinned memory instead of 42.1 GB, so
+  `test_a_forced_host_state_beyond_the_host_memory_is_refused` takes 16,875,000 atoms (42.3 GB).
+- Tests: tiled test files 143 passed (the host pool test also at slack 0 and 3); the two
+  `test_the_tiled_polar_plan_is_the_calls_device_peak` failures are the same on `322e44d`. Gates (OMAT-0 medium, MH-1
+  r2SCAN crystals): pass.
+- Records: status §12.18.
 
 ### Dispersion
 
