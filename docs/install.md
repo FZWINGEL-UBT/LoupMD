@@ -56,7 +56,7 @@ the dependencies still come from a package index:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
-pip install "./loupmd-0.0.7-py3-none-manylinux_2_28_x86_64.whl[export]"
+pip install "./loupmd-0.0.8-py3-none-manylinux_2_28_x86_64.whl[export]"
 ```
 
 ### CUDA run-time libraries
