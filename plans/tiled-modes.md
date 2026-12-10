@@ -84,6 +84,7 @@ order at one cap 0.724 in the plain order's favour (80,000 atoms).
 - List 2 idea 5 done (10 December): ledger `tile-whole-narrow`, status §12.17. Float32 reference positions (skin check made conservative), no unused `sqrt_inv_m`, Langevin noise arrays on first use: tiled calls 72 -> 60 B per atom, tiled MD 168 -> 100 B (NVE, CSVR, NHC, MTK); NVE drift identical; 1.08M calls `1.009` / `1.004`, 110k tiled MD `1.002`. Forces and positions stay float64.
 - Census after list 2, items E1-E3 done (10 December): ledger `tile-host-pool-pack`, status §12.18. Host pool blocks packed by best fit (rows 1.48x -> 1.12x the device pool), a gradient stream, schedule slack 1: 3.4M atoms 8,815 -> 6,710 ms (`0.761`), 26,796,875 atoms on an RTX 4000 Ada (murphy, cap 65,536, host pool forced): 66,555 -> 59,190 ms (`0.889`, A B B A); 29.16M atoms cap 6,144 -> 8,192.
 - Census E4 done (10 December): ledger `tile-host-pool-ring`, status §12.19. Host pool ring 2 -> 4 slots: 3.4M atoms 6,737 -> 6,406 ms (`0.951`), 26,796,875 atoms on an RTX 4000 Ada (murphy, cap 65,536, host pool forced, where the host pool already ran at the device plan's 58.8 s): 58,952 -> 59,021 ms (`1.001`, A B B A).
+- Census: capacity plan vs host pool at larger caps measured (10 December, status §12.20): 20.48M atoms default device plan 38.4-39.6 s a call, host pool at cap 24,576 38.0 s (`0.977` of the default's mean; first call 113-129 -> 66-71 s); not taken (owner's choice: 20 GiB pinned).
 
 ## Ordered work list
 

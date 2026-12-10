@@ -4593,3 +4593,16 @@ The host pool's ring of staging slots each way, 2 -> 4 (`LOUP_TILE_WAVE_RING`; l
 and four outputs or gradients are on their way down. 3,407,360 OMAT-0 atoms at cap 16,384 on the 5060 Ti: 6,737 -> 6,406
 ms (`0.951`), 4% over the device pool's 6,160; 26,796,875 atoms on an RTX 4000 Ada (murphy, cap 65,536, host pool
 forced, where the host pool already ran at the device plan's 58.8 s): 58,952 -> 59,021 ms (`1.001`, A B B A).
+
+### 12.20 Capacity plans against the host pool at larger caps (census, measured)
+
+Whether the plan should take the wavefront's host pool at a larger cap where the device pool fits only small caps:
+20,480,000 OMAT-0 medium atoms on the 5060 Ti (`9898441`, fresh plan directories, a warm-up and 2 calls). The default
+plan (device pool, host lists) took cap 4,096 (6,422 tiles) in two runs and cap 8,192 (2,900 tiles) in four, by the
+free memory of the moment: 38,428 and 39,559 ms a call (first call with the lists 113-129 s). The host pool forced
+with host lists: cap 16,384 (1,536 tiles) 38,507 ms, cap 24,576 (1,029 tiles) 38,031 ms (first call 66-71 s), about 20
+GiB pinned. Against the default's mean of 38,940 ms the host pool at 24,576 is `0.977` (`0.961` against the cap 8,192
+plan, `0.990` against cap 4,096): under 3% a kept call; the call that builds the lists takes 40-45% less (fewer
+tiles). Not taken: the gain on kept calls is within the plan's own cap-to-cap spread, and 20 GiB of pinned host memory
+for a 2-4% gain is the owner's choice (a rebuild-heavy run, tiled MD with lists rebuilt every 10-20 steps, would gain
+more: a rebuild call costs about 75 s on the device plan and 30 s on the host pool over a kept one).
