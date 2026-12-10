@@ -1354,6 +1354,16 @@ struct PolarLR::Impl {
         return d;
     }
     size_t sys_bytes = 0;  // the per-system buffers of sys() (PolarLR::system_bytes)
+    // tiled-modes list 2 item 1: the per-row buffers of one chunk of rows (rsys), rows_c rows (N: one chunk);
+    // chunk_req: the rows set_chunk asked for (0: the whole system at once)
+    size_t rows_bytes = 0;
+    int rows_c = 0, chunk_req = 0;
+    float* rsys(size_t n) {
+        float* d = sys(n);
+        sys_bytes -= std::max<size_t>(n, 1) * sizeof(float);
+        rows_bytes += std::max<size_t>(n, 1) * sizeof(float);
+        return d;
+    }
     float* sys(size_t n) {
         float* d = nullptr;
         CUDA_CHECK_THROW(device_malloc(&d, std::max<size_t>(n, 1) * sizeof(float)));
@@ -1775,9 +1785,17 @@ void PolarLR::set_hidden_fold(int t, int l, const float* mix, const float* src_b
 bool PolarLR::mesh_on() const { return p_->use_mesh; }
 double PolarLR::row_bytes() const {
     const Impl& P = *p_;
-    return P.N > 0 ? (double)(P.sys_bytes + P.bwd_zero_bytes) / P.N : 0.0;
+    return P.N > 0 ? (double)(P.sys_bytes + P.rows_bytes + P.bwd_zero_bytes) / P.N : 0.0;
 }
-size_t PolarLR::kspace_bytes() const { return system_bytes() - (p_->sys_bytes + p_->bwd_zero_bytes); }
+double PolarLR::chunk_row_bytes() const {
+    const Impl& P = *p_;
+    return P.rows_c > 0 ? (double)P.rows_bytes / P.rows_c : 0.0;
+}
+void PolarLR::set_chunk(int rows) { p_->chunk_req = std::max(rows, 0); }
+int PolarLR::chunk() const { return p_->rows_c < p_->N ? p_->rows_c : 0; }
+size_t PolarLR::kspace_bytes() const {
+    return system_bytes() - (p_->sys_bytes + p_->rows_bytes + p_->bwd_zero_bytes);
+}
 int PolarLR::widest_row_floats() const {
     const Impl& P = *p_;
     return std::max({(2 * P.lmax + 1) * P.C, 2 * P.C, P.max_mlp_w});
@@ -1925,7 +1943,7 @@ size_t PolarLR::system_bytes() const {
     const Impl& P = *p_;
     const size_t per_k = (size_t)KI * sizeof(float) + 2 * 16 * sizeof(double) + 16 * sizeof(float) +
                          P.steps.size() * (32 * sizeof(float) + 16 * sizeof(double));
-    return P.sys_bytes + P.bwd_zero_bytes + (size_t)P.K_cap * per_k + (P.mesh ? P.mesh->bytes() : 0);
+    return P.sys_bytes + P.rows_bytes + P.bwd_zero_bytes + (size_t)P.K_cap * per_k + (P.mesh ? P.mesh->bytes() : 0);
 }
 
 void PolarLR::free_system() {
@@ -1933,6 +1951,8 @@ void PolarLR::free_system() {
     for (void* q : P.s_) cudaFree(q);
     P.s_.clear();
     P.sys_bytes = 0;
+    P.rows_bytes = 0;
+    P.rows_c = 0;
     if (P.bwd_zero_slab) cudaFree(P.bwd_zero_slab);
     P.bwd_zero_slab = nullptr;
     P.bwd_zero_bytes = 0;
@@ -1950,6 +1970,12 @@ void PolarLR::alloc_system(int N) {
     free_system();
     Impl& P = *p_;
     const size_t n = (size_t)N, C = (size_t)P.C;
+    // tiled-modes list 2 item 1: the per-row work of the SCF steps, the electron energy and their reverse in chunks
+    // of rows_c rows (set_chunk); the whole system's buffers below are the charges, potentials, readout outputs and
+    // the degree-l blocks fm / dfm
+    P.rows_c = P.chunk_req > 0 && P.chunk_req < N ? P.chunk_req : N;
+    const size_t nc = (size_t)P.rows_c;
+    const bool chunked = P.rows_c < N;
     auto align256 = [](size_t b) { return (b + 255) & ~size_t(255); };
     size_t zbytes = align256(n * 8 * sizeof(float)) * 3 + align256(n * 16 * sizeof(float));
     for (int l = 0; l <= P.lmax; ++l) zbytes += align256(n * (2 * l + 1) * C * sizeof(float));
@@ -1962,13 +1988,20 @@ void PolarLR::alloc_system(int N) {
         zoff += align256(floats * sizeof(float));
         return q;
     };
+    // tiled-modes item 8: the per-atom bytes by kind (LOUP_DEBUG_PLAN=1)
+    const char* dbg_e = std::getenv("LOUP_DEBUG_PLAN");
+    const bool dbg = dbg_e && dbg_e[0] == '1';
+    auto tot = [&] { return P.sys_bytes + P.rows_bytes; };
+    size_t b_mark = tot(), b_l = 0, b_mlp = 0;
     P.fracu = reinterpret_cast<unsigned*>(P.sys(n * 3));
     P.qsrc = P.sys(n * 8);
     P.q0 = P.sys(n * 8);
     P.qfin = P.sys(n * 8);
     P.qt = P.sys(n * 4);
     P.f16 = P.sys(n * 16);
+    const size_t b_kpart0 = tot();
     P.kpart = reinterpret_cast<double*>(P.sys(2 * (size_t)k_splits_max(N) * n * 16));
+    const size_t b_kpart = tot() - b_kpart0;
     P.g16 = P.sys(n * 16);
     P.dq = zalloc(n * 8);
     P.dq2 = zalloc(n * 8);
@@ -1979,40 +2012,44 @@ void PolarLR::alloc_system(int N) {
     P.fk = P.sys(n * 2);
     P.dfk = P.sys(n * 10);
     P.dfx = P.sys(n * 16);
+    b_mark = tot();
     for (int l = 0; l <= P.lmax; ++l) {
         P.fm[l] = P.sys(n * (2 * l + 1) * C);
         P.dfm[l] = zalloc(n * (2 * l + 1) * C);
-        P.dZ[l] = P.sys(n * (2 * l + 1) * C);
-        P.dnw[l] = (l <= 1) ? P.sys(n * (2 * l + 1) * C) : nullptr;
-        P.Zq[l] = P.sys(n * (2 * l + 1) * C);
-        P.Zv[l] = P.sys(n * (2 * l + 1) * C);
+        P.dZ[l] = P.rsys(nc * (2 * l + 1) * C);
+        P.dnw[l] = (l <= 1) ? P.rsys(nc * (2 * l + 1) * C) : nullptr;
+        P.Zq[l] = P.rsys(nc * (2 * l + 1) * C);
+        P.Zv[l] = P.rsys(nc * (2 * l + 1) * C);
         if (!P.fold) {
-            P.dmix[l] = P.sys(n * (2 * l + 1) * C);
-            P.qu[l] = P.sys(n * (2 * l + 1) * C);
-            P.vu[l] = P.sys(n * (2 * l + 1) * C);
+            P.dmix[l] = P.rsys(nc * (2 * l + 1) * C);
+            P.qu[l] = P.rsys(nc * (2 * l + 1) * C);
+            P.vu[l] = P.rsys(nc * (2 * l + 1) * C);
         }
     }
-    P.dP = P.sys(n * C);
+    b_l = tot() - b_mark;
+    P.dP = P.rsys(nc * C);
     P.dnl = std::any_of(P.upd.begin(), P.upd.end(), [](const Impl::Update& U) { return !U.tpo_fold; })
-                ? P.sys(n * C)
+                ? P.rsys(nc * C)
                 : nullptr;
-    P.dx0 = P.sys(n * 2 * C);
-    P.ds0 = P.sys(n * 64);
-    P.dv1 = P.sys(n * 96);
+    P.dx0 = P.rsys(nc * 2 * C);
+    P.ds0 = P.rsys(nc * 64);
+    P.dv1 = P.rsys(nc * 96);
     P.dout = P.sys(n * 10);
-    P.mlp_d1 = P.sys(n * std::max<size_t>(P.max_mlp_w, 2 * C));
-    P.mlp_d2 = P.sys(n * std::max<size_t>(P.max_mlp_w, 2 * C));
+    b_mark = tot();
+    P.mlp_d1 = P.rsys(nc * std::max<size_t>(P.max_mlp_w, 2 * C));
+    P.mlp_d2 = P.rsys(nc * std::max<size_t>(P.max_mlp_w, 2 * C));
     P.qin_le = P.sys(n * 8);
-    P.lex0 = P.sys(n * 2 * C);
+    P.lex0 = P.rsys(nc * 2 * C);
     P.le_e = P.sys(n);
     P.le_z.clear();
     P.le_act.clear();
     for (int k = 0; k < P.le_mlp.n; ++k) {
-        P.le_z.push_back(P.sys(n * P.le_mlp.out[k]));
-        P.le_act.push_back(k < P.le_mlp.n - 1 ? P.sys(n * P.le_mlp.out[k]) : nullptr);
+        P.le_z.push_back(P.rsys(nc * P.le_mlp.out[k]));
+        P.le_act.push_back(k < P.le_mlp.n - 1 ? P.rsys(nc * P.le_mlp.out[k]) : nullptr);
     }
-    P.le_stat = P.sys(n * 2 * P.le_mlp.n);
-    if (P.h2_row && P.C != 128) {
+    P.le_stat = P.rsys(nc * 2 * P.le_mlp.n);
+    b_mlp = tot() - b_mark;
+    if (P.h2_row && P.C != 128 && !chunked) {  // chunked: no row-exponent cache
         size_t need = 0;
         for (int l = 0; l <= P.lmax; ++l)
             need += (size_t)(P.L + 2) * align256(n * (size_t)(2 * l + 1));
@@ -2040,6 +2077,7 @@ void PolarLR::alloc_system(int N) {
         }
     }
     P.steps.resize(P.n_rec);
+    const size_t b_shared = tot();
     for (int i = 0; i < P.n_rec; ++i) {
         Impl::Step& s = P.steps[i];
         const Impl::Update& U = P.upd[i];
@@ -2051,29 +2089,44 @@ void PolarLR::alloc_system(int N) {
             CUDA_CHECK_THROW(device_malloc(&s.SFq, (size_t)P.K_cap * 16 * sizeof(double)));
         }
         for (int l = 0; l <= P.lmax; ++l) {
-            s.Z[l] = P.sys(n * (2 * l + 1) * C);
-            if (!P.fold) s.mixed[l] = P.sys(n * (2 * l + 1) * C);
+            s.Z[l] = P.rsys(nc * (2 * l + 1) * C);
+            if (!P.fold) s.mixed[l] = P.rsys(nc * (2 * l + 1) * C);
             if (l <= 1) {  // the readout reads nw_0 and nw_1 only
-                s.P[l] = P.sys(n * C);
-                s.nw[l] = P.sys(n * (2 * l + 1) * C);
+                s.P[l] = P.rsys(nc * C);
+                s.nw[l] = P.rsys(nc * (2 * l + 1) * C);
             }
         }
-        s.x0 = P.sys(n * 2 * C);
+        s.x0 = P.rsys(nc * 2 * C);
         s.z.clear();
         s.act.clear();
         for (int k = 0; k < U.mlp.n; ++k) {
             // folded (tpo_fold): the last layer's output nl is never formed
-            s.z.push_back(k < U.mlp.n - 1 || !U.tpo_fold ? P.sys(n * U.mlp.out[k]) : nullptr);
-            s.act.push_back(k < U.mlp.n - 1 ? P.sys(n * U.mlp.out[k]) : nullptr);
+            s.z.push_back(k < U.mlp.n - 1 || !U.tpo_fold ? P.rsys(nc * U.mlp.out[k]) : nullptr);
+            s.act.push_back(k < U.mlp.n - 1 ? P.rsys(nc * U.mlp.out[k]) : nullptr);
         }
-        s.stat = P.sys(n * 2 * U.mlp.n);
-        s.s0 = P.sys(n * 64);
-        s.v1 = P.sys(n * 96);
-        s.smid = P.sys(n * 64);
-        s.vmid = P.sys(n * 96);
+        s.stat = P.rsys(nc * 2 * U.mlp.n);
+        s.s0 = P.rsys(nc * 64);
+        s.v1 = P.rsys(nc * 96);
+        s.smid = P.rsys(nc * 64);
+        s.vmid = P.rsys(nc * 96);
         s.out = P.sys(n * 10);
     }
     P.N = N;
+    if (dbg && N > 0) {
+        const double a = (double)N, step = P.n_rec ? (double)(tot() - b_shared) / P.n_rec / a : 0.0;
+        if (chunked)
+            std::fprintf(stderr, "polar long range in chunks of %d rows: %.0f B per atom whole, %.0f B per chunk row "
+                         "(%.1f MB)\n", P.rows_c, (double)(P.sys_bytes + P.bwd_zero_bytes) / a,
+                         (double)P.rows_bytes / P.rows_c, (double)P.rows_bytes / 1e6);
+        else
+            std::fprintf(stderr, "polar long range per atom: %.0f B rows (%.0f B the degree-l blocks "
+                         "fm/dZ/dnw/Zq/Zv%s, %.0f B k-space partial sums, %.0f B MLP rows, %.0f B the rest), %.0f B "
+                         "backward zero slab (dfm, dq, dpot), %d SCF steps x %.0f B; fixed %.1f MB (k-space and "
+                         "mesh)\n",
+                         (double)tot() / a, (double)b_l / a, P.fold ? "" : "/dmix/qu/vu", (double)b_kpart / a,
+                         (double)b_mlp / a, (double)(b_shared - b_l - b_kpart - b_mlp) / a,
+                         (double)P.bwd_zero_bytes / a, P.n_rec, step, (double)kspace_bytes() / 1e6);
+    }
 }
 
 void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
@@ -2154,6 +2207,11 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     const dim3 kgrid(blocks_for(N, 128), (unsigned)((K + kc - 1) / kc));
 
     const std::vector<float*>& hL = h[P.L - 1];
+    // tiled-modes list 2 item 1: the per-row work in chunks of Nc rows (one chunk unless set_chunk); chunked, the
+    // reverse of an SCF step recomputes its chunk's forward first (the SCF's global sums stay whole-system)
+    const int Nc = P.rows_c > 0 && P.rows_c < P.N ? std::min(P.rows_c, N) : N;
+    const bool chunked = Nc < N;
+    auto rowp = [&](float* b, int r0, int l) { return b ? b + (size_t)r0 * dimL(l) * C : nullptr; };
     // ---------------- sources, mixer, and Fukui projection (independent across lanes); the first source GEMM that
     // runs initialises qsrc (the zero blocks' are skipped)
     bool src_none = true;
@@ -2203,41 +2261,42 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         pot_fwd_kernel<<<blocks_for((int64_t)N * 16), 256, 0, st>>>(N, P.fc, P.f16, q, pot);
     };
     // the first n_run layers (n_run = m.n - 1: the hidden layers only, the last one folded into the next product)
-    auto mlp_fwd = [&](const Impl::Mlp& m, int n_run, const float* x, std::vector<float*>& z, std::vector<float*>& act,
+    auto mlp_fwd = [&](const Impl::Mlp& m, int n_run, int n, const float* x, std::vector<float*>& z,
+                       std::vector<float*>& act,
                        float* stat) {
         const float* in = x;
         for (int k = 0; k < n_run; ++k) {
-            gemm(false, N, m.out[k], m.in[k], 1.0f, in, m.in[k], m.W[k], m.out[k], 0.0f, z[k], m.out[k]);
+            gemm(false, n, m.out[k], m.in[k], 1.0f, in, m.in[k], m.W[k], m.out[k], 0.0f, z[k], m.out[k]);
             if (k < m.n - 1) {
-                bias_ln_silu_fwd_kernel<<<blocks_for(N, 4), 128, 0, st>>>(N, m.out[k], m.b[k], z[k], m.g[k], m.be[k],
-                                                                          act[k], stat + (size_t)2 * N * k);
+                bias_ln_silu_fwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(n, m.out[k], m.b[k], z[k], m.g[k], m.be[k],
+                                                                          act[k], stat + (size_t)2 * n * k);
                 in = act[k];
             } else {
-                add_bias_kernel<<<blocks_for((int64_t)N * m.out[k]), 256, 0, st>>>(N, m.out[k], m.b[k], z[k],
+                add_bias_kernel<<<blocks_for((int64_t)n * m.out[k]), 256, 0, st>>>(n, m.out[k], m.b[k], z[k],
                                                                                    m.out[k]);
             }
         }
     };
     // dz_top: gradient of z[k_top] (the last layer's output for k_top = m.n - 1; the last hidden layer's
     // pre-activation for k_top = m.n - 2, the last layer folded away); returns the gradient of the MLP input in dxout
-    auto mlp_bwd = [&](const Impl::Mlp& m, int k_top, const std::vector<float*>& z, const float* stat,
+    auto mlp_bwd = [&](const Impl::Mlp& m, int k_top, int n, const std::vector<float*>& z, const float* stat,
                        const float* dz_top, float* dxout) {
         // dz: gradient of layer k's output (pre-activation for k < n - 1). Each GEMM writes the scratch buffer that
         // does not hold its input; the LayerNorm-SiLU reverse then runs in place on it.
         const float* dz = dz_top;
         for (int k = k_top; k >= 0; --k) {
             float* dst = k > 0 ? (dz == P.mlp_d1 ? P.mlp_d2 : P.mlp_d1) : dxout;
-            gemm(true, N, m.in[k], m.out[k], 1.0f, dz, m.out[k], m.W[k], m.out[k], 0.0f, dst, m.in[k]);
+            gemm(true, n, m.in[k], m.out[k], 1.0f, dz, m.out[k], m.W[k], m.out[k], 0.0f, dst, m.in[k]);
             if (k > 0) {
-                ln_silu_bwd_kernel<<<blocks_for(N, 4), 128, 0, st>>>(N, m.out[k - 1], z[k - 1], m.g[k - 1],
-                                                                     m.be[k - 1], stat + (size_t)2 * N * (k - 1), dst,
+                ln_silu_bwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(n, m.out[k - 1], z[k - 1], m.g[k - 1],
+                                                                     m.be[k - 1], stat + (size_t)2 * n * (k - 1), dst,
                                                                      dst);
                 dz = dst;
             }
         }
     };
 
-    if (P.h2_row && gemm_h2_row && P.C != 128) {
+    if (P.h2_row && gemm_h2_row && P.C != 128 && !chunked) {
         for (int l = 0; l <= lm; ++l) {
             const int M = N * dimL(l);
             if (M >= P.h2_min_m && fm_eA[l]) {
@@ -2246,6 +2305,73 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
             }
         }
     }
+    // one SCF step's forward on rows [r0, r0 + n): its charges, potentials and the whole-system degree-l blocks
+    // in; its readout outputs (s.out) out
+    auto step_fwd = [&](int i, int r0, int n) {
+        Impl::Step& s = P.steps[i];
+        const Impl::Update& U = P.upd[i];
+        const float* potr = s.pot + (size_t)r0 * 16;
+        const float* qinr = s.qin + (size_t)r0 * 8;
+        // pot is (alpha features | beta features): the two spins share the k-space pass via the channel layout
+        if (lm > 0) fork();
+        for (int l = 0; l <= lm; ++l) {
+            if (lm > 0) lane(l);
+            // S123: the zero blocks' products are skipped; the first GEMM that runs initialises the sum
+            float* sum = P.fold ? s.Z[l] : s.mixed[l];
+            float b0 = 0.0f;
+            if (!U.zpot[l]) {
+                const auto w = P.wref(P.fold ? U.Wpot_dot : U.Wpot, 16, l);
+                gemm(false, n, dimL(l) * C, 16, 1.0f, potr, 16, w.p, w.ld, 0.0f, sum, dimL(l) * C);
+                b0 = 1.0f;
+            }
+            if (!U.zq[l]) {
+                const auto w = P.wref(P.fold ? U.Wq_dot : U.Wq, 8, l);
+                gemm(false, n, dimL(l) * C, 8, 1.0f, qinr, 8, w.p, w.ld, b0, sum, dimL(l) * C);
+                b0 = 1.0f;
+            }
+            gemm(false, n * dimL(l), C, C, 1.0f, rowp(P.fm[l], r0, l), C, P.fold ? U.Wnf_dot[l] : U.Wnf[l], C, b0,
+                 sum, C);
+            if (!P.fold) gemm(true, n * dimL(l), C, C, 1.0f, s.mixed[l], C, U.dot[l], C, 0.0f, s.Z[l], C);
+        }
+        if (lm > 0) join();
+        inv_kernel<<<n, std::min(256, std::max(32, C / 4)), 0, st>>>(
+            n, C, lm, rowp(P.fm[0], r0, 0), rowp(P.fm[1], r0, 1), rowp(P.fm[2], r0, 2), s.Z[0], s.Z[1], s.Z[2], U.emb,
+            species + r0, s.x0);
+        // P_l = nl tpo_l^T for l <= 1 (the readout reads nw_0 and nw_1 only), nl the MLP's output
+        const int lp = std::min(lm, 1);
+        if (U.tpo_fold) {  // P_l = h tpo_W_l (+ tpo_b_l, in bcast_mul), h the last hidden layer's activation
+            mlp_fwd(U.mlp, U.mlp.n - 1, n, s.x0, s.z, s.act, s.stat);
+            const int k = U.mlp.n - 2, H = U.mlp.out[k];
+            if (lp > 0) fork();
+            for (int l = 0; l <= lp; ++l) {
+                if (lp > 0) lane(l);
+                gemm(false, n, C, H, 1.0f, s.act[k], H, U.tpo_W[l], C, 0.0f, s.P[l], C);
+            }
+            if (lp > 0) join();
+        } else {
+            mlp_fwd(U.mlp, U.mlp.n, n, s.x0, s.z, s.act, s.stat);
+            const float* nl = s.z.back();
+            if (lp > 0) fork();
+            for (int l = 0; l <= lp; ++l) {
+                if (lp > 0) lane(l);
+                gemm(true, n, C, C, 1.0f, nl, C, U.tpo[l], C, 0.0f, s.P[l], C);
+            }
+            if (lp > 0) join();
+        }
+        for (int l = 0; l <= lp; ++l)
+            bcast_mul_kernel<<<n, std::min(256, std::max(32, C / 4)), 0, st>>>(
+                n, C, dimL(l), rowp(P.fm[l], r0, l), s.P[l], U.tpo_fold ? U.tpo_b[l] : nullptr, s.nw[l]);
+        if (lm >= 1) fork();
+        if (lm >= 1) lane(0);
+        gemm(false, n, lm >= 1 ? 64 : 32, C, 1.0f, s.nw[0], C, U.ro_W1[0], 64, 0.0f, s.s0, 64);  // S124: scalar half
+        if (lm >= 1) {
+            lane(1);
+            gemm(false, n * 3, 32, C, 1.0f, s.nw[1], C, U.ro_W1[1], 32, 0.0f, s.v1, 32);
+            join();
+        }
+        ro_fwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(n, U.rc, lm >= 1, s.s0, s.v1, U.ro_Wm0, U.ro_bm, U.ro_Wm1,
+                                                        U.ro_W2, U.ro_b2, s.smid, s.vmid, s.out + (size_t)r0 * 10);
+    };
     // ---------------- SCF
     const float* qcur = P.q0;
     float* pot_last = nullptr;
@@ -2287,67 +2413,10 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     }
     for (int i = 0; i < P.n_rec; ++i) {
         Impl::Step& s = P.steps[i];
-        const Impl::Update& U = P.upd[i];
         if (qcur != s.qin)
             CUDA_CHECK_THROW(cudaMemcpyAsync(s.qin, qcur, (size_t)N * 8 * sizeof(float), cudaMemcpyDeviceToDevice, st));
         features(s.qin, s.SFq, s.AB, s.pot);
-        // pot is (alpha features | beta features): the two spins share the k-space pass via the channel layout
-        if (lm > 0) fork();
-        for (int l = 0; l <= lm; ++l) {
-            if (lm > 0) lane(l);
-            // S123: the zero blocks' products are skipped; the first GEMM that runs initialises the sum
-            float* sum = P.fold ? s.Z[l] : s.mixed[l];
-            float b0 = 0.0f;
-            if (!U.zpot[l]) {
-                const auto w = P.wref(P.fold ? U.Wpot_dot : U.Wpot, 16, l);
-                gemm(false, N, dimL(l) * C, 16, 1.0f, s.pot, 16, w.p, w.ld, 0.0f, sum, dimL(l) * C);
-                b0 = 1.0f;
-            }
-            if (!U.zq[l]) {
-                const auto w = P.wref(P.fold ? U.Wq_dot : U.Wq, 8, l);
-                gemm(false, N, dimL(l) * C, 8, 1.0f, s.qin, 8, w.p, w.ld, b0, sum, dimL(l) * C);
-                b0 = 1.0f;
-            }
-            gemm(false, N * dimL(l), C, C, 1.0f, P.fm[l], C, P.fold ? U.Wnf_dot[l] : U.Wnf[l], C, b0, sum, C);
-            if (!P.fold) gemm(true, N * dimL(l), C, C, 1.0f, s.mixed[l], C, U.dot[l], C, 0.0f, s.Z[l], C);
-        }
-        if (lm > 0) join();
-        inv_kernel<<<N, std::min(256, std::max(32, C / 4)), 0, st>>>(N, C, lm, P.fm[0], P.fm[1], P.fm[2], s.Z[0], s.Z[1],
-                                                                s.Z[2], U.emb, species, s.x0);
-        // P_l = nl tpo_l^T for l <= 1 (the readout reads nw_0 and nw_1 only), nl the MLP's output
-        const int lp = std::min(lm, 1);
-        if (U.tpo_fold) {  // P_l = h tpo_W_l (+ tpo_b_l, in bcast_mul), h the last hidden layer's activation
-            mlp_fwd(U.mlp, U.mlp.n - 1, s.x0, s.z, s.act, s.stat);
-            const int k = U.mlp.n - 2, H = U.mlp.out[k];
-            if (lp > 0) fork();
-            for (int l = 0; l <= lp; ++l) {
-                if (lp > 0) lane(l);
-                gemm(false, N, C, H, 1.0f, s.act[k], H, U.tpo_W[l], C, 0.0f, s.P[l], C);
-            }
-            if (lp > 0) join();
-        } else {
-            mlp_fwd(U.mlp, U.mlp.n, s.x0, s.z, s.act, s.stat);
-            const float* nl = s.z.back();
-            if (lp > 0) fork();
-            for (int l = 0; l <= lp; ++l) {
-                if (lp > 0) lane(l);
-                gemm(true, N, C, C, 1.0f, nl, C, U.tpo[l], C, 0.0f, s.P[l], C);
-            }
-            if (lp > 0) join();
-        }
-        for (int l = 0; l <= lp; ++l)
-            bcast_mul_kernel<<<N, std::min(256, std::max(32, C / 4)), 0, st>>>(
-                N, C, dimL(l), P.fm[l], s.P[l], U.tpo_fold ? U.tpo_b[l] : nullptr, s.nw[l]);
-        if (lm >= 1) fork();
-        if (lm >= 1) lane(0);
-        gemm(false, N, lm >= 1 ? 64 : 32, C, 1.0f, s.nw[0], C, U.ro_W1[0], 64, 0.0f, s.s0, 64);  // S124: scalar half
-        if (lm >= 1) {
-            lane(1);
-            gemm(false, N * 3, 32, C, 1.0f, s.nw[1], C, U.ro_W1[1], 32, 0.0f, s.v1, 32);
-            join();
-        }
-        ro_fwd_kernel<<<blocks_for(N, 4), 128, 0, st>>>(N, U.rc, lm >= 1, s.s0, s.v1, U.ro_Wm0, U.ro_bm, U.ro_Wm1,
-                                                        U.ro_W2, U.ro_b2, s.smid, s.vmid, s.out);
+        for (int r0 = 0; r0 < N; r0 += Nc) step_fwd(i, r0, std::min(Nc, N - r0));
         // q_new = q_in + out[:8]; then the Fukui constraint with out[8:10]
         add8_to_kernel<<<blocks_for((int64_t)N * 8), 256, 0, st>>>(N, s.out, 10, s.qin, s.qnew);
         fukui_sums_kernel<<<blocks_for(N), 256, 0, st>>>(N, s.qnew, s.out + 8, 10, red_step(i));
@@ -2356,61 +2425,9 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         qcur = qnext;
         pot_last = s.pot;
     }
-    // ---------------- local electron energy
-    if (P.add_le) {
+    // ---------------- local electron energy (forward and reverse per chunk below, after the backward's zeroing)
+    if (P.add_le)
         add8_to_kernel<<<blocks_for((int64_t)N * 8), 256, 0, st>>>(N, P.q0, 8, P.qfin, P.qin_le);
-        if (P.fold) {
-            fork();
-            for (int l = 0; l <= lm; ++l) {  // S123: Zq_l (Zv_l) for l <= le_lq (le_lv) only, the others are zero
-                lane(2 * l);
-                if (l <= P.le_lq) {
-                    const auto w = P.wref(P.le_Wq_dot, 8, l);
-                    gemm(false, N, dimL(l) * C, 8, 1.0f, P.qin_le, 8, w.p, w.ld, 0.0f, P.Zq[l], dimL(l) * C);
-                }
-                lane(2 * l + 1);
-                if (l <= P.le_lv) {
-                    const auto w = P.wref(P.le_Wv_dot, 16, l);
-                    gemm(false, N, dimL(l) * C, 16, 1.0f, pot_last, 16, w.p, w.ld, 0.0f, P.Zv[l], dimL(l) * C);
-                }
-            }
-            join();
-            add_bias_kernel<<<blocks_for((int64_t)N * C), 256, 0, st>>>(N, C, P.le_bq_dot, P.Zq[0], C);
-            add_bias_kernel<<<blocks_for((int64_t)N * C), 256, 0, st>>>(N, C, P.le_bv_dot, P.Zv[0], C);
-        } else {
-            fork();
-            for (int l = 0; l <= lm; ++l) {
-                lane(2 * l);
-                if (l <= P.le_lq) {
-                    const auto w = P.wref(P.le_Wq, 8, l);
-                    gemm(false, N, dimL(l) * C, 8, 1.0f, P.qin_le, 8, w.p, w.ld, 0.0f, P.qu[l], dimL(l) * C);
-                }
-                lane(2 * l + 1);
-                if (l <= P.le_lv) {
-                    const auto w = P.wref(P.le_Wv, 16, l);
-                    gemm(false, N, dimL(l) * C, 16, 1.0f, pot_last, 16, w.p, w.ld, 0.0f, P.vu[l], dimL(l) * C);
-                }
-            }
-            join();
-            add_bias_kernel<<<blocks_for((int64_t)N * C), 256, 0, st>>>(N, C, P.le_bq, P.qu[0], C);
-            add_bias_kernel<<<blocks_for((int64_t)N * C), 256, 0, st>>>(N, C, P.le_bv, P.vu[0], C);
-            fork();
-            for (int l = 0; l <= lm; ++l) {
-                lane(2 * l);
-                if (l <= P.le_lq) gemm(true, N * dimL(l), C, C, 1.0f, P.qu[l], C, P.le_dotq[l], C, 0.0f, P.Zq[l], C);
-                lane(2 * l + 1);
-                if (l <= P.le_lv) gemm(true, N * dimL(l), C, C, 1.0f, P.vu[l], C, P.le_dotv[l], C, 0.0f, P.Zv[l], C);
-            }
-            join();
-        }
-        inv_kernel<<<N, std::min(256, std::max(32, C / 4)), 0, st>>>(N, C, P.le_lq, hL[0], P.le_lq >= 1 ? hL[1] : nullptr,
-                                                                P.le_lq >= 2 ? hL[2] : nullptr, P.Zq[0], P.Zq[1],
-                                                                P.Zq[2], nullptr, species, P.lex0);
-        inv_kernel<<<N, std::min(256, std::max(32, C / 4)), 0, st>>>(N, C, P.le_lv, hL[0], P.le_lv >= 1 ? hL[1] : nullptr,
-                                                                P.le_lv >= 2 ? hL[2] : nullptr, P.Zv[0], P.Zv[1],
-                                                                P.Zv[2], nullptr, species, P.lex0 + C);
-        mlp_fwd(P.le_mlp, P.le_mlp.n, P.lex0, P.le_z, P.le_act, P.le_stat);
-        sum_rows_kernel<<<blocks_for(N), 256, 0, st>>>(N, P.le_z.back(), energy);
-    }
     // ---------------- Coulomb energy
     qtot_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.qfin, P.qt);
     if (!P.use_mesh) {  // the mesh adds the energy in its reverse pass below
@@ -2441,34 +2458,97 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         charge_seed_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.charge_seed, P.dq2);
     // dq2[:, 0:4] holds dE/dqt: both spins get it
     spin_grad_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.dq2, P.dq);
-    // local electron energy backward
+    // local electron energy, forward and reverse per chunk (dE/de = 1: its reverse needs its own forward only)
     if (P.add_le) {
-        fill_kernel<<<blocks_for(N), 256, 0, st>>>(N, 1.0f, P.dout);  // dE/de per atom (the MLP's single output)
-        mlp_bwd(P.le_mlp, P.le_mlp.n - 1, P.le_z, P.le_stat, P.dout, P.dx0);
-        for (int l = 0; l <= lm; ++l) {
-            // lex0 = [sum_m hL . Zq, sum_m hL . Zv]: dhL += dZ-weighted, dZq = dlex . hL (S123: l <= le_lq / le_lv)
-            if (l <= P.le_lq) {
-                inv_bwd_kernel<<<N, std::min(256, std::max(32, C / 4)), 0, st>>>(
-                    N, C, dimL(l), P.dx0, 2 * C, hL[l], P.Zq[l], dh[P.L - 1][l], P.dZ[l]);
-                if (P.fold) {
-                    const auto w = P.wref(P.le_Wq_dot, 8, l);
-                    gemm(true, N, 8, dimL(l) * C, 1.0f, P.dZ[l], dimL(l) * C, w.p, w.ld, 1.0f, P.dq0, 8);
-                } else {
-                    gemm(false, N * dimL(l), C, C, 1.0f, P.dZ[l], C, P.le_dotq[l], C, 0.0f, P.dmix[l], C);
-                    const auto w = P.wref(P.le_Wq, 8, l);
-                    gemm(true, N, 8, dimL(l) * C, 1.0f, P.dmix[l], dimL(l) * C, w.p, w.ld, 1.0f, P.dq0, 8);
+        for (int r0 = 0; r0 < N; r0 += Nc) {
+            const int n = std::min(Nc, N - r0);
+            const float* qler = P.qin_le + (size_t)r0 * 8;
+            const float* potl = pot_last + (size_t)r0 * 16;
+            float* dq0r = P.dq0 + (size_t)r0 * 8;
+            float* dpotr = P.dpot + (size_t)r0 * 16;
+            if (P.fold) {
+                fork();
+                for (int l = 0; l <= lm; ++l) {  // S123: Zq_l (Zv_l) for l <= le_lq (le_lv) only, the others are zero
+                    lane(2 * l);
+                    if (l <= P.le_lq) {
+                        const auto w = P.wref(P.le_Wq_dot, 8, l);
+                        gemm(false, n, dimL(l) * C, 8, 1.0f, qler, 8, w.p, w.ld, 0.0f, P.Zq[l], dimL(l) * C);
+                    }
+                    lane(2 * l + 1);
+                    if (l <= P.le_lv) {
+                        const auto w = P.wref(P.le_Wv_dot, 16, l);
+                        gemm(false, n, dimL(l) * C, 16, 1.0f, potl, 16, w.p, w.ld, 0.0f, P.Zv[l], dimL(l) * C);
+                    }
                 }
+                join();
+                add_bias_kernel<<<blocks_for((int64_t)n * C), 256, 0, st>>>(n, C, P.le_bq_dot, P.Zq[0], C);
+                add_bias_kernel<<<blocks_for((int64_t)n * C), 256, 0, st>>>(n, C, P.le_bv_dot, P.Zv[0], C);
+            } else {
+                fork();
+                for (int l = 0; l <= lm; ++l) {
+                    lane(2 * l);
+                    if (l <= P.le_lq) {
+                        const auto w = P.wref(P.le_Wq, 8, l);
+                        gemm(false, n, dimL(l) * C, 8, 1.0f, qler, 8, w.p, w.ld, 0.0f, P.qu[l], dimL(l) * C);
+                    }
+                    lane(2 * l + 1);
+                    if (l <= P.le_lv) {
+                        const auto w = P.wref(P.le_Wv, 16, l);
+                        gemm(false, n, dimL(l) * C, 16, 1.0f, potl, 16, w.p, w.ld, 0.0f, P.vu[l], dimL(l) * C);
+                    }
+                }
+                join();
+                add_bias_kernel<<<blocks_for((int64_t)n * C), 256, 0, st>>>(n, C, P.le_bq, P.qu[0], C);
+                add_bias_kernel<<<blocks_for((int64_t)n * C), 256, 0, st>>>(n, C, P.le_bv, P.vu[0], C);
+                fork();
+                for (int l = 0; l <= lm; ++l) {
+                    lane(2 * l);
+                    if (l <= P.le_lq)
+                        gemm(true, n * dimL(l), C, C, 1.0f, P.qu[l], C, P.le_dotq[l], C, 0.0f, P.Zq[l], C);
+                    lane(2 * l + 1);
+                    if (l <= P.le_lv)
+                        gemm(true, n * dimL(l), C, C, 1.0f, P.vu[l], C, P.le_dotv[l], C, 0.0f, P.Zv[l], C);
+                }
+                join();
             }
-            if (l <= P.le_lv) {
-                inv_bwd_kernel<<<N, std::min(256, std::max(32, C / 4)), 0, st>>>(
-                    N, C, dimL(l), P.dx0 + C, 2 * C, hL[l], P.Zv[l], dh[P.L - 1][l], P.dZ[l]);
-                if (P.fold) {
-                    const auto w = P.wref(P.le_Wv_dot, 16, l);
-                    gemm(true, N, 16, dimL(l) * C, 1.0f, P.dZ[l], dimL(l) * C, w.p, w.ld, 1.0f, P.dpot, 16);
-                } else {
-                    gemm(false, N * dimL(l), C, C, 1.0f, P.dZ[l], C, P.le_dotv[l], C, 0.0f, P.dmix[l], C);
-                    const auto w = P.wref(P.le_Wv, 16, l);
-                    gemm(true, N, 16, dimL(l) * C, 1.0f, P.dmix[l], dimL(l) * C, w.p, w.ld, 1.0f, P.dpot, 16);
+            inv_kernel<<<n, std::min(256, std::max(32, C / 4)), 0, st>>>(
+                n, C, P.le_lq, rowp(hL[0], r0, 0), P.le_lq >= 1 ? rowp(hL[1], r0, 1) : nullptr,
+                P.le_lq >= 2 ? rowp(hL[2], r0, 2) : nullptr, P.Zq[0], P.Zq[1],
+                                                                    P.Zq[2], nullptr, species + r0, P.lex0);
+            inv_kernel<<<n, std::min(256, std::max(32, C / 4)), 0, st>>>(
+                n, C, P.le_lv, rowp(hL[0], r0, 0), P.le_lv >= 1 ? rowp(hL[1], r0, 1) : nullptr,
+                P.le_lv >= 2 ? rowp(hL[2], r0, 2) : nullptr, P.Zv[0], P.Zv[1],
+                                                                    P.Zv[2], nullptr, species + r0, P.lex0 + C);
+            mlp_fwd(P.le_mlp, P.le_mlp.n, n, P.lex0, P.le_z, P.le_act, P.le_stat);
+            sum_rows_kernel<<<blocks_for(n), 256, 0, st>>>(n, P.le_z.back(), energy);
+            fill_kernel<<<blocks_for(n), 256, 0, st>>>(n, 1.0f, P.dout);  // dE/de per atom (the MLP's single output)
+            mlp_bwd(P.le_mlp, P.le_mlp.n - 1, n, P.le_z, P.le_stat, P.dout, P.dx0);
+            for (int l = 0; l <= lm; ++l) {
+                // lex0 = [sum_m hL . Zq, sum_m hL . Zv]: dhL += dZ-weighted, dZq = dlex . hL (S123: l <= le_lq / le_lv)
+                if (l <= P.le_lq) {
+                    inv_bwd_kernel<<<n, std::min(256, std::max(32, C / 4)), 0, st>>>(
+                        n, C, dimL(l), P.dx0, 2 * C, rowp(hL[l], r0, l), P.Zq[l], rowp(dh[P.L - 1][l], r0, l), P.dZ[l]);
+                    if (P.fold) {
+                        const auto w = P.wref(P.le_Wq_dot, 8, l);
+                        gemm(true, n, 8, dimL(l) * C, 1.0f, P.dZ[l], dimL(l) * C, w.p, w.ld, 1.0f, dq0r, 8);
+                    } else {
+                        gemm(false, n * dimL(l), C, C, 1.0f, P.dZ[l], C, P.le_dotq[l], C, 0.0f, P.dmix[l], C);
+                        const auto w = P.wref(P.le_Wq, 8, l);
+                        gemm(true, n, 8, dimL(l) * C, 1.0f, P.dmix[l], dimL(l) * C, w.p, w.ld, 1.0f, dq0r, 8);
+                    }
+                }
+                if (l <= P.le_lv) {
+                    inv_bwd_kernel<<<n, std::min(256, std::max(32, C / 4)), 0, st>>>(
+                        n, C, dimL(l), P.dx0 + C, 2 * C, rowp(hL[l], r0, l), P.Zv[l], rowp(dh[P.L - 1][l], r0, l),
+                        P.dZ[l]);
+                    if (P.fold) {
+                        const auto w = P.wref(P.le_Wv_dot, 16, l);
+                        gemm(true, n, 16, dimL(l) * C, 1.0f, P.dZ[l], dimL(l) * C, w.p, w.ld, 1.0f, dpotr, 16);
+                    } else {
+                        gemm(false, n * dimL(l), C, C, 1.0f, P.dZ[l], C, P.le_dotv[l], C, 0.0f, P.dmix[l], C);
+                        const auto w = P.wref(P.le_Wv, 16, l);
+                        gemm(true, n, 16, dimL(l) * C, 1.0f, P.dmix[l], dimL(l) * C, w.p, w.ld, 1.0f, dpotr, 16);
+                    }
                 }
             }
         }
@@ -2485,82 +2565,91 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         fukui_bwd_kernel<<<blocks_for((int64_t)N * 8), 256, 0, st>>>(N, P.dq, s.out + 8, 10, rs, P.dq2, P.dout + 8);
         // q_new = q_in + out[:8]: dout[:8] = dqnew (assigned directly; fukui_bwd already set dout[8..9])
         add8_kernel<<<blocks_for((int64_t)N * 8), 256, 0, st>>>(N, P.dq2, 8, P.dout, 10, 1);
-        // readout reverse -> dnew
-        ro_bwd_kernel<<<blocks_for(N, 4), 128, 0, st>>>(N, U.rc, lm >= 1, s.s0, s.v1, U.ro_Wm0T, U.ro_Wm1T,
-                                                        U.ro_W2T, s.smid, s.vmid, P.dout, P.ds0, P.dv1);
-        if (lm >= 1) fork();
-        if (lm >= 1) lane(0);
-        gemm(true, N, C, lm >= 1 ? 64 : 32, 1.0f, P.ds0, 64, U.ro_W1[0], 64, 0.0f, P.dnw[0], C);  // S124: scalar half
-        if (lm >= 1) {
-            lane(1);
-            gemm(true, N * 3, C, 32, 1.0f, P.dv1, 32, U.ro_W1[1], 32, 0.0f, P.dnw[1], C);
-            join();
-        }
-        // nw_l = fm_l * P_l (ro_W1 only feeds l = 0, 1). Folded, dP_l tpo_W_l^T is the gradient of the last hidden
-        // layer's activation (accumulated over l in mlp_d1), whose LayerNorm-SiLU reverse starts the MLP reverse.
-        float* dhid = P.mlp_d1;
-        const int kh = U.mlp.n - 2, Hh = U.tpo_fold ? U.mlp.out[kh] : 0;
-        for (int l = 0; l <= std::min(lm, 1); ++l) {
-            bcast_mul_bwd_kernel<<<N, std::min(256, std::max(32, C / 4)), 0, st>>>(
-                N, C, dimL(l), P.fm[l], s.P[l], U.tpo_fold ? U.tpo_b[l] : nullptr, P.dnw[l], P.dfm[l], P.dP, C);
-            if (U.tpo_fold)
-                gemm(true, N, Hh, C, 1.0f, P.dP, C, U.tpo_W[l], C, l == 0 ? 0.0f : 1.0f, dhid, Hh);
-            else
-                gemm(false, N, C, C, 1.0f, P.dP, C, U.tpo[l], C, l == 0 ? 0.0f : 1.0f, P.dnl, C);
-        }
-        if (U.tpo_fold) {
-            ln_silu_bwd_kernel<<<blocks_for(N, 4), 128, 0, st>>>(N, Hh, s.z[kh], U.mlp.g[kh], U.mlp.be[kh],
-                                                                 s.stat + (size_t)2 * N * kh, dhid, dhid);
-            mlp_bwd(U.mlp, kh, s.z, s.stat, dhid, P.dx0);
-        } else {
-            mlp_bwd(U.mlp, U.mlp.n - 1, s.z, s.stat, P.dnl, P.dx0);
-        }
-        // inv = sum fm . Z
-        for (int l = 0; l <= lm; ++l)
-            inv_bwd_kernel<<<N, std::min(256, std::max(32, C / 4)), 0, st>>>(
-                N, C, dimL(l), P.dx0, 2 * C, P.fm[l], s.Z[l], P.dfm[l], P.dZ[l]);
-        if (P.fold) {
-            // dfm += dZ Wnf_dot^T per l; dpot / dq2 from every l on one lane each (they accumulate across l)
-            fork();
-            for (int l = 0; l <= lm; ++l) {
-                lane(l);
-                gemm(true, N * dimL(l), C, C, 1.0f, P.dZ[l], C, U.Wnf_dot[l], C, 1.0f, P.dfm[l], C);
-            }
-            lane(lm + 1);
-            for (int l = 0; l <= lm; ++l)  // S123: not the zero blocks
-                if (!U.zpot[l]) {
-                    const auto w = P.wref(U.Wpot_dot, 16, l);
-                    gemm(true, N, 16, dimL(l) * C, 1.0f, P.dZ[l], dimL(l) * C, w.p, w.ld, 1.0f, P.dpot, 16);
-                }
-            lane(lm + 2);
-            for (int l = 0; l <= lm; ++l)
-                if (!U.zq[l]) {
-                    const auto w = P.wref(U.Wq_dot, 8, l);
-                    gemm(true, N, 8, dimL(l) * C, 1.0f, P.dZ[l], dimL(l) * C, w.p, w.ld, 1.0f, P.dq2, 8);
-                }
-            join();
-        } else {
-            if (lm > 0) fork();
-            for (int l = 0; l <= lm; ++l) {
-                if (lm > 0) lane(l);
-                gemm(false, N * dimL(l), C, C, 1.0f, P.dZ[l], C, U.dot[l], C, 0.0f, P.dmix[l], C);
-                gemm(true, N * dimL(l), C, C, 1.0f, P.dmix[l], C, U.Wnf[l], C, 1.0f, P.dfm[l], C);
-            }
-            if (lm > 0) join();
-            fork();
-            for (int l = 0; l <= lm; ++l) {  // S123: not the zero blocks
-                lane(0);
-                if (!U.zpot[l]) {
-                    const auto w = P.wref(U.Wpot, 16, l);
-                    gemm(true, N, 16, dimL(l) * C, 1.0f, P.dmix[l], dimL(l) * C, w.p, w.ld, 1.0f, P.dpot, 16);
-                }
+        for (int r0 = 0; r0 < N; r0 += Nc) {
+            const int n = std::min(Nc, N - r0);
+            if (chunked) step_fwd(i, r0, n);  // the chunk's forward state again
+            float* dq2r = P.dq2 + (size_t)r0 * 8;
+            float* dpotr = P.dpot + (size_t)r0 * 16;
+            const float* doutr = P.dout + (size_t)r0 * 10;
+            // readout reverse -> dnew
+            ro_bwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(n, U.rc, lm >= 1, s.s0, s.v1, U.ro_Wm0T, U.ro_Wm1T,
+                                                            U.ro_W2T, s.smid, s.vmid, doutr, P.ds0, P.dv1);
+            if (lm >= 1) fork();
+            if (lm >= 1) lane(0);
+            // S124: scalar half
+            gemm(true, n, C, lm >= 1 ? 64 : 32, 1.0f, P.ds0, 64, U.ro_W1[0], 64, 0.0f, P.dnw[0], C);
+            if (lm >= 1) {
                 lane(1);
-                if (!U.zq[l]) {
-                    const auto w = P.wref(U.Wq, 8, l);
-                    gemm(true, N, 8, dimL(l) * C, 1.0f, P.dmix[l], dimL(l) * C, w.p, w.ld, 1.0f, P.dq2, 8);
-                }
+                gemm(true, n * 3, C, 32, 1.0f, P.dv1, 32, U.ro_W1[1], 32, 0.0f, P.dnw[1], C);
+                join();
             }
-            join();
+            // nw_l = fm_l * P_l (ro_W1 only feeds l = 0, 1). Folded, dP_l tpo_W_l^T is the gradient of the last hidden
+            // layer's activation (accumulated over l in mlp_d1), whose LayerNorm-SiLU reverse starts the MLP reverse.
+            float* dhid = P.mlp_d1;
+            const int kh = U.mlp.n - 2, Hh = U.tpo_fold ? U.mlp.out[kh] : 0;
+            for (int l = 0; l <= std::min(lm, 1); ++l) {
+                bcast_mul_bwd_kernel<<<n, std::min(256, std::max(32, C / 4)), 0, st>>>(
+                    n, C, dimL(l), rowp(P.fm[l], r0, l), s.P[l], U.tpo_fold ? U.tpo_b[l] : nullptr, P.dnw[l],
+                    rowp(P.dfm[l], r0, l), P.dP, C);
+                if (U.tpo_fold)
+                    gemm(true, n, Hh, C, 1.0f, P.dP, C, U.tpo_W[l], C, l == 0 ? 0.0f : 1.0f, dhid, Hh);
+                else
+                    gemm(false, n, C, C, 1.0f, P.dP, C, U.tpo[l], C, l == 0 ? 0.0f : 1.0f, P.dnl, C);
+            }
+            if (U.tpo_fold) {
+                ln_silu_bwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(n, Hh, s.z[kh], U.mlp.g[kh], U.mlp.be[kh],
+                                                                     s.stat + (size_t)2 * n * kh, dhid, dhid);
+                mlp_bwd(U.mlp, kh, n, s.z, s.stat, dhid, P.dx0);
+            } else {
+                mlp_bwd(U.mlp, U.mlp.n - 1, n, s.z, s.stat, P.dnl, P.dx0);
+            }
+            // inv = sum fm . Z
+            for (int l = 0; l <= lm; ++l)
+                inv_bwd_kernel<<<n, std::min(256, std::max(32, C / 4)), 0, st>>>(
+                    n, C, dimL(l), P.dx0, 2 * C, rowp(P.fm[l], r0, l), s.Z[l], rowp(P.dfm[l], r0, l), P.dZ[l]);
+            if (P.fold) {
+                // dfm += dZ Wnf_dot^T per l; dpot / dq2 from every l on one lane each (they accumulate across l)
+                fork();
+                for (int l = 0; l <= lm; ++l) {
+                    lane(l);
+                    gemm(true, n * dimL(l), C, C, 1.0f, P.dZ[l], C, U.Wnf_dot[l], C, 1.0f, rowp(P.dfm[l], r0, l), C);
+                }
+                lane(lm + 1);
+                for (int l = 0; l <= lm; ++l)  // S123: not the zero blocks
+                    if (!U.zpot[l]) {
+                        const auto w = P.wref(U.Wpot_dot, 16, l);
+                        gemm(true, n, 16, dimL(l) * C, 1.0f, P.dZ[l], dimL(l) * C, w.p, w.ld, 1.0f, dpotr, 16);
+                    }
+                lane(lm + 2);
+                for (int l = 0; l <= lm; ++l)
+                    if (!U.zq[l]) {
+                        const auto w = P.wref(U.Wq_dot, 8, l);
+                        gemm(true, n, 8, dimL(l) * C, 1.0f, P.dZ[l], dimL(l) * C, w.p, w.ld, 1.0f, dq2r, 8);
+                    }
+                join();
+            } else {
+                if (lm > 0) fork();
+                for (int l = 0; l <= lm; ++l) {
+                    if (lm > 0) lane(l);
+                    gemm(false, n * dimL(l), C, C, 1.0f, P.dZ[l], C, U.dot[l], C, 0.0f, P.dmix[l], C);
+                    gemm(true, n * dimL(l), C, C, 1.0f, P.dmix[l], C, U.Wnf[l], C, 1.0f, rowp(P.dfm[l], r0, l), C);
+                }
+                if (lm > 0) join();
+                fork();
+                for (int l = 0; l <= lm; ++l) {  // S123: not the zero blocks
+                    lane(0);
+                    if (!U.zpot[l]) {
+                        const auto w = P.wref(U.Wpot, 16, l);
+                        gemm(true, n, 16, dimL(l) * C, 1.0f, P.dmix[l], dimL(l) * C, w.p, w.ld, 1.0f, dpotr, 16);
+                    }
+                    lane(1);
+                    if (!U.zq[l]) {
+                        const auto w = P.wref(U.Wq, 8, l);
+                        gemm(true, n, 8, dimL(l) * C, 1.0f, P.dmix[l], dimL(l) * C, w.p, w.ld, 1.0f, dq2r, 8);
+                    }
+                }
+                join();
+            }
         }
         // pot = (features(q_in) - si(q_in)) / norms
         pot_bwd_kernel<<<blocks_for((int64_t)N * 2), 256, 0, st>>>(N, P.fc, P.dpot, P.g16, P.dq2);

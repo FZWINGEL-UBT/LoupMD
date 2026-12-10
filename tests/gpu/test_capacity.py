@@ -111,7 +111,7 @@ def test_the_wavefront_mode_plans_a_smaller_state_and_gives_the_tiled_result(mon
     """S5-T08: capacity mode 'wavefront' runs the tiled call in the wavefront order; the plan counts the row pool
     instead of the whole system's layer outputs. Without hybrids the plain tiled call's bounds apply."""
     monkeypatch.setenv("LOUP_NO_HYBRID", "1")
-    monkeypatch.setenv("LOUP_TILE_FOLD", "0")          # the wavefront never folds: the plain call's same operations
+    monkeypatch.setenv("LOUP_TILE_FOLD", "0")          # unfolded on both sides (the plain call's same operations)
     at = srtio3(1).repeat((64, 6, 6))                  # 11,520 atoms in a rod: 13 layers of tiles at 600
     at.positions += np.random.default_rng(7).normal(scale=0.04, size=at.positions.shape)
     bundle = _bundle()
@@ -186,15 +186,16 @@ def test_from_2_20_atoms_a_folding_model_keeps_its_plain_order_on_the_device(mon
     # unfolded, the plain order's state does not fit: the host state or the wavefront, which hold far less there
     assert old.tiled_global_bytes < 0.8 * default.tiled_global_bytes
     assert ex.mode == _core.LOUP_EXEC_TILED and ex.receivers == default.receivers
-    # a card that holds the wavefront's pool but not the folded state: the wavefront, as without the fold (on the
-    # 5060 Ti at 8,000 MiB the folded order still fits at cap 4,096 with host lists, 9.26 GiB planned against the
-    # wavefront's 7.15 GiB there)
+    # a card that holds the wavefront's pool but not the folded state: the wavefront (on the 5060 Ti at 8,000 MiB the
+    # folded order still fits at cap 4,096 with host lists, 9.26 GiB planned against the wavefront's 7.15 GiB there).
+    # tiled-modes item 2: the wavefront's pool folds too, so it needs no more than the unfolded one (the same cap or
+    # larger; at 6,700 MiB on the 5060 Ti its lists stay on the device where the unfolded pool's go to host memory)
     fb, _ = plan(LOUP_DEBUG_PLAN_FREE="6700", LOUP_TILE_HOST_STATE="0")
     ref, _ = plan(LOUP_DEBUG_PLAN_FREE="6700", LOUP_TILE_HOST_STATE="0", LOUP_TILE_FOLD="0")
     for name, p in (("fallback", fb), ("fallback unfolded", ref)):
         show(name, p)
-    assert fb.receivers == ref.receivers > 0 and fb.host_lists == ref.host_lists
-    assert abs(fb.tiled_global_bytes - ref.tiled_global_bytes) <= 0.02 * ref.tiled_global_bytes
+    assert fb.receivers >= ref.receivers > 0 and (ref.host_lists or not fb.host_lists)
+    assert fb.tiled_global_bytes + fb.host_bytes <= 1.02 * (ref.tiled_global_bytes + ref.host_bytes)
     assert fb.tiled_global_bytes < 0.8 * plain.tiled_global_bytes
 
 

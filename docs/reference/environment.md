@@ -105,6 +105,7 @@ gates in that form. Most are read when an engine is made; the MD-loop switches a
 | `LOUP_POLAR_KSPACE` | `auto`, `direct`, `mesh` | MACE-POLAR-1: the k-space terms as the direct sum over the k-vectors or on a smooth-PME mesh with FP64 cuFFT transforms (after ERStream, see [ERSTREAM_IDEAS.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/ERSTREAM_IDEAS.md)); `auto` (default) times both at the system's size in the first pass and keeps the faster, the direct sum alone without cuFFT | `src/polar.cu` |
 | `LOUP_DEBUG_POLAR_KSPACE` | `1` | prints `auto`'s timings of both k-space paths and its pick | `src/polar.cu` |
 | `LOUP_POLAR_MESH_SPACING`, `LOUP_POLAR_PME_ORDER` | Å; `4`, `6`, `8`, `10` | MACE-POLAR-1's mesh: the largest grid spacing (default 0.7 Å) and the B-spline order (default 8) | `src/polar_mesh.cu` |
+| `LOUP_POLAR_CHUNK` | `0`, rows | MACE-POLAR-1 in tiled calls: `0` keeps the long-range part's per-atom work whole; `<rows>` always runs it in chunks of that many rows. Default: chunks of 8,192 rows where no plan fits with it whole (read at each plan) | `src/engine.cu`, `src/polar.cu` |
 | `LOUP_POLAR_ZBLK` | `0` | MACE-POLAR-1: runs the GEMMs of exactly-zero weight blocks, which are skipped by default | `src/polar.cu` |
 | `LOUP_JIT` | `0`, `1` | the run-time compiler: `0` off; unset: conv layers whose width the library has no instance for, and products it was not built with, are compiled when a bundle is loaded, where NVRTC (`libnvrtc.so`) is found (else the built-in kernels run); `1` also the first layer's kernels | `src/jit.cu` |
 | `LOUP_NVRTC` | path | the NVRTC library the run-time compiler loads | `src/jit.cu` |
@@ -126,9 +127,13 @@ gates in that form. Most are read when an engine is made; the MD-loop switches a
 | `LOUP_TILE_HOST_LISTS` | `0`, `1` | tiled plan: the tile lists' edges on the device, or in pinned host memory | `src/engine.cu` |
 | `LOUP_TILE_HOST_STAGE` | `0`, `1` | tiled call: host lists read over the bus, or copied into device buffers one sweep ahead | `src/engine.cu` |
 | `LOUP_TILE_HOST_STATE` | `0`, `1` | tiled plan: the layer outputs and their gradients never in host memory, or there (a plan that would pin over 90% of the available host memory is refused) | `src/engine.cu` |
-| `LOUP_TILE_HOST_PIPE` | `0` | tiled call: the host state's copies one after another, not overlapped with the sweeps | `src/engine.cu` |
+| `LOUP_TILE_HOST_PIPE` | `0` | tiled call: the host state's (the long range's too) and the wavefront host pool's copies one after another, not overlapped with the sweeps | `src/engine.cu` |
+| `LOUP_TILE_WAVE_SLACK` | count | tiled call: the wavefront host pool's sweeps 1 this many sweeps 2 earlier and its sweeps 3 this many later (default 1; 0: the device pool's order) | `src/engine.cu` |
+| `LOUP_TILE_WAVE_RING` | count | tiled call: the wavefront host pool's staging slots each way, 2 to 6 (default 4) | `src/engine.cu` |
 | `LOUP_TILE_HOST_ALIAS` | `0` | tiled call: a separate gradient array in the host state | `src/engine.cu` |
 | `LOUP_TILE_HOST_COMPACT` | `0` | tiled call: host lists in the full form (28 B per edge) instead of 8 B | `src/engine.cu` |
+| `LOUP_TILE_WAVE_THIN` | `2` | tiled call: the wavefront's layers this many times thinner along its axis than cubic blocks (1 to 8; 1: cubic) | `src/tile_plan.cu` |
+| `LOUP_TILE_HOST_EDGE3` | `0` | tiled call: compact host lists at 8 B per edge instead of 3 B | `src/engine.cu` |
 | `LOUP_TILE_DEVICE_COMPACT` | `0` | tiled call: device lists in the full form (28 B per edge) instead of 8 B | `src/engine.cu` |
 | `LOUP_TILE_SHARE_LAYERS` | `0` | tiled call: every layer's buffers its own instead of one arena the layers share | `src/generic.cu` |
 | `LOUP_VARIABLE_CELL` | `1` | sends a `loup_run` call through the variable-cell step | `src/engine.cu` |

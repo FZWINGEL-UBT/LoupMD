@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.0.8 (10 December 2026)
+
+- Fixed: the fine-tuning library (`loupgym`, `libloupmd_ft.so`) of the 0.0.7 wheel does not load: it links POLAR-1's code without its smooth-PME mesh (`undefined symbol: loup::PolarMesh::energy`). The library now links `polar_mesh.o` too.
+- The wavefront's row pool in host memory keeps four tiles' copies in flight each way instead of two: another 5% faster on an RTX 5060 Ti (`LOUP_TILE_WAVE_RING`).
+- The wavefront's row pool in host memory packs its blocks and runs its host-side copies a sweep ahead: 24% faster on an RTX 5060 Ti (3.4M OMAT-0 atoms), 11% on an RTX 4000 Ada (26.8M), a quarter to a third less pinned memory, and larger tiles where the host memory binds (29M atoms on 39 GiB: 8,192 instead of 6,144 receivers).
+- Tiled calls keep the build's positions (only the skin check reads them) in float32, and the tiled MD allocates the Langevin noise arrays only for the integrators that use them: 12 B fewer per atom in every tiled call and 68 B fewer in tiled NVE, CSVR, NHC and MTK runs; trajectories and energy drift are unchanged.
+- MACE-POLAR-1's tiled calls run the long-range part's per-atom work in chunks where the whole of it does not fit: POLAR-1-M holds 110,592 NaCl atoms with the layer state on a 16 GB card (was 54,872) and 262,144 with it in host memory, POLAR-1-S 512,000 / 681,472 (was 140,608); `LOUP_POLAR_CHUNK=0` turns it off, `LOUP_POLAR_CHUNK=<rows>` forces it.
+- The wavefront plan uses layers twice as thin along its axis: its row pool is about a third smaller, and the 5060 Ti runs 20,480,000 OMAT-0 medium atoms with the layer state on the GPU (was 10,985,000 in 0.0.7); `LOUP_TILE_WAVE_THIN=1` keeps cubic blocks.
+- MACE-POLAR-1's tiled host state overlaps its host copies and adds with the sweeps (POLAR-1-M 46,656 atoms 7% faster); `LOUP_TILE_HOST_PIPE=0` turns it off.
+- Tiled calls keep 12 B per tile row instead of 56 and share the tiled MD's position and force arrays: 13,720,000 OMAT-0 medium atoms fit the 5060 Ti's device state (was 10,985,000).
+- Tile lists in host memory take 3 B per edge instead of 8 (about 310 instead of 820 B of pinned memory per atom); `LOUP_TILE_HOST_EDGE3=0` keeps 8 B.
+- The wavefront's row pool in host memory overlaps its copies and host work with the sweeps, as the plain host state does: 12% (MH-1) to 32% (OMAT-0 medium, 1.08M atoms) faster on an RTX 5060 Ti; `LOUP_TILE_HOST_PIPE=0` keeps it sequential.
+- The tiled capacity plan tries the layer state in host memory (the plain host state, then the wavefront's host pool) where its estimate found a cap that the exact plan does not fit, instead of refusing; the refusal names the host memory share where that stops it.
+- Tiled calls with the layer state in host memory (the host state and the wavefront's host pool) fold the skip chain too, except for MACE-POLAR-1: MH-1 17% (host state) and 37% (host pool) and OMAT-0 medium 2-3% faster on an RTX 5060 Ti, and MH-1 cells of 2.5-5 million atoms now plan on it.
+- Tiled calls in the wavefront order fold the skip chain of two-layer models on GPUs that build the fold (the RTX 5060 Ti), as the plain order on the device did: MH-1 15% and OMAT-0 medium 4% faster there; `LOUP_TILE_FOLD=0` keeps them unfolded.
+- `LOUP_DEBUG_PLAN=1` also prints each receiver cap the tiled capacity plan tries (device memory against the allowed figure, the host state's pinned memory against its share) and the chosen plan's device bytes per atom by item.
 
 ## 0.0.7 (9 December 2026)
 

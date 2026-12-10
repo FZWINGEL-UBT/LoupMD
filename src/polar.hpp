@@ -50,6 +50,12 @@ public:
     double row_bytes() const;
     size_t kspace_bytes() const;
     int widest_row_floats() const;
+    // tiled-modes list 2 item 1: the SCF steps' and the electron energy's per-row work in chunks of `rows` rows (0:
+    // the whole system at once; the next alloc_system); chunk(): the allocated system's chunk (0: none);
+    // chunk_row_bytes(): the bytes of the per-chunk buffers per chunk row (the rest of row_bytes is per atom)
+    void set_chunk(int rows);
+    int chunk() const;
+    double chunk_row_bytes() const;
     // the highest degree of the last layer's features that the electron energy reads (-1 without it)
     int le_lmax() const;
     // disable per-row two-half GEMMs on non-finite fallback (GenericModel::drop_w2t_half)

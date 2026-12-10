@@ -19,7 +19,8 @@ from gpu_support import find_model
 
 from loupmd import LoupEngine, _core, ensure_loup_bundle
 
-KEYS = ("LOUP_POLAR_KSPACE", "LOUP_POLAR_HFOLD", "LOUP_TILE_HOST_STATE", "LOUP_DEBUG_TILE_TIMES")
+KEYS = ("LOUP_POLAR_KSPACE", "LOUP_POLAR_HFOLD", "LOUP_TILE_HOST_STATE", "LOUP_DEBUG_TILE_TIMES",
+        "LOUP_POLAR_CHUNK")
 SKIN = 0.5
 
 
@@ -142,6 +143,32 @@ def test_a_tiled_call_on_a_kept_workspace_follows_new_positions():
 HS_CASES = [("S", "direct", "0"), ("M", "mesh", "3"), ("L", "direct", "3")]
 
 
+@pytest.mark.parametrize("host_state", ["0", "1"])
+@pytest.mark.parametrize("model,kspace,hfold", HS_CASES, ids=[f"{m}-{k}-hfold{f}" for m, k, f in HS_CASES])
+def test_the_head_in_chunks_gives_the_whole_system_result(model, kspace, hfold, host_state):
+    """tiled-modes list 2 item 1, LOUP_POLAR_CHUNK=96: the head's per-row work (each SCF step's mixing, readout MLP
+    and their reverse, the electron energy) in chunks of 96 rows, the last one 32; the reverse of a step recomputes
+    its chunk's forward. The SCF's sums, the k-space and the degree-l blocks stay whole-system."""
+    at = _nacl()
+    bundle = ensure_loup_bundle(find_model(f"MACE-POLAR-1-{model}.model"), [11, 17])
+    env = {"LOUP_POLAR_KSPACE": kspace, "LOUP_POLAR_HFOLD": hfold}
+    ref = _whole(bundle, at, env)
+    _set_env({**env, "LOUP_POLAR_CHUNK": "96", "LOUP_TILE_HOST_STATE": host_state})
+    eng = LoupEngine(bundle)
+    try:
+        first = eng.evaluate_tiled(at.numbers, at.positions, at.cell.array, 100, skin=SKIN)
+        again = eng.evaluate_tiled(at.numbers, at.positions, at.cell.array, 100, skin=SKIN)
+    finally:
+        del eng
+        gc.collect()
+    assert first[3] >= 8
+    for got in (first, again):
+        de, df, ds = _diff(got[:3], ref, len(at))
+        print(f"chunked head POLAR-1-{model} {kspace} hfold {hfold} host state {host_state}: dE {de:.2e} eV/atom, "
+              f"dF {df:.2e} eV/A, dS {ds:.2e} eV/A^3")
+        assert de < 1e-6 and df < 2e-5 and ds < 2e-7
+
+
 @pytest.mark.parametrize("model,kspace,hfold", HS_CASES, ids=[f"{m}-{k}-hfold{f}" for m, k, f in HS_CASES])
 def test_the_host_state_gives_the_whole_system_result(model, kspace, hfold):
     """LOUP_TILE_HOST_STATE=1: every layer's output and gradient in mapped pinned host memory; the sweeps copy their
@@ -192,15 +219,15 @@ def test_the_wavefront_mode_runs_the_barrier_order():
     assert de < 1e-6 and df < 2e-5 and ds < 2e-7
 
 
-@pytest.mark.parametrize("host_state", ["0", "1"])
-def test_the_tiled_polar_plan_is_the_calls_device_peak(host_state):
+@pytest.mark.parametrize("host_state,chunk", [("0", ""), ("1", ""), ("0", "1000")])
+def test_the_tiled_polar_plan_is_the_calls_device_peak(host_state, chunk):
     """The plan counts the head's whole-system buffers (PolarLR's per-atom rows, its k-space and mesh), every layer's
     output and gradient (or with the host state the head's row-order arrays), and the tile workspace: within 6% of a
     kept call's peak (POLAR-1-M, NaCl 8,000 atoms at a quarter of the card, so several tiles)."""
     at = bulk("NaCl", "rocksalt", a=5.64, cubic=True).repeat((10, 10, 10))
     at.positions += np.random.default_rng(1).normal(0.0, 0.04, at.positions.shape)
     bundle = ensure_loup_bundle(find_model("MACE-POLAR-1-M.model"), [11, 17])
-    _set_env({"LOUP_TILE_HOST_STATE": host_state})
+    _set_env({"LOUP_TILE_HOST_STATE": host_state, **({"LOUP_POLAR_CHUNK": chunk} if chunk else {})})
     eng = LoupEngine(bundle)
     try:
         eng.set_execution(_core.LOUP_EXEC_TILED, 0, 0.25)
@@ -213,7 +240,8 @@ def test_the_tiled_polar_plan_is_the_calls_device_peak(host_state):
         del eng
         gc.collect()
     predicted = plan.tiled_global_bytes + plan.tile_workspace_bytes
-    print(f"tiled POLAR-1-M plan 8,000 atoms, host state {host_state}: cap {plan.receivers}, {tiles} tiles, plan "
+    print(f"tiled POLAR-1-M plan 8,000 atoms, host state {host_state}, chunk {chunk or 0}: cap {plan.receivers}, "
+          f"{tiles} tiles, plan "
           f"{predicted / 1e6:.0f} MB, peak {ex.peak_bytes / 1e6:.0f} MB of {ex.budget_bytes / 1e6:.0f} MB")
     assert tiles >= 2
     assert plan.host_state == ex.host_state == (host_state == "1")

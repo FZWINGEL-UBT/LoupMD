@@ -4352,3 +4352,257 @@ as MACE float64 does.
 The tiled and memory-plan tests rerun with this work: `test_tiled.py` 62 passed (host state and wavefront included), `test_memory_plan.py` 9 of 10;
 `test_memory_plan.py::test_the_tiled_plan_is_the_calls_device_peak[0.25]` fails by itself with the same numbers on
 the branch's library of 30 November, before this work (plan 2,238 MB, peak 3,274 MB; another program held 2.2 GB of the card).
+
+## 12. Large-cell modes: census, the fold in the wavefront and the host state (9 December 2026, branch `tiled-modes`, 5060 Ti only)
+
+The work list is `plans/tiled-modes.md`; the owner's go of 9 December covers its items 1-3.
+
+### 12.1 What binds the capacity plan (item 1)
+
+`LOUP_DEBUG_PLAN=1` now prints each cap the plan's search tries and, for the cap it settles on, the exact plan's
+device bytes per atom by item (ledger [tile-capacity-census](OPTIMISATION_LEDGER.md#tile-capacity-census)).
+
+- OMAT-0 medium 12,301,875 atoms is refused by the exact plan, not by the search: the search's estimate puts the
+  wavefront at cap 4,096 with host lists at 10.70 GiB (allowed 11.47), so pass 3 (the pool in host memory) is never
+  tried; the exact plan counts 11.88 GiB. The pool is 734 of the 982 B per atom, the tile rows 174 B, the
+  whole-system arrays 72 B.
+- MH-1 cubes from 2.56M atoms are refused: the folded plain order needs 10.30 GiB of state and 4.22 GiB of workspace
+  at 4,096 (MH-1's workspace is 3.3-4.9 GiB), the unfolded host state 39.5 GiB of pinned memory against 22.8; the
+  wavefront does not apply to cubes (fewer than 12 layers of tiles).
+- Per-tile overhead: OMAT-0 medium 2,560,000 atoms on the device, cap 4,096 (891 tiles) 4.800 s per call, 8,192
+  (441) 4.666 s, 16,384 (288) 4.685 s; in one `nsys` call at 4,096 the GPU is idle 5.4% of the span, in about
+  100,000 launch gaps of 2.5 us. Item 9 is worth at most about 5% at the smallest cap.
+
+### 12.2 The fold in the wavefront's device pool (item 2)
+
+The wavefront's device pool now folds the skip chain (ledger
+[tile-fold-wavefront](OPTIMISATION_LEDGER.md#tile-fold-wavefront)); `LOUP_TILE_FOLD=0` keeps it unfolded. Against
+the branch base (A B B A B A A B, fresh plans): MH-1 80,000 atoms with the wavefront forced at 8,192 524.6 -> 446.4
+ms (`0.851`), OMAT-0 medium 1,081,600 forced at 16,384 1,951.0 -> 1,878.6 ms (`0.963`), OMAT-0 medium 8,008,065 at
+the plan's wavefront (6,144) 15.15 -> 14.52 s (`0.958`); MH-1 2,100,000 in a rod, whose plan is the folded plain
+order, ties. Accuracy against the folded plain order on the device: forces within 2.2e-6 eV/A. OMAT-0's folded pool
+is 3% larger per row, about 2% of its device capacity at the margin (10,985,000 atoms still fit).
+
+### 12.3 The fold with the layer state in host memory (item 3)
+
+The plain order's host state and the wavefront's host pool now fold the skip chain (ledger
+[tile-fold-host-state](OPTIMISATION_LEDGER.md#tile-fold-host-state)), except with the long range; `LOUP_TILE_FOLD=0`
+keeps them unfolded. Against the branch base (A B B A B A A B, fresh plans, host state forced): MH-1 320,000 atoms at
+16,384 2,119 -> 1,765 ms (`0.833`), MH-1 80,000 in the wavefront's host pool at 8,192 916 -> 578 ms (`0.631`),
+OMAT-0 medium 320,000 at 16,384 551 -> 534 ms (`0.968`), 1,080,000 at 65,536 1,974 -> 1,928 ms (`0.977`). Forces
+within 2.5e-6 eV/A of the folded device plain order. MH-1 cubes now plan up to 5,000,000 atoms on this card (the
+host state at 4,096, 18.2 GiB pinned; not run), where 2,560,000 was refused.
+
+Open after items 1-3: the 12.3M OMAT-0 refusal (the search's estimate is 11% under the exact plan and never tries
+the host pool; item 4 with the estimate fixed), MH-1 runs above 1.08M atoms on the host state (they need the owner's
+go for their pinned memory), and the plan's device-against-host-state rules, measured before the fold.
+
+### 12.4 The exact plan's retry over the host forms (item 4, first part)
+
+Where the capacity plan's search finds a cap by its estimate but nothing fits by the exact figures, the later host
+forms (the plain host state, then the wavefront's host pool) now get the search and the exact check in turn (ledger
+[tile-plan-exact-retry](OPTIMISATION_LEDGER.md#tile-plan-exact-retry)). On this card at 12,500 MiB free the 12.3M
+OMAT-0 plan now reaches the host pool, which this host's memory share refuses (24.1 GiB pinned against 22.9); the
+plans that fit are unchanged.
+
+### 12.5 The wavefront's host pool pipelined (item 4, second part)
+
+The wavefront's host pool runs its copies on the two copy streams and its host gathers, adds and zeroing as host
+functions in their stream order, the next sweeps' rows queued as soon as the steps they read from are (ledger
+[tile-wave-host-pipe](OPTIMISATION_LEDGER.md#tile-wave-host-pipe)); `LOUP_TILE_HOST_PIPE=0` keeps the old order.
+Against the unpipelined pool (A B B A B A A B, fresh plans, the pool forced): MH-1 80,000 atoms at 8,192 575 ->
+505 ms (`0.878`), OMAT-0 medium 1,081,600 in a rod at 16,384 3,253 -> 2,211 ms (`0.680`), 1.13x / 1.18x of the
+folded device pool at the same caps (was 1.29x / 1.73x). No `dx`-onto-`x` alias for
+the pool: a block's outputs and gradients live over the same sweeps.
+
+### 12.6 The device-against-host-state rules after the folds; 12.3M atoms on leto
+
+Both rules hold (ledger [tile-host-state-rules](OPTIMISATION_LEDGER.md#tile-host-state-rules)). Folded against
+folded, the plain host state at a larger cap: OMAT-0 medium 1,080,000 atoms `1.039` (device kept), MH-1 1,080,000
+`0.983` / `0.993` and 1,715,000 `0.983` (the larger-cap rule skips them because the device plan folds; opening it at
+twice the cap was measured and not taken: 1-2% for 5-7 GiB pinned and a slower first call), OMAT-0 medium 8,008,065
+on leto `1.013` (the 256-tile rule's host state, where the host share allows it). On leto at the 5060 Ti's plan
+memory 12,301,875 OMAT-0 atoms run in the plain host state at 65,536: 27.2 s per call (2.21 us/atom); MH-1
+2,560,000 in the host state at 12,288: 16.6 s (6.5 us/atom). The wavefront's host pool at 12.3M: unpipelined (`dcc97d2`) 33,758 / 33,745 ms, pipelined (`a856126`) 30,094 / 30,137 ms, `0.892` (2.45 us/atom; the pipeline's ring slots counted in its plan, 60 B per atom), energies 2.5e-11 eV/atom apart; still 1.11x the plain host state at the same cap.
+
+### 12.7 Host tile lists at 3 B per edge (item 5)
+
+Compact host lists are packed to 3 B per edge (19-bit sender row, 5-bit image shift; ledger
+[tile-host-edge3](OPTIMISATION_LEDGER.md#tile-host-edge3)); `LOUP_TILE_HOST_EDGE3=0` keeps 8 B. Pinned lists 822 ->
+308 B per atom (8,008,065 OMAT-0 medium atoms 6.13 -> 2.30 GiB); the calls tie or gain a little (8,008,065 `0.986`,
+1,080,000 with host lists forced `0.995`). 12,301,875 atoms at 12,500 MiB free now plan the wavefront's host pool on
+the PC (21.7 GiB pinned within the share).
+
+### 12.8 Tile rows without positions, the tiled MD's arrays shared (item 6)
+
+A kept tile row holds its atom, species and image shift (12 B instead of 56); each sweep places the tile's rows from
+the whole positions in this call's cell (bit for bit the build's place in its cell). The tiled MD's device positions
+and forces are the state's own (ledger [tile-rows-placed](OPTIMISATION_LEDGER.md#tile-rows-placed)). Device state at
+the limit 948 -> 830 B per atom; the 5060 Ti's device-state record 10,985,000 -> 13,720,000 OMAT-0 medium atoms
+(26.4 s a call, peak 11.05 GiB). Calls tie (8,008,065 `0.992`, 1,080,000 `0.999`, MH-1 80,000 `1.013` / `1.005`).
+The layer pool (about 720 B per atom) is what stands between this and S5-T07's 150 B.
+
+### 12.9 MACE-POLAR-1's host state pipelined; the long range's bytes (item 8)
+
+The long range's host state gathers the next tile's ghost rows on a host thread and adds the gradient rows on an
+ordered worker behind the stream (ledger [tile-lr-host-pipe](OPTIMISATION_LEDGER.md#tile-lr-host-pipe)). POLAR-1-M
+NaCl 46,656 atoms: 1,683 -> 1,560 ms (`0.927`; device state 698 ms). The sweeps gain (forward 317 -> 277 ms, backward
+610 -> 516); the head still reads the layer rows over the bus (752 ms against 227), which only device staging of the
+layer outputs (16 kB per atom) would remove. The long range holds 71 / 139 kB per atom (POLAR-1-S / M; POLAR-1-L
+rows 181 kB) against a layer state of 4 / 33 kB: the head binds POLAR-1's capacity, not the layer state.
+
+### 12.10 Thin wavefront layers (item 7)
+
+The wavefront's grid now has twice the layers along its axis and blocks sqrt(2) times wider across
+(`LOUP_TILE_WAVE_THIN=1` restores cubic blocks; ledger [tile-wave-thin](OPTIMISATION_LEDGER.md#tile-wave-thin)). Row
+pool 0.229 -> 0.150 of the atoms at 8.0M (cap 6,144) with 2.8% fewer rows. The 5060 Ti's device state now holds
+20,480,000 OMAT-0 medium atoms (37.9 s a call, 1.85 us per atom, peak 11.04 GiB; was 13,720,000 after item 6);
+8,008,065 atoms plan at cap 16,384 instead of 6,144 (`0.988`); 1,080,000 and MH-1 80,000 tie.
+
+### 12.11 Items 9, 10 and 11: below 3%, not done
+
+The owner's rule for these three: only where item 1's census and new measurements say 3% or more.
+
+- Item 9 (per-tile overhead at small caps). Item 1 measured 5.4% GPU idle at cap 4,096 (891 tiles, 2,560,000
+  atoms), about 0.29 ms of gaps per tile and call. After items 4-7 the default plans moved to large caps (8,008,065
+  atoms: 648 tiles of 16,384 instead of 2,016 of 6,144), where that is under 1.5% of a call. Only at the
+  device-state limit are tiles small: 20,480,000 atoms, 6,422 tiles of 4,096, about 1.9 s of 37.9 s (4.9%) if every
+  gap went. CUDA graphs per bucket and fewer syncs would close part of the gaps (the per-tile syncs of the list
+  restore and the slot hand-over stay), about 2% there and less below it. Not done.
+- Item 10 (plan and build time). A list rebuild (every atom moved 0.3 A, past half the skin) against a kept call,
+  5060 Ti, default plans (`.tmp_o/rebuild_time.py`, `LOUP_DEBUG_TILE_TIMES=1`):
+
+  | Case | Kept call | Rebuild call | Extra | Per step at a rebuild every 15 steps |
+  | --- | --- | --- | --- | --- |
+  | OMAT-0 medium 1,080,000 (64 tiles) | 1.95 s | 2.69 s | 0.74 s (38%) | 2.5% |
+  | OMAT-0 medium 8,008,065 (2,016 tiles, before item 7) | 14.73 s | 22.06 s | 7.3 s (50%) | 3.3% |
+  | MH-1 80,000 (14 tiles) | 0.384 s | 0.665 s | 0.28 s (73%) | 4.9% |
+
+  (SrTiO3 at 300 K and skin 0.5 A rebuilds about every 15 steps, status §2.3.) At 8.0M the rebuild is host domains
+  0.97 s, candidate builds 2.40 s, kept list builds 3.63 s (each tile's neighbour list is built twice: candidates,
+  then kept rows), schedule 0.14 s, state allocations 0.22 s; at MH-1 80,000 the active slots' set-up (6 GB
+  allocated again, 112 ms) is 40% of it. What the item lists (parallel host domains, one neighbour build per tile,
+  keeping the state's and slots' allocations) would remove about half: 1.2-2.5% per MD step. Not done. The plan
+  itself (13.6 s at 8.0M, 50.8 s at 20.5M) runs once per MD run, not per rebuild.
+- Item 11 (research, bounds only).
+  - One-pass tiles with a two-cutoff halo (no layer state): layer 0 then runs on every row within the cutoff of a
+    local, with senders within twice it. Rows per atom at reach 6.5 / 13.0 A (OMAT-0 medium SrTiO3, 2,560,000
+    atoms): cap 16,384 2.02 / 3.43, 32,768 1.95 / 3.04, 65,536 1.75 / 2.56. The work per layer pair is then about
+    (rows within the cutoff + 1) / 2 of the current sweeps': 1.51x, 1.48x, 1.37x. Slower at every cap; only a
+    memory option (no layer state), and the device state's layer pool is now 0.15 of the atoms. Stop.
+  - Two tiles at once on two streams: bounded by the GPU's idle share (5.4% at cap 4,096, under 1.5% at the default
+    plans' caps now) and it costs a second tile workspace (0.6-1.6 GiB), which moves plans to smaller caps. Below 3%.
+    Stop.
+
+### 12.12 MACE-POLAR-1's head in chunks (list 2 item 1)
+
+The owner's second list (six ways to store fewer bytes per atom) started with the head: its per-row work (each SCF
+step's mixing and readout MLP and their reverse, the electron energy) now runs in chunks of 8,192 rows where the whole
+head does not fit, the reverse recomputing each chunk's forward (ledger
+[tile-lr-chunks](OPTIMISATION_LEDGER.md#tile-lr-chunks); `LOUP_POLAR_CHUNK`). The head's whole-system bytes: POLAR-1-M
+138,864 -> 17,576 B per atom, POLAR-1-S 71,267 -> 5,288. 5060 Ti capacity (plans): POLAR-1-M 54,872 -> 110,592 atoms
+(device state) and 64,000 -> 262,144 (host state), POLAR-1-S 140,608 -> 512,000 / 681,472. Calls at the limits (5060 Ti,
+`lib_c1c`, another program holding 3.6 GB; first call and one more): POLAR-1-M 110,592 atoms, device state, 1.78 s (16.1
+us per atom, cap 4,096, 64 tiles, peak 9.31 GiB); 262,144 atoms, host state, 8.97 s (34.2 us per atom, 125 tiles, peak
+9.44 GiB, first call 150 s); POLAR-1-S 512,000 atoms, device state, 3.21 s (6.3 us per atom, 216 tiles, peak 9.47 GiB);
+POLAR-1-S 681,472 with the host state was refused at the call (12.2 GiB of budget against the plan's 13.6). The
+46,656-atom call is unchanged (`0.997`); forced chunks there tie (larger tiles pay for the recompute). The owner stopped
+the list after this item (9 December); items 2-6 go to another session.
+
+### 12.13 Item 12: capacity on leto and an A100 (plans; no record calls)
+
+`06cd0b9`'s engine (items 4-7), OMAT-0 medium SrTiO3 cubes (5 atoms a cell, 0.04 A rattle, skin 0.5), default
+fraction; capacity plans only, each in its own process (`.tmp_o/ws/plan_census.py`, `.tmp_o/a100/job.py`).
+
+| GPU (host) | State | Atoms | Plan | Device GiB (state + workspace) | Pinned GiB |
+| --- | --- | --- | --- | --- | --- |
+| RTX 4000 Ada, leto (250 GB) | device | 26,796,875 | cap 12,288 | 15.85 + 1.24 | lists 7.7 |
+| | device | 31,658,125 | cap 8,192 | 16.25 + 0.90 | lists 9.1 |
+| | device | 40,000,000 | cap 4,096 | 16.59 + 0.60 | lists 11.5 |
+| | device | 49,691,875 | refused: 17.51 + 0.85 against 17.33 allowed | | |
+| | default (host state) | 60,835,000 | cap 65,536 | 11.09 + 5.46 | 75.1 (lists and layer state) |
+| A100-SXM4-40GB, Colab (83 GB) | device | 40,000,000 | cap 32,768 | 31.62 + 2.97 | lists 11.5 |
+| | device | 53,240,000 | cap 32,768 | 31.94 + 2.70 | lists 15.3 |
+| | device | 69,120,000 | cap 24,576 | 32.83 + 2.03 | lists 19.8 |
+| | device | 87,880,000 | cap 8,192 | 33.87 + 0.99 | lists 25.2 |
+| | device | 109,760,000 | cap 4,096 | 34.31 + 0.60 | lists 31.5 |
+
+Device state at the limit: about 445 B per atom on leto (40M) and 336 on the A100 (109.8M; the layer pool is a smaller
+share of a larger cell's atoms at a small cap), lists 308 B per atom pinned. The record calls did not run: leto's GPU
+was taken by another session's training from 21:25 to past 23:20 (the runner waits for a free GPU; it was stopped), and
+the Colab A100 VM was lost between 22:04 and 22:11 while planning 135M atoms (about 39 GiB of host lists on an 83 GB VM;
+the keep-alive fails since, `colab ls` lists no session). On the A100 the next step is near the host memory, not the
+device: the lists' share is half of `MemAvailable`. The 5060 Ti's record calls stand: 20,480,000 atoms device state
+(§12.10), 13.7M before.
+
+### 12.14 The wavefront's host pool as the default at capacity (list 2 idea 2): already so, kept
+
+The plan already takes the wavefront's host pool where the device state does not fit (ledger
+[tile-host-pool-default](OPTIMISATION_LEDGER.md#tile-host-pool-default)): OMAT-0 medium 29,160,000 atoms on the 5060 Ti
+plan the host pool at 6,144 with 122 B of device memory per atom and 22.8 GiB pinned (the device state's record was
+20,480,000), and the RTX 4000 Ada with 250 GB of host memory plans 135,000,000 atoms (32,768, 108 B per atom, 123 GiB
+pinned). S5-T07's 150 B per atom is met. Where the device pool fits it stays: 26,796,875 atoms on the Ada, device pool
+at 12,288 58.8 s per call, host pool at 65,536 66.7 s (`1.134`). The 5060 Ti's device would hold about 70M atoms in the
+host pool; this PC's host memory stops it near 30M. No plan change.
+
+### 12.15 Recompute layer 0 instead of storing it (list 2 idea 3): bounded, not built
+
+Recomputing layer 0's outputs in the last-layer sweep (ledger [tile-recompute-l0](OPTIMISATION_LEDGER.md#tile-recompute-l0))
+would save half the layer state, but layer 0's forward then runs on every row of a tile, ghosts included: 1.6-2.7 rows
+per atom where it now runs on one. Layer 0's forward is 11.5-12% of an OMAT-0 medium call and 16.5% of an MH-1 call
+(5060 Ti, 1,080,000 / 320,000 atoms), so the bound is +8% (OMAT-0 medium, cap 65,536) to +20% (cap 4,096) and
++16-28% for MH-1, before the second halo's lists. The bytes it saves (about 187 B per atom at the device state's
+limit) buy capacity only where the layer state is on the device, and the wavefront's host pool already carries the
+plan past that limit (idea 2). Not built.
+
+### 12.16 BF16 / FP16 storage of the layer state (list 2 idea 4): gates fail, not built
+
+A screen rounded the tiled call's device layer state as half-type storage would (ledger
+[tile-state-half](OPTIMISATION_LEDGER.md#tile-state-half)) and ran the 3x gates as tiled calls (3 tiles a cell). With the
+float32 state all 60 rows pass for each of OMAT-0 medium, MH-1 (r2SCAN crystals) and MACE-OFF23 medium (organic); with
+the layer-0 outputs in BF16 every row fails (forces up to 1.1e-2 eV/A, 31-363x float32 MACE's error), in FP16 every row
+fails too (up to 1.5e-3 eV/A, 3-43x), and rounding the gradient sums as well makes both worse. Not built.
+
+### 12.17 Fewer and narrower whole-system arrays (list 2 idea 5)
+
+The tiled state keeps the build's positions, which only the skin check reads, in float32; the check adds their
+rounding bound to the displacement it measures, so lists are rebuilt that much earlier and never kept past the skin
+(ledger [tile-whole-narrow](OPTIMISATION_LEDGER.md#tile-whole-narrow)). The tiled MD no longer uploads an inverse
+square-root mass array it never read and allocates the Langevin noise arrays only for Langevin and BAOAB NPT. Whole
+arrays per atom: tiled calls 72 -> 60 B, the tiled MD 168 -> 100 B for NVE, CSVR, NHC and MTK (124 / 148 B for
+Langevin without / with fix_com). NVE drift identical (13,720 atoms, 3,000 steps, 0.00054 meV/atom/ps on both sides;
+109,760 atoms 0.02216); 1,080,000-atom calls `1.009` / `1.004`, 109,760-atom tiled MD `1.002`. Tiled MD forced on
+13,720 atoms is 1.7-2.7% slower, all of it in the list rebuild's allocations (about 9 ms a rebuild); the default plan
+runs that cell whole. Positions and forces stay float64.
+
+### 12.18 The wavefront's host pool packed and with slack (census E1-E3)
+
+Census after list 2: the host mode's largest item in time was the wavefront's host pool (3,407,360 OMAT-0 atoms at cap
+16,384: 8,815 ms a call against 6,160 with the pool on the device), in bytes its blocks of the most locals per tile
+(1.48x the device pool's rows). Ledger [tile-host-pool-pack](OPTIMISATION_LEDGER.md#tile-host-pool-pack): blocks of a
+tile's own locals packed by best fit, the gradients down and their adds on a stream of their own, and slack in the
+schedule (every sweep 1 one sweep 2 earlier, every sweep 3 one later, `LOUP_TILE_WAVE_SLACK`). Host pool 8,815 -> 6,710
+ms (`0.761`), the device pool unchanged; 26,796,875 atoms on an RTX 4000 Ada (murphy, cap 65,536, host pool forced):
+66,555 -> 59,190 ms (`0.889`, A B B A); pool rows 1,389,000 -> 1,046,742; 29,160,000 atoms now plan cap 8,192 (was
+6,144).
+
+### 12.19 The wavefront host pool's ring slots (census E4)
+
+The host pool's ring of staging slots each way, 2 -> 4 (`LOUP_TILE_WAVE_RING`; ledger
+[tile-host-pool-ring](OPTIMISATION_LEDGER.md#tile-host-pool-ring)): the inputs of up to four sweeps 2 or 3 go up ahead
+and four outputs or gradients are on their way down. 3,407,360 OMAT-0 atoms at cap 16,384 on the 5060 Ti: 6,737 -> 6,406
+ms (`0.951`), 4% over the device pool's 6,160; 26,796,875 atoms on an RTX 4000 Ada (murphy, cap 65,536, host pool
+forced, where the host pool already ran at the device plan's 58.8 s): 58,952 -> 59,021 ms (`1.001`, A B B A).
+
+### 12.20 Capacity plans against the host pool at larger caps (census, measured)
+
+Whether the plan should take the wavefront's host pool at a larger cap where the device pool fits only small caps:
+20,480,000 OMAT-0 medium atoms on the 5060 Ti (`9898441`, fresh plan directories, a warm-up and 2 calls). The default
+plan (device pool, host lists) took cap 4,096 (6,422 tiles) in two runs and cap 8,192 (2,900 tiles) in four, by the
+free memory of the moment: 38,428 and 39,559 ms a call (first call with the lists 113-129 s). The host pool forced
+with host lists: cap 16,384 (1,536 tiles) 38,507 ms, cap 24,576 (1,029 tiles) 38,031 ms (first call 66-71 s), about 20
+GiB pinned. Against the default's mean of 38,940 ms the host pool at 24,576 is `0.977` (`0.961` against the cap 8,192
+plan, `0.990` against cap 4,096): under 3% a kept call; the call that builds the lists takes 40-45% less (fewer
+tiles). Not taken: the gain on kept calls is within the plan's own cap-to-cap spread, and 20 GiB of pinned host memory
+for a 2-4% gain is the owner's choice (a rebuild-heavy run, tiled MD with lists rebuilt every 10-20 steps, would gain
+more: a rebuild call costs about 75 s on the device plan and 30 s on the host pool over a kept one).

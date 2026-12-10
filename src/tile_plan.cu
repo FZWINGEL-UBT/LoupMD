@@ -9,6 +9,7 @@
 // coordinates are recomputed where they are needed (a 3x3 product) and never stored for the whole system.
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -80,9 +81,14 @@ int64_t count_of(const int k[3], const char* what) {
 }
 
 // FastMACE's _grid_shape: blocks per axis so that a block is about cubic and holds about `receivers` atoms.
-void rule_grid(const Geometry& g, int64_t n, int receivers, double scale, int k[3]) {
+// tiled-modes item 7 (FastMACE idea 4): thin > 1 makes the blocks that many times thinner along axis 0 (side / thin)
+// and sqrt(thin) times wider across, the same volume: thin times the layers; thin = 1 is the cubic block.
+void rule_grid(const Geometry& g, int64_t n, int receivers, double scale, int k[3], double thin = 1.0) {
     const double side = std::cbrt(g.volume * static_cast<double>(std::min<int64_t>(receivers, n)) / static_cast<double>(n));
-    for (int i = 0; i < 3; i++) k[i] = std::max(1, static_cast<int>(std::nearbyint(scale * g.spacing[i] / side)));
+    for (int i = 0; i < 3; i++) {
+        const double d = i == 0 ? side / thin : side * std::sqrt(thin);
+        k[i] = std::max(1, static_cast<int>(std::nearbyint(scale * g.spacing[i] / (thin == 1.0 ? side : d))));
+    }
 }
 
 // FastMACE's fit_grid: of the rule's grid and finer ones, the grid with the fewest pieces of at most `receivers`
@@ -94,7 +100,8 @@ void rule_grid(const Geometry& g, int64_t n, int receivers, double scale, int k[
 // (block atoms + halo), the halo at the system's mean density over the block's shell `reach` thick. 2,560,000 atoms
 // at cap 65,536: the fewest pieces were 3 x 3 x 3 blocks of 95,000 split in two (54 tiles, the widest domain 65,536
 // locals and 69,464 ghosts: a 12.6 GB workspace); 4 x 4 x 4 (64 tiles of 40,000 and 26,000 ghosts) has fewer rows.
-void fit_grid(const Geometry& g, const double* positions, int64_t n, int receivers, double reach, int k[3]) {
+void fit_grid(const Geometry& g, const double* positions, int64_t n, int receivers, double reach, int k[3],
+              double thin = 1.0) {
     static const double scales[] = {1.0, 1.04, 1.08, 1.12, 1.17, 1.22, 1.28};
     double best = -1.0;
     int seen[7][3];
@@ -102,7 +109,7 @@ void fit_grid(const Geometry& g, const double* positions, int64_t n, int receive
     std::vector<int64_t> counts;
     for (double scale : scales) {
         int trial[3];
-        rule_grid(g, n, receivers, scale, trial);
+        rule_grid(g, n, receivers, scale, trial, thin);
         bool again = false;
         for (int s = 0; s < n_seen; s++) again = again || (seen[s][0] == trial[0] && seen[s][1] == trial[1] && seen[s][2] == trial[2]);
         if (again) continue;
@@ -155,7 +162,19 @@ TilePlan plan_tiles(const double* positions, int64_t n, const double* cell, int 
     if (shape) {
         std::memcpy(plan.grid, shape, sizeof(plan.grid));
     } else {
-        fit_grid(g, positions, n, receivers, reach, plan.grid);
+        // tiled-modes item 7: the wavefront's plan (boundary skins) in layers thinner along axis 0, so fewer rows
+        // are in flight between a tile's first and third sweep: the row pool. LOUP_TILE_WAVE_THIN=f (default 2;
+        // 1: cubic blocks). SrTiO3 8,008,065 atoms at cap 6,144: pool 0.229 -> 0.140 of the atoms for 1.3% more
+        // rows (CPU census, .tmp_o/thin.cpp).
+        double thin = 1.0;
+        if (boundary_skin > 0.0) {
+            thin = 2.0;
+            if (const char* e = std::getenv("LOUP_TILE_WAVE_THIN")) {
+                const double v = std::atof(e);
+                if (v >= 1.0 && v <= 8.0) thin = v;
+            }
+        }
+        fit_grid(g, positions, n, receivers, reach, plan.grid, thin);
     }
     const int* k = plan.grid;
     if (!(boundary_skin >= 0.0) || !std::isfinite(boundary_skin))

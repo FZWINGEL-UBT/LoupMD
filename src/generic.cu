@@ -2695,12 +2695,19 @@ void GenericModel::alloc_system(int N) {
             for (const auto& e : layers_[t]->x_extra[l]) add(e.src);
             for (const auto& e : layers_[t]->sc_extra[l]) add(e.src);
         }
-    if (lr_) lr_->alloc_system(lr_rows_ > 0 ? lr_rows_ : N);
+    if (lr_) {
+        lr_->set_chunk(lr_rows_ > 0 ? lr_chunk_ : 0);
+        lr_->alloc_system(lr_rows_ > 0 ? lr_rows_ : N);
+    }
     N_ = N;
 }
 
-void GenericModel::lr_resize(int n) {
-    if (lr_ && n > 0 && lr_->rows() != n) lr_->alloc_system(n);
+void GenericModel::lr_resize(int n, int chunk) {
+    if (!lr_ || n <= 0) return;
+    const int want = chunk > 0 && chunk < n ? chunk : 0;
+    if (lr_->rows() == n && lr_->chunk() == want) return;
+    lr_->set_chunk(chunk);
+    lr_->alloc_system(n);
 }
 
 size_t GenericModel::lr_bytes() const { return lr_ ? lr_->system_bytes() : 0; }
@@ -2709,6 +2716,7 @@ const float* GenericModel::lr_qt() const { return lr_ ? lr_->qt() : nullptr; }
 bool GenericModel::lr_mesh_on() const { return lr_ && lr_->mesh_on(); }
 double GenericModel::lr_row_bytes() const { return lr_ ? lr_->row_bytes() : 0.0; }
 size_t GenericModel::lr_kspace_bytes() const { return lr_ ? lr_->kspace_bytes() : 0; }
+double GenericModel::lr_chunk_row_bytes() const { return lr_ ? lr_->chunk_row_bytes() : 0.0; }
 double GenericModel::lr_scratch_row_bytes() const { return lr_ ? (double)lr_->widest_row_floats() * sizeof(float) : 0.0; }
 
 void GenericModel::ensure_edges(int E_cap) {

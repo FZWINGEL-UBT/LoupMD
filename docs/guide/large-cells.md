@@ -3,8 +3,10 @@
 LoupMD runs the whole cell in one pass when it fits the GPU. A larger cell is split into tiles. Each tile is a block
 of at most `receivers` atoms plus the atoms within the model's reach around it. The forces are the same as the
 whole-cell call to float32 rounding: the plan's bounds are 1e-7 eV/atom and 1e-5 eV/A with the hybrid GEMMs off
-(PLAN.md D60). A whole-cell run folds the chain of matrix products between two layers into one and a tiled run
-does not, which alone moves forces by about 2e-6 eV/A.
+(PLAN.md D60). On GPUs that build it (such as the RTX 5060 Ti), a whole-cell run folds the chain of matrix products
+between two layers into one, and so do the tiles of a two-layer model, wherever their state is kept (on the GPU
+in the plain order and, since 9 December 2026, in the wavefront's row pool and in host memory; not MACE-POLAR-1's
+state in host memory); the folded and unfolded orders of the same products differ by about 2e-6 eV/A in the forces.
 
 ## Choosing the mode
 
@@ -68,20 +70,20 @@ is what the call will hold, within a few percent (`docs/validation/capacity.md` 
 
 ## Long-range models (MACE-POLAR-1)
 
-MACE-POLAR-1's long-range part (its charge equilibration, SCF and k-space) needs the whole cell, but its
-message-passing layers do not. In tiles the layers run tile by tile as for any model, every layer's output is kept for
-the whole cell, and the long-range part runs once on the whole cell between the forward and the backward sweeps. The
-idea of splitting the force call at such a barrier comes from ERStream (Yu, Chen and Zhong, arXiv:2611.37665v1,
-Sec. II.A); what LoupMD took and what differs is in
-[ERSTREAM_IDEAS.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/ERSTREAM_IDEAS.md). The forces are the
-whole cell's to float32 rounding. The long-range part's own per-atom buffers stay whole, so the reach is smaller than
-for short-range models: on a 16 GB card POLAR-1-M runs 46,656 NaCl atoms in tiles, where the whole cell would need
-32 GB, and POLAR-1-S 110,592 atoms (34 GB whole). Where the tiles' state does not fit on the GPU, the plan keeps
-every layer's output in pinned host memory, and the long-range part reads it there over the bus: POLAR-1-M's
-46,656 atoms then need 9.0 instead of 10.5 GB on the card and take 1.7 instead of 0.7 s per force call. The
-wavefront cannot hold every layer's output for the whole cell, so `capacity="wavefront"` runs these models in the
-plain tiled order and the report says "tiled". Barostats and LAMMPS's `capacity tiled` are not built for these
-models.
+MACE-POLAR-1's long-range part (its charge equilibration, SCF and k-space) needs the whole cell, but its message-passing
+layers do not. In tiles the layers run tile by tile as for any model, every layer's output is kept for the whole cell,
+and the long-range part runs once on the whole cell between the forward and the backward sweeps. The idea of splitting
+the force call at such a barrier comes from ERStream (Yu, Chen and Zhong, arXiv:2611.37665v1, Sec. II.A); what LoupMD
+took and what differs is in
+[ERSTREAM_IDEAS.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/ERSTREAM_IDEAS.md). The forces are the whole
+cell's to float32 rounding. Where its own per-atom buffers for the whole cell do not fit, the long-range part runs its
+per-atom work in chunks of 8,192 atoms (only its charges, potentials and degree-l features stay whole), so on a 16 GB
+card POLAR-1-M runs 110,592 NaCl atoms in tiles (the whole cell would need 75 GB) and POLAR-1-S 512,000. Where the
+tiles' state does not fit on the GPU, the plan keeps every layer's output in pinned host memory, and the long-range part
+reads it there over the bus: POLAR-1-M's 46,656 atoms then need 9.0 instead of 10.5 GB on the card and take 1.6 instead
+of 0.7 s per force call, and up to 262,144 POLAR-1-M (681,472 POLAR-1-S) atoms plan on the 16 GB card. The wavefront
+cannot hold every layer's output for the whole cell, so `capacity="wavefront"` runs these models in the plain tiled
+order and the report says "tiled". Barostats and LAMMPS's `capacity tiled` are not built for these models.
 
 ## The wavefront
 
@@ -114,14 +116,16 @@ repository has the full record):
 | 5,000,000 | tiles, lists and layer state in host memory | 216 (32,768) | 11.33 GiB | 22.07 GiB | 10.105 |
 | 8,008,065 | wavefront, lists in host memory | 2,016 (6,144) | 11.62 GiB | 5.94 GiB | 16.906 |
 | 10,985,000 | wavefront, lists in host memory | 3,825 (4,096) | 11.58 GiB | 8.15 GiB | 24.206 |
+| 20,480,000 | wavefront, lists in host memory | 6,422 (4,096) | 11.04 GiB | 5.9 GiB | 37.898 |
 
 The 1,080,000-atom row is from 22 November 2026, when the tiles' folded state began to stay on the GPU. Before
 that, `auto` put the lists and the layer state in host memory there: 27 tiles of 65,536, 8.34 GiB, 5.58 GiB pinned,
 2.164 s. The other rows are older than the tiles' skip-chain fold, which takes about 5% off OMAT-0 medium's tiled
 calls on this card.
 
-121,945 atoms is the largest cube that runs whole there, and 10,985,000 the largest the plan accepts; 12,301,875
-atoms are refused. With OMAT-0 small, 20,480,000 atoms ran (24.5 s per force call). Other models, cards and host
+121,945 atoms is the largest cube that runs whole there. The 20,480,000-atom row is from 9 December 2026 (tiles in
+thin wavefront layers, 3 B per host list edge, 12 B per tile row; with 2.9 GB of the card held by another program);
+24,565,000 atoms are refused. With OMAT-0 small, 20,480,000 atoms ran (24.5 s per force call). Other models, cards and host
 memory give other limits: the plan decides from what it measures on the machine.
 
 ## What the tiled mode runs
