@@ -6616,9 +6616,10 @@ struct HostPipe {
     // kU / kD (tiled-modes item 4, the wavefront's host pool): the latest work queued up / down ([0] only; kD[1]: on
     // gdn)
     enum { kIn, kInUsed, kG, kGh, kFwd, kOut, kAdjIn, kAdjUsed, kU, kD, kEv };
-    cudaEvent_t ev[kEv][2] = {};
-    DeviceBufferGuard a[2], b[2];
-    HostBufferGuard in[2], out[2];
+    enum { kRing = 6 };  // census E4: the wavefront host pool's ring slots (wave_ring); the rest use two
+    cudaEvent_t ev[kEv][kRing] = {};
+    DeviceBufferGuard a[kRing], b[kRing];
+    HostBufferGuard in[kRing], out[kRing];
     std::vector<cudaEvent_t> tile_out;
     int tile_events(size_t n) {
         while (tile_out.size() < n) {
@@ -6704,6 +6705,7 @@ struct TiledState {
     HostBufferGuard stage_in, stage_out;  // pinned staging: ghost rows in, gradient rows out
     bool pipe = false;                    // the copies and host work overlapped (HostPipe)
     bool wpipe = false;                   // tiled-modes item 4: so for the wavefront's host pool
+    int wring = 2;                        // census E4: its ring slots each way (wave_ring)
     size_t pipe_floats = 0;               // floats per ring slot: the widest tile's rows of a layer's orders
     HostPipe hp;
     // tiled-modes item 8: the long range's host state pipelined: the next tile's ghost rows gathered on a host
@@ -6830,7 +6832,7 @@ static void release_tiled_state(LoupHandle* h) {
             keep(st->lp_in[k]);
             keep(st->lp_out[k]);
         }
-        for (int k = 0; k < 2; ++k) {
+        for (int k = 0; k < HostPipe::kRing; ++k) {
             keep(st->hp.in[k]);
             keep(st->hp.out[k]);
         }
@@ -7315,6 +7317,15 @@ static int64_t host_block_layout(const std::vector<loup::SweepStep>& steps, cons
 // `slack` sweeps 2 later (the order is otherwise kept; both moves keep the schedule valid), for a few tiles more in
 // flight: 8,480 -> 6,690 ms a call there at slack 1, 6,790 at 2, 6,770 at 4 and 8, pool rows +6.7% at 1.
 // LOUP_TILE_WAVE_SLACK=n (default 1; 0 the schedule as it is).
+// census E4: the wavefront host pool's ring slots each way (device a / b, pinned in / out): the inputs of up to R
+// sweeps 2 or 3 go up ahead and R outputs or gradients are on their way down. LOUP_TILE_WAVE_RING=R (2 to 6,
+// default 4). 3,407,360 OMAT-0 atoms at cap 16,384 (5060 Ti, slack 1): 6,684 / 6,495 / 6,391 ms a call at 2 / 3 / 4
+// slots (the device pool 6,160); each slot pair is a tile's rows of layer 0's outputs (about 55 MB there) on the
+// device and as much pinned.
+static int wave_ring() {
+    const char* e = std::getenv("LOUP_TILE_WAVE_RING");
+    return e && e[0] ? std::min((int)HostPipe::kRing, std::max(2, std::atoi(e))) : 4;
+}
 static int wave_host_slack() {
     const char* e = std::getenv("LOUP_TILE_WAVE_SLACK");
     return e && e[0] ? std::max(0, std::atoi(e)) : 1;
@@ -7649,7 +7660,7 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             hstate_host = (double)block_rows * lpa_h + 2.0 * rpr_h * rows;
             // tiled-modes item 4: the pipeline's four pinned stagings (its four device ring slots: the exact check,
             // which plans the pool without them where they do not fit)
-            if (pipe_plan) hstate_host += 4.0 * rpr_h * rows;
+            if (pipe_plan) hstate_host += 2.0 * wave_ring() * rpr_h * rows;
             global = n * 3.0 * sizeof(double) + 32.0 * (n + T * (rows - c)) + 4.0 * (n + T) +
                      (host ? 0.0 : dev_edge_b * n * epl);
             return 0;
@@ -7941,7 +7952,8 @@ exact_again:
         else if (host_edge3()) kept += 4.0 * std::max(e_max, 1.0);  // item 5: a packed list's decoded codes
         if (shape.wave) kept += 4.0 * (double)shape.rows_total;
         if (hstate == 0) kept += (shape.wave ? (double)shape.pool_rows : n) * (fold_x ? fold_per_atom : layer_per_atom);
-        else if ((hstate == 1 || (hstate == 2 && wave_pipe)) && !lr) kept += 4.0 * rpr_x * rows_max;
+        else if (hstate == 1 && !lr) kept += 4.0 * rpr_x * rows_max;
+        else if (hstate == 2 && wave_pipe && !lr) kept += 2.0 * wave_ring() * rpr_x * rows_max;  // census E4
         if (lr) kept += lr_whole + 4.0 * n;  // the head's buffers and the whole system's species (item 2)
         if (lr && hstate == 1) kept += 56.0 * n;  // the head's row-order arrays with the host state (item 2)
         // what the call adds within the fraction's reserve (its rules: the slots' set-up in the tiled call)
@@ -7949,9 +7961,10 @@ exact_again:
         // a plan of thousands of tiles holds more (13,720,000 atoms at cap 4,096: 12.4 GiB against 11.8 allowed).
         // Then the next smaller cap, or the refusal below. A cap the caller set is taken as it is.
         exact_fits = exact_ws + kept <= allowed;
-        if (!exact_fits && hstate == 2 && wave_pipe && exact_ws + kept - 4.0 * rpr_x * rows_max <= allowed) {
+        if (!exact_fits && hstate == 2 && wave_pipe && exact_ws + kept - 2.0 * wave_ring() * rpr_x * rows_max <=
+                                                           allowed) {
             wave_pipe = false;  // the host pool without its pipeline (the copies and host adds in the sweeps' order)
-            kept -= 4.0 * rpr_x * rows_max;
+            kept -= 2.0 * wave_ring() * rpr_x * rows_max;
             exact_fits = true;
         }
         if (dbg) {  // tiled-modes item 1: the device bytes per atom by item at this cap
@@ -7960,8 +7973,9 @@ exact_again:
             const double lists_b = host ? 0.0 : n * epl * (compact ? 8.0 : (double)kTileFullEdgeB);
             const double layer_b = hstate == 0 ? (shape.wave ? (double)shape.pool_rows : n) *
                                                      (fold_x ? fold_per_atom : layer_per_atom)
-                                               : ((hstate == 1 || (hstate == 2 && wave_pipe)) && !lr
-                                                      ? 4.0 * rpr_x * rows_max : 0.0);
+                                               : (hstate == 1 && !lr ? 4.0 * rpr_x * rows_max
+                                                  : hstate == 2 && wave_pipe && !lr
+                                                      ? 2.0 * wave_ring() * rpr_x * rows_max : 0.0);
             std::fprintf(stderr, "plan census: cap %d hstate %d host lists %d wave %d fold %d: %lld tiles, %.3f rows "
                          "per atom, pool %.3f of the atoms, %.1f edges per atom; per atom: tile rows %.1f B, whole "
                          "arrays 60 B, device list edges %.1f B, layer state %.1f B, adjoint rows %.1f B, long range "
@@ -8634,7 +8648,8 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 loup::set_error("tile host state: the copy stream could not be set up");
                 fail = 1;
             }
-            for (int k = 0; k < 2 && !fail; ++k)
+            st->wring = st->wpipe ? wave_ring() : 2;
+            for (int k = 0; k < st->wring && !fail; ++k)
                 fail |= alloc(st->hp.a[k], bytes) | alloc(st->hp.b[k], bytes) | halloc(st->hp.in[k], bytes) |
                         halloc(st->hp.out[k], bytes);
         }
@@ -9550,11 +9565,12 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     }
     size_t w_issued = 0, w_taken = 0;  // the sweeps 2 and 3 whose rows are queued up, and taken by their sweep
     int64_t w_dn = 0;                  // ring slot b's turn
-    auto w_prep = [&](size_t m) -> int {  // the m-th sweep 2 or 3's rows up into ring slot a[m % 2]
+    const int wR = st->wring;
+    auto w_prep = [&](size_t m) -> int {  // the m-th sweep 2 or 3's rows up into ring slot a[m % wR]
         const loup::SweepStep& sp = st->steps[(size_t)w_cons[m]];
         const TileList* tp = &lists[(size_t)sp.tile];
         const TileList& t = *tp;
-        const int b = (int)(m % 2);
+        const int b = (int)(m % (size_t)wR);
         CUDA_CHECK(cudaStreamWaitEvent(P.copy, P.ev[HostPipe::kInUsed][b], 0));  // its last reader took slot a[b]
         CUDA_CHECK(cudaStreamWaitEvent(P.copy, P.ev[HostPipe::kD][0], 0));
         if (sp.sweep == 3) CUDA_CHECK(cudaStreamWaitEvent(P.copy, P.ev[HostPipe::kD][1], 0));
@@ -9602,19 +9618,19 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         return 0;
     };
     auto w_advance = [&](int64_t done) -> int {  // queue the rows whose steps are queued (steps up to `done`)
-        while (w_issued < w_cons.size() && w_issued < w_taken + 2 && w_ready[w_issued] <= done)
+        while (w_issued < w_cons.size() && w_issued < w_taken + (size_t)wR && w_ready[w_issued] <= done)
             if (w_prep(w_issued++) != 0) return -1;
         return 0;
     };
     auto w_take = [&]() -> int {  // the next sweep 2 or 3: its ring slot a, waited for on the main stream
         while (w_issued <= w_taken)
             if (w_prep(w_issued++) != 0) return -1;
-        const int b = (int)(w_taken++ % 2);
+        const int b = (int)(w_taken++ % (size_t)wR);
         CUDA_CHECK(cudaStreamWaitEvent(h->stream, P.ev[HostPipe::kIn][b], 0));
         return b;
     };
     auto w_down = [&](const TileList& t, bool grad) -> int {  // a sweep 1's outputs or a sweep 2's gradients out
-        const int b = (int)(w_dn++ % 2);
+        const int b = (int)(w_dn++ % wR);
         CUDA_CHECK(cudaStreamWaitEvent(h->stream, P.ev[HostPipe::kOut][b], 0));  // slot b's last copy out is done
         int64_t off = 0;
         for (int l = 0; l < h->gen->hand_count(0); ++l) {

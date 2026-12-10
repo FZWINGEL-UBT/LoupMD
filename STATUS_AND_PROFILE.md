@@ -4585,3 +4585,11 @@ schedule (every sweep 1 one sweep 2 earlier, every sweep 3 one later, `LOUP_TILE
 ms (`0.761`), the device pool unchanged; 26,796,875 atoms on an RTX 4000 Ada (murphy, cap 65,536, host pool forced):
 66,555 -> 59,190 ms (`0.889`, A B B A); pool rows 1,389,000 -> 1,046,742; 29,160,000 atoms now plan cap 8,192 (was
 6,144).
+
+### 12.19 The wavefront host pool's ring slots (census E4)
+
+The host pool's ring of staging slots each way, 2 -> 4 (`LOUP_TILE_WAVE_RING`; ledger
+[tile-host-pool-ring](OPTIMISATION_LEDGER.md#tile-host-pool-ring)): the inputs of up to four sweeps 2 or 3 go up ahead
+and four outputs or gradients are on their way down. 3,407,360 OMAT-0 atoms at cap 16,384 on the 5060 Ti: 6,737 -> 6,406
+ms (`0.951`), 4% over the device pool's 6,160; 26,796,875 atoms on an RTX 4000 Ada (murphy, cap 65,536, host pool
+forced, where the host pool already ran at the device plan's 58.8 s): 58,952 -> 59,021 ms (`1.001`, A B B A).

@@ -495,7 +495,7 @@ def test_the_wavefronts_row_pool_in_host_memory_gives_the_device_pool_result(hos
     default (tiled-modes item 4) the copies and the host work run on the copy streams beside the sweeps. Same tiles
     and kernels: the device pool's numbers up to the order of the float32 sums, in the building call and a kept
     one; also with the host pool's schedule slack (census E3: LOUP_TILE_WAVE_SLACK, sweeps 1 earlier and sweeps 3
-    later) off and wider than the default."""
+    later) off and wider than the default, with two and six ring slots (census E4, LOUP_TILE_WAVE_RING)."""
     at = srtio3(1).repeat((32, 6, 6))                  # 5,760 atoms in a rod: several layers of tiles along it
     at.positions += np.random.default_rng(15).normal(scale=0.04, size=at.positions.shape)
     moved = at.positions + np.random.default_rng(16).normal(scale=0.01, size=at.positions.shape)
@@ -506,6 +506,7 @@ def test_the_wavefronts_row_pool_in_host_memory_gives_the_device_pool_result(hos
     monkeypatch.setenv("LOUP_TILE_HOST_LISTS", host_lists)
     monkeypatch.setenv("LOUP_TILE_HOST_PIPE", pipe)
     monkeypatch.setenv("LOUP_TILE_WAVE_SLACK", slack)
+    monkeypatch.setenv("LOUP_TILE_WAVE_RING", "2" if slack == "0" else "6")  # census E4: ring slots each way
     monkeypatch.setenv("LOUP_DEBUG_TILE_TIMES", "1")
 
     def run(state):
