@@ -1,6 +1,6 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 // Provenance: the Berendsen barostat of this file follows LAMMPS's fix_press_berendsen.cpp (cube-root dilation
-// at end_of_step).
+// at end_of_step); LAMMPS (GPL-2.0-only, (c) the LAMMPS developers, https://www.lammps.org); see NOTICE.md.
 // The variable cell's kernels (cell.hpp).
 #include "cell.hpp"
 

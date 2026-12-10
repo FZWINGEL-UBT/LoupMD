@@ -1,9 +1,11 @@
 # Third-party notices
 
-LoupMD is distributed under the MIT licence (`LICENSE`), with the exceptions this file lists. The code that
-follows ASE is under LGPL-2.1-or-later (owner decisions O6 of 15 November 2026 and O35 of 18 November 2026,
-`PLAN.md` §1.1), and because the engine's integrators are part of it, the compiled library `libloupmd.so` is
-distributed under LGPL-2.1-or-later as a whole. The compiled GEMM kernels are BSD-3-Clause. The LAMMPS package in
+LoupMD is distributed under the MIT licence (`LICENSE`), with the exceptions this file lists. The engine's
+integrators follow LAMMPS and are under GPL-2.0-only, as LAMMPS is (the owner's decision of 10 December 2026); the
+code that follows ASE (the optimisers and the minimiser) is under LGPL-2.1-or-later (owner decisions O6 of 15
+November 2026 and O35 of 18 November 2026, `PLAN.md` §1.1). Because the integrators are part of it, the compiled
+library `libloupmd.so` is distributed under GPL-2.0-only as a whole (LGPL-2.1 section 3 lets its LGPL parts be
+distributed under the GPL). The compiled GEMM kernels are BSD-3-Clause. The LAMMPS package in
 `lammps/` is GPL-2.0, as LAMMPS is (`lammps/LICENSE`, the owner's decision of 19 November 2026): it is built into
 LAMMPS, reaches the engine only through `include/loupmd.h`, and is not in the wheel. The files below are binaries or generated sources; each
 is listed with what it was made from. `tests/test_notice.py` checks that every tracked binary and generated file
@@ -103,16 +105,14 @@ rounding, are distributed under **LGPL-2.1-or-later**, not MIT. Each starts with
 | `loupmd/optimize/lbfgs.py` | `ase/optimize/lbfgs.py` (`LBFGS` without line search) |
 | `loupmd/optimize/fire.py` | `ase/optimize/fire.py` (`FIRE` without the downhill check) |
 | `loupmd/optimize/cell.py` | `ase/filters.py` (`UnitCellFilter`'s cell mapping and `FrechetCellFilter`) |
-| `src/integrator.cu` | the thermostats and barostats of `ase/md`, as CUDA kernels; the section "Integrators that follow ASE's conventions" lists each |
-| `src/cell.cu` | `ase/md/nptberendsen.py` (the Berendsen barostat; the file's other kernels are the engine's variable cell) |
 | `src/minimize.cu` | `ase/optimize/lbfgs.py`: the device part of `loupmd/optimize/lbfgs.py` |
 
 The records of `loupmd/optimize/__init__.py` and `loupmd/integrators.py` and the classes of `loupmd/ase/` take
 ASE's argument names and defaults (an interface, not ported code) and are MIT.
 
-**The compiled library.** `libloupmd.so` (in the wheel: `loupmd/_lib/libloupmd.so`) is linked from these kernels
-and the rest of the engine, and is distributed under LGPL-2.1-or-later as a whole; the other source files it is
-built from stay MIT. The complete source of a release's library is this repository at the tag of that version
+**The compiled library.** `libloupmd.so` (in the wheel: `loupmd/_lib/libloupmd.so`) is linked from these kernels,
+the integrator kernels that follow LAMMPS (below) and the rest of the engine, and is distributed under GPL-2.0-only
+as a whole; the other source files it is built from stay MIT, and `src/minimize.cu` stays LGPL-2.1-or-later. The complete source of a release's library is this repository at the tag of that version
 (`v<version>`, <https://github.com/FZWINGEL-UBT/LoupMD>), and `tools/release/` holds the build. The package loads
 the library at run time; `LOUP_LIB` names another build to load in its place.
 
@@ -144,24 +144,33 @@ rewrites them into LoupMD's layout without changing a value. The damping paramet
 LoupMD's own; simple-dftd3 (LGPL-3.0-or-later) is used only as an external reference in the tests and the
 bake-off, never copied or linked.
 
-## Integrators that follow ASE's conventions (`src/integrator.cu`, `src/cell.cu`)
+## Integrators that follow LAMMPS (GPL-2.0-only)
 
-The thermostats and barostats below are CUDA kernels written for the engine. Each implements a published algorithm
-and follows ASE 3.27's class of the same name in its argument meanings, its coefficients and its order of
-operations, so that a LoupMD run agrees with ASE's to rounding (the tests compare them). No ASE source file was
-copied; the comments name the ASE class each one follows. Because they were written from ASE's implementation,
-the owner decided on 18 November 2026 (O35, `PLAN.md` D81) to distribute them under ASE's licence,
-LGPL-2.1-or-later, as decision O6 did for the optimisers. The commits before that decision marked them MIT.
+Since version 0.0.7 the engine's thermostats and barostats follow LAMMPS's fixes in their equations, coefficients
+and order of operations, so that a LoupMD run agrees with LAMMPS's to rounding (the tests compare them against
+reimplementations of the fixes). They are CUDA kernels written for the engine; the comments name the LAMMPS file
+each one follows. Because they were written from LAMMPS's implementation, the owner decided on 10 December 2026 to
+distribute them under LAMMPS's licence, GPL-2.0-only (LAMMPS: (c) the LAMMPS developers,
+<https://www.lammps.org>). Each file starts with an `SPDX-License-Identifier: GPL-2.0-only` line and a provenance
+line. The licence text is `LICENSES/GPL-2.0-only.txt`. Versions 0.0.1 to 0.0.8 marked these files
+LGPL-2.1-or-later.
 
-| Kernel section | Algorithm | Follows (ASE 3.27) |
-| --- | --- | --- |
-| `src/integrator.cu`: Langevin and velocity Verlet steps, `fix_com` | Langevin dynamics, velocity Verlet | `Langevin`, `VelocityVerlet` |
-| `src/integrator.cu`: CSVR | Bussi, Donadio, Parrinello, J. Chem. Phys. 126, 014101 (2007) | `Bussi` |
-| `src/integrator.cu`: Nose-Hoover chain | Martyna, Klein, Tuckerman (1992); Tuckerman et al. (2006); Suzuki-Yoshida coefficients | `NoseHooverChainNVT` |
-| `src/integrator.cu`: Berendsen thermostat | Berendsen et al., J. Chem. Phys. 81, 3684 (1984) | `NVTBerendsen` |
-| `src/integrator.cu`: Langevin BAOAB NPT | Leimkuhler and Matthews' BAOAB with a barostat | `LangevinBAOAB` |
-| `src/integrator.cu`: Martyna-Tobias-Klein NPT | Martyna, Tobias, Klein, J. Chem. Phys. 101, 4177 (1994) | `IsotropicMTKNPT` |
-| `src/cell.cu`: Berendsen barostat | Berendsen et al. (1984) | `NPTBerendsen` (isotropic and per axis) |
+| GPL file | Follows (LAMMPS) |
+| --- | --- |
+| `src/integrator.cu` | `fix_nve.cpp`, `fix_langevin.cpp`, `EXTRA-FIX/fix_temp_csvr.cpp`, `fix_nh.cpp`, `fix_temp_berendsen.cpp`, `fix_press_berendsen.cpp`, `fix_press_langevin.cpp` and LAMMPS's `fix baoab` |
+| `src/cell.cu` | `fix_press_berendsen.cpp` (the Berendsen barostat; the file's other kernels are the engine's variable cell) |
+
+| Kernel section | Follows (LAMMPS) |
+| --- | --- |
+| `src/integrator.cu`: velocity Verlet, `fix_com` | `fix nve`, `fix momentum` |
+| `src/integrator.cu`: Langevin | `fix langevin` (Schneider-Stoll) |
+| `src/integrator.cu`: CSVR | `fix temp/csvr` |
+| `src/integrator.cu`: Nose-Hoover chain | `fix nvt` |
+| `src/integrator.cu`: Berendsen thermostat | `fix temp/berendsen` |
+| `src/integrator.cu`: Langevin barostat (LangevinBAOAB, BAOAB with a pressure) | `fix press/langevin` |
+| `src/integrator.cu`: BAOAB | `fix baoab` |
+| `src/integrator.cu`: Martyna-Tobias-Klein NPT | `fix npt` |
+| `src/cell.cu`: Berendsen barostat | `fix press/berendsen` |
 
 ## Run-time libraries that are not shipped
 

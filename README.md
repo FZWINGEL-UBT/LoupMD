@@ -50,10 +50,10 @@ version's files with their checksums.
 
 ## Licence
 
-LoupMD's own code is MIT-licensed (`LICENSE`). The code that follows ASE is LGPL-2.1-or-later, as ASE is: the
-optimisers, and in the engine the thermostats, the barostats and the minimiser. The compiled engine library
-(`libloupmd.so`) contains them and is distributed under LGPL-2.1-or-later as a whole; its source is the repository
-at the release's tag. The tensor-core GEMM kernels compiled from CUTLASS headers are BSD-3-Clause. `NOTICE.md`
+LoupMD's own code is MIT-licensed (`LICENSE`). The engine's thermostats and barostats follow LAMMPS's fixes and
+are GPL-2.0-only, as LAMMPS is; the code that follows ASE is LGPL-2.1-or-later, as ASE is: the optimisers and the
+engine's minimiser. The compiled engine library (`libloupmd.so`) contains them and is distributed under GPL-2.0-only
+as a whole; its source is the repository at the release's tag. The tensor-core GEMM kernels compiled from CUTLASS headers are BSD-3-Clause. `NOTICE.md`
 lists every file of each, the origins of the data, and the licences of the run-time dependencies. Each MACE model
 keeps its own licence, which `loupmd models` prints. The LAMMPS package in `lammps/` is GPL-2.0, as LAMMPS is
 (`lammps/LICENSE`); it is not part of the wheel.

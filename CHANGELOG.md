@@ -13,6 +13,15 @@
 - Docstrings, header comments and the documentation describe the integrators as LAMMPS's fixes, as the engine has
   run them since 0.0.7 (they still said ASE's). The Nose-Hoover chain's masses follow the target temperature, as
   in `fix nvt`.
+- Licence: the engine's integrator kernels (`src/integrator.cu`, `src/cell.cu`) follow LAMMPS's fixes and are
+  GPL-2.0-only, as LAMMPS is (they were marked LGPL-2.1-or-later, after ASE, which they no longer follow); the
+  compiled library `libloupmd.so` is therefore GPL-2.0-only as a whole. The optimisers and the minimiser still
+  follow ASE and stay LGPL-2.1-or-later. `NOTICE.md` lists the files; `LICENSES/GPL-2.0-only.txt` ships.
+- Fixed: `lm.md(..., integrator=record, timestep_fs=0.5)` ignored the explicit 0.5 when the record had another
+  timestep (0.5 was taken for "not given"); any explicit timestep that differs from the record's is now refused.
+- Fixed: the accuracy gate of a run at constant pressure (`check="gate"`) builds the two strained copies
+  `GateConfig.strain` describes (the cell scaled by 1 +- strain); the setting was never read.
+- `Simulation.relax` refuses a run with capacity mode `tiled` or `wavefront` up front (it tried the whole cell).
 - Documentation: reorganised into getting started, running simulations, models and physics, interfaces,
   performance, LoupGYM, reference and help; new pages for LAMMPS and for quenching a run; every page checked
   against the code.

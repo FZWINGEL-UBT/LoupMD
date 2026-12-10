@@ -59,7 +59,7 @@ BAOAB splitting. For the BAOAB splitting use `BAOAB`, with or without a pressure
 | `lm.md(..., ensemble="NPT")` without `integrator=` | `LangevinBAOAB` with `pressure_GPa=` and `cell_mode=` |
 
 The record decides the ensemble. An `ensemble=` other than `"NVT"` that names another ensemble is an error, and a
-`temperature_K=` that differs from the record's is an error. A `timestep_fs=` other than the default 0.5 must equal the
+`temperature_K=` that differs from the record's is an error. A `timestep_fs=` given beside a record must equal the
 record's timestep; when a record is given, its timestep is the one used.
 
 The default friction of `lm.md` and `loupmd md` is 0.02 per ASE time unit, which is 0.001965 per fs

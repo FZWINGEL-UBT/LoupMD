@@ -76,9 +76,11 @@ def configs(set_name, environ=None):
     return _BUILDERS[set_name](environ)
 
 
-def user_configs(structures, gate_config, seed=SEED):
+def user_configs(structures, gate_config, seed=SEED, strained=False):
     """Rattled copies of the user's structures (files or ``Atoms``): ``gate_config.copies`` of each, displaced by a
-    normal distribution of width ``gate_config.rattle_A``. Names are ``<file stem>_r<k>``."""
+    normal distribution of width ``gate_config.rattle_A``. Names are ``<file stem>_r<k>``. ``strained`` (a run at
+    constant pressure) adds two copies whose cell is scaled by ``1 + gate_config.strain`` and ``1 -
+    gate_config.strain`` with the atoms, then rattled: ``<file stem>_s+`` and ``<file stem>_s-``."""
     import numpy as np
     from ase.io import read
 
@@ -100,4 +102,9 @@ def user_configs(structures, gate_config, seed=SEED):
             at = atoms.copy()
             at.positions += rng.normal(0.0, gate_config.rattle_A, size=at.positions.shape)
             out.append((f"{name}_r{k}", at))
+        for sign in ((1, "+"), (-1, "-")) if strained else ():
+            at = atoms.copy()
+            at.set_cell(atoms.cell[:] * (1.0 + sign[0] * gate_config.strain), scale_atoms=True)
+            at.positions += rng.normal(0.0, gate_config.rattle_A, size=at.positions.shape)
+            out.append((f"{name}_s{sign[1]}", at))
     return out

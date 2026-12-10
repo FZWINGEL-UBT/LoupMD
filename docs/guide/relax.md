@@ -140,8 +140,9 @@ The integrators are described in [integrators](../reference/integrators.md) and 
 ## Large cells
 
 Relaxation has no tiled mode. `lm.optimize.relax` and `loupmd relax` take no capacity option and make their force
-calls on the whole-system engine of the force field. A D3 term is refused where the engine has none, which includes
-the tiled engine. For cells larger than the GPU, see [large cells](large-cells.md).
+calls on the whole-system engine of the force field, so a cell larger than the GPU does not fit them.
+`Simulation.relax` refuses a run made with capacity mode `tiled` or `wavefront` (`PlanRefused`). For cells larger
+than the GPU, see [large cells](large-cells.md).
 
 ## What is refused
 

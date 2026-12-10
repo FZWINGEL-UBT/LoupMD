@@ -56,11 +56,11 @@ def test_the_extras(project):
 
 def test_licence_and_the_files_that_ship(project):
     meta = project["project"]
-    assert meta["license"] == "MIT AND BSD-3-Clause AND LGPL-2.1-or-later"
+    assert meta["license"] == "MIT AND BSD-3-Clause AND LGPL-2.1-or-later AND GPL-2.0-only"
     for name in meta["license-files"]:
         assert (ROOT / name).is_file(), name
-    assert {"LICENSE", "NOTICE.md", "cubins/LICENSE.cutlass", "LICENSES/LGPL-2.1-or-later.txt"} <= set(
-        meta["license-files"])
+    assert {"LICENSE", "NOTICE.md", "cubins/LICENSE.cutlass", "LICENSES/LGPL-2.1-or-later.txt",
+            "LICENSES/GPL-2.0-only.txt"} <= set(meta["license-files"])
     # Every file that says it is LGPL is listed in NOTICE.md, and NOTICE.md lists no other.
     import re
 
@@ -84,8 +84,13 @@ def test_licence_and_the_files_that_ship(project):
                   if text.startswith(("# SPDX-License-Identifier: LGPL-2.1-or-later",
                                       "// SPDX-License-Identifier: LGPL-2.1-or-later")))
     assert lgpl == rows("## Modules ported from ASE") and lgpl
-    # The engine's integrators and its minimiser follow ASE and carry its licence (owner decision O35).
-    assert {"src/integrator.cu", "src/cell.cu", "src/minimize.cu"} <= set(lgpl)
+    # The engine's minimiser follows ASE and carries its licence (owner decision O35).
+    assert "src/minimize.cu" in lgpl
+    # The engine's integrators follow LAMMPS and carry its licence (the owner's decision of 10 December 2026).
+    gpl = sorted(name for name, text in texts.items()
+                 if text.startswith(("# SPDX-License-Identifier: GPL-2.0-only",
+                                     "// SPDX-License-Identifier: GPL-2.0-only")))
+    assert gpl == rows("## Integrators that follow LAMMPS") == ["src/cell.cu", "src/integrator.cu"]
     # A block under LGPL inside an MIT file is marked at both ends, and NOTICE.md names the file. A file may hold
     # several such blocks (src/engine.cu: the whole loop's integrators and the tiled MD's barostats), each closed
     # before the next opens.

@@ -43,7 +43,8 @@ Licences (`LICENCE_TEXT`):
 | ASL | Academic Software License (non-commercial use only), https://github.com/gabor1/ASL |
 | MIT | MIT License |
 
-LoupMD's own code is MIT-licensed. The engine library is LGPL-2.1-or-later; the third-party components and their
+LoupMD's own code is MIT-licensed. The engine library is GPL-2.0-only (its integrators follow LAMMPS; the
+optimisers that follow ASE are LGPL-2.1-or-later); the third-party components and their
 licences are listed in [NOTICE.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/NOTICE.md). The run report
 names the model's licence.
 

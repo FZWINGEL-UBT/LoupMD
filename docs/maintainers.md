@@ -31,7 +31,7 @@ has had, so a mistake found after the upload needs a new version number.
 1. Tag the commit the wheel was built from: `git tag -a v0.0.9 -m "LoupMD 0.0.9"`.
 2. Upload the wheel to PyPI with an API token of the project:
    `python -m twine upload dist/release-<version>-<commit>/loupmd-<version>-*.whl`.
-3. Push the branch and the tag. The tag is where the source of the LGPL library is offered (`NOTICE.md`). A push of
+3. Push the branch and the tag. The tag is where the source of the GPL library is offered (`NOTICE.md`). A push of
    the release branch that touches the documentation sources rebuilds the site
    ([development](development.md#build-this-site)); a tag push does not.
 4. Make the GitHub release from the same folder, so that it holds the file that is on PyPI:

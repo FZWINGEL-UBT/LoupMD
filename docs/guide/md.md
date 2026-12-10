@@ -37,8 +37,8 @@ result = lm.md("structure.cif", model="omat0-medium", integrator=nhc, steps=10_0
 ```
 
 The record decides the ensemble. A thermostat's temperature, friction and time constant have no defaults. A
-`temperature_K=` that differs from the record's temperature is an error, and so is a `timestep_fs=` other than the
-default 0.5 that differs from the record's timestep; when a record is given, its timestep is the one used.
+`temperature_K=` that differs from the record's temperature is an error, and so is any `timestep_fs=` that differs
+from the record's timestep; when a record is given, its timestep is the one used.
 
 The centre of mass (`fixcm`), the degrees of freedom and the cases where each record runs (whole cell, tiled device
 loop, tiled host loop) are in [Integrators](../reference/integrators.md#centre-of-mass-and-degrees-of-freedom). Atoms
@@ -123,7 +123,8 @@ restart_every=10_000)` passed as `output=`; `loupmd.output.read_thermo` and `rea
 
 ## The accuracy gate
 
-`check="gate"` (`--check gate`) runs the accuracy gate on rattled copies of the structure before the first step:
+`check="gate"` (`--check gate`) runs the accuracy gate on rattled copies of the structure before the first step
+(at constant pressure also on two copies with the cell scaled by 1 +- `GateConfig.strain`, default 0.02):
 energy, forces and stress against MACE in float64 must be within three times MACE float32's own deviation, or below
 0.01 meV/atom, 1e-5 eV/A and 1e-7 eV/A^3. A failed gate raises `GateFailed` and nothing runs. The gate needs the
 export extra (torch, mace-torch); without it `check="gate"` raises `GateUnavailable`, and `check="allow_unavailable"`

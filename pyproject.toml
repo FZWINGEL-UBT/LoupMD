@@ -9,10 +9,12 @@ description = "Molecular dynamics with MACE potentials on a C++/CUDA engine"
 readme = "README.md"
 requires-python = ">=3.10"
 # MIT for LoupMD; BSD-3-Clause for the tensor-core GEMM kernels compiled from CUTLASS headers; LGPL-2.1-or-later
-# for the code that follows ASE: the optimiser modules (PLAN.md decision O6) and the engine's integrator and
-# minimiser kernels, and with them the compiled library as a whole (O35). NOTICE.md lists the files of each.
-license = "MIT AND BSD-3-Clause AND LGPL-2.1-or-later"
-license-files = ["LICENSE", "NOTICE.md", "cubins/LICENSE.cutlass", "LICENSES/LGPL-2.1-or-later.txt"]
+# for the code that follows ASE (the optimiser modules, PLAN.md decision O6, and the engine's minimiser, O35);
+# GPL-2.0-only for the engine's integrator kernels, which follow LAMMPS, and with them the compiled library as a
+# whole (the owner's decision of 10 December 2026). NOTICE.md lists the files of each.
+license = "MIT AND BSD-3-Clause AND LGPL-2.1-or-later AND GPL-2.0-only"
+license-files = ["LICENSE", "NOTICE.md", "cubins/LICENSE.cutlass", "LICENSES/LGPL-2.1-or-later.txt",
+                 "LICENSES/GPL-2.0-only.txt"]
 authors = [{ name = "Fabian Zwingel" }]
 keywords = ["molecular dynamics", "MACE", "machine-learned interatomic potentials", "CUDA"]
 classifiers = [

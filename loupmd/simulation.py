@@ -355,13 +355,14 @@ class Simulation:
         return cost
 
     def _run_gate(self):
-        """The accuracy gate on rattled copies of the structure; the run does not start when it fails."""
+        """The accuracy gate on rattled copies of the structure (at constant pressure two strained copies more); the run
+        does not start when it fails."""
         from . import validate
 
         ff = self.force_field
         options = dict(head=ff.head, sha256=ff.sha256, structures=[self._atoms], gate_config=self.gate_config,
                        charge=ff.charge, spin_multiplicity=ff.spin_multiplicity, device=ff.device,
-                       environ=ff._environ)
+                       environ=ff._environ, strained=self._npt)
         try:
             record = validate.run_gate(str(ff.path), **options)
         except GateUnavailable as error:
@@ -416,6 +417,10 @@ class Simulation:
                              why="the simulation's cell is fixed when it is made",
                              next_step="Relax the structure with lm.optimize.relax(..., cell_filter=...) first and "
                                        "make the Simulation from result.atoms.")
+        if self.capacity.mode in ("tiled", "wavefront"):
+            raise PlanRefused(f"relaxing a run with capacity mode {self.capacity.mode!r}",
+                              why="the relaxation evaluates the whole cell at once; it has no tiled mode",
+                              next_step="Relax a cell that fits the GPU whole, or start the run unrelaxed.")
         result = optimize.relax(self.force_field, self._atoms, optimizer, fmax=fmax, steps=steps, skin=self.skin,
                                 dispersion=self.dispersion)
         self._atoms.set_positions(result.atoms.positions)

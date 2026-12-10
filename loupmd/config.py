@@ -373,7 +373,7 @@ class GateConfig:
 
     rattle_A: float = 0.05                    # standard deviation of the displacement of each copy
     copies: int = 2                           # rattled copies gated
-    strain: float = 0.02                      # not read: the gate builds rattled copies only
+    strain: float = 0.02                      # NPT runs: two copies more, the cell scaled by 1 +- strain
     reference_device: Literal["auto", "cuda", "cpu"] = "auto"   # auto: the GPU, then the CPU when memory runs out
     cpu_float64_time_limit_s: float = 300.0   # the CPU is tried only if its estimated time is within this; 0: never
 

@@ -1,7 +1,8 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
-// Provenance: the integrators of this file follow LAMMPS (fix_nve.cpp, fix_langevin.cpp, EXTRA-FIX/fix_temp_csvr.cpp,
-// fix_nh.cpp, fix_temp_berendsen.cpp, fix_press_berendsen.cpp, fix_press_langevin.cpp) in their equations,
-// coefficients, and order of operations, using GPU Philox (cuRAND) for stochastic draws.
+// SPDX-License-Identifier: GPL-2.0-only
+// Provenance: the integrators of this file follow LAMMPS (GPL-2.0-only, (c) the LAMMPS developers,
+// https://www.lammps.org): fix_nve.cpp, fix_langevin.cpp, EXTRA-FIX/fix_temp_csvr.cpp, fix_nh.cpp,
+// fix_temp_berendsen.cpp, fix_press_berendsen.cpp, fix_press_langevin.cpp and fix baoab, in their equations,
+// coefficients and order of operations, using GPU Philox (cuRAND) for stochastic draws; see NOTICE.md.
 #include <cuda_runtime.h>
 #include <curand_kernel.h>
 #include <cmath>

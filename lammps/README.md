@@ -19,5 +19,5 @@ cmake --build build -j 8
 ```
 
 The files in `lammps/` are built into LAMMPS and are distributed under the GNU General Public License version 2,
-as LAMMPS is (`lammps/LICENSE`; the owner's decision of 19 November 2026). `libloupmd.so` keeps LoupMD's licence
-and is linked through its C interface (`include/loupmd.h`).
+as LAMMPS is (`lammps/LICENSE`; the owner's decision of 19 November 2026). `libloupmd.so` is GPL-2.0-only too (its
+integrators follow LAMMPS; `NOTICE.md`) and is linked through its C interface (`include/loupmd.h`).

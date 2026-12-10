@@ -566,6 +566,15 @@ def test_baoab_npt_is_refused_in_tiled_mode_by_name(setup):
         loupmd.Simulation(at, ff, integrator=record, capacity=CapacityConfig(mode="tiled", receivers=8))
 
 
+def test_a_tiled_run_refuses_to_relax_its_structure(setup):
+    from loupmd.config import CapacityConfig
+
+    sim = loupmd.Simulation(setup.atoms, setup.force_field(), integrator=integrators.NVE(timestep_fs=1.0),
+                            capacity=CapacityConfig(mode="tiled", receivers=8))
+    with pytest.raises(PlanRefused, match="relaxing a run with capacity mode 'tiled'"):
+        sim.relax()
+
+
 def test_the_report_names_baoab_npt_and_nvt():
     from loupmd import report
 
