@@ -42,29 +42,29 @@ TUNED_CC = {120, 89, 86}
 TUNED_GENERIC = TUNED_CC | {80}
 FOLDS = {120, 80, 86, 89}
 NB_GROUPS = {120, 80, 89, 86, 100}
-POLAR_FOLD = {120, 80}
+POLAR_FOLD = {120, 80, 86, 89, 90, 100}
 
 
 def defaults(cc: int, lr: bool) -> dict[str, str]:
     """The value each GPU-gated switch takes on compute capability ``cc`` (major * 10 + minor) by default."""
     on = lambda b: "1" if b else "0"  # noqa: E731
     d = {
-        "LOUP_W2T_HALF": on(cc in TUNED_GENERIC), "LOUP_LIN_HALF": on(cc in TUNED_GENERIC and not lr),
+        "LOUP_W2T_HALF": on(cc in TUNED_GENERIC), "LOUP_LIN_HALF": on(cc in TUNED_GENERIC | {90, 100} and not lr),
         "LOUP_W2F_HALF": on(cc in TUNED_GENERIC),
         "LOUP_SPECIES_TABLES": on(cc in (TUNED_GENERIC if lr else FOLDS)),
         "LOUP_CONV_TUNE": on(cc in (TUNED_CC if lr else TUNED_GENERIC)),
-        "LOUP_OWN_EXT": on(cc in TUNED_CC),
+        "LOUP_OWN_EXT": on(cc in TUNED_CC or (lr and cc in (90, 100))),
         "LOUP_NB_GROUPS": on(cc in NB_GROUPS),
-        "LOUP_GATE_FWD_L1": "1" if cc in TUNED_CC else "0",
+        "LOUP_GATE_FWD_L1": "0",
         "LOUP_GATE_FWD_L0": "1" if cc in TUNED_CC else "2",
         "LOUP_NL_ONEPASS": "0",
     }
     if lr:  # W2T / W2F halves need POLAR's h2 on long-range models
-        d["LOUP_POLAR_H2"] = on(cc in TUNED_GENERIC)
+        d["LOUP_POLAR_H2"] = "0"
         d["LOUP_POLAR_FOLD"] = on(cc in POLAR_FOLD)
         d["LOUP_POLAR_HFOLD"] = "3" if cc in TUNED_GENERIC else "0"
     else:  # the chain fold: short-range models only
-        d["LOUP_CHAIN_FOLD"] = on(cc in FOLDS)
+        d["LOUP_CHAIN_FOLD"] = on(cc in FOLDS | {90, 100})
     return d
 
 

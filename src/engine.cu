@@ -3024,7 +3024,9 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
             if (const char* e = std::getenv("LOUP_FORCE_TC"); e && e[0] == '1') h->force_tc = true;
             if (const char* e = std::getenv("LOUP_GATE_FUSE"); e && e[0] == '0') h->gate_fuse = false;
             if (const char* e = std::getenv("LOUP_GATE_FUSE_FWD"); e && e[0] == '0') h->gate_fuse_fwd = false;
-            h->gate_fwd_l1 = tuned_cc ? 1 : 0;
+            // off by default since the per-GPU screen of 9 December 2026: on 12.0, 8.9 and 8.6 it won or tied in
+            // every case with 0 (MH-1 0.93-0.95, MACE-POLAR-1-M 0.86-0.91 of the step, the others +-1%)
+            h->gate_fwd_l1 = 0;
             if (const char* e = std::getenv("LOUP_GATE_FWD_L1"); e && e[0] >= '0' && e[0] <= '2')
                 h->gate_fwd_l1 = e[0] - '0';
             h->gate_fwd_l0 = tuned_cc ? 1 : 2;
@@ -3076,6 +3078,9 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
         const char* lr_hyb = std::getenv("LOUP_LR_HYBRID");
         if (!h->gen->has_lr() || (lr_hyb && lr_hyb[0] == '1')) h->hyb.init(device_id);
         if (cc80 && !h->hyb.loaded && !own_ext_env) h->own_ext = true;  // float32 SIMT GEMMs only (see own_ext)
+        // H100 / H200 and B200: MACE-POLAR-1 (no hybrid cubin) 0.96 / 0.85 of the step with own_ext (screen of
+        // 9 December 2026); the short-range models tie, so they keep the plain path
+        if ((h->is_cc90 || h->is_cc100) && h->gen->has_lr() && !own_ext_env) h->own_ext = true;
         h->load_disk_plans(device_id);
         if (const char* b = std::getenv("LOUP_TILE_GEMM_BUCKETS")) h->gemm_buckets = std::atoi(b) != 0;
         loup::sgemm128_init();
