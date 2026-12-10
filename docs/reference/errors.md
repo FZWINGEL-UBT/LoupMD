@@ -5,6 +5,18 @@ unchanged: a failed download raises `OSError`, and an unknown keyword to an ASE 
 All classes are importable from the top-level package: `lm.InputError`, `lm.PlanRefused`, and so on. A refused
 setting is never replaced by another silently; the error says what was refused and why.
 
+```python
+import loupmd as lm
+
+try:
+    result = lm.md("structure.cif", model="omat0-medium", temperature_K=300, steps=10_000)
+except lm.PlanRefused as error:
+    for reason in error.reasons:
+        print("refused:", reason)
+except lm.LoupError as error:
+    print(error)            # what, Why:, Next:
+```
+
 ## Message shape
 
 A `LoupError` is made as `LoupError(what, why=None, next_step=None)`. Its message has up to three lines:
@@ -37,17 +49,35 @@ Next: Download the release again (download=True), or pass trusted=True to load t
 | `CacheLocationError` | | | the cache root lies inside the Python installation (`sys.prefix`) |
 | `BackendError` | `RuntimeError` | `call` (the C function) | a call into `libloupmd` failed or was refused; `what` is the library's own message (`loup_last_error`). Also: the library cannot be loaded, or its C interface version differs from the package's |
 | `UnsupportedModel` | | `signature` (the first missing kernel signature) | the library has no compiled kernels for the model's symmetric contraction, and no kernel plugin for it is in the cache |
-| `ModelElementError` | | | the structure has an element the model has no embedding for; raised before anything is exported |
+| `ModelElementError` | | | the structure has an element the model has no embedding for, raised before anything is exported; also raised by LoupGYM when a base bundle or the training frames have elements the model does not have |
 | `PlanRefused` | `ValueError` | `reasons` (a tuple) | the run cannot be planned as asked: an unsupported combination (for example a barostat with fixed atoms, `fixcm=True` with fixed atoms, an integrator the tiled mode does not run, a dispersion correction for a model whose data contains dispersion). `reasons` lists every reason at once; the message starts with `plan refused:` |
 | `CapacityError` | | | the system does not fit the GPU in the execution mode asked for. Defined and exported; no code path of this version raises it |
-| `GateFailed` | | `gate_record` | the accuracy gate on the user's structure failed: LoupMD's energy, forces or stress are further from MACE float64 than three times MACE float32's own deviation (`check="gate"` or `"allow_unavailable"`) |
-| `GateUnavailable` | | `gate_record` | the gate's reference could not be computed: the export extra is missing, or no device has the memory for MACE float64 (`check="gate"`; with `"allow_unavailable"` the run goes on and records it) |
+| `GateFailed` | | `gate_record` | the accuracy gate on the user's structure failed: LoupMD's energy, forces or stress are further from MACE float64 than three times MACE float32's own deviation. Also raised by LoupGYM when a distilled student's bundle fails the same gate (`loupgym/distill/publish.py`) |
+| `GateUnavailable` | | `gate_record` | the gate's reference could not be computed: the export extra is missing, or no device has the memory for MACE float64 and the CPU fallback is not allowed |
 | `RestartMismatch` | | | a restart does not belong to this model, element set or atom count; the restart file or `simulation.json` is missing or of another format; the output chunks do not match the restart |
 | `NonFiniteError` | | | a non-finite energy, force or thermo value stopped a run or a relaxation; it is never patched over |
 | `CellDivergedError` | | `step` | an NPT run's cell left the range its integrator allows; `step` is the step whose cell was checked |
 
 A resume checks the restart, the model and the output chunks before it changes anything, so a `RestartMismatch`
 leaves the output directory as it was ([Restart](../guide/restart.md)).
+
+### Where the accuracy gate raises
+
+The gate is selected with `check=` on a run (`lm.md`, `lm.Simulation`) and is described in
+[Models](models.md). The three modes behave as follows:
+
+| `check` | Gate fails | Reference unavailable | The run |
+| --- | --- | --- | --- |
+| `"skip"` (default) | not run | not run | goes on; nothing is recorded |
+| `"allow_unavailable"` | `GateFailed` | recorded in the run's record with status `unavailable`, and the run goes on | stops only on a failed gate |
+| `"gate"` | `GateFailed` | `GateUnavailable` | stops on either |
+
+In short: `GateFailed` means LoupMD's result for this structure is not accurate enough, so the run is refused and the
+gate record says which quantity failed. `GateUnavailable` means the comparison could not be made at all (the export
+extra or the device memory is missing), which says nothing about the result. Use `"allow_unavailable"` when a
+missing reference should not stop a batch, and read the `status` field of the record afterwards.
+
+`loupmd validate` returns exit code 1 when the gate fails (see below).
 
 ### Default next steps
 
@@ -66,23 +96,6 @@ leaves the output directory as it was ([Restart](../guide/restart.md)).
 
 `InputError`, `CacheLocationError` and `BackendError` have no default; their raises give the next step where there
 is one.
-
-## Catching errors
-
-```python
-import loupmd as lm
-
-try:
-    result = lm.md("structure.cif", model="omat0-medium", temperature_K=300, steps=10_000)
-except lm.PlanRefused as error:
-    for reason in error.reasons:
-        print("refused:", reason)
-except lm.LoupError as error:
-    print(error)            # what, Why:, Next:
-```
-
-`InputError` and `PlanRefused` are also `ValueError`, and `BackendError` is also a `RuntimeError`, so code that
-catches those built-in classes catches them too.
 
 ## Command-line exit codes
 

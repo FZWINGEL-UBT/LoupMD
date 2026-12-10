@@ -14,9 +14,13 @@ loupmd models --download omat0-medium
 
 The first line installs LoupMD from PyPI with the export extra (PyTorch and MACE), which a model needs the first
 time it runs on a new set of elements. `loupmd doctor` checks the GPU, the driver and the libraries, and the last
-line fetches the model file once (79 MB) into the cache. [Install](install.md) says what the machine needs.
+line fetches the model file once into the cache. [Install](install.md) says what the machine needs.
 
-You also need a structure file that ASE reads, here `structure.cif`.
+`omat0-medium` is under the Academic Software License, which allows non-commercial use only. `loupmd models` prints
+the licence of every label.
+
+You also need a structure file that ASE reads, here `structure.cif`. The `examples/` folder of the
+[repository](https://github.com/FZWINGEL-UBT/LoupMD/tree/release/v1/examples) has runnable scripts for common tasks.
 
 ## One run, three ways
 
@@ -31,7 +35,9 @@ loupmd md structure.cif --model omat0-medium --temperature 300 --steps 10000 \
 ```
 
 `loupmd md` prints the report when the run ends. The NVT thermostat is Langevin by default, with a friction of
-about 0.002/fs. `--timestep` defaults to 0.5 fs. Without `--output` the directory is `structure.loupmd`.
+0.001965 per fs (0.02 in ASE's time unit). `--timestep` defaults to 0.5 fs. Without `--output` the directory is
+`structure.loupmd`. `--ensemble NPT` runs a Langevin barostat at `--pressure` (GPa), and `--thermostat csvr --tau FS`
+selects velocity rescaling. [Molecular dynamics](guide/md.md) lists every option.
 
 ### Python
 
@@ -72,11 +78,13 @@ dyn.close()
 `lm.calc` is an ordinary ASE calculator. It runs one force evaluation per call, so use it for single points,
 relaxations, phonons and NEB, and with any ASE tool.
 
-The classes of `loupmd.ase.md` take ASE's arguments and units and run on LoupMD's engine: change the import line of
-an ASE script and add `model=`. `friction=0.02` is in inverse ASE time units, the same friction as the default of
-`lm.md`. The engine owns the loop and stops only for observers: `trajectory=`, `logfile=` and functions attached
-with `dyn.attach(function, interval=N)` are called every `loginterval` (or `interval`) steps with `atoms` up to date.
-`output=` writes LoupMD's own files without stopping the run, and is the faster choice for long runs.
+The classes of `loupmd.ase.md` take ASE's names, arguments and units and run on LoupMD's engine: change the import
+line of an ASE script and add `model=`. Their equations are LAMMPS's, so they give the same ensemble as the
+engine's own records, not ASE's trajectory step for step. `friction=0.02` is in inverse ASE time units, the same
+friction as the default of `lm.md`. The engine owns the loop and stops only for observers: `trajectory=`,
+`logfile=` and functions attached with `dyn.attach(function, interval=N)` are called every `loginterval` (or
+`interval`) steps with `atoms` up to date. `output=` writes LoupMD's own files without stopping the run, and is the
+faster choice for long runs.
 
 `Langevin`, `VelocityVerlet`, `Bussi`, `NoseHooverChainNVT` and `NVTBerendsen` hold the volume constant;
 `LangevinBAOAB`, `IsotropicMTKNPT`, `MTKNPT`, `NPTBerendsen` and `Inhomogeneous_NPTBerendsen` change the cell. See
@@ -117,10 +125,10 @@ frames = read_frames("run")                # Atoms with momenta, energy and forc
 `ase.io.read("run/trajectory.0.traj", index=":")` reads one file. [Output files](reference/output.md) has the
 details, and [restarts](guide/restart.md) shows how to continue a run (`loupmd run --resume run`).
 
-The report has these blocks:
+The report has these blocks (the Warnings block appears only when there is a warning):
 
 ```text
-LoupMD 0.0.8: MD run, status ...
+LoupMD <version>: MD run, status ...
 Model and structure     the label, file, SHA-256 and head; atoms, elements and cell lengths in A
 Physics                 the ensemble, integrator, timestep in fs, steps and seed
 Plan                    whole cell or tiles, the GPU, memory, kernels, the neighbour skin in A, the precision
@@ -134,7 +142,7 @@ Output                  the directory and its files
 
 The gate is skipped by default. `--check gate` (Python: `check="gate"`) compares energies, forces and stress with
 MACE in float64 on rattled copies of your structure before the first step; `loupmd validate` runs the same check on
-its own. See [models](guide/models.md).
+its own. See [models](guide/models.md#the-accuracy-gate).
 
 ## A short relaxation
 
@@ -159,7 +167,6 @@ atoms = read("structure.cif")
 
 result = lm.optimize.relax(model, atoms, lm.optimize.LBFGS(), fmax=0.01)
 print(result)                        # converged after N steps: largest force ..., energy ...
-
 cell = lm.optimize.LBFGS(cell_filter=lm.optimize.FrechetCell(scalar_pressure_GPa=0.0))
 result = lm.optimize.relax(model, result.atoms, cell, fmax=0.01)
 write("relaxed.extxyz", result.atoms)
@@ -167,7 +174,8 @@ write("relaxed.extxyz", result.atoms)
 
 `RelaxResult` has `atoms`, `steps`, `converged`, `max_force` (eV/A), `energy` (eV), `force_calls`, `optimizer_s`
 and `force_s`. LBFGS at fixed cell runs on the GPU inside the engine. `from loupmd.ase import LBFGS, FIRE` gives
-ASE-style optimisers for ASE scripts. See [relaxation](guide/relax.md).
+ASE-style optimisers for ASE scripts. See [relaxation](guide/relax.md) and [quenching](guide/quench.md) for
+relaxing frames of a run.
 
 ## Where to go next
 
@@ -175,5 +183,6 @@ ASE-style optimisers for ASE scripts. See [relaxation](guide/relax.md).
 - [Constant pressure](guide/npt.md) and [restarts](guide/restart.md).
 - [Models](guide/models.md): the families, heads, charge and spin, files outside the label table.
 - [Large cells](guide/large-cells.md), [dispersion](guide/dispersion.md), [Monte Carlo](guide/monte-carlo.md).
+- [LAMMPS](guide/lammps.md): running the engine inside LAMMPS.
 - [Benchmarks](guide/benchmark.md) (`loupmd bench`) and the [FAQ](faq.md).
 - Reference: [command line](reference/cli.md), [Python API](reference/api.md), [errors](reference/errors.md).

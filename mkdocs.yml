@@ -72,21 +72,24 @@ nav:
   - Getting started:
       - Install: install.md
       - Quickstart: quickstart.md
-  - Guides:
+      - Coming from FastMACE: guide/from-fastmace.md
+  - Running simulations:
       - Molecular dynamics: guide/md.md
       - Constant pressure (NPT): guide/npt.md
       - Restart and resume: guide/restart.md
       - Relaxation: guide/relax.md
-      - ASE: guide/ase.md
-      - Models: guide/models.md
-      - Large cells: guide/large-cells.md
+      - Quenching a run: guide/quench.md
       - Monte Carlo: guide/monte-carlo.md
+      - Large cells: guide/large-cells.md
+  - Models and physics:
+      - Models: guide/models.md
       - Dispersion: guide/dispersion.md
+  - Interfaces:
+      - ASE: guide/ase.md
+      - LAMMPS: guide/lammps.md
+  - Performance:
       - Benchmark yourself: guide/benchmark.md
-      - Coming from FastMACE: guide/from-fastmace.md
-      - What LoupMD leaves out: guide/not-in-loupmd.md
-      - FAQ: faq.md
-  - LoupGYM (Training):
+  - LoupGYM (training):
       - Overview: loupgym/index.md
       - Fine-tuning foundation models: loupgym/finetune.md
       - Auto-distillation: loupgym/distill.md
@@ -94,10 +97,15 @@ nav:
       - CLI and Python API: loupgym/reference.md
   - Reference:
       - Command line: reference/cli.md
-      - Models: reference/models.md
+      - Python API: reference/api.md
       - Integrators: reference/integrators.md
+      - Models: reference/models.md
       - Output files: reference/output.md
       - Environment and caches: reference/environment.md
       - Errors: reference/errors.md
-      - Python API: reference/api.md
-  - Development: development.md
+  - Help:
+      - FAQ: faq.md
+      - What LoupMD leaves out: guide/not-in-loupmd.md
+  - Development:
+      - Developing LoupMD: development.md
+      - Releasing: maintainers.md

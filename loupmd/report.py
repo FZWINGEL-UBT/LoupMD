@@ -42,9 +42,10 @@ def _physics_lines(metadata) -> list:
                      f"{integrator['tau_fs']:g} fs and {integrator['taup_fs']:g} fs, pressure "
                      f"{integrator['pressure_GPa']:g} GPa, "
                      f"{'the cell keeps its shape' if integrator.get('cell_mode') != 'full' else 'full cell'}")
-        elif integrator["scheme"] == "baoab":
+        elif integrator["scheme"] in ("baoab", "baoab_press") and integrator.get("ensemble") == "npt":
             tau = integrator.get("taup_fs")
-            first = (f"NPT, Langevin BAOAB with a Langevin-Hoover barostat (experimental), timestep {timestep:g} fs, "
+            thermostat = "Langevin" if integrator["scheme"] == "baoab" else "BAOAB"
+            first = (f"NPT, {thermostat} thermostat and Langevin barostat (experimental), timestep {timestep:g} fs, "
                      f"friction {integrator['friction_per_fs']:.4g}/fs, pressure {integrator['pressure_GPa']:g} GPa, "
                      f"barostat time {'20 / friction' if tau is None else f'{tau:g} fs'}, "
                      f"{'the cell keeps its shape' if integrator.get('cell_mode') != 'full' else 'full cell'}")
@@ -61,6 +62,8 @@ def _physics_lines(metadata) -> list:
         elif integrator["scheme"] == "nose_hoover":
             first = (f"NVT, Nose-Hoover chain of {integrator['tchain']}, timestep {timestep:g} fs, time constant "
                      f"{integrator['tau_fs']:g} fs")
+        elif integrator["scheme"] == "baoab":
+            first = f"NVT, BAOAB Langevin, timestep {timestep:g} fs, friction {integrator['friction_per_fs']:.4g}/fs"
         elif integrator["scheme"] == "csvr":
             first = f"NVT, CSVR (Bussi), timestep {timestep:g} fs, time constant {integrator['tau_fs']:g} fs"
         else:

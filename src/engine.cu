@@ -502,7 +502,8 @@ __global__ void baoab_nvt_fixcom_apply_kernel(
 
 // Scalars an integrator carries from step to step and a restart needs (the state block holds all of them):
 // CSVR: [0] the energy the thermostat has transferred. Nose-Hoover chain: [0] minus the chain's energy, then eta
-// and p_eta of each thermostat (nhc_half_kernel). The other slots are for the integrators to come.
+// and p_eta of each thermostat (nhc_half_kernel). The barostats (kinds 5, 6, 7, 9) keep their piston's or chains'
+// variables here too.
 constexpr int kIntStateSlots = 64;
 constexpr int kIntWorkSlots = 64;  // per-step scratch: CSVR's kinetic energy and alpha; BAOAB NPT's matrices
 

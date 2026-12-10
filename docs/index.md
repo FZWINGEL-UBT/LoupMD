@@ -1,9 +1,9 @@
 # LoupMD
 
-LoupMD runs molecular dynamics with pretrained MACE potentials on NVIDIA GPUs. The model, the neighbour list and
-the integrator run in one C++/CUDA engine, and a whole MD step is replayed as a CUDA graph. The Python package is
-the front end: it loads a model by label, exports it to the engine's format, checks it against PyTorch MACE, and
-writes the trajectory and a report.
+LoupMD runs molecular dynamics with pretrained MACE potentials on NVIDIA GPUs. The model, the neighbour list and the
+integrator run in one C++/CUDA engine, and a whole MD step is replayed as a CUDA graph. The Python package is the
+front end: it loads a model by label, exports it to the engine's format, checks it against PyTorch MACE, and writes
+the trajectory and a report.
 
 ```python
 import loupmd as lm
@@ -12,47 +12,68 @@ result = lm.md("structure.cif", model="omat0-medium", temperature_K=300, steps=1
 print(result.summary)
 ```
 
-The same run from the command line is `loupmd md structure.cif --model omat0-medium --temperature 300 --steps 10000`;
-the [quickstart](quickstart.md) shows it with the CLI, Python and ASE side by side.
+The same run from the command line is `loupmd md structure.cif --model omat0-medium --temperature 300 --steps 10000`.
+The [quickstart](quickstart.md) runs it three ways (command line, Python and ASE) and reads the output.
 
-## Install
+## Start here
 
-```bash
-pip install "loupmd[export]"
-loupmd doctor
-```
+- [Install](install.md): the requirements, `pip install`, the model files and `loupmd doctor`.
+- [Quickstart](quickstart.md): one run, the output files, a relaxation.
+- [Coming from FastMACE](guide/from-fastmace.md): which FastMACE scripts change, and what LoupMD leaves out
+  ([the complete list](guide/not-in-loupmd.md)).
 
-LoupMD is on [PyPI](https://pypi.org/project/loupmd/). It needs Linux x86_64 or WSL2, an NVIDIA GPU of compute
-capability 8.0 or newer and Python 3.10 or newer; [install](install.md) has the details. The
-[releases](https://github.com/FZWINGEL-UBT/LoupMD/releases) on GitHub hold each version's files with their
-checksums, and the [changelog](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/CHANGELOG.md) lists what each
-version brought.
+## Running simulations
 
-## What it does
+- [Molecular dynamics](guide/md.md): the ensembles, thermostats, schedules and profiles, run files.
+- [Constant pressure (NPT)](guide/npt.md): the barostats and the cell modes.
+- [Restart and resume](guide/restart.md): continuing a run from its restart file.
+- [Relaxation](guide/relax.md): positions and cell, LBFGS and FIRE.
+- [Quenching a finished run](guide/quench.md): relaxing frames taken from a run with a schedule.
+- [Monte Carlo](guide/monte-carlo.md): swaps, transmutations and displacements between MD steps.
+- [Large cells](guide/large-cells.md): cells too large for the GPU, split into tiles.
 
-- NVT, NVE and NPT molecular dynamics with the thermostats and barostats of ASE, on the GPU
-  ([integrators](reference/integrators.md)).
-- Relaxation of positions and of the cell ([relaxation](guide/relax.md)).
-- Monte Carlo swaps, transmutations and displacements between MD steps ([Monte Carlo](guide/monte-carlo.md)).
-- Cells too large for the GPU, split into tiles ([large cells](guide/large-cells.md)).
-- The D3 dispersion correction ([dispersion](guide/dispersion.md)).
-- An ASE calculator and drop-in ASE MD classes ([ASE](guide/ase.md)).
-- LAMMPS: `pair_style loupmd`, `pair_style loupmd/kk` and `run_style loupmd`, in the package ML-LOUPMD of the
-  repository's `lammps/` folder (GPL-2.0, built into LAMMPS, not in the wheel;
-  [its guide](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/lammps/README.md)).
-- Direct loading of pre-built `.loup` bundles (`lm.load("finetuned.loup")`, zero PyTorch needed; [models](guide/models.md#direct-loup-bundles)).
-- **LoupGYM** (`loupgym`): companion training package for pure-CUDA foundation MACE fine-tuning (`loupgym finetune`,
-  ~20× faster than PyTorch+CuEq) and automatic student distillation (`loupgym distill`, `< 0.05 µs/atom` MD students);
-  see [LoupGYM](loupgym/index.md).
+The integrators follow LAMMPS's fixes (equations, coefficients and step order). The table of all records, their
+ensembles and where each one runs is in [integrators](reference/integrators.md).
+
+## Models and physics
+
+- [Models](guide/models.md): the MACE families and labels, charge and spin, `.loup` bundles, kernel plugins, the
+  accuracy gate.
+- [Dispersion](guide/dispersion.md): the D3 correction, its dampings, three-body term and long-range sum.
 
 ## Accuracy
 
-Every model runs in float32 on the engine. Before a run, LoupMD can compare energies, forces and stress with
-PyTorch MACE in float64 on rattled copies of your structure: the accuracy gate allows three times the error of
-float32 MACE. See [models](guide/models.md) for the supported families and the gate.
+Every model runs in float32 (`precision="float32"`, the only setting). LoupMD can compare its energy, forces and
+stress with PyTorch MACE in float64 on rattled copies of your structure before a run (`check="gate"`,
+`loupmd validate`). A quantity passes when LoupMD's deviation is at most three times MACE's own float32 deviation, or
+below a small floor. The tensor-core GEMMs are used where the gate holds. See
+[the accuracy gate](guide/models.md#the-accuracy-gate) and [precision](guide/models.md#precision).
 
-## Coming from FastMACE
+## Interfaces
 
-LoupMD keeps FastMACE's names and arguments wherever a feature exists in both.
-[Coming from FastMACE](guide/from-fastmace.md) lists the few changes a FastMACE script needs, and
-[what LoupMD leaves out](guide/not-in-loupmd.md) the FastMACE features that LoupMD refuses.
+- [ASE](guide/ase.md): an ASE calculator and drop-in ASE classes with ASE's names and arguments, running on the
+  engine.
+- [LAMMPS](guide/lammps.md): `pair_style loupmd`, `pair_style loupmd/kk` and `run_style loupmd`, in the
+  ML-LOUPMD package (GPL-2.0, not in the wheel).
+- Python: `lm.md`, `lm.load`, `lm.calc` and the record classes of `lm.integrators`. See the [Python API](reference/api.md).
+
+## Performance
+
+- [Benchmark yourself](guide/benchmark.md): `loupmd bench` on your GPU, against the shipped reference.
+
+## LoupGYM (training)
+
+LoupGYM (`loupgym`) is the companion training package: pure-CUDA fine-tuning of foundation MACE models
+(`loupgym finetune`) and automatic distillation of compact MD students (`loupgym distill`).
+
+- [Overview](loupgym/index.md)
+- [Fine-tuning](loupgym/finetune.md), [distillation](loupgym/distill.md), [active learning](loupgym/active.md)
+  (experimental), [CLI and Python API](loupgym/reference.md)
+
+## Reference
+
+[Command line](reference/cli.md) (generated from the parser), [Python API](reference/api.md),
+[integrators](reference/integrators.md), [models](reference/models.md), [output files](reference/output.md),
+[environment variables and caches](reference/environment.md), [errors](reference/errors.md), and the [FAQ](faq.md).
+
+For work on LoupMD itself, see [development](development.md).

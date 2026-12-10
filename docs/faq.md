@@ -4,7 +4,7 @@
 
 NVIDIA GPUs of compute capability 8.0 or newer, on Linux. The CUDA
 runtime, cuBLAS and cuFFT come from NVIDIA's Python wheels, so no CUDA toolkit is needed except for
-`loupmd build-kernels`. Tensor-core GEMM kernels ship for compute capabilities 8.x, 9.x and 12.x. `loupmd doctor`
+`loupmd build-kernels`. Tensor-core GEMM kernels ship for compute capabilities 8.x, 9.0, 10.0 and 12.0. `loupmd doctor`
 checks the GPU, the driver, the libraries, the cache and the model files, and changes nothing. See
 [install](install.md).
 
@@ -50,15 +50,15 @@ loupmd cache prune --older-than 30 --dry-run
 loupmd cache prune --max-size 5G
 ```
 
-`prune` removes bundles, plans and gate references by default, which LoupMD makes again when needed. Downloaded
-models and built kernel plugins are removed only when named with `--kind models` or `--kind lib`. See
-[environment](reference/environment.md).
+`prune` removes bundles, plans, gate references and training data (`train/`) by default; LoupMD makes these again when
+needed. Downloaded models and built kernel plugins are removed only when named with `--kind models` or `--kind lib`.
+See [environment](reference/environment.md).
 
 ## The cell does not fit the GPU. What now?
 
 With `capacity="auto"` (the default) a cell that does not fit in 90% of the free GPU memory runs in tiles of up to
-65,536 atoms; still larger cells keep parts of their state in host memory. The tiled mode runs every integrator,
-the barostats included (with a dispersion term NVE and Langevin only).
+65,536 atoms; still larger cells keep parts of their state in host memory. The tiled device loop runs every integrator
+on the GPU except `BAOAB` with a pressure; with a dispersion term only `NVE` and `Langevin` run, on the host.
 `capacity="whole"` forces the whole cell and fails with the engine's out-of-memory error when it does not fit. On a
 16 GB card with 39 GiB of host memory, OMAT-0 medium ran 121,945 atoms whole and 20,480,000 in tiles. See
 [large cells](guide/large-cells.md).
@@ -79,8 +79,8 @@ loupmd run --resume structure.loupmd --steps 50000
 ```
 
 In Python: `sim = lm.Simulation.resume("structure.loupmd")`, then `sim.run(steps=...)`. A restart of another model,
-element set or atom count raises `RestartMismatch` before anything changes. A whole-cell restart cannot be read by
-the tiled engine, nor the reverse. See [restarts](guide/restart.md).
+element set or atom count raises `RestartMismatch` before anything changes. A resume uses the mode the run recorded.
+See [restarts](guide/restart.md).
 
 ## Why is dispersion expensive?
 
@@ -108,8 +108,9 @@ which keep ASE's arguments and let the engine run the loop. See [ASE](guide/ase.
 ## How does LoupMD differ from FastMACE?
 
 LoupMD keeps FastMACE's names and arguments wherever a feature exists in both. It refuses float64 forces, the
-fallback to the MACE calculator, bitwise-reproducible runs and FastMACE's execution switches (`mode=`, `runner=`,
-`engine=`, `neighbours=`, `calibrate=`), each with a message naming what to use instead. In Monte Carlo it refuses
+fallback to the MACE calculator and bitwise-reproducible runs. FastMACE's execution switches (`mode=`, `runner=`,
+`engine=`, `neighbours=`, `calibrate=`) are accepted at their defaults and refused by name otherwise, with a message
+naming what to use instead. In Monte Carlo it refuses
 `min_mc_temperature_K=`, the swap velocity treatments other than `"exchange"`, the transmutation ones other than
 `"rescale"` and the adaptive displacement step.
 See [what LoupMD leaves out](guide/not-in-loupmd.md).

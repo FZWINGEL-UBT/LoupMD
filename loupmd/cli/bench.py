@@ -31,7 +31,8 @@ def add_parser(sub):
     parser.add_argument("--device", type=int, default=0, metavar="N", help="the GPU index (default 0)")
     parser.add_argument("--force", action="store_true", help="time even if the GPU is in use; the record says so")
     parser.add_argument("--compare", action="append", choices=tuple(_bench.compare.ENGINES), default=[],
-                        help="also time another engine on the same structure (mace: mace-torch's ASE calculator)")
+                        help="also time another engine on the same structure (mace: mace-torch's ASE calculator); "
+                             "repeatable")
     parser.add_argument("--ab", nargs="+", metavar="SIDE", help="development: run the benchmark once per side in "
                         "fresh processes in the order a b b a; a side is ENV=VAL[,ENV=VAL...] or - for no change")
     parser.add_argument("--json", metavar="FILE", help="write the record (loupmd.bench/1) to FILE, or - for stdout")

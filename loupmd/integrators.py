@@ -1,10 +1,13 @@
 """``lm.integrators``: the integrator records a ``Simulation`` takes as ``integrator=``.
 
-Names and arguments are FastMACE's (``fm.integrators``). Units: fs, K, friction per fs. A thermostat's temperature
-and friction have no defaults: physics is not chosen silently. Each record maps onto an ``IntegratorConfig``
-(``to_config``), which is what the engine runs: ``NVE``, ``Langevin``, ``CSVR``, ``NoseHooverChain`` and
-``Berendsen`` at constant volume (``Berendsen`` with a pressure couples the cell too), and ``LangevinBAOAB`` and
-``MTK`` at constant pressure.
+Names and arguments are FastMACE's (``fm.integrators``). Units: fs, K, friction per fs, GPa. A thermostat's
+temperature and friction have no defaults: physics is not chosen silently. Each record maps onto an
+``IntegratorConfig`` (``to_config``), which is what the engine runs. The engine follows LAMMPS's fixes (their
+equations, coefficients and step order): ``NVE`` (``fix nve``), ``Langevin`` (``fix langevin``), ``BAOAB``
+(``fix baoab``), ``CSVR`` (``fix temp/csvr``), ``NoseHooverChain`` (``fix nvt``) and ``Berendsen``
+(``fix temp/berendsen``) at constant volume; at constant pressure ``LangevinBAOAB`` (``fix langevin`` +
+``fix press/langevin``), ``BAOAB`` with a pressure (``fix baoab`` + ``fix press/langevin``), ``MTK`` (``fix npt``)
+and ``Berendsen`` with a pressure (``fix press/berendsen``).
 
 ``fixcm`` keeps the centre of mass at rest, as in FastMACE: ``"auto"`` (the default) is on, and off when the
 structure has fixed atoms, which pin the frame already; ``True`` with fixed atoms is refused. Langevin's noise then
@@ -20,7 +23,7 @@ from typing import Literal
 from .config import IntegratorConfig
 from .errors import InputError, PlanRefused
 
-__all__ = ["Berendsen", "CSVR", "Langevin", "LangevinBAOAB", "MTK", "NVE", "NoseHooverChain"]
+__all__ = ["BAOAB", "Berendsen", "CSVR", "Langevin", "LangevinBAOAB", "MTK", "NVE", "NoseHooverChain"]
 
 
 def resolve_fixcm(fixcm, fixed_atoms) -> bool:
@@ -36,7 +39,8 @@ def resolve_fixcm(fixcm, fixed_atoms) -> bool:
 
 @dataclass(frozen=True, kw_only=True)
 class NVE:
-    """Velocity Verlet: ``lm.integrators.NVE(timestep_fs=1.0)``. The conserved quantity is E_kin + E_pot."""
+    """Velocity Verlet (LAMMPS ``fix nve``): ``lm.integrators.NVE(timestep_fs=1.0)``. The conserved quantity is
+    E_kin + E_pot."""
 
     timestep_fs: float
     fixcm: bool | Literal["auto"] = "auto"
@@ -53,7 +57,11 @@ class NVE:
 
 @dataclass(frozen=True, kw_only=True)
 class Langevin:
-    """Langevin NVT: ``lm.integrators.Langevin(timestep_fs=0.5, temperature_K=300, friction_per_fs=0.002)``."""
+    """Langevin NVT (LAMMPS ``fix nve`` + ``fix langevin``, Schneider and Stoll):
+    ``lm.integrators.Langevin(timestep_fs=0.5, temperature_K=300, friction_per_fs=0.002)``.
+
+    ``friction_per_fs`` is ``1 / damp`` of ``fix langevin``. With ``fixcm`` the noise loses its mass-weighted
+    mean in every step (``fix langevin ... zero yes``)."""
 
     timestep_fs: float = 0.5
     temperature_K: float
@@ -75,11 +83,12 @@ class Langevin:
 
 @dataclass(frozen=True, kw_only=True)
 class CSVR:
-    """Canonical sampling through velocity rescaling (Bussi, Donadio, Parrinello), as ASE's ``Bussi``:
-    ``lm.integrators.CSVR(timestep_fs=1.0, temperature_K=300, tau_fs=100)``.
+    """Canonical sampling through velocity rescaling (Bussi, Donadio, Parrinello; LAMMPS ``fix nve`` +
+    ``fix temp/csvr``): ``lm.integrators.CSVR(timestep_fs=1.0, temperature_K=300, tau_fs=100)``.
 
-    ``tau_fs`` is ASE's ``taut``. The conserved quantity is E_kin + E_pot minus the energy the thermostat has
-    transferred. The velocities are rescaled, so the structure must move at the start (as ASE's ``Bussi``)."""
+    ``tau_fs`` is ``Tdamp`` of ``fix temp/csvr`` (ASE's ``taut``). The conserved quantity is E_kin + E_pot minus
+    the energy the thermostat has transferred. The velocities are rescaled, so the structure must move at the
+    start."""
 
     timestep_fs: float
     temperature_K: float
@@ -100,14 +109,13 @@ class CSVR:
 
 @dataclass(frozen=True, kw_only=True)
 class NoseHooverChain:
-    """Nose-Hoover chains, as ASE's ``NoseHooverChainNVT``:
+    """Nose-Hoover chains (LAMMPS ``fix nvt``):
     ``lm.integrators.NoseHooverChain(timestep_fs=1.0, temperature_K=300, tdamp_fs=100)``.
 
-    ``tdamp_fs``, ``tchain`` and ``tloop`` are ASE's ``tdamp``, ``tchain`` and ``tloop``. The thermostat masses
-    are made for ``temperature_K`` and stay when a schedule moves the target, as ASE's and FastMACE's. The
-    conserved quantity is E_kin + E_pot plus the chain's energy. The degrees of freedom of the reported
-    temperature stand where ASE counts 3 N: 3 N - 3 with the centre of mass at rest, 3 (N - fixed) with fixed
-    atoms."""
+    ``tdamp_fs``, ``tchain`` and ``tloop`` are ``Tdamp``, ``tchain`` and ``tloop`` of ``fix nvt``. As there, the
+    chain's masses are N_dof k T tdamp^2 (first link) and k T tdamp^2 (the others) at the current target, so they
+    follow a schedule. The conserved quantity is E_kin + E_pot plus the chain's energy. The degrees of freedom
+    are 3 N, 3 N - 3 with the centre of mass at rest and 3 (N - fixed) with fixed atoms."""
 
     timestep_fs: float
     temperature_K: float
@@ -119,10 +127,9 @@ class NoseHooverChain:
     def __post_init__(self):
         if (not isinstance(self.temperature_K, bool) and isinstance(self.temperature_K, (int, float))
                 and self.temperature_K == 0):
-            raise InputError(f"NoseHooverChain.temperature_K must be above 0 K (the thermostat masses are made "
-                             f"for it), got {self.temperature_K!r}",
-                             next_step="For a run that starts at 0 K give the temperature the masses should be "
-                                       "made for here and the targets as a schedule.")
+            raise InputError(f"NoseHooverChain.temperature_K must be above 0 K (the chain's masses are "
+                             f"proportional to it), got {self.temperature_K!r}",
+                             next_step="Start the run above 0 K, or heat it from 0 K with Langevin first.")
         IntegratorConfig(scheme="nose_hoover", timestep_fs=self.timestep_fs, temperature_K=self.temperature_K,
                          tau_fs=self.tdamp_fs, tchain=self.tchain, tloop=self.tloop)       # checks the values
         if not isinstance(self.fixcm, bool) and self.fixcm != "auto":
@@ -137,19 +144,17 @@ class NoseHooverChain:
 
 @dataclass(frozen=True, kw_only=True)
 class Berendsen:
-    """Berendsen thermostat, as ASE's ``NVTBerendsen``:
+    """Berendsen thermostat (LAMMPS ``fix nve`` + ``fix temp/berendsen``):
     ``lm.integrators.Berendsen(timestep_fs=1.0, temperature_K=300, taut_fs=100)``; with ``pressure_GPa``,
-    ``taup_fs`` and ``compressibility_per_GPa`` also Berendsen's barostat, as ASE's ``NPTBerendsen``
-    (experimental):
+    ``taup_fs`` and ``compressibility_per_GPa`` also Berendsen's barostat (``fix press/berendsen``; experimental):
     ``lm.integrators.Berendsen(timestep_fs=1.0, temperature_K=300, taut_fs=100, pressure_GPa=0.0,
     taup_fs=1000, compressibility_per_GPa=0.006)``.
 
-    Not canonical: for equilibration only. ``taut_fs`` and ``taup_fs`` are ASE's ``taut`` and ``taup``,
-    ``compressibility_per_GPa`` the material's compressibility (ASE's ``compressibility_au`` times
-    ``units.GPa``). Without ``mask`` the cell keeps its shape; ``mask=(1, 1, 0)`` lets the first two cell
-    vectors follow their own stress and leaves the third alone (ASE's ``Inhomogeneous_NPTBerendsen``). The
-    barostat makes one force call per step: the first kick of a step uses the forces of the cell before its
-    scaling, where ASE's classes evaluate again. Not with fixed atoms."""
+    Not canonical: for equilibration only. ``taut_fs`` and ``taup_fs`` are the fixes' ``Tdamp`` and ``Pdamp``,
+    ``compressibility_per_GPa`` the material's compressibility (the inverse of ``fix press/berendsen``'s
+    ``modulus``). Both act at the end of a step, as LAMMPS's ``end_of_step``. Without ``mask`` the cell keeps its
+    shape (``iso``); ``mask=(1, 1, 0)`` lets the first two cell vectors follow their own stress and leaves the
+    third alone (``x`` and ``y`` coupled, ``z`` not). Not with fixed atoms."""
 
     timestep_fs: float
     temperature_K: float
@@ -190,15 +195,16 @@ class Berendsen:
 
 @dataclass(frozen=True, kw_only=True)
 class LangevinBAOAB:
-    """Langevin BAOAB NPT, as ASE's ``LangevinBAOAB`` with a barostat (experimental):
+    """Langevin NPT, the default of ``ensemble="NPT"`` (LAMMPS ``fix nve`` + ``fix langevin`` +
+    ``fix press/langevin``, Gronbech-Jensen and Farago; experimental):
     ``lm.integrators.LangevinBAOAB(timestep_fs=1.0, temperature_K=300, friction_per_fs=0.002, pressure_GPa=0.0)``.
 
-    BAOAB Langevin dynamics for the atoms (Leimkuhler and Matthews) and a Langevin-Hoover barostat for the cell
-    (Quigley and Probert). ``friction_per_fs`` is the thermostat's friction (ASE's ``T_tau`` is its inverse);
-    ``cell_mode`` is ``"hydrostatic"`` (the cell keeps its shape; ASE's ``hydrostatic=True``) or ``"full"``;
-    ``barostat_tau_fs`` is ASE's ``P_tau`` (``None``: ASE's default, 20 ``T_tau``). The barostat's mass is ASE's
-    heuristic. In the full-cell mode the barostat's drag on the velocities is Quigley and Probert's; ASE 3.27
-    adds its trace term to all nine elements. ``fixcm`` is ``False`` only, as for ASE's class.
+    The name is FastMACE's (and ASE's class it followed until 0.0.6); for ``fix baoab`` with the same barostat use
+    ``BAOAB`` with a pressure. ``friction_per_fs`` is ``1 / damp`` of ``fix langevin``; ``barostat_tau_fs`` is
+    ``Pdamp`` of ``fix press/langevin`` (``None``: 20 / ``friction_per_fs``); the piston's mass is
+    (N + 1) k T Pdamp^2 at the target temperature (300 K for a target of 0 K). ``cell_mode`` is
+    ``"hydrostatic"`` (``iso``: the cell keeps its shape) or ``"full"`` (``tri``: six components). ``fixcm``
+    defaults to ``False``; ``True`` takes the noise's mass-weighted mean out in every step, as for ``Langevin``.
 
     FastMACE's record also takes ``external_stress_GPa``, ``barostat_mass_factor``,
     ``disable_cell_langevin``, ``max_volume_ratio`` and ``max_cell_length_A``; here the target is a pressure,
@@ -223,7 +229,7 @@ class LangevinBAOAB:
     def __post_init__(self):
         for name, default, why in (
                 ("external_stress_GPa", None, "the target is a pressure (pressure_GPa)"),
-                ("barostat_mass_factor", 1.0, "the barostat's mass is ASE's heuristic"),
+                ("barostat_mass_factor", 1.0, "the piston's mass is fix press/langevin's"),
                 ("disable_cell_langevin", False, "the cell's thermostat is always on"),
                 ("max_volume_ratio", 20.0, "the run stops outside a twentieth to twenty times its first volume"),
                 ("max_cell_length_A", 1000.0, "there is no limit on a cell vector's length beside the volume's")):
@@ -249,16 +255,17 @@ class LangevinBAOAB:
 
 @dataclass(frozen=True, kw_only=True)
 class MTK:
-    """Martyna-Tobias-Klein NPT with Nose-Hoover chains on the atoms and on the cell, as ASE's
-    ``IsotropicMTKNPT`` (``cell_mode="hydrostatic"``) and ``MTKNPT`` (``"full"``); experimental:
+    """Martyna-Tobias-Klein NPT with Nose-Hoover chains on the atoms and on the cell (LAMMPS ``fix npt``,
+    Shinoda, Shiga and Mikami; ``iso`` for ``cell_mode="hydrostatic"``, ``tri`` for ``"full"``); experimental:
     ``lm.integrators.MTK(timestep_fs=1.0, temperature_K=300, pressure_GPa=0.0, tdamp_fs=100, pdamp_fs=1000)``.
 
-    ``tdamp_fs``, ``pdamp_fs``, ``tchain``, ``pchain``, ``tloop`` and ``ploop`` are ASE's ``tdamp``, ``pdamp``,
-    ``tchain``, ``pchain``, ``tloop`` and ``ploop`` (chains of at most 8 links). Deterministic; the conserved
-    quantity is E_pot + E_kin plus both chains' energies, the cell's kinetic energy and P V. The masses of both
-    chains and of the cell are made for ``temperature_K`` and stay when a schedule moves the target. The degrees
-    of freedom stand where ASE counts 3 N: 3 N - 3 with the centre of mass at rest (``fixcm``). FastMACE's record
-    has a ``dof`` field beside ``fixcm``; here the count follows ``fixcm`` alone."""
+    ``tdamp_fs``, ``pdamp_fs``, ``tchain``, ``pchain``, ``tloop`` and ``ploop`` are ``fix npt``'s ``Tdamp``,
+    ``Pdamp``, ``tchain``, ``pchain``, ``tloop`` and ``ploop`` (chains of at most 8 links). Deterministic; the
+    conserved quantity is E_pot + E_kin plus both chains' energies, the cell's kinetic energy and P V. As in
+    ``fix npt``, the atoms' chain masses follow the current target temperature, and the cell's mass and its
+    chain's masses are made for ``temperature_K`` and stay. The degrees of freedom are 3 N, 3 N - 3 with the
+    centre of mass at rest (``fixcm``). FastMACE's record has a ``dof`` field beside ``fixcm``; here the count
+    follows ``fixcm`` alone."""
 
     timestep_fs: float
     temperature_K: float
@@ -294,27 +301,54 @@ class MTK:
 
 @dataclass(frozen=True, kw_only=True)
 class BAOAB:
-    """BAOAB Langevin NVT thermostat (LAMMPS ``EXTRA-FIX/fix_baoab.cpp``): B-A-O-A-B with exact Ornstein-Uhlenbeck
-    decay and Gaussian noise; ``friction_per_fs`` is ``1 / damp``."""
+    """BAOAB Langevin dynamics (Leimkuhler and Matthews; LAMMPS ``fix baoab``, package EXTRA-FIX):
+    ``lm.integrators.BAOAB(timestep_fs=1.0, temperature_K=300, friction_per_fs=0.002)``; with ``pressure_GPa``
+    also the Langevin barostat (``fix baoab`` + ``fix press/langevin``; experimental):
+    ``lm.integrators.BAOAB(timestep_fs=1.0, temperature_K=300, friction_per_fs=0.002, pressure_GPa=0.0)``.
+
+    Each step is a half kick, a half drift, the exact Ornstein-Uhlenbeck step of the velocities, a half drift and
+    a half kick; ``friction_per_fs`` is ``1 / damp``. The barostat is ``LangevinBAOAB``'s: ``barostat_tau_fs`` is
+    ``Pdamp`` (``None``: 20 / ``friction_per_fs``), ``cell_mode`` ``"hydrostatic"`` (``iso``, the default) or
+    ``"full"`` (``tri``). ``barostat_tau_fs`` and ``cell_mode`` need ``pressure_GPa``. The barostat refuses fixed
+    atoms; unlike ``LangevinBAOAB`` it keeps the centre of mass at rest with ``fixcm``."""
 
     timestep_fs: float
     temperature_K: float
     friction_per_fs: float
+    pressure_GPa: float | None = None
+    barostat_tau_fs: float | None = None
+    cell_mode: Literal["hydrostatic", "full"] | None = None
     fixcm: bool | Literal["auto"] = "auto"
 
-    barostat = False
-
     def __post_init__(self):
-        self._config(seed=0, fixcm=False)
+        if self.pressure_GPa is None:
+            given = [name for name in ("barostat_tau_fs", "cell_mode") if getattr(self, name) is not None]
+            if given:
+                raise InputError(f"BAOAB: {' and '.join(given)} belong{'s' if len(given) == 1 else ''} to the "
+                                 f"barostat, and pressure_GPa is not given",
+                                 next_step="Give pressure_GPa for NPT, or leave them out for NVT.")
+        self._config(seed=0, fixcm=False)                                    # checks the values
         if not isinstance(self.fixcm, bool) and self.fixcm != "auto":
             raise InputError(f"BAOAB.fixcm must be True, False or 'auto', got {self.fixcm!r}")
 
+    @property
+    def barostat(self) -> bool:
+        return self.pressure_GPa is not None
+
     def _config(self, *, seed, fixcm) -> IntegratorConfig:
-        return IntegratorConfig(ensemble="nvt", scheme="baoab", timestep_fs=self.timestep_fs,
+        if not self.barostat:
+            return IntegratorConfig(ensemble="nvt", scheme="baoab", timestep_fs=self.timestep_fs,
+                                    temperature_K=self.temperature_K, friction_per_fs=self.friction_per_fs,
+                                    seed=seed, fixcm=fixcm)
+        return IntegratorConfig(ensemble="npt", scheme="baoab_press", timestep_fs=self.timestep_fs,
                                 temperature_K=self.temperature_K, friction_per_fs=self.friction_per_fs,
-                                seed=seed, fixcm=fixcm)
+                                pressure_GPa=self.pressure_GPa, taup_fs=self.barostat_tau_fs,
+                                cell_mode=self.cell_mode, seed=seed, fixcm=fixcm)
 
     def to_config(self, *, seed: int, fixed_atoms: bool = False) -> IntegratorConfig:
+        if self.barostat and fixed_atoms:
+            raise PlanRefused("BAOAB's barostat with fixed atoms", why="the cell's scaling would move the fixed atoms",
+                              next_step="Free the atoms, or leave pressure_GPa out (NVT).")
         return self._config(seed=seed, fixcm=resolve_fixcm(self.fixcm, fixed_atoms))
 
 

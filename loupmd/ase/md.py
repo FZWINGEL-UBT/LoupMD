@@ -18,12 +18,14 @@ Beyond ASE's arguments: ``model=`` (a label, path or ``lm.load`` result; require
 thermostat's noise seed), ``output=``, ``check=`` and what ``lm.load`` takes. ASE's ``rng``, ``comm`` and ``master``
 are refused when given: the noise is drawn on the GPU from ``seed``.
 
-Built: ``Langevin``, ``VelocityVerlet``, ``Bussi``, ``NoseHooverChainNVT`` and ``NVTBerendsen``. Langevin's ``fixcm=True`` (ASE's default) keeps the centre
-of mass at rest with the mass-weighted projection of the noise, which is canonical for unequal masses too; ASE's
-own projection differs from it for unequal masses. ``VelocityVerlet``, ``Bussi`` and ``NoseHooverChainNVT``
-remove no centre-of-mass motion, as ASE's classes, and count 3 N degrees of freedom less three for each fixed
-atom (ASE's chain counts 3 N even with fixed atoms). The other classes of FastMACE's ``fastmace.ase`` are
-refused by name until their integrators are built.
+Classes: ``VelocityVerlet``, ``Langevin``, ``Bussi``, ``NoseHooverChainNVT``, ``NVTBerendsen``, ``NPTBerendsen``,
+``Inhomogeneous_NPTBerendsen``, ``LangevinBAOAB``, ``IsotropicMTKNPT`` and ``MTKNPT``. They take ASE's names,
+arguments and units, and map them onto the records of ``lm.integrators``; the engine integrates with LAMMPS's
+equations (``fix nve``, ``fix langevin``, ``fix temp/csvr``, ``fix nvt``, ``fix temp/berendsen``,
+``fix press/berendsen``, ``fix press/langevin``, ``fix npt``), so a run samples ASE's ensemble but does not
+repeat ASE's trajectory step for step. Langevin's ``fixcm=True`` (ASE's default) keeps the centre of mass at rest
+with the mass-weighted projection of the noise. ``VelocityVerlet``, ``Bussi`` and ``NoseHooverChainNVT`` remove
+no centre-of-mass motion and count 3 N degrees of freedom less three for each fixed atom.
 """
 from __future__ import annotations
 
@@ -339,15 +341,16 @@ class Inhomogeneous_NPTBerendsen(NPTBerendsen):
 
 
 class LangevinBAOAB(_Dynamics):
-    """``ase.md.langevinbaoab.LangevinBAOAB`` with a barostat on LoupMD's engine (experimental): ``timestep``,
-    ``T_tau`` and ``P_tau`` in ASE units, ``temperature_K`` in K, ``externalstress`` a scalar in eV/A^3 (minus
-    the target pressure, ASE's sign), ``hydrostatic`` as ASE's (default ``False``: the full cell).
+    """``ase.md.langevinbaoab.LangevinBAOAB``'s arguments with a barostat on LoupMD's engine (experimental):
+    ``timestep``, ``T_tau`` and ``P_tau`` in ASE units, ``temperature_K`` in K, ``externalstress`` a scalar in
+    eV/A^3 (minus the target pressure, ASE's sign), ``hydrostatic`` as ASE's (default ``False``: the full cell).
 
-    As ASE's class: ``T_tau`` defaults to 50 timesteps, ``P_tau`` to 20 ``T_tau``, the barostat's mass is ASE's
-    heuristic, and the centre of mass is not held. Differences: the noise is drawn on the GPU (``seed=``, not
-    ``rng=``); with the full cell the barostat's drag on the velocities is Quigley and Probert's, where ASE 3.27
-    adds its trace term to all nine elements. Refused: no ``temperature_K`` or no ``externalstress`` (use
-    ``VelocityVerlet`` or ``Langevin``), a stress tensor as target, ``P_mass``, ``P_mass_factor`` other than 1,
+    It runs ``lm.integrators.LangevinBAOAB``: LAMMPS's ``fix langevin`` (friction ``1 / T_tau``) with
+    ``fix press/langevin`` (``Pdamp`` = ``P_tau``), not ASE's BAOAB splitting and Langevin-Hoover barostat. As
+    ASE's class: ``T_tau`` defaults to 50 timesteps, ``P_tau`` to 20 ``T_tau``, and the centre of mass is not
+    held. The piston's mass is ``fix press/langevin``'s, (N + 1) k T ``P_tau``^2. The noise is drawn on the GPU
+    (``seed=``, not ``rng=``). Refused: no ``temperature_K`` or no ``externalstress`` (use ``VelocityVerlet`` or
+    ``Langevin``), a stress tensor as target, ``P_mass``, ``P_mass_factor`` other than 1,
     ``disable_cell_langevin=True``."""
 
     def __init__(self, atoms, timestep, *, temperature_K=None, externalstress=None, hydrostatic=False, T_tau=None,
@@ -360,7 +363,7 @@ class LangevinBAOAB(_Dynamics):
 
         if temperature_K is None or externalstress is None:
             raise PlanRefused("LangevinBAOAB without temperature_K or without externalstress is not in this version",
-                              why="the engine's BAOAB is the NPT integrator: thermostat and barostat together",
+                              why="this class is the NPT integrator: thermostat and barostat together",
                               next_step="Use Langevin for constant volume, VelocityVerlet for constant energy.")
         stress = np.asarray(externalstress, dtype=float)
         if stress.size != 1:
@@ -371,7 +374,7 @@ class LangevinBAOAB(_Dynamics):
                                      ("disable_cell_langevin", disable_cell_langevin, False)):
             if value != default:
                 raise PlanRefused(f"LangevinBAOAB({name}={value!r}) is not in this version",
-                                  why="the barostat's mass is ASE's heuristic and its thermostat is on")
+                                  why="the piston's mass is fix press/langevin's and its thermostat is on")
         if T_tau is None:
             T_tau = 50.0 * timestep                                   # ASE's default
         record = integrators.LangevinBAOAB(

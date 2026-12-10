@@ -38,9 +38,10 @@ THERMO_ROWS_PER_CALL = 4000
 # an unavailable gate is recorded and the run goes on.
 CHECK_MODES = ("skip", "gate", "allow_unavailable")
 CAPACITY_MODES = ("auto", "whole", "tiled", "wavefront")
-# what the tiled mode integrates (PLAN.md D65, O31): every scheme, the barostats (baoab, mtk, berendsen NPT) on the
-# device loop of a library with loup_tiled_get_cell (LAMMPS_TILED_PLAN.md LT6 (a)). On the host loop (a dispersion term
-# or a library without loup_tiled_run) only NVE and Langevin; TiledEngine refuses the others there.
+# what the tiled mode integrates (PLAN.md D65, O31): every scheme but baoab_press (BAOAB with a barostat, which the
+# tiled loop does not have), the barostats (baoab, mtk, berendsen NPT) on the device loop of a library with
+# loup_tiled_get_cell (LAMMPS_TILED_PLAN.md LT6 (a)). On the host loop (a dispersion term or a library without
+# loup_tiled_run) only NVE and Langevin; TiledEngine refuses the others there.
 TILED_SCHEMES = ("nve", "langevin", "csvr", "nose_hoover", "berendsen", "baoab", "mtk")
 
 

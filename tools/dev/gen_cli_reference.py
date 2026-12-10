@@ -21,6 +21,16 @@ prints this with `--help`.
 
 Exit codes: 0 success, 1 a LoupMD error (its message is printed without a traceback unless `--debug` is given),
 2 a usage error.
+
+## Environment
+
+| Variable | Meaning |
+| --- | --- |
+| `LOUPMD_CACHE` | the cache root (default `~/.cache/loupmd`) |
+| `LOUP_CACHE_DIR` | an older name of the cache root, used when `LOUPMD_CACHE` is not set |
+| `LOUPMD_MODELS` | a directory searched for a label's checkpoint file before the cache's `models` directory |
+
+The full list, with the variables LoupMD sets itself, is in [environment variables](environment.md).
 """
 
 

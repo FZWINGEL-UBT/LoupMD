@@ -17,29 +17,32 @@ loupmd md structure.cif --model omat0-medium --temperature 300 --steps 10000
 
 ## Ensembles and thermostats
 
-| `ensemble=` / `--ensemble` | integrator |
+`ensemble=` (`--ensemble`) picks the default integrator of each ensemble. `integrator=` takes any other record of
+`lm.integrators`, and a run file's `[integrator]` table takes it by name. What each record does, its fields and its
+defaults are in [Integrators](../reference/integrators.md).
+
+| `ensemble=` / `--ensemble` | default integrator |
 |---|---|
-| `"NVT"` (default) | Langevin (`lm.integrators.Langevin`) |
-| `"NVE"` | velocity Verlet from the structure's momenta; `temperature_K` and `schedule` are refused |
-| `"NPT"` | Langevin BAOAB with a barostat, experimental; see [constant pressure](npt.md) |
+| `"NVT"` (default) | `Langevin` at the target temperature, friction `--friction` (default 0.001965/fs) |
+| `"NVE"` | `NVE`: velocity Verlet from the structure's momenta; `temperature_K` and `schedule` are refused |
+| `"NPT"` | `LangevinBAOAB` at `pressure_GPa` and `cell_mode` (experimental; see [constant pressure](npt.md)) |
 
-The Langevin friction defaults to 0.02 per ASE time unit, about 0.002/fs (`--friction PER_FS` changes it). On the
-command line `--thermostat csvr --tau FS` selects Bussi's velocity rescaling (CSVR); its time constant has no
+The default Langevin friction is 0.02 per ASE time unit, which is 0.001965 per fs. `--friction PER_FS` changes it. On
+the command line `--thermostat csvr --tau FS` selects Bussi's velocity rescaling (`CSVR`); its time constant has no
 default. CSVR rescales the velocities it finds, so a structure at rest is refused: draw velocities first (below).
-
-`integrator=` takes any `lm.integrators` record and then decides the ensemble: `NVE`, `Langevin`, `CSVR`,
-`NoseHooverChain`, `Berendsen` (not canonical: for equilibration), and the barostats `LangevinBAOAB`, `MTK` and
-`Berendsen` with a pressure. A thermostat's temperature, friction and time constant have no defaults. A
-`temperature_K=` or `timestep_fs=` that differs from the record's fields is an error.
 
 ```python
 nhc = lm.integrators.NoseHooverChain(timestep_fs=1.0, temperature_K=300, tdamp_fs=100)
 result = lm.md("structure.cif", model="omat0-medium", integrator=nhc, steps=10_000)
 ```
 
-`fixcm="auto"` (every record but `LangevinBAOAB`) keeps the centre of mass at rest, so the temperature counts three
-degrees of freedom fewer. It is off when the structure has atoms under ASE's `FixAtoms`; those atoms stay in place
-and count no degrees of freedom. Any other ASE constraint is refused.
+The record decides the ensemble. A thermostat's temperature, friction and time constant have no defaults. A
+`temperature_K=` that differs from the record's temperature is an error, and so is a `timestep_fs=` other than the
+default 0.5 that differs from the record's timestep; when a record is given, its timestep is the one used.
+
+The centre of mass (`fixcm`), the degrees of freedom and the cases where each record runs (whole cell, tiled device
+loop, tiled host loop) are in [Integrators](../reference/integrators.md#centre-of-mass-and-degrees-of-freedom). Atoms
+under ASE's `FixAtoms` stay in place and count no degrees of freedom; any other ASE constraint is refused.
 
 ## Timestep, velocities and seed
 
@@ -91,7 +94,7 @@ A profile file has `name`, `[[segments]]` tables (`kind = "ramp"` with `start_K`
 `trajectory_interval`, `relax_fmax`, `quench`, `ensemble` and `pressure_GPa`. A profile with `ensemble = "NPT"` runs
 at its constant pressure ([constant pressure](npt.md)); pressure schedules are refused. A profile's `relax_fmax` is
 recorded only: `loupmd md` does not relax first. Its `quench` settings are not read by
-[`loupmd quench`](relax.md#quenching-a-finished-run) in this version: pass them as flags. From Python, `lm.md(structure, model=...,
+[`loupmd quench`](quench.md) in this version: pass them as flags. From Python, `lm.md(structure, model=...,
 **lm.protocols.PROFILES["fast"].md_options())` runs a profile's schedule and ensemble, without its cadences.
 
 ## Neighbour skin
@@ -194,7 +197,7 @@ and evaluated once; if any part fails the run is left as it was. Its keywords:
 | `masses` (amu) | `set_masses` | the masses; momenta stay, as in ASE |
 | `species` | `set_species` | the elements, within those of the run's bundle (`elements=` adds more); a changed atom takes the new element's mass |
 | `total_charge`, `spin_multiplicity` | `set_charges` | OMOL-0's and POLAR-1's inputs; the model is loaded again. Per-atom charges are refused |
-| `friction_per_fs` | `set_friction` | the Langevin or BAOAB friction |
+| `friction_per_fs` | `set_friction` | the friction of a `Langevin` or `BAOAB` record |
 
 Every change but the friction sets the engine's state anew; the thermo rows stay on their cadence. Before the first
 `run` an event changes the starting structure. Events are refused while a run is going and after `close()`.

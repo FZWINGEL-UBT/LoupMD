@@ -346,7 +346,7 @@ def test_lm_md_s_npt_is_baoab(setup, tmp_path):
     arguments = result.metadata["arguments"]
     assert (arguments["ensemble"], arguments["pressure_GPa"], arguments["cell_mode"]) == ("NPT", 0.5, "full")
     assert "integrator" not in arguments
-    assert "NPT, Langevin BAOAB with a Langevin-Hoover barostat (experimental)" in result.summary
+    assert "NPT, Langevin thermostat and Langevin barostat (experimental)" in result.summary
     assert "pressure 0.5 GPa" in result.summary and "full cell" in result.summary
     header, rows = output.read_thermo(tmp_path / "npt")
     assert header == list(output.THERMO_HEADER + output.NPT_COLUMNS) and int(rows[-1][0]) == 40
@@ -456,7 +456,7 @@ def test_npt_on_the_command_line_and_from_its_metadata(setup, tmp_path, monkeypa
             "1", "--seed", "3", "--initial-velocities", "maxwell_boltzmann", "--repeat", "2", "2", "2"]
 
     assert main(["md", *base, "--ensemble", "NPT", "--pressure", "0.5", "--cell-mode", "full", "--output", "a"]) == 0
-    assert "NPT, Langevin BAOAB with a Langevin-Hoover barostat (experimental)" in capsys.readouterr().out
+    assert "NPT, Langevin thermostat and Langevin barostat (experimental)" in capsys.readouterr().out
     metadata = json.loads((tmp_path / "a" / "metadata.json").read_text())
     arguments = metadata["arguments"]
     assert (arguments["ensemble"], arguments["pressure_GPa"], arguments["cell_mode"]) == ("NPT", 0.5, "full")
@@ -498,7 +498,7 @@ def test_an_npt_profile_runs_at_its_pressure(setup, tmp_path, monkeypatch, capsy
 
     assert main(["md", *base, "--output", "a"]) == 0
     out = capsys.readouterr().out
-    assert "NPT, Langevin BAOAB with a Langevin-Hoover barostat (experimental)" in out and "pressure 0.5 GPa" in out
+    assert "NPT, Langevin thermostat and Langevin barostat (experimental)" in out and "pressure 0.5 GPa" in out
     arguments = json.loads((tmp_path / "a" / "metadata.json").read_text())["arguments"]
     assert (arguments["ensemble"], arguments["pressure_GPa"], arguments["cell_mode"]) == ("NPT", 0.5, "hydrostatic")
     header, rows = output.read_thermo(tmp_path / "a")
@@ -520,3 +520,61 @@ def test_an_npt_profile_runs_at_its_pressure(setup, tmp_path, monkeypatch, capsy
     assert main(["md", *base, "--ensemble", "NVE", "--output", "d"]) == 1
     assert "profile 'press' runs NPT, the run file asks for ensemble='NVE'" in capsys.readouterr().err
     assert not (tmp_path / "d").exists()
+
+
+# ------------------------------------------------------------------------------- BAOAB with a barostat (kind 9)
+
+def test_the_baoab_record_with_a_pressure_is_baoab_press():
+    nvt = integrators.BAOAB(timestep_fs=1.0, temperature_K=300.0, friction_per_fs=0.02)
+    assert not nvt.barostat and nvt.to_config(seed=1).ensemble == "nvt"
+    assert nvt.to_config(seed=1).to_struct().kind == _core.LOUP_BAOAB
+    npt = integrators.BAOAB(timestep_fs=1.0, temperature_K=300.0, friction_per_fs=0.02, pressure_GPa=1.5,
+                            barostat_tau_fs=400.0, cell_mode="full")
+    config = npt.to_config(seed=7)
+    assert (config.ensemble, config.scheme, config.cell_mode, config.taup_fs, config.fixcm) == (
+        "npt", "baoab_press", "full", 400.0, True)
+    it = config.to_struct(thermo_every=5)
+    assert (it.kind, it.friction_per_fs, it.pressure_gpa, it.tau_p_fs, it.cell_mode, it.fix_com, it.seed) == (
+        _core.LOUP_BAOAB_PRESS_NPT, 0.02, 1.5, 400.0, _core.LOUP_CELL_FULL, 1, 7)
+    plain = integrators.BAOAB(timestep_fs=1.0, temperature_K=300.0, friction_per_fs=0.02, pressure_GPa=0.0)
+    assert plain.to_config(seed=1).cell_mode == "hydrostatic" and plain.to_config(seed=1).to_struct().tau_p_fs == 0.0
+    assert integrators.to_data(npt)["pressure_GPa"] == 1.5
+    assert integrators.from_data(integrators.to_data(npt)) == npt
+    assert "BAOAB" in integrators.__all__
+
+
+def test_the_baoab_barostat_refusals():
+    base = dict(timestep_fs=1.0, temperature_K=300.0, friction_per_fs=0.02)
+    for fields, message in ((dict(cell_mode="full"), "cell_mode belongs to the barostat"),
+                            (dict(barostat_tau_fs=100.0), "barostat_tau_fs belongs to the barostat"),
+                            (dict(pressure_GPa=float("nan")), "pressure_GPa must be finite"),
+                            (dict(pressure_GPa=0.0, cell_mode="tri"), "cell_mode must be one of"),
+                            (dict(pressure_GPa=0.0, barostat_tau_fs=-1.0), "taup_fs must be positive")):
+        with pytest.raises(InputError, match=message):
+            integrators.BAOAB(**base, **fields)
+    with pytest.raises(PlanRefused, match="BAOAB's barostat with fixed atoms"):
+        integrators.BAOAB(**base, pressure_GPa=0.0).to_config(seed=1, fixed_atoms=True)
+    assert integrators.BAOAB(**base).to_config(seed=1, fixed_atoms=True).fixcm is False
+
+
+def test_baoab_npt_is_refused_in_tiled_mode_by_name(setup):
+    from loupmd.config import CapacityConfig
+
+    at, ff = setup.atoms, setup.force_field()
+    record = integrators.BAOAB(timestep_fs=1.0, temperature_K=300.0, friction_per_fs=0.02, pressure_GPa=0.0)
+    with pytest.raises(PlanRefused, match="the baoab_press npt integrator in tiled mode"):
+        loupmd.Simulation(at, ff, integrator=record, capacity=CapacityConfig(mode="tiled", receivers=8))
+
+
+def test_the_report_names_baoab_npt_and_nvt():
+    from loupmd import report
+
+    for record, text in ((integrators.BAOAB(timestep_fs=1.0, temperature_K=300.0, friction_per_fs=0.02,
+                                            pressure_GPa=0.5), "NPT, BAOAB thermostat and Langevin barostat"),
+                         (integrators.BAOAB(timestep_fs=1.0, temperature_K=300.0, friction_per_fs=0.02),
+                          "NVT, BAOAB Langevin")):
+        import dataclasses
+
+        meta = {"integrator": dataclasses.asdict(record.to_config(seed=1)), "schedule": None,
+                "counters": {"steps": 10}, "step": 10, "seed": 1}
+        assert report._physics_lines(meta)[0].startswith(text)

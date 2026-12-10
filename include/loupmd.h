@@ -217,24 +217,25 @@ typedef struct {
                                    // only in temperature reuse the captured step
     double friction_per_fs;        // Langevin friction in 1/fs
     double tau_t_fs;               // thermostat time constant in fs (CSVR, Nose-Hoover chain, Berendsen)
-    double mass_temp_k;            // Nose-Hoover chain: the temperature its thermostat masses are made for (ASE: the
-                                   // temperature the object was made with); 0 takes temp_k. A ramp moves the
-                                   // target, not the masses
+    double mass_temp_k;            // MTK NPT: the temperature the cell's mass and its chain's masses are made for;
+                                   // 0 takes temp_k. The atoms' chain masses (MTK and the Nose-Hoover chain) follow
+                                   // the current target, as in LAMMPS's fix nvt / fix npt
     double pressure_gpa;           // barostat pressure in GPa
     double tau_p_fs;               // barostat time constant in fs
     double compressibility_per_gpa;// Berendsen NPT: the material's compressibility in 1/GPa
-    int chain_length;              // Nose-Hoover chain: thermostats in the chain (ASE's tchain), 1 to 16
-    int chain_loops;               // Nose-Hoover chain: sub-steps of the chain per half step (ASE's tloop); 0 is 1
-    int p_chain_length;            // MTK NPT: links of the barostat's chain (ASE's pchain), 1 to 8; 0 is 3
-    int p_chain_loops;             // MTK NPT: sub-steps of the barostat's chain per half step (ASE's ploop); 0 is 1
+    int chain_length;              // Nose-Hoover chain: thermostats in the chain (fix nvt's tchain), 1 to 16
+    int chain_loops;               // Nose-Hoover chain: sub-steps of the chain per half step (tloop); 0 is 1
+    int p_chain_length;            // MTK NPT: links of the barostat's chain (fix npt's pchain), 1 to 8; 0 is 3
+    int p_chain_loops;             // MTK NPT: sub-steps of the barostat's chain per half step (ploop); 0 is 1
     int cell_mode;                 // LOUP_CELL_HYDROSTATIC (the shape is kept) or LOUP_CELL_FULL
     int cell_mask[3];              // LOUP_CELL_FULL, Berendsen: 1 for a cell vector the barostat may scale, 0 for
-                                   // one it leaves alone (ASE's mask); the angles stay
-    int fix_com;                   // keep the centre of mass at rest. Langevin: both noise terms lose their
-                                   // mass-weighted mean every step, so the thermostat puts no momentum into the
-                                   // centre of mass (FastMACE's "mass_weighted" projection). NVE and CSVR: the
-                                   // total momentum is removed at the start of the call. Temperatures then count
-                                   // three degrees of freedom fewer. Refused together with fixed atoms
+                                   // one it leaves alone; the angles stay
+    int fix_com;                   // keep the centre of mass at rest. Langevin (and LOUP_BAOAB_NPT): both noise
+                                   // terms lose their mass-weighted mean every step, so the thermostat puts no
+                                   // momentum into the centre of mass (FastMACE's "mass_weighted" projection). The
+                                   // other kinds: the total momentum is removed at the start of the call (BAOAB
+                                   // also in its step). Temperatures then count three degrees of freedom fewer.
+                                   // Refused together with fixed atoms
     int thermo_every;              // write a thermo row every so many steps (loup_read_thermo); 0 = none
     unsigned long long seed;       // noise stream of the stochastic integrators
 } LoupIntegrator;
@@ -246,12 +247,12 @@ typedef struct {
 // A7 (one normal and one chi-square variate per step, from the seed and the step counter), then steps as NVE. Its
 // degrees of freedom are those of the reported temperature. A system at rest is not scaled until the forces have
 // set it in motion.
-// The Nose-Hoover chain reads dt_fs, temp_k, temp_rate_k_per_step, tau_t_fs (ASE's tdamp), mass_temp_k,
-// chain_length and chain_loops: the chain for half a step, a velocity-Verlet step, the chain for half a step, with
-// ASE's fourth-order sub-steps. The chain's variables travel in the state block; the degrees of freedom of the
-// reported temperature stand where ASE has 3 N.
-// The Berendsen thermostat reads dt_fs, temp_k, temp_rate_k_per_step and tau_t_fs (ASE's taut, at least dt_fs):
-// the velocities are scaled by sqrt(1 + (T0 / T - 1) dt / taut) within [0.9, 1.1] at the start of every step.
+// The Nose-Hoover chain reads dt_fs, temp_k, temp_rate_k_per_step, tau_t_fs (fix nvt's Tdamp), chain_length and
+// chain_loops: as LAMMPS's fix nvt, the chain for half a step, a velocity-Verlet step, the chain for half a step,
+// with the chain's masses made for the current target. The chain's variables travel in the state block; the
+// degrees of freedom are 3 N less three with fix_com and three per fixed atom.
+// The Berendsen thermostat reads dt_fs, temp_k, temp_rate_k_per_step and tau_t_fs (fix temp/berendsen's Tdamp, at
+// least dt_fs): the velocities are scaled by sqrt(1 + (T0 / T - 1) dt / Tdamp) at the end of every step.
 int loup_run(LoupHandle* h, const LoupIntegrator* it, int n_steps, LoupMDStats* out_stats);
 
 // Structure relaxation at fixed cell on the device. LOUP_MIN_LBFGS is ASE 3.27's LBFGS without line search: the
@@ -337,7 +338,8 @@ int loup_get_state(LoupHandle* h, double* out_positions, double* out_velocities,
 
 // The state a restart needs, as one versioned block of bytes: positions, velocities and cell as the caller gave
 // them (caller atom order), the step counter (the offset of the noise streams, so a resumed Langevin or CSVR run
-// continues its noise), the integrator's scalars (CSVR's transferred energy) and the displacement tracker. Forces
+// continues its noise), the integrator's state slots (a thermostat's chain or transferred energy, a barostat's
+// momentum) and the displacement tracker. Forces
 // and the neighbour list are not in it.
 //   loup_export_state(h, NULL, 0, &n) sets n to the size in bytes. With a buffer it writes the block; a buffer
 //   smaller than that is refused, and n still holds the size.
@@ -428,8 +430,9 @@ int loup_get_execution(LoupHandle* h, LoupExecution* out);
 // (eV/A) and stress [3, 3] (eV/A^3, the virial over the cell's volume, sign as loup_evaluate's) of the periodic
 // system `positions` [n_atoms, 3] (A) in `cell` (rows are the lattice vectors), evaluated tile by tile with the
 // per-layer sweeps, at most `receivers` local atoms per tile. out_stress NULL skips the virial (the cheaper call);
-// out_tiles (optional) receives the tile count. Bundles of the generic path without long range and without a
-// dispersion term, of two or more layers (LOUP_EXEC_WAVEFRONT: exactly two).
+// out_tiles (optional) receives the tile count. Bundles of the generic path (MACE-POLAR-1 too, its long range on
+// the whole cell) without a dispersion term, of two or more layers (LOUP_EXEC_WAVEFRONT: exactly two, no
+// MACE-POLAR-1).
 // receivers: pass the cap of loup_plan_execution (LoupMemoryPlan.receivers) or a cap of the caller's. With 0 or less
 // the call keeps the cap of the previous tiled call on the same system while it keeps the lists (below); when the
 // system changed (another skin, atom count or atomic numbers) or its cell changed beyond what the kept lists allow,

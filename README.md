@@ -2,8 +2,8 @@
 
 LoupMD runs molecular dynamics with pretrained [MACE](https://github.com/ACEsuit/mace) potentials on NVIDIA GPUs.
 The model, the neighbour list and the integrator run in one C++/CUDA engine, and a whole MD step is replayed as a
-CUDA graph. The Python package loads a model by label, exports it to the engine's format, checks it against
-PyTorch MACE, and writes the trajectory and a report. The runtime needs no PyTorch and no CUDA compiler.
+CUDA graph. The Python package loads a model by label, exports it to the engine's format, checks it against PyTorch
+MACE, and writes the trajectory and a report. The runtime needs no PyTorch and no CUDA compiler.
 
 ```python
 import loupmd as lm
@@ -18,22 +18,6 @@ The same run from the command line:
 loupmd md structure.cif --model omat0-medium --temperature 300 --steps 10000
 ```
 
-## What it does
-
-- NVT, NVE and NPT molecular dynamics with the thermostats and barostats of ASE, on the GPU.
-- Relaxation of positions and of the cell (ASE's LBFGS and FIRE, and its `FrechetCellFilter`).
-- Monte Carlo swaps, transmutations and displacements between MD steps.
-- Cells too large for the GPU, split into tiles.
-- The D3 dispersion correction, with a choice of damping, three-body term and long-range sum.
-- An ASE calculator and drop-in ASE MD and optimiser classes.
-- LAMMPS: `pair_style loupmd`, `pair_style loupmd/kk` and `run_style loupmd`, in the package ML-LOUPMD of the
-  repository's `lammps/` folder (GPL-2.0, built into LAMMPS, not in the wheel;
-  [its guide](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/lammps/README.md)).
-
-Every model runs in float32 on the engine. Before a run LoupMD can compare energies, forces and stress with PyTorch
-MACE in float64 on rattled copies of your structure (`check="gate"`, `loupmd validate`): the gate allows three
-times the error of float32 MACE.
-
 ## Install
 
 ```bash
@@ -41,24 +25,28 @@ pip install "loupmd[export]"    # the engine, and PyTorch and MACE to export a m
 loupmd doctor                   # checks the GPU, the driver, the libraries and the model files
 ```
 
-`pip install loupmd` alone installs the engine without PyTorch; it runs models that are already exported.
+It needs Linux x86_64 (glibc 2.28 or newer) or WSL2, an NVIDIA GPU of compute capability 8.0 or newer with a driver
+for CUDA 13, and Python 3.10 or newer. The [install guide](https://fzwingel-ubt.github.io/LoupMD/install/) has the
+details.
 
-It needs Linux x86_64 (glibc 2.28 or newer) or WSL2, an NVIDIA GPU of compute capability 8.0 or newer with a
-driver for CUDA 13, and Python 3.10 or newer. The
-[install guide](https://fzwingel-ubt.github.io/LoupMD/install/) has the details.
+## What it does
 
-The MACE gates (OMAT-0 medium and small, OFF23 medium, MH-1, MACE-POLAR-1-M against MACE float64) pass from the
-0.0.8 wheel on an A100 (8.0) and from 0.0.7's on an RTX 5060 Ti (12.0), A10G (8.6), L4 (8.9), H100 (9.0) and B200
-(10.0); each GPU's defaults come from a screen on it (`docs/validation/release-0.0.8.md` and `release-0.0.7.md` in
-the repository). The 0.0.6 wheel crashes on A100s, and `loupgym` fine-tuning does not load from the 0.0.7 wheel;
-use 0.0.8.
+- NVT, NVE and NPT molecular dynamics on the GPU. The integrators follow LAMMPS's fixes (`fix nve`, `fix langevin`,
+  `fix temp/csvr`, `fix nvt`, `fix npt` and others), not ASE's equations
+  ([integrators](https://fzwingel-ubt.github.io/LoupMD/reference/integrators/)).
+- Relaxation of positions and of the cell, Monte Carlo swaps and displacements, quenches of a finished run.
+- Cells too large for the GPU, split into tiles.
+- The D3 dispersion correction.
+- An ASE calculator and drop-in ASE classes, and LAMMPS: `pair_style loupmd`, `pair_style loupmd/kk` and
+  `run_style loupmd` in the package ML-LOUPMD of the repository's `lammps/` folder (GPL-2.0, built into LAMMPS, not
+  in the wheel; [its guide](https://fzwingel-ubt.github.io/LoupMD/guide/lammps/)).
+- LoupGYM (`loupgym`): fine-tuning of foundation MACE models and distillation of compact MD students.
 
-## Documentation
-
-The documentation is at <https://fzwingel-ubt.github.io/LoupMD/>: install, quickstart, guides, the command-line
-and Python reference, and "Coming from FastMACE". Its sources are in `docs/` of the
-[repository](https://github.com/FZWINGEL-UBT/LoupMD) and build with `mkdocs build --strict`
-(`pip install -e ".[docs]"`). The runnable examples are in `examples/`.
+The [documentation](https://fzwingel-ubt.github.io/LoupMD/) has the guides, the command-line and Python reference
+and "Coming from FastMACE". Its sources are in `docs/` of the repository and build with `mkdocs build --strict`.
+The runnable examples are in `examples/`. The [changelog](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/CHANGELOG.md)
+lists what each version brought, and the [releases](https://github.com/FZWINGEL-UBT/LoupMD/releases) hold each
+version's files with their checksums.
 
 ## Licence
 

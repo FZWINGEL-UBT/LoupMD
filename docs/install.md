@@ -1,7 +1,7 @@
 # Install
 
-LoupMD is a Python package with a compiled C++/CUDA library. It runs on Linux x86_64 with an NVIDIA GPU, and in
-WSL2 on Windows. It needs Python 3.10 or newer. The runtime needs no PyTorch and no CUDA compiler.
+You need Linux x86_64 (or WSL2 on Windows) with an NVIDIA GPU of compute capability 8.0 or newer, a driver for
+CUDA 13 and Python 3.10 or newer. The runtime needs no PyTorch and no CUDA compiler.
 
 ```bash
 pip install "loupmd[export]"
@@ -15,26 +15,27 @@ The second checks the GPU, the driver and the libraries. The rest of this page e
 
 - **Linux x86_64** with glibc 2.28 or newer: the wheel is tagged `manylinux_2_28_x86_64`. On Windows, use WSL2 with
   the NVIDIA driver installed on Windows. The package does not run on native Windows or macOS.
-- **An NVIDIA GPU of compute capability 8.0 or newer** and a driver that runs CUDA 13. The wheel's library holds
-  code for compute capability 8.0, 8.6, 8.9, 9.0, 10.0 and 12.0, for example the A100, the RTX 30 and 40 series,
-  the H100, the B200 and the RTX 50 series.
+- **An NVIDIA GPU of compute capability 8.0 or newer** and a driver that runs CUDA 13. The wheel's library holds code
+  for compute capability 8.0, 8.6, 8.9, 9.0, 10.0 and 12.0, for example the A100, the RTX 30 and 40 series, the H100,
+  the B200 and the RTX 50 series.
 - **Python 3.10 or newer.**
 
-The tensor-core GEMM kernels ship for compute capability 8.x, 9.x and 12.x. On a 10.x GPU the engine runs on its
-other GEMMs, somewhat slower, and `loupmd doctor` prints a warning.
+The tensor-core GEMM kernels ship for compute capability 8.x, 9.0, 10.0 and 12.0. A 10.x GPU other than 10.0 has
+none: the engine then runs its float32 GEMMs, which are slower, and `loupmd doctor` prints a warning.
 
-The release wheels have been run on every compute capability they hold code for: the MACE gates pass from the 0.0.8
-wheel on an A100 (8.0) and from 0.0.7's on an RTX 5060 Ti (12.0), A10G (8.6), L4 (8.9), H100 (9.0) and B200 (10.0);
-the [0.0.8](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/docs/validation/release-0.0.8.md) and
-[0.0.7](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/docs/validation/release-0.0.7.md) release records in
-the repository have the results. Use 0.0.8: the 0.0.6 wheel crashes on A100s, and `loupgym` fine-tuning does not
-load from the 0.0.7 wheel. On any GPU,
-`loupmd validate` compares a model with MACE float64 on that machine.
+The gates were run on the GPUs in the release records: the 0.0.8 wheel on an A100 (8.0) and an RTX 5060 Ti (12.0),
+and the 0.0.7 wheel also on an A10G (8.6), an L4 (8.9), an H100 (9.0) and a B200 (10.0)
+([0.0.8](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/docs/validation/release-0.0.8.md) and
+[0.0.7](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/docs/validation/release-0.0.7.md) records). Install the
+latest release. Two earlier releases should not be used: the 0.0.6 wheel crashes on A100s, and the training libraries
+of the 0.0.7 wheel do not load, so `loupgym` fine-tuning needs a later release
+([CHANGELOG](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/CHANGELOG.md)). On any GPU, `loupmd validate`
+compares a model with MACE float64 on that machine.
 
 ## Install with pip
 
-The package is on PyPI under the name `loupmd`, and the command it installs is `loupmd`. Install it into a virtual
-environment:
+The package is on [PyPI](https://pypi.org/project/loupmd/) under the name `loupmd`, and the command it installs is
+`loupmd`. Install it into a virtual environment:
 
 ```bash
 python3 -m venv ~/loupmd-env
@@ -58,7 +59,7 @@ the dependencies still come from a package index:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
-pip install "./loupmd-0.0.8-py3-none-manylinux_2_28_x86_64.whl[export]"
+pip install "./loupmd-<version>-py3-none-manylinux_2_28_x86_64.whl[export]"
 ```
 
 ### CUDA run-time libraries
@@ -125,9 +126,12 @@ pickle and runs code when it is loaded, so a file outside the table needs `--sha
 Many models are under the Academic Software License (non-commercial use only). The run report and `loupmd models`
 name the licence of each.
 
-The cache root is `$LOUPMD_CACHE`, else `~/.cache/loupmd`. It holds `models/`, `bundles/`, `gate_refs/`, `lib/`, `train/`
-and the engine's GEMM plan files (`plans_*.bin`) in the root itself, and must lie outside the Python environment.
-`loupmd cache list`, `size` and `prune` manage it. See [environment variables](reference/environment.md).
+### Cache root
+
+The cache root is `$LOUPMD_CACHE`; if that is not set, `$LOUP_CACHE_DIR` (the older name); if neither is set,
+`~/.cache/loupmd`. It holds `models/`, `bundles/`, `gate_refs/`, `lib/`, `train/` and `jit/`, and the engine's GEMM plan
+files (`plans_*.bin`) in the root itself. It must lie outside the Python environment. `loupmd cache list`, `size` and
+`prune` manage it. See [environment variables](reference/environment.md).
 
 ## Check the setup
 
@@ -153,7 +157,7 @@ versions, the CUDA runtime that was loaded and the GPUs.
 ## Building it yourself
 
 The wheel from PyPI is all a run needs. [Development](development.md) describes how to build the library from
-source for one GPU, run the tests, and build the wheel and the release files.
+source for one GPU, run the tests, and build the wheel.
 
 One case needs a compiler on a user's machine: a model whose symmetric contraction the wheel's library was not
 built with needs its own kernels. `loupmd build-kernels MODEL` compiles them with `nvcc` into a plugin in the

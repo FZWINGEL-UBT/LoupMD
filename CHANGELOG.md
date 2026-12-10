@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- `lm.integrators.BAOAB` (LAMMPS `fix baoab`, since 0.0.7) is exported and documented, and takes a barostat:
+  `BAOAB(..., pressure_GPa=P)` runs `fix baoab` with `fix press/langevin` (engine kind `LOUP_BAOAB_PRESS_NPT`,
+  scheme `baoab_press`; experimental), with `barostat_tau_fs` and `cell_mode` as `LangevinBAOAB` and the centre of
+  mass held with `fixcm`. Not in tiled mode (refused by name).
+- Tiled runs take `BAOAB` at constant volume on the device loop (they refused it).
+- The run report names the NPT integrators by their LAMMPS equations ("Langevin thermostat and Langevin barostat"
+  for `LangevinBAOAB`, which is `fix langevin` with `fix press/langevin`) and names BAOAB at constant volume (it
+  said "Langevin").
+- Docstrings, header comments and the documentation describe the integrators as LAMMPS's fixes, as the engine has
+  run them since 0.0.7 (they still said ASE's). The Nose-Hoover chain's masses follow the target temperature, as
+  in `fix nvt`.
+- Documentation: reorganised into getting started, running simulations, models and physics, interfaces,
+  performance, LoupGYM, reference and help; new pages for LAMMPS and for quenching a run; every page checked
+  against the code.
+
 ## 0.0.8 (10 December 2026)
 
 - Fixed: the fine-tuning library (`loupgym`, `libloupmd_ft.so`) of the 0.0.7 wheel does not load: it links POLAR-1's code without its smooth-PME mesh (`undefined symbol: loup::PolarMesh::energy`). The library now links `polar_mesh.o` too.

@@ -1,25 +1,47 @@
 # Relaxation
 
-LoupMD relaxes structures with ports of ASE 3.27's `LBFGS` and `FIRE`, which take ASE's steps, and of its
-`FrechetCellFilter` for the cell. `loupmd relax` relaxes one structure file; `lm.optimize.relax` is the Python call;
-`loupmd quench` relaxes picked frames of a finished MD run.
-
-## `loupmd relax`
+Relaxation moves the atoms of one structure downhill to a force minimum, and can relax the cell too. `loupmd relax`
+and `lm.optimize.relax` do this with ports of ASE 3.27's `LBFGS` and `FIRE` (same steps, same defaults) and, for the
+cell, ASE's `FrechetCellFilter`. Relaxing the frames of a finished MD run is a separate command, described in
+[quench](quench.md).
 
 ```bash
 loupmd relax structure.cif --model omat0-medium --fmax 0.01
 ```
 
-It relaxes the positions at fixed cell until the largest force on an atom is below `--fmax` (default 0.05 eV/A) or
-`--steps` optimiser steps were taken, and writes the structure with its energy and forces as extended XYZ to
-`--output` (default `<structure stem>.relaxed.extxyz` in the current directory). `--optimizer` is `lbfgs` (default)
-or `fire`; `--maxstep` is the longest step, default 0.2 A. `--repeat A B C` relaxes a supercell. `--dispersion
-PRESET` (with `--d3-functional NAME` as in `loupmd md`) adds the D3 term to every force call. It prints the
-result, the number of force calls and the time, and exits with 1 when the relaxation did not converge.
-[The CLI reference](../reference/cli.md) lists every flag. The command relaxes at fixed cell only;
-the cell is relaxed from Python.
+`lm.md` and `loupmd md` never relax. A profile's `relax_fmax` (the `anneal` profile has 0.01 eV/A) is part of the
+profile definition and has no effect on a run. To relax before MD, use `Simulation.relax` (below).
 
-## `lm.optimize.relax`
+## Command line: `loupmd relax`
+
+It relaxes the positions at fixed cell until the largest force on an atom is below `--fmax`, or until `--steps`
+optimiser steps were taken. It writes the relaxed structure with its energy and forces as extended XYZ and prints
+the result, the number of force calls and the times. It exits with 1 when the relaxation did not converge.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `structure` | (required) | the structure file, any format ASE reads |
+| `--model` | (required) | a label (see `loupmd models`), a checkpoint path or a URL |
+| `--head` | none | the head of a multi-head model |
+| `--checkpoint` | | the file of a label, when it is not in `LOUPMD_MODELS` |
+| `--sha256` | | the stated hash of a file that is not in the label table |
+| `--trusted` | off | load a file outside the label table without a hash |
+| `--download` | off | download a label's checkpoint if it is missing |
+| `--charge` | none | total charge in e (MACE-OMOL-0, MACE-POLAR-1) |
+| `--spin-multiplicity` | | 2S + 1, for models with a spin embedding |
+| `--device` | 0 | GPU index |
+| `--optimizer` | `lbfgs` | `lbfgs` or `fire` |
+| `--fmax` | 0.05 eV/A | converged when the largest force on a free atom is below this |
+| `--steps` | 100,000,000 | at most this many optimiser steps |
+| `--maxstep` | 0.2 A | the longest step of an atom |
+| `--repeat A B C` | 1 1 1 | relax a supercell of the structure |
+| `--dispersion` | none | a dispersion preset (`loupmd dispersion list`), the D3 term in every force call |
+| `--d3-functional` | the model's | with `--dispersion`: the functional whose D3 parameters to use |
+| `--output` | `<structure stem>.relaxed.extxyz` | the file written, in the current directory by default |
+
+The command relaxes at fixed cell only. The cell is relaxed from Python.
+
+## Python: `lm.optimize.relax`
 
 ```python
 import loupmd as lm
@@ -32,34 +54,47 @@ relaxed = result.atoms         # with energy and forces on a single-point calcul
 ```
 
 `relax(force_field, atoms, optimizer=None, *, fmax=0.05, steps=100_000_000, skin=0.5, dispersion=None,
-callback=None)`. The input `atoms` is not changed. `optimizer` defaults to `LBFGS()`. `dispersion` adds the D3 term
-to the energy, forces and stress, as `lm.calc(dispersion=)` does ([dispersion](dispersion.md)); without it the
-relaxation has none, whatever term another calculator on the same force field uses. `callback(step, positions, energy, max_force)` is called
-after every force call. The result is a `RelaxResult` with `atoms`, `steps`, `converged`, `max_force` (eV/A),
-`energy` (eV), `force_calls`, and the time in the force calls (`force_s`) and in the optimiser (`optimizer_s`).
+callback=None)`:
 
-| record | fields and defaults (ASE's) |
-|---|---|
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `force_field` | (required) | what `lm.load` returns |
+| `atoms` | (required) | the structure; it is not changed |
+| `optimizer` | `LBFGS()` | an `lm.optimize` record, below; its `cell_filter` relaxes the cell |
+| `fmax` | 0.05 eV/A | the convergence criterion |
+| `steps` | 100,000,000 | at most this many optimiser steps |
+| `skin` | 0.5 A | the neighbour-list skin of the engine that makes the force calls. It changes speed only, since the engine checks its list in every step. Unlike `lm.md`, there is no `skin="auto"` here |
+| `dispersion` | none | a preset name or an `lm.Dispersion`, as `lm.calc` takes it ([dispersion](dispersion.md)). Without it the relaxation has no D3 term, whatever another calculator on the same force field uses |
+| `callback` | none | `callback(step, positions, energy, max_force)`, called after every force call |
+
+It returns a `RelaxResult` with these fields: `atoms` (the relaxed structure, with energy and forces on a
+single-point calculator, and the stress when the cell was relaxed), `steps` (optimiser steps taken), `converged`,
+`max_force` (eV/A), `energy` (eV), `force_calls` (steps + 1; for LBFGS at fixed cell on the engine, the engine's force passes), `force_s` (time in the force calls, s) and
+`optimizer_s` (time in the optimiser, s).
+
+### Optimisers
+
+| Record | Fields and defaults (ASE's) |
+| --- | --- |
 | `LBFGS` | `maxstep_A=0.2` (at most 1.0, as ASE), `memory=100`, `damping=1.0`, `alpha=70.0`, `cell_filter=None` |
 | `FIRE` | `dt=0.1`, `maxstep_A=0.2`, `dtmax=1.0`, `Nmin=5`, `finc=1.1`, `fdec=0.5`, `astart=0.1`, `fa=0.99`, `a=0.1`, `cell_filter=None` |
 
-ASE's `use_line_search` for LBFGS is not offered, and FIRE's `downhill_check=True` is refused. FIRE's `dt` and
-`dtmax` are in ASE time units, as in ASE: they are step-size parameters, not physical times.
+`dt` and `dtmax` of `FIRE` are in ASE time units. They are step-size parameters, not physical times.
 
-**Where the steps run.** LBFGS at fixed cell runs inside the engine on the GPU: the history and its products stay on
-the device, so a step costs little more than its force call. FIRE, and every relaxation with a cell filter, takes
-its steps on the host around the engine's force call.
+**Where the steps run.** `LBFGS` at fixed cell runs inside the engine on the GPU, with its history on the device, so
+a step costs little more than its force call. `FIRE`, and every relaxation with a cell filter, takes its steps on the
+host around the engine's force call. The results are the same ASE steps either way.
 
 ## Convergence
 
 The relaxation stops when the largest force on a free atom is below `fmax`, or after `steps` optimiser steps;
-`converged` says which. A structure already below `fmax` takes no step. With a cell filter the three cell rows
-count for `fmax` too, as in ASE. A non-finite energy or force stops the relaxation with `NonFiniteError`.
+`converged` says which. A structure already below `fmax` takes no step. With a cell filter the three cell rows count
+for `fmax` too, as in ASE. A non-finite energy or force stops the relaxation with `NonFiniteError`.
 
 ## Fixed atoms
 
-Atoms under ASE's `FixAtoms` do not move, and their forces do not count for `fmax`. Every other ASE constraint is
-refused by name. The cell cannot be relaxed while atoms are fixed.
+Atoms under ASE's `FixAtoms` do not move, and their forces do not count for `fmax`. The cell cannot be relaxed while
+atoms are fixed.
 
 ## Relaxing the cell
 
@@ -71,21 +106,27 @@ cell = lm.optimize.FrechetCell(scalar_pressure_GPa=0.0)
 result = lm.optimize.relax(ff, atoms, lm.optimize.LBFGS(cell_filter=cell), fmax=0.01)
 ```
 
-Its fields are ASE's: `scalar_pressure_GPa` (ASE's `scalar_pressure`, in GPa; the enthalpy E + p V is minimised),
-`hydrostatic_strain`, `constant_volume`, `mask` (six Voigt flags or a 3x3 of flags) and `exp_cell_factor` (`None`:
-the number of atoms). The result's atoms carry the stress as well. The cell filter is refused with fixed atoms and
-for models with long-range terms (MACE-POLAR-1), whose long-range part has no stress the filter can use.
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `scalar_pressure_GPa` | 0.0 | external pressure in GPa (ASE's `scalar_pressure`); the enthalpy E + p V is minimised |
+| `hydrostatic_strain` | False | as ASE |
+| `constant_volume` | False | as ASE |
+| `mask` | none | six Voigt flags, or a 3 x 3 of flags, as ASE |
+| `exp_cell_factor` | none (the number of atoms) | as ASE |
 
-The ASE drop-ins `loupmd.ase.optimize.LBFGS` and `FIRE` take an ASE `Atoms`, or one wrapped in ASE's
-`FrechetCellFilter` (ASE's other filters are refused), and run these optimisers ([ASE](ase.md)).
+The result's atoms carry the stress as well.
+
+## ASE drop-ins
+
+`loupmd.ase.optimize.LBFGS` and `FIRE` take an ASE `Atoms`, or one wrapped in ASE's `FrechetCellFilter` (ASE's other
+filters are refused). They run these optimisers with ASE's arguments ([ASE](ase.md)).
 
 ## Relaxing before MD
 
-`Simulation.relax(optimizer=None, *, fmax=0.05, steps=...)` relaxes the starting structure at fixed cell before the
-first step, with the run's dispersion term. The run then starts from the relaxed positions with the structure's
-velocities; the call is refused once the run has started, and so is an optimiser with a cell filter (relax the
-cell with `lm.optimize.relax` first and make the `Simulation` from `result.atoms`). `lm.md` and `loupmd md` do not relax: a profile's `relax_fmax` is recorded only
-([molecular dynamics](md.md)).
+`Simulation.relax(optimizer=None, *, fmax=0.05, steps=100_000_000)` relaxes the starting structure at fixed cell with
+the run's dispersion term, before the first step. It returns the `RelaxResult`. The run then starts from the relaxed
+positions with the structure's velocities. The call is refused once the run has started, and so is an optimiser with
+a cell filter: relax the cell with `lm.optimize.relax` first and make the `Simulation` from `result.atoms`.
 
 ```python
 sim = lm.Simulation(atoms, ff, integrator=lm.integrators.Langevin(temperature_K=300, friction_per_fs=0.002),
@@ -94,43 +135,27 @@ print(sim.relax(fmax=0.01))
 sim.run(10_000)
 ```
 
-## Quenching a finished run
+The integrators are described in [integrators](../reference/integrators.md) and the run in [molecular dynamics](md.md).
 
-`loupmd quench DIR` takes a finished run made with a schedule (`--schedule` or `--profile`) and a trajectory, picks
-frames by the thermostat's target temperature and relaxes each to its minimum at the frame's cell. The selection is
-FastMACE's: from `--min-K` up to the highest target in bins of `--bin-K`, on each ramp (heating and cooling)
-separately, `--per-bin` frames per bin evenly spaced over the bin's steps, plus the final frame.
+## Large cells
 
-```bash
-loupmd md structure.cif --model omat0-medium --profile anneal --timestep 1 --initial-velocities 10
-loupmd quench structure.loupmd
-```
+Relaxation has no tiled mode. `lm.optimize.relax` and `loupmd relax` take no capacity option and make their force
+calls on the whole-system engine of the force field. A D3 term is refused where the engine has none, which includes
+the tiled engine. For cells larger than the GPU, see [large cells](large-cells.md).
 
-The settings come from the command line, else the defaults (FastMACE's, which are also the `anneal` profile's). A
-profile's own `quench` table is not read in this version:
+## What is refused
 
-| flag | default |
-|---|---|
-| `--min-K` | 500 K |
-| `--bin-K` | 100 K |
-| `--per-bin` | 2 |
-| `--fmax` | 0.01 eV/A |
-| `--optimizer` | `gpu-LBFGS` (also `ase-LBFGS`, `LBFGS`: LoupMD's LBFGS; `gpu-FIRE`, `FIRE`: LoupMD's FIRE) |
-| `--max-steps` | 5,000 optimiser steps per frame |
-
-The model is the run's, loaded again from its `metadata.json`, and a run with dispersion is quenched with the
-same D3 term. The run must be complete: a run stopped inside its
-schedule is refused (finish it with `loupmd run --resume DIR`), and so is a run without a schedule or a trajectory.
-The results go into `DIR/quench/` (`--name` chooses another folder):
-
-- `settings.json`: the six settings, written first;
-- `captured.traj`: the picked MD frames;
-- `quenched.traj`: their minima;
-- `quench.csv`: one row per frame, written after every frame: phase, bin, step, target and MD temperature, MD and
-  quenched energy per atom, converged, optimiser steps, time, largest force and volume per atom;
-- `quench.json`: the settings and the summary, written last.
-
-An interrupted quench continues after its last row when it is run again with the same settings; other settings are
-refused (choose another `--name`). A complete quench is returned as it is. The command prints the range and mean of
-the quenched energies per ramp and exits with 1 when any frame did not converge. From Python,
-`loupmd.quench.quench_run(directory, force_field, settings)` does the same.
+| Request | Refused because |
+| --- | --- |
+| `LBFGS(use_line_search=True)` (ASE drop-ins) | not offered; use `LBFGS` without it, or `FIRE` |
+| `FIRE(downhill_check=True)` | not in this version; leave it at `False` |
+| `LBFGS(maxstep_A=...)` above 1.0 | ASE's limit on the longest step |
+| a constraint other than `FixAtoms` | LoupMD holds atoms in place and nothing else |
+| every atom fixed | nothing would move |
+| `restart=` on the ASE drop-ins | the optimiser's history is not written to a file |
+| a cell filter with fixed atoms | the cell cannot be relaxed while atoms are fixed |
+| a cell filter with a long-range model (MACE-POLAR-1) | its long-range part has no stress the filter can use |
+| a cell filter in `Simulation.relax` | the simulation's cell is fixed when it is made |
+| a non-finite energy or force during the relaxation | `NonFiniteError` |
+| a D3 term on an engine without one (tiled) | the term is not available there |
+</content>
