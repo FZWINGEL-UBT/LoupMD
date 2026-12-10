@@ -47,10 +47,11 @@ It needs Linux x86_64 (glibc 2.28 or newer) or WSL2, an NVIDIA GPU of compute ca
 driver for CUDA 13, and Python 3.10 or newer. The
 [install guide](https://fzwingel-ubt.github.io/LoupMD/install/) has the details.
 
-This release (0.0.7) has been verified from release wheels on every compute capability it holds code for: the MACE
-gates (OMAT-0 medium and small, OFF23 medium, MH-1, MACE-POLAR-1-M against MACE float64) pass on an RTX 5060 Ti
-(12.0), A100 (8.0), A10G (8.6), L4 (8.9), H100 (9.0) and B200 (10.0), and each GPU's defaults come from a screen on it
-(`docs/validation/release-0.0.7.md` in the repository). The 0.0.6 wheel crashes on A100s; 0.0.7 fixes that.
+The MACE gates (OMAT-0 medium and small, OFF23 medium, MH-1, MACE-POLAR-1-M against MACE float64) pass from the
+0.0.8 wheel on an A100 (8.0) and from 0.0.7's on an RTX 5060 Ti (12.0), A10G (8.6), L4 (8.9), H100 (9.0) and B200
+(10.0); each GPU's defaults come from a screen on it (`docs/validation/release-0.0.8.md` and `release-0.0.7.md` in
+the repository). The 0.0.6 wheel crashes on A100s, and `loupgym` fine-tuning does not load from the 0.0.7 wheel;
+use 0.0.8.
 
 ## Documentation
 
