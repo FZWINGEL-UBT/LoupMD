@@ -4171,7 +4171,17 @@ static int run_md_loop(
     }();
     const bool flat_ok = !no_flat_md && !ext && !var_cell && half_skin > 0.0 && thermo_every == 0 &&
                          (kind == 0 || kind == 1 || kind == 2 || kind == 4);
-    const bool while_ok = flat_ok && !no_burst_md && (burst_steps >= 2) && (kind == 0 || (kind == 1 && !fix_com));
+    // Bursts by default only for the ILMLIP students (LOUP_BURST_MD=1: also every other model once its rebuild
+    // variants are tuned). For a foundation model the bursts (651ab60, 28 Nov) made MD slower, the GPU partly idle:
+    // RTX 4000 Ada, Langevin 300 K, skin 0.5 A (leto, 11 Dec, bursts on / off): POLAR-1-M NaCl216 5.23 / 3.46 ms/step,
+    // NbCl5 27.5 / 26.4; MH-1 NaCl216 1.71 / 1.47, NbCl5 13.2 / 11.3. The cause is not isolated yet (the burst tiers
+    // hold 24 + 16 + 8 + 4 captured force passes, which a rebuild may re-instantiate).
+    static const bool burst_generic = [] {
+        const char* s = std::getenv("LOUP_BURST_MD");
+        return s && s[0] == '1';
+    }();
+    const bool while_ok = flat_ok && !no_burst_md && (burst_steps >= 2) &&
+                         (h->gen->is_ilmlip() || burst_generic) && (kind == 0 || (kind == 1 && !fix_com));
     if (flat_ok) CUDA_CHECK(cudaMemsetAsync(h->d_max_step_disp2 + 2, 0, sizeof(unsigned int), h->stream));
 
     auto record_move = [&](bool fuse_zero = false, bool track_max = false) {

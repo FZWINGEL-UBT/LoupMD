@@ -188,7 +188,8 @@ the host's available memory. `LOUP_TILE_*` switches are read when a plan or a st
 | --- | --- | --- | --- |
 | `LOUP_MD_REBUILD` | `host`, `fallback` | device rebuild | every neighbour rebuild on the host, or the device rebuild's fallback to the host in every rebuild |
 | `LOUP_NO_FLAT_MD` | `1` | flat loop on | the per-step path instead of the flat loop (NVE, Langevin, CSVR and Berendsen NVT with a skin, no thermo output, fixed cell) |
-| `LOUP_NO_BURST_MD` | `1` | bursts on | no bursts of several steps between list checks |
+| `LOUP_NO_BURST_MD` | `1` | bursts on (ILMLIP students) | no bursts of several steps between list checks |
+| `LOUP_BURST_MD` | `1` | bursts for the ILMLIP students only | bursts for every model once its rebuild variants are tuned (a foundation model's MD runs 15-50% slower with them on the RTX 4000 Ada) |
 | `LOUP_BURST_STEPS` | `0` to `32` | 24 | steps in a burst; below 2 there are no bursts |
 | `LOUP_NVE_BLK` | `32`, `64`, `128`, `256` | see [Defaults by GPU](#defaults-by-gpu) | block size of the integrator's per-atom kernels |
 | `LOUP_NL_LANES` | `16`, `32` | see [Defaults by GPU](#defaults-by-gpu) | lanes per atom in the neighbour list's kernels |
