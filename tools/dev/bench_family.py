@@ -51,6 +51,9 @@ def system(name):
         return ase_read(_find("ResearchModule/Structures/Organic/water_216.extxyz"))
     if name == "nacl216":  # FastMACE's MH-1 / POLAR-1 benchmark cell (3 x 3 x 3 conventional)
         return ase_read(_find("ResearchModule/Structures/Benchmark/R2SCAN/NaCl.cif")).repeat((3, 3, 3))
+    if name in ("nacl4096", "nacl13824"):  # 8^3 / 12^3 conventional cells
+        n = 8 if name == "nacl4096" else 12
+        return ase_read(_find("ResearchModule/Structures/Benchmark/R2SCAN/NaCl.cif")).repeat((n, n, n))
     if name == "nacl":
         at = ase_read(_find("ResearchModule/Structures/Benchmark/R2SCAN/NaCl.cif"))
         return at.repeat([max(1, int(round(34.0 / h))) for h in at.cell.cellpar()[:3]])

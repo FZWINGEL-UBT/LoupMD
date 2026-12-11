@@ -26,7 +26,7 @@ import tempfile
 import time
 from pathlib import Path
 
-# (label, model file, head, system, long-range)
+# (label, model file, head, system, long-range[, MD steps per timed block; default --steps])
 CASES = [
     ("omat0m_sto", "mace-omat-0-medium.model", None, "srtio3", False),
     ("omat0m_nbcl5", "mace-omat-0-medium.model", None, "nbcl5", False),
@@ -36,6 +36,14 @@ CASES = [
     ("off23m_water", "MACE-OFF23_medium.model", None, "water", False),
     ("off23l_water216", "MACE-OFF23_large.model", None, "water216", False),
     ("polar1m_nacl216", "MACE-POLAR-1-M.model", None, "nacl216", True),
+    # MACE-POLAR-1 beyond NaCl216 (plans/exact-kernels-a-c.md step 1): the screens of 9 December timed only that cell
+    ("polar1m_nbcl5", "MACE-POLAR-1-M.model", None, "nbcl5", True),
+    ("polar1m_nacl4096", "MACE-POLAR-1-M.model", None, "nacl4096", True, 64),
+    ("polar1m_nacl13824", "MACE-POLAR-1-M.model", None, "nacl13824", True, 32),
+    ("polar1s_nacl216", "MACE-POLAR-1-S.model", None, "nacl216", True),
+    ("polar1s_nacl4096", "MACE-POLAR-1-S.model", None, "nacl4096", True, 64),
+    ("polar1l_nacl216", "MACE-POLAR-1-L.model", None, "nacl216", True),
+    ("polar1l_nacl4096", "MACE-POLAR-1-L.model", None, "nacl4096", True, 64),
 ]
 
 TUNED_CC = {120, 89, 86}
@@ -43,6 +51,7 @@ TUNED_GENERIC = TUNED_CC | {80}
 FOLDS = {120, 80, 86, 89}
 NB_GROUPS = {120, 80, 89, 86, 100}
 POLAR_FOLD = {120, 80, 86, 89, 90, 100}
+POLAR_H2_LR = {120, 80, 86, 89}  # the head's part of LOUP_POLAR_H2 (P.h2_row, src/polar.cu); the backbone's is opt-in
 
 
 def defaults(cc: int, lr: bool) -> dict[str, str]:
@@ -59,8 +68,9 @@ def defaults(cc: int, lr: bool) -> dict[str, str]:
         "LOUP_GATE_FWD_L0": "1" if cc in TUNED_CC else "2",
         "LOUP_NL_ONEPASS": "0",
     }
-    if lr:  # W2T / W2F halves need POLAR's h2 on long-range models
-        d["LOUP_POLAR_H2"] = "0"
+    if lr:  # LOUP_POLAR_H2's two parts; W2T / W2F halves need the backbone's on long-range models
+        d["LOUP_POLAR_H2_LR"] = on(cc in POLAR_H2_LR)
+        d["LOUP_POLAR_H2_BB"] = "0"
         d["LOUP_POLAR_FOLD"] = on(cc in POLAR_FOLD)
         d["LOUP_POLAR_HFOLD"] = "3" if cc in TUNED_GENERIC else "0"
     else:  # the chain fold: short-range models only
@@ -84,6 +94,17 @@ def flips(cc: int, lr: bool) -> dict[str, dict[str, str]]:
     for name, cfg in (("tuned_all", tuned), ("plain_all", plain)):
         if any(d.get(k) != v for k, v in cfg.items()):
             out[name] = cfg
+    if lr:  # LOUP_POLAR_H2's four combinations and the row threshold (default 128) of the parts that are on
+        for lr_on in "01":
+            for bb_on in "01":
+                cfg = {"LOUP_POLAR_H2_LR": lr_on, "LOUP_POLAR_H2_BB": bb_on}
+                if any(d[k] != v for k, v in cfg.items()) and {**d, **cfg} not in [{**d, **o} for o in out.values()]:
+                    out[f"polar_h2_lr{lr_on}_bb{bb_on}"] = cfg
+        for mm in ("512", "2048"):
+            if "1" in (d["LOUP_POLAR_H2_LR"], d["LOUP_POLAR_H2_BB"]):
+                out[f"polar_h2_minm={mm}"] = {"LOUP_POLAR_H2_MINM": mm}
+            out[f"polar_h2_both_minm={mm}"] = {"LOUP_POLAR_H2_LR": "1", "LOUP_POLAR_H2_BB": "1",
+                                               "LOUP_POLAR_H2_MINM": mm}
     return out
 
 
@@ -183,6 +204,7 @@ def run(case_dir: Path, out: Path, rounds: int, only_cases, only_configs, steps:
     for case in manifest["cases"]:
         if only_cases and case["label"] not in only_cases:
             continue
+        case_steps = int(case.get("steps") or steps)
         configs = {"base": {}}
         configs.update(flips(cc, case["lr"]))
         configs.update(cubin_configs(cc, case_dir / "cubins"))
@@ -198,7 +220,7 @@ def run(case_dir: Path, out: Path, rounds: int, only_cases, only_configs, steps:
                     env["LOUP_CACHE_DIR"] = cache
                     t0 = time.time()
                     p = subprocess.run([sys.executable, __file__, "child", str(case_dir / case["bundle"]),
-                                        str(case_dir / case["structure"]), str(steps)],
+                                        str(case_dir / case["structure"]), str(case_steps)],
                                        env=env, capture_output=True, text=True, timeout=1800)
                 row = {"gpu": info.get("name"), "cc": cc, "case": case["label"], "config": name,
                        "env": configs[name], "round": r, "wall_s": round(time.time() - t0, 1),
@@ -243,7 +265,7 @@ def prepare(out: Path) -> None:
     models = Path(os.environ.get("LOUPMD_MODELS", "~/models")).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     cases = []
-    for label, model, head, system, lr in CASES:
+    for label, model, head, system, lr, *rest in CASES:
         at = bf.system(system)
         sfile = f"{system}.extxyz"
         if not (out / sfile).exists():
@@ -252,7 +274,8 @@ def prepare(out: Path) -> None:
         dst = out / f"{label}.loup"
         dst.write_bytes(b.read_bytes())
         cases.append({"label": label, "model": model, "head": head, "system": system, "lr": lr,
-                      "bundle": dst.name, "structure": sfile, "n_atoms": len(at)})
+                      "bundle": dst.name, "structure": sfile, "n_atoms": len(at),
+                      **({"steps": rest[0]} if rest else {})})
         print(f"{label}: {model} {system} {len(at)} atoms -> {dst.name}", flush=True)
     (out / "cases.json").write_text(json.dumps({"cases": cases}, indent=1))
 

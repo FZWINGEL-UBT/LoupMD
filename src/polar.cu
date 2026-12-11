@@ -1473,7 +1473,10 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
     {
         const char* zb_env = std::getenv("LOUP_POLAR_ZBLK");
         P.zblk = !(zb_env && zb_env[0] == '0');
-        const char* e_h2 = std::getenv("LOUP_POLAR_H2");
+        // the head's part of LOUP_POLAR_H2 (the backbone's is GenericModel::setup_polar_h2): LOUP_POLAR_H2_LR
+        // forces this part alone, else LOUP_POLAR_H2 forces both
+        const char* e_h2 = std::getenv("LOUP_POLAR_H2_LR");
+        if (!(e_h2 && (e_h2[0] == '0' || e_h2[0] == '1'))) e_h2 = std::getenv("LOUP_POLAR_H2");
         if (e_h2 && (e_h2[0] == '0' || e_h2[0] == '1')) {
             P.h2_row = e_h2[0] == '1';
         } else {
@@ -1484,7 +1487,9 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
             }
             P.h2_row = (maj == 12 && min == 0) || (maj == 8 && (min == 0 || min == 6 || min == 9));
         }
-        if (const char* mm_env = std::getenv("LOUP_POLAR_H2_MINM"); mm_env && *mm_env) P.h2_min_m = std::atoi(mm_env);
+        const char* mm_env = std::getenv("LOUP_POLAR_H2_LR_MINM");
+        if (!(mm_env && *mm_env)) mm_env = std::getenv("LOUP_POLAR_H2_MINM");
+        if (mm_env && *mm_env) P.h2_min_m = std::atoi(mm_env);
         const char* wb_env = std::getenv("LOUP_POLAR_WBLK");
         P.wblk = !(wb_env && wb_env[0] == '0');
     }

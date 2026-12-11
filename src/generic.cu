@@ -893,15 +893,21 @@ bool compact_layout(int C, const std::vector<float>* proj, const int* K, const s
 void GenericModel::setup_polar_h2() {
     polar_h2_ = false;
     if (!lr_) return;
-    const char* e = std::getenv("LOUP_POLAR_H2");
+    // The backbone's part of LOUP_POLAR_H2 (the long-range head's is P.h2_row in polar.cu): LOUP_POLAR_H2_BB forces
+    // this part alone, else LOUP_POLAR_H2 forces both
+    const char* e = std::getenv("LOUP_POLAR_H2_BB");
+    if (!(e && (e[0] == '0' || e[0] == '1'))) e = std::getenv("LOUP_POLAR_H2");
     if (e && (e[0] == '0' || e[0] == '1')) {
         if (e[0] == '0') return;
     } else {
-        // opt-in since the per-GPU screen of 9 December 2026: MACE-POLAR-1-M 0.82-0.89 of the step without it
-        // on 12.0, 8.9 and 8.6, 1.07-1.09x with it on 9.0 and 10.0
+        // opt-in since the per-GPU screens of 9 December 2026 (MACE-POLAR-1-M NaCl216, both parts together):
+        // 0.82-0.89 of the step without them on 12.0, 8.9 and 8.6; with them 1.01-1.04 on 8.0, 1.16 on 9.0,
+        // 1.19 on 10.0
         return;
     }
-    if (const char* mm = std::getenv("LOUP_POLAR_H2_MINM"); mm && *mm) polar_h2_min_m_ = std::atoi(mm);
+    const char* mm = std::getenv("LOUP_POLAR_H2_BB_MINM");
+    if (!(mm && *mm)) mm = std::getenv("LOUP_POLAR_H2_MINM");
+    if (mm && *mm) polar_h2_min_m_ = std::atoi(mm);
     auto reg = [&](const float* W, int rows_w, int cols_w) {
         if (!W || rows_w < 32 || cols_w < 32 || rows_w % 16 != 0 || cols_w % 16 != 0) return;
         if (ph2_map_.count(W)) return;
