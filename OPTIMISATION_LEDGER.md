@@ -283,6 +283,7 @@ Conventions:
 | [eng-evaluate-one-copy](#eng-evaluate-ahead) | `loup_evaluate`'s results in one copy of the zeroed slab (energy, forces, virial) instead of three | – | both | DEFAULT | S146 | no step time changed measurably (LAMMPS 5,000 atoms 8.15-8.18 before, 8.15-8.27 after) | [eng-evaluate-ahead](#eng-evaluate-ahead) |
 | [lmp-step-profile](#eng-evaluate-ahead) | Where a LAMMPS step with `pair_style loupmd` spends its time (`LOUP_DEBUG_EVAL_TIMES=1`) | – | – | MEASUREMENT | S146 | 320 / 5,000 atoms, us: launch 20 / 51, launch to the guard 208 / 225, guard to results 571 / 7,588, LAMMPS's own work 17 / 200; the engine's own step 580-590 / 7,680-7,720 | [eng-evaluate-ahead](#eng-evaluate-ahead) |
 | [lmp-ghost-no](#lmp-styles) | `pair_style loupmd ghost no`: a pair cutoff of zero reported to LAMMPS, so it creates no ghost atoms and skips their communication | `ghost yes\|no` (default yes) | – | OFF (kept as an option; no gain on this machine) | S145 | `loupmd/kk` water216 2.64 -> 2.25-2.53 ms/step, inside the run-to-run spread: the Kokkos cost is not ghost traffic | [lmp-styles](#lmp-styles) |
+| [md-burst-foundation](#md-burst-foundation) | The burst MD loop (`651ab60`, 28 Nov: up to 24 steps per while graph, tiers 24 / 16 / 8 / 4) only for the ILMLIP students; for a foundation model the flat graph | `LOUP_BURST_MD=1` (all models), `LOUP_NO_BURST_MD` | both | FIX (regression since 0.0.4) | 11 Dec | RTX 4000 Ada: POLAR-1-M NaCl216 5.22 -> 3.50 ms/step, NbCl5 27.5 -> 26.4; MH-1 NaCl216 1.72 -> 1.45, NbCl5 13.1 -> 11.2 | this file |
 
 ### Generic path (other model families, 12-13 November 2026)
 
@@ -563,6 +564,8 @@ Conventions:
 | [pol-zero-sources](#pol-zero-sources) | POLAR-1-L: the long-range source blocks certified exactly zero (every layer's l = 2 rows of `LR.src_t`) skip their forward and reverse `qsrc` GEMMs (the first that runs takes beta 0) | `PolarLR::Impl::src_zero`, `src_block_zero` (`LOUP_POLAR_ZBLK=0` disables) | POLAR (L) | DEFAULT | S136 | GEMM launches 222.4 -> 216.3 per step; library ABBA POLAR-1-L NaCl216 `0.9855` (`0.9852` / `0.9858`, 2 rounds, with the hidden fold off) | this file |
 | [pol-sf-split-fold](#pol-sf-split-fold) | The structure factor's FP64 warp fold of its `2 NL` per-lane partials split: each xor step halves the values a lane carries, so lane L ends with partial `L >> SH`'s warp sum, bit for bit the plain xor fold's, with far fewer FP64 adds | `warp_fold_split` (`src/warp_fold.cuh`) in `sf_kernel_tiled` / `sf_kernel_1` | POLAR | DEFAULT (bit-exact; timed on the 5060 Ti only) | S141 | MD POLAR-1-M NbCl5 19.65 -> 19.22 ms (`0.979`), NaCl216 `0.989`, POLAR-1-L NaCl216 `0.994` | this file |
 | [pol-spme-mesh](#pol-spme-mesh) | MACE-POLAR-1's k-space (monopoles and dipoles, both spins, energy, forces, stress) on a smooth-PME mesh with FP64 cuFFT, after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 5-6); since 30 November `auto` (the default) times both paths at the system's size and keeps the faster | `LOUP_POLAR_KSPACE=auto|direct|mesh`, `LOUP_DEBUG_POLAR_KSPACE`, `LOUP_POLAR_MESH_SPACING` (0.7 A), `LOUP_POLAR_PME_ORDER` (8); `src/polar_mesh.cu`, `src/pme_common.cuh` | POLAR | ADOPTED as `auto` (5060 Ti; A100 timed) | ERStream item 1 | mesh against direct: forces 4e-7 to 2e-4 eV/A; gates S 5 / 5, M 18 / 18, L 6 / 6 both `LOUP_POLAR_FOLD`; MD POLAR-1-M b/a NaCl216 `1.600`, NbCl5 `1.243`, 4,096 atoms `1.115`, 13,824 atoms `0.933`; A100 NaCl216 `1.313`, 13,824 `0.800`, POLAR-1-S 4,096 `1.962` | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
+| [pol-h2-bb-default](#pol-h2-bb-default) | `LOUP_POLAR_H2` split into the head's part (`_LR`, `P.h2_row`) and the backbone's (`_BB`, `setup_polar_h2`); the backbone's on by default on 12.0 / 8.9 / 8.6 again | `LOUP_POLAR_H2_LR`, `LOUP_POLAR_H2_BB`, `_MINM` each | POLAR | DEFAULT (12.0, 8.9, 8.6) | 11 Dec | Ada POLAR-1-M NaCl216 3.51 -> 3.00 ms/step, NbCl5 26.1 -> 23.3; S 1.49 -> 1.32; L 5.70 / 6.69; A4000 M NaCl216 0.84, NbCl5 0.82 | this file |
+| [pol-w2-half-overflow](#pol-w2-half-overflow) | The W_2 two-half GEMMs (`LOUP_W2T_HALF`, `LOUP_W2F_HALF`) on POLAR-1 only when set to 1 (they came with the backbone's `LOUP_POLAR_H2` part); MD ends with an error on non-finite velocities | `LOUP_W2T_HALF=1`, `LOUP_W2F_HALF=1` | POLAR | FIX | 11 Dec | POLAR-1-S overflows from 1,728-atom NaCl cells; MD ran 1,636 steps of NaN velocities without an error; the halves' share 0.95-0.98 of the step | this file |
 
 ### Loup-S training engine (`loupmd/fasttrain`, 24 November 2026, 5060 Ti only)
 
@@ -4028,6 +4031,33 @@ On 60 independently student-visited frames the same FP64 model passed the absolu
 - Status: DEFAULT (5060 Ti only; the A100 runs the same lane-group kernels, not measured).
 - Sources: this file.
 
+<a id="md-burst-foundation"></a>
+#### md-burst-foundation: the MD bursts slowed every foundation model (bisected, 11 December 2026)
+- Switch: `LOUP_BURST_MD=1` gives every model the bursts again (default: the ILMLIP students only);
+  `LOUP_NO_BURST_MD=1` turns them off for the students too. Code: `src/engine.cu`, `run_md_loop` (`burst_generic`,
+  `while_ok`), commit `d98a115` on branch `polar-h2-split`.
+- Stage: plans/exact-kernels-a-c.md step 1 (A1). POLAR-1-M's MD on the RTX 4000 Ada had gone from 2.92 ms/step
+  (23 Nov, `28912bb`) to 5.2 (0.0.8 wheel and today's tree alike); the 9 December screen's verdict on
+  `LOUP_POLAR_H2` (opt-in) was taken on top of it.
+- Bisect (leto, RTX 4000 Ada shared with one other process under 90% utilisation, `tools/dev/bench_family.py`,
+  median of 6 x 256 Langevin steps, one process per run, fresh `LOUP_CACHE_DIR`, sides in order then mirrored;
+  `.tmp_o/h2ab/ab_h2.sh`), POLAR-1-M NaCl216 at the defaults: 0.0.3 `199b651` 2.89, the ILMLIP merge `7d614c5`
+  9.44, 0.0.5 `8e20059` 6.19, 0.0.6 `1c66cb3` 6.15, `3de9c6d` 5.22, today 5.19; last fast `e66b719` 2.94, first
+  slow `651ab60` 9.37-9.51 (the burst / flat MD loop). With `LOUP_NO_FLAT_MD=1` every checkpoint through 0.0.6 runs
+  2.92-2.96 (NbCl5 21.6-21.8); the second step, to 3.48 / 26.2-26.8, is `65d7bfc` (9 Dec, the backbone's
+  `LOUP_POLAR_H2` part made opt-in: pol-h2-bb-default).
+- Also short range: MH-1 NaCl216 1.38-1.51 (23 Nov) -> 1.71-1.72 (today) -> 1.47 without the flat loop. Every
+  foundation model lost 15-17% at NaCl216 in the releases since 0.0.4.
+- Fix A/B (same bench, ABBA): POLAR-1-M NaCl216 default 5.20-5.23 -> 3.50-3.53, NbCl5 27.7-27.8 -> 26.4-26.5; MH-1
+  NaCl216 1.72-1.73 -> 1.44-1.46, NbCl5 13.1 -> 11.2; the fix with `LOUP_BURST_MD=1` reproduces the old numbers
+  (5.22, 27.5-28.0, 1.71-1.73, 13.1).
+- Cause: not isolated. The burst tiers hold 24 + 16 + 8 + 4 captured force passes; a rebuild may re-instantiate
+  them. The ILMLIP students keep the bursts (measured faster there, 28 Nov).
+- Not measured: A100, H100, B200 (0 compute units on 11 December); they probably lost the same.
+- Status: FIX (default since `d98a115`).
+- Sources: `.tmp_o/h2ab/` (scripts `bis1.sh`, `bisn.sh`, `go3`-`go9.sh`; results on leto in
+  `/mnt/homes/zwingel/loupmd-h2ab/*.txt`).
+
 ### Generic path
 
 Families: MACE-OMAT-0 small, MACE-OFF23 S / M / L, OFF23b M, OFF24 M, MACE-MH-1 (any head), MACE-POLAR-1 S / M / L.
@@ -5330,6 +5360,67 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
   k-space buffers (the memory plan counts both). Timing auto against the forced paths: STATUS §11.1.
 - Status: ADOPTED as `auto` (the default since 30 November 2026); `direct` and `mesh` force a path. 5060 Ti and A100.
 - Sources: `ERSTREAM_IDEAS.md`, `.tmp_o` scripts of the branch (not kept).
+
+<a id="pol-h2-bb-default"></a>
+#### pol-h2-bb-default: LOUP_POLAR_H2's two parts, and the backbone's default (11 December 2026)
+- Switch: `LOUP_POLAR_H2_LR` (the long-range head's row GEMMs, `src/polar.cu`, default on 12.0 / 8.0 / 8.6 / 8.9
+  as before) and `LOUP_POLAR_H2_BB` (the backbone's, `GenericModel::setup_polar_h2`, `src/generic.cu`), each
+  before `LOUP_POLAR_H2`; `LOUP_POLAR_H2_LR_MINM` / `_BB_MINM` before `LOUP_POLAR_H2_MINM`. Commit `b550183`
+  (split, `tools/dev/gpu_screen.py` times the four combinations) and the default of this entry.
+- Stage: plans/exact-kernels-a-c.md step 1 (A1, the owner's go of 11 December).
+- Why again: `65d7bfc` (9 Dec) made both parts opt-in from a screen that ran with the MD bursts on
+  (md-burst-foundation); there the backbone's part looked slower on 8.0 / 9.0 / 10.0 and the gain on 12.0 / 8.9 /
+  8.6 was read as small. Bisected, the opt-in alone cost POLAR-1-M NaCl216 2.92 -> 3.48 ms on the Ada.
+- Screen on the burst fix (`d98a115`), ABBA, one process per run, fresh plans, ms/step (`.tmp_o/h2ab/go9.sh`,
+  `go9a.sh`, `go10.sh`):
+
+  | GPU | Model, cell | LR0 BB0 | LR1 BB0 | LR0 BB1 | LR1 BB1 (+ W_2 halves) | LR1 BB1, no halves |
+  |---|---|---|---|---|---|---|
+  | Ada (leto, shared) | M NaCl216 | 3.65 | 3.47 | 3.07 | 2.89 | 3.00 |
+  | Ada | M NbCl5 | 27.1 | 26.0 | 23.3 | 22.1 | 23.3 |
+  | Ada | M NaCl4096 | 59.2 | 57.1 | 51.8 | 50.1 | - |
+  | Ada | S NaCl216 | 1.48 | 1.47 | 1.28 | 1.29 | 1.32 |
+  | Ada | S NaCl4096 | 20.6 | 19.6 | NaN | NaN | 17.7 |
+  | Ada | L NaCl216 | 7.00 | 6.65 | 5.96 | 5.60 | 5.70 |
+  | Ada | L NaCl4096 | 118.0 | 111.4 | 103.9 | 100.3 | - |
+  | A4000 (coraline, idle) | M NaCl216 | 3.93 | 3.81 | 3.31 | 3.21 | - |
+  | A4000 | M NbCl5 | 27.9 | 26.7 | 23.1 | 21.9 | - |
+  | A4000 | M NaCl4096 | 60.0 | 57.6 | 50.6 | 48.3 | - |
+  | A4000 | S NaCl216 | 1.61 | 1.58 | 1.34 | 1.32 | - |
+
+  The 23 Nov build on the A4000 (`28912bb`, bursts not yet in): M NaCl216 5.20-5.31, NbCl5 34.0: slower than
+  every side of today's fixed build. The earlier note of 3.31 ms for 23 Nov on the A4000 is not reproduced
+  (not followed up).
+- Gates (the new defaults, `lib-bd`, leto, `tools/dev/test_gate.py --ref-device cpu`): POLAR-1-S oxide 6 / 6, POLAR-1-M oxide 18 / 18 (each conv
+  variant). POLAR-1-L: NaCl and NbCl5 pass; both SrTiO3 cells fail with the backbone's part on, off, and with
+  both parts off alike (dF 8.5e3 / 8.5e3 / 7.6e3 and 1.0e10 / 6.4e9 / 4.9e9 eV/A): MACE's own float32 reference
+  misses its float64 one there by 4.4e3 and 9.6e8 eV/A (280 eV/atom), so POLAR-1-L breaks down on these rattled
+  SrTiO3 cells and the cell cannot gate anything. POLAR-1-S NaCl4096 MD at the new defaults: 17.6 ms/step, stable.
+- Not measured: 12.0 (the local 5060 Ti does no timing; it follows the 9 December screen, 0.82-0.89 with both
+  parts), 8.0 / 9.0 / 10.0 (no compute units; stay off).
+- Status: DEFAULT on 12.0, 8.9 and 8.6.
+- Sources: `.tmp_o/h2ab/`; results on leto in `/mnt/homes/zwingel/loupmd-h2ab/g9*.txt`, `g10*.txt`.
+
+<a id="pol-w2-half-overflow"></a>
+#### pol-w2-half-overflow: the W_2 two-half GEMMs overflow on POLAR-1-S; MD did not notice (11 December 2026)
+- Switch: for a long-range model `LOUP_W2T_HALF` / `LOUP_W2F_HALF` run only when set to 1 and the backbone's
+  `LOUP_POLAR_H2` part is on (`two_half_switch_lr`, `src/generic.cu`); before, they came with that part at the
+  per-GPU short-range default. `run_md_loop` (`src/engine.cu`) ends a block with an error when the kinetic energy
+  is non-finite and drops the two-half GEMMs (`drop_hybrid`).
+- Found: the screen's POLAR-1-S NaCl4096 sides with the backbone's part on reported T = NaN after 1,636 steps
+  (100 + 6 x 256), no rebuilds and no error; the energy check at the block's end saw a finite energy.
+- Probe (`.tmp_o/h2ab/probe_s.py`, NaCl n^3 conventional cells, 0.05 A Gaussian noise, one evaluate then 400
+  Langevin steps): POLAR-1-S overflows from n = 6 (1,728 atoms; the evaluate catches it, drops the halves and
+  repeats the pass); POLAR-1-M and -L never, up to 4,096 atoms. POLAR-1-S's large forces there are the model's: the
+  MACE float64 CPU reference agrees (max|F| 0.5602 / 5.1167 / 25.4833 eV/A at 216 / 1,728 / 4,096 atoms, the
+  engine 0.5602 / 5.1167 / 25.4838).
+- The halves' share (Ada, LR1 BB1 with / without): M NaCl216 2.92 / 3.00, NbCl5 22.1 / 23.3, S 1.29 / 1.32, L 5.60
+  / 5.70: 0.95-0.98 of the step. Opt-in for M / L where the gain matters and the operands stay in range.
+- Check: the fixed MD (`lib-kc`) on POLAR-1-S NaCl4096 with `LOUP_POLAR_H2=1` and the halves raises "non-finite
+  velocities after the MD block" in the warm-up block.
+- Status: FIX.
+- Sources: `.tmp_o/h2ab/probe_s.py`, `ref_s.py`, `kc_test.sh`; leto `probe_s.txt`, `ref_s.txt`, `g10_probe.txt`,
+  `kc_test.txt`.
 
 ### Measurements without a switch
 

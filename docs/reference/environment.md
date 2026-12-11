@@ -86,6 +86,8 @@ refers to this table where its default depends on the GPU. "ILMLIP students" are
 | `LOUP_CHAIN_FOLD` (two or more layers, not POLAR-1) | on | on | on | on | on | on |
 | `LOUP_SPECIES_TABLES` | on | on | on | on | off | off |
 | `LOUP_POLAR_FOLD` (POLAR-1) | on | on | on | on | on | on |
+| `LOUP_POLAR_H2_LR` (POLAR-1) | on | on | on | on | off | off |
+| `LOUP_POLAR_H2_BB` (POLAR-1) | on | on | on | off | off | off |
 | `LOUP_PDL` | off | off | off | off | on | off |
 | `LOUP_NVE_BLK` | 256 | 256 | 256 | 64 for ILMLIP students, else 256 | 64 for ILMLIP students, else 256 | 256 |
 | `LOUP_NL_LANES` | 8 | 8 | 8 | 32 for ILMLIP students, else 8 | 32 for ILMLIP students, else 8 | 8 |
@@ -94,9 +96,9 @@ refers to this table where its default depends on the GPU. "ILMLIP students" are
 Notes on the table:
 
 - `LOUP_W2T_HALF` and `LOUP_W2F_HALF` default to on for short-range models on 12.0, 8.9, 8.6 and 8.0.
-  `LOUP_LIN_HALF` is also on by default on 9.0 and 10.0. For MACE-POLAR-1, `LOUP_W2T_HALF` and `LOUP_W2F_HALF` run
-  only with the backbone's part of `LOUP_POLAR_H2` on (`LOUP_POLAR_H2=1` or `LOUP_POLAR_H2_BB=1`), and `LOUP_LIN_HALF`
-  never applies.
+  `LOUP_LIN_HALF` is also on by default on 9.0 and 10.0. For MACE-POLAR-1, `LOUP_W2T_HALF` and `LOUP_W2F_HALF` are off by
+  default and run only when set to `1` with the backbone's part of `LOUP_POLAR_H2` on; their gradients can leave
+  binary16's range (MACE-POLAR-1-S from 1,728-atom NaCl cells). `LOUP_LIN_HALF` never applies to it.
 - `LOUP_CHAIN_FOLD` never applies to MACE-POLAR-1 (long-range models do not fold the skip chain).
 - `LOUP_SPECIES_TABLES` is the same set for long-range and short-range models: on for 12.0, 8.9, 8.6 and 8.0.
 - ILMLIP students on 8.0 and 9.0 also use the defaults of `LOUP_LRSK_HEADS_PER_SM` (8 and 5.33 blocks per
@@ -143,7 +145,7 @@ Notes on the table:
 | `LOUP_POLAR_KSPLIT` | integer | the k passes' blocks per multiprocessor (default 4; a value of 0 or less also gives 4) |
 | `LOUP_POLAR_WBLK` | `0` | the strided weight slices instead of contiguous blocks |
 | `LOUP_POLAR_ZBLK` | `0` | runs the GEMMs of exactly-zero weight blocks, which are skipped by default |
-| `LOUP_POLAR_H2` | `0`, `1` | MACE-POLAR-1's GEMMs on the per-row two-half kernel, both parts: the long-range head's (on by default on 12.0, 8.0, 8.6 and 8.9, off on 9.0 and 10.0) and the backbone's (off by default; with it the two-half `W2T` / `W2F` products); `LOUP_POLAR_H2_MINM` sets the row count from which a product takes it |
+| `LOUP_POLAR_H2` | `0`, `1` | MACE-POLAR-1's GEMMs on the per-row two-half kernel, both parts: the long-range head's (on by default on 12.0, 8.0, 8.6 and 8.9, off on 9.0 and 10.0) and the backbone's (on by default on 12.0, 8.9 and 8.6; `LOUP_W2T_HALF=1` / `LOUP_W2F_HALF=1` add its two-half `W2T` / `W2F` products); `LOUP_POLAR_H2_MINM` sets the row count from which a product takes it |
 | `LOUP_POLAR_H2_LR`, `LOUP_POLAR_H2_BB` | `0`, `1` | one part of `LOUP_POLAR_H2` alone (the head's, the backbone's), before `LOUP_POLAR_H2`; `LOUP_POLAR_H2_LR_MINM` / `LOUP_POLAR_H2_BB_MINM` that part's row count, before `LOUP_POLAR_H2_MINM` |
 | `LOUP_POLAR_CHUNK` | `0`, rows | MACE-POLAR-1 in tiled calls: `0` keeps the long-range part's per-atom work whole; `<rows>` always runs it in chunks of that many rows. Unset: chunks of 8,192 rows where no plan fits with it whole |
 | `LOUP_LIN_COMPACT` | `0` | the dense projections and product kernels instead of a layer's live channels |

@@ -9,12 +9,13 @@ def effective(cc, cfg):
 
 
 def test_the_base_of_a_long_range_case_is_the_engines_default():
-    # the head's part on where polar.cu turns it on, the backbone's off everywhere; never LOUP_POLAR_H2 itself
+    # each part on where polar.cu / generic.cu turn it on; never LOUP_POLAR_H2 itself; no W_2 halves on POLAR
     for cc in CCS:
         d = g.defaults(cc, True)
         assert "LOUP_POLAR_H2" not in d
         assert d["LOUP_POLAR_H2_LR"] == ("1" if cc in (120, 89, 86, 80) else "0")
-        assert d["LOUP_POLAR_H2_BB"] == "0"
+        assert d["LOUP_POLAR_H2_BB"] == ("1" if cc in (120, 89, 86) else "0")
+        assert d["LOUP_W2T_HALF"] == d["LOUP_W2F_HALF"] == "0"
 
 
 def test_every_polar_h2_combination_runs_once():

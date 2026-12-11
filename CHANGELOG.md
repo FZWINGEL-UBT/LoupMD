@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Faster MD for every foundation model: the burst MD loop (up to 24 steps per graph, since 0.0.4) now runs only for
+  the ILMLIP students by default; for a foundation model it made MD 15-50% slower (RTX 4000 Ada, Langevin 300 K:
+  MACE-POLAR-1-M NaCl216 5.23 -> 3.50 ms/step, NbCl5 27.5 -> 26.4; MH-1 NaCl216 1.72 -> 1.45, NbCl5 13.1 -> 11.2).
+  `LOUP_BURST_MD=1` brings it back for every model.
+- MACE-POLAR-1: the backbone's per-row two-half GEMMs (`LOUP_POLAR_H2_BB`) are on by default on compute capability
+  12.0, 8.9 and 8.6 (0.84-0.89 of the MD step on the RTX 4000 Ada and RTX A4000; off since 0.0.8). `LOUP_POLAR_H2`
+  splits into `LOUP_POLAR_H2_LR` (the long-range head's part) and `LOUP_POLAR_H2_BB`. With both fixes, POLAR-1-M
+  NaCl216 MD on the RTX 4000 Ada takes 3.0 ms/step (0.0.8: 5.2).
+- MACE-POLAR-1 no longer takes the two-half `W_2` GEMMs (`LOUP_W2T_HALF`, `LOUP_W2F_HALF`) unless they are set to 1:
+  POLAR-1-S's gradients leave binary16's range from 1,728-atom NaCl cells on.
+- Fixed: an MD run whose forces turned non-finite while the energy stayed finite went on with NaN velocities and no
+  error (POLAR-1-S, NaCl 4,096 atoms, `LOUP_POLAR_H2=1`); the block now ends with an error, and the two-half GEMMs
+  are dropped for that engine.
 - `lm.integrators.BAOAB` (LAMMPS `fix baoab`, since 0.0.7) is exported and documented, and takes a barostat:
   `BAOAB(..., pressure_GPa=P)` runs `fix baoab` with `fix press/langevin` (engine kind `LOUP_BAOAB_PRESS_NPT`,
   scheme `baoab_press`; experimental), with `barostat_tau_fs` and `cell_mode` as `LangevinBAOAB` and the centre of

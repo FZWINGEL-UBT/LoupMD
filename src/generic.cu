@@ -900,10 +900,22 @@ void GenericModel::setup_polar_h2() {
     if (e && (e[0] == '0' || e[0] == '1')) {
         if (e[0] == '0') return;
     } else {
-        // opt-in since the per-GPU screens of 9 December 2026 (MACE-POLAR-1-M NaCl216, both parts together):
-        // 0.82-0.89 of the step without them on 12.0, 8.9 and 8.6; with them 1.01-1.04 on 8.0, 1.16 on 9.0,
-        // 1.19 on 10.0
-        return;
+        // Default on 12.0, 8.9 and 8.6. The 9 December screen (MACE-POLAR-1-M NaCl216, both parts together) made it
+        // opt-in everywhere, but it ran with the MD bursts on, which cost a foundation model 15-50% (see run_md_loop).
+        // Re-screened on the burst fix, 11 December, ABBA, LOUP_POLAR_H2_LR=1, this part on / off (ms/step), the
+        // W_2 two-half GEMMs off as now for long-range models (setup_w2t_half): RTX 4000 Ada (8.9): POLAR-1-M
+        // NaCl216 3.00 / 3.51, NbCl5 23.3 / 26.1; POLAR-1-S NaCl216 1.32 / 1.49, NaCl4096 17.7 / 19.9; POLAR-1-L
+        // NaCl216 5.70 / 6.69. With those halves on as well (they overflow on POLAR-1-S from 1,728 atoms): Ada
+        // POLAR-1-M NaCl4096 50.1 / 57.1, POLAR-1-L NaCl4096 100.3 / 111.4; RTX A4000 (8.6) POLAR-1-M NaCl216
+        // 3.21 / 3.81, NbCl5 21.9 / 26.7, NaCl4096 48.3 / 57.6, POLAR-1-S NaCl216 1.32 / 1.58. 12.0 follows
+        // the 9 December screen (0.82-0.89 with both parts); 8.0 / 9.0 / 10.0 stay off (1.01-1.19 there on
+        // 9 December, with the bursts on: not re-measured).
+        int dev = 0, maj = 0, min = 0;
+        if (cudaGetDevice(&dev) == cudaSuccess) {
+            cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
+            cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
+        }
+        if (!((maj == 12 && min == 0) || (maj == 8 && (min == 6 || min == 9)))) return;
     }
     const char* mm = std::getenv("LOUP_POLAR_H2_BB_MINM");
     if (!(mm && *mm)) mm = std::getenv("LOUP_POLAR_H2_MINM");
@@ -1563,9 +1575,17 @@ static bool two_half_switch(const char* name) {
     if (e && (e[0] == '0' || e[0] == '1')) return e[0] == '1';
     return device_is_tuned_generic_cc();
 }
+// A long-range model (MACE-POLAR-1) takes the W_2 two-half GEMMs (LOUP_W2T_HALF, LOUP_W2F_HALF) only when the switch
+// is 1 and LOUP_POLAR_H2_BB's row GEMMs are on: POLAR-1-S's W_2^T gradients pass binary16's range at its fixed scale
+// from 1,728-atom NaCl cells on (11 December, 0.05 A noise), and an MD run met NaN forces under a finite energy.
+// Their share of the step is small: 0.95-0.98 of it on the RTX 4000 Ada with the row GEMMs on.
+static bool two_half_switch_lr(const char* name) {
+    const char* e = std::getenv(name);
+    return e && e[0] == '1';
+}
 void GenericModel::setup_w2t_half() {
     w2t_half_ = false;
-    if ((lr_ && !polar_h2_) || !two_half_switch("LOUP_W2T_HALF")) return;
+    if (lr_ ? !(polar_h2_ && two_half_switch_lr("LOUP_W2T_HALF")) : !two_half_switch("LOUP_W2T_HALF")) return;
     for (auto* L : layers_) {
         const GProdH2Kernels* k = L->prod_h2src;
         if (L->kind != 4 || !k || L->lin_compact || L->C_msg % 64 != 0 || (L->lmax_out == 0 && !k->ro1_128)) continue;
@@ -1883,7 +1903,7 @@ void GenericModel::debug_lin_amax() const {
 static constexpr int kW2fExp = 10;
 void GenericModel::setup_w2f_half() {
     w2f_half_ = false;
-    if ((lr_ && !polar_h2_) || !two_half_switch("LOUP_W2F_HALF")) return;
+    if (lr_ ? !(polar_h2_ && two_half_switch_lr("LOUP_W2F_HALF")) : !two_half_switch("LOUP_W2F_HALF")) return;
     const char* xe = std::getenv("LOUP_W2F_HALF_EXP");
     const int ea = xe && *xe ? std::atoi(xe) : kW2fExp;
     for (auto* L : layers_) {
