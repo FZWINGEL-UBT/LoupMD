@@ -12,6 +12,10 @@
   NaCl216 MD on the RTX 4000 Ada takes 3.0 ms/step (0.0.8: 5.2).
 - MACE-POLAR-1 no longer takes the two-half `W_2` GEMMs (`LOUP_W2T_HALF`, `LOUP_W2F_HALF`) unless they are set to 1:
   POLAR-1-S's gradients leave binary16's range from 1,728-atom NaCl cells on.
+- MACE-POLAR-1's k-space mesh runs in FP32 (a float grid, R2C / C2R transforms; `LOUP_POLAR_MESH_FP32`) by default
+  on compute capability 12.0, 8.9 and 8.6; the energy and virial sums stay FP64. It passes the same accuracy gates
+  as the FP64 mesh and is within 7e-7 eV/A of it. On the RTX 4000 Ada, POLAR-1-M NaCl 13,824-atom MD takes
+  180.7 ms/step (FP64 mesh 191.7, direct sum 209.3); at 4,096 atoms the direct sum stays faster and `auto` keeps it.
 - Fixed: an MD run whose forces turned non-finite while the energy stayed finite went on with NaN velocities and no
   error (POLAR-1-S, NaCl 4,096 atoms, `LOUP_POLAR_H2=1`); the block now ends with an error, and the two-half GEMMs
   are dropped for that engine.

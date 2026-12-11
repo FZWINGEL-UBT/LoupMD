@@ -21,6 +21,9 @@ struct CufftApi {
     cufftResult (*d2z)(cufftHandle, cufftDoubleReal*, cufftDoubleComplex*) = nullptr;
     cufftResult (*z2d)(cufftHandle, cufftDoubleComplex*, cufftDoubleReal*) = nullptr;
     cufftResult (*destroy)(cufftHandle) = nullptr;
+    // optional (the FP32 POLAR mesh, LOUP_POLAR_MESH_FP32): null when this cuFFT lacks them
+    cufftResult (*r2c)(cufftHandle, cufftReal*, cufftComplex*) = nullptr;
+    cufftResult (*c2r)(cufftHandle, cufftComplex*, cufftReal*) = nullptr;
     std::string error;
 };
 
@@ -40,6 +43,8 @@ inline const CufftApi& cufft_api() {
         a.d2z = reinterpret_cast<decltype(a.d2z)>(dlsym(h, "cufftExecD2Z"));
         a.z2d = reinterpret_cast<decltype(a.z2d)>(dlsym(h, "cufftExecZ2D"));
         a.destroy = reinterpret_cast<decltype(a.destroy)>(dlsym(h, "cufftDestroy"));
+        a.r2c = reinterpret_cast<decltype(a.r2c)>(dlsym(h, "cufftExecR2C"));
+        a.c2r = reinterpret_cast<decltype(a.c2r)>(dlsym(h, "cufftExecC2R"));
         if (!a.plan3d || !a.set_stream || !a.d2z || !a.z2d || !a.destroy) a.error = "cuFFT lacks a needed function";
         return a;
     }();

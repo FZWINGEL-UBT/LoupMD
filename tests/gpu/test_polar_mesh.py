@@ -1,7 +1,7 @@
 """MACE-POLAR-1's k-space on a smooth-PME mesh (LOUP_POLAR_KSPACE=mesh) against the direct k sum.
 
 After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6: the long-range term of learned charges on an
-FP64 cuFFT mesh (ERSTREAM_IDEAS.md item 1). The mesh keeps the direct sum's k-vectors (masked at kcut), so the two
+FP64 cuFFT mesh (ERSTREAM_IDEAS.md item 1), or an FP32 one (LOUP_POLAR_MESH_FP32, default on 12.0 / 8.9 / 8.6). The mesh keeps the direct sum's k-vectors (masked at kcut), so the two
 paths differ by the mesh's interpolation error and the direct sum's float32 phases only.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ from loupmd import LoupEngine, ensure_loup_bundle
 from loupmd.errors import BackendError
 
 MODEL = "MACE-POLAR-1-S.model"
-KEYS = ("LOUP_POLAR_KSPACE", "LOUP_POLAR_MESH_SPACING", "LOUP_POLAR_PME_ORDER")
+KEYS = ("LOUP_POLAR_KSPACE", "LOUP_POLAR_MESH_SPACING", "LOUP_POLAR_PME_ORDER", "LOUP_POLAR_MESH_FP32")
 
 
 def _engine(bundle, **env):
@@ -51,7 +51,8 @@ def test_the_mesh_matches_the_direct_k_sum(name, atoms):
     zs = sorted(set(atoms.get_atomic_numbers().tolist()))
     bundle = ensure_loup_bundle(find_model(MODEL), zs)
     res = {}
-    for side, env in (("direct", {"LOUP_POLAR_KSPACE": "direct"}), ("mesh", {"LOUP_POLAR_KSPACE": "mesh"})):
+    for side, env in (("direct", {"LOUP_POLAR_KSPACE": "direct"}),
+                      ("mesh", {"LOUP_POLAR_KSPACE": "mesh", "LOUP_POLAR_MESH_FP32": "0"})):
         eng = _engine(bundle, **env)
         eng.set_system(atoms.get_atomic_numbers(), atoms.get_masses(), skin=0.5)
         res[side] = eng.evaluate(atoms.positions, atoms.cell.array, compute_stress=True)
@@ -61,6 +62,32 @@ def test_the_mesh_matches_the_direct_k_sum(name, atoms):
     assert abs(e1 - e0) / n < 1e-6                                   # eV/atom (measured 3e-8)
     assert np.abs(f1 - f0).max() < 2e-5                              # eV/A (measured 1e-6)
     assert np.abs(np.asarray(s1) - np.asarray(s0)).max() < 1e-7      # eV/A^3 (measured 5e-9)
+
+
+@pytest.mark.parametrize("name,atoms", _cells(), ids=[c[0] for c in _cells()])
+def test_the_fp32_mesh_matches_the_direct_k_sum_and_the_fp64_mesh(name, atoms):
+    """LOUP_POLAR_MESH_FP32=1: a float grid, float spreads and R2C / C2R transforms (owner, 11 December 2026: FP32
+    if it passes the 3x gate). Held to the FP64 mesh's own bounds against the direct sum."""
+    zs = sorted(set(atoms.get_atomic_numbers().tolist()))
+    bundle = ensure_loup_bundle(find_model(MODEL), zs)
+    res = {}
+    for side, env in (("direct", {"LOUP_POLAR_KSPACE": "direct"}),
+                      ("mesh64", {"LOUP_POLAR_KSPACE": "mesh", "LOUP_POLAR_MESH_FP32": "0"}),
+                      ("mesh32", {"LOUP_POLAR_KSPACE": "mesh", "LOUP_POLAR_MESH_FP32": "1"})):
+        eng = _engine(bundle, **env)
+        eng.set_system(atoms.get_atomic_numbers(), atoms.get_masses(), skin=0.5)
+        res[side] = eng.evaluate(atoms.positions, atoms.cell.array, compute_stress=True)
+        del eng
+    n = len(atoms)
+    for ref in ("direct", "mesh64"):
+        e0, f0, s0 = res[ref]
+        e1, f1, s1 = res["mesh32"]
+        de, df = abs(e1 - e0) / n, np.abs(f1 - f0).max()
+        ds = np.abs(np.asarray(s1) - np.asarray(s0)).max()
+        print(f"{name} mesh32 vs {ref}: dE/N {de:.2e} eV, max dF {df:.2e} eV/A, max dS {ds:.2e} eV/A^3")
+        assert de < 1e-6
+        assert df < 2e-5
+        assert ds < 1e-7
 
 
 def test_the_mesh_follows_a_cell_change_on_the_same_engine():

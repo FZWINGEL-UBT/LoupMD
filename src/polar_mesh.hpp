@@ -1,6 +1,6 @@
 #pragma once
 // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6 and Fig. 1b: the long-range term of learned
-// charges as smooth PME on an FP64 cuFFT mesh, one global stage per force call, the reciprocal grid held as R2C
+// charges as smooth PME on an FP64 (or, with LOUP_POLAR_MESH_FP32=1, FP32) cuFFT mesh, one global stage per force call, the reciprocal grid held as R2C
 // half-spectra in one workspace. Here for MACE-POLAR-1's k-space (ERSTREAM_IDEAS.md item 1): Gaussian-smeared
 // monopoles and dipoles in two spin channels, read back through the l = 0 and l = 1 projections of two Gaussian
 // widths, masked at kcut so the k-set is the direct sum's (src/polar.cu); SPME itself after Essmann et al. 1995, the
@@ -23,7 +23,9 @@ struct PolarMeshConsts {
 
 class PolarMesh {
 public:
-    PolarMesh(const PolarMeshConsts& c, int order, double spacing_A);
+    // fp32: a float grid, float spreads and R2C / C2R transforms (LOUP_POLAR_MESH_FP32=1); the k-space energy and
+    // virial sums and the gathers' sums stay double. Refused when this cuFFT has no R2C / C2R.
+    PolarMesh(const PolarMeshConsts& c, int order, double spacing_A, bool fp32 = false);
     ~PolarMesh();
     PolarMesh(const PolarMesh&) = delete;
     PolarMesh& operator=(const PolarMesh&) = delete;
@@ -50,10 +52,12 @@ private:
     PolarMeshConsts c_;
     int order_;
     double spacing_;
+    bool fp32_;
     int k_[3] = {0, 0, 0};
     double J_[9] = {}, kb_[9] = {}, vol_ = 0.0;
-    double *grid_ = nullptr, *bmod_[3] = {nullptr, nullptr, nullptr};
-    void *F_ = nullptr, *G0_ = nullptr, *G1_ = nullptr;  // cufftDoubleComplex half-spectra
+    double* bmod_[3] = {nullptr, nullptr, nullptr};
+    void* grid_ = nullptr;                               // double, or float with fp32_
+    void *F_ = nullptr, *G0_ = nullptr, *G1_ = nullptr;  // cufftDoubleComplex (cufftComplex with fp32_) half-spectra
     int plan_f_ = 0, plan_b_ = 0;
     bool plans_ = false;
     size_t bytes_ = 0;

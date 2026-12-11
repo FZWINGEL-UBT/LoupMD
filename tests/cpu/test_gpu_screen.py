@@ -16,6 +16,7 @@ def test_the_base_of_a_long_range_case_is_the_engines_default():
         assert d["LOUP_POLAR_H2_LR"] == ("1" if cc in (120, 89, 86, 80) else "0")
         assert d["LOUP_POLAR_H2_BB"] == ("1" if cc in (120, 89, 86) else "0")
         assert d["LOUP_W2T_HALF"] == d["LOUP_W2F_HALF"] == "0"
+        assert d["LOUP_POLAR_MESH_FP32"] == ("1" if cc in (120, 89, 86) else "0")
 
 
 def test_every_polar_h2_combination_runs_once():

@@ -88,6 +88,7 @@ refers to this table where its default depends on the GPU. "ILMLIP students" are
 | `LOUP_POLAR_FOLD` (POLAR-1) | on | on | on | on | on | on |
 | `LOUP_POLAR_H2_LR` (POLAR-1) | on | on | on | on | off | off |
 | `LOUP_POLAR_H2_BB` (POLAR-1) | on | on | on | off | off | off |
+| `LOUP_POLAR_MESH_FP32` (POLAR-1) | on | on | on | off | off | off |
 | `LOUP_PDL` | off | off | off | off | on | off |
 | `LOUP_NVE_BLK` | 256 | 256 | 256 | 64 for ILMLIP students, else 256 | 64 for ILMLIP students, else 256 | 256 |
 | `LOUP_NL_LANES` | 8 | 8 | 8 | 32 for ILMLIP students, else 8 | 32 for ILMLIP students, else 8 | 8 |
@@ -139,7 +140,8 @@ Notes on the table:
 | `LOUP_SPECIES_TABLES` | `0`, `1` | `0`: layer 0's species-only GEMMs instead of per-species tables (OMOL-0, MH-1, POLAR-1); `1`: the tables on any GPU |
 | `LOUP_POLAR_FOLD` | `0`, `1` | MACE-POLAR-1's SCF and electron-energy GEMMs: `0` unfolded; `1` folded. Default: [Defaults by GPU](#defaults-by-gpu) |
 | `LOUP_POLAR_HFOLD` | `0` to `3` | MACE-POLAR-1's long-range hidden fold per degree (bit `l - 1` for degree `l`); `0` forms every layer's output |
-| `LOUP_POLAR_KSPACE` | `auto`, `direct`, `mesh` | MACE-POLAR-1's k-space terms: the direct sum over k-vectors, a smooth-PME mesh with FP64 cuFFT transforms, or `auto` (default), which times both at the system's size in the first pass and keeps the faster. Without cuFFT, `auto` uses the direct sum alone |
+| `LOUP_POLAR_KSPACE` | `auto`, `direct`, `mesh` | MACE-POLAR-1's k-space terms: the direct sum over k-vectors, a smooth-PME mesh with cuFFT transforms, or `auto` (default), which times both at the system's size in the first pass and keeps the faster. Without cuFFT, `auto` uses the direct sum alone |
+| `LOUP_POLAR_MESH_FP32` | `0`, `1` | the mesh's grid and transforms: `1` FP32 (a float grid, R2C / C2R), `0` FP64; the k-space energy and virial sums stay FP64 either way. Default: [Defaults by GPU](#defaults-by-gpu); a default FP32 mesh falls back to FP64 on a cuFFT without R2C / C2R |
 | `LOUP_POLAR_MESH_SPACING` | Å | the mesh's largest grid spacing (default 0.7) |
 | `LOUP_POLAR_PME_ORDER` | `4`, `6`, `8`, `10` | the mesh's B-spline order (default 8) |
 | `LOUP_POLAR_KSPLIT` | integer | the k passes' blocks per multiprocessor (default 4; a value of 0 or less also gives 4) |

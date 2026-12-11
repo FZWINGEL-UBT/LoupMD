@@ -1310,7 +1310,8 @@ struct PolarLR::Impl {
     float* kinfo = nullptr;
     // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6: the k-space on an FP64 SPME mesh
     // (ERSTREAM_IDEAS.md item 1). Built for LOUP_POLAR_KSPACE=mesh and auto (the default), read at load; the direct k
-    // sum stays the reference. LOUP_POLAR_MESH_SPACING (A, default 0.7), LOUP_POLAR_PME_ORDER (4/6/8/10, default 8).
+    // sum stays the reference. LOUP_POLAR_MESH_SPACING (A, default 0.7), LOUP_POLAR_PME_ORDER (4/6/8/10, default 8),
+    // LOUP_POLAR_MESH_FP32 (1: a float grid and R2C / C2R transforms; default on 12.0 / 8.9 / 8.6).
     std::unique_ptr<PolarMesh> mesh;
     // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6: the mesh path this choice can take; the
     // choice itself is LoupMD's (ERSTREAM_IDEAS.md item 1, owner's request, 30 November 2026). LOUP_POLAR_KSPACE=auto
@@ -1570,12 +1571,42 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
             mc.kcut = P.kcut;
             const char* sp = std::getenv("LOUP_POLAR_MESH_SPACING");
             const char* po = std::getenv("LOUP_POLAR_PME_ORDER");
+            // FP32 mesh by default where FP64 runs at 1/64 rate (12.0, 8.9, 8.6). 11 Dec 2026, RTX 4000 Ada: the 3x gate
+            // passes as the FP64 mesh does (POLAR-1-S 6/6, M 18/18), and POLAR-1-M MD steps at NaCl 4,096 / 13,824 take
+            // 53.8 / 180.7 ms against 56.1 / 191.7 (direct 52.6 / 209.3). 12.0 and 8.6 not timed; 8.0 / 9.0 / 10.0 keep
+            // the FP64 mesh until measured.
+            const char* m32 = std::getenv("LOUP_POLAR_MESH_FP32");
+            bool fp32 = false;
+            if (m32 && (m32[0] == '0' || m32[0] == '1')) {
+                fp32 = m32[0] == '1';
+            } else {
+                int dev = 0, maj = 0, min = 0;
+                if (cudaGetDevice(&dev) == cudaSuccess) {
+                    cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
+                    cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
+                }
+                fp32 = (maj == 12 && min == 0) || (maj == 8 && (min == 6 || min == 9));
+            }
+            const bool fp32_asked = m32 && m32[0] == '1';
+            auto make_mesh = [&]() {
+                const int order = po ? std::atoi(po) : 8;
+                const double spacing = sp ? std::atof(sp) : 0.7;
+                // a default FP32 mesh falls back to FP64 on a cuFFT without R2C / C2R; an explicit 1 is refused there
+                if (fp32 && !fp32_asked) {
+                    try {
+                        return std::make_unique<PolarMesh>(mc, order, spacing, true);
+                    } catch (const std::invalid_argument&) {
+                    }
+                    return std::make_unique<PolarMesh>(mc, order, spacing, false);
+                }
+                return std::make_unique<PolarMesh>(mc, order, spacing, fp32);
+            };
             if (P.ks_mode == 2) {
-                P.mesh = std::make_unique<PolarMesh>(mc, po ? std::atoi(po) : 8, sp ? std::atof(sp) : 0.7);
+                P.mesh = make_mesh();
             } else if (P.ks_mode == 0) {
                 // auto: without cuFFT (or with bad mesh settings) the direct sum alone, with one note on stderr
                 try {
-                    P.mesh = std::make_unique<PolarMesh>(mc, po ? std::atoi(po) : 8, sp ? std::atof(sp) : 0.7);
+                    P.mesh = make_mesh();
                 } catch (const std::exception& e) {
                     static bool noted = false;
                     if (!noted) std::fprintf(stderr, "loupmd: MACE-POLAR-1 k-space on the direct sum: %s\n", e.what());

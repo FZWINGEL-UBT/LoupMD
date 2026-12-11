@@ -566,6 +566,7 @@ Conventions:
 | [pol-spme-mesh](#pol-spme-mesh) | MACE-POLAR-1's k-space (monopoles and dipoles, both spins, energy, forces, stress) on a smooth-PME mesh with FP64 cuFFT, after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 5-6); since 30 November `auto` (the default) times both paths at the system's size and keeps the faster | `LOUP_POLAR_KSPACE=auto|direct|mesh`, `LOUP_DEBUG_POLAR_KSPACE`, `LOUP_POLAR_MESH_SPACING` (0.7 A), `LOUP_POLAR_PME_ORDER` (8); `src/polar_mesh.cu`, `src/pme_common.cuh` | POLAR | ADOPTED as `auto` (5060 Ti; A100 timed) | ERStream item 1 | mesh against direct: forces 4e-7 to 2e-4 eV/A; gates S 5 / 5, M 18 / 18, L 6 / 6 both `LOUP_POLAR_FOLD`; MD POLAR-1-M b/a NaCl216 `1.600`, NbCl5 `1.243`, 4,096 atoms `1.115`, 13,824 atoms `0.933`; A100 NaCl216 `1.313`, 13,824 `0.800`, POLAR-1-S 4,096 `1.962` | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
 | [pol-h2-bb-default](#pol-h2-bb-default) | `LOUP_POLAR_H2` split into the head's part (`_LR`, `P.h2_row`) and the backbone's (`_BB`, `setup_polar_h2`); the backbone's on by default on 12.0 / 8.9 / 8.6 again | `LOUP_POLAR_H2_LR`, `LOUP_POLAR_H2_BB`, `_MINM` each | POLAR | DEFAULT (12.0, 8.9, 8.6) | 11 Dec | Ada POLAR-1-M NaCl216 3.51 -> 3.00 ms/step, NbCl5 26.1 -> 23.3; S 1.49 -> 1.32; L 5.70 / 6.69; A4000 M NaCl216 0.84, NbCl5 0.82 | this file |
 | [pol-w2-half-overflow](#pol-w2-half-overflow) | The W_2 two-half GEMMs (`LOUP_W2T_HALF`, `LOUP_W2F_HALF`) on POLAR-1 only when set to 1 (they came with the backbone's `LOUP_POLAR_H2` part); MD ends with an error on non-finite velocities | `LOUP_W2T_HALF=1`, `LOUP_W2F_HALF=1` | POLAR | FIX | 11 Dec | POLAR-1-S overflows from 1,728-atom NaCl cells; MD ran 1,636 steps of NaN velocities without an error; the halves' share 0.95-0.98 of the step | this file |
+| [pol-mesh-fp32](#pol-mesh-fp32) | MACE-POLAR-1's k-space mesh in FP32: a float grid, float spreads, R2C / C2R transforms; k-space factors, energy / virial sums and gather sums in FP64 | `LOUP_POLAR_MESH_FP32` | POLAR | DEFAULT (12.0, 8.9, 8.6) | 11 Dec | gates as the FP64 mesh (S 6/6, M 18/18); 7e-7 eV/A from it; Ada POLAR-1-M MD NaCl 4,096 53.8 vs 56.1 ms (direct 52.6), 13,824 180.7 vs 191.7 (direct 209.3) | this file |
 
 ### Loup-S training engine (`loupmd/fasttrain`, 24 November 2026, 5060 Ti only)
 
@@ -5421,6 +5422,33 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
 - Status: FIX.
 - Sources: `.tmp_o/h2ab/probe_s.py`, `ref_s.py`, `kc_test.sh`; leto `probe_s.txt`, `ref_s.txt`, `g10_probe.txt`,
   `kc_test.txt`.
+
+<a id="pol-mesh-fp32"></a>
+#### pol-mesh-fp32: MACE-POLAR-1's k-space mesh in FP32 (11 December 2026)
+- Switch: `LOUP_POLAR_MESH_FP32` (`src/polar_mesh.cu`, `src/polar.cu`; `cufftExecR2C` / `C2R` loaded as optional
+  symbols in `src/pme_common.cuh`). Replaces the owner's FP64 choice "3a" for the grid and transforms (owner, 11 Dec:
+  FP32 if it passes the 3x gate). Stays FP64: the k-space factors, the energy and virial sums, the gathers' stencil
+  sums. Default on 12.0 / 8.9 / 8.6 (FP64 at 1/64 rate); a default FP32 mesh falls back to FP64 on a cuFFT without
+  R2C / C2R.
+- Unit check (`tests/gpu/test_polar_mesh.py`, POLAR-1-S NaCl 216, rattled cubic and sheared): FP32 mesh vs FP64 mesh
+  dE/N <= 1.2e-8 eV, max dF <= 6.5e-7 eV/A, max dS <= 2.7e-9 eV/A^3; vs the direct sum alike.
+- Gates (leto, `test_gate.py --ref-device cpu`, k-space forced to the mesh, FP64 then FP32): POLAR-1-S 6/6 and 6/6
+  (worst force ratio 1.71 / 1.64), M 18/18 and 18/18, L NaCl and NbCl5 pass both ways; L SrTiO3 c0 / c1 fail both
+  ways alike (the float32 reference's breakdown, [pol-h2-bb-default](#pol-h2-bb-default)).
+- Timing (leto RTX 4000 Ada, shared at ~27% by another user's job, POLAR-1-M Langevin 300 K, `bench_family.py`,
+  mirrored order, a fresh plan folder per run; ms/step):
+
+  | Cell | direct | FP64 mesh | FP32 mesh |
+  | --- | --- | --- | --- |
+  | NaCl 4,096 | 52.60 / 52.61 | 56.18 / 56.10 | 53.84 / 53.79 |
+  | NaCl 13,824 | 209.2 / 209.4 | 191.6 / 191.8 | 180.7 / 180.7 |
+
+  FP32 takes 0.96 / 0.94 of the FP64 mesh's step; the crossover against the direct sum moves below 13,824 but stays
+  above 4,096 on this GPU (`auto` times both per size).
+- Not measured: 12.0 (no local timing), 8.6 (coraline busy), 8.0 / 9.0 / 10.0 (no CU; they keep FP64).
+- Status: DEFAULT (12.0, 8.9, 8.6).
+- Sources: `.tmp_o/h2ab/m32_build.sh`, `m32_test.sh`, `go_m32.sh`; leto `m32_test.txt`, `gm32_pm_nacl4096.txt`,
+  `gm32_pm_nacl13824.txt`.
 
 ### Measurements without a switch
 

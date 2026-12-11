@@ -53,6 +53,7 @@ NB_GROUPS = {120, 80, 89, 86, 100}
 POLAR_FOLD = {120, 80, 86, 89, 90, 100}
 POLAR_H2_LR = {120, 80, 86, 89}  # the head's part of LOUP_POLAR_H2 (P.h2_row, src/polar.cu)
 POLAR_H2_BB = {120, 86, 89}  # the backbone's (GenericModel::setup_polar_h2, src/generic.cu; since 11 Dec)
+POLAR_MESH_FP32 = {120, 86, 89}  # the FP32 k-space mesh (src/polar.cu; since 11 Dec)
 
 
 def defaults(cc: int, lr: bool) -> dict[str, str]:
@@ -74,6 +75,7 @@ def defaults(cc: int, lr: bool) -> dict[str, str]:
         d["LOUP_POLAR_H2_LR"] = on(cc in POLAR_H2_LR)
         d["LOUP_POLAR_H2_BB"] = on(cc in POLAR_H2_BB)
         d["LOUP_POLAR_FOLD"] = on(cc in POLAR_FOLD)
+        d["LOUP_POLAR_MESH_FP32"] = on(cc in POLAR_MESH_FP32)
         d["LOUP_POLAR_HFOLD"] = "3" if cc in TUNED_GENERIC else "0"
     else:  # the chain fold: short-range models only
         d["LOUP_CHAIN_FOLD"] = on(cc in FOLDS | {90, 100})
