@@ -36,16 +36,20 @@ public:
     size_t bytes() const { return bytes_; }
     const int* dims() const { return k_; }
 
-    // f16[a][ch * 8 + s * 4 + m] = the raw features of q (q[a][ch * 4 + m], m = monopole, dipole y, z, x)
-    void features(cudaStream_t st, int N, const unsigned* fracu, const float* q, float* f16) const;
+    // f16[a][ch * 8 + s * 4 + m] = the raw features of q (q[a][ch * 4 + m], m = monopole, dipole y, z, x).
+    // deriv (kDerivPerAtom doubles per atom, or null): the two fields' gradients and Hessians at each atom, kept for
+    // features_bwd of the same q and positions (no field rebuilt there)
+    static constexpr int kDerivPerAtom = 2 * 2 * 9;  // [ch][s][9][N]
+    void features(cudaStream_t st, int N, const unsigned* fracu, const float* q, float* f16,
+                  double* deriv = nullptr) const;
     // E += the Coulomb energy of qt [N][4]; dq[a][m] (row stride 8) += dE/dqt; forces -= dE/dr; virial += dE/deps
     // (xx, xy, xz, yy, yz, zz) when virial is not null
     void energy(cudaStream_t st, int N, const unsigned* fracu, const float* qt, double* energy, float* dq,
                 double* forces, double* virial) const;
     // The reverse of features at the charges q [N][8] with the feature gradient g16 [N][16]: dq [N][8] += dE/dq,
-    // forces -= dE/dr, virial += dE/deps
-    void features_bwd(cudaStream_t st, int N, const unsigned* fracu, const float* q, const float* g16, float* dq,
-                      double* forces, double* virial) const;
+    // forces -= dE/dr, virial += dE/deps; deriv as features kept it for this q
+    void features_bwd(cudaStream_t st, int N, const unsigned* fracu, const float* q, const float* g16,
+                      const double* deriv, float* dq, double* forces, double* virial) const;
 
 private:
     void destroy();

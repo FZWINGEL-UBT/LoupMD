@@ -567,6 +567,7 @@ Conventions:
 | [pol-h2-bb-default](#pol-h2-bb-default) | `LOUP_POLAR_H2` split into the head's part (`_LR`, `P.h2_row`) and the backbone's (`_BB`, `setup_polar_h2`); the backbone's on by default on 12.0 / 8.9 / 8.6 again | `LOUP_POLAR_H2_LR`, `LOUP_POLAR_H2_BB`, `_MINM` each | POLAR | DEFAULT (12.0, 8.9, 8.6) | 11 Dec | Ada POLAR-1-M NaCl216 3.51 -> 3.00 ms/step, NbCl5 26.1 -> 23.3; S 1.49 -> 1.32; L 5.70 / 6.69; A4000 M NaCl216 0.84, NbCl5 0.82 | this file |
 | [pol-w2-half-overflow](#pol-w2-half-overflow) | The W_2 two-half GEMMs (`LOUP_W2T_HALF`, `LOUP_W2F_HALF`) on POLAR-1 only when set to 1 (they came with the backbone's `LOUP_POLAR_H2` part); MD ends with an error on non-finite velocities | `LOUP_W2T_HALF=1`, `LOUP_W2F_HALF=1` | POLAR | FIX | 11 Dec | POLAR-1-S overflows from 1,728-atom NaCl cells; MD ran 1,636 steps of NaN velocities without an error; the halves' share 0.95-0.98 of the step | this file |
 | [pol-mesh-fp32](#pol-mesh-fp32) | MACE-POLAR-1's k-space mesh in FP32: a float grid, float spreads, R2C / C2R transforms; k-space factors, energy / virial sums and gather sums in FP64 | `LOUP_POLAR_MESH_FP32` | POLAR | DEFAULT (12.0, 8.9, 8.6) | 11 Dec | gates as the FP64 mesh (S 6/6, M 18/18); 7e-7 eV/A from it; Ada POLAR-1-M MD NaCl 4,096 53.8 vs 56.1 ms (direct 52.6), 13,824 180.7 vs 191.7 (direct 209.3) | this file |
+| [pol-mesh-keep-deriv](#pol-mesh-keep-deriv) | The mesh's forward gathers keep each field's gradient and Hessian per atom; the reverse takes the receiver term from them instead of rebuilding the fields (and transforms the charges only for the virial) | – | POLAR | DEFAULT (all GPUs) | 12 Dec | exact (FP64-mesh gates repeat the old digits); FFTs per spin in the reverse 6 -> 3 (4 with stress); Ada POLAR-1-M MD NaCl 4,096 53.8 -> 52.3 ms (direct 52.7), 13,824 180.7 -> 177.0 | this file |
 
 ### Loup-S training engine (`loupmd/fasttrain`, 24 November 2026, 5060 Ti only)
 
@@ -5449,6 +5450,36 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
 - Status: DEFAULT (12.0, 8.9, 8.6).
 - Sources: `.tmp_o/h2ab/m32_build.sh`, `m32_test.sh`, `go_m32.sh`; leto `m32_test.txt`, `gm32_pm_nacl4096.txt`,
   `gm32_pm_nacl13824.txt`.
+
+<a id="pol-mesh-keep-deriv"></a>
+#### pol-mesh-keep-deriv: the reverse of the mesh's features without rebuilding the fields (12 December 2026)
+- Source: "LoupMD foundation kernels | Where another factor of two could come from" (review of 11 Dec 2026, section 7;
+  assessment in `plans/kernel-research-assessment-20261211.md`): the receiver's term of the features' reverse needs
+  only the fields' local derivatives at the atom.
+- Change (`src/polar_mesh.cu`): `features` gathers the two fields with `MODE 3`, which also writes the u-space
+  gradient (3) and Hessian (6) in FP64 per atom, spin and width (`PolarMesh::kDerivPerAtom` = 36 doubles per atom and
+  SCF step, `[ch][s][9][N]`; `src/polar.cu` keeps one slot per SCF step in `mderiv`). `features_bwd` applies them with
+  `pm_recv_kernel` (the same `multipole_force` arithmetic as the old `MODE 2` gathers) instead of two inverse
+  transforms and two Hessian gathers per spin, and spreads and transforms the charges only when the virial is asked
+  for (the radial virial needs their spectrum). Per spin the reverse goes from 3 D2Z + 3 Z2D to 2 + 1 (3 + 1 with
+  stress); per POLAR-1 call with two SCF steps, 38 transforms -> 26 (30 with stress). Memory: 576 B per atom.
+- Exactness: the kept derivatives are the numbers the old reverse rebuilt (same spectra, same stencil sums). With
+  the FP64 mesh, POLAR-1-S's gate rows and POLAR-1-L's SrTiO3 c1 row repeat the old build's digits; forces-only vs
+  with-stress calls agree to 3e-8 (FP64) / 1e-7 (FP32) eV/A (`tests/gpu/test_polar_mesh.py`).
+- Gates (leto, CPU references, mesh forced): POLAR-1-S 6/6 and M 18/18 with FP32 and FP64; L as before (NaCl / NbCl5
+  pass, SrTiO3 the reference's breakdown). POLAR GPU tests 47 pass.
+- Timing (leto RTX 4000 Ada, shared ~27%, POLAR-1-M Langevin 300 K, forces only, FP32 mesh forced; 99d959b's library
+  against this one, mirrored order, a fresh plan folder per run; ms/step):
+
+  | Cell | before | after | direct (after) |
+  | --- | --- | --- | --- |
+  | NaCl 4,096 | 53.66 / 53.87 | 52.13 / 52.39 | 52.43 / 52.89 |
+  | NaCl 13,824 | 180.72 / 180.71 | 177.16 / 176.87 | 209.26 / 208.68 |
+
+  0.97 / 0.98 of the step: smaller than the review's FP64-era estimate because the FP32 transforms are cheap now; at
+  4,096 atoms the mesh now ties the direct sum (`auto` picks per size).
+- Status: DEFAULT (every GPU; no switch).
+- Sources: `.tmp_o/h2ab/kd_build.sh`, `go_kd.sh`; leto `kd_test.txt`, `gkd_pm_nacl4096.txt`, `gkd_pm_nacl13824.txt`.
 
 ### Measurements without a switch
 

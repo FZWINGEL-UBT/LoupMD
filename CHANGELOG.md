@@ -16,6 +16,10 @@
   on compute capability 12.0, 8.9 and 8.6; the energy and virial sums stay FP64. It passes the same accuracy gates
   as the FP64 mesh and is within 7e-7 eV/A of it. On the RTX 4000 Ada, POLAR-1-M NaCl 13,824-atom MD takes
   180.7 ms/step (FP64 mesh 191.7, direct sum 209.3); at 4,096 atoms the direct sum stays faster and `auto` keeps it.
+- MACE-POLAR-1's mesh reverse no longer rebuilds the two feature fields: the forward pass keeps their gradients and
+  Hessians at each atom (576 bytes per atom), which takes 38 FFTs per call down to 26 (30 with stress). Exact; on the
+  RTX 4000 Ada, POLAR-1-M NaCl 13,824-atom MD goes from 180.7 to 177.0 ms/step, and at 4,096 atoms the mesh now ties
+  the direct sum (52.3 against 52.7).
 - Fixed: an MD run whose forces turned non-finite while the energy stayed finite went on with NaN velocities and no
   error (POLAR-1-S, NaCl 4,096 atoms, `LOUP_POLAR_H2=1`); the block now ends with an error, and the two-half GEMMs
   are dropped for that engine.

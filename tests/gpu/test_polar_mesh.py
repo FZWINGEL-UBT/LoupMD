@@ -90,6 +90,23 @@ def test_the_fp32_mesh_matches_the_direct_k_sum_and_the_fp64_mesh(name, atoms):
         assert ds < 1e-7
 
 
+@pytest.mark.parametrize("fp32", ["0", "1"])
+def test_forces_without_stress_match_forces_with_it(fp32):
+    """The reverse spreads and transforms the charges only for the radial virial (the fields' receiver term comes from
+    the derivatives the forward gather kept): a forces-only call must give the same forces as one with stress."""
+    name, atoms = _cells()[1]
+    zs = sorted(set(atoms.get_atomic_numbers().tolist()))
+    bundle = ensure_loup_bundle(find_model(MODEL), zs)
+    eng = _engine(bundle, LOUP_POLAR_KSPACE="mesh", LOUP_POLAR_MESH_FP32=fp32)
+    eng.set_system(atoms.get_atomic_numbers(), atoms.get_masses(), skin=0.5)
+    e0, f0, _ = eng.evaluate(atoms.positions, atoms.cell.array, compute_stress=True)
+    e1, f1, _ = eng.evaluate(atoms.positions, atoms.cell.array, compute_stress=False)
+    df = np.abs(f1 - f0).max()
+    print(f"{name} FP32={fp32} forces-only vs with stress: max dF {df:.2e} eV/A")
+    assert abs(e1 - e0) / len(atoms) < 1e-7
+    assert df < 2e-6                                                 # run-to-run noise ~1e-6
+
+
 def test_the_mesh_follows_a_cell_change_on_the_same_engine():
     _, at = _cells()[0]
     zs = sorted(set(at.get_atomic_numbers().tolist()))
