@@ -602,12 +602,32 @@ __global__ void k_reduce_kernel(int N, int ks, int width, int ndq, const double*
     else atomicAdd(forces + 3 * a + (j - 8), -s);
 }
 
-// SF of the feature gradient needs g [N][16]; the energy needs SF of qt = q_a + q_b [N][4]
-__global__ void qtot_kernel(int N, const float* __restrict__ q, float* __restrict__ qt) {
+// SF of the feature gradient needs g [N][16]; the energy needs SF of qt = q_a + q_b [N][4].
+// When an external electrostatic field is active (ext_phi != nullptr), also accumulates
+// E_ext = sum_a (q_a^tot * phi_{a,0} + p_a^tot . grad_phi_{a,0}) into `energy` in FP64
+// (Batatia et al. 2026, arXiv:2602.19411).
+__global__ void qtot_kernel(int N, const float* __restrict__ q, float* __restrict__ qt,
+                            const double* __restrict__ ext_phi = nullptr,
+                            const double* __restrict__ ext_grad = nullptr, double* __restrict__ energy = nullptr) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= N * 4) return;
-    const int a = i / 4, m = i % 4;
-    qt[i] = q[a * 8 + m] + q[a * 8 + 4 + m];
+    double e = 0.0;
+    if (i < N * 4) {
+        const int a = i / 4, m = i % 4;
+        const float v = q[a * 8 + m] + q[a * 8 + 4 + m];
+        qt[i] = v;
+        if (ext_phi) {
+            const double w = m == 0 ? ext_phi[(size_t)a * 2]
+                           : m == 1 ? ext_grad[(size_t)a * 6 + 1]
+                           : m == 2 ? ext_grad[(size_t)a * 6 + 2]
+                                    : ext_grad[(size_t)a * 6 + 0];
+            e = (double)v * w;
+        }
+    }
+    if (ext_phi) {
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) e += __shfl_xor_sync(0xffffffffu, e, off);
+        if ((threadIdx.x & 31) == 0 && e != 0.0) atomicAdd(energy, e);
+    }
 }
 
 __global__ void energy_kernel(int K, const float* __restrict__ kinfo, float alpha, float e_scale,
@@ -637,23 +657,87 @@ struct FeatConsts {
 };
 
 __global__ void pot_fwd_kernel(int N, FeatConsts fc, const float* __restrict__ f, const float* __restrict__ q,
-                               float* __restrict__ pot) {
+                               float* __restrict__ pot, const float* __restrict__ f_ext = nullptr) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N * 16) return;
     const int a = i / 16, ch = (i % 16) / 8, j = i % 8;
-    pot[i] = (f[a * 16 + ch * 8 + fc.perm[j]] - fc.si[j] * q[a * 8 + ch * 4 + fc.idx[j]]) / fc.norms[j];
+    const int r = fc.perm[j];
+    float raw = f[a * 16 + ch * 8 + r];
+    if (f_ext) raw += 0.5f * f_ext[a * 8 + r];
+    pot[i] = (raw - fc.si[j] * q[a * 8 + ch * 4 + fc.idx[j]]) / fc.norms[j];
 }
 
-// g[a][ch][perm j] = dpot / norms (the gradient of the raw features); dq[a][ch][idx j] -= si_j dpot / norms
+// Assemble exact total energy derivatives w.r.t. external field inputs (phi_ext [N, 2], grad_phi_ext [N, 2, 3])
+// and add exact conservative nuclear forces F_a^ext = -sum_s (dphi_{a,s} * grad_phi_{a,s} + dgrad_{a,s} . hess_phi_{a,s})
+// (Batatia et al. 2026, arXiv:2602.19411).
+__global__ void ext_adjoint_force_kernel(int N, double c0_0, double c0_1, double c1_0, double c1_1, int has_hess,
+                                         const float* __restrict__ qt, const double* __restrict__ ext_g,
+                                         const double* __restrict__ ext_grad, const double* __restrict__ ext_hess,
+                                         double* __restrict__ out_dphi, double* __restrict__ out_dgrad,
+                                         double* __restrict__ forces) {
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= N) return;
+    const double q  = (double)qt[(size_t)a * 4 + 0];
+    const double py = (double)qt[(size_t)a * 4 + 1];
+    const double pz = (double)qt[(size_t)a * 4 + 2];
+    const double px = (double)qt[(size_t)a * 4 + 3];
+    const double* g = ext_g + (size_t)a * 8;
+
+    const double dphi0 = q  + c0_0 * g[0];
+    const double dgx0  = px + c1_0 * g[3];  // raw m=3 -> x
+    const double dgy0  = py + c1_0 * g[1];  // raw m=1 -> y
+    const double dgz0  = pz + c1_0 * g[2];  // raw m=2 -> z
+
+    const double dphi1 = c0_1 * g[4];
+    const double dgx1  = c1_1 * g[7];       // raw m=3 -> x
+    const double dgy1  = c1_1 * g[5];       // raw m=1 -> y
+    const double dgz1  = c1_1 * g[6];       // raw m=2 -> z
+
+    out_dphi[(size_t)a * 2 + 0] = dphi0;
+    out_dphi[(size_t)a * 2 + 1] = dphi1;
+    out_dgrad[(size_t)a * 6 + 0] = dgx0;
+    out_dgrad[(size_t)a * 6 + 1] = dgy0;
+    out_dgrad[(size_t)a * 6 + 2] = dgz0;
+    out_dgrad[(size_t)a * 6 + 3] = dgx1;
+    out_dgrad[(size_t)a * 6 + 4] = dgy1;
+    out_dgrad[(size_t)a * 6 + 5] = dgz1;
+
+    if (forces) {
+        const double* gr = ext_grad + (size_t)a * 6;
+        double fx = dphi0 * gr[0] + dphi1 * gr[3];
+        double fy = dphi0 * gr[1] + dphi1 * gr[4];
+        double fz = dphi0 * gr[2] + dphi1 * gr[5];
+        if (has_hess && ext_hess) {
+            const double* h0 = ext_hess + (size_t)a * 12;
+            const double* h1 = h0 + 6;
+            fx += dgx0 * h0[0] + dgy0 * h0[1] + dgz0 * h0[2] + dgx1 * h1[0] + dgy1 * h1[1] + dgz1 * h1[2];
+            fy += dgx0 * h0[1] + dgy0 * h0[3] + dgz0 * h0[4] + dgx1 * h1[1] + dgy1 * h1[3] + dgz1 * h1[4];
+            fz += dgx0 * h0[2] + dgy0 * h0[4] + dgz0 * h0[5] + dgx1 * h1[2] + dgy1 * h1[4] + dgz1 * h1[5];
+        }
+        forces[(size_t)a * 3 + 0] -= fx;
+        forces[(size_t)a * 3 + 1] -= fy;
+        forces[(size_t)a * 3 + 2] -= fz;
+    }
+}
+
+// g[a][ch][perm j] = dpot / norms (the gradient of the raw features); dq[a][ch][idx j] -= si_j dpot / norms.
+// When ext_g != nullptr, also accumulates 0.5 * (g[a, 0, r] + g[a, 1, r]) across SCF recursion steps
+// (adjacent lanes 2a and 2a+1 hold the two spins of atom a).
 __global__ void pot_bwd_kernel(int N, FeatConsts fc, const float* __restrict__ dpot, float* __restrict__ g,
-                               float* __restrict__ dq) {
+                               float* __restrict__ dq, double* __restrict__ ext_g = nullptr) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N * 2) return;
     const int a = i / 2, ch = i % 2;
+    const unsigned mask = ext_g ? __activemask() : 0u;
     for (int j = 0; j < 8; ++j) {
         const float d = dpot[a * 16 + ch * 8 + j] / fc.norms[j];
-        g[a * 16 + ch * 8 + fc.perm[j]] = d;
+        const int r = fc.perm[j];
+        g[a * 16 + ch * 8 + r] = d;
         dq[a * 8 + ch * 4 + fc.idx[j]] -= fc.si[j] * d;
+        if (ext_g) {
+            const float d_other = __shfl_xor_sync(mask, d, 1);
+            if (ch == 0) ext_g[(size_t)a * 8 + r] += 0.5 * ((double)d + (double)d_other);
+        }
     }
 }
 
@@ -1328,6 +1412,23 @@ struct PolarLR::Impl {
           *fk = nullptr, *q0 = nullptr, *f16 = nullptr, *g16 = nullptr, *dq = nullptr, *dq2 = nullptr,
           *dq0 = nullptr, *dpot = nullptr, *dfk = nullptr, *dfx = nullptr, *qt = nullptr, *qfin = nullptr;
     const float* charge_seed = nullptr;  // ERSTREAM_IDEAS.md item 3: the Born passes' adjoint of qt (set_charge_seed)
+    // Inhomogeneous external electrostatic field (Batatia et al. 2026, arXiv:2602.19411; graph_longrange 0.4.4)
+    double ext_c0[2] = {}, ext_c1[2] = {};
+    bool ext_active = false, ext_has_hess = false;
+    int ext_cap = 0;
+    float *d_ext_f_raw = nullptr, *d_ext_seed = nullptr;
+    double *d_ext_phi = nullptr, *d_ext_grad = nullptr, *d_ext_hess = nullptr;
+    double *d_ext_g = nullptr, *d_ext_dphi = nullptr, *d_ext_dgrad = nullptr;
+    std::vector<float> h_ext_f_raw, h_ext_seed;
+    void free_ext() {
+        auto freep = [](auto*& q) { if (q) { cudaFree(q); q = nullptr; } };
+        freep(d_ext_f_raw); freep(d_ext_seed);
+        freep(d_ext_phi); freep(d_ext_grad); freep(d_ext_hess);
+        freep(d_ext_g); freep(d_ext_dphi); freep(d_ext_dgrad);
+        ext_cap = 0;
+        ext_active = false;
+        ext_has_hess = false;
+    }
     double *SC = nullptr, *SS = nullptr;  // per k structure factors
     float* dk = nullptr;                  // per k backward coefficients
     double* red = nullptr;                              // fukui reductions, 8 per use
@@ -1509,6 +1610,12 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
         const auto sf = b.f64("LR.sigma_f", {2});
         P.sigma_f[0] = sf[0];
         P.sigma_f[1] = sf[1];
+        // DisplacedGTOExternalFieldBlock (graph_longrange 0.4.4, Batatia et al. 2026 arXiv:2602.19411):
+        //   c_{0,s} = sqrt(4 pi),  c_{1,s} = sqrt(3 pi^2 / 2) * sigma_{f,s}
+        for (int s = 0; s < 2; ++s) {
+            P.ext_c0[s] = std::sqrt(4.0 * M_PI);
+            P.ext_c1[s] = std::sqrt(1.5 * M_PI * M_PI) * P.sigma_f[s];
+        }
     }
     P.kcut = b.f64("LR.kcut", {1})[0];
     P.FC = b.f64("LR.field_const", {1})[0];
@@ -1808,6 +1915,76 @@ void PolarLR::disable_h2_row() { p_->h2_row = false; }
 void PolarLR::set_charge_seed(const float* seed) { p_->charge_seed = seed; }
 const float* PolarLR::qt() const { return p_->qt; }
 
+bool PolarLR::set_external_field(cudaStream_t st, int N, const double* phi, const double* grad, const double* hess) {
+    Impl& P = *p_;
+    if (N <= 0 || !phi || !grad) throw std::invalid_argument("polar: invalid external field arguments");
+    bool graph_changed = !P.ext_active || (P.ext_has_hess != (hess != nullptr));
+    if (P.ext_cap < N) {
+        P.free_ext();
+        const size_t n = (size_t)N;
+        CUDA_CHECK_THROW(device_malloc(&P.d_ext_f_raw, n * 8 * sizeof(float)));
+        CUDA_CHECK_THROW(device_malloc(&P.d_ext_seed, n * 4 * sizeof(float)));
+        CUDA_CHECK_THROW(device_malloc(&P.d_ext_phi, n * 2 * sizeof(double)));
+        CUDA_CHECK_THROW(device_malloc(&P.d_ext_grad, n * 6 * sizeof(double)));
+        CUDA_CHECK_THROW(device_malloc(&P.d_ext_g, n * 8 * sizeof(double)));
+        CUDA_CHECK_THROW(device_malloc(&P.d_ext_dphi, n * 2 * sizeof(double)));
+        CUDA_CHECK_THROW(device_malloc(&P.d_ext_dgrad, n * 6 * sizeof(double)));
+        P.ext_cap = N;
+        graph_changed = true;
+    }
+    if (hess && !P.d_ext_hess) {
+        CUDA_CHECK_THROW(device_malloc(&P.d_ext_hess, (size_t)P.ext_cap * 12 * sizeof(double)));
+        graph_changed = true;
+    }
+    const double c0_0 = P.ext_c0[0], c0_1 = P.ext_c0[1];
+    const double c1_0 = P.ext_c1[0], c1_1 = P.ext_c1[1];
+    P.h_ext_f_raw.resize((size_t)N * 8);
+    P.h_ext_seed.resize((size_t)N * 4);
+    for (int a = 0; a < N; ++a) {
+        const double p0 = phi[(size_t)a * 2 + 0], p1 = phi[(size_t)a * 2 + 1];
+        const double gx0 = grad[(size_t)a * 6 + 0], gy0 = grad[(size_t)a * 6 + 1], gz0 = grad[(size_t)a * 6 + 2];
+        const double gx1 = grad[(size_t)a * 6 + 3], gy1 = grad[(size_t)a * 6 + 4], gz1 = grad[(size_t)a * 6 + 5];
+        float* fr = P.h_ext_f_raw.data() + (size_t)a * 8;
+        fr[0] = (float)(c0_0 * p0);
+        fr[1] = (float)(c1_0 * gy0);
+        fr[2] = (float)(c1_0 * gz0);
+        fr[3] = (float)(c1_0 * gx0);
+        fr[4] = (float)(c0_1 * p1);
+        fr[5] = (float)(c1_1 * gy1);
+        fr[6] = (float)(c1_1 * gz1);
+        fr[7] = (float)(c1_1 * gx1);
+        float* sd = P.h_ext_seed.data() + (size_t)a * 4;
+        sd[0] = (float)p0;
+        sd[1] = (float)gy0;
+        sd[2] = (float)gz0;
+        sd[3] = (float)gx0;
+    }
+    CUDA_CHECK_THROW(cudaMemcpyAsync(P.d_ext_f_raw, P.h_ext_f_raw.data(), (size_t)N * 8 * sizeof(float),
+                                     cudaMemcpyHostToDevice, st));
+    CUDA_CHECK_THROW(cudaMemcpyAsync(P.d_ext_seed, P.h_ext_seed.data(), (size_t)N * 4 * sizeof(float),
+                                     cudaMemcpyHostToDevice, st));
+    CUDA_CHECK_THROW(cudaMemcpyAsync(P.d_ext_phi, phi, (size_t)N * 2 * sizeof(double), cudaMemcpyHostToDevice, st));
+    CUDA_CHECK_THROW(cudaMemcpyAsync(P.d_ext_grad, grad, (size_t)N * 6 * sizeof(double), cudaMemcpyHostToDevice, st));
+    if (hess) {
+        CUDA_CHECK_THROW(cudaMemcpyAsync(P.d_ext_hess, hess, (size_t)N * 12 * sizeof(double),
+                                         cudaMemcpyHostToDevice, st));
+    }
+    P.ext_active = true;
+    P.ext_has_hess = (hess != nullptr);
+    return graph_changed;
+}
+
+bool PolarLR::clear_external_field() {
+    Impl& P = *p_;
+    const bool changed = P.ext_active;
+    P.ext_active = false;
+    P.ext_has_hess = false;
+    return changed;
+}
+
+const double* PolarLR::ext_dphi() const { return p_->d_ext_dphi; }
+const double* PolarLR::ext_dgrad() const { return p_->d_ext_dgrad; }
+
 // k-vectors as graph_longrange.compute_k_vectors_flat (rcell = 2 pi inv(cell^T)), with the GTO basis per k
 bool PolarLR::set_cell(const double* c) {
     Impl& P = *p_;
@@ -1963,6 +2140,7 @@ void PolarLR::free_system() {
     P.steps.clear();
     P.h2_eA_buf = nullptr;
     P.h2_eA_cap = 0;
+    P.free_ext();
     P.N = 0;
 }
 
@@ -2245,9 +2423,10 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     const auto grad_pass_e = P.mono ? &grad_pass_kernel<1, false, true> : &grad_pass_kernel<1, false>;
     const auto grad_pass_f = P.mono ? &grad_pass_kernel<2, true, true> : &grad_pass_kernel<2, true>;
     auto features = [&](const float* q, double* SFq, float* AB, float* pot) {
+        const float* f_ext = P.ext_active ? P.d_ext_f_raw : nullptr;
         if (P.use_mesh) {  // ERSTREAM_IDEAS.md item 1: the same raw features from the mesh
             P.mesh->features(st, N, P.fracu, q, P.f16);
-            pot_fwd_kernel<<<blocks_for((int64_t)N * 16), 256, 0, st>>>(N, P.fc, P.f16, q, pot);
+            pot_fwd_kernel<<<blocks_for((int64_t)N * 16), 256, 0, st>>>(N, P.fc, P.f16, q, pot, f_ext);
             return;
         }
         double* SCq = SFq;
@@ -2258,7 +2437,7 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         if (kgrid.y > 1)
             k_reduce_kernel<<<blocks_for((int64_t)N * 16), 256, 0, st>>>(N, (int)kgrid.y, 16, 0, P.kpart, P.f16, 16,
                                                                           nullptr);
-        pot_fwd_kernel<<<blocks_for((int64_t)N * 16), 256, 0, st>>>(N, P.fc, P.f16, q, pot);
+        pot_fwd_kernel<<<blocks_for((int64_t)N * 16), 256, 0, st>>>(N, P.fc, P.f16, q, pot, f_ext);
     };
     // the first n_run layers (n_run = m.n - 1: the hidden layers only, the last one folded into the next product)
     auto mlp_fwd = [&](const Impl::Mlp& m, int n_run, int n, const float* x, std::vector<float*>& z,
@@ -2429,7 +2608,9 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     if (P.add_le)
         add8_to_kernel<<<blocks_for((int64_t)N * 8), 256, 0, st>>>(N, P.q0, 8, P.qfin, P.qin_le);
     // ---------------- Coulomb energy
-    qtot_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.qfin, P.qt);
+    qtot_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.qfin, P.qt, P.ext_active ? P.d_ext_phi : nullptr,
+                                                            P.ext_active ? P.d_ext_grad : nullptr,
+                                                            P.ext_active ? energy : nullptr);
     if (!P.use_mesh) {  // the mesh adds the energy in its reverse pass below
         sf4(st, N, K, P.kinfo, P.fracu, P.qt, P.SC, P.SS);
         energy_kernel<<<blocks_for(K), 256, 0, st>>>(K, P.kinfo, alpha, e_scale, P.SC, P.SS, energy);
@@ -2456,6 +2637,8 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     // its seeds, so its forces less a plain pass's are -d mu_a / dr through the charges and dipoles
     if (P.charge_seed)
         charge_seed_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.charge_seed, P.dq2);
+    if (P.ext_active)
+        charge_seed_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.d_ext_seed, P.dq2);
     // dq2[:, 0:4] holds dE/dqt: both spins get it
     spin_grad_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.dq2, P.dq);
     // local electron energy, forward and reverse per chunk (dE/de = 1: its reverse needs its own forward only)
@@ -2556,6 +2739,8 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         axpy_kernel<<<blocks_for((int64_t)N * 8), 256, 0, st>>>((int64_t)N * 8, 1.0f, P.dq0, P.dq);
     }
     // SCF reverse: P.dq = dE/d q_{i+1}; P.dpot = dE/d pot_i (only from the electron energy for the last step)
+    if (P.ext_active)
+        CUDA_CHECK_THROW(cudaMemsetAsync(P.d_ext_g, 0, (size_t)N * 8 * sizeof(double), st));
     for (int i = P.n_rec - 1; i >= 0; --i) {
         Impl::Step& s = P.steps[i];
         const Impl::Update& U = P.upd[i];
@@ -2652,7 +2837,8 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
             }
         }
         // pot = (features(q_in) - si(q_in)) / norms
-        pot_bwd_kernel<<<blocks_for((int64_t)N * 2), 256, 0, st>>>(N, P.fc, P.dpot, P.g16, P.dq2);
+        pot_bwd_kernel<<<blocks_for((int64_t)N * 2), 256, 0, st>>>(N, P.fc, P.dpot, P.g16, P.dq2,
+                                                                   P.ext_active ? P.d_ext_g : nullptr);
         if (P.use_mesh) {
             P.mesh->features_bwd(st, N, P.fracu, s.qin, P.g16, P.dq2, forces, compute_stress ? virial : nullptr);
         } else {
@@ -2673,6 +2859,10 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         CUDA_CHECK_THROW(cudaMemcpyAsync(P.dq, P.dq2, (size_t)N * 8 * sizeof(float), cudaMemcpyDeviceToDevice, st));
         if (i > 0) CUDA_CHECK_THROW(cudaMemsetAsync(P.dpot, 0, (size_t)N * 16 * sizeof(float), st));
     }
+    if (P.ext_active)
+        ext_adjoint_force_kernel<<<blocks_for(N), 256, 0, st>>>(
+            N, P.ext_c0[0], P.ext_c0[1], P.ext_c1[0], P.ext_c1[1], P.ext_has_hess ? 1 : 0,
+            P.qt, P.d_ext_g, P.d_ext_grad, P.d_ext_hess, P.d_ext_dphi, P.d_ext_dgrad, forces);
     // q_0 (after the first Fukui constraint) also feeds the electron energy
     axpy_kernel<<<blocks_for((int64_t)N * 8), 256, 0, st>>>((int64_t)N * 8, 1.0f, P.dq0, P.dq);
     // first Fukui constraint reverse

@@ -949,7 +949,28 @@ GenericModel::~GenericModel() {
     free_model();
 }
 
+static std::mutex g_lr_reg_mu;
+static std::vector<std::pair<const GenericModel*, PolarLR*>> g_lr_reg;
+
+static PolarLR* lookup_lr(const GenericModel* m) {
+    if (!m) return nullptr;
+    std::lock_guard<std::mutex> lk(g_lr_reg_mu);
+    for (const auto& kv : g_lr_reg)
+        if (kv.first == m) return kv.second;
+    return nullptr;
+}
+
 void GenericModel::free_model() {
+    {
+        std::lock_guard<std::mutex> lk(g_lr_reg_mu);
+        for (size_t i = 0; i < g_lr_reg.size(); ++i) {
+            if (g_lr_reg[i].first == this) {
+                g_lr_reg[i] = g_lr_reg.back();
+                g_lr_reg.pop_back();
+                break;
+            }
+        }
+    }
     delete ilmlip_;
     ilmlip_ = nullptr;
     delete lr_;
@@ -1469,6 +1490,10 @@ void GenericModel::load(const Bundle& b) {
     if (has_lr) {
         lr_ = new PolarLR();
         lr_->load(b, S_, n_layers_);
+        {
+            std::lock_guard<std::mutex> lk(g_lr_reg_mu);
+            g_lr_reg.emplace_back(this, lr_);
+        }
         for (auto* L : layers_)
             if (L->lmax_out != b.meta_int("LR.lmax") || L->C_out != b.meta_int("LR.C"))
                 throw std::runtime_error("generic bundle: the long-range part needs every layer's output irreps equal");
@@ -2713,6 +2738,24 @@ void GenericModel::lr_resize(int n, int chunk) {
 size_t GenericModel::lr_bytes() const { return lr_ ? lr_->system_bytes() : 0; }
 void GenericModel::lr_set_charge_seed(const float* seed) { if (lr_) lr_->set_charge_seed(seed); }
 const float* GenericModel::lr_qt() const { return lr_ ? lr_->qt() : nullptr; }
+
+bool lr_set_external_field(GenericModel* m, cudaStream_t st, int N, const double* phi, const double* grad,
+                           const double* hess) {
+    PolarLR* lr = lookup_lr(m);
+    return lr ? lr->set_external_field(st, N, phi, grad, hess) : false;
+}
+bool lr_clear_external_field(GenericModel* m) {
+    PolarLR* lr = lookup_lr(m);
+    return lr ? lr->clear_external_field() : false;
+}
+const double* lr_ext_dphi(const GenericModel* m) {
+    PolarLR* lr = lookup_lr(m);
+    return lr ? lr->ext_dphi() : nullptr;
+}
+const double* lr_ext_dgrad(const GenericModel* m) {
+    PolarLR* lr = lookup_lr(m);
+    return lr ? lr->ext_dgrad() : nullptr;
+}
 bool GenericModel::lr_mesh_on() const { return lr_ && lr_->mesh_on(); }
 double GenericModel::lr_row_bytes() const { return lr_ ? lr_->row_bytes() : 0.0; }
 size_t GenericModel::lr_kspace_bytes() const { return lr_ ? lr_->kspace_bytes() : 0; }

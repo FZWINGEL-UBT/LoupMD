@@ -68,9 +68,24 @@ public:
     void set_charge_seed(const float* seed);
     const float* qt() const;
 
+    // Inhomogeneous external electrostatic potential & field coupling (Batatia et al. 2026, arXiv:2602.19411).
+    // Engine atom order: phi [N, 2] (V), grad [N, 2, 3] (V/A), optional hess [N, 2, 6] (V/A^2, symmetric xx..zz).
+    // Returns true if the graph topology changed (active/hessian toggled or device buffers allocated).
+    bool set_external_field(cudaStream_t st, int N, const double* phi, const double* grad, const double* hess);
+    bool clear_external_field();
+    const double* ext_dphi() const;
+    const double* ext_dgrad() const;
+
 private:
     struct Impl;
     Impl* p_;
 };
+
+// Forwarding helpers on GenericModel's PolarLR (implemented in generic.cu, leaving generic.hpp unchanged).
+bool lr_set_external_field(GenericModel* m, cudaStream_t st, int N, const double* phi, const double* grad,
+                           const double* hess);
+bool lr_clear_external_field(GenericModel* m);
+const double* lr_ext_dphi(const GenericModel* m);
+const double* lr_ext_dgrad(const GenericModel* m);
 
 }  // namespace loup

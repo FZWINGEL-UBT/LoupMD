@@ -2,6 +2,7 @@
 #include "model.hpp"
 #include "kernels_common.cuh"
 #include "generic.hpp"
+#include "polar.hpp"
 #include "bundle.hpp"
 #include "thermo.hpp"
 #include "cell.hpp"
@@ -1356,6 +1357,13 @@ struct LoupHandle {
     // d_forces_f64 and d_energy_f64 belong to the positions in d_pos64: the last call was a force evaluation or a
     // completed run, with no new positions since. A run then starts without a force pass of its own.
     bool forces_current = false;
+    // MACE-POLAR-1 zero-extra-pass multipole readout and inhomogeneous external electrostatic field state
+    // (Batatia et al. 2026, arXiv:2602.19411).
+    bool lr_charges_valid = false;
+    bool ext_active = false;
+    bool ext_has_hess = false;
+    bool ext_adjoint_valid = false;
+    std::vector<double> ext_phi_caller, ext_grad_caller, ext_hess_caller;
     // Bytes of the buffers that scale with the system, counted where they are allocated (loup_plan_memory scales
     // them to another size): per atom (set_system_impl), per edge of capacity (ensure_edge_capacity), and the
     // [K, N] weight copies of the GEMMs, which do not scale.
@@ -1372,6 +1380,13 @@ struct LoupHandle {
         passes_untuned = 0;
         nl_valid = false;
         forces_current = false;
+        lr_charges_valid = false;
+        ext_active = false;
+        ext_has_hess = false;
+        ext_adjoint_valid = false;
+        ext_phi_caller.clear();
+        ext_grad_caller.clear();
+        ext_hess_caller.clear();
         disp_window_steps = 0;
         n_ghost = 0;
         atom_cap = 0;
@@ -2292,6 +2307,32 @@ static bool reorder_atoms(const LoupHandle* h) {
     return h->ovr.reorder >= 0 ? h->ovr.reorder == 1 : (int64_t)h->N * 4096 > (int64_t)h->l2_bytes;
 }
 
+// Permute caller-order external electrostatic field inputs into engine atom order and upload to PolarLR.
+static int upload_external_field(LoupHandle* h) {
+    if (!h->ext_active || !h->gen || !h->gen->has_lr()) return 0;
+    const int N = h->N;
+    std::vector<double> phi_eng((size_t)N * 2);
+    std::vector<double> grad_eng((size_t)N * 6);
+    std::vector<double> hess_eng;
+    if (h->ext_has_hess) hess_eng.resize((size_t)N * 12);
+    for (int dst = 0; dst < N; ++dst) {
+        const int orig = h->perm[dst];
+        phi_eng[(size_t)dst * 2 + 0] = h->ext_phi_caller[(size_t)orig * 2 + 0];
+        phi_eng[(size_t)dst * 2 + 1] = h->ext_phi_caller[(size_t)orig * 2 + 1];
+        for (int k = 0; k < 6; ++k)
+            grad_eng[(size_t)dst * 6 + k] = h->ext_grad_caller[(size_t)orig * 6 + k];
+        if (h->ext_has_hess) {
+            for (int k = 0; k < 12; ++k)
+                hess_eng[(size_t)dst * 12 + k] = h->ext_hess_caller[(size_t)orig * 12 + k];
+        }
+    }
+    if (loup::lr_set_external_field(h->gen.get(), h->stream, N, phi_eng.data(), grad_eng.data(),
+                                    h->ext_has_hess ? hess_eng.data() : nullptr)) {
+        h->invalidate_graphs();
+    }
+    return 0;
+}
+
 // check_order = false (run_md_loop) leaves the sort's contract flag in d_order_err for the caller's next read.
 static int rebuild_neighbors(LoupHandle* h, bool check_order = true) {
     h->nl_valid = false;  // set again only when the rebuild completes
@@ -2343,6 +2384,7 @@ static int rebuild_neighbors(LoupHandle* h, bool check_order = true) {
             for (int i = 0; i < N; ++i) h->perm[i] = old_perm[h->h_order[i]];
             ++h->pos_epoch;  // per-atom state kept outside this function (loup_minimize's) is in the old order
             ++h->perm_epoch;
+            if (h->ext_active && upload_external_field(h) != 0) return -1;
             if (nl_bin(h, g) != 0) return -1;
         }
     }
@@ -3398,6 +3440,8 @@ static int stage_positions(LoupHandle* h, const double* positions, const double*
     const int NT = h->N + h->n_ghost;
     if (!valid_input(NT, positions, cell, nullptr)) return -1;
     h->forces_current = false;
+    h->lr_charges_valid = false;
+    h->ext_adjoint_valid = false;
     h->langevin_resume = false;
     ++h->pos_epoch;
     memcpy(h->cell_in, cell, sizeof(h->cell_in));
@@ -3658,6 +3702,10 @@ static int evaluate_once(
     for (size_t i = 0; *finite && i < (size_t)h->N * 3; ++i) *finite = std::isfinite(f_sorted[i]);
     for (int i = 0; *finite && i < 6; ++i) *finite = std::isfinite(v_grad[i]);
     h->forces_current = *finite;  // a run may start from these forces only if they are usable
+    if (*finite && h->gen && h->gen->has_lr()) {
+        h->lr_charges_valid = true;
+        h->ext_adjoint_valid = h->ext_active;
+    }
     if (out_energy_ev) *out_energy_ev = h->e0_total + inter_e;
     if (out_forces) {
         for (int dst = 0; dst < h->N; ++dst) {
@@ -3831,6 +3879,10 @@ static int evaluate2_impl(
     if (!std::isfinite(inter_e)) {
         loup::set_error("non-finite energy (model output; the configuration may be unphysical)");
         return -1;
+    }
+    if (h->gen && h->gen->has_lr()) {
+        h->lr_charges_valid = true;
+        h->ext_adjoint_valid = h->ext_active;
     }
     if (out_energy_ev) *out_energy_ev = h->e0_total + inter_e;
     return 0;
@@ -4039,6 +4091,8 @@ static int run_md_loop(
     }
     if (!host_io) {  // the host step's caller has noted its new positions (stage_positions); a settled step moves nothing
         h->forces_current = false;  // until this call completes: a failure below leaves positions ahead of the forces
+        h->lr_charges_valid = false;
+        h->ext_adjoint_valid = false;
         ++h->pos_epoch;
     }
 
@@ -4927,6 +4981,10 @@ static int run_md_loop(
         out_stats->tune_ms = tune_ms;
     }
     h->forces_current = true;
+    if (h->gen && h->gen->has_lr()) {
+        h->lr_charges_valid = true;
+        h->ext_adjoint_valid = h->ext_active;
+    }
     h->md_steps += n_steps;
     h->thermo_pending += thermo_rows;
     return 0;
@@ -5053,6 +5111,8 @@ static int compute_device_impl(LoupHandle* h, const LoupDeviceIO* io, const doub
 
     // New positions and maybe a new cell, as upload_positions notes them.
     h->forces_current = false;
+    h->lr_charges_valid = false;
+    h->ext_adjoint_valid = false;
     ++h->pos_epoch;
     memcpy(h->cell_in, cell, sizeof(h->cell_in));
     loup::CellMat64 old_cell = h->cell;
@@ -5129,6 +5189,10 @@ static int compute_device_impl(LoupHandle* h, const LoupDeviceIO* io, const doub
         out_virial[3] = -v_grad[1];
         out_virial[4] = -v_grad[2];
         out_virial[5] = -v_grad[4];
+    }
+    if (h->gen && h->gen->has_lr()) {
+        h->lr_charges_valid = true;
+        h->ext_adjoint_valid = h->ext_active;
     }
     return 0;
 }
@@ -5328,6 +5392,10 @@ static int minimize_impl(LoupHandle* h, const LoupMinimizer* caller, int max_ste
             st.disp_known = std::sqrt(pin[2]);
         }
         h->forces_current = true;
+        if (h->gen && h->gen->has_lr()) {
+            h->lr_charges_valid = true;
+            h->ext_adjoint_valid = h->ext_active;
+        }
         const double inter_e = pin[3];
         if (!std::isfinite(inter_e)) {
             drop_hybrid(h);
@@ -5397,6 +5465,8 @@ static int minimize_impl(LoupHandle* h, const LoupMinimizer* caller, int max_ste
         CUDA_CHECK(cudaEventRecord(ev_step.e1, h->stream));
         step_timed = true;
         h->forces_current = false;
+        h->lr_charges_valid = false;
+        h->ext_adjoint_valid = false;
         ++st.iteration;
         ++taken;
         // The list at the new positions, then their forces.
@@ -5464,6 +5534,8 @@ static int set_cell_impl(LoupHandle* h, const double* cell, int scale_atoms) {
     if (h->gen && h->gen->set_cell(cell)) h->invalidate_graphs();
     if (dispersion_cell_changed(h) != 0) return -1;
     h->forces_current = false;
+    h->lr_charges_valid = false;
+    h->ext_adjoint_valid = false;
     ++h->pos_epoch;
     return rebuild_neighbors(h);
 }
@@ -11393,6 +11465,221 @@ int loup_born_charges_tiled(LoupHandle* h, int n_atoms, const int* atomic_number
     return guarded(h, "loup_born_charges_tiled", [&] {
         return born_impl(h, true, n_atoms, atomic_numbers, positions, cell, receivers, skin, frame, n_selected,
                          selected, out_born, out_charges, out_dipole);
+    });
+}
+
+static __global__ void read_charges_device_kernel(int n, const int* __restrict__ inv_perm,
+                                                  const float* __restrict__ qt, double* __restrict__ out) {
+    const int orig = blockIdx.x * blockDim.x + threadIdx.x;
+    if (orig >= n) return;
+    const int d = inv_perm[orig];
+    const float* e = qt + (size_t)d * 4;
+    double* c = out + (size_t)orig * 4;
+    c[0] = (double)e[0];
+    c[1] = (double)e[3];
+    c[2] = (double)e[1];
+    c[3] = (double)e[2];
+}
+
+static int get_charges_impl(LoupHandle* h, double* out_charges) {
+    if (!h->gen || !h->gen->has_lr()) {
+        loup::set_error("model has no long-range charges (requires MACE-POLAR-1)");
+        return LOUP_ERR_UNSUPPORTED;
+    }
+    if (h->N <= 0 || h->tile_workspace || !h->lr_charges_valid || !h->gen->lr_qt()) {
+        loup::set_error("no long-range charges available (call loup_evaluate, loup_run or loup_compute_device first)");
+        return LOUP_ERR_UNSUPPORTED;
+    }
+    if (!out_charges) {
+        loup::set_error("out_charges is NULL");
+        return -1;
+    }
+    CUDA_CHECK(cudaSetDevice(h->device_id));
+    const int N = h->N;
+    std::vector<float> tmp((size_t)N * 4);
+    CUDA_CHECK(cudaMemcpyAsync(tmp.data(), h->gen->lr_qt(), tmp.size() * sizeof(float), cudaMemcpyDeviceToHost,
+                               h->stream));
+    CUDA_CHECK(cudaStreamSynchronize(h->stream));
+    for (int dst = 0; dst < N; ++dst) {
+        const int orig = h->perm[dst];
+        rows_to_cart(tmp.data() + (size_t)dst * 4, out_charges + (size_t)orig * 4);
+    }
+    return 0;
+}
+
+static int get_charges_device_impl(LoupHandle* h, double* d_out, void* stream) {
+    if (!h->gen || !h->gen->has_lr()) {
+        loup::set_error("model has no long-range charges (requires MACE-POLAR-1)");
+        return LOUP_ERR_UNSUPPORTED;
+    }
+    if (h->N <= 0 || h->tile_workspace || !h->lr_charges_valid || !h->gen->lr_qt()) {
+        loup::set_error("no long-range charges available (call loup_evaluate, loup_run or loup_compute_device first)");
+        return LOUP_ERR_UNSUPPORTED;
+    }
+    if (!d_out) {
+        loup::set_error("d_out is NULL");
+        return -1;
+    }
+    CUDA_CHECK(cudaSetDevice(h->device_id));
+    const int N = h->N;
+    if (!h->ev_io_in) {
+        CUDA_CHECK(cudaEventCreateWithFlags(&h->ev_io_in, cudaEventDisableTiming));
+        CUDA_CHECK(cudaEventCreateWithFlags(&h->ev_io_out, cudaEventDisableTiming));
+    }
+    if (!h->d_inv_perm) {
+        CUDA_CHECK(cudaMalloc(&h->d_inv_perm, (size_t)N * sizeof(int)));
+        CUDA_CHECK(cudaMalloc(&h->d_io_bad, sizeof(int)));
+        CUDA_CHECK(cudaMemsetAsync(h->d_io_bad, 0, sizeof(int), h->stream));
+    }
+    if (h->inv_perm_epoch != h->perm_epoch) {
+        std::vector<int> inv(N);
+        for (int d = 0; d < N; ++d) inv[h->perm[d]] = d;
+        CUDA_CHECK(cudaMemcpyAsync(h->d_inv_perm, inv.data(), (size_t)N * sizeof(int), cudaMemcpyHostToDevice,
+                                   h->stream));
+        h->inv_perm_epoch = h->perm_epoch;
+    }
+    const cudaStream_t cs = static_cast<cudaStream_t>(stream);
+    CUDA_CHECK(cudaEventRecord(h->ev_io_out, h->stream));
+    CUDA_CHECK(cudaStreamWaitEvent(cs, h->ev_io_out, 0));
+    read_charges_device_kernel<<<(N + 255) / 256, 256, 0, cs>>>(N, h->d_inv_perm, h->gen->lr_qt(), d_out);
+    CUDA_CHECK(cudaGetLastError());
+    return 0;
+}
+
+static int set_external_field_impl(LoupHandle* h, const double* phi_ext, const double* grad_phi_ext,
+                                   const double* hess_phi_ext) {
+    if (!h->gen || !h->gen->has_lr()) {
+        loup::set_error("external electrostatic field requires a long-range model (MACE-POLAR-1)");
+        return LOUP_ERR_UNSUPPORTED;
+    }
+    CUDA_CHECK(cudaSetDevice(h->device_id));
+    if (!phi_ext) {
+        const bool changed = loup::lr_clear_external_field(h->gen.get());
+        h->ext_active = false;
+        h->ext_has_hess = false;
+        h->ext_adjoint_valid = false;
+        h->ext_phi_caller.clear();
+        h->ext_grad_caller.clear();
+        h->ext_hess_caller.clear();
+        if (changed) {
+            h->invalidate_graphs();
+            h->forces_current = false;
+            h->eval_streak = 0;
+        }
+        return 0;
+    }
+    if (!has_system(h)) return -1;
+    if (h->tile_workspace || h->n_ghost > 0) {
+        loup::set_error("external electrostatic field requires a whole periodic system");
+        return LOUP_ERR_UNSUPPORTED;
+    }
+    if (!grad_phi_ext) {
+        loup::set_error("grad_phi_ext must not be NULL when phi_ext is set");
+        return -1;
+    }
+    const int N = h->N;
+    const size_t n2 = (size_t)N * 2, n6 = (size_t)N * 6, n12 = (size_t)N * 12;
+    for (size_t i = 0; i < n2; ++i) {
+        if (!std::isfinite(phi_ext[i])) {
+            loup::set_error("non-finite phi_ext (atom %zu, s %zu)", i / 2, i % 2);
+            return -1;
+        }
+    }
+    for (size_t i = 0; i < n6; ++i) {
+        if (!std::isfinite(grad_phi_ext[i])) {
+            loup::set_error("non-finite grad_phi_ext (atom %zu)", i / 6);
+            return -1;
+        }
+    }
+    if (hess_phi_ext) {
+        for (size_t i = 0; i < n12; ++i) {
+            if (!std::isfinite(hess_phi_ext[i])) {
+                loup::set_error("non-finite hess_phi_ext (atom %zu)", i / 12);
+                return -1;
+            }
+        }
+    }
+    h->ext_phi_caller.assign(phi_ext, phi_ext + n2);
+    h->ext_grad_caller.assign(grad_phi_ext, grad_phi_ext + n6);
+    if (hess_phi_ext) {
+        h->ext_hess_caller.assign(hess_phi_ext, hess_phi_ext + n12);
+    } else {
+        h->ext_hess_caller.clear();
+    }
+    h->ext_active = true;
+    h->ext_has_hess = (hess_phi_ext != nullptr);
+    h->ext_adjoint_valid = false;
+    h->forces_current = false;
+    h->eval_streak = 0;
+    return upload_external_field(h);
+}
+
+static int get_external_field_adjoint_impl(LoupHandle* h, double* out_dphi, double* out_dgrad_phi) {
+    if (!h->gen || !h->gen->has_lr()) {
+        loup::set_error("external field adjoint requires a long-range model (MACE-POLAR-1)");
+        return LOUP_ERR_UNSUPPORTED;
+    }
+    if (h->N <= 0 || h->tile_workspace || !h->ext_active || !h->ext_adjoint_valid) {
+        loup::set_error("no external field adjoint available (set external field and call loup_evaluate first)");
+        return LOUP_ERR_UNSUPPORTED;
+    }
+    const double* d_dphi = loup::lr_ext_dphi(h->gen.get());
+    const double* d_dgrad = loup::lr_ext_dgrad(h->gen.get());
+    if (!d_dphi || !d_dgrad) {
+        loup::set_error("external field adjoint buffers are not allocated");
+        return LOUP_ERR_UNSUPPORTED;
+    }
+    CUDA_CHECK(cudaSetDevice(h->device_id));
+    const int N = h->N;
+    std::vector<double> tmp2, tmp6;
+    if (out_dphi) {
+        tmp2.resize((size_t)N * 2);
+        CUDA_CHECK(cudaMemcpyAsync(tmp2.data(), d_dphi, tmp2.size() * sizeof(double), cudaMemcpyDeviceToHost,
+                                   h->stream));
+    }
+    if (out_dgrad_phi) {
+        tmp6.resize((size_t)N * 6);
+        CUDA_CHECK(cudaMemcpyAsync(tmp6.data(), d_dgrad, tmp6.size() * sizeof(double), cudaMemcpyDeviceToHost,
+                                   h->stream));
+    }
+    if (out_dphi || out_dgrad_phi) {
+        CUDA_CHECK(cudaStreamSynchronize(h->stream));
+    }
+    if (out_dphi) {
+        for (int dst = 0; dst < N; ++dst) {
+            const int orig = h->perm[dst];
+            out_dphi[(size_t)orig * 2 + 0] = tmp2[(size_t)dst * 2 + 0];
+            out_dphi[(size_t)orig * 2 + 1] = tmp2[(size_t)dst * 2 + 1];
+        }
+    }
+    if (out_dgrad_phi) {
+        for (int dst = 0; dst < N; ++dst) {
+            const int orig = h->perm[dst];
+            for (int k = 0; k < 6; ++k)
+                out_dgrad_phi[(size_t)orig * 6 + k] = tmp6[(size_t)dst * 6 + k];
+        }
+    }
+    return 0;
+}
+
+int loup_get_charges(LoupHandle* h, double* out_charges) {
+    return guarded(h, "loup_get_charges", [&] { return get_charges_impl(h, out_charges); });
+}
+
+int loup_get_charges_device(LoupHandle* h, double* d_out, void* stream) {
+    return guarded(h, "loup_get_charges_device", [&] { return get_charges_device_impl(h, d_out, stream); });
+}
+
+int loup_set_external_field(LoupHandle* h, const double* phi_ext, const double* grad_phi_ext,
+                            const double* hess_phi_ext) {
+    return guarded(h, "loup_set_external_field", [&] {
+        return set_external_field_impl(h, phi_ext, grad_phi_ext, hess_phi_ext);
+    });
+}
+
+int loup_get_external_field_adjoint(LoupHandle* h, double* out_dphi, double* out_dgrad_phi) {
+    return guarded(h, "loup_get_external_field_adjoint", [&] {
+        return get_external_field_adjoint_impl(h, out_dphi, out_dgrad_phi);
     });
 }
 

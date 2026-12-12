@@ -96,6 +96,8 @@ class ForceField:
         self.bundle = None                # its bundle file
         self._bundle_elements = frozenset()
         self._system = None                # (atomic numbers, skin) the engine's system was set with
+        self._ext_field = None             # pending/active (phi_ext, grad_phi_ext, hess_phi_ext) or None
+        self._ext_field_dirty = False      # True when _ext_field needs to be pushed to self.engine
         self._probed = known is not None
         self._engine_factory, self._ensure_bundle, self._probe, self._environ = (engine_factory, ensure_bundle, probe,
                                                                                  environ)
@@ -278,13 +280,70 @@ class ForceField:
         self._system = None
         self.engine.set_system(atoms.numbers, atoms.get_masses(), skin=float(skin))
         self._system = system
+        self._ext_field_dirty = self._ext_field is not None
         return self.engine
 
     def evaluate(self, atoms, stress=False, skin=0.5):
         """``(energy in eV, forces in eV/A, stress)`` of ``atoms``; the stress (3x3, eV/A^3) is ``None`` unless
         ``stress=True``."""
         engine = self.engine_for(atoms, skin)
+        if self._ext_field_dirty and self._ext_field is not None:
+            engine.set_external_field(*self._ext_field)
+            self._ext_field_dirty = False
         return engine.evaluate(atoms.positions, atoms.cell.array, compute_stress=bool(stress))
+
+    def get_charges(self):
+        """Zero-extra-pass readout of the final atomic multipoles ``[n_atoms, 4]`` as ``(q, p_x, p_y, p_z)``
+        in ``e`` and ``e A`` from the last MACE-POLAR-1 evaluation."""
+        if self.engine is None:
+            raise BackendError("no evaluation has run on this ForceField yet", call="loup_get_charges")
+        return self.engine.get_charges()
+
+    def set_external_field(self, phi_ext, grad_phi_ext=None, hess_phi_ext=None):
+        """Set an inhomogeneous external electrostatic potential and field ``(phi_ext [N, 2], grad_phi_ext [N, 2, 3],
+        hess_phi_ext [N, 2, 6] or None)`` in ``(V, V/A, V/A^2)`` for MACE-POLAR-1 evaluations. Passing ``None`` clears
+        the field. May be called either before or after the first :meth:`evaluate`."""
+        import numpy as np
+
+        if phi_ext is None:
+            self.clear_external_field()
+            return
+        if grad_phi_ext is None:
+            raise InputError("grad_phi_ext must be provided when phi_ext is set")
+        phi = np.ascontiguousarray(phi_ext, dtype=np.float64)
+        if phi.ndim != 2 or phi.shape[1] != 2:
+            raise InputError(f"phi_ext has shape {phi.shape}, expected (n_atoms, 2)")
+        n = phi.shape[0]
+        grad = np.ascontiguousarray(grad_phi_ext, dtype=np.float64)
+        if grad.shape != (n, 2, 3):
+            raise InputError(f"grad_phi_ext has shape {grad.shape}, expected ({n}, 2, 3)")
+        hess = None
+        if hess_phi_ext is not None:
+            hess = np.ascontiguousarray(hess_phi_ext, dtype=np.float64)
+            if hess.shape != (n, 2, 6):
+                raise InputError(f"hess_phi_ext has shape {hess.shape}, expected ({n}, 2, 6)")
+        self._ext_field = (phi, grad, hess)
+        if self.engine is not None and self._system is not None and len(self._system[0]) == n:
+            self.engine.set_external_field(phi, grad, hess)
+            self._ext_field_dirty = False
+        else:
+            self._ext_field_dirty = True
+
+    def clear_external_field(self):
+        """Clear any active external electrostatic field and restore the zero-overhead default path."""
+        had_field = self._ext_field is not None
+        self._ext_field = None
+        self._ext_field_dirty = False
+        if self.engine is not None and (had_field or self.engine.info().has_long_range):
+            self.engine.clear_external_field()
+
+    def get_external_field_adjoint(self):
+        """Exact total energy derivatives ``(dE/dphi_ext [N, 2], dE/dgrad_phi_ext [N, 2, 3])`` in ``e`` and ``e A``
+        from the last MACE-POLAR-1 evaluation with an external field active."""
+        if self.engine is None:
+            raise BackendError("no evaluation has run on this ForceField yet",
+                               call="loup_get_external_field_adjoint")
+        return self.engine.get_external_field_adjoint()
 
     def evaluate_per_atom(self, atoms, stress=False, skin=0.5):
         """``(energy, forces, stress, energies)``: as ``evaluate``, plus each atom's energy in eV (its MACE node

@@ -100,6 +100,7 @@ class LoupIntegrator(ctypes.Structure):
 
 LOUP_EXEC_AUTO, LOUP_EXEC_WHOLE, LOUP_EXEC_TILED, LOUP_EXEC_WAVEFRONT = 0, 1, 2, 3
 LOUP_EVAL_STRESS, LOUP_EVAL_ENERGY_ONLY, LOUP_EVAL_PER_ATOM = 1, 2, 4
+LOUP_ERR_UNSUPPORTED = -2
 
 
 LOUP_MIN_LBFGS = 0
@@ -387,6 +388,14 @@ def _bind(lib):
     lib.loup_species.restype = ctypes.c_int
     lib.loup_set_evaluate_ahead.argtypes = [ctypes.c_void_p, ctypes.c_int]
     lib.loup_set_evaluate_ahead.restype = ctypes.c_int
+    lib.loup_get_charges.argtypes = [ctypes.c_void_p, _c_double_p]
+    lib.loup_get_charges.restype = ctypes.c_int
+    lib.loup_get_charges_device.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    lib.loup_get_charges_device.restype = ctypes.c_int
+    lib.loup_set_external_field.argtypes = [ctypes.c_void_p, _c_double_p, _c_double_p, _c_double_p]
+    lib.loup_set_external_field.restype = ctypes.c_int
+    lib.loup_get_external_field_adjoint.argtypes = [ctypes.c_void_p, _c_double_p, _c_double_p]
+    lib.loup_get_external_field_adjoint.restype = ctypes.c_int
     for name in ("loup_set_system", "loup_evaluate", "loup_set_state", "loup_run_nve", "loup_run_langevin",
                  "loup_get_state", "loup_profile_force", "loup_get_info", "loup_run", "loup_export_state",
                  "loup_import_state", "loup_plan_memory", "loup_read_thermo", "loup_evaluate2"):
@@ -646,6 +655,55 @@ class LoupEngine:
                                                         int(receivers), float(skin), k, _ptr(s), _ptr(grads),
                                                         _ptr(q)), "loup_charge_gradients_tiled")
         return grads, q
+
+    def get_charges(self) -> np.ndarray:
+        """Zero-extra-pass readout of the final atomic multipoles ``[n_atoms, 4]`` as ``(q, p_x, p_y, p_z)``
+        in ``e`` and ``e A`` (caller atom order) resident on the GPU after any ``evaluate``, ``run`` or
+        ``compute_device`` on a MACE-POLAR-1 model (Batatia et al. 2026, arXiv:2602.19411)."""
+        out = np.empty((self._n, 4), dtype=np.float64)
+        self._check(self._lib.loup_get_charges(self._h, _ptr(out)), "loup_get_charges")
+        return out
+
+    def get_charges_device(self, out_ptr: int, stream: int = 0) -> None:
+        """Async device-resident readout of the final atomic multipoles ``[n_atoms, 4]`` as ``(q, p_x, p_y, p_z)``
+        (float64, caller atom order) into device buffer ``out_ptr`` on CUDA ``stream``."""
+        self._check(self._lib.loup_get_charges_device(self._h, ctypes.c_void_p(int(out_ptr)), stream or None),
+                    "loup_get_charges_device")
+
+    def set_external_field(self, phi_ext, grad_phi_ext=None, hess_phi_ext=None) -> None:
+        """Set an inhomogeneous external electrostatic potential and field for MACE-POLAR-1 (Batatia et al. 2026,
+        arXiv:2602.19411), in caller atom order, Cartesian ``(x, y, z)``, units ``(V, V/A, V/A^2)``:
+
+        - ``phi_ext``: ``[n_atoms, 2]`` Gaussian-smeared external potential for the two probe widths ``sigma_f``;
+          passing ``None`` clears the external field and restores the zero-overhead default path.
+        - ``grad_phi_ext``: ``[n_atoms, 2, 3]`` gradient ``nabla phi_ext = -E_ext``.
+        - ``hess_phi_ext``: optional ``[n_atoms, 2, 6]`` symmetric Hessian ``(xx, xy, xz, yy, yz, zz)`` for exact
+          conservative nuclear forces.
+        """
+        if phi_ext is None:
+            self.clear_external_field()
+            return
+        if grad_phi_ext is None:
+            raise InputError("grad_phi_ext must be provided when phi_ext is set")
+        phi = _array(phi_ext, (self._n, 2), "phi_ext")
+        grad = _array(grad_phi_ext, (self._n, 2, 3), "grad_phi_ext")
+        hess = _array(hess_phi_ext, (self._n, 2, 6), "hess_phi_ext") if hess_phi_ext is not None else None
+        self._check(self._lib.loup_set_external_field(self._h, _ptr(phi), _ptr(grad), _ptr(hess)),
+                    "loup_set_external_field")
+
+    def clear_external_field(self) -> None:
+        """Clear any active external electrostatic field and restore the zero-overhead default MACE-POLAR-1 path."""
+        self._check(self._lib.loup_set_external_field(self._h, None, None, None), "loup_set_external_field")
+
+    def get_external_field_adjoint(self) -> tuple[np.ndarray, np.ndarray]:
+        """Exact total energy derivatives ``(dE/dphi_ext [n_atoms, 2], dE/dgrad_phi_ext [n_atoms, 2, 3])`` in ``e``
+        and ``e A`` (caller atom order, Cartesian ``x, y, z``) from the last MACE-POLAR-1 evaluation with an external
+        field active, including both direct multipole-field coupling and the non-variational neural feature adjoint."""
+        dphi = np.empty((self._n, 2), dtype=np.float64)
+        dgrad = np.empty((self._n, 2, 3), dtype=np.float64)
+        self._check(self._lib.loup_get_external_field_adjoint(self._h, _ptr(dphi), _ptr(dgrad)),
+                    "loup_get_external_field_adjoint")
+        return dphi, dgrad
 
     def has_tiled_md(self) -> bool:
         """Whether the library has the tiled MD loop on the device (``loup_tiled_run``, PLAN.md O31)."""

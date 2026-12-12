@@ -34,7 +34,9 @@ typedef struct {
 } LoupMDStats;
 
 // All int-returning calls return 0 on success and -1 on failure (no C++ exception escapes); loup_last_error gives
-// the reason. After a failure caused by a CUDA error the device context may be unusable: destroy the handle.
+// the reason. Calls unsupported by the loaded model or current handle state return LOUP_ERR_UNSUPPORTED (-2).
+// After a failure caused by a CUDA error the device context may be unusable: destroy the handle.
+#define LOUP_ERR_UNSUPPORTED (-2)
 
 // The reason of the last failure, as "<entry point>: <message>".
 //   h != NULL: the last call on `h`; "" if that call succeeded. Valid until the next call on `h`.
@@ -484,6 +486,31 @@ int loup_charge_gradients(LoupHandle* h, const double* positions, const double* 
 int loup_charge_gradients_tiled(LoupHandle* h, int n_atoms, const int* atomic_numbers, const double* positions,
                                 const double* cell, int receivers, double skin, int n_seeds, const double* seeds,
                                 double* out_grads, double* out_charges);
+
+// Zero-extra-pass readout of the final atomic multipoles (q, p_x, p_y, p_z) in e and e*A (caller atom order)
+// resident on the GPU after any loup_evaluate / loup_run / loup_compute_device on MACE-POLAR-1
+// (Batatia et al. 2026, arXiv:2602.19411). Returns LOUP_ERR_UNSUPPORTED if the model has no long-range charges
+// or no evaluation has run yet. loup_get_charges_device writes float64 [n_atoms, 4] asynchronously on `stream`.
+int loup_get_charges(LoupHandle* h, double* out_charges);
+int loup_get_charges_device(LoupHandle* h, double* d_out, void* stream);
+
+// Inhomogeneous external electrostatic potential & field coupling for MACE-POLAR-1 (Batatia et al. 2026,
+// arXiv:2602.19411). Inputs in caller atom order, Cartesian (x, y, z), units (V, V/A, V/A^2):
+//   phi_ext:      [n_atoms, 2]    smeared external potential for the two probe widths sigma_f
+//   grad_phi_ext: [n_atoms, 2, 3] gradient nabla phi_ext = -E_ext
+//   hess_phi_ext: [n_atoms, 2, 6] optional symmetric Hessian (xx, xy, xz, yy, yz, zz) for exact conservative
+//                 nuclear forces (NULL omits the Hessian contraction).
+// Passing phi_ext == NULL clears the external field and restores the exact zero-overhead default path.
+int loup_set_external_field(LoupHandle* h, const double* phi_ext, const double* grad_phi_ext,
+                            const double* hess_phi_ext);
+
+// Exact total energy derivatives w.r.t. the last evaluated external potential & field inputs (caller atom order,
+// Cartesian x, y, z; units e and e*A):
+//   out_dphi:      [n_atoms, 2]    dE / d phi_ext      (optional, may be NULL)
+//   out_dgrad_phi: [n_atoms, 2, 3] dE / d grad_phi_ext (optional, may be NULL)
+// Includes both direct multipole-field coupling (s = 0) and the non-variational neural feature adjoint across all
+// SCF recursion steps. Returns LOUP_ERR_UNSUPPORTED if no external field is active or no evaluation has run yet.
+int loup_get_external_field_adjoint(LoupHandle* h, double* out_dphi, double* out_dgrad_phi);
 
 // The tile planner of the tiled mode, on the host: no handle and no GPU. loup_tile_plan divides `n_atoms` atoms at
 // `positions` [n_atoms, 3] in `cell` (rows are the lattice vectors) into tiles of at most `receivers` local atoms
