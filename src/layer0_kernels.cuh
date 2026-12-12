@@ -182,7 +182,7 @@ __global__ void __launch_bounds__(256) first_fwd_kernel(
 #else
 #define LOUP_FIRST_BWD_EDGE_MINB2 0
 #endif
-template <int COLS, bool HAS_ZBL, bool STRESS, int J_FIX = 0>
+template <int COLS, bool HAS_ZBL, bool STRESS, int J_FIX = 0, int CHUNK = 32>
 __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0) first_bwd_edge_kernel(
     const int* __restrict__ E_dev, int S_a, int I_a, int J_arg, int Jt_a, int K0_a, SplineGrid grid, int sh_perm_a,
     int pair_sym_a,
@@ -201,7 +201,7 @@ __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0
 #else
     const int J = J_FIX ? J_FIX : J_arg;
 #endif
-    constexpr int CHUNK = 32;
+    static_assert(CHUNK == 32 || CHUNK == 4, "one lane per staged edge");
     const int E = *E_dev;
     const int tid = threadIdx.x, warp = tid >> 5, warp_id = blockIdx.x * 4 + warp, lane = tid & 31;
     const int start = warp_id * CHUNK;

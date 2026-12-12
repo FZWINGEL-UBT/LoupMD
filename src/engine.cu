@@ -956,6 +956,7 @@ struct LoupHandle {
     int device_id = 0;
     int l2_bytes = 0;
     bool is_sm120 = false;
+    int h2_wide_min = 0;  // 32 x 64 warp for large two-half projections, 0 disables it
     bool is_cc80 = false;  // p14: the A100's ILMLIP defaults (32 neighbour lanes, 64-row readout tiles)
     bool is_cc90 = false;  // p34: cc 9.0 (H100 / H200) takes the same ILMLIP defaults (ilm_a100_defaults)
     bool is_cc100 = false; // sm_100 (B200): 16-lane one-pass p12 rebuilds (1.53-1.91x faster than 2-pass)
@@ -975,11 +976,10 @@ struct LoupHandle {
     // the W_2^T GEMMs, the forward of residual-free degrees l >= 1 in layer 0's lin_l GEMMs. LOUP_GATE_FUSE=0 /
     // LOUP_GATE_FUSE_FWD=0 disable them (tests).
     bool gate_fuse = true, gate_fuse_fwd = true;
-    // The forward gate of later kind-4 layers' residual-free degrees in their lin_l GEMMs' epilogue too (ledger
-    // gen-gate-fwd-l1; on sm_120 by default, where own_ext is): 1: with the own sgemm128 forced for those GEMMs
-    // above 1,600 rows whatever their plan (none fused at or below), 2: only where the tuned plan is the own
-    // sgemm128 (as layer 0); LOUP_GATE_FWD_L1=0|1|2 forces it (tests; it needs own_ext, so elsewhere also
-    // LOUP_OWN_EXT=1).
+    // Fuse later kind-4 gates in the projection epilogue (ledger large-gate-store).
+    // Automatic mode (-1) requires a large two-half MH-1 layer on cc 8.0. Explicit mode 1
+    // forces the built-in SGEMM above 1,600 rows, mode 2 uses the plan. The SGEMM path
+    // also needs own_ext. Mode 0 disables both the SGEMM and two-half fused stores.
     int gate_fwd_l1 = 0;
     // ledger gen-gate-fwd-l0: layer 0's gated store (gemm_gate_fwd) by the same rule: 1 (default on sm_120) with the own
     // sgemm128 forced above 1,600 rows (MH-1 SrTiO3 20,000 atoms: its l = 2 projection's plan was cuBLAS, so
@@ -2851,6 +2851,7 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
                                const loup::GateArgs& g) {
             return gemm_gate(h, true, l, M, Nc, K, A, B, g, h->gate_fwd_l0 == 1 && M > 1600);
         };
+    in.gate_l1_large_only = h->gate_fwd_l1 < 0;
     if (h->gate_fwd_l1 && h->gate_fuse_fwd)
         in.gemm_gate_fwd_l1 = [h](int l, int M, int Nc, int K, const float* A, const float* B,
                                   const loup::GateArgs& g) {
@@ -2861,24 +2862,44 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
                           const loup::GateArgs& g) {
         loup::hgemm2_gate(l, M, Nc, K, A, B, oscale, nullptr, g, h->gemm_stream ? h->gemm_stream : h->stream);
     };
+    // A wide warp eliminates the second split of each input fragment in a block.
+    // Keep sweeps, ghost rows, long-range models and small species products on the usual path.
+    const int wide_min = h->h2_wide_min && !sweep && !in.n_ghost && h->N >= h->h2_wide_min &&
+                         !h->gen->has_lr() && h->gen->w2f_half() ? h->h2_wide_min : 0;
+    auto wide = [wide_min](int m, int n, int k, const float* a, float scale, const void* b, float out_scale,
+                           float* c, float beta, const loup::GateArgs& gate, int degree, cudaStream_t stream) {
+#if defined(LOUP_HIP)
+        // The wider tile uses CUDA MMA fragments. Keep HIP's native panel layout and epilogues.
+        (void)wide_min;
+        return false;
+#else
+        if (!wide_min || m < wide_min || n < 128 || (n != 512 && k != 512 && n != 2048 && k != 2048))
+            return false;
+        loup::hgemm2_wide(m, n, k, a, scale, b, out_scale, c, beta, gate, degree, stream);
+        return true;
+#endif
+    };
     // LOUP_LIN_HALF with the forward gate fusion (hgemm2_f32a_gate): layer 0 as gemm_gate_fwd (no row bound), later
     // layers as gemm_gate_fwd_l1 (mode 1: above 1,600 rows only)
     if (h->gate_fuse_fwd)
-        in.gemm_h2_gate_fwd = [h](int l, int M, int Nc, int K, const float* A, float sA, const void* B, float oscale,
+        in.gemm_h2_gate_fwd = [h, wide](int l, int M, int Nc, int K, const float* A, float sA, const void* B, float oscale,
                                   const loup::GateArgs& g, bool later) {
             if (l < 1 || l > 3 || M != g.natoms * (2 * l + 1) || Nc != g.C || Nc % 16 != 0 || K % 16 != 0) return false;
             if (later && (!h->gate_fwd_l1 || (h->gate_fwd_l1 == 1 && M <= 1600))) return false;
             if (!A) return true;
-            loup::hgemm2_f32a_gate(l, M, Nc, K, A, sA, B, oscale, g, h->gemm_stream ? h->gemm_stream : h->stream);
+            const auto st = h->gemm_stream ? h->gemm_stream : h->stream;
+            if (!wide(M, Nc, K, A, sA, B, oscale, nullptr, 0.0f, g, l, st))
+                loup::hgemm2_f32a_gate(l, M, Nc, K, A, sA, B, oscale, g, st);
             return true;
         };
     // LOUP_W2F_HALF (hgemm2.cu): used only by layers the model set up at load (GenericModel::w2f_half)
     // list 22: the launch's own lane workspace (that stream's cuBLAS workspace) for the split-K slices
     auto h2_ws = [h]() { return h->h2_splitk ? static_cast<float*>(h->gemm_ws ? h->gemm_ws : h->d_cublas_ws) : nullptr; };
-    in.gemm_h2_fwd = [h, h2_ws](int M, int Nc, int K, const float* A, float sA, const void* B, float oscale, float* C,
+    in.gemm_h2_fwd = [h, h2_ws, wide](int M, int Nc, int K, const float* A, float sA, const void* B, float oscale, float* C,
                                 float beta) {
-        loup::hgemm2_f32a(M, Nc, K, A, sA, B, oscale, C, h->gemm_stream ? h->gemm_stream : h->stream, beta, h2_ws(),
-                          h->cublas_ws_bytes);
+        const auto st = h->gemm_stream ? h->gemm_stream : h->stream;
+        if (!wide(M, Nc, K, A, sA, B, oscale, C, beta, {}, 0, st))
+            loup::hgemm2_f32a(M, Nc, K, A, sA, B, oscale, C, st, beta, h2_ws(), h->cublas_ws_bytes);
     };
     in.gemm_h2_row = [h](int M, int Nc, int K, const float* A, const void* B, const float* inv_sB, float* C,
                          float beta, const int8_t* eA_cached) {
@@ -2900,10 +2921,11 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
         loup::hgemm2_f32a_row_gate_fwd(l, M, Nc, K, A, B, inv_sB, g, ws,
                                        h->gemm_stream ? h->gemm_stream : h->stream, eA_cached);
     };
-    in.gemm_h2_rows = [h, h2_ws](int M, int Nc, int K, const float* A, float sA, const void* B, float oscale, float* C,
+    in.gemm_h2_rows = [h, h2_ws, wide](int M, int Nc, int K, const float* A, float sA, const void* B, float oscale, float* C,
                                  const loup::GateArgs& rs) {
-        loup::hgemm2_f32a_rows(M, Nc, K, A, sA, B, oscale, C, rs, h->gemm_stream ? h->gemm_stream : h->stream, h2_ws(),
-                               h->cublas_ws_bytes);
+        const auto st = h->gemm_stream ? h->gemm_stream : h->stream;
+        if (!wide(M, Nc, K, A, sA, B, oscale, C, 0.0f, rs, -1, st))
+            loup::hgemm2_f32a_rows(M, Nc, K, A, sA, B, oscale, C, rs, st, h2_ws(), h->cublas_ws_bytes);
     };
     h->gen->record(in);
     if (!sweep) record_dispersion(h, compute_stress, energy_only);
@@ -3217,6 +3239,9 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
             h->is_sm120 = (cc_maj == 12 && cc_min == 0);
             cc80 = cc_maj == 8 && cc_min == 0;
             h->is_cc80 = cc80;
+            h->h2_wide_min = cc80 ? 5000 : 0;
+            if (const char* e = std::getenv("LOUP_H2_WIDE"); e && (e[0] == '0' || e[0] == '1'))
+                h->h2_wide_min = e[0] == '1' ? 1 : 0;
             h->is_cc90 = cc_maj == 9 && cc_min == 0;
             h->is_cc100 = cc_maj == 10 && cc_min == 0;  // B200 (measured); B300 (10.3) not yet
             const bool cc89 = (cc_maj == 8 && cc_min == 9), cc86 = (cc_maj == 8 && cc_min == 6);
@@ -3243,9 +3268,8 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
             if (const char* e = std::getenv("LOUP_FORCE_TC"); e && e[0] == '1') h->force_tc = true;
             if (const char* e = std::getenv("LOUP_GATE_FUSE"); e && e[0] == '0') h->gate_fuse = false;
             if (const char* e = std::getenv("LOUP_GATE_FUSE_FWD"); e && e[0] == '0') h->gate_fuse_fwd = false;
-            // off by default since the per-GPU screen of 9 December 2026: on 12.0, 8.9 and 8.6 it won or tied in
-            // every case with 0 (MH-1 0.93-0.95, MACE-POLAR-1-M 0.86-0.91 of the step, the others +-1%)
-            h->gate_fwd_l1 = 0;
+            // Keep the 9 December choice for 12.0, 8.9 and 8.6, where disabling the store won or tied.
+            h->gate_fwd_l1 = cc80 ? -1 : 0;
             if (const char* e = std::getenv("LOUP_GATE_FWD_L1"); e && e[0] >= '0' && e[0] <= '2')
                 h->gate_fwd_l1 = e[0] - '0';
             h->gate_fwd_l0 = tuned_cc ? 1 : 2;
@@ -4253,13 +4277,10 @@ static int run_md_loop(
     auto note_step = [&] {
         if (++h->disp_window_steps >= kDispWindowMax) rotate_disp();
     };
-    // One loop. Each step is one launch of the step graph: first half + skin check + guard_step_kernel + an IF node
-    // whose body is the rest (force pass + second half). The guard publishes the check's flag to mapped host memory
-    // and lets the force pass run only while the list is complete, i.e. no atom has moved more than skin/2 since the
-    // last rebuild (exact for any skin, including 0). The host polls the flag, which lands before the force pass
-    // starts, and queues the next step while the force pass runs, so the GPU waits for the host only at a rebuild:
-    // the guard has skipped the force pass, the host rebuilds the list at the new positions and launches the checked
-    // rest graph (rest_guard_kernel + IF (valid rows) rest).
+    // Both step graphs publish the skin check before computing forces so the host can queue the next step.
+    // The guarded graph can rebuild on the device or leave the rest of the step to the host. The flat graph
+    // always runs the force pass, but skips the second kick on a miss. In that case the host rebuilds the
+    // list and launches the checked rest, replacing the discarded forces before advancing the velocities.
 
     // Forces at step 0. They are already on the device when the last call on this handle was a force evaluation or
     // a completed run at these positions, so a run made of many short calls pays one force pass per step and none
@@ -4411,7 +4432,19 @@ static int run_md_loop(
     }();
     const bool flat_ok = !no_flat_md && !ext && !var_cell && half_skin > 0.0 && thermo_every == 0 &&
                          (kind == 0 || kind == 1 || kind == 2 || kind == 4);
-    const bool while_ok = flat_ok && !no_burst_md && (burst_steps >= 2) && (kind == 0 || (kind == 1 && !fix_com));
+    // Keep multi-step bursts automatic for ILMLIP. The per-step choice below needs displacement
+    // samples from individual moves. LOUP_BURST_MD=1 restores the previous foundation-model behaviour.
+    static const bool burst_generic = [] {
+        const char* s = std::getenv("LOUP_BURST_MD");
+        return s && s[0] == '1';
+    }();
+    const bool while_ok = flat_ok && !no_burst_md && (burst_steps >= 2) &&
+                         (h->gen->is_ilmlip() || burst_generic) && (kind == 0 || (kind == 1 && !fix_com));
+    // Fast atoms can cover more than one fifth of half_skin per step. Let the measured growth select the
+    // guarded graph even then, and wait for a growth sample before speculating. This only changes dispatch.
+    const char* margin_env = std::getenv("LOUP_MD_ADAPTIVE_MARGIN");
+    const bool adaptive_margin = flat_ok && !while_ok && !h->gen->is_ilmlip() &&
+                                 (margin_env ? margin_env[0] == '1' : (h->is_sm120 || h->is_cc80));
     if (flat_ok) CUDA_CHECK(cudaMemsetAsync(h->d_max_step_disp2 + 2, 0, sizeof(unsigned int), h->stream));
 
     auto record_move = [&](bool fuse_zero = false, bool track_max = false) {
@@ -4940,8 +4973,10 @@ static int run_md_loop(
             h->armed = false;
         } else {
             if (ensure_graphs() != 0) return -1;
-            const float margin = std::min(0.20f * (float)half_skin, std::max(0.012f, 1.35f * ema_jump));
-            if (flat_ok && h->md_flat_exec && (ref_disp + margin < (float)half_skin)) {
+            const float growth = std::max(0.012f, 1.35f * ema_jump);
+            const float margin = adaptive_margin ? growth : std::min(0.20f * (float)half_skin, growth);
+            if (flat_ok && h->md_flat_exec && (!adaptive_margin || ema_jump_init) &&
+                (ref_disp + margin < (float)half_skin)) {
                 CUDA_CHECK(cudaGraphLaunch(h->md_flat_exec, h->stream));
                 used_flat = true;
             } else {
@@ -4996,8 +5031,11 @@ static int run_md_loop(
             return -1;
         }
         ++rebuilds;
+        if (debug_graphs && used_flat) fputs("loupmd: discarded flat force pass\n", stderr);
         ref_disp = 0.0f;
-        ref_disp_valid = false;
+        // The new reference positions are exactly this step's positions. Include the first move after a
+        // device rebuild in the estimate, even when the list lasts only one or two steps.
+        ref_disp_valid = adaptive_margin;
         if (!ext) {
             if (h->disp_window_steps >= kDispWindowMin) rotate_disp();
             note_step();

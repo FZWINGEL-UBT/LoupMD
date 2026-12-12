@@ -1,6 +1,7 @@
 #include "generic.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -149,6 +150,7 @@ struct GenericLayer {
     // weights (device)
     float4* table = nullptr;
     uint2* packed_table = nullptr;
+    float4* expanded_bwd = nullptr;  // optional decoded copy of the quantized L1 table
     float4* density_table = nullptr;
     unsigned cubic_bias_shift = 0;
     float *W_up[3] = {}, *W_lin[4] = {}, *W_res[3] = {}, *W_2[4] = {}, *W_skip_msg[4] = {}, *W_sc[3] = {}, *W_p[3] = {};
@@ -1306,6 +1308,13 @@ void GenericModel::load(const Bundle& b) {
                     throw std::runtime_error("generic spline coefficients outside CUBIC_PACKED8 exponent range");
                 L->cubic_bias_shift = (unsigned)(128 + emin) << 23;
                 std::vector<uint2> host_cubic(sp_n);
+                // Optional extra storage for the backward only. Forward is sensitive to table
+                // bandwidth, while the backward can save the integer unpack and bias corrections.
+                const char* expand = std::getenv("LOUP_CONV_EXPAND");
+                const bool decode = expand && expand[0] == '1' && t == 1 && n_layers_ == 2 && !lr_ &&
+                                    !L->conv_prune && L->C_x == 128 && L->lmax_x == 1 && L->n_paths == 10 &&
+                                    layers_[0]->first_hidden && (layers_[0]->J == 65 || layers_[0]->J == 66);
+                std::vector<float4> decoded(decode ? sp_n : 0);
                 auto qval = [](double v, int ei, int sh, int nb) -> uint32_t {
                     int64_t lim = (int64_t(1) << (nb - 1)) - 1;
                     double step = std::ldexp(1.0, ei - sh - nb + 1);
@@ -1344,6 +1353,11 @@ void GenericModel::load(const Bundle& b) {
                         uint32_t eb_code = (uint32_t)(ei - emin);
                         host_cubic[idx].x = (u0 << 3) | rotr(u2 << 11, 20);
                         host_cubic[idx].y = (u1 << 4) | rotr(u3 << 15, 19) | (eb_code << 23);
+                        // Exact dyadic multiples of the same four signed codes. The multipliers
+                        // 2^-8, 2^-14 and 2^-19 already reside in the common per-edge basis.
+                        if (decode)
+                            decoded[idx] = make_float4((float)deq(u0, ei, 0, 20), (float)deq(u1, ei, 0, 19),
+                                                       (float)deq(u2, ei, 0, 12), (float)deq(u3, ei, 0, 8));
                         const double av[4] = {a0, a1, a2, a3};
                         const double dv[4] = {deq(u0, ei, 0, 20) - a0, deq(u1, ei, 8, 19) - a1,
                                               deq(u2, ei, 14, 12) - a2, deq(u3, ei, 19, 8) - a3};
@@ -1358,6 +1372,7 @@ void GenericModel::load(const Bundle& b) {
                                              std::to_string(rel) + " of the column maximum exceeds " +
                                              std::to_string(loup::kPackedTableMaxRelErr));
                 L->packed_table = upload(W, host_cubic);
+                if (!decoded.empty()) L->expanded_bwd = upload(W, decoded);
 #endif
             }
         }
@@ -1527,6 +1542,15 @@ void GenericModel::load(const Bundle& b) {
         d_zbl_pref_ = upload(own, b.f32("zbl_pref", {P}));
     }
     setup_species_tables(b);
+    // A block per receiver on a short list leaves most of an A100 idle. Keep ordinary scheduling on
+    // other devices unless explicitly requested for a comparison. The switch is per loaded model.
+    const bool cc80 = device_cc_in({{8, 0}});
+    small_edge_limit_ = cc80 ? 160 : 0;
+    plane_min_atoms_ = cc80 ? 5000 : 0;
+    if (const char* e = std::getenv("LOUP_CONV_PLANES"); e && (e[0] == '0' || e[0] == '1'))
+        plane_min_atoms_ = e[0] == '1' ? 1 : 0;
+    if (const char* e = std::getenv("LOUP_SMALL_EDGE_TILES"); e && (e[0] == '0' || e[0] == '1'))
+        small_edge_limit_ = e[0] == '1' ? INT_MAX : 0;  // test every eligible size against the same reference
     // S64 test override: LOUP_CONV_FWD_VARIANT=v forces conv forward
     // variant v on every layer that has it, without tuning (gates of each variant; see tune_conv_variants)
     conv_var_override_ = -1;
@@ -2832,6 +2856,12 @@ void GenericModel::record(const GenericPassInputs& in) {
     };
     const int N = in.N;
     const int Nx = in.N + in.n_ghost;  // rows of what senders provide: h_in, x = h_in W_up, dx, dh_in
+    const bool full_l1 = !lr_ && !in.n_ghost &&
+                             in.sweep == GenericPassInputs::SweepAll && n_layers_ == 2 &&
+                             layers_[0]->first_hidden && (layers_[0]->J == 65 || layers_[0]->J == 66) &&
+                             layers_[1]->C_x == 128 && layers_[1]->lmax_x == 1 && !layers_[1]->conv_prune;
+    const bool small_edges = full_l1 && N > 0 && N <= small_edge_limit_;
+    const bool use_planes = full_l1 && !small_edges && plane_min_atoms_ && N >= plane_min_atoms_;
     // S64: what tune_conv_variants needs to re-launch the conv forwards (valid until the next rebuild)
     conv_args_ = ConvTuneArgs{true, N, in.act_row_ptr, in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx,
                               in.species};
@@ -3165,7 +3195,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                                  (int64_t)L->n_l3[l] * Cx * Cm, 0.0f, L->msgf[l], 4 * l);
                 join();
             } else {
-                // gemm_gate_fwd_l1 (LOUP_GATE_FWD_L1, default 0 since the 9 December 2026 screen; whole passes only): a later kind-4
+                // gemm_gate_fwd_l1 (LOUP_GATE_FWD_L1, automatic only on large cc 8.0 two-half layers): a later kind-4
                 // layer's residual-free degrees l > lmax_x store gout_l from their lin_l GEMM's epilogue (gate_vform;
                 // 1: own sgemm128 forced above 1,600 rows, none below, 2: where it is the plan), as layer 0; the l = 0
                 // projection and residual, whose sum the epilogues' gate logits read, first.
@@ -3213,7 +3243,11 @@ void GenericModel::record(const GenericPassInputs& in) {
                     gr.lin_l = L->lin[l];
                     return in.gemm_h2_gate_fwd(l, M, L->lin_cols[l], Cx, A, p.sA, p.B, p.os, gr, true);
                 };
-                if (L->kind == 4 && in.gemm_gate_fwd_l1 && n_proj == 4 && gate1_sweep) {
+                // On A100 the large MH-1 layers save a full write and reread of the vector projections.
+                // Keep explicit settings authoritative and never override the FP32 or tiled policy.
+                const bool gate1_ok = !in.gate_l1_large_only ||
+                                      (full_l1 && N >= 5000 && Cm == 512 && L->hl_flin[2].B && L->hl_flin[3].B);
+                if (L->kind == 4 && in.gemm_gate_fwd_l1 && n_proj == 4 && gate1_sweep && gate1_ok) {
                     for (int l = L->lmax_x + 1; l < 4; ++l)  // A null: only asks
                         if (gate1(l, nullptr)) gate_vform[t] |= 1u << l;
                     for (int l = 1; l <= std::min(L->lmax_x, 2); ++l)
@@ -3677,9 +3711,23 @@ void GenericModel::record(const GenericPassInputs& in) {
                          {first_bwd_edge_kernel<2, true, false, 66>, first_bwd_edge_kernel<2, true, true, 66>}}};
                     // 2: S142's fixed 64-column kernel; 3: list 11's 64 + 1 columns (J 66: MH-1)
                     const int cols = L->J == 66 ? 3 : (L->J - 1 > 64 ? 1 : (L->J == 65 ? 2 : 0));
-                    const EdgeBwd aot = tbl[cols][has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0];
+                    // Each warp still owns complete edges. On small cells process four rather than
+                    // 32 per warp. JIT specializations use their original 32-edge launch geometry.
+                    const bool narrow = small_edges && !L->jit_bwd_edge[in.compute_stress ? 1 : 0];
+                    if (narrow && std::getenv("LOUP_DEBUG_SPLINE"))
+                        fprintf(stderr, "loupmd: small-cell reverse, layer 0, 4 edges per warp, N=%d\n", N);
+                    EdgeBwd aot = tbl[cols][has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0];
+                    if (narrow) {
+                        const EdgeBwd small[2][2][2] = {
+                            {{first_bwd_edge_kernel<2, false, false, 65, 4>, first_bwd_edge_kernel<2, false, true, 65, 4>},
+                             {first_bwd_edge_kernel<2, true, false, 65, 4>, first_bwd_edge_kernel<2, true, true, 65, 4>}},
+                            {{first_bwd_edge_kernel<2, false, false, 66, 4>, first_bwd_edge_kernel<2, false, true, 66, 4>},
+                             {first_bwd_edge_kernel<2, true, false, 66, 4>, first_bwd_edge_kernel<2, true, true, 66, 4>}}};
+                        aot = small[L->J == 66][has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0];
+                    }
                     const float* dD_arg = density ? L->dD : nullptr;
-                    const unsigned nblk = (unsigned)((in.E_cap + 127) / 128);
+                    const int edges_per_block = narrow ? 16 : 128;
+                    const unsigned nblk = (unsigned)((in.E_cap + edges_per_block - 1) / edges_per_block);
                     if (const void* jk = L->jit_bwd_edge[in.compute_stress ? 1 : 0])
                         launch_jit_as(aot, jk, nblk, 128, 0, st, in.E_dev, S, L->intervals, L->J, L->Jt, L->K0,
                                       L->grid, sh_perm_, L->pair_sym, in.act_senders, in.act_receivers,
@@ -3763,7 +3811,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                         in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L), in.species,
                         L->packed_table, L->density_table, L->cubic_bias_shift, L->x, L->mid,
                         density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_, t == n_layers_ - 1, L->conv_prune,
-                        L->jit_conv_on ? &L->jit_conv : nullptr, in.n_ghost == 0);
+                        L->jit_conv_on ? &L->jit_conv : nullptr, in.n_ghost == 0, small_edges, use_planes, L->expanded_bwd);
         if (t > 0 && !chain_fold_) {  // S57: the earlier layers' fold reads dx directly
             if (L->lmax_x > 0) fork();
             for (int l = 0; l <= L->lmax_x; ++l) {

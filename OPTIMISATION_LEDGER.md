@@ -288,6 +288,24 @@ Conventions:
 
 | ID | Idea | Switch/flag | Path | Status | Stage | Effect | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| [large-conv-expand](#large-conv-expand) | Predecode cubic coefficients once for the backward pass only | `LOUP_CONV_EXPAND=1` | A100 | OPT-IN | 12 Dec | OMAT-0-M SrTiO3 20,480 whole step 16.611 → 15.927 ms with the plane kernel | this file |
+| [large-conv-planes](#large-conv-planes) | Ten aligned receiver planes and a trace-free contraction in L1 backward | `LOUP_CONV_PLANES` | A100 | DEFAULT there from 5,000 | 12 Dec | OMAT-0-M SrTiO3 5,000 backward 1.850 → 1.814 ms | this file |
+| [large-gate-store](#large-gate-store) | Store gated vectors directly in the later MH-1 projections | `LOUP_GATE_FWD_L1` | A100 | DEFAULT there from 5,000 | 12 Dec | MH-1 SrTiO3 10,985 screen 24.22 → 23.90 ms | this file |
+| [large-h2-wide](#large-h2-wide) | Give each warp 64 output columns and split input activations once | `LOUP_H2_WIDE` | A100 | DEFAULT there from 5,000 | 12 Dec | All 29 eligible forward and row-scaled products combined 4.79 → 4.66 ms in the 5,000-atom MH-1 trace | this file |
+| [reverse-table-screens](#reverse-table-screens) | Different radial layouts in the two passes, 12-byte and biased reverse tables | scratch | A100 | REJECTED | 12 Dec | Larger forward tables lost, decoding four biased operands saved at most 1.2% on OMAT | this file |
+| [wide-cell-census](#wide-cell-census) | Profile the production convolutions and projections at 5,000 / 10,985 atoms | Nsight Systems | A100 | MEASUREMENT | 12 Dec | OMAT-0 L1 62–67%, MH-1 two-half GEMM 57–59% of summed kernel time | this file |
+| [large-register-adjoints](#large-register-adjoints) | Register adjoints with tiled geometry and delayed edge reduction | scratch | A100 | REJECTED | 12 Dec | OMAT-0 5,000 and 10,985 atoms slower | this file |
+| [large-exponent-hoist](#large-exponent-hoist) | Hoist packed cubic exponent bias and expand the receiver tensors | scratch | A100 | REJECTED | 12 Dec | No gain over direct quadratic contraction | this file |
+| [large-cross-terms](#large-cross-terms) | Accumulate corrections in FP32, hold longer in half, or combine with main MMA | scratch | A100 | REJECTED | 12 Dec | MH-1 5,000 atoms, 0.993–1.072 | this file |
+| [large-narrow-warps](#large-narrow-warps) | Eight 32 × 32 warps per forward GEMM tile | scratch | A100 | REJECTED | 12 Dec | MH-1 5,000 atoms, 1.009–1.093 | this file |
+| [small-reverse-edges](#small-reverse-edges) | Parallelize complete reverse edges across warps and blocks in both convolutions | `LOUP_SMALL_EDGE_TILES` | A100 | DEFAULT there up to 160 atoms | 12 Dec | OMAT-0 medium / MH-1 matpes_r2scan, SrTiO3 40 atoms, step time −15% / −12% | this file |
+| [md-growth-margin](#md-growth-margin) | Choose the guarded MD graph from measured motion without clipping the prediction | `LOUP_MD_ADAPTIVE_MARGIN` | 5060 Ti only + A100 | DEFAULT there | 12 Dec | OFF23-M water 5,184 atoms 6.55 → 6.20 ms on 5060 Ti, hot OMAT-0-M SrTiO3 4.49 → 4.32 on A100 at skin 0.3 | this file |
+| [mh1-compact-radial](#mh1-compact-radial) | Remove a redundant radial curve and certify the projected polynomial and slope | `loupmd.export.compact_radial` | 5060 Ti only + A100 | OPT-IN | 12 Dec | MH-1 matpes_r2scan, NbCl5 1,944 atoms 3.75 → 3.67 ms on A100 | this file |
+| [radial-basis-screen](#radial-basis-screen) | Smaller full-range and distance-restricted first-layer bases, also per ordered pair | scratch | 5060 Ti only + A100 | REJECTED | 12 Dec | Full-range reduction to 56 cost more than keeping 64. Support-dependent bases fail at short distances | this file |
+| [nonlinear-channel-screen](#nonlinear-channel-screen) | Learn a smaller set of nonlinear channels from a trajectory and fold the rest into the downstream projections | scratch | A100 | REJECTED | 12 Dec | Even retaining 93.75% failed the held-out force screen | this file |
+| [conv-table-screen](#conv-table-screen) | Pad cubic slabs or lay them out by warp and backward path order | scratch | 5060 Ti only + A100 | REJECTED | 12 Dec | Tied or lost on OMAT-0-M and MH-1 | this file |
+| [conv-schedule-screen](#conv-schedule-screen) | Backward warp count, forward receiver grouping and register budgets | scratch | 5060 Ti only + A100 | REJECTED | 12 Dec | 256 threads still win. A faster isolated forward kernel regressed NbCl5 MD | this file |
+| [md-zero-fuse-screen](#md-zero-fuse-screen) | Combine checked step movement with slab zeroing | scratch | 5060 Ti only | REJECTED | 12 Dec | Inconsistent MD results | this file |
 | [gen-probe-export](#gen-probe-export) | Extract every linear map by probing the float64 modules; fold constants numerically | `export_generic.py` | gen | DEFAULT | S6 | design: one exporter for every family | [§5.1][s51] |
 | [gen-pair-sym](#gen-pair-sym) | Symmetric pair tables for blocks that do not embed sender and receiver separately | bundle `pair_sym` | gen | DEFAULT | S6 | S(S+1)/2 instead of S^2 tables; size not recorded | [§5.1][s51] |
 | [gen-first-layer](#gen-first-layer) | Layer 0 as an outer sum over the radial chain's columns | `first_fwd_kernel`, `first_bwd_kernel`, bundle `first_hidden` | gen | DEFAULT | S6 | 66-column table instead of 4C + 1; OMAT-0 small bundle 40 MB | [§5.1][s51] |
@@ -4033,6 +4051,387 @@ On 60 independently student-visited frames the same FP64 model passed the absolu
 Families: MACE-OMAT-0 small, MACE-OFF23 S / M / L, OFF23b M, OFF24 M, MACE-MH-1 (any head), MACE-POLAR-1 S / M / L.
 The first entries below are design decisions of the first version (12-13 November 2026), not A/B-timed against an
 alternative; the S7 entries from gen-fork-zero-slab on carry ABBA measurements (5060 Ti only).
+
+<a id="large-conv-expand"></a>
+#### large-conv-expand (12 December 2026)
+
+Use two representations of the same cubic. Keep the 8-byte packed forward path. At load time
+decode each group of four signed codes with its shared exponent into a second, aligned
+float4 table. The plane kernel reads this table in the backward pass. It can evaluate both
+the value and its derivative without unpacking bits or subtracting the common bias at every
+edge, path and channel. The common factors 2⁻⁸, 2⁻¹⁴ and 2⁻¹⁹ stay in the basis. This preserves
+the quantized polynomial algebraically. Removing the bias before the FMAs changes rounding.
+See `src/generic.cu` and `codegen/gen_generic.py` for the load and evaluation paths.
+
+* Set `LOUP_CONV_EXPAND=1` before model load. Requires [the plane kernel](#large-conv-planes)
+  to benefit. The extra 16 bytes per coefficient group remain allocated even when a later
+  system uses a fallback. OMAT-0 medium adds 86.25 MiB on O–Ti–Sr or 35.27 MiB on Nb–Cl.
+  MH-1 adds 158.38 MiB on O–Ti–Sr. No extra allocation by default. See the [rejected
+  layouts](#reverse-table-screens) for the packed forward control and other decoding costs.
+* Trace 8 Langevin steps after 100 warm steps, SrTiO3 at 5,000 atoms, A100. Nsight
+  Systems identified the expanded `gconv_bwd_planes<true,128,true,true>` in all 8 calls
+  on both original bundles. Mean L1 backward duration for original, planes, and planes
+  with expansion was 1.850 / 1.814 / 1.655 ms on OMAT-0 medium and 1.856 / 1.815 /
+  1.666 ms on MH-1. Both plane kernels use 64 registers and zero stack. These traced
+  times include any overlap. The full steps below were measured without tracing.
+* ROCm 7.2.4 integration. Regenerating from the shared generator uses logical 32-lane
+  shuffles on CDNA and RDNA. With the NVIDIA two-argument launch bound, packed and
+  expanded plane kernels needed 344 / 352 private bytes per lane on gfx90a and 148 / 108
+  on gfx942. With only the 256-thread bound on HIP both have zero scratch and zero
+  spills on all three targets. Packed / expanded VGPR counts are 212 / 224 on gfx90a,
+  170 / 151 on gfx942 and 171 / 168 on gfx1100. The regular HIP build linked with
+  `-Wl,-z,defs` and the JIT headers compiled for all three targets under HIPRTC. There
+  was no AMD runtime timing. The new layouts remain opt-in on HIP.
+* A100, trained models, 300 K against b293f0a. With the new kernels and this option, OMAT-0
+  medium on SrTiO3 took 4.171 → 3.998 / 4.207 → 4.016 ms per step at 5,000 and
+  16.611 → 15.927 / 16.567 → 15.895 at 20,480. With the compact first layer, MH-1
+  matpes_r2scan gave 11.296 → 10.568 / 11.286 → 10.556 at 5,000 and 45.040 → 41.968 /
+  45.080 → 41.957 at 20,480. These include the other engine changes. All 54 standard
+  trained gate rows and 18 close-contact rows
+  passed with the large kernels and expansion forced. See [the measurements and 10 ps
+  checks](STATUS_AND_PROFILE.md). Expansion qualified on A100 only. No sm_89 run.
+
+<a id="large-conv-planes"></a>
+#### large-conv-planes (12 December 2026)
+
+For the full L1 backward, lay out the 40 receiver adjoints as ten planes of 128 float4 values.
+This drops the per-block footprint from 22,528 to 20,480 bytes. Each lane reads one aligned vector
+per plane. For a symmetric trace-free rank-three tensor, every slice has zz = −xx − yy. Contract
+its two direction indices with (x² − z², y² − z², 2xy, 2xz, 2yz), computed once outside the
+channel loop. The other rank-three path still needs its matrix for the vector derivative.
+The resulting kernel has 64 registers and zero stack on both the A100 and 5060 Ti. See
+`codegen/gen_generic.py` and `gconv_bwd_planes` in the generated source.
+
+* Screened 11 schedules including 128–384 threads, several residency limits, staggered loads
+  and the original contraction. At 256 threads and a four-block launch bound, OMAT-0 medium
+  SrTiO3 took 4.166 → 4.093 ms at 5,000 and 8.933 → 8.794 at 10,985 in the short A100 screen.
+  Final production traces at 5,000 show 1.850 → 1.814 ms for this kernel alone on OMAT,
+  and 1.856 → 1.815 ms on MH-1. See [the full measurements](STATUS_AND_PROFILE.md).
+* Automatic on cc 8.0 with at least 5,000 atoms. Requires a whole short-range two-layer pass
+  with no ghosts, a 65- or 66-column hidden table, unpruned L1 with 128 channels and a
+  degree-one sender, prelocated edges and the built-in specialization. `LOUP_CONV_PLANES=0`
+  disables it, `1` also tests other devices and sizes. Small edge tiles take precedence.
+
+<a id="large-gate-store"></a>
+#### large-gate-store (12 December 2026)
+
+On MH-1, compute the later layer's gated outputs while the projections are still in registers.
+Reuse the existing two-half epilogue for the residual-free degrees and bit 64 for the residual
+vector degree. This removes a write and a read of those projections. Use only in whole passes
+with the layer shape above, 512 channels at the gate and two-half panels for degrees 2 and 3.
+The automatic choice needs cc 8.0 and at least 5,000 atoms. Explicit `LOUP_GATE_FWD_L1=0|1|2`
+still overrides it. The 9 December decision stands for the other devices and layers.
+
+* A100, MH-1 matpes_r2scan, SrTiO3, unchanged weights. Enabling this store alone gave
+  11.140 → 10.987 ms at 5,000 atoms, 24.221 → 23.897 at 10,985. Disabling bit 64 gave 11.029
+  and 23.984. Disabling bit 16 also lost. With the optional compact first layer and the
+  store but before the other two large-kernel changes the 5,000-atom ABBA / BAAB gave
+  11.235 → 10.917 and 11.300 → 10.956. The final Nsight trace shows the two separate
+  gate kernels totalling 355 → 66 µs per step. Some of this work now runs inside the GEMMs.
+
+<a id="large-h2-wide"></a>
+#### large-h2-wide (12 December 2026)
+
+A 128 × 64 CTA still has four warps and advances 32 elements along K. Let each warp cover
+32 × 64 output elements instead of 64 × 32. Each input activation is now split into two halves
+once per CTA. Keep the two 16-row A fragments live and stream B in four 16-column groups.
+Each lane still accumulates 64 elements, with the original high-product restart and jam at
+every MMA and the cross-term fold every 32 elements. Keep the original weight format,
+epilogues, tail masking and overflow handling. No change to the packed-input W2 adjoint.
+
+* The plain A100 instance uses 240 registers, up from 205, with zero stack. On MH-1 SrTiO3
+  the first whole-pass screen at 5,000 / 10,985 gave 11.259 → 11.029 / 24.260 → 23.757 ms.
+  Restricting the change to plain 512 × 512 products gave ratios 0.989 / 0.994. Adding gates
+  gave 0.987 / 0.989. Including row scaling and residual epilogues gave 0.981 / 0.981.
+  In the production trace all 29 calls per step at 5,000 used the wide instance. The sum
+  for these kernels over eight steps fell from 38.327 to 37.262 ms. These timings overlap.
+* In an instrumented link we ran the original and the wide kernel on the same live inputs
+  for every eligible projection, comparing the bit patterns on the issuing stream. The inputs
+  came from 0.04 Å rattled SrTiO3 at 5,000 atoms (standard and compact bundles) and compact
+  NbCl5 at 9,000. Each of `LOUP_RES_BWD=3`, `2` and `0` covered 1,907,712,000 outputs,
+  including repeated evaluations for plan selection. No differences or non-finite results.
+  The ordinary and compact MD curves still differ due to the other changes in the engine.
+* A100 full MD with the original MH-1 matpes_r2scan bundle, ABBA / BAAB against b293f0a.
+  For SrTiO3 at 5,000 the new engine gave 11.292 → 10.918 / 11.297 → 10.917 ms, and at
+  10,985 it gave 24.363 → 23.497 / 24.351 → 23.470. With the optional compact bundle
+  the 20,480-atom run gave 45.029 → 42.474 / 45.074 → 42.487. Full conditions and matched
+  10 ps NVE results are in [STATUS_AND_PROFILE.md](STATUS_AND_PROFILE.md).
+* The default requires cc 8.0, at least 5,000 atoms and matrix rows, at least 128 output
+  columns and a 512 or 2,048 input or output dimension. Only whole short-range passes
+  without ghosts and with forward two-half weights qualify. `LOUP_H2_WIDE=0` disables it,
+  `1` also tests other sizes and devices. `tests/gpu/test_large_convolution.py` exercises both
+  models at 5,000 with all three changes forced off and on. See STATUS_AND_PROFILE.md for
+  sustained whole-step and accuracy results. Local measurements are 5060 Ti only, no sm_89.
+
+<a id="reverse-table-screens"></a>
+#### reverse-table-screens (12 December 2026)
+
+A100. Forward and backward have different costs. Test the bandwidth trade on each pass
+separately. Use the same signed integer codes as the packed table, at the same precision,
+with the common factors of 2⁻⁸, 2⁻¹⁴ and 2⁻¹⁹ in the basis. In a 12-byte version the first
+two coefficients are a float2, the last two a half2 scaled by a common power of two.
+All 5,652,480 OMAT-0 SrTiO3, 2,311,680 OMAT-0 NbCl5 and 10,379,520 MH-1 SrTiO3
+coefficient groups round-tripped exactly in these trials. This still changes rounding
+during evaluation by removing the common floating-point bias before the FMAs.
+
+* Native 12-byte reverse alone on OMAT at 5,000 / 10,985 / 9,000 atoms
+  (SrTiO3 / SrTiO3 / NbCl5) gave ratios 0.969 / 0.974 / 0.991 to the plane kernel.
+  Forward alone gave 1.010 / 1.001 / 1.029. A float4 reverse gave 0.970 / 0.971 / 0.988
+  and a float4 forward gave 1.022 / 1.009 / 1.047. MH-1 SrTiO3 5,000 gave 0.992 /
+  0.986 for the two reverse choices. Reject the extra half format's range assumptions
+  and the larger forward table. The packed forward still wins.
+* Keeping the original bias and FMA order gives a control. Leave the first two operands
+  biased in FP32, pack the common exponent and both remaining codes in one word and
+  assemble the last two operands with masks. This 12-byte reverse gave ratios of
+  1.007 / 1.013 / 1.023 on OMAT and 1.005 on MH-1. Materializing all four biased operands
+  in an alternative engine gave 0.988 / 0.991 / 1.000 and 0.996 with 64 registers and
+  zero stack. Both biased and unbiased float4 variants passed 36/36 standard gate rows
+  and 18/18 Sr–O and Ti–O contact rows. The biased version offers too little benefit for
+  its extra storage. The separate short screens used the protocol in [wide-cell-census](#wide-cell-census).
+
+<a id="wide-cell-census"></a>
+#### wide-cell-census (12 December 2026)
+
+A100-SXM4-40GB, 300 K SrTiO3, 0.5 Å skin, 1 fs, 100 warm steps then 8 traced steps.
+Nsight Systems with CUDA Graph node tracing, percentages of summed kernel time. Stream overlap
+means these are neither disjoint fractions of a step nor predictions of savings. The new
+small-cell branch is inactive at these sizes.
+
+| Model | Atoms | L1 backward | L1 forward | Forward two-half GEMM | W2 adjoint GEMM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| OMAT-0 medium | 5,000 | 40.1% | 21.6% | 21.2% | — |
+| OMAT-0 medium | 10,985 | 43.1% | 23.6% | 16.9% | — |
+| MH-1 matpes_r2scan | 5,000 | 15.6% | 8.3% | 40.2% | 18.4% |
+| MH-1 matpes_r2scan | 10,985 | 16.5% | 9.0% | 39.0% | 18.0% |
+
+A100 screens below used complete MD, trained bundles, positions rattled by 0.05 Å for a
+separate finite energy, force and stress check, then 72 warm and 3 × 48 measured steps per
+visit. Runs pinned the same hybrid cubin for all builds, including libraries in scratch
+directories. Discarded the early comparisons across different cubin paths, a development
+build with an incorrect gate launch, and the two comparisons that overlapped another run.
+No sm_89 testing.
+
+<a id="large-register-adjoints"></a>
+#### large-register-adjoints (12 December 2026)
+
+Four warps striped across 128 channels kept the receiver's adjoints in registers. A shared
+tile supplied geometry, and a final reduction combined the four contributions for each edge.
+Also tried splitting scalar and vector senders, multiple edge groups and a register cap.
+For OMAT-0 medium the 96-register version with 8 B of stack and the 128-register version with
+zero stack took 4.211 / 4.240 ms against 4.147 at 5,000 atoms, and 9.062 / 9.135 against
+8.927 at 10,985. Rejected.
+
+<a id="large-exponent-hoist"></a>
+#### large-exponent-hoist (12 December 2026)
+
+Fixing the upper exponent bits of all packed cubics turned an integer add into a mask and OR.
+A common power of two applied once at forward output or backward staging restored the scale.
+Also tried precomputing seven missing tensor components into two extra float4 planes. Best
+combined backward at 5,000 atoms took 4.089 ms against 4.146, no better than the simpler
+five-product contraction. Forward alone was within noise or slower on most variants. Rejected
+the extra scaling, exponent-range assumptions and extra shared storage.
+
+<a id="large-cross-terms"></a>
+#### large-cross-terms (12 December 2026)
+
+MH-1 matpes_r2scan, SrTiO3 5,000. Accumulating both small products in FP32 for the entire K
+dimension removed the half-to-float folds. The forward needed 255 registers and 40 B of stack,
+ratio 1.072. Reverse alone needed 253 registers and tied at 0.999. Keeping half accumulation
+and extending the flush interval to 64 / 128 with a compensating dyadic shift gave 1.000 /
+0.993. At 128, the force RMS difference rose to 3.37e-7 eV/Å against 1.34e-7 for a second
+ordinary engine. Folding the cross terms directly into the MMA input after rescaling the
+weight panel gave 1.003–1.019. All rejected. Retain the per-MMA restart and jam, the 32-wide
+cross-term flush, and the existing subnormal and overflow handling.
+
+<a id="large-narrow-warps"></a>
+#### large-narrow-warps (12 December 2026)
+
+Eight 32 × 32 warps in a 128 × 64 block. A100, MH-1, SrTiO3 5,000. Enforcing two blocks per SM
+used 128 registers with zero stack, ratio 1.009. Relaxing to one block used 150 registers, ratio
+1.072. With FP32 cross terms the latter reached 188 registers and 1.093. The gate epilogue needs
+the new 256-thread launch and atom stride too. Rejected.
+
+<a id="small-reverse-edges"></a>
+#### small-reverse-edges (12 December 2026)
+
+The original schedule amortizes receiver loads across many edges. A small periodic system can
+have thousands of directed edges and still leave most SMs idle. Give each layer-0 backward warp
+four edges instead of 32. The 128-thread block now covers 16 edges including the tail. Give each
+layer-1 receiver eight blocks. Each stages the same receiver derivative and covers one disjoint
+subset of edges, starting at warp + 8 × group with stride 64. One owner writes each edge and the
+existing atomic additions sum the sender derivatives. The model, energy and force formulas are
+unchanged. Atomic and virial reduction order can change.
+
+Automatic only on cc 8.0 for at most 160 atoms, two short-range layers, a 65- or 66-column
+first hidden table and a full 128-channel, degree-one sender convolution. Exclude tiled sweeps,
+ghost rows and long-range models. The JIT layer-0 kernel keeps its original launch geometry.
+Layer 1 also requires prelocated edges and the specialized width. Set `LOUP_SMALL_EDGE_TILES=0`
+before loading to disable, or `=1` to test at any eligible size. `LOUP_DEBUG_SPLINE=1` confirmed
+the new layer-0 launch at 5, 40, 72 and 135 atoms and the old path at 320. See
+`tests/gpu/test_small_edge_tiles.py`. The generator and the checked-in L1 source agree.
+
+* The A100 screen tested 4 / 8 / 16 / 32 edges per warp and 1 / 2 / 4 / 8 / 16 blocks per receiver
+  with 128 or 256 threads. Eight 256-thread blocks worked across sizes. At 320 atoms even this
+  gave just 0.518 → 0.508 ms on OMAT. Splitting the forward by channel or output degree lost
+  5–11% in the 135-atom screen. The A100 L1 backward uses 64 registers in both variants, with
+  8 bytes of stack for the split variant versus zero in the original. The 5060 Ti has 64 registers
+  and zero stack in both. The four-edge L0 kernel uses 1,600 B of static shared memory on A100.
+* End-to-end A100 measurements against b293f0a, same protocol as [md-growth-margin](#md-growth-margin)
+  with the thermostat seed held fixed across blocks. See STATUS_AND_PROFILE.md for both absolute
+  timings. OMAT-0 medium on 5 / 40 / 135 atoms of SrTiO3 gave step ratios 0.789 / 0.787,
+  0.855 / 0.849, 0.915 / 0.903. The 320-atom control gave 1.001 / 0.993. MH-1 matpes_r2scan
+  on 40 / 135 atoms gave 0.882 / 0.879, 0.935 / 0.927. On 72-atom NbCl5, OMAT gave
+  0.903 / 0.903 and MH-1 0.925 / 0.932. Each used the original exported bundle.
+* Forced A100 runs passed all 18 OMAT oxide, 18 MH-1 crystal and 18 compact MH-1 crystal rows
+  against the cached MACE references. On the five cells below, maximum absolute force component
+  change for 0.04 Å random displacements was 6.54e-7 eV/Å. With one pair at 0.90 Å it reached
+  1.63e-5 eV/Å, signed mean magnitude below 3e-16 and peak stress difference 1.07e-7 eV/Å³.
+* A100, signed 10 ps NVE slopes in meV/atom/ps, old → new from matched equilibrated states at
+  1 fs. OMAT SrTiO3 5 atoms 1.72e-4 → 8.35e-6 and 135 atoms 3.39e-5 → 1.06e-5.
+  MH-1 SrTiO3 40 atoms 8.37e-5 → −4.96e-6 and 135 atoms 5.46e-5 → 7.67e-5,
+  MH-1 NbCl5 72 atoms 5.85e-5 → 4.93e-5. Peak energy excursion below 0.027 meV/atom
+  on both paths. No dangerous builds. No sm_89 run.
+
+<a id="md-growth-margin"></a>
+#### md-growth-margin (12 December 2026)
+
+The flat step always computes forces. A failed displacement check suppresses the kick and the host
+rebuilds and repeats the force pass. The guarded graph can instead rebuild before doing the work.
+The old prediction capped the observed per-step growth at a fifth of the half-skin. This loses on
+fast atoms that can regularly cross a larger fraction in one step. Use the existing decaying peak,
+wait for a displacement sample and include the first move after a rebuild (reference displacement
+zero). Both branches retain the actual half-skin check on every step. No neighbour, force or
+integration kernel changed. The sm_120 engine SASS digest stayed identical.
+
+Default for cc 12.0 (5060 Ti only) and cc 8.0 (A100). Other GPUs retain the previous choice.
+`LOUP_MD_ADAPTIVE_MARGIN=0` restores the cap. `LOUP_DEBUG_GRAPHS=1` prints discarded flat passes.
+This only affects fixed-cell foundation-model steps eligible for the flat graph without bursts or
+thermo rows. A translation of 0.045 Å/step with skin 0.25 Å gives eight rebuilds in 24 steps on
+both paths, with no discarded predictions on the new one. See `tests/gpu/test_md_graph_reuse.py`.
+
+All full-step comparisons here use the generic path at b293f0a as baseline, real exported weights,
+one process per order with both sides, fresh plans per side and order, ABBA then BAAB, 100 warm steps
+and medians of 6 × 256 Langevin steps, 1 fs, 300 K, friction 0.01/fs and skin 0.5 Å unless specified.
+Each reported side averages the two visit medians. These runs used the local queue and ADC Colab SSH.
+No sm_89 run was authorized. See also STATUS_AND_PROFILE.md.
+
+* 5060 Ti, OFF23 medium water 5,184 atoms, 6.550 → 6.202 and 6.574 → 6.214 ms/step. Host steps
+  167 → 0 in each order. At skin 0.3, 6.645 → 6.250 and 6.681 → 6.245, host steps 317 / 313 → 0.
+  At 0.5 fs there were no retries, ratios 0.998 / 0.996. OFF23 large water 648 atoms at 1 fs
+  2.771 → 2.689 and 2.781 → 2.690. Long warm-up (1,000 steps) retained the medium-model gain.
+* A100, OMAT-0 medium SrTiO3 5,000 atoms, 1,800 K, skin 0.3, 5 × 256, 4.495 → 4.316 and
+  4.496 → 4.309, with 118 → 0 host steps in both orders. Holding the seed across blocks instead
+  gave 4.397 → 4.262 and 4.426 → 4.288 with 92 → 0. At 0.5 Å the latter gave 0.9986 / 1.0000.
+  At 300 K and 0.5 Å the engine change alone gave ratios 0.9981 / 1.0006 for the same oxide,
+  0.9997 / 1.0063 for OMAT NbCl5 and 0.9998 / 1.0006 for MH-1 NbCl5. No general gain on cold solids.
+* 5060 Ti, OMAT-0 medium SrTiO3 5,000 atoms, 1,800 K, skin 0.3, 5 × 256, 8.103 → 7.785 and
+  8.246 → 7.800 ms, with 118 → 0 host steps in both orders. At skin 0.5 the ratios were 1.0006
+  and 0.9970 with no discarded predictions on either side.
+* 5060 Ti, 10 ps NVE from the same equilibrated state per system, skin 0.15 Å. Signed drift in
+  meV/atom/ps, old → adaptive, OMAT SrTiO3 320 atoms 1 fs 0.0000103 → 0.0000088,
+  OFF23-M water 648 atoms 0.5 fs 0.000256 → 0.001203 (peak 0.05365 → 0.04738 meV/atom).
+  Finite 0.97 Å oxide and 0.82 Å water contact force, stress and six-step checks. The 3× gates passed
+  18 OMAT oxide and 24 OFF23-M organic rows. The MD graphs, device I/O, engine and pipeline suites
+  passed 63 tests. The adaptive default on the A100 was added after the local suite, with identical
+  device code on sm_120.
+
+<a id="mh1-compact-radial"></a>
+#### mh1-compact-radial (12 December 2026)
+
+An eligible kind-4 MH-1 layer 0 has 65 radial inputs plus a density column. For each sender, form
+the Bernstein controls for every cubic interval of every receiver and the controls for d/dr. Use
+column-pivoted QR on these values and slopes, weighted by the norms of the four projections,
+to select a redundant channel. Fit it to the retained columns and fold the fit into the four
+weight matrices. Preserve the density and retained curves bitwise. The binary-species projection
+width drops from 144 to 128 and the edge backward uses two columns per lane.
+
+For each sender, degree and quantity, bound the absolute residual by the largest control-vector norm
+and divide by the largest endpoint norm of the original response. This includes rounding the
+folded weights to FP32. It bounds the stored maps in real arithmetic, independent of any structure.
+It gives no bound on evaluated forces, which need the trained-model gate. Refuse either relative
+bound above 1e-7. The output is a separate bundle, requested with
+`python -m loupmd.export.compact_radial source.loup output.loup`. Both `tools/dev/test_gate.py`
+and `tools/dev/bench_family.py` take `--compact-radial`. Standard exports remain unchanged.
+
+* MH-1 matpes_r2scan, NbCl5 1,944 atoms, bounds 1.28e-8 / 1.49e-8, A100 3.7484 → 3.6690
+  and 3.7538 → 3.6740 ms/step. Wall ratios agreed. A100 RMS force difference 1.85e-7 eV/Å
+  with a 0.04 Å rattle, 2.53e-6 at a 0.90 Å contact (max 9.14e-5). The 10 ps NVE slopes
+  from one equilibrated state were −7.12e-6 / −6.99e-6 meV/atom/ps. Compared to the original
+  library and bundle, the final library plus compact bundle also won in both orders at 576 atoms
+  (1.3604 → 1.3382 and 1.3607 → 1.3389) and 4,608 atoms (8.3190 → 8.1374 and 8.3316 → 8.1478).
+  The 1,944-atom measurement held the original library fixed to isolate the radial change.
+* On SrTiO3 at 5,000 the projection bounds were 1.77e-8 and 1.69e-8. Using the original
+  engine on both sides gave 11.233 → 11.045 / 11.301 → 11.067 ms on the A100. Using the
+  pre-wide kernels on the 5060 Ti gave 24.156 → 23.654 / 24.170 → 23.650 ms.
+* 5060 Ti only for the local 3× reference gate. All 18 rows passed across NaCl, NaNbO3 and NbCl5
+  with this head at default and both forced convolution choices. Maximum force ratio 0.85 and
+  stress ratio 0.49. The cached reference used MACE float64 and float32 on CPU. Three CPU tests
+  passed on Colab, including refusal of a full-rank control fixture and protection of an existing output.
+  The A100 passed all 18 compact rows against the same CPU references. Other MH-1 heads and sm_89 remain unqualified.
+* 5060 Ti only, same NbCl5 crystal at 1,944 atoms, 8.208 → 8.056 and 8.202 → 7.998 ms.
+  At a 0.90 Å contact, force RMS change 1.38e-6 and max 7.26e-5 eV/Å, signed mean 1.60e-17.
+  Signed 10 ps NVE drift −5.92e-6 → −4.74e-6 meV/atom/ps.
+* A100, matpes_r2scan on 5,000-atom SrTiO3, same library, original → compact bundle,
+  11.233 → 11.045 and 11.301 → 11.067 ms. Three species give a 208 → 192 padded width.
+
+<a id="nonlinear-channel-screen"></a>
+#### nonlinear-channel-screen (12 December 2026)
+
+Can the full nonlinear maps be replaced by a subset with reweighted projections?
+Collected the second convolution output for OMAT-0 medium and both post-gate outputs for MH-1
+matpes_r2scan, separately by degree, on 320-atom SrTiO3. Fit on ten Langevin frames at 300 K
+starting after 100 steps and spaced 40 fs apart. Used the square root of each feature Gram
+matrix, pivoted QR weighted by outgoing row norms, and least squares against the full projection.
+Tested the resulting FP32 weights in the engine on the next three frames and an independent
+0.05 Å perturbation. Retaining 50 / 75 / 87.5 / 93.75% of channels gave first held-out peak
+force errors of 0.0731 / 0.0395 / 0.0334 / 0.0167 eV/Å for OMAT and
+0.0352 / 0.00944 / 0.00566 / 0.00409 for MH-1. Reject before kernel work. Matching feature
+values over a trajectory leaves their derivatives underconstrained.
+
+<a id="radial-basis-screen"></a>
+#### radial-basis-screen (12 December 2026)
+
+An SVD of the same interval maps in the concatenated output metric gave a second full-domain
+MH-1 candidate. Normalize basis columns before converting to FP32. Unscaled projections overflowed
+the two-half path. At 56 channels the rounded residual controls bounded the value / slope at
+5.63e-8 / 5.46e-8 on NbCl5, but A100 step ratios 0.9810 / 0.9809 lost to 64 and contact force
+differences increased. At 48 the slope bound rose to 2.51e-6. A restricted rank-32 projection
+timed at 0.958 of the step on both GPUs (single ABBA screen only), but omitting short distances
+from the fit provides no protection during MD. No such approximation is included.
+
+OMAT-0 medium already has a zero bias removed at load. On SrTiO3 a distance-restricted rank-48
+fit changed a rattled force component by 5.42e-5 eV/Å and stress by 1.22e-6 eV/Å for only a
+0.991 A100 step ratio (0.982 on 5060 Ti). Fitting each ordered pair separately after the skip
+projection still left about 3.7e-7 relative residual at rank 56 on the oxide. At rank 60 the
+three-species padded width stays 192. Rejected.
+
+<a id="conv-table-screen"></a>
+#### conv-table-screen (12 December 2026)
+
+Tested 16 extra uint2 per slab and a 32-channel transpose ordered by the ten backward paths.
+The sm_120 backward still used 64 registers with zero stack. Ratios in OMAT SrTiO3 / OMAT NbCl5 /
+MH-1 NbCl5 order, ABBA screens, padding 0.996 / 1.003 / 1.005 on 5060 Ti and
+1.001 / 1.000 / 0.999 on A100. Transpose 1.008 / 1.008 / 1.001 and 1.046 / 1.055 / 1.009.
+Keep the current packed table.
+
+<a id="conv-schedule-screen"></a>
+#### conv-schedule-screen (12 December 2026)
+
+Timed the actual trained L1 backward on rattled inputs at 128 through 512 threads in steps of
+32. The 256-thread default won on both GPUs for the three systems above. Forward screening on
+A100 included one to six receivers, paired or plain loads and several register budgets. With one
+receiver and 128 actual threads, the unpaired 640-thread launch bound used 92 registers instead
+of 80 and cut isolated kernel time by 5.5–8.2%. Forced in MD it gave 0.994 / 0.995 on the oxide,
+1.028 / 1.030 on OMAT NbCl5 and 1.008 / 1.009 on MH-1 NbCl5. On the 5060 Ti R5 won the isolated
+forward sweep on all three systems. A100 screens on the same solids with skins from 0.15 to
+1.2 Å on the oxide and 0.25 to 0.8 Å on NbCl5 gave no consistent additional change at 300 K.
+Keep existing dispatch.
+
+<a id="md-zero-fuse-screen"></a>
+#### md-zero-fuse-screen (12 December 2026)
+
+Combining the checked move with slab zeroing gave mixed 5060 Ti results (0.805 → 0.810 and
+0.840 → 0.812 ms/step in the short water comparisons). Dropped before the sustained runs.
 
 <a id="gen-probe-export"></a>
 #### gen-probe-export: probe-based weight extraction

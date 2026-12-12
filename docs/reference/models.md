@@ -138,6 +138,38 @@ no kernels in the library raises `UnsupportedModel`, which names the missing ker
 `loupmd build-kernels MODEL` compiles a kernel plugin for it into `<cache root>/lib`, where the engine finds it
 ([Command-line reference](cli.md)).
 
+## Compact MH-1 radial tables
+
+For a long run with the same species and head, you can make a separate, smaller first-layer projection.
+Start with a normal MH-1 bundle. For example, for the `matpes_r2scan` head on NbCl5, run the following
+in the export environment with SciPy installed.
+
+```python
+from pathlib import Path
+from loupmd import LoupEngine, ensure_loup_bundle
+from loupmd.export.compact_radial import compact_radial
+
+source = ensure_loup_bundle("mace-mh-1.model", [17, 41], head="matpes_r2scan")
+output = Path("nbcl5-compact.loup")
+value_bound, slope_bound = compact_radial(source, output)
+engine = LoupEngine(output)
+```
+
+With an existing bundle, use `python -m loupmd.export.compact_radial source.loup output.loup`.
+The command refuses an existing output or an ineligible model. Normal exports and their cache stay unchanged.
+
+The fit removes one of the 65 radial curves per sender species and folds its contribution into the other 64.
+All receiver species and all spline intervals enter the fit, including short distances. The density curve
+is copied unchanged. For each sender and output degree the transform checks the projected value and
+its radial derivative separately. Each maximum error must be at most `1e-7` of the respective peak vector
+norm over all receivers and distances for that sender. The bounds cover the stored maps including
+rounding the new weights to float32. GPU arithmetic and subsequent layers can introduce further error.
+
+With the same engine on an A100, 5,000-atom SrTiO3 using MH-1 `matpes_r2scan` went from 11.23
+to 11.05 ms/step in one run order and from 11.30 to 11.07 in the other. Check your head,
+system and GPU before using it for production. The development tools `tools/dev/test_gate.py` and
+`tools/dev/bench_family.py` accept `--compact-radial` to test the transform without saving a bundle.
+
 ## Models outside the table
 
 A path or a URL outside the table runs when its kernels exist and it is trusted (`sha256=` or `trusted=True`). A

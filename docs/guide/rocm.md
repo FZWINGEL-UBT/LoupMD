@@ -48,6 +48,25 @@ and SASS unchanged:
      CUTLASS `.cubin` files are CUDA-only and guarded under `#if !defined(LOUP_HIP)`; HIP runs standard HIP graphs or
      stream launches and skips cubin loading.
 
+## OMAT-0 and MH-1 kernels
+
+The new receiver layout and optional decoded backward table use the same logical 32-lane
+reductions on CDNA and RDNA3. HIP keeps its existing defaults. On AMD hardware, test
+`LOUP_CONV_PLANES=1` with and without `LOUP_CONV_EXPAND=1` before using the extra table
+in a production run. Set both variables before loading the model. The MH-1
+[compact bundle](../reference/models.md#compact-mh-1-radial-tables) is independent of the GPU.
+
+The wide two-half projection uses NVIDIA MMA instructions. HIP ignores `LOUP_H2_WIDE` and
+keeps its own matrix kernels, including the row-scaled and gated cases. HIP finishes
+neighbour-list rebuilds on the host even when the displacement predictor avoids a redundant
+force evaluation. The A100 speed measurements do not establish AMD performance.
+
+On ROCm 7.2.4 the packed and expanded receiver kernels compiled with zero register spills
+and zero private scratch bytes per lane on all three targets. The library loaded with
+immediate symbol resolution. HIPRTC also compiled both receiver layouts and both edge
+group counts for each target. These checks cover compilation and loading only. Run the
+hardware checks below before enabling new defaults on AMD.
+
 ## Prebuilt Wheel & Runtime Selection
 
 Install `loupmd` as usual (`pip install "loupmd[export]"` or `pip install loupmd`) on a Linux x86_64 host with
@@ -126,7 +145,7 @@ tools/build_hip.sh --census
 # or: make GPU=hip hip-census
 ```
 
-### Offline Register Census (ROCm 7.2.4)
+### Offline Register Census for 0.0.9 (ROCm 7.2.4)
 
 Measured with `hipcc -O3 -std=c++17 -x hip -DLOUP_HIP -Rpass-analysis=kernel-resource-usage` across all 19 engine
 translation units in `libloupmd.so` (matching `make GPU=hip hip-census`) and all 4 companion LoupGYM training units
