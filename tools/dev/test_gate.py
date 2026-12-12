@@ -2,7 +2,7 @@
 """Accuracy gate for LoupMD against MACE float64 and float32 references (3x float32 rule).
 
   python test_gate.py [MODEL] [--head H] [--set oxide|organic|crystals] [--ref-device cpu] [--no-ref-cache]
-                      [--include-unstable]
+                      [--include-unstable] [--compact-radial]
 
 The MACE references are cached (LOUP_GATE_CACHE, default ~/.cache/loupmd/gate_refs; see ref_cache_path for the key);
 --no-ref-cache recomputes and overwrites them.
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
@@ -241,6 +242,8 @@ def main():
         if os.path.exists("/home/fzwin/models/mace-omat-0-medium.model")
         else "/mnt/homes/zwingel/ResearchModule/Models/mace-omat-0-medium.model"))
     ap.add_argument("--head", default=None)
+    ap.add_argument("--compact-radial", action="store_true",
+                    help="test the 64-channel first-layer conversion against the original MACE references")
     ap.add_argument("--generic", action="store_true", help=argparse.SUPPRESS)  # accepted; every model is generic
     ap.add_argument("--set", default="oxide", choices=("oxide", "organic", "crystals"))
     ap.add_argument("--ref-device", default="cuda", help="device of the MACE references (cpu for models whose "
@@ -311,7 +314,16 @@ def main():
                                         spin_multiplicity=args.spin_multiplicity)
             meta = read_bundle_meta(bundle)
             conv_variants[key] = has_conv_variants(meta)
-            engines[key] = LoupEngine(bundle, device_id=0)
+            if args.compact_radial:
+                from loupmd.export.compact_radial import compact_radial
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    reduced = Path(tmp) / "compact.loup"
+                    value, slope = compact_radial(bundle, reduced)
+                    print(f"64-channel projection for {zs}, relative bounds {value:.3g} and {slope:.3g}")
+                    engines[key] = LoupEngine(reduced, device_id=0)
+            else:
+                engines[key] = LoupEngine(bundle, device_id=0)
             for k in VARIANT_KEYS:
                 os.environ.pop(k, None)
         eng = engines[key]

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Accelerate the OMAT-0 medium and MH-1 reverse convolution and MH-1 projections on A100
+  from 5,000 atoms. Add an optional decoded backward table and a separate compact
+  MH-1 bundle conversion with value and derivative checks. HIP keeps its native matrix kernels.
+- Use per-step graphs by default for foundation models. `LOUP_BURST_MD=1` restores multi-step
+  bursts. The neighbour-list validity check still runs on every step.
+
 ## 0.0.9 — 2026-12-12
 
 - **MACE-POLAR-1 zero-extra-pass multipole readout and inhomogeneous external electrostatic field coupling** (`1afef86`,

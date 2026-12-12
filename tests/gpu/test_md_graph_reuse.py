@@ -31,6 +31,47 @@ def debug_graphs(monkeypatch, capfd):
     return capfd
 
 
+def test_fast_translation_avoids_discarded_force_passes(sto_bundle, debug_graphs, monkeypatch):
+    """Translate a perfect lattice by 0.045 A/step. At 0.125 A the list must renew every third step.
+
+    The old prediction capped the margin at 0.025 A, so it speculated even from 0.090 A.
+    Check actual retries and list lifetimes instead of making a wall-clock assertion.
+    """
+    from ase.units import fs
+
+    for key in ("LOUP_NO_FLAT_MD", "LOUP_BURST_MD", "LOUP_ROW_SORT", "LOUP_VARIABLE_CELL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("LOUP_CONV_TUNE", "0")
+    monkeypatch.setenv("LOUP_MD_REBUILD", "device")
+    monkeypatch.setenv("LOUP_REORDER", "0")
+    at = srtio3(3)
+    vel = np.zeros_like(at.positions)
+    vel[:, 0] = 0.045 / fs
+
+    def translate(adaptive):
+        monkeypatch.setenv("LOUP_MD_ADAPTIVE_MARGIN", str(adaptive))
+        eng = LoupEngine(sto_bundle)
+        eng.set_system(at.numbers, at.get_masses(), skin=0.25)
+        eng.set_state(at.positions, vel, at.cell.array)
+        debug_graphs.readouterr()
+        stats = eng.run_nve(24, 1.0)
+        retries = debug_graphs.readouterr().err.count("loupmd: discarded flat force pass")
+        assert stats.rebuilds == 8 and stats.dangerous_builds == 0
+        return retries, stats, eng.get_state()
+
+    legacy, old, before = translate(0)
+    adaptive, new, after = translate(1)
+    assert legacy >= 7 and adaptive == 0, (legacy, adaptive)
+    if _core.library_backend() == "hip":
+        # HIP checks the list on every move and always finishes a rebuild on the host.
+        # The avoided speculative force passes still count as retries above.
+        assert new.pipelined_steps == old.pipelined_steps == 24 - new.rebuilds
+    else:
+        assert new.pipelined_steps > old.pipelined_steps
+    for a, b, tol in zip(before[:3], after[:3], (1e-6, 1e-5, 1e-3)):
+        np.testing.assert_allclose(a, b, atol=tol, rtol=0)
+
+
 def test_short_calls_reuse_the_graphs_and_the_forces(sto_engine, debug_graphs):
     eng = sto_engine
     _start(eng)

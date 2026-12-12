@@ -741,7 +741,7 @@ FOLD4 = """    {  // S142: split fold of the four partials (gen_generic.py FOLD4
     }"""
 
 
-def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None):
+def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=False):
     """Late pull-back backward over layout(lx)'s paths with x degree <= 1 and output degree in ``l3s``: every path for
     lx 0 / 1; for lx 2 the ten paths of lx 1 indexed into the 17-path table (gconv_bwd_L2lp, which also owns the
     density term); the x degree 2 paths then run in gconv_bwd_L2. S125: l3s = (0,) is the pruned kernel (name, with
@@ -784,18 +784,25 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None):
             pro.append(f"    const float g_{k}_{o} = __ldg(dmid{l3} + ((int64_t)rcv * {2 * l3 + 1} + {o}) * {n} * C + {j} * C + ch);")
         for s_idx in range(sz):
             terms = [f"{lit(M[s_idx, o])} * g_{k}_{o}" for o in range(2 * l3 + 1) if abs(M[s_idx, o]) > 1e-12]
-            pro.append(f"    s_q[ch * {QS} + {q0 + s_idx}] = {' + '.join(terms) if terms else '0.0f'};")
+            dst = f"const float q{q0 + s_idx}" if planes else f"s_q[ch * {QS} + {q0 + s_idx}]"
+            pro.append(f"    {dst} = {' + '.join(terms) if terms else '0.0f'};")
+    if planes:
+        # Ten planes of contiguous float4 per receiver. No per-channel padding.
+        assert lx == 1 and n_slots == 40 and name == "gconv_bwd_planes"
+        for j in range(10):
+            xyzw = ", ".join(f"q{4 * j + a}" for a in range(4))
+            pro.append(f"    reinterpret_cast<float4*>(s_q)[{j} * 128 + ch] = make_float4({xyzw});")
     pro.append("  }")
     pro.append("  __syncthreads();")
 
     ch_body = []
-    ch_body.append(f"      const float4* sq4 = reinterpret_cast<const float4*>(s_q + ch * {QS});")
+    ch_body.append(f"      const float4* sq4 = reinterpret_cast<const float4*>(s_q + ch * {4 if planes else QS});")
     loaded_q = set()
     def _ensure_q(q0, sz, indent="      "):
         for idx in range(q0 // 4, (q0 + sz - 1) // 4 + 1):
             if idx not in loaded_q:
                 loaded_q.add(idx)
-                ch_body.append(f"{indent}const float4 Q{idx} = sq4[{idx}];")
+                ch_body.append(f"{indent}const float4 Q{idx} = sq4[{idx * 128 if planes else idx}];")
     def q_ref(s_idx):
         return f"Q{s_idx // 4}.{['x', 'y', 'z', 'w'][s_idx % 4]}"
 
@@ -807,7 +814,24 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None):
         k, l1, l2, l3, form, q0, sz = s
         _ensure_q(q0, sz, "      ")
         ch_body.append(f"      {{ // path {k} ({l1},{l2},{l3}) {form}")
-        ch_body.extend(_decode_into(k, [("const float w", W_BWD), ("const float dw", DW_BWD)], "        "))
+        if planes:
+            # Expanded storage already removed the common floating-point bias. The
+            # polynomial and its derivative still use the same quantized coefficients.
+            ch_body.extend([
+                "        float w, dw;",
+                "#ifndef LOUP_CONV_TABLE_FP32",
+                "        if constexpr (EXPANDED) {",
+                f"          const float4 v = __ldg(expanded + slab * (10 * (int64_t)C) + {k} * C + ch);",
+                "          w = fmaf(s3, v.w, fmaf(s2, v.z, fmaf(s1, v.y, v.x)));",
+                "          dw = fmaf(ds3, v.w, fmaf(ds2, v.z, v.y));",
+                "        } else",
+                "#endif",
+                "        {",
+                *_decode_into(k, [("w", W_BWD), ("dw", DW_BWD)], "          "),
+                "        }",
+            ])
+        else:
+            ch_body.extend(_decode_into(k, [("const float w", W_BWD), ("const float dw", DW_BWD)], "        "))
         qs = [q_ref(q0 + i) for i in range(sz)]
         if l3 == 1 and form != "raise":
             ch_body.append(f"        const float h = {qs[0]} * nx + {qs[1]} * ny + {qs[2]} * nz;")
@@ -818,6 +842,17 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None):
             ch_body.append(f"        const float vz = {qs[2]} * nx + {qs[4]} * ny + qzz * nz;")
             if form != "raise":
                 ch_body.append("        const float h = nx * vx + ny * vy + nz * vz;")
+        elif planes and l3 == 3 and form == "scalar":
+            # Q is symmetric and trace-free. T_azz = -T_axx - T_ayy leaves just five
+            # direction products, common to all channels of the edge. The vector
+            # sender path still needs the intermediate matrix for the force.
+            ch_body.append(f"        const float q7 = -{qs[0]} - {qs[3]}, q8 = -{qs[1]} - {qs[5]};")
+            ch_body.extend([
+                f"        const float vx = {qs[0]} * xxzz + {qs[3]} * yyzz + {qs[1]} * x2y + {qs[2]} * x2z + {qs[4]} * y2z;",
+                f"        const float vy = {qs[1]} * xxzz + {qs[5]} * yyzz + {qs[3]} * x2y + {qs[4]} * x2z + {qs[6]} * y2z;",
+                f"        const float vz = {qs[2]} * xxzz + {qs[6]} * yyzz + {qs[4]} * x2y + q7 * x2z + q8 * y2z;",
+                "        const float h = nx * vx + ny * vy + nz * vz;",
+            ])
         elif l3 == 3:
             ch_body.append(f"        const float q7 = -{qs[0]} - {qs[3]}, q8 = -{qs[1]} - {qs[5]};")
             ch_body.append(f"        const float Qxx = {qs[0]} * nx + {qs[1]} * ny + {qs[2]} * nz;")
@@ -919,14 +954,37 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None):
     dm_args = ", ".join(f"const float* __restrict__ dmid{l}" for l in range(4))
     dx_args = ", ".join(f"float* __restrict__ dx{l}_p" for l in range(xl + 1))
     qs_line = f"constexpr int {qs_name} = {QS};  // staged dmid floats per channel (dynamic smem C * QS)\n" if qs_name else ""
-    return qs_line + f"""template <bool WANT_DX, int C_FIX = 0, bool PRELOC = false>
-__global__ void __launch_bounds__(512) {name}(
+    # Only the unpruned L1 backward has a second launch geometry. Preserve the existing
+    # single-block loop for all other generated kernels and the default JIT instance.
+    groups_arg = ", bool EXPANDED = false" if planes else ""
+    extra_ptr = ", const float4* __restrict__ expanded" if planes else ""
+    edge_loop = "  for (int e = eb + wid; e < ee; e += n_warps) {"
+    if name == "gconv_bwd_L1":
+        groups_arg = ", int EDGE_GROUPS = 1"
+        edge_loop = """  const int first = EDGE_GROUPS == 1 ? wid : wid + (int)blockIdx.y * n_warps;
+  for (int e = eb + first; e < ee; e += n_warps * EDGE_GROUPS) {"""
+    declaration = f"__global__ void __launch_bounds__(512) {name}("
+    ch_loop = "    for (int ch = lane; ch < C; ch += 32) {"
+    if planes:
+        # CUDA's second argument is a minimum block count per SM. HIP interprets it
+        # as waves per SIMD, which caps CDNA at 128 VGPRs and spills receiver adjoints.
+        declaration = f"""#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(256) {name}(
+#else
+__global__ void __launch_bounds__(256, 4) {name}(
+#endif"""
+        ch_loop = """    const float xxzz = nx * nx - nz * nz, yyzz = ny * ny - nz * nz;
+    const float x2y = 2.0f * nx * ny, x2z = 2.0f * nx * nz, y2z = 2.0f * ny * nz;
+#pragma unroll 1
+    for (int ch = lane; ch < C; ch += 32) {"""
+    return qs_line + f"""template <bool WANT_DX, int C_FIX = 0, bool PRELOC = false{groups_arg}>
+{declaration}
     int N, int C_arg, int S, int I, SplineGrid grid, int sh_perm, int pair_sym,
     const int* __restrict__ row_ptr, const int* __restrict__ senders, const float4* __restrict__ vec_len,
     const int* __restrict__ act_slab, const float2* __restrict__ act_t_sx,
     const int* __restrict__ species, const uint2* __restrict__ packed_table, const float4* __restrict__ density_table,
     unsigned bias_shift, {x_args}, {dm_args}, const float* __restrict__ dD, {dx_args}, float* __restrict__ edge_dvec,
-    int dvec_assign) {{
+    int dvec_assign{extra_ptr}) {{
   extern __shared__ float s_q[];
   const int C = C_FIX ? C_FIX : C_arg;
   const int rcv = blockIdx.x, tid = threadIdx.x, wid = tid >> 5, lane = tid & 31, n_warps = blockDim.x >> 5;
@@ -935,7 +993,7 @@ __global__ void __launch_bounds__(512) {name}(
   const float dD1_r = dD ? __ldg(dD + rcv) : 0.0f;
 {chr(10).join(pro)}
   const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
-  for (int e = eb + wid; e < ee; e += n_warps) {{
+{edge_loop}
     const float4 vl = __ldg(vec_len + e);
     const int snd = senders[e];
     const float ux = sh_perm ? vl.y : vl.x, uy = sh_perm ? vl.z : vl.y, uz = sh_perm ? vl.x : vl.z;
@@ -957,7 +1015,7 @@ __global__ void __launch_bounds__(512) {name}(
     }}
 {_backward_table(n_paths)}
     float pull_Gx = 0.0f, pull_Gy = 0.0f, pull_Gz = 0.0f, pull_R = 0.0f;
-    for (int ch = lane; ch < C; ch += 32) {{
+{ch_loop}
 {chr(10).join(ch_body)}
     }}
 {FOLD4}
@@ -1548,7 +1606,8 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
                      const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
                      bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,
                      float* const* x, float* const* dmid, const float* dD, float* const* dx, bool want_dx,
-                     float* edge_dvec, bool dvec_assign, bool prune, const ConvJit* jit, bool sender_ok) {
+                     float* edge_dvec, bool dvec_assign, bool prune, const ConvJit* jit, bool sender_ok, bool small_edges, bool use_planes,
+                     const float4* expanded) {
     const bool gen = conv_generic_forced();
     const void* jb0 = jit ? jit->bwd[0][want_dx ? 1 : 0][preloc ? 1 : 0] : nullptr;
     const void* jb1 = jit ? jit->bwd[1][want_dx ? 1 : 0][preloc ? 1 : 0] : nullptr;
@@ -1580,6 +1639,18 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
             } else {
                 LOUP_LAUNCH_BWD_L1(gconv_bwd_L1s, kGconvBwdL1sQS)
             }
+        } else if (small_edges && C == 128 && want_dx && preloc && !gen) {
+            // Eight blocks load the same receiver derivative and visit disjoint edges. Each edge
+            // has one owner for its force and uses the existing atomic sender accumulation.
+            gconv_bwd_L1<true, 128, true, 8><<<dim3(N, 8), 256, 128 * 44 * sizeof(float), st>>>(
+                N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
+                x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
+        } else if (use_planes && C == 128 && want_dx && preloc && !gen) {
+            const auto kernel = expanded ? gconv_bwd_planes<true, 128, true, true>
+                                         : gconv_bwd_planes<true, 128, true, false>;
+            kernel<<<N, 256, 128 * 40 * sizeof(float), st>>>(
+                N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
+                x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, expanded);
         } else {
             LOUP_LAUNCH_BWD_L1(gconv_bwd_L1, 44)
         }
@@ -1811,6 +1882,7 @@ def main():
                 conv_parts.append(emit_conv_fwd(1, l3s=(0,), name="gconv_fwd_L1s"))
                 conv_parts.append(emit_conv_bwd_lp(1, l3s=(0,), name="gconv_bwd_L1s", qs_name="kGconvBwdL1sQS"))
                 conv_parts.append(emit_conv_bwd_l1s_sender())  # S135
+                conv_parts.append(emit_conv_bwd_lp(1, name="gconv_bwd_planes", planes=True))
         cache["sh16"] = sh16_src
         cache["conv"] = conv_parts
         dirty_emit = True
@@ -1935,7 +2007,8 @@ def main():
         "                     bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,",
         "                     float* const* x, float* const* dmid, const float* dD, float* const* dx, bool want_dx,",
         "                     float* edge_dvec, bool dvec_assign, bool prune = false, const ConvJit* jit = nullptr,",
-        "                     bool sender_ok = true);",
+        "                     bool sender_ok = true, bool small_edges = false, bool use_planes = false,",
+        "                     const float4* expanded = nullptr);",
         "void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, int C, float* const* m, const float* D,",
         "                 const float* w, int64_t w_stride, const int* sp, float* const* y_or_g, float* const* dm, float* dD,",
         "                 const float* ro_w = nullptr, double* energy = nullptr);",

@@ -73,6 +73,12 @@ int hgemm2_weight_exponent(const float* w, int64_t n);
 void hgemm2_split(int64_t n, const float* w, int e, void* out, cudaStream_t stream);
 void hgemm2_gate(int l, int M, int N, int K, const void* A, const void* B, float oscale, float* C, const GateArgs& g,
                  cudaStream_t stream);
+#if !defined(LOUP_HIP)
+// Wide forward projections with the existing packed weight format. Degree 0 is a plain
+// projection, -1 selects the row-scaled epilogue and positive degrees apply the gate.
+void hgemm2_wide(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
+                 float beta, const GateArgs& g, int degree, cudaStream_t stream);
+#endif
 // LOUP_W2F_HALF (hgemm2.cu, hgemm2f_kernel): C = A B^T oscale with A in FP32, split in the kernel at scale sA; B the
 // panels of the transposed weight (hgemm2_split_t).
 // beta != 0: C = beta C + A B^T oscale. N % 16 == 0 and K % 16 == 0 with B's panels from hgemm2_split_pad (padded to
@@ -258,6 +264,7 @@ struct GenericPassInputs {
     std::function<void()> gemm_join;
     GemmGateFn gemm_gate_bwd;  // empty: never fused (LOUP_GATE_FUSE=0)
     GemmGateFn gemm_gate_fwd;  // empty: never fused (LOUP_GATE_FUSE_FWD=0)
+    bool gate_l1_large_only = false;  // A100 policy for the 512-wide, two-half MH-1 gate
     GemmGateFn gemm_gate_fwd_l1;  // empty: later layers' forward gate off (LOUP_GATE_FWD_L1=0)
     GemmH2GateFn gemm_h2_gate; // empty: the FP32 W_2^T path (the model also needs LOUP_W2T_HALF at load)
     GemmH2FwdFn gemm_h2_fwd;
@@ -442,6 +449,8 @@ private:
         const int* species = nullptr;
     };
     ConvTuneArgs conv_args_;
+    int plane_min_atoms_ = 0;    // enable the 128-channel L1 backward from this size, zero disables it
+    int small_edge_limit_ = 0;    // up to this many receivers, distribute both layers' reverse edges more widely
     int conv_var_override_ = -1;  // S64: LOUP_CONV_FWD_VARIANT (test override), -1 none
     int conv_tune_env_ = -1;      // LOUP_CONV_TUNE at load: -1 unset (sm_120 only), 0 off, 1 any GPU (tests)
     void free_model();

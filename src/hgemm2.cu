@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <type_traits>
 
 #include "gate_epilogue.cuh"
 #include "generic.hpp"
@@ -339,9 +340,9 @@ constexpr int kHFwdVariant = 1;           // hgemm2_f32a's restart variant (hgem
 // before the loop ends and each thread's 32 lin_l pairs are loaded before its first store (lists 23 and 25 read them
 // one store at a time: the epilogue added 2.2 ms to OMOL-0 XL water 5,184, about what the gate kernel saved).
 #ifdef LOUP_STUDENT_LAUNCH_BENCH
-template <int RV, int DEG, bool TAIL, bool SPLIT = false, bool RESID = false, class Params = GateArgs>
+template <int RV, int DEG, bool TAIL, bool SPLIT = false, bool RESID = false, bool WIDE = false, class Params = GateArgs>
 #else
-template <int RV, int DEG, bool TAIL, bool SPLIT = false, bool RESID = false>
+template <int RV, int DEG, bool TAIL, bool SPLIT = false, bool RESID = false, bool WIDE = false>
 #endif
 __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, const float* __restrict__ A, float sA,
                                                          const __half* __restrict__ B, float oscale,
@@ -350,11 +351,16 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
 #else
                                                          float* __restrict__ C, float beta, GateArgs ga) {
 #endif
+    // A wide warp owns 32 rows x 64 columns, so each A fragment is split only once per CTA.
+    // The usual warp owns 64 x 32. Both forms use the same shared tiles and 64 outputs per thread.
+    constexpr int MI = WIDE ? 2 : 4, NJ = WIDE ? 8 : 4;
+    static_assert(!WIDE || (RV == 1 && !SPLIT), "wide warp shape");
     static_assert(!SPLIT || DEG <= 0, "only the plain and rows instances split");
     static_assert(!RESID || DEG == 3 || DEG == 5, "only degrees 1 and 2 have a residual");
     extern __shared__ __align__(128) unsigned char hsm[];
     const unsigned sbase = (unsigned)__cvta_generic_to_shared(hsm);
-    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, wm = warp >> 1, wn = warp & 1;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int wm = WIDE ? warp : warp >> 1, wn = WIDE ? 0 : warp & 1;
     int row_tile = blockIdx.y;
 #ifdef LOUP_STUDENT_LAUNCH_BENCH
     if constexpr (std::is_same_v<Params, StudentProjectionGroup>) {
@@ -369,7 +375,7 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
     const int m0 = row_tile * kHM, n0 = blockIdx.x * kHN;
     const int Kp = TAIL ? (K + kHK - 1) / kHK * kHK : K;
     const int64_t planeB = TAIL ? (int64_t)((N + kHN - 1) / kHN * kHN) * Kp : (int64_t)N * K;
-    const int jn = TAIL ? min(4, max(0, (N - n0 - wn * 32) / 8)) : 4;  // this warp's 8-column groups below N
+    const int jn = TAIL ? min(NJ, max(0, (N - n0 - wn * 32) / 8)) : NJ;  // this warp's 8-column groups below N
     const int fr = tid >> 3, fj = tid & 7;  // A copy roles: rows fr + 16 i (i = 0..7), 16-byte chunk fj
     const int cr = tid >> 2, cj = tid & 3;  // B copy roles as hgemm2_kernel's
     const __half* bg = B + (int64_t)(n0 + cr) * Kp + cj * 8;
@@ -392,12 +398,12 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
         asm volatile("cp.async.commit_group;");
     };
 
-    float acc[4][4][4], accP[4][4][4];
-    unsigned accX[4][4][2];
+    float acc[MI][NJ][4], accP[MI][NJ][4];
+    unsigned accX[MI][NJ][2];
 #pragma unroll
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < MI; ++i)
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
+        for (int j = 0; j < NJ; ++j) {
 #pragma unroll
             for (int e = 0; e < 4; ++e) acc[i][j][e] = accP[i][j][e] = 0.0f;
             accX[i][j][0] = accX[i][j][1] = 0u;
@@ -428,49 +434,72 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
         }
         if (TAIL && jn == 0) continue;  // a warp wholly past N (the last column tile) only copies
         const int st = kt & 1;
-        const unsigned char* sa = hsm + st * kHStage * 2 + (wm * 64 + g) * 128 + (t & 1) * 8;
+        const unsigned char* sa = hsm + st * kHStage * 2 + (wm * (16 * MI) + g) * 128 + (t & 1) * 8;
 #pragma unroll
         for (int kk = 0; kk < 2; ++kk) {
-            unsigned bh[2][4], bl[2][4], bc[2][4];
-#pragma unroll
-            for (int j = 0; j < 2; ++j) {
-                ldsm4(stage_b(st, 0) + swz(b_row + 16 * j, 2 * kk + b_kc), bh[j]);
-                ldsm4(stage_b(st, 1) + swz(b_row + 16 * j, 2 * kk + b_kc), bl[j]);
-#pragma unroll
-                for (int r = 0; r < 4; ++r) bc[j][r] = hmul2u(bh[j][r], kHB11);
-            }
             const int ja = 4 * kk + (t >> 1);
             const int o0 = (ja ^ g) << 4, o1 = ((ja + 2) ^ g) << 4;
-#pragma unroll
-            for (int i = 0; i < 4; ++i) {
+            auto load_a = [&](int i, unsigned (&ah)[4], unsigned (&al)[4]) {
                 const unsigned char* s = sa + 16 * i * 128;
-                unsigned ah[4], al[4];
                 split2f(*reinterpret_cast<const float2*>(s + o0), sA, ah[0], al[0]);
                 split2f(*reinterpret_cast<const float2*>(s + 8 * 128 + o0), sA, ah[1], al[1]);
                 split2f(*reinterpret_cast<const float2*>(s + o1), sA, ah[2], al[2]);
                 split2f(*reinterpret_cast<const float2*>(s + 8 * 128 + o1), sA, ah[3], al[3]);
+            };
+            auto load_b = [&](int jp, unsigned (&bh)[4], unsigned (&bl)[4], unsigned (&bc)[4]) {
+                ldsm4(stage_b(st, 0) + swz(b_row + 16 * jp, 2 * kk + b_kc), bh);
+                ldsm4(stage_b(st, 1) + swz(b_row + 16 * jp, 2 * kk + b_kc), bl);
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
-                    const int jp = j >> 1, jb = 2 * (j & 1);
-                    if constexpr (RV == 0) {
-                        mma16816(accP[i][j], ah, bh[jp][jb], bh[jp][jb + 1]);
-                        jam4(accP[i][j]);
-                    } else {  // H H of this 16 of K from zero, jammed, into the running sum (round-to-nearest add)
-                        float d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                        mma16816(d, ah, bh[jp][jb], bh[jp][jb + 1]);
-                        jam4(d);
+                for (int r = 0; r < 4; ++r) bc[r] = hmul2u(bh[r], kHB11);
+            };
+            auto update = [&](int i, int j, const unsigned (&ah)[4], const unsigned (&al)[4],
+                              const unsigned (&bh)[4], const unsigned (&bl)[4], const unsigned (&bc)[4]) {
+                const int jb = 2 * (j & 1);
+                if constexpr (RV == 0) {
+                    mma16816(accP[i][j], ah, bh[jb], bh[jb + 1]);
+                    jam4(accP[i][j]);
+                } else {  // H H of this 16 of K from zero, jammed, into the running sum (round-to-nearest add)
+                    float d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    mma16816(d, ah, bh[jb], bh[jb + 1]);
+                    jam4(d);
 #pragma unroll
-                        for (int e = 0; e < 4; ++e) acc[i][j][e] += d[e];
-                    }
-                    mma16816h(accX[i][j], ah, bl[jp][jb], bl[jp][jb + 1]);
-                    mma16816h(accX[i][j], al, bc[jp][jb], bc[jp][jb + 1]);
+                    for (int e = 0; e < 4; ++e) acc[i][j][e] += d[e];
+                }
+                mma16816h(accX[i][j], ah, bl[jb], bl[jb + 1]);
+                mma16816h(accX[i][j], al, bc[jb], bc[jb + 1]);
+            };
+            if constexpr (WIDE) {
+                unsigned ah[MI][4], al[MI][4];
+#pragma unroll
+                for (int i = 0; i < MI; ++i) load_a(i, ah[i], al[i]);
+#pragma unroll
+                for (int jp = 0; jp < NJ / 2; ++jp) {
+                    unsigned bh[4], bl[4], bc[4];
+                    load_b(jp, bh, bl, bc);
+#pragma unroll
+                    for (int i = 0; i < MI; ++i)
+#pragma unroll
+                        for (int k = 0; k < 2; ++k)
+                            update(i, 2 * jp + k, ah[i], al[i], bh, bl, bc);
+                }
+            } else {
+                unsigned bh[2][4], bl[2][4], bc[2][4];
+#pragma unroll
+                for (int jp = 0; jp < 2; ++jp) load_b(jp, bh[jp], bl[jp], bc[jp]);
+#pragma unroll
+                for (int i = 0; i < MI; ++i) {
+                    unsigned ah[4], al[4];
+                    load_a(i, ah, al);
+#pragma unroll
+                    for (int j = 0; j < NJ; ++j)
+                        update(i, j, ah, al, bh[j >> 1], bl[j >> 1], bc[j >> 1]);
                 }
             }
             if constexpr (RV == 2) {  // X restarted every 16 of K too
 #pragma unroll
-                for (int i = 0; i < 4; ++i)
+                for (int i = 0; i < MI; ++i)
 #pragma unroll
-                    for (int j = 0; j < 4; ++j) {
+                    for (int j = 0; j < NJ; ++j) {
 #pragma unroll
                         for (int h = 0; h < 2; ++h) {
                             const float2 x = __half22float2(*reinterpret_cast<const __half2*>(&accX[i][j][h]));
@@ -483,9 +512,9 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
         }
         if constexpr (RV != 2) {
 #pragma unroll
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < MI; ++i)
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
+                for (int j = 0; j < NJ; ++j) {
 #pragma unroll
                     for (int h = 0; h < 2; ++h) {
                         const float2 x = __half22float2(*reinterpret_cast<const __half2*>(&accX[i][j][h]));
@@ -503,17 +532,17 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
         }
     }
 
-    const int er = wm * 64 + g, ec = wn * 32 + 2 * t;
+    const int er = wm * (16 * MI) + g, ec = wn * 32 + 2 * t;
     if constexpr (SPLIT) {  // list 22: the raw sum into slice z of the workspace C; hgemm2_splitk_reduce does the rest
         float* const W = C + (int64_t)blockIdx.z * M * N;
 #pragma unroll
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < MI; ++i)
 #pragma unroll
             for (int h = 0; h < 2; ++h) {
                 const int r = m0 + er + 16 * i + 8 * h;
                 if (r >= M) continue;
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
+                for (int j = 0; j < NJ; ++j) {
                     if (j >= jn) continue;
                     *reinterpret_cast<float2*>(W + (int64_t)r * N + n0 + ec + 8 * j) =
                         make_float2(acc[i][j][2 * h], acc[i][j][2 * h + 1]);
@@ -533,15 +562,15 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
         int* sQ = reinterpret_cast<int*>(sS + na);  // list 26 item 3: the atoms' res0 rows
         // RESID (list 27 item 3): every lin_l pair this thread stores, loaded before the gate's staging (ga's pointers
         // are not restrict, so loads placed among the stores would each wait on the store before them)
-        float2 lv[RESID ? 4 : 1][2][4];
+        float2 lv[RESID ? MI : 1][2][NJ];
         if constexpr (RESID) {
 #pragma unroll
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < MI; ++i)
 #pragma unroll
                 for (int h = 0; h < 2; ++h) {
                     const int r = m0 + er + 16 * i + 8 * h;
 #pragma unroll
-                    for (int j = 0; j < 4; ++j)
+                    for (int j = 0; j < NJ; ++j)
                         lv[i][h][j] = r < M && j < jn
                                           ? *reinterpret_cast<const float2*>(ga.lin_l + (int64_t)r * N + n0 + ec + 8 * j)
                                           : make_float2(0.0f, 0.0f);
@@ -579,7 +608,7 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
         }
         __syncthreads();
 #pragma unroll
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < MI; ++i)
 #pragma unroll
             for (int h = 0; h < 2; ++h) {
                 const int r = m0 + er + 16 * i + 8 * h;
@@ -587,7 +616,7 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
                 const int ai = r / DEG - a0;
                 const float s = sS[ai];
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
+                for (int j = 0; j < NJ; ++j) {
                     if (j >= jn) continue;
                     const int cl = ec + 8 * j;
                     const float2 gg = *reinterpret_cast<const float2*>(sG + ai * SGS + cl);
@@ -611,14 +640,14 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
         float* const Cb = part2 ? ga.c2 + (n0 - ga.n1) : C + n0;
         const float os = part2 ? ga.os2 : oscale;
 #pragma unroll
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < MI; ++i)
 #pragma unroll
             for (int h = 0; h < 2; ++h) {
                 const int r = m0 + er + 16 * i + 8 * h;
                 if (r >= M) continue;
                 const float rs = scaled ? fmaf(ga.D[r / ga.rdeg], ga.beta, ga.alpha) * os : os;
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
+                for (int j = 0; j < NJ; ++j) {
                     if (j >= jn) continue;
                     *reinterpret_cast<float2*>(Cb + (int64_t)r * ldc + ec + 8 * j) =
                         make_float2(acc[i][j][2 * h] * rs, acc[i][j][2 * h + 1] * rs);
@@ -626,13 +655,13 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
             }
     } else {
 #pragma unroll
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < MI; ++i)
 #pragma unroll
             for (int h = 0; h < 2; ++h) {
                 const int r = m0 + er + 16 * i + 8 * h;
                 if (r >= M) continue;
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
+                for (int j = 0; j < NJ; ++j) {
                     if (j >= jn) continue;
                     float2* o = reinterpret_cast<float2*>(C + (int64_t)r * N + n0 + ec + 8 * j);
                     float2 v = make_float2(acc[i][j][2 * h] * oscale, acc[i][j][2 * h + 1] * oscale);
@@ -775,6 +804,19 @@ void hgemm2_init() {
     cudaFuncSetAttribute(hgemm2_kernel<3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     cudaFuncSetAttribute(hgemm2_kernel<5>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     cudaFuncSetAttribute(hgemm2_kernel<7>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    auto wide_carveout = [](auto tail) {
+        constexpr bool T = decltype(tail)::value;
+        auto set = [](auto fn) { cudaFuncSetAttribute(fn, cudaFuncAttributePreferredSharedMemoryCarveout, 100); };
+        set(hgemm2f_kernel<1, 0, T, false, false, true>);
+        set(hgemm2f_kernel<1, -1, T, false, false, true>);
+        set(hgemm2f_kernel<1, 3, T, false, false, true>);
+        set(hgemm2f_kernel<1, 5, T, false, false, true>);
+        set(hgemm2f_kernel<1, 7, T, false, false, true>);
+        set(hgemm2f_kernel<1, 3, T, false, true, true>);
+        set(hgemm2f_kernel<1, 5, T, false, true, true>);
+    };
+    wide_carveout(std::true_type{});
+    wide_carveout(std::false_type{});
     cudaFuncSetAttribute(hgemm2f_kernel<0, 0, false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     cudaFuncSetAttribute(hgemm2f_kernel<1, 0, false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     cudaFuncSetAttribute(hgemm2f_kernel<1, 0, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
@@ -878,6 +920,32 @@ void hgemm2_f32a_gate(int l, int M, int N, int K, const float* A, float sA, cons
         else if (l == 2) go(hgemm2f_kernel<kHFwdVariant, 5, false>);
         else go(hgemm2f_kernel<kHFwdVariant, 7, false>);
     }
+}
+
+// Wide forward projections with the existing packed weight format. Degree 0 is a plain
+// projection, -1 selects the row-scaled epilogue and positive degrees apply the gate.
+void hgemm2_wide(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
+                 float beta, const GateArgs& g, int degree, cudaStream_t stream) {
+    const dim3 grid((N + kHN - 1) / kHN, (M + kHM - 1) / kHM);
+    const auto* b = static_cast<const __half*>(B);
+    auto go = [&](auto kernel) {
+        kernel<<<grid, 128, kHSmem, stream>>>(M, N, K, A, sA, b, oscale, C, beta, g);
+    };
+    auto launch = [&](auto tail) {
+        constexpr bool T = decltype(tail)::value;
+        if (degree == 0) go(hgemm2f_kernel<1, 0, T, false, false, true>);
+        else if (degree == -1) go(hgemm2f_kernel<1, -1, T, false, false, true>);
+        else if (g.lin_l) {
+            if (degree == 1) go(hgemm2f_kernel<1, 3, T, false, true, true>);
+            else go(hgemm2f_kernel<1, 5, T, false, true, true>);
+        } else {
+            if (degree == 1) go(hgemm2f_kernel<1, 3, T, false, false, true>);
+            else if (degree == 2) go(hgemm2f_kernel<1, 5, T, false, false, true>);
+            else go(hgemm2f_kernel<1, 7, T, false, false, true>);
+        }
+    };
+    if (h2_tail(N, K, beta)) launch(std::true_type{});
+    else launch(std::false_type{});
 }
 
 void hgemm2_f32a(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,

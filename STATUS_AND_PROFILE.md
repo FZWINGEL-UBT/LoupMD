@@ -1,5 +1,179 @@
 # LoupMD Current State, Kernel Profiles, and Open Ideas
 
+## Foundation-model MD update, 12 December 2026
+
+The measurements below were taken on the CUDA development branch before porting these
+changes to the 0.0.9 source tree. They compare with b293f0a, not the published wheel.
+The [ROCm guide](docs/guide/rocm.md#omat-0-and-mh-1-kernels) describes AMD dispatch.
+
+### MD with at least 5,000 atoms
+
+Sustained Langevin MD on a Colab A100-SXM4-40GB against b293f0a. Each visit uses the same
+Maxwell velocities (seed 42), skin 0.5 Å, 1 fs, 300 K and 0.01/fs friction unless specified.
+Warm up for 100 steps (seed 1), then take the median of five blocks (seeds 2–6). Each side
+averages two visits. ABBA and BAAB use separate processes, a fresh plan directory per side
+and order, and the same hybrid cubin. Entries are old → new ms/step. The standard MH-1
+rows keep the original bundle on both sides. The compact rows switch only B to the
+[separate radial bundle](docs/reference/models.md#compact-mh-1-radial-tables). No sm_89 runs.
+
+#### Fastest tested settings on A100
+
+Set `LOUP_CONV_EXPAND=1` before loading the model to [predecode the backward table](OPTIMISATION_LEDGER.md#large-conv-expand).
+The forward pass keeps its packed coefficients. On these SrTiO3 bundles the extra device
+memory was 86.25 MiB for OMAT-0 medium and 158.38 MiB for MH-1. The fast MH-1 rows
+also require compacting the first-layer table once. The conversion refuses projections
+that exceed the value or slope bound. Both options are off by default.
+
+| Model and workload | Steps/block | ABBA | BAAB |
+| --- | ---: | --- | --- |
+| OMAT-0 medium, SrTiO3 5,000 | 128 | 4.171 → 3.998 | 4.207 → 4.016 |
+| OMAT-0 medium, SrTiO3 10,985 | 128 | 8.978 → 8.610 | 9.004 → 8.639 |
+| OMAT-0 medium, SrTiO3 20,480 | 64 | 16.611 → 15.927 | 16.567 → 15.895 |
+| OMAT-0 medium, SrTiO3 5,000, 1,800 K, skin 0.3 Å | 160 | 4.489 → 4.138 | 4.503 → 4.140 |
+| MH-1 matpes_r2scan, SrTiO3 5,000, compact | 96 | 11.296 → 10.568 | 11.286 → 10.556 |
+| MH-1 matpes_r2scan, SrTiO3 20,480, compact | 64 | 45.040 → 41.968 | 45.080 → 41.957 |
+
+**Kernel timing.** Nsight Systems traced eight L1 backward launches per model on the
+standard bundles at 5,000 atoms. OMAT-0 medium averaged 1.850 → 1.655 ms per launch
+and MH-1 1.856 → 1.666 ms. All 16 launches on the new build used the expanded plane
+kernel. The larger gain at 1,800 K also includes the adaptive rebuild scheduling below.
+
+**Checks with expansion.** The forced kernels passed 54/54 standard and 18/18 extra
+0.80 Å contact checks against MACE using the protocol below. On 5,000-atom rattled
+SrTiO3, both standard models passed the direct energy, force, stress and 12-step position
+comparisons with expansion off and on. Across the 18 large-cell comparisons against
+b293f0a below, now with expansion enabled and MH-1 compacted, the largest force RMS
+difference was 1.41e-6 eV/Å, the largest component change 7.73e-5 eV/Å and the largest
+absolute mean of sign(F_old) × (F_new − F_old) was 2.26e-7 eV/Å. The maximum energy
+and stress differences were 4.06e-8 eV/atom and 3.42e-7 eV/Å³.
+
+One paired 10 ps NVE run per model at 5,000 atoms gave signed drift in meV/atom/ps
+of −3.25e-6 → −3.42e-6 for OMAT-0 and −2.51e-5 → −2.63e-5 for MH-1. Peak excursions
+were 0.002275 → 0.002328 and 0.002114 → 0.002105 meV/atom respectively. There were
+no dangerous neighbour builds. Each pair restarted from a common Langevin state.
+
+For single-build measurements on A100, point `LOUP_LIB` at the matching build. Use original
+O–Ti–Sr bundles in these commands. The second command makes a temporary compact copy.
+
+```bash
+export LOUP_HYBRID_CUBIN="$PWD/cubins/gemm_tc_hyb_sm80.cubin"
+LOUP_CONV_EXPAND=1 python tools/dev/bench_family.py omat.loup srtio3 srtio3-10985 --blocks 5 --steps 128
+LOUP_CONV_EXPAND=1 python tools/dev/bench_family.py mh1.loup srtio3-20480 --compact-radial --blocks 5 --steps 64
+```
+
+#### Without backward table expansion
+
+These runs used the preceding build with the same main kernels, before adding the optional
+decoded layout. The rows marked standard and all OMAT-0 rows use the new engine defaults.
+
+| Model and workload | Steps/block | ABBA | BAAB |
+| --- | ---: | --- | --- |
+| MH-1 matpes_r2scan, SrTiO3 5,000, standard | 96 | 11.292 → 10.918 | 11.297 → 10.917 |
+| MH-1 matpes_r2scan, SrTiO3 10,985, standard | 96 | 24.363 → 23.497 | 24.351 → 23.470 |
+| MH-1 matpes_r2scan, SrTiO3 5,000, compact | 96 | 11.290 → 10.692 | 11.303 → 10.702 |
+| MH-1 matpes_r2scan, SrTiO3 10,985, compact | 96 | 24.341 → 22.986 | 24.366 → 23.004 |
+| MH-1 matpes_r2scan, SrTiO3 20,480, compact | 64 | 45.029 → 42.474 | 45.074 → 42.487 |
+| MH-1 matpes_r2scan, NbCl5 9,000, compact | 96 | 16.004 → 15.036 | 16.012 → 15.033 |
+| OMAT-0 medium, SrTiO3 5,000 | 160 | 4.172 → 4.130 | 4.195 → 4.167 |
+| OMAT-0 medium, SrTiO3 10,985 | 160 | 9.000 → 8.920 | 9.013 → 8.937 |
+| OMAT-0 medium, SrTiO3 20,480 | 64 | 16.500 → 16.416 | 16.557 → 16.451 |
+| OMAT-0 medium, NbCl5 9,000 | 160 | 3.802 → 3.783 | 3.801 → 3.780 |
+| OMAT-0 medium, SrTiO3 5,000, 1,800 K, skin 0.3 Å | 160 | 4.508 → 4.281 | 4.497 → 4.278 |
+
+The [wide warp](OPTIMISATION_LEDGER.md#large-h2-wide) splits each activation into two
+halves once per block. The [fused gate](OPTIMISATION_LEDGER.md#large-gate-store) saves
+the intermediate write and read of MH-1 vector projections. The [layer-1 backward](OPTIMISATION_LEDGER.md#large-conv-planes)
+stages 40 contiguous receiver components per channel and uses the trace constraint to
+share five direction products across channels. The latter is the main kernel change
+for OMAT-0. Its gains at 300 K are small. At 1,800 K the [adaptive margin](OPTIMISATION_LEDGER.md#md-growth-margin)
+also avoids 72 host fallbacks per order, preserving the 199 rebuilds per visit.
+These three kernel choices are automatic on eligible cc 8.0 systems from 5,000 atoms.
+See the [switches](docs/reference/environment.md) and [kernel profiles](OPTIMISATION_LEDGER.md#wide-cell-census).
+
+**Accuracy.** A100, full new engine and compact MH-1 versus the original library and bundles.
+Across the three systems at 5,000, 9,000 and 10,985 atoms, the maximum force RMS difference
+on ideal and 0.04 Å rattled cells was 2.80e-7 eV/Å. With one pair moved to 0.90 Å, it was
+8.53e-7 eV/Å and the largest component change was 9.85e-5 eV/Å on MH-1 NbCl5. Across all
+18 comparisons the largest absolute mean of sign(F_old) × (F_new − F_old) was 7.31e-8 eV/Å,
+the largest energy change 4.13e-8 eV/atom and the largest stress change 3.25e-8 eV/Å³.
+These are differences from b293f0a. Separate 3× gates against MACE float64 and float32
+passed all 54 combinations of six cells, three forward variants and three model/bundle
+choices with the large kernels forced. The CPU suite ran on Colab (892 passed, 8 skipped).
+
+**Contact and fallback checks.** On the A100 we also rattled a 135-atom SrTiO3 cell
+by 0.04 Å (seed 116) and moved the nearest O to 0.80 Å from Sr or Ti. Against CPU MACE
+references, the forced large kernels passed 18/18 checks across both contacts, all three
+forward variants and OMAT-0 plus the standard and compact MH-1 bundles, in each of
+`LOUP_RES_BWD=3` and `2`. The usual six-cell gates for both standard models passed
+36/36 in each mode and with all three two-half switches off.
+
+The extra Ti–O contact exposed an existing limitation when forcing `LOUP_LIN_HALF=0`,
+`LOUP_W2T_HALF=0` and `LOUP_W2F_HALF=0` together with the hybrid GEMM still enabled.
+MH-1 stress missed the 3× threshold on both b293f0a and the new build (about 4.6e-7
+eV/Å³ versus a 2.82e-7 limit). Both gave 12/18 passes. Also setting `LOUP_NO_HYBRID=1`
+gave 18/18 with the new build. Leave the two-half settings at their A100 defaults.
+
+For each model we equilibrated 5,000-atom SrTiO3 with 1,000 Langevin steps and restarted
+both sides from that state. Over 10 ps NVE at 1 fs, measuring total energy every 100 steps,
+the fitted signed drift in meV/atom/ps was +6.75e-7 → −3.96e-6 for OMAT-0 and
+−2.60e-5 → −2.43e-5 for MH-1. Maximum absolute excursion from the first sample in
+meV/atom was 0.002345 → 0.002387 and 0.002113 → 0.002104 respectively. Each model
+has one paired trajectory. No dangerous neighbour builds were observed.
+
+**Local cross-check (5060 Ti only).** The four GPU regression files covering large convolution,
+radial conversion, graph reuse and reverse scheduling passed 19 tests. The forced fast paths
+passed 18 OMAT and 18 compact MH-1 gate rows. At 5,000 atoms, forcing the wide and plane
+kernels with the compact MH-1 bundle gave 24.645 → 23.383 and 23.960 → 23.509 ms
+(5 × 96). The first baseline visit was slower than the others. Compact conversion alone
+with the earlier kernels gave 24.156 → 23.654 and 24.170 → 23.650. The OMAT plane
+kernel gave ratios 1.002 / 1.001 at 5,000 and 1.000 / 1.018 at 10,985 (5 × 128).
+The large-kernel choices remain opt-in on this GPU.
+
+### Isolated changes and other workloads
+
+Baseline b293f0a, generic model path. These comparisons used the RTX 5060 Ti only for local
+measurements, plus a Colab A100-SXM4-40GB. No sm_89 run. The two columns give old → new
+milliseconds per step for opposite build orders. Each side averages its two visit medians
+after 100 warm steps, with 6 × 256 steps per visit at 1 fs, 300 K and skin 0.5 Å unless indicated.
+
+| Model, workload and change | GPU | ABBA | BAAB |
+| --- | --- | --- | --- |
+| OMAT-0 medium, SrTiO3 5, small-cell scheduling | A100 | 0.270 → 0.213 | 0.270 → 0.213 |
+| OMAT-0 medium, SrTiO3 40 | A100 | 0.312 → 0.267 | 0.313 → 0.266 |
+| OMAT-0 medium, SrTiO3 135 | A100 | 0.374 → 0.342 | 0.377 → 0.341 |
+| OMAT-0 medium, NbCl5 72 | A100 | 0.229 → 0.207 | 0.230 → 0.207 |
+| MH-1 matpes_r2scan, SrTiO3 40 | A100 | 0.576 → 0.508 | 0.577 → 0.507 |
+| MH-1 matpes_r2scan, SrTiO3 135 | A100 | 0.714 → 0.668 | 0.721 → 0.668 |
+| MH-1 matpes_r2scan, NbCl5 72 | A100 | 0.504 → 0.466 | 0.502 → 0.468 |
+| MH-1 matpes_r2scan, NbCl5 576, compact bundle + engine | A100 | 1.360 → 1.338 | 1.361 → 1.339 |
+| MH-1 matpes_r2scan, NbCl5 1,944, compact bundle alone | A100 | 3.748 → 3.669 | 3.754 → 3.674 |
+| MH-1 matpes_r2scan, NbCl5 1,944, compact bundle alone | 5060 Ti | 8.208 → 8.056 | 8.202 → 7.998 |
+| MH-1 matpes_r2scan, NbCl5 4,608, compact bundle + engine | A100 | 8.319 → 8.137 | 8.332 → 8.148 |
+| MH-1 matpes_r2scan, SrTiO3 5,000, compact bundle alone | A100 | 11.233 → 11.045 | 11.301 → 11.067 |
+| OMAT-0 medium, SrTiO3 5,000, adaptive margin | A100 | 4.180 → 4.172 | 4.197 → 4.199 |
+| Same oxide, 1,800 K, skin 0.3 Å, 5 × 256 | A100 | 4.495 → 4.316 | 4.496 → 4.309 |
+| Same oxide, 1,800 K, skin 0.3 Å, 5 × 256 | 5060 Ti | 8.103 → 7.785 | 8.246 → 7.800 |
+| OFF23 medium, water 5,184, adaptive margin | 5060 Ti | 6.550 → 6.202 | 6.574 → 6.214 |
+
+The first seven rows use unmodified bundles. The [small-cell schedule](OPTIMISATION_LEDGER.md#small-reverse-edges)
+gives each GPU more independent work in the two reverse convolutions. On cc 8.0 the engine selects
+it automatically for eligible systems of at most 160 atoms. The small runs held the thermostat seed
+fixed between blocks. The schedule for small cells is inactive above that range.
+
+The [adaptive margin](OPTIMISATION_LEDGER.md#md-growth-margin) avoids discarded force passes
+when list rebuilds would otherwise surprise the flat graph. It retains the actual skin check
+and defaults on for cc 8.0 and 12.0. Room-temperature oxides with no retries saw little change.
+The [optional compact projection](OPTIMISATION_LEDGER.md#mh1-compact-radial) folds a redundant
+first-layer radial column into the remaining weights. See [usage and bounds](docs/reference/models.md#compact-mh-1-radial-tables).
+The local 3× gates passed 18 compact MH-1 crystal, 18 OMAT oxide and 24 OFF23-M organic rows.
+
+The [smaller bases](OPTIMISATION_LEDGER.md#radial-basis-screen), [channel fits](OPTIMISATION_LEDGER.md#nonlinear-channel-screen),
+[cubic table layouts](OPTIMISATION_LEDGER.md#conv-table-screen),
+[convolution schedules](OPTIMISATION_LEDGER.md#conv-schedule-screen) and [zeroing fusion](OPTIMISATION_LEDGER.md#md-zero-fuse-screen)
+did not establish a further safe MD win. The historical profiles below predate these experiments.
+
+## Historical snapshot
+
 Snapshot date: 2026-11-13 (seventh update: generic-path and POLAR speed work S7, 5060 Ti only, section 5.3 and
 the ledger's S7 entries; the workstations were ruled out by the owner. Sections 1-2 are from the fifth update.)
 Every optimisation tried so far, adopted or not, is indexed in [OPTIMISATION_LEDGER.md](OPTIMISATION_LEDGER.md);

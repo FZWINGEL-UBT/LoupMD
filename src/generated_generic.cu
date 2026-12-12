@@ -17356,7 +17356,8 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
                      const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
                      bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,
                      float* const* x, float* const* dmid, const float* dD, float* const* dx, bool want_dx,
-                     float* edge_dvec, bool dvec_assign, bool prune, const ConvJit* jit, bool sender_ok) {
+                     float* edge_dvec, bool dvec_assign, bool prune, const ConvJit* jit, bool sender_ok, bool small_edges, bool use_planes,
+                     const float4* expanded) {
     const bool gen = conv_generic_forced();
     const void* jb0 = jit ? jit->bwd[0][want_dx ? 1 : 0][preloc ? 1 : 0] : nullptr;
     const void* jb1 = jit ? jit->bwd[1][want_dx ? 1 : 0][preloc ? 1 : 0] : nullptr;
@@ -17388,6 +17389,18 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
             } else {
                 LOUP_LAUNCH_BWD_L1(gconv_bwd_L1s, kGconvBwdL1sQS)
             }
+        } else if (small_edges && C == 128 && want_dx && preloc && !gen) {
+            // Eight blocks load the same receiver derivative and visit disjoint edges. Each edge
+            // has one owner for its force and uses the existing atomic sender accumulation.
+            gconv_bwd_L1<true, 128, true, 8><<<dim3(N, 8), 256, 128 * 44 * sizeof(float), st>>>(
+                N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
+                x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
+        } else if (use_planes && C == 128 && want_dx && preloc && !gen) {
+            const auto kernel = expanded ? gconv_bwd_planes<true, 128, true, true>
+                                         : gconv_bwd_planes<true, 128, true, false>;
+            kernel<<<N, 256, 128 * 40 * sizeof(float), st>>>(
+                N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
+                x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, expanded);
         } else {
             LOUP_LAUNCH_BWD_L1(gconv_bwd_L1, 44)
         }
