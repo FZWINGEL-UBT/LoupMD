@@ -13,10 +13,13 @@ the [FAQ](../faq.md).
 | `LOUPMD_CACHE` | directory | `~/.cache/loupmd` | the cache root (below) | `loupmd/cache.py` |
 | `LOUP_CACHE_DIR` | directory | unset | an older name of the cache root, used when `LOUPMD_CACHE` is unset; also the directory where the engine keeps its GEMM plan files (below); set from `LOUPMD_CACHE` when only that is set | `loupmd/cache.py`, `src/engine.cu` |
 | `LOUPMD_BENCH_STRUCTURES` | directories separated like `PATH` | unset | folders searched for the structure files of `loupmd bench` that are not shipped with the package | `loupmd/bench/suites.py` |
-| `LOUP_LIB` | path to a `libloupmd.so` | unset | the library this process loads, instead of the one shipped in the package (`loupmd/_lib/libloupmd.so`) or, in a source checkout, the one `make` installs at its root | `loupmd/_core.py` |
-| `LOUP_FT_LIB` | path to a `libloupmd_ft.so` | unset | pure-CUDA foundation fine-tuning library loaded by `loupgym.finetune`, instead of the wheel's (`loupgym/_lib`) or a checkout's (`make mace-ft-lib`) | `loupgym/_lib.py` |
-| `LOUP_LRSK_FT_LIB` | path to a `libloup_lrsk_full_train_v3.so` | unset | pure-CUDA `FastLR-SK` student training library loaded by `loupgym.distill`, instead of the wheel's or a checkout's (`make lrsk-train-lib`) | `loupgym/_lib.py` |
-| `LOUP_STRAIN_LIB` | path to a `libloupstrain.so` | unset | Loup-S training library loaded by `loupgym.fasttrain`, instead of the wheel's or a checkout's (`make train-lib`, `build/sm_XY/`) | `loupgym/fasttrain/cuda.py` |
+| `LOUP_LIB` | path to a `libloupmd.so` | unset | the library this process loads, instead of the one shipped in the package (`loupmd/_lib/libloupmd.so` or `loupmd/_lib/hip/libloupmd.so`) or, in a source checkout, `./libloupmd.so` / `build/hip/<arch>/libloupmd.so` | `loupmd/_core.py` |
+| `LOUP_GPU` | `cuda`, `hip`, `rocm` | auto-detect | override automatic GPU backend selection between the shipped CUDA and ROCm/HIP libraries | `loupmd/_core.py` |
+| `LOUP_ARCH` | HIP arch folder (e.g. `gfx942` or `gfx90a-gfx942-gfx1100`) | unset | select a checkout HIP build under `build/hip/<arch>/libloupmd.so` (falls back to `loupmd/_lib/hip/libloupmd.so`) | `loupmd/_core.py` |
+| `ROCM_PATH` | ROCm installation root | `/opt/rocm` | where LoupMD looks for `lib/libamdhip64.so`, `libhipblas.so`, `libhipfft.so`, `libhiprtc.so`, and `bin/hipcc` | `loupmd/_core.py`, `loupmd/kernels.py` |
+| `LOUP_FT_LIB` | path to a `libloupmd_ft.so` | unset | native foundation fine-tuning library loaded by the separate `loupgym` package ([LoupGYM](../loupgym/index.md)) | `loupgym._lib` |
+| `LOUP_LRSK_FT_LIB` | path to a `libloup_lrsk_full_train_v3.so` | unset | native `FastLR-SK` student training library loaded by `loupgym.distill` | `loupgym._lib` |
+| `LOUP_STRAIN_LIB` | path to a `libloupstrain.so` | unset | Loup-S training library loaded by `loupgym.fasttrain` | `loupgym.fasttrain.cuda` |
 | `LOUP_KERNEL_PATH` | directories separated like `PATH` | `<cache root>/lib` is appended | folders the engine searches for kernel plugins `loupmd-kernels-<signature>.so` when a bundle needs kernels the library was not built with | `loupmd/kernels.py`, `src/generic.cu` |
 | `LOUP_GATE_CACHE` | directory | `<cache root>/gate_refs` | where the accuracy gate keeps its cached MACE references | `loupmd/validate/references.py` |
 | `CUDA_HOME`, `CUDA_PATH` | CUDA toolkit root | unset | where `loupmd build-kernels` looks for `bin/nvcc` after the `PATH` and before `/usr/local/cuda` | `loupmd/kernels.py` |

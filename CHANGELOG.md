@@ -1,15 +1,32 @@
 # Changelog
 
-## Unreleased
+## 0.0.9 — 2026-12-12
 
-- Single-source AMD ROCm / HIP backend (`make GPU=hip`, `tools/build_hip.sh`) targeting `gfx90a` (MI200), `gfx942`
-  (MI300), and `gfx1100` (RDNA3) across the MD engine (`libloupmd.so`, `label-lib`), all three native LoupGYM training
-  libraries (`libloupmd_ft.so`, `libloup_lrsk_full_train_v3.so`, `libloupstrain.so`, `loupstrain_cli`), Python runtime
-  discovery (`LOUP_ARCH`, `loup_gpu_backend()`, `amd-smi`/`rocm-smi`, `ensure_fft`/`libhipfft`, `loupmd doctor` ROCm
-  checks), JIT product codegen (`loupmd/export/gen_product.py`), LAMMPS `ML-LOUPMD` / `loupmd/kk` (`Kokkos::HIP`),
-  offline static audit (`tools/check_rocm_port.py`), and offline register census (`make GPU=hip hip-census`).
-  Compiled and linked with ROCm 7.2.4 with zero undefined symbols; AMD GPU hardware validation pending
-  (`docs/guide/rocm.md`).
+- **MACE-POLAR-1 zero-extra-pass multipole readout and inhomogeneous external electrostatic field coupling** (`1afef86`,
+  Batatia et al. 2026, arXiv:2602.19411):
+  - Added C ABI entry points `loup_get_charges`, `loup_get_charges_device`, `loup_set_external_field`, and
+    `loup_get_external_field_adjoint`, exposed on `LoupEngine` and `ForceField` (`get_charges`, `get_charges_device`,
+    `set_external_field`, `clear_external_field`, `get_external_field_adjoint`).
+  - Supports per-atom smeared external potentials (`phi_ext`), gradients (`grad_phi_ext`), and optional symmetric
+    Hessians (`hess_phi_ext`) with exact total energy adjoints and conservative nuclear forces across both direct
+    k-space and smooth-PME mesh paths (`POLAR-1-S` and `POLAR-1-M`), restoring the zero-overhead default path when
+    cleared.
+- **Single-source AMD ROCm / HIP backend and dual-backend wheel binaries:**
+  - Single-source HIP build (`make GPU=hip`, `make wheel-hip-lib`, `tools/build_hip.sh`) targeting `gfx90a` (MI200),
+    `gfx942` (MI300), and `gfx1100` (RDNA3) across the MD engine (`libloupmd.so`, `label-lib`), Python runtime
+    auto-selection (`LOUP_GPU=hip|rocm|cuda`, `LOUP_ARCH`, `LOUP_LIB`, `loup_gpu_backend()`, `amd-smi`/`rocm-smi`,
+    `ensure_fft`/`libhipfft`, `loupmd doctor` ROCm checks), `hipcc` kernel plugins (`loupmd build-kernels`), JIT
+    product codegen (`loupmd/export/gen_product.py`), LAMMPS `ML-LOUPMD` / `loupmd/kk` (`Kokkos::HIP`), offline
+    static audit (`tools/check_rocm_port.py`), and offline register census (`make GPU=hip hip-census`).
+  - Two-stage Rocky Linux 8 `manylinux_2_28` wheel build (`tools/release/Dockerfile.wheel-rocm` + `Dockerfile.wheel`)
+    shipping both `loupmd/_lib/libloupmd.so` (CUDA 8.0–12.0) and `loupmd/_lib/hip/libloupmd.so` (ROCm `gfx90a`,
+    `gfx942`, `gfx1100`) under PyPI's 100 MB limit. Compiled and linked with ROCm 7.2.4 with zero undefined symbols;
+    AMD GPU hardware validation pending (`docs/guide/rocm.md`).
+- **Standalone `loupgym` split:** Extracted `loupgym` and its three native training libraries (`libloupmd_ft.so`,
+  `libloup_lrsk_full_train_v3.so`, `libloupstrain.so`, `loupstrain_cli`) into its own repository and distribution
+  ([FZWINGEL-UBT/LoupGYM](https://github.com/FZWINGEL-UBT/LoupGYM); install via `pip install loupgym` or
+  `pip install "loupmd[gym]"`), keeping `loupmd` a standalone MD/inference package and enabling dual CUDA + ROCm
+  wheels for both packages under PyPI's 100 MB limit.
 
 ## 0.0.8 (10 December 2026)
 

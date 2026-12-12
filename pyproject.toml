@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "loupmd"
 dynamic = ["version"]
-description = "Molecular dynamics with MACE potentials on a C++/CUDA engine"
+description = "Molecular dynamics with MACE potentials on a C++/CUDA and AMD ROCm/HIP engine"
 readme = "README.md"
 requires-python = ">=3.10"
 # MIT for LoupMD; BSD-3-Clause for the tensor-core GEMM kernels compiled from CUTLASS headers; LGPL-2.1-or-later
@@ -14,7 +14,7 @@ requires-python = ">=3.10"
 license = "MIT AND BSD-3-Clause AND LGPL-2.1-or-later"
 license-files = ["LICENSE", "NOTICE.md", "cubins/LICENSE.cutlass", "LICENSES/LGPL-2.1-or-later.txt"]
 authors = [{ name = "Fabian Zwingel" }]
-keywords = ["molecular dynamics", "MACE", "machine-learned interatomic potentials", "CUDA"]
+keywords = ["molecular dynamics", "MACE", "machine-learned interatomic potentials", "CUDA", "ROCm", "HIP"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: GPU :: NVIDIA CUDA",
@@ -60,6 +60,9 @@ docs = [
     "mkdocs-material>=9.5",
     "mkdocstrings[python]>=0.29",
 ]
+gym = [
+    "loupgym>=0.0.9",
+]
 
 [project.urls]
 Documentation = "https://fzwingel-ubt.github.io/LoupMD/"
@@ -68,23 +71,20 @@ Changelog = "https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/CHANGELOG.md
 
 [project.scripts]
 loupmd = "loupmd.cli:main"
-loupgym = "loupgym.cli:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "loupmd.__version__" }
 
 [tool.setuptools.packages.find]
-include = ["loupmd*", "loupgym*"]
+include = ["loupmd*"]
 
 [tool.setuptools.package-data]
-# _lib/ is filled by the wheel build (PLAN.md S2-T02) and is not tracked: the library, the tensor-core cubins, the
-# kernel manifest, the kernels' signature header (part of the bundle cache's key), and what `loupmd build-kernels`
-# compiles a plugin from (three headers and the generator).
-loupmd = ["_lib/*.so", "_lib/cubins/*", "_lib/generated_generic_manifest.json",
+# _lib/ is filled by the wheel build (PLAN.md S2-T02) and is not tracked: the CUDA library, the AMD ROCm/HIP
+# library (_lib/hip/), the tensor-core cubins, the kernel manifest, and what `loupmd build-kernels` compiles a
+# plugin from (headers and the generator).
+loupmd = ["_lib/*.so", "_lib/hip/*.so", "_lib/cubins/*", "_lib/generated_generic_manifest.json",
           "_lib/kernel-src/*",
           "bench/reference.json", "bench/structures/*", "export/_vendor/VERSION", "data/d3_tables.npz"]
-# loupgym's _lib/ is filled by the same build: its three training libraries (loupgym/_lib.py looks there).
-loupgym = ["_lib/*.so", "fasttrain/recipes/*.json", "distill/water_train.sh"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

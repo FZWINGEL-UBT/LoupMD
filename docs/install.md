@@ -1,7 +1,8 @@
 # Install
 
-LoupMD is a Python package with a compiled C++/CUDA library. It runs on Linux x86_64 with an NVIDIA GPU, and in
-WSL2 on Windows. It needs Python 3.10 or newer. The runtime needs no PyTorch and no CUDA compiler.
+LoupMD is a Python package with compiled C++/CUDA and AMD ROCm/HIP engine libraries. It runs on Linux x86_64 with an
+NVIDIA or AMD GPU, and in WSL2 on Windows (NVIDIA). It needs Python 3.10 or newer. The runtime needs no PyTorch and
+no GPU compiler.
 
 ```bash
 pip install "loupmd[export]"
@@ -15,9 +16,12 @@ The second checks the GPU, the driver and the libraries. The rest of this page e
 
 - **Linux x86_64** with glibc 2.28 or newer: the wheel is tagged `manylinux_2_28_x86_64`. On Windows, use WSL2 with
   the NVIDIA driver installed on Windows. The package does not run on native Windows or macOS.
-- **An NVIDIA GPU of compute capability 8.0 or newer** and a driver that runs CUDA 13. The wheel's library holds
-  code for compute capability 8.0, 8.6, 8.9, 9.0, 10.0 and 12.0, for example the A100, the RTX 30 and 40 series,
-  the H100, the B200 and the RTX 50 series.
+- **An NVIDIA GPU of compute capability 8.0 or newer** and a driver that runs CUDA 13. The wheel's CUDA library
+  (`loupmd/_lib/libloupmd.so`) holds code for compute capability 8.0, 8.6, 8.9, 9.0, 10.0 and 12.0, for example the
+  A100, the RTX 30 and 40 series, the H100, the B200 and the RTX 50 series.
+- **Or an AMD GPU with ROCm 7.2+:** The wheel also ships a prebuilt ROCm/HIP library (`loupmd/_lib/hip/libloupmd.so`)
+  for `gfx90a` (MI200), `gfx942` (MI300), and `gfx1100` (RDNA3) — **compiled and linked with ROCm 7.2.4 with zero
+  undefined symbols; AMD GPU hardware validation is pending** ([ROCm/HIP guide](guide/rocm.md)).
 - **Python 3.10 or newer.**
 
 The tensor-core GEMM kernels ship for compute capability 8.x, 9.x and 12.x. On a 10.x GPU the engine runs on its
@@ -91,6 +95,7 @@ pip install "loupmd[export]"
 | Extra | Installs | Needed for |
 |---|---|---|
 | `export` | torch 2.15.0, mace-torch 0.3.17, graph_longrange 0.4.4, cuequivariance 0.12.0, cuequivariance-torch 0.12.0 | exporting a checkpoint to a bundle, the accuracy gate (`check="gate"`, `loupmd validate`), `loupmd build-kernels` |
+| `gym` | `loupgym>=0.0.9` ([FZWINGEL-UBT/LoupGYM](https://github.com/FZWINGEL-UBT/LoupGYM)) | companion native fine-tuning (`loupgym finetune`) and student auto-distillation (`loupgym distill`) |
 
 torch 2.15 and mace-torch 0.3.17 need Python 3.11 or newer. On Python 3.10 the extra installs torch 2.14.1 and
 mace-torch 0.3.16, the last versions that support it. `graph_longrange` is the package MACE's POLAR-1 models are
@@ -160,20 +165,25 @@ built with needs its own kernels. `loupmd build-kernels MODEL` compiles them wit
 cache, which the engine then finds by itself. It needs a CUDA toolkit and the export extra; see
 [kernel plugins](guide/models.md#kernel-plugins).
 
-### AMD ROCm / HIP (from source)
+### AMD ROCm / HIP
 
-LoupMD also builds from the same single-source C++/GPU tree for AMD GPUs with ROCm 7.2+ (`hipcc`, `hipblas-dev`,
+Starting with `0.0.9`, the `loupmd` wheel includes a prebuilt ROCm/HIP engine library (`loupmd/_lib/hip/libloupmd.so`)
+for `gfx90a`, `gfx942`, and `gfx1100`, automatically selected when an AMD GPU is detected (override with `LOUP_GPU=hip`
+or `LOUP_GPU=cuda`). It uses the host system's ROCm 7.2+ runtime libraries (`libamdhip64.so`, `libhipblas.so`,
+`libhipfft.so`, `libhiprtc.so`) under `/opt/rocm` or `$ROCM_PATH`.
+
+You can also build directly from the same single-source C++/GPU tree with ROCm 7.2+ (`hipcc`, `hipblas-dev`,
 `hipfft-dev`, `rocm-llvm`). The ROCm/HIP libraries are **compiled and linked with ROCm 7.2.4 for `gfx90a`, `gfx942`,
 and `gfx1100` with zero undefined symbols; AMD GPU hardware validation is pending**:
 
 ```bash
 tools/build_hip.sh          # build/hip/gfx90a-gfx942-gfx1100/libloupmd.so
-tools/build_hip.sh --all    # engine + all 3 LoupGYM training libraries + loupstrain_cli
 export LOUP_ARCH=gfx90a-gfx942-gfx1100
 loupmd doctor
 ```
 
-See the [AMD ROCm / HIP guide](guide/rocm.md) for architecture details, LAMMPS Kokkos-HIP builds, and the pending
-hardware verification checklist.
+Training libraries (`libloupmd_ft.so`, `libloup_lrsk_full_train_v3.so`, `libloupstrain.so`) are packaged separately in
+[`loupgym`](loupgym/index.md) (`pip install "loupmd[gym]"`). See the [AMD ROCm / HIP guide](guide/rocm.md) for
+architecture details, LAMMPS Kokkos-HIP builds, and the pending hardware verification checklist.
 
 Next: [the quickstart](quickstart.md).

@@ -110,7 +110,8 @@ rounding, are distributed under **LGPL-2.1-or-later**, not MIT. Each starts with
 The records of `loupmd/optimize/__init__.py` and `loupmd/integrators.py` and the classes of `loupmd/ase/` take
 ASE's argument names and defaults (an interface, not ported code) and are MIT.
 
-**The compiled library.** `libloupmd.so` (in the wheel: `loupmd/_lib/libloupmd.so`) is linked from these kernels
+**The compiled library.** `libloupmd.so` (in the wheel: `loupmd/_lib/libloupmd.so` for CUDA and
+`loupmd/_lib/hip/libloupmd.so` for AMD ROCm/HIP) is linked from these kernels
 and the rest of the engine, and is distributed under LGPL-2.1-or-later as a whole; the other source files it is
 built from stay MIT. The complete source of a release's library is this repository at the tag of that version
 (`v<version>`, <https://github.com/FZWINGEL-UBT/LoupMD>), and `tools/release/` holds the build. The package loads
@@ -165,9 +166,13 @@ LGPL-2.1-or-later, as decision O6 did for the optimisers. The commits before tha
 
 ## Run-time libraries that are not shipped
 
-The wheel ships `libloupmd.so` and depends on NVIDIA's CUDA run-time libraries through the `cuda-toolkit` package
-(cuBLAS, cuBLASLt, the CUDA runtime and, for the split dispersion sum, cuFFT, which the library opens with
-`dlopen`). They are installed by pip under NVIDIA's licence and are not part of LoupMD's distribution.
+The wheel ships `loupmd/_lib/libloupmd.so` (CUDA) and `loupmd/_lib/hip/libloupmd.so` (AMD ROCm/HIP). On NVIDIA GPUs
+it depends on NVIDIA's CUDA run-time libraries through the `cuda-toolkit` package (cuBLAS, cuBLASLt, the CUDA
+runtime and, for the split dispersion sum and smooth-PME mesh, cuFFT, which the library opens with `dlopen`). They
+are installed by pip under NVIDIA's licence and are not part of LoupMD's distribution. On AMD GPUs the HIP binary
+links dynamically against the host system's ROCm 7.2+ runtime (`libamdhip64`, `libhipblas`, and via `dlopen`
+`libhipfft` and `libhiprtc`), which are provided by the host ROCm installation under AMD's licences and are not
+shipped in the wheel.
 
 ## Licences of the run-time dependencies
 

@@ -23,7 +23,8 @@ loupmd doctor
 ```
 
 LoupMD is on [PyPI](https://pypi.org/project/loupmd/). It needs Linux x86_64 or WSL2, an NVIDIA GPU of compute
-capability 8.0 or newer and Python 3.10 or newer; [install](install.md) has the details. The
+capability 8.0 or newer (or an AMD GPU with ROCm 7.2+, see the [ROCm/HIP guide](guide/rocm.md); AMD hardware
+validation pending), and Python 3.10 or newer; [install](install.md) has the details. The
 [releases](https://github.com/FZWINGEL-UBT/LoupMD/releases) on GitHub hold each version's files with their
 checksums, and the [changelog](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/CHANGELOG.md) lists what each
 version brought.
@@ -41,9 +42,9 @@ version brought.
   repository's `lammps/` folder (GPL-2.0, built into LAMMPS, not in the wheel;
   [its guide](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/lammps/README.md)).
 - Direct loading of pre-built `.loup` bundles (`lm.load("finetuned.loup")`, zero PyTorch needed; [models](guide/models.md#direct-loup-bundles)).
-- **LoupGYM** (`loupgym`): companion training package for pure-CUDA foundation MACE fine-tuning (`loupgym finetune`,
-  ~20× faster than PyTorch+CuEq) and automatic student distillation (`loupgym distill`, `< 0.05 µs/atom` MD students);
-  see [LoupGYM](loupgym/index.md).
+- **LoupGYM** (`loupgym`, separate package via `pip install "loupmd[gym]"`): companion training package for native
+  GPU foundation MACE fine-tuning (`loupgym finetune`, ~20× faster than PyTorch+CuEq) and automatic student
+  distillation (`loupgym distill`, `< 0.05 µs/atom` MD students); see [LoupGYM](loupgym/index.md).
 
 ## Accuracy
 

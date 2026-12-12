@@ -63,37 +63,43 @@ skipped. The LAMMPS tests (`tests/gpu/test_lammps*.py`) also need `LOUPMD_LMP`, 
 
 ## Build the wheel
 
-The wheel holds one library with code for compute capability 8.0, 8.6, 8.9, 9.0, 10.0 and 12.0. It is built in a
-container, so the host needs docker and git, and neither a GPU nor a CUDA toolkit:
+The wheel holds both the NVIDIA CUDA engine library (`loupmd/_lib/libloupmd.so`, compute capability 8.0, 8.6, 8.9,
+9.0, 10.0 and 12.0) and the AMD ROCm/HIP engine library (`loupmd/_lib/hip/libloupmd.so`, `gfx90a`, `gfx942`, and
+`gfx1100`). It is built in two Rocky Linux 8 containers, so the host needs docker and git, and neither a GPU nor a
+CUDA/ROCm toolkit:
 
 ```bash
 tools/release/build_wheel.sh            # dist/loupmd-<version>-py3-none-manylinux_2_28_x86_64.whl
 pip install "dist/loupmd-<version>-py3-none-manylinux_2_28_x86_64.whl[export]"
 ```
 
-The script builds `git archive` of a commit, so nothing uncommitted is in the wheel. The build image (NVIDIA's
-CUDA 13.3 development image on Rocky Linux 8, about 12 GB) is made on first use from
-`tools/release/Dockerfile.wheel`. Rocky Linux 8 has glibc 2.28, which is what makes the library a
-`manylinux_2_28` one.
+The script builds `git archive` of a commit, so nothing uncommitted is in the wheel. Stage 1 builds the fat
+ROCm/HIP library in `tools/release/Dockerfile.wheel-rocm` (ROCm 7.2.4 on Rocky Linux 8), and Stage 2 builds the
+6-architecture CUDA library and packages the wheel in `tools/release/Dockerfile.wheel` (CUDA 13.3.0 on Rocky
+Linux 8). Rocky Linux 8 has glibc 2.28, which keeps both libraries within `manylinux_2_28`.
 
 | Variable | Meaning | Default |
 |---|---|---|
 | `LOUPMD_WHEEL_REF` | the commit to build | `HEAD` |
-| `LOUPMD_WHEEL_ARCHS` | the compute capabilities, for a quick build (for example `"89 120"`) | all six |
-| `LOUPMD_WHEEL_IMAGE` | the name of the build image | `loupmd-wheel-build:cuda13.3-rocky8` |
-| `LOUPMD_WHEEL_JOBS` | the number of `make` jobs in the container; each nvcc compiles its architectures in parallel threads (`WHEEL_THREADS` in the `Makefile`) | 6 |
+| `LOUPMD_WHEEL_ARCHS` | the CUDA compute capabilities, for a quick build (for example `"89 120"`) | all six |
+| `LOUPMD_WHEEL_HIP_ARCH` | the AMD ROCm targets | `gfx90a,gfx942,gfx1100` |
+| `LOUPMD_WHEEL_SKIP_HIP` | set to `1` to skip Stage 1 and build a CUDA-only wheel | `0` |
+| `LOUPMD_WHEEL_IMAGE` | the name of the CUDA build image | `loupmd-wheel-build:cuda13.3.0-rocky8` |
+| `LOUPMD_WHEEL_ROCM_IMAGE` | the name of the ROCm build image | `loupmd-wheel-build:rocm7.2.4-rocky8` |
+| `LOUPMD_WHEEL_JOBS` | the number of `make` jobs in each container; each nvcc compiles its architectures in parallel threads (`WHEEL_THREADS` in the `Makefile`) | 6 |
 | `LOUPMD_WHEEL_MAX_BYTES` | the largest wheel the build accepts | 100000000 (PyPI's limit per file) |
 | `DOCKER` | the docker command | `docker` |
 
-Inside the container the build checks its own result: that the wheel is no larger than PyPI takes, that the
-library holds code for every target, that it asks for no newer glibc or libstdc++ symbols than the tag allows, and
-that the wheel holds every file of the package and nothing else. The device code is compressed for size
-(`WHEEL_COMPRESS` in the `Makefile`, `--compress-mode=size`), which keeps 0.0.4's wheel under PyPI's limit; a GPU
-decompresses its own architecture's code when the library loads. The CUDA libraries are not in the wheel. They come from NVIDIA's pip wheels, which the package
-pins ([install](install.md#cuda-run-time-libraries)).
+Inside the container the build checks its own result: that the wheel is no larger than PyPI takes, that the CUDA
+and ROCm libraries hold code for every target, that neither asks for newer glibc or libstdc++ symbols than the tag
+allows, and that the wheel holds every file of the package and nothing else. The CUDA device code is compressed
+for size (`WHEEL_COMPRESS` in the `Makefile`, `--compress-mode=size`), which keeps the dual-backend wheel under
+PyPI's limit; a GPU decompresses its own architecture's code when the library loads. Neither the CUDA nor the ROCm
+runtime libraries are copied into the wheel. The CUDA libraries come from NVIDIA's pip wheels, which the package
+pins ([install](install.md#cuda-run-time-libraries)); ROCm libraries come from the host ROCm 7.2+ installation.
 
-`make wheel-lib` builds only the wheel's library, into `build/wheel/libloupmd.so`, on a machine with a CUDA
-toolkit. `WHEEL_ARCHS="89 120"` narrows it.
+`make wheel-lib` builds only the wheel's CUDA library into `build/wheel/libloupmd.so` (`WHEEL_ARCHS="89 120"` narrows
+it), and `make GPU=hip wheel-hip-lib` builds the wheel's ROCm/HIP library into `build/wheel-hip/libloupmd.so`.
 
 ## Make a release
 

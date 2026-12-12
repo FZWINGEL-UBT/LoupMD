@@ -27,32 +27,48 @@ run = lm.md("cell.cif", model=ft.bundle_path, temperature_K=300, steps=10_000, o
 
 ## Installing
 
-`loupgym` ships in the `loupmd` wheel: `pip install "loupmd[export]"` installs both packages and the `loupgym`
-command. The trainers drive mace-torch models, so they need the `export` extra's torch and mace-torch; `loupmd`
-itself does not.
-
-The wheel carries LoupGYM's three pure-CUDA training libraries in `loupgym/_lib`, built for the same GPU
-generations as `libloupmd.so` (compute capability 8.0, 8.6, 8.9, 9.0, 10.0 and 12.0). They are separate shared
-libraries, never linked into `libloupmd.so`.
-
-## Building the native CUDA training libraries in a checkout
-
-From a source checkout, build the libraries for your own GPU:
+Starting with **0.0.9**, `loupgym` is distributed as its own package and repository
+([FZWINGEL-UBT/LoupGYM](https://github.com/FZWINGEL-UBT/LoupGYM)) so both `loupmd` and `loupgym` can ship dual
+NVIDIA CUDA and AMD ROCm/HIP binaries inside PyPI's 100 MB wheel limit:
 
 ```bash
-# Pure-CUDA foundation MACE fine-tuning library (libloupmd_ft.so)
-make -j4 mace-ft-lib CUDA_ARCH=sm_120
-
-# Pure-CUDA FastLR-SK student distillation library (build/libloup_lrsk_full_train_v3.so)
-make -j4 lrsk-train-lib CUDA_ARCH=sm_120
-
-# Loup-S training library of loupgym.fasttrain (build/sm_120/libloupstrain.so)
-make -j4 train-lib CUDA_ARCH=sm_120
+pip install loupgym                # installs loupgym and pulls in loupmd>=0.0.9
+# or install alongside loupmd:
+pip install "loupmd[gym]"
+# include PyTorch and mace-torch for bundle export / PyTorch fallback:
+pip install "loupmd[export,gym]"
 ```
 
-Replace `sm_120` with your GPU's compute capability (`sm_80` for A100, `sm_86` for RTX A4000 / 30-series, `sm_89` for RTX 4000 Ada / L4 / 40-series, `sm_120` for RTX 50-series). `make wheel-train-libs` builds all three for the wheel's GPU generations in `build/wheel` (`WHEEL_ARCHS` narrows the list).
+The `loupgym` `manylinux_2_28` wheel carries LoupGYM's three native training libraries (`libloupmd_ft.so`,
+`libloup_lrsk_full_train_v3.so`, `libloupstrain.so`) for both NVIDIA CUDA (`loupgym/_lib/`, compute capability
+8.0, 8.6, 8.9, 9.0, 10.0 and 12.0) and AMD ROCm/HIP (`loupgym/_lib/hip/`, `gfx90a`, `gfx942` and `gfx1100`;
+compiled and linked with ROCm 7.2.4 with zero undefined symbols, AMD GPU hardware validation pending). They are
+separate shared libraries, never linked into `libloupmd.so`.
 
-When `loupgym` runs, [loupgym/_lib.py](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/loupgym/_lib.py) locates the libraries automatically: first the path in `LOUP_FT_LIB`, `LOUP_LRSK_FT_LIB` or `LOUP_STRAIN_LIB` (see [environment variables](../reference/environment.md)), then the wheel's copies, then a checkout's builds.
+## Building the native training libraries in a checkout
+
+From a [LoupGYM](https://github.com/FZWINGEL-UBT/LoupGYM) source checkout, build the libraries for your own GPU:
+
+```bash
+git clone https://github.com/FZWINGEL-UBT/LoupGYM.git
+cd LoupGYM
+
+# NVIDIA CUDA (replace sm_120 with sm_80, sm_86, sm_89, sm_90, sm_100, or sm_120)
+make -j4 mace-ft-lib CUDA_ARCH=sm_120
+make -j4 lrsk-train-lib CUDA_ARCH=sm_120
+make -j4 train-lib CUDA_ARCH=sm_120
+
+# AMD ROCm / HIP (gfx90a, gfx942, gfx1100; ROCm 7.2+)
+tools/build_hip.sh --all
+```
+
+`make wheel-train-libs` builds all three CUDA libraries in `build/wheel` (`WHEEL_ARCHS` narrows the list), and
+`make GPU=hip wheel-hip-train-libs` builds all three ROCm/HIP libraries in `build/wheel-hip`.
+
+When `loupgym` runs, [loupgym/_lib.py](https://github.com/FZWINGEL-UBT/LoupGYM/blob/main/loupgym/_lib.py) locates
+the libraries automatically: first `LOUP_FT_LIB`, `LOUP_LRSK_FT_LIB` or `LOUP_STRAIN_LIB` (see
+[environment variables](../reference/environment.md)), then the wheel's CUDA or HIP copies (`LOUP_GPU=cuda|hip`
+overrides auto-detection), then a checkout's builds.
 
 ## Next steps
 

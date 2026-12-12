@@ -1,8 +1,14 @@
 # AMD ROCm / HIP Backend
 
-LoupMD compiles the same single-source C++/GPU engine (`libloupmd.so`), training libraries (`libloupmd_ft.so`,
-`libloup_lrsk_full_train_v3.so`, `libloupstrain.so`, `loupstrain_cli`), and LAMMPS `ML-LOUPMD` package for both NVIDIA
-CUDA and AMD ROCm / HIP.
+LoupMD compiles the same single-source C++/GPU engine (`libloupmd.so`) and LAMMPS `ML-LOUPMD` package for both
+NVIDIA CUDA and AMD ROCm / HIP. Starting with **0.0.9**, the `loupmd` `manylinux_2_28` wheel ships prebuilt binaries
+for both backends — NVIDIA CUDA at `loupmd/_lib/libloupmd.so` and AMD ROCm/HIP at `loupmd/_lib/hip/libloupmd.so`
+(`gfx90a`, `gfx942`, `gfx1100`) — and automatically selects the matching library for the detected GPU.
+
+The companion training libraries (`libloupmd_ft.so`, `libloup_lrsk_full_train_v3.so`, `libloupstrain.so`) are
+distributed in the separate [`loupgym`](../loupgym/index.md) package (`pip install loupgym` or
+`pip install "loupmd[gym]"`, [FZWINGEL-UBT/LoupGYM](https://github.com/FZWINGEL-UBT/LoupGYM)), which ships its own
+dual CUDA + ROCm/HIP wheel.
 
 !!! warning "AMD hardware validation pending"
     The ROCm/HIP port is **compiled and linked with ROCm 7.2.4 for `gfx90a`, `gfx942`, and `gfx1100` with zero
@@ -42,7 +48,25 @@ and SASS unchanged:
      CUTLASS `.cubin` files are CUDA-only and guarded under `#if !defined(LOUP_HIP)`; HIP runs standard HIP graphs or
      stream launches and skips cubin loading.
 
-## Building for ROCm / HIP
+## Prebuilt Wheel & Runtime Selection
+
+Install `loupmd` as usual (`pip install "loupmd[export]"` or `pip install loupmd`) on a Linux x86_64 host with
+ROCm 7.2+ runtime libraries (`libamdhip64.so`, `libhipblas.so`, `libhipfft.so`, `libhiprtc.so`) installed under
+`/opt/rocm` (or `$ROCM_PATH`):
+
+- When an AMD ROCm GPU is detected (and no NVIDIA GPU is present), `loupmd` automatically loads
+  `loupmd/_lib/hip/libloupmd.so` and preloads the host ROCm runtime libraries.
+- Override automatic selection with `LOUP_GPU=hip` (or `LOUP_GPU=rocm`), `LOUP_GPU=cuda`, `LOUP_ARCH=gfx942`, or an
+  explicit `LOUP_LIB=/path/to/libloupmd.so`.
+- `loupmd build-kernels` automatically compiles custom symmetric-contraction kernel plugins with `hipcc` when the
+  HIP backend is active (or when `--arch gfx...` is passed).
+
+```bash
+loupmd doctor
+python -c "import loupmd as lm; print(lm.runtime_info())"
+```
+
+## Building from Source for ROCm / HIP
 
 Requires ROCm 7.2+ (`hipcc`, `hip-dev`, `rocm-llvm`, `hipblas-dev`, `hipfft-dev`):
 
@@ -50,36 +74,24 @@ Requires ROCm 7.2+ (`hipcc`, `hip-dev`, `rocm-llvm`, `hipblas-dev`, `hipfft-dev`
 # Default fat engine library: gfx90a (MI200) + gfx942 (MI300) + gfx1100 (RDNA3)
 tools/build_hip.sh
 
-# Build all 4 shared libraries (libloupmd.so, libloupmd_ft.so,
-# libloup_lrsk_full_train_v3.so, libloupstrain.so) + loupstrain_cli
-tools/build_hip.sh --all
+# Wheel library (build/wheel-hip/libloupmd.so)
+tools/build_hip.sh --wheel
 
 # Single target (e.g., MI300)
-HIP_ARCH=gfx942 tools/build_hip.sh --all
+HIP_ARCH=gfx942 tools/build_hip.sh
 
 # Strict FP32 convolution-table teacher library
 make -j12 GPU=hip label-lib
 ```
 
-All HIP objects and binaries live under `build/hip/<targets-joined-by-hyphen>/` (for example
-`build/hip/gfx90a-gfx942-gfx1100/libloupmd.so`), leaving CUDA builds at `./libloupmd.so` untouched.
-
-### Loading from Python and LoupGYM
-
-Point LoupMD and LoupGYM at a HIP build using `LOUP_ARCH` or `LOUP_LIB` (when no CUDA `libloupmd.so` exists in the
-checkout, or on an AMD-only machine, `build/hip/*/libloupmd.so` is discovered automatically):
+Checkout HIP objects and binaries live under `build/hip/<targets-joined-by-hyphen>/` (for example
+`build/hip/gfx90a-gfx942-gfx1100/libloupmd.so`), leaving CUDA builds at `./libloupmd.so` untouched. Point Python at
+a checkout HIP build with `LOUP_ARCH` or `LOUP_LIB`:
 
 ```bash
 export LOUP_ARCH=gfx90a-gfx942-gfx1100
 # or: export LOUP_LIB=/path/to/LoupMD/build/hip/gfx90a-gfx942-gfx1100/libloupmd.so
-
-loupmd doctor
-python -c "import loupmd as lm; print(lm.runtime_info())"
 ```
-
-LoupGYM training modules (`loupgym.finetune`, `loupgym.distill`, `loupgym.fasttrain`) resolve their matching HIP
-libraries from `LOUP_ARCH`, the sibling directory of `LOUP_LIB`, or their individual overrides (`LOUP_FT_LIB`,
-`LOUP_LRSK_FT_LIB`, `LOUP_STRAIN_LIB`).
 
 ### LAMMPS with Kokkos-HIP
 
@@ -117,8 +129,9 @@ tools/build_hip.sh --census
 ### Offline Register Census (ROCm 7.2.4)
 
 Measured with `hipcc -O3 -std=c++17 -x hip -DLOUP_HIP -Rpass-analysis=kernel-resource-usage` across all 19 engine
-translation units in `libloupmd.so` (matching `make GPU=hip hip-census`) and all 4 LoupGYM training units
-(`mace_ft_train.cu`, `lrsk_train.cu`, `lrsk_full_train.cu`, `strain.cu`; 23 units / 4,196 kernels per architecture):
+translation units in `libloupmd.so` (matching `make GPU=hip hip-census`) and all 4 companion LoupGYM training units
+(`mace_ft_train.cu`, `lrsk_train.cu`, `lrsk_full_train.cu`, `strain.cu`, split into
+[FZWINGEL-UBT/LoupGYM](https://github.com/FZWINGEL-UBT/LoupGYM) in `0.0.9`; 23 units / 4,196 kernels per architecture):
 
 | Scope / Target | Total Kernels | Spilling Kernels | Max VGPRs | Max Scratch (B/lane) | Notes |
 | --- | ---: | ---: | ---: | ---: | --- |

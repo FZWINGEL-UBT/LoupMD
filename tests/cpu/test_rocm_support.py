@@ -19,7 +19,6 @@ from loupmd.bench import protocol
 from loupmd.cli import doctor
 from loupmd.errors import LoupError
 from loupmd.export import gen_product
-from loupgym import _lib as gym_lib
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -172,7 +171,7 @@ def test_parse_amd_smi_processes_json_and_bench_fallback(monkeypatch):
     rec = protocol.make_record(
         [row], protocol.PROTOCOLS["quick"], "quick", desc,
         {"label": "omat0-medium", "file": "m.model", "sha256": "a" * 64, "head": None},
-        "0.0.8+deadbeef", "0.0.8",
+        "0.0.9+deadbeef", "0.0.9",
     )
     assert protocol.validate_record(rec) == []
 
@@ -269,31 +268,6 @@ def test_ensure_fft_loads_hipfft_when_backend_is_hip(tmp_path, monkeypatch):
     assert not any("libcufft" in t for t in tried)
 
 
-def test_loupgym_discovers_hip_training_libraries(tmp_path, monkeypatch):
-    hip_dir = tmp_path / "build" / "hip" / "gfx90a-gfx942-gfx1100"
-    hip_dir.mkdir(parents=True)
-    for name in ("libloupmd_ft.so", "libloup_lrsk_full_train_v3.so", "libloupstrain.so"):
-        (hip_dir / name).write_bytes(b"")
-
-    monkeypatch.setattr(gym_lib, "_PKG_DIR", tmp_path / "loupgym")
-    monkeypatch.setattr(gym_lib, "_REPO_ROOT", tmp_path)
-    for var in ("LOUP_FT_LIB", "LOUP_LRSK_FT_LIB", "LOUP_STRAIN_LIB", "LOUP_LIB", "LOUP_GPU"):
-        monkeypatch.delenv(var, raising=False)
-
-    monkeypatch.setenv("LOUP_ARCH", "gfx90a-gfx942-gfx1100")
-    assert gym_lib.find_native_lib("libloupmd_ft.so", env_var="LOUP_FT_LIB") == hip_dir / "libloupmd_ft.so"
-    assert (
-        gym_lib.find_native_lib("libloup_lrsk_full_train_v3.so", env_var="LOUP_LRSK_FT_LIB")
-        == hip_dir / "libloup_lrsk_full_train_v3.so"
-    )
-    assert gym_lib.find_native_lib("libloupstrain.so", env_var="LOUP_STRAIN_LIB") == hip_dir / "libloupstrain.so"
-
-    # Also resolves via LOUP_LIB sibling directory when LOUP_ARCH is unset
-    monkeypatch.delenv("LOUP_ARCH")
-    monkeypatch.setenv("LOUP_LIB", str(hip_dir / "libloupmd.so"))
-    assert gym_lib.find_native_lib("libloupmd_ft.so", env_var="LOUP_FT_LIB") == hip_dir / "libloupmd_ft.so"
-
-
 # ----------------------------------------------------------------------------------- runtime_info & doctor on ROCm
 
 def test_runtime_info_reports_hip_backend_and_amd_gpu(tmp_path, monkeypatch):
@@ -304,7 +278,7 @@ def test_runtime_info_reports_hip_backend_and_amd_gpu(tmp_path, monkeypatch):
     monkeypatch.setattr(_core, "_LIB", None)
     monkeypatch.setattr(_core, "_LIB_PATH", None)
     monkeypatch.setattr(_core, "library_path", lambda: hip_lib)
-    monkeypatch.setattr(_core, "library_version", lambda: "0.0.8+abcdef0123456789")
+    monkeypatch.setattr(_core, "library_version", lambda: "0.0.9+abcdef0123456789")
     monkeypatch.setattr(_gpu, "rocm_version", lambda: "7.2.4")
     monkeypatch.setattr(_gpu, "query_amd_gpus", lambda: [
         {"index": 0, "name": "AMD Instinct MI300X", "arch": "gfx942", "driver": "6.10.5", "vram_mb": 196608.0,
@@ -334,7 +308,7 @@ def test_doctor_checks_rocm_libraries_on_amd_gpu(tmp_path, monkeypatch):
          "utilization_percent": 0, "vendor": "amd", "rocm_version": "7.2.4"}
     ])
     monkeypatch.setattr(doctor, "probe_rocm_runtime_library", lambda name: checked_rocm.append(name))
-    monkeypatch.setattr(doctor, "probe_library", lambda: (hip_lib, "0.0.8+abcdef0123456789"))
+    monkeypatch.setattr(doctor, "probe_library", lambda: (hip_lib, "0.0.9+abcdef0123456789"))
     monkeypatch.setattr(doctor, "probe_module", lambda name: True)
     monkeypatch.setenv("LOUPMD_CACHE", str(tmp_path / "cache"))
     monkeypatch.setenv("LOUPMD_MODELS", str(tmp_path / "models"))
@@ -496,56 +470,6 @@ def test_core_dual_backend_wheel_auto_selection(tmp_path, monkeypatch):
     monkeypatch.setenv("LOUP_GPU", "hip")
     monkeypatch.setenv("LOUP_LIB", str(custom))
     assert _core.library_path() == custom
-
-
-def test_loupgym_dual_backend_wheel_selection_and_preloads(tmp_path, monkeypatch):
-    pkg = tmp_path / "loupgym"
-    (pkg / "_lib" / "hip").mkdir(parents=True)
-    names = ("libloupmd_ft.so", "libloup_lrsk_full_train_v3.so", "libloupstrain.so")
-    for name in names:
-        (pkg / "_lib" / name).write_bytes(b"")
-        (pkg / "_lib" / "hip" / name).write_bytes(b"")
-
-    preloads = []
-    monkeypatch.setattr(_core, "_preload_nvidia_libs", lambda: preloads.append("nvidia"))
-    monkeypatch.setattr(_core, "_preload_rocm_libs", lambda: preloads.append("rocm"))
-    monkeypatch.setattr(gym_lib, "_PKG_DIR", pkg)
-    monkeypatch.setattr(gym_lib, "_REPO_ROOT", tmp_path)
-    for var in ("LOUP_FT_LIB", "LOUP_LRSK_FT_LIB", "LOUP_STRAIN_LIB", "LOUP_LIB", "LOUP_ARCH", "LOUP_GPU"):
-        monkeypatch.delenv(var, raising=False)
-
-    # Auto on NVIDIA: picks _lib/<name> and preloads NVIDIA libs
-    monkeypatch.setattr(gym_lib, "_has_nvidia_gpu", lambda: True)
-    monkeypatch.setattr(gym_lib, "_has_rocm_gpu", lambda: False)
-    for name in names:
-        preloads.clear()
-        assert gym_lib.find_native_lib(name) == pkg / "_lib" / name
-        assert preloads == ["nvidia"]
-
-    # Auto on AMD ROCm: picks _lib/hip/<name> and preloads ROCm libs
-    monkeypatch.setattr(gym_lib, "_has_nvidia_gpu", lambda: False)
-    monkeypatch.setattr(gym_lib, "_has_rocm_gpu", lambda: True)
-    for name in names:
-        preloads.clear()
-        assert gym_lib.find_native_lib(name) == pkg / "_lib" / "hip" / name
-        assert preloads == ["rocm"]
-        preloads.clear()
-        assert gym_lib.shipped_lib(name) == pkg / "_lib" / "hip" / name
-        assert preloads == ["rocm"]
-
-    # Explicit LOUP_GPU=rocm overrides NVIDIA presence; LOUP_GPU=cuda overrides ROCm presence
-    monkeypatch.setattr(gym_lib, "_has_nvidia_gpu", lambda: True)
-    monkeypatch.setenv("LOUP_GPU", "rocm")
-    preloads.clear()
-    assert gym_lib.find_native_lib("libloupmd_ft.so", env_var="LOUP_FT_LIB") == pkg / "_lib" / "hip" / "libloupmd_ft.so"
-    assert preloads == ["rocm"]
-
-    monkeypatch.setattr(gym_lib, "_has_nvidia_gpu", lambda: False)
-    monkeypatch.setattr(gym_lib, "_has_rocm_gpu", lambda: True)
-    monkeypatch.setenv("LOUP_GPU", "cuda")
-    preloads.clear()
-    assert gym_lib.find_native_lib("libloupmd_ft.so", env_var="LOUP_FT_LIB") == pkg / "_lib" / "libloupmd_ft.so"
-    assert preloads == ["nvidia"]
 
 
 def test_kernels_headers_and_hipcc_plugin_build(tmp_path, monkeypatch):

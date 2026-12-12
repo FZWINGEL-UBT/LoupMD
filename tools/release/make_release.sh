@@ -6,13 +6,14 @@
 # Writes dist/release-<version>-<commit>/ with
 #   loupmd-<version>-src.tar.gz    `git archive` of the commit: the whole source tree (library, generators, tests,
 #                                  documentation), which is what builds the library;
-#   loupmd-<version>-*.whl         the wheel, built from the same archive in the build container (build_wheel.sh:
-#                                  every compute capability, manylinux_2_28);
+#   loupmd-<version>-*.whl         the dual-backend wheel, built from the same archive in the build containers
+#                                  (build_wheel.sh: NVIDIA CUDA 8.0-12.0 + AMD ROCm/HIP gfx90a/gfx942/gfx1100,
+#                                  manylinux_2_28);
 #   SHA256SUMS                     the SHA-256 of each.
 # and runs `twine check --strict` on the wheel inside the build image. No source distribution is made: an sdist
-# could not build the CUDA library on the user's machine, so the wheel is the package and the source tarball is the
+# could not build the GPU libraries on the user's machine, so the wheel is the package and the source tarball is the
 # source release. Uploading (PyPI, GitHub) is the owner's step (S7-T08) and is not done here.
-# Needs git and docker (the build image of tools/release/Dockerfile.wheel); runs in Git Bash on Windows too.
+# Needs git and docker (tools/release/Dockerfile.wheel and Dockerfile.wheel-rocm); runs in Git Bash on Windows too.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
