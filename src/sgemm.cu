@@ -5,7 +5,7 @@
 // pipe at 200+ registers and 8 warps per SM. Products with a transposed B use a transposed copy of B (always a model
 // weight; see sgemm_rm). Every output is one in-order fmaf chain over k, as in cuBLAS' SIMT kernels (bit-identical
 // results on the tested shapes).
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 #include <cstddef>
 #include <cstdint>
 
@@ -21,12 +21,30 @@ template <int BN>
 constexpr int smem_bytes() { return kStages * (128 * kBK + kBK * BN) * (int)sizeof(float); }  // 48 KB / 36 KB
 
 __device__ __forceinline__ void cp_async16(void* smem, const void* gmem, bool full) {
+#if !defined(LOUP_HIP)
     const unsigned s = (unsigned)__cvta_generic_to_shared(smem);
     const int n = full ? 16 : 0;  // 0 source bytes: zero-fill (rows >= M, columns >= N)
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(s), "l"(gmem), "r"(n));
+#else
+    *reinterpret_cast<float4*>(smem) =
+        full ? *reinterpret_cast<const float4*>(gmem) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+#endif
 }
-__device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;"); }
-__device__ __forceinline__ void cp_async_wait_one_pending() { asm volatile("cp.async.wait_group %0;" ::"n"(kStages - 2)); }
+__device__ __forceinline__ void cp_async_commit() {
+#if !defined(LOUP_HIP)
+    asm volatile("cp.async.commit_group;");
+#endif
+}
+__device__ __forceinline__ void cp_async_wait_one_pending() {
+#if !defined(LOUP_HIP)
+    asm volatile("cp.async.wait_group %0;" ::"n"(kStages - 2));
+#endif
+}
+__device__ __forceinline__ void cp_async_wait_all() {
+#if !defined(LOUP_HIP)
+    asm volatile("cp.async.wait_group 0;");
+#endif
+}
 
 // Epilogue of sgemm128_kernel<8, true, true, DEG> for dgout_l = A @ W_2[l]^T (B: its [K, N] copy, N = g.C): degree
 // l's share of gate_bwd_kernel (generic.cu) instead of the dgout_l store. DEG = 2l + 1 rows per atom; the tile's
@@ -162,7 +180,7 @@ __global__ void __launch_bounds__(256, 2) sgemm128_kernel(int M, int N, int K, c
 #pragma unroll
         for (int j = 0; j < TN; ++j) acc[i][j] = 0.0f;
     for (int kt = 0; kt < nk; ++kt) {
-        if (kt + 1 == nk) asm volatile("cp.async.wait_group 0;");
+        if (kt + 1 == nk) cp_async_wait_all();
         else cp_async_wait_one_pending();
         __syncthreads();  // stage kt landed for every thread; stage kt - 1 is free for reuse
         if (kt + kStages - 1 < nk) {
@@ -264,7 +282,7 @@ __global__ void __launch_bounds__(256, 2) sgemm96_kernel(int M, int N, int K, co
 #pragma unroll
         for (int j = 0; j < 6; ++j) acc[i][j] = 0.0f;
     for (int kt = 0; kt < nk; ++kt) {
-        if (kt + 1 == nk) asm volatile("cp.async.wait_group 0;");
+        if (kt + 1 == nk) cp_async_wait_all();
         else cp_async_wait_one_pending();
         __syncthreads();
         if (kt + kStages - 1 < nk) {
@@ -321,7 +339,11 @@ __global__ void transpose_kernel(int R, int Ccols, const float* __restrict__ in,
 
 // 64 x 64 x 16 block tile, 128 threads with 8 x 4 outputs each, 3-stage cp.async pipeline (24 KB shared memory).
 template <bool FULL_N>
+#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(128) sgemm64_kernel(int M, int N, int K, const float* __restrict__ A,
+#else
 __global__ void __launch_bounds__(128, 4) sgemm64_kernel(int M, int N, int K, const float* __restrict__ A,
+#endif
                                                          const float* __restrict__ B, float* __restrict__ C,
                                                          float beta) {
     __shared__ __align__(16) float As[kStages][64][kBK];
@@ -356,7 +378,7 @@ __global__ void __launch_bounds__(128, 4) sgemm64_kernel(int M, int N, int K, co
 #pragma unroll
         for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
     for (int kt = 0; kt < nk; ++kt) {
-        if (kt + 1 == nk) asm volatile("cp.async.wait_group 0;");
+        if (kt + 1 == nk) cp_async_wait_all();
         else cp_async_wait_one_pending();
         __syncthreads();
         if (kt + kStages - 1 < nk) {
@@ -442,7 +464,7 @@ __global__ void __launch_bounds__(64) sgemm32_kernel(int M, int N, int K, const 
 #pragma unroll
         for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
     for (int kt = 0; kt < nk; ++kt) {
-        if (kt + 1 == nk) asm volatile("cp.async.wait_group 0;");
+        if (kt + 1 == nk) cp_async_wait_all();
         else cp_async_wait_one_pending();
         __syncthreads();
         if (kt + kStages - 1 < nk) {
@@ -514,28 +536,28 @@ __global__ void splitk_reduce_kernel(int mn4, int split_k, const float4* __restr
 }  // namespace
 // Prefer the maximum shared-memory carveout so two blocks (48 / 36 KB) fit per SM.
 void sgemm128_init() {
-    cudaFuncSetAttribute(sgemm128_kernel<8, true, false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<8, false, false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<4, true, false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<4, false, false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<8, true, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<8, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<4, true, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<4, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm64_kernel<true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm64_kernel<false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm32_kernel<true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm32_kernel<false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm96_kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 1>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 5>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 7>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 3, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 5, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 3, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 5, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 7, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, true, false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, false, false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<4, true, false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<4, false, false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, true, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<4, true, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<4, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm64_kernel<true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm64_kernel<false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm32_kernel<true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm32_kernel<false>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm96_kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 1>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 5>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 7>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 3, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 5, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 3, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 5, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    (void)cudaFuncSetAttribute(sgemm128_kernel<8, true, true, 7, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
 }
 
 namespace {

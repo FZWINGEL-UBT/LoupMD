@@ -20,14 +20,24 @@ static_assert(OFF_B + ROWS * LDB <= OFF_X, "stage buffers must cover As and Bs")
 static_assert((GST * 4) % 16 == 0 && (OFF_X * 4) % 16 == 0 && (OFF_W1 * 4) % 16 == 0, "16-byte stage alignment");
 
 __device__ __forceinline__ void cpa16(float* dst, const float* src, bool ok) {
+#if defined(LOUP_HIP)
+    *reinterpret_cast<float4*>(dst) = ok ? *reinterpret_cast<const float4*>(src) : make_float4(0.f, 0.f, 0.f, 0.f);
+#else
     const unsigned d = static_cast<unsigned>(__cvta_generic_to_shared(dst));
     const int n = ok ? 16 : 0;
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(d), "l"(src), "r"(n));
+#endif
 }
-__device__ __forceinline__ void cpa_commit() { asm volatile("cp.async.commit_group;\n" ::); }
+__device__ __forceinline__ void cpa_commit() {
+#if !defined(LOUP_HIP)
+    asm volatile("cp.async.commit_group;\n" ::);
+#endif
+}
 template <int N>
 __device__ __forceinline__ void cpa_wait() {
+#if !defined(LOUP_HIP)
     asm volatile("cp.async.wait_group %0;\n" ::"n"(N));
+#endif
 }
 
 // stage s (output columns 32 s ..) of gh3 = gout W4^T into S
@@ -111,6 +121,7 @@ __global__ void __launch_bounds__(NTH, 1) k_mlp_bwdp(const float* __restrict__ E
         }
         cpa_wait<0>();
         __syncthreads();   // stages read; x, W1 landed
+#if !defined(LOUP_HIP)
         if (pf && tile + (int)gridDim.x < ntiles) {   // the next tile's gout rows into L2 (128-byte lines)
             const long q0 = (long)(tile + gridDim.x) * TP;
             const long nrow = min((long)TP, (long)P - q0);
@@ -120,6 +131,7 @@ __global__ void __launch_bounds__(NTH, 1) k_mlp_bwdp(const float* __restrict__ E
                 asm volatile("prefetch.global.L2 [%0];" ::"l"(a));
             }
         }
+#endif
         // ---- forward recompute, keeping z1, z2, z3; W2, W3 into Bs (free until gz3)
         cpa_w64(Bs, W2, t);
         cpa_w64(Bs + 64 * 64, W3, t);
@@ -259,6 +271,7 @@ __global__ void __launch_bounds__(NTH, 1) k_mlp_bwdp_noz1(const float* __restric
         }
         cpa_wait<0>();
         __syncthreads();   // stages read; x landed
+#if !defined(LOUP_HIP)
         if (pf && tile + (int)gridDim.x < ntiles) {
             const long q0 = (long)(tile + gridDim.x) * TP;
             const long nrow = min((long)TP, (long)P - q0);
@@ -268,6 +281,7 @@ __global__ void __launch_bounds__(NTH, 1) k_mlp_bwdp_noz1(const float* __restric
                 asm volatile("prefetch.global.L2 [%0];" ::"l"(a));
             }
         }
+#endif
         // ---- forward recompute: za = z1 -> overwritten by z2, zb = z3; W2, W3 into Bs
         cpa_w64(Bs, W2, t);
         cpa_w64(Bs + 64 * 64, W3, t);

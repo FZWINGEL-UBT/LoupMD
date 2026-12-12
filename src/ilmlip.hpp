@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 
 #include "generic.hpp"
 

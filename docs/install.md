@@ -160,4 +160,20 @@ built with needs its own kernels. `loupmd build-kernels MODEL` compiles them wit
 cache, which the engine then finds by itself. It needs a CUDA toolkit and the export extra; see
 [kernel plugins](guide/models.md#kernel-plugins).
 
+### AMD ROCm / HIP (from source)
+
+LoupMD also builds from the same single-source C++/GPU tree for AMD GPUs with ROCm 7.2+ (`hipcc`, `hipblas-dev`,
+`hipfft-dev`, `rocm-llvm`). The ROCm/HIP libraries are **compiled and linked with ROCm 7.2.4 for `gfx90a`, `gfx942`,
+and `gfx1100` with zero undefined symbols; AMD GPU hardware validation is pending**:
+
+```bash
+tools/build_hip.sh          # build/hip/gfx90a-gfx942-gfx1100/libloupmd.so
+tools/build_hip.sh --all    # engine + all 3 LoupGYM training libraries + loupstrain_cli
+export LOUP_ARCH=gfx90a-gfx942-gfx1100
+loupmd doctor
+```
+
+See the [AMD ROCm / HIP guide](guide/rocm.md) for architecture details, LAMMPS Kokkos-HIP builds, and the pending
+hardware verification checklist.
+
 Next: [the quickstart](quickstart.md).

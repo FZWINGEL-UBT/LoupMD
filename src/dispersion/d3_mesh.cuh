@@ -38,7 +38,7 @@ __device__ __forceinline__ void mesh_weights(const float3 f, const MeshDims& d, 
 }
 
 template <int P>
-__global__ void pme_spread_kernel(int n, int nc, int c, bool c8, MeshDims d, const float3* __restrict__ frac,
+__global__ LOUP_HIP_BOUNDS(128) void pme_spread_kernel(int n, int nc, int c, bool c8, MeshDims d, const float3* __restrict__ frac,
                                   const float4* __restrict__ ps, const float* __restrict__ r2r4,
                                   const float* __restrict__ qc, double* __restrict__ grid) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -60,7 +60,7 @@ __global__ void pme_spread_kernel(int n, int nc, int c, bool c8, MeshDims d, con
 
 // Per half-spectrum entry (R2C layout K0 x K1 x (K2/2 + 1)): the component's energy and virial, and F scaled to
 // 2 c(m) F(m) (its inverse transform is dE/dQ).
-__global__ void pme_kspace_kernel(MeshDims d, const Grid* __restrict__ gp, double beta, double s, int p, double lam,
+__global__ LOUP_HIP_BOUNDS(128) void pme_kspace_kernel(MeshDims d, const Grid* __restrict__ gp, double beta, double s, int p, double lam,
                                   const double* __restrict__ bmod0, const double* __restrict__ bmod1,
                                   const double* __restrict__ bmod2, cufftDoubleComplex* __restrict__ F,
                                   double* __restrict__ acc) {
@@ -110,7 +110,7 @@ __global__ void pme_kspace_kernel(MeshDims d, const Grid* __restrict__ gp, doubl
 // Per atom: phi = dE/dv_i = sum_g dE/dQ(g) W_i(g) and its gradient; dE/dq_ic into dE/dCN_i, half of v phi into the
 // atom's energy, -v grad phi into the force.
 template <int P, bool FORCES>
-__global__ void pme_gather_kernel(int n, int nc, int c, bool c8, MeshDims d, const Grid* __restrict__ gp,
+__global__ LOUP_HIP_BOUNDS(128) void pme_gather_kernel(int n, int nc, int c, bool c8, MeshDims d, const Grid* __restrict__ gp,
                                   const float3* __restrict__ frac, const float4* __restrict__ ps,
                                   const float* __restrict__ r2r4, const float* __restrict__ qc,
                                   const float* __restrict__ dqc, const double* __restrict__ dedq,

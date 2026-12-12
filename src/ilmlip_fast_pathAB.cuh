@@ -4,27 +4,27 @@
 
 // 4-lane subwarp reductions (8 atoms per warp for n_msg <= 4 -> 32 atoms/CTA!)
 __device__ __forceinline__ float q4_sum_f(float v, unsigned mask) {
-    v += __shfl_xor_sync(mask, v, 2);
-    v += __shfl_xor_sync(mask, v, 1);
+    v += loup_shfl_xor_mask(mask, v, 2);
+    v += loup_shfl_xor_mask(mask, v, 1);
     return v;
 }
 __device__ __forceinline__ double q4_sum_d(double v, unsigned mask) {
-    v += __shfl_xor_sync(mask, v, 2);
-    v += __shfl_xor_sync(mask, v, 1);
+    v += loup_shfl_xor_mask(mask, v, 2);
+    v += loup_shfl_xor_mask(mask, v, 1);
     return v;
 }
 
 // 8-lane subwarp reductions (4 atoms per warp for n_msg <= 8)
 __device__ __forceinline__ float qwarp_sum_f(float v, unsigned mask) {
-    v += __shfl_xor_sync(mask, v, 4);
-    v += __shfl_xor_sync(mask, v, 2);
-    v += __shfl_xor_sync(mask, v, 1);
+    v += loup_shfl_xor_mask(mask, v, 4);
+    v += loup_shfl_xor_mask(mask, v, 2);
+    v += loup_shfl_xor_mask(mask, v, 1);
     return v;
 }
 __device__ __forceinline__ double qwarp_sum_d(double v, unsigned mask) {
-    v += __shfl_xor_sync(mask, v, 4);
-    v += __shfl_xor_sync(mask, v, 2);
-    v += __shfl_xor_sync(mask, v, 1);
+    v += loup_shfl_xor_mask(mask, v, 4);
+    v += loup_shfl_xor_mask(mask, v, 2);
+    v += loup_shfl_xor_mask(mask, v, 1);
     return v;
 }
 
@@ -57,7 +57,7 @@ __global__ void __launch_bounds__(128) ilmlip_norm_x_1L_kernel(
     }
     if (eA_x) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, off));
+        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, loup_shfl_xor32(am, off));
         if (lane == 0) eA_x[i] = ilmlip_exp_from_am(am);
     }
 }
@@ -171,7 +171,7 @@ __global__ void __launch_bounds__(256) ilmlip_l1_node_fwd_1L_lf1_kernel(
 
     if (eA_x && gridDim.y == 1) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, off));
+        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, loup_shfl_xor32(am, off));
         if (lx == 0) eA_x[i] = ilmlip_exp_from_am(am);
     }
 }
@@ -372,7 +372,7 @@ __global__ void __launch_bounds__(256) ilmlip_l1_node_fwd_lf1_s0_kernel(
         constexpr int STEP = M8 ? 4 : 2;
         for (int k = 0; k < lim; k += STEP) {
             const int kk = k + grp;
-            const float v = __shfl_sync(0xffffffffu, val, (kk < lim) ? kk : 0);
+            const float v = loup_shfl32(val, (kk < lim) ? kk : 0);
             if (active_q && kk < lim) acc_i0 = fmaf(v, wbase[kk * n_msg], acc_i0);
         }
     };
@@ -429,8 +429,8 @@ __global__ void __launch_bounds__(256) ilmlip_l1_node_fwd_lf1_s0_kernel(
         { const float v = b6 * a0; if (c < c03) xi[xoff + c] = v; add_b0(v, xoff, c03); }
     }
 
-    acc_i0 += __shfl_xor_sync(0xffffffffu, acc_i0, 16);
-    if constexpr (M8) acc_i0 += __shfl_xor_sync(0xffffffffu, acc_i0, 8);
+    acc_i0 += loup_shfl_xor32(acc_i0, 16);
+    if constexpr (M8) acc_i0 += loup_shfl_xor32(acc_i0, 8);
     if (grp == 0 && active_q) I0_out[(int64_t)i * n_msg + q] = acc_i0;
 }
 
@@ -452,7 +452,7 @@ __global__ void __launch_bounds__(256) ilmlip_l1_node_bwd_lf1_s0_kernel(
     __shared__ float s_dI0[8][16];
     if (c < n_msg) s_dI0[wid][c] = __ldg(dI0 + (int64_t)i * n_msg + c);
     else if constexpr (M8) { if (c < 8) s_dI0[wid][c] = 0.0f; }
-    __syncwarp();
+    loup_sync32();
 
     const int nl0 = n_l.v[0], nl1 = n_l.v[1], nl2 = n_l.v[2], nl3 = n_l.v[3];
     const float* dxi = dx + (int64_t)i * n_feat_pad;
@@ -642,7 +642,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l2_edge_fwd_s0_norm_kernel(
             s_g03[sid][slane] = g03;
             s_g47[sid][slane] = g47;
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
 
         if (active_q) {
             for (int bi = 0; bi < bcnt; ++bi) {
@@ -663,7 +663,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l2_edge_fwd_s0_norm_kernel(
                 acc = fmaf(r2, i0, acc);
             }
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
     }
 
     const float sq_tot = half_warp_sum_f(active_q ? (acc * acc) : 0.0f, smask);
@@ -686,10 +686,10 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l2_edge_fwd_s0_norm_kernel(
         am = fmaxf(am, fabsf(v));
     }
     if (eA_x) {
-        am = fmaxf(am, __shfl_xor_sync(smask, am, 8));
-        am = fmaxf(am, __shfl_xor_sync(smask, am, 4));
-        am = fmaxf(am, __shfl_xor_sync(smask, am, 2));
-        am = fmaxf(am, __shfl_xor_sync(smask, am, 1));
+        am = fmaxf(am, loup_shfl_xor_mask(smask, am, 8));
+        am = fmaxf(am, loup_shfl_xor_mask(smask, am, 4));
+        am = fmaxf(am, loup_shfl_xor_mask(smask, am, 2));
+        am = fmaxf(am, loup_shfl_xor_mask(smask, am, 1));
         if (slane == 0) eA_x[i] = ilmlip_exp_from_am(am);
     }
 }
@@ -775,7 +775,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l2_edge_bwd_s0_sender_kernel(
             s_g03[sid][slane] = g03;   s_g47[sid][slane] = g47;
             s_dg03[sid][slane] = dg03; s_dg47[sid][slane] = dg47;
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
 
         for (int bi = 0; bi < bcnt; ++bi) {
             float er_lane = 0.0f;
@@ -808,7 +808,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l2_edge_bwd_s0_sender_kernel(
             const float er = half_warp_sum_f(er_lane, smask);
             if (slane == 0) s_er[sid][bi] = er;
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
 
         FT bfx = (FT)0, bfy = (FT)0, bfz = (FT)0;
         if (slane < bcnt) {
@@ -840,7 +840,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l2_edge_bwd_s0_sender_kernel(
             bfx = half_warp_sum_d(bfx, smask); bfy = half_warp_sum_d(bfy, smask); bfz = half_warp_sum_d(bfz, smask);
         }
         if (slane == 0) { s_sf[sid][0] += bfx; s_sf[sid][1] += bfy; s_sf[sid][2] += bfz; }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
     }
 
     if (active_q) dI0_out[(int64_t)j * n_msg + slane] = acc_di0;
@@ -1139,7 +1139,7 @@ __global__ void __launch_bounds__(128, SAME_G ? 5 : 4) ilmlip_l2_edge_fwd_v1_n8_
                 eval_cheb_nb_store<NB1, false>(r, r_max1, s_g1[sid][bi], nullptr);
             }
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
 
         if (active_q) {
             for (int bi = 0; bi < bcnt; ++bi) {
@@ -1192,7 +1192,7 @@ __global__ void __launch_bounds__(128, SAME_G ? 5 : 4) ilmlip_l2_edge_fwd_v1_n8_
                 }
             }
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
     }
 
     float sq_l = 0.0f;
@@ -1284,12 +1284,12 @@ __global__ void __launch_bounds__(128, 10) ilmlip_v1_n8_inv_fwd_kernel(
     float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f;
     const bool active_r = (slane < r_gram);
     for (int q = 0; q < n_msg; ++q) {
-        const float b00 = __shfl_sync(qmask, a10_0, q, 8);
-        const float b01 = __shfl_sync(qmask, a10_1, q, 8);
-        const float b02 = __shfl_sync(qmask, a10_2, q, 8);
-        const float b10 = __shfl_sync(qmask, a11_0, q, 8);
-        const float b11 = __shfl_sync(qmask, a11_1, q, 8);
-        const float b12 = __shfl_sync(qmask, a11_2, q, 8);
+        const float b00 = loup_shfl_mask(qmask, a10_0, q, 8);
+        const float b01 = loup_shfl_mask(qmask, a10_1, q, 8);
+        const float b02 = loup_shfl_mask(qmask, a10_2, q, 8);
+        const float b10 = loup_shfl_mask(qmask, a11_0, q, 8);
+        const float b11 = loup_shfl_mask(qmask, a11_1, q, 8);
+        const float b12 = loup_shfl_mask(qmask, a11_2, q, 8);
         if (active_r) {
             const float w0 = sW1[q][slane];
             const float w1 = sW1[n_msg + q][slane];
@@ -1303,9 +1303,9 @@ __global__ void __launch_bounds__(128, 10) ilmlip_v1_n8_inv_fwd_kernel(
     const int goff1 = gram_off.v[1];
     int row_off = goff1;
     for (int a = 0; a < r_gram; ++a) {
-        const float pa0 = __shfl_sync(qmask, p0, a, 8);
-        const float pa1 = __shfl_sync(qmask, p1, a, 8);
-        const float pa2 = __shfl_sync(qmask, p2, a, 8);
+        const float pa0 = loup_shfl_mask(qmask, p0, a, 8);
+        const float pa1 = loup_shfl_mask(qmask, p1, a, 8);
+        const float pa2 = loup_shfl_mask(qmask, p2, a, 8);
         if (slane >= a && active_r) {
             const float s = fmaf(pa0, p0, fmaf(pa1, p1, pa2 * p2));
             const int f = row_off + (slane - a);
@@ -1325,11 +1325,11 @@ __global__ void __launch_bounds__(128, 10) ilmlip_v1_n8_inv_fwd_kernel(
         }
         float q0 = 0.0f, q1 = 0.0f, q2 = 0.0f, q3 = 0.0f, q4 = 0.0f;
         for (int q = 0; q < n_msg; ++q) {
-            const float c0 = __shfl_sync(qmask, a2_0, q, 8);
-            const float c1v = __shfl_sync(qmask, a2_1, q, 8);
-            const float c2 = __shfl_sync(qmask, a2_2, q, 8);
-            const float c3 = __shfl_sync(qmask, a2_3, q, 8);
-            const float c4 = __shfl_sync(qmask, a2_4, q, 8);
+            const float c0 = loup_shfl_mask(qmask, a2_0, q, 8);
+            const float c1v = loup_shfl_mask(qmask, a2_1, q, 8);
+            const float c2 = loup_shfl_mask(qmask, a2_2, q, 8);
+            const float c3 = loup_shfl_mask(qmask, a2_3, q, 8);
+            const float c4 = loup_shfl_mask(qmask, a2_4, q, 8);
             if (active_r) {
                 const float w = sW2[q][slane];
                 q0 = fmaf(c0, w, q0); q1 = fmaf(c1v, w, q1); q2 = fmaf(c2, w, q2);
@@ -1339,11 +1339,11 @@ __global__ void __launch_bounds__(128, 10) ilmlip_v1_n8_inv_fwd_kernel(
         constexpr float inv_s2 = 0.44721359549995793928f;
         int row_off2 = gram_off.v[2];
         for (int a = 0; a < r_gram; ++a) {
-            const float qa0 = __shfl_sync(qmask, q0, a, 8);
-            const float qa1 = __shfl_sync(qmask, q1, a, 8);
-            const float qa2 = __shfl_sync(qmask, q2, a, 8);
-            const float qa3 = __shfl_sync(qmask, q3, a, 8);
-            const float qa4 = __shfl_sync(qmask, q4, a, 8);
+            const float qa0 = loup_shfl_mask(qmask, q0, a, 8);
+            const float qa1 = loup_shfl_mask(qmask, q1, a, 8);
+            const float qa2 = loup_shfl_mask(qmask, q2, a, 8);
+            const float qa3 = loup_shfl_mask(qmask, q3, a, 8);
+            const float qa4 = loup_shfl_mask(qmask, q4, a, 8);
             if (slane >= a && active_r) {
                 const float s = fmaf(qa0, q0, fmaf(qa1, q1, fmaf(qa2, q2, fmaf(qa3, q3, qa4 * q4))));
                 const int f = row_off2 + (slane - a);
@@ -1356,9 +1356,9 @@ __global__ void __launch_bounds__(128, 10) ilmlip_v1_n8_inv_fwd_kernel(
     }
 
     if (eA_x) {
-        am = fmaxf(am, __shfl_xor_sync(qmask, am, 4));
-        am = fmaxf(am, __shfl_xor_sync(qmask, am, 2));
-        am = fmaxf(am, __shfl_xor_sync(qmask, am, 1));
+        am = fmaxf(am, loup_shfl_xor_mask(qmask, am, 4));
+        am = fmaxf(am, loup_shfl_xor_mask(qmask, am, 2));
+        am = fmaxf(am, loup_shfl_xor_mask(qmask, am, 1));
         if (slane == 0) eA_x[i] = ilmlip_exp_from_am(am);
     }
 }
@@ -1417,12 +1417,12 @@ __global__ void __launch_bounds__(128, 8) ilmlip_v1_n8_inv_gate_bwd_pack_kernel(
 
     float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f;
     for (int q = 0; q < n_msg; ++q) {
-        const float b00 = __shfl_sync(qmask, a10_0, q, 8);
-        const float b01 = __shfl_sync(qmask, a10_1, q, 8);
-        const float b02 = __shfl_sync(qmask, a10_2, q, 8);
-        const float b10 = __shfl_sync(qmask, a11_0, q, 8);
-        const float b11 = __shfl_sync(qmask, a11_1, q, 8);
-        const float b12 = __shfl_sync(qmask, a11_2, q, 8);
+        const float b00 = loup_shfl_mask(qmask, a10_0, q, 8);
+        const float b01 = loup_shfl_mask(qmask, a10_1, q, 8);
+        const float b02 = loup_shfl_mask(qmask, a10_2, q, 8);
+        const float b10 = loup_shfl_mask(qmask, a11_0, q, 8);
+        const float b11 = loup_shfl_mask(qmask, a11_1, q, 8);
+        const float b12 = loup_shfl_mask(qmask, a11_2, q, 8);
         if (active_r) {
             const float w0 = sW1[q][slane];
             const float w1 = sW1[n_msg + q][slane];
@@ -1437,9 +1437,9 @@ __global__ void __launch_bounds__(128, 8) ilmlip_v1_n8_inv_gate_bwd_pack_kernel(
         constexpr float inv_s1 = 0.57735026918962576451f;
         const int goff1 = gram_off.v[1];
         for (int a = 0; a < r_gram; ++a) {
-            const float pa0 = __shfl_sync(qmask, p0, a, 8);
-            const float pa1 = __shfl_sync(qmask, p1, a, 8);
-            const float pa2 = __shfl_sync(qmask, p2, a, 8);
+            const float pa0 = loup_shfl_mask(qmask, p0, a, 8);
+            const float pa1 = loup_shfl_mask(qmask, p1, a, 8);
+            const float pa2 = loup_shfl_mask(qmask, p2, a, 8);
             if (active_r) {
                 const int lo = (a < slane) ? a : slane;
                 const int hi = (a < slane) ? slane : a;
@@ -1455,9 +1455,9 @@ __global__ void __launch_bounds__(128, 8) ilmlip_v1_n8_inv_gate_bwd_pack_kernel(
 
     float d10_0 = 0.0f, d10_1 = 0.0f, d10_2 = 0.0f, d11_0 = 0.0f, d11_1 = 0.0f, d11_2 = 0.0f;
     for (int r = 0; r < r_gram; ++r) {
-        const float r0 = __shfl_sync(qmask, dp0, r, 8);
-        const float r1 = __shfl_sync(qmask, dp1, r, 8);
-        const float r2 = __shfl_sync(qmask, dp2, r, 8);
+        const float r0 = loup_shfl_mask(qmask, dp0, r, 8);
+        const float r1 = loup_shfl_mask(qmask, dp1, r, 8);
+        const float r2 = loup_shfl_mask(qmask, dp2, r, 8);
         if (active_q) {
             const float w0 = sW1[slane][r];
             const float w1 = sW1[n_msg + slane][r];
@@ -1480,11 +1480,11 @@ __global__ void __launch_bounds__(128, 8) ilmlip_v1_n8_inv_gate_bwd_pack_kernel(
         }
         float q0 = 0.0f, q1 = 0.0f, q2 = 0.0f, q3 = 0.0f, q4 = 0.0f;
         for (int q = 0; q < n_msg; ++q) {
-            const float c0 = __shfl_sync(qmask, a2_0, q, 8);
-            const float c1v = __shfl_sync(qmask, a2_1, q, 8);
-            const float c2 = __shfl_sync(qmask, a2_2, q, 8);
-            const float c3 = __shfl_sync(qmask, a2_3, q, 8);
-            const float c4 = __shfl_sync(qmask, a2_4, q, 8);
+            const float c0 = loup_shfl_mask(qmask, a2_0, q, 8);
+            const float c1v = loup_shfl_mask(qmask, a2_1, q, 8);
+            const float c2 = loup_shfl_mask(qmask, a2_2, q, 8);
+            const float c3 = loup_shfl_mask(qmask, a2_3, q, 8);
+            const float c4 = loup_shfl_mask(qmask, a2_4, q, 8);
             if (active_r) {
                 const float w = sW2[q][slane];
                 q0 = fmaf(c0, w, q0); q1 = fmaf(c1v, w, q1); q2 = fmaf(c2, w, q2);
@@ -1496,11 +1496,11 @@ __global__ void __launch_bounds__(128, 8) ilmlip_v1_n8_inv_gate_bwd_pack_kernel(
             constexpr float inv_s2 = 0.44721359549995793928f;
             const int goff2 = gram_off.v[2];
             for (int a = 0; a < r_gram; ++a) {
-                const float qa0 = __shfl_sync(qmask, q0, a, 8);
-                const float qa1 = __shfl_sync(qmask, q1, a, 8);
-                const float qa2 = __shfl_sync(qmask, q2, a, 8);
-                const float qa3 = __shfl_sync(qmask, q3, a, 8);
-                const float qa4 = __shfl_sync(qmask, q4, a, 8);
+                const float qa0 = loup_shfl_mask(qmask, q0, a, 8);
+                const float qa1 = loup_shfl_mask(qmask, q1, a, 8);
+                const float qa2 = loup_shfl_mask(qmask, q2, a, 8);
+                const float qa3 = loup_shfl_mask(qmask, q3, a, 8);
+                const float qa4 = loup_shfl_mask(qmask, q4, a, 8);
                 if (active_r) {
                     const int lo = (a < slane) ? a : slane;
                     const int hi = (a < slane) ? slane : a;
@@ -1513,11 +1513,11 @@ __global__ void __launch_bounds__(128, 8) ilmlip_v1_n8_inv_gate_bwd_pack_kernel(
             }
         }
         for (int r = 0; r < r_gram; ++r) {
-            const float r0 = __shfl_sync(qmask, dq0, r, 8);
-            const float r1 = __shfl_sync(qmask, dq1, r, 8);
-            const float r2 = __shfl_sync(qmask, dq2, r, 8);
-            const float r3 = __shfl_sync(qmask, dq3, r, 8);
-            const float r4 = __shfl_sync(qmask, dq4, r, 8);
+            const float r0 = loup_shfl_mask(qmask, dq0, r, 8);
+            const float r1 = loup_shfl_mask(qmask, dq1, r, 8);
+            const float r2 = loup_shfl_mask(qmask, dq2, r, 8);
+            const float r3 = loup_shfl_mask(qmask, dq3, r, 8);
+            const float r4 = loup_shfl_mask(qmask, dq4, r, 8);
             if (active_q) {
                 const float w = sW2[slane][r];
                 d2_0 = fmaf(r0, w, d2_0); d2_1 = fmaf(r1, w, d2_1); d2_2 = fmaf(r2, w, d2_2);
@@ -1732,7 +1732,7 @@ __global__ void __launch_bounds__(128, SAME_G ? 5 : 4) ilmlip_l2_edge_bwd_v1_n8_
                 eval_cheb_nb_store<NB1, true>(r, r_max1, s_g1[sid][bi], s_dg1[sid][bi]);
             }
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
 
         for (int bi = 0; bi < bcnt; ++bi) {
             float er_lane = 0.0f, dY1 = 0.0f, dY2 = 0.0f, dY3 = 0.0f;
@@ -1818,15 +1818,15 @@ __global__ void __launch_bounds__(128, SAME_G ? 5 : 4) ilmlip_l2_edge_bwd_v1_n8_
                 }
             }
             const bool p0 = (slane & 1) != 0;
-            const float u0 = (p0 ? dY1 : er_lane) + __shfl_xor_sync(qmask, p0 ? er_lane : dY1, 1);
-            const float u1 = (p0 ? dY3 : dY2)     + __shfl_xor_sync(qmask, p0 ? dY2 : dY3, 1);
+            const float u0 = (p0 ? dY1 : er_lane) + loup_shfl_xor_mask(qmask, p0 ? er_lane : dY1, 1);
+            const float u1 = (p0 ? dY3 : dY2)     + loup_shfl_xor_mask(qmask, p0 ? dY2 : dY3, 1);
             const bool p1 = (slane & 2) != 0;
-            float v = (p1 ? u1 : u0) + __shfl_xor_sync(qmask, p1 ? u0 : u1, 2);
-            v += __shfl_xor_sync(qmask, v, 4);
+            float v = (p1 ? u1 : u0) + loup_shfl_xor_mask(qmask, p1 ? u0 : u1, 2);
+            v += loup_shfl_xor_mask(qmask, v, 4);
             // Reuse s_dg[sid][bi][0] (already dead!) as (er, dY1, dY2, dY3)
             if (slane < 4) reinterpret_cast<float*>(&s_dg[sid][bi][0])[slane] = v;
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
 
         FT bfx = (FT)0, bfy = (FT)0, bfz = (FT)0;
         if (slane < bcnt) {
@@ -1868,7 +1868,7 @@ __global__ void __launch_bounds__(128, SAME_G ? 5 : 4) ilmlip_l2_edge_bwd_v1_n8_
             bfx = qwarp_sum_d(bfx, qmask); bfy = qwarp_sum_d(bfy, qmask); bfz = qwarp_sum_d(bfz, qmask);
         }
         if (slane == 0) { s_sf[sid][0] += bfx; s_sf[sid][1] += bfy; s_sf[sid][2] += bfz; }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
     }
 
     if (active_q) {
@@ -1913,40 +1913,40 @@ __global__ void __launch_bounds__(128, SAME_G ? 5 : 4) ilmlip_l2_edge_bwd_v1_n8_
 // =================================================================================================
 __device__ __forceinline__ float warp_reduce4_to_q(const float a[4], int lane) {
     const bool p0 = (lane & 1) != 0;
-    const float u0 = (p0 ? a[1] : a[0]) + __shfl_xor_sync(0xffffffffu, p0 ? a[0] : a[1], 1);
-    const float u1 = (p0 ? a[3] : a[2]) + __shfl_xor_sync(0xffffffffu, p0 ? a[2] : a[3], 1);
+    const float u0 = (p0 ? a[1] : a[0]) + loup_shfl_xor32(p0 ? a[0] : a[1], 1);
+    const float u1 = (p0 ? a[3] : a[2]) + loup_shfl_xor32(p0 ? a[2] : a[3], 1);
     const bool p1 = (lane & 2) != 0;
-    float res = (p1 ? u1 : u0) + __shfl_xor_sync(0xffffffffu, p1 ? u0 : u1, 2);
-    res += __shfl_xor_sync(0xffffffffu, res, 4);
-    res += __shfl_xor_sync(0xffffffffu, res, 8);
-    res += __shfl_xor_sync(0xffffffffu, res, 16);
+    float res = (p1 ? u1 : u0) + loup_shfl_xor32(p1 ? u0 : u1, 2);
+    res += loup_shfl_xor32(res, 4);
+    res += loup_shfl_xor32(res, 8);
+    res += loup_shfl_xor32(res, 16);
     return res;
 }
 
 __device__ __forceinline__ float half_warp_reduce4_to_q(const float a[4], int lx, unsigned mask) {
     const bool p0 = (lx & 1) != 0;
-    const float u0 = (p0 ? a[1] : a[0]) + __shfl_xor_sync(mask, p0 ? a[0] : a[1], 1);
-    const float u1 = (p0 ? a[3] : a[2]) + __shfl_xor_sync(mask, p0 ? a[2] : a[3], 1);
+    const float u0 = (p0 ? a[1] : a[0]) + loup_shfl_xor_mask(mask, p0 ? a[0] : a[1], 1);
+    const float u1 = (p0 ? a[3] : a[2]) + loup_shfl_xor_mask(mask, p0 ? a[2] : a[3], 1);
     const bool p1 = (lx & 2) != 0;
-    float res = (p1 ? u1 : u0) + __shfl_xor_sync(mask, p1 ? u0 : u1, 2);
-    res += __shfl_xor_sync(mask, res, 4);
-    res += __shfl_xor_sync(mask, res, 8);
+    float res = (p1 ? u1 : u0) + loup_shfl_xor_mask(mask, p1 ? u0 : u1, 2);
+    res += loup_shfl_xor_mask(mask, res, 4);
+    res += loup_shfl_xor_mask(mask, res, 8);
     return res;
 }
 
 __device__ __forceinline__ float warp_reduce8_to_q(const float a[8], int lane) {
     const bool p0 = (lane & 1) != 0;
-    const float u0 = (p0 ? a[1] : a[0]) + __shfl_xor_sync(0xffffffffu, p0 ? a[0] : a[1], 1);
-    const float u1 = (p0 ? a[3] : a[2]) + __shfl_xor_sync(0xffffffffu, p0 ? a[2] : a[3], 1);
-    const float u2 = (p0 ? a[5] : a[4]) + __shfl_xor_sync(0xffffffffu, p0 ? a[4] : a[5], 1);
-    const float u3 = (p0 ? a[7] : a[6]) + __shfl_xor_sync(0xffffffffu, p0 ? a[6] : a[7], 1);
+    const float u0 = (p0 ? a[1] : a[0]) + loup_shfl_xor32(p0 ? a[0] : a[1], 1);
+    const float u1 = (p0 ? a[3] : a[2]) + loup_shfl_xor32(p0 ? a[2] : a[3], 1);
+    const float u2 = (p0 ? a[5] : a[4]) + loup_shfl_xor32(p0 ? a[4] : a[5], 1);
+    const float u3 = (p0 ? a[7] : a[6]) + loup_shfl_xor32(p0 ? a[6] : a[7], 1);
     const bool p1 = (lane & 2) != 0;
-    const float v0 = (p1 ? u1 : u0) + __shfl_xor_sync(0xffffffffu, p1 ? u0 : u1, 2);
-    const float v1 = (p1 ? u3 : u2) + __shfl_xor_sync(0xffffffffu, p1 ? u2 : u3, 2);
+    const float v0 = (p1 ? u1 : u0) + loup_shfl_xor32(p1 ? u0 : u1, 2);
+    const float v1 = (p1 ? u3 : u2) + loup_shfl_xor32(p1 ? u2 : u3, 2);
     const bool p2 = (lane & 4) != 0;
-    float res = (p2 ? v1 : v0) + __shfl_xor_sync(0xffffffffu, p2 ? v0 : v1, 4);
-    res += __shfl_xor_sync(0xffffffffu, res, 8);
-    res += __shfl_xor_sync(0xffffffffu, res, 16);
+    float res = (p2 ? v1 : v0) + loup_shfl_xor32(p2 ? v0 : v1, 4);
+    res += loup_shfl_xor32(res, 8);
+    res += loup_shfl_xor32(res, 16);
     return res;
 }
 
@@ -2099,7 +2099,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_node_fwd_lf1_msg_v5_kernel(
             emit1(b1off, c023, b5_0 * a0, b5_1 * a0, b5_2 * a0); b1off += c023;
             emit1(b1off, c13,  b6 * a1_0, b6 * a1_1, b6 * a1_2);
         }
-        __syncwarp();
+        loup_sync32();
 
         float* xi = x_out + (int64_t)i * n_feat_pad;
         float4* xi4 = reinterpret_cast<float4*>(xi);
@@ -2180,10 +2180,10 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_node_fwd_lf1_msg_v5_kernel(
         }
         if constexpr (NORM) {
             #pragma unroll
-            for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, off));
+            for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, loup_shfl_xor32(am, off));
             if (lane == 0) am_l1_out[i] = am;
         }
-        __syncwarp();
+        loup_sync32();
     }
 }
 
@@ -2261,7 +2261,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_node_bwd_lf1_msg_v5_kernel(
             float d0[QMAX];
             if (W_msg0_T) {
                 #pragma unroll
-                for (int q = 0; q < QMAX; ++q) d0[q] = __shfl_sync(0xffffffffu, d0_l, q);
+                for (int q = 0; q < QMAX; ++q) d0[q] = loup_shfl32(d0_l, q);
             }
             const float* dxi = dx + (int64_t)i * n_feat_pad;
             const float4* dxi4 = reinterpret_cast<const float4*>(dxi);
@@ -2303,9 +2303,9 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_node_bwd_lf1_msg_v5_kernel(
             float d1_0[QMAX], d1_1[QMAX], d1_2[QMAX];
             #pragma unroll
             for (int q = 0; q < QMAX; ++q) {
-                d1_0[q] = __shfl_sync(0xffffffffu, l0, q);
-                d1_1[q] = __shfl_sync(0xffffffffu, l1, q);
-                d1_2[q] = __shfl_sync(0xffffffffu, l2, q);
+                d1_0[q] = loup_shfl32(l0, q);
+                d1_1[q] = loup_shfl32(l1, q);
+                d1_2[q] = loup_shfl32(l2, q);
             }
             for (int k4 = lane; k4 < m1p4; k4 += 32) {
                 float4 r0 = make_float4(0.f, 0.f, 0.f, 0.f);
@@ -2321,7 +2321,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_node_bwd_lf1_msg_v5_kernel(
                 g10_4[k4] = r0; g11_4[k4] = r1; g12_4[k4] = r2;
             }
         }
-        __syncwarp();
+        loup_sync32();
 
         // Step 3: Exact nu=1,2,3 backprop reading single-cycle SMEM gbc0 / gbc1!
         const float a0 = (c < nl0) ? A1.p[0][(int64_t)i * nl0 + c] : 0.0f;
@@ -2523,7 +2523,7 @@ __global__ void __launch_bounds__(128, 6) ilmlip_l1_node_bwd_lf1_msg_v5_kernel(
                 d3[4 * nl3] = da3_4; d3[5 * nl3] = da3_5; d3[6 * nl3] = da3_6;
             }
         }
-        __syncwarp();
+        loup_sync32();
     }
 }
 
@@ -2634,7 +2634,7 @@ __global__ void __launch_bounds__(128, SAME_G ? 5 : 4) ilmlip_l2_edge_fwd_v1_n4_
                 eval_cheb_nb_store<NB1, false>(r, r_max1, s_g1[sid][bi], nullptr);
             }
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
 
         if (active_q) {
             for (int bi = 0; bi < bcnt; ++bi) {
@@ -2687,7 +2687,7 @@ __global__ void __launch_bounds__(128, SAME_G ? 5 : 4) ilmlip_l2_edge_fwd_v1_n4_
                 }
             }
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
     }
 
     float sq_l = 0.0f;
@@ -2775,12 +2775,12 @@ __global__ void __launch_bounds__(128, 10) ilmlip_v1_n4_inv_fwd_kernel(
     float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f;
     const bool active_r = (slane < r_gram);
     for (int q = 0; q < n_msg; ++q) {
-        const float b00 = __shfl_sync(qmask, a10_0, q, 4);
-        const float b01 = __shfl_sync(qmask, a10_1, q, 4);
-        const float b02 = __shfl_sync(qmask, a10_2, q, 4);
-        const float b10 = __shfl_sync(qmask, a11_0, q, 4);
-        const float b11 = __shfl_sync(qmask, a11_1, q, 4);
-        const float b12 = __shfl_sync(qmask, a11_2, q, 4);
+        const float b00 = loup_shfl_mask(qmask, a10_0, q, 4);
+        const float b01 = loup_shfl_mask(qmask, a10_1, q, 4);
+        const float b02 = loup_shfl_mask(qmask, a10_2, q, 4);
+        const float b10 = loup_shfl_mask(qmask, a11_0, q, 4);
+        const float b11 = loup_shfl_mask(qmask, a11_1, q, 4);
+        const float b12 = loup_shfl_mask(qmask, a11_2, q, 4);
         if (active_r) {
             const float w0 = sW1[q][slane];
             const float w1 = sW1[n_msg + q][slane];
@@ -2793,9 +2793,9 @@ __global__ void __launch_bounds__(128, 10) ilmlip_v1_n4_inv_fwd_kernel(
     constexpr float inv_s1 = 0.57735026918962576451f;
     int row_off = gram_off.v[1];
     for (int a = 0; a < r_gram; ++a) {
-        const float pa0 = __shfl_sync(qmask, p0, a, 4);
-        const float pa1 = __shfl_sync(qmask, p1, a, 4);
-        const float pa2 = __shfl_sync(qmask, p2, a, 4);
+        const float pa0 = loup_shfl_mask(qmask, p0, a, 4);
+        const float pa1 = loup_shfl_mask(qmask, p1, a, 4);
+        const float pa2 = loup_shfl_mask(qmask, p2, a, 4);
         if (slane >= a && active_r) {
             const float s = fmaf(pa0, p0, fmaf(pa1, p1, pa2 * p2));
             const int f = row_off + (slane - a);
@@ -2815,11 +2815,11 @@ __global__ void __launch_bounds__(128, 10) ilmlip_v1_n4_inv_fwd_kernel(
         }
         float q0 = 0.0f, q1 = 0.0f, q2 = 0.0f, q3 = 0.0f, q4 = 0.0f;
         for (int q = 0; q < n_msg; ++q) {
-            const float c0 = __shfl_sync(qmask, a2_0, q, 4);
-            const float c1v = __shfl_sync(qmask, a2_1, q, 4);
-            const float c2 = __shfl_sync(qmask, a2_2, q, 4);
-            const float c3 = __shfl_sync(qmask, a2_3, q, 4);
-            const float c4 = __shfl_sync(qmask, a2_4, q, 4);
+            const float c0 = loup_shfl_mask(qmask, a2_0, q, 4);
+            const float c1v = loup_shfl_mask(qmask, a2_1, q, 4);
+            const float c2 = loup_shfl_mask(qmask, a2_2, q, 4);
+            const float c3 = loup_shfl_mask(qmask, a2_3, q, 4);
+            const float c4 = loup_shfl_mask(qmask, a2_4, q, 4);
             if (active_r) {
                 const float w = sW2[q][slane];
                 q0 = fmaf(c0, w, q0); q1 = fmaf(c1v, w, q1); q2 = fmaf(c2, w, q2);
@@ -2829,11 +2829,11 @@ __global__ void __launch_bounds__(128, 10) ilmlip_v1_n4_inv_fwd_kernel(
         constexpr float inv_s2 = 0.44721359549995793928f;
         int row_off2 = gram_off.v[2];
         for (int a = 0; a < r_gram; ++a) {
-            const float qa0 = __shfl_sync(qmask, q0, a, 4);
-            const float qa1 = __shfl_sync(qmask, q1, a, 4);
-            const float qa2 = __shfl_sync(qmask, q2, a, 4);
-            const float qa3 = __shfl_sync(qmask, q3, a, 4);
-            const float qa4 = __shfl_sync(qmask, q4, a, 4);
+            const float qa0 = loup_shfl_mask(qmask, q0, a, 4);
+            const float qa1 = loup_shfl_mask(qmask, q1, a, 4);
+            const float qa2 = loup_shfl_mask(qmask, q2, a, 4);
+            const float qa3 = loup_shfl_mask(qmask, q3, a, 4);
+            const float qa4 = loup_shfl_mask(qmask, q4, a, 4);
             if (slane >= a && active_r) {
                 const float s = fmaf(qa0, q0, fmaf(qa1, q1, fmaf(qa2, q2, fmaf(qa3, q3, qa4 * q4))));
                 const int f = row_off2 + (slane - a);
@@ -2846,8 +2846,8 @@ __global__ void __launch_bounds__(128, 10) ilmlip_v1_n4_inv_fwd_kernel(
     }
 
     if (eA_x) {
-        am = fmaxf(am, __shfl_xor_sync(qmask, am, 2));
-        am = fmaxf(am, __shfl_xor_sync(qmask, am, 1));
+        am = fmaxf(am, loup_shfl_xor_mask(qmask, am, 2));
+        am = fmaxf(am, loup_shfl_xor_mask(qmask, am, 1));
         if (slane == 0) eA_x[i] = ilmlip_exp_from_am(am);
     }
 }
@@ -2904,12 +2904,12 @@ __global__ void __launch_bounds__(128, 8) ilmlip_v1_n4_inv_gate_bwd_pack_kernel(
 
     float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f;
     for (int q = 0; q < n_msg; ++q) {
-        const float b00 = __shfl_sync(qmask, a10_0, q, 4);
-        const float b01 = __shfl_sync(qmask, a10_1, q, 4);
-        const float b02 = __shfl_sync(qmask, a10_2, q, 4);
-        const float b10 = __shfl_sync(qmask, a11_0, q, 4);
-        const float b11 = __shfl_sync(qmask, a11_1, q, 4);
-        const float b12 = __shfl_sync(qmask, a11_2, q, 4);
+        const float b00 = loup_shfl_mask(qmask, a10_0, q, 4);
+        const float b01 = loup_shfl_mask(qmask, a10_1, q, 4);
+        const float b02 = loup_shfl_mask(qmask, a10_2, q, 4);
+        const float b10 = loup_shfl_mask(qmask, a11_0, q, 4);
+        const float b11 = loup_shfl_mask(qmask, a11_1, q, 4);
+        const float b12 = loup_shfl_mask(qmask, a11_2, q, 4);
         if (active_r) {
             const float w0 = sW1[q][slane];
             const float w1 = sW1[n_msg + q][slane];
@@ -2924,9 +2924,9 @@ __global__ void __launch_bounds__(128, 8) ilmlip_v1_n4_inv_gate_bwd_pack_kernel(
         constexpr float inv_s1 = 0.57735026918962576451f;
         const int goff1 = gram_off.v[1];
         for (int a = 0; a < r_gram; ++a) {
-            const float pa0 = __shfl_sync(qmask, p0, a, 4);
-            const float pa1 = __shfl_sync(qmask, p1, a, 4);
-            const float pa2 = __shfl_sync(qmask, p2, a, 4);
+            const float pa0 = loup_shfl_mask(qmask, p0, a, 4);
+            const float pa1 = loup_shfl_mask(qmask, p1, a, 4);
+            const float pa2 = loup_shfl_mask(qmask, p2, a, 4);
             if (active_r) {
                 const int lo = (a < slane) ? a : slane;
                 const int hi = (a < slane) ? slane : a;
@@ -2940,9 +2940,9 @@ __global__ void __launch_bounds__(128, 8) ilmlip_v1_n4_inv_gate_bwd_pack_kernel(
 
     float d10_0 = 0.0f, d10_1 = 0.0f, d10_2 = 0.0f, d11_0 = 0.0f, d11_1 = 0.0f, d11_2 = 0.0f;
     for (int r = 0; r < r_gram; ++r) {
-        const float r0 = __shfl_sync(qmask, dp0, r, 4);
-        const float r1 = __shfl_sync(qmask, dp1, r, 4);
-        const float r2 = __shfl_sync(qmask, dp2, r, 4);
+        const float r0 = loup_shfl_mask(qmask, dp0, r, 4);
+        const float r1 = loup_shfl_mask(qmask, dp1, r, 4);
+        const float r2 = loup_shfl_mask(qmask, dp2, r, 4);
         if (active_q) {
             const float w0 = sW1[slane][r];
             const float w1 = sW1[n_msg + slane][r];
@@ -2965,11 +2965,11 @@ __global__ void __launch_bounds__(128, 8) ilmlip_v1_n4_inv_gate_bwd_pack_kernel(
         }
         float q0 = 0.0f, q1 = 0.0f, q2 = 0.0f, q3 = 0.0f, q4 = 0.0f;
         for (int q = 0; q < n_msg; ++q) {
-            const float c0 = __shfl_sync(qmask, a2_0, q, 4);
-            const float c1v = __shfl_sync(qmask, a2_1, q, 4);
-            const float c2 = __shfl_sync(qmask, a2_2, q, 4);
-            const float c3 = __shfl_sync(qmask, a2_3, q, 4);
-            const float c4 = __shfl_sync(qmask, a2_4, q, 4);
+            const float c0 = loup_shfl_mask(qmask, a2_0, q, 4);
+            const float c1v = loup_shfl_mask(qmask, a2_1, q, 4);
+            const float c2 = loup_shfl_mask(qmask, a2_2, q, 4);
+            const float c3 = loup_shfl_mask(qmask, a2_3, q, 4);
+            const float c4 = loup_shfl_mask(qmask, a2_4, q, 4);
             if (active_r) {
                 const float w = sW2[q][slane];
                 q0 = fmaf(c0, w, q0); q1 = fmaf(c1v, w, q1); q2 = fmaf(c2, w, q2);
@@ -2981,11 +2981,11 @@ __global__ void __launch_bounds__(128, 8) ilmlip_v1_n4_inv_gate_bwd_pack_kernel(
             constexpr float inv_s2 = 0.44721359549995793928f;
             const int goff2 = gram_off.v[2];
             for (int a = 0; a < r_gram; ++a) {
-                const float qa0 = __shfl_sync(qmask, q0, a, 4);
-                const float qa1 = __shfl_sync(qmask, q1, a, 4);
-                const float qa2 = __shfl_sync(qmask, q2, a, 4);
-                const float qa3 = __shfl_sync(qmask, q3, a, 4);
-                const float qa4 = __shfl_sync(qmask, q4, a, 4);
+                const float qa0 = loup_shfl_mask(qmask, q0, a, 4);
+                const float qa1 = loup_shfl_mask(qmask, q1, a, 4);
+                const float qa2 = loup_shfl_mask(qmask, q2, a, 4);
+                const float qa3 = loup_shfl_mask(qmask, q3, a, 4);
+                const float qa4 = loup_shfl_mask(qmask, q4, a, 4);
                 if (active_r) {
                     const int lo = (a < slane) ? a : slane;
                     const int hi = (a < slane) ? slane : a;
@@ -2998,11 +2998,11 @@ __global__ void __launch_bounds__(128, 8) ilmlip_v1_n4_inv_gate_bwd_pack_kernel(
             }
         }
         for (int r = 0; r < r_gram; ++r) {
-            const float r0 = __shfl_sync(qmask, dq0, r, 4);
-            const float r1 = __shfl_sync(qmask, dq1, r, 4);
-            const float r2 = __shfl_sync(qmask, dq2, r, 4);
-            const float r3 = __shfl_sync(qmask, dq3, r, 4);
-            const float r4 = __shfl_sync(qmask, dq4, r, 4);
+            const float r0 = loup_shfl_mask(qmask, dq0, r, 4);
+            const float r1 = loup_shfl_mask(qmask, dq1, r, 4);
+            const float r2 = loup_shfl_mask(qmask, dq2, r, 4);
+            const float r3 = loup_shfl_mask(qmask, dq3, r, 4);
+            const float r4 = loup_shfl_mask(qmask, dq4, r, 4);
             if (active_q) {
                 const float w = sW2[slane][r];
                 d2_0 = fmaf(r0, w, d2_0); d2_1 = fmaf(r1, w, d2_1); d2_2 = fmaf(r2, w, d2_2);
@@ -3212,7 +3212,7 @@ __global__ void __launch_bounds__(128, SAME_G ? 5 : 4) ilmlip_l2_edge_bwd_v1_n4_
                 eval_cheb_nb_store<NB1, true>(r, r_max1, s_g1[sid][bi], s_dg1[sid][bi]);
             }
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
 
         for (int bi = 0; bi < bcnt; ++bi) {
             float er_lane = 0.0f, dY1 = 0.0f, dY2 = 0.0f, dY3 = 0.0f;
@@ -3298,13 +3298,13 @@ __global__ void __launch_bounds__(128, SAME_G ? 5 : 4) ilmlip_l2_edge_bwd_v1_n4_
                 }
             }
             const bool p0 = (slane & 1) != 0;
-            const float u0 = (p0 ? dY1 : er_lane) + __shfl_xor_sync(qmask, p0 ? er_lane : dY1, 1);
-            const float u1 = (p0 ? dY3 : dY2)     + __shfl_xor_sync(qmask, p0 ? dY2 : dY3, 1);
+            const float u0 = (p0 ? dY1 : er_lane) + loup_shfl_xor_mask(qmask, p0 ? er_lane : dY1, 1);
+            const float u1 = (p0 ? dY3 : dY2)     + loup_shfl_xor_mask(qmask, p0 ? dY2 : dY3, 1);
             const bool p1 = (slane & 2) != 0;
-            const float v = (p1 ? u1 : u0) + __shfl_xor_sync(qmask, p1 ? u0 : u1, 2);
+            const float v = (p1 ? u1 : u0) + loup_shfl_xor_mask(qmask, p1 ? u0 : u1, 2);
             reinterpret_cast<float*>(&s_dg[sid][bi][0])[slane] = v;
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
 
         FT bfx = (FT)0, bfy = (FT)0, bfz = (FT)0;
         if (slane < bcnt) {
@@ -3346,7 +3346,7 @@ __global__ void __launch_bounds__(128, SAME_G ? 5 : 4) ilmlip_l2_edge_bwd_v1_n4_
             bfx = q4_sum_d(bfx, qmask); bfy = q4_sum_d(bfy, qmask); bfz = q4_sum_d(bfz, qmask);
         }
         if (slane == 0) { s_sf[sid][0] += bfx; s_sf[sid][1] += bfy; s_sf[sid][2] += bfz; }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
     }
 
     if (active_q) {

@@ -112,7 +112,7 @@ __global__ void __launch_bounds__(128) lrsk_heads_fwd_kernel(
 
     const float* hi = h + (int64_t)i * ro_width;
     for (int k = lane; k < ro_width; k += 32) s_h[wid][k] = __ldg(hi + k);
-    __syncwarp();
+    loup_sync32();
 
     const int z = species[i];
     const int nh = cfg.n_head_out;
@@ -295,7 +295,7 @@ __global__ void __launch_bounds__(128) lrsk_edge_fwd_bwd_kernel(
                 eval_cheb_nb_store<NB2, false>(r, r_max2, s_g[wid][lane], nullptr);
             }
         }
-        __syncwarp();
+        loup_sync32();
 
         for (int bi = 0; bi < bcnt; ++bi) {
             const float4 u4 = s_u[wid][bi];
@@ -505,17 +505,17 @@ __global__ void __launch_bounds__(128) lrsk_edge_fwd_bwd_kernel(
             if constexpr (NEED_GRAD) {
                 // Parallel 4-component half-warp reduction (both halves in lockstep!)
                 const bool p0 = (c & 1) != 0;
-                const float r0 = (p0 ? dux : er_lane) + __shfl_xor_sync(hmask, p0 ? er_lane : dux, 1);
-                const float r1 = (p0 ? duz : duy)     + __shfl_xor_sync(hmask, p0 ? duy : duz, 1);
+                const float r0 = (p0 ? dux : er_lane) + loup_shfl_xor_mask(hmask, p0 ? er_lane : dux, 1);
+                const float r1 = (p0 ? duz : duy)     + loup_shfl_xor_mask(hmask, p0 ? duy : duz, 1);
                 const bool p1 = (c & 2) != 0;
-                float rv = (p1 ? r1 : r0) + __shfl_xor_sync(hmask, p1 ? r0 : r1, 2);
-                rv += __shfl_xor_sync(hmask, rv, 4);
-                rv += __shfl_xor_sync(hmask, rv, 8);
+                float rv = (p1 ? r1 : r0) + loup_shfl_xor_mask(hmask, p1 ? r0 : r1, 2);
+                rv += loup_shfl_xor_mask(hmask, rv, 4);
+                rv += loup_shfl_xor_mask(hmask, rv, 8);
                 // Now within each half-warp: c==0 -> er, c==1 -> dux, c==2 -> duy, c==3 -> duz!
-                const float er_h  = __shfl_sync(hmask, rv, is_rev ? 16 : 0);
-                const float dux_h = __shfl_sync(hmask, rv, is_rev ? 17 : 1);
-                const float duy_h = __shfl_sync(hmask, rv, is_rev ? 18 : 2);
-                const float duz_h = __shfl_sync(hmask, rv, is_rev ? 19 : 3);
+                const float er_h  = loup_shfl_mask(hmask, rv, is_rev ? 16 : 0);
+                const float dux_h = loup_shfl_mask(hmask, rv, is_rev ? 17 : 1);
+                const float duy_h = loup_shfl_mask(hmask, rv, is_rev ? 18 : 2);
+                const float duz_h = loup_shfl_mask(hmask, rv, is_rev ? 19 : 3);
 
                 float fx_h = 0.0f, fy_h = 0.0f, fz_h = 0.0f;
                 if (c == 0) {
@@ -527,9 +527,9 @@ __global__ void __launch_bounds__(128) lrsk_edge_fwd_bwd_kernel(
                     fy_h = fmaf(er_h, uy, (duy_h - udot * uy) * inv_r);
                     fz_h = fmaf(er_h, uz, (duz_h - udot * uz) * inv_r);
                 }
-                const float fr_x = __shfl_sync(0xffffffffu, fx_h, 16);
-                const float fr_y = __shfl_sync(0xffffffffu, fy_h, 16);
-                const float fr_z = __shfl_sync(0xffffffffu, fz_h, 16);
+                const float fr_x = loup_shfl32(fx_h, 16);
+                const float fr_y = loup_shfl32(fy_h, 16);
+                const float fr_z = loup_shfl32(fz_h, 16);
                 if (lane == 0) {
                     rfx += (FT)(fr_x - fx_h);
                     rfy += (FT)(fr_y - fy_h);
@@ -546,7 +546,7 @@ __global__ void __launch_bounds__(128) lrsk_edge_fwd_bwd_kernel(
                 }
             }
         }
-        __syncwarp();
+        loup_sync32();
     }
 
     if (!is_rev) {
@@ -697,7 +697,7 @@ __global__ void __launch_bounds__(128) lrsk_edge_fwd_field_kernel(
             s_u[sid][c] = make_float4(vl.x * inv_r, vl.y * inv_r, vl.z * inv_r, inv_r);
             eval_cheb_nb_store<NB2, false>(r, r_max2, s_g[sid][c], nullptr);
         }
-        __syncwarp(hmask);
+        loup_sync32_mask(hmask);
 
         for (int bi = 0; bi < bcnt; ++bi) {
             const int j = s_j[sid][bi];
@@ -766,7 +766,7 @@ __global__ void __launch_bounds__(128) lrsk_edge_fwd_field_kernel(
                            fmaf(eval_wf(cfg.off_w2d + c), Q_dot, e_lr_acc)));
             }
         }
-        __syncwarp(hmask);
+        loup_sync32_mask(hmask);
     }
 
     const float e_tot = half_warp_sum_f(e_lr_acc, hmask);
@@ -817,7 +817,7 @@ __global__ void __launch_bounds__(128) lrsk_pol_mlp_fwd_bwd_kernel(
     }
     const float* hi = h + (int64_t)i * ro_width;
     for (int k = lane; k < ro_width; k += 32) s_pin[wid][f_dim + k] = __ldg(hi + k);
-    __syncwarp();
+    loup_sync32();
 
     const int z = species[i];
     const float* pu_z = pol_u + (int64_t)z * pw;
@@ -860,7 +860,7 @@ __global__ void __launch_bounds__(128) lrsk_pol_mlp_fwd_bwd_kernel(
     }
 
     if constexpr (NEED_GRAD) {
-        __syncwarp();
+        loup_sync32();
         // Backprop s_dpre @ pol_W0^T into d_pin -> dPhi, dEf, dpA_pol, dh_pol!
         for (int k = lane; k < in_dim; k += 32) {
             const float* Wrow = pol_W0 + (int64_t)k * pw;
@@ -868,7 +868,7 @@ __global__ void __launch_bounds__(128) lrsk_pol_mlp_fwd_bwd_kernel(
             for (int w = 0; w < pw; ++w) g = fmaf(s_dpre[wid][w], __ldg(Wrow + w), g);
             s_pin[wid][k] = g;
         }
-        __syncwarp();
+        loup_sync32();
         if (lane < 16) {
             buf.dPhi[(int64_t)i * 16 + lane] = (lane < cfg.c0) ? s_pin[wid][lane] : 0.0f;
             if (lane < cfg.c1) {
@@ -992,7 +992,7 @@ __global__ void __launch_bounds__(128) lrsk_edge_bwd_pol_kernel(
             s_u[wid][lane] = make_float4(vl.x * inv_r, vl.y * inv_r, vl.z * inv_r, inv_r);
             eval_cheb_nb_store<NB2, true>(r, r_max2, s_g[wid][lane], s_dg[wid][lane]);
         }
-        __syncwarp();
+        loup_sync32();
 
         for (int bi = 0; bi < bcnt; ++bi) {
             const float4 u4 = s_u[wid][bi];
@@ -1189,16 +1189,16 @@ __global__ void __launch_bounds__(128) lrsk_edge_bwd_pol_kernel(
             }
 
             const bool p0 = (c & 1) != 0;
-            const float r0 = (p0 ? dux : er_lane) + __shfl_xor_sync(hmask, p0 ? er_lane : dux, 1);
-            const float r1 = (p0 ? duz : duy)     + __shfl_xor_sync(hmask, p0 ? duy : duz, 1);
+            const float r0 = (p0 ? dux : er_lane) + loup_shfl_xor_mask(hmask, p0 ? er_lane : dux, 1);
+            const float r1 = (p0 ? duz : duy)     + loup_shfl_xor_mask(hmask, p0 ? duy : duz, 1);
             const bool p1 = (c & 2) != 0;
-            float rv = (p1 ? r1 : r0) + __shfl_xor_sync(hmask, p1 ? r0 : r1, 2);
-            rv += __shfl_xor_sync(hmask, rv, 4);
-            rv += __shfl_xor_sync(hmask, rv, 8);
-            const float er_h  = __shfl_sync(hmask, rv, is_rev ? 16 : 0);
-            const float dux_h = __shfl_sync(hmask, rv, is_rev ? 17 : 1);
-            const float duy_h = __shfl_sync(hmask, rv, is_rev ? 18 : 2);
-            const float duz_h = __shfl_sync(hmask, rv, is_rev ? 19 : 3);
+            float rv = (p1 ? r1 : r0) + loup_shfl_xor_mask(hmask, p1 ? r0 : r1, 2);
+            rv += loup_shfl_xor_mask(hmask, rv, 4);
+            rv += loup_shfl_xor_mask(hmask, rv, 8);
+            const float er_h  = loup_shfl_mask(hmask, rv, is_rev ? 16 : 0);
+            const float dux_h = loup_shfl_mask(hmask, rv, is_rev ? 17 : 1);
+            const float duy_h = loup_shfl_mask(hmask, rv, is_rev ? 18 : 2);
+            const float duz_h = loup_shfl_mask(hmask, rv, is_rev ? 19 : 3);
 
             float fx_h = 0.0f, fy_h = 0.0f, fz_h = 0.0f;
             if (c == 0) {
@@ -1207,9 +1207,9 @@ __global__ void __launch_bounds__(128) lrsk_edge_bwd_pol_kernel(
                 fy_h = fmaf(er_h, uy, (duy_h - udot * uy) * inv_r);
                 fz_h = fmaf(er_h, uz, (duz_h - udot * uz) * inv_r);
             }
-            const float fr_x = __shfl_sync(0xffffffffu, fx_h, 16);
-            const float fr_y = __shfl_sync(0xffffffffu, fy_h, 16);
-            const float fr_z = __shfl_sync(0xffffffffu, fz_h, 16);
+            const float fr_x = loup_shfl32(fx_h, 16);
+            const float fr_y = loup_shfl32(fy_h, 16);
+            const float fr_z = loup_shfl32(fz_h, 16);
             if (lane == 0) {
                 rfx += (FT)(fr_x - fx_h);
                 rfy += (FT)(fr_y - fy_h);
@@ -1225,7 +1225,7 @@ __global__ void __launch_bounds__(128) lrsk_edge_bwd_pol_kernel(
                 }
             }
         }
-        __syncwarp();
+        loup_sync32();
     }
 
     if (!is_rev) {
@@ -1356,7 +1356,7 @@ __global__ void __launch_bounds__(128) lrsk_heads_bwd_kernel(
             s_gh[wid][r] = dg;
         }
     }
-    __syncwarp();
+    loup_sync32();
 
     const int z = species[i];
     const float* WhT_z = W_head_T + (int64_t)z * nh * ro_width;

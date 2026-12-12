@@ -19,8 +19,9 @@
 #include "dispersion/term.hpp"
 #include "loupmd.h"
 
+#if !defined(LOUP_HIP)
 #include <cub/cub.cuh>
-#include <cufft.h>
+#endif
 #include <dlfcn.h>
 
 #include "pme_common.cuh"
@@ -69,7 +70,7 @@ struct PairParams {
                              std::to_string(__LINE__)); } while (0)
 
 __device__ __forceinline__ double warp_sum(double v) {
-    for (int o = 16; o; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    for (int o = 16; o; o >>= 1) v += loup_shfl_xor32(v, o);
     return v;
 }
 
@@ -560,7 +561,7 @@ __device__ __forceinline__ int walk_list(int k, int home, const float4* __restri
                         ok = dx * dx + dy * dy + dz * dz < cut2;
                         sj = __float_as_int(pj.w);
                     }
-                    const unsigned m = __ballot_sync(0xffffffffu, ok);
+                    const unsigned m = loup_ballot32(ok);
                     const int idx = base + __popc(m & ((1u << lane) - 1u));
                     if (ok && idx >= first && idx < first + count) fn(idx - first, j, sj, dx, dy, dz);
                     base += __popc(m);
@@ -1076,6 +1077,8 @@ private:
         const CufftApi& api = cufft_api();
         api.destroy(plan_f_);
         api.destroy(plan_b_);
+        plan_f_ = loup::kNullFftHandle;
+        plan_b_ = loup::kNullFftHandle;
         plans_ = false;
     }
 
@@ -1162,7 +1165,7 @@ private:
     MeshDims md_{};
     DevBuf<double> mesh_grid_, bmod_[3];
     DevBuf<cufftDoubleComplex> mesh_spec_;
-    cufftHandle plan_f_ = 0, plan_b_ = 0;
+    loup::GpuFftHandle plan_f_ = loup::kNullFftHandle, plan_b_ = loup::kNullFftHandle;
     bool plans_ = false;
     DevBuf<float> chan_d_, qc_d_, dqc_d_;
     DevBuf<double> lam_d_;

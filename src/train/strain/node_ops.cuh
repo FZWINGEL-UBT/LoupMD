@@ -3,6 +3,7 @@
 // splitKreduce_kernel launches per step. Works for both float and double (FP64 parity verified to ~1e-15).
 #pragma once
 #include <type_traits>
+#include "act_half.cuh"
 
 namespace lst {
 namespace nops {
@@ -957,7 +958,7 @@ __global__ void __launch_bounds__(256) k_q_wgrad_dyn(const T* __restrict__ f0bs,
 //    into ONE launch (4 kernels -> 1!). Loads wro1[64,16] ONCE into 4.3 KB bank-conflict-free smem, reduces Eg per
 //    CTA before atomicAdd (20 vs 320 atomics at N=320). 16 atoms/CTA, 128 threads/CTA, exact FP32 math.
 template <bool DO_BWD>
-__global__ void __launch_bounds__(128, 6) k_readout_fwd_bwd(
+__global__ void LST_LB(128, 6) k_readout_fwd_bwd(
     const float* __restrict__ f2, const float* __restrict__ wro1, const float* __restrict__ z0,
     const float* __restrict__ wro2, const int* __restrict__ ngraph,
     float* __restrict__ u_out, float* __restrict__ tt, float* __restrict__ ne, float* __restrict__ Eg,
@@ -1030,9 +1031,9 @@ __global__ void __launch_bounds__(128, 6) k_readout_fwd_bwd(
         }
     }
     // Warp-convergent reduction across the 8 h-lanes of each atom (safe even when N is not a multiple of 16, e.g. N=321!)
-    e1 += __shfl_xor_sync(0xffffffffu, e1, 4);
-    e1 += __shfl_xor_sync(0xffffffffu, e1, 2);
-    e1 += __shfl_xor_sync(0xffffffffu, e1, 1);
+    e1 += loup_shfl_xor32(e1, 4);
+    e1 += loup_shfl_xor32(e1, 2);
+    e1 += loup_shfl_xor32(e1, 1);
     if (hh == 0) {
         if (n < N) {
             const float e = scale * (z0[n] + e1);
@@ -1050,16 +1051,16 @@ __global__ void __launch_bounds__(128, 6) k_readout_fwd_bwd(
     if (tid < 32) {
         const int g = (tid < 16) ? s_g[tid] : -1;
         const float ev = (tid < 16) ? s_e[tid] : 0.f;
-        unsigned todo = __ballot_sync(0xffffffffu, g >= 0);
+        unsigned todo = loup_ballot32(g >= 0);
         while (todo) {
             const int lead = __ffs(todo) - 1;
-            const int g_cur = __shfl_sync(0xffffffffu, g, lead);
-            const unsigned grp = todo & __ballot_sync(0xffffffffu, g == g_cur);
+            const int g_cur = loup_shfl32(g, lead);
+            const unsigned grp = todo & loup_ballot32(g == g_cur);
             float sv = (g == g_cur) ? ev : 0.f;
-            sv += __shfl_xor_sync(0xffffffffu, sv, 8);
-            sv += __shfl_xor_sync(0xffffffffu, sv, 4);
-            sv += __shfl_xor_sync(0xffffffffu, sv, 2);
-            sv += __shfl_xor_sync(0xffffffffu, sv, 1);
+            sv += loup_shfl_xor32(sv, 8);
+            sv += loup_shfl_xor32(sv, 4);
+            sv += loup_shfl_xor32(sv, 2);
+            sv += loup_shfl_xor32(sv, 1);
             if (tid == lead) atomicAdd(Eg + g_cur, sv);
             todo &= ~grp;
         }
@@ -1091,7 +1092,7 @@ __global__ void __launch_bounds__(128, 6) k_readout_fwd_bwd(
 
 // 2. k_readout_rev_gemm: fuses f2bs@wro1->ubs(reg) + k_readout_rev(tbs,us,qn) + us@wro1^T->f2s (3 kernels -> 1!).
 //    Never writes dead intermediate ubs to global memory; loads wro1[64,16] ONCE into 4.3 KB smem.
-__global__ void __launch_bounds__(128, 6) k_readout_rev_gemm(
+__global__ void LST_LB(128, 6) k_readout_rev_gemm(
     const float* __restrict__ f2bs, const float* __restrict__ wro1, const float* __restrict__ u_in,
     const float* __restrict__ wro2, const float* __restrict__ Eb, const int* __restrict__ ngraph,
     float* __restrict__ tbs, float* __restrict__ us_out, float* __restrict__ qn, float* __restrict__ f2s,
@@ -1188,7 +1189,7 @@ __global__ void __launch_bounds__(128, 6) k_readout_rev_gemm(
 // 1. k_q_fwd_c32: CN=32 (2x CTAs vs k_q_fwd -> 60 CTAs at N=321, full-GPU occ!), 128 threads (2 rows x 4 cols/thread).
 // Grid: dim3(2 * (C / 32), spc_max_tiles32(N, S)), 128 threads.
 template <typename T>
-__global__ void __launch_bounds__(128, 6) k_q_fwd_c32(const T* __restrict__ f0, const T* __restrict__ Q,
+__global__ void LST_LB(128, 6) k_q_fwd_c32(const T* __restrict__ f0, const T* __restrict__ Q,
                                                       const int* __restrict__ spc_off, const int* __restrict__ spc_idx,
                                                       const int* __restrict__ spc_tiles32, T* __restrict__ z0,
                                                       T* __restrict__ x1, T* __restrict__ sc, int C, int ZW, int S) {
@@ -1283,7 +1284,7 @@ __global__ void __launch_bounds__(128, 6) k_q_fwd_c32(const T* __restrict__ f0, 
 // 2. k_q_bwd_r16: RM=16, CN=32 (2x CTAs vs k_q_bwd_c32 using existing spc_tiles32 -> ~54 active CTAs, 7.3 KB smem!).
 // Grid: dim3(C / 32, 2 * spc_max_tiles32(N, S)), 128 threads (1 row x 4 cols/thread).
 template <typename T>
-__global__ void __launch_bounds__(128, 6) k_q_bwd_r16(const T* __restrict__ v0, T c0, const T* __restrict__ x,
+__global__ void LST_LB(128, 6) k_q_bwd_r16(const T* __restrict__ v0, T c0, const T* __restrict__ x,
                                                       const T* __restrict__ b, const T* __restrict__ Q,
                                                       const int* __restrict__ spc_off, const int* __restrict__ spc_idx,
                                                       const int* __restrict__ spc_tiles32, T* __restrict__ out, int C,
@@ -1366,7 +1367,7 @@ __global__ void __launch_bounds__(128, 6) k_q_bwd_r16(const T* __restrict__ v0, 
 //    halving wp1/wro1 L2 loads and doubling warps/CTA over NA=8!
 //    Grid: (N + NA - 1) / NA, 16 * NA threads (NA atoms x 16 lanes/atom).
 template <bool DO_BWD, int NA = 8>
-__global__ void __launch_bounds__(16 * NA, NA <= 8 ? 4 : 3) k_wp1_readout_fwd_bwd(
+__global__ void LST_LB(16 * NA, NA <= 8 ? 4 : 3) k_wp1_readout_fwd_bwd(
     const float* __restrict__ f1, const float* __restrict__ wp1, const float* __restrict__ sc,
     float* __restrict__ f2, const float* __restrict__ wro1, const float* __restrict__ z0,
     const float* __restrict__ wro2, const int* __restrict__ ngraph,
@@ -1453,10 +1454,10 @@ __global__ void __launch_bounds__(16 * NA, NA <= 8 ? 4 : 3) k_wp1_readout_fwd_bw
         }
     }
     // Convergent 16-lane reduction (safe for any N, e.g. N=321)
-    e1 += __shfl_xor_sync(0xffffffffu, e1, 8);
-    e1 += __shfl_xor_sync(0xffffffffu, e1, 4);
-    e1 += __shfl_xor_sync(0xffffffffu, e1, 2);
-    e1 += __shfl_xor_sync(0xffffffffu, e1, 1);
+    e1 += loup_shfl_xor32(e1, 8);
+    e1 += loup_shfl_xor32(e1, 4);
+    e1 += loup_shfl_xor32(e1, 2);
+    e1 += loup_shfl_xor32(e1, 1);
     if (q == 0) {
         if (n < N) {
             const float e = scale * (z0[n] + e1);
@@ -1472,16 +1473,16 @@ __global__ void __launch_bounds__(16 * NA, NA <= 8 ? 4 : 3) k_wp1_readout_fwd_bw
     if (tid < 32) {
         const int g = (tid < NA) ? s_g[tid] : -1;
         const float ev = (tid < NA) ? s_e[tid] : 0.f;
-        unsigned todo = __ballot_sync(0xffffffffu, g >= 0);
+        unsigned todo = loup_ballot32(g >= 0);
         while (todo) {
             const int lead = __ffs(todo) - 1;
-            const int g_cur = __shfl_sync(0xffffffffu, g, lead);
-            const unsigned grp = todo & __ballot_sync(0xffffffffu, g == g_cur);
+            const int g_cur = loup_shfl32(g, lead);
+            const unsigned grp = todo & loup_ballot32(g == g_cur);
             float sv = (g == g_cur) ? ev : 0.f;
-            if constexpr (NA > 8) sv += __shfl_xor_sync(0xffffffffu, sv, 8);
-            sv += __shfl_xor_sync(0xffffffffu, sv, 4);
-            sv += __shfl_xor_sync(0xffffffffu, sv, 2);
-            sv += __shfl_xor_sync(0xffffffffu, sv, 1);
+            if constexpr (NA > 8) sv += loup_shfl_xor32(sv, 8);
+            sv += loup_shfl_xor32(sv, 4);
+            sv += loup_shfl_xor32(sv, 2);
+            sv += loup_shfl_xor32(sv, 1);
             if (tid == lead) atomicAdd(Eg + g_cur, sv);
             todo &= ~grp;
         }
@@ -1524,7 +1525,7 @@ __global__ void __launch_bounds__(16 * NA, NA <= 8 ? 4 : 3) k_wp1_readout_fwd_bw
 // 4. k_wp1_readout_rev_gemm<NA>: super-fuses f1bs@wp1+scbs->f2bs + f2bs@wro1->ubs(reg) + readout_rev(tbs,us,qn) + us@wro1^T->f2s + f2s@wp1^T->f1s!
 //    Grid: (N + NA - 1) / NA, 16 * NA threads (NA atoms x 16 lanes/atom).
 template <int NA = 8>
-__global__ void __launch_bounds__(16 * NA, NA <= 8 ? 4 : 3) k_wp1_readout_rev_gemm(
+__global__ void LST_LB(16 * NA, NA <= 8 ? 4 : 3) k_wp1_readout_rev_gemm(
     const float* __restrict__ f1bs, const float* __restrict__ wp1, const float* __restrict__ scbs,
     float* __restrict__ f2bs, const float* __restrict__ wro1, const float* __restrict__ u_in,
     const float* __restrict__ wro2, const float* __restrict__ Eb, const int* __restrict__ ngraph,

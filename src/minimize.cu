@@ -16,7 +16,7 @@
 // The host waits for the device once per step (for the products). Its downloads and uploads use pinned memory, and
 // the list check of a move comes with the next step's downloads where the move cannot have outdated the list by
 // much (engine.cu, minimize_impl).
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 #include <cmath>
 #include <cstdint>
 
@@ -25,7 +25,7 @@ namespace loup {
 // Non-negative doubles order like their bit patterns, so a maximum over atoms is one atomicMax per warp.
 __device__ __forceinline__ void atomic_max_f64(unsigned long long* target, double value) {
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) value = fmax(value, __shfl_xor_sync(0xffffffffu, value, off));
+    for (int off = 16; off > 0; off >>= 1) value = fmax(value, loup_shfl_xor32(value, off));
     if ((threadIdx.x & 31) == 0 && value > 0.0) atomicMax(target, (unsigned long long)__double_as_longlong(value));
 }
 
@@ -88,7 +88,7 @@ __global__ void lbfgs_products_kernel(
     for (int q = 0; q < 5; ++q) {
         double v = acc[q];
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
+        for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
         if ((threadIdx.x & 31) == 0) s_acc[q][warp] = v;
     }
     __syncthreads();

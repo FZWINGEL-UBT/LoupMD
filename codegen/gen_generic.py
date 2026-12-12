@@ -438,11 +438,24 @@ def emit_conv_fwd(lx, groups=(0, 1, 2), name=None, l3s=(0, 1, 2, 3)):
     sh_hi = _sh_code("      ", "ch - 32", extra_hi)
     sh_lo = _sh_code("          ", "ch", extra_lo)
     if sh4:
-        bar_code = "\n".join(
-            f"    if constexpr (R > {n}) {{ if (half == {n}) {{ asm volatile(\"bar.sync {n + 1}, 128;\" : : : \"memory\"); return; }} }}"
-            for n in range(15))
+        bar_code = "\n".join([
+            "#if !defined(LOUP_HIP)",
+            *[
+                f"    if constexpr (R > {n}) {{ if (half == {n}) {{ asm volatile(\"bar.sync {n + 1}, 128;\" : : : \"memory\"); return; }} }}"
+                for n in range(15)
+            ],
+            "#else",
+            "    __syncthreads();  // LOUP_HIP launchers dispatch R == 1 only (AMD has no partial named barriers)",
+            "#endif",
+        ])
     else:
-        bar_code = "    asm volatile(\"bar.sync %0, 128;\" :: \"r\"(half + 1) : \"memory\");"
+        bar_code = (
+            "#if !defined(LOUP_HIP)\n"
+            "    asm volatile(\"bar.sync %0, 128;\" :: \"r\"(half + 1) : \"memory\");\n"
+            "#else\n"
+            "    __syncthreads();  // LOUP_HIP launchers dispatch R == 1 only (AMD has no partial named barriers)\n"
+            "#endif"
+        )
 
     blk, blk_pair = {}, {}
     for k, (l1, l2, l3) in sel:
@@ -609,7 +622,7 @@ __global__ void __launch_bounds__(MAX_T) {name}(
   float dsum = 0.0f;
   const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
   auto sync_grp = [&]() {{
-    if (R == 1) {{ __syncthreads(); return; }}
+    if constexpr (R == 1) {{ __syncthreads(); return; }}
 {bar_code}
   }};
   for (int base = eb; base < ee; base += TILE) {{
@@ -656,7 +669,7 @@ __global__ void __launch_bounds__(MAX_T) {name}(
       }}
       if (density_table) {{
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) d_edge += __shfl_xor_sync(0xffffffffu, d_edge, off);
+        for (int off = 16; off > 0; off >>= 1) d_edge += loup_shfl_xor32(d_edge, off);
         if (ch == 0) dsum += d_edge;
       }}
     }}
@@ -715,16 +728,16 @@ EDGE_DVEC_SET = """\
 # OMAT-0 generic SrTiO3: gconv_bwd_L1 2,773 -> 2,741 us per force call (5060 Ti).
 FOLD4 = """    {  // S142: split fold of the four partials (gen_generic.py FOLD4)
       const bool up16 = (lane & 16) != 0, up8 = (lane & 8) != 0;
-      const float f0 = (up16 ? pull_Gz : pull_Gx) + __shfl_xor_sync(0xffffffffu, up16 ? pull_Gx : pull_Gz, 16);
-      const float f1 = (up16 ? pull_R : pull_Gy) + __shfl_xor_sync(0xffffffffu, up16 ? pull_Gy : pull_R, 16);
-      float f = (up8 ? f1 : f0) + __shfl_xor_sync(0xffffffffu, up8 ? f0 : f1, 8);
-      f += __shfl_xor_sync(0xffffffffu, f, 4);
-      f += __shfl_xor_sync(0xffffffffu, f, 2);
-      f += __shfl_xor_sync(0xffffffffu, f, 1);
+      const float f0 = (up16 ? pull_Gz : pull_Gx) + loup_shfl_xor32(up16 ? pull_Gx : pull_Gz, 16);
+      const float f1 = (up16 ? pull_R : pull_Gy) + loup_shfl_xor32(up16 ? pull_Gy : pull_R, 16);
+      float f = (up8 ? f1 : f0) + loup_shfl_xor32(up8 ? f0 : f1, 8);
+      f += loup_shfl_xor32(f, 4);
+      f += loup_shfl_xor32(f, 2);
+      f += loup_shfl_xor32(f, 1);
       pull_Gx = f;
-      pull_Gy = __shfl_sync(0xffffffffu, f, 8);
-      pull_Gz = __shfl_sync(0xffffffffu, f, 16);
-      pull_R = __shfl_sync(0xffffffffu, f, 24);
+      pull_Gy = loup_shfl32(f, 8);
+      pull_Gz = loup_shfl32(f, 16);
+      pull_R = loup_shfl32(f, 24);
     }"""
 
 
@@ -1245,22 +1258,22 @@ __global__ void __launch_bounds__(128) gconv_bwd_L2(
     float v8[8];
     const bool p0 = (lane & 1) != 0;
     #pragma unroll
-    for (int k = 0; k < 8; ++k) v8[k] = (p0 ? dY[2 * k + 1] : dY[2 * k]) + __shfl_xor_sync(0xffffffffu, p0 ? dY[2 * k] : dY[2 * k + 1], 1);
+    for (int k = 0; k < 8; ++k) v8[k] = (p0 ? dY[2 * k + 1] : dY[2 * k]) + loup_shfl_xor32(p0 ? dY[2 * k] : dY[2 * k + 1], 1);
     float v4[4];
     const bool p1 = (lane & 2) != 0;
     #pragma unroll
-    for (int k = 0; k < 4; ++k) v4[k] = (p1 ? v8[2 * k + 1] : v8[2 * k]) + __shfl_xor_sync(0xffffffffu, p1 ? v8[2 * k] : v8[2 * k + 1], 2);
+    for (int k = 0; k < 4; ++k) v4[k] = (p1 ? v8[2 * k + 1] : v8[2 * k]) + loup_shfl_xor32(p1 ? v8[2 * k] : v8[2 * k + 1], 2);
     float v2[2];
     const bool p2 = (lane & 4) != 0;
     #pragma unroll
-    for (int k = 0; k < 2; ++k) v2[k] = (p2 ? v4[2 * k + 1] : v4[2 * k]) + __shfl_xor_sync(0xffffffffu, p2 ? v4[2 * k] : v4[2 * k + 1], 4);
+    for (int k = 0; k < 2; ++k) v2[k] = (p2 ? v4[2 * k + 1] : v4[2 * k]) + loup_shfl_xor32(p2 ? v4[2 * k] : v4[2 * k + 1], 4);
     const bool p3 = (lane & 8) != 0;
-    float v0 = (p3 ? v2[1] : v2[0]) + __shfl_xor_sync(0xffffffffu, p3 ? v2[0] : v2[1], 8);
-    v0 += __shfl_xor_sync(0xffffffffu, v0, 16);
+    float v0 = (p3 ? v2[1] : v2[0]) + loup_shfl_xor32(p3 ? v2[0] : v2[1], 8);
+    v0 += loup_shfl_xor32(v0, 16);
     if (lane < 16) s_dy[wid][lane] = v0;
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) pull_R += __shfl_xor_sync(0xffffffffu, pull_R, off);
-    __syncwarp();
+    for (int off = 16; off > 0; off >>= 1) pull_R += loup_shfl_xor32(pull_R, off);
+    loup_sync32();
     if (lane == 0) {{
       float ddens = 0.0f;
       if (dD && dD1_r != 0.0f) {{
@@ -1327,15 +1340,21 @@ const GProdH2Kernels* find_gprod_h2(const char* sig) {
     return nullptr;
 }
 
-// S64: conv forward variants (tuned per system by GenericModel::tune_conv_variants): lx 1 at C 128 has three, 0 one
-// receiver per block with the paired-edge decode (the default), 1 without, 2 five receivers per 640-thread block.
+// S64: conv forward variants (tuned per system by GenericModel::tune_conv_variants): lx 1 at C 128 has three on CUDA
+// (0: one receiver/block paired, 1: unpaired, 2: five receivers/640-thread block via bar.sync). On HIP only R = 1
+// variants (0 and 1) are enabled so partial named barriers are never used.
+#if defined(LOUP_HIP)
+int conv_fwd_variants(int lx, int C) { return (lx == 1 && C == 128) ? 2 : 1; }
+#else
 int conv_fwd_variants(int lx, int C) { return (lx == 1 && C == 128) ? 3 : 1; }
+#endif
 
 // S141: on sm_120 the pruned five-receiver forward runs at the 16 KB shared-memory configuration (carveout 10%): with
 // four staged harmonics and literal barrier ids it needs 7 KB per block, the larger L1 serves its table reads, and
 // MP-0 medium's kernel took 576 instead of 594 us at the driver's 32 KB choice (SrTiO3 5,000 atoms). Set once per
 // process; other GPUs keep the driver's choice.
 static void pruned_r5_carveout() {
+#if !defined(LOUP_HIP)
     static const bool done = [] {
         int dev = 0, major = 0;
         if (cudaGetDevice(&dev) == cudaSuccess &&
@@ -1348,6 +1367,7 @@ static void pruned_r5_carveout() {
         return true;
     }();
     (void)done;
+#endif
 }
 
 // JIT_DESIGN.md stage 2: a width without an instance here runs the run-time-width (C_FIX = 0) branch below; given
@@ -1386,23 +1406,32 @@ template <typename... P>
 static void conv_launch(void (*fn)(P...), const void* jk, dim3 g, dim3 b, size_t smem, cudaStream_t st,
                         typename conv_arg_ident<P>::type... a) {
     if (smem > 48000)
-        check_cuda(cudaFuncSetAttribute(jk ? jk : (const void*)fn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+        check_cuda(jk ? jit::set_max_dynamic_smem(jk, (int)smem)
+                      : cudaFuncSetAttribute((const void*)fn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
     if (!jk) {
         fn<<<g, b, smem, st>>>(a...);
         return;
     }
     void* args[] = {(void*)&a...};
-    check_cuda(cudaLaunchKernel(jk, g, b, args, smem, st));
+    check_cuda(jit::launch(jk, g, b, args, smem, st));
 }
+
+#if !defined(LOUP_HIP)
+#define LOUP_LAUNCH_FWD_L1_R5(K)                                                                                        \\
+    if (var == 2) {                                                                                                     \\
+        auto fn = preloc ? K<5, false, 640, true, 128> : K<5, false, 640, false, 128>;                                  \\
+        fn<<<(N + 4) / 5, 640, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed,        \\
+                                        dens, bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);       \\
+    } else
+#else
+#define LOUP_LAUNCH_FWD_L1_R5(K)
+#endif
 
 // S125: the full and the pruned (output degree 0 only, gconv_*_L1s) lx 1 kernels share one launch body.
 #define LOUP_LAUNCH_FWD_L1(K)                                                                                          \\
     if (C == 128 && !gen) {                                                                                             \\
-        if (var == 2) {                                                                                                 \\
-            auto fn = preloc ? K<5, false, 640, true, 128> : K<5, false, 640, false, 128>;                              \\
-            fn<<<(N + 4) / 5, 640, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed,  \\
-                                            dens, bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);   \\
-        } else {                                                                                                        \\
+        LOUP_LAUNCH_FWD_L1_R5(K)                                                                                        \\
+        {                                                                                                               \\
             auto fn = var == 1 ? (preloc ? K<1, false, 256, true, 128> : K<1, false, 256, false, 128>)                  \\
                                : (preloc ? K<1, true, 256, true, 128> : K<1, true, 256, false, 128>);                   \\
             fn<<<N, 128, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens,        \\
@@ -1601,7 +1630,7 @@ void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, i
         args.push_back(&energy);
     }
     const int blk = (C % 128 == 0) ? 128 : 32;
-    check_cuda(cudaLaunchKernel(backward ? k->bwd : k->fwd, dim3(N, (C + blk - 1) / blk), dim3(blk), args.data(), 0, st));
+    check_cuda(jit::launch_any(backward ? k->bwd : k->fwd, dim3(N, (C + blk - 1) / blk), dim3(blk), args.data(), 0, st));
 }
 
 void launch_prod_ro1_fused(const GProdKernels* k, cudaStream_t st, int N, int C, float* const* m, const float* D,
@@ -1616,7 +1645,7 @@ void launch_prod_ro1_fused(const GProdKernels* k, cudaStream_t st, int N, int C,
     const int blk = ((C + 31) / 32) * 32;
     const void* fn = scalar_only ? ((blk <= 128) ? k->ro1s_128 : (blk <= 256) ? k->ro1s_256 : k->ro1s_512)
                                  : ((blk <= 128) ? k->ro1_128 : (blk <= 256) ? k->ro1_256 : k->ro1_512);
-    check_cuda(cudaLaunchKernel(fn, dim3(N), dim3(blk), args, 0, st));
+    check_cuda(jit::launch_any(fn, dim3(N), dim3(blk), args, 0, st));
 }
 
 void launch_prod_ro1c_fused(const GProdKernels* k, cudaStream_t st, int N, int C, int n_ang, const int* wl,
@@ -1634,7 +1663,7 @@ void launch_prod_ro1c_fused(const GProdKernels* k, cudaStream_t st, int N, int C
                     (void*)&dm[2], (void*)&dm[3], &dD};
     const int blk = (C + 31) / 32 * 32;
     const void* fn = (blk <= 128) ? k->ro1c_128 : (blk <= 256) ? k->ro1c_256 : k->ro1c_512;
-    check_cuda(cudaLaunchKernel(fn, dim3(N), dim3(blk), args, 0, st));
+    check_cuda(jit::launch_any(fn, dim3(N), dim3(blk), args, 0, st));
 }
 
 void launch_prod_c(const GProdKernels* k, bool backward, cudaStream_t st, int N, int C, int kept, int n_ang,
@@ -1659,7 +1688,7 @@ void launch_prod_c(const GProdKernels* k, bool backward, cudaStream_t st, int N,
         args.push_back(&energy);
     }
     const int blk = (C % 128 == 0) ? 128 : 32;
-    check_cuda(cudaLaunchKernel(backward ? k->bwdc : k->fwdc, dim3(N, (C + blk - 1) / blk), dim3(blk), args.data(), 0, st));
+    check_cuda(jit::launch_any(backward ? k->bwdc : k->fwdc, dim3(N, (C + blk - 1) / blk), dim3(blk), args.data(), 0, st));
 }
 
 }  // namespace loup
@@ -1872,7 +1901,7 @@ def main():
         "#pragma once",
         "// Auto-generated by LoupMD/python/gen_generic.py. Do not edit.",
         '#include "kernels_common.cuh"',
-        "#include <cuda_runtime.h>",
+        '#include "gpu_api.hpp"',
         "#include <cstdint>",
         '#include "generated_sh16.cuh"',
         "",
@@ -1930,7 +1959,7 @@ def main():
     cu_parts = [
         "// Auto-generated by LoupMD/python/gen_generic.py. Do not edit.",
         '#include "generated_generic.cuh"',
-        "#include <cuda_fp16.h>",
+        '#include "jit.hpp"',
         "#include <cstdlib>",
         "#include <cstring>",
         "#include <stdexcept>",

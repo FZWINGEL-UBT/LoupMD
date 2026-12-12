@@ -47,6 +47,15 @@ It needs Linux x86_64 (glibc 2.28 or newer) or WSL2, an NVIDIA GPU of compute ca
 driver for CUDA 13, and Python 3.10 or newer. The
 [install guide](https://fzwingel-ubt.github.io/LoupMD/install/) has the details.
 
+### AMD ROCm / HIP (from source)
+
+LoupMD also provides a single-source AMD ROCm / HIP build path (`tools/build_hip.sh` / `make GPU=hip`) targeting
+`gfx90a` (MI200), `gfx942` (MI300), and `gfx1100` (RDNA3), covering the engine (`libloupmd.so`), LoupGYM native
+training libraries (`libloupmd_ft.so`, `libloup_lrsk_full_train_v3.so`, `libloupstrain.so`, `loupstrain_cli`), Python
+discovery (`LOUP_ARCH`, `amd-smi` / `rocm-smi`, `loupmd doctor`), and LAMMPS `ML-LOUPMD` / Kokkos-HIP. The HIP
+backend is **compiled and linked with ROCm 7.2.4 with zero undefined symbols; AMD GPU hardware validation is pending**
+(see `docs/guide/rocm.md`).
+
 The MACE gates (OMAT-0 medium and small, OFF23 medium, MH-1, MACE-POLAR-1-M against MACE float64) pass from the
 0.0.8 wheel on an A100 (8.0) and from 0.0.7's on an RTX 5060 Ti (12.0), A10G (8.6), L4 (8.9), H100 (9.0) and B200
 (10.0); each GPU's defaults come from a screen on it (`docs/validation/release-0.0.8.md` and `release-0.0.7.md` in

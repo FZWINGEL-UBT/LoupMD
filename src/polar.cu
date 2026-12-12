@@ -134,7 +134,7 @@ __global__ void __launch_bounds__(TK * 32) sf_kernel_tiled(
             if ((lane & ((1 << SH) - 1)) == 0) s_tot[warp][lane >> SH] += tot;
         }
     }
-    __syncwarp();
+    loup_sync32();
     if (valid_k && lane < NC) {
         const bool live = lane % LS == 0 && lane / LS < NL;
         SC[(int64_t)k * NC + lane] = live ? s_tot[warp][lane / LS] : 0.0;
@@ -392,7 +392,7 @@ __device__ __forceinline__ void basis_grad(float a0, float a1, float s2, float k
     gz += a1 * e * s2 * sdot * kz;
 }
 
-__global__ void lr_virial_kernel(int K, int energy_mode, const float* __restrict__ kinfo, BasisConsts bc, float alpha,
+__global__ LOUP_HIP_BOUNDS(256) void lr_virial_kernel(int K, int energy_mode, const float* __restrict__ kinfo, BasisConsts bc, float alpha,
                                  float beta, float e_scale, const double* __restrict__ SCq, const double* __restrict__ SSq,
                                  const double* __restrict__ GA, const double* __restrict__ GB, double* __restrict__ virial) {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
@@ -472,7 +472,7 @@ __global__ void lr_virial_kernel(int K, int energy_mode, const float* __restrict
     for (int c = 0; c < 6; ++c) {
         double x = v[c];
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) x += __shfl_xor_sync(0xffffffffu, x, off);
+        for (int off = 16; off > 0; off >>= 1) x += loup_shfl_xor32(x, off);
         if ((threadIdx.x & 31) == 0 && x != 0.0) atomicAdd(virial + c, x);
     }
 }
@@ -630,7 +630,7 @@ __global__ void qtot_kernel(int N, const float* __restrict__ q, float* __restric
     }
 }
 
-__global__ void energy_kernel(int K, const float* __restrict__ kinfo, float alpha, float e_scale,
+__global__ LOUP_HIP_BOUNDS(256) void energy_kernel(int K, const float* __restrict__ kinfo, float alpha, float e_scale,
                               const double* __restrict__ SC, const double* __restrict__ SS, double* __restrict__ energy) {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     double e = 0.0;
@@ -646,7 +646,7 @@ __global__ void energy_kernel(int K, const float* __restrict__ kinfo, float alph
         e = (double)e_scale * (double)ki[6] * (rr * rr + ri * ri);
     }
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) e += __shfl_xor_sync(0xffffffffu, e, off);
+    for (int off = 16; off > 0; off >>= 1) e += loup_shfl_xor32(e, off);
     if ((threadIdx.x & 31) == 0 && e != 0.0) atomicAdd(energy, e);
 }
 
@@ -749,7 +749,7 @@ __global__ void add_bias_kernel(int64_t rows, int cols, const float* __restrict_
 
 // Bias + LayerNorm (eps 1e-5, biased variance) + SiLU per row, one warp per row (H <= 256). z += b in place (the
 // backward reads the biased pre-activation; each lane rereads only the elements it wrote), then out = silu(LN(z)).
-__global__ void bias_ln_silu_fwd_kernel(int N, int H, const float* __restrict__ b, float* __restrict__ z,
+__global__ LOUP_HIP_BOUNDS(128) void bias_ln_silu_fwd_kernel(int N, int H, const float* __restrict__ b, float* __restrict__ z,
                                         const float* __restrict__ g, const float* __restrict__ be,
                                         float* __restrict__ out, float* __restrict__ stat) {
     const int r = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
@@ -762,12 +762,12 @@ __global__ void bias_ln_silu_fwd_kernel(int N, int H, const float* __restrict__ 
         s += v;
     }
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) s += __shfl_xor_sync(0xffffffffu, s, off);
+    for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
     const float mean = s / H;
     float s2 = 0.0f;  // two-pass variance (no E[x^2] - mean^2 cancellation)
     for (int j = lane; j < H; j += 32) s2 += (zr[j] - mean) * (zr[j] - mean);
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) s2 += __shfl_xor_sync(0xffffffffu, s2, off);
+    for (int off = 16; off > 0; off >>= 1) s2 += loup_shfl_xor32(s2, off);
     const float var = s2 / H;
     const float rstd = 1.0f / sqrtf(var + 1e-5f);
     for (int j = lane; j < H; j += 32) {
@@ -782,7 +782,7 @@ __global__ void bias_ln_silu_fwd_kernel(int N, int H, const float* __restrict__ 
 
 // dz from dout (gradient of the SiLU output)
 // May run in place (dz == dout): each element is read before the same thread overwrites it.
-__global__ void ln_silu_bwd_kernel(int N, int H, const float* __restrict__ z, const float* __restrict__ g,
+__global__ LOUP_HIP_BOUNDS(128) void ln_silu_bwd_kernel(int N, int H, const float* __restrict__ z, const float* __restrict__ g,
                                    const float* __restrict__ be, const float* __restrict__ stat, const float* dout,
                                    float* dz) {
     const int r = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
@@ -798,8 +798,8 @@ __global__ void ln_silu_bwd_kernel(int N, int H, const float* __restrict__ z, co
     }
     #pragma unroll
     for (int off = 16; off > 0; off >>= 1) {
-        m1 += __shfl_xor_sync(0xffffffffu, m1, off);
-        m2 += __shfl_xor_sync(0xffffffffu, m2, off);
+        m1 += loup_shfl_xor32(m1, off);
+        m2 += loup_shfl_xor32(m2, off);
     }
     m1 /= H;
     m2 /= H;
@@ -934,7 +934,7 @@ struct RoConsts {
     float cs, cg;
 };
 
-__global__ void ro_fwd_kernel(int N, RoConsts rc, int has_v, const float* __restrict__ s0,
+__global__ LOUP_HIP_BOUNDS(128) void ro_fwd_kernel(int N, RoConsts rc, int has_v, const float* __restrict__ s0,
                               const float* __restrict__ v1, const float* __restrict__ Wm0, const float* __restrict__ bm,
                               const float* __restrict__ Wm1, const float* __restrict__ W2, const float* __restrict__ b2,
                               float* __restrict__ smid, float* __restrict__ vmid, float* __restrict__ out) {
@@ -945,13 +945,13 @@ __global__ void ro_fwd_kernel(int N, RoConsts rc, int has_v, const float* __rest
     const float x = s0[(int64_t)a * 64 + h];
     S[0][h] = rc.cs * silu_f(x);
     if (!has_v) {
-        __syncwarp();
+        loup_sync32();
         float sm0 = bm[h];
         for (int k = 0; k < 32; ++k) sm0 = fmaf(S[0][k], Wm0[k * 64 + h], sm0);
         smid[(int64_t)a * 64 + h] = sm0;
-        __syncwarp();
+        loup_sync32();
         S[0][h] = rc.cs * silu_f(sm0);
-        __syncwarp();
+        loup_sync32();
         if (h < 10) {
             float o = b2[h];
             for (int k = 0; k < 32; ++k) o = fmaf(S[0][k], W2[k * 10 + h], o);
@@ -961,7 +961,7 @@ __global__ void ro_fwd_kernel(int N, RoConsts rc, int has_v, const float* __rest
     }
     const float g = rc.cg * sig_f(s0[(int64_t)a * 64 + 32 + h]);
     for (int m = 0; m < 3; ++m) S[1 + m][h] = g * v1[((int64_t)a * 3 + m) * 32 + h];
-    __syncwarp();
+    loup_sync32();
     float sm0 = bm[h], sm1 = bm[32 + h], vm[3] = {0.0f, 0.0f, 0.0f};
     for (int k = 0; k < 32; ++k) {
         sm0 = fmaf(S[0][k], Wm0[k * 64 + h], sm0);
@@ -971,11 +971,11 @@ __global__ void ro_fwd_kernel(int N, RoConsts rc, int has_v, const float* __rest
     smid[(int64_t)a * 64 + h] = sm0;
     smid[(int64_t)a * 64 + 32 + h] = sm1;
     for (int m = 0; m < 3; ++m) vmid[((int64_t)a * 3 + m) * 32 + h] = vm[m];
-    __syncwarp();
+    loup_sync32();
     const float b0 = rc.cs * silu_f(sm0), g2 = rc.cg * sig_f(sm1);
     S[0][h] = b0;
     for (int m = 0; m < 3; ++m) S[1 + m][h] = g2 * vm[m];
-    __syncwarp();
+    loup_sync32();
     if (h < 10) {
         float o = b2[h];
         for (int k = 0; k < 32; ++k) {
@@ -988,7 +988,7 @@ __global__ void ro_fwd_kernel(int N, RoConsts rc, int has_v, const float* __rest
 
 // The weights come transposed (list 29 item 3, Update::ro_Wm0T / ro_Wm1T / ro_W2T): lane h reads consecutive floats
 // instead of one cache line per lane (rows of 64 / 32 / 10 floats); the sums keep their order.
-__global__ void ro_bwd_kernel(int N, RoConsts rc, int has_v, const float* __restrict__ s0,
+__global__ LOUP_HIP_BOUNDS(128) void ro_bwd_kernel(int N, RoConsts rc, int has_v, const float* __restrict__ s0,
                               const float* __restrict__ v1, const float* __restrict__ Wm0T,
                               const float* __restrict__ Wm1T, const float* __restrict__ W2T,
                               const float* __restrict__ smid, const float* __restrict__ vmid,
@@ -999,13 +999,13 @@ __global__ void ro_bwd_kernel(int N, RoConsts rc, int has_v, const float* __rest
     __shared__ float sdo[4][10];
     float (*S)[32] = sh[threadIdx.x >> 5];
     if (h < 10) sdo[threadIdx.x >> 5][h] = dout[(int64_t)a * 10 + h];
-    __syncwarp();
+    loup_sync32();
     const float* d = sdo[threadIdx.x >> 5];
     if (!has_v) {  // S124: the scalar path alone (see ro_fwd_kernel)
         float db0 = 0.0f;
         for (int k = 0; k < 10; ++k) db0 = fmaf(d[k], W2T[k * 128 + h], db0);
         S[0][h] = db0 * rc.cs * dsilu_f(smid[(int64_t)a * 64 + h]);
-        __syncwarp();
+        loup_sync32();
         float da0 = 0.0f;
         for (int o = 0; o < 32; ++o) da0 = fmaf(S[0][o], Wm0T[o * 32 + h], da0);
         ds0[(int64_t)a * 64 + h] = da0 * rc.cs * dsilu_f(s0[(int64_t)a * 64 + h]);
@@ -1029,17 +1029,17 @@ __global__ void ro_bwd_kernel(int N, RoConsts rc, int has_v, const float* __rest
     // through the mid linear: da0[k] = sum_o dsm[o] Wm0[k][o], da1[m][k] = sum_o dvm[m][o] Wm1[k][o]
     S[0][h] = dsm0;
     S[1][h] = dsm1;
-    __syncwarp();
+    loup_sync32();
     float da0 = 0.0f;
     for (int o = 0; o < 32; ++o) da0 = fmaf(S[0][o], Wm0T[o * 32 + h], fmaf(S[1][o], Wm0T[(32 + o) * 32 + h], da0));
-    __syncwarp();
+    loup_sync32();
     float dvm[3];
     for (int m = 0; m < 3; ++m) dvm[m] = db1[m] * g2;
     float da1[3];
     for (int m = 0; m < 3; ++m) {
-        __syncwarp();
+        loup_sync32();
         S[0][h] = dvm[m];
-        __syncwarp();
+        loup_sync32();
         float acc = 0.0f;
         for (int o = 0; o < 32; ++o) acc = fmaf(S[0][o], Wm1T[o * 32 + h], acc);
         da1[m] = acc;
@@ -1057,7 +1057,7 @@ __global__ void ro_bwd_kernel(int N, RoConsts rc, int has_v, const float* __rest
 }
 
 // Fukui readout tail (H = 16): fk = W2 . c silu(Wm . c silu(x) + bm) + b2; one warp per atom (lanes 0..15).
-__global__ void fk_fwd_kernel(int N, float c, const float* __restrict__ x, const float* __restrict__ Wm,
+__global__ LOUP_HIP_BOUNDS(128) void fk_fwd_kernel(int N, float c, const float* __restrict__ x, const float* __restrict__ Wm,
                               const float* __restrict__ bm, const float* __restrict__ W2, const float* __restrict__ b2,
                               float* __restrict__ z2, float* __restrict__ fk) {
     const int a = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5), h = threadIdx.x & 31;
@@ -1065,16 +1065,16 @@ __global__ void fk_fwd_kernel(int N, float c, const float* __restrict__ x, const
     __shared__ float sh[4][16];
     float* S = sh[threadIdx.x >> 5];
     if (h < 16) S[h] = c * silu_f(x[(int64_t)a * 16 + h]);
-    __syncwarp();
+    loup_sync32();
     float z = 0.0f;
     if (h < 16) {
         z = bm[h];
         for (int k = 0; k < 16; ++k) z = fmaf(S[k], Wm[k * 16 + h], z);
         z2[(int64_t)a * 16 + h] = z;
     }
-    __syncwarp();
+    loup_sync32();
     if (h < 16) S[h] = c * silu_f(z);
-    __syncwarp();
+    loup_sync32();
     if (h < 2) {
         float o = b2[h];
         for (int k = 0; k < 16; ++k) o = fmaf(S[k], W2[k * 2 + h], o);
@@ -1082,7 +1082,7 @@ __global__ void fk_fwd_kernel(int N, float c, const float* __restrict__ x, const
     }
 }
 
-__global__ void fk_bwd_kernel(int N, float c, const float* __restrict__ x, const float* __restrict__ Wm,
+__global__ LOUP_HIP_BOUNDS(128) void fk_bwd_kernel(int N, float c, const float* __restrict__ x, const float* __restrict__ Wm,
                               const float* __restrict__ W2, const float* __restrict__ z2,
                               const float* __restrict__ dfk, float* __restrict__ dx) {
     const int a = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5), h = threadIdx.x & 31;
@@ -1095,7 +1095,7 @@ __global__ void fk_bwd_kernel(int N, float c, const float* __restrict__ x, const
         dz = da2 * c * dsilu_f(z2[(int64_t)a * 16 + h]);
         S[h] = dz;
     }
-    __syncwarp();
+    loup_sync32();
     if (h < 16) {
         float da1 = 0.0f;
         for (int o = 0; o < 16; ++o) da1 = fmaf(S[o], Wm[h * 16 + o], da1);
@@ -1104,7 +1104,7 @@ __global__ void fk_bwd_kernel(int N, float c, const float* __restrict__ x, const
 }
 
 // red[0..1] = sum_a q[a][0], q[a][4]; red[2..3] = sum_a fk[a][0..1] (fk_stride 2 or 10, offset given)
-__global__ void fukui_sums_kernel(int N, const float* __restrict__ q, const float* __restrict__ fk, int fk_ld,
+__global__ LOUP_HIP_BOUNDS(256) void fukui_sums_kernel(int N, const float* __restrict__ q, const float* __restrict__ fk, int fk_ld,
                                   double* __restrict__ red) {
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     double v[4] = {0, 0, 0, 0};
@@ -1117,7 +1117,7 @@ __global__ void fukui_sums_kernel(int N, const float* __restrict__ q, const floa
     for (int k = 0; k < 4; ++k) {
         double x = v[k];
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) x += __shfl_xor_sync(0xffffffffu, x, off);
+        for (int off = 16; off > 0; off >>= 1) x += loup_shfl_xor32(x, off);
         if ((threadIdx.x & 31) == 0) atomicAdd(red + k, x);
     }
 }
@@ -1140,7 +1140,7 @@ __global__ void fukui_apply_kernel(int N, const float* __restrict__ q, const flo
 }
 
 // G = dq_out: red[4+ch] = sum_a G[a][4ch] fk[a][ch] (for the backward)
-__global__ void fukui_bwd_sums_kernel(int N, const float* __restrict__ G, const float* __restrict__ fk, int fk_ld,
+__global__ LOUP_HIP_BOUNDS(256) void fukui_bwd_sums_kernel(int N, const float* __restrict__ G, const float* __restrict__ fk, int fk_ld,
                                       double* __restrict__ red) {
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     double v[2] = {0, 0};
@@ -1151,7 +1151,7 @@ __global__ void fukui_bwd_sums_kernel(int N, const float* __restrict__ G, const 
     for (int k = 0; k < 2; ++k) {
         double x = v[k];
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) x += __shfl_xor_sync(0xffffffffu, x, off);
+        for (int off = 16; off > 0; off >>= 1) x += loup_shfl_xor32(x, off);
         if ((threadIdx.x & 31) == 0) atomicAdd(red + 4 + k, x);
     }
 }
@@ -1183,11 +1183,11 @@ __global__ void axpy_kernel(int64_t n, float a, const float* __restrict__ x, flo
     if (i < n) y[i] += a * x[i];
 }
 
-__global__ void sum_rows_kernel(int N, const float* __restrict__ e, double* __restrict__ energy) {
+__global__ LOUP_HIP_BOUNDS(256) void sum_rows_kernel(int N, const float* __restrict__ e, double* __restrict__ energy) {
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     double v = a < N ? (double)e[a] : 0.0;
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
     if ((threadIdx.x & 31) == 0) atomicAdd(energy, v);
 }
 
@@ -1561,6 +1561,9 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
     }
     const int C = P.C, R = P.rows;
     {
+#if defined(LOUP_HIP)
+        P.fold = true;
+#else
         int dev = 0, major = 0, minor = 0;
         CUDA_CHECK_THROW(cudaGetDevice(&dev));
         CUDA_CHECK_THROW(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
@@ -1568,6 +1571,7 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
         // 9.0 and 10.0 since the screen of 9 December 2026 (H100 0.82, B200 0.80 of the MACE-POLAR-1-M step)
         P.fold = (major == 12 && minor == 0) || (major == 8 && (minor == 0 || minor == 6 || minor == 9)) ||
                  (major == 9 && minor == 0) || (major == 10 && minor == 0);
+#endif
         if (const char* e = std::getenv("LOUP_POLAR_FOLD"); e && (e[0] == '0' || e[0] == '1'))
             P.fold = e[0] == '1';  // tests: the unfolded path here, the fold elsewhere
     }
@@ -1578,12 +1582,16 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
         if (e_h2 && (e_h2[0] == '0' || e_h2[0] == '1')) {
             P.h2_row = e_h2[0] == '1';
         } else {
+#if defined(LOUP_HIP)
+            P.h2_row = false;
+#else
             int dev = 0, maj = 0, min = 0;
             if (cudaGetDevice(&dev) == cudaSuccess) {
                 cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
                 cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
             }
             P.h2_row = (maj == 12 && min == 0) || (maj == 8 && (min == 0 || min == 6 || min == 9));
+#endif
         }
         if (const char* mm_env = std::getenv("LOUP_POLAR_H2_MINM"); mm_env && *mm_env) P.h2_min_m = std::atoi(mm_env);
         const char* wb_env = std::getenv("LOUP_POLAR_WBLK");

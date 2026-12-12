@@ -1,7 +1,7 @@
 #pragma once
 // Elementwise, gate, readout, species-GEMM, force-scatter, loss, and AdamW+EMA+Anchor CUDA kernels
 // for full pure-CUDA foundation MACE fine-tuning (fwd + 1st-bwd + exact 2nd-bwd double-backprop).
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 #include <math.h>
 #include <stdint.h>
 
@@ -355,13 +355,13 @@ __global__ void ft_ro_linear_fwd_bwd_kernel(int N, int C, const int* __restrict_
     __shared__ double sm[8];
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) e += __shfl_xor_sync(0xffffffffu, e, off);
+    for (int off = 16; off > 0; off >>= 1) e += loup_shfl_xor32(e, off);
     if (lane == 0) sm[warp] = e;
     __syncthreads();
     if (warp == 0) {
         double tot = (lane < ((blockDim.x + 31) >> 5)) ? sm[lane] : 0.0;
         #pragma unroll
-        for (int off = 4; off > 0; off >>= 1) tot += __shfl_xor_sync(0xffffffffu, tot, off);
+        for (int off = 4; off > 0; off >>= 1) tot += loup_shfl_xor32(tot, off);
         if (lane == 0) atomicAdd(graph_E + atom_graph[a], tot);
     }
 }
@@ -575,7 +575,7 @@ __global__ void virial_per_graph_kernel(const int* __restrict__ eoff, const floa
 #pragma unroll
     for (int k = 0; k < 9; ++k) {
         double x = w[k];
-        for (int off = 16; off > 0; off >>= 1) x += __shfl_down_sync(0xffffffffu, x, off);
+        for (int off = 16; off > 0; off >>= 1) x += loup_shfl_down32(x, off);
         if (lane == 0) sh[k][warp] = x;
     }
     __syncthreads();
@@ -638,7 +638,7 @@ __global__ void grad_norm_sq_kernel(int64_t n, float lr_scale, const float* __re
     double v = (i < n) ? ((double)g[i] * (double)lr_scale) : 0.0;
     v = v * v;
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
     if ((threadIdx.x & 31) == 0) atomicAdd(acc, v);
 }
 

@@ -15,7 +15,7 @@ from ase.neighborlist import neighbor_list
 from loupmd import _core, models
 from loupmd.bundles import ensure_loup_bundle
 from loupmd.errors import InputError, ModelElementError
-from .._lib import find_native_lib
+from .._lib import find_native_lib, load_native_cdll
 from ..data import _pad_nonperiodic_for_engine, load_frames_input, normalize_frame
 
 
@@ -35,7 +35,7 @@ def _load_lib():
     global _LIB_CACHE
     if _LIB_CACHE is not None:
         return _LIB_CACHE
-    lib = ctypes.CDLL(str(_find_ft_library()))
+    lib = load_native_cdll(_find_ft_library())
     c_i = ctypes.c_int
     c_i64 = ctypes.c_int64
     c_f = ctypes.c_float

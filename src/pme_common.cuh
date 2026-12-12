@@ -5,11 +5,35 @@
 // Moved here from d3_mesh.cuh unchanged except for the second derivatives (bspline2) and a generic cuFFT message.
 #pragma once
 
+#include "gpu_api.hpp"
+
+#if !defined(LOUP_HIP)
 #include <cufft.h>
+#else
+using cufftResult = hipfftResult;
+using cufftHandle = hipfftHandle;
+using cufftType = hipfftType;
+using cufftDoubleReal = hipfftDoubleReal;
+using cufftDoubleComplex = hipfftDoubleComplex;
+#ifndef CUFFT_SUCCESS
+#define CUFFT_SUCCESS HIPFFT_SUCCESS
+#endif
+#ifndef CUFFT_D2Z
+#define CUFFT_D2Z HIPFFT_D2Z
+#endif
+#ifndef CUFFT_Z2D
+#define CUFFT_Z2D HIPFFT_Z2D
+#endif
+__host__ __device__ __forceinline__ hipfftDoubleComplex make_cuDoubleComplex(double x, double y) {
+    return make_hipDoubleComplex(x, y);
+}
+#endif
+
 #include <dlfcn.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -17,6 +41,7 @@ namespace loup::pme {
 
 struct CufftApi {
     cufftResult (*plan3d)(cufftHandle*, int, int, int, cufftType) = nullptr;
+    cufftResult (*plan_many)(cufftHandle*, int, int*, int*, int, int, int*, int, int, cufftType, int) = nullptr;
     cufftResult (*set_stream)(cufftHandle, cudaStream_t) = nullptr;
     cufftResult (*d2z)(cufftHandle, cufftDoubleReal*, cufftDoubleComplex*) = nullptr;
     cufftResult (*z2d)(cufftHandle, cufftDoubleComplex*, cufftDoubleReal*) = nullptr;
@@ -28,6 +53,7 @@ inline const CufftApi& cufft_api() {
     static const CufftApi api = [] {
         CufftApi a;
         void* h = nullptr;
+#if !defined(LOUP_HIP)
         for (const char* name : {"libcufft.so.12", "libcufft.so.13", "libcufft.so"})
             if ((h = dlopen(name, RTLD_NOW | RTLD_LOCAL)) != nullptr) break;
         if (!h) {
@@ -36,11 +62,43 @@ inline const CufftApi& cufft_api() {
             return a;
         }
         a.plan3d = reinterpret_cast<decltype(a.plan3d)>(dlsym(h, "cufftPlan3d"));
+        a.plan_many = reinterpret_cast<decltype(a.plan_many)>(dlsym(h, "cufftPlanMany"));
         a.set_stream = reinterpret_cast<decltype(a.set_stream)>(dlsym(h, "cufftSetStream"));
         a.d2z = reinterpret_cast<decltype(a.d2z)>(dlsym(h, "cufftExecD2Z"));
         a.z2d = reinterpret_cast<decltype(a.z2d)>(dlsym(h, "cufftExecZ2D"));
         a.destroy = reinterpret_cast<decltype(a.destroy)>(dlsym(h, "cufftDestroy"));
         if (!a.plan3d || !a.set_stream || !a.d2z || !a.z2d || !a.destroy) a.error = "cuFFT lacks a needed function";
+#else
+        const char* env_hip = std::getenv("LOUP_HIPFFT");
+        const char* env_cu = std::getenv("LOUP_CUFFT");
+        const char* env = (env_hip && env_hip[0]) ? env_hip : ((env_cu && env_cu[0]) ? env_cu : nullptr);
+        if (env) {
+            h = dlopen(env, RTLD_NOW | RTLD_LOCAL);
+        } else {
+            std::vector<std::string> candidates = {"libhipfft.so.0", "libhipfft.so"};
+            if (const char* rp = std::getenv("ROCM_PATH"); rp && rp[0]) {
+                candidates.push_back(std::string(rp) + "/lib/libhipfft.so.0");
+                candidates.push_back(std::string(rp) + "/lib/libhipfft.so");
+            }
+            candidates.push_back("/opt/rocm/lib/libhipfft.so.0");
+            candidates.push_back("/opt/rocm/lib/libhipfft.so");
+            for (const auto& name : candidates)
+                if ((h = dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL)) != nullptr) break;
+        }
+        if (!h) {
+            a.error = env ? (std::string("hipFFT could not be loaded from ") + env)
+                          : "hipFFT (libhipfft.so.0) was not found: install ROCm hipFFT or set LOUP_HIPFFT";
+            return a;
+        }
+        a.plan3d = reinterpret_cast<decltype(a.plan3d)>(dlsym(h, "hipfftPlan3d"));
+        a.plan_many = reinterpret_cast<decltype(a.plan_many)>(dlsym(h, "hipfftPlanMany"));
+        a.set_stream = reinterpret_cast<decltype(a.set_stream)>(dlsym(h, "hipfftSetStream"));
+        a.d2z = reinterpret_cast<decltype(a.d2z)>(dlsym(h, "hipfftExecD2Z"));
+        a.z2d = reinterpret_cast<decltype(a.z2d)>(dlsym(h, "hipfftExecZ2D"));
+        a.destroy = reinterpret_cast<decltype(a.destroy)>(dlsym(h, "hipfftDestroy"));
+        if (!a.plan3d || !a.plan_many || !a.set_stream || !a.d2z || !a.z2d || !a.destroy)
+            a.error = "hipFFT lacks a needed function";
+#endif
         return a;
     }();
     return api;

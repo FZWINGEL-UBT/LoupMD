@@ -1,4 +1,5 @@
 #pragma once
+#include "gpu_compat.cuh"
 // The warp fold of V float partials per lane (V a power of two, 2 .. 32) into double sums, on few FP64 adds.
 //
 // The plain fold `d += __shfl_xor_sync(full, d, off)` for off = 16 .. 1, read at lane 0, issues 5 V FP64 adds per
@@ -23,11 +24,11 @@ __device__ __forceinline__ void warp_fold_rest(double* d, int lane) {
             for (int j = 0; j < h; ++j) {
                 const double mine = up ? d[j + h] : d[j];
                 const double send = up ? d[j] : d[j + h];
-                d[j] = mine + __shfl_xor_sync(0xffffffffu, send, OFF);
+                d[j] = mine + loup_shfl_xor32(send, OFF);
             }
             warp_fold_rest<h, OFF / 2>(d, lane);
         } else {
-            d[0] += __shfl_xor_sync(0xffffffffu, d[0], OFF);
+            d[0] += loup_shfl_xor32(d[0], OFF);
             warp_fold_rest<1, OFF / 2>(d, lane);
         }
     }
@@ -43,7 +44,7 @@ __device__ __forceinline__ double warp_fold_split(const float* v, int lane) {
     for (int j = 0; j < H; ++j) {
         const float mine = up ? v[j + H] : v[j];
         const float send = up ? v[j] : v[j + H];
-        d[j] = (double)mine + (double)__shfl_xor_sync(0xffffffffu, send, 16);
+        d[j] = (double)mine + (double)loup_shfl_xor32(send, 16);
     }
     warp_fold_rest<H, 8>(d, lane);
     return d[0];

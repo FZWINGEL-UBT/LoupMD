@@ -3,7 +3,7 @@
 // the device that the captured step reads and writes; the host's copy follows at every neighbour rebuild and at
 // the end of the call. Conventions as everywhere in the engine: row-major 3 x 3, rows are the cell vectors,
 // positions are row vectors, x = s h for fractional s.
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 
 namespace loup {
 

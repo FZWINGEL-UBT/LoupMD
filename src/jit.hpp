@@ -1,12 +1,13 @@
 #pragma once
-// Run-time kernel compiler (JIT_DESIGN.md). Builds a kernel source with NVRTC for the current GPU, keeps the cubin in
-// a disk cache, and returns kernel handles for cudaLaunchKernel. NVRTC is loaded with dlopen (LOUP_NVRTC, else
-// libnvrtc.so.13 / .12), so the library gains no link dependency; without it, or on any failure, build() returns an
-// empty list and the caller keeps its ahead-of-time kernel.
+// Run-time kernel compiler (JIT_DESIGN.md). Builds a kernel source with NVRTC (CUDA) or HIPRTC (ROCm/HIP) for the
+// current GPU, keeps the binary in a disk cache, and returns kernel handles. The RTC library is loaded with dlopen
+// (LOUP_NVRTC / LOUP_HIPRTC, else libnvrtc.so.13/.12 on CUDA or libhiprtc.so.7/.so on HIP), so the library gains no
+// link dependency; without it, or on any failure, build() returns an empty list and the caller keeps its ahead-of-time
+// kernel.
 #include <string>
 #include <vector>
 
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 
 namespace loup {
 namespace jit {
@@ -37,6 +38,29 @@ struct Stats {
     int compiled = 0, disk_hits = 0, memory_hits = 0, failures = 0;
 };
 Stats stats();
+
+// Whether `fn` is a kernel handle returned by build() (always false on CUDA where cudaLaunchKernel handles both
+// ahead-of-time stubs and cudaKernel_t uniformly).
+bool is_handle(const void* fn);
+
+// Launch a kernel handle `fn` that may be EITHER a handle returned by build() OR an ahead-of-time __global__ function
+// pointer. On CUDA this is plain cudaLaunchKernel; on HIP it dispatches JIT hipFunction_t handles to
+// hipModuleLaunchKernel and AOT stubs to hipLaunchKernel.
+#if !defined(LOUP_HIP)
+inline cudaError_t launch(const void* fn, dim3 grid, dim3 block, void** args, size_t smem, cudaStream_t stream) {
+    return cudaLaunchKernel(fn, grid, block, args, smem, stream);
+}
+inline cudaError_t set_max_dynamic_smem(const void* fn, int smem) {
+    return cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
+}
+#else
+cudaError_t launch(const void* fn, dim3 grid, dim3 block, void** args, size_t smem, cudaStream_t stream);
+cudaError_t set_max_dynamic_smem(const void* fn, int smem);
+#endif
+
+inline cudaError_t launch_any(const void* fn, dim3 grid, dim3 block, void** args, size_t smem, cudaStream_t stream) {
+    return launch(fn, grid, block, args, smem, stream);
+}
 
 }  // namespace jit
 }  // namespace loup

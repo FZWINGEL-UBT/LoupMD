@@ -12,7 +12,7 @@
 //  - Decoupled SOAP weight decay + L2/radial-smooth/wd_ro regularizer gradient additions.
 #pragma once
 
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 #include <math.h>
 #include <stdint.h>
 #include <type_traits>
@@ -94,7 +94,7 @@ __global__ void k_grad_norm2(const PDesc<T>* __restrict__ d, int np, double* __r
         acc += g * g;
     }
     #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    for (int o = 16; o > 0; o >>= 1) acc += loup_shfl_xor32(acc, o);
     if ((tid & 31) == 0) sm[tid >> 5] = acc;
     __syncthreads();
     if (tid == 0) {
@@ -196,7 +196,7 @@ __global__ void __launch_bounds__(256) k_caut_adam_compact(
             if (q.vmax) { v = v > q.vmax[tid] ? v : q.vmax[tid]; q.vmax[tid] = v; }
             if (m * g > T(0)) pos = 1;
         }
-        const int wcnt = __popc(__ballot_sync(0xffffffffu, pos != 0));
+        const int wcnt = __popc(loup_ballot32(pos != 0));
         if ((tid & 31) == 0) sm_c[tid >> 5] = wcnt;
         __syncthreads();
         int tot = 0;
@@ -225,7 +225,7 @@ __global__ void __launch_bounds__(256) k_caut_adam_compact(
         if (m * g > T(0)) ++cnt;
     }
     #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) cnt += __shfl_xor_sync(0xffffffffu, cnt, o);
+    for (int o = 16; o > 0; o >>= 1) cnt += loup_shfl_xor32(cnt, o);
     if ((tid & 31) == 0) sm_c[tid >> 5] = cnt;
     __syncthreads();
     int tot = 0;
@@ -289,8 +289,8 @@ __device__ void jacobi_smem(const T* Bg, T* Qg, int d, int maxsw, double tol, T*
         }
         #pragma unroll
         for (int o = 16; o > 0; o >>= 1) {
-            off += __shfl_xor_sync(0xffffffffu, off, o);
-            tot += __shfl_xor_sync(0xffffffffu, tot, o);
+            off += loup_shfl_xor32(off, o);
+            tot += loup_shfl_xor32(tot, o);
         }
         if (lane == 0) { jred[0][warp] = off; jred[1][warp] = tot; }
         __syncthreads();
@@ -403,8 +403,8 @@ __device__ void jacobi_smem_128(const T* Bg, T* Qg, T* Qt, int d, int maxsw, dou
         }
         #pragma unroll
         for (int o = 16; o > 0; o >>= 1) {
-            off += __shfl_xor_sync(0xffffffffu, off, o);
-            tot += __shfl_xor_sync(0xffffffffu, tot, o);
+            off += loup_shfl_xor32(off, o);
+            tot += loup_shfl_xor32(tot, o);
         }
         if (lane == 0) { jred[0][warp] = off; jred[1][warp] = tot; }
         __syncthreads();
@@ -511,8 +511,8 @@ __device__ void jacobi_global(T* Bg, T* Qg, int d, int maxsw, double tol) {
         }
         #pragma unroll
         for (int o = 16; o > 0; o >>= 1) {
-            off += __shfl_xor_sync(0xffffffffu, off, o);
-            tot += __shfl_xor_sync(0xffffffffu, tot, o);
+            off += loup_shfl_xor32(off, o);
+            tot += loup_shfl_xor32(tot, o);
         }
         if (lane == 0) { jred[0][warp] = off; jred[1][warp] = tot; }
         __syncthreads();
@@ -1036,6 +1036,7 @@ __global__ void __launch_bounds__(256) k_soap_eig(
         T* tmp = is_left ? (ws + mt.W1) : (ws + mt.W2);
         bmm_any<T>(tmp, d, L, d, 1, Q, d, 1, d, d, d, T(1), T(0), S0, S1);
         bmm_any<T>(B, d, Q, 1, d, tmp, d, 1, d, d, d, T(1), T(0), S0, S1);
+#if !defined(LOUP_HIP)
         if constexpr (std::is_same<T, float>::value) {
             if (d <= 128) {
                 T* Qt = is_left ? (ws + mt.W3) : (ws + mt.W4);
@@ -1043,6 +1044,7 @@ __global__ void __launch_bounds__(256) k_soap_eig(
                 return;
             }
         }
+#endif
         jacobi_global<T>(B, Q, d, maxsw, tol);
     }
 }

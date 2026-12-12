@@ -82,6 +82,7 @@ nav:
       - Large cells: guide/large-cells.md
       - Monte Carlo: guide/monte-carlo.md
       - Dispersion: guide/dispersion.md
+      - AMD ROCm / HIP: guide/rocm.md
       - Benchmark yourself: guide/benchmark.md
       - Coming from FastMACE: guide/from-fastmace.md
       - What LoupMD leaves out: guide/not-in-loupmd.md

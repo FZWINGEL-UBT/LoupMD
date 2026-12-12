@@ -3,8 +3,7 @@
 // 2nd-order double-backprop (d(L_E + L_F)/dW) across all layer kinds 0..4 (OMAT-0, MP-0, MPtrj, MatPES, MH-1,
 // OFF23/OFF24, OMOL-0, and local trunk of POLAR-1), updates weights with GPU AdamW + Anchor + EMA, and writes
 // a verified .loup bundle directly.
-#include <cublas_v2.h>
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -342,13 +341,13 @@ struct TrainerFT {
         dim3 grd(N, (C + 127) / 128), blk(128);
         if (L.lmax_out == 0) {
             void* args[] = {&N, &C, &A.msgf[0], &A.msgf[1], &A.msgf[2], &A.msgf[3], &Dp, &w, &ws, &sp, &A.y[0], &ro_null, &en_null};
-            FT_CUDA_CHECK(cudaLaunchKernel(pk->fwd, grd, blk, args, 0, stream));
+            FT_CUDA_CHECK(loup::jit::launch(pk->fwd, grd, blk, args, 0, stream));
         } else if (L.lmax_out == 1) {
             void* args[] = {&N, &C, &A.msgf[0], &A.msgf[1], &A.msgf[2], &A.msgf[3], &Dp, &w, &ws, &sp, &A.y[0], &A.y[1], &ro_null, &en_null};
-            FT_CUDA_CHECK(cudaLaunchKernel(pk->fwd, grd, blk, args, 0, stream));
+            FT_CUDA_CHECK(loup::jit::launch(pk->fwd, grd, blk, args, 0, stream));
         } else {
             void* args[] = {&N, &C, &A.msgf[0], &A.msgf[1], &A.msgf[2], &A.msgf[3], &Dp, &w, &ws, &sp, &A.y[0], &A.y[1], &A.y[2], &ro_null, &en_null};
-            FT_CUDA_CHECK(cudaLaunchKernel(pk->fwd, grd, blk, args, 0, stream));
+            FT_CUDA_CHECK(loup::jit::launch(pk->fwd, grd, blk, args, 0, stream));
         }
     }
 
@@ -366,13 +365,13 @@ struct TrainerFT {
         dim3 grd(N, (C + 127) / 128), blk(128);
         if (L.lmax_out == 0) {
             void* args[] = {&N, &C, &A.msgf[0], &A.msgf[1], &A.msgf[2], &A.msgf[3], &Dp, &w, &ws, &sp, &g0, &dm[0], &dm[1], &dm[2], &dm[3], &dD_out, &gseed_null};
-            FT_CUDA_CHECK(cudaLaunchKernel(pk->bwd, grd, blk, args, 0, stream));
+            FT_CUDA_CHECK(loup::jit::launch(pk->bwd, grd, blk, args, 0, stream));
         } else if (L.lmax_out == 1) {
             void* args[] = {&N, &C, &A.msgf[0], &A.msgf[1], &A.msgf[2], &A.msgf[3], &Dp, &w, &ws, &sp, &g0, &g1, &dm[0], &dm[1], &dm[2], &dm[3], &dD_out, &gseed_null};
-            FT_CUDA_CHECK(cudaLaunchKernel(pk->bwd, grd, blk, args, 0, stream));
+            FT_CUDA_CHECK(loup::jit::launch(pk->bwd, grd, blk, args, 0, stream));
         } else {
             void* args[] = {&N, &C, &A.msgf[0], &A.msgf[1], &A.msgf[2], &A.msgf[3], &Dp, &w, &ws, &sp, &g0, &g1, &g2, &dm[0], &dm[1], &dm[2], &dm[3], &dD_out, &gseed_null};
-            FT_CUDA_CHECK(cudaLaunchKernel(pk->bwd, grd, blk, args, 0, stream));
+            FT_CUDA_CHECK(loup::jit::launch(pk->bwd, grd, blk, args, 0, stream));
         }
     }
 
@@ -389,13 +388,13 @@ struct TrainerFT {
         dim3 grd(N, (C + 127) / 128), blk(128);
         if (L.lmax_out == 0) {
             void* args[] = {&N, &C, &A.msgf[0], &A.msgf[1], &A.msgf[2], &A.msgf[3], &Dp, &ws, &sp, &A.bar_y[0], &gw};
-            FT_CUDA_CHECK(cudaLaunchKernel(pk->gradw, grd, blk, args, 0, stream));
+            FT_CUDA_CHECK(loup::jit::launch(pk->gradw, grd, blk, args, 0, stream));
         } else if (L.lmax_out == 1) {
             void* args[] = {&N, &C, &A.msgf[0], &A.msgf[1], &A.msgf[2], &A.msgf[3], &Dp, &ws, &sp, &A.bar_y[0], &A.bar_y[1], &gw};
-            FT_CUDA_CHECK(cudaLaunchKernel(pk->gradw, grd, blk, args, 0, stream));
+            FT_CUDA_CHECK(loup::jit::launch(pk->gradw, grd, blk, args, 0, stream));
         } else {
             void* args[] = {&N, &C, &A.msgf[0], &A.msgf[1], &A.msgf[2], &A.msgf[3], &Dp, &ws, &sp, &A.bar_y[0], &A.bar_y[1], &A.bar_y[2], &gw};
-            FT_CUDA_CHECK(cudaLaunchKernel(pk->gradw, grd, blk, args, 0, stream));
+            FT_CUDA_CHECK(loup::jit::launch(pk->gradw, grd, blk, args, 0, stream));
         }
     }
 
@@ -416,17 +415,17 @@ struct TrainerFT {
             void* args[] = {&N, &C, &A.msgf[0], &A.msgf[1], &A.msgf[2], &A.msgf[3], &Dp, &w, &ws, &sp,
                             &A.dy[0], &A.tan_msgf[0], &A.tan_msgf[1], &A.tan_msgf[2], &A.tan_msgf[3], &tdD,
                             &A.tan_y[0], &A.bar_msgf[0], &A.bar_msgf[1], &A.bar_msgf[2], &A.bar_msgf[3], &bD, &gw};
-            FT_CUDA_CHECK(cudaLaunchKernel(pk->bwd2, grd, blk, args, 0, stream));
+            FT_CUDA_CHECK(loup::jit::launch(pk->bwd2, grd, blk, args, 0, stream));
         } else if (L.lmax_out == 1) {
             void* args[] = {&N, &C, &A.msgf[0], &A.msgf[1], &A.msgf[2], &A.msgf[3], &Dp, &w, &ws, &sp,
                             &A.dy[0], &A.dy[1], &A.tan_msgf[0], &A.tan_msgf[1], &A.tan_msgf[2], &A.tan_msgf[3], &tdD,
                             &A.tan_y[0], &A.tan_y[1], &A.bar_msgf[0], &A.bar_msgf[1], &A.bar_msgf[2], &A.bar_msgf[3], &bD, &gw};
-            FT_CUDA_CHECK(cudaLaunchKernel(pk->bwd2, grd, blk, args, 0, stream));
+            FT_CUDA_CHECK(loup::jit::launch(pk->bwd2, grd, blk, args, 0, stream));
         } else {
             void* args[] = {&N, &C, &A.msgf[0], &A.msgf[1], &A.msgf[2], &A.msgf[3], &Dp, &w, &ws, &sp,
                             &A.dy[0], &A.dy[1], &A.dy[2], &A.tan_msgf[0], &A.tan_msgf[1], &A.tan_msgf[2], &A.tan_msgf[3], &tdD,
                             &A.tan_y[0], &A.tan_y[1], &A.tan_y[2], &A.bar_msgf[0], &A.bar_msgf[1], &A.bar_msgf[2], &A.bar_msgf[3], &bD, &gw};
-            FT_CUDA_CHECK(cudaLaunchKernel(pk->bwd2, grd, blk, args, 0, stream));
+            FT_CUDA_CHECK(loup::jit::launch(pk->bwd2, grd, blk, args, 0, stream));
         }
     }
 
@@ -1559,11 +1558,15 @@ struct TrainerFT {
         int max_d = 0;
         for (const auto& e : he) max_d = std::max(max_d, e.y == 0 ? mats[e.x].m : mats[e.x].n);
         soap.eig_smem = 2u * lrsk_opt::TS * lrsk_opt::LDV * sizeof(float);
+#if !defined(LOUP_HIP)
         if (max_d > lrsk_opt::TS && max_d <= 128) {
             soap.eig_smem = std::max(soap.eig_smem, (size_t)128u * 129u * sizeof(float));
             FT_CUDA_CHECK(cudaFuncSetAttribute(lrsk_opt::k_soap_eig<float>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                                (int)soap.eig_smem));
         }
+#else
+        (void)max_d;
+#endif
         soap.d_sc = (float*)dalloc(8 * sizeof(float));
         soap.d_norm2 = (double*)dalloc(sizeof(double));
         soap.trunk_ratio = -1.0;

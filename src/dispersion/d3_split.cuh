@@ -34,7 +34,7 @@ __device__ __forceinline__ void split_t(double b, double& t6, double& t8, double
 
 // Per k: the vector from its integer index (k = 2 pi inv m, the cell read on the device), the energy factors with the
 // half-space weight (2, or 1 for k = 0), and their k-derivatives.
-__global__ void split_kvec_kernel(int nk, const int3* __restrict__ ms, const Grid* __restrict__ gp, double beta,
+__global__ LOUP_HIP_BOUNDS(128) void split_kvec_kernel(int nk, const int3* __restrict__ ms, const Grid* __restrict__ gp, double beta,
                                   double s6, double s8, KVec* __restrict__ kv) {
     const int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= nk) return;
@@ -61,7 +61,7 @@ __global__ void split_kvec_kernel(int nk, const int3* __restrict__ ms, const Gri
 }
 
 // Per sorted atom: fractional coordinates, the channel values q_ic and dq_ic/dCN_i.
-__global__ void split_atom_kernel(int n, int nc, const float4* __restrict__ ps, const Grid* __restrict__ gp,
+__global__ LOUP_HIP_BOUNDS(128) void split_atom_kernel(int n, int nc, const float4* __restrict__ ps, const Grid* __restrict__ gp,
                                   const float* __restrict__ chan, const float* __restrict__ w,
                                   const float* __restrict__ dw, float3* __restrict__ frac, float* __restrict__ qc,
                                   float* __restrict__ dqc) {
@@ -87,7 +87,7 @@ __global__ void split_atom_kernel(int n, int nc, const float4* __restrict__ ps, 
 }
 
 // Per (k, channel): rho6 = sum_i q_ic e^{i k r_i}, rho8 = sum_i sqrt(3) Q_i q_ic e^{i k r_i}.
-__global__ void split_rho_kernel(int n, int nk, int nc, const int3* __restrict__ ms, const float3* __restrict__ frac,
+__global__ LOUP_HIP_BOUNDS(128) void split_rho_kernel(int n, int nk, int nc, const int3* __restrict__ ms, const float3* __restrict__ frac,
                                  const float4* __restrict__ ps, const float* __restrict__ r2r4,
                                  const float* __restrict__ qc, double2* __restrict__ rho6, double2* __restrict__ rho8) {
     const int t = blockIdx.x * blockDim.x + threadIdx.x;
@@ -111,7 +111,7 @@ __global__ void split_rho_kernel(int n, int nk, int nc, const int3* __restrict__
 }
 
 // The k sum's energy and virial (dE/d strain: -delta_ab E_k - dE_k/dk k_a k_b / k).
-__global__ void split_energy_kernel(int nk, int nc, const KVec* __restrict__ kv, const double* __restrict__ lam,
+__global__ LOUP_HIP_BOUNDS(128) void split_energy_kernel(int nk, int nc, const KVec* __restrict__ kv, const double* __restrict__ lam,
                                     const double2* __restrict__ rho6, const double2* __restrict__ rho8,
                                     double* __restrict__ acc) {
     const int t = blockIdx.x * blockDim.x + threadIdx.x;
@@ -141,7 +141,7 @@ __global__ void split_energy_kernel(int nk, int nc, const KVec* __restrict__ kv,
 // Per sorted atom: its share of the k-sum energy and the self term, the k sum's force, and dE/dq_ic through
 // dq_ic/dCN_i into dE/dCN_i. Runs after the pair (and three-body) kernels, before the CN chain rule.
 template <bool FORCES>
-__global__ void split_force_kernel(int n, int nk, int nc, const int3* __restrict__ ms, const KVec* __restrict__ kv,
+__global__ LOUP_HIP_BOUNDS(128) void split_force_kernel(int n, int nk, int nc, const int3* __restrict__ ms, const KVec* __restrict__ kv,
                                    const double* __restrict__ lam, const double2* __restrict__ rho6,
                                    const double2* __restrict__ rho8, const float3* __restrict__ frac,
                                    const float4* __restrict__ ps, const float* __restrict__ r2r4,

@@ -8,8 +8,7 @@
 //  - Instantiated for BOTH float32 (ultra-fast training) AND float64 (exact <1e-12 gradcheck parity!).
 //  - Clean extern "C" API (ctypes-callable from Python, zero PyTorch C++ ABI dependency).
 
-#include <cuda_runtime.h>
-#include <cublas_v2.h>
+#include "gpu_api.hpp"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -522,6 +521,7 @@ public:
             max_eig_d = std::max(max_eig_d, eu.y == 0 ? mt.m : mt.n);
         }
         soap_eig_smem_bytes = 2u * lrsk_opt::TS * lrsk_opt::LDV * sizeof(T);
+#if !defined(LOUP_HIP)
         if constexpr (std::is_same<T, float>::value) {
             if (max_eig_d > lrsk_opt::TS && max_eig_d <= 128) {
                 soap_eig_smem_bytes = std::max(soap_eig_smem_bytes, (size_t)128u * 129u * sizeof(T));
@@ -532,6 +532,9 @@ public:
                 ));
             }
         }
+#else
+        (void)max_eig_d;
+#endif
         if (n_soap_units > 0) d_soap_units.upload(h_units.data(), n_soap_units);
         if (n_soap_eig_units > 0) d_soap_eig_units.upload(h_eunits.data(), n_soap_eig_units);
         if (ws_off > 0) {

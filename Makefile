@@ -1,3 +1,126 @@
+GPU ?= cuda
+ifneq ($(filter $(GPU),cuda hip),$(GPU))
+$(error GPU must be 'cuda' or 'hip', got '$(GPU)')
+endif
+
+comma := ,
+empty :=
+space := $(empty) $(empty)
+
+SRCS = src/bundle.cu src/generic.cu src/ilmlip.cu src/ilmlip_lrsk_fast.cu src/generated_generic.cu src/polar.cu src/polar_mesh.cu src/neighbors.cu src/integrator.cu src/minimize.cu src/cell.cu src/thermo.cu src/sgemm.cu src/hgemm2.cu src/tile_plan.cu src/engine.cu \
+       src/jit.cu src/kernel_ir.cu src/dispersion/d3_pair.cu
+
+# Kernel headers the library also compiles at run time (src/jit.cu, JIT_DESIGN.md): each one embedded as a raw string.
+JIT_HDRS = src/gpu_compat.cuh src/kernels_common.cuh src/generated_sh16.cuh src/layer0_kernels.cuh src/generated_conv.cuh
+
+# Training library sources (never part of libloupmd.so).
+TRAIN_SRCS = src/train/strain/strain.cu
+LRSK_TRAIN_SRCS = src/train/lrsk/lrsk_train.cu src/train/lrsk/lrsk_full_train.cu
+TRAIN_LEAN ?= 0
+TRAIN_DEFS = $(if $(filter 1,$(TRAIN_LEAN)),-DLST_LEAN=1,)
+
+ROCM_PATH ?= /opt/rocm
+HIPCC ?= $(ROCM_PATH)/bin/hipcc
+HIP_ARCH ?= gfx90a,gfx942,gfx1100
+HIP_ARCH_LIST = $(strip $(subst $(comma),$(space),$(HIP_ARCH)))
+HIP_ARCH_TAG = $(subst $(space),-,$(HIP_ARCH_LIST))
+HIP_ARCH_FLAGS = $(foreach a,$(HIP_ARCH_LIST),--offload-arch=$(a))
+
+ifeq ($(GPU),hip)
+# AMD ROCm / HIP build of the same sources: objects and shared libraries stay under build/hip/<arch>/
+# so they never overwrite a CUDA build at ./libloupmd.so or ./libloupmd_ft.so.
+OBJDIR = build/hip/$(HIP_ARCH_TAG)
+HIPFLAGS = -O3 -std=c++17 -x hip -DLOUP_HIP -fPIC -Iinclude -Isrc $(HIP_ARCH_FLAGS) -MMD -MP -Wno-unused-value $(CPPFLAGS) $(EXTRA_HIPFLAGS)
+LDFLAGS = -L$(ROCM_PATH)/lib -Wl,-rpath,$(ROCM_PATH)/lib -lhipblas -lamdhip64 -ldl $(EXTRA_LDFLAGS)
+TRAIN_LDFLAGS = -L$(ROCM_PATH)/lib -Wl,-rpath,$(ROCM_PATH)/lib -lhipblas -lamdhip64 $(EXTRA_LDFLAGS)
+
+OBJS = $(patsubst src/%.cu,$(OBJDIR)/%.o,$(SRCS))
+DEPS = $(OBJS:.o=.d)
+JIT_INCS = $(patsubst src/%,$(OBJDIR)/jit_src/%.inc,$(JIT_HDRS))
+TRAIN_OBJS = $(patsubst src/%.cu,$(OBJDIR)/%.o,$(TRAIN_SRCS))
+LRSK_TRAIN_OBJS = $(patsubst src/train/lrsk/%.cu,$(OBJDIR)/train/lrsk/%.o,$(LRSK_TRAIN_SRCS))
+MACE_FT_OBJS = $(OBJDIR)/train/mace_ft/mace_ft_train.o $(OBJDIR)/bundle.o $(OBJDIR)/jit.o $(OBJDIR)/polar.o $(OBJDIR)/polar_mesh.o $(OBJDIR)/hgemm2.o
+
+.PHONY: all objects label-lib train-lib train-cli lrsk-train-lib mace-ft-lib hip-all hip-census clean
+
+all: $(OBJDIR)/libloupmd.so
+
+objects: $(OBJS)
+
+label-lib:
+	$(MAKE) GPU=hip HIP_ARCH="$(HIP_ARCH)" ROCM_PATH="$(ROCM_PATH)" HIPCC="$(HIPCC)" \
+		OBJDIR=build/hip/$(HIP_ARCH_TAG)-label CPPFLAGS="$(CPPFLAGS) -DLOUP_CONV_TABLE_FP32=1" \
+		build/hip/$(HIP_ARCH_TAG)-label/libloupmd.so
+
+$(OBJDIR):
+	mkdir -p $@
+
+$(OBJDIR)/jit_src/%.inc: src/% | $(OBJDIR)
+	mkdir -p $(dir $@)
+	{ printf 'R"LOUPJIT('; cat $<; printf ')LOUPJIT"\n'; } > $@
+
+$(OBJDIR)/jit.o: $(JIT_INCS)
+$(OBJDIR)/jit.o: HIPFLAGS += -I$(OBJDIR)
+
+$(OBJDIR)/%.o: src/%.cu | $(OBJDIR)
+	@mkdir -p $(dir $@)
+	$(HIPCC) $(HIPFLAGS) -MF $(@:.o=.d) -c $< -o $@
+
+$(OBJDIR)/libloupmd.so: $(OBJS)
+	$(HIPCC) -shared $(HIP_ARCH_FLAGS) $(OBJS) $(LDFLAGS) -o $@
+
+$(OBJDIR)/train/strain/strain.o: src/train/strain/strain.cu | $(OBJDIR)
+	@mkdir -p $(dir $@)
+	$(HIPCC) $(HIPFLAGS) $(TRAIN_DEFS) -Isrc/train/strain -MF $(@:.o=.d) -c $< -o $@
+
+train-lib: $(OBJDIR)/libloupstrain.so
+$(OBJDIR)/libloupstrain.so: $(TRAIN_OBJS)
+	$(HIPCC) -shared $(HIP_ARCH_FLAGS) $(TRAIN_OBJS) $(TRAIN_LDFLAGS) -o $@
+
+$(OBJDIR)/train/lrsk/lrsk_train.o: src/train/lrsk/lrsk_train.cu | $(OBJDIR)
+	@mkdir -p $(dir $@)
+	$(HIPCC) $(HIPFLAGS) -Isrc/train/lrsk -MF $(@:.o=.d) -c $< -o $@
+
+$(OBJDIR)/train/lrsk/lrsk_full_train.o: src/train/lrsk/lrsk_full_train.cu | $(OBJDIR)
+	@mkdir -p $(dir $@)
+	$(HIPCC) $(HIPFLAGS) -Isrc/train/lrsk -MF $(@:.o=.d) -c $< -o $@
+
+lrsk-train-lib: $(OBJDIR)/libloup_lrsk_full_train_v3.so
+$(OBJDIR)/libloup_lrsk_full_train_v3.so: $(LRSK_TRAIN_OBJS)
+	$(HIPCC) -shared $(HIP_ARCH_FLAGS) $(LRSK_TRAIN_OBJS) $(TRAIN_LDFLAGS) -o $@
+
+$(OBJDIR)/train/mace_ft/mace_ft_train.o: src/train/mace_ft/mace_ft_train.cu | $(OBJDIR)
+	@mkdir -p $(dir $@)
+	$(HIPCC) $(HIPFLAGS) -Isrc/train/mace_ft -MF $(@:.o=.d) -c $< -o $@
+
+mace-ft-lib: $(OBJDIR)/libloupmd_ft.so
+$(OBJDIR)/libloupmd_ft.so: $(MACE_FT_OBJS)
+	$(HIPCC) -shared $(HIP_ARCH_FLAGS) $(MACE_FT_OBJS) $(LDFLAGS) -o $@
+
+train-cli: $(OBJDIR)/loupstrain_cli
+$(OBJDIR)/loupstrain_cli: src/train/strain/loupstrain_cli.cu $(OBJDIR)/libloupstrain.so | $(OBJDIR)
+	$(HIPCC) -O3 -std=c++17 -x hip -DLOUP_HIP $(HIP_ARCH_FLAGS) -Iinclude -Isrc -Isrc/train/strain -Wno-unused-value $(CPPFLAGS) $< -pthread -Wl,-rpath,'$$ORIGIN' -Wl,-rpath,$(ROCM_PATH)/lib -L$(OBJDIR) -lloupstrain -L$(ROCM_PATH)/lib -lamdhip64 -o $@
+
+hip-all: $(OBJDIR)/libloupmd.so $(OBJDIR)/libloupmd_ft.so $(OBJDIR)/libloup_lrsk_full_train_v3.so $(OBJDIR)/libloupstrain.so $(OBJDIR)/loupstrain_cli
+
+hip-census:
+	@mkdir -p build/hip
+	@for arch in $(HIP_ARCH_LIST); do \
+		echo "=== HIP register census: $$arch ==="; \
+		$(MAKE) GPU=hip HIP_ARCH="$$arch" ROCM_PATH="$(ROCM_PATH)" HIPCC="$(HIPCC)" \
+			OBJDIR="build/hip/census-$$arch" \
+			EXTRA_HIPFLAGS="$(EXTRA_HIPFLAGS) -Rpass-analysis=kernel-resource-usage" \
+			objects >"build/hip/census-$$arch.log" 2>&1 || { tail -n 40 "build/hip/census-$$arch.log" >&2; exit 1; }; \
+		python3 -c 'import re, sys; txt = open(sys.argv[1]).read(); blocks = re.split(r"remark: Function Name:\s*", txt)[1:]; vg = [int(m.group(1)) for b in blocks for m in [re.search(r"VGPRs:\s*(\d+)", b)] if m]; sc = [int(m.group(1)) for b in blocks for m in [re.search(r"ScratchSize \[bytes/lane\]:\s*(\d+)", b)] if m]; sp = sum(1 for x in sc if x > 0); print(f"{sys.argv[2]}: {len(blocks)} kernels, {sp} spilling, max VGPRs={max(vg, default=0)}, max scratch={max(sc, default=0)} B/lane (log: {sys.argv[1]})")' "build/hip/census-$$arch.log" "$$arch"; \
+	done
+
+clean:
+	rm -rf build libloupmd.so libloupmd_ft.so
+
+-include $(DEPS) $(TRAIN_OBJS:.o=.d) $(LRSK_TRAIN_OBJS:.o=.d) $(MACE_FT_OBJS:.o=.d)
+
+else
+
 NVCC ?= /usr/local/cuda/bin/nvcc
 CUDA_ARCH ?= sm_120
 # One object directory per target architecture. Objects of another -arch link and load without complaint, and every
@@ -6,12 +129,10 @@ OBJDIR = build/$(CUDA_ARCH)
 NVCCFLAGS = -O3 -std=c++17 -arch=$(CUDA_ARCH) -Iinclude -Isrc -diag-suppress=1046 -Xcompiler -fPIC -MMD -MP $(CPPFLAGS)
 LDFLAGS = -lcublas -lcublasLt -lcudart -ldl
 
-SRCS = src/bundle.cu src/generic.cu src/ilmlip.cu src/ilmlip_lrsk_fast.cu src/generated_generic.cu src/polar.cu src/polar_mesh.cu src/neighbors.cu src/integrator.cu src/minimize.cu src/cell.cu src/thermo.cu src/sgemm.cu src/hgemm2.cu src/tile_plan.cu src/engine.cu \
-       src/jit.cu src/kernel_ir.cu src/dispersion/d3_pair.cu
 OBJS = $(patsubst src/%.cu,$(OBJDIR)/%.o,$(SRCS))
 DEPS = $(OBJS:.o=.d)
 
-.PHONY: all objects clean
+.PHONY: all objects clean hip-all hip-census
 
 # `make` builds for CUDA_ARCH and installs the library at ./libloupmd.so, where the loupmd package looks for it.
 # `make CUDA_ARCH=sm_89 objects` only compiles, for linking on the machine that has that GPU.
@@ -31,8 +152,6 @@ $(OBJDIR)/%.o: src/%.cu | $(OBJDIR)
 $(OBJDIR):
 	mkdir -p $@
 
-# Kernel headers the library also compiles at run time (src/jit.cu, JIT_DESIGN.md): each one embedded as a raw string.
-JIT_HDRS = src/kernels_common.cuh src/generated_sh16.cuh src/layer0_kernels.cuh src/generated_conv.cuh
 JIT_INCS = $(patsubst src/%,$(OBJDIR)/jit_src/%.inc,$(JIT_HDRS))
 $(OBJDIR)/jit_src/%.inc: src/% | $(OBJDIR)
 	mkdir -p $(dir $@)
@@ -83,12 +202,9 @@ $(WHEELDIR)/libloupmd.so: $(WHEEL_OBJS)
 
 # Loup-S training library (loupgym/fasttrain/cuda.py): its own objects and artifact, never part of libloupmd.so.
 # src/train/strain/generated_train.cuh comes from tools/dev/gen_strain_kernels.py.
-TRAIN_SRCS = src/train/strain/strain.cu
 TRAIN_OBJS = $(patsubst src/%.cu,$(OBJDIR)/%.o,$(TRAIN_SRCS))
 TRAIN_CC = $(patsubst sm_%,%,$(CUDA_ARCH))
 TRAIN_GENCODE ?= -gencode arch=compute_$(TRAIN_CC),code=$(CUDA_ARCH)
-TRAIN_LEAN ?= 0
-TRAIN_DEFS = $(if $(filter 1,$(TRAIN_LEAN)),-DLST_LEAN=1,)
 .PHONY: train-lib train-cli lrsk-train-lib
 $(OBJDIR)/train/strain/strain.o: src/train/strain/strain.cu | $(OBJDIR)
 	@mkdir -p $(dir $@)
@@ -97,7 +213,6 @@ train-lib: $(OBJDIR)/libloupstrain.so
 $(OBJDIR)/libloupstrain.so: $(TRAIN_OBJS)
 	$(NVCC) -shared $(TRAIN_GENCODE) $(TRAIN_OBJS) -lcublas -lcudart -o $@
 
-LRSK_TRAIN_SRCS = src/train/lrsk/lrsk_train.cu src/train/lrsk/lrsk_full_train.cu
 LRSK_TRAIN_OBJS = $(patsubst src/train/lrsk/%.cu,$(OBJDIR)/train/lrsk/%.o,$(LRSK_TRAIN_SRCS))
 $(OBJDIR)/train/lrsk/lrsk_train.o: src/train/lrsk/lrsk_train.cu | $(OBJDIR)
 	@mkdir -p $(dir $@)
@@ -150,7 +265,15 @@ train-cli: $(OBJDIR)/loupstrain_cli
 $(OBJDIR)/loupstrain_cli: src/train/strain/loupstrain_cli.cu $(OBJDIR)/libloupstrain.so | $(OBJDIR)
 	$(NVCC) -O3 -std=c++17 $(TRAIN_GENCODE) -Iinclude -Isrc -Isrc/train/strain $< -Xcompiler -pthread -Xlinker -rpath -Xlinker '$$ORIGIN' -Xlinker -L$(OBJDIR) -Xlinker -lloupstrain -lcudart -o $@
 
+hip-all:
+	$(MAKE) GPU=hip HIP_ARCH="$(HIP_ARCH)" ROCM_PATH="$(ROCM_PATH)" HIPCC="$(HIPCC)" hip-all
+
+hip-census:
+	$(MAKE) GPU=hip HIP_ARCH="$(HIP_ARCH)" ROCM_PATH="$(ROCM_PATH)" HIPCC="$(HIPCC)" hip-census
+
 clean:
 	rm -rf build libloupmd.so libloupmd_ft.so
 
--include $(DEPS) $(WHEEL_OBJS:.o=.d) $(TRAIN_OBJS:.o=.d) $(MACE_FT_OBJS:.o=.d) $(WHEEL_TRAIN_OBJS:.o=.d)
+-include $(DEPS) $(WHEEL_OBJS:.o=.d) $(TRAIN_OBJS:.o=.d) $(LRSK_TRAIN_OBJS:.o=.d) $(MACE_FT_OBJS:.o=.d) $(WHEEL_TRAIN_OBJS:.o=.d)
+
+endif

@@ -18,6 +18,14 @@ namespace eh2 {
 
 __device__ __forceinline__ int lofm_h2(int m) { return (m >= 1) + (m >= 4) + (m >= 9); }
 
+__device__ __forceinline__ float eh2_rcp_rn(float x) {
+#if defined(LOUP_HIP)
+    return 1.0f / x;
+#else
+    return __frcp_rn(x);
+#endif
+}
+
 __device__ __forceinline__ void eval_c4_pair(uint4 ck, float u, float& rx, float& ry) {
     const float2 ax = __half22float2(*reinterpret_cast<const __half2*>(&ck.x));
     const float2 bx = __half22float2(*reinterpret_cast<const __half2*>(&ck.y));
@@ -59,7 +67,7 @@ __device__ __forceinline__ void eval_c4_s_rt(uint2 ck, float u, float invh, floa
 //   - T0S_DIR=true (Layer 0, S <= 4): reads X0 from 4 registers T0[0..3] (0 X0 loads!) and accumulates Xd0 into
 //     4 registers t0s0..3 -> ZERO Xd0 atomics (5.4M -> 0!), flushing T0s[0..S-1] ONCE per node!
 template <typename H, bool DG, bool DX, int NT, bool XB, int FACT = 0, bool SHELL = false, bool T0S_DIR = false>
-__global__ void __launch_bounds__(128, 6) k_conv_c64(
+__global__ void LST_LB(128, 6) k_conv_c64(
     const int* __restrict__ rptr, const int4* __restrict__ emeta_dir,
     const float* __restrict__ X, const H* __restrict__ G, const float* __restrict__ C_kh,
     const float* __restrict__ Y0, const float* __restrict__ Y1, const float* __restrict__ Y2,
@@ -340,7 +348,9 @@ __global__ void __launch_bounds__(128, 6) k_conv_c64(
 //   - When DX=true (conv_rev2): s_gn[4][16][32] (8 KB smem) frees gn[16] -> <=80 regs -> 50% occ (2x bo57's 29%!)
 //   - When T0S_DIR=true (Layer 0, S <= 4): s_t0[4][32] (1 KB smem) -> 0 X0 loads; t0s0..3 regs -> 0 Xd0 atomics!
 template <typename H, bool DG, bool DX, int NT, bool XB, int FACT = 0, bool SHELL = false, bool T0S_DIR = false>
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(128) k_conv_pair_h2_opt(
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
 __global__ void __launch_bounds__(128, (DX && T0S_DIR) ? 5 : 6) k_conv_pair_h2_opt(
 #else
 __global__ void __launch_bounds__(128, 5) k_conv_pair_h2_opt(
@@ -612,14 +622,14 @@ __global__ void __launch_bounds__(128, 5) k_conv_pair_h2_opt(
 // eliminating 50% tail-wave idle on G=90 (36/48 SMs) and 4-atom intra-CTA barrier stragglers!
 template <typename H, bool DG, bool DX, int NT, bool XB, int ES, bool SDX, bool EMETA, int FACT = 0,
           bool SHELL = false, bool T0S_DIR = false, bool SCK = false, int NPB = (ES == 1 ? 4 : 8 / ES)>
-__global__ void __launch_bounds__(32 * NPB * ES,
-                                  (NPB == 1 && ES == 1)
-                                      ? 16
-                                      : (((((FACT == 5 || FACT == 6) && std::is_same<H, __half>::value) ||
-                                           (DG && !DX && ES == 4))
-                                              ? (ES == 1 ? 20 : 24)
-                                              : 16) /
-                                         (NPB * ES))) k_conv_pair_h2(
+__global__ void LST_LB(32 * NPB * ES,
+                       (NPB == 1 && ES == 1)
+                           ? 16
+                           : (((((FACT == 5 || FACT == 6) && std::is_same<H, __half>::value) ||
+                                (DG && !DX && ES == 4))
+                                   ? (ES == 1 ? 20 : 24)
+                                   : 16) /
+                              (NPB * ES))) k_conv_pair_h2(
     const int* __restrict__ rptr, const int* __restrict__ snd, const int* __restrict__ ps,
     const int* __restrict__ sp_idx, const float* __restrict__ sp_u, const float* __restrict__ X,
     const H* __restrict__ G, const float* __restrict__ C_kh, const float* __restrict__ Y0,
@@ -1357,7 +1367,7 @@ __global__ void __launch_bounds__(32 * NPB * ES,
 // Wave 15: RUN_ACC=true accumulates gC_k in 8 KB smem across consecutive same-kidx edges (emeta is kidx-sorted!)
 // and flushes atomics ONLY on kidx transitions -> 3x-6x fewer L2 atomicAdds with bit-exact sums!
 template <typename H, bool XB, bool POLY_BWD, bool EMETA, bool CACHE_C, bool RUN_ACC = false>
-__global__ void __launch_bounds__(128, 5) k_slot_xd_opt(
+__global__ void LST_LB(128, 5) k_slot_xd_opt(
     const int* __restrict__ rptr, const int* __restrict__ rptr0, const int* __restrict__ snd,
     const int* __restrict__ ps, const int* __restrict__ sp_idx, const float* __restrict__ sp_u,
     const H* __restrict__ G, const H* __restrict__ A, const float* __restrict__ X, const float* __restrict__ Xb,
@@ -1582,7 +1592,7 @@ __global__ void __launch_bounds__(128, 5) k_slot_xd_opt(
 // streaming per-degree l=0..3 (<=104 regs, 0 spills), rptr0 zero-skip, spatial norder, AND 8 KB smem knot-run
 // gC_k accumulation (3x-6x fewer L2 atomicAdds!). 64 threads (2 warps = 1 node/block), ZERO __syncthreads()!
 template <typename H, bool XB, bool EMETA>
-__global__ void __launch_bounds__(64, 6) k_slot_xd_h2_run(
+__global__ void LST_LB(64, 6) k_slot_xd_h2_run(
     const int* __restrict__ rptr, const int* __restrict__ rptr0, const int* __restrict__ snd,
     const int* __restrict__ ps, const int* __restrict__ sp_idx, const float* __restrict__ sp_u,
     const H* __restrict__ G, const H* __restrict__ A, const float* __restrict__ X, const float* __restrict__ Xb,
@@ -1769,7 +1779,7 @@ __global__ void __launch_bounds__(64, 6) k_slot_xd_h2_run(
 // and avoids unrolling flush_gc -> cuts regs from 168 down to <=104 (0 spills!), doubling H2 occupancy while
 // keeping 2x fewer G[s]/A[s] LSU ops (LDG.32 __half2) + 3x-6x fewer gC_k atomics (8 KB s_gc)!
 template <typename H, bool XB, bool EMETA>
-__global__ void __launch_bounds__(64, 8) k_slot_xd_h2_smem(
+__global__ void LST_LB(64, 8) k_slot_xd_h2_smem(
     const int* __restrict__ rptr, const int* __restrict__ rptr0, const int* __restrict__ snd,
     const int* __restrict__ ps, const int* __restrict__ sp_idx, const float* __restrict__ sp_u,
     const H* __restrict__ G, const H* __restrict__ A, const float* __restrict__ X, const float* __restrict__ Xb,
@@ -1963,7 +1973,7 @@ __global__ void __launch_bounds__(64, 8) k_slot_xd_h2_smem(
 //   - Batched 4-at-a-time G[s]/A[s] loads -> higher MLP to hide sb=65% L2 latency!
 //   - Only 6 KB smem/block, 0 barriers, <=96 regs -> 10 blk/SM (20 warps/SM, 0 spills on both sm_89 and sm_120!).
 template <typename H, bool XB, bool EMETA>
-__global__ void __launch_bounds__(64, 10) k_slot_xd_opt_v2(
+__global__ void LST_LB(64, 10) k_slot_xd_opt_v2(
     const int* __restrict__ rptr, const int* __restrict__ rptr0, const int* __restrict__ snd,
     const int* __restrict__ ps, const int* __restrict__ sp_idx, const float* __restrict__ sp_u,
     const H* __restrict__ G, const H* __restrict__ A, const float* __restrict__ X, const float* __restrict__ Xb,
@@ -2157,7 +2167,9 @@ __global__ void __launch_bounds__(64, 10) k_slot_xd_opt_v2(
 // coalesced, HALF the LSU ops & L1TEX wavefronts vs 32x LDG.16!). 12 KB smem/blk, 0 barriers, <=96 regs (0 spills!).
 template <typename H, bool XB, bool EMETA, bool ZIP_GA = false, int Y3_MODE = 0, bool SHELL = false,
           bool T0S_DIR = false, int GA_MODE = 0, bool LDCG = false>
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(128) k_slot_xd_opt_v3(
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
 __global__ void __launch_bounds__(128, 6) k_slot_xd_opt_v3(
 #else
 __global__ void __launch_bounds__(128, 5) k_slot_xd_opt_v3(
@@ -2661,7 +2673,9 @@ __global__ void __launch_bounds__(128, 5) k_slot_xd_opt_v3(
 //   - Unified emeta_dir (no rptr0 split!) halves kidx transitions -> 2x fewer s_ck reloads & gR_k atomics!
 //   - T0S_DIR=true (Layer 0, S <= 4): X0 from 4 regs (0 X0 loads!) & Xd0 into 4 regs t0s0..3 (5.4M Xd0 atomics -> 0!).
 template <typename H, bool XB, bool EMETA, int Y3_MODE = 0, bool SHELL = false, int ES = 2, bool T0S_DIR = false>
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(ES == 2 ? 128 : 64) k_slot_xd_dir(
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
 __global__ void __launch_bounds__(ES == 2 ? 128 : 64, ES == 2 ? 6 : 12) k_slot_xd_dir(
 #else
 __global__ void __launch_bounds__(ES == 2 ? 128 : 64, ES == 2 ? 5 : 10) k_slot_xd_dir(
@@ -2889,7 +2903,7 @@ __global__ void __launch_bounds__(ES == 2 ? 128 : 64, ES == 2 ? 5 : 10) k_slot_x
 // prev_ck[4] cached in regs (0 extra smem -> 12 KB total, 8 blks/SM, <=128 regs, 0 spills on sm_120 & sm_89!).
 // USE_HFMA2=false (sopt=9): exact FP32 m-loop; USE_HFMA2=true (sopt=10): native __half2 HFMA2 m-loop (0 unpacks!).
 template <typename H, bool XB, bool EMETA, bool USE_HFMA2 = false, int Y3_MODE = 0>
-__global__ void __launch_bounds__(64, 8) k_slot_xd_q4(
+__global__ void LST_LB(64, 8) k_slot_xd_q4(
     const int* __restrict__ rptr, const int* __restrict__ rptr0, const int* __restrict__ snd,
     const int* __restrict__ ps, const int* __restrict__ sp_idx, const float* __restrict__ sp_u,
     const float* __restrict__ X, const float* __restrict__ Xb,
@@ -3220,7 +3234,7 @@ __global__ void __launch_bounds__(64, 8) k_slot_xd_q4(
 //   - gn[16]/an[16] in registers (ZERO smem reads in inner loop!), NO s_ck (full L1 cache!), #pragma unroll 1 flush_gc
 //   - 4-at-a-time batched LDG.32 on G[s] & A[s] -> hides L2 latency, <=128 regs (0 spills, 16 warps/SM)!
 template <typename H, bool XB, bool EMETA, int ES>
-__global__ void __launch_bounds__(128, 4) k_slot_xd_h2_fast(
+__global__ void LST_LB(128, 4) k_slot_xd_h2_fast(
     const int* __restrict__ rptr, const int* __restrict__ rptr0, const int* __restrict__ snd,
     const int* __restrict__ ps, const int* __restrict__ sp_idx, const float* __restrict__ sp_u,
     const H* __restrict__ G, const H* __restrict__ A, const float* __restrict__ X, const float* __restrict__ Xb,
@@ -3890,33 +3904,33 @@ __global__ void __launch_bounds__(128) k_force_pair_h2(
         }
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
         float a8[8];
         const bool up = lane & 16;
 #pragma unroll
         for (int j = 0; j < 8; ++j)
-            a8[j] = (up ? gp[j + 8] : gp[j]) + __shfl_xor_sync(0xffffffffu, up ? gp[j] : gp[j + 8], 16);
+            a8[j] = (up ? gp[j + 8] : gp[j]) + loup_shfl_xor32(up ? gp[j] : gp[j + 8], 16);
         float a4[4];
         const bool b8 = lane & 8;
 #pragma unroll
         for (int j = 0; j < 4; ++j)
-            a4[j] = (b8 ? a8[j + 4] : a8[j]) + __shfl_xor_sync(0xffffffffu, b8 ? a8[j] : a8[j + 4], 8);
+            a4[j] = (b8 ? a8[j + 4] : a8[j]) + loup_shfl_xor32(b8 ? a8[j] : a8[j + 4], 8);
         float a2[2];
         const bool b4 = lane & 4;
 #pragma unroll
         for (int j = 0; j < 2; ++j)
-            a2[j] = (b4 ? a4[j + 2] : a4[j]) + __shfl_xor_sync(0xffffffffu, b4 ? a4[j] : a4[j + 2], 4);
+            a2[j] = (b4 ? a4[j + 2] : a4[j]) + loup_shfl_xor32(b4 ? a4[j] : a4[j + 2], 4);
         const bool b2 = lane & 2;
-        float a1 = (b2 ? a2[1] : a2[0]) + __shfl_xor_sync(0xffffffffu, b2 ? a2[0] : a2[1], 2);
-        a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+        float a1 = (b2 ? a2[1] : a2[0]) + loup_shfl_xor32(b2 ? a2[0] : a2[1], 2);
+        a1 += loup_shfl_xor32(a1, 1);
         int src = 0;
         if (lane < 16) {
             const int m = lane;
             src = ((m & 1) << 1) | (((m >> 1) & 1) << 2) | (((m >> 2) & 1) << 3) | (((m >> 3) & 1) << 4);
         }
-        const float gm = __shfl_sync(0xffffffffu, a1, src);
+        const float gm = loup_shfl32(a1, src);
         if (lane < 16) sgp[warp][lane] = gm;
-        __syncwarp();
+        loup_sync32();
         float g0 = 0.f, g1 = 0.f, g2 = 0.f;
         if (lane == 0) {
             const float4 up4 = *reinterpret_cast<const float4*>(UP + 4L * p);
@@ -3935,13 +3949,13 @@ __global__ void __launch_bounds__(128) k_force_pair_h2(
             sv[warp][3] += vy_ * g0; sv[warp][4] += vy_ * g1; sv[warp][5] += vy_ * g2;
             sv[warp][6] += vz * g0; sv[warp][7] += vz * g1; sv[warp][8] += vz * g2;
         }
-        g0 = __shfl_sync(0xffffffffu, g0, 0);
-        g1 = __shfl_sync(0xffffffffu, g1, 0);
-        g2 = __shfl_sync(0xffffffffu, g2, 0);
+        g0 = loup_shfl32(g0, 0);
+        g1 = loup_shfl32(g1, 0);
+        g2 = loup_shfl32(g2, 0);
         if (lane < 3) atomicAdd(F + 3L * s + lane, lane == 0 ? g0 : (lane == 1 ? g1 : g2));
     }
     if (any_pair) {
-        __syncwarp();
+        loup_sync32();
         if (lane < 3) atomicAdd(F + 3L * n + lane, sv[warp][9 + lane]);
         if (lane < 9) atomicAdd(mv + 9L * ngraph[n] + lane, sv[warp][lane]);
     }
@@ -3952,7 +3966,9 @@ __global__ void __launch_bounds__(128) k_force_pair_h2(
 // Eliminates 100% of neighbor G0[s]/G1[s]/G01[s] loads (212 MB -> ~25 MB L2 traffic, 8.5x reduction!),
 // eliminates ZIP_G01 in seg_gemm, halves H2F2 unpacks, factors xs0/xs1/sgn_l out of m-loop, <=80/96 regs!
 template <typename H, bool EMETA, bool SHELL = false>
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(128) k_force_dir_h2(
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
 __global__ void __launch_bounds__(128, 6) k_force_dir_h2(
 #else
 __global__ void __launch_bounds__(128, 5) k_force_dir_h2(
@@ -4105,33 +4121,33 @@ __global__ void __launch_bounds__(128, 5) k_force_dir_h2(
             }
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
         float a8[8];
         const bool up = lane & 16;
 #pragma unroll
         for (int j = 0; j < 8; ++j)
-            a8[j] = (up ? gp[j + 8] : gp[j]) + __shfl_xor_sync(0xffffffffu, up ? gp[j] : gp[j + 8], 16);
+            a8[j] = (up ? gp[j + 8] : gp[j]) + loup_shfl_xor32(up ? gp[j] : gp[j + 8], 16);
         float a4[4];
         const bool b8 = lane & 8;
 #pragma unroll
         for (int j = 0; j < 4; ++j)
-            a4[j] = (b8 ? a8[j + 4] : a8[j]) + __shfl_xor_sync(0xffffffffu, b8 ? a8[j] : a8[j + 4], 8);
+            a4[j] = (b8 ? a8[j + 4] : a8[j]) + loup_shfl_xor32(b8 ? a8[j] : a8[j + 4], 8);
         float a2[2];
         const bool b4 = lane & 4;
 #pragma unroll
         for (int j = 0; j < 2; ++j)
-            a2[j] = (b4 ? a4[j + 2] : a4[j]) + __shfl_xor_sync(0xffffffffu, b4 ? a4[j] : a4[j + 2], 4);
+            a2[j] = (b4 ? a4[j + 2] : a4[j]) + loup_shfl_xor32(b4 ? a4[j] : a4[j + 2], 4);
         const bool b2 = lane & 2;
-        float a1 = (b2 ? a2[1] : a2[0]) + __shfl_xor_sync(0xffffffffu, b2 ? a2[0] : a2[1], 2);
-        a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+        float a1 = (b2 ? a2[1] : a2[0]) + loup_shfl_xor32(b2 ? a2[0] : a2[1], 2);
+        a1 += loup_shfl_xor32(a1, 1);
         int src = 0;
         if (lane < 16) {
             const int m = lane;
             src = ((m & 1) << 1) | (((m >> 1) & 1) << 2) | (((m >> 2) & 1) << 3) | (((m >> 3) & 1) << 4);
         }
-        const float gm = __shfl_sync(0xffffffffu, a1, src);
+        const float gm = loup_shfl32(a1, src);
         if (lane < 16) sgp[warp][lane] = gm;
-        __syncwarp();
+        loup_sync32();
         float g0 = 0.f, g1 = 0.f, g2 = 0.f;
         if (lane == 0) {
             const float4 up4 = *reinterpret_cast<const float4*>(UP + 4L * p);
@@ -4150,13 +4166,13 @@ __global__ void __launch_bounds__(128, 5) k_force_dir_h2(
             sv[warp][3] += vy_ * g0; sv[warp][4] += vy_ * g1; sv[warp][5] += vy_ * g2;
             sv[warp][6] += vz * g0; sv[warp][7] += vz * g1; sv[warp][8] += vz * g2;
         }
-        g0 = __shfl_sync(0xffffffffu, g0, 0);
-        g1 = __shfl_sync(0xffffffffu, g1, 0);
-        g2 = __shfl_sync(0xffffffffu, g2, 0);
+        g0 = loup_shfl32(g0, 0);
+        g1 = loup_shfl32(g1, 0);
+        g2 = loup_shfl32(g2, 0);
         if (lane < 3) atomicAdd(F + 3L * s + lane, lane == 0 ? g0 : (lane == 1 ? g1 : g2));
     }
     if (any_edge) {
-        __syncwarp();
+        loup_sync32();
         if (lane < 3) atomicAdd(F + 3L * n + lane, sv[warp][9 + lane]);
         if (lane < 9) atomicAdd(mv + 9L * ngraph[n] + lane, sv[warp][lane]);
     }
@@ -4170,7 +4186,9 @@ __global__ void __launch_bounds__(128, 5) k_force_dir_h2(
 //   - T0S_DIR=true (Layer 0, S <= 4): reads X0 from 4 float2 regs T0[0..3] (ZERO X0[s] global loads!).
 //   - <=72-80 regs -> 6 blocks/SM = 50% occupancy (2x k_force_pair_h2's 24.7%!).
 template <typename H, bool DO_VJP, bool SHELL = false, bool T0S_DIR = false>
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(128) k_force_dir_1l(
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
 __global__ void __launch_bounds__(128, 6) k_force_dir_1l(
 #else
 __global__ void __launch_bounds__(128, 5) k_force_dir_1l(
@@ -4329,33 +4347,33 @@ __global__ void __launch_bounds__(128, 5) k_force_dir_1l(
             atomicAdd(OX + s * 64 + 2 * lane + 1, ox_y);
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
         float a8[8];
         const bool up = lane & 16;
 #pragma unroll
         for (int j = 0; j < 8; ++j)
-            a8[j] = (up ? gp[j + 8] : gp[j]) + __shfl_xor_sync(0xffffffffu, up ? gp[j] : gp[j + 8], 16);
+            a8[j] = (up ? gp[j + 8] : gp[j]) + loup_shfl_xor32(up ? gp[j] : gp[j + 8], 16);
         float a4[4];
         const bool b8 = lane & 8;
 #pragma unroll
         for (int j = 0; j < 4; ++j)
-            a4[j] = (b8 ? a8[j + 4] : a8[j]) + __shfl_xor_sync(0xffffffffu, b8 ? a8[j] : a8[j + 4], 8);
+            a4[j] = (b8 ? a8[j + 4] : a8[j]) + loup_shfl_xor32(b8 ? a8[j] : a8[j + 4], 8);
         float a2[2];
         const bool b4 = lane & 4;
 #pragma unroll
         for (int j = 0; j < 2; ++j)
-            a2[j] = (b4 ? a4[j + 2] : a4[j]) + __shfl_xor_sync(0xffffffffu, b4 ? a4[j] : a4[j + 2], 4);
+            a2[j] = (b4 ? a4[j + 2] : a4[j]) + loup_shfl_xor32(b4 ? a4[j] : a4[j + 2], 4);
         const bool b2 = lane & 2;
-        float a1 = (b2 ? a2[1] : a2[0]) + __shfl_xor_sync(0xffffffffu, b2 ? a2[0] : a2[1], 2);
-        a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+        float a1 = (b2 ? a2[1] : a2[0]) + loup_shfl_xor32(b2 ? a2[0] : a2[1], 2);
+        a1 += loup_shfl_xor32(a1, 1);
         int src = 0;
         if (lane < 16) {
             const int m = lane;
             src = ((m & 1) << 1) | (((m >> 1) & 1) << 2) | (((m >> 2) & 1) << 3) | (((m >> 3) & 1) << 4);
         }
-        const float gm = __shfl_sync(0xffffffffu, a1, src);
+        const float gm = loup_shfl32(a1, src);
         if (lane < 16) sgp[warp][lane] = gm;
-        __syncwarp();
+        loup_sync32();
         float g0 = 0.f, g1 = 0.f, g2 = 0.f;
         if (lane == 0) {
             const float4 up4 = *reinterpret_cast<const float4*>(UP + 4L * p);
@@ -4364,19 +4382,19 @@ __global__ void __launch_bounds__(128, 5) k_force_dir_1l(
             const float gx0 = jx + sp * up4.x, gy0 = jy_ + sp * up4.y, gz0 = jz + sp * up4.z;
             g0 = sgn * gx0; g1 = sgn * gy0; g2 = sgn * gz0;
             sv[warp][9] -= g0; sv[warp][10] -= g1; sv[warp][11] -= g2;
-            const float r_len = __frcp_rn(up4.w);
+            const float r_len = eh2_rcp_rn(up4.w);
             const float vx = r_len * up4.x, vy_ = r_len * up4.y, vz = r_len * up4.z;
             sv[warp][0] += vx * gx0; sv[warp][1] += vx * gy0; sv[warp][2] += vx * gz0;
             sv[warp][3] += vy_ * gx0; sv[warp][4] += vy_ * gy0; sv[warp][5] += vy_ * gz0;
             sv[warp][6] += vz * gx0; sv[warp][7] += vz * gy0; sv[warp][8] += vz * gz0;
         }
-        g0 = __shfl_sync(0xffffffffu, g0, 0);
-        g1 = __shfl_sync(0xffffffffu, g1, 0);
-        g2 = __shfl_sync(0xffffffffu, g2, 0);
+        g0 = loup_shfl32(g0, 0);
+        g1 = loup_shfl32(g1, 0);
+        g2 = loup_shfl32(g2, 0);
         if (lane < 3) atomicAdd(F + 3L * s + lane, lane == 0 ? g0 : (lane == 1 ? g1 : g2));
     }
     if (any_edge) {
-        __syncwarp();
+        loup_sync32();
         if (lane < 3) atomicAdd(F + 3L * n + lane, sv[warp][9 + lane]);
         if (lane < 9) atomicAdd(mv + 9L * ngraph[n] + lane, sv[warp][lane]);
     }
@@ -4386,7 +4404,9 @@ __global__ void __launch_bounds__(128, 5) k_force_dir_1l(
 // Pair-folded fused L0+L1 force+virial with smem-cached s_gn (frees 32 regs -> <=80-96 regs -> ~2x occ!),
 // T0 smem cache (ZERO X0 loads!) and zero b.vec loads (vec = (1/rinv)*u from UP[p]!).
 template <typename H, bool SHELL = false, bool T0S_DIR = false>
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(128) k_force_pair_h2_opt(
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
 __global__ void __launch_bounds__(128, 5) k_force_pair_h2_opt(
 #else
 __global__ void __launch_bounds__(128, 5) k_force_pair_h2_opt(
@@ -4546,33 +4566,33 @@ __global__ void __launch_bounds__(128, 5) k_force_pair_h2_opt(
             }
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
         float a8[8];
         const bool up = lane & 16;
 #pragma unroll
         for (int j = 0; j < 8; ++j)
-            a8[j] = (up ? gp[j + 8] : gp[j]) + __shfl_xor_sync(0xffffffffu, up ? gp[j] : gp[j + 8], 16);
+            a8[j] = (up ? gp[j + 8] : gp[j]) + loup_shfl_xor32(up ? gp[j] : gp[j + 8], 16);
         float a4[4];
         const bool b8 = lane & 8;
 #pragma unroll
         for (int j = 0; j < 4; ++j)
-            a4[j] = (b8 ? a8[j + 4] : a8[j]) + __shfl_xor_sync(0xffffffffu, b8 ? a8[j] : a8[j + 4], 8);
+            a4[j] = (b8 ? a8[j + 4] : a8[j]) + loup_shfl_xor32(b8 ? a8[j] : a8[j + 4], 8);
         float a2[2];
         const bool b4 = lane & 4;
 #pragma unroll
         for (int j = 0; j < 2; ++j)
-            a2[j] = (b4 ? a4[j + 2] : a4[j]) + __shfl_xor_sync(0xffffffffu, b4 ? a4[j] : a4[j + 2], 4);
+            a2[j] = (b4 ? a4[j + 2] : a4[j]) + loup_shfl_xor32(b4 ? a4[j] : a4[j + 2], 4);
         const bool b2 = lane & 2;
-        float a1 = (b2 ? a2[1] : a2[0]) + __shfl_xor_sync(0xffffffffu, b2 ? a2[0] : a2[1], 2);
-        a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+        float a1 = (b2 ? a2[1] : a2[0]) + loup_shfl_xor32(b2 ? a2[0] : a2[1], 2);
+        a1 += loup_shfl_xor32(a1, 1);
         int src = 0;
         if (lane < 16) {
             const int m = lane;
             src = ((m & 1) << 1) | (((m >> 1) & 1) << 2) | (((m >> 2) & 1) << 3) | (((m >> 3) & 1) << 4);
         }
-        const float gm = __shfl_sync(0xffffffffu, a1, src);
+        const float gm = loup_shfl32(a1, src);
         if (lane < 16) sgp[warp][lane] = gm;
-        __syncwarp();
+        loup_sync32();
         float g0 = 0.f, g1 = 0.f, g2 = 0.f;
         if (lane == 0) {
             const float4 up4 = *reinterpret_cast<const float4*>(UP + 4L * p);
@@ -4580,19 +4600,19 @@ __global__ void __launch_bounds__(128, 5) k_force_pair_h2_opt(
             sh16_jyt<float>(up4.x, up4.y, up4.z, up4.w, 1.f, YP + 16L * p, sgp[warp], jx, jy_, jz);
             g0 = jx + sp * up4.x; g1 = jy_ + sp * up4.y; g2 = jz + sp * up4.z;
             sv[warp][9] -= g0; sv[warp][10] -= g1; sv[warp][11] -= g2;
-            const float r_len = __frcp_rn(up4.w);
+            const float r_len = eh2_rcp_rn(up4.w);
             const float vx = r_len * up4.x, vy_ = r_len * up4.y, vz = r_len * up4.z;
             sv[warp][0] += vx * g0; sv[warp][1] += vx * g1; sv[warp][2] += vx * g2;
             sv[warp][3] += vy_ * g0; sv[warp][4] += vy_ * g1; sv[warp][5] += vy_ * g2;
             sv[warp][6] += vz * g0; sv[warp][7] += vz * g1; sv[warp][8] += vz * g2;
         }
-        g0 = __shfl_sync(0xffffffffu, g0, 0);
-        g1 = __shfl_sync(0xffffffffu, g1, 0);
-        g2 = __shfl_sync(0xffffffffu, g2, 0);
+        g0 = loup_shfl32(g0, 0);
+        g1 = loup_shfl32(g1, 0);
+        g2 = loup_shfl32(g2, 0);
         if (lane < 3) atomicAdd(F + 3L * s + lane, lane == 0 ? g0 : (lane == 1 ? g1 : g2));
     }
     if (any_pair) {
-        __syncwarp();
+        loup_sync32();
         if (lane < 3) atomicAdd(F + 3L * n + lane, sv[warp][9 + lane]);
         if (lane < 9) atomicAdd(mv + 9L * ngraph[n] + lane, sv[warp][lane]);
     }
@@ -4605,7 +4625,9 @@ __global__ void __launch_bounds__(128, 5) k_force_pair_h2_opt(
 //   - DO_VJP=true (Layer 1): factors qn_l = sum(yv*gn), qs_l = sum(yv*gs) -> DELETES conv_vjp (36-65 us) with ZERO extra loads!
 //   - T0S_DIR=true (Layer 0): reads X0 from 1 KB s_t0[4][32] (ZERO X0 loads!), ZERO b.vec loads, ZERO ZIP_G01!
 template <typename H, bool DO_VJP, bool SHELL = false, bool T0S_DIR = false>
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(128) k_force_pair_1l(
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
 __global__ void __launch_bounds__(128, DO_VJP ? 5 : 6) k_force_pair_1l(
 #else
 __global__ void __launch_bounds__(128, DO_VJP ? 4 : 5) k_force_pair_1l(
@@ -4776,33 +4798,33 @@ __global__ void __launch_bounds__(128, DO_VJP ? 4 : 5) k_force_pair_1l(
             atomicAdd(OX + s * 64 + 2 * lane + 1, ox_sy);
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
         float a8[8];
         const bool up = lane & 16;
 #pragma unroll
         for (int j = 0; j < 8; ++j)
-            a8[j] = (up ? gp[j + 8] : gp[j]) + __shfl_xor_sync(0xffffffffu, up ? gp[j] : gp[j + 8], 16);
+            a8[j] = (up ? gp[j + 8] : gp[j]) + loup_shfl_xor32(up ? gp[j] : gp[j + 8], 16);
         float a4[4];
         const bool b8 = lane & 8;
 #pragma unroll
         for (int j = 0; j < 4; ++j)
-            a4[j] = (b8 ? a8[j + 4] : a8[j]) + __shfl_xor_sync(0xffffffffu, b8 ? a8[j] : a8[j + 4], 8);
+            a4[j] = (b8 ? a8[j + 4] : a8[j]) + loup_shfl_xor32(b8 ? a8[j] : a8[j + 4], 8);
         float a2[2];
         const bool b4 = lane & 4;
 #pragma unroll
         for (int j = 0; j < 2; ++j)
-            a2[j] = (b4 ? a4[j + 2] : a4[j]) + __shfl_xor_sync(0xffffffffu, b4 ? a4[j] : a4[j + 2], 4);
+            a2[j] = (b4 ? a4[j + 2] : a4[j]) + loup_shfl_xor32(b4 ? a4[j] : a4[j + 2], 4);
         const bool b2 = lane & 2;
-        float a1 = (b2 ? a2[1] : a2[0]) + __shfl_xor_sync(0xffffffffu, b2 ? a2[0] : a2[1], 2);
-        a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+        float a1 = (b2 ? a2[1] : a2[0]) + loup_shfl_xor32(b2 ? a2[0] : a2[1], 2);
+        a1 += loup_shfl_xor32(a1, 1);
         int src = 0;
         if (lane < 16) {
             const int m = lane;
             src = ((m & 1) << 1) | (((m >> 1) & 1) << 2) | (((m >> 2) & 1) << 3) | (((m >> 3) & 1) << 4);
         }
-        const float gm = __shfl_sync(0xffffffffu, a1, src);
+        const float gm = loup_shfl32(a1, src);
         if (lane < 16) sgp[warp][lane] = gm;
-        __syncwarp();
+        loup_sync32();
         float g0 = 0.f, g1 = 0.f, g2 = 0.f;
         if (lane == 0) {
             const float4 up4 = *reinterpret_cast<const float4*>(UP + 4L * p);
@@ -4810,19 +4832,19 @@ __global__ void __launch_bounds__(128, DO_VJP ? 4 : 5) k_force_pair_1l(
             sh16_jyt<float>(up4.x, up4.y, up4.z, up4.w, 1.f, YP + 16L * p, sgp[warp], jx, jy_, jz);
             g0 = jx + sp * up4.x; g1 = jy_ + sp * up4.y; g2 = jz + sp * up4.z;
             sv[warp][9] -= g0; sv[warp][10] -= g1; sv[warp][11] -= g2;
-            const float r_len = __frcp_rn(up4.w);
+            const float r_len = eh2_rcp_rn(up4.w);
             const float vx = r_len * up4.x, vy_ = r_len * up4.y, vz = r_len * up4.z;
             sv[warp][0] += vx * g0; sv[warp][1] += vx * g1; sv[warp][2] += vx * g2;
             sv[warp][3] += vy_ * g0; sv[warp][4] += vy_ * g1; sv[warp][5] += vy_ * g2;
             sv[warp][6] += vz * g0; sv[warp][7] += vz * g1; sv[warp][8] += vz * g2;
         }
-        g0 = __shfl_sync(0xffffffffu, g0, 0);
-        g1 = __shfl_sync(0xffffffffu, g1, 0);
-        g2 = __shfl_sync(0xffffffffu, g2, 0);
+        g0 = loup_shfl32(g0, 0);
+        g1 = loup_shfl32(g1, 0);
+        g2 = loup_shfl32(g2, 0);
         if (lane < 3) atomicAdd(F + 3L * s + lane, lane == 0 ? g0 : (lane == 1 ? g1 : g2));
     }
     if (any_pair) {
-        __syncwarp();
+        loup_sync32();
         if (lane < 3) atomicAdd(F + 3L * n + lane, sv[warp][9 + lane]);
         if (lane < 9) atomicAdd(mv + 9L * ngraph[n] + lane, sv[warp][lane]);
         if constexpr (DO_VJP) {
@@ -4837,7 +4859,7 @@ __global__ void __launch_bounds__(128, DO_VJP ? 4 : 5) k_force_pair_1l(
 // T0 smem cache (0 X0 loads), zero b.vec loads (from UP), optional __ldcg on G01[s] (L2-cache/L1-bypass so G01[s]
 // cannot evict 64 KB Ck0+Ck1 from L1!), and optional native __half2 HFMA2 (0 H2F2 unpacks!).
 template <typename H, bool USE_HFMA2, bool LDCG, bool SHELL = false, bool T0S_DIR = false>
-__global__ void __launch_bounds__(128, 5) k_force_pair_h2_w29(
+__global__ void LST_LB(128, 5) k_force_pair_h2_w29(
     const int* __restrict__ rptr, const int* __restrict__ rptr0,
     const int* __restrict__ ngraph, const float* __restrict__ YP, const float* __restrict__ UP,
     const float* __restrict__ C_kh0, const float* __restrict__ X0,
@@ -4891,22 +4913,26 @@ __global__ void __launch_bounds__(128, 5) k_force_pair_h2_w29(
 
     auto ld_g01 = [&](long idx) -> uint2 {
         if constexpr (LDCG) {
+#if defined(LOUP_HIP)
+            return G01[idx];
+#else
             uint2 v;
             asm("ld.global.cg.v2.u32 {%0, %1}, [%2];" : "=r"(v.x), "=r"(v.y) : "l"(G01 + idx));
             return v;
+#endif
         } else {
             return G01[idx];
         }
     };
     auto reduce4_gp = [&](int base_m, float g0, float g1, float g2, float g3) {
         const bool up = (lane & 16) != 0;
-        const float a0 = (up ? g2 : g0) + __shfl_xor_sync(0xffffffffu, up ? g0 : g2, 16);
-        const float a1 = (up ? g3 : g1) + __shfl_xor_sync(0xffffffffu, up ? g1 : g3, 16);
+        const float a0 = (up ? g2 : g0) + loup_shfl_xor32(up ? g0 : g2, 16);
+        const float a1 = (up ? g3 : g1) + loup_shfl_xor32(up ? g1 : g3, 16);
         const bool b8 = (lane & 8) != 0;
-        float v = (b8 ? a1 : a0) + __shfl_xor_sync(0xffffffffu, b8 ? a0 : a1, 8);
-        v += __shfl_xor_sync(0xffffffffu, v, 4);
-        v += __shfl_xor_sync(0xffffffffu, v, 2);
-        v += __shfl_xor_sync(0xffffffffu, v, 1);
+        float v = (b8 ? a1 : a0) + loup_shfl_xor32(b8 ? a0 : a1, 8);
+        v += loup_shfl_xor32(v, 4);
+        v += loup_shfl_xor32(v, 2);
+        v += loup_shfl_xor32(v, 1);
         if ((lane & 7) == 0) sgp[warp][base_m + (lane >> 3)] = v;
     };
 
@@ -5130,8 +5156,8 @@ __global__ void __launch_bounds__(128, 5) k_force_pair_h2_w29(
             }
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
-        __syncwarp();
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
+        loup_sync32();
         float g0 = 0.f, g1 = 0.f, g2 = 0.f;
         if (lane == 0) {
             const float4 up4 = *reinterpret_cast<const float4*>(UP + 4L * p);
@@ -5139,19 +5165,19 @@ __global__ void __launch_bounds__(128, 5) k_force_pair_h2_w29(
             sh16_jyt<float>(up4.x, up4.y, up4.z, up4.w, 1.f, YP + 16L * p, sgp[warp], jx, jy_, jz);
             g0 = jx + sp * up4.x; g1 = jy_ + sp * up4.y; g2 = jz + sp * up4.z;
             sv[warp][9] -= g0; sv[warp][10] -= g1; sv[warp][11] -= g2;
-            const float r_len = __frcp_rn(up4.w);
+            const float r_len = eh2_rcp_rn(up4.w);
             const float vx = r_len * up4.x, vy_ = r_len * up4.y, vz = r_len * up4.z;
             sv[warp][0] += vx * g0; sv[warp][1] += vx * g1; sv[warp][2] += vx * g2;
             sv[warp][3] += vy_ * g0; sv[warp][4] += vy_ * g1; sv[warp][5] += vy_ * g2;
             sv[warp][6] += vz * g0; sv[warp][7] += vz * g1; sv[warp][8] += vz * g2;
         }
-        g0 = __shfl_sync(0xffffffffu, g0, 0);
-        g1 = __shfl_sync(0xffffffffu, g1, 0);
-        g2 = __shfl_sync(0xffffffffu, g2, 0);
+        g0 = loup_shfl32(g0, 0);
+        g1 = loup_shfl32(g1, 0);
+        g2 = loup_shfl32(g2, 0);
         if (lane < 3) atomicAdd(F + 3L * s + lane, lane == 0 ? g0 : (lane == 1 ? g1 : g2));
     }
     if (any_pair) {
-        __syncwarp();
+        loup_sync32();
         if (lane < 3) atomicAdd(F + 3L * n + lane, sv[warp][9 + lane]);
         if (lane < 9) atomicAdd(mv + 9L * ngraph[n] + lane, sv[warp][lane]);
     }

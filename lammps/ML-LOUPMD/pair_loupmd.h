@@ -27,7 +27,7 @@ struct LoupHandle;
 
 namespace LAMMPS_NS {
 
-// MACE models through the LoupMD engine (libloupmd.so, CUDA). The engine evaluates the whole periodic system on one
+// MACE models through the LoupMD engine (libloupmd.so, CUDA or ROCm/HIP). The engine evaluates the whole periodic system on one
 // GPU with its own neighbour list; LAMMPS's neighbour lists and ghost atoms are not used. One MPI process.
 // A cell that does not fit the card whole runs in tiles (the engine's capacity mode, LAMMPS_TILED_PLAN.md): the
 // engine plans whole or tiled, and the tile size, each time the system is sent.
@@ -70,7 +70,7 @@ class PairLoupMD : public Pair {
   LoupHandle *handle;           // the engine (created in init_style)
   std::string bundle;           // pair_coeff's .loup file
   std::string bundle_loaded;    // the file `handle` was created from
-  int device;                   // CUDA device; -1: default_device()
+  int device;                   // GPU device (CUDA/HIP); -1: default_device()
   int device_loaded;
   double skin_user;             // the engine's list skin in A; < 0: LAMMPS's neighbor skin
   double rmax;                  // the model's cutoff, A

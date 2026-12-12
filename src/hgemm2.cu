@@ -37,8 +37,7 @@
 // ideas-20261122-list26). With the gate (DEG = 2l + 1), row tile t starts at atom t (128 / DEG), as sgemm128_gate's
 // (sgemm.cu), so no per-atom sum crosses tiles; the combined tile is staged in shared memory and gate_bwd_tile runs
 // gate_bwd_kernel's arithmetic on it. DEG = 0: the plain FP32 store of the combined product (tests and timing only).
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -48,6 +47,8 @@
 #ifdef LOUP_STUDENT_LAUNCH_BENCH
 #include "../tools/dev/student_projection_group.cuh"
 #endif
+
+#if !defined(LOUP_HIP)
 
 namespace loup {
 
@@ -967,11 +968,11 @@ __global__ void h2r_row_exp_kernel(int M, int K, const float* __restrict__ A, in
         const float4 v = row4[k];
         am = fmaxf(am, fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w))));
     }
-    if constexpr (TPR >= 32) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 16));
-    if constexpr (TPR >= 16) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 8));
-    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 4));
-    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
-    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
+    if constexpr (TPR >= 32) am = fmaxf(am, loup_shfl_xor32(am, 16));
+    if constexpr (TPR >= 16) am = fmaxf(am, loup_shfl_xor32(am, 8));
+    am = fmaxf(am, loup_shfl_xor32(am, 4));
+    am = fmaxf(am, loup_shfl_xor32(am, 2));
+    am = fmaxf(am, loup_shfl_xor32(am, 1));
     if (lane == 0) eA[r] = (int8_t)((am > 0.0f && isfinite(am)) ? h2r_exp_ceil(am) : -127);
 }
 
@@ -987,7 +988,7 @@ __global__ void h2r_pack_b_col_kernel(int Nr, int Kc, int Np, int Kp, const floa
             am = fmaxf(am, fabsf(v));
         }
     }
-    for (int o = 16; o > 0; o >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, o));
+    for (int o = 16; o > 0; o >>= 1) am = fmaxf(am, loup_shfl_xor32(am, o));
     __shared__ float s_am[4];
     if ((tid & 31) == 0) s_am[tid >> 5] = am;
     __syncthreads();
@@ -1209,8 +1210,8 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
                         am = fmaxf(am, fmaxf(fabsf(h0), fabsf(h1)));
                     }
                 }
-                am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
-                am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
+                am = fmaxf(am, loup_shfl_xor32(am, 2));
+                am = fmaxf(am, loup_shfl_xor32(am, 1));
                 if (t == 0) s_am[lr * 2 + wn] = am;
             }
         __syncthreads();
@@ -1255,8 +1256,8 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
                         am = fmaxf(am, fmaxf(fabsf(o0), fabsf(o1)));
                     }
                 }
-                am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
-                am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
+                am = fmaxf(am, loup_shfl_xor32(am, 2));
+                am = fmaxf(am, loup_shfl_xor32(am, 1));
                 if (t == 0) s_am[lr * 2 + wn] = am;
             }
         __syncthreads();
@@ -1406,8 +1407,8 @@ h2f_64x128_k128_fused(int M, int N, const float* __restrict__ A, const __half* _
         const float4 v = rok ? __ldg(arow + s * 4 + my_g) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         am = fmaxf(am, fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w))));
     }
-    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
-    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
+    am = fmaxf(am, loup_shfl_xor32(am, 2));
+    am = fmaxf(am, loup_shfl_xor32(am, 1));
     const int my_e = (am > 0.0f && isfinite(am)) ? h2r_exp_ceil(am) : -127;
     const float my_sA = (my_e > -127) ? h2r_pow2_f(12 - my_e) : 0.0f;
 
@@ -1579,8 +1580,8 @@ h2f_ilmlip_ro_tail_w128_kernel(
             h0_v[s] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         }
     }
-    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
-    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
+    am = fmaxf(am, loup_shfl_xor32(am, 2));
+    am = fmaxf(am, loup_shfl_xor32(am, 1));
     const int my_e = (am > 0.0f && isfinite(am)) ? h2r_exp_ceil(am) : -127;
     const float my_sA = (my_e > -127) ? h2r_pow2_f(12 - my_e) : 0.0f;
     if (my_g == 0) s_pa[my_r] = (my_e > -127) ? h2r_pow2_f(my_e - 12) : 0.0f;
@@ -1775,8 +1776,8 @@ h2f_ilmlip_ro_tail_w128_kernel(
                 acc1[i][j][2 * h]     = uv.x * (s0 * (1.0f + p0 * (1.0f - s0)));
                 acc1[i][j][2 * h + 1] = uv.y * (s1 * (1.0f + p1 * (1.0f - s1)));
             }
-            dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 2);
-            dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 1);
+            dot_t += loup_shfl_xor32(dot_t, 2);
+            dot_t += loup_shfl_xor32(dot_t, 1);
             if (t == 0) s_dot[lr * 4 + wn] = (r < M) ? dot_t : 0.0f;
         }
     __syncthreads();
@@ -1815,7 +1816,7 @@ h2f_ilmlip_ro_tail_w128_kernel(
         }
         // Warp-reduce CTA energy (only 2 atomics per 64 atoms instead of 64!)
 #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) e_atom += __shfl_xor_sync(0xffffffffu, e_atom, off);
+        for (int off = 16; off > 0; off >>= 1) e_atom += loup_shfl_xor32(e_atom, off);
         if ((tid & 31) == 0 && e_atom != 0.0) atomicAdd(energy, e_atom);
     }
     __syncthreads();
@@ -1836,8 +1837,8 @@ h2f_ilmlip_ro_tail_w128_kernel(
                 acc1[i][j][2 * h + 1] = v1;
                 am_t = fmaxf(am_t, fmaxf(fabsf(v0), fabsf(v1)));
             }
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
             if (t == 0) s_am[lr * 4 + wn] = am_t;
         }
     __syncthreads();
@@ -1908,8 +1909,8 @@ h2f_ilmlip_ro_tail_w128_kernel(
                 }
             }
             if (eA_dpre0) {
-                am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-                am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+                am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+                am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
                 if (t == 0) s_am[lr * 4 + wn] = am_t;
             }
         }
@@ -1973,7 +1974,7 @@ __global__ void __launch_bounds__(128, 4) h2f_ilmlip_ro_tail_w64_kernel(
             h0_v[s] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         }
     }
-    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
+    am = fmaxf(am, loup_shfl_xor32(am, 1));
     const int my_e = (am > 0.0f && isfinite(am)) ? h2r_exp_ceil(am) : -127;
     const float my_sA = (my_e > -127) ? h2r_pow2_f(12 - my_e) : 0.0f;
     if (my_g == 0) s_pa[my_r] = (my_e > -127) ? h2r_pow2_f(my_e - 12) : 0.0f;
@@ -2095,8 +2096,8 @@ __global__ void __launch_bounds__(128, 4) h2f_ilmlip_ro_tail_w64_kernel(
                 acc1[i][j][2 * h]     = uv.x * (s0 * (1.0f + p0 * (1.0f - s0)));
                 acc1[i][j][2 * h + 1] = uv.y * (s1 * (1.0f + p1 * (1.0f - s1)));
             }
-            dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 2);
-            dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 1);
+            dot_t += loup_shfl_xor32(dot_t, 2);
+            dot_t += loup_shfl_xor32(dot_t, 1);
             if (t == 0) s_dot[lr * 2 + wn] = (r < M) ? dot_t : 0.0f;
         }
     __syncthreads();
@@ -2133,7 +2134,7 @@ __global__ void __launch_bounds__(128, 4) h2f_ilmlip_ro_tail_w64_kernel(
             s_sw[tid] = 0.0f;
         }
 #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) e_atom += __shfl_xor_sync(0xffffffffu, e_atom, off);
+        for (int off = 16; off > 0; off >>= 1) e_atom += loup_shfl_xor32(e_atom, off);
         if ((tid & 31) == 0 && e_atom != 0.0) atomicAdd(energy, e_atom);
     }
     __syncthreads();
@@ -2153,8 +2154,8 @@ __global__ void __launch_bounds__(128, 4) h2f_ilmlip_ro_tail_w64_kernel(
                 acc1[i][j][2 * h + 1] = v1;
                 am_t = fmaxf(am_t, fmaxf(fabsf(v0), fabsf(v1)));
             }
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
             if (t == 0) s_am[lr * 2 + wn] = am_t;
         }
     __syncthreads();
@@ -2223,8 +2224,8 @@ __global__ void __launch_bounds__(128, 4) h2f_ilmlip_ro_tail_w64_kernel(
                 }
             }
             if (eA_dpre0) {
-                am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-                am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+                am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+                am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
                 if (t == 0) s_am[lr * 2 + wn] = am_t;
             }
         }
@@ -2395,8 +2396,8 @@ __global__ void __launch_bounds__(128, 3) h2f_ilmlip_ro1_fused_kernel(
                     acc[i][j][2 * h]     = uv.x * (s0 * (1.0f + p0 * (1.0f - s0)));
                     acc[i][j][2 * h + 1] = uv.y * (s1 * (1.0f + p1 * (1.0f - s1)));
                 }
-                dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 2);
-                dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 1);
+                dot_t += loup_shfl_xor32(dot_t, 2);
+                dot_t += loup_shfl_xor32(dot_t, 1);
                 if (t == 0) s_dot[lr * 2 + wn] = (r < M) ? dot_t : 0.0f;
             }
     }
@@ -2434,7 +2435,7 @@ __global__ void __launch_bounds__(128, 3) h2f_ilmlip_ro1_fused_kernel(
             s_sw[tid] = 0.0f;
         }
 #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) e_atom += __shfl_xor_sync(0xffffffffu, e_atom, off);
+        for (int off = 16; off > 0; off >>= 1) e_atom += loup_shfl_xor32(e_atom, off);
         if ((tid & 31) == 0 && e_atom != 0.0) atomicAdd(energy, e_atom);
     }
     __syncthreads();
@@ -2455,8 +2456,8 @@ __global__ void __launch_bounds__(128, 3) h2f_ilmlip_ro1_fused_kernel(
                     acc[i][j][2 * h + 1] = v1;
                     am_t = fmaxf(am_t, fmaxf(fabsf(v0), fabsf(v1)));
                 }
-                am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-                am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+                am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+                am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
                 if (t == 0) s_am[lr * 2 + wn] = am_t;
             }
     }
@@ -2734,8 +2735,8 @@ __global__ void __launch_bounds__(128, 4) h2f_ilmlip_ro1_fused_w32_kernel(
             acc[j][2 * h]     = uv.x * (s0 * (1.0f + p0 * (1.0f - s0)));
             acc[j][2 * h + 1] = uv.y * (s1 * (1.0f + p1 * (1.0f - s1)));
         }
-        dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 2);
-        dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 1);
+        dot_t += loup_shfl_xor32(dot_t, 2);
+        dot_t += loup_shfl_xor32(dot_t, 1);
         if (t == 0) s_dot[lr] = (r < M) ? dot_t : 0.0f;
     }
     __syncthreads();
@@ -2772,7 +2773,7 @@ __global__ void __launch_bounds__(128, 4) h2f_ilmlip_ro1_fused_w32_kernel(
             s_sw[tid] = 0.0f;
         }
 #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) e_atom += __shfl_xor_sync(0xffffffffu, e_atom, off);
+        for (int off = 16; off > 0; off >>= 1) e_atom += loup_shfl_xor32(e_atom, off);
         if ((tid & 31) == 0 && e_atom != 0.0) atomicAdd(energy, e_atom);
     }
     __syncthreads();
@@ -2790,8 +2791,8 @@ __global__ void __launch_bounds__(128, 4) h2f_ilmlip_ro1_fused_w32_kernel(
             acc[j][2 * h + 1] = v1;
             am_t = fmaxf(am_t, fmaxf(fabsf(v0), fabsf(v1)));
         }
-        am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-        am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+        am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+        am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
         if (t == 0) s_am[lr] = am_t;
     }
     __syncthreads();
@@ -3055,8 +3056,8 @@ __global__ void __launch_bounds__(128, 3) h2f_ilmlip_ro1_fwd_tail_kernel(
                     acc[i][j][2 * h]     = uv.x * (s0 * (1.0f + p0 * (1.0f - s0)));
                     acc[i][j][2 * h + 1] = uv.y * (s1 * (1.0f + p1 * (1.0f - s1)));
                 }
-                dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 2);
-                dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 1);
+                dot_t += loup_shfl_xor32(dot_t, 2);
+                dot_t += loup_shfl_xor32(dot_t, 1);
                 if (t == 0) s_dot[lr * 2 + wn] = (r < M) ? dot_t : 0.0f;
             }
     }
@@ -3094,7 +3095,7 @@ __global__ void __launch_bounds__(128, 3) h2f_ilmlip_ro1_fwd_tail_kernel(
             s_sw[tid] = 0.0f;
         }
 #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) e_atom += __shfl_xor_sync(0xffffffffu, e_atom, off);
+        for (int off = 16; off > 0; off >>= 1) e_atom += loup_shfl_xor32(e_atom, off);
         if ((tid & 31) == 0 && e_atom != 0.0) atomicAdd(energy, e_atom);
     }
     __syncthreads();
@@ -3118,8 +3119,8 @@ __global__ void __launch_bounds__(128, 3) h2f_ilmlip_ro1_fwd_tail_kernel(
                     }
                     am_t = fmaxf(am_t, fmaxf(fabsf(v0), fabsf(v1)));
                 }
-                am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-                am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+                am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+                am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
                 if (t == 0) s_am[lr * 2 + wn] = am_t;
             }
     }
@@ -3294,8 +3295,8 @@ __global__ void __launch_bounds__(128, 2) h2f_ilmlip_ro2_fused_w64_kernel(
                     acc0[i][j][2 * h] = acc0[i][j][2 * h + 1] = 0.0f;
                 }
             }
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
             if (t == 0) s_am[lr * 2 + wn] = am_t;
         }
     __syncthreads();
@@ -3430,8 +3431,8 @@ __global__ void __launch_bounds__(128, 2) h2f_ilmlip_ro2_fused_w64_kernel(
                 acc1[i][j][2 * h]     = uv.x * (s0 * (1.0f + p0 * (1.0f - s0)));
                 acc1[i][j][2 * h + 1] = uv.y * (s1 * (1.0f + p1 * (1.0f - s1)));
             }
-            dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 2);
-            dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 1);
+            dot_t += loup_shfl_xor32(dot_t, 2);
+            dot_t += loup_shfl_xor32(dot_t, 1);
             if (t == 0) s_dot[lr * 2 + wn] = (r < M) ? dot_t : 0.0f;
         }
     __syncthreads();
@@ -3468,7 +3469,7 @@ __global__ void __launch_bounds__(128, 2) h2f_ilmlip_ro2_fused_w64_kernel(
             s_sw[tid] = 0.0f;
         }
 #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) e_atom += __shfl_xor_sync(0xffffffffu, e_atom, off);
+        for (int off = 16; off > 0; off >>= 1) e_atom += loup_shfl_xor32(e_atom, off);
         if ((tid & 31) == 0 && e_atom != 0.0) atomicAdd(energy, e_atom);
     }
     __syncthreads();
@@ -3488,8 +3489,8 @@ __global__ void __launch_bounds__(128, 2) h2f_ilmlip_ro2_fused_w64_kernel(
                 acc1[i][j][2 * h + 1] = v1;
                 am_t = fmaxf(am_t, fmaxf(fabsf(v0), fabsf(v1)));
             }
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
             if (t == 0) s_am[lr * 2 + wn] = am_t;
         }
     __syncthreads();
@@ -3533,8 +3534,8 @@ __global__ void __launch_bounds__(128, 2) h2f_ilmlip_ro2_fused_w64_kernel(
                     acc2[i][j][2 * h] = acc2[i][j][2 * h + 1] = 0.0f;
                 }
             }
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
             if (t == 0) s_am[lr * 2 + wn] = am_t;
         }
     __syncthreads();
@@ -3803,8 +3804,8 @@ __global__ void __launch_bounds__(128, 2) h2f_ilmlip_ro2_fwd_tail_w64_kernel(
                     acc0[i][j][2 * h] = acc0[i][j][2 * h + 1] = 0.0f;
                 }
             }
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
             if (t == 0) s_am[lr * 2 + wn] = am_t;
         }
     __syncthreads();
@@ -3936,8 +3937,8 @@ __global__ void __launch_bounds__(128, 2) h2f_ilmlip_ro2_fwd_tail_w64_kernel(
                 acc1[i][j][2 * h]     = uv.x * (s0 * (1.0f + p0 * (1.0f - s0)));
                 acc1[i][j][2 * h + 1] = uv.y * (s1 * (1.0f + p1 * (1.0f - s1)));
             }
-            dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 2);
-            dot_t += __shfl_xor_sync(0xffffffffu, dot_t, 1);
+            dot_t += loup_shfl_xor32(dot_t, 2);
+            dot_t += loup_shfl_xor32(dot_t, 1);
             if (t == 0) s_dot[lr * 2 + wn] = (r < M) ? dot_t : 0.0f;
         }
     __syncthreads();
@@ -3974,7 +3975,7 @@ __global__ void __launch_bounds__(128, 2) h2f_ilmlip_ro2_fwd_tail_w64_kernel(
             s_sw[tid] = 0.0f;
         }
 #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) e_atom += __shfl_xor_sync(0xffffffffu, e_atom, off);
+        for (int off = 16; off > 0; off >>= 1) e_atom += loup_shfl_xor32(e_atom, off);
         if ((tid & 31) == 0 && e_atom != 0.0) atomicAdd(energy, e_atom);
     }
     __syncthreads();
@@ -3994,8 +3995,8 @@ __global__ void __launch_bounds__(128, 2) h2f_ilmlip_ro2_fwd_tail_w64_kernel(
                 acc1[i][j][2 * h + 1] = v1;
                 am_t = fmaxf(am_t, fmaxf(fabsf(v0), fabsf(v1)));
             }
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
             if (t == 0) s_am[lr * 2 + wn] = am_t;
         }
     __syncthreads();
@@ -4034,8 +4035,8 @@ __global__ void __launch_bounds__(128, 2) h2f_ilmlip_ro2_fwd_tail_w64_kernel(
                     am_t = fmaxf(am_t, fmaxf(fabsf(ox), fabsf(oy)));
                 }
             }
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
             if (t == 0) s_am[lr * 2 + wn] = am_t;
         }
     __syncthreads();
@@ -4198,8 +4199,8 @@ __global__ void __launch_bounds__(128, 2) h2f_lrsk_ro2_fwd64_kernel(
                     acc0[i][j][2 * h] = acc0[i][j][2 * h + 1] = 0.0f;
                 }
             }
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
             if (t == 0) s_am[lr * 2 + wn] = am_t;
         }
     __syncthreads();
@@ -4466,8 +4467,8 @@ __global__ void __launch_bounds__(128, 2) h2f_lrsk_ro2_bwd64_kernel(
                     acc1[i][j][2 * h] = acc1[i][j][2 * h + 1] = 0.0f;
                 }
             }
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 2));
-            am_t = fmaxf(am_t, __shfl_xor_sync(0xffffffffu, am_t, 1));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 2));
+            am_t = fmaxf(am_t, loup_shfl_xor32(am_t, 1));
             if (t == 0) s_am[lr * 2 + wn] = am_t;
         }
     __syncthreads();
@@ -5057,3 +5058,1901 @@ void hgemm2_f32a_row_gate_fwd(int l, int M, int N, int K, const float* A, const 
 }
 
 }  // namespace loup
+
+#else  // defined(LOUP_HIP)
+
+// =================================================================================================
+// AMD ROCm / HIP Portable IEEE FP32 Implementation of hgemm2
+// =================================================================================================
+// Preserves every externally called function signature, panel byte budget, scaling contract, and
+// fused epilogue (gate backward/forward, rows/c2 split, SiLU readout, LR-SK 2-layer readout, and
+// ILMlip fused 1-/2-layer readouts with quintic ZBL switch) with exact IEEE FP32 accumulation and
+// wave32/wave64-safe 32-lane sub-group reductions.
+//
+// Weight panel layout under LOUP_HIP:
+//   Callers allocate 2 * elems * sizeof(__half) == elems * sizeof(float) bytes for opaque B panels.
+//   - hgemm2_split / hgemm2_split_t / hgemm2_split_pad store exact FP32 (w * 2^e) in [Np][Kp].
+//   - hgemm2_pack_b_col stores exact unscaled FP32 w in [Np][Kp] and sets inv_sB[r] = 1.0f.
+//   - hgemm2_gate reconstructs A from loup_store_h2's two-half panels (H + L * 2^-11, NaN-preserving)
+//     and multiplies by B (w * 2^e) * oscale (2^-(12 + e)).
+// =================================================================================================
+
+namespace loup {
+
+namespace {
+
+constexpr int kHN = 64, kHK = 32;
+
+__device__ __forceinline__ float hip_silu_f(float x) { return x / (1.0f + __expf(-x)); }
+
+__device__ __forceinline__ float hip_dsilu_f(float x) {
+    const float s = 1.0f / (1.0f + __expf(-x));
+    return s * (1.0f + x * (1.0f - s));
+}
+
+__device__ __forceinline__ int h2r_exp_ceil(float am) {
+    const uint32_t u = __float_as_uint(am);
+    int e = (int)((u >> 23) & 0xff) - 127 + 1;
+    if (e < -108) e = -108;
+    if (e > 108) e = 108;
+    return e;
+}
+
+__device__ __forceinline__ int8_t h2r_exp_from_amax(float am) {
+    return (int8_t)((am > 0.0f && isfinite(am)) ? h2r_exp_ceil(am) : -127);
+}
+
+// 16-lane XOR reductions for threads arranged as ty = tid >> 4, tx = tid & 15 (stays inside half-warp 0..15 / 16..31).
+__device__ __forceinline__ float hip_reduce_max16(float v) {
+    v = fmaxf(v, loup_shfl_xor32(v, 8));
+    v = fmaxf(v, loup_shfl_xor32(v, 4));
+    v = fmaxf(v, loup_shfl_xor32(v, 2));
+    v = fmaxf(v, loup_shfl_xor32(v, 1));
+    return v;
+}
+
+__device__ __forceinline__ float hip_reduce_sum16(float v) {
+    v += loup_shfl_xor32(v, 8);
+    v += loup_shfl_xor32(v, 4);
+    v += loup_shfl_xor32(v, 2);
+    v += loup_shfl_xor32(v, 1);
+    return v;
+}
+
+template <int DEG, int SROW>
+__device__ __forceinline__ void gate_bwd_tile_dD(const float* sC, const float* sS, int a0, int na, int tid,
+                                                 const GateArgs& g) {
+    if (tid >= na) return;
+    float p = 0.0f, q = 0.0f;
+    gate_bwd_tile_sum<DEG, SROW>(sC, tid, g, p, q);
+    const float s = sS[tid];
+    atomicAdd(g.dD + a0 + tid, -g.beta * s * s * p - g.beta * s * q);
+}
+
+template <bool ZBL_SW>
+__device__ __forceinline__ void ilmlip_zbl_switch(
+    int r, float e_ml, float inv_zc, const double* __restrict__ e_zbl,
+    double* __restrict__ atom_energy, float* __restrict__ w_zbl_out,
+    float& sw_out, double& e_atom_out) {
+    float sw = 1.0f;
+    double node_inter = (double)e_ml;
+    if constexpr (ZBL_SW) {
+        const double ez = e_zbl[r];
+        const double inv_zc_d = (double)inv_zc;
+        const double xc = ez * inv_zc_d;
+        float wz = 1.0f;
+        if (xc <= 0.0) {
+            sw = 1.0f; wz = 1.0f; node_inter = (double)e_ml + ez;
+        } else if (xc >= 1.0) {
+            sw = 0.0f; wz = 1.0f; node_inter = ez;
+        } else {
+            const double xc2 = xc * xc, xc3 = xc2 * xc;
+            const double sw_d = 1.0 - 10.0 * xc3 + 15.0 * xc3 * xc - 6.0 * xc3 * xc2;
+            const double omx = 1.0 - xc;
+            sw = (float)sw_d;
+            wz = (float)(1.0 + (double)e_ml * (-30.0 * xc2 * omx * omx) * inv_zc_d);
+            node_inter = sw_d * (double)e_ml + ez;
+        }
+        w_zbl_out[r] = wz;
+    }
+    sw_out = sw;
+    e_atom_out = node_inter;
+    if (atom_energy) atom_energy[r] += e_atom_out;
+}
+
+// ----------------------------------------------------------------------------- Packing kernels
+__global__ LOUP_HIP_BOUNDS(256) void hip_split_f32_kernel(int64_t n, const float* __restrict__ w, float scale,
+                                                          float* __restrict__ out) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) out[i] = w[i] * scale;
+}
+
+__global__ LOUP_HIP_BOUNDS(256) void hip_split_t_f32_kernel(int R, int Cc, const float* __restrict__ w, float scale,
+                                                            float* __restrict__ out) {
+    const int64_t n = (int64_t)R * Cc, i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const int64_t j = i / R, r = i % R;
+    out[i] = w[r * Cc + j] * scale;
+}
+
+__global__ LOUP_HIP_BOUNDS(256) void hip_split_pad_f32_kernel(int Nr, int Kc, int Np, int Kp,
+                                                              const float* __restrict__ w, int trans, float scale,
+                                                              float* __restrict__ out) {
+    const int64_t n = (int64_t)Np * Kp, i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const int r = (int)(i / Kp), k = (int)(i % Kp);
+    float a = 0.0f;
+    if (r < Nr && k < Kc) a = (trans ? w[(int64_t)k * Nr + r] : w[(int64_t)r * Kc + k]) * scale;
+    out[i] = a;
+}
+
+__global__ LOUP_HIP_BOUNDS(256) void hip_pack_b_col_f32_kernel(int Nr, int Kc, int Np, int Kp,
+                                                               const float* __restrict__ w, int trans,
+                                                               float* __restrict__ out, float* __restrict__ out_inv_sB) {
+    const int64_t n = (int64_t)Np * Kp, i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < Nr && out_inv_sB) out_inv_sB[i] = 1.0f;
+    if (i >= n) return;
+    const int r = (int)(i / Kp), k = (int)(i % Kp);
+    float a = 0.0f;
+    if (r < Nr && k < Kc) a = trans ? w[(int64_t)k * Nr + r] : w[(int64_t)r * Kc + k];
+    out[i] = a;
+}
+
+template <int TPR>
+__global__ LOUP_HIP_BOUNDS(256) void hip_h2r_row_exp_kernel(int M, int K, const float* __restrict__ A,
+                                                            int8_t* __restrict__ eA) {
+    const int r = blockIdx.x * (blockDim.x / TPR) + (threadIdx.x / TPR);
+    if (r >= M) return;
+    const int lane = threadIdx.x & (TPR - 1);
+    const float* row = A + (int64_t)r * K;
+    float am = 0.0f;
+    for (int k = lane; k < K; k += TPR) am = fmaxf(am, fabsf(row[k]));
+    if constexpr (TPR >= 32) am = fmaxf(am, loup_shfl_xor32(am, 16));
+    if constexpr (TPR >= 16) am = fmaxf(am, loup_shfl_xor32(am, 8));
+    am = fmaxf(am, loup_shfl_xor32(am, 4));
+    am = fmaxf(am, loup_shfl_xor32(am, 2));
+    am = fmaxf(am, loup_shfl_xor32(am, 1));
+    if (lane == 0) eA[r] = h2r_exp_from_amax(am);
+}
+
+// ----------------------------------------------------------------------------- hgemm2_gate (A: 2-half from loup_store_h2)
+template <int DEG, bool RF = false>
+__global__ LOUP_HIP_BOUNDS(256) void hip_hgemm2_gate_kernel(int M, int N, int K, const __half* __restrict__ A,
+                                                            const float* __restrict__ B, float oscale,
+                                                            float* __restrict__ C, GateArgs g) {
+    constexpr int MT = DEG ? (64 / DEG) * DEG : 64;
+    union alignas(16) Smem {
+        struct {
+            float sA[16][65];
+            float sB[16][65];
+        } ab;
+        struct {
+            float sC[64 * 64];
+            float sS[64];
+            int sQ[64];
+        } epi;
+    };
+    __shared__ Smem sm;
+
+    const int tid = threadIdx.x;
+    const int ty = tid >> 4, tx = tid & 15;
+    const int m0 = blockIdx.y * MT, n0 = blockIdx.x * 64;
+    const int64_t planeA = (int64_t)M * K;
+
+    float acc[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int mr = ty + 16 * i;
+            const int r = m0 + mr;
+            float va = 0.0f;
+            if (mr < MT && r < M && k < K) {
+                const int64_t idx = (int64_t)r * K + k;
+                va = fmaf(__half2float(A[planeA + idx]), 1.0f / 2048.0f, __half2float(A[idx]));
+            }
+            sm.ab.sA[tx][mr] = va;
+
+            const int nc = ty + 16 * i;
+            const int c = n0 + nc;
+            sm.ab.sB[tx][nc] = (c < N && k < K) ? B[(int64_t)c * K + k] : 0.0f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            float ar[4], br[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) ar[i] = sm.ab.sA[kk][ty + 16 * i];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) br[j] = sm.ab.sB[kk][tx + 16 * j];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc[i][j] = fmaf(ar[i], br[j], acc[i][j]);
+        }
+        __syncthreads();
+    }
+
+    if constexpr (DEG == 0) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = m0 + ty + 16 * i;
+            if (r >= M) continue;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int c = n0 + tx + 16 * j;
+                if (c < N) C[(int64_t)r * N + c] = acc[i][j] * oscale;
+            }
+        }
+    } else {
+        constexpr int APT = 64 / DEG;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int lr = ty + 16 * i;
+            if (lr >= MT) continue;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int lc = tx + 16 * j;
+                sm.epi.sC[lr * 64 + lc] = acc[i][j] * oscale;
+            }
+        }
+        const int a0 = m0 / DEG, na = min(APT, g.natoms - a0);
+        if (tid < na) {
+            const int a = a0 + tid;
+            sm.epi.sS[tid] = 1.0f / (g.D[a] * g.beta + g.alpha);
+            sm.epi.sQ[tid] = g.res0_sp ? g.res0_sp[a] : a;
+        }
+        __syncthreads();
+        gate_bwd_tile<DEG, 64, 4, RF>(sm.epi.sC, sm.epi.sS, sm.epi.sQ, a0, na, n0, tid, g);
+        __syncthreads();
+        gate_bwd_tile_dD<DEG, 64>(sm.epi.sC, sm.epi.sS, a0, na, tid, g);
+    }
+}
+
+// ----------------------------------------------------------------------------- hgemm2_f32a / rows / gate_fwd
+// MODE == 0: plain (C = beta*C + A*B^T*(sA*oscale))
+// MODE == -1: rows + optional c2 column split
+// MODE == 3/5/7: forward gate epilogue (RESID=true adds ga.lin_l * s)
+template <int MODE, bool RESID = false>
+__global__ LOUP_HIP_BOUNDS(256) void hip_hgemm2f_kernel(int M, int N, int K, const float* __restrict__ A, float sA,
+                                                        const float* __restrict__ B, float oscale,
+                                                        float* __restrict__ C, float beta, GateArgs ga) {
+    __shared__ float sA_t[16][65];
+    __shared__ float sB_t[16][65];
+
+    const int tid = threadIdx.x;
+    const int ty = tid >> 4, tx = tid & 15;
+    const int m0 = blockIdx.y * 64, n0 = blockIdx.x * 64;
+    const int Kp = ((K + kHK - 1) / kHK) * kHK;
+
+    float acc[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = m0 + ty + 16 * i;
+            sA_t[tx][ty + 16 * i] = (r < M && k < K) ? A[(int64_t)r * K + k] : 0.0f;
+            const int c = n0 + ty + 16 * i;
+            sB_t[tx][ty + 16 * i] = (c < N && k < K) ? B[(int64_t)c * Kp + k] : 0.0f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            float ar[4], br[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) ar[i] = sA_t[kk][ty + 16 * i];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) br[j] = sB_t[kk][tx + 16 * j];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc[i][j] = fmaf(ar[i], br[j], acc[i][j]);
+        }
+        __syncthreads();
+    }
+
+    if constexpr (MODE == 0) {
+        const float eff = sA * oscale;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = m0 + ty + 16 * i;
+            if (r >= M) continue;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int c = n0 + tx + 16 * j;
+                if (c >= N) continue;
+                float* o = C + (int64_t)r * N + c;
+                float v = acc[i][j] * eff;
+                if (beta != 0.0f) v = fmaf(beta, *o, v);
+                *o = v;
+            }
+        }
+    } else if constexpr (MODE < 0) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = m0 + ty + 16 * i;
+            if (r >= M) continue;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int c = n0 + tx + 16 * j;
+                if (c >= N) continue;
+                const bool part2 = ga.c2 && c >= ga.n1;
+                const bool scaled = ga.rdeg && (!ga.c2 || part2);
+                const int ldc = !ga.c2 ? N : (part2 ? N - ga.n1 : ga.n1);
+                float* const Cb = part2 ? ga.c2 + (c - ga.n1) : C + c;
+                const float os = (part2 ? ga.os2 : oscale) * sA;
+                const float rs = scaled ? fmaf(ga.D[r / ga.rdeg], ga.beta, ga.alpha) * os : os;
+                Cb[(int64_t)r * ldc] = acc[i][j] * rs;
+            }
+        }
+    } else {
+        constexpr int DEG = MODE;
+        constexpr int l = DEG / 2;
+        const float eff = sA * oscale;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = m0 + ty + 16 * i;
+            if (r >= M) continue;
+            const int a = r / DEG;
+            const float s = 1.0f / (ga.D[a] * ga.beta + ga.alpha);
+            const int q = ga.res0_sp ? ga.res0_sp[a] : a;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int c = n0 + tx + 16 * j;
+                if (c >= N) continue;
+                const float l0 = ga.lin0[(int64_t)a * 4 * N + l * N + c];
+                const float r0 = ga.res0 ? ga.res0[(int64_t)q * 4 * N + l * N + c] : 0.0f;
+                const float gg = ga.cg * sigmoid_f(l0 * s + r0);
+                const float prod = acc[i][j] * eff;
+                if constexpr (RESID) {
+                    const float v = ga.lin_l[(int64_t)r * N + c];
+                    ga.out[(int64_t)r * N + c] = gg * fmaf(v, s, prod);
+                } else {
+                    ga.out[(int64_t)r * N + c] = gg * (prod * s);
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------- hgemm2_f32a_row* kernels
+__global__ LOUP_HIP_BOUNDS(256) void hip_hgemm2f_row_plain_kernel(
+    int M, int N, int K, const float* __restrict__ A, const float* __restrict__ B,
+    const float* __restrict__ inv_sB, float* __restrict__ C, float beta) {
+    __shared__ float sA_t[16][65];
+    __shared__ float sB_t[16][65];
+
+    const int tid = threadIdx.x;
+    const int ty = tid >> 4, tx = tid & 15;
+    const int m0 = blockIdx.y * 64, n0 = blockIdx.x * 64;
+    const int Kp = ((K + kHK - 1) / kHK) * kHK;
+
+    float acc[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = m0 + ty + 16 * i;
+            sA_t[tx][ty + 16 * i] = (r < M && k < K) ? A[(int64_t)r * K + k] : 0.0f;
+            const int c = n0 + ty + 16 * i;
+            sB_t[tx][ty + 16 * i] = (c < N && k < K) ? B[(int64_t)c * Kp + k] : 0.0f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            float ar[4], br[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) ar[i] = sA_t[kk][ty + 16 * i];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) br[j] = sB_t[kk][tx + 16 * j];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc[i][j] = fmaf(ar[i], br[j], acc[i][j]);
+        }
+        __syncthreads();
+    }
+
+    float pb[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int c = n0 + tx + 16 * j;
+        pb[j] = (c < N) ? inv_sB[c] : 0.0f;
+    }
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int r = m0 + ty + 16 * i;
+        if (r >= M) continue;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int c = n0 + tx + 16 * j;
+            if (c >= N) continue;
+            float* o = C + (int64_t)r * N + c;
+            float v = acc[i][j] * pb[j];
+            if (beta != 0.0f) v = fmaf(beta, *o, v);
+            *o = v;
+        }
+    }
+}
+
+template <int DEG>
+__global__ LOUP_HIP_BOUNDS(256) void hip_hgemm2f_row_gate_bwd_kernel(
+    int M, int N, int K, const float* __restrict__ A, const float* __restrict__ B,
+    const float* __restrict__ inv_sB, GateArgs ga) {
+    constexpr int MT = (64 / DEG) * DEG;
+    constexpr int APT = 64 / DEG;
+    union alignas(16) Smem {
+        struct {
+            float sA[16][65];
+            float sB[16][65];
+        } ab;
+        struct {
+            float sC[64 * 64];
+            float sS[64];
+            int sQ[64];
+        } epi;
+    };
+    __shared__ Smem sm;
+
+    const int tid = threadIdx.x;
+    const int ty = tid >> 4, tx = tid & 15;
+    const int m0 = blockIdx.y * MT, n0 = blockIdx.x * 64;
+    const int Kp = ((K + kHK - 1) / kHK) * kHK;
+
+    float acc[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int mr = ty + 16 * i;
+            const int r = m0 + mr;
+            sm.ab.sA[tx][mr] = (mr < MT && r < M && k < K) ? A[(int64_t)r * K + k] : 0.0f;
+            const int nc = ty + 16 * i;
+            const int c = n0 + nc;
+            sm.ab.sB[tx][nc] = (c < N && k < K) ? B[(int64_t)c * Kp + k] : 0.0f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            float ar[4], br[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) ar[i] = sm.ab.sA[kk][ty + 16 * i];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) br[j] = sm.ab.sB[kk][tx + 16 * j];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc[i][j] = fmaf(ar[i], br[j], acc[i][j]);
+        }
+        __syncthreads();
+    }
+
+    float pb[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int c = n0 + tx + 16 * j;
+        pb[j] = (c < N) ? inv_sB[c] : 0.0f;
+    }
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int lr = ty + 16 * i;
+        if (lr >= MT) continue;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int lc = tx + 16 * j;
+            sm.epi.sC[lr * 64 + lc] = acc[i][j] * pb[j];
+        }
+    }
+    const int a0 = m0 / DEG, na = min(APT, ga.natoms - a0);
+    if (tid < na) {
+        const int a = a0 + tid;
+        sm.epi.sS[tid] = 1.0f / (ga.D[a] * ga.beta + ga.alpha);
+        sm.epi.sQ[tid] = ga.res0_sp ? ga.res0_sp[a] : a;
+    }
+    __syncthreads();
+    gate_bwd_tile<DEG, 64, 4, false>(sm.epi.sC, sm.epi.sS, sm.epi.sQ, a0, na, n0, tid, ga);
+    __syncthreads();
+    gate_bwd_tile_dD<DEG, 64>(sm.epi.sC, sm.epi.sS, a0, na, tid, ga);
+}
+
+template <int DEG>
+__global__ LOUP_HIP_BOUNDS(256) void hip_hgemm2f_row_gate_fwd_kernel(
+    int M, int N, int K, const float* __restrict__ A, const float* __restrict__ B,
+    const float* __restrict__ inv_sB, GateArgs ga) {
+    constexpr int l = DEG / 2;
+    __shared__ float sA_t[16][65];
+    __shared__ float sB_t[16][65];
+
+    const int tid = threadIdx.x;
+    const int ty = tid >> 4, tx = tid & 15;
+    const int m0 = blockIdx.y * 64, n0 = blockIdx.x * 64;
+    const int Kp = ((K + kHK - 1) / kHK) * kHK;
+
+    float acc[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = m0 + ty + 16 * i;
+            sA_t[tx][ty + 16 * i] = (r < M && k < K) ? A[(int64_t)r * K + k] : 0.0f;
+            const int c = n0 + ty + 16 * i;
+            sB_t[tx][ty + 16 * i] = (c < N && k < K) ? B[(int64_t)c * Kp + k] : 0.0f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            float ar[4], br[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) ar[i] = sA_t[kk][ty + 16 * i];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) br[j] = sB_t[kk][tx + 16 * j];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc[i][j] = fmaf(ar[i], br[j], acc[i][j]);
+        }
+        __syncthreads();
+    }
+
+    float pb[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int c = n0 + tx + 16 * j;
+        pb[j] = (c < N) ? inv_sB[c] : 0.0f;
+    }
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int r = m0 + ty + 16 * i;
+        if (r >= M) continue;
+        const int a = r / DEG;
+        const float s = 1.0f / (ga.D[a] * ga.beta + ga.alpha);
+        const int q = ga.res0_sp ? ga.res0_sp[a] : a;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int c = n0 + tx + 16 * j;
+            if (c >= N) continue;
+            const float l0 = ga.lin0[(int64_t)a * 4 * N + l * N + c];
+            const float r0 = ga.res0 ? ga.res0[(int64_t)q * 4 * N + l * N + c] : 0.0f;
+            const float gg = ga.cg * sigmoid_f(l0 * s + r0);
+            ga.out[(int64_t)r * N + c] = gg * ((acc[i][j] * pb[j]) * s);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------- Fused SiLU w=64 fwd / bwd
+__global__ LOUP_HIP_BOUNDS(256) void hip_hgemm2f_row_silu_fwd64_kernel(
+    int M, int K, const float* __restrict__ A, const float* __restrict__ B,
+    const float* __restrict__ inv_sB, int per_sp_bias, const int* __restrict__ species,
+    const float* __restrict__ bias, float* __restrict__ pre_out, float* __restrict__ h_out,
+    int8_t* __restrict__ eA_out) {
+    __shared__ float sA_t[16][65];
+    __shared__ float sB_t[16][65];
+
+    const int tid = threadIdx.x;
+    const int ty = tid >> 4, tx = tid & 15;
+    const int m0 = blockIdx.y * 64;
+    const int Kp = ((K + kHK - 1) / kHK) * kHK;
+
+    float acc[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = m0 + ty + 16 * i;
+            sA_t[tx][ty + 16 * i] = (r < M && k < K) ? A[(int64_t)r * K + k] : 0.0f;
+            const int c = ty + 16 * i;
+            sB_t[tx][c] = (k < K) ? B[(int64_t)c * Kp + k] : 0.0f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            float ar[4], br[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) ar[i] = sA_t[kk][ty + 16 * i];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) br[j] = sB_t[kk][tx + 16 * j];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc[i][j] = fmaf(ar[i], br[j], acc[i][j]);
+        }
+        __syncthreads();
+    }
+
+    float pb[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) pb[j] = inv_sB[tx + 16 * j];
+
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int r = m0 + ty + 16 * i;
+        float am = 0.0f;
+        if (r < M) {
+            const int sp = per_sp_bias ? species[r] : 0;
+            const float* bptr = bias + (int64_t)sp * 64;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int c = tx + 16 * j;
+                const float pre = fmaf(acc[i][j], pb[j], bptr[c]);
+                if (pre_out) pre_out[(int64_t)r * 64 + c] = pre;
+                const float hv = hip_silu_f(pre);
+                h_out[(int64_t)r * 64 + c] = hv;
+                am = fmaxf(am, fabsf(hv));
+            }
+        }
+        if (eA_out) {
+            am = hip_reduce_max16(am);
+            if (tx == 0 && r < M) eA_out[r] = h2r_exp_from_amax(am);
+        }
+    }
+}
+
+__global__ LOUP_HIP_BOUNDS(256) void hip_hgemm2f_row_silu_bwd64_kernel(
+    int M, int K, const float* __restrict__ A, const float* __restrict__ B,
+    const float* __restrict__ inv_sB, const float* __restrict__ pre_in,
+    float* __restrict__ dpre_out, int8_t* __restrict__ eA_out) {
+    __shared__ float sA_t[16][65];
+    __shared__ float sB_t[16][65];
+
+    const int tid = threadIdx.x;
+    const int ty = tid >> 4, tx = tid & 15;
+    const int m0 = blockIdx.y * 64;
+    const int Kp = ((K + kHK - 1) / kHK) * kHK;
+
+    float acc[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = m0 + ty + 16 * i;
+            sA_t[tx][ty + 16 * i] = (r < M && k < K) ? A[(int64_t)r * K + k] : 0.0f;
+            const int c = ty + 16 * i;
+            sB_t[tx][c] = (k < K) ? B[(int64_t)c * Kp + k] : 0.0f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            float ar[4], br[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) ar[i] = sA_t[kk][ty + 16 * i];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) br[j] = sB_t[kk][tx + 16 * j];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc[i][j] = fmaf(ar[i], br[j], acc[i][j]);
+        }
+        __syncthreads();
+    }
+
+    float pb[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) pb[j] = inv_sB[tx + 16 * j];
+
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int r = m0 + ty + 16 * i;
+        float am = 0.0f;
+        if (r < M) {
+            const float* pptr = pre_in + (int64_t)r * 64;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int c = tx + 16 * j;
+                const float dh = acc[i][j] * pb[j];
+                const float ov = dh * hip_dsilu_f(pptr[c]);
+                dpre_out[(int64_t)r * 64 + c] = ov;
+                am = fmaxf(am, fabsf(ov));
+            }
+        }
+        if (eA_out) {
+            am = hip_reduce_max16(am);
+            if (tx == 0 && r < M) eA_out[r] = h2r_exp_from_amax(am);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------- LR-SK 2-layer w=64 fwd / bwd
+__global__ LOUP_HIP_BOUNDS(256) void hip_lrsk_ro2_fwd64_kernel(
+    int M, int K, const int* __restrict__ species, const float* __restrict__ x,
+    const float* __restrict__ alpha_Z, const float* __restrict__ W0_B, const float* __restrict__ W0_inv_sB,
+    const float* __restrict__ W1_B, const float* __restrict__ W1_inv_sB,
+    float* __restrict__ pre0_out, float* __restrict__ pre1_out) {
+    __shared__ float sH[64][65];
+    __shared__ float sB[16][65];
+    __shared__ float sX[16][65];
+
+    const int tid = threadIdx.x;
+    const int ty = tid >> 4, tx = tid & 15;
+    const int m0 = blockIdx.y * 64;
+    const int Kp = ((K + kHK - 1) / kHK) * kHK;
+
+    float acc0[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc0[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = m0 + ty + 16 * i;
+            sX[tx][ty + 16 * i] = (r < M && k < K) ? x[(int64_t)r * K + k] : 0.0f;
+            const int c = ty + 16 * i;
+            sB[tx][c] = (k < K) ? W0_B[(int64_t)c * Kp + k] : 0.0f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            float ar[4], br[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) ar[i] = sX[kk][ty + 16 * i];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) br[j] = sB[kk][tx + 16 * j];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc0[i][j] = fmaf(ar[i], br[j], acc0[i][j]);
+        }
+        __syncthreads();
+    }
+
+    float pb0[4], pb1[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int c = tx + 16 * j;
+        pb0[j] = W0_inv_sB[c];
+        pb1[j] = W1_inv_sB[c];
+    }
+
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int lr = ty + 16 * i, r = m0 + lr;
+        const int sp = (r < M) ? species[r] : 0;
+        const float* az = alpha_Z + (int64_t)sp * 64;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int c = tx + 16 * j;
+            if (r < M) {
+                const float pre0 = fmaf(acc0[i][j], pb0[j], az[c]);
+                pre0_out[(int64_t)r * 64 + c] = pre0;
+                sH[lr][c] = hip_silu_f(pre0);
+            } else {
+                sH[lr][c] = 0.0f;
+            }
+        }
+    }
+    __syncthreads();
+
+    float acc1[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc1[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < 64; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int c = ty + 16 * i;
+            sB[tx][c] = W1_B[(int64_t)c * 64 + k];
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            float ar[4], br[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) ar[i] = sH[ty + 16 * i][k0 + kk];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) br[j] = sB[kk][tx + 16 * j];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc1[i][j] = fmaf(ar[i], br[j], acc1[i][j]);
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int r = m0 + ty + 16 * i;
+        if (r >= M) continue;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int c = tx + 16 * j;
+            pre1_out[(int64_t)r * 64 + c] = acc1[i][j] * pb1[j];
+        }
+    }
+}
+
+__global__ LOUP_HIP_BOUNDS(256) void hip_lrsk_ro2_bwd64_kernel(
+    int M, int K, const float* __restrict__ dpre1, const float* __restrict__ pre0,
+    const float* __restrict__ W1_BT, const float* __restrict__ W1_inv_sBT,
+    const float* __restrict__ W0_BT, const float* __restrict__ W0_inv_sBT,
+    float* __restrict__ dx_out) {
+    __shared__ float sH[64][65];
+    __shared__ float sB[16][65];
+    __shared__ float sX[16][65];
+
+    const int tid = threadIdx.x;
+    const int ty = tid >> 4, tx = tid & 15;
+    const int m0 = blockIdx.y * 64;
+
+    float acc1[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc1[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < 64; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = m0 + ty + 16 * i;
+            sX[tx][ty + 16 * i] = (r < M) ? dpre1[(int64_t)r * 64 + k] : 0.0f;
+            const int c = ty + 16 * i;
+            sB[tx][c] = W1_BT[(int64_t)c * 64 + k];
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            float ar[4], br[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) ar[i] = sX[kk][ty + 16 * i];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) br[j] = sB[kk][tx + 16 * j];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc1[i][j] = fmaf(ar[i], br[j], acc1[i][j]);
+        }
+        __syncthreads();
+    }
+
+    float pb1[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) pb1[j] = W1_inv_sBT[tx + 16 * j];
+
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int lr = ty + 16 * i, r = m0 + lr;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int c = tx + 16 * j;
+            sH[lr][c] = (r < M) ? (acc1[i][j] * pb1[j]) * hip_dsilu_f(pre0[(int64_t)r * 64 + c]) : 0.0f;
+        }
+    }
+    __syncthreads();
+
+    for (int n0 = 0; n0 < K; n0 += 64) {
+        float acc2[4][4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+#pragma unroll
+            for (int j = 0; j < 4; ++j) acc2[i][j] = 0.0f;
+
+        for (int k0 = 0; k0 < 64; k0 += 16) {
+            const int k = k0 + tx;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const int c = n0 + ty + 16 * i;
+                sB[tx][ty + 16 * i] = (c < K) ? W0_BT[(int64_t)c * 64 + k] : 0.0f;
+            }
+            __syncthreads();
+#pragma unroll
+            for (int kk = 0; kk < 16; ++kk) {
+                float ar[4], br[4];
+#pragma unroll
+                for (int i = 0; i < 4; ++i) ar[i] = sH[ty + 16 * i][k0 + kk];
+#pragma unroll
+                for (int j = 0; j < 4; ++j) br[j] = sB[kk][tx + 16 * j];
+#pragma unroll
+                for (int i = 0; i < 4; ++i)
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) acc2[i][j] = fmaf(ar[i], br[j], acc2[i][j]);
+            }
+            __syncthreads();
+        }
+
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = m0 + ty + 16 * i;
+            if (r >= M) continue;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int c = n0 + tx + 16 * j;
+                if (c < K) dx_out[(int64_t)r * K + c] = acc2[i][j] * W0_inv_sBT[c];
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------- ILMlip Readout Tail (depth=2, W=64/128)
+template <int W, bool ZBL_SW>
+__global__ LOUP_HIP_BOUNDS(256) void hip_ilmlip_ro_tail_kernel(
+    int M, float inv_zc, const int* __restrict__ species,
+    const float* __restrict__ pre0, const float* __restrict__ alpha_Z,
+    const float* __restrict__ b1, const float* __restrict__ u_Z,
+    const float* __restrict__ B_fwd, const float* __restrict__ inv_sB_fwd,
+    const float* __restrict__ B_bwd, const float* __restrict__ inv_sB_bwd,
+    const double* __restrict__ e_zbl, double* __restrict__ energy, double* __restrict__ atom_energy,
+    float* __restrict__ w_zbl_out, float* __restrict__ dpre0, int8_t* __restrict__ eA_dpre0) {
+    static_assert(W == 64 || W == 128, "W must be 64 or 128");
+    constexpr int NW = W / 16;  // 4 or 8
+    __shared__ float sA[32][W + 1];
+    __shared__ float sB[16][W + 1];
+    __shared__ int s_sp[32];
+    __shared__ float s_sw[32];
+    __shared__ double s_e[32];
+
+    const int tid = threadIdx.x;
+    const int ty = tid >> 4, tx = tid & 15;
+    const int m0 = blockIdx.y * 32;
+
+    if (tid < 32) {
+        const int r = m0 + tid;
+        s_sp[tid] = (r < M) ? species[r] : 0;
+        s_sw[tid] = 0.0f;
+        s_e[tid] = 0.0;
+    }
+    __syncthreads();
+
+    // Step 1: h0 = silu(pre0 + alpha_Z[sp]) -> sA[32][W]
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int lr = ty + 16 * i, r = m0 + lr;
+        const int sp = s_sp[lr];
+#pragma unroll
+        for (int j = 0; j < NW; ++j) {
+            const int c = tx + 16 * j;
+            if (r < M) {
+                const float p = pre0[(int64_t)r * W + c] + alpha_Z[(int64_t)sp * W + c];
+                sA[lr][c] = hip_silu_f(p);
+            } else {
+                sA[lr][c] = 0.0f;
+            }
+        }
+    }
+    __syncthreads();
+
+    // Step 2: pre1 = h0 @ W1_B^T
+    float acc[2][NW];
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < NW; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < W; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int j = 0; j < NW; ++j) {
+            const int c = ty + 16 * j;
+            sB[tx][c] = B_fwd[(int64_t)c * W + k];
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            const float a0 = sA[ty][k0 + kk], a1 = sA[ty + 16][k0 + kk];
+#pragma unroll
+            for (int j = 0; j < NW; ++j) {
+                const float bv = sB[kk][tx + 16 * j];
+                acc[0][j] = fmaf(a0, bv, acc[0][j]);
+                acc[1][j] = fmaf(a1, bv, acc[1][j]);
+            }
+        }
+        __syncthreads();
+    }
+
+    // Step 3: bias_silu(pre1 + b1) + dot u_Z + ZBL switch + silu_bwd
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int lr = ty + 16 * i, r = m0 + lr;
+        const int sp = s_sp[lr];
+        float dot_t = 0.0f;
+#pragma unroll
+        for (int j = 0; j < NW; ++j) {
+            const int c = tx + 16 * j;
+            const float p = fmaf(acc[i][j], inv_sB_fwd[c], b1[c]);
+            const float s = 1.0f / (1.0f + __expf(-p));
+            const float u = u_Z[(int64_t)sp * W + c];
+            dot_t = fmaf(p * s, u, dot_t);
+            acc[i][j] = u * (s * (1.0f + p * (1.0f - s)));
+        }
+        const float e_ml = hip_reduce_sum16(dot_t);
+        if (tx == 0 && r < M) {
+            float sw = 1.0f;
+            double e_atom = 0.0;
+            ilmlip_zbl_switch<ZBL_SW>(r, e_ml, inv_zc, e_zbl, atom_energy, w_zbl_out, sw, e_atom);
+            s_sw[lr] = sw;
+            s_e[lr] = e_atom;
+        }
+    }
+    __syncthreads();
+
+    if (tid < 32) {
+        double ea = s_e[tid];
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1) ea += loup_shfl_xor32(ea, off);
+        if (tid == 0 && ea != 0.0) atomicAdd(energy, ea);
+    }
+
+    // Step 4: store dpre1 = acc * sw -> sA[32][W]
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int lr = ty + 16 * i;
+        const float sw = s_sw[lr];
+#pragma unroll
+        for (int j = 0; j < NW; ++j) sA[lr][tx + 16 * j] = acc[i][j] * sw;
+    }
+    __syncthreads();
+
+    // Step 5: dh0 = dpre1 @ W1_BT^T -> dpre0 = dh0 * dsilu(pre0 + alpha_Z[sp])
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < NW; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < W; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int j = 0; j < NW; ++j) {
+            const int c = ty + 16 * j;
+            sB[tx][c] = B_bwd[(int64_t)c * W + k];
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            const float a0 = sA[ty][k0 + kk], a1 = sA[ty + 16][k0 + kk];
+#pragma unroll
+            for (int j = 0; j < NW; ++j) {
+                const float bv = sB[kk][tx + 16 * j];
+                acc[0][j] = fmaf(a0, bv, acc[0][j]);
+                acc[1][j] = fmaf(a1, bv, acc[1][j]);
+            }
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int lr = ty + 16 * i, r = m0 + lr;
+        const int sp = s_sp[lr];
+        float am = 0.0f;
+        if (r < M) {
+#pragma unroll
+            for (int j = 0; j < NW; ++j) {
+                const int c = tx + 16 * j;
+                const float p = pre0[(int64_t)r * W + c] + alpha_Z[(int64_t)sp * W + c];
+                const float ox = (acc[i][j] * inv_sB_bwd[c]) * hip_dsilu_f(p);
+                dpre0[(int64_t)r * W + c] = ox;
+                am = fmaxf(am, fabsf(ox));
+            }
+        }
+        if (eA_dpre0) {
+            am = hip_reduce_max16(am);
+            if (tx == 0 && r < M) eA_dpre0[r] = h2r_exp_from_amax(am);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------- ILMlip depth=1 Readout (RW=32/64)
+template <int RW, bool ZBL_SW, bool DO_DX>
+__global__ LOUP_HIP_BOUNDS(256) void hip_ilmlip_ro1_kernel(
+    int M, int K, float inv_zc, const int* __restrict__ species,
+    const float* __restrict__ x, const float* __restrict__ alpha_Z, const float* __restrict__ u_Z,
+    const float* __restrict__ W0_B, const float* __restrict__ W0_inv_sB,
+    const float* __restrict__ W0_BT, const float* __restrict__ W0_inv_sBT,
+    const double* __restrict__ e_zbl, double* __restrict__ energy, double* __restrict__ atom_energy,
+    float* __restrict__ w_zbl_out, float* __restrict__ dpre0, int8_t* __restrict__ eA_dpre0,
+    float* __restrict__ dx) {
+    static_assert(RW == 32 || RW == 64, "RW must be 32 or 64");
+    constexpr int NW = RW / 16;
+    __shared__ float sA[32][65];
+    __shared__ float sB[16][65];
+    __shared__ float sX[16][33];
+    __shared__ int s_sp[32];
+    __shared__ float s_sw[32];
+    __shared__ double s_e[32];
+
+    const int tid = threadIdx.x;
+    const int ty = tid >> 4, tx = tid & 15;
+    const int m0 = blockIdx.y * 32;
+    const int Kp = ((K + kHK - 1) / kHK) * kHK;
+
+    if (tid < 32) {
+        const int r = m0 + tid;
+        s_sp[tid] = (r < M) ? species[r] : 0;
+        s_sw[tid] = 0.0f;
+        s_e[tid] = 0.0;
+    }
+    __syncthreads();
+
+    float acc[2][NW];
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < NW; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int r = m0 + ty + 16 * i;
+            sX[tx][ty + 16 * i] = (r < M && k < K) ? x[(int64_t)r * K + k] : 0.0f;
+        }
+#pragma unroll
+        for (int j = 0; j < NW; ++j) {
+            const int c = ty + 16 * j;
+            sB[tx][c] = (k < K) ? W0_B[(int64_t)c * Kp + k] : 0.0f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            const float a0 = sX[kk][ty], a1 = sX[kk][ty + 16];
+#pragma unroll
+            for (int j = 0; j < NW; ++j) {
+                const float bv = sB[kk][tx + 16 * j];
+                acc[0][j] = fmaf(a0, bv, acc[0][j]);
+                acc[1][j] = fmaf(a1, bv, acc[1][j]);
+            }
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int lr = ty + 16 * i, r = m0 + lr;
+        const int sp = s_sp[lr];
+        float dot_t = 0.0f;
+#pragma unroll
+        for (int j = 0; j < NW; ++j) {
+            const int c = tx + 16 * j;
+            const float p = fmaf(acc[i][j], W0_inv_sB[c], alpha_Z[(int64_t)sp * RW + c]);
+            const float s = 1.0f / (1.0f + __expf(-p));
+            const float u = u_Z[(int64_t)sp * RW + c];
+            dot_t = fmaf(p * s, u, dot_t);
+            acc[i][j] = u * (s * (1.0f + p * (1.0f - s)));
+        }
+        const float e_ml = hip_reduce_sum16(dot_t);
+        if (tx == 0 && r < M) {
+            float sw = 1.0f;
+            double e_atom = 0.0;
+            ilmlip_zbl_switch<ZBL_SW>(r, e_ml, inv_zc, e_zbl, atom_energy, w_zbl_out, sw, e_atom);
+            s_sw[lr] = sw;
+            s_e[lr] = e_atom;
+        }
+    }
+    __syncthreads();
+
+    if (tid < 32) {
+        double ea = s_e[tid];
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1) ea += loup_shfl_xor32(ea, off);
+        if (tid == 0 && ea != 0.0) atomicAdd(energy, ea);
+    }
+
+    if constexpr (!DO_DX) {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int lr = ty + 16 * i, r = m0 + lr;
+            const float sw = s_sw[lr];
+            float am = 0.0f;
+            if (r < M) {
+#pragma unroll
+                for (int j = 0; j < NW; ++j) {
+                    const int c = tx + 16 * j;
+                    const float v = acc[i][j] * sw;
+                    dpre0[(int64_t)r * RW + c] = v;
+                    am = fmaxf(am, fabsf(v));
+                }
+            }
+            if (eA_dpre0) {
+                am = hip_reduce_max16(am);
+                if (tx == 0 && r < M) eA_dpre0[r] = h2r_exp_from_amax(am);
+            }
+        }
+    } else {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int lr = ty + 16 * i;
+            const float sw = s_sw[lr];
+#pragma unroll
+            for (int j = 0; j < NW; ++j) sA[lr][tx + 16 * j] = acc[i][j] * sw;
+        }
+        __syncthreads();
+
+        for (int n0 = 0; n0 < K; n0 += 64) {
+            float acc2[2][4];
+#pragma unroll
+            for (int i = 0; i < 2; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc2[i][j] = 0.0f;
+
+            for (int k0 = 0; k0 < RW; k0 += 16) {
+                const int k = k0 + tx;
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const int c = n0 + ty + 16 * j;
+                    sB[tx][ty + 16 * j] = (c < K) ? W0_BT[(int64_t)c * RW + k] : 0.0f;
+                }
+                __syncthreads();
+#pragma unroll
+                for (int kk = 0; kk < 16; ++kk) {
+                    const float a0 = sA[ty][k0 + kk], a1 = sA[ty + 16][k0 + kk];
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) {
+                        const float bv = sB[kk][tx + 16 * j];
+                        acc2[0][j] = fmaf(a0, bv, acc2[0][j]);
+                        acc2[1][j] = fmaf(a1, bv, acc2[1][j]);
+                    }
+                }
+                __syncthreads();
+            }
+
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                const int r = m0 + ty + 16 * i;
+                if (r >= M) continue;
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const int c = n0 + tx + 16 * j;
+                    if (c < K) dx[(int64_t)r * K + c] = acc2[i][j] * W0_inv_sBT[c];
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------- ILMlip depth=2 w=64 Readout
+template <bool ZBL_SW, bool DO_DX>
+__global__ LOUP_HIP_BOUNDS(256) void hip_ilmlip_ro2_w64_kernel(
+    int M, int K, float inv_zc, const int* __restrict__ species,
+    const float* __restrict__ x, const float* __restrict__ alpha_Z,
+    const float* __restrict__ b1, const float* __restrict__ u_Z,
+    const float* __restrict__ W0_B, const float* __restrict__ W0_inv_sB,
+    const float* __restrict__ W0_BT, const float* __restrict__ W0_inv_sBT,
+    const float* __restrict__ W1_B, const float* __restrict__ W1_inv_sB,
+    const float* __restrict__ W1_BT, const float* __restrict__ W1_inv_sBT,
+    const double* __restrict__ e_zbl, double* __restrict__ energy, double* __restrict__ atom_energy,
+    float* __restrict__ w_zbl_out, float* __restrict__ dpre0, int8_t* __restrict__ eA_dpre0,
+    float* __restrict__ dx) {
+    __shared__ float s_p0[32][65];
+    __shared__ float sA[32][65];
+    __shared__ float sB[16][65];
+    __shared__ float sX[16][33];
+    __shared__ int s_sp[32];
+    __shared__ float s_sw[32];
+    __shared__ double s_e[32];
+
+    const int tid = threadIdx.x;
+    const int ty = tid >> 4, tx = tid & 15;
+    const int m0 = blockIdx.y * 32;
+    const int Kp = ((K + kHK - 1) / kHK) * kHK;
+
+    if (tid < 32) {
+        const int r = m0 + tid;
+        s_sp[tid] = (r < M) ? species[r] : 0;
+        s_sw[tid] = 0.0f;
+        s_e[tid] = 0.0;
+    }
+    __syncthreads();
+
+    // Phase 1: pre0 = x @ W0_B^T * W0_inv_sB + alpha_Z[sp] -> s_p0, sA = silu(pre0)
+    float acc[2][4];
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int r = m0 + ty + 16 * i;
+            sX[tx][ty + 16 * i] = (r < M && k < K) ? x[(int64_t)r * K + k] : 0.0f;
+        }
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int c = ty + 16 * j;
+            sB[tx][c] = (k < K) ? W0_B[(int64_t)c * Kp + k] : 0.0f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            const float a0 = sX[kk][ty], a1 = sX[kk][ty + 16];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const float bv = sB[kk][tx + 16 * j];
+                acc[0][j] = fmaf(a0, bv, acc[0][j]);
+                acc[1][j] = fmaf(a1, bv, acc[1][j]);
+            }
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int lr = ty + 16 * i, r = m0 + lr;
+        const int sp = s_sp[lr];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int c = tx + 16 * j;
+            if (r < M) {
+                const float p = fmaf(acc[i][j], W0_inv_sB[c], alpha_Z[(int64_t)sp * 64 + c]);
+                s_p0[lr][c] = p;
+                sA[lr][c] = hip_silu_f(p);
+            } else {
+                s_p0[lr][c] = 0.0f;
+                sA[lr][c] = 0.0f;
+            }
+        }
+    }
+    __syncthreads();
+
+    // Phase 2: pre1 = h0 @ W1_B^T -> +b1 -> silu -> .u_Z (+ZBL) -> dpre1 -> sA
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < 64; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int c = ty + 16 * j;
+            sB[tx][c] = W1_B[(int64_t)c * 64 + k];
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            const float a0 = sA[ty][k0 + kk], a1 = sA[ty + 16][k0 + kk];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const float bv = sB[kk][tx + 16 * j];
+                acc[0][j] = fmaf(a0, bv, acc[0][j]);
+                acc[1][j] = fmaf(a1, bv, acc[1][j]);
+            }
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int lr = ty + 16 * i, r = m0 + lr;
+        const int sp = s_sp[lr];
+        float dot_t = 0.0f;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int c = tx + 16 * j;
+            const float p = fmaf(acc[i][j], W1_inv_sB[c], b1[c]);
+            const float s = 1.0f / (1.0f + __expf(-p));
+            const float u = u_Z[(int64_t)sp * 64 + c];
+            dot_t = fmaf(p * s, u, dot_t);
+            acc[i][j] = u * (s * (1.0f + p * (1.0f - s)));
+        }
+        const float e_ml = hip_reduce_sum16(dot_t);
+        if (tx == 0 && r < M) {
+            float sw = 1.0f;
+            double e_atom = 0.0;
+            ilmlip_zbl_switch<ZBL_SW>(r, e_ml, inv_zc, e_zbl, atom_energy, w_zbl_out, sw, e_atom);
+            s_sw[lr] = sw;
+            s_e[lr] = e_atom;
+        }
+    }
+    __syncthreads();
+
+    if (tid < 32) {
+        double ea = s_e[tid];
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1) ea += loup_shfl_xor32(ea, off);
+        if (tid == 0 && ea != 0.0) atomicAdd(energy, ea);
+    }
+
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int lr = ty + 16 * i;
+        const float sw = s_sw[lr];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) sA[lr][tx + 16 * j] = acc[i][j] * sw;
+    }
+    __syncthreads();
+
+    // Phase 3: dh0 = dpre1 @ W1_BT^T -> dpre0 = dh0 * dsilu(s_p0)
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+
+    for (int k0 = 0; k0 < 64; k0 += 16) {
+        const int k = k0 + tx;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int c = ty + 16 * j;
+            sB[tx][c] = W1_BT[(int64_t)c * 64 + k];
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            const float a0 = sA[ty][k0 + kk], a1 = sA[ty + 16][k0 + kk];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const float bv = sB[kk][tx + 16 * j];
+                acc[0][j] = fmaf(a0, bv, acc[0][j]);
+                acc[1][j] = fmaf(a1, bv, acc[1][j]);
+            }
+        }
+        __syncthreads();
+    }
+
+    if constexpr (!DO_DX) {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int lr = ty + 16 * i, r = m0 + lr;
+            float am = 0.0f;
+            if (r < M) {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const int c = tx + 16 * j;
+                    const float ox = (acc[i][j] * W1_inv_sBT[c]) * hip_dsilu_f(s_p0[lr][c]);
+                    dpre0[(int64_t)r * 64 + c] = ox;
+                    am = fmaxf(am, fabsf(ox));
+                }
+            }
+            if (eA_dpre0) {
+                am = hip_reduce_max16(am);
+                if (tx == 0 && r < M) eA_dpre0[r] = h2r_exp_from_amax(am);
+            }
+        }
+    } else {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int lr = ty + 16 * i, r = m0 + lr;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int c = tx + 16 * j;
+                sA[lr][c] = (r < M) ? (acc[i][j] * W1_inv_sBT[c]) * hip_dsilu_f(s_p0[lr][c]) : 0.0f;
+            }
+        }
+        __syncthreads();
+
+        // Phase 4: dx = dpre0 @ W0_BT^T
+        for (int n0 = 0; n0 < K; n0 += 64) {
+            float acc2[2][4];
+#pragma unroll
+            for (int i = 0; i < 2; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc2[i][j] = 0.0f;
+
+            for (int k0 = 0; k0 < 64; k0 += 16) {
+                const int k = k0 + tx;
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const int c = n0 + ty + 16 * j;
+                    sB[tx][ty + 16 * j] = (c < K) ? W0_BT[(int64_t)c * 64 + k] : 0.0f;
+                }
+                __syncthreads();
+#pragma unroll
+                for (int kk = 0; kk < 16; ++kk) {
+                    const float a0 = sA[ty][k0 + kk], a1 = sA[ty + 16][k0 + kk];
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) {
+                        const float bv = sB[kk][tx + 16 * j];
+                        acc2[0][j] = fmaf(a0, bv, acc2[0][j]);
+                        acc2[1][j] = fmaf(a1, bv, acc2[1][j]);
+                    }
+                }
+                __syncthreads();
+            }
+
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                const int r = m0 + ty + 16 * i;
+                if (r >= M) continue;
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const int c = n0 + tx + 16 * j;
+                    if (c < K) dx[(int64_t)r * K + c] = acc2[i][j] * W0_inv_sBT[c];
+                }
+            }
+        }
+    }
+}
+
+}  // namespace
+
+// ----------------------------------------------------------------------------- Public API (LOUP_HIP)
+
+#ifdef LOUP_STUDENT_LAUNCH_BENCH
+void launch_student_projection_group(const StudentProjectionGroup& p, cudaStream_t stream) {
+    for (int i = 0; i < p.used; ++i) {
+        const auto& m = p.matrix[i];
+        hgemm2_f32a(m.rows, p.cols, p.inner, m.a, m.input_scale, m.b, m.output_scale, m.c, stream, 0.0f);
+    }
+}
+#endif
+
+void hgemm2_init() {}
+void hgemm2_row_init() {}
+
+int hgemm2_weight_exponent(const float* w, int64_t n) {
+    float amax = 0.0f;
+    for (int64_t i = 0; i < n; ++i) amax = std::fmax(amax, std::fabs(w[i]));
+    if (!(amax > 0.0f) || !std::isfinite(amax)) return 0;
+    int e = (int)std::floor(std::log2(32768.0 / (double)amax));
+    while (std::ldexp((double)amax, e) > 32768.0) --e;
+    return e;
+}
+
+int64_t hgemm2_pad_elems(int Nr, int Kc) {
+    return (int64_t)((Nr + kHN - 1) / kHN * kHN) * ((Kc + kHK - 1) / kHK * kHK);
+}
+
+void hgemm2_split(int64_t n, const float* w, int e, void* out, cudaStream_t stream) {
+    if (n <= 0) return;
+    hip_split_f32_kernel<<<(unsigned)((n + 255) / 256), 256, 0, stream>>>(
+        n, w, std::ldexp(1.0f, e), static_cast<float*>(out));
+}
+
+void hgemm2_split_t(int R, int Cc, const float* w, int e, void* out, cudaStream_t stream) {
+    const int64_t n = (int64_t)R * Cc;
+    if (n <= 0) return;
+    hip_split_t_f32_kernel<<<(unsigned)((n + 255) / 256), 256, 0, stream>>>(
+        R, Cc, w, std::ldexp(1.0f, e), static_cast<float*>(out));
+}
+
+void hgemm2_split_pad(int Nr, int Kc, const float* w, bool trans, int e, void* out, cudaStream_t stream) {
+    const int Np = (Nr + kHN - 1) / kHN * kHN, Kp = (Kc + kHK - 1) / kHK * kHK;
+    const int64_t n = (int64_t)Np * Kp;
+    if (n <= 0) return;
+    hip_split_pad_f32_kernel<<<(unsigned)((n + 255) / 256), 256, 0, stream>>>(
+        Nr, Kc, Np, Kp, w, trans ? 1 : 0, std::ldexp(1.0f, e), static_cast<float*>(out));
+}
+
+void hgemm2_pack_b_col(int Nr, int Kc, const float* w, bool trans, void* out_panel, float* out_inv_sB,
+                       cudaStream_t stream) {
+    const int Np = (Nr + kHN - 1) / kHN * kHN, Kp = (Kc + kHK - 1) / kHK * kHK;
+    const int64_t n = (int64_t)Np * Kp;
+    if (n <= 0) return;
+    hip_pack_b_col_f32_kernel<<<(unsigned)((n + 255) / 256), 256, 0, stream>>>(
+        Nr, Kc, Np, Kp, w, trans ? 1 : 0, static_cast<float*>(out_panel), out_inv_sB);
+}
+
+void hgemm2_row_exp(int M, int K, const float* A, int8_t* eA, cudaStream_t stream) {
+    if (M <= 0) return;
+    if (K <= 256)
+        hip_h2r_row_exp_kernel<8><<<(unsigned)((M + 31) / 32), 256, 0, stream>>>(M, K, A, eA);
+    else if (K <= 512)
+        hip_h2r_row_exp_kernel<16><<<(unsigned)((M + 15) / 16), 256, 0, stream>>>(M, K, A, eA);
+    else
+        hip_h2r_row_exp_kernel<32><<<(unsigned)((M + 7) / 8), 256, 0, stream>>>(M, K, A, eA);
+}
+
+void hgemm2_gate(int l, int M, int N, int K, const void* A, const void* B, float oscale, float* C, const GateArgs& g,
+                 cudaStream_t stream) {
+    if (M <= 0 || N <= 0) return;
+    const __half* a = static_cast<const __half*>(A);
+    const float* b = static_cast<const float*>(B);
+    auto go = [&](auto kernel, int deg) {
+        const int mt = deg ? (64 / deg) * deg : 64;
+        const dim3 grid((unsigned)((N + 63) / 64), (unsigned)((M + mt - 1) / mt));
+        kernel<<<grid, 256, 0, stream>>>(M, N, K, a, b, oscale, C, g);
+    };
+    switch (l) {
+        case -1: go(hip_hgemm2_gate_kernel<0, false>, 0); break;
+        case 0:  go(hip_hgemm2_gate_kernel<1, false>, 1); break;
+        case 1:
+            if (g.rform) go(hip_hgemm2_gate_kernel<3, true>, 3);
+            else         go(hip_hgemm2_gate_kernel<3, false>, 3);
+            break;
+        case 2:
+            if (g.rform) go(hip_hgemm2_gate_kernel<5, true>, 5);
+            else         go(hip_hgemm2_gate_kernel<5, false>, 5);
+            break;
+        default: go(hip_hgemm2_gate_kernel<7, false>, 7); break;
+    }
+}
+
+void hgemm2_f32a_variant(int /*v*/, int M, int N, int K, const float* A, float sA, const void* B, float oscale,
+                         float* C, cudaStream_t stream, float beta, float* /*ws*/, size_t /*ws_bytes*/) {
+    if (M <= 0 || N <= 0) return;
+    const dim3 grid((unsigned)((N + 63) / 64), (unsigned)((M + 63) / 64));
+    const GateArgs ga{};
+    hip_hgemm2f_kernel<0, false><<<grid, 256, 0, stream>>>(
+        M, N, K, A, sA, static_cast<const float*>(B), oscale, C, beta, ga);
+}
+
+void hgemm2_f32a(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
+                 cudaStream_t stream, float beta, float* ws, size_t ws_bytes) {
+    hgemm2_f32a_variant(1, M, N, K, A, sA, B, oscale, C, stream, beta, ws, ws_bytes);
+}
+
+void hgemm2_f32a_rows(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
+                      const GateArgs& rs, cudaStream_t stream, float* /*ws*/, size_t /*ws_bytes*/) {
+    if (M <= 0 || N <= 0) return;
+    const dim3 grid((unsigned)((N + 63) / 64), (unsigned)((M + 63) / 64));
+    hip_hgemm2f_kernel<-1, false><<<grid, 256, 0, stream>>>(
+        M, N, K, A, sA, static_cast<const float*>(B), oscale, C, 0.0f, rs);
+}
+
+void hgemm2_f32a_gate(int l, int M, int N, int K, const float* A, float sA, const void* B, float oscale,
+                      const GateArgs& g, cudaStream_t stream) {
+    if (M <= 0 || N <= 0) return;
+    const dim3 grid((unsigned)((N + 63) / 64), (unsigned)((M + 63) / 64));
+    const float* b = static_cast<const float*>(B);
+    if (g.lin_l) {
+        if (l == 1) hip_hgemm2f_kernel<3, true><<<grid, 256, 0, stream>>>(M, N, K, A, sA, b, oscale, nullptr, 0.0f, g);
+        else        hip_hgemm2f_kernel<5, true><<<grid, 256, 0, stream>>>(M, N, K, A, sA, b, oscale, nullptr, 0.0f, g);
+        return;
+    }
+    if (l == 1)      hip_hgemm2f_kernel<3, false><<<grid, 256, 0, stream>>>(M, N, K, A, sA, b, oscale, nullptr, 0.0f, g);
+    else if (l == 2) hip_hgemm2f_kernel<5, false><<<grid, 256, 0, stream>>>(M, N, K, A, sA, b, oscale, nullptr, 0.0f, g);
+    else             hip_hgemm2f_kernel<7, false><<<grid, 256, 0, stream>>>(M, N, K, A, sA, b, oscale, nullptr, 0.0f, g);
+}
+
+void hgemm2_f32a_row_bm(int /*bm_hint*/, int M, int N, int K, const float* A, const void* B_panel,
+                        const float* inv_sB, float* C, float beta, void* /*ws*/, size_t /*ws_bytes*/,
+                        cudaStream_t stream, const int8_t* /*eA_cached*/) {
+    if (M <= 0 || N <= 0) return;
+    const dim3 grid((unsigned)((N + 63) / 64), (unsigned)((M + 63) / 64));
+    hip_hgemm2f_row_plain_kernel<<<grid, 256, 0, stream>>>(
+        M, N, K, A, static_cast<const float*>(B_panel), inv_sB, C, beta);
+}
+
+void hgemm2_f32a_row(int M, int N, int K, const float* A, const void* B_panel, const float* inv_sB,
+                     float* C, float beta, void* ws, size_t ws_bytes, cudaStream_t stream,
+                     const int8_t* eA_cached) {
+    hgemm2_f32a_row_bm(0, M, N, K, A, B_panel, inv_sB, C, beta, ws, ws_bytes, stream, eA_cached);
+}
+
+void hgemm2_f32a_row_gate_bwd(int l, int M, int N, int K, const float* A, const void* B_panel, const float* inv_sB,
+                              const GateArgs& g, void* /*ws*/, cudaStream_t stream, const int8_t* /*eA_cached*/) {
+    if (M <= 0 || N <= 0) return;
+    const int deg = 2 * l + 1, mt = (64 / deg) * deg;
+    const dim3 grid((unsigned)((N + 63) / 64), (unsigned)((M + mt - 1) / mt));
+    const float* b = static_cast<const float*>(B_panel);
+    if (l == 0)      hip_hgemm2f_row_gate_bwd_kernel<1><<<grid, 256, 0, stream>>>(M, N, K, A, b, inv_sB, g);
+    else if (l == 1) hip_hgemm2f_row_gate_bwd_kernel<3><<<grid, 256, 0, stream>>>(M, N, K, A, b, inv_sB, g);
+    else if (l == 2) hip_hgemm2f_row_gate_bwd_kernel<5><<<grid, 256, 0, stream>>>(M, N, K, A, b, inv_sB, g);
+    else             hip_hgemm2f_row_gate_bwd_kernel<7><<<grid, 256, 0, stream>>>(M, N, K, A, b, inv_sB, g);
+}
+
+void hgemm2_f32a_row_gate_fwd(int l, int M, int N, int K, const float* A, const void* B_panel, const float* inv_sB,
+                              const GateArgs& g, void* /*ws*/, cudaStream_t stream, const int8_t* /*eA_cached*/) {
+    if (M <= 0 || N <= 0) return;
+    const dim3 grid((unsigned)((N + 63) / 64), (unsigned)((M + 63) / 64));
+    const float* b = static_cast<const float*>(B_panel);
+    if (l == 1)      hip_hgemm2f_row_gate_fwd_kernel<3><<<grid, 256, 0, stream>>>(M, N, K, A, b, inv_sB, g);
+    else if (l == 2) hip_hgemm2f_row_gate_fwd_kernel<5><<<grid, 256, 0, stream>>>(M, N, K, A, b, inv_sB, g);
+    else             hip_hgemm2f_row_gate_fwd_kernel<7><<<grid, 256, 0, stream>>>(M, N, K, A, b, inv_sB, g);
+}
+
+void hgemm2_f32a_row_silu_fwd64(int M, int K, const float* A, const void* B_panel, const float* inv_sB,
+                                bool per_sp_bias, const int* species, const float* bias,
+                                float* pre_out, float* h_out, int8_t* eA_out,
+                                const int8_t* /*eA_in*/, cudaStream_t stream) {
+    if (M <= 0) return;
+    const dim3 grid(1, (unsigned)((M + 63) / 64));
+    hip_hgemm2f_row_silu_fwd64_kernel<<<grid, 256, 0, stream>>>(
+        M, K, A, static_cast<const float*>(B_panel), inv_sB, per_sp_bias ? 1 : 0, species, bias, pre_out, h_out,
+        eA_out);
+}
+
+void hgemm2_f32a_row_silu_bwd64(int M, int K, const float* A, const void* B_panel, const float* inv_sB,
+                                const float* pre_in, float* dpre_out, int8_t* eA_out,
+                                const int8_t* /*eA_in*/, cudaStream_t stream) {
+    if (M <= 0) return;
+    const dim3 grid(1, (unsigned)((M + 63) / 64));
+    hip_hgemm2f_row_silu_bwd64_kernel<<<grid, 256, 0, stream>>>(
+        M, K, A, static_cast<const float*>(B_panel), inv_sB, pre_in, dpre_out, eA_out);
+}
+
+void hgemm2_lrsk_ro2_fwd64(int M, int K, const int* species, const float* x, const int8_t* /*eA_x*/,
+                           const float* alpha_Z, const void* W0_B, const float* W0_inv_sB,
+                           const void* W1_B, const float* W1_inv_sB,
+                           float* pre0_out, float* pre1_out, cudaStream_t stream) {
+    if (M <= 0) return;
+    const dim3 grid(1, (unsigned)((M + 63) / 64));
+    hip_lrsk_ro2_fwd64_kernel<<<grid, 256, 0, stream>>>(
+        M, K, species, x, alpha_Z,
+        static_cast<const float*>(W0_B), W0_inv_sB,
+        static_cast<const float*>(W1_B), W1_inv_sB,
+        pre0_out, pre1_out);
+}
+
+void hgemm2_lrsk_ro2_bwd64(int M, int K, const float* dpre1, const int8_t* /*eA_dpre1*/,
+                           const float* pre0, const void* W1_BT, const float* W1_inv_sBT,
+                           const void* W0_BT, const float* W0_inv_sBT,
+                           float* dx_out, cudaStream_t stream) {
+    if (M <= 0) return;
+    const dim3 grid(1, (unsigned)((M + 63) / 64));
+    hip_lrsk_ro2_bwd64_kernel<<<grid, 256, 0, stream>>>(
+        M, K, dpre1, pre0,
+        static_cast<const float*>(W1_BT), W1_inv_sBT,
+        static_cast<const float*>(W0_BT), W0_inv_sBT,
+        dx_out);
+}
+
+void hgemm2_ilmlip_ro_tail_w128(
+    int N, bool zbl_sw, float inv_zc, const int* species,
+    const float* pre0, const float* alpha_Z, const float* b1, const float* u_Z,
+    const void* W1_B, const float* W1_inv_sB, const void* W1_BT, const float* W1_inv_sBT,
+    const double* e_zbl, double* energy, double* atom_energy, float* w_zbl_out, float* dpre0,
+    int8_t* eA_dpre0, cudaStream_t stream) {
+    if (N <= 0) return;
+    const dim3 grid(1, (unsigned)((N + 31) / 32));
+    const float* bf = static_cast<const float*>(W1_B);
+    const float* bb = static_cast<const float*>(W1_BT);
+    if (zbl_sw)
+        hip_ilmlip_ro_tail_kernel<128, true><<<grid, 256, 0, stream>>>(
+            N, inv_zc, species, pre0, alpha_Z, b1, u_Z, bf, W1_inv_sB, bb, W1_inv_sBT,
+            e_zbl, energy, atom_energy, w_zbl_out, dpre0, eA_dpre0);
+    else
+        hip_ilmlip_ro_tail_kernel<128, false><<<grid, 256, 0, stream>>>(
+            N, inv_zc, species, pre0, alpha_Z, b1, u_Z, bf, W1_inv_sB, bb, W1_inv_sBT,
+            e_zbl, energy, atom_energy, w_zbl_out, dpre0, eA_dpre0);
+}
+
+void hgemm2_ilmlip_ro_tail_w64(
+    int N, bool zbl_sw, float inv_zc, const int* species,
+    const float* pre0, const float* alpha_Z, const float* b1, const float* u_Z,
+    const void* W1_B, const float* W1_inv_sB, const void* W1_BT, const float* W1_inv_sBT,
+    const double* e_zbl, double* energy, double* atom_energy, float* w_zbl_out, float* dpre0,
+    int8_t* eA_dpre0, cudaStream_t stream) {
+    if (N <= 0) return;
+    const dim3 grid(1, (unsigned)((N + 31) / 32));
+    const float* bf = static_cast<const float*>(W1_B);
+    const float* bb = static_cast<const float*>(W1_BT);
+    if (zbl_sw)
+        hip_ilmlip_ro_tail_kernel<64, true><<<grid, 256, 0, stream>>>(
+            N, inv_zc, species, pre0, alpha_Z, b1, u_Z, bf, W1_inv_sB, bb, W1_inv_sBT,
+            e_zbl, energy, atom_energy, w_zbl_out, dpre0, eA_dpre0);
+    else
+        hip_ilmlip_ro_tail_kernel<64, false><<<grid, 256, 0, stream>>>(
+            N, inv_zc, species, pre0, alpha_Z, b1, u_Z, bf, W1_inv_sB, bb, W1_inv_sBT,
+            e_zbl, energy, atom_energy, w_zbl_out, dpre0, eA_dpre0);
+}
+
+void hgemm2_ilmlip_ro1_fwd_tail(
+    int N, int K, int rw, bool zbl_sw, float inv_zc, const int* species,
+    const float* x, const int8_t* /*eA_x*/, const float* alpha_Z, const float* u_Z,
+    const void* W0_B, const float* W0_inv_sB,
+    const double* e_zbl, double* energy, double* atom_energy, float* w_zbl_out,
+    float* dpre0, int8_t* eA_dpre0, void* /*ws*/, cudaStream_t stream) {
+    if (N <= 0) return;
+    const dim3 grid(1, (unsigned)((N + 31) / 32));
+    const float* bf = static_cast<const float*>(W0_B);
+    if (rw == 32) {
+        if (zbl_sw)
+            hip_ilmlip_ro1_kernel<32, true, false><<<grid, 256, 0, stream>>>(
+                N, K, inv_zc, species, x, alpha_Z, u_Z, bf, W0_inv_sB, nullptr, nullptr,
+                e_zbl, energy, atom_energy, w_zbl_out, dpre0, eA_dpre0, nullptr);
+        else
+            hip_ilmlip_ro1_kernel<32, false, false><<<grid, 256, 0, stream>>>(
+                N, K, inv_zc, species, x, alpha_Z, u_Z, bf, W0_inv_sB, nullptr, nullptr,
+                e_zbl, energy, atom_energy, w_zbl_out, dpre0, eA_dpre0, nullptr);
+    } else {
+        if (zbl_sw)
+            hip_ilmlip_ro1_kernel<64, true, false><<<grid, 256, 0, stream>>>(
+                N, K, inv_zc, species, x, alpha_Z, u_Z, bf, W0_inv_sB, nullptr, nullptr,
+                e_zbl, energy, atom_energy, w_zbl_out, dpre0, eA_dpre0, nullptr);
+        else
+            hip_ilmlip_ro1_kernel<64, false, false><<<grid, 256, 0, stream>>>(
+                N, K, inv_zc, species, x, alpha_Z, u_Z, bf, W0_inv_sB, nullptr, nullptr,
+                e_zbl, energy, atom_energy, w_zbl_out, dpre0, eA_dpre0, nullptr);
+    }
+}
+
+void hgemm2_ilmlip_ro1_fused(
+    int N, int K, int rw, bool zbl_sw, float inv_zc, const int* species,
+    const float* x, const int8_t* /*eA_x*/, const float* alpha_Z, const float* u_Z,
+    const void* W0_B, const float* W0_inv_sB, const void* W0_BT, const float* W0_inv_sBT,
+    const double* e_zbl, double* energy, double* atom_energy, float* w_zbl_out, float* dx,
+    void* /*ws*/, cudaStream_t stream) {
+    if (N <= 0) return;
+    const dim3 grid(1, (unsigned)((N + 31) / 32));
+    const float* bf = static_cast<const float*>(W0_B);
+    const float* bb = static_cast<const float*>(W0_BT);
+    if (rw == 32) {
+        if (zbl_sw)
+            hip_ilmlip_ro1_kernel<32, true, true><<<grid, 256, 0, stream>>>(
+                N, K, inv_zc, species, x, alpha_Z, u_Z, bf, W0_inv_sB, bb, W0_inv_sBT,
+                e_zbl, energy, atom_energy, w_zbl_out, nullptr, nullptr, dx);
+        else
+            hip_ilmlip_ro1_kernel<32, false, true><<<grid, 256, 0, stream>>>(
+                N, K, inv_zc, species, x, alpha_Z, u_Z, bf, W0_inv_sB, bb, W0_inv_sBT,
+                e_zbl, energy, atom_energy, w_zbl_out, nullptr, nullptr, dx);
+    } else {
+        if (zbl_sw)
+            hip_ilmlip_ro1_kernel<64, true, true><<<grid, 256, 0, stream>>>(
+                N, K, inv_zc, species, x, alpha_Z, u_Z, bf, W0_inv_sB, bb, W0_inv_sBT,
+                e_zbl, energy, atom_energy, w_zbl_out, nullptr, nullptr, dx);
+        else
+            hip_ilmlip_ro1_kernel<64, false, true><<<grid, 256, 0, stream>>>(
+                N, K, inv_zc, species, x, alpha_Z, u_Z, bf, W0_inv_sB, bb, W0_inv_sBT,
+                e_zbl, energy, atom_energy, w_zbl_out, nullptr, nullptr, dx);
+    }
+}
+
+void hgemm2_ilmlip_ro2_fwd_tail_w64(
+    int N, int K, bool zbl_sw, float inv_zc, const int* species,
+    const float* x, const int8_t* /*eA_x*/, const float* alpha_Z, const float* b1, const float* u_Z,
+    const void* W0_B, const float* W0_inv_sB,
+    const void* W1_B, const float* W1_inv_sB, const void* W1_BT, const float* W1_inv_sBT,
+    const double* e_zbl, double* energy, double* atom_energy, float* w_zbl_out,
+    float* dpre0, int8_t* eA_dpre0, void* /*ws*/, cudaStream_t stream) {
+    if (N <= 0) return;
+    const dim3 grid(1, (unsigned)((N + 31) / 32));
+    const float* bf0 = static_cast<const float*>(W0_B);
+    const float* bf1 = static_cast<const float*>(W1_B);
+    const float* bb1 = static_cast<const float*>(W1_BT);
+    if (zbl_sw)
+        hip_ilmlip_ro2_w64_kernel<true, false><<<grid, 256, 0, stream>>>(
+            N, K, inv_zc, species, x, alpha_Z, b1, u_Z, bf0, W0_inv_sB, nullptr, nullptr,
+            bf1, W1_inv_sB, bb1, W1_inv_sBT, e_zbl, energy, atom_energy, w_zbl_out, dpre0, eA_dpre0, nullptr);
+    else
+        hip_ilmlip_ro2_w64_kernel<false, false><<<grid, 256, 0, stream>>>(
+            N, K, inv_zc, species, x, alpha_Z, b1, u_Z, bf0, W0_inv_sB, nullptr, nullptr,
+            bf1, W1_inv_sB, bb1, W1_inv_sBT, e_zbl, energy, atom_energy, w_zbl_out, dpre0, eA_dpre0, nullptr);
+}
+
+void hgemm2_ilmlip_ro2_fused_w64(
+    int N, int K, bool zbl_sw, float inv_zc, const int* species,
+    const float* x, const int8_t* /*eA_x*/, const float* alpha_Z, const float* b1, const float* u_Z,
+    const void* W0_B, const float* W0_inv_sB, const void* W0_BT, const float* W0_inv_sBT,
+    const void* W1_B, const float* W1_inv_sB, const void* W1_BT, const float* W1_inv_sBT,
+    const double* e_zbl, double* energy, double* atom_energy, float* w_zbl_out, float* dx,
+    void* /*ws*/, cudaStream_t stream) {
+    if (N <= 0) return;
+    const dim3 grid(1, (unsigned)((N + 31) / 32));
+    const float* bf0 = static_cast<const float*>(W0_B);
+    const float* bb0 = static_cast<const float*>(W0_BT);
+    const float* bf1 = static_cast<const float*>(W1_B);
+    const float* bb1 = static_cast<const float*>(W1_BT);
+    if (zbl_sw)
+        hip_ilmlip_ro2_w64_kernel<true, true><<<grid, 256, 0, stream>>>(
+            N, K, inv_zc, species, x, alpha_Z, b1, u_Z, bf0, W0_inv_sB, bb0, W0_inv_sBT,
+            bf1, W1_inv_sB, bb1, W1_inv_sBT, e_zbl, energy, atom_energy, w_zbl_out, nullptr, nullptr, dx);
+    else
+        hip_ilmlip_ro2_w64_kernel<false, true><<<grid, 256, 0, stream>>>(
+            N, K, inv_zc, species, x, alpha_Z, b1, u_Z, bf0, W0_inv_sB, bb0, W0_inv_sBT,
+            bf1, W1_inv_sB, bb1, W1_inv_sBT, e_zbl, energy, atom_energy, w_zbl_out, nullptr, nullptr, dx);
+}
+
+}  // namespace loup
+
+#endif  // !defined(LOUP_HIP)

@@ -1,7 +1,7 @@
 #pragma once
 // The thermo buffer (include/loupmd.h: loup_read_thermo): one row of energies every `every` steps, written on the
 // device inside the captured MD step, so a run of any length needs no host round trip for its thermodynamic output.
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 
 #include "cell.hpp"
 #include "loupmd.h"

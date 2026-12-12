@@ -90,24 +90,69 @@ class MuonBlock(ct.Structure):
                 ('col_stride', ct.c_long)]
 
 
+def find_strain_library() -> Path:
+    """Locate ``libloupstrain.so`` across ``LOUP_STRAIN_LIB``, ``LOUP_ARCH`` / ``LOUP_LIB``, wheel ``_lib/``,
+    the active CUDA/HIP device's ``build/`` directory, and fallback ``build/hip/*`` / ``build/sm_*``."""
+    from .._lib import _hip_build_candidates, _normalize_arch_tag, find_native_lib, shipped_lib
+
+    env_p = os.environ.get('LOUP_STRAIN_LIB')
+    if env_p:
+        return Path(env_p)
+    arch_env = (os.environ.get('LOUP_ARCH') or '').strip()
+    if arch_env:
+        tag = _normalize_arch_tag(arch_env)
+        for cand in (ROOT / 'build' / 'hip' / tag / 'libloupstrain.so', ROOT / 'build' / tag / 'libloupstrain.so'):
+            if cand.is_file():
+                return cand
+    loup_lib = (os.environ.get('LOUP_LIB') or '').strip()
+    if loup_lib:
+        sib = Path(loup_lib).parent / 'libloupstrain.so'
+        if sib.is_file():
+            return sib
+    shipped = shipped_lib('libloupstrain.so')
+    if shipped is not None:
+        return shipped
+    is_hip = bool(getattr(torch.version, 'hip', None)) or (os.environ.get('LOUP_GPU') or '').strip().lower() == 'hip'
+    if is_hip:
+        try:
+            props = torch.cuda.get_device_properties(0)
+            gcn = str(getattr(props, 'gcnArchName', '') or '').split(':')[0]
+            if gcn:
+                cand = ROOT / 'build' / 'hip' / gcn / 'libloupstrain.so'
+                if cand.is_file():
+                    return cand
+        except Exception:
+            pass
+        hip_cands = _hip_build_candidates(ROOT, 'libloupstrain.so')
+        if hip_cands:
+            return hip_cands[0]
+    try:
+        major, minor = torch.cuda.get_device_capability()
+        cand = ROOT / 'build' / f'sm_{major}{minor}' / 'libloupstrain.so'
+        if cand.is_file():
+            return cand
+    except Exception:
+        pass
+    try:
+        return find_native_lib('libloupstrain.so', env_var='LOUP_STRAIN_LIB', make_target='train-lib', auto_build=False)
+    except FileNotFoundError:
+        if is_hip:
+            return ROOT / 'build' / 'hip' / 'gfx90a-gfx942-gfx1100' / 'libloupstrain.so'
+        major, minor = torch.cuda.get_device_capability()
+        return ROOT / 'build' / f'sm_{major}{minor}' / 'libloupstrain.so'
+
+
 def load_library(path: Optional[str] = None):
     global _LIB
     if _LIB is not None and path is None:
         return _LIB
-    if path is None:
-        path = os.environ.get('LOUP_STRAIN_LIB')
-    if path is None:
-        from .._lib import shipped_lib
+    from .._lib import load_native_cdll
 
-        shipped = shipped_lib('libloupstrain.so')
-        path = str(shipped) if shipped is not None else None
-    if path is None:
-        major, minor = torch.cuda.get_device_capability()
-        path = str(ROOT / 'build' / f'sm_{major}{minor}' / 'libloupstrain.so')
-    lib = ct.CDLL(path)
+    resolved = Path(path) if path is not None else find_strain_library()
+    lib = load_native_cdll(resolved)
     lib.lst_abi_version.restype = ct.c_int
     if lib.lst_abi_version() != ABI:
-        raise RuntimeError(f'{path}: ABI {lib.lst_abi_version()}, binding {ABI}')
+        raise RuntimeError(f'{resolved}: ABI {lib.lst_abi_version()}, binding {ABI}')
     lib.lst_last_error.restype = ct.c_char_p
     lib.lst_last_error.argtypes = [P_]
     lib.lst_create.restype = P_

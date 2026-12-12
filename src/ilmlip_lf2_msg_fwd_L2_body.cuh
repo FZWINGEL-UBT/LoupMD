@@ -323,11 +323,11 @@
         }
     }
     if constexpr (NORM) {
-        if constexpr (!NL16) am = fmaxf(am, __shfl_xor_sync(rmask, am, 16));
-        am = fmaxf(am, __shfl_xor_sync(rmask, am, 8));
-        am = fmaxf(am, __shfl_xor_sync(rmask, am, 4));
-        am = fmaxf(am, __shfl_xor_sync(rmask, am, 2));
-        am = fmaxf(am, __shfl_xor_sync(rmask, am, 1));
+        if constexpr (!NL16) am = fmaxf(am, loup_shfl_xor_mask(rmask, am, 16));
+        am = fmaxf(am, loup_shfl_xor_mask(rmask, am, 8));
+        am = fmaxf(am, loup_shfl_xor_mask(rmask, am, 4));
+        am = fmaxf(am, loup_shfl_xor_mask(rmask, am, 2));
+        am = fmaxf(am, loup_shfl_xor_mask(rmask, am, 1));
         if (lx == 0) {
             if (eA_x_out) {
                 int e = -100;

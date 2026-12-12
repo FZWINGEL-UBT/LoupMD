@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -12,7 +13,11 @@
 #include <map>
 #include <mutex>
 
+#if !defined(LOUP_HIP)
 #include <nvrtc.h>
+#else
+#include <hip/hiprtc.h>
+#endif
 
 namespace loup {
 namespace jit {
@@ -20,6 +25,9 @@ namespace jit {
 namespace {
 
 // Embedded kernel headers (Makefile: $(OBJDIR)/jit_src/<name>.inc, each one raw string literal of the header).
+const char kGpuCompat[] =
+#include "jit_src/gpu_compat.cuh.inc"
+    ;
 const char kKernelsCommon[] =
 #include "jit_src/kernels_common.cuh.inc"
     ;
@@ -36,6 +44,7 @@ const char kConv[] =
 // The cache file format; bump when the key or the file layout changes.
 constexpr const char kMagic[8] = {'L', 'O', 'U', 'P', 'J', 'I', 'T', '1'};
 
+#if !defined(LOUP_HIP)
 struct Nvrtc {
     void* lib = nullptr;
     int major = 0, minor = 0;
@@ -93,6 +102,95 @@ Nvrtc& nvrtc() {
     (void)ok;
     return n;
 }
+#else
+struct Hiprtc {
+    void* lib = nullptr;
+    int major = 0, minor = 0;
+    hiprtcResult (*version)(int*, int*) = nullptr;
+    hiprtcResult (*create)(hiprtcProgram*, const char*, const char*, int, const char* const*, const char* const*) =
+        nullptr;
+    hiprtcResult (*destroy)(hiprtcProgram*) = nullptr;
+    hiprtcResult (*compile)(hiprtcProgram, int, const char* const*) = nullptr;
+    hiprtcResult (*log_size)(hiprtcProgram, size_t*) = nullptr;
+    hiprtcResult (*log)(hiprtcProgram, char*) = nullptr;
+    hiprtcResult (*code_size)(hiprtcProgram, size_t*) = nullptr;
+    hiprtcResult (*code)(hiprtcProgram, char*) = nullptr;
+    hiprtcResult (*add_name)(hiprtcProgram, const char*) = nullptr;
+    hiprtcResult (*lowered)(hiprtcProgram, const char*, const char**) = nullptr;
+    std::string why;
+
+    template <typename F>
+    bool sym(F& f, const char* name) {
+        f = reinterpret_cast<F>(dlsym(lib, name));
+        return f != nullptr;
+    }
+    bool load() {
+        // LOUP_HIPRTC (or LOUP_NVRTC), when set, is the only library tried (a path or a soname)
+        const char* env_hip = std::getenv("LOUP_HIPRTC");
+        const char* env_nv = std::getenv("LOUP_NVRTC");
+        const char* env = (env_hip && env_hip[0]) ? env_hip : ((env_nv && env_nv[0]) ? env_nv : nullptr);
+        const char* env_name = (env_hip && env_hip[0]) ? "LOUP_HIPRTC" : "LOUP_NVRTC";
+        if (env) {
+            lib = dlopen(env, RTLD_NOW | RTLD_LOCAL);
+            if (!lib) {
+                why = std::string("HIPRTC not loaded from ") + env_name + "=" + env;
+                return false;
+            }
+        } else {
+            std::vector<std::string> candidates = {"libhiprtc.so.7", "libhiprtc.so"};
+            if (const char* rp = std::getenv("ROCM_PATH"); rp && rp[0]) {
+                candidates.push_back(std::string(rp) + "/lib/libhiprtc.so.7");
+                candidates.push_back(std::string(rp) + "/lib/libhiprtc.so");
+            }
+            candidates.push_back("/opt/rocm/lib/libhiprtc.so.7");
+            candidates.push_back("/opt/rocm/lib/libhiprtc.so");
+            for (const auto& n : candidates) {
+                lib = dlopen(n.c_str(), RTLD_NOW | RTLD_LOCAL);
+                if (lib) break;
+            }
+            if (!lib) {
+                why = "HIPRTC not found (libhiprtc.so.7 / .so; LOUP_HIPRTC names the library)";
+                return false;
+            }
+        }
+        if (!sym(version, "hiprtcVersion") || !sym(create, "hiprtcCreateProgram") ||
+            !sym(destroy, "hiprtcDestroyProgram") || !sym(compile, "hiprtcCompileProgram") ||
+            !sym(log_size, "hiprtcGetProgramLogSize") || !sym(log, "hiprtcGetProgramLog") ||
+            !sym(code_size, "hiprtcGetCodeSize") || !sym(code, "hiprtcGetCode") ||
+            !sym(add_name, "hiprtcAddNameExpression") || !sym(lowered, "hiprtcGetLoweredName")) {
+            why = "HIPRTC lacks a symbol this library needs";
+            dlclose(lib);
+            lib = nullptr;
+            return false;
+        }
+        version(&major, &minor);
+        return true;
+    }
+};
+
+Hiprtc& hiprtc() {
+    static Hiprtc h;
+    static const bool ok = h.load();
+    (void)ok;
+    return h;
+}
+
+constexpr size_t kMaxJitHandles = 4096;
+const void* g_jit_handles[kMaxJitHandles];
+std::atomic<size_t> g_jit_handle_count{0};
+std::vector<const void*> g_jit_overflow;
+
+void register_jit_handle(const void* fn) {
+    // Called under g_mu; publishes slot before incrementing count with release semantics.
+    const size_t n = g_jit_handle_count.load(std::memory_order_relaxed);
+    if (n < kMaxJitHandles) {
+        g_jit_handles[n] = fn;
+        g_jit_handle_count.store(n + 1, std::memory_order_release);
+    } else {
+        g_jit_overflow.push_back(fn);
+    }
+}
+#endif
 
 std::mutex g_mu;
 std::map<uint64_t, std::vector<const void*>> g_mem;  // key -> kernels (modules are never unloaded)
@@ -187,6 +285,7 @@ bool debug() {
 
 const std::vector<Header>& embedded_headers() {
     static const std::vector<Header> h = {
+        {"gpu_compat.cuh", kGpuCompat},
         {"kernels_common.cuh", kKernelsCommon},
         {"generated_sh16.cuh", kSh16},
         {"layer0_kernels.cuh", kLayer0},
@@ -209,6 +308,9 @@ Stats stats() {
     std::lock_guard<std::mutex> lk(g_mu);
     return g_stats;
 }
+
+#if !defined(LOUP_HIP)
+bool is_handle(const void*) { return false; }
 
 std::vector<const void*> build(const std::string& tag, const std::string& src, const std::vector<Header>& headers,
                                const std::vector<std::string>& name_exprs, std::string* err) {
@@ -321,6 +423,151 @@ std::vector<const void*> build(const std::string& tag, const std::string& src, c
     g_mem[key] = ks;
     return ks;
 }
+#else
+bool is_handle(const void* fn) {
+    if (!fn) return false;
+    const size_t n = g_jit_handle_count.load(std::memory_order_acquire);
+    if (n == 0) return false;
+    const size_t lim = n < kMaxJitHandles ? n : kMaxJitHandles;
+    for (size_t i = 0; i < lim; ++i)
+        if (g_jit_handles[i] == fn) return true;
+    if (n >= kMaxJitHandles) {
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (const void* p : g_jit_overflow)
+            if (p == fn) return true;
+    }
+    return false;
+}
+
+cudaError_t launch(const void* fn, dim3 grid, dim3 block, void** args, size_t smem, cudaStream_t stream) {
+    if (is_handle(fn)) {
+        return hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(const_cast<void*>(fn)), grid.x, grid.y, grid.z,
+                                     block.x, block.y, block.z, static_cast<unsigned>(smem), stream, args, nullptr);
+    }
+    return hipLaunchKernel(fn, grid, block, args, smem, stream);
+}
+
+cudaError_t set_max_dynamic_smem(const void* fn, int smem) {
+    if (is_handle(fn)) {
+        // hipFuncSetAttribute expects a host stub pointer, not a module hipFunction_t; AMD LDS does not need opt-in.
+        return hipSuccess;
+    }
+    return hipFuncSetAttribute(fn, hipFuncAttributeMaxDynamicSharedMemorySize, smem);
+}
+
+std::vector<const void*> build(const std::string& tag, const std::string& src, const std::vector<Header>& headers,
+                               const std::vector<std::string>& name_exprs, std::string* err) {
+    auto fail = [&](const std::string& why) {
+        if (err) *err = why;
+        if (debug()) fprintf(stderr, "[loupmd jit] %s: %s\n", tag.c_str(), why.c_str());
+        ++g_stats.failures;
+        return std::vector<const void*>();
+    };
+    std::lock_guard<std::mutex> lk(g_mu);
+    Hiprtc& hr = hiprtc();
+    if (!hr.lib) return fail(hr.why);
+
+    int dev = 0;
+    if (hipGetDevice(&dev) != hipSuccess) return fail("no HIP device");
+    const std::string arch_name = loup::loup_device_arch_name(dev, /*strip_features=*/true);
+    if (arch_name.empty()) return fail("no HIP device architecture");
+    const std::string arch_flag = "--offload-arch=" + arch_name;
+    const std::vector<std::string> opts = {"-DLOUP_HIP", arch_flag, "-std=c++17"};
+
+    Hasher hs;
+    hs.bytes(kMagic, 8);
+    hs.str("HIP:" + std::to_string(hr.major) + "." + std::to_string(hr.minor));
+    for (const auto& o : opts) hs.str(o);
+    for (const auto& h : headers) {
+        hs.str(h.name);
+        hs.str(h.text);
+    }
+    hs.str(src);
+    for (const auto& n : name_exprs) hs.str(n);
+    const uint64_t key = hs.h;
+
+    auto it = g_mem.find(key);
+    if (it != g_mem.end()) {
+        ++g_stats.memory_hits;
+        return it->second;
+    }
+
+    char kbuf[40];
+    snprintf(kbuf, sizeof(kbuf), "%016llx", (unsigned long long)key);
+    const std::string dir = cache_dir();
+    const std::string path = dir.empty() ? std::string() : dir + "/" + tag + "_" + kbuf + ".bin";
+
+    std::vector<std::string> lowered;
+    std::string hsaco;
+    bool from_disk = !path.empty() && read_cache(path, lowered, hsaco, name_exprs.size());
+    if (!from_disk) {
+        lowered.clear();
+        hiprtcProgram prog = nullptr;
+        std::vector<const char*> hn, ht;
+        for (const auto& h : headers) {
+            hn.push_back(h.name);
+            ht.push_back(h.text);
+        }
+        if (hr.create(&prog, src.c_str(), (tag + ".hip").c_str(), (int)headers.size(), ht.data(), hn.data()) !=
+            HIPRTC_SUCCESS)
+            return fail("hiprtcCreateProgram failed");
+        for (const auto& n : name_exprs) hr.add_name(prog, n.c_str());
+        std::vector<const char*> ov;
+        for (const auto& o : opts) ov.push_back(o.c_str());
+        const hiprtcResult r = hr.compile(prog, (int)ov.size(), ov.data());
+        size_t ls = 0;
+        hr.log_size(prog, &ls);
+        std::string log(ls, '\0');
+        if (ls) hr.log(prog, &log[0]);
+        if (r != HIPRTC_SUCCESS) {
+            hr.destroy(&prog);
+            return fail("compile failed:\n" + log);
+        }
+        for (const auto& n : name_exprs) {
+            const char* ln = nullptr;
+            if (hr.lowered(prog, n.c_str(), &ln) != HIPRTC_SUCCESS || !ln) {
+                hr.destroy(&prog);
+                return fail("no lowered name for " + n);
+            }
+            lowered.push_back(ln);
+        }
+        size_t cs = 0;
+        hr.code_size(prog, &cs);
+        hsaco.resize(cs);
+        if (!cs || hr.code(prog, &hsaco[0]) != HIPRTC_SUCCESS) {
+            hr.destroy(&prog);
+            return fail("no hsaco");
+        }
+        hr.destroy(&prog);
+        if (!path.empty()) write_cache(dir, path, lowered, hsaco);
+    }
+
+    hipModule_t mod = nullptr;
+    if (hipModuleLoadData(&mod, hsaco.data()) != hipSuccess) {
+        (void)hipGetLastError();
+        return fail("hipModuleLoadData failed");
+    }
+    std::vector<const void*> ks;
+    ks.reserve(lowered.size());
+    for (const auto& ln : lowered) {
+        hipFunction_t fn = nullptr;
+        if (hipModuleGetFunction(&fn, mod, ln.c_str()) != hipSuccess || !fn) {
+            (void)hipGetLastError();
+            (void)hipModuleUnload(mod);
+            return fail("kernel " + ln + " not in the hsaco");
+        }
+        ks.push_back(reinterpret_cast<const void*>(fn));
+    }
+    for (const void* fn : ks) register_jit_handle(fn);
+    if (from_disk) ++g_stats.disk_hits;
+    else ++g_stats.compiled;
+    if (debug())
+        fprintf(stderr, "[loupmd jit] %s: %zu kernel(s) %s (%s, HIPRTC %d.%d)\n", tag.c_str(), ks.size(),
+                from_disk ? "from the disk cache" : "compiled", arch_name.c_str(), hr.major, hr.minor);
+    g_mem[key] = ks;
+    return ks;
+}
+#endif
 
 }  // namespace jit
 }  // namespace loup

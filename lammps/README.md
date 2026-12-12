@@ -1,11 +1,11 @@
 # LoupMD in LAMMPS
 
-MACE models in LAMMPS through the LoupMD engine, on one CUDA GPU. The package `ML-LOUPMD` adds:
+MACE models in LAMMPS through the LoupMD engine, on one NVIDIA CUDA or AMD ROCm/HIP GPU. The package `ML-LOUPMD` adds:
 
 | style | what it does | when to use it |
 |---|---|---|
 | `pair_style loupmd` | LAMMPS integrates; positions and forces pass through host memory once per step | the default: any LAMMPS build, any fix |
-| `pair_style loupmd/kk` | LAMMPS-Kokkos integrates; positions and forces stay on the GPU | Kokkos CUDA builds that also run other Kokkos styles |
+| `pair_style loupmd/kk` | LAMMPS-Kokkos integrates; positions and forces stay on the GPU | Kokkos CUDA or Kokkos HIP builds that also run other Kokkos styles |
 | `run_style loupmd` | the engine integrates between LAMMPS's output steps, in the ensemble of the input's `fix nve`, `nvt`, `npt`, `langevin`, ... | the engine's own step time for NVE, NVT and NPT; a fix the engine has no integrator for is refused by name |
 
 All three run cells larger than the GPU in tiles, as the engine does (see Cells larger than the GPU).
@@ -47,8 +47,29 @@ run             10000
 
 Without the `run_style` line LAMMPS integrates itself, with any of its fixes, at a slower step (see Speed).
 
-For `loupmd/kk`, build LAMMPS with `-D PKG_KOKKOS=ON -D Kokkos_ENABLE_CUDA=ON -D Kokkos_ARCH_<GPU>=ON` as well and run
-`lmp -k on g 1 -sf kk -in in.lammps`.
+For `loupmd/kk`, build LAMMPS with `-D PKG_KOKKOS=ON -D Kokkos_ENABLE_CUDA=ON -D Kokkos_ARCH_<GPU>=ON` (CUDA) or `-D CMAKE_CXX_COMPILER=hipcc -D PKG_KOKKOS=ON -D Kokkos_ENABLE_HIP=ON -D Kokkos_ARCH_AMD_GFX942=ON` (ROCm/HIP) as well and run `lmp -k on g 1 -sf kk -in in.lammps`.
+
+### AMD ROCm / HIP builds
+
+> **Hardware validation status:** The ROCm/HIP backend compiles and links with ROCm 7.2.4 for `gfx90a`, `gfx942`, and `gfx1100` with zero undefined symbols; AMD GPU hardware validation (including LAMMPS Kokkos-HIP runtime verification) is pending.
+
+```bash
+# 1. Build the HIP engine library (build/hip/gfx90a-gfx942-gfx1100/libloupmd.so)
+tools/build_hip.sh
+
+# 2. Configure LAMMPS with ML-LOUPMD (host pair_style loupmd + run_style loupmd)
+cmake -S /path/to/lammps/cmake -B build \
+  -D PKG_ML-LOUPMD=ON -D LOUPMD_GPU=hip -D LOUPMD_ROOT=/path/to/LoupMD
+
+# 3. Or with Kokkos-HIP for pair_style loupmd/kk (auto-selects LOUPMD_GPU=hip)
+cmake -S /path/to/lammps/cmake -B build \
+  -D CMAKE_CXX_COMPILER=hipcc \
+  -D PKG_KOKKOS=ON -D Kokkos_ENABLE_HIP=ON -D Kokkos_ARCH_AMD_GFX942=ON \
+  -D PKG_ML-LOUPMD=ON -D LOUPMD_ROOT=/path/to/LoupMD
+cmake --build build -j 8
+```
+
+Use `-D LOUPMD_HIP_ARCH=<tag>` (or `-D LOUPMD_LIBRARY=/path/to/libloupmd.so`) if you built a single-architecture HIP library.
 
 ## Syntax
 
@@ -58,7 +79,7 @@ pair_style loupmd [device N] [skin S] [ghost yes|no] [ahead yes|no]
 pair_coeff * * model.loup El1 El2 ...
 ```
 
-- `device N`: the CUDA device (default 0; `loupmd/kk`: the device Kokkos uses).
+- `device N`: the GPU device (default 0; `loupmd/kk`: the device Kokkos uses).
 - `capacity`: how the engine evaluates the cell (see Cells larger than the GPU). `auto` (default): the whole cell
   when it fits the card, else in tiles. `whole`: always the whole cell, with no plan. `tiled`: always in tiles.
   `wavefront`: in tiles with the wavefront schedule (models of two layers).

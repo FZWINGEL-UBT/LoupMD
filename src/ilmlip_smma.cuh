@@ -149,7 +149,7 @@ __global__ void __launch_bounds__(128, 4) ilmlip_l2_edge_fwd_smma_kernel(
                 s_Y2_4[sid][slane] = y24;
             }
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
 
         if (active_q) {
             for (int bi = 0; bi < bcnt; ++bi) {
@@ -185,7 +185,7 @@ __global__ void __launch_bounds__(128, 4) ilmlip_l2_edge_fwd_smma_kernel(
                 }
             }
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
     }
 
     float sq_l = 0.0f;
@@ -261,7 +261,7 @@ __global__ void __launch_bounds__(128, 4) ilmlip_smma_inv_fwd_kernel(
         const float* p1 = A2.p[1] + (int64_t)i * 3 * n_msg + slane;
         sA[sid][0][slane] = p1[0]; sA[sid][1][slane] = p1[n_msg]; sA[sid][2][slane] = p1[2 * n_msg];
     }
-    __syncwarp(smask);
+    loup_sync32_mask(smask);
     if (slane < r_gram) {
         float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f;
         for (int q = 0; q < n_msg; ++q) {
@@ -270,7 +270,7 @@ __global__ void __launch_bounds__(128, 4) ilmlip_smma_inv_fwd_kernel(
         }
         sP[sid][0][slane] = p0; sP[sid][1][slane] = p1; sP[sid][2][slane] = p2;
     }
-    __syncwarp(smask);
+    loup_sync32_mask(smask);
     {
         constexpr float inv_s1 = 0.57735026918962576451f;
         const int goff1 = gram_off.v[1];
@@ -286,13 +286,13 @@ __global__ void __launch_bounds__(128, 4) ilmlip_smma_inv_fwd_kernel(
     }
 
     if constexpr (LF2 == 2) {
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
         if (slane < n_msg) {
             const float* p2 = A2.p[2] + (int64_t)i * 5 * n_msg + slane;
             sA[sid][0][slane] = p2[0]; sA[sid][1][slane] = p2[n_msg]; sA[sid][2][slane] = p2[2 * n_msg];
             sA[sid][3][slane] = p2[3 * n_msg]; sA[sid][4][slane] = p2[4 * n_msg];
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
         if (slane < r_gram) {
             float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f, p3 = 0.0f, p4 = 0.0f;
             for (int q = 0; q < n_msg; ++q) {
@@ -303,7 +303,7 @@ __global__ void __launch_bounds__(128, 4) ilmlip_smma_inv_fwd_kernel(
             sP[sid][0][slane] = p0; sP[sid][1][slane] = p1; sP[sid][2][slane] = p2;
             sP[sid][3][slane] = p3; sP[sid][4][slane] = p4;
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
         constexpr float inv_s2 = 0.44721359549995793928f;
         const int goff2 = gram_off.v[2];
         for (int idx = slane; idx < n_tri; idx += SW) {
@@ -320,10 +320,10 @@ __global__ void __launch_bounds__(128, 4) ilmlip_smma_inv_fwd_kernel(
     }
 
     if (eA_x) {
-        if constexpr (SW == 16) am = fmaxf(am, __shfl_xor_sync(smask, am, 8));
-        am = fmaxf(am, __shfl_xor_sync(smask, am, 4));
-        am = fmaxf(am, __shfl_xor_sync(smask, am, 2));
-        am = fmaxf(am, __shfl_xor_sync(smask, am, 1));
+        if constexpr (SW == 16) am = fmaxf(am, loup_shfl_xor_mask(smask, am, 8));
+        am = fmaxf(am, loup_shfl_xor_mask(smask, am, 4));
+        am = fmaxf(am, loup_shfl_xor_mask(smask, am, 2));
+        am = fmaxf(am, loup_shfl_xor_mask(smask, am, 1));
         if (slane == 0) eA_x[i] = ilmlip_exp_from_am(am);
     }
 }
@@ -378,7 +378,7 @@ __global__ void __launch_bounds__(128, 3) ilmlip_smma_inv_gate_bwd_pack_kernel(
         a1_0 = p1[0]; a1_1 = p1[n_msg]; a1_2 = p1[2 * n_msg];
         sA[sid][0][slane] = a1_0; sA[sid][1][slane] = a1_1; sA[sid][2][slane] = a1_2;
     }
-    __syncwarp(smask);
+    loup_sync32_mask(smask);
     if (slane < r_gram) {
         float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f;
         for (int q = 0; q < n_msg; ++q) {
@@ -398,7 +398,7 @@ __global__ void __launch_bounds__(128, 3) ilmlip_smma_inv_gate_bwd_pack_kernel(
             else { sG[sid][a][b] = g; sG[sid][b][a] = g; }
         }
     }
-    __syncwarp(smask);
+    loup_sync32_mask(smask);
     float dp1_0 = 0.0f, dp1_1 = 0.0f, dp1_2 = 0.0f;
     if (slane < r_gram) {
         for (int b = 0; b < r_gram; ++b) {
@@ -406,11 +406,11 @@ __global__ void __launch_bounds__(128, 3) ilmlip_smma_inv_gate_bwd_pack_kernel(
             dp1_0 = fmaf(gb, sP[sid][0][b], dp1_0); dp1_1 = fmaf(gb, sP[sid][1][b], dp1_1); dp1_2 = fmaf(gb, sP[sid][2][b], dp1_2);
         }
     }
-    __syncwarp(smask);
+    loup_sync32_mask(smask);
     if (slane < r_gram) {
         sP[sid][0][slane] = dp1_0; sP[sid][1][slane] = dp1_1; sP[sid][2][slane] = dp1_2;
     }
-    __syncwarp(smask);
+    loup_sync32_mask(smask);
     float da1_0 = 0.0f, da1_1 = 0.0f, da1_2 = 0.0f;
     if (active_q) {
         for (int r = 0; r < r_gram; ++r) {
@@ -422,14 +422,14 @@ __global__ void __launch_bounds__(128, 3) ilmlip_smma_inv_gate_bwd_pack_kernel(
     float a2_0 = 0.0f, a2_1 = 0.0f, a2_2 = 0.0f, a2_3 = 0.0f, a2_4 = 0.0f;
     float da2_0 = 0.0f, da2_1 = 0.0f, da2_2 = 0.0f, da2_3 = 0.0f, da2_4 = 0.0f;
     if constexpr (LF2 == 2) {
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
         if (active_q) {
             const float* p2 = A2.p[2] + (int64_t)i * 5 * n_msg + slane;
             a2_0 = p2[0]; a2_1 = p2[n_msg]; a2_2 = p2[2 * n_msg]; a2_3 = p2[3 * n_msg]; a2_4 = p2[4 * n_msg];
             sA[sid][0][slane] = a2_0; sA[sid][1][slane] = a2_1; sA[sid][2][slane] = a2_2;
             sA[sid][3][slane] = a2_3; sA[sid][4][slane] = a2_4;
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
         if (slane < r_gram) {
             float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f, p3 = 0.0f, p4 = 0.0f;
             for (int q = 0; q < n_msg; ++q) {
@@ -451,7 +451,7 @@ __global__ void __launch_bounds__(128, 3) ilmlip_smma_inv_gate_bwd_pack_kernel(
                 else { sG[sid][a][b] = g; sG[sid][b][a] = g; }
             }
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
         float dp2_0 = 0.0f, dp2_1 = 0.0f, dp2_2 = 0.0f, dp2_3 = 0.0f, dp2_4 = 0.0f;
         if (slane < r_gram) {
             for (int b = 0; b < r_gram; ++b) {
@@ -461,12 +461,12 @@ __global__ void __launch_bounds__(128, 3) ilmlip_smma_inv_gate_bwd_pack_kernel(
                 dp2_4 = fmaf(gb, sP[sid][4][b], dp2_4);
             }
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
         if (slane < r_gram) {
             sP[sid][0][slane] = dp2_0; sP[sid][1][slane] = dp2_1; sP[sid][2][slane] = dp2_2;
             sP[sid][3][slane] = dp2_3; sP[sid][4][slane] = dp2_4;
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
         if (active_q) {
             for (int r = 0; r < r_gram; ++r) {
                 const float w = sW2[slane][r];
@@ -667,7 +667,7 @@ __global__ void __launch_bounds__(128, 4) ilmlip_l2_edge_bwd_smma_sender_kernel(
                 s_Y2_4[sid][slane] = y24;
             }
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
 
         for (int bi = 0; bi < bcnt; ++bi) {
             float er_l = 0.0f, dY1 = 0.0f, dY2 = 0.0f, dY3 = 0.0f;
@@ -726,52 +726,52 @@ __global__ void __launch_bounds__(128, 4) ilmlip_l2_edge_bwd_smma_sender_kernel(
 
             if constexpr (LF2 == 1) {
                 const bool p0 = (slane & 1) != 0;
-                const float u0 = (p0 ? dY1 : er_l) + __shfl_xor_sync(smask, p0 ? er_l : dY1, 1);
-                const float u1 = (p0 ? dY3 : dY2)  + __shfl_xor_sync(smask, p0 ? dY2 : dY3, 1);
+                const float u0 = (p0 ? dY1 : er_l) + loup_shfl_xor_mask(smask, p0 ? er_l : dY1, 1);
+                const float u1 = (p0 ? dY3 : dY2)  + loup_shfl_xor_mask(smask, p0 ? dY2 : dY3, 1);
                 const bool p1 = (slane & 2) != 0;
-                float v = (p1 ? u1 : u0) + __shfl_xor_sync(smask, p1 ? u0 : u1, 2);
-                v += __shfl_xor_sync(smask, v, 4);
-                if constexpr (SW == 16) v += __shfl_xor_sync(smask, v, 8);
-                __syncwarp(smask);
+                float v = (p1 ? u1 : u0) + loup_shfl_xor_mask(smask, p1 ? u0 : u1, 2);
+                v += loup_shfl_xor_mask(smask, v, 4);
+                if constexpr (SW == 16) v += loup_shfl_xor_mask(smask, v, 8);
+                loup_sync32_mask(smask);
                 if (slane < 4) s_eb[sid][bi].ed[slane] = v;
             } else if constexpr (SW == 8) {
                 const bool p0 = (slane & 1) != 0;
-                const float a0 = (p0 ? dY1 : er_l) + __shfl_xor_sync(smask, p0 ? er_l : dY1, 1);
-                const float a1 = (p0 ? dY3 : dY2)  + __shfl_xor_sync(smask, p0 ? dY2 : dY3, 1);
-                const float a2 = (p0 ? dY5 : dY4)  + __shfl_xor_sync(smask, p0 ? dY4 : dY5, 1);
-                const float a3 = (p0 ? dY7 : dY6)  + __shfl_xor_sync(smask, p0 ? dY6 : dY7, 1);
-                float a8 = dY8 + __shfl_xor_sync(smask, dY8, 1);
+                const float a0 = (p0 ? dY1 : er_l) + loup_shfl_xor_mask(smask, p0 ? er_l : dY1, 1);
+                const float a1 = (p0 ? dY3 : dY2)  + loup_shfl_xor_mask(smask, p0 ? dY2 : dY3, 1);
+                const float a2 = (p0 ? dY5 : dY4)  + loup_shfl_xor_mask(smask, p0 ? dY4 : dY5, 1);
+                const float a3 = (p0 ? dY7 : dY6)  + loup_shfl_xor_mask(smask, p0 ? dY6 : dY7, 1);
+                float a8 = dY8 + loup_shfl_xor_mask(smask, dY8, 1);
                 const bool p1 = (slane & 2) != 0;
-                const float b0 = (p1 ? a1 : a0) + __shfl_xor_sync(smask, p1 ? a0 : a1, 2);
-                const float b1 = (p1 ? a3 : a2) + __shfl_xor_sync(smask, p1 ? a2 : a3, 2);
-                a8 += __shfl_xor_sync(smask, a8, 2);
+                const float b0 = (p1 ? a1 : a0) + loup_shfl_xor_mask(smask, p1 ? a0 : a1, 2);
+                const float b1 = (p1 ? a3 : a2) + loup_shfl_xor_mask(smask, p1 ? a2 : a3, 2);
+                a8 += loup_shfl_xor_mask(smask, a8, 2);
                 const bool p2 = (slane & 4) != 0;
-                const float r_out = (p2 ? b1 : b0) + __shfl_xor_sync(smask, p2 ? b0 : b1, 4);
-                a8 += __shfl_xor_sync(smask, a8, 4);
-                __syncwarp(smask);
+                const float r_out = (p2 ? b1 : b0) + loup_shfl_xor_mask(smask, p2 ? b0 : b1, 4);
+                a8 += loup_shfl_xor_mask(smask, a8, 4);
+                loup_sync32_mask(smask);
                 s_eb[sid][bi].ed[slane] = r_out;
                 if (slane == 0) s_eb[sid][bi].ed[8] = a8;
             } else {
                 const bool p0 = (slane & 1) != 0;
-                const float a0 = (p0 ? dY1 : er_l) + __shfl_xor_sync(smask, p0 ? er_l : dY1, 1);
-                const float a1 = (p0 ? dY3 : dY2)  + __shfl_xor_sync(smask, p0 ? dY2 : dY3, 1);
-                const float a2 = (p0 ? dY5 : dY4)  + __shfl_xor_sync(smask, p0 ? dY4 : dY5, 1);
-                const float a3 = (p0 ? dY7 : dY6)  + __shfl_xor_sync(smask, p0 ? dY6 : dY7, 1);
-                const float a4 = (p0 ? 0.0f : dY8) + __shfl_xor_sync(smask, p0 ? dY8 : 0.0f, 1);
+                const float a0 = (p0 ? dY1 : er_l) + loup_shfl_xor_mask(smask, p0 ? er_l : dY1, 1);
+                const float a1 = (p0 ? dY3 : dY2)  + loup_shfl_xor_mask(smask, p0 ? dY2 : dY3, 1);
+                const float a2 = (p0 ? dY5 : dY4)  + loup_shfl_xor_mask(smask, p0 ? dY4 : dY5, 1);
+                const float a3 = (p0 ? dY7 : dY6)  + loup_shfl_xor_mask(smask, p0 ? dY6 : dY7, 1);
+                const float a4 = (p0 ? 0.0f : dY8) + loup_shfl_xor_mask(smask, p0 ? dY8 : 0.0f, 1);
                 const bool p1 = (slane & 2) != 0;
-                const float b0 = (p1 ? a1 : a0)    + __shfl_xor_sync(smask, p1 ? a0 : a1, 2);
-                const float b1 = (p1 ? a3 : a2)    + __shfl_xor_sync(smask, p1 ? a2 : a3, 2);
-                const float b2 = (p1 ? 0.0f : a4)  + __shfl_xor_sync(smask, p1 ? a4 : 0.0f, 2);
+                const float b0 = (p1 ? a1 : a0)    + loup_shfl_xor_mask(smask, p1 ? a0 : a1, 2);
+                const float b1 = (p1 ? a3 : a2)    + loup_shfl_xor_mask(smask, p1 ? a2 : a3, 2);
+                const float b2 = (p1 ? 0.0f : a4)  + loup_shfl_xor_mask(smask, p1 ? a4 : 0.0f, 2);
                 const bool p2 = (slane & 4) != 0;
-                const float c0 = (p2 ? b1 : b0)    + __shfl_xor_sync(smask, p2 ? b0 : b1, 4);
-                const float c1 = (p2 ? 0.0f : b2)  + __shfl_xor_sync(smask, p2 ? b2 : 0.0f, 4);
+                const float c0 = (p2 ? b1 : b0)    + loup_shfl_xor_mask(smask, p2 ? b0 : b1, 4);
+                const float c1 = (p2 ? 0.0f : b2)  + loup_shfl_xor_mask(smask, p2 ? b2 : 0.0f, 4);
                 const bool p3 = (slane & 8) != 0;
-                const float r_out = (p3 ? c1 : c0) + __shfl_xor_sync(smask, p3 ? c0 : c1, 8);
-                __syncwarp(smask);
+                const float r_out = (p3 ? c1 : c0) + loup_shfl_xor_mask(smask, p3 ? c0 : c1, 8);
+                loup_sync32_mask(smask);
                 if (slane < 9) s_eb[sid][bi].ed[slane] = r_out;
             }
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
 
         FT bfx = (FT)0, bfy = (FT)0, bfz = (FT)0;
         if (slane < bcnt) {
@@ -813,7 +813,7 @@ __global__ void __launch_bounds__(128, 4) ilmlip_l2_edge_bwd_smma_sender_kernel(
             bfx = smma_sw_sum_d<SW>(bfx, smask); bfy = smma_sw_sum_d<SW>(bfy, smask); bfz = smma_sw_sum_d<SW>(bfz, smask);
         }
         if (slane == 0) { s_sf[sid][0] += bfx; s_sf[sid][1] += bfy; s_sf[sid][2] += bfz; }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
     }
 
     if (active_q) dI0_out[(int64_t)j * n_msg + slane] = acc_di0;

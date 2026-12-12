@@ -44,7 +44,7 @@
             if constexpr (LMSG >= 2) { for (int m = 0; m < 5; ++m) s_dI2[ay][m][lx] = 0.0f; }
         }
     }
-    __syncwarp(rmask);
+    loup_sync32_mask(rmask);
     const int nl0 = n_l.v[0], nl1 = n_l.v[1], nl2 = n_l.v[2], nl3 = n_l.v[3];
     const float* dxi = dx + (int64_t)i * n_feat_pad;
     auto load_g0 = [&](int off) -> float {

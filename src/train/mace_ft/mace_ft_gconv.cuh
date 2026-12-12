@@ -1,7 +1,7 @@
 #pragma once
 // Exact forward, 1st-order backward (dE/dx, dE/dvec), and 2nd-order backward (double-backprop for force loss)
 // for layer-0 first_hidden (S0), general equivariant convolutions (lmax_x in {0, 1, 2}, any C_x), and frozen ZBL.
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 #include <math.h>
 #include <stdint.h>
 

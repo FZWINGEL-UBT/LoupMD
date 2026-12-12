@@ -17,6 +17,7 @@ typedef struct LoupHandle LoupHandle;
 int loup_abi_version(void);     // LOUP_ABI_VERSION of the loaded library
 const char* loup_version(void); // LOUP_VERSION "+" 16 hex digits: a hash of the library file (the one in the
                                 // GEMM plan cache's file names)
+const char* loup_gpu_backend(void); // "hip" for ROCm/HIP builds, "cuda" for CUDA builds
 
 typedef struct {
     double step_ms;                    // GPU time per step, excluding tune_ms

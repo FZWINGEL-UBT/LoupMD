@@ -6,7 +6,7 @@
 #include "pdl.cuh"  // p11
 #include "ilmlip_lrsk_fast_api.hpp"
 #include "model.hpp"
-#include <cuda_fp16.h>
+#include "gpu_api.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -21,48 +21,48 @@ __device__ __forceinline__ float v1_dot4(float4 a, float4 b) {
 }
 
 __device__ __forceinline__ float q4_sum_f(float v, unsigned mask) {
-    v += __shfl_xor_sync(mask, v, 2);
-    v += __shfl_xor_sync(mask, v, 1);
+    v += loup_shfl_xor_mask(mask, v, 2);
+    v += loup_shfl_xor_mask(mask, v, 1);
     return v;
 }
 
 __device__ __forceinline__ float q4_max_f(float v, unsigned mask) {
-    v = fmaxf(v, __shfl_xor_sync(mask, v, 2));
-    v = fmaxf(v, __shfl_xor_sync(mask, v, 1));
+    v = fmaxf(v, loup_shfl_xor_mask(mask, v, 2));
+    v = fmaxf(v, loup_shfl_xor_mask(mask, v, 1));
     return v;
 }
 
 __device__ __forceinline__ float half_warp_sum_f(float v, unsigned mask) {
-    v += __shfl_xor_sync(mask, v, 8);
-    v += __shfl_xor_sync(mask, v, 4);
-    v += __shfl_xor_sync(mask, v, 2);
-    v += __shfl_xor_sync(mask, v, 1);
+    v += loup_shfl_xor_mask(mask, v, 8);
+    v += loup_shfl_xor_mask(mask, v, 4);
+    v += loup_shfl_xor_mask(mask, v, 2);
+    v += loup_shfl_xor_mask(mask, v, 1);
     return v;
 }
 
 __device__ __forceinline__ double half_warp_sum_d(double v, unsigned mask) {
-    v += __shfl_xor_sync(mask, v, 8);
-    v += __shfl_xor_sync(mask, v, 4);
-    v += __shfl_xor_sync(mask, v, 2);
-    v += __shfl_xor_sync(mask, v, 1);
+    v += loup_shfl_xor_mask(mask, v, 8);
+    v += loup_shfl_xor_mask(mask, v, 4);
+    v += loup_shfl_xor_mask(mask, v, 2);
+    v += loup_shfl_xor_mask(mask, v, 1);
     return v;
 }
 
 __device__ __forceinline__ float warp_sum_f(float v) {
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
     return v;
 }
 
 __device__ __forceinline__ float warp_max_f(float v) {
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, off));
+    for (int off = 16; off > 0; off >>= 1) v = fmaxf(v, loup_shfl_xor32(v, off));
     return v;
 }
 
 __device__ __forceinline__ double warp_sum_d(double v) {
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
     return v;
 }
 
@@ -106,12 +106,44 @@ __device__ __forceinline__ void split_h2(float v0, float v1, uint32_t& outH, uin
 }
 
 __device__ __forceinline__ void mma16816_f32(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+#if !defined(LOUP_HIP)
 #if __CUDA_ARCH__ >= 800
     asm volatile(
         "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, "
         "{%0, %1, %2, %3};"
         : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#endif
+#else
+    // Portable wave64-safe 32-lane emulation of PTX mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32:
+    //   lane = g * 4 + r  (g = lane >> 2 in 0..7, r = lane & 3 in 0..3)
+    //   a[0..3]: (A[g, 2r..2r+1], A[g+8, 2r..2r+1], A[g, 2r+8..2r+9], A[g+8, 2r+8..2r+9]) as __half2
+    //   b0, b1 : (B[2r..2r+1, g], B[2r+8..2r+9, g]) as __half2
+    //   d[0..3]: (D[g, 2r], D[g, 2r+1], D[g+8, 2r], D[g+8, 2r+1]) in FP32
+    const int r = threadIdx.x & 3;
+    auto u32_to_f2 = [](uint32_t u) -> float2 {
+        __half2 h;
+        static_assert(sizeof(h) == sizeof(u), "half2 must be 32 bits");
+        __builtin_memcpy(&h, &u, sizeof(u));
+        return __half22float2(h);
+    };
+    #pragma unroll
+    for (int t = 0; t < 4; ++t) {
+        const float2 a0 = u32_to_f2(loup_shfl_w(a[0], t, 4));
+        const float2 a1 = u32_to_f2(loup_shfl_w(a[1], t, 4));
+        const float2 a2 = u32_to_f2(loup_shfl_w(a[2], t, 4));
+        const float2 a3 = u32_to_f2(loup_shfl_w(a[3], t, 4));
+        const int sb0 = (r << 3) + t;
+        const int sb1 = sb0 + 4;
+        const float2 b0_0 = u32_to_f2(loup_shfl32(b0, sb0));
+        const float2 b0_1 = u32_to_f2(loup_shfl32(b0, sb1));
+        const float2 b1_0 = u32_to_f2(loup_shfl32(b1, sb0));
+        const float2 b1_1 = u32_to_f2(loup_shfl32(b1, sb1));
+        d[0] = fmaf(a0.x, b0_0.x, fmaf(a0.y, b0_0.y, fmaf(a2.x, b1_0.x, fmaf(a2.y, b1_0.y, d[0]))));
+        d[1] = fmaf(a0.x, b0_1.x, fmaf(a0.y, b0_1.y, fmaf(a2.x, b1_1.x, fmaf(a2.y, b1_1.y, d[1]))));
+        d[2] = fmaf(a1.x, b0_0.x, fmaf(a1.y, b0_0.y, fmaf(a3.x, b1_0.x, fmaf(a3.y, b1_0.y, d[2]))));
+        d[3] = fmaf(a1.x, b0_1.x, fmaf(a1.y, b0_1.y, fmaf(a3.x, b1_1.x, fmaf(a3.y, b1_1.y, d[3]))));
+    }
 #endif
 }
 
@@ -122,13 +154,13 @@ __device__ __forceinline__ void jam4(float (&d)[4]) {
 
 __device__ __forceinline__ float reduce4_to_q(const float a[4], int lx, unsigned mask, bool nl16) {
     const bool p0 = (lx & 1) != 0;
-    const float u0 = (p0 ? a[1] : a[0]) + __shfl_xor_sync(mask, p0 ? a[0] : a[1], 1);
-    const float u1 = (p0 ? a[3] : a[2]) + __shfl_xor_sync(mask, p0 ? a[2] : a[3], 1);
+    const float u0 = (p0 ? a[1] : a[0]) + loup_shfl_xor_mask(mask, p0 ? a[0] : a[1], 1);
+    const float u1 = (p0 ? a[3] : a[2]) + loup_shfl_xor_mask(mask, p0 ? a[2] : a[3], 1);
     const bool p1 = (lx & 2) != 0;
-    float res = (p1 ? u1 : u0) + __shfl_xor_sync(mask, p1 ? u0 : u1, 2);
-    res += __shfl_xor_sync(mask, res, 4);
-    res += __shfl_xor_sync(mask, res, 8);
-    if (!nl16) res += __shfl_xor_sync(mask, res, 16);
+    float res = (p1 ? u1 : u0) + loup_shfl_xor_mask(mask, p1 ? u0 : u1, 2);
+    res += loup_shfl_xor_mask(mask, res, 4);
+    res += loup_shfl_xor_mask(mask, res, 8);
+    if (!nl16) res += loup_shfl_xor_mask(mask, res, 16);
     return res;
 }
 
@@ -501,11 +533,11 @@ __global__ void LOUP_P29_LB lrsk_l1_node_fwd_lf1_kernel(
         d1[0] = o1_0; d1[n_msg] = o1_1; d1[2 * n_msg] = o1_2;
     }
     if (eA_x_out) {
-        if constexpr (!NL16) am = fmaxf(am, __shfl_xor_sync(rmask, am, 16));
-        am = fmaxf(am, __shfl_xor_sync(rmask, am, 8));
-        am = fmaxf(am, __shfl_xor_sync(rmask, am, 4));
-        am = fmaxf(am, __shfl_xor_sync(rmask, am, 2));
-        am = fmaxf(am, __shfl_xor_sync(rmask, am, 1));
+        if constexpr (!NL16) am = fmaxf(am, loup_shfl_xor_mask(rmask, am, 16));
+        am = fmaxf(am, loup_shfl_xor_mask(rmask, am, 8));
+        am = fmaxf(am, loup_shfl_xor_mask(rmask, am, 4));
+        am = fmaxf(am, loup_shfl_xor_mask(rmask, am, 2));
+        am = fmaxf(am, loup_shfl_xor_mask(rmask, am, 1));
         if (lx == 0) eA_x_out[i] = exp_from_am_h2(am);
     }
 #if LOUP_ZF_DEV
@@ -554,7 +586,7 @@ __global__ void LOUP_P29_LB lrsk_l1_node_bwd_lf1_kernel(
                 s_dI1[ay][0][lx] = 0.0f; s_dI1[ay][1][lx] = 0.0f; s_dI1[ay][2][lx] = 0.0f;
             }
         }
-        __syncwarp(rmask);
+        loup_sync32_mask(rmask);
     };
     if constexpr (!LOUP_NODE_BIG) stage_dI1();  // p29: cc 8.0 / 9.0 stage it after the global loads
 
@@ -807,7 +839,7 @@ __global__ void __launch_bounds__(128) bias_silu_exp_vec4_kernel(
     }
     if (eA_out) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, off));
+        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, loup_shfl_xor32(am, off));
         if (lane == 0) eA_out[i] = exp_from_am(am);
     }
 }
@@ -841,7 +873,7 @@ __global__ void __launch_bounds__(128) silu_bwd_exp_vec4_kernel(
     }
     if (eA_out) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, off));
+        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, loup_shfl_xor32(am, off));
         if (lane == 0) eA_out[i] = exp_from_am(am);
     }
 }
@@ -867,7 +899,7 @@ __global__ void __launch_bounds__(128) bias_silu_scalar_exp_kernel(
     }
     if (eA_out) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, off));
+        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, loup_shfl_xor32(am, off));
         if (lane == 0) eA_out[i] = exp_from_am(am);
     }
 }
@@ -892,7 +924,7 @@ __global__ void __launch_bounds__(128) silu_bwd_scalar_exp_kernel(
     }
     if (eA_out) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, off));
+        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, loup_shfl_xor32(am, off));
         if (lane == 0) eA_out[i] = exp_from_am(am);
     }
 }
@@ -964,7 +996,7 @@ __global__ void __launch_bounds__(128, 6) lrsk_heads_fwd_silu_sym_kernel(
             }
             buf.sw[i] = sw_v;
         }
-        const float sw_i = __shfl_sync(smask, sw_v, 0, 16);
+        const float sw_i = loup_shfl_mask(smask, sw_v, 0, 16);
         const int z = species[i];
         const float* bptr = bias_last + (per_sp_bias ? (int64_t)z * ro_width : 0);
         const float* pptr = pre_last + (int64_t)i * ro_width;
@@ -992,7 +1024,7 @@ __global__ void __launch_bounds__(128, 6) lrsk_heads_fwd_silu_sym_kernel(
                 s_h[k] = hv;
             }
         }
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
         const float sw_m = cfg.sw_mp ? sw_i : 1.0f;
         const float ic2 = cfg.inv_mp_cap2;
 
@@ -1066,8 +1098,8 @@ __global__ void __launch_bounds__(128, 6) lrsk_heads_fwd_silu_sym_kernel(
                 buf.Q_pack4[(int64_t)i * 4 + c] = 0.0f;
             }
         }
-        const float q_shfl  = __shfl_sync(smask, q_out_r, (r < cfg.c0) ? (1 + r) : 0, 16);
-        const float g1_shfl = __shfl_sync(smask, acc,     (r < cfg.c1) ? (g1_off + r) : 0, 16);
+        const float q_shfl  = loup_shfl_mask(smask, q_out_r, (r < cfg.c0) ? (1 + r) : 0, 16);
+        const float g1_shfl = loup_shfl_mask(smask, acc, (r < cfg.c1) ? (g1_off + r) : 0, 16);
 
         if (r < 4) {
             const float qv = (r < cfg.c0) ? q_shfl : 0.0f;
@@ -1255,7 +1287,7 @@ __global__ void __launch_bounds__(128, 6) lrsk_heads_bwd_silu_sym_kernel(
             }
         }
         s_gh[sid][r] = gh;
-        __syncwarp(smask);
+        loup_sync32_mask(smask);
 
         const int z = species[i];
         const float* bptr = bias_last + (per_sp_bias ? (int64_t)z * ro_width : 0);
@@ -1340,10 +1372,10 @@ __global__ void __launch_bounds__(128, 6) lrsk_heads_bwd_silu_sym_kernel(
             }
         }
         if (eA_dpre) {
-            am = fmaxf(am, __shfl_xor_sync(smask, am, 8));
-            am = fmaxf(am, __shfl_xor_sync(smask, am, 4));
-            am = fmaxf(am, __shfl_xor_sync(smask, am, 2));
-            am = fmaxf(am, __shfl_xor_sync(smask, am, 1));
+            am = fmaxf(am, loup_shfl_xor_mask(smask, am, 8));
+            am = fmaxf(am, loup_shfl_xor_mask(smask, am, 4));
+            am = fmaxf(am, loup_shfl_xor_mask(smask, am, 2));
+            am = fmaxf(am, loup_shfl_xor_mask(smask, am, 1));
             if (r == 0) eA_dpre[i] = exp_from_am(am);
         }
     }
@@ -1526,9 +1558,9 @@ __global__ void __launch_bounds__(64, 8) lrsk_pol_mlp_tc_kernel(
             const int pe_off = cfg.c0 + (cfg.c1 * (cfg.c1 + 1)) / 2;
             #pragma unroll
             for (int b = 0; b < 4; ++b) {
-                const float ebx = __shfl_sync(0xffffffffu, ef.y, b, 4);
-                const float eby = __shfl_sync(0xffffffffu, ef.z, b, 4);
-                const float ebz = __shfl_sync(0xffffffffu, ef.w, b, 4);
+                const float ebx = loup_shfl_w(ef.y, b, 4);
+                const float eby = loup_shfl_w(ef.z, b, 4);
+                const float ebz = loup_shfl_w(ef.w, b, 4);
                 if (ok && r < cfg.c1 && b < cfg.c1) {
                     if (b >= r) {
                         const float dot_ee = fmaf(ef.y, ebx, fmaf(ef.z, eby, ef.w * ebz));
@@ -1826,12 +1858,12 @@ __global__ void __launch_bounds__(64, 8) lrsk_pol_mlp_tc_kernel(
                 const int pe_off = cfg.c0 + (cfg.c1 * (cfg.c1 + 1)) / 2;
                 #pragma unroll 1
                 for (int b = 0; b < 4; ++b) {
-                    const float ebx = __shfl_sync(0xffffffffu, ef.y, b, 4);
-                    const float eby = __shfl_sync(0xffffffffu, ef.z, b, 4);
-                    const float ebz = __shfl_sync(0xffffffffu, ef.w, b, 4);
-                    const float pbx = __shfl_sync(0xffffffffu, qp.y, b, 4);
-                    const float pby = __shfl_sync(0xffffffffu, qp.z, b, 4);
-                    const float pbz = __shfl_sync(0xffffffffu, qp.w, b, 4);
+                    const float ebx = loup_shfl_w(ef.y, b, 4);
+                    const float eby = loup_shfl_w(ef.z, b, 4);
+                    const float ebz = loup_shfl_w(ef.w, b, 4);
+                    const float pbx = loup_shfl_w(qp.y, b, 4);
+                    const float pby = loup_shfl_w(qp.z, b, 4);
+                    const float pbz = loup_shfl_w(qp.w, b, 4);
                     if (ok && r < cfg.c1 && b < cfg.c1) {
                         const float c_ee = ((b == r) ? 2.0f : 1.0f) * s_x[a][ee_off + tri_idx(r, b, cfg.c1)];
                         const float c_pe_ef = s_x[a][pe_off + b * cfg.c1 + r];
@@ -2007,9 +2039,9 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
             const int pe_off = cfg.c0 + (cfg.c1 * (cfg.c1 + 1)) / 2;
             #pragma unroll
             for (int b = 0; b < 4; ++b) {
-                const float ebx = __shfl_sync(0xffffffffu, ef.y, b, 4);
-                const float eby = __shfl_sync(0xffffffffu, ef.z, b, 4);
-                const float ebz = __shfl_sync(0xffffffffu, ef.w, b, 4);
+                const float ebx = loup_shfl_w(ef.y, b, 4);
+                const float eby = loup_shfl_w(ef.z, b, 4);
+                const float ebz = loup_shfl_w(ef.w, b, 4);
                 if (ok && r < cfg.c1 && b < cfg.c1) {
                     if (b >= r) {
                         const float dot_ee = fmaf(ef.y, ebx, fmaf(ef.z, eby, ef.w * ebz));
@@ -2358,12 +2390,12 @@ __global__ void __launch_bounds__(128, 4) lrsk_pol_mlp_tc4_kernel(
                 const int pe_off = cfg.c0 + (cfg.c1 * (cfg.c1 + 1)) / 2;
                 #pragma unroll 1
                 for (int b = 0; b < 4; ++b) {
-                    const float ebx = __shfl_sync(0xffffffffu, ef.y, b, 4);
-                    const float eby = __shfl_sync(0xffffffffu, ef.z, b, 4);
-                    const float ebz = __shfl_sync(0xffffffffu, ef.w, b, 4);
-                    const float pbx = __shfl_sync(0xffffffffu, qp.y, b, 4);
-                    const float pby = __shfl_sync(0xffffffffu, qp.z, b, 4);
-                    const float pbz = __shfl_sync(0xffffffffu, qp.w, b, 4);
+                    const float ebx = loup_shfl_w(ef.y, b, 4);
+                    const float eby = loup_shfl_w(ef.z, b, 4);
+                    const float ebz = loup_shfl_w(ef.w, b, 4);
+                    const float pbx = loup_shfl_w(qp.y, b, 4);
+                    const float pby = loup_shfl_w(qp.z, b, 4);
+                    const float pbz = loup_shfl_w(qp.w, b, 4);
                     if (ok && r < cfg.c1 && b < cfg.c1) {
                         const float c_ee = ((b == r) ? 2.0f : 1.0f) * s_x[a][ee_off + tri_idx(r, b, cfg.c1)];
                         const float c_pe_ef = s_x[a][pe_off + b * cfg.c1 + r];
@@ -2487,13 +2519,13 @@ __device__ __forceinline__ void eval_bo_mlp_h16_smem(
 
     #pragma unroll
     for (int ch = 0; ch < 4; ++ch) {
-        const float x0 = __shfl_sync(qmask, f0, ch, 4);
-        const float x1 = __shfl_sync(qmask, f1, ch, 4);
-        const float x2 = __shfl_sync(qmask, f2, ch, 4);
-        const float x3 = __shfl_sync(qmask, f3, ch, 4);
-        const float x4 = __shfl_sync(qmask, f4, ch, 4);
-        const float x5 = __shfl_sync(qmask, f5, ch, 4);
-        const float x6 = __shfl_sync(qmask, f6, ch, 4);
+        const float x0 = loup_shfl_mask(qmask, f0, ch, 4);
+        const float x1 = loup_shfl_mask(qmask, f1, ch, 4);
+        const float x2 = loup_shfl_mask(qmask, f2, ch, 4);
+        const float x3 = loup_shfl_mask(qmask, f3, ch, 4);
+        const float x4 = loup_shfl_mask(qmask, f4, ch, 4);
+        const float x5 = loup_shfl_mask(qmask, f5, ch, 4);
+        const float x6 = loup_shfl_mask(qmask, f6, ch, 4);
         const float4* Wc = s_Wxf4 + (ch * 7) * 4 + c;
         { const float4 w = Wc[0 * 4]; p0 = fmaf(x0, w.x, p0); p1 = fmaf(x0, w.y, p1); p2 = fmaf(x0, w.z, p2); p3 = fmaf(x0, w.w, p3); }
         { const float4 w = Wc[1 * 4]; p0 = fmaf(x1, w.x, p0); p1 = fmaf(x1, w.y, p1); p2 = fmaf(x1, w.z, p2); p3 = fmaf(x1, w.w, p3); }
@@ -2524,8 +2556,8 @@ __device__ __forceinline__ void eval_bo_mlp_h16_smem(
         float df0 = 0.0f, df1 = 0.0f, df2 = 0.0f, df3 = 0.0f, df4 = 0.0f, df5 = 0.0f, df6 = 0.0f;
         auto acc_h4 = [&](int h4, float dp_in) {
             const float4 dp4 = make_float4(
-                __shfl_sync(qmask, dp_in, 0, 4), __shfl_sync(qmask, dp_in, 1, 4),
-                __shfl_sync(qmask, dp_in, 2, 4), __shfl_sync(qmask, dp_in, 3, 4));
+                loup_shfl_mask(qmask, dp_in, 0, 4), loup_shfl_mask(qmask, dp_in, 1, 4),
+                loup_shfl_mask(qmask, dp_in, 2, 4), loup_shfl_mask(qmask, dp_in, 3, 4));
             const float4* Wb = s_Wxb4 + h4 * 4 + c;
             df0 += v1_dot4(Wb[0 * 16], dp4);
             df1 += v1_dot4(Wb[1 * 16], dp4);
@@ -2603,13 +2635,13 @@ __device__ __forceinline__ void eval_bo_mlp_h8_smem(
 
     #pragma unroll
     for (int ch = 0; ch < 4; ++ch) {
-        const float x0 = __shfl_sync(qmask, f0, ch, 4);
-        const float x1 = __shfl_sync(qmask, f1, ch, 4);
-        const float x2 = __shfl_sync(qmask, f2, ch, 4);
-        const float x3 = __shfl_sync(qmask, f3, ch, 4);
-        const float x4 = __shfl_sync(qmask, f4, ch, 4);
-        const float x5 = __shfl_sync(qmask, f5, ch, 4);
-        const float x6 = __shfl_sync(qmask, f6, ch, 4);
+        const float x0 = loup_shfl_mask(qmask, f0, ch, 4);
+        const float x1 = loup_shfl_mask(qmask, f1, ch, 4);
+        const float x2 = loup_shfl_mask(qmask, f2, ch, 4);
+        const float x3 = loup_shfl_mask(qmask, f3, ch, 4);
+        const float x4 = loup_shfl_mask(qmask, f4, ch, 4);
+        const float x5 = loup_shfl_mask(qmask, f5, ch, 4);
+        const float x6 = loup_shfl_mask(qmask, f6, ch, 4);
         const float2* Wc = s_Wxf2 + (ch * 7) * 4 + c;
         { const float2 w = Wc[0 * 4]; p0 = fmaf(x0, w.x, p0); p1 = fmaf(x0, w.y, p1); }
         { const float2 w = Wc[1 * 4]; p0 = fmaf(x1, w.x, p0); p1 = fmaf(x1, w.y, p1); }
@@ -2636,8 +2668,8 @@ __device__ __forceinline__ void eval_bo_mlp_h8_smem(
         float df0 = 0.0f, df1 = 0.0f, df2 = 0.0f, df3 = 0.0f, df4 = 0.0f, df5 = 0.0f, df6 = 0.0f;
         auto acc_h4 = [&](int h4, float dp_in) {
             const float4 dp4 = make_float4(
-                __shfl_sync(qmask, dp_in, 0, 4), __shfl_sync(qmask, dp_in, 1, 4),
-                __shfl_sync(qmask, dp_in, 2, 4), __shfl_sync(qmask, dp_in, 3, 4));
+                loup_shfl_mask(qmask, dp_in, 0, 4), loup_shfl_mask(qmask, dp_in, 1, 4),
+                loup_shfl_mask(qmask, dp_in, 2, 4), loup_shfl_mask(qmask, dp_in, 3, 4));
             const float4* Wb = s_Wxb4 + h4 * 4 + c;
             df0 += v1_dot4(Wb[0 * 8], dp4);
             df1 += v1_dot4(Wb[1 * 8], dp4);
@@ -2702,13 +2734,13 @@ __device__ __noinline__ void eval_bo_mlp_4lane_generic(
 
     #pragma unroll
     for (int ch = 0; ch < 4; ++ch) {
-        const float x0 = __shfl_sync(qmask, f0, ch, 4);
-        const float x1 = __shfl_sync(qmask, f1, ch, 4);
-        const float x2 = __shfl_sync(qmask, f2, ch, 4);
-        const float x3 = __shfl_sync(qmask, f3, ch, 4);
-        const float x4 = __shfl_sync(qmask, f4, ch, 4);
-        const float x5 = __shfl_sync(qmask, f5, ch, 4);
-        const float x6 = __shfl_sync(qmask, f6, ch, 4);
+        const float x0 = loup_shfl_mask(qmask, f0, ch, 4);
+        const float x1 = loup_shfl_mask(qmask, f1, ch, 4);
+        const float x2 = loup_shfl_mask(qmask, f2, ch, 4);
+        const float x3 = loup_shfl_mask(qmask, f3, ch, 4);
+        const float x4 = loup_shfl_mask(qmask, f4, ch, 4);
+        const float x5 = loup_shfl_mask(qmask, f5, ch, 4);
+        const float x6 = loup_shfl_mask(qmask, f6, ch, 4);
         const float* Wc = bo.Wx_fwd + (int64_t)(ch * 7) * H_pad + c;
         for (int h4 = 0; h4 < H4; ++h4) {
             const int ho = h4 << 2;
@@ -2750,10 +2782,10 @@ __device__ __noinline__ void eval_bo_mlp_4lane_generic(
         float df0 = 0.0f, df1 = 0.0f, df2 = 0.0f, df3 = 0.0f, df4 = 0.0f, df5 = 0.0f, df6 = 0.0f;
         const int s4 = H4 * 4;
         for (int h4 = 0; h4 < H4; ++h4) {
-            const float dp0 = __shfl_sync(qmask, dpre[h4], 0, 4);
-            const float dp1 = __shfl_sync(qmask, dpre[h4], 1, 4);
-            const float dp2 = __shfl_sync(qmask, dpre[h4], 2, 4);
-            const float dp3 = __shfl_sync(qmask, dpre[h4], 3, 4);
+            const float dp0 = loup_shfl_mask(qmask, dpre[h4], 0, 4);
+            const float dp1 = loup_shfl_mask(qmask, dpre[h4], 1, 4);
+            const float dp2 = loup_shfl_mask(qmask, dpre[h4], 2, 4);
+            const float dp3 = loup_shfl_mask(qmask, dpre[h4], 3, 4);
             const float4 dp4 = make_float4(dp0, dp1, dp2, dp3);
             const float4* Wb = bo.Wx_bwd4 + h4 * 4 + c;
             df0 += v1_dot4(__ldg(Wb + 0 * s4), dp4);
@@ -2920,7 +2952,7 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 4 : (BO_MODE ? 4 : 6)) lrsk_edge
             s_u[sid][c] = make_float4(vl.x * inv_r, vl.y * inv_r, vl.z * inv_r, inv_r);
             eval_cheb_store<NB2, false>(r, r_max2, s_g[sid][c], nullptr);
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
 
         for (int bi = 0; bi < bcnt; ++bi) {
             const int2 jp = s_jp[sid][bi];
@@ -3007,7 +3039,7 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 4 : (BO_MODE ? 4 : 6)) lrsk_edge
                 e_lr_acc = fmaf(eval_wf(12), s2i * s2j, fmaf(eval_wf(13), mu_dot, fmaf(eval_wf(14), Q_dot, e_lr_acc)));
             }
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
     }
 
     const float e_tot = q4_sum_f(e_lr_acc, qmask);
@@ -3111,7 +3143,7 @@ __global__ void __launch_bounds__(128, (!HAS_C2 && !STRESS && BO_MODE == 0) ? 6 
             s_swj[sid][c] = __ldg(buf.sw + j);
             eval_cheb_store<NB2, true>(r, r_max2, s_g[sid][c], s_dg[sid][c]);
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
 
         for (int bi = 0; bi < bcnt; ++bi) {
             const int2 jp = s_jp[sid][bi];
@@ -3284,14 +3316,14 @@ __global__ void __launch_bounds__(128, (!HAS_C2 && !STRESS && BO_MODE == 0) ? 6 
             }
 
             const bool p0 = (c & 1) != 0;
-            const float r0 = (p0 ? dux : er_lane) + __shfl_xor_sync(qmask, p0 ? er_lane : dux, 1);
-            const float r1 = (p0 ? duz : duy)     + __shfl_xor_sync(qmask, p0 ? duy : duz, 1);
+            const float r0 = (p0 ? dux : er_lane) + loup_shfl_xor_mask(qmask, p0 ? er_lane : dux, 1);
+            const float r1 = (p0 ? duz : duy)     + loup_shfl_xor_mask(qmask, p0 ? duy : duz, 1);
             const bool p1 = (c & 2) != 0;
-            const float rv = (p1 ? r1 : r0) + __shfl_xor_sync(qmask, p1 ? r0 : r1, 2);
-            const float er_t  = __shfl_sync(qmask, rv, 0, 4);
-            const float dux_t = __shfl_sync(qmask, rv, 1, 4);
-            const float duy_t = __shfl_sync(qmask, rv, 2, 4);
-            const float duz_t = __shfl_sync(qmask, rv, 3, 4);
+            const float rv = (p1 ? r1 : r0) + loup_shfl_xor_mask(qmask, p1 ? r0 : r1, 2);
+            const float er_t  = loup_shfl_mask(qmask, rv, 0, 4);
+            const float dux_t = loup_shfl_mask(qmask, rv, 1, 4);
+            const float duy_t = loup_shfl_mask(qmask, rv, 2, 4);
+            const float duz_t = loup_shfl_mask(qmask, rv, 3, 4);
             if (c == 0) {
                 const float udot = fmaf(ux, dux_t, fmaf(uy, duy_t, uz * duz_t));
                 const float gx = fmaf(er_t, ux, (dux_t - udot * ux) * inv_r);
@@ -3311,7 +3343,7 @@ __global__ void __launch_bounds__(128, (!HAS_C2 && !STRESS && BO_MODE == 0) ? 6 
                 }
             }
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
     }
 
     const float e_tot = q4_sum_f(e_lr_acc, qmask);
@@ -3457,7 +3489,7 @@ __global__ void __launch_bounds__(128, (!HAS_C2 && !STRESS && BO_MODE == 0 && NB
             s_swj[sid][c] = __ldg(buf.sw + j);
             eval_cheb_store<NB2, true>(r, r_max2, s_g[sid][c], s_dg[sid][c]);
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
 
         for (int bi = 0; bi < bcnt; ++bi) {
             const int2 jp = s_jp[sid][bi];
@@ -3650,14 +3682,14 @@ __global__ void __launch_bounds__(128, (!HAS_C2 && !STRESS && BO_MODE == 0 && NB
 
             if constexpr (STRESS) {
                 const bool p0 = (c & 1) != 0;
-                const float r0 = (p0 ? dux : er_lane) + __shfl_xor_sync(qmask, p0 ? er_lane : dux, 1);
-                const float r1 = (p0 ? duz : duy)     + __shfl_xor_sync(qmask, p0 ? duy : duz, 1);
+                const float r0 = (p0 ? dux : er_lane) + loup_shfl_xor_mask(qmask, p0 ? er_lane : dux, 1);
+                const float r1 = (p0 ? duz : duy)     + loup_shfl_xor_mask(qmask, p0 ? duy : duz, 1);
                 const bool p1 = (c & 2) != 0;
-                const float rv = (p1 ? r1 : r0) + __shfl_xor_sync(qmask, p1 ? r0 : r1, 2);
-                const float er_t  = __shfl_sync(qmask, rv, 0, 4);
-                const float dux_t = __shfl_sync(qmask, rv, 1, 4);
-                const float duy_t = __shfl_sync(qmask, rv, 2, 4);
-                const float duz_t = __shfl_sync(qmask, rv, 3, 4);
+                const float rv = (p1 ? r1 : r0) + loup_shfl_xor_mask(qmask, p1 ? r0 : r1, 2);
+                const float er_t  = loup_shfl_mask(qmask, rv, 0, 4);
+                const float dux_t = loup_shfl_mask(qmask, rv, 1, 4);
+                const float duy_t = loup_shfl_mask(qmask, rv, 2, 4);
+                const float duz_t = loup_shfl_mask(qmask, rv, 3, 4);
                 if (c == 0) {
                     const float udot = fmaf(ux, dux_t, fmaf(uy, duy_t, uz * duz_t));
                     const float gx = fmaf(er_t, ux, (dux_t - udot * ux) * inv_r);
@@ -3680,7 +3712,7 @@ __global__ void __launch_bounds__(128, (!HAS_C2 && !STRESS && BO_MODE == 0 && NB
                 rfz_f -= fmaf(er_lane, uz, (duz - udot * uz) * inv_r);
             }
         }
-        __syncwarp(qmask);
+        loup_sync32_mask(qmask);
     }
 
     buf.dqp_pack4[(int64_t)i * 4 + c] = make_float4(dqi, dpix, dpiy, dpiz);
@@ -3840,7 +3872,7 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 4 : (NB2 >= 8 ? 5 : 6)) lrsk_edg
             #pragma unroll
             for (int b = 0; b < NB2_4; ++b) s_g[b][aid][lane16] = g_tmp[b];
         }
-        __syncwarp(hmask);
+        loup_sync32_mask(hmask);
 
         for (int e_idx = q; e_idx < bcnt; e_idx += 4) {
             const int2 jp = s_jp[aid][e_idx];
@@ -3924,16 +3956,16 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 4 : (NB2 >= 8 ? 5 : 6)) lrsk_edg
                 }
             }
         }
-        __syncwarp(hmask);
+        loup_sync32_mask(hmask);
     }
 
     const float e_tot = half_warp_sum_f(e_lr_acc, hmask);
     if (lane16 == 0) buf.e_lr[i] = cfg.half_esc * e_tot;
     if (buf.pol_ef4) {
-        phi_acc += __shfl_xor_sync(hmask, phi_acc, 4); phi_acc += __shfl_xor_sync(hmask, phi_acc, 8);
-        Efx     += __shfl_xor_sync(hmask, Efx,     4); Efx     += __shfl_xor_sync(hmask, Efx,     8);
-        Efy     += __shfl_xor_sync(hmask, Efy,     4); Efy     += __shfl_xor_sync(hmask, Efy,     8);
-        Efz     += __shfl_xor_sync(hmask, Efz,     4); Efz     += __shfl_xor_sync(hmask, Efz,     8);
+        phi_acc += loup_shfl_xor_mask(hmask, phi_acc, 4); phi_acc += loup_shfl_xor_mask(hmask, phi_acc, 8);
+        Efx     += loup_shfl_xor_mask(hmask, Efx, 4); Efx     += loup_shfl_xor_mask(hmask, Efx, 8);
+        Efy     += loup_shfl_xor_mask(hmask, Efy, 4); Efy     += loup_shfl_xor_mask(hmask, Efy, 8);
+        Efz     += loup_shfl_xor_mask(hmask, Efz, 4); Efz     += loup_shfl_xor_mask(hmask, Efz, 8);
         if (q == 0) buf.pol_ef4[(int64_t)i * 4 + c] = make_float4(phi_acc, Efx, Efy, Efz);
     }
 }
@@ -4057,7 +4089,7 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 3 : (LOUP_ON_SM80 ? LOUP_MINB80_
                 s_dg[b][aid][lane16] = dg_tmp[b];
             }
         }
-        __syncwarp(hmask);
+        loup_sync32_mask(hmask);
 
         for (int e_idx = q; e_idx < bcnt; e_idx += 4) {
             const int2 jp = s_jp[aid][e_idx];
@@ -4256,21 +4288,21 @@ __global__ void __launch_bounds__(128, HAS_C2 ? 3 : (LOUP_ON_SM80 ? LOUP_MINB80_
                 rfx_f -= gx; rfy_f -= gy; rfz_f -= gz;
             }
         }
-        __syncwarp(hmask);
+        loup_sync32_mask(hmask);
     }
 
     // Reduce dqp (and dQ when HAS_C2) across the 4 quads (q=0..3) keeping channel c intact
-    dqi  += __shfl_xor_sync(hmask, dqi,  4); dqi  += __shfl_xor_sync(hmask, dqi,  8);
-    dpix += __shfl_xor_sync(hmask, dpix, 4); dpix += __shfl_xor_sync(hmask, dpix, 8);
-    dpiy += __shfl_xor_sync(hmask, dpiy, 4); dpiy += __shfl_xor_sync(hmask, dpiy, 8);
-    dpiz += __shfl_xor_sync(hmask, dpiz, 4); dpiz += __shfl_xor_sync(hmask, dpiz, 8);
+    dqi  += loup_shfl_xor_mask(hmask, dqi, 4); dqi  += loup_shfl_xor_mask(hmask, dqi, 8);
+    dpix += loup_shfl_xor_mask(hmask, dpix, 4); dpix += loup_shfl_xor_mask(hmask, dpix, 8);
+    dpiy += loup_shfl_xor_mask(hmask, dpiy, 4); dpiy += loup_shfl_xor_mask(hmask, dpiy, 8);
+    dpiz += loup_shfl_xor_mask(hmask, dpiz, 4); dpiz += loup_shfl_xor_mask(hmask, dpiz, 8);
     if (q == 0) buf.dqp_pack4[(int64_t)i * 4 + c] = make_float4(dqi, dpix, dpiy, dpiz);
     if constexpr (HAS_C2) {
-        dQi0 += __shfl_xor_sync(hmask, dQi0, 4); dQi0 += __shfl_xor_sync(hmask, dQi0, 8);
-        dQi1 += __shfl_xor_sync(hmask, dQi1, 4); dQi1 += __shfl_xor_sync(hmask, dQi1, 8);
-        dQi2 += __shfl_xor_sync(hmask, dQi2, 4); dQi2 += __shfl_xor_sync(hmask, dQi2, 8);
-        dQi3 += __shfl_xor_sync(hmask, dQi3, 4); dQi3 += __shfl_xor_sync(hmask, dQi3, 8);
-        dQi4 += __shfl_xor_sync(hmask, dQi4, 4); dQi4 += __shfl_xor_sync(hmask, dQi4, 8);
+        dQi0 += loup_shfl_xor_mask(hmask, dQi0, 4); dQi0 += loup_shfl_xor_mask(hmask, dQi0, 8);
+        dQi1 += loup_shfl_xor_mask(hmask, dQi1, 4); dQi1 += loup_shfl_xor_mask(hmask, dQi1, 8);
+        dQi2 += loup_shfl_xor_mask(hmask, dQi2, 4); dQi2 += loup_shfl_xor_mask(hmask, dQi2, 8);
+        dQi3 += loup_shfl_xor_mask(hmask, dQi3, 4); dQi3 += loup_shfl_xor_mask(hmask, dQi3, 8);
+        dQi4 += loup_shfl_xor_mask(hmask, dQi4, 4); dQi4 += loup_shfl_xor_mask(hmask, dQi4, 8);
         if (q == 0) {
             buf.dQ_pack03[(int64_t)i * 4 + c] = make_float4(dQi0, dQi1, dQi2, dQi3);
             buf.dQ_pack4[(int64_t)i * 4 + c]  = dQi4;
@@ -4384,7 +4416,7 @@ __global__ void __launch_bounds__(128, (NB2 >= 8) ? 5 : 6) lrsk_edge_sym_pol_fwd
             #pragma unroll
             for (int b = 0; b < NB2_4; ++b) s_g[b][aid][lane16] = g_tmp[b];
         }
-        __syncwarp(hmask);
+        loup_sync32_mask(hmask);
 
         for (int e_idx = q; e_idx < bcnt; e_idx += 8) {
             const int2 jp = s_jp[aid][e_idx];
@@ -4430,16 +4462,16 @@ __global__ void __launch_bounds__(128, (NB2 >= 8) ? 5 : 6) lrsk_edge_sym_pol_fwd
             Efy = fmaf(w1s_pju, uy, fmaf(w1p, pjy, Efy));
             Efz = fmaf(w1s_pju, uz, fmaf(w1p, pjz, Efz));
         }
-        __syncwarp(hmask);
+        loup_sync32_mask(hmask);
     }
 
     const float e_tot = half_warp_sum_f(e_lr_acc, hmask);
     if (lane16 == 0) buf.e_lr[i] = cfg.half_esc * e_tot;
     if (buf.pol_ef4) {
-        phi_acc += __shfl_xor_sync(hmask, phi_acc, 2); phi_acc += __shfl_xor_sync(hmask, phi_acc, 4); phi_acc += __shfl_xor_sync(hmask, phi_acc, 8);
-        Efx     += __shfl_xor_sync(hmask, Efx,     2); Efx     += __shfl_xor_sync(hmask, Efx,     4); Efx     += __shfl_xor_sync(hmask, Efx,     8);
-        Efy     += __shfl_xor_sync(hmask, Efy,     2); Efy     += __shfl_xor_sync(hmask, Efy,     4); Efy     += __shfl_xor_sync(hmask, Efy,     8);
-        Efz     += __shfl_xor_sync(hmask, Efz,     2); Efz     += __shfl_xor_sync(hmask, Efz,     4); Efz     += __shfl_xor_sync(hmask, Efz,     8);
+        phi_acc += loup_shfl_xor_mask(hmask, phi_acc, 2); phi_acc += loup_shfl_xor_mask(hmask, phi_acc, 4); phi_acc += loup_shfl_xor_mask(hmask, phi_acc, 8);
+        Efx     += loup_shfl_xor_mask(hmask, Efx, 2); Efx     += loup_shfl_xor_mask(hmask, Efx, 4); Efx     += loup_shfl_xor_mask(hmask, Efx, 8);
+        Efy     += loup_shfl_xor_mask(hmask, Efy, 2); Efy     += loup_shfl_xor_mask(hmask, Efy, 4); Efy     += loup_shfl_xor_mask(hmask, Efy, 8);
+        Efz     += loup_shfl_xor_mask(hmask, Efz, 2); Efz     += loup_shfl_xor_mask(hmask, Efz, 4); Efz     += loup_shfl_xor_mask(hmask, Efz, 8);
         if (q == 0) buf.pol_ef4[(int64_t)i * 4 + c]     = make_float4(phi_acc, Efx, Efy, Efz);
         if (q == 1) buf.pol_ef4[(int64_t)i * 4 + 2 + c] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
@@ -4536,7 +4568,7 @@ __global__ void __launch_bounds__(128, LOUP_ON_SM80 ? LOUP_MINB80_Q16C2BWD : 5) 
                 s_dg[b][aid][lane16] = dg_tmp[b];
             }
         }
-        __syncwarp(hmask);
+        loup_sync32_mask(hmask);
 
         for (int e_idx = q; e_idx < bcnt; e_idx += 8) {
             const int2 jp = s_jp[aid][e_idx];
@@ -4639,13 +4671,13 @@ __global__ void __launch_bounds__(128, LOUP_ON_SM80 ? LOUP_MINB80_Q16C2BWD : 5) 
                 rfx_f -= gx; rfy_f -= gy; rfz_f -= gz;
             }
         }
-        __syncwarp(hmask);
+        loup_sync32_mask(hmask);
     }
 
-    dqi  += __shfl_xor_sync(hmask, dqi,  2); dqi  += __shfl_xor_sync(hmask, dqi,  4); dqi  += __shfl_xor_sync(hmask, dqi,  8);
-    dpix += __shfl_xor_sync(hmask, dpix, 2); dpix += __shfl_xor_sync(hmask, dpix, 4); dpix += __shfl_xor_sync(hmask, dpix, 8);
-    dpiy += __shfl_xor_sync(hmask, dpiy, 2); dpiy += __shfl_xor_sync(hmask, dpiy, 4); dpiy += __shfl_xor_sync(hmask, dpiy, 8);
-    dpiz += __shfl_xor_sync(hmask, dpiz, 2); dpiz += __shfl_xor_sync(hmask, dpiz, 4); dpiz += __shfl_xor_sync(hmask, dpiz, 8);
+    dqi  += loup_shfl_xor_mask(hmask, dqi, 2); dqi  += loup_shfl_xor_mask(hmask, dqi, 4); dqi  += loup_shfl_xor_mask(hmask, dqi, 8);
+    dpix += loup_shfl_xor_mask(hmask, dpix, 2); dpix += loup_shfl_xor_mask(hmask, dpix, 4); dpix += loup_shfl_xor_mask(hmask, dpix, 8);
+    dpiy += loup_shfl_xor_mask(hmask, dpiy, 2); dpiy += loup_shfl_xor_mask(hmask, dpiy, 4); dpiy += loup_shfl_xor_mask(hmask, dpiy, 8);
+    dpiz += loup_shfl_xor_mask(hmask, dpiz, 2); dpiz += loup_shfl_xor_mask(hmask, dpiz, 4); dpiz += loup_shfl_xor_mask(hmask, dpiz, 8);
     if (q == 0) buf.dqp_pack4[(int64_t)i * 4 + c]     = make_float4(dqi, dpix, dpiy, dpiz);
     if (q == 1) buf.dqp_pack4[(int64_t)i * 4 + 2 + c] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 
@@ -4757,7 +4789,7 @@ __global__ void __launch_bounds__(128, 6) lrsk_edge_sym_pol_fwd_q32_kernel(
             #pragma unroll
             for (int b = 0; b < NB2_4; ++b) s_g[wid][b][lane] = gt[b];
         }
-        __syncwarp();
+        loup_sync32();
 
         for (int e_idx = q; e_idx < bcnt; e_idx += 8) {
             const int2 jp = s_jp[wid][e_idx];
@@ -4807,16 +4839,16 @@ __global__ void __launch_bounds__(128, 6) lrsk_edge_sym_pol_fwd_q32_kernel(
             Efy = fmaf(w1s_pju, uy, fmaf(w1p, pjy, Efy));
             Efz = fmaf(w1s_pju, uz, fmaf(w1p, pjz, Efz));
         }
-        __syncwarp();
+        loup_sync32();
     }
 
     const float e_tot = warp_sum_f(e_lr_acc);
     if (lane == 0) buf.e_lr[i] = cfg.half_esc * e_tot;
     if (buf.pol_ef4) {
-        phi_acc += __shfl_xor_sync(0xffffffffu, phi_acc, 4); phi_acc += __shfl_xor_sync(0xffffffffu, phi_acc, 8); phi_acc += __shfl_xor_sync(0xffffffffu, phi_acc, 16);
-        Efx     += __shfl_xor_sync(0xffffffffu, Efx,     4); Efx     += __shfl_xor_sync(0xffffffffu, Efx,     8); Efx     += __shfl_xor_sync(0xffffffffu, Efx,     16);
-        Efy     += __shfl_xor_sync(0xffffffffu, Efy,     4); Efy     += __shfl_xor_sync(0xffffffffu, Efy,     8); Efy     += __shfl_xor_sync(0xffffffffu, Efy,     16);
-        Efz     += __shfl_xor_sync(0xffffffffu, Efz,     4); Efz     += __shfl_xor_sync(0xffffffffu, Efz,     8); Efz     += __shfl_xor_sync(0xffffffffu, Efz,     16);
+        phi_acc += loup_shfl_xor32(phi_acc, 4); phi_acc += loup_shfl_xor32(phi_acc, 8); phi_acc += loup_shfl_xor32(phi_acc, 16);
+        Efx     += loup_shfl_xor32(Efx, 4); Efx     += loup_shfl_xor32(Efx, 8); Efx     += loup_shfl_xor32(Efx, 16);
+        Efy     += loup_shfl_xor32(Efy, 4); Efy     += loup_shfl_xor32(Efy, 8); Efy     += loup_shfl_xor32(Efy, 16);
+        Efz     += loup_shfl_xor32(Efz, 4); Efz     += loup_shfl_xor32(Efz, 8); Efz     += loup_shfl_xor32(Efz, 16);
         if (q == 0) buf.pol_ef4[(int64_t)i * 4 + c] = make_float4(phi_acc, Efx, Efy, Efz);
     }
 }
@@ -4910,7 +4942,7 @@ __global__ void __launch_bounds__(128, 5) lrsk_edge_sym_pol_bwd_q32_kernel(
                 s_dg[wid][b][lane] = dgt[b];
             }
         }
-        __syncwarp();
+        loup_sync32();
 
         for (int e_idx = q; e_idx < bcnt; e_idx += 8) {
             const int2 jp = s_jp[wid][e_idx];
@@ -5028,13 +5060,13 @@ __global__ void __launch_bounds__(128, 5) lrsk_edge_sym_pol_bwd_q32_kernel(
                 rfx_f -= gx; rfy_f -= gy; rfz_f -= gz;
             }
         }
-        __syncwarp();
+        loup_sync32();
     }
 
-    dqi  += __shfl_xor_sync(0xffffffffu, dqi,  4); dqi  += __shfl_xor_sync(0xffffffffu, dqi,  8); dqi  += __shfl_xor_sync(0xffffffffu, dqi,  16);
-    dpix += __shfl_xor_sync(0xffffffffu, dpix, 4); dpix += __shfl_xor_sync(0xffffffffu, dpix, 8); dpix += __shfl_xor_sync(0xffffffffu, dpix, 16);
-    dpiy += __shfl_xor_sync(0xffffffffu, dpiy, 4); dpiy += __shfl_xor_sync(0xffffffffu, dpiy, 8); dpiy += __shfl_xor_sync(0xffffffffu, dpiy, 16);
-    dpiz += __shfl_xor_sync(0xffffffffu, dpiz, 4); dpiz += __shfl_xor_sync(0xffffffffu, dpiz, 8); dpiz += __shfl_xor_sync(0xffffffffu, dpiz, 16);
+    dqi  += loup_shfl_xor32(dqi, 4); dqi  += loup_shfl_xor32(dqi, 8); dqi  += loup_shfl_xor32(dqi, 16);
+    dpix += loup_shfl_xor32(dpix, 4); dpix += loup_shfl_xor32(dpix, 8); dpix += loup_shfl_xor32(dpix, 16);
+    dpiy += loup_shfl_xor32(dpiy, 4); dpiy += loup_shfl_xor32(dpiy, 8); dpiy += loup_shfl_xor32(dpiy, 16);
+    dpiz += loup_shfl_xor32(dpiz, 4); dpiz += loup_shfl_xor32(dpiz, 8); dpiz += loup_shfl_xor32(dpiz, 16);
     if (q == 0) buf.dqp_pack4[(int64_t)i * 4 + c] = make_float4(dqi, dpix, dpiy, dpiz);
 
     if constexpr (STRESS) {
@@ -5111,9 +5143,9 @@ __global__ void __launch_bounds__(128) lrsk_pol_pack_in_sym_kernel(
             const int pe_off = cfg.c0 + (cfg.c1 * (cfg.c1 + 1)) / 2;
             #pragma unroll
             for (int b = 0; b < 4; ++b) {
-                const float ebx = __shfl_sync(qmask4, ef.y, b, 4);
-                const float eby = __shfl_sync(qmask4, ef.z, b, 4);
-                const float ebz = __shfl_sync(qmask4, ef.w, b, 4);
+                const float ebx = loup_shfl_mask(qmask4, ef.y, b, 4);
+                const float eby = loup_shfl_mask(qmask4, ef.z, b, 4);
+                const float ebz = loup_shfl_mask(qmask4, ef.w, b, 4);
                 if (slane < cfg.c1 && b < cfg.c1) {
                     if (b >= slane) {
                         const float dot_ee = fmaf(ef.y, ebx, fmaf(ef.z, eby, ef.w * ebz));
@@ -5135,10 +5167,10 @@ __global__ void __launch_bounds__(128) lrsk_pol_pack_in_sym_kernel(
     }
     for (int k = in_raw + slane; k < in_pad; k += 16) dst[k] = 0.0f;
     if (eA_pol) {
-        am = fmaxf(am, __shfl_xor_sync(smask, am, 8));
-        am = fmaxf(am, __shfl_xor_sync(smask, am, 4));
-        am = fmaxf(am, __shfl_xor_sync(smask, am, 2));
-        am = fmaxf(am, __shfl_xor_sync(smask, am, 1));
+        am = fmaxf(am, loup_shfl_xor_mask(smask, am, 8));
+        am = fmaxf(am, loup_shfl_xor_mask(smask, am, 4));
+        am = fmaxf(am, loup_shfl_xor_mask(smask, am, 2));
+        am = fmaxf(am, loup_shfl_xor_mask(smask, am, 1));
         if (slane == 0) eA_pol[i] = exp_from_am(am);
     }
 }
@@ -5178,10 +5210,10 @@ __global__ void __launch_bounds__(128) lrsk_pol_act_energy_zbl_kernel(
     const float e_pol = half_warp_sum_f(e_pol_l, smask);
     if constexpr (NEED_GRAD) {
         if (eA_dpre) {
-            am = fmaxf(am, __shfl_xor_sync(smask, am, 8));
-            am = fmaxf(am, __shfl_xor_sync(smask, am, 4));
-            am = fmaxf(am, __shfl_xor_sync(smask, am, 2));
-            am = fmaxf(am, __shfl_xor_sync(smask, am, 1));
+            am = fmaxf(am, loup_shfl_xor_mask(smask, am, 8));
+            am = fmaxf(am, loup_shfl_xor_mask(smask, am, 4));
+            am = fmaxf(am, loup_shfl_xor_mask(smask, am, 2));
+            am = fmaxf(am, loup_shfl_xor_mask(smask, am, 1));
             if (slane == 0) eA_dpre[i] = exp_from_am(am);
         }
     }
@@ -5255,12 +5287,12 @@ __global__ void __launch_bounds__(128) lrsk_pol_unpack_grad_sym_kernel(
             const int pe_off = cfg.c0 + (cfg.c1 * (cfg.c1 + 1)) / 2;
             #pragma unroll
             for (int b = 0; b < 4; ++b) {
-                const float ebx = __shfl_sync(qmask4, ef.y, b, 4);
-                const float eby = __shfl_sync(qmask4, ef.z, b, 4);
-                const float ebz = __shfl_sync(qmask4, ef.w, b, 4);
-                const float pbx = __shfl_sync(qmask4, qp.y, b, 4);
-                const float pby = __shfl_sync(qmask4, qp.z, b, 4);
-                const float pbz = __shfl_sync(qmask4, qp.w, b, 4);
+                const float ebx = loup_shfl_mask(qmask4, ef.y, b, 4);
+                const float eby = loup_shfl_mask(qmask4, ef.z, b, 4);
+                const float ebz = loup_shfl_mask(qmask4, ef.w, b, 4);
+                const float pbx = loup_shfl_mask(qmask4, qp.y, b, 4);
+                const float pby = loup_shfl_mask(qmask4, qp.z, b, 4);
+                const float pbz = loup_shfl_mask(qmask4, qp.w, b, 4);
                 if (slane < cfg.c1 && b < cfg.c1) {
                     const float c_ee = ((b == slane) ? 2.0f : 1.0f) * dp[ee_off + tri_idx(slane, b, cfg.c1)];
                     const float c_pe_ef = dp[pe_off + b * cfg.c1 + slane];
@@ -5415,9 +5447,13 @@ void launch_l1_node_bwd_lf1_lrsk(
 
 // p45: the binary version of this translation unit's code for the current device (80: sm_80, with the ZBL fold)
 int zf_binary_version() {
+#if defined(LOUP_HIP)
+    return 0;
+#else
     cudaFuncAttributes fa{};
     if (cudaFuncGetAttributes(&fa, (const void*)&lrsk_l1_node_fwd_lf1_kernel<3, true, true>) != cudaSuccess) return 0;
     return fa.binaryVersion;
+#endif
 }
 
 void launch_bias_silu_exp(

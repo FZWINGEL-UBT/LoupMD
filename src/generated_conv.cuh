@@ -36,8 +36,12 @@ __global__ void __launch_bounds__(MAX_T) gconv_fwd_L0(
   float dsum = 0.0f;
   const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
   auto sync_grp = [&]() {
-    if (R == 1) { __syncthreads(); return; }
+    if constexpr (R == 1) { __syncthreads(); return; }
+#if !defined(LOUP_HIP)
     asm volatile("bar.sync %0, 128;" :: "r"(half + 1) : "memory");
+#else
+    __syncthreads();  // LOUP_HIP launchers dispatch R == 1 only (AMD has no partial named barriers)
+#endif
   };
   for (int base = eb; base < ee; base += TILE) {
     const int cnt = (ee - base < TILE) ? (ee - base) : TILE;
@@ -85,7 +89,7 @@ __global__ void __launch_bounds__(MAX_T) gconv_fwd_L0(
       }
       if (density_table) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) d_edge += __shfl_xor_sync(0xffffffffu, d_edge, off);
+        for (int off = 16; off > 0; off >>= 1) d_edge += loup_shfl_xor32(d_edge, off);
         if (ch == 0) dsum += d_edge;
       }
     }
@@ -514,16 +518,16 @@ __global__ void __launch_bounds__(512) gconv_bwd_L0(
     }
     {  // S142: split fold of the four partials (gen_generic.py FOLD4)
       const bool up16 = (lane & 16) != 0, up8 = (lane & 8) != 0;
-      const float f0 = (up16 ? pull_Gz : pull_Gx) + __shfl_xor_sync(0xffffffffu, up16 ? pull_Gx : pull_Gz, 16);
-      const float f1 = (up16 ? pull_R : pull_Gy) + __shfl_xor_sync(0xffffffffu, up16 ? pull_Gy : pull_R, 16);
-      float f = (up8 ? f1 : f0) + __shfl_xor_sync(0xffffffffu, up8 ? f0 : f1, 8);
-      f += __shfl_xor_sync(0xffffffffu, f, 4);
-      f += __shfl_xor_sync(0xffffffffu, f, 2);
-      f += __shfl_xor_sync(0xffffffffu, f, 1);
+      const float f0 = (up16 ? pull_Gz : pull_Gx) + loup_shfl_xor32(up16 ? pull_Gx : pull_Gz, 16);
+      const float f1 = (up16 ? pull_R : pull_Gy) + loup_shfl_xor32(up16 ? pull_Gy : pull_R, 16);
+      float f = (up8 ? f1 : f0) + loup_shfl_xor32(up8 ? f0 : f1, 8);
+      f += loup_shfl_xor32(f, 4);
+      f += loup_shfl_xor32(f, 2);
+      f += loup_shfl_xor32(f, 1);
       pull_Gx = f;
-      pull_Gy = __shfl_sync(0xffffffffu, f, 8);
-      pull_Gz = __shfl_sync(0xffffffffu, f, 16);
-      pull_R = __shfl_sync(0xffffffffu, f, 24);
+      pull_Gy = loup_shfl32(f, 8);
+      pull_Gz = loup_shfl32(f, 16);
+      pull_R = loup_shfl32(f, 24);
     }
     if (lane == 0) {
       float ddens = 0.0f;
@@ -584,8 +588,12 @@ __global__ void __launch_bounds__(MAX_T) gconv_fwd_L1(
   float dsum = 0.0f;
   const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
   auto sync_grp = [&]() {
-    if (R == 1) { __syncthreads(); return; }
+    if constexpr (R == 1) { __syncthreads(); return; }
+#if !defined(LOUP_HIP)
     asm volatile("bar.sync %0, 128;" :: "r"(half + 1) : "memory");
+#else
+    __syncthreads();  // LOUP_HIP launchers dispatch R == 1 only (AMD has no partial named barriers)
+#endif
   };
   for (int base = eb; base < ee; base += TILE) {
     const int cnt = (ee - base < TILE) ? (ee - base) : TILE;
@@ -647,7 +655,7 @@ __global__ void __launch_bounds__(MAX_T) gconv_fwd_L1(
       }
       if (density_table) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) d_edge += __shfl_xor_sync(0xffffffffu, d_edge, off);
+        for (int off = 16; off > 0; off >>= 1) d_edge += loup_shfl_xor32(d_edge, off);
         if (ch == 0) dsum += d_edge;
       }
     }
@@ -1664,16 +1672,16 @@ __global__ void __launch_bounds__(512) gconv_bwd_L1(
     }
     {  // S142: split fold of the four partials (gen_generic.py FOLD4)
       const bool up16 = (lane & 16) != 0, up8 = (lane & 8) != 0;
-      const float f0 = (up16 ? pull_Gz : pull_Gx) + __shfl_xor_sync(0xffffffffu, up16 ? pull_Gx : pull_Gz, 16);
-      const float f1 = (up16 ? pull_R : pull_Gy) + __shfl_xor_sync(0xffffffffu, up16 ? pull_Gy : pull_R, 16);
-      float f = (up8 ? f1 : f0) + __shfl_xor_sync(0xffffffffu, up8 ? f0 : f1, 8);
-      f += __shfl_xor_sync(0xffffffffu, f, 4);
-      f += __shfl_xor_sync(0xffffffffu, f, 2);
-      f += __shfl_xor_sync(0xffffffffu, f, 1);
+      const float f0 = (up16 ? pull_Gz : pull_Gx) + loup_shfl_xor32(up16 ? pull_Gx : pull_Gz, 16);
+      const float f1 = (up16 ? pull_R : pull_Gy) + loup_shfl_xor32(up16 ? pull_Gy : pull_R, 16);
+      float f = (up8 ? f1 : f0) + loup_shfl_xor32(up8 ? f0 : f1, 8);
+      f += loup_shfl_xor32(f, 4);
+      f += loup_shfl_xor32(f, 2);
+      f += loup_shfl_xor32(f, 1);
       pull_Gx = f;
-      pull_Gy = __shfl_sync(0xffffffffu, f, 8);
-      pull_Gz = __shfl_sync(0xffffffffu, f, 16);
-      pull_R = __shfl_sync(0xffffffffu, f, 24);
+      pull_Gy = loup_shfl32(f, 8);
+      pull_Gz = loup_shfl32(f, 16);
+      pull_R = loup_shfl32(f, 24);
     }
     if (lane == 0) {
       float ddens = 0.0f;
@@ -1734,7 +1742,8 @@ __global__ void __launch_bounds__(MAX_T) gconv_fwd_L1s(
   float dsum = 0.0f;
   const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
   auto sync_grp = [&]() {
-    if (R == 1) { __syncthreads(); return; }
+    if constexpr (R == 1) { __syncthreads(); return; }
+#if !defined(LOUP_HIP)
     if constexpr (R > 0) { if (half == 0) { asm volatile("bar.sync 1, 128;" : : : "memory"); return; } }
     if constexpr (R > 1) { if (half == 1) { asm volatile("bar.sync 2, 128;" : : : "memory"); return; } }
     if constexpr (R > 2) { if (half == 2) { asm volatile("bar.sync 3, 128;" : : : "memory"); return; } }
@@ -1750,6 +1759,9 @@ __global__ void __launch_bounds__(MAX_T) gconv_fwd_L1s(
     if constexpr (R > 12) { if (half == 12) { asm volatile("bar.sync 13, 128;" : : : "memory"); return; } }
     if constexpr (R > 13) { if (half == 13) { asm volatile("bar.sync 14, 128;" : : : "memory"); return; } }
     if constexpr (R > 14) { if (half == 14) { asm volatile("bar.sync 15, 128;" : : : "memory"); return; } }
+#else
+    __syncthreads();  // LOUP_HIP launchers dispatch R == 1 only (AMD has no partial named barriers)
+#endif
   };
   for (int base = eb; base < ee; base += TILE) {
     const int cnt = (ee - base < TILE) ? (ee - base) : TILE;
@@ -1801,7 +1813,7 @@ __global__ void __launch_bounds__(MAX_T) gconv_fwd_L1s(
       }
       if (density_table) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) d_edge += __shfl_xor_sync(0xffffffffu, d_edge, off);
+        for (int off = 16; off > 0; off >>= 1) d_edge += loup_shfl_xor32(d_edge, off);
         if (ch == 0) dsum += d_edge;
       }
     }
@@ -2038,16 +2050,16 @@ __global__ void __launch_bounds__(512) gconv_bwd_L1s(
     }
     {  // S142: split fold of the four partials (gen_generic.py FOLD4)
       const bool up16 = (lane & 16) != 0, up8 = (lane & 8) != 0;
-      const float f0 = (up16 ? pull_Gz : pull_Gx) + __shfl_xor_sync(0xffffffffu, up16 ? pull_Gx : pull_Gz, 16);
-      const float f1 = (up16 ? pull_R : pull_Gy) + __shfl_xor_sync(0xffffffffu, up16 ? pull_Gy : pull_R, 16);
-      float f = (up8 ? f1 : f0) + __shfl_xor_sync(0xffffffffu, up8 ? f0 : f1, 8);
-      f += __shfl_xor_sync(0xffffffffu, f, 4);
-      f += __shfl_xor_sync(0xffffffffu, f, 2);
-      f += __shfl_xor_sync(0xffffffffu, f, 1);
+      const float f0 = (up16 ? pull_Gz : pull_Gx) + loup_shfl_xor32(up16 ? pull_Gx : pull_Gz, 16);
+      const float f1 = (up16 ? pull_R : pull_Gy) + loup_shfl_xor32(up16 ? pull_Gy : pull_R, 16);
+      float f = (up8 ? f1 : f0) + loup_shfl_xor32(up8 ? f0 : f1, 8);
+      f += loup_shfl_xor32(f, 4);
+      f += loup_shfl_xor32(f, 2);
+      f += loup_shfl_xor32(f, 1);
       pull_Gx = f;
-      pull_Gy = __shfl_sync(0xffffffffu, f, 8);
-      pull_Gz = __shfl_sync(0xffffffffu, f, 16);
-      pull_R = __shfl_sync(0xffffffffu, f, 24);
+      pull_Gy = loup_shfl32(f, 8);
+      pull_Gz = loup_shfl32(f, 16);
+      pull_R = loup_shfl32(f, 24);
     }
     if (lane == 0) {
       float ddens = 0.0f;
@@ -2180,16 +2192,16 @@ __global__ void __launch_bounds__(128) gconv_bwd_L1sr(
     }
     {  // S142: split fold of the four partials (gen_generic.py FOLD4)
       const bool up16 = (lane & 16) != 0, up8 = (lane & 8) != 0;
-      const float f0 = (up16 ? pull_Gz : pull_Gx) + __shfl_xor_sync(0xffffffffu, up16 ? pull_Gx : pull_Gz, 16);
-      const float f1 = (up16 ? pull_R : pull_Gy) + __shfl_xor_sync(0xffffffffu, up16 ? pull_Gy : pull_R, 16);
-      float f = (up8 ? f1 : f0) + __shfl_xor_sync(0xffffffffu, up8 ? f0 : f1, 8);
-      f += __shfl_xor_sync(0xffffffffu, f, 4);
-      f += __shfl_xor_sync(0xffffffffu, f, 2);
-      f += __shfl_xor_sync(0xffffffffu, f, 1);
+      const float f0 = (up16 ? pull_Gz : pull_Gx) + loup_shfl_xor32(up16 ? pull_Gx : pull_Gz, 16);
+      const float f1 = (up16 ? pull_R : pull_Gy) + loup_shfl_xor32(up16 ? pull_Gy : pull_R, 16);
+      float f = (up8 ? f1 : f0) + loup_shfl_xor32(up8 ? f0 : f1, 8);
+      f += loup_shfl_xor32(f, 4);
+      f += loup_shfl_xor32(f, 2);
+      f += loup_shfl_xor32(f, 1);
       pull_Gx = f;
-      pull_Gy = __shfl_sync(0xffffffffu, f, 8);
-      pull_Gz = __shfl_sync(0xffffffffu, f, 16);
-      pull_R = __shfl_sync(0xffffffffu, f, 24);
+      pull_Gy = loup_shfl32(f, 8);
+      pull_Gz = loup_shfl32(f, 16);
+      pull_R = loup_shfl32(f, 24);
     }
     if (lane == 0) {
       float ddens = 0.0f, dDi = 0.0f;
@@ -2274,8 +2286,12 @@ __global__ void __launch_bounds__(MAX_T) gconv_fwd_L2a(
   float dsum = 0.0f;
   const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
   auto sync_grp = [&]() {
-    if (R == 1) { __syncthreads(); return; }
+    if constexpr (R == 1) { __syncthreads(); return; }
+#if !defined(LOUP_HIP)
     asm volatile("bar.sync %0, 128;" :: "r"(half + 1) : "memory");
+#else
+    __syncthreads();  // LOUP_HIP launchers dispatch R == 1 only (AMD has no partial named barriers)
+#endif
   };
   for (int base = eb; base < ee; base += TILE) {
     const int cnt = (ee - base < TILE) ? (ee - base) : TILE;
@@ -2337,7 +2353,7 @@ __global__ void __launch_bounds__(MAX_T) gconv_fwd_L2a(
       }
       if (density_table) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) d_edge += __shfl_xor_sync(0xffffffffu, d_edge, off);
+        for (int off = 16; off > 0; off >>= 1) d_edge += loup_shfl_xor32(d_edge, off);
         if (ch == 0) dsum += d_edge;
       }
     }
@@ -2976,8 +2992,12 @@ __global__ void __launch_bounds__(MAX_T) gconv_fwd_L2b(
   float dsum = 0.0f;
   const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
   auto sync_grp = [&]() {
-    if (R == 1) { __syncthreads(); return; }
+    if constexpr (R == 1) { __syncthreads(); return; }
+#if !defined(LOUP_HIP)
     asm volatile("bar.sync %0, 128;" :: "r"(half + 1) : "memory");
+#else
+    __syncthreads();  // LOUP_HIP launchers dispatch R == 1 only (AMD has no partial named barriers)
+#endif
   };
   for (int base = eb; base < ee; base += TILE) {
     const int cnt = (ee - base < TILE) ? (ee - base) : TILE;
@@ -3075,7 +3095,7 @@ __global__ void __launch_bounds__(MAX_T) gconv_fwd_L2b(
       }
       if (density_table) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) d_edge += __shfl_xor_sync(0xffffffffu, d_edge, off);
+        for (int off = 16; off > 0; off >>= 1) d_edge += loup_shfl_xor32(d_edge, off);
         if (ch == 0) dsum += d_edge;
       }
     }
@@ -4058,16 +4078,16 @@ __global__ void __launch_bounds__(512) gconv_bwd_L2lp(
     }
     {  // S142: split fold of the four partials (gen_generic.py FOLD4)
       const bool up16 = (lane & 16) != 0, up8 = (lane & 8) != 0;
-      const float f0 = (up16 ? pull_Gz : pull_Gx) + __shfl_xor_sync(0xffffffffu, up16 ? pull_Gx : pull_Gz, 16);
-      const float f1 = (up16 ? pull_R : pull_Gy) + __shfl_xor_sync(0xffffffffu, up16 ? pull_Gy : pull_R, 16);
-      float f = (up8 ? f1 : f0) + __shfl_xor_sync(0xffffffffu, up8 ? f0 : f1, 8);
-      f += __shfl_xor_sync(0xffffffffu, f, 4);
-      f += __shfl_xor_sync(0xffffffffu, f, 2);
-      f += __shfl_xor_sync(0xffffffffu, f, 1);
+      const float f0 = (up16 ? pull_Gz : pull_Gx) + loup_shfl_xor32(up16 ? pull_Gx : pull_Gz, 16);
+      const float f1 = (up16 ? pull_R : pull_Gy) + loup_shfl_xor32(up16 ? pull_Gy : pull_R, 16);
+      float f = (up8 ? f1 : f0) + loup_shfl_xor32(up8 ? f0 : f1, 8);
+      f += loup_shfl_xor32(f, 4);
+      f += loup_shfl_xor32(f, 2);
+      f += loup_shfl_xor32(f, 1);
       pull_Gx = f;
-      pull_Gy = __shfl_sync(0xffffffffu, f, 8);
-      pull_Gz = __shfl_sync(0xffffffffu, f, 16);
-      pull_R = __shfl_sync(0xffffffffu, f, 24);
+      pull_Gy = loup_shfl32(f, 8);
+      pull_Gz = loup_shfl32(f, 16);
+      pull_R = loup_shfl32(f, 24);
     }
     if (lane == 0) {
       float ddens = 0.0f;
@@ -4467,22 +4487,22 @@ __global__ void __launch_bounds__(128) gconv_bwd_L2(
     float v8[8];
     const bool p0 = (lane & 1) != 0;
     #pragma unroll
-    for (int k = 0; k < 8; ++k) v8[k] = (p0 ? dY[2 * k + 1] : dY[2 * k]) + __shfl_xor_sync(0xffffffffu, p0 ? dY[2 * k] : dY[2 * k + 1], 1);
+    for (int k = 0; k < 8; ++k) v8[k] = (p0 ? dY[2 * k + 1] : dY[2 * k]) + loup_shfl_xor32(p0 ? dY[2 * k] : dY[2 * k + 1], 1);
     float v4[4];
     const bool p1 = (lane & 2) != 0;
     #pragma unroll
-    for (int k = 0; k < 4; ++k) v4[k] = (p1 ? v8[2 * k + 1] : v8[2 * k]) + __shfl_xor_sync(0xffffffffu, p1 ? v8[2 * k] : v8[2 * k + 1], 2);
+    for (int k = 0; k < 4; ++k) v4[k] = (p1 ? v8[2 * k + 1] : v8[2 * k]) + loup_shfl_xor32(p1 ? v8[2 * k] : v8[2 * k + 1], 2);
     float v2[2];
     const bool p2 = (lane & 4) != 0;
     #pragma unroll
-    for (int k = 0; k < 2; ++k) v2[k] = (p2 ? v4[2 * k + 1] : v4[2 * k]) + __shfl_xor_sync(0xffffffffu, p2 ? v4[2 * k] : v4[2 * k + 1], 4);
+    for (int k = 0; k < 2; ++k) v2[k] = (p2 ? v4[2 * k + 1] : v4[2 * k]) + loup_shfl_xor32(p2 ? v4[2 * k] : v4[2 * k + 1], 4);
     const bool p3 = (lane & 8) != 0;
-    float v0 = (p3 ? v2[1] : v2[0]) + __shfl_xor_sync(0xffffffffu, p3 ? v2[0] : v2[1], 8);
-    v0 += __shfl_xor_sync(0xffffffffu, v0, 16);
+    float v0 = (p3 ? v2[1] : v2[0]) + loup_shfl_xor32(p3 ? v2[0] : v2[1], 8);
+    v0 += loup_shfl_xor32(v0, 16);
     if (lane < 16) s_dy[wid][lane] = v0;
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) pull_R += __shfl_xor_sync(0xffffffffu, pull_R, off);
-    __syncwarp();
+    for (int off = 16; off > 0; off >>= 1) pull_R += loup_shfl_xor32(pull_R, off);
+    loup_sync32();
     if (lane == 0) {
       float ddens = 0.0f;
       if (dD && dD1_r != 0.0f) {

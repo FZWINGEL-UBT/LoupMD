@@ -2,7 +2,6 @@
 #include "kernels_common.cuh"
 #include "model.hpp"
 #include "cell.hpp"
-#include <cub/cub.cuh>
 #include <cmath>
 
 namespace loup {
@@ -252,7 +251,7 @@ __global__ void count_neighbors_kernel(
                        bin_offsets, bin_atom_id, bin_pos, bin_pos_f32,
                        [&](int, int, int, float, int, int, int) { ++count; });
     #pragma unroll
-    for (int off = G / 2; off > 0; off >>= 1) count += __shfl_xor_sync(neighbor_group_mask(), count, off);
+    for (int off = G / 2; off > 0; off >>= 1) count += loup_shfl_xor_mask(neighbor_group_mask(), count, off, G);
     if (g == 0) deg[i] = count;
 }
 
@@ -292,7 +291,7 @@ __global__ void fill_neighbors_kernel(
     scan_neighbor_bins(i, g, G, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32, xi, yi, zi, bid,
                        bin_offsets, bin_atom_id, bin_pos, bin_pos_f32,
                        [&](int b, int, int, float, int, int, int) { ++off[b]; });
-    __syncwarp(gmask);
+    loup_sync32_mask(gmask);
     // Running offsets in scan order (as the one-thread kernels' cursor walk).
     if (g == 0) {
         int run = row_ptr[i];
@@ -302,7 +301,7 @@ __global__ void fill_neighbors_kernel(
             run += c;
         }
     }
-    __syncwarp(gmask);
+    loup_sync32_mask(gmask);
     // Pass 2: each bin's edges from its offset, in slot order.
     const int row_end = row_ptr[i + 1];
     const int wi_x = atom_wrap[i * 3 + 0], wi_y = atom_wrap[i * 3 + 1], wi_z = atom_wrap[i * 3 + 2];
@@ -351,7 +350,7 @@ __global__ void count_neighbors_w_kernel(
                        bin_offsets, bin_atom_id, bin_pos, bin_pos_f32,
                        [&](int, int, int, float, int, int, int) { ++count; });
     #pragma unroll
-    for (int off = G / 2; off > 0; off >>= 1) count += __shfl_xor_sync(neighbor_group_mask_w<G>(), count, off);
+    for (int off = G / 2; off > 0; off >>= 1) count += loup_shfl_xor_mask(neighbor_group_mask_w<G>(), count, off, G);
     if (g == 0) deg[i] = count;
 }
 
@@ -386,11 +385,11 @@ __global__ void fill_neighbors_w_kernel(
     const double xi = pos_wrapped[i * 3 + 0], yi = pos_wrapped[i * 3 + 1], zi = pos_wrapped[i * 3 + 2];
     const int bid = atom_bin[i];
     for (int b = g; b < nscan; b += G) off[b] = 0;
-    __syncwarp(gmask);
+    loup_sync32_mask(gmask);
     scan_neighbor_bins(i, g, G, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32, xi, yi, zi, bid,
                        bin_offsets, bin_atom_id, bin_pos, bin_pos_f32,
                        [&](int b, int, int, float, int, int, int) { ++off[b]; });
-    __syncwarp(gmask);
+    loup_sync32_mask(gmask);
     // Running offsets in scan order: lane g sums the contiguous chunk [g * C, (g + 1) * C), the group scans the chunk
     // sums, then each lane writes its chunk's offsets.
     {
@@ -401,18 +400,18 @@ __global__ void fill_neighbors_w_kernel(
         int incl = csum;
         #pragma unroll
         for (int d = 1; d < G; d <<= 1) {
-            const int v = __shfl_up_sync(gmask, incl, d, G);
+            const int v = loup_shfl_up_mask(gmask, incl, d, G);
             if (g >= d) incl += v;
         }
         int run = row_ptr[i] + (incl - csum);
-        __syncwarp(gmask);
+        loup_sync32_mask(gmask);
         for (int b = b0; b < b1; ++b) {
             const int c = off[b];
             off[b] = run;
             run += c;
         }
     }
-    __syncwarp(gmask);
+    loup_sync32_mask(gmask);
     const int row_end = row_ptr[i + 1];
     const int wi_x = atom_wrap[i * 3 + 0], wi_y = atom_wrap[i * 3 + 1], wi_z = atom_wrap[i * 3 + 2];
     const int sp_i = species[i];
@@ -465,7 +464,7 @@ __global__ __launch_bounds__(128) void fill1_neighbors_kernel(
     if (i >= N) return;  // whole groups exit together
     const unsigned gmask = neighbor_group_mask_w<G>();
     if (g == 0) s_cnt[a] = 0;
-    __syncwarp(gmask);
+    loup_sync32_mask(gmask);
     unsigned long long* row = keys + (size_t)i * stride;
     const int sp_i = species[i];
     scan_neighbor_bins(i, g, G, cell, nx, ny, nz, rx, ry, rz, r_list2, r_lo2_f32, r_hi2_f32,
@@ -478,7 +477,7 @@ __global__ __launch_bounds__(128) void fill1_neighbors_kernel(
                            const uint32_t k = ((uint32_t)p << 19) | (__float_as_uint(r) >> 12);
                            row[pos] = ((unsigned long long)k << 32) | ((unsigned long long)b << 22) | (unsigned)slot;
                        });
-    __syncwarp(gmask);
+    loup_sync32_mask(gmask);
     if (g == 0) deg[i] = s_cnt[a];
 }
 
@@ -788,7 +787,7 @@ __global__ void fill_neighbors_scalar_kernel(
 // shared memory.
 __global__ void max_degree_kernel(int N, const int* __restrict__ deg, int* __restrict__ out) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    const int d = __reduce_max_sync(0xffffffffu, i < N ? deg[i] : 0);
+    const int d = loup_reduce_max32(i < N ? deg[i] : 0);
     if ((threadIdx.x & 31) == 0 && d > 0) atomicMax(out, d);
 }
 
@@ -937,7 +936,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_kernel(
             r2 = fmaf(fx, fx, fmaf(fy, fy, fz * fz));
             act = (r2 < r_max_sq);
         }
-        const unsigned mask = __ballot_sync(0xffffffffu, act);
+        const unsigned mask = loup_ballot32(act);
         if (act) {
             const int dst = out_cursor + __popc(mask & ((1u << lane) - 1u));
             if constexpr (PACK_VS) {
@@ -1010,7 +1009,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_kernel(
             act_in = (r2 < r_max2_sq);
             act_out = (!act_in && r2 < r_max_sq);
         }
-        const unsigned mask_in = __ballot_sync(0xffffffffu, act_in);
+        const unsigned mask_in = loup_ballot32(act_in);
         if (act_in) {
             const int dst = out_lo + __popc(mask_in & ((1u << lane) - 1u));
             if constexpr (PACK_VS) {
@@ -1022,7 +1021,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_kernel(
         }
         out_lo += __popc(mask_in);
 
-        const unsigned mask_out = __ballot_sync(0xffffffffu, act_out);
+        const unsigned mask_out = loup_ballot32(act_out);
         const int cnt_out = __popc(mask_out);
         if (cnt_out > 0) {
             const int rnk = __popc(mask_out & ((1u << lane) - 1u));
@@ -1054,7 +1053,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_kernel(
             }
         }
     }
-    __syncwarp();
+    loup_sync32();
     for (int k = lane; k < n_smem; k += 32) {
         const int dst = out_lo + k;
         if constexpr (!PACK_VS) act_senders[dst] = s_out_s[wid][k];
@@ -1071,12 +1070,12 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_kernel(
                     if constexpr (!PACK_VS) s_tmp = act_senders[out_hi + k + lane];
                     vl_tmp = act_vec_len[out_hi + k + lane];
                 }
-                __syncwarp();
+                loup_sync32();
                 if (k + lane < n_ovf) {
                     if constexpr (!PACK_VS) act_senders[ovf_dst + k + lane] = s_tmp;
                     act_vec_len[ovf_dst + k + lane] = vl_tmp;
                 }
-                __syncwarp();
+                loup_sync32();
             }
         }
     }
@@ -1124,7 +1123,7 @@ void launch_compact_active_ilmlip_f32(
 template <int LM>
 __device__ __forceinline__ unsigned long long p22_policy() {
     unsigned long long pol = 0ull;
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+#if !defined(LOUP_HIP) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
     (void)LM;  // p22b: mode 2 makes its policy inside the load
 #endif
     return pol;
@@ -1133,7 +1132,7 @@ __device__ __forceinline__ unsigned long long p22_policy() {
 template <int LM>
 __device__ __forceinline__ float4 p22_ld_rv(const float4* __restrict__ p, unsigned long long pol) {
     (void)pol;
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+#if !defined(LOUP_HIP) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
     float4 v;
     if constexpr (LM == 1) {
         asm("ld.global.nc.L1::no_allocate.v4.f32 {%0, %1, %2, %3}, [%4];"
@@ -1195,7 +1194,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_l2_kernel(
             r2 = fmaf(fx, fx, fmaf(fy, fy, fz * fz));
             act = (r2 < r_max_sq);
         }
-        const unsigned mask = __ballot_sync(0xffffffffu, act);
+        const unsigned mask = loup_ballot32(act);
         if (act) {
             const int dst = out_cursor + __popc(mask & ((1u << lane) - 1u));
             if constexpr (PACK_VS) {
@@ -1269,7 +1268,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_l2_kernel(
             act_in = (r2 < r_max2_sq);
             act_out = (!act_in && r2 < r_max_sq);
         }
-        const unsigned mask_in = __ballot_sync(0xffffffffu, act_in);
+        const unsigned mask_in = loup_ballot32(act_in);
         if (act_in) {
             const int dst = out_lo + __popc(mask_in & ((1u << lane) - 1u));
             if constexpr (PACK_VS) {
@@ -1281,7 +1280,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_l2_kernel(
         }
         out_lo += __popc(mask_in);
 
-        const unsigned mask_out = __ballot_sync(0xffffffffu, act_out);
+        const unsigned mask_out = loup_ballot32(act_out);
         const int cnt_out = __popc(mask_out);
         if (cnt_out > 0) {
             const int rnk = __popc(mask_out & ((1u << lane) - 1u));
@@ -1313,7 +1312,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_l2_kernel(
             }
         }
     }
-    __syncwarp();
+    loup_sync32();
     for (int k = lane; k < n_smem; k += 32) {
         const int dst = out_lo + k;
         if constexpr (!PACK_VS) act_senders[dst] = s_out_s[wid][k];
@@ -1330,12 +1329,12 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_l2_kernel(
                     if constexpr (!PACK_VS) s_tmp = act_senders[out_hi + k + lane];
                     vl_tmp = act_vec_len[out_hi + k + lane];
                 }
-                __syncwarp();
+                loup_sync32();
                 if (k + lane < n_ovf) {
                     if constexpr (!PACK_VS) act_senders[ovf_dst + k + lane] = s_tmp;
                     act_vec_len[ovf_dst + k + lane] = vl_tmp;
                 }
-                __syncwarp();
+                loup_sync32();
             }
         }
     }
@@ -1442,7 +1441,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_pf_kernel(
             r2 = fmaf(fx, fx, fmaf(fy, fy, fz * fz));
             act = (r2 < r_max_sq);
         }
-        const unsigned mask = __ballot_sync(0xffffffffu, act);
+        const unsigned mask = loup_ballot32(act);
         if (act) {
             const int dst = out_cursor + __popc(mask & ((1u << lane) - 1u));
             if constexpr (PACK_VS) {
@@ -1515,7 +1514,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_pf_kernel(
             act_in = (r2 < r_max2_sq);
             act_out = (!act_in && r2 < r_max_sq);
         }
-        const unsigned mask_in = __ballot_sync(0xffffffffu, act_in);
+        const unsigned mask_in = loup_ballot32(act_in);
         if (act_in) {
             const int dst = out_lo + __popc(mask_in & ((1u << lane) - 1u));
             if constexpr (PACK_VS) {
@@ -1527,7 +1526,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_pf_kernel(
         }
         out_lo += __popc(mask_in);
 
-        const unsigned mask_out = __ballot_sync(0xffffffffu, act_out);
+        const unsigned mask_out = loup_ballot32(act_out);
         const int cnt_out = __popc(mask_out);
         if (cnt_out > 0) {
             const int rnk = __popc(mask_out & ((1u << lane) - 1u));
@@ -1560,7 +1559,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_pf_kernel(
         }
         rv = rv_next;
     }
-    __syncwarp();
+    loup_sync32();
     for (int k = lane; k < n_smem; k += 32) {
         const int dst = out_lo + k;
         if constexpr (!PACK_VS) act_senders[dst] = s_out_s[wid][k];
@@ -1577,12 +1576,12 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_pf_kernel(
                     if constexpr (!PACK_VS) s_tmp = act_senders[out_hi + k + lane];
                     vl_tmp = act_vec_len[out_hi + k + lane];
                 }
-                __syncwarp();
+                loup_sync32();
                 if (k + lane < n_ovf) {
                     if constexpr (!PACK_VS) act_senders[ovf_dst + k + lane] = s_tmp;
                     act_vec_len[ovf_dst + k + lane] = vl_tmp;
                 }
-                __syncwarp();
+                loup_sync32();
             }
         }
     }
@@ -1598,7 +1597,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_pf_kernel(
 // the chunk in flight holds no registers: one 512-byte slot per warp, refilled by each lane after its own read of
 // the slot has returned (the gather's address depends on it). Same arithmetic, same output order: bit-identical.
 __device__ __forceinline__ void p33_cp16(float4* dst, const float4* src) {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+#if !defined(LOUP_HIP) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
     const unsigned sa = (unsigned)__cvta_generic_to_shared(dst);
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(sa), "l"(src) : "memory");
 #else
@@ -1606,12 +1605,12 @@ __device__ __forceinline__ void p33_cp16(float4* dst, const float4* src) {
 #endif
 }
 __device__ __forceinline__ void p33_commit() {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+#if !defined(LOUP_HIP) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
     asm volatile("cp.async.commit_group;\n" ::: "memory");
 #endif
 }
 __device__ __forceinline__ void p33_wait_all() {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+#if !defined(LOUP_HIP) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
     asm volatile("cp.async.wait_group 0;\n" ::: "memory");
 #endif
 }
@@ -1665,7 +1664,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_cpa_kernel(
             act = (r2 < r_max_sq);
         }
         p33_commit();
-        const unsigned mask = __ballot_sync(0xffffffffu, act);
+        const unsigned mask = loup_ballot32(act);
         if (act) {
             const int dst = out_cursor + __popc(mask & ((1u << lane) - 1u));
             if constexpr (PACK_VS) {
@@ -1741,7 +1740,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_cpa_kernel
             act_out = (!act_in && r2 < r_max_sq);
         }
         p33_commit();
-        const unsigned mask_in = __ballot_sync(0xffffffffu, act_in);
+        const unsigned mask_in = loup_ballot32(act_in);
         if (act_in) {
             const int dst = out_lo + __popc(mask_in & ((1u << lane) - 1u));
             if constexpr (PACK_VS) {
@@ -1753,7 +1752,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_cpa_kernel
         }
         out_lo += __popc(mask_in);
 
-        const unsigned mask_out = __ballot_sync(0xffffffffu, act_out);
+        const unsigned mask_out = loup_ballot32(act_out);
         const int cnt_out = __popc(mask_out);
         if (cnt_out > 0) {
             const int rnk = __popc(mask_out & ((1u << lane) - 1u));
@@ -1785,7 +1784,7 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_cpa_kernel
             }
         }
     }
-    __syncwarp();
+    loup_sync32();
     for (int k = lane; k < n_smem; k += 32) {
         const int dst = out_lo + k;
         if constexpr (!PACK_VS) act_senders[dst] = s_out_s[wid][k];
@@ -1802,12 +1801,12 @@ __global__ __launch_bounds__(128) void compact_active_ilmlip_f32_dual_cpa_kernel
                     if constexpr (!PACK_VS) s_tmp = act_senders[out_hi + k + lane];
                     vl_tmp = act_vec_len[out_hi + k + lane];
                 }
-                __syncwarp();
+                loup_sync32();
                 if (k + lane < n_ovf) {
                     if constexpr (!PACK_VS) act_senders[ovf_dst + k + lane] = s_tmp;
                     act_vec_len[ovf_dst + k + lane] = vl_tmp;
                 }
-                __syncwarp();
+                loup_sync32();
             }
         }
     }
@@ -1990,7 +1989,7 @@ __global__ void compact_active_ilmlip_kernel(
                 }
             }
         }
-        const unsigned mask_in = __ballot_sync(0xffffffffu, act_in);
+        const unsigned mask_in = loup_ballot32(act_in);
         if (act_in) {
             const int dst = out_lo + __popc(mask_in & ((1u << lane) - 1u));
             if (act_senders) act_senders[dst] = s;
@@ -1998,7 +1997,7 @@ __global__ void compact_active_ilmlip_kernel(
         }
         out_lo += __popc(mask_in);
         if (dual) {
-            const unsigned mask_out = __ballot_sync(0xffffffffu, act_out);
+            const unsigned mask_out = loup_ballot32(act_out);
             const int cnt_out = __popc(mask_out);
             out_hi -= cnt_out;
             if (act_out) {
@@ -2021,12 +2020,12 @@ __global__ void compact_active_ilmlip_kernel(
                 if (act_senders) s_tmp = act_senders[out_hi + k + lane];
                 vl_tmp = act_vec_len[out_hi + k + lane];
             }
-            __syncwarp();
+            loup_sync32();
             if (k + lane < n_outer) {
                 if (act_senders) act_senders[out_lo + k + lane] = s_tmp;
                 act_vec_len[out_lo + k + lane] = vl_tmp;
             }
-            __syncwarp();
+            loup_sync32();
         }
     }
     if (lane == 0) {
@@ -2068,7 +2067,7 @@ __global__ void compute_and_count_active_kernel(
             tmp_vec_len[e] = make_float4(fx, fy, fz, len);
             act = (len < r_max);
         }
-        const unsigned mask = __ballot_sync(0xffffffffu, act);
+        const unsigned mask = loup_ballot32(act);
         count += __popc(mask);
     }
     if (lane == 0) act_deg[i] = count;
@@ -2106,7 +2105,7 @@ __global__ void scatter_active_edges_kernel(
             vl = __ldg(tmp_vec_len + e);
             act = (vl.w < r_max);
         }
-        const unsigned mask = __ballot_sync(0xffffffffu, act);
+        const unsigned mask = loup_ballot32(act);
         if (act) {
             const int dst = out_cursor + __popc(mask & ((1u << lane) - 1u));
             const int snd = senders[e];
@@ -2162,7 +2161,7 @@ __global__ void check_skin_max_kernel(
         if (half_skin <= 0.0 || d2 > half_skin * half_skin) *need_rebuild = 1;
     }
     const unsigned int rbits = __float_as_uint((float)d2);
-    const unsigned int rm = __reduce_max_sync(0xffffffffu, rbits);
+    const unsigned int rm = loup_reduce_max32(rbits);
     if ((threadIdx.x & 31) == 0 && rm != 0u) atomicMax(max_ref_disp2, rm);
 }
 

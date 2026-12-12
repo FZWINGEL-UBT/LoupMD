@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <cuda_fp16.h>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -383,8 +382,8 @@ __global__ void gate_bwd_kernel(int N, int C, int lx, const float* __restrict__ 
     }
     #pragma unroll
     for (int off = 16; off > 0; off >>= 1) {
-        acc += __shfl_xor_sync(0xffffffffu, acc, off);
-        accq += __shfl_xor_sync(0xffffffffu, accq, off);
+        acc += loup_shfl_xor32(acc, off);
+        accq += loup_shfl_xor32(accq, off);
     }
     if ((c & 31) == 0) atomicAdd(dD + a, -beta * s * s * acc - beta * s * accq);
 }
@@ -396,7 +395,7 @@ __global__ void species_energy_kernel(int N, const int* __restrict__ sp, const f
     double e = a < N ? (double)c[sp[a]] : 0.0;
     if (atom_energy && a < N) atom_energy[a] += e;
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) e += __shfl_xor_sync(0xffffffffu, e, off);
+    for (int off = 16; off > 0; off >>= 1) e += loup_shfl_xor32(e, off);
     if ((threadIdx.x & 31) == 0) atomicAdd(energy, e);
 }
 
@@ -417,7 +416,7 @@ __global__ void ro_linear_kernel(int N, int C, const float* __restrict__ h0, con
             dh0[(int64_t)a * C + c] += wc;
     }
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) e += __shfl_xor_sync(0xffffffffu, e, off);
+    for (int off = 16; off > 0; off >>= 1) e += loup_shfl_xor32(e, off);
     if (lane == 0) {
         atomicAdd(energy, e);
         if (atom_energy) atom_energy[a] += e;
@@ -448,7 +447,7 @@ __global__ void ro_mlp_kernel(int N, int H, float c, float* __restrict__ hid, co
     }
     if (final_stage) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) e += __shfl_xor_sync(0xffffffffu, e, off);
+        for (int off = 16; off > 0; off >>= 1) e += loup_shfl_xor32(e, off);
         if ((threadIdx.x & 31) == 0 && e != 0.0) atomicAdd(energy, e);
     }
 }
@@ -476,7 +475,7 @@ __global__ void zbl_energy_kernel(const int* __restrict__ E_dev, int S, const fl
         if (atom_energy && en != 0.0) atomicAdd(&atom_energy[receivers[e]], en);  // MACE: the receiver's node energy
     }
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) en += __shfl_xor_sync(0xffffffffu, en, off);
+    for (int off = 16; off > 0; off >>= 1) en += loup_shfl_xor32(en, off);
     if ((threadIdx.x & 31) == 0 && en != 0.0) atomicAdd(energy, en);
 }
 
@@ -523,7 +522,7 @@ __global__ void assemble_forces_kernel(const int* __restrict__ E_dev, int S, con
     }
     if (ZBL) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) en += __shfl_xor_sync(0xffffffffu, en, off);
+        for (int off = 16; off > 0; off >>= 1) en += loup_shfl_xor32(en, off);
         if ((threadIdx.x & 31) == 0 && en != 0.0) atomicAdd(energy, en);
     }
     if (STRESS) {
@@ -531,7 +530,7 @@ __global__ void assemble_forces_kernel(const int* __restrict__ E_dev, int S, con
         for (int k = 0; k < 6; ++k) {
             double x = v[k];
             #pragma unroll
-            for (int off = 16; off > 0; off >>= 1) x += __shfl_xor_sync(0xffffffffu, x, off);
+            for (int off = 16; off > 0; off >>= 1) x += loup_shfl_xor32(x, off);
             if ((threadIdx.x & 31) == 0 && x != 0.0) atomicAdd(virial + k, x);
         }
     }
@@ -627,21 +626,21 @@ __global__ void __launch_bounds__(256) first_bwd_kernel(
         float v8[8];
         const bool p0 = (lane & 1) != 0;
         #pragma unroll
-        for (int k = 0; k < 8; ++k) v8[k] = (p0 ? dY[2 * k + 1] : dY[2 * k]) + __shfl_xor_sync(0xffffffffu, p0 ? dY[2 * k] : dY[2 * k + 1], 1);
+        for (int k = 0; k < 8; ++k) v8[k] = (p0 ? dY[2 * k + 1] : dY[2 * k]) + loup_shfl_xor32(p0 ? dY[2 * k] : dY[2 * k + 1], 1);
         float v4[4];
         const bool p1 = (lane & 2) != 0;
         #pragma unroll
-        for (int k = 0; k < 4; ++k) v4[k] = (p1 ? v8[2 * k + 1] : v8[2 * k]) + __shfl_xor_sync(0xffffffffu, p1 ? v8[2 * k] : v8[2 * k + 1], 2);
+        for (int k = 0; k < 4; ++k) v4[k] = (p1 ? v8[2 * k + 1] : v8[2 * k]) + loup_shfl_xor32(p1 ? v8[2 * k] : v8[2 * k + 1], 2);
         float v2[2];
         const bool p2 = (lane & 4) != 0;
         #pragma unroll
-        for (int k = 0; k < 2; ++k) v2[k] = (p2 ? v4[2 * k + 1] : v4[2 * k]) + __shfl_xor_sync(0xffffffffu, p2 ? v4[2 * k] : v4[2 * k + 1], 4);
+        for (int k = 0; k < 2; ++k) v2[k] = (p2 ? v4[2 * k + 1] : v4[2 * k]) + loup_shfl_xor32(p2 ? v4[2 * k] : v4[2 * k + 1], 4);
         const bool p3 = (lane & 8) != 0;
-        const float v0 = (p3 ? v2[1] : v2[0]) + __shfl_xor_sync(0xffffffffu, p3 ? v2[0] : v2[1], 8);
+        const float v0 = (p3 ? v2[1] : v2[0]) + loup_shfl_xor32(p3 ? v2[0] : v2[1], 8);
         s_dy[wid][lane] = v0;
         #pragma unroll
-        for (int off = 8; off > 0; off >>= 1) er += __shfl_xor_sync(0xffffffffu, er, off);
-        __syncwarp();
+        for (int off = 8; off > 0; off >>= 1) er += loup_shfl_xor32(er, off);
+        loup_sync32();
         if (hl == 0 && valid) {
             const float dd = vl.w > loup::EPS_SH ? vl.w : loup::EPS_SH;
             const float inv_d = 1.0f / dd;
@@ -657,7 +656,7 @@ __global__ void __launch_bounds__(256) first_bwd_kernel(
             edge_dvec[(int64_t)e * 3 + 1] += fy;
             edge_dvec[(int64_t)e * 3 + 2] += fz;
         }
-        __syncwarp();
+        loup_sync32();
     }
 }
 
@@ -790,6 +789,10 @@ struct DevCompose {
 // 8.6 (RTX A4000, List 33: 0.60-0.92 of the plain path's step with the rest of the tuned set, gated on
 // trillian/coraline); other GPUs keep the plain path.
 static bool device_cc_in(std::initializer_list<std::pair<int, int>> ccs) {
+#if defined(LOUP_HIP)
+    (void)ccs;
+    return false;
+#else
     int dev = 0, major = 0, minor = 0;
     CUDA_CHECK_THROW(cudaGetDevice(&dev));
     CUDA_CHECK_THROW(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
@@ -797,24 +800,33 @@ static bool device_cc_in(std::initializer_list<std::pair<int, int>> ccs) {
     for (const auto& c : ccs)
         if (c.first == major && c.second == minor) return true;
     return false;
+#endif
 }
 
 bool folds_measured_here() {
+#if defined(LOUP_HIP)
+    return false;
+#else
     int dev = 0, major = 0, minor = 0;
     CUDA_CHECK_THROW(cudaGetDevice(&dev));
     CUDA_CHECK_THROW(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
     CUDA_CHECK_THROW(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev));
     return (major == 12 && minor == 0) || (major == 8 && (minor == 0 || minor == 6 || minor == 9));
+#endif
 }
 
 // Compute capabilities where the two-half paths, POLAR species tables / hidden fold, and per-system conv timing
 // were measured and gated (5060 Ti sm_120 and RTX 4000 Ada sm_89).
 bool device_is_tuned_cc() {
+#if defined(LOUP_HIP)
+    return false;
+#else
     int dev = 0, major = 0, minor = 0;
     CUDA_CHECK_THROW(cudaGetDevice(&dev));
     CUDA_CHECK_THROW(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
     CUDA_CHECK_THROW(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev));
     return (major == 12 && minor == 0) || (major == 8 && (minor == 6 || minor == 9));
+#endif
 }
 
 // The same set plus compute capability 8.0 (A100, list 37: the two-half package and the conv timing 0.81-0.98 of
@@ -822,12 +834,16 @@ bool device_is_tuned_cc() {
 // (setup_polar_h2, the species tables, the hidden fold) follow since the second part of list 37 (0.57-0.84 of the
 // step, gated); only its per-system conv timing, not measured there, keeps device_is_tuned_cc().
 static bool device_is_tuned_generic_cc() {
+#if defined(LOUP_HIP)
+    return false;
+#else
     if (device_is_tuned_cc()) return true;
     int dev = 0, major = 0, minor = 0;
     CUDA_CHECK_THROW(cudaGetDevice(&dev));
     CUDA_CHECK_THROW(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
     CUDA_CHECK_THROW(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev));
     return major == 8 && minor == 0;
+#endif
 }
 
 // S130 / S132: compact live channels of a kind-1 layer (the projections feed the product directly), certified from exact
@@ -1866,7 +1882,7 @@ __global__ void lin_amax_kernel(const float* __restrict__ a, int64_t n, unsigned
     float m = 0.0f;
     for (int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t)gridDim.x * blockDim.x)
         m = fmaxf(m, fabsf(a[i]));
-    for (int o = 16; o; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+    for (int o = 16; o; o >>= 1) m = fmaxf(m, loup_shfl_xor32(m, o));
     if ((threadIdx.x & 31) == 0) atomicMax(out, __float_as_uint(m));
 }
 
@@ -2030,7 +2046,7 @@ static void launch_jit_as(void (*aot)(P...), const void* k, dim3 grid, dim3 bloc
                           typename jit_arg_ident<P>::type... a) {
     (void)aot;
     void* args[] = {(void*)&a...};
-    CUDA_CHECK_THROW(cudaLaunchKernel(k, grid, block, args, smem, st));
+    CUDA_CHECK_THROW(jit::launch(k, grid, block, args, smem, st));
 }
 
 // S59 species tables. Layer 0's input h_in[0] is the species embedding row, so every product of it alone is a

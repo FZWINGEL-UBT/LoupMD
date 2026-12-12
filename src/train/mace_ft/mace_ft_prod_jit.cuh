@@ -1,7 +1,7 @@
 #pragma once
 // NVRTC JIT compiler for exact forward, 1st-order backward, grad_w, and 2nd-order backward (Dual-number HVP)
 // of ANY MACE factored symmetric contraction stored in L<t>.prod_src!
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -152,15 +152,16 @@ inline std::string build_prod_ft_source(const std::string& sig, int lo, const st
 
     // 1) Prelude: Dual arithmetic + original gprod_fwd & gprod_bwd
     oss << R"DUAL(
-#ifdef __CUDACC_RTC__
+#if defined(__CUDACC_RTC__) || defined(__HIPCC_RTC__)
 typedef long int64_t;
 typedef unsigned long uint64_t;
 typedef int int32_t;
 typedef unsigned int uint32_t;
 #else
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 #include <cstdint>
 #endif
+#include "gpu_compat.cuh"
 
 struct Dual {
   float v, d;
@@ -309,7 +310,7 @@ __device__ __forceinline__ Dual dfmaf(float a, float b, Dual c) { return {fmaf(a
     oss << "  }\n"
         << "  if (D && bar_D) {\n"
         << "    #pragma unroll\n"
-        << "    for (int off = 16; off > 0; off >>= 1) bar_s_acc += __shfl_xor_sync(0xffffffffu, bar_s_acc, off);\n"
+        << "    for (int off = 16; off > 0; off >>= 1) bar_s_acc += loup_shfl_xor32(bar_s_acc, off);\n"
         << "    if ((threadIdx.x & 31) == 0) atomicAdd(bar_D + a, -s * s * bar_s_acc);\n"
         << "  }\n"
         << "}\n";
@@ -338,9 +339,10 @@ inline const ProdFTKernels& get_prod_ft_kernels(const LayerFT& L) {
         "ft_gprod_bwd2_" + L.prod_sig,
     };
     std::string err;
-    const std::vector<const void*> handles = loup::jit::build("mace_ft_prod", full_src, {}, names, &err);
+    const std::vector<const void*> handles =
+        loup::jit::build("mace_ft_prod", full_src, loup::jit::embedded_headers(), names, &err);
     if (handles.size() != names.size())
-        throw std::runtime_error("mace_ft NVRTC compile failed for product " + L.prod_sig + ": " + err);
+        throw std::runtime_error("mace_ft JIT compile failed for product " + L.prod_sig + ": " + err);
 
     ProdFTKernels k;
     k.fwd = handles[0];

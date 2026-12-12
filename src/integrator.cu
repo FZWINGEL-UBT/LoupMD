@@ -2,12 +2,97 @@
 // Provenance: the integrators of this file follow LAMMPS (fix_nve.cpp, fix_langevin.cpp, EXTRA-FIX/fix_temp_csvr.cpp,
 // fix_nh.cpp, fix_temp_berendsen.cpp, fix_press_berendsen.cpp, fix_press_langevin.cpp) in their equations,
 // coefficients, and order of operations, using GPU Philox (cuRAND) for stochastic draws.
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
+#if !defined(LOUP_HIP)
 #include <curand_kernel.h>
+#endif
 #include <cmath>
 #include <cstdint>
 
 #include "cell.hpp"
+
+#if defined(LOUP_HIP)
+// Portable Philox-4x32-10 PRNG + Box-Muller for AMD ROCm/HIP when hipRAND is not installed.
+// Algorithm & constants: J. K. Salmon, M. A. Moraes, R. O. Dror, D. E. Shaw,
+// "Parallel Random Numbers: As Easy as 1, 2, 3", SC11 (2011), Table 1.
+namespace {
+
+struct curandStatePhilox4_32_10_t {
+    uint4 ctr;
+    uint4 output;
+    uint2 key;
+    unsigned int idx;
+};
+
+__device__ __forceinline__ uint4 loup_philox4x32_10_block(uint4 c, uint2 k) {
+    constexpr unsigned int M0 = 0xD2511F53u;
+    constexpr unsigned int M1 = 0xCD9E8D57u;
+    constexpr unsigned int W0 = 0x9E3779B9u;
+    constexpr unsigned int W1 = 0xBB67AE85u;
+    #pragma unroll
+    for (int r = 0; r < 10; ++r) {
+        const unsigned long long p0 = static_cast<unsigned long long>(M0) * c.x;
+        const unsigned long long p1 = static_cast<unsigned long long>(M1) * c.z;
+        const unsigned int lo0 = static_cast<unsigned int>(p0);
+        const unsigned int hi0 = static_cast<unsigned int>(p0 >> 32);
+        const unsigned int lo1 = static_cast<unsigned int>(p1);
+        const unsigned int hi1 = static_cast<unsigned int>(p1 >> 32);
+        c = make_uint4(hi1 ^ c.y ^ k.x, lo1, hi0 ^ c.w ^ k.y, lo0);
+        k.x += W0;
+        k.y += W1;
+    }
+    return c;
+}
+
+__device__ __forceinline__ void loup_philox_bump_ctr(uint4& c) {
+    if (++c.x == 0u) {
+        if (++c.y == 0u) {
+            if (++c.z == 0u) {
+                ++c.w;
+            }
+        }
+    }
+}
+
+__device__ __forceinline__ void curand_init(unsigned long long seed, unsigned long long subsequence,
+                                            unsigned long long offset, curandStatePhilox4_32_10_t* st) {
+    st->key = make_uint2(static_cast<unsigned int>(seed), static_cast<unsigned int>(seed >> 32));
+    const unsigned long long blocks = offset >> 2;
+    st->ctr = make_uint4(static_cast<unsigned int>(blocks), static_cast<unsigned int>(blocks >> 32),
+                         static_cast<unsigned int>(subsequence), static_cast<unsigned int>(subsequence >> 32));
+    st->output = loup_philox4x32_10_block(st->ctr, st->key);
+    st->idx = static_cast<unsigned int>(offset & 3ULL);
+}
+
+__device__ __forceinline__ unsigned int loup_philox_u32(curandStatePhilox4_32_10_t* st) {
+    if (st->idx >= 4u) {
+        loup_philox_bump_ctr(st->ctr);
+        st->output = loup_philox4x32_10_block(st->ctr, st->key);
+        st->idx = 0u;
+    }
+    const unsigned int i = st->idx++;
+    return i == 0u ? st->output.x : i == 1u ? st->output.y : i == 2u ? st->output.z : st->output.w;
+}
+
+// Uniform double in (0.0, 1.0] (never 0.0, matching cuRAND's curand_uniform_double domain for log/pow).
+__device__ __forceinline__ double curand_uniform_double(curandStatePhilox4_32_10_t* st) {
+    const unsigned int x = loup_philox_u32(st);
+    const unsigned int y = loup_philox_u32(st);
+    const unsigned long long z = (static_cast<unsigned long long>(x) << 21) ^ static_cast<unsigned long long>(y >> 11);
+    return (static_cast<double>(z) + 0.5) * 1.1102230246251565404236316680908203125e-16;  // 2^-53
+}
+
+__device__ __forceinline__ double2 curand_normal2_double(curandStatePhilox4_32_10_t* st) {
+    const double u1 = curand_uniform_double(st);
+    const double u2 = curand_uniform_double(st) * 2.0;
+    const double r = sqrt(-2.0 * log(u1));
+    double s = 0.0, c = 0.0;
+    sincospi(u2, &s, &c);
+    return make_double2(r * s, r * c);
+}
+
+}  // namespace
+#endif
 
 namespace loup {
 
@@ -31,7 +116,7 @@ constexpr double LMP_NKTV2P = 1.6021766208e6;  // bar / (eV/A^3)
 
 __device__ __forceinline__ void record_step_disp2(double d2, unsigned int* max_step_disp2) {
     const unsigned int bits = __float_as_uint((float)d2);
-    const unsigned int m = __reduce_max_sync(0xffffffffu, bits);
+    const unsigned int m = loup_reduce_max32(bits);
     if ((threadIdx.x & 31) == 0 && m != 0u) atomicMax(max_step_disp2, m);
 }
 
@@ -135,7 +220,7 @@ __global__ void nve_first_half_skin_zero_kernel(
     }
     record_step_disp2(d2, max_step_disp2);
     const unsigned int rbits = __float_as_uint((float)r2);
-    const unsigned int rm = __reduce_max_sync(0xffffffffu, rbits);
+    const unsigned int rm = loup_reduce_max32(rbits);
     if ((threadIdx.x & 31) == 0 && rm != 0u) atomicMax(max_step_disp2 + 2, rm);
 #else
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -173,7 +258,7 @@ __global__ void nve_first_half_skin_zero_kernel(
     }
     record_step_disp2(d2, max_step_disp2);
     const unsigned int rbits = __float_as_uint((float)r2);
-    const unsigned int rm = __reduce_max_sync(0xffffffffu, rbits);
+    const unsigned int rm = loup_reduce_max32(rbits);
     if ((threadIdx.x & 31) == 0 && rm != 0u) atomicMax(max_step_disp2 + 2, rm);
 #endif
 }
@@ -257,7 +342,7 @@ __global__ void nve_mid_step_skin_zero_kernel(
     }
     record_step_disp2(d2, max_step_disp2);
     const unsigned int rbits = __float_as_uint((float)r2);
-    const unsigned int rm = __reduce_max_sync(0xffffffffu, rbits);
+    const unsigned int rm = loup_reduce_max32(rbits);
     if ((threadIdx.x & 31) == 0 && rm != 0u) atomicMax(max_step_disp2 + 2, rm);
 #else
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -306,7 +391,7 @@ __global__ void nve_mid_step_skin_zero_kernel(
     }
     record_step_disp2(d2, max_step_disp2);
     const unsigned int rbits = __float_as_uint((float)r2);
-    const unsigned int rm = __reduce_max_sync(0xffffffffu, rbits);
+    const unsigned int rm = loup_reduce_max32(rbits);
     if ((threadIdx.x & 31) == 0 && rm != 0u) atomicMax(max_step_disp2 + 2, rm);
 #endif
 }
@@ -468,7 +553,7 @@ __global__ void langevin_setup_fixcom_noise_kernel(
     for (int c = 0; c < 3; ++c) {
         double s = fran[c];
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) s += __shfl_xor_sync(0xffffffffu, s, off);
+        for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
         if ((threadIdx.x & 31) == 0 && s != 0.0) atomicAdd(com + c, s);
     }
 }
@@ -573,7 +658,7 @@ __global__ void langevin_first_half_skin_zero_kernel(
     }
     record_step_disp2(d2, max_step_disp2);
     const unsigned int rbits = __float_as_uint((float)r2);
-    const unsigned int rm = __reduce_max_sync(0xffffffffu, rbits);
+    const unsigned int rm = loup_reduce_max32(rbits);
     if ((threadIdx.x & 31) == 0 && rm != 0u) atomicMax(max_step_disp2 + 2, rm);
 }
 
@@ -654,7 +739,7 @@ __global__ void langevin_mid_step_skin_zero_kernel(
     }
     record_step_disp2(d2, max_step_disp2);
     const unsigned int rbits = __float_as_uint((float)r2);
-    const unsigned int rm = __reduce_max_sync(0xffffffffu, rbits);
+    const unsigned int rm = loup_reduce_max32(rbits);
     if ((threadIdx.x & 31) == 0 && rm != 0u) atomicMax(max_step_disp2 + 2, rm);
 }
 
@@ -745,7 +830,7 @@ __global__ void langevin_second_half_fixcom_noise_kernel(
     for (int c = 0; c < 3; ++c) {
         double s = fran[c];
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) s += __shfl_xor_sync(0xffffffffu, s, off);
+        for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
         if ((threadIdx.x & 31) == 0 && s != 0.0) atomicAdd(com + c, s);
     }
 }
@@ -800,7 +885,7 @@ __global__ void momentum_sum_kernel(int N, const double* __restrict__ masses, co
     for (int c = 0; c < 3; ++c) {
         double s = i < N ? masses[i] * vel64[i * 3 + c] : 0.0;
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) s += __shfl_xor_sync(0xffffffffu, s, off);
+        for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
         if ((threadIdx.x & 31) == 0 && s != 0.0) atomicAdd(com + c, s);
     }
 }
@@ -1047,7 +1132,7 @@ __global__ void kinetic_energy_kernel(
         ke = 0.5 * masses[i] * (vx * vx + vy * vy + vz * vz);
     }
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) ke += __shfl_xor_sync(0xffffffffu, ke, off);
+    for (int off = 16; off > 0; off >>= 1) ke += loup_shfl_xor32(ke, off);
     __shared__ double s_ke[8];
     int warp = threadIdx.x >> 5;
     int lane = threadIdx.x & 31;
@@ -1077,7 +1162,7 @@ __global__ void kinetic_tensor_kernel(int N, const double* __restrict__ masses, 
     for (int a = 0; a < 6; ++a) {
         double v = k[a];
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
+        for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
         if ((threadIdx.x & 31) == 0) s_k[a][warp] = v;
     }
     __syncthreads();
@@ -1575,14 +1660,14 @@ __global__ void baoab_nvt_first_half_kernel(
     if (!fix_com) record_step_disp2(d2, max_step_disp2);
     // Reduce reservoir energy change into state[0] (conserved = E_pot + E_kin - state[0])
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) de += __shfl_xor_sync(0xffffffffu, de, off);
+    for (int off = 16; off > 0; off >>= 1) de += loup_shfl_xor32(de, off);
     if ((threadIdx.x & 31) == 0 && de != 0.0) atomicAdd(state, de);
     if (fix_com) {
         #pragma unroll
         for (int c = 0; c < 3; ++c) {
             double s = fran[c];
             #pragma unroll
-            for (int off = 16; off > 0; off >>= 1) s += __shfl_xor_sync(0xffffffffu, s, off);
+            for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
             if ((threadIdx.x & 31) == 0 && s != 0.0) atomicAdd(com + c, s);
         }
     }

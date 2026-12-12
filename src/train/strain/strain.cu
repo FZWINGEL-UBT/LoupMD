@@ -2,9 +2,7 @@
 // Specification: tools/dev/strain_reference.py (stage names below follow it). Layouts: node tensors of the
 // 16 components [16, N, C] (component-major), node features [N, C], pair tensors [P, 4, C], edges [E, 16].
 #include "loupstrain.h"
-
-#include <cublas_v2.h>
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -910,10 +908,10 @@ __global__ void k_force_edge(T* __restrict__ se, T* __restrict__ gy, const int* 
 #pragma unroll
     for (int m = 0; m < 16; ++m) {
         T v = gp[m];
-        for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+        for (int o = 16; o > 0; o >>= 1) v += loup_shfl_xor32(v, o);
         gp[m] = v;
     }
-    for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+    for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
     if (lane < 16) gy[16L * e + lane] = gp[lane];  // every lane holds the sums
     if (lane == 0) se[e] = sp;
 }
@@ -2006,7 +2004,7 @@ __global__ void __launch_bounds__(64) k_slot_xd_kb(
 // Low-register per-degree scalar streaming k_slot_xd_sp (LST_SLOT_SCALAR=1): processes l = 0, 1, 2, 3 sequentially so
 // only 4 scalar accumulators (tv, rv, ayn, ays) are live instead of 32 array floats -> ~64-80 regs (3-4 blocks/SM)!
 template <typename T, bool XB, int ES = 2, bool NM = true, int POLY_FWD = 0, bool POLY_BWD = false>
-__global__ void __launch_bounds__(256, 3) k_slot_xd_sp_sc(const int* __restrict__ rptr, const int* __restrict__ snd,
+__global__ void LST_LB(256, 3) k_slot_xd_sp_sc(const int* __restrict__ rptr, const int* __restrict__ snd,
                                                           const int* __restrict__ ps, const int* __restrict__ sp_idx,
                                                           const T* __restrict__ sp_u, const T* __restrict__ G,
                                                           const T* __restrict__ A, const T* __restrict__ X,
@@ -2256,7 +2254,7 @@ __global__ void __launch_bounds__(256) k_force_node(const int* __restrict__ rptr
         }
         // warp sums: 16 + 1 values; a transposing butterfly leaves gp[m] summed on lane m (m < 16)
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
         {
             // round 1 (offset 16): lanes < 16 keep m < 8 ... generic form: exchange halves
             T a8[8];
@@ -2265,7 +2263,7 @@ __global__ void __launch_bounds__(256) k_force_node(const int* __restrict__ rptr
             for (int j = 0; j < 8; ++j) {
                 T send = up ? gp[j] : gp[j + 8];
                 T keep = up ? gp[j + 8] : gp[j];
-                a8[j] = keep + __shfl_xor_sync(0xffffffffu, send, 16);
+                a8[j] = keep + loup_shfl_xor32(send, 16);
             }   // lane holds m = j + 8 * up
             T a4[4];
             const bool b8 = lane & 8;
@@ -2273,7 +2271,7 @@ __global__ void __launch_bounds__(256) k_force_node(const int* __restrict__ rptr
             for (int j = 0; j < 4; ++j) {
                 T send = b8 ? a8[j] : a8[j + 4];
                 T keep = b8 ? a8[j + 4] : a8[j];
-                a4[j] = keep + __shfl_xor_sync(0xffffffffu, send, 8);
+                a4[j] = keep + loup_shfl_xor32(send, 8);
             }   // m = j + 4 b8 + 8 up
             T a2[2];
             const bool b4 = lane & 4;
@@ -2281,12 +2279,12 @@ __global__ void __launch_bounds__(256) k_force_node(const int* __restrict__ rptr
             for (int j = 0; j < 2; ++j) {
                 T send = b4 ? a4[j] : a4[j + 2];
                 T keep = b4 ? a4[j + 2] : a4[j];
-                a2[j] = keep + __shfl_xor_sync(0xffffffffu, send, 4);
+                a2[j] = keep + loup_shfl_xor32(send, 4);
             }   // m = j + 2 b4 + 4 b8 + 8 up
             const bool b2 = lane & 2;
-            T a1 = (b2 ? a2[1] : a2[0]) + __shfl_xor_sync(0xffffffffu, b2 ? a2[0] : a2[1], 2);
+            T a1 = (b2 ? a2[1] : a2[0]) + loup_shfl_xor32(b2 ? a2[0] : a2[1], 2);
             // m = b2 + 2 b4 + 4 b8 + 8 up; sum the pair of lanes differing in bit 0
-            a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+            a1 += loup_shfl_xor32(a1, 1);
             const int mine = ((lane >> 1) & 1) + 2 * ((lane >> 2) & 1) + 4 * ((lane >> 3) & 1) + 8 * ((lane >> 4) & 1);
             // lanes 2k and 2k+1 both hold component mine; gather component m from lane 2 * idx(m)
             T gm = T(0);
@@ -2296,7 +2294,7 @@ __global__ void __launch_bounds__(256) k_force_node(const int* __restrict__ rptr
                 const int m = lane;
                 src = ((m & 1) << 1) | (((m >> 1) & 1) << 2) | (((m >> 2) & 1) << 3) | (((m >> 3) & 1) << 4);
             }
-            gm = __shfl_sync(0xffffffffu, a1, src);
+            gm = loup_shfl32(a1, src);
             (void)mine;
             if constexpr (PASS == 1) {
                 if (lane < 16) gy[16L * e + lane] = gm;
@@ -2318,30 +2316,30 @@ __global__ void __launch_bounds__(256) k_force_node(const int* __restrict__ rptr
                 }
 #pragma unroll
                 for (int o = 8; o > 0; o >>= 1) {
-                    a0 += __shfl_xor_sync(0xffffffffu, a0, o);
-                    a1 += __shfl_xor_sync(0xffffffffu, a1, o);
-                    a2 += __shfl_xor_sync(0xffffffffu, a2, o);
+                    a0 += loup_shfl_xor32(a0, o);
+                    a1 += loup_shfl_xor32(a1, o);
+                    a2 += loup_shfl_xor32(a2, o);
                 }
                 const T* u = U + 3L * e;
-                g0 = __shfl_sync(0xffffffffu, a0, 0) + sp * u[0];
-                g1 = __shfl_sync(0xffffffffu, a1, 0) + sp * u[1];
-                g2 = __shfl_sync(0xffffffffu, a2, 0) + sp * u[2];
+                g0 = loup_shfl32(a0, 0) + sp * u[0];
+                g1 = loup_shfl32(a1, 0) + sp * u[1];
+                g2 = loup_shfl32(a2, 0) + sp * u[2];
                 if (lane < 3) g[3L * e + lane] = lane == 0 ? g0 : lane == 1 ? g1 : g2;
             } else {
                 // g = s U + JY^T gy (lanes 0..2 one Cartesian component each, gy from lanes 0..15)
                 T gk = T(0);
 #pragma unroll
                 for (int m = 0; m < 16; ++m) {
-                    const T gym = __shfl_sync(0xffffffffu, gm, m);
+                    const T gym = loup_shfl32(gm, m);
                     if (lane < 3) gk += gym * JY[48L * e + 3 * m + lane];
                 }
                 if (lane < 3) {
                     gk += sp * U[3 * e + lane];
                     g[3L * e + lane] = gk;
                 }
-                g0 = __shfl_sync(0xffffffffu, gk, 0);
-                g1 = __shfl_sync(0xffffffffu, gk, 1);
-                g2 = __shfl_sync(0xffffffffu, gk, 2);
+                g0 = loup_shfl32(gk, 0);
+                g1 = loup_shfl32(gk, 1);
+                g2 = loup_shfl32(gk, 2);
             }
             if (se && lane == 0) se[e] = sp;
             if (lane == 0) {
@@ -2439,7 +2437,7 @@ __global__ void __launch_bounds__(256) k_force_node_pair(const int* __restrict__
             }
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
         {
             T a8[8];
             const bool up = lane & 16;
@@ -2447,7 +2445,7 @@ __global__ void __launch_bounds__(256) k_force_node_pair(const int* __restrict__
             for (int j = 0; j < 8; ++j) {
                 T send = up ? gp[j] : gp[j + 8];
                 T keep = up ? gp[j + 8] : gp[j];
-                a8[j] = keep + __shfl_xor_sync(0xffffffffu, send, 16);
+                a8[j] = keep + loup_shfl_xor32(send, 16);
             }
             T a4[4];
             const bool b8 = lane & 8;
@@ -2455,7 +2453,7 @@ __global__ void __launch_bounds__(256) k_force_node_pair(const int* __restrict__
             for (int j = 0; j < 4; ++j) {
                 T send = b8 ? a8[j] : a8[j + 4];
                 T keep = b8 ? a8[j + 4] : a8[j];
-                a4[j] = keep + __shfl_xor_sync(0xffffffffu, send, 8);
+                a4[j] = keep + loup_shfl_xor32(send, 8);
             }
             T a2[2];
             const bool b4 = lane & 4;
@@ -2463,19 +2461,19 @@ __global__ void __launch_bounds__(256) k_force_node_pair(const int* __restrict__
             for (int j = 0; j < 2; ++j) {
                 T send = b4 ? a4[j] : a4[j + 2];
                 T keep = b4 ? a4[j + 2] : a4[j];
-                a2[j] = keep + __shfl_xor_sync(0xffffffffu, send, 4);
+                a2[j] = keep + loup_shfl_xor32(send, 4);
             }
             const bool b2 = lane & 2;
-            T a1 = (b2 ? a2[1] : a2[0]) + __shfl_xor_sync(0xffffffffu, b2 ? a2[0] : a2[1], 2);
-            a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+            T a1 = (b2 ? a2[1] : a2[0]) + loup_shfl_xor32(b2 ? a2[0] : a2[1], 2);
+            a1 += loup_shfl_xor32(a1, 1);
             int src = 0;
             if (lane < 16) {
                 const int m = lane;
                 src = ((m & 1) << 1) | (((m >> 1) & 1) << 2) | (((m >> 2) & 1) << 3) | (((m >> 3) & 1) << 4);
             }
-            const T gm = __shfl_sync(0xffffffffu, a1, src);
+            const T gm = loup_shfl32(a1, src);
 #pragma unroll
-            for (int m = 1; m < 16; ++m) gp[m] = __shfl_sync(0xffffffffu, gm, m);
+            for (int m = 1; m < 16; ++m) gp[m] = loup_shfl32(gm, m);
             if (lane == 0) {
                 T ux, uy, uz, rinv;
                 if constexpr (std::is_same<T, float>::value) {
@@ -2611,7 +2609,7 @@ __global__ void __launch_bounds__(256) k_force_node_pair_sp(
             }
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
         {
             T a8[8];
             const bool up = lane & 16;
@@ -2619,7 +2617,7 @@ __global__ void __launch_bounds__(256) k_force_node_pair_sp(
             for (int j = 0; j < 8; ++j) {
                 T send = up ? gp[j] : gp[j + 8];
                 T keep = up ? gp[j + 8] : gp[j];
-                a8[j] = keep + __shfl_xor_sync(0xffffffffu, send, 16);
+                a8[j] = keep + loup_shfl_xor32(send, 16);
             }
             T a4[4];
             const bool b8 = lane & 8;
@@ -2627,7 +2625,7 @@ __global__ void __launch_bounds__(256) k_force_node_pair_sp(
             for (int j = 0; j < 4; ++j) {
                 T send = b8 ? a8[j] : a8[j + 4];
                 T keep = b8 ? a8[j + 4] : a8[j];
-                a4[j] = keep + __shfl_xor_sync(0xffffffffu, send, 8);
+                a4[j] = keep + loup_shfl_xor32(send, 8);
             }
             T a2[2];
             const bool b4 = lane & 4;
@@ -2635,19 +2633,19 @@ __global__ void __launch_bounds__(256) k_force_node_pair_sp(
             for (int j = 0; j < 2; ++j) {
                 T send = b4 ? a4[j] : a4[j + 2];
                 T keep = b4 ? a4[j + 2] : a4[j];
-                a2[j] = keep + __shfl_xor_sync(0xffffffffu, send, 4);
+                a2[j] = keep + loup_shfl_xor32(send, 4);
             }
             const bool b2 = lane & 2;
-            T a1 = (b2 ? a2[1] : a2[0]) + __shfl_xor_sync(0xffffffffu, b2 ? a2[0] : a2[1], 2);
-            a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+            T a1 = (b2 ? a2[1] : a2[0]) + loup_shfl_xor32(b2 ? a2[0] : a2[1], 2);
+            a1 += loup_shfl_xor32(a1, 1);
             int src = 0;
             if (lane < 16) {
                 const int m = lane;
                 src = ((m & 1) << 1) | (((m >> 1) & 1) << 2) | (((m >> 2) & 1) << 3) | (((m >> 3) & 1) << 4);
             }
-            const T gm = __shfl_sync(0xffffffffu, a1, src);
+            const T gm = loup_shfl32(a1, src);
 #pragma unroll
-            for (int m = 1; m < 16; ++m) gp[m] = __shfl_sync(0xffffffffu, gm, m);
+            for (int m = 1; m < 16; ++m) gp[m] = loup_shfl32(gm, m);
             if (lane == 0) {
                 T ux, uy, uz, rinv;
                 if constexpr (std::is_same<T, float>::value) {
@@ -2767,31 +2765,31 @@ __global__ void __launch_bounds__(64) k_force_node_pair_sp64(
             sp += sgn * q1 * tt[1] + q2 * tt[2] + sgn * q3 * tt[3];
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
         T a8[8];
         const bool up = lane & 16;
 #pragma unroll
         for (int j = 0; j < 8; ++j)
-            a8[j] = (up ? gp[j + 8] : gp[j]) + __shfl_xor_sync(0xffffffffu, up ? gp[j] : gp[j + 8], 16);
+            a8[j] = (up ? gp[j + 8] : gp[j]) + loup_shfl_xor32(up ? gp[j] : gp[j + 8], 16);
         T a4[4];
         const bool b8 = lane & 8;
 #pragma unroll
         for (int j = 0; j < 4; ++j)
-            a4[j] = (b8 ? a8[j + 4] : a8[j]) + __shfl_xor_sync(0xffffffffu, b8 ? a8[j] : a8[j + 4], 8);
+            a4[j] = (b8 ? a8[j + 4] : a8[j]) + loup_shfl_xor32(b8 ? a8[j] : a8[j + 4], 8);
         T a2[2];
         const bool b4 = lane & 4;
 #pragma unroll
         for (int j = 0; j < 2; ++j)
-            a2[j] = (b4 ? a4[j + 2] : a4[j]) + __shfl_xor_sync(0xffffffffu, b4 ? a4[j] : a4[j + 2], 4);
+            a2[j] = (b4 ? a4[j + 2] : a4[j]) + loup_shfl_xor32(b4 ? a4[j] : a4[j + 2], 4);
         const bool b2 = lane & 2;
-        T a1 = (b2 ? a2[1] : a2[0]) + __shfl_xor_sync(0xffffffffu, b2 ? a2[0] : a2[1], 2);
-        a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+        T a1 = (b2 ? a2[1] : a2[0]) + loup_shfl_xor32(b2 ? a2[0] : a2[1], 2);
+        a1 += loup_shfl_xor32(a1, 1);
         int src = 0;
         if (lane < 16) {
             const int m = lane;
             src = ((m & 1) << 1) | (((m >> 1) & 1) << 2) | (((m >> 2) & 1) << 3) | (((m >> 3) & 1) << 4);
         }
-        T gm = __shfl_sync(0xffffffffu, a1, src);
+        T gm = loup_shfl32(a1, src);
         if (warp == 1) {
             if (lane < 16) sw[lane] = gm;
             if (lane == 0) sw[16] = sp;
@@ -2801,7 +2799,7 @@ __global__ void __launch_bounds__(64) k_force_node_pair_sp64(
             if (lane < 16) gm += sw[lane];
             if (lane == 0) sp += sw[16];
 #pragma unroll
-            for (int m = 1; m < 16; ++m) gp[m] = __shfl_sync(0xffffffffu, gm, m);
+            for (int m = 1; m < 16; ++m) gp[m] = loup_shfl32(gm, m);
             if (lane == 0) {
                 T ux, uy, uz, rinv;
                 if constexpr (std::is_same<T, float>::value) {
@@ -2937,31 +2935,31 @@ __global__ void __launch_bounds__(64) k_force_pair_sp64(
             sp += q1 * tt[1] + q2 * tt[2] + q3 * tt[3];
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
         T a8[8];
         const bool up = lane & 16;
 #pragma unroll
         for (int j = 0; j < 8; ++j)
-            a8[j] = (up ? gp[j + 8] : gp[j]) + __shfl_xor_sync(0xffffffffu, up ? gp[j] : gp[j + 8], 16);
+            a8[j] = (up ? gp[j + 8] : gp[j]) + loup_shfl_xor32(up ? gp[j] : gp[j + 8], 16);
         T a4[4];
         const bool b8 = lane & 8;
 #pragma unroll
         for (int j = 0; j < 4; ++j)
-            a4[j] = (b8 ? a8[j + 4] : a8[j]) + __shfl_xor_sync(0xffffffffu, b8 ? a8[j] : a8[j + 4], 8);
+            a4[j] = (b8 ? a8[j + 4] : a8[j]) + loup_shfl_xor32(b8 ? a8[j] : a8[j + 4], 8);
         T a2[2];
         const bool b4 = lane & 4;
 #pragma unroll
         for (int j = 0; j < 2; ++j)
-            a2[j] = (b4 ? a4[j + 2] : a4[j]) + __shfl_xor_sync(0xffffffffu, b4 ? a4[j] : a4[j + 2], 4);
+            a2[j] = (b4 ? a4[j + 2] : a4[j]) + loup_shfl_xor32(b4 ? a4[j] : a4[j + 2], 4);
         const bool b2 = lane & 2;
-        T a1 = (b2 ? a2[1] : a2[0]) + __shfl_xor_sync(0xffffffffu, b2 ? a2[0] : a2[1], 2);
-        a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+        T a1 = (b2 ? a2[1] : a2[0]) + loup_shfl_xor32(b2 ? a2[0] : a2[1], 2);
+        a1 += loup_shfl_xor32(a1, 1);
         int src = 0;
         if (lane < 16) {
             const int m = lane;
             src = ((m & 1) << 1) | (((m >> 1) & 1) << 2) | (((m >> 2) & 1) << 3) | (((m >> 3) & 1) << 4);
         }
-        T gm = __shfl_sync(0xffffffffu, a1, src);
+        T gm = loup_shfl32(a1, src);
         if (warp == 1) {
             if (lane < 16) sw[lane] = gm;
             if (lane == 0) sw[16] = sp;
@@ -2971,7 +2969,7 @@ __global__ void __launch_bounds__(64) k_force_pair_sp64(
             if (lane < 16) gm += sw[lane];
             if (lane == 0) sp += sw[16];
 #pragma unroll
-            for (int m = 1; m < 16; ++m) gp[m] = __shfl_sync(0xffffffffu, gm, m);
+            for (int m = 1; m < 16; ++m) gp[m] = loup_shfl32(gm, m);
             if (lane == 0) {
                 T ux, uy, uz, rinv;
                 if constexpr (std::is_same<T, float>::value) {
@@ -3116,31 +3114,31 @@ __global__ void __launch_bounds__(64) k_force_kb(
             }
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
         T a8[8];
         const bool up = lane & 16;
 #pragma unroll
         for (int j = 0; j < 8; ++j)
-            a8[j] = (up ? gp[j + 8] : gp[j]) + __shfl_xor_sync(0xffffffffu, up ? gp[j] : gp[j + 8], 16);
+            a8[j] = (up ? gp[j + 8] : gp[j]) + loup_shfl_xor32(up ? gp[j] : gp[j + 8], 16);
         T a4[4];
         const bool b8 = lane & 8;
 #pragma unroll
         for (int j = 0; j < 4; ++j)
-            a4[j] = (b8 ? a8[j + 4] : a8[j]) + __shfl_xor_sync(0xffffffffu, b8 ? a8[j] : a8[j + 4], 8);
+            a4[j] = (b8 ? a8[j + 4] : a8[j]) + loup_shfl_xor32(b8 ? a8[j] : a8[j + 4], 8);
         T a2[2];
         const bool b4 = lane & 4;
 #pragma unroll
         for (int j = 0; j < 2; ++j)
-            a2[j] = (b4 ? a4[j + 2] : a4[j]) + __shfl_xor_sync(0xffffffffu, b4 ? a4[j] : a4[j + 2], 4);
+            a2[j] = (b4 ? a4[j + 2] : a4[j]) + loup_shfl_xor32(b4 ? a4[j] : a4[j + 2], 4);
         const bool b2 = lane & 2;
-        T a1 = (b2 ? a2[1] : a2[0]) + __shfl_xor_sync(0xffffffffu, b2 ? a2[0] : a2[1], 2);
-        a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+        T a1 = (b2 ? a2[1] : a2[0]) + loup_shfl_xor32(b2 ? a2[0] : a2[1], 2);
+        a1 += loup_shfl_xor32(a1, 1);
         int src = 0;
         if (lane < 16) {
             const int m = lane;
             src = ((m & 1) << 1) | (((m >> 1) & 1) << 2) | (((m >> 2) & 1) << 3) | (((m >> 3) & 1) << 4);
         }
-        T gm = __shfl_sync(0xffffffffu, a1, src);
+        T gm = loup_shfl32(a1, src);
         if (warp == 1) {
             if (lane < 16) sw[sb][lane] = gm;
             if (lane == 0) sw[sb][16] = sp;
@@ -3150,7 +3148,7 @@ __global__ void __launch_bounds__(64) k_force_kb(
             if (lane < 16) gm += sw[sb][lane];
             if (lane == 0) sp += sw[sb][16];
 #pragma unroll
-            for (int m = 1; m < 16; ++m) gp[m] = __shfl_sync(0xffffffffu, gm, m);
+            for (int m = 1; m < 16; ++m) gp[m] = loup_shfl32(gm, m);
             if (lane == 0) {
                 T y[16];
                 ld16(YP + 16L * p, y);
@@ -3310,33 +3308,33 @@ __global__ void __launch_bounds__(256) k_force_pair_sp(
             }
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+        for (int o = 16; o > 0; o >>= 1) sp += loup_shfl_xor32(sp, o);
         T a8[8];
         const bool up = lane & 16;
 #pragma unroll
         for (int j = 0; j < 8; ++j)
-            a8[j] = (up ? gp[j + 8] : gp[j]) + __shfl_xor_sync(0xffffffffu, up ? gp[j] : gp[j + 8], 16);
+            a8[j] = (up ? gp[j + 8] : gp[j]) + loup_shfl_xor32(up ? gp[j] : gp[j + 8], 16);
         T a4[4];
         const bool b8 = lane & 8;
 #pragma unroll
         for (int j = 0; j < 4; ++j)
-            a4[j] = (b8 ? a8[j + 4] : a8[j]) + __shfl_xor_sync(0xffffffffu, b8 ? a8[j] : a8[j + 4], 8);
+            a4[j] = (b8 ? a8[j + 4] : a8[j]) + loup_shfl_xor32(b8 ? a8[j] : a8[j + 4], 8);
         T a2[2];
         const bool b4 = lane & 4;
 #pragma unroll
         for (int j = 0; j < 2; ++j)
-            a2[j] = (b4 ? a4[j + 2] : a4[j]) + __shfl_xor_sync(0xffffffffu, b4 ? a4[j] : a4[j + 2], 4);
+            a2[j] = (b4 ? a4[j + 2] : a4[j]) + loup_shfl_xor32(b4 ? a4[j] : a4[j + 2], 4);
         const bool b2 = lane & 2;
-        T a1 = (b2 ? a2[1] : a2[0]) + __shfl_xor_sync(0xffffffffu, b2 ? a2[0] : a2[1], 2);
-        a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+        T a1 = (b2 ? a2[1] : a2[0]) + loup_shfl_xor32(b2 ? a2[0] : a2[1], 2);
+        a1 += loup_shfl_xor32(a1, 1);
         int src = 0;
         if (lane < 16) {
             const int m = lane;
             src = ((m & 1) << 1) | (((m >> 1) & 1) << 2) | (((m >> 2) & 1) << 3) | (((m >> 3) & 1) << 4);
         }
-        const T gm = __shfl_sync(0xffffffffu, a1, src);
+        const T gm = loup_shfl32(a1, src);
 #pragma unroll
-        for (int m = 1; m < 16; ++m) gp[m] = __shfl_sync(0xffffffffu, gm, m);
+        for (int m = 1; m < 16; ++m) gp[m] = loup_shfl32(gm, m);
         if (lane == 0) {
             T ux, uy, uz, rinv;
             if constexpr (std::is_same<T, float>::value) {
@@ -3401,9 +3399,9 @@ __global__ void k_forces_pair_w(const T* g, const int* rptr, const int* pidx, co
     }
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
-        d0 += __shfl_xor_sync(0xffffffffu, d0, o);
-        d1 += __shfl_xor_sync(0xffffffffu, d1, o);
-        d2 += __shfl_xor_sync(0xffffffffu, d2, o);
+        d0 += loup_shfl_xor32(d0, o);
+        d1 += loup_shfl_xor32(d1, o);
+        d2 += loup_shfl_xor32(d2, o);
     }
     if (lane < 3) F[3L * n + lane] = core_f[3L * n + lane] - (lane == 0 ? d0 : lane == 1 ? d1 : d2);
 }
@@ -3432,15 +3430,15 @@ __global__ void k_edge_vec(const T* se, const T* gy, const T* U, const T* JY, T*
     } else {
         for (int k = 0; k < 9; ++k) v[k] = T(0);
     }
-    int g0 = __shfl_sync(0xffffffffu, gr, 0);
-    int glast = __shfl_sync(0xffffffffu, gr, 31);
-    bool uni = __all_sync(0xffffffffu, gr == g0 || gr == -1) && g0 >= 0;
+    int g0 = loup_shfl32(gr, 0);
+    int glast = loup_shfl32(gr, 31);
+    bool uni = loup_all32(gr == g0 || gr == -1) && g0 >= 0;
     (void)glast;
     if (uni) {
 #pragma unroll
         for (int k = 0; k < 9; ++k) {
             T x = v[k];
-            for (int o = 16; o > 0; o >>= 1) x += __shfl_xor_sync(0xffffffffu, x, o);
+            for (int o = 16; o > 0; o >>= 1) x += loup_shfl_xor32(x, o);
             v[k] = x;
         }
         if ((threadIdx.x & 31) == 0)
@@ -4017,7 +4015,7 @@ __global__ void k_prod_rev1_dir_u(const A16* B, const T* Wu, const int* spc, con
 // 128 threads = 2 atom-lanes (64 threads/atom, 1 ch/thread -> ZERO double-channel spill, <=96 regs, 2x occupancy!):
 // loads Wu[s] ONCE into 3.3 KB smem and accumulates gWu in 6.6 KB smem across 8-16 atoms -> 16x fewer Wu loads & atomics!
 template <typename H>
-__global__ void __launch_bounds__(128, 4) k_prod_rev2_spc64(const H* __restrict__ B, const float* __restrict__ Wu,
+__global__ void LST_LB(128, 4) k_prod_rev2_spc64(const H* __restrict__ B, const float* __restrict__ Wu,
                                                             const int* __restrict__ spc_off,
                                                             const int* __restrict__ spc_idx,
                                                             const int* __restrict__ spc_tiles32,
@@ -4090,7 +4088,7 @@ __global__ void __launch_bounds__(128, 4) k_prod_rev2_spc64(const H* __restrict_
 //   - loads Wu[s] ONCE into smem (3.3 KB -> 8x-16x fewer Wu global loads!),
 //   - accumulates gWu in smem (13.3 KB -> 0 extra regs, 1 barrier total, 8x-16x fewer gWu L2 atomics!).
 template <typename H>
-__global__ void __launch_bounds__(128, 4) k_prod_rev2_h2(const H* __restrict__ B, const float* __restrict__ Wu,
+__global__ void LST_LB(128, 4) k_prod_rev2_h2(const H* __restrict__ B, const float* __restrict__ Wu,
                                                          const int* __restrict__ spc_off,
                                                          const int* __restrict__ spc_idx,
                                                          const int* __restrict__ spc_tiles32,
@@ -4450,9 +4448,9 @@ __global__ void k_loss(const T* Eg, const T* core_e, const T* e_ref, const T* n_
         }
     }
     for (int o = 16; o > 0; o >>= 1) {
-        le += __shfl_xor_sync(0xffffffffu, le, o);
-        lf += __shfl_xor_sync(0xffffffffu, lf, o);
-        ls += __shfl_xor_sync(0xffffffffu, ls, o);
+        le += loup_shfl_xor32(le, o);
+        lf += loup_shfl_xor32(lf, o);
+        ls += loup_shfl_xor32(ls, o);
     }
     int w = threadIdx.x / 32, lane = threadIdx.x % 32;
     if (lane == 0) {
@@ -4581,8 +4579,8 @@ __global__ void __launch_bounds__(256) k_loss_par(const T* __restrict__ Eg, cons
                                 int cv = rcnt[s];
 #pragma unroll
                                 for (int o = 16; o > 0; o >>= 1) {
-                                    sv += __shfl_xor_sync(0xffffffffu, sv, o);
-                                    cv += __shfl_xor_sync(0xffffffffu, cv, o);
+                                    sv += loup_shfl_xor32(sv, o);
+                                    cv += loup_shfl_xor32(cv, o);
                                 }
                                 if (lane_ei == 0) {
                                     sw_sum[w_ei_idx][s] = (double)sv;
@@ -4670,8 +4668,8 @@ __global__ void __launch_bounds__(256) k_loss_par(const T* __restrict__ Eg, cons
                         int cv = rcnt[s];
 #pragma unroll
                         for (int o = 16; o > 0; o >>= 1) {
-                            sv += __shfl_xor_sync(0xffffffffu, sv, o);
-                            cv += __shfl_xor_sync(0xffffffffu, cv, o);
+                            sv += loup_shfl_xor32(sv, o);
+                            cv += loup_shfl_xor32(cv, o);
                         }
                         if (lane_ei == 0) {
                             sw_sum[w_ei_idx][s] = sv;
@@ -4740,8 +4738,8 @@ __global__ void __launch_bounds__(256) k_loss_par(const T* __restrict__ Eg, cons
                         int cv = rcnt[s];
 #pragma unroll
                         for (int o = 16; o > 0; o >>= 1) {
-                            sv += __shfl_xor_sync(0xffffffffu, sv, o);
-                            cv += __shfl_xor_sync(0xffffffffu, cv, o);
+                            sv += loup_shfl_xor32(sv, o);
+                            cv += loup_shfl_xor32(cv, o);
                         }
                         if (lane_ei == 0) {
                             sw_sum[w_ei_idx][s] = sv;
@@ -4784,7 +4782,7 @@ __global__ void __launch_bounds__(256) k_loss_par(const T* __restrict__ Eg, cons
                         sw_sum[w_ei_idx][lane_ei] = 0.0;
                         sw_cnt[w_ei_idx][lane_ei] = 0;
                     }
-                    __syncwarp();
+                    loup_sync32();
                     for (int base = 0; base < N; base += 256) {
                         const int n = base + tid;
                         int key = -1;
@@ -4796,14 +4794,14 @@ __global__ void __launch_bounds__(256) k_loss_par(const T* __restrict__ Eg, cons
                                 r = (double)ne[n] - (double)ei_ref[n];
                             }
                         }
-                        unsigned todo = __ballot_sync(0xffffffffu, key >= 0);
+                        unsigned todo = loup_ballot32(key >= 0);
                         while (todo) {
                             const int lead = __ffs(todo) - 1;
-                            const int k_cur = __shfl_sync(0xffffffffu, key, lead);
-                            const unsigned grp = todo & __ballot_sync(0xffffffffu, key == k_cur);
+                            const int k_cur = loup_shfl32(key, lead);
+                            const unsigned grp = todo & loup_ballot32(key == k_cur);
                             double v = (key == k_cur) ? r : 0.0;
 #pragma unroll
-                            for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+                            for (int o = 16; o > 0; o >>= 1) v += loup_shfl_xor32(v, o);
                             if (lane_ei == lead) {
                                 sw_sum[w_ei_idx][k_cur] += v;
                                 sw_cnt[w_ei_idx][k_cur] += __popc(grp);
@@ -4858,13 +4856,13 @@ __global__ void __launch_bounds__(256) k_loss_par(const T* __restrict__ Eg, cons
                                 r = (double)ne[n] - (double)ei_ref[n];
                             }
                         }
-                        unsigned todo = __ballot_sync(0xffffffffu, key >= 0);
+                        unsigned todo = loup_ballot32(key >= 0);
                         while (todo) {
                             const int lead = __ffs(todo) - 1;
-                            const int k_cur = __shfl_sync(0xffffffffu, key, lead);
-                            const unsigned grp = todo & __ballot_sync(0xffffffffu, key == k_cur);
+                            const int k_cur = loup_shfl32(key, lead);
+                            const unsigned grp = todo & loup_ballot32(key == k_cur);
                             double v = (key == k_cur) ? r : 0.0;
-                            for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+                            for (int o = 16; o > 0; o >>= 1) v += loup_shfl_xor32(v, o);
                             if (lane_ei == lead) {
                                 atomicAdd(s_sum + k_cur, v);
                                 atomicAdd(s_cnt + k_cur, __popc(grp));
@@ -4911,14 +4909,14 @@ __global__ void __launch_bounds__(256) k_loss_par(const T* __restrict__ Eg, cons
         }
     }
     for (int o = 16; o > 0; o >>= 1) {
-        if ((int)blockIdx.x < f_nblk) lf += __shfl_xor_sync(0xffffffffu, lf, o);
-        if (d_fmax) fmax_t = fmaxf(fmax_t, __shfl_xor_sync(0xffffffffu, fmax_t, o));
+        if ((int)blockIdx.x < f_nblk) lf += loup_shfl_xor32(lf, o);
+        if (d_fmax) fmax_t = fmaxf(fmax_t, loup_shfl_xor32(fmax_t, o));
         if (blockIdx.x == 0) {
-            le += __shfl_xor_sync(0xffffffffu, le, o);
-            ls += __shfl_xor_sync(0xffffffffu, ls, o);
+            le += loup_shfl_xor32(le, o);
+            ls += loup_shfl_xor32(ls, o);
         }
         if constexpr (HAS_EI) {
-            if ((int)blockIdx.x == ei_blk) lei += __shfl_xor_sync(0xffffffffu, lei, o);
+            if ((int)blockIdx.x == ei_blk) lei += loup_shfl_xor32(lei, o);
         }
     }
     const int w = tid >> 5, lane = tid & 31;
@@ -5048,8 +5046,8 @@ __global__ void __launch_bounds__(256) k_loss_1blk(
     if (w == 0) {
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) {
-            le += __shfl_xor_sync(0xffffffffu, le, o);
-            ls += __shfl_xor_sync(0xffffffffu, ls, o);
+            le += loup_shfl_xor32(le, o);
+            ls += loup_shfl_xor32(ls, o);
         }
         if (lane == 0) {
             s_le_ls[0] = le;
@@ -5099,8 +5097,8 @@ __global__ void __launch_bounds__(256) k_loss_1blk(
                 int cv = rcnt[s];
 #pragma unroll
                 for (int o = 16; o > 0; o >>= 1) {
-                    sv += __shfl_xor_sync(0xffffffffu, sv, o);
-                    cv += __shfl_xor_sync(0xffffffffu, cv, o);
+                    sv += loup_shfl_xor32(sv, o);
+                    cv += loup_shfl_xor32(cv, o);
                 }
                 if (lane == 0) {
                     sw_sum[w][s] = sv;
@@ -5141,9 +5139,9 @@ __global__ void __launch_bounds__(256) k_loss_1blk(
 
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
-        lf += __shfl_xor_sync(0xffffffffu, lf, o);
-        if constexpr (HAS_EI) lei += __shfl_xor_sync(0xffffffffu, lei, o);
-        if (d_scot) fmax_t = fmaxf(fmax_t, __shfl_xor_sync(0xffffffffu, fmax_t, o));
+        lf += loup_shfl_xor32(lf, o);
+        if constexpr (HAS_EI) lei += loup_shfl_xor32(lei, o);
+        if (d_scot) fmax_t = fmaxf(fmax_t, loup_shfl_xor32(fmax_t, o));
     }
     if (lane == 0) {
         red_f[w] = lf;
@@ -5233,8 +5231,8 @@ __global__ void __launch_bounds__(256) k_loss_2blk(
         if (w == 0 && G1 > 1) {
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1) {
-                le += __shfl_xor_sync(0xffffffffu, le, o);
-                ls += __shfl_xor_sync(0xffffffffu, ls, o);
+                le += loup_shfl_xor32(le, o);
+                ls += loup_shfl_xor32(ls, o);
             }
         }
         const T fcoef = lwp[1] * T(2) / (T(3) * nr);
@@ -5250,8 +5248,8 @@ __global__ void __launch_bounds__(256) k_loss_2blk(
         }
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) {
-            lf += __shfl_xor_sync(0xffffffffu, lf, o);
-            if (d_scot) fmax_t = fmaxf(fmax_t, __shfl_xor_sync(0xffffffffu, fmax_t, o));
+            lf += loup_shfl_xor32(lf, o);
+            if (d_scot) fmax_t = fmaxf(fmax_t, loup_shfl_xor32(fmax_t, o));
         }
         if (lane == 0) {
             red[w] = lf;
@@ -5342,8 +5340,8 @@ __global__ void __launch_bounds__(256) k_loss_2blk(
                     int cv = rcnt[s];
 #pragma unroll
                     for (int o = 16; o > 0; o >>= 1) {
-                        sv += __shfl_xor_sync(0xffffffffu, sv, o);
-                        cv += __shfl_xor_sync(0xffffffffu, cv, o);
+                        sv += loup_shfl_xor32(sv, o);
+                        cv += loup_shfl_xor32(cv, o);
                     }
                     if (lane == 0) {
                         sw_sum[w][s] = (double)sv;
@@ -5404,8 +5402,8 @@ __global__ void __launch_bounds__(256) k_loss_2blk(
                     int cv = rcnt[s];
 #pragma unroll
                     for (int o = 16; o > 0; o >>= 1) {
-                        sv += __shfl_xor_sync(0xffffffffu, sv, o);
-                        cv += __shfl_xor_sync(0xffffffffu, cv, o);
+                        sv += loup_shfl_xor32(sv, o);
+                        cv += loup_shfl_xor32(cv, o);
                     }
                     if (lane == 0) {
                         sw_sum[w][s] = sv;
@@ -5444,8 +5442,8 @@ __global__ void __launch_bounds__(256) k_loss_2blk(
             }
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1) {
-                lei += __shfl_xor_sync(0xffffffffu, lei, o);
-                if (d_scot) fmax_t = fmaxf(fmax_t, __shfl_xor_sync(0xffffffffu, fmax_t, o));
+                lei += loup_shfl_xor32(lei, o);
+                if (d_scot) fmax_t = fmaxf(fmax_t, loup_shfl_xor32(fmax_t, o));
             }
             if (lane == 0) {
                 red[w] = lei;
@@ -5516,6 +5514,12 @@ __global__ void __launch_bounds__(256) k_loss_1blk_f32(
 
     float le = 0.f, ls = 0.f;
     if constexpr (HAS_EI) {
+#if defined(LOUP_HIP)
+        // AMD GPUs lack partial named barriers (bar.sync 1, 128); synchronize the full 256-thread workgroup uniformly.
+        const double w_ei = d_wei ? d_wei[s_cur] : const_wei;
+        float r_c[4] = {0.f, 0.f, 0.f, 0.f};
+        int s_c[4] = {-1, -1, -1, -1};
+        float fgcoef = 0.f;
         if (tid < 128) {
             float fmax_t = 0.f;
             if (tid < G1) {
@@ -5552,8 +5556,8 @@ __global__ void __launch_bounds__(256) k_loss_1blk_f32(
             if (w == 0 && G1 > 1) {
 #pragma unroll
                 for (int o = 16; o > 0; o >>= 1) {
-                    le += __shfl_xor_sync(0xffffffffu, le, o);
-                    ls += __shfl_xor_sync(0xffffffffu, ls, o);
+                    le += loup_shfl_xor32(le, o);
+                    ls += loup_shfl_xor32(ls, o);
                 }
             }
             const float fcoef = lwp[1] * 2.f / (3.f * nr);
@@ -5570,8 +5574,156 @@ __global__ void __launch_bounds__(256) k_loss_1blk_f32(
             }
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1) {
-                lf += __shfl_xor_sync(0xffffffffu, lf, o);
-                if (d_scot) fmax_t = fmaxf(fmax_t, __shfl_xor_sync(0xffffffffu, fmax_t, o));
+                lf += loup_shfl_xor32(lf, o);
+                if (d_scot) fmax_t = fmaxf(fmax_t, loup_shfl_xor32(fmax_t, o));
+            }
+            if (lane == 0) {
+                red_f[w] = lf;
+                if (d_scot) red_m[w] = fmax_t;
+            }
+        } else {
+            const int ltid = tid - 128;
+            const int lw_idx = w - 4;
+            if (w_ei <= 0.0) {
+                for (int n = ltid; n < N; n += 128) Enb[n] = 0.f;
+                if (lane == 0) {
+                    red_ei[lw_idx] = 0.f;
+                    if (d_scot) red_m[w] = 0.f;
+                }
+            } else {
+                const float inv_nr = (nr > 0.f) ? (1.f / nr) : 0.f;
+                fgcoef = (float)(w_ei * 2.0 * (double)inv_nr);
+                float rsum[4] = {0.f, 0.f, 0.f, 0.f};
+                int rcnt[4] = {0, 0, 0, 0};
+#pragma unroll
+                for (int kk = 0; kk < 4; ++kk) {
+                    const int n = ltid + kk * 128;
+                    if (n < N && w_f[n] > 0.f) {
+                        const int g = ngraph[n], s = spc[n];
+                        if (g == 0 && s >= 0 && s < ei_S) {
+                            const float rv = ne[n] - ei_ref[n];
+                            rsum[s] += rv;
+                            rcnt[s] += 1;
+                            r_c[kk] = rv;
+                            s_c[kk] = s;
+                        }
+                    }
+                }
+                for (int s = 0; s < ei_S; ++s) {
+                    float sv = rsum[s];
+                    int cv = rcnt[s];
+#pragma unroll
+                    for (int o = 16; o > 0; o >>= 1) {
+                        sv += loup_shfl_xor32(sv, o);
+                        cv += loup_shfl_xor32(cv, o);
+                    }
+                    if (lane == 0) {
+                        sw_sum[lw_idx][s] = sv;
+                        sw_cnt[lw_idx][s] = cv;
+                    }
+                }
+            }
+        }
+        __syncthreads();
+        if (w_ei > 0.0) {
+            if (tid >= 128) {
+                const int ltid = tid - 128;
+                if (ltid < ei_S) {
+                    const float ts = sw_sum[0][ltid] + sw_sum[1][ltid] + sw_sum[2][ltid] + sw_sum[3][ltid];
+                    const int tc = sw_cnt[0][ltid] + sw_cnt[1][ltid] + sw_cnt[2][ltid] + sw_cnt[3][ltid];
+                    s_mean[ltid] = (tc > 0) ? (ts / (float)tc) : 0.f;
+                }
+            }
+            __syncthreads();
+            if (tid >= 128) {
+                const int ltid = tid - 128;
+                const int lw_idx = w - 4;
+                float loc_lf = 0.f;
+                float fmax_t = 0.f;
+#pragma unroll
+                for (int kk = 0; kk < 4; ++kk) {
+                    const int n = ltid + kk * 128;
+                    if (n < N) {
+                        if (s_c[kk] >= 0) {
+                            const float d = r_c[kk] - s_mean[s_c[kk]];
+                            loc_lf += d * d;
+                            const float gv = fgcoef * d;
+                            Enb[n] = gv;
+                            if (d_scot) fmax_t = fmaxf(fmax_t, fabsf(gv));
+                        } else {
+                            Enb[n] = 0.f;
+                        }
+                    }
+                }
+#pragma unroll
+                for (int o = 16; o > 0; o >>= 1) {
+                    loc_lf += loup_shfl_xor32(loc_lf, o);
+                    if (d_scot) fmax_t = fmaxf(fmax_t, loup_shfl_xor32(fmax_t, o));
+                }
+                if (lane == 0) {
+                    red_ei[lw_idx] = loc_lf;
+                    if (d_scot) red_m[w] = fmax_t;
+                }
+            }
+        }
+        __syncthreads();
+#else
+        if (tid < 128) {
+            float fmax_t = 0.f;
+            if (tid < G1) {
+                const int g = tid;
+                const float E = Eg[g] + core_e[g];
+                const float na = n_atoms[g];
+                const float d = (e_ref[g] - E) / na;
+                le = w_e[g] * d * d;
+                const float ebv = lwp[0] * w_e[g] * 2.f * (E - e_ref[g]) / (na * na) / gr;
+                Eb[g] = ebv;
+                if (d_scot) fmax_t = fmaxf(fmax_t, 10.f * fabsf(ebv));
+                const float inv_v = 1.f / volume[g];
+                float S[9], Sb[9];
+#pragma unroll
+                for (int i = 0; i < 3; ++i)
+#pragma unroll
+                    for (int j = 0; j < 3; ++j)
+                        S[3 * i + j] = 0.5f * (mv[9 * g + 3 * i + j] + mv[9 * g + 3 * j + i]) * inv_v +
+                                       core_s[9 * g + 3 * i + j];
+                const float scoef = lwp[2] * w_s[g] * 2.f / (9.f * gr);
+#pragma unroll
+                for (int k = 0; k < 9; ++k) {
+                    const float dd = s_ref[9 * g + k] - S[k];
+                    ls += w_s[g] * dd * dd;
+                    Sg[9 * g + k] = S[k];
+                    Sb[k] = scoef * (-dd);
+                }
+#pragma unroll
+                for (int i = 0; i < 3; ++i)
+#pragma unroll
+                    for (int j = 0; j < 3; ++j)
+                        Ms[9 * g + 3 * i + j] = 0.5f * (Sb[3 * i + j] + Sb[3 * j + i]) * inv_v;
+            }
+            if (w == 0 && G1 > 1) {
+#pragma unroll
+                for (int o = 16; o > 0; o >>= 1) {
+                    le += loup_shfl_xor32(le, o);
+                    ls += loup_shfl_xor32(ls, o);
+                }
+            }
+            const float fcoef = lwp[1] * 2.f / (3.f * nr);
+            const int N3 = 3 * N;
+            float lf = 0.f;
+            for (int idx = tid; idx < N3; idx += 128) {
+                const int n = idx / 3;
+                const float wf = w_f[n];
+                const float dd = f_ref[idx] - F[idx];
+                lf += wf * dd * dd;
+                const float fbv = fcoef * wf * (-dd);
+                Fb[idx] = fbv;
+                if (d_scot) fmax_t = fmaxf(fmax_t, fabsf(fbv));
+            }
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) {
+                lf += loup_shfl_xor32(lf, o);
+                if (d_scot) fmax_t = fmaxf(fmax_t, loup_shfl_xor32(fmax_t, o));
             }
             if (lane == 0) {
                 red_f[w] = lf;
@@ -5611,8 +5763,8 @@ __global__ void __launch_bounds__(256) k_loss_1blk_f32(
                     int cv = rcnt[s];
 #pragma unroll
                     for (int o = 16; o > 0; o >>= 1) {
-                        sv += __shfl_xor_sync(0xffffffffu, sv, o);
-                        cv += __shfl_xor_sync(0xffffffffu, cv, o);
+                        sv += loup_shfl_xor32(sv, o);
+                        cv += loup_shfl_xor32(cv, o);
                     }
                     if (lane == 0) {
                         sw_sum[lw_idx][s] = sv;
@@ -5643,8 +5795,8 @@ __global__ void __launch_bounds__(256) k_loss_1blk_f32(
                 }
 #pragma unroll
                 for (int o = 16; o > 0; o >>= 1) {
-                    loc_lf += __shfl_xor_sync(0xffffffffu, loc_lf, o);
-                    if (d_scot) fmax_t = fmaxf(fmax_t, __shfl_xor_sync(0xffffffffu, fmax_t, o));
+                    loc_lf += loup_shfl_xor32(loc_lf, o);
+                    if (d_scot) fmax_t = fmaxf(fmax_t, loup_shfl_xor32(fmax_t, o));
                 }
             }
             if (lane == 0) {
@@ -5653,6 +5805,7 @@ __global__ void __launch_bounds__(256) k_loss_1blk_f32(
             }
         }
         __syncthreads();
+#endif
         if (tid == 0) {
             const double tot_f = (double)red_f[0] + (double)red_f[1] + (double)red_f[2] + (double)red_f[3];
             const double w_ei = d_wei ? d_wei[s_cur] : const_wei;
@@ -5709,8 +5862,8 @@ __global__ void __launch_bounds__(256) k_loss_1blk_f32(
         if (w == 0 && G1 > 1) {
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1) {
-                le += __shfl_xor_sync(0xffffffffu, le, o);
-                ls += __shfl_xor_sync(0xffffffffu, ls, o);
+                le += loup_shfl_xor32(le, o);
+                ls += loup_shfl_xor32(ls, o);
             }
         }
         const float fcoef = lwp[1] * 2.f / (3.f * nr);
@@ -5727,8 +5880,8 @@ __global__ void __launch_bounds__(256) k_loss_1blk_f32(
         }
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) {
-            lf += __shfl_xor_sync(0xffffffffu, lf, o);
-            if (d_scot) fmax_t = fmaxf(fmax_t, __shfl_xor_sync(0xffffffffu, fmax_t, o));
+            lf += loup_shfl_xor32(lf, o);
+            if (d_scot) fmax_t = fmaxf(fmax_t, loup_shfl_xor32(fmax_t, o));
         }
         if (lane == 0) {
             red_f[w] = lf;
@@ -5805,13 +5958,13 @@ __global__ void __launch_bounds__(256) k_node_energy_grad(
                 r = (double)ne[n] - (double)ei_ref[n];
             }
         }
-        unsigned todo = __ballot_sync(0xffffffffu, key >= 0);
+        unsigned todo = loup_ballot32(key >= 0);
         while (todo) {
             const int lead = __ffs(todo) - 1;
-            const int k_cur = __shfl_sync(0xffffffffu, key, lead);
-            const unsigned grp = todo & __ballot_sync(0xffffffffu, key == k_cur);
+            const int k_cur = loup_shfl32(key, lead);
+            const unsigned grp = todo & loup_ballot32(key == k_cur);
             double v = (key == k_cur) ? r : 0.0;
-            for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+            for (int o = 16; o > 0; o >>= 1) v += loup_shfl_xor32(v, o);
             if (lane == lead) {
                 atomicAdd(s_sum + k_cur, v);
                 atomicAdd(s_cnt + k_cur, __popc(grp));
@@ -5844,8 +5997,8 @@ __global__ void __launch_bounds__(256) k_node_energy_grad(
         }
     }
     for (int o = 16; o > 0; o >>= 1) {
-        loc_l += __shfl_xor_sync(0xffffffffu, loc_l, o);
-        if (d_scot) loc_m = fmaxf(loc_m, __shfl_xor_sync(0xffffffffu, loc_m, o));
+        loc_l += loup_shfl_xor32(loc_l, o);
+        if (d_scot) loc_m = fmaxf(loc_m, loup_shfl_xor32(loc_m, o));
     }
     if (lane == 0) {
         s_loss[w] = loc_l;
@@ -6082,7 +6235,7 @@ __global__ void k_sumsq(const T* g, long n, double* out) {
         double v = (double)g[i];
         s += v * v;
     }
-    for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
+    for (int o = 16; o > 0; o >>= 1) s += loup_shfl_xor32(s, o);
     if (threadIdx.x % 32 == 0) atomicAdd(out, s);
 }
 
@@ -6129,11 +6282,11 @@ __device__ void muon_apply(const MuonMat& mt, const PDesc<T>& q, const T* X, T* 
             const double x = (double)X[mt.tr ? (long)c * n + r : (long)r * n + c];
             s += x * x;
         }
-        for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
+        for (int o = 16; o > 0; o >>= 1) s += loup_shfl_xor32(s, o);
         const double r2 = s / mt.cols;
         T* v = nvb + mt.nv + r;
         double vr = (double)*v;
-        __syncwarp();
+        loup_sync32();
         vr = vr == 0.0 ? r2 : nbeta * vr + (1.0 - nbeta) * r2;
         const double sc = 1.0 / (sqrt(vr) + 1e-12);
         if (lane == 0) {
@@ -6178,7 +6331,7 @@ template <typename T>
 __device__ __forceinline__ void adam_prep_warp(const PDesc<T>* d, int np, double norm2_val, const double* lr,
                                                double max_norm, double b1, double b2, const double* ema_decay,
                                                int* step_idx, T* sc, double* urms, double* caut
-#if CUDART_VERSION >= 12040
+#if !defined(LOUP_HIP) && CUDART_VERSION >= 12040
                                                , cudaGraphConditionalHandle soap_cond = 0, int soap_every = 0
 #endif
 ) {
@@ -6190,15 +6343,15 @@ __device__ __forceinline__ void adam_prep_warp(const PDesc<T>* d, int np, double
         s = *stp + 1.0f;
         *stp = s;
     }
-    const float s0 = __shfl_sync(0xffffffffu, s, 0);
-    const bool same_s = (__ballot_sync(0xffffffffu, i >= np || s == s0) == 0xffffffffu);
+    const float s0 = loup_shfl32(s, 0);
+    const bool same_s = (loup_ballot32(i >= np || s == s0) == 0xffffffffu);
     if (same_s) {
         double val = 0.0;
         const bool int_s = (s0 >= 1.0f && s0 <= 16777215.0f && floorf(s0) == s0);
         if (i == 0) val = 1.0 - (int_s ? ipow_d(b1, (int)s0) : pow(b1, (double)s0));
         else if (i == 1) val = sqrt(1.0 - (int_s ? ipow_d(b2, (int)s0) : pow(b2, (double)s0)));
-        const double bc1 = __shfl_sync(0xffffffffu, val, 0);
-        const double bc2s = __shfl_sync(0xffffffffu, val, 1);
+        const double bc1 = loup_shfl32(val, 0);
+        const double bc2s = loup_shfl32(val, 1);
         if (i < np) {
             sc[3 * i] = T(lr[16L * s_cur + d[i].group] / bc1);
             sc[3 * i + 1] = T(bc2s);
@@ -6211,7 +6364,7 @@ __device__ __forceinline__ void adam_prep_warp(const PDesc<T>* d, int np, double
         if (urms) urms[i] = 0.0;
         if (caut) caut[i] = 0.0;
     }
-    __syncwarp();
+    loup_sync32();
     if (i == 0) {
         double coef = 1.0;
         if (max_norm > 0) coef = fmin(1.0, max_norm / (sqrt(norm2_val) + 1e-6));
@@ -6220,7 +6373,7 @@ __device__ __forceinline__ void adam_prep_warp(const PDesc<T>* d, int np, double
         // Wave 34: save current step in step_idx[1] for post-prep optimizer kernels & advance step_idx[0] (deletes k_step_end!)
         step_idx[1] = s_cur;
         step_idx[0] = s_cur + 1;
-#if CUDART_VERSION >= 12040
+#if !defined(LOUP_HIP) && CUDART_VERSION >= 12040
         if (soap_cond && soap_every > 0) {
             const unsigned int fire = (!same_s || (((long)s0 - 1) % soap_every == 0)) ? 1u : 0u;
             cudaGraphSetConditional(soap_cond, fire);
@@ -6234,12 +6387,12 @@ template <typename T>
 __global__ void k_adam_prep(const PDesc<T>* d, int np, const double* norm2, const double* lr, double max_norm,
                             double b1, double b2, const double* ema_decay, int* step_idx, T* sc,
                             double* urms, double* caut
-#if CUDART_VERSION >= 12040
+#if !defined(LOUP_HIP) && CUDART_VERSION >= 12040
                             , cudaGraphConditionalHandle soap_cond = 0, int soap_every = 0
 #endif
 ) {
     adam_prep_warp<T>(d, np, *norm2, lr, max_norm, b1, b2, ema_decay, step_idx, sc, urms, caut
-#if CUDART_VERSION >= 12040
+#if !defined(LOUP_HIP) && CUDART_VERSION >= 12040
                       , soap_cond, soap_every
 #endif
     );
@@ -6328,7 +6481,7 @@ __global__ void __launch_bounds__(256) k_grad_finalize_sumsq(
     }
     if (out_norm2) {
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+        for (int o = 16; o > 0; o >>= 1) acc += loup_shfl_xor32(acc, o);
         if ((tid & 31) == 0) sm_red[tid >> 5] = acc;
         __syncthreads();
         if (tid == 0) {
@@ -6480,7 +6633,7 @@ __global__ void __launch_bounds__(256) k_grad_finalize_sumsq_flat(
 
     if (out_norm2) {
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+        for (int o = 16; o > 0; o >>= 1) acc += loup_shfl_xor32(acc, o);
         if ((tid & 31) == 0) sm_red[tid >> 5] = acc;
         __syncthreads();
         if (tid == 0) {
@@ -6612,7 +6765,7 @@ __global__ void __launch_bounds__(256) k_caut_adam_compact(
             if (q.vmax) { v = v > q.vmax[tid] ? v : q.vmax[tid]; q.vmax[tid] = v; }
             if (m * g0 > T(0)) pos = 1;
         }
-        const int wcnt = __popc(__ballot_sync(0xffffffffu, pos != 0));
+        const int wcnt = __popc(loup_ballot32(pos != 0));
         if ((tid & 31) == 0) sm_c[tid >> 5] = wcnt;
         __syncthreads();
         int tot = 0;
@@ -6636,7 +6789,7 @@ __global__ void __launch_bounds__(256) k_caut_adam_compact(
         if (m * g0 > T(0)) ++lcnt;
     }
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) lcnt += __shfl_xor_sync(0xffffffffu, lcnt, o);
+    for (int o = 16; o > 0; o >>= 1) lcnt += loup_shfl_xor32(lcnt, o);
     if ((tid & 31) == 0) sm_c[tid >> 5] = lcnt;
     __syncthreads();
     int tot = 0;
@@ -6673,7 +6826,7 @@ __global__ void k_caut_count(const PDesc<T>* d, int np, const T* sc, const doubl
         const T m = b1 * q.m[i] + (T(1) - b1) * g;
         if (m * g0 > T(0)) acc += 1.0;
     }
-    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    for (int o = 16; o > 0; o >>= 1) acc += loup_shfl_xor32(acc, o);
     if ((threadIdx.x & 31) == 0) atomicAdd(caut + blockIdx.y, acc);
 }
 
@@ -6696,7 +6849,7 @@ __global__ void k_urms(const PDesc<T>* d, int np, const T* sc, const double* wd,
         T vh = v / (bc2s * bc2s);
         acc += (double)(g * g) / (double)(vh > e2 ? vh : e2);
     }
-    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    for (int o = 16; o > 0; o >>= 1) acc += loup_shfl_xor32(acc, o);
     if ((threadIdx.x & 31) == 0) atomicAdd(urms + blockIdx.y, acc);
 }
 
@@ -6723,7 +6876,7 @@ __global__ void __launch_bounds__(256) k_muon_ns(const MuonMat* mats, const PDes
         X[idx] = v;
         ss += (double)v * (double)v;
     }
-    for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
+    for (int o = 16; o > 0; o >>= 1) ss += loup_shfl_xor32(ss, o);
     if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = ss;
     __syncthreads();
     if (threadIdx.x == 0) {
@@ -6802,7 +6955,7 @@ __global__ void __launch_bounds__(256) k_muon_ns_f(const MuonMat* mats, const PD
         X[idx] = v;
         ss += (double)v * (double)v;
     }
-    for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
+    for (int o = 16; o > 0; o >>= 1) ss += loup_shfl_xor32(ss, o);
     if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = ss;
     __syncthreads();
     double tot = 0.0;
@@ -7026,8 +7179,8 @@ __device__ void jacobi(const T* Bg, T* Qg, int d, int maxsw, double tol, T* Bs, 
             if (i != j) off += x * x;
         }
         for (int o = 16; o > 0; o >>= 1) {
-            off += __shfl_xor_sync(0xffffffffu, off, o);
-            tot += __shfl_xor_sync(0xffffffffu, tot, o);
+            off += loup_shfl_xor32(off, o);
+            tot += loup_shfl_xor32(tot, o);
         }
         if (lane == 0) {
             jred[0][warp] = off;
@@ -7136,8 +7289,8 @@ __device__ void jacobi_f(const T* Bg, T* Qg, int d, int maxsw, double tol, T* Bs
             if (i != j) off += xx;
         }
         for (int o = 16; o > 0; o >>= 1) {
-            off += __shfl_xor_sync(0xffffffffu, off, o);
-            tot += __shfl_xor_sync(0xffffffffu, tot, o);
+            off += loup_shfl_xor32(off, o);
+            tot += loup_shfl_xor32(tot, o);
         }
         if (lane == 0) {
             jred[0][warp] = off;
@@ -7773,7 +7926,7 @@ __device__ __forceinline__ void soap_a_smem_body(const SoapMat* mats, const int2
     soap_apply_smem<T>(mt, q, ws, c0, nc, t, lr, step_idx, mult, b1, b2, eps, S0, S1, true, osc);
 }
 
-__global__ void __launch_bounds__(256, 2) k_soap_a_smem_f(const SoapMat* mats, const int2* units,
+__global__ void LST_LB(256, 2) k_soap_a_smem_f(const SoapMat* mats, const int2* units,
                                                           const PDesc<float>* d, const double* lr, const int* step_idx,
                                                           float* ws, double mult, double b1, double b2, double eps,
                                                           int every, const float* osc) {
@@ -7886,7 +8039,7 @@ __device__ void soap_apply_smem_tf32(const SoapMat& mt, const PDesc<float>& q, f
     }
 }
 
-__global__ void __launch_bounds__(256, 2) k_soap_a_smem_tf32(const SoapMat* mats, const int2* units,
+__global__ void LST_LB(256, 2) k_soap_a_smem_tf32(const SoapMat* mats, const int2* units,
                                                              const PDesc<float>* d, const double* lr,
                                                              const int* step_idx, float* ws, double mult, double b1,
                                                              double b2, double eps, int every, const float* osc) {
@@ -7961,7 +8114,7 @@ __global__ void __launch_bounds__(256, 2) k_soap_a_smem_tf32(const SoapMat* mats
 
 // One CTA per unit (matrix k, chunk c): factor EMAs (chunk c's partial when split); on normal steps also the update.
 template <typename T>
-__global__ void __launch_bounds__(256, 2) k_soap_a(const SoapMat* mats, const int2* units, const PDesc<T>* d,
+__global__ void LST_LB(256, 2) k_soap_a(const SoapMat* mats, const int2* units, const PDesc<T>* d,
                                                 const double* lr, const int* step_idx, T* ws, double mult, double b1,
                                                 double b2, double eps, int every) {
     using namespace sp;
@@ -7987,7 +8140,7 @@ __global__ void __launch_bounds__(256, 2) k_soap_a(const SoapMat* mats, const in
 }
 
 // Dedicated zero-spill FP32 shared-memory k_soap_b (m, n <= 64): Q^T L Q + jacobi_f in smem (zero W1/Bm round-trips) + soap_apply_smem!
-__global__ void __launch_bounds__(256, 2) k_soap_b_smem_f(const SoapMat* mats, const PDesc<float>* d, const double* lr,
+__global__ void LST_LB(256, 2) k_soap_b_smem_f(const SoapMat* mats, const PDesc<float>* d, const double* lr,
                                                           const int* step_idx, float* ws, double mult, double b1,
                                                           double b2, double eps, int every, double tol, int warm_sweeps,
                                                           const float* osc = nullptr) {
@@ -8021,7 +8174,7 @@ __global__ void __launch_bounds__(256, 2) k_soap_b_smem_f(const SoapMat* mats, c
 }
 
 // Dedicated zero-spill FP32 shared-memory k_soap_eig + k_soap_ap (LST_SOAP_EIG=1)
-__global__ void __launch_bounds__(256, 2) k_soap_eig_smem_f(const SoapMat* mats, const int2* units,
+__global__ void LST_LB(256, 2) k_soap_eig_smem_f(const SoapMat* mats, const int2* units,
                                                             const PDesc<float>* d, float* ws, int every, double tol,
                                                             int warm_sweeps) {
     using namespace sp;
@@ -8052,7 +8205,7 @@ __global__ void __launch_bounds__(256, 2) k_soap_eig_smem_f(const SoapMat* mats,
     }
 }
 
-__global__ void __launch_bounds__(256, 2) k_soap_ap_smem_f(const SoapMat* mats, const int2* units,
+__global__ void LST_LB(256, 2) k_soap_ap_smem_f(const SoapMat* mats, const int2* units,
                                                            const PDesc<float>* d, const double* lr, const int* step_idx,
                                                            float* ws, double mult, double b1, double b2, double eps,
                                                            int every, const float* osc = nullptr) {
@@ -8218,7 +8371,7 @@ __device__ void soap_apply_smem_opt(const SoapMat& mt, const PDesc<float>& q, fl
     }
 }
 
-__global__ void __launch_bounds__(256, 2) k_soap_a_smem_opt(const SoapMat* mats, const int2* units,
+__global__ void LST_LB(256, 2) k_soap_a_smem_opt(const SoapMat* mats, const int2* units,
                                                             const PDesc<float>* d, const double* lr,
                                                             const int* step_idx, float* ws, double mult, double b1,
                                                             double b2, double eps, int every, const float* osc) {
@@ -8373,7 +8526,7 @@ __global__ void __launch_bounds__(256, 2) k_soap_a_smem_opt(const SoapMat* mats,
 }
 
 template <bool FAST_ALG>
-__global__ void __launch_bounds__(256, 2) k_soap_eig_smem_opt(const SoapMat* mats, const int2* units,
+__global__ void LST_LB(256, 2) k_soap_eig_smem_opt(const SoapMat* mats, const int2* units,
                                                               const PDesc<float>* d, float* ws, int every, double tol,
                                                               int warm_sweeps) {
     using namespace sp;
@@ -8404,7 +8557,7 @@ __global__ void __launch_bounds__(256, 2) k_soap_eig_smem_opt(const SoapMat* mat
     }
 }
 
-__global__ void __launch_bounds__(256, 2) k_soap_ap_smem_opt(const SoapMat* mats, const int2* units,
+__global__ void LST_LB(256, 2) k_soap_ap_smem_opt(const SoapMat* mats, const int2* units,
                                                              const PDesc<float>* d, const double* lr,
                                                              const int* step_idx, float* ws, double mult, double b1,
                                                              double b2, double eps, int every,
@@ -8433,7 +8586,7 @@ __device__ void smem_qr_power_opt(const float* L, float* Q, int d, float* S0, fl
     if (threadIdx.x < 32) {
         float loc = 0.f;
         for (int i = threadIdx.x; i < d; i += 32) loc += L[(long)i * d + i];
-        for (int o = 16; o > 0; o >>= 1) loc += __shfl_xor_sync(0xffffffffu, loc, o);
+        for (int o = 16; o > 0; o >>= 1) loc += loup_shfl_xor32(loc, o);
         if (threadIdx.x == 0) s_tr = 1e-6f * (loc / float(max(d, 1))) + 1e-12f;
     }
     load_sq_smem_T_f4(S0, L, d);   // S0[k * LDV + r] = L[r, k]
@@ -8462,8 +8615,8 @@ __device__ void smem_qr_power_opt(const float* L, float* Q, int d, float* S0, fl
         float ov = z0 * qo0 + z1 * qo1;
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) {
-            n2 += __shfl_xor_sync(0xffffffffu, n2, o);
-            ov += __shfl_xor_sync(0xffffffffu, ov, o);
+            n2 += loup_shfl_xor32(n2, o);
+            ov += loup_shfl_xor32(ov, o);
         }
         if (n2 > 1e-30f) {
             float inv = rsqrtf(n2);
@@ -8485,7 +8638,7 @@ __device__ void smem_qr_power_opt(const float* L, float* Q, int d, float* S0, fl
             float zk1 = ok1 ? S0[k * LDV + rw1] : 0.f;
             float dot = qj0 * zk0 + qj1 * zk1;
 #pragma unroll
-            for (int o = 16; o > 0; o >>= 1) dot += __shfl_xor_sync(0xffffffffu, dot, o);
+            for (int o = 16; o > 0; o >>= 1) dot += loup_shfl_xor32(dot, o);
             zk0 -= dot * qj0;
             zk1 -= dot * qj1;
             if (k == j + 1) {
@@ -8546,7 +8699,7 @@ __device__ void smem_lie_jacobi_opt(const float* L, float* Q, int d, float* S0, 
     __syncthreads();
     if (threadIdx.x < 32) {
         float loc = s_diag[threadIdx.x] + s_diag[threadIdx.x + 32];
-        for (int o = 16; o > 0; o >>= 1) loc += __shfl_xor_sync(0xffffffffu, loc, o);
+        for (int o = 16; o > 0; o >>= 1) loc += loup_shfl_xor32(loc, o);
         if (threadIdx.x == 0) {
             const float reg = 1e-5f * (fabsf(loc) / float(max(d, 1))) + 1e-12f;
             s_reg2 = reg * reg;
@@ -8571,13 +8724,13 @@ __device__ void smem_lie_jacobi_opt(const float* L, float* Q, int d, float* S0, 
         S1[p * LDV + q] = kpq;
         loc_l1 += fabsf(kpq);
     }
-    loc_l1 += __shfl_xor_sync(0xffffffffu, loc_l1, 2);
-    loc_l1 += __shfl_xor_sync(0xffffffffu, loc_l1, 1);
+    loc_l1 += loup_shfl_xor32(loc_l1, 2);
+    loc_l1 += loup_shfl_xor32(loc_l1, 1);
     if (sub == 0) s_rl1[p] = loc_l1;
     __syncthreads();
     if (threadIdx.x < 32) {
         float mx = fmaxf(s_rl1[threadIdx.x], s_rl1[threadIdx.x + 32]);
-        for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+        for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, loup_shfl_xor32(mx, o));
         if (threadIdx.x == 0) s_scale = (mx > 0.5f) ? (0.5f / mx) : 1.f;
     }
     __syncthreads();
@@ -8645,7 +8798,7 @@ __device__ void smem_lie_jacobi_opt(const float* L, float* Q, int d, float* S0, 
     __syncthreads();
 }
 
-__global__ void __launch_bounds__(256, 2) k_soap_eig_qr_smem(const SoapMat* mats, const int2* units,
+__global__ void LST_LB(256, 2) k_soap_eig_qr_smem(const SoapMat* mats, const int2* units,
                                                              const PDesc<float>* d, float* ws, int every, double tol,
                                                              int warm_sweeps, int qr_mode,
                                                              __nv_bfloat16* sqbf = nullptr) {
@@ -9278,7 +9431,7 @@ __device__ void soap_apply_bf16(const SoapMat& mt, const PDesc<float>& q, float*
 }
 }  // namespace sp_bf
 
-__global__ void __launch_bounds__(256, 2) k_soap_a_smem_bf16(const SoapMat* mats, const int2* units,
+__global__ void LST_LB(256, 2) k_soap_a_smem_bf16(const SoapMat* mats, const int2* units,
                                                              const PDesc<float>* d, const double* lr,
                                                              const int* step_idx, float* ws, double mult, double b1,
                                                              double b2, double eps, int every,
@@ -9447,7 +9600,7 @@ __global__ void __launch_bounds__(256, 2) k_soap_a_smem_bf16(const SoapMat* mats
 
 // Wave 45 (LST_SOAP_FAST=1): Dedicated lean non-QR BF16 TC SOAP kernel (soap_mode == 2, use_mrot >= 2, coal=1,
 // fuse_g=1, sqbf != nullptr). Strips all QR / step-1 / legacy branches & denom[4][4] (~10x fewer SASS insns, lower regs).
-__global__ void __launch_bounds__(256, 2) k_soap_a_fast_bf16(const SoapMat* mats, const int2* units,
+__global__ void LST_LB(256, 2) k_soap_a_fast_bf16(const SoapMat* mats, const int2* units,
                                                              const PDesc<float>* d, const double* lr,
                                                              const int* step_idx, float* ws, double mult, double b1,
                                                              double b2, double eps, const float* osc,
@@ -9627,7 +9780,7 @@ __global__ void __launch_bounds__(256, 2) k_soap_a_fast_bf16(const SoapMat* mats
     }
 }
 
-__global__ void __launch_bounds__(256, 2) k_soap_ap_smem_bf16(const SoapMat* mats, const int2* units,
+__global__ void LST_LB(256, 2) k_soap_ap_smem_bf16(const SoapMat* mats, const int2* units,
                                                               const PDesc<float>* d, const double* lr,
                                                               const int* step_idx, float* ws, double mult, double b1,
                                                               double b2, double eps, int every,
@@ -9655,7 +9808,7 @@ __global__ void __launch_bounds__(256, 2) k_soap_ap_smem_bf16(const SoapMat* mat
 
 // One CTA per matrix, refresh steps only: Lm = sum of the partials, Jacobi on Q^T L Q (warm), the update.
 template <typename T>
-__global__ void __launch_bounds__(256, 2) k_soap_b(const SoapMat* mats, const PDesc<T>* d, const double* lr,
+__global__ void LST_LB(256, 2) k_soap_b(const SoapMat* mats, const PDesc<T>* d, const double* lr,
                                                 const int* step_idx, T* ws, double mult, double b1, double b2,
                                                 double eps, int every, double tol, int warm_sweeps, int jfuse,
                                                 int use_smem = 0, const T* osc = nullptr) {
@@ -9702,7 +9855,7 @@ __global__ void __launch_bounds__(256, 2) k_soap_b(const SoapMat* mats, const PD
 
 // Refresh steps only, one CTA per (matrix, side): side 0 Lm (sum of the partials), side 1 Rn; Jacobi on Q^T F Q.
 template <typename T>
-__global__ void __launch_bounds__(256, 2) k_soap_eig(const SoapMat* mats, const int2* units, const PDesc<T>* d, T* ws,
+__global__ void LST_LB(256, 2) k_soap_eig(const SoapMat* mats, const int2* units, const PDesc<T>* d, T* ws,
                                                   int every, double tol, int warm_sweeps, int jfuse) {
     using namespace sp;
     extern __shared__ unsigned char smem_raw[];
@@ -9740,7 +9893,7 @@ __global__ void __launch_bounds__(256, 2) k_soap_eig(const SoapMat* mats, const 
 
 // Refresh steps only, after k_soap_eig: the update over k_soap_a's units (matrix, column chunk)
 template <typename T>
-__global__ void __launch_bounds__(256, 2) k_soap_ap(const SoapMat* mats, const int2* units, const PDesc<T>* d,
+__global__ void LST_LB(256, 2) k_soap_ap(const SoapMat* mats, const int2* units, const PDesc<T>* d,
                                                  const double* lr, const int* step_idx, T* ws, double mult, double b1,
                                                  double b2, double eps, int every, const T* osc = nullptr) {
     using namespace sp;
@@ -9897,9 +10050,9 @@ __global__ void __launch_bounds__(256) k_ksort_edges_gpu(
             if (grp == 0u) ++loc_s0;
             keys[i] = (grp << 28) | ((uint32_t)new_p_of_old[p_off + op] & 0x0FFFFFFFu);
         }
-        for (int o = 16; o > 0; o >>= 1) loc_s0 += __shfl_xor_sync(0xffffffffu, loc_s0, o);
+        for (int o = 16; o > 0; o >>= 1) loc_s0 += loup_shfl_xor32(loc_s0, o);
         if (lane == 0) ks_rptr0[n_off + ln] = eb + loc_s0;
-        __syncwarp();
+        loup_sync32();
 
         for (int i = lane; i < deg; i += 32) {
             const uint32_t ki = keys[i];
@@ -9928,7 +10081,7 @@ __global__ void __launch_bounds__(256) k_ksort_edges_gpu(
             ks_vec[3L * (e_off + ne) + 1] = vec[3L * (e_off + le) + 1];
             ks_vec[3L * (e_off + ne) + 2] = vec[3L * (e_off + le) + 2];
         }
-        __syncwarp();
+        loup_sync32();
     }
 }
 
@@ -10970,11 +11123,35 @@ struct Engine : Base {
         if constexpr (std::is_same<T, float>::value) {
             if (mlpf_attrs_ready || !fused_mlp) return;
             mlpf_attrs_ready = true;
+#if defined(LOUP_HIP)
+            int max_smem = 0;
+            if (cudaDeviceGetAttribute(&max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) != cudaSuccess || max_smem <= 0)
+                CK(cudaDeviceGetAttribute(&max_smem, cudaDevAttrMaxSharedMemoryPerBlock, dev));
+            if (max_smem < mlpf::SMEM_BWD) {
+                // AMD LDS is typically 64 KB/workgroup; disable 80-96 KB non-spline fused/TC MLP kernels cleanly.
+                fused_mlp = false;
+                mlp_tc = -1;
+                mlp_tc_ready = false;
+                mlp_pipe = false;
+                mlp_noz1 = false;
+                mlp_bwd2 = false;
+                return;
+            }
+            if (max_smem < mlpf::SMEM_BWDP) mlp_pipe = false;
+            if (max_smem < mlpf::SMEM_BWDP_NOZ1) mlp_noz1 = false;
+#endif
             CK(cudaFuncSetAttribute(mlpf::k_mlp_bwd<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, mlpf::SMEM_BWD));
             CK(cudaFuncSetAttribute(mlpf::k_mlp_bwd<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, mlpf::SMEM_BWD));
             CK(cudaFuncSetAttribute(mlpf::k_mlp_top, cudaFuncAttributeMaxDynamicSharedMemorySize, mlpf::SMEM_BWD));
+#if defined(LOUP_HIP)
+            if (max_smem >= mlpf::SMEM_BWDP)
+                CK(cudaFuncSetAttribute(mlpf::k_mlp_bwdp, cudaFuncAttributeMaxDynamicSharedMemorySize, mlpf::SMEM_BWDP));
+            if (max_smem >= mlpf::SMEM_BWDP_NOZ1)
+                CK(cudaFuncSetAttribute(mlpf::k_mlp_bwdp_noz1, cudaFuncAttributeMaxDynamicSharedMemorySize, mlpf::SMEM_BWDP_NOZ1));
+#else
             CK(cudaFuncSetAttribute(mlpf::k_mlp_bwdp, cudaFuncAttributeMaxDynamicSharedMemorySize, mlpf::SMEM_BWDP));
             CK(cudaFuncSetAttribute(mlpf::k_mlp_bwdp_noz1, cudaFuncAttributeMaxDynamicSharedMemorySize, mlpf::SMEM_BWDP_NOZ1));
+#endif
             CK(cudaFuncSetAttribute(mlpf::k_mlp_fwd, cudaFuncAttributeMaxDynamicSharedMemorySize, mlpf::SMEM_FWD));
             CK(cudaFuncSetAttribute(mlpf::k_mlp_fwd_swz, cudaFuncAttributeMaxDynamicSharedMemorySize, mlpf::SMEM_FWD));
             int nsm_l = 0, per = 0;
@@ -11596,6 +11773,13 @@ struct Engine : Base {
         soap_smem_a = sizeof(T) * 2 * sp::TS * sp::LDV;
         soap_smem_b = soap_smem;
         soap_smem_ok = true;
+#if defined(LOUP_HIP)
+        int soap_max_smem = 0;
+        if (cudaDeviceGetAttribute(&soap_max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) != cudaSuccess ||
+            soap_max_smem <= 0)
+            CK(cudaDeviceGetAttribute(&soap_max_smem, cudaDevAttrMaxSharedMemoryPerBlock, dev));
+        if (soap_smem_a > (size_t)soap_max_smem) soap_smem_ok = false;
+#endif
         long covered[LST_N_PARAMS] = {};
         for (const SoapMat& s : sm) {
             covered[s.param] += (long)s.m * s.n;
@@ -11604,12 +11788,20 @@ struct Engine : Base {
         soap_ema_fuse = true;
         for (int i = 0; i < LST_N_PARAMS; ++i)
             if (muon_flag[i] && covered[i] != psize[i]) soap_ema_fuse = false;
+#if defined(LOUP_HIP)
+        if (soap_smem > 48 * 1024 && soap_smem <= (size_t)soap_max_smem) {
+#else
         if (soap_smem > 48 * 1024) {
+#endif
             CK(cudaFuncSetAttribute(k_soap_a<T>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)soap_smem));
             CK(cudaFuncSetAttribute(k_soap_eig<T>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)soap_smem));
             CK(cudaFuncSetAttribute(k_soap_ap<T>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)soap_smem));
         }
+#if defined(LOUP_HIP)
+        if (soap_smem_a > 32 * 1024 && soap_smem_a <= (size_t)soap_max_smem) {
+#else
         if (soap_smem_a > 32 * 1024) {
+#endif
             if constexpr (std::is_same<T, float>::value) {
 #ifndef LST_LEAN
                 CK(cudaFuncSetAttribute(k_soap_a_smem_f, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)soap_smem_a));
@@ -11626,7 +11818,11 @@ struct Engine : Base {
             } else
                 CK(cudaFuncSetAttribute(k_soap_a_smem_d, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)soap_smem_a));
         }
+#if defined(LOUP_HIP)
+        if (soap_smem_b > 32 * 1024 && soap_smem_b <= (size_t)soap_max_smem) {
+#else
         if (soap_smem_b > 32 * 1024) {
+#endif
 #ifndef LST_LEAN
             CK(cudaFuncSetAttribute(k_soap_b<T>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)soap_smem_b));
 #endif
@@ -11728,6 +11924,13 @@ struct Engine : Base {
             const char* ev = std::getenv("LST_MUON_TILED");
             muon_fast = !(ev && ev[0] == '0');
             for (const MuonMat& mt : mats) muon_fast = muon_fast && std::min(mt.rows, mt.cols) <= mu::TS;
+#if defined(LOUP_HIP)
+            int mu_max_smem = 0;
+            if (cudaDeviceGetAttribute(&mu_max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) != cudaSuccess ||
+                mu_max_smem <= 0)
+                CK(cudaDeviceGetAttribute(&mu_max_smem, cudaDevAttrMaxSharedMemoryPerBlock, dev));
+            if (mu::SMEM > (size_t)mu_max_smem) muon_fast = false;
+#endif
             if (muon_fast)
                 CK(cudaFuncSetAttribute(k_muon_ns_f, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)mu::SMEM));
         }
@@ -15473,7 +15676,7 @@ struct Engine : Base {
             const bool soap_fuse_g = soap_coal && n_mmats && soap_on && soap_smem_on && soap_smem_ok && soap_tc &&
                                      soap_ema_fuse && muon_wd == 0.0 && std::is_same<T, float>::value;
             const bool soap_par_adam = soap_fuse_g && par() && !uc;
-#if CUDART_VERSION >= 12040
+#if !defined(LOUP_HIP) && CUDART_VERSION >= 12040
             cudaGraphConditionalHandle soap_cond_h = 0;
             const bool soap_cond_ok = soap_cond_en && n_mmats && soap_on && soap_eig && soap_smem_on && soap_smem_ok &&
                                       soap_jfuse && soap_tc && (soap_qr > 0) && std::is_same<T, float>::value && !in_debug;
@@ -15618,7 +15821,7 @@ struct Engine : Base {
                         if (use_sm && soap_jfuse) {
                             if (soap_opt > 0 || soap_qr || soap_tc) {
                                 bool cond_done = false;
-#if CUDART_VERSION >= 12040
+#if !defined(LOUP_HIP) && CUDART_VERSION >= 12040
                                 if (soap_cond_h && soap_qr > 0 && soap_tc) {
                                     cudaStreamCaptureStatus cap_st = cudaStreamCaptureStatusNone;
                                     cudaGraph_t cap_g = nullptr;

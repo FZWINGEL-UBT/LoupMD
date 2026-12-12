@@ -17,7 +17,8 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cuda_runtime.h>
+
+#include "gpu_api.hpp"
 
 namespace loup::dispersion {
 

@@ -10,7 +10,7 @@
 // feature gradients; features, dq, forces, virial), so a tiled caller can use it as it is.
 #include <cstddef>
 
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 
 namespace loup {
 
@@ -53,8 +53,8 @@ private:
     int k_[3] = {0, 0, 0};
     double J_[9] = {}, kb_[9] = {}, vol_ = 0.0;
     double *grid_ = nullptr, *bmod_[3] = {nullptr, nullptr, nullptr};
-    void *F_ = nullptr, *G0_ = nullptr, *G1_ = nullptr;  // cufftDoubleComplex half-spectra
-    int plan_f_ = 0, plan_b_ = 0;
+    void *F_ = nullptr, *G0_ = nullptr, *G1_ = nullptr;  // cufftDoubleComplex / hipfftDoubleComplex half-spectra
+    GpuFftHandle plan_f_ = kNullFftHandle, plan_b_ = kNullFftHandle;
     bool plans_ = false;
     size_t bytes_ = 0;
 };

@@ -48,7 +48,7 @@ PairLoupMDKokkos<DeviceType>::PairLoupMDKokkos(LAMMPS *lmp) : PairLoupMD(lmp)
 template<class DeviceType>
 int PairLoupMDKokkos<DeviceType>::default_device()
 {
-#ifdef KOKKOS_ENABLE_CUDA
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
   const int id = Kokkos::device_id();
   return id >= 0 ? id : 0;
 #else
@@ -86,8 +86,16 @@ void PairLoupMDKokkos<DeviceType>::init_style()
 template<class DeviceType>
 void PairLoupMDKokkos<DeviceType>::compute(int eflag_in, int vflag_in)
 {
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+  constexpr bool is_gpu_space =
 #ifdef KOKKOS_ENABLE_CUDA
-  if constexpr (std::is_same_v<DeviceType, Kokkos::Cuda>) {
+      std::is_same_v<DeviceType, Kokkos::Cuda> ||
+#endif
+#ifdef KOKKOS_ENABLE_HIP
+      std::is_same_v<DeviceType, Kokkos::HIP> ||
+#endif
+      false;
+  if constexpr (is_gpu_space) {
     ev_init(eflag_in, vflag_in, 0);
     refuse_per_atom();
 
@@ -168,8 +176,16 @@ void PairLoupMDKokkos<DeviceType>::compute(int eflag_in, int vflag_in)
     double cell[9], energy = 0.0, vir[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     box_to_cell(cell);
     // The engine queues its work behind what Kokkos has queued, and makes Kokkos's stream wait for the forces.
-    const cudaStream_t stream = DeviceType().cuda_stream();
-    if (loup_compute_device(handle, &io, cell, (void *) stream, &energy, vir) != 0)
+    void *stream = nullptr;
+#ifdef KOKKOS_ENABLE_CUDA
+    if constexpr (std::is_same_v<DeviceType, Kokkos::Cuda>)
+      stream = reinterpret_cast<void *>(DeviceType().cuda_stream());
+#endif
+#ifdef KOKKOS_ENABLE_HIP
+    if constexpr (std::is_same_v<DeviceType, Kokkos::HIP>)
+      stream = reinterpret_cast<void *>(DeviceType().hip_stream());
+#endif
+    if (loup_compute_device(handle, &io, cell, stream, &energy, vir) != 0)
       error->one(FLERR, "Pair style loupmd/kk: the force evaluation failed: {}", loup_last_error(handle));
 
     if (!f_direct) {

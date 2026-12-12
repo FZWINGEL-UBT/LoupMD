@@ -24,6 +24,14 @@ def _nvidia_smi():
     return _gpu.nvidia_smi()
 
 
+def _amd_smi():
+    return _gpu.amd_smi()
+
+
+def _rocm_smi():
+    return _gpu.rocm_smi()
+
+
 def _query(*args):
     exe = _nvidia_smi()
     if exe is None:
@@ -37,34 +45,60 @@ def _query(*args):
 
 
 def gpu_processes(device=0):
-    """Compute processes on the GPU now, as ``[{"pid": int, "name": str, "memory": str}]`` (nvidia-smi)."""
-    out = []
-    for line in (_query("--query-compute-apps=pid,process_name,used_memory", "-i", str(device)) or "").splitlines():
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) >= 3 and parts[0].isdigit():
-            out.append({"pid": int(parts[0]), "name": parts[1], "memory": parts[2]})
-    return out
+    """Compute processes on the GPU now, as ``[{"pid": int, "name": str, "memory": str}]`` (nvidia-smi or amd-smi)."""
+    if _nvidia_smi() is not None:
+        out = []
+        for line in (_query("--query-compute-apps=pid,process_name,used_memory", "-i", str(device)) or "").splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) >= 3 and parts[0].isdigit():
+                out.append({"pid": int(parts[0]), "name": parts[1], "memory": parts[2]})
+        return out
+    if _amd_smi() is not None or _rocm_smi() is not None:
+        return _gpu.query_amd_processes(device=device)
+    return []
 
 
 def gpu_utilisation(device=0):
     """The GPU's utilisation in percent: the lowest of three readings 0.3 s apart, ``None`` when there is none."""
     readings = []
+    use_nvidia = _nvidia_smi() is not None
+    use_amd = not use_nvidia and (_amd_smi() is not None or _rocm_smi() is not None)
+    if not use_nvidia and not use_amd:
+        return None
     for sample in range(3):
         if sample:
             time.sleep(0.3)
-        text = (_query("--query-gpu=utilization.gpu", "-i", str(device)) or "").strip().split("\n")[0].strip()
-        if text.isdigit():
-            readings.append(int(text))
+        if use_nvidia:
+            text = (_query("--query-gpu=utilization.gpu", "-i", str(device)) or "").strip().split("\n")[0].strip()
+            if text.isdigit():
+                readings.append(int(text))
+        else:
+            val = _gpu.query_amd_utilisation(device=device)
+            if val is not None:
+                readings.append(int(val))
     return min(readings) if readings else None
 
 
 def gpu_description(device=0):
-    """``{"name", "compute_capability", "driver"}`` of the GPU (nvidia-smi), with ``None`` where unknown."""
-    parts = [p.strip() for p in (_query("--query-gpu=name,compute_cap,driver_version", "-i", str(device)) or "")
-             .strip().split(",")]
-    if len(parts) < 3:
-        return {"name": None, "compute_capability": None, "driver": None}
-    return {"name": parts[0], "compute_capability": parts[1], "driver": parts[2]}
+    """``{"name", "compute_capability", "driver"}`` of the GPU (nvidia-smi or amd-smi/rocm-smi), with ``None`` where unknown."""
+    if _nvidia_smi() is not None:
+        parts = [p.strip() for p in (_query("--query-gpu=name,compute_cap,driver_version", "-i", str(device)) or "")
+                 .strip().split(",")]
+        if len(parts) >= 3:
+            return {"name": parts[0], "compute_capability": parts[1], "driver": parts[2]}
+    if _amd_smi() is not None or _rocm_smi() is not None:
+        try:
+            gpus = _gpu.query_amd_gpus()
+        except OSError:
+            gpus = []
+        chosen = next((g for g in gpus if g["index"] == device), gpus[device] if 0 <= device < len(gpus) else None)
+        if chosen is not None:
+            return {
+                "name": chosen["name"],
+                "compute_capability": chosen.get("arch") or "rocm",
+                "driver": chosen.get("driver") or "unknown",
+            }
+    return {"name": None, "compute_capability": None, "driver": None}
 
 
 def check_gpu_is_free(force=False, device=0):

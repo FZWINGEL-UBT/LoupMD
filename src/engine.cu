@@ -10,15 +10,19 @@
 #include "dispersion/term.hpp"
 #include <cstddef>
 
+#if !defined(LOUP_HIP)
 #include <cub/cub.cuh>
+#endif
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 #include <dlfcn.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if !defined(LOUP_HIP)
 #include <cuda.h>
 #include <cublasLt.h>
+#endif
 #include <type_traits>
 #include <map>
 #include <memory>
@@ -220,6 +224,7 @@ __global__ void __launch_bounds__(256) load_check_skin_kernel(int N, double half
 // branch (has_rebuild) when one is, none when the rows are invalid or the host rebuilds. The host queues the next step
 // while this one's forces run instead of reading the flag at an idle GPU. One SWITCH node rather than an IF node per
 // body: every conditional node a step evaluates costs time even when its body does not run.
+#if !defined(LOUP_HIP)
 __global__ void guard_step_kernel(cudaGraphConditionalHandle cond, int has_rebuild, const int* __restrict__ need_rebuild,
                                   const int* __restrict__ order_err, unsigned int* __restrict__ max_ref_disp2,
                                   unsigned int* __restrict__ counter, int* __restrict__ pub) {
@@ -233,6 +238,22 @@ __global__ void guard_step_kernel(cudaGraphConditionalHandle cond, int has_rebui
     publish3(counter, pub, flag, bad_rows, rbits);
     cudaGraphSetConditional(cond, bad_rows ? 2u : !flag ? 0u : has_rebuild ? 1u : 2u);
 }
+#else
+// Non-conditional step publication for HIP (ROCm 7.2.4 lacks CUDA conditional graph nodes):
+// publishes (need_rebuild, order_err, max_ref_disp2) so host launches rest or rebuild cleanly.
+__global__ void publish_step_hip_kernel(const int* __restrict__ need_rebuild,
+                                        const int* __restrict__ order_err, unsigned int* __restrict__ max_ref_disp2,
+                                        unsigned int* __restrict__ counter, int* __restrict__ pub) {
+    const int flag = *need_rebuild;
+    const int bad_rows = *order_err;
+    int rbits = 0;
+    if (max_ref_disp2) {
+        rbits = (int)(*max_ref_disp2);
+        *max_ref_disp2 = 0u;
+    }
+    publish3(counter, pub, flag, bad_rows, rbits);
+}
+#endif
 
 // Flat MD step publication (no CUDA graph conditional handle): publishes (need_rebuild, order_err, max_ref_disp2)
 // and clears *max_ref_disp2 for the next step.
@@ -293,12 +314,14 @@ __global__ void rebuild_gate_kernel(const int* __restrict__ row_ptr_end, const i
     publish3(counter, pub, E, m, fits);
 }
 
+#if !defined(LOUP_HIP)
 // After a rebuild in MD: the force pass (the IF node's body) runs only if the rebuild's rows passed the order check,
 // which the host reads with the next step's publication, and (go, the step graph's rebuild branch) were built.
 __global__ void rest_guard_kernel(cudaGraphConditionalHandle cond, const int* __restrict__ order_err,
                                   const int* __restrict__ go) {
     cudaGraphSetConditional(cond, (*order_err || (go && !*go)) ? 0u : 1u);
 }
+#endif
 
 // Neighbour-rebuild bookkeeping (nl_bin, nl_count, nl_commit) as kernels rather than memset / memcpy nodes.
 __global__ void nl_reset_kernel(int n_bins, int* __restrict__ bin_counts, int* __restrict__ deg_end,
@@ -585,6 +608,7 @@ struct HybCubin {
     int smem[kMaxTiles][2] = {};
     int tile_m[kMaxTiles] = {};
     int tile_n[kMaxTiles] = {};
+#if !defined(LOUP_HIP)
     CUresult (*p_cuModuleLoad)(CUmodule*, const char*) = nullptr;
     CUresult (*p_cuModuleUnload)(CUmodule) = nullptr;
     CUresult (*p_cuModuleGetFunction)(CUfunction*, CUmodule, const char*) = nullptr;
@@ -723,6 +747,73 @@ struct HybCubin {
         if (lib) { dlclose(lib); lib = nullptr; }
         loaded = false;
     }
+#else
+    void init(int /*device_id*/) {
+        const char* no_hyb = std::getenv("LOUP_NO_HYBRID");
+        if (no_hyb && no_hyb[0] == '1') return;
+        const char* envp = std::getenv("LOUP_HYBRID_CUBIN");
+        if (!envp || !envp[0]) return;  // NVIDIA cubins are not loaded automatically on HIP
+        std::string path(envp);
+        cubin_hash = fnv1a_file(path.c_str());
+        path_loaded = path;
+        FILE* chk = fopen(path.c_str(), "rb");
+        if (!chk) return;
+        fclose(chk);
+        if (hipModuleLoad(&mod, path.c_str()) != hipSuccess) { mod = nullptr; return; }
+        hipDeviceptr_t gptr = nullptr; size_t gsz = 0;
+        if (hipModuleGetGlobal(&gptr, &gsz, mod, "loup_gemm_tc_info") == hipSuccess && gsz >= 4 * sizeof(int)) {
+            std::vector<int> info(gsz / sizeof(int));
+            if (hipMemcpyDtoH(info.data(), gptr, gsz) != hipSuccess || (info[0] != 1 && info[0] != 2)) {
+                destroy();
+                return;
+            }
+            own_format = true;
+            beta_ok = info[2] != 0;
+            ntiles = info[3];
+            if (ntiles < 1 || ntiles > kMaxTiles || (int)info.size() < 4 + 5 * ntiles) { destroy(); return; }
+            for (int t = 0; t < ntiles; ++t) {
+                const int* ti = &info[4 + 5 * t];
+                tile_m[t] = ti[0]; tile_n[t] = ti[1]; threads[t] = ti[2]; smem[t][0] = ti[3]; smem[t][1] = ti[4];
+                for (int b = 0; b < 2; ++b) {
+                    char name[48];
+                    snprintf(name, sizeof(name), "loup_gemm_tc_%s_%d", b ? "rc" : "rr", t);
+                    if (hipModuleGetFunction(&fn[t][b], mod, name) != hipSuccess) { destroy(); return; }
+                    fnb[t][b] = fn[t][b];
+                    if (beta_ok && info[0] == 2) {
+                        snprintf(name, sizeof(name), "loup_gemm_tc_%s_%d", b ? "rcb" : "rrb", t);
+                        if (hipModuleGetFunction(&fnb[t][b], mod, name) != hipSuccess) { destroy(); return; }
+                    }
+                }
+            }
+            loaded = true;
+        } else {
+            destroy();
+        }
+    }
+
+    bool takes(float beta) const { return loaded && (beta == 0.0f || beta_ok); }
+
+    void launch(int tile, bool transB, int M, int N, int K,
+                const float* A, int lda, const float* B, int ldb, float* C, int ldc, float beta,
+                cudaStream_t stream) const {
+        void* args[10] = {
+            (void*)&M, (void*)&N, (void*)&K,
+            (void*)&A, (void*)&lda, (void*)&B, (void*)&ldb, (void*)&C, (void*)&ldc, (void*)&beta
+        };
+        unsigned gx = (unsigned)((M + tile_m[tile] - 1) / tile_m[tile]);
+        unsigned gy = (unsigned)((N + tile_n[tile] - 1) / tile_n[tile]);
+        hipError_t rc = hipModuleLaunchKernel(
+            (beta != 0.0f ? fnb : fn)[tile][transB ? 1 : 0], gx, gy, 1,
+            (unsigned)threads[tile], 1, 1, (unsigned)smem[tile][transB ? 1 : 0],
+            stream, args, nullptr);
+        if (rc != hipSuccess) throw std::runtime_error("hipModuleLaunchKernel hybrid failed");
+    }
+
+    void destroy() {
+        if (mod) { (void)hipModuleUnload(mod); mod = nullptr; }
+        loaded = false;
+    }
+#endif
 };
 
 // The device's free and total memory, for every memory plan, budget and peak. CUDA's own figure is not enough under
@@ -746,6 +837,11 @@ struct NvmlLib {
 
     // Free bytes of CUDA device `dev` as NVML counts them; false where NVML is not available.
     bool free_bytes(int dev, size_t* out) {
+#if defined(LOUP_HIP)
+        (void)dev;
+        (void)out;
+        return false;  // HIP uses hipMemGetInfo directly (no NVML)
+#else
         std::lock_guard<std::mutex> guard(lock);
         if (!tried) {
             tried = true;
@@ -778,6 +874,7 @@ struct NvmlLib {
         if (!it->second || memory(it->second, &m) != 0) return false;
         *out = (size_t)m.free;
         return true;
+#endif
     }
 };
 static NvmlLib g_nvml;
@@ -897,7 +994,9 @@ struct LoupHandle {
     bool eval_mapped = false;
     cudaStream_t stream = nullptr;
     cublasHandle_t cublas = nullptr;
+#if !defined(LOUP_HIP)
     cublasLtHandle_t cublas_lt = nullptr;
+#endif
     // Host polling of stream positions (loup::publish_kernel, wait_published): mapped pinned words [0] = counter,
     // [1..3] = published values; the device counter's mirror on the host.
     int* h_pub = nullptr;
@@ -919,9 +1018,11 @@ struct LoupHandle {
     void* gemm_ws = nullptr;
     bool fork_ok = true;
     struct LtPlan {
+#if !defined(LOUP_HIP)
         cublasLtMatmulDesc_t desc = nullptr;
         cublasLtMatrixLayout_t layA = nullptr, layB = nullptr, layC = nullptr;
         cublasLtMatmulAlgo_t algo{};
+#endif
         bool use_hyb = false;
         int hyb_tile = 0;
         int own_mode = 0;      // 1 = sgemm128, 2 = sgemm64, 3..5 = sgemm32 (split_k = 1, 2, 4)
@@ -935,7 +1036,11 @@ struct LoupHandle {
     struct DiskPlan {
         int M, N, K;
         uint8_t transB, beta_nz, use_hyb, hyb_tile, use_own;
+#if !defined(LOUP_HIP)
         cublasLtMatmulAlgo_t algo;
+#else
+        uint64_t algo;
+#endif
     };
     std::string plan_cache_path;
     std::map<std::tuple<int, int, int, bool, bool>, DiskPlan> disk_plans;
@@ -964,16 +1069,27 @@ struct LoupHandle {
         // The loaded cubin keys the plans too: a replaced cubin file (other tiles, math or beta support) is re-timed.
         char cub[24] = "";
         if (hyb.loaded) snprintf(cub, sizeof(cub), "_c%016llx", (unsigned long long)hyb.cubin_hash);
+#if !defined(LOUP_HIP)
         snprintf(buf, sizeof(buf), "%s/plans_%s_sm%d%d_lt%zu_hyb%d_%016llx%s.bin",
                  dir.c_str(), gname.c_str(), prop.major, prop.minor,
                  cublasLtGetVersion(), hyb.loaded ? 1 : 0, (unsigned long long)library_build_hash(), cub);
+        constexpr const char* kPlanMagic = "LOUPPLN4";
+#else
+        std::string arch = loup::loup_device_arch_name(device_id, true);
+        for (char& ch : arch)
+            if (!isalnum((unsigned char)ch) && ch != '_') ch = '_';
+        snprintf(buf, sizeof(buf), "%s/plans_%s_hip_%s_hyb%d_%016llx%s.bin",
+                 dir.c_str(), gname.c_str(), arch.c_str(),
+                 hyb.loaded ? 1 : 0, (unsigned long long)library_build_hash(), cub);
+        constexpr const char* kPlanMagic = "LOUPPLH1";
+#endif
         plan_cache_path = buf;
         if (std::getenv("LOUP_RETUNE")) return;  // re-time everything; the new plans still overwrite the file
         FILE* fp = fopen(plan_cache_path.c_str(), "rb");
         if (!fp) return;
         char magic[8];
         uint32_t cnt = 0;
-        if (fread(magic, 1, 8, fp) == 8 && memcmp(magic, "LOUPPLN4", 8) == 0 && fread(&cnt, 4, 1, fp) == 1) {
+        if (fread(magic, 1, 8, fp) == 8 && memcmp(magic, kPlanMagic, 8) == 0 && fread(&cnt, 4, 1, fp) == 1) {
             for (uint32_t i = 0; i < cnt && i < 4096; ++i) {
                 DiskPlan dp{};
                 if (fread(&dp, sizeof(dp), 1, fp) != 1) break;
@@ -992,7 +1108,12 @@ struct LoupHandle {
         FILE* fp = fopen(tmp.c_str(), "wb");
         if (!fp) return;
         uint32_t cnt = (uint32_t)disk_plans.size();
-        bool ok = fwrite("LOUPPLN4", 1, 8, fp) == 8 && fwrite(&cnt, 4, 1, fp) == 1;
+#if !defined(LOUP_HIP)
+        constexpr const char* kPlanMagic = "LOUPPLN4";
+#else
+        constexpr const char* kPlanMagic = "LOUPPLH1";
+#endif
+        bool ok = fwrite(kPlanMagic, 1, 8, fp) == 8 && fwrite(&cnt, 4, 1, fp) == 1;
         for (const auto& kv : disk_plans) {
             if (!ok) break;
             ok = fwrite(&kv.second, sizeof(DiskPlan), 1, fp) == 1;
@@ -1002,12 +1123,14 @@ struct LoupHandle {
         else remove(tmp.c_str());
     }
     void clear_lt_cache() {
+#if !defined(LOUP_HIP)
         for (auto& kv : lt_cache) {
             if (kv.second.layA) cublasLtMatrixLayoutDestroy(kv.second.layA);
             if (kv.second.layB) cublasLtMatrixLayoutDestroy(kv.second.layB);
             if (kv.second.layC) cublasLtMatrixLayoutDestroy(kv.second.layC);
             if (kv.second.desc) cublasLtMatmulDescDestroy(kv.second.desc);
         }
+#endif
         lt_cache.clear();
     }
     std::unique_ptr<loup::GenericModel> gen;  // the model (every bundle is arch=generic since JIT_DESIGN.md stage 5)
@@ -1515,7 +1638,9 @@ static inline void sgemm_rm(
     float beta, float* C, int ldc
 ) {
     cudaStream_t strm = h->gemm_stream ? h->gemm_stream : h->stream;
+#if !defined(LOUP_HIP)
     cublasLtHandle_t lt_h = h->cublas_lt;
+#endif
     void* ws_p = h->gemm_ws ? h->gemm_ws : h->d_cublas_ws;
     if (transA || lda != K || ldc != N || ldb != (transB ? K : N)) {
         static const bool dbg_legacy = std::getenv("LOUP_DEBUG_GEMM") != nullptr;
@@ -1532,9 +1657,18 @@ static inline void sgemm_rm(
     auto key = std::make_tuple(M, N, K, transB, beta != 0.0f);
     const bool own_ok = alpha == 1.0f && (K % 16) == 0 && (N % 4) == 0 && ((((uintptr_t)A | (uintptr_t)B) & 15) == 0);
     auto own_b = [&] { return transB ? weight_kn(h, B, N, K, strm) : B; };
+#if defined(LOUP_HIP)
+    auto run_hipblas = [&](float* dstC) {
+        cublasOperation_t opB = transB ? CUBLAS_OP_T : CUBLAS_OP_N;
+        cublas_bind(h, strm, ws_p);
+        CUBLAS_CHECK_THROW(cublasSgemm(h->cublas, opB, CUBLAS_OP_N, N, M, K, &alpha, B, ldb, A, lda, &beta, dstC, ldc));
+        cublas_bind(h, h->stream, h->d_cublas_ws);
+    };
+#endif
     auto it = h->lt_cache.find(key);
     if (it == h->lt_cache.end()) {
         LoupHandle::LtPlan plan{};
+#if !defined(LOUP_HIP)
         cublasOperation_t opA_lt = transB ? CUBLAS_OP_T : CUBLAS_OP_N;
         cublasOperation_t opB_lt = CUBLAS_OP_N;
         CUBLAS_CHECK_THROW(cublasLtMatmulDescCreate(&plan.desc, CUBLAS_COMPUTE_32F, CUDA_R_32F));
@@ -1570,6 +1704,7 @@ static inline void sgemm_rm(
             return;
         }
         plan.algo = res[0].algo;
+#endif
         bool hit_disk = false;
         const bool bucketed = h->tile_workspace && h->gemm_buckets;
         const auto bkey = std::make_tuple(m_bucket(M), N, K, transB, beta != 0.0f);
@@ -1608,6 +1743,7 @@ static inline void sgemm_rm(
                     hit_disk = true;
                 }
             } else {
+#if !defined(LOUP_HIP)
                 cublasLtMatmulHeuristicResult_t chk{};
                 if (cublasLtMatmulAlgoCheck(lt_h, plan.desc, plan.layA, plan.layB, plan.layC, plan.layC,
                                             &dp.algo, &chk) == CUBLAS_STATUS_SUCCESS &&
@@ -1616,6 +1752,10 @@ static inline void sgemm_rm(
                     plan.use_hyb = false;
                     hit_disk = true;
                 }
+#else
+                plan.use_hyb = false;
+                hit_disk = true;
+#endif
             }
         }
         cudaStreamCaptureStatus cap_st = cudaStreamCaptureStatusNone;
@@ -1662,6 +1802,7 @@ static inline void sgemm_rm(
                 const bool tc_ok = alpha == 1.0f && h->hyb.takes(beta) && (K & 3) == 0 && (N & 3) == 0 &&
                                    ((((uintptr_t)A | (uintptr_t)B | (uintptr_t)d_tmpC) & 15) == 0);
                 const bool only_tc = h->force_tc && tc_ok;
+#if !defined(LOUP_HIP)
                 for (int r = 0; r < (only_tc ? 0 : n_res); ++r) {
                     cublasStatus_t st = cublasLtMatmul(
                         lt_h, plan.desc, &alpha, B, plan.layA, A, plan.layB, &beta,
@@ -1674,6 +1815,12 @@ static inline void sgemm_rm(
                     });
                     if (consider(ms)) { plan.algo = res[r].algo; plan.use_hyb = false; }
                 }
+#else
+                if (!only_tc) {
+                    const float ms = time_min([&] { run_hipblas(d_tmpC); });
+                    if (consider(ms)) { plan.use_hyb = false; plan.own_mode = 0; }
+                }
+#endif
                 if (tc_ok) {
                     for (int t = 0; t < h->hyb.ntiles; ++t) {
                         const float ms = time_min([&] { h->hyb.launch(t, transB, M, N, K, A, lda, B, ldb, d_tmpC, ldc, beta, strm); });
@@ -1706,7 +1853,11 @@ static inline void sgemm_rm(
                                     : plan.own_mode == 2 ? "own64_"
                                     : plan.own_mode == 1 ? "own"
                                     : plan.use_hyb       ? "hyb"
+#if !defined(LOUP_HIP)
                                                          : "lt";
+#else
+                                                         : "hipblas";
+#endif
                     const int sub = plan.own_mode >= 3 ? (1 << (plan.own_mode - 3)) : (plan.use_hyb ? plan.hyb_tile : 0);
                     fprintf(stderr, "gemm M=%d N=%d K=%d transB=%d beta=%g cold=%d -> %s%d %.1f us\n", M, N, K,
                             (int)transB, beta, (int)cold, tag, sub, best_ms * 1e3f);
@@ -1716,7 +1867,11 @@ static inline void sgemm_rm(
                 dp.transB = transB ? 1 : 0; dp.beta_nz = (beta != 0.0f) ? 1 : 0;
                 dp.use_hyb = plan.use_hyb ? 1 : 0; dp.hyb_tile = (uint8_t)plan.hyb_tile;
                 dp.use_own = (uint8_t)plan.own_mode;
+#if !defined(LOUP_HIP)
                 dp.algo = plan.algo;
+#else
+                dp.algo = 0;
+#endif
                 // A winner within 3% of the runner-up is timing noise: use it in this process but re-time next time
                 // instead of pinning it for every later run on this GPU.
                 if (best_ms < 0.97f * second_ms) {
@@ -1746,9 +1901,13 @@ static inline void sgemm_rm(
         h->hyb.launch(plan.hyb_tile, transB, M, N, K, A, lda, B, ldb, C, ldc, beta, strm);
         return;
     }
+#if !defined(LOUP_HIP)
     CUBLAS_CHECK_THROW(cublasLtMatmul(
         lt_h, plan.desc, &alpha, B, plan.layA, A, plan.layB, &beta,
         C, plan.layC, C, plan.layC, &plan.algo, ws_p, h->cublas_ws_bytes, strm));
+#else
+    run_hipblas(C);
+#endif
 }
 
 // A projection fused with degree l's gate (sgemm128_gate): backward dgout_l = A @ B^T (B [N, K], a model weight),
@@ -1918,7 +2077,7 @@ extern "C++" {
 __global__ void sum_degrees_kernel(int n, const int* __restrict__ deg, unsigned long long* __restrict__ out) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     unsigned long long d = i < n ? (unsigned long long)(unsigned)deg[i] : 0ull;
-    for (int o = 16; o > 0; o >>= 1) d += __shfl_down_sync(0xffffffffu, d, o);
+    for (int o = 16; o > 0; o >>= 1) d += loup_shfl_down32(d, o);
     if ((threadIdx.x & 31) == 0 && d) atomicAdd(out, d);
 }
 }  // extern "C++"
@@ -2906,6 +3065,7 @@ extern "C" {  // as its definition below, inside the entry points' block
 static int run_host_step(LoupHandle* h, int stress);  // one kStepHost step (after run_md_loop)
 }
 
+#if !defined(LOUP_HIP)
 // cuStreamWaitValue32 of the driver library (looked up at run time, as the GEMM cubin's calls are): work queued on
 // the stream after it runs once the device reads *addr >= value.
 typedef CUresult (*StreamWaitValue32Fn)(CUstream, CUdeviceptr, cuuint32_t, unsigned int);
@@ -2919,6 +3079,7 @@ static StreamWaitValue32Fn stream_wait_value32() {
     }();
     return fn;
 }
+#endif
 
 // A step that loup_evaluate queued ahead (armed) runs as a step on the positions that are staged, and its
 // publications are read as usual. Every entry point other than a matching loup_evaluate calls this first.
@@ -2932,6 +3093,11 @@ static int settle_armed(LoupHandle* h) {
 // Queues the next loup_evaluate's step graph behind the wait on *h_go. Only with the host step's graphs in place for
 // this virial flag and a standing list. A failure (no driver support, no mapped memory) turns the feature off.
 static void arm_evaluate(LoupHandle* h, int stress) {
+#if defined(LOUP_HIP)
+    (void)h;
+    (void)stress;
+    return;
+#else
     // (Not with a dispersion term: its cell goes up on the stream at the head of every call, and a copy queued on
     // the waiting stream would block the host.)
     if (!h->arm_enabled || h->arm_state < 0 || h->armed || !h->nl_valid || !h->md_step_exec || h->disp ||
@@ -2971,6 +3137,7 @@ static void arm_evaluate(LoupHandle* h, int stress) {
     }
     h->armed = true;
     h->armed_stress = stress;
+#endif
 }
 
 // Every exported entry point runs through this: a C++ exception (CUDA/cuBLAS failure inside record_force_pass,
@@ -3043,6 +3210,7 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
         CUDA_CHECK_THROW(cudaDeviceGetAttribute(&h->l2_bytes, cudaDevAttrL2CacheSize, device_id));
         bool own_ext_env = false, cc80 = false, nb_groups_env = false;
         {
+#if !defined(LOUP_HIP)
             int cc_maj = 0, cc_min = 0;
             CUDA_CHECK_THROW(cudaDeviceGetAttribute(&cc_maj, cudaDevAttrComputeCapabilityMajor, device_id));
             CUDA_CHECK_THROW(cudaDeviceGetAttribute(&cc_min, cudaDevAttrComputeCapabilityMinor, device_id));
@@ -3053,6 +3221,15 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
             h->is_cc100 = cc_maj == 10 && cc_min == 0;  // B200 (measured); B300 (10.3) not yet
             const bool cc89 = (cc_maj == 8 && cc_min == 9), cc86 = (cc_maj == 8 && cc_min == 6);
             const bool tuned_cc = h->is_sm120 || cc89 || cc86;
+#else
+            h->is_sm120 = false;
+            cc80 = false;
+            h->is_cc80 = false;
+            h->is_cc90 = false;
+            h->is_cc100 = false;
+            const bool cc89 = false, cc86 = false;
+            const bool tuned_cc = false;
+#endif
             h->own_ext = tuned_cc;
             if (const char* e = std::getenv("LOUP_OWN_EXT"); e && (e[0] == '0' || e[0] == '1')) {
                 h->own_ext = e[0] == '1';
@@ -3084,7 +3261,9 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
         }
         CUDA_CHECK_THROW(cudaStreamCreate(&h->stream));
         CUBLAS_CHECK_THROW(cublasCreate(&h->cublas));
+#if !defined(LOUP_HIP)
         CUBLAS_CHECK_THROW(cublasLtCreate(&h->cublas_lt));
+#endif
         CUDA_CHECK_THROW(cudaMalloc(&h->d_cublas_ws, h->cublas_ws_bytes));
         cublas_bind(h, h->stream, h->d_cublas_ws);
         // Mapped pinned words for polling stream positions (publish_kernel, guard_step_kernel; [16..19] while_target).
@@ -3166,7 +3345,9 @@ void loup_destroy(LoupHandle* h) {
     h->hyb.destroy();
     if (h->d_cublas_ws) cudaFree(h->d_cublas_ws);
     for (auto& kv : h->bt_cache) cudaFree(kv.second);
+#if !defined(LOUP_HIP)
     if (h->cublas_lt) cublasLtDestroy(h->cublas_lt);
+#endif
     if (h->cublas) cublasDestroy(h->cublas);
     if (h->stream) cudaStreamDestroy(h->stream);
     delete h;
@@ -3179,6 +3360,9 @@ static cudaError_t counted_malloc(size_t& counter, void** p, size_t bytes) {
     if (err == cudaSuccess) counter += bytes;
     return err;
 }
+#if defined(LOUP_HIP)
+#undef cudaMalloc
+#endif
 #define cudaMalloc(p, bytes) counted_malloc(h->sys_atom_bytes, (void**)(p), (bytes))
 // n_ghost > 0 makes the last n_ghost atoms ghosts of an open domain (see LoupHandle::n_ghost): the locals are grouped
 // by species as always, the ghosts keep their order behind them, and every per-atom buffer has a row for each.
@@ -3388,6 +3572,9 @@ static int set_system_impl(LoupHandle* h, int n_atoms, const int* atomic_numbers
     return 0;
 }
 #undef cudaMalloc
+#if defined(LOUP_HIP)
+#define cudaMalloc hipMalloc
+#endif
 
 // Upload positions (caller order) and the cell. Returns 1 if the cell changed (the neighbour list's Cartesian
 // shifts depend on it, so the list must be rebuilt), 0 if not, -1 on error.
@@ -4429,8 +4616,9 @@ static int run_md_loop(
     // Captures into graph g: prologue(conds) with one new conditional handle per body, then one IF node per handle
     // after the prologue, then each body into its IF node's graph (a body may nest this call). Each level's capture
     // ends before its bodies are captured, as the force pass records on h->stream.
-    using Prologue = std::function<void(const cudaGraphConditionalHandle*)>;
     using Body = std::function<int(cudaGraph_t)>;
+#if !defined(LOUP_HIP)
+    using Prologue = std::function<void(const cudaGraphConditionalHandle*)>;
     std::function<int(cudaGraph_t, const Prologue&, const std::vector<Body>&)> capture_ifs =
         [&](cudaGraph_t g, const Prologue& prologue, const std::vector<Body>& bodies) -> int {
         const size_t n = bodies.size();
@@ -4463,6 +4651,7 @@ static int run_md_loop(
             if (bodies[i](body_graphs[i]) != 0) return -1;
         return 0;
     };
+#endif
     const Body rest_body = [&](cudaGraph_t g) -> int {
         CaptureScope cap(h);
         CUDA_CHECK(cap.begin_into(g));
@@ -4471,12 +4660,18 @@ static int run_md_loop(
         CUDA_CHECK(cap.end(&captured));
         return 0;
     };
+#if !defined(LOUP_HIP)
     // The checked rest: rest_guard_kernel + IF (valid rows) rest.
     const Body checked_rest_body = [&](cudaGraph_t g) -> int {
         return capture_ifs(g, [&](const cudaGraphConditionalHandle* c) {
             loup::rest_guard_kernel<<<1, 1, 0, h->stream>>>(c[0], h->d_order_err, nullptr);
         }, {rest_body});
     };
+#else
+    // HIP has no conditional graph nodes: md_checked_exec is a plain graph of rest_body, and callers
+    // verify d_order_err on the host before launching it after any host-driven neighbour rebuild.
+    const Body checked_rest_body = rest_body;
+#endif
     auto instantiate = [&](cudaGraph_t& g, cudaGraphExec_t& ge, const Body& body) -> int {
         if (ge) { cudaGraphExecDestroy(ge); ge = nullptr; }
         if (g) { cudaGraphDestroy(g); g = nullptr; }
@@ -4507,13 +4702,18 @@ static int run_md_loop(
     const NlGeom nl_g = nl_geom(h);
     auto rebuild_width = [&] { return pow2_at_least(std::max(32, h->max_deg_last + h->max_deg_last / 4 + 1)); };
     auto device_rebuild_ok = [&] {
+#if defined(LOUP_HIP)
+        return false;  // conditional graph rebuild branch is CUDA-only; HIP rebuilds via host
+#else
         return h->ovr.md_rebuild != 1 && h->variants_tuned && h->E_graph > 0 && !reorder_atoms(h) &&
                !h->ovr.row_sort_global && rebuild_width() <= 4096 && !var_cell;
+#endif
     };
     auto ensure_graphs = [&]() -> int {
         if (h->md_step_exec && h->md_checked_exec && (!flat_ok || h->md_flat_exec) &&
             (!while_ok || (h->md_while_ntiers > 0 && h->md_while_exec[0]))) return 0;
         const bool dev = device_rebuild_ok();
+#if !defined(LOUP_HIP)
         if (dev && ensure_cub_tmp(h, nl_cub_bytes(h, nl_g)) != 0) return -1;
         const int E_lim = h->ovr.md_rebuild == 2 ? 0 : h->E_graph;  // fallback (tests): never fits
         const int P_cap = rebuild_width();
@@ -4577,6 +4777,21 @@ static int run_md_loop(
             if (dev && rebuild_body(cp.conditional.phGraph_out[1]) != 0) return -1;
             return 0;
         };
+#else
+        // Non-conditional HIP step graph: move + skin check + publish; step_once then dispatches
+        // md_checked_exec (plain rest graph) or host rebuild + md_checked_exec.
+        const Body step_body = [&](cudaGraph_t g) -> int {
+            CaptureScope cap(h);
+            CUDA_CHECK(cap.begin_into(g));
+            record_move(false, flat_ok);
+            loup::publish_step_hip_kernel<<<1, 1, 0, h->stream>>>(
+                h->d_need_rebuild, h->d_order_err, flat_ok ? (h->d_max_step_disp2 + 2) : nullptr,
+                h->d_pub_counter, h->d_pub);
+            cudaGraph_t captured = nullptr;
+            CUDA_CHECK(cap.end(&captured));
+            return 0;
+        };
+#endif
         if (instantiate(h->md_step_graph, h->md_step_exec, step_body) != 0) return -1;
         if (instantiate(h->md_checked_graph, h->md_checked_exec, checked_rest_body) != 0) return -1;
         if (flat_ok) {
@@ -4756,6 +4971,12 @@ static int run_md_loop(
         // whichever branch ran; the staging holds this step's results once it has landed, if the force pass ran.
         int fin[3] = {0, 0, 0};
         if (!v[0]) {
+#if defined(LOUP_HIP)
+            if (!used_flat) {
+                CUDA_CHECK(cudaGraphLaunch(h->md_checked_exec, h->stream));
+                if (host_io && queue_results(h) != 0) return -1;
+            }
+#endif
             if (host_io && wait_published(h, ++h->pub_count, fin) != 0) return -1;
             if (probing) {
                 h->probe_t[0] = probe_launched;
@@ -4799,7 +5020,9 @@ static int run_md_loop(
             if (nl_finish(h, nl_g, w[0], w[1], false) != 0) return -1;
             h->invalidate_md_graphs();
         } else {
+#if !defined(LOUP_HIP)
             if (host_io && wait_published(h, ++h->pub_count, fin) != 0) return -1;  // of the pass the guard skipped
+#endif
             ++host_rebuilds;
             // The per-system variant timing (first rebuild only) is not part of the steps: it is timed and excluded.
             if (!h->variants_tuned) {
@@ -4816,6 +5039,14 @@ static int run_md_loop(
             if (device_rebuild_ok() && !h->md_dev_rebuild) h->invalidate_md_graphs();
         }
         if (ensure_graphs() != 0) return -1;
+#if defined(LOUP_HIP)
+        {
+            int oe = 0;
+            CUDA_CHECK(cudaMemcpyAsync(&oe, h->d_order_err, sizeof(int), cudaMemcpyDeviceToHost, h->stream));
+            CUDA_CHECK(cudaStreamSynchronize(h->stream));
+            if (oe) return order_error();
+        }
+#endif
         CUDA_CHECK(cudaGraphLaunch(h->md_checked_exec, h->stream));
         ref_disp = 0.0f;
         ref_disp_valid = true;
@@ -4923,6 +5154,14 @@ static int run_md_loop(
                 if (rebuild_neighbors(h, false) != 0) return -1;
                 if (device_rebuild_ok() && !h->md_dev_rebuild) h->invalidate_md_graphs();  // as above
                 if (ensure_graphs() != 0) return -1;
+#if defined(LOUP_HIP)
+                {
+                    int oe = 0;
+                    CUDA_CHECK(cudaMemcpyAsync(&oe, h->d_order_err, sizeof(int), cudaMemcpyDeviceToHost, h->stream));
+                    CUDA_CHECK(cudaStreamSynchronize(h->stream));
+                    if (oe) return order_error();
+                }
+#endif
                 CUDA_CHECK(cudaGraphLaunch(h->md_checked_exec, h->stream));
                 ref_disp = 0.0f;
                 ref_disp_valid = true;
@@ -6415,7 +6654,7 @@ __global__ void strain_disp_sum_kernel(int n, const double* __restrict__ pos, co
     if (i < n) strain_disp(pos, ref, f, i, d);
     for (int c = 0; c < 3; ++c) {
         double v = d[c];
-        for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
+        for (int o = 16; o > 0; o >>= 1) v += loup_shfl_down32(v, o);
         if ((threadIdx.x & 31) == 0) atomicAdd(sum + c, v);
     }
 }
@@ -6432,7 +6671,7 @@ __global__ void strain_disp_max_kernel(int n, const double* __restrict__ pos, co
             d2 += e * e;
         }
     }
-    for (int o = 16; o > 0; o >>= 1) d2 = fmax(d2, __shfl_down_sync(0xffffffffu, d2, o));
+    for (int o = 16; o > 0; o >>= 1) d2 = fmax(d2, loup_shfl_down32(d2, o));
     if ((threadIdx.x & 31) == 0) atomicMax(out, (unsigned long long)__double_as_longlong(d2));
 }
 
@@ -6447,7 +6686,7 @@ __global__ void max_disp2_kernel(int n, const double* __restrict__ pos, const fl
                      dz = pos[i * 3 + 2] - (double)ref[i * 3 + 2];
         d2 = dx * dx + dy * dy + dz * dz;
     }
-    for (int o = 16; o > 0; o >>= 1) d2 = fmax(d2, __shfl_down_sync(0xffffffffu, d2, o));
+    for (int o = 16; o > 0; o >>= 1) d2 = fmax(d2, loup_shfl_down32(d2, o));
     if ((threadIdx.x & 31) == 0) atomicMax(out, (unsigned long long)__double_as_longlong(d2));
 }
 
@@ -7022,7 +7261,7 @@ __global__ void tile_pack_active_codes_kernel(int N, float r_max, const int* __r
     for (int base = eb; base < ee; base += 32) {
         const int e = base + lane;
         const bool act = e < ee && tmp_vec_len[e].w < r_max;
-        const unsigned mask = __ballot_sync(0xffffffffu, act);
+        const unsigned mask = loup_ballot32(act);
         if (act) act_code[out + __popc(mask & ((1u << lane) - 1u))] = code[e];
         out += __popc(mask);
     }
@@ -11819,6 +12058,14 @@ const char* loup_last_error(const LoupHandle* h) {
 }
 
 int loup_abi_version(void) { return LOUP_ABI_VERSION; }
+
+const char* loup_gpu_backend(void) {
+#if defined(LOUP_HIP)
+    return "hip";
+#else
+    return "cuda";
+#endif
+}
 
 const char* loup_version(void) {
     static const std::string version = [] {

@@ -11,8 +11,8 @@
 // Model I/O (.lsm format LSM1): see tools/dev/lsm_io.py (dump / apply).
 
 #include "loupstrain.h"
+#include "gpu_api.hpp"
 
-#include <cuda_runtime.h>
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -679,7 +679,7 @@ __device__ __forceinline__ void inv3x3_and_bounds(const double c[9], double inv[
 
 // Stage 1: wrap fractional coords + count incoming neighbors per receiver atom (1 block = 1 frame).
 // Wave 32: FP32 MIC pre-filter (12 KB smem -> 8 blocks/SM, 64x FP32 vs FP64 throughput!) + exact FP64 verification!
-__global__ void k_prep_wrap_and_count(
+__global__ void LOUP_HIP_BOUNDS(256) k_prep_wrap_and_count(
     int F, const int32_t* __restrict__ node_off, const double* __restrict__ pos_in,
     const double* __restrict__ cells, const int* __restrict__ pbcs, double r_max,
     double* __restrict__ pos_wrap, double* __restrict__ frac_wrap,
@@ -818,7 +818,7 @@ __global__ void k_prep_wrap_and_count(
 // Wave 34: drop s_pos_d[512*3] (26.2 -> 14.0 KB smem -> 2x occupancy!) + dim3(F, 2) x 160 threads with exact
 // deterministic 2-half frame reduction in k_prep_find_partners (bit-identical PREP_CHECK!).
 template <typename T>
-__global__ void k_prep_fill_and_zbl(
+__global__ void LOUP_HIP_BOUNDS(256) k_prep_fill_and_zbl(
     int F, const int32_t* __restrict__ node_off, const int32_t* __restrict__ edge_off,
     const int32_t* __restrict__ rptr, const int64_t* __restrict__ species,
     const double* __restrict__ pos_wrap, const double* __restrict__ frac_wrap,
@@ -1027,13 +1027,13 @@ __global__ void k_prep_fill_and_zbl(
     }
 
     for (int o = 16; o > 0; o >>= 1) {
-        loc_e += __shfl_xor_sync(0xffffffffu, loc_e, o);
-        m_xx += __shfl_xor_sync(0xffffffffu, m_xx, o);
-        m_yy += __shfl_xor_sync(0xffffffffu, m_yy, o);
-        m_zz += __shfl_xor_sync(0xffffffffu, m_zz, o);
-        m_xy += __shfl_xor_sync(0xffffffffu, m_xy, o);
-        m_xz += __shfl_xor_sync(0xffffffffu, m_xz, o);
-        m_yz += __shfl_xor_sync(0xffffffffu, m_yz, o);
+        loc_e += loup_shfl_xor32(loc_e, o);
+        m_xx += loup_shfl_xor32(m_xx, o);
+        m_yy += loup_shfl_xor32(m_yy, o);
+        m_zz += loup_shfl_xor32(m_zz, o);
+        m_xy += loup_shfl_xor32(m_xy, o);
+        m_xz += loup_shfl_xor32(m_xz, o);
+        m_yz += loup_shfl_xor32(m_yz, o);
     }
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     if (lane == 0) {
@@ -1074,7 +1074,7 @@ __global__ void k_prep_fill_and_zbl(
 // Stage 3: O(deg) exact reverse-edge pairing per frame (reads vec_out directly: skips 332 MB d_vec64 in FP32!).
 // Also finishes deterministic 2-half reduction of core_e / core_s when part_es_in != nullptr.
 template <typename T>
-__global__ void k_prep_find_partners(
+__global__ void LOUP_HIP_BOUNDS(256) k_prep_find_partners(
     int F, const int32_t* __restrict__ node_off, const int32_t* __restrict__ edge_off,
     const int32_t* __restrict__ rptr, const int32_t* __restrict__ sender,
     const int32_t* __restrict__ receiver, const T* __restrict__ vec,
@@ -1135,7 +1135,7 @@ __global__ void k_prep_find_partners(
 }
 
 // Stage 4: build pidx, pe0, pe1 per frame from partner[] (single warp/block prefix scan over E edges).
-__global__ void k_prep_build_pairs(
+__global__ void LOUP_HIP_BOUNDS(256) k_prep_build_pairs(
     int F, const int32_t* __restrict__ edge_off, const int32_t* __restrict__ pair_off,
     const int32_t* __restrict__ partner,
     int32_t* __restrict__ pidx, int32_t* __restrict__ pe0, int32_t* __restrict__ pe1) {

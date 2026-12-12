@@ -209,7 +209,7 @@ void PairLoupMD::init_style()
     if (handle) loup_destroy(handle);
     handle = loup_create(bundle.c_str(), dev);
     if (!handle)
-      error->one(FLERR, "Pair style loupmd: could not load {} on CUDA device {}: {}", bundle, dev,
+      error->one(FLERR, "Pair style loupmd: could not load {} on GPU device {}: {}", bundle, dev,
                  loup_last_error(nullptr));
     bundle_loaded = bundle;
     device_loaded = dev;

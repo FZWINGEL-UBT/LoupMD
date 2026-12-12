@@ -7,7 +7,7 @@
 // cell dependence of the GTO bases, of 1/k^2 and of the volume to the virial.
 #include <vector>
 
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 
 #include "generic.hpp"
 

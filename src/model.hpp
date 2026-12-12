@@ -12,35 +12,34 @@
 #include <string>
 #include <vector>
 
-#include <cublas_v2.h>
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 
 #include "error.hpp"
 
-#define CUDA_CHECK(call)                                                                                \
-    do {                                                                                                \
-        cudaError_t err__ = (call);                                                                     \
-        if (err__ != cudaSuccess) {                                                                     \
-            loup::set_error("CUDA error at %s:%d: %s", __FILE__, __LINE__, cudaGetErrorString(err__));  \
-            return -1;                                                                                  \
-        }                                                                                               \
+#define CUDA_CHECK(call)                                                                                           \
+    do {                                                                                                           \
+        cudaError_t err__ = (call);                                                                                \
+        if (err__ != cudaSuccess) {                                                                                \
+            loup::set_error(LOUP_GPU_VENDOR " error at %s:%d: %s", __FILE__, __LINE__, cudaGetErrorString(err__)); \
+            return -1;                                                                                             \
+        }                                                                                                          \
     } while (0)
 
-#define CUDA_CHECK_THROW(call)                                                                          \
-    do {                                                                                                \
-        cudaError_t err__ = (call);                                                                     \
-        if (err__ != cudaSuccess) {                                                                     \
-            throw std::runtime_error(std::string("CUDA error: ") + cudaGetErrorString(err__));          \
-        }                                                                                               \
+#define CUDA_CHECK_THROW(call)                                                                                     \
+    do {                                                                                                           \
+        cudaError_t err__ = (call);                                                                                \
+        if (err__ != cudaSuccess) {                                                                                \
+            throw std::runtime_error(std::string(LOUP_GPU_VENDOR " error: ") + cudaGetErrorString(err__));         \
+        }                                                                                                          \
     } while (0)
 
-#define CUBLAS_CHECK(call)                                                                              \
-    do {                                                                                                \
-        cublasStatus_t st__ = (call);                                                                   \
-        if (st__ != CUBLAS_STATUS_SUCCESS) {                                                            \
-            loup::set_error("cuBLAS error at %s:%d: status=%d", __FILE__, __LINE__, (int)st__);         \
-            return -1;                                                                                  \
-        }                                                                                               \
+#define CUBLAS_CHECK(call)                                                                                         \
+    do {                                                                                                           \
+        cublasStatus_t st__ = (call);                                                                              \
+        if (st__ != CUBLAS_STATUS_SUCCESS) {                                                                       \
+            loup::set_error("cuBLAS error at %s:%d: status=%d", __FILE__, __LINE__, (int)st__);                    \
+            return -1;                                                                                             \
+        }                                                                                                          \
     } while (0)
 
 #define CUBLAS_CHECK_THROW(call)                                                                        \

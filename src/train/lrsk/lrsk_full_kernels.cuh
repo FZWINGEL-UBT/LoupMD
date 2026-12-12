@@ -8,7 +8,7 @@
 // match PyTorch autograd double-backward in FP64 to < 1e-12!
 #pragma once
 
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 #include <math.h>
 #include <stdint.h>
 #include <type_traits>
@@ -101,7 +101,7 @@ __device__ __forceinline__ void silu_012(T x, T& y, T& dy, T& d2y) {
 template <typename T>
 __device__ __forceinline__ T warp_sum(T v) {
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) v += __shfl_down_sync(0xffffffffu, v, off);
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_down32(v, off);
     return v;
 }
 
@@ -255,7 +255,7 @@ __global__ void k_prefix_sum_i32(int N, const int* __restrict__ deg, int* __rest
         // Inclusive warp scan
         #pragma unroll
         for (int off = 1; off < 32; off <<= 1) {
-            int n = __shfl_up_sync(0xffffffffu, v, off);
+            int n = loup_shfl_up32(v, off);
             if (lane >= off) v += n;
         }
         if (lane == 31) warp_sums[wid] = v;
@@ -264,7 +264,7 @@ __global__ void k_prefix_sum_i32(int N, const int* __restrict__ deg, int* __rest
             int ws = (lane < 8) ? warp_sums[lane] : 0;
             #pragma unroll
             for (int off = 1; off < 8; off <<= 1) {
-                int n = __shfl_up_sync(0xffffffffu, ws, off);
+                int n = loup_shfl_up32(ws, off);
                 if (lane >= off) ws += n;
             }
             if (lane < 8) warp_sums[lane] = ws;
@@ -712,7 +712,7 @@ __global__ void k_soft_norm_fwd(
     T s = T(0);
     for (int d = lane; d < D.D_A1; d += 32) { const T v = x[d]; s += v * v; }
     s = warp_sum(s);
-    s = __shfl_sync(0xffffffffu, s, 0);
+    s = loup_shfl32(s, 0);
     const T sig = (T)D.sigma0;
     const T alpha = T(1) / ((T)D.D_A1 * sig * sig * (T)(D.kappa * D.kappa));
     const T u = T(1) + alpha * s;
@@ -740,7 +740,7 @@ __global__ void k_soft_norm_bwd1(
     T d1 = T(0);
     for (int d = lane; d < D.D_A1; d += 32) d1 += cy[d] * x[d];
     d1 = warp_sum(d1);
-    d1 = __shfl_sync(0xffffffffu, d1, 0);
+    d1 = loup_shfl32(d1, 0);
     const T f0 = f0_in[i], k1 = k1_in[i];
     const T c_x = f0 * k1 * d1;
     for (int d = lane; d < D.D_A1; d += 32) gx[d] = f0 * cy[d] + c_x * x[d];
@@ -764,7 +764,7 @@ __global__ void k_soft_norm_dual_fwd(
     T dot_xdx = T(0);
     for (int d = lane; d < D.D_A1; d += 32) dot_xdx += x[d] * dx[d];
     dot_xdx = warp_sum(dot_xdx);
-    dot_xdx = __shfl_sync(0xffffffffu, dot_xdx, 0);
+    dot_xdx = loup_shfl32(dot_xdx, 0);
     const T f0 = f0_in[i], k1 = k1_in[i];
     const T df = f0 * k1 * dot_xdx;
     for (int d = lane; d < D.D_A1; d += 32) dy[d] = f0 * dx[d] + df * x[d];
@@ -797,10 +797,10 @@ __global__ void k_soft_norm_dual_bwd(
         C += hyv * xv;
         DD += xv * dxv;
     }
-    A = __shfl_sync(0xffffffffu, warp_sum(A), 0);
-    B = __shfl_sync(0xffffffffu, warp_sum(B), 0);
-    C = __shfl_sync(0xffffffffu, warp_sum(C), 0);
-    DD = __shfl_sync(0xffffffffu, warp_sum(DD), 0);
+    A = loup_shfl32(warp_sum(A), 0);
+    B = loup_shfl32(warp_sum(B), 0);
+    C = loup_shfl32(warp_sum(C), 0);
+    DD = loup_shfl32(warp_sum(DD), 0);
     const T f = f0_in[i], k1 = k1_in[i];
     const T fp = T(0.5) * k1 * f;
     const T fpp = T(0.75) * k1 * k1 * f;
@@ -2014,7 +2014,7 @@ __global__ void __launch_bounds__(256) k_reduce_Wp_grad(
             sb[wid][t] = bi_base[t];
             sdb[wid][t] = dbi_base[t];
         }
-        __syncwarp();
+        loup_sync32();
         if (lane < nk_loc) {
             const T* bvi = bv + ((int64_t)i * C + c) * DM;
             const T* hvi = hv + ((int64_t)i * C + c) * DM;
@@ -2023,7 +2023,7 @@ __global__ void __launch_bounds__(256) k_reduce_Wp_grad(
             #pragma unroll
             for (int m = 0; m < DM; ++m) acc += bvi[m] * bkm[m] + hvi[m] * dbkm[m];
         }
-        __syncwarp();
+        loup_sync32();
     }
     sm[wid][lane] = acc;
     __syncthreads();

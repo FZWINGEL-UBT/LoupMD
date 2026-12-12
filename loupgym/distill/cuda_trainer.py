@@ -26,7 +26,7 @@ _LIB_CACHE: dict[str, ctypes.CDLL] = {}
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-from .._lib import find_native_lib
+from .._lib import find_native_lib, load_native_cdll
 
 
 def _ptr(t: torch.Tensor | None) -> int:
@@ -94,10 +94,11 @@ class ModelDims(ctypes.Structure):
 
 
 def load_ft_lib() -> ctypes.CDLL:
-    p = str(find_or_build_lrsk_train_lib())
+    path = find_or_build_lrsk_train_lib()
+    p = str(path)
     if p in _LIB_CACHE:
         return _LIB_CACHE[p]
-    lib = ctypes.CDLL(p)
+    lib = load_native_cdll(path)
 
     vp = ctypes.c_void_p
     ci = ctypes.c_int

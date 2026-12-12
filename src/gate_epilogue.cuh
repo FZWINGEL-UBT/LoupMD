@@ -3,7 +3,7 @@
 // (sgemm.cu, since list 27 item 2) and the two-half FP16 tensor-core GEMM (hgemm2.cu, LOUP_W2T_HALF; since list 26,
 // ledger gen-h2-gate-tile). Its per-element arithmetic is gate_bwd_kernel's in its order; only dD's sum is reassociated.
 #pragma once
-#include <cuda_runtime.h>
+#include "gpu_compat.cuh"
 #include <cstdint>
 
 #include "generic.hpp"

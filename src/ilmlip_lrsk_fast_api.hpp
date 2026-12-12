@@ -1,5 +1,5 @@
 #pragma once
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 #include <cstdint>
 #include "ilmlip_zbl_fold.hpp"  // p45
 

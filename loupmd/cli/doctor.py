@@ -18,6 +18,7 @@ from ..errors import LoupError
 
 OK, WARN, FAIL = "ok", "warn", "FAIL"
 RUNTIME_LIBRARIES = ("libcudart.so.13", "libcublas.so.13", "libcublasLt.so.13")
+ROCM_RUNTIME_LIBRARIES = ("libamdhip64.so", "libhipblas.so", "libhipfft.so", "libhiprtc.so")
 MIN_COMPUTE_CAPABILITY = 80           # PLAN.md A5: the own SGEMM needs cp.async, the hybrid GEMMs TF32 tensor cores
 CUBIN_OF_MAJOR = {8: "tf32x3_hyb_sm80.cubin", 9: "tf32x3_hyb_sm90.cubin", 12: "tf32x3_hyb_sm120.cubin"}
 CUBIN_OF_CAPABILITY = {80: "gemm_tc_hyb_sm80.cubin",       # the files the engine loads on 8.0 and 10.0 (src/engine.cu)
@@ -46,6 +47,26 @@ def probe_gpus():
     return _gpu.query_gpus()
 
 
+def probe_amd_gpus():
+    """AMD GPU dicts from amd-smi / rocm-smi; raises OSError when unavailable or none found."""
+    return _gpu.query_amd_gpus()
+
+
+def probe_backend(library: Path | None = None) -> str:
+    """Detect whether the active libloupmd build targets ``'hip'`` or ``'cuda'``."""
+    from .. import _core
+
+    if library is not None:
+        return _core.detect_library_backend(path=library)
+    gpu_env = (os.environ.get("LOUP_GPU") or "").strip().lower()
+    if gpu_env in ("hip", "cuda"):
+        return gpu_env
+    arch_env = (os.environ.get("LOUP_ARCH") or "").strip().lower()
+    if arch_env.startswith("gfx"):
+        return "hip"
+    return "cuda"
+
+
 def probe_runtime_library(name):
     """Load one CUDA runtime library as the engine's library will find it; raises OSError if it cannot."""
     from .. import _core
@@ -55,6 +76,27 @@ def probe_runtime_library(name):
     except OSError:
         _core._preload_nvidia_libs()   # the NVIDIA pip wheels, as loupmd itself falls back to
         ctypes.CDLL(name)
+
+
+def probe_rocm_runtime_library(name):
+    """Load one ROCm runtime library from the loader path or ``${ROCM_PATH:-/opt/rocm}/lib``."""
+    try:
+        ctypes.CDLL(name)
+        return
+    except OSError as first_exc:
+        roots = []
+        env = os.environ.get("ROCM_PATH")
+        if env:
+            roots.append(Path(env))
+        default = Path("/opt/rocm")
+        if default not in roots:
+            roots.append(default)
+        for root in roots:
+            cand = root / "lib" / name
+            if cand.is_file():
+                ctypes.CDLL(str(cand))
+                return
+        raise first_exc
 
 
 def probe_library():
@@ -70,14 +112,53 @@ def probe_module(name):
 
 # ------------------------------------------------------------------------------------------------- checks
 
-def check_gpu():
+def _is_amd_gpu_list(gpus) -> bool:
+    return bool(gpus) and isinstance(gpus[0], dict) and gpus[0].get("vendor") == "amd"
+
+
+def _format_amd_gpu_checks(amd_gpus):
+    out = []
+    for g in amd_gpus:
+        idx = g.get("index", 0)
+        name = g.get("name", "AMD GPU")
+        arch = g.get("arch") or "rocm"
+        driver = g.get("driver") or "unknown"
+        extra = f", VRAM {g['vram_mb'] / 1024.0:.1f} GiB" if g.get("vram_mb") is not None else ""
+        out.append(Check(OK, f"GPU {idx}: {name}, arch {arch}, driver {driver}{extra}"))
+    return out
+
+
+def check_gpu(backend: str | None = None):
+    if backend == "hip":
+        try:
+            amd_gpus = probe_amd_gpus()
+            if amd_gpus:
+                return _format_amd_gpu_checks(amd_gpus), amd_gpus
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return [Check(FAIL, "AMD ROCm GPU and driver", str(exc),
+                          "Install the ROCm 7.2+ driver and amd-smi/rocm-smi, and ensure /dev/kfd is accessible.")], []
+        return [Check(FAIL, "AMD ROCm GPU and driver", "amd-smi / rocm-smi lists no GPU",
+                      "Check the ROCm driver installation.")], []
+
+    nvidia_exc = None
+    gpus = []
     try:
         gpus = probe_gpus()
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        return [Check(FAIL, "NVIDIA GPU and driver", str(exc),
-                      "Install the NVIDIA driver; in WSL2, install it on Windows and check that nvidia-smi runs.")], []
+        nvidia_exc = exc
+
     if not gpus:
+        try:
+            amd_gpus = probe_amd_gpus()
+            if amd_gpus:
+                return _format_amd_gpu_checks(amd_gpus), amd_gpus
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        if nvidia_exc is not None:
+            return [Check(FAIL, "NVIDIA GPU and driver", str(nvidia_exc),
+                          "Install the NVIDIA driver; in WSL2, install it on Windows and check that nvidia-smi runs.")], []
         return [Check(FAIL, "NVIDIA GPU and driver", "nvidia-smi lists no GPU", "Check the driver installation.")], []
+
     out = []
     for index, (name, driver, cap) in enumerate(gpus):
         text = f"GPU {index}: {name}, driver {driver}, compute capability {cap // 10}.{cap % 10}"
@@ -89,8 +170,18 @@ def check_gpu():
     return out, gpus
 
 
-def check_runtime_libraries():
+def check_runtime_libraries(backend: str = "cuda"):
     out = []
+    if backend == "hip":
+        for name in ROCM_RUNTIME_LIBRARIES:
+            try:
+                probe_rocm_runtime_library(name)
+                out.append(Check(OK, f"ROCm runtime library {name}"))
+            except OSError as exc:
+                out.append(Check(FAIL, f"ROCm runtime library {name}", str(exc).splitlines()[0],
+                                 "Install ROCm 7.2+ (hip-dev, hipblas-dev, hipfft-dev, rocm-llvm) and ensure "
+                                 "${ROCM_PATH:-/opt/rocm}/lib is on the loader path."))
+        return out
     for name in RUNTIME_LIBRARIES:
         try:
             probe_runtime_library(name)
@@ -113,7 +204,7 @@ def check_library():
 
 
 def check_cubins(library, gpus):
-    if library is None or not gpus:
+    if library is None or not gpus or _is_amd_gpu_list(gpus):
         return []
     out = []
     for index, (name, _, cap) in enumerate(gpus):
@@ -184,11 +275,15 @@ def check_export_extra():
 
 
 def run_checks(hashes=True):
-    checks, gpus = check_gpu()
-    checks += check_runtime_libraries()
     library_checks, library = check_library()
+    detected_backend = probe_backend(library)
+    gpu_checks, gpus = check_gpu(backend="hip" if detected_backend == "hip" else None)
+    backend = "hip" if (_is_amd_gpu_list(gpus) or detected_backend == "hip") else "cuda"
+    checks = list(gpu_checks)
+    checks += check_runtime_libraries(backend=backend)
     checks += library_checks
-    checks += check_cubins(library, gpus)
+    if backend != "hip":
+        checks += check_cubins(library, gpus)
     checks += check_cache()
     checks += check_models(hashes)
     checks += check_export_extra()

@@ -4,13 +4,13 @@
 // periodic, tiled, open-domain, and LAMMPS ghost-atom modes) and runs on a dedicated side
 // stream overlapped with layer-1 forward/GEMMs.
 #include <cstdint>
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 
 namespace loup {
 
 __device__ __forceinline__ double disp_warp_sum_d(double v) {
     #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    for (int o = 16; o > 0; o >>= 1) v += loup_shfl_xor32(v, o);
     return v;
 }
 

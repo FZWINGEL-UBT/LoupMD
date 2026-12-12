@@ -12,8 +12,10 @@
 // coordinates; a bin offset o along an axis is the bin (b + o) mod nb with the image floor((b + o) / nb), so every
 // (atom, image) pair within the cutoff is visited once even when the cutoff exceeds half the cell. Pair arithmetic
 // in float32 (relative vectors), sums in float64. Units inside: bohr and hartree.
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
+#if !defined(LOUP_HIP)
 #include <cub/cub.cuh>
+#endif
 
 #include <cmath>
 #include <cstdint>
@@ -80,7 +82,7 @@ __device__ __forceinline__ void walk(int i, const float3* __restrict__ pos, cons
 }
 
 __device__ __forceinline__ double warp_sum(double v) {
-    for (int o = 16; o; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    for (int o = 16; o; o >>= 1) v += loup_shfl_xor32(v, o);
     return v;
 }
 

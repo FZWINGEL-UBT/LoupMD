@@ -777,7 +777,7 @@ __global__ void __launch_bounds__(256) k_seg_wgrad_wl1(const T* __restrict__ A, 
 //     8 mma.sync.m16n8k16 per chunk, FP32 atomicAdd into M0s / wl1s!
 
 template <typename H, bool TW>
-__global__ void __launch_bounds__(256, 4) k_seg_gemm_spc_h(const H* __restrict__ A, const float* __restrict__ M0,
+__global__ void LST_LB(256, 4) k_seg_gemm_spc_h(const H* __restrict__ A, const float* __restrict__ M0,
                                                            long wstride, int ldw, H* __restrict__ C,
                                                            const int* __restrict__ spc_off,
                                                            const int* __restrict__ spc_idx,
@@ -868,7 +868,7 @@ __global__ void __launch_bounds__(256, 4) k_seg_gemm_spc_h(const H* __restrict__
 }
 
 template <typename H, bool TW>
-__global__ void __launch_bounds__(256, 4) k_seg_gemm_nm_h(const H* __restrict__ A, const float* __restrict__ W,
+__global__ void LST_LB(256, 4) k_seg_gemm_nm_h(const H* __restrict__ A, const float* __restrict__ W,
                                                           long wstride, int ldw, H* __restrict__ C, float beta, int N) {
     constexpr int K = 64, LDS = 72;
     int t = blockIdx.y, l = 0, nr = N;
@@ -967,7 +967,7 @@ __global__ void __launch_bounds__(256, 4) k_seg_gemm_nm_h(const H* __restrict__ 
 }
 
 template <typename H>
-__global__ void __launch_bounds__(256, 4) k_seg_wgrad_spc_dyn_h(const H* __restrict__ A, const H* __restrict__ B,
+__global__ void LST_LB(256, 4) k_seg_wgrad_spc_dyn_h(const H* __restrict__ A, const H* __restrict__ B,
                                                                 float* __restrict__ M0s, long wstride, int ldw,
                                                                 const int* __restrict__ spc_off,
                                                                 const int* __restrict__ spc_idx,
@@ -1044,7 +1044,7 @@ __global__ void __launch_bounds__(256, 4) k_seg_wgrad_spc_dyn_h(const H* __restr
 }
 
 template <typename H>
-__global__ void __launch_bounds__(256, 4) k_seg_wgrad_wl1_h(const H* __restrict__ A, const H* __restrict__ B,
+__global__ void LST_LB(256, 4) k_seg_wgrad_wl1_h(const H* __restrict__ A, const H* __restrict__ B,
                                                             float* __restrict__ Wg, long wstride, int N) {
     constexpr int C = 64, LDK = 40;
     const int sk = blockIdx.x, SK = gridDim.x;
@@ -1131,7 +1131,7 @@ __device__ __forceinline__ int fast_div_deg(int r, int deg) {
 // load Bs[64][72] via 2x LDG.128 + 2x STS.128 (0 FP32->H converts, 0 bank-conflicted scalar STS.16!).
 // Grid: (4*S + 4) blocks x 256 threads (~1.5 us, hidden on s2 inside FWD L0's shadow!).
 template <typename H>
-__global__ void __launch_bounds__(256, 4) k_pack_segg_w_h(const float* __restrict__ M0, const float* __restrict__ wl1,
+__global__ void LST_LB(256, 4) k_pack_segg_w_h(const float* __restrict__ M0, const float* __restrict__ wl1,
                                                           H* __restrict__ M0_h, H* __restrict__ Wl1_h, int S) {
     const int bx = blockIdx.x;
     const int n_m0 = 4 * S;
@@ -1168,7 +1168,7 @@ __global__ void __launch_bounds__(256, 4) k_pack_segg_w_h(const float* __restric
 }
 
 template <typename H, bool TW, int ZIP = 0>
-__global__ void __launch_bounds__(256, 4) k_seg_gemm_spc_h_v2(const H* __restrict__ A, const float* __restrict__ M0,
+__global__ void LST_LB(256, 4) k_seg_gemm_spc_h_v2(const H* __restrict__ A, const float* __restrict__ M0,
                                                               long wstride, int ldw, H* __restrict__ C,
                                                               const int* __restrict__ spc_off,
                                                               const int* __restrict__ spc_idx,
@@ -1295,8 +1295,8 @@ __global__ void __launch_bounds__(256, 4) k_seg_gemm_spc_h_v2(const H* __restric
                 float ma = fmaxf(fmaxf(fabsf(a01.x), fabsf(a01.y)), fmaxf(fabsf(a23.x), fabsf(a23.y)));
 #pragma unroll
                 for (int o = 8; o > 0; o >>= 1) {
-                    mg = fmaxf(mg, __shfl_xor_sync(0xffffffffu, mg, o));
-                    ma = fmaxf(ma, __shfl_xor_sync(0xffffffffu, ma, o));
+                    mg = fmaxf(mg, loup_shfl_xor32(mg, o));
+                    ma = fmaxf(ma, loup_shfl_xor32(ma, o));
                 }
                 if (valid) {
                     constexpr float QMAX = (ZIP == 5) ? 448.f : 127.f;
@@ -1356,7 +1356,7 @@ __global__ void __launch_bounds__(256, 4) k_seg_gemm_spc_h_v2(const H* __restric
 }
 
 template <typename H, bool TW, int ZIP = 0>
-__global__ void __launch_bounds__(256, 4) k_seg_gemm_nm_h_v2(const H* __restrict__ A, const float* __restrict__ W,
+__global__ void LST_LB(256, 4) k_seg_gemm_nm_h_v2(const H* __restrict__ A, const float* __restrict__ W,
                                                              long wstride, int ldw, H* __restrict__ C, float beta,
                                                              int N, int mt, const H* __restrict__ G_zip = nullptr,
                                                              uint32_t* __restrict__ GA_zip = nullptr,
@@ -1485,8 +1485,8 @@ __global__ void __launch_bounds__(256, 4) k_seg_gemm_nm_h_v2(const H* __restrict
                 float ma = fmaxf(fmaxf(fabsf(a01.x), fabsf(a01.y)), fmaxf(fabsf(a23.x), fabsf(a23.y)));
 #pragma unroll
                 for (int o = 8; o > 0; o >>= 1) {
-                    mg = fmaxf(mg, __shfl_xor_sync(0xffffffffu, mg, o));
-                    ma = fmaxf(ma, __shfl_xor_sync(0xffffffffu, ma, o));
+                    mg = fmaxf(mg, loup_shfl_xor32(mg, o));
+                    ma = fmaxf(ma, loup_shfl_xor32(ma, o));
                 }
                 if (valid) {
                     constexpr float QMAX = (ZIP == 5) ? 448.f : 127.f;
@@ -1549,7 +1549,7 @@ __global__ void __launch_bounds__(256, 4) k_seg_gemm_nm_h_v2(const H* __restrict
 }
 
 template <typename H>
-__global__ void __launch_bounds__(256, 4) k_seg_wgrad_spc_dyn_h_v2(const H* __restrict__ A, const H* __restrict__ B,
+__global__ void LST_LB(256, 4) k_seg_wgrad_spc_dyn_h_v2(const H* __restrict__ A, const H* __restrict__ B,
                                                                    float* __restrict__ M0s, long wstride, int ldw,
                                                                    const int* __restrict__ spc_off,
                                                                    const int* __restrict__ spc_idx,
@@ -1629,7 +1629,7 @@ __global__ void __launch_bounds__(256, 4) k_seg_wgrad_spc_dyn_h_v2(const H* __re
 }
 
 template <typename H>
-__global__ void __launch_bounds__(256, 4) k_seg_wgrad_wl1_h_v2(const H* __restrict__ A, const H* __restrict__ B,
+__global__ void LST_LB(256, 4) k_seg_wgrad_wl1_h_v2(const H* __restrict__ A, const H* __restrict__ B,
                                                                float* __restrict__ Wg, long wstride, int N) {
     constexpr int C = 64, TK64 = 64, LDS = 72;
     const int sk = blockIdx.x, SK = gridDim.x;
@@ -1703,7 +1703,7 @@ __global__ void __launch_bounds__(256, 4) k_seg_wgrad_wl1_h_v2(const H* __restri
 // Grid: N blocks, 64 threads (1 thread per channel c). Single-pass coalesced 128B reads/writes (~5 us at b4!).
 // Output: uint16_t GA8[N, 16, 64] at GA_buf[0..8*N*64), float2 GAs[N, 4] at GA_buf + 8L * N * 64.
 template <typename H>
-__global__ void __launch_bounds__(64, 8) k_ga_pack_fp8_l(const H* __restrict__ G, const H* __restrict__ A,
+__global__ void LST_LB(64, 8) k_ga_pack_fp8_l(const H* __restrict__ G, const H* __restrict__ A,
                                                            uint32_t* __restrict__ GA_buf, int N) {
     const int n = blockIdx.x;
     if (n >= N) return;
@@ -1727,8 +1727,8 @@ __global__ void __launch_bounds__(64, 8) k_ga_pack_fp8_l(const H* __restrict__ G
     for (int l = 0; l < 4; ++l) {
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) {
-            mg[l] = fmaxf(mg[l], __shfl_xor_sync(0xffffffffu, mg[l], o));
-            ma[l] = fmaxf(ma[l], __shfl_xor_sync(0xffffffffu, ma[l], o));
+            mg[l] = fmaxf(mg[l], loup_shfl_xor32(mg[l], o));
+            ma[l] = fmaxf(ma[l], loup_shfl_xor32(ma[l], o));
         }
     }
     __shared__ float sm[2][8];

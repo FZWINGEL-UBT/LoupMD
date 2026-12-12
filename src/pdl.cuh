@@ -12,7 +12,7 @@
 // n3 0.983-0.991 of their step, water 1.003-1.007; ledger ilm-h200-defaults); LOUP_PDL=0 gives the plain <<<>>>
 // launches.
 #pragma once
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,18 +20,21 @@
 namespace loup {
 
 __device__ __forceinline__ void pdl_wait() {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 900 || (defined(LOUP_PDL_ALL_ARCH) && __CUDA_ARCH__ >= 900))
+#if !defined(LOUP_HIP) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 900 || (defined(LOUP_PDL_ALL_ARCH) && __CUDA_ARCH__ >= 900))
     asm volatile("griddepcontrol.wait;" ::: "memory");
 #endif
 }
 
 __device__ __forceinline__ void pdl_trigger() {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 900 || (defined(LOUP_PDL_ALL_ARCH) && __CUDA_ARCH__ >= 900))
+#if !defined(LOUP_HIP) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 900 || (defined(LOUP_PDL_ALL_ARCH) && __CUDA_ARCH__ >= 900))
     asm volatile("griddepcontrol.launch_dependents;" :::);
 #endif
 }
 
 inline bool pdl_enabled() {
+#if defined(LOUP_HIP)
+    return false;
+#else
     static const bool v = [] {
         const char* e = std::getenv("LOUP_PDL");
         if (e && e[0] == '0') return false;
@@ -47,10 +50,12 @@ inline bool pdl_enabled() {
         return false;
     }();
     return v;
+#endif
 }
 
 template <typename... P, typename... A>
 inline void pdl_launch(void (*k)(P...), dim3 grid, dim3 block, size_t smem, cudaStream_t st, A... a) {
+#if !defined(LOUP_HIP)
     if (pdl_enabled()) {
         cudaLaunchConfig_t cfg = {};
         cfg.gridDim = grid;
@@ -72,6 +77,7 @@ inline void pdl_launch(void (*k)(P...), dim3 grid, dim3 block, size_t smem, cuda
                          cudaGetErrorString(err));
         }
     }
+#endif
     k<<<grid, block, smem, st>>>(a...);
 }
 

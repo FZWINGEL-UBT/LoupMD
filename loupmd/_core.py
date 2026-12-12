@@ -240,17 +240,145 @@ class EngineInfo:
 
 
 _LIB = None
+_LIB_PATH: Path | None = None
 _PACKAGE = Path(__file__).resolve().parent
 
 
+def _normalize_arch_tag(arch: str) -> str:
+    return "-".join(part for part in arch.replace(",", " ").split() if part)
+
+
+def _hip_lib_candidates(root: Path, filename: str = "libloupmd.so") -> list[Path]:
+    """HIP-built copies of ``filename`` under ``root/build/hip/<arch>/``, preferring full multi-arch builds over
+    ``*-label`` or ``census-*`` directories."""
+    hip_dir = root / "build" / "hip"
+    if not hip_dir.is_dir():
+        return []
+    primary, secondary = [], []
+    for cand in sorted(hip_dir.glob(f"*/{filename}")):
+        tag = cand.parent.name
+        if tag.startswith("census-") or tag.endswith("-label"):
+            secondary.append(cand)
+        else:
+            primary.append(cand)
+    return primary + secondary
+
+
+def _prefer_hip_backend() -> bool:
+    gpu_env = (os.environ.get("LOUP_GPU") or "").strip().lower()
+    if gpu_env == "hip":
+        return True
+    if gpu_env == "cuda":
+        return False
+    from . import _gpu
+
+    if _gpu.nvidia_smi() is not None:
+        return False
+    return _gpu.has_amd_gpu()
+
+
 def library_path() -> Path:
-    """The library this process uses: ``LOUP_LIB`` if set, else the one shipped inside the package, else the one
-    ``make`` installs at the root of a source checkout."""
+    """The library this process uses: ``LOUP_LIB`` if set, else ``LOUP_ARCH`` under ``build/hip/<arch>/`` (or
+    ``build/<arch>/``), else the one shipped inside the package, else a checkout's ``libloupmd.so`` (probing
+    ``build/hip/*/libloupmd.so`` when no CUDA library is present or on an AMD ROCm system)."""
     override = os.environ.get("LOUP_LIB")
     if override:
         return Path(override)
+    arch_env = (os.environ.get("LOUP_ARCH") or "").strip()
+    if arch_env:
+        tag = _normalize_arch_tag(arch_env)
+        hip_cand = _PACKAGE.parent / "build" / "hip" / tag / "libloupmd.so"
+        cuda_cand = _PACKAGE.parent / "build" / tag / "libloupmd.so"
+        if tag.startswith("sm_"):
+            return cuda_cand if cuda_cand.is_file() or not hip_cand.is_file() else hip_cand
+        return hip_cand if hip_cand.is_file() or not cuda_cand.is_file() else cuda_cand
     shipped = _PACKAGE / "_lib" / "libloupmd.so"
-    return shipped if shipped.is_file() else _PACKAGE.parent / "libloupmd.so"
+    checkout = _PACKAGE.parent / "libloupmd.so"
+    hip_cands = _hip_lib_candidates(_PACKAGE.parent, "libloupmd.so")
+    if hip_cands:
+        if _prefer_hip_backend():
+            return hip_cands[0]
+        if not shipped.is_file() and not checkout.is_file():
+            return hip_cands[0]
+    return shipped if shipped.is_file() else checkout
+
+
+def _elf_is_hip(path: Path) -> bool | None:
+    """Inspect an ELF64 shared library's ``.dynstr`` for ``libamdhip64.so`` / ``libhipblas.so`` without loading."""
+    import struct
+
+    try:
+        with open(path, "rb") as fp:
+            hdr = fp.read(64)
+            if len(hdr) < 64 or hdr[:4] != b"\x7fELF" or hdr[4] != 2 or hdr[5] != 1:
+                return None
+            e_shoff = struct.unpack_from("<Q", hdr, 40)[0]
+            e_shentsize, e_shnum = struct.unpack_from("<HH", hdr, 58)
+            if not e_shoff or e_shentsize < 64 or e_shnum == 0 or e_shnum > 4096:
+                return None
+            fp.seek(e_shoff)
+            sh_table = fp.read(e_shentsize * e_shnum)
+            if len(sh_table) < e_shentsize * e_shnum:
+                return None
+            dynstr_idx = None
+            for i in range(e_shnum):
+                off = i * e_shentsize
+                sh_type = struct.unpack_from("<I", sh_table, off + 4)[0]
+                if sh_type == 6:  # SHT_DYNAMIC
+                    dynstr_idx = struct.unpack_from("<I", sh_table, off + 40)[0]
+                    break
+            if dynstr_idx is None or dynstr_idx >= e_shnum:
+                return None
+            ds_off = dynstr_idx * e_shentsize
+            str_offset, str_size = struct.unpack_from("<QQ", sh_table, ds_off + 24)
+            if str_size == 0 or str_size > (4 << 20):
+                return None
+            fp.seek(str_offset)
+            dynstr = fp.read(str_size)
+    except OSError:
+        return None
+    if b"libamdhip64.so" in dynstr or b"libhipblas.so" in dynstr:
+        return True
+    if b"libcudart.so" in dynstr or b"libcublas.so" in dynstr:
+        return False
+    return None
+
+
+def detect_library_backend(lib=None, path: Path | None = None) -> str:
+    """Return ``'hip'`` or ``'cuda'`` for the loaded library handle or shared object path (safe fallback)."""
+    if path is None and isinstance(lib, (str, os.PathLike)):
+        path = Path(lib)
+        lib = None
+    handle = lib
+    if handle is None and _LIB is not None and (path is None or _LIB_PATH is None or Path(path) == _LIB_PATH):
+        handle = _LIB
+    if handle is not None and hasattr(handle, "loup_gpu_backend"):
+        try:
+            fn = handle.loup_gpu_backend
+            fn.argtypes = []
+            fn.restype = ctypes.c_char_p
+            raw = fn()
+            if raw:
+                val = raw.decode("ascii", errors="replace").strip().lower()
+                if val in ("hip", "cuda"):
+                    return val
+        except (AttributeError, OSError, ctypes.ArgumentError):
+            pass
+    so_path = Path(path) if path is not None else library_path()
+    elf_hip = _elf_is_hip(so_path)
+    if elf_hip is not None:
+        return "hip" if elf_hip else "cuda"
+    parts = [p.lower() for p in so_path.parts]
+    if "hip" in parts and "build" in parts:
+        return "hip"
+    if (os.environ.get("LOUP_GPU") or "").strip().lower() == "hip":
+        return "hip"
+    return "cuda"
+
+
+def library_backend() -> str:
+    """GPU backend (``'cuda'`` or ``'hip'``) of the active ``libloupmd.so``."""
+    return detect_library_backend()
 
 
 def _preload_nvidia_libs():
@@ -272,10 +400,61 @@ def _preload_nvidia_libs():
                         pass
 
 
-def ensure_cufft():
-    """Make cuFFT loadable by its name for the split dispersion sum (PLAN.md D79: the library opens it with dlopen
-    when a mesh is first made): from the loader path, else preloaded from the nvidia pip wheels. False when neither
-    has it (the library then refuses the split sum with the install line)."""
+def _preload_rocm_libs():
+    """HIP runtime and hipBLAS from ``${ROCM_PATH:-/opt/rocm}/lib``, for when they are not on the loader path."""
+    roots = []
+    env = os.environ.get("ROCM_PATH")
+    if env:
+        roots.append(Path(env))
+    default = Path("/opt/rocm")
+    if default not in roots:
+        roots.append(default)
+    for root in roots:
+        libdir = root / "lib"
+        if not libdir.is_dir():
+            continue
+        for name in ("libamdhip64.so", "libhipblas.so"):
+            f = libdir / name
+            if f.exists():
+                try:
+                    ctypes.CDLL(str(f), mode=ctypes.RTLD_GLOBAL)
+                except OSError:
+                    pass
+
+
+def ensure_hipfft() -> bool:
+    """Make hipFFT loadable by name for mesh FFTs under ROCm/HIP (``libhipfft.so.0`` / ``libhipfft.so``)."""
+    for name in ("libhipfft.so.0", "libhipfft.so"):
+        try:
+            ctypes.CDLL(name, mode=ctypes.RTLD_GLOBAL)
+            return True
+        except OSError:
+            pass
+    roots = []
+    env = os.environ.get("ROCM_PATH")
+    if env:
+        roots.append(Path(env))
+    default = Path("/opt/rocm")
+    if default not in roots:
+        roots.append(default)
+    for root in roots:
+        for name in ("libhipfft.so.0", "libhipfft.so"):
+            f = root / "lib" / name
+            if f.exists():
+                try:
+                    ctypes.CDLL(str(f), mode=ctypes.RTLD_GLOBAL)
+                    return True
+                except OSError:
+                    pass
+    return False
+
+
+def ensure_cufft(backend: str | None = None) -> bool:
+    """Make cuFFT (or hipFFT under ROCm/HIP) loadable by its name for mesh FFTs (PLAN.md D79: the library opens it
+    with dlopen when a mesh is first made). False when not found."""
+    be = backend or library_backend()
+    if be == "hip":
+        return ensure_hipfft()
     import importlib.util
 
     for name in ("libcufft.so.12", "libcufft.so.13"):
@@ -298,20 +477,27 @@ def ensure_cufft():
     return False
 
 
+ensure_fft = ensure_cufft
+
+
 def _load_lib():
-    global _LIB
+    global _LIB, _LIB_PATH
     if _LIB is not None:
         return _LIB
     so_path = library_path()
     try:
         lib = ctypes.CDLL(str(so_path))
     except OSError:
-        _preload_nvidia_libs()
+        if detect_library_backend(path=so_path) == "hip":
+            _preload_rocm_libs()
+        else:
+            _preload_nvidia_libs()
         try:
             lib = ctypes.CDLL(str(so_path))
         except OSError as exc:
             raise BackendError(f"cannot load {so_path}", why=str(exc),
-                               next_step="Build the library with `make`, or point LOUP_LIB at a build.") from None
+                               next_step="Build the library with `make` (or `tools/build_hip.sh` for ROCm), or point "
+                                         "LOUP_LIB at a build.") from None
     # The interface version first: nothing else of a library of another version is touched.
     abi = 0  # a build older than the version call
     if hasattr(lib, "loup_abi_version"):
@@ -331,6 +517,7 @@ def _load_lib():
             why="the library was built from an older source tree than the Python package",
             next_step="Rebuild the library from this source tree (`make`), or unset LOUP_LIB.") from None
     _LIB = lib
+    _LIB_PATH = Path(so_path)
     return lib
 
 
@@ -400,6 +587,9 @@ def _bind(lib):
                  "loup_get_state", "loup_profile_force", "loup_get_info", "loup_run", "loup_export_state",
                  "loup_import_state", "loup_plan_memory", "loup_read_thermo", "loup_evaluate2"):
         getattr(lib, name).restype = ctypes.c_int
+    if hasattr(lib, "loup_gpu_backend"):
+        lib.loup_gpu_backend.argtypes = []
+        lib.loup_gpu_backend.restype = ctypes.c_char_p
 
 
 def library_version() -> str:

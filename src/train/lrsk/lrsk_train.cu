@@ -10,7 +10,7 @@
 //   5. lrsk_pair_bwd1    : (q, p, [Q], c_elr, c_Phi, c_E, W_eff) -> (dq, dp, [dQ], [F_lr], [V_lr], [g_Weff])
 //   6. lrsk_pair_bwd2    : exact 2nd-order adjoint of lrsk_pair_bwd1 (dual-number JVP adjoint, ZERO [E,...] tensors!)
 
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 #include <math.h>
 #include <stdint.h>
 
@@ -38,7 +38,7 @@ template <typename T>
 __device__ __forceinline__ T warp_sum(T v) {
     #pragma unroll
     for (int off = 16; off > 0; off >>= 1) {
-        v += __shfl_down_sync(0xffffffffu, v, off);
+        v += loup_shfl_down32(v, off);
     }
     return v;
 }
@@ -445,7 +445,7 @@ __global__ void l1_force_bwd2_kernel(
             s_acc[local_w][idx] = T(0);
         }
     }
-    __syncwarp();
+    loup_sync32();
 
     for (int eb = e0; eb < e1; eb += CHUNK) {
         const int cnt = (eb + CHUNK <= e1) ? CHUNK : (e1 - eb);
@@ -480,7 +480,7 @@ __global__ void l1_force_bwd2_kernel(
                 s_dYwt[local_w][lane][m] = dot3(wt, dY[m]);
             }
         }
-        __syncwarp();
+        loup_sync32();
 
         for (int c = 0; c < cnt; ++c) {
             const int zj = s_zj[local_w][c];
@@ -493,7 +493,7 @@ __global__ void l1_force_bwd2_kernel(
                            + s_g[local_w][c][k]   * s_dYwt[local_w][c][m];
             }
         }
-        __syncwarp();
+        loup_sync32();
     }
 
     if (use_smem) {
@@ -742,7 +742,7 @@ __global__ void lrsk_pair_bwd1_kernel(
     T* s_gW_warp = use_warp_gw ? (reinterpret_cast<T*>(smem_raw) + (size_t)local_w * w_per_zi) : nullptr;
     if (use_warp_gw) {
         for (int idx = lane; idx < w_per_zi; idx += 32) s_gW_warp[idx] = T(0);
-        __syncwarp();
+        loup_sync32();
     }
 
     const int zi = z_idx[i];
@@ -1010,7 +1010,7 @@ __global__ void lrsk_pair_bwd1_kernel(
     }
 
     if (use_warp_gw) {
-        __syncwarp();
+        loup_sync32();
         T* g_dst = g_Weff_out + (int64_t)zi * w_per_zi;
         for (int idx = lane; idx < w_per_zi; idx += 32) {
             const T v = s_gW_warp[idx];
@@ -1064,7 +1064,7 @@ __global__ void lrsk_pair_bwd2_kernel(
     T* s_gW_warp = use_warp_gw ? (reinterpret_cast<T*>(smem_raw) + (size_t)local_w * w_per_zi) : nullptr;
     if (use_warp_gw) {
         for (int idx = lane; idx < w_per_zi; idx += 32) s_gW_warp[idx] = T(0);
-        __syncwarp();
+        loup_sync32();
     }
 
     const int zi = z_idx[i];
@@ -1404,7 +1404,7 @@ __global__ void lrsk_pair_bwd2_kernel(
     }
 
     if (use_warp_gw) {
-        __syncwarp();
+        loup_sync32();
         T* g_dst = g_Weff_out + (int64_t)zi * w_per_zi;
         for (int idx = lane; idx < w_per_zi; idx += 32) {
             const T v = s_gW_warp[idx];

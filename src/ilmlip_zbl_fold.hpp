@@ -2,7 +2,7 @@
 // the A100 (cc 8.0), so the step launches neither ilmlip_zbl_fwd_kernel nor ilmlip_zbl_bwd_kernel. A null flag
 // turns the fold off; the kernels then do exactly what they did before.
 #pragma once
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 
 // The device code with the fold: sm_80, or every architecture in a test build with -DLOUP_ZF_DEV=1. In the host
 // pass this is 0 unless the build sets it, and the host then also checks which binary the device loads.

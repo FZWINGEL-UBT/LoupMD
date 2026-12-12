@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Single-source AMD ROCm / HIP backend (`make GPU=hip`, `tools/build_hip.sh`) targeting `gfx90a` (MI200), `gfx942`
+  (MI300), and `gfx1100` (RDNA3) across the MD engine (`libloupmd.so`, `label-lib`), all three native LoupGYM training
+  libraries (`libloupmd_ft.so`, `libloup_lrsk_full_train_v3.so`, `libloupstrain.so`, `loupstrain_cli`), Python runtime
+  discovery (`LOUP_ARCH`, `loup_gpu_backend()`, `amd-smi`/`rocm-smi`, `ensure_fft`/`libhipfft`, `loupmd doctor` ROCm
+  checks), JIT product codegen (`loupmd/export/gen_product.py`), LAMMPS `ML-LOUPMD` / `loupmd/kk` (`Kokkos::HIP`),
+  offline static audit (`tools/check_rocm_port.py`), and offline register census (`make GPU=hip hip-census`).
+  Compiled and linked with ROCm 7.2.4 with zero undefined symbols; AMD GPU hardware validation pending
+  (`docs/guide/rocm.md`).
+
 ## 0.0.8 (10 December 2026)
 
 - Fixed: the fine-tuning library (`loupgym`, `libloupmd_ft.so`) of the 0.0.7 wheel does not load: it links POLAR-1's code without its smooth-PME mesh (`undefined symbol: loup::PolarMesh::energy`). The library now links `polar_mesh.o` too.

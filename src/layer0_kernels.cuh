@@ -92,7 +92,7 @@ __global__ void __launch_bounds__(256) first_fwd_kernel(
             while (p < e_end) {
                 const int idx = p + tid;
                 const bool ok = (idx < e_end) && (species[senders[idx]] == s);
-                const unsigned mask = __ballot_sync(0xffffffffu, ok);
+                const unsigned mask = loup_ballot32(ok);
                 if (mask != 0xffffffffu) { p += __ffs(~mask) - 1; break; }
                 p += 32;
             }
@@ -137,7 +137,7 @@ __global__ void __launch_bounds__(256) first_fwd_kernel(
                 }
             }
             if (Jt > Jp && tid < 32)
-                for (int k = 0; k < cnt; ++k) dsum += __shfl_sync(0xffffffffu, dv, k);
+                for (int k = 0; k < cnt; ++k) dsum += loup_shfl32(dv, k);
             __syncthreads();
         }
         if (tid < Jp) {
@@ -234,7 +234,7 @@ __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0
             s_meta[warp][lane] = make_int4(m_rcv, m_sp, m_pr * I + m_iv, __float_as_int(m_t));
             s_sxi[warp][lane] = m_sxi;
         }
-        __syncwarp();
+        loup_sync32();
 
         float blk[COLS][16];
         #pragma unroll
@@ -351,20 +351,20 @@ __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0
             const bool odd = (lane & 1) != 0;
             #pragma unroll
             for (int q = 0; q < 8; ++q)
-                g8[q] = (odd ? gy[2 * q + 1] : gy[2 * q]) + __shfl_xor_sync(0xffffffffu, odd ? gy[2 * q] : gy[2 * q + 1], 1);
+                g8[q] = (odd ? gy[2 * q + 1] : gy[2 * q]) + loup_shfl_xor32(odd ? gy[2 * q] : gy[2 * q + 1], 1);
             float g4[4];
             const bool h2 = (lane & 2) != 0;
             #pragma unroll
             for (int q = 0; q < 4; ++q)
-                g4[q] = (h2 ? g8[2 * q + 1] : g8[2 * q]) + __shfl_xor_sync(0xffffffffu, h2 ? g8[2 * q] : g8[2 * q + 1], 2);
+                g4[q] = (h2 ? g8[2 * q + 1] : g8[2 * q]) + loup_shfl_xor32(h2 ? g8[2 * q] : g8[2 * q + 1], 2);
             float g2[2];
             const bool h4 = (lane & 4) != 0;
             #pragma unroll
             for (int q = 0; q < 2; ++q)
-                g2[q] = (h4 ? g4[2 * q + 1] : g4[2 * q]) + __shfl_xor_sync(0xffffffffu, h4 ? g4[2 * q] : g4[2 * q + 1], 4);
+                g2[q] = (h4 ? g4[2 * q + 1] : g4[2 * q]) + loup_shfl_xor32(h4 ? g4[2 * q] : g4[2 * q + 1], 4);
             const bool h8 = (lane & 8) != 0;
-            float g1 = (h8 ? g2[1] : g2[0]) + __shfl_xor_sync(0xffffffffu, h8 ? g2[0] : g2[1], 8);
-            g1 += __shfl_xor_sync(0xffffffffu, g1, 16);
+            float g1 = (h8 ? g2[1] : g2[0]) + loup_shfl_xor32(h8 ? g2[0] : g2[1], 8);
+            g1 += loup_shfl_xor32(g1, 16);
             if (lane >= 1 && lane < 16) s_edge[warp][k][lane] = C64 ? fmaf(blk64, pa64, g1) : g1;
             if (lane == 0) {
                 float dr_v = g1;
@@ -376,7 +376,7 @@ __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0
                 s_edge[warp][k][0] = dr_v;
             }
         }
-        __syncwarp();
+        loup_sync32();
 
         if (lane < cnt) {
             const int e = start + lane;
@@ -405,14 +405,14 @@ __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0
                     fz += zg * vl.z;
                 }
             }
-            if (cnt == 32 && __all_sync(0xffffffffu, m_rcv == __shfl_sync(0xffffffffu, m_rcv, 0))) {
+            if (cnt == 32 && loup_all32(m_rcv == loup_shfl32(m_rcv, 0))) {
                 const bool u16 = (lane & 16) != 0, u8 = (lane & 8) != 0;
-                const double d0 = (double)(u16 ? -fz : -fx) + (double)__shfl_xor_sync(0xffffffffu, u16 ? -fx : -fz, 16);
-                const double d1 = (double)(u16 ? 0.0f : -fy) + (double)__shfl_xor_sync(0xffffffffu, u16 ? -fy : 0.0f, 16);
-                double r = (u8 ? d1 : d0) + __shfl_xor_sync(0xffffffffu, u8 ? d0 : d1, 8);
-                r += __shfl_xor_sync(0xffffffffu, r, 4);
-                r += __shfl_xor_sync(0xffffffffu, r, 2);
-                r += __shfl_xor_sync(0xffffffffu, r, 1);
+                const double d0 = (double)(u16 ? -fz : -fx) + (double)loup_shfl_xor32(u16 ? -fx : -fz, 16);
+                const double d1 = (double)(u16 ? 0.0f : -fy) + (double)loup_shfl_xor32(u16 ? -fy : 0.0f, 16);
+                double r = (u8 ? d1 : d0) + loup_shfl_xor32(u8 ? d0 : d1, 8);
+                r += loup_shfl_xor32(r, 4);
+                r += loup_shfl_xor32(r, 2);
+                r += loup_shfl_xor32(r, 1);
                 if (lane == 0) atomicAdd(forces + m_rcv * 3 + 0, r);
                 else if (lane == 8) atomicAdd(forces + m_rcv * 3 + 1, r);
                 else if (lane == 16) atomicAdd(forces + m_rcv * 3 + 2, r);
@@ -434,20 +434,20 @@ __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0
             }
         }
     }
-    if (HAS_ZBL && __any_sync(0xffffffffu, e_zbl_thread != 0.0)) {
+    if (HAS_ZBL && loup_any32(e_zbl_thread != 0.0)) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) e_zbl_thread += __shfl_xor_sync(0xffffffffu, e_zbl_thread, off);
+        for (int off = 16; off > 0; off >>= 1) e_zbl_thread += loup_shfl_xor32(e_zbl_thread, off);
         if (lane == 0) atomicAdd(energy, e_zbl_thread);
     }
     if (STRESS) {
         #pragma unroll
         for (int off = 16; off > 0; off >>= 1) {
-            v00 += __shfl_xor_sync(0xffffffffu, v00, off);
-            v01 += __shfl_xor_sync(0xffffffffu, v01, off);
-            v02 += __shfl_xor_sync(0xffffffffu, v02, off);
-            v11 += __shfl_xor_sync(0xffffffffu, v11, off);
-            v12 += __shfl_xor_sync(0xffffffffu, v12, off);
-            v22 += __shfl_xor_sync(0xffffffffu, v22, off);
+            v00 += loup_shfl_xor32(v00, off);
+            v01 += loup_shfl_xor32(v01, off);
+            v02 += loup_shfl_xor32(v02, off);
+            v11 += loup_shfl_xor32(v11, off);
+            v12 += loup_shfl_xor32(v12, off);
+            v22 += loup_shfl_xor32(v22, off);
         }
         __shared__ double s_v[4][6];
         if (lane == 0) {

@@ -12,7 +12,7 @@
 // k_spline_scatter, and all R/T/Rb/Tb DRAM traffic (~526 KB-1 MB L2-resident knot tables).
 // Small-tile MLP (LST_MLP_SPLINE_SMALL=1, default): TP=8 fwd / TP=16 bwd fills all SMs on 257-513 knots.
 #pragma once
-#include <cuda_fp16.h>
+#include "gpu_compat.cuh"
 #include <type_traits>
 #include "act_half.cuh"
 
@@ -449,7 +449,7 @@ __device__ __forceinline__ void load_w_sp(float* Ws, const float* __restrict__ W
 }
 
 // Small-tile forward (TP=8, NTH=128): direct knot indexing (no pe0 indirection).
-__global__ void __launch_bounds__(NTH_F, 4) k_mlp_fwd_sp(const float* __restrict__ EF_k,
+__global__ void LST_LB(NTH_F, 4) k_mlp_fwd_sp(const float* __restrict__ EF_k,
                                                          const float* __restrict__ DEF_k,
                                                          const float* __restrict__ W1, const float* __restrict__ W2,
                                                          const float* __restrict__ W3, const float* __restrict__ W4,
@@ -512,7 +512,7 @@ __global__ void __launch_bounds__(NTH_F, 4) k_mlp_fwd_sp(const float* __restrict
 
 // Wave 25 (LST_MLP_DUAL_SP=1): batched 2-layer exact FP32 spline MLP forward (blockIdx.y = 0 or 1).
 // Doubles SM utilization (e.g. 9 -> 18 blocks at K=64) in 1 launch with bitwise-identical FP32 math!
-__global__ void __launch_bounds__(NTH_F, 4) k_mlp_fwd_sp2(
+__global__ void LST_LB(NTH_F, 4) k_mlp_fwd_sp2(
     const float* __restrict__ EF_k, const float* __restrict__ DEF_k,
     const float* __restrict__ W1_0, const float* __restrict__ W2_0, const float* __restrict__ W3_0,
     const float* __restrict__ W4_0, float* __restrict__ out_k0, float* __restrict__ h3_k0,
@@ -583,7 +583,7 @@ __global__ void __launch_bounds__(NTH_F, 4) k_mlp_fwd_sp2(
 
 // Small-tile backward (TP=16, NTH=256): one tile per block (17 blocks at K=256, 33 at K=512).
 // Low register count (~72 regs) + 34.8 KB smem -> 2 blocks/SM on sm_120 and sm_89!
-__global__ void __launch_bounds__(NTH_B, 2) k_mlp_bwd_sp(const float* __restrict__ EF_k,
+__global__ void LST_LB(NTH_B, 2) k_mlp_bwd_sp(const float* __restrict__ EF_k,
                                                          const float* __restrict__ DEF_k,
                                                          const float* __restrict__ W1, const float* __restrict__ W2,
                                                          const float* __restrict__ W3, const float* __restrict__ WT,
@@ -839,7 +839,7 @@ __device__ __forceinline__ void accum_dw64_t(const float* __restrict__ A, const 
 }
 
 template <int TP_V>
-__global__ void __launch_bounds__(NTH_T, 4) k_mlp_fwd_sp_t(const float* __restrict__ EF_k,
+__global__ void LST_LB(NTH_T, 4) k_mlp_fwd_sp_t(const float* __restrict__ EF_k,
                                                            const float* __restrict__ DEF_k,
                                                            const float* __restrict__ W1, const float* __restrict__ W2,
                                                            const float* __restrict__ W3, const float* __restrict__ W4,
@@ -908,7 +908,7 @@ __global__ void __launch_bounds__(NTH_T, 4) k_mlp_fwd_sp_t(const float* __restri
 }
 
 template <int TP_V, bool FUSE_CRT = false>
-__global__ void __launch_bounds__(NTH_T, 3) k_mlp_bwd_sp_t(const float* __restrict__ EF_k,
+__global__ void LST_LB(NTH_T, 3) k_mlp_bwd_sp_t(const float* __restrict__ EF_k,
                                                            const float* __restrict__ DEF_k,
                                                            const float* __restrict__ W1, const float* __restrict__ W2,
                                                            const float* __restrict__ W3, const float* __restrict__ W4,
@@ -1081,7 +1081,7 @@ __device__ __forceinline__ void gemm2x4_68(const float* __restrict__ A, const fl
 }
 
 // Forward TP=4, NTH=64: 33 blocks at K=128, 17 at K=64; 19.6 KB smem, float4 LDS.128!
-__global__ void __launch_bounds__(NTH_4, 4) k_mlp_fwd_sp4(const float* __restrict__ EF_k,
+__global__ void LST_LB(NTH_4, 4) k_mlp_fwd_sp4(const float* __restrict__ EF_k,
                                                           const float* __restrict__ DEF_k,
                                                           const float* __restrict__ W1, const float* __restrict__ W2,
                                                           const float* __restrict__ W3, const float* __restrict__ W4,
@@ -1176,7 +1176,7 @@ constexpr int SMEM_BWD_SP4_F = (3 * ROWS_4 * LD4_S + SP_H * LD4_S + ROWS_4 * SP_
 
 // Wave 21: High-efficiency TP=4, NTH=64 (float4 LDS.128, 17 blk at K=64) fused dW4 + fused c_to_rt_bwd (LST_MLP_TINY=2)!
 template <bool FUSE_CRT = true>
-__global__ void __launch_bounds__(NTH_4, 4) k_mlp_bwd_sp4_fused(const float* __restrict__ EF_k,
+__global__ void LST_LB(NTH_4, 4) k_mlp_bwd_sp4_fused(const float* __restrict__ EF_k,
                                                                 const float* __restrict__ DEF_k,
                                                                 const float* __restrict__ W1,
                                                                 const float* __restrict__ W2,
@@ -1313,7 +1313,7 @@ __global__ void __launch_bounds__(NTH_4, 4) k_mlp_bwd_sp4_fused(const float* __r
 }
 
 // Backward TP=4, NTH=64: 33 blocks at K=128, 17 at K=64; 22 KB smem, ~64 regs, ZERO k_mlp_wt, ZERO dW4 atomics!
-__global__ void __launch_bounds__(NTH_4, 4) k_mlp_bwd_sp4(const float* __restrict__ EF_k,
+__global__ void LST_LB(NTH_4, 4) k_mlp_bwd_sp4(const float* __restrict__ EF_k,
                                                           const float* __restrict__ DEF_k,
                                                           const float* __restrict__ W1, const float* __restrict__ W2,
                                                           const float* __restrict__ W3, const float* __restrict__ W4,
@@ -1571,7 +1571,7 @@ __device__ __forceinline__ void act_bwd2x2_8(const float z[2][2], float g[2][2],
     }
 }
 
-__global__ void __launch_bounds__(NTH_8, 3) k_mlp_bwd_sp8(const float* __restrict__ EF_k,
+__global__ void LST_LB(NTH_8, 3) k_mlp_bwd_sp8(const float* __restrict__ EF_k,
                                                           const float* __restrict__ DEF_k,
                                                           const float* __restrict__ W1, const float* __restrict__ W2,
                                                           const float* __restrict__ W3, const float* __restrict__ W4,
@@ -1774,7 +1774,7 @@ __device__ __forceinline__ void accum_dw64_tc(const float* __restrict__ A, const
 constexpr int SMEM_FWD_TC = (ROWS_8 * LD8_S + SP_H * LD8_S) * 4;  // 21.8 KB
 
 // Dual-layer fused TF32 Tensor-Core spline MLP forward: grid dim3((Pm+7)/8, nlayers), 256 threads.
-__global__ void __launch_bounds__(256, 4) k_mlp_fwd_sp_tc(
+__global__ void LST_LB(256, 4) k_mlp_fwd_sp_tc(
     const float* __restrict__ EF_k, const float* __restrict__ DEF_k,
     const float* __restrict__ W1_0, const float* __restrict__ W2_0, const float* __restrict__ W3_0,
     const float* __restrict__ W4_0, float* __restrict__ out_0, float* __restrict__ h3_0,
@@ -1843,7 +1843,7 @@ __global__ void __launch_bounds__(256, 4) k_mlp_fwd_sp_tc(
     }
 }
 
-__global__ void __launch_bounds__(256, 3) k_mlp_bwd_sp8_tc(
+__global__ void LST_LB(256, 3) k_mlp_bwd_sp8_tc(
     const float* __restrict__ EF_k, const float* __restrict__ DEF_k, const float* __restrict__ W1,
     const float* __restrict__ W2, const float* __restrict__ W3, const float* __restrict__ W4,
     const float* __restrict__ gout_k, float* dW1, float* dW2, float* dW3, float act, int Pm) {
@@ -2004,11 +2004,11 @@ __device__ __forceinline__ void gemm_v2(const float* __restrict__ A, const float
     auto red4 = [&](const float v[4]) -> float {
         const float a0 = (kh & 2) ? v[0] : v[2];
         const float a1 = (kh & 2) ? v[1] : v[3];
-        const float r0 = __shfl_xor_sync(0xffffffffu, a0, 2);
-        const float r1 = __shfl_xor_sync(0xffffffffu, a1, 2);
+        const float r0 = loup_shfl_xor32(a0, 2);
+        const float r1 = loup_shfl_xor32(a1, 2);
         const float s0 = ((kh & 2) ? v[2] : v[0]) + r0;
         const float s1 = ((kh & 2) ? v[3] : v[1]) + r1;
-        const float r2 = __shfl_xor_sync(0xffffffffu, (kh & 1) ? s0 : s1, 1);
+        const float r2 = loup_shfl_xor32((kh & 1) ? s0 : s1, 1);
         return ((kh & 1) ? s1 : s0) + r2;
     };
     if (accum) {
@@ -2035,7 +2035,7 @@ __device__ __forceinline__ void act_bwd_v2(float v, float dv, float& gv, float& 
     gt = a * d1 * ogt;
 }
 
-__global__ void __launch_bounds__(NTH_V2, 4) k_mlp_fwd_sp_v2(
+__global__ void LST_LB(NTH_V2, 4) k_mlp_fwd_sp_v2(
     const float* __restrict__ EF_k, const float* __restrict__ DEF_k,
     const float* __restrict__ W1, const float* __restrict__ W2,
     const float* __restrict__ W3, const float* __restrict__ W4,
@@ -2124,7 +2124,7 @@ __global__ void __launch_bounds__(NTH_V2, 4) k_mlp_fwd_sp_v2(
     }
 }
 
-__global__ void __launch_bounds__(NTH_V2, 4) k_mlp_bwd_sp4_v2(
+__global__ void LST_LB(NTH_V2, 4) k_mlp_bwd_sp4_v2(
     const float* __restrict__ EF_k, const float* __restrict__ DEF_k,
     const float* __restrict__ W1, const float* __restrict__ W2,
     const float* __restrict__ W3, const float* __restrict__ W4,
@@ -2275,7 +2275,7 @@ __global__ void __launch_bounds__(NTH_V2, 4) k_mlp_bwd_sp4_v2(
 // Wave 34: Dual-layer exact-FP32 TP=4 MLP backward (grid dim3(ntiles, 2), block 256):
 // At K=32 (18 CTAs) & K=64 (34 CTAs), BOTH layers fit in ONE single wave on 36-SM 5060 Ti & 48-SM Ada,
 // eliminating mid-step contention during k_q_bwd_c32 / k_prod_rev1_h2 / m0_bwd at ZERO tail cost!
-__global__ void __launch_bounds__(NTH_V2, 4) k_mlp_bwd_sp4_v2_dual(
+__global__ void LST_LB(NTH_V2, 4) k_mlp_bwd_sp4_v2_dual(
     const float* __restrict__ EF_k, const float* __restrict__ DEF_k,
     const float* __restrict__ W1_0, const float* __restrict__ W2_0,
     const float* __restrict__ W3_0, const float* __restrict__ W4_0,
@@ -2438,7 +2438,7 @@ __global__ void __launch_bounds__(NTH_V2, 4) k_mlp_bwd_sp4_v2_dual(
 // Wave 37 (LST_MLP_SAVEZ=1): Zero-recompute dual-layer exact-FP32 TP=4 MLP backward.
 // Reads saved L2-resident z1_k, z2_k, z3_k (101 KB total across both layers) saved during hidden k_mlp_fwd_sp_v2,
 // skipping W1/W2/W3 forward loads, all 3 forward GEMMs, and 7 barriers on the critical tail!
-__global__ void __launch_bounds__(NTH_V2, 4) k_mlp_bwd_sp4_v2_dual_noz(
+__global__ void LST_LB(NTH_V2, 4) k_mlp_bwd_sp4_v2_dual_noz(
     const float* __restrict__ EF_k, const float* __restrict__ DEF_k,
     const float* __restrict__ W2_0, const float* __restrict__ W3_0, const float* __restrict__ W4_0,
     const float* __restrict__ z1_0, const float* __restrict__ z2_0, const float* __restrict__ z3_0,
@@ -2611,26 +2611,26 @@ __device__ __forceinline__ void gemm_v2_1r(const float* __restrict__ A, const fl
     }
     const float a0 = (kh & 2) ? acc[0] : acc[2];
     const float a1 = (kh & 2) ? acc[1] : acc[3];
-    const float r0 = __shfl_xor_sync(0xffffffffu, a0, 2);
-    const float r1 = __shfl_xor_sync(0xffffffffu, a1, 2);
+    const float r0 = loup_shfl_xor32(a0, 2);
+    const float r1 = loup_shfl_xor32(a1, 2);
     const float s0 = ((kh & 2) ? acc[2] : acc[0]) + r0;
     const float s1 = ((kh & 2) ? acc[3] : acc[1]) + r1;
-    const float r2 = __shfl_xor_sync(0xffffffffu, (kh & 1) ? s0 : s1, 1);
+    const float r2 = loup_shfl_xor32((kh & 1) ? s0 : s1, 1);
     const float res = ((kh & 1) ? s1 : s0) + r2;
     if (accum) out += res;
     else out = res;
 }
 
 __device__ __forceinline__ float act_fwd_v2_1r(float z, int is_der, float a) {
-    const float zp = __shfl_xor_sync(0xffffffffu, z, 8);
+    const float zp = loup_shfl_xor32(z, 8);
     const float v = is_der ? zp : z;
     const float s = sp_sig(v);
     return is_der ? (a * s * (1.f + v * (1.f - s)) * z) : (a * v * s);
 }
 
 __device__ __forceinline__ float act_bwd_v2_1r(float z, float g, int is_der, float a) {
-    const float zp = __shfl_xor_sync(0xffffffffu, z, 8);
-    const float gp = __shfl_xor_sync(0xffffffffu, g, 8);
+    const float zp = loup_shfl_xor32(z, 8);
+    const float gp = loup_shfl_xor32(g, 8);
     const float v = is_der ? zp : z;
     const float s = sp_sig(v);
     const float d1 = s * (1.f + v * (1.f - s));
@@ -2639,7 +2639,7 @@ __device__ __forceinline__ float act_bwd_v2_1r(float z, float g, int is_der, flo
     return a * (d1 * g + d2 * zp * gp);
 }
 
-__global__ void __launch_bounds__(NTH_V2, 4) k_mlp_fwd_sp_v2_t2(
+__global__ void LST_LB(NTH_V2, 4) k_mlp_fwd_sp_v2_t2(
     const float* __restrict__ EF_k, const float* __restrict__ DEF_k,
     const float* __restrict__ W1, const float* __restrict__ W2,
     const float* __restrict__ W3, const float* __restrict__ W4,
@@ -2715,7 +2715,7 @@ __global__ void __launch_bounds__(NTH_V2, 4) k_mlp_fwd_sp_v2_t2(
     }
 }
 
-__global__ void __launch_bounds__(NTH_V2, 4) k_mlp_bwd_sp4_v2_dual_noz_t2(
+__global__ void LST_LB(NTH_V2, 4) k_mlp_bwd_sp4_v2_dual_noz_t2(
     const float* __restrict__ EF_k, const float* __restrict__ DEF_k,
     const float* __restrict__ W2_0, const float* __restrict__ W3_0, const float* __restrict__ W4_0,
     const float* __restrict__ z1_0, const float* __restrict__ z2_0, const float* __restrict__ z3_0,

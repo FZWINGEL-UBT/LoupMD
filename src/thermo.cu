@@ -15,7 +15,7 @@ __global__ void thermo_kinetic_kernel(int N, const double* __restrict__ masses, 
         ke = 0.5 * masses[i] * (vx * vx + vy * vy + vz * vz);
     }
     #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) ke += __shfl_xor_sync(0xffffffffu, ke, off);
+    for (int off = 16; off > 0; off >>= 1) ke += loup_shfl_xor32(ke, off);
     __shared__ double s_ke[8];
     const int warp = threadIdx.x >> 5;
     if ((threadIdx.x & 31) == 0) s_ke[warp] = ke;

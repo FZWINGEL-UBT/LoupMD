@@ -9,7 +9,8 @@
 // Shared tiles are [rows][64] FP32 with an XOR swizzle on the column (activations: by row, weights: by k).
 #pragma once
 
-#include <cuda_bf16.h>
+#include "gpu_compat.cuh"
+#include "act_half.cuh"
 
 namespace lst {
 namespace mlpt {
@@ -22,27 +23,43 @@ __device__ __forceinline__ int swa(int r, int c) { return r * 64 + (c ^ ((r & 7)
 __device__ __forceinline__ int sww(int k, int n) { return k * 64 + (n ^ ((k & 3) << 3)); }   // weights [k][n]
 
 __device__ __forceinline__ uint32_t tf32(float x) {
+#if defined(LOUP_HIP)
+    return ah::cvt_tf32(x);
+#else
     uint32_t r;
     asm("cvt.rna.tf32.f32 %0, %1;" : "=r"(r) : "f"(x));
     return r;
+#endif
 }
 __device__ __forceinline__ uint32_t bf2(float lo, float hi) {
+#if defined(LOUP_HIP)
+    const __nv_bfloat162 v = __float22bfloat162_rn(make_float2(lo, hi));
+#else
     const __nv_bfloat162 v = __floats2bfloat162_rn(lo, hi);
+#endif
     return *reinterpret_cast<const uint32_t*>(&v);
 }
 __device__ __forceinline__ void mma_tf32(float c[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0,
                                          uint32_t b1) {
+#if defined(LOUP_HIP)
+    ah::mma_tf32_16x8x8(c, a0, a1, a2, a3, b0, b1);
+#else
     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
                  "{%0,%1,%2,%3};"
                  : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+#endif
 }
 __device__ __forceinline__ void mma_bf16(float c[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0,
                                          uint32_t b1) {
+#if defined(LOUP_HIP)
+    ah::mma_16x8x16<__nv_bfloat16>(c, a0, a1, a2, a3, b0, b1);
+#else
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
                  "{%0,%1,%2,%3};"
                  : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+#endif
 }
 
 // acc[j] (+)= A[16 m .., 0..K) W[0..K, 8 j ..] for the warp's 16 rows (A: swa layout, W: sww layout)
@@ -220,7 +237,7 @@ constexpr int SMEM_BWD = (2 * ROWS * 64 + 64 * 64) * 4;
 
 // out [2P, 256] (R rows, then T rows), h3 [2P, 64]: as mlpf::k_mlp_fwd
 template <int KIND>
-__global__ void __launch_bounds__(NTH, 2) k_fwd(const float* __restrict__ EF, const float* __restrict__ DEF,
+__global__ void LST_LB(NTH, 2) k_fwd(const float* __restrict__ EF, const float* __restrict__ DEF,
                                                  const int* __restrict__ pe0, const float* __restrict__ W1,
                                                  const float* __restrict__ W2, const float* __restrict__ W3,
                                                  const float* __restrict__ W4, float* __restrict__ out,

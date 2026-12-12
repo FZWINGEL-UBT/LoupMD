@@ -119,7 +119,7 @@ __global__ void kinetic_diag_kernel(int N, const double* __restrict__ masses, co
     for (int a = 0; a < 3; ++a) {
         double v = k[a];
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
+        for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
         if ((threadIdx.x & 31) == 0) s_k[a][warp] = v;
     }
     __syncthreads();

@@ -39,7 +39,7 @@ struct PmeP {
 
 __device__ __forceinline__ double warp_sum_d(double x) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) x += __shfl_xor_sync(0xffffffffu, x, o);
+    for (int o = 16; o > 0; o >>= 1) x += loup_shfl_xor32(x, o);
     return x;
 }
 
@@ -67,7 +67,7 @@ __device__ __forceinline__ void cart_vec(const float* s, double a1, double (&v)[
 
 // grid += a0 s W + (a1 p) . grad_r W for each atom: s = src[i][off], p the Cartesian vector of src[i][off + 1 .. 3]
 template <int P>
-__global__ void pm_spread_kernel(int N, PmeP p, const unsigned* __restrict__ frac, const float* __restrict__ src,
+__global__ LOUP_HIP_BOUNDS(128) void pm_spread_kernel(int N, PmeP p, const unsigned* __restrict__ frac, const float* __restrict__ src,
                                  int stride, int off, double a0, double a1, double* __restrict__ grid) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
@@ -99,7 +99,7 @@ __global__ void pm_spread_kernel(int N, PmeP p, const unsigned* __restrict__ fra
 // MODE 1 (charge adjoint): as MODE 0 but added (dq), and the forces of the source multipole (s, p) at the atom.
 // MODE 2 (feature adjoint): the forces only. Forces: dE/dr = s grad phi + Hess phi p; virial += sym(-p (x) grad phi).
 template <int P, int MODE>
-__global__ void pm_gather_kernel(int N, PmeP p, const unsigned* __restrict__ frac, const double* __restrict__ phi,
+__global__ LOUP_HIP_BOUNDS(128) void pm_gather_kernel(int N, PmeP p, const unsigned* __restrict__ frac, const double* __restrict__ phi,
                                  const float* __restrict__ src, int stride, int off, double a0, double a1,
                                  float* __restrict__ out, int out_stride, int out_off, double* __restrict__ forces,
                                  double* __restrict__ virial) {
@@ -225,7 +225,7 @@ __device__ __forceinline__ void flush6(double (&v)[6], double* __restrict__ out)
 }
 
 // features: X_s = K_s F, K_s = FC B e_d e_s / (vol k^2); X0 -> G0, X1 -> F (in place)
-__global__ void pm_kfwd_kernel(PmeP p, const double* b0, const double* b1, const double* b2,
+__global__ LOUP_HIP_BOUNDS(128) void pm_kfwd_kernel(PmeP p, const double* b0, const double* b1, const double* b2,
                                cufftDoubleComplex* __restrict__ F, cufftDoubleComplex* __restrict__ X0) {
     const long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     const long long total = (long long)p.d.k[0] * p.d.k[1] * (p.d.k[2] / 2 + 1);
@@ -244,7 +244,7 @@ __global__ void pm_kfwd_kernel(PmeP p, const double* b0, const double* b1, const
 }
 
 // energy: E += w C |F|^2 / 2, C = FC B e_d^2 / (vol k^2); F <- C F (in place: its inverse is dE/dQ)
-__global__ void pm_kenergy_kernel(PmeP p, const double* b0, const double* b1, const double* b2,
+__global__ LOUP_HIP_BOUNDS(128) void pm_kenergy_kernel(PmeP p, const double* b0, const double* b1, const double* b2,
                                   cufftDoubleComplex* __restrict__ F, double* __restrict__ energy,
                                   double* __restrict__ virial) {
     const long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;
@@ -269,7 +269,7 @@ __global__ void pm_kenergy_kernel(PmeP p, const double* b0, const double* b1, co
 
 // features reverse: G0 <- K0 G0 + K1 G1 (dE/dQ's spectrum), G1 <- K0 F, F <- K1 F (the forward fields again);
 // virial += sum_s w K_s Re(F conj G_s) ((2 / k^2 + sd2 + sf2_s) k k - I)
-__global__ void pm_kbwd_kernel(PmeP p, const double* b0, const double* b1, const double* b2,
+__global__ LOUP_HIP_BOUNDS(128) void pm_kbwd_kernel(PmeP p, const double* b0, const double* b1, const double* b2,
                                cufftDoubleComplex* __restrict__ F, cufftDoubleComplex* __restrict__ G0,
                                cufftDoubleComplex* __restrict__ G1, double* __restrict__ virial) {
     const long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;
@@ -331,8 +331,10 @@ PolarMesh::~PolarMesh() { destroy(); }
 void PolarMesh::destroy() {
     if (plans_) {
         const pme::CufftApi& api = pme::cufft_api();
-        api.destroy((cufftHandle)plan_f_);
-        api.destroy((cufftHandle)plan_b_);
+        api.destroy(plan_f_);
+        api.destroy(plan_b_);
+        plan_f_ = kNullFftHandle;
+        plan_b_ = kNullFftHandle;
         plans_ = false;
     }
     for (void* q : {(void*)grid_, (void*)bmod_[0], (void*)bmod_[1], (void*)bmod_[2], F_, G0_, G1_})
@@ -373,14 +375,14 @@ void PolarMesh::set_cell(const double* cell, const double* inv, double vol, cons
         bytes_ += b.size() * sizeof(double);
     }
     const pme::CufftApi& api = pme::cufft_api();
-    cufftHandle pf = 0, pb = 0;
+    cufftHandle pf = kNullFftHandle, pb = kNullFftHandle;
     PCF(api.plan3d(&pf, k[0], k[1], k[2], CUFFT_D2Z));
     if (api.plan3d(&pb, k[0], k[1], k[2], CUFFT_Z2D) != CUFFT_SUCCESS) {
         api.destroy(pf);
         throw std::runtime_error("POLAR mesh: cuFFT could not plan the inverse transform");
     }
-    plan_f_ = (int)pf;
-    plan_b_ = (int)pb;
+    plan_f_ = pf;
+    plan_b_ = pb;
     plans_ = true;
     bytes_ += 2 * pts * sizeof(double);  // about what the two plans' work areas hold (as the D3 mesh counts them)
 }
@@ -418,8 +420,8 @@ void dispatch_order(int order, F&& f) {
 void PolarMesh::features(cudaStream_t st, int N, const unsigned* fracu, const float* q, float* f16) const {
     const PmeP p = make_params(k_, J_, kb_, vol_, c_);
     const pme::CufftApi& api = pme::cufft_api();
-    PCF(api.set_stream((cufftHandle)plan_f_, st));
-    PCF(api.set_stream((cufftHandle)plan_b_, st));
+    PCF(api.set_stream(plan_f_, st));
+    PCF(api.set_stream(plan_b_, st));
     auto* F = static_cast<cufftDoubleComplex*>(F_);
     auto* G0 = static_cast<cufftDoubleComplex*>(G0_);
     const long long half = (long long)k_[0] * k_[1] * (k_[2] / 2 + 1);
@@ -427,12 +429,12 @@ void PolarMesh::features(cudaStream_t st, int N, const unsigned* fracu, const fl
         constexpr int P = decltype(PO)::value;
         for (int ch = 0; ch < 2; ++ch) {
             Ops<P>::spread(st, N, p, fracu, q, 8, 4 * ch, c_.d0, c_.d1, grid_);
-            PCF(api.d2z((cufftHandle)plan_f_, grid_, F));
+            PCF(api.d2z(plan_f_, grid_, F));
             pm_kfwd_kernel<<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0);
-            PCF(api.z2d((cufftHandle)plan_b_, G0, grid_));
+            PCF(api.z2d(plan_b_, G0, grid_));
             Ops<P>::template gather<0>(st, N, p, fracu, grid_, nullptr, 0, 0, c_.c0[0], c_.c1[0], f16, 16, ch * 8,
                                        nullptr, nullptr);
-            PCF(api.z2d((cufftHandle)plan_b_, F, grid_));
+            PCF(api.z2d(plan_b_, F, grid_));
             Ops<P>::template gather<0>(st, N, p, fracu, grid_, nullptr, 0, 0, c_.c0[1], c_.c1[1], f16, 16,
                                        ch * 8 + 4, nullptr, nullptr);
         }
@@ -443,16 +445,16 @@ void PolarMesh::energy(cudaStream_t st, int N, const unsigned* fracu, const floa
                        double* forces, double* virial) const {
     const PmeP p = make_params(k_, J_, kb_, vol_, c_);
     const pme::CufftApi& api = pme::cufft_api();
-    PCF(api.set_stream((cufftHandle)plan_f_, st));
-    PCF(api.set_stream((cufftHandle)plan_b_, st));
+    PCF(api.set_stream(plan_f_, st));
+    PCF(api.set_stream(plan_b_, st));
     auto* F = static_cast<cufftDoubleComplex*>(F_);
     const long long half = (long long)k_[0] * k_[1] * (k_[2] / 2 + 1);
     dispatch_order(order_, [&](auto PO) {
         constexpr int P = decltype(PO)::value;
         Ops<P>::spread(st, N, p, fracu, qt, 4, 0, c_.d0, c_.d1, grid_);
-        PCF(api.d2z((cufftHandle)plan_f_, grid_, F));
+        PCF(api.d2z(plan_f_, grid_, F));
         pm_kenergy_kernel<<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, energy, virial);
-        PCF(api.z2d((cufftHandle)plan_b_, F, grid_));
+        PCF(api.z2d(plan_b_, F, grid_));
         Ops<P>::template gather<1>(st, N, p, fracu, grid_, qt, 4, 0, c_.d0, c_.d1, dq, 8, 0, forces, virial);
     });
 }
@@ -461,8 +463,8 @@ void PolarMesh::features_bwd(cudaStream_t st, int N, const unsigned* fracu, cons
                              float* dq, double* forces, double* virial) const {
     const PmeP p = make_params(k_, J_, kb_, vol_, c_);
     const pme::CufftApi& api = pme::cufft_api();
-    PCF(api.set_stream((cufftHandle)plan_f_, st));
-    PCF(api.set_stream((cufftHandle)plan_b_, st));
+    PCF(api.set_stream(plan_f_, st));
+    PCF(api.set_stream(plan_b_, st));
     auto* F = static_cast<cufftDoubleComplex*>(F_);
     auto* G0 = static_cast<cufftDoubleComplex*>(G0_);
     auto* G1 = static_cast<cufftDoubleComplex*>(G1_);
@@ -471,19 +473,19 @@ void PolarMesh::features_bwd(cudaStream_t st, int N, const unsigned* fracu, cons
         constexpr int P = decltype(PO)::value;
         for (int ch = 0; ch < 2; ++ch) {
             Ops<P>::spread(st, N, p, fracu, q, 8, 4 * ch, c_.d0, c_.d1, grid_);
-            PCF(api.d2z((cufftHandle)plan_f_, grid_, F));
+            PCF(api.d2z(plan_f_, grid_, F));
             Ops<P>::spread(st, N, p, fracu, g16, 16, ch * 8, c_.c0[0], c_.c1[0], grid_);
-            PCF(api.d2z((cufftHandle)plan_f_, grid_, G0));
+            PCF(api.d2z(plan_f_, grid_, G0));
             Ops<P>::spread(st, N, p, fracu, g16, 16, ch * 8 + 4, c_.c0[1], c_.c1[1], grid_);
-            PCF(api.d2z((cufftHandle)plan_f_, grid_, G1));
+            PCF(api.d2z(plan_f_, grid_, G1));
             pm_kbwd_kernel<<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0, G1, virial);
-            PCF(api.z2d((cufftHandle)plan_b_, G0, grid_));
+            PCF(api.z2d(plan_b_, G0, grid_));
             Ops<P>::template gather<1>(st, N, p, fracu, grid_, q, 8, 4 * ch, c_.d0, c_.d1, dq, 8, 4 * ch, forces,
                                        virial);
-            PCF(api.z2d((cufftHandle)plan_b_, G1, grid_));
+            PCF(api.z2d(plan_b_, G1, grid_));
             Ops<P>::template gather<2>(st, N, p, fracu, grid_, g16, 16, ch * 8, c_.c0[0], c_.c1[0], nullptr, 0, 0,
                                        forces, virial);
-            PCF(api.z2d((cufftHandle)plan_b_, F, grid_));
+            PCF(api.z2d(plan_b_, F, grid_));
             Ops<P>::template gather<2>(st, N, p, fracu, grid_, g16, 16, ch * 8 + 4, c_.c0[1], c_.c1[1], nullptr, 0,
                                        0, forces, virial);
         }

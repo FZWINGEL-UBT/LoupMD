@@ -6,7 +6,7 @@
 #include <utility>
 #include <vector>
 
-#include <cuda_runtime.h>
+#include "gpu_api.hpp"
 
 #include "kernels_common.cuh"
 
