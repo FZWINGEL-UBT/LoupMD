@@ -264,43 +264,110 @@ def _hip_lib_candidates(root: Path, filename: str = "libloupmd.so") -> list[Path
     return primary + secondary
 
 
-def _prefer_hip_backend() -> bool:
-    gpu_env = (os.environ.get("LOUP_GPU") or "").strip().lower()
-    if gpu_env == "hip":
+def _has_nvidia_gpu() -> bool:
+    """True when an NVIDIA GPU / WSL DirectX GPU interface or working nvidia-smi is present."""
+    if os.path.exists("/dev/nvidiactl") or os.path.exists("/dev/dxg"):
         return True
-    if gpu_env == "cuda":
-        return False
     from . import _gpu
 
-    if _gpu.nvidia_smi() is not None:
+    if _gpu.nvidia_smi() is None:
         return False
+    try:
+        return bool(_gpu.query_gpus())
+    except OSError:
+        return False
+
+
+def _has_rocm_gpu() -> bool:
+    """True when an AMD ROCm/KFD device or working amd-smi / rocm-smi is present."""
+    if os.path.exists("/dev/kfd"):
+        return True
+    from . import _gpu
+
     return _gpu.has_amd_gpu()
 
 
+def _prefer_hip_backend() -> bool:
+    gpu_env = (os.environ.get("LOUP_GPU") or "").strip().lower()
+    if gpu_env in ("hip", "rocm"):
+        return True
+    if gpu_env == "cuda":
+        return False
+    arch_env = (os.environ.get("LOUP_ARCH") or "").strip().lower()
+    if arch_env.startswith("gfx"):
+        return True
+    if _has_nvidia_gpu():
+        return False
+    return _has_rocm_gpu()
+
+
 def library_path() -> Path:
-    """The library this process uses: ``LOUP_LIB`` if set, else ``LOUP_ARCH`` under ``build/hip/<arch>/`` (or
-    ``build/<arch>/``), else the one shipped inside the package, else a checkout's ``libloupmd.so`` (probing
-    ``build/hip/*/libloupmd.so`` when no CUDA library is present or on an AMD ROCm system)."""
+    """The library this process uses: ``LOUP_LIB`` if set; else explicit ``LOUP_GPU`` / ``LOUP_ARCH`` preference
+    across checkout builds and dual-backend wheel libraries (``_lib/hip/libloupmd.so`` vs ``_lib/libloupmd.so``);
+    else auto-selection preferring CUDA when NVIDIA hardware is present, HIP when AMD ROCm hardware is present,
+    and CUDA as the fallback."""
     override = os.environ.get("LOUP_LIB")
     if override:
         return Path(override)
+
+    gpu_env = (os.environ.get("LOUP_GPU") or "").strip().lower()
     arch_env = (os.environ.get("LOUP_ARCH") or "").strip()
-    if arch_env:
-        tag = _normalize_arch_tag(arch_env)
-        hip_cand = _PACKAGE.parent / "build" / "hip" / tag / "libloupmd.so"
-        cuda_cand = _PACKAGE.parent / "build" / tag / "libloupmd.so"
-        if tag.startswith("sm_"):
-            return cuda_cand if cuda_cand.is_file() or not hip_cand.is_file() else hip_cand
-        return hip_cand if hip_cand.is_file() or not cuda_cand.is_file() else cuda_cand
-    shipped = _PACKAGE / "_lib" / "libloupmd.so"
+    shipped_cuda = _PACKAGE / "_lib" / "libloupmd.so"
+    shipped_hip = _PACKAGE / "_lib" / "hip" / "libloupmd.so"
     checkout = _PACKAGE.parent / "libloupmd.so"
     hip_cands = _hip_lib_candidates(_PACKAGE.parent, "libloupmd.so")
+
+    if gpu_env in ("hip", "rocm") or arch_env.lower().startswith("gfx"):
+        if arch_env:
+            tag = _normalize_arch_tag(arch_env)
+            arch_hip = _PACKAGE.parent / "build" / "hip" / tag / "libloupmd.so"
+            if arch_hip.is_file():
+                return arch_hip
+        if shipped_hip.is_file():
+            return shipped_hip
+        if hip_cands:
+            return hip_cands[0]
+        if arch_env:
+            return _PACKAGE.parent / "build" / "hip" / _normalize_arch_tag(arch_env) / "libloupmd.so"
+        return shipped_hip if (_PACKAGE / "_lib").is_dir() else _PACKAGE.parent / "build" / "hip" / "gfx90a-gfx942-gfx1100" / "libloupmd.so"
+
+    if arch_env:
+        tag = _normalize_arch_tag(arch_env)
+        cuda_cand = _PACKAGE.parent / "build" / tag / "libloupmd.so"
+        hip_cand = _PACKAGE.parent / "build" / "hip" / tag / "libloupmd.so"
+        if tag.startswith("sm_") or gpu_env == "cuda":
+            return cuda_cand if cuda_cand.is_file() or not hip_cand.is_file() else hip_cand
+        return hip_cand if hip_cand.is_file() or not cuda_cand.is_file() else cuda_cand
+
+    if gpu_env == "cuda":
+        return shipped_cuda if shipped_cuda.is_file() else checkout
+
+    # Auto selection: prefer CUDA if NVIDIA present, else HIP if AMD ROCm present, else fallback to CUDA.
+    if _has_nvidia_gpu():
+        if shipped_cuda.is_file():
+            return shipped_cuda
+        if checkout.is_file():
+            return checkout
+        if hip_cands:
+            return hip_cands[0]
+        return checkout
+
+    if _has_rocm_gpu():
+        if shipped_hip.is_file():
+            return shipped_hip
+        if hip_cands:
+            return hip_cands[0]
+        return shipped_cuda if shipped_cuda.is_file() else checkout
+
+    if shipped_cuda.is_file():
+        return shipped_cuda
+    if checkout.is_file():
+        return checkout
     if hip_cands:
-        if _prefer_hip_backend():
-            return hip_cands[0]
-        if not shipped.is_file() and not checkout.is_file():
-            return hip_cands[0]
-    return shipped if shipped.is_file() else checkout
+        return hip_cands[0]
+    if shipped_hip.is_file():
+        return shipped_hip
+    return checkout
 
 
 def _elf_is_hip(path: Path) -> bool | None:
@@ -369,9 +436,9 @@ def detect_library_backend(lib=None, path: Path | None = None) -> str:
     if elf_hip is not None:
         return "hip" if elf_hip else "cuda"
     parts = [p.lower() for p in so_path.parts]
-    if "hip" in parts and "build" in parts:
+    if "hip" in parts and ("build" in parts or "_lib" in parts):
         return "hip"
-    if (os.environ.get("LOUP_GPU") or "").strip().lower() == "hip":
+    if (os.environ.get("LOUP_GPU") or "").strip().lower() in ("hip", "rocm"):
         return "hip"
     return "cuda"
 

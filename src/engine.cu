@@ -11707,7 +11707,7 @@ int loup_born_charges_tiled(LoupHandle* h, int n_atoms, const int* atomic_number
     });
 }
 
-static __global__ void read_charges_device_kernel(int n, const int* __restrict__ inv_perm,
+static __global__ LOUP_HIP_BOUNDS(256) void read_charges_device_kernel(int n, const int* __restrict__ inv_perm,
                                                   const float* __restrict__ qt, double* __restrict__ out) {
     const int orig = blockIdx.x * blockDim.x + threadIdx.x;
     if (orig >= n) return;

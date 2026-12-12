@@ -25,7 +25,8 @@ MANIFEST_SCHEMA = "loupmd.kernel-manifest/1"
 PLUGIN_PATH_VARIABLE = "LOUP_KERNEL_PATH"
 UNSUPPORTED_MARKER = "loupmd-unsupported-kernel:"      # the exporter's last stderr line before exit status 3
 UNSUPPORTED_STATUS = 3
-_HEADERS = ("generated_generic.cuh", "generated_sh16.cuh", "kernels_common.cuh", "kernel_plugin.h")
+_HEADERS = ("generated_generic.cuh", "generated_sh16.cuh", "gpu_compat.cuh", "gpu_api.hpp", "hip_cub_compat.cuh",
+            "kernels_common.cuh", "kernel_plugin.h")
 
 
 def manifest_path() -> Path | None:
@@ -120,6 +121,19 @@ def find_nvcc(environ=None) -> str:
                               "or set CUDA_HOME.")
 
 
+def find_hipcc(environ=None) -> str:
+    env = os.environ if environ is None else environ
+    candidates = [shutil.which("hipcc", path=env.get("PATH"))]
+    for root in (env.get("ROCM_PATH"), "/opt/rocm"):
+        if root:
+            candidates.append(str(Path(root) / "bin" / "hipcc"))
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    raise LoupError("hipcc was not found", why="ROCm/HIP kernel plugins are compiled on this machine",
+                    next_step="Install ROCm (hipcc) and put its bin folder on the PATH, or set ROCM_PATH.")
+
+
 def kernel_sources() -> tuple:
     """``(header folder, generator)``: the headers a plugin includes and ``gen_generic.py``, from a checkout
     (``src/``, ``codegen/``) or from an installed package (``_lib/kernel-src/``)."""
@@ -132,10 +146,27 @@ def kernel_sources() -> tuple:
                     next_step="Use a source checkout of LoupMD, or a release whose wheel ships them.")
 
 
-def gpu_architecture() -> str:
-    """``sm_XY`` of GPU 0, for nvcc's ``-arch``."""
+def hip_architecture() -> str:
+    """``gfx...`` target of AMD GPU 0, for hipcc's ``--offload-arch``."""
     from . import _gpu
 
+    try:
+        arch = _gpu.query_amd_gpus()[0].get("arch")
+    except (OSError, IndexError) as error:
+        raise LoupError("the AMD GPU's architecture could not be read", why=str(error),
+                        next_step="Name it: loupmd build-kernels MODEL --arch gfx942") from None
+    if not arch:
+        raise LoupError("the AMD GPU's gfx architecture could not be determined",
+                        next_step="Name it: loupmd build-kernels MODEL --arch gfx942")
+    return arch
+
+
+def gpu_architecture() -> str:
+    """``sm_XY`` of GPU 0 for nvcc's ``-arch``, or ``gfx...`` when the active backend is HIP."""
+    from . import _core, _gpu
+
+    if _core.library_backend() == "hip":
+        return hip_architecture()
     try:
         capability = _gpu.query_gpus()[0][2]
     except (OSError, IndexError) as error:
@@ -144,12 +175,30 @@ def gpu_architecture() -> str:
     return f"sm_{capability}"
 
 
+def _is_hip_target(arch: str | None, environ=None) -> bool:
+    if arch:
+        a = arch.strip().lower()
+        if a.startswith("gfx"):
+            return True
+        if a.startswith("sm_"):
+            return False
+    env = os.environ if environ is None else environ
+    gpu_env = (env.get("LOUP_GPU") or "").strip().lower()
+    if gpu_env in ("hip", "rocm"):
+        return True
+    if gpu_env == "cuda":
+        return False
+    from . import _core
+
+    return _core.library_backend() == "hip"
+
+
 def build_plugins(model_path, *, arch=None, force=False, environ=None, run=subprocess.run, log=print) -> list:
     """Compile the kernel plugins ``model_path`` needs into the cache's ``lib`` folder.
 
     Returns ``[(signature, path, built)]`` for every product signature of the model: ``built`` is ``False`` for
     one the library already has or whose plugin exists (unless ``force``). ``run`` is ``subprocess.run`` (the
-    tests replace it).
+    tests replace it). Compiles with ``hipcc`` when ``arch`` is ``gfx*`` or the active backend is HIP, else ``nvcc``.
     """
     from . import bundles
 
@@ -160,6 +209,8 @@ def build_plugins(model_path, *, arch=None, force=False, environ=None, run=subpr
     manifest = load_manifest()
     built_in = {product["signature"] for product in (manifest or {"products": []})["products"]}
     out_dir = plugin_directory(environ, create=True)
+    env = os.environ if environ is None else environ
+    use_hip = _is_hip_target(arch, environ)
     results = []
     with tempfile.TemporaryDirectory(prefix="loupmd-kernels-") as scratch:
         done = run([sys.executable, str(generator), "--plugin", str(model_path), scratch], capture_output=True,
@@ -173,7 +224,7 @@ def build_plugins(model_path, *, arch=None, force=False, environ=None, run=subpr
             raise UnsupportedModel(f"{model_path.name} has no product the generic kernels cover",
                                    why="; ".join(line for line in done.stdout.splitlines() if line.startswith("skip "))
                                        or "the generator named none")
-        nvcc = arch_flag = None
+        compiler = arch_flag = None
         for _, signature, _, _, source in products:
             target = out_dir / f"loupmd-kernels-{signature}.so"
             if not force and (signature in built_in or target.is_file()):
@@ -181,20 +232,33 @@ def build_plugins(model_path, *, arch=None, force=False, environ=None, run=subpr
                 log(f"{signature}: {why}")
                 results.append((signature, target if target.is_file() else None, False))
                 continue
-            if nvcc is None:
-                nvcc = find_nvcc(environ)
-                arch_flag = arch or gpu_architecture()
+            if compiler is None:
+                if use_hip:
+                    compiler = find_hipcc(environ)
+                    arch_flag = arch or hip_architecture()
+                else:
+                    compiler = find_nvcc(environ)
+                    arch_flag = arch or gpu_architecture()
             part = target.with_name(target.name + f".part.{os.getpid()}")
-            # The shared CUDA runtime, as the library's: nvcc links a static copy by default, and kernels registered
-            # with that copy are unknown to the runtime the library launches them through.
-            cmd = [nvcc, "-O3", "-std=c++17", f"-arch={arch_flag}", f"-I{headers}", "-diag-suppress=1046",
-                   "-Xcompiler", "-fPIC", "-shared", "--cudart", "shared", source, "-o", str(part)]
+            if use_hip:
+                arch_flags = [f"--offload-arch={a}" for a in arch_flag.replace(",", " ").split() if a]
+                rocm_path = env.get("ROCM_PATH") or "/opt/rocm"
+                cmd = [compiler, "-O3", "-std=c++17", "-x", "hip", "-DLOUP_HIP", *arch_flags, f"-I{headers}",
+                       "-fPIC", "-shared", "-Wno-unused-value", source, f"-L{rocm_path}/lib",
+                       f"-Wl,-rpath,{rocm_path}/lib", "-lamdhip64", "-o", str(part)]
+                compiler_label = "hipcc"
+            else:
+                # The shared CUDA runtime, as the library's: nvcc links a static copy by default, and kernels
+                # registered with that copy are unknown to the runtime the library launches them through.
+                cmd = [compiler, "-O3", "-std=c++17", f"-arch={arch_flag}", f"-I{headers}", "-diag-suppress=1046",
+                       "-Xcompiler", "-fPIC", "-shared", "--cudart", "shared", source, "-o", str(part)]
+                compiler_label = "nvcc"
             log(f"{signature}: compiling for {arch_flag} ...")
             compiled = run(cmd, capture_output=True, text=True)
             if compiled.returncode != 0 or not part.is_file():
                 part.unlink(missing_ok=True)
                 tail = (compiled.stderr or compiled.stdout or "").strip().splitlines()[-8:]
-                raise LoupError(f"nvcc failed on the kernels of signature {signature}", why="; ".join(tail),
+                raise LoupError(f"{compiler_label} failed on the kernels of signature {signature}", why="; ".join(tail),
                                 next_step="Run it by hand: " + " ".join(cmd))
             os.replace(part, target)
             log(f"{signature}: {target} ({target.stat().st_size} bytes)")

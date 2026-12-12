@@ -27,36 +27,75 @@ def _hip_build_candidates(repo_root: Path, filename: str) -> list[Path]:
     return primary + secondary
 
 
+def _has_nvidia_gpu() -> bool:
+    try:
+        from loupmd import _core
+
+        return _core._has_nvidia_gpu()
+    except Exception:
+        return os.path.exists("/dev/nvidiactl") or os.path.exists("/dev/dxg")
+
+
+def _has_rocm_gpu() -> bool:
+    try:
+        from loupmd import _core
+
+        return _core._has_rocm_gpu()
+    except Exception:
+        return os.path.exists("/dev/kfd")
+
+
 def _prefer_hip() -> bool:
     gpu_env = (os.environ.get("LOUP_GPU") or "").strip().lower()
-    if gpu_env == "hip":
+    if gpu_env in ("hip", "rocm"):
         return True
     if gpu_env == "cuda":
         return False
     arch_env = (os.environ.get("LOUP_ARCH") or "").strip().lower()
     if arch_env.startswith("gfx"):
         return True
-    try:
-        from loupmd import _gpu
-
-        return _gpu.nvidia_smi() is None and _gpu.has_amd_gpu()
-    except Exception:
+    if _has_nvidia_gpu():
         return False
+    return _has_rocm_gpu()
 
 
-def shipped_lib(filename: str) -> Path | None:
-    """The wheel's copy of a training library (``loupgym/_lib``, tools/release/wheel_in_container.sh), or None.
+def shipped_lib(filename: str, *, backend: str | None = None) -> Path | None:
+    """The wheel's copy of a training library (``loupgym/_lib`` for CUDA, ``loupgym/_lib/hip`` for ROCm/HIP),
+    or ``None``.
 
-    The wheel's libraries need the CUDA runtime and cuBLAS of the NVIDIA wheels that loupmd depends on, which the
-    loader does not find by itself: they are preloaded here as loupmd preloads them for its own library.
+    Preloads ROCm runtime libraries when returning a shipped HIP library, and NVIDIA wheel runtime libraries when
+    returning a shipped CUDA library.
     """
-    path = _PKG_DIR / "_lib" / filename
-    if not path.is_file():
-        return None
-    from loupmd._core import _preload_nvidia_libs
+    from loupmd import _core
 
-    _preload_nvidia_libs()
-    return path
+    hip_path = _PKG_DIR / "_lib" / "hip" / filename
+    cuda_path = _PKG_DIR / "_lib" / filename
+    gpu_env = (os.environ.get("LOUP_GPU") or "").strip().lower()
+
+    if backend == "hip":
+        if hip_path.is_file():
+            _core._preload_rocm_libs()
+            return hip_path
+        return None
+    if backend == "cuda":
+        if cuda_path.is_file():
+            _core._preload_nvidia_libs()
+            return cuda_path
+        return None
+
+    if _prefer_hip():
+        if hip_path.is_file():
+            _core._preload_rocm_libs()
+            return hip_path
+        if gpu_env in ("hip", "rocm"):
+            return None
+    if cuda_path.is_file():
+        _core._preload_nvidia_libs()
+        return cuda_path
+    if gpu_env != "cuda" and hip_path.is_file():
+        _core._preload_rocm_libs()
+        return hip_path
+    return None
 
 
 def load_native_cdll(path: Path):
@@ -83,49 +122,93 @@ def find_native_lib(
     auto_build: bool = False,
     extra_candidates: tuple[Path, ...] = (),
 ) -> Path:
-    """Locate a compiled LoupGYM ``.so`` across env override, ``LOUP_ARCH`` / ``LOUP_LIB``, wheel ``_lib/``,
-    repo root, ``build/sm_*/``, and ``build/hip/*/``."""
-    candidates: list[Path] = []
+    """Locate a compiled LoupGYM ``.so`` across env override, ``LOUP_ARCH`` / ``LOUP_LIB``, dual-backend wheel
+    ``_lib/`` (and ``_lib/hip/``), repo root, ``build/sm_*/``, and ``build/hip/*/``."""
     if env_var:
         env_p = os.environ.get(env_var)
         if env_p:
-            candidates.append(Path(env_p))
+            p = Path(env_p)
+            if p.is_file():
+                return p
 
+    gpu_env = (os.environ.get("LOUP_GPU") or "").strip().lower()
     arch_env = (os.environ.get("LOUP_ARCH") or "").strip()
-    if arch_env:
-        tag = _normalize_arch_tag(arch_env)
-        if tag.startswith("sm_"):
-            candidates.append(_REPO_ROOT / "build" / tag / filename)
-            candidates.append(_REPO_ROOT / "build" / "hip" / tag / filename)
-        else:
-            candidates.append(_REPO_ROOT / "build" / "hip" / tag / filename)
-            candidates.append(_REPO_ROOT / "build" / tag / filename)
-
     loup_lib_env = (os.environ.get("LOUP_LIB") or "").strip()
-    if loup_lib_env:
-        candidates.append(Path(loup_lib_env).parent / filename)
-
-    prefer_hip = _prefer_hip()
     hip_cands = _hip_build_candidates(_REPO_ROOT, filename)
-    if prefer_hip:
-        candidates.extend(hip_cands)
-
-    shipped = shipped_lib(filename)
-    if shipped is not None:
-        candidates.append(shipped)
-    candidates.extend([
+    cuda_checkout_cands = [
         _REPO_ROOT / filename,
         _REPO_ROOT / "build" / filename,
-    ])
-    candidates.extend(sorted((_REPO_ROOT / "build").glob(f"sm_*/{filename}"), reverse=True))
-    if not prefer_hip:
-        candidates.extend(hip_cands)
-    candidates.extend(extra_candidates)
+        *sorted((_REPO_ROOT / "build").glob(f"sm_*/{filename}"), reverse=True),
+    ]
 
-    for c in candidates:
-        if c.is_file():
-            return c
+    # Explicit HIP request via LOUP_GPU=hip|rocm or LOUP_ARCH=gfx*
+    if gpu_env in ("hip", "rocm") or arch_env.lower().startswith("gfx"):
+        if arch_env:
+            arch_hip = _REPO_ROOT / "build" / "hip" / _normalize_arch_tag(arch_env) / filename
+            if arch_hip.is_file():
+                return arch_hip
+        if loup_lib_env:
+            sib = Path(loup_lib_env).parent / filename
+            if sib.is_file():
+                return sib
+        shipped_h = shipped_lib(filename, backend="hip")
+        if shipped_h is not None:
+            return shipped_h
+        for c in (*hip_cands, *extra_candidates):
+            if c.is_file():
+                return c
+    else:
+        if arch_env:
+            tag = _normalize_arch_tag(arch_env)
+            arch_order = (
+                (_REPO_ROOT / "build" / tag / filename, _REPO_ROOT / "build" / "hip" / tag / filename)
+                if (tag.startswith("sm_") or gpu_env == "cuda")
+                else (_REPO_ROOT / "build" / "hip" / tag / filename, _REPO_ROOT / "build" / tag / filename)
+            )
+            for c in arch_order:
+                if c.is_file():
+                    return c
 
+        if loup_lib_env:
+            sib = Path(loup_lib_env).parent / filename
+            if sib.is_file():
+                return sib
+
+        if gpu_env == "cuda":
+            shipped_c = shipped_lib(filename, backend="cuda")
+            if shipped_c is not None:
+                return shipped_c
+            for c in (*cuda_checkout_cands, *extra_candidates):
+                if c.is_file():
+                    return c
+        elif not _has_nvidia_gpu() and _has_rocm_gpu():
+            shipped_h = shipped_lib(filename, backend="hip")
+            if shipped_h is not None:
+                return shipped_h
+            for c in hip_cands:
+                if c.is_file():
+                    return c
+            shipped_c = shipped_lib(filename, backend="cuda")
+            if shipped_c is not None:
+                return shipped_c
+            for c in (*cuda_checkout_cands, *extra_candidates):
+                if c.is_file():
+                    return c
+        else:
+            shipped_c = shipped_lib(filename, backend="cuda")
+            if shipped_c is not None:
+                return shipped_c
+            for c in (*cuda_checkout_cands, *hip_cands):
+                if c.is_file():
+                    return c
+            shipped_h = shipped_lib(filename, backend="hip")
+            if shipped_h is not None:
+                return shipped_h
+            for c in extra_candidates:
+                if c.is_file():
+                    return c
+
+    prefer_hip = _prefer_hip()
     if auto_build and make_target and (_REPO_ROOT / "Makefile").is_file():
         cmd = ["make"]
         if prefer_hip:

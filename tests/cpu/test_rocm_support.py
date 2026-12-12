@@ -14,9 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from loupmd import _core, _gpu, bench, runtime
+from loupmd import _core, _gpu, bench, kernels, runtime
 from loupmd.bench import protocol
 from loupmd.cli import doctor
+from loupmd.errors import LoupError
 from loupmd.export import gen_product
 from loupgym import _lib as gym_lib
 
@@ -431,3 +432,165 @@ def test_check_rocm_port_rules_and_cli(tmp_path):
     # Portability layer headers are exempt
     assert audit.audit_cpp_text("#include <cuda_runtime.h>\nint x = warpSize;\n", "src/gpu_compat.cuh") == []
     assert audit.audit_cpp_text("#include <cublas_v2.h>\n", "src/gpu_api.hpp") == []
+
+
+# ----------------------------------------------------------------------------------- dual-backend wheel & hipcc plugins
+
+def test_core_dual_backend_wheel_auto_selection(tmp_path, monkeypatch):
+    pkg = tmp_path / "loupmd"
+    shipped_cuda = pkg / "_lib" / "libloupmd.so"
+    shipped_hip = pkg / "_lib" / "hip" / "libloupmd.so"
+    shipped_hip.parent.mkdir(parents=True)
+    shipped_cuda.write_bytes(b"")
+    shipped_hip.write_bytes(b"")
+
+    build_hip = tmp_path / "build" / "hip" / "gfx942" / "libloupmd.so"
+    build_hip.parent.mkdir(parents=True)
+    build_hip.write_bytes(b"")
+
+    monkeypatch.setattr(_core, "_PACKAGE", pkg)
+    monkeypatch.setattr(_core, "_LIB", None)
+    monkeypatch.setattr(_core, "_LIB_PATH", None)
+    for var in ("LOUP_LIB", "LOUP_GPU", "LOUP_ARCH"):
+        monkeypatch.delenv(var, raising=False)
+
+    # Auto: NVIDIA present -> CUDA shipped lib
+    monkeypatch.setattr(_core, "_has_nvidia_gpu", lambda: True)
+    monkeypatch.setattr(_core, "_has_rocm_gpu", lambda: True)
+    assert _core.library_path() == shipped_cuda
+
+    # Auto: no NVIDIA + ROCm present -> HIP shipped lib
+    monkeypatch.setattr(_core, "_has_nvidia_gpu", lambda: False)
+    monkeypatch.setattr(_core, "_has_rocm_gpu", lambda: True)
+    assert _core.library_path() == shipped_hip
+    assert _core.detect_library_backend(shipped_hip) == "hip"
+
+    # Auto: neither GPU present -> fallback to CUDA shipped lib
+    monkeypatch.setattr(_core, "_has_nvidia_gpu", lambda: False)
+    monkeypatch.setattr(_core, "_has_rocm_gpu", lambda: False)
+    assert _core.library_path() == shipped_cuda
+
+    # Explicit LOUP_GPU=hip and LOUP_GPU=rocm select shipped HIP lib even if NVIDIA is present
+    monkeypatch.setattr(_core, "_has_nvidia_gpu", lambda: True)
+    for val in ("hip", "rocm"):
+        monkeypatch.setenv("LOUP_GPU", val)
+        assert _core.library_path() == shipped_hip
+
+    # Explicit LOUP_ARCH=gfx* checks build/hip/<arch>/ first, then _lib/hip/
+    monkeypatch.delenv("LOUP_GPU")
+    monkeypatch.setenv("LOUP_ARCH", "gfx942")
+    assert _core.library_path() == build_hip
+    monkeypatch.setenv("LOUP_ARCH", "gfx90a")
+    assert _core.library_path() == shipped_hip
+
+    # Explicit LOUP_GPU=cuda overrides AMD ROCm detection
+    monkeypatch.delenv("LOUP_ARCH")
+    monkeypatch.setattr(_core, "_has_nvidia_gpu", lambda: False)
+    monkeypatch.setattr(_core, "_has_rocm_gpu", lambda: True)
+    monkeypatch.setenv("LOUP_GPU", "cuda")
+    assert _core.library_path() == shipped_cuda
+
+    # Explicit LOUP_LIB always wins
+    custom = tmp_path / "custom.so"
+    custom.write_bytes(b"")
+    monkeypatch.setenv("LOUP_GPU", "hip")
+    monkeypatch.setenv("LOUP_LIB", str(custom))
+    assert _core.library_path() == custom
+
+
+def test_loupgym_dual_backend_wheel_selection_and_preloads(tmp_path, monkeypatch):
+    pkg = tmp_path / "loupgym"
+    (pkg / "_lib" / "hip").mkdir(parents=True)
+    names = ("libloupmd_ft.so", "libloup_lrsk_full_train_v3.so", "libloupstrain.so")
+    for name in names:
+        (pkg / "_lib" / name).write_bytes(b"")
+        (pkg / "_lib" / "hip" / name).write_bytes(b"")
+
+    preloads = []
+    monkeypatch.setattr(_core, "_preload_nvidia_libs", lambda: preloads.append("nvidia"))
+    monkeypatch.setattr(_core, "_preload_rocm_libs", lambda: preloads.append("rocm"))
+    monkeypatch.setattr(gym_lib, "_PKG_DIR", pkg)
+    monkeypatch.setattr(gym_lib, "_REPO_ROOT", tmp_path)
+    for var in ("LOUP_FT_LIB", "LOUP_LRSK_FT_LIB", "LOUP_STRAIN_LIB", "LOUP_LIB", "LOUP_ARCH", "LOUP_GPU"):
+        monkeypatch.delenv(var, raising=False)
+
+    # Auto on NVIDIA: picks _lib/<name> and preloads NVIDIA libs
+    monkeypatch.setattr(gym_lib, "_has_nvidia_gpu", lambda: True)
+    monkeypatch.setattr(gym_lib, "_has_rocm_gpu", lambda: False)
+    for name in names:
+        preloads.clear()
+        assert gym_lib.find_native_lib(name) == pkg / "_lib" / name
+        assert preloads == ["nvidia"]
+
+    # Auto on AMD ROCm: picks _lib/hip/<name> and preloads ROCm libs
+    monkeypatch.setattr(gym_lib, "_has_nvidia_gpu", lambda: False)
+    monkeypatch.setattr(gym_lib, "_has_rocm_gpu", lambda: True)
+    for name in names:
+        preloads.clear()
+        assert gym_lib.find_native_lib(name) == pkg / "_lib" / "hip" / name
+        assert preloads == ["rocm"]
+        preloads.clear()
+        assert gym_lib.shipped_lib(name) == pkg / "_lib" / "hip" / name
+        assert preloads == ["rocm"]
+
+    # Explicit LOUP_GPU=rocm overrides NVIDIA presence; LOUP_GPU=cuda overrides ROCm presence
+    monkeypatch.setattr(gym_lib, "_has_nvidia_gpu", lambda: True)
+    monkeypatch.setenv("LOUP_GPU", "rocm")
+    preloads.clear()
+    assert gym_lib.find_native_lib("libloupmd_ft.so", env_var="LOUP_FT_LIB") == pkg / "_lib" / "hip" / "libloupmd_ft.so"
+    assert preloads == ["rocm"]
+
+    monkeypatch.setattr(gym_lib, "_has_nvidia_gpu", lambda: False)
+    monkeypatch.setattr(gym_lib, "_has_rocm_gpu", lambda: True)
+    monkeypatch.setenv("LOUP_GPU", "cuda")
+    preloads.clear()
+    assert gym_lib.find_native_lib("libloupmd_ft.so", env_var="LOUP_FT_LIB") == pkg / "_lib" / "libloupmd_ft.so"
+    assert preloads == ["nvidia"]
+
+
+def test_kernels_headers_and_hipcc_plugin_build(tmp_path, monkeypatch):
+    assert {"gpu_compat.cuh", "gpu_api.hpp", "hip_cub_compat.cuh", "kernels_common.cuh", "kernel_plugin.h"} <= set(
+        kernels._HEADERS
+    )
+    headers_dir, gen_path = kernels.kernel_sources()
+    assert (headers_dir / "gpu_compat.cuh").is_file() and gen_path.is_file()
+
+    model = tmp_path / "custom.model"
+    model.write_bytes(b"not a model")
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append([str(c) for c in cmd])
+        if "--plugin" in cmd:
+            scratch = Path(cmd[-1])
+            cu = scratch / "loupmd-kernels-cccccccccccccccc.cu"
+            cu.write_text("// hip plugin\n", encoding="utf-8")
+            return types.SimpleNamespace(returncode=0, stdout=f"plugin cccccccccccccccc 0 29 {cu}\n", stderr="")
+        Path(cmd[-1]).write_bytes(b"\x7fELF hip plugin")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(kernels, "find_hipcc", lambda environ=None: "/opt/rocm/bin/hipcc")
+    env = {"LOUPMD_CACHE": str(tmp_path / "cache"), "ROCM_PATH": "/opt/rocm", "PATH": ""}
+    res = kernels.build_plugins(model, arch="gfx942", environ=env, run=fake_run, log=lambda *_: None)
+    assert res == [("cccccccccccccccc", tmp_path / "cache" / "lib" / "loupmd-kernels-cccccccccccccccc.so", True)]
+    hip_cmd = calls[1]
+    assert hip_cmd[0] == "/opt/rocm/bin/hipcc"
+    assert "-x" in hip_cmd and hip_cmd[hip_cmd.index("-x") + 1] == "hip"
+    assert "-DLOUP_HIP" in hip_cmd and "--offload-arch=gfx942" in hip_cmd
+    assert "-shared" in hip_cmd and "-lamdhip64" in hip_cmd and "--cudart" not in hip_cmd
+
+    # Auto-HIP when active library backend is HIP and --arch is omitted
+    calls.clear()
+    monkeypatch.setattr(_core, "library_backend", lambda: "hip")
+    monkeypatch.setattr(kernels, "hip_architecture", lambda: "gfx90a")
+    res2 = kernels.build_plugins(model, arch=None, force=True, environ=env, run=fake_run, log=lambda *_: None)
+    assert res2[0][2] is True and "--offload-arch=gfx90a" in calls[1]
+
+    # Failure reports hipcc clearly
+    def fake_fail(cmd, **kw):
+        if "--plugin" in cmd:
+            return fake_run(cmd, **kw)
+        return types.SimpleNamespace(returncode=1, stdout="", stderr="hipcc: error: syntax error")
+
+    with pytest.raises(LoupError, match="hipcc failed on the kernels of signature cccccccccccccccc"):
+        kernels.build_plugins(model, arch="gfx942", force=True, environ=env, run=fake_fail, log=lambda *_: None)

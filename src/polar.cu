@@ -606,7 +606,7 @@ __global__ void k_reduce_kernel(int N, int ks, int width, int ndq, const double*
 // When an external electrostatic field is active (ext_phi != nullptr), also accumulates
 // E_ext = sum_a (q_a^tot * phi_{a,0} + p_a^tot . grad_phi_{a,0}) into `energy` in FP64
 // (Batatia et al. 2026, arXiv:2602.19411).
-__global__ void qtot_kernel(int N, const float* __restrict__ q, float* __restrict__ qt,
+__global__ LOUP_HIP_BOUNDS(256) void qtot_kernel(int N, const float* __restrict__ q, float* __restrict__ qt,
                             const double* __restrict__ ext_phi = nullptr,
                             const double* __restrict__ ext_grad = nullptr, double* __restrict__ energy = nullptr) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -625,7 +625,7 @@ __global__ void qtot_kernel(int N, const float* __restrict__ q, float* __restric
     }
     if (ext_phi) {
         #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) e += __shfl_xor_sync(0xffffffffu, e, off);
+        for (int off = 16; off > 0; off >>= 1) e += loup_shfl_xor32(e, off);
         if ((threadIdx.x & 31) == 0 && e != 0.0) atomicAdd(energy, e);
     }
 }
@@ -656,7 +656,7 @@ struct FeatConsts {
     int idx[8], perm[8];
 };
 
-__global__ void pot_fwd_kernel(int N, FeatConsts fc, const float* __restrict__ f, const float* __restrict__ q,
+__global__ LOUP_HIP_BOUNDS(256) void pot_fwd_kernel(int N, FeatConsts fc, const float* __restrict__ f, const float* __restrict__ q,
                                float* __restrict__ pot, const float* __restrict__ f_ext = nullptr) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N * 16) return;
@@ -670,7 +670,7 @@ __global__ void pot_fwd_kernel(int N, FeatConsts fc, const float* __restrict__ f
 // Assemble exact total energy derivatives w.r.t. external field inputs (phi_ext [N, 2], grad_phi_ext [N, 2, 3])
 // and add exact conservative nuclear forces F_a^ext = -sum_s (dphi_{a,s} * grad_phi_{a,s} + dgrad_{a,s} . hess_phi_{a,s})
 // (Batatia et al. 2026, arXiv:2602.19411).
-__global__ void ext_adjoint_force_kernel(int N, double c0_0, double c0_1, double c1_0, double c1_1, int has_hess,
+__global__ LOUP_HIP_BOUNDS(256) void ext_adjoint_force_kernel(int N, double c0_0, double c0_1, double c1_0, double c1_1, int has_hess,
                                          const float* __restrict__ qt, const double* __restrict__ ext_g,
                                          const double* __restrict__ ext_grad, const double* __restrict__ ext_hess,
                                          double* __restrict__ out_dphi, double* __restrict__ out_dgrad,
@@ -723,19 +723,19 @@ __global__ void ext_adjoint_force_kernel(int N, double c0_0, double c0_1, double
 // g[a][ch][perm j] = dpot / norms (the gradient of the raw features); dq[a][ch][idx j] -= si_j dpot / norms.
 // When ext_g != nullptr, also accumulates 0.5 * (g[a, 0, r] + g[a, 1, r]) across SCF recursion steps
 // (adjacent lanes 2a and 2a+1 hold the two spins of atom a).
-__global__ void pot_bwd_kernel(int N, FeatConsts fc, const float* __restrict__ dpot, float* __restrict__ g,
+__global__ LOUP_HIP_BOUNDS(256) void pot_bwd_kernel(int N, FeatConsts fc, const float* __restrict__ dpot, float* __restrict__ g,
                                float* __restrict__ dq, double* __restrict__ ext_g = nullptr) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N * 2) return;
     const int a = i / 2, ch = i % 2;
-    const unsigned mask = ext_g ? __activemask() : 0u;
+    const unsigned mask = ext_g ? loup_activemask32() : 0u;
     for (int j = 0; j < 8; ++j) {
         const float d = dpot[a * 16 + ch * 8 + j] / fc.norms[j];
         const int r = fc.perm[j];
         g[a * 16 + ch * 8 + r] = d;
         dq[a * 8 + ch * 4 + fc.idx[j]] -= fc.si[j] * d;
         if (ext_g) {
-            const float d_other = __shfl_xor_sync(mask, d, 1);
+            const float d_other = loup_shfl_xor_mask(mask, d, 1);
             if (ch == 0) ext_g[(size_t)a * 8 + r] += 0.5 * ((double)d + (double)d_other);
         }
     }
