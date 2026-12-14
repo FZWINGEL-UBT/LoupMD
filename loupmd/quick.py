@@ -135,7 +135,7 @@ def _structure(structure):
 
 def md(structure, *, model, head=None, charge=None, spin_multiplicity=None, sha256=None, trusted=False,
        checkpoint=None, download=False, ensemble="NVT", temperature_K=None, schedule=None, pressure_GPa=0.0,
-       cell_mode="hydrostatic", timestep_fs=0.5, steps=None, mc=None, min_mc_temperature_K=None, dispersion=None,
+       cell_mode="hydrostatic", timestep_fs=None, steps=None, mc=None, min_mc_temperature_K=None, dispersion=None,
        repeat=(1, 1, 1), output=None, seed=None, initial_velocities="keep", check="skip", integrator=None,
        capacity="auto", device=0, gate=None, skin="auto", mode=None, allow_reference=False, fallback=None,
        runner=None, engine=None, neighbours=None, calibrate=False) -> RunResult:
@@ -147,7 +147,8 @@ def md(structure, *, model, head=None, charge=None, spin_multiplicity=None, sha2
       ``temperature_K``). ``integrator=`` chooses an ``lm.integrators`` record explicitly;
     - ``temperature_K`` or ``schedule`` (an ``lm.protocols`` schedule, or a profile's name for its schedule
       alone, as FastMACE); ``steps`` (optional with a schedule: the
-      whole schedule); ``timestep_fs``;
+      whole schedule); ``timestep_fs`` (default 0.5; with ``integrator=`` the record's, and a different one is
+      refused);
     - ``repeat``: the supercell, ``(1, 1, 1)`` by default (never expanded silently);
     - ``output``: a directory or an ``lm.Output``; default ``./<structure stem>.loupmd/``, or ``./loupmd-run/``
       for an ``Atoms``;
@@ -229,12 +230,14 @@ def md(structure, *, model, head=None, charge=None, spin_multiplicity=None, sha2
         conflicts = []
         if temperature_K is not None and temperature_K != getattr(integrator, "temperature_K", None):
             conflicts.append(f"temperature_K={temperature_K!r}")
-        if timestep_fs != 0.5 and timestep_fs != integrator.timestep_fs:
+        if timestep_fs is not None and timestep_fs != integrator.timestep_fs:
             conflicts.append(f"timestep_fs={timestep_fs!r}")
         if conflicts:
             raise InputError(f"{', '.join(conflicts)} conflicts with the explicit integrator's fields; set them in "
                              "the integrator record only")
         timestep_fs = integrator.timestep_fs
+    if timestep_fs is None:
+        timestep_fs = 0.5
     if isinstance(pressure_GPa, bool) or not isinstance(pressure_GPa, (int, float)) or not math.isfinite(pressure_GPa):
         raise InputError(f"pressure_GPa must be a finite number of GPa, got {pressure_GPa!r}")
     if cell_mode not in ("hydrostatic", "full"):

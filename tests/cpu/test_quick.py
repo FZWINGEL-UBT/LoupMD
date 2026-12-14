@@ -62,6 +62,9 @@ MISSING = "/nowhere/missing.model"
     ({"schedule": protocols.hold(300, ps=0.01), "steps": 50, "timestep_fs": 1.0}, InputError, "beyond the schedule"),
     ({"temperature_K": 300, "steps": 10, "integrator": integrators.NVE(timestep_fs=1.0), "ensemble": "NVT"},
      InputError, "temperature_K=300 conflicts with the explicit integrator's fields"),
+    # the default's value given explicitly is a conflict too (it was ignored)
+    ({"steps": 10, "timestep_fs": 0.5, "integrator": integrators.NVE(timestep_fs=1.0)},
+     InputError, "timestep_fs=0.5 conflicts with the explicit integrator's fields"),
     ({"steps": 10, "integrator": "langevin"}, InputError, "integrator must be an lm.integrators record"),
     ({"temperature_K": 300, "steps": 10, "output": 5}, InputError, "output must be a directory"),
 ])
@@ -120,7 +123,7 @@ def test_one_call_runs_writes_and_reports(ff, atoms, tmp_path):
                  "40 steps (0.04 ps) to step 40, seed 3", "Plan", "the whole system on", "Gate",
                  'skipped (check="skip")', "Setup", "Speed", "ms/step with output", "ns/day", "million atom-steps/s",
                  "Licence", "model: not in the label table",
-                 "LoupMD: MIT, its engine library LGPL-2.1-or-later", "Warnings", "Output",
+                 "LoupMD: MIT, its engine library GPL-2.0-only", "Warnings", "Output",
                  "thermo.*.csv every 20 steps, trajectory.*.traj every 20"):
         assert line in text, line
     assert len(text.splitlines()) <= 30                               # one screen

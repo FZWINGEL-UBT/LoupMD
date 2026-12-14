@@ -11,8 +11,9 @@ from ..forcefield import load
 def add_parser(sub):
     parser = sub.add_parser(
         "relax", help="relax a structure",
-        description="Relaxes a structure at fixed cell with ASE's LBFGS or FIRE until the largest force on an atom "
-                    "is below --fmax, and writes it with its energy and forces as extended XYZ.")
+        description="Relaxes a structure at fixed cell with LBFGS or FIRE, ASE 3.27's steps and defaults, until the "
+                    "largest force on an atom is below --fmax, and writes it with its energy and forces as extended "
+                    "XYZ. LBFGS at fixed cell runs on the GPU, inside the engine; FIRE takes its steps on the host.")
     parser.add_argument("structure", help="the structure file (anything ASE reads)")
     parser.add_argument("--model", required=True, metavar="MODEL", help="a label (see `loupmd models`), a checkpoint "
                                                                        "path or a URL")
@@ -25,7 +26,8 @@ def add_parser(sub):
     parser.add_argument("--spin-multiplicity", type=int, help="2S + 1 (models with a spin embedding)")
     parser.add_argument("--optimizer", choices=("lbfgs", "fire"), default="lbfgs", help="default lbfgs")
     parser.add_argument("--fmax", type=float, default=0.05, metavar="EV_PER_A", help="default 0.05 eV/A")
-    parser.add_argument("--steps", type=int, default=100_000_000, help="at most this many optimiser steps")
+    parser.add_argument("--steps", type=int, default=100_000_000, help="at most this many optimiser steps "
+                        "(default 100000000)")
     parser.add_argument("--maxstep", type=float, default=0.2, metavar="A", help="the longest step (default 0.2 A)")
     parser.add_argument("--repeat", type=int, nargs=3, metavar=("A", "B", "C"), default=[1, 1, 1], help="the supercell")
     parser.add_argument("--dispersion", metavar="PRESET", help="a dispersion preset (`loupmd dispersion list`): the "

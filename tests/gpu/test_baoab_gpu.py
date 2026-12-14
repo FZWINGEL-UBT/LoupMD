@@ -286,10 +286,116 @@ def test_lm_md_runs_npt_and_resumes(model_path, tmp_path):
           f"{pressures[0]:.2f} GPa at step 0, mean of steps 300 to 600 {pressures[15:].mean():.2f} GPa; temperature "
           f"mean of steps 300 to 600 {temperatures[15:].mean():.0f} K; the drop-in after 200 steps: "
           f"{atoms.get_volume():.2f} A^3")
-    assert "NPT, Langevin BAOAB with a Langevin-Hoover barostat (experimental)" in result.summary
+    assert "NPT, Langevin thermostat and Langevin barostat (experimental)" in result.summary
     assert header == list(output.THERMO_HEADER + output.NPT_COLUMNS)
     assert [int(row[0]) for row in rows] == list(range(0, 601, 20))
     assert volumes[20] == pytest.approx(volume_400, rel=1e-12) and volumes[-1] == pytest.approx(final, rel=1e-12)
     assert volume_400 > at.get_volume() * 1.02 and atoms.get_volume() > at.get_volume() * 1.01
     assert pressures[0] > 5.0 and abs(pressures[15:].mean() - 1.0) < 1.5
     assert 240.0 < temperatures[15:].mean() < 360.0
+
+
+def _lammps_baoab_press_zero_noise(at, model_path, steps, friction_per_fs=0.02, p_tau_fs=500.0, full=False):
+    """Reference LAMMPS fix baoab + fix press/langevin at T = 0 K (deterministic): B A O A, the piston's move of the
+    cell and the atoms, the force, B, then the piston's update from the virial pressure."""
+    ref = at.copy()
+    ref.calc = loupmd.calc(model_path, trusted=True)
+    N = len(ref)
+    dt = 1.0 * units.fs
+    c1 = np.exp(-(friction_per_fs / units.fs) * dt)
+    dt_ps = 1e-3
+    p_period_ps = p_tau_fs * 1e-3
+    p_fric = p_period_ps
+    p_mass = (N + 1) * units.kB * 300.0 * p_period_ps ** 2
+    gjfa = (1.0 - 0.5 * p_fric * dt_ps) / (1.0 + 0.5 * p_fric * dt_ps)
+    gjfb = 1.0 / (1.0 + 0.5 * p_fric * dt_ps)
+    nktv2p = GPA * 1e4
+
+    masses = ref.get_masses()[:, None]
+    pos, vel, cell = ref.positions.copy(), ref.get_velocities().copy(), ref.cell.array.copy()
+    frc = ref.get_forces()
+    p_deriv = np.zeros(6)
+    f_piston = np.zeros(6)
+    nc = 6 if full else 3
+    for _ in range(steps):
+        vel += 0.5 * dt * frc / masses
+        pos += 0.5 * dt * vel
+        vel *= c1
+        pos += 0.5 * dt * vel
+        disp = np.zeros(6)
+        for i in range(nc):
+            disp[i] = dt_ps * p_deriv[i] * gjfb + 0.5 * dt_ps ** 2 * f_piston[i] * gjfb / p_mass
+        h_new = cell.copy()
+        if not full:
+            for a in range(3):
+                L = np.linalg.norm(cell[a])
+                h_new[a] = cell[a] * ((L + disp[a]) / L)
+        else:
+            h_new[0, 0] *= (cell[0, 0] + disp[0]) / cell[0, 0]
+            h_new[1, 1] *= (cell[1, 1] + disp[1]) / cell[1, 1]
+            h_new[2, 2] *= (cell[2, 2] + disp[2]) / cell[2, 2]
+            h_new[2, 1] += disp[3]
+            h_new[2, 0] += disp[4]
+            h_new[1, 0] += disp[5]
+        pos = pos @ (np.linalg.inv(cell) @ h_new)
+        cell = h_new
+        ref.set_cell(cell, scale_atoms=False)
+        ref.set_positions(pos)
+        frc = ref.get_forces()
+        stress = ref.get_stress(voigt=False, include_ideal_gas=False)
+        vel += 0.5 * dt * frc / masses
+        p_cur = np.zeros(6)
+        if not full:
+            p_cur[:3] = -float(np.trace(stress)) / 3.0 * nktv2p
+        else:
+            p_cur[:] = [-stress[0, 0], -stress[1, 1], -stress[2, 2], -stress[1, 2], -stress[0, 2], -stress[0, 1]]
+            p_cur *= nktv2p
+        for i in range(nc):
+            f_old = f_piston[i]
+            f_piston[i] = p_cur[i]
+            p_deriv[i] = gjfa * p_deriv[i] + 0.5 * dt_ps * (gjfa * f_old + f_piston[i]) / p_mass
+    ref.set_velocities(vel)
+    return ref
+
+
+@pytest.mark.parametrize("full", [False, True], ids=["hydrostatic", "full-cell"])
+def test_baoab_npt_without_noise_is_lammps_fix_baoab_and_press_langevin(sto_bundle, model_path, full):
+    """LOUP_BAOAB_PRESS_NPT (lm.integrators.BAOAB with a pressure) at 0 K against fix baoab + fix press/langevin."""
+    at, steps = _strained(), 100
+    eng = LoupEngine(sto_bundle)
+    _start(eng, at)
+    it = _core.integrator(_core.LOUP_BAOAB_PRESS_NPT, 1.0, temp_k=0.0, friction_per_fs=0.02, tau_p_fs=500.0,
+                          pressure_gpa=0.0, cell_mode=_core.LOUP_CELL_FULL if full else _core.LOUP_CELL_HYDROSTATIC,
+                          thermo_every=50)
+    eng.run(steps, it)
+    cell = eng.get_cell()
+    positions, velocities, _, _ = eng.get_state()
+    ref = _lammps_baoab_press_zero_noise(at, model_path, steps, full=full)
+    rel = np.abs(cell - ref.cell.array) / np.abs(ref.cell.array).max()
+    worst = np.abs(positions - ref.positions).max()
+    print(f"BAOAB NPT without noise, {'full cell' if full else 'hydrostatic'}, {steps} steps: volume "
+          f"{at.get_volume():.2f} -> {abs(np.linalg.det(cell)):.3f} A^3; against LAMMPS: cell within {rel.max():.1e} "
+          f"of its length, positions within {worst:.1e} A, velocities within "
+          f"{np.abs(velocities - ref.get_velocities()).max():.1e}")
+    assert rel.max() < 1e-7 and worst < 1e-5
+    assert np.abs(velocities - ref.get_velocities()).max() < 1e-5
+    assert abs(np.linalg.det(cell)) > at.get_volume() * 1.0005
+
+
+def test_lm_baoab_npt_heats_and_expands_and_holds_the_centre_of_mass(model_path):
+    """lm.integrators.BAOAB with a pressure through lm.Simulation: a compressed SrTiO3 3x3x3 at 300 K and 0 GPa
+    expands, its temperature reaches the target, the total momentum stays zero (fixcm), and the report names it."""
+    at = _strained()
+    ff = loupmd.load(model_path, trusted=True)
+    record = loupmd.integrators.BAOAB(timestep_fs=1.0, temperature_K=300.0, friction_per_fs=0.02, pressure_GPa=0.0)
+    assert record.barostat and record.to_config(seed=1).scheme == "baoab_press"
+    sim = loupmd.Simulation(at, ff, integrator=record, seed=3)
+    sim.run(steps=1500)
+    got = sim.atoms
+    sim.close()
+    momentum = np.abs((got.get_masses()[:, None] * got.get_velocities()).sum(axis=0)).max()
+    print(f"BAOAB NPT 1500 steps: volume {at.get_volume():.2f} -> {got.get_volume():.2f} A^3, "
+          f"T {got.get_temperature():.0f} K, total momentum {momentum:.1e}")
+    assert got.get_volume() > at.get_volume() * 1.005
+    assert 150.0 < got.get_temperature() < 450.0
+    assert momentum < 1e-6

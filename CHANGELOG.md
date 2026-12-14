@@ -1,12 +1,60 @@
 # Changelog
 
-## Unreleased
+## 0.0.10 — 2026-12-15
 
-- Accelerate the OMAT-0 medium and MH-1 reverse convolution and MH-1 projections on A100
-  from 5,000 atoms. Add an optional decoded backward table and a separate compact
-  MH-1 bundle conversion with value and derivative checks. HIP keeps its native matrix kernels.
-- Use per-step graphs by default for foundation models. `LOUP_BURST_MD=1` restores multi-step
-  bursts. The neighbour-list validity check still runs on every step.
+- **OMAT-0 and MH-1 foundation-model MD speedups on the shared CUDA + ROCm/HIP engine (`5686373`):**
+  - Receiver-plane layer-1 backward convolution (`LOUP_CONV_PLANES`, automatic from 5,000 atoms on A100), optional
+    predecoded backward radial spline table (`LOUP_CONV_EXPAND`), small-edge reverse tiling (`LOUP_SMALL_EDGE_TILES`,
+    automatic up to 160 atoms on A100), wide CUDA MMA projections (`LOUP_H2_WIDE`) and fused later-layer gate stores
+    (`LOUP_GATE_FWD_L1`) for large MH-1 systems on A100, plus a separate opt-in compact MH-1 radial exporter
+    (`loupmd.export.compact_radial`) certified on both value and derivative (`<= 1e-7` relative). ROCm/HIP keeps its
+    native matrix kernels and compiles with zero CDNA register spills.
+  - Motion-aware per-step MD graphs by default for foundation models (`LOUP_MD_ADAPTIVE_MARGIN`, on by default on CUDA
+    cc 8.0 and 12.0; the half-skin neighbour-list validity check still runs on every step). Multi-step burst graphs
+    (since `0.0.4`) now default to ILMLIP students only (`LOUP_BURST_MD=1` restores bursts for all models), recovering
+    15–50% MD speed on foundation models (RTX 4000 Ada, Langevin 300 K: `MACE-POLAR-1-M` NaCl 216 `5.23 -> 3.50`
+    ms/step, NbCl5 `27.5 -> 26.4`; `MH-1` NaCl 216 `1.72 -> 1.45`, NbCl5 `13.1 -> 11.2`).
+- **MACE-POLAR-1 speedups and numerical safety fixes:**
+  - Split `LOUP_POLAR_H2` into `LOUP_POLAR_H2_LR` (long-range head row GEMMs, default on NVIDIA cc 12.0, 8.9, 8.6 and
+    8.0) and `LOUP_POLAR_H2_BB` (backbone row GEMMs, now on by default on NVIDIA cc 12.0, 8.9 and 8.6; 0.84–0.89× MD
+    step on RTX 4000 Ada and RTX A4000; together with the burst fix, `POLAR-1-M` NaCl 216 MD on RTX 4000 Ada drops from
+    5.2 to 3.0 ms/step).
+  - Made `LOUP_W2T_HALF` and `LOUP_W2F_HALF` opt-in (`=1`) for long-range models, avoiding binary16 gradient overflow on
+    `POLAR-1-S` from 1,728-atom NaCl cells onward.
+  - Fixed MD runs continuing silently with NaN velocities when forces turned non-finite while the potential energy
+    stayed finite: `run_md_loop` now stops the block with an error on non-finite kinetic energy/velocities and drops the
+    two-half GEMMs for that engine.
+  - Smooth-PME k-space mesh in FP32 (`LOUP_POLAR_MESH_FP32`, float grid and R2C/C2R cuFFT/hipFFT transforms; k-space
+    factors, energy/virial sums, and gather stencil sums remain FP64) is now on by default on NVIDIA cc 12.0, 8.9 and
+    8.6 (falls back to FP64 if R2C/C2R is unavailable). Passes the 3× accuracy gates (`POLAR-1-S` 6/6, `POLAR-1-M` 18/18,
+    within `7e-7 eV/Å` of the FP64 mesh; RTX 4000 Ada `POLAR-1-M` NaCl 13,824 MD `191.7 -> 180.7` ms/step, direct sum
+    `209.3`).
+  - Reverse smooth-PME mesh reuses forward per-atom u-space field gradients and Hessians (576 B/atom), cutting FFTs per
+    POLAR-1 call from `38 -> 26` (`30` with stress); exact (FP64-mesh gate digits preserved; RTX 4000 Ada `POLAR-1-M`
+    NaCl 13,824 MD `180.7 -> 177.0` ms/step, NaCl 4,096 `53.8 -> 52.3`, tying the direct sum at `52.7`).
+- **Generic convolution rank-3 Cartesian backward (`lx=2` models):**
+  - `gconv_bwd_L2` (`OFF23-L`, `POLAR-1-L`, `OMOL-0 XL`) now evaluates the last two `x`-degree-2 paths `(2,1,3)` and
+    `(2,3,3)` as symmetric traceless rank-3 Cartesian forms, dropping edge spherical harmonics, `dY[16]`, the 16-value
+    shared-memory fold, and `sh16_grad` (`sm_89` SASS `1,416 -> 944`, static shared memory `256 B -> 0`). Exact to
+    run-to-run float32 noise; `OFF23-L` water MD is 3% faster on RTX 4000 Ada (`31.83 -> 30.77` ms/step).
+- **Integrators and bugfixes:**
+  - Exported `lm.integrators.BAOAB` (LAMMPS `fix baoab`, Leimkuhler and Matthews) with an optional Langevin barostat
+    (`pressure_GPa`, `barostat_tau_fs`, `cell_mode`: `fix baoab` + `fix press/langevin`, engine kind
+    `LOUP_BAOAB_PRESS_NPT`, scheme `baoab_press`; experimental, refused in tiled mode and with fixed atoms) and added
+    tiled device-loop support for `BAOAB` NVT. Updated docstrings, `include/loupmd.h`, run reports, and documentation to
+    match LAMMPS's fix equations (used since `0.0.7`).
+  - Fixed `lm.md(..., integrator=record, timestep_fs=0.5)` ignoring an explicit `0.5` when the record had another
+    timestep; any explicit `timestep_fs` differing from the record's timestep is now refused.
+  - Fixed NPT accuracy gates (`check="gate"`) ignoring `GateConfig.strain`: constant-pressure gates now evaluate the two
+    cell-strained copies (`1 ± strain`, default `0.02`).
+  - `Simulation.relax` now refuses runs with capacity mode `tiled` or `wavefront` up front (`PlanRefused`) instead of
+    attempting a whole-cell evaluation.
+- **Licence alignment:**
+  - The engine's integrator kernels (`src/integrator.cu`, `src/cell.cu`) follow LAMMPS's fixes (since `0.0.7`) and are
+    now licensed under `GPL-2.0-only`, so the compiled engine library (`libloupmd.so`) is distributed under
+    `GPL-2.0-only` as a whole (`LICENSES/GPL-2.0-only.txt`, `NOTICE.md`). LoupMD's own code remains `MIT`, the
+    ASE-derived optimisers and minimiser remain `LGPL-2.1-or-later`, and the CUTLASS tensor-core GEMM kernels remain
+    `BSD-3-Clause`.
 
 ## 0.0.9 — 2026-12-12
 

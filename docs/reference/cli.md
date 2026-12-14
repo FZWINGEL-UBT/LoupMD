@@ -6,6 +6,16 @@ prints this with `--help`.
 Exit codes: 0 success, 1 a LoupMD error (its message is printed without a traceback unless `--debug` is given),
 2 a usage error.
 
+## Environment
+
+| Variable | Meaning |
+| --- | --- |
+| `LOUPMD_CACHE` | the cache root (default `~/.cache/loupmd`) |
+| `LOUP_CACHE_DIR` | an older name of the cache root, used when `LOUPMD_CACHE` is not set |
+| `LOUPMD_MODELS` | a directory searched for a label's checkpoint file before the cache's `models` directory |
+
+The full list, with the variables LoupMD sets itself, is in [environment variables](environment.md).
+
 ## `loupmd`
 
 Molecular dynamics with MACE potentials on a C++/CUDA engine.
@@ -113,7 +123,7 @@ loupmd bench [-h] --model MODEL [--head HEAD] [--checkpoint PATH] [--sha256 HEX]
 | `--protocol` `PROTOCOL` | standard: 100 warm-up steps, median of 6 x 256; fastmace: 300, 4 x 300; quick: 50, 2 x 128 (default: the suite's) (one of: standard, fastmace, quick) |
 | `--device` `N` | the GPU index (default 0) |
 | `--force` | time even if the GPU is in use; the record says so |
-| `--compare` `COMPARE` | also time another engine on the same structure (mace: mace-torch's ASE calculator) (one of: mace) |
+| `--compare` `COMPARE` | also time another engine on the same structure (mace: mace-torch's ASE calculator); repeatable (one of: mace) |
 | `--ab` `SIDE` | development: run the benchmark once per side in fresh processes in the order a b b a; a side is ENV=VAL[,ENV=VAL...] or - for no change |
 | `--json` `FILE` | write the record (loupmd.bench/1) to FILE, or - for stdout |
 
@@ -176,7 +186,7 @@ loupmd build-kernels [-h] [--checkpoint PATH] [--sha256 HEX] [--trusted] [--arch
 
 ### `loupmd md`
 
-Molecular dynamics on a structure with a MACE model. Writes thermo rows, a trajectory, a restart and metadata.json into the output directory and prints a one-screen report.
+Molecular dynamics on a structure with a MACE model. Writes thermo rows, a trajectory, a restart and metadata.json into the output directory and prints a one-screen report. The integrators are described in the integrators reference.
 
 ```text
 loupmd md [-h] [--structure FILE] --model MODEL [--head HEAD] [--checkpoint PATH]
@@ -204,11 +214,11 @@ loupmd md [-h] [--structure FILE] --model MODEL [--head HEAD] [--checkpoint PATH
 | `--download` | download a label's checkpoint if it is missing |
 | `--charge` `CHARGE` | total charge of the cell in e (MACE-OMOL-0, MACE-POLAR-1) |
 | `--spin-multiplicity` `SPIN_MULTIPLICITY` | 2S + 1 (models with a spin embedding) |
-| `--ensemble` `ENSEMBLE` | NVT (default), NVE or NPT (Langevin BAOAB at --pressure; experimental) |
+| `--ensemble` `ENSEMBLE` | NVT (default), NVE, or NPT: a Langevin thermostat and a Langevin barostat (the LangevinBAOAB record: LAMMPS's fix langevin and fix press/langevin) at --pressure; experimental. A run file's [integrator] table picks another record: NVE, Langevin, BAOAB, CSVR, NoseHooverChain, Berendsen, LangevinBAOAB or MTK |
 | `--pressure` `GPA` | the target pressure in GPa of --ensemble NPT (default 0) |
 | `--cell-mode` `CELL_MODE` | --ensemble NPT: hydrostatic (default: the cell keeps its shape) or full (one of: hydrostatic, full) |
 | `--thermostat` `THERMOSTAT` | the NVT thermostat: langevin (default) or csvr (Bussi's velocity rescaling, which needs --tau) (one of: langevin, csvr) |
-| `--friction` `PER_FS` | Langevin's friction per fs (default about 0.002) |
+| `--friction` `PER_FS` | Langevin's friction per fs (default 0.001965, that is 0.02 per ASE time unit) |
 | `--tau` `FS` | the thermostat's time constant in fs (csvr; no default) |
 | `--temperature` `K` | the thermostat's target |
 | `--schedule` `SEGMENTS` | ramps and holds in order, separated by commas: ramp:START_K:END_K:PS and hold:K:PS, for example ramp:0:400:3,hold:400:1,ramp:400:0:24 |
@@ -220,7 +230,7 @@ loupmd md [-h] [--structure FILE] --model MODEL [--head HEAD] [--checkpoint PATH
 | `--initial-velocities` `HOW` | keep (default), maxwell_boltzmann or a temperature in K: what a structure at rest starts with |
 | `--check` `CHECK` | skip (default), gate or allow_unavailable: the accuracy gate before the first step |
 | `--device` `N` | the GPU index (default 0) |
-| `--capacity` `CAPACITY` | auto (default): the whole cell when it fits the GPU, else tiles (every integrator; with a dispersion term NVE and Langevin only, no barostat); whole, tiled or wavefront (tiles in the wavefront order, two-layer models) force one (one of: auto, whole, tiled, wavefront) |
+| `--capacity` `CAPACITY` | auto (default): the whole cell when it fits the GPU, else tiles (every integrator but BAOAB with a pressure; with a dispersion term NVE and Langevin only, no barostat); whole, tiled or wavefront (tiles in the wavefront order, two-layer models) force one (one of: auto, whole, tiled, wavefront) |
 | `--skin` `A` | the neighbour-list skin in A, or auto (default): chosen from how far the atoms move per step; it decides speed only |
 | `--output` `DIR` | the output directory (default <structure stem>.loupmd) |
 | `--thermo-every` `N` | thermo rows every N steps (default 20) |
@@ -267,11 +277,11 @@ loupmd init md [-h] [--structure FILE] --model MODEL [--head HEAD] [--checkpoint
 | `--download` | download a label's checkpoint if it is missing |
 | `--charge` `CHARGE` | total charge of the cell in e (MACE-OMOL-0, MACE-POLAR-1) |
 | `--spin-multiplicity` `SPIN_MULTIPLICITY` | 2S + 1 (models with a spin embedding) |
-| `--ensemble` `ENSEMBLE` | NVT (default), NVE or NPT (Langevin BAOAB at --pressure; experimental) |
+| `--ensemble` `ENSEMBLE` | NVT (default), NVE, or NPT: a Langevin thermostat and a Langevin barostat (the LangevinBAOAB record: LAMMPS's fix langevin and fix press/langevin) at --pressure; experimental. A run file's [integrator] table picks another record: NVE, Langevin, BAOAB, CSVR, NoseHooverChain, Berendsen, LangevinBAOAB or MTK |
 | `--pressure` `GPA` | the target pressure in GPa of --ensemble NPT (default 0) |
 | `--cell-mode` `CELL_MODE` | --ensemble NPT: hydrostatic (default: the cell keeps its shape) or full (one of: hydrostatic, full) |
 | `--thermostat` `THERMOSTAT` | the NVT thermostat: langevin (default) or csvr (Bussi's velocity rescaling, which needs --tau) (one of: langevin, csvr) |
-| `--friction` `PER_FS` | Langevin's friction per fs (default about 0.002) |
+| `--friction` `PER_FS` | Langevin's friction per fs (default 0.001965, that is 0.02 per ASE time unit) |
 | `--tau` `FS` | the thermostat's time constant in fs (csvr; no default) |
 | `--temperature` `K` | the thermostat's target |
 | `--schedule` `SEGMENTS` | ramps and holds in order, separated by commas: ramp:START_K:END_K:PS and hold:K:PS, for example ramp:0:400:3,hold:400:1,ramp:400:0:24 |
@@ -283,7 +293,7 @@ loupmd init md [-h] [--structure FILE] --model MODEL [--head HEAD] [--checkpoint
 | `--initial-velocities` `HOW` | keep (default), maxwell_boltzmann or a temperature in K: what a structure at rest starts with |
 | `--check` `CHECK` | skip (default), gate or allow_unavailable: the accuracy gate before the first step |
 | `--device` `N` | the GPU index (default 0) |
-| `--capacity` `CAPACITY` | auto (default): the whole cell when it fits the GPU, else tiles (every integrator; with a dispersion term NVE and Langevin only, no barostat); whole, tiled or wavefront (tiles in the wavefront order, two-layer models) force one (one of: auto, whole, tiled, wavefront) |
+| `--capacity` `CAPACITY` | auto (default): the whole cell when it fits the GPU, else tiles (every integrator but BAOAB with a pressure; with a dispersion term NVE and Langevin only, no barostat); whole, tiled or wavefront (tiles in the wavefront order, two-layer models) force one (one of: auto, whole, tiled, wavefront) |
 | `--skin` `A` | the neighbour-list skin in A, or auto (default): chosen from how far the atoms move per step; it decides speed only |
 | `--output` `DIR` | the output directory (default <structure stem>.loupmd) |
 | `--thermo-every` `N` | thermo rows every N steps (default 20) |
@@ -294,7 +304,7 @@ loupmd init md [-h] [--structure FILE] --model MODEL [--head HEAD] [--checkpoint
 
 ### `loupmd run`
 
-Runs a TOML run file (see `loupmd init md`) or the metadata.json of a finished run. With --resume, continues the run of a directory from its restart.
+Runs a TOML run file (see `loupmd init md`) or the metadata.json of a finished run. With --resume, continues the run of a directory from its restart. The run file's [integrator] table has type = NVE, Langevin, BAOAB, CSVR, NoseHooverChain, Berendsen, LangevinBAOAB or MTK (see the integrators reference).
 
 ```text
 loupmd run [-h] [--resume DIR] [--steps STEPS] [file]
@@ -308,7 +318,7 @@ loupmd run [-h] [--resume DIR] [--steps STEPS] [file]
 
 ### `loupmd relax`
 
-Relaxes a structure at fixed cell with ASE's LBFGS or FIRE until the largest force on an atom is below --fmax, and writes it with its energy and forces as extended XYZ.
+Relaxes a structure at fixed cell with LBFGS or FIRE, ASE 3.27's steps and defaults, until the largest force on an atom is below --fmax, and writes it with its energy and forces as extended XYZ. LBFGS at fixed cell runs on the GPU, inside the engine; FIRE takes its steps on the host.
 
 ```text
 loupmd relax [-h] --model MODEL [--head HEAD] [--checkpoint PATH] [--sha256 HEX]
@@ -332,7 +342,7 @@ loupmd relax [-h] --model MODEL [--head HEAD] [--checkpoint PATH] [--sha256 HEX]
 | `--spin-multiplicity` `SPIN_MULTIPLICITY` | 2S + 1 (models with a spin embedding) |
 | `--optimizer` `OPTIMIZER` | default lbfgs (one of: lbfgs, fire) |
 | `--fmax` `EV_PER_A` | default 0.05 eV/A |
-| `--steps` `STEPS` | at most this many optimiser steps |
+| `--steps` `STEPS` | at most this many optimiser steps (default 100000000) |
 | `--maxstep` `A` | the longest step (default 0.2 A) |
 | `--repeat` `A B C` | the supercell |
 | `--dispersion` `PRESET` | a dispersion preset (`loupmd dispersion list`): the D3 term in every force call |
@@ -354,12 +364,12 @@ loupmd quench [-h] [--min-K MIN_K] [--bin-K BIN_K] [--per-bin PER_BIN] [--fmax F
 | Argument | Meaning |
 | --- | --- |
 | `DIR` | the output directory of a run made with a schedule |
-| `--min-K` `MIN_K` | the lowest target temperature picked from |
-| `--bin-K` `BIN_K` | the width of a temperature bin |
-| `--per-bin` `PER_BIN` | frames per bin and ramp |
-| `--fmax` `FMAX` | relax until the largest force is below this, eV/A |
+| `--min-K` `MIN_K` | the lowest target temperature picked from (default 500 K; a run's profile may set its own) |
+| `--bin-K` `BIN_K` | the width of a temperature bin (default 100 K) |
+| `--per-bin` `PER_BIN` | frames per bin and ramp (default 2) |
+| `--fmax` `FMAX` | relax until the largest force is below this, eV/A (default 0.01) |
 | `--optimizer` `OPTIMIZER` | default gpu-LBFGS (FastMACE's name; LoupMD's LBFGS) (one of: gpu-LBFGS, ase-LBFGS, LBFGS, gpu-FIRE, FIRE) |
-| `--max-steps` `MAX_STEPS` | optimiser steps per frame at most |
+| `--max-steps` `MAX_STEPS` | optimiser steps per frame at most (default 5000) |
 | `--name` `NAME` | the quench's folder in DIR (default quench) |
 | `--device` `N` | the GPU index (default 0) |
 

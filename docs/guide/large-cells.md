@@ -130,9 +130,10 @@ memory give other limits: the plan decides from what it measures on the machine.
 
 ## What the tiled mode runs
 
-- **Integrators:** all of them: `NVE`, `Langevin`, `CSVR`, `NoseHooverChain`, `Berendsen` with or without a
+- **Integrators:** `NVE`, `Langevin`, `BAOAB` (NVT), `CSVR`, `NoseHooverChain`, `Berendsen` with or without a
   pressure, `LangevinBAOAB` and `MTK`. They run on the GPU with the whole-cell run's kernels; positions, velocities
-  and forces stay on the card between steps, and under a barostat the cell, its momentum and the virial too.
+  and forces stay on the card between steps, and under a barostat the cell, its momentum and the virial too. `BAOAB`
+  with `pressure_GPa` (`baoab_press`) is refused in tiled mode (`PlanRefused`).
 - **Random stream:** the noise is the whole-cell run's, so a tiled Langevin or CSVR run follows the whole-cell
   trajectory to float32 force rounding, and a resumed run continues the stream and the thermostat's state.
 - **With a dispersion term** the D3 energy is added on the host each step, so the integrator runs on the host in

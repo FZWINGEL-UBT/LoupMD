@@ -32,7 +32,8 @@ _MAGIC = b"LOUPTILE"
 _VERSION = 2                                 # 2: the integrator state block and its kind follow the cell
 _HEAD = "<8sIqq"
 _SUPPORTED = {_core.LOUP_NVE: "NVE", _core.LOUP_LANGEVIN: "Langevin"}
-_DEVICE_KINDS = {_core.LOUP_NVE, _core.LOUP_LANGEVIN, _core.LOUP_CSVR, _core.LOUP_NHC, _core.LOUP_BERENDSEN_NVT}
+_DEVICE_KINDS = {_core.LOUP_NVE, _core.LOUP_LANGEVIN, _core.LOUP_CSVR, _core.LOUP_NHC, _core.LOUP_BERENDSEN_NVT,
+                 _core.LOUP_BAOAB}
 _NPT_KINDS = {_core.LOUP_BERENDSEN_NPT, _core.LOUP_BAOAB_NPT, _core.LOUP_MTK_NPT}   # LT6 (a): the device loop only
 _SLOTS = _core.TILED_STATE_SLOTS
 

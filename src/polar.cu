@@ -1394,7 +1394,8 @@ struct PolarLR::Impl {
     float* kinfo = nullptr;
     // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6: the k-space on an FP64 SPME mesh
     // (ERSTREAM_IDEAS.md item 1). Built for LOUP_POLAR_KSPACE=mesh and auto (the default), read at load; the direct k
-    // sum stays the reference. LOUP_POLAR_MESH_SPACING (A, default 0.7), LOUP_POLAR_PME_ORDER (4/6/8/10, default 8).
+    // sum stays the reference. LOUP_POLAR_MESH_SPACING (A, default 0.7), LOUP_POLAR_PME_ORDER (4/6/8/10, default 8),
+    // LOUP_POLAR_MESH_FP32 (1: a float grid and R2C / C2R transforms; default on 12.0 / 8.9 / 8.6).
     std::unique_ptr<PolarMesh> mesh;
     // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6: the mesh path this choice can take; the
     // choice itself is LoupMD's (ERSTREAM_IDEAS.md item 1, owner's request, 30 November 2026). LOUP_POLAR_KSPACE=auto
@@ -1411,6 +1412,9 @@ struct PolarLR::Impl {
     float *qsrc = nullptr, *fm[3] = {}, *dfm[3] = {}, *fx1 = nullptr, *fz2 = nullptr,
           *fk = nullptr, *q0 = nullptr, *f16 = nullptr, *g16 = nullptr, *dq = nullptr, *dq2 = nullptr,
           *dq0 = nullptr, *dpot = nullptr, *dfk = nullptr, *dfx = nullptr, *qt = nullptr, *qfin = nullptr;
+    // the mesh's kept field derivatives, PolarMesh::kDerivPerAtom doubles per atom and SCF step (features ->
+    // features_bwd of the same step)
+    double* mderiv = nullptr;
     const float* charge_seed = nullptr;  // ERSTREAM_IDEAS.md item 3: the Born passes' adjoint of qt (set_charge_seed)
     // Inhomogeneous external electrostatic field (Batatia et al. 2026, arXiv:2602.19411; graph_longrange 0.4.4)
     double ext_c0[2] = {}, ext_c1[2] = {};
@@ -1578,7 +1582,10 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
     {
         const char* zb_env = std::getenv("LOUP_POLAR_ZBLK");
         P.zblk = !(zb_env && zb_env[0] == '0');
-        const char* e_h2 = std::getenv("LOUP_POLAR_H2");
+        // the head's part of LOUP_POLAR_H2 (the backbone's is GenericModel::setup_polar_h2): LOUP_POLAR_H2_LR
+        // forces this part alone, else LOUP_POLAR_H2 forces both
+        const char* e_h2 = std::getenv("LOUP_POLAR_H2_LR");
+        if (!(e_h2 && (e_h2[0] == '0' || e_h2[0] == '1'))) e_h2 = std::getenv("LOUP_POLAR_H2");
         if (e_h2 && (e_h2[0] == '0' || e_h2[0] == '1')) {
             P.h2_row = e_h2[0] == '1';
         } else {
@@ -1593,7 +1600,9 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
             P.h2_row = (maj == 12 && min == 0) || (maj == 8 && (min == 0 || min == 6 || min == 9));
 #endif
         }
-        if (const char* mm_env = std::getenv("LOUP_POLAR_H2_MINM"); mm_env && *mm_env) P.h2_min_m = std::atoi(mm_env);
+        const char* mm_env = std::getenv("LOUP_POLAR_H2_LR_MINM");
+        if (!(mm_env && *mm_env)) mm_env = std::getenv("LOUP_POLAR_H2_MINM");
+        if (mm_env && *mm_env) P.h2_min_m = std::atoi(mm_env);
         const char* wb_env = std::getenv("LOUP_POLAR_WBLK");
         P.wblk = !(wb_env && wb_env[0] == '0');
     }
@@ -1680,12 +1689,46 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
             mc.kcut = P.kcut;
             const char* sp = std::getenv("LOUP_POLAR_MESH_SPACING");
             const char* po = std::getenv("LOUP_POLAR_PME_ORDER");
+            // FP32 mesh by default where FP64 runs at 1/64 rate (12.0, 8.9, 8.6). 11 Dec 2026, RTX 4000 Ada: 3x gate
+            // passes as the FP64 mesh does (POLAR-1-S 6/6, M 18/18), and POLAR-1-M MD steps at NaCl 4,096 / 13,824 take
+            // 53.8 / 180.7 ms against 56.1 / 191.7 (direct 52.6 / 209.3). 12.0 and 8.6 not timed; 8.0 / 9.0 / 10.0 keep
+            // the FP64 mesh until measured.
+            const char* m32 = std::getenv("LOUP_POLAR_MESH_FP32");
+            bool fp32 = false;
+            if (m32 && (m32[0] == '0' || m32[0] == '1')) {
+                fp32 = m32[0] == '1';
+            } else {
+#if !defined(LOUP_HIP)
+                int dev = 0, maj = 0, min = 0;
+                if (cudaGetDevice(&dev) == cudaSuccess) {
+                    cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
+                    cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
+                }
+                fp32 = (maj == 12 && min == 0) || (maj == 8 && (min == 6 || min == 9));
+#else
+                fp32 = false;
+#endif
+            }
+            const bool fp32_asked = m32 && m32[0] == '1';
+            auto make_mesh = [&]() {
+                const int order = po ? std::atoi(po) : 8;
+                const double spacing = sp ? std::atof(sp) : 0.7;
+                // a default FP32 mesh falls back to FP64 on a cuFFT / hipFFT without R2C / C2R; an explicit 1 is refused there
+                if (fp32 && !fp32_asked) {
+                    try {
+                        return std::make_unique<PolarMesh>(mc, order, spacing, true);
+                    } catch (const std::invalid_argument&) {
+                    }
+                    return std::make_unique<PolarMesh>(mc, order, spacing, false);
+                }
+                return std::make_unique<PolarMesh>(mc, order, spacing, fp32);
+            };
             if (P.ks_mode == 2) {
-                P.mesh = std::make_unique<PolarMesh>(mc, po ? std::atoi(po) : 8, sp ? std::atof(sp) : 0.7);
+                P.mesh = make_mesh();
             } else if (P.ks_mode == 0) {
                 // auto: without cuFFT (or with bad mesh settings) the direct sum alone, with one note on stderr
                 try {
-                    P.mesh = std::make_unique<PolarMesh>(mc, po ? std::atoi(po) : 8, sp ? std::atof(sp) : 0.7);
+                    P.mesh = make_mesh();
                 } catch (const std::exception& e) {
                     static bool noted = false;
                     if (!noted) std::fprintf(stderr, "loupmd: MACE-POLAR-1 k-space on the direct sum: %s\n", e.what());
@@ -2189,6 +2232,8 @@ void PolarLR::alloc_system(int N) {
     P.kpart = reinterpret_cast<double*>(P.sys(2 * (size_t)k_splits_max(N) * n * 16));
     const size_t b_kpart = tot() - b_kpart0;
     P.g16 = P.sys(n * 16);
+    P.mderiv = P.mesh ? reinterpret_cast<double*>(P.sys(2 * n * PolarMesh::kDerivPerAtom * (size_t)P.n_rec))
+                      : nullptr;
     P.dq = zalloc(n * 8);
     P.dq2 = zalloc(n * 8);
     P.dq0 = zalloc(n * 8);
@@ -2430,10 +2475,10 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     const auto feat_pass = P.mono ? &feat_pass_kernel<true> : &feat_pass_kernel<false>;
     const auto grad_pass_e = P.mono ? &grad_pass_kernel<1, false, true> : &grad_pass_kernel<1, false>;
     const auto grad_pass_f = P.mono ? &grad_pass_kernel<2, true, true> : &grad_pass_kernel<2, true>;
-    auto features = [&](const float* q, double* SFq, float* AB, float* pot) {
+    auto features = [&](const float* q, double* SFq, float* AB, float* pot, int slot) {
         const float* f_ext = P.ext_active ? P.d_ext_f_raw : nullptr;
         if (P.use_mesh) {  // ERSTREAM_IDEAS.md item 1: the same raw features from the mesh
-            P.mesh->features(st, N, P.fracu, q, P.f16);
+            P.mesh->features(st, N, P.fracu, q, P.f16, P.mderiv + (size_t)slot * PolarMesh::kDerivPerAtom * N);
             pot_fwd_kernel<<<blocks_for((int64_t)N * 16), 256, 0, st>>>(N, P.fc, P.f16, q, pot, f_ext);
             return;
         }
@@ -2577,10 +2622,10 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
             float best[2] = {1e30f, 1e30f};
             for (int side = 0; side < 2; ++side) {
                 P.use_mesh = side == 1;
-                features(P.q0, s0.SFq, s0.AB, s0.pot);
+                features(P.q0, s0.SFq, s0.AB, s0.pot, 0);
                 for (int r = 0; r < 3; ++r) {
                     CUDA_CHECK_THROW(cudaEventRecord(e0, st));
-                    features(P.q0, s0.SFq, s0.AB, s0.pot);
+                    features(P.q0, s0.SFq, s0.AB, s0.pot, 0);
                     CUDA_CHECK_THROW(cudaEventRecord(e1, st));
                     CUDA_CHECK_THROW(cudaEventSynchronize(e1));
                     float ms = 0.0f;
@@ -2602,7 +2647,7 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         Impl::Step& s = P.steps[i];
         if (qcur != s.qin)
             CUDA_CHECK_THROW(cudaMemcpyAsync(s.qin, qcur, (size_t)N * 8 * sizeof(float), cudaMemcpyDeviceToDevice, st));
-        features(s.qin, s.SFq, s.AB, s.pot);
+        features(s.qin, s.SFq, s.AB, s.pot, i);
         for (int r0 = 0; r0 < N; r0 += Nc) step_fwd(i, r0, std::min(Nc, N - r0));
         // q_new = q_in + out[:8]; then the Fukui constraint with out[8:10]
         add8_to_kernel<<<blocks_for((int64_t)N * 8), 256, 0, st>>>(N, s.out, 10, s.qin, s.qnew);
@@ -2848,7 +2893,8 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         pot_bwd_kernel<<<blocks_for((int64_t)N * 2), 256, 0, st>>>(N, P.fc, P.dpot, P.g16, P.dq2,
                                                                    P.ext_active ? P.d_ext_g : nullptr);
         if (P.use_mesh) {
-            P.mesh->features_bwd(st, N, P.fracu, s.qin, P.g16, P.dq2, forces, compute_stress ? virial : nullptr);
+            P.mesh->features_bwd(st, N, P.fracu, s.qin, P.g16, P.mderiv + (size_t)i * PolarMesh::kDerivPerAtom * N,
+                                 P.dq2, forces, compute_stress ? virial : nullptr);
         } else {
             sf16(st, N, K, P.kinfo, P.fracu, P.g16, P.SC, P.SS);
             // features_from_q again for rho is not needed: the backward coefficients take GA/GB only

@@ -24,15 +24,15 @@ The second checks the GPU, the driver and the libraries. The rest of this page e
   undefined symbols; AMD GPU hardware validation is pending** ([ROCm/HIP guide](guide/rocm.md)).
 - **Python 3.10 or newer.**
 
-The tensor-core GEMM kernels ship for compute capability 8.x, 9.x and 12.x. On a 10.x GPU the engine runs on its
-other GEMMs, somewhat slower, and `loupmd doctor` prints a warning.
+The tensor-core GEMM kernels ship for compute capability 8.x, 9.0, 10.0 and 12.0. A 10.x GPU other than 10.0 has
+none: the engine then runs its float32 GEMMs, which are slower, and `loupmd doctor` prints a warning.
 
-The release wheels have been run on every compute capability they hold code for: the MACE gates pass from the 0.0.8
-wheel on an A100 (8.0) and from 0.0.7's on an RTX 5060 Ti (12.0), A10G (8.6), L4 (8.9), H100 (9.0) and B200 (10.0);
-the [0.0.8](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/docs/validation/release-0.0.8.md) and
+The release wheels have been run on every NVIDIA compute capability they hold code for (see the
+[0.0.9](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/docs/validation/release-0.0.9.md),
+[0.0.8](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/docs/validation/release-0.0.8.md) and
 [0.0.7](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/docs/validation/release-0.0.7.md) release records in
-the repository have the results. Use 0.0.8: the 0.0.6 wheel crashes on A100s, and `loupgym` fine-tuning does not
-load from the 0.0.7 wheel. On any GPU,
+the repository). Install the latest release (`0.0.10`): the 0.0.6 wheel crashes on A100s, and `loupgym` fine-tuning
+does not load from the 0.0.7 wheel (split into the standalone `loupgym` package from 0.0.9). On any GPU,
 `loupmd validate` compares a model with MACE float64 on that machine.
 
 ## Install with pip
@@ -62,7 +62,7 @@ the dependencies still come from a package index:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
-pip install "./loupmd-0.0.8-py3-none-manylinux_2_28_x86_64.whl[export]"
+pip install "./loupmd-0.0.10-py3-none-manylinux_2_28_x86_64.whl[export]"
 ```
 
 ### CUDA run-time libraries
@@ -79,9 +79,10 @@ libraries. On Python 3.10 it is 13.0.3, the version of torch 2.14.1. You do not 
 If the libraries are not on the loader path, LoupMD loads them from the NVIDIA wheels in the same Python
 environment.
 
-cuFFT is used only by the split sum of the D3 dispersion term (`long_range="split"`, and the split candidates of
-`long_range="auto"`). It is opened the first time a mesh is made. Without it the split sum is refused with the line
-to install it, and `long_range="auto"` leaves the split candidates out. See [dispersion](guide/dispersion.md).
+cuFFT is used by the split sum of the D3 dispersion term (`long_range="split"`, and the split candidates of
+`long_range="auto"`) and by MACE-POLAR-1's smooth-PME k-space mesh (`LOUP_POLAR_KSPACE`). It is opened the first time a
+mesh is made. Without it the D3 split sum is refused with the line to install it, `long_range="auto"` leaves the split
+candidates out, and MACE-POLAR-1 falls back to its direct k-space sum. See [dispersion](guide/dispersion.md).
 
 ### The export extra
 

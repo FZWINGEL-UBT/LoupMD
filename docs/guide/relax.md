@@ -94,6 +94,13 @@ print(sim.relax(fmax=0.01))
 sim.run(10_000)
 ```
 
+## Large cells
+
+Relaxation has no tiled mode. `lm.optimize.relax` and `loupmd relax` take no capacity option and make their force
+calls on the whole-system engine of the force field, so a cell larger than the GPU does not fit them.
+`Simulation.relax` refuses a run made with capacity mode `tiled` or `wavefront` (`PlanRefused`). For cells larger
+than the GPU, see [large cells](large-cells.md).
+
 ## Quenching a finished run
 
 `loupmd quench DIR` takes a finished run made with a schedule (`--schedule` or `--profile`) and a trajectory, picks

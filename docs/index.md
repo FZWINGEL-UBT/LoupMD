@@ -31,8 +31,8 @@ version brought.
 
 ## What it does
 
-- NVT, NVE and NPT molecular dynamics with the thermostats and barostats of ASE, on the GPU
-  ([integrators](reference/integrators.md)).
+- NVT, NVE and NPT molecular dynamics on the GPU (equations following LAMMPS's fixes;
+  [integrators](reference/integrators.md)).
 - Relaxation of positions and of the cell ([relaxation](guide/relax.md)).
 - Monte Carlo swaps, transmutations and displacements between MD steps ([Monte Carlo](guide/monte-carlo.md)).
 - Cells too large for the GPU, split into tiles ([large cells](guide/large-cells.md)).

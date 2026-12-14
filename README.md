@@ -21,7 +21,7 @@ loupmd md structure.cif --model omat0-medium --temperature 300 --steps 10000
 
 ## What it does
 
-- NVT, NVE and NPT molecular dynamics with the thermostats and barostats of ASE, on the GPU.
+- NVT, NVE and NPT molecular dynamics on the GPU (equations following LAMMPS's fixes; ASE drop-in classes available).
 - Relaxation of positions and of the cell (ASE's LBFGS and FIRE, and its `FrechetCellFilter`).
 - Monte Carlo swaps, transmutations and displacements between MD steps.
 - Cells too large for the GPU, split into tiles.
@@ -61,11 +61,11 @@ is detected (override with `LOUP_GPU=hip|rocm|cuda`, `LOUP_ARCH`, or `LOUP_LIB`)
 kernel plugins, and LAMMPS `ML-LOUPMD` / Kokkos-HIP. The HIP backend is **compiled and linked with ROCm 7.2.4 with
 zero undefined symbols; AMD GPU hardware validation is pending** (see `docs/guide/rocm.md`).
 
-The MACE gates (OMAT-0 medium and small, OFF23 medium, MH-1, MACE-POLAR-1-M against MACE float64) pass from the
-0.0.8 wheel on an A100 (8.0) and from 0.0.7's on an RTX 5060 Ti (12.0), A10G (8.6), L4 (8.9), H100 (9.0) and B200
-(10.0); each GPU's defaults come from a screen on it (`docs/validation/release-0.0.8.md` and `release-0.0.7.md` in
-the repository). The 0.0.6 wheel crashes on A100s, and `loupgym` fine-tuning does not load from the 0.0.7 wheel;
-use 0.0.8.
+The MACE gates (OMAT-0 medium and small, OFF23 medium, MH-1, MACE-POLAR-1-M against MACE float64) pass on every
+supported NVIDIA compute capability (8.0, 8.6, 8.9, 9.0, 10.0 and 12.0; see `docs/validation/` in the repository for
+the per-release records). Each GPU's defaults come from a screen on it. Use the latest release (`0.0.10`): the 0.0.6
+wheel crashes on A100s, and `loupgym` fine-tuning does not load from the 0.0.7 wheel (split into the standalone
+`loupgym` package starting with 0.0.9).
 
 ## Documentation
 
@@ -76,10 +76,10 @@ and Python reference, and "Coming from FastMACE". Its sources are in `docs/` of 
 
 ## Licence
 
-LoupMD's own code is MIT-licensed (`LICENSE`). The code that follows ASE is LGPL-2.1-or-later, as ASE is: the
-optimisers, and in the engine the thermostats, the barostats and the minimiser. The compiled engine library
-(`libloupmd.so`) contains them and is distributed under LGPL-2.1-or-later as a whole; its source is the repository
-at the release's tag. The tensor-core GEMM kernels compiled from CUTLASS headers are BSD-3-Clause. `NOTICE.md`
-lists every file of each, the origins of the data, and the licences of the run-time dependencies. Each MACE model
-keeps its own licence, which `loupmd models` prints. The LAMMPS package in `lammps/` is GPL-2.0, as LAMMPS is
-(`lammps/LICENSE`); it is not part of the wheel.
+LoupMD's own code is MIT-licensed (`LICENSE`). The engine's thermostats and barostats follow LAMMPS's fixes and
+are GPL-2.0-only, as LAMMPS is; the code that follows ASE is LGPL-2.1-or-later, as ASE is: the optimisers and the
+engine's minimiser. The compiled engine library (`libloupmd.so`) contains them and is distributed under GPL-2.0-only
+as a whole; its source is the repository at the release's tag. The tensor-core GEMM kernels compiled from CUTLASS
+headers are BSD-3-Clause. `NOTICE.md` lists every file of each, the origins of the data, and the licences of the
+run-time dependencies. Each MACE model keeps its own licence, which `loupmd models` prints. The LAMMPS package in
+`lammps/` is GPL-2.0, as LAMMPS is (`lammps/LICENSE`); it is not part of the wheel.

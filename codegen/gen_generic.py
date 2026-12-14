@@ -198,6 +198,59 @@ def deg2_cart():
     return out
 
 
+# The two remaining x-degree-2 paths, (2,1,3) and (2,3,3) (review "LoupMD foundation kernels", 11 December 2026,
+# section 5): with the receiver's l = 3 adjoint as a symmetric traceless rank-3 tensor H = C sum_m g_m T_m
+# (T_m : n n n = Y3_m(n)), M = H . n, u_k = H_ijk Q_ij and z = M n, the reverse forms are F = R u . n (2,1,3) and
+# F = R (z . v - 2/5 u . n) (2,3,3). Constants sqrt(3/245) and sqrt(5/28), fitted here (exact to 1e-12). H is stored
+# by seven independent components (DEG3_IDX; xxx, yyy, zzz follow from the traces).
+DEG2_CART3 = ((2, 1, 3), (2, 3, 3))
+DEG3_IDX = ((0, 1, 2), (0, 0, 1), (0, 0, 2), (0, 1, 1), (1, 1, 2), (0, 2, 2), (1, 2, 2))
+DEG3_NAMES = ("xyz", "xxy", "xxz", "xyy", "yyz", "xzz", "yzz")
+
+
+def _sym3(p):
+    t = torch.zeros(p.shape[:-1] + (3, 3, 3), dtype=torch.float64)
+    full = {tuple(sorted(ijk)): p[..., c] for c, ijk in enumerate(DEG3_IDX)}
+    full[(0, 0, 0)] = -(full[(0, 1, 1)] + full[(0, 2, 2)])
+    full[(1, 1, 1)] = -(full[(0, 0, 1)] + full[(1, 2, 2)])
+    full[(2, 2, 2)] = -(full[(0, 0, 2)] + full[(1, 1, 2)])
+    for i in range(3):
+        for j in range(3):
+            for k in range(3):
+                t[..., i, j, k] = full[tuple(sorted((i, j, k)))]
+    return t
+
+
+def deg2_cart3():
+    """(Tp, consts): Tp[c, m] the seven stored components of T_m; consts[(2,1,3)], consts[(2,3,3)]."""
+    gen = torch.Generator().manual_seed(20261212)
+    n = torch.randn(4096, 3, generator=gen, dtype=torch.float64)
+    n = n / n.norm(dim=-1, keepdim=True)
+    basis = _sym3(torch.eye(7, dtype=torch.float64))
+    phi = torch.einsum("pijk,si,sj,sk->sp", basis, n, n, n)
+    y3 = o3.spherical_harmonics(3, n, normalize=False, normalization="component")
+    Tp = torch.linalg.lstsq(phi, y3).solution
+    assert float((phi @ Tp - y3).abs().max()) < 1e-12
+    T = torch.einsum("pm,pijk->mijk", Tp, basis)
+    x = torch.randn(512, 5, generator=gen, dtype=torch.float64)
+    g = torch.randn(512, 7, generator=gen, dtype=torch.float64)
+    n = n[:512]
+    Q = _deg2_q(x)
+    G = torch.einsum("sm,mijk->sijk", g, T)
+    v = torch.einsum("sij,sj->si", Q, n)
+    z = torch.einsum("sijk,sj,sk->si", G, n, n)
+    un = (torch.einsum("sijk,sij->sk", G, Q) * n).sum(-1)
+    consts = {}
+    for p, form in zip(DEG2_CART3, (un, (z * v).sum(-1) - 0.4 * un)):
+        W3 = o3.wigner_3j(*p, dtype=torch.float64)
+        y = o3.spherical_harmonics(p[1], n, normalize=False, normalization="component")
+        target = (torch.einsum("ijo,si,sj->so", W3, x, y) * g).sum(-1)
+        c = float((form * target).sum() / (form * form).sum())
+        assert float((c * form - target).abs().max() / target.abs().max()) < 1e-12, p
+        consts[p] = c
+    return Tp.numpy(), consts
+
+
 # S122: four of the six x-degree-1 paths as Cartesian forms of the sender vector p and the unit direction n: with
 # d = p . n, q_m = p . B'_m n and u_m = n . B'_m n (= 2 Y2_m(n) / sqrt 15), the outputs are C d (1, 1, 0),
 # C (n d - p / 3) (1, 2, 1), C q (1, 1, 2) and C (d u - 2/5 q) (1, 3, 2). One d and one q serve the four paths, and
@@ -264,9 +317,11 @@ def _backward_table(n_paths):
 #endif"""
 
 
-def _cart_bwd(cart, GS, gofs):
+def _cart_bwd(cart, GS, gofs, c3=None):
     """gconv_bwd_L2's block for the Cartesian paths (S119, S121): x gradient, radial pull and direction gradient of
-    F = sum_p C_p R_p g_p . form_p from one Q, v and h per edge and channel."""
+    F = sum_p C_p R_p g_p . form_p from one Q, v and h per edge and channel. c3 = (k15, k16): also the (2,1,3) and
+    (2,3,3) paths (deg2_cart3; their constants are in the staged H), and the direction gradient goes straight into
+    pull_Gx / Gy / Gz instead of dY[1..3]."""
     cc = deg2_cart()
     k0, k1, k3, k22, k02 = (cart[p] for p in DEG2_CART)
     C0, C1, C3, C22, C02 = (cc[p] for p in DEG2_CART)
@@ -279,8 +334,8 @@ def _cart_bwd(cart, GS, gofs):
           "          // - 2/3 C22 R22 gd_m + C02 R02 ge_m with c = al n + b + C22 R22 w; the radial pull is F with dw for R;",
           "          // dF/dn = Q c + al v + C3 R3 h g3 + C22 R22 G v up to radial parts (the edge end projects them out),",
           "          // added to dY[1..3] / sqrt 3 (Y1 = sqrt 3 n)",
-          "          float " + ", ".join(f"R{k}, dw{k}" for k in (k0, k1, k3, k22, k02)) + ";"]
-    for k in (k0, k1, k3, k22, k02):
+          "          float " + ", ".join(f"R{k}, dw{k}" for k in (k0, k1, k3, k22, k02) + tuple(c3 or ())) + ";"]
+    for k in (k0, k1, k3, k22, k02) + tuple(c3 or ()):
         ls += ["          {"] + _decode_into(k, [(f"R{k}", W_BWD), (f"dw{k}", DW_BWD)], "            ") + ["          }"]
     ls += [f"          const float ga = {g(k0, 0)};",
            f"          const float gb0 = {g(k1, 0)}, gb1 = {g(k1, 1)}, gb2 = {g(k1, 2)};",
@@ -300,15 +355,20 @@ def _cart_bwd(cart, GS, gofs):
            f"          const float k3r = {lit(C3)} * R{k3}, k3b = {lit(-0.4 * C3)} * R{k3}, k1r = {lit(C1)} * R{k1};",
            f"          const float k22r = {lit(C22)} * R{k22}, k22b = {lit(-2.0 / 3.0 * C22)} * R{k22}, "
            f"k02r = {lit(C02)} * R{k02};",
-           f"          const float al = fmaf(k3r, gn, {lit(C0)} * R{k0} * ga);",
-           "          const float cx = fmaf(al, nx, fmaf(k1r, gb0, fmaf(k22r, wx, k3b * gc0)));",
-           "          const float cy = fmaf(al, ny, fmaf(k1r, gb1, fmaf(k22r, wy, k3b * gc1)));",
-           "          const float cz = fmaf(al, nz, fmaf(k1r, gb2, fmaf(k22r, wz, k3b * gc2)));",
-           "          gx2_0 = fmaf(cx, nz, fmaf(cz, nx, fmaf(k22b, gd0, fmaf(k02r, ge0, gx2_0))));",
-           "          gx2_1 = fmaf(cx, ny, fmaf(cy, nx, fmaf(k22b, gd1, fmaf(k02r, ge1, gx2_1))));",
-           f"          gx2_2 = fmaf({i3}, fmaf(cy, ny + ny, -fmaf(cx, nx, cz * nz)), fmaf(k22b, gd2, fmaf(k02r, ge2, gx2_2)));",
-           "          gx2_3 = fmaf(cy, nz, fmaf(cz, ny, fmaf(k22b, gd3, fmaf(k02r, ge3, gx2_3))));",
-           "          gx2_4 = fmaf(cz, nz, fmaf(-cx, nx, fmaf(k22b, gd4, fmaf(k02r, ge4, gx2_4))));",
+           f"          const float al = fmaf(k3r, gn, {lit(C0)} * R{k0} * ga);"]
+    tail_c = ("", "", "")
+    if c3:
+        ls += _cart3_bwd(c3, GS, gofs)
+        tail_c = (", rzx", ", rzy", ", rzz")
+    ls += [f"          const float cx = fmaf(al, nx, fmaf(k1r, gb0, fmaf(k22r, wx, {_fma_or('k3b', 'gc0', tail_c[0])})));",
+           f"          const float cy = fmaf(al, ny, fmaf(k1r, gb1, fmaf(k22r, wy, {_fma_or('k3b', 'gc1', tail_c[1])})));",
+           f"          const float cz = fmaf(al, nz, fmaf(k1r, gb2, fmaf(k22r, wz, {_fma_or('k3b', 'gc2', tail_c[2])})));",
+           "          gx2_0 = fmaf(cx, nz, fmaf(cz, nx, fmaf(k22b, gd0, fmaf(k02r, ge0, " + ("fmaf(2.0f, Pxz, gx2_0)" if c3 else "gx2_0") + "))));",
+           "          gx2_1 = fmaf(cx, ny, fmaf(cy, nx, fmaf(k22b, gd1, fmaf(k02r, ge1, " + ("fmaf(2.0f, Pxy, gx2_1)" if c3 else "gx2_1") + "))));",
+           f"          gx2_2 = fmaf({i3}, fmaf(cy, ny + ny, -fmaf(cx, nx, cz * nz)), fmaf(k22b, gd2, fmaf(k02r, ge2, "
+           + (f"fmaf({lit(math.sqrt(3.0))}, Pyy, gx2_2)" if c3 else "gx2_2") + ")));",
+           "          gx2_3 = fmaf(cy, nz, fmaf(cz, ny, fmaf(k22b, gd3, fmaf(k02r, ge3, " + ("fmaf(2.0f, Pyz, gx2_3)" if c3 else "gx2_3") + "))));",
+           "          gx2_4 = fmaf(cz, nz, fmaf(-cx, nx, fmaf(k22b, gd4, fmaf(k02r, ge4, " + ("gx2_4 + Pzx" if c3 else "gx2_4") + "))));",
            f"          const float d3 = {lit(C3)} * dw{k3}, d3b = {lit(-0.4 * C3)} * dw{k3}, d1 = {lit(C1)} * dw{k1};",
            f"          const float d22 = {lit(C22)} * dw{k22}, d22b = {lit(-2.0 / 3.0 * C22)} * dw{k22}, "
            f"d02 = {lit(C02)} * dw{k02};",
@@ -316,15 +376,80 @@ def _cart_bwd(cart, GS, gofs):
            "          const float gex = fmaf(ge0, x2_0, fmaf(ge1, x2_1, fmaf(ge2, x2_2, fmaf(ge3, x2_3, ge4 * x2_4))));",
            f"          pull_R = fmaf(fmaf(d3, gn, {lit(C0)} * dw{k0} * ga), h,",
            "                        fmaf(fmaf(d1, gb0, fmaf(d22, wx, d3b * gc0)), vx, fmaf(fmaf(d1, gb1, fmaf(d22, wy, d3b * gc1)), vy,",
-           "                        fmaf(fmaf(d1, gb2, fmaf(d22, wz, d3b * gc2)), vz, fmaf(d22b, gdx, fmaf(d02, gex, pull_R))))));",
+           "                        fmaf(fmaf(d1, gb2, fmaf(d22, wz, d3b * gc2)), vz, fmaf(d22b, gdx, fmaf(d02, gex, "
+           + ("pull_R3" if c3 else "pull_R") + "))))));",
            "          const float hk = k3r * h;",
            "          const float gvx = fmaf(gxx, vx, fmaf(gd1, vy, gd0 * vz));",
            "          const float gvy = fmaf(gd1, vx, fmaf(gyy, vy, gd3 * vz));",
            "          const float gvz = fmaf(gd0, vx, fmaf(gd3, vy, gzz * vz));",
-           f"          dY[1] = fmaf({i3}, fmaf(qxx, cx, fmaf(x2_1, cy, fmaf(x2_0, cz, fmaf(al, vx, fmaf(hk, gc0, k22r * gvx))))), dY[1]);",
-           f"          dY[2] = fmaf({i3}, fmaf(x2_1, cx, fmaf(qyy, cy, fmaf(x2_3, cz, fmaf(al, vy, fmaf(hk, gc1, k22r * gvy))))), dY[2]);",
-           f"          dY[3] = fmaf({i3}, fmaf(x2_0, cx, fmaf(x2_3, cy, fmaf(qzz, cz, fmaf(al, vz, fmaf(hk, gc2, k22r * gvz))))), dY[3]);",
-           "        }"]
+           ]
+    if c3:
+        ls += ["          pull_Gx += fmaf(qxx, cx, fmaf(x2_1, cy, fmaf(x2_0, cz, fmaf(al, vx, fmaf(hk, gc0, fmaf(k22r, gvx, dn3x))))));",
+               "          pull_Gy += fmaf(x2_1, cx, fmaf(qyy, cy, fmaf(x2_3, cz, fmaf(al, vy, fmaf(hk, gc1, fmaf(k22r, gvy, dn3y))))));",
+               "          pull_Gz += fmaf(x2_0, cx, fmaf(x2_3, cy, fmaf(qzz, cz, fmaf(al, vz, fmaf(hk, gc2, fmaf(k22r, gvz, dn3z))))));"]
+    else:
+        ls += [f"          dY[1] = fmaf({i3}, fmaf(qxx, cx, fmaf(x2_1, cy, fmaf(x2_0, cz, fmaf(al, vx, fmaf(hk, gc0, k22r * gvx))))), dY[1]);",
+               f"          dY[2] = fmaf({i3}, fmaf(x2_1, cx, fmaf(qyy, cy, fmaf(x2_3, cz, fmaf(al, vy, fmaf(hk, gc1, k22r * gvy))))), dY[2]);",
+               f"          dY[3] = fmaf({i3}, fmaf(x2_0, cx, fmaf(x2_3, cy, fmaf(qzz, cz, fmaf(al, vz, fmaf(hk, gc2, k22r * gvz))))), dY[3]);"]
+    ls.append("        }")
+    return ls
+
+
+def _fma_or(a, b, extra):
+    """a * b, or fmaf(a, b, extra) when extra (", name") is given."""
+    return f"fmaf({a}, {b}{extra})" if extra else f"{a} * {b}"
+
+
+def _cart3_bwd(c3, GS, gofs):
+    """The (2,1,3) / (2,3,3) part of _cart_bwd (deg2_cart3): per edge and channel, from the staged H15 / H16
+    (seven components each, constants included) and Q, v, n: M = H . n, q = M : Q (= u . n), z = M16 n. Adds
+    R16 z to c (its c . B'_m n and Q c terms), P = R15 M15 - 2/5 R16 M16 to the x gradient (P : B'_m), and
+    u(R15 H15 - 2/5 R16 H16) + 2 R16 M16 v to the direction gradient; the radial pull takes dw15 q15 +
+    dw16 (z . v - 2/5 q16)."""
+    k15, k16 = c3
+    ls = [f"          // paths {k15} (2,1,3), {k16} (2,3,3) as rank-3 Cartesian forms (deg2_cart3)",
+          "          const float t2x1 = x2_1 + x2_1, t2x0 = x2_0 + x2_0, t2x3 = x2_3 + x2_3;"]
+
+    def load(pre, k):
+        out = ["          const float " + ", ".join(f"{pre}{nm} = s_g[ch * {GS} + {gofs[k] + c}]"
+                                                for c, nm in enumerate(DEG3_NAMES)) + ";"]
+        out.append(f"          const float {pre}xxx = -({pre}xyy + {pre}xzz), {pre}yyy = -({pre}xxy + {pre}yzz), "
+                   f"{pre}zzz = -({pre}xxz + {pre}yyz);")
+        return out
+
+    def mat(pre, H):
+        return [f"          const float {pre}xx = fmaf({H}xxx, nx, fmaf({H}xxy, ny, {H}xxz * nz));",
+                f"          const float {pre}yy = fmaf({H}xyy, nx, fmaf({H}yyy, ny, {H}yyz * nz));",
+                f"          const float {pre}zz = -({pre}xx + {pre}yy);",
+                f"          const float {pre}xy = fmaf({H}xxy, nx, fmaf({H}xyy, ny, {H}xyz * nz));",
+                f"          const float {pre}xz = fmaf({H}xxz, nx, fmaf({H}xyz, ny, {H}xzz * nz));",
+                f"          const float {pre}yz = fmaf({H}xyz, nx, fmaf({H}yyz, ny, {H}yzz * nz));",
+                f"          const float {pre}q = fmaf({pre}xx, qxx, fmaf({pre}yy, qyy, fmaf({pre}zz, qzz, "
+                f"fmaf({pre}xy, t2x1, fmaf({pre}xz, t2x0, {pre}yz * t2x3)))));"]
+
+    ls += load("a", k16) + mat("am", "a")
+    ls += ["          const float zx = fmaf(amxx, nx, fmaf(amxy, ny, amxz * nz));",
+           "          const float zy = fmaf(amxy, nx, fmaf(amyy, ny, amyz * nz));",
+           "          const float zz = fmaf(amxz, nx, fmaf(amyz, ny, amzz * nz));",
+           f"          const float r16 = R{k16}, r16b = -0.4f * R{k16}, r15 = R{k15};",
+           "          const float rzx = r16 * zx, rzy = r16 * zy, rzz = r16 * zz;",
+           "          const float mvx = fmaf(amxx, vx, fmaf(amxy, vy, amxz * vz));",
+           "          const float mvy = fmaf(amxy, vx, fmaf(amyy, vy, amyz * vz));",
+           "          const float mvz = fmaf(amxz, vx, fmaf(amyz, vy, amzz * vz));"]
+    ls += load("b", k15) + mat("bm", "b")
+    ls += ["          const float Pxy = fmaf(r15, bmxy, r16b * amxy), Pxz = fmaf(r15, bmxz, r16b * amxz);",
+           "          const float Pyz = fmaf(r15, bmyz, r16b * amyz), Pyy = fmaf(r15, bmyy, r16b * amyy);",
+           "          const float Pzx = fmaf(r15, bmzz - bmxx, r16b * (amzz - amxx));",
+           f"          const float pull_R3 = fmaf(dw{k15}, bmq, fmaf(dw{k16}, fmaf(-0.4f, amq, fmaf(zx, vx, fmaf(zy, vy, zz * vz))), pull_R));"]
+    # u(H') with H' = R15 H15 - 2/5 R16 H16, componentwise from the stored seven
+    ls += ["          const float " + ", ".join(f"h{nm} = fmaf(r15, b{nm}, r16b * a{nm})" for nm in DEG3_NAMES) + ";",
+           "          const float hxxx = -(hxyy + hxzz), hyyy = -(hxxy + hyzz), hzzz = -(hxxz + hyyz);",
+           "          const float dn3x = fmaf(qxx, hxxx, fmaf(qyy, hxyy, fmaf(qzz, hxzz, fmaf(t2x1, hxxy, fmaf(t2x0, hxxz, "
+           "fmaf(t2x3, hxyz, 2.0f * r16 * mvx))))));",
+           "          const float dn3y = fmaf(qxx, hxxy, fmaf(qyy, hyyy, fmaf(qzz, hyzz, fmaf(t2x1, hxyy, fmaf(t2x0, hxyz, "
+           "fmaf(t2x3, hyyz, 2.0f * r16 * mvy))))));",
+           "          const float dn3z = fmaf(qxx, hxxz, fmaf(qyy, hyyz, fmaf(qzz, hzzz, fmaf(t2x1, hxyz, fmaf(t2x0, hxzz, "
+           "fmaf(t2x3, hyzz, 2.0f * r16 * mvz))))));"]
     return ls
 
 
@@ -1190,10 +1315,28 @@ def emit_conv_bwd_L2(groups=(0, 1, 2)):
             GS += 2 * l3 + 1
     if GS % 2 == 0:
         GS += 1
+    # paths (2,1,3) / (2,3,3) as rank-3 forms when the kernel holds only the x-degree-2 group and all seven of its
+    # paths: no edge harmonics, no dY[16] fold, no sh16_grad
+    c3 = None
+    if tuple(groups) == (2,):
+        allk = {(a, b, c): k for k, a, b, c in by_l1[2]}
+        if all(p in allk for p in DEG2_CART + DEG2_CART3) and len(allk) == len(DEG2_CART) + len(DEG2_CART3):
+            c3 = tuple(allk[p] for p in DEG2_CART3)
+    Tp, c3c = deg2_cart3() if c3 else (None, None)
     pro = ["  for (int ch = tid; ch < C; ch += blockDim.x) {"]
     for l1 in groups:
         for k, _, _, l3 in by_l1[l1]:
             _, j = slot[k]
+            if c3 and k in c3:  # stage H = C sum_m g_m T_m by its seven components
+                cst = c3c[DEG2_CART3[c3.index(k)]]
+                pro.append("    {")
+                for m3 in range(7):
+                    pro.append(f"      const float g{m3} = __ldg(dmid3 + ((int64_t)rcv * 7 + {m3}) * {count[3]} * C + {j} * C + ch);")
+                for c in range(7):
+                    terms = [f"{lit(cst * Tp[c, m])} * g{m}" for m in range(7) if abs(Tp[c, m]) > 1e-9]
+                    pro.append(f"      s_g[ch * {GS} + {gofs[k] + c}] = {' + '.join(terms) if terms else '0.0f'};")
+                pro.append("    }")
+                continue
             for m3 in range(2 * l3 + 1):
                 pro.append(f"    s_g[ch * {GS} + {gofs[k] + m3}] = __ldg(dmid{l3} + ((int64_t)rcv * {2 * l3 + 1} + {m3}) * {count[l3]} * C + {j} * C + ch);")
     pro.append("  }")
@@ -1211,7 +1354,7 @@ def emit_conv_bwd_L2(groups=(0, 1, 2)):
         if len(cart) < len(DEG2_CART):
             cart = {}
         for k, _, l2, l3 in by_l1[l1]:
-            if k in cart.values():
+            if k in cart.values() or (c3 and k in c3):
                 continue
             start = len(ch_body)
             W = o3.wigner_3j(l1, l2, l3, dtype=torch.float64).numpy()
@@ -1248,9 +1391,11 @@ def emit_conv_bwd_L2(groups=(0, 1, 2)):
             pb[k] = ch_body[start:]
             del ch_body[start:]
         for k, _, _, _ in by_l1[l1]:
+            if c3 and k in c3:
+                continue
             if k in cart.values():
                 if k == min(cart.values()):
-                    ch_body += _cart_bwd(cart, GS, gofs)
+                    ch_body += _cart_bwd(cart, GS, gofs, c3)
                 continue
             ch_body += pb[k]
         ch_body.append("        if (WANT_DX) {")
@@ -1270,7 +1415,7 @@ __global__ void __launch_bounds__(128) gconv_bwd_L2(
     const int* __restrict__ act_slab, const float2* __restrict__ act_t_sx,
     const int* __restrict__ species, const uint2* __restrict__ packed_table, const float4* __restrict__ density_table,
     unsigned bias_shift, {x_args}, {dm_args}, const float* __restrict__ dD, {dx_args}, float* __restrict__ edge_dvec) {{
-  __shared__ float s_dy[4][16];
+{"" if c3 else "  __shared__ float s_dy[4][16];"}
   extern __shared__ float s_g[];
   const int C = C_FIX ? C_FIX : C_arg;
   const int rcv = blockIdx.x, tid = threadIdx.x, wid = tid >> 5, lane = tid & 31, n_warps = blockDim.x >> 5;
@@ -1286,10 +1431,7 @@ __global__ void __launch_bounds__(128) gconv_bwd_L2(
     const float dd = vl.w > loup::EPS_SH ? vl.w : loup::EPS_SH;
     const float inv_d = 1.0f / dd;
     const float nx = ux * inv_d, ny = uy * inv_d, nz = uz * inv_d;
-    float4 Yv[4];
-    loup::edge_sh16(ux, uy, uz, vl.w, Yv);
-    const float Y0=Yv[0].x, Y1=Yv[0].y, Y2=Yv[0].z, Y3=Yv[0].w, Y4=Yv[1].x, Y5=Yv[1].y, Y6=Yv[1].z, Y7=Yv[1].w,
-                Y8=Yv[2].x, Y9=Yv[2].y, Y10=Yv[2].z, Y11=Yv[2].w, Y12=Yv[3].x, Y13=Yv[3].y, Y14=Yv[3].z, Y15=Yv[3].w;
+{"" if c3 else SH16_EDGE}
     float t, sxi;
     int64_t slab;
     if (PRELOC) {{
@@ -1304,14 +1446,41 @@ __global__ void __launch_bounds__(128) gconv_bwd_L2(
       slab = (int64_t)pr * I + iv;
     }}
 {_backward_table(n_paths)}
-    float dY[16];
-    #pragma unroll
-    for (int i = 0; i < 16; ++i) dY[i] = 0.0f;
-    float pull_R = 0.0f;
+{L2_C3_ACC if c3 else L2_DY_ACC}
     for (int ch = lane; ch < C; ch += 32) {{
 {chr(10).join(ch_body)}
     }}
-    // 16-shuffle fold of dY[0..15] across 32 lanes (constant array indices so dY stays in registers!)
+{FOLD4 + chr(10) + L2_C3_TAIL if c3 else L2_DY_TAIL}
+{EDGE_DVEC_RED}
+    }}
+  }}
+}}
+"""
+
+
+L2_DY_ACC = """    float dY[16];
+    #pragma unroll
+    for (int i = 0; i < 16; ++i) dY[i] = 0.0f;
+    float pull_R = 0.0f;"""
+L2_C3_ACC = "    float pull_Gx = 0.0f, pull_Gy = 0.0f, pull_Gz = 0.0f, pull_R = 0.0f;"
+SH16_EDGE = """    float4 Yv[4];
+    loup::edge_sh16(ux, uy, uz, vl.w, Yv);
+    const float Y0=Yv[0].x, Y1=Yv[0].y, Y2=Yv[0].z, Y3=Yv[0].w, Y4=Yv[1].x, Y5=Yv[1].y, Y6=Yv[1].z, Y7=Yv[1].w,
+                Y8=Yv[2].x, Y9=Yv[2].y, Y10=Yv[2].z, Y11=Yv[2].w, Y12=Yv[3].x, Y13=Yv[3].y, Y14=Yv[3].z, Y15=Yv[3].w;"""
+# gconv_bwd_L2 with all seven paths Cartesian: the direction gradient is pull_G (FOLD4), no dY / sh16_grad
+L2_C3_TAIL = """    if (lane == 0) {
+      float ddens = 0.0f;
+      if (dD && dD1_r != 0.0f) {
+        const float4 dc = __ldg(density_table + slab);
+        ddens = fmaf(t, fmaf(3.0f * dc.w, t, 2.0f * dc.z), dc.y) * sxi;
+      }
+      const float dot = nx * pull_Gx + ny * pull_Gy + nz * pull_Gz;
+      const float rad = fmaf(pull_R, sxi * loup::kConvSlopeScale, dD1_r * ddens);
+      float fx = fmaf(nx, rad - dot * inv_d, pull_Gx * inv_d);
+      float fy = fmaf(ny, rad - dot * inv_d, pull_Gy * inv_d);
+      float fz = fmaf(nz, rad - dot * inv_d, pull_Gz * inv_d);
+      if (sh_perm) { const float tx = fx, ty = fy, tz = fz; fx = tz; fy = tx; fz = ty; }"""
+L2_DY_TAIL = """    // 16-shuffle fold of dY[0..15] across 32 lanes (constant array indices so dY stays in registers!)
     dY[0] = 0.0f;
     float v8[8];
     const bool p0 = (lane & 1) != 0;
@@ -1332,12 +1501,12 @@ __global__ void __launch_bounds__(128) gconv_bwd_L2(
     #pragma unroll
     for (int off = 16; off > 0; off >>= 1) pull_R += loup_shfl_xor32(pull_R, off);
     loup_sync32();
-    if (lane == 0) {{
+    if (lane == 0) {
       float ddens = 0.0f;
-      if (dD && dD1_r != 0.0f) {{
+      if (dD && dD1_r != 0.0f) {
         const float4 dc = __ldg(density_table + slab);
         ddens = fmaf(t, fmaf(3.0f * dc.w, t, 2.0f * dc.z), dc.y) * sxi;
-      }}
+      }
       float gx, gy, gz;
       sh16_grad(nx, ny, nz, s_dy[wid], gx, gy, gz);
       const float dot = nx * gx + ny * gy + nz * gz;
@@ -1345,12 +1514,7 @@ __global__ void __launch_bounds__(128) gconv_bwd_L2(
       float fx = fmaf(nx, rad - dot * inv_d, gx * inv_d);
       float fy = fmaf(ny, rad - dot * inv_d, gy * inv_d);
       float fz = fmaf(nz, rad - dot * inv_d, gz * inv_d);
-      if (sh_perm) {{ const float tx = fx, ty = fy, tz = fz; fx = tz; fy = tx; fz = ty; }}
-{EDGE_DVEC_RED}
-    }}
-  }}
-}}
-"""
+      if (sh_perm) { const float tx = fx, ty = fy, tz = fz; fx = tz; fy = tx; fz = ty; }"""
 
 
 def emit_conv_bwd(lx):

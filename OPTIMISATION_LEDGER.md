@@ -283,6 +283,7 @@ Conventions:
 | [eng-evaluate-one-copy](#eng-evaluate-ahead) | `loup_evaluate`'s results in one copy of the zeroed slab (energy, forces, virial) instead of three | – | both | DEFAULT | S146 | no step time changed measurably (LAMMPS 5,000 atoms 8.15-8.18 before, 8.15-8.27 after) | [eng-evaluate-ahead](#eng-evaluate-ahead) |
 | [lmp-step-profile](#eng-evaluate-ahead) | Where a LAMMPS step with `pair_style loupmd` spends its time (`LOUP_DEBUG_EVAL_TIMES=1`) | – | – | MEASUREMENT | S146 | 320 / 5,000 atoms, us: launch 20 / 51, launch to the guard 208 / 225, guard to results 571 / 7,588, LAMMPS's own work 17 / 200; the engine's own step 580-590 / 7,680-7,720 | [eng-evaluate-ahead](#eng-evaluate-ahead) |
 | [lmp-ghost-no](#lmp-styles) | `pair_style loupmd ghost no`: a pair cutoff of zero reported to LAMMPS, so it creates no ghost atoms and skips their communication | `ghost yes\|no` (default yes) | – | OFF (kept as an option; no gain on this machine) | S145 | `loupmd/kk` water216 2.64 -> 2.25-2.53 ms/step, inside the run-to-run spread: the Kokkos cost is not ghost traffic | [lmp-styles](#lmp-styles) |
+| [md-burst-foundation](#md-burst-foundation) | The burst MD loop (`651ab60`, 28 Nov: up to 24 steps per while graph, tiers 24 / 16 / 8 / 4) only for the ILMLIP students; for a foundation model the flat graph | `LOUP_BURST_MD=1` (all models), `LOUP_NO_BURST_MD` | both | FIX (regression since 0.0.4) | 11 Dec | RTX 4000 Ada: POLAR-1-M NaCl216 5.22 -> 3.50 ms/step, NbCl5 27.5 -> 26.4; MH-1 NaCl216 1.72 -> 1.45, NbCl5 13.1 -> 11.2 | this file |
 
 ### Generic path (other model families, 12-13 November 2026)
 
@@ -370,6 +371,7 @@ Conventions:
 | [gen-first-fwd-cols](#gen-first-fwd-cols) | `first_fwd_kernel` with one thread per radial column: warp 0 sums the density column (one lane per staged edge, added in edge order) instead of a warp of its own with one active lane | `src/generic.cu` `first_fwd_kernel`, `max(J - 1, 64)` threads | gen (layer 0 of every generic model) | DEFAULT | S105 | kernel 255-260 -> 240-245 us (OMAT-0 generic `SrTiO3`); ABBA over S101 OMAT-0 generic `0.9991`, MH-1 `NaCl216` `0.9973` (both orders), OFF23-M water216 tie | this file |
 | [gen-single-table](#gen-single-table) | One radial table for every species pair when all pair slabs of a conv layer are byte-identical at load (the radial MLP does not see the species): `pair_sym = 2`, `loup::table_pair` maps every pair to slab 0 | `src/generic.cu` loader (`memcmp`), `loup::table_pair` (`kernels_common.cuh`), `gen_generic.py`, `neighbors.cu` | gen (conv layers: OFF23 / OFF23b / OFF24, MP-0 medium, MPtrj) | DEFAULT (5060 Ti only) | S116 | VRAM OFF23-M water216 206 -> 192 MiB, OFF23-L water216 306 -> 274, MP-0 medium SrTiO3 876 -> 718, MPtrj SrTiO3 1,148 -> 1,056; library ABBA on shared plans OFF23-S / -M / -L water216 `0.996` / `0.991` / `0.996`, MPtrj SrTiO3 `0.998` (both orders below 1), MP-0 medium SrTiO3 `0.9996` (a tie); gates pass | this file |
 | [gen-conv-l2-cartesian](#gen-conv-l2-cartesian) | Five of the seven x-degree-2 conv paths, (2,2,0), (2,1,1), (2,3,1), (2,2,2), (2,0,2), as Cartesian forms of one `Q = sum_m x2_m B'_m`: `v = Q n` and `h = n . v` per edge and channel serve all five (outputs `C h`, `C v`, `C (n h - 2/5 v)`, `C (v . B'_m n - 2/3 x_m)`, `C x`, constants fitted to the Wigner-3j contractions); the backward forms one `c = al n + b + C22 R22 G n` for the x gradient and feeds the direction gradient into `dY[1..3]` | `python/gen_generic.py` `DEG2_CART`, `deg2_cart`, `_cart_bwd`, `emit_conv_fwd` (every GPU since S129) | gen (lx 2: OFF23-L, POLAR-1-L, OMOL-0 XL) | DEFAULT (every GPU since S129, [gen-arch-neutral](#gen-arch-neutral)) | S119, S121 | `gconv_bwd_L2` 651-654 -> 573-581 us, `gconv_fwd_L2b` 362-369 -> 342-346 us (OFF23-L water216); library ABBA, every order below 1, S119 / S121: OFF23-L water216 `0.975` / `0.986`, POLAR-1-L NaCl216 `0.995` / `0.995`, OMOL-0 XL water216 `0.993` / `0.997`, OFF23-L water (S119) `0.974`; gates pass | this file |
+| [gen-conv-l2-cartesian3](#gen-conv-l2-cartesian3) | The last two x-degree-2 conv paths, (2,1,3) and (2,3,3), as rank-3 Cartesian forms in `gconv_bwd_L2`: no edge harmonics, dY[16] fold or `sh16_grad` left | `python/gen_generic.py` `deg2_cart3` | gen (OFF23-L, POLAR-1-L, OMOL-0 XL) | DEFAULT | 12 Dec | SASS 1,416 -> 944 (sm_89), static smem 256 B -> 0; exact (forces within run-to-run noise); Ada MD OFF23-L water 31.83 -> 30.77 ms, water216 3.91 -> 3.86, POLAR-1-L NaCl216 5.65 -> 5.61, OMOL-0 XL tie | this file |
 | [gen-conv-l1-cartesian](#gen-conv-l1-cartesian) | Four x-degree-1 conv paths, (1,1,0), (1,2,1), (1,1,2), (1,3,2), as Cartesian forms of the sender vector p and the direction: one `d = p . Y1` and one `q_m = p . B'_m Y1` per edge and channel serve them; the 13 staged linear forms only these paths read are dropped (ED 36 -> 24 per edge in `gconv_fwd_L1` / `L2a`) | `python/gen_generic.py` `CART1`, `cart1_consts`, `_cart1_fwd` (every GPU since S129) | gen (lx 1 and 2) | DEFAULT (every GPU since S129, [gen-arch-neutral](#gen-arch-neutral)) | S122 | `gconv_fwd_L1` 1,766 / 1,786 -> 1,712 / 1,725 us (OMAT-0 generic SrTiO3), `L2a` 409 / 417 -> 399 / 400 (OFF23-L water216); library ABBA OMAT-0 generic SrTiO3 `0.9943`, OFF23-M water216 `0.9923`, OFF24-M water `0.9952`, OFF23-L water216 `0.9944`, MH-1 NaCl216 `1.0018` (tie); A4000 with the forms compiled in: MP-0 SrTiO3 `0.9935` | this file |
 | [gen-conv-prune](#gen-conv-prune) | Conv paths pruned when a layer's projections W_lin_1..3 are exactly zero (certified at load): the lx 1 kernels with the output-degree-0 paths only (`gconv_fwd_L1s` / `gconv_bwd_L1s`: 2 of 10 paths, the full table stride), the l >= 1 projections skipped in both directions, their outputs zeroed once: MP-0 medium's second interaction | `GenericLayer::conv_prune` (`LOUP_CONV_PRUNE=0` disables); `launch_conv_fwd / bwd (..., prune)` | gen (MP-0 medium) | DEFAULT (5060 Ti, sm_86, sm_89) | S125 | MP-0 SrTiO3 (5,000 atoms) 8.20 -> 4.03 ms per step, library ABBA `0.4918` (A4000 `0.4134`, RTX 4000 Ada `0.4822`); NbCl5 `0.5211` (`0.4573`, `0.5209`); `gconv_bwd_L1` 2,875 -> 1,089 us, `gconv_fwd_L1` 2,099 -> 678 us, `sgemm128` 1,623 -> 774 us per step | this file |
 | [gen-prod-scalar](#gen-prod-scalar) | The fused product + readout for a pruned layer (S125: m_1..3 exactly zero) generated from the product program with x1..x15 = 0 propagated: MP-0's terminal product becomes the cubic `w0 x0 + w1 x0^2 + w2 x0^3` per channel and its adjoint, `dm0` the only gradient written | `python/gen_generic.py` `_scalar_prune`, `gprod_ro1s_fused_<sig>`; `launch_prod_ro1_fused(..., scalar_only)` (`conv_prune` and kind != 4) | gen (MP-0 medium) | DEFAULT (5060 Ti) | S127 | `gprod_ro1_fused` 235 -> 71 us per step (MP-0 SrTiO3); library ABBA MP-0 SrTiO3 `0.9622`, NbCl5 `0.9120` | this file |
@@ -581,6 +583,13 @@ Conventions:
 | [pol-zero-sources](#pol-zero-sources) | POLAR-1-L: the long-range source blocks certified exactly zero (every layer's l = 2 rows of `LR.src_t`) skip their forward and reverse `qsrc` GEMMs (the first that runs takes beta 0) | `PolarLR::Impl::src_zero`, `src_block_zero` (`LOUP_POLAR_ZBLK=0` disables) | POLAR (L) | DEFAULT | S136 | GEMM launches 222.4 -> 216.3 per step; library ABBA POLAR-1-L NaCl216 `0.9855` (`0.9852` / `0.9858`, 2 rounds, with the hidden fold off) | this file |
 | [pol-sf-split-fold](#pol-sf-split-fold) | The structure factor's FP64 warp fold of its `2 NL` per-lane partials split: each xor step halves the values a lane carries, so lane L ends with partial `L >> SH`'s warp sum, bit for bit the plain xor fold's, with far fewer FP64 adds | `warp_fold_split` (`src/warp_fold.cuh`) in `sf_kernel_tiled` / `sf_kernel_1` | POLAR | DEFAULT (bit-exact; timed on the 5060 Ti only) | S141 | MD POLAR-1-M NbCl5 19.65 -> 19.22 ms (`0.979`), NaCl216 `0.989`, POLAR-1-L NaCl216 `0.994` | this file |
 | [pol-spme-mesh](#pol-spme-mesh) | MACE-POLAR-1's k-space (monopoles and dipoles, both spins, energy, forces, stress) on a smooth-PME mesh with FP64 cuFFT, after ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1, Methods Eq. 5-6); since 30 November `auto` (the default) times both paths at the system's size and keeps the faster | `LOUP_POLAR_KSPACE=auto|direct|mesh`, `LOUP_DEBUG_POLAR_KSPACE`, `LOUP_POLAR_MESH_SPACING` (0.7 A), `LOUP_POLAR_PME_ORDER` (8); `src/polar_mesh.cu`, `src/pme_common.cuh` | POLAR | ADOPTED as `auto` (5060 Ti; A100 timed) | ERStream item 1 | mesh against direct: forces 4e-7 to 2e-4 eV/A; gates S 5 / 5, M 18 / 18, L 6 / 6 both `LOUP_POLAR_FOLD`; MD POLAR-1-M b/a NaCl216 `1.600`, NbCl5 `1.243`, 4,096 atoms `1.115`, 13,824 atoms `0.933`; A100 NaCl216 `1.313`, 13,824 `0.800`, POLAR-1-S 4,096 `1.962` | [ERSTREAM_IDEAS.md](ERSTREAM_IDEAS.md) |
+| [pol-h2-bb-default](#pol-h2-bb-default) | `LOUP_POLAR_H2` split into the head's part (`_LR`, `P.h2_row`) and the backbone's (`_BB`, `setup_polar_h2`); the backbone's on by default on 12.0 / 8.9 / 8.6 again | `LOUP_POLAR_H2_LR`, `LOUP_POLAR_H2_BB`, `_MINM` each | POLAR | DEFAULT (12.0, 8.9, 8.6) | 11 Dec | Ada POLAR-1-M NaCl216 3.51 -> 3.00 ms/step, NbCl5 26.1 -> 23.3; S 1.49 -> 1.32; L 5.70 / 6.69; A4000 M NaCl216 0.84, NbCl5 0.82 | this file |
+| [pol-w2-half-overflow](#pol-w2-half-overflow) | The W_2 two-half GEMMs (`LOUP_W2T_HALF`, `LOUP_W2F_HALF`) on POLAR-1 only when set to 1 (they came with the backbone's `LOUP_POLAR_H2` part); MD ends with an error on non-finite velocities | `LOUP_W2T_HALF=1`, `LOUP_W2F_HALF=1` | POLAR | FIX | 11 Dec | POLAR-1-S overflows from 1,728-atom NaCl cells; MD ran 1,636 steps of NaN velocities without an error; the halves' share 0.95-0.98 of the step | this file |
+| [pol-mesh-fp32](#pol-mesh-fp32) | MACE-POLAR-1's k-space mesh in FP32: a float grid, float spreads, R2C / C2R transforms; k-space factors, energy / virial sums and gather sums in FP64 | `LOUP_POLAR_MESH_FP32` | POLAR | DEFAULT (12.0, 8.9, 8.6) | 11 Dec | gates as the FP64 mesh (S 6/6, M 18/18); 7e-7 eV/A from it; Ada POLAR-1-M MD NaCl 4,096 53.8 vs 56.1 ms (direct 52.6), 13,824 180.7 vs 191.7 (direct 209.3) | this file |
+| [pol-mesh-keep-deriv](#pol-mesh-keep-deriv) | The mesh's forward gathers keep each field's gradient and Hessian per atom; the reverse takes the receiver term from them instead of rebuilding the fields (and transforms the charges only for the virial) | – | POLAR | DEFAULT (all GPUs) | 12 Dec | exact (FP64-mesh gates repeat the old digits); FFTs per spin in the reverse 6 -> 3 (4 with stress); Ada POLAR-1-M MD NaCl 4,096 53.8 -> 52.3 ms (direct 52.7), 13,824 180.7 -> 177.0 | this file |
+| [gen-first-short-bond](#gen-first-short-bond) | Layer 0: a rank-k radial basis above 2.4 A plus a full correction on shorter bonds (review of 11 Dec, section 3) | – | gen (OMAT) | REJECTED (CPU falsifier) | 12 Dec | k <= 32 holds only at 1e-4 relative; at the gates' 1e-6 / 1e-7 it is 47-51 / 55-59 of 64 | this file |
+| [gen-ffma2-census](#gen-ffma2-census) | B200: pair the backward conv's float FMAs as FFMA2 (`__ffma2_rn`, review of 11 Dec, section 4) | – | gen | BLOCKED (0 CU; offline census only) | 12 Dec | nvcc 13.2 sm_100a emits 0 FFMA2 in every `gconv_bwd_*`; FFMA is 25-27% of their SASS, so pairing saves <= ~13% of a kernel's issue slots | this file |
+| [gen-channel-map-rank](#gen-channel-map-rank) | A common low-rank sender projection across every conv path's channel map U diag(w(r)) V (review of 11 Dec, section 2) | – | gen (OMAT) | REJECTED (CPU falsifier) | 12 Dec | lower bound on the relative error at rank 32 / 48 / 64: 0.42-0.46 / 0.28-0.31 / 0.19-0.21 | this file |
 
 ### Loup-S training engine (`loupmd/fasttrain`, 24 November 2026, 5060 Ti only)
 
@@ -4046,6 +4055,33 @@ On 60 independently student-visited frames the same FP64 model passed the absolu
 - Status: DEFAULT (5060 Ti only; the A100 runs the same lane-group kernels, not measured).
 - Sources: this file.
 
+<a id="md-burst-foundation"></a>
+#### md-burst-foundation: the MD bursts slowed every foundation model (bisected, 11 December 2026)
+- Switch: `LOUP_BURST_MD=1` gives every model the bursts again (default: the ILMLIP students only);
+  `LOUP_NO_BURST_MD=1` turns them off for the students too. Code: `src/engine.cu`, `run_md_loop` (`burst_generic`,
+  `while_ok`), commit `d98a115` on branch `polar-h2-split`.
+- Stage: plans/exact-kernels-a-c.md step 1 (A1). POLAR-1-M's MD on the RTX 4000 Ada had gone from 2.92 ms/step
+  (23 Nov, `28912bb`) to 5.2 (0.0.8 wheel and today's tree alike); the 9 December screen's verdict on
+  `LOUP_POLAR_H2` (opt-in) was taken on top of it.
+- Bisect (leto, RTX 4000 Ada shared with one other process under 90% utilisation, `tools/dev/bench_family.py`,
+  median of 6 x 256 Langevin steps, one process per run, fresh `LOUP_CACHE_DIR`, sides in order then mirrored;
+  `.tmp_o/h2ab/ab_h2.sh`), POLAR-1-M NaCl216 at the defaults: 0.0.3 `199b651` 2.89, the ILMLIP merge `7d614c5`
+  9.44, 0.0.5 `8e20059` 6.19, 0.0.6 `1c66cb3` 6.15, `3de9c6d` 5.22, today 5.19; last fast `e66b719` 2.94, first
+  slow `651ab60` 9.37-9.51 (the burst / flat MD loop). With `LOUP_NO_FLAT_MD=1` every checkpoint through 0.0.6 runs
+  2.92-2.96 (NbCl5 21.6-21.8); the second step, to 3.48 / 26.2-26.8, is `65d7bfc` (9 Dec, the backbone's
+  `LOUP_POLAR_H2` part made opt-in: pol-h2-bb-default).
+- Also short range: MH-1 NaCl216 1.38-1.51 (23 Nov) -> 1.71-1.72 (today) -> 1.47 without the flat loop. Every
+  foundation model lost 15-17% at NaCl216 in the releases since 0.0.4.
+- Fix A/B (same bench, ABBA): POLAR-1-M NaCl216 default 5.20-5.23 -> 3.50-3.53, NbCl5 27.7-27.8 -> 26.4-26.5; MH-1
+  NaCl216 1.72-1.73 -> 1.44-1.46, NbCl5 13.1 -> 11.2; the fix with `LOUP_BURST_MD=1` reproduces the old numbers
+  (5.22, 27.5-28.0, 1.71-1.73, 13.1).
+- Cause: not isolated. The burst tiers hold 24 + 16 + 8 + 4 captured force passes; a rebuild may re-instantiate
+  them. The ILMLIP students keep the bursts (measured faster there, 28 Nov).
+- Not measured: A100, H100, B200 (0 compute units on 11 December); they probably lost the same.
+- Status: FIX (default since `d98a115`).
+- Sources: `.tmp_o/h2ab/` (scripts `bis1.sh`, `bisn.sh`, `go3`-`go9.sh`; results on leto in
+  `/mnt/homes/zwingel/loupmd-h2ab/*.txt`).
+
 ### Generic path
 
 Families: MACE-OMAT-0 small, MACE-OFF23 S / M / L, OFF23b M, OFF24 M, MACE-MH-1 (any head), MACE-POLAR-1 S / M / L.
@@ -5149,9 +5185,37 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
 - Measured (5060 Ti): registers (`cuobjdump`) `gconv_bwd_L2<true, 224, *>` 128 (S118, S119) -> 126-127 (S121), no spill; `gconv_fwd_L2b<1, true, 256, *, 224>` 125 -> 102 / 92 -> 88 / 97; S119 had 8-16 B stacks in two other `gconv_fwd_L2b` instantiations (`<1, false, 512, true, 0>`, `<1, true, 128, true, 128>`), S121 none. `nsys` per MD step (OFF23-L water216, 128 steps, two runs each): `gconv_bwd_L2` 651 / 654 (S118) -> 600 / 595 (S119) -> 581 / 573 us (S121); `gconv_fwd_L2b` 369 / 362 -> 346 / 357 -> 346 / 342. Library ABBA on shared plans (first / second order): S118 -> S119: OFF23-L water216 `0.9753` (`0.9758` / `0.9749`, 3 rounds), OFF23-L water (5,184 atoms) `0.9739` (`0.9755` / `0.9723`, 1 round), POLAR-1-L NaCl216 `0.9953` (`0.9926` / `0.9980`), OMOL-0 XL water216 `0.9934` (`0.9934` / `0.9933`); S119 -> S121: OFF23-L water216 `0.9857` (`0.9858` / `0.9857`), POLAR-1-L `0.9952` (`0.9924` / `0.9981`), OMOL-0 XL `0.9967` (`0.9965` / `0.9969`).
 - Results (rattled cell, one evaluate, against the previous stage; that stage against itself in brackets): S121 OFF23-L water216 max dF 1.5e-6 (1.5e-6) eV/A, POLAR-1-L NaCl216 5.6e-7 (1.7e-7), OMOL-0 XL water216 2.2e-6 (2.5e-6); S119 alike (1.3e-6, 4.5e-7, 2.4e-6).
 - Gates (CPU references), S119 and S121 each: OFF23-L organic 8 / 8, POLAR-1-L crystals 6 / 6, OMOL-0 XL organic 8 / 8.
-- Not converted: (2,1,3) and (2,3,3), whose l = 3 outputs need a rank-three basis and share little with `Q n`.
+- Not converted here: (2,1,3) and (2,3,3), whose l = 3 outputs need a rank-three basis; done on 12 December 2026 ([gen-conv-l2-cartesian3](#gen-conv-l2-cartesian3)).
 - Status: DEFAULT (5060 Ti since S119 / S121; every GPU since S129, [gen-arch-neutral](#gen-arch-neutral)).
 - Sources: this file.
+
+<a id="gen-conv-l2-cartesian3"></a>
+#### gen-conv-l2-cartesian3: the last two x-degree-2 paths as rank-3 Cartesian forms (12 December 2026)
+- Switch: `codegen/gen_generic.py` `DEG2_CART3`, `deg2_cart3` (the rank-3 basis and constants), `_cart3_bwd` and the
+  `c3` branch of `emit_conv_bwd_L2`, in the regenerated `src/generated_conv.cuh`; used when a `gconv_bwd_L2` holds
+  only the x-degree-2 group with all seven paths (every lx 2 layout).
+- Source: review "LoupMD foundation kernels" (11 Dec 2026), section 5 (forms and constants sqrt(3/245), sqrt(5/28));
+  assessment `plans/kernel-research-assessment-20261211.md`.
+- What: the receiver's l = 3 adjoint of each path becomes a symmetric traceless rank-3 tensor H = C sum_m g_m T_m
+  (T_m : n n n = Y3_m(n), staged by seven components in the block prologue, so shared memory per channel is
+  unchanged). Per edge and channel, with M = H . n, q = M : Q and z = M16 n: (2,1,3) is R q15, (2,3,3) is
+  R (z . v - 2/5 q16). R16 z joins the existing vector c; P = R15 M15 - 2/5 R16 M16 gives the x gradient (P : B'_m);
+  u(R15 H15 - 2/5 R16 H16) + 2 R16 M16 v joins the direction gradient, which now goes straight into three partials
+  folded with FOLD4. With no general-basis path left the kernel computes no edge harmonics, holds no dY[16], does no
+  16-value fold through shared memory and calls no `sh16_grad`.
+- Checks: float64 CPU (`.tmp_o/h2ab/d3_probe.py`): T_m fit 1.6e-15, both constants exact to 1.7e-15, x and tangential
+  direction gradients against autograd 1.1e-15. Generator without the change reproduces the checked-in header.
+- Census (cuobjdump, sm_89): `gconv_bwd_L2<true, 128, true>` 1,416 -> 944 instructions; registers 113-128 -> 80-128
+  over the instantiations, no stack, static shared memory 256 B -> 0. sm_100a (offline): 1,424 -> 920.
+- Results (leto, rattled cell, one evaluate, old vs new; old vs old in brackets): OFF23-L water216 max dF 7.2e-7
+  (1.0e-6) eV/A, POLAR-1-L NaCl216 1.6e-7 (1.3e-7), OMOL-0 XL water216 9.6e-7 (6.0e-7).
+- Gates (CPU references): OFF23-L organic 8 / 8, POLAR-1-L crystals 6 / 6, OMOL-0 XL organic 8 / 8.
+- Timing (leto RTX 4000 Ada, shared ~27%, Langevin 300 K, 32fbace's library against this one, ABBA, fresh plans;
+  ms/step): OFF23-L water216 3.881 / 3.938 -> 3.896 / 3.824, water (5,184 atoms) 31.62 / 32.04 -> 30.53 / 31.02;
+  POLAR-1-L NaCl216 5.649 / 5.659 -> 5.574 / 5.637; OMOL-0 XL water216 23.41 / 23.70 -> 23.49 / 23.60 (tie).
+- Status: DEFAULT.
+- Sources: `.tmp_o/h2ab/d3_probe.py`, `patch_cart7.py`, `c7_build.sh`, `c7_cmp.py`, `go_c7t.sh`; leto `c7_test.txt`,
+  `gc7_*.txt`.
 
 <a id="gen-conv-l1-cartesian"></a>
 #### gen-conv-l1-cartesian: four x-degree-1 conv paths as Cartesian forms
@@ -5729,6 +5793,215 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
   k-space buffers (the memory plan counts both). Timing auto against the forced paths: STATUS §11.1.
 - Status: ADOPTED as `auto` (the default since 30 November 2026); `direct` and `mesh` force a path. 5060 Ti and A100.
 - Sources: `ERSTREAM_IDEAS.md`, `.tmp_o` scripts of the branch (not kept).
+
+<a id="pol-h2-bb-default"></a>
+#### pol-h2-bb-default: LOUP_POLAR_H2's two parts, and the backbone's default (11 December 2026)
+- Switch: `LOUP_POLAR_H2_LR` (the long-range head's row GEMMs, `src/polar.cu`, default on 12.0 / 8.0 / 8.6 / 8.9
+  as before) and `LOUP_POLAR_H2_BB` (the backbone's, `GenericModel::setup_polar_h2`, `src/generic.cu`), each
+  before `LOUP_POLAR_H2`; `LOUP_POLAR_H2_LR_MINM` / `_BB_MINM` before `LOUP_POLAR_H2_MINM`. Commit `b550183`
+  (split, `tools/dev/gpu_screen.py` times the four combinations) and the default of this entry.
+- Stage: plans/exact-kernels-a-c.md step 1 (A1, the owner's go of 11 December).
+- Why again: `65d7bfc` (9 Dec) made both parts opt-in from a screen that ran with the MD bursts on
+  (md-burst-foundation); there the backbone's part looked slower on 8.0 / 9.0 / 10.0 and the gain on 12.0 / 8.9 /
+  8.6 was read as small. Bisected, the opt-in alone cost POLAR-1-M NaCl216 2.92 -> 3.48 ms on the Ada.
+- Screen on the burst fix (`d98a115`), ABBA, one process per run, fresh plans, ms/step (`.tmp_o/h2ab/go9.sh`,
+  `go9a.sh`, `go10.sh`):
+
+  | GPU | Model, cell | LR0 BB0 | LR1 BB0 | LR0 BB1 | LR1 BB1 (+ W_2 halves) | LR1 BB1, no halves |
+  |---|---|---|---|---|---|---|
+  | Ada (leto, shared) | M NaCl216 | 3.65 | 3.47 | 3.07 | 2.89 | 3.00 |
+  | Ada | M NbCl5 | 27.1 | 26.0 | 23.3 | 22.1 | 23.3 |
+  | Ada | M NaCl4096 | 59.2 | 57.1 | 51.8 | 50.1 | - |
+  | Ada | S NaCl216 | 1.48 | 1.47 | 1.28 | 1.29 | 1.32 |
+  | Ada | S NaCl4096 | 20.6 | 19.6 | NaN | NaN | 17.7 |
+  | Ada | L NaCl216 | 7.00 | 6.65 | 5.96 | 5.60 | 5.70 |
+  | Ada | L NaCl4096 | 118.0 | 111.4 | 103.9 | 100.3 | - |
+  | A4000 (coraline, idle) | M NaCl216 | 3.93 | 3.81 | 3.31 | 3.21 | - |
+  | A4000 | M NbCl5 | 27.9 | 26.7 | 23.1 | 21.9 | - |
+  | A4000 | M NaCl4096 | 60.0 | 57.6 | 50.6 | 48.3 | - |
+  | A4000 | S NaCl216 | 1.61 | 1.58 | 1.34 | 1.32 | - |
+
+  The 23 Nov build on the A4000 (`28912bb`, bursts not yet in): M NaCl216 5.20-5.31, NbCl5 34.0: slower than
+  every side of today's fixed build. The earlier note of 3.31 ms for 23 Nov on the A4000 is not reproduced
+  (not followed up).
+- Gates (the new defaults, `lib-bd`, leto, `tools/dev/test_gate.py --ref-device cpu`): POLAR-1-S oxide 6 / 6, POLAR-1-M oxide 18 / 18 (each conv
+  variant). POLAR-1-L: NaCl and NbCl5 pass; both SrTiO3 cells fail with the backbone's part on, off, and with
+  both parts off alike (dF 8.5e3 / 8.5e3 / 7.6e3 and 1.0e10 / 6.4e9 / 4.9e9 eV/A): MACE's own float32 reference
+  misses its float64 one there by 4.4e3 and 9.6e8 eV/A (280 eV/atom), so POLAR-1-L breaks down on these rattled
+  SrTiO3 cells and the cell cannot gate anything. POLAR-1-S NaCl4096 MD at the new defaults: 17.6 ms/step, stable.
+- Not measured: 12.0 (the local 5060 Ti does no timing; it follows the 9 December screen, 0.82-0.89 with both
+  parts), 8.0 / 9.0 / 10.0 (no compute units; stay off).
+- Status: DEFAULT on 12.0, 8.9 and 8.6.
+- Sources: `.tmp_o/h2ab/`; results on leto in `/mnt/homes/zwingel/loupmd-h2ab/g9*.txt`, `g10*.txt`.
+
+<a id="pol-w2-half-overflow"></a>
+#### pol-w2-half-overflow: the W_2 two-half GEMMs overflow on POLAR-1-S; MD did not notice (11 December 2026)
+- Switch: for a long-range model `LOUP_W2T_HALF` / `LOUP_W2F_HALF` run only when set to 1 and the backbone's
+  `LOUP_POLAR_H2` part is on (`two_half_switch_lr`, `src/generic.cu`); before, they came with that part at the
+  per-GPU short-range default. `run_md_loop` (`src/engine.cu`) ends a block with an error when the kinetic energy
+  is non-finite and drops the two-half GEMMs (`drop_hybrid`).
+- Found: the screen's POLAR-1-S NaCl4096 sides with the backbone's part on reported T = NaN after 1,636 steps
+  (100 + 6 x 256), no rebuilds and no error; the energy check at the block's end saw a finite energy.
+- Probe (`.tmp_o/h2ab/probe_s.py`, NaCl n^3 conventional cells, 0.05 A Gaussian noise, one evaluate then 400
+  Langevin steps): POLAR-1-S overflows from n = 6 (1,728 atoms; the evaluate catches it, drops the halves and
+  repeats the pass); POLAR-1-M and -L never, up to 4,096 atoms. POLAR-1-S's large forces there are the model's: the
+  MACE float64 CPU reference agrees (max|F| 0.5602 / 5.1167 / 25.4833 eV/A at 216 / 1,728 / 4,096 atoms, the
+  engine 0.5602 / 5.1167 / 25.4838).
+- The halves' share (Ada, LR1 BB1 with / without): M NaCl216 2.92 / 3.00, NbCl5 22.1 / 23.3, S 1.29 / 1.32, L 5.60
+  / 5.70: 0.95-0.98 of the step. Opt-in for M / L where the gain matters and the operands stay in range.
+- Check: the fixed MD (`lib-kc`) on POLAR-1-S NaCl4096 with `LOUP_POLAR_H2=1` and the halves raises "non-finite
+  velocities after the MD block" in the warm-up block.
+- Status: FIX.
+- Sources: `.tmp_o/h2ab/probe_s.py`, `ref_s.py`, `kc_test.sh`; leto `probe_s.txt`, `ref_s.txt`, `g10_probe.txt`,
+  `kc_test.txt`.
+
+<a id="pol-mesh-fp32"></a>
+#### pol-mesh-fp32: MACE-POLAR-1's k-space mesh in FP32 (11 December 2026)
+- Switch: `LOUP_POLAR_MESH_FP32` (`src/polar_mesh.cu`, `src/polar.cu`; `cufftExecR2C` / `C2R` loaded as optional
+  symbols in `src/pme_common.cuh`). Replaces the owner's FP64 choice "3a" for the grid and transforms (owner, 11 Dec:
+  FP32 if it passes the 3x gate). Stays FP64: the k-space factors, the energy and virial sums, the gathers' stencil
+  sums. Default on 12.0 / 8.9 / 8.6 (FP64 at 1/64 rate); a default FP32 mesh falls back to FP64 on a cuFFT without
+  R2C / C2R.
+- Unit check (`tests/gpu/test_polar_mesh.py`, POLAR-1-S NaCl 216, rattled cubic and sheared): FP32 mesh vs FP64 mesh
+  dE/N <= 1.2e-8 eV, max dF <= 6.5e-7 eV/A, max dS <= 2.7e-9 eV/A^3; vs the direct sum alike.
+- Gates (leto, `test_gate.py --ref-device cpu`, k-space forced to the mesh, FP64 then FP32): POLAR-1-S 6/6 and 6/6
+  (worst force ratio 1.71 / 1.64), M 18/18 and 18/18, L NaCl and NbCl5 pass both ways; L SrTiO3 c0 / c1 fail both
+  ways alike (the float32 reference's breakdown, [pol-h2-bb-default](#pol-h2-bb-default)).
+- Timing (leto RTX 4000 Ada, shared at ~27% by another user's job, POLAR-1-M Langevin 300 K, `bench_family.py`,
+  mirrored order, a fresh plan folder per run; ms/step):
+
+  | Cell | direct | FP64 mesh | FP32 mesh |
+  | --- | --- | --- | --- |
+  | NaCl 4,096 | 52.60 / 52.61 | 56.18 / 56.10 | 53.84 / 53.79 |
+  | NaCl 13,824 | 209.2 / 209.4 | 191.6 / 191.8 | 180.7 / 180.7 |
+
+  FP32 takes 0.96 / 0.94 of the FP64 mesh's step; the crossover against the direct sum moves below 13,824 but stays
+  above 4,096 on this GPU (`auto` times both per size).
+- Not measured: 12.0 (no local timing), 8.6 (coraline busy), 8.0 / 9.0 / 10.0 (no CU; they keep FP64).
+- Status: DEFAULT (12.0, 8.9, 8.6).
+- Sources: `.tmp_o/h2ab/m32_build.sh`, `m32_test.sh`, `go_m32.sh`; leto `m32_test.txt`, `gm32_pm_nacl4096.txt`,
+  `gm32_pm_nacl13824.txt`.
+
+<a id="pol-mesh-keep-deriv"></a>
+#### pol-mesh-keep-deriv: the reverse of the mesh's features without rebuilding the fields (12 December 2026)
+- Source: "LoupMD foundation kernels | Where another factor of two could come from" (review of 11 Dec 2026, section 7;
+  assessment in `plans/kernel-research-assessment-20261211.md`): the receiver's term of the features' reverse needs
+  only the fields' local derivatives at the atom.
+- Change (`src/polar_mesh.cu`): `features` gathers the two fields with `MODE 3`, which also writes the u-space
+  gradient (3) and Hessian (6) in FP64 per atom, spin and width (`PolarMesh::kDerivPerAtom` = 36 doubles per atom and
+  SCF step, `[ch][s][9][N]`; `src/polar.cu` keeps one slot per SCF step in `mderiv`). `features_bwd` applies them with
+  `pm_recv_kernel` (the same `multipole_force` arithmetic as the old `MODE 2` gathers) instead of two inverse
+  transforms and two Hessian gathers per spin, and spreads and transforms the charges only when the virial is asked
+  for (the radial virial needs their spectrum). Per spin the reverse goes from 3 D2Z + 3 Z2D to 2 + 1 (3 + 1 with
+  stress); per POLAR-1 call with two SCF steps, 38 transforms -> 26 (30 with stress). Memory: 576 B per atom.
+- Exactness: the kept derivatives are the numbers the old reverse rebuilt (same spectra, same stencil sums). With
+  the FP64 mesh, POLAR-1-S's gate rows and POLAR-1-L's SrTiO3 c1 row repeat the old build's digits; forces-only vs
+  with-stress calls agree to 3e-8 (FP64) / 1e-7 (FP32) eV/A (`tests/gpu/test_polar_mesh.py`).
+- Gates (leto, CPU references, mesh forced): POLAR-1-S 6/6 and M 18/18 with FP32 and FP64; L as before (NaCl / NbCl5
+  pass, SrTiO3 the reference's breakdown). POLAR GPU tests 47 pass.
+- Timing (leto RTX 4000 Ada, shared ~27%, POLAR-1-M Langevin 300 K, forces only, FP32 mesh forced; 99d959b's library
+  against this one, mirrored order, a fresh plan folder per run; ms/step):
+
+  | Cell | before | after | direct (after) |
+  | --- | --- | --- | --- |
+  | NaCl 4,096 | 53.66 / 53.87 | 52.13 / 52.39 | 52.43 / 52.89 |
+  | NaCl 13,824 | 180.72 / 180.71 | 177.16 / 176.87 | 209.26 / 208.68 |
+
+  0.97 / 0.98 of the step: smaller than the review's FP64-era estimate because the FP32 transforms are cheap now; at
+  4,096 atoms the mesh now ties the direct sum (`auto` picks per size).
+- Status: DEFAULT (every GPU; no switch).
+- Sources: `.tmp_o/h2ab/kd_build.sh`, `go_kd.sh`; leto `kd_test.txt`, `gkd_pm_nacl4096.txt`, `gkd_pm_nacl13824.txt`.
+
+<a id="gen-first-short-bond"></a>
+#### gen-first-short-bond: a low-rank layer-0 table above 2.4 A with a full short-bond correction (12 December 2026)
+- Source: review "LoupMD foundation kernels" (11 Dec 2026), section 3: fit the layer-0 message M(r) = h(r) C_s (the
+  radial chain's 64 hidden columns times the sender's four `first_C0` blocks) with one rank-k basis per sender above
+  r0 = 2.4 A, keep the full table below (Hermite blend 2.2-2.4 A). Its rule: build only if k <= 32 holds at 2.4 A
+  with slopes. Earlier: S90 (`gen-first-hidden-k0-align`, full range 0.3-6 A: rank 42-63 at float32 rounding).
+- Falsifier (CPU, float64, `.tmp_o/h2ab/falsify_rank.py` / `falsify_l0.py` on leto; OMAT-0 medium, SrTiO3 species):
+  per sender, the stack of M over all receivers and r in [r0, 6 A] (600 points) with 0.1 A x slopes, rank needed for
+  a relative Frobenius error (Eckart-Young, the best any basis can do):
+
+  | r0 | 1e-4 | 1e-5 | 1e-6 | 1e-7 |
+  | --- | --- | --- | --- | --- |
+  | 1.6 A | 35-38 | 46-51 | 56-59 | 62-64 |
+  | 2.4 A | 29-32 | 38-41 | 47-51 | 55-59 |
+  | 2.8 A | 27-29 | 36-37 | 44-46 | 51-54 |
+
+- Verdict: k <= 32 only at 1e-4, about 100x looser than the gates (forces within ~3x of the float32 reference's own
+  error, ~1e-6 relative). At 1e-6 the layer-0 K shrinks 20-25% at best (703 + 773 us of an 8.0 ms 5060 Ti step in
+  S90's profile: under 4% before the correction pass, which in SrTiO3 touches ~80% of the receivers: Ti-O is
+  1.95 A). Not built.
+- Status: REJECTED.
+
+<a id="pol-mesh-window-retune"></a>
+#### pol-mesh-window-retune: coarser mesh / higher order, and the auto crossover, after the cheaper reverse (12 December 2026)
+- Source: review "LoupMD foundation kernels" (11 Dec 2026), section 7, second half (a coarser window) and its note
+  to retune the mesh / direct crossover on a forward + backward pair.
+- Coarse window (leto, POLAR-1-M, FP32 mesh forced, `.tmp_o/h2ab/mesh_window.py`, `go_mw2.sh`): against the direct
+  sum on rattled NaCl 4,096, max dF 4.4-5.8e-6 eV/A for every setting from 0.7 A / order 8 (default) to 1.2 A / order
+  10 (the floor is not the mesh). MD ms/step, ABBA: 13,824 atoms 0.7/8 176.7 / 177.5, 0.9/8 177.0 / 177.2, 1.0/10
+  183.5 / 183.6, 1.2/10 183.5 / 183.4; 4,096 atoms 52.26 / 52.35, 51.99 / 51.91, 54.54 / 54.45, 54.42 / 54.39.
+  Order 10 costs 4%; 0.9 A ties. Not adopted.
+- Crossover (`ks_probe.py`, `go_ks.sh`, `go_ks2.sh`): auto (forward-only timing) picks the direct sum at 1,000-4,096
+  atoms and the mesh at 8,000 / 13,824; forced MD: direct faster by 14 / 8 / 3.5% at 1,000 / 1,728 / 2,744 atoms,
+  tie at 4,096 (mesh 0.1-0.5% ahead), mesh ahead by 8 / 18% at 8,000 / 13,824. A forward + backward tuner would gain
+  < 0.5%. Not built.
+- Status: REJECTED (both).
+
+<a id="pol-w2-half-m-overflow"></a>
+#### pol-w2-half-m-overflow: POLAR-1-M's W_2 two-half GEMMs overflow too, at 13,824 atoms (12 December 2026)
+- Why: today's POLAR-1-M MD is still slower than on 23 Nov (`28912bb`, leto ABBA: NaCl216 2.92 vs 3.00, NbCl5 21.7
+  vs 23.2, NaCl 4,096 49.2 vs 52.5 ms/step); the opt-in halves ([pol-w2-half-overflow](#pol-w2-half-overflow)) are
+  the known part of it.
+- Halves on (`LOUP_W2T_HALF=1 LOUP_W2F_HALF=1`, lib 32fbace, ABBA): M NaCl216 3.005 / 2.993 -> 2.923 / 2.945, NbCl5
+  23.28 / 23.16 -> 22.03 / 22.02; L NaCl216 5.71 / 5.67 -> 5.59 / 5.59.
+- Probe (`probe_s.py`, 0.05 A noise, single point + 400 Langevin steps, halves on): M passes at 4,096 and 8,000 atoms
+  and overflows at 13,824 (the first evaluate catches it and drops them); L passes at all three.
+- Verdict: a default for M (or L) needs either an MD block that rolls back and reruns without the halves, or a
+  per-call scale for the split; owner's call. Stays opt-in.
+- Status: OPEN.
+
+<a id="gen-fixed-substrate"></a>
+#### gen-fixed-substrate: reuse the unchanged region's energy gradient under a fixed substrate (12 December 2026)
+- Source: review "LoupMD foundation kernels" (11 Dec 2026), section 8; list5 idea 6 (frozen bulk) was set aside only
+  for lacking a fixed-atom path, which exists now.
+- Falsifier (geometry, `.tmp_o/h2ab/substrate_frac.py`): SrTiO3 (001) slabs 8 x 8 cells wide, top m cells mobile;
+  atoms inside the receptive field (interaction layers x r_max) of any mobile atom must be recomputed each step:
+  8 cells thick 57-62% (m = 2) / 82-88% (m = 4); 12 cells 38-42% / 55-58%; 20 cells 23-25% / 33-35% (2 x 5 A and
+  2 x 6 A models). Upper bound on the saving, before cache invalidation and the edges into the moving region.
+- Verdict: worth it only for thick substrates with a thin mobile layer (up to 3-4x); a feature with heavy
+  bookkeeping, not a general speedup. Not built: waits for the owner's call on such workloads.
+- Status: OPEN (owner's call).
+
+<a id="gen-ffma2-census"></a>
+#### gen-ffma2-census: does nvcc already pair the backward conv's FMAs on sm_100a? (12 December 2026)
+- Source: review "LoupMD foundation kernels" (11 Dec 2026), section 4 (B200: two paths' FMAs per channel as one FFMA2;
+  its own ceiling 1.048x on the old mix). `__ffma2_rn` / `__fadd2_rn` are in CUDA 13.2's `crt/sm_100_rt.h`.
+- Census (offline, leto CPU, `.tmp_o/h2ab/ffma2_census.sh`: `nvcc -O3 -arch=sm_100a -cubin src/generated_generic.cu`,
+  SASS counts per kernel): every `gconv_bwd_L0 / L1 / L1s / L1sr / L2lp / L2` instantiation has 0 FFMA2, 0 FMUL2,
+  0 FADD2; FFMA is 86-94 of 528-656 (L0), 220-250 of 816-1192 (L1), 342-377 of 1312-1688 (L2) instructions. So
+  nvcc does not pair them by itself, and hand pairing could remove at most half the FFMAs: <= ~13% of a kernel's
+  issue slots, before the packing moves.
+- Status: BLOCKED (0 compute units, 12 Dec 2026): worth one B200 job only with other B200 work.
+
+<a id="gen-channel-map-rank"></a>
+#### gen-channel-map-rank: one narrow sender projection for all conv paths' channel maps (12 December 2026)
+- Source: same review, section 2 (lowest confidence by its own account). Earlier: list5 #2 (flat spectra), list18
+  #2 / #3 (PCA, low rank).
+- Falsifier (CPU, float64, `.tmp_o/h2ab/falsify_rank.py`; OMAT-0 medium, SrTiO3 species, layer 1): G_a = U_a
+  [sum_p (V_p V_p^T) o (R_p^T R_p)] U_a^T with U_a = W_up_a, R_p the path's radial weights (values and 0.1 A x slopes,
+  all ordered pairs, 400 radii in [1, 6] A), V_p its W_lin rows; lower bound on the relative error of any rank-k
+  common projection sqrt(sum_{i>k} lambda_i / trace):
+
+  | sender degree | k = 16 | 32 | 48 | 64 | 96 |
+  | --- | --- | --- | --- | --- | --- |
+  | 0 | 0.62 | 0.42 | 0.28 | 0.19 | 0.06 |
+  | 1 | 0.65 | 0.46 | 0.31 | 0.21 | 0.08 |
+
+- Verdict: the review's stop rule (large at 32 / 48) holds with a wide margin; the bound is optimistic, so the real
+  error is larger. Not built.
+- Status: REJECTED.
 
 ### Measurements without a switch
 

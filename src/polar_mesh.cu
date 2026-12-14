@@ -8,7 +8,9 @@
 // over the full k-set (the direct sum's half space with its weights, doubled). On the mesh T ~ b F, F the D2Z
 // transform of the spread values and |b|^2 the Euler-spline moduli B, so every chain spread -> multiply -> gather
 // carries B once. Weights in float from the fixed-point fractions, mesh sums and FFTs in FP64 (the D3 mesh's split,
-// owner's choice 3a). The virial: the radial factors per mesh point plus the strain of the Cartesian derivatives in
+// owner's choice 3a), or with LOUP_POLAR_MESH_FP32=1 a float grid, float spreads and R2C / C2R transforms (owner,
+// 11 December 2026: FP32 if it passes the 3x gate); the k-space factors, the energy and virial sums and the gathers'
+// stencil sums stay double either way. The virial: the radial factors per mesh point plus the strain of the Cartesian derivatives in
 // the dipole and l = 1 stencils, gathered per atom (positions strain with the cell at fixed fractions).
 #include "polar_mesh.hpp"
 
@@ -66,9 +68,9 @@ __device__ __forceinline__ void cart_vec(const float* s, double a1, double (&v)[
 }
 
 // grid += a0 s W + (a1 p) . grad_r W for each atom: s = src[i][off], p the Cartesian vector of src[i][off + 1 .. 3]
-template <int P>
+template <int P, class R>
 __global__ LOUP_HIP_BOUNDS(128) void pm_spread_kernel(int N, PmeP p, const unsigned* __restrict__ frac, const float* __restrict__ src,
-                                 int stride, int off, double a0, double a1, double* __restrict__ grid) {
+                                 int stride, int off, double a0, double a1, R* __restrict__ grid) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
     int base[3];
@@ -89,8 +91,42 @@ __global__ LOUP_HIP_BOUNDS(128) void pm_spread_kernel(int N, PmeP p, const unsig
             const float c2 = pa[2] * m[0][x] * m[1][y];
             const size_t row = ((size_t)gx * p.d.k[1] + gy) * p.d.k[2];
             for (int z = 0; z < P; ++z)
-                atomicAdd(&grid[row + (base[2] + z) % p.d.k[2]], (double)(c0 * m[2][z] + c2 * dm[2][z]));
+                atomicAdd(&grid[row + (base[2] + z) % p.d.k[2]], (R)(c0 * m[2][z] + c2 * dm[2][z]));
         }
+    }
+}
+
+// The forces and virial of a multipole (s, p) = (a0 src[0], a1 cart(src[1..3])) sitting in a field with u-space gradient
+// g and Hessian h (h: uu 00 01 02 11 12 22) at atom i: dE/dr = s grad phi + Hess phi p; vir = sym(-p (x) grad phi)
+__device__ __forceinline__ void multipole_force(const PmeP& p, int i, const double (&g)[3], const double (&h)[6],
+                                                const float* __restrict__ s, double a0, double a1,
+                                                double* __restrict__ forces, bool want_vir, double (&vir)[6]) {
+    double gc[3];
+#pragma unroll
+    for (int c = 0; c < 3; ++c) gc[c] = p.J[3 * c] * g[0] + p.J[3 * c + 1] * g[1] + p.J[3 * c + 2] * g[2];
+    const double s0 = a0 * s[0];
+    double v[3];
+    cart_vec(s, a1, v);
+    // Hessian in u -> Cartesian: Hc[c][e] = sum_ab J[c][a] J[e][b] h[a][b]
+    const double hu[3][3] = {{h[0], h[1], h[2]}, {h[1], h[3], h[4]}, {h[2], h[4], h[5]}};
+    double hv[3] = {0, 0, 0};  // sum_b hu[a][b] (J^T v)_b
+    double jv[3];
+#pragma unroll
+    for (int b = 0; b < 3; ++b) jv[b] = p.J[b] * v[0] + p.J[3 + b] * v[1] + p.J[6 + b] * v[2];
+#pragma unroll
+    for (int a = 0; a < 3; ++a) hv[a] = hu[a][0] * jv[0] + hu[a][1] * jv[1] + hu[a][2] * jv[2];
+#pragma unroll
+    for (int c = 0; c < 3; ++c) {
+        const double de = s0 * gc[c] + p.J[3 * c] * hv[0] + p.J[3 * c + 1] * hv[1] + p.J[3 * c + 2] * hv[2];
+        atomicAdd(forces + 3 * i + c, -de);
+    }
+    if (want_vir) {
+        vir[0] += -v[0] * gc[0];
+        vir[1] += -0.5 * (v[1] * gc[0] + v[0] * gc[1]);
+        vir[2] += -0.5 * (v[2] * gc[0] + v[0] * gc[2]);
+        vir[3] += -v[1] * gc[1];
+        vir[4] += -0.5 * (v[2] * gc[1] + v[1] * gc[2]);
+        vir[5] += -v[2] * gc[2];
     }
 }
 
@@ -98,11 +134,14 @@ __global__ LOUP_HIP_BOUNDS(128) void pm_spread_kernel(int N, PmeP p, const unsig
 // MODE 0 (features): out[i][out_off + 0] = a0 phi, out[i][out_off + 1 + m] = a1 d_dir(m) phi.
 // MODE 1 (charge adjoint): as MODE 0 but added (dq), and the forces of the source multipole (s, p) at the atom.
 // MODE 2 (feature adjoint): the forces only. Forces: dE/dr = s grad phi + Hess phi p; virial += sym(-p (x) grad phi).
-template <int P, int MODE>
-__global__ LOUP_HIP_BOUNDS(128) void pm_gather_kernel(int N, PmeP p, const unsigned* __restrict__ frac, const double* __restrict__ phi,
+// MODE 3 (features, kept for the reverse): as MODE 0, and the u-space gradient and Hessian into save[j * N + i]
+// (j = 0..2 gradient, 3..8 Hessian), so the reverse needs neither this field again nor its inverse transform
+// (after "LoupMD foundation kernels", 11 Dec 2026, section 7: the receiver needs only local derivatives).
+template <int P, int MODE, class R>
+__global__ LOUP_HIP_BOUNDS(128) void pm_gather_kernel(int N, PmeP p, const unsigned* __restrict__ frac, const R* __restrict__ phi,
                                  const float* __restrict__ src, int stride, int off, double a0, double a1,
                                  float* __restrict__ out, int out_stride, int out_off, double* __restrict__ forces,
-                                 double* __restrict__ virial) {
+                                 double* __restrict__ virial, double* __restrict__ save = nullptr) {
     constexpr bool H = MODE > 0;
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     double vir[6] = {0, 0, 0, 0, 0, 0};
@@ -118,7 +157,7 @@ __global__ LOUP_HIP_BOUNDS(128) void pm_gather_kernel(int N, PmeP p, const unsig
                 const size_t row = ((size_t)gx * p.d.k[1] + gy) * p.d.k[2];
                 double sz = 0.0, sdz = 0.0, sd2z = 0.0;
                 for (int z = 0; z < P; ++z) {
-                    const double q = phi[row + (base[2] + z) % p.d.k[2]];
+                    const double q = (double)phi[row + (base[2] + z) % p.d.k[2]];
                     sz += q * m[2][z];
                     sdz += q * dm[2][z];
                     if (H) sd2z += q * d2m[2][z];
@@ -138,49 +177,59 @@ __global__ LOUP_HIP_BOUNDS(128) void pm_gather_kernel(int N, PmeP p, const unsig
                 }
             }
         }
-        double gc[3];
+        if (MODE != 2) {
+            double gc[3];
 #pragma unroll
-        for (int c = 0; c < 3; ++c) gc[c] = p.J[3 * c] * g[0] + p.J[3 * c + 1] * g[1] + p.J[3 * c + 2] * g[2];
-        if (MODE <= 1) {
+            for (int c = 0; c < 3; ++c) gc[c] = p.J[3 * c] * g[0] + p.J[3 * c + 1] * g[1] + p.J[3 * c + 2] * g[2];
             float* o = out + (size_t)i * out_stride + out_off;
             const double vals[4] = {a0 * f0, a1 * gc[1], a1 * gc[2], a1 * gc[0]};
-            if (MODE == 0) {
-#pragma unroll
-                for (int j = 0; j < 4; ++j) o[j] = (float)vals[j];
-            } else {
+            if (MODE == 1) {
 #pragma unroll
                 for (int j = 0; j < 4; ++j) o[j] += (float)vals[j];
+            } else {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) o[j] = (float)vals[j];
             }
         }
-        if (H) {
-            const float* s = src + (size_t)i * stride + off;
-            const double s0 = a0 * s[0];
-            double v[3];
-            cart_vec(s, a1, v);
-            // Hessian in u -> Cartesian: Hc[c][e] = sum_ab J[c][a] J[e][b] h[a][b]
-            const double hu[3][3] = {{h[0], h[1], h[2]}, {h[1], h[3], h[4]}, {h[2], h[4], h[5]}};
-            double hv[3] = {0, 0, 0};  // sum_b hu[a][b] (J^T v)_b
-            double jv[3];
+        if (MODE == 3) {
 #pragma unroll
-            for (int b = 0; b < 3; ++b) jv[b] = p.J[b] * v[0] + p.J[3 + b] * v[1] + p.J[6 + b] * v[2];
+            for (int j = 0; j < 3; ++j) save[(size_t)j * N + i] = g[j];
 #pragma unroll
-            for (int a = 0; a < 3; ++a) hv[a] = hu[a][0] * jv[0] + hu[a][1] * jv[1] + hu[a][2] * jv[2];
+            for (int j = 0; j < 6; ++j) save[(size_t)(3 + j) * N + i] = h[j];
+        }
+        if (MODE == 1 || MODE == 2)
+            multipole_force(p, i, g, h, src + (size_t)i * stride + off, a0, a1, forces, virial != nullptr, vir);
+    }
+    if ((MODE == 1 || MODE == 2) && virial) {
 #pragma unroll
-            for (int c = 0; c < 3; ++c) {
-                const double de = s0 * gc[c] + p.J[3 * c] * hv[0] + p.J[3 * c + 1] * hv[1] + p.J[3 * c + 2] * hv[2];
-                atomicAdd(forces + 3 * i + c, -de);
-            }
-            if (virial) {
-                vir[0] = -v[0] * gc[0];
-                vir[1] = -0.5 * (v[1] * gc[0] + v[0] * gc[1]);
-                vir[2] = -0.5 * (v[2] * gc[0] + v[0] * gc[2]);
-                vir[3] = -v[1] * gc[1];
-                vir[4] = -0.5 * (v[2] * gc[1] + v[1] * gc[2]);
-                vir[5] = -v[2] * gc[2];
-            }
+        for (int c = 0; c < 6; ++c) {
+            const double x = warp_sum_d(vir[c]);
+            if ((threadIdx.x & 31) == 0 && x != 0.0) atomicAdd(virial + c, x);
         }
     }
-    if (H && virial) {
+}
+
+// The reverse's receiver term from the kept derivatives (MODE 3): for both widths s, the feature adjoint's multipole
+// g16[i][off + 4 s ..] (bases c0_s, c1_s) in the field phi_s, as MODE 2 would gather it from phi_s again
+__global__ LOUP_HIP_BOUNDS(128) void pm_recv_kernel(int N, PmeP p, const double* __restrict__ save, const float* __restrict__ g16, int off,
+                               double a00, double a10, double a01, double a11, double* __restrict__ forces,
+                               double* __restrict__ virial) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    double vir[6] = {0, 0, 0, 0, 0, 0};
+    if (i < N) {
+#pragma unroll
+        for (int s = 0; s < 2; ++s) {
+            const double* sv = save + (size_t)s * 9 * N;
+            double g[3], h[6];
+#pragma unroll
+            for (int j = 0; j < 3; ++j) g[j] = sv[(size_t)j * N + i];
+#pragma unroll
+            for (int j = 0; j < 6; ++j) h[j] = sv[(size_t)(3 + j) * N + i];
+            multipole_force(p, i, g, h, g16 + (size_t)i * 16 + off + 4 * s, s ? a01 : a00, s ? a11 : a10, forces,
+                            virial != nullptr, vir);
+        }
+    }
+    if (virial) {
 #pragma unroll
         for (int c = 0; c < 6; ++c) {
             const double x = warp_sum_d(vir[c]);
@@ -224,106 +273,151 @@ __device__ __forceinline__ void flush6(double (&v)[6], double* __restrict__ out)
     }
 }
 
+// A complex of the spectrum's type (cufftDoubleComplex, or cufftComplex on the FP32 mesh) from double parts
+template <class C>
+__device__ __forceinline__ C cpx(double x, double y) {
+    C r;
+    r.x = static_cast<decltype(r.x)>(x);
+    r.y = static_cast<decltype(r.y)>(y);
+    return r;
+}
+
 // features: X_s = K_s F, K_s = FC B e_d e_s / (vol k^2); X0 -> G0, X1 -> F (in place)
-__global__ LOUP_HIP_BOUNDS(128) void pm_kfwd_kernel(PmeP p, const double* b0, const double* b1, const double* b2,
-                               cufftDoubleComplex* __restrict__ F, cufftDoubleComplex* __restrict__ X0) {
+template <class C>
+__global__ LOUP_HIP_BOUNDS(128) void pm_kfwd_kernel(PmeP p, const double* b0, const double* b1, const double* b2, C* __restrict__ F,
+                               C* __restrict__ X0) {
     const long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     const long long total = (long long)p.d.k[0] * p.d.k[1] * (p.d.k[2] / 2 + 1);
     if (t >= total) return;
     double k[3], k2, B, w;
     const bool in = kpoint(t, p, b0, b1, b2, k, k2, B, w);
-    const cufftDoubleComplex z = F[t];
+    const double zx = F[t].x, zy = F[t].y;
     double K0 = 0.0, K1 = 0.0;
     if (in) {
         const double base = p.FC * B / (p.vol * k2);
         K0 = base * exp(-0.5 * k2 * (p.sd2 + p.sf2[0]));
         K1 = base * exp(-0.5 * k2 * (p.sd2 + p.sf2[1]));
     }
-    X0[t] = make_cuDoubleComplex(K0 * z.x, K0 * z.y);
-    F[t] = make_cuDoubleComplex(K1 * z.x, K1 * z.y);
+    X0[t] = cpx<C>(K0 * zx, K0 * zy);
+    F[t] = cpx<C>(K1 * zx, K1 * zy);
 }
 
 // energy: E += w C |F|^2 / 2, C = FC B e_d^2 / (vol k^2); F <- C F (in place: its inverse is dE/dQ)
-__global__ LOUP_HIP_BOUNDS(128) void pm_kenergy_kernel(PmeP p, const double* b0, const double* b1, const double* b2,
-                                  cufftDoubleComplex* __restrict__ F, double* __restrict__ energy,
-                                  double* __restrict__ virial) {
+template <class C>
+__global__ LOUP_HIP_BOUNDS(128) void pm_kenergy_kernel(PmeP p, const double* b0, const double* b1, const double* b2, C* __restrict__ F,
+                                  double* __restrict__ energy, double* __restrict__ virial) {
     const long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     const long long total = (long long)p.d.k[0] * p.d.k[1] * (p.d.k[2] / 2 + 1);
     double e = 0.0, v[6] = {0, 0, 0, 0, 0, 0};
     if (t < total) {
         double k[3], k2, B, w;
         const bool in = kpoint(t, p, b0, b1, b2, k, k2, B, w);
-        const cufftDoubleComplex z = F[t];
-        double C = 0.0;
+        const double zx = F[t].x, zy = F[t].y;
+        double Ck = 0.0;
         if (in) {
-            C = p.FC * B * exp(-k2 * p.sd2) / (p.vol * k2);
-            e = 0.5 * w * C * (z.x * z.x + z.y * z.y);
+            Ck = p.FC * B * exp(-k2 * p.sd2) / (p.vol * k2);
+            e = 0.5 * w * Ck * (zx * zx + zy * zy);
             if (virial) radial_virial(e, 2.0 * p.sd2, k, k2, v);
         }
-        F[t] = make_cuDoubleComplex(C * z.x, C * z.y);
+        F[t] = cpx<C>(Ck * zx, Ck * zy);
     }
     const double es = warp_sum_d(e);
     if ((threadIdx.x & 31) == 0 && es != 0.0) atomicAdd(energy, es);
     if (virial) flush6(v, virial);
 }
 
-// features reverse: G0 <- K0 G0 + K1 G1 (dE/dQ's spectrum), G1 <- K0 F, F <- K1 F (the forward fields again);
-// virial += sum_s w K_s Re(F conj G_s) ((2 / k^2 + sd2 + sf2_s) k k - I)
+// features reverse: G0 <- K0 G0 + K1 G1 (dE/dQ's spectrum); with the virial (F the charges' spectrum, read only then)
+// virial += sum_s w K_s Re(F conj G_s) ((2 / k^2 + sd2 + sf2_s) k k - I). The forward fields K_s F are not rebuilt:
+// their receiver term comes from the derivatives the forward gather kept (pm_recv_kernel).
+template <class C>
 __global__ LOUP_HIP_BOUNDS(128) void pm_kbwd_kernel(PmeP p, const double* b0, const double* b1, const double* b2,
-                               cufftDoubleComplex* __restrict__ F, cufftDoubleComplex* __restrict__ G0,
-                               cufftDoubleComplex* __restrict__ G1, double* __restrict__ virial) {
+                               const C* __restrict__ F, C* __restrict__ G0, const C* __restrict__ G1,
+                               double* __restrict__ virial) {
     const long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     const long long total = (long long)p.d.k[0] * p.d.k[1] * (p.d.k[2] / 2 + 1);
     double v[6] = {0, 0, 0, 0, 0, 0};
     if (t < total) {
         double k[3], k2, B, w;
         const bool in = kpoint(t, p, b0, b1, b2, k, k2, B, w);
-        const cufftDoubleComplex f = F[t], g0 = G0[t], g1 = G1[t];
+        const double2 g0 = make_double2(G0[t].x, G0[t].y), g1 = make_double2(G1[t].x, G1[t].y);
         double K0 = 0.0, K1 = 0.0;
         if (in) {
             const double base = p.FC * B / (p.vol * k2);
             K0 = base * exp(-0.5 * k2 * (p.sd2 + p.sf2[0]));
             K1 = base * exp(-0.5 * k2 * (p.sd2 + p.sf2[1]));
             if (virial) {
+                const double2 f = make_double2(F[t].x, F[t].y);
                 radial_virial(w * K0 * (f.x * g0.x + f.y * g0.y), p.sd2 + p.sf2[0], k, k2, v);
                 radial_virial(w * K1 * (f.x * g1.x + f.y * g1.y), p.sd2 + p.sf2[1], k, k2, v);
             }
         }
-        G0[t] = make_cuDoubleComplex(K0 * g0.x + K1 * g1.x, K0 * g0.y + K1 * g1.y);
-        G1[t] = make_cuDoubleComplex(K0 * f.x, K0 * f.y);
-        F[t] = make_cuDoubleComplex(K1 * f.x, K1 * f.y);
+        G0[t] = cpx<C>(K0 * g0.x + K1 * g1.x, K0 * g0.y + K1 * g1.y);
     }
     if (virial) flush6(v, virial);
 }
 
 inline unsigned nblk(long long n, int b = 128) { return (unsigned)((n + b - 1) / b); }
 
-template <int P>
+template <int P, class R>
 struct Ops {
     static void spread(cudaStream_t st, int N, const PmeP& p, const unsigned* fr, const float* src, int stride,
-                       int off, double a0, double a1, double* grid) {
+                       int off, double a0, double a1, R* grid) {
         const size_t pts = (size_t)p.d.k[0] * p.d.k[1] * p.d.k[2];
-        CUDA_CHECK_THROW(cudaMemsetAsync(grid, 0, pts * sizeof(double), st));
-        pm_spread_kernel<P><<<nblk(N), 128, 0, st>>>(N, p, fr, src, stride, off, a0, a1, grid);
+        CUDA_CHECK_THROW(cudaMemsetAsync(grid, 0, pts * sizeof(R), st));
+        pm_spread_kernel<P, R><<<nblk(N), 128, 0, st>>>(N, p, fr, src, stride, off, a0, a1, grid);
     }
     template <int MODE>
-    static void gather(cudaStream_t st, int N, const PmeP& p, const unsigned* fr, const double* phi, const float* src,
+    static void gather(cudaStream_t st, int N, const PmeP& p, const unsigned* fr, const R* phi, const float* src,
                        int stride, int off, double a0, double a1, float* out, int out_stride, int out_off,
-                       double* forces, double* virial) {
-        pm_gather_kernel<P, MODE><<<nblk(N), 128, 0, st>>>(N, p, fr, phi, src, stride, off, a0, a1, out, out_stride,
-                                                           out_off, forces, virial);
+                       double* forces, double* virial, double* save = nullptr) {
+        pm_gather_kernel<P, MODE, R><<<nblk(N), 128, 0, st>>>(N, p, fr, phi, src, stride, off, a0, a1, out,
+                                                              out_stride, out_off, forces, virial, save);
     }
 };
 
+// The mesh's real type R and its spectrum type C, with the forward (real -> half spectrum) and inverse transforms
+template <class R>
+struct Prec;
+template <>
+struct Prec<double> {
+    using C = cufftDoubleComplex;
+    static constexpr cufftType kFwd = CUFFT_D2Z, kInv = CUFFT_Z2D;
+    static cufftResult fwd(const pme::CufftApi& a, GpuFftHandle plan, double* in, C* out) { return a.d2z(plan, in, out); }
+    static cufftResult inv(const pme::CufftApi& a, GpuFftHandle plan, C* in, double* out) { return a.z2d(plan, in, out); }
+};
+template <>
+struct Prec<float> {
+    using C = cufftComplex;
+    static constexpr cufftType kFwd = CUFFT_R2C, kInv = CUFFT_C2R;
+    static cufftResult fwd(const pme::CufftApi& a, GpuFftHandle plan, float* in, C* out) { return a.r2c(plan, in, out); }
+    static cufftResult inv(const pme::CufftApi& a, GpuFftHandle plan, C* in, float* out) { return a.c2r(plan, in, out); }
+};
+
+// f(double{}) or f(float{}): the mesh's real type as a tag
+template <class F>
+void dispatch_real(bool fp32, F&& f) {
+    if (fp32) f(float{});
+    else f(double{});
+}
+
 }  // namespace
 
-PolarMesh::PolarMesh(const PolarMeshConsts& c, int order, double spacing_A) : c_(c), order_(order), spacing_(spacing_A) {
+PolarMesh::PolarMesh(const PolarMeshConsts& c, int order, double spacing_A, bool fp32)
+    : c_(c), order_(order), spacing_(spacing_A), fp32_(fp32) {
     if (order != 4 && order != 6 && order != 8 && order != 10)
         throw std::invalid_argument("POLAR mesh: LOUP_POLAR_PME_ORDER must be 4, 6, 8 or 10");
     if (!(spacing_A > 0.05 && spacing_A < 5.0))
         throw std::invalid_argument("POLAR mesh: LOUP_POLAR_MESH_SPACING must be in (0.05, 5) A");
     const pme::CufftApi& api = pme::cufft_api();
     if (!api.error.empty()) throw std::invalid_argument("POLAR mesh (LOUP_POLAR_KSPACE=mesh): " + api.error);
+    if (fp32 && (!api.r2c || !api.c2r))
+        throw std::invalid_argument(
+#if defined(LOUP_HIP)
+            "POLAR mesh: LOUP_POLAR_MESH_FP32=1 needs hipfftExecR2C / hipfftExecC2R, which this hipFFT lacks"
+#else
+            "POLAR mesh: LOUP_POLAR_MESH_FP32=1 needs cufftExecR2C / cufftExecC2R, which this cuFFT lacks"
+#endif
+        );
 }
 
 PolarMesh::~PolarMesh() { destroy(); }
@@ -363,11 +457,11 @@ void PolarMesh::set_cell(const double* cell, const double* inv, double vol, cons
     destroy();
     for (int a = 0; a < 3; ++a) k_[a] = k[a];
     const size_t pts = (size_t)k[0] * k[1] * k[2], half = (size_t)k[0] * k[1] * (k[2] / 2 + 1);
-    CUDA_CHECK_THROW(device_malloc(&grid_, pts * sizeof(double)));
+    const size_t rb = fp32_ ? sizeof(float) : sizeof(double);  // a real; a complex is two
+    CUDA_CHECK_THROW(device_malloc(&grid_, pts * rb));
     void** spec[3] = {&F_, &G0_, &G1_};
-    for (void** s : spec) CUDA_CHECK_THROW(device_malloc(reinterpret_cast<cufftDoubleComplex**>(s),
-                                                         half * sizeof(cufftDoubleComplex)));
-    bytes_ = pts * sizeof(double) + 3 * half * sizeof(cufftDoubleComplex);
+    for (void** s : spec) CUDA_CHECK_THROW(device_malloc(s, half * 2 * rb));
+    bytes_ = pts * rb + 3 * half * 2 * rb;
     for (int a = 0; a < 3; ++a) {
         const std::vector<double> b = pme::pme_moduli(k[a], order_);
         CUDA_CHECK_THROW(device_malloc(&bmod_[a], b.size() * sizeof(double)));
@@ -376,15 +470,15 @@ void PolarMesh::set_cell(const double* cell, const double* inv, double vol, cons
     }
     const pme::CufftApi& api = pme::cufft_api();
     cufftHandle pf = kNullFftHandle, pb = kNullFftHandle;
-    PCF(api.plan3d(&pf, k[0], k[1], k[2], CUFFT_D2Z));
-    if (api.plan3d(&pb, k[0], k[1], k[2], CUFFT_Z2D) != CUFFT_SUCCESS) {
+    PCF(api.plan3d(&pf, k[0], k[1], k[2], fp32_ ? Prec<float>::kFwd : Prec<double>::kFwd));
+    if (api.plan3d(&pb, k[0], k[1], k[2], fp32_ ? Prec<float>::kInv : Prec<double>::kInv) != CUFFT_SUCCESS) {
         api.destroy(pf);
         throw std::runtime_error("POLAR mesh: cuFFT could not plan the inverse transform");
     }
     plan_f_ = pf;
     plan_b_ = pb;
     plans_ = true;
-    bytes_ += 2 * pts * sizeof(double);  // about what the two plans' work areas hold (as the D3 mesh counts them)
+    bytes_ += 2 * pts * rb;  // about what the two plans' work areas hold (as the D3 mesh counts them)
 }
 
 namespace {
@@ -417,27 +511,46 @@ void dispatch_order(int order, F&& f) {
 
 }  // namespace
 
-void PolarMesh::features(cudaStream_t st, int N, const unsigned* fracu, const float* q, float* f16) const {
+void PolarMesh::features(cudaStream_t st, int N, const unsigned* fracu, const float* q, float* f16,
+                         double* deriv) const {
     const PmeP p = make_params(k_, J_, kb_, vol_, c_);
     const pme::CufftApi& api = pme::cufft_api();
     PCF(api.set_stream(plan_f_, st));
     PCF(api.set_stream(plan_b_, st));
-    auto* F = static_cast<cufftDoubleComplex*>(F_);
-    auto* G0 = static_cast<cufftDoubleComplex*>(G0_);
     const long long half = (long long)k_[0] * k_[1] * (k_[2] / 2 + 1);
-    dispatch_order(order_, [&](auto PO) {
-        constexpr int P = decltype(PO)::value;
-        for (int ch = 0; ch < 2; ++ch) {
-            Ops<P>::spread(st, N, p, fracu, q, 8, 4 * ch, c_.d0, c_.d1, grid_);
-            PCF(api.d2z(plan_f_, grid_, F));
-            pm_kfwd_kernel<<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0);
-            PCF(api.z2d(plan_b_, G0, grid_));
-            Ops<P>::template gather<0>(st, N, p, fracu, grid_, nullptr, 0, 0, c_.c0[0], c_.c1[0], f16, 16, ch * 8,
-                                       nullptr, nullptr);
-            PCF(api.z2d(plan_b_, F, grid_));
-            Ops<P>::template gather<0>(st, N, p, fracu, grid_, nullptr, 0, 0, c_.c0[1], c_.c1[1], f16, 16,
-                                       ch * 8 + 4, nullptr, nullptr);
-        }
+    dispatch_real(fp32_, [&](auto RT) {
+        using R = decltype(RT);
+        using PR = Prec<R>;
+        using C = typename PR::C;
+        auto* grid = static_cast<R*>(grid_);
+        auto* F = static_cast<C*>(F_);
+        auto* G0 = static_cast<C*>(G0_);
+        dispatch_order(order_, [&](auto PO) {
+            constexpr int P = decltype(PO)::value;
+            using O = Ops<P, R>;
+            for (int ch = 0; ch < 2; ++ch) {
+                O::spread(st, N, p, fracu, q, 8, 4 * ch, c_.d0, c_.d1, grid);
+                PCF(PR::fwd(api, plan_f_, grid, F));
+                pm_kfwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0);
+                PCF(PR::inv(api, plan_b_, G0, grid));
+                double* d0 = deriv ? deriv + (size_t)(2 * ch) * 9 * N : nullptr;  // [ch][s][9][N]
+                if (d0) {
+                    O::template gather<3>(st, N, p, fracu, grid, nullptr, 0, 0, c_.c0[0], c_.c1[0], f16, 16, ch * 8,
+                                          nullptr, nullptr, d0);
+                } else {
+                    O::template gather<0>(st, N, p, fracu, grid, nullptr, 0, 0, c_.c0[0], c_.c1[0], f16, 16, ch * 8,
+                                          nullptr, nullptr);
+                }
+                PCF(PR::inv(api, plan_b_, F, grid));
+                if (d0) {
+                    O::template gather<3>(st, N, p, fracu, grid, nullptr, 0, 0, c_.c0[1], c_.c1[1], f16, 16,
+                                          ch * 8 + 4, nullptr, nullptr, d0 + (size_t)9 * N);
+                } else {
+                    O::template gather<0>(st, N, p, fracu, grid, nullptr, 0, 0, c_.c0[1], c_.c1[1], f16, 16,
+                                          ch * 8 + 4, nullptr, nullptr);
+                }
+            }
+        });
     });
 }
 
@@ -447,48 +560,61 @@ void PolarMesh::energy(cudaStream_t st, int N, const unsigned* fracu, const floa
     const pme::CufftApi& api = pme::cufft_api();
     PCF(api.set_stream(plan_f_, st));
     PCF(api.set_stream(plan_b_, st));
-    auto* F = static_cast<cufftDoubleComplex*>(F_);
     const long long half = (long long)k_[0] * k_[1] * (k_[2] / 2 + 1);
-    dispatch_order(order_, [&](auto PO) {
-        constexpr int P = decltype(PO)::value;
-        Ops<P>::spread(st, N, p, fracu, qt, 4, 0, c_.d0, c_.d1, grid_);
-        PCF(api.d2z(plan_f_, grid_, F));
-        pm_kenergy_kernel<<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, energy, virial);
-        PCF(api.z2d(plan_b_, F, grid_));
-        Ops<P>::template gather<1>(st, N, p, fracu, grid_, qt, 4, 0, c_.d0, c_.d1, dq, 8, 0, forces, virial);
+    dispatch_real(fp32_, [&](auto RT) {
+        using R = decltype(RT);
+        using PR = Prec<R>;
+        using C = typename PR::C;
+        auto* grid = static_cast<R*>(grid_);
+        auto* F = static_cast<C*>(F_);
+        dispatch_order(order_, [&](auto PO) {
+            constexpr int P = decltype(PO)::value;
+            using O = Ops<P, R>;
+            O::spread(st, N, p, fracu, qt, 4, 0, c_.d0, c_.d1, grid);
+            PCF(PR::fwd(api, plan_f_, grid, F));
+            pm_kenergy_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, energy, virial);
+            PCF(PR::inv(api, plan_b_, F, grid));
+            O::template gather<1>(st, N, p, fracu, grid, qt, 4, 0, c_.d0, c_.d1, dq, 8, 0, forces, virial);
+        });
     });
 }
 
 void PolarMesh::features_bwd(cudaStream_t st, int N, const unsigned* fracu, const float* q, const float* g16,
-                             float* dq, double* forces, double* virial) const {
+                             const double* deriv, float* dq, double* forces, double* virial) const {
     const PmeP p = make_params(k_, J_, kb_, vol_, c_);
     const pme::CufftApi& api = pme::cufft_api();
     PCF(api.set_stream(plan_f_, st));
     PCF(api.set_stream(plan_b_, st));
-    auto* F = static_cast<cufftDoubleComplex*>(F_);
-    auto* G0 = static_cast<cufftDoubleComplex*>(G0_);
-    auto* G1 = static_cast<cufftDoubleComplex*>(G1_);
     const long long half = (long long)k_[0] * k_[1] * (k_[2] / 2 + 1);
-    dispatch_order(order_, [&](auto PO) {
-        constexpr int P = decltype(PO)::value;
-        for (int ch = 0; ch < 2; ++ch) {
-            Ops<P>::spread(st, N, p, fracu, q, 8, 4 * ch, c_.d0, c_.d1, grid_);
-            PCF(api.d2z(plan_f_, grid_, F));
-            Ops<P>::spread(st, N, p, fracu, g16, 16, ch * 8, c_.c0[0], c_.c1[0], grid_);
-            PCF(api.d2z(plan_f_, grid_, G0));
-            Ops<P>::spread(st, N, p, fracu, g16, 16, ch * 8 + 4, c_.c0[1], c_.c1[1], grid_);
-            PCF(api.d2z(plan_f_, grid_, G1));
-            pm_kbwd_kernel<<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0, G1, virial);
-            PCF(api.z2d(plan_b_, G0, grid_));
-            Ops<P>::template gather<1>(st, N, p, fracu, grid_, q, 8, 4 * ch, c_.d0, c_.d1, dq, 8, 4 * ch, forces,
-                                       virial);
-            PCF(api.z2d(plan_b_, G1, grid_));
-            Ops<P>::template gather<2>(st, N, p, fracu, grid_, g16, 16, ch * 8, c_.c0[0], c_.c1[0], nullptr, 0, 0,
-                                       forces, virial);
-            PCF(api.z2d(plan_b_, F, grid_));
-            Ops<P>::template gather<2>(st, N, p, fracu, grid_, g16, 16, ch * 8 + 4, c_.c0[1], c_.c1[1], nullptr, 0,
-                                       0, forces, virial);
-        }
+    dispatch_real(fp32_, [&](auto RT) {
+        using R = decltype(RT);
+        using PR = Prec<R>;
+        using C = typename PR::C;
+        auto* grid = static_cast<R*>(grid_);
+        auto* F = static_cast<C*>(F_);
+        auto* G0 = static_cast<C*>(G0_);
+        auto* G1 = static_cast<C*>(G1_);
+        dispatch_order(order_, [&](auto PO) {
+            constexpr int P = decltype(PO)::value;
+            using O = Ops<P, R>;
+            for (int ch = 0; ch < 2; ++ch) {
+                // the charges' spectrum only for the radial virial: the fields' receiver term below needs none
+                if (virial) {
+                    O::spread(st, N, p, fracu, q, 8, 4 * ch, c_.d0, c_.d1, grid);
+                    PCF(PR::fwd(api, plan_f_, grid, F));
+                }
+                O::spread(st, N, p, fracu, g16, 16, ch * 8, c_.c0[0], c_.c1[0], grid);
+                PCF(PR::fwd(api, plan_f_, grid, G0));
+                O::spread(st, N, p, fracu, g16, 16, ch * 8 + 4, c_.c0[1], c_.c1[1], grid);
+                PCF(PR::fwd(api, plan_f_, grid, G1));
+                pm_kbwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0, G1, virial);
+                PCF(PR::inv(api, plan_b_, G0, grid));
+                O::template gather<1>(st, N, p, fracu, grid, q, 8, 4 * ch, c_.d0, c_.d1, dq, 8, 4 * ch, forces,
+                                      virial);
+                pm_recv_kernel<<<nblk(N), 128, 0, st>>>(N, p, deriv + (size_t)(2 * ch) * 9 * N, g16, ch * 8,
+                                                        c_.c0[0], c_.c1[0], c_.c0[1], c_.c1[1], forces, virial);
+            }
+        });
     });
 }
 

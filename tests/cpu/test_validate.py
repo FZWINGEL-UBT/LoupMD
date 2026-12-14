@@ -102,6 +102,16 @@ def test_a_user_structure_is_gated_as_rattled_copies(tmp_path):
         sets.user_configs([_slab()], config.GateConfig())
 
 
+def test_a_run_at_constant_pressure_gates_two_strained_copies_more():
+    cell = bulk("NaCl", "rocksalt", a=5.64, cubic=True).repeat((2, 2, 2))
+    configs = sets.user_configs([cell], config.GateConfig(strain=0.03), strained=True)
+    assert [name for name, _ in configs] == ["structure0_r0", "structure0_r1", "structure0_s+", "structure0_s-"]
+    for (_, at), factor in zip(configs[2:], (1.03, 0.97)):
+        assert np.allclose(at.cell.array, cell.cell.array * factor)
+        moved = at.positions - cell.positions * factor
+        assert 0.03 < moved.std() < 0.07
+
+
 def _slab():
     slab = bulk("NaCl", "rocksalt", a=5.64, cubic=True)
     slab.pbc = (True, True, False)

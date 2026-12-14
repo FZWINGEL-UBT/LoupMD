@@ -43,8 +43,10 @@ Licences (`LICENCE_TEXT`):
 | ASL | Academic Software License (non-commercial use only), https://github.com/gabor1/ASL |
 | MIT | MIT License |
 
-LoupMD's own code is MIT-licensed. Its engine library holds the integrators that follow ASE and is
-LGPL-2.1-or-later, as ASE is (`NOTICE.md` in the repository). The run report names the model's licence.
+LoupMD's own code is MIT-licensed. The engine library is GPL-2.0-only (its integrators follow LAMMPS; the
+optimisers that follow ASE are LGPL-2.1-or-later); the third-party components and their licences are listed in
+[NOTICE.md](https://github.com/FZWINGEL-UBT/LoupMD/blob/release/v1/NOTICE.md). The run report names the model's
+licence.
 
 ### Elements
 
@@ -131,7 +133,8 @@ blocks.
 Version 0.0.1 also had kernels specialised to the architecture of MACE-OMAT-0 medium (`omat0-medium`). They were
 retired once the generic kernels had overtaken them: `generic=` in `loupmd.bundles` and the variable `LOUP_GENERIC`
 are accepted and ignored, and `loupmd validate --specialised` is refused. The tiled execution of large cells runs
-short-range models only: the `polar1-*` models have no tiled mode ([Large cells](../guide/large-cells.md)).
+both short-range models and MACE-POLAR-1 (`polar1-*`); for POLAR-1 the long-range part runs on the whole cell and
+chunks its per-atom work where the whole does not fit (`LOUP_POLAR_CHUNK`, see [Large cells](../guide/large-cells.md)).
 
 The library carries the kernels of the models its release was built from. A model whose symmetric contraction has
 no kernels in the library raises `UnsupportedModel`, which names the missing kernel signature.

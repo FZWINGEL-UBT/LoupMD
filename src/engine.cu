@@ -526,7 +526,8 @@ __global__ void baoab_nvt_fixcom_apply_kernel(
 
 // Scalars an integrator carries from step to step and a restart needs (the state block holds all of them):
 // CSVR: [0] the energy the thermostat has transferred. Nose-Hoover chain: [0] minus the chain's energy, then eta
-// and p_eta of each thermostat (nhc_half_kernel). The other slots are for the integrators to come.
+// and p_eta of each thermostat (nhc_half_kernel). The barostats (kinds 5, 6, 7, 9) keep their piston's or chains'
+// variables here too.
 constexpr int kIntStateSlots = 64;
 constexpr int kIntWorkSlots = 64;  // per-step scratch: CSVR's kinetic energy and alpha; BAOAB NPT's matrices
 
@@ -5248,6 +5249,15 @@ static int run_md_loop(
         loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_ke_f64);
         CUDA_CHECK(cudaMemcpyAsync(&ke, h->d_ke_f64, sizeof(double), cudaMemcpyDeviceToHost, h->stream));
         CUDA_CHECK(cudaStreamSynchronize(h->stream));
+        // A gradient element beyond binary16's range in a two-half backward GEMM (LOUP_W2T_HALF; on POLAR models with
+        // LOUP_POLAR_H2_BB) leaves the energy finite but the forces NaN: POLAR-1-S, NaCl 4096 atoms (11 Dec) ran
+        // 1,636 steps of NaN velocities without an error. The velocities carry it to here.
+        if (!std::isfinite(ke)) {
+            drop_hybrid(h);
+            loup::set_error("non-finite velocities after the MD block (non-finite forces): the state is lost; "
+                            "restart from a saved state");
+            return -1;
+        }
         out_stats->step_ms = std::max(0.0, (double)ms - tune_ms) / n_steps;
         out_stats->rebuilds = rebuilds;
         out_stats->final_potential_energy_ev = h->e0_total + inter_e;

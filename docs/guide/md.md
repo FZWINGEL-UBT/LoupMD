@@ -27,10 +27,11 @@ The Langevin friction defaults to 0.02 per ASE time unit, about 0.002/fs (`--fri
 command line `--thermostat csvr --tau FS` selects Bussi's velocity rescaling (CSVR); its time constant has no
 default. CSVR rescales the velocities it finds, so a structure at rest is refused: draw velocities first (below).
 
-`integrator=` takes any `lm.integrators` record and then decides the ensemble: `NVE`, `Langevin`, `CSVR`,
-`NoseHooverChain`, `Berendsen` (not canonical: for equilibration), and the barostats `LangevinBAOAB`, `MTK` and
-`Berendsen` with a pressure. A thermostat's temperature, friction and time constant have no defaults. A
-`temperature_K=` or `timestep_fs=` that differs from the record's fields is an error.
+`integrator=` takes any `lm.integrators` record and then decides the ensemble: `NVE`, `Langevin`, `BAOAB` (NVT, or
+NPT with `pressure_GPa`), `CSVR`, `NoseHooverChain`, `Berendsen` (not canonical: for equilibration), and the barostats
+`LangevinBAOAB`, `MTK` and `Berendsen` with a pressure. A thermostat's temperature, friction and time constant have no
+defaults. A `temperature_K=` that differs from the record's temperature is an error, and so is any `timestep_fs=` that
+differs from the record's timestep; when a record is given, its timestep is the one used.
 
 ```python
 nhc = lm.integrators.NoseHooverChain(timestep_fs=1.0, temperature_K=300, tdamp_fs=100)
@@ -120,7 +121,8 @@ restart_every=10_000)` passed as `output=`; `loupmd.output.read_thermo` and `rea
 
 ## The accuracy gate
 
-`check="gate"` (`--check gate`) runs the accuracy gate on rattled copies of the structure before the first step:
+`check="gate"` (`--check gate`) runs the accuracy gate on rattled copies of the structure before the first step
+(at constant pressure also on two copies with the cell scaled by 1 +- `GateConfig.strain`, default 0.02):
 energy, forces and stress against MACE in float64 must be within three times MACE float32's own deviation, or below
 0.01 meV/atom, 1e-5 eV/A and 1e-7 eV/A^3. A failed gate raises `GateFailed` and nothing runs. The gate needs the
 export extra (torch, mace-torch); without it `check="gate"` raises `GateUnavailable`, and `check="allow_unavailable"`
@@ -194,7 +196,7 @@ and evaluated once; if any part fails the run is left as it was. Its keywords:
 | `masses` (amu) | `set_masses` | the masses; momenta stay, as in ASE |
 | `species` | `set_species` | the elements, within those of the run's bundle (`elements=` adds more); a changed atom takes the new element's mass |
 | `total_charge`, `spin_multiplicity` | `set_charges` | OMOL-0's and POLAR-1's inputs; the model is loaded again. Per-atom charges are refused |
-| `friction_per_fs` | `set_friction` | the Langevin or BAOAB friction |
+| `friction_per_fs` | `set_friction` | the friction of a `Langevin` or `BAOAB` record |
 
 Every change but the friction sets the engine's state anew; the thermo rows stay on their cadence. Before the first
 `run` an event changes the starting structure. Events are refused while a run is going and after `close()`.

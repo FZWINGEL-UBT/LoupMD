@@ -15,13 +15,15 @@ def add_parser(sub):
                     "each ramp, evenly spaced, plus the final frame), relaxes each at fixed cell and writes the "
                     "minima, a CSV row per frame and a summary into DIR/quench/. An interrupted quench continues.")
     parser.add_argument("directory", metavar="DIR", help="the output directory of a run made with a schedule")
-    parser.add_argument("--min-K", type=float, dest="min_K", help="the lowest target temperature picked from")
-    parser.add_argument("--bin-K", type=float, dest="bin_K", help="the width of a temperature bin")
-    parser.add_argument("--per-bin", type=int, dest="per_bin", help="frames per bin and ramp")
-    parser.add_argument("--fmax", type=float, help="relax until the largest force is below this, eV/A")
+    parser.add_argument("--min-K", type=float, dest="min_K", help="the lowest target temperature picked from "
+                        "(default 500 K; a run's profile may set its own)")
+    parser.add_argument("--bin-K", type=float, dest="bin_K", help="the width of a temperature bin (default 100 K)")
+    parser.add_argument("--per-bin", type=int, dest="per_bin", help="frames per bin and ramp (default 2)")
+    parser.add_argument("--fmax", type=float, help="relax until the largest force is below this, eV/A (default 0.01)")
     parser.add_argument("--optimizer", choices=tuple(quench.OPTIMIZERS), help="default gpu-LBFGS (FastMACE's name; "
                                                                               "LoupMD's LBFGS)")
-    parser.add_argument("--max-steps", type=int, dest="max_steps", help="optimiser steps per frame at most")
+    parser.add_argument("--max-steps", type=int, dest="max_steps", help="optimiser steps per frame at most (default "
+                        "5000)")
     parser.add_argument("--name", default=quench.QUENCH_DIRECTORY, help="the quench's folder in DIR (default "
                                                                         "quench)")
     parser.add_argument("--device", type=int, default=0, metavar="N", help="the GPU index (default 0)")

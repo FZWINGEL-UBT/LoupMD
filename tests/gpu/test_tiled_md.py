@@ -339,7 +339,8 @@ def _pair(at, integrator, steps, caps, env=None, monkeypatch=None):
 @pytest.mark.full
 def test_the_tiled_device_loop_follows_the_whole_systems_thermostat_trajectories(monkeypatch):
     """The device loop of the tiled mode runs the whole-system kernels. CSVR (one global noise draw per step, the
-    same stream), the Nose-Hoover chain and Berendsen follow the whole system's trajectory to float32 force rounding.
+    same stream), the Nose-Hoover chain, Berendsen and BAOAB at 0 K (no noise: the friction's decay alone) follow the
+    whole system's trajectory to float32 force rounding.
     (Langevin draws per device row, and the whole system's rows are sorted by species: same statistics, another
     trajectory; see the next test.)"""
     from loupmd import integrators
@@ -350,7 +351,8 @@ def test_the_tiled_device_loop_follows_the_whole_systems_thermostat_trajectories
     tiled = CapacityConfig(mode="tiled", receivers=2000)
     for it in (integrators.CSVR(timestep_fs=1.0, temperature_K=300.0, tau_fs=50.0),
                integrators.NoseHooverChain(timestep_fs=1.0, temperature_K=300.0, tdamp_fs=50.0),
-               integrators.Berendsen(timestep_fs=1.0, temperature_K=300.0, taut_fs=50.0)):
+               integrators.Berendsen(timestep_fs=1.0, temperature_K=300.0, taut_fs=50.0),
+               integrators.BAOAB(timestep_fs=1.0, temperature_K=0.0, friction_per_fs=0.01)):
         runs = _pair(at, it, 20, {"whole": ("whole", None), "tiled": (tiled, None)}, monkeypatch=monkeypatch)
         (xw, vw, ew, _), (xt, vt, et, on) = runs["whole"], runs["tiled"]
         dx, dv = np.abs(xt - xw).max(), np.abs(vt - vw).max()

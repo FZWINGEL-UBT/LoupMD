@@ -38,9 +38,10 @@ THERMO_ROWS_PER_CALL = 4000
 # an unavailable gate is recorded and the run goes on.
 CHECK_MODES = ("skip", "gate", "allow_unavailable")
 CAPACITY_MODES = ("auto", "whole", "tiled", "wavefront")
-# what the tiled mode integrates (PLAN.md D65, O31): every scheme, the barostats (baoab, mtk, berendsen NPT) on the
-# device loop of a library with loup_tiled_get_cell (LAMMPS_TILED_PLAN.md LT6 (a)). On the host loop (a dispersion term
-# or a library without loup_tiled_run) only NVE and Langevin; TiledEngine refuses the others there.
+# what the tiled mode integrates (PLAN.md D65, O31): every scheme but baoab_press (BAOAB with a barostat, which the
+# tiled loop does not have), the barostats (baoab, mtk, berendsen NPT) on the device loop of a library with
+# loup_tiled_get_cell (LAMMPS_TILED_PLAN.md LT6 (a)). On the host loop (a dispersion term or a library without
+# loup_tiled_run) only NVE and Langevin; TiledEngine refuses the others there.
 TILED_SCHEMES = ("nve", "langevin", "csvr", "nose_hoover", "berendsen", "baoab", "mtk")
 
 
@@ -354,13 +355,14 @@ class Simulation:
         return cost
 
     def _run_gate(self):
-        """The accuracy gate on rattled copies of the structure; the run does not start when it fails."""
+        """The accuracy gate on rattled copies of the structure (at constant pressure two strained copies more); the run
+        does not start when it fails."""
         from . import validate
 
         ff = self.force_field
         options = dict(head=ff.head, sha256=ff.sha256, structures=[self._atoms], gate_config=self.gate_config,
                        charge=ff.charge, spin_multiplicity=ff.spin_multiplicity, device=ff.device,
-                       environ=ff._environ)
+                       environ=ff._environ, strained=self._npt)
         try:
             record = validate.run_gate(str(ff.path), **options)
         except GateUnavailable as error:
@@ -415,6 +417,10 @@ class Simulation:
                              why="the simulation's cell is fixed when it is made",
                              next_step="Relax the structure with lm.optimize.relax(..., cell_filter=...) first and "
                                        "make the Simulation from result.atoms.")
+        if self.capacity.mode in ("tiled", "wavefront"):
+            raise PlanRefused(f"relaxing a run with capacity mode {self.capacity.mode!r}",
+                              why="the relaxation evaluates the whole cell at once; it has no tiled mode",
+                              next_step="Relax a cell that fits the GPU whole, or start the run unrelaxed.")
         result = optimize.relax(self.force_field, self._atoms, optimizer, fmax=fmax, steps=steps, skin=self.skin,
                                 dispersion=self.dispersion)
         self._atoms.set_positions(result.atoms.positions)

@@ -23,16 +23,18 @@ def _arguments_parser(parser):
     parser.add_argument("--download", action="store_true", help="download a label's checkpoint if it is missing")
     parser.add_argument("--charge", type=int, help="total charge of the cell in e (MACE-OMOL-0, MACE-POLAR-1)")
     parser.add_argument("--spin-multiplicity", type=int, help="2S + 1 (models with a spin embedding)")
-    parser.add_argument("--ensemble", default="NVT", help="NVT (default), NVE or NPT (Langevin BAOAB at "
-                                                          "--pressure; experimental)")
+    parser.add_argument("--ensemble", default="NVT", help="NVT (default), NVE, or NPT: a Langevin thermostat and "
+                        "a Langevin barostat (the LangevinBAOAB record: LAMMPS's fix langevin and fix press/langevin) "
+                        "at --pressure; experimental. A run file's [integrator] table picks another record: NVE, "
+                        "Langevin, BAOAB, CSVR, NoseHooverChain, Berendsen, LangevinBAOAB or MTK")
     parser.add_argument("--pressure", type=float, metavar="GPA", dest="pressure_GPa",
                         help="the target pressure in GPa of --ensemble NPT (default 0)")
     parser.add_argument("--cell-mode", choices=("hydrostatic", "full"), dest="cell_mode",
                         help="--ensemble NPT: hydrostatic (default: the cell keeps its shape) or full")
     parser.add_argument("--thermostat", choices=("langevin", "csvr"), help="the NVT thermostat: langevin (default) "
                         "or csvr (Bussi's velocity rescaling, which needs --tau)")
-    parser.add_argument("--friction", type=float, metavar="PER_FS", help="Langevin's friction per fs (default about "
-                                                                         "0.002)")
+    parser.add_argument("--friction", type=float, metavar="PER_FS", help="Langevin's friction per fs (default 0.001965, "
+                                                                         "that is 0.02 per ASE time unit)")
     parser.add_argument("--tau", type=float, metavar="FS", dest="tau_fs", help="the thermostat's time constant in "
                                                                                "fs (csvr; no default)")
     parser.add_argument("--temperature", type=float, metavar="K", dest="temperature_K", help="the thermostat's target")
@@ -52,8 +54,8 @@ def _arguments_parser(parser):
                                                         "gate before the first step")
     parser.add_argument("--device", type=int, default=0, metavar="N", help="the GPU index (default 0)")
     parser.add_argument("--capacity", choices=("auto", "whole", "tiled", "wavefront"), default="auto",
-                        help="auto (default): the whole cell when it fits the GPU, else tiles (every integrator; "
-                             "with a dispersion term NVE and Langevin only, no barostat); "
+                        help="auto (default): the whole cell when it fits the GPU, else tiles (every integrator but "
+                             "BAOAB with a pressure; with a dispersion term NVE and Langevin only, no barostat); "
                              "whole, tiled or wavefront (tiles in the wavefront order, two-layer models) force one")
     parser.add_argument("--skin", default="auto", metavar="A", help="the neighbour-list skin in A, or auto "
                         "(default): chosen from how far the atoms move per step; it decides speed only")
@@ -158,7 +160,7 @@ def add_parser(sub):
     md = sub.add_parser("md", help="run MD in one command",
                         description="Molecular dynamics on a structure with a MACE model. Writes thermo rows, a "
                                     "trajectory, a restart and metadata.json into the output directory and prints a "
-                                    "one-screen report.")
+                                    "one-screen report. The integrators are described in the integrators reference.")
     _arguments_parser(md)
     md.set_defaults(run=run_md)
 
@@ -173,7 +175,9 @@ def add_parser(sub):
 
     run = sub.add_parser("run", help="run a run file, or resume a run",
                          description="Runs a TOML run file (see `loupmd init md`) or the metadata.json of a finished "
-                                     "run. With --resume, continues the run of a directory from its restart.")
+                                     "run. With --resume, continues the run of a directory from its restart. The "
+                                     "run file's [integrator] table has type = NVE, Langevin, BAOAB, CSVR, "
+                                     "NoseHooverChain, Berendsen, LangevinBAOAB or MTK (see the integrators reference).")
     run.add_argument("file", nargs="?", help="a run file (.toml) or a metadata.json")
     run.add_argument("--resume", metavar="DIR", help="continue the run in DIR from its restart file")
     run.add_argument("--steps", type=int, help="with --resume: the number of further steps (default: what is left "

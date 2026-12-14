@@ -96,9 +96,10 @@ def make_record(rows, reorder, passed, set_name, model, reference, library, left
 def run_gate(model, *, head=None, checkpoint=None, sha256=None, trusted=False, download=False, set_name="oxide",
              structures=None, gate_config=None, generic=None, charge=None, spin_multiplicity=None, device=0,
              use_ref_cache=True, include_unstable=False, engine_factory=None, ensure_bundle=None, bundle_meta=None,
-             reference=None, environ=None, progress=None, capacity="whole") -> dict:
-    """Gate ``model`` on a set (``oxide``, ``organic``, ``crystals``) or on rattled copies of ``structures`` and
-    return the ``loupmd.gate/1`` record; ``record["passed"]`` is the verdict.
+             reference=None, environ=None, progress=None, capacity="whole", strained=False) -> dict:
+    """Gate ``model`` on a set (``oxide``, ``organic``, ``crystals``) or on rattled copies of ``structures`` (with
+    ``strained``, two strained copies more: ``sets.user_configs``) and return the ``loupmd.gate/1`` record;
+    ``record["passed"]`` is the verdict.
 
     Refusals come first and in this order: checkpoint trust, the export extra (``GateUnavailable``), the
     structures. ``capacity="tiled"`` evaluates every configuration tile by tile, about four tiles per cell (plan
@@ -125,7 +126,7 @@ def run_gate(model, *, head=None, checkpoint=None, sha256=None, trusted=False, d
     if use_head is None and entry is None:
         use_head = references.default_head(resolved.path)
     if structures:
-        configs, set_label = sets.user_configs(structures, gate_config), "user"
+        configs, set_label = sets.user_configs(structures, gate_config, strained=strained), "user"
     else:
         configs, set_label = sets.configs(set_name, environ), set_name
     stems = {resolved.path.stem} | ({entry.label} if entry is not None else set())
