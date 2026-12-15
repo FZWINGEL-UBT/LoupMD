@@ -1337,10 +1337,22 @@ void GenericModel::load(const Bundle& b) {
                 std::vector<uint2> host_cubic(sp_n);
                 // Optional extra storage for the backward only. Forward is sensitive to table
                 // bandwidth, while the backward can save the integer unpack and bias corrections.
+                // Decoupled from full_l1: any unpruned lx == 1, C_x == 128, 10-path conv layer is eligible.
                 const char* expand = std::getenv("LOUP_CONV_EXPAND");
-                const bool decode = expand && expand[0] == '1' && t == 1 && n_layers_ == 2 && !lr_ &&
-                                    !L->conv_prune && L->C_x == 128 && L->lmax_x == 1 && L->n_paths == 10 &&
-                                    layers_[0]->first_hidden && (layers_[0]->J == 65 || layers_[0]->J == 66);
+                const bool expand_eligible = !L->first_hidden && !L->conv_prune && L->C_x == 128 &&
+                                             L->lmax_x == 1 && L->n_paths == 10;
+                bool decode = false;
+                if (expand_eligible && expand && expand[0]) {
+                    if (expand[0] == '1' && expand[1] == '\0') {
+                        decode = true;
+                    } else if (std::strcmp(expand, "auto") == 0) {
+                        size_t free_b = 0, total_b = 0;
+                        const size_t need_b = sp_n * sizeof(float4);
+                        if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && free_b >= (2ULL << 30) &&
+                            need_b <= (256ULL << 20) && need_b * 20 <= free_b)
+                            decode = true;
+                    }
+                }
                 std::vector<float4> decoded(decode ? sp_n : 0);
                 auto qval = [](double v, int ei, int sh, int nb) -> uint32_t {
                     int64_t lim = (int64_t(1) << (nb - 1)) - 1;
@@ -1585,6 +1597,27 @@ void GenericModel::load(const Bundle& b) {
     // LOUP_CONV_TUNE, read here (per engine) like the forced variant: 0 never times, 1 times on any GPU (tests)
     conv_tune_env_ = -1;
     if (const char* e = std::getenv("LOUP_CONV_TUNE"); e && (e[0] == '0' || e[0] == '1')) conv_tune_env_ = e[0] - '0';
+    // Lab switches for Plan 1A (sparse forward) and Plan 1B (combined force matrix K in gconv_bwd_planes)
+    conv_fwd_lab_ = 0;
+    if (const char* e = std::getenv("LOUP_LAB_FORWARD"); e && e[0]) {
+        if (std::strcmp(e, "stock") == 0) conv_fwd_lab_ = 0;
+        else if (std::strcmp(e, "sparse") == 0) conv_fwd_lab_ = 1;
+        else throw std::runtime_error(std::string("LOUP_LAB_FORWARD: expected 'stock' or 'sparse', got '") + e + "'");
+    }
+    conv_bwd_lab_ = 0;
+    if (const char* e = std::getenv("LOUP_LAB_REVERSE"); e && e[0]) {
+        if (std::strcmp(e, "stock") == 0) conv_bwd_lab_ = 0;
+        else if (std::strcmp(e, "combined") == 0) conv_bwd_lab_ = 1;
+        else throw std::runtime_error(std::string("LOUP_LAB_REVERSE: expected 'stock' or 'combined', got '") + e + "'");
+    }
+    if (const char* e = std::getenv("LOUP_DEBUG_LAB"); e && e[0] && e[0] != '0') {
+        int exp_layers = 0;
+        for (const auto* L : layers_)
+            if (L->expanded_bwd) ++exp_layers;
+        std::fprintf(stderr, "[loupmd] lab conv: fwd=%s bwd=%s plane_min_atoms=%d expanded_layers=%d\n",
+                     conv_fwd_lab_ ? "sparse" : "stock", conv_bwd_lab_ ? "combined" : "stock",
+                     plane_min_atoms_, exp_layers);
+    }
     setup_chain_fold(b);
     setup_lr_fold(b);
     setup_jit();
@@ -2498,7 +2531,7 @@ int GenericModel::tune_conv_variants(cudaStream_t st) {
                 launch_conv_fwd(L->lmax_x, st, a.N, L->C_x, S_, L->intervals, L->grid, sh_perm_, L->pair_sym, a.row_ptr,
                                 a.senders, a.vec_len, a.slab, a.t_sx, L->last_preloc, a.species, L->packed_table,
                                 L->density_table, L->cubic_bias_shift, L->x, L->mid, L->D, v, nullptr, L->conv_prune,
-                                L->jit_conv_on ? &L->jit_conv : nullptr);
+                                L->jit_conv_on ? &L->jit_conv : nullptr, conv_fwd_lab_);
                 CUDA_CHECK_THROW(cudaEventRecord(e1, st));
                 CUDA_CHECK_THROW(cudaEventSynchronize(e1));
                 float ms = 0.0f;
@@ -2896,7 +2929,6 @@ void GenericModel::record(const GenericPassInputs& in) {
                              layers_[0]->first_hidden && (layers_[0]->J == 65 || layers_[0]->J == 66) &&
                              layers_[1]->C_x == 128 && layers_[1]->lmax_x == 1 && !layers_[1]->conv_prune;
     const bool small_edges = full_l1 && N > 0 && N <= small_edge_limit_;
-    const bool use_planes = full_l1 && !small_edges && plane_min_atoms_ && N >= plane_min_atoms_;
     // S64: what tune_conv_variants needs to re-launch the conv forwards (valid until the next rebuild)
     conv_args_ = ConvTuneArgs{true, N, in.act_row_ptr, in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx,
                               in.species};
@@ -3221,7 +3253,8 @@ void GenericModel::record(const GenericPassInputs& in) {
             launch_conv_fwd(L->lmax_x, st, N, Cx, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
                             in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, L->last_preloc, in.species,
                             L->packed_table, L->density_table, L->cubic_bias_shift, L->x, L->mid, L->D, var,
-                            res_assigns(L, t) ? nullptr : L->dx, L->conv_prune, L->jit_conv_on ? &L->jit_conv : nullptr);
+                            res_assigns(L, t) ? nullptr : L->dx, L->conv_prune, L->jit_conv_on ? &L->jit_conv : nullptr,
+                            conv_fwd_lab_);
             const int n_proj = L->conv_prune ? 1 : 4;  // S125: lin_1..3 stay zero (W_lin_1..3 = 0)
             if (L->skip_folded) {
                 fork();
@@ -3842,11 +3875,14 @@ void GenericModel::record(const GenericPassInputs& in) {
             }
             join();
         }
+        const bool layer_planes = !L->first_hidden && !L->conv_prune && Cx == 128 && L->lmax_x == 1 &&
+                                  L->n_paths == 10 && !small_edges && plane_min_atoms_ && N >= plane_min_atoms_;
         launch_conv_bwd(L->lmax_x, st, N, Cx, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
                         in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L), in.species,
                         L->packed_table, L->density_table, L->cubic_bias_shift, L->x, L->mid,
                         density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_, t == n_layers_ - 1, L->conv_prune,
-                        L->jit_conv_on ? &L->jit_conv : nullptr, in.n_ghost == 0, small_edges, use_planes, L->expanded_bwd);
+                        L->jit_conv_on ? &L->jit_conv : nullptr, in.n_ghost == 0, small_edges, layer_planes,
+                        L->expanded_bwd, conv_bwd_lab_);
         if (t > 0 && !chain_fold_) {  // S57: the earlier layers' fold reads dx directly
             if (L->lmax_x > 0) fork();
             for (int l = 0; l <= L->lmax_x; ++l) {

@@ -830,6 +830,413 @@ __global__ void __launch_bounds__(MAX_T) {name}(
 }}
 """
 
+
+def emit_conv_fwd_L1_sparse():
+    """Plan 1A: sparse 16-slot forward convolution for unpruned lx == 1 (gconv_fwd_L1_sparse).
+    Stages 16 floats/edge via loup::edge_sh16_sparse: slot 0 = S_zy, slots 1..3 = u = sqrt(3)*n,
+    slots 4..8 = b = (B_xz, B_xy, S_yx, B_yz, S_zx), slots 9..15 = original l=3 harmonics Y3[0..6].
+    Paths 0 & 3 drop constant harmonic multiplies; paths 1/4/6/7 share tx=px*ux, ty=py*uy, tz=pz*uz
+    and drop 1/sqrt(3) and -beta from the inner loop; path 9 uses planar cubics A_ij and U;
+    component-2 and path-9 conversions plus beta=sqrt(15)/5 fold into the post-reduction stores.
+    """
+    paths, slot, count = layout(1)
+    expected = [(0, 0, 0), (1, 1, 0), (0, 1, 1), (1, 0, 1), (1, 2, 1),
+                (0, 2, 2), (1, 1, 2), (1, 3, 2), (0, 3, 3), (1, 2, 3)]
+    assert paths == expected, paths
+    c1 = cart1_consts()
+    beta = math.sqrt(15.0) / 5.0
+    i3 = 1.0 / math.sqrt(3.0)
+
+    def _w3j_scale(k):
+        l1, l2, l3 = paths[k]
+        W = o3.wigner_3j(l1, l2, l3, dtype=torch.float64).numpy()
+        out = []
+        for m3 in range(2 * l3 + 1):
+            singles = []
+            first = None
+            for m1 in range(2 * l1 + 1):
+                nz = [abs(float(W[m1, m2, m3])) for m2 in range(2 * l2 + 1) if abs(W[m1, m2, m3]) > 1e-12]
+                if len(nz) == 1:
+                    singles.append(nz[0])
+                if nz and first is None:
+                    first = nz[0]
+            if singles:
+                cnt = collections.Counter(round(s, 6) for s in singles)
+                best = max(cnt.items(), key=lambda kv: kv[1])[0]
+                out.append(next(s for s in singles if round(s, 6) == best))
+            else:
+                out.append(first)
+        return out
+
+    s0 = _w3j_scale(0)[0]
+    s1 = c1[(1, 1, 0)] / math.sqrt(3.0)
+    s2 = _w3j_scale(2)[0]
+    s3 = _w3j_scale(3)[0]
+    s4 = c1[(1, 2, 1)] / 3.0
+    s5 = _w3j_scale(5)[0] * beta
+    s5_2 = s5 * i3
+    s6 = c1[(1, 1, 2)] / math.sqrt(3.0)
+    s6_2 = s6 * i3
+    s7 = (c1[(1, 3, 2)] * 2.0 / (3.0 * math.sqrt(5.0))) * beta
+    s7_2 = s7 * i3
+    s8 = _w3j_scale(8)[0]
+    s9 = [sc * beta for sc in _w3j_scale(9)]
+
+    def dec1(k, name="const float w", pad="          "):
+        return "\n".join(_decode_into(k, [(name, _w_fwd("pw"))], pad))
+
+    def dec2(k, nA="const float w", nB="const float wB", pad="          "):
+        return "\n".join(_decode_into(k, [(nA, _w_fwd("pw")), (nB, _w_fwd("pwB"))], pad))
+
+    def cart1_edge(s):
+        return f"""            const float pc0 = __ldg(x1 + ((int64_t)snd{s} * 3 + 0) * C + ch);
+            const float pc1 = __ldg(x1 + ((int64_t)snd{s} * 3 + 1) * C + ch);
+            const float pc2 = __ldg(x1 + ((int64_t)snd{s} * 3 + 2) * C + ch);
+            const float u1 = she{s}[1], u2 = she{s}[2], u3 = she{s}[3];
+            const float tx = pc0 * u1, ty = pc1 * u2, tz = pc2 * u3;
+            const float dd = (tx + ty) + tz;
+            acc[1] = fmaf(w1{s}, dd, acc[1]);
+            acc[8] = fmaf(w4{s}, fmaf(u1, dd, -pc0), acc[8]);
+            acc[9] = fmaf(w4{s}, fmaf(u2, dd, -pc1), acc[9]);
+            acc[10] = fmaf(w4{s}, fmaf(u3, dd, -pc2), acc[10]);
+            const float q0 = fmaf(pc0, u3, pc2 * u1), q1 = fmaf(pc0, u2, pc1 * u1), q2 = ty - tx,
+                        q3 = fmaf(pc1, u3, pc2 * u2), q4 = tz - tx;
+            acc[16] = fmaf(w6{s}, q0, acc[16]); acc[17] = fmaf(w6{s}, q1, acc[17]); acc[18] = fmaf(w6{s}, q2, acc[18]);
+            acc[19] = fmaf(w6{s}, q3, acc[19]); acc[20] = fmaf(w6{s}, q4, acc[20]);
+            acc[21] = fmaf(w7{s}, fmaf(dd, she{s}[4], -q0), acc[21]);
+            acc[22] = fmaf(w7{s}, fmaf(dd, she{s}[5], -q1), acc[22]);
+            acc[23] = fmaf(w7{s}, fmaf(dd, she{s}[6], -q2), acc[23]);
+            acc[24] = fmaf(w7{s}, fmaf(dd, she{s}[7], -q3), acc[24]);
+            acc[25] = fmaf(w7{s}, fmaf(dd, she{s}[8], -q4), acc[25]);"""
+
+    def p9_edge(wvar, s):
+        return f"""            const float wx0 = {wvar} * __ldg(x1 + ((int64_t)snd{s} * 3 + 0) * C + ch);
+            const float wx1 = {wvar} * __ldg(x1 + ((int64_t)snd{s} * 3 + 1) * C + ch);
+            const float wx2 = {wvar} * __ldg(x1 + ((int64_t)snd{s} * 3 + 2) * C + ch);
+            acc[33] = fmaf(wx0, she{s}[8], fmaf(wx2, she{s}[4], acc[33]));
+            acc[34] = fmaf(wx0, she{s}[7], fmaf(wx1, she{s}[4], fmaf(wx2, she{s}[5], acc[34])));
+            acc[35] = fmaf(wx0, she{s}[6], fmaf(wx1, she{s}[5], acc[35]));
+            acc[36] = fmaf(wx1, she{s}[6], fmaf(-wx0, she{s}[5], acc[36]));
+            acc[37] = fmaf(wx2, she{s}[0], fmaf(-wx1, she{s}[7], acc[37]));
+            acc[38] = fmaf(wx1, she{s}[0], fmaf(wx2, she{s}[7], acc[38]));
+            acc[39] = fmaf(wx2, she{s}[8], fmaf(-wx0, she{s}[4], acc[39]));"""
+
+    return f"""template <int R, bool PAIR, int MAX_T = (R == 1 ? 256 : 128 * R), bool PRELOC = false, int C_FIX = 0, int MIN_B = 1>
+#if defined(LOUP_HIP) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200)
+__global__ void __launch_bounds__(MAX_T) gconv_fwd_L1_sparse(
+#else
+__global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
+#endif
+    int N, int C_arg, int S, int I, SplineGrid grid, int sh_perm, int pair_sym,
+    const int* __restrict__ row_ptr, const int* __restrict__ senders, const float4* __restrict__ vec_len,
+    const int* __restrict__ act_slab, const float2* __restrict__ act_t_sx,
+    const int* __restrict__ species, const uint2* __restrict__ packed_table, const float4* __restrict__ density_table,
+    unsigned bias_shift, const float* __restrict__ x0, const float* __restrict__ x1,
+    float* __restrict__ mid0, float* __restrict__ mid1, float* __restrict__ mid2, float* __restrict__ mid3,
+    float* __restrict__ D, float* __restrict__ zx0, float* __restrict__ zx1) {{
+  const int C = C_FIX ? C_FIX : C_arg;
+  constexpr int TILE = 32, ED = 16;
+  static_assert(R >= 1 && R <= 15, "bar.sync id limit");
+  __shared__ int s_snd_all[R][TILE];
+  __shared__ __align__(16) float4 s_pw_all[R][TILE];
+  __shared__ int64_t s_tq_all[R][TILE];
+  __shared__ __align__(16) float s_sh_all[R][TILE * ED];
+  __shared__ float s_dsum[R];
+  const int half = R == 1 ? 0 : (threadIdx.x >> 7), ch = R == 1 ? threadIdx.x : (threadIdx.x & 127);
+  const int rcv = blockIdx.x * R + half;
+  if (rcv >= N) return;
+  const bool active = (C_FIX && (C_FIX & 31) == 0) ? true : (ch < C);
+  {{
+    const int tpr = R == 1 ? (int)blockDim.x : 128;
+    if (zx0) for (int i = ch; i < 1 * C; i += tpr) zx0[(int64_t)rcv * 1 * C + i] = 0.0f;
+    if (zx1) for (int i = ch; i < 3 * C; i += tpr) zx1[(int64_t)rcv * 3 * C + i] = 0.0f;
+  }}
+  int* s_snd = s_snd_all[half];
+  float4* s_pw = s_pw_all[half];
+  int64_t* s_tq = s_tq_all[half];
+  float* s_sh = s_sh_all[half];
+  const int sa = species[rcv];
+  float acc[40];
+  #pragma unroll
+  for (int i = 0; i < 40; ++i) acc[i] = 0.0f;
+  if (density_table && ch == 0) s_dsum[half] = 0.0f;
+  const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
+  auto sync_grp = [&]() {{
+    if constexpr (R == 1) {{ __syncthreads(); return; }}
+#if !defined(LOUP_HIP)
+    asm volatile("bar.sync %0, 128;" :: "r"(half + 1) : "memory");
+#else
+    __syncthreads();  // LOUP_HIP launchers dispatch R == 1 only (AMD has no partial named barriers)
+#endif
+  }};
+  for (int base = eb; base < ee; base += TILE) {{
+    const int cnt = (ee - base < TILE) ? (ee - base) : TILE;
+    if (C >= 64 && ch >= 32 && ch - 32 < cnt) {{
+      const float4 vl = __ldg(vec_len + base + (ch - 32));
+      if (sh_perm) loup::edge_sh16_sparse(vl.y, vl.z, vl.x, vl.w, reinterpret_cast<float4*>(s_sh + (ch - 32) * ED));
+      else         loup::edge_sh16_sparse(vl.x, vl.y, vl.z, vl.w, reinterpret_cast<float4*>(s_sh + (ch - 32) * ED));
+    }}
+    if (ch < 32) {{
+      float d_edge = 0.0f;
+      if (ch < cnt) {{
+        const int e = base + ch;
+        const int snd = senders[e];
+        int64_t slab;
+        float t;
+        if (PRELOC) {{
+          slab = (int64_t)__ldg(act_slab + e);
+          t = __ldg(act_t_sx + e).x;
+        }} else {{
+          const float4 vl = __ldg(vec_len + e);
+          const int pr = loup::table_pair(pair_sym, species[snd], sa, S);
+          int iv; float sxi;
+          locate_spline(grid, vl.w, iv, t, sxi);
+          slab = (int64_t)pr * I + iv;
+        }}
+#ifdef LOUP_CONV_TABLE_FP32
+        s_snd[ch] = snd;
+        s_pw[ch] = loup::conv_basis(t);
+#else
+        const float s = t - 0.5f, s_sq = s * s;
+        const float s1 = s * 0x1.0p-8f, s2 = s_sq * 0x1.0p-14f, s3 = s * s_sq * 0x1.0p-19f;
+        s_snd[ch] = snd;
+        s_pw[ch] = make_float4(s1, s2, s3, -1.5f * (1.0f + s1 + s2 + s3));
+#endif
+        s_tq[ch] = slab * (10 * (int64_t)C);
+        if (density_table) {{
+          const float4 dc = __ldg(density_table + slab);
+          d_edge = fmaf(t, fmaf(t, fmaf(t, dc.w, dc.z), dc.y), dc.x);
+        }}
+        if (C < 64) {{
+          const float4 vl = __ldg(vec_len + e);
+          if (sh_perm) loup::edge_sh16_sparse(vl.y, vl.z, vl.x, vl.w, reinterpret_cast<float4*>(s_sh + ch * ED));
+          else         loup::edge_sh16_sparse(vl.x, vl.y, vl.z, vl.w, reinterpret_cast<float4*>(s_sh + ch * ED));
+        }}
+      }}
+      if (density_table) {{
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) d_edge += loup_shfl_xor32(d_edge, off);
+        if (ch == 0) s_dsum[half] += d_edge;
+      }}
+    }}
+    sync_grp();
+    if (active) {{
+      for (int k = 0; k < cnt;) {{
+        const int snd = s_snd[k];
+        const float4 pw = s_pw[k];
+        const float* she = s_sh + k * ED;
+#ifdef LOUP_CONV_TABLE_FP32
+        const auto* tq = loup::conv_table(packed_table) + s_tq[k];
+#else
+        const uint2* tq = packed_table + s_tq[k];
+#endif
+        if (PAIR && k + 1 < cnt && s_tq[k + 1] == s_tq[k]) {{
+          const int sndB = s_snd[k + 1];
+          const float4 pwB = s_pw[k + 1];
+          const float* sheB = she + ED;
+          {{ // x0 scalar sender group: paths 0, 2, 5, 8
+            const float s0 = __ldg(x0 + (int64_t)snd * C + ch);
+            const float s0B = __ldg(x0 + (int64_t)sndB * C + ch);
+            {{
+{dec2(0)}
+              acc[0] = fmaf(w, s0, acc[0]); acc[0] = fmaf(wB, s0B, acc[0]);
+            }}
+            {{
+{dec2(2)}
+              const float ws = w * s0, wsB = wB * s0B;
+              acc[2] = fmaf(ws, she[1], acc[2]); acc[2] = fmaf(wsB, sheB[1], acc[2]);
+              acc[3] = fmaf(ws, she[2], acc[3]); acc[3] = fmaf(wsB, sheB[2], acc[3]);
+              acc[4] = fmaf(ws, she[3], acc[4]); acc[4] = fmaf(wsB, sheB[3], acc[4]);
+            }}
+            {{
+{dec2(5)}
+              const float ws = w * s0, wsB = wB * s0B;
+              acc[11] = fmaf(ws, she[4], acc[11]); acc[11] = fmaf(wsB, sheB[4], acc[11]);
+              acc[12] = fmaf(ws, she[5], acc[12]); acc[12] = fmaf(wsB, sheB[5], acc[12]);
+              acc[13] = fmaf(ws, she[6], acc[13]); acc[13] = fmaf(wsB, sheB[6], acc[13]);
+              acc[14] = fmaf(ws, she[7], acc[14]); acc[14] = fmaf(wsB, sheB[7], acc[14]);
+              acc[15] = fmaf(ws, she[8], acc[15]); acc[15] = fmaf(wsB, sheB[8], acc[15]);
+            }}
+            {{
+{dec2(8)}
+              const float ws = w * s0, wsB = wB * s0B;
+              acc[26] = fmaf(ws, she[9], acc[26]);  acc[26] = fmaf(wsB, sheB[9], acc[26]);
+              acc[27] = fmaf(ws, she[10], acc[27]); acc[27] = fmaf(wsB, sheB[10], acc[27]);
+              acc[28] = fmaf(ws, she[11], acc[28]); acc[28] = fmaf(wsB, sheB[11], acc[28]);
+              acc[29] = fmaf(ws, she[12], acc[29]); acc[29] = fmaf(wsB, sheB[12], acc[29]);
+              acc[30] = fmaf(ws, she[13], acc[30]); acc[30] = fmaf(wsB, sheB[13], acc[30]);
+              acc[31] = fmaf(ws, she[14], acc[31]); acc[31] = fmaf(wsB, sheB[14], acc[31]);
+              acc[32] = fmaf(ws, she[15], acc[32]); acc[32] = fmaf(wsB, sheB[15], acc[32]);
+            }}
+          }}
+          {{ // path 3 (1,0,1) pair direct
+{dec2(3)}
+            acc[5] = fmaf(w, __ldg(x1 + ((int64_t)snd * 3 + 0) * C + ch), acc[5]);
+            acc[5] = fmaf(wB, __ldg(x1 + ((int64_t)sndB * 3 + 0) * C + ch), acc[5]);
+            acc[6] = fmaf(w, __ldg(x1 + ((int64_t)snd * 3 + 1) * C + ch), acc[6]);
+            acc[6] = fmaf(wB, __ldg(x1 + ((int64_t)sndB * 3 + 1) * C + ch), acc[6]);
+            acc[7] = fmaf(w, __ldg(x1 + ((int64_t)snd * 3 + 2) * C + ch), acc[7]);
+            acc[7] = fmaf(wB, __ldg(x1 + ((int64_t)sndB * 3 + 2) * C + ch), acc[7]);
+          }}
+          {{ // paths 1, 4, 6, 7 pair
+            float w1, w1B, w4, w4B, w6, w6B, w7, w7B;
+            {{
+{dec2(1, "w1", "w1B", "              ")}
+            }}
+            {{
+{dec2(4, "w4", "w4B", "              ")}
+            }}
+            {{
+{dec2(6, "w6", "w6B", "              ")}
+            }}
+            {{
+{dec2(7, "w7", "w7B", "              ")}
+            }}
+            {{
+{cart1_edge("")}
+            }}
+            {{
+{cart1_edge("B")}
+            }}
+          }}
+          {{ // path 9 (1,2,3) pair planar cubics
+{dec2(9)}
+            {{
+{p9_edge("w", "")}
+            }}
+            {{
+{p9_edge("wB", "B")}
+            }}
+          }}
+          k += 2;
+        }} else {{
+          {{ // x0 scalar sender group: paths 0, 2, 5, 8
+            const float s0 = __ldg(x0 + (int64_t)snd * C + ch);
+            {{
+{dec1(0)}
+              acc[0] = fmaf(w, s0, acc[0]);
+            }}
+            {{
+{dec1(2)}
+              const float ws = w * s0;
+              acc[2] = fmaf(ws, she[1], acc[2]); acc[3] = fmaf(ws, she[2], acc[3]); acc[4] = fmaf(ws, she[3], acc[4]);
+            }}
+            {{
+{dec1(5)}
+              const float ws = w * s0;
+              acc[11] = fmaf(ws, she[4], acc[11]); acc[12] = fmaf(ws, she[5], acc[12]);
+              acc[13] = fmaf(ws, she[6], acc[13]); acc[14] = fmaf(ws, she[7], acc[14]); acc[15] = fmaf(ws, she[8], acc[15]);
+            }}
+            {{
+{dec1(8)}
+              const float ws = w * s0;
+              acc[26] = fmaf(ws, she[9], acc[26]);  acc[27] = fmaf(ws, she[10], acc[27]);
+              acc[28] = fmaf(ws, she[11], acc[28]); acc[29] = fmaf(ws, she[12], acc[29]);
+              acc[30] = fmaf(ws, she[13], acc[30]); acc[31] = fmaf(ws, she[14], acc[31]); acc[32] = fmaf(ws, she[15], acc[32]);
+            }}
+          }}
+          {{ // x1 vector sender group: paths 3, 1, 4, 6, 7, 9
+            const float pc0 = __ldg(x1 + ((int64_t)snd * 3 + 0) * C + ch);
+            const float pc1 = __ldg(x1 + ((int64_t)snd * 3 + 1) * C + ch);
+            const float pc2 = __ldg(x1 + ((int64_t)snd * 3 + 2) * C + ch);
+            {{
+{dec1(3)}
+              acc[5] = fmaf(w, pc0, acc[5]); acc[6] = fmaf(w, pc1, acc[6]); acc[7] = fmaf(w, pc2, acc[7]);
+            }}
+            const float u1 = she[1], u2 = she[2], u3 = she[3];
+            const float tx = pc0 * u1, ty = pc1 * u2, tz = pc2 * u3;
+            const float dd = (tx + ty) + tz;
+            {{
+{dec1(1)}
+              acc[1] = fmaf(w, dd, acc[1]);
+            }}
+            {{
+{dec1(4)}
+              acc[8] = fmaf(w, fmaf(u1, dd, -pc0), acc[8]);
+              acc[9] = fmaf(w, fmaf(u2, dd, -pc1), acc[9]);
+              acc[10] = fmaf(w, fmaf(u3, dd, -pc2), acc[10]);
+            }}
+            const float q0 = fmaf(pc0, u3, pc2 * u1), q1 = fmaf(pc0, u2, pc1 * u1), q2 = ty - tx,
+                        q3 = fmaf(pc1, u3, pc2 * u2), q4 = tz - tx;
+            {{
+{dec1(6)}
+              acc[16] = fmaf(w, q0, acc[16]); acc[17] = fmaf(w, q1, acc[17]); acc[18] = fmaf(w, q2, acc[18]);
+              acc[19] = fmaf(w, q3, acc[19]); acc[20] = fmaf(w, q4, acc[20]);
+            }}
+            const float b0 = she[4], b1 = she[5], b2 = she[6], b3 = she[7], b4 = she[8];
+            {{
+{dec1(7)}
+              acc[21] = fmaf(w, fmaf(dd, b0, -q0), acc[21]);
+              acc[22] = fmaf(w, fmaf(dd, b1, -q1), acc[22]);
+              acc[23] = fmaf(w, fmaf(dd, b2, -q2), acc[23]);
+              acc[24] = fmaf(w, fmaf(dd, b3, -q3), acc[24]);
+              acc[25] = fmaf(w, fmaf(dd, b4, -q4), acc[25]);
+            }}
+            {{
+{dec1(9)}
+              const float wx0 = w * pc0, wx1 = w * pc1, wx2 = w * pc2;
+              const float s0_zy = she[0];
+              acc[33] = fmaf(wx0, b4, fmaf(wx2, b0, acc[33]));
+              acc[34] = fmaf(wx0, b3, fmaf(wx1, b0, fmaf(wx2, b1, acc[34])));
+              acc[35] = fmaf(wx0, b2, fmaf(wx1, b1, acc[35]));
+              acc[36] = fmaf(wx1, b2, fmaf(-wx0, b1, acc[36]));
+              acc[37] = fmaf(wx2, s0_zy, fmaf(-wx1, b3, acc[37]));
+              acc[38] = fmaf(wx1, s0_zy, fmaf(wx2, b3, acc[38]));
+              acc[39] = fmaf(wx2, b4, fmaf(-wx0, b0, acc[39]));
+            }}
+          }}
+          k += 1;
+        }}
+      }}
+    }}
+    sync_grp();
+  }}
+  if (density_table && ch == 0) D[rcv] = s_dsum[half];
+  if (active) {{
+  mid0[((int64_t)rcv * 1 + 0) * 2 * C + 0 * C + ch] = acc[0]{"" if abs(s0 - 1.0) < 1e-7 else f" * {lit(s0)}"};
+  mid0[((int64_t)rcv * 1 + 0) * 2 * C + 1 * C + ch] = acc[1] * {lit(s1)};
+  mid1[((int64_t)rcv * 3 + 0) * 3 * C + 0 * C + ch] = acc[2] * {lit(s2)};
+  mid1[((int64_t)rcv * 3 + 1) * 3 * C + 0 * C + ch] = acc[3] * {lit(s2)};
+  mid1[((int64_t)rcv * 3 + 2) * 3 * C + 0 * C + ch] = acc[4] * {lit(s2)};
+  mid1[((int64_t)rcv * 3 + 0) * 3 * C + 1 * C + ch] = acc[5] * {lit(s3)};
+  mid1[((int64_t)rcv * 3 + 1) * 3 * C + 1 * C + ch] = acc[6] * {lit(s3)};
+  mid1[((int64_t)rcv * 3 + 2) * 3 * C + 1 * C + ch] = acc[7] * {lit(s3)};
+  mid1[((int64_t)rcv * 3 + 0) * 3 * C + 2 * C + ch] = acc[8] * {lit(s4)};
+  mid1[((int64_t)rcv * 3 + 1) * 3 * C + 2 * C + ch] = acc[9] * {lit(s4)};
+  mid1[((int64_t)rcv * 3 + 2) * 3 * C + 2 * C + ch] = acc[10] * {lit(s4)};
+  mid2[((int64_t)rcv * 5 + 0) * 3 * C + 0 * C + ch] = acc[11] * {lit(s5)};
+  mid2[((int64_t)rcv * 5 + 1) * 3 * C + 0 * C + ch] = acc[12] * {lit(s5)};
+  mid2[((int64_t)rcv * 5 + 2) * 3 * C + 0 * C + ch] = fmaf(2.0f, acc[13], -acc[15]) * {lit(s5_2)};
+  mid2[((int64_t)rcv * 5 + 3) * 3 * C + 0 * C + ch] = acc[14] * {lit(s5)};
+  mid2[((int64_t)rcv * 5 + 4) * 3 * C + 0 * C + ch] = acc[15] * {lit(s5)};
+  mid2[((int64_t)rcv * 5 + 0) * 3 * C + 1 * C + ch] = acc[16] * {lit(s6)};
+  mid2[((int64_t)rcv * 5 + 1) * 3 * C + 1 * C + ch] = acc[17] * {lit(s6)};
+  mid2[((int64_t)rcv * 5 + 2) * 3 * C + 1 * C + ch] = fmaf(2.0f, acc[18], -acc[20]) * {lit(s6_2)};
+  mid2[((int64_t)rcv * 5 + 3) * 3 * C + 1 * C + ch] = acc[19] * {lit(s6)};
+  mid2[((int64_t)rcv * 5 + 4) * 3 * C + 1 * C + ch] = acc[20] * {lit(s6)};
+  mid2[((int64_t)rcv * 5 + 0) * 3 * C + 2 * C + ch] = acc[21] * {lit(s7)};
+  mid2[((int64_t)rcv * 5 + 1) * 3 * C + 2 * C + ch] = acc[22] * {lit(s7)};
+  mid2[((int64_t)rcv * 5 + 2) * 3 * C + 2 * C + ch] = fmaf(2.0f, acc[23], -acc[25]) * {lit(s7_2)};
+  mid2[((int64_t)rcv * 5 + 3) * 3 * C + 2 * C + ch] = acc[24] * {lit(s7)};
+  mid2[((int64_t)rcv * 5 + 4) * 3 * C + 2 * C + ch] = acc[25] * {lit(s7)};
+  mid3[((int64_t)rcv * 7 + 0) * 2 * C + 0 * C + ch] = acc[26] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 1) * 2 * C + 0 * C + ch] = acc[27] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 2) * 2 * C + 0 * C + ch] = acc[28] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 3) * 2 * C + 0 * C + ch] = acc[29] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 4) * 2 * C + 0 * C + ch] = acc[30] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 5) * 2 * C + 0 * C + ch] = acc[31] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 6) * 2 * C + 0 * C + ch] = acc[32] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 0) * 2 * C + 1 * C + ch] = acc[33] * {lit(s9[0])};
+  mid3[((int64_t)rcv * 7 + 1) * 2 * C + 1 * C + ch] = acc[34] * {lit(s9[1])};
+  mid3[((int64_t)rcv * 7 + 2) * 2 * C + 1 * C + ch] = fmaf(-0.25f, acc[33], acc[35]) * {lit(s9[2])};
+  mid3[((int64_t)rcv * 7 + 3) * 2 * C + 1 * C + ch] = (acc[36] - acc[38]) * {lit(s9[3])};
+  mid3[((int64_t)rcv * 7 + 4) * 2 * C + 1 * C + ch] = fmaf(-4.0f, acc[37], acc[39]) * {lit(s9[4])};
+  mid3[((int64_t)rcv * 7 + 5) * 2 * C + 1 * C + ch] = (acc[36] + acc[38]) * {lit(s9[5])};
+  mid3[((int64_t)rcv * 7 + 6) * 2 * C + 1 * C + ch] = acc[39] * {lit(s9[6])};
+  }}
+}}
+"""
+
 # Per-edge force-vector update at the end of the backward convs (one lane per edge, so each element has one writer in
 # the kernel): a fire-and-forget atomic add, which rounds like the read-add-store it replaced (except that it flushes
 # subnormals, ~1e-38, which these per-edge forces never reach) without a load to wait on: the read-modify-write's load
@@ -866,11 +1273,14 @@ FOLD4 = """    {  // S142: split fold of the four partials (gen_generic.py FOLD4
     }"""
 
 
-def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=False):
+def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=False, combine_k=False):
     """Late pull-back backward over layout(lx)'s paths with x degree <= 1 and output degree in ``l3s``: every path for
     lx 0 / 1; for lx 2 the ten paths of lx 1 indexed into the 17-path table (gconv_bwd_L2lp, which also owns the
     density term); the x degree 2 paths then run in gconv_bwd_L2. S125: l3s = (0,) is the pruned kernel (name, with
-    its staged floats per channel as constexpr qs_name for the launcher's dynamic shared memory)."""
+    its staged floats per channel as constexpr qs_name for the launcher's dynamic shared memory).
+    combine_k=True (Plan 1B): combines the rank-2 force matrices of paths 7, 6, 9 into one symmetric traceless
+    matrix K = -2/5 w_7 Q_7 + w_6 Q_6 + 2 w_9 A_9, emitting path 3 right before path 7 so K never spans path 3
+    (zero spills at 64 regs across sm_80/89/120)."""
     paths, slot, count = layout(lx)
     n_paths = len(paths)
     xl = min(lx, 1)
@@ -913,7 +1323,7 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
             pro.append(f"    {dst} = {' + '.join(terms) if terms else '0.0f'};")
     if planes:
         # Ten planes of contiguous float4 per receiver. No per-channel padding.
-        assert lx == 1 and n_slots == 40 and name == "gconv_bwd_planes"
+        assert lx == 1 and n_slots == 40 and name in ("gconv_bwd_planes", "gconv_bwd_planes_comb")
         for j in range(10):
             xyzw = ", ".join(f"q{4 * j + a}" for a in range(4))
             pro.append(f"    reinterpret_cast<float4*>(s_q)[{j} * 128 + ch] = make_float4({xyzw});")
@@ -1012,16 +1422,28 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
             elif l3 == 2:
                 ch_body.append("        pull_R = fmaf(dw, xx * vx + xy * vy + xz * vz, pull_R);")
                 ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(w, vx, dx1_0); dx1_1 = fmaf(w, vy, dx1_1); dx1_2 = fmaf(w, vz, dx1_2); }")
-                ch_body.append(f"        pull_Gx = fmaf(w, {qs[0]} * xx + {qs[1]} * xy + {qs[2]} * xz, pull_Gx);")
-                ch_body.append(f"        pull_Gy = fmaf(w, {qs[1]} * xx + {qs[3]} * xy + {qs[4]} * xz, pull_Gy);")
-                ch_body.append(f"        pull_Gz = fmaf(w, {qs[2]} * xx + {qs[4]} * xy + qzz * xz, pull_Gz);")
+                if combine_k:
+                    ch_body.append(f"        Kxx = fmaf(w, {qs[0]}, Kxx); Kxy = fmaf(w, {qs[1]}, Kxy); Kxz = fmaf(w, {qs[2]}, Kxz);")
+                    ch_body.append(f"        Kyy = fmaf(w, {qs[3]}, Kyy); Kyz = fmaf(w, {qs[4]}, Kyz);")
+                else:
+                    ch_body.append(f"        pull_Gx = fmaf(w, {qs[0]} * xx + {qs[1]} * xy + {qs[2]} * xz, pull_Gx);")
+                    ch_body.append(f"        pull_Gy = fmaf(w, {qs[1]} * xx + {qs[3]} * xy + {qs[4]} * xz, pull_Gy);")
+                    ch_body.append(f"        pull_Gz = fmaf(w, {qs[2]} * xx + {qs[4]} * xy + qzz * xz, pull_Gz);")
             else:
                 ch_body.append("        pull_R = fmaf(dw, xx * vx + xy * vy + xz * vz, pull_R);")
                 ch_body.append("        const float w2 = 2.0f * w;")
                 ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(w, vx, dx1_0); dx1_1 = fmaf(w, vy, dx1_1); dx1_2 = fmaf(w, vz, dx1_2); }")
-                ch_body.append("        pull_Gx = fmaf(w2, Qxx * xx + Qxy * xy + Qxz * xz, pull_Gx);")
-                ch_body.append("        pull_Gy = fmaf(w2, Qxy * xx + Qyy * xy + Qyz * xz, pull_Gy);")
-                ch_body.append("        pull_Gz = fmaf(w2, Qxz * xx + Qyz * xy + Qzz * xz, pull_Gz);")
+                if combine_k:
+                    ch_body.append("        Kxx = fmaf(w2, Qxx, Kxx); Kxy = fmaf(w2, Qxy, Kxy); Kxz = fmaf(w2, Qxz, Kxz);")
+                    ch_body.append("        Kyy = fmaf(w2, Qyy, Kyy); Kyz = fmaf(w2, Qyz, Kyz);")
+                    ch_body.append("        const float Kzz = -Kxx - Kyy;")
+                    ch_body.append("        pull_Gx = fmaf(Kxx, xx, fmaf(Kxy, xy, fmaf(Kxz, xz, pull_Gx)));")
+                    ch_body.append("        pull_Gy = fmaf(Kxy, xx, fmaf(Kyy, xy, fmaf(Kyz, xz, pull_Gy)));")
+                    ch_body.append("        pull_Gz = fmaf(Kxz, xx, fmaf(Kyz, xy, fmaf(Kzz, xz, pull_Gz)));")
+                else:
+                    ch_body.append("        pull_Gx = fmaf(w2, Qxx * xx + Qxy * xy + Qxz * xz, pull_Gx);")
+                    ch_body.append("        pull_Gy = fmaf(w2, Qxy * xx + Qyy * xy + Qyz * xz, pull_Gy);")
+                    ch_body.append("        pull_Gz = fmaf(w2, Qxz * xx + Qyz * xy + Qzz * xz, pull_Gz);")
         else:  # lower
             k_inv = 1.0 / (2 * l3 + 1)
             if l3 == 0:
@@ -1040,11 +1462,20 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
                 ch_body.append("        const float B2 = xx * vx + xy * vy + xz * vz;")
                 ch_body.append(f"        pull_R = fmaf(dw, fmaf(-{lit(2.0 * k_inv)}, B2, A * h), pull_R);")
                 ch_body.append("        w_xx = fmaf(w, h, w_xx);")
-                ch_body.append(f"        const float wA2 = 2.0f * w * A, wk2 = {lit(2.0 * k_inv)} * w;")
-                ch_body.append(f"        pull_Gx = fmaf(wA2, vx, fmaf(-wk2, {qs[0]} * xx + {qs[1]} * xy + {qs[2]} * xz, pull_Gx));")
-                ch_body.append(f"        pull_Gy = fmaf(wA2, vy, fmaf(-wk2, {qs[1]} * xx + {qs[3]} * xy + {qs[4]} * xz, pull_Gy));")
-                ch_body.append(f"        pull_Gz = fmaf(wA2, vz, fmaf(-wk2, {qs[2]} * xx + {qs[4]} * xy + qzz * xz, pull_Gz));")
-                ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(-wk2, vx, dx1_0); dx1_1 = fmaf(-wk2, vy, dx1_1); dx1_2 = fmaf(-wk2, vz, dx1_2); }")
+                if combine_k:
+                    ch_body.append(f"        const float wA2 = 2.0f * w * A, nwk2 = -{lit(2.0 * k_inv)} * w;")
+                    ch_body.append("        pull_Gx = fmaf(wA2, vx, pull_Gx);")
+                    ch_body.append("        pull_Gy = fmaf(wA2, vy, pull_Gy);")
+                    ch_body.append("        pull_Gz = fmaf(wA2, vz, pull_Gz);")
+                    ch_body.append(f"        Kxx = nwk2 * {qs[0]}; Kxy = nwk2 * {qs[1]}; Kxz = nwk2 * {qs[2]};")
+                    ch_body.append(f"        Kyy = nwk2 * {qs[3]}; Kyz = nwk2 * {qs[4]};")
+                    ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(nwk2, vx, dx1_0); dx1_1 = fmaf(nwk2, vy, dx1_1); dx1_2 = fmaf(nwk2, vz, dx1_2); }")
+                else:
+                    ch_body.append(f"        const float wA2 = 2.0f * w * A, wk2 = {lit(2.0 * k_inv)} * w;")
+                    ch_body.append(f"        pull_Gx = fmaf(wA2, vx, fmaf(-wk2, {qs[0]} * xx + {qs[1]} * xy + {qs[2]} * xz, pull_Gx));")
+                    ch_body.append(f"        pull_Gy = fmaf(wA2, vy, fmaf(-wk2, {qs[1]} * xx + {qs[3]} * xy + {qs[4]} * xz, pull_Gy));")
+                    ch_body.append(f"        pull_Gz = fmaf(wA2, vz, fmaf(-wk2, {qs[2]} * xx + {qs[4]} * xy + qzz * xz, pull_Gz));")
+                    ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(-wk2, vx, dx1_0); dx1_1 = fmaf(-wk2, vy, dx1_1); dx1_2 = fmaf(-wk2, vz, dx1_2); }")
         ch_body.append("      }")
 
     if xl >= 1 and (slots_x1_lo or slots_x1_hi):
@@ -1052,15 +1483,32 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
         ch_body.append("      const float xy = __ldg(x1_p + ((int64_t)snd * 3 + 1) * C + ch);")
         ch_body.append("      const float xz = __ldg(x1_p + ((int64_t)snd * 3 + 2) * C + ch);")
         ch_body.append("      float dx1_0 = 0.0f, dx1_1 = 0.0f, dx1_2 = 0.0f;")
-        if slots_x1_lo:
+        if combine_k:
+            assert planes and len(slots_x1_lo) == 3 and len(slots_x1_hi) == 3
+            # Mode 2 schedule: run path 3 (l3=1 raise, Q2.yzw) right before path 7 (l3=2 lower, Q1 & Q2.x)
+            # so Q2.yzw dies before Kxx..Kyz is live, eliminating register spills at 64 regs on sm_120.
             ch_body.append("      const float A = xx * nx + xy * ny + xz * nz;")
             ch_body.append("      float w_xx = 0.0f;")
-            for s in slots_x1_lo:
-                _emit_slot(s)
+            _emit_slot(slots_x1_lo[0])  # path 1 (1,1,0)
+            _emit_slot(slots_x1_lo[1])  # path 4 (1,2,1)
+            _ensure_q(slots_x1_lo[2][5], slots_x1_lo[2][6], "      ")  # loads Q1 & Q2
+            _emit_slot(slots_x1_hi[0])  # path 3 (1,0,1) - consumes Q2.yzw
+            ch_body.append("      float Kxx, Kxy, Kxz, Kyy, Kyz;")
+            _emit_slot(slots_x1_lo[2])  # path 7 (1,3,2) - initializes K
             ch_body.append("      pull_Gx = fmaf(w_xx, xx, pull_Gx); pull_Gy = fmaf(w_xx, xy, pull_Gy); pull_Gz = fmaf(w_xx, xz, pull_Gz);")
             ch_body.append("      if (WANT_DX) { dx1_0 = fmaf(w_xx, nx, dx1_0); dx1_1 = fmaf(w_xx, ny, dx1_1); dx1_2 = fmaf(w_xx, nz, dx1_2); }")
-        for s in slots_x1_hi:
-            _emit_slot(s)
+            _emit_slot(slots_x1_hi[1])  # path 6 (1,1,2) - accumulates K
+            _emit_slot(slots_x1_hi[2])  # path 9 (1,2,3) - finishes K and applies K*p
+        else:
+            if slots_x1_lo:
+                ch_body.append("      const float A = xx * nx + xy * ny + xz * nz;")
+                ch_body.append("      float w_xx = 0.0f;")
+                for s in slots_x1_lo:
+                    _emit_slot(s)
+                ch_body.append("      pull_Gx = fmaf(w_xx, xx, pull_Gx); pull_Gy = fmaf(w_xx, xy, pull_Gy); pull_Gz = fmaf(w_xx, xz, pull_Gz);")
+                ch_body.append("      if (WANT_DX) { dx1_0 = fmaf(w_xx, nx, dx1_0); dx1_1 = fmaf(w_xx, ny, dx1_1); dx1_2 = fmaf(w_xx, nz, dx1_2); }")
+            for s in slots_x1_hi:
+                _emit_slot(s)
         ch_body.append("      if (WANT_DX) {")
         ch_body.append("        atomicAdd(dx1_p + ((int64_t)snd * 3 + 0) * C + ch, dx1_0);")
         ch_body.append("        atomicAdd(dx1_p + ((int64_t)snd * 3 + 1) * C + ch, dx1_1);")
@@ -1592,6 +2040,23 @@ static void pruned_r5_carveout() {
 #endif
 }
 
+// Plan 1A: gconv_fwd_L1_sparse R=5 drops static shared memory from 19,840 B to 14,720 B (< 16 KB),
+// unlocking the 16 KB SMEM / +16 KB L1 cache carveout (LOUP_SPARSE_CARVEOUT=0 disables for A/B).
+static void sparse_r5_carveout() {
+#if !defined(LOUP_HIP)
+    const char* e = std::getenv("LOUP_SPARSE_CARVEOUT");
+    if (e && e[0] == '0') return;
+    static const bool done = [] {
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, false, 640, true, 128, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, false, 640, false, 128, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        return true;
+    }();
+    (void)done;
+#endif
+}
+
 // JIT_DESIGN.md stage 2: a width without an instance here runs the run-time-width (C_FIX = 0) branch below; given
 // ConvJit handles (GenericModel::setup_jit: the same kernels compiled at load with C_FIX = C, kernel_ir.cu), that branch
 // launches them instead, with the same geometry. LOUP_CONV_GENERIC=1 (test override) sends every width there.
@@ -1696,7 +2161,7 @@ void launch_conv_fwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
                      const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
                      bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,
                      float* const* x, float* const* mid, float* D, int var, float* const* zx, bool prune,
-                     const ConvJit* jit) {
+                     const ConvJit* jit, int fwd_mode) {
     // S99: zx (nullable) = the layer's x gradient rows, zeroed by the (first) forward kernel of each receiver
     float* z0 = zx ? zx[0] : nullptr;
     float* z1 = (zx && lx >= 1) ? zx[1] : nullptr;
@@ -1724,6 +2189,28 @@ void launch_conv_fwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
         if (prune) {
             if (C == 128 && var == 2 && !gen) pruned_r5_carveout();
             LOUP_LAUNCH_FWD_L1(gconv_fwd_L1s)
+        } else if (fwd_mode == 1 && C == 128 && !gen) {
+#if !defined(LOUP_HIP)
+            if (var == 2) {
+                sparse_r5_carveout();
+                auto fn = preloc ? gconv_fwd_L1_sparse<5, false, 640, true, 128, 1>
+                                 : gconv_fwd_L1_sparse<5, false, 640, false, 128, 1>;
+                fn<<<(N + 4) / 5, 640, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp,
+                                                packed, dens, bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3],
+                                                D, z0, z1);
+            } else
+#endif
+            if (var == 1) {
+                auto fn = preloc ? gconv_fwd_L1_sparse<1, false, 128, true, 128, 6>
+                                 : gconv_fwd_L1_sparse<1, false, 128, false, 128, 6>;
+                fn<<<N, 128, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens,
+                                      bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);
+            } else {
+                auto fn = preloc ? gconv_fwd_L1_sparse<1, true, 128, true, 128, 5>
+                                 : gconv_fwd_L1_sparse<1, true, 128, false, 128, 5>;
+                fn<<<N, 128, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens,
+                                      bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);
+            }
         } else {
             LOUP_LAUNCH_FWD_L1(gconv_fwd_L1)
         }
@@ -1771,7 +2258,7 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
                      bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,
                      float* const* x, float* const* dmid, const float* dD, float* const* dx, bool want_dx,
                      float* edge_dvec, bool dvec_assign, bool prune, const ConvJit* jit, bool sender_ok, bool small_edges, bool use_planes,
-                     const float4* expanded) {
+                     const float4* expanded, int bwd_mode) {
     const bool gen = conv_generic_forced();
     const void* jb0 = jit ? jit->bwd[0][want_dx ? 1 : 0][preloc ? 1 : 0] : nullptr;
     const void* jb1 = jit ? jit->bwd[1][want_dx ? 1 : 0][preloc ? 1 : 0] : nullptr;
@@ -1810,8 +2297,11 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
                 N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
                 x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
         } else if (use_planes && C == 128 && want_dx && preloc && !gen) {
-            const auto kernel = expanded ? gconv_bwd_planes<true, 128, true, true>
-                                         : gconv_bwd_planes<true, 128, true, false>;
+            const auto kernel = (bwd_mode == 1)
+                ? (expanded ? gconv_bwd_planes_comb<true, 128, true, true>
+                            : gconv_bwd_planes_comb<true, 128, true, false>)
+                : (expanded ? gconv_bwd_planes<true, 128, true, true>
+                            : gconv_bwd_planes<true, 128, true, false>);
             kernel<<<N, 256, 128 * 40 * sizeof(float), st>>>(
                 N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
                 x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, expanded);
@@ -2047,6 +2537,8 @@ def main():
                 conv_parts.append(emit_conv_bwd_lp(1, l3s=(0,), name="gconv_bwd_L1s", qs_name="kGconvBwdL1sQS"))
                 conv_parts.append(emit_conv_bwd_l1s_sender())  # S135
                 conv_parts.append(emit_conv_bwd_lp(1, name="gconv_bwd_planes", planes=True))
+                conv_parts.append(emit_conv_fwd_L1_sparse())  # Plan 1A
+                conv_parts.append(emit_conv_bwd_lp(1, name="gconv_bwd_planes_comb", planes=True, combine_k=True))  # Plan 1B
         cache["sh16"] = sh16_src
         cache["conv"] = conv_parts
         dirty_emit = True
@@ -2160,7 +2652,7 @@ def main():
         "                     const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,",
         "                     bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,",
         "                     float* const* x, float* const* mid, float* D, int var = 0, float* const* zx = nullptr,",
-        "                     bool prune = false, const ConvJit* jit = nullptr);",
+        "                     bool prune = false, const ConvJit* jit = nullptr, int fwd_mode = 0);",
         "// JIT_DESIGN.md stage 2: whether the launchers run the run-time-width branch for a layer (forward / backward), the",
         "// branch that takes ConvJit kernels",
         "bool conv_fwd_generic(int lx, int C);",
@@ -2172,7 +2664,7 @@ def main():
         "                     float* const* x, float* const* dmid, const float* dD, float* const* dx, bool want_dx,",
         "                     float* edge_dvec, bool dvec_assign, bool prune = false, const ConvJit* jit = nullptr,",
         "                     bool sender_ok = true, bool small_edges = false, bool use_planes = false,",
-        "                     const float4* expanded = nullptr);",
+        "                     const float4* expanded = nullptr, int bwd_mode = 0);",
         "void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, int C, float* const* m, const float* D,",
         "                 const float* w, int64_t w_stride, const int* sp, float* const* y_or_g, float* const* dm, float* dD,",
         "                 const float* ro_w = nullptr, double* energy = nullptr);",

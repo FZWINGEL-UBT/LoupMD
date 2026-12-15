@@ -17178,6 +17178,23 @@ static void pruned_r5_carveout() {
 #endif
 }
 
+// Plan 1A: gconv_fwd_L1_sparse R=5 drops static shared memory from 19,840 B to 14,720 B (< 16 KB),
+// unlocking the 16 KB SMEM / +16 KB L1 cache carveout (LOUP_SPARSE_CARVEOUT=0 disables for A/B).
+static void sparse_r5_carveout() {
+#if !defined(LOUP_HIP)
+    const char* e = std::getenv("LOUP_SPARSE_CARVEOUT");
+    if (e && e[0] == '0') return;
+    static const bool done = [] {
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, false, 640, true, 128, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, false, 640, false, 128, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        return true;
+    }();
+    (void)done;
+#endif
+}
+
 // JIT_DESIGN.md stage 2: a width without an instance here runs the run-time-width (C_FIX = 0) branch below; given
 // ConvJit handles (GenericModel::setup_jit: the same kernels compiled at load with C_FIX = C, kernel_ir.cu), that branch
 // launches them instead, with the same geometry. LOUP_CONV_GENERIC=1 (test override) sends every width there.
@@ -17282,7 +17299,7 @@ void launch_conv_fwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
                      const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
                      bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,
                      float* const* x, float* const* mid, float* D, int var, float* const* zx, bool prune,
-                     const ConvJit* jit) {
+                     const ConvJit* jit, int fwd_mode) {
     // S99: zx (nullable) = the layer's x gradient rows, zeroed by the (first) forward kernel of each receiver
     float* z0 = zx ? zx[0] : nullptr;
     float* z1 = (zx && lx >= 1) ? zx[1] : nullptr;
@@ -17310,6 +17327,28 @@ void launch_conv_fwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
         if (prune) {
             if (C == 128 && var == 2 && !gen) pruned_r5_carveout();
             LOUP_LAUNCH_FWD_L1(gconv_fwd_L1s)
+        } else if (fwd_mode == 1 && C == 128 && !gen) {
+#if !defined(LOUP_HIP)
+            if (var == 2) {
+                sparse_r5_carveout();
+                auto fn = preloc ? gconv_fwd_L1_sparse<5, false, 640, true, 128, 1>
+                                 : gconv_fwd_L1_sparse<5, false, 640, false, 128, 1>;
+                fn<<<(N + 4) / 5, 640, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp,
+                                                packed, dens, bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3],
+                                                D, z0, z1);
+            } else
+#endif
+            if (var == 1) {
+                auto fn = preloc ? gconv_fwd_L1_sparse<1, false, 128, true, 128, 6>
+                                 : gconv_fwd_L1_sparse<1, false, 128, false, 128, 6>;
+                fn<<<N, 128, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens,
+                                      bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);
+            } else {
+                auto fn = preloc ? gconv_fwd_L1_sparse<1, true, 128, true, 128, 5>
+                                 : gconv_fwd_L1_sparse<1, true, 128, false, 128, 5>;
+                fn<<<N, 128, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens,
+                                      bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);
+            }
         } else {
             LOUP_LAUNCH_FWD_L1(gconv_fwd_L1)
         }
@@ -17357,7 +17396,7 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
                      bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,
                      float* const* x, float* const* dmid, const float* dD, float* const* dx, bool want_dx,
                      float* edge_dvec, bool dvec_assign, bool prune, const ConvJit* jit, bool sender_ok, bool small_edges, bool use_planes,
-                     const float4* expanded) {
+                     const float4* expanded, int bwd_mode) {
     const bool gen = conv_generic_forced();
     const void* jb0 = jit ? jit->bwd[0][want_dx ? 1 : 0][preloc ? 1 : 0] : nullptr;
     const void* jb1 = jit ? jit->bwd[1][want_dx ? 1 : 0][preloc ? 1 : 0] : nullptr;
@@ -17396,8 +17435,11 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
                 N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
                 x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
         } else if (use_planes && C == 128 && want_dx && preloc && !gen) {
-            const auto kernel = expanded ? gconv_bwd_planes<true, 128, true, true>
-                                         : gconv_bwd_planes<true, 128, true, false>;
+            const auto kernel = (bwd_mode == 1)
+                ? (expanded ? gconv_bwd_planes_comb<true, 128, true, true>
+                            : gconv_bwd_planes_comb<true, 128, true, false>)
+                : (expanded ? gconv_bwd_planes<true, 128, true, true>
+                            : gconv_bwd_planes<true, 128, true, false>);
             kernel<<<N, 256, 128 * 40 * sizeof(float), st>>>(
                 N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
                 x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, expanded);
