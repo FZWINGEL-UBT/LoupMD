@@ -1,0 +1,264 @@
+{
+  "created_utc": "2026-12-15T10:47:00Z",
+  "temperature_K": 300.0,
+  "seed": 20261215,
+  "gpu_equilibrated": false,
+  "source_policy": "self-built only (zero Materials Project CIFs)",
+  "structures": {
+    "srtio3_unit": {
+      "npz": "srtio3_unit.npz",
+      "npz_sha256": "32a9d0164ee18cce9aff66ce8ee792902deb16411c84933cb68f018af74e4b9d",
+      "natoms": 5,
+      "formula": "O3SrTi",
+      "cell_lengths_A": [
+        3.905,
+        3.905,
+        3.905
+      ],
+      "volume_A3": 59.54744262499999,
+      "density_g_cm3": 5.116631994001345,
+      "temperature_K": 0.0,
+      "fingerprint": "a293b620890753ec055b739a2878845d048993c479d2071ddb8620f0ede1b7fe",
+      "positions_fingerprint": "9ffafbcf3201b5416792afff18ff3531c10d27b4486f6a43d636ef091a76d611",
+      "extxyz": "srtio3_unit.extxyz",
+      "extxyz_sha256": "98349f3b3fd592be53482e7b47b15a40aea6a8dcbf5d9c0100ea070a468d5db8",
+      "metadata": {
+        "kind": "unit_cell",
+        "a_A": 3.905,
+        "spacegroup": "Pm-3m"
+      }
+    },
+    "nacl_unit": {
+      "npz": "nacl_unit.npz",
+      "npz_sha256": "2dc415ce9b6a1268c78fa0856fa66a0d64cee432db11f284e80e08882a307266",
+      "natoms": 8,
+      "formula": "Cl4Na4",
+      "cell_lengths_A": [
+        5.64,
+        5.64,
+        5.64
+      ],
+      "volume_A3": 179.40614399999995,
+      "density_g_cm3": 2.1636164240290587,
+      "temperature_K": 0.0,
+      "fingerprint": "f7b7f6d03a61bf869a5a49bb6cf23ed57696ce4be8107424292dc7bd5c768240",
+      "positions_fingerprint": "c6420f23b60da3d90578a839a81a25446c7b609896ddb7d8ba1c16fabf0f6986",
+      "extxyz": "nacl_unit.extxyz",
+      "extxyz_sha256": "c125dfc55c8929b42cef2f5d33aaf634caa49d665cd91bbe12b721dab8dd33d9",
+      "metadata": {
+        "kind": "unit_cell",
+        "a_A": 5.64,
+        "spacegroup": "Fm-3m"
+      }
+    },
+    "srtio3_5000": {
+      "npz": "srtio3_5000.npz",
+      "npz_sha256": "8724c73ed8bb4a4794196f77459fb27a0a30cac880071af8bcaf04140ac3960d",
+      "natoms": 5000,
+      "formula": "O3000Sr1000Ti1000",
+      "cell_lengths_A": [
+        39.05,
+        39.05,
+        39.05
+      ],
+      "volume_A3": 59547.442624999974,
+      "density_g_cm3": 5.116631994001347,
+      "temperature_K": 300.00000000000006,
+      "fingerprint": "e792378e1b6c00d34064195a4290a9c104cd9fe26f662b5e11af5be022085d3b",
+      "positions_fingerprint": "6a143abaf0f65218860d58a0dead5dc026b4ae5f6016addcd4b2ab36a2bd9e3a",
+      "extxyz": "srtio3_5000.extxyz",
+      "extxyz_sha256": "5145845d66bf87d51b95b73269d2df1fcb4b85ab18e054495615cc0280e73f7f",
+      "metadata": {
+        "kind": "bulk_perovskite",
+        "repeat": [
+          10,
+          10,
+          10
+        ],
+        "rattle_A": 0.04,
+        "distances": {
+          "min_dist_A": 1.7386624180249626
+        }
+      }
+    },
+    "nacl_4096": {
+      "npz": "nacl_4096.npz",
+      "npz_sha256": "75fd2927666ba01c79e0749e1b2e39a3cac8370f65cea6e7c739e2b3e7095bbf",
+      "natoms": 4096,
+      "formula": "Cl2048Na2048",
+      "cell_lengths_A": [
+        45.12,
+        45.12,
+        45.12
+      ],
+      "volume_A3": 91855.94572800005,
+      "density_g_cm3": 2.163616424029056,
+      "temperature_K": 300.0,
+      "fingerprint": "749c6b28dea0b25144b9b8fac9e345ae42e462d640561f46a57d7819024d5248",
+      "positions_fingerprint": "732703869323941f835a69616a5be22e2bf557d2ef95417bd8e74062a7ca73e4",
+      "extxyz": "nacl_4096.extxyz",
+      "extxyz_sha256": "5dd0e1e9ed25cfa2091ed4bbec6efbe74d0522d459470e6650a8d63779d7e99a",
+      "metadata": {
+        "kind": "bulk_rocksalt",
+        "repeat": [
+          8,
+          8,
+          8
+        ],
+        "rattle_A": 0.05,
+        "distances": {
+          "min_dist_A": 2.56368899748164
+        }
+      }
+    },
+    "water_648": {
+      "npz": "water_648.npz",
+      "npz_sha256": "af0a111679a28261a5a5aade666f43fad55ca3e6c37f1ae09e911cd70605d7e7",
+      "natoms": 648,
+      "formula": "H432O216",
+      "cell_lengths_A": [
+        18.62569005447559,
+        18.62569005447559,
+        18.62569005447559
+      ],
+      "volume_A3": 6461.556037516573,
+      "density_g_cm3": 1.0000000000000018,
+      "temperature_K": 300.0000000000001,
+      "fingerprint": "c37c02d133f15e15ddcb9136550015f5410a3f027d3651d485b1a78d4b1c7baf",
+      "positions_fingerprint": "8a046f6442c307c56e46978efe14acd4613ff8fab0313a84a6e7b6834fb6d9b5",
+      "extxyz": "water_648.extxyz",
+      "extxyz_sha256": "4303b6956207e062278aeb08eb245b5f30e67e163d55693de0b1c9f70521e274",
+      "metadata": {
+        "kind": "liquid_water",
+        "molecules": 216,
+        "target_density_g_cm3": 1.0,
+        "cpu_spcfw_steps": 800,
+        "distances": {
+          "min_dist_A": 0.9219946519487333,
+          "min_OO_A": 2.529818091663852,
+          "min_OH_A": 0.9219946519487333,
+          "min_HH_A": 1.3194922555333792
+        }
+      }
+    },
+    "water_5184": {
+      "npz": "water_5184.npz",
+      "npz_sha256": "304a8aed4b20d9489ebd4521cd71114c84e2e4177fbf185bb591f2a9a6ff032f",
+      "natoms": 5184,
+      "formula": "H3456O1728",
+      "cell_lengths_A": [
+        37.25138010895118,
+        37.25138010895118,
+        37.25138010895118
+      ],
+      "volume_A3": 51692.44830013269,
+      "density_g_cm3": 0.9999999999999999,
+      "temperature_K": 299.9999999999999,
+      "fingerprint": "34e8a1be5da2fc67896cec6eee8c9e7fa1faebb2f211372a6cc7a7c2d3c1b43e",
+      "positions_fingerprint": "de1e0cadb0f9fc95979e95801fa0ea1640171b499bbbafab88d16e7dfb636cda",
+      "extxyz": "water_5184.extxyz",
+      "extxyz_sha256": "b386f7d4917b4b40b414c8df0a0bf59343eae60e243e70346d6c47d3cdf5ce2c",
+      "metadata": {
+        "kind": "liquid_water",
+        "molecules": 1728,
+        "target_density_g_cm3": 1.0,
+        "distances": {
+          "min_dist_A": 0.9219946519487316,
+          "min_OO_A": 2.4871595575962466,
+          "min_OH_A": 0.9219946519487316,
+          "min_HH_A": 1.3194922555333777
+        }
+      }
+    },
+    "water_13824": {
+      "npz": "water_13824.npz",
+      "npz_sha256": "d96eec6d9243a123cc45ab70ac285abcacfe6445705de4b856af82390f0317ff",
+      "natoms": 13824,
+      "formula": "H9216O4608",
+      "cell_lengths_A": [
+        51.65732876732455,
+        51.65732876732455,
+        51.65732876732455
+      ],
+      "volume_A3": 137846.5288003537,
+      "density_g_cm3": 1.0000000000000007,
+      "temperature_K": 300.00000000000006,
+      "fingerprint": "d66da04d435faeddf3f113adac5f7329c8afd3d17ef4486cd1ac9ef5351ca0d6",
+      "positions_fingerprint": "2dddae2055fc02e4cec043187bc573dd128b4997d014a62db8e43ceec216a789",
+      "extxyz": "water_13824.extxyz",
+      "extxyz_sha256": "5265308a51367315a10643055cfa5c36ecc098688b9d5a12af40885eac4269df",
+      "metadata": {
+        "kind": "liquid_water",
+        "molecules": 4608,
+        "target_density_g_cm3": 1.0,
+        "distances": {
+          "min_dist_A": 0.9571999999999927,
+          "min_OO_A": 2.8724553909119117,
+          "min_OH_A": 0.9571999999999927,
+          "min_HH_A": 1.5139006545273146
+        }
+      }
+    },
+    "srtio3_slab_60000": {
+      "npz": "srtio3_slab_60000.npz",
+      "npz_sha256": "2afd5c6413f887319e25d40927f33dbf906fa7e390ae9fbba9340c343111b5cf",
+      "natoms": 60000,
+      "formula": "O36000Sr12000Ti12000",
+      "cell_lengths_A": [
+        156.2,
+        117.14999999999999,
+        259.05
+      ],
+      "volume_A3": 4740311.911500004,
+      "density_g_cm3": 0.7712969672486099,
+      "temperature_K": 300.00000000000006,
+      "fingerprint": "b7f895f4e70481018a246268d8c26c0babf9a4b9dcb9590ce198abdb6238b0d7",
+      "positions_fingerprint": "2dbf976fb0fb7fe16e1c06aa220a416f81321524840a69dcc304641a36af8f2c",
+      "metadata": {
+        "kind": "vacuum_slab",
+        "repeat": [
+          40,
+          30,
+          10
+        ],
+        "vacuum_A": 220.0,
+        "occupied_span_A": [
+          156.2,
+          117.15,
+          39.05
+        ],
+        "distances": {
+          "min_dist_A": 1.7823414016434997
+        }
+      }
+    },
+    "srtio3_rod_80000": {
+      "npz": "srtio3_rod_80000.npz",
+      "npz_sha256": "3044013f8950d8a202060bfb7340281bcc65204ebabebbcdddb2f7e20fc0334a",
+      "natoms": 80000,
+      "formula": "O48000Sr16000Ti16000",
+      "cell_lengths_A": [
+        624.8,
+        39.05,
+        39.05
+      ],
+      "volume_A3": 952759.0819999999,
+      "density_g_cm3": 5.116631994001345,
+      "temperature_K": 300.0000000000001,
+      "fingerprint": "e18b9b55b756c7f73570a53bcfb716c608d2894489dcfe64ee30ec52860f96c4",
+      "positions_fingerprint": "22ef80fec2462814d6fe65ce9bccf4d832b87cd3d03d3b87152a3a013275c2e8",
+      "metadata": {
+        "kind": "periodic_rod",
+        "repeat": [
+          160,
+          10,
+          10
+        ],
+        "distances": {
+          "min_dist_A": 1.7685401716295783
+        }
+      }
+    }
+  },
+  "elapsed_s": 129.575
+}
