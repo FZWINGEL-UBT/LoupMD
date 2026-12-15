@@ -10,7 +10,7 @@ LoupMD instead follows an \emph{architecture-preserving} philosophy: it executes
 \paragraph{Equivariant operator libraries and native MACE evaluators}
 Within Python/PyTorch frameworks, cuEquivariance~\cite{nvidia2026cueq}, OpenEquivariance~\cite{bharadwaj2025oeq}, FlashTP~\cite{lee2025flashtp}, and Sobek~\cite{chorosajev2026sobek} accelerate Clebsch--Gordan tensor products through sparse code generation, path fusion, and receiver-side edge streaming, while Tan et al.~\cite{tan2026inference} combine ahead-of-time graph compilation with fused Triton kernels for NequIP and Allegro, and JET-MLIPs~\cite{yoo2026jet} pairs radial tabulation with kernel fusion.
 Native C++/CUDA and Kokkos evaluators eliminate PyTorch runtime overhead altogether.
-Early native MACE implementations include \texttt{cuda\_mace}---which introduced cubic radial splines, fused neighbour summation, sparse symmetric products, and error-corrected Tensor Core arithmetic~\cite[\S III.5]{kovacs2025maceoff}---and the C++/Kokkos Symmetrix library~\cite{witt2026symmetrix,batatia2025materials}.
+Early native MACE implementations include \texttt{cuda\_mace}---which introduced cubic radial splines, fused neighbour summation, sparse symmetric products, and error-corrected Tensor Core arithmetic~\cite[\S III.5]{kovacs2025maceoff}---and the C++/Kokkos Symmetrix library~\cite{witt2026symmetrix,batatia2025materials}, whose recent Kokkos CUDA foundation and polar pair styles provide the fastest existing whole-cell LAMMPS MACE baseline.
 
 Three contemporary native MACE engines closely relate to LoupMD's speed and capacity goals:
 \begin{itemize}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]

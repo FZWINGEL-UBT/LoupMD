@@ -7,14 +7,15 @@
 \usepackage[scale=.91]{tgheros}
 \renewcommand{\ttdefault}{lmtt}
 \usepackage{amsmath,amssymb,amsthm,bm,booktabs,array,graphicx,microtype,xcolor}
-\usepackage{caption,fancyhdr,titlesec,placeins,enumitem}
+\usepackage{caption,fancyhdr,titlesec,placeins,enumitem,longtable}
 \usepackage[numbers,sort&compress]{natbib}
 \usepackage{xurl}
 
-% Colorblind-safe ink/accent palette (dark slate + deep teal-blue)
-\definecolor{ink}{HTML}{162533}
-\definecolor{accent}{HTML}{005F73}
-\definecolor{secondary}{HTML}{4A6070}
+% Focal cobalt blue + dark slate ink palette (matching figure hierarchy)
+\definecolor{ink}{HTML}{1A1A1A}
+\definecolor{accent}{HTML}{1B5E9E}
+\definecolor{secondary}{HTML}{555555}
+\newcommand{\loupmd}{LoupMD}
 \definecolor{pendingbg}{HTML}{FFF3CD}
 \definecolor{pendingfg}{HTML}{7A4B00}
 
@@ -100,7 +101,6 @@
 \newcommand{\appref}[1]{Appendix~\ref{#1}}
 \newcommand{\Eq}[1]{Eq.~\eqref{#1}}
 
-% Draft-only placeholder marker: verify_paper.py and package.py reject any remaining \pending macro
 \newcommand{\pending}[1]{{\footnotesize\sffamily\bfseries\color{pendingfg}[#1]}}
 
 \makeatletter

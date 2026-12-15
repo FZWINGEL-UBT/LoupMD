@@ -1,16 +1,17 @@
 \section{Hardware, Software Provenance, and Extended Benchmark Tables}
 \label{sec:app_data}
 
-This appendix documents the exact hardware specifications, driver and compiler stacks, binary digests, model checkpoint hashes, and extended per-condition statistics backing Sections~\ref{sec:throughput}--\ref{sec:validation}.
+This appendix documents the hardware, binary digests, and extended per-condition statistics behind Sections~\ref{sec:throughput}--\ref{sec:validation}.
+All raw per-trial JSON records, aggregated CSV/JSON summaries, NVE time series, and water trajectories analysed here are distributed with the numerical supplement.
 
 \begin{table}[htbp]
-\caption{\textbf{Hardware and software inventory across all benchmark platforms.}
-Every measurement executed on an exclusive native-Linux GPU verified free of competing compute processes via NVML prior to launch. \pending{TABS1\_NOTE}}
+\caption{\textbf{Benchmark hardware.}
+Every measurement executed on an exclusive native-Linux GPU verified free of competing compute processes via NVML before launch. VRAM is the device total in GiB; the host column lists logical CPU threads and total RAM in GiB.}
 \label{tab:s_hw}
 \centering\footnotesize
-\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lllllll@{}}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrll@{}}
 \toprule
-Platform & GPU (arch) & VRAM & Host CPU / RAM & OS / Kernel & CUDA / Driver & Role \\
+GPU & Compute capability & VRAM (GiB) & Host threads / RAM (GiB) & Driver & CUDA \\
 \midrule
 \tabinput{tables/tabs1_hardware}
 \bottomrule
@@ -18,44 +19,49 @@ Platform & GPU (arch) & VRAM & Host CPU / RAM & OS / Kernel & CUDA / Driver & Ro
 \end{table}
 
 \begin{table}[htbp]
-\caption{\textbf{Software versions, pinned LoupMD wheel digest, and pretrained checkpoint hashes.}
-\pending{TABS2\_NOTE}}
+\caption{\textbf{Pinned LoupMD binary.}
+All LoupMD timings, capacity sweeps, accuracy gates, and trajectories used this single wheel; the full 64-character digest is recorded in every raw JSON record.}
 \label{tab:s_provenance}
 \centering\footnotesize
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llll@{}}
 \toprule
-Artifact & Version / Commit & SHA-256 (prefix) & Notes \\
+Artifact & Commit & SHA-256 (prefix) & Scope \\
 \midrule
 \tabinput{tables/tabs2_provenance}
 \bottomrule
 \end{tabular*}
 \end{table}
 
-\begin{table}[htbp]
-\caption{\textbf{Extended moving-MD throughput statistics ($n=5$ repeats).}
-Reports median, IQR, 95\% CI, rebuild count, final temperature $T_{\mathrm{final}}$, NVML peak VRAM, host peak RSS, SM clock, and mean power draw. \pending{TABS3\_NOTE}}
-\label{tab:s_speed_ext}
-\centering\footnotesize
-\setlength{\tabcolsep}{3.5pt}
-\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lllrrrrrrr@{}}
+{\scriptsize
+\setlength{\tabcolsep}{2.2pt}
+\setlength{\LTcapwidth}{\linewidth}
+\begin{longtable}{@{}lllrrrrrrr@{}}
+\caption{\textbf{Extended moving-MD throughput statistics ($n=5$ interleaved repeats).}
+Throughput medians and interquartile ranges in \nsday{}; rebuild count is the median number of neighbour-list rebuilds in the timed window ($0$ is reported by Symmetrix-XL, whose Python interface does not expose its internal rebuild counter); $T_{\mathrm{final}}$ is the median final kinetic temperature; VRAM is the NVML peak; power is the median board power. Engine suffixes: \code{\_ase} runs LoupMD through its ASE calculator, \code{\_direct}/\code{\_spme\_fp64}/\code{\_spme\_fp32} force the MACE-POLAR-1 reciprocal-space path.}
+\label{tab:s_speed_ext}\\
 \toprule
-GPU & Model / Engine & $N$ & Median & IQR & Rebuilds & $T_{\mathrm{final}}$ & VRAM & RSS & Power \\
- & & & (\nsday{}) & (\nsday{}) & & (K) & (GiB) & (GiB) & (W) \\
+GPU & Model & Engine & $N$ & \nsday{} & IQR & Rebuilds & $T_{\mathrm{final}}$ (K) & VRAM (GiB) & Power (W) \\
 \midrule
-\tabinput{tables/tabs3_speed_ext}
+\endfirsthead
+\toprule
+GPU & Model & Engine & $N$ & \nsday{} & IQR & Rebuilds & $T_{\mathrm{final}}$ (K) & VRAM (GiB) & Power (W) \\
+\midrule
+\endhead
 \bottomrule
-\end{tabular*}
-\end{table}
+\endfoot
+\tabinput{tables/tabs3_speed_ext}
+\end{longtable}
+}
 
 \begin{table}[htbp]
-\caption{\textbf{Extended paired-timestep NVE conservation and liquid water observable summary.}
-\pending{TABS4\_NOTE}}
+\caption{\textbf{Paired-timestep NVE conservation.}
+Each condition runs independent 300~K-equilibrated seeds at timestep $\Delta t$ and $\Delta t/2$ from identical starting states. The ratio column gives the median and range over seeds of the detrended total-energy standard deviation ratio $\sigma_E(\Delta t)/\sigma_E(\Delta t/2)$ (St\"ormer--Verlet theory: 4.0); drift is the largest absolute linear total-energy drift at $\Delta t$ in \runit{}.}
 \label{tab:s_nve_obs}
 \centering\footnotesize
-\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrrr@{}}
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lllrrrlll@{}}
 \toprule
-Model & Mode & $N$ & Duration & $\Delta t$ / $\Delta t/2$ & $\sigma_E(\Delta t)/\sigma_E(\Delta t/2)$ & Drift & Status \\
- & & & (ps) & (fs) & (theory: 4.0) & (\runit{}) & \\
+GPU & Model & Mode & $N$ & Seeds & Length (ps) & $\Delta t$ (fs) & Ratio & Max $|$drift$|$ \\
 \midrule
 \tabinput{tables/tabs4_nve_obs}
 \bottomrule

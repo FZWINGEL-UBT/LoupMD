@@ -152,10 +152,10 @@ def build_arxiv_sources() -> dict[str, bytes]:
     add_member(archive, "main.bbl", BUILD_TEX / "main.bbl")
     add_member(archive, "bib/references.bib", ROOT / "bib" / "references.bib")
 
-    # Include compact public CSV/JSON summary data under anc/
+    # Include compact public CSV summary data under anc/ (excludes internal billing/session logs)
     anc_members: dict[str, bytes] = {}
-    for p in sorted((ROOT / "data").glob("**/*")):
-        if p.is_file() and p.suffix in (".csv", ".json"):
+    for p in sorted((ROOT / "data").glob("**/*_summary.csv")):
+        if p.is_file():
             rel = p.relative_to(ROOT).as_posix()
             add_member(anc_members, rel, p)
     for rel, raw in anc_members.items():

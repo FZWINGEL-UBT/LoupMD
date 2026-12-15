@@ -29,6 +29,8 @@ DATA_DIR = ROOT / "data"
 BUILD_TEX = ROOT / "build" / "tex"
 OUT_DIR = ROOT / "output"
 
+EXPECTED_WHEEL_SHA256 = "b762778d93ead6f330453f8e2d320bd7d52d8a4d37e257ba1bac90836e12f8b8"
+
 EXPECTED_FIGURES = {
     "fig1_architecture.pdf",
     "fig2_throughput.pdf",
@@ -134,6 +136,11 @@ def check_data_integrity(errors: list[str], allow_draft: bool) -> dict[str, Any]
 
     if len(wheel_hashes) > 1:
         errors.append(f"Multiple LoupMD wheel SHA-256 digests mixed in data/: {sorted(wheel_hashes)}")
+    elif len(wheel_hashes) == 1 and next(iter(wheel_hashes)) != EXPECTED_WHEEL_SHA256:
+        errors.append(
+            f"Unexpected LoupMD wheel SHA-256 {next(iter(wheel_hashes))} "
+            f"(expected pinned {EXPECTED_WHEEL_SHA256})"
+        )
     elif len(wheel_hashes) == 0 and not allow_draft:
         errors.append("No 64-hex loupmd_wheel_sha256 found in data/ JSON/CSV records.")
 

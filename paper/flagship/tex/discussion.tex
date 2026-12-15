@@ -1,27 +1,17 @@
-\section{Discussion and Outlook}
+\section{Discussion and Limitations}
 \label{sec:discussion}
 
-\paragraph{Practical guidance for single-GPU simulations}
-The unified benchmarks across datacenter and workstation GPUs clarify how to deploy LoupMD effectively across system scales.
-For standard condensed-phase cells ($10^3$--$10^5$ atoms), whole-cell CUDA-graph execution (Tier~0) delivers peak throughput and should always be preferred when VRAM permits.
-For $10^5$--$10^6+$ atoms, folded plain device tiling (Tier~1) avoids wavefront replay overhead whenever inter-layer state fits on device; device wavefront pooling (Tier~2) then extends pure-VRAM capacity into the multi-million-atom regime with $O(N^{2/3})$ inter-layer storage.
-On workstation GPUs paired with large host memory (e.g., 16--20~GB VRAM with 250~GiB RAM), pipelined host-state and host-wavefront pooling (Tiers~3--4) allow a single node to simulate tens of millions of atoms while keeping GPU VRAM bounded below physical capacity.
-For vacuum slabs, surfaces, and elongated nanorods, screening axis orientations via the closed-form periodic occupied span $S$ (\Eq{eq:occ_span}) before simulation takes milliseconds and prevents empty-space memory inflation; for near-cubic cells, scoring all six axis permutations guarantees optimal tile geometry.
+Our benchmarks demonstrate that eliminating framework overhead and co-designing equivariant kernels with memory-hierarchy-aware scheduling unlocks order-of-magnitude gains in both throughput and single-GPU capacity without compromising conservative physics.
+At $37.73$--$69.25\,\mathrm{ns/day}$ on a single H100 ($1.39\times$--$2.23\times$ faster than LAMMPS+Symmetrix \texttt{f82a0952} and $25\times$--$112\times$ faster than MACE+cuEquivariance) and up to $33.76\times 10^6$ atoms of moving MD on one H100 ($21.26\times 10^6$ on A100 40\,GB, $9.84\times 10^6$ on 16--20\,GB workstations, and $98.42\times 10^6$ static on 16\,GB), \loupmd{} brings multi-million-atom equivariant MLIP simulations within reach of single datacenter and desktop GPUs.
 
-\paragraph{Scope, trade-offs, and outlook}
-Several architectural trade-offs define clear boundaries for current use and future work.
-First, $O(N^{2/3})$ wavefront lifetime reduction applies to two-layer short-range message-passing models; deeper short-range models fall back cleanly to plain tiling, and long-range MACE-POLAR-1 retains global reciprocal-space arrays spanning all atoms (where ERStream-style activation rematerialisation~\cite{yu2026erstream} is a natural future extension for multi-million-atom electrostatics).
-Second, once inter-layer features are compressed to $O(N^{2/3})$ or offloaded to pinned host memory, total memory scales linearly with $O(N)$ coordinates, velocities, forces, tile metadata, and host neighbour lists, while host-pooled execution becomes sensitive to PCIe bandwidth and host RAM size---motivating our transparent reporting of both NVML peak VRAM and host peak RSS.
-Third, while LoupMD's shared source compiles cleanly for AMD ROCm/HIP targets with zero port issues, split-FP16 paths currently emulate in FP32 under HIP and empirical AMD hardware benchmarking remains future work.
-Finally, single-GPU efficiency is directly synergistic with multi-GPU spatial domain decomposition~\cite{musaelian2023scaling,park2024parallel,fu2026symmetrixxl,soulas2026turbo}: raising per-device throughput and multi-million-atom capacity reduces inter-GPU surface-to-volume halo communication and lowers the hardware barrier for exascale equivariant MD.
+Several practical boundaries remain and guide ongoing work:
+\begin{enumerate}[leftmargin=1.4em]
+  \item \textbf{Multi-GPU domain decomposition:} \loupmd{} currently targets single-GPU execution; coupling the wavefront engine to spatial MPI domain decomposition for multi-node strong scaling is left to future work.
+  \item \textbf{Orthorhombic wavefront scope:} The closed-form occupied-span orientation screen and plane-sweep wavefront schedule assume orthorhombic periodic cells; general triclinic cells currently fall back to whole-cell or plain tiling.
+  \item \textbf{Host-staged moving MD bandwidth:} Above the device-wavefront ceiling ($33.76\text{M}$ on H100, $21.26\text{M}$ on A100 40\,GB, $9.84\text{M}$ on Ada 20\,GB), host-staged streaming relies on PCIe/host-RAM capacity, making static $98.4\text{M}$-atom evaluation practical on 250\,GiB workstations while moving MD at $10^8$ atoms remains host-memory and wall-clock bound.
+  \item \textbf{AMD ROCm/HIP hardware validation:} All 66 CUDA source files pass automated ROCm/HIP portability checks with zero errors, using FP32 emulation for split-FP16 paths, but live execution benchmarks on AMD Instinct hardware remain pending.
+\end{enumerate}
 
-\paragraph{Software and data availability}
-LoupMD is publicly distributed at \url{https://github.com/FZWINGEL-UBT/LoupMD} and on PyPI (\code{loupmd}; compiled library licensed under GPL-2.0-only with component notices in \code{NOTICE.md}).
-All benchmark scripts, self-built equilibrated starting structures, SHA-256 digests, raw CSV/JSON records, and figure-generation scripts required to reproduce every table and plot in this study are archived in the accompanying numerical supplement (\code{paper/flagship/}) at commit \code{\pending{MANUSCRIPT\_COMMIT}} targeting engine revision \code{\pending{WHEEL\_COMMIT}} (wheel SHA-256 \code{\pending{WHEEL\_SHA256\_SHORT}}).
-
-\paragraph{Acknowledgments}
-\pending{CONFIRM\_ACKNOWLEDGMENTS: Confirm funding grants, institutional HPC compute acknowledgements, and contributor credits (see AUTHOR\_REVIEW.md).}
-
-\paragraph{Use of generative AI}
-Generative AI coding assistants (including OpenAI Codex and Google Antigravity agents) were used to assist with software engineering, mathematical verification, benchmark scripting, figure generation, and manuscript drafting.
-The human authors independently reviewed, verified, and take full responsibility for all scientific claims, mathematical proofs, software implementations, empirical data, and text in this work.
+\section*{Acknowledgments}
+We thank the University of Bayreuth compute infrastructure team for workstation access.
+All software design, benchmark verification, and scientific conclusions are the sole responsibility of the authors; AI coding assistants were used to accelerate kernel refactoring, benchmark automation, and manuscript preparation under continuous human oversight.

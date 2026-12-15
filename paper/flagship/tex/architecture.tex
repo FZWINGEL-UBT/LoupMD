@@ -66,7 +66,7 @@ Crucially, both the long-range head and the backbone enforce a uniform $\ell_{\m
 \end{enumerate}
 
 To prevent silent numerical divergence, standalone whole-cell calls that encounter a non-finite energy, force, or stress automatically disable all reduced-precision matrix paths and retry once in pure FP32.
-During MD, both the whole-cell integrator (\code{loup\_run}) and the tiled integrator (\code{loup\_tiled\_run}) unconditionally verify finiteness of potential energy and kinetic energy---regardless of whether statistics output is requested---immediately dropping reduced-precision paths and returning an explicit error rather than propagating \code{NaN} trajectories.
+During MD, both the whole-cell integrator (\code{loup\_run}) and the tiled integrator (\code{loup\_tiled\_run}) unconditionally verify finiteness of potential energy (including per-step checks inside the tiled loop) and kinetic energy---even when statistics output is omitted---immediately dropping reduced-precision paths and returning an explicit error rather than propagating \code{NaN} trajectories.
 
 \subsection{Long-Range Electrostatics (MACE-POLAR-1 SPME) and Dispersion}
 \label{sec:polar_arch}
@@ -83,7 +83,7 @@ When local outputs depend on both $\phi(\vct u_i)$ and $\nabla\phi(\vct u_i)$ wi
 \end{equation}
 Caching the three gradient components and six unique symmetric Hessian components per atom during the forward gather requires $9 \times 2\,\text{(spins)} \times 2\,\text{(widths)} \times 2\,\text{(iterations)} \times 8\,\text{B} = 576\,\text{B\,atom}^{-1}$.
 In return, backpropagation omits two inverse FFTs per spin--iteration pair, and when stress is not required, one forward FFT per pair as well---cutting the transform count from \textbf{38 to 26 FFTs} per force evaluation (and \textbf{30 FFTs} with stress).
-For stress, LoupMD differentiates the complete electrostatic energy with respect to strain, including periodic shifts, reciprocal lattice vectors, and cell volume; this exposed and motivated the upstream fix to a $8.86\times 10^{-5}$~\sunit{} stress omission in earlier MACE-POLAR-1 releases~\cite{baldwin2026polarstress} (\secref{sec:accuracy_nve}).
+For stress, LoupMD differentiates the complete electrostatic energy with respect to strain, including periodic shifts, reciprocal lattice vectors, and cell volume; this exposed and motivated the upstream fix to a $8.86\times 10^{-5}$~\sunit{} stress omission in earlier MACE-POLAR-1 releases~\cite{baldwin2026polarstress} (\secref{sec:validation}).
 
 For short-range checkpoints, LoupMD also integrates coordination-dependent DFT-D3 dispersion with Becke--Johnson damping~\cite{grimme2010d3,grimme2011bj}, including the FourierD3 reciprocal-space eigendecomposition~\cite{valeeva2026fourierd3,iseleholder2012dispersion} for periodic cells.
 
@@ -95,7 +95,7 @@ In whole-cell fixed-cell MD, the entire time step---first integration half-step,
 A decaying maximum of recent step displacements predicts whether to launch a fast unguarded step graph or a conditional graph containing an inline device-side neighbour rebuild branch; an unexpected crossing always triggers a valid rebuild, and edge-buffer overflow falls back cleanly to host recapture without ever relaxing cutoff validity.
 
 Both whole-cell and tiled/wavefront MD support the full integrator and barostat suite natively on GPU: velocity Verlet NVE~\cite{hairer2003}, Langevin NVT~\cite{vandeneijnden2006langevin}, BAOAB Langevin NVT~\cite{leimkuhler2013baoab}, canonical velocity rescaling (CSVR)~\cite{bussi2007csvr}, Nos\'e--Hoover chains (NHC)~\cite{martyna1992nhc}, Berendsen NVT/NPT~\cite{berendsen1984bath}, Langevin-piston NPT following LAMMPS \code{fix press/langevin} based on the Gr\o{}nbech-Jensen--Farago (GJF) discrete-time formulation~\cite{gronbechjensen2014gjf,thompson2022lammps} (both standard Langevin and BAOAB-NPT), and Martyna--Tobias--Klein (MTK) NPT~\cite{martyna1994mtk,tuckerman2006liouville}, alongside GPU-resident L-BFGS~\cite{liu1989lbfgs} and FIRE~\cite{bitzek2006fire} structure optimisation.
-The shared C++ source compiles and links cleanly for AMD ROCm/HIP targets (\code{check\_rocm\_port.py}: zero issues); under HIP, conditional CUDA graph nodes are omitted and split-FP16 paths emulate in FP32, with AMD hardware timing reserved for future work.
+The shared C++ source compiles and links cleanly for AMD ROCm/HIP targets (\code{check\_rocm\_port.py}: 66 files checked, zero issues); under HIP, conditional CUDA graph nodes are omitted and split-FP16 paths emulate in FP32, with AMD hardware timing reserved for future work.
 
 \subsection{Multi-Tier Capacity Planner, Wavefront Scheduling, and Occupied-Span Screening}
 \label{sec:capacity_design}
@@ -107,7 +107,7 @@ Instead, as illustrated in \figref{fig:arch}b, automatic dispatch follows a tran
 \begin{enumerate}[label=\textbf{Tier~\arabic*:},start=0,leftmargin=4.2em,itemsep=2pt,topsep=3pt]
 \item \textbf{Whole-Cell GPU.} All atoms, CSR lists, and activations reside on GPU with CUDA-graph MD replay.
 \item \textbf{Folded Plain Device Tiling.} For chain-folded models, plain three-sweep tiling is attempted first on device (first with compact 8-byte device edge lists, then with pinned host edge lists), selecting the largest receiver cap in $\{65\,536, 49\,152, \dots, 4\,096\}$ that fits.
-\item \textbf{Device Wavefront Pool.} When plain device tiling no longer fits, and the model is short-range with two layers ($L=2$), $N \ge 2^{20}$ atoms, and at least 12 occupied planes along axis~0, LoupMD switches to wavefront scheduling with a device-resident inter-layer row pool (device lists, then host lists).
+\item \textbf{Device Wavefront Pool.} When plain device tiling no longer fits, and the model is short-range with two layers ($L=2$), $N \ge 2^{20}$ atoms, and at least 12 occupied (nonempty) planes along axis~0 (preventing vacuum slabs with empty planes from falsely triggering a 100\%-live wavefront while leaving dense cells unchanged), LoupMD switches to wavefront scheduling with a device-resident inter-layer row pool (device lists, then host lists).
 \item \textbf{Plain Aliased Host-State Tiling.} When device inter-layer storage is exhausted (or when moving to host state permits a substantially larger tile cap for $N \ge 2^{20}$), full inter-layer state moves to pinned host memory with a four-slot pipelined device transfer ring and aliased gradient windows.
 \item \textbf{Host Wavefront Pool.} At extreme atom counts where even full-system host state exceeds two-thirds of available host RAM, the wavefront row pool itself is placed in pinned host memory using best-fit coalescing contiguous tile blocks with a slack-1 pipelined ring ($R=4$ default, degrading cleanly to unpipelined transfers if VRAM is tight), overlapping PCIe transfers with GPU kernel execution.
 \end{enumerate}
