@@ -50,6 +50,8 @@ class ModelSpec:
     default_system: str = "srtio3_5000"
     symmetrix_xl_supported: bool = True
     symmetrix_xl_lammps_supported: bool = True
+    symmetrix_latest_supported: bool = True
+    symmetrix_latest_style: str = "foundation"  # "foundation", "polar", or "none"
     openequivariance_supported: bool = True
     is_long_range: bool = False
 
@@ -64,6 +66,8 @@ MODELS: dict[str, ModelSpec] = {
         default_system="srtio3_5000",
         symmetrix_xl_supported=True,
         symmetrix_xl_lammps_supported=True,
+        symmetrix_latest_supported=True,
+        symmetrix_latest_style="foundation",
     ),
     "omat0-small": ModelSpec(
         key="omat0-small",
@@ -74,6 +78,8 @@ MODELS: dict[str, ModelSpec] = {
         default_system="srtio3_5000",
         symmetrix_xl_supported=True,
         symmetrix_xl_lammps_supported=True,
+        symmetrix_latest_supported=True,
+        symmetrix_latest_style="foundation",
     ),
     "mh1-omat": ModelSpec(
         key="mh1-omat",
@@ -84,6 +90,8 @@ MODELS: dict[str, ModelSpec] = {
         default_system="srtio3_5000",
         symmetrix_xl_supported=True,
         symmetrix_xl_lammps_supported=False,
+        symmetrix_latest_supported=True,
+        symmetrix_latest_style="foundation",
     ),
     "off24-medium": ModelSpec(
         key="off24-medium",
@@ -94,6 +102,8 @@ MODELS: dict[str, ModelSpec] = {
         default_system="water_5184",
         symmetrix_xl_supported=True,
         symmetrix_xl_lammps_supported=True,
+        symmetrix_latest_supported=True,
+        symmetrix_latest_style="foundation",
     ),
     "polar1-s": ModelSpec(
         key="polar1-s",
@@ -104,6 +114,8 @@ MODELS: dict[str, ModelSpec] = {
         default_system="water_5184",
         symmetrix_xl_supported=False,
         symmetrix_xl_lammps_supported=False,
+        symmetrix_latest_supported=False,  # wcwitt/symmetrix f82a0952 extract_mace_polar asserts 2 layers (POLAR-1-M only)
+        symmetrix_latest_style="none",
         is_long_range=True,
     ),
     "polar1-m": ModelSpec(
@@ -115,6 +127,8 @@ MODELS: dict[str, ModelSpec] = {
         default_system="water_5184",
         symmetrix_xl_supported=False,
         symmetrix_xl_lammps_supported=False,
+        symmetrix_latest_supported=True,
+        symmetrix_latest_style="polar",
         is_long_range=True,
     ),
     "polar1-l": ModelSpec(
@@ -126,6 +140,8 @@ MODELS: dict[str, ModelSpec] = {
         default_system="water_5184",
         symmetrix_xl_supported=False,
         symmetrix_xl_lammps_supported=False,
+        symmetrix_latest_supported=False,  # wcwitt/symmetrix f82a0952 extract_mace_polar asserts 2 layers (POLAR-1-M only)
+        symmetrix_latest_style="none",
         is_long_range=True,
     ),
     "omol0-xl": ModelSpec(
@@ -139,6 +155,8 @@ MODELS: dict[str, ModelSpec] = {
         default_system="water_648",
         symmetrix_xl_supported=False,
         symmetrix_xl_lammps_supported=False,
+        symmetrix_latest_supported=False,
+        symmetrix_latest_style="none",
     ),
 }
 
@@ -332,6 +350,7 @@ def prepare_worker_env(
     *,
     omp_threads: int = 4,
     omp_proc_bind: str = "spread",
+    omp_places: str = "threads",
     gpu_index: int | None = None,
     symmetrix_jit_dir: str | None = None,
     extra: dict[str, str] | None = None,
@@ -339,6 +358,7 @@ def prepare_worker_env(
     env = dict(os.environ if base_env is None else base_env)
     env["OMP_NUM_THREADS"] = str(omp_threads)
     env["OMP_PROC_BIND"] = str(omp_proc_bind)
+    env["OMP_PLACES"] = str(omp_places)
     env["MKL_NUM_THREADS"] = str(omp_threads)
     env["OPENBLAS_NUM_THREADS"] = str(omp_threads)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -398,16 +418,20 @@ def host_peak_rss_gib() -> dict[str, float | None]:
     except OSError:
         pass
     ru_maxrss_gib = None
+    children_maxrss_gib = None
     try:
         # On Linux ru_maxrss is in KiB; on macOS it is in bytes.
-        raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        ru_maxrss_gib = raw / (1024.0 * 1024.0) if sys.platform.startswith("linux") else raw / (1024.0 ** 3)
+        scale = (1024.0 * 1024.0) if sys.platform.startswith("linux") else (1024.0 ** 3)
+        ru_maxrss_gib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / scale
+        c_raw = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        children_maxrss_gib = (c_raw / scale) if c_raw > 0 else None
     except Exception:
         pass
-    vals = [v for v in (vmhwm_gib, ru_maxrss_gib) if v is not None]
+    vals = [v for v in (vmhwm_gib, ru_maxrss_gib, children_maxrss_gib) if v is not None]
     return {
         "vmhwm_gib": vmhwm_gib,
         "ru_maxrss_gib": ru_maxrss_gib,
+        "children_maxrss_gib": children_maxrss_gib,
         "host_peak_rss_gib": max(vals) if vals else None,
     }
 
@@ -948,6 +972,8 @@ def is_oom_error(msg: str) -> bool:
             "cannot allocate memory",
             "std::bad_alloc",
             "not enough memory",
+            "unable to allocate",
+            "kokkos::cuda::allocation",
             "exceeds the 32-bit csr",
             "exceeds the 32-bit topology",
         )
@@ -1069,3 +1095,87 @@ def ensure_symmetrix_json(
     if not out_json.is_file():
         raise RuntimeError(f"Symmetrix-XL extraction did not create {out_json}")
     return out_json
+
+
+def resolve_symmetrix_latest_json(
+    model_key: str,
+    species: list[str],
+    model_path: Path,
+    json_dir: Path,
+    symmetrix_extract_python: str | None = None,
+) -> Path:
+    """Resolve (or extract via symmetrix_extract_mace) a per-(model, species) wcwitt/symmetrix JSON."""
+    spec = MODELS[model_key]
+    if not spec.symmetrix_latest_supported:
+        raise ValueError(f"Model {model_key!r} is not supported by wcwitt/symmetrix LAMMPS")
+    sp_sorted = sorted(set(species))
+    sp_tag = "-".join(sp_sorted)
+    json_dir = Path(json_dir)
+    json_dir.mkdir(parents=True, exist_ok=True)
+
+    candidates = [
+        json_dir / f"{model_key}-{sp_tag}.sym.json",
+        json_dir / f"{model_key}-{sp_tag}.json",
+        Path("/mnt/homes/zwingel/loupmd-paper-v0011/symmetrix-latest/models") / f"{model_key}-{sp_tag}.sym.json",
+    ]
+    for cand in candidates:
+        if cand.is_file() and cand.stat().st_size > 1024:
+            return cand
+
+    out_json = candidates[0]
+    if not symmetrix_extract_python:
+        tried = ", ".join(str(c) for c in candidates)
+        raise FileNotFoundError(
+            f"Pre-extracted wcwitt/symmetrix JSON not found for {model_key} ({sp_sorted}). "
+            f"Tried: {tried}. Pass --symmetrix-latest-json-dir or --symmetrix-extract-python."
+        )
+    py = Path(symmetrix_extract_python)
+    extractor = py.parent / "symmetrix_extract_mace"
+    if extractor.is_file():
+        cmd = [str(extractor), "--model", str(model_path), "--output", str(out_json),
+               "--chemical-symbols", *sp_sorted]
+    else:
+        cmd = [str(py), "-m", "symmetrix.cli.extract_mace", "--model", str(model_path),
+               "--output", str(out_json), "--chemical-symbols", *sp_sorted]
+    if spec.head:
+        cmd.extend(["--head", spec.head])
+    subprocess.run(cmd, check=True)
+    if not out_json.is_file():
+        raise RuntimeError(f"wcwitt/symmetrix extraction did not create {out_json}")
+    return out_json
+
+
+def write_lammps_data_with_velocities(path: Path, atoms, species_order: list[str]) -> None:
+    """Write a LAMMPS metal-units data file with exact float64 300 K Velocities (A/ps)."""
+    from ase import units
+    from ase.io import write as ase_write
+
+    ase_write(path, atoms, format="lammps-data", atom_style="atomic", masses=True, specorder=species_order)
+    vel_ase = atoms.get_velocities()
+    if vel_ase is not None:
+        # ASE velocity unit is A / t_ASE; 1 ps = 1000 * units.fs t_ASE -> vel_A_per_ps = vel_ase * (1000 * units.fs)
+        vel_a_per_ps = np.asarray(vel_ase, dtype=np.float64) * (1000.0 * units.fs)
+        lines = ["\nVelocities\n\n"]
+        for idx, (vx, vy, vz) in enumerate(vel_a_per_ps, start=1):
+            lines.append(f"{idx} {vx:.12g} {vy:.12g} {vz:.12g}\n")
+        with open(path, "a") as fh:
+            fh.writelines(lines)
+
+
+def symmetrix_latest_pair_style(model_key: str, *, mixed: bool = False, direct: bool = False) -> str:
+    """Return the exact fastest wcwitt/symmetrix (f82a0952) LAMMPS pair_style string for -sf kk."""
+    spec = MODELS[model_key]
+    if spec.symmetrix_latest_style == "polar":
+        parts = ["symmetrix/mace/polar/cuda"]
+        q = 0 if spec.charge is None else int(spec.charge)
+        s = 1 if spec.spin_multiplicity is None else int(spec.spin_multiplicity)
+        parts.extend(["charge", str(q), "spin", str(s)])
+        if direct:
+            parts.append("direct")
+        if mixed:
+            parts.append("float32-mixed")
+        return " ".join(parts)
+    if spec.symmetrix_latest_style == "foundation":
+        style = "symmetrix/mace/foundation/float32-mixed" if mixed else "symmetrix/mace/foundation/float32"
+        return f"{style} no_domain_decomposition"
+    raise ValueError(f"No wcwitt/symmetrix LAMMPS pair_style for {model_key!r}")

@@ -41,7 +41,9 @@ $PY_LOUPMD bench_speed.py \
   --mace-python "$PY_MACE" \
   --symmetrix-python "$PY_SXL" \
   --symmetrix-cache-dir "$OUT/symxl_json" \
-  --engines loupmd loupmd_direct loupmd_spme_fp64 loupmd_spme_fp32 mace_cueq symmetrix_xl \
+  --lmp-sym-bin "$LMP_SYM_BIN" \
+  --symmetrix-latest-json-dir "$SYM_LATEST_MODELS" \
+  --engines loupmd loupmd_direct loupmd_spme_fp64 loupmd_spme_fp32 symmetrix_lammps mace_cueq symmetrix_xl \
   --repeats 5 \
   --warmup-steps 100 \
   --min-steps 200 \
@@ -51,6 +53,11 @@ $PY_LOUPMD bench_speed.py \
   --resume
 ```
 Notes:
+- **Newest `wcwitt/symmetrix` (`f82a0952`):** Pre-built on NFS under `/mnt/homes/zwingel/loupmd-paper-v0011/symmetrix-latest/`:
+  - `murphy` (`sm_89`, `ADA89`): `LMP_SYM_BIN=/mnt/homes/zwingel/loupmd-paper-v0011/symmetrix-latest/install-sm89/bin/lmp`
+  - `coraline` (`sm_86`, `AMPERE86`): `LMP_SYM_BIN=/mnt/homes/zwingel/loupmd-paper-v0011/symmetrix-latest/install-sm86/bin/lmp`
+  - Per-(model, species) JSONs: `SYM_LATEST_MODELS=/mnt/homes/zwingel/loupmd-paper-v0011/symmetrix-latest/models`
+  - Add `symmetrix_lammps_direct` (for Polar direct k-space) or `symmetrix_lammps_mixed` (for FP16 tensor-core `float32-mixed`) to `--engines` if desired.
 - Add `--oeq-python "$PY_OEQ"` and include `mace_oeq` in `--engines` when OpenEquivariance is installed.
 - Add `--lmp-bin "$LMP_BIN"` and include `symmetrix_xl_lammps` in `--engines` to also time Symmetrix-XL via Kokkos LAMMPS.
 - Add `loupmd_ase` in `--engines` to quantify ASE vs native `lm.Simulation` overhead.
@@ -67,11 +74,13 @@ $PY_LOUPMD bench_capacity.py \
   --mace-python "$PY_MACE" \
   --symmetrix-python "$PY_SXL" \
   --symmetrix-cache-dir "$OUT/symxl_json" \
+  --lmp-sym-bin "$LMP_SYM_BIN" \
+  --symmetrix-latest-json-dir "$SYM_LATEST_MODELS" \
   --models omat0-medium omat0-small \
   --systems srtio3 \
   --sizes 1000 5000 10000 50000 100000 250000 500000 1000000 2500000 5000000 10000000 26796875 50000000 \
   --workloads md static \
-  --modes loupmd_auto loupmd_whole loupmd_folded_tiled loupmd_device_wavefront loupmd_host_tiled loupmd_host_wavefront mace_cueq symmetrix_xl_standard symmetrix_xl_tiled \
+  --modes loupmd_auto loupmd_whole loupmd_folded_tiled loupmd_device_wavefront loupmd_host_tiled loupmd_host_wavefront symmetrix_lammps mace_cueq symmetrix_xl_standard symmetrix_xl_tiled \
   --orientation-test \
   --min-free-ram-gib 12.0 \
   --wheel-path "$WHEEL_PATH" \

@@ -61,6 +61,9 @@ ALL_ENGINES = (
     "loupmd_spme_fp64",
     "loupmd_spme_fp32",
     "mace_cueq",
+    "symmetrix_lammps",
+    "symmetrix_lammps_direct",
+    "symmetrix_lammps_mixed",
     "symmetrix_xl",
     "symmetrix_xl_lammps",
     "mace_oeq",
@@ -72,6 +75,12 @@ def _engine_applicable(engine: str, model_key: str) -> tuple[bool, str]:
     if engine in ("loupmd_direct", "loupmd_spme_fp64", "loupmd_spme_fp32"):
         if not spec.is_long_range:
             return False, "POLAR k-space variant only applies to MACE-POLAR models"
+    if engine == "symmetrix_lammps_direct":
+        if not spec.is_long_range or not spec.symmetrix_latest_supported:
+            return False, f"symmetrix_lammps_direct only applies to MACE-POLAR models"
+    if engine in ("symmetrix_lammps", "symmetrix_lammps_mixed"):
+        if not spec.symmetrix_latest_supported:
+            return False, f"wcwitt/symmetrix LAMMPS does not support {model_key}"
     if engine == "symmetrix_xl":
         if not spec.symmetrix_xl_supported:
             return False, f"Symmetrix-XL does not support {model_key}"
@@ -376,6 +385,7 @@ def _run_mace_torch(args, atoms, spec: bc.ModelSpec, ckpt: Path, rec: dict[str, 
 
 
 def _run_symmetrix_xl(args, atoms, spec: bc.ModelSpec, ckpt: Path, rec: dict[str, Any]) -> None:
+    import inspect
     import symmetrix
     from symmetrix import Symmetrix
 
@@ -385,11 +395,12 @@ def _run_symmetrix_xl(args, atoms, spec: bc.ModelSpec, ckpt: Path, rec: dict[str
     t0 = time.perf_counter()
     kw: dict[str, Any] = {
         "dtype": "float32",
-        "use_kokkos": True,
         "streamed_edges": "direct",
         "execution_profile": "speed",
         "neighbor_skin": args.skin_A,
     }
+    if "use_kokkos" in inspect.signature(Symmetrix.__init__).parameters:
+        kw["use_kokkos"] = True
     if spec.head:
         kw["head"] = spec.head
     calc = Symmetrix(str(model_json), **kw)
@@ -413,20 +424,155 @@ def _run_symmetrix_xl(args, atoms, spec: bc.ModelSpec, ckpt: Path, rec: dict[str
 
 
 def _write_lammps_data_with_velocities(path: Path, atoms, species_order: list[str]) -> None:
-    """Write a LAMMPS metal-units data file including exact 300 K Velocities (A/ps)."""
-    from ase import units
-    from ase.io import write as ase_write
+    bc.write_lammps_data_with_velocities(path, atoms, species_order)
 
-    ase_write(path, atoms, format="lammps-data", atom_style="atomic", masses=True, specorder=species_order)
-    vel_ase = atoms.get_velocities()
-    if vel_ase is not None:
-        # ASE velocity unit is A / (ASE_time); 1 ps = 1000 * units.fs
-        vel_a_per_ps = vel_ase * (1000.0 * units.fs)
-        lines = ["\nVelocities\n\n"]
-        for idx, (vx, vy, vz) in enumerate(vel_a_per_ps, start=1):
-            lines.append(f"{idx} {vx:.12g} {vy:.12g} {vz:.12g}\n")
-        with open(path, "a") as fh:
-            fh.writelines(lines)
+
+def _lammps_lib_env(lmp_bin: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    prefix = lmp_bin.resolve().parent.parent
+    extra_libs = [str(p) for p in (prefix / "lib", prefix / "lib64") if p.is_dir()]
+    if extra_libs:
+        cur = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = ":".join(extra_libs + ([cur] if cur else []))
+    return env
+
+
+def _run_symmetrix_latest_lammps(
+    args,
+    atoms,
+    spec: bc.ModelSpec,
+    ckpt: Path,
+    rec: dict[str, Any],
+    *,
+    mixed: bool = False,
+    direct: bool = False,
+) -> None:
+    """Run newest wcwitt/symmetrix (f82a0952) Kokkos CUDA LAMMPS moving 300 K Langevin MD."""
+    if not args.lmp_sym_bin or not Path(args.lmp_sym_bin).is_file():
+        raise FileNotFoundError(f"wcwitt/symmetrix LAMMPS binary not found (--lmp-sym-bin): {args.lmp_sym_bin}")
+    lmp_bin = Path(args.lmp_sym_bin)
+    species_order = sorted(set(atoms.get_chemical_symbols()))
+    model_json = (
+        Path(args.symmetrix_latest_json)
+        if args.symmetrix_latest_json
+        else bc.resolve_symmetrix_latest_json(
+            args.model,
+            species_order,
+            ckpt,
+            Path(args.symmetrix_latest_json_dir),
+            symmetrix_extract_python=args.symmetrix_extract_python,
+        )
+    )
+    pair_style = bc.symmetrix_latest_pair_style(args.model, mixed=mixed, direct=direct)
+    dt_ps = args.dt_fs / 1000.0
+    damp_ps = 1.0 / (args.friction_per_fs * 1000.0)
+    probe_steps = 20
+    max_meas_steps = max(args.min_steps, 50000)
+
+    with tempfile.TemporaryDirectory(prefix="sym_latest_lmp_", dir=str(args.out.parent)) as tmpdir:
+        tmp = Path(tmpdir)
+        data_file = tmp / "start.data"
+        in_file = tmp / "run.in"
+        log_file = tmp / "lammps.log"
+        _write_lammps_data_with_velocities(data_file, atoms, species_order)
+
+        in_text = "\n".join([
+            "timer           timeout 24:00:00",
+            "units           metal",
+            "atom_style      atomic/kk",
+            "atom_modify     map yes sort 0 0.0",
+            "boundary        p p p",
+            "package         kokkos neigh half newton on",
+            "newton          on",
+            f"read_data       {data_file}",
+            f"pair_style      {pair_style}",
+            f"pair_coeff      * * {model_json} {' '.join(species_order)}",
+            f"neighbor        {args.skin_A} bin",
+            "neigh_modify    every 1 delay 0 check yes",
+            f"timestep        {dt_ps}",
+            "fix             1 all nve",
+            f"fix             2 all langevin {args.temperature_K} {args.temperature_K} {damp_ps} {args.seed} zero yes",
+            "thermo          0",
+            "thermo_style    custom step atoms pe ke temp",
+            "thermo_modify   lost error flush yes format float %.12g",
+            "run             0 post no",
+            'print           "INIT_TEMP $(temp:%.8g)"',
+            f"run             {args.warmup_steps} post no",
+            'print           "WARMUP_DONE step=$(step:%.0f) temp=$(temp:%.8g)"',
+            # Adaptive probe inside the same process so the measured run lasts >= min_window_s AND >= min_steps
+            "variable        t0 equal $(timeremain)",
+            f"run             {probe_steps} post no",
+            "variable        t1 equal $(timeremain)",
+            "variable        dt_probe equal ${t0}-${t1}",
+            "variable        dt_safe equal (${dt_probe}>0.0005)*${dt_probe}+(${dt_probe}<=0.0005)*0.0005",
+            f"variable        need equal ceil({args.min_window_s * 1.15}*{probe_steps}/${{dt_safe}})",
+            f"variable        n1 equal (${{need}}>{args.min_steps})*${{need}}+(${{need}}<={args.min_steps})*{args.min_steps}",
+            f"variable        nmax equal ceil({args.max_meas_s}*{probe_steps}/${{dt_safe}})",
+            "variable        nmax2 equal (${nmax}>10)*${nmax}+(${nmax}<=10)*10",
+            "variable        ncap equal (${nmax2}>${need})*${nmax2}+(${nmax2}<=${need})*${need}",
+            f"variable        n2 equal (${{n1}}<${{ncap}})*${{n1}}+(${{n1}}>=${{ncap}})*${{ncap}}",
+            f"variable        nmeas equal (${{n2}}<{max_meas_steps})*${{n2}}+(${{n2}}>={max_meas_steps})*{max_meas_steps}",
+            "variable        nmeas_int format nmeas %.0f",
+            'print           "MEAS_STEPS ${nmeas_int} PROBE_S $(v_dt_probe:%.6g)"',
+            "run             ${nmeas_int}",
+            'print           "FINAL_TEMP $(temp:%.8g) FINAL_PE $(pe:%.12g)"',
+        ]) + "\n"
+        in_file.write_text(in_text)
+
+        omp_t = int(os.environ.get("OMP_NUM_THREADS", "4"))
+        cmd = [
+            str(lmp_bin),
+            "-k", "on", "g", "1", "t", str(omp_t),
+            "-sf", "kk",
+            "-pk", "kokkos", "neigh", "half", "newton", "on",
+            "-echo", "none",
+            "-log", str(log_file),
+            "-screen", "none",
+            "-in", str(in_file),
+        ]
+        t0 = time.perf_counter()
+        proc = subprocess.run(cmd, env=_lammps_lib_env(lmp_bin), capture_output=True, text=True)
+        total_s = time.perf_counter() - t0
+        if proc.returncode != 0:
+            err_tail = (proc.stderr or proc.stdout or "")[-1000:]
+            if log_file.is_file():
+                err_tail = log_file.read_text(errors="replace")[-1000:] + "\n" + err_tail
+            raise RuntimeError(f"lmp_sym exited {proc.returncode}: {err_tail}")
+
+        log_txt = log_file.read_text(errors="replace")
+        loop_matches = re.findall(r"Loop time of ([0-9.eE+-]+) on \d+ procs for (\d+) steps", log_txt)
+        if not loop_matches:
+            raise RuntimeError("Could not parse Loop time from lmp_sym log")
+        wall_s = float(loop_matches[-1][0])
+        steps_ran = int(loop_matches[-1][1])
+        init_t_m = re.findall(r"INIT_TEMP ([0-9.eE+-]+)", log_txt)
+        temp_m = re.findall(r"FINAL_TEMP ([0-9.eE+-]+)", log_txt)
+        pe_m = re.findall(r"FINAL_PE ([0-9.eE+-]+)", log_txt)
+        nb_m = re.findall(r"Neighbor list builds = (\d+)", log_txt)
+        dang_m = re.findall(r"Dangerous builds = (\d+)", log_txt)
+        t_final = float(temp_m[-1]) if temp_m else float("nan")
+        ms_per_step = (wall_s * 1000.0) / steps_ran
+        rec.update({
+            "setup_s": max(0.0, total_s - wall_s),
+            "warmup_steps": args.warmup_steps + probe_steps,
+            "meas_steps": steps_ran,
+            "meas_wall_s": wall_s,
+            "ms_per_step": ms_per_step,
+            "us_per_atom_step": bc.ms_to_us_per_atom(ms_per_step, len(atoms)),
+            "ns_per_day": bc.ms_to_ns_per_day(ms_per_step, args.dt_fs),
+            "rebuilds": int(nb_m[-1]) if nb_m else None,
+            "dangerous_builds": int(dang_m[-1]) if dang_m else None,
+            "lammps_init_temperature_K": float(init_t_m[-1]) if init_t_m else None,
+            "final_temperature_K": t_final,
+            "final_potential_energy_eV": float(pe_m[-1]) if pe_m else None,
+            "sustained_window_ok": bool(wall_s >= args.min_window_s),
+            "temp_in_290_310_K": bool(290.0 <= t_final <= 310.0),
+            "symmetrix_latest_pair_style": pair_style,
+            "symmetrix_latest_json": str(model_json),
+            "symmetrix_latest_lmp_bin": str(lmp_bin),
+            "symmetrix_latest_lmp_sha256": bc.sha256_file(lmp_bin),
+            "symmetrix_latest_commit": args.symmetrix_latest_commit,
+        })
 
 
 def _run_symmetrix_xl_lammps(args, atoms, spec: bc.ModelSpec, ckpt: Path, rec: dict[str, Any]) -> None:
@@ -451,7 +597,7 @@ def _run_symmetrix_xl_lammps(args, atoms, spec: bc.ModelSpec, ckpt: Path, rec: d
             if r.returncode == 0:
                 jit_args = r.stdout.strip()
 
-    with tempfile.TemporaryDirectory(prefix="sxl_lmp_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="sxl_lmp_", dir=str(args.out.parent)) as tmpdir:
         tmp = Path(tmpdir)
         data_file = tmp / "start.data"
         in_file = tmp / "run.in"
@@ -575,6 +721,12 @@ def run_worker(args) -> int:
                 _run_mace_torch(args, atoms, spec, ckpt, rec, backend="cueq")
             elif args.engine == "mace_oeq":
                 _run_mace_torch(args, atoms, spec, ckpt, rec, backend="oeq")
+            elif args.engine == "symmetrix_lammps":
+                _run_symmetrix_latest_lammps(args, atoms, spec, ckpt, rec, mixed=False, direct=False)
+            elif args.engine == "symmetrix_lammps_direct":
+                _run_symmetrix_latest_lammps(args, atoms, spec, ckpt, rec, mixed=False, direct=True)
+            elif args.engine == "symmetrix_lammps_mixed":
+                _run_symmetrix_latest_lammps(args, atoms, spec, ckpt, rec, mixed=True, direct=False)
             elif args.engine == "symmetrix_xl":
                 _run_symmetrix_xl(args, atoms, spec, ckpt, rec)
             elif args.engine == "symmetrix_xl_lammps":
@@ -623,13 +775,13 @@ def run_worker(args) -> int:
 # --------------------------------------------------------------------------- orchestrator
 
 def _select_python(engine: str, args) -> str | None:
-    if engine.startswith("loupmd"):
+    if engine.startswith(("loupmd", "symmetrix_lammps")):
         return args.loupmd_python or sys.executable
     if engine == "mace_cueq":
         return args.mace_python
     if engine == "mace_oeq":
         return args.oeq_python
-    if engine.startswith("symmetrix"):
+    if engine.startswith("symmetrix_xl"):
         return args.symmetrix_python
     return None
 
@@ -674,6 +826,7 @@ def _aggregate_results(trials_dir: Path, outdir: Path, hw_meta: dict[str, Any]) 
         my_ms = ms_s["median"]
         cueq_ms = medians_ms.get((model, structure, "mace_cueq"))
         sxl_ms = medians_ms.get((model, structure, "symmetrix_xl"))
+        sym_lmp_ms = medians_ms.get((model, structure, "symmetrix_lammps"))
         row = {
             "gpu_name": hw_meta.get("gpu_name"),
             "compute_cap": hw_meta.get("compute_cap"),
@@ -695,6 +848,7 @@ def _aggregate_results(trials_dir: Path, outdir: Path, hw_meta: dict[str, Any]) 
             "ns_per_day_ci95_low": ns_s["ci95_low"],
             "ns_per_day_ci95_high": ns_s["ci95_high"],
             "speedup_vs_mace_cueq": (cueq_ms / my_ms) if (my_ms and cueq_ms) else None,
+            "speedup_vs_symmetrix_lammps": (sym_lmp_ms / my_ms) if (my_ms and sym_lmp_ms) else None,
             "speedup_vs_symmetrix_xl": (sxl_ms / my_ms) if (my_ms and sxl_ms) else None,
             "nl_ms_per_step_median": nl_s["median"],
             "force_gpu_ms_per_step_median": fgpu_s["median"],
@@ -748,7 +902,7 @@ def run_orchestrator(args) -> int:
             cells.append((m, s, args.dt_fs_override if args.dt_fs_override else dt))
 
     engines = list(args.engines)
-    sym_jit_dir = bc.ensure_private_symmetrix_jit_dir() if any(e.startswith("symmetrix") for e in engines) else None
+    sym_jit_dir = bc.ensure_private_symmetrix_jit_dir() if any(e.startswith("symmetrix_xl") for e in engines) else None
     sym_cache_dir = Path(args.symmetrix_cache_dir)
 
     print(
@@ -768,6 +922,8 @@ def run_orchestrator(args) -> int:
             if not py:
                 continue
             if eng == "symmetrix_xl_lammps" and not args.lmp_bin:
+                continue
+            if eng.startswith("symmetrix_lammps") and not args.lmp_sym_bin:
                 continue
             cell_engines.append((eng, py))
 
@@ -826,6 +982,14 @@ def run_orchestrator(args) -> int:
                     cmd.append("--allow-busy")
                 if args.lmp_bin:
                     cmd.extend(["--lmp-bin", args.lmp_bin])
+                if args.lmp_sym_bin:
+                    cmd.extend(["--lmp-sym-bin", args.lmp_sym_bin])
+                if args.symmetrix_latest_json_dir:
+                    cmd.extend(["--symmetrix-latest-json-dir", str(args.symmetrix_latest_json_dir)])
+                if args.symmetrix_extract_python:
+                    cmd.extend(["--symmetrix-extract-python", args.symmetrix_extract_python])
+                if args.symmetrix_latest_commit:
+                    cmd.extend(["--symmetrix-latest-commit", args.symmetrix_latest_commit])
                 if args.symmetrix_python:
                     cmd.extend(["--symmetrix-python", args.symmetrix_python])
 
@@ -834,7 +998,7 @@ def run_orchestrator(args) -> int:
                     omp_threads=args.omp_threads,
                     omp_proc_bind=args.omp_proc_bind,
                     gpu_index=args.gpu,
-                    symmetrix_jit_dir=sym_jit_dir if eng.startswith("symmetrix") else None,
+                    symmetrix_jit_dir=sym_jit_dir if eng.startswith("symmetrix_xl") else None,
                     extra=extra_env,
                 )
 
@@ -877,7 +1041,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Explicit cell model:structure[:dt_fs] (overrides default matrix)")
     ap.add_argument("--engines", nargs="+", choices=ALL_ENGINES,
                     default=["loupmd", "loupmd_direct", "loupmd_spme_fp64", "loupmd_spme_fp32",
-                             "mace_cueq", "symmetrix_xl"])
+                             "symmetrix_lammps", "mace_cueq", "symmetrix_xl"])
     ap.add_argument("--loupmd-python", help="Python executable for LoupMD venv (default: current python)")
     ap.add_argument("--mace-python", help="Python executable for MACE+cuEquivariance venv")
     ap.add_argument("--oeq-python", help="Python executable for MACE+OpenEquivariance venv")
@@ -885,6 +1049,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--symmetrix-json", help="Explicit pre-converted Symmetrix-XL JSON (worker only)")
     ap.add_argument("--symmetrix-cache-dir", type=Path, default=Path("symmetrix_json_cache"))
     ap.add_argument("--lmp-bin", help="Optional LAMMPS Kokkos binary for symmetrix_xl_lammps")
+    ap.add_argument("--lmp-sym-bin", help="LAMMPS Kokkos CUDA binary built with newest wcwitt/symmetrix (f82a0952)")
+    ap.add_argument("--symmetrix-latest-json-dir", type=Path,
+                    default=Path("/mnt/homes/zwingel/loupmd-paper-v0011/symmetrix-latest/models"),
+                    help="Directory holding pre-extracted per-(model,species) wcwitt/symmetrix .sym.json files")
+    ap.add_argument("--symmetrix-latest-json", help="Explicit wcwitt/symmetrix JSON path (worker only)")
+    ap.add_argument("--symmetrix-extract-python", help="Optional Python with symmetrix_extract_mace (no cueq)")
+    ap.add_argument("--symmetrix-latest-commit", default="f82a095252e4a43e789e4a486f6f560ce5a2f4ba")
     ap.add_argument("--repeats", type=int, default=5)
     ap.add_argument("--warmup-steps", type=int, default=100)
     ap.add_argument("--min-steps", type=int, default=200)

@@ -33,9 +33,11 @@ import itertools
 import json
 import math
 import os
+import re
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -60,6 +62,8 @@ CAPACITY_MODES = (
     "loupmd_host_tiled",
     "loupmd_host_wavefront",
     "mace_cueq",
+    "symmetrix_lammps",
+    "symmetrix_lammps_mixed",
     "symmetrix_xl_standard",
     "symmetrix_xl_tiled",
 )
@@ -73,6 +77,8 @@ EST_HOST_BYTES_PER_ATOM = {
     "loupmd_host_tiled": 3200,
     "loupmd_host_wavefront": 3000,
     "mace_cueq": 1200,
+    "symmetrix_lammps": 800,
+    "symmetrix_lammps_mixed": 800,
     "symmetrix_xl_standard": 1000,
     "symmetrix_xl_tiled": 1000,
 }
@@ -467,6 +473,7 @@ def _run_capacity_mace(args, atoms, dt_fs: float, spec: bc.ModelSpec, ckpt: Path
 
 
 def _run_capacity_symmetrix(args, atoms, dt_fs: float, spec: bc.ModelSpec, ckpt: Path, rec: dict[str, Any]) -> None:
+    import inspect
     from ase import units
     from ase.calculators.calculator import all_changes
     from ase.md.langevin import Langevin
@@ -479,12 +486,13 @@ def _run_capacity_symmetrix(args, atoms, dt_fs: float, spec: bc.ModelSpec, ckpt:
     t0 = time.perf_counter()
     kw: dict[str, Any] = {
         "dtype": "float32",
-        "use_kokkos": True,
         "streamed_edges": "direct",
         "execution_profile": "capacity",
         "allow_fixed_workspace": allow_tiled,
         "neighbor_skin": args.skin_A,
     }
+    if "use_kokkos" in inspect.signature(Symmetrix.__init__).parameters:
+        kw["use_kokkos"] = True
     if spec.head:
         kw["head"] = spec.head
     calc = Symmetrix(str(model_json), **kw)
@@ -549,6 +557,183 @@ def _run_capacity_symmetrix(args, atoms, dt_fs: float, spec: bc.ModelSpec, ckpt:
 
     for attr in ("jit_status", "execution_plan", "low_memory_policy"):
         rec[f"symmetrix_{attr}"] = str(getattr(calc, attr, None))
+
+
+def _run_capacity_symmetrix_lammps(
+    args,
+    atoms,
+    dt_fs: float,
+    spec: bc.ModelSpec,
+    ckpt: Path,
+    rec: dict[str, Any],
+    *,
+    mixed: bool = False,
+) -> None:
+    """Whole-cell capacity sweep for newest wcwitt/symmetrix (f82a0952) Kokkos CUDA LAMMPS."""
+    if not args.lmp_sym_bin or not Path(args.lmp_sym_bin).is_file():
+        raise FileNotFoundError(f"wcwitt/symmetrix LAMMPS binary not found (--lmp-sym-bin): {args.lmp_sym_bin}")
+    lmp_bin = Path(args.lmp_sym_bin)
+    species_order = sorted(set(atoms.get_chemical_symbols()))
+    model_json = bc.resolve_symmetrix_latest_json(
+        args.model,
+        species_order,
+        ckpt,
+        Path(args.symmetrix_latest_json_dir),
+        symmetrix_extract_python=args.symmetrix_extract_python,
+    )
+    pair_style = bc.symmetrix_latest_pair_style(args.model, mixed=mixed, direct=False)
+    dt_ps = dt_fs / 1000.0
+    damp_ps = 0.1  # friction_per_fs = 0.01 -> tau = 100 fs = 0.1 ps
+    warmups, samples = _step_counts_for_size(len(atoms), args.workload)
+    if args.override_steps:
+        samples = args.override_steps
+    if args.override_warmups is not None:
+        warmups = args.override_warmups
+
+    # Avoid writing multi-GB text data files above 500k atoms: write a ~100k block and replicate inside LAMMPS
+    use_replicate = len(atoms) > 500_000 and isinstance(rec.get("repeat"), list) and len(rec["repeat"]) == 2
+    rep_xyz = (1, 1, 1)
+    if use_replicate:
+        blk_rep, outer_rep = rec["repeat"]
+        rep_xyz = tuple(int(x) for x in outer_rep)
+        n_blk = len(atoms) // math.prod(rep_xyz)
+        data_atoms = atoms[:n_blk].copy()
+        blk_cell = atoms.cell.array.copy()
+        blk_cell[0] /= rep_xyz[0]
+        blk_cell[1] /= rep_xyz[1]
+        blk_cell[2] /= rep_xyz[2]
+        data_atoms.set_cell(blk_cell, scale_atoms=False)
+    else:
+        data_atoms = atoms
+
+    prefix = lmp_bin.resolve().parent.parent
+    env = dict(os.environ)
+    extra_libs = [str(p) for p in (prefix / "lib", prefix / "lib64") if p.is_dir()]
+    if extra_libs:
+        cur = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = ":".join(extra_libs + ([cur] if cur else []))
+
+    with tempfile.TemporaryDirectory(prefix="sym_cap_lmp_", dir=str(args.out.parent)) as tmpdir:
+        tmp = Path(tmpdir)
+        data_file = tmp / "start.data"
+        in_file = tmp / "run.in"
+        log_file = tmp / "lammps.log"
+        bc.write_lammps_data_with_velocities(data_file, data_atoms, species_order)
+
+        lines = [
+            "timer           timeout 24:00:00",
+            "units           metal",
+            "atom_style      atomic/kk",
+            "atom_modify     map yes sort 0 0.0",
+            "boundary        p p p",
+            "package         kokkos neigh half newton on",
+            "newton          on",
+            f"read_data       {data_file}",
+        ]
+        if rep_xyz != (1, 1, 1):
+            lines.append(f"replicate       {rep_xyz[0]} {rep_xyz[1]} {rep_xyz[2]} bbox")
+        lines.extend([
+            f"pair_style      {pair_style}",
+            f"pair_coeff      * * {model_json} {' '.join(species_order)}",
+            f"neighbor        {args.skin_A} bin",
+            "neigh_modify    every 1 delay 0 check yes",
+            f"timestep        {dt_ps}",
+            "thermo          0",
+            "thermo_style    custom step atoms pe ke temp",
+            "thermo_modify   lost error flush yes format float %.12g",
+        ])
+        if args.workload == "static":
+            # Static energy + forces + virial stress via run 0 calls
+            lines.append("compute         vir all pressure NULL virial")
+            lines.append("thermo_style    custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6]")
+            lines.append("variable        t0 equal $(timeremain)")
+            lines.append("run             0 post no")
+            lines.append("variable        t1 equal $(timeremain)")
+            lines.append("variable        t_first equal ${t0}-${t1}")
+            lines.append('print           "FIRST_CALL_S $(v_t_first:%.8g) PE $(pe:%.12g)"')
+            for _ in range(max(0, warmups - 1)):
+                lines.append("run             0 post no")
+            lines.append("variable        tm0 equal $(timeremain)")
+            for _ in range(samples):
+                lines.append("run             0 post no")
+            lines.append("variable        tm1 equal $(timeremain)")
+            lines.append("variable        t_meas equal ${tm0}-${tm1}")
+            lines.append('print           "STATIC_MEAS_S $(v_t_meas:%.8g)"')
+        else:
+            lines.extend([
+                "fix             1 all nve",
+                f"fix             2 all langevin {args.temperature_K} {args.temperature_K} {damp_ps} {args.seed} zero yes",
+                f"run             {warmups} post no",
+                f"run             {samples}",
+                'print           "FINAL_TEMP $(temp:%.8g) FINAL_PE $(pe:%.12g)"',
+            ])
+        in_file.write_text("\n".join(lines) + "\n")
+
+        omp_t = int(os.environ.get("OMP_NUM_THREADS", "4"))
+        cmd = [
+            str(lmp_bin),
+            "-k", "on", "g", "1", "t", str(omp_t),
+            "-sf", "kk",
+            "-pk", "kokkos", "neigh", "half", "newton", "on",
+            "-echo", "none",
+            "-log", str(log_file),
+            "-screen", "none",
+            "-in", str(in_file),
+        ]
+        t0 = time.perf_counter()
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        total_s = time.perf_counter() - t0
+        if proc.returncode != 0:
+            err_tail = (proc.stderr or proc.stdout or "")[-1000:]
+            if log_file.is_file():
+                err_tail = log_file.read_text(errors="replace")[-1000:] + "\n" + err_tail
+            raise RuntimeError(f"lmp_sym exited {proc.returncode}: {err_tail}")
+
+        log_txt = log_file.read_text(errors="replace")
+        rec["symmetrix_latest_pair_style"] = pair_style
+        rec["symmetrix_latest_json"] = str(model_json)
+        rec["symmetrix_latest_lmp_bin"] = str(lmp_bin)
+        rec["symmetrix_latest_commit"] = args.symmetrix_latest_commit
+
+        if args.workload == "static":
+            m_first = re.findall(r"FIRST_CALL_S ([0-9.eE+-]+) PE ([0-9.eE+-]+)", log_txt)
+            m_meas = re.findall(r"STATIC_MEAS_S ([0-9.eE+-]+)", log_txt)
+            if not m_meas:
+                raise RuntimeError("Could not parse STATIC_MEAS_S from lmp_sym log")
+            first_s = float(m_first[-1][0]) if m_first else None
+            meas_s = float(m_meas[-1])
+            ms_step = (meas_s * 1000.0) / max(1, samples)
+            rec.update({
+                "warmups": warmups,
+                "samples": samples,
+                "first_call_s": first_s,
+                "setup_plus_first_s": max(0.0, total_s - meas_s),
+                "ms_per_step": ms_step,
+                "us_per_atom_step": bc.ms_to_us_per_atom(ms_step, len(atoms)),
+                "ns_per_day": bc.ms_to_ns_per_day(ms_step, dt_fs),
+                "energy_eV": float(m_first[-1][1]) if m_first else None,
+                "stress_computed": True,
+            })
+        else:
+            loop_matches = re.findall(r"Loop time of ([0-9.eE+-]+) on \d+ procs for (\d+) steps", log_txt)
+            if not loop_matches:
+                raise RuntimeError("Could not parse Loop time from lmp_sym log")
+            wall_s = float(loop_matches[-1][0])
+            steps_ran = int(loop_matches[-1][1])
+            temp_m = re.findall(r"FINAL_TEMP ([0-9.eE+-]+)", log_txt)
+            nb_m = re.findall(r"Neighbor list builds = (\d+)", log_txt)
+            ms_step = (wall_s * 1000.0) / steps_ran
+            rec.update({
+                "warmups": warmups,
+                "samples": steps_ran,
+                "setup_plus_first_s": max(0.0, total_s - wall_s),
+                "meas_wall_s": wall_s,
+                "ms_per_step": ms_step,
+                "us_per_atom_step": bc.ms_to_us_per_atom(ms_step, len(atoms)),
+                "ns_per_day": bc.ms_to_ns_per_day(ms_step, dt_fs),
+                "rebuilds": int(nb_m[-1]) if nb_m else None,
+                "final_temperature_K": float(temp_m[-1]) if temp_m else None,
+            })
 
 
 # --------------------------------------------------------------------------- live GPU orientation screening
@@ -775,6 +960,10 @@ def run_capacity_worker(args) -> int:
                 _run_capacity_loupmd(args, atoms, dt_fs, spec, ckpt, rec)
             elif args.mode == "mace_cueq":
                 _run_capacity_mace(args, atoms, dt_fs, spec, ckpt, rec)
+            elif args.mode == "symmetrix_lammps":
+                _run_capacity_symmetrix_lammps(args, atoms, dt_fs, spec, ckpt, rec, mixed=False)
+            elif args.mode == "symmetrix_lammps_mixed":
+                _run_capacity_symmetrix_lammps(args, atoms, dt_fs, spec, ckpt, rec, mixed=True)
             elif args.mode.startswith("symmetrix_xl_"):
                 _run_capacity_symmetrix(args, atoms, dt_fs, spec, ckpt, rec)
             else:
@@ -816,7 +1005,7 @@ def run_capacity_worker(args) -> int:
 # --------------------------------------------------------------------------- orchestrator
 
 def _mode_python(mode: str, args) -> str | None:
-    if mode.startswith("loupmd_"):
+    if mode.startswith(("loupmd_", "symmetrix_lammps")):
         return args.loupmd_python or sys.executable
     if mode == "mace_cueq":
         return args.mace_python
@@ -910,7 +1099,7 @@ def run_orchestrator(args) -> int:
     trials_dir = outdir / "trials"
     trials_dir.mkdir(parents=True, exist_ok=True)
     hw_meta = bc.collect_hardware_metadata(args.gpu)
-    sym_jit_dir = bc.ensure_private_symmetrix_jit_dir() if any(m.startswith("symmetrix") for m in args.modes) else None
+    sym_jit_dir = bc.ensure_private_symmetrix_jit_dir() if any(m.startswith("symmetrix_xl") for m in args.modes) else None
 
     if not args.orientation_only:
         for model_key in args.models:
@@ -923,7 +1112,12 @@ def run_orchestrator(args) -> int:
                             continue
                         if mode.startswith("symmetrix_xl_") and not spec.symmetrix_xl_supported:
                             continue
-                        if spec.is_long_range and mode not in ("loupmd_auto", "loupmd_whole", "mace_cueq"):
+                        if mode.startswith("symmetrix_lammps"):
+                            if not spec.symmetrix_latest_supported or not args.lmp_sym_bin:
+                                continue
+                        if spec.is_long_range and mode not in (
+                            "loupmd_auto", "loupmd_whole", "mace_cueq", "symmetrix_lammps", "symmetrix_lammps_mixed"
+                        ):
                             continue
 
                         extra_env = _loupmd_mode_config(mode)[1] if mode.startswith("loupmd_") else {}
@@ -969,6 +1163,14 @@ def run_orchestrator(args) -> int:
                                 cmd.extend(["--wheel-sha256", args.wheel_sha256])
                             if args.git_sha:
                                 cmd.extend(["--git-sha", args.git_sha])
+                            if args.lmp_sym_bin:
+                                cmd.extend(["--lmp-sym-bin", args.lmp_sym_bin])
+                            if args.symmetrix_latest_json_dir:
+                                cmd.extend(["--symmetrix-latest-json-dir", str(args.symmetrix_latest_json_dir)])
+                            if args.symmetrix_extract_python:
+                                cmd.extend(["--symmetrix-extract-python", args.symmetrix_extract_python])
+                            if args.symmetrix_latest_commit:
+                                cmd.extend(["--symmetrix-latest-commit", args.symmetrix_latest_commit])
                             if args.allow_busy:
                                 cmd.append("--allow-busy")
 
@@ -976,7 +1178,7 @@ def run_orchestrator(args) -> int:
                                 omp_threads=args.omp_threads,
                                 omp_proc_bind=args.omp_proc_bind,
                                 gpu_index=args.gpu,
-                                symmetrix_jit_dir=sym_jit_dir if mode.startswith("symmetrix") else None,
+                                symmetrix_jit_dir=sym_jit_dir if mode.startswith("symmetrix_xl") else None,
                                 extra=extra_env,
                             )
 
@@ -1083,11 +1285,16 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--modes", nargs="+", choices=CAPACITY_MODES,
                     default=["loupmd_auto", "loupmd_whole", "loupmd_folded_tiled", "loupmd_device_wavefront",
                              "loupmd_host_tiled", "loupmd_host_wavefront", "mace_cueq",
-                             "symmetrix_xl_standard", "symmetrix_xl_tiled"])
+                             "symmetrix_lammps", "symmetrix_xl_standard", "symmetrix_xl_tiled"])
     ap.add_argument("--loupmd-python", help="LoupMD venv Python")
     ap.add_argument("--mace-python", help="MACE+cuEquivariance venv Python")
     ap.add_argument("--symmetrix-python", help="Symmetrix-XL venv Python")
     ap.add_argument("--symmetrix-cache-dir", type=Path, default=Path("symmetrix_json_cache"))
+    ap.add_argument("--lmp-sym-bin", help="LAMMPS Kokkos CUDA binary built with newest wcwitt/symmetrix (f82a0952)")
+    ap.add_argument("--symmetrix-latest-json-dir", type=Path,
+                    default=Path("/mnt/homes/zwingel/loupmd-paper-v0011/symmetrix-latest/models"))
+    ap.add_argument("--symmetrix-extract-python", help="Optional Python with symmetrix_extract_mace (no cueq)")
+    ap.add_argument("--symmetrix-latest-commit", default="f82a095252e4a43e789e4a486f6f560ce5a2f4ba")
     ap.add_argument("--receivers", type=int, default=0, help="Explicit LoupMD receiver cap (0 = planner default)")
     ap.add_argument("--memory-fraction", type=float, default=0.9)
     ap.add_argument("--skin-A", type=float, default=0.5)
