@@ -1,0 +1,193 @@
+dataset,arm,config,seed,epoch,val_E,val_F,val_S
+hea,control,S1-B P0 S1-only,42,12,204.38,741.41,30.502
+hea,control,S1-B P14 coll1,42,12,209.99,693.73,20.052
+hea,control,S1-B P14 regime1,42,12,123.31,577.22,40.548
+hea,matrix,S1-A P14,42,12,332.84,609.82,31.344
+hea,matrix,S1-A P16,42,12,393.03,578.11,50.626
+hea,matrix,S1-A P8,42,12,295.96,653.02,49.113
+hea,matrix,S1-B P14,42,12,245.87,722.8,27.777
+hea,matrix,S1-B P16,42,12,363.58,607.57,19.181
+hea,matrix,S1-B P8,42,12,276.07,692.47,30.837
+hea,matrix,S1-C P14,42,12,309.69,631.54,16.612
+hea,matrix,S1-C P16,42,12,327.45,650.08,32.853
+hea,matrix,S1-C P8,42,12,367.55,648.48,34.264
+hea,ridge,P14,42,12,340.8556,693.7609,29.3075
+hea,ridge,P16,42,12,368.0469,611.4834,17.4799
+hea,ridge,P16+chi,42,12,392.2835,582.4656,18.8729
+hea,ridge,P8,42,12,202.5492,777.1534,27.1987
+hea,ridge,S1,42,12,140.5581,879.9921,36.605
+matpes,direct_dft,S1-B/P14,42,24,154.59,645.67,79.066
+matpes,direct_dft,S1-B/P14,43,24,184.96,600.57,80.087
+matpes,direct_dft,S1-B/P14,44,24,197.35,761.73,61.037
+matpes,direct_dft_matched,S1-B/P14,42,48,146.56,593.68,73.034
+matpes,direct_dft_matched,S1-B/P14,43,48,173.14,576.68,75.927
+matpes,direct_dft_matched,S1-B/P14,44,48,180.34,763.65,69.348
+matpes,pretrain_teacher,S1-B/P14,42,24,38.06,172.46,6.619
+matpes,pretrain_teacher,S1-B/P14,43,24,32.25,180.35,31.136
+matpes,pretrain_teacher,S1-B/P14,44,24,17.36,161.35,10.522
+matpes,transfer_dft,S1-B/P14,42,24,178.08,660.08,79.895
+matpes,transfer_dft,S1-B/P14,43,24,179.39,721.93,71.706
+matpes,transfer_dft,S1-B/P14,44,24,209.25,862.56,79.461
+matpes,transfer_matched,S1-B/P14,42,36,185.26,678.0,70.659
+matpes,transfer_matched,S1-B/P14,43,36,159.84,716.24,75.932
+matpes,transfer_matched,S1-B/P14,44,36,191.74,724.08,79.083
+matpes,transfer_replay,S1-B/P14,42,24,174.86,771.75,74.804
+matpes,transfer_replay,S1-B/P14,43,24,140.96,684.91,64.052
+matpes,transfer_replay,S1-B/P14,44,24,184.76,741.25,74.218
+matpes_ti_o,direct_dft,S1-B/P14,42,24,153.03,631.66,78.562
+matpes_ti_o,direct_dft,S1-B/P14,43,24,175.42,616.42,78.554
+matpes_ti_o,direct_dft,S1-B/P14,44,24,195.8,768.99,62.049
+matpes_ti_o,direct_dft_matched,S1-B/P14,42,48,145.08,608.19,76.233
+matpes_ti_o,direct_dft_matched,S1-B/P14,43,48,174.07,575.63,74.216
+matpes_ti_o,direct_dft_matched,S1-B/P14,44,48,176.81,766.49,68.933
+matpes_ti_o,pretrain_teacher,S1-B/P14,42,24,135.77,437.78,54.699
+matpes_ti_o,pretrain_teacher,S1-B/P14,43,24,131.49,381.71,45.1
+matpes_ti_o,pretrain_teacher,S1-B/P14,44,24,87.3,464.87,56.108
+matpes_ti_o,transfer_dft,S1-B/P14,42,24,164.39,636.61,72.48
+matpes_ti_o,transfer_dft,S1-B/P14,43,24,181.49,546.08,83.504
+matpes_ti_o,transfer_dft,S1-B/P14,44,24,182.82,668.47,75.761
+matpes_ti_o,transfer_matched,S1-B/P14,42,36,164.1,616.13,73.349
+matpes_ti_o,transfer_matched,S1-B/P14,43,36,188.87,588.22,82.016
+matpes_ti_o,transfer_matched,S1-B/P14,44,36,158.51,699.79,75.208
+matpes_ti_o,transfer_replay,S1-B/P14,42,24,172.23,629.98,81.041
+matpes_ti_o,transfer_replay,S1-B/P14,43,24,181.3,548.14,73.081
+matpes_ti_o,transfer_replay,S1-B/P14,44,24,172.7,729.82,63.923
+n3tbu,control,S1-B P0 S1-only,42,12,89.18,786.18,
+n3tbu,control,S1-B P14 coll1,42,12,95.41,739.56,
+n3tbu,control,S1-B P14 regime1,42,12,231.65,627.97,
+n3tbu,matrix,S1-A P14,42,12,298.17,643.78,
+n3tbu,matrix,S1-A P16,42,12,346.21,618.8,
+n3tbu,matrix,S1-A P8,42,12,358.65,642.43,
+n3tbu,matrix,S1-B P14,42,12,91.31,746.04,
+n3tbu,matrix,S1-B P16,42,12,217.01,692.25,
+n3tbu,matrix,S1-B P8,42,12,121.48,758.75,
+n3tbu,matrix,S1-C P14,42,12,532.93,564.91,
+n3tbu,matrix,S1-C P16,42,12,472.47,545.61,
+n3tbu,matrix,S1-C P8,42,12,534.87,574.64,
+n3tbu,ridge,P14,42,12,34.6082,742.1304,
+n3tbu,ridge,P16,42,12,104.0506,714.1201,
+n3tbu,ridge,P16+chi,42,12,106.615,712.261,
+n3tbu,ridge,P8,42,12,28.9134,787.1409,
+n3tbu,ridge,S1,42,12,34.3382,847.7399,
+nanbocl4,control,S1-B P0 S1-only,42,12,121.5,802.24,9.127
+nanbocl4,control,S1-B P14 coll1,42,12,180.0,773.05,12.242
+nanbocl4,control,S1-B P14 regime1,42,12,76.39,673.45,7.178
+nanbocl4,matrix,S1-A P14,42,12,178.64,685.46,13.585
+nanbocl4,matrix,S1-A P16,42,12,204.86,721.23,14.217
+nanbocl4,matrix,S1-A P8,42,12,176.96,706.84,12.555
+nanbocl4,matrix,S1-B P14,42,12,180.22,770.79,12.272
+nanbocl4,matrix,S1-B P16,42,12,132.31,782.8,9.264
+nanbocl4,matrix,S1-B P8,42,12,129.83,798.33,9.486
+nanbocl4,matrix,S1-C P14,42,12,182.34,804.87,14.909
+nanbocl4,matrix,S1-C P16,42,12,150.84,814.37,12.682
+nanbocl4,matrix,S1-C P8,42,12,146.11,799.83,13.541
+nanbocl4,ridge,P14,42,12,122.2402,787.7965,8.9645
+nanbocl4,ridge,P16,42,12,129.4583,781.435,9.235
+nanbocl4,ridge,P16+chi,42,12,126.0518,780.3531,9.2153
+nanbocl4,ridge,P8,42,12,121.7673,800.3,9.1483
+nanbocl4,ridge,S1,42,12,121.1334,801.5966,9.5234
+salt,control,S1-B P0 S1-only,42,12,82.99,259.12,2.973
+salt,control,S1-B P14 coll1,42,12,71.2,245.04,3.316
+salt,control,S1-B P14 regime1,42,12,37.7,243.31,1.855
+salt,matrix,S1-A P14,42,12,90.2,250.88,2.309
+salt,matrix,S1-A P16,42,12,85.09,254.24,2.22
+salt,matrix,S1-A P8,42,12,95.86,253.49,2.385
+salt,matrix,S1-B P14,42,12,71.96,245.79,3.365
+salt,matrix,S1-B P16,42,12,98.12,240.71,2.098
+salt,matrix,S1-B P8,42,12,131.44,242.61,2.18
+salt,matrix,S1-C P14,42,12,48.65,247.94,2.282
+salt,matrix,S1-C P16,42,12,37.91,243.81,2.205
+salt,matrix,S1-C P8,42,12,45.89,250.64,2.224
+salt,ridge,P14,42,12,90.3106,251.9685,2.0695
+salt,ridge,P16,42,12,88.4035,245.2255,2.2866
+salt,ridge,P16+chi,42,12,87.8542,244.987,2.3043
+salt,ridge,P8,42,12,69.9986,263.8823,2.3468
+salt,ridge,S1,42,12,67.7985,282.4564,2.216
+sto,control,S1-B P0 S1-only,42,12,40.81,268.65,4.486
+sto,control,S1-B P14 coll1,42,12,48.35,249.95,2.895
+sto,control,S1-B P14 regime1,42,12,74.12,208.19,8.969
+sto,matrix,S1-A P14,42,12,54.73,198.76,25.505
+sto,matrix,S1-A P16,42,12,82.75,198.98,7.858
+sto,matrix,S1-A P8,42,12,60.25,190.77,17.317
+sto,matrix,S1-B P14,42,12,47.75,248.33,9.386
+sto,matrix,S1-B P16,42,12,76.44,257.33,16.094
+sto,matrix,S1-B P8,42,12,51.63,252.27,12.929
+sto,matrix,S1-C P14,42,12,22.75,231.73,36.54
+sto,matrix,S1-C P16,42,12,90.49,176.37,5.017
+sto,matrix,S1-C P8,42,12,62.49,197.22,29.451
+sto,ridge,P14,42,12,45.1182,260.0986,3.8733
+sto,ridge,P16,42,12,45.7659,245.5921,4.8753
+sto,ridge,P16+chi,42,12,35.8523,244.49,4.0277
+sto,ridge,P8,42,12,5.3697,289.2222,5.1295
+sto,ridge,S1,42,12,16.1195,375.7222,4.1758
+sto_qe,direct_dft,S1-B/P14,42,24,0.92,57.02,3.256
+sto_qe,direct_dft,S1-B/P14,43,24,2.47,58.8,8.061
+sto_qe,direct_dft,S1-B/P14,44,24,1.31,49.14,4.216
+sto_qe,direct_dft_matched,S1-B/P14,42,37,0.78,41.16,1.896
+sto_qe,direct_dft_matched,S1-B/P14,43,37,1.34,42.99,4.414
+sto_qe,direct_dft_matched,S1-B/P14,44,37,0.59,39.64,2.003
+sto_qe,direct_dft_shared_matched,S1-B/P14,42,69,0.36,29.42,1.019
+sto_qe,direct_dft_shared_matched,S1-B/P14,43,69,0.4,29.29,1.141
+sto_qe,direct_dft_shared_matched,S1-B/P14,44,69,0.39,28.27,0.853
+sto_qe,pretrain_teacher,S1-B/P14,42,24,44.49,172.52,8.305
+sto_qe,pretrain_teacher,S1-B/P14,43,24,36.96,180.88,31.724
+sto_qe,pretrain_teacher,S1-B/P14,44,24,15.95,160.87,9.155
+sto_qe,shared_pretrain,S1-B/P14,42,24,21.57,276.85,14.121
+sto_qe,shared_pretrain,S1-B/P14,43,24,25.9,283.85,8.05
+sto_qe,shared_pretrain,S1-B/P14,44,24,44.14,276.69,9.2
+sto_qe,shared_sto_replay,S1-B/P14,42,24,0.55,32.14,2.128
+sto_qe,shared_sto_replay,S1-B/P14,43,24,0.58,32.78,1.117
+sto_qe,shared_sto_replay,S1-B/P14,44,24,0.63,30.75,1.808
+sto_qe,transfer_dft,S1-B/P14,42,24,0.48,36.38,1.268
+sto_qe,transfer_dft,S1-B/P14,43,24,0.96,39.53,1.967
+sto_qe,transfer_dft,S1-B/P14,44,24,0.61,36.43,3.616
+sto_qe,transfer_matched,S1-B/P14,42,31,0.39,32.5,1.188
+sto_qe,transfer_matched,S1-B/P14,43,31,0.85,34.76,2.3
+sto_qe,transfer_matched,S1-B/P14,44,31,0.7,32.75,3.084
+sto_qe,transfer_replay,S1-B/P14,42,24,0.65,33.28,1.086
+sto_qe,transfer_replay,S1-B/P14,43,24,1.29,35.69,3.876
+sto_qe,transfer_replay,S1-B/P14,44,24,0.89,32.6,2.045
+sto_qe_reg1,direct_dft,S1-B/P14 reg1,42,24,5.82,71.23,16.836
+sto_qe_reg1,direct_dft,S1-B/P14 reg1,43,24,2.68,56.95,7.216
+sto_qe_reg1,direct_dft,S1-B/P14 reg1,44,24,2.82,50.17,5.895
+sto_qe_reg1,direct_dft_matched,S1-B/P14 reg1,42,37,1.75,50.66,8.052
+sto_qe_reg1,direct_dft_matched,S1-B/P14 reg1,43,37,1.73,45.32,6.254
+sto_qe_reg1,direct_dft_matched,S1-B/P14 reg1,44,37,1.14,40.33,2.266
+sto_qe_reg1,direct_dft_shared_matched,S1-B/P14 reg1,42,69,0.93,37.6,4.037
+sto_qe_reg1,direct_dft_shared_matched,S1-B/P14 reg1,43,69,0.54,32.1,1.441
+sto_qe_reg1,direct_dft_shared_matched,S1-B/P14 reg1,44,69,0.5,28.75,1.601
+sto_qe_reg1,pretrain_teacher,S1-B/P14 reg1,42,24,4.87,156.07,6.845
+sto_qe_reg1,pretrain_teacher,S1-B/P14 reg1,43,24,5.37,155.23,13.185
+sto_qe_reg1,pretrain_teacher,S1-B/P14 reg1,44,24,12.15,124.0,11.616
+sto_qe_reg1,shared_pretrain,S1-B/P14 reg1,42,24,74.52,267.48,7.673
+sto_qe_reg1,shared_pretrain,S1-B/P14 reg1,43,24,48.48,275.98,31.023
+sto_qe_reg1,shared_pretrain,S1-B/P14 reg1,44,24,46.22,307.76,15.986
+sto_qe_reg1,shared_sto_replay,S1-B/P14 reg1,42,24,0.77,35.71,1.972
+sto_qe_reg1,shared_sto_replay,S1-B/P14 reg1,43,24,0.77,35.78,1.931
+sto_qe_reg1,shared_sto_replay,S1-B/P14 reg1,44,24,0.74,33.19,1.986
+sto_qe_reg1,transfer_dft,S1-B/P14 reg1,42,24,1.21,51.58,8.164
+sto_qe_reg1,transfer_dft,S1-B/P14 reg1,43,24,1.78,41.32,5.176
+sto_qe_reg1,transfer_dft,S1-B/P14 reg1,44,24,0.76,35.82,2.193
+sto_qe_reg1,transfer_matched,S1-B/P14 reg1,42,31,1.31,44.87,8.137
+sto_qe_reg1,transfer_matched,S1-B/P14 reg1,43,31,1.09,37.06,3.865
+sto_qe_reg1,transfer_matched,S1-B/P14 reg1,44,31,0.54,33.0,1.96
+sto_qe_reg1,transfer_replay,S1-B/P14 reg1,42,24,1.93,45.47,7.385
+sto_qe_reg1,transfer_replay,S1-B/P14 reg1,43,24,1.18,38.45,4.153
+sto_qe_reg1,transfer_replay,S1-B/P14 reg1,44,24,0.44,34.06,1.39
+water,control,S1-B P0 S1-only,42,12,3.89,519.65,1.836
+water,control,S1-B P14 coll1,42,12,119.42,478.77,8.855
+water,control,S1-B P14 regime1,42,12,27.06,294.57,2.985
+water,matrix,S1-A P14,42,12,104.26,426.99,4.502
+water,matrix,S1-A P16,42,12,79.22,446.92,10.708
+water,matrix,S1-A P8,42,12,46.77,443.09,8.726
+water,matrix,S1-B P14,42,12,148.13,467.33,13.63
+water,matrix,S1-B P16,42,12,131.29,427.37,1.935
+water,matrix,S1-B P8,42,12,136.67,492.6,19.265
+water,matrix,S1-C P14,42,12,117.0,364.08,6.028
+water,matrix,S1-C P16,42,12,105.26,372.1,8.596
+water,matrix,S1-C P8,42,12,4.13,402.08,11.728
+water,ridge,P14,42,12,61.8288,447.117,11.1145
+water,ridge,P16,42,12,131.1311,420.7969,7.0815
+water,ridge,P16+chi,42,12,131.3049,420.7001,6.8849
+water,ridge,P8,42,12,91.195,456.5364,6.7323
+water,ridge,S1,42,12,46.0011,651.5301,3.9336
