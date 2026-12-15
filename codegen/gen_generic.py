@@ -921,7 +921,10 @@ def emit_conv_fwd_L1_sparse():
             acc[38] = fmaf(wx1, she{s}[0], fmaf(wx2, she{s}[7], acc[38]));
             acc[39] = fmaf(wx2, she{s}[8], fmaf(-wx0, she{s}[4], acc[39]));"""
 
-    return f"""template <int R, bool PAIR, int MAX_T = (R == 1 ? 256 : 128 * R), bool PRELOC = false, int C_FIX = 0, int MIN_B = 1>
+    return f"""template <bool> struct loup_sparse_tq_t {{ using type = int64_t; }};
+template <> struct loup_sparse_tq_t<true> {{ using type = int; }};
+
+template <int R, bool PAIR, int MAX_T = (R == 1 ? 256 : 128 * R), bool PRELOC = false, int C_FIX = 0, int MIN_B = 1>
 #if defined(LOUP_HIP) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200)
 __global__ void __launch_bounds__(MAX_T) gconv_fwd_L1_sparse(
 #else
@@ -937,9 +940,10 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
   const int C = C_FIX ? C_FIX : C_arg;
   constexpr int TILE = 32, ED = 16;
   static_assert(R >= 1 && R <= 15, "bar.sync id limit");
+  using TqT = typename loup_sparse_tq_t<(R >= 5)>::type;
   __shared__ int s_snd_all[R][TILE];
   __shared__ __align__(16) float4 s_pw_all[R][TILE];
-  __shared__ int64_t s_tq_all[R][TILE];
+  __shared__ TqT s_tq_all[R][TILE];
   __shared__ __align__(16) float s_sh_all[R][TILE * ED];
   __shared__ float s_dsum[R];
   const int half = R == 1 ? 0 : (threadIdx.x >> 7), ch = R == 1 ? threadIdx.x : (threadIdx.x & 127);
@@ -953,7 +957,7 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
   }}
   int* s_snd = s_snd_all[half];
   float4* s_pw = s_pw_all[half];
-  int64_t* s_tq = s_tq_all[half];
+  TqT* s_tq = s_tq_all[half];
   float* s_sh = s_sh_all[half];
   const int sa = species[rcv];
   float acc[40];
@@ -1002,7 +1006,7 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
         s_snd[ch] = snd;
         s_pw[ch] = make_float4(s1, s2, s3, -1.5f * (1.0f + s1 + s2 + s3));
 #endif
-        s_tq[ch] = slab * (10 * (int64_t)C);
+        s_tq[ch] = (R >= 5) ? (TqT)slab : (TqT)(slab * (10 * (int64_t)C));
         if (density_table) {{
           const float4 dc = __ldg(density_table + slab);
           d_edge = fmaf(t, fmaf(t, fmaf(t, dc.w, dc.z), dc.y), dc.x);
@@ -1025,12 +1029,14 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
         const int snd = s_snd[k];
         const float4 pw = s_pw[k];
         const float* she = s_sh + k * ED;
+        const TqT tqk = s_tq[k];
+        const int64_t tq_off = (R >= 5) ? ((int64_t)tqk * (10 * (int64_t)C)) : (int64_t)tqk;
 #ifdef LOUP_CONV_TABLE_FP32
-        const auto* tq = loup::conv_table(packed_table) + s_tq[k];
+        const auto* tq = loup::conv_table(packed_table) + tq_off;
 #else
-        const uint2* tq = packed_table + s_tq[k];
+        const uint2* tq = packed_table + tq_off;
 #endif
-        if (PAIR && k + 1 < cnt && s_tq[k + 1] == s_tq[k]) {{
+        if (PAIR && k + 1 < cnt && s_tq[k + 1] == tqk) {{
           const int sndB = s_snd[k + 1];
           const float4 pwB = s_pw[k + 1];
           const float* sheB = she + ED;
@@ -1078,6 +1084,15 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
             acc[7] = fmaf(w, __ldg(x1 + ((int64_t)snd * 3 + 2) * C + ch), acc[7]);
             acc[7] = fmaf(wB, __ldg(x1 + ((int64_t)sndB * 3 + 2) * C + ch), acc[7]);
           }}
+          {{ // path 9 (1,2,3) pair planar cubics (before paths 1/4/6/7 so tq, pw, pwB die before cart1_edge)
+{dec2(9)}
+            {{
+{p9_edge("w", "")}
+            }}
+            {{
+{p9_edge("wB", "B")}
+            }}
+          }}
           {{ // paths 1, 4, 6, 7 pair
             float w1, w1B, w4, w4B, w6, w6B, w7, w7B;
             {{
@@ -1097,15 +1112,6 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
             }}
             {{
 {cart1_edge("B")}
-            }}
-          }}
-          {{ // path 9 (1,2,3) pair planar cubics
-{dec2(9)}
-            {{
-{p9_edge("w", "")}
-            }}
-            {{
-{p9_edge("wB", "B")}
             }}
           }}
           k += 2;
@@ -1273,7 +1279,7 @@ FOLD4 = """    {  // S142: split fold of the four partials (gen_generic.py FOLD4
     }"""
 
 
-def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=False, combine_k=False):
+def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=False, combine_k=False, trace_free_p8=False):
     """Late pull-back backward over layout(lx)'s paths with x degree <= 1 and output degree in ``l3s``: every path for
     lx 0 / 1; for lx 2 the ten paths of lx 1 indexed into the 17-path table (gconv_bwd_L2lp, which also owns the
     density term); the x degree 2 paths then run in gconv_bwd_L2. S125: l3s = (0,) is the pruned kernel (name, with
@@ -1377,7 +1383,7 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
             ch_body.append(f"        const float vz = {qs[2]} * nx + {qs[4]} * ny + qzz * nz;")
             if form != "raise":
                 ch_body.append("        const float h = nx * vx + ny * vy + nz * vz;")
-        elif planes and l3 == 3 and form == "scalar":
+        elif (planes or trace_free_p8) and l3 == 3 and form == "scalar":
             # Q is symmetric and trace-free. T_azz = -T_axx - T_ayy leaves just five
             # direction products, common to all channels of the edge. The vector
             # sender path still needs the intermediate matrix for the force.
@@ -1484,7 +1490,7 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
         ch_body.append("      const float xz = __ldg(x1_p + ((int64_t)snd * 3 + 2) * C + ch);")
         ch_body.append("      float dx1_0 = 0.0f, dx1_1 = 0.0f, dx1_2 = 0.0f;")
         if combine_k:
-            assert planes and len(slots_x1_lo) == 3 and len(slots_x1_hi) == 3
+            assert len(slots_x1_lo) == 3 and len(slots_x1_hi) == 3
             # Mode 2 schedule: run path 3 (l3=1 raise, Q2.yzw) right before path 7 (l3=2 lower, Q1 & Q2.x)
             # so Q2.yzw dies before Kxx..Kyz is live, eliminating register spills at 64 regs on sm_120.
             ch_body.append("      const float A = xx * nx + xy * ny + xz * nz;")
@@ -1532,12 +1538,14 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
     groups_arg = ", bool EXPANDED = false" if planes else ""
     extra_ptr = ", const float4* __restrict__ expanded" if planes else ""
     edge_loop = "  for (int e = eb + wid; e < ee; e += n_warps) {"
-    if name == "gconv_bwd_L1":
+    if name in ("gconv_bwd_L1", "gconv_bwd_L1_comb"):
         groups_arg = ", int EDGE_GROUPS = 1"
         edge_loop = """  const int first = EDGE_GROUPS == 1 ? wid : wid + (int)blockIdx.y * n_warps;
   for (int e = eb + first; e < ee; e += n_warps * EDGE_GROUPS) {"""
     declaration = f"__global__ void __launch_bounds__(512) {name}("
-    ch_loop = "    for (int ch = lane; ch < C; ch += 32) {"
+    ch_loop = ("""    const float xxzz = nx * nx - nz * nz, yyzz = ny * ny - nz * nz;
+    const float x2y = 2.0f * nx * ny, x2z = 2.0f * nx * nz, y2z = 2.0f * ny * nz;
+    for (int ch = lane; ch < C; ch += 32) {""" if trace_free_p8 else "    for (int ch = lane; ch < C; ch += 32) {")
     if planes:
         # CUDA's second argument is a minimum block count per SM. HIP interprets it
         # as waves per SIMD, which caps CDNA at 128 VGPRs and spills receiver adjoints.
@@ -2014,9 +2022,9 @@ const GProdH2Kernels* find_gprod_h2(const char* sig) {
 // (0: one receiver/block paired, 1: unpaired, 2: five receivers/640-thread block via bar.sync). On HIP only R = 1
 // variants (0 and 1) are enabled so partial named barriers are never used.
 #if defined(LOUP_HIP)
-int conv_fwd_variants(int lx, int C) { return (lx == 1 && C == 128) ? 2 : 1; }
+int conv_fwd_variants(int lx, int C, int fwd_mode) { (void)fwd_mode; return (lx == 1 && C == 128) ? 2 : 1; }
 #else
-int conv_fwd_variants(int lx, int C) { return (lx == 1 && C == 128) ? 3 : 1; }
+int conv_fwd_variants(int lx, int C, int fwd_mode) { return (lx == 1 && C == 128) ? (fwd_mode == 1 ? 4 : 3) : 1; }
 #endif
 
 // S141: on sm_120 the pruned five-receiver forward runs at the 16 KB shared-memory configuration (carveout 10%): with
@@ -2040,8 +2048,8 @@ static void pruned_r5_carveout() {
 #endif
 }
 
-// Plan 1A: gconv_fwd_L1_sparse R=5 drops static shared memory from 19,840 B to 14,720 B (< 16 KB),
-// unlocking the 16 KB SMEM / +16 KB L1 cache carveout (LOUP_SPARSE_CARVEOUT=0 disables for A/B).
+// Plan 1A / Phase 2: gconv_fwd_L1_sparse R=5 drops static shared memory to 14,112 B (< 16 KB),
+// unlocking the 16 KB SMEM / +16 KB L1 cache carveout for both unpaired (var 2) and paired (var 3).
 static void sparse_r5_carveout() {
 #if !defined(LOUP_HIP)
     const char* e = std::getenv("LOUP_SPARSE_CARVEOUT");
@@ -2050,6 +2058,10 @@ static void sparse_r5_carveout() {
         check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, false, 640, true, 128, 1>,
                                         cudaFuncAttributePreferredSharedMemoryCarveout, 10));
         check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, false, 640, false, 128, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, true, 640, true, 128, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, true, 640, false, 128, 1>,
                                         cudaFuncAttributePreferredSharedMemoryCarveout, 10));
         return true;
     }();
@@ -2191,7 +2203,14 @@ void launch_conv_fwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
             LOUP_LAUNCH_FWD_L1(gconv_fwd_L1s)
         } else if (fwd_mode == 1 && C == 128 && !gen) {
 #if !defined(LOUP_HIP)
-            if (var == 2) {
+            if (var == 3) {
+                sparse_r5_carveout();
+                auto fn = preloc ? gconv_fwd_L1_sparse<5, true, 640, true, 128, 1>
+                                 : gconv_fwd_L1_sparse<5, true, 640, false, 128, 1>;
+                fn<<<(N + 4) / 5, 640, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp,
+                                                packed, dens, bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3],
+                                                D, z0, z1);
+            } else if (var == 2) {
                 sparse_r5_carveout();
                 auto fn = preloc ? gconv_fwd_L1_sparse<5, false, 640, true, 128, 1>
                                  : gconv_fwd_L1_sparse<5, false, 640, false, 128, 1>;
@@ -2293,7 +2312,9 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
         } else if (small_edges && C == 128 && want_dx && preloc && !gen) {
             // Eight blocks load the same receiver derivative and visit disjoint edges. Each edge
             // has one owner for its force and uses the existing atomic sender accumulation.
-            gconv_bwd_L1<true, 128, true, 8><<<dim3(N, 8), 256, 128 * 44 * sizeof(float), st>>>(
+            const auto kernel = (bwd_mode == 1) ? gconv_bwd_L1_comb<true, 128, true, 8>
+                                                : gconv_bwd_L1<true, 128, true, 8>;
+            kernel<<<dim3(N, 8), 256, 128 * 44 * sizeof(float), st>>>(
                 N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
                 x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
         } else if (use_planes && C == 128 && want_dx && preloc && !gen) {
@@ -2305,6 +2326,10 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
             kernel<<<N, 256, 128 * 40 * sizeof(float), st>>>(
                 N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
                 x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, expanded);
+        } else if (bwd_mode == 1 && C == 128 && want_dx && preloc && !gen) {
+            gconv_bwd_L1_comb<true, 128, true, 1><<<N, 256, 128 * 44 * sizeof(float), st>>>(
+                N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
+                x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
         } else {
             LOUP_LAUNCH_BWD_L1(gconv_bwd_L1, 44)
         }
@@ -2539,6 +2564,7 @@ def main():
                 conv_parts.append(emit_conv_bwd_lp(1, name="gconv_bwd_planes", planes=True))
                 conv_parts.append(emit_conv_fwd_L1_sparse())  # Plan 1A
                 conv_parts.append(emit_conv_bwd_lp(1, name="gconv_bwd_planes_comb", planes=True, combine_k=True))  # Plan 1B
+                conv_parts.append(emit_conv_bwd_lp(1, name="gconv_bwd_L1_comb", combine_k=True, trace_free_p8=True))  # Phase 2 non-plane 1B + trace-free Path 8
         cache["sh16"] = sh16_src
         cache["conv"] = conv_parts
         dirty_emit = True
@@ -2657,7 +2683,7 @@ def main():
         "// branch that takes ConvJit kernels",
         "bool conv_fwd_generic(int lx, int C);",
         "bool conv_bwd_generic(int lx, int C, bool prune);",
-        "int conv_fwd_variants(int lx, int C);",
+        "int conv_fwd_variants(int lx, int C, int fwd_mode = 0);",
         "void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const SplineGrid& sg, int perm, int psym,",
         "                     const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,",
         "                     bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,",

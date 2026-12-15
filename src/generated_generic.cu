@@ -17152,9 +17152,9 @@ const GProdH2Kernels* find_gprod_h2(const char* sig) {
 // (0: one receiver/block paired, 1: unpaired, 2: five receivers/640-thread block via bar.sync). On HIP only R = 1
 // variants (0 and 1) are enabled so partial named barriers are never used.
 #if defined(LOUP_HIP)
-int conv_fwd_variants(int lx, int C) { return (lx == 1 && C == 128) ? 2 : 1; }
+int conv_fwd_variants(int lx, int C, int fwd_mode) { (void)fwd_mode; return (lx == 1 && C == 128) ? 2 : 1; }
 #else
-int conv_fwd_variants(int lx, int C) { return (lx == 1 && C == 128) ? 3 : 1; }
+int conv_fwd_variants(int lx, int C, int fwd_mode) { return (lx == 1 && C == 128) ? (fwd_mode == 1 ? 4 : 3) : 1; }
 #endif
 
 // S141: on sm_120 the pruned five-receiver forward runs at the 16 KB shared-memory configuration (carveout 10%): with
@@ -17178,8 +17178,8 @@ static void pruned_r5_carveout() {
 #endif
 }
 
-// Plan 1A: gconv_fwd_L1_sparse R=5 drops static shared memory from 19,840 B to 14,720 B (< 16 KB),
-// unlocking the 16 KB SMEM / +16 KB L1 cache carveout (LOUP_SPARSE_CARVEOUT=0 disables for A/B).
+// Plan 1A / Phase 2: gconv_fwd_L1_sparse R=5 drops static shared memory to 14,112 B (< 16 KB),
+// unlocking the 16 KB SMEM / +16 KB L1 cache carveout for both unpaired (var 2) and paired (var 3).
 static void sparse_r5_carveout() {
 #if !defined(LOUP_HIP)
     const char* e = std::getenv("LOUP_SPARSE_CARVEOUT");
@@ -17188,6 +17188,10 @@ static void sparse_r5_carveout() {
         check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, false, 640, true, 128, 1>,
                                         cudaFuncAttributePreferredSharedMemoryCarveout, 10));
         check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, false, 640, false, 128, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, true, 640, true, 128, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, true, 640, false, 128, 1>,
                                         cudaFuncAttributePreferredSharedMemoryCarveout, 10));
         return true;
     }();
@@ -17329,7 +17333,14 @@ void launch_conv_fwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
             LOUP_LAUNCH_FWD_L1(gconv_fwd_L1s)
         } else if (fwd_mode == 1 && C == 128 && !gen) {
 #if !defined(LOUP_HIP)
-            if (var == 2) {
+            if (var == 3) {
+                sparse_r5_carveout();
+                auto fn = preloc ? gconv_fwd_L1_sparse<5, true, 640, true, 128, 1>
+                                 : gconv_fwd_L1_sparse<5, true, 640, false, 128, 1>;
+                fn<<<(N + 4) / 5, 640, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp,
+                                                packed, dens, bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3],
+                                                D, z0, z1);
+            } else if (var == 2) {
                 sparse_r5_carveout();
                 auto fn = preloc ? gconv_fwd_L1_sparse<5, false, 640, true, 128, 1>
                                  : gconv_fwd_L1_sparse<5, false, 640, false, 128, 1>;
@@ -17431,7 +17442,9 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
         } else if (small_edges && C == 128 && want_dx && preloc && !gen) {
             // Eight blocks load the same receiver derivative and visit disjoint edges. Each edge
             // has one owner for its force and uses the existing atomic sender accumulation.
-            gconv_bwd_L1<true, 128, true, 8><<<dim3(N, 8), 256, 128 * 44 * sizeof(float), st>>>(
+            const auto kernel = (bwd_mode == 1) ? gconv_bwd_L1_comb<true, 128, true, 8>
+                                                : gconv_bwd_L1<true, 128, true, 8>;
+            kernel<<<dim3(N, 8), 256, 128 * 44 * sizeof(float), st>>>(
                 N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
                 x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
         } else if (use_planes && C == 128 && want_dx && preloc && !gen) {
@@ -17443,6 +17456,10 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
             kernel<<<N, 256, 128 * 40 * sizeof(float), st>>>(
                 N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
                 x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, expanded);
+        } else if (bwd_mode == 1 && C == 128 && want_dx && preloc && !gen) {
+            gconv_bwd_L1_comb<true, 128, true, 1><<<N, 256, 128 * 44 * sizeof(float), st>>>(
+                N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
+                x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
         } else {
             LOUP_LAUNCH_BWD_L1(gconv_bwd_L1, 44)
         }

@@ -25,7 +25,7 @@ void launch_conv_fwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
 // branch that takes ConvJit kernels
 bool conv_fwd_generic(int lx, int C);
 bool conv_bwd_generic(int lx, int C, bool prune);
-int conv_fwd_variants(int lx, int C);
+int conv_fwd_variants(int lx, int C, int fwd_mode = 0);
 void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const SplineGrid& sg, int perm, int psym,
                      const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
                      bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,

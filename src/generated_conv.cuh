@@ -2812,6 +2812,9 @@ __global__ void __launch_bounds__(256, 4) gconv_bwd_planes(
   }
 }
 
+template <bool> struct loup_sparse_tq_t { using type = int64_t; };
+template <> struct loup_sparse_tq_t<true> { using type = int; };
+
 template <int R, bool PAIR, int MAX_T = (R == 1 ? 256 : 128 * R), bool PRELOC = false, int C_FIX = 0, int MIN_B = 1>
 #if defined(LOUP_HIP) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200)
 __global__ void __launch_bounds__(MAX_T) gconv_fwd_L1_sparse(
@@ -2828,9 +2831,10 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
   const int C = C_FIX ? C_FIX : C_arg;
   constexpr int TILE = 32, ED = 16;
   static_assert(R >= 1 && R <= 15, "bar.sync id limit");
+  using TqT = typename loup_sparse_tq_t<(R >= 5)>::type;
   __shared__ int s_snd_all[R][TILE];
   __shared__ __align__(16) float4 s_pw_all[R][TILE];
-  __shared__ int64_t s_tq_all[R][TILE];
+  __shared__ TqT s_tq_all[R][TILE];
   __shared__ __align__(16) float s_sh_all[R][TILE * ED];
   __shared__ float s_dsum[R];
   const int half = R == 1 ? 0 : (threadIdx.x >> 7), ch = R == 1 ? threadIdx.x : (threadIdx.x & 127);
@@ -2844,7 +2848,7 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
   }
   int* s_snd = s_snd_all[half];
   float4* s_pw = s_pw_all[half];
-  int64_t* s_tq = s_tq_all[half];
+  TqT* s_tq = s_tq_all[half];
   float* s_sh = s_sh_all[half];
   const int sa = species[rcv];
   float acc[40];
@@ -2893,7 +2897,7 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
         s_snd[ch] = snd;
         s_pw[ch] = make_float4(s1, s2, s3, -1.5f * (1.0f + s1 + s2 + s3));
 #endif
-        s_tq[ch] = slab * (10 * (int64_t)C);
+        s_tq[ch] = (R >= 5) ? (TqT)slab : (TqT)(slab * (10 * (int64_t)C));
         if (density_table) {
           const float4 dc = __ldg(density_table + slab);
           d_edge = fmaf(t, fmaf(t, fmaf(t, dc.w, dc.z), dc.y), dc.x);
@@ -2916,12 +2920,14 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
         const int snd = s_snd[k];
         const float4 pw = s_pw[k];
         const float* she = s_sh + k * ED;
+        const TqT tqk = s_tq[k];
+        const int64_t tq_off = (R >= 5) ? ((int64_t)tqk * (10 * (int64_t)C)) : (int64_t)tqk;
 #ifdef LOUP_CONV_TABLE_FP32
-        const auto* tq = loup::conv_table(packed_table) + s_tq[k];
+        const auto* tq = loup::conv_table(packed_table) + tq_off;
 #else
-        const uint2* tq = packed_table + s_tq[k];
+        const uint2* tq = packed_table + tq_off;
 #endif
-        if (PAIR && k + 1 < cnt && s_tq[k + 1] == s_tq[k]) {
+        if (PAIR && k + 1 < cnt && s_tq[k + 1] == tqk) {
           const int sndB = s_snd[k + 1];
           const float4 pwB = s_pw[k + 1];
           const float* sheB = she + ED;
@@ -3039,6 +3045,47 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
             acc[7] = fmaf(w, __ldg(x1 + ((int64_t)snd * 3 + 2) * C + ch), acc[7]);
             acc[7] = fmaf(wB, __ldg(x1 + ((int64_t)sndB * 3 + 2) * C + ch), acc[7]);
           }
+          { // path 9 (1,2,3) pair planar cubics (before paths 1/4/6/7 so tq, pw, pwB die before cart1_edge)
+#ifdef LOUP_CONV_TABLE_FP32
+          const auto cubic = loup::conv_cubic(tq + 9 * C + ch, bias_shift);
+          const float w = cubic.value(pw);
+          const float wB = cubic.value(pwB);
+#else
+          const uint2 c = __ldg(tq + 9 * C + ch);
+          const unsigned eb0 = (c.y & 0x0F800000u) + bias_shift;
+          const float eb_f = __uint_as_float(eb0);
+          const float r0 = __uint_as_float((c.x & 0x7FFFF8u) | eb0);
+          const float r1 = __uint_as_float((c.y & 0x7FFFF0u) | eb0);
+          const float r2 = __uint_as_float((__funnelshift_l(c.x, c.x, 20) & 0x7FF800u) | eb0);
+          const float r3 = __uint_as_float((__funnelshift_l(c.y, c.y, 19) & 0x7F8000u) | eb0);
+          const float w = fmaf(pw.z, r3, fmaf(pw.y, r2, fmaf(pw.x, r1, fmaf(pw.w, eb_f, r0))));
+          const float wB = fmaf(pwB.z, r3, fmaf(pwB.y, r2, fmaf(pwB.x, r1, fmaf(pwB.w, eb_f, r0))));
+#endif
+            {
+            const float wx0 = w * __ldg(x1 + ((int64_t)snd * 3 + 0) * C + ch);
+            const float wx1 = w * __ldg(x1 + ((int64_t)snd * 3 + 1) * C + ch);
+            const float wx2 = w * __ldg(x1 + ((int64_t)snd * 3 + 2) * C + ch);
+            acc[33] = fmaf(wx0, she[8], fmaf(wx2, she[4], acc[33]));
+            acc[34] = fmaf(wx0, she[7], fmaf(wx1, she[4], fmaf(wx2, she[5], acc[34])));
+            acc[35] = fmaf(wx0, she[6], fmaf(wx1, she[5], acc[35]));
+            acc[36] = fmaf(wx1, she[6], fmaf(-wx0, she[5], acc[36]));
+            acc[37] = fmaf(wx2, she[0], fmaf(-wx1, she[7], acc[37]));
+            acc[38] = fmaf(wx1, she[0], fmaf(wx2, she[7], acc[38]));
+            acc[39] = fmaf(wx2, she[8], fmaf(-wx0, she[4], acc[39]));
+            }
+            {
+            const float wx0 = wB * __ldg(x1 + ((int64_t)sndB * 3 + 0) * C + ch);
+            const float wx1 = wB * __ldg(x1 + ((int64_t)sndB * 3 + 1) * C + ch);
+            const float wx2 = wB * __ldg(x1 + ((int64_t)sndB * 3 + 2) * C + ch);
+            acc[33] = fmaf(wx0, sheB[8], fmaf(wx2, sheB[4], acc[33]));
+            acc[34] = fmaf(wx0, sheB[7], fmaf(wx1, sheB[4], fmaf(wx2, sheB[5], acc[34])));
+            acc[35] = fmaf(wx0, sheB[6], fmaf(wx1, sheB[5], acc[35]));
+            acc[36] = fmaf(wx1, sheB[6], fmaf(-wx0, sheB[5], acc[36]));
+            acc[37] = fmaf(wx2, sheB[0], fmaf(-wx1, sheB[7], acc[37]));
+            acc[38] = fmaf(wx1, sheB[0], fmaf(wx2, sheB[7], acc[38]));
+            acc[39] = fmaf(wx2, sheB[8], fmaf(-wx0, sheB[4], acc[39]));
+            }
+          }
           { // paths 1, 4, 6, 7 pair
             float w1, w1B, w4, w4B, w6, w6B, w7, w7B;
             {
@@ -3150,47 +3197,6 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
             acc[23] = fmaf(w7B, fmaf(dd, sheB[6], -q2), acc[23]);
             acc[24] = fmaf(w7B, fmaf(dd, sheB[7], -q3), acc[24]);
             acc[25] = fmaf(w7B, fmaf(dd, sheB[8], -q4), acc[25]);
-            }
-          }
-          { // path 9 (1,2,3) pair planar cubics
-#ifdef LOUP_CONV_TABLE_FP32
-          const auto cubic = loup::conv_cubic(tq + 9 * C + ch, bias_shift);
-          const float w = cubic.value(pw);
-          const float wB = cubic.value(pwB);
-#else
-          const uint2 c = __ldg(tq + 9 * C + ch);
-          const unsigned eb0 = (c.y & 0x0F800000u) + bias_shift;
-          const float eb_f = __uint_as_float(eb0);
-          const float r0 = __uint_as_float((c.x & 0x7FFFF8u) | eb0);
-          const float r1 = __uint_as_float((c.y & 0x7FFFF0u) | eb0);
-          const float r2 = __uint_as_float((__funnelshift_l(c.x, c.x, 20) & 0x7FF800u) | eb0);
-          const float r3 = __uint_as_float((__funnelshift_l(c.y, c.y, 19) & 0x7F8000u) | eb0);
-          const float w = fmaf(pw.z, r3, fmaf(pw.y, r2, fmaf(pw.x, r1, fmaf(pw.w, eb_f, r0))));
-          const float wB = fmaf(pwB.z, r3, fmaf(pwB.y, r2, fmaf(pwB.x, r1, fmaf(pwB.w, eb_f, r0))));
-#endif
-            {
-            const float wx0 = w * __ldg(x1 + ((int64_t)snd * 3 + 0) * C + ch);
-            const float wx1 = w * __ldg(x1 + ((int64_t)snd * 3 + 1) * C + ch);
-            const float wx2 = w * __ldg(x1 + ((int64_t)snd * 3 + 2) * C + ch);
-            acc[33] = fmaf(wx0, she[8], fmaf(wx2, she[4], acc[33]));
-            acc[34] = fmaf(wx0, she[7], fmaf(wx1, she[4], fmaf(wx2, she[5], acc[34])));
-            acc[35] = fmaf(wx0, she[6], fmaf(wx1, she[5], acc[35]));
-            acc[36] = fmaf(wx1, she[6], fmaf(-wx0, she[5], acc[36]));
-            acc[37] = fmaf(wx2, she[0], fmaf(-wx1, she[7], acc[37]));
-            acc[38] = fmaf(wx1, she[0], fmaf(wx2, she[7], acc[38]));
-            acc[39] = fmaf(wx2, she[8], fmaf(-wx0, she[4], acc[39]));
-            }
-            {
-            const float wx0 = wB * __ldg(x1 + ((int64_t)sndB * 3 + 0) * C + ch);
-            const float wx1 = wB * __ldg(x1 + ((int64_t)sndB * 3 + 1) * C + ch);
-            const float wx2 = wB * __ldg(x1 + ((int64_t)sndB * 3 + 2) * C + ch);
-            acc[33] = fmaf(wx0, sheB[8], fmaf(wx2, sheB[4], acc[33]));
-            acc[34] = fmaf(wx0, sheB[7], fmaf(wx1, sheB[4], fmaf(wx2, sheB[5], acc[34])));
-            acc[35] = fmaf(wx0, sheB[6], fmaf(wx1, sheB[5], acc[35]));
-            acc[36] = fmaf(wx1, sheB[6], fmaf(-wx0, sheB[5], acc[36]));
-            acc[37] = fmaf(wx2, sheB[0], fmaf(-wx1, sheB[7], acc[37]));
-            acc[38] = fmaf(wx1, sheB[0], fmaf(wx2, sheB[7], acc[38]));
-            acc[39] = fmaf(wx2, sheB[8], fmaf(-wx0, sheB[4], acc[39]));
             }
           }
           k += 2;
@@ -3955,6 +3961,457 @@ __global__ void __launch_bounds__(256, 4) gconv_bwd_planes_comb(
           dw = fmaf(ds3, r3, fmaf(ds2, r2, fmaf(ndt_hb, eb_f, r1)));
 #endif
         }
+        const float q7 = -Q8.y - Q9.x, q8 = -Q8.z - Q9.z;
+        const float vx = Q8.y * xxzz + Q9.x * yyzz + Q8.z * x2y + Q8.w * x2z + Q9.y * y2z;
+        const float vy = Q8.z * xxzz + Q9.z * yyzz + Q9.x * x2y + Q9.y * x2z + Q9.w * y2z;
+        const float vz = Q8.w * xxzz + Q9.w * yyzz + Q9.y * x2y + q7 * x2z + q8 * y2z;
+        const float h = nx * vx + ny * vy + nz * vz;
+        const float wx = 3.0f * w * x0;
+        pull_Gx = fmaf(wx, vx, pull_Gx); pull_Gy = fmaf(wx, vy, pull_Gy); pull_Gz = fmaf(wx, vz, pull_Gz);
+        if (WANT_DX) dx0_acc = fmaf(w, h, dx0_acc);
+        pull_R0 = fmaf(dw, h, pull_R0);
+      }
+      pull_R = fmaf(x0, pull_R0, pull_R);
+      if (WANT_DX) atomicAdd(dx0_p + (int64_t)snd * C + ch, dx0_acc);
+    }
+    {  // S142: split fold of the four partials (gen_generic.py FOLD4)
+      const bool up16 = (lane & 16) != 0, up8 = (lane & 8) != 0;
+      const float f0 = (up16 ? pull_Gz : pull_Gx) + loup_shfl_xor32(up16 ? pull_Gx : pull_Gz, 16);
+      const float f1 = (up16 ? pull_R : pull_Gy) + loup_shfl_xor32(up16 ? pull_Gy : pull_R, 16);
+      float f = (up8 ? f1 : f0) + loup_shfl_xor32(up8 ? f0 : f1, 8);
+      f += loup_shfl_xor32(f, 4);
+      f += loup_shfl_xor32(f, 2);
+      f += loup_shfl_xor32(f, 1);
+      pull_Gx = f;
+      pull_Gy = loup_shfl32(f, 8);
+      pull_Gz = loup_shfl32(f, 16);
+      pull_R = loup_shfl32(f, 24);
+    }
+    if (lane == 0) {
+      float ddens = 0.0f;
+      if (dD && dD1_r != 0.0f) {
+        const float4 dc = __ldg(density_table + slab);
+        ddens = fmaf(t, fmaf(3.0f * dc.w, t, 2.0f * dc.z), dc.y) * sxi;
+      }
+      const float fn = pull_Gx * nx + pull_Gy * ny + pull_Gz * nz;
+      const float rad = fmaf(pull_R, sxi * loup::kConvSlopeScale, dD1_r * ddens);
+      float fx = fmaf(nx, rad - fn * inv_d, pull_Gx * inv_d);
+      float fy = fmaf(ny, rad - fn * inv_d, pull_Gy * inv_d);
+      float fz = fmaf(nz, rad - fn * inv_d, pull_Gz * inv_d);
+      if (sh_perm) { const float tx = fx, ty = fy, tz = fz; fx = tz; fy = tx; fz = ty; }
+      if (dvec_assign) {
+      edge_dvec[(int64_t)e * 3 + 0] = fx;
+      edge_dvec[(int64_t)e * 3 + 1] = fy;
+      edge_dvec[(int64_t)e * 3 + 2] = fz;
+      } else {
+      atomicAdd(edge_dvec + (int64_t)e * 3 + 0, fx);
+      atomicAdd(edge_dvec + (int64_t)e * 3 + 1, fy);
+      atomicAdd(edge_dvec + (int64_t)e * 3 + 2, fz);
+      }
+    }
+  }
+}
+
+template <bool WANT_DX, int C_FIX = 0, bool PRELOC = false, int EDGE_GROUPS = 1>
+__global__ void __launch_bounds__(512) gconv_bwd_L1_comb(
+    int N, int C_arg, int S, int I, SplineGrid grid, int sh_perm, int pair_sym,
+    const int* __restrict__ row_ptr, const int* __restrict__ senders, const float4* __restrict__ vec_len,
+    const int* __restrict__ act_slab, const float2* __restrict__ act_t_sx,
+    const int* __restrict__ species, const uint2* __restrict__ packed_table, const float4* __restrict__ density_table,
+    unsigned bias_shift, const float* __restrict__ x0_p, const float* __restrict__ x1_p, const float* __restrict__ dmid0, const float* __restrict__ dmid1, const float* __restrict__ dmid2, const float* __restrict__ dmid3, const float* __restrict__ dD, float* __restrict__ dx0_p, float* __restrict__ dx1_p, float* __restrict__ edge_dvec,
+    int dvec_assign) {
+  extern __shared__ float s_q[];
+  const int C = C_FIX ? C_FIX : C_arg;
+  const int rcv = blockIdx.x, tid = threadIdx.x, wid = tid >> 5, lane = tid & 31, n_warps = blockDim.x >> 5;
+  if (rcv >= N) return;
+  const int sa = species[rcv];
+  const float dD1_r = dD ? __ldg(dD + rcv) : 0.0f;
+  for (int ch = tid; ch < C; ch += blockDim.x) {
+    const float g_1_0 = __ldg(dmid0 + ((int64_t)rcv * 1 + 0) * 2 * C + 1 * C + ch);
+    s_q[ch * 44 + 0] = 0x1.0000000000000p+0f * g_1_0;
+    const float g_4_0 = __ldg(dmid1 + ((int64_t)rcv * 3 + 0) * 3 * C + 2 * C + ch);
+    const float g_4_1 = __ldg(dmid1 + ((int64_t)rcv * 3 + 1) * 3 * C + 2 * C + ch);
+    const float g_4_2 = __ldg(dmid1 + ((int64_t)rcv * 3 + 2) * 3 * C + 2 * C + ch);
+    s_q[ch * 44 + 1] = 0x1.3988e20000000p+0f * g_4_0;
+    s_q[ch * 44 + 2] = 0x1.3988e20000000p+0f * g_4_1;
+    s_q[ch * 44 + 3] = 0x1.3988e20000000p+0f * g_4_2;
+    const float g_7_0 = __ldg(dmid2 + ((int64_t)rcv * 5 + 0) * 3 * C + 2 * C + ch);
+    const float g_7_1 = __ldg(dmid2 + ((int64_t)rcv * 5 + 1) * 3 * C + 2 * C + ch);
+    const float g_7_2 = __ldg(dmid2 + ((int64_t)rcv * 5 + 2) * 3 * C + 2 * C + ch);
+    const float g_7_3 = __ldg(dmid2 + ((int64_t)rcv * 5 + 3) * 3 * C + 2 * C + ch);
+    const float g_7_4 = __ldg(dmid2 + ((int64_t)rcv * 5 + 4) * 3 * C + 2 * C + ch);
+    s_q[ch * 44 + 4] = -0x1.4a7e9c0000000p-1f * g_7_2 + -0x1.1e377a0000000p+0f * g_7_4;
+    s_q[ch * 44 + 5] = 0x1.1e377a0000000p+0f * g_7_1;
+    s_q[ch * 44 + 6] = 0x1.1e377a0000000p+0f * g_7_0;
+    s_q[ch * 44 + 7] = 0x1.4a7e9c0000000p+0f * g_7_2;
+    s_q[ch * 44 + 8] = 0x1.1e377a0000000p+0f * g_7_3;
+    const float g_3_0 = __ldg(dmid1 + ((int64_t)rcv * 3 + 0) * 3 * C + 1 * C + ch);
+    const float g_3_1 = __ldg(dmid1 + ((int64_t)rcv * 3 + 1) * 3 * C + 1 * C + ch);
+    const float g_3_2 = __ldg(dmid1 + ((int64_t)rcv * 3 + 2) * 3 * C + 1 * C + ch);
+    s_q[ch * 44 + 9] = 0x1.279a740000000p-1f * g_3_0;
+    s_q[ch * 44 + 10] = 0x1.279a740000000p-1f * g_3_1;
+    s_q[ch * 44 + 11] = 0x1.279a740000000p-1f * g_3_2;
+    const float g_6_0 = __ldg(dmid2 + ((int64_t)rcv * 5 + 0) * 3 * C + 1 * C + ch);
+    const float g_6_1 = __ldg(dmid2 + ((int64_t)rcv * 5 + 1) * 3 * C + 1 * C + ch);
+    const float g_6_2 = __ldg(dmid2 + ((int64_t)rcv * 5 + 2) * 3 * C + 1 * C + ch);
+    const float g_6_3 = __ldg(dmid2 + ((int64_t)rcv * 5 + 3) * 3 * C + 1 * C + ch);
+    const float g_6_4 = __ldg(dmid2 + ((int64_t)rcv * 5 + 4) * 3 * C + 1 * C + ch);
+    s_q[ch * 44 + 12] = -0x1.43d1360000000p-2f * g_6_2 + -0x1.186f180000000p-1f * g_6_4;
+    s_q[ch * 44 + 13] = 0x1.186f180000000p-1f * g_6_1;
+    s_q[ch * 44 + 14] = 0x1.186f180000000p-1f * g_6_0;
+    s_q[ch * 44 + 15] = 0x1.43d1360000000p-1f * g_6_2;
+    s_q[ch * 44 + 16] = 0x1.186f180000000p-1f * g_6_3;
+    const float g_9_0 = __ldg(dmid3 + ((int64_t)rcv * 7 + 0) * 2 * C + 1 * C + ch);
+    const float g_9_1 = __ldg(dmid3 + ((int64_t)rcv * 7 + 1) * 2 * C + 1 * C + ch);
+    const float g_9_2 = __ldg(dmid3 + ((int64_t)rcv * 7 + 2) * 2 * C + 1 * C + ch);
+    const float g_9_3 = __ldg(dmid3 + ((int64_t)rcv * 7 + 3) * 2 * C + 1 * C + ch);
+    const float g_9_4 = __ldg(dmid3 + ((int64_t)rcv * 7 + 4) * 2 * C + 1 * C + ch);
+    const float g_9_5 = __ldg(dmid3 + ((int64_t)rcv * 7 + 5) * 2 * C + 1 * C + ch);
+    const float g_9_6 = __ldg(dmid3 + ((int64_t)rcv * 7 + 6) * 2 * C + 1 * C + ch);
+    s_q[ch * 44 + 17] = -0x1.08fc340000000p-1f * g_9_0 + -0x1.9a83660000000p-2f * g_9_2;
+    s_q[ch * 44 + 18] = -0x1.4f2ec40000000p-2f * g_9_3 + -0x1.b0b80e0000000p-2f * g_9_5;
+    s_q[ch * 44 + 19] = -0x1.11acee0000000p-3f * g_9_4 + -0x1.08fc340000000p-1f * g_9_6;
+    s_q[ch * 44 + 20] = 0x1.11acee0000000p-1f * g_9_2;
+    s_q[ch * 44 + 21] = 0x1.b0b80e0000000p-2f * g_9_1;
+    s_q[ch * 44 + 22] = 0x1.4f2ec40000000p-1f * g_9_3;
+    s_q[ch * 44 + 23] = 0x1.11acee0000000p-1f * g_9_4;
+    const float g_0_0 = __ldg(dmid0 + ((int64_t)rcv * 1 + 0) * 2 * C + 0 * C + ch);
+    s_q[ch * 44 + 24] = 0x1.0000000000000p+0f * g_0_0;
+    const float g_2_0 = __ldg(dmid1 + ((int64_t)rcv * 3 + 0) * 3 * C + 0 * C + ch);
+    const float g_2_1 = __ldg(dmid1 + ((int64_t)rcv * 3 + 1) * 3 * C + 0 * C + ch);
+    const float g_2_2 = __ldg(dmid1 + ((int64_t)rcv * 3 + 2) * 3 * C + 0 * C + ch);
+    s_q[ch * 44 + 25] = 0x1.0000000000000p+0f * g_2_0;
+    s_q[ch * 44 + 26] = 0x1.0000000000000p+0f * g_2_1;
+    s_q[ch * 44 + 27] = 0x1.0000000000000p+0f * g_2_2;
+    const float g_5_0 = __ldg(dmid2 + ((int64_t)rcv * 5 + 0) * 3 * C + 0 * C + ch);
+    const float g_5_1 = __ldg(dmid2 + ((int64_t)rcv * 5 + 1) * 3 * C + 0 * C + ch);
+    const float g_5_2 = __ldg(dmid2 + ((int64_t)rcv * 5 + 2) * 3 * C + 0 * C + ch);
+    const float g_5_3 = __ldg(dmid2 + ((int64_t)rcv * 5 + 3) * 3 * C + 0 * C + ch);
+    const float g_5_4 = __ldg(dmid2 + ((int64_t)rcv * 5 + 4) * 3 * C + 0 * C + ch);
+    s_q[ch * 44 + 28] = -0x1.0000000000000p-1f * g_5_2 + -0x1.bb67ae0000000p-1f * g_5_4;
+    s_q[ch * 44 + 29] = 0x1.bb67ae0000000p-1f * g_5_1;
+    s_q[ch * 44 + 30] = 0x1.bb67ae0000000p-1f * g_5_0;
+    s_q[ch * 44 + 31] = 0x1.0000000000000p+0f * g_5_2;
+    s_q[ch * 44 + 32] = 0x1.bb67ae0000000p-1f * g_5_3;
+    const float g_8_0 = __ldg(dmid3 + ((int64_t)rcv * 7 + 0) * 2 * C + 0 * C + ch);
+    const float g_8_1 = __ldg(dmid3 + ((int64_t)rcv * 7 + 1) * 2 * C + 0 * C + ch);
+    const float g_8_2 = __ldg(dmid3 + ((int64_t)rcv * 7 + 2) * 2 * C + 0 * C + ch);
+    const float g_8_3 = __ldg(dmid3 + ((int64_t)rcv * 7 + 3) * 2 * C + 0 * C + ch);
+    const float g_8_4 = __ldg(dmid3 + ((int64_t)rcv * 7 + 4) * 2 * C + 0 * C + ch);
+    const float g_8_5 = __ldg(dmid3 + ((int64_t)rcv * 7 + 5) * 2 * C + 0 * C + ch);
+    const float g_8_6 = __ldg(dmid3 + ((int64_t)rcv * 7 + 6) * 2 * C + 0 * C + ch);
+    s_q[ch * 44 + 33] = -0x1.94c5840000000p-1f * g_8_0 + -0x1.3988e20000000p-1f * g_8_2;
+    s_q[ch * 44 + 34] = -0x1.0000000000000p-1f * g_8_3 + -0x1.4a7e9c0000000p-1f * g_8_5;
+    s_q[ch * 44 + 35] = -0x1.a20bd80000000p-3f * g_8_4 + -0x1.94c5840000000p-1f * g_8_6;
+    s_q[ch * 44 + 36] = 0x1.a20bd80000000p-1f * g_8_2;
+    s_q[ch * 44 + 37] = 0x1.4a7e9c0000000p-1f * g_8_1;
+    s_q[ch * 44 + 38] = 0x1.0000000000000p+0f * g_8_3;
+    s_q[ch * 44 + 39] = 0x1.a20bd80000000p-1f * g_8_4;
+  }
+  __syncthreads();
+  const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
+  const int first = EDGE_GROUPS == 1 ? wid : wid + (int)blockIdx.y * n_warps;
+  for (int e = eb + first; e < ee; e += n_warps * EDGE_GROUPS) {
+    const float4 vl = __ldg(vec_len + e);
+    const int snd = senders[e];
+    const float ux = sh_perm ? vl.y : vl.x, uy = sh_perm ? vl.z : vl.y, uz = sh_perm ? vl.x : vl.z;
+    const float dd = vl.w > loup::EPS_SH ? vl.w : loup::EPS_SH;
+    const float inv_d = 1.0f / dd;
+    const float nx = ux * inv_d, ny = uy * inv_d, nz = uz * inv_d;
+    float t, sxi;
+    int64_t slab;
+    if (PRELOC) {
+      slab = (int64_t)__ldg(act_slab + e);
+      const float2 tsx = __ldg(act_t_sx + e);
+      t = tsx.x;
+      sxi = fabsf(tsx.y);
+    } else {
+      int iv;
+      locate_spline(grid, vl.w, iv, t, sxi);
+      const int pr = loup::table_pair(pair_sym, species[snd], sa, S);
+      slab = (int64_t)pr * I + iv;
+    }
+#ifdef LOUP_CONV_TABLE_FP32
+    const float4 pw = loup::conv_basis(t), dp = loup::conv_slope_basis(t);
+    const auto* tq = loup::conv_table(packed_table) + slab * (10 * (int64_t)C);
+#else
+    const float s = t - 0.5f, s_sq = s * s;
+    const float s1 = s * 0x1.0p-8f, s2 = s_sq * 0x1.0p-14f, s3 = s * s_sq * 0x1.0p-19f;
+    const float ds2 = (2.0f * s) * 0x1.0p-6f, ds3 = (3.0f * s_sq) * 0x1.0p-11f;
+    const float nw_hb = -1.5f * (1.0f + s1 + s2 + s3), ndt_hb = -1.5f * (1.0f + ds2 + ds3);
+    const uint2* tq = packed_table + slab * (10 * (int64_t)C);
+#endif
+    float pull_Gx = 0.0f, pull_Gy = 0.0f, pull_Gz = 0.0f, pull_R = 0.0f;
+    const float xxzz = nx * nx - nz * nz, yyzz = ny * ny - nz * nz;
+    const float x2y = 2.0f * nx * ny, x2z = 2.0f * nx * nz, y2z = 2.0f * ny * nz;
+    for (int ch = lane; ch < C; ch += 32) {
+      const float4* sq4 = reinterpret_cast<const float4*>(s_q + ch * 44);
+      const float xx = __ldg(x1_p + ((int64_t)snd * 3 + 0) * C + ch);
+      const float xy = __ldg(x1_p + ((int64_t)snd * 3 + 1) * C + ch);
+      const float xz = __ldg(x1_p + ((int64_t)snd * 3 + 2) * C + ch);
+      float dx1_0 = 0.0f, dx1_1 = 0.0f, dx1_2 = 0.0f;
+      const float A = xx * nx + xy * ny + xz * nz;
+      float w_xx = 0.0f;
+      const float4 Q0 = sq4[0];
+      { // path 1 (1,1,0) lower
+#ifdef LOUP_CONV_TABLE_FP32
+        const auto cubic = loup::conv_cubic(tq + 1 * C + ch, bias_shift);
+        const float w = cubic.value(pw);
+        const float dw = cubic.slope(dp);
+#else
+        const uint2 c = __ldg(tq + 1 * C + ch);
+        const unsigned eb0 = (c.y & 0x0F800000u) + bias_shift;
+        const float eb_f = __uint_as_float(eb0);
+        const float r0 = __uint_as_float((c.x & 0x7FFFF8u) | eb0);
+        const float r1 = __uint_as_float((c.y & 0x7FFFF0u) | eb0);
+        const float r2 = __uint_as_float((__funnelshift_l(c.x, c.x, 20) & 0x7FF800u) | eb0);
+        const float r3 = __uint_as_float((__funnelshift_l(c.y, c.y, 19) & 0x7F8000u) | eb0);
+        const float w = fmaf(s3, r3, fmaf(s2, r2, fmaf(s1, r1, fmaf(nw_hb, eb_f, r0))));
+        const float dw = fmaf(ds3, r3, fmaf(ds2, r2, fmaf(ndt_hb, eb_f, r1)));
+#endif
+        w_xx = fmaf(w, Q0.x, w_xx);
+        pull_R = fmaf(dw, A * Q0.x, pull_R);
+      }
+      { // path 4 (1,2,1) lower
+#ifdef LOUP_CONV_TABLE_FP32
+        const auto cubic = loup::conv_cubic(tq + 4 * C + ch, bias_shift);
+        const float w = cubic.value(pw);
+        const float dw = cubic.slope(dp);
+#else
+        const uint2 c = __ldg(tq + 4 * C + ch);
+        const unsigned eb0 = (c.y & 0x0F800000u) + bias_shift;
+        const float eb_f = __uint_as_float(eb0);
+        const float r0 = __uint_as_float((c.x & 0x7FFFF8u) | eb0);
+        const float r1 = __uint_as_float((c.y & 0x7FFFF0u) | eb0);
+        const float r2 = __uint_as_float((__funnelshift_l(c.x, c.x, 20) & 0x7FF800u) | eb0);
+        const float r3 = __uint_as_float((__funnelshift_l(c.y, c.y, 19) & 0x7F8000u) | eb0);
+        const float w = fmaf(s3, r3, fmaf(s2, r2, fmaf(s1, r1, fmaf(nw_hb, eb_f, r0))));
+        const float dw = fmaf(ds3, r3, fmaf(ds2, r2, fmaf(ndt_hb, eb_f, r1)));
+#endif
+        const float h = Q0.y * nx + Q0.z * ny + Q0.w * nz;
+        const float B = xx * Q0.y + xy * Q0.z + xz * Q0.w;
+        pull_R = fmaf(dw, fmaf(-0x1.5555560000000p-2f, B, A * h), pull_R);
+        w_xx = fmaf(w, h, w_xx);
+        const float wA = w * A, wk = w * 0x1.5555560000000p-2f;
+        pull_Gx = fmaf(wA, Q0.y, pull_Gx);
+        pull_Gy = fmaf(wA, Q0.z, pull_Gy);
+        pull_Gz = fmaf(wA, Q0.w, pull_Gz);
+        if (WANT_DX) { dx1_0 = fmaf(-wk, Q0.y, dx1_0); dx1_1 = fmaf(-wk, Q0.z, dx1_1); dx1_2 = fmaf(-wk, Q0.w, dx1_2); }
+      }
+      const float4 Q1 = sq4[1];
+      const float4 Q2 = sq4[2];
+      { // path 3 (1,0,1) raise
+#ifdef LOUP_CONV_TABLE_FP32
+        const auto cubic = loup::conv_cubic(tq + 3 * C + ch, bias_shift);
+        const float w = cubic.value(pw);
+        const float dw = cubic.slope(dp);
+#else
+        const uint2 c = __ldg(tq + 3 * C + ch);
+        const unsigned eb0 = (c.y & 0x0F800000u) + bias_shift;
+        const float eb_f = __uint_as_float(eb0);
+        const float r0 = __uint_as_float((c.x & 0x7FFFF8u) | eb0);
+        const float r1 = __uint_as_float((c.y & 0x7FFFF0u) | eb0);
+        const float r2 = __uint_as_float((__funnelshift_l(c.x, c.x, 20) & 0x7FF800u) | eb0);
+        const float r3 = __uint_as_float((__funnelshift_l(c.y, c.y, 19) & 0x7F8000u) | eb0);
+        const float w = fmaf(s3, r3, fmaf(s2, r2, fmaf(s1, r1, fmaf(nw_hb, eb_f, r0))));
+        const float dw = fmaf(ds3, r3, fmaf(ds2, r2, fmaf(ndt_hb, eb_f, r1)));
+#endif
+        pull_R = fmaf(dw, xx * Q2.y + xy * Q2.z + xz * Q2.w, pull_R);
+        if (WANT_DX) { dx1_0 = fmaf(w, Q2.y, dx1_0); dx1_1 = fmaf(w, Q2.z, dx1_1); dx1_2 = fmaf(w, Q2.w, dx1_2); }
+      }
+      float Kxx, Kxy, Kxz, Kyy, Kyz;
+      { // path 7 (1,3,2) lower
+#ifdef LOUP_CONV_TABLE_FP32
+        const auto cubic = loup::conv_cubic(tq + 7 * C + ch, bias_shift);
+        const float w = cubic.value(pw);
+        const float dw = cubic.slope(dp);
+#else
+        const uint2 c = __ldg(tq + 7 * C + ch);
+        const unsigned eb0 = (c.y & 0x0F800000u) + bias_shift;
+        const float eb_f = __uint_as_float(eb0);
+        const float r0 = __uint_as_float((c.x & 0x7FFFF8u) | eb0);
+        const float r1 = __uint_as_float((c.y & 0x7FFFF0u) | eb0);
+        const float r2 = __uint_as_float((__funnelshift_l(c.x, c.x, 20) & 0x7FF800u) | eb0);
+        const float r3 = __uint_as_float((__funnelshift_l(c.y, c.y, 19) & 0x7F8000u) | eb0);
+        const float w = fmaf(s3, r3, fmaf(s2, r2, fmaf(s1, r1, fmaf(nw_hb, eb_f, r0))));
+        const float dw = fmaf(ds3, r3, fmaf(ds2, r2, fmaf(ndt_hb, eb_f, r1)));
+#endif
+        const float qzz = -Q1.x - Q1.w;
+        const float vx = Q1.x * nx + Q1.y * ny + Q1.z * nz;
+        const float vy = Q1.y * nx + Q1.w * ny + Q2.x * nz;
+        const float vz = Q1.z * nx + Q2.x * ny + qzz * nz;
+        const float h = nx * vx + ny * vy + nz * vz;
+        const float B2 = xx * vx + xy * vy + xz * vz;
+        pull_R = fmaf(dw, fmaf(-0x1.99999a0000000p-2f, B2, A * h), pull_R);
+        w_xx = fmaf(w, h, w_xx);
+        const float wA2 = 2.0f * w * A, nwk2 = -0x1.99999a0000000p-2f * w;
+        pull_Gx = fmaf(wA2, vx, pull_Gx);
+        pull_Gy = fmaf(wA2, vy, pull_Gy);
+        pull_Gz = fmaf(wA2, vz, pull_Gz);
+        Kxx = nwk2 * Q1.x; Kxy = nwk2 * Q1.y; Kxz = nwk2 * Q1.z;
+        Kyy = nwk2 * Q1.w; Kyz = nwk2 * Q2.x;
+        if (WANT_DX) { dx1_0 = fmaf(nwk2, vx, dx1_0); dx1_1 = fmaf(nwk2, vy, dx1_1); dx1_2 = fmaf(nwk2, vz, dx1_2); }
+      }
+      pull_Gx = fmaf(w_xx, xx, pull_Gx); pull_Gy = fmaf(w_xx, xy, pull_Gy); pull_Gz = fmaf(w_xx, xz, pull_Gz);
+      if (WANT_DX) { dx1_0 = fmaf(w_xx, nx, dx1_0); dx1_1 = fmaf(w_xx, ny, dx1_1); dx1_2 = fmaf(w_xx, nz, dx1_2); }
+      const float4 Q3 = sq4[3];
+      const float4 Q4 = sq4[4];
+      { // path 6 (1,1,2) raise
+#ifdef LOUP_CONV_TABLE_FP32
+        const auto cubic = loup::conv_cubic(tq + 6 * C + ch, bias_shift);
+        const float w = cubic.value(pw);
+        const float dw = cubic.slope(dp);
+#else
+        const uint2 c = __ldg(tq + 6 * C + ch);
+        const unsigned eb0 = (c.y & 0x0F800000u) + bias_shift;
+        const float eb_f = __uint_as_float(eb0);
+        const float r0 = __uint_as_float((c.x & 0x7FFFF8u) | eb0);
+        const float r1 = __uint_as_float((c.y & 0x7FFFF0u) | eb0);
+        const float r2 = __uint_as_float((__funnelshift_l(c.x, c.x, 20) & 0x7FF800u) | eb0);
+        const float r3 = __uint_as_float((__funnelshift_l(c.y, c.y, 19) & 0x7F8000u) | eb0);
+        const float w = fmaf(s3, r3, fmaf(s2, r2, fmaf(s1, r1, fmaf(nw_hb, eb_f, r0))));
+        const float dw = fmaf(ds3, r3, fmaf(ds2, r2, fmaf(ndt_hb, eb_f, r1)));
+#endif
+        const float qzz = -Q3.x - Q3.w;
+        const float vx = Q3.x * nx + Q3.y * ny + Q3.z * nz;
+        const float vy = Q3.y * nx + Q3.w * ny + Q4.x * nz;
+        const float vz = Q3.z * nx + Q4.x * ny + qzz * nz;
+        pull_R = fmaf(dw, xx * vx + xy * vy + xz * vz, pull_R);
+        if (WANT_DX) { dx1_0 = fmaf(w, vx, dx1_0); dx1_1 = fmaf(w, vy, dx1_1); dx1_2 = fmaf(w, vz, dx1_2); }
+        Kxx = fmaf(w, Q3.x, Kxx); Kxy = fmaf(w, Q3.y, Kxy); Kxz = fmaf(w, Q3.z, Kxz);
+        Kyy = fmaf(w, Q3.w, Kyy); Kyz = fmaf(w, Q4.x, Kyz);
+      }
+      const float4 Q5 = sq4[5];
+      { // path 9 (1,2,3) raise
+#ifdef LOUP_CONV_TABLE_FP32
+        const auto cubic = loup::conv_cubic(tq + 9 * C + ch, bias_shift);
+        const float w = cubic.value(pw);
+        const float dw = cubic.slope(dp);
+#else
+        const uint2 c = __ldg(tq + 9 * C + ch);
+        const unsigned eb0 = (c.y & 0x0F800000u) + bias_shift;
+        const float eb_f = __uint_as_float(eb0);
+        const float r0 = __uint_as_float((c.x & 0x7FFFF8u) | eb0);
+        const float r1 = __uint_as_float((c.y & 0x7FFFF0u) | eb0);
+        const float r2 = __uint_as_float((__funnelshift_l(c.x, c.x, 20) & 0x7FF800u) | eb0);
+        const float r3 = __uint_as_float((__funnelshift_l(c.y, c.y, 19) & 0x7F8000u) | eb0);
+        const float w = fmaf(s3, r3, fmaf(s2, r2, fmaf(s1, r1, fmaf(nw_hb, eb_f, r0))));
+        const float dw = fmaf(ds3, r3, fmaf(ds2, r2, fmaf(ndt_hb, eb_f, r1)));
+#endif
+        const float q7 = -Q4.y - Q5.x, q8 = -Q4.z - Q5.z;
+        const float Qxx = Q4.y * nx + Q4.z * ny + Q4.w * nz;
+        const float Qxy = Q4.z * nx + Q5.x * ny + Q5.y * nz;
+        const float Qxz = Q4.w * nx + Q5.y * ny + q7 * nz;
+        const float Qyy = Q5.x * nx + Q5.z * ny + Q5.w * nz;
+        const float Qyz = Q5.y * nx + Q5.w * ny + q8 * nz;
+        const float Qzz = -Qxx - Qyy;
+        const float vx = Qxx * nx + Qxy * ny + Qxz * nz;
+        const float vy = Qxy * nx + Qyy * ny + Qyz * nz;
+        const float vz = Qxz * nx + Qyz * ny + Qzz * nz;
+        pull_R = fmaf(dw, xx * vx + xy * vy + xz * vz, pull_R);
+        const float w2 = 2.0f * w;
+        if (WANT_DX) { dx1_0 = fmaf(w, vx, dx1_0); dx1_1 = fmaf(w, vy, dx1_1); dx1_2 = fmaf(w, vz, dx1_2); }
+        Kxx = fmaf(w2, Qxx, Kxx); Kxy = fmaf(w2, Qxy, Kxy); Kxz = fmaf(w2, Qxz, Kxz);
+        Kyy = fmaf(w2, Qyy, Kyy); Kyz = fmaf(w2, Qyz, Kyz);
+        const float Kzz = -Kxx - Kyy;
+        pull_Gx = fmaf(Kxx, xx, fmaf(Kxy, xy, fmaf(Kxz, xz, pull_Gx)));
+        pull_Gy = fmaf(Kxy, xx, fmaf(Kyy, xy, fmaf(Kyz, xz, pull_Gy)));
+        pull_Gz = fmaf(Kxz, xx, fmaf(Kyz, xy, fmaf(Kzz, xz, pull_Gz)));
+      }
+      if (WANT_DX) {
+        atomicAdd(dx1_p + ((int64_t)snd * 3 + 0) * C + ch, dx1_0);
+        atomicAdd(dx1_p + ((int64_t)snd * 3 + 1) * C + ch, dx1_1);
+        atomicAdd(dx1_p + ((int64_t)snd * 3 + 2) * C + ch, dx1_2);
+      }
+      const float x0 = __ldg(x0_p + (int64_t)snd * C + ch);
+      float dx0_acc = 0.0f, pull_R0 = 0.0f;
+      const float4 Q6 = sq4[6];
+      { // path 0 (0,0,0) scalar
+#ifdef LOUP_CONV_TABLE_FP32
+        const auto cubic = loup::conv_cubic(tq + 0 * C + ch, bias_shift);
+        const float w = cubic.value(pw);
+        const float dw = cubic.slope(dp);
+#else
+        const uint2 c = __ldg(tq + 0 * C + ch);
+        const unsigned eb0 = (c.y & 0x0F800000u) + bias_shift;
+        const float eb_f = __uint_as_float(eb0);
+        const float r0 = __uint_as_float((c.x & 0x7FFFF8u) | eb0);
+        const float r1 = __uint_as_float((c.y & 0x7FFFF0u) | eb0);
+        const float r2 = __uint_as_float((__funnelshift_l(c.x, c.x, 20) & 0x7FF800u) | eb0);
+        const float r3 = __uint_as_float((__funnelshift_l(c.y, c.y, 19) & 0x7F8000u) | eb0);
+        const float w = fmaf(s3, r3, fmaf(s2, r2, fmaf(s1, r1, fmaf(nw_hb, eb_f, r0))));
+        const float dw = fmaf(ds3, r3, fmaf(ds2, r2, fmaf(ndt_hb, eb_f, r1)));
+#endif
+        if (WANT_DX) dx0_acc = fmaf(w, Q6.x, dx0_acc);
+        pull_R0 = fmaf(dw, Q6.x, pull_R0);
+      }
+      { // path 2 (0,1,1) scalar
+#ifdef LOUP_CONV_TABLE_FP32
+        const auto cubic = loup::conv_cubic(tq + 2 * C + ch, bias_shift);
+        const float w = cubic.value(pw);
+        const float dw = cubic.slope(dp);
+#else
+        const uint2 c = __ldg(tq + 2 * C + ch);
+        const unsigned eb0 = (c.y & 0x0F800000u) + bias_shift;
+        const float eb_f = __uint_as_float(eb0);
+        const float r0 = __uint_as_float((c.x & 0x7FFFF8u) | eb0);
+        const float r1 = __uint_as_float((c.y & 0x7FFFF0u) | eb0);
+        const float r2 = __uint_as_float((__funnelshift_l(c.x, c.x, 20) & 0x7FF800u) | eb0);
+        const float r3 = __uint_as_float((__funnelshift_l(c.y, c.y, 19) & 0x7F8000u) | eb0);
+        const float w = fmaf(s3, r3, fmaf(s2, r2, fmaf(s1, r1, fmaf(nw_hb, eb_f, r0))));
+        const float dw = fmaf(ds3, r3, fmaf(ds2, r2, fmaf(ndt_hb, eb_f, r1)));
+#endif
+        const float h = Q6.y * nx + Q6.z * ny + Q6.w * nz;
+        const float wx = w * x0;
+        pull_Gx = fmaf(wx, Q6.y, pull_Gx); pull_Gy = fmaf(wx, Q6.z, pull_Gy); pull_Gz = fmaf(wx, Q6.w, pull_Gz);
+        if (WANT_DX) dx0_acc = fmaf(w, h, dx0_acc);
+        pull_R0 = fmaf(dw, h, pull_R0);
+      }
+      const float4 Q7 = sq4[7];
+      const float4 Q8 = sq4[8];
+      { // path 5 (0,2,2) scalar
+#ifdef LOUP_CONV_TABLE_FP32
+        const auto cubic = loup::conv_cubic(tq + 5 * C + ch, bias_shift);
+        const float w = cubic.value(pw);
+        const float dw = cubic.slope(dp);
+#else
+        const uint2 c = __ldg(tq + 5 * C + ch);
+        const unsigned eb0 = (c.y & 0x0F800000u) + bias_shift;
+        const float eb_f = __uint_as_float(eb0);
+        const float r0 = __uint_as_float((c.x & 0x7FFFF8u) | eb0);
+        const float r1 = __uint_as_float((c.y & 0x7FFFF0u) | eb0);
+        const float r2 = __uint_as_float((__funnelshift_l(c.x, c.x, 20) & 0x7FF800u) | eb0);
+        const float r3 = __uint_as_float((__funnelshift_l(c.y, c.y, 19) & 0x7F8000u) | eb0);
+        const float w = fmaf(s3, r3, fmaf(s2, r2, fmaf(s1, r1, fmaf(nw_hb, eb_f, r0))));
+        const float dw = fmaf(ds3, r3, fmaf(ds2, r2, fmaf(ndt_hb, eb_f, r1)));
+#endif
+        const float qzz = -Q7.x - Q7.w;
+        const float vx = Q7.x * nx + Q7.y * ny + Q7.z * nz;
+        const float vy = Q7.y * nx + Q7.w * ny + Q8.x * nz;
+        const float vz = Q7.z * nx + Q8.x * ny + qzz * nz;
+        const float h = nx * vx + ny * vy + nz * vz;
+        const float wx = 2.0f * w * x0;
+        pull_Gx = fmaf(wx, vx, pull_Gx); pull_Gy = fmaf(wx, vy, pull_Gy); pull_Gz = fmaf(wx, vz, pull_Gz);
+        if (WANT_DX) dx0_acc = fmaf(w, h, dx0_acc);
+        pull_R0 = fmaf(dw, h, pull_R0);
+      }
+      const float4 Q9 = sq4[9];
+      { // path 8 (0,3,3) scalar
+#ifdef LOUP_CONV_TABLE_FP32
+        const auto cubic = loup::conv_cubic(tq + 8 * C + ch, bias_shift);
+        const float w = cubic.value(pw);
+        const float dw = cubic.slope(dp);
+#else
+        const uint2 c = __ldg(tq + 8 * C + ch);
+        const unsigned eb0 = (c.y & 0x0F800000u) + bias_shift;
+        const float eb_f = __uint_as_float(eb0);
+        const float r0 = __uint_as_float((c.x & 0x7FFFF8u) | eb0);
+        const float r1 = __uint_as_float((c.y & 0x7FFFF0u) | eb0);
+        const float r2 = __uint_as_float((__funnelshift_l(c.x, c.x, 20) & 0x7FF800u) | eb0);
+        const float r3 = __uint_as_float((__funnelshift_l(c.y, c.y, 19) & 0x7F8000u) | eb0);
+        const float w = fmaf(s3, r3, fmaf(s2, r2, fmaf(s1, r1, fmaf(nw_hb, eb_f, r0))));
+        const float dw = fmaf(ds3, r3, fmaf(ds2, r2, fmaf(ndt_hb, eb_f, r1)));
+#endif
         const float q7 = -Q8.y - Q9.x, q8 = -Q8.z - Q9.z;
         const float vx = Q8.y * xxzz + Q9.x * yyzz + Q8.z * x2y + Q8.w * x2z + Q9.y * y2z;
         const float vy = Q8.z * xxzz + Q9.z * yyzz + Q9.x * x2y + Q9.y * x2z + Q9.w * y2z;

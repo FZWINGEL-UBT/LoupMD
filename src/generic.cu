@@ -1346,9 +1346,12 @@ void GenericModel::load(const Bundle& b) {
                     if (expand[0] == '1' && expand[1] == '\0') {
                         decode = true;
                     } else if (std::strcmp(expand, "auto") == 0) {
+                        // HBM datacenter archs only (A100 sm_80 wins -9.6% / -174 us; L4 sm_89 GDDR6
+                        // regresses +27% BW-bound; sm_120 kept off unless CUDA 13.0 spill is resolved).
                         size_t free_b = 0, total_b = 0;
                         const size_t need_b = sp_n * sizeof(float4);
-                        if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && free_b >= (2ULL << 30) &&
+                        if (device_cc_in({{8, 0}, {9, 0}}) &&
+                            cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && free_b >= (2ULL << 30) &&
                             need_b <= (256ULL << 20) && need_b * 20 <= free_b)
                             decode = true;
                     }
@@ -2521,7 +2524,7 @@ int GenericModel::tune_conv_variants(cudaStream_t st) {
     for (size_t t = 0; t < layers_.size(); ++t) {
         GenericLayer* L = layers_[t];
         if (L->first_hidden) continue;
-        const int nv = conv_fwd_variants(L->lmax_x, L->C_x);
+        const int nv = conv_fwd_variants(L->lmax_x, L->C_x, conv_fwd_lab_);
         if (nv <= 1) continue;
         float best[8] = {};
         for (int v = 0; v < nv; ++v) {
