@@ -2977,9 +2977,10 @@ void GenericModel::record(const GenericPassInputs& in) {
     const int Nx = in.N + in.n_ghost;  // rows of what senders provide: h_in, x = h_in W_up, dx, dh_in
     const bool full_l1 = !lr_ && !in.n_ghost &&
                              in.sweep == GenericPassInputs::SweepAll && n_layers_ == 2 &&
-                             layers_[0]->first_hidden && (layers_[0]->J == 65 || layers_[0]->J == 66) &&
+                             layers_[0]->first_hidden && layers_[0]->J <= 66 &&
                              layers_[1]->C_x == 128 && layers_[1]->lmax_x == 1 && !layers_[1]->conv_prune;
-    const bool small_edges = full_l1 && N > 0 && N <= small_edge_limit_;
+    const bool small_edges = full_l1 && (layers_[0]->J == 65 || layers_[0]->J == 66) &&
+                             N > 0 && N <= small_edge_limit_;
     const bool use_planes = full_l1 && !small_edges && plane_min_atoms_ && N >= plane_min_atoms_;
     // S64: what tune_conv_variants needs to re-launch the conv forwards (valid until the next rebuild)
     conv_args_ = ConvTuneArgs{true, N, in.act_row_ptr, in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx,
@@ -3913,7 +3914,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                     const int cols = L->J == 66 ? 3 : (L->J - 1 > 64 ? 1 : (L->J == 65 ? 2 : 0));
                     // Each warp still owns complete edges. On small cells process four rather than
                     // 32 per warp. JIT specializations use their original 32-edge launch geometry.
-                    const bool narrow = small_edges && !L->jit_bwd_edge[in.compute_stress ? 1 : 0];
+                    const bool narrow = small_edges && (L->J == 65 || L->J == 66) && !L->jit_bwd_edge[in.compute_stress ? 1 : 0];
                     if (narrow && std::getenv("LOUP_DEBUG_SPLINE"))
                         fprintf(stderr, "loupmd: small-cell reverse, layer 0, 4 edges per warp, N=%d\n", N);
                     const bool use_lab_bwd = (lab_l0_ & 2) != 0 && !L->jit_bwd_edge[in.compute_stress ? 1 : 0];

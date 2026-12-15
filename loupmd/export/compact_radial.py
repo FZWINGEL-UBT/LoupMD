@@ -264,6 +264,9 @@ def compact_radial_svd(
         # Shared strictly orthogonal basis across all senders preserves pair_sym & one_table L2 optimization
         ws_all = [c.transpose(1, 0, 2).reshape(h, -1) for c in c0_h]
         r_out, mat_fn = _reduce_sender_svd(table[0:1, :, :h], ws_all, inv_h, limit)
+        # Align odd r_out up to even when still strictly smaller than h so first_bwd_edge_kernel keeps float2 loads
+        if (r_out & 1) and r_out + 1 < h:
+            r_out += 1
         if r_out >= h:
             raise ValueError(f"no exact <= {limit:g} reduction available (rank {r_out}/{h})")
         tab_r, w_rs_all, bnds, _ = mat_fn(r_out)
@@ -286,6 +289,9 @@ def compact_radial_svd(
             r_s, mat_fn = _reduce_sender_svd(table[p_idxs, :, :h], ws, inv_h, limit)
             sender_fns.append((r_s, mat_fn))
         r_out = max(r_s for r_s, _ in sender_fns)
+        # Align odd r_out up to even when still strictly smaller than h so first_bwd_edge_kernel keeps float2 loads
+        if (r_out & 1) and r_out + 1 < h:
+            r_out += 1
         if r_out >= h:
             raise ValueError(f"no exact <= {limit:g} reduction available (max sender rank {r_out}/{h})")
         # Promote EVERY sender to full uniform rank r_out (zero wasted zero-padding; strictly lower error at same J!)
