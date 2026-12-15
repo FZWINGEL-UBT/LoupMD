@@ -1558,6 +1558,52 @@ static bool run_gate1_selftests_impl() {
         std::remove(ckpt_path.c_str());
     }
 
+    // ---- 4. Stable sigmoid/tanh/SiLU at saturated extremes (value AND Dual tangent) ----
+    {
+        auto sig_d = [](double x) {
+            double t = std::exp(-std::fabs(x));
+            return (x >= 0.0) ? 1.0 / (1.0 + t) : t / (1.0 + t);
+        };
+        auto dsig_d = [](double x) {
+            double t = std::exp(-std::fabs(x));
+            double dn = 1.0 + t;
+            return t / (dn * dn);
+        };
+        const double tol = (sizeof(Real) == 8) ? 1e-12 : 2e-5;
+        auto close = [&](double got, double expect) {
+            return std::isfinite(got) && std::fabs(got - expect) <= tol * (1.0 + std::fabs(expect));
+        };
+        const double xs[] = {-1000.0, -100.0, -55.0, -1.0, 0.0, 1.0, 55.0, 100.0, 1000.0};
+        bool scalar_ok = true, dual_ok = true;
+        for (double xv : xs) {
+            Real x = Real(xv);
+            double s_e = sig_d(xv), ds_e = dsig_d(xv);
+            double th_e = std::tanh(xv);
+            double t2 = std::exp(-2.0 * std::fabs(xv));
+            double dn2 = 1.0 + t2;
+            double dth_e = 4.0 * t2 / (dn2 * dn2); // sech^2, stable form
+            double silu_e = xv * s_e;
+            double dsilu_e = s_e + xv * ds_e;
+            scalar_ok = scalar_ok && close((double)num_sigmoid(x), s_e);
+            scalar_ok = scalar_ok && close((double)num_tanh(x), th_e);
+            Real sy, sdy;
+            num_silu_and_der(x, sy, sdy);
+            scalar_ok = scalar_ok && close((double)sy, silu_e) && close((double)sdy, dsilu_e);
+            const double dx = 2.5;
+            Dual<Real> xd(x, Real(dx));
+            Dual<Real> sd = num_sigmoid(xd);
+            Dual<Real> td = num_tanh(xd);
+            Dual<Real> yy, dyy;
+            num_silu_and_der(xd, yy, dyy);
+            dual_ok = dual_ok && close((double)sd.v, s_e) && close((double)sd.d, ds_e * dx);
+            dual_ok = dual_ok && close((double)td.v, th_e) && close((double)td.d, dth_e * dx);
+            dual_ok = dual_ok && close((double)yy.v, silu_e) && close((double)yy.d, dsilu_e * dx);
+            dual_ok = dual_ok && close((double)dyy.v, dsilu_e) && std::isfinite((double)dyy.d);
+        }
+        report("activations: sigmoid/tanh/SiLU values stable at +-1000/+-100/-55/0", scalar_ok);
+        report("activations: Dual tangents (incl. SiLU 2nd tangent) stable & analytic", dual_ok);
+    }
+
     std::printf("[Selftest] %d PASS, %d FAIL -> %s\n", n_pass, n_fail, all_ok ? "ALL PASS" : "FAILED");
     return all_ok;
 }

@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // loup_f_dual.cuh — Exact Dual<Real> Algebra for Single-Source Reverse-over-
-// Forward Parameter Differentiation, C^3 Chebyshev Radial Basis (basis-r2 and
+// Forward Parameter Differentiation, C^2 Chebyshev Radial Basis (basis-r2 and
 // rational-warp), and Exact Spherical-Quadrature Gaunt Tables for l = 1..4.
 //
 // References:
@@ -87,10 +87,31 @@ __host__ __device__ __forceinline__ Dual<Real> num_exp(const Dual<Real>& x) {
     return {e, e * x.d};
 }
 
-template <typename Num>
-__host__ __device__ __forceinline__ Num num_sigmoid(Num x) {
-    using Real = typename ScalarOf<Num>::type;
-    return Num(Real(1)) / (Num(Real(1)) + num_exp(-x));
+// Numerically stable sigmoid. The naive 1/(1+exp(-x)) overflows for x << 0
+// (exp(-x) = Inf in FP32 for x < -89; the Dual quotient then yields
+// Inf * 0 = NaN tangents, and already at x < -52 the squared inverse
+// underflows). Branch on the sign of the primal value and use
+// t = exp(-|x|) in (0, 1] for BOTH the value and the derivative factor
+// sigmoid'(x) = t/(1+t)^2 (max 1/4 at x=0, no huge intermediates). The Dual
+// overload applies the derivative directly (dy.d = sigmoid'(x.v) * x.d)
+// instead of going through Dual division / num_exp of a large argument.
+template <typename Real>
+__host__ __device__ __forceinline__ Real num_sigmoid(Real x) {
+    if (x >= Real(0)) {
+        Real t = exp(-x);
+        return Real(1) / (Real(1) + t);
+    }
+    Real t = exp(x);
+    return t / (Real(1) + t);
+}
+
+template <typename Real>
+__host__ __device__ __forceinline__ Dual<Real> num_sigmoid(const Dual<Real>& x) {
+    Real t = exp(-fabs(x.v));
+    Real denom = Real(1) + t;
+    Real s = (x.v >= Real(0)) ? (Real(1) / denom) : (t / denom);
+    Real ds = x.d * (t / (denom * denom));
+    return Dual<Real>(s, ds);
 }
 
 template <typename Num>
@@ -131,10 +152,11 @@ __device__ __forceinline__ void atomic_add_pgrad(Real* gp, const Dual<Real>& hat
 }
 
 // ============================================================================
-// 2. Smooth C^3 Quintic-Septic Chebyshev Radial Basis (NB = 8)
+// 2. Smooth C^2 Quintic-Septic Chebyshev Radial Basis (NB = 8)
 //    Supports both basis_r2=1 (t = r^2 / rc^2) and basis_r2=0 (t = r / rc,
 //    optional rational warp w(t) = (1 + a)*t / (1 + a*t)).
-//    Envelope: env(t) = 1 - 21 t^5 + 35 t^6 - 15 t^7 (C^3 zero at t = 1).
+//    Envelope: env(t) = 1 - 21 t^5 + 35 t^6 - 15 t^7 (C^2 zero at t = 1:
+//    value and first/second derivatives vanish; third derivative jumps).
 // ============================================================================
 static constexpr int G1_NB = 8;
 
