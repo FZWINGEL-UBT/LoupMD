@@ -12,11 +12,14 @@
 #     apart; if either sample is >= UTIL_MAX (default 90%) the run aborts
 #     (exit 75). Both samples record utilization, memory, clocks, power,
 #     and the active compute apps, so shared-machine runs stay auditable.
-#   * Compiles gate0a_b2p14, gate0b_s1_dual, gate0c_split_nve with
-#     /mnt/homes/zwingel/benchmark-loup-20261112/prefix/toolchain/bin/nvcc,
-#     runs `census`, then `--smoke`, then `--bench` sustained >= 3 s mirrored
-#     ABBA timing for Gate 0A and Gate 0B. A complete timestamped log is
-#     saved under $ROOT/logs/.
+#   * Builds gate0a_b2p14, gate0b_s1_dual, gate0c_split_nve via the peer
+#     Makefile (`make all NVCC=... ARCH=... CUOBJDUMP=...`, with NVCC pinned
+#     to /mnt/homes/zwingel/benchmark-loup-20261112/prefix/toolchain/bin/nvcc
+#     and ARCH auto-detected above), runs `make census` (cuobjdump
+#     --dump-resource-usage, STACK=0 asserted by the Makefile), then
+#     `--smoke`, then `--bench` sustained >= 3 s mirrored ABBA timing for
+#     Gate 0A and Gate 0B. A complete timestamped log is saved under
+#     $ROOT/logs/.
 #
 # Usage (from the workstation, after syncing this directory's sources):
 #   rsync -a tools/loup_f_gate0/ <host>:/mnt/homes/zwingel/loup-f-gate0/src/
@@ -24,17 +27,20 @@
 #   run_ws_abba.sh [--bench-seconds N] [--util-max PCT] [--skip-busy-check]
 #                  [--only gate0a_b2p14,gate0b_s1_dual]
 #
-# Binary CLI probe: before benching, each binary's `--help` output is logged
-# and inspected. If it advertises a side selector (`--side`), the runner
-# drives the mirrored ABBA sequence A B B A itself; otherwise `--bench` is
-# expected to perform the mirrored ABBA timing internally. `census` falls
-# back to `--census` if the bare form is rejected. Set GATE0_BENCH_STYLE=
-# internal|side to force one behaviour.
+# Binary CLI (exact, per gate0-cuda-engineer):
+#   gate0a_b2p14    [--smoke | --bench] [--seconds <f>] [--sw arith|prod]
+#                   --bench = internal sustained mirrored A-B-B-A.
+#   gate0b_s1_dual  [--smoke | --bench] [--seconds <f>]
+#                   --bench = internal sustained mirrored A-B-B-A.
+#   gate0c_split_nve [--smoke] [--steps <N>] [--buggy-no-inward-skin]
+#                   (no --bench; default --smoke runs exact + buggy control)
+# The Makefile is the build/census interface (`all`, `census`, `clean`;
+# vars NVCC, CUOBJDUMP, ARCH) — this runner never invokes nvcc directly.
 #
-# Env overrides: SRC_DIR, NVCC, ARCH, BENCH_SECONDS (default 5, min 3),
-# UTIL_MAX (default 90), SKIP_BUSY_CHECK=1, ONLY (comma list),
-# GATE0_BENCH_STYLE. ROOT is fixed by owner rule and cannot be moved off
-# /mnt/homes/zwingel/loup-f-gate0.
+# Env overrides: SRC_DIR, NVCC, CUOBJDUMP, ARCH, BENCH_SECONDS (default 5,
+# min 3), UTIL_MAX (default 90), SKIP_BUSY_CHECK=1, ONLY (comma list).
+# ROOT is fixed by owner rule and cannot be moved off
+# /mnt/homes/zwingel/loup-f-gate0, and SRC_DIR must live under it.
 
 set -uo pipefail
 
@@ -45,7 +51,6 @@ BENCH_SECONDS="${BENCH_SECONDS:-5}"
 UTIL_MAX="${UTIL_MAX:-90}"
 SKIP_BUSY_CHECK="${SKIP_BUSY_CHECK:-0}"
 ONLY="${ONLY:-}"
-GATE0_BENCH_STYLE="${GATE0_BENCH_STYLE:-auto}"
 
 BINARIES=(gate0a_b2p14 gate0b_s1_dual gate0c_split_nve)
 BENCH_BINARIES=(gate0a_b2p14 gate0b_s1_dual)
@@ -146,6 +151,8 @@ setup_env() {
     export XDG_CACHE_HOME="$ROOT/cache"
     NVCC="${NVCC:-$NVCC_DEFAULT}"
     [ -x "$NVCC" ] || die "nvcc toolchain not executable: $NVCC (set NVCC=... to override)"
+    CUOBJDUMP="${CUOBJDUMP:-$(dirname "$NVCC")/cuobjdump}"
+    [ -x "$CUOBJDUMP" ] || die "cuobjdump not executable: $CUOBJDUMP (needed for make census; set CUOBJDUMP=... to override)"
     command -v nvidia-smi >/dev/null 2>&1 || die "nvidia-smi not on PATH"
     case "$BENCH_SECONDS" in ''|*[!0-9]*) die "BENCH_SECONDS must be an integer, got '$BENCH_SECONDS'" ;; esac
     if [ "$BENCH_SECONDS" -lt 3 ]; then
@@ -154,30 +161,17 @@ setup_env() {
 }
 
 compile_one() {
-    local name="$1" src_dir="$2" arch="$3" cc="${3#sm_}"
-    local out="$ROOT/bin/$name"
-    echo "=== compile $name (arch=$arch, src=$src_dir) ==="
-    if [ -f "$src_dir/$name.cu" ] || [ -f "$src_dir/$name.cpp" ]; then
-        local src="$src_dir/$name.cu"; [ -f "$src" ] || src="$src_dir/$name.cpp"
-        # shellcheck disable=SC2086
-        "$NVCC" -O3 -std=c++17 -gencode "arch=compute_${cc},code=$arch" \
-            -I"$src_dir" -I"$src_dir/src" -Xptxas -v \
-            "$src" -o "$out" 2>&1 || die "nvcc failed for $name ($src)"
-    elif [ -f "$src_dir/Makefile" ] && grep -q "^${name}:" "$src_dir/Makefile"; then
-        echo "no $name.cu in $src_dir; using Makefile target with NVCC=... ARCH=... placement"
-        mkdir -p "$ROOT/build/$name"
-        cp -a "$src_dir"/. "$ROOT/build/$name"/ 2>/dev/null || true
-        make -C "$ROOT/build/$name" "$name" NVCC="$NVCC" ARCH="$arch" 2>&1 \
-            || die "make failed for $name"
-        local built=""
-        for cand in "$ROOT/build/$name/$name" "$ROOT/build/$name/bin/$name" "$ROOT/build/$name/build/$name"; do
-            [ -x "$cand" ] && built="$cand" && break
-        done
-        [ -n "$built" ] || die "Makefile target $name produced no executable under $ROOT/build/$name"
-        cp "$built" "$out"
-    else
-        die "no source for $name: expected $src_dir/$name.cu or a Makefile target in $src_dir/Makefile"
-    fi
+    # Exact peer Makefile interface: target <name>, vars NVCC/CUOBJDUMP/ARCH.
+    # The Makefile compiles in SRC_DIR (under ROOT) and drops ./<name> there.
+    local name="$1" src_dir="$2" arch="$3"
+    local built="$src_dir/$name" out="$ROOT/bin/$name"
+    echo "=== compile $name (make ARCH=$arch NVCC=$NVCC, src=$src_dir) ==="
+    [ -f "$src_dir/Makefile" ] || die "no Makefile in $src_dir; sync the full tools/loup_f_gate0/ tree (Makefile + gate0a/ gate0b/ gate0c/ common/) to $ROOT/src"
+    grep -q "^${name}:" "$src_dir/Makefile" || die "Makefile in $src_dir has no target '$name:'"
+    make -C "$src_dir" "$name" NVCC="$NVCC" CUOBJDUMP="$CUOBJDUMP" ARCH="$arch" 2>&1 \
+        || die "make $name failed (NVCC=$NVCC ARCH=$arch)"
+    [ -x "$built" ] || die "make $name produced no executable at $built"
+    cp "$built" "$out" || die "cannot copy $built to $out"
     [ -x "$out" ] || die "compiled binary missing/not executable: $out"
     echo "built: $out"
 }
@@ -190,49 +184,22 @@ run_with_fallback() {
 }
 
 run_census() {
-    local bin="$1"
-    echo "=== census: $bin census ==="
-    if "$bin" census; then return 0; fi
-    echo "[WARN] '$bin census' exited non-zero; retrying with --census"
-    "$bin" --census || die "census failed for $bin (both 'census' and '--census')"
+    # Exact peer interface: `make census` runs cuobjdump --dump-resource-usage
+    # on all three binaries and asserts STACK=0 for the 0A/0B production
+    # kernels (fp64_ref exempt). Census is a Makefile stage, not a binary CLI.
+    local src_dir="$1" arch="$2"
+    echo "=== census: make -C $src_dir census ARCH=$arch ==="
+    make -C "$src_dir" census NVCC="$NVCC" CUOBJDUMP="$CUOBJDUMP" ARCH="$arch" 2>&1 \
+        || die "make census failed (cuobjdump STACK=0 gate)"
 }
 
 bench_one() {
+    # Exact peer CLI: gate0a_b2p14/gate0b_s1_dual --bench performs the
+    # sustained mirrored A-B-B-A timing internally (default 3.0 s/block);
+    # --seconds <f> (space form) sets seconds per block. No --side selector.
     local bin="$1"
-    echo "=== bench: $bin (sustained ${BENCH_SECONDS}s per side, mirrored ABBA) ==="
-    local help_out style="$GATE0_BENCH_STYLE"
-    help_out="$("$bin" --help 2>&1 || true)"
-    echo "--- $bin --help (probed) ---"; echo "$help_out"
-    local secs_arg=""
-    if echo "$help_out" | grep -qiE -- '--(seconds|bench-seconds|duration|secs)[= ]'; then
-        case "$(echo "$help_out" | grep -oiE -- '--(bench-seconds|seconds|duration|secs)' | head -n 1)" in
-            --bench-seconds) secs_arg="--bench-seconds=$BENCH_SECONDS" ;;
-            --seconds)       secs_arg="--seconds=$BENCH_SECONDS" ;;
-            --duration)      secs_arg="--duration=$BENCH_SECONDS" ;;
-            --secs)          secs_arg="--secs=$BENCH_SECONDS" ;;
-        esac
-        # shellcheck disable=SC2086
-        [ -n "$secs_arg" ] && echo "detected seconds selector: $secs_arg"
-    fi
-    if [ "$style" = "auto" ]; then
-        if echo "$help_out" | grep -q -- '--side'; then style="side"; else style="internal"; fi
-    fi
-    case "$style" in
-        side)
-            local s
-            for s in A B B A; do
-                echo "--- ABBA side $s: LOUP_F_GATE0_SIDE=$s $bin --bench --side=$s $secs_arg ---"
-                LOUP_F_GATE0_SIDE="$s" "$bin" --bench "--side=$s" $secs_arg \
-                    || die "bench side $s failed for $bin"
-            done
-            ;;
-        internal)
-            echo "--- internal ABBA: $bin --bench $secs_arg (binary performs mirrored ABBA, sustained >= ${BENCH_SECONDS}s) ---"
-            # shellcheck disable=SC2086
-            "$bin" --bench $secs_arg || die "bench failed for $bin"
-            ;;
-        *) die "GATE0_BENCH_STYLE must be auto|internal|side, got '$GATE0_BENCH_STYLE'" ;;
-    esac
+    echo "=== bench: $bin --bench --seconds $BENCH_SECONDS (internal mirrored A-B-B-A, sustained >= ${BENCH_SECONDS}s/block) ==="
+    "$bin" --bench --seconds "$BENCH_SECONDS" || die "bench failed for $bin"
 }
 
 main() {
@@ -256,13 +223,18 @@ main() {
     echo "# host:      $host"
     echo "# started:   $(date '+%Y-%m-%d %H:%M:%S %Z')"
     echo "# root:      $ROOT"
-    echo "# bench_seconds=$BENCH_SECONDS util_max=$UTIL_MAX only='${ONLY:-}' bench_style=$GATE0_BENCH_STYLE"
+    echo "# bench_seconds=$BENCH_SECONDS util_max=$UTIL_MAX only='${ONLY:-}'"
     echo "################################################################"
 
     setup_env
     local src_dir; src_dir="$(detect_src_dir)"
+    case "$src_dir" in
+        "$ROOT"|"$ROOT"/*) ;;
+        *) die "SRC_DIR=$src_dir is outside $ROOT; all files must stay under $ROOT_FIXED (sync sources there or set SRC_DIR under it)" ;;
+    esac
     echo "SRC_DIR=$src_dir"
     echo "--- nvcc ---"; "$NVCC" --version 2>&1 | head -n 4
+    echo "--- cuobjdump ---"; ls -l "$CUOBJDUMP" 2>&1; "$CUOBJDUMP" --version 2>&1 | head -n 2 || true
     echo "--- df $ROOT ---"; df -h "$ROOT" 2>&1 || true
     echo "--- sources ---"; ls -la "$src_dir" 2>&1 | head -n 60
 
@@ -282,9 +254,15 @@ main() {
         compile_one "$name" "$src_dir" "$arch"
     done
 
+    # Census is a single Makefile stage over all built binaries (STACK=0).
+    # With --only subsets it still censuses whatever `make census` builds;
+    # that is intentional — the census gate is cheap and whole-suite.
+    run_census "$src_dir" "$arch"
+
     for name in "${BINARIES[@]}"; do
         selected "$name" || continue
-        run_census "$ROOT/bin/$name"
+        # Exact CLIs: 0A/0B --smoke (default FP64 FD/O(3)/reciprocity) and
+        # gate0c --smoke (default: exact inward-skin 10 ps NVE + buggy control).
         run_with_fallback "$ROOT/bin/$name" "smoke" --smoke \
             || die "smoke failed for $name"
     done
