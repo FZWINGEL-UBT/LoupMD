@@ -1,5 +1,7 @@
 # Loup-F scale results: 24 direct fits (4k + 32k) and transfer set
 
+For the matched shifted-core, hot-data and integrator comparisons using these controls, see [Stability results](STABILITY_RESULTS.md).
+
 Complete primary set: 4096-frame (4k) and 32768-frame (32k) direct fits for
 MatPES and OMat24, 24 fits total (the 512-frame pilot is excluded). Raw
 per-fit values are in [`scale_metrics.csv`](scale_metrics.csv) (24 rows);
