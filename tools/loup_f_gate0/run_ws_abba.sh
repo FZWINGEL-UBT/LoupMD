@@ -15,11 +15,17 @@
 #   * Builds gate0a_b2p14, gate0b_s1_dual, gate0c_split_nve via the peer
 #     Makefile (`make all NVCC=... ARCH=... CUOBJDUMP=...`, with NVCC pinned
 #     to /mnt/homes/zwingel/benchmark-loup-20261112/prefix/toolchain/bin/nvcc
-#     and ARCH auto-detected above), runs `make census` (cuobjdump
+#     and ARCH auto-detected above) in a PER-ARCHITECTURE isolated build
+#     tree $ROOT/build/$ARCH/ (the clean SRC_DIR tree is copied there and
+#     `make clean`ed first). This is critical on shared NFS: sm_89 and
+#     sm_86 hosts NEVER clobber each other's binaries, and same-arch hosts
+#     safely reuse the same build dir. Runs `make census` (cuobjdump
 #     --dump-resource-usage, STACK=0 asserted by the Makefile), then
-#     `--smoke`, then `--bench` sustained >= 3 s mirrored ABBA timing for
-#     Gate 0A and Gate 0B. A complete timestamped log is saved under
-#     $ROOT/logs/.
+#     `./gate0a_b2p14 --smoke`, `./gate0c_split_nve --smoke`, etc., then
+#     `./gate0a_b2p14 --bench --seconds "$BENCH_SECONDS"` and
+#     `./gate0b_s1_dual --bench --seconds "$BENCH_SECONDS"` for sustained
+#     >= 3 s mirrored ABBA timing for Gate 0A and Gate 0B. A complete
+#     timestamped log is saved under $ROOT/logs/.
 #
 # Usage (from the workstation, after syncing this directory's sources):
 #   rsync -a tools/loup_f_gate0/ <host>:/mnt/homes/zwingel/loup-f-gate0/src/
@@ -144,7 +150,7 @@ arch_from_cap() {
 }
 
 setup_env() {
-    mkdir -p "$ROOT/bin" "$ROOT/build" "$ROOT/logs" "$ROOT/tmp" "$ROOT/cuda-cache" "$ROOT/cache" \
+    mkdir -p "$ROOT/build" "$ROOT/logs" "$ROOT/tmp" "$ROOT/cuda-cache" "$ROOT/cache" \
         || die "cannot create directories under $ROOT"
     export TMPDIR="$ROOT/tmp"
     export CUDA_CACHE_PATH="$ROOT/cuda-cache"
@@ -160,20 +166,37 @@ setup_env() {
     fi
 }
 
+prepare_build_dir() {
+    # Per-arch isolated build tree under shared NFS: copy the clean SRC_DIR
+    # tree to $ROOT/build/$ARCH/, then `make clean` there so no binary built
+    # for another arch (or host) can leak into this arch's runs. Sets the
+    # global BUILD_DIR used by compile/census/smoke/bench below.
+    local src_dir="$1" arch="$2"
+    BUILD_DIR="$ROOT/build/$arch"
+    case "$BUILD_DIR" in
+        "$src_dir"|"$src_dir"/*) die "BUILD_DIR=$BUILD_DIR is inside SRC_DIR=$src_dir; refusing recursive copy" ;;
+    esac
+    mkdir -p "$BUILD_DIR" || die "cannot create $BUILD_DIR"
+    echo "=== prepare build dir: cp -a $src_dir/. -> $BUILD_DIR/ (ARCH=$arch) ==="
+    cp -a "$src_dir"/. "$BUILD_DIR"/ || die "copy $src_dir -> $BUILD_DIR failed"
+    make -C "$BUILD_DIR" clean NVCC="$NVCC" CUOBJDUMP="$CUOBJDUMP" ARCH="$arch" 2>&1 \
+        || die "make clean in $BUILD_DIR failed"
+    echo "BUILD_DIR=$BUILD_DIR"
+    ls -la "$BUILD_DIR" 2>&1 | head -n 40
+}
+
 compile_one() {
     # Exact peer Makefile interface: target <name>, vars NVCC/CUOBJDUMP/ARCH.
-    # The Makefile compiles in SRC_DIR (under ROOT) and drops ./<name> there.
-    local name="$1" src_dir="$2" arch="$3"
-    local built="$src_dir/$name" out="$ROOT/bin/$name"
-    echo "=== compile $name (make ARCH=$arch NVCC=$NVCC, src=$src_dir) ==="
-    [ -f "$src_dir/Makefile" ] || die "no Makefile in $src_dir; sync the full tools/loup_f_gate0/ tree (Makefile + gate0a/ gate0b/ gate0c/ common/) to $ROOT/src"
-    grep -q "^${name}:" "$src_dir/Makefile" || die "Makefile in $src_dir has no target '$name:'"
-    make -C "$src_dir" "$name" NVCC="$NVCC" CUOBJDUMP="$CUOBJDUMP" ARCH="$arch" 2>&1 \
+    # Builds ONLY inside the per-arch BUILD_DIR (never in SRC_DIR).
+    local name="$1" arch="$2"
+    local built="$BUILD_DIR/$name"
+    echo "=== compile $name (make ARCH=$arch NVCC=$NVCC, build=$BUILD_DIR) ==="
+    [ -f "$BUILD_DIR/Makefile" ] || die "no Makefile in $BUILD_DIR; sync the full tools/loup_f_gate0/ tree to $ROOT/src first"
+    grep -q "^${name}:" "$BUILD_DIR/Makefile" || die "Makefile in $BUILD_DIR has no target '$name:'"
+    make -C "$BUILD_DIR" "$name" NVCC="$NVCC" CUOBJDUMP="$CUOBJDUMP" ARCH="$arch" 2>&1 \
         || die "make $name failed (NVCC=$NVCC ARCH=$arch)"
     [ -x "$built" ] || die "make $name produced no executable at $built"
-    cp "$built" "$out" || die "cannot copy $built to $out"
-    [ -x "$out" ] || die "compiled binary missing/not executable: $out"
-    echo "built: $out"
+    echo "built: $built"
 }
 
 run_with_fallback() {
@@ -187,9 +210,10 @@ run_census() {
     # Exact peer interface: `make census` runs cuobjdump --dump-resource-usage
     # on all three binaries and asserts STACK=0 for the 0A/0B production
     # kernels (fp64_ref exempt). Census is a Makefile stage, not a binary CLI.
-    local src_dir="$1" arch="$2"
-    echo "=== census: make -C $src_dir census ARCH=$arch ==="
-    make -C "$src_dir" census NVCC="$NVCC" CUOBJDUMP="$CUOBJDUMP" ARCH="$arch" 2>&1 \
+    # Runs in the per-arch BUILD_DIR so it censuses THIS arch's binaries.
+    local build_dir="$1" arch="$2"
+    echo "=== census: make -C $build_dir census ARCH=$arch ==="
+    make -C "$build_dir" census NVCC="$NVCC" CUOBJDUMP="$CUOBJDUMP" ARCH="$arch" 2>&1 \
         || die "make census failed (cuobjdump STACK=0 gate)"
 }
 
@@ -248,28 +272,31 @@ main() {
 
     check_not_busy
 
+    prepare_build_dir "$src_dir" "$arch"
+
     local name
     for name in "${BINARIES[@]}"; do
         selected "$name" || { echo "--- skip $name (not in ONLY=$ONLY) ---"; continue; }
-        compile_one "$name" "$src_dir" "$arch"
+        compile_one "$name" "$arch"
     done
 
     # Census is a single Makefile stage over all built binaries (STACK=0).
     # With --only subsets it still censuses whatever `make census` builds;
     # that is intentional — the census gate is cheap and whole-suite.
-    run_census "$src_dir" "$arch"
+    run_census "$BUILD_DIR" "$arch"
 
     for name in "${BINARIES[@]}"; do
         selected "$name" || continue
-        # Exact CLIs: 0A/0B --smoke (default FP64 FD/O(3)/reciprocity) and
-        # gate0c --smoke (default: exact inward-skin 10 ps NVE + buggy control).
-        run_with_fallback "$ROOT/bin/$name" "smoke" --smoke \
+        # Exact CLIs: ./gate0a_b2p14 --smoke, ./gate0b_s1_dual --smoke,
+        # ./gate0c_split_nve --smoke (0C default: exact inward-skin 10 ps
+        # NVE + buggy control). Binaries live in the per-arch BUILD_DIR.
+        run_with_fallback "$BUILD_DIR/$name" "smoke" --smoke \
             || die "smoke failed for $name"
     done
 
     for name in "${BENCH_BINARIES[@]}"; do
         selected "$name" || continue
-        bench_one "$ROOT/bin/$name"
+        bench_one "$BUILD_DIR/$name"
     done
 
     gpu_snapshot "post-run"
@@ -278,7 +305,7 @@ main() {
     echo "################################################################"
     echo "# RESULT: PASS host=$host gpu='$gpu_name' cap=$gpu_cap arch=$arch elapsed=${elapsed}s"
     echo "# log: $log_file"
-    echo "# binaries: $ROOT/bin/{${BINARIES[*]}}"
+    echo "# binaries: $BUILD_DIR/{${BINARIES[*]}}"
     echo "################################################################"
 }
 

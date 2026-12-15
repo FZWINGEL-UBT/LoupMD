@@ -1,0 +1,7 @@
+build/
+gate0a_b2p14
+gate0b_s1_dual
+gate0c_split_nve
+*.o
+*.cubin
+*.ptx
