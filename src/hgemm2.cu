@@ -41,7 +41,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
+#if !defined(LOUP_HIP)
+#include <cuda_bf16.h>
+#endif
 
 #include "gate_epilogue.cuh"
 #include "generic.hpp"
@@ -783,6 +790,8 @@ void launch_hgemm2(int M, int N, int K, const __half* A, const __half* B, float 
     hgemm2_kernel<DEG, RF><<<grid, 128, kHSmem, stream>>>(M, N, K, A, B, oscale, C, g);
 }
 
+#include "hgemm2_tiles.cuh"
+
 }  // namespace
 
 #ifdef LOUP_STUDENT_LAUNCH_BENCH
@@ -841,6 +850,7 @@ void hgemm2_init() {
                          cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     cudaFuncSetAttribute(hgemm2f_kernel<kHFwdVariant, 5, true, false, true>,
                          cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    hgemm2_tiles_init();
 }
 
 namespace {
@@ -855,6 +865,13 @@ void hgemm2_f32a_variant(int v, int M, int N, int K, const float* A, float sA, c
                          cudaStream_t stream, float beta, float* ws, size_t ws_bytes) {
     const __half* b = static_cast<const __half*>(B);
     const GateArgs ga{};
+    if (v == 1) {
+        const H2LowPrecMode lp = parse_h2_low_prec_mode();
+        (void)parse_h2_lab_mode();
+        if ((M >= 1000 || lp != H2LowPrecMode::Off) &&
+            hgemm2_tiles_try_f32a(M, N, K, A, sA, b, oscale, C, beta, ga, 0, stream))
+            return;
+    }
     // list 22: split-K into ws for small M and long K (variant 1 only), then the reduction's plain store
     if (const int S = v == 1 && ws ? hgemm2_split_k(M, N, K, ws_bytes) : 1; S > 1) {
         const dim3 gs((N + kHN - 1) / kHN, (M + kHM - 1) / kHM, S);
@@ -865,6 +882,7 @@ void hgemm2_f32a_variant(int v, int M, int N, int K, const float* A, float sA, c
         hgemm2_splitk_reduce(M, N, S, ws, oscale, C, beta, ga, false, stream);
         return;
     }
+    if (v == 1 && hgemm2_tiles_try_f32a(M, N, K, A, sA, b, oscale, C, beta, ga, 0, stream)) return;
     const dim3 grid((N + kHN - 1) / kHN, (M + kHM - 1) / kHM);
     if (v == 1 && h2_tail(N, K, beta))
         hgemm2f_kernel<1, 0, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, sA, b, oscale, C, beta, ga);
@@ -876,6 +894,13 @@ void hgemm2_f32a_variant(int v, int M, int N, int K, const float* A, float sA, c
 void hgemm2_f32a_rows(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
                       const GateArgs& rs, cudaStream_t stream, float* ws, size_t ws_bytes) {
     const __half* b = static_cast<const __half*>(B);
+    {
+        const H2LowPrecMode lp = parse_h2_low_prec_mode();
+        (void)parse_h2_lab_mode();
+        if ((M >= 1000 || lp != H2LowPrecMode::Off) &&
+            hgemm2_tiles_try_f32a(M, N, K, A, sA, b, oscale, C, 0.0f, rs, -1, stream))
+            return;
+    }
     // list 22: split-K as hgemm2_f32a (the split instances end before the DEG-specific epilogue, so the plain ones serve);
     // the reduction takes the row scale and the column split
     if (const int S = ws ? hgemm2_split_k(M, N, K, ws_bytes) : 1; S > 1) {
@@ -889,6 +914,7 @@ void hgemm2_f32a_rows(int M, int N, int K, const float* A, float sA, const void*
         hgemm2_splitk_reduce(M, N, S, ws, oscale, C, 0.0f, rs, true, stream);
         return;
     }
+    if (hgemm2_tiles_try_f32a(M, N, K, A, sA, b, oscale, C, 0.0f, rs, -1, stream)) return;
     const dim3 grid((N + kHN - 1) / kHN, (M + kHM - 1) / kHM);
     if (h2_tail(N, K, 0.0f))
         hgemm2f_kernel<kHFwdVariant, -1, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, sA, b, oscale, C, 0.0f, rs);
@@ -898,8 +924,9 @@ void hgemm2_f32a_rows(int M, int N, int K, const float* A, float sA, const void*
 
 void hgemm2_f32a_gate(int l, int M, int N, int K, const float* A, float sA, const void* B, float oscale,
                       const GateArgs& g, cudaStream_t stream) {
-    const dim3 grid((N + kHN - 1) / kHN, (M + kHM - 1) / kHM);
     const __half* b = static_cast<const __half*>(B);
+    if (hgemm2_tiles_try_f32a(M, N, K, A, sA, b, oscale, nullptr, 0.0f, g, l, stream)) return;
+    const dim3 grid((N + kHN - 1) / kHN, (M + kHM - 1) / kHM);
     const auto go = [&](auto kernel) { kernel<<<grid, 128, kHSmem, stream>>>(M, N, K, A, sA, b, oscale, nullptr, 0.0f, g); };
     if (g.lin_l) {  // list 27 item 3: the residual degrees' form (l = 1, 2; the caller checks)
         if (h2_tail(N, K, 0.0f)) {
@@ -926,8 +953,9 @@ void hgemm2_f32a_gate(int l, int M, int N, int K, const float* A, float sA, cons
 // projection, -1 selects the row-scaled epilogue and positive degrees apply the gate.
 void hgemm2_wide(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
                  float beta, const GateArgs& g, int degree, cudaStream_t stream) {
-    const dim3 grid((N + kHN - 1) / kHN, (M + kHM - 1) / kHM);
     const auto* b = static_cast<const __half*>(B);
+    if (hgemm2_tiles_try_f32a(M, N, K, A, sA, b, oscale, C, beta, g, degree, stream, true)) return;
+    const dim3 grid((N + kHN - 1) / kHN, (M + kHM - 1) / kHM);
     auto go = [&](auto kernel) {
         kernel<<<grid, 128, kHSmem, stream>>>(M, N, K, A, sA, b, oscale, C, beta, g);
     };
@@ -1000,6 +1028,7 @@ void hgemm2_gate(int l, int M, int N, int K, const void* A, const void* B, float
                  cudaStream_t stream) {
     const __half* a = static_cast<const __half*>(A);
     const __half* b = static_cast<const __half*>(B);
+    if (hgemm2_tiles_try_w2t(l, M, N, K, a, b, oscale, C, g, stream)) return;
     switch (l) {
         case -1: launch_hgemm2<0>(M, N, K, a, b, oscale, C, g, stream); break;
         case 0: launch_hgemm2<1>(M, N, K, a, b, oscale, C, g, stream); break;

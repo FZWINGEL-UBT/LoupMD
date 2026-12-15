@@ -131,5 +131,105 @@ __device__ __forceinline__ void gate_bwd_tile_sum(const float* sC, int tid, cons
     }
 }
 
+// 128-column variant of gate_bwd_tile for BN = 128 two-half GEMM tiles (64x128 256t):
+// thread (grp, cl) = (tid / 128, tid % 128) of NGRP groups covers all 128 columns in parallel.
+// Preserves gate_bwd_tile's exact per-element arithmetic and operation order.
+template <int DEG, int SROW, int NGRP, bool RF = false>
+__device__ __forceinline__ void gate_bwd_tile_128(float* sC, const float* sS, const int* sQ, int a0, int na, int n0,
+                                                  int tid, const GateArgs& g) {
+    static_assert(!RF || DEG == 3 || DEG == 5, "only degrees 1 and 2 have a residual");
+    const int N = g.C;
+    const int cl = tid & 127, grp = tid >> 7, c = n0 + cl;
+    constexpr int B = DEG == 1 ? 8 : (DEG == 3 ? 2 : 1);
+    constexpr int l = DEG / 2;
+    for (int ai0 = grp; ai0 < na; ai0 += NGRP * B) {
+        float l0[B], r0[B], li[B][DEG], rl[B][DEG];
+#pragma unroll
+        for (int j = 0; j < B; ++j) {
+            const int ai = ai0 + NGRP * j;
+            const bool ok = ai < na;
+            const int aj = ok ? ai : 0;
+            const int64_t ro = (int64_t)(a0 + aj) * 4 * N + l * N + c;
+            l0[j] = ok ? g.lin0[ro] : 0.0f;
+            r0[j] = ok && g.res0 ? g.res0[(int64_t)sQ[aj] * 4 * N + l * N + c] : 0.0f;
+            if constexpr (DEG > 1) {
+#pragma unroll
+                for (int m = 0; m < DEG; ++m) {
+                    const int64_t idx = ((int64_t)(a0 + aj) * DEG + m) * N + c;
+                    li[j][m] = ok ? g.lin_l[idx] : 0.0f;
+                    rl[j][m] = ok && !g.vform && g.res_l ? g.res_l[idx] : 0.0f;
+                }
+            }
+        }
+#pragma unroll
+        for (int j = 0; j < B; ++j) {
+            const int ai = ai0 + NGRP * j;
+            if (ai >= na) break;
+            const int a = a0 + ai;
+            const float s = sS[ai];
+            const int64_t ro = (int64_t)a * 4 * N + l * N + c;
+            float* go = sC + ai * DEG * SROW + cl;
+            float part = 0.0f, partq = 0.0f;
+            if constexpr (DEG == 1) {
+                const float p = l0[j] * s + r0[j];
+                const float d = go[0] * g.cs * dsilu_f(p);
+                if (g.dp0) g.dp0[ro] = d;
+                g.dl0[ro] = d * s;
+                part = fmaf(d, l0[j], part);
+            } else {
+                const float gp = l0[j] * s + r0[j];
+                const float sg = sigmoid_f(gp);
+                const float gt = g.cg * sg;
+                float dgp;
+                if (g.vform) {
+#pragma unroll
+                    for (int m = 0; m < DEG; ++m) {
+                        const int64_t idx = ((int64_t)a * DEG + m) * N + c;
+                        const float o = go[m * SROW];
+                        partq = fmaf(o, li[j][m], partq);
+                        g.dl_l[idx] = o * gt * s;
+                    }
+                    dgp = (1.0f - sg) * partq;
+                } else {
+                    float dg = 0.0f;
+#pragma unroll
+                    for (int m = 0; m < DEG; ++m) {
+                        const int64_t idx = ((int64_t)a * DEG + m) * N + c;
+                        const float p = RF ? rl[j][m] : li[j][m] * s + rl[j][m];
+                        const float o = go[m * SROW];
+                        dg = fmaf(o, p, dg);
+                        const float d = o * gt;
+                        if (g.dp_l) g.dp_l[idx] = d;
+                        g.dl_l[idx] = d * s;
+                        part = fmaf(d, li[j][m], part);
+                    }
+                    dgp = RF ? (1.0f - sg) * dg : dg * g.cg * sg * (1.0f - sg);
+                }
+                if (g.dp0) g.dp0[ro] = dgp;
+                g.dl0[ro] = dgp * s;
+                part = fmaf(dgp, l0[j], part);
+                go[SROW] = partq;
+            }
+            go[0] = part;
+        }
+    }
+}
+
+template <int DEG, int SROW>
+__device__ __forceinline__ void gate_bwd_tile_sum_128(const float* sC, int tid, const GateArgs& g, float& p, float& q) {
+    const float* row = sC + tid * DEG * SROW;
+    const bool vq = DEG > 1 && g.vform;
+#pragma unroll
+    for (int k = 0; k < 128; k += 4) {
+        const int kk = (k + (SROW % 32 == 0 ? 4 * tid : 4 * (tid >> 2))) & 127;
+        const float4 v = *reinterpret_cast<const float4*>(row + kk);
+        p += (v.x + v.y) + (v.z + v.w);
+        if (vq) {
+            const float4 w = *reinterpret_cast<const float4*>(row + SROW + kk);
+            q += (w.x + w.y) + (w.z + w.w);
+        }
+    }
+}
+
 }  // namespace
 }  // namespace loup
