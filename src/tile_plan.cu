@@ -189,13 +189,16 @@ TilePlan plan_tiles(const double* positions, int64_t n, const double* cell, int 
     // ---- the atoms of each block, in atom order (a counting sort) ----
     std::vector<int32_t> block(static_cast<size_t>(n));
     std::vector<int64_t> start(static_cast<size_t>(blocks) + 1, 0);
+    std::vector<char> plane_occ(static_cast<size_t>(k[0]), 0);
     for (int64_t a = 0; a < n; a++) {
         double f[3];
         int32_t whole[3];
         wrapped(g, positions, a, f, whole);
         int64_t b = cell_index(f, k);
+        const int64_t l0 = b / layer;
+        plane_occ[static_cast<size_t>(l0)] = 1;
         if (split) {  // layers shift by one; the skins take layer 0 and the new last layer
-            const int64_t across = b % layer, l0 = b / layer;
+            const int64_t across = b % layer;
             if (l0 == 0 && f[0] < skin_f) b = across;
             else if (l0 == k[0] - 1 && f[0] >= 1.0 - skin_f) b = (static_cast<int64_t>(k[0]) + 1) * layer + across;
             else b = (l0 + 1) * layer + across;
@@ -203,6 +206,8 @@ TilePlan plan_tiles(const double* positions, int64_t n, const double* cell, int 
         block[static_cast<size_t>(a)] = static_cast<int32_t>(b);
         start[static_cast<size_t>(b) + 1]++;
     }
+    plan.occupied_planes = 0;
+    for (char occ : plane_occ) plan.occupied_planes += occ != 0;
     for (int64_t b = 0; b < blocks; b++) start[static_cast<size_t>(b) + 1] += start[static_cast<size_t>(b)];
     plan.local.resize(static_cast<size_t>(n));
     {
@@ -452,6 +457,8 @@ int loup_tile_plan_copy(long long* local_ptr, int* local, int* local_shift, long
 }
 
 const char* loup_tile_plan_error(void) { return t_error.c_str(); }
+
+int loup_tile_plan_occupied_planes(void) { return t_plan.occupied_planes; }
 
 int loup_tile_plan_wavefront(const double* positions, long long n_atoms, const double* cell, int receivers,
                              double reach, double boundary_skin, const int* shape, long long* n_tiles,

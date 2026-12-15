@@ -5243,21 +5243,24 @@ static int run_md_loop(
         for (int i = 0; i < 9; ++i) moved = moved || c.f[i] != ((i % 4 == 0) ? 1.0 : 0.0);
         h->cell_ref_stale = moved;
     }
-    if (out_stats) {
-        double ke = 0.0;
+    double ke = 0.0;
+    if (h->d_masses && h->d_vel64 && h->d_ke_f64) {
         CUDA_CHECK(cudaMemsetAsync(h->d_ke_f64, 0, sizeof(double), h->stream));
         loup::kinetic_energy_kernel<<<gridN, 256, 0, h->stream>>>(N, h->d_masses, h->d_vel64, h->d_ke_f64);
         CUDA_CHECK(cudaMemcpyAsync(&ke, h->d_ke_f64, sizeof(double), cudaMemcpyDeviceToHost, h->stream));
         CUDA_CHECK(cudaStreamSynchronize(h->stream));
         // A gradient element beyond binary16's range in a two-half backward GEMM (LOUP_W2T_HALF; on POLAR models with
         // LOUP_POLAR_H2_BB) leaves the energy finite but the forces NaN: POLAR-1-S, NaCl 4096 atoms (11 Dec) ran
-        // 1,636 steps of NaN velocities without an error. The velocities carry it to here.
+        // 1,636 steps of NaN velocities without an error. The velocities carry it to here, so always check KE even
+        // when out_stats is NULL.
         if (!std::isfinite(ke)) {
             drop_hybrid(h);
             loup::set_error("non-finite velocities after the MD block (non-finite forces): the state is lost; "
                             "restart from a saved state");
             return -1;
         }
+    }
+    if (out_stats) {
         out_stats->step_ms = std::max(0.0, (double)ms - tune_ms) / n_steps;
         out_stats->rebuilds = rebuilds;
         out_stats->final_potential_energy_ev = h->e0_total + inter_e;
@@ -7726,7 +7729,7 @@ static int64_t wave_pool_rows(const double* positions, int n_atoms, const double
                               bool forced, int64_t* block_rows = nullptr) {
     const loup::TilePlan plan = loup::plan_tiles(positions, n_atoms, cell, receivers, 0, nullptr, reach, nullptr, reach);
     const int64_t T = plan.tiles();
-    if (!(forced || plan.grid[0] >= 12) || T < 2) return -1;
+    if (!loup::wavefront_eligible(plan, forced)) return -1;
     std::vector<int64_t> needs_ptr, needs, ready, counts((size_t)T);
     for (int64_t k = 0; k < T; ++k) counts[(size_t)k] = plan.local_ptr[(size_t)k + 1] - plan.local_ptr[(size_t)k];
     loup::tile_dependencies(plan, needs_ptr, needs, ready);
@@ -7767,7 +7770,7 @@ static int tile_shape(const double* positions, int n_atoms, const double* cell, 
         s.rows_total += nl + ng;
     }
     s.in_flight = s.tiles;
-    s.wave = wave_on && (wave_forced || plan.grid[0] >= 12) && s.tiles >= 2;  // the tiled call's rule
+    s.wave = wave_on && loup::wavefront_eligible(plan, wave_forced);  // the tiled call's rule
     if (s.wave) {
         std::vector<int64_t> needs_ptr, needs, ready;
         loup::tile_dependencies(plan, needs_ptr, needs, ready);
@@ -8661,8 +8664,8 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             loup::set_error("tile plan: %s", e.what());
             return -1;
         }
-        // the rule of wave_pool_rows, which the memory plan used
-        const bool wave = wave_on && (wave_forced || plan.grid[0] >= 12) && plan.tiles() >= 2;
+        // the rule of wave_pool_rows, which the memory plan used (occupied planes along axis 0, not raw grid[0])
+        const bool wave = wave_on && loup::wavefront_eligible(plan, wave_forced);
         const int64_t T = plan.tiles();
         // The tiles' domains; the candidates that send along no edge are dropped (S5-T02).
         std::vector<TileDomain> alls((size_t)T), tiles((size_t)T);
@@ -10791,7 +10794,12 @@ static int tiled_md_forces(LoupHandle* h, TiledMD* md, long long* tiles, bool st
         if (call() != 0) return -1;
         std::copy(md->cell, md->cell + 9, md->plan_cell);
     }
-    if (!std::isfinite(e)) { loup::set_error("non-finite energy (%g) in the tiled call", e); return -1; }
+    if (!std::isfinite(e)) {
+        drop_hybrid(h);
+        md->forces_current = md->virial_current = false;
+        loup::set_error("non-finite energy (%g) in the tiled call", e);
+        return -1;
+    }
     if (!md->receivers) md->receivers = h->last_exec.receivers;  // the plan's cap, kept for the next call
     md->energy = e;
     md->forces_current = true;
@@ -10887,6 +10895,13 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
     // the barostats start from the virial of the forces they start from
     if ((!md->forces_current || (npt_kind && !md->virial_current)) && tiled_md_forces(h, md, &tiles, npt_kind) != 0)
         return -1;
+    if (!std::isfinite(md->energy)) {
+        drop_hybrid(h);
+        md->forces_current = md->virial_current = false;
+        loup::set_error("non-finite potential energy in the tiled MD block: the state is lost; restart from a saved "
+                        "state");
+        return -1;
+    }
 
     // LAMMPS integrator coefficients and targets as run_md_loop sets them.
     double lang_gamma = 0.0, lang_noise_pref = 0.0, csvr_exp = 0.0, nhc_tdamp = 0.0;
@@ -11056,6 +11071,13 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
             std::copy(c.h, c.h + 9, md->cell);
         }
         if (tiled_md_forces(h, md, &tiles, npt_kind) != 0) return -1;
+        if (!std::isfinite(md->energy)) {
+            drop_hybrid(h);
+            md->forces_current = md->virial_current = false;
+            loup::set_error("non-finite potential energy in the tiled MD block: the state is lost; restart from a "
+                            "saved state");
+            return -1;
+        }
         virial_d = static_cast<double*>(md->virial.p);
         // second half: as record_rest
         if (kind == LOUP_MTK_NPT) {
@@ -11132,6 +11154,13 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
             if (kind != LOUP_NVE && kind != LOUP_LANGEVIN)
                 CUDA_CHECK(cudaMemcpyAsync(&transferred, ist, sizeof(double), cudaMemcpyDeviceToHost, h->stream));
             CUDA_CHECK(cudaStreamSynchronize(h->stream));
+            if (!std::isfinite(e_kin)) {
+                drop_hybrid(h);
+                md->forces_current = md->virial_current = false;
+                loup::set_error("non-finite velocities after the tiled MD block (non-finite forces): the state is "
+                                "lost; restart from a saved state");
+                return -1;
+            }
             LoupThermoRow& r = rows[n_rows++];
             r.step = md->md_steps;
             r.e_pot = md->energy;
@@ -11154,6 +11183,13 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
     if (kinetic(&e_kin) != 0) return -1;
     CUDA_CHECK(cudaMemcpyAsync(&disp_bits, disp, sizeof(disp_bits), cudaMemcpyDeviceToHost, h->stream));
     CUDA_CHECK(cudaStreamSynchronize(h->stream));
+    if (!std::isfinite(e_kin)) {
+        drop_hybrid(h);
+        md->forces_current = md->virial_current = false;
+        loup::set_error("non-finite velocities after the tiled MD block (non-finite forces): the state is lost; "
+                        "restart from a saved state");
+        return -1;
+    }
     if (out_max_step_a) {
         float d2 = 0.0f;
         memcpy(&d2, &disp_bits, sizeof(d2));

@@ -125,3 +125,43 @@ def test_reused_list_after_a_cell_change_sees_a_pair_cross_the_cutoff(model):
         fresh.set_system(cfg.get_atomic_numbers(), cfg.get_masses(), skin=0.5)
         e2, f2, s2 = fresh.evaluate(cfg.positions, cfg.cell.array)
         assert abs(e - e2) < 1e-4 and np.abs(f - f2).max() < 1e-4 and np.abs(s - s2).max() < 1e-6
+
+
+def test_nonfinite_kinetic_energy_fails_without_out_stats_and_in_tiled_md():
+    """Fix #2: non-finite kinetic energy returns -1 in whole-cell loup_run even with out_stats=NULL, and in
+    loup_tiled_run (both with out_stats=NULL and with out_stats != NULL).
+
+    A huge finite velocity (1e160 A/ASE-time) with a tiny timestep (dt=1e-165 fs) passes input validation and leaves
+    positions and potential energy completely finite while overflowing kinetic energy (0.5 * m * v^2 = +inf).
+    """
+    import ctypes
+    from loupmd import _core
+
+    path = find_model("mace-omat-0-small.model")
+    at = srtio3(2)
+    z, m = at.get_atomic_numbers(), at.get_masses()
+    vel = np.zeros((len(at), 3), dtype=np.float64)
+    vel[0, 0] = 1.0e160
+    it = _core.integrator(_core.LOUP_NVE, 1.0e-165)
+
+    # 1. Whole-cell loup_run with out_stats = NULL must still fail on non-finite KE.
+    eng = LoupEngine(ensure_loup_bundle(path, [8, 22, 38]))
+    eng.set_system(z, m)
+    eng.set_state(at.positions, vel, at.cell.array)
+    rc = eng._lib.loup_run(eng._h, ctypes.byref(it), 1, None)
+    assert rc == -1
+    err = eng._lib.loup_last_error(eng._h).decode("utf-8", errors="replace")
+    assert "non-finite velocities" in err, err
+
+    # 2. Tiled loup_tiled_run must fail on non-finite KE both with out_stats=NULL and with out_stats != NULL.
+    eng_t = LoupEngine(ensure_loup_bundle(path, [8, 22, 38]))
+    eng_t.set_execution(_core.LOUP_EXEC_TILED, 20, 0.9)
+    eng_t.tiled_set_state(z, m, at.positions, vel, at.cell.array, receivers=20, skin=0.5)
+    with pytest.raises(RuntimeError, match="non-finite velocities after the tiled MD block"):
+        eng_t.tiled_run(1, it)
+
+    eng_t.tiled_set_state(z, m, at.positions, vel, at.cell.array, receivers=20, skin=0.5)
+    rc_t = eng_t._lib.loup_tiled_run(eng_t._h, ctypes.byref(it), 1, None, None, 0, None, None)
+    assert rc_t == -1
+    err_t = eng_t._lib.loup_last_error(eng_t._h).decode("utf-8", errors="replace")
+    assert "non-finite velocities after the tiled MD block" in err_t, err_t

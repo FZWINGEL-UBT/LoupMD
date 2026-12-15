@@ -35,6 +35,7 @@ def lib(tmp_path_factory):
                                    ptr(c_ll), ptr(c_ll), ptr(c_int)]
     lib.loup_tile_plan_copy.argtypes = [ptr(c_ll), ptr(c_int), ptr(c_int), ptr(c_ll), ptr(c_int), ptr(c_int)]
     lib.loup_tile_plan_error.restype = ctypes.c_char_p
+    lib.loup_tile_plan_occupied_planes.restype = c_int
     lib.loup_wavefront_schedule.argtypes = [c_ll, ptr(c_ll), ptr(c_ll), ptr(c_ll), ptr(c_ll), c_int, ptr(c_int),
                                             ptr(c_ll), ptr(c_ll)]
     lib.loup_tile_plan_wavefront.argtypes = [ptr(c_double), c_ll, ptr(c_double), c_int, c_double, c_double, ptr(c_int),
@@ -181,3 +182,99 @@ def test_the_boundary_skins_hold_the_atoms_within_the_skin_of_the_faces(lib):
     assert np.all(x[first] < REACH) and np.all(x[last] >= cell[0, 0] - REACH)
     inner = np.setdiff1d(np.arange(len(positions)), np.concatenate([first, last]))
     assert np.all((x[inner] >= REACH) & (x[inner] < cell[0, 0] - REACH))
+
+
+def _auto_wavefront_plan(lib, positions, cell, receivers, skin=REACH):
+    positions = np.ascontiguousarray(positions, dtype=np.float64)
+    cell = np.ascontiguousarray(cell, dtype=np.float64)
+    tiles, ghosts, grid = c_ll(), c_ll(), (c_int * 3)()
+    assert lib.loup_tile_plan_wavefront(positions.ctypes.data_as(ptr(c_double)), len(positions),
+                                        cell.ctypes.data_as(ptr(c_double)), int(receivers), REACH, float(skin),
+                                        None, ctypes.byref(tiles), ctypes.byref(ghosts),
+                                        grid) == 0, lib.loup_tile_plan_error().decode()
+    t = tiles.value
+    occ = lib.loup_tile_plan_occupied_planes()
+    local_ptr, ghost_ptr = np.zeros(t + 1, dtype=np.int64), np.zeros(t + 1, dtype=np.int64)
+    local, ghost = np.zeros(len(positions), dtype=np.int32), np.zeros(ghosts.value, dtype=np.int32)
+    assert lib.loup_tile_plan_copy(local_ptr.ctypes.data_as(ptr(c_ll)), local.ctypes.data_as(ptr(c_int)), None,
+                                   ghost_ptr.ctypes.data_as(ptr(c_ll)), ghost.ctypes.data_as(ptr(c_int)), None) == 0
+    needs_ptr, ready, total = np.zeros(t + 1, dtype=np.int64), np.zeros(t, dtype=np.int64), c_ll()
+    assert lib.loup_tile_dependencies(needs_ptr.ctypes.data_as(ptr(c_ll)), None, ready.ctypes.data_as(ptr(c_ll)),
+                                      ctypes.byref(total)) == 0
+    needs = np.zeros(total.value, dtype=np.int64)
+    assert lib.loup_tile_dependencies(needs_ptr.ctypes.data_as(ptr(c_ll)), needs.ctypes.data_as(ptr(c_ll)),
+                                      ready.ctypes.data_as(ptr(c_ll)), ctypes.byref(total)) == 0
+    return {
+        "grid": tuple(grid),
+        "tiles": t,
+        "occupied_planes": occ,
+        "counts": np.diff(local_ptr).tolist(),
+        "needs": [needs[needs_ptr[i]:needs_ptr[i + 1]].tolist() for i in range(t)],
+        "ready": ready.tolist(),
+    }
+
+
+def test_occupied_planes_matches_grid_on_dense_cells_and_blocks_vacuum_slab_false_wavefront(lib, tmp_path):
+    """Fix #3: automatic wavefront eligibility checks occupied planes along axis 0 (>= 12), not raw grid[0].
+
+    On dense crystals occupied_planes == grid[0] (zero behaviour change). On a vacuum slab with vacuum along axis 0
+    (e.g. 256 x 36 x 12 A with atoms occupying only a thin slab), fit_grid can produce grid[0] >= 12 mostly empty
+    planes; occupied_planes stays small (< 12), preventing a false 100%-live wavefront, while rotating the slab so
+    the occupied span lies along axis 0 yields occupied_planes >= 12 and a genuine wavefront memory saving.
+    """
+    # 1. Dense crystals: occupied_planes == grid[0], both with and without boundary_skin.
+    pos_dense, cell_dense = _crystal((80, 6, 6))
+    for skin in (0.0, REACH):
+        _plan_and_dependencies(lib, pos_dense, cell_dense, (20, 2, 2), skin)
+        assert lib.loup_tile_plan_occupied_planes() == 20
+        _plan_and_dependencies(lib, pos_dense, cell_dense, (8, 2, 2), skin)
+        assert lib.loup_tile_plan_occupied_planes() == 8
+
+    # 2. Vacuum slab: ~11.7 A thick slab embedded in a 256 A x 250 A x 39 A box with >95% vacuum along axis 0.
+    slab_pos, slab_cell = _crystal((3, 64, 10))
+    vac_cell = np.diag([256.0, slab_cell[1, 1], slab_cell[2, 2]])
+    # Shift slab away from x=0 slightly so it sits inside 1-2 grid planes out of grid[0] >= 12.
+    vac_pos = slab_pos + np.array([20.0, 0.0, 0.0])
+    p_vac = _auto_wavefront_plan(lib, vac_pos, vac_cell, receivers=200, skin=REACH)
+    assert p_vac["grid"][0] >= 12, f"expected fit_grid to split vacuum along axis 0, got {p_vac['grid']}"
+    assert p_vac["occupied_planes"] < 12, p_vac
+    assert p_vac["occupied_planes"] <= 3, p_vac
+
+    # 3. Same slab rotated so its long occupied span (250 A along y -> axis 0) sits on axis 0.
+    rot_pos = vac_pos[:, [1, 2, 0]]
+    rot_cell = np.diag([vac_cell[1, 1], vac_cell[2, 2], vac_cell[0, 0]])
+    p_rot = _auto_wavefront_plan(lib, rot_pos, rot_cell, receivers=200, skin=REACH)
+    assert p_rot["occupied_planes"] == p_rot["grid"][0] >= 12, p_rot
+    steps, peak = _schedule(lib, p_rot["needs"], p_rot["ready"], p_rot["counts"], group=1)
+    _check(steps, peak, p_rot["needs"], p_rot["ready"], p_rot["counts"])
+    assert peak < 0.6 * len(rot_pos)
+
+    # 4. Also exercise C++ loup::wavefront_eligible directly against src/tiled.hpp.
+    gxx = shutil.which("g++")
+    if gxx is not None:
+        harness = tmp_path / "elig.cpp"
+        so = tmp_path / "libelig.so"
+        harness.write_text(
+            '#include "tiled.hpp"\n'
+            'extern "C" int check_elig(int grid0, int occ, int tiles, int forced) {\n'
+            '    loup::TilePlan p;\n'
+            '    p.grid[0] = grid0;\n'
+            '    p.occupied_planes = occ;\n'
+            '    p.local_ptr.assign(tiles + 1, 0);\n'
+            '    return loup::wavefront_eligible(p, forced != 0) ? 1 : 0;\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        done = subprocess.run(
+            [gxx, "-std=c++17", "-O2", "-shared", "-fPIC", f"-I{ROOT / 'src'}", str(harness), "-o", str(so)],
+            capture_output=True,
+            text=True,
+        )
+        assert done.returncode == 0, done.stderr[-2000:]
+        elig = ctypes.CDLL(str(so))
+        elig.check_elig.argtypes = [c_int, c_int, c_int, c_int]
+        elig.check_elig.restype = c_int
+        assert elig.check_elig(26, 2, 18, 0) == 0   # vacuum slab: grid[0]=26 >= 12 but only 2 occupied planes
+        assert elig.check_elig(26, 2, 18, 1) == 1   # explicit force still enables wavefront when tiles >= 2
+        assert elig.check_elig(26, 12, 18, 0) == 1  # >= 12 occupied planes: eligible
+        assert elig.check_elig(26, 12, 1, 1) == 0   # fewer than 2 tiles: never eligible

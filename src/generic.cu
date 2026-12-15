@@ -21,6 +21,7 @@
 #include "kernel_plugin.h"
 #include "model.hpp"
 #include "polar.hpp"
+#include "polar_h2_policy.hpp"
 #include "jit.hpp"
 #include "kernel_ir.hpp"
 #include "layer0_kernels.cuh"
@@ -912,38 +913,32 @@ void GenericModel::setup_polar_h2() {
     polar_h2_ = false;
     if (!lr_) return;
     // The backbone's part of LOUP_POLAR_H2 (the long-range head's is P.h2_row in polar.cu): LOUP_POLAR_H2_BB forces
-    // this part alone, else LOUP_POLAR_H2 forces both
-    const char* e = std::getenv("LOUP_POLAR_H2_BB");
-    if (!(e && (e[0] == '0' || e[0] == '1'))) e = std::getenv("LOUP_POLAR_H2");
-    if (e && (e[0] == '0' || e[0] == '1')) {
-        if (e[0] == '0') return;
-    } else {
-#if !defined(LOUP_HIP)
-        // Default on 12.0, 8.9 and 8.6. The 9 December screen (MACE-POLAR-1-M NaCl216, both parts together) made it
-        // opt-in everywhere, but it ran with the MD bursts on, which cost a foundation model 15-50% (see run_md_loop).
-        // Re-screened on the burst fix, 11 December, ABBA, LOUP_POLAR_H2_LR=1, this part on / off (ms/step), the
-        // W_2 two-half GEMMs off as now for long-range models (setup_w2t_half): RTX 4000 Ada (8.9): POLAR-1-M
-        // NaCl216 3.00 / 3.51, NbCl5 23.3 / 26.1; POLAR-1-S NaCl216 1.32 / 1.49, NaCl4096 17.7 / 19.9; POLAR-1-L
-        // NaCl216 5.70 / 6.69. With those halves on as well (they overflow on POLAR-1-S from 1,728 atoms): Ada
-        // POLAR-1-M NaCl4096 50.1 / 57.1, POLAR-1-L NaCl4096 100.3 / 111.4; RTX A4000 (8.6) POLAR-1-M NaCl216
-        // 3.21 / 3.81, NbCl5 21.9 / 26.7, NaCl4096 48.3 / 57.6, POLAR-1-S NaCl216 1.32 / 1.58. 12.0 follows
-        // the 9 December screen (0.82-0.89 with both parts); 8.0 / 9.0 / 10.0 stay off (1.01-1.19 there on
-        // 9 December, with the bursts on: not re-measured).
-        int dev = 0, maj = 0, min = 0;
-        if (cudaGetDevice(&dev) == cudaSuccess) {
-            cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
-            cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
-        }
-        if (!((maj == 12 && min == 0) || (maj == 8 && (min == 6 || min == 9)))) return;
-        // Models with lmax_x >= 2 (e.g. MACE-POLAR-1-L) keep backbone two-half row GEMMs opt-in: on POLAR-1-L
-        // crystals NaNbO3_c0, BB=1 degrades dF/dS from 3.20x/3.06x (matching 0.0.9's 3.36x/3.26x; 2.39x/2.15x PASS
-        // with LR=0 BB=0) to 3.54x/3.82x. Explicit LOUP_POLAR_H2_BB=1 remains available.
-        for (const auto* L : layers_)
-            if (L->lmax_x >= 2) return;
+    // this part alone, else LOUP_POLAR_H2 forces both.
+    // Default on 12.0, 8.9 and 8.6 for lmax_x <= 1 (POLAR-1-S/M). The 9 December screen (MACE-POLAR-1-M NaCl216, both
+    // parts together) made it opt-in everywhere, but it ran with the MD bursts on, which cost a foundation model
+    // 15-50% (see run_md_loop). Re-screened on the burst fix, 11 December, ABBA, LOUP_POLAR_H2_LR=1, this part on /
+    // off (ms/step), the W_2 two-half GEMMs off as now for long-range models (setup_w2t_half): RTX 4000 Ada (8.9):
+    // POLAR-1-M NaCl216 3.00 / 3.51, NbCl5 23.3 / 26.1; POLAR-1-S NaCl216 1.32 / 1.49, NaCl4096 17.7 / 19.9; POLAR-1-L
+    // NaCl216 5.70 / 6.69. With those halves on as well (they overflow on POLAR-1-S from 1,728 atoms): Ada POLAR-1-M
+    // NaCl4096 50.1 / 57.1, POLAR-1-L NaCl4096 100.3 / 111.4; RTX A4000 (8.6) POLAR-1-M NaCl216 3.21 / 3.81, NbCl5
+    // 21.9 / 26.7, NaCl4096 48.3 / 57.6, POLAR-1-S NaCl216 1.32 / 1.58. 12.0 follows the 9 December screen (0.82-0.89
+    // with both parts); 8.0 / 9.0 / 10.0 stay off (1.01-1.19 there on 9 December, with the bursts on: not re-measured).
+    int maj = 0, min = 0;
+#if defined(LOUP_HIP)
+    const bool is_hip = true;
 #else
-        return;
-#endif
+    const bool is_hip = false;
+    int dev = 0;
+    if (cudaGetDevice(&dev) == cudaSuccess) {
+        cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
+        cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
     }
+#endif
+    int max_lmax_x = 0;
+    for (const auto* L : layers_) max_lmax_x = std::max(max_lmax_x, L->lmax_x);
+    if (!polar_h2_bb_enabled(std::getenv("LOUP_POLAR_H2_BB"), std::getenv("LOUP_POLAR_H2"),
+                             is_hip, maj, min, max_lmax_x))
+        return;
     const char* mm = std::getenv("LOUP_POLAR_H2_BB_MINM");
     if (!(mm && *mm)) mm = std::getenv("LOUP_POLAR_H2_MINM");
     if (mm && *mm) polar_h2_min_m_ = std::atoi(mm);
@@ -1546,8 +1541,10 @@ void GenericModel::load(const Bundle& b) {
     }
     if (layers_.back()->readout < 0) throw std::runtime_error("generic bundle: the last layer has no readout");
     if (has_lr) {
+        int max_lmax_x = 0;
+        for (const auto* L : layers_) max_lmax_x = std::max(max_lmax_x, L->lmax_x);
         lr_ = new PolarLR();
-        lr_->load(b, S_, n_layers_);
+        lr_->load(b, S_, n_layers_, max_lmax_x);
         {
             std::lock_guard<std::mutex> lk(g_lr_reg_mu);
             g_lr_reg.emplace_back(this, lr_);

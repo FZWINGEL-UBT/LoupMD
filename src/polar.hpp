@@ -22,7 +22,7 @@ public:
     PolarLR(const PolarLR&) = delete;
     PolarLR& operator=(const PolarLR&) = delete;
 
-    void load(const Bundle& b, int S, int n_layers);
+    void load(const Bundle& b, int S, int n_layers, int max_lmax_x = -1);
     // k-vectors of `cell` (row-major lattice vectors); true if the cell changed (captured graphs are then stale).
     // Call outside stream capture.
     bool set_cell(const double* cell);

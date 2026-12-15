@@ -9,6 +9,7 @@ namespace loup {
 
 struct TilePlan {
     int grid[3] = {1, 1, 1};            // blocks per cell axis
+    int occupied_planes = 0;            // non-empty grid planes along axis 0 (<= grid[0]; equals grid[0] for dense cells)
     std::vector<int64_t> local_ptr;     // [tiles + 1] where each tile's locals start in `local`
     std::vector<int32_t> local;         // [atoms] every atom once, tile by tile; ascending within a tile
     std::vector<int32_t> local_shift;   // [3 per local] cell vectors to add to the atom's position: it is then
@@ -19,6 +20,12 @@ struct TilePlan {
                                         // that lies within `reach` of the tile, in the same frame as its locals
     int64_t tiles() const { return static_cast<int64_t>(local_ptr.size()) - 1; }
 };
+
+// Wavefront automatic dispatch needs at least 12 occupied planes along axis 0 (not raw grid[0], so vacuum slabs
+// with mostly empty grid planes along axis 0 do not falsely trigger a 100%-live wavefront) and at least 2 tiles.
+inline bool wavefront_eligible(const TilePlan& plan, bool forced = false) {
+    return (forced || plan.occupied_planes >= 12) && plan.tiles() >= 2;
+}
 
 // The tiles of `n` atoms at `positions` [n, 3] in `cell` (rows are the lattice vectors, Angstrom).
 //

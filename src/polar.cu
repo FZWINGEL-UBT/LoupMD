@@ -12,6 +12,7 @@
 
 #include "bundle.hpp"
 #include "model.hpp"
+#include "polar_h2_policy.hpp"
 #include "polar_mesh.hpp"
 #include "warp_fold.cuh"
 
@@ -1540,10 +1541,17 @@ PolarLR::~PolarLR() {
     delete p_;
 }
 
-void PolarLR::load(const Bundle& b, int S, int n_layers) {
+void PolarLR::load(const Bundle& b, int S, int n_layers, int max_lmax_x) {
     Impl& P = *p_;
     P.S = S;
     P.L = n_layers;
+    if (max_lmax_x < 0) {
+        max_lmax_x = 0;
+        for (int t = 0; t < n_layers; ++t) {
+            const std::string key = "L" + std::to_string(t) + ".lmax_x";
+            if (b.has_meta(key)) max_lmax_x = std::max(max_lmax_x, b.meta_int(key));
+        }
+    }
     P.C = b.meta_int("LR.C");
     P.lmax = b.meta_int("LR.lmax");
     P.n_rec = b.meta_int("LR.n_rec");
@@ -1584,22 +1592,19 @@ void PolarLR::load(const Bundle& b, int S, int n_layers) {
         P.zblk = !(zb_env && zb_env[0] == '0');
         // the head's part of LOUP_POLAR_H2 (the backbone's is GenericModel::setup_polar_h2): LOUP_POLAR_H2_LR
         // forces this part alone, else LOUP_POLAR_H2 forces both
-        const char* e_h2 = std::getenv("LOUP_POLAR_H2_LR");
-        if (!(e_h2 && (e_h2[0] == '0' || e_h2[0] == '1'))) e_h2 = std::getenv("LOUP_POLAR_H2");
-        if (e_h2 && (e_h2[0] == '0' || e_h2[0] == '1')) {
-            P.h2_row = e_h2[0] == '1';
-        } else {
+        int maj = 0, min = 0;
 #if defined(LOUP_HIP)
-            P.h2_row = false;
+        const bool is_hip = true;
 #else
-            int dev = 0, maj = 0, min = 0;
-            if (cudaGetDevice(&dev) == cudaSuccess) {
-                cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
-                cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
-            }
-            P.h2_row = (maj == 12 && min == 0) || (maj == 8 && (min == 0 || min == 6 || min == 9));
-#endif
+        const bool is_hip = false;
+        int dev = 0;
+        if (cudaGetDevice(&dev) == cudaSuccess) {
+            cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
+            cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
         }
+#endif
+        P.h2_row = polar_h2_lr_enabled(std::getenv("LOUP_POLAR_H2_LR"), std::getenv("LOUP_POLAR_H2"),
+                                       is_hip, maj, min, max_lmax_x);
         const char* mm_env = std::getenv("LOUP_POLAR_H2_LR_MINM");
         if (!(mm_env && *mm_env)) mm_env = std::getenv("LOUP_POLAR_H2_MINM");
         if (mm_env && *mm_env) P.h2_min_m = std::atoi(mm_env);

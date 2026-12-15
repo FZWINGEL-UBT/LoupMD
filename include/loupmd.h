@@ -532,6 +532,7 @@ int loup_tile_plan(const double* positions, long long n_atoms, const double* cel
 int loup_tile_plan_copy(long long* local_ptr, int* local, int* local_shift, long long* ghost_ptr, int* ghost,
                         int* ghost_shift);
 const char* loup_tile_plan_error(void);
+int loup_tile_plan_occupied_planes(void);
 // The wavefront's plan and schedule (plan task S5-T08; testing and the front end, no handle). loup_tile_plan_wavefront
 // is loup_tile_plan without an edge cap and with `boundary_skin` (Angstrom; 0: none): the first and last layer of
 // blocks along the first cell axis split into the atoms within boundary_skin of the cell's faces and the rest.
