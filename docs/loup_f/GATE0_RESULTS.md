@@ -187,3 +187,6 @@ v1 remains the sm_89/sm_86 reference. v2 needs the SIMT stack spill
 eliminated and the S1 RegB shared-memory blow-up (→ ~9.5–9.9 KB) fixed,
 then re-censused (`STACK=0`) and re-benched on sm_89 before adoption.
 Full v2 logs: `/mnt/homes/zwingel/loup-f-gate0-v2/logs/{census-sm_89-v2-leto,run-leto-v2,run-leeloo-v2}.log`.
+
+**Reverted:** the three kernel files (`gate0a/b2p14_kernels.cuh`, `gate0b/s1_dual_kernels.cuh`, `gate0b/s1_sh4.cuh`) were restored to the verified v1 versions from `3f94205` (the 2026-12-15 workstation-verified build).
+v1 is census-clean (`STACK=0 B` on both `sm_89` and `sm_86`) and remains the production reference: `P14-SIMT8 = 1.940 ns/at` and `S1-A RegB-PairGate = 20.594 ns/at` (N=40000, Ada).
