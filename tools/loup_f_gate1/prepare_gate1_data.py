@@ -14,7 +14,7 @@ Subcommands:
   sto-qe   Convert QE-labelled STO frames (DFT_energy/DFT_forces/DFT_stress,
            or REF_* equivalents) to ASE energy/forces/stress, using the
            documented disjoint M0 sets from selection.json frame_ids:
-           train = train_ft, valid = train_ev+test_valid+test_tt, and the
+           train = train_ft, valid = train_ev (test sets never included), and the
            optional Round-1 batch as valid_r1. Stress: _JSON 3x3 -> Voigt
            (xx, yy, zz, yz, xz, xy), ASE sign convention as labelled.
   nb-dft   Convert LoupDFT-labelled NaNbOCl4 frames: keep only frames with
@@ -310,7 +310,8 @@ def main(argv=None):
     p.add_argument("--selection", required=True)
     p.add_argument("--r1-batch", default="")
     p.add_argument("--train-set", default="train_ft")
-    p.add_argument("--valid-sets", default="train_ev,test_valid,test_tt")
+    p.add_argument("--valid-sets", default="train_ev",
+                   help="comma list; default train_ev only — test sets stay untouched unless explicitly requested")
     p.add_argument("--outdir", required=True)
     p.set_defaults(fn=cmd_sto_qe)
 
