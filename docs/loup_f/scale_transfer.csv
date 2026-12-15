@@ -1,0 +1,34 @@
+kind,arm,seed,head,regime,train_frames,valid_frames,epochs,steps,batch,final_epoch,best_epoch,final_E_meV_per_atom,final_F_meV_per_A,final_S_meV_per_A3,best_F_meV_per_A,final_train_F_meV_per_A,active_S,params,gpu,head_weight,parent,parent_sha256,checkpoint_sha256,provenance
+joint32k,joint32k,42,matpes,1,32768,512,3,6144,32,3,,532.74,522.54,35.79,,,83,221176,on NVIDIA RTX 4000 Ada Generation (sm_89),1,,,185f7f84ece4229099164623ec7263832a2c8bc21e185f74188356c0aa68ee69,results/joint32k/42
+joint32k,joint32k,42,omat24,1,32768,512,3,6144,32,3,,444.91,987.51,35.926,,,83,221176,on NVIDIA RTX 4000 Ada Generation (sm_89),0.04044059652,,,185f7f84ece4229099164623ec7263832a2c8bc21e185f74188356c0aa68ee69,results/joint32k/42
+joint32k,joint32k,43,matpes,1,32768,512,3,6144,32,3,,537.65,537.15,39.802,,,83,221176,on NVIDIA RTX 4000 Ada Generation (sm_89),1,,,7456953fa0fa4bd5f103cdd643070fbbba0aeb5d4fe1da17cd4618fbc4b45ce1,results/joint32k/43
+joint32k,joint32k,43,omat24,1,32768,512,3,6144,32,3,,438.03,1050.02,33.008,,,83,221176,on NVIDIA RTX 4000 Ada Generation (sm_89),0.04044059652,,,7456953fa0fa4bd5f103cdd643070fbbba0aeb5d4fe1da17cd4618fbc4b45ce1,results/joint32k/43
+joint32k,joint32k,44,matpes,1,32768,512,3,6144,32,3,,551.47,545.61,34.503,,,83,221176,on NVIDIA RTX 4000 Ada Generation (sm_89),1,,,4ae7d3721e89ae5ef47c5281701d2daaf4342ad8198d50101fdf9043a6cff342,results/joint32k/44
+joint32k,joint32k,44,omat24,1,32768,512,3,6144,32,3,,437.79,1051.91,32.92,,,83,221176,on NVIDIA RTX 4000 Ada Generation (sm_89),0.04044059652,,,4ae7d3721e89ae5ef47c5281701d2daaf4342ad8198d50101fdf9043a6cff342,results/joint32k/44
+sto_hybrid,fresh_direct,42,dft,1,60,60,31,465,4,31,31,3.43,58.89,12.618,58.89,50.97,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed42/fresh_direct
+sto_hybrid,fresh_direct,43,dft,1,60,60,31,465,4,31,31,2.32,49.41,6.644,49.41,42.45,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed43/fresh_direct
+sto_hybrid,fresh_direct,44,dft,1,60,60,31,465,4,31,31,1.08,43.96,2.654,43.96,39.77,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed44/fresh_direct
+sto_hybrid,matpes32k_qe37,42,dft,1,60,60,37,555,4,37,37,1.02,39.12,2.759,39.12,36.48,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed42/matpes32k_qe37
+sto_hybrid,matpes32k_qe37,43,dft,1,60,60,37,555,4,37,37,0.54,36.44,0.94,36.44,34.04,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed43/matpes32k_qe37
+sto_hybrid,matpes32k_qe37,44,dft,1,60,60,37,555,4,37,37,1.0,40.45,2.472,40.45,37.71,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed44/matpes32k_qe37
+sto_hybrid,matpes32k_teacher,42,dft,1,16,6,24,96,4,24,24,10.44,125.43,3.545,125.43,155.42,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed42/matpes32k_teacher
+sto_hybrid,matpes32k_teacher,43,dft,1,16,6,24,96,4,24,24,5.94,130.69,4.193,130.69,159.32,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed43/matpes32k_teacher
+sto_hybrid,matpes32k_teacher,44,dft,1,16,6,24,96,4,24,24,14.62,198.94,31.619,198.94,230.37,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed44/matpes32k_teacher
+sto_hybrid,matpes32k_teacher_qe,42,dft,1,60,60,31,465,4,31,31,0.67,29.87,1.6,29.87,28.07,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed42/matpes32k_teacher_qe
+sto_hybrid,matpes32k_teacher_qe,43,dft,1,60,60,31,465,4,31,31,0.33,28.66,1.155,28.66,26.84,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed43/matpes32k_teacher_qe
+sto_hybrid,matpes32k_teacher_qe,44,dft,1,60,60,31,465,4,31,31,0.99,28.44,2.553,28.44,26.16,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed44/matpes32k_teacher_qe
+sto_hybrid,omat32k_qe37,42,dft,1,60,60,37,555,4,37,37,0.37,32.78,1.021,32.78,32.16,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed42/omat32k_qe37
+sto_hybrid,omat32k_qe37,43,dft,1,60,60,37,555,4,37,37,0.72,35.16,1.894,35.16,34.76,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed43/omat32k_qe37
+sto_hybrid,omat32k_qe37,44,dft,1,60,60,37,555,4,37,37,0.42,33.33,1.053,33.33,31.89,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed44/omat32k_qe37
+sto_hybrid,omat32k_teacher,42,dft,1,16,6,24,96,4,24,24,1.26,99.69,8.554,99.69,117.5,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed42/omat32k_teacher
+sto_hybrid,omat32k_teacher,43,dft,1,16,6,24,96,4,24,24,2.83,133.36,9.593,133.36,151.61,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed43/omat32k_teacher
+sto_hybrid,omat32k_teacher,44,dft,1,16,6,24,96,4,24,24,3.17,118.88,10.554,118.88,136.72,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed44/omat32k_teacher
+sto_hybrid,omat32k_teacher_qe,42,dft,1,60,60,31,465,4,31,31,0.4,28.43,1.841,28.43,26.16,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed42/omat32k_teacher_qe
+sto_hybrid,omat32k_teacher_qe,43,dft,1,60,60,31,465,4,31,31,0.36,30.55,1.974,30.55,29.54,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed43/omat32k_teacher_qe
+sto_hybrid,omat32k_teacher_qe,44,dft,1,60,60,31,465,4,31,31,0.5,28.96,0.938,28.96,27.03,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed44/omat32k_teacher_qe
+sto_hybrid,transfer_matpes32k,42,dft,1,60,60,31,465,4,31,31,0.7,43.96,1.987,43.96,40.96,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed42/transfer_matpes32k
+sto_hybrid,transfer_matpes32k,43,dft,1,60,60,31,465,4,31,31,1.03,40.21,1.236,40.21,37.61,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed43/transfer_matpes32k
+sto_hybrid,transfer_matpes32k,44,dft,1,60,60,31,465,4,31,31,1.6,42.78,4.287,42.78,40.35,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed44/transfer_matpes32k
+sto_hybrid,transfer_omat32k,42,dft,1,60,60,31,465,4,31,31,0.43,36.87,0.998,36.87,36.13,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed42/transfer_omat32k
+sto_hybrid,transfer_omat32k,43,dft,1,60,60,31,465,4,31,31,0.72,37.22,1.889,37.22,36.79,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed43/transfer_omat32k
+sto_hybrid,transfer_omat32k,44,dft,1,60,60,31,465,4,31,31,0.7,35.38,1.441,35.38,34.59,3,8984,on NVIDIA RTX A4000 (sm_86),,,,,results/stoProbe/seed44/transfer_omat32k
