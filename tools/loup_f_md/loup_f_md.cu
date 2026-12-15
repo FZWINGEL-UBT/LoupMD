@@ -18,6 +18,7 @@ int main(int argc,char** argv) try {
                       "  eval prints full energy, stress and forces. check compares EMA with Gate 1 FP64 + ZBL/E0 and finite differences.\n"
                       "  check: [--contact 0.8] perturb the nearest pair of the input cell (angstrom).\n"
                       "  nve/heat: [--steps N (default 10 ps)] [--dt-fs 1] [--temp 300] [--seed 42] [--every 250]\n"
+                      "  nve only: [--integrator verlet|2mn] default verlet; 2mn uses two fresh forces per step, not a Verlet gate.\n"
                       "  heat: [--end-temp 5000] [--damp-fs 100] Langevin heating ramp. All: [--skin 0.5] [--no-graph]");
             return 0;
         }
@@ -31,6 +32,10 @@ int main(int argc,char** argv) try {
         else if (flag=="--xyz") o.xyz=v;
         else if (flag=="--head") o.head=v;
         else if (flag=="--mode") o.mode=v;
+        else if (flag=="--integrator") {
+            require(v=="verlet" || v=="2mn","--integrator must be verlet or 2mn");
+            o.two_mn=v=="2mn";
+        }
         else if (flag=="--frame") o.frame=integer(0);
         else if (flag=="--steps") o.steps=integer(1);
         else if (flag=="--every") o.every=integer(1);
@@ -48,6 +53,7 @@ int main(int argc,char** argv) try {
     require(run || o.mode=="eval" || o.mode=="check","invalid --mode");
     require(o.dt<=1 && 10000/o.dt<INT_MAX,"require dt in (0,1] fs and 10 ps representable");
     require(o.mode=="check" || !close,"--contact requires check mode");
+    require(o.mode=="nve" || !seen.count("--integrator"),"--integrator requires nve mode");
     require(o.mode=="heat" || (!seen.count("--end-temp") && !seen.count("--damp-fs")),"heating settings require heat mode");
     if (!run) for (auto flag:{"--steps","--every","--dt-fs","--temp","--seed"})
         require(!seen.count(flag),std::string(flag)+" requires MD mode");
@@ -63,8 +69,9 @@ int main(int argc,char** argv) try {
         f.sp.push_back(sp);
     }
     if (close) contact(f,std::max(ck.cfg.rc1,ck.cfg.rc2),close);
-    std::printf("LOUPFV3 EMA %s head=%s regime=%d S=%d N=%d frame=%d rc1=%.7g rc2=%.7g scale=%.9g ZBL=%d analytic P14-SIMT8 FP32 graph=%d\n",
-        o.ckpt.c_str(),o.head.c_str(),ck.cfg.s1_regime,ck.cfg.S,f.n,o.frame,ck.cfg.rc1,ck.cfg.rc2,ck.cfg.scale,ck.cfg.zbl_on,int(o.graph));
+    std::printf("%s EMA %s head=%s regime=%d S=%d N=%d frame=%d rc1=%.7g rc2=%.7g scale=%.9g ZBL=%d analytic P14-SIMT8 FP32 graph=%d\n",
+        ck.cfg.zbl_on==2?"LOUPFV4":"LOUPFV3",o.ckpt.c_str(),o.head.c_str(),ck.cfg.s1_regime,ck.cfg.S,f.n,
+        o.frame,ck.cfg.rc1,ck.cfg.rc2,ck.cfg.scale,ck.cfg.zbl_on,int(o.graph));
     System system(ck,f,o);
     Result y=system.result();
     std::printf("E_eV=%.15g stress_eV_A3[xx yy zz xy xz yz]",y.E);
