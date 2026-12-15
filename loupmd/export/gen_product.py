@@ -11,12 +11,11 @@ from collections import defaultdict
 import struct
 
 
-# Verified signatures eligible for library-internal lab product variants:
-# - LAB_PRODUCT_SIGS (Plan 1C, lmax_out=0): unit-seed + gradient-first Euler ro1_fused (ae0a447b65f4fcd4).
-# - LAB_SO3_SIGS (SO(3) block collapse, lmax_out=1,2): Q11/Q22/Q33 + T(x3) + M(q) fwd/bwd/bwd_h2
-#   for dd662f9d3a2b5b2b (29 feats, L=1) and 00dc9085957f7969 (49 feats, L=2).
-LAB_PRODUCT_SIGS = frozenset({"ae0a447b65f4fcd4"})
-LAB_SO3_SIGS = frozenset({"dd662f9d3a2b5b2b", "00dc9085957f7969"})
+# Verified signatures promoted to specialized algebraic product kernels:
+# - EULER_RO1_SIGS (Plan 1C, lmax_out=0): gradient-first Euler ro1_fused / ro1_fused_h2 with 2x occupancy
+#   launch bounds (8/4/2 blk/SM, 64 regs, 0 spills) on ae0a447b65f4fcd4.
+# - SO(3) block collapse: dd662f9d3a2b5b2b (fwd/bwd/bwd_h2) and 00dc9085957f7969 (bwd/bwd_h2; stock fwd kept).
+EULER_RO1_SIGS = frozenset({"ae0a447b65f4fcd4"})
 
 
 def _f32_hex(val: float) -> str:
@@ -54,11 +53,10 @@ def _half_variant(lines, stores, old_name, new_name):
     return out
 
 
-def emit_product(sig, prog, feats, sh, dm_half=False, lab_variants=False):
+def emit_product(sig, prog, feats, sh, dm_half=False):
     """The product's kernels' source and lmax_out. dm_half (the library's build only, never a bundle's source): also
     gprod_bwd_h2 and, for lmax_out 0, gprod_ro1_fused_h2, the same kernels storing the input gradients as the two
-    binary16 panels of the reverse W_2 GEMMs (src/hgemm2.cu). lab_variants (library build only): also emit the Plan 1C
-    unit-seed and gradient-first Euler variants of gprod_ro1_fused for verified signatures in LAB_PRODUCT_SIGS."""
+    binary16 panels of the reverse W_2 GEMMs (src/hgemm2.cu)."""
     from loupmd.export._fastmace import sc_factored
 
     _expr, _literal = sc_factored._expr, sc_factored._literal
@@ -605,23 +603,30 @@ def emit_product(sig, prog, feats, sh, dm_half=False, lab_variants=False):
             "  }",
             "}",
         ]
+        if sig in EULER_RO1_SIGS:
+            rf_src, rf_h2_src = _emit_ro1_euler(sig, prog, feats, args_in, loads_g, ro_block, dm_half=dm_half)
+            src = ("\n".join(F) + "\n\n" + "\n".join(B) + "\n\n" + rf_src + "\n\n" + "\n".join(RS) + "\n\n" +
+                   "\n".join(RC) + "\n\n" + compact_src)
+            if dm_half:
+                src += ("\n" + "\n".join(_half_variant(B, b_stores, f"gprod_bwd_{sig}", f"gprod_bwd_h2_{sig}")) +
+                        "\n\n" + rf_h2_src + "\n")
+            return src, lo
         src = ("\n".join(F) + "\n\n" + "\n".join(B) + "\n\n" + "\n".join(RF) + "\n\n" + "\n".join(RS) + "\n\n" +
                "\n".join(RC) + "\n\n" + compact_src)
         if dm_half:
             src += ("\n" + "\n".join(_half_variant(B, b_stores, f"gprod_bwd_{sig}", f"gprod_bwd_h2_{sig}")) + "\n\n" +
                     "\n".join(_half_variant(RF, rf_stores, f"gprod_ro1_fused_{sig}", f"gprod_ro1_fused_h2_{sig}")) +
                     "\n")
-        if lab_variants and sig in LAB_PRODUCT_SIGS:
-            src += "\n" + _emit_ro1_lab_variants(sig, prog, feats, used, args_in, loads_g, ro_block, dm_half=dm_half)
+        return src, lo
+    if sig == "dd662f9d3a2b5b2b":
+        src = _emit_so3_dd66(sig, prog, feats, args_in, dm_half=dm_half) + "\n\n" + compact_src
+        return src, lo
+    if sig == "00dc9085957f7969":
+        src = "\n".join(F) + "\n\n" + _emit_so3_00dc_bwd(sig, prog, feats, args_in, dm_half=dm_half) + "\n\n" + compact_src
         return src, lo
     src = "\n".join(F) + "\n\n" + "\n".join(B) + "\n\n" + compact_src
     if dm_half:
         src += "\n" + "\n".join(_half_variant(B, b_stores, f"gprod_bwd_{sig}", f"gprod_bwd_h2_{sig}")) + "\n"
-    if lab_variants and sig in LAB_SO3_SIGS:
-        if sig == "dd662f9d3a2b5b2b":
-            src += "\n" + _emit_so3_dd66_lab_variants(sig, prog, feats, args_in, dm_half=dm_half)
-        elif sig == "00dc9085957f7969":
-            src += "\n" + _emit_so3_00dc_lab_variants(sig, prog, feats, args_in, dm_half=dm_half)
     return src, lo
 
 
@@ -711,17 +716,12 @@ def _expand_feats(prog, feats):
     return out
 
 
-def _emit_ro1_lab_variants(sig, prog, feats, used, args_in, loads_g, ro_block, dm_half=False):
-    """Plan 1C lab fused readout variants for verified lmax_out=0 signatures (ae0a447b65f4fcd4):
-    - Build B (gprod_ro1_unit_<sig>): stock forward + unit-seed gradient and Euler dot t_u before SiLU barriers.
-    - Build C (gprod_ro1_euler_<sig>): gradient-first Euler product reconstructing P = (t_u + 2 P1 + P2) / 3 from
-      the unit-seed gradient g = grad_z P using a deterministic per-invariant pair-product / k*x cover (zero solver
-      dependency). After the readout forms gamma = g0, dm_l = (g0 * s) * g_i and dD receives -s * sum_c g0 * t_u.
+def _emit_ro1_euler(sig, prog, feats, args_in, loads_g, ro_block, dm_half=False):
+    """Plan 1C gradient-first Euler fused readout for verified lmax_out=0 signatures (ae0a447b65f4fcd4):
+    reconstructs P = (t_u + 2 P1 + P2) / 3 from the unit-seed gradient g = grad_z P using a deterministic
+    per-invariant pair-product / k*x cover (zero solver dependency). After the readout forms gamma = g0,
+    dm_l = (g0 * s) * g_i and dD receives -s * sum_c g0 * t_u. Returns (fp32_src, h2_src_or_empty).
     """
-    from loupmd.export._fastmace import sc_factored
-
-    _expr, _literal = sc_factored._expr, sc_factored._literal
-
     # Shared post-readout scaling + density reduction tail (exact gamma_c * t_u scaling fixes S142 item 33's dD bug)
     post_tail = [
         "  const float gs = g0 * s;",
@@ -760,77 +760,7 @@ def _emit_ro1_lab_variants(sig, prog, feats, used, args_in, loads_g, ro_block, d
             )
     post_tail_h2 += post_tail[17:]
 
-    # ---------- Build B: gprod_ro1_unit_<sig> ----------
-    RU = [
-        "template <int MAX_B, int MIN_BLK>",
-        "#if defined(LOUP_HIP)",
-        f"__global__ void __launch_bounds__(MAX_B) gprod_ro1_unit_{sig}(",
-        "#else",
-        f"__global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_unit_{sig}(",
-        "#endif",
-        f"    {args_in}, const float* __restrict__ sc_skip16, const float* __restrict__ ro_W1,",
-        "    const float* __restrict__ ro_b1, const float* __restrict__ ro_W2, float ro_act_c,",
-        "    float* __restrict__ d_hidden16, double* __restrict__ out_energy,",
-        f"    {_ptr_args('dm', range(4), const=False)}, float* __restrict__ dD) {{",
-        "  const int a = blockIdx.x, c = threadIdx.x;",
-        "  if (a >= N) return;",
-        "  const bool active = c < C;",
-        "  const float s = D ? 1.0f / (D[a] + 1.0f) : 1.0f;",
-        "  const float* wr = w + (int64_t)sp[a] * w_stride + c;",
-    ] + loads_g
-    for i in used:
-        _ssa(RU, i, prog.nodes[i])
-    RU.append("  float y0 = 0.0f;")
-    for b, f in enumerate(feats):
-        items = [(cc, u) for cc, u in sorted((f or {}).items()) if u is not None]
-        if items:
-            RU.append(f"  const float w{b} = active ? __ldg(wr + {b} * C) : 0.0f;")
-            for cc, u in items:
-                assert cc == 0
-                RU.append(f"  y0 = fmaf(w{b}, {_expr(u)}, y0);")
-    # Unit-seed backward SSA before readout barriers (seed g0 = 1.0f -> feature seed is w{b})
-    adj_u = {}
-
-    def add_u(u, ab):
-        name = f"d{_expr(u)}"
-        a_, b_ = ab
-        if u in adj_u:
-            RU.append(f"  {name} = fmaf({a_}, {b_}, {name});")
-        else:
-            if b_ is None:
-                RU.append(f"  float {name} = {a_};")
-            else:
-                RU.append(f"  float {name} = {a_} * {b_};")
-        adj_u[u] = name
-
-    for b, f in enumerate(feats):
-        for cc, u in sorted((f or {}).items()):
-            if u is not None:
-                assert cc == 0
-                add_u(u, (f"w{b}", None))
-    for i in reversed(used):
-        if i not in adj_u:
-            continue
-        op, da = prog.nodes[i], adj_u[i]
-        if op[0] == "mul":
-            add_u(op[1], (da, _expr(op[2])))
-            add_u(op[2], (da, _expr(op[1])))
-        elif op[0] == "lin":
-            for cc, u in op[1]:
-                add_u(u, (_literal(cc), da))
-        else:
-            for a_, b_ in op[1]:
-                add_u(a_, (da, _expr(b_)))
-                add_u(b_, (da, _expr(a_)))
-    for i in range(16):
-        if -1 - i not in adj_u:
-            RU.append(f"  const float dx{i} = 0.0f;")
-    RU.append("  float t_u = dx0 * x0;")
-    for i in range(1, 16):
-        RU.append(f"  t_u = fmaf(dx{i}, x{i}, t_u);")
-    RU += ro_block + post_tail
-
-    # ---------- Build C: gprod_ro1_euler_<sig> ----------
+    # ---------- Gradient-first Euler gprod_ro1_fused_<sig> ----------
     polys = _expand_feats(prog, feats)
     assert len(polys) == 13, len(polys)
     # Verify scalar and norm features (indices 0..8) and extract exact float32 norm constants C1, C2, C3
@@ -900,9 +830,9 @@ def _emit_ro1_lab_variants(sig, prog, feats, used, args_in, loads_g, ro_block, d
     RE = [
         "template <int MAX_B, int MIN_BLK>",
         "#if defined(LOUP_HIP)",
-        f"__global__ void __launch_bounds__(MAX_B) gprod_ro1_euler_{sig}(",
+        f"__global__ void __launch_bounds__(MAX_B) gprod_ro1_fused_{sig}(",
         "#else",
-        f"__global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_euler_{sig}(",
+        f"__global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_fused_{sig}(",
         "#endif",
         f"    {args_in}, const float* __restrict__ sc_skip16, const float* __restrict__ ro_W1,",
         "    const float* __restrict__ ro_b1, const float* __restrict__ ro_W2, float ro_act_c,",
@@ -982,22 +912,22 @@ def _emit_ro1_lab_variants(sig, prog, feats, used, args_in, loads_g, ro_block, d
         RE.append(f"  t_u = fmaf(dx{i}, x{i}, t_u);")
     RE.append(f"  const float y0 = fmaf(2.0f, P1, t_u + P2) * {_f32_hex(1.0 / 3.0)};")
     RE_body = RE[6:]
-    RE_full = RE + ro_block + post_tail
-    out_text = "\n".join(RU) + "\n\n" + "\n".join(RE_full) + "\n"
+    fp32_src = "\n".join(RE + ro_block + post_tail)
+    h2_src = ""
     if dm_half:
         RE_h2 = [
             "template <int MAX_B, int MIN_BLK>",
             "#if defined(LOUP_HIP)",
-            f"__global__ void __launch_bounds__(MAX_B) gprod_ro1_euler_h2_{sig}(",
+            f"__global__ void __launch_bounds__(MAX_B) gprod_ro1_fused_h2_{sig}(",
             "#else",
-            f"__global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_euler_h2_{sig}(",
+            f"__global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_fused_h2_{sig}(",
             "#endif",
         ] + RE_body + ro_block + post_tail_h2
-        out_text += "\n" + "\n".join(RE_h2) + "\n"
-    return out_text
+        h2_src = "\n".join(RE_h2)
+    return fp32_src, h2_src
 
 
-def _emit_so3_dd66_lab_variants(sig, prog, feats, args_in, dm_half=False):
+def _emit_so3_dd66(sig, prog, feats, args_in, dm_half=False):
     """SO(3) Clebsch-Gordan block-collapsed gprod_fwd / gprod_bwd / gprod_bwd_h2 for dd662f9d3a2b5b2b
     (29 features, lmax_in=3, lmax_out=1, nu=3). Exploits the exact algebraic identities across all 29 features:
       - Norms + x0/x1 scalars (15 features: 0..8, 13..18) collapsed into one scalar pass.
@@ -1179,9 +1109,9 @@ def _emit_so3_dd66_lab_variants(sig, prog, feats, args_in, dm_half=False):
         "  const float* wr = w + (int64_t)sp[a] * w_stride + c;",
     ]
 
-    # --- Forward kernel: gprod_fwd_so3_dd662f9d3a2b5b2b ---
+    # --- Forward kernel: gprod_fwd_dd662f9d3a2b5b2b ---
     FS = [
-        f'extern "C" __global__ void __launch_bounds__(128) gprod_fwd_so3_{sig}(',
+        f'extern "C" __global__ void __launch_bounds__(128) gprod_fwd_{sig}(',
         f"    {args_in}, {_ptr_args('y', range(2), const=False)},",
         "    const float* __restrict__ ro_w, double* __restrict__ energy) {",
     ] + head_so3 + ["  float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f;", "  if (active) {"] + loads_x + [
@@ -1443,21 +1373,18 @@ def _emit_so3_dd66_lab_variants(sig, prog, feats, args_in, dm_half=False):
         ]
         return "\n".join(L)
 
-    out_text = "\n".join(FS) + "\n\n" + _emit_bwd_so3(f"gprod_bwd_so3_{sig}", False) + "\n"
+    out_text = "\n".join(FS) + "\n\n" + _emit_bwd_so3(f"gprod_bwd_{sig}", False) + "\n"
     if dm_half:
-        out_text += "\n" + _emit_bwd_so3(f"gprod_bwd_h2_so3_{sig}", True) + "\n"
+        out_text += "\n" + _emit_bwd_so3(f"gprod_bwd_h2_{sig}", True) + "\n"
     return out_text
 
 
-def _emit_so3_00dc_lab_variants(sig, prog, feats, args_in, dm_half=False):
-    """SO(3) Clebsch-Gordan block-collapsed gprod_fwd / gprod_bwd / gprod_bwd_h2 for 00dc9085957f7969
+def _emit_so3_00dc_bwd(sig, prog, feats, args_in, dm_half=False):
+    """SO(3) Clebsch-Gordan block-collapsed gprod_bwd / gprod_bwd_h2 for 00dc9085957f7969
     (49 features, lmax_in=3, lmax_out=2, nu=3: OMOL-0, OFF23-M/L, POLAR-1-M/L).
-    Extends dd662f9d's exact SO(3) collapse (norms, T(x3), M(q)/M*(u,v), Q11, Q22, Q33) to all 20
-    l=2 features (29..48) using the symmetric polarized bilinear operator Q22_bilin(a, b) (where
-    a . Q22_bilin(b, c) is totally symmetric by the (2x2->2) 3j symbol) plus staged early stores of
-    dm0/dm1/dm2 before dQ33/dx3 and dT_dx3. Drops register pressure from 241-255 (2 blk/SM, spills
-    on h2) down to 95-96 regs (5 blk/SM, 2.5x occ, 0 spills on sm_89/90/120) and 127 regs (4 blk/SM,
-    2.0x occ, 0 spills on sm_80); forward drops from 128 regs (4 blk/SM) to 60-71 regs (7-8 blk/SM).
+    Stock gprod_fwd is kept (already 128 regs, faster than SO(3) recomputation); SO(3) bwd drops
+    register pressure from 241-255 (2 blk/SM, spills on h2) down to 95-96 regs (5 blk/SM, 2.5x occ,
+    0 spills on sm_89/90/120) and 127 regs (4 blk/SM, 2.0x occ, 0 spills on sm_80).
     Verifies exact polynomial identities for ALL 49 features against prog/feats at codegen time.
     """
     assert sig == "00dc9085957f7969" and len(feats) == 49
@@ -1698,147 +1625,7 @@ def _emit_so3_00dc_lab_variants(sig, prog, feats, args_in, dm_half=False):
         "  const float* wr = w + (int64_t)sp[a] * w_stride + c;",
     ]
 
-    # --- Forward kernel: gprod_fwd_so3_00dc9085957f7969 ---
-    FS = [
-        f'extern "C" __global__ void __launch_bounds__(128) gprod_fwd_so3_{sig}(',
-        f"    {args_in}, {_ptr_args('y', range(3), const=False)},",
-        "    const float* __restrict__ ro_w, double* __restrict__ energy) {",
-    ] + head_so3 + [
-        "  float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f, o4 = 0.0f, o5 = 0.0f, o6 = 0.0f, o7 = 0.0f, o8 = 0.0f;",
-        "  if (active) {",
-    ] + loads_x + [
-        "  {",
-        "    const float x0_2 = x0 * x0;",
-        f"    const float N1 = {lit(C1)} * fmaf(x3, x3, fmaf(x2, x2, x1 * x1));",
-        f"    const float N2 = {lit(C2)} * fmaf(x8, x8, fmaf(x7, x7, fmaf(x6, x6, fmaf(x5, x5, x4 * x4))));",
-        f"    const float N3 = {lit(C3)} * fmaf(x15, x15, fmaf(x14, x14, fmaf(x13, x13, fmaf(x12, x12, fmaf(x11, x11, fmaf(x10, x10, x9 * x9))))));",
-        "    const float w0 = __ldg(wr + 0 * C), w1 = __ldg(wr + 1 * C), w2 = __ldg(wr + 2 * C);",
-        "    const float w3 = __ldg(wr + 3 * C), w4 = __ldg(wr + 4 * C);",
-        "    const float w5 = __ldg(wr + 5 * C), w6 = __ldg(wr + 6 * C);",
-        "    const float w7 = __ldg(wr + 7 * C), w8 = __ldg(wr + 8 * C);",
-        "    o0 = fmaf(fmaf(w8, x0, w7), N3, fmaf(fmaf(w6, x0, w5), N2, fmaf(fmaf(w4, x0, w3), N1, fmaf(w2, x0 * x0_2, fmaf(w1, x0_2, w0 * x0)))));",
-        "    const float sv1 = fmaf(__ldg(wr + 17 * C), N3, fmaf(__ldg(wr + 16 * C), N2, fmaf(__ldg(wr + 15 * C), N1, fmaf(__ldg(wr + 14 * C), x0_2, fmaf(__ldg(wr + 18 * C), x0, __ldg(wr + 13 * C))))));",
-        "    o1 = sv1 * x1; o2 = sv1 * x2; o3 = sv1 * x3;",
-        "    const float sv2 = fmaf(__ldg(wr + 38 * C), N3, fmaf(__ldg(wr + 37 * C), N2, fmaf(__ldg(wr + 36 * C), N1, fmaf(__ldg(wr + 35 * C), x0_2, fmaf(__ldg(wr + 30 * C), x0, __ldg(wr + 29 * C))))));",
-        "    o4 = sv2 * x4; o5 = sv2 * x5; o6 = sv2 * x6; o7 = sv2 * x7; o8 = sv2 * x8;",
-        "  }",
-        "  {",
-    ] + _emit_M_v("x4", "x5", "x6", "x7", "x8", "x1", "x2", "x3", "b12_") + [
-        f"    const float b23_0 = fmaf(-{lit(T_A)}, x4 * x13, fmaf(-{lit(T_B)}, x4 * x15, fmaf(-{lit(T_C)}, x5 * x12, fmaf(-{lit(T_D)}, x5 * x14, fmaf({lit(T_E)}, x6 * x11, fmaf({lit(T_D)}, x7 * x10, fmaf({lit(T_B)}, x8 * x9, {lit(T_A)} * (x8 * x11))))))));",
-        f"    const float b23_1 = fmaf({lit(T_D)}, fmaf(x4, x10, x8 * x14), fmaf({lit(T_F)}, fmaf(x5, x11, x7 * x13), {lit(T_G)} * (x6 * x12)));",
-        f"    const float b23_2 = fmaf({lit(T_B)}, x4 * x9, fmaf(-{lit(T_A)}, x4 * x11, fmaf({lit(T_D)}, x5 * x10, fmaf({lit(T_E)}, x6 * x13, fmaf(-{lit(T_C)}, x7 * x12, fmaf({lit(T_D)}, x7 * x14, fmaf(-{lit(T_A)}, x8 * x13, {lit(T_B)} * (x8 * x15))))))));",
-        f"    o0 = fmaf(__ldg(wr + 11 * C) * {lit(C1)}, fmaf(x1, b23_0, fmaf(x2, b23_1, x3 * b23_2)), o0);",
-        "    const float c12 = fmaf(__ldg(wr + 19 * C), x0, __ldg(wr + 23 * C));",
-        "    const float c23 = fmaf(__ldg(wr + 26 * C), x0, __ldg(wr + 27 * C));",
-        "    const float w28 = __ldg(wr + 28 * C);",
-    ] + _emit_M_v("x4", "x5", "x6", "x7", "x8", "b23_0", "b23_1", "b23_2", "m2b_") + [
-        "    o1 = fmaf(c12, b12_0, fmaf(c23, b23_0, fmaf(w28, m2b_0, o1)));",
-        "    o2 = fmaf(c12, b12_1, fmaf(c23, b23_1, fmaf(w28, m2b_1, o2)));",
-        "    o3 = fmaf(c12, b12_2, fmaf(c23, b23_2, fmaf(w28, m2b_2, o3)));",
-        f"    const float w43 = __ldg(wr + 43 * C) * {lit(S53)}, w44 = __ldg(wr + 44 * C) * {lit(S53)};",
-        "    const float v43_0 = fmaf(w43, b12_0, w44 * b23_0);",
-        "    const float v43_1 = fmaf(w43, b12_1, w44 * b23_1);",
-        "    const float v43_2 = fmaf(w43, b12_2, w44 * b23_2);",
-        f"    o4 = fmaf({lit(MB)}, fmaf(v43_0, x3, v43_2 * x1), o4);",
-        f"    o5 = fmaf({lit(MB)}, fmaf(v43_0, x2, v43_1 * x1), o5);",
-        f"    o6 = fmaf({lit(MA)}, fmaf(2.0f * v43_1, x2, -fmaf(v43_0, x1, v43_2 * x3)), o6);",
-        f"    o7 = fmaf({lit(MB)}, fmaf(v43_1, x3, v43_2 * x2), o7);",
-        f"    o8 = fmaf({lit(MB)}, fmaf(v43_2, x3, -v43_0 * x1), o8);",
-        f"    const float w45 = __ldg(wr + 45 * C) * {lit(S53)}, w46 = __ldg(wr + 46 * C) * {lit(S53)};",
-        "    const float v45_0 = fmaf(w45, b12_0, w46 * b23_0);",
-        "    const float v45_1 = fmaf(w45, b12_1, w46 * b23_1);",
-        "    const float v45_2 = fmaf(w45, b12_2, w46 * b23_2);",
-    ] + _emit_Tt_v("v45_0", "v45_1", "v45_2", "tv45_") + [
-        "    o4 += tv45_0; o5 += tv45_1; o6 += tv45_2; o7 += tv45_3; o8 += tv45_4;",
-        "  }",
-        "  {",
-        "    {",
-    ] + _emit_Tt_v("x1", "x2", "x3", "q13_", "      ") + [
-        f"      const float c32 = {lit(S53)} * fmaf(__ldg(wr + 40 * C), x0, __ldg(wr + 32 * C));",
-        f"      const float c47 = {lit(S53)} * __ldg(wr + 47 * C);",
-        "      o4 = fmaf(c32, q13_0, o4); o5 = fmaf(c32, q13_1, o5); o6 = fmaf(c32, q13_2, o6); o7 = fmaf(c32, q13_3, o7); o8 = fmaf(c32, q13_4, o8);",
-        f"      o4 = fmaf(c47, fmaf({lit(0.5*Q22_B)}, fmaf(q13_1, x7, q13_3 * x5), -{lit(0.5*Q22_A)} * fmaf(q13_0, x6, q13_2 * x4)), o4);",
-        f"      o5 = fmaf(c47, fmaf({lit(0.5*Q22_B)}, fmaf(q13_0, x7, fmaf(q13_3, x4, -fmaf(q13_1, x8, q13_4 * x5))), {lit(0.5*Q22_C)} * fmaf(q13_1, x6, q13_2 * x5)), o5);",
-        f"      o6 = fmaf(c47, fmaf({lit(Q22_C)}, fmaf(q13_2, x6, -fmaf(q13_0, x4, q13_4 * x8)), {lit(Q22_D)} * fmaf(q13_1, x5, q13_3 * x7)), o6);",
-        f"      o7 = fmaf(c47, fmaf({lit(0.5*Q22_B)}, fmaf(q13_0, x5, fmaf(q13_1, x4, fmaf(q13_3, x8, q13_4 * x7))), {lit(0.5*Q22_C)} * fmaf(q13_2, x7, q13_3 * x6)), o7);",
-        f"      o8 = fmaf(c47, fmaf({lit(Q22_E)}, fmaf(q13_3, x7, -q13_1 * x5), -{lit(0.5*Q22_A)} * fmaf(q13_2, x8, q13_4 * x6)), o8);",
-        "    }",
-        "    float qt0, qt1, qt2, qt3, qt4;",
-        "    float qm0, qm1, qm2, qm3, qm4;",
-        "    {",
-        f"      const float q0 = {lit(S2)} * (x1 * x3);",
-        f"      const float q1 = {lit(S2)} * (x1 * x2);",
-        f"      const float q2 = fmaf({lit(C11_B)}, x2 * x2, -{lit(C11_A)} * fmaf(x1, x1, x3 * x3));",
-        f"      const float q3 = {lit(S2)} * (x2 * x3);",
-        f"      const float q4 = {lit(S2H)} * fmaf(x3, x3, -x1 * x1);",
-        f"      o0 = fmaf(__ldg(wr + 9 * C) * {lit(C2)}, fmaf(x4, q0, fmaf(x5, q1, fmaf(x6, q2, fmaf(x7, q3, x8 * q4)))), o0);",
-        "      const float w20 = __ldg(wr + 20 * C);",
-        "      qt0 = w20 * q0; qt1 = w20 * q1; qt2 = w20 * q2; qt3 = w20 * q3; qt4 = w20 * q4;",
-        "      const float c31 = fmaf(__ldg(wr + 39 * C), x0, __ldg(wr + 31 * C));",
-        "      o4 = fmaf(c31, q0, o4); o5 = fmaf(c31, q1, o5); o6 = fmaf(c31, q2, o6); o7 = fmaf(c31, q3, o7); o8 = fmaf(c31, q4, o8);",
-        "    }",
-        "    {",
-        f"      const float q0 = fmaf({lit(Q22_B)}, x5 * x7, -{lit(Q22_A)} * (x4 * x6));",
-        f"      const float q1 = fmaf({lit(Q22_B)}, fmaf(x4, x7, -x5 * x8), {lit(Q22_C)} * (x5 * x6));",
-        f"      const float q2 = fmaf({lit(Q22_C)}, fmaf(x6, x6, -fmaf(x4, x4, x8 * x8)), {lit(Q22_D)} * fmaf(x5, x5, x7 * x7));",
-        f"      const float q3 = fmaf({lit(Q22_B)}, fmaf(x4, x5, x7 * x8), {lit(Q22_C)} * (x6 * x7));",
-        f"      const float q4 = fmaf({lit(Q22_E)}, fmaf(x7, x7, -x5 * x5), -{lit(Q22_A)} * (x6 * x8));",
-        f"      o0 = fmaf(__ldg(wr + 10 * C) * {lit(C2)}, fmaf(x4, q0, fmaf(x5, q1, fmaf(x6, q2, fmaf(x7, q3, x8 * q4)))), o0);",
-        "      const float w21 = __ldg(wr + 21 * C), w24 = __ldg(wr + 24 * C);",
-        "      qm0 = w21 * q0; qm1 = w21 * q1; qm2 = w21 * q2; qm3 = w21 * q3; qm4 = w21 * q4;",
-        "      qt0 = fmaf(w24, q0, qt0); qt1 = fmaf(w24, q1, qt1); qt2 = fmaf(w24, q2, qt2); qt3 = fmaf(w24, q3, qt3); qt4 = fmaf(w24, q4, qt4);",
-        "      const float c33 = fmaf(__ldg(wr + 41 * C), x0, __ldg(wr + 33 * C));",
-        "      o4 = fmaf(c33, q0, o4); o5 = fmaf(c33, q1, o5); o6 = fmaf(c33, q2, o6); o7 = fmaf(c33, q3, o7); o8 = fmaf(c33, q4, o8);",
-        "    }",
-        "    {",
-        f"      const float q0 = fmaf({lit(Q33_A)}, fmaf(x11, x15, -x9 * x13), fmaf(-{lit(Q33_B)}, x10 * x12, {lit(Q33_C)} * (x11 * x13)));",
-        f"      const float q1 = fmaf({lit(Q33_D)}, fmaf(x9, x14, -x10 * x15), fmaf({lit(Q33_E)}, fmaf(x10, x13, -x11 * x14), {lit(Q33_F)} * (x11 * x12)));",
-        f"      const float q2 = fmaf(-{lit(Q33_G)}, fmaf(x9, x9, x15 * x15), fmaf({lit(Q33_H)}, fmaf(x11, x11, x13 * x13), {lit(Q33_I)} * (x12 * x12)));",
-        f"      const float q3 = fmaf({lit(Q33_D)}, fmaf(x9, x10, x14 * x15), fmaf({lit(Q33_E)}, fmaf(x10, x11, x13 * x14), {lit(Q33_F)} * (x12 * x13)));",
-        f"      const float q4 = fmaf(-{lit(Q33_A)}, fmaf(x9, x11, x13 * x15), fmaf({lit(Q33_J)}, fmaf(x13, x13, -x11 * x11), -{lit(Q33_B)} * (x12 * x14)));",
-        f"      o0 = fmaf(__ldg(wr + 12 * C) * {lit(C2)}, fmaf(x4, q0, fmaf(x5, q1, fmaf(x6, q2, fmaf(x7, q3, x8 * q4)))), o0);",
-        "      const float w22 = __ldg(wr + 22 * C), w25 = __ldg(wr + 25 * C);",
-        "      qm0 = fmaf(w22, q0, qm0); qm1 = fmaf(w22, q1, qm1); qm2 = fmaf(w22, q2, qm2); qm3 = fmaf(w22, q3, qm3); qm4 = fmaf(w22, q4, qm4);",
-        "      qt0 = fmaf(w25, q0, qt0); qt1 = fmaf(w25, q1, qt1); qt2 = fmaf(w25, q2, qt2); qt3 = fmaf(w25, q3, qt3); qt4 = fmaf(w25, q4, qt4);",
-        "      const float c34 = fmaf(__ldg(wr + 42 * C), x0, __ldg(wr + 34 * C));",
-        "      const float w48 = __ldg(wr + 48 * C);",
-        "      o4 = fmaf(c34, q0, o4); o5 = fmaf(c34, q1, o5); o6 = fmaf(c34, q2, o6); o7 = fmaf(c34, q3, o7); o8 = fmaf(c34, q4, o8);",
-        f"      o4 = fmaf(w48, fmaf({lit(0.5*Q22_B)}, fmaf(q1, x7, q3 * x5), -{lit(0.5*Q22_A)} * fmaf(q0, x6, q2 * x4)), o4);",
-        f"      o5 = fmaf(w48, fmaf({lit(0.5*Q22_B)}, fmaf(q0, x7, fmaf(q3, x4, -fmaf(q1, x8, q4 * x5))), {lit(0.5*Q22_C)} * fmaf(q1, x6, q2 * x5)), o5);",
-        f"      o6 = fmaf(w48, fmaf({lit(Q22_C)}, fmaf(q2, x6, -fmaf(q0, x4, q4 * x8)), {lit(Q22_D)} * fmaf(q1, x5, q3 * x7)), o6);",
-        f"      o7 = fmaf(w48, fmaf({lit(0.5*Q22_B)}, fmaf(q0, x5, fmaf(q1, x4, fmaf(q3, x8, q4 * x7))), {lit(0.5*Q22_C)} * fmaf(q2, x7, q3 * x6)), o7);",
-        f"      o8 = fmaf(w48, fmaf({lit(Q22_E)}, fmaf(q3, x7, -q1 * x5), -{lit(0.5*Q22_A)} * fmaf(q2, x8, q4 * x6)), o8);",
-        "    }",
-        "    y0[((int64_t)a * 1 + 0) * C + c] = o0;",
-        "    y2[((int64_t)a * 5 + 0) * C + c] = o4;",
-        "    y2[((int64_t)a * 5 + 1) * C + c] = o5;",
-        "    y2[((int64_t)a * 5 + 2) * C + c] = o6;",
-        "    y2[((int64_t)a * 5 + 3) * C + c] = o7;",
-        "    y2[((int64_t)a * 5 + 4) * C + c] = o8;",
-    ] + _emit_M_v("qm0", "qm1", "qm2", "qm3", "qm4", "x1", "x2", "x3", "mqm_") + _emit_T_q("qt", "tqt_") + [
-        "    o1 += mqm_0 + tqt_0; o2 += mqm_1 + tqt_1; o3 += mqm_2 + tqt_2;",
-        "  }",
-        "  y1[((int64_t)a * 3 + 0) * C + c] = o1;",
-        "  y1[((int64_t)a * 3 + 1) * C + c] = o2;",
-        "  y1[((int64_t)a * 3 + 2) * C + c] = o3;",
-        "  }",
-        "  if (ro_w) {",
-        "    double e = active ? (double)o0 * (double)__ldg(ro_w + c) : 0.0;",
-        "    #pragma unroll",
-        "    for (int off = 16; off > 0; off >>= 1) e += loup_shfl_xor32(e, off);",
-        "    __shared__ double s_e[4];",
-        "    if ((threadIdx.x & 31) == 0) s_e[threadIdx.x >> 5] = e;",
-        "    __syncthreads();",
-        "    if (threadIdx.x == 0) {",
-        "      double t = 0.0;",
-        "      for (int i = 0; i < (int)(blockDim.x >> 5); ++i) t += s_e[i];",
-        "      atomicAdd(energy, t);",
-        "    }",
-        "  }",
-        "}",
-    ]
-
-    # --- Backward kernels (FP32 and h2) ---
+    # --- Backward kernels (FP32 and h2; stock gprod_fwd kept) ---
     def _emit_bwd_so3_00dc(name, h2_out):
         def _st(l, m, var, pfx="      "):
             idx = f"((int64_t)a * {2 * l + 1} + {m}) * C + c"
@@ -2067,7 +1854,7 @@ def _emit_so3_00dc_lab_variants(sig, prog, feats, args_in, dm_half=False):
         ]
         return "\n".join(L)
 
-    out_text = "\n".join(FS) + "\n\n" + _emit_bwd_so3_00dc(f"gprod_bwd_so3_{sig}", False) + "\n"
+    out_text = _emit_bwd_so3_00dc(f"gprod_bwd_{sig}", False) + "\n"
     if dm_half:
-        out_text += "\n" + _emit_bwd_so3_00dc(f"gprod_bwd_h2_so3_{sig}", True) + "\n"
+        out_text += "\n" + _emit_bwd_so3_00dc(f"gprod_bwd_h2_{sig}", True) + "\n"
     return out_text

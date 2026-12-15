@@ -9,9 +9,6 @@ struct GProdKernels { const char* sig; int lmax_out; int segments_w; const void*
 // LOUP_W2T_HALF (src/hgemm2.cu): the library's own product kernels that store the input gradients dm_l as two
 // binary16 panels (loup_store_h2), with the arguments of bwd / ro1_*; not part of the kernel plugins' ABI.
 struct GProdH2Kernels { const char* sig; const void* bwd; const void* ro1_128; const void* ro1_256; const void* ro1_512; };
-// Plan 1C (LOUP_LAB_PRODUCT=unit|euler|euler_h2) & SO(3) block collapse (LOUP_LAB_PROD_SO3=1|fwd|bwd):
-// library-internal lab product variants for verified signatures; not part of the kernel plugins' ABI.
-struct GProdLabKernels { const char* sig; const void* unit_128; const void* unit_256; const void* unit_512; const void* euler_128; const void* euler_256; const void* euler_512; const void* euler_h2_128; const void* euler_h2_256; const void* euler_h2_512; const void* fwd_so3; const void* bwd_so3; const void* bwd_h2_so3; };
 
 namespace loup {
 // JIT conv kernels of one layer (GenericModel::setup_jit): fwd[kernel][preloc], bwd[kernel][want_dx][preloc]; kernel
@@ -19,7 +16,6 @@ namespace loup {
 struct ConvJit { const void* fwd[2][2] = {}; const void* bwd[2][2][2] = {}; };
 const GProdKernels* find_gprod(const char* sig);
 const GProdH2Kernels* find_gprod_h2(const char* sig);
-const GProdLabKernels* find_gprod_lab(const char* sig);
 void launch_conv_fwd(int lx, cudaStream_t st, int N, int C, int S, int I, const SplineGrid& sg, int perm, int psym,
                      const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
                      bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,
@@ -44,7 +40,7 @@ void launch_prod_ro1_fused(const GProdKernels* k, cudaStream_t st, int N, int C,
                            const float* w, int64_t w_stride, const int* sp, const float* sc_skip16,
                            const float* ro_W1, const float* ro_b1, const float* ro_W2, float ro_act_c,
                            float* d_hidden16, double* out_energy, float* const* dm, float* dD,
-                           bool scalar_only = false, int lab_mode = 0, const GProdLabKernels* lab = nullptr);
+                           bool scalar_only = false);
 void launch_prod_ro1c_fused(const GProdKernels* k, cudaStream_t st, int N, int C, int n_ang, const int* wl,
                             const int* pos, float* const* m, const float* D, const float* w, int64_t w_stride,
                             const int* sp, const float* sc_skip16, const float* ro_W1, const float* ro_b1,

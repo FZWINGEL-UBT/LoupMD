@@ -24,7 +24,7 @@ from pathlib import Path
 os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # the repository root: the loupmd package
-from loupmd.export.gen_product import LAB_PRODUCT_SIGS, LAB_SO3_SIGS, emit_product  # noqa: E402
+from loupmd.export.gen_product import EULER_RO1_SIGS, emit_product  # noqa: E402
 
 np = sp = torch = o3 = eg = None
 
@@ -1562,12 +1562,6 @@ const GProdH2Kernels* find_gprod_h2(const char* sig) {
     return nullptr;
 }
 
-const GProdLabKernels* find_gprod_lab(const char* sig) {
-    for (const auto& k : kGProdLab)
-        if (std::strcmp(k.sig, sig) == 0) return &k;
-    return nullptr;
-}
-
 // S64: conv forward variants (tuned per system by GenericModel::tune_conv_variants): lx 1 at C 128 has three on CUDA
 // (0: one receiver/block paired, 1: unpaired, 2: five receivers/640-thread block via bar.sync). On HIP only R = 1
 // variants (0 and 1) are enabled so partial named barriers are never used.
@@ -1877,26 +1871,15 @@ void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, i
 void launch_prod_ro1_fused(const GProdKernels* k, cudaStream_t st, int N, int C, float* const* m, const float* D,
                            const float* w, int64_t w_stride, const int* sp, const float* sc_skip16,
                            const float* ro_W1, const float* ro_b1, const float* ro_W2, float ro_act_c,
-                           float* d_hidden16, double* out_energy, float* const* dm, float* dD, bool scalar_only,
-                           int lab_mode, const GProdLabKernels* lab) {
+                           float* d_hidden16, double* out_energy, float* const* dm, float* dD, bool scalar_only) {
     void* args[] = {&N,          &C,           (void*)&m[0], (void*)&m[1],  (void*)&m[2], (void*)&m[3], &D,
                     &w,          &w_stride,    &sp,          &sc_skip16,    &ro_W1,       &ro_b1,       &ro_W2,
                     &ro_act_c,   &d_hidden16,  &out_energy,  (void*)&dm[0], (void*)&dm[1], (void*)&dm[2],
                     (void*)&dm[3], &dD};
     // S127: scalar_only = the layer's message has only its scalar part (S125), the zero-propagated kernel
     const int blk = ((C + 31) / 32) * 32;
-    const void* fn = nullptr;
-    if (!scalar_only && lab && lab_mode == 1) {
-        fn = (blk <= 128) ? lab->unit_128 : (blk <= 256) ? lab->unit_256 : lab->unit_512;
-    } else if (!scalar_only && lab && lab_mode == 2) {
-        fn = (blk <= 128) ? lab->euler_128 : (blk <= 256) ? lab->euler_256 : lab->euler_512;
-    } else if (!scalar_only && lab && lab_mode == 3) {
-        fn = (blk <= 128) ? lab->euler_h2_128 : (blk <= 256) ? lab->euler_h2_256 : lab->euler_h2_512;
-    }
-    if (!fn) {
-        fn = scalar_only ? ((blk <= 128) ? k->ro1s_128 : (blk <= 256) ? k->ro1s_256 : k->ro1s_512)
-                         : ((blk <= 128) ? k->ro1_128 : (blk <= 256) ? k->ro1_256 : k->ro1_512);
-    }
+    const void* fn = scalar_only ? ((blk <= 128) ? k->ro1s_128 : (blk <= 256) ? k->ro1s_256 : k->ro1s_512)
+                                 : ((blk <= 128) ? k->ro1_128 : (blk <= 256) ? k->ro1_256 : k->ro1_512);
     check_cuda(jit::launch_any(fn, dim3(N), dim3(blk), args, 0, st));
 }
 
@@ -2121,7 +2104,7 @@ def main():
                 prog = Program(sh[0])
                 prog.nodes = _decode_nodes(it["nodes"])
                 feats = [({int(k): v for k, v in f.items()} if f else {}) for f in it["feats"]]
-                src, lo = emit_product(it["sig"], prog, feats, sh, dm_half=True, lab_variants=True)
+                src, lo = emit_product(it["sig"], prog, feats, sh, dm_half=True)
                 items.append({"idx": it["idx"], "sig": it["sig"], "lo": int(lo), "segw": int(sh[1]), "src": src})
             mc_emit[mpath.name] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "items": items}
             dirty_emit = True
@@ -2166,12 +2149,6 @@ def main():
         "// binary16 panels (loup_store_h2), with the arguments of bwd / ro1_*; not part of the kernel plugins' ABI.",
         "struct GProdH2Kernels { const char* sig; const void* bwd; const void* ro1_128; const void* ro1_256; "
         "const void* ro1_512; };",
-        "// Plan 1C (LOUP_LAB_PRODUCT=unit|euler|euler_h2) & SO(3) block collapse (LOUP_LAB_PROD_SO3=1|fwd|bwd):",
-        "// library-internal lab product variants for verified signatures; not part of the kernel plugins' ABI.",
-        "struct GProdLabKernels { const char* sig; const void* unit_128; const void* unit_256; const void* unit_512; "
-        "const void* euler_128; const void* euler_256; const void* euler_512; "
-        "const void* euler_h2_128; const void* euler_h2_256; const void* euler_h2_512; "
-        "const void* fwd_so3; const void* bwd_so3; const void* bwd_h2_so3; };",
         "",
         "namespace loup {",
         "// JIT conv kernels of one layer (GenericModel::setup_jit): fwd[kernel][preloc], bwd[kernel][want_dx][preloc]; kernel",
@@ -2179,7 +2156,6 @@ def main():
         "struct ConvJit { const void* fwd[2][2] = {}; const void* bwd[2][2][2] = {}; };",
         "const GProdKernels* find_gprod(const char* sig);",
         "const GProdH2Kernels* find_gprod_h2(const char* sig);",
-        "const GProdLabKernels* find_gprod_lab(const char* sig);",
         "void launch_conv_fwd(int lx, cudaStream_t st, int N, int C, int S, int I, const SplineGrid& sg, int perm, int psym,",
         "                     const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,",
         "                     bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,",
@@ -2204,7 +2180,7 @@ def main():
         "                           const float* w, int64_t w_stride, const int* sp, const float* sc_skip16,",
         "                           const float* ro_W1, const float* ro_b1, const float* ro_W2, float ro_act_c,",
         "                           float* d_hidden16, double* out_energy, float* const* dm, float* dD,",
-        "                           bool scalar_only = false, int lab_mode = 0, const GProdLabKernels* lab = nullptr);",
+        "                           bool scalar_only = false);",
         "void launch_prod_ro1c_fused(const GProdKernels* k, cudaStream_t st, int N, int C, int n_ang, const int* wl,",
         "                            const int* pos, float* const* m, const float* D, const float* w, int64_t w_stride,",
         "                            const int* sp, const float* sc_skip16, const float* ro_W1, const float* ro_b1,",
@@ -2232,10 +2208,15 @@ def main():
     ] + prod_parts + [
         "static const GProdKernels kGProd[] = {",
     ]
+    def _ro1_bounds(sig_v, variant):
+        if variant == "ro1" and sig_v in EULER_RO1_SIGS:
+            return ((128, 8), (256, 4), (512, 2))
+        return ((128, 4), (256, 2), (512, 1))
+
     for sig, lo, segw in table:
         if lo == 0:
             ro = ", ".join(f"(const void*)gprod_{v}_fused_{sig}<{c}, {b}>" for v in ("ro1", "ro1s", "ro1c")
-                           for c, b in ((128, 4), (256, 2), (512, 1)))
+                           for c, b in _ro1_bounds(sig, v))
         else:
             ro = ", ".join(["nullptr"] * 9)
         cu_parts.append(f'    {{"{sig}", {lo}, {segw}, (const void*)gprod_fwd_{sig}, (const void*)gprod_bwd_{sig}, {ro}, '
@@ -2244,24 +2225,10 @@ def main():
     cu_parts.append("static const GProdH2Kernels kGProdH2[] = {")
     for sig, lo, segw in table:
         if lo == 0:
-            ro = ", ".join(f"(const void*)gprod_ro1_fused_h2_{sig}<{c}, {b}>" for c, b in ((128, 4), (256, 2), (512, 1)))
+            ro = ", ".join(f"(const void*)gprod_ro1_fused_h2_{sig}<{c}, {b}>" for c, b in _ro1_bounds(sig, "ro1"))
         else:
             ro = ", ".join(["nullptr"] * 3)
         cu_parts.append(f'    {{"{sig}", (const void*)gprod_bwd_h2_{sig}, {ro}}},')
-    cu_parts.append("};")
-    cu_parts.append("static const GProdLabKernels kGProdLab[] = {")
-    for sig, lo, segw in table:
-        if lo == 0 and sig in LAB_PRODUCT_SIGS:
-            ru = ", ".join(f"(const void*)gprod_ro1_unit_{sig}<{c}, {b}>" for c, b in ((128, 4), (256, 2), (512, 1)))
-            re_ = ", ".join(f"(const void*)gprod_ro1_euler_{sig}<{c}, {b}>" for c, b in ((128, 8), (256, 4), (512, 2)))
-            rh_ = ", ".join(f"(const void*)gprod_ro1_euler_h2_{sig}<{c}, {b}>" for c, b in ((128, 8), (256, 4), (512, 2)))
-            cu_parts.append(f'    {{"{sig}", {ru}, {re_}, {rh_}, nullptr, nullptr, nullptr}},')
-        elif sig in LAB_SO3_SIGS:
-            n9 = ", ".join(["nullptr"] * 9)
-            cu_parts.append(
-                f'    {{"{sig}", {n9}, (const void*)gprod_fwd_so3_{sig}, (const void*)gprod_bwd_so3_{sig}, '
-                f'(const void*)gprod_bwd_h2_so3_{sig}}},'
-            )
     cu_parts.append("};")
     cu_parts.append(_LAUNCHERS_CPP)
     cu_text = "\n".join(cu_parts) + "\n"
@@ -2333,8 +2300,11 @@ def write_plugins(model_path: Path, out_dir: Path):
         done.add(sig)
         src, lo = emit_product(sig, prog, feats, sh)
         if lo == 0:  # as the library's own table (kGProd)
-            ro = ", ".join(f"(const void*)gprod_{v}_fused_{sig}<{c}, {b}>" for v in ("ro1", "ro1s", "ro1c")
-                           for c, b in ((128, 4), (256, 2), (512, 1)))
+            ro = ", ".join(
+                f"(const void*)gprod_{v}_fused_{sig}<{c}, {b}>" for v in ("ro1", "ro1s", "ro1c")
+                for c, b in (((128, 8), (256, 4), (512, 2)) if (v == "ro1" and sig in EULER_RO1_SIGS)
+                             else ((128, 4), (256, 2), (512, 1)))
+            )
         else:
             ro = ", ".join(["nullptr"] * 9)
         text = "\n".join([
