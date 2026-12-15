@@ -134,8 +134,56 @@ the inward skin.
 `gate0b/s1_sh4.cuh` contain the Gate 0 **v2** SASS/register optimizations
 (**P14-SIMT8 123 → 80 regs, S1-A bwd 145/153 → 96/111 regs, P14-TC
 HMMA 4 → 2, all `STACK = 0 B`**, verified on local `sm_120`).
-sm_89 verification is appended below when the v2 workstation runs complete.
+sm_89 verification is appended below — note it does **not** confirm `STACK = 0` on sm_89.
 
-## Gate 0 v2 — sm_89 Ada verification
+## Gate 0 v2 — sm_89 Ada verification (2026-12-15, leto/leeloo)
 
-_Pending workstation v2 runs (appended on completion)._
+Built in `/mnt/homes/zwingel/loup-f-gate0-v2/build/sm_89/` (fresh root,
+shared NFS) with `make NVCC=<benchmark toolchain nvcc 13.2> ARCH=sm_89 all census`
+(the prescribed `miniconda3/envs/loup_cuda128` PATH entry does not exist on
+the workstations; the proven toolchain-bin PATH fix was used, gcc 13.4).
+Both hosts idle (`0% 0%`, 20010 MiB free, zero shared compute apps);
+`gate0a --smoke` and `gate0b --smoke` **ALL PASS** (exit 0), benches
+`--seconds 3.0` DONE (leto 22:02:50→22:12:29, leeloo 22:02:51→22:17:26 CET;
+during-run snapshots in `run-*-v2.smi.log`, power ≤130 W, clocks ≤2385 MHz).
+
+**Census verdict: FAIL on sm_89** (contrary to the local sm_120 result).
+`make census` exits 2: the four production P14-SIMT kernels reach the
+claimed `REG:80` but spill `STACK:8` (fwd, sw=prod-off variants) /
+`STACK:16` (sw=prod-on), `LOCAL:0`:
+
+```
+FAIL: non-zero stack in production kernel of gate0a_b2p14:
+k_b2p_simt<14,0,true,16,false>: REG:80 STACK:8
+k_b2p_simt<14,0,true,8,false>:  REG:80 STACK:8
+k_b2p_simt<14,1,true,16,false>: REG:80 STACK:16
+k_b2p_simt<14,1,true,8,false>:  REG:80 STACK:16
+```
+
+All Gate 0B production kernels are `STACK:0` by census inspection
+(non-zero STACK elsewhere is only exempt `fp64_ref` / Gate 0C code).
+Observed sm_89 register counts (v1 → v2): P14-SIMT prod `127/126 → 80`;
+P14-TC `72–78 → 71–80` with `SHARED 7168 → 8448` B and HMMA halved
+(SASS total `40 → 20`, i.e. 4 → 2 per TC kernel); S1 bwd prod
+(`k_s1_dual_bwd`, all layouts/regimes) `96–128 → 94–125` regs but
+`SHARED 1280–1728 → 9472–9920` B on the RegB variants. The sm_120-local
+claims (SIMT8 `123 → 80`, S1-A bwd `145/153 → 96/111`, `STACK=0`) do **not**
+transfer verbatim to sm_89.
+
+**Speed (v2 vs v1, speedup = v1/v2 ns/at; >1 means v2 faster): v2 is not
+faster on sm_89 Ada.** Gate 0A (50 cells): geomean `0.968×`, median
+`0.991×` — P14-SIMT8 geomean `0.893×` (0.81–0.95×, i.e. 6–23% slower,
+worst N=5000/M=64), P14-SIMT16 `0.954×`, P14-TC `0.986×`, P16-TC `1.009×`,
+P8-SIMT8 `1.001×` (unchanged). Headline N=40000: SIMT8 `1.940 → 2.061`
+(M=18) and `2.192 → 2.318` (M=22) ns/at; P14-TC `4.032 → 4.039` / `4.166 →
+4.167`. Gate 0B (90 cells): geomean **`0.600×`** — v2 is ~1.67× slower
+everywhere (RegA-Direct `0.677×`, RegB-PairGate `0.571×`, RegB-FactL1
+`0.560×`; range 0.48–0.81×). E.g. N=40000 S=89 S1-A RegB-PairGate
+`20.594 → 39.431` ns/at, S1-B `19.222 → 35.293`; the v1 RegB crossover win
+at S=89 is gone in v2 on sm_89.
+
+**Decision:** do **not** promote Gate 0 v2 kernels for sm_89 as-is.
+v1 remains the sm_89/sm_86 reference. v2 needs the SIMT stack spill
+eliminated and the S1 RegB shared-memory blow-up (→ ~9.5–9.9 KB) fixed,
+then re-censused (`STACK=0`) and re-benched on sm_89 before adoption.
+Full v2 logs: `/mnt/homes/zwingel/loup-f-gate0-v2/logs/{census-sm_89-v2-leto,run-leto-v2,run-leeloo-v2}.log`.
