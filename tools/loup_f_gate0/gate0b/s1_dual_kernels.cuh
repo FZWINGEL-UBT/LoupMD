@@ -26,6 +26,7 @@
 #include "../common/cuda_helpers.cuh"
 #include "../common/spline_lut.hpp"
 #include "s1_sh4.cuh"
+#include <type_traits>
 
 namespace loup_f {
 
@@ -166,7 +167,10 @@ __device__ __forceinline__ void eval_s1_radial(
 //    0 SMEM atomics, per-Z lmax(Z) early-exit, packs scaled FP16 dG1 directly!
 //    (Fuses invariant energy E1_i + adjoint dG1 pack for end-to-end Gate 0B check.)
 // ============================================================================
-template <int KIND, int REGIME>
+// Native MD supplies analytic radial coefficients and FP32 site state,
+// bypassing the Gate 0 quadratic test readout and packed-gradient storage.
+struct PackedS1 {};
+template <int KIND, int REGIME, class Geometry = PackedS1>
 __global__ void __launch_bounds__(64, 2) k_s1_dual_fwd(
     int N,
     const int* __restrict__ row1,
@@ -179,8 +183,10 @@ __global__ void __launch_bounds__(64, 2) k_s1_dual_fwd(
     const float* __restrict__ W_inv,        // [S * RTOT * CG] O(3)-invariant weights
     float* __restrict__ E1_out,             // [N]
     uint4* __restrict__ dG1_h16_out,        // [CG, N, M1_U4]
-    float* __restrict__ dG1_sig_out)        // [N] (only used when SEP_SIG = true, i.e. S1-B)
+    float* __restrict__ dG1_sig_out,        // [N] (only used when SEP_SIG = true, i.e. S1-B)
+    Geometry geometry = {})
 {
+    constexpr bool native = !std::is_same_v<Geometry, PackedS1>;
     using Cfg = S1Cfg<KIND>;
     constexpr int M1     = Cfg::M1;
     constexpr int M1_STR = Cfg::M1_STR;
@@ -200,8 +206,12 @@ __global__ void __launch_bounds__(64, 2) k_s1_dual_fwd(
     const bool valid = (i < N);
     if (((blockIdx.x << 2) + (a_slot & ~1)) >= N) return;
 
-    float4 ri = valid ? __ldg(&pos_s[i]) : make_float4(0.f, 0.f, 0.f, 0.f);
-    int spi   = valid ? (int)__float_as_uint(ri.w) : d_S1C.n_sp;
+    float4 ri{};
+    int spi = d_S1C.n_sp;
+    if (valid) {
+        if constexpr (native) spi = geometry.species[i];
+        else { ri = __ldg(&pos_s[i]); spi = (int)__float_as_uint(ri.w); }
+    }
     const bool live_i = valid && (spi < d_S1C.n_sp);
 
     const int lmax_i = live_i ? d_S1C.sp_lmax[spi] : 0;
@@ -225,17 +235,24 @@ __global__ void __launch_bounds__(64, 2) k_s1_dual_fwd(
         int spj_loc = -1;
 
         if (live_i && k < cnt) {
-            const uint32_t eid = __ldg(&col1[e_beg + off + k]);
-            const int j  = (int)(eid >> 5);
-            const int sc = (int)(eid & 31u);
-            const float4 rj = __ldg(&pos_s[j]);
-            const float4 sh = d_S1C.shifts[sc];
-            const float dx = (rj.x + sh.x) - ri.x;
-            const float dy = (rj.y + sh.y) - ri.y;
-            const float dz = (rj.z + sh.z) - ri.z;
+            const int e = e_beg + off + k;
+            const uint32_t eid = __ldg(&col1[e]);
+            float dx, dy, dz;
+            int spj;
+            if constexpr (native) {
+                const float4 v = geometry.vec[e];
+                dx = v.x; dy = v.y; dz = v.z;
+                spj = geometry.species[eid];
+            } else {
+                const float4 rj = __ldg(&pos_s[eid >> 5]);
+                const float4 sh = d_S1C.shifts[eid & 31u];
+                dx = (rj.x + sh.x) - ri.x;
+                dy = (rj.y + sh.y) - ri.y;
+                dz = (rj.z + sh.z) - ri.z;
+                spj = (int)__float_as_uint(rj.w);
+            }
             const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
             if (r2 > 1e-12f && r2 < rc1_2) {
-                const int spj = (int)__float_as_uint(rj.w);
                 spj_loc = spj;
                 const float invr = rsqrtf(r2);
                 const float ux = dx * invr, uy = dy * invr, uz = dz * invr;
@@ -245,7 +262,8 @@ __global__ void __launch_bounds__(64, 2) k_s1_dual_fwd(
                 const float xi = xf - (float)lk;
 
                 float pv[Cfg::RTOT], dp_dum[Cfg::RTOT];
-                eval_s1_radial<Cfg, REGIME, false>(
+                if constexpr (native) geometry.template radial<Cfg::RTOT>(spi, spj, r2, pv, dp_dum);
+                else eval_s1_radial<Cfg, REGIME, false>(
                     spi, spj, lk, xi, lut_pair_h16, lut_basis_h16, g_pair_h16, psi_sp_h16, pv, dp_dum);
 
                 float* dst = sm[a_slot].A[k];
@@ -322,6 +340,17 @@ __global__ void __launch_bounds__(64, 2) k_s1_dual_fwd(
             }
         }
         LF_WSYNC();
+    }
+
+    if constexpr (native) {
+        if (live_i) {
+            #pragma unroll
+            for (int q = 0; q < N_ACC; ++q) {
+                const int m = k + (q << 4);
+                if (m < N_TOT) geometry.env[(size_t)i * N_TOT + m] = acc[q];
+            }
+        }
+        return;
     }
 
     // Store G1 into SMEM union, compute E1_i and dG1_i = W_inv * G1_i, pack to FP16 uint4!
@@ -418,7 +447,7 @@ __global__ void __launch_bounds__(64, 2) k_s1_dual_fwd(
 // 2. k_s1_dual_bwd: 64 thr/CTA (4 atoms/CTA, 16 lanes/atom), ZERO FORCE ATOMICS,
 //    0 B STACK, symmetric max(lmax_i, lmax_j) early-exit for exact Newton-3rd-law!
 // ============================================================================
-template <int KIND, int REGIME, bool DO_VIRIAL>
+template <int KIND, int REGIME, bool DO_VIRIAL, class Geometry = PackedS1>
 __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
     int N,
     const int* __restrict__ row1,
@@ -431,8 +460,9 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
     const uint4* __restrict__ dG1_h16_in,
     const float* __restrict__ dG1_sig_in,
     float4* __restrict__ F_out,
-    double* __restrict__ W_out)
+    double* __restrict__ W_out, Geometry geometry = {})
 {
+    constexpr bool native = !std::is_same_v<Geometry, PackedS1>;
     using Cfg = S1Cfg<KIND>;
     constexpr int M1    = Cfg::M1;
     constexpr int CG    = Cfg::CG;
@@ -446,12 +476,20 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
     const bool valid = (i < N);
     if (((blockIdx.x << 2) + (a_slot & ~1)) >= N) return;
 
-    float4 ri = valid ? __ldg(&pos_s[i]) : make_float4(0.f, 0.f, 0.f, 0.f);
-    int spi   = valid ? (int)__float_as_uint(ri.w) : d_S1C.n_sp;
+    float4 ri{};
+    int spi = d_S1C.n_sp;
+    if (valid) {
+        if constexpr (native) spi = geometry.species[i];
+        else { ri = __ldg(&pos_s[i]); spi = (int)__float_as_uint(ri.w); }
+    }
     const bool live_i = valid && (spi < d_S1C.n_sp);
 
     // Unpack atom i's dG1 slices once into SMEM
-    if (live_i) {
+    if constexpr (native) {
+        static_assert(CG == 1);
+        if (live_i)
+            for (int m = k; m < M1; m += 16) sm_dG[a_slot][0][m] = geometry.grad[(size_t)i*M1 + m];
+    } else if (live_i) {
         #pragma unroll
         for (int c = 0; c < CG; ++c) {
             const uint4* src = dG1_h16_in + ((size_t)c * N + i) * M1_U4;
@@ -497,17 +535,23 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
 
     for (int e = e_beg + k; e < e_end; e += 16) {
         const uint32_t eid = __ldg(&col1[e]);
-        const int j  = (int)(eid >> 5);
-        const int sc = (int)(eid & 31u);
-        const float4 rj = __ldg(&pos_s[j]);
-        const float4 sh = d_S1C.shifts[sc];
-        const float dx = (rj.x + sh.x) - ri.x;
-        const float dy = (rj.y + sh.y) - ri.y;
-        const float dz = (rj.z + sh.z) - ri.z;
+        const int j = native ? int(eid) : int(eid >> 5);
+        float dx, dy, dz;
+        int spj;
+        if constexpr (native) {
+            const float4 v = geometry.vec[e];
+            dx = v.x; dy = v.y; dz = v.z;
+            spj = geometry.species[j];
+        } else {
+            const float4 rj = __ldg(&pos_s[j]);
+            const float4 sh = d_S1C.shifts[eid & 31u];
+            dx = (rj.x + sh.x) - ri.x;
+            dy = (rj.y + sh.y) - ri.y;
+            dz = (rj.z + sh.z) - ri.z;
+            spj = (int)__float_as_uint(rj.w);
+        }
         const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
         if (r2 <= 1e-12f || r2 >= rc1_2) continue;
-
-        const int spj = (int)__float_as_uint(rj.w);
         const int lmax_pair = max(lmax_i, d_S1C.sp_lmax[spj]);
         const float invr = rsqrtf(r2);
         const float ux = dx * invr, uy = dy * invr, uz = dz * invr;
@@ -518,7 +562,8 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
         const float dxf_dr = (2.0f * c_u1) * (r2 * invr) * (qv * qv);
 
         float pv[Cfg::RTOT], dpv[Cfg::RTOT];
-        eval_s1_radial<Cfg, REGIME, true>(
+        if constexpr (native) geometry.template radial<Cfg::RTOT>(spi, spj, r2, pv, dpv);
+        else eval_s1_radial<Cfg, REGIME, true>(
             spi, spj, lk, xi, lut_pair_h16, lut_basis_h16, g_pair_h16, psi_sp_h16, pv, dpv);
 
         float ez_j[CG];
@@ -531,11 +576,13 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
         };
 
         // Load atom j's dG1 scale(s)
-        const uint4* dGj0 = dG1_h16_in + (size_t)j * M1_U4;
+        const uint4* dGj0 = native ? nullptr : dG1_h16_in + (size_t)j * M1_U4;
         const uint4* dGj1 = (CG > 1) ? (dG1_h16_in + ((size_t)N + j) * M1_U4) : nullptr;
         uint4 ulast0 = make_uint4(0u, 0u, 0u, 0u), ulast1 = make_uint4(0u, 0u, 0u, 0u);
         float sig_j0 = 0.f, sig_j1 = 0.f;
-        if constexpr (Cfg::SEP_SIG) {
+        if constexpr (native) {
+            sig_j0 = ez_i[0];
+        } else if constexpr (Cfg::SEP_SIG) {
             sig_j0 = __ldg(&dG1_sig_in[j]) * ez_i[0];
         } else {
             ulast0 = __ldg(&dGj0[M1_U4 - 1]);
@@ -564,6 +611,7 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
         int cur_blk = -1;
         float blk_v[8] = {};
         auto get_dj = [&](int m) -> float {
+            if constexpr (native) return geometry.grad[(size_t)j*M1 + m] * ez_i[0];
             int b = m >> 3;
             if (b != cur_blk) { load_dj_blk(b, blk_v); cur_blk = b; }
             int t = m & 7;
@@ -654,7 +702,7 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
             }
         }
 
-        const float c_rad_r = c_rad * dxf_dr;
+        const float c_rad_r = c_rad * (native ? 2.0f * r2 * invr : dxf_dr);
         const float gdot = gux * ux + guy * uy + guz * uz;
         const float gx = fmaf(c_rad_r, ux, invr * (gux - gdot * ux));
         const float gy = fmaf(c_rad_r, uy, invr * (guy - gdot * uy));

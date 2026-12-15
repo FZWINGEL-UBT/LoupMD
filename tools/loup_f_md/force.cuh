@@ -1,0 +1,262 @@
+#pragma once
+// One checkpoint per process: Gate 0 stores T_m, ez and lmax in constant memory.
+// This native tool instantiates only primal Gate 1 kernels, never an optimizer.
+#include "device_malloc.cuh"
+#include "../loup_f_gate1/loup_f_model.cuh"
+#include "../loup_f_gate0/gate0a/b2p14_kernels.cuh"
+#include "../loup_f_gate0/common/cell_gen.hpp"
+#include "../loup_f_gate0/gate0b/s1_dual_kernels.cuh"
+#include <numeric>
+
+namespace md {
+using namespace loup_f_g1;
+using Checkpoint = LoupFModel<double>::CkptData;
+using S1 = loup_f::S1Cfg<1>;
+
+inline void require(bool ok, const std::string& msg) {
+    if (!ok) throw std::runtime_error(msg);
+}
+
+template<class T> struct Device {
+    T* p = nullptr;
+    size_t capacity = 0;
+    Device() = default;
+    Device(const Device&) = delete;
+    Device& operator=(const Device&) = delete;
+    ~Device() { if (p) cudaFree(p); }
+    void reserve(size_t n) {
+        if (n <= capacity) return;
+        if (p) CUDA_CHECK_THROW(cudaFree(p));
+        p = nullptr;
+        CUDA_CHECK_THROW(loup::device_malloc(&p, n*sizeof(T)));
+        capacity = n;
+    }
+    void upload(const std::vector<T>& src) {
+        reserve(src.size());
+        CUDA_CHECK_THROW(cudaMemcpy(p, src.data(), src.size()*sizeof(T), cudaMemcpyHostToDevice));
+    }
+    void zero(size_t n, cudaStream_t st) {
+        CUDA_CHECK_THROW(cudaMemsetAsync(p, 0, n*sizeof(T), st));
+    }
+    void get(T* dst, size_t n) const {
+        CUDA_CHECK_THROW(cudaMemcpy(dst, p, n*sizeof(T), cudaMemcpyDeviceToHost));
+    }
+};
+
+inline int read_checkpoint(const std::string& path, const std::string& head, Checkpoint& ck) {
+    std::string err;
+    if (!LoupFModel<double>::read_ckpt_file(path, ck, &err)) throw std::runtime_error(err);
+    const auto& c = ck.cfg;
+    require(c.s1_kind == 1 && (c.s1_regime == 0 || c.s1_regime == 1) && c.p_dim == 14 &&
+            !c.coll_on && !c.tail_k && (c.sw_mode == SW_ARITH || c.sw_mode == SW_PROD),
+            "requires S1-B P14 Reg0/1 prod/arith without collective or tail");
+    require(c.H1 > 0 && c.H1 <= 64 && c.H_exp >= 0 && c.H_exp <= 64 && c.k2 >= 1 && c.k2 <= 6 &&
+            (c.basis_r2 == 0 || c.basis_r2 == 1) && (c.zbl_on == 0 || c.zbl_on == 1) &&
+            c.rc1 > 0 && c.rc2 > 0 && c.scale > 0 && c.warp1 >= 0 && c.warp2 >= 0 &&
+            std::isfinite(c.rc1+c.rc2+c.warp1+c.warp2+c.scale), "invalid geometry or site dimensions");
+    auto layout = c;
+    layout.finalize_layout();
+    require(std::memcmp(&c.off, &layout.off, sizeof(c.off)) == 0 &&
+            std::memcmp(&c.CG, &layout.CG, offsetof(LoupFConfig,mu1)-offsetof(LoupFConfig,CG)) == 0,
+            "checkpoint parameter layout mismatch");
+    for (int k = 0; k < c.D_in1; ++k)
+        require(std::isfinite(c.mu1[k]) && std::isfinite(c.istd1[k]) && c.istd1[k] > 0, "bad standardization");
+    const Vocab& v = ck.vocab;
+    require(v.S == c.S && v.n_heads == c.n_heads && int(v.e0.size()) == v.S*v.n_heads,
+            "duplicate species/head or incomplete E0 table");
+    for (double x : v.e0) require(std::isfinite(x), "non-finite E0");
+    auto it = std::find(v.head_names.begin(), v.head_names.end(), head);
+    require(it != v.head_names.end(), "unknown checkpoint head: " + head);
+    return int(it - v.head_names.begin());
+}
+
+struct Geometry {
+    const int* species; // active indices for folded pair coefficients
+    float4* vec;  // d_ij = r_j - r_i + lattice image
+    float *env, *grad;
+    const float* coeff;
+    int S, basis_r2;
+    float inv_rc, inv_rc2, warp;
+
+    template<int Channels>
+    __device__ __forceinline__ void radial(int a, int b, float rho, float* value, float* slope) const {
+        float phi[G1_NB], dphi[G1_NB];
+        eval_cheb_basis(rho, inv_rc, inv_rc2, basis_r2, warp, phi, dphi);
+        const float* W = coeff + g1_sym_pair(a,b,S)*Channels*G1_NB;
+        #pragma unroll
+        for (int r = 0; r < Channels; ++r) {
+            float y = 0, dy = 0;
+            #pragma unroll
+            for (int k = 0; k < G1_NB; ++k) {
+                float w = W[r*G1_NB+k];
+                y = fmaf(w,phi[k],y); dy = fmaf(w,dphi[k],dy);
+            }
+            value[r] = y; slope[r] = dy;
+        }
+    }
+};
+
+struct Core { double rs, zz, au; };
+#include "ilmlip_zbl_math.cuh"
+
+// Native neighbor list uses receiver-minus-sender shifts. Form the opposite
+// displacement in double (also for periodic images) before rounding to FP32.
+// ZBL: Ziegler, Biersack & Littmark (1985), with Gate 1's C2 switch. The
+// directed energy already includes 1/2; the receiver force does not.
+__global__ void geometry_core(int N, loup::CellMat64 cell, const int* row, const uint32_t* col,
+        const int* shifts, const double* pos, Geometry g, const Core* core,
+        double* energy, double* forces, double* W, double* min_r2) {
+    int i = (blockIdx.x*blockDim.x + threadIdx.x)/32, lane = threadIdx.x & 31;
+    if (i >= N) return;
+    double E=0, F[3]={}, w[6]={}, nearest=1e300;
+    for (int e = row[i]+lane; e < row[i+1]; e += 32) {
+        int j = col[e];
+        double d[3];
+        #pragma unroll
+        for (int k=0; k<3; ++k) {
+            double shift = shifts[e*3]*cell.c[k] + shifts[e*3+1]*cell.c[k+3] + shifts[e*3+2]*cell.c[k+6];
+            d[k] = (pos[j*3+k] - pos[i*3+k]) - shift;
+        }
+        double r2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
+        nearest = fmin(nearest,r2);
+        g.vec[e] = make_float4(d[0],d[1],d[2],0);
+        if (!core) continue;
+        Core p = core[g1_sym_pair(g.species[i],g.species[j],g.S)];
+        if (r2 >= p.rs*p.rs) continue;
+        double r = sqrt(r2);
+        E += eval_zbl_pair_val_d(r,p.rs,p.zz,p.au);
+        double t = eval_zbl_pair_deriv_d(r,p.rs,p.zz,p.au)/r;
+        #pragma unroll
+        for (int k=0; k<3; ++k) { F[k] += 2*t*d[k]; w[k] += t*d[k]*d[k]; }
+        w[3]+=t*d[0]*d[1]; w[4]+=t*d[0]*d[2]; w[5]+=t*d[1]*d[2];
+    }
+    for (int off=16; off; off/=2) {
+        E += __shfl_down_sync(0xffffffff,E,off);
+        nearest = fmin(nearest,__shfl_down_sync(0xffffffff,nearest,off));
+        #pragma unroll
+        for (int k=0; k<3; ++k) F[k]+=__shfl_down_sync(0xffffffff,F[k],off);
+        #pragma unroll
+        for (int k=0; k<6; ++k) w[k]+=__shfl_down_sync(0xffffffff,w[k],off);
+    }
+    if (!lane) {
+        min_r2[i]=nearest;
+        for (int k=0;k<3;++k) forces[i*3+k]=F[k];
+        if (core) {
+            atomicAdd(energy,E);
+            for (int k=0;k<6;++k) atomicAdd(W+k,w[k]);
+        }
+    }
+}
+
+__global__ void finish_force(int N, const float* e1, const float* e2, const float4* f1, const float4* f2,
+                             double e0, double* energy, double* forces) {
+    int i = blockIdx.x*blockDim.x+threadIdx.x;
+    double E = 0;
+    if (i < N) {
+        E = double(e1[i]) + e2[i];
+        forces[3*i]   += double(f1[i].x)+f2[i].x;
+        forces[3*i+1] += double(f1[i].y)+f2[i].y;
+        forces[3*i+2] += double(f1[i].z)+f2[i].z;
+    }
+    for (int off=16;off;off/=2) E += __shfl_down_sync(0xffffffff,E,off);
+    if (!(i&31)) atomicAdd(energy, E + (i == 0 ? e0 : 0));
+}
+
+struct Potential {
+    LoupFConfig c;
+    int N, S;
+    double e0 = 0;
+    Device<int> species, active, index, heads;
+    Device<float> params, coeff1, coeff2, env, grad, h, x, b, w, wbar, ones, e1, e2;
+    Device<float4> f1, f2, vec;
+    Device<Core> core;
+    Device<double> energy, forces, W, min_r2;
+
+    Potential(const Checkpoint& ck, const Frame& fr) : c(ck.cfg), N(fr.n) {
+        const auto& P = ck.dE; // EMA, not live parameters
+        std::vector<float> p(P.begin(), P.end());
+        for (float v : p) require(std::isfinite(v), "EMA overflows FP32");
+        params.upload(p);
+        upload_gaunt_tables();
+        loup_f_g1::B2PTm<float> tm;
+        unpack_theta_tm(14,p.data()+c.off.theta_tm,tm);
+        static_assert(sizeof(tm)==sizeof(loup_f::B2PParamsF32));
+        CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_b2p_P,&tm,sizeof(tm)));
+        std::vector<int> ids, compact(N), map(c.S,-1), order(N);
+        for (int i=0;i<N;++i) {
+            int a=fr.sp[i];
+            if (map[a]<0) { map[a]=int(ids.size()); ids.push_back(a); }
+            compact[i]=map[a];
+            e0+=ck.vocab.e0[fr.head_id*c.S+a];
+        }
+        S=int(ids.size());
+        std::iota(order.begin(),order.end(),0);
+        index.upload(order); active.upload(compact); species.upload(fr.sp);
+        heads.upload(std::vector<int>(N,fr.head_id)); ones.upload(std::vector<float>(N,1));
+        loup_f::S1DualConst sc{};
+        sc.n_sp=S; sc.rc1_2=float(c.rc1*c.rc1);
+        for (int a=0;a<S;++a) {
+            sc.sp_lmax[a]=c.sp_lmax[ids[a]];
+            sc.ez[a][0]=p[c.off.ez+ids[a]];
+        }
+        CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_S1C,&sc,sizeof(sc)));
+        int pairs=S*(S+1)/2;
+        std::vector<Core> z(pairs);
+        std::vector<float> r1(pairs*S1::RTOT*G1_NB),r2(pairs*4*G1_NB);
+        for (int a=0;a<S;++a) for (int j=a;j<S;++j) {
+            int pid=g1_sym_pair(ids[a],ids[j],c.S), local=g1_sym_pair(a,j,S);
+            int za=c.sp_z[ids[a]], zb=c.sp_z[ids[j]];
+            z[local]={0.65*(kCovRad[za]+kCovRad[zb]),double(za*zb),
+                      0.8854*0.529177210903/(std::pow(za,0.23)+std::pow(zb,0.23))};
+            require(!c.zbl_on || z[local].rs<=std::max(c.rc1,c.rc2),"checkpoint cutoff truncates ZBL");
+            // Reg1 is linear in the eight analytic basis functions. Fold the
+            // symmetric gate and mixing matrix once, only for active pairs.
+            for (int r=0;r<S1::RTOT;++r) for (int k=0;k<G1_NB;++k) {
+                double y=0;
+                if (!c.s1_regime) y=P[c.off.W_rad1+(pid*S1::RTOT+r)*G1_NB+k];
+                else for (int u=0;u<G1_N_BASIS1;++u)
+                    y+=P[c.off.M_mix1+r*G1_N_BASIS1+u]*P[c.off.G_pair1+pid*G1_N_BASIS1+u]*P[c.off.W_basis1+u*G1_NB+k];
+                r1[(local*S1::RTOT+r)*G1_NB+k]=float(y);
+            }
+            for (int r=0;r<4;++r) for (int k=0;k<G1_NB;++k)
+                r2[(local*4+r)*G1_NB+k]=c.s1_regime ? P[c.off.W_basis2+r*G1_NB+k]*P[c.off.G_pair2+pid*4+r]
+                                                    : P[c.off.W_rad2+(pid*4+r)*G1_NB+k];
+        }
+        coeff1.upload(r1); coeff2.upload(r2);
+        if (c.zbl_on) core.upload(z);
+        env.reserve(size_t(N)*c.M1); grad.reserve(size_t(N)*c.M1); h.reserve(size_t(N)*c.H1);
+        x.reserve(size_t(N)*16); b.reserve(size_t(N)*16); w.reserve(N); wbar.reserve(N);
+        e1.reserve(N); e2.reserve(N); f1.reserve(N); f2.reserve(N);
+        energy.reserve(1); forces.reserve(3*N); W.reserve(6); min_r2.reserve(N);
+    }
+
+    void record(cudaStream_t st, loup::CellMat64 cell, const double* pos,
+                const int* row, const uint32_t* col, const int* shifts) {
+        const int blocks=(N+127)/128, groups=(N+3)/4;
+        auto geometry = [&](double rc,double warp,const float* coeff) {
+            return Geometry{active.p,vec.p,env.p,grad.p,coeff,S,c.basis_r2,float(1/rc),float(1/(rc*rc)),float(warp)};
+        };
+        Geometry g1=geometry(c.rc1,c.warp1,coeff1.p),g2=geometry(c.rc2,c.warp2,coeff2.p);
+        energy.zero(1,st); W.zero(6,st); e1.zero(N,st);
+        geometry_core<<<groups,128,0,st>>>(N,cell,row,col,shifts,pos,g1,core.p,energy.p,forces.p,W.p,min_r2.p);
+        loup_f::k_s1_dual_fwd<1,0><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
+                                                       nullptr,nullptr,nullptr,nullptr,g1);
+        // Identity frame indices give one scaled site energy per atom without
+        // an FP32 total-energy reduction. The site reverse reads the same ones.
+        k_g1_s1_atom_fwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,
+                                                      env.p,nullptr,h.p,x.p,w.p,e1.p);
+        auto stage2 = [&](auto mode) {
+            loup_f::k_b2p_simt<14,decltype(mode)::value,false,8,true><<<(N+31)/32,256,0,st>>>(
+                N,S,float(c.rc2),0,row,col,nullptr,nullptr,nullptr,nullptr,x.p,w.p,e2.p,f2.p,b.p,wbar.p,W.p,g2);
+        };
+        if (c.sw_mode==SW_ARITH) stage2(std::integral_constant<int,loup_f::B2P_SW_ARITH>{});
+        else stage2(std::integral_constant<int,loup_f::B2P_SW_PROD>{});
+        k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,
+                                                      ones.p,b.p,wbar.p,grad.p,nullptr);
+        loup_f::k_s1_dual_bwd<1,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
+                                                            nullptr,nullptr,f1.p,W.p,g1);
+        finish_force<<<blocks,128,0,st>>>(N,e1.p,e2.p,f1.p,f2.p,e0,energy.p,forces.p);
+        CUDA_CHECK_THROW(cudaGetLastError());
+    }
+};
+} // namespace md

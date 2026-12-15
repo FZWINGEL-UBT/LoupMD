@@ -21,6 +21,7 @@
 // ============================================================================
 
 #include "b2p14_math.cuh"
+#include <type_traits>
 
 namespace loup_f {
 
@@ -381,7 +382,11 @@ __global__ void __launch_bounds__(128, 4) k_b2p_tc(
 // 2. B2-P14+ / B2-P16 SIMT Kernel (LPA = 8 or 16 lanes/atom, 256 thr/CTA)
 //    Direct sparse accumulation of b_i[P_DIM] — zero tile-tail waste, 0 B stack!
 // ============================================================================
-template <int P_DIM, int SW_MODE, bool FP16_PKT, int LPA, bool DO_VIRIAL>
+// Default: Gate 0 packed shifts + cubic LUT. Native MD can instead supply
+// unbounded image vectors and an analytic radial evaluator, sharing the
+// complete reciprocal contraction, force, adjoints and virial below.
+struct PackedB2P {};
+template <int P_DIM, int SW_MODE, bool FP16_PKT, int LPA, bool DO_VIRIAL, class Geometry = PackedB2P>
 __global__ void __launch_bounds__(256, 2) k_b2p_simt(
     int N, int S, float R2, float inv_du,
     const int* __restrict__ row2,
@@ -396,8 +401,9 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
     float4* __restrict__ F_out,
     float* __restrict__ b_out,
     float* __restrict__ wbar_out,
-    double* __restrict__ W_out)
+    double* __restrict__ W_out, Geometry geometry = {})
 {
+    constexpr bool native = !std::is_same_v<Geometry, PackedB2P>;
     constexpr int APB = 256 / LPA; // 32 atoms/CTA (LPA=8) or 16 atoms/CTA (LPA=16)
     constexpr int NS  = P_DIM - 11;
     constexpr int IV  = NS;
@@ -414,8 +420,11 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
     float4 ri = make_float4(0.f, 0.f, 0.f, 0.f);
     int spi = S;
     if (valid) {
-        ri = __ldg(&pos_s[i]);
-        spi = (int)__float_as_uint(ri.w);
+        if constexpr (native) spi = geometry.species[i];
+        else {
+            ri = __ldg(&pos_s[i]);
+            spi = (int)__float_as_uint(ri.w);
+        }
     }
     const bool live = valid && (spi < S);
     if (valid && !live && ln == 0) {
@@ -475,24 +484,39 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
     #pragma unroll 1
     for (int e = e_beg + ln; e < e_end; e += LPA) {
         const uint32_t eid = __ldg(&col2[e]);
-        const int j = (int)(eid >> 5);
-        const float4 rj = __ldg(&pos_s[j]);
-        const float4 sh = d_b2p_shifts[eid & 31u];
-        const float dx = (rj.x + sh.x) - ri.x;
-        const float dy = (rj.y + sh.y) - ri.y;
-        const float dz = (rj.z + sh.z) - ri.z;
+        const int j = native ? int(eid) : int(eid >> 5);
+        float dx, dy, dz;
+        int spj;
+        if constexpr (native) {
+            const float4 v = geometry.vec[e];
+            dx = v.x; dy = v.y; dz = v.z;
+            spj = geometry.species[j];
+        } else {
+            const float4 rj = __ldg(&pos_s[j]);
+            const float4 sh = d_b2p_shifts[eid & 31u];
+            dx = (rj.x + sh.x) - ri.x;
+            dy = (rj.y + sh.y) - ri.y;
+            dz = (rj.z + sh.z) - ri.z;
+            spj = (int)__float_as_uint(rj.w);
+        }
         const float rho = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
         if (rho <= 1e-12f || rho >= rc2_2) continue;
 
-        const int spj = (int)__float_as_uint(rj.w);
-        const float xf = rho * inv_du;
-        const int lk = min(max((int)xf, 0), LUT_NI - 1);
-        const float fxi = xf - (float)lk;
-        const size_t lidx = ((size_t)sym_pair(spi, spj, S) * LUT_NI + lk) * 2;
         float f0, df0, f1, df1, g0, dg0, g1, dg1;
-        md_eval_h2_lut(__ldg(&lut_h16[lidx + 0]), fxi, f0, df0, f1, df1);
-        md_eval_h2_lut(__ldg(&lut_h16[lidx + 1]), fxi, g0, dg0, g1, dg1);
-        df0 *= inv_du; df1 *= inv_du; dg0 *= inv_du; dg1 *= inv_du;
+        if constexpr (native) {
+            float f[4], df[4];
+            geometry.template radial<4>(spi, spj, rho, f, df);
+            f0=f[0]; f1=f[1]; g0=f[2]; g1=f[3];
+            df0=df[0]; df1=df[1]; dg0=df[2]; dg1=df[3];
+        } else {
+            const float xf = rho * inv_du;
+            const int lk = min(max((int)xf, 0), LUT_NI - 1);
+            const float fxi = xf - (float)lk;
+            const size_t lidx = ((size_t)sym_pair(spi, spj, S) * LUT_NI + lk) * 2;
+            md_eval_h2_lut(__ldg(&lut_h16[lidx + 0]), fxi, f0, df0, f1, df1);
+            md_eval_h2_lut(__ldg(&lut_h16[lidx + 1]), fxi, g0, dg0, g1, dg1);
+            df0 *= inv_du; df1 *= inv_du; dg0 *= inv_du; dg1 *= inv_du;
+        }
 
         float xj[16], wj = 1.0f;
         if constexpr (FP16_PKT) {
@@ -653,7 +677,7 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
         float ei = 0.0f;
         #pragma unroll
         for (int c = 0; c < P_DIM; ++c) {
-            b_out[(size_t)i * P_DIM + c] = bi[c];
+            b_out[(size_t)i * (native ? 16 : P_DIM) + c] = bi[c];
             ei = fmaf(xi[c], bi[c], ei);
         }
         E_atom_out[i] = 0.5f * ei;
