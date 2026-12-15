@@ -935,6 +935,11 @@ void GenericModel::setup_polar_h2() {
             cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
         }
         if (!((maj == 12 && min == 0) || (maj == 8 && (min == 6 || min == 9)))) return;
+        // Models with lmax_x >= 2 (e.g. MACE-POLAR-1-L) keep backbone two-half row GEMMs opt-in: on POLAR-1-L
+        // crystals NaNbO3_c0, BB=1 degrades dF/dS from 3.20x/3.06x (matching 0.0.9's 3.36x/3.26x; 2.39x/2.15x PASS
+        // with LR=0 BB=0) to 3.54x/3.82x. Explicit LOUP_POLAR_H2_BB=1 remains available.
+        for (const auto* L : layers_)
+            if (L->lmax_x >= 2) return;
 #else
         return;
 #endif

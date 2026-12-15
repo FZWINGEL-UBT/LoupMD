@@ -5831,7 +5831,7 @@ POLAR-1 NaCl 3x3x3 (216) and POLAR-1-M `NbCl5` 3x3x3 (1,944).
   SrTiO3 cells and the cell cannot gate anything. POLAR-1-S NaCl4096 MD at the new defaults: 17.6 ms/step, stable.
 - Not measured: 12.0 (the local 5060 Ti does no timing; it follows the 9 December screen, 0.82-0.89 with both
   parts), 8.0 / 9.0 / 10.0 (no compute units; stay off).
-- Status: DEFAULT on 12.0, 8.9 and 8.6.
+- Status: DEFAULT on 12.0, 8.9 and 8.6 for `lmax_x <= 1` (`POLAR-1-S`/`M`); opt-in for `lmax_x >= 2` (`POLAR-1-L`: 15 Dec `0.0.10` release gate caught `POLAR-1-L` `crystals` `NaNbO3_c0` regressing from `0.0.9`'s `3.36x/3.26x` to `3.54x/3.82x` with `BB=1`, vs `3.20x/3.06x` with `BB=0` and `2.39x/2.15x` PASS with `LR=0 BB=0`).
 - Sources: `.tmp_o/h2ab/`; results on leto in `/mnt/homes/zwingel/loupmd-h2ab/g9*.txt`, `g10*.txt`.
 
 <a id="pol-w2-half-overflow"></a>

@@ -16,9 +16,9 @@
     ms/step, NbCl5 `27.5 -> 26.4`; `MH-1` NaCl 216 `1.72 -> 1.45`, NbCl5 `13.1 -> 11.2`).
 - **MACE-POLAR-1 speedups and numerical safety fixes:**
   - Split `LOUP_POLAR_H2` into `LOUP_POLAR_H2_LR` (long-range head row GEMMs, default on NVIDIA cc 12.0, 8.9, 8.6 and
-    8.0) and `LOUP_POLAR_H2_BB` (backbone row GEMMs, now on by default on NVIDIA cc 12.0, 8.9 and 8.6; 0.84–0.89× MD
-    step on RTX 4000 Ada and RTX A4000; together with the burst fix, `POLAR-1-M` NaCl 216 MD on RTX 4000 Ada drops from
-    5.2 to 3.0 ms/step).
+    8.0) and `LOUP_POLAR_H2_BB` (backbone row GEMMs, now on by default on NVIDIA cc 12.0, 8.9 and 8.6 for `lmax_x <= 1`
+    models `POLAR-1-S`/`M`, opt-in for `lmax_x >= 2` such as `POLAR-1-L`; 0.84–0.89× MD step on RTX 4000 Ada and RTX
+    A4000; together with the burst fix, `POLAR-1-M` NaCl 216 MD on RTX 4000 Ada drops from 5.2 to 3.0 ms/step).
   - Made `LOUP_W2T_HALF` and `LOUP_W2F_HALF` opt-in (`=1`) for long-range models, avoiding binary16 gradient overflow on
     `POLAR-1-S` from 1,728-atom NaCl cells onward.
   - Fixed MD runs continuing silently with NaN velocities when forces turned non-finite while the potential energy
