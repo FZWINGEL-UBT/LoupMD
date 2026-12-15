@@ -24,7 +24,7 @@ from pathlib import Path
 os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # the repository root: the loupmd package
-from loupmd.export.gen_product import emit_product  # noqa: E402
+from loupmd.export.gen_product import EULER_RO1_SIGS, emit_product  # noqa: E402
 
 np = sp = torch = o3 = eg = None
 
@@ -2208,10 +2208,15 @@ def main():
     ] + prod_parts + [
         "static const GProdKernels kGProd[] = {",
     ]
+    def _ro1_bounds(sig_v, variant):
+        if variant == "ro1" and sig_v in EULER_RO1_SIGS:
+            return ((128, 8), (256, 4), (512, 2))
+        return ((128, 4), (256, 2), (512, 1))
+
     for sig, lo, segw in table:
         if lo == 0:
             ro = ", ".join(f"(const void*)gprod_{v}_fused_{sig}<{c}, {b}>" for v in ("ro1", "ro1s", "ro1c")
-                           for c, b in ((128, 4), (256, 2), (512, 1)))
+                           for c, b in _ro1_bounds(sig, v))
         else:
             ro = ", ".join(["nullptr"] * 9)
         cu_parts.append(f'    {{"{sig}", {lo}, {segw}, (const void*)gprod_fwd_{sig}, (const void*)gprod_bwd_{sig}, {ro}, '
@@ -2220,7 +2225,7 @@ def main():
     cu_parts.append("static const GProdH2Kernels kGProdH2[] = {")
     for sig, lo, segw in table:
         if lo == 0:
-            ro = ", ".join(f"(const void*)gprod_ro1_fused_h2_{sig}<{c}, {b}>" for c, b in ((128, 4), (256, 2), (512, 1)))
+            ro = ", ".join(f"(const void*)gprod_ro1_fused_h2_{sig}<{c}, {b}>" for c, b in _ro1_bounds(sig, "ro1"))
         else:
             ro = ", ".join(["nullptr"] * 3)
         cu_parts.append(f'    {{"{sig}", (const void*)gprod_bwd_h2_{sig}, {ro}}},')
@@ -2295,8 +2300,11 @@ def write_plugins(model_path: Path, out_dir: Path):
         done.add(sig)
         src, lo = emit_product(sig, prog, feats, sh)
         if lo == 0:  # as the library's own table (kGProd)
-            ro = ", ".join(f"(const void*)gprod_{v}_fused_{sig}<{c}, {b}>" for v in ("ro1", "ro1s", "ro1c")
-                           for c, b in ((128, 4), (256, 2), (512, 1)))
+            ro = ", ".join(
+                f"(const void*)gprod_{v}_fused_{sig}<{c}, {b}>" for v in ("ro1", "ro1s", "ro1c")
+                for c, b in (((128, 8), (256, 4), (512, 2)) if (v == "ro1" and sig in EULER_RO1_SIGS)
+                             else ((128, 4), (256, 2), (512, 1)))
+            )
         else:
             ro = ", ".join(["nullptr"] * 9)
         text = "\n".join([

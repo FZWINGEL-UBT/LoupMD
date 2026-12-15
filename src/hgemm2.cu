@@ -948,6 +948,10 @@ void hgemm2_wide(int M, int N, int K, const float* A, float sA, const void* B, f
     else launch(std::false_type{});
 }
 
+bool hgemm2_wants_split_k(int M, int N, int K, size_t ws_bytes) {
+    return hgemm2_split_k(M, N, K, ws_bytes) > 1;
+}
+
 void hgemm2_f32a(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
                  cudaStream_t stream, float beta, float* ws, size_t ws_bytes) {
     hgemm2_f32a_variant(kHFwdVariant, M, N, K, A, sA, B, oscale, C, stream, beta, ws, ws_bytes);

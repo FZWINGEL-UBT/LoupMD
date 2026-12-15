@@ -194,6 +194,11 @@ struct GenericLayer {
         float* W = nullptr;
     };
     std::vector<YTerm> x_extra[3], sc_extra[3];
+    // l = 0 long-range hidden fold species-table biases ([S, C_x] for x[0], [S, C_out] for first unfolded hout[0],
+    // and [S] per-species constant energy when folded layers carry linear readouts)
+    float* x_bias_table = nullptr;
+    float* sc_bias_table = nullptr;
+    float* ro_bias_table = nullptr;
     // Node features (GenericModel::prepare_features): what the fused paths never upload, on the host from load until
     // the first features pass uploads it. ro_folded: W_p[0] and W_sc[0] (composed into ro_W1 / ro_W1_sc at load); a
     // fused compact layer (feat_dense: lin_compact and ro_folded, whose kernel drops the channels the readout does not
@@ -1615,7 +1620,7 @@ void GenericModel::update_h0_read() {
     if (chain_fold_) {
         for (const auto& ft : L0->fold[0]) h0_read_ = h0_read_ || ft.Wh != nullptr;
     } else {
-        h0_read_ = h0_read_ || L0->sc_has[0];
+        h0_read_ = h0_read_ || (L0->sc_has[0] && !L0->hfold[0]);
     }
 }
 
@@ -1893,13 +1898,14 @@ void GenericModel::setup_lin_half() {
     // y_t[l] Wy and backward dy_t[l] += dsrc Wy^T, for each target with one weight (ns 1) and at least 64 columns (the
     // readout hidden's 16 stay FP32)
     if (parts & 256) {
-        // a product goes to the kernel only from LOUP_LIN_HALF_FOLD_TILES of its 128 x 64 tiles (default the SM count:
-        // MH-1 NaCl216's fold products, 216-648 rows, lost 1% in the MD loop on a few tiles); fewer keep the FP32 GEMM
+        // a product goes to the kernel only from LOUP_LIN_HALF_FOLD_TILES of its 128 x 64 tiles (default min(SMs, 36):
+        // keeps tiny 216-atom cells on FP32 while letting 5k-atom cells on high-SM GPUs like A100/RTX PRO 6000 take
+        // hgemm2 instead of SIMT SGEMM)
         int dev = 0, sms = 0;
         if (cudaGetDevice(&dev) != cudaSuccess ||
             cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess)
             sms = 0;
-        lin_half_fold_tiles_ = sms;
+        lin_half_fold_tiles_ = std::min(sms, 36);
         if (const char* te = std::getenv("LOUP_LIN_HALF_FOLD_TILES"); te && *te) lin_half_fold_tiles_ = std::atoi(te);
         int nf = 0;
         for (int t = 0; t < (int)layers_.size(); ++t) {
@@ -2384,36 +2390,64 @@ bool GenericModel::ilmlip_supports_pack_vs() const {
 // by default; LOUP_POLAR_HFOLD=0 disables it, 1 / 2 / 3 (bit l - 1: degree l) choose the folded degrees on any GPU.
 void GenericModel::setup_lr_fold(const Bundle& b) {
     if (!lr_) return;
-    int mask = device_is_tuned_generic_cc() ? 3 : 0;
-    if (const char* e = std::getenv("LOUP_POLAR_HFOLD"); e && e[0] >= '0' && e[0] <= '3') mask = e[0] - '0';
+    // LOUP_POLAR_HFOLD bitmask (0..15; default 15 on tuned generic CCs: sm_80/86/89/120):
+    //   bit 0 (1): l = 1 layer 0; bit 1 (2): l = 2 all eligible layers;
+    //   bit 2 (4): l = 0 prefix (0..nL-2, folding L0.W_sc_0 & linear readouts into exact [S, *] species tables);
+    //   bit 3 (8): extend l = 1 to all eligible layers (0..nL-2 on 3-layer POLAR-1-L).
+    int mask = device_is_tuned_generic_cc() ? 15 : 0;
+    if (const char* e = std::getenv("LOUP_POLAR_HFOLD"); e && *e) {
+        char* end = nullptr;
+        const long v = std::strtol(e, &end, 10);
+        if (end && *end == '\0' && v >= 0 && v <= 15) mask = (int)v;
+    }
     const int nL = n_layers_, C = layers_[0]->C_out, le_l = lr_->le_lmax();
-    for (int l = 1; l <= std::min(layers_[0]->lmax_out, 2); ++l) {
-        if (!((mask >> (l - 1)) & 1)) continue;
-        int k = l == 1 ? 1 : nL;
-        if (k == nL && le_l >= l) --k;  // the electron energy reads the last layer's hout[l]
+    for (int l = 0; l <= std::min(layers_[0]->lmax_out, 2); ++l) {
+        int k = 0;
+        if (l == 0) {
+            if (!(mask & 4)) continue;
+            k = nL - 1;  // Fukui MLP and electron energy read the last layer's hout[0]
+        } else if (l == 1) {
+            if (!(mask & 1)) continue;
+            k = (mask & 8) ? nL : 1;
+            if (k == nL && le_l >= 1) --k;
+        } else {
+            if (!(mask & 2)) continue;
+            k = nL;
+            if (k == nL && le_l >= 2) --k;
+        }
         if (k < 1) continue;
         // every layer's degree-l output (and later layers' input) C wide, species-independent skips on the way
-        bool ok = !layers_[0]->sc_has[l];
+        // (for l = 0, layer 0's skip is allowed and folds via emb @ L0.W_sc_0 into exact [S, *] species tables)
+        bool ok = (l == 0) ? true : !layers_[0]->sc_has[l];
         for (int u = 0; u < nL; ++u) {
             const GenericLayer* Lu = layers_[u];
             if (Lu->lmax_out < l || Lu->C_out != C || Lu->ro_folded) ok = false;
+            if (l == 0 && u < k && Lu->readout > 0) ok = false;
             if (u > 0 && (Lu->lmax_in < l || Lu->C_in != C || (u <= k && Lu->sc_has[l] && Lu->sc_species))) ok = false;
         }
         if (!ok || chain_fold_) continue;
         DevCompose dc;
         auto key = [&](int u, const char* w) { return "L" + std::to_string(u) + "." + w + std::to_string(l); };
-        std::vector<const double*> P(k), S(nL, nullptr);
+        std::vector<const double*> P(k), S(nL, nullptr), T(k, nullptr);
         for (int u = 0; u < k; ++u) P[u] = dc.dup(b.f32(key(u, "W_p_"), {C, C}));
         for (int u = 1; u <= std::min(k, nL - 1); ++u)
             if (layers_[u]->sc_has[l]) S[u] = dc.dup(b.f32(key(u, "W_sc_"), {1, C, C}));
+        if (l == 0 && layers_[0]->sc_has[0]) {
+            const int Ss = layers_[0]->sc_species ? S_ : 1;
+            const double* emb = dc.dup(b.f32("embedding", {S_, C0_}));
+            const double* wsc0 = dc.dup(b.f32("L0.W_sc_0", {Ss, C0_, C}));
+            T[0] = dc.mm_s(emb, S_, 1, C0_, wsc0, Ss, C);
+            for (int u = 1; u < k; ++u)
+                if (S[u] && T[u - 1]) T[u] = dc.mm(T[u - 1], S_, C, S[u], C);
+        }
         // G_{v, s-1} W = W_p_v W_sc_{v+1} ... W_sc_{s-1} W for W [C, cols]; nullptr when a skip on the way is absent
         auto chain = [&](int v, int s, const double* W, int cols) -> const double* {
-            const double* T = W;
+            const double* Wcur = W;
             for (int u = s - 1; u > v; --u) {
                 if (!S[u]) return nullptr;
-                T = dc.mm(S[u], C, C, T, cols);
+                Wcur = dc.mm(S[u], C, C, Wcur, cols);
             }
-            return dc.mm(P[v], C, C, T, cols);
+            return dc.mm(P[v], C, C, Wcur, cols);
         };
         // layer s's x (s <= k) and, for the first unfolded layer, its skip: the term of layer s - 1 replaces the
         // weight (h_in aliases y_{s-1}), the earlier layers' are extra terms
@@ -2428,35 +2462,61 @@ void GenericModel::setup_lr_fold(const Bundle& b) {
                     else extra.push_back({v, f});
                 }
             };
-            if (Ls->lmax_x >= l)
-                fold_into(dc.dup(b.f32(key(s, "W_up_"), {C, Ls->C_x})), Ls->C_x, Ls->W_up[l], Ls->x_extra[l]);
-            if (s == k && S[s]) fold_into(S[s], C, Ls->W_sc[l], Ls->sc_extra[l]);
+            if (Ls->lmax_x >= l) {
+                const double* Wup = dc.dup(b.f32(key(s, "W_up_"), {C, Ls->C_x}));
+                fold_into(Wup, Ls->C_x, Ls->W_up[l], Ls->x_extra[l]);
+                if (l == 0 && T[s - 1])
+                    Ls->x_bias_table = dc.to_f32(dc.mm(T[s - 1], S_, C, Wup, Ls->C_x), (int64_t)S_ * Ls->C_x, Ls->weights);
+            }
+            if (s == k && S[s]) {
+                fold_into(S[s], C, Ls->W_sc[l], Ls->sc_extra[l]);
+                if (l == 0 && T[s - 1])
+                    Ls->sc_bias_table = dc.to_f32(dc.mm(T[s - 1], S_, C, S[s], C), (int64_t)S_ * C, Ls->weights);
+            }
         }
-        // mixer and source of each folded layer v: W_p_v B_v; a source block is m-major, (2l + 1) blocks [C, 8]
+        // mixer, source, and (for l = 0) linear readouts of each folded layer v: W_p_v B_v; a source block is m-major,
+        // (2l + 1) blocks [C, 8]
         const int lm = layers_[0]->lmax_out, rows = dimL(l) * C;
-        const double *B = nullptr, *Bs = nullptr;
+        const double *B = nullptr, *Bs = nullptr, *R = nullptr;
         for (int v = k - 1; v >= 0; --v) {
             const std::string t = std::to_string(v);
             const double* M = dc.dup(b.f32("LR.mix_" + t + "_" + std::to_string(l), {C, C}));
             const std::vector<float> src = b.f32("LR.src_" + t, {(lm + 1) * (lm + 1) * C, 8});
             const double* Rv = dc.dup(std::vector<float>(src.begin() + (size_t)l * l * C * 8,
                                                          src.begin() + ((size_t)l * l * C + rows) * 8));
+            const double* ro_v = (l == 0 && layers_[v]->readout == 0) ? dc.dup(b.f32("L" + t + ".ro_w", {C})) : nullptr;
             if (v == k - 1 || !S[v + 1]) {
                 B = M;
                 Bs = Rv;
+                R = ro_v;
             } else {
                 B = dc.mm(S[v + 1], C, C, B, C, M);
                 double* nb = dc.alloc((int64_t)rows * 8);
                 for (int m = 0; m < dimL(l); ++m)
                     dc.mm(S[v + 1], C, C, Bs + (size_t)m * C * 8, 8, Rv + (size_t)m * C * 8, nb + (size_t)m * C * 8);
                 Bs = nb;
+                R = R ? dc.mm(S[v + 1], C, C, R, 1, ro_v) : ro_v;
             }
             double* sv = dc.alloc((int64_t)rows * 8);
             for (int m = 0; m < dimL(l); ++m) dc.mm(P[v], C, C, Bs + (size_t)m * C * 8, 8, nullptr, sv + (size_t)m * C * 8);
             lr_->set_hidden_fold(v, l, dc.to_f32(dc.mm(P[v], C, C, B, C), (int64_t)C * C, layers_[v]->weights),
                                  dc.to_f32(sv, (int64_t)rows * 8, dc.tmp));
+            if (l == 0 && R) {
+                layers_[v]->ro_w = dc.to_f32(dc.mm(P[v], C, C, R, 1), C, layers_[v]->weights);
+                layers_[v]->readout = 0;
+            }
+            if (l == 0 && v == 0 && T[0]) {
+                float* fm0_b = dc.to_f32(dc.mm(T[0], S_, C, B, C), (int64_t)S_ * C, layers_[0]->weights);
+                float* qsrc_b = dc.to_f32(dc.mm(T[0], S_, C, Bs, 8), (int64_t)S_ * 8, layers_[0]->weights);
+                lr_->set_hidden_fold_bias(fm0_b, qsrc_b);
+                if (R) layers_[0]->ro_bias_table = dc.to_f32(dc.mm(T[0], S_, C, R, 1), S_, layers_[0]->weights);
+            }
         }
         for (int u = 0; u < k; ++u) layers_[u]->hfold[l] = true;
+        if (std::getenv("LOUP_DEBUG_LAB") || std::getenv("LOUP_DEBUG_SPLINE")) {
+            std::fprintf(stderr, "[loupmd] LOUP_POLAR_HFOLD mask=%d engaged l=%d k=%d/%d (bias=%d)\n",
+                         mask, l, k, nL, (l == 0 && T[0]) ? 1 : 0);
+        }
     }
 }
 // ------------------------------------------------------------------------------------------------- buffers
@@ -2890,9 +2950,10 @@ void GenericModel::record(const GenericPassInputs& in) {
     const int Nx = in.N + in.n_ghost;  // rows of what senders provide: h_in, x = h_in W_up, dx, dh_in
     const bool full_l1 = !lr_ && !in.n_ghost &&
                              in.sweep == GenericPassInputs::SweepAll && n_layers_ == 2 &&
-                             layers_[0]->first_hidden && (layers_[0]->J == 65 || layers_[0]->J == 66) &&
+                             layers_[0]->first_hidden && layers_[0]->J <= 66 &&
                              layers_[1]->C_x == 128 && layers_[1]->lmax_x == 1 && !layers_[1]->conv_prune;
-    const bool small_edges = full_l1 && N > 0 && N <= small_edge_limit_;
+    const bool small_edges = full_l1 && (layers_[0]->J == 65 || layers_[0]->J == 66) &&
+                             N > 0 && N <= small_edge_limit_;
     const bool use_planes = full_l1 && !small_edges && plane_min_atoms_ && N >= plane_min_atoms_;
     // S64: what tune_conv_variants needs to re-launch the conv forwards (valid until the next rebuild)
     conv_args_ = ConvTuneArgs{true, N, in.act_row_ptr, in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx,
@@ -3144,10 +3205,14 @@ void GenericModel::record(const GenericPassInputs& in) {
         // the hidden-table layer 0 needs x only for the nonlinear residual (none with the S59 residual table); with
         // the S57 fold, later layers' x comes from the earlier layers' folded consumers instead
         if ((!L->first_hidden || L->kind == 4) && !(chain_fold_ && t > 0) && !L->res0_table) {
+            if (L->x_bias_table)
+                gather_rows_kernel<<<(unsigned)(((int64_t)Nx * Cx + 255) / 256), 256, 0, st>>>(
+                    Nx, Cx, in.species, L->x_bias_table, L->x[0]);
             if (L->lmax_x > 0) fork();
             for (int l = 0; l <= L->lmax_x; ++l) {
                 if (L->lmax_x > 0) lane(l);
-                run_gemm(false, Nx * dimL(l), Cx, L->C_in, 1.0f, L->h_in[l], L->C_in, L->W_up[l], Cx, 0.0f, L->x[l], Cx);
+                const float x_beta = (l == 0 && L->x_bias_table) ? 1.0f : 0.0f;
+                run_gemm(false, Nx * dimL(l), Cx, L->C_in, 1.0f, L->h_in[l], L->C_in, L->W_up[l], Cx, x_beta, L->x[l], Cx);
                 for (const auto& e : L->x_extra[l])  // long-range hidden fold: earlier layers' y terms
                     run_gemm(false, Nx * dimL(l), Cx, L->C_in, 1.0f, layers_[e.src]->y[l], L->C_in, e.W, Cx, 1.0f,
                             L->x[l], Cx);
@@ -3383,8 +3448,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                                       L->prod_w,
                                       L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species,
                                       L->sc_has[0] ? L->hid : nullptr, L->ro_W1, L->ro_b1, L->ro_W2, L->ro_act_c,
-                                      L->dhid, energy, dm, dDp,
-                                      L->conv_prune && L->kind != 4);  // S127: m_1..3 = lin_1..3 = 0 (not for kind 4)
+                                      L->dhid, energy, dm, dDp, L->conv_prune && L->kind != 4);  // S127: m_1..3 = lin_1..3 = 0 (not for kind 4)
             return;
         }
         const float* ro_fw = fused_readout(t);
@@ -3454,11 +3518,15 @@ void GenericModel::record(const GenericPassInputs& in) {
                 }
             join();
         } else if (!L->ro_folded) {
+            if (L->sc_bias_table && !L->hfold[0])
+                gather_rows_kernel<<<(unsigned)(((int64_t)N * Co + 255) / 256), 256, 0, st>>>(
+                    N, Co, in.species, L->sc_bias_table, L->hout[0]);
             if (L->lmax_out > 0) fork();
             for (int l = 0; l <= L->lmax_out; ++l) {
                 if (L->hfold[l]) continue;  // long-range hidden fold: hout[l] is y[l], its consumers composed
                 if (L->lmax_out > 0) lane(l);
-                run_gemm(false, N * dimL(l), Co, Co, 1.0f, L->y[l], Co, L->W_p[l], Co, 0.0f, L->hout[l], Co);
+                const float p_beta = (l == 0 && L->sc_bias_table) ? 1.0f : 0.0f;
+                run_gemm(false, N * dimL(l), Co, Co, 1.0f, L->y[l], Co, L->W_p[l], Co, p_beta, L->hout[l], Co);
                 if (L->sc_has[l]) {
                     if (L->sc_species)
                         species_gemm(false, l, L->C_in, Co, L->h_in[l], L->W_sc[l], (int64_t)L->C_in * Co, 1.0f,
@@ -3481,6 +3549,9 @@ void GenericModel::record(const GenericPassInputs& in) {
             if (!(chain_fold_ && t < n_layers_ - 1))
                 ro_linear_kernel<<<(N + 7) / 8, 256, 0, st>>>(N, Co, L->hout[0], L->ro_w, L->dhout[0], energy, false,
                                                               in.atom_energy);
+            if (L->ro_bias_table && energy != d_energy_sink_)
+                species_energy_kernel<<<(N + 255) / 256, 256, 0, st>>>(N, in.species, L->ro_bias_table, energy,
+                                                                       in.atom_energy);
         } else if (L->readout > 0) {
             const int H = L->ro_H;
             const unsigned gH = (unsigned)(((int64_t)N * H + 255) / 256);
@@ -3745,7 +3816,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                     const int cols = L->J == 66 ? 3 : (L->J - 1 > 64 ? 1 : (L->J == 65 ? 2 : 0));
                     // Each warp still owns complete edges. On small cells process four rather than
                     // 32 per warp. JIT specializations use their original 32-edge launch geometry.
-                    const bool narrow = small_edges && !L->jit_bwd_edge[in.compute_stress ? 1 : 0];
+                    const bool narrow = small_edges && (L->J == 65 || L->J == 66) && !L->jit_bwd_edge[in.compute_stress ? 1 : 0];
                     if (narrow && std::getenv("LOUP_DEBUG_SPLINE"))
                         fprintf(stderr, "loupmd: small-cell reverse, layer 0, 4 edges per warp, N=%d\n", N);
                     EdgeBwd aot = tbl[cols][has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0];

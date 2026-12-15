@@ -958,6 +958,9 @@ struct LoupHandle {
     int l2_bytes = 0;
     bool is_sm120 = false;
     int h2_wide_min = 0;  // 32 x 64 warp for large two-half projections, 0 disables it
+    bool h2_wide_all = false;  // when true, allow any short-range hgemm2f projection with N >= h2_wide_min_n
+    int h2_wide_min_n = 128;   // minimum N columns for hgemm2_wide (64 for LOUP_H2_WIDE=1/all, 128 legacy/all128)
+    bool h2_wide_logged = false;
     bool is_cc80 = false;  // p14: the A100's ILMLIP defaults (32 neighbour lanes, 64-row readout tiles)
     bool is_cc90 = false;  // p34: cc 9.0 (H100 / H200) takes the same ILMLIP defaults (ilm_a100_defaults)
     bool is_cc100 = false; // sm_100 (B200): 16-lane one-pass p12 rebuilds (1.53-1.91x faster than 2-pass)
@@ -1070,18 +1073,24 @@ struct LoupHandle {
         // The loaded cubin keys the plans too: a replaced cubin file (other tiles, math or beta support) is re-timed.
         char cub[24] = "";
         if (hyb.loaded) snprintf(cub, sizeof(cub), "_c%016llx", (unsigned long long)hyb.cubin_hash);
+        char lab[24] = "";
+        if (const char* lp = std::getenv("LOUP_LAB_PRODUCT"); lp && lp[0]) {
+            if (strcmp(lp, "unit") == 0 || strcmp(lp, "1") == 0) snprintf(lab, sizeof(lab), "_lpunit");
+            else if (strcmp(lp, "euler") == 0 || strcmp(lp, "2") == 0) snprintf(lab, sizeof(lab), "_lpeuler");
+            else if (strcmp(lp, "euler_h2") == 0 || strcmp(lp, "3") == 0) snprintf(lab, sizeof(lab), "_lpeulerh2");
+        }
 #if !defined(LOUP_HIP)
-        snprintf(buf, sizeof(buf), "%s/plans_%s_sm%d%d_lt%zu_hyb%d_%016llx%s.bin",
+        snprintf(buf, sizeof(buf), "%s/plans_%s_sm%d%d_lt%zu_hyb%d_%016llx%s%s.bin",
                  dir.c_str(), gname.c_str(), prop.major, prop.minor,
-                 cublasLtGetVersion(), hyb.loaded ? 1 : 0, (unsigned long long)library_build_hash(), cub);
+                 cublasLtGetVersion(), hyb.loaded ? 1 : 0, (unsigned long long)library_build_hash(), cub, lab);
         constexpr const char* kPlanMagic = "LOUPPLN4";
 #else
         std::string arch = loup::loup_device_arch_name(device_id, true);
         for (char& ch : arch)
             if (!isalnum((unsigned char)ch) && ch != '_') ch = '_';
-        snprintf(buf, sizeof(buf), "%s/plans_%s_hip_%s_hyb%d_%016llx%s.bin",
+        snprintf(buf, sizeof(buf), "%s/plans_%s_hip_%s_hyb%d_%016llx%s%s.bin",
                  dir.c_str(), gname.c_str(), arch.c_str(),
-                 hyb.loaded ? 1 : 0, (unsigned long long)library_build_hash(), cub);
+                 hyb.loaded ? 1 : 0, (unsigned long long)library_build_hash(), cub, lab);
         constexpr const char* kPlanMagic = "LOUPPLH1";
 #endif
         plan_cache_path = buf;
@@ -2864,18 +2873,30 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
         loup::hgemm2_gate(l, M, Nc, K, A, B, oscale, nullptr, g, h->gemm_stream ? h->gemm_stream : h->stream);
     };
     // A wide warp eliminates the second split of each input fragment in a block.
-    // Keep sweeps, ghost rows, long-range models and small species products on the usual path.
+    // Keep sweeps, ghost rows and long-range models on the usual path; when h2_wide_all is set
+    // (LOUP_H2_WIDE=1|all|all128|<min_m>), also cover OMAT-0 and other short-range projections without w2f_half.
     const int wide_min = h->h2_wide_min && !sweep && !in.n_ghost && h->N >= h->h2_wide_min &&
-                         !h->gen->has_lr() && h->gen->w2f_half() ? h->h2_wide_min : 0;
-    auto wide = [wide_min](int m, int n, int k, const float* a, float scale, const void* b, float out_scale,
-                           float* c, float beta, const loup::GateArgs& gate, int degree, cudaStream_t stream) {
+                         !h->gen->has_lr() && (h->h2_wide_all || h->gen->w2f_half()) ? h->h2_wide_min : 0;
+    const bool wide_all = h->h2_wide_all;
+    const int wide_min_n = h->h2_wide_min_n;
+    auto wide = [h, wide_min, wide_all, wide_min_n](int m, int n, int k, const float* a, float scale, const void* b,
+                                                    float out_scale, float* c, float beta, const loup::GateArgs& gate,
+                                                    int degree, cudaStream_t stream) {
 #if defined(LOUP_HIP)
         // The wider tile uses CUDA MMA fragments. Keep HIP's native panel layout and epilogues.
-        (void)wide_min;
+        (void)h; (void)wide_min; (void)wide_all; (void)wide_min_n;
         return false;
 #else
-        if (!wide_min || m < wide_min || n < 128 || (n != 512 && k != 512 && n != 2048 && k != 2048))
+        if (!wide_min || m < wide_min || n < wide_min_n) return false;
+        if (!wide_all && n != 512 && k != 512 && n != 2048 && k != 2048) return false;
+        if (wide_all && degree <= 0 && h->h2_splitk && k >= 1024 &&
+            loup::hgemm2_wants_split_k(m, n, k, h->cublas_ws_bytes))
             return false;
+        if (!h->h2_wide_logged && std::getenv("LOUP_DEBUG_LAB")) {
+            h->h2_wide_logged = true;
+            std::fprintf(stderr, "[loupmd] LOUP_H2_WIDE engaged (all=%d min_m=%d min_n=%d first=%dx%dx%d deg=%d)\n",
+                         wide_all ? 1 : 0, wide_min, wide_min_n, m, n, k, degree);
+        }
         loup::hgemm2_wide(m, n, k, a, scale, b, out_scale, c, beta, gate, degree, stream);
         return true;
 #endif
@@ -3241,8 +3262,29 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
             cc80 = cc_maj == 8 && cc_min == 0;
             h->is_cc80 = cc80;
             h->h2_wide_min = cc80 ? 5000 : 0;
-            if (const char* e = std::getenv("LOUP_H2_WIDE"); e && (e[0] == '0' || e[0] == '1'))
-                h->h2_wide_min = e[0] == '1' ? 1 : 0;
+            h->h2_wide_all = false;
+            h->h2_wide_min_n = 128;
+            if (const char* e = std::getenv("LOUP_H2_WIDE"); e && e[0]) {
+                if (strcmp(e, "0") == 0) {
+                    h->h2_wide_min = 0;
+                } else if (strcmp(e, "1") == 0 || strcmp(e, "all") == 0) {
+                    h->h2_wide_min = 1;
+                    h->h2_wide_all = true;
+                    h->h2_wide_min_n = 64;
+                } else if (strcmp(e, "all128") == 0) {
+                    h->h2_wide_min = 1;
+                    h->h2_wide_all = true;
+                    h->h2_wide_min_n = 128;
+                } else if (strcmp(e, "mh1") == 0) {
+                    h->h2_wide_min = 1;
+                    h->h2_wide_all = false;
+                    h->h2_wide_min_n = 128;
+                } else if (int v = std::atoi(e); v >= 2) {
+                    h->h2_wide_min = v;
+                    h->h2_wide_all = true;
+                    h->h2_wide_min_n = 64;
+                }
+            }
             h->is_cc90 = cc_maj == 9 && cc_min == 0;
             h->is_cc100 = cc_maj == 10 && cc_min == 0;  // B200 (measured); B300 (10.3) not yet
             const bool cc89 = (cc_maj == 8 && cc_min == 9), cc86 = (cc_maj == 8 && cc_min == 6);
@@ -3269,10 +3311,13 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
             if (const char* e = std::getenv("LOUP_FORCE_TC"); e && e[0] == '1') h->force_tc = true;
             if (const char* e = std::getenv("LOUP_GATE_FUSE"); e && e[0] == '0') h->gate_fuse = false;
             if (const char* e = std::getenv("LOUP_GATE_FUSE_FWD"); e && e[0] == '0') h->gate_fuse_fwd = false;
-            // Keep the 9 December choice for 12.0, 8.9 and 8.6, where disabling the store won or tied.
-            h->gate_fwd_l1 = cc80 ? -1 : 0;
-            if (const char* e = std::getenv("LOUP_GATE_FWD_L1"); e && e[0] >= '0' && e[0] <= '2')
-                h->gate_fwd_l1 = e[0] - '0';
+            // Mode -1 fuses the forward gate into the two-half hgemm2f epilogue (LOUP_LIN_HALF) without forcing
+            // sgemm128; verified on sm_80 (+112 us MH-1), sm_89 (+785 us MH-1), and sm_120 (+149 us MH-1).
+            h->gate_fwd_l1 = (cc80 || tuned_cc) ? -1 : 0;
+            if (const char* e = std::getenv("LOUP_GATE_FWD_L1"); e && e[0]) {
+                if (strcmp(e, "-1") == 0) h->gate_fwd_l1 = -1;
+                else if (e[0] >= '0' && e[0] <= '2' && e[1] == '\0') h->gate_fwd_l1 = e[0] - '0';
+            }
             h->gate_fwd_l0 = tuned_cc ? 1 : 2;
             if (const char* e = std::getenv("LOUP_GATE_FWD_L0"); e && e[0] >= '1' && e[0] <= '2')
                 h->gate_fwd_l0 = e[0] - '0';

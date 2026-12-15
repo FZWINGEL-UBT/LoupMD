@@ -1253,6 +1253,14 @@ inline int k_chunk(int N, int K) {
 
 // out[j][col0 + s C + n] = sum_c W[j][col0 + s C + c] D[n][c] in double, for every C-wide segment s of the column range
 // [col0, col0 + ncols): a linear map W followed by the C x C map D^T, composed once at load (PolarLR::load).
+__global__ void polar_gather_rows_kernel(int N, int C, const int* __restrict__ sp, const float* __restrict__ table,
+                                         float* __restrict__ out) {
+    const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= (int64_t)N * C) return;
+    const int a = (int)(idx / C), c = (int)(idx % C);
+    out[idx] = table[(int64_t)sp[a] * C + c];
+}
+
 __global__ void fold_dotT_kernel(int rows, int ld, int col0, int ncols, int C, const float* __restrict__ W,
                                  const float* __restrict__ D, float* __restrict__ out) {
     const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -1322,6 +1330,8 @@ struct PolarLR::Impl {
     // S123 extension: src_zero[t][l], layer t's degree-l source block exactly zero (certified at load and on a hidden
     // fold; not with LOUP_POLAR_ZBLK=0): its source GEMMs are skipped (POLAR-1-L's l = 2 blocks)
     std::vector<std::vector<char>> src_zero;
+    const float* fm0_bias = nullptr;   // [S, C] species bias on fm[0] from l = 0 hidden fold (caller-owned)
+    const float* qsrc_bias = nullptr;  // [S, 8] species bias on qsrc from l = 0 hidden fold (caller-owned)
     bool zblk = true;
     struct H2RowW {
         void* B = nullptr;    float* pB = nullptr;
@@ -1945,6 +1955,11 @@ void PolarLR::set_hidden_fold(int t, int l, const float* mix, const float* src_b
     }
 }
 
+void PolarLR::set_hidden_fold_bias(const float* fm0_bias, const float* qsrc_bias) {
+    p_->fm0_bias = fm0_bias;
+    p_->qsrc_bias = qsrc_bias;
+}
+
 bool PolarLR::mesh_on() const { return p_->use_mesh; }
 double PolarLR::row_bytes() const {
     const Impl& P = *p_;
@@ -2453,9 +2468,14 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     bool src_none = true;
     for (int t = 0; t < P.L; ++t)
         for (int l = 0; l <= lm; ++l) src_none = src_none && P.src_zero[t][l];
-    if (src_none) CUDA_CHECK_THROW(cudaMemsetAsync(P.qsrc, 0, (size_t)N * 8 * sizeof(float), st));
+    if (P.qsrc_bias)
+        polar_gather_rows_kernel<<<blocks_for((int64_t)N * 8), 256, 0, st>>>(N, 8, species, P.qsrc_bias, P.qsrc);
+    else if (src_none)
+        CUDA_CHECK_THROW(cudaMemsetAsync(P.qsrc, 0, (size_t)N * 8 * sizeof(float), st));
+    if (P.fm0_bias)
+        polar_gather_rows_kernel<<<blocks_for((int64_t)N * C), 256, 0, st>>>(N, C, species, P.fm0_bias, P.fm[0]);
     fork();
-    bool src_first = true;
+    bool src_first = (P.qsrc_bias == nullptr);
     for (int t = 0; t < P.L; ++t)
         for (int l = 0; l <= lm; ++l) {
             if (!P.src_zero[t][l]) {
@@ -2465,7 +2485,8 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
                 src_first = false;
             }
             lane(1 + l);
-            gemm(false, N * dimL(l), C, C, 1.0f, h[t][l], C, P.mix[t][l], C, t == 0 ? 0.0f : 1.0f, P.fm[l], C);
+            const float fm_beta = (t == 0 && !(l == 0 && P.fm0_bias)) ? 0.0f : 1.0f;
+            gemm(false, N * dimL(l), C, C, 1.0f, h[t][l], C, P.mix[t][l], C, fm_beta, P.fm[l], C);
         }
     lane(4);
     gemm(false, N, 16, C, 1.0f, hL[0], C, P.fk_W1, 16, 0.0f, P.fx1, 16);

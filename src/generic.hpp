@@ -78,6 +78,7 @@ void hgemm2_gate(int l, int M, int N, int K, const void* A, const void* B, float
 // projection, -1 selects the row-scaled epilogue and positive degrees apply the gate.
 void hgemm2_wide(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
                  float beta, const GateArgs& g, int degree, cudaStream_t stream);
+bool hgemm2_wants_split_k(int M, int N, int K, size_t ws_bytes);
 #endif
 // LOUP_W2F_HALF (hgemm2.cu, hgemm2f_kernel): C = A B^T oscale with A in FP32, split in the kernel at scale sA; B the
 // panels of the transposed weight (hgemm2_split_t).

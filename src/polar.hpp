@@ -40,6 +40,9 @@ public:
     // the caller composed with the hidden chain (float32 device arrays [C, C] and [(2l + 1) C, 8]; the mixer array
     // stays the caller's). Source blocks certified exactly zero are skipped (with LOUP_POLAR_ZBLK). Call after load.
     void set_hidden_fold(int t, int l, const float* mix, const float* src_block);
+    // Species-table constant biases from folding layer 0's l = 0 skip (T0 = emb W_sc_0) into fm[0] and qsrc
+    // (float32 device arrays [S, C] and [S, 8], owned by caller; either may be null). Call after load.
+    void set_hidden_fold_bias(const float* fm0_bias, const float* qsrc_bias);
     // the k-space path in use: the mesh (LOUP_POLAR_KSPACE=mesh, or auto's pick) or the direct sum
     bool mesh_on() const;
     int rows() const;  // the rows of the allocated system (0: none)
