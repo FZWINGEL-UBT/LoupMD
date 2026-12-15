@@ -117,7 +117,7 @@ def geom_hash(row):
     return h.hexdigest()
 
 
-def scan_split(split, quota, max_scan, page=100, sleep_s=0.05):
+def scan_split(split, quota, max_scan, page=100, sleep_s=0.05, tier_order=(1, 2, 3)):
     """Return (selected [(offset,row)], tier_counts, rows_scanned, num_rows_total)."""
     tiers = {1: [], 2: [], 3: []}
     seen_ids, seen_hashes = set(), set()
@@ -147,13 +147,13 @@ def scan_split(split, quota, max_scan, page=100, sleep_s=0.05):
             seen_ids.add(row["matpes_id"])
             seen_hashes.add(gh)
             tiers[t].append((offset + idx, row))
-        if len(tiers[1]) >= quota:
+        if len(tiers[tier_order[0]]) >= quota:
             break
         offset += page
         if sleep_s:
             time.sleep(sleep_s)
     selected = []
-    for t in (1, 2, 3):
+    for t in tier_order:
         selected.extend(tiers[t][: quota - len(selected)])
         if len(selected) >= quota:
             break
@@ -183,7 +183,7 @@ PARQUET_COLUMNS = ["matpes_id", "functional", "mp_id", "formula_pretty", "chemsy
                    "lattice", "pbc", "species", "positions", "forces", "energy", "stress"]
 
 
-def scan_split_parquet(split, quota, max_scan, raw_dir):
+def scan_split_parquet(split, quota, max_scan, raw_dir, tier_order=(1, 2, 3)):
     """Same tier selection as scan_split, reading the pinned parquet file."""
     try:
         import pyarrow.parquet as pq
@@ -217,10 +217,10 @@ def scan_split_parquet(split, quota, max_scan, raw_dir):
             seen_ids.add(row["matpes_id"])
             seen_hashes.add(gh)
             tiers[t].append((row_offset, row))
-        if scanned >= max_scan or len(tiers[1]) >= quota:
+        if scanned >= max_scan or len(tiers[tier_order[0]]) >= quota:
             break
     selected = []
-    for t in (1, 2, 3):
+    for t in tier_order:
         selected.extend(tiers[t][: quota - len(selected)])
         if len(selected) >= quota:
             break
@@ -259,6 +259,8 @@ def main(argv=None):
                     help="pinned-parquet mode (pyarrow required) instead of the rows API")
     ap.add_argument("--raw-dir", default="matpes-pbe-parquet",
                     help="parquet download/cache dir for --parquet mode")
+    ap.add_argument("--tier-order", default="1,2,3",
+                    help="chemsys preference order, e.g. '2,1,3' for pure O-Ti in both splits")
     args = ap.parse_args(argv)
 
     conv_test = selftest_stress_conversion()
@@ -267,7 +269,9 @@ def main(argv=None):
     repo_sha = api.get("sha")
     print(f"repo sha: {repo_sha} (pinned {PINNED_SHA}) gated={api.get('gated')}", flush=True)
 
+    tier_order = tuple(int(x) for x in args.tier_order.split(","))
     prov = {
+        "tier_order": list(tier_order),
         "dataset": REPO,
         "config": CONFIG,
         "revision_tag": REVISION_TAG,
@@ -302,9 +306,9 @@ def main(argv=None):
     ):
         t0 = time.time()
         if args.parquet:
-            selected, tier_counts, scanned, total = scan_split_parquet(split, quota, cap, args.raw_dir)
+            selected, tier_counts, scanned, total = scan_split_parquet(split, quota, cap, args.raw_dir, tier_order=tier_order)
         else:
-            selected, tier_counts, scanned, total = scan_split(split, quota, cap, sleep_s=args.sleep)
+            selected, tier_counts, scanned, total = scan_split(split, quota, cap, sleep_s=args.sleep, tier_order=tier_order)
         print(f"{split}: scanned={scanned}/{total} tiers={tier_counts} selected={len(selected)} "
               f"({time.time()-t0:.1f}s)", flush=True)
         if not selected:
