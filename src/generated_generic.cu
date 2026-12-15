@@ -15341,6 +15341,772 @@ extern "C" __global__ void __launch_bounds__(128) gprod_bwd_h2_00dc9085957f7969(
   }
 }
 
+extern "C" __global__ void __launch_bounds__(128) gprod_fwd_so3_00dc9085957f7969(
+    int N, int C, const float* __restrict__ m0, const float* __restrict__ m1, const float* __restrict__ m2, const float* __restrict__ m3, const float* __restrict__ D, const float* __restrict__ w, int64_t w_stride, const int* __restrict__ sp, float* __restrict__ y0, float* __restrict__ y1, float* __restrict__ y2,
+    const float* __restrict__ ro_w, double* __restrict__ energy) {
+  const int a = blockIdx.x, c = blockIdx.y * blockDim.x + threadIdx.x;
+  const bool active = c < C;
+  const float s = D ? 1.0f / (D[a] + 1.0f) : 1.0f;
+  const float* wr = w + (int64_t)sp[a] * w_stride + c;
+  float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f, o4 = 0.0f, o5 = 0.0f, o6 = 0.0f, o7 = 0.0f, o8 = 0.0f;
+  if (active) {
+  const float x0 = __ldg(m0 + ((int64_t)a * 1 + 0) * C + c) * s;
+  const float x1 = __ldg(m1 + ((int64_t)a * 3 + 0) * C + c) * s;
+  const float x2 = __ldg(m1 + ((int64_t)a * 3 + 1) * C + c) * s;
+  const float x3 = __ldg(m1 + ((int64_t)a * 3 + 2) * C + c) * s;
+  const float x4 = __ldg(m2 + ((int64_t)a * 5 + 0) * C + c) * s;
+  const float x5 = __ldg(m2 + ((int64_t)a * 5 + 1) * C + c) * s;
+  const float x6 = __ldg(m2 + ((int64_t)a * 5 + 2) * C + c) * s;
+  const float x7 = __ldg(m2 + ((int64_t)a * 5 + 3) * C + c) * s;
+  const float x8 = __ldg(m2 + ((int64_t)a * 5 + 4) * C + c) * s;
+  const float x9 = __ldg(m3 + ((int64_t)a * 7 + 0) * C + c) * s;
+  const float x10 = __ldg(m3 + ((int64_t)a * 7 + 1) * C + c) * s;
+  const float x11 = __ldg(m3 + ((int64_t)a * 7 + 2) * C + c) * s;
+  const float x12 = __ldg(m3 + ((int64_t)a * 7 + 3) * C + c) * s;
+  const float x13 = __ldg(m3 + ((int64_t)a * 7 + 4) * C + c) * s;
+  const float x14 = __ldg(m3 + ((int64_t)a * 7 + 5) * C + c) * s;
+  const float x15 = __ldg(m3 + ((int64_t)a * 7 + 6) * C + c) * s;
+  {
+    const float x0_2 = x0 * x0;
+    const float N1 = 0x1.279a740000000p-1f * fmaf(x3, x3, fmaf(x2, x2, x1 * x1));
+    const float N2 = 0x1.c9f25c0000000p-2f * fmaf(x8, x8, fmaf(x7, x7, fmaf(x6, x6, fmaf(x5, x5, x4 * x4))));
+    const float N3 = 0x1.83091e0000000p-2f * fmaf(x15, x15, fmaf(x14, x14, fmaf(x13, x13, fmaf(x12, x12, fmaf(x11, x11, fmaf(x10, x10, x9 * x9))))));
+    const float w0 = __ldg(wr + 0 * C), w1 = __ldg(wr + 1 * C), w2 = __ldg(wr + 2 * C);
+    const float w3 = __ldg(wr + 3 * C), w4 = __ldg(wr + 4 * C);
+    const float w5 = __ldg(wr + 5 * C), w6 = __ldg(wr + 6 * C);
+    const float w7 = __ldg(wr + 7 * C), w8 = __ldg(wr + 8 * C);
+    o0 = fmaf(fmaf(w8, x0, w7), N3, fmaf(fmaf(w6, x0, w5), N2, fmaf(fmaf(w4, x0, w3), N1, fmaf(w2, x0 * x0_2, fmaf(w1, x0_2, w0 * x0)))));
+    const float sv1 = fmaf(__ldg(wr + 17 * C), N3, fmaf(__ldg(wr + 16 * C), N2, fmaf(__ldg(wr + 15 * C), N1, fmaf(__ldg(wr + 14 * C), x0_2, fmaf(__ldg(wr + 18 * C), x0, __ldg(wr + 13 * C))))));
+    o1 = sv1 * x1; o2 = sv1 * x2; o3 = sv1 * x3;
+    const float sv2 = fmaf(__ldg(wr + 38 * C), N3, fmaf(__ldg(wr + 37 * C), N2, fmaf(__ldg(wr + 36 * C), N1, fmaf(__ldg(wr + 35 * C), x0_2, fmaf(__ldg(wr + 30 * C), x0, __ldg(wr + 29 * C))))));
+    o4 = sv2 * x4; o5 = sv2 * x5; o6 = sv2 * x6; o7 = sv2 * x7; o8 = sv2 * x8;
+  }
+  {
+    const float b12_0 = fmaf(0x1.186f180000000p-1f, fmaf(x4, x3, fmaf(x5, x2, -x8 * x1)), -0x1.43d1360000000p-2f * (x6 * x1));
+    const float b12_1 = fmaf(0x1.186f180000000p-1f, fmaf(x5, x1, x7 * x3), 0x1.43d1360000000p-1f * (x6 * x2));
+    const float b12_2 = fmaf(0x1.186f180000000p-1f, fmaf(x4, x1, fmaf(x7, x2, x8 * x3)), -0x1.43d1360000000p-2f * (x6 * x3));
+    const float b23_0 = fmaf(-0x1.e990ce0000000p-4f, x4 * x13, fmaf(-0x1.da05180000000p-2f, x4 * x15, fmaf(-0x1.2bcbe80000000p-2f, x5 * x12, fmaf(-0x1.83091e0000000p-2f, x5 * x14, fmaf(0x1.a7f9ee0000000p-2f, x6 * x11, fmaf(0x1.83091e0000000p-2f, x7 * x10, fmaf(0x1.da05180000000p-2f, x8 * x9, 0x1.e990ce0000000p-4f * (x8 * x11))))))));
+    const float b23_1 = fmaf(0x1.83091e0000000p-2f, fmaf(x4, x10, x8 * x14), fmaf(0x1.e990ce0000000p-2f, fmaf(x5, x11, x7 * x13), 0x1.03a1a20000000p-1f * (x6 * x12)));
+    const float b23_2 = fmaf(0x1.da05180000000p-2f, x4 * x9, fmaf(-0x1.e990ce0000000p-4f, x4 * x11, fmaf(0x1.83091e0000000p-2f, x5 * x10, fmaf(0x1.a7f9ee0000000p-2f, x6 * x13, fmaf(-0x1.2bcbe80000000p-2f, x7 * x12, fmaf(0x1.83091e0000000p-2f, x7 * x14, fmaf(-0x1.e990ce0000000p-4f, x8 * x13, 0x1.da05180000000p-2f * (x8 * x15))))))));
+    o0 = fmaf(__ldg(wr + 11 * C) * 0x1.279a740000000p-1f, fmaf(x1, b23_0, fmaf(x2, b23_1, x3 * b23_2)), o0);
+    const float c12 = fmaf(__ldg(wr + 19 * C), x0, __ldg(wr + 23 * C));
+    const float c23 = fmaf(__ldg(wr + 26 * C), x0, __ldg(wr + 27 * C));
+    const float w28 = __ldg(wr + 28 * C);
+    const float m2b_0 = fmaf(0x1.186f180000000p-1f, fmaf(x4, b23_2, fmaf(x5, b23_1, -x8 * b23_0)), -0x1.43d1360000000p-2f * (x6 * b23_0));
+    const float m2b_1 = fmaf(0x1.186f180000000p-1f, fmaf(x5, b23_0, x7 * b23_2), 0x1.43d1360000000p-1f * (x6 * b23_1));
+    const float m2b_2 = fmaf(0x1.186f180000000p-1f, fmaf(x4, b23_0, fmaf(x7, b23_1, x8 * b23_2)), -0x1.43d1360000000p-2f * (x6 * b23_2));
+    o1 = fmaf(c12, b12_0, fmaf(c23, b23_0, fmaf(w28, m2b_0, o1)));
+    o2 = fmaf(c12, b12_1, fmaf(c23, b23_1, fmaf(w28, m2b_1, o2)));
+    o3 = fmaf(c12, b12_2, fmaf(c23, b23_2, fmaf(w28, m2b_2, o3)));
+    const float w43 = __ldg(wr + 43 * C) * 0x1.4a7e9c0000000p+0f, w44 = __ldg(wr + 44 * C) * 0x1.4a7e9c0000000p+0f;
+    const float v43_0 = fmaf(w43, b12_0, w44 * b23_0);
+    const float v43_1 = fmaf(w43, b12_1, w44 * b23_1);
+    const float v43_2 = fmaf(w43, b12_2, w44 * b23_2);
+    o4 = fmaf(0x1.186f180000000p-1f, fmaf(v43_0, x3, v43_2 * x1), o4);
+    o5 = fmaf(0x1.186f180000000p-1f, fmaf(v43_0, x2, v43_1 * x1), o5);
+    o6 = fmaf(0x1.43d1360000000p-2f, fmaf(2.0f * v43_1, x2, -fmaf(v43_0, x1, v43_2 * x3)), o6);
+    o7 = fmaf(0x1.186f180000000p-1f, fmaf(v43_1, x3, v43_2 * x2), o7);
+    o8 = fmaf(0x1.186f180000000p-1f, fmaf(v43_2, x3, -v43_0 * x1), o8);
+    const float w45 = __ldg(wr + 45 * C) * 0x1.4a7e9c0000000p+0f, w46 = __ldg(wr + 46 * C) * 0x1.4a7e9c0000000p+0f;
+    const float v45_0 = fmaf(w45, b12_0, w46 * b23_0);
+    const float v45_1 = fmaf(w45, b12_1, w46 * b23_1);
+    const float v45_2 = fmaf(w45, b12_2, w46 * b23_2);
+    const float tv45_0 = fmaf(0x1.da05180000000p-2f, fmaf(v45_2, x9, -v45_0 * x15), fmaf(-0x1.e990ce0000000p-4f, fmaf(v45_0, x13, v45_2 * x11), 0x1.83091e0000000p-2f * (v45_1 * x10)));
+    const float tv45_1 = fmaf(-0x1.2bcbe80000000p-2f, v45_0 * x12, fmaf(-0x1.83091e0000000p-2f, v45_0 * x14, fmaf(0x1.e990ce0000000p-2f, v45_1 * x11, 0x1.83091e0000000p-2f * (v45_2 * x10))));
+    const float tv45_2 = fmaf(0x1.a7f9ee0000000p-2f, fmaf(v45_0, x11, v45_2 * x13), 0x1.03a1a20000000p-1f * (v45_1 * x12));
+    const float tv45_3 = fmaf(0x1.83091e0000000p-2f, fmaf(v45_0, x10, v45_2 * x14), fmaf(0x1.e990ce0000000p-2f, v45_1 * x13, -0x1.2bcbe80000000p-2f * (v45_2 * x12)));
+    const float tv45_4 = fmaf(0x1.da05180000000p-2f, fmaf(v45_0, x9, v45_2 * x15), fmaf(0x1.e990ce0000000p-4f, fmaf(v45_0, x11, -v45_2 * x13), 0x1.83091e0000000p-2f * (v45_1 * x14)));
+    o4 += tv45_0; o5 += tv45_1; o6 += tv45_2; o7 += tv45_3; o8 += tv45_4;
+  }
+  {
+    {
+      const float q13_0 = fmaf(0x1.da05180000000p-2f, fmaf(x3, x9, -x1 * x15), fmaf(-0x1.e990ce0000000p-4f, fmaf(x1, x13, x3 * x11), 0x1.83091e0000000p-2f * (x2 * x10)));
+      const float q13_1 = fmaf(-0x1.2bcbe80000000p-2f, x1 * x12, fmaf(-0x1.83091e0000000p-2f, x1 * x14, fmaf(0x1.e990ce0000000p-2f, x2 * x11, 0x1.83091e0000000p-2f * (x3 * x10))));
+      const float q13_2 = fmaf(0x1.a7f9ee0000000p-2f, fmaf(x1, x11, x3 * x13), 0x1.03a1a20000000p-1f * (x2 * x12));
+      const float q13_3 = fmaf(0x1.83091e0000000p-2f, fmaf(x1, x10, x3 * x14), fmaf(0x1.e990ce0000000p-2f, x2 * x13, -0x1.2bcbe80000000p-2f * (x3 * x12)));
+      const float q13_4 = fmaf(0x1.da05180000000p-2f, fmaf(x1, x9, x3 * x15), fmaf(0x1.e990ce0000000p-4f, fmaf(x1, x11, -x3 * x13), 0x1.83091e0000000p-2f * (x2 * x14)));
+      const float c32 = 0x1.4a7e9c0000000p+0f * fmaf(__ldg(wr + 40 * C), x0, __ldg(wr + 32 * C));
+      const float c47 = 0x1.4a7e9c0000000p+0f * __ldg(wr + 47 * C);
+      o4 = fmaf(c32, q13_0, o4); o5 = fmaf(c32, q13_1, o5); o6 = fmaf(c32, q13_2, o6); o7 = fmaf(c32, q13_3, o7); o8 = fmaf(c32, q13_4, o8);
+      o4 = fmaf(c47, fmaf(0x1.da05180000000p-2f, fmaf(q13_1, x7, q13_3 * x5), -0x1.11acee0000000p-1f * fmaf(q13_0, x6, q13_2 * x4)), o4);
+      o5 = fmaf(c47, fmaf(0x1.da05180000000p-2f, fmaf(q13_0, x7, fmaf(q13_3, x4, -fmaf(q13_1, x8, q13_4 * x5))), 0x1.11acee0000000p-2f * fmaf(q13_1, x6, q13_2 * x5)), o5);
+      o6 = fmaf(c47, fmaf(0x1.11acee0000000p-1f, fmaf(q13_2, x6, -fmaf(q13_0, x4, q13_4 * x8)), 0x1.11acee0000000p-2f * fmaf(q13_1, x5, q13_3 * x7)), o6);
+      o7 = fmaf(c47, fmaf(0x1.da05180000000p-2f, fmaf(q13_0, x5, fmaf(q13_1, x4, fmaf(q13_3, x8, q13_4 * x7))), 0x1.11acee0000000p-2f * fmaf(q13_2, x7, q13_3 * x6)), o7);
+      o8 = fmaf(c47, fmaf(0x1.da05180000000p-2f, fmaf(q13_3, x7, -q13_1 * x5), -0x1.11acee0000000p-1f * fmaf(q13_2, x8, q13_4 * x6)), o8);
+    }
+    float qt0, qt1, qt2, qt3, qt4;
+    float qm0, qm1, qm2, qm3, qm4;
+    {
+      const float q0 = 0x1.6a09e60000000p+0f * (x1 * x3);
+      const float q1 = 0x1.6a09e60000000p+0f * (x1 * x2);
+      const float q2 = fmaf(0x1.a20bd80000000p-1f, x2 * x2, -0x1.a20bd80000000p-2f * fmaf(x1, x1, x3 * x3));
+      const float q3 = 0x1.6a09e60000000p+0f * (x2 * x3);
+      const float q4 = 0x1.6a09e60000000p-1f * fmaf(x3, x3, -x1 * x1);
+      o0 = fmaf(__ldg(wr + 9 * C) * 0x1.c9f25c0000000p-2f, fmaf(x4, q0, fmaf(x5, q1, fmaf(x6, q2, fmaf(x7, q3, x8 * q4)))), o0);
+      const float w20 = __ldg(wr + 20 * C);
+      qt0 = w20 * q0; qt1 = w20 * q1; qt2 = w20 * q2; qt3 = w20 * q3; qt4 = w20 * q4;
+      const float c31 = fmaf(__ldg(wr + 39 * C), x0, __ldg(wr + 31 * C));
+      o4 = fmaf(c31, q0, o4); o5 = fmaf(c31, q1, o5); o6 = fmaf(c31, q2, o6); o7 = fmaf(c31, q3, o7); o8 = fmaf(c31, q4, o8);
+    }
+    {
+      const float q0 = fmaf(0x1.da05180000000p-1f, x5 * x7, -0x1.11acee0000000p+0f * (x4 * x6));
+      const float q1 = fmaf(0x1.da05180000000p-1f, fmaf(x4, x7, -x5 * x8), 0x1.11acee0000000p-1f * (x5 * x6));
+      const float q2 = fmaf(0x1.11acee0000000p-1f, fmaf(x6, x6, -fmaf(x4, x4, x8 * x8)), 0x1.11acee0000000p-2f * fmaf(x5, x5, x7 * x7));
+      const float q3 = fmaf(0x1.da05180000000p-1f, fmaf(x4, x5, x7 * x8), 0x1.11acee0000000p-1f * (x6 * x7));
+      const float q4 = fmaf(0x1.da05180000000p-2f, fmaf(x7, x7, -x5 * x5), -0x1.11acee0000000p+0f * (x6 * x8));
+      o0 = fmaf(__ldg(wr + 10 * C) * 0x1.c9f25c0000000p-2f, fmaf(x4, q0, fmaf(x5, q1, fmaf(x6, q2, fmaf(x7, q3, x8 * q4)))), o0);
+      const float w21 = __ldg(wr + 21 * C), w24 = __ldg(wr + 24 * C);
+      qm0 = w21 * q0; qm1 = w21 * q1; qm2 = w21 * q2; qm3 = w21 * q3; qm4 = w21 * q4;
+      qt0 = fmaf(w24, q0, qt0); qt1 = fmaf(w24, q1, qt1); qt2 = fmaf(w24, q2, qt2); qt3 = fmaf(w24, q3, qt3); qt4 = fmaf(w24, q4, qt4);
+      const float c33 = fmaf(__ldg(wr + 41 * C), x0, __ldg(wr + 33 * C));
+      o4 = fmaf(c33, q0, o4); o5 = fmaf(c33, q1, o5); o6 = fmaf(c33, q2, o6); o7 = fmaf(c33, q3, o7); o8 = fmaf(c33, q4, o8);
+    }
+    {
+      const float q0 = fmaf(0x1.f3a92c0000000p-2f, fmaf(x11, x15, -x9 * x13), fmaf(-0x1.f3a92c0000000p-1f, x10 * x12, 0x1.83091e0000000p-1f * (x11 * x13)));
+      const float q1 = fmaf(0x1.8b043e0000000p-1f, fmaf(x9, x14, -x10 * x15), fmaf(0x1.31fa800000000p-1f, fmaf(x10, x13, -x11 * x14), 0x1.3c03660000000p-2f * (x11 * x12)));
+      const float q2 = fmaf(-0x1.1751a40000000p-1f, fmaf(x9, x9, x15 * x15), fmaf(0x1.4f2ec40000000p-2f, fmaf(x11, x11, x13 * x13), 0x1.bee9060000000p-2f * (x12 * x12)));
+      const float q3 = fmaf(0x1.8b043e0000000p-1f, fmaf(x9, x10, x14 * x15), fmaf(0x1.31fa800000000p-1f, fmaf(x10, x11, x13 * x14), 0x1.3c03660000000p-2f * (x12 * x13)));
+      const float q4 = fmaf(-0x1.f3a92c0000000p-2f, fmaf(x9, x11, x13 * x15), fmaf(0x1.83091e0000000p-2f, fmaf(x13, x13, -x11 * x11), -0x1.f3a92c0000000p-1f * (x12 * x14)));
+      o0 = fmaf(__ldg(wr + 12 * C) * 0x1.c9f25c0000000p-2f, fmaf(x4, q0, fmaf(x5, q1, fmaf(x6, q2, fmaf(x7, q3, x8 * q4)))), o0);
+      const float w22 = __ldg(wr + 22 * C), w25 = __ldg(wr + 25 * C);
+      qm0 = fmaf(w22, q0, qm0); qm1 = fmaf(w22, q1, qm1); qm2 = fmaf(w22, q2, qm2); qm3 = fmaf(w22, q3, qm3); qm4 = fmaf(w22, q4, qm4);
+      qt0 = fmaf(w25, q0, qt0); qt1 = fmaf(w25, q1, qt1); qt2 = fmaf(w25, q2, qt2); qt3 = fmaf(w25, q3, qt3); qt4 = fmaf(w25, q4, qt4);
+      const float c34 = fmaf(__ldg(wr + 42 * C), x0, __ldg(wr + 34 * C));
+      const float w48 = __ldg(wr + 48 * C);
+      o4 = fmaf(c34, q0, o4); o5 = fmaf(c34, q1, o5); o6 = fmaf(c34, q2, o6); o7 = fmaf(c34, q3, o7); o8 = fmaf(c34, q4, o8);
+      o4 = fmaf(w48, fmaf(0x1.da05180000000p-2f, fmaf(q1, x7, q3 * x5), -0x1.11acee0000000p-1f * fmaf(q0, x6, q2 * x4)), o4);
+      o5 = fmaf(w48, fmaf(0x1.da05180000000p-2f, fmaf(q0, x7, fmaf(q3, x4, -fmaf(q1, x8, q4 * x5))), 0x1.11acee0000000p-2f * fmaf(q1, x6, q2 * x5)), o5);
+      o6 = fmaf(w48, fmaf(0x1.11acee0000000p-1f, fmaf(q2, x6, -fmaf(q0, x4, q4 * x8)), 0x1.11acee0000000p-2f * fmaf(q1, x5, q3 * x7)), o6);
+      o7 = fmaf(w48, fmaf(0x1.da05180000000p-2f, fmaf(q0, x5, fmaf(q1, x4, fmaf(q3, x8, q4 * x7))), 0x1.11acee0000000p-2f * fmaf(q2, x7, q3 * x6)), o7);
+      o8 = fmaf(w48, fmaf(0x1.da05180000000p-2f, fmaf(q3, x7, -q1 * x5), -0x1.11acee0000000p-1f * fmaf(q2, x8, q4 * x6)), o8);
+    }
+    y0[((int64_t)a * 1 + 0) * C + c] = o0;
+    y2[((int64_t)a * 5 + 0) * C + c] = o4;
+    y2[((int64_t)a * 5 + 1) * C + c] = o5;
+    y2[((int64_t)a * 5 + 2) * C + c] = o6;
+    y2[((int64_t)a * 5 + 3) * C + c] = o7;
+    y2[((int64_t)a * 5 + 4) * C + c] = o8;
+    const float mqm_0 = fmaf(0x1.186f180000000p-1f, fmaf(qm0, x3, fmaf(qm1, x2, -qm4 * x1)), -0x1.43d1360000000p-2f * (qm2 * x1));
+    const float mqm_1 = fmaf(0x1.186f180000000p-1f, fmaf(qm1, x1, qm3 * x3), 0x1.43d1360000000p-1f * (qm2 * x2));
+    const float mqm_2 = fmaf(0x1.186f180000000p-1f, fmaf(qm0, x1, fmaf(qm3, x2, qm4 * x3)), -0x1.43d1360000000p-2f * (qm2 * x3));
+    const float tqt_0 = fmaf(-0x1.e990ce0000000p-4f, qt0 * x13, fmaf(-0x1.da05180000000p-2f, qt0 * x15, fmaf(-0x1.2bcbe80000000p-2f, qt1 * x12, fmaf(-0x1.83091e0000000p-2f, qt1 * x14, fmaf(0x1.a7f9ee0000000p-2f, qt2 * x11, fmaf(0x1.83091e0000000p-2f, qt3 * x10, fmaf(0x1.da05180000000p-2f, qt4 * x9, 0x1.e990ce0000000p-4f * (qt4 * x11))))))));
+    const float tqt_1 = fmaf(0x1.83091e0000000p-2f, fmaf(qt0, x10, qt4 * x14), fmaf(0x1.e990ce0000000p-2f, fmaf(qt1, x11, qt3 * x13), 0x1.03a1a20000000p-1f * (qt2 * x12)));
+    const float tqt_2 = fmaf(0x1.da05180000000p-2f, qt0 * x9, fmaf(-0x1.e990ce0000000p-4f, qt0 * x11, fmaf(0x1.83091e0000000p-2f, qt1 * x10, fmaf(0x1.a7f9ee0000000p-2f, qt2 * x13, fmaf(-0x1.2bcbe80000000p-2f, qt3 * x12, fmaf(0x1.83091e0000000p-2f, qt3 * x14, fmaf(-0x1.e990ce0000000p-4f, qt4 * x13, 0x1.da05180000000p-2f * (qt4 * x15))))))));
+    o1 += mqm_0 + tqt_0; o2 += mqm_1 + tqt_1; o3 += mqm_2 + tqt_2;
+  }
+  y1[((int64_t)a * 3 + 0) * C + c] = o1;
+  y1[((int64_t)a * 3 + 1) * C + c] = o2;
+  y1[((int64_t)a * 3 + 2) * C + c] = o3;
+  }
+  if (ro_w) {
+    double e = active ? (double)o0 * (double)__ldg(ro_w + c) : 0.0;
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) e += loup_shfl_xor32(e, off);
+    __shared__ double s_e[4];
+    if ((threadIdx.x & 31) == 0) s_e[threadIdx.x >> 5] = e;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+      double t = 0.0;
+      for (int i = 0; i < (int)(blockDim.x >> 5); ++i) t += s_e[i];
+      atomicAdd(energy, t);
+    }
+  }
+}
+
+extern "C" __global__ void __launch_bounds__(128) gprod_bwd_so3_00dc9085957f7969(
+    int N, int C, const float* __restrict__ m0, const float* __restrict__ m1, const float* __restrict__ m2, const float* __restrict__ m3, const float* __restrict__ D, const float* __restrict__ w, int64_t w_stride, const int* __restrict__ sp, const float* __restrict__ gin0, const float* __restrict__ gin1, const float* __restrict__ gin2,
+    float* __restrict__ dm0, float* __restrict__ dm1, float* __restrict__ dm2, float* __restrict__ dm3, float* __restrict__ dD, const float* __restrict__ gseed) {
+  const int a = blockIdx.x, c = blockIdx.y * blockDim.x + threadIdx.x;
+  const bool active = c < C;
+  const float s = D ? 1.0f / (D[a] + 1.0f) : 1.0f;
+  const float* wr = w + (int64_t)sp[a] * w_stride + c;
+  float dot = 0.0f;
+  if (active) {
+  const float x0 = __ldg(m0 + ((int64_t)a * 1 + 0) * C + c) * s;
+  const float x1 = __ldg(m1 + ((int64_t)a * 3 + 0) * C + c) * s;
+  const float x2 = __ldg(m1 + ((int64_t)a * 3 + 1) * C + c) * s;
+  const float x3 = __ldg(m1 + ((int64_t)a * 3 + 2) * C + c) * s;
+  const float x4 = __ldg(m2 + ((int64_t)a * 5 + 0) * C + c) * s;
+  const float x5 = __ldg(m2 + ((int64_t)a * 5 + 1) * C + c) * s;
+  const float x6 = __ldg(m2 + ((int64_t)a * 5 + 2) * C + c) * s;
+  const float x7 = __ldg(m2 + ((int64_t)a * 5 + 3) * C + c) * s;
+  const float x8 = __ldg(m2 + ((int64_t)a * 5 + 4) * C + c) * s;
+  const float x9 = __ldg(m3 + ((int64_t)a * 7 + 0) * C + c) * s;
+  const float x10 = __ldg(m3 + ((int64_t)a * 7 + 1) * C + c) * s;
+  const float x11 = __ldg(m3 + ((int64_t)a * 7 + 2) * C + c) * s;
+  const float x12 = __ldg(m3 + ((int64_t)a * 7 + 3) * C + c) * s;
+  const float x13 = __ldg(m3 + ((int64_t)a * 7 + 4) * C + c) * s;
+  const float x14 = __ldg(m3 + ((int64_t)a * 7 + 5) * C + c) * s;
+  const float x15 = __ldg(m3 + ((int64_t)a * 7 + 6) * C + c) * s;
+  float dx0, dx1, dx2, dx3, dx4, dx5, dx6, dx7, dx8, s3_init;
+  const float g0 = __ldg(gin0 + ((int64_t)a * 1 + 0) * C + c) + (gseed ? __ldg(gseed + c) : 0.0f);
+  const float g1 = __ldg(gin1 + ((int64_t)a * 3 + 0) * C + c);
+  const float g2 = __ldg(gin1 + ((int64_t)a * 3 + 1) * C + c);
+  const float g3 = __ldg(gin1 + ((int64_t)a * 3 + 2) * C + c);
+  const float h0 = __ldg(gin2 + ((int64_t)a * 5 + 0) * C + c);
+  const float h1 = __ldg(gin2 + ((int64_t)a * 5 + 1) * C + c);
+  const float h2 = __ldg(gin2 + ((int64_t)a * 5 + 2) * C + c);
+  const float h3 = __ldg(gin2 + ((int64_t)a * 5 + 3) * C + c);
+  const float h4 = __ldg(gin2 + ((int64_t)a * 5 + 4) * C + c);
+  {
+    const float x0_2 = x0 * x0;
+    const float N1 = 0x1.279a740000000p-1f * fmaf(x3, x3, fmaf(x2, x2, x1 * x1));
+    const float N2 = 0x1.c9f25c0000000p-2f * fmaf(x8, x8, fmaf(x7, x7, fmaf(x6, x6, fmaf(x5, x5, x4 * x4))));
+    const float N3 = 0x1.83091e0000000p-2f * fmaf(x15, x15, fmaf(x14, x14, fmaf(x13, x13, fmaf(x12, x12, fmaf(x11, x11, fmaf(x10, x10, x9 * x9))))));
+    const float w0 = __ldg(wr + 0 * C), w1 = __ldg(wr + 1 * C), w2 = __ldg(wr + 2 * C);
+    const float w3 = __ldg(wr + 3 * C), w4 = __ldg(wr + 4 * C);
+    const float w5 = __ldg(wr + 5 * C), w6 = __ldg(wr + 6 * C);
+    const float w7 = __ldg(wr + 7 * C), w8 = __ldg(wr + 8 * C);
+    const float w13 = __ldg(wr + 13 * C), w14 = __ldg(wr + 14 * C);
+    const float w15 = __ldg(wr + 15 * C), w16 = __ldg(wr + 16 * C);
+    const float w17 = __ldg(wr + 17 * C), w18 = __ldg(wr + 18 * C);
+    const float w29 = __ldg(wr + 29 * C), w30 = __ldg(wr + 30 * C), w35 = __ldg(wr + 35 * C);
+    const float w36 = __ldg(wr + 36 * C), w37 = __ldg(wr + 37 * C), w38 = __ldg(wr + 38 * C);
+    const float gd1 = fmaf(g3, x3, fmaf(g2, x2, g1 * x1));
+    const float gd2 = fmaf(h4, x8, fmaf(h3, x7, fmaf(h2, x6, fmaf(h1, x5, h0 * x4))));
+    const float sv1 = fmaf(w17, N3, fmaf(w16, N2, fmaf(w15, N1, fmaf(w14, x0_2, fmaf(w18, x0, w13)))));
+    const float sv2 = fmaf(w38, N3, fmaf(w37, N2, fmaf(w36, N1, fmaf(w35, x0_2, fmaf(w30, x0, w29)))));
+    dx0 = fmaf(g0, fmaf(w8, N3, fmaf(w6, N2, fmaf(w4, N1, fmaf(3.0f * w2, x0_2, fmaf(2.0f * w1, x0, w0))))),
+               fmaf(fmaf(2.0f * w14, x0, w18), gd1, fmaf(2.0f * w35, x0, w30) * gd2));
+    const float s1 = 0x1.279a740000000p+0f * fmaf(g0, fmaf(w4, x0, w3), fmaf(gd1, w15, gd2 * w36));
+    const float s2 = 0x1.c9f25c0000000p-1f * fmaf(g0, fmaf(w6, x0, w5), fmaf(gd1, w16, gd2 * w37));
+    s3_init = 0x1.83091e0000000p-1f * fmaf(g0, fmaf(w8, x0, w7), fmaf(gd1, w17, gd2 * w38));
+    dx1 = fmaf(s1, x1, sv1 * g1); dx2 = fmaf(s1, x2, sv1 * g2); dx3 = fmaf(s1, x3, sv1 * g3);
+    dx4 = fmaf(s2, x4, sv2 * h0); dx5 = fmaf(s2, x5, sv2 * h1); dx6 = fmaf(s2, x6, sv2 * h2); dx7 = fmaf(s2, x7, sv2 * h3); dx8 = fmaf(s2, x8, sv2 * h4);
+  }
+  float dx9 = s3_init * x9, dx10 = s3_init * x10, dx11 = s3_init * x11, dx12 = s3_init * x12;
+  float dx13 = s3_init * x13, dx14 = s3_init * x14, dx15 = s3_init * x15;
+  {
+    const float w11 = __ldg(wr + 11 * C), w19 = __ldg(wr + 19 * C), w23 = __ldg(wr + 23 * C);
+    const float w26 = __ldg(wr + 26 * C), w27 = __ldg(wr + 27 * C), w28 = __ldg(wr + 28 * C);
+    const float w43 = __ldg(wr + 43 * C), w44 = __ldg(wr + 44 * C);
+    const float w45 = __ldg(wr + 45 * C), w46 = __ldg(wr + 46 * C);
+    const float b12_0 = fmaf(0x1.186f180000000p-1f, fmaf(x4, x3, fmaf(x5, x2, -x8 * x1)), -0x1.43d1360000000p-2f * (x6 * x1));
+    const float b12_1 = fmaf(0x1.186f180000000p-1f, fmaf(x5, x1, x7 * x3), 0x1.43d1360000000p-1f * (x6 * x2));
+    const float b12_2 = fmaf(0x1.186f180000000p-1f, fmaf(x4, x1, fmaf(x7, x2, x8 * x3)), -0x1.43d1360000000p-2f * (x6 * x3));
+    const float b23_0 = fmaf(-0x1.e990ce0000000p-4f, x4 * x13, fmaf(-0x1.da05180000000p-2f, x4 * x15, fmaf(-0x1.2bcbe80000000p-2f, x5 * x12, fmaf(-0x1.83091e0000000p-2f, x5 * x14, fmaf(0x1.a7f9ee0000000p-2f, x6 * x11, fmaf(0x1.83091e0000000p-2f, x7 * x10, fmaf(0x1.da05180000000p-2f, x8 * x9, 0x1.e990ce0000000p-4f * (x8 * x11))))))));
+    const float b23_1 = fmaf(0x1.83091e0000000p-2f, fmaf(x4, x10, x8 * x14), fmaf(0x1.e990ce0000000p-2f, fmaf(x5, x11, x7 * x13), 0x1.03a1a20000000p-1f * (x6 * x12)));
+    const float b23_2 = fmaf(0x1.da05180000000p-2f, x4 * x9, fmaf(-0x1.e990ce0000000p-4f, x4 * x11, fmaf(0x1.83091e0000000p-2f, x5 * x10, fmaf(0x1.a7f9ee0000000p-2f, x6 * x13, fmaf(-0x1.2bcbe80000000p-2f, x7 * x12, fmaf(0x1.83091e0000000p-2f, x7 * x14, fmaf(-0x1.e990ce0000000p-4f, x8 * x13, 0x1.da05180000000p-2f * (x8 * x15))))))));
+    const float mhx1_0 = fmaf(0x1.186f180000000p-1f, fmaf(h0, x3, fmaf(h1, x2, -h4 * x1)), -0x1.43d1360000000p-2f * (h2 * x1));
+    const float mhx1_1 = fmaf(0x1.186f180000000p-1f, fmaf(h1, x1, h3 * x3), 0x1.43d1360000000p-1f * (h2 * x2));
+    const float mhx1_2 = fmaf(0x1.186f180000000p-1f, fmaf(h0, x1, fmaf(h3, x2, h4 * x3)), -0x1.43d1360000000p-2f * (h2 * x3));
+    const float th_0 = fmaf(-0x1.e990ce0000000p-4f, h0 * x13, fmaf(-0x1.da05180000000p-2f, h0 * x15, fmaf(-0x1.2bcbe80000000p-2f, h1 * x12, fmaf(-0x1.83091e0000000p-2f, h1 * x14, fmaf(0x1.a7f9ee0000000p-2f, h2 * x11, fmaf(0x1.83091e0000000p-2f, h3 * x10, fmaf(0x1.da05180000000p-2f, h4 * x9, 0x1.e990ce0000000p-4f * (h4 * x11))))))));
+    const float th_1 = fmaf(0x1.83091e0000000p-2f, fmaf(h0, x10, h4 * x14), fmaf(0x1.e990ce0000000p-2f, fmaf(h1, x11, h3 * x13), 0x1.03a1a20000000p-1f * (h2 * x12)));
+    const float th_2 = fmaf(0x1.da05180000000p-2f, h0 * x9, fmaf(-0x1.e990ce0000000p-4f, h0 * x11, fmaf(0x1.83091e0000000p-2f, h1 * x10, fmaf(0x1.a7f9ee0000000p-2f, h2 * x13, fmaf(-0x1.2bcbe80000000p-2f, h3 * x12, fmaf(0x1.83091e0000000p-2f, h3 * x14, fmaf(-0x1.e990ce0000000p-4f, h4 * x13, 0x1.da05180000000p-2f * (h4 * x15))))))));
+    dx0 = fmaf(w19, fmaf(g1, b12_0, fmaf(g2, b12_1, g3 * b12_2)), fmaf(w26, fmaf(g1, b23_0, fmaf(g2, b23_1, g3 * b23_2)), dx0));
+    const float v4344_0 = 0x1.4a7e9c0000000p+0f * fmaf(w43, b12_0, w44 * b23_0);
+    const float v4344_1 = 0x1.4a7e9c0000000p+0f * fmaf(w43, b12_1, w44 * b23_1);
+    const float v4344_2 = 0x1.4a7e9c0000000p+0f * fmaf(w43, b12_2, w44 * b23_2);
+    const float dx1_43_0 = fmaf(0x1.186f180000000p-1f, fmaf(h0, v4344_2, fmaf(h1, v4344_1, -h4 * v4344_0)), -0x1.43d1360000000p-2f * (h2 * v4344_0));
+    const float dx1_43_1 = fmaf(0x1.186f180000000p-1f, fmaf(h1, v4344_0, h3 * v4344_2), 0x1.43d1360000000p-1f * (h2 * v4344_1));
+    const float dx1_43_2 = fmaf(0x1.186f180000000p-1f, fmaf(h0, v4344_0, fmaf(h3, v4344_1, h4 * v4344_2)), -0x1.43d1360000000p-2f * (h2 * v4344_2));
+    dx1 += dx1_43_0; dx2 += dx1_43_1; dx3 += dx1_43_2;
+    const float v4546_0 = 0x1.4a7e9c0000000p+0f * fmaf(w45, b12_0, w46 * b23_0);
+    const float v4546_1 = 0x1.4a7e9c0000000p+0f * fmaf(w45, b12_1, w46 * b23_1);
+    const float v4546_2 = 0x1.4a7e9c0000000p+0f * fmaf(w45, b12_2, w46 * b23_2);
+    dx9  = fmaf(0x1.da05180000000p-2f, fmaf(v4546_0, h4, v4546_2 * h0), dx9);
+    dx10 = fmaf(0x1.83091e0000000p-2f, fmaf(v4546_0, h3, fmaf(v4546_1, h0, v4546_2 * h1)), dx10);
+    dx11 = fmaf(0x1.e990ce0000000p-4f, fmaf(v4546_0, h4, -v4546_2 * h0), fmaf(0x1.a7f9ee0000000p-2f, v4546_0 * h2, fmaf(0x1.e990ce0000000p-2f, v4546_1 * h1, dx11)));
+    dx12 = fmaf(-0x1.2bcbe80000000p-2f, fmaf(v4546_0, h1, v4546_2 * h3), fmaf(0x1.03a1a20000000p-1f, v4546_1 * h2, dx12));
+    dx13 = fmaf(-0x1.e990ce0000000p-4f, fmaf(v4546_0, h0, v4546_2 * h4), fmaf(0x1.a7f9ee0000000p-2f, v4546_2 * h2, fmaf(0x1.e990ce0000000p-2f, v4546_1 * h3, dx13)));
+    dx14 = fmaf(0x1.83091e0000000p-2f, fmaf(-v4546_0, h1, fmaf(v4546_1, h4, v4546_2 * h3)), dx14);
+    dx15 = fmaf(0x1.da05180000000p-2f, fmaf(-v4546_0, h0, v4546_2 * h4), dx15);
+    const float m2g_0 = fmaf(0x1.186f180000000p-1f, fmaf(x4, g3, fmaf(x5, g2, -x8 * g1)), -0x1.43d1360000000p-2f * (x6 * g1));
+    const float m2g_1 = fmaf(0x1.186f180000000p-1f, fmaf(x5, g1, x7 * g3), 0x1.43d1360000000p-1f * (x6 * g2));
+    const float m2g_2 = fmaf(0x1.186f180000000p-1f, fmaf(x4, g1, fmaf(x7, g2, x8 * g3)), -0x1.43d1360000000p-2f * (x6 * g3));
+    const float w19_23 = fmaf(w19, x0, w23);
+    const float w26_27 = fmaf(w26, x0, w27);
+    const float c11 = (g0 * w11) * 0x1.279a740000000p-1f;
+    dx1 = fmaf(c11, b23_0, dx1); dx2 = fmaf(c11, b23_1, dx2); dx3 = fmaf(c11, b23_2, dx3);
+    const float u12_0 = fmaf(w19_23, g1, 0x1.4a7e9c0000000p+0f * fmaf(w43, mhx1_0, w45 * th_0));
+    const float u12_1 = fmaf(w19_23, g2, 0x1.4a7e9c0000000p+0f * fmaf(w43, mhx1_1, w45 * th_1));
+    const float u12_2 = fmaf(w19_23, g3, 0x1.4a7e9c0000000p+0f * fmaf(w43, mhx1_2, w45 * th_2));
+    const float m2u12_0 = fmaf(0x1.186f180000000p-1f, fmaf(x4, u12_2, fmaf(x5, u12_1, -x8 * u12_0)), -0x1.43d1360000000p-2f * (x6 * u12_0));
+    const float m2u12_1 = fmaf(0x1.186f180000000p-1f, fmaf(x5, u12_0, x7 * u12_2), 0x1.43d1360000000p-1f * (x6 * u12_1));
+    const float m2u12_2 = fmaf(0x1.186f180000000p-1f, fmaf(x4, u12_0, fmaf(x7, u12_1, x8 * u12_2)), -0x1.43d1360000000p-2f * (x6 * u12_2));
+    dx1 += m2u12_0; dx2 += m2u12_1; dx3 += m2u12_2;
+    dx4 = fmaf(0x1.186f180000000p-1f, fmaf(u12_0, x3, fmaf(u12_2, x1, w28 * fmaf(g1, b23_2, g3 * b23_0))), dx4);
+    dx5 = fmaf(0x1.186f180000000p-1f, fmaf(u12_0, x2, fmaf(u12_1, x1, w28 * fmaf(g1, b23_1, g2 * b23_0))), dx5);
+    dx6 = fmaf(0x1.43d1360000000p-2f, fmaf(2.0f * u12_1, x2, fmaf(-u12_0, x1, fmaf(-u12_2, x3, w28 * fmaf(2.0f * g2, b23_1, -fmaf(g1, b23_0, g3 * b23_2))))), dx6);
+    dx7 = fmaf(0x1.186f180000000p-1f, fmaf(u12_1, x3, fmaf(u12_2, x2, w28 * fmaf(g2, b23_2, g3 * b23_1))), dx7);
+    dx8 = fmaf(0x1.186f180000000p-1f, fmaf(u12_2, x3, fmaf(-u12_0, x1, w28 * fmaf(g3, b23_2, -g1 * b23_0))), dx8);
+    const float u23_0 = fmaf(w28, m2g_0, fmaf(w26_27, g1, fmaf(c11, x1, 0x1.4a7e9c0000000p+0f * fmaf(w44, mhx1_0, w46 * th_0))));
+    const float u23_1 = fmaf(w28, m2g_1, fmaf(w26_27, g2, fmaf(c11, x2, 0x1.4a7e9c0000000p+0f * fmaf(w44, mhx1_1, w46 * th_1))));
+    const float u23_2 = fmaf(w28, m2g_2, fmaf(w26_27, g3, fmaf(c11, x3, 0x1.4a7e9c0000000p+0f * fmaf(w44, mhx1_2, w46 * th_2))));
+    const float tu23_0 = fmaf(0x1.da05180000000p-2f, fmaf(u23_2, x9, -u23_0 * x15), fmaf(-0x1.e990ce0000000p-4f, fmaf(u23_0, x13, u23_2 * x11), 0x1.83091e0000000p-2f * (u23_1 * x10)));
+    const float tu23_1 = fmaf(-0x1.2bcbe80000000p-2f, u23_0 * x12, fmaf(-0x1.83091e0000000p-2f, u23_0 * x14, fmaf(0x1.e990ce0000000p-2f, u23_1 * x11, 0x1.83091e0000000p-2f * (u23_2 * x10))));
+    const float tu23_2 = fmaf(0x1.a7f9ee0000000p-2f, fmaf(u23_0, x11, u23_2 * x13), 0x1.03a1a20000000p-1f * (u23_1 * x12));
+    const float tu23_3 = fmaf(0x1.83091e0000000p-2f, fmaf(u23_0, x10, u23_2 * x14), fmaf(0x1.e990ce0000000p-2f, u23_1 * x13, -0x1.2bcbe80000000p-2f * (u23_2 * x12)));
+    const float tu23_4 = fmaf(0x1.da05180000000p-2f, fmaf(u23_0, x9, u23_2 * x15), fmaf(0x1.e990ce0000000p-4f, fmaf(u23_0, x11, -u23_2 * x13), 0x1.83091e0000000p-2f * (u23_1 * x14)));
+    dx4 += tu23_0; dx5 += tu23_1; dx6 += tu23_2; dx7 += tu23_3; dx8 += tu23_4;
+    dx9  = fmaf(0x1.da05180000000p-2f, fmaf(u23_0, x8, u23_2 * x4), dx9);
+    dx10 = fmaf(0x1.83091e0000000p-2f, fmaf(u23_0, x7, fmaf(u23_1, x4, u23_2 * x5)), dx10);
+    dx11 = fmaf(0x1.e990ce0000000p-4f, fmaf(u23_0, x8, -u23_2 * x4), fmaf(0x1.a7f9ee0000000p-2f, u23_0 * x6, fmaf(0x1.e990ce0000000p-2f, u23_1 * x5, dx11)));
+    dx12 = fmaf(-0x1.2bcbe80000000p-2f, fmaf(u23_0, x5, u23_2 * x7), fmaf(0x1.03a1a20000000p-1f, u23_1 * x6, dx12));
+    dx13 = fmaf(-0x1.e990ce0000000p-4f, fmaf(u23_0, x4, u23_2 * x8), fmaf(0x1.a7f9ee0000000p-2f, u23_2 * x6, fmaf(0x1.e990ce0000000p-2f, u23_1 * x7, dx13)));
+    dx14 = fmaf(0x1.83091e0000000p-2f, fmaf(-u23_0, x5, fmaf(u23_1, x8, u23_2 * x7)), dx14);
+    dx15 = fmaf(0x1.da05180000000p-2f, fmaf(-u23_0, x4, u23_2 * x8), dx15);
+  }
+  {
+    const float qhx_0 = fmaf(0x1.da05180000000p-2f, fmaf(h1, x7, h3 * x5), -0x1.11acee0000000p-1f * fmaf(h0, x6, h2 * x4));
+    const float qhx_1 = fmaf(0x1.da05180000000p-2f, fmaf(h0, x7, fmaf(h3, x4, -fmaf(h1, x8, h4 * x5))), 0x1.11acee0000000p-2f * fmaf(h1, x6, h2 * x5));
+    const float qhx_2 = fmaf(0x1.11acee0000000p-1f, fmaf(h2, x6, -fmaf(h0, x4, h4 * x8)), 0x1.11acee0000000p-2f * fmaf(h1, x5, h3 * x7));
+    const float qhx_3 = fmaf(0x1.da05180000000p-2f, fmaf(h0, x5, fmaf(h1, x4, fmaf(h3, x8, h4 * x7))), 0x1.11acee0000000p-2f * fmaf(h2, x7, h3 * x6));
+    const float qhx_4 = fmaf(0x1.da05180000000p-2f, fmaf(h3, x7, -h1 * x5), -0x1.11acee0000000p-1f * fmaf(h2, x8, h4 * x6));
+    {
+      const float w32 = __ldg(wr + 32 * C), w40 = __ldg(wr + 40 * C), w47 = __ldg(wr + 47 * C);
+      const float c32_40 = 0x1.4a7e9c0000000p+0f * fmaf(w40, x0, w32);
+      const float c47 = 0x1.4a7e9c0000000p+0f * w47;
+      const float q13_0 = fmaf(0x1.da05180000000p-2f, fmaf(x3, x9, -x1 * x15), fmaf(-0x1.e990ce0000000p-4f, fmaf(x1, x13, x3 * x11), 0x1.83091e0000000p-2f * (x2 * x10)));
+      const float q13_1 = fmaf(-0x1.2bcbe80000000p-2f, x1 * x12, fmaf(-0x1.83091e0000000p-2f, x1 * x14, fmaf(0x1.e990ce0000000p-2f, x2 * x11, 0x1.83091e0000000p-2f * (x3 * x10))));
+      const float q13_2 = fmaf(0x1.a7f9ee0000000p-2f, fmaf(x1, x11, x3 * x13), 0x1.03a1a20000000p-1f * (x2 * x12));
+      const float q13_3 = fmaf(0x1.83091e0000000p-2f, fmaf(x1, x10, x3 * x14), fmaf(0x1.e990ce0000000p-2f, x2 * x13, -0x1.2bcbe80000000p-2f * (x3 * x12)));
+      const float q13_4 = fmaf(0x1.da05180000000p-2f, fmaf(x1, x9, x3 * x15), fmaf(0x1.e990ce0000000p-4f, fmaf(x1, x11, -x3 * x13), 0x1.83091e0000000p-2f * (x2 * x14)));
+      dx0 = fmaf(w40 * 0x1.4a7e9c0000000p+0f, fmaf(h0, q13_0, fmaf(h1, q13_1, fmaf(h2, q13_2, fmaf(h3, q13_3, h4 * q13_4)))), dx0);
+      const float dq13_0 = fmaf(c32_40, h0, c47 * qhx_0);
+      const float dq13_1 = fmaf(c32_40, h1, c47 * qhx_1);
+      const float dq13_2 = fmaf(c32_40, h2, c47 * qhx_2);
+      const float dq13_3 = fmaf(c32_40, h3, c47 * qhx_3);
+      const float dq13_4 = fmaf(c32_40, h4, c47 * qhx_4);
+      const float t_dq13_0 = fmaf(-0x1.e990ce0000000p-4f, dq13_0 * x13, fmaf(-0x1.da05180000000p-2f, dq13_0 * x15, fmaf(-0x1.2bcbe80000000p-2f, dq13_1 * x12, fmaf(-0x1.83091e0000000p-2f, dq13_1 * x14, fmaf(0x1.a7f9ee0000000p-2f, dq13_2 * x11, fmaf(0x1.83091e0000000p-2f, dq13_3 * x10, fmaf(0x1.da05180000000p-2f, dq13_4 * x9, 0x1.e990ce0000000p-4f * (dq13_4 * x11))))))));
+      const float t_dq13_1 = fmaf(0x1.83091e0000000p-2f, fmaf(dq13_0, x10, dq13_4 * x14), fmaf(0x1.e990ce0000000p-2f, fmaf(dq13_1, x11, dq13_3 * x13), 0x1.03a1a20000000p-1f * (dq13_2 * x12)));
+      const float t_dq13_2 = fmaf(0x1.da05180000000p-2f, dq13_0 * x9, fmaf(-0x1.e990ce0000000p-4f, dq13_0 * x11, fmaf(0x1.83091e0000000p-2f, dq13_1 * x10, fmaf(0x1.a7f9ee0000000p-2f, dq13_2 * x13, fmaf(-0x1.2bcbe80000000p-2f, dq13_3 * x12, fmaf(0x1.83091e0000000p-2f, dq13_3 * x14, fmaf(-0x1.e990ce0000000p-4f, dq13_4 * x13, 0x1.da05180000000p-2f * (dq13_4 * x15))))))));
+      dx1 += t_dq13_0; dx2 += t_dq13_1; dx3 += t_dq13_2;
+      dx9  = fmaf(0x1.da05180000000p-2f, fmaf(x1, dq13_4, x3 * dq13_0), dx9);
+      dx10 = fmaf(0x1.83091e0000000p-2f, fmaf(x1, dq13_3, fmaf(x2, dq13_0, x3 * dq13_1)), dx10);
+      dx11 = fmaf(0x1.e990ce0000000p-4f, fmaf(x1, dq13_4, -x3 * dq13_0), fmaf(0x1.a7f9ee0000000p-2f, x1 * dq13_2, fmaf(0x1.e990ce0000000p-2f, x2 * dq13_1, dx11)));
+      dx12 = fmaf(-0x1.2bcbe80000000p-2f, fmaf(x1, dq13_1, x3 * dq13_3), fmaf(0x1.03a1a20000000p-1f, x2 * dq13_2, dx12));
+      dx13 = fmaf(-0x1.e990ce0000000p-4f, fmaf(x1, dq13_0, x3 * dq13_4), fmaf(0x1.a7f9ee0000000p-2f, x3 * dq13_2, fmaf(0x1.e990ce0000000p-2f, x2 * dq13_3, dx13)));
+      dx14 = fmaf(0x1.83091e0000000p-2f, fmaf(-x1, dq13_1, fmaf(x2, dq13_4, x3 * dq13_3)), dx14);
+      dx15 = fmaf(0x1.da05180000000p-2f, fmaf(-x1, dq13_0, x3 * dq13_4), dx15);
+      const float dx2_47_0 = fmaf(0x1.da05180000000p-2f, fmaf(h1, q13_3, h3 * q13_1), -0x1.11acee0000000p-1f * fmaf(h0, q13_2, h2 * q13_0));
+      const float dx2_47_1 = fmaf(0x1.da05180000000p-2f, fmaf(h0, q13_3, fmaf(h3, q13_0, -fmaf(h1, q13_4, h4 * q13_1))), 0x1.11acee0000000p-2f * fmaf(h1, q13_2, h2 * q13_1));
+      const float dx2_47_2 = fmaf(0x1.11acee0000000p-1f, fmaf(h2, q13_2, -fmaf(h0, q13_0, h4 * q13_4)), 0x1.11acee0000000p-2f * fmaf(h1, q13_1, h3 * q13_3));
+      const float dx2_47_3 = fmaf(0x1.da05180000000p-2f, fmaf(h0, q13_1, fmaf(h1, q13_0, fmaf(h3, q13_4, h4 * q13_3))), 0x1.11acee0000000p-2f * fmaf(h2, q13_3, h3 * q13_2));
+      const float dx2_47_4 = fmaf(0x1.da05180000000p-2f, fmaf(h3, q13_3, -h1 * q13_1), -0x1.11acee0000000p-1f * fmaf(h2, q13_4, h4 * q13_2));
+      dx4 = fmaf(c47, dx2_47_0, dx4); dx5 = fmaf(c47, dx2_47_1, dx5); dx6 = fmaf(c47, dx2_47_2, dx6);
+      dx7 = fmaf(c47, dx2_47_3, dx7); dx8 = fmaf(c47, dx2_47_4, dx8);
+    }
+    const float g13_0 = fmaf(0x1.da05180000000p-2f, fmaf(g3, x9, -g1 * x15), fmaf(-0x1.e990ce0000000p-4f, fmaf(g1, x13, g3 * x11), 0x1.83091e0000000p-2f * (g2 * x10)));
+    const float g13_1 = fmaf(-0x1.2bcbe80000000p-2f, g1 * x12, fmaf(-0x1.83091e0000000p-2f, g1 * x14, fmaf(0x1.e990ce0000000p-2f, g2 * x11, 0x1.83091e0000000p-2f * (g3 * x10))));
+    const float g13_2 = fmaf(0x1.a7f9ee0000000p-2f, fmaf(g1, x11, g3 * x13), 0x1.03a1a20000000p-1f * (g2 * x12));
+    const float g13_3 = fmaf(0x1.83091e0000000p-2f, fmaf(g1, x10, g3 * x14), fmaf(0x1.e990ce0000000p-2f, g2 * x13, -0x1.2bcbe80000000p-2f * (g3 * x12)));
+    const float g13_4 = fmaf(0x1.da05180000000p-2f, fmaf(g1, x9, g3 * x15), fmaf(0x1.e990ce0000000p-4f, fmaf(g1, x11, -g3 * x13), 0x1.83091e0000000p-2f * (g2 * x14)));
+    float dg13_0 = 0.0f, dg13_1 = 0.0f, dg13_2 = 0.0f, dg13_3 = 0.0f, dg13_4 = 0.0f;
+    {
+      const float a9 = (g0 * __ldg(wr + 9 * C)) * 0x1.c9f25c0000000p-2f;
+      const float w20 = __ldg(wr + 20 * C), w31 = __ldg(wr + 31 * C), w39 = __ldg(wr + 39 * C);
+      const float w31_39 = fmaf(w39, x0, w31);
+      const float q0 = 0x1.6a09e60000000p+0f * (x1 * x3);
+      const float q1 = 0x1.6a09e60000000p+0f * (x1 * x2);
+      const float q2 = fmaf(0x1.a20bd80000000p-1f, x2 * x2, -0x1.a20bd80000000p-2f * fmaf(x1, x1, x3 * x3));
+      const float q3 = 0x1.6a09e60000000p+0f * (x2 * x3);
+      const float q4 = 0x1.6a09e60000000p-1f * fmaf(x3, x3, -x1 * x1);
+      dx0 = fmaf(w39, fmaf(h0, q0, fmaf(h1, q1, fmaf(h2, q2, fmaf(h3, q3, h4 * q4)))), dx0);
+      dx4 = fmaf(a9, q0, dx4); dx5 = fmaf(a9, q1, dx5); dx6 = fmaf(a9, q2, dx6); dx7 = fmaf(a9, q3, dx7); dx8 = fmaf(a9, q4, dx8);
+      dg13_0 = fmaf(w20, q0, dg13_0); dg13_1 = fmaf(w20, q1, dg13_1); dg13_2 = fmaf(w20, q2, dg13_2); dg13_3 = fmaf(w20, q3, dg13_3); dg13_4 = fmaf(w20, q4, dg13_4);
+      const float dq0 = fmaf(a9, x4, fmaf(w20, g13_0, w31_39 * h0));
+      const float dq1 = fmaf(a9, x5, fmaf(w20, g13_1, w31_39 * h1));
+      const float dq2 = fmaf(a9, x6, fmaf(w20, g13_2, w31_39 * h2));
+      const float dq3 = fmaf(a9, x7, fmaf(w20, g13_3, w31_39 * h3));
+      const float dq4 = fmaf(a9, x8, fmaf(w20, g13_4, w31_39 * h4));
+      dx1 = fmaf(0x1.6a09e60000000p+0f, fmaf(dq0, x3, fmaf(dq1, x2, -dq4 * x1)), fmaf(-0x1.a20bd80000000p-1f, dq2 * x1, dx1));
+      dx2 = fmaf(0x1.6a09e60000000p+0f, fmaf(dq1, x1, dq3 * x3), fmaf(0x1.a20bd80000000p+0f, dq2 * x2, dx2));
+      dx3 = fmaf(0x1.6a09e60000000p+0f, fmaf(dq0, x1, fmaf(dq3, x2, dq4 * x3)), fmaf(-0x1.a20bd80000000p-1f, dq2 * x3, dx3));
+    }
+    {
+      const float a10 = (g0 * __ldg(wr + 10 * C)) * 0x1.c9f25c0000000p-2f;
+      const float w21 = __ldg(wr + 21 * C), w24 = __ldg(wr + 24 * C);
+      const float w33 = __ldg(wr + 33 * C), w41 = __ldg(wr + 41 * C);
+      const float w33_41 = fmaf(w41, x0, w33);
+      const float q0 = fmaf(0x1.da05180000000p-1f, x5 * x7, -0x1.11acee0000000p+0f * (x4 * x6));
+      const float q1 = fmaf(0x1.da05180000000p-1f, fmaf(x4, x7, -x5 * x8), 0x1.11acee0000000p-1f * (x5 * x6));
+      const float q2 = fmaf(0x1.11acee0000000p-1f, fmaf(x6, x6, -fmaf(x4, x4, x8 * x8)), 0x1.11acee0000000p-2f * fmaf(x5, x5, x7 * x7));
+      const float q3 = fmaf(0x1.da05180000000p-1f, fmaf(x4, x5, x7 * x8), 0x1.11acee0000000p-1f * (x6 * x7));
+      const float q4 = fmaf(0x1.da05180000000p-2f, fmaf(x7, x7, -x5 * x5), -0x1.11acee0000000p+0f * (x6 * x8));
+      dx0 = fmaf(w41, fmaf(h0, q0, fmaf(h1, q1, fmaf(h2, q2, fmaf(h3, q3, h4 * q4)))), dx0);
+      dx4 = fmaf(a10, q0, dx4); dx5 = fmaf(a10, q1, dx5); dx6 = fmaf(a10, q2, dx6); dx7 = fmaf(a10, q3, dx7); dx8 = fmaf(a10, q4, dx8);
+      dx1 = fmaf(w21, fmaf(0x1.186f180000000p-1f, fmaf(q0, g3, fmaf(q1, g2, -q4 * g1)), -0x1.43d1360000000p-2f * (q2 * g1)), dx1);
+      dx2 = fmaf(w21, fmaf(0x1.186f180000000p-1f, fmaf(q1, g1, q3 * g3), 0x1.43d1360000000p-1f * (q2 * g2)), dx2);
+      dx3 = fmaf(w21, fmaf(0x1.186f180000000p-1f, fmaf(q0, g1, fmaf(q3, g2, q4 * g3)), -0x1.43d1360000000p-2f * (q2 * g3)), dx3);
+      dg13_0 = fmaf(w24, q0, dg13_0); dg13_1 = fmaf(w24, q1, dg13_1); dg13_2 = fmaf(w24, q2, dg13_2); dg13_3 = fmaf(w24, q3, dg13_3); dg13_4 = fmaf(w24, q4, dg13_4);
+      const float dq0 = fmaf(a10, x4, fmaf(w21 * 0x1.186f180000000p-1f, fmaf(g1, x3, g3 * x1), fmaf(w24, g13_0, w33_41 * h0)));
+      const float dq1 = fmaf(a10, x5, fmaf(w21 * 0x1.186f180000000p-1f, fmaf(g1, x2, g2 * x1), fmaf(w24, g13_1, w33_41 * h1)));
+      const float dq2 = fmaf(a10, x6, fmaf(w21 * 0x1.43d1360000000p-2f, fmaf(2.0f * g2, x2, -fmaf(g1, x1, g3 * x3)), fmaf(w24, g13_2, w33_41 * h2)));
+      const float dq3 = fmaf(a10, x7, fmaf(w21 * 0x1.186f180000000p-1f, fmaf(g2, x3, g3 * x2), fmaf(w24, g13_3, w33_41 * h3)));
+      const float dq4 = fmaf(a10, x8, fmaf(w21 * 0x1.186f180000000p-1f, fmaf(g3, x3, -g1 * x1), fmaf(w24, g13_4, w33_41 * h4)));
+      dx4 = fmaf(-0x1.11acee0000000p+0f, fmaf(dq0, x6, dq2 * x4), fmaf(0x1.da05180000000p-1f, fmaf(dq1, x7, dq3 * x5), dx4));
+      dx5 = fmaf(0x1.da05180000000p-1f, fmaf(dq0, x7, fmaf(dq3, x4, fmaf(-dq1, x8, -dq4 * x5))), fmaf(0x1.11acee0000000p-1f, fmaf(dq1, x6, dq2 * x5), dx5));
+      dx6 = fmaf(-0x1.11acee0000000p+0f, fmaf(dq0, x4, fmaf(dq4, x8, -dq2 * x6)), fmaf(0x1.11acee0000000p-1f, fmaf(dq1, x5, dq3 * x7), dx6));
+      dx7 = fmaf(0x1.da05180000000p-1f, fmaf(dq0, x5, fmaf(dq1, x4, fmaf(dq3, x8, dq4 * x7))), fmaf(0x1.11acee0000000p-1f, fmaf(dq2, x7, dq3 * x6), dx7));
+      dx8 = fmaf(-0x1.11acee0000000p+0f, fmaf(dq2, x8, dq4 * x6), fmaf(0x1.da05180000000p-1f, fmaf(-dq1, x5, dq3 * x7), dx8));
+    }
+    float dq0, dq1, dq2, dq3, dq4;
+    {
+      const float a12 = (g0 * __ldg(wr + 12 * C)) * 0x1.c9f25c0000000p-2f;
+      const float w22 = __ldg(wr + 22 * C), w25 = __ldg(wr + 25 * C);
+      const float w34 = __ldg(wr + 34 * C), w42 = __ldg(wr + 42 * C), w48 = __ldg(wr + 48 * C);
+      const float w34_42 = fmaf(w42, x0, w34);
+      const float q0 = fmaf(0x1.f3a92c0000000p-2f, fmaf(x11, x15, -x9 * x13), fmaf(-0x1.f3a92c0000000p-1f, x10 * x12, 0x1.83091e0000000p-1f * (x11 * x13)));
+      const float q1 = fmaf(0x1.8b043e0000000p-1f, fmaf(x9, x14, -x10 * x15), fmaf(0x1.31fa800000000p-1f, fmaf(x10, x13, -x11 * x14), 0x1.3c03660000000p-2f * (x11 * x12)));
+      const float q2 = fmaf(-0x1.1751a40000000p-1f, fmaf(x9, x9, x15 * x15), fmaf(0x1.4f2ec40000000p-2f, fmaf(x11, x11, x13 * x13), 0x1.bee9060000000p-2f * (x12 * x12)));
+      const float q3 = fmaf(0x1.8b043e0000000p-1f, fmaf(x9, x10, x14 * x15), fmaf(0x1.31fa800000000p-1f, fmaf(x10, x11, x13 * x14), 0x1.3c03660000000p-2f * (x12 * x13)));
+      const float q4 = fmaf(-0x1.f3a92c0000000p-2f, fmaf(x9, x11, x13 * x15), fmaf(0x1.83091e0000000p-2f, fmaf(x13, x13, -x11 * x11), -0x1.f3a92c0000000p-1f * (x12 * x14)));
+      dx0 = fmaf(w42, fmaf(h0, q0, fmaf(h1, q1, fmaf(h2, q2, fmaf(h3, q3, h4 * q4)))), dx0);
+      dot = fmaf(dx0, x0, dot); dm0[((int64_t)a * 1 + 0) * C + c] = dx0 * s;
+      dx1 = fmaf(w22, fmaf(0x1.186f180000000p-1f, fmaf(q0, g3, fmaf(q1, g2, -q4 * g1)), -0x1.43d1360000000p-2f * (q2 * g1)), dx1);
+      dx2 = fmaf(w22, fmaf(0x1.186f180000000p-1f, fmaf(q1, g1, q3 * g3), 0x1.43d1360000000p-1f * (q2 * g2)), dx2);
+      dx3 = fmaf(w22, fmaf(0x1.186f180000000p-1f, fmaf(q0, g1, fmaf(q3, g2, q4 * g3)), -0x1.43d1360000000p-2f * (q2 * g3)), dx3);
+      dot = fmaf(dx1, x1, dot); dm1[((int64_t)a * 3 + 0) * C + c] = dx1 * s;
+      dot = fmaf(dx2, x2, dot); dm1[((int64_t)a * 3 + 1) * C + c] = dx2 * s;
+      dot = fmaf(dx3, x3, dot); dm1[((int64_t)a * 3 + 2) * C + c] = dx3 * s;
+      dx4 = fmaf(a12, q0, dx4); dx5 = fmaf(a12, q1, dx5); dx6 = fmaf(a12, q2, dx6); dx7 = fmaf(a12, q3, dx7); dx8 = fmaf(a12, q4, dx8);
+      const float dx2_48_0 = fmaf(0x1.da05180000000p-2f, fmaf(h1, q3, h3 * q1), -0x1.11acee0000000p-1f * fmaf(h0, q2, h2 * q0));
+      const float dx2_48_1 = fmaf(0x1.da05180000000p-2f, fmaf(h0, q3, fmaf(h3, q0, -fmaf(h1, q4, h4 * q1))), 0x1.11acee0000000p-2f * fmaf(h1, q2, h2 * q1));
+      const float dx2_48_2 = fmaf(0x1.11acee0000000p-1f, fmaf(h2, q2, -fmaf(h0, q0, h4 * q4)), 0x1.11acee0000000p-2f * fmaf(h1, q1, h3 * q3));
+      const float dx2_48_3 = fmaf(0x1.da05180000000p-2f, fmaf(h0, q1, fmaf(h1, q0, fmaf(h3, q4, h4 * q3))), 0x1.11acee0000000p-2f * fmaf(h2, q3, h3 * q2));
+      const float dx2_48_4 = fmaf(0x1.da05180000000p-2f, fmaf(h3, q3, -h1 * q1), -0x1.11acee0000000p-1f * fmaf(h2, q4, h4 * q2));
+      dx4 = fmaf(w48, dx2_48_0, dx4); dx5 = fmaf(w48, dx2_48_1, dx5); dx6 = fmaf(w48, dx2_48_2, dx6);
+      dx7 = fmaf(w48, dx2_48_3, dx7); dx8 = fmaf(w48, dx2_48_4, dx8);
+      dot = fmaf(dx4, x4, dot); dm2[((int64_t)a * 5 + 0) * C + c] = dx4 * s;
+      dot = fmaf(dx5, x5, dot); dm2[((int64_t)a * 5 + 1) * C + c] = dx5 * s;
+      dot = fmaf(dx6, x6, dot); dm2[((int64_t)a * 5 + 2) * C + c] = dx6 * s;
+      dot = fmaf(dx7, x7, dot); dm2[((int64_t)a * 5 + 3) * C + c] = dx7 * s;
+      dot = fmaf(dx8, x8, dot); dm2[((int64_t)a * 5 + 4) * C + c] = dx8 * s;
+      dg13_0 = fmaf(w25, q0, dg13_0); dg13_1 = fmaf(w25, q1, dg13_1); dg13_2 = fmaf(w25, q2, dg13_2); dg13_3 = fmaf(w25, q3, dg13_3); dg13_4 = fmaf(w25, q4, dg13_4);
+      dq0 = fmaf(a12, x4, fmaf(w22 * 0x1.186f180000000p-1f, fmaf(g1, x3, g3 * x1), fmaf(w25, g13_0, fmaf(w34_42, h0, w48 * qhx_0))));
+      dq1 = fmaf(a12, x5, fmaf(w22 * 0x1.186f180000000p-1f, fmaf(g1, x2, g2 * x1), fmaf(w25, g13_1, fmaf(w34_42, h1, w48 * qhx_1))));
+      dq2 = fmaf(a12, x6, fmaf(w22 * 0x1.43d1360000000p-2f, fmaf(2.0f * g2, x2, -fmaf(g1, x1, g3 * x3)), fmaf(w25, g13_2, fmaf(w34_42, h2, w48 * qhx_2))));
+      dq3 = fmaf(a12, x7, fmaf(w22 * 0x1.186f180000000p-1f, fmaf(g2, x3, g3 * x2), fmaf(w25, g13_3, fmaf(w34_42, h3, w48 * qhx_3))));
+      dq4 = fmaf(a12, x8, fmaf(w22 * 0x1.186f180000000p-1f, fmaf(g3, x3, -g1 * x1), fmaf(w25, g13_4, fmaf(w34_42, h4, w48 * qhx_4))));
+    }
+    dx9  = fmaf(-0x1.f3a92c0000000p-2f, fmaf(dq0, x13, dq4 * x11), fmaf(0x1.8b043e0000000p-1f, fmaf(dq1, x14, dq3 * x10), fmaf(-0x1.1751a40000000p+0f, dq2 * x9, dx9)));
+    dx10 = fmaf(-0x1.f3a92c0000000p-1f, dq0 * x12, fmaf(0x1.8b043e0000000p-1f, fmaf(dq3, x9, -dq1 * x15), fmaf(0x1.31fa800000000p-1f, fmaf(dq1, x13, dq3 * x11), dx10)));
+    dx11 = fmaf(0x1.f3a92c0000000p-2f, fmaf(dq0, x15, -dq4 * x9), fmaf(0x1.83091e0000000p-1f, fmaf(dq0, x13, -dq4 * x11), fmaf(0x1.31fa800000000p-1f, fmaf(dq3, x10, -dq1 * x14), fmaf(0x1.3c03660000000p-2f, dq1 * x12, fmaf(0x1.4f2ec40000000p-1f, dq2 * x11, dx11)))));
+    dx12 = fmaf(-0x1.f3a92c0000000p-1f, fmaf(dq0, x10, dq4 * x14), fmaf(0x1.3c03660000000p-2f, fmaf(dq1, x11, dq3 * x13), fmaf(0x1.bee9060000000p-1f, dq2 * x12, dx12)));
+    dx13 = fmaf(-0x1.f3a92c0000000p-2f, fmaf(dq0, x9, dq4 * x15), fmaf(0x1.83091e0000000p-1f, fmaf(dq0, x11, dq4 * x13), fmaf(0x1.31fa800000000p-1f, fmaf(dq1, x10, dq3 * x14), fmaf(0x1.3c03660000000p-2f, dq3 * x12, fmaf(0x1.4f2ec40000000p-1f, dq2 * x13, dx13)))));
+    dx14 = fmaf(0x1.8b043e0000000p-1f, fmaf(dq1, x9, dq3 * x15), fmaf(0x1.31fa800000000p-1f, fmaf(dq3, x13, -dq1 * x11), fmaf(-0x1.f3a92c0000000p-1f, dq4 * x12, dx14)));
+    dx15 = fmaf(0x1.f3a92c0000000p-2f, fmaf(dq0, x11, -dq4 * x13), fmaf(0x1.8b043e0000000p-1f, fmaf(dq3, x14, -dq1 * x10), fmaf(-0x1.1751a40000000p+0f, dq2 * x15, dx15)));
+    dx9  = fmaf(0x1.da05180000000p-2f, fmaf(g1, dg13_4, g3 * dg13_0), dx9);
+    dx10 = fmaf(0x1.83091e0000000p-2f, fmaf(g1, dg13_3, fmaf(g2, dg13_0, g3 * dg13_1)), dx10);
+    dx11 = fmaf(0x1.e990ce0000000p-4f, fmaf(g1, dg13_4, -g3 * dg13_0), fmaf(0x1.a7f9ee0000000p-2f, g1 * dg13_2, fmaf(0x1.e990ce0000000p-2f, g2 * dg13_1, dx11)));
+    dx12 = fmaf(-0x1.2bcbe80000000p-2f, fmaf(g1, dg13_1, g3 * dg13_3), fmaf(0x1.03a1a20000000p-1f, g2 * dg13_2, dx12));
+    dx13 = fmaf(-0x1.e990ce0000000p-4f, fmaf(g1, dg13_0, g3 * dg13_4), fmaf(0x1.a7f9ee0000000p-2f, g3 * dg13_2, fmaf(0x1.e990ce0000000p-2f, g2 * dg13_3, dx13)));
+    dx14 = fmaf(0x1.83091e0000000p-2f, fmaf(-g1, dg13_1, fmaf(g2, dg13_4, g3 * dg13_3)), dx14);
+    dx15 = fmaf(0x1.da05180000000p-2f, fmaf(-g1, dg13_0, g3 * dg13_4), dx15);
+    dot = fmaf(dx9, x9, dot); dm3[((int64_t)a * 7 + 0) * C + c] = dx9 * s;
+    dot = fmaf(dx10, x10, dot); dm3[((int64_t)a * 7 + 1) * C + c] = dx10 * s;
+    dot = fmaf(dx11, x11, dot); dm3[((int64_t)a * 7 + 2) * C + c] = dx11 * s;
+    dot = fmaf(dx12, x12, dot); dm3[((int64_t)a * 7 + 3) * C + c] = dx12 * s;
+    dot = fmaf(dx13, x13, dot); dm3[((int64_t)a * 7 + 4) * C + c] = dx13 * s;
+    dot = fmaf(dx14, x14, dot); dm3[((int64_t)a * 7 + 5) * C + c] = dx14 * s;
+    dot = fmaf(dx15, x15, dot); dm3[((int64_t)a * 7 + 6) * C + c] = dx15 * s;
+  }
+  }
+  if (dD) {
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) dot += loup_shfl_xor32(dot, off);
+    if ((threadIdx.x & 31) == 0) atomicAdd(dD + a, -s * dot);
+  }
+}
+
+extern "C" __global__ void __launch_bounds__(128) gprod_bwd_h2_so3_00dc9085957f7969(
+    int N, int C, const float* __restrict__ m0, const float* __restrict__ m1, const float* __restrict__ m2, const float* __restrict__ m3, const float* __restrict__ D, const float* __restrict__ w, int64_t w_stride, const int* __restrict__ sp, const float* __restrict__ gin0, const float* __restrict__ gin1, const float* __restrict__ gin2,
+    float* __restrict__ dm0, float* __restrict__ dm1, float* __restrict__ dm2, float* __restrict__ dm3, float* __restrict__ dD, const float* __restrict__ gseed) {
+  const int a = blockIdx.x, c = blockIdx.y * blockDim.x + threadIdx.x;
+  const bool active = c < C;
+  const float s = D ? 1.0f / (D[a] + 1.0f) : 1.0f;
+  const float* wr = w + (int64_t)sp[a] * w_stride + c;
+  float dot = 0.0f;
+  if (active) {
+  const float x0 = __ldg(m0 + ((int64_t)a * 1 + 0) * C + c) * s;
+  const float x1 = __ldg(m1 + ((int64_t)a * 3 + 0) * C + c) * s;
+  const float x2 = __ldg(m1 + ((int64_t)a * 3 + 1) * C + c) * s;
+  const float x3 = __ldg(m1 + ((int64_t)a * 3 + 2) * C + c) * s;
+  const float x4 = __ldg(m2 + ((int64_t)a * 5 + 0) * C + c) * s;
+  const float x5 = __ldg(m2 + ((int64_t)a * 5 + 1) * C + c) * s;
+  const float x6 = __ldg(m2 + ((int64_t)a * 5 + 2) * C + c) * s;
+  const float x7 = __ldg(m2 + ((int64_t)a * 5 + 3) * C + c) * s;
+  const float x8 = __ldg(m2 + ((int64_t)a * 5 + 4) * C + c) * s;
+  const float x9 = __ldg(m3 + ((int64_t)a * 7 + 0) * C + c) * s;
+  const float x10 = __ldg(m3 + ((int64_t)a * 7 + 1) * C + c) * s;
+  const float x11 = __ldg(m3 + ((int64_t)a * 7 + 2) * C + c) * s;
+  const float x12 = __ldg(m3 + ((int64_t)a * 7 + 3) * C + c) * s;
+  const float x13 = __ldg(m3 + ((int64_t)a * 7 + 4) * C + c) * s;
+  const float x14 = __ldg(m3 + ((int64_t)a * 7 + 5) * C + c) * s;
+  const float x15 = __ldg(m3 + ((int64_t)a * 7 + 6) * C + c) * s;
+  float dx0, dx1, dx2, dx3, dx4, dx5, dx6, dx7, dx8, s3_init;
+  const float g0 = __ldg(gin0 + ((int64_t)a * 1 + 0) * C + c) + (gseed ? __ldg(gseed + c) : 0.0f);
+  const float g1 = __ldg(gin1 + ((int64_t)a * 3 + 0) * C + c);
+  const float g2 = __ldg(gin1 + ((int64_t)a * 3 + 1) * C + c);
+  const float g3 = __ldg(gin1 + ((int64_t)a * 3 + 2) * C + c);
+  const float h0 = __ldg(gin2 + ((int64_t)a * 5 + 0) * C + c);
+  const float h1 = __ldg(gin2 + ((int64_t)a * 5 + 1) * C + c);
+  const float h2 = __ldg(gin2 + ((int64_t)a * 5 + 2) * C + c);
+  const float h3 = __ldg(gin2 + ((int64_t)a * 5 + 3) * C + c);
+  const float h4 = __ldg(gin2 + ((int64_t)a * 5 + 4) * C + c);
+  {
+    const float x0_2 = x0 * x0;
+    const float N1 = 0x1.279a740000000p-1f * fmaf(x3, x3, fmaf(x2, x2, x1 * x1));
+    const float N2 = 0x1.c9f25c0000000p-2f * fmaf(x8, x8, fmaf(x7, x7, fmaf(x6, x6, fmaf(x5, x5, x4 * x4))));
+    const float N3 = 0x1.83091e0000000p-2f * fmaf(x15, x15, fmaf(x14, x14, fmaf(x13, x13, fmaf(x12, x12, fmaf(x11, x11, fmaf(x10, x10, x9 * x9))))));
+    const float w0 = __ldg(wr + 0 * C), w1 = __ldg(wr + 1 * C), w2 = __ldg(wr + 2 * C);
+    const float w3 = __ldg(wr + 3 * C), w4 = __ldg(wr + 4 * C);
+    const float w5 = __ldg(wr + 5 * C), w6 = __ldg(wr + 6 * C);
+    const float w7 = __ldg(wr + 7 * C), w8 = __ldg(wr + 8 * C);
+    const float w13 = __ldg(wr + 13 * C), w14 = __ldg(wr + 14 * C);
+    const float w15 = __ldg(wr + 15 * C), w16 = __ldg(wr + 16 * C);
+    const float w17 = __ldg(wr + 17 * C), w18 = __ldg(wr + 18 * C);
+    const float w29 = __ldg(wr + 29 * C), w30 = __ldg(wr + 30 * C), w35 = __ldg(wr + 35 * C);
+    const float w36 = __ldg(wr + 36 * C), w37 = __ldg(wr + 37 * C), w38 = __ldg(wr + 38 * C);
+    const float gd1 = fmaf(g3, x3, fmaf(g2, x2, g1 * x1));
+    const float gd2 = fmaf(h4, x8, fmaf(h3, x7, fmaf(h2, x6, fmaf(h1, x5, h0 * x4))));
+    const float sv1 = fmaf(w17, N3, fmaf(w16, N2, fmaf(w15, N1, fmaf(w14, x0_2, fmaf(w18, x0, w13)))));
+    const float sv2 = fmaf(w38, N3, fmaf(w37, N2, fmaf(w36, N1, fmaf(w35, x0_2, fmaf(w30, x0, w29)))));
+    dx0 = fmaf(g0, fmaf(w8, N3, fmaf(w6, N2, fmaf(w4, N1, fmaf(3.0f * w2, x0_2, fmaf(2.0f * w1, x0, w0))))),
+               fmaf(fmaf(2.0f * w14, x0, w18), gd1, fmaf(2.0f * w35, x0, w30) * gd2));
+    const float s1 = 0x1.279a740000000p+0f * fmaf(g0, fmaf(w4, x0, w3), fmaf(gd1, w15, gd2 * w36));
+    const float s2 = 0x1.c9f25c0000000p-1f * fmaf(g0, fmaf(w6, x0, w5), fmaf(gd1, w16, gd2 * w37));
+    s3_init = 0x1.83091e0000000p-1f * fmaf(g0, fmaf(w8, x0, w7), fmaf(gd1, w17, gd2 * w38));
+    dx1 = fmaf(s1, x1, sv1 * g1); dx2 = fmaf(s1, x2, sv1 * g2); dx3 = fmaf(s1, x3, sv1 * g3);
+    dx4 = fmaf(s2, x4, sv2 * h0); dx5 = fmaf(s2, x5, sv2 * h1); dx6 = fmaf(s2, x6, sv2 * h2); dx7 = fmaf(s2, x7, sv2 * h3); dx8 = fmaf(s2, x8, sv2 * h4);
+  }
+  float dx9 = s3_init * x9, dx10 = s3_init * x10, dx11 = s3_init * x11, dx12 = s3_init * x12;
+  float dx13 = s3_init * x13, dx14 = s3_init * x14, dx15 = s3_init * x15;
+  {
+    const float w11 = __ldg(wr + 11 * C), w19 = __ldg(wr + 19 * C), w23 = __ldg(wr + 23 * C);
+    const float w26 = __ldg(wr + 26 * C), w27 = __ldg(wr + 27 * C), w28 = __ldg(wr + 28 * C);
+    const float w43 = __ldg(wr + 43 * C), w44 = __ldg(wr + 44 * C);
+    const float w45 = __ldg(wr + 45 * C), w46 = __ldg(wr + 46 * C);
+    const float b12_0 = fmaf(0x1.186f180000000p-1f, fmaf(x4, x3, fmaf(x5, x2, -x8 * x1)), -0x1.43d1360000000p-2f * (x6 * x1));
+    const float b12_1 = fmaf(0x1.186f180000000p-1f, fmaf(x5, x1, x7 * x3), 0x1.43d1360000000p-1f * (x6 * x2));
+    const float b12_2 = fmaf(0x1.186f180000000p-1f, fmaf(x4, x1, fmaf(x7, x2, x8 * x3)), -0x1.43d1360000000p-2f * (x6 * x3));
+    const float b23_0 = fmaf(-0x1.e990ce0000000p-4f, x4 * x13, fmaf(-0x1.da05180000000p-2f, x4 * x15, fmaf(-0x1.2bcbe80000000p-2f, x5 * x12, fmaf(-0x1.83091e0000000p-2f, x5 * x14, fmaf(0x1.a7f9ee0000000p-2f, x6 * x11, fmaf(0x1.83091e0000000p-2f, x7 * x10, fmaf(0x1.da05180000000p-2f, x8 * x9, 0x1.e990ce0000000p-4f * (x8 * x11))))))));
+    const float b23_1 = fmaf(0x1.83091e0000000p-2f, fmaf(x4, x10, x8 * x14), fmaf(0x1.e990ce0000000p-2f, fmaf(x5, x11, x7 * x13), 0x1.03a1a20000000p-1f * (x6 * x12)));
+    const float b23_2 = fmaf(0x1.da05180000000p-2f, x4 * x9, fmaf(-0x1.e990ce0000000p-4f, x4 * x11, fmaf(0x1.83091e0000000p-2f, x5 * x10, fmaf(0x1.a7f9ee0000000p-2f, x6 * x13, fmaf(-0x1.2bcbe80000000p-2f, x7 * x12, fmaf(0x1.83091e0000000p-2f, x7 * x14, fmaf(-0x1.e990ce0000000p-4f, x8 * x13, 0x1.da05180000000p-2f * (x8 * x15))))))));
+    const float mhx1_0 = fmaf(0x1.186f180000000p-1f, fmaf(h0, x3, fmaf(h1, x2, -h4 * x1)), -0x1.43d1360000000p-2f * (h2 * x1));
+    const float mhx1_1 = fmaf(0x1.186f180000000p-1f, fmaf(h1, x1, h3 * x3), 0x1.43d1360000000p-1f * (h2 * x2));
+    const float mhx1_2 = fmaf(0x1.186f180000000p-1f, fmaf(h0, x1, fmaf(h3, x2, h4 * x3)), -0x1.43d1360000000p-2f * (h2 * x3));
+    const float th_0 = fmaf(-0x1.e990ce0000000p-4f, h0 * x13, fmaf(-0x1.da05180000000p-2f, h0 * x15, fmaf(-0x1.2bcbe80000000p-2f, h1 * x12, fmaf(-0x1.83091e0000000p-2f, h1 * x14, fmaf(0x1.a7f9ee0000000p-2f, h2 * x11, fmaf(0x1.83091e0000000p-2f, h3 * x10, fmaf(0x1.da05180000000p-2f, h4 * x9, 0x1.e990ce0000000p-4f * (h4 * x11))))))));
+    const float th_1 = fmaf(0x1.83091e0000000p-2f, fmaf(h0, x10, h4 * x14), fmaf(0x1.e990ce0000000p-2f, fmaf(h1, x11, h3 * x13), 0x1.03a1a20000000p-1f * (h2 * x12)));
+    const float th_2 = fmaf(0x1.da05180000000p-2f, h0 * x9, fmaf(-0x1.e990ce0000000p-4f, h0 * x11, fmaf(0x1.83091e0000000p-2f, h1 * x10, fmaf(0x1.a7f9ee0000000p-2f, h2 * x13, fmaf(-0x1.2bcbe80000000p-2f, h3 * x12, fmaf(0x1.83091e0000000p-2f, h3 * x14, fmaf(-0x1.e990ce0000000p-4f, h4 * x13, 0x1.da05180000000p-2f * (h4 * x15))))))));
+    dx0 = fmaf(w19, fmaf(g1, b12_0, fmaf(g2, b12_1, g3 * b12_2)), fmaf(w26, fmaf(g1, b23_0, fmaf(g2, b23_1, g3 * b23_2)), dx0));
+    const float v4344_0 = 0x1.4a7e9c0000000p+0f * fmaf(w43, b12_0, w44 * b23_0);
+    const float v4344_1 = 0x1.4a7e9c0000000p+0f * fmaf(w43, b12_1, w44 * b23_1);
+    const float v4344_2 = 0x1.4a7e9c0000000p+0f * fmaf(w43, b12_2, w44 * b23_2);
+    const float dx1_43_0 = fmaf(0x1.186f180000000p-1f, fmaf(h0, v4344_2, fmaf(h1, v4344_1, -h4 * v4344_0)), -0x1.43d1360000000p-2f * (h2 * v4344_0));
+    const float dx1_43_1 = fmaf(0x1.186f180000000p-1f, fmaf(h1, v4344_0, h3 * v4344_2), 0x1.43d1360000000p-1f * (h2 * v4344_1));
+    const float dx1_43_2 = fmaf(0x1.186f180000000p-1f, fmaf(h0, v4344_0, fmaf(h3, v4344_1, h4 * v4344_2)), -0x1.43d1360000000p-2f * (h2 * v4344_2));
+    dx1 += dx1_43_0; dx2 += dx1_43_1; dx3 += dx1_43_2;
+    const float v4546_0 = 0x1.4a7e9c0000000p+0f * fmaf(w45, b12_0, w46 * b23_0);
+    const float v4546_1 = 0x1.4a7e9c0000000p+0f * fmaf(w45, b12_1, w46 * b23_1);
+    const float v4546_2 = 0x1.4a7e9c0000000p+0f * fmaf(w45, b12_2, w46 * b23_2);
+    dx9  = fmaf(0x1.da05180000000p-2f, fmaf(v4546_0, h4, v4546_2 * h0), dx9);
+    dx10 = fmaf(0x1.83091e0000000p-2f, fmaf(v4546_0, h3, fmaf(v4546_1, h0, v4546_2 * h1)), dx10);
+    dx11 = fmaf(0x1.e990ce0000000p-4f, fmaf(v4546_0, h4, -v4546_2 * h0), fmaf(0x1.a7f9ee0000000p-2f, v4546_0 * h2, fmaf(0x1.e990ce0000000p-2f, v4546_1 * h1, dx11)));
+    dx12 = fmaf(-0x1.2bcbe80000000p-2f, fmaf(v4546_0, h1, v4546_2 * h3), fmaf(0x1.03a1a20000000p-1f, v4546_1 * h2, dx12));
+    dx13 = fmaf(-0x1.e990ce0000000p-4f, fmaf(v4546_0, h0, v4546_2 * h4), fmaf(0x1.a7f9ee0000000p-2f, v4546_2 * h2, fmaf(0x1.e990ce0000000p-2f, v4546_1 * h3, dx13)));
+    dx14 = fmaf(0x1.83091e0000000p-2f, fmaf(-v4546_0, h1, fmaf(v4546_1, h4, v4546_2 * h3)), dx14);
+    dx15 = fmaf(0x1.da05180000000p-2f, fmaf(-v4546_0, h0, v4546_2 * h4), dx15);
+    const float m2g_0 = fmaf(0x1.186f180000000p-1f, fmaf(x4, g3, fmaf(x5, g2, -x8 * g1)), -0x1.43d1360000000p-2f * (x6 * g1));
+    const float m2g_1 = fmaf(0x1.186f180000000p-1f, fmaf(x5, g1, x7 * g3), 0x1.43d1360000000p-1f * (x6 * g2));
+    const float m2g_2 = fmaf(0x1.186f180000000p-1f, fmaf(x4, g1, fmaf(x7, g2, x8 * g3)), -0x1.43d1360000000p-2f * (x6 * g3));
+    const float w19_23 = fmaf(w19, x0, w23);
+    const float w26_27 = fmaf(w26, x0, w27);
+    const float c11 = (g0 * w11) * 0x1.279a740000000p-1f;
+    dx1 = fmaf(c11, b23_0, dx1); dx2 = fmaf(c11, b23_1, dx2); dx3 = fmaf(c11, b23_2, dx3);
+    const float u12_0 = fmaf(w19_23, g1, 0x1.4a7e9c0000000p+0f * fmaf(w43, mhx1_0, w45 * th_0));
+    const float u12_1 = fmaf(w19_23, g2, 0x1.4a7e9c0000000p+0f * fmaf(w43, mhx1_1, w45 * th_1));
+    const float u12_2 = fmaf(w19_23, g3, 0x1.4a7e9c0000000p+0f * fmaf(w43, mhx1_2, w45 * th_2));
+    const float m2u12_0 = fmaf(0x1.186f180000000p-1f, fmaf(x4, u12_2, fmaf(x5, u12_1, -x8 * u12_0)), -0x1.43d1360000000p-2f * (x6 * u12_0));
+    const float m2u12_1 = fmaf(0x1.186f180000000p-1f, fmaf(x5, u12_0, x7 * u12_2), 0x1.43d1360000000p-1f * (x6 * u12_1));
+    const float m2u12_2 = fmaf(0x1.186f180000000p-1f, fmaf(x4, u12_0, fmaf(x7, u12_1, x8 * u12_2)), -0x1.43d1360000000p-2f * (x6 * u12_2));
+    dx1 += m2u12_0; dx2 += m2u12_1; dx3 += m2u12_2;
+    dx4 = fmaf(0x1.186f180000000p-1f, fmaf(u12_0, x3, fmaf(u12_2, x1, w28 * fmaf(g1, b23_2, g3 * b23_0))), dx4);
+    dx5 = fmaf(0x1.186f180000000p-1f, fmaf(u12_0, x2, fmaf(u12_1, x1, w28 * fmaf(g1, b23_1, g2 * b23_0))), dx5);
+    dx6 = fmaf(0x1.43d1360000000p-2f, fmaf(2.0f * u12_1, x2, fmaf(-u12_0, x1, fmaf(-u12_2, x3, w28 * fmaf(2.0f * g2, b23_1, -fmaf(g1, b23_0, g3 * b23_2))))), dx6);
+    dx7 = fmaf(0x1.186f180000000p-1f, fmaf(u12_1, x3, fmaf(u12_2, x2, w28 * fmaf(g2, b23_2, g3 * b23_1))), dx7);
+    dx8 = fmaf(0x1.186f180000000p-1f, fmaf(u12_2, x3, fmaf(-u12_0, x1, w28 * fmaf(g3, b23_2, -g1 * b23_0))), dx8);
+    const float u23_0 = fmaf(w28, m2g_0, fmaf(w26_27, g1, fmaf(c11, x1, 0x1.4a7e9c0000000p+0f * fmaf(w44, mhx1_0, w46 * th_0))));
+    const float u23_1 = fmaf(w28, m2g_1, fmaf(w26_27, g2, fmaf(c11, x2, 0x1.4a7e9c0000000p+0f * fmaf(w44, mhx1_1, w46 * th_1))));
+    const float u23_2 = fmaf(w28, m2g_2, fmaf(w26_27, g3, fmaf(c11, x3, 0x1.4a7e9c0000000p+0f * fmaf(w44, mhx1_2, w46 * th_2))));
+    const float tu23_0 = fmaf(0x1.da05180000000p-2f, fmaf(u23_2, x9, -u23_0 * x15), fmaf(-0x1.e990ce0000000p-4f, fmaf(u23_0, x13, u23_2 * x11), 0x1.83091e0000000p-2f * (u23_1 * x10)));
+    const float tu23_1 = fmaf(-0x1.2bcbe80000000p-2f, u23_0 * x12, fmaf(-0x1.83091e0000000p-2f, u23_0 * x14, fmaf(0x1.e990ce0000000p-2f, u23_1 * x11, 0x1.83091e0000000p-2f * (u23_2 * x10))));
+    const float tu23_2 = fmaf(0x1.a7f9ee0000000p-2f, fmaf(u23_0, x11, u23_2 * x13), 0x1.03a1a20000000p-1f * (u23_1 * x12));
+    const float tu23_3 = fmaf(0x1.83091e0000000p-2f, fmaf(u23_0, x10, u23_2 * x14), fmaf(0x1.e990ce0000000p-2f, u23_1 * x13, -0x1.2bcbe80000000p-2f * (u23_2 * x12)));
+    const float tu23_4 = fmaf(0x1.da05180000000p-2f, fmaf(u23_0, x9, u23_2 * x15), fmaf(0x1.e990ce0000000p-4f, fmaf(u23_0, x11, -u23_2 * x13), 0x1.83091e0000000p-2f * (u23_1 * x14)));
+    dx4 += tu23_0; dx5 += tu23_1; dx6 += tu23_2; dx7 += tu23_3; dx8 += tu23_4;
+    dx9  = fmaf(0x1.da05180000000p-2f, fmaf(u23_0, x8, u23_2 * x4), dx9);
+    dx10 = fmaf(0x1.83091e0000000p-2f, fmaf(u23_0, x7, fmaf(u23_1, x4, u23_2 * x5)), dx10);
+    dx11 = fmaf(0x1.e990ce0000000p-4f, fmaf(u23_0, x8, -u23_2 * x4), fmaf(0x1.a7f9ee0000000p-2f, u23_0 * x6, fmaf(0x1.e990ce0000000p-2f, u23_1 * x5, dx11)));
+    dx12 = fmaf(-0x1.2bcbe80000000p-2f, fmaf(u23_0, x5, u23_2 * x7), fmaf(0x1.03a1a20000000p-1f, u23_1 * x6, dx12));
+    dx13 = fmaf(-0x1.e990ce0000000p-4f, fmaf(u23_0, x4, u23_2 * x8), fmaf(0x1.a7f9ee0000000p-2f, u23_2 * x6, fmaf(0x1.e990ce0000000p-2f, u23_1 * x7, dx13)));
+    dx14 = fmaf(0x1.83091e0000000p-2f, fmaf(-u23_0, x5, fmaf(u23_1, x8, u23_2 * x7)), dx14);
+    dx15 = fmaf(0x1.da05180000000p-2f, fmaf(-u23_0, x4, u23_2 * x8), dx15);
+  }
+  {
+    const float qhx_0 = fmaf(0x1.da05180000000p-2f, fmaf(h1, x7, h3 * x5), -0x1.11acee0000000p-1f * fmaf(h0, x6, h2 * x4));
+    const float qhx_1 = fmaf(0x1.da05180000000p-2f, fmaf(h0, x7, fmaf(h3, x4, -fmaf(h1, x8, h4 * x5))), 0x1.11acee0000000p-2f * fmaf(h1, x6, h2 * x5));
+    const float qhx_2 = fmaf(0x1.11acee0000000p-1f, fmaf(h2, x6, -fmaf(h0, x4, h4 * x8)), 0x1.11acee0000000p-2f * fmaf(h1, x5, h3 * x7));
+    const float qhx_3 = fmaf(0x1.da05180000000p-2f, fmaf(h0, x5, fmaf(h1, x4, fmaf(h3, x8, h4 * x7))), 0x1.11acee0000000p-2f * fmaf(h2, x7, h3 * x6));
+    const float qhx_4 = fmaf(0x1.da05180000000p-2f, fmaf(h3, x7, -h1 * x5), -0x1.11acee0000000p-1f * fmaf(h2, x8, h4 * x6));
+    {
+      const float w32 = __ldg(wr + 32 * C), w40 = __ldg(wr + 40 * C), w47 = __ldg(wr + 47 * C);
+      const float c32_40 = 0x1.4a7e9c0000000p+0f * fmaf(w40, x0, w32);
+      const float c47 = 0x1.4a7e9c0000000p+0f * w47;
+      const float q13_0 = fmaf(0x1.da05180000000p-2f, fmaf(x3, x9, -x1 * x15), fmaf(-0x1.e990ce0000000p-4f, fmaf(x1, x13, x3 * x11), 0x1.83091e0000000p-2f * (x2 * x10)));
+      const float q13_1 = fmaf(-0x1.2bcbe80000000p-2f, x1 * x12, fmaf(-0x1.83091e0000000p-2f, x1 * x14, fmaf(0x1.e990ce0000000p-2f, x2 * x11, 0x1.83091e0000000p-2f * (x3 * x10))));
+      const float q13_2 = fmaf(0x1.a7f9ee0000000p-2f, fmaf(x1, x11, x3 * x13), 0x1.03a1a20000000p-1f * (x2 * x12));
+      const float q13_3 = fmaf(0x1.83091e0000000p-2f, fmaf(x1, x10, x3 * x14), fmaf(0x1.e990ce0000000p-2f, x2 * x13, -0x1.2bcbe80000000p-2f * (x3 * x12)));
+      const float q13_4 = fmaf(0x1.da05180000000p-2f, fmaf(x1, x9, x3 * x15), fmaf(0x1.e990ce0000000p-4f, fmaf(x1, x11, -x3 * x13), 0x1.83091e0000000p-2f * (x2 * x14)));
+      dx0 = fmaf(w40 * 0x1.4a7e9c0000000p+0f, fmaf(h0, q13_0, fmaf(h1, q13_1, fmaf(h2, q13_2, fmaf(h3, q13_3, h4 * q13_4)))), dx0);
+      const float dq13_0 = fmaf(c32_40, h0, c47 * qhx_0);
+      const float dq13_1 = fmaf(c32_40, h1, c47 * qhx_1);
+      const float dq13_2 = fmaf(c32_40, h2, c47 * qhx_2);
+      const float dq13_3 = fmaf(c32_40, h3, c47 * qhx_3);
+      const float dq13_4 = fmaf(c32_40, h4, c47 * qhx_4);
+      const float t_dq13_0 = fmaf(-0x1.e990ce0000000p-4f, dq13_0 * x13, fmaf(-0x1.da05180000000p-2f, dq13_0 * x15, fmaf(-0x1.2bcbe80000000p-2f, dq13_1 * x12, fmaf(-0x1.83091e0000000p-2f, dq13_1 * x14, fmaf(0x1.a7f9ee0000000p-2f, dq13_2 * x11, fmaf(0x1.83091e0000000p-2f, dq13_3 * x10, fmaf(0x1.da05180000000p-2f, dq13_4 * x9, 0x1.e990ce0000000p-4f * (dq13_4 * x11))))))));
+      const float t_dq13_1 = fmaf(0x1.83091e0000000p-2f, fmaf(dq13_0, x10, dq13_4 * x14), fmaf(0x1.e990ce0000000p-2f, fmaf(dq13_1, x11, dq13_3 * x13), 0x1.03a1a20000000p-1f * (dq13_2 * x12)));
+      const float t_dq13_2 = fmaf(0x1.da05180000000p-2f, dq13_0 * x9, fmaf(-0x1.e990ce0000000p-4f, dq13_0 * x11, fmaf(0x1.83091e0000000p-2f, dq13_1 * x10, fmaf(0x1.a7f9ee0000000p-2f, dq13_2 * x13, fmaf(-0x1.2bcbe80000000p-2f, dq13_3 * x12, fmaf(0x1.83091e0000000p-2f, dq13_3 * x14, fmaf(-0x1.e990ce0000000p-4f, dq13_4 * x13, 0x1.da05180000000p-2f * (dq13_4 * x15))))))));
+      dx1 += t_dq13_0; dx2 += t_dq13_1; dx3 += t_dq13_2;
+      dx9  = fmaf(0x1.da05180000000p-2f, fmaf(x1, dq13_4, x3 * dq13_0), dx9);
+      dx10 = fmaf(0x1.83091e0000000p-2f, fmaf(x1, dq13_3, fmaf(x2, dq13_0, x3 * dq13_1)), dx10);
+      dx11 = fmaf(0x1.e990ce0000000p-4f, fmaf(x1, dq13_4, -x3 * dq13_0), fmaf(0x1.a7f9ee0000000p-2f, x1 * dq13_2, fmaf(0x1.e990ce0000000p-2f, x2 * dq13_1, dx11)));
+      dx12 = fmaf(-0x1.2bcbe80000000p-2f, fmaf(x1, dq13_1, x3 * dq13_3), fmaf(0x1.03a1a20000000p-1f, x2 * dq13_2, dx12));
+      dx13 = fmaf(-0x1.e990ce0000000p-4f, fmaf(x1, dq13_0, x3 * dq13_4), fmaf(0x1.a7f9ee0000000p-2f, x3 * dq13_2, fmaf(0x1.e990ce0000000p-2f, x2 * dq13_3, dx13)));
+      dx14 = fmaf(0x1.83091e0000000p-2f, fmaf(-x1, dq13_1, fmaf(x2, dq13_4, x3 * dq13_3)), dx14);
+      dx15 = fmaf(0x1.da05180000000p-2f, fmaf(-x1, dq13_0, x3 * dq13_4), dx15);
+      const float dx2_47_0 = fmaf(0x1.da05180000000p-2f, fmaf(h1, q13_3, h3 * q13_1), -0x1.11acee0000000p-1f * fmaf(h0, q13_2, h2 * q13_0));
+      const float dx2_47_1 = fmaf(0x1.da05180000000p-2f, fmaf(h0, q13_3, fmaf(h3, q13_0, -fmaf(h1, q13_4, h4 * q13_1))), 0x1.11acee0000000p-2f * fmaf(h1, q13_2, h2 * q13_1));
+      const float dx2_47_2 = fmaf(0x1.11acee0000000p-1f, fmaf(h2, q13_2, -fmaf(h0, q13_0, h4 * q13_4)), 0x1.11acee0000000p-2f * fmaf(h1, q13_1, h3 * q13_3));
+      const float dx2_47_3 = fmaf(0x1.da05180000000p-2f, fmaf(h0, q13_1, fmaf(h1, q13_0, fmaf(h3, q13_4, h4 * q13_3))), 0x1.11acee0000000p-2f * fmaf(h2, q13_3, h3 * q13_2));
+      const float dx2_47_4 = fmaf(0x1.da05180000000p-2f, fmaf(h3, q13_3, -h1 * q13_1), -0x1.11acee0000000p-1f * fmaf(h2, q13_4, h4 * q13_2));
+      dx4 = fmaf(c47, dx2_47_0, dx4); dx5 = fmaf(c47, dx2_47_1, dx5); dx6 = fmaf(c47, dx2_47_2, dx6);
+      dx7 = fmaf(c47, dx2_47_3, dx7); dx8 = fmaf(c47, dx2_47_4, dx8);
+    }
+    const float g13_0 = fmaf(0x1.da05180000000p-2f, fmaf(g3, x9, -g1 * x15), fmaf(-0x1.e990ce0000000p-4f, fmaf(g1, x13, g3 * x11), 0x1.83091e0000000p-2f * (g2 * x10)));
+    const float g13_1 = fmaf(-0x1.2bcbe80000000p-2f, g1 * x12, fmaf(-0x1.83091e0000000p-2f, g1 * x14, fmaf(0x1.e990ce0000000p-2f, g2 * x11, 0x1.83091e0000000p-2f * (g3 * x10))));
+    const float g13_2 = fmaf(0x1.a7f9ee0000000p-2f, fmaf(g1, x11, g3 * x13), 0x1.03a1a20000000p-1f * (g2 * x12));
+    const float g13_3 = fmaf(0x1.83091e0000000p-2f, fmaf(g1, x10, g3 * x14), fmaf(0x1.e990ce0000000p-2f, g2 * x13, -0x1.2bcbe80000000p-2f * (g3 * x12)));
+    const float g13_4 = fmaf(0x1.da05180000000p-2f, fmaf(g1, x9, g3 * x15), fmaf(0x1.e990ce0000000p-4f, fmaf(g1, x11, -g3 * x13), 0x1.83091e0000000p-2f * (g2 * x14)));
+    float dg13_0 = 0.0f, dg13_1 = 0.0f, dg13_2 = 0.0f, dg13_3 = 0.0f, dg13_4 = 0.0f;
+    {
+      const float a9 = (g0 * __ldg(wr + 9 * C)) * 0x1.c9f25c0000000p-2f;
+      const float w20 = __ldg(wr + 20 * C), w31 = __ldg(wr + 31 * C), w39 = __ldg(wr + 39 * C);
+      const float w31_39 = fmaf(w39, x0, w31);
+      const float q0 = 0x1.6a09e60000000p+0f * (x1 * x3);
+      const float q1 = 0x1.6a09e60000000p+0f * (x1 * x2);
+      const float q2 = fmaf(0x1.a20bd80000000p-1f, x2 * x2, -0x1.a20bd80000000p-2f * fmaf(x1, x1, x3 * x3));
+      const float q3 = 0x1.6a09e60000000p+0f * (x2 * x3);
+      const float q4 = 0x1.6a09e60000000p-1f * fmaf(x3, x3, -x1 * x1);
+      dx0 = fmaf(w39, fmaf(h0, q0, fmaf(h1, q1, fmaf(h2, q2, fmaf(h3, q3, h4 * q4)))), dx0);
+      dx4 = fmaf(a9, q0, dx4); dx5 = fmaf(a9, q1, dx5); dx6 = fmaf(a9, q2, dx6); dx7 = fmaf(a9, q3, dx7); dx8 = fmaf(a9, q4, dx8);
+      dg13_0 = fmaf(w20, q0, dg13_0); dg13_1 = fmaf(w20, q1, dg13_1); dg13_2 = fmaf(w20, q2, dg13_2); dg13_3 = fmaf(w20, q3, dg13_3); dg13_4 = fmaf(w20, q4, dg13_4);
+      const float dq0 = fmaf(a9, x4, fmaf(w20, g13_0, w31_39 * h0));
+      const float dq1 = fmaf(a9, x5, fmaf(w20, g13_1, w31_39 * h1));
+      const float dq2 = fmaf(a9, x6, fmaf(w20, g13_2, w31_39 * h2));
+      const float dq3 = fmaf(a9, x7, fmaf(w20, g13_3, w31_39 * h3));
+      const float dq4 = fmaf(a9, x8, fmaf(w20, g13_4, w31_39 * h4));
+      dx1 = fmaf(0x1.6a09e60000000p+0f, fmaf(dq0, x3, fmaf(dq1, x2, -dq4 * x1)), fmaf(-0x1.a20bd80000000p-1f, dq2 * x1, dx1));
+      dx2 = fmaf(0x1.6a09e60000000p+0f, fmaf(dq1, x1, dq3 * x3), fmaf(0x1.a20bd80000000p+0f, dq2 * x2, dx2));
+      dx3 = fmaf(0x1.6a09e60000000p+0f, fmaf(dq0, x1, fmaf(dq3, x2, dq4 * x3)), fmaf(-0x1.a20bd80000000p-1f, dq2 * x3, dx3));
+    }
+    {
+      const float a10 = (g0 * __ldg(wr + 10 * C)) * 0x1.c9f25c0000000p-2f;
+      const float w21 = __ldg(wr + 21 * C), w24 = __ldg(wr + 24 * C);
+      const float w33 = __ldg(wr + 33 * C), w41 = __ldg(wr + 41 * C);
+      const float w33_41 = fmaf(w41, x0, w33);
+      const float q0 = fmaf(0x1.da05180000000p-1f, x5 * x7, -0x1.11acee0000000p+0f * (x4 * x6));
+      const float q1 = fmaf(0x1.da05180000000p-1f, fmaf(x4, x7, -x5 * x8), 0x1.11acee0000000p-1f * (x5 * x6));
+      const float q2 = fmaf(0x1.11acee0000000p-1f, fmaf(x6, x6, -fmaf(x4, x4, x8 * x8)), 0x1.11acee0000000p-2f * fmaf(x5, x5, x7 * x7));
+      const float q3 = fmaf(0x1.da05180000000p-1f, fmaf(x4, x5, x7 * x8), 0x1.11acee0000000p-1f * (x6 * x7));
+      const float q4 = fmaf(0x1.da05180000000p-2f, fmaf(x7, x7, -x5 * x5), -0x1.11acee0000000p+0f * (x6 * x8));
+      dx0 = fmaf(w41, fmaf(h0, q0, fmaf(h1, q1, fmaf(h2, q2, fmaf(h3, q3, h4 * q4)))), dx0);
+      dx4 = fmaf(a10, q0, dx4); dx5 = fmaf(a10, q1, dx5); dx6 = fmaf(a10, q2, dx6); dx7 = fmaf(a10, q3, dx7); dx8 = fmaf(a10, q4, dx8);
+      dx1 = fmaf(w21, fmaf(0x1.186f180000000p-1f, fmaf(q0, g3, fmaf(q1, g2, -q4 * g1)), -0x1.43d1360000000p-2f * (q2 * g1)), dx1);
+      dx2 = fmaf(w21, fmaf(0x1.186f180000000p-1f, fmaf(q1, g1, q3 * g3), 0x1.43d1360000000p-1f * (q2 * g2)), dx2);
+      dx3 = fmaf(w21, fmaf(0x1.186f180000000p-1f, fmaf(q0, g1, fmaf(q3, g2, q4 * g3)), -0x1.43d1360000000p-2f * (q2 * g3)), dx3);
+      dg13_0 = fmaf(w24, q0, dg13_0); dg13_1 = fmaf(w24, q1, dg13_1); dg13_2 = fmaf(w24, q2, dg13_2); dg13_3 = fmaf(w24, q3, dg13_3); dg13_4 = fmaf(w24, q4, dg13_4);
+      const float dq0 = fmaf(a10, x4, fmaf(w21 * 0x1.186f180000000p-1f, fmaf(g1, x3, g3 * x1), fmaf(w24, g13_0, w33_41 * h0)));
+      const float dq1 = fmaf(a10, x5, fmaf(w21 * 0x1.186f180000000p-1f, fmaf(g1, x2, g2 * x1), fmaf(w24, g13_1, w33_41 * h1)));
+      const float dq2 = fmaf(a10, x6, fmaf(w21 * 0x1.43d1360000000p-2f, fmaf(2.0f * g2, x2, -fmaf(g1, x1, g3 * x3)), fmaf(w24, g13_2, w33_41 * h2)));
+      const float dq3 = fmaf(a10, x7, fmaf(w21 * 0x1.186f180000000p-1f, fmaf(g2, x3, g3 * x2), fmaf(w24, g13_3, w33_41 * h3)));
+      const float dq4 = fmaf(a10, x8, fmaf(w21 * 0x1.186f180000000p-1f, fmaf(g3, x3, -g1 * x1), fmaf(w24, g13_4, w33_41 * h4)));
+      dx4 = fmaf(-0x1.11acee0000000p+0f, fmaf(dq0, x6, dq2 * x4), fmaf(0x1.da05180000000p-1f, fmaf(dq1, x7, dq3 * x5), dx4));
+      dx5 = fmaf(0x1.da05180000000p-1f, fmaf(dq0, x7, fmaf(dq3, x4, fmaf(-dq1, x8, -dq4 * x5))), fmaf(0x1.11acee0000000p-1f, fmaf(dq1, x6, dq2 * x5), dx5));
+      dx6 = fmaf(-0x1.11acee0000000p+0f, fmaf(dq0, x4, fmaf(dq4, x8, -dq2 * x6)), fmaf(0x1.11acee0000000p-1f, fmaf(dq1, x5, dq3 * x7), dx6));
+      dx7 = fmaf(0x1.da05180000000p-1f, fmaf(dq0, x5, fmaf(dq1, x4, fmaf(dq3, x8, dq4 * x7))), fmaf(0x1.11acee0000000p-1f, fmaf(dq2, x7, dq3 * x6), dx7));
+      dx8 = fmaf(-0x1.11acee0000000p+0f, fmaf(dq2, x8, dq4 * x6), fmaf(0x1.da05180000000p-1f, fmaf(-dq1, x5, dq3 * x7), dx8));
+    }
+    float dq0, dq1, dq2, dq3, dq4;
+    {
+      const float a12 = (g0 * __ldg(wr + 12 * C)) * 0x1.c9f25c0000000p-2f;
+      const float w22 = __ldg(wr + 22 * C), w25 = __ldg(wr + 25 * C);
+      const float w34 = __ldg(wr + 34 * C), w42 = __ldg(wr + 42 * C), w48 = __ldg(wr + 48 * C);
+      const float w34_42 = fmaf(w42, x0, w34);
+      const float q0 = fmaf(0x1.f3a92c0000000p-2f, fmaf(x11, x15, -x9 * x13), fmaf(-0x1.f3a92c0000000p-1f, x10 * x12, 0x1.83091e0000000p-1f * (x11 * x13)));
+      const float q1 = fmaf(0x1.8b043e0000000p-1f, fmaf(x9, x14, -x10 * x15), fmaf(0x1.31fa800000000p-1f, fmaf(x10, x13, -x11 * x14), 0x1.3c03660000000p-2f * (x11 * x12)));
+      const float q2 = fmaf(-0x1.1751a40000000p-1f, fmaf(x9, x9, x15 * x15), fmaf(0x1.4f2ec40000000p-2f, fmaf(x11, x11, x13 * x13), 0x1.bee9060000000p-2f * (x12 * x12)));
+      const float q3 = fmaf(0x1.8b043e0000000p-1f, fmaf(x9, x10, x14 * x15), fmaf(0x1.31fa800000000p-1f, fmaf(x10, x11, x13 * x14), 0x1.3c03660000000p-2f * (x12 * x13)));
+      const float q4 = fmaf(-0x1.f3a92c0000000p-2f, fmaf(x9, x11, x13 * x15), fmaf(0x1.83091e0000000p-2f, fmaf(x13, x13, -x11 * x11), -0x1.f3a92c0000000p-1f * (x12 * x14)));
+      dx0 = fmaf(w42, fmaf(h0, q0, fmaf(h1, q1, fmaf(h2, q2, fmaf(h3, q3, h4 * q4)))), dx0);
+      dot = fmaf(dx0, x0, dot); loup_store_h2(dm0, ((int64_t)a * 1 + 0) * C + c, (int64_t)N * 1 * C, dx0 * s);
+      dx1 = fmaf(w22, fmaf(0x1.186f180000000p-1f, fmaf(q0, g3, fmaf(q1, g2, -q4 * g1)), -0x1.43d1360000000p-2f * (q2 * g1)), dx1);
+      dx2 = fmaf(w22, fmaf(0x1.186f180000000p-1f, fmaf(q1, g1, q3 * g3), 0x1.43d1360000000p-1f * (q2 * g2)), dx2);
+      dx3 = fmaf(w22, fmaf(0x1.186f180000000p-1f, fmaf(q0, g1, fmaf(q3, g2, q4 * g3)), -0x1.43d1360000000p-2f * (q2 * g3)), dx3);
+      dot = fmaf(dx1, x1, dot); loup_store_h2(dm1, ((int64_t)a * 3 + 0) * C + c, (int64_t)N * 3 * C, dx1 * s);
+      dot = fmaf(dx2, x2, dot); loup_store_h2(dm1, ((int64_t)a * 3 + 1) * C + c, (int64_t)N * 3 * C, dx2 * s);
+      dot = fmaf(dx3, x3, dot); loup_store_h2(dm1, ((int64_t)a * 3 + 2) * C + c, (int64_t)N * 3 * C, dx3 * s);
+      dx4 = fmaf(a12, q0, dx4); dx5 = fmaf(a12, q1, dx5); dx6 = fmaf(a12, q2, dx6); dx7 = fmaf(a12, q3, dx7); dx8 = fmaf(a12, q4, dx8);
+      const float dx2_48_0 = fmaf(0x1.da05180000000p-2f, fmaf(h1, q3, h3 * q1), -0x1.11acee0000000p-1f * fmaf(h0, q2, h2 * q0));
+      const float dx2_48_1 = fmaf(0x1.da05180000000p-2f, fmaf(h0, q3, fmaf(h3, q0, -fmaf(h1, q4, h4 * q1))), 0x1.11acee0000000p-2f * fmaf(h1, q2, h2 * q1));
+      const float dx2_48_2 = fmaf(0x1.11acee0000000p-1f, fmaf(h2, q2, -fmaf(h0, q0, h4 * q4)), 0x1.11acee0000000p-2f * fmaf(h1, q1, h3 * q3));
+      const float dx2_48_3 = fmaf(0x1.da05180000000p-2f, fmaf(h0, q1, fmaf(h1, q0, fmaf(h3, q4, h4 * q3))), 0x1.11acee0000000p-2f * fmaf(h2, q3, h3 * q2));
+      const float dx2_48_4 = fmaf(0x1.da05180000000p-2f, fmaf(h3, q3, -h1 * q1), -0x1.11acee0000000p-1f * fmaf(h2, q4, h4 * q2));
+      dx4 = fmaf(w48, dx2_48_0, dx4); dx5 = fmaf(w48, dx2_48_1, dx5); dx6 = fmaf(w48, dx2_48_2, dx6);
+      dx7 = fmaf(w48, dx2_48_3, dx7); dx8 = fmaf(w48, dx2_48_4, dx8);
+      dot = fmaf(dx4, x4, dot); loup_store_h2(dm2, ((int64_t)a * 5 + 0) * C + c, (int64_t)N * 5 * C, dx4 * s);
+      dot = fmaf(dx5, x5, dot); loup_store_h2(dm2, ((int64_t)a * 5 + 1) * C + c, (int64_t)N * 5 * C, dx5 * s);
+      dot = fmaf(dx6, x6, dot); loup_store_h2(dm2, ((int64_t)a * 5 + 2) * C + c, (int64_t)N * 5 * C, dx6 * s);
+      dot = fmaf(dx7, x7, dot); loup_store_h2(dm2, ((int64_t)a * 5 + 3) * C + c, (int64_t)N * 5 * C, dx7 * s);
+      dot = fmaf(dx8, x8, dot); loup_store_h2(dm2, ((int64_t)a * 5 + 4) * C + c, (int64_t)N * 5 * C, dx8 * s);
+      dg13_0 = fmaf(w25, q0, dg13_0); dg13_1 = fmaf(w25, q1, dg13_1); dg13_2 = fmaf(w25, q2, dg13_2); dg13_3 = fmaf(w25, q3, dg13_3); dg13_4 = fmaf(w25, q4, dg13_4);
+      dq0 = fmaf(a12, x4, fmaf(w22 * 0x1.186f180000000p-1f, fmaf(g1, x3, g3 * x1), fmaf(w25, g13_0, fmaf(w34_42, h0, w48 * qhx_0))));
+      dq1 = fmaf(a12, x5, fmaf(w22 * 0x1.186f180000000p-1f, fmaf(g1, x2, g2 * x1), fmaf(w25, g13_1, fmaf(w34_42, h1, w48 * qhx_1))));
+      dq2 = fmaf(a12, x6, fmaf(w22 * 0x1.43d1360000000p-2f, fmaf(2.0f * g2, x2, -fmaf(g1, x1, g3 * x3)), fmaf(w25, g13_2, fmaf(w34_42, h2, w48 * qhx_2))));
+      dq3 = fmaf(a12, x7, fmaf(w22 * 0x1.186f180000000p-1f, fmaf(g2, x3, g3 * x2), fmaf(w25, g13_3, fmaf(w34_42, h3, w48 * qhx_3))));
+      dq4 = fmaf(a12, x8, fmaf(w22 * 0x1.186f180000000p-1f, fmaf(g3, x3, -g1 * x1), fmaf(w25, g13_4, fmaf(w34_42, h4, w48 * qhx_4))));
+    }
+    dx9  = fmaf(-0x1.f3a92c0000000p-2f, fmaf(dq0, x13, dq4 * x11), fmaf(0x1.8b043e0000000p-1f, fmaf(dq1, x14, dq3 * x10), fmaf(-0x1.1751a40000000p+0f, dq2 * x9, dx9)));
+    dx10 = fmaf(-0x1.f3a92c0000000p-1f, dq0 * x12, fmaf(0x1.8b043e0000000p-1f, fmaf(dq3, x9, -dq1 * x15), fmaf(0x1.31fa800000000p-1f, fmaf(dq1, x13, dq3 * x11), dx10)));
+    dx11 = fmaf(0x1.f3a92c0000000p-2f, fmaf(dq0, x15, -dq4 * x9), fmaf(0x1.83091e0000000p-1f, fmaf(dq0, x13, -dq4 * x11), fmaf(0x1.31fa800000000p-1f, fmaf(dq3, x10, -dq1 * x14), fmaf(0x1.3c03660000000p-2f, dq1 * x12, fmaf(0x1.4f2ec40000000p-1f, dq2 * x11, dx11)))));
+    dx12 = fmaf(-0x1.f3a92c0000000p-1f, fmaf(dq0, x10, dq4 * x14), fmaf(0x1.3c03660000000p-2f, fmaf(dq1, x11, dq3 * x13), fmaf(0x1.bee9060000000p-1f, dq2 * x12, dx12)));
+    dx13 = fmaf(-0x1.f3a92c0000000p-2f, fmaf(dq0, x9, dq4 * x15), fmaf(0x1.83091e0000000p-1f, fmaf(dq0, x11, dq4 * x13), fmaf(0x1.31fa800000000p-1f, fmaf(dq1, x10, dq3 * x14), fmaf(0x1.3c03660000000p-2f, dq3 * x12, fmaf(0x1.4f2ec40000000p-1f, dq2 * x13, dx13)))));
+    dx14 = fmaf(0x1.8b043e0000000p-1f, fmaf(dq1, x9, dq3 * x15), fmaf(0x1.31fa800000000p-1f, fmaf(dq3, x13, -dq1 * x11), fmaf(-0x1.f3a92c0000000p-1f, dq4 * x12, dx14)));
+    dx15 = fmaf(0x1.f3a92c0000000p-2f, fmaf(dq0, x11, -dq4 * x13), fmaf(0x1.8b043e0000000p-1f, fmaf(dq3, x14, -dq1 * x10), fmaf(-0x1.1751a40000000p+0f, dq2 * x15, dx15)));
+    dx9  = fmaf(0x1.da05180000000p-2f, fmaf(g1, dg13_4, g3 * dg13_0), dx9);
+    dx10 = fmaf(0x1.83091e0000000p-2f, fmaf(g1, dg13_3, fmaf(g2, dg13_0, g3 * dg13_1)), dx10);
+    dx11 = fmaf(0x1.e990ce0000000p-4f, fmaf(g1, dg13_4, -g3 * dg13_0), fmaf(0x1.a7f9ee0000000p-2f, g1 * dg13_2, fmaf(0x1.e990ce0000000p-2f, g2 * dg13_1, dx11)));
+    dx12 = fmaf(-0x1.2bcbe80000000p-2f, fmaf(g1, dg13_1, g3 * dg13_3), fmaf(0x1.03a1a20000000p-1f, g2 * dg13_2, dx12));
+    dx13 = fmaf(-0x1.e990ce0000000p-4f, fmaf(g1, dg13_0, g3 * dg13_4), fmaf(0x1.a7f9ee0000000p-2f, g3 * dg13_2, fmaf(0x1.e990ce0000000p-2f, g2 * dg13_3, dx13)));
+    dx14 = fmaf(0x1.83091e0000000p-2f, fmaf(-g1, dg13_1, fmaf(g2, dg13_4, g3 * dg13_3)), dx14);
+    dx15 = fmaf(0x1.da05180000000p-2f, fmaf(-g1, dg13_0, g3 * dg13_4), dx15);
+    dot = fmaf(dx9, x9, dot); loup_store_h2(dm3, ((int64_t)a * 7 + 0) * C + c, (int64_t)N * 7 * C, dx9 * s);
+    dot = fmaf(dx10, x10, dot); loup_store_h2(dm3, ((int64_t)a * 7 + 1) * C + c, (int64_t)N * 7 * C, dx10 * s);
+    dot = fmaf(dx11, x11, dot); loup_store_h2(dm3, ((int64_t)a * 7 + 2) * C + c, (int64_t)N * 7 * C, dx11 * s);
+    dot = fmaf(dx12, x12, dot); loup_store_h2(dm3, ((int64_t)a * 7 + 3) * C + c, (int64_t)N * 7 * C, dx12 * s);
+    dot = fmaf(dx13, x13, dot); loup_store_h2(dm3, ((int64_t)a * 7 + 4) * C + c, (int64_t)N * 7 * C, dx13 * s);
+    dot = fmaf(dx14, x14, dot); loup_store_h2(dm3, ((int64_t)a * 7 + 5) * C + c, (int64_t)N * 7 * C, dx14 * s);
+    dot = fmaf(dx15, x15, dot); loup_store_h2(dm3, ((int64_t)a * 7 + 6) * C + c, (int64_t)N * 7 * C, dx15 * s);
+  }
+  }
+  if (dD) {
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) dot += loup_shfl_xor32(dot, off);
+    if ((threadIdx.x & 31) == 0) atomicAdd(dD + a, -s * dot);
+  }
+}
+
 extern "C" __global__ void __launch_bounds__(128) gprod_fwd_6f194247389dfa5c(
     int N, int C, const float* __restrict__ m0, const float* __restrict__ m1, const float* __restrict__ m2, const float* __restrict__ m3, const float* __restrict__ D, const float* __restrict__ w, int64_t w_stride, const int* __restrict__ sp, float* __restrict__ y0, float* __restrict__ y1, float* __restrict__ y2,
     const float* __restrict__ ro_w, double* __restrict__ energy) {
@@ -19019,6 +19785,7 @@ static const GProdH2Kernels kGProdH2[] = {
 static const GProdLabKernels kGProdLab[] = {
     {"dd662f9d3a2b5b2b", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, (const void*)gprod_fwd_so3_dd662f9d3a2b5b2b, (const void*)gprod_bwd_so3_dd662f9d3a2b5b2b, (const void*)gprod_bwd_h2_so3_dd662f9d3a2b5b2b},
     {"ae0a447b65f4fcd4", (const void*)gprod_ro1_unit_ae0a447b65f4fcd4<128, 4>, (const void*)gprod_ro1_unit_ae0a447b65f4fcd4<256, 2>, (const void*)gprod_ro1_unit_ae0a447b65f4fcd4<512, 1>, (const void*)gprod_ro1_euler_ae0a447b65f4fcd4<128, 8>, (const void*)gprod_ro1_euler_ae0a447b65f4fcd4<256, 4>, (const void*)gprod_ro1_euler_ae0a447b65f4fcd4<512, 2>, (const void*)gprod_ro1_euler_h2_ae0a447b65f4fcd4<128, 8>, (const void*)gprod_ro1_euler_h2_ae0a447b65f4fcd4<256, 4>, (const void*)gprod_ro1_euler_h2_ae0a447b65f4fcd4<512, 2>, nullptr, nullptr, nullptr},
+    {"00dc9085957f7969", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, (const void*)gprod_fwd_so3_00dc9085957f7969, (const void*)gprod_bwd_so3_00dc9085957f7969, (const void*)gprod_bwd_h2_so3_00dc9085957f7969},
 };
 
 static inline void check_cuda(cudaError_t err) {
