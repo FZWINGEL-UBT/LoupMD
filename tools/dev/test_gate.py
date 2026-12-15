@@ -114,7 +114,7 @@ NBCL5_CIFS = [f"{r}/FastMACE/fastmace/protocols/data/NbCl5_R2SCAN.cif" for r in 
 
 # Forced kernel paths (environment read at engine creation, see include/loupmd.h): the conv forward variants of lx 1 layers at C 128 (GenericModel::tune_conv_variants picks one per
 # system on sm_120; each is gated forced, on every configuration)
-GENERIC_VARIANTS = [{"LOUP_CONV_FWD_VARIANT": v} for v in ("1", "2")]
+GENERIC_VARIANTS = [{"LOUP_CONV_FWD_VARIANT": v} for v in ("0", "1", "2")]
 VARIANT_KEYS = ("LOUP_CONV_FWD_VARIANT",)
 
 

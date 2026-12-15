@@ -152,6 +152,9 @@ struct GenericLayer {
     float4* table = nullptr;
     uint2* packed_table = nullptr;
     float4* expanded_bwd = nullptr;  // optional decoded copy of the quantized L1 table
+    uint2* lp_table = nullptr;       // opt-in LOUP_LOW_PRECISION 8B C^0 quadratic table [PI, 10, C]
+    uint4* lp_table4 = nullptr;      // opt-in LOUP_LOW_PRECISION 8B channel-pair table [PI, 10, C/2]
+    float lp_s1 = 1.0f, lp_s2 = 1.0f, lp_r21 = 1.0f;
     float4* density_table = nullptr;
     unsigned cubic_bias_shift = 0;
     float *W_up[3] = {}, *W_lin[4] = {}, *W_res[3] = {}, *W_2[4] = {}, *W_skip_msg[4] = {}, *W_sc[3] = {}, *W_p[3] = {};
@@ -1066,6 +1069,70 @@ void GenericModel::load(const Bundle& b) {
     }
     const int P = S_ * S_;
     const bool has_lr = b.has_meta("has_lr") && b.meta_int("has_lr");
+    // Opt-in low-precision L1 conv mode (0=off, 1=tbl, 2=h2bwd, 3=h2). Parsed before layer load so eligible
+    // layers build 8B C^0-continuous quadratic tables and skip 16B expanded_bwd.
+    conv_lp_mode_ = 0;
+    if (const char* e = std::getenv("LOUP_LAB_CONV_LP"); e && e[0]) {
+        if (std::strcmp(e, "0") == 0 || std::strcmp(e, "off") == 0 || std::strcmp(e, "stock") == 0) conv_lp_mode_ = 0;
+        else if (std::strcmp(e, "tbl") == 0) conv_lp_mode_ = 1;
+        else if (std::strcmp(e, "h2bwd") == 0) conv_lp_mode_ = 2;
+        else if (std::strcmp(e, "h2") == 0) conv_lp_mode_ = 3;
+        else throw std::runtime_error(std::string("LOUP_LAB_CONV_LP: expected 'off', 'tbl', 'h2bwd', or 'h2', got '") + e + "'");
+    } else if (const char* lp = std::getenv("LOUP_LOW_PRECISION"); lp && lp[0] &&
+               std::strcmp(lp, "0") != 0 && std::strcmp(lp, "off") != 0 && std::strcmp(lp, "false") != 0) {
+        // Arch-calibrated low-precision conv default:
+        //   - HBM datacenter (sm_80/sm_90): h2bwd (+553 us OMAT-5k, +2.19 ms OMAT-20k, +564 us MH-1 on A100)
+        //   - GDDR Blackwell/Ada (sm_120/sm_89): tbl (+61-89 us OMAT-5k, +238 us OMAT-20k, +69 us MH-1 on G4)
+        conv_lp_mode_ = device_cc_in({{8, 0}, {9, 0}}) ? 2 : 1;
+    }
+#ifndef LOUP_CONV_TABLE_FP32
+    auto f32_to_f16_rne = [](float x) -> uint16_t {
+        uint32_t u = 0;
+        std::memcpy(&u, &x, sizeof(u));
+        const uint32_t sign = (u >> 16) & 0x8000u;
+        const uint32_t exp = (u >> 23) & 0xFFu;
+        const uint32_t mant = u & 0x7FFFFFu;
+        if (exp == 255u) return (uint16_t)(sign | 0x7C00u | (mant ? 0x0200u : 0u));
+        int e = (int)exp - 127 + 15;
+        if (e >= 31) return (uint16_t)(sign | 0x7BFFu);
+        if (e <= 0) {
+            if (e < -10) return (uint16_t)sign;
+            const uint32_t m = mant | 0x800000u;
+            const int sh = 14 - e;
+            const uint32_t rem = m & ((1u << sh) - 1u);
+            const uint32_t half = 1u << (sh - 1);
+            uint32_t q = m >> sh;
+            if (rem > half || (rem == half && (q & 1u))) ++q;
+            return (uint16_t)(sign | q);
+        }
+        const uint32_t rem = mant & 0x1FFFu;
+        uint32_t q = mant >> 13;
+        if (rem > 0x1000u || (rem == 0x1000u && (q & 1u))) {
+            ++q;
+            if (q == 0x400u) {
+                q = 0;
+                ++e;
+                if (e >= 31) return (uint16_t)(sign | 0x7BFFu);
+            }
+        }
+        return (uint16_t)(sign | ((uint32_t)e << 10) | q);
+    };
+    auto f16_to_f32 = [](uint16_t h) -> float {
+        const uint32_t sign = ((uint32_t)h & 0x8000u) << 16;
+        const uint32_t exp = (h >> 10) & 0x1Fu;
+        const uint32_t mant = h & 0x3FFu;
+        if (exp == 0u) {
+            if (mant == 0u) return sign ? -0.0f : 0.0f;
+            const float v = std::ldexp((float)mant, -24);
+            return sign ? -v : v;
+        }
+        uint32_t u = (exp == 31u) ? (sign | 0x7F800000u | (mant << 13))
+                                  : (sign | ((exp + 112u) << 23) | (mant << 13));
+        float f = 0.0f;
+        std::memcpy(&f, &u, sizeof(f));
+        return f;
+    };
+#endif
     auto fold_mat = [](const float* A, int M, int K, const float* B, int N) {
         std::vector<float> out((size_t)M * N);
         for (int m = 0; m < M; ++m)
@@ -1337,10 +1404,27 @@ void GenericModel::load(const Bundle& b) {
                 std::vector<uint2> host_cubic(sp_n);
                 // Optional extra storage for the backward only. Forward is sensitive to table
                 // bandwidth, while the backward can save the integer unpack and bias corrections.
+                // Decoupled from full_l1: any unpruned lx == 1, C_x == 128, 10-path conv layer is eligible.
                 const char* expand = std::getenv("LOUP_CONV_EXPAND");
-                const bool decode = expand && expand[0] == '1' && t == 1 && n_layers_ == 2 && !lr_ &&
-                                    !L->conv_prune && L->C_x == 128 && L->lmax_x == 1 && L->n_paths == 10 &&
-                                    layers_[0]->first_hidden && (layers_[0]->J == 65 || layers_[0]->J == 66);
+                const bool expand_eligible = !L->first_hidden && !L->conv_prune && L->C_x == 128 &&
+                                             L->lmax_x == 1 && L->n_paths == 10;
+                bool decode = false;
+                if (expand_eligible && conv_lp_mode_ == 0) {
+                    const bool force_on = expand && expand[0] == '1' && expand[1] == '\0';
+                    const bool force_off = expand && expand[0] == '0' && expand[1] == '\0';
+                    if (force_on) {
+                        decode = true;
+                    } else if (!force_off && (!expand || !expand[0] || std::strcmp(expand, "auto") == 0)) {
+                        // Default 'auto': HBM datacenter archs only (A100 sm_80 wins -9.6% / -174 us;
+                        // L4 sm_89 GDDR6 regresses +27% BW-bound; sm_120 GDDR7 regresses +328 us).
+                        size_t free_b = 0, total_b = 0;
+                        const size_t need_b = sp_n * sizeof(float4);
+                        if (device_cc_in({{8, 0}, {9, 0}}) &&
+                            cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && free_b >= (2ULL << 30) &&
+                            need_b <= (256ULL << 20) && need_b * 20 <= free_b)
+                            decode = true;
+                    }
+                }
                 std::vector<float4> decoded(decode ? sp_n : 0);
                 auto qval = [](double v, int ei, int sh, int nb) -> uint32_t {
                     int64_t lim = (int64_t(1) << (nb - 1)) - 1;
@@ -1400,6 +1484,77 @@ void GenericModel::load(const Bundle& b) {
                                              std::to_string(loup::kPackedTableMaxRelErr));
                 L->packed_table = upload(W, host_cubic);
                 if (!decoded.empty()) L->expanded_bwd = upload(W, decoded);
+                if (expand_eligible && conv_lp_mode_ > 0) {
+                    // Opt-in LOUP_LOW_PRECISION 8-byte C^0-continuous quadratic radial table:
+                    // backwards error-diffused sweep guarantees exact FP32 continuity at every spline knot
+                    // (knot_w_rms ~ 5e-7) and exact 0 at cutoff; margin=32.0 prevents FP16 overflow in
+                    // half2 backward even on 0.50 A close contacts while keeping 19 bits normal headroom.
+                    double max_a1 = 0.0, max_a2 = 0.0;
+                    for (size_t pi = 0; pi < PI; ++pi) {
+                        for (int q = 0; q < Q; ++q) {
+                            const float4 cf = src[pi * L->Q1 + q];
+                            const double a1e = (double)cf.y + (double)cf.z + (double)cf.w;
+                            const double a2e = (double)cf.z + 1.5 * (double)cf.w;
+                            max_a1 = std::max(max_a1, std::abs(a1e));
+                            max_a2 = std::max(max_a2, std::abs(a2e));
+                        }
+                    }
+                    int e1 = (int)std::floor(std::log2(32.0 / std::max(max_a1, 1e-30)));
+                    int e2 = (int)std::floor(std::log2(32.0 / std::max(max_a2, 1e-30)));
+                    e1 = std::max(-100, std::min(100, e1));
+                    e2 = std::max(e1 - 10, std::min(e1 + 10, e2));
+                    const double sc1 = std::ldexp(1.0, e1), inv_sc1 = std::ldexp(1.0, -e1);
+                    const double sc2 = std::ldexp(1.0, e2), inv_sc2 = std::ldexp(1.0, -e2);
+                    L->lp_s1 = (float)inv_sc1;
+                    L->lp_s2 = (float)inv_sc2;
+                    L->lp_r21 = (float)std::ldexp(1.0, e1 - e2);
+                    const bool need_u2 = (conv_lp_mode_ == 1 || conv_lp_mode_ == 2);
+                    const bool need_u4 = (conv_lp_mode_ >= 2);
+                    std::vector<uint2> host_lp(need_u2 ? sp_n : 0);
+                    std::vector<uint4> host_lp4(need_u4 ? (sp_n / 2) : 0);
+                    const int I_n = L->intervals;
+                    for (int pr = 0; pr < Pt; ++pr) {
+                        for (int q = 0; q < Q; ++q) {
+                            const float4 cf_last = src[((size_t)pr * I_n + (I_n - 1)) * L->Q1 + q];
+                            double w_right = (double)(float)((double)cf_last.x + cf_last.y + cf_last.z + cf_last.w);
+                            for (int iv = I_n - 1; iv >= 0; --iv) {
+                                const size_t pi = (size_t)pr * I_n + iv;
+                                const float4 cf = src[pi * L->Q1 + q];
+                                const double v_left = (double)cf.x;
+                                const double v_mid = (double)cf.x + 0.5 * (double)cf.y + 0.25 * (double)cf.z + 0.125 * (double)cf.w;
+                                const uint16_t h1 = f32_to_f16_rne((float)((w_right - v_left) * sc1));
+                                const double qa1 = (double)f16_to_f32(h1) * inv_sc1;
+                                const double w_left = w_right - qa1;
+                                const double avg_lr = 0.5 * (w_left + w_right);
+                                const uint16_t h2 = f32_to_f16_rne((float)(4.0 * (avg_lr - v_mid) * sc2));
+                                const double qa2 = (double)f16_to_f32(h2) * inv_sc2;
+                                const float a0 = (float)(avg_lr - 0.25 * qa2);
+                                uint32_t a0_u = 0;
+                                std::memcpy(&a0_u, &a0, sizeof(a0_u));
+                                const size_t idx = pi * Q + q;
+                                if (need_u2) {
+                                    host_lp[idx].x = a0_u;
+                                    host_lp[idx].y = (uint32_t)h1 | ((uint32_t)h2 << 16);
+                                }
+                                if (need_u4) {
+                                    uint4& dst = host_lp4[idx >> 1];
+                                    if ((q & 1) == 0) {
+                                        dst.x = a0_u;
+                                        dst.z = (uint32_t)h1;
+                                        dst.w = (uint32_t)h2;
+                                    } else {
+                                        dst.y = a0_u;
+                                        dst.z |= ((uint32_t)h1 << 16);
+                                        dst.w |= ((uint32_t)h2 << 16);
+                                    }
+                                }
+                                w_right = w_left;
+                            }
+                        }
+                    }
+                    if (need_u2) L->lp_table = upload(W, host_lp);
+                    if (need_u4) L->lp_table4 = upload(W, host_lp4);
+                }
 #endif
             }
         }
@@ -1574,8 +1729,10 @@ void GenericModel::load(const Bundle& b) {
     // A block per receiver on a short list leaves most of an A100 idle. Keep ordinary scheduling on
     // other devices unless explicitly requested for a comparison. The switch is per loaded model.
     const bool cc80 = device_cc_in({{8, 0}});
-    small_edge_limit_ = cc80 ? 160 : 0;
-    plane_min_atoms_ = cc80 ? 5000 : 0;
+    const bool cc90 = device_cc_in({{9, 0}});
+    const bool cc120 = device_cc_in({{12, 0}});
+    small_edge_limit_ = (cc80 || cc120) ? 160 : 0;
+    plane_min_atoms_ = (cc80 || cc90 || cc120) ? 5000 : 0;
     if (const char* e = std::getenv("LOUP_CONV_PLANES"); e && (e[0] == '0' || e[0] == '1'))
         plane_min_atoms_ = e[0] == '1' ? 1 : 0;
     if (const char* e = std::getenv("LOUP_SMALL_EDGE_TILES"); e && (e[0] == '0' || e[0] == '1'))
@@ -1587,6 +1744,31 @@ void GenericModel::load(const Bundle& b) {
     // LOUP_CONV_TUNE, read here (per engine) like the forced variant: 0 never times, 1 times on any GPU (tests)
     conv_tune_env_ = -1;
     if (const char* e = std::getenv("LOUP_CONV_TUNE"); e && (e[0] == '0' || e[0] == '1')) conv_tune_env_ = e[0] - '0';
+    // Plan 1A (sparse forward) and Plan 1B (combined force matrix K in backward) promoted to default in v0.0.11;
+    // still overridable via LOUP_LAB_FORWARD=stock / LOUP_LAB_REVERSE=stock for exact A/B comparisons.
+    conv_fwd_lab_ = 1;
+    if (const char* e = std::getenv("LOUP_LAB_FORWARD"); e && e[0]) {
+        if (std::strcmp(e, "stock") == 0) conv_fwd_lab_ = 0;
+        else if (std::strcmp(e, "sparse") == 0) conv_fwd_lab_ = 1;
+        else throw std::runtime_error(std::string("LOUP_LAB_FORWARD: expected 'stock' or 'sparse', got '") + e + "'");
+    }
+    conv_bwd_lab_ = 1;
+    if (const char* e = std::getenv("LOUP_LAB_REVERSE"); e && e[0]) {
+        if (std::strcmp(e, "stock") == 0) conv_bwd_lab_ = 0;
+        else if (std::strcmp(e, "combined") == 0) conv_bwd_lab_ = 1;
+        else throw std::runtime_error(std::string("LOUP_LAB_REVERSE: expected 'stock' or 'combined', got '") + e + "'");
+    }
+    if (const char* e = std::getenv("LOUP_DEBUG_LAB"); e && e[0] && e[0] != '0') {
+        int exp_layers = 0, lp_layers = 0;
+        for (const auto* L : layers_) {
+            if (L->expanded_bwd) ++exp_layers;
+            if (L->lp_table || L->lp_table4) ++lp_layers;
+        }
+        static const char* kLpNames[4] = {"off", "tbl", "h2bwd", "h2"};
+        std::fprintf(stderr, "[loupmd] lab conv: fwd=%s bwd=%s conv_lp=%s lp_layers=%d plane_min_atoms=%d expanded_layers=%d\n",
+                     conv_fwd_lab_ ? "sparse" : "stock", conv_bwd_lab_ ? "combined" : "stock",
+                     kLpNames[conv_lp_mode_], lp_layers, plane_min_atoms_, exp_layers);
+    }
     setup_chain_fold(b);
     setup_lr_fold(b);
     setup_jit();
@@ -2545,17 +2727,25 @@ int GenericModel::tune_conv_variants(cudaStream_t st) {
     for (size_t t = 0; t < layers_.size(); ++t) {
         GenericLayer* L = layers_[t];
         if (L->first_hidden) continue;
-        const int nv = conv_fwd_variants(L->lmax_x, L->C_x);
+        const bool use_lp = conv_lp_mode_ > 0 && (L->lp_table || L->lp_table4);
+        const int nv = use_lp ? (conv_lp_mode_ == 3 ? 1 : conv_fwd_variants(1, 128, 0))
+                              : conv_fwd_variants(L->lmax_x, L->C_x, conv_fwd_lab_);
         if (nv <= 1) continue;
         float best[8] = {};
         for (int v = 0; v < nv; ++v) {
             best[v] = 1e30f;
             for (int round = 0; round < 4; ++round) {  // round 0 warms up
                 CUDA_CHECK_THROW(cudaEventRecord(e0, st));
-                launch_conv_fwd(L->lmax_x, st, a.N, L->C_x, S_, L->intervals, L->grid, sh_perm_, L->pair_sym, a.row_ptr,
-                                a.senders, a.vec_len, a.slab, a.t_sx, L->last_preloc, a.species, L->packed_table,
-                                L->density_table, L->cubic_bias_shift, L->x, L->mid, L->D, v, nullptr, L->conv_prune,
-                                L->jit_conv_on ? &L->jit_conv : nullptr);
+                if (use_lp)
+                    launch_conv_fwd_lp(st, a.N, S_, L->intervals, L->grid, sh_perm_, L->pair_sym, a.row_ptr,
+                                       a.senders, a.vec_len, a.slab, a.t_sx, L->last_preloc, a.species,
+                                       L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2, L->lp_r21,
+                                       L->x, L->mid, L->D, v, nullptr, conv_lp_mode_);
+                else
+                    launch_conv_fwd(L->lmax_x, st, a.N, L->C_x, S_, L->intervals, L->grid, sh_perm_, L->pair_sym, a.row_ptr,
+                                    a.senders, a.vec_len, a.slab, a.t_sx, L->last_preloc, a.species, L->packed_table,
+                                    L->density_table, L->cubic_bias_shift, L->x, L->mid, L->D, v, nullptr, L->conv_prune,
+                                    L->jit_conv_on ? &L->jit_conv : nullptr, conv_fwd_lab_);
                 CUDA_CHECK_THROW(cudaEventRecord(e1, st));
                 CUDA_CHECK_THROW(cudaEventSynchronize(e1));
                 float ms = 0.0f;
@@ -2952,9 +3142,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                              in.sweep == GenericPassInputs::SweepAll && n_layers_ == 2 &&
                              layers_[0]->first_hidden && layers_[0]->J <= 66 &&
                              layers_[1]->C_x == 128 && layers_[1]->lmax_x == 1 && !layers_[1]->conv_prune;
-    const bool small_edges = full_l1 && (layers_[0]->J == 65 || layers_[0]->J == 66) &&
-                             N > 0 && N <= small_edge_limit_;
-    const bool use_planes = full_l1 && !small_edges && plane_min_atoms_ && N >= plane_min_atoms_;
+    const bool small_edges = full_l1 && N > 0 && N <= small_edge_limit_;
     // S64: what tune_conv_variants needs to re-launch the conv forwards (valid until the next rebuild)
     conv_args_ = ConvTuneArgs{true, N, in.act_row_ptr, in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx,
                               in.species};
@@ -3278,12 +3466,22 @@ void GenericModel::record(const GenericPassInputs& in) {
             }
         } else {
             L->last_preloc = can_preloc(L);
-            const int var = (conv_var_override_ >= 0 && conv_var_override_ < conv_fwd_variants(L->lmax_x, Cx))
-                                ? conv_var_override_ : L->fwd_var;
-            launch_conv_fwd(L->lmax_x, st, N, Cx, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
-                            in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, L->last_preloc, in.species,
-                            L->packed_table, L->density_table, L->cubic_bias_shift, L->x, L->mid, L->D, var,
-                            res_assigns(L, t) ? nullptr : L->dx, L->conv_prune, L->jit_conv_on ? &L->jit_conv : nullptr);
+            if (conv_lp_mode_ > 0 && (L->lp_table || L->lp_table4)) {
+                const int nv = (conv_lp_mode_ == 3) ? 1 : conv_fwd_variants(1, 128, 0);
+                const int var = (conv_var_override_ >= 0 && conv_var_override_ < nv) ? conv_var_override_ : L->fwd_var;
+                launch_conv_fwd_lp(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                                   in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, L->last_preloc, in.species,
+                                   L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2, L->lp_r21,
+                                   L->x, L->mid, L->D, var, res_assigns(L, t) ? nullptr : L->dx, conv_lp_mode_);
+            } else {
+                const int var = (conv_var_override_ >= 0 && conv_var_override_ < conv_fwd_variants(L->lmax_x, Cx, conv_fwd_lab_))
+                                    ? conv_var_override_ : L->fwd_var;
+                launch_conv_fwd(L->lmax_x, st, N, Cx, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                                in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, L->last_preloc, in.species,
+                                L->packed_table, L->density_table, L->cubic_bias_shift, L->x, L->mid, L->D, var,
+                                res_assigns(L, t) ? nullptr : L->dx, L->conv_prune, L->jit_conv_on ? &L->jit_conv : nullptr,
+                                conv_fwd_lab_);
+            }
             const int n_proj = L->conv_prune ? 1 : 4;  // S125: lin_1..3 stay zero (W_lin_1..3 = 0)
             if (L->skip_folded) {
                 fork();
@@ -3910,11 +4108,22 @@ void GenericModel::record(const GenericPassInputs& in) {
             }
             join();
         }
-        launch_conv_bwd(L->lmax_x, st, N, Cx, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
-                        in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L), in.species,
-                        L->packed_table, L->density_table, L->cubic_bias_shift, L->x, L->mid,
-                        density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_, t == n_layers_ - 1, L->conv_prune,
-                        L->jit_conv_on ? &L->jit_conv : nullptr, in.n_ghost == 0, small_edges, use_planes, L->expanded_bwd);
+        if (conv_lp_mode_ > 0 && (L->lp_table || L->lp_table4)) {
+            launch_conv_bwd_lp(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                               in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L), in.species,
+                               L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2, L->lp_r21,
+                               L->x, L->mid, density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_,
+                               t == n_layers_ - 1, conv_lp_mode_);
+        } else {
+            const bool layer_planes = !L->first_hidden && !L->conv_prune && Cx == 128 && L->lmax_x == 1 &&
+                                      L->n_paths == 10 && !small_edges && plane_min_atoms_ && N >= plane_min_atoms_;
+            launch_conv_bwd(L->lmax_x, st, N, Cx, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                            in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L), in.species,
+                            L->packed_table, L->density_table, L->cubic_bias_shift, L->x, L->mid,
+                            density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_, t == n_layers_ - 1, L->conv_prune,
+                            L->jit_conv_on ? &L->jit_conv : nullptr, in.n_ghost == 0, small_edges, layer_planes,
+                            L->expanded_bwd, conv_bwd_lab_);
+        }
         if (t > 0 && !chain_fold_) {  // S57: the earlier layers' fold reads dx directly
             if (L->lmax_x > 0) fork();
             for (int l = 0; l <= L->lmax_x; ++l) {

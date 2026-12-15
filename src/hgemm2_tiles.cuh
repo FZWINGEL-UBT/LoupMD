@@ -1344,8 +1344,9 @@ enum class H2LowPrecMode { Off = 0, FP16 = 1, FP16Jam = 2, TwoMMA = 3, BF16 = 4 
 
 H2LabMode parse_h2_lab_mode() {
     const char* e = std::getenv("LOUP_LAB_H2");
-    if (!e || !e[0] || std::strcmp(e, "0") == 0 || std::strcmp(e, "stock") == 0) return H2LabMode::Stock;
-    if (std::strcmp(e, "1") == 0 || std::strcmp(e, "auto") == 0 || std::strcmp(e, "v11") == 0) return H2LabMode::Auto;
+    if (!e || !e[0] || std::strcmp(e, "1") == 0 || std::strcmp(e, "auto") == 0 || std::strcmp(e, "v11") == 0)
+        return H2LabMode::Auto;
+    if (std::strcmp(e, "0") == 0 || std::strcmp(e, "stock") == 0) return H2LabMode::Stock;
     if (std::strcmp(e, "64x64") == 0) return H2LabMode::T64x64;
     if (std::strcmp(e, "64x128") == 0) return H2LabMode::T64x128;
     if (std::strcmp(e, "64x128c") == 0) return H2LabMode::T64x128C;
@@ -1358,11 +1359,9 @@ H2LowPrecMode parse_h2_low_prec_mode() {
     const char* e = std::getenv("LOUP_LOW_PRECISION");
     if (!e || !e[0] || std::strcmp(e, "0") == 0 || std::strcmp(e, "off") == 0) return H2LowPrecMode::Off;
     if (std::strcmp(e, "1") == 0 || std::strcmp(e, "fp16") == 0) return H2LowPrecMode::FP16;
-    if (std::strcmp(e, "fp16_jam") == 0) return H2LowPrecMode::FP16Jam;
     if (std::strcmp(e, "2mma") == 0) return H2LowPrecMode::TwoMMA;
-    if (std::strcmp(e, "bf16") == 0) return H2LowPrecMode::BF16;
     throw std::invalid_argument(std::string("LOUP_LOW_PRECISION: unknown mode '") + e +
-                                "' (expected 0|1|fp16|fp16_jam|2mma|bf16)");
+                                "' (expected 0|off|1|fp16|2mma)");
 }
 
 void h2_dev_cc_sms(int& cc, int& sms) {
@@ -1586,13 +1585,11 @@ bool hgemm2_tiles_try_f32a(int M, int N, int K, const float* A, float sA, const 
     h2_dev_cc_sms(cc, sms);
     h2_debug_log_once(lm, lp, cc, sms);
 
-    // 1. Opt-in Low-Precision path takes priority when enabled
+    // 1. Opt-in Low-Precision path takes priority when enabled (pruned dominated fp16_jam/bf16 instantiations)
     if (lp != H2LowPrecMode::Off) {
         switch (lp) {
             case H2LowPrecMode::FP16:    return launch_lp_f32a_impl<1>(M, N, K, A, sA, b, oscale, C, beta, ga, deg_arg, stream);
-            case H2LowPrecMode::FP16Jam: return launch_lp_f32a_impl<2>(M, N, K, A, sA, b, oscale, C, beta, ga, deg_arg, stream);
             case H2LowPrecMode::TwoMMA:  return launch_lp_f32a_impl<3>(M, N, K, A, sA, b, oscale, C, beta, ga, deg_arg, stream);
-            case H2LowPrecMode::BF16:    return launch_lp_f32a_impl<4>(M, N, K, A, sA, b, oscale, C, beta, ga, deg_arg, stream);
             default: break;
         }
     }
@@ -1682,15 +1679,14 @@ bool hgemm2_tiles_try_w2t(int l, int M, int N, int K, const __half* a, const __h
                 launch_lp_w2t_deg<LP, 7, false>(M, N, K, a, b, oscale, g, stream);
             }
         };
-        if (lp == H2LowPrecMode::FP16 || lp == H2LowPrecMode::BF16) go_lp(std::integral_constant<int, 1>{});
-        else if (lp == H2LowPrecMode::FP16Jam) go_lp(std::integral_constant<int, 2>{});
+        if (lp == H2LowPrecMode::FP16) go_lp(std::integral_constant<int, 1>{});
         else go_lp(std::integral_constant<int, 3>{});
         return true;
     }
 
-    // 2. High-precision W1_64x128_256
+    // 2. High-precision W1_64x128_256 (avoid sm_80 wide N>256 STACK:8 dip on MH-1)
     const bool force_w2t = (lm == H2LabMode::T64x128 || lm == H2LabMode::W2TOnly);
-    const bool auto_w2t = (lm == H2LabMode::Auto) && (cc >= 120 || ((cc == 80 || cc == 90) && l <= 2));
+    const bool auto_w2t = (lm == H2LabMode::Auto) && (cc >= 120 || ((cc == 80 || cc == 90) && l <= 2 && N <= 256));
     if (!force_w2t && !auto_w2t) return false;
 
     if (l == 0) launch_hp_w2t_deg<1, false>(M, N, K, a, b, oscale, C, g, stream);

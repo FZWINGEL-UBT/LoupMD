@@ -830,6 +830,419 @@ __global__ void __launch_bounds__(MAX_T) {name}(
 }}
 """
 
+
+def emit_conv_fwd_L1_sparse():
+    """Plan 1A: sparse 16-slot forward convolution for unpruned lx == 1 (gconv_fwd_L1_sparse).
+    Stages 16 floats/edge via loup::edge_sh16_sparse: slot 0 = S_zy, slots 1..3 = u = sqrt(3)*n,
+    slots 4..8 = b = (B_xz, B_xy, S_yx, B_yz, S_zx), slots 9..15 = original l=3 harmonics Y3[0..6].
+    Paths 0 & 3 drop constant harmonic multiplies; paths 1/4/6/7 share tx=px*ux, ty=py*uy, tz=pz*uz
+    and drop 1/sqrt(3) and -beta from the inner loop; path 9 uses planar cubics A_ij and U;
+    component-2 and path-9 conversions plus beta=sqrt(15)/5 fold into the post-reduction stores.
+    """
+    paths, slot, count = layout(1)
+    expected = [(0, 0, 0), (1, 1, 0), (0, 1, 1), (1, 0, 1), (1, 2, 1),
+                (0, 2, 2), (1, 1, 2), (1, 3, 2), (0, 3, 3), (1, 2, 3)]
+    assert paths == expected, paths
+    c1 = cart1_consts()
+    beta = math.sqrt(15.0) / 5.0
+    i3 = 1.0 / math.sqrt(3.0)
+
+    def _w3j_scale(k):
+        l1, l2, l3 = paths[k]
+        W = o3.wigner_3j(l1, l2, l3, dtype=torch.float64).numpy()
+        out = []
+        for m3 in range(2 * l3 + 1):
+            singles = []
+            first = None
+            for m1 in range(2 * l1 + 1):
+                nz = [abs(float(W[m1, m2, m3])) for m2 in range(2 * l2 + 1) if abs(W[m1, m2, m3]) > 1e-12]
+                if len(nz) == 1:
+                    singles.append(nz[0])
+                if nz and first is None:
+                    first = nz[0]
+            if singles:
+                cnt = collections.Counter(round(s, 6) for s in singles)
+                best = max(cnt.items(), key=lambda kv: kv[1])[0]
+                out.append(next(s for s in singles if round(s, 6) == best))
+            else:
+                out.append(first)
+        return out
+
+    s0 = _w3j_scale(0)[0]
+    s1 = c1[(1, 1, 0)] / math.sqrt(3.0)
+    s2 = _w3j_scale(2)[0]
+    s3 = _w3j_scale(3)[0]
+    s4 = c1[(1, 2, 1)] / 3.0
+    s5 = _w3j_scale(5)[0] * beta
+    s5_2 = s5 * i3
+    s6 = c1[(1, 1, 2)] / math.sqrt(3.0)
+    s6_2 = s6 * i3
+    s7 = (c1[(1, 3, 2)] * 2.0 / (3.0 * math.sqrt(5.0))) * beta
+    s7_2 = s7 * i3
+    s8 = _w3j_scale(8)[0]
+    s9 = [sc * beta for sc in _w3j_scale(9)]
+
+    def dec1(k, name="const float w", pad="          "):
+        return "\n".join(_decode_into(k, [(name, _w_fwd("pw"))], pad))
+
+    def dec2(k, nA="const float w", nB="const float wB", pad="          "):
+        return "\n".join(_decode_into(k, [(nA, _w_fwd("pw")), (nB, _w_fwd("pwB"))], pad))
+
+    def cart1_edge(s):
+        return f"""            const float pc0 = __ldg(x1 + ((int64_t)snd{s} * 3 + 0) * C + ch);
+            const float pc1 = __ldg(x1 + ((int64_t)snd{s} * 3 + 1) * C + ch);
+            const float pc2 = __ldg(x1 + ((int64_t)snd{s} * 3 + 2) * C + ch);
+            const float u1 = she{s}[1], u2 = she{s}[2], u3 = she{s}[3];
+            const float tx = pc0 * u1, ty = pc1 * u2, tz = pc2 * u3;
+            const float dd = (tx + ty) + tz;
+            acc[1] = fmaf(w1{s}, dd, acc[1]);
+            acc[8] = fmaf(w4{s}, fmaf(u1, dd, -pc0), acc[8]);
+            acc[9] = fmaf(w4{s}, fmaf(u2, dd, -pc1), acc[9]);
+            acc[10] = fmaf(w4{s}, fmaf(u3, dd, -pc2), acc[10]);
+            const float q0 = fmaf(pc0, u3, pc2 * u1), q1 = fmaf(pc0, u2, pc1 * u1), q2 = ty - tx,
+                        q3 = fmaf(pc1, u3, pc2 * u2), q4 = tz - tx;
+            acc[16] = fmaf(w6{s}, q0, acc[16]); acc[17] = fmaf(w6{s}, q1, acc[17]); acc[18] = fmaf(w6{s}, q2, acc[18]);
+            acc[19] = fmaf(w6{s}, q3, acc[19]); acc[20] = fmaf(w6{s}, q4, acc[20]);
+            acc[21] = fmaf(w7{s}, fmaf(dd, she{s}[4], -q0), acc[21]);
+            acc[22] = fmaf(w7{s}, fmaf(dd, she{s}[5], -q1), acc[22]);
+            acc[23] = fmaf(w7{s}, fmaf(dd, she{s}[6], -q2), acc[23]);
+            acc[24] = fmaf(w7{s}, fmaf(dd, she{s}[7], -q3), acc[24]);
+            acc[25] = fmaf(w7{s}, fmaf(dd, she{s}[8], -q4), acc[25]);"""
+
+    def p9_edge(wvar, s):
+        return f"""            const float wx0 = {wvar} * __ldg(x1 + ((int64_t)snd{s} * 3 + 0) * C + ch);
+            const float wx1 = {wvar} * __ldg(x1 + ((int64_t)snd{s} * 3 + 1) * C + ch);
+            const float wx2 = {wvar} * __ldg(x1 + ((int64_t)snd{s} * 3 + 2) * C + ch);
+            acc[33] = fmaf(wx0, she{s}[8], fmaf(wx2, she{s}[4], acc[33]));
+            acc[34] = fmaf(wx0, she{s}[7], fmaf(wx1, she{s}[4], fmaf(wx2, she{s}[5], acc[34])));
+            acc[35] = fmaf(wx0, she{s}[6], fmaf(wx1, she{s}[5], acc[35]));
+            acc[36] = fmaf(wx1, she{s}[6], fmaf(-wx0, she{s}[5], acc[36]));
+            acc[37] = fmaf(wx2, she{s}[0], fmaf(-wx1, she{s}[7], acc[37]));
+            acc[38] = fmaf(wx1, she{s}[0], fmaf(wx2, she{s}[7], acc[38]));
+            acc[39] = fmaf(wx2, she{s}[8], fmaf(-wx0, she{s}[4], acc[39]));"""
+
+    return f"""template <bool> struct loup_sparse_tq_t {{ using type = int64_t; }};
+template <> struct loup_sparse_tq_t<true> {{ using type = int; }};
+
+template <int R, bool PAIR, int MAX_T = (R == 1 ? 256 : 128 * R), bool PRELOC = false, int C_FIX = 0, int MIN_B = 1>
+#if defined(LOUP_HIP) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200)
+__global__ void __launch_bounds__(MAX_T) gconv_fwd_L1_sparse(
+#else
+__global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
+#endif
+    int N, int C_arg, int S, int I, SplineGrid grid, int sh_perm, int pair_sym,
+    const int* __restrict__ row_ptr, const int* __restrict__ senders, const float4* __restrict__ vec_len,
+    const int* __restrict__ act_slab, const float2* __restrict__ act_t_sx,
+    const int* __restrict__ species, const uint2* __restrict__ packed_table, const float4* __restrict__ density_table,
+    unsigned bias_shift, const float* __restrict__ x0, const float* __restrict__ x1,
+    float* __restrict__ mid0, float* __restrict__ mid1, float* __restrict__ mid2, float* __restrict__ mid3,
+    float* __restrict__ D, float* __restrict__ zx0, float* __restrict__ zx1) {{
+  const int C = C_FIX ? C_FIX : C_arg;
+  constexpr int TILE = 32, ED = 16;
+  static_assert(R >= 1 && R <= 15, "bar.sync id limit");
+  using TqT = typename loup_sparse_tq_t<(R >= 5)>::type;
+  __shared__ int s_snd_all[R][TILE];
+  __shared__ __align__(16) float4 s_pw_all[R][TILE];
+  __shared__ TqT s_tq_all[R][TILE];
+  __shared__ __align__(16) float s_sh_all[R][TILE * ED];
+  __shared__ float s_dsum[R];
+  const int half = R == 1 ? 0 : (threadIdx.x >> 7), ch = R == 1 ? threadIdx.x : (threadIdx.x & 127);
+  const int rcv = blockIdx.x * R + half;
+  if (rcv >= N) return;
+  const bool active = (C_FIX && (C_FIX & 31) == 0) ? true : (ch < C);
+  {{
+    const int tpr = R == 1 ? (int)blockDim.x : 128;
+    if (zx0) for (int i = ch; i < 1 * C; i += tpr) zx0[(int64_t)rcv * 1 * C + i] = 0.0f;
+    if (zx1) for (int i = ch; i < 3 * C; i += tpr) zx1[(int64_t)rcv * 3 * C + i] = 0.0f;
+  }}
+  int* s_snd = s_snd_all[half];
+  float4* s_pw = s_pw_all[half];
+  TqT* s_tq = s_tq_all[half];
+  float* s_sh = s_sh_all[half];
+  const int sa = species[rcv];
+  float acc[40];
+  #pragma unroll
+  for (int i = 0; i < 40; ++i) acc[i] = 0.0f;
+  if (density_table && ch == 0) s_dsum[half] = 0.0f;
+  const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
+  auto sync_grp = [&]() {{
+    if constexpr (R == 1) {{ __syncthreads(); return; }}
+#if !defined(LOUP_HIP)
+    asm volatile("bar.sync %0, 128;" :: "r"(half + 1) : "memory");
+#else
+    __syncthreads();  // LOUP_HIP launchers dispatch R == 1 only (AMD has no partial named barriers)
+#endif
+  }};
+  for (int base = eb; base < ee; base += TILE) {{
+    const int cnt = (ee - base < TILE) ? (ee - base) : TILE;
+    if (C >= 64 && ch >= 32 && ch - 32 < cnt) {{
+      const float4 vl = __ldg(vec_len + base + (ch - 32));
+      if (sh_perm) loup::edge_sh16_sparse(vl.y, vl.z, vl.x, vl.w, reinterpret_cast<float4*>(s_sh + (ch - 32) * ED));
+      else         loup::edge_sh16_sparse(vl.x, vl.y, vl.z, vl.w, reinterpret_cast<float4*>(s_sh + (ch - 32) * ED));
+    }}
+    if (ch < 32) {{
+      float d_edge = 0.0f;
+      if (ch < cnt) {{
+        const int e = base + ch;
+        const int snd = senders[e];
+        int64_t slab;
+        float t;
+        if (PRELOC) {{
+          slab = (int64_t)__ldg(act_slab + e);
+          t = __ldg(act_t_sx + e).x;
+        }} else {{
+          const float4 vl = __ldg(vec_len + e);
+          const int pr = loup::table_pair(pair_sym, species[snd], sa, S);
+          int iv; float sxi;
+          locate_spline(grid, vl.w, iv, t, sxi);
+          slab = (int64_t)pr * I + iv;
+        }}
+#ifdef LOUP_CONV_TABLE_FP32
+        s_snd[ch] = snd;
+        s_pw[ch] = loup::conv_basis(t);
+#else
+        const float s = t - 0.5f, s_sq = s * s;
+        const float s1 = s * 0x1.0p-8f, s2 = s_sq * 0x1.0p-14f, s3 = s * s_sq * 0x1.0p-19f;
+        s_snd[ch] = snd;
+        s_pw[ch] = make_float4(s1, s2, s3, -1.5f * (1.0f + s1 + s2 + s3));
+#endif
+        s_tq[ch] = (R >= 5) ? (TqT)slab : (TqT)(slab * (10 * (int64_t)C));
+        if (density_table) {{
+          const float4 dc = __ldg(density_table + slab);
+          d_edge = fmaf(t, fmaf(t, fmaf(t, dc.w, dc.z), dc.y), dc.x);
+        }}
+        if (C < 64) {{
+          const float4 vl = __ldg(vec_len + e);
+          if (sh_perm) loup::edge_sh16_sparse(vl.y, vl.z, vl.x, vl.w, reinterpret_cast<float4*>(s_sh + ch * ED));
+          else         loup::edge_sh16_sparse(vl.x, vl.y, vl.z, vl.w, reinterpret_cast<float4*>(s_sh + ch * ED));
+        }}
+      }}
+      if (density_table) {{
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) d_edge += loup_shfl_xor32(d_edge, off);
+        if (ch == 0) s_dsum[half] += d_edge;
+      }}
+    }}
+    sync_grp();
+    if (active) {{
+      for (int k = 0; k < cnt;) {{
+        const int snd = s_snd[k];
+        const float4 pw = s_pw[k];
+        const float* she = s_sh + k * ED;
+        const TqT tqk = s_tq[k];
+        const int64_t tq_off = (R >= 5) ? ((int64_t)tqk * (10 * (int64_t)C)) : (int64_t)tqk;
+#ifdef LOUP_CONV_TABLE_FP32
+        const auto* tq = loup::conv_table(packed_table) + tq_off;
+#else
+        const uint2* tq = packed_table + tq_off;
+#endif
+        if (PAIR && k + 1 < cnt && s_tq[k + 1] == tqk) {{
+          const int sndB = s_snd[k + 1];
+          const float4 pwB = s_pw[k + 1];
+          const float* sheB = she + ED;
+          {{ // x0 scalar sender group: paths 0, 2, 5, 8
+            const float s0 = __ldg(x0 + (int64_t)snd * C + ch);
+            const float s0B = __ldg(x0 + (int64_t)sndB * C + ch);
+            {{
+{dec2(0)}
+              acc[0] = fmaf(w, s0, acc[0]); acc[0] = fmaf(wB, s0B, acc[0]);
+            }}
+            {{
+{dec2(2)}
+              const float ws = w * s0, wsB = wB * s0B;
+              acc[2] = fmaf(ws, she[1], acc[2]); acc[2] = fmaf(wsB, sheB[1], acc[2]);
+              acc[3] = fmaf(ws, she[2], acc[3]); acc[3] = fmaf(wsB, sheB[2], acc[3]);
+              acc[4] = fmaf(ws, she[3], acc[4]); acc[4] = fmaf(wsB, sheB[3], acc[4]);
+            }}
+            {{
+{dec2(5)}
+              const float ws = w * s0, wsB = wB * s0B;
+              acc[11] = fmaf(ws, she[4], acc[11]); acc[11] = fmaf(wsB, sheB[4], acc[11]);
+              acc[12] = fmaf(ws, she[5], acc[12]); acc[12] = fmaf(wsB, sheB[5], acc[12]);
+              acc[13] = fmaf(ws, she[6], acc[13]); acc[13] = fmaf(wsB, sheB[6], acc[13]);
+              acc[14] = fmaf(ws, she[7], acc[14]); acc[14] = fmaf(wsB, sheB[7], acc[14]);
+              acc[15] = fmaf(ws, she[8], acc[15]); acc[15] = fmaf(wsB, sheB[8], acc[15]);
+            }}
+            {{
+{dec2(8)}
+              const float ws = w * s0, wsB = wB * s0B;
+              acc[26] = fmaf(ws, she[9], acc[26]);  acc[26] = fmaf(wsB, sheB[9], acc[26]);
+              acc[27] = fmaf(ws, she[10], acc[27]); acc[27] = fmaf(wsB, sheB[10], acc[27]);
+              acc[28] = fmaf(ws, she[11], acc[28]); acc[28] = fmaf(wsB, sheB[11], acc[28]);
+              acc[29] = fmaf(ws, she[12], acc[29]); acc[29] = fmaf(wsB, sheB[12], acc[29]);
+              acc[30] = fmaf(ws, she[13], acc[30]); acc[30] = fmaf(wsB, sheB[13], acc[30]);
+              acc[31] = fmaf(ws, she[14], acc[31]); acc[31] = fmaf(wsB, sheB[14], acc[31]);
+              acc[32] = fmaf(ws, she[15], acc[32]); acc[32] = fmaf(wsB, sheB[15], acc[32]);
+            }}
+          }}
+          {{ // path 3 (1,0,1) pair direct
+{dec2(3)}
+            acc[5] = fmaf(w, __ldg(x1 + ((int64_t)snd * 3 + 0) * C + ch), acc[5]);
+            acc[5] = fmaf(wB, __ldg(x1 + ((int64_t)sndB * 3 + 0) * C + ch), acc[5]);
+            acc[6] = fmaf(w, __ldg(x1 + ((int64_t)snd * 3 + 1) * C + ch), acc[6]);
+            acc[6] = fmaf(wB, __ldg(x1 + ((int64_t)sndB * 3 + 1) * C + ch), acc[6]);
+            acc[7] = fmaf(w, __ldg(x1 + ((int64_t)snd * 3 + 2) * C + ch), acc[7]);
+            acc[7] = fmaf(wB, __ldg(x1 + ((int64_t)sndB * 3 + 2) * C + ch), acc[7]);
+          }}
+          {{ // path 9 (1,2,3) pair planar cubics (before paths 1/4/6/7 so tq, pw, pwB die before cart1_edge)
+{dec2(9)}
+            {{
+{p9_edge("w", "")}
+            }}
+            {{
+{p9_edge("wB", "B")}
+            }}
+          }}
+          {{ // paths 1, 4, 6, 7 pair
+            float w1, w1B, w4, w4B, w6, w6B, w7, w7B;
+            {{
+{dec2(1, "w1", "w1B", "              ")}
+            }}
+            {{
+{dec2(4, "w4", "w4B", "              ")}
+            }}
+            {{
+{dec2(6, "w6", "w6B", "              ")}
+            }}
+            {{
+{dec2(7, "w7", "w7B", "              ")}
+            }}
+            {{
+{cart1_edge("")}
+            }}
+            {{
+{cart1_edge("B")}
+            }}
+          }}
+          k += 2;
+        }} else {{
+          {{ // x0 scalar sender group: paths 0, 2, 5, 8
+            const float s0 = __ldg(x0 + (int64_t)snd * C + ch);
+            {{
+{dec1(0)}
+              acc[0] = fmaf(w, s0, acc[0]);
+            }}
+            {{
+{dec1(2)}
+              const float ws = w * s0;
+              acc[2] = fmaf(ws, she[1], acc[2]); acc[3] = fmaf(ws, she[2], acc[3]); acc[4] = fmaf(ws, she[3], acc[4]);
+            }}
+            {{
+{dec1(5)}
+              const float ws = w * s0;
+              acc[11] = fmaf(ws, she[4], acc[11]); acc[12] = fmaf(ws, she[5], acc[12]);
+              acc[13] = fmaf(ws, she[6], acc[13]); acc[14] = fmaf(ws, she[7], acc[14]); acc[15] = fmaf(ws, she[8], acc[15]);
+            }}
+            {{
+{dec1(8)}
+              const float ws = w * s0;
+              acc[26] = fmaf(ws, she[9], acc[26]);  acc[27] = fmaf(ws, she[10], acc[27]);
+              acc[28] = fmaf(ws, she[11], acc[28]); acc[29] = fmaf(ws, she[12], acc[29]);
+              acc[30] = fmaf(ws, she[13], acc[30]); acc[31] = fmaf(ws, she[14], acc[31]); acc[32] = fmaf(ws, she[15], acc[32]);
+            }}
+          }}
+          {{ // x1 vector sender group: paths 3, 1, 4, 6, 7, 9
+            const float pc0 = __ldg(x1 + ((int64_t)snd * 3 + 0) * C + ch);
+            const float pc1 = __ldg(x1 + ((int64_t)snd * 3 + 1) * C + ch);
+            const float pc2 = __ldg(x1 + ((int64_t)snd * 3 + 2) * C + ch);
+            {{
+{dec1(3)}
+              acc[5] = fmaf(w, pc0, acc[5]); acc[6] = fmaf(w, pc1, acc[6]); acc[7] = fmaf(w, pc2, acc[7]);
+            }}
+            const float u1 = she[1], u2 = she[2], u3 = she[3];
+            const float tx = pc0 * u1, ty = pc1 * u2, tz = pc2 * u3;
+            const float dd = (tx + ty) + tz;
+            {{
+{dec1(1)}
+              acc[1] = fmaf(w, dd, acc[1]);
+            }}
+            {{
+{dec1(4)}
+              acc[8] = fmaf(w, fmaf(u1, dd, -pc0), acc[8]);
+              acc[9] = fmaf(w, fmaf(u2, dd, -pc1), acc[9]);
+              acc[10] = fmaf(w, fmaf(u3, dd, -pc2), acc[10]);
+            }}
+            const float q0 = fmaf(pc0, u3, pc2 * u1), q1 = fmaf(pc0, u2, pc1 * u1), q2 = ty - tx,
+                        q3 = fmaf(pc1, u3, pc2 * u2), q4 = tz - tx;
+            {{
+{dec1(6)}
+              acc[16] = fmaf(w, q0, acc[16]); acc[17] = fmaf(w, q1, acc[17]); acc[18] = fmaf(w, q2, acc[18]);
+              acc[19] = fmaf(w, q3, acc[19]); acc[20] = fmaf(w, q4, acc[20]);
+            }}
+            const float b0 = she[4], b1 = she[5], b2 = she[6], b3 = she[7], b4 = she[8];
+            {{
+{dec1(7)}
+              acc[21] = fmaf(w, fmaf(dd, b0, -q0), acc[21]);
+              acc[22] = fmaf(w, fmaf(dd, b1, -q1), acc[22]);
+              acc[23] = fmaf(w, fmaf(dd, b2, -q2), acc[23]);
+              acc[24] = fmaf(w, fmaf(dd, b3, -q3), acc[24]);
+              acc[25] = fmaf(w, fmaf(dd, b4, -q4), acc[25]);
+            }}
+            {{
+{dec1(9)}
+              const float wx0 = w * pc0, wx1 = w * pc1, wx2 = w * pc2;
+              const float s0_zy = she[0];
+              acc[33] = fmaf(wx0, b4, fmaf(wx2, b0, acc[33]));
+              acc[34] = fmaf(wx0, b3, fmaf(wx1, b0, fmaf(wx2, b1, acc[34])));
+              acc[35] = fmaf(wx0, b2, fmaf(wx1, b1, acc[35]));
+              acc[36] = fmaf(wx1, b2, fmaf(-wx0, b1, acc[36]));
+              acc[37] = fmaf(wx2, s0_zy, fmaf(-wx1, b3, acc[37]));
+              acc[38] = fmaf(wx1, s0_zy, fmaf(wx2, b3, acc[38]));
+              acc[39] = fmaf(wx2, b4, fmaf(-wx0, b0, acc[39]));
+            }}
+          }}
+          k += 1;
+        }}
+      }}
+    }}
+    sync_grp();
+  }}
+  if (density_table && ch == 0) D[rcv] = s_dsum[half];
+  if (active) {{
+  mid0[((int64_t)rcv * 1 + 0) * 2 * C + 0 * C + ch] = acc[0]{"" if abs(s0 - 1.0) < 1e-7 else f" * {lit(s0)}"};
+  mid0[((int64_t)rcv * 1 + 0) * 2 * C + 1 * C + ch] = acc[1] * {lit(s1)};
+  mid1[((int64_t)rcv * 3 + 0) * 3 * C + 0 * C + ch] = acc[2] * {lit(s2)};
+  mid1[((int64_t)rcv * 3 + 1) * 3 * C + 0 * C + ch] = acc[3] * {lit(s2)};
+  mid1[((int64_t)rcv * 3 + 2) * 3 * C + 0 * C + ch] = acc[4] * {lit(s2)};
+  mid1[((int64_t)rcv * 3 + 0) * 3 * C + 1 * C + ch] = acc[5] * {lit(s3)};
+  mid1[((int64_t)rcv * 3 + 1) * 3 * C + 1 * C + ch] = acc[6] * {lit(s3)};
+  mid1[((int64_t)rcv * 3 + 2) * 3 * C + 1 * C + ch] = acc[7] * {lit(s3)};
+  mid1[((int64_t)rcv * 3 + 0) * 3 * C + 2 * C + ch] = acc[8] * {lit(s4)};
+  mid1[((int64_t)rcv * 3 + 1) * 3 * C + 2 * C + ch] = acc[9] * {lit(s4)};
+  mid1[((int64_t)rcv * 3 + 2) * 3 * C + 2 * C + ch] = acc[10] * {lit(s4)};
+  mid2[((int64_t)rcv * 5 + 0) * 3 * C + 0 * C + ch] = acc[11] * {lit(s5)};
+  mid2[((int64_t)rcv * 5 + 1) * 3 * C + 0 * C + ch] = acc[12] * {lit(s5)};
+  mid2[((int64_t)rcv * 5 + 2) * 3 * C + 0 * C + ch] = fmaf(2.0f, acc[13], -acc[15]) * {lit(s5_2)};
+  mid2[((int64_t)rcv * 5 + 3) * 3 * C + 0 * C + ch] = acc[14] * {lit(s5)};
+  mid2[((int64_t)rcv * 5 + 4) * 3 * C + 0 * C + ch] = acc[15] * {lit(s5)};
+  mid2[((int64_t)rcv * 5 + 0) * 3 * C + 1 * C + ch] = acc[16] * {lit(s6)};
+  mid2[((int64_t)rcv * 5 + 1) * 3 * C + 1 * C + ch] = acc[17] * {lit(s6)};
+  mid2[((int64_t)rcv * 5 + 2) * 3 * C + 1 * C + ch] = fmaf(2.0f, acc[18], -acc[20]) * {lit(s6_2)};
+  mid2[((int64_t)rcv * 5 + 3) * 3 * C + 1 * C + ch] = acc[19] * {lit(s6)};
+  mid2[((int64_t)rcv * 5 + 4) * 3 * C + 1 * C + ch] = acc[20] * {lit(s6)};
+  mid2[((int64_t)rcv * 5 + 0) * 3 * C + 2 * C + ch] = acc[21] * {lit(s7)};
+  mid2[((int64_t)rcv * 5 + 1) * 3 * C + 2 * C + ch] = acc[22] * {lit(s7)};
+  mid2[((int64_t)rcv * 5 + 2) * 3 * C + 2 * C + ch] = fmaf(2.0f, acc[23], -acc[25]) * {lit(s7_2)};
+  mid2[((int64_t)rcv * 5 + 3) * 3 * C + 2 * C + ch] = acc[24] * {lit(s7)};
+  mid2[((int64_t)rcv * 5 + 4) * 3 * C + 2 * C + ch] = acc[25] * {lit(s7)};
+  mid3[((int64_t)rcv * 7 + 0) * 2 * C + 0 * C + ch] = acc[26] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 1) * 2 * C + 0 * C + ch] = acc[27] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 2) * 2 * C + 0 * C + ch] = acc[28] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 3) * 2 * C + 0 * C + ch] = acc[29] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 4) * 2 * C + 0 * C + ch] = acc[30] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 5) * 2 * C + 0 * C + ch] = acc[31] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 6) * 2 * C + 0 * C + ch] = acc[32] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 0) * 2 * C + 1 * C + ch] = acc[33] * {lit(s9[0])};
+  mid3[((int64_t)rcv * 7 + 1) * 2 * C + 1 * C + ch] = acc[34] * {lit(s9[1])};
+  mid3[((int64_t)rcv * 7 + 2) * 2 * C + 1 * C + ch] = fmaf(-0.25f, acc[33], acc[35]) * {lit(s9[2])};
+  mid3[((int64_t)rcv * 7 + 3) * 2 * C + 1 * C + ch] = (acc[36] - acc[38]) * {lit(s9[3])};
+  mid3[((int64_t)rcv * 7 + 4) * 2 * C + 1 * C + ch] = fmaf(-4.0f, acc[37], acc[39]) * {lit(s9[4])};
+  mid3[((int64_t)rcv * 7 + 5) * 2 * C + 1 * C + ch] = (acc[36] + acc[38]) * {lit(s9[5])};
+  mid3[((int64_t)rcv * 7 + 6) * 2 * C + 1 * C + ch] = acc[39] * {lit(s9[6])};
+  }}
+}}
+"""
+
 # Per-edge force-vector update at the end of the backward convs (one lane per edge, so each element has one writer in
 # the kernel): a fire-and-forget atomic add, which rounds like the read-add-store it replaced (except that it flushes
 # subnormals, ~1e-38, which these per-edge forces never reach) without a load to wait on: the read-modify-write's load
@@ -866,11 +1279,14 @@ FOLD4 = """    {  // S142: split fold of the four partials (gen_generic.py FOLD4
     }"""
 
 
-def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=False):
+def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=False, combine_k=False, trace_free_p8=False):
     """Late pull-back backward over layout(lx)'s paths with x degree <= 1 and output degree in ``l3s``: every path for
     lx 0 / 1; for lx 2 the ten paths of lx 1 indexed into the 17-path table (gconv_bwd_L2lp, which also owns the
     density term); the x degree 2 paths then run in gconv_bwd_L2. S125: l3s = (0,) is the pruned kernel (name, with
-    its staged floats per channel as constexpr qs_name for the launcher's dynamic shared memory)."""
+    its staged floats per channel as constexpr qs_name for the launcher's dynamic shared memory).
+    combine_k=True (Plan 1B): combines the rank-2 force matrices of paths 7, 6, 9 into one symmetric traceless
+    matrix K = -2/5 w_7 Q_7 + w_6 Q_6 + 2 w_9 A_9, emitting path 3 right before path 7 so K never spans path 3
+    (zero spills at 64 regs across sm_80/89/120)."""
     paths, slot, count = layout(lx)
     n_paths = len(paths)
     xl = min(lx, 1)
@@ -913,7 +1329,7 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
             pro.append(f"    {dst} = {' + '.join(terms) if terms else '0.0f'};")
     if planes:
         # Ten planes of contiguous float4 per receiver. No per-channel padding.
-        assert lx == 1 and n_slots == 40 and name == "gconv_bwd_planes"
+        assert lx == 1 and n_slots == 40 and name in ("gconv_bwd_planes", "gconv_bwd_planes_comb")
         for j in range(10):
             xyzw = ", ".join(f"q{4 * j + a}" for a in range(4))
             pro.append(f"    reinterpret_cast<float4*>(s_q)[{j} * 128 + ch] = make_float4({xyzw});")
@@ -967,7 +1383,7 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
             ch_body.append(f"        const float vz = {qs[2]} * nx + {qs[4]} * ny + qzz * nz;")
             if form != "raise":
                 ch_body.append("        const float h = nx * vx + ny * vy + nz * vz;")
-        elif planes and l3 == 3 and form == "scalar":
+        elif (planes or trace_free_p8) and l3 == 3 and form == "scalar":
             # Q is symmetric and trace-free. T_azz = -T_axx - T_ayy leaves just five
             # direction products, common to all channels of the edge. The vector
             # sender path still needs the intermediate matrix for the force.
@@ -1012,16 +1428,28 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
             elif l3 == 2:
                 ch_body.append("        pull_R = fmaf(dw, xx * vx + xy * vy + xz * vz, pull_R);")
                 ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(w, vx, dx1_0); dx1_1 = fmaf(w, vy, dx1_1); dx1_2 = fmaf(w, vz, dx1_2); }")
-                ch_body.append(f"        pull_Gx = fmaf(w, {qs[0]} * xx + {qs[1]} * xy + {qs[2]} * xz, pull_Gx);")
-                ch_body.append(f"        pull_Gy = fmaf(w, {qs[1]} * xx + {qs[3]} * xy + {qs[4]} * xz, pull_Gy);")
-                ch_body.append(f"        pull_Gz = fmaf(w, {qs[2]} * xx + {qs[4]} * xy + qzz * xz, pull_Gz);")
+                if combine_k:
+                    ch_body.append(f"        Kxx = fmaf(w, {qs[0]}, Kxx); Kxy = fmaf(w, {qs[1]}, Kxy); Kxz = fmaf(w, {qs[2]}, Kxz);")
+                    ch_body.append(f"        Kyy = fmaf(w, {qs[3]}, Kyy); Kyz = fmaf(w, {qs[4]}, Kyz);")
+                else:
+                    ch_body.append(f"        pull_Gx = fmaf(w, {qs[0]} * xx + {qs[1]} * xy + {qs[2]} * xz, pull_Gx);")
+                    ch_body.append(f"        pull_Gy = fmaf(w, {qs[1]} * xx + {qs[3]} * xy + {qs[4]} * xz, pull_Gy);")
+                    ch_body.append(f"        pull_Gz = fmaf(w, {qs[2]} * xx + {qs[4]} * xy + qzz * xz, pull_Gz);")
             else:
                 ch_body.append("        pull_R = fmaf(dw, xx * vx + xy * vy + xz * vz, pull_R);")
                 ch_body.append("        const float w2 = 2.0f * w;")
                 ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(w, vx, dx1_0); dx1_1 = fmaf(w, vy, dx1_1); dx1_2 = fmaf(w, vz, dx1_2); }")
-                ch_body.append("        pull_Gx = fmaf(w2, Qxx * xx + Qxy * xy + Qxz * xz, pull_Gx);")
-                ch_body.append("        pull_Gy = fmaf(w2, Qxy * xx + Qyy * xy + Qyz * xz, pull_Gy);")
-                ch_body.append("        pull_Gz = fmaf(w2, Qxz * xx + Qyz * xy + Qzz * xz, pull_Gz);")
+                if combine_k:
+                    ch_body.append("        Kxx = fmaf(w2, Qxx, Kxx); Kxy = fmaf(w2, Qxy, Kxy); Kxz = fmaf(w2, Qxz, Kxz);")
+                    ch_body.append("        Kyy = fmaf(w2, Qyy, Kyy); Kyz = fmaf(w2, Qyz, Kyz);")
+                    ch_body.append("        const float Kzz = -Kxx - Kyy;")
+                    ch_body.append("        pull_Gx = fmaf(Kxx, xx, fmaf(Kxy, xy, fmaf(Kxz, xz, pull_Gx)));")
+                    ch_body.append("        pull_Gy = fmaf(Kxy, xx, fmaf(Kyy, xy, fmaf(Kyz, xz, pull_Gy)));")
+                    ch_body.append("        pull_Gz = fmaf(Kxz, xx, fmaf(Kyz, xy, fmaf(Kzz, xz, pull_Gz)));")
+                else:
+                    ch_body.append("        pull_Gx = fmaf(w2, Qxx * xx + Qxy * xy + Qxz * xz, pull_Gx);")
+                    ch_body.append("        pull_Gy = fmaf(w2, Qxy * xx + Qyy * xy + Qyz * xz, pull_Gy);")
+                    ch_body.append("        pull_Gz = fmaf(w2, Qxz * xx + Qyz * xy + Qzz * xz, pull_Gz);")
         else:  # lower
             k_inv = 1.0 / (2 * l3 + 1)
             if l3 == 0:
@@ -1040,11 +1468,20 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
                 ch_body.append("        const float B2 = xx * vx + xy * vy + xz * vz;")
                 ch_body.append(f"        pull_R = fmaf(dw, fmaf(-{lit(2.0 * k_inv)}, B2, A * h), pull_R);")
                 ch_body.append("        w_xx = fmaf(w, h, w_xx);")
-                ch_body.append(f"        const float wA2 = 2.0f * w * A, wk2 = {lit(2.0 * k_inv)} * w;")
-                ch_body.append(f"        pull_Gx = fmaf(wA2, vx, fmaf(-wk2, {qs[0]} * xx + {qs[1]} * xy + {qs[2]} * xz, pull_Gx));")
-                ch_body.append(f"        pull_Gy = fmaf(wA2, vy, fmaf(-wk2, {qs[1]} * xx + {qs[3]} * xy + {qs[4]} * xz, pull_Gy));")
-                ch_body.append(f"        pull_Gz = fmaf(wA2, vz, fmaf(-wk2, {qs[2]} * xx + {qs[4]} * xy + qzz * xz, pull_Gz));")
-                ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(-wk2, vx, dx1_0); dx1_1 = fmaf(-wk2, vy, dx1_1); dx1_2 = fmaf(-wk2, vz, dx1_2); }")
+                if combine_k:
+                    ch_body.append(f"        const float wA2 = 2.0f * w * A, nwk2 = -{lit(2.0 * k_inv)} * w;")
+                    ch_body.append("        pull_Gx = fmaf(wA2, vx, pull_Gx);")
+                    ch_body.append("        pull_Gy = fmaf(wA2, vy, pull_Gy);")
+                    ch_body.append("        pull_Gz = fmaf(wA2, vz, pull_Gz);")
+                    ch_body.append(f"        Kxx = nwk2 * {qs[0]}; Kxy = nwk2 * {qs[1]}; Kxz = nwk2 * {qs[2]};")
+                    ch_body.append(f"        Kyy = nwk2 * {qs[3]}; Kyz = nwk2 * {qs[4]};")
+                    ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(nwk2, vx, dx1_0); dx1_1 = fmaf(nwk2, vy, dx1_1); dx1_2 = fmaf(nwk2, vz, dx1_2); }")
+                else:
+                    ch_body.append(f"        const float wA2 = 2.0f * w * A, wk2 = {lit(2.0 * k_inv)} * w;")
+                    ch_body.append(f"        pull_Gx = fmaf(wA2, vx, fmaf(-wk2, {qs[0]} * xx + {qs[1]} * xy + {qs[2]} * xz, pull_Gx));")
+                    ch_body.append(f"        pull_Gy = fmaf(wA2, vy, fmaf(-wk2, {qs[1]} * xx + {qs[3]} * xy + {qs[4]} * xz, pull_Gy));")
+                    ch_body.append(f"        pull_Gz = fmaf(wA2, vz, fmaf(-wk2, {qs[2]} * xx + {qs[4]} * xy + qzz * xz, pull_Gz));")
+                    ch_body.append("        if (WANT_DX) { dx1_0 = fmaf(-wk2, vx, dx1_0); dx1_1 = fmaf(-wk2, vy, dx1_1); dx1_2 = fmaf(-wk2, vz, dx1_2); }")
         ch_body.append("      }")
 
     if xl >= 1 and (slots_x1_lo or slots_x1_hi):
@@ -1052,15 +1489,32 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
         ch_body.append("      const float xy = __ldg(x1_p + ((int64_t)snd * 3 + 1) * C + ch);")
         ch_body.append("      const float xz = __ldg(x1_p + ((int64_t)snd * 3 + 2) * C + ch);")
         ch_body.append("      float dx1_0 = 0.0f, dx1_1 = 0.0f, dx1_2 = 0.0f;")
-        if slots_x1_lo:
+        if combine_k:
+            assert len(slots_x1_lo) == 3 and len(slots_x1_hi) == 3
+            # Mode 2 schedule: run path 3 (l3=1 raise, Q2.yzw) right before path 7 (l3=2 lower, Q1 & Q2.x)
+            # so Q2.yzw dies before Kxx..Kyz is live, eliminating register spills at 64 regs on sm_120.
             ch_body.append("      const float A = xx * nx + xy * ny + xz * nz;")
             ch_body.append("      float w_xx = 0.0f;")
-            for s in slots_x1_lo:
-                _emit_slot(s)
+            _emit_slot(slots_x1_lo[0])  # path 1 (1,1,0)
+            _emit_slot(slots_x1_lo[1])  # path 4 (1,2,1)
+            _ensure_q(slots_x1_lo[2][5], slots_x1_lo[2][6], "      ")  # loads Q1 & Q2
+            _emit_slot(slots_x1_hi[0])  # path 3 (1,0,1) - consumes Q2.yzw
+            ch_body.append("      float Kxx, Kxy, Kxz, Kyy, Kyz;")
+            _emit_slot(slots_x1_lo[2])  # path 7 (1,3,2) - initializes K
             ch_body.append("      pull_Gx = fmaf(w_xx, xx, pull_Gx); pull_Gy = fmaf(w_xx, xy, pull_Gy); pull_Gz = fmaf(w_xx, xz, pull_Gz);")
             ch_body.append("      if (WANT_DX) { dx1_0 = fmaf(w_xx, nx, dx1_0); dx1_1 = fmaf(w_xx, ny, dx1_1); dx1_2 = fmaf(w_xx, nz, dx1_2); }")
-        for s in slots_x1_hi:
-            _emit_slot(s)
+            _emit_slot(slots_x1_hi[1])  # path 6 (1,1,2) - accumulates K
+            _emit_slot(slots_x1_hi[2])  # path 9 (1,2,3) - finishes K and applies K*p
+        else:
+            if slots_x1_lo:
+                ch_body.append("      const float A = xx * nx + xy * ny + xz * nz;")
+                ch_body.append("      float w_xx = 0.0f;")
+                for s in slots_x1_lo:
+                    _emit_slot(s)
+                ch_body.append("      pull_Gx = fmaf(w_xx, xx, pull_Gx); pull_Gy = fmaf(w_xx, xy, pull_Gy); pull_Gz = fmaf(w_xx, xz, pull_Gz);")
+                ch_body.append("      if (WANT_DX) { dx1_0 = fmaf(w_xx, nx, dx1_0); dx1_1 = fmaf(w_xx, ny, dx1_1); dx1_2 = fmaf(w_xx, nz, dx1_2); }")
+            for s in slots_x1_hi:
+                _emit_slot(s)
         ch_body.append("      if (WANT_DX) {")
         ch_body.append("        atomicAdd(dx1_p + ((int64_t)snd * 3 + 0) * C + ch, dx1_0);")
         ch_body.append("        atomicAdd(dx1_p + ((int64_t)snd * 3 + 1) * C + ch, dx1_1);")
@@ -1084,16 +1538,30 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
     groups_arg = ", bool EXPANDED = false" if planes else ""
     extra_ptr = ", const float4* __restrict__ expanded" if planes else ""
     edge_loop = "  for (int e = eb + wid; e < ee; e += n_warps) {"
-    if name == "gconv_bwd_L1":
+    if name in ("gconv_bwd_L1", "gconv_bwd_L1_comb"):
         groups_arg = ", int EDGE_GROUPS = 1"
         edge_loop = """  const int first = EDGE_GROUPS == 1 ? wid : wid + (int)blockIdx.y * n_warps;
   for (int e = eb + first; e < ee; e += n_warps * EDGE_GROUPS) {"""
     declaration = f"__global__ void __launch_bounds__(512) {name}("
-    ch_loop = "    for (int ch = lane; ch < C; ch += 32) {"
+    ch_loop = ("""    const float xxzz = nx * nx - nz * nz, yyzz = ny * ny - nz * nz;
+    const float x2y = 2.0f * nx * ny, x2z = 2.0f * nx * nz, y2z = 2.0f * ny * nz;
+    for (int ch = lane; ch < C; ch += 32) {""" if trace_free_p8 else "    for (int ch = lane; ch < C; ch += 32) {")
     if planes:
         # CUDA's second argument is a minimum block count per SM. HIP interprets it
         # as waves per SIMD, which caps CDNA at 128 VGPRs and spills receiver adjoints.
-        declaration = f"""#if defined(LOUP_HIP)
+        # On sm_120 (CUDA 13.0), hard min_blocks=4 forces 24-32 B inner-loop spills in
+        # gconv_bwd_planes_comb; single-arg __launch_bounds__(256) avoids spilling there
+        # while keeping __launch_bounds__(256, 4) on sm_80/sm_89/sm_90 (and stock planes).
+        if combine_k:
+            declaration = f"""#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(256) {name}(
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+__global__ void __launch_bounds__(512) {name}(
+#else
+__global__ void __launch_bounds__(256, 4) {name}(
+#endif"""
+        else:
+            declaration = f"""#if defined(LOUP_HIP)
 __global__ void __launch_bounds__(256) {name}(
 #else
 __global__ void __launch_bounds__(256, 4) {name}(
@@ -1522,6 +1990,1136 @@ def emit_conv_bwd(lx):
         return emit_conv_bwd_lp(2) + "\n" + emit_conv_bwd_L2(groups=(2,))
     return emit_conv_bwd_lp(lx)
 
+
+def emit_conv_l1_lp_kernels():
+    """Opt-in LOUP_LOW_PRECISION=1 / LOUP_LAB_CONV_LP L1 conv kernels (C=128, unpruned lx=1).
+    Emitted into generated_generic.cu (guarded by #ifndef LOUP_CONV_TABLE_FP32) so generated_conv.cuh
+    and NVRTC JIT stay untouched and ROCm/HIP gets <hip/hip_fp16.h> via gpu_api.hpp.
+
+    Includes:
+      1. gconv_fwd_L1_sparse_lp   : 8B uint2 (f32 a0, f16 (a1_s, a2_s)) + FP32 Plan 1A sparse forward (exact conservative)
+      2. gconv_fwd_L1_sparse_h2   : 8B uint4 pair table + half2 HFMA2 sparse forward (EG=4, 256t/rcv, FP32 cross-group reduce)
+      3. gconv_bwd_planes_comb_lp : 8B uint2 table + FP32 Plan 1B combined-K planes backward (exact conservative, 64r/0s)
+      4. gconv_bwd_planes_comb_h2 : 8B uint4 pair table + half2 HFMA2 Plan 1B combined-K planes backward (10 KB half2 s_q)
+    """
+    paths, slot, count = layout(1)
+    c1 = cart1_consts()
+    beta = math.sqrt(15.0) / 5.0
+    i3 = 1.0 / math.sqrt(3.0)
+
+    def _w3j_scale(k):
+        l1, l2, l3 = paths[k]
+        W = o3.wigner_3j(l1, l2, l3, dtype=torch.float64).numpy()
+        out = []
+        for m3 in range(2 * l3 + 1):
+            singles = []
+            first = None
+            for m1 in range(2 * l1 + 1):
+                nz = [abs(float(W[m1, m2, m3])) for m2 in range(2 * l2 + 1) if abs(W[m1, m2, m3]) > 1e-12]
+                if len(nz) == 1:
+                    singles.append(nz[0])
+                if nz and first is None:
+                    first = nz[0]
+            if singles:
+                cnt = collections.Counter(round(s, 6) for s in singles)
+                best = max(cnt.items(), key=lambda kv: kv[1])[0]
+                out.append(next(s for s in singles if round(s, 6) == best))
+            else:
+                out.append(first)
+        return out
+
+    s0 = _w3j_scale(0)[0]
+    s1 = c1[(1, 1, 0)] / math.sqrt(3.0)
+    s2 = _w3j_scale(2)[0]
+    s3 = _w3j_scale(3)[0]
+    s4 = c1[(1, 2, 1)] / 3.0
+    s5 = _w3j_scale(5)[0] * beta
+    s5_2 = s5 * i3
+    s6 = c1[(1, 1, 2)] / math.sqrt(3.0)
+    s6_2 = s6 * i3
+    s7 = (c1[(1, 3, 2)] * 2.0 / (3.0 * math.sqrt(5.0))) * beta
+    s7_2 = s7 * i3
+    s8 = _w3j_scale(8)[0]
+    s9 = [sc * beta for sc in _w3j_scale(9)]
+
+    # Build backward prologue expressions (exact fit_conversion with raising factors * l3 for l3 >= 2)
+    raw_slots = [(k, l1, l2, l3, _lp_form(l1, l2, l3), 2 * l3 + 1) for k, (l1, l2, l3) in enumerate(paths)]
+    ordered_raw = (
+        [s for s in raw_slots if s[1] == 1 and s[4] == "lower"]
+        + [s for s in raw_slots if s[1] == 1 and s[4] != "lower"]
+        + [s for s in raw_slots if s[1] == 0]
+    )
+    slots = []
+    n_slots = 0
+    for k, l1, l2, l3, form, sz in ordered_raw:
+        slots.append((k, l1, l2, l3, form, n_slots, sz))
+        n_slots += sz
+    assert n_slots == 40
+
+    # FP32 prologue for gconv_bwd_planes_comb_lp
+    pro_lp = ["  for (int ch = tid; ch < C; ch += blockDim.x) {"]
+    for k, l1, l2, l3, form, q0, sz in slots:
+        M = fit_conversion(l1, l2, l3)
+        if form == "raise" and l3 >= 2:
+            M = M * float(l3)
+        _, j = slot[k]
+        n = count[l3]
+        for o in range(2 * l3 + 1):
+            pro_lp.append(f"    const float g_{k}_{o} = __ldg(dmid{l3} + ((int64_t)rcv * {2 * l3 + 1} + {o}) * {n} * C + {j} * C + ch);")
+        for s_idx in range(sz):
+            terms = [f"{lit(M[s_idx, o])} * g_{k}_{o}" for o in range(2 * l3 + 1) if abs(M[s_idx, o]) > 1e-12]
+            pro_lp.append(f"    const float q{q0 + s_idx} = {' + '.join(terms) if terms else '0.0f'};")
+    for j in range(10):
+        xyzw = ", ".join(f"q{4 * j + a}" for a in range(4))
+        pro_lp.append(f"    reinterpret_cast<float4*>(s_q)[{j} * 128 + ch] = make_float4({xyzw});")
+    pro_lp.append("  }")
+    pro_lp.append("  __syncthreads();")
+
+    # 2-pass stack-free prologue for gconv_bwd_planes_comb_h2 (computes post-fit_conversion lmax, then packs 10 KB half2 s_q4)
+    # Pass 1: compute lmax in small per-slot scopes (0 stack registers!)
+    pro_h2_p1 = ["  float lmax = 0.0f;", "  if (tid < C) {"]
+    for k, l1, l2, l3, form, q0, sz in slots:
+        M = fit_conversion(l1, l2, l3)
+        if form == "raise" and l3 >= 2:
+            M = M * float(l3)
+        _, j = slot[k]
+        n = count[l3]
+        pro_h2_p1.append("    {")
+        for o in range(2 * l3 + 1):
+            pro_h2_p1.append(f"      const float g_{o} = __ldg(dmid{l3} + ((int64_t)rcv * {2 * l3 + 1} + {o}) * {n} * C + {j} * C + tid);")
+        for s_idx in range(sz):
+            terms = [f"{lit(M[s_idx, o])} * g_{o}" for o in range(2 * l3 + 1) if abs(M[s_idx, o]) > 1e-12]
+            pro_h2_p1.append(f"      lmax = fmaxf(lmax, fabsf({' + '.join(terms) if terms else '0.0f'}));")
+        pro_h2_p1.append("    }")
+    pro_h2_p1.append("  }")
+    # Pass 2: group slots into contiguous planes of 4 q-entries (note planes 1..9 may span 2 slots; emit per-plane blocks!)
+    slot_for_q = {}
+    for s in slots:
+        k, l1, l2, l3, form, q0, sz = s
+        M = fit_conversion(l1, l2, l3)
+        if form == "raise" and l3 >= 2:
+            M = M * float(l3)
+        _, j = slot[k]
+        n = count[l3]
+        for s_idx in range(sz):
+            slot_for_q[q0 + s_idx] = (k, l3, j, n, M[s_idx])
+    pro_h2_p2 = ["  if (tid < C) {"]
+    for pl in range(10):
+        pro_h2_p2.append(f"    {{ // plane {pl}")
+        need_g = collections.OrderedDict()
+        q_exprs = []
+        for a in range(4):
+            k, l3, j, n, row = slot_for_q[4 * pl + a]
+            terms = []
+            for o in range(2 * l3 + 1):
+                if abs(row[o]) > 1e-12:
+                    gvar = f"g_{k}_{o}"
+                    if gvar not in need_g:
+                        need_g[gvar] = f"__ldg(dmid{l3} + ((int64_t)rcv * {2 * l3 + 1} + {o}) * {n} * C + {j} * C + tid)"
+                    terms.append(f"{lit(row[o])} * {gvar}")
+            q_exprs.append(" + ".join(terms) if terms else "0.0f")
+        for gvar, expr in need_g.items():
+            pro_h2_p2.append(f"      const float {gvar} = {expr};")
+        for a in range(4):
+            pro_h2_p2.append(f"      const float a{a} = ({q_exprs[a]}) * scq;")
+        for a in range(4):
+            pro_h2_p2.append(f"      const float b{a} = loup_shfl_xor32(a{a}, 1);")
+        pro_h2_p2.extend([
+            "      if ((tid & 1) == 0) {",
+            "        const __half2 h0 = __float22half2_rn(make_float2(a0, b0));",
+            "        const __half2 h1 = __float22half2_rn(make_float2(a1, b1));",
+            "        const __half2 h2 = __float22half2_rn(make_float2(a2, b2));",
+            "        const __half2 h3 = __float22half2_rn(make_float2(a3, b3));",
+            "        uint4 pk; pk.x = *reinterpret_cast<const unsigned*>(&h0); pk.y = *reinterpret_cast<const unsigned*>(&h1);",
+            "        pk.z = *reinterpret_cast<const unsigned*>(&h2); pk.w = *reinterpret_cast<const unsigned*>(&h3);",
+            f"        s_q4[{pl} * C2 + (tid >> 1)] = pk;",
+            "      }",
+            "    }",
+        ])
+    pro_h2_p2.append("  }")
+
+    s0_mul = "" if abs(s0 - 1.0) < 1e-7 else f" * {lit(s0)}"
+    return f"""#ifndef LOUP_CONV_TABLE_FP32
+// -----------------------------------------------------------------------------------------------
+// Opt-in LOUP_LOW_PRECISION=1 / LOUP_LAB_CONV_LP L1 conv kernels (C=128, unpruned lx=1):
+// 8-byte C^0-continuous quadratic radial tables (f32 a0 + f16 (a1_s, a2_s)), FP32 and half2 HFMA2.
+// -----------------------------------------------------------------------------------------------
+static __device__ __forceinline__ float loup_lp8_eval_w(uint2 pk, float s1, float s2) {{
+  const float a0 = __uint_as_float(pk.x);
+  const float2 a12 = __half22float2(*reinterpret_cast<const __half2*>(&pk.y));
+  return fmaf(s2, a12.y, fmaf(s1, a12.x, a0));
+}}
+
+static __device__ __forceinline__ void loup_lp8_eval_wdw(uint2 pk, float s1, float s2, float ds1, float ds2,
+                                                         float& w, float& dw) {{
+  const float a0 = __uint_as_float(pk.x);
+  const float2 a12 = __half22float2(*reinterpret_cast<const __half2*>(&pk.y));
+  w = fmaf(s2, a12.y, fmaf(s1, a12.x, a0));
+  dw = fmaf(ds2, a12.y, ds1 * a12.x);
+}}
+
+static __device__ __forceinline__ __half2 loup_lp4_eval_w_h2(uint4 pk, __half2 h_s, __half2 h_sr, float lp_s1) {{
+  const __half2 h_a1 = *reinterpret_cast<const __half2*>(&pk.z);
+  const __half2 h_a2 = *reinterpret_cast<const __half2*>(&pk.w);
+  const float2 del = __half22float2(__hmul2(h_s, __hfma2(h_sr, h_a2, h_a1)));
+  return __float22half2_rn(make_float2(fmaf(lp_s1, del.x, __uint_as_float(pk.x)),
+                                       fmaf(lp_s1, del.y, __uint_as_float(pk.y))));
+}}
+
+static __device__ __forceinline__ void loup_lp4_eval_wdw_h2(uint4 pk, __half2 h_s, __half2 h_sr, __half2 h_2sr,
+                                                            float lp_s1, __half2& h_w, __half2& h_dws) {{
+  const __half2 h_a1 = *reinterpret_cast<const __half2*>(&pk.z);
+  const __half2 h_a2 = *reinterpret_cast<const __half2*>(&pk.w);
+  const float2 del = __half22float2(__hmul2(h_s, __hfma2(h_sr, h_a2, h_a1)));
+  h_w = __float22half2_rn(make_float2(fmaf(lp_s1, del.x, __uint_as_float(pk.x)),
+                                      fmaf(lp_s1, del.y, __uint_as_float(pk.y))));
+  h_dws = __hfma2(h_2sr, h_a2, h_a1);
+}}
+
+template <int R, bool PAIR, int MAX_T = (R == 1 ? 256 : 128 * R), bool PRELOC = true, int MIN_B = 1>
+#if defined(LOUP_HIP) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200)
+__global__ void __launch_bounds__(MAX_T) gconv_fwd_L1_sparse_lp(
+#else
+__global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse_lp(
+#endif
+    int N, int S, int I, SplineGrid grid, int sh_perm, int pair_sym,
+    const int* __restrict__ row_ptr, const int* __restrict__ senders, const float4* __restrict__ vec_len,
+    const int* __restrict__ act_slab, const float2* __restrict__ act_t_sx,
+    const int* __restrict__ species, const uint2* __restrict__ lp_table, const float4* __restrict__ density_table,
+    float lp_s1, float lp_s2, const float* __restrict__ x0, const float* __restrict__ x1,
+    float* __restrict__ mid0, float* __restrict__ mid1, float* __restrict__ mid2, float* __restrict__ mid3,
+    float* __restrict__ D, float* __restrict__ zx0, float* __restrict__ zx1) {{
+  constexpr int C = 128, TILE = 32, ED = 16;
+  using TqT = typename loup_sparse_tq_t<(R >= 5)>::type;
+  __shared__ int s_snd_all[R][TILE];
+  __shared__ __align__(8) float2 s_pw_all[R][TILE];
+  __shared__ TqT s_tq_all[R][TILE];
+  __shared__ __align__(16) float s_sh_all[R][TILE * ED];
+  __shared__ float s_dsum[R];
+  const int half = R == 1 ? 0 : (threadIdx.x >> 7), ch = R == 1 ? threadIdx.x : (threadIdx.x & 127);
+  const int rcv = blockIdx.x * R + half;
+  if (rcv >= N) return;
+  {{
+    const int tpr = R == 1 ? (int)blockDim.x : 128;
+    if (zx0) for (int i = ch; i < 1 * C; i += tpr) zx0[(int64_t)rcv * 1 * C + i] = 0.0f;
+    if (zx1) for (int i = ch; i < 3 * C; i += tpr) zx1[(int64_t)rcv * 3 * C + i] = 0.0f;
+  }}
+  int* s_snd = s_snd_all[half];
+  float2* s_pw = s_pw_all[half];
+  TqT* s_tq = s_tq_all[half];
+  float* s_sh = s_sh_all[half];
+  const int sa = species[rcv];
+  float acc[40];
+  #pragma unroll
+  for (int i = 0; i < 40; ++i) acc[i] = 0.0f;
+  if (density_table && ch == 0) s_dsum[half] = 0.0f;
+  const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
+  auto sync_grp = [&]() {{
+    if constexpr (R == 1) {{ __syncthreads(); return; }}
+#if !defined(LOUP_HIP)
+    asm volatile("bar.sync %0, 128;" :: "r"(half + 1) : "memory");
+#else
+    __syncthreads();
+#endif
+  }};
+  for (int base = eb; base < ee; base += TILE) {{
+    const int cnt = (ee - base < TILE) ? (ee - base) : TILE;
+    if (ch >= 32 && ch - 32 < cnt) {{
+      const float4 vl = __ldg(vec_len + base + (ch - 32));
+      if (sh_perm) loup::edge_sh16_sparse(vl.y, vl.z, vl.x, vl.w, reinterpret_cast<float4*>(s_sh + (ch - 32) * ED));
+      else         loup::edge_sh16_sparse(vl.x, vl.y, vl.z, vl.w, reinterpret_cast<float4*>(s_sh + (ch - 32) * ED));
+    }}
+    if (ch < 32) {{
+      float d_edge = 0.0f;
+      if (ch < cnt) {{
+        const int e = base + ch;
+        const int snd = senders[e];
+        int64_t slab;
+        float t;
+        if constexpr (PRELOC) {{
+          slab = (int64_t)__ldg(act_slab + e);
+          t = __ldg(act_t_sx + e).x;
+        }} else {{
+          const float4 vl = __ldg(vec_len + e);
+          const int pr = loup::table_pair(pair_sym, species[snd], sa, S);
+          int iv; float sxi;
+          locate_spline(grid, vl.w, iv, t, sxi);
+          slab = (int64_t)pr * I + iv;
+        }}
+        const float s = t - 0.5f;
+        s_snd[ch] = snd;
+        s_pw[ch] = make_float2(s * lp_s1, (s * s) * lp_s2);
+        s_tq[ch] = (R >= 5) ? (TqT)slab : (TqT)(slab * (10 * (int64_t)C));
+        if (density_table) {{
+          const float4 dc = __ldg(density_table + slab);
+          d_edge = fmaf(t, fmaf(t, fmaf(t, dc.w, dc.z), dc.y), dc.x);
+        }}
+      }}
+      if (density_table) {{
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) d_edge += loup_shfl_xor32(d_edge, off);
+        if (ch == 0) s_dsum[half] += d_edge;
+      }}
+    }}
+    sync_grp();
+    for (int k = 0; k < cnt;) {{
+      const int snd = s_snd[k];
+      const float2 pw = s_pw[k];
+      const float* she = s_sh + k * ED;
+      const TqT tqk = s_tq[k];
+      const int64_t tq_off = (R >= 5) ? ((int64_t)tqk * (10 * (int64_t)C)) : (int64_t)tqk;
+      const uint2* tq = lp_table + tq_off;
+      if (PAIR && k + 1 < cnt && s_tq[k + 1] == tqk) {{
+        const int sndB = s_snd[k + 1];
+        const float2 pwB = s_pw[k + 1];
+        const float* sheB = she + ED;
+        {{ // x0 scalar sender group
+          const float s0 = __ldg(x0 + (int64_t)snd * C + ch);
+          const float s0B = __ldg(x0 + (int64_t)sndB * C + ch);
+          {{ const uint2 pk = __ldg(tq + 0 * C + ch);
+            const float a0 = __uint_as_float(pk.x); const float2 a12 = __half22float2(*reinterpret_cast<const __half2*>(&pk.y));
+            acc[0] = fmaf(fmaf(pw.y, a12.y, fmaf(pw.x, a12.x, a0)), s0, acc[0]);
+            acc[0] = fmaf(fmaf(pwB.y, a12.y, fmaf(pwB.x, a12.x, a0)), s0B, acc[0]); }}
+          {{ const uint2 pk = __ldg(tq + 2 * C + ch);
+            const float a0 = __uint_as_float(pk.x); const float2 a12 = __half22float2(*reinterpret_cast<const __half2*>(&pk.y));
+            const float ws = fmaf(pw.y, a12.y, fmaf(pw.x, a12.x, a0)) * s0;
+            const float wsB = fmaf(pwB.y, a12.y, fmaf(pwB.x, a12.x, a0)) * s0B;
+            acc[2] = fmaf(ws, she[1], acc[2]); acc[2] = fmaf(wsB, sheB[1], acc[2]);
+            acc[3] = fmaf(ws, she[2], acc[3]); acc[3] = fmaf(wsB, sheB[2], acc[3]);
+            acc[4] = fmaf(ws, she[3], acc[4]); acc[4] = fmaf(wsB, sheB[3], acc[4]); }}
+          {{ const uint2 pk = __ldg(tq + 5 * C + ch);
+            const float a0 = __uint_as_float(pk.x); const float2 a12 = __half22float2(*reinterpret_cast<const __half2*>(&pk.y));
+            const float ws = fmaf(pw.y, a12.y, fmaf(pw.x, a12.x, a0)) * s0;
+            const float wsB = fmaf(pwB.y, a12.y, fmaf(pwB.x, a12.x, a0)) * s0B;
+            acc[11] = fmaf(ws, she[4], acc[11]); acc[11] = fmaf(wsB, sheB[4], acc[11]);
+            acc[12] = fmaf(ws, she[5], acc[12]); acc[12] = fmaf(wsB, sheB[5], acc[12]);
+            acc[13] = fmaf(ws, she[6], acc[13]); acc[13] = fmaf(wsB, sheB[6], acc[13]);
+            acc[14] = fmaf(ws, she[7], acc[14]); acc[14] = fmaf(wsB, sheB[7], acc[14]);
+            acc[15] = fmaf(ws, she[8], acc[15]); acc[15] = fmaf(wsB, sheB[8], acc[15]); }}
+          {{ const uint2 pk = __ldg(tq + 8 * C + ch);
+            const float a0 = __uint_as_float(pk.x); const float2 a12 = __half22float2(*reinterpret_cast<const __half2*>(&pk.y));
+            const float ws = fmaf(pw.y, a12.y, fmaf(pw.x, a12.x, a0)) * s0;
+            const float wsB = fmaf(pwB.y, a12.y, fmaf(pwB.x, a12.x, a0)) * s0B;
+            #pragma unroll
+            for (int m = 0; m < 7; ++m) {{ acc[26 + m] = fmaf(ws, she[9 + m], acc[26 + m]); acc[26 + m] = fmaf(wsB, sheB[9 + m], acc[26 + m]); }} }}
+        }}
+        {{ // x1 vector sender group: path 3, path 9, then paths 1/4/6/7
+          {{ const uint2 pk = __ldg(tq + 3 * C + ch);
+            const float a0 = __uint_as_float(pk.x); const float2 a12 = __half22float2(*reinterpret_cast<const __half2*>(&pk.y));
+            const float w = fmaf(pw.y, a12.y, fmaf(pw.x, a12.x, a0)), wB = fmaf(pwB.y, a12.y, fmaf(pwB.x, a12.x, a0));
+            acc[5] = fmaf(w, __ldg(x1 + ((int64_t)snd * 3 + 0) * C + ch), acc[5]); acc[5] = fmaf(wB, __ldg(x1 + ((int64_t)sndB * 3 + 0) * C + ch), acc[5]);
+            acc[6] = fmaf(w, __ldg(x1 + ((int64_t)snd * 3 + 1) * C + ch), acc[6]); acc[6] = fmaf(wB, __ldg(x1 + ((int64_t)sndB * 3 + 1) * C + ch), acc[6]);
+            acc[7] = fmaf(w, __ldg(x1 + ((int64_t)snd * 3 + 2) * C + ch), acc[7]); acc[7] = fmaf(wB, __ldg(x1 + ((int64_t)sndB * 3 + 2) * C + ch), acc[7]); }}
+          {{ const uint2 pk = __ldg(tq + 9 * C + ch);
+            const float a0 = __uint_as_float(pk.x); const float2 a12 = __half22float2(*reinterpret_cast<const __half2*>(&pk.y));
+            const float w = fmaf(pw.y, a12.y, fmaf(pw.x, a12.x, a0)), wB = fmaf(pwB.y, a12.y, fmaf(pwB.x, a12.x, a0));
+            const float wx0 = w * __ldg(x1 + ((int64_t)snd * 3 + 0) * C + ch), wx1 = w * __ldg(x1 + ((int64_t)snd * 3 + 1) * C + ch), wx2 = w * __ldg(x1 + ((int64_t)snd * 3 + 2) * C + ch);
+            acc[33] = fmaf(wx0, she[8], fmaf(wx2, she[4], acc[33]));
+            acc[34] = fmaf(wx0, she[7], fmaf(wx1, she[4], fmaf(wx2, she[5], acc[34])));
+            acc[35] = fmaf(wx0, she[6], fmaf(wx1, she[5], acc[35]));
+            acc[36] = fmaf(wx1, she[6], fmaf(-wx0, she[5], acc[36]));
+            acc[37] = fmaf(wx2, she[0], fmaf(-wx1, she[7], acc[37]));
+            acc[38] = fmaf(wx1, she[0], fmaf(wx2, she[7], acc[38]));
+            acc[39] = fmaf(wx2, she[8], fmaf(-wx0, she[4], acc[39]));
+            const float wx0B = wB * __ldg(x1 + ((int64_t)sndB * 3 + 0) * C + ch), wx1B = wB * __ldg(x1 + ((int64_t)sndB * 3 + 1) * C + ch), wx2B = wB * __ldg(x1 + ((int64_t)sndB * 3 + 2) * C + ch);
+            acc[33] = fmaf(wx0B, sheB[8], fmaf(wx2B, sheB[4], acc[33]));
+            acc[34] = fmaf(wx0B, sheB[7], fmaf(wx1B, sheB[4], fmaf(wx2B, sheB[5], acc[34])));
+            acc[35] = fmaf(wx0B, sheB[6], fmaf(wx1B, sheB[5], acc[35]));
+            acc[36] = fmaf(wx1B, sheB[6], fmaf(-wx0B, sheB[5], acc[36]));
+            acc[37] = fmaf(wx2B, sheB[0], fmaf(-wx1B, sheB[7], acc[37]));
+            acc[38] = fmaf(wx1B, sheB[0], fmaf(wx2B, sheB[7], acc[38]));
+            acc[39] = fmaf(wx2B, sheB[8], fmaf(-wx0B, sheB[4], acc[39])); }}
+          float w1, w1B, w4, w4B, w6, w6B, w7, w7B;
+          {{ const uint2 pk = __ldg(tq + 1 * C + ch); const float a0 = __uint_as_float(pk.x); const float2 a12 = __half22float2(*reinterpret_cast<const __half2*>(&pk.y)); w1 = fmaf(pw.y, a12.y, fmaf(pw.x, a12.x, a0)); w1B = fmaf(pwB.y, a12.y, fmaf(pwB.x, a12.x, a0)); }}
+          {{ const uint2 pk = __ldg(tq + 4 * C + ch); const float a0 = __uint_as_float(pk.x); const float2 a12 = __half22float2(*reinterpret_cast<const __half2*>(&pk.y)); w4 = fmaf(pw.y, a12.y, fmaf(pw.x, a12.x, a0)); w4B = fmaf(pwB.y, a12.y, fmaf(pwB.x, a12.x, a0)); }}
+          {{ const uint2 pk = __ldg(tq + 6 * C + ch); const float a0 = __uint_as_float(pk.x); const float2 a12 = __half22float2(*reinterpret_cast<const __half2*>(&pk.y)); w6 = fmaf(pw.y, a12.y, fmaf(pw.x, a12.x, a0)); w6B = fmaf(pwB.y, a12.y, fmaf(pwB.x, a12.x, a0)); }}
+          {{ const uint2 pk = __ldg(tq + 7 * C + ch); const float a0 = __uint_as_float(pk.x); const float2 a12 = __half22float2(*reinterpret_cast<const __half2*>(&pk.y)); w7 = fmaf(pw.y, a12.y, fmaf(pw.x, a12.x, a0)); w7B = fmaf(pwB.y, a12.y, fmaf(pwB.x, a12.x, a0)); }}
+          auto do_cart = [&](int s_id, const float* sh, float fw1, float fw4, float fw6, float fw7) {{
+            const float pc0 = __ldg(x1 + ((int64_t)s_id * 3 + 0) * C + ch);
+            const float pc1 = __ldg(x1 + ((int64_t)s_id * 3 + 1) * C + ch);
+            const float pc2 = __ldg(x1 + ((int64_t)s_id * 3 + 2) * C + ch);
+            const float u1 = sh[1], u2 = sh[2], u3 = sh[3];
+            const float tx = pc0 * u1, ty = pc1 * u2, tz = pc2 * u3;
+            const float dd = (tx + ty) + tz;
+            acc[1] = fmaf(fw1, dd, acc[1]);
+            acc[8] = fmaf(fw4, fmaf(u1, dd, -pc0), acc[8]);
+            acc[9] = fmaf(fw4, fmaf(u2, dd, -pc1), acc[9]);
+            acc[10] = fmaf(fw4, fmaf(u3, dd, -pc2), acc[10]);
+            const float q0 = fmaf(pc0, u3, pc2 * u1), q1 = fmaf(pc0, u2, pc1 * u1), q2 = ty - tx,
+                        q3 = fmaf(pc1, u3, pc2 * u2), q4 = tz - tx;
+            acc[16] = fmaf(fw6, q0, acc[16]); acc[17] = fmaf(fw6, q1, acc[17]); acc[18] = fmaf(fw6, q2, acc[18]);
+            acc[19] = fmaf(fw6, q3, acc[19]); acc[20] = fmaf(fw6, q4, acc[20]);
+            acc[21] = fmaf(fw7, fmaf(dd, sh[4], -q0), acc[21]);
+            acc[22] = fmaf(fw7, fmaf(dd, sh[5], -q1), acc[22]);
+            acc[23] = fmaf(fw7, fmaf(dd, sh[6], -q2), acc[23]);
+            acc[24] = fmaf(fw7, fmaf(dd, sh[7], -q3), acc[24]);
+            acc[25] = fmaf(fw7, fmaf(dd, sh[8], -q4), acc[25]);
+          }};
+          do_cart(snd, she, w1, w4, w6, w7);
+          do_cart(sndB, sheB, w1B, w4B, w6B, w7B);
+        }}
+        k += 2;
+      }} else {{
+        {{ const float s0 = __ldg(x0 + (int64_t)snd * C + ch);
+          acc[0] = fmaf(loup_lp8_eval_w(__ldg(tq + 0 * C + ch), pw.x, pw.y), s0, acc[0]);
+          const float ws2 = loup_lp8_eval_w(__ldg(tq + 2 * C + ch), pw.x, pw.y) * s0;
+          acc[2] = fmaf(ws2, she[1], acc[2]); acc[3] = fmaf(ws2, she[2], acc[3]); acc[4] = fmaf(ws2, she[3], acc[4]);
+          const float ws5 = loup_lp8_eval_w(__ldg(tq + 5 * C + ch), pw.x, pw.y) * s0;
+          acc[11] = fmaf(ws5, she[4], acc[11]); acc[12] = fmaf(ws5, she[5], acc[12]); acc[13] = fmaf(ws5, she[6], acc[13]);
+          acc[14] = fmaf(ws5, she[7], acc[14]); acc[15] = fmaf(ws5, she[8], acc[15]);
+          const float ws8 = loup_lp8_eval_w(__ldg(tq + 8 * C + ch), pw.x, pw.y) * s0;
+          #pragma unroll
+          for (int m = 0; m < 7; ++m) acc[26 + m] = fmaf(ws8, she[9 + m], acc[26 + m]); }}
+        {{ const float pc0 = __ldg(x1 + ((int64_t)snd * 3 + 0) * C + ch);
+          const float pc1 = __ldg(x1 + ((int64_t)snd * 3 + 1) * C + ch);
+          const float pc2 = __ldg(x1 + ((int64_t)snd * 3 + 2) * C + ch);
+          const float w3 = loup_lp8_eval_w(__ldg(tq + 3 * C + ch), pw.x, pw.y);
+          acc[5] = fmaf(w3, pc0, acc[5]); acc[6] = fmaf(w3, pc1, acc[6]); acc[7] = fmaf(w3, pc2, acc[7]);
+          const float u1 = she[1], u2 = she[2], u3 = she[3];
+          const float tx = pc0 * u1, ty = pc1 * u2, tz = pc2 * u3;
+          const float dd = (tx + ty) + tz;
+          acc[1] = fmaf(loup_lp8_eval_w(__ldg(tq + 1 * C + ch), pw.x, pw.y), dd, acc[1]);
+          const float w4 = loup_lp8_eval_w(__ldg(tq + 4 * C + ch), pw.x, pw.y);
+          acc[8] = fmaf(w4, fmaf(u1, dd, -pc0), acc[8]);
+          acc[9] = fmaf(w4, fmaf(u2, dd, -pc1), acc[9]);
+          acc[10] = fmaf(w4, fmaf(u3, dd, -pc2), acc[10]);
+          const float q0 = fmaf(pc0, u3, pc2 * u1), q1 = fmaf(pc0, u2, pc1 * u1), q2 = ty - tx,
+                      q3 = fmaf(pc1, u3, pc2 * u2), q4 = tz - tx;
+          const float w6 = loup_lp8_eval_w(__ldg(tq + 6 * C + ch), pw.x, pw.y);
+          acc[16] = fmaf(w6, q0, acc[16]); acc[17] = fmaf(w6, q1, acc[17]); acc[18] = fmaf(w6, q2, acc[18]);
+          acc[19] = fmaf(w6, q3, acc[19]); acc[20] = fmaf(w6, q4, acc[20]);
+          const float b0 = she[4], b1 = she[5], b2 = she[6], b3 = she[7], b4 = she[8];
+          const float w7 = loup_lp8_eval_w(__ldg(tq + 7 * C + ch), pw.x, pw.y);
+          acc[21] = fmaf(w7, fmaf(dd, b0, -q0), acc[21]);
+          acc[22] = fmaf(w7, fmaf(dd, b1, -q1), acc[22]);
+          acc[23] = fmaf(w7, fmaf(dd, b2, -q2), acc[23]);
+          acc[24] = fmaf(w7, fmaf(dd, b3, -q3), acc[24]);
+          acc[25] = fmaf(w7, fmaf(dd, b4, -q4), acc[25]);
+          const float w9 = loup_lp8_eval_w(__ldg(tq + 9 * C + ch), pw.x, pw.y);
+          const float wx0 = w9 * pc0, wx1 = w9 * pc1, wx2 = w9 * pc2, s0_zy = she[0];
+          acc[33] = fmaf(wx0, b4, fmaf(wx2, b0, acc[33]));
+          acc[34] = fmaf(wx0, b3, fmaf(wx1, b0, fmaf(wx2, b1, acc[34])));
+          acc[35] = fmaf(wx0, b2, fmaf(wx1, b1, acc[35]));
+          acc[36] = fmaf(wx1, b2, fmaf(-wx0, b1, acc[36]));
+          acc[37] = fmaf(wx2, s0_zy, fmaf(-wx1, b3, acc[37]));
+          acc[38] = fmaf(wx1, s0_zy, fmaf(wx2, b3, acc[38]));
+          acc[39] = fmaf(wx2, b4, fmaf(-wx0, b0, acc[39])); }}
+        k += 1;
+      }}
+    }}
+    sync_grp();
+  }}
+  if (density_table && ch == 0) D[rcv] = s_dsum[half];
+  mid0[((int64_t)rcv * 1 + 0) * 2 * C + 0 * C + ch] = acc[0]{s0_mul};
+  mid0[((int64_t)rcv * 1 + 0) * 2 * C + 1 * C + ch] = acc[1] * {lit(s1)};
+  mid1[((int64_t)rcv * 3 + 0) * 3 * C + 0 * C + ch] = acc[2] * {lit(s2)};
+  mid1[((int64_t)rcv * 3 + 1) * 3 * C + 0 * C + ch] = acc[3] * {lit(s2)};
+  mid1[((int64_t)rcv * 3 + 2) * 3 * C + 0 * C + ch] = acc[4] * {lit(s2)};
+  mid1[((int64_t)rcv * 3 + 0) * 3 * C + 1 * C + ch] = acc[5] * {lit(s3)};
+  mid1[((int64_t)rcv * 3 + 1) * 3 * C + 1 * C + ch] = acc[6] * {lit(s3)};
+  mid1[((int64_t)rcv * 3 + 2) * 3 * C + 1 * C + ch] = acc[7] * {lit(s3)};
+  mid1[((int64_t)rcv * 3 + 0) * 3 * C + 2 * C + ch] = acc[8] * {lit(s4)};
+  mid1[((int64_t)rcv * 3 + 1) * 3 * C + 2 * C + ch] = acc[9] * {lit(s4)};
+  mid1[((int64_t)rcv * 3 + 2) * 3 * C + 2 * C + ch] = acc[10] * {lit(s4)};
+  mid2[((int64_t)rcv * 5 + 0) * 3 * C + 0 * C + ch] = acc[11] * {lit(s5)};
+  mid2[((int64_t)rcv * 5 + 1) * 3 * C + 0 * C + ch] = acc[12] * {lit(s5)};
+  mid2[((int64_t)rcv * 5 + 2) * 3 * C + 0 * C + ch] = fmaf(2.0f, acc[13], -acc[15]) * {lit(s5_2)};
+  mid2[((int64_t)rcv * 5 + 3) * 3 * C + 0 * C + ch] = acc[14] * {lit(s5)};
+  mid2[((int64_t)rcv * 5 + 4) * 3 * C + 0 * C + ch] = acc[15] * {lit(s5)};
+  mid2[((int64_t)rcv * 5 + 0) * 3 * C + 1 * C + ch] = acc[16] * {lit(s6)};
+  mid2[((int64_t)rcv * 5 + 1) * 3 * C + 1 * C + ch] = acc[17] * {lit(s6)};
+  mid2[((int64_t)rcv * 5 + 2) * 3 * C + 1 * C + ch] = fmaf(2.0f, acc[18], -acc[20]) * {lit(s6_2)};
+  mid2[((int64_t)rcv * 5 + 3) * 3 * C + 1 * C + ch] = acc[19] * {lit(s6)};
+  mid2[((int64_t)rcv * 5 + 4) * 3 * C + 1 * C + ch] = acc[20] * {lit(s6)};
+  mid2[((int64_t)rcv * 5 + 0) * 3 * C + 2 * C + ch] = acc[21] * {lit(s7)};
+  mid2[((int64_t)rcv * 5 + 1) * 3 * C + 2 * C + ch] = acc[22] * {lit(s7)};
+  mid2[((int64_t)rcv * 5 + 2) * 3 * C + 2 * C + ch] = fmaf(2.0f, acc[23], -acc[25]) * {lit(s7_2)};
+  mid2[((int64_t)rcv * 5 + 3) * 3 * C + 2 * C + ch] = acc[24] * {lit(s7)};
+  mid2[((int64_t)rcv * 5 + 4) * 3 * C + 2 * C + ch] = acc[25] * {lit(s7)};
+  mid3[((int64_t)rcv * 7 + 0) * 2 * C + 0 * C + ch] = acc[26] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 1) * 2 * C + 0 * C + ch] = acc[27] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 2) * 2 * C + 0 * C + ch] = acc[28] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 3) * 2 * C + 0 * C + ch] = acc[29] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 4) * 2 * C + 0 * C + ch] = acc[30] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 5) * 2 * C + 0 * C + ch] = acc[31] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 6) * 2 * C + 0 * C + ch] = acc[32] * {lit(s8)};
+  mid3[((int64_t)rcv * 7 + 0) * 2 * C + 1 * C + ch] = acc[33] * {lit(s9[0])};
+  mid3[((int64_t)rcv * 7 + 1) * 2 * C + 1 * C + ch] = acc[34] * {lit(s9[1])};
+  mid3[((int64_t)rcv * 7 + 2) * 2 * C + 1 * C + ch] = fmaf(-0.25f, acc[33], acc[35]) * {lit(s9[2])};
+  mid3[((int64_t)rcv * 7 + 3) * 2 * C + 1 * C + ch] = (acc[36] - acc[38]) * {lit(s9[3])};
+  mid3[((int64_t)rcv * 7 + 4) * 2 * C + 1 * C + ch] = fmaf(-4.0f, acc[37], acc[39]) * {lit(s9[4])};
+  mid3[((int64_t)rcv * 7 + 5) * 2 * C + 1 * C + ch] = (acc[36] + acc[38]) * {lit(s9[5])};
+  mid3[((int64_t)rcv * 7 + 6) * 2 * C + 1 * C + ch] = acc[39] * {lit(s9[6])};
+}}
+
+template <int EG = 4, bool PRELOC = true>
+__global__ void __launch_bounds__(64 * EG) gconv_fwd_L1_sparse_h2(
+    int N, int S, int I, SplineGrid grid, int sh_perm, int pair_sym,
+    const int* __restrict__ row_ptr, const int* __restrict__ senders, const float4* __restrict__ vec_len,
+    const int* __restrict__ act_slab, const float2* __restrict__ act_t_sx,
+    const int* __restrict__ species, const uint4* __restrict__ lp_table4, const float4* __restrict__ density_table,
+    float lp_s1, float lp_r21, const float2* __restrict__ x0_f2, const float2* __restrict__ x1_f2,
+    float2* __restrict__ mid0, float2* __restrict__ mid1, float2* __restrict__ mid2, float2* __restrict__ mid3,
+    float* __restrict__ D, float* __restrict__ zx0, float* __restrict__ zx1) {{
+  constexpr int C = 128, C2 = 64, TILE = 32, ED = 16;
+  union SmemUnion {{
+    struct {{
+      int s_snd[TILE];
+      int s_slab[TILE];
+      __half2 s_hs[TILE], s_hsr[TILE];
+      __half2 s_sh[TILE * ED];
+    }} tile;
+    float2 red[EG][7][C2];
+  }};
+  __shared__ __align__(16) SmemUnion sm;
+  __shared__ float s_dsum;
+  const int rcv = blockIdx.x, tid = threadIdx.x;
+  if (rcv >= N) return;
+  if (zx0 && tid < C) zx0[(int64_t)rcv * C + tid] = 0.0f;
+  if (zx1) for (int i = tid; i < 3 * C; i += 64 * EG) zx1[(int64_t)rcv * 3 * C + i] = 0.0f;
+  const int grp = tid >> 6, cp = tid & 63;
+  const int sa = species[rcv];
+  __half2 acc[40];
+  const __half2 z2 = __float2half2_rn(0.0f);
+  #pragma unroll
+  for (int i = 0; i < 40; ++i) acc[i] = z2;
+  if (density_table && tid == 0) s_dsum = 0.0f;
+  const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
+  for (int base = eb; base < ee; base += TILE) {{
+    const int cnt = (ee - base < TILE) ? (ee - base) : TILE;
+    if (tid < cnt) {{
+      const int e = base + tid;
+      const float4 vl = __ldg(vec_len + e);
+      float4 tmp[4];
+      if (sh_perm) loup::edge_sh16_sparse(vl.y, vl.z, vl.x, vl.w, tmp);
+      else         loup::edge_sh16_sparse(vl.x, vl.y, vl.z, vl.w, tmp);
+      const float* tf = reinterpret_cast<const float*>(tmp);
+      #pragma unroll
+      for (int j = 0; j < 16; ++j) sm.tile.s_sh[tid * ED + j] = __float2half2_rn(tf[j]);
+    }}
+    if (tid >= 32 && tid < 64) {{
+      const int k = tid - 32;
+      float d_edge = 0.0f;
+      if (k < cnt) {{
+        const int e = base + k;
+        const int snd = senders[e];
+        int slab;
+        float t;
+        if constexpr (PRELOC) {{
+          slab = __ldg(act_slab + e);
+          t = __ldg(act_t_sx + e).x;
+        }} else {{
+          const float4 vl = __ldg(vec_len + e);
+          const int pr = loup::table_pair(pair_sym, species[snd], sa, S);
+          int iv; float sxi;
+          locate_spline(grid, vl.w, iv, t, sxi);
+          slab = pr * I + iv;
+        }}
+        const float s = t - 0.5f;
+        sm.tile.s_snd[k] = snd;
+        sm.tile.s_slab[k] = slab;
+        sm.tile.s_hs[k] = __float2half2_rn(s);
+        sm.tile.s_hsr[k] = __float2half2_rn(s * lp_r21);
+        if (density_table) {{
+          const float4 dc = __ldg(density_table + slab);
+          d_edge = fmaf(t, fmaf(t, fmaf(t, dc.w, dc.z), dc.y), dc.x);
+        }}
+      }}
+      if (density_table) {{
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) d_edge += loup_shfl_xor32(d_edge, off);
+        if (k == 0) s_dsum += d_edge;
+      }}
+    }}
+    __syncthreads();
+    for (int k = grp; k < cnt; k += EG) {{
+      const int snd = sm.tile.s_snd[k];
+      const __half2 hs = sm.tile.s_hs[k], hsr = sm.tile.s_hsr[k];
+      const __half2* she = sm.tile.s_sh + k * ED;
+      const uint4* tq = lp_table4 + (int64_t)sm.tile.s_slab[k] * (10 * C2);
+      {{ const __half2 s0 = __float22half2_rn(__ldg(x0_f2 + (int64_t)snd * C2 + cp));
+        acc[0] = __hfma2(loup_lp4_eval_w_h2(__ldg(tq + 0 * C2 + cp), hs, hsr, lp_s1), s0, acc[0]);
+        const __half2 ws2 = __hmul2(loup_lp4_eval_w_h2(__ldg(tq + 2 * C2 + cp), hs, hsr, lp_s1), s0);
+        acc[2] = __hfma2(ws2, she[1], acc[2]); acc[3] = __hfma2(ws2, she[2], acc[3]); acc[4] = __hfma2(ws2, she[3], acc[4]);
+        const __half2 ws5 = __hmul2(loup_lp4_eval_w_h2(__ldg(tq + 5 * C2 + cp), hs, hsr, lp_s1), s0);
+        acc[11] = __hfma2(ws5, she[4], acc[11]); acc[12] = __hfma2(ws5, she[5], acc[12]); acc[13] = __hfma2(ws5, she[6], acc[13]);
+        acc[14] = __hfma2(ws5, she[7], acc[14]); acc[15] = __hfma2(ws5, she[8], acc[15]);
+        const __half2 ws8 = __hmul2(loup_lp4_eval_w_h2(__ldg(tq + 8 * C2 + cp), hs, hsr, lp_s1), s0);
+        #pragma unroll
+        for (int m = 0; m < 7; ++m) acc[26 + m] = __hfma2(ws8, she[9 + m], acc[26 + m]); }}
+      {{ const __half2 pc0 = __float22half2_rn(__ldg(x1_f2 + ((int64_t)snd * 3 + 0) * C2 + cp));
+        const __half2 pc1 = __float22half2_rn(__ldg(x1_f2 + ((int64_t)snd * 3 + 1) * C2 + cp));
+        const __half2 pc2 = __float22half2_rn(__ldg(x1_f2 + ((int64_t)snd * 3 + 2) * C2 + cp));
+        const __half2 w3 = loup_lp4_eval_w_h2(__ldg(tq + 3 * C2 + cp), hs, hsr, lp_s1);
+        acc[5] = __hfma2(w3, pc0, acc[5]); acc[6] = __hfma2(w3, pc1, acc[6]); acc[7] = __hfma2(w3, pc2, acc[7]);
+        const __half2 u1 = she[1], u2 = she[2], u3 = she[3];
+        const __half2 tx = __hmul2(pc0, u1), ty = __hmul2(pc1, u2), tz = __hmul2(pc2, u3);
+        const __half2 dd = __hadd2(__hadd2(tx, ty), tz);
+        acc[1] = __hfma2(loup_lp4_eval_w_h2(__ldg(tq + 1 * C2 + cp), hs, hsr, lp_s1), dd, acc[1]);
+        const __half2 w4 = loup_lp4_eval_w_h2(__ldg(tq + 4 * C2 + cp), hs, hsr, lp_s1);
+        acc[8] = __hfma2(w4, __hfma2(u1, dd, __hneg2(pc0)), acc[8]);
+        acc[9] = __hfma2(w4, __hfma2(u2, dd, __hneg2(pc1)), acc[9]);
+        acc[10] = __hfma2(w4, __hfma2(u3, dd, __hneg2(pc2)), acc[10]);
+        const __half2 q0 = __hfma2(pc0, u3, __hmul2(pc2, u1)), q1 = __hfma2(pc0, u2, __hmul2(pc1, u1));
+        const __half2 q2 = __hsub2(ty, tx), q3 = __hfma2(pc1, u3, __hmul2(pc2, u2)), q4 = __hsub2(tz, tx);
+        const __half2 w6 = loup_lp4_eval_w_h2(__ldg(tq + 6 * C2 + cp), hs, hsr, lp_s1);
+        acc[16] = __hfma2(w6, q0, acc[16]); acc[17] = __hfma2(w6, q1, acc[17]); acc[18] = __hfma2(w6, q2, acc[18]);
+        acc[19] = __hfma2(w6, q3, acc[19]); acc[20] = __hfma2(w6, q4, acc[20]);
+        const __half2 b0 = she[4], b1 = she[5], b2 = she[6], b3 = she[7], b4 = she[8];
+        const __half2 w7 = loup_lp4_eval_w_h2(__ldg(tq + 7 * C2 + cp), hs, hsr, lp_s1);
+        acc[21] = __hfma2(w7, __hfma2(dd, b0, __hneg2(q0)), acc[21]);
+        acc[22] = __hfma2(w7, __hfma2(dd, b1, __hneg2(q1)), acc[22]);
+        acc[23] = __hfma2(w7, __hfma2(dd, b2, __hneg2(q2)), acc[23]);
+        acc[24] = __hfma2(w7, __hfma2(dd, b3, __hneg2(q3)), acc[24]);
+        acc[25] = __hfma2(w7, __hfma2(dd, b4, __hneg2(q4)), acc[25]);
+        const __half2 w9 = loup_lp4_eval_w_h2(__ldg(tq + 9 * C2 + cp), hs, hsr, lp_s1);
+        const __half2 wx0 = __hmul2(w9, pc0), wx1 = __hmul2(w9, pc1), wx2 = __hmul2(w9, pc2), s0_zy = she[0];
+        const __half2 nwx0 = __hneg2(wx0), nwx1 = __hneg2(wx1);
+        acc[33] = __hfma2(wx0, b4, __hfma2(wx2, b0, acc[33]));
+        acc[34] = __hfma2(wx0, b3, __hfma2(wx1, b0, __hfma2(wx2, b1, acc[34])));
+        acc[35] = __hfma2(wx0, b2, __hfma2(wx1, b1, acc[35]));
+        acc[36] = __hfma2(wx1, b2, __hfma2(nwx0, b1, acc[36]));
+        acc[37] = __hfma2(wx2, s0_zy, __hfma2(nwx1, b3, acc[37]));
+        acc[38] = __hfma2(wx1, s0_zy, __hfma2(wx2, b3, acc[38]));
+        acc[39] = __hfma2(wx2, b4, __hfma2(nwx0, b0, acc[39])); }}
+    }}
+    __syncthreads();
+  }}
+  if (density_table && tid == 0) D[rcv] = s_dsum;
+  auto sum_slot = [&](int s) -> float2 {{
+    float sx = 0.0f, sy = 0.0f;
+    #pragma unroll
+    for (int g = 0; g < EG; ++g) {{ sx += sm.red[g][s][cp].x; sy += sm.red[g][s][cp].y; }}
+    return make_float2(sx, sy);
+  }};
+  auto scale2 = [](float2 v, float sc) -> float2 {{ return make_float2(v.x * sc, v.y * sc); }};
+  // Batch 0: slots 0..6 -> mid0[0..1], mid1[0..4]
+  sm.red[grp][0][cp] = __half22float2(acc[0]); sm.red[grp][1][cp] = __half22float2(acc[1]);
+  sm.red[grp][2][cp] = __half22float2(acc[2]); sm.red[grp][3][cp] = __half22float2(acc[3]);
+  sm.red[grp][4][cp] = __half22float2(acc[4]); sm.red[grp][5][cp] = __half22float2(acc[5]);
+  sm.red[grp][6][cp] = __half22float2(acc[6]);
+  __syncthreads();
+  if (grp == 0) {{
+    mid0[((int64_t)rcv * 1 + 0) * 2 * C2 + 0 * C2 + cp] = scale2(sum_slot(0), {lit(s0)});
+    mid0[((int64_t)rcv * 1 + 0) * 2 * C2 + 1 * C2 + cp] = scale2(sum_slot(1), {lit(s1)});
+    mid1[((int64_t)rcv * 3 + 0) * 3 * C2 + 0 * C2 + cp] = scale2(sum_slot(2), {lit(s2)});
+    mid1[((int64_t)rcv * 3 + 1) * 3 * C2 + 0 * C2 + cp] = scale2(sum_slot(3), {lit(s2)});
+    mid1[((int64_t)rcv * 3 + 2) * 3 * C2 + 0 * C2 + cp] = scale2(sum_slot(4), {lit(s2)});
+    mid1[((int64_t)rcv * 3 + 0) * 3 * C2 + 1 * C2 + cp] = scale2(sum_slot(5), {lit(s3)});
+    mid1[((int64_t)rcv * 3 + 1) * 3 * C2 + 1 * C2 + cp] = scale2(sum_slot(6), {lit(s3)});
+  }}
+  __syncthreads();
+  // Batch 1: slots 7..10 -> mid1[5..8]
+  sm.red[grp][0][cp] = __half22float2(acc[7]); sm.red[grp][1][cp] = __half22float2(acc[8]);
+  sm.red[grp][2][cp] = __half22float2(acc[9]); sm.red[grp][3][cp] = __half22float2(acc[10]);
+  __syncthreads();
+  if (grp == 0) {{
+    mid1[((int64_t)rcv * 3 + 2) * 3 * C2 + 1 * C2 + cp] = scale2(sum_slot(0), {lit(s3)});
+    mid1[((int64_t)rcv * 3 + 0) * 3 * C2 + 2 * C2 + cp] = scale2(sum_slot(1), {lit(s4)});
+    mid1[((int64_t)rcv * 3 + 1) * 3 * C2 + 2 * C2 + cp] = scale2(sum_slot(2), {lit(s4)});
+    mid1[((int64_t)rcv * 3 + 2) * 3 * C2 + 2 * C2 + cp] = scale2(sum_slot(3), {lit(s4)});
+  }}
+  __syncthreads();
+  // Batch 2: slots 11..15 -> mid2 path 5 (with exact comp2 conversion)
+  sm.red[grp][0][cp] = __half22float2(acc[11]); sm.red[grp][1][cp] = __half22float2(acc[12]);
+  sm.red[grp][2][cp] = __half22float2(acc[13]); sm.red[grp][3][cp] = __half22float2(acc[14]);
+  sm.red[grp][4][cp] = __half22float2(acc[15]);
+  __syncthreads();
+  if (grp == 0) {{
+    const float2 r2 = sum_slot(2), r4 = sum_slot(4);
+    mid2[((int64_t)rcv * 5 + 0) * 3 * C2 + 0 * C2 + cp] = scale2(sum_slot(0), {lit(s5)});
+    mid2[((int64_t)rcv * 5 + 1) * 3 * C2 + 0 * C2 + cp] = scale2(sum_slot(1), {lit(s5)});
+    mid2[((int64_t)rcv * 5 + 2) * 3 * C2 + 0 * C2 + cp] = make_float2(fmaf(2.0f, r2.x, -r4.x) * {lit(s5_2)}, fmaf(2.0f, r2.y, -r4.y) * {lit(s5_2)});
+    mid2[((int64_t)rcv * 5 + 3) * 3 * C2 + 0 * C2 + cp] = scale2(sum_slot(3), {lit(s5)});
+    mid2[((int64_t)rcv * 5 + 4) * 3 * C2 + 0 * C2 + cp] = scale2(r4, {lit(s5)});
+  }}
+  __syncthreads();
+  // Batch 3: slots 16..20 -> mid2 path 6
+  sm.red[grp][0][cp] = __half22float2(acc[16]); sm.red[grp][1][cp] = __half22float2(acc[17]);
+  sm.red[grp][2][cp] = __half22float2(acc[18]); sm.red[grp][3][cp] = __half22float2(acc[19]);
+  sm.red[grp][4][cp] = __half22float2(acc[20]);
+  __syncthreads();
+  if (grp == 0) {{
+    const float2 r2 = sum_slot(2), r4 = sum_slot(4);
+    mid2[((int64_t)rcv * 5 + 0) * 3 * C2 + 1 * C2 + cp] = scale2(sum_slot(0), {lit(s6)});
+    mid2[((int64_t)rcv * 5 + 1) * 3 * C2 + 1 * C2 + cp] = scale2(sum_slot(1), {lit(s6)});
+    mid2[((int64_t)rcv * 5 + 2) * 3 * C2 + 1 * C2 + cp] = make_float2(fmaf(2.0f, r2.x, -r4.x) * {lit(s6_2)}, fmaf(2.0f, r2.y, -r4.y) * {lit(s6_2)});
+    mid2[((int64_t)rcv * 5 + 3) * 3 * C2 + 1 * C2 + cp] = scale2(sum_slot(3), {lit(s6)});
+    mid2[((int64_t)rcv * 5 + 4) * 3 * C2 + 1 * C2 + cp] = scale2(r4, {lit(s6)});
+  }}
+  __syncthreads();
+  // Batch 4: slots 21..25 -> mid2 path 7
+  sm.red[grp][0][cp] = __half22float2(acc[21]); sm.red[grp][1][cp] = __half22float2(acc[22]);
+  sm.red[grp][2][cp] = __half22float2(acc[23]); sm.red[grp][3][cp] = __half22float2(acc[24]);
+  sm.red[grp][4][cp] = __half22float2(acc[25]);
+  __syncthreads();
+  if (grp == 0) {{
+    const float2 r2 = sum_slot(2), r4 = sum_slot(4);
+    mid2[((int64_t)rcv * 5 + 0) * 3 * C2 + 2 * C2 + cp] = scale2(sum_slot(0), {lit(s7)});
+    mid2[((int64_t)rcv * 5 + 1) * 3 * C2 + 2 * C2 + cp] = scale2(sum_slot(1), {lit(s7)});
+    mid2[((int64_t)rcv * 5 + 2) * 3 * C2 + 2 * C2 + cp] = make_float2(fmaf(2.0f, r2.x, -r4.x) * {lit(s7_2)}, fmaf(2.0f, r2.y, -r4.y) * {lit(s7_2)});
+    mid2[((int64_t)rcv * 5 + 3) * 3 * C2 + 2 * C2 + cp] = scale2(sum_slot(3), {lit(s7)});
+    mid2[((int64_t)rcv * 5 + 4) * 3 * C2 + 2 * C2 + cp] = scale2(r4, {lit(s7)});
+  }}
+  __syncthreads();
+  // Batch 5: slots 26..32 -> mid3 path 8
+  sm.red[grp][0][cp] = __half22float2(acc[26]); sm.red[grp][1][cp] = __half22float2(acc[27]);
+  sm.red[grp][2][cp] = __half22float2(acc[28]); sm.red[grp][3][cp] = __half22float2(acc[29]);
+  sm.red[grp][4][cp] = __half22float2(acc[30]); sm.red[grp][5][cp] = __half22float2(acc[31]);
+  sm.red[grp][6][cp] = __half22float2(acc[32]);
+  __syncthreads();
+  if (grp == 0) {{
+    #pragma unroll
+    for (int m = 0; m < 7; ++m) mid3[((int64_t)rcv * 7 + m) * 2 * C2 + 0 * C2 + cp] = scale2(sum_slot(m), {lit(s8)});
+  }}
+  __syncthreads();
+  // Batch 6: slots 33..39 -> mid3 path 9 (with exact post-reduction combinations)
+  sm.red[grp][0][cp] = __half22float2(acc[33]); sm.red[grp][1][cp] = __half22float2(acc[34]);
+  sm.red[grp][2][cp] = __half22float2(acc[35]); sm.red[grp][3][cp] = __half22float2(acc[36]);
+  sm.red[grp][4][cp] = __half22float2(acc[37]); sm.red[grp][5][cp] = __half22float2(acc[38]);
+  sm.red[grp][6][cp] = __half22float2(acc[39]);
+  __syncthreads();
+  if (grp == 0) {{
+    const float2 r0 = sum_slot(0), r1 = sum_slot(1), r2 = sum_slot(2), r3 = sum_slot(3);
+    const float2 r4 = sum_slot(4), r5 = sum_slot(5), r6 = sum_slot(6);
+    mid3[((int64_t)rcv * 7 + 0) * 2 * C2 + 1 * C2 + cp] = scale2(r0, {lit(s9[0])});
+    mid3[((int64_t)rcv * 7 + 1) * 2 * C2 + 1 * C2 + cp] = scale2(r1, {lit(s9[1])});
+    mid3[((int64_t)rcv * 7 + 2) * 2 * C2 + 1 * C2 + cp] = make_float2(fmaf(-0.25f, r0.x, r2.x) * {lit(s9[2])}, fmaf(-0.25f, r0.y, r2.y) * {lit(s9[2])});
+    mid3[((int64_t)rcv * 7 + 3) * 2 * C2 + 1 * C2 + cp] = make_float2((r3.x - r5.x) * {lit(s9[3])}, (r3.y - r5.y) * {lit(s9[3])});
+    mid3[((int64_t)rcv * 7 + 4) * 2 * C2 + 1 * C2 + cp] = make_float2(fmaf(-4.0f, r4.x, r6.x) * {lit(s9[4])}, fmaf(-4.0f, r4.y, r6.y) * {lit(s9[4])});
+    mid3[((int64_t)rcv * 7 + 5) * 2 * C2 + 1 * C2 + cp] = make_float2((r3.x + r5.x) * {lit(s9[5])}, (r3.y + r5.y) * {lit(s9[5])});
+    mid3[((int64_t)rcv * 7 + 6) * 2 * C2 + 1 * C2 + cp] = scale2(r6, {lit(s9[6])});
+  }}
+}}
+
+template <bool WANT_DX, bool PRELOC = true>
+#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(256) gconv_bwd_planes_comb_lp(
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+__global__ void __launch_bounds__(512) gconv_bwd_planes_comb_lp(
+#else
+__global__ void __launch_bounds__(256, 4) gconv_bwd_planes_comb_lp(
+#endif
+    int N, int S, int I, SplineGrid grid, int sh_perm, int pair_sym,
+    const int* __restrict__ row_ptr, const int* __restrict__ senders, const float4* __restrict__ vec_len,
+    const int* __restrict__ act_slab, const float2* __restrict__ act_t_sx,
+    const int* __restrict__ species, const uint2* __restrict__ lp_table, const float4* __restrict__ density_table,
+    float lp_s1, float lp_s2, const float* __restrict__ x0_p, const float* __restrict__ x1_p,
+    const float* __restrict__ dmid0, const float* __restrict__ dmid1, const float* __restrict__ dmid2, const float* __restrict__ dmid3,
+    const float* __restrict__ dD, float* __restrict__ dx0_p, float* __restrict__ dx1_p, float* __restrict__ edge_dvec,
+    int dvec_assign) {{
+  extern __shared__ float s_q[];
+  constexpr int C = 128;
+  const int rcv = blockIdx.x, tid = threadIdx.x, wid = tid >> 5, lane = tid & 31, n_warps = blockDim.x >> 5;
+  if (rcv >= N) return;
+  const int sa = species[rcv];
+  const float dD1_r = dD ? __ldg(dD + rcv) : 0.0f;
+{chr(10).join(pro_lp)}
+  const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
+  for (int e = eb + wid; e < ee; e += n_warps) {{
+    const float4 vl = __ldg(vec_len + e);
+    const int snd = senders[e];
+    const float ux = sh_perm ? vl.y : vl.x, uy = sh_perm ? vl.z : vl.y, uz = sh_perm ? vl.x : vl.z;
+    const float dd = vl.w > loup::EPS_SH ? vl.w : loup::EPS_SH;
+    const float inv_d = 1.0f / dd;
+    const float nx = ux * inv_d, ny = uy * inv_d, nz = uz * inv_d;
+    float t, sxi;
+    int64_t slab;
+    if constexpr (PRELOC) {{
+      slab = (int64_t)__ldg(act_slab + e);
+      const float2 tsx = __ldg(act_t_sx + e);
+      t = tsx.x; sxi = fabsf(tsx.y);
+    }} else {{
+      int iv;
+      locate_spline(grid, vl.w, iv, t, sxi);
+      const int pr = loup::table_pair(pair_sym, species[snd], sa, S);
+      slab = (int64_t)pr * I + iv;
+    }}
+    const float s = t - 0.5f;
+    const float s1 = s * lp_s1, s2 = (s * s) * lp_s2;
+    const float ds1 = lp_s1, ds2 = (2.0f * s) * lp_s2;
+    const uint2* pt = lp_table + slab * (10 * (int64_t)C);
+    float pull_Gx = 0.0f, pull_Gy = 0.0f, pull_Gz = 0.0f, pull_R = 0.0f;
+    const float xxzz = nx * nx - nz * nz, yyzz = ny * ny - nz * nz;
+    const float x2y = 2.0f * nx * ny, x2z = 2.0f * nx * nz, y2z = 2.0f * ny * nz;
+    #pragma unroll 1
+    for (int ch = lane; ch < C; ch += 32) {{
+      const float4* sq4 = reinterpret_cast<const float4*>(s_q + ch * 4);
+      const float xx = __ldg(x1_p + ((int64_t)snd * 3 + 0) * C + ch);
+      const float xy = __ldg(x1_p + ((int64_t)snd * 3 + 1) * C + ch);
+      const float xz = __ldg(x1_p + ((int64_t)snd * 3 + 2) * C + ch);
+      float dx1_0 = 0.0f, dx1_1 = 0.0f, dx1_2 = 0.0f;
+      const float A = xx * nx + xy * ny + xz * nz;
+      float w_xx = 0.0f;
+      const float4 Q0 = sq4[0 * 128];
+      {{ float w, dw; loup_lp8_eval_wdw(__ldg(pt + 1 * C + ch), s1, s2, ds1, ds2, w, dw);
+        w_xx = fmaf(w, Q0.x, w_xx); pull_R = fmaf(dw, A * Q0.x, pull_R); }}
+      {{ float w, dw; loup_lp8_eval_wdw(__ldg(pt + 4 * C + ch), s1, s2, ds1, ds2, w, dw);
+        const float h = Q0.y * nx + Q0.z * ny + Q0.w * nz;
+        const float B = xx * Q0.y + xy * Q0.z + xz * Q0.w;
+        pull_R = fmaf(dw, fmaf(-{lit(1.0 / 3.0)}, B, A * h), pull_R);
+        w_xx = fmaf(w, h, w_xx);
+        const float wA = w * A, wk = w * {lit(1.0 / 3.0)};
+        pull_Gx = fmaf(wA, Q0.y, pull_Gx); pull_Gy = fmaf(wA, Q0.z, pull_Gy); pull_Gz = fmaf(wA, Q0.w, pull_Gz);
+        if (WANT_DX) {{ dx1_0 = fmaf(-wk, Q0.y, dx1_0); dx1_1 = fmaf(-wk, Q0.z, dx1_1); dx1_2 = fmaf(-wk, Q0.w, dx1_2); }} }}
+      const float4 Q1 = sq4[1 * 128], Q2 = sq4[2 * 128];
+      {{ float w, dw; loup_lp8_eval_wdw(__ldg(pt + 3 * C + ch), s1, s2, ds1, ds2, w, dw);
+        pull_R = fmaf(dw, xx * Q2.y + xy * Q2.z + xz * Q2.w, pull_R);
+        if (WANT_DX) {{ dx1_0 = fmaf(w, Q2.y, dx1_0); dx1_1 = fmaf(w, Q2.z, dx1_1); dx1_2 = fmaf(w, Q2.w, dx1_2); }} }}
+      float Kxx, Kxy, Kxz, Kyy, Kyz;
+      {{ float w, dw; loup_lp8_eval_wdw(__ldg(pt + 7 * C + ch), s1, s2, ds1, ds2, w, dw);
+        const float qzz = -Q1.x - Q1.w;
+        const float vx = Q1.x * nx + Q1.y * ny + Q1.z * nz, vy = Q1.y * nx + Q1.w * ny + Q2.x * nz, vz = Q1.z * nx + Q2.x * ny + qzz * nz;
+        const float h = nx * vx + ny * vy + nz * vz;
+        pull_R = fmaf(dw, fmaf(-{lit(0.4)}, xx * vx + xy * vy + xz * vz, A * h), pull_R);
+        w_xx = fmaf(w, h, w_xx);
+        const float wA2 = 2.0f * w * A, nwk2 = -{lit(0.4)} * w;
+        pull_Gx = fmaf(wA2, vx, pull_Gx); pull_Gy = fmaf(wA2, vy, pull_Gy); pull_Gz = fmaf(wA2, vz, pull_Gz);
+        Kxx = nwk2 * Q1.x; Kxy = nwk2 * Q1.y; Kxz = nwk2 * Q1.z; Kyy = nwk2 * Q1.w; Kyz = nwk2 * Q2.x;
+        if (WANT_DX) {{ dx1_0 = fmaf(nwk2, vx, dx1_0); dx1_1 = fmaf(nwk2, vy, dx1_1); dx1_2 = fmaf(nwk2, vz, dx1_2); }} }}
+      pull_Gx = fmaf(w_xx, xx, pull_Gx); pull_Gy = fmaf(w_xx, xy, pull_Gy); pull_Gz = fmaf(w_xx, xz, pull_Gz);
+      if (WANT_DX) {{ dx1_0 = fmaf(w_xx, nx, dx1_0); dx1_1 = fmaf(w_xx, ny, dx1_1); dx1_2 = fmaf(w_xx, nz, dx1_2); }}
+      const float4 Q3 = sq4[3 * 128], Q4 = sq4[4 * 128];
+      {{ float w, dw; loup_lp8_eval_wdw(__ldg(pt + 6 * C + ch), s1, s2, ds1, ds2, w, dw);
+        const float qzz = -Q3.x - Q3.w;
+        const float vx = Q3.x * nx + Q3.y * ny + Q3.z * nz, vy = Q3.y * nx + Q3.w * ny + Q4.x * nz, vz = Q3.z * nx + Q4.x * ny + qzz * nz;
+        pull_R = fmaf(dw, xx * vx + xy * vy + xz * vz, pull_R);
+        if (WANT_DX) {{ dx1_0 = fmaf(w, vx, dx1_0); dx1_1 = fmaf(w, vy, dx1_1); dx1_2 = fmaf(w, vz, dx1_2); }}
+        Kxx = fmaf(w, Q3.x, Kxx); Kxy = fmaf(w, Q3.y, Kxy); Kxz = fmaf(w, Q3.z, Kxz); Kyy = fmaf(w, Q3.w, Kyy); Kyz = fmaf(w, Q4.x, Kyz); }}
+      const float4 Q5 = sq4[5 * 128];
+      {{ float w, dw; loup_lp8_eval_wdw(__ldg(pt + 9 * C + ch), s1, s2, ds1, ds2, w, dw);
+        const float q7 = -Q4.y - Q5.x, q8 = -Q4.z - Q5.z;
+        const float Qxx = Q4.y * nx + Q4.z * ny + Q4.w * nz, Qxy = Q4.z * nx + Q5.x * ny + Q5.y * nz,
+                    Qxz = Q4.w * nx + Q5.y * ny + q7 * nz, Qyy = Q5.x * nx + Q5.z * ny + Q5.w * nz,
+                    Qyz = Q5.y * nx + Q5.w * ny + q8 * nz, Qzz = -Qxx - Qyy;
+        const float vx = Qxx * nx + Qxy * ny + Qxz * nz, vy = Qxy * nx + Qyy * ny + Qyz * nz, vz = Qxz * nx + Qyz * ny + Qzz * nz;
+        pull_R = fmaf(dw, xx * vx + xy * vy + xz * vz, pull_R);
+        const float w2 = 2.0f * w;
+        if (WANT_DX) {{ dx1_0 = fmaf(w, vx, dx1_0); dx1_1 = fmaf(w, vy, dx1_1); dx1_2 = fmaf(w, vz, dx1_2); }}
+        Kxx = fmaf(w2, Qxx, Kxx); Kxy = fmaf(w2, Qxy, Kxy); Kxz = fmaf(w2, Qxz, Kxz); Kyy = fmaf(w2, Qyy, Kyy); Kyz = fmaf(w2, Qyz, Kyz);
+        const float Kzz = -Kxx - Kyy;
+        pull_Gx = fmaf(Kxx, xx, fmaf(Kxy, xy, fmaf(Kxz, xz, pull_Gx)));
+        pull_Gy = fmaf(Kxy, xx, fmaf(Kyy, xy, fmaf(Kyz, xz, pull_Gy)));
+        pull_Gz = fmaf(Kxz, xx, fmaf(Kyz, xy, fmaf(Kzz, xz, pull_Gz))); }}
+      if (WANT_DX) {{
+        atomicAdd(dx1_p + ((int64_t)snd * 3 + 0) * C + ch, dx1_0);
+        atomicAdd(dx1_p + ((int64_t)snd * 3 + 1) * C + ch, dx1_1);
+        atomicAdd(dx1_p + ((int64_t)snd * 3 + 2) * C + ch, dx1_2);
+      }}
+      const float x0 = __ldg(x0_p + (int64_t)snd * C + ch);
+      float dx0_acc = 0.0f, pull_R0 = 0.0f;
+      const float4 Q6 = sq4[6 * 128];
+      {{ float w, dw; loup_lp8_eval_wdw(__ldg(pt + 0 * C + ch), s1, s2, ds1, ds2, w, dw);
+        if (WANT_DX) dx0_acc = fmaf(w, Q6.x, dx0_acc);
+        pull_R0 = fmaf(dw, Q6.x, pull_R0); }}
+      {{ float w, dw; loup_lp8_eval_wdw(__ldg(pt + 2 * C + ch), s1, s2, ds1, ds2, w, dw);
+        const float h = Q6.y * nx + Q6.z * ny + Q6.w * nz, wx = w * x0;
+        pull_Gx = fmaf(wx, Q6.y, pull_Gx); pull_Gy = fmaf(wx, Q6.z, pull_Gy); pull_Gz = fmaf(wx, Q6.w, pull_Gz);
+        if (WANT_DX) dx0_acc = fmaf(w, h, dx0_acc);
+        pull_R0 = fmaf(dw, h, pull_R0); }}
+      const float4 Q7 = sq4[7 * 128], Q8 = sq4[8 * 128];
+      {{ float w, dw; loup_lp8_eval_wdw(__ldg(pt + 5 * C + ch), s1, s2, ds1, ds2, w, dw);
+        const float qzz = -Q7.x - Q7.w;
+        const float vx = Q7.x * nx + Q7.y * ny + Q7.z * nz, vy = Q7.y * nx + Q7.w * ny + Q8.x * nz, vz = Q7.z * nx + Q8.x * ny + qzz * nz;
+        const float h = nx * vx + ny * vy + nz * vz, wx = 2.0f * w * x0;
+        pull_Gx = fmaf(wx, vx, pull_Gx); pull_Gy = fmaf(wx, vy, pull_Gy); pull_Gz = fmaf(wx, vz, pull_Gz);
+        if (WANT_DX) dx0_acc = fmaf(w, h, dx0_acc);
+        pull_R0 = fmaf(dw, h, pull_R0); }}
+      const float4 Q9 = sq4[9 * 128];
+      {{ float w, dw; loup_lp8_eval_wdw(__ldg(pt + 8 * C + ch), s1, s2, ds1, ds2, w, dw);
+        const float q7 = -Q8.y - Q9.x, q8 = -Q8.z - Q9.z;
+        const float vx = Q8.y * xxzz + Q9.x * yyzz + Q8.z * x2y + Q8.w * x2z + Q9.y * y2z;
+        const float vy = Q8.z * xxzz + Q9.z * yyzz + Q9.x * x2y + Q9.y * x2z + Q9.w * y2z;
+        const float vz = Q8.w * xxzz + Q9.w * yyzz + Q9.y * x2y + q7 * x2z + q8 * y2z;
+        const float h = nx * vx + ny * vy + nz * vz, wx = 3.0f * w * x0;
+        pull_Gx = fmaf(wx, vx, pull_Gx); pull_Gy = fmaf(wx, vy, pull_Gy); pull_Gz = fmaf(wx, vz, pull_Gz);
+        if (WANT_DX) dx0_acc = fmaf(w, h, dx0_acc);
+        pull_R0 = fmaf(dw, h, pull_R0); }}
+      pull_R = fmaf(x0, pull_R0, pull_R);
+      if (WANT_DX) atomicAdd(dx0_p + (int64_t)snd * C + ch, dx0_acc);
+    }}
+{FOLD4}
+    if (lane == 0) {{
+      float ddens = 0.0f;
+      if (dD && dD1_r != 0.0f) {{
+        const float4 dc = __ldg(density_table + slab);
+        ddens = fmaf(t, fmaf(3.0f * dc.w, t, 2.0f * dc.z), dc.y) * sxi;
+      }}
+      const float fn = pull_Gx * nx + pull_Gy * ny + pull_Gz * nz;
+      const float rad = fmaf(pull_R, sxi, dD1_r * ddens);
+      float fx = fmaf(nx, rad - fn * inv_d, pull_Gx * inv_d);
+      float fy = fmaf(ny, rad - fn * inv_d, pull_Gy * inv_d);
+      float fz = fmaf(nz, rad - fn * inv_d, pull_Gz * inv_d);
+      if (sh_perm) {{ const float tx = fx, ty = fy, tz = fz; fx = tz; fy = tx; fz = ty; }}
+      if (dvec_assign) {{
+{EDGE_DVEC_SET}
+      }} else {{
+{EDGE_DVEC_RED}
+      }}
+    }}
+  }}
+}}
+
+template <bool WANT_DX, bool PRELOC = true>
+#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(256) gconv_bwd_planes_comb_h2(
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+__global__ void __launch_bounds__(512) gconv_bwd_planes_comb_h2(
+#else
+__global__ void __launch_bounds__(256, 3) gconv_bwd_planes_comb_h2(
+#endif
+    int N, int S, int I, SplineGrid grid, int sh_perm, int pair_sym,
+    const int* __restrict__ row_ptr, const int* __restrict__ senders, const float4* __restrict__ vec_len,
+    const int* __restrict__ act_slab, const float2* __restrict__ act_t_sx,
+    const int* __restrict__ species, const uint4* __restrict__ lp_table4, const float4* __restrict__ density_table,
+    float lp_s1, float lp_r21, const float2* __restrict__ x0_f2, const float2* __restrict__ x1_f2,
+    const float* __restrict__ dmid0, const float* __restrict__ dmid1, const float* __restrict__ dmid2, const float* __restrict__ dmid3,
+    const float* __restrict__ dD, float* __restrict__ dx0_p, float* __restrict__ dx1_p, float* __restrict__ edge_dvec,
+    int dvec_assign) {{
+  extern __shared__ uint4 s_q4[];
+  __shared__ float s_wmax[8];
+  __shared__ float s_scq, s_inv_scq;
+  constexpr int C = 128, C2 = 64;
+  const int rcv = blockIdx.x, tid = threadIdx.x, wid = tid >> 5, lane = tid & 31, n_warps = blockDim.x >> 5;
+  if (rcv >= N) return;
+  const int sa = species[rcv];
+  const float dD1_r = dD ? __ldg(dD + rcv) : 0.0f;
+{chr(10).join(pro_h2_p1)}
+  #pragma unroll
+  for (int off = 16; off > 0; off >>= 1) lmax = fmaxf(lmax, loup_shfl_xor32(lmax, off));
+  if (lane == 0 && wid < 4) s_wmax[wid] = lmax;
+  __syncthreads();
+  if (tid == 0) {{
+    const float mx = fmaxf(fmaxf(s_wmax[0], s_wmax[1]), fmaxf(s_wmax[2], s_wmax[3]));
+    if (mx > 1e-30f && mx < 1e30f) {{
+      int ex; frexpf(mx, &ex);
+      s_scq = ldexpf(1.0f, 1 - ex);      // max |q_scaled| in [1.0, 2.0] -> zero FP16 overflow even at 0.50 A
+      s_inv_scq = ldexpf(1.0f, ex - 1);
+    }} else {{ s_scq = 1.0f; s_inv_scq = 1.0f; }}
+  }}
+  __syncthreads();
+  const float scq = s_scq;
+{chr(10).join(pro_h2_p2)}
+  __syncthreads();
+
+  auto unpack_q = [](uint4 p, __half2& a, __half2& b, __half2& c, __half2& d) {{
+    a = *reinterpret_cast<const __half2*>(&p.x);
+    b = *reinterpret_cast<const __half2*>(&p.y);
+    c = *reinterpret_cast<const __half2*>(&p.z);
+    d = *reinterpret_cast<const __half2*>(&p.w);
+  }};
+
+  const int eb = row_ptr[rcv], ee = row_ptr[rcv + 1];
+  for (int e = eb + wid; e < ee; e += n_warps) {{
+    __half2 nx, ny, nz, h_s, h_sr, h_2sr;
+    const int snd = senders[e];
+    const uint4* pt4;
+    {{
+      const float4 vl = __ldg(vec_len + e);
+      const float ux = sh_perm ? vl.y : vl.x, uy = sh_perm ? vl.z : vl.y, uz = sh_perm ? vl.x : vl.z;
+      const float inv_d = 1.0f / (vl.w > loup::EPS_SH ? vl.w : loup::EPS_SH);
+      nx = __float2half2_rn(ux * inv_d); ny = __float2half2_rn(uy * inv_d); nz = __float2half2_rn(uz * inv_d);
+      int64_t slab;
+      float t;
+      if constexpr (PRELOC) {{
+        slab = (int64_t)__ldg(act_slab + e);
+        t = __ldg(act_t_sx + e).x;
+      }} else {{
+        int iv; float sxi_tmp;
+        locate_spline(grid, vl.w, iv, t, sxi_tmp);
+        const int pr = loup::table_pair(pair_sym, species[snd], sa, S);
+        slab = (int64_t)pr * I + iv;
+      }}
+      const float s = t - 0.5f;
+      h_s = __float2half2_rn(s);
+      h_sr = __float2half2_rn(s * lp_r21);
+      h_2sr = __float2half2_rn(2.0f * s * lp_r21);
+      pt4 = lp_table4 + slab * (10 * C2);
+    }}
+    __half2 g_x = __float2half2_rn(0.0f), g_y = __float2half2_rn(0.0f), g_z = __float2half2_rn(0.0f), r_acc = __float2half2_rn(0.0f);
+    #pragma unroll 1
+    for (int cp = lane; cp < C2; cp += 32) {{
+      const __half2 c_zero = __float2half2_rn(0.0f);
+      const __half2 c_two = __float2half2_rn(2.0f);
+      const __half2 xx = __float22half2_rn(__ldg(x1_f2 + ((int64_t)snd * 3 + 0) * C2 + cp));
+      const __half2 xy = __float22half2_rn(__ldg(x1_f2 + ((int64_t)snd * 3 + 1) * C2 + cp));
+      const __half2 xz = __float22half2_rn(__ldg(x1_f2 + ((int64_t)snd * 3 + 2) * C2 + cp));
+      __half2 dx1_0 = c_zero, dx1_1 = c_zero, dx1_2 = c_zero;
+      const __half2 A = __hfma2(xx, nx, __hfma2(xy, ny, __hmul2(xz, nz)));
+      __half2 w_xx = c_zero;
+      __half2 q00, q01, q02, q03;
+      unpack_q(s_q4[0 * C2 + cp], q00, q01, q02, q03);
+      {{ __half2 w, dws; loup_lp4_eval_wdw_h2(__ldg(pt4 + 1 * C2 + cp), h_s, h_sr, h_2sr, lp_s1, w, dws);
+        w_xx = __hfma2(w, q00, w_xx);
+        r_acc = __hfma2(dws, __hmul2(A, q00), r_acc); }}
+      {{ __half2 w, dws; loup_lp4_eval_wdw_h2(__ldg(pt4 + 4 * C2 + cp), h_s, h_sr, h_2sr, lp_s1, w, dws);
+        const __half2 h = __hfma2(q01, nx, __hfma2(q02, ny, __hmul2(q03, nz)));
+        const __half2 B = __hfma2(xx, q01, __hfma2(xy, q02, __hmul2(xz, q03)));
+        const __half2 c_nt = __float2half2_rn(-{lit(1.0 / 3.0)});
+        r_acc = __hfma2(dws, __hfma2(c_nt, B, __hmul2(A, h)), r_acc);
+        w_xx = __hfma2(w, h, w_xx);
+        const __half2 wA = __hmul2(w, A), nwk = __hmul2(w, c_nt);
+        g_x = __hfma2(wA, q01, g_x); g_y = __hfma2(wA, q02, g_y); g_z = __hfma2(wA, q03, g_z);
+        if (WANT_DX) {{ dx1_0 = __hfma2(nwk, q01, dx1_0); dx1_1 = __hfma2(nwk, q02, dx1_1); dx1_2 = __hfma2(nwk, q03, dx1_2); }} }}
+      __half2 q10, q11, q12, q13, q20, q21, q22, q23;
+      unpack_q(s_q4[1 * C2 + cp], q10, q11, q12, q13);
+      unpack_q(s_q4[2 * C2 + cp], q20, q21, q22, q23);
+      {{ __half2 w, dws; loup_lp4_eval_wdw_h2(__ldg(pt4 + 3 * C2 + cp), h_s, h_sr, h_2sr, lp_s1, w, dws);
+        r_acc = __hfma2(dws, __hfma2(xx, q21, __hfma2(xy, q22, __hmul2(xz, q23))), r_acc);
+        if (WANT_DX) {{ dx1_0 = __hfma2(w, q21, dx1_0); dx1_1 = __hfma2(w, q22, dx1_1); dx1_2 = __hfma2(w, q23, dx1_2); }} }}
+      __half2 Kxx, Kxy, Kxz, Kyy, Kyz;
+      {{ __half2 w, dws; loup_lp4_eval_wdw_h2(__ldg(pt4 + 7 * C2 + cp), h_s, h_sr, h_2sr, lp_s1, w, dws);
+        const __half2 qzz = __hneg2(__hadd2(q10, q13));
+        const __half2 vx = __hfma2(q10, nx, __hfma2(q11, ny, __hmul2(q12, nz)));
+        const __half2 vy = __hfma2(q11, nx, __hfma2(q13, ny, __hmul2(q20, nz)));
+        const __half2 vz = __hfma2(q12, nx, __hfma2(q20, ny, __hmul2(qzz, nz)));
+        const __half2 h = __hfma2(nx, vx, __hfma2(ny, vy, __hmul2(nz, vz)));
+        const __half2 B2 = __hfma2(xx, vx, __hfma2(xy, vy, __hmul2(xz, vz)));
+        const __half2 c_n04 = __float2half2_rn(-{lit(0.4)});
+        r_acc = __hfma2(dws, __hfma2(c_n04, B2, __hmul2(A, h)), r_acc);
+        w_xx = __hfma2(w, h, w_xx);
+        const __half2 wA2 = __hmul2(__hmul2(c_two, w), A), nwk2 = __hmul2(c_n04, w);
+        g_x = __hfma2(wA2, vx, g_x); g_y = __hfma2(wA2, vy, g_y); g_z = __hfma2(wA2, vz, g_z);
+        Kxx = __hmul2(nwk2, q10); Kxy = __hmul2(nwk2, q11); Kxz = __hmul2(nwk2, q12); Kyy = __hmul2(nwk2, q13); Kyz = __hmul2(nwk2, q20);
+        if (WANT_DX) {{ dx1_0 = __hfma2(nwk2, vx, dx1_0); dx1_1 = __hfma2(nwk2, vy, dx1_1); dx1_2 = __hfma2(nwk2, vz, dx1_2); }} }}
+      g_x = __hfma2(w_xx, xx, g_x); g_y = __hfma2(w_xx, xy, g_y); g_z = __hfma2(w_xx, xz, g_z);
+      if (WANT_DX) {{ dx1_0 = __hfma2(w_xx, nx, dx1_0); dx1_1 = __hfma2(w_xx, ny, dx1_1); dx1_2 = __hfma2(w_xx, nz, dx1_2); }}
+      __half2 q30, q31, q32, q33, q40, q41, q42, q43;
+      unpack_q(s_q4[3 * C2 + cp], q30, q31, q32, q33);
+      unpack_q(s_q4[4 * C2 + cp], q40, q41, q42, q43);
+      {{ __half2 w, dws; loup_lp4_eval_wdw_h2(__ldg(pt4 + 6 * C2 + cp), h_s, h_sr, h_2sr, lp_s1, w, dws);
+        const __half2 qzz = __hneg2(__hadd2(q30, q33));
+        const __half2 vx = __hfma2(q30, nx, __hfma2(q31, ny, __hmul2(q32, nz)));
+        const __half2 vy = __hfma2(q31, nx, __hfma2(q33, ny, __hmul2(q40, nz)));
+        const __half2 vz = __hfma2(q32, nx, __hfma2(q40, ny, __hmul2(qzz, nz)));
+        r_acc = __hfma2(dws, __hfma2(xx, vx, __hfma2(xy, vy, __hmul2(xz, vz))), r_acc);
+        if (WANT_DX) {{ dx1_0 = __hfma2(w, vx, dx1_0); dx1_1 = __hfma2(w, vy, dx1_1); dx1_2 = __hfma2(w, vz, dx1_2); }}
+        Kxx = __hfma2(w, q30, Kxx); Kxy = __hfma2(w, q31, Kxy); Kxz = __hfma2(w, q32, Kxz); Kyy = __hfma2(w, q33, Kyy); Kyz = __hfma2(w, q40, Kyz); }}
+      __half2 q50, q51, q52, q53;
+      unpack_q(s_q4[5 * C2 + cp], q50, q51, q52, q53);
+      {{ __half2 w, dws; loup_lp4_eval_wdw_h2(__ldg(pt4 + 9 * C2 + cp), h_s, h_sr, h_2sr, lp_s1, w, dws);
+        const __half2 q7 = __hneg2(__hadd2(q41, q50)), q8 = __hneg2(__hadd2(q42, q52));
+        const __half2 Qxx = __hfma2(q41, nx, __hfma2(q42, ny, __hmul2(q43, nz)));
+        const __half2 Qxy = __hfma2(q42, nx, __hfma2(q50, ny, __hmul2(q51, nz)));
+        const __half2 Qxz = __hfma2(q43, nx, __hfma2(q51, ny, __hmul2(q7, nz)));
+        const __half2 Qyy = __hfma2(q50, nx, __hfma2(q52, ny, __hmul2(q53, nz)));
+        const __half2 Qyz = __hfma2(q51, nx, __hfma2(q53, ny, __hmul2(q8, nz)));
+        const __half2 Qzz = __hneg2(__hadd2(Qxx, Qyy));
+        const __half2 vx = __hfma2(Qxx, nx, __hfma2(Qxy, ny, __hmul2(Qxz, nz)));
+        const __half2 vy = __hfma2(Qxy, nx, __hfma2(Qyy, ny, __hmul2(Qyz, nz)));
+        const __half2 vz = __hfma2(Qxz, nx, __hfma2(Qyz, ny, __hmul2(Qzz, nz)));
+        r_acc = __hfma2(dws, __hfma2(xx, vx, __hfma2(xy, vy, __hmul2(xz, vz))), r_acc);
+        const __half2 w2 = __hmul2(c_two, w);
+        if (WANT_DX) {{ dx1_0 = __hfma2(w, vx, dx1_0); dx1_1 = __hfma2(w, vy, dx1_1); dx1_2 = __hfma2(w, vz, dx1_2); }}
+        Kxx = __hfma2(w2, Qxx, Kxx); Kxy = __hfma2(w2, Qxy, Kxy); Kxz = __hfma2(w2, Qxz, Kxz); Kyy = __hfma2(w2, Qyy, Kyy); Kyz = __hfma2(w2, Qyz, Kyz);
+        const __half2 Kzz = __hneg2(__hadd2(Kxx, Kyy));
+        g_x = __hfma2(Kxx, xx, __hfma2(Kxy, xy, __hfma2(Kxz, xz, g_x)));
+        g_y = __hfma2(Kxy, xx, __hfma2(Kyy, xy, __hfma2(Kyz, xz, g_y)));
+        g_z = __hfma2(Kxz, xx, __hfma2(Kyz, xy, __hfma2(Kzz, xz, g_z))); }}
+      if (WANT_DX) {{
+        const float isq = s_inv_scq;
+        const float2 d0 = __half22float2(dx1_0), d1 = __half22float2(dx1_1), d2 = __half22float2(dx1_2);
+        const int c0 = cp * 2;
+        atomicAdd(dx1_p + ((int64_t)snd * 3 + 0) * C + c0 + 0, d0.x * isq);
+        atomicAdd(dx1_p + ((int64_t)snd * 3 + 0) * C + c0 + 1, d0.y * isq);
+        atomicAdd(dx1_p + ((int64_t)snd * 3 + 1) * C + c0 + 0, d1.x * isq);
+        atomicAdd(dx1_p + ((int64_t)snd * 3 + 1) * C + c0 + 1, d1.y * isq);
+        atomicAdd(dx1_p + ((int64_t)snd * 3 + 2) * C + c0 + 0, d2.x * isq);
+        atomicAdd(dx1_p + ((int64_t)snd * 3 + 2) * C + c0 + 1, d2.y * isq);
+      }}
+      const __half2 x0 = __float22half2_rn(__ldg(x0_f2 + (int64_t)snd * C2 + cp));
+      __half2 dx0_acc = c_zero, r0_acc = c_zero;
+      __half2 q60, q61, q62, q63;
+      unpack_q(s_q4[6 * C2 + cp], q60, q61, q62, q63);
+      {{ __half2 w, dws; loup_lp4_eval_wdw_h2(__ldg(pt4 + 0 * C2 + cp), h_s, h_sr, h_2sr, lp_s1, w, dws);
+        if (WANT_DX) dx0_acc = __hfma2(w, q60, dx0_acc);
+        r0_acc = __hfma2(dws, q60, r0_acc); }}
+      {{ __half2 w, dws; loup_lp4_eval_wdw_h2(__ldg(pt4 + 2 * C2 + cp), h_s, h_sr, h_2sr, lp_s1, w, dws);
+        const __half2 h = __hfma2(q61, nx, __hfma2(q62, ny, __hmul2(q63, nz))), wx = __hmul2(w, x0);
+        g_x = __hfma2(wx, q61, g_x); g_y = __hfma2(wx, q62, g_y); g_z = __hfma2(wx, q63, g_z);
+        if (WANT_DX) dx0_acc = __hfma2(w, h, dx0_acc);
+        r0_acc = __hfma2(dws, h, r0_acc); }}
+      __half2 q70, q71, q72, q73, q80, q81, q82, q83;
+      unpack_q(s_q4[7 * C2 + cp], q70, q71, q72, q73);
+      unpack_q(s_q4[8 * C2 + cp], q80, q81, q82, q83);
+      {{ __half2 w, dws; loup_lp4_eval_wdw_h2(__ldg(pt4 + 5 * C2 + cp), h_s, h_sr, h_2sr, lp_s1, w, dws);
+        const __half2 qzz = __hneg2(__hadd2(q70, q73));
+        const __half2 vx = __hfma2(q70, nx, __hfma2(q71, ny, __hmul2(q72, nz)));
+        const __half2 vy = __hfma2(q71, nx, __hfma2(q73, ny, __hmul2(q80, nz)));
+        const __half2 vz = __hfma2(q72, nx, __hfma2(q80, ny, __hmul2(qzz, nz)));
+        const __half2 h = __hfma2(nx, vx, __hfma2(ny, vy, __hmul2(nz, vz))), wx = __hmul2(c_two, __hmul2(w, x0));
+        g_x = __hfma2(wx, vx, g_x); g_y = __hfma2(wx, vy, g_y); g_z = __hfma2(wx, vz, g_z);
+        if (WANT_DX) dx0_acc = __hfma2(w, h, dx0_acc);
+        r0_acc = __hfma2(dws, h, r0_acc); }}
+      __half2 q90, q91, q92, q93;
+      unpack_q(s_q4[9 * C2 + cp], q90, q91, q92, q93);
+      {{ __half2 w, dws; loup_lp4_eval_wdw_h2(__ldg(pt4 + 8 * C2 + cp), h_s, h_sr, h_2sr, lp_s1, w, dws);
+        const __half2 xxzz = __hsub2(__hmul2(nx, nx), __hmul2(nz, nz));
+        const __half2 yyzz = __hsub2(__hmul2(ny, ny), __hmul2(nz, nz));
+        const __half2 x2y = __hmul2(c_two, __hmul2(nx, ny));
+        const __half2 x2z = __hmul2(c_two, __hmul2(nx, nz));
+        const __half2 y2z = __hmul2(c_two, __hmul2(ny, nz));
+        const __half2 q7 = __hneg2(__hadd2(q81, q90)), q8 = __hneg2(__hadd2(q82, q92));
+        const __half2 vx = __hfma2(q81, xxzz, __hfma2(q90, yyzz, __hfma2(q82, x2y, __hfma2(q83, x2z, __hmul2(q91, y2z)))));
+        const __half2 vy = __hfma2(q82, xxzz, __hfma2(q92, yyzz, __hfma2(q90, x2y, __hfma2(q91, x2z, __hmul2(q93, y2z)))));
+        const __half2 vz = __hfma2(q83, xxzz, __hfma2(q93, yyzz, __hfma2(q91, x2y, __hfma2(q7, x2z, __hmul2(q8, y2z)))));
+        const __half2 h = __hfma2(nx, vx, __hfma2(ny, vy, __hmul2(nz, vz))), wx = __hmul2(__float2half2_rn(3.0f), __hmul2(w, x0));
+        g_x = __hfma2(wx, vx, g_x); g_y = __hfma2(wx, vy, g_y); g_z = __hfma2(wx, vz, g_z);
+        if (WANT_DX) dx0_acc = __hfma2(w, h, dx0_acc);
+        r0_acc = __hfma2(dws, h, r0_acc); }}
+      r_acc = __hfma2(x0, r0_acc, r_acc);
+      if (WANT_DX) {{
+        const float isq = s_inv_scq;
+        const float2 d0 = __half22float2(dx0_acc);
+        const int c0 = cp * 2;
+        atomicAdd(dx0_p + (int64_t)snd * C + c0 + 0, d0.x * isq);
+        atomicAdd(dx0_p + (int64_t)snd * C + c0 + 1, d0.y * isq);
+      }}
+    }}
+    const float2 fx_p = __half22float2(g_x), fy_p = __half22float2(g_y), fz_p = __half22float2(g_z), fr_p = __half22float2(r_acc);
+    float pull_Gx = fx_p.x + fx_p.y, pull_Gy = fy_p.x + fy_p.y, pull_Gz = fz_p.x + fz_p.y, pull_R = fr_p.x + fr_p.y;
+{FOLD4}
+    if (lane == 0) {{
+      const float4 vl = __ldg(vec_len + e);
+      const float ux = sh_perm ? vl.y : vl.x, uy = sh_perm ? vl.z : vl.y, uz = sh_perm ? vl.x : vl.z;
+      const float inv_d = 1.0f / (vl.w > loup::EPS_SH ? vl.w : loup::EPS_SH);
+      const float nx_f = ux * inv_d, ny_f = uy * inv_d, nz_f = uz * inv_d;
+      int64_t slab;
+      float t, sxi;
+      if constexpr (PRELOC) {{
+        slab = (int64_t)__ldg(act_slab + e);
+        const float2 tsx = __ldg(act_t_sx + e);
+        t = tsx.x; sxi = fabsf(tsx.y);
+      }} else {{
+        int iv;
+        locate_spline(grid, vl.w, iv, t, sxi);
+        const int pr = loup::table_pair(pair_sym, species[snd], sa, S);
+        slab = (int64_t)pr * I + iv;
+      }}
+      float ddens = 0.0f;
+      if (dD && dD1_r != 0.0f) {{
+        const float4 dc = __ldg(density_table + slab);
+        ddens = fmaf(t, fmaf(3.0f * dc.w, t, 2.0f * dc.z), dc.y) * sxi;
+      }}
+      const float isq = s_inv_scq;
+      pull_Gx *= isq; pull_Gy *= isq; pull_Gz *= isq;
+      const float fn = pull_Gx * nx_f + pull_Gy * ny_f + pull_Gz * nz_f;
+      const float rad = fmaf(pull_R, sxi * lp_s1 * isq, dD1_r * ddens);
+      float fx = fmaf(nx_f, rad - fn * inv_d, pull_Gx * inv_d);
+      float fy = fmaf(ny_f, rad - fn * inv_d, pull_Gy * inv_d);
+      float fz = fmaf(nz_f, rad - fn * inv_d, pull_Gz * inv_d);
+      if (sh_perm) {{ const float tx = fx, ty = fy, tz = fz; fx = tz; fy = tx; fz = ty; }}
+      if (dvec_assign) {{
+{EDGE_DVEC_SET}
+      }} else {{
+{EDGE_DVEC_RED}
+      }}
+    }}
+  }}
+}}
+#endif  // LOUP_CONV_TABLE_FP32
+"""
+
 # products: loupmd/export/gen_product.py (emit_product, shared with loupmd/export/generic.py)
 
 
@@ -1566,9 +3164,9 @@ const GProdH2Kernels* find_gprod_h2(const char* sig) {
 // (0: one receiver/block paired, 1: unpaired, 2: five receivers/640-thread block via bar.sync). On HIP only R = 1
 // variants (0 and 1) are enabled so partial named barriers are never used.
 #if defined(LOUP_HIP)
-int conv_fwd_variants(int lx, int C) { return (lx == 1 && C == 128) ? 2 : 1; }
+int conv_fwd_variants(int lx, int C, int fwd_mode) { (void)fwd_mode; return (lx == 1 && C == 128) ? 2 : 1; }
 #else
-int conv_fwd_variants(int lx, int C) { return (lx == 1 && C == 128) ? 3 : 1; }
+int conv_fwd_variants(int lx, int C, int fwd_mode) { return (lx == 1 && C == 128) ? (fwd_mode == 1 ? 4 : 3) : 1; }
 #endif
 
 // S141: on sm_120 the pruned five-receiver forward runs at the 16 KB shared-memory configuration (carveout 10%): with
@@ -1586,6 +3184,42 @@ static void pruned_r5_carveout() {
             check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1s<5, false, 640, false, 128>,
                                             cudaFuncAttributePreferredSharedMemoryCarveout, 10));
         }
+        return true;
+    }();
+    (void)done;
+#endif
+}
+
+// Plan 1A / Phase 2: gconv_fwd_L1_sparse R=5 drops static shared memory to 14,112 B (< 16 KB),
+// unlocking the 16 KB SMEM / +16 KB L1 cache carveout for both unpaired (var 2) and paired (var 3).
+static void sparse_r5_carveout() {
+#if !defined(LOUP_HIP)
+    const char* e = std::getenv("LOUP_SPARSE_CARVEOUT");
+    if (e && e[0] == '0') return;
+    static const bool done = [] {
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, false, 640, true, 128, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, false, 640, false, 128, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, true, 640, true, 128, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse<5, true, 640, false, 128, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        return true;
+    }();
+    (void)done;
+#endif
+}
+
+static void sparse_lp_r5_carveout() {
+#if !defined(LOUP_HIP) && !defined(LOUP_CONV_TABLE_FP32)
+    const char* e = std::getenv("LOUP_SPARSE_CARVEOUT");
+    if (e && e[0] == '0') return;
+    static const bool done = [] {
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse_lp<5, false, 640, true, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse_lp<5, false, 640, false, 1>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
         return true;
     }();
     (void)done;
@@ -1696,7 +3330,7 @@ void launch_conv_fwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
                      const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
                      bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,
                      float* const* x, float* const* mid, float* D, int var, float* const* zx, bool prune,
-                     const ConvJit* jit) {
+                     const ConvJit* jit, int fwd_mode) {
     // S99: zx (nullable) = the layer's x gradient rows, zeroed by the (first) forward kernel of each receiver
     float* z0 = zx ? zx[0] : nullptr;
     float* z1 = (zx && lx >= 1) ? zx[1] : nullptr;
@@ -1724,6 +3358,35 @@ void launch_conv_fwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
         if (prune) {
             if (C == 128 && var == 2 && !gen) pruned_r5_carveout();
             LOUP_LAUNCH_FWD_L1(gconv_fwd_L1s)
+        } else if (fwd_mode == 1 && C == 128 && !gen) {
+#if !defined(LOUP_HIP)
+            if (var == 3) {
+                sparse_r5_carveout();
+                auto fn = preloc ? gconv_fwd_L1_sparse<5, true, 640, true, 128, 1>
+                                 : gconv_fwd_L1_sparse<5, true, 640, false, 128, 1>;
+                fn<<<(N + 4) / 5, 640, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp,
+                                                packed, dens, bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3],
+                                                D, z0, z1);
+            } else if (var == 2) {
+                sparse_r5_carveout();
+                auto fn = preloc ? gconv_fwd_L1_sparse<5, false, 640, true, 128, 1>
+                                 : gconv_fwd_L1_sparse<5, false, 640, false, 128, 1>;
+                fn<<<(N + 4) / 5, 640, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp,
+                                                packed, dens, bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3],
+                                                D, z0, z1);
+            } else
+#endif
+            if (var == 1) {
+                auto fn = preloc ? gconv_fwd_L1_sparse<1, false, 128, true, 128, 6>
+                                 : gconv_fwd_L1_sparse<1, false, 128, false, 128, 6>;
+                fn<<<N, 128, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens,
+                                      bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);
+            } else {
+                auto fn = preloc ? gconv_fwd_L1_sparse<1, true, 128, true, 128, 5>
+                                 : gconv_fwd_L1_sparse<1, true, 128, false, 128, 5>;
+                fn<<<N, 128, 0, st>>>(N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens,
+                                      bias_shift, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);
+            }
         } else {
             LOUP_LAUNCH_FWD_L1(gconv_fwd_L1)
         }
@@ -1771,7 +3434,7 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
                      bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,
                      float* const* x, float* const* dmid, const float* dD, float* const* dx, bool want_dx,
                      float* edge_dvec, bool dvec_assign, bool prune, const ConvJit* jit, bool sender_ok, bool small_edges, bool use_planes,
-                     const float4* expanded) {
+                     const float4* expanded, int bwd_mode) {
     const bool gen = conv_generic_forced();
     const void* jb0 = jit ? jit->bwd[0][want_dx ? 1 : 0][preloc ? 1 : 0] : nullptr;
     const void* jb1 = jit ? jit->bwd[1][want_dx ? 1 : 0][preloc ? 1 : 0] : nullptr;
@@ -1806,15 +3469,24 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
         } else if (small_edges && C == 128 && want_dx && preloc && !gen) {
             // Eight blocks load the same receiver derivative and visit disjoint edges. Each edge
             // has one owner for its force and uses the existing atomic sender accumulation.
-            gconv_bwd_L1<true, 128, true, 8><<<dim3(N, 8), 256, 128 * 44 * sizeof(float), st>>>(
+            const auto kernel = (bwd_mode == 1) ? gconv_bwd_L1_comb<true, 128, true, 8>
+                                                : gconv_bwd_L1<true, 128, true, 8>;
+            kernel<<<dim3(N, 8), 256, 128 * 44 * sizeof(float), st>>>(
                 N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
                 x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
         } else if (use_planes && C == 128 && want_dx && preloc && !gen) {
-            const auto kernel = expanded ? gconv_bwd_planes<true, 128, true, true>
-                                         : gconv_bwd_planes<true, 128, true, false>;
+            const auto kernel = (bwd_mode == 1)
+                ? (expanded ? gconv_bwd_planes_comb<true, 128, true, true>
+                            : gconv_bwd_planes_comb<true, 128, true, false>)
+                : (expanded ? gconv_bwd_planes<true, 128, true, true>
+                            : gconv_bwd_planes<true, 128, true, false>);
             kernel<<<N, 256, 128 * 40 * sizeof(float), st>>>(
                 N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
                 x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, expanded);
+        } else if (bwd_mode == 1 && C == 128 && want_dx && preloc && !gen) {
+            gconv_bwd_L1_comb<true, 128, true, 1><<<N, 256, 128 * 44 * sizeof(float), st>>>(
+                N, C, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, packed, dens, bias_shift,
+                x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
         } else {
             LOUP_LAUNCH_BWD_L1(gconv_bwd_L1, 44)
         }
@@ -1841,6 +3513,83 @@ void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const 
                     act_t_sx, sp, packed, dens, bias_shift, x[0], x[1], x[2], dmid[0], dmid[1], dmid[2], dmid[3],
                     nullptr, dx[0], dx[1], dx[2], edge_dvec);
     }
+}
+
+void launch_conv_fwd_lp(cudaStream_t st, int N, int S, int I, const SplineGrid& sg, int perm, int psym,
+                        const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
+                        bool preloc, const int* sp, const uint2* lp_table, const uint4* lp_table4,
+                        const float4* dens, float lp_s1, float lp_s2, float lp_r21, float* const* x,
+                        float* const* mid, float* D, int var, float* const* zx, int lp_mode) {
+#ifndef LOUP_CONV_TABLE_FP32
+    float* z0 = zx ? zx[0] : nullptr;
+    float* z1 = zx ? zx[1] : nullptr;
+    if (lp_mode == 3 && lp_table4) {
+        auto fn = preloc ? gconv_fwd_L1_sparse_h2<4, true> : gconv_fwd_L1_sparse_h2<4, false>;
+        fn<<<N, 256, 0, st>>>(N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table4, dens,
+                              lp_s1, lp_r21, reinterpret_cast<const float2*>(x[0]),
+                              reinterpret_cast<const float2*>(x[1]), reinterpret_cast<float2*>(mid[0]),
+                              reinterpret_cast<float2*>(mid[1]), reinterpret_cast<float2*>(mid[2]),
+                              reinterpret_cast<float2*>(mid[3]), D, z0, z1);
+        return;
+    }
+#if !defined(LOUP_HIP)
+    if (var == 2) {
+        sparse_lp_r5_carveout();
+        auto fn = preloc ? gconv_fwd_L1_sparse_lp<5, false, 640, true, 1>
+                         : gconv_fwd_L1_sparse_lp<5, false, 640, false, 1>;
+        fn<<<(N + 4) / 5, 640, 0, st>>>(N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table, dens,
+                                        lp_s1, lp_s2, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);
+    } else
+#endif
+    if (var == 1) {
+        auto fn = preloc ? gconv_fwd_L1_sparse_lp<1, false, 128, true, 5>
+                         : gconv_fwd_L1_sparse_lp<1, false, 128, false, 5>;
+        fn<<<N, 128, 0, st>>>(N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table, dens,
+                              lp_s1, lp_s2, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);
+    } else {
+        auto fn = preloc ? gconv_fwd_L1_sparse_lp<1, true, 128, true, 5>
+                         : gconv_fwd_L1_sparse_lp<1, true, 128, false, 5>;
+        fn<<<N, 128, 0, st>>>(N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table, dens,
+                              lp_s1, lp_s2, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);
+    }
+#else
+    (void)st; (void)N; (void)S; (void)I; (void)sg; (void)perm; (void)psym; (void)rp; (void)snd; (void)vl;
+    (void)act_slab; (void)act_t_sx; (void)preloc; (void)sp; (void)lp_table; (void)lp_table4; (void)dens;
+    (void)lp_s1; (void)lp_s2; (void)lp_r21; (void)x; (void)mid; (void)D; (void)var; (void)zx; (void)lp_mode;
+    throw std::runtime_error("launch_conv_fwd_lp unavailable in LOUP_CONV_TABLE_FP32 build");
+#endif
+}
+
+void launch_conv_bwd_lp(cudaStream_t st, int N, int S, int I, const SplineGrid& sg, int perm, int psym,
+                        const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
+                        bool preloc, const int* sp, const uint2* lp_table, const uint4* lp_table4,
+                        const float4* dens, float lp_s1, float lp_s2, float lp_r21, float* const* x,
+                        float* const* dmid, const float* dD, float* const* dx, bool want_dx, float* edge_dvec,
+                        bool dvec_assign, int lp_mode) {
+#ifndef LOUP_CONV_TABLE_FP32
+    auto pick = [&](auto f_p, auto f_n) { return preloc ? f_p : f_n; };
+    if (lp_mode >= 2 && lp_table4) {
+        auto fn = want_dx ? pick(gconv_bwd_planes_comb_h2<true, true>, gconv_bwd_planes_comb_h2<true, false>)
+                          : pick(gconv_bwd_planes_comb_h2<false, true>, gconv_bwd_planes_comb_h2<false, false>);
+        // 10 planes * 64 channel-pairs * 16 B (uint4 = 4 half2) = 10,240 B dynamic SMEM (half of FP32!)
+        fn<<<N, 256, 10 * 64 * sizeof(uint4), st>>>(
+            N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table4, dens, lp_s1, lp_r21,
+            reinterpret_cast<const float2*>(x[0]), reinterpret_cast<const float2*>(x[1]),
+            dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
+    } else {
+        auto fn = want_dx ? pick(gconv_bwd_planes_comb_lp<true, true>, gconv_bwd_planes_comb_lp<true, false>)
+                          : pick(gconv_bwd_planes_comb_lp<false, true>, gconv_bwd_planes_comb_lp<false, false>);
+        fn<<<N, 256, 128 * 40 * sizeof(float), st>>>(
+            N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table, dens, lp_s1, lp_s2,
+            x[0], x[1], dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
+    }
+#else
+    (void)st; (void)N; (void)S; (void)I; (void)sg; (void)perm; (void)psym; (void)rp; (void)snd; (void)vl;
+    (void)act_slab; (void)act_t_sx; (void)preloc; (void)sp; (void)lp_table; (void)lp_table4; (void)dens;
+    (void)lp_s1; (void)lp_s2; (void)lp_r21; (void)x; (void)dmid; (void)dD; (void)dx; (void)want_dx;
+    (void)edge_dvec; (void)dvec_assign; (void)lp_mode;
+    throw std::runtime_error("launch_conv_bwd_lp unavailable in LOUP_CONV_TABLE_FP32 build");
+#endif
 }
 
 void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, int C, float* const* m, const float* D,
@@ -2031,7 +3780,8 @@ def main():
 
     sh16_src = cache.get("sh16")
     conv_parts = cache.get("conv")
-    if sh16_src is None or conv_parts is None:
+    conv_lp_src = cache.get("conv_lp")
+    if sh16_src is None or conv_parts is None or conv_lp_src is None:
         _ensure_imports()
         sh16_src = sh16_grad_source()
         conv_parts = []
@@ -2047,8 +3797,13 @@ def main():
                 conv_parts.append(emit_conv_bwd_lp(1, l3s=(0,), name="gconv_bwd_L1s", qs_name="kGconvBwdL1sQS"))
                 conv_parts.append(emit_conv_bwd_l1s_sender())  # S135
                 conv_parts.append(emit_conv_bwd_lp(1, name="gconv_bwd_planes", planes=True))
+                conv_parts.append(emit_conv_fwd_L1_sparse())  # Plan 1A
+                conv_parts.append(emit_conv_bwd_lp(1, name="gconv_bwd_planes_comb", planes=True, combine_k=True))  # Plan 1B
+                conv_parts.append(emit_conv_bwd_lp(1, name="gconv_bwd_L1_comb", combine_k=True, trace_free_p8=True))  # Phase 2 non-plane 1B + trace-free Path 8
+        conv_lp_src = emit_conv_l1_lp_kernels()
         cache["sh16"] = sh16_src
         cache["conv"] = conv_parts
+        cache["conv_lp"] = conv_lp_src
         dirty_emit = True
 
     mc_emit = cache.setdefault("models", {})
@@ -2160,19 +3915,30 @@ def main():
         "                     const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,",
         "                     bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,",
         "                     float* const* x, float* const* mid, float* D, int var = 0, float* const* zx = nullptr,",
-        "                     bool prune = false, const ConvJit* jit = nullptr);",
+        "                     bool prune = false, const ConvJit* jit = nullptr, int fwd_mode = 0);",
         "// JIT_DESIGN.md stage 2: whether the launchers run the run-time-width branch for a layer (forward / backward), the",
         "// branch that takes ConvJit kernels",
         "bool conv_fwd_generic(int lx, int C);",
         "bool conv_bwd_generic(int lx, int C, bool prune);",
-        "int conv_fwd_variants(int lx, int C);",
+        "int conv_fwd_variants(int lx, int C, int fwd_mode = 0);",
         "void launch_conv_bwd(int lx, cudaStream_t st, int N, int C, int S, int I, const SplineGrid& sg, int perm, int psym,",
         "                     const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,",
         "                     bool preloc, const int* sp, const uint2* packed, const float4* dens, unsigned bias_shift,",
         "                     float* const* x, float* const* dmid, const float* dD, float* const* dx, bool want_dx,",
         "                     float* edge_dvec, bool dvec_assign, bool prune = false, const ConvJit* jit = nullptr,",
         "                     bool sender_ok = true, bool small_edges = false, bool use_planes = false,",
-        "                     const float4* expanded = nullptr);",
+        "                     const float4* expanded = nullptr, int bwd_mode = 0);",
+        "void launch_conv_fwd_lp(cudaStream_t st, int N, int S, int I, const SplineGrid& sg, int perm, int psym,",
+        "                        const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,",
+        "                        bool preloc, const int* sp, const uint2* lp_table, const uint4* lp_table4,",
+        "                        const float4* dens, float lp_s1, float lp_s2, float lp_r21, float* const* x,",
+        "                        float* const* mid, float* D, int var, float* const* zx, int lp_mode);",
+        "void launch_conv_bwd_lp(cudaStream_t st, int N, int S, int I, const SplineGrid& sg, int perm, int psym,",
+        "                        const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,",
+        "                        bool preloc, const int* sp, const uint2* lp_table, const uint4* lp_table4,",
+        "                        const float4* dens, float lp_s1, float lp_s2, float lp_r21, float* const* x,",
+        "                        float* const* dmid, const float* dD, float* const* dx, bool want_dx, float* edge_dvec,",
+        "                        bool dvec_assign, int lp_mode);",
         "void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, int C, float* const* m, const float* D,",
         "                 const float* w, int64_t w_stride, const int* sp, float* const* y_or_g, float* const* dm, float* dD,",
         "                 const float* ro_w = nullptr, double* energy = nullptr);",
@@ -2205,6 +3971,7 @@ def main():
         '#include "generated_conv.cuh"',
         "",
         _STORE_H2,
+        conv_lp_src,
     ] + prod_parts + [
         "static const GProdKernels kGProd[] = {",
     ]
