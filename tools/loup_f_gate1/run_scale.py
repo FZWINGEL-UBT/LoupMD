@@ -11,7 +11,8 @@ No test heads, no timing. A finite trained result that is worse than
 epoch 0 is VALID: it is recorded with improved=false, not rejected.
 
 Preset (same geometry/config as the hybrid screen, S1-B/P14): sw-mode 2,
-coll 0, zbl 1, basis r^2 warp 0/0, rc 4.2/5.2, tail 0/5.5, H1 64, H-exp 16,
+coll 0, zbl <mode> (default 1; 2 = C^2 shifted ZBL V4), basis r^2 warp 0/0,
+rc 4.2/5.2, tail 0/5.5, H1 64, H-exp 16,
 EMA 0.98, lr 0.003 -> 0.0001, wE/wF/wS 1/20/5. --save-ckpt keeps the final
 checkpoint and --save-best the best-valid one (over evaluated epochs,
 including the last), as separate files.
@@ -19,7 +20,7 @@ including the last), as separate files.
 Usage:
   python3 run_scale.py --train TRAIN.xyz --valid VALID.xyz --head dft \
       --out OUTDIR [--seed N] [--epochs 24] [--batch 32] \
-      [--eval-every 4] [--regime 0|1] \
+      [--eval-every 4] [--regime 0|1] [--zbl 0|1|2] \
       [--init-trunk CKPT --init-head HEAD=SRC_HEAD] [--bin PATH]
 Warm start is a matched pair: --init-trunk CKPT plus --init-head whose
 DST must equal --head (trainer clones SRC_HEAD weights into the new head).
@@ -36,7 +37,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from run_screen import (GEOMETRY, LR, LR_FINAL, WEIGHTS, basis_flags,
+from run_screen import (geometry, LR, LR_FINAL, WEIGHTS, basis_flags,
                         count_extxyz_frames, prepare_outdir, sha256_of)
 
 EPOCH_RE = re.compile(
@@ -89,6 +90,9 @@ def main(argv=None):
                          "the last epoch")
     ap.add_argument("--regime", type=int, choices=(0, 1), default=0,
                     help="--s1-regime: 0=RegA, 1=pair-gated shared basis")
+    ap.add_argument("--zbl", type=int, choices=(0, 1, 2), default=1,
+                    help="native --zbl mode: 0/1 unchanged, "
+                         "2 = C^2 shifted ZBL V4 (default 1)")
     ap.add_argument("--init-trunk", default=None,
                     help="warm-start checkpoint (requires --init-head)")
     ap.add_argument("--init-head", default=None,
@@ -151,7 +155,7 @@ def main(argv=None):
         "--s1-kind", "1", "--s1-regime", str(args.regime),
         "--p-dim", "14", "--sw-mode", "2", "--coll", "0",
         "--tail-k", "0", "--tail-rc", "5.5",
-    ] + basis_flags("sto") + GEOMETRY + [   # hybrid-identical r^2 preset
+    ] + basis_flags("sto") + geometry(zbl=args.zbl) + [   # r^2 preset
         "--epochs", str(args.epochs), "--batch", str(args.batch),
         "--eval-every", str(args.eval_every),
         "--lr", LR, "--lr-final", LR_FINAL, "--ema", "0.98",
@@ -165,6 +169,7 @@ def main(argv=None):
 
     summary = {
         "head": args.head, "seed": args.seed, "regime": args.regime,
+        "zbl": args.zbl,
         "epochs": args.epochs, "batch": args.batch,
         "eval_every": args.eval_every,
         "train": str(args.train), "valid": str(args.valid),
@@ -183,7 +188,7 @@ def main(argv=None):
         json.dump(summary, f, indent=2, sort_keys=True)
 
     print(f"[run ] head={args.head} seed={args.seed} regime={args.regime} "
-          f"epochs={args.epochs} batch={args.batch}")
+          f"zbl={args.zbl} epochs={args.epochs} batch={args.batch}")
     print("       " + shlex.join(fit_argv))
     spawn_error = None
     rc = None

@@ -85,7 +85,8 @@ from pathlib import Path
 # Fixed recipe constants (identical across matrix/hybrid/shared/ridge).
 # Geometry/H/switches match the loup_f_model.cuh defaults and the ridge
 # defaults exactly, and are passed explicitly on every fit for parity:
-# rc1=4.2 rc2=5.2 zbl=1 H1=64 H-exp=16 sw-mode=2 (SW_ARITH) s1-regime=0.
+# rc1=4.2 rc2=5.2 zbl=geometry(zbl) (screen/ridge fixed at default 1)
+# H1=64 H-exp=16 sw-mode=2 (SW_ARITH) s1-regime=0.
 # --------------------------------------------------------------------------
 BATCH = 4
 LR = "0.003"
@@ -94,7 +95,9 @@ EMA = "0.95"
 WEIGHTS = ("1", "20", "5")          # wE wF wS
 # (--sw-mode/--s1-regime are added once by trainer_common so controls can
 # override them without duplicating CLI args.)
-GEOMETRY = ["--zbl", "1", "--rc1", "4.2", "--rc2", "5.2",
+def geometry(zbl=1):
+    """Geometry/H flag block, spelled once; screen/ridge keep zbl=1."""
+    return ["--zbl", str(zbl), "--rc1", "4.2", "--rc2", "5.2",
             "--H1", "64", "--H-exp", "16"]
 WARPED_CHEMISTRIES = {"water", "n3tbu"}
 MATRIX_SEED = 42
@@ -131,7 +134,7 @@ def trainer_common(seed, epochs, s1_kind, p_dim, basis, *,
     return (["--s1-kind", str(s1_kind), "--p-dim", str(p_dim),
              "--coll", coll, "--sw-mode", sw_mode,
              "--s1-regime", s1_regime]
-            + basis + GEOMETRY
+            + basis + geometry()
             + ["--tail-k", "0", "--tail-rc", "5.5",
                "--epochs", str(epochs), "--batch", str(BATCH),
                "--eval-every", str(epochs),
@@ -383,9 +386,8 @@ def cmd_matrix(args, bins):
               "--epochs", str(MATRIX_EPOCHS), "--batch", str(BATCH),
               "--seed", str(MATRIX_SEED), "--s1-kind", "1",
               "--s1-regime", "0", "--p-dim", "16", "--coll", "1",
-              "--sw-mode", "2", "--zbl", "1", "--H1", "64", "--H-exp", "16",
-              "--rc1", "4.2", "--rc2", "5.2"]
-             + basis
+              "--sw-mode", "2"]
+             + geometry() + basis
              + ["--lr", LR, "--lr-final", LR_FINAL, "--ema", EMA,
                 "--wE", WEIGHTS[0], "--wF", WEIGHTS[1], "--wS", wS_val,
                 "--save-ckpt", str(rckpt)])
