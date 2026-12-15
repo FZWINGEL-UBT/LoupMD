@@ -194,9 +194,11 @@ struct GenericLayer {
         float* W = nullptr;
     };
     std::vector<YTerm> x_extra[3], sc_extra[3];
-    // l = 0 long-range hidden fold species-table biases ([S, C_x] for x[0], [S, C_out] for first unfolded hout[0])
+    // l = 0 long-range hidden fold species-table biases ([S, C_x] for x[0], [S, C_out] for first unfolded hout[0],
+    // and [S] per-species constant energy when folded layers carry linear readouts)
     float* x_bias_table = nullptr;
     float* sc_bias_table = nullptr;
+    float* ro_bias_table = nullptr;
     // Node features (GenericModel::prepare_features): what the fused paths never upload, on the host from load until
     // the first features pass uploads it. ro_folded: W_p[0] and W_sc[0] (composed into ro_W1 / ro_W1_sc at load); a
     // fused compact layer (feat_dense: lin_compact and ro_folded, whose kernel drops the channels the readout does not
@@ -2458,7 +2460,7 @@ void GenericModel::setup_lr_fold(const Bundle& b) {
         for (int u = 0; u < nL; ++u) {
             const GenericLayer* Lu = layers_[u];
             if (Lu->lmax_out < l || Lu->C_out != C || Lu->ro_folded) ok = false;
-            if (l == 0 && Lu->readout >= 0) ok = false;
+            if (l == 0 && u < k && Lu->readout > 0) ok = false;
             if (u > 0 && (Lu->lmax_in < l || Lu->C_in != C || (u <= k && Lu->sc_has[l] && Lu->sc_species))) ok = false;
         }
         if (!ok || chain_fold_) continue;
@@ -2510,33 +2512,42 @@ void GenericModel::setup_lr_fold(const Bundle& b) {
                     Ls->sc_bias_table = dc.to_f32(dc.mm(T[s - 1], S_, C, S[s], C), (int64_t)S_ * C, Ls->weights);
             }
         }
-        // mixer and source of each folded layer v: W_p_v B_v; a source block is m-major, (2l + 1) blocks [C, 8]
+        // mixer, source, and (for l = 0) linear readouts of each folded layer v: W_p_v B_v; a source block is m-major,
+        // (2l + 1) blocks [C, 8]
         const int lm = layers_[0]->lmax_out, rows = dimL(l) * C;
-        const double *B = nullptr, *Bs = nullptr;
+        const double *B = nullptr, *Bs = nullptr, *R = nullptr;
         for (int v = k - 1; v >= 0; --v) {
             const std::string t = std::to_string(v);
             const double* M = dc.dup(b.f32("LR.mix_" + t + "_" + std::to_string(l), {C, C}));
             const std::vector<float> src = b.f32("LR.src_" + t, {(lm + 1) * (lm + 1) * C, 8});
             const double* Rv = dc.dup(std::vector<float>(src.begin() + (size_t)l * l * C * 8,
                                                          src.begin() + ((size_t)l * l * C + rows) * 8));
+            const double* ro_v = (l == 0 && layers_[v]->readout == 0) ? dc.dup(b.f32("L" + t + ".ro_w", {C})) : nullptr;
             if (v == k - 1 || !S[v + 1]) {
                 B = M;
                 Bs = Rv;
+                R = ro_v;
             } else {
                 B = dc.mm(S[v + 1], C, C, B, C, M);
                 double* nb = dc.alloc((int64_t)rows * 8);
                 for (int m = 0; m < dimL(l); ++m)
                     dc.mm(S[v + 1], C, C, Bs + (size_t)m * C * 8, 8, Rv + (size_t)m * C * 8, nb + (size_t)m * C * 8);
                 Bs = nb;
+                R = R ? dc.mm(S[v + 1], C, C, R, 1, ro_v) : ro_v;
             }
             double* sv = dc.alloc((int64_t)rows * 8);
             for (int m = 0; m < dimL(l); ++m) dc.mm(P[v], C, C, Bs + (size_t)m * C * 8, 8, nullptr, sv + (size_t)m * C * 8);
             lr_->set_hidden_fold(v, l, dc.to_f32(dc.mm(P[v], C, C, B, C), (int64_t)C * C, layers_[v]->weights),
                                  dc.to_f32(sv, (int64_t)rows * 8, dc.tmp));
+            if (l == 0 && R) {
+                layers_[v]->ro_w = dc.to_f32(dc.mm(P[v], C, C, R, 1), C, layers_[v]->weights);
+                layers_[v]->readout = 0;
+            }
             if (l == 0 && v == 0 && T[0]) {
                 float* fm0_b = dc.to_f32(dc.mm(T[0], S_, C, B, C), (int64_t)S_ * C, layers_[0]->weights);
                 float* qsrc_b = dc.to_f32(dc.mm(T[0], S_, C, Bs, 8), (int64_t)S_ * 8, layers_[0]->weights);
                 lr_->set_hidden_fold_bias(fm0_b, qsrc_b);
+                if (R) layers_[0]->ro_bias_table = dc.to_f32(dc.mm(T[0], S_, C, R, 1), S_, layers_[0]->weights);
             }
         }
         for (int u = 0; u < k; ++u) layers_[u]->hfold[l] = true;
@@ -3627,6 +3638,9 @@ void GenericModel::record(const GenericPassInputs& in) {
             if (!(chain_fold_ && t < n_layers_ - 1))
                 ro_linear_kernel<<<(N + 7) / 8, 256, 0, st>>>(N, Co, L->hout[0], L->ro_w, L->dhout[0], energy, false,
                                                               in.atom_energy);
+            if (L->ro_bias_table && energy != d_energy_sink_)
+                species_energy_kernel<<<(N + 255) / 256, 256, 0, st>>>(N, in.species, L->ro_bias_table, energy,
+                                                                       in.atom_energy);
         } else if (L->readout > 0) {
             const int H = L->ro_H;
             const unsigned gH = (unsigned)(((int64_t)N * H + 255) / 256);
