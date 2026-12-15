@@ -1,0 +1,61 @@
+\section{Numerical Accuracy, Conservation, and Physical MD Validation}
+\label{sec:validation}
+
+\subsection{Default-Path Accuracy and Upstream Electrostatic Stress Verification}
+\label{sec:accuracy_nve}
+
+Speed and capacity are useful only if the engine reproduces the pretrained potential energy surface faithfully under its exact shipped default settings.
+Unlike earlier studies that evaluated long-range models only with reduced-precision paths manually disabled, we validate every supported model family---\mbox{OMAT-0} (small/medium), \mbox{MH-1}, \mbox{OFF24-medium}, \mbox{OMOL-0-XL}, and \mbox{POLAR-1-S/M/L} (both direct and default SPME)---under exact default runtime flags against FP64 PyTorch MACE references (\tabref{tab:accuracy} and \figref{fig:accuracy}a).
+We report both physical absolute errors (energy in \megunit{}, maximum and RMS forces in \mfunit{}, stress in \msunit{}) and ratios relative to native PyTorch FP32--FP64 deviations ($d_q / \max(3 d_q^{32}, \epsilon_q)$ with floors $0.01$~\megunit{}, $10^{-5}$~\funit{}, $10^{-7}$~\sunit{}), avoiding over-reliance on dimensionless ratios alone.
+
+\begin{table}[t]
+\caption{\textbf{Default-flag numerical accuracy against FP64 PyTorch MACE across all foundation models.}
+All tests use exact default runtime flags on the pinned LoupMD binary. Absolute errors are reported alongside the maximum error-to-tolerance ratio relative to native FP32 PyTorch deviations. With the uniform $\ell_{\max,x}\le 1$ guard on split-FP16 arithmetic, default \mbox{POLAR-1-L} passes all test structures without manual overrides. \pending{TAB3\_NOTE}}
+\label{tab:accuracy}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrr@{}}
+\toprule
+Model & Path (default) & $|\Delta E|/N$ & RMS $\Delta F$ & Max $\Delta F$ & Max $\Delta\sigma$ & Max ratio \\
+ & & (\megunit{}) & (\mfunit{}) & (\mfunit{}) & (\msunit{}) & ($d_q / \mathrm{tol}_q$) \\
+\midrule
+\tabinput{tables/tab3_accuracy}
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig5_accuracy_nve.pdf}
+\caption{\textbf{Default-precision force/stress fidelity and paired-timestep $O(\Delta t^2)$ NVE conservation.}
+\textbf{a}~Default-path absolute RMS force error (\mfunit{}) across all foundation models (top) and central-difference strain verification of MACE-POLAR-1 electrostatic stress (bottom), confirming exact agreement between LoupMD and finite-difference FP64 strain derivatives while resolving the $8.86\times 10^{-5}$~\sunit{} upstream calculator omission.
+\textbf{b}~Paired-timestep ($\Delta t$ vs.\ $\Delta t/2$, 3 seeds) total-energy fluctuation ratio $\sigma_E(\Delta t)/\sigma_E(\Delta t/2)$ across both whole-cell and tiled/wavefront NVE trajectories under default flags, matching the theoretical St\"ormer--Verlet $4.0$ scaling line (dashed). \pending{FIG5\_DATA\_NOTE}}
+\label{fig:accuracy}
+\end{figure}
+
+\pending{PROSE\_SEC6\_ACCURACY: Insert verified absolute force/energy/stress errors for every model under default flags, highlighting that uniform lmax\_x $\le 1$ guard makes default POLAR-1-L pass all crystal and water gates cleanly, plus exact central-difference strain verification of the $8.86\times 10^{-5}$~\sunit{} upstream MACE-POLAR-1 stress bug and verification of the unconditional non-finite KE guard in whole-cell and tiled MD.}
+
+\subsection{Paired-Timestep \texorpdfstring{$O(\Delta t^2)$}{O(dt\^{}2)} NVE Conservation (Whole-Cell and Tiled/Wavefront)}
+\label{sec:nve}
+
+A conservative force field integrated with symplectic velocity Verlet exhibits shadow-Hamiltonian energy fluctuations scaling as $O(\Delta t^2)$: halving the timestep $\Delta t \to \Delta t/2$ reduces the standard deviation of total energy by a factor of $4.0$~\cite{hairer2003}.
+Crucially, we verify this scaling across multi-tens-of-picosecond trajectories ($n=3$ independent seeds per condition) under exact default flags in \textbf{both whole-cell mode} (\mbox{OMAT-0}, \mbox{MH-1}, \mbox{OFF24}, \mbox{POLAR-1-M} SPME) \textbf{and tiled/wavefront mode} (\mbox{OMAT-0}, \mbox{OFF24}) (\figref{fig:accuracy}b).
+\pending{PROSE\_SEC6\_NVE: Insert exact trajectory lengths (ps), timestep pairs, mean fluctuation ratios, secular drift bounds (meV/atom/ps), and transparent note on SPME finite-grid momentum behaviour.}
+
+\subsection{Condensed-Phase Physical MD Observables and Large-Scale Moving Dynamics}
+\label{sec:observables}
+
+To validate physical sampling beyond short NVE tests, we compute equilibrium thermodynamic, structural, and transport properties of liquid water at 300~K and 1~bar ($648$ atoms, $216$ molecules) using both short-range MACE-OFF24 medium and long-range MACE-POLAR-1-M (default SPME), and execute a multi-hundred-thousand-to-million-atom moving tiled/wavefront trajectory of \sto{} on a single GPU (\figref{fig:observables}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig6_observables.pdf}
+\caption{\textbf{Physical MD observables in 300~K liquid water and large-scale moving wavefront stability.}
+\textbf{a}~Isothermal--isobaric (NPT, BAOAB + GJF Langevin barostat, 300~K, 1~bar) liquid water density trajectories and equilibrium means for MACE-OFF24 medium and MACE-POLAR-1-M (default SPME) relative to experiment ($0.9965~\mathrm{g\,cm^{-3}}$).
+\textbf{b}~Oxygen--oxygen, oxygen--hydrogen, and hydrogen--hydrogen radial distribution functions $g(r)$ from production dynamics compared with X-ray diffraction reference data~\cite{skinner2013water}.
+\textbf{c}~Mean-squared displacement (MSD) and Einstein self-diffusion coefficient $D$ compared with $^1$H NMR PFG experiment~\cite{holz2000water}.
+\textbf{d}~Large-scale moving tiled/wavefront MD of \sto{} on a single GPU, demonstrating stable kinetic temperature $T(t)$, potential energy $E(t)$, active neighbour rebuilds, and bounded NVML VRAM. \pending{FIG6\_DATA\_NOTE}}
+\label{fig:observables}
+\end{figure}
+
+\pending{PROSE\_SEC6\_OBSERVABLES: Insert exact NPT equilibration/production lengths, equilibrium water densities (g/cm$^3$), $g_{\mathrm{OO}}$ first-peak positions/heights vs.\ Skinner 2013, self-diffusion $D$ ($10^{-5}~\mathrm{cm}^2/\mathrm{s}$) vs.\ Holz 2000, and large-scale moving \sto{} tiled/wavefront trajectory duration, $N$, $T(t)$, $E(t)$, rebuild counts, and NVML peak VRAM.}

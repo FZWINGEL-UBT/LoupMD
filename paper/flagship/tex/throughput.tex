@@ -1,0 +1,51 @@
+\section{Throughput Benchmarks Across Datacenter and Workstation GPUs}
+\label{sec:throughput}
+
+\subsection{Unified Benchmark Protocol}
+\label{sec:bench_protocol}
+
+To eliminate hardware contention, build fragmentation, and cold-start artefacts, every timing, capacity, and physical-validation measurement in this paper runs on one immutable, SHA-256-pinned LoupMD release wheel (\code{\pending{WHEEL\_VERSION}}, commit \code{\pending{WHEEL\_COMMIT}}, SHA-256 \code{\pending{WHEEL\_SHA256\_SHORT}}) executed on exclusive native-Linux GPUs verified free of competing processes via NVML prior to each run.
+We evaluate both datacenter accelerators---\pending{DC\_GPUS}---and laboratory workstation hardware---\pending{WS\_GPUS}---using matched host threading (\code{OMP\_NUM\_THREADS=4}, \code{OMP\_PROC\_BIND=spread}) across all engines.
+
+All starting configurations are self-built periodic structures equilibrated at 300~K and archived with SHA-256 digests so that every engine starts from identical atomic positions and velocities: cubic perovskite \sto{} ($5\,000$ atoms, $10\times 10\times 10$ unit cells), rock-salt \nacl{} ($4\,096$ atoms, $8\times 8\times 8$ conventional cells), and equilibrated liquid water at $\sim 1.0~\mathrm{g\,cm^{-3}}$ ($648$, $5\,184$, and $13\,824$ atoms).
+Each benchmark executes moving 300~K Langevin MD ($\Delta t = 1~\mathrm{fs}$) with active neighbour-list rebuilds over a sustained $\ge 3~\mathrm{s}$ measurement window (following warm-up and kernel autotuning), repeated $n=5$ times in interleaved order.
+We report median step throughput in both \nsday{} and \uatom{} alongside interquartile range (IQR), 95\% confidence intervals, neighbour rebuild counts, final kinetic temperature ($290$--$310$~K), real NVML peak VRAM, host peak RSS (\code{VmHWM}), SM clock frequency, and GPU power draw (\appref{sec:app_data}, \tabref{tab:s_hw}).
+
+\subsection{Head-to-Head Moving-MD Throughput}
+\label{sec:head_to_head}
+
+\figref{fig:speed} and \tabref{tab:speed} compare default-flag LoupMD against PyTorch MACE+cuEquivariance~\cite{nvidia2026cueq}, Symmetrix-XL~\cite{fu2026symmetrixxl}, and MACE+OpenEquivariance~\cite{bharadwaj2025oeq} across five major MACE foundation-model families: MACE-OMAT-0 (small and medium)~\cite{barrosoluque2024omat}, MACE-MH-1 (\code{omat\_pbe})~\cite{batatia2025mh1}, MACE-OFF24 medium~\cite{kovacs2025maceoff}, MACE-OMOL-0 XL~\cite{levine2025omol}, and long-range MACE-POLAR-1 (S, M, L)~\cite{batatia2026polar}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig2_throughput.pdf}
+\caption{\textbf{Head-to-head moving 300~K Langevin MD throughput across GPUs and MACE foundation models.}
+\textbf{a}~Simulation rate (\nsday{}, log scale) and speedup factors of LoupMD relative to PyTorch MACE+cuEquivariance and Symmetrix-XL across datacenter and workstation GPUs on identical thermalised starting structures ($n=5$ interleaved repeats; error bars denote IQR and are drawn outside markers).
+\textbf{b}~Per-atom step cost (\uatom{}) across model families, showing native GPU-resident integration and neighbour-list rebuilds included in full moving-MD wall time. \pending{FIG2\_DATA\_NOTE}}
+\label{fig:speed}
+\end{figure}
+
+\begin{table}[t]
+\caption{\textbf{Moving 300~K Langevin MD throughput (\nsday{} and \uatom{}) across GPUs and foundation models.}
+All measurements use exclusive GPUs, matched threading (\code{OMP\_NUM\_THREADS=4}, \code{OMP\_PROC\_BIND=spread}), active neighbour-list rebuilds, and $n=5$ interleaved repeats on the single pinned LoupMD binary. Speedups are computed from per-condition median step times. \pending{TAB1\_NOTE}}
+\label{tab:speed}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lllrrrrrr@{}}
+\toprule
+GPU & Model & System ($N$) & \multicolumn{2}{c}{LoupMD} & \multicolumn{1}{c}{cuEq} & \multicolumn{1}{c}{Sym-XL} & \multicolumn{2}{c}{Speedup ($\times$)} \\
+\cmidrule(lr){4-5}\cmidrule(lr){8-9}
+ & & & \nsday{} & \uatom{} & \nsday{} & \nsday{} & vs.\ cuEq & vs.\ Sym-XL \\
+\midrule
+\tabinput{tables/tab1_speed}
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\pending{PROSE\_SEC4\_HEAD\_TO\_HEAD: Insert verified quantitative analysis of LoupMD vs cuEquivariance, Symmetrix-XL, and OpenEquivariance across H100, A100, and workstation GPUs once fresh JSON/CSV outputs land.}
+
+\subsection{Long-Range MACE-POLAR-1: Direct Summation vs.\ SPME Crossover}
+\label{sec:polar_crossover}
+
+To evaluate MACE-POLAR-1 in its intended chemical domain rather than out-of-domain ionic crystals, we benchmark \mbox{POLAR-1-S}, \mbox{POLAR-1-M}, and \mbox{POLAR-1-L} on equilibrated liquid water boxes of $648$, $5\,184$, and $13\,824$ atoms, comparing direct reciprocal summation against FP64 SPME and mixed-precision FP32-grid SPME (\figref{fig:aniso_spme}b).
+\pending{PROSE\_SEC4\_POLAR\_SPME: Insert exact crossover atom count, step times (ms/step and ns/day), and FFT Hessian-caching throughput benefit on in-domain liquid water.}

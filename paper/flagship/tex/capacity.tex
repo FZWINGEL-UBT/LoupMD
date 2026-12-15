@@ -1,0 +1,52 @@
+\section{Single-GPU Atom Capacity and Memory Scaling}
+\label{sec:capacity}
+
+\subsection{Atom-Count Scaling From \texorpdfstring{$10^3$}{10\^{}3} to Tens of Millions of Atoms}
+\label{sec:capacity_ladder}
+
+A defining limitation of equivariant foundation potentials is single-GPU memory exhaustion.
+We sweep system size across more than four orders of magnitude ($10^3 \to >10^7$ atoms) on both datacenter accelerators (\pending{DC\_GPUS}) and a 16~GB workstation GPU equipped with 250~GiB host RAM (\pending{WS\_GPUS}), comparing PyTorch MACE+cuEquivariance, Symmetrix-XL, and LoupMD across all five execution tiers (\figref{fig:capacity} and \tabref{tab:capacity}).
+For every data point we measure both moving MD (including coordinates, velocities, forces, virial/stress where applicable, and neighbour rebuilds) and static force evaluation, recording first-call setup time, steady-state \uatom{} and \nsday{}, the exact mode chosen by \code{plan\_execution\_impl}, real NVML peak GPU VRAM, and real host peak RSS (\code{VmHWM}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig3_capacity.pdf}
+\caption{\textbf{Single-GPU atom-count scaling, throughput, and measured memory footprints.}
+\textbf{a}~Steady-state per-atom cost (\uatom{}) from $10^3$ to $>10^7$ atoms across GPUs, marking exact OOM ceilings for MACE+cuEquivariance and Symmetrix-XL alongside LoupMD's automatic transitions through whole-cell (Tier~0), device tiled/wavefront (Tiers~1--2), and host-state/wavefront (Tiers~3--4).
+\textbf{b}~Real NVML peak GPU VRAM (GiB) vs.\ atom count, bounded cleanly beneath physical device memory limits.
+\textbf{c}~Real host peak RSS (\code{VmHWM}, GiB) showing the exact host-memory trade-off of Tiers~3--4 at multi-million-atom scale. \pending{FIG3\_DATA\_NOTE}}
+\label{fig:capacity}
+\end{figure}
+
+\begin{table}[t]
+\caption{\textbf{Single-GPU maximum atom capacity and tier-by-tier memory/throughput breakdown.}
+Every entry reports the exact mode dispatched by \code{plan\_execution\_impl}, first-call setup time, steady-state step time, real NVML peak GPU VRAM, and real host peak RSS on the pinned LoupMD binary, alongside measured OOM ceilings of competitor engines on the same hardware. \pending{TAB2\_NOTE}}
+\label{tab:capacity}
+\centering\footnotesize
+\setlength{\tabcolsep}{3.8pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lllrrrrrr@{}}
+\toprule
+GPU & Model & Tier / Engine & Atoms ($N$) & Setup (s) & Step (s) & \uatom{} & VRAM (GiB) & RSS (GiB) \\
+\midrule
+\tabinput{tables/tab2_capacity}
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\pending{PROSE\_SEC5\_CAPACITY: Insert exact OOM limits of MACE+cuEq and Symmetrix-XL, LoupMD pure-VRAM datacenter ceilings, host-state/wavefront multi-ten-million-atom ceilings on 250~GiB workstation, and honest tier-vs-tier comparison.}
+
+\subsection{Live GPU Verification of Occupied-Span Orientation Screening}
+\label{sec:aniso_live}
+
+To test whether the closed-form periodic occupied-span rule (\Eq{eq:occ_span}) delivers real GPU memory savings beyond offline row counts, we evaluate anisotropic vacuum slabs and elongated rods directly on GPU, comparing naive longest-cell-edge orientation against longest-occupied-span orientation (\figref{fig:aniso_spme}a).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig4_aniso_spme.pdf}
+\caption{\textbf{Anisotropic vacuum-slab orientation screening and MACE-POLAR-1 SPME crossover.}
+\textbf{a}~Live GPU verification on anisotropic vacuum slabs and rods: aligning the outer sweep axis with the longest occupied span $S$ (\Eq{eq:occ_span}) instead of the longest cell edge eliminates vacuum-induced inflation of both live wavefront rows and measured NVML peak VRAM.
+\textbf{b}~MACE-POLAR-1 moving-MD step cost (\uatom{}) on in-domain liquid water ($648$, $5\,184$, and $13\,824$ atoms), comparing direct reciprocal summation against FP64 SPME and default mixed-precision FP32-grid SPME with 38$\to$26 FFT Hessian caching. \pending{FIG4\_DATA\_NOTE}}
+\label{fig:aniso_spme}
+\end{figure}
+
+\pending{PROSE\_SEC5\_ANISO: Insert exact live GPU NVML VRAM, live row counts, and step time differences for slab and rod orientations.}

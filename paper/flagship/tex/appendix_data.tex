@@ -1,0 +1,63 @@
+\section{Hardware, Software Provenance, and Extended Benchmark Tables}
+\label{sec:app_data}
+
+This appendix documents the exact hardware specifications, driver and compiler stacks, binary digests, model checkpoint hashes, and extended per-condition statistics backing Sections~\ref{sec:throughput}--\ref{sec:validation}.
+
+\begin{table}[htbp]
+\caption{\textbf{Hardware and software inventory across all benchmark platforms.}
+Every measurement executed on an exclusive native-Linux GPU verified free of competing compute processes via NVML prior to launch. \pending{TABS1\_NOTE}}
+\label{tab:s_hw}
+\centering\footnotesize
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lllllll@{}}
+\toprule
+Platform & GPU (arch) & VRAM & Host CPU / RAM & OS / Kernel & CUDA / Driver & Role \\
+\midrule
+\tabinput{tables/tabs1_hardware}
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\begin{table}[htbp]
+\caption{\textbf{Software versions, pinned LoupMD wheel digest, and pretrained checkpoint hashes.}
+\pending{TABS2\_NOTE}}
+\label{tab:s_provenance}
+\centering\footnotesize
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llll@{}}
+\toprule
+Artifact & Version / Commit & SHA-256 (prefix) & Notes \\
+\midrule
+\tabinput{tables/tabs2_provenance}
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\begin{table}[htbp]
+\caption{\textbf{Extended moving-MD throughput statistics ($n=5$ repeats).}
+Reports median, IQR, 95\% CI, rebuild count, final temperature $T_{\mathrm{final}}$, NVML peak VRAM, host peak RSS, SM clock, and mean power draw. \pending{TABS3\_NOTE}}
+\label{tab:s_speed_ext}
+\centering\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lllrrrrrrr@{}}
+\toprule
+GPU & Model / Engine & $N$ & Median & IQR & Rebuilds & $T_{\mathrm{final}}$ & VRAM & RSS & Power \\
+ & & & (\nsday{}) & (\nsday{}) & & (K) & (GiB) & (GiB) & (W) \\
+\midrule
+\tabinput{tables/tabs3_speed_ext}
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\begin{table}[htbp]
+\caption{\textbf{Extended paired-timestep NVE conservation and liquid water observable summary.}
+\pending{TABS4\_NOTE}}
+\label{tab:s_nve_obs}
+\centering\footnotesize
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrrr@{}}
+\toprule
+Model & Mode & $N$ & Duration & $\Delta t$ / $\Delta t/2$ & $\sigma_E(\Delta t)/\sigma_E(\Delta t/2)$ & Drift & Status \\
+ & & & (ps) & (fs) & (theory: 4.0) & (\runit{}) & \\
+\midrule
+\tabinput{tables/tabs4_nve_obs}
+\bottomrule
+\end{tabular*}
+\end{table}

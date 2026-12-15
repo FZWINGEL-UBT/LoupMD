@@ -1,0 +1,175 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=22mm,top=22.5mm,bottom=22.5mm,headheight=13pt,headsep=6mm,footskip=10.5mm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{mathpazo}
+\usepackage{tgpagella}
+\usepackage[scale=.91]{tgheros}
+\renewcommand{\ttdefault}{lmtt}
+\usepackage{amsmath,amssymb,amsthm,bm,booktabs,array,graphicx,microtype,xcolor}
+\usepackage{caption,fancyhdr,titlesec,placeins,enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xurl}
+
+% Colorblind-safe ink/accent palette (dark slate + deep teal-blue)
+\definecolor{ink}{HTML}{162533}
+\definecolor{accent}{HTML}{005F73}
+\definecolor{secondary}{HTML}{4A6070}
+\definecolor{pendingbg}{HTML}{FFF3CD}
+\definecolor{pendingfg}{HTML}{7A4B00}
+
+\usepackage[colorlinks=true,citecolor=accent,urlcolor=accent,linkcolor=accent,bookmarksnumbered=true]{hyperref}
+\hypersetup{
+  pdftitle={LoupMD: High-Throughput, Multi-Million-Atom Molecular Dynamics for Pretrained MACE Foundation Models on a Single GPU},
+  pdfauthor={Fabian Zwingel},
+  pdfsubject={High-performance GPU molecular dynamics with equivariant interatomic potentials},
+  pdfkeywords={MACE, machine learning interatomic potentials, molecular dynamics, CUDA, wavefront scheduling, SPME}
+}
+\urlstyle{same}
+\providecommand{\doi}[1]{\href{https://doi.org/#1}{\nolinkurl{doi:#1}}}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\sffamily\bfseries\color{accent}LoupMD}
+\fancyhead[R]{\small\sffamily\color{secondary}High-Throughput, Multi-Million-Atom MACE Molecular Dynamics}
+\fancyfoot[C]{\sffamily\small\thepage}
+\renewcommand{\headrulewidth}{.35pt}
+
+\titleformat{\section}{\large\sffamily\bfseries\color{ink}}{\color{accent}\thesection}{.65em}{}
+\titleformat{\subsection}{\normalsize\sffamily\bfseries\color{ink}}{\thesubsection}{.60em}{}
+\titleformat{\paragraph}[runin]{\normalsize\bfseries\color{ink}}{\theparagraph}{0pt}{}[.]
+\titlespacing*{\section}{0pt}{2.1ex plus .5ex minus .25ex}{.8ex}
+\titlespacing*{\subsection}{0pt}{1.6ex plus .4ex minus .2ex}{.5ex}
+\titlespacing*{\paragraph}{0pt}{1.0ex plus .25ex}{.5em}
+
+\captionsetup{
+  font=small,
+  labelfont={bf,sf,color=accent},
+  labelsep=period,
+  justification=raggedright,
+  singlelinecheck=false,
+  skip=5pt
+}
+\captionsetup[table]{position=above}
+
+\setlength{\parindent}{1.2em}
+\setlength{\parskip}{1.6pt plus .5pt minus .3pt}
+\setlength{\textfloatsep}{12pt plus 2.5pt minus 2.5pt}
+\setlength{\intextsep}{11pt plus 2.5pt minus 2pt}
+\setlength{\floatsep}{10pt plus 2pt minus 2pt}
+\setlength{\emergencystretch}{1.2em}
+\linespread{1.03}
+\renewcommand{\topfraction}{.90}
+\renewcommand{\bottomfraction}{.80}
+\renewcommand{\textfraction}{.08}
+\renewcommand{\floatpagefraction}{.78}
+\setcounter{topnumber}{3}
+\setcounter{bottomnumber}{2}
+\widowpenalty=6000
+\clubpenalty=6000
+\raggedbottom
+
+% Theorem environments for SI Appendix A
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+% Consistent units & notation macros
+\newcommand{\sto}{SrTiO$_3$}
+\newcommand{\nacl}{NaCl}
+\newcommand{\nano}{NaNbO$_3$}
+\newcommand{\nbc}{NbCl$_5$}
+\newcommand{\water}{H$_2$O}
+\newcommand{\egunit}{eV\,atom$^{-1}$}
+\newcommand{\megunit}{meV\,atom$^{-1}$}
+\newcommand{\funit}{eV\,\AA$^{-1}$}
+\newcommand{\mfunit}{meV\,\AA$^{-1}$}
+\newcommand{\sunit}{eV\,\AA$^{-3}$}
+\newcommand{\msunit}{meV\,\AA$^{-3}$}
+\newcommand{\runit}{meV\,atom$^{-1}$\,ps$^{-1}$}
+\newcommand{\uatom}{\textmu s\,atom$^{-1}$\,step$^{-1}$}
+\newcommand{\nsday}{ns\,day$^{-1}$}
+\newcommand{\vct}[1]{\bm{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\figref}[1]{Fig.~\ref{#1}}
+\newcommand{\tabref}[1]{Table~\ref{#1}}
+\newcommand{\secref}[1]{Section~\ref{#1}}
+\newcommand{\appref}[1]{Appendix~\ref{#1}}
+\newcommand{\Eq}[1]{Eq.~\eqref{#1}}
+
+% Draft-only placeholder marker: verify_paper.py and package.py reject any remaining \pending macro
+\newcommand{\pending}[1]{{\footnotesize\sffamily\bfseries\color{pendingfg}[#1]}}
+
+\makeatletter
+\newcommand{\tabinput}[1]{\@@input #1.tex }
+\makeatother
+
+% Author block (confirm full co-author list, affiliation, email, and ORCID in AUTHOR_REVIEW.md)
+\title{LoupMD: High-Throughput, Multi-Million-Atom Molecular Dynamics for Pretrained MACE Foundation Models on a Single GPU}
+\author{Fabian Zwingel}
+\date{}
+
+\makeatletter
+\def\colourtitle#1: {\textcolor{accent}{#1:} }
+\renewcommand{\maketitle}{%
+  \thispagestyle{plain}%
+  \begin{center}
+  \begin{minipage}{.92\linewidth}\centering
+  {\sffamily\bfseries\fontsize{18.5}{22.0}\selectfont\color{ink}
+  \expandafter\colourtitle\@title\par}
+  \vspace{8pt}
+  {\large\@author\textsuperscript{1,*}\par}
+  \vspace{4pt}
+  {\small\color{secondary}\textsuperscript{1}University of Bayreuth, Bayreuth, Germany\par}
+  {\small\color{secondary}\textsuperscript{*}Correspondence: \href{mailto:fabian.zwingel@uni-bayreuth.de}{\texttt{fabian.zwingel@uni-bayreuth.de}}\par}
+  \end{minipage}
+  \end{center}
+  \vspace{4pt}}
+\makeatother
+
+\renewenvironment{abstract}{%
+  \begin{list}{}{\setlength{\leftmargin}{4mm}\setlength{\rightmargin}{4mm}
+  \setlength{\topsep}{3pt}\setlength{\parsep}{0pt}}
+  \item\relax{\sffamily\bfseries\color{accent}Abstract}\enspace
+}{\end{list}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\input{tex/abstract}
+\end{abstract}
+
+\input{tex/intro}
+\input{tex/related}
+\input{tex/architecture}
+\input{tex/throughput}
+\input{tex/capacity}
+\input{tex/validation}
+\input{tex/discussion}
+
+\FloatBarrier
+\bibliographystyle{unsrtnat}
+\begingroup
+\small
+\raggedright
+\setlength{\bibsep}{3.0pt plus .6pt minus .4pt}
+\interlinepenalty=10000
+\bibliography{bib/references}
+\endgroup
+
+\clearpage
+\appendix
+\renewcommand{\thetable}{S\arabic{table}}
+\renewcommand{\thefigure}{S\arabic{figure}}
+\setcounter{table}{0}
+\setcounter{figure}{0}
+\fancyhead[R]{\small\sffamily\color{secondary}Supporting Information}
+
+\input{tex/appendix_math}
+\input{tex/appendix_data}
+
+\end{document}

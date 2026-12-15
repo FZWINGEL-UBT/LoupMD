@@ -1,0 +1,35 @@
+\section{Introduction}
+\label{sec:intro}
+
+Machine-learned interatomic potentials (MLIPs) have transformed atomistic simulation by delivering density-functional-theory accuracy at a small fraction of the electronic-structure cost~\cite{drautz2019ace,batzner2022nequip,musaelian2023allegro,batatia2022mace}.
+Higher-order equivariant message-passing foundation models in the MACE family---including MACE-MP-0~\cite{batatia2025materials}, OMat24- and MatPES-trained inorganic models~\cite{barrosoluque2024omat,kaplan2025matpes}, multi-head MACE-MH-1~\cite{batatia2025mh1}, molecular MACE-OFF24~\cite{kovacs2025maceoff}, OMol25-trained MACE-OMOL-0~\cite{levine2025omol}, and long-range polarisable MACE-POLAR-1~\cite{batatia2026polar}---now cover periodic solids, interfaces, organic liquids, and electrostatic chemistry without task-specific retraining.
+Yet running production molecular dynamics (MD) with these pretrained checkpoints on a single GPU encounters two simultaneous bottlenecks: \emph{step throughput} and \emph{atom capacity}.
+
+In standard PyTorch execution, even with specialised equivariant libraries such as cuEquivariance~\cite{nvidia2026cueq} or OpenEquivariance~\cite{bharadwaj2025oeq}, a moving MD step incurs Python and framework dispatch overhead, materialises large per-edge intermediates, evaluates multi-layer radial perceptrons on every neighbour pair, and leaves integration and neighbour-list management on the host or across fragmented kernel launches.
+Simultaneously, storing edge messages and full-system inter-layer activations exhausts GPU memory at $10^4$--$10^5$ atoms, blocking single-GPU simulations of realistic interfaces, polycrystalline defects, porous frameworks, and solvated biomolecules.
+Recent native MACE evaluators---including Symmetrix~\cite{witt2026symmetrix}, Symmetrix-XL~\cite{fu2026symmetrixxl}, TurboMACE~\cite{soulas2026turbo}, and the chunked teacher engine of Liu et al.~\cite{liu2026foundation}---have achieved substantial advances by tabulating radial networks, streaming edge contractions, and tiling receivers across three passes.
+However, three-pass tiling still retains first-layer features and their reverse-mode adjoints for every atom simultaneously, and many benchmarks remain limited to fixed coordinates without neighbour rebuilds, omit long-range polarisable models, or rely on host-driven MD loops.
+
+In this work we introduce \textbf{LoupMD}, a standalone, zero-PyTorch C++/CUDA molecular dynamics engine designed to maximise both single-GPU throughput and single-GPU atom capacity for unmodified pretrained MACE foundation models while preserving an exact conservative potential energy surface ($\vct F_i = -\nabla_{\vct x_i} E$ and consistent virial stress).
+Our design rests on four integrated contributions:
+
+\begin{enumerate}[leftmargin=1.6em,itemsep=2.5pt,topsep=4pt]
+\item \textbf{End-to-end native GPU MD engine (\secref{sec:arch}).}
+A one-time export converts any supported MACE checkpoint into a compact binary bundle requiring no PyTorch runtime.
+LoupMD fuses cubic Hermite radial splines, folded species embeddings and composed linear chains, factored equivariant symmetric products, receiver-streaming edge convolutions, and compensated Tensor Core matrix arithmetic (TF32+FP16 hybrid and dynamic row-scaled split-FP16) with a GPU-resident CUDA-graph MD loop covering NVE, NVT (Langevin, BAOAB, CSVR, Nos\'e--Hoover chains, Berendsen), NPT (Gr\o{}nbech-Jensen--Farago Langevin piston, BAOAB-NPT, MTK, Berendsen), geometry relaxation (L-BFGS, FIRE), and periodic dispersion (FourierD3).
+
+\item \textbf{Five-tier capacity planner with $O(N^{2/3})$ wavefront scheduling and occupied-span screening (\secref{sec:capacity_design}).}
+Rather than forcing a single tiled path, LoupMD's memory planner selects automatically across five execution tiers: whole-cell GPU, folded plain device tiling, device wavefront pooling, pipelined plain host-state tiling, and pipelined host wavefront pooling.
+By interleaving first-layer forward evaluation, second-layer forward--backward sweeps, and immediate first-layer replay and release, the wavefront reduces live inter-layer state from volume $O(N)$ to cross-sectional area $O(N^{2/3})$.
+A closed-form periodic occupied-span metric, $S = L - \max_j(x_{j+1}-x_j)$, screens axis orientations in $O(N\log N)$ time prior to partitioning, eliminating severe empty-space memory blowup on vacuum slabs and elongated cells.
+
+\item \textbf{Long-range MACE-POLAR-1 acceleration and stress correction (\secref{sec:polar_arch}).}
+For smooth particle-mesh Ewald (SPME) reciprocal sums in MACE-POLAR-1, caching the forward field gradient and Hessian ($576$~bytes\,atom$^{-1}$) eliminates redundant inverse and forward transforms during backpropagation, reducing 38 FFTs per force call to 26 (30 when stress is requested).
+Differentiating the complete reciprocal-lattice and volume dependence under strain resolves an $8.86\times 10^{-5}$~\sunit{} upstream electrostatic stress discrepancy while enforcing $\ell_{\max,x}\le 1$ guards on split-FP16 arithmetic so default-flag \mbox{POLAR-1-L} preserves full accuracy.
+
+\item \textbf{Unified multi-GPU benchmarking and physical MD validation (Sections~\ref{sec:throughput}--\ref{sec:validation}).}
+All throughput, capacity, accuracy, conservation, and condensed-phase observable measurements are executed on a single SHA-256-pinned LoupMD release binary across exclusive datacenter (NVIDIA H100~80~GB, A100~40~GB) and workstation (RTX~A4000~16~GB) GPUs.
+Using identical thermalised 300~K starting configurations, matched CPU threading, and moving Langevin dynamics with active neighbour rebuilds, we benchmark LoupMD head-to-head against PyTorch MACE+cuEquivariance, Symmetrix-XL, and MACE+OpenEquivariance, report real NVML peak VRAM and host peak RSS from $10^3$ to $>10^7$ atoms, verify paired-timestep $O(\Delta t^2)$ NVE conservation across both whole-cell and tiled/wavefront paths, and reproduce 300~K liquid water density, radial distribution functions, and self-diffusion alongside stable multi-million-atom moving trajectories.
+\end{enumerate}
+
+Taken together, these capabilities make single-GPU nanosecond-scale and multi-million-atom equivariant foundation-model dynamics practical on both datacenter accelerators and laboratory workstations, while providing a faster, higher-capacity per-device building block for future multi-GPU domain decomposition.
