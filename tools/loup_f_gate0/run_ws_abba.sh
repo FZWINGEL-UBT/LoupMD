@@ -159,6 +159,16 @@ setup_env() {
     [ -x "$NVCC" ] || die "nvcc toolchain not executable: $NVCC (set NVCC=... to override)"
     CUOBJDUMP="${CUOBJDUMP:-$(dirname "$NVCC")/cuobjdump}"
     [ -x "$CUOBJDUMP" ] || die "cuobjdump not executable: $CUOBJDUMP (needed for make census; set CUOBJDUMP=... to override)"
+    # The shared conda toolchain nvcc (13.2) MUST pair with its own gcc/g++
+    # 13.4 from the same bin/: with the workstations' system gcc 11.4 the
+    # conda sysroot headers fail (`_Float32 is undefined`, 100 errors).
+    # Prepend the toolchain bin so nvcc finds gcc13/g++13 (verified on
+    # leto/trillian 2026-12-15: sm_89 + sm_86 all+census PASS, 0 errors).
+    case ":$PATH:" in
+        *":$(dirname "$NVCC"):"*) ;;
+        *) export PATH="$(dirname "$NVCC"):$PATH" ;;
+    esac
+    echo "host gcc: $(gcc --version 2>&1 | head -n 1) | host g++: $(g++ --version 2>&1 | head -n 1)"
     command -v nvidia-smi >/dev/null 2>&1 || die "nvidia-smi not on PATH"
     case "$BENCH_SECONDS" in ''|*[!0-9]*) die "BENCH_SECONDS must be an integer, got '$BENCH_SECONDS'" ;; esac
     if [ "$BENCH_SECONDS" -lt 3 ]; then
