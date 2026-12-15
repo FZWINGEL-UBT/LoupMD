@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Prepare paired OMat24 DFT screens: 4096/512 and nested small/512/128.
 
-Install numpy, ase and lmdb; run with --outdir /path/outside/repo. Only the
-first three train DBs and first corrected validation DB per rattled subsample
-are used. These are balanced screen subsets, not the full OMat24 distribution.
+Install numpy, ase and lmdb; run with --outdir /path/outside/repo. To extend
+without changing either split prefix, use a fresh --outdir, --n-train 32768
+and --base-raw-dir /path/to/4096/raw (read-only). The extra training shards
+are cached under the new output. These are screens, not the full distribution.
 
 Barroso-Luque et al., Open Materials 2024, arXiv:2410.12771 §§2.2, 2.4.
 https://huggingface.co/datasets/facebook/OMAT24 (CC BY 4.0).
@@ -52,24 +53,57 @@ SHARDS = {
 }
 
 
+# Continue each train archive after the original three members. Keep these
+# streams out of the round robin until BOTH original splits are selected.
+EXTRA_SHARDS = {
+    300: {
+        'db_425': '995bcf9c04677a01e77258e6e408af35c1785d7f90e9edc92aaa01c8f84e81e4',
+        'db_171': 'ae955b5342382e6980ac90a4e98b37ec4339453d8c88112fd98163df55fafa1b',
+        'db_243': 'c3c9af92de360e7e0d9af5b71674719d8ca6d54b6f7b5d64cc5dc654f227cd95',
+        'db_116': '7ace40c9b77561c43b25b7aa8dc33246ad79096c0122353ee1296dfcec84b4c0',
+        'db_261': '33b531b014652c0d9742695b04d2ab5015181a28e3764d3431bcf7c193a3dcb2',
+    },
+    500: {
+        'db_317': 'f335ad95f6a79fb41ab7e6c948bfc2a9a348b978d1808010f5b88d084b31fb42',
+        'db_82': 'be3f1aec5572c523fa3cf3d33e75e1bb37e36cbb41591ff90389859b68fdd80f',
+        'db_463': 'a85249794e979320d31adc24241122429579ac0fca52a0875559f32b541754f7',
+        'db_39': 'd69b0a8f03556a2633c625f159d31de478588142889849bb1afbc3d47228efe2',
+        'db_225': 'e4466f41162a77b830580408a1da8147ac32eaa869dbc01fffb3a28d746c7cf4',
+    },
+    1000: {
+        'db_315': 'a8513b731eb3154194a7cd3664b2f4a67eb5cd4e3d85dcb409029e7210bd6f0f',
+        'db_351': '20ce748289c65a366bb52510f86a07492a9a468e091054a0e6969c03f82eabc6',
+        'db_333': '4e66a3e6e0ffd35035c80b56bd1ebf055d48aca62fa6feaf6f48f8ab4591b557',
+        'db_0': '55436e16c28427a8f95f05afb924225ae52e5fc5acd96d62fa2dd7bec6a5ade6',
+    },
+}
+
+
 def sha256(path):
     with path.open('rb') as f:
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def fetch(raw, split, temp, shards):
+def fetch(raw, split, temp, shards, base_raw, extended):
     prefix = '241018/omat/train' if split == 'train' else '241220/omat/val'
     calc = f'rattled-{temp}-subsampled'
     url = f'{BASE}{prefix}/{calc}.tar.gz'
     sources = {}
     needed = {}
+    if extended and split == 'train':
+        shards = shards | EXTRA_SHARDS[temp]
     for i, (db, digest) in enumerate(shards.items(), 1):
         suffix = '' if i == 1 else f'-{i}'
-        path = raw / f'{split}-{temp}{suffix}.aselmdb'
+        cache = base_raw if base_raw and i <= 3 else raw
+        path = cache / f'{split}-{temp}{suffix}.aselmdb'
         member = f'{calc}/{db}.aselmdb'
-        sources[path.name] = dict(url=url, member=member, sha256=digest, calc_id=calc,
-                                  sampling_K=temp, split=split)
+        sources[path] = dict(url=url, member=member, sha256=digest, calc_id=calc,
+                             sampling_K=temp, split=split)
+        if i > 3:
+            sources[path]['extension'] = True
         if not path.exists():
+            if cache == base_raw:
+                raise FileNotFoundError(f'Missing read-only base shard: {path}')
             needed[member] = path
         elif sha256(path) != digest:
             raise ValueError(f'Bad cached SHA256: {path}')
@@ -78,13 +112,13 @@ def fetch(raw, split, temp, shards):
 
     # Six bounded prefixes, not six multi-GB archives. Never extract paths,
     # links, sparse entries, lock files or any other unlisted tar member.
-    cap = 120_000_000
+    cap = 210_000_000 if len(shards) > 3 else 120_000_000
     with urlopen(Request(url, headers={'Range': f'bytes=0-{cap-1}'}), timeout=90) as stream:
         if stream.status != 206 or not 0 < int(stream.headers['Content-Length']) <= cap:
             raise ValueError(f'Expected bounded HTTP range from {url}')
         with tarfile.open(fileobj=stream, mode='r|gz', bufsize=262144) as archive:
             for m in archive:
-                if m.isdir() or (m.isfile() and m.size <= 8192 and m.name.endswith('.aselmdb-lock')):
+                if m.isdir() or (m.isfile() and m.size <= 1_000_000 and m.name.endswith(('.aselmdb-lock', '.npz'))):
                     continue
                 if not m.isfile() or m.issparse() or not 0 < m.size <= 150_000_000:
                     raise ValueError(f'Unexpected tar member: {m.name}')
@@ -98,7 +132,7 @@ def fetch(raw, split, temp, shards):
                     while block := db.read(262144):
                         h.update(block)
                         tmp.write(block)
-                    if tmp.tell() != m.size or h.hexdigest() != sources[path.name]['sha256']:
+                    if tmp.tell() != m.size or h.hexdigest() != sources[path]['sha256']:
                         raise ValueError(f'Incomplete or changed DB: {m.name}')
                     tmp.flush()
                     path.hardlink_to(tmp.name)
@@ -107,13 +141,14 @@ def fetch(raw, split, temp, shards):
     raise ValueError(f'Missing archive members: {list(needed)}')
 
 
-def candidates(raw, sources, split, stack):
+def candidates(sources, split, stack, extension=False):
     # Deterministic shuffle within each shard, even if LMDB insertion order
     # groups related materials. Skip all non-row (non-numeric) metadata keys.
-    for name, src in sources.items():
-        if src['split'] != split:
+    for path, src in sources.items():
+        if src['split'] != split or src.get('extension', False) != extension:
             continue
-        env = stack.enter_context(lmdb.open(str(raw / name), readonly=True, lock=False, subdir=False))
+        name = path.name
+        env = stack.enter_context(lmdb.open(str(path), readonly=True, lock=False, subdir=False))
         txn = stack.enter_context(env.begin())
         keys = [k for k in txn.cursor().iternext(values=False) if k.isdigit()]
         keys.sort(key=lambda k: hashlib.sha256(name.encode() + b':' + k).digest())
@@ -134,18 +169,20 @@ def geometry(z, pos, cell, volume):
     return h.hexdigest(), float(d.min())
 
 
-def select(raw, sources, split, count, seen, train=None):
+def select(streams, sources, count, seen, train=None):
     selected, rejected = [], Counter()
     if train is not None:
         small_z = set().union(*(r['elements'] for r in train[:512]))
         full_z = set().union(*(r['elements'] for r in train))
-    with ExitStack() as stack:
-        streams = list(candidates(raw, sources, split, stack))
-        while len(selected) < count:
-            name, txn, keys = streams[len(selected) % len(streams)]
+    cursor = 0
+    for _ in range(count):
+        while streams:
+            cursor %= len(streams)
+            name, txn, keys = streams[cursor]
             key = next(keys, None)
             if key is None:
-                raise ValueError(f'Not enough eligible rows in {name}')
+                streams.pop(cursor)
+                continue
             # These pinned ASE DBs store zlib-compressed plain JSON, not pickle.
             row = json.loads(zlib.decompress(txn.get(key)))
             data = row['data']
@@ -202,6 +239,10 @@ def select(raw, sources, split, count, seen, train=None):
                                  sampling_K=sources[name]['sampling_K'], elements=elements, nsites=n,
                                  geom_sha256=geom, min_pair_A=dmin, energy_eV=energy, max_force_eV_A=fmax,
                                  max_abs_stress_eV_A3=smax, xyz='\n'.join(lines) + '\n'))
+            cursor += 1
+            break
+        else:
+            raise ValueError(f'Exhausted eligible shards after selecting {len(selected)}/{count}')
     return selected, rejected
 
 
@@ -239,17 +280,32 @@ def save(out, train, valid):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--outdir', type=Path, required=True)
-    out = ap.parse_args().outdir.resolve()
+    ap.add_argument('--n-train', type=int, choices=(4096, 32768), default=4096)
+    ap.add_argument('--base-raw-dir', type=Path, help='reuse all original DBs read-only')
+    args = ap.parse_args()
+    out = args.outdir.resolve()
+    if args.base_raw_dir and args.base_raw_dir.resolve() == out / 'raw':
+        ap.error('Use a fresh output directory distinct from the original split')
     if out.is_relative_to(Path(__file__).resolve().parents[2]):
         ap.error('Use a data directory outside the repository')
     raw = out / 'raw'
     raw.mkdir(parents=True, exist_ok=True)
-    sources = {}
+    dbs = {}
     for (split, temp), shards in SHARDS.items():
-        sources.update(fetch(raw, split, temp, shards))
+        dbs.update(fetch(raw, split, temp, shards, args.base_raw_dir, args.n_train > 4096))
+    sources = {path.name: src for path, src in dbs.items()}
     seen = {k: set() for k in ('sid', 'agm', 'geom')}
-    train, tr_reject = select(raw, sources, 'train', 4096, seen)
-    valid, va_reject = select(raw, sources, 'val', 512, seen, train)
+    with ExitStack() as stack:
+        streams = list(candidates(dbs, 'train', stack))
+        train, tr_reject = select(streams, sources, 4096, seen)
+        valid, va_reject = select(list(candidates(dbs, 'val', stack)), sources, 512, seen, train)
+        if args.n_train > len(train):
+            # Resume the same LMDB key iterators. Validation parents, IDs and
+            # geometries now belong to `seen` too, so no extension can leak.
+            streams.extend(candidates(dbs, 'train', stack, extension=True))
+            more, rejected = select(streams, sources, args.n_train - len(train), seen)
+            train.extend(more)
+            tr_reject.update(rejected)
     manifest = {
         'dataset': 'https://huggingface.co/datasets/facebook/OMAT24',
         'license': 'CC BY 4.0 https://creativecommons.org/licenses/by/4.0/',
@@ -268,7 +324,11 @@ def main():
         for r in rows:
             del r['xyz']
         manifest['splits'][split]['selected'] = rows
-    (out / 'provenance.json').write_text(json.dumps(manifest, indent=2, allow_nan=False) + '\n')
+    if args.n_train > 4096:
+        manifest['selection'] += ' Freeze 4096 train and 512 validation first, then resume train with additional shards.'
+    with (out / 'provenance.json').open('w') as f:
+        json.dump(manifest, f, indent=2, allow_nan=False)
+        f.write('\n')
 
 
 if __name__ == '__main__':
