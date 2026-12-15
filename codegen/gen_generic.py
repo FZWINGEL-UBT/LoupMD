@@ -24,7 +24,7 @@ from pathlib import Path
 os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # the repository root: the loupmd package
-from loupmd.export.gen_product import LAB_PRODUCT_SIGS, emit_product  # noqa: E402
+from loupmd.export.gen_product import LAB_PRODUCT_SIGS, LAB_SO3_SIGS, emit_product  # noqa: E402
 
 np = sp = torch = o3 = eg = None
 
@@ -2166,11 +2166,12 @@ def main():
         "// binary16 panels (loup_store_h2), with the arguments of bwd / ro1_*; not part of the kernel plugins' ABI.",
         "struct GProdH2Kernels { const char* sig; const void* bwd; const void* ro1_128; const void* ro1_256; "
         "const void* ro1_512; };",
-        "// Plan 1C (LOUP_LAB_PRODUCT=unit|euler|euler_h2): library-internal unit-seed and gradient-first Euler variants",
-        "// of gprod_ro1_fused (and _h2) for verified signatures; not part of the kernel plugins' ABI.",
+        "// Plan 1C (LOUP_LAB_PRODUCT=unit|euler|euler_h2) & SO(3) block collapse (LOUP_LAB_PROD_SO3=1|fwd|bwd):",
+        "// library-internal lab product variants for verified signatures; not part of the kernel plugins' ABI.",
         "struct GProdLabKernels { const char* sig; const void* unit_128; const void* unit_256; const void* unit_512; "
         "const void* euler_128; const void* euler_256; const void* euler_512; "
-        "const void* euler_h2_128; const void* euler_h2_256; const void* euler_h2_512; };",
+        "const void* euler_h2_128; const void* euler_h2_256; const void* euler_h2_512; "
+        "const void* fwd_so3; const void* bwd_so3; const void* bwd_h2_so3; };",
         "",
         "namespace loup {",
         "// JIT conv kernels of one layer (GenericModel::setup_jit): fwd[kernel][preloc], bwd[kernel][want_dx][preloc]; kernel",
@@ -2254,7 +2255,13 @@ def main():
             ru = ", ".join(f"(const void*)gprod_ro1_unit_{sig}<{c}, {b}>" for c, b in ((128, 4), (256, 2), (512, 1)))
             re_ = ", ".join(f"(const void*)gprod_ro1_euler_{sig}<{c}, {b}>" for c, b in ((128, 8), (256, 4), (512, 2)))
             rh_ = ", ".join(f"(const void*)gprod_ro1_euler_h2_{sig}<{c}, {b}>" for c, b in ((128, 8), (256, 4), (512, 2)))
-            cu_parts.append(f'    {{"{sig}", {ru}, {re_}, {rh_}}},')
+            cu_parts.append(f'    {{"{sig}", {ru}, {re_}, {rh_}, nullptr, nullptr, nullptr}},')
+        elif sig in LAB_SO3_SIGS:
+            n9 = ", ".join(["nullptr"] * 9)
+            cu_parts.append(
+                f'    {{"{sig}", {n9}, (const void*)gprod_fwd_so3_{sig}, (const void*)gprod_bwd_so3_{sig}, '
+                f'(const void*)gprod_bwd_h2_so3_{sig}}},'
+            )
     cu_parts.append("};")
     cu_parts.append(_LAUNCHERS_CPP)
     cu_text = "\n".join(cu_parts) + "\n"

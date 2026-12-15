@@ -1601,6 +1601,26 @@ void GenericModel::load(const Bundle& b) {
     lab_product_strict_ = false;
     if (const char* e = std::getenv("LOUP_LAB_PRODUCT_STRICT"); e && e[0] == '1') lab_product_strict_ = true;
     lab_product_logged_ = false;
+    // SO(3) block-collapsed product lab switch (dd662f9d3a2b5b2b): 0|stock, 1|both, fwd, bwd
+    lab_prod_so3_ = 0;
+    if (const char* e = std::getenv("LOUP_LAB_PROD_SO3"); e && e[0]) {
+        if (strcmp(e, "0") == 0 || strcmp(e, "stock") == 0) lab_prod_so3_ = 0;
+        else if (strcmp(e, "1") == 0 || strcmp(e, "both") == 0) lab_prod_so3_ = 3;
+        else if (strcmp(e, "fwd") == 0) lab_prod_so3_ = 1;
+        else if (strcmp(e, "bwd") == 0) lab_prod_so3_ = 2;
+        else throw std::invalid_argument(std::string("LOUP_LAB_PROD_SO3: expected 0, 1, fwd, or bwd (got '") + e + "')");
+    }
+    lab_prod_so3_logged_ = false;
+    // Layer-0 kernel lab switch (first_fwd_jfix 64-thr J=65/66 + first_bwd_edge_lab streaming fold): 0|1|fwd|bwd
+    lab_l0_ = 0;
+    if (const char* e = std::getenv("LOUP_LAB_L0"); e && e[0]) {
+        if (strcmp(e, "0") == 0 || strcmp(e, "stock") == 0) lab_l0_ = 0;
+        else if (strcmp(e, "1") == 0 || strcmp(e, "both") == 0) lab_l0_ = 3;
+        else if (strcmp(e, "fwd") == 0) lab_l0_ = 1;
+        else if (strcmp(e, "bwd") == 0) lab_l0_ = 2;
+        else throw std::invalid_argument(std::string("LOUP_LAB_L0: expected 0, 1, fwd, or bwd (got '") + e + "')");
+    }
+    lab_l0_logged_ = false;
     setup_chain_fold(b);
     setup_lr_fold(b);
     setup_jit();
@@ -3180,7 +3200,21 @@ void GenericModel::record(const GenericPassInputs& in) {
                 launch_jit_as(first_fwd_kernel, L->jit_fwd, N, fwd_blk, 0, st, N, S, L->intervals, L->J, L->Jt, L->K0,
                               L->grid, sh_perm_, L->pair_sym, in.act_row_ptr, in.act_senders, in.act_vec_len,
                               in.species, L->table, L->S0[0], L->S0[1], L->S0[2], L->S0[3], L->D);
-            else
+            else if ((lab_l0_ & 1) && (L->J == 65 || L->J == 66)) {
+                if (!lab_l0_logged_ && (std::getenv("LOUP_DEBUG_LAB") || std::getenv("LOUP_DEBUG_SPLINE"))) {
+                    lab_l0_logged_ = true;
+                    std::fprintf(stderr, "[loupmd] LOUP_LAB_L0=%d engaged (fwd J=%d 64-thr, bwd=%d)\n",
+                                 lab_l0_, L->J, (lab_l0_ & 2) ? 1 : 0);
+                }
+                if (L->J == 65)
+                    first_fwd_jfix_kernel<65><<<N, 64, 0, st>>>(
+                        N, S, L->intervals, L->J, L->Jt, L->K0, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                        in.act_senders, in.act_vec_len, in.species, L->table, L->S0[0], L->S0[1], L->S0[2], L->S0[3], L->D);
+                else
+                    first_fwd_jfix_kernel<66><<<N, 64, 0, st>>>(
+                        N, S, L->intervals, L->J, L->Jt, L->K0, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                        in.act_senders, in.act_vec_len, in.species, L->table, L->S0[0], L->S0[1], L->S0[2], L->S0[3], L->D);
+            } else
                 first_fwd_kernel<<<N, fwd_blk, 0, st>>>(
                     N, S, L->intervals, L->J, L->Jt, L->K0, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
                     in.act_senders, in.act_vec_len, in.species, L->table, L->S0[0], L->S0[1], L->S0[2], L->S0[3], L->D);
@@ -3438,10 +3472,20 @@ void GenericModel::record(const GenericPassInputs& in) {
                           L->prod_w,
                           L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species, L->y, nullptr, nullptr, ro_fw,
                           ro_fw ? energy : nullptr);
-        else
-            launch_prod(L->prod, false, st, N, Cm, L->msgf, Dp, L->prod_w,
+        else {
+            GProdKernels pk = *L->prod;
+            if ((lab_prod_so3_ & 1) && L->prod_lab && L->prod_lab->fwd_so3) {
+                pk.fwd = L->prod_lab->fwd_so3;
+                if (!lab_prod_so3_logged_ && (std::getenv("LOUP_DEBUG_LAB") || std::getenv("LOUP_DEBUG_SPLINE"))) {
+                    lab_prod_so3_logged_ = true;
+                    std::fprintf(stderr, "[loupmd] LOUP_LAB_PROD_SO3=%d engaged L%d sig=%s C=%d N=%d (fwd)\n",
+                                 lab_prod_so3_, t, L->prod->sig, Cm, N);
+                }
+            }
+            launch_prod(&pk, false, st, N, Cm, L->msgf, Dp, L->prod_w,
                         L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species, L->y, nullptr, nullptr, ro_fw,
                         ro_fw ? energy : nullptr);
+        }
         if (chain_fold_ && t < n_layers_ - 1) {
             // S57: y_t (and layer 0's species-only skip input) into every downstream consumer of hout_t; the first
             // write of a destination in this pass assigns it, later ones accumulate (program order: race-free).
@@ -3667,10 +3711,24 @@ void GenericModel::record(const GenericPassInputs& in) {
                               Dp,
                               L->prod_w, L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species, L->dy, dm, dDp,
                               fused_readout(t));
-            else
-                launch_prod(L->h2 && in.gemm_h2_gate ? &L->prod_h2 : L->prod, true, st, N, Cm, L->msgf, Dp, L->prod_w,
+            else {
+                const bool use_h2 = L->h2 && in.gemm_h2_gate;
+                GProdKernels pk = *(use_h2 ? &L->prod_h2 : L->prod);
+                if ((lab_prod_so3_ & 2) && L->prod_lab) {
+                    const void* fn = use_h2 ? L->prod_lab->bwd_h2_so3 : L->prod_lab->bwd_so3;
+                    if (fn) {
+                        pk.bwd = fn;
+                        if (!lab_prod_so3_logged_ && (std::getenv("LOUP_DEBUG_LAB") || std::getenv("LOUP_DEBUG_SPLINE"))) {
+                            lab_prod_so3_logged_ = true;
+                            std::fprintf(stderr, "[loupmd] LOUP_LAB_PROD_SO3=%d engaged L%d sig=%s C=%d N=%d (bwd h2=%d)\n",
+                                         lab_prod_so3_, t, L->prod->sig, Cm, N, use_h2 ? 1 : 0);
+                        }
+                    }
+                }
+                launch_prod(&pk, true, st, N, Cm, L->msgf, Dp, L->prod_w,
                             L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species, L->dy, dm, dDp,
                             fused_readout(t));
+            }
         }
         if (L->kind == 4) {
             const float* res0 = L->res0_table ? L->res0_table : L->res[0];
@@ -3786,6 +3844,15 @@ void GenericModel::record(const GenericPassInputs& in) {
                          {first_bwd_edge_kernel<2, true, false, 65>, first_bwd_edge_kernel<2, true, true, 65>}},
                         {{first_bwd_edge_kernel<2, false, false, 66>, first_bwd_edge_kernel<2, false, true, 66>},
                          {first_bwd_edge_kernel<2, true, false, 66>, first_bwd_edge_kernel<2, true, true, 66>}}};
+                    const EdgeBwd tbl_lab[4][2][2] = {
+                        {{first_bwd_edge_lab_kernel<2, false, false>, first_bwd_edge_lab_kernel<2, false, true>},
+                         {first_bwd_edge_lab_kernel<2, true, false>, first_bwd_edge_lab_kernel<2, true, true>}},
+                        {{first_bwd_edge_lab_kernel<3, false, false>, first_bwd_edge_lab_kernel<3, false, true>},
+                         {first_bwd_edge_lab_kernel<3, true, false>, first_bwd_edge_lab_kernel<3, true, true>}},
+                        {{first_bwd_edge_lab_kernel<2, false, false, 65>, first_bwd_edge_lab_kernel<2, false, true, 65>},
+                         {first_bwd_edge_lab_kernel<2, true, false, 65>, first_bwd_edge_lab_kernel<2, true, true, 65>}},
+                        {{first_bwd_edge_lab_kernel<2, false, false, 66>, first_bwd_edge_lab_kernel<2, false, true, 66>},
+                         {first_bwd_edge_lab_kernel<2, true, false, 66>, first_bwd_edge_lab_kernel<2, true, true, 66>}}};
                     // 2: S142's fixed 64-column kernel; 3: list 11's 64 + 1 columns (J 66: MH-1)
                     const int cols = L->J == 66 ? 3 : (L->J - 1 > 64 ? 1 : (L->J == 65 ? 2 : 0));
                     // Each warp still owns complete edges. On small cells process four rather than
@@ -3793,14 +3860,25 @@ void GenericModel::record(const GenericPassInputs& in) {
                     const bool narrow = small_edges && !L->jit_bwd_edge[in.compute_stress ? 1 : 0];
                     if (narrow && std::getenv("LOUP_DEBUG_SPLINE"))
                         fprintf(stderr, "loupmd: small-cell reverse, layer 0, 4 edges per warp, N=%d\n", N);
-                    EdgeBwd aot = tbl[cols][has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0];
+                    const bool use_lab_bwd = (lab_l0_ & 2) != 0 && !L->jit_bwd_edge[in.compute_stress ? 1 : 0];
+                    EdgeBwd aot = (use_lab_bwd ? tbl_lab : tbl)[cols][has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0];
                     if (narrow) {
                         const EdgeBwd small[2][2][2] = {
                             {{first_bwd_edge_kernel<2, false, false, 65, 4>, first_bwd_edge_kernel<2, false, true, 65, 4>},
                              {first_bwd_edge_kernel<2, true, false, 65, 4>, first_bwd_edge_kernel<2, true, true, 65, 4>}},
                             {{first_bwd_edge_kernel<2, false, false, 66, 4>, first_bwd_edge_kernel<2, false, true, 66, 4>},
                              {first_bwd_edge_kernel<2, true, false, 66, 4>, first_bwd_edge_kernel<2, true, true, 66, 4>}}};
-                        aot = small[L->J == 66][has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0];
+                        const EdgeBwd small_lab[2][2][2] = {
+                            {{first_bwd_edge_lab_kernel<2, false, false, 65, 4>, first_bwd_edge_lab_kernel<2, false, true, 65, 4>},
+                             {first_bwd_edge_lab_kernel<2, true, false, 65, 4>, first_bwd_edge_lab_kernel<2, true, true, 65, 4>}},
+                            {{first_bwd_edge_lab_kernel<2, false, false, 66, 4>, first_bwd_edge_lab_kernel<2, false, true, 66, 4>},
+                             {first_bwd_edge_lab_kernel<2, true, false, 66, 4>, first_bwd_edge_lab_kernel<2, true, true, 66, 4>}}};
+                        aot = (use_lab_bwd ? small_lab : small)[L->J == 66][has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0];
+                    }
+                    if (use_lab_bwd && !lab_l0_logged_ && (std::getenv("LOUP_DEBUG_LAB") || std::getenv("LOUP_DEBUG_SPLINE"))) {
+                        lab_l0_logged_ = true;
+                        std::fprintf(stderr, "[loupmd] LOUP_LAB_L0=%d engaged (bwd J=%d narrow=%d)\n",
+                                     lab_l0_, L->J, narrow ? 1 : 0);
                     }
                     const float* dD_arg = density ? L->dD : nullptr;
                     const int edges_per_block = narrow ? 16 : 128;

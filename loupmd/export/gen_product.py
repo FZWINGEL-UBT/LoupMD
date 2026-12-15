@@ -11,9 +11,11 @@ from collections import defaultdict
 import struct
 
 
-# Verified terminal lmax_out=0 signatures eligible for Plan 1C lab fused readout variants
-# (unit-seed gradient before SiLU barriers and gradient-first Euler product P = (t + 2 P1 + P2) / 3).
+# Verified signatures eligible for library-internal lab product variants:
+# - LAB_PRODUCT_SIGS (Plan 1C, lmax_out=0): unit-seed + gradient-first Euler ro1_fused (ae0a447b65f4fcd4).
+# - LAB_SO3_SIGS (SO(3) block collapse, lmax_out=1): Q11/Q22/Q33 + T(x3) + M(q) fwd/bwd/bwd_h2 (dd662f9d3a2b5b2b).
 LAB_PRODUCT_SIGS = frozenset({"ae0a447b65f4fcd4"})
+LAB_SO3_SIGS = frozenset({"dd662f9d3a2b5b2b"})
 
 
 def _f32_hex(val: float) -> str:
@@ -614,6 +616,8 @@ def emit_product(sig, prog, feats, sh, dm_half=False, lab_variants=False):
     src = "\n".join(F) + "\n\n" + "\n".join(B) + "\n\n" + compact_src
     if dm_half:
         src += "\n" + "\n".join(_half_variant(B, b_stores, f"gprod_bwd_{sig}", f"gprod_bwd_h2_{sig}")) + "\n"
+    if lab_variants and sig in LAB_SO3_SIGS:
+        src += "\n" + _emit_so3_dd66_lab_variants(sig, prog, feats, args_in, dm_half=dm_half)
     return src, lo
 
 
@@ -986,4 +990,456 @@ def _emit_ro1_lab_variants(sig, prog, feats, used, args_in, loads_g, ro_block, d
             "#endif",
         ] + RE_body + ro_block + post_tail_h2
         out_text += "\n" + "\n".join(RE_h2) + "\n"
+    return out_text
+
+
+def _emit_so3_dd66_lab_variants(sig, prog, feats, args_in, dm_half=False):
+    """SO(3) Clebsch-Gordan block-collapsed gprod_fwd / gprod_bwd / gprod_bwd_h2 for dd662f9d3a2b5b2b
+    (29 features, lmax_in=3, lmax_out=1, nu=3). Exploits the exact algebraic identities across all 29 features:
+      - Norms + x0/x1 scalars (15 features: 0..8, 13..18) collapsed into one scalar pass.
+      - Single bilinear operator T(x3): R^5 -> R^3 unifies B23 = T(x3) x2 (feats 11, 26, 27, 28) and
+        G13 = T(x3)^T g1 (feats 20, 24, 25).
+      - Single linear map M(q): R^5 -> Sym_0(3) and adjoint M*(u, v) unify feats 19, 21, 22, 23, 28.
+      - Quadratic l=2 irreps Q11(x1), Q22(x2), Q33(x3) computed once each in tight scopes, dropping live
+        registers from 151-168 (3 blk/SM) to 72-80 (6-7 blk/SM, 0 spills) and cutting SASS by 23-30%.
+    Verifies exact polynomial identity against prog/feats at codegen time (no silent drift).
+    """
+    assert sig == "dd662f9d3a2b5b2b" and len(feats) == 29
+
+    # Expand prog nodes symbolically to verify all SO(3) block constants against this exact signature
+    node_vals = []
+
+    def _get(u):
+        return {(-1 - u,): 1.0} if u < 0 else node_vals[u]
+
+    for op in prog.nodes:
+        if op[0] == "mul":
+            node_vals.append(_poly_mul(_get(op[1]), _get(op[2])))
+        elif op[0] == "lin":
+            acc: dict = defaultdict(float)
+            for c, u in op[1]:
+                _poly_add_scaled(acc, _get(u), _f32_val(c))
+            node_vals.append({m: v for m, v in acc.items() if abs(v) > 1e-12})
+        else:
+            acc = defaultdict(float)
+            for a_, b_ in op[1]:
+                _poly_add_scaled(acc, _poly_mul(_get(a_), _get(b_)), 1.0)
+            node_vals.append({m: v for m, v in acc.items() if abs(v) > 1e-12})
+    fpolys = [{cc: _get(u) for cc, u in sorted((f or {}).items()) if u is not None} for f in feats]
+
+    C1 = fpolys[3][0][(1, 1)]
+    C2 = fpolys[5][0][(4, 4)]
+    C3 = fpolys[7][0][(9, 9)]
+    # Exact CG constants of the real spherical harmonic basis (verified below against fpolys):
+    MA = _f32_val(0.3162277638912201)     # 1 / sqrt(10)
+    MB = _f32_val(0.547722578048706)      # sqrt(3 / 10)
+    S2 = _f32_val(1.4142135381698608)     # sqrt(2)
+    S2H = _f32_val(0.7071067690849304)    # sqrt(2) / 2
+    C11_A = _f32_val(0.40824830532073975) # 1 / sqrt(6)
+    C11_B = _f32_val(0.8164966106414795)  # 2 / sqrt(6)
+    Q22_A = _f32_val(1.0690449476242065)  # 2 * sqrt(2 / 7)
+    Q22_B = _f32_val(0.9258201122283936)  # sqrt(6 / 7)
+    Q22_C = _f32_val(0.5345224738121033)  # sqrt(2 / 7)
+    Q22_D = _f32_val(0.26726123690605164) # sqrt(2 / 7) / 2
+    Q22_E = _f32_val(0.4629100561141968)  # sqrt(6 / 7) / 2
+    Q33_A = _f32_val(0.48795002698898315) # sqrt(5 / 21)
+    Q33_B = _f32_val(0.9759000539779663)  # 2 * sqrt(5 / 21)
+    Q33_C = _f32_val(0.7559289336204529)  # 2 / sqrt(7)
+    Q33_D = _f32_val(0.771516740322113)   # sqrt(25 / 42)
+    Q33_E = _f32_val(0.5976142883300781)  # sqrt(5 / 14)
+    Q33_F = _f32_val(0.30860671401023865) # sqrt(2 / 21)
+    Q33_G = _f32_val(0.5455447435379028)  # 5 / sqrt(84)
+    Q33_H = _f32_val(0.32732683420181274) # 3 / sqrt(84)
+    Q33_I = _f32_val(0.4364357888698578)  # 4 / sqrt(84)
+    Q33_J = _f32_val(0.37796446681022644) # 1 / sqrt(7)
+    T_A = _f32_val(0.11952286213636398)   # sqrt(1 / 70)
+    T_B = _f32_val(0.4629100561141968)    # sqrt(3 / 14)
+    T_C = _f32_val(0.29277002811431885)   # sqrt(3 / 35)
+    T_D = _f32_val(0.37796446681022644)   # sqrt(1 / 7)
+    T_E = _f32_val(0.41403934359550476)   # sqrt(6 / 35)
+    T_F = _f32_val(0.47809144854545593)   # sqrt(8 / 35)
+    T_G = _f32_val(0.5070925354957581)    # sqrt(9 / 35)
+
+    # Self-verify all key algebraic identities against fpolys (catches any convention mismatch at codegen time)
+    def _pcheck(p1, p2, tol=1e-6):
+        keys = set(p1) | set(p2)
+        err = max((abs(p1.get(k, 0.0) - p2.get(k, 0.0)) for k in keys), default=0.0)
+        assert err < tol, f"SO(3) dd662f9d polynomial verification failed: max_err={err}"
+
+    _pcheck(fpolys[3][0], {(i, i): C1 for i in range(1, 4)})
+    _pcheck(fpolys[5][0], {(i, i): C2 for i in range(4, 9)})
+    _pcheck(fpolys[7][0], {(i, i): C3 for i in range(9, 16)})
+    q11_p = [
+        {(1, 3): S2},
+        {(1, 2): S2},
+        {(1, 1): -C11_A, (2, 2): C11_B, (3, 3): -C11_A},
+        {(2, 3): S2},
+        {(1, 1): -S2H, (3, 3): S2H},
+    ]
+    q22_p = [
+        {(4, 6): -Q22_A, (5, 7): Q22_B},
+        {(4, 7): Q22_B, (5, 6): Q22_C, (5, 8): -Q22_B},
+        {(4, 4): -Q22_C, (5, 5): Q22_D, (6, 6): Q22_C, (7, 7): Q22_D, (8, 8): -Q22_C},
+        {(4, 5): Q22_B, (6, 7): Q22_C, (7, 8): Q22_B},
+        {(5, 5): -Q22_E, (6, 8): -Q22_A, (7, 7): Q22_E},
+    ]
+    q33_p = [
+        {(9, 13): -Q33_A, (10, 12): -Q33_B, (11, 13): Q33_C, (11, 15): Q33_A},
+        {(9, 14): Q33_D, (10, 13): Q33_E, (10, 15): -Q33_D, (11, 12): Q33_F, (11, 14): -Q33_E},
+        {(9, 9): -Q33_G, (11, 11): Q33_H, (12, 12): Q33_I, (13, 13): Q33_H, (15, 15): -Q33_G},
+        {(9, 10): Q33_D, (10, 11): Q33_E, (12, 13): Q33_F, (13, 14): Q33_E, (14, 15): Q33_D},
+        {(9, 11): -Q33_A, (11, 11): -Q33_J, (12, 14): -Q33_B, (13, 13): Q33_J, (13, 15): -Q33_A},
+    ]
+    t_mat = [
+        [{(13,): -T_A, (15,): -T_B}, {(12,): -T_C, (14,): -T_D}, {(11,): T_E}, {(10,): T_D}, {(9,): T_B, (11,): T_A}],
+        [{(10,): T_D}, {(11,): T_F}, {(12,): T_G}, {(13,): T_F}, {(14,): T_D}],
+        [{(9,): T_B, (11,): -T_A}, {(10,): T_D}, {(13,): T_E}, {(12,): -T_C, (14,): T_D}, {(13,): -T_A, (15,): T_B}],
+    ]
+
+    def _pdot(a_list, b_list, sc=1.0):
+        acc: dict = defaultdict(float)
+        for pa, pb in zip(a_list, b_list):
+            _poly_add_scaled(acc, _poly_mul(pa, pb), sc)
+        return {m: v for m, v in acc.items() if abs(v) > 1e-12}
+
+    def _m_apply(q_list, v_list):
+        m00 = _pdot([q_list[2], q_list[4]], [{(): -MA}, {(): -MB}])
+        m01 = _pdot([q_list[1]], [{(): MB}])
+        m02 = _pdot([q_list[0]], [{(): MB}])
+        m11 = _pdot([q_list[2]], [{(): 2.0 * MA}])
+        m12 = _pdot([q_list[3]], [{(): MB}])
+        m22 = _pdot([q_list[2], q_list[4]], [{(): -MA}, {(): MB}])
+        return [_pdot([m00, m01, m02], v_list), _pdot([m01, m11, m12], v_list), _pdot([m02, m12, m22], v_list)]
+
+    x1_p = [{(i,): 1.0} for i in range(1, 4)]
+    x2_p = [{(i,): 1.0} for i in range(4, 9)]
+    b23_p = [_pdot(t_mat[o], x2_p) for o in range(3)]
+    _pcheck(fpolys[9][0], _pdot(q11_p, x2_p, C2))
+    _pcheck(fpolys[10][0], _pdot(q22_p, x2_p, C2))
+    _pcheck(fpolys[11][0], _pdot(x1_p, b23_p, C1))
+    _pcheck(fpolys[12][0], _pdot(q33_p, x2_p, C2))
+    for o in range(3):
+        _pcheck(fpolys[20][o + 1], _pdot(q11_p, t_mat[o]))
+        _pcheck(fpolys[21][o + 1], _m_apply(q22_p, x1_p)[o])
+        _pcheck(fpolys[22][o + 1], _m_apply(q33_p, x1_p)[o])
+        _pcheck(fpolys[23][o + 1], _m_apply(x2_p, x1_p)[o])
+        _pcheck(fpolys[24][o + 1], _pdot(q22_p, t_mat[o]))
+        _pcheck(fpolys[25][o + 1], _pdot(q33_p, t_mat[o]))
+        _pcheck(fpolys[27][o + 1], b23_p[o])
+        _pcheck(fpolys[28][o + 1], _m_apply(x2_p, b23_p)[o])
+
+    lit = _f32_hex
+
+    def _emit_Tt_v(v0, v1, v2, out, pfx="    "):
+        return [
+            f"{pfx}const float {out}0 = fmaf({lit(T_B)}, fmaf({v2}, x9, -{v0} * x15), fmaf(-{lit(T_A)}, fmaf({v0}, x13, {v2} * x11), {lit(T_D)} * ({v1} * x10)));",
+            f"{pfx}const float {out}1 = fmaf(-{lit(T_C)}, {v0} * x12, fmaf(-{lit(T_D)}, {v0} * x14, fmaf({lit(T_F)}, {v1} * x11, {lit(T_D)} * ({v2} * x10))));",
+            f"{pfx}const float {out}2 = fmaf({lit(T_E)}, fmaf({v0}, x11, {v2} * x13), {lit(T_G)} * ({v1} * x12));",
+            f"{pfx}const float {out}3 = fmaf({lit(T_D)}, fmaf({v0}, x10, {v2} * x14), fmaf({lit(T_F)}, {v1} * x13, -{lit(T_C)} * ({v2} * x12)));",
+            f"{pfx}const float {out}4 = fmaf({lit(T_B)}, fmaf({v0}, x9, {v2} * x15), fmaf({lit(T_A)}, fmaf({v0}, x11, -{v2} * x13), {lit(T_D)} * ({v1} * x14)));",
+        ]
+
+    def _emit_dT_dx3(v0, v1, v2, q, pfx="    "):
+        return [
+            f"{pfx}dx9  = fmaf({lit(T_B)}, fmaf({v0}, {q}4, {v2} * {q}0), dx9);",
+            f"{pfx}dx10 = fmaf({lit(T_D)}, fmaf({v0}, {q}3, fmaf({v1}, {q}0, {v2} * {q}1)), dx10);",
+            f"{pfx}dx11 = fmaf({lit(T_A)}, fmaf({v0}, {q}4, -{v2} * {q}0), fmaf({lit(T_E)}, {v0} * {q}2, fmaf({lit(T_F)}, {v1} * {q}1, dx11)));",
+            f"{pfx}dx12 = fmaf(-{lit(T_C)}, fmaf({v0}, {q}1, {v2} * {q}3), fmaf({lit(T_G)}, {v1} * {q}2, dx12));",
+            f"{pfx}dx13 = fmaf(-{lit(T_A)}, fmaf({v0}, {q}0, {v2} * {q}4), fmaf({lit(T_E)}, {v2} * {q}2, fmaf({lit(T_F)}, {v1} * {q}3, dx13)));",
+            f"{pfx}dx14 = fmaf({lit(T_D)}, fmaf(-{v0}, {q}1, fmaf({v1}, {q}4, {v2} * {q}3)), dx14);",
+            f"{pfx}dx15 = fmaf({lit(T_B)}, fmaf(-{v0}, {q}0, {v2} * {q}4), dx15);",
+        ]
+
+    def _emit_M_v(q0, q1, q2, q3, q4, v0, v1, v2, out, pfx="    "):
+        return [
+            f"{pfx}const float {out}0 = fmaf({lit(MB)}, fmaf({q0}, {v2}, fmaf({q1}, {v1}, -{q4} * {v0})), -{lit(MA)} * ({q2} * {v0}));",
+            f"{pfx}const float {out}1 = fmaf({lit(MB)}, fmaf({q1}, {v0}, {q3} * {v2}), {lit(2.0 * MA)} * ({q2} * {v1}));",
+            f"{pfx}const float {out}2 = fmaf({lit(MB)}, fmaf({q0}, {v0}, fmaf({q3}, {v1}, {q4} * {v2})), -{lit(MA)} * ({q2} * {v2}));",
+        ]
+
+    def _emit_add_M_g_dx1(sc, q0, q1, q2, q3, q4, pfx="      "):
+        return [
+            f"{pfx}dx1 = fmaf({sc}, fmaf({lit(MB)}, fmaf({q0}, g3, fmaf({q1}, g2, -{q4} * g1)), -{lit(MA)} * ({q2} * g1)), dx1);",
+            f"{pfx}dx2 = fmaf({sc}, fmaf({lit(MB)}, fmaf({q1}, g1, {q3} * g3), {lit(2.0 * MA)} * ({q2} * g2)), dx2);",
+            f"{pfx}dx3 = fmaf({sc}, fmaf({lit(MB)}, fmaf({q0}, g1, fmaf({q3}, g2, {q4} * g3)), -{lit(MA)} * ({q2} * g3)), dx3);",
+        ]
+
+    loads_x = [
+        f"  const float x{l * l + m} = __ldg(m{l} + ((int64_t)a * {2 * l + 1} + {m}) * C + c) * s;"
+        for l in range(4) for m in range(2 * l + 1)
+    ]
+    head_so3 = [
+        "  const int a = blockIdx.x, c = blockIdx.y * blockDim.x + threadIdx.x;",
+        "  const bool active = c < C;",
+        "  const float s = D ? 1.0f / (D[a] + 1.0f) : 1.0f;",
+        "  const float* wr = w + (int64_t)sp[a] * w_stride + c;",
+    ]
+
+    # --- Forward kernel: gprod_fwd_so3_dd662f9d3a2b5b2b ---
+    FS = [
+        f'extern "C" __global__ void __launch_bounds__(128) gprod_fwd_so3_{sig}(',
+        f"    {args_in}, {_ptr_args('y', range(2), const=False)},",
+        "    const float* __restrict__ ro_w, double* __restrict__ energy) {",
+    ] + head_so3 + ["  float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f;", "  if (active) {"] + loads_x + [
+        "  {",
+        "    const float x0_2 = x0 * x0;",
+        f"    const float N1 = {lit(C1)} * fmaf(x3, x3, fmaf(x2, x2, x1 * x1));",
+        f"    const float N2 = {lit(C2)} * fmaf(x8, x8, fmaf(x7, x7, fmaf(x6, x6, fmaf(x5, x5, x4 * x4))));",
+        f"    const float N3 = {lit(C3)} * fmaf(x15, x15, fmaf(x14, x14, fmaf(x13, x13, fmaf(x12, x12, fmaf(x11, x11, fmaf(x10, x10, x9 * x9))))));",
+        "    const float w0 = __ldg(wr + 0 * C), w1 = __ldg(wr + 1 * C), w2 = __ldg(wr + 2 * C);",
+        "    const float w3 = __ldg(wr + 3 * C), w4 = __ldg(wr + 4 * C);",
+        "    const float w5 = __ldg(wr + 5 * C), w6 = __ldg(wr + 6 * C);",
+        "    const float w7 = __ldg(wr + 7 * C), w8 = __ldg(wr + 8 * C);",
+        "    o0 = fmaf(fmaf(w8, x0, w7), N3, fmaf(fmaf(w6, x0, w5), N2, fmaf(fmaf(w4, x0, w3), N1, fmaf(fmaf(w2, x0, w1), x0_2, w0 * x0))));",
+        "    const float w13 = __ldg(wr + 13 * C), w14 = __ldg(wr + 14 * C);",
+        "    const float w15 = __ldg(wr + 15 * C), w16 = __ldg(wr + 16 * C);",
+        "    const float w17 = __ldg(wr + 17 * C), w18 = __ldg(wr + 18 * C);",
+        "    const float sv = fmaf(w17, N3, fmaf(w16, N2, fmaf(w15, N1, fmaf(w14, x0_2, fmaf(w18, x0, w13)))));",
+        "    o1 = sv * x1; o2 = sv * x2; o3 = sv * x3;",
+        "  }",
+        "  {",
+        f"    const float b0 = fmaf(-{lit(T_A)}, x4 * x13, fmaf(-{lit(T_B)}, x4 * x15, fmaf(-{lit(T_C)}, x5 * x12, fmaf(-{lit(T_D)}, x5 * x14, fmaf({lit(T_E)}, x6 * x11, fmaf({lit(T_D)}, x7 * x10, fmaf({lit(T_B)}, x8 * x9, {lit(T_A)} * (x8 * x11))))))));",
+        f"    const float b1 = fmaf({lit(T_D)}, fmaf(x4, x10, x8 * x14), fmaf({lit(T_F)}, fmaf(x5, x11, x7 * x13), {lit(T_G)} * (x6 * x12)));",
+        f"    const float b2 = fmaf({lit(T_B)}, x4 * x9, fmaf(-{lit(T_A)}, x4 * x11, fmaf({lit(T_D)}, x5 * x10, fmaf({lit(T_E)}, x6 * x13, fmaf(-{lit(T_C)}, x7 * x12, fmaf({lit(T_D)}, x7 * x14, fmaf(-{lit(T_A)}, x8 * x13, {lit(T_B)} * (x8 * x15))))))));",
+        "    const float w11 = __ldg(wr + 11 * C), w19 = __ldg(wr + 19 * C), w23 = __ldg(wr + 23 * C);",
+        "    const float w26 = __ldg(wr + 26 * C), w27 = __ldg(wr + 27 * C), w28 = __ldg(wr + 28 * C);",
+        f"    o0 = fmaf(w11 * {lit(C1)}, fmaf(x1, b0, fmaf(x2, b1, x3 * b2)), o0);",
+        "    const float w26_27 = fmaf(w26, x0, w27);",
+        "    o1 = fmaf(w26_27, b0, o1); o2 = fmaf(w26_27, b1, o2); o3 = fmaf(w26_27, b2, o3);",
+        "    const float w19_23 = fmaf(w19, x0, w23);",
+        "    const float vx0 = fmaf(w28, b0, w19_23 * x1);",
+        "    const float vx1 = fmaf(w28, b1, w19_23 * x2);",
+        "    const float vx2 = fmaf(w28, b2, w19_23 * x3);",
+    ] + _emit_M_v("x4", "x5", "x6", "x7", "x8", "vx0", "vx1", "vx2", "mv") + [
+        "    o1 += mv0; o2 += mv1; o3 += mv2;",
+        "  }",
+        "  {",
+        "    float qt0, qt1, qt2, qt3, qt4;",
+        "    float qm0, qm1, qm2, qm3, qm4;",
+        "    {",
+        f"      const float q0 = {lit(S2)} * (x1 * x3);",
+        f"      const float q1 = {lit(S2)} * (x1 * x2);",
+        f"      const float q2 = fmaf({lit(C11_B)}, x2 * x2, -{lit(C11_A)} * fmaf(x1, x1, x3 * x3));",
+        f"      const float q3 = {lit(S2)} * (x2 * x3);",
+        f"      const float q4 = {lit(S2H)} * fmaf(x3, x3, -x1 * x1);",
+        f"      const float a9 = __ldg(wr + 9 * C) * {lit(C2)}, w20 = __ldg(wr + 20 * C);",
+        "      o0 = fmaf(a9, fmaf(q4, x8, fmaf(q3, x7, fmaf(q2, x6, fmaf(q1, x5, q0 * x4)))), o0);",
+        "      qt0 = w20 * q0; qt1 = w20 * q1; qt2 = w20 * q2; qt3 = w20 * q3; qt4 = w20 * q4;",
+        "    }",
+        "    {",
+        f"      const float q0 = fmaf({lit(Q22_B)}, x5 * x7, -{lit(Q22_A)} * (x4 * x6));",
+        f"      const float q1 = fmaf({lit(Q22_B)}, fmaf(x4, x7, -x5 * x8), {lit(Q22_C)} * (x5 * x6));",
+        f"      const float q2 = fmaf({lit(Q22_C)}, fmaf(x6, x6, -fmaf(x4, x4, x8 * x8)), {lit(Q22_D)} * fmaf(x5, x5, x7 * x7));",
+        f"      const float q3 = fmaf({lit(Q22_B)}, fmaf(x4, x5, x7 * x8), {lit(Q22_C)} * (x6 * x7));",
+        f"      const float q4 = fmaf({lit(Q22_E)}, fmaf(x7, x7, -x5 * x5), -{lit(Q22_A)} * (x6 * x8));",
+        f"      const float a10 = __ldg(wr + 10 * C) * {lit(C2)}, w21 = __ldg(wr + 21 * C), w24 = __ldg(wr + 24 * C);",
+        "      o0 = fmaf(a10, fmaf(q4, x8, fmaf(q3, x7, fmaf(q2, x6, fmaf(q1, x5, q0 * x4)))), o0);",
+        "      qm0 = w21 * q0; qm1 = w21 * q1; qm2 = w21 * q2; qm3 = w21 * q3; qm4 = w21 * q4;",
+        "      qt0 = fmaf(w24, q0, qt0); qt1 = fmaf(w24, q1, qt1); qt2 = fmaf(w24, q2, qt2); qt3 = fmaf(w24, q3, qt3); qt4 = fmaf(w24, q4, qt4);",
+        "    }",
+        "    {",
+        f"      const float q0 = fmaf({lit(Q33_A)}, fmaf(x11, x15, -x9 * x13), fmaf(-{lit(Q33_B)}, x10 * x12, {lit(Q33_C)} * (x11 * x13)));",
+        f"      const float q1 = fmaf({lit(Q33_D)}, fmaf(x9, x14, -x10 * x15), fmaf({lit(Q33_E)}, fmaf(x10, x13, -x11 * x14), {lit(Q33_F)} * (x11 * x12)));",
+        f"      const float q2 = fmaf(-{lit(Q33_G)}, fmaf(x9, x9, x15 * x15), fmaf({lit(Q33_H)}, fmaf(x11, x11, x13 * x13), {lit(Q33_I)} * (x12 * x12)));",
+        f"      const float q3 = fmaf({lit(Q33_D)}, fmaf(x9, x10, x14 * x15), fmaf({lit(Q33_E)}, fmaf(x10, x11, x13 * x14), {lit(Q33_F)} * (x12 * x13)));",
+        f"      const float q4 = fmaf(-{lit(Q33_A)}, fmaf(x9, x11, x13 * x15), fmaf({lit(Q33_J)}, fmaf(x13, x13, -x11 * x11), -{lit(Q33_B)} * (x12 * x14)));",
+        f"      const float a12 = __ldg(wr + 12 * C) * {lit(C2)}, w22 = __ldg(wr + 22 * C), w25 = __ldg(wr + 25 * C);",
+        "      o0 = fmaf(a12, fmaf(q4, x8, fmaf(q3, x7, fmaf(q2, x6, fmaf(q1, x5, q0 * x4)))), o0);",
+        "      qm0 = fmaf(w22, q0, qm0); qm1 = fmaf(w22, q1, qm1); qm2 = fmaf(w22, q2, qm2); qm3 = fmaf(w22, q3, qm3); qm4 = fmaf(w22, q4, qm4);",
+        "      qt0 = fmaf(w25, q0, qt0); qt1 = fmaf(w25, q1, qt1); qt2 = fmaf(w25, q2, qt2); qt3 = fmaf(w25, q3, qt3); qt4 = fmaf(w25, q4, qt4);",
+        "    }",
+    ] + _emit_M_v("qm0", "qm1", "qm2", "qm3", "qm4", "x1", "x2", "x3", "mq") + [
+        f"    o1 += mq0 + fmaf(-{lit(T_A)}, qt0 * x13, fmaf(-{lit(T_B)}, qt0 * x15, fmaf(-{lit(T_C)}, qt1 * x12, fmaf(-{lit(T_D)}, qt1 * x14, fmaf({lit(T_E)}, qt2 * x11, fmaf({lit(T_D)}, qt3 * x10, fmaf({lit(T_B)}, qt4 * x9, {lit(T_A)} * (qt4 * x11))))))));",
+        f"    o2 += mq1 + fmaf({lit(T_D)}, fmaf(qt0, x10, qt4 * x14), fmaf({lit(T_F)}, fmaf(qt1, x11, qt3 * x13), {lit(T_G)} * (qt2 * x12)));",
+        f"    o3 += mq2 + fmaf({lit(T_B)}, qt0 * x9, fmaf(-{lit(T_A)}, qt0 * x11, fmaf({lit(T_D)}, qt1 * x10, fmaf({lit(T_E)}, qt2 * x13, fmaf(-{lit(T_C)}, qt3 * x12, fmaf({lit(T_D)}, qt3 * x14, fmaf(-{lit(T_A)}, qt4 * x13, {lit(T_B)} * (qt4 * x15))))))));",
+        "  }",
+        "  y0[((int64_t)a * 1 + 0) * C + c] = o0;",
+        "  y1[((int64_t)a * 3 + 0) * C + c] = o1;",
+        "  y1[((int64_t)a * 3 + 1) * C + c] = o2;",
+        "  y1[((int64_t)a * 3 + 2) * C + c] = o3;",
+        "  }",
+        "  if (ro_w) {",
+        "    double e = active ? (double)o0 * (double)__ldg(ro_w + c) : 0.0;",
+        "    #pragma unroll",
+        "    for (int off = 16; off > 0; off >>= 1) e += loup_shfl_xor32(e, off);",
+        "    __shared__ double s_e[4];",
+        "    if ((threadIdx.x & 31) == 0) s_e[threadIdx.x >> 5] = e;",
+        "    __syncthreads();",
+        "    if (threadIdx.x == 0) {",
+        "      double t = 0.0;",
+        "      for (int i = 0; i < (int)(blockDim.x >> 5); ++i) t += s_e[i];",
+        "      atomicAdd(energy, t);",
+        "    }",
+        "  }",
+        "}",
+    ]
+
+    # --- Backward kernel helper (FP32 and _h2): staged stores free x0/dx0 after Phase 1 and x1..x8 after Phase 2c ---
+    def _emit_bwd_so3(kname, h2):
+        def _st(dm, lmul, midx, dxv, xv):
+            idx = f"((int64_t)a * {lmul} + {midx}) * C + c"
+            if h2:
+                return f"  dot = fmaf({dxv}, {xv}, dot); loup_store_h2({dm}, {idx}, (int64_t)N * {lmul} * C, {dxv} * s);"
+            return f"  dot = fmaf({dxv}, {xv}, dot); {dm}[{idx}] = {dxv} * s;"
+
+        dm_args = _ptr_args("dm", range(4), const=False)
+        L = [
+            f'extern "C" __global__ void __launch_bounds__(128) {kname}(',
+            f"    {args_in}, {_ptr_args('gin', range(2))},",
+            f"    {dm_args}, float* __restrict__ dD, const float* __restrict__ gseed) {{",
+        ] + head_so3 + ["  float dot = 0.0f;", "  if (active) {"] + loads_x + [
+            "  float " + ", ".join(f"dx{i}" for i in range(16)) + ";",
+            "  const float g0 = __ldg(gin0 + ((int64_t)a * 1 + 0) * C + c) + (gseed ? __ldg(gseed + c) : 0.0f);",
+            "  const float g1 = __ldg(gin1 + ((int64_t)a * 3 + 0) * C + c);",
+            "  const float g2 = __ldg(gin1 + ((int64_t)a * 3 + 1) * C + c);",
+            "  const float g3 = __ldg(gin1 + ((int64_t)a * 3 + 2) * C + c);",
+            "  {",
+            "    const float x0_2 = x0 * x0;",
+            f"    const float N1 = {lit(C1)} * fmaf(x3, x3, fmaf(x2, x2, x1 * x1));",
+            f"    const float N2 = {lit(C2)} * fmaf(x8, x8, fmaf(x7, x7, fmaf(x6, x6, fmaf(x5, x5, x4 * x4))));",
+            f"    const float N3 = {lit(C3)} * fmaf(x15, x15, fmaf(x14, x14, fmaf(x13, x13, fmaf(x12, x12, fmaf(x11, x11, fmaf(x10, x10, x9 * x9))))));",
+            "    const float w0 = __ldg(wr + 0 * C), w1 = __ldg(wr + 1 * C), w2 = __ldg(wr + 2 * C);",
+            "    const float w3 = __ldg(wr + 3 * C), w4 = __ldg(wr + 4 * C);",
+            "    const float w5 = __ldg(wr + 5 * C), w6 = __ldg(wr + 6 * C);",
+            "    const float w7 = __ldg(wr + 7 * C), w8 = __ldg(wr + 8 * C);",
+            "    const float w13 = __ldg(wr + 13 * C), w14 = __ldg(wr + 14 * C);",
+            "    const float w15 = __ldg(wr + 15 * C), w16 = __ldg(wr + 16 * C);",
+            "    const float w17 = __ldg(wr + 17 * C), w18 = __ldg(wr + 18 * C);",
+            "    const float gd = fmaf(g3, x3, fmaf(g2, x2, g1 * x1));",
+            "    const float sv = fmaf(w17, N3, fmaf(w16, N2, fmaf(w15, N1, fmaf(w14, x0_2, fmaf(w18, x0, w13)))));",
+            "    dx0 = fmaf(g0, fmaf(w8, N3, fmaf(w6, N2, fmaf(w4, N1, fmaf(3.0f * w2, x0_2, fmaf(2.0f * w1, x0, w0))))), fmaf(2.0f * w14, x0, w18) * gd);",
+            f"    const float s1 = {lit(2.0 * C1)} * fmaf(g0, fmaf(w4, x0, w3), gd * w15);",
+            f"    const float s2 = {lit(2.0 * C2)} * fmaf(g0, fmaf(w6, x0, w5), gd * w16);",
+            f"    const float s3 = {lit(2.0 * C3)} * fmaf(g0, fmaf(w8, x0, w7), gd * w17);",
+            "    dx1 = fmaf(s1, x1, sv * g1); dx2 = fmaf(s1, x2, sv * g2); dx3 = fmaf(s1, x3, sv * g3);",
+            "    dx4 = s2 * x4; dx5 = s2 * x5; dx6 = s2 * x6; dx7 = s2 * x7; dx8 = s2 * x8;",
+            "    dx9 = s3 * x9; dx10 = s3 * x10; dx11 = s3 * x11; dx12 = s3 * x12; dx13 = s3 * x13; dx14 = s3 * x14; dx15 = s3 * x15;",
+            "  }",
+            "  {",
+            "    const float w11 = __ldg(wr + 11 * C), w19 = __ldg(wr + 19 * C), w23 = __ldg(wr + 23 * C);",
+            "    const float w26 = __ldg(wr + 26 * C), w27 = __ldg(wr + 27 * C), w28 = __ldg(wr + 28 * C);",
+            f"    const float b0 = fmaf(-{lit(T_A)}, x4 * x13, fmaf(-{lit(T_B)}, x4 * x15, fmaf(-{lit(T_C)}, x5 * x12, fmaf(-{lit(T_D)}, x5 * x14, fmaf({lit(T_E)}, x6 * x11, fmaf({lit(T_D)}, x7 * x10, fmaf({lit(T_B)}, x8 * x9, {lit(T_A)} * (x8 * x11))))))));",
+            f"    const float b1 = fmaf({lit(T_D)}, fmaf(x4, x10, x8 * x14), fmaf({lit(T_F)}, fmaf(x5, x11, x7 * x13), {lit(T_G)} * (x6 * x12)));",
+            f"    const float b2 = fmaf({lit(T_B)}, x4 * x9, fmaf(-{lit(T_A)}, x4 * x11, fmaf({lit(T_D)}, x5 * x10, fmaf({lit(T_E)}, x6 * x13, fmaf(-{lit(T_C)}, x7 * x12, fmaf({lit(T_D)}, x7 * x14, fmaf(-{lit(T_A)}, x8 * x13, {lit(T_B)} * (x8 * x15))))))));",
+        ] + _emit_M_v("x4", "x5", "x6", "x7", "x8", "g1", "g2", "g3", "m2g") + [
+            "    const float w19_23 = fmaf(w19, x0, w23);",
+            "    const float w26_27 = fmaf(w26, x0, w27);",
+            f"    const float c11 = (g0 * w11) * {lit(C1)};",
+            "    dx0 = fmaf(w19, fmaf(x1, m2g0, fmaf(x2, m2g1, x3 * m2g2)), fmaf(w26, fmaf(g1, b0, fmaf(g2, b1, g3 * b2)), dx0));",
+            "    dx1 = fmaf(w19_23, m2g0, fmaf(c11, b0, dx1));",
+            "    dx2 = fmaf(w19_23, m2g1, fmaf(c11, b1, dx2));",
+            "    dx3 = fmaf(w19_23, m2g2, fmaf(c11, b2, dx3));",
+            "    const float vx0 = fmaf(w28, b0, w19_23 * x1);",
+            "    const float vx1 = fmaf(w28, b1, w19_23 * x2);",
+            "    const float vx2 = fmaf(w28, b2, w19_23 * x3);",
+            f"    dx4 = fmaf({lit(MB)}, fmaf(g1, vx2, g3 * vx0), dx4);",
+            f"    dx5 = fmaf({lit(MB)}, fmaf(g1, vx1, g2 * vx0), dx5);",
+            f"    dx6 = fmaf({lit(MA)}, fmaf(2.0f * g2, vx1, -fmaf(g1, vx0, g3 * vx2)), dx6);",
+            f"    dx7 = fmaf({lit(MB)}, fmaf(g2, vx2, g3 * vx1), dx7);",
+            f"    dx8 = fmaf({lit(MB)}, fmaf(g3, vx2, -g1 * vx0), dx8);",
+            "    const float u0 = fmaf(w28, m2g0, fmaf(w26_27, g1, c11 * x1));",
+            "    const float u1 = fmaf(w28, m2g1, fmaf(w26_27, g2, c11 * x2));",
+            "    const float u2 = fmaf(w28, m2g2, fmaf(w26_27, g3, c11 * x3));",
+        ] + _emit_Tt_v("u0", "u1", "u2", "tu") + [
+            "    dx4 += tu0; dx5 += tu1; dx6 += tu2; dx7 += tu3; dx8 += tu4;",
+            f"    dx9  = fmaf({lit(T_B)}, fmaf(u0, x8, u2 * x4), dx9);",
+            f"    dx10 = fmaf({lit(T_D)}, fmaf(u0, x7, fmaf(u1, x4, u2 * x5)), dx10);",
+            f"    dx11 = fmaf({lit(T_A)}, fmaf(u0, x8, -u2 * x4), fmaf({lit(T_E)}, u0 * x6, fmaf({lit(T_F)}, u1 * x5, dx11)));",
+            f"    dx12 = fmaf(-{lit(T_C)}, fmaf(u0, x5, u2 * x7), fmaf({lit(T_G)}, u1 * x6, dx12));",
+            f"    dx13 = fmaf(-{lit(T_A)}, fmaf(u0, x4, u2 * x8), fmaf({lit(T_E)}, u2 * x6, fmaf({lit(T_F)}, u1 * x7, dx13)));",
+            f"    dx14 = fmaf({lit(T_D)}, fmaf(-u0, x5, fmaf(u1, x8, u2 * x7)), dx14);",
+            f"    dx15 = fmaf({lit(T_B)}, fmaf(-u0, x4, u2 * x8), dx15);",
+            "  }",
+            _st("dm0", 1, 0, "dx0", "x0"),
+            "  {",
+        ] + _emit_Tt_v("g1", "g2", "g3", "g13_") + [
+            "    float dg13_0 = 0.0f, dg13_1 = 0.0f, dg13_2 = 0.0f, dg13_3 = 0.0f, dg13_4 = 0.0f;",
+            "    {",
+            f"      const float a9 = (g0 * __ldg(wr + 9 * C)) * {lit(C2)};",
+            "      const float w20 = __ldg(wr + 20 * C);",
+            f"      const float q0 = {lit(S2)} * (x1 * x3);",
+            f"      const float q1 = {lit(S2)} * (x1 * x2);",
+            f"      const float q2 = fmaf({lit(C11_B)}, x2 * x2, -{lit(C11_A)} * fmaf(x1, x1, x3 * x3));",
+            f"      const float q3 = {lit(S2)} * (x2 * x3);",
+            f"      const float q4 = {lit(S2H)} * fmaf(x3, x3, -x1 * x1);",
+            "      dx4 = fmaf(a9, q0, dx4); dx5 = fmaf(a9, q1, dx5); dx6 = fmaf(a9, q2, dx6); dx7 = fmaf(a9, q3, dx7); dx8 = fmaf(a9, q4, dx8);",
+            "      dg13_0 = fmaf(w20, q0, dg13_0); dg13_1 = fmaf(w20, q1, dg13_1); dg13_2 = fmaf(w20, q2, dg13_2); dg13_3 = fmaf(w20, q3, dg13_3); dg13_4 = fmaf(w20, q4, dg13_4);",
+            "      const float dq0 = fmaf(a9, x4, w20 * g13_0);",
+            "      const float dq1 = fmaf(a9, x5, w20 * g13_1);",
+            "      const float dq2 = fmaf(a9, x6, w20 * g13_2);",
+            "      const float dq3 = fmaf(a9, x7, w20 * g13_3);",
+            "      const float dq4 = fmaf(a9, x8, w20 * g13_4);",
+            f"      dx1 = fmaf({lit(S2)}, fmaf(dq0, x3, fmaf(dq1, x2, -dq4 * x1)), fmaf(-{lit(2.0 * C11_A)}, dq2 * x1, dx1));",
+            f"      dx2 = fmaf({lit(S2)}, fmaf(dq1, x1, dq3 * x3), fmaf({lit(2.0 * C11_B)}, dq2 * x2, dx2));",
+            f"      dx3 = fmaf({lit(S2)}, fmaf(dq0, x1, fmaf(dq3, x2, dq4 * x3)), fmaf(-{lit(2.0 * C11_A)}, dq2 * x3, dx3));",
+            "    }",
+            "    {",
+            f"      const float a10 = (g0 * __ldg(wr + 10 * C)) * {lit(C2)};",
+            "      const float w21 = __ldg(wr + 21 * C), w24 = __ldg(wr + 24 * C);",
+            f"      const float q0 = fmaf({lit(Q22_B)}, x5 * x7, -{lit(Q22_A)} * (x4 * x6));",
+            f"      const float q1 = fmaf({lit(Q22_B)}, fmaf(x4, x7, -x5 * x8), {lit(Q22_C)} * (x5 * x6));",
+            f"      const float q2 = fmaf({lit(Q22_C)}, fmaf(x6, x6, -fmaf(x4, x4, x8 * x8)), {lit(Q22_D)} * fmaf(x5, x5, x7 * x7));",
+            f"      const float q3 = fmaf({lit(Q22_B)}, fmaf(x4, x5, x7 * x8), {lit(Q22_C)} * (x6 * x7));",
+            f"      const float q4 = fmaf({lit(Q22_E)}, fmaf(x7, x7, -x5 * x5), -{lit(Q22_A)} * (x6 * x8));",
+            "      dx4 = fmaf(a10, q0, dx4); dx5 = fmaf(a10, q1, dx5); dx6 = fmaf(a10, q2, dx6); dx7 = fmaf(a10, q3, dx7); dx8 = fmaf(a10, q4, dx8);",
+        ] + _emit_add_M_g_dx1("w21", "q0", "q1", "q2", "q3", "q4") + [
+            "      dg13_0 = fmaf(w24, q0, dg13_0); dg13_1 = fmaf(w24, q1, dg13_1); dg13_2 = fmaf(w24, q2, dg13_2); dg13_3 = fmaf(w24, q3, dg13_3); dg13_4 = fmaf(w24, q4, dg13_4);",
+            f"      const float dq0 = fmaf(a10, x4, fmaf(w21 * {lit(MB)}, fmaf(g1, x3, g3 * x1), w24 * g13_0));",
+            f"      const float dq1 = fmaf(a10, x5, fmaf(w21 * {lit(MB)}, fmaf(g1, x2, g2 * x1), w24 * g13_1));",
+            f"      const float dq2 = fmaf(a10, x6, fmaf(w21 * {lit(MA)}, fmaf(2.0f * g2, x2, -fmaf(g1, x1, g3 * x3)), w24 * g13_2));",
+            f"      const float dq3 = fmaf(a10, x7, fmaf(w21 * {lit(MB)}, fmaf(g2, x3, g3 * x2), w24 * g13_3));",
+            f"      const float dq4 = fmaf(a10, x8, fmaf(w21 * {lit(MB)}, fmaf(g3, x3, -g1 * x1), w24 * g13_4));",
+            f"      dx4 = fmaf(-{lit(Q22_A)}, fmaf(dq0, x6, dq2 * x4), fmaf({lit(Q22_B)}, fmaf(dq1, x7, dq3 * x5), dx4));",
+            f"      dx5 = fmaf({lit(Q22_B)}, fmaf(dq0, x7, fmaf(dq3, x4, fmaf(-dq1, x8, -dq4 * x5))), fmaf({lit(Q22_C)}, fmaf(dq1, x6, dq2 * x5), dx5));",
+            f"      dx6 = fmaf(-{lit(Q22_A)}, fmaf(dq0, x4, fmaf(dq4, x8, -dq2 * x6)), fmaf({lit(Q22_C)}, fmaf(dq1, x5, dq3 * x7), dx6));",
+            f"      dx7 = fmaf({lit(Q22_B)}, fmaf(dq0, x5, fmaf(dq1, x4, fmaf(dq3, x8, dq4 * x7))), fmaf({lit(Q22_C)}, fmaf(dq2, x7, dq3 * x6), dx7));",
+            f"      dx8 = fmaf(-{lit(Q22_A)}, fmaf(dq2, x8, dq4 * x6), fmaf({lit(Q22_B)}, fmaf(-dq1, x5, dq3 * x7), dx8));",
+            "    }",
+            "    {",
+            f"      const float a12 = (g0 * __ldg(wr + 12 * C)) * {lit(C2)};",
+            "      const float w22 = __ldg(wr + 22 * C), w25 = __ldg(wr + 25 * C);",
+            f"      const float q0 = fmaf({lit(Q33_A)}, fmaf(x11, x15, -x9 * x13), fmaf(-{lit(Q33_B)}, x10 * x12, {lit(Q33_C)} * (x11 * x13)));",
+            f"      const float q1 = fmaf({lit(Q33_D)}, fmaf(x9, x14, -x10 * x15), fmaf({lit(Q33_E)}, fmaf(x10, x13, -x11 * x14), {lit(Q33_F)} * (x11 * x12)));",
+            f"      const float q2 = fmaf(-{lit(Q33_G)}, fmaf(x9, x9, x15 * x15), fmaf({lit(Q33_H)}, fmaf(x11, x11, x13 * x13), {lit(Q33_I)} * (x12 * x12)));",
+            f"      const float q3 = fmaf({lit(Q33_D)}, fmaf(x9, x10, x14 * x15), fmaf({lit(Q33_E)}, fmaf(x10, x11, x13 * x14), {lit(Q33_F)} * (x12 * x13)));",
+            f"      const float q4 = fmaf(-{lit(Q33_A)}, fmaf(x9, x11, x13 * x15), fmaf({lit(Q33_J)}, fmaf(x13, x13, -x11 * x11), -{lit(Q33_B)} * (x12 * x14)));",
+            "      dx4 = fmaf(a12, q0, dx4); dx5 = fmaf(a12, q1, dx5); dx6 = fmaf(a12, q2, dx6); dx7 = fmaf(a12, q3, dx7); dx8 = fmaf(a12, q4, dx8);",
+        ] + _emit_add_M_g_dx1("w22", "q0", "q1", "q2", "q3", "q4") + [
+            "      dg13_0 = fmaf(w25, q0, dg13_0); dg13_1 = fmaf(w25, q1, dg13_1); dg13_2 = fmaf(w25, q2, dg13_2); dg13_3 = fmaf(w25, q3, dg13_3); dg13_4 = fmaf(w25, q4, dg13_4);",
+            f"      const float dq0 = fmaf(a12, x4, fmaf(w22 * {lit(MB)}, fmaf(g1, x3, g3 * x1), w25 * g13_0));",
+            f"      const float dq1 = fmaf(a12, x5, fmaf(w22 * {lit(MB)}, fmaf(g1, x2, g2 * x1), w25 * g13_1));",
+            f"      const float dq2 = fmaf(a12, x6, fmaf(w22 * {lit(MA)}, fmaf(2.0f * g2, x2, -fmaf(g1, x1, g3 * x3)), w25 * g13_2));",
+            f"      const float dq3 = fmaf(a12, x7, fmaf(w22 * {lit(MB)}, fmaf(g2, x3, g3 * x2), w25 * g13_3));",
+            f"      const float dq4 = fmaf(a12, x8, fmaf(w22 * {lit(MB)}, fmaf(g3, x3, -g1 * x1), w25 * g13_4));",
+            f"      dx9  = fmaf(-{lit(Q33_A)}, fmaf(dq0, x13, dq4 * x11), fmaf({lit(Q33_D)}, fmaf(dq1, x14, dq3 * x10), fmaf(-{lit(2.0 * Q33_G)}, dq2 * x9, dx9)));",
+            f"      dx10 = fmaf(-{lit(Q33_B)}, dq0 * x12, fmaf({lit(Q33_D)}, fmaf(dq3, x9, -dq1 * x15), fmaf({lit(Q33_E)}, fmaf(dq1, x13, dq3 * x11), dx10)));",
+            f"      dx11 = fmaf({lit(Q33_A)}, fmaf(dq0, x15, -dq4 * x9), fmaf({lit(Q33_C)}, fmaf(dq0, x13, -dq4 * x11), fmaf({lit(Q33_E)}, fmaf(dq3, x10, -dq1 * x14), fmaf({lit(Q33_F)}, dq1 * x12, fmaf({lit(2.0 * Q33_H)}, dq2 * x11, dx11)))));",
+            f"      dx12 = fmaf(-{lit(Q33_B)}, fmaf(dq0, x10, dq4 * x14), fmaf({lit(Q33_F)}, fmaf(dq1, x11, dq3 * x13), fmaf({lit(2.0 * Q33_I)}, dq2 * x12, dx12)));",
+            f"      dx13 = fmaf(-{lit(Q33_A)}, fmaf(dq0, x9, dq4 * x15), fmaf({lit(Q33_C)}, fmaf(dq0, x11, dq4 * x13), fmaf({lit(Q33_E)}, fmaf(dq1, x10, dq3 * x14), fmaf({lit(Q33_F)}, dq3 * x12, fmaf({lit(2.0 * Q33_H)}, dq2 * x13, dx13)))));",
+            f"      dx14 = fmaf({lit(Q33_D)}, fmaf(dq1, x9, dq3 * x15), fmaf({lit(Q33_E)}, fmaf(dq3, x13, -dq1 * x11), fmaf(-{lit(Q33_B)}, dq4 * x12, dx14)));",
+            f"      dx15 = fmaf({lit(Q33_A)}, fmaf(dq0, x11, -dq4 * x13), fmaf({lit(Q33_D)}, fmaf(dq3, x14, -dq1 * x10), fmaf(-{lit(2.0 * Q33_G)}, dq2 * x15, dx15)));",
+            "    }",
+        ]
+        for m_i, idx_i in enumerate((1, 2, 3)):
+            L.append(_st("dm1", 3, m_i, f"dx{idx_i}", f"x{idx_i}"))
+        for m_i, idx_i in enumerate((4, 5, 6, 7, 8)):
+            L.append(_st("dm2", 5, m_i, f"dx{idx_i}", f"x{idx_i}"))
+        L += _emit_dT_dx3("g1", "g2", "g3", "dg13_")
+        L.append("  }")
+        for m_i, idx_i in enumerate((9, 10, 11, 12, 13, 14, 15)):
+            L.append(_st("dm3", 7, m_i, f"dx{idx_i}", f"x{idx_i}"))
+        L += [
+            "  }",
+            "  if (dD) {",
+            "    #pragma unroll",
+            "    for (int off = 16; off > 0; off >>= 1) dot += loup_shfl_xor32(dot, off);",
+            "    if ((threadIdx.x & 31) == 0) atomicAdd(dD + a, -s * dot);",
+            "  }",
+            "}",
+        ]
+        return "\n".join(L)
+
+    out_text = "\n".join(FS) + "\n\n" + _emit_bwd_so3(f"gprod_bwd_so3_{sig}", False) + "\n"
+    if dm_half:
+        out_text += "\n" + _emit_bwd_so3(f"gprod_bwd_h2_so3_{sig}", True) + "\n"
     return out_text

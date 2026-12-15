@@ -3313,8 +3313,10 @@ LoupHandle* loup_create(const char* loup_path, int device_id) {
             if (const char* e = std::getenv("LOUP_GATE_FUSE_FWD"); e && e[0] == '0') h->gate_fuse_fwd = false;
             // Keep the 9 December choice for 12.0, 8.9 and 8.6, where disabling the store won or tied.
             h->gate_fwd_l1 = cc80 ? -1 : 0;
-            if (const char* e = std::getenv("LOUP_GATE_FWD_L1"); e && e[0] >= '0' && e[0] <= '2')
-                h->gate_fwd_l1 = e[0] - '0';
+            if (const char* e = std::getenv("LOUP_GATE_FWD_L1"); e && e[0]) {
+                if (strcmp(e, "-1") == 0) h->gate_fwd_l1 = -1;
+                else if (e[0] >= '0' && e[0] <= '2' && e[1] == '\0') h->gate_fwd_l1 = e[0] - '0';
+            }
             h->gate_fwd_l0 = tuned_cc ? 1 : 2;
             if (const char* e = std::getenv("LOUP_GATE_FWD_L0"); e && e[0] >= '1' && e[0] <= '2')
                 h->gate_fwd_l0 = e[0] - '0';

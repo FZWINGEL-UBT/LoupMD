@@ -454,9 +454,13 @@ private:
     int small_edge_limit_ = 0;    // up to this many receivers, distribute both layers' reverse edges more widely
     int conv_var_override_ = -1;  // S64: LOUP_CONV_FWD_VARIANT (test override), -1 none
     int conv_tune_env_ = -1;      // LOUP_CONV_TUNE at load: -1 unset (sm_120 only), 0 off, 1 any GPU (tests)
-    int lab_product_ = 0;         // Plan 1C: LOUP_LAB_PRODUCT (0 stock, 1 unit, 2 euler)
+    int lab_product_ = 0;         // Plan 1C: LOUP_LAB_PRODUCT (0 stock, 1 unit, 2 euler, 3 euler_h2)
     bool lab_product_strict_ = false;  // LOUP_LAB_PRODUCT_STRICT=1: fail if an eligible terminal ro1_fused skips lab
     bool lab_product_logged_ = false;  // log LOUP_LAB_PRODUCT dispatch once per model on LOUP_DEBUG_LAB / LOUP_DEBUG_SPLINE
+    int lab_prod_so3_ = 0;        // LOUP_LAB_PROD_SO3 (bit 1: fwd, bit 2: bwd/bwd_h2) for dd662f9d3a2b5b2b
+    bool lab_prod_so3_logged_ = false;
+    int lab_l0_ = 0;              // LOUP_LAB_L0 (bit 1: first_fwd_jfix, bit 2: first_bwd_edge_lab)
+    bool lab_l0_logged_ = false;
     void free_model();
     // S57 skip-chain fold (sm_120, cc 8.0; LOUP_CHAIN_FOLD=0 disables): see setup_chain_fold in generic.cu.
     void setup_chain_fold(const Bundle& b);
