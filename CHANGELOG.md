@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.11 — 2026-12-15
+
+- **Foundation-model High-Precision MD speedups (strict 3× FP32-vs-FP64 gate, default ON):**
+  - **L1 convolution (Plan 1A + 1B):** Sparse-layout L1 forward (`LOUP_LAB_FORWARD=sparse` default) and combined force-matrix K L1 reverse (`LOUP_LAB_REVERSE=combined` default; `planes_comb` at `REG:64 STACK:0` on `sm_80`/`sm_90`/`sm_120`, `gconv_bwd_L1_comb` on `sm_89`), HBM-auto `LOUP_CONV_EXPAND` (`sm_80`/`sm_90` only), and `LOUP_SMALL_EDGE_TILES` enabled on `sm_120` as well as `sm_80`.
+  - **Product & multi-GPU dispatch (Plan 1C + E2/E3/E4):** Euler-identity symmetric product (`ae0a447b` FP32 + `_h2`, 2× occupancy), SO(3)-collapsed `dd662f9d` and `00dc9085` backward kernels, multi-GPU `gate_fwd_l1` and `lin_half_fold_tiles=min(sms, 36)` defaults, `LOUP_POLAR_HFOLD=15` default (`l=0/1/2` fold for `MACE-POLAR-1`), and `loupmd.export.compact_radial --svd --clean-subnormals` for exact (`<= 6.3e-7 eV/Å`) offline L0 compaction.
+  - **Multi-arch `hgemm2` auto tile dispatch (`LOUP_LAB_H2=auto` default):** Calibrated `64x64`, `64x128_256s`, `64x128_128c`, and W2T tile selection across `sm_80`, `sm_89`, and `sm_120`.
+  - **Measured High-Precision speedups vs 0.0.10:** A100 OMAT-0 5k `-7.8%` (`4.188 -> 3.861 ms`), OMAT-0 20k `-8.5%` (`16.588 -> 15.181 ms`), MH-1 5k `-4.6%` (`11.005 -> 10.500 ms`); Blackwell RTX PRO 6000 OMAT-0 5k `-3.4%`, MH-1 5k `-6.8%` (`5.757 -> 5.364 ms`), POLAR-1-M 4k `-1.3%` (`-2.4%` with `--svd`); L4 OMAT-0 5k `-1.8%`.
+- **Cleanly separated Opt-In Low-Precision Mode (`LOUP_LOW_PRECISION=1|fp16|2mma`, default `0`):**
+  - Pairs `fp16` (or ultra-accurate `2mma`) tensor-core GEMMs with arch-calibrated low-precision L1 convolution (`h2bwd` `half2` backward + 8B `C^0` quadratic table on `sm_80`/`sm_90`; `tbl` 8B `C^0` quadratic table + FP32 1A/1B on `sm_120`/`sm_89`).
+  - **Measured Opt-In Low-Precision speedups vs 0.0.10:** A100 **1.32×** OMAT-0 5k/20k (`4.188 -> 3.174 ms`) & **1.50×** MH-1 5k (`11.005 -> 7.334 ms`); Blackwell G4 **1.12×** OMAT-0 5k & **1.36×** MH-1 5k (`5.773 -> 4.236 ms`); L4 **1.18×** OMAT-0 5k & **1.53×** MH-1 5k (`47.276 -> 30.848 ms`), with `dF_rms = 0.60–0.90 meV/Å`, 100% finite 0.80 Å close contacts, and 10 ps NVE excursion `0.036–0.060 meV/at`.
+- **Correctness & fixes (from `fix/paper-v0011`):**
+  - Fixed `POLAR-1-L` `H2_LR` default, unconditional non-finite kinetic-energy guard, and vacuum wavefront check; added forced `conv_fwd_variant=0` coverage to `tools/dev/test_gate.py`.
+
 ## 0.0.10 — 2026-12-15
 
 - **OMAT-0 and MH-1 foundation-model MD speedups on the shared CUDA + ROCm/HIP engine (`5686373`):**
