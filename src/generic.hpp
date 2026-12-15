@@ -455,6 +455,7 @@ private:
     int conv_tune_env_ = -1;      // LOUP_CONV_TUNE at load: -1 unset (sm_120 only), 0 off, 1 any GPU (tests)
     int conv_fwd_lab_ = 0;        // LOUP_LAB_FORWARD: 0 stock, 1 sparse (Plan 1A)
     int conv_bwd_lab_ = 0;        // LOUP_LAB_REVERSE: 0 stock, 1 combined K (Plan 1B)
+    int conv_lp_mode_ = 0;        // LOUP_LAB_CONV_LP / LOUP_LOW_PRECISION: 0 off, 1 tbl, 2 h2bwd, 3 h2
     void free_model();
     // S57 skip-chain fold (sm_120, cc 8.0; LOUP_CHAIN_FOLD=0 disables): see setup_chain_fold in generic.cu.
     void setup_chain_fold(const Bundle& b);
