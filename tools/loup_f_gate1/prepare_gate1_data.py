@@ -27,6 +27,18 @@ Subcommands:
            columns (dft_d3_forces / d3_energy_eV) are NOT summed in — see the
            provenance note this writes (confirm inclusion before fitting
            absolute energies).
+  hot-adjunct
+           Deterministic teacher-only hot-frame adjunct from a melt corpus
+           (fixed quantities melt48/melt_valid 48 + melt12 nested 12):
+           whole-trajectory exclusion (--exclude files, by trajectory_id /
+           md_seed+replica+seed, plus 4dp geometry hash, duplicates removed),
+           first 3 trajectories per eligible temperature bin (>= --min-temp)
+           reserved whole for validation, remaining trajectories for
+           training; per bin, evenly-spaced frame positions round-robin
+           across trajectories (no contiguous first-frame blocks, no
+           trajectory split across train/validation); nested subset picks
+           one selected frame from each of the first 3 training replicas
+           per bin. Frames written verbatim (headers/labels preserved).
   verify   Print per-file counts, species, comment-key layout (energy key,
            stress layout, Lattice presence), file sha256 and per-frame
            geometry fingerprints (sha256[:16], species+positions @4dp);
@@ -267,6 +279,169 @@ def cmd_nb_dft(a):
     print(f"nb-dft: raw={len(raw)} unique={len(uniq)} teacher_excluded={excluded} train={len(train)} valid={len(valid)}")
 
 
+def _traj_key(fr):
+    kv = fr["kv"]
+    if kv.get("trajectory_id"):
+        return f"trajectory_id={kv['trajectory_id']}"
+    return "md_seed={}|replica={}|seed={}".format(
+        kv.get("md_seed"), kv.get("replica"), kv.get("seed"))
+
+
+def _temp_K(fr):
+    v = fr["kv"].get("temperature_K")
+    return float(v) if v is not None else None
+
+
+def _file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _bin_quotas(total, nbins):
+    base, rem = divmod(total, nbins)
+    return [base + (1 if i < rem else 0) for i in range(nbins)]
+
+
+def cmd_hot_adjunct(a):
+    """Fixed-quantity hot adjunct: melt48 (train) / melt_valid / melt12.
+
+    Eligibility: temperature_K present and >= --min-temp, trajectory absent
+    from every --exclude file, 4dp geometry hash absent from every --exclude
+    file and not duplicated earlier in the source. Per temperature bin the
+    first 3 trajectory keys (sorted) are reserved whole for validation; the
+    remaining trajectories supply training. Within a bin, each trajectory
+    contributes evenly spaced candidate positions (screen rule), drawn
+    round-robin across trajectories — picks span whole trajectories and
+    replicas, never contiguous first-frame blocks. Both quotas must be met
+    exactly or the command fails. Nested melt12: per bin, one melt48 frame
+    from each of the first 3 training trajectories (closest to that
+    trajectory's median source index). Frames verbatim.
+    """
+    n_train = n_valid = 48
+    nested_per_bin = 3
+    src = read_frames(a.source)
+    excl_trajs, excl_hashes, excl_info = set(), set(), []
+    for p in a.exclude or []:
+        ef = read_frames(p)
+        excl_trajs |= {_traj_key(f) for f in ef}
+        excl_hashes |= hash_set(ef)
+        excl_info.append({"path": p, "frames": len(ef),
+                          "sha256": _file_sha256(p)})
+    bins, seen_hashes = {}, set()
+    for idx, fr in enumerate(src):
+        t = _temp_K(fr)
+        if t is None or t < a.min_temp:
+            continue
+        tk, gh = _traj_key(fr), geom_hash(fr)
+        if tk in excl_trajs or gh in excl_hashes or gh in seen_hashes:
+            continue
+        seen_hashes.add(gh)
+        bins.setdefault(t, {}).setdefault(tk, []).append(idx)
+    if not bins:
+        raise SystemExit("hot-adjunct: no eligible hot frames after exclusions")
+    bin_keys = sorted(bins)
+    quotas_train = _bin_quotas(n_train, len(bin_keys))
+    quotas_valid = _bin_quotas(n_valid, len(bin_keys))
+    reserved = {b: sorted(bins[b])[:3] for b in bin_keys}
+    train_trajs = {b: [tk for tk in sorted(bins[b]) if tk not in reserved[b]]
+                   for b in bin_keys}
+
+    def bin_picks(bin_to_trajs, quotas):
+        picked_all = []
+        for bi, b in enumerate(bin_keys):
+            cand = {}
+            for tk in bin_to_trajs[b]:
+                idxs = sorted(bins[b][tk])
+                cand[tk] = list(dict.fromkeys(
+                    idxs[i] for i in evenly(len(idxs), quotas[bi])))
+            picked, ptr = [], {tk: 0 for tk in cand}
+            while len(picked) < quotas[bi]:
+                progressed = False
+                for tk in sorted(cand):
+                    if len(picked) >= quotas[bi]:
+                        break
+                    if ptr[tk] < len(cand[tk]):
+                        picked.append((tk, cand[tk][ptr[tk]]))
+                        ptr[tk] += 1
+                        progressed = True
+                if not progressed:
+                    break
+            picked_all.extend(picked)
+        return picked_all
+
+    train_sel = bin_picks(train_trajs, quotas_train)
+    valid_sel = bin_picks(reserved, quotas_valid)
+    if len(train_sel) != n_train:
+        raise SystemExit(f"hot-adjunct: train quota unmet {len(train_sel)}/{n_train}")
+    if len(valid_sel) != n_valid:
+        raise SystemExit(f"hot-adjunct: valid quota unmet {len(valid_sel)}/{n_valid}")
+    train_by_traj = {}
+    for tk, i in train_sel:
+        train_by_traj.setdefault(tk, []).append(i)
+    nested_sel = []
+    for b in bin_keys:
+        for tk in train_trajs[b][:nested_per_bin]:
+            all_idx = sorted(bins[b][tk])
+            med = all_idx[len(all_idx) // 2]
+            nested_sel.append((tk, min(train_by_traj[tk],
+                                       key=lambda i: (abs(i - med), i))))
+    tr_trajs = {tk for tk, _ in train_sel}
+    va_trajs = {tk for tk, _ in valid_sel}
+    if tr_trajs & va_trajs:
+        raise SystemExit(f"hot-adjunct: trajectory split train/valid {sorted(tr_trajs & va_trajs)}")
+    if (tr_trajs | va_trajs) & excl_trajs:
+        raise SystemExit("hot-adjunct: excluded trajectory selected")
+    if hash_set([src[i] for _, i in train_sel]) & hash_set([src[i] for _, i in valid_sel]):
+        raise SystemExit("hot-adjunct: geometry hash overlap train/valid")
+    if not {i for _, i in nested_sel} <= {i for _, i in train_sel}:
+        raise SystemExit("hot-adjunct: nested subset not within melt48")
+    os.makedirs(a.outdir, exist_ok=True)
+    for sel, fname in ((train_sel, "melt48.xyz"), (valid_sel, "melt_valid.xyz"),
+                       (nested_sel, "melt12.xyz")):
+        with open(os.path.join(a.outdir, fname), "w") as fh:
+            for _, i in sel:
+                fh.write(src[i]["raw"])
+    def temp_hist(sel):
+        return {str(k): v for k, v in sorted(
+            Counter(_temp_K(src[i]) for _, i in sel).items())}
+    def sel_info(sel, fname):
+        return {"frames": len(sel),
+                "trajectories": len({tk for tk, _ in sel}),
+                "temperature_K": temp_hist(sel),
+                "sha256": _file_sha256(os.path.join(a.outdir, fname))}
+    prov = {
+        "source": a.source, "source_sha256": _file_sha256(a.source),
+        "source_frames": len(src), "min_temp_K": a.min_temp,
+        "excluded_files": excl_info,
+        "rule": "fixed melt48/melt_valid 48 + nested melt12 12; "
+                "eligible temperature_K>=min_temp, trajectory_id (fallback "
+                "md_seed|replica|seed) and 4dp geometry hash absent from all "
+                "--exclude files, duplicate geometries dropped (first kept); "
+                "first 3 trajectories/bin reserved whole for validation, "
+                "rest train; per-bin evenly-spaced positions round-robin "
+                "across trajectories; nested = 1 melt48 frame from each of "
+                "first 3 train replicas/bin (closest to replica median); "
+                "no trajectory split; quotas fatal if unmet; frames verbatim",
+        "bins_K": {str(b): {"trajectories_total": len(bins[b]),
+                            "reserved_trajectories": reserved[b],
+                            "train_trajectories": train_trajs[b]}
+                   for b in bin_keys},
+        "selected": {"melt48": sel_info(train_sel, "melt48.xyz"),
+                     "melt_valid": sel_info(valid_sel, "melt_valid.xyz"),
+                     "melt12": sel_info(nested_sel, "melt12.xyz")},
+        "labels": "preserved verbatim from source (REF_energy eV, REF_forces "
+                  "eV/Angstrom, REF_stress _JSON 3x3 eV/Angstrom^3 ASE sign, "
+                  "teacher labels as stored; no synthetic labels)",
+    }
+    with open(os.path.join(a.outdir, "provenance.json"), "w") as fh:
+        json.dump(prov, fh, indent=1)
+    print(f"hot-adjunct: train={len(train_sel)} valid={len(valid_sel)} "
+          f"nested={len(nested_sel)} bins={bin_keys} -> {a.outdir}")
+
+
 def cmd_verify(a):
     frames = read_frames(a.file)
     file_sha = hashlib.sha256(open(a.file, "rb").read()).hexdigest()
@@ -324,6 +499,14 @@ def main(argv=None):
     p.add_argument("--valid-every", type=int, default=5)
     p.add_argument("--outdir", required=True)
     p.set_defaults(fn=cmd_nb_dft)
+
+    p = sub.add_parser("hot-adjunct")
+    p.add_argument("--source", required=True, help="melt corpus extxyz (read-only)")
+    p.add_argument("--exclude", action="append", default=[],
+                   help="earlier extxyz whose trajectories/geometries are excluded (repeatable)")
+    p.add_argument("--outdir", required=True)
+    p.add_argument("--min-temp", type=float, default=1800.0)
+    p.set_defaults(fn=cmd_hot_adjunct)
 
     p = sub.add_parser("verify")
     p.add_argument("--file", required=True)
