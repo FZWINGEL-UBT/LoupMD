@@ -32,6 +32,10 @@
   - Reverse smooth-PME mesh reuses forward per-atom u-space field gradients and Hessians (576 B/atom), cutting FFTs per
     POLAR-1 call from `38 -> 26` (`30` with stress); exact (FP64-mesh gate digits preserved; RTX 4000 Ada `POLAR-1-M`
     NaCl 13,824 MD `180.7 -> 177.0` ms/step, NaCl 4,096 `53.8 -> 52.3`, tying the direct sum at `52.7`).
+  - Fixed wheel-installed `libcufft.so.12` / `libhipfft.so` not being preloaded before `loup_create` under default
+    `LOUP_POLAR_KSPACE=auto` in fresh zero-torch environments without a system CUDA 13 toolkit (`LoupEngine.__init__`
+    now preloads cuFFT/hipFFT before `loup_create` unless `LOUP_POLAR_KSPACE=direct`, and `pme::cufft_api()` retries
+    `dlopen` instead of permanently caching an initial lookup failure).
 - **Generic convolution rank-3 Cartesian backward (`lx=2` models):**
   - `gconv_bwd_L2` (`OFF23-L`, `POLAR-1-L`, `OMOL-0 XL`) now evaluates the last two `x`-degree-2 paths `(2,1,3)` and
     `(2,3,3)` as symmetric traceless rank-3 Cartesian forms, dropping edge spherical harmonics, `dY[16]`, the 16-value

@@ -268,6 +268,38 @@ def test_ensure_fft_loads_hipfft_when_backend_is_hip(tmp_path, monkeypatch):
     assert not any("libcufft" in t for t in tried)
 
 
+@pytest.mark.parametrize("kspace,expect_before", [
+    (None, True),
+    ("auto", True),
+    ("mesh", True),
+    ("direct", False),
+])
+def test_loup_engine_preloads_fft_before_loup_create(monkeypatch, kspace, expect_before):
+    events = []
+
+    class FakeLib:
+        def loup_create(self, path, dev):
+            events.append("loup_create")
+            return 1234
+
+        def loup_destroy(self, h):
+            pass
+
+    monkeypatch.setattr(_core, "_load_lib", lambda: FakeLib())
+    monkeypatch.setattr(_core, "ensure_cufft", lambda *a, **k: (events.append("ensure_cufft") or True))
+    if kspace is None:
+        monkeypatch.delenv("LOUP_POLAR_KSPACE", raising=False)
+    else:
+        monkeypatch.setenv("LOUP_POLAR_KSPACE", kspace)
+
+    eng = _core.LoupEngine("dummy.loup")
+    eng._h = None
+    if expect_before:
+        assert events == ["ensure_cufft", "loup_create"]
+    else:
+        assert events == ["loup_create"]
+
+
 # ----------------------------------------------------------------------------------- runtime_info & doctor on ROCm
 
 def test_runtime_info_reports_hip_backend_and_amd_gpu(tmp_path, monkeypatch):

@@ -699,17 +699,15 @@ class LoupEngine:
         self._n = 0
         self.dispersion = None      # the resolved Dispersion record set_dispersion installed
         os.environ[kernels.PLUGIN_PATH_VARIABLE] = kernels.plugin_search_path()   # where the engine finds plugins
-        if os.environ.get("LOUP_POLAR_KSPACE") == "mesh":
-            # After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6: MACE-POLAR-1's k-space on a cuFFT
-            # mesh (ERSTREAM_IDEAS.md item 1); the library opens cuFFT by name as for the D3 split sum (D79)
+        if os.environ.get("LOUP_POLAR_KSPACE") != "direct":
+            # After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 5-6 and Sec. II.A: MACE-POLAR-1's
+            # k-space on a cuFFT/hipFFT mesh (ERSTREAM_IDEAS.md items 1-2) is constructed inside loup_create for both
+            # LOUP_POLAR_KSPACE=mesh and the default auto mode. Preload cuFFT/hipFFT with RTLD_GLOBAL before
+            # loup_create so wheel-installed nvidia-cufft is visible to dlopen; returns False silently if absent.
             ensure_cufft()
         self._h = self._lib.loup_create(os.fsencode(str(loup_path)), int(device_id))
         if not self._h:
             _fail("loup_create")
-        if os.environ.get("LOUP_POLAR_KSPACE") != "direct" and self.info().has_long_range:
-            # After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A: a long-range model's tiled call runs
-            # its whole-system head on the mesh (ERSTREAM_IDEAS.md item 2), which opens cuFFT when first made
-            ensure_cufft()
 
     def __del__(self):
         if getattr(self, "_h", None):

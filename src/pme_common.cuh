@@ -43,8 +43,10 @@ __host__ __device__ __forceinline__ hipfftDoubleComplex make_cuDoubleComplex(dou
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -64,7 +66,14 @@ struct CufftApi {
 };
 
 inline const CufftApi& cufft_api() {
-    static const CufftApi api = [] {
+    static std::atomic<bool> ready{false};
+    static CufftApi good;
+    if (ready.load(std::memory_order_acquire)) return good;
+    static std::mutex mu;
+    static thread_local CufftApi last_err;
+    std::lock_guard<std::mutex> lock(mu);
+    if (ready.load(std::memory_order_acquire)) return good;
+    auto probe = []() -> CufftApi {
         CufftApi a;
         void* h = nullptr;
 #if !defined(LOUP_HIP)
@@ -118,8 +127,15 @@ inline const CufftApi& cufft_api() {
             a.error = "hipFFT lacks a needed function";
 #endif
         return a;
-    }();
-    return api;
+    };
+    CufftApi a = probe();
+    if (a.error.empty()) {
+        good = std::move(a);
+        ready.store(true, std::memory_order_release);
+        return good;
+    }
+    last_err = std::move(a);
+    return last_err;
 }
 
 // Cardinal B-spline weights of order P at the offset w in [0, 1) and their w-derivatives (Essmann et al. 1995).
