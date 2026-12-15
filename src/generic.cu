@@ -119,6 +119,7 @@ struct GenericLayer {
     bool jit_conv_on = false;
     float alpha = 1.0f, beta = 0.0f, gate_cs = 1.0f, gate_cg = 1.0f, ro_act_c = 1.0f;
     const GProdKernels* prod = nullptr;
+    const GProdLabKernels* prod_lab = nullptr;  // Plan 1C (LOUP_LAB_PRODUCT=unit|euler), library-internal only
     // LOUP_W2T_HALF (setup_w2t_half, hgemm2.cu): the library's _h2 kernels of this product (null: none, or the product
     // runs a plugin's or compiled-at-load kernels); for a layer that runs the path (h2), prod's table with bwd / ro1_*
     // replaced by them, the W_2[l] panels ([2][C_msg][C_msg] halves at scale 2^w2h_exp[l]) and the output scales
@@ -1432,7 +1433,10 @@ void GenericModel::load(const Bundle& b) {
                                          ": this library was not built with this model's kernels, " + no_plugin +
                                          ", and the run-time compiler did not build them (" + why +
                                          "). `loupmd build-kernels MODEL` builds them (needs nvcc)");
-            if (L->prod == find_gprod(sig.c_str())) L->prod_h2src = find_gprod_h2(sig.c_str());
+            if (L->prod == find_gprod(sig.c_str())) {
+                L->prod_h2src = find_gprod_h2(sig.c_str());
+                L->prod_lab = find_gprod_lab(sig.c_str());
+            }
             if (L->prod->lmax_out != L->lmax_out) throw std::runtime_error("generic bundle: product degree mismatch");
             if (L->prod_segw != L->prod->segments_w) throw std::runtime_error("generic bundle: product segments mismatch");
             const int Sp = L->prod_species ? S_ : 1;
@@ -1585,6 +1589,18 @@ void GenericModel::load(const Bundle& b) {
     // LOUP_CONV_TUNE, read here (per engine) like the forced variant: 0 never times, 1 times on any GPU (tests)
     conv_tune_env_ = -1;
     if (const char* e = std::getenv("LOUP_CONV_TUNE"); e && (e[0] == '0' || e[0] == '1')) conv_tune_env_ = e[0] - '0';
+    // Plan 1C (LOUP_LAB_PRODUCT=stock|unit|euler|euler_h2): gradient-first Euler product lab switch on built-in ae0a447b65f4fcd4
+    lab_product_ = 0;
+    if (const char* e = std::getenv("LOUP_LAB_PRODUCT"); e && e[0]) {
+        if (strcmp(e, "stock") == 0 || strcmp(e, "0") == 0) lab_product_ = 0;
+        else if (strcmp(e, "unit") == 0 || strcmp(e, "1") == 0) lab_product_ = 1;
+        else if (strcmp(e, "euler") == 0 || strcmp(e, "2") == 0) lab_product_ = 2;
+        else if (strcmp(e, "euler_h2") == 0 || strcmp(e, "3") == 0) lab_product_ = 3;
+        else throw std::invalid_argument(std::string("LOUP_LAB_PRODUCT: expected stock, unit, euler, or euler_h2 (got '") + e + "')");
+    }
+    lab_product_strict_ = false;
+    if (const char* e = std::getenv("LOUP_LAB_PRODUCT_STRICT"); e && e[0] == '1') lab_product_strict_ = true;
+    lab_product_logged_ = false;
     setup_chain_fold(b);
     setup_lr_fold(b);
     setup_jit();
@@ -3375,19 +3391,45 @@ void GenericModel::record(const GenericPassInputs& in) {
             float* dm[4];
             for (int l = 0; l < 4; ++l) dm[l] = (L->kind == 1 || L->kind == 3) ? L->dlin[l] : L->dmsgf[l];
             float* dDp = (L->kind == 2 || L->kind == 3) ? L->dD : nullptr;
-            if (L->lin_compact)  // S130
+            if (L->lin_compact) {  // S130
+                if (lab_product_ != 0 && lab_product_strict_)
+                    throw std::runtime_error("LOUP_LAB_PRODUCT_STRICT: layer uses compact ro1c (ineligible)");
                 launch_prod_ro1c_fused(L->prod, st, N, L->lin_cols[0], L->n_ang, L->lin_cols, L->d_pos, L->msgf, Dp,
                                        L->prod_w,
                                        L->prod_species ? (int64_t)L->prod_segw * L->lin_cols[0] : 0, in.species,
                                        L->sc_has[0] ? L->hid : nullptr, L->ro_W1, L->ro_b1, L->ro_W2, L->ro_act_c,
                                        L->dhid, energy, dm, dDp);
-            else
-                launch_prod_ro1_fused(L->h2 && in.gemm_h2_gate ? &L->prod_h2 : L->prod, st, N, Cm, L->msgf, Dp,
+            } else {
+                const bool scalar_only = L->conv_prune && L->kind != 4;  // S127: m_1..3 = lin_1..3 = 0 (not for kind 4)
+                const bool use_h2 = L->h2 && in.gemm_h2_gate;
+                int launch_lab_mode = 0;
+                if (!scalar_only && L->prod_lab != nullptr) {
+                    if (!use_h2 && (lab_product_ == 1 || lab_product_ == 2)) launch_lab_mode = lab_product_;
+                    else if (!use_h2 && lab_product_ == 3) launch_lab_mode = 2;
+                    else if (use_h2 && lab_product_ == 3) launch_lab_mode = 3;
+                }
+                const bool lab_ok = launch_lab_mode != 0;
+                if (lab_product_ != 0 && !lab_ok && lab_product_strict_)
+                    throw std::runtime_error(
+                        std::string("LOUP_LAB_PRODUCT_STRICT: ro1_fused ineligible (scalar_only=") +
+                        (scalar_only ? "1" : "0") + " h2=" + (use_h2 ? "1" : "0") +
+                        " has_lab=" + (L->prod_lab ? "1" : "0") + ")");
+                if (lab_product_ != 0 && !lab_product_logged_ &&
+                    (std::getenv("LOUP_DEBUG_LAB") || std::getenv("LOUP_DEBUG_SPLINE"))) {
+                    lab_product_logged_ = true;
+                    const char* lname = lab_product_ == 1 ? "unit" : (lab_product_ == 2 ? "euler" : "euler_h2");
+                    std::fprintf(stderr,
+                                 "[loupmd] LOUP_LAB_PRODUCT=%s L%d C=%d N=%d engaged=%d (mode=%d scalar_only=%d h2=%d has_lab=%d)\n",
+                                 lname, t, Cm, N, lab_ok ? 1 : 0, launch_lab_mode,
+                                 scalar_only ? 1 : 0, use_h2 ? 1 : 0, L->prod_lab ? 1 : 0);
+                }
+                launch_prod_ro1_fused(use_h2 ? &L->prod_h2 : L->prod, st, N, Cm, L->msgf, Dp,
                                       L->prod_w,
                                       L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species,
                                       L->sc_has[0] ? L->hid : nullptr, L->ro_W1, L->ro_b1, L->ro_W2, L->ro_act_c,
-                                      L->dhid, energy, dm, dDp,
-                                      L->conv_prune && L->kind != 4);  // S127: m_1..3 = lin_1..3 = 0 (not for kind 4)
+                                      L->dhid, energy, dm, dDp, scalar_only,
+                                      launch_lab_mode, lab_ok ? L->prod_lab : nullptr);
+            }
             return;
         }
         const float* ro_fw = fused_readout(t);

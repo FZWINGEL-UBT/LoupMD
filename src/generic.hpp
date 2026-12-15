@@ -78,6 +78,7 @@ void hgemm2_gate(int l, int M, int N, int K, const void* A, const void* B, float
 // projection, -1 selects the row-scaled epilogue and positive degrees apply the gate.
 void hgemm2_wide(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
                  float beta, const GateArgs& g, int degree, cudaStream_t stream);
+bool hgemm2_wants_split_k(int M, int N, int K, size_t ws_bytes);
 #endif
 // LOUP_W2F_HALF (hgemm2.cu, hgemm2f_kernel): C = A B^T oscale with A in FP32, split in the kernel at scale sA; B the
 // panels of the transposed weight (hgemm2_split_t).
@@ -453,6 +454,9 @@ private:
     int small_edge_limit_ = 0;    // up to this many receivers, distribute both layers' reverse edges more widely
     int conv_var_override_ = -1;  // S64: LOUP_CONV_FWD_VARIANT (test override), -1 none
     int conv_tune_env_ = -1;      // LOUP_CONV_TUNE at load: -1 unset (sm_120 only), 0 off, 1 any GPU (tests)
+    int lab_product_ = 0;         // Plan 1C: LOUP_LAB_PRODUCT (0 stock, 1 unit, 2 euler)
+    bool lab_product_strict_ = false;  // LOUP_LAB_PRODUCT_STRICT=1: fail if an eligible terminal ro1_fused skips lab
+    bool lab_product_logged_ = false;  // log LOUP_LAB_PRODUCT dispatch once per model on LOUP_DEBUG_LAB / LOUP_DEBUG_SPLINE
     void free_model();
     // S57 skip-chain fold (sm_120, cc 8.0; LOUP_CHAIN_FOLD=0 disables): see setup_chain_fold in generic.cu.
     void setup_chain_fold(const Bundle& b);

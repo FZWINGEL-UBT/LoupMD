@@ -7,6 +7,18 @@ this module changes no environment variables (gen_generic.py hides the GPU; the 
 """
 from __future__ import annotations
 
+from collections import defaultdict
+import struct
+
+
+# Verified terminal lmax_out=0 signatures eligible for Plan 1C lab fused readout variants
+# (unit-seed gradient before SiLU barriers and gradient-first Euler product P = (t + 2 P1 + P2) / 3).
+LAB_PRODUCT_SIGS = frozenset({"ae0a447b65f4fcd4"})
+
+
+def _f32_hex(val: float) -> str:
+    return struct.unpack("<f", struct.pack("<f", float(val)))[0].hex() + "f"
+
 
 def _ptr_args(prefix, ls, const=True):
     q = "const float* __restrict__" if const else "float* __restrict__"
@@ -39,10 +51,11 @@ def _half_variant(lines, stores, old_name, new_name):
     return out
 
 
-def emit_product(sig, prog, feats, sh, dm_half=False):
+def emit_product(sig, prog, feats, sh, dm_half=False, lab_variants=False):
     """The product's kernels' source and lmax_out. dm_half (the library's build only, never a bundle's source): also
     gprod_bwd_h2 and, for lmax_out 0, gprod_ro1_fused_h2, the same kernels storing the input gradients as the two
-    binary16 panels of the reverse W_2 GEMMs (src/hgemm2.cu)."""
+    binary16 panels of the reverse W_2 GEMMs (src/hgemm2.cu). lab_variants (library build only): also emit the Plan 1C
+    unit-seed and gradient-first Euler variants of gprod_ro1_fused for verified signatures in LAB_PRODUCT_SIGS."""
     from loupmd.export._fastmace import sc_factored
 
     _expr, _literal = sc_factored._expr, sc_factored._literal
@@ -595,6 +608,8 @@ def emit_product(sig, prog, feats, sh, dm_half=False):
             src += ("\n" + "\n".join(_half_variant(B, b_stores, f"gprod_bwd_{sig}", f"gprod_bwd_h2_{sig}")) + "\n\n" +
                     "\n".join(_half_variant(RF, rf_stores, f"gprod_ro1_fused_{sig}", f"gprod_ro1_fused_h2_{sig}")) +
                     "\n")
+        if lab_variants and sig in LAB_PRODUCT_SIGS:
+            src += "\n" + _emit_ro1_lab_variants(sig, prog, feats, used, args_in, loads_g, ro_block, dm_half=dm_half)
         return src, lo
     src = "\n".join(F) + "\n\n" + "\n".join(B) + "\n\n" + compact_src
     if dm_half:
@@ -641,3 +656,334 @@ def _scalar_prune(prog, feats):
             [x for ab in op[1] for x in ab]
         stack += [u for u in refs if u >= 0]
     return ops, sorted(need), feats_s
+
+
+def _f32_val(v: float) -> float:
+    return struct.unpack("<f", struct.pack("<f", float(v)))[0]
+
+
+def _poly_mul(a: dict, b: dict) -> dict:
+    out: dict = defaultdict(float)
+    for ma, ca in a.items():
+        for mb, cb in b.items():
+            out[tuple(sorted(ma + mb))] += ca * cb
+    return {m: c for m, c in out.items() if abs(c) > 1e-12}
+
+
+def _poly_add_scaled(acc: dict, poly: dict, scale: float) -> None:
+    for m, c in poly.items():
+        acc[m] += scale * c
+
+
+def _expand_feats(prog, feats):
+    """Expand each feature root in prog into exact monomial dicts {(i, ...): coeff} using float32 literals."""
+    vals = []
+
+    def get(u):
+        return {(-1 - u,): 1.0} if u < 0 else vals[u]
+
+    for op in prog.nodes:
+        if op[0] == "mul":
+            vals.append(_poly_mul(get(op[1]), get(op[2])))
+        elif op[0] == "lin":
+            acc: dict = defaultdict(float)
+            for c, u in op[1]:
+                _poly_add_scaled(acc, get(u), _f32_val(c))
+            vals.append({m: v for m, v in acc.items() if abs(v) > 1e-12})
+        else:
+            acc = defaultdict(float)
+            for a_, b_ in op[1]:
+                _poly_add_scaled(acc, _poly_mul(get(a_), get(b_)), 1.0)
+            vals.append({m: v for m, v in acc.items() if abs(v) > 1e-12})
+    out = []
+    for f in feats:
+        items = [(cc, u) for cc, u in sorted((f or {}).items()) if u is not None]
+        assert len(items) == 1 and items[0][0] == 0, items
+        out.append(get(items[0][1]))
+    return out
+
+
+def _emit_ro1_lab_variants(sig, prog, feats, used, args_in, loads_g, ro_block, dm_half=False):
+    """Plan 1C lab fused readout variants for verified lmax_out=0 signatures (ae0a447b65f4fcd4):
+    - Build B (gprod_ro1_unit_<sig>): stock forward + unit-seed gradient and Euler dot t_u before SiLU barriers.
+    - Build C (gprod_ro1_euler_<sig>): gradient-first Euler product reconstructing P = (t_u + 2 P1 + P2) / 3 from
+      the unit-seed gradient g = grad_z P using a deterministic per-invariant pair-product / k*x cover (zero solver
+      dependency). After the readout forms gamma = g0, dm_l = (g0 * s) * g_i and dD receives -s * sum_c g0 * t_u.
+    """
+    from loupmd.export._fastmace import sc_factored
+
+    _expr, _literal = sc_factored._expr, sc_factored._literal
+
+    # Shared post-readout scaling + density reduction tail (exact gamma_c * t_u scaling fixes S142 item 33's dD bug)
+    post_tail = [
+        "  const float gs = g0 * s;",
+    ]
+    for l in range(4):
+        for m in range(2 * l + 1):
+            i = l * l + m
+            post_tail.append(f"  if (active) dm{l}[((int64_t)a * {2 * l + 1} + {m}) * C + c] = dx{i} * gs;")
+    post_tail += [
+        "  if (dD) {",
+        "    float dot = g0 * t_u;",
+        "    #pragma unroll",
+        "    for (int off = 16; off > 0; off >>= 1) dot += loup_shfl_xor32(dot, off);",
+        "    __shared__ float red[16];",
+        "    if ((c & 31) == 0) red[c >> 5] = dot;",
+        "    __syncthreads();",
+        "    if (c == 0) {",
+        "      float total = 0.0f;",
+        "      const int nw = (int)(blockDim.x >> 5);",
+        "      for (int w_i = 0; w_i < nw; ++w_i) total += red[w_i];",
+        "      atomicAdd(dD + a, -s * total);",
+        "    }",
+        "  }",
+        "}",
+    ]
+
+    post_tail_h2 = [
+        "  const float gs = g0 * s;",
+    ]
+    for l in range(4):
+        for m in range(2 * l + 1):
+            i = l * l + m
+            idx = f"((int64_t)a * {2 * l + 1} + {m}) * C + c"
+            post_tail_h2.append(
+                f"  if (active) loup_store_h2(dm{l}, {idx}, (int64_t)N * {2 * l + 1} * C, dx{i} * gs);"
+            )
+    post_tail_h2 += post_tail[17:]
+
+    # ---------- Build B: gprod_ro1_unit_<sig> ----------
+    RU = [
+        "template <int MAX_B, int MIN_BLK>",
+        "#if defined(LOUP_HIP)",
+        f"__global__ void __launch_bounds__(MAX_B) gprod_ro1_unit_{sig}(",
+        "#else",
+        f"__global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_unit_{sig}(",
+        "#endif",
+        f"    {args_in}, const float* __restrict__ sc_skip16, const float* __restrict__ ro_W1,",
+        "    const float* __restrict__ ro_b1, const float* __restrict__ ro_W2, float ro_act_c,",
+        "    float* __restrict__ d_hidden16, double* __restrict__ out_energy,",
+        f"    {_ptr_args('dm', range(4), const=False)}, float* __restrict__ dD) {{",
+        "  const int a = blockIdx.x, c = threadIdx.x;",
+        "  if (a >= N) return;",
+        "  const bool active = c < C;",
+        "  const float s = D ? 1.0f / (D[a] + 1.0f) : 1.0f;",
+        "  const float* wr = w + (int64_t)sp[a] * w_stride + c;",
+    ] + loads_g
+    for i in used:
+        _ssa(RU, i, prog.nodes[i])
+    RU.append("  float y0 = 0.0f;")
+    for b, f in enumerate(feats):
+        items = [(cc, u) for cc, u in sorted((f or {}).items()) if u is not None]
+        if items:
+            RU.append(f"  const float w{b} = active ? __ldg(wr + {b} * C) : 0.0f;")
+            for cc, u in items:
+                assert cc == 0
+                RU.append(f"  y0 = fmaf(w{b}, {_expr(u)}, y0);")
+    # Unit-seed backward SSA before readout barriers (seed g0 = 1.0f -> feature seed is w{b})
+    adj_u = {}
+
+    def add_u(u, ab):
+        name = f"d{_expr(u)}"
+        a_, b_ = ab
+        if u in adj_u:
+            RU.append(f"  {name} = fmaf({a_}, {b_}, {name});")
+        else:
+            if b_ is None:
+                RU.append(f"  float {name} = {a_};")
+            else:
+                RU.append(f"  float {name} = {a_} * {b_};")
+        adj_u[u] = name
+
+    for b, f in enumerate(feats):
+        for cc, u in sorted((f or {}).items()):
+            if u is not None:
+                assert cc == 0
+                add_u(u, (f"w{b}", None))
+    for i in reversed(used):
+        if i not in adj_u:
+            continue
+        op, da = prog.nodes[i], adj_u[i]
+        if op[0] == "mul":
+            add_u(op[1], (da, _expr(op[2])))
+            add_u(op[2], (da, _expr(op[1])))
+        elif op[0] == "lin":
+            for cc, u in op[1]:
+                add_u(u, (_literal(cc), da))
+        else:
+            for a_, b_ in op[1]:
+                add_u(a_, (da, _expr(b_)))
+                add_u(b_, (da, _expr(a_)))
+    for i in range(16):
+        if -1 - i not in adj_u:
+            RU.append(f"  const float dx{i} = 0.0f;")
+    RU.append("  float t_u = dx0 * x0;")
+    for i in range(1, 16):
+        RU.append(f"  t_u = fmaf(dx{i}, x{i}, t_u);")
+    RU += ro_block + post_tail
+
+    # ---------- Build C: gprod_ro1_euler_<sig> ----------
+    polys = _expand_feats(prog, feats)
+    assert len(polys) == 13, len(polys)
+    # Verify scalar and norm features (indices 0..8) and extract exact float32 norm constants C1, C2, C3
+    assert polys[0] == {(0,): 1.0} and polys[1] == {(0, 0): 1.0} and polys[2] == {(0, 0, 0): 1.0}
+    c1 = polys[3][(1, 1)]
+    c2 = polys[5][(4, 4)]
+    c3 = polys[7][(9, 9)]
+    for i in range(1, 4):
+        assert abs(polys[3][(i, i)] - c1) < 1e-12 and abs(polys[4][(0, i, i)] - c1) < 1e-12
+    for i in range(4, 9):
+        assert abs(polys[5][(i, i)] - c2) < 1e-12 and abs(polys[6][(0, i, i)] - c2) < 1e-12
+    for i in range(9, 16):
+        assert abs(polys[7][(i, i)] - c3) < 1e-12 and abs(polys[8][(0, i, i)] - c3) < 1e-12
+    assert len(polys[3]) == 3 and len(polys[4]) == 3
+    assert len(polys[5]) == 5 and len(polys[6]) == 5
+    assert len(polys[7]) == 7 and len(polys[8]) == 7
+
+    # Extract exact angular cubic gradient terms for features 9..12, scaled by 1 / c2 (applied once per invariant)
+    coeff_vals = {}
+    records = []
+    for inv in (9, 10, 11, 12):
+        poly = polys[inv]
+        grad = defaultdict(lambda: defaultdict(float))
+        for mon, coeff in sorted(poly.items()):
+            assert len(mon) == 3 and 0 not in mon, mon
+            cnts: dict = defaultdict(int)
+            for v in mon:
+                cnts[v] += 1
+            for v, cnt in cnts.items():
+                rem = list(mon)
+                rem.remove(v)
+                grad[v][(rem[0], rem[1])] += coeff * cnt
+        for v in sorted(grad):
+            for (j, k), c in sorted(grad[v].items()):
+                if abs(c) > 1e-12:
+                    c_sc = c / c2
+                    key = (inv, round(abs(c_sc), 5))
+                    if key not in coeff_vals:
+                        coeff_vals[key] = abs(c_sc)
+                    else:
+                        assert abs(coeff_vals[key] - abs(c_sc)) < 1e-6
+                    records.append((len(records), inv, v, 1 if c_sc > 0 else -1, key, j, k))
+
+    # Deterministic per-invariant greedy set cover over {P(j, k) = x_j * x_k, K(cid, j), K(cid, k)}
+    uncovered = [r for r in records if r[5] != r[6]]
+    cand_to_terms = defaultdict(set)
+    for tid, inv, v, sgn, cid, j, k in uncovered:
+        cand_to_terms[("P", inv, j, k)].add(tid)
+        cand_to_terms[("K", cid, j)].add(tid)
+        cand_to_terms[("K", cid, k)].add(tid)
+    rem_ids = {r[0] for r in uncovered}
+    chosen_set = set()
+    while rem_ids:
+        best = max(
+            cand_to_terms.keys(),
+            key=lambda c: (len(cand_to_terms[c] & rem_ids), 1 if c[0] == "P" else 0, -len(str(c)), str(c)),
+        )
+        chosen_set.add(best)
+        rem_ids -= cand_to_terms[best]
+    assign = {}
+    for tid, inv, v, sgn, cid, j, k in uncovered:
+        opts = [("P", inv, j, k), ("K", cid, j), ("K", cid, k)]
+        valid = [o for o in opts if o in chosen_set]
+        assign[tid] = max(valid, key=lambda o: (len(cand_to_terms[o]), 1 if o[0] == "P" else 0, str(o)))
+
+    # Use 1-arg __launch_bounds__(MAX_B) on HIP to avoid CDNA VGPR spills; 2-arg on CUDA for 64-reg 2x occupancy.
+    RE = [
+        "template <int MAX_B, int MIN_BLK>",
+        "#if defined(LOUP_HIP)",
+        f"__global__ void __launch_bounds__(MAX_B) gprod_ro1_euler_{sig}(",
+        "#else",
+        f"__global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_euler_{sig}(",
+        "#endif",
+        f"    {args_in}, const float* __restrict__ sc_skip16, const float* __restrict__ ro_W1,",
+        "    const float* __restrict__ ro_b1, const float* __restrict__ ro_W2, float ro_act_c,",
+        "    float* __restrict__ d_hidden16, double* __restrict__ out_energy,",
+        f"    {_ptr_args('dm', range(4), const=False)}, float* __restrict__ dD) {{",
+        "  const int a = blockIdx.x, c = threadIdx.x;",
+        "  if (a >= N) return;",
+        "  const bool active = c < C;",
+        "  const float s = D ? 1.0f / (D[a] + 1.0f) : 1.0f;",
+        "  const float* wr = w + (int64_t)sp[a] * w_stride + c;",
+    ] + loads_g + [
+        "  const float x0_2 = x0 * x0;",
+    ]
+    for i in range(1, 16):
+        RE.append(f"  const float sq{i} = x{i} * x{i};")
+    RE += [
+        "  const float q1 = sq1 + sq2 + sq3;",
+        "  const float q2 = sq4 + sq5 + sq6 + sq7 + sq8;",
+        "  const float q3 = sq9 + sq10 + sq11 + sq12 + sq13 + sq14 + sq15;",
+        f"  const float N1 = {_f32_hex(c1)} * q1;",
+        f"  const float N2 = {_f32_hex(c2)} * q2;",
+        f"  const float N3 = {_f32_hex(c3)} * q3;",
+    ]
+    for b in range(9):
+        RE.append(f"  const float w{b} = active ? __ldg(wr + {b} * C) : 0.0f;")
+    RE += [
+        "  const float P1 = w0 * x0;",
+        "  const float P2 = fmaf(w7, N3, fmaf(w5, N2, fmaf(w3, N1, w1 * x0_2)));",
+        "  float dx0 = fmaf(w8, N3, fmaf(w6, N2, fmaf(w4, N1, fmaf(3.0f * w2, x0_2, fmaf(2.0f * w1, x0, w0)))));",
+        f"  const float s1 = {_f32_hex(2.0 * c1)} * fmaf(w4, x0, w3);",
+        f"  const float s2 = {_f32_hex(2.0 * c2)} * fmaf(w6, x0, w5);",
+        f"  const float s3 = {_f32_hex(2.0 * c3)} * fmaf(w8, x0, w7);",
+    ]
+    for i in range(1, 4):
+        RE.append(f"  float dx{i} = s1 * x{i};")
+    for i in range(4, 9):
+        RE.append(f"  float dx{i} = s2 * x{i};")
+    for i in range(9, 16):
+        RE.append(f"  float dx{i} = s3 * x{i};")
+
+    for inv in (9, 10, 11, 12):
+        inv_recs = [r for r in records if r[1] == inv]
+        RE.append(f"  {{ const float a{inv} = (active ? __ldg(wr + {inv} * C) : 0.0f) * {_f32_hex(c2)};")
+        cids = sorted({r[4] for r in inv_recs})
+        cid_name = {}
+        for ci, cid in enumerate(cids):
+            nm = f"k{inv}_{ci}"
+            cid_name[cid] = nm
+            RE.append(f"    const float {nm} = a{inv} * {_f32_hex(coeff_vals[cid])};")
+        p_emitted = {}
+        for p in sorted({assign[r[0]] for r in inv_recs if r[0] in assign and assign[r[0]][0] == "P"}):
+            _, _, j, k = p
+            pname = f"p{inv}_{j}_{k}"
+            p_emitted[p] = pname
+            RE.append(f"    const float {pname} = x{j} * x{k};")
+        k_emitted = {}
+        for ko in sorted({assign[r[0]] for r in inv_recs if r[0] in assign and assign[r[0]][0] == "K"}):
+            _, cid, xid = ko
+            kname = f"kx{inv}_{cids.index(cid)}_{xid}"
+            k_emitted[ko] = kname
+            RE.append(f"    const float {kname} = {cid_name[cid]} * x{xid};")
+        for tid, _, v, sgn, cid, j, k in inv_recs:
+            sign_str = "" if sgn > 0 else "-"
+            if j == k:
+                RE.append(f"    dx{v} = fmaf({sign_str}{cid_name[cid]}, sq{j}, dx{v});")
+            else:
+                o = assign[tid]
+                if o[0] == "P":
+                    RE.append(f"    dx{v} = fmaf({sign_str}{cid_name[cid]}, {p_emitted[o]}, dx{v});")
+                else:
+                    _, _, xid = o
+                    other = k if xid == j else j
+                    RE.append(f"    dx{v} = fmaf({sign_str}{k_emitted[o]}, x{other}, dx{v});")
+        RE.append("  }")
+    RE.append("  float t_u = dx0 * x0;")
+    for i in range(1, 16):
+        RE.append(f"  t_u = fmaf(dx{i}, x{i}, t_u);")
+    RE.append(f"  const float y0 = fmaf(2.0f, P1, t_u + P2) * {_f32_hex(1.0 / 3.0)};")
+    RE_body = RE[6:]
+    RE_full = RE + ro_block + post_tail
+    out_text = "\n".join(RU) + "\n\n" + "\n".join(RE_full) + "\n"
+    if dm_half:
+        RE_h2 = [
+            "template <int MAX_B, int MIN_BLK>",
+            "#if defined(LOUP_HIP)",
+            f"__global__ void __launch_bounds__(MAX_B) gprod_ro1_euler_h2_{sig}(",
+            "#else",
+            f"__global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_euler_h2_{sig}(",
+            "#endif",
+        ] + RE_body + ro_block + post_tail_h2
+        out_text += "\n" + "\n".join(RE_h2) + "\n"
+    return out_text
