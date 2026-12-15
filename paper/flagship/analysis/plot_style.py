@@ -5,13 +5,15 @@ Follows the owner's minimalist Nature/Tufte focal-blue vs. muted-grey hierarchy:
   white-filled circle = tiled/wavefront execution).
 - Distinct neutral greys + distinct markers for all competing engines.
 - No top/right spines, no gridlines, clean plain-number log ticks, bold
-  lowercase panel letters flush top-left above each panel, frameless top legend.
+  lowercase panel letters flush top-left above each panel with fixed physical
+  point offsets, frameless top legend.
 """
 from __future__ import annotations
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
-from matplotlib.ticker import FixedLocator, FixedFormatter
+from matplotlib.ticker import FixedFormatter, FixedLocator
+from matplotlib.transforms import offset_copy
 
 # Exact A4 text width with 22 mm left/right margins: 210 - 44 = 166 mm = 6.535 in
 TEXT_WIDTH_IN = 6.535
@@ -20,33 +22,30 @@ TEXT_WIDTH_IN = 6.535
 PALETTE = {
     "loup": "#1B5E9E",       # Focal cobalt blue (LoupMD primary)
     "loup_mid": "#4A89C4",   # Secondary cobalt blue (e.g., second LoupMD tier/curve)
+    "loup_soft": "#8AB5DC",  # Soft cobalt accent for diagrams/stacked bars
     "loup_light": "#E3EFF9", # Soft cobalt tint for callouts/boxes
+    "loup_pale": "#F3F8FC",  # Subtle cobalt wash for container backgrounds
     "sym": "#BDBDBD",        # Light-mid grey: Symmetrix (f82a0952, Kokkos)
     "symxl": "#8C8C8C",      # Medium grey: Symmetrix-XL
     "cueq": "#636363",       # Charcoal grey: MACE + cuEq
     "oeq": "#4A4A4A",        # Dark charcoal: MACE + OpenEq
-    "vermilion": "#B84A27",  # Accent only for error/limit callouts (e.g., 3x gate / OOM)
-    "green": "#2E7D5B",      # Accent only for Fig. 1 schematic blocks
+    "vermilion": "#B84A27",  # Accent strictly for error/limit/3-sweep contrast
+    "vermilion_light": "#F8E5DE",
     "navy": "#1A1A1A",       # Primary crisp black-charcoal ink
     "slate": "#555555",      # Secondary axis/spine ink
     "muted": "#888888",      # Subtle directional cues ("↓ lower = better")
-    "gray_bg": "#EDEDED",    # Shaded warmup / discarded band
-    "gray_border": "#C8C8C8",
-    "warn_bg": "#FDF3E7",
-    "warn_border": "#B84A27",
-    "teal_mid": "#1B5E9E",
-    "amber_bg": "#F5F5F5",
-    "blue_bg": "#EBF3FA",
-    "green_bg": "#EEF5F1",
-    "purple_bg": "#F3F3F3",
+    "stem": "#D9D9D9",       # Subtle horizontal stem / divider grey
+    "gray_bg": "#EDEDED",    # Shaded warmup / ballistic / discarded band
+    "gray_card": "#F5F6F7",  # Crisp neutral grey box fill
+    "gray_border": "#C4C8CC",
 }
 
 ENGINE_STYLE = {
-    "loupmd":           dict(label="LoupMD",               color=PALETTE["loup"],  marker="o", ls="-", lw=1.9, ms=5.0, zorder=6),
-    "symmetrix_lammps": dict(label="Symmetrix (f82a0952)", color=PALETTE["sym"],   marker="s", ls="-", lw=1.4, ms=4.6, zorder=4),
-    "symmetrix_xl":     dict(label="Symmetrix-XL",         color=PALETTE["symxl"], marker="D", ls="-", lw=1.4, ms=4.5, zorder=3),
-    "mace_cueq":        dict(label="MACE + cuEq",          color=PALETTE["cueq"],  marker="^", ls="-", lw=1.4, ms=4.9, zorder=2),
-    "mace_oeq":         dict(label="MACE + OEq",           color=PALETTE["oeq"],   marker="v", ls="-", lw=1.3, ms=4.6, zorder=2),
+    "loupmd":           dict(label="LoupMD",               color=PALETTE["loup"],  marker="o", ls="-", lw=1.9, ms=4.8, zorder=6),
+    "symmetrix_lammps": dict(label="Symmetrix (f82a0952)", color=PALETTE["sym"],   marker="s", ls="-", lw=1.4, ms=4.4, zorder=4),
+    "symmetrix_xl":     dict(label="Symmetrix-XL",         color=PALETTE["symxl"], marker="D", ls="-", lw=1.4, ms=4.3, zorder=3),
+    "mace_cueq":        dict(label="MACE + cuEq",          color=PALETTE["cueq"],  marker="^", ls="-", lw=1.4, ms=4.7, zorder=2),
+    "mace_oeq":         dict(label="MACE + OEq",           color=PALETTE["oeq"],   marker="v", ls="-", lw=1.3, ms=4.4, zorder=2),
 }
 
 TIER_STYLE = {
@@ -64,9 +63,9 @@ def apply_style() -> None:
         "font.family": "sans-serif",
         "font.sans-serif": ["DejaVu Sans", "Liberation Sans", "Helvetica", "Arial"],
         "font.size": 8.5,
-        "axes.titlesize": 9.0,
+        "axes.titlesize": 8.6,
         "axes.titleweight": "normal",
-        "axes.labelsize": 8.8,
+        "axes.labelsize": 8.6,
         "axes.edgecolor": PALETTE["navy"],
         "axes.linewidth": 0.75,
         "axes.spines.top": False,
@@ -74,12 +73,12 @@ def apply_style() -> None:
         "axes.grid": False,
         "xtick.direction": "out",
         "ytick.direction": "out",
-        "xtick.labelsize": 7.8,
-        "ytick.labelsize": 7.8,
+        "xtick.labelsize": 7.6,
+        "ytick.labelsize": 7.6,
         "xtick.color": PALETTE["navy"],
         "ytick.color": PALETTE["navy"],
         "text.color": PALETTE["navy"],
-        "legend.fontsize": 7.8,
+        "legend.fontsize": 7.6,
         "legend.frameon": False,
         "pdf.fonttype": 42,
         "ps.fonttype": 42,
@@ -88,21 +87,38 @@ def apply_style() -> None:
     })
 
 
-def panel_title(ax: plt.Axes, letter: str, title: str, x_letter: float = -0.06, y: float = 1.05) -> None:
-    """Place bold lowercase panel letter flush top-left next to a regular-weight concise title."""
+def panel_title(
+    ax: plt.Axes,
+    letter: str,
+    title: str,
+    x_letter_pt: float = -7.0,
+    x_title_pt: float = 5.5,
+    y_pt: float = 5.5,
+    title_fs: float = 8.4,
+    letter_fs: float = 10.5,
+) -> None:
+    """Place bold lowercase panel letter flush top-left next to a regular-weight title.
+
+    Uses physical point offsets from the top-left corner (0, 1) of ``ax.transAxes``
+    so the letter-to-title gap is identical on 2-, 3-, and 4-column grids and never
+    collides regardless of subplot width.
+    """
+    fig = ax.figure
+    t_letter = offset_copy(ax.transAxes, fig=fig, x=x_letter_pt, y=y_pt, units="points")
+    t_title = offset_copy(ax.transAxes, fig=fig, x=x_title_pt, y=y_pt, units="points")
     ax.text(
-        x_letter, y, letter,
-        transform=ax.transAxes,
-        fontsize=10.5,
+        0.0, 1.0, letter,
+        transform=t_letter,
+        fontsize=letter_fs,
         fontweight="bold",
         color=PALETTE["navy"],
         va="bottom",
         ha="left",
     )
     ax.text(
-        x_letter + 0.08, y, title,
-        transform=ax.transAxes,
-        fontsize=8.8,
+        0.0, 1.0, title,
+        transform=t_title,
+        fontsize=title_fs,
         fontweight="normal",
         color=PALETTE["navy"],
         va="bottom",
@@ -110,12 +126,19 @@ def panel_title(ax: plt.Axes, letter: str, title: str, x_letter: float = -0.06, 
     )
 
 
-def panel_label(ax: plt.Axes, letter: str, x: float = -0.02, y: float = 1.04) -> None:
-    """Place a crisp bold lowercase panel identifier ('a', 'b', ...)."""
+def panel_label(
+    ax: plt.Axes,
+    letter: str,
+    x_pt: float = -7.0,
+    y_pt: float = 5.5,
+    letter_fs: float = 10.5,
+) -> None:
+    """Place a crisp bold lowercase panel identifier ('a', 'b', ...) using point offsets."""
+    t_letter = offset_copy(ax.transAxes, fig=ax.figure, x=x_pt, y=y_pt, units="points")
     ax.text(
-        x, y, letter,
-        transform=ax.transAxes,
-        fontsize=10.5,
+        0.0, 1.0, letter,
+        transform=t_letter,
+        fontsize=letter_fs,
         fontweight="bold",
         color=PALETTE["navy"],
         va="bottom",

@@ -1,61 +1,74 @@
+\needspace{6\baselineskip}
 \section{Numerical Accuracy, Conservation, and Scientific Observables}
 \label{sec:validation}
+
+High throughput and large atom counts are useful for molecular dynamics only if forces remain conservative and numerically faithful to the reference potential.
+Below we validate \loupmd{}'s default-path accuracy against FP64 and FP32 PyTorch MACE, verify second-order symplectic energy conservation across whole-cell and tiled/wavefront paths, and evaluate condensed-phase liquid water observables and large-scale stability.
 
 \subsection{Default-Path Accuracy and Upstream Stress Verification}
 \label{sec:accuracy}
 
-Table~\ref{tab:accuracy} and Figure~\ref{fig:accuracy_nve}a report \loupmd{}'s default-path accuracy against exact FP64 PyTorch MACE references, normalized by the native PyTorch FP32-vs-FP64 error floor ($3\times$ gate).
-Across all eight foundation models on in-domain benchmarks (inorganic crystals for OMAT-0/MH-1, liquid water for OFF24/POLAR-1/OMOL-0-XL, and a $<1.0\,\text{\AA}$ close-contact cell for OMAT-0-M), force RMS errors remain $1.3$--$13.4\,\mathrm{meV/\text{\AA}}$ ($0.15\times$--$2.17\times$ the FP32 floor) with zero detectable signed force bias ($|\bar{F}_i|<10^{-5}\,\mathrm{eV/\text{\AA}}$).
-With Fix~\#1 active (\texttt{LOUP\_POLAR\_H2\_LR} and \texttt{BB} sharing the $l_{\max,x}\leq 1$ guard), MACE-POLAR-1-L passes $6/6$ default-flag crystal gates (including $\mathrm{NaNbO_3}$ at $2.53\times$/$1.92\times$ on \texttt{sm\_86} and $2.85\times$/$2.68\times$ on \texttt{sm\_89}) and achieves $0.23\times$--$0.36\times$ force/stress ratios on liquid water; we note that evaluating the molecular POLAR-1-L model out-of-domain on inorganic $\mathrm{SrTiO_3}$ causes PyTorch's own FP64 and FP32 references to diverge ($\sim 10^{10}\,\mathrm{eV/\text{\AA}}$), so POLAR-1-L accuracy is gated on in-domain water and the passing crystal suite.
-We also verified the upstream MACE-POLAR virial-stress discrepancy via central finite differences: \loupmd{}'s analytical stress agrees with finite-difference energy derivatives to $7.4\times 10^{-10}$--$2.3\times 10^{-9}\,\mathrm{eV/\text{\AA}^3}$ across POLAR-1-S/M/L water and inorganic cells.
+\tabref{tab:accuracy} and \figref{fig:accuracy_nve}a report \loupmd{}'s default-path accuracy against exact FP64 PyTorch MACE references, normalized by the native PyTorch FP32-vs-FP64 error floor ($3\times$ gate).
+Across all 171 default-path checks in \tabref{tab:accuracy} (spanning H100~80~GB, A100~40~GB, and RTX~4000 Ada), \loupmd{} passes 100\% ($171/171$) of energy ($\le 2.54\times$) and force ($\le 2.17\times$) gates and $165/171$ overall including stress; all six stress-ratio excursions occur on \code{Si\_216} cells where \loupmd{}'s absolute stress error is $< 3\times 10^{-4}$\,\msunit{} ($< 0.05$~MPa) while PyTorch FP32 cancels down to $3.1$--$6.6\times 10^{-5}$\,\msunit{}.
+Across all eight foundation models on in-domain benchmarks (inorganic crystals for OMAT-0/MH-1, liquid water for OFF24/POLAR-1/OMOL-0-XL, and a $<1.0$\,\AA{} close-contact cell for OMAT-0-M), force RMS errors remain $0.0014$--$0.0134$\,\mfunit{} ($1.4$--$13.4$\,\textmu eV\,\AA$^{-1}$; $0.15\times$--$2.17\times$ the FP32 floor) with negligible signed force bias ($|\bar{F}_i| < 5\times 10^{-4}$\,\mfunit{} overall and $< 10^{-12}$\,\mfunit{} on short-range models).
+With the uniform $\ell_{\max,x} \le 1$ split-FP16 guard active across both backbone and long-range head (\secref{sec:arithmetic}), \mbox{POLAR-1-L} passes $8/8$ default-flag in-domain water gates across H100~80~GB and RTX~4000 Ada ($0.23\times$--$0.46\times$ per-GPU worst-case ratios to PyTorch FP32, $F_{\mathrm{RMS}} \le 0.0024$\,\mfunit{}).
+Evaluating the molecular \mbox{POLAR-1} checkpoints out-of-domain on inorganic oxides yields larger absolute errors on \mbox{POLAR-1-S} ($13.91$\,\mfunit{} RMS, still $1.88\times$ of FP32) and causes PyTorch's own FP64 and FP32 references to diverge on \mbox{POLAR-1-L} \sto{} ($\sim 10^{7}$\,\funit{}, i.e., $1.36\times 10^{10}$\,\mfunit{}), so \mbox{POLAR-1-L} is gated on in-domain liquid water.
+
+We also verified the upstream MACE-POLAR virial-stress discrepancy via central finite differences of the PyTorch FP64 energy (finite-difference step-size convergence $7.4\times 10^{-10}$--$2.3\times 10^{-9}$\,\sunit{} across water and inorganic cells): unpatched \code{mace-torch 0.3.16} disagrees with finite-difference stress by $5.3\times 10^{-5}$--$8.3\times 10^{-4}$\,\sunit{} ($0.0085$--$0.134$~GPa) on \mbox{POLAR-1-S/M/L} water, patched \code{mace-torch 0.3.17}~\cite{baldwin2026polarstress} agrees to $3.8\times 10^{-10}$--$1.4\times 10^{-9}$\,\sunit{}, and \loupmd{}'s default analytical stress agrees with the FP64 finite-difference reference to $1$--$3\times 10^{-8}$\,\sunit{}---four orders of magnitude below the upstream bug.
 
 \begin{table}[t]
   \centering
   \caption{\textbf{Default-path accuracy against FP64 PyTorch MACE references across all eight foundation models.}
-  Pass count ($3\times$ gate relative to PyTorch FP32), maximum energy error $|\Delta E|$ ($\mathrm{meV/atom}$), force RMS and max errors ($\mathrm{eV/\text{\AA}}$), stress max error ($\mathrm{eV/\text{\AA}^3}$), and worst-case ratio to PyTorch FP32.}
+  Pass count ($3\times$ gate relative to PyTorch FP32 across H100~80~GB, A100~40~GB, and RTX~4000 Ada), maximum energy error $|\Delta E|$ (\megunit{}), force RMS and max errors (\mfunit{}), stress max error (\msunit{}), and worst-case ratio to PyTorch FP32.}
   \label{tab:accuracy}
   \footnotesize
-  \setlength{\tabcolsep}{4.5pt}
+  \setlength{\tabcolsep}{4.2pt}
   \begin{tabular}{llcrrrrr}
     \toprule
     Model & Suite & Pass & $|\Delta E|$ & $F_{\mathrm{RMS}}$ & $F_{\max}$ & $S_{\max}$ & Max ratio \\
-    & & & (meV/at) & (eV/\AA) & (eV/\AA) & (eV/\AA$^3$) & ($\times$FP32) \\
+    & & & (\megunit{}) & (\mfunit{}) & (\mfunit{}) & (\msunit{}) & ($\times$FP32) \\
     \midrule
-    \csname @@input\endcsname tables/tab3_accuracy.tex
+    \tabinput{tables/tab3_accuracy}
     \bottomrule
   \end{tabular}
+  \par\smallskip
+  \begin{minipage}{\linewidth}
+  \scriptsize\color{secondary}
+  Note: All $171/171$ energy ($\le 2.54\times$) and force ($\le 2.17\times$) checks pass the $3\times$ gate. The six stress-ratio excursions (OMAT-0-S $4.20\times$, OMAT-0-M $3.81\times$, MH-1 $7.92\times$) occur exclusively on \code{Si\_216} at $< 3\times 10^{-4}$\,\msunit{} ($< 0.05$~MPa) due to near-zero PyTorch FP32 cancellation ($3.1$--$6.6\times 10^{-5}$\,\msunit{}). Molecular \mbox{POLAR-1-S} inorganic values reflect out-of-domain evaluation on oxides (still $1.88\times$ of FP32).
+  \end{minipage}
 \end{table}
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/fig5_accuracy_nve.pdf}
   \caption{\textbf{Default-path accuracy and paired-timestep $O(\Delta t^2)$ NVE conservation.}
-  (\textbf{a})~Maximum force-RMS (cobalt circles) and stress-max (grey diamonds) error ratios relative to the PyTorch FP32 reference across all eight foundation models (vertical dashed line marks the $3\times$ accuracy gate).
-  (\textbf{b})~Detrended energy-fluctuation ratios $\sigma_E(\Delta t)/\sigma_E(\Delta t/2)$ across three independent seeds ($s\in\{11,23,37\}$) for whole-cell (filled circles) and tiled/wavefront (hollow circles) NVE trajectories, clustering around the theoretical velocity-Verlet value of $4.0$ (dashed line).}
+  \textbf{(a)}~Maximum force-max (cobalt circles) and stress-max (grey diamonds) error ratios relative to the PyTorch FP32 reference across all eight foundation models on A100~40~GB (H100~80~GB for OFF24-M, \mbox{POLAR-1-L}, and OMOL-0-XL; vertical dashed line marks the $3\times$ accuracy gate, and full multi-GPU worst-case statistics appear in \tabref{tab:accuracy}).
+  \textbf{(b)}~Detrended energy-fluctuation ratios $\sigma_E(\Delta t)/\sigma_E(\Delta t/2)$ across three independent seeds ($s\in\{11,23,37\}$) for whole-cell (filled circles) and tiled/wavefront (hollow circles) NVE trajectories, clustering around the theoretical velocity-Verlet value of $4.0$ (dashed line).}
   \label{fig:accuracy_nve}
 \end{figure}
 
 \subsection{Whole-Cell and Tiled/Wavefront NVE Conservation}
 \label{sec:nve}
 
-Conservative force evaluation is verified by paired-timestep microcanonical (NVE) trajectories at $\Delta t$ and $\Delta t/2$ across three random seeds ($11,23,37$) with active neighbor-list rebuilds (Figure~\ref{fig:accuracy_nve}b and Table~\ref{tab:s_nve_obs}).
-For whole-cell 20\,ps runs on H100 and A100 ($\mathrm{SrTiO_3}$ 5{,}000 atoms at $\Delta t=1.0\,\mathrm{fs}$ for OMAT-0-M and MH-1; water 648 atoms at $\Delta t=0.5\,\mathrm{fs}$ for OFF24-M and POLAR-1-M), detrended shadow-Hamiltonian ratios $\sigma_E(\Delta t)/\sigma_E(\Delta t/2)$ lie in $3.39$--$4.39$ (ideal $4.0$) with zero dangerous neighbor-list builds and energy drifts $|\dot{E}|\leq 4.2\times 10^{-4}\,\mathrm{meV/(atom\cdot ps)}$.
-Crucially, tiled and wavefront MD preserve identical symplectic conservation: on RTX~4000 Ada, 20\,ps OMAT-0-M $\mathrm{SrTiO_3}$ runs yield ratios $3.24$--$3.63$ (tiled) and $3.39$--$3.61$ (wavefront) with $|\dot{E}|\leq 2.4\times 10^{-5}\,\mathrm{meV/(atom\cdot ps)}$; on RTX~A4000, 10\,ps OFF24-M 5{,}184-atom water wavefront runs yield ratios $3.77$--$4.22$ with $|\dot{E}|\leq 3.2\times 10^{-4}\,\mathrm{meV/(atom\cdot ps)}$.
-Live unit tests on both \texttt{sm\_86} and \texttt{sm\_89} also confirm Fixes~\#2 and~\#3 (unconditional non-finite kinetic-energy guards in whole-cell and tiled MD, and occupied-plane wavefront eligibility).
+Conservative force evaluation is verified by paired-timestep microcanonical (NVE) trajectories at $\Delta t$ and $\Delta t/2$ across three random seeds ($11,23,37$; single seed for A100~40~GB \mbox{POLAR-1-M}) with active neighbor-list rebuilds (\figref{fig:accuracy_nve}b and \tabref{tab:s_nve_obs}).
+For whole-cell 20~ps runs on H100~80~GB and A100~40~GB (\sto{} 5\,000 atoms at $\Delta t=1.0$~fs for OMAT-0-M and MH-1; liquid water 648 atoms at $\Delta t=0.5$~fs for OFF24-M and \mbox{POLAR-1-M}), detrended shadow-Hamiltonian ratios $\sigma_E(\Delta t)/\sigma_E(\Delta t/2)$ lie in $3.39$--$4.39$ (ideal $4.0$) with zero dangerous neighbor-list builds and energy drifts $|\dot{E}|\leq 4.2\times 10^{-4}$\,\runit{}.
+Crucially, tiled and wavefront MD preserve identical symplectic conservation: on RTX~4000 Ada, 20~ps OMAT-0-M \sto{} runs yield ratios $3.24$--$3.63$ (tiled) and $3.39$--$3.61$ (wavefront) with $|\dot{E}|\leq 2.4\times 10^{-5}$\,\runit{}; on RTX~A4000, 10~ps OFF24-M 5\,184-atom water wavefront runs yield ratios $3.77$--$4.22$ with $|\dot{E}|\leq 3.2\times 10^{-4}$\,\runit{}.
+Dedicated GPU unit tests on both \code{sm\_86} and \code{sm\_89} further verify the unconditional non-finite kinetic-energy guards in whole-cell and tiled MD (with and without statistics output) and the occupied-plane wavefront eligibility check on vacuum slabs.
 
-\subsection{Scientific MD Observables and Large-Scale Wavefront Stability}
+\subsection{Scientific MD Observables and Large-Scale Folded-Tiled Stability}
 \label{sec:observables}
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/fig6_observables.pdf}
-  \caption{\textbf{Liquid water observables and 253{,}265-atom moving wavefront MD stability.}
-  (\textbf{a})~O--O, O--H, and H--H radial distribution functions $g(r)$ from 200\,ps NVE production following 120\,ps BAOAB NPT equilibration of liquid water under OFF24-M on A100 40\,GB.
-  (\textbf{b})~Oxygen mean-squared displacement (shaded band marks the ballistic/non-diffusive lag region) yielding $D_{\mathrm{PBC}}=1.266\pm 0.050\times 10^{-9}\,\mathrm{m^2/s}$ and Yeh--Hummer finite-size-corrected $D_\infty=1.635\times 10^{-9}\,\mathrm{m^2/s}$.
-  (\textbf{c})~Total energy stability during 5\,ps of moving tiled/wavefront NVE MD of 253{,}265-atom $\mathrm{SrTiO_3}$ (OMAT-0-M) on a single 16\,GB RTX~A4000 ($7.39\,\mathrm{GiB}$ VRAM, $1.55\,\mathrm{GiB}$ host RSS).}
+  \caption{\textbf{Liquid water observables and 253\,265-atom moving folded-tiled NVE MD stability.}
+  \textbf{(a)}~O--O, O--H, and H--H radial distribution functions (RDFs) $g(r)$ from 200~ps NVE production (216~\water{} molecules, 648 atoms, mean $T=286.6$~K) following 120~ps BAOAB NPT equilibration of liquid water under OFF24-M on A100~40~GB.
+  \textbf{(b)}~Oxygen mean-squared displacement (shaded band marks the ballistic/non-diffusive lag region) yielding $D_{\mathrm{PBC}}=(1.266\pm 0.050)\times 10^{-9}$\,m$^2$\,s$^{-1}$ and Yeh--Hummer finite-size-corrected $D_\infty=1.635\times 10^{-9}$\,m$^2$\,s$^{-1}$~\cite{yeh2004system}.
+  \textbf{(c)}~Total energy trajectory during 5~ps of moving folded-tiled NVE MD (Tier~1, 8 tiles) of 253\,265-atom \sto{} (OMAT-0-M) on a single 16~GB RTX~A4000 ($7.39$~GiB VRAM, $1.55$~GiB host RSS).}
   \label{fig:observables}
 \end{figure}
 
-To verify end-to-end physical fidelity, we ran 120\,ps of BAOAB NPT equilibration ($300\,\mathrm{K}$, $1\,\mathrm{bar}$, $40\,\mathrm{ps}$ discarded) followed by 200\,ps of NVE production on liquid water under OFF24-M on A100 40\,GB (Figure~\ref{fig:observables}a--b).
-The trajectory yields a mean density $\rho = 1.0778\pm 0.0030\,\mathrm{g/cm^3}$, first O--O RDF peak at $r_{\mathrm{OO}}=2.79\,\text{\AA}$ ($g_{\mathrm{OO}}=2.765$), self-diffusion coefficient $D_{\mathrm{PBC}}=1.266\pm 0.050\times 10^{-9}\,\mathrm{m^2/s}$ ($D_\infty=1.635\times 10^{-9}\,\mathrm{m^2/s}$), and production energy drift $1.58\times 10^{-5}\,\mathrm{meV/(atom\cdot ps)}$, matching published MACE-OFF24 liquid-water benchmarks.
-Finally, Figure~\ref{fig:observables}c demonstrates 5\,ps of moving tiled/wavefront NVE MD on a 253{,}265-atom $\mathrm{SrTiO_3}$ supercell (OMAT-0-M) on a single 16\,GB RTX~A4000 ($766.2\,\mathrm{ms/step}$, $363$ neighbor-list rebuilds), maintaining an energy drift of $6.16\times 10^{-4}\,\mathrm{meV/(atom\cdot ps)}$ within $7.39\,\mathrm{GiB}$ VRAM and $1.55\,\mathrm{GiB}$ host RSS.
+To verify end-to-end physical fidelity, we ran 120~ps of BAOAB NPT equilibration (300~K, 1~bar, 40~ps discarded) followed by 200~ps of NVE production on a periodic box of 216~\water{} molecules (648 atoms) under OFF24-M on A100~40~GB (\figref{fig:observables}a--b).
+The trajectory yields a mean NPT density $\rho = 1.0778\pm 0.0030\,\text{g\,cm}^{-3}$, first O--O radial distribution function (RDF) peak at $r_{\mathrm{OO}}=2.79$\,\AA{} ($g_{\mathrm{OO}}=2.765$, consistent with X-ray diffraction~\cite{skinner2013water} and published MACE-OFF24 liquid-water benchmarks~\cite{kovacs2025maceoff}), and production energy drift $1.58\times 10^{-5}$\,\runit{}.
+From the oxygen mean-squared displacement, we obtain $D_{\mathrm{PBC}}=(1.266\pm 0.050)\times 10^{-9}$\,m$^2$\,s$^{-1}$ and Yeh--Hummer finite-size-corrected $D_\infty=1.635\times 10^{-9}$\,m$^2$\,s$^{-1}$~\cite{yeh2004system}; the lower diffusivity relative to the 298~K experimental value ($2.3\times 10^{-9}$\,m$^2$\,s$^{-1}$~\cite{holz2000water}) reflects both the MACE-OFF24 water over-structuring~\cite{kovacs2025maceoff} and the NVE production mean temperature ($286.6$~K).
+Finally, \figref{fig:observables}c demonstrates 5~ps of moving folded-tiled NVE MD (Tier~1, 8 tiles) on a 253\,265-atom \sto{} supercell (OMAT-0-M) on a single 16~GB RTX~A4000 ($766.2$~ms\,step$^{-1}$, 363 neighbor-list rebuilds), maintaining an energy drift of $6.16\times 10^{-4}$\,\runit{} within $7.39$~GiB VRAM and $1.55$~GiB host RSS.

@@ -1,46 +1,47 @@
 \section{Single-GPU Moving-MD Throughput}
 \label{sec:throughput}
 
-We benchmark moving 300\,K molecular dynamics throughput across four NVIDIA GPUs spanning datacenter (H100 80\,GB, A100 40\,GB) and workstation (RTX~4000 Ada 20\,GB, RTX~A4000 16\,GB) tiers, covering eight public MACE foundation models: OMAT-0-S, OMAT-0-M, MH-1, OFF24-M, POLAR-1-S/M/L, and OMOL-0-XL.
-All timings use $n=5$ interleaved trials on thermalized 300\,K structures with active neighbor-list rebuilds, reporting medians and interquartile ranges (IQRs) in both $\mathrm{ns/day}$ and $\mu\mathrm{s/atom\text{-}step}$ alongside peak NVML device memory.
-Every \loupmd{} measurement uses the single SHA-256-pinned wheel (\texttt{b762778d}, zero-PyTorch environment) against three competing GPU engines: PyTorch MACE with cuEquivariance (\texttt{mace\_cueq}) and OpenEquivariance (\texttt{mace\_oeq}), Symmetrix-XL, and the latest Kokkos/CUDA LAMMPS+Symmetrix (\texttt{f82a0952}, \texttt{symmetrix\_lammps}).
+We benchmark moving 300~K molecular dynamics throughput across four NVIDIA GPUs spanning datacenter (H100~80~GB, A100~40~GB) and workstation (RTX~4000 Ada~20~GB, RTX~A4000~16~GB) tiers, covering eight public MACE foundation models: OMAT-0-S, OMAT-0-M, MH-1, OFF24-M, POLAR-1-S/M/L, and OMOL-0-XL.
+All timings use interleaved trials (typically $n=5$, with $n=1$--$4$ on the heaviest cells; exact counts in \tabref{tab:s_speed_ext}) on thermalized 300~K structures with active neighbor-list rebuilds, reporting medians and interquartile ranges (IQRs) in both \nsday{} and \uatom{} alongside peak NVML device memory.
+Every \loupmd{} measurement uses the single SHA-256-pinned wheel (\code{b762778d}, zero-PyTorch environment) against three competing GPU engines: PyTorch MACE with cuEquivariance (\code{mace\_cueq}) and OpenEquivariance (\code{mace\_oeq}), Symmetrix-XL, and the latest Kokkos/CUDA LAMMPS+Symmetrix (\code{f82a0952}, \code{symmetrix\_lammps}).
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/fig2_speed.pdf}
-  \caption{\textbf{Moving 300\,K MD throughput across four NVIDIA GPUs and seven MACE foundation models.}
-  Median time per atom-step ($\mu\mathrm{s/atom\text{-}step}$, lower is better; horizontal bars show $\pm\mathrm{IQR}/2$) for \loupmd{} (focal cobalt blue) versus LAMMPS+Symmetrix (\texttt{f82a0952}), Symmetrix-XL, MACE+cuEquivariance, and MACE+OpenEquivariance across (\textbf{a})~H100 80\,GB, (\textbf{b})~A100 40\,GB, (\textbf{c})~RTX~4000 Ada 20\,GB, and (\textbf{d})~RTX~A4000 16\,GB.
-  Bold blue labels denote \loupmd{}'s speedup over the fastest available competitor (Symmetrix \texttt{f82a0952} where supported, otherwise MACE+cuEq).
-  Note that Modal scheduled H100 \texttt{symmetrix\_lammps} trials on H200 (\texttt{sm\_90}, higher HBM3e bandwidth), making the H100 head-to-head comparison strictly conservative in favor of Symmetrix.}
+  \caption{\textbf{Moving 300~K MD throughput across four NVIDIA GPUs and seven MACE foundation models.}
+  Median time per atom-step (\uatom{}, lower is better; horizontal dumbbell connectors span from \loupmd{} to the competing engines, with full medians and IQRs in \tabref{tab:s_speed_ext}) for \loupmd{} (focal cobalt blue) versus LAMMPS+Symmetrix (\code{f82a0952}), Symmetrix-XL, MACE+cuEquivariance, and MACE+OpenEquivariance across \textbf{(a)}~H100~80~GB, \textbf{(b)}~A100~40~GB, \textbf{(c)}~RTX~4000 Ada~20~GB, and \textbf{(d)}~RTX~A4000~16~GB.
+  Bold blue labels denote \loupmd{}'s speedup over the fastest available competitor (Symmetrix \code{f82a0952} where supported; $\dagger$ marks models unsupported by Symmetrix, compared against MACE+cuEq).
+  Modal transparently scheduled the H100 \code{symmetrix\_lammps} trials on H200 (\code{sm\_90}, higher HBM3e bandwidth), making the H100 head-to-head comparison strictly conservative in favor of Symmetrix.}
   \label{fig:speed}
 \end{figure}
 
-Figure~\ref{fig:speed} and Table~\ref{tab:speed} summarize the head-to-head moving-MD shootout (extended multi-GPU and ASE-interface timings are given in Table~\ref{tab:s_speed_ext}).
-On a single H100 80\,GB, \loupmd{} reaches $69.25\,\mathrm{ns/day}$ ($0.250\,\mu\mathrm{s/atom\text{-}step}$) on 5{,}000-atom $\mathrm{SrTiO_3}$ with OMAT-0-S and $37.73\,\mathrm{ns/day}$ ($0.458\,\mu\mathrm{s/atom\text{-}step}$) with OMAT-0-M, outperforming MACE+cuEquivariance by $112.3\times$ and $64.9\times$, Symmetrix-XL by $14.5\times$ and $9.1\times$, and LAMMPS+Symmetrix (\texttt{f82a0952}) by $1.45\times$ and $1.46\times$.
-Even on the heavier multi-head MH-1 model ($5{,}000$ atoms) and molecular OFF24-M liquid water ($5{,}184$ atoms, $\Delta t=0.5\,\mathrm{fs}$), \loupmd{} achieves $11.06\,\mathrm{ns/day}$ and $16.07\,\mathrm{ns/day}$---$24.7\times$ and $56.4\times$ faster than MACE+cuEq, $5.19\times$ and $9.70\times$ faster than Symmetrix-XL, and $1.39\times$ and $1.46\times$ faster than Symmetrix (\texttt{f82a0952}), while using only $1.14$--$3.29\,\mathrm{GiB}$ NVML VRAM versus $16.97$--$56.92\,\mathrm{GiB}$ for MACE+cuEq.
-Notably, for the H100 \texttt{symmetrix\_lammps} suite, Modal transparently scheduled H200 nodes (\texttt{sm\_90}, faster HBM3e); \loupmd{} on H100 still leads by $1.39\times$--$2.23\times$ across every supported model.
+\figref{fig:speed} and \tabref{tab:speed} summarize the head-to-head moving-MD comparison across all four GPUs (extended multi-GPU and ASE-interface timings are listed in \tabref{tab:s_speed_ext}; \figref{fig:speed} plots the seven models timed on H100 and workstations, while \tabref{tab:speed} and \tabref{tab:s_speed_ext} additionally include workstation-timed \mbox{POLAR-1-L}).
+On a single H100~80~GB, \loupmd{} reaches $69.25$\,\nsday{} ($0.250$\,\uatom{}) on 5\,000-atom \sto{} with OMAT-0-S and $37.73$\,\nsday{} ($0.458$\,\uatom{}) with OMAT-0-M, outperforming MACE+cuEquivariance by $112.3\times$ and $64.9\times$, Symmetrix-XL by $14.5\times$ and $9.1\times$, and LAMMPS+Symmetrix (\code{f82a0952}) by $1.45\times$ and $1.46\times$.
+Even on the heavier multi-head MH-1 model (5\,000 atoms) and molecular OFF24-M liquid water (5\,184 atoms, $\Delta t=0.5$~fs), \loupmd{} achieves $11.06$\,\nsday{} and $16.07$\,\nsday{}---$24.7\times$ and $56.4\times$ faster than MACE+cuEq, $5.19\times$ and $9.70\times$ faster than Symmetrix-XL, and $1.39\times$ and $1.46\times$ faster than Symmetrix (\code{f82a0952}), while using only $1.14$--$3.29$~GiB NVML VRAM versus $16.97$--$56.92$~GiB for MACE+cuEq.
+Notably, for the H100 \code{symmetrix\_lammps} suite, Modal transparently scheduled H200 nodes (\code{sm\_90}, faster HBM3e); \loupmd{} on H100 still leads by $1.39\times$--$2.23\times$ across every supported model.
 
-On A100 40\,GB (exact \texttt{A100-SXM4-40GB} for all engines), \loupmd{} delivers $39.11\,\mathrm{ns/day}$ (OMAT-0-S), $20.50\,\mathrm{ns/day}$ (OMAT-0-M), $8.86\,\mathrm{ns/day}$ (OFF24-M), and $7.81\,\mathrm{ns/day}$ (MH-1), beating Symmetrix (\texttt{f82a0952}) by $1.53\times$--$2.25\times$, Symmetrix-XL by $6.57\times$--$10.88\times$, and MACE+cuEq by $25.2\times$--$71.5\times$.
-On workstation GPUs, the advantage widens further: on RTX~4000 Ada 20\,GB, \loupmd{} reaches $17.85\,\mathrm{ns/day}$ (OMAT-0-S), $9.79\,\mathrm{ns/day}$ (OMAT-0-M), $4.00\,\mathrm{ns/day}$ (OFF24-M), and $3.13\,\mathrm{ns/day}$ (MH-1), outpacing Symmetrix (\texttt{f82a0952}) by $1.63\times$--$2.98\times$ (and $1.17\times$--$1.42\times$ even against Symmetrix's optional mixed-precision mode), Symmetrix-XL by $4.9\times$--$7.2\times$, and MACE+cuEq by $21\times$--$49\times$.
-On RTX~A4000 16\,GB, \loupmd{} achieves $14.59\,\mathrm{ns/day}$ (OMAT-0-S) and $6.82\,\mathrm{ns/day}$ (OMAT-0-M), beating Symmetrix (\texttt{f82a0952}) by $1.68\times$--$3.25\times$ and MACE+cuEq by $16.2\times$--$47.8\times$.
+On A100~40~GB (exact \code{A100-SXM4-40GB} for all engines), \loupmd{} delivers $39.11$\,\nsday{} (OMAT-0-S), $20.50$\,\nsday{} (OMAT-0-M), $8.86$\,\nsday{} (OFF24-M), and $7.81$\,\nsday{} (MH-1), beating Symmetrix (\code{f82a0952}) by $1.53\times$--$2.25\times$, Symmetrix-XL by $6.57\times$--$10.88\times$, and MACE+cuEq by $25.2\times$--$71.5\times$ (the A100~40~GB \loupmd{} \mbox{POLAR-1-M} cell was omitted after the preceding 13\,824-atom \mbox{POLAR-1-S} sweep hit the cloud session's 425~s timeout).
+On workstation GPUs, the advantage widens further: on RTX~4000 Ada~20~GB, \loupmd{} reaches $17.85$\,\nsday{} (OMAT-0-S), $9.79$\,\nsday{} (OMAT-0-M), $4.00$\,\nsday{} (OFF24-M), and $3.13$\,\nsday{} (MH-1), outpacing Symmetrix (\code{f82a0952}) by $1.63\times$--$2.98\times$---and by $1.40\times$--$1.47\times$ on short-range models ($1.40\times$--$2.93\times$ including \mbox{POLAR-1-M}) even against Symmetrix's optional mixed-precision mode---Symmetrix-XL by $4.9\times$--$7.2\times$, and MACE+cuEq by $21\times$--$49\times$ across the four 5\,000-atom short-range models ($15.0\times$ on OMOL-0-XL and $109\times$ on \mbox{POLAR-1-S}).
+On RTX~A4000~16~GB, \loupmd{} achieves $14.59$\,\nsday{} (OMAT-0-S) and $6.82$\,\nsday{} (OMAT-0-M), beating Symmetrix (\code{f82a0952}) by $1.68\times$--$3.25\times$ across all supported cells and MACE+cuEq by $16.2\times$--$47.8\times$ on the four 5\,000-atom short-range models ($11.2\times$ on OMOL-0-XL and $74.5\times$ on \mbox{POLAR-1-S}).
 
-Crucially, upstream \texttt{wcwitt/symmetrix f82a0952} restricts execution to 2-layer MACE models (rejecting 1-layer POLAR-1-S, 3-layer POLAR-1-L, and 3-layer OMOL-0-XL) and requires $248$--$832\,\mathrm{MB}$ per species-specialized JSON export, whereas \loupmd{} natively executes all eight foundation models from compact single-file checkpoints.
-On POLAR-1-M water ($648$ / $5{,}184$ / $13{,}824$ atoms), \loupmd{} outperforms Symmetrix (\texttt{f82a0952}) by $2.23\times$ / $1.90\times$ on H100 and $2.98\times$ / $2.11\times$ / $2.01\times$ on RTX~4000 Ada, while outperforming MACE+cuEq on POLAR-1-S (648 atoms) by $84.8\times$ on H100 and $44.6\times$ on A100 (MACE+cuEq OOMs on 5{,}184- and 13{,}824-atom POLAR-1-M/L cells on 16--20\,GB workstations).
-On 3-layer OMOL-0-XL (648 atoms), \loupmd{} achieves $7.72\,\mathrm{ns/day}$ on H100 ($13.0\times$ vs.\ MACE+cuEq) and $5.40\,\mathrm{ns/day}$ on A100 ($16.2\times$).
+Crucially, upstream \code{wcwitt/symmetrix f82a0952} restricts execution to two-layer MACE models (rejecting one-layer \mbox{POLAR-1-S}, three-layer \mbox{POLAR-1-L}, and three-layer OMOL-0-XL) and requires $248$--$832$~MB per species-specialized JSON export, whereas \loupmd{} natively executes all eight foundation models from compact single-file checkpoints.
+On \mbox{POLAR-1-M} water (648 / 5\,184 / 13\,824 atoms), \loupmd{} outperforms Symmetrix (\code{f82a0952}) by $2.23\times$ / $1.90\times$ on H100 and $2.98\times$ / $2.11\times$ / $2.01\times$ on RTX~4000 Ada, while outperforming MACE+cuEq on \mbox{POLAR-1-S} (648 atoms) by $84.8\times$ on H100 and $44.6\times$ on A100 (MACE+cuEq runs out of memory [OOM] on 5\,184- and 13\,824-atom \mbox{POLAR-1-M/L} cells on 16--20~GB workstations).
+On three-layer OMOL-0-XL (648 atoms), \loupmd{} achieves $7.72$\,\nsday{} on H100 ($13.0\times$ vs.\ MACE+cuEq) and $5.40$\,\nsday{} on A100 ($16.2\times$).
 
 \begin{table}[t]
   \centering
-  \caption{\textbf{Moving 300\,K MD throughput across four NVIDIA GPUs.}
-  Median throughput ($\mathrm{ns/day}$) and per-atom cost ($\mu\mathrm{s/atom\text{-}step}$) for \loupmd{} versus LAMMPS+Symmetrix (\texttt{f82a0952}, \texttt{Sym}), Symmetrix-XL (\texttt{SXL}), and MACE+cuEquivariance (\texttt{cuEq}), with speedup factors of \loupmd{} over each baseline.}
+  \caption{\textbf{Moving 300~K MD throughput across four NVIDIA GPUs.}
+  Median throughput (\nsday{}) and per-atom cost (\uatom{}) for \loupmd{} versus LAMMPS+Symmetrix (\code{f82a0952}, Sym), Symmetrix-XL (SXL), and MACE+cuEquivariance (cuEq), with speedup factors of \loupmd{} over each baseline.
+  On H100~80~GB, Modal scheduled the \code{symmetrix\_lammps} trials on H200~140~GB (\code{sm\_90}), making the H100 Symmetrix comparison conservative.}
   \label{tab:speed}
   \footnotesize
-  \setlength{\tabcolsep}{4.0pt}
+  \setlength{\tabcolsep}{3.6pt}
   \begin{tabular}{llrrrrrrrrr}
     \toprule
-    GPU & Model & $N$ & \loupmd{} & $\mu\mathrm{s/at}$ & Sym & SXL & cuEq & $\times$Sym & $\times$SXL & $\times$cuEq \\
-    & & & ($\mathrm{ns/d}$) & & ($\mathrm{ns/d}$) & ($\mathrm{ns/d}$) & ($\mathrm{ns/d}$) & & & \\
+    GPU & Model & $N$ & \loupmd{} & Cost & Sym & SXL & cuEq & $\times$Sym & $\times$SXL & $\times$cuEq \\
+    & & & (ns/d) & (\textmu s/at) & (ns/d) & (ns/d) & (ns/d) & & & \\
     \midrule
-    \csname @@input\endcsname tables/tab1_speed.tex
+    \tabinput{tables/tab1_speed}
     \bottomrule
   \end{tabular}
 \end{table}

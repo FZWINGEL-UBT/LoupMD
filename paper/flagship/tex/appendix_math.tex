@@ -2,7 +2,7 @@
 \label{sec:app_math}
 
 This appendix gathers the formal scheduling results underlying \secref{sec:capacity_design}.
-Throughout, we consider a fixed spatial partition of a periodic two-layer local potential into $T \ge 2$ nonempty receiver tiles with positive atom counts $n_u > 0$ ($u \in \{1,\dots,T\}$) and conservative candidate dependency sets $D_t \subseteq \{1,\dots,T\}$ satisfying $t \in D_t$ for all $t$.
+Throughout, we consider a fixed spatial partition of a periodic two-layer local potential into $T \ge 2$ nonempty receiver tiles with positive atom counts $n_u > 0$ ($u \in \{1,\dots,T\}$) and conservative candidate dependency sets $D_t \subseteq \{1,\dots,T\}$ satisfying $t \in D_t$ for all $t$, and denote by $S_T$ the symmetric group of all permutations of $\{1,\dots,T\}$.
 The quantity $P(\pi)$ in \Eq{eq:wavefront_peak} bounds unpadded live feature--gradient row pairs; actual device and host allocations additionally include coordinates, forces, velocities, kept tile metadata, workspace, transfer-overlap slack, and contiguous block packing (\secref{sec:capacity}).
 
 \subsection{Equivalence to Weighted Pathwidth and Open Stacks}
@@ -15,7 +15,7 @@ A \emph{path decomposition} of $G_{\mathrm{co}}$ is a sequence of bags $(B_1,\do
 \label{prop:mosp}
 For any fixed tile partition with positive weights $n_u > 0$,
 \begin{equation}
- \min_{\pi \in S_T} P(\pi) = \min_{\text{path decompositions }(B_i)\text{ of }G_{\mathrm{co}}} \max_{i} \sum_{u \in B_i} n_u .
+ \min_{\pi \in S_T} P(\pi) = \min_{\substack{\textup{path decomp.}\\(B_i)\textup{ of }G_{\mathrm{co}}}} \max_{i} \sum_{u \in B_i} n_u .
  \label{eq:app_pathwidth}
 \end{equation}
 When $n_u \equiv 1$, the minimum equals $\mathrm{pw}(G_{\mathrm{co}}) + 1$.
@@ -45,36 +45,36 @@ Suppose the tile owners are partitioned into $m \ge 6$ cyclic planes with total 
 Define
 \[
  M = \max_{0 \le i < m} (w_{i-1} + w_i + w_{i+1}), \qquad
- L = \min_{0 \le i < m} (w_{i-1} + w_i).
+ W_{\min} = \min_{0 \le i < m} (w_{i-1} + w_i).
 \]
 If at least three pairwise non-adjacent planes attain $M$, then over all permutations $\pi \in S_T$ (including permutations that interleave individual tiles across planes),
 \begin{equation}
- \min_{\pi \in S_T} P(\pi) = M + L .
+ \min_{\pi \in S_T} P(\pi) = M + W_{\min} .
  \label{eq:app_ring}
 \end{equation}
 \end{proposition}
 
 \begin{proof}
-For the upper bound, cut the cyclic ring at an adjacent pair $\{j-1, j\}$ of weight $L = w_{j-1} + w_j$ and sweep the planes consecutively from $j$ around to $j-1$.
-At any visit in plane $i$, the only owners live outside the active triple $\{i-1, i, i+1\}$ belong to the two seam planes $\{j-1, j\}$, so total live rows never exceed $M + L$.
+For the upper bound, cut the cyclic ring at an adjacent pair $\{j-1, j\}$ of seam weight $W_{\min} = w_{j-1} + w_j$ and sweep the planes consecutively from $j$ around to $j-1$.
+At any visit in plane $i$, the only owners live outside the active triple $\{i-1, i, i+1\}$ belong to the two seam planes $\{j-1, j\}$, so total live rows never exceed $M + W_{\min}$.
 
 For the lower bound, choose one representative tile $r_i$ in each plane $i$, and select three pairwise non-adjacent planes $c_1, c_2, c_3$ attaining $M$.
 In an arbitrary visit order $\pi$, let $r_{c^*}$ be the median of $\{r_{c_1}, r_{c_2}, r_{c_3}\}$ in visit time, occurring at step $k^*$.
 At step $k^*$, all owners in $\{c^*-1, c^*, c^*+1\}$ are required by $r_{c^*}$ and contribute weight $M$.
-Because $c_1, c_2, c_3$ are pairwise non-adjacent, deleting $\{c^*-1, c^*, c^*+1\}$ from the cycle leaves a connected path containing the other two centres, one visited before $k^*$ and one after $k^*$.
-Walking along this path from the earlier centre to the later one must encounter two adjacent planes $\{p-1, p\}$ whose representatives lie on opposite sides of $k^*$ in time.
-Since both $r_{p-1}$ and $r_p$ require all owners in planes $p-1$ and $p$, every owner in $\{p-1, p\}$ has $f_u < k^* < \ell_u$ and is disjoint from $\{c^*-1, c^*, c^*+1\}$, contributing at least $L$ additional live rows.
-Hence $P(\pi) \ge M + L$.
+Because $c_1, c_2, c_3$ are pairwise non-adjacent, deleting $\{c^*-1, c^*, c^*+1\}$ from the cycle leaves a connected path containing the other two centers, one visited before $k^*$ and one after $k^*$.
+Walking along this path from the earlier center to the later one must encounter two adjacent planes $\{p-1, p\}$ whose representatives lie on opposite sides of $k^*$ in time.
+Since both $r_{p-1}$ and $r_p$ require all owners in planes $p-1$ and $p$, every owner in $\{p-1, p\}$ has $f_u < k^* < \ell_u$ and is disjoint from $\{c^*-1, c^*, c^*+1\}$, contributing at least $W_{\min}$ additional live rows.
+Hence $P(\pi) \ge M + W_{\min}$.
 \end{proof}
 
-\subsection{Asymptotic \texorpdfstring{$O(N^{2/3})$}{O(N\^{}(2/3))} Scaling on 27-Neighbour Cubic Tori}
+\subsection{Asymptotic \texorpdfstring{{\boldmath $O(N^{2/3})$}}{O(N\^{}(2/3))} Scaling on 27-Neighbor Cubic Tori}
 \label{sec:app_torus}
 
-For dense bulk three-dimensional cells partitioned into a regular periodic $m \times m \times m$ orthorhombic tile grid of equal tile size $b = N/m^3$, the bounding-box halo of every tile couples it to all $3^3 = 27$ tiles in its closed $\ell_\infty$ unit neighbourhood (the strong product $C_m \boxtimes C_m \boxtimes C_m$).
+For dense bulk three-dimensional cells partitioned into a regular periodic $m \times m \times m$ orthorhombic tile grid of equal tile size $b = N/m^3$, the bounding-box halo of every tile couples it to all $3^3 = 27$ tiles in its closed $\ell_\infty$ unit neighborhood (the strong product $C_m \boxtimes C_m \boxtimes C_m$).
 
-\begin{theorem}[27-Neighbour Periodic Cube Bounds]
+\begin{theorem}[27-Neighbor Periodic Cube Bounds]
 \label{thm:torus}
-Let $T = m^3$ equal tiles of $b$ rows each form a periodic cubic grid where every visit reads itself and its 26 Moore neighbours.
+Let $T = m^3$ equal tiles of $b$ rows each form a periodic cubic grid where every visit reads itself and its 26 Moore neighbors.
 For every even $m \ge 8$,
 \begin{equation}
  4 m^2 \;\le\; \frac{1}{b}\min_{\pi \in S_T} P(\pi) \;\le\; 4 m^2 + 4 m + 5 .
@@ -84,10 +84,10 @@ In particular, plain lexicographic plane traversal attains the optimal leading a
 \end{theorem}
 
 \begin{proof}
-Let $G = C_m \boxtimes C_m \boxtimes C_m$ and let $\Gamma(A) = A \cup N_G(A)$ be the closed $\ell_\infty$ neighbourhood of a tile subset $A$.
+Let $G = C_m \boxtimes C_m \boxtimes C_m$ and let $\Gamma(A) = A \cup N_G(A)$ be the closed $\ell_\infty$ neighborhood of a tile subset $A$.
 For the lower bound, fix any visit order $\pi$ and split the visits into the first half $A = \{\pi_1,\dots,\pi_{T/2}\}$ and the second half $B = \{\pi_{T/2+1},\dots,\pi_T\}$, each of volume fraction $\alpha = 1/2$.
 Every tile in $\Gamma(A) \cap \Gamma(B)$ is read at least once in $A$ and at least once in $B$, and is therefore live at visit $k = T/2$.
-By the $\ell_\infty$ torus isoperimetric inequality of Baker et al.~\cite[Corollary~1.3]{baker2026} applied in dimension $d=3$ with volume fraction $1/2$ and side length $m \ge 8$ (so $2/m \le 1/4$, where the one-dimensional strip minimises the bound), both $|\Gamma(A)|$ and $|\Gamma(B)|$ are at least $m^3(1/2 + 2/m) = T/2 + 2m^2$.
+By the $\ell_\infty$ torus isoperimetric inequality of Baker et al.~\cite[Corollary~1.3]{baker2026} applied in dimension $d=3$ with volume fraction $1/2$ and side length $m \ge 8$ (so $2/m \le 1/4$, where the one-dimensional strip minimizes the bound), both $|\Gamma(A)|$ and $|\Gamma(B)|$ are at least $m^3(1/2 + 2/m) = T/2 + 2m^2$.
 Hence
 \[
  |\Gamma(A) \cap \Gamma(B)| = |\Gamma(A)| + |\Gamma(B)| - |\Gamma(A) \cup \Gamma(B)| \ge 2\left(\frac{T}{2} + 2m^2\right) - T = 4m^2,
@@ -96,12 +96,12 @@ yielding $P(\pi)/b \ge 4m^2$.
 
 For the upper bound, sweep $G$ in lexicographic plane order $(x,y,z)$.
 At any visit in interior plane $x$, at most $3m^2$ tiles belong to the current plane $x$ and the two periodic seam planes $\{0, m-1\}$.
-Within the two adjacent planes $x-1$ and $x+1$, the active tiles are respectively the closed $\ell_\infty$ neighbourhood of the unvisited suffix $B_{2\mathrm{D}}$ and of the visited prefix $A_{2\mathrm{D}}$ on the $m \times m$ periodic transverse grid.
-Since $|A_{2\mathrm{D}}| + |B_{2\mathrm{D}}| = m^2 + 1$ (inclusive of the current tile), $|\Gamma_{2\mathrm{D}}(A_{2\mathrm{D}})| + |\Gamma_{2\mathrm{D}}(B_{2\mathrm{D}})| = m^2 + |\Gamma_{2\mathrm{D}}(A_{2\mathrm{D}}) \cap \Gamma_{2\mathrm{D}}(B_{2\mathrm{D}})|$, which adds $m^2$ plus the two-dimensional lexicographic peak.
-Applying the identical decomposition to the 2D sweep along $(y,z)$ adds at most $4m$ plus the 1D periodic ring peak of $5$ (\Eq{eq:app_ring} with $M=3, L=2$), giving $P(\pi)/b \le 4m^2 + 4m + 5$.
+Within the two adjacent planes $x-1$ and $x+1$, the active tiles are respectively the closed $\ell_\infty$ neighborhood of the unvisited suffix $B_{2\mathrm{D}}$ and of the visited prefix $A_{2\mathrm{D}}$ on the $m \times m$ periodic transverse grid.
+Since $|A_{2\mathrm{D}}| + |B_{2\mathrm{D}}| = m^2 + 1$ (inclusive of the current tile), $|\Gamma_{2\mathrm{D}}(A_{2\mathrm{D}})| + |\Gamma_{2\mathrm{D}}(B_{2\mathrm{D}})| = m^2 + |\Gamma_{2\mathrm{D}}(A_{2\mathrm{D}}) \cap \Gamma_{2\mathrm{D}}(B_{2\mathrm{D}})|$, which adds $m^2$ plus the two-dimensional closed-neighborhood overlap $|\Gamma_{2\mathrm{D}}(A_{2\mathrm{D}}) \cap \Gamma_{2\mathrm{D}}(B_{2\mathrm{D}})|$.
+Applying the identical decomposition to the 2D sweep along $(y,z)$ adds at most $4m$ plus the 1D periodic ring peak of $5$ (\Eq{eq:app_ring} with $M=3, W_{\min}=2$), giving $P(\pi)/b \le 4m^2 + 4m + 5$.
 \end{proof}
 
-\begin{remark}[Scope and practical allocation gap]
+\begin{remark}[Scope and Practical Allocation Gap]
 Propositions~\ref{prop:mosp}--\ref{prop:ring} and Theorem~\ref{thm:torus} assume orthorhombic periodic tile graphs, fixed partition geometry, and unpadded per-slot reuse.
-In LoupMD's runtime, contiguous host-pool block allocation, slack-1 transfer overlap, and $O(N)$ auxiliary arrays (coordinates, forces, neighbour metadata, workspaces) shift the empirical optimum away from pure unpadded $P(\pi)$: as noted in \secref{sec:capacity_design}, geometric block thinning and occupied-span axis selection deliver orders-of-magnitude larger memory reductions than permutation refinement on a fixed grid.
+In LoupMD's runtime, contiguous host-pool block allocation, slack-1 transfer overlap, and $O(N)$ auxiliary arrays (coordinates, forces, neighbor metadata, workspaces) shift the empirical optimum away from pure unpadded $P(\pi)$: as noted in \secref{sec:capacity_design}, geometric block thinning and occupied-span axis selection deliver orders-of-magnitude larger memory reductions than permutation refinement on a fixed grid.
 \end{remark}

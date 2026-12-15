@@ -7,9 +7,9 @@
 \usepackage[scale=.91]{tgheros}
 \renewcommand{\ttdefault}{lmtt}
 \usepackage{amsmath,amssymb,amsthm,bm,booktabs,array,graphicx,microtype,xcolor}
-\usepackage{caption,fancyhdr,titlesec,placeins,enumitem,longtable}
+\usepackage{caption,fancyhdr,titlesec,placeins,enumitem,longtable,needspace}
 \usepackage[numbers,sort&compress]{natbib}
-\usepackage{xurl}
+\usepackage[hyphens]{url}
 
 % Focal cobalt blue + dark slate ink palette (matching figure hierarchy)
 \definecolor{ink}{HTML}{1A1A1A}
@@ -27,6 +27,7 @@
   pdfkeywords={MACE, machine learning interatomic potentials, molecular dynamics, CUDA, wavefront scheduling, SPME}
 }
 \urlstyle{same}
+\def\UrlBreaks{\do\/\do-\do.\do_}
 \providecommand{\doi}[1]{\href{https://doi.org/#1}{\nolinkurl{doi:#1}}}
 
 \pagestyle{fancy}

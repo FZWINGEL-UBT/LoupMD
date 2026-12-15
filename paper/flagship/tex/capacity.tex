@@ -1,13 +1,13 @@
 \section{Single-GPU Capacity Scaling and Anisotropic Orientation}
 \label{sec:capacity}
 
-To quantify how many atoms a single GPU can simulate without multi-GPU domain decomposition, we sweep cubic $\mathrm{SrTiO_3}$ supercells under OMAT-0-M from $1{,}080$ to $98{,}415{,}000$ atoms across all four GPUs, recording per-atom throughput ($\mu\mathrm{s/atom\text{-}step}$), peak NVML device VRAM, and peak host process RSS (Figure~\ref{fig:capacity} and Table~\ref{tab:capacity}).
+To quantify how many atoms a single GPU can simulate without multi-GPU domain decomposition, we sweep cubic \sto{} supercells under OMAT-0-M from 1\,080 to 98\,415\,000 atoms across all four GPUs, recording per-atom throughput (\uatom{}), peak NVML device VRAM, and peak host process RSS (\figref{fig:capacity} and \tabref{tab:capacity}).
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/fig3_capacity.pdf}
-  \caption{\textbf{Single-GPU atom-count scaling from $10^3$ to $9.84\times 10^7$ atoms (OMAT-0-M $\mathrm{SrTiO_3}$).}
-  Top row: time per atom-step ($\mu\mathrm{s/atom\text{-}step}$); middle row: peak NVML GPU VRAM (GiB, dashed line marks device capacity); bottom row: peak host process RSS (GiB) across (\textbf{a})~H100 80\,GB, (\textbf{b})~A100 40\,GB, (\textbf{c})~RTX~4000 Ada 20\,GB, and (\textbf{d})~RTX~A4000 16\,GB.
+  \caption{\textbf{Single-GPU atom-count scaling from $10^3$ to $9.84\times 10^7$ atoms (OMAT-0-M \sto{}).}
+  Top row: time per atom-step (\uatom{}); middle row: peak NVML GPU VRAM (GiB, dashed line marks device capacity); bottom row: peak host process RSS (GiB) across \textbf{(a)}~H100~80~GB, \textbf{(b)}~A100~40~GB, \textbf{(c)}~RTX~4000 Ada~20~GB, and \textbf{(d)}~RTX~A4000~16~GB.
   Filled cobalt circles denote whole-cell execution; hollow cobalt circles denote \loupmd{} tiled/wavefront execution; dotted cobalt squares on workstations show static energy+force+stress evaluation extending to $98.42\times 10^6$ atoms.
   Competing MACE+cuEq and Symmetrix-XL curves terminate at their respective single-GPU OOM ceilings.}
   \label{fig:capacity}
@@ -16,30 +16,31 @@ To quantify how many atoms a single GPU can simulate without multi-GPU domain de
 \subsection{Seamless Multi-Tier Capacity Scaling}
 \label{sec:capacity-scaling}
 
-Conventional whole-cell evaluators hit VRAM walls early: MACE+cuEquivariance OOMs above $10{,}140$ atoms on 16--20\,GB workstations ($15.06$--$16.91\,\mathrm{GiB}$) and above $50{,}820$ atoms even on an A100 80\,GB ($76.19\,\mathrm{GiB}$, OOM at $98{,}415$ atoms).
-Symmetrix-XL extends moving MD on RTX~4000 Ada 20\,GB to $253{,}265$ atoms in standard mode ($15.09\,\mathrm{GiB}$) and $992{,}380$ atoms in tiled mode ($8.79\,\mathrm{GiB}$, OOM at $2.66\times 10^6$).
+Conventional whole-cell evaluators hit VRAM walls early: MACE+cuEquivariance hits OOM above 10\,140 atoms on 16--20~GB workstations ($15.06$--$16.91$~GiB) and above 50\,820 atoms even on an A100~80~GB ($76.19$~GiB, OOM at 98\,415 atoms).
+Symmetrix-XL extends moving MD on RTX~4000 Ada~20~GB to 253\,265 atoms in standard mode ($15.09$~GiB) and 992\,380 atoms in tiled mode ($8.79$~GiB, OOM at $2.66\times 10^6$).
 
 By contrast, \loupmd{}'s five-tier planner transitions automatically as system size grows while keeping per-atom cost nearly flat:
 \begin{itemize}[leftmargin=1.4em]
-  \item \textbf{Datacenter moving MD ($21.3\text{M}$--$33.8\text{M}$ atoms):} On H100 80\,GB, \loupmd{} transitions from whole-cell (up to $497{,}260$ atoms) through folded tiling ($9.84\times 10^6$ atoms) to zero-host-staging device wavefront execution, reaching \textbf{33{,}756{,}345 atoms} of moving MD at $0.509\,\mu\mathrm{s/atom\text{-}step}$, $74.87\,\mathrm{GiB}$ NVML VRAM, and only \textbf{13.78\,GiB host RSS} (compared to $107.63\,\mathrm{GiB}$ host RSS for plain host tiling at $26.80\times 10^6$ atoms).
-  On A100 40\,GB, device wavefront reaches \textbf{21{,}257{,}640 atoms} of moving MD at $0.967\,\mu\mathrm{s/atom\text{-}step}$, $37.92\,\mathrm{GiB}$ VRAM, and $9.64\,\mathrm{GiB}$ host RSS.
-  \item \textbf{Workstation moving MD ($9.84\text{M}$ atoms) and $98.4\text{M}$-atom static evaluation:} On 20\,GB RTX~4000 Ada and 16\,GB RTX~A4000 workstations (250\,GiB host RAM), \loupmd{} runs moving MD up to \textbf{9{,}841{,}500 atoms} ($2.29\,\mu\mathrm{s/atom\text{-}step}$ on Ada, $3.12\,\mu\mathrm{s/atom\text{-}step}$ on A4000; host wavefront cuts host RSS from $48.01\,\mathrm{GiB}$ to $25.80\,\mathrm{GiB}$ on A4000, while zero-host-staging device wavefront reaches $9.84\text{M}$ on Ada and $4.72\text{M}$ on A4000).
-  For static energy, force, and stress evaluation, host wavefront reaches \textbf{98{,}415{,}000 atoms} on both the 16\,GB RTX~A4000 ($3.075\,\mu\mathrm{s/atom\text{-}step}$, $13.54\,\mathrm{GiB}$ VRAM, $103.87\,\mathrm{GiB}$ host RSS) and the 20\,GB RTX~4000 Ada ($2.301\,\mu\mathrm{s/atom\text{-}step}$, $16.64\,\mathrm{GiB}$ VRAM, $119.77\,\mathrm{GiB}$ host RSS).
+  \item \textbf{Datacenter moving MD (21.3M--33.8M atoms):} On H100~80~GB, \loupmd{} transitions from whole-cell (up to 497\,260 atoms) through folded tiling ($9.84\times 10^6$ atoms) to zero-host-staging device wavefront execution, reaching \textbf{33\,756\,345 atoms} of moving MD at $0.509$\,\uatom{}, $74.87$~GiB NVML VRAM, and only \textbf{13.78~GiB host RSS} (compared to $107.63$~GiB host RSS for plain host tiling at $26.80\times 10^6$ atoms).
+  On A100~40~GB, automatic dispatch reaches \textbf{21\,257\,640 atoms} of moving MD at $0.967$\,\uatom{}, $37.92$~GiB VRAM, and $9.91$~GiB host RSS (explicit device wavefront reaches the same size at $0.968$\,\uatom{} and $9.64$~GiB host RSS).
+  \item \textbf{Workstation moving MD (9.84M atoms) and 98.4M-atom static evaluation:} On 20~GB RTX~4000 Ada and 16~GB RTX~A4000 workstations (251~GiB host RAM), \loupmd{} runs moving MD up to \textbf{9\,841\,500 atoms} ($2.294$\,\uatom{} on Ada, $3.092$\,\uatom{} on A4000 in automatic mode; host wavefront cuts host RSS from $48.01$~GiB to $25.80$~GiB on A4000, while zero-host-staging device wavefront reaches $9.84\times 10^6$ atoms on Ada and $4.72\times 10^6$ on A4000).
+  For static energy, force, and stress evaluation, host wavefront reaches \textbf{98\,415\,000 atoms} on both the 16~GB RTX~A4000 ($3.075$\,\uatom{}, $13.54$~GiB VRAM, $103.87$~GiB host RSS) and the 20~GB RTX~4000 Ada ($2.301$\,\uatom{}, $16.64$~GiB VRAM, $119.77$~GiB host RSS).
 \end{itemize}
 
 \begin{table}[t]
   \centering
-  \caption{\textbf{Single-GPU capacity ceilings for OMAT-0-M $\mathrm{SrTiO_3}$ across four NVIDIA GPUs.}
-  Maximum atom count reached ($N_{\max}$), first OOM size, per-atom step time ($\mu\mathrm{s/atom\text{-}step}$), peak NVML GPU memory (GiB), peak host RSS (GiB), and setup time (s).}
+  \caption{\textbf{Single-GPU capacity ceilings for OMAT-0-M \sto{} across datacenter and workstation NVIDIA GPUs.}
+  Maximum atom count reached ($N_{\max}$), first OOM size, per-atom step time (\uatom{}), peak NVML GPU memory (GiB), peak host RSS (GiB), and setup time (s).
+  A100~80~GB provides additional baseline OOM ceilings for MACE+cuEq and Symmetrix-XL; workstation \code{LoupMD static E+F+S} rows report single-call static energy, force, and stress ceilings.}
   \label{tab:capacity}
   \footnotesize
-  \setlength{\tabcolsep}{4.5pt}
+  \setlength{\tabcolsep}{4.3pt}
   \begin{tabular}{llrrrrrr}
     \toprule
-    GPU & Engine / Mode & $N_{\max}$ & First OOM & $\mu\mathrm{s/at}$ & VRAM & RSS & Setup \\
-    & & (atoms) & (atoms) & & (GiB) & (GiB) & (s) \\
+    GPU & Engine / Mode & $N_{\max}$ & First OOM & Cost & VRAM & RSS & Setup \\
+    & & (atoms) & (atoms) & (\textmu s/at) & (GiB) & (GiB) & (s) \\
     \midrule
-    \csname @@input\endcsname tables/tab2_capacity.tex
+    \tabinput{tables/tab2_capacity}
     \bottomrule
   \end{tabular}
 \end{table}
@@ -47,19 +48,19 @@ By contrast, \loupmd{}'s five-tier planner transitions automatically as system s
 \subsection{Anisotropic Occupied-Span Orientation and SPME Crossover}
 \label{sec:orientation-spme}
 
-Figure~\ref{fig:orientation_spme}a verifies the closed-form occupied-span orientation screen (Eq.~\ref{eq:occ_span}) across all six axis permutations ($24/24$ trials passing on H100, A100 80\,GB, RTX~4000 Ada, and RTX~A4000).
-For a 60{,}000-atom vacuum slab ($L=(156.2, 117.1, 259.1)\,\text{\AA}$, occupied spans $S=(154.4, 115.4, 39.0)\,\text{\AA}$), choosing the longest \emph{box} axis (\texttt{cab}/\texttt{cba}) sweeps across $220\,\text{\AA}$ of vacuum and inflates internal wavefront VRAM to $1.273\,\mathrm{GiB}$ ($1.63\,\mathrm{GiB}$ NVML on RTX~4000 Ada), whereas selecting the longest \emph{occupied} axis (\texttt{abc}/\texttt{acb}) reduces internal wavefront VRAM by $1.55\times$ to $0.823\,\mathrm{GiB}$ ($1.19\,\mathrm{GiB}$ NVML, $27\%$ total VRAM saved).
-For an 80{,}000-atom vacuum rod ($S_0=623.0\,\text{\AA}$ vs.\ $37.3\,\text{\AA}$), occupied-span orientation cuts internal wavefront VRAM by $2.09\times$ ($1.134\to 0.542\,\mathrm{GiB}$) and total NVML VRAM by $40\%$ ($1.48\to 0.89\,\mathrm{GiB}$).
+\figref{fig:orientation_spme}a verifies the closed-form occupied-span orientation screen (\Eq{eq:occ_span}) across all six axis permutations ($24/24$ trials passing on H100~80~GB, A100~80~GB, RTX~4000 Ada, and RTX~A4000).
+For a 60\,000-atom vacuum slab ($L=(156.2, 117.1, 259.1)$\,\AA, occupied spans $S=(154.4, 115.4, 39.0)$\,\AA), choosing the longest \emph{box} axis (\code{cab}/\code{cba}) sweeps across $220$\,\AA{} of vacuum and inflates internal wavefront VRAM to $1.273$~GiB ($1.63$~GiB NVML on RTX~4000 Ada), whereas selecting the longest \emph{occupied} axis (\code{abc}/\code{acb}) reduces internal wavefront VRAM by $1.55\times$ to $0.823$~GiB ($1.19$~GiB NVML, $27\%$ total VRAM saved).
+For an 80\,000-atom elongated periodic rod ($S_0=623.0$\,\AA{} vs.\ $37.3$\,\AA{} transversely), occupied-span orientation cuts internal wavefront VRAM by $2.09\times$ ($1.134\to 0.542$~GiB) and total NVML VRAM by $40\%$ ($1.48\to 0.89$~GiB).
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/fig4_orientation_spme.pdf}
   \caption{\textbf{Anisotropic occupied-span memory savings and MACE-POLAR-1 SPME crossover.}
-  (\textbf{a})~Live wavefront VRAM on RTX~4000 Ada 20\,GB for 60k-atom vacuum slab and 80k-atom vacuum rod comparing occupied-span orientation (\texttt{abc}) against suboptimal/box-length orientation (bar labels show peak NVML GiB and internal wavefront GiB in parentheses).
-  (\textbf{b})~POLAR-1-M liquid water time per atom-step across 648, 5{,}184, and 13{,}824 atoms on RTX~4000 Ada, showing \loupmd{}'s FP32 SPME ($38\to 26$ FFT Hessian reuse) crossing below direct Ewald summation by 13{,}824 atoms while maintaining a $2.0\times$--$3.0\times$ lead over Symmetrix (\texttt{f82a0952}).}
+  \textbf{(a)}~Live wavefront VRAM on RTX~4000 Ada~20~GB for a 60\,000-atom vacuum slab and an 80\,000-atom elongated periodic rod comparing occupied-span orientation (\code{abc}) against suboptimal/box-length orientation (solid lower bars show internal wavefront pool, lighter upper bars show CUDA/NVML overhead, and badges give total VRAM savings and pool reduction factor).
+  \textbf{(b)}~\mbox{POLAR-1-M} liquid water time per atom-step across 648, 5\,184, and 13\,824 atoms on RTX~4000 Ada (inset zooms the $\sim 5.7\text{k}$-atom crossover), showing \loupmd{}'s FP32 SPME ($38\to 26$ FFT Hessian reuse) crossing below direct Ewald summation by 13\,824 atoms while maintaining a $2.0\times$--$3.0\times$ lead over Symmetrix (\code{f82a0952}).}
   \label{fig:orientation_spme}
 \end{figure}
 
-Figure~\ref{fig:orientation_spme}b illustrates the long-range electrostatics crossover on MACE-POLAR-1-M liquid water ($648$, $5{,}184$, and $13{,}824$ atoms).
-On RTX~4000 Ada, \loupmd{}'s direct Ewald path is fastest at 648 atoms ($10.23\,\mu\mathrm{s/atom\text{-}step}$ vs.\ $12.63\,\mu\mathrm{s/atom\text{-}step}$ for FP32 SPME), reaches parity at 5{,}184 atoms ($11.28$ vs.\ $11.41\,\mu\mathrm{s/atom\text{-}step}$), and crosses over cleanly by 13{,}824 atoms where FP32 SPME ($11.57\,\mu\mathrm{s/atom\text{-}step}$) beats direct summation ($12.22\,\mu\mathrm{s/atom\text{-}step}$) and FP64 SPME ($11.89\,\mu\mathrm{s/atom\text{-}step}$), remaining $2.01\times$ faster than Symmetrix (\texttt{f82a0952}, $23.31\,\mu\mathrm{s/atom\text{-}step}$).
-The same crossover appears on H100 ($3.07$ vs.\ $3.30\,\mu\mathrm{s/atom\text{-}step}$ at 13{,}824 atoms) and RTX~A4000 ($14.50$ vs.\ $15.37\,\mu\mathrm{s/atom\text{-}step}$).
+\figref{fig:orientation_spme}b illustrates the long-range electrostatics crossover on \mbox{MACE-POLAR-1-M} liquid water (648, 5\,184, and 13\,824 atoms).
+On RTX~4000 Ada, \loupmd{}'s direct Ewald path is fastest at 648 atoms ($10.23$\,\uatom{} vs.\ $12.63$\,\uatom{} for FP32 SPME), reaches parity at 5\,184 atoms ($11.28$ vs.\ $11.41$\,\uatom{}), and crosses over cleanly by 13\,824 atoms where FP32 SPME ($11.57$\,\uatom{}) beats direct summation ($12.22$\,\uatom{}) and FP64 SPME ($11.89$\,\uatom{}), remaining $2.01\times$ faster than Symmetrix (\code{f82a0952}, $23.31$\,\uatom{}).
+The same crossover appears on H100~80~GB ($3.07$ vs.\ $3.30$\,\uatom{} at 13\,824 atoms) and RTX~A4000 ($14.50$ vs.\ $15.37$\,\uatom{}).

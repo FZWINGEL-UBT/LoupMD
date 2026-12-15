@@ -2,16 +2,16 @@
 \label{sec:arch}
 
 LoupMD separates one-time checkpoint conversion from production molecular dynamics.
-A Python exporter inspects a pretrained MACE checkpoint (selecting the active element subset and, for multi-head checkpoints such as MACE-MH-1, the target readout head) and serialises weights, pre-folded linear projections, radial Hermite tables, and equivariant kernel signatures into a self-contained binary bundle (\code{.loup}).
-At runtime the C++/CUDA library requires neither PyTorch nor a JIT compiler, exposing direct Python, command-line, ASE~\cite{larsen2017ase}, and LAMMPS~\cite{thompson2022lammps} interfaces while keeping atomic coordinates, velocities, neighbour lists, and force evaluation resident on the GPU (\figref{fig:arch}).
+A Python exporter inspects a pretrained MACE checkpoint (selecting the active element subset and, for multi-head checkpoints such as MACE-MH-1, the target readout head) and serializes weights, pre-folded linear projections, radial Hermite tables, and equivariant kernel signatures into a self-contained binary bundle (\code{.loup}).
+At runtime the C++/CUDA library requires neither PyTorch nor a JIT compiler, exposing direct Python, command-line, Atomic Simulation Environment (ASE)~\cite{larsen2017ase}, and LAMMPS~\cite{thompson2022lammps} interfaces while keeping atomic coordinates, velocities, neighbor lists, and force evaluation resident on the GPU (\figref{fig:arch}).
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{figures/fig1_architecture.pdf}
 \caption{\textbf{LoupMD execution architecture, five-tier capacity planner, and wavefront lifetime reduction.}
-\textbf{a}~Zero-PyTorch runtime pipeline: a one-time export converts a pretrained MACE checkpoint into a binary bundle with cubic Hermite radial splines, folded species/linear chains, and factored symmetric-product descriptors. During dynamics, a GPU-resident CUDA-graph MD loop executes Verlet/Langevin/BAOAB/CSVR/NHC/GJF-NPT/MTK integration, buffered CSR neighbour lists with device-side conditional rebuilds, receiver-streamed equivariant convolutions, compensated Tensor Core GEMMs, and optional Hessian-cached SPME electrostatics (38$\to$26 FFTs for forces, 30 with stress).
-\textbf{b}~Exact automatic dispatch hierarchy in \code{plan\_execution\_impl}: LoupMD starts in whole-cell mode (Tier~0) and escalates only when the device memory budget is exceeded, trying folded plain device tiling (Tier~1) before device wavefront pooling (Tier~2), and pipelined plain aliased host tiling (Tier~3) before host wavefront pooling (Tier~4).
-\textbf{c}~Two-layer inter-layer storage reduction from $O(N)$ in three-sweep tiling to $O(N^{2/3})$ under wavefront scheduling, paired with closed-form periodic occupied-span orientation screening ($S = L - \max_j(x_{j+1}-x_j)$) for vacuum slabs.}
+\textbf{(a)}~Zero-PyTorch runtime pipeline: a one-time export converts a pretrained MACE checkpoint into a binary bundle with cubic Hermite radial splines, folded species/linear chains, and factored symmetric-product descriptors. During dynamics, a GPU-resident CUDA-graph MD loop executes Verlet, Langevin, BAOAB, CSVR, NHC, GJF-NPT, and MTK integration, buffered CSR neighbor lists with device-side conditional rebuilds, receiver-streamed equivariant convolutions, compensated Tensor Core GEMMs, and optional Hessian-cached SPME electrostatics (38 $\to$ 26 FFTs for forces, 30 with stress).
+\textbf{(b)}~Exact automatic dispatch hierarchy in \code{plan\_execution\_impl}: LoupMD starts in whole-cell mode (Tier~0) and escalates only when the device memory budget is exceeded, trying folded plain device tiling (Tier~1) before device wavefront pooling (Tier~2), and pipelined plain aliased host tiling (Tier~3) before host wavefront pooling (Tier~4).
+\textbf{(c)}~Two-layer inter-layer storage reduction from $O(N)$ in three-sweep tiling to $O(N^{2/3})$ under wavefront scheduling, paired with closed-form periodic occupied-span orientation screening ($S = L - \max_j(x_{j+1}-x_j)$) for vacuum slabs.}
 \label{fig:arch}
 \end{figure}
 
@@ -28,7 +28,7 @@ For each receiver $i$, sender species $s$, and radial channel $k$, the kernel ac
  A_{isk\ell m} = \sum_{j \in \mathcal{N}(i),\, Z_j = s} b_{Z_i s k}(r_{ij})\, Y_{\ell m}(\hat{\vct v}_{ij}),
  \label{eq:first_layer_sum}
 \end{equation}
-where $\vct v_{ij} = \vct x_i - \vct x_j - H\vct n_{ij}$ is the minimum-image displacement under periodic cell matrix $H$.
+where $\vct v_{ij} = \vct x_i - \vct x_j - H\vct n_{ij}$ is the minimum-image displacement under periodic cell matrix $H$, with distance $r_{ij} = \|\vct v_{ij}\|$ and unit direction $\hat{\vct v}_{ij} = \vct v_{ij} / r_{ij}$.
 Following cubic Hermite radial tabulation~\cite{kovacs2025maceoff,fu2026symmetrixxl,liu2026foundation}, the exporter fits float64 values and slopes of the radial MLP at knot points and adaptively refines knot spacing until sampled spline errors fall below the native radial network's float32-to-float64 deviation.
 Layer-0 tables store four unpacked FP32 coefficients per interval; deeper-layer tables pack four coefficients into 8~bytes with a shared exponent (with an optional decoded FP32 backward table to eliminate repeated unpacking during reverse edge passes).
 At load time, the engine enforces an exact extremum check between decoded and unpacked polynomials and their first derivatives, rejecting any column whose maximum value or slope error exceeds $5\times 10^{-4}$ relative to its column peak over both the full spline range and the physical region $r\ge 1\,\text{\AA}$.
@@ -39,14 +39,14 @@ For consecutive linear maps without intervening nonlinearities---such as a produ
 
 \paragraph{Factored symmetric products and receiver-streaming convolutions}
 Generated equivariant kernels take nonzero Wigner $3j$ couplings from \code{e3nn}~\cite{geiger2022e3nn} and factor the converted cuEquivariance~\cite{nvidia2026cueq} symmetric-product polynomial into reusable lower-order pair contractions~\cite{nigam2020recursive}, selecting linearly independent paths by incremental operation count and folding basis changes into the learned weights.
-During edge convolutions, LoupMD streams each receiver's neighbours directly into receiver-side accumulators~\cite{chorosajev2026sobek,fu2026symmetrixxl}, avoiding materialisation of $O(E)$ per-edge feature tensors.
-In reverse differentiation, angular harmonics and radial values/derivatives are regenerated on the fly while accumulating edge force contributions $\vct g_e = \partial E / \partial \vct v_e$ onto senders ($+\vct g_e$), receivers ($-\vct g_e$), and the symmetrised virial stress $\sigma = V^{-1}\sum_e \operatorname{sym}(\vct g_e \vct v_e^{\mathsf T})$ ($V = |\det H|$, tensile positive).
+During edge convolutions, LoupMD streams each receiver's neighbors directly into receiver-side accumulators~\cite{chorosajev2026sobek,fu2026symmetrixxl}, avoiding materialization of $O(E)$ per-edge feature tensors.
+In reverse differentiation, angular harmonics and radial values/derivatives are regenerated on the fly while accumulating edge force contributions $\vct g_e = \partial E / \partial \vct v_e$ onto senders ($+\vct g_e$), receivers ($-\vct g_e$), and the symmetrized virial stress $\sigma = V^{-1}\sum_e \operatorname{sym}(\vct g_e \vct v_e^{\mathsf T})$ ($V = |\det H|$, tensile positive).
 For degree-two input features ($\ell_{\mathrm{in}}=2$), the final two rank-3 backward paths use symmetric traceless Cartesian tensor contractions to reduce register pressure.
 
 \subsection{Compensated Tensor Core Arithmetic and Runtime Safety Guards}
 \label{sec:arithmetic}
 
-Modern GPUs offer far higher throughput on Tensor Cores than on FP32 SIMT pipelines, but bare FP16/TF32 matrix multiplication degrades force accuracy and energy conservation in MD~\cite{fasi2021tensorcores}.
+Modern GPUs offer far higher throughput on Tensor Cores than on FP32 single-instruction multiple-thread (SIMT) pipelines, but bare FP16/TF32 matrix multiplication degrades force accuracy and energy conservation in MD~\cite{fasi2021tensorcores}.
 Inspired by error-corrected Tensor Core GEMMs~\cite{ootomo2022recovery,kovacs2025maceoff}, LoupMD separates compensated matrix arithmetic into three distinct kernel families with explicit overflow and accuracy controls:
 
 \begin{enumerate}[leftmargin=1.6em,itemsep=2pt,topsep=3pt]
@@ -57,12 +57,12 @@ The FP16 residual cannot overflow provided every input element satisfies $|x| < 
 Long-range MACE-POLAR-1 models exclude this hybrid by default.
 
 \item \textbf{Fixed-scale split-FP16 projections (short-range models).}
-Eligible linear and gate projections in short-range foundation models split operands into two binary16 panels using empirically calibrated fixed power-of-two per-projection exponents (leaving $\ge 2\times$ headroom over physical headroom and close-contact censuses, e.g., overflow thresholds $|x| \ge 16$, $|\mathrm{dlin}| \ge 0.5$--$32$, $|\mathrm{dmsgf}| \ge 16$--$128$ depending on layer family).
+Eligible linear and gate projections in short-range foundation models split operands into two binary16 panels using empirically calibrated fixed power-of-two per-projection exponents (leaving $\ge 2\times$ margin over physical equilibrium and close-contact censuses, with overflow thresholds $|x| \ge 16$ for activations, $0.5$--$32$ for linear-adjoint projections, and $16$--$128$ for message-adjoint projections depending on layer family).
 Because long-range electrostatic gradients can exceed these fixed ceilings in large ionic cells, fixed-scale split-FP16 gate projections remain disabled by default on all long-range models.
 
 \item \textbf{Dynamic row-scaled split-FP16 GEMMs (MACE-POLAR-1 with $\ell_{\max,x}\le 1$).}
 For MACE-POLAR-1, LoupMD provides a per-row dynamically scaled two-half FP16 kernel that computes an exponent $e_r$ per activation row ($s_A = 2^{12-e_r}$) and per weight column, eliminating fixed-range overflow across arbitrary force magnitudes.
-Crucially, both the long-range head and the backbone enforce a uniform $\ell_{\max,x} \le 1$ default guard: dynamic row-scaled split-FP16 is enabled by default for \mbox{POLAR-1-S} and \mbox{POLAR-1-M} ($\ell_{\max,x}\le 1$) on tuned CUDA compute capabilities (\code{sm\_80}/\code{86}/\code{89}/\code{120} in the head; \code{sm\_86}/\code{89}/\code{120} in the backbone), whereas \mbox{POLAR-1-L} ($\ell_{\max,x}=2$) defaults uniformly to FP32 SIMT in both backbone and head so default accuracy passes all crystal and molecular gates without manual flags.
+Crucially, both the long-range head and the backbone enforce a uniform guard on the maximum angular momentum degree $\ell_{\max,x}$ of hidden features ($\ell_{\max,x} \le 1$): dynamic row-scaled split-FP16 is enabled by default for \mbox{POLAR-1-S} and \mbox{POLAR-1-M} ($\ell_{\max,x}\le 1$) on tuned CUDA compute capabilities (\code{sm\_80}/\code{86}/\code{89}/\code{120} in the head; \code{sm\_86}/\code{89}/\code{120} in the backbone), whereas \mbox{POLAR-1-L} ($\ell_{\max,x}=2$) defaults uniformly to FP32 SIMT in both backbone and head so default accuracy passes in-domain gates without manual flags.
 \end{enumerate}
 
 To prevent silent numerical divergence, standalone whole-cell calls that encounter a non-finite energy, force, or stress automatically disable all reduced-precision matrix paths and retry once in pure FP32.
@@ -83,18 +83,18 @@ When local outputs depend on both $\phi(\vct u_i)$ and $\nabla\phi(\vct u_i)$ wi
 \end{equation}
 Caching the three gradient components and six unique symmetric Hessian components per atom during the forward gather requires $9 \times 2\,\text{(spins)} \times 2\,\text{(widths)} \times 2\,\text{(iterations)} \times 8\,\text{B} = 576\,\text{B\,atom}^{-1}$.
 In return, backpropagation omits two inverse FFTs per spin--iteration pair, and when stress is not required, one forward FFT per pair as well---cutting the transform count from \textbf{38 to 26 FFTs} per force evaluation (and \textbf{30 FFTs} with stress).
-For stress, LoupMD differentiates the complete electrostatic energy with respect to strain, including periodic shifts, reciprocal lattice vectors, and cell volume; this exposed and motivated the upstream fix to a $8.86\times 10^{-5}$~\sunit{} stress omission in earlier MACE-POLAR-1 releases~\cite{baldwin2026polarstress} (\secref{sec:validation}).
+For stress, LoupMD differentiates the complete electrostatic energy with respect to strain, including periodic shifts, reciprocal lattice vectors, and cell volume; this exposed and motivated the upstream fix to an electrostatic stress omission ($8.86\times 10^{-5}$~\sunit{} on the PR~\#1718 diagnostic cell and $5.3\times 10^{-5}$--$8.3\times 10^{-4}$~\sunit{} on our water test cells) in earlier MACE-POLAR-1 releases~\cite{baldwin2026polarstress} (\secref{sec:validation}).
 
 For short-range checkpoints, LoupMD also integrates coordination-dependent DFT-D3 dispersion with Becke--Johnson damping~\cite{grimme2010d3,grimme2011bj}, including the FourierD3 reciprocal-space eigendecomposition~\cite{valeeva2026fourierd3,iseleholder2012dispersion} for periodic cells.
 
 \subsection{GPU-Resident MD Loop, Ensembles, and Portability}
 \label{sec:md_loop}
 
-LoupMD builds compressed sparse row (CSR) neighbour lists within $r_{\mathrm{cut}} + s$ on the GPU using lane-group cell binning, tracking atomic displacements against the Verlet skin validity threshold $s/2$ every step~\cite{verlet1967fluids}.
+LoupMD builds compressed sparse row (CSR) neighbor lists within $r_{\mathrm{cut}} + s$ on the GPU using lane-group cell binning, tracking atomic displacements against the Verlet skin validity threshold $s/2$ every step~\cite{verlet1967fluids}.
 In whole-cell fixed-cell MD, the entire time step---first integration half-step, skin check, force pass, and second half-step---runs inside CUDA Graphs~\cite{nvidia2026cudagraphs,gray2023gromacsgraphs,pelaez2024torchmdnet}.
-A decaying maximum of recent step displacements predicts whether to launch a fast unguarded step graph or a conditional graph containing an inline device-side neighbour rebuild branch; an unexpected crossing always triggers a valid rebuild, and edge-buffer overflow falls back cleanly to host recapture without ever relaxing cutoff validity.
+A decaying maximum of recent step displacements predicts whether to launch a fast unguarded step graph or a conditional graph containing an inline device-side neighbor rebuild branch; an unexpected crossing always triggers a valid rebuild, and edge-buffer overflow falls back cleanly to host recapture without ever relaxing cutoff validity.
 
-Both whole-cell and tiled/wavefront MD support the full integrator and barostat suite natively on GPU: velocity Verlet NVE~\cite{hairer2003}, Langevin NVT~\cite{vandeneijnden2006langevin}, BAOAB Langevin NVT~\cite{leimkuhler2013baoab}, canonical velocity rescaling (CSVR)~\cite{bussi2007csvr}, Nos\'e--Hoover chains (NHC)~\cite{martyna1992nhc}, Berendsen NVT/NPT~\cite{berendsen1984bath}, Langevin-piston NPT following LAMMPS \code{fix press/langevin} based on the Gr\o{}nbech-Jensen--Farago (GJF) discrete-time formulation~\cite{gronbechjensen2014gjf,thompson2022lammps} (both standard Langevin and BAOAB-NPT), and Martyna--Tobias--Klein (MTK) NPT~\cite{martyna1994mtk,tuckerman2006liouville}, alongside GPU-resident L-BFGS~\cite{liu1989lbfgs} and FIRE~\cite{bitzek2006fire} structure optimisation.
+Both whole-cell and tiled/wavefront MD support the full integrator and barostat suite natively on GPU: velocity Verlet NVE~\cite{hairer2003}, Langevin NVT~\cite{vandeneijnden2006langevin}, BAOAB Langevin NVT~\cite{leimkuhler2013baoab}, CSVR~\cite{bussi2007csvr}, NHC~\cite{martyna1992nhc}, Berendsen NVT/NPT~\cite{berendsen1984bath}, Langevin-piston NPT following LAMMPS \code{fix press/langevin} based on the GJF discrete-time formulation~\cite{gronbechjensen2014gjf,thompson2022lammps} (both standard Langevin and BAOAB-NPT), and MTK NPT~\cite{martyna1994mtk,tuckerman2006liouville}, alongside GPU-resident L-BFGS~\cite{liu1989lbfgs} and FIRE~\cite{bitzek2006fire} structure optimization.
 The shared C++ source compiles and links cleanly for AMD ROCm/HIP targets (\code{check\_rocm\_port.py}: 66 files checked, zero issues); under HIP, conditional CUDA graph nodes are omitted and split-FP16 paths emulate in FP32, with AMD hardware timing reserved for future work.
 
 \subsection{Multi-Tier Capacity Planner, Wavefront Scheduling, and Occupied-Span Screening}
@@ -107,7 +107,7 @@ Instead, as illustrated in \figref{fig:arch}b, automatic dispatch follows a tran
 \begin{enumerate}[label=\textbf{Tier~\arabic*:},start=0,leftmargin=4.2em,itemsep=2pt,topsep=3pt]
 \item \textbf{Whole-Cell GPU.} All atoms, CSR lists, and activations reside on GPU with CUDA-graph MD replay.
 \item \textbf{Folded Plain Device Tiling.} For chain-folded models, plain three-sweep tiling is attempted first on device (first with compact 8-byte device edge lists, then with pinned host edge lists), selecting the largest receiver cap in $\{65\,536, 49\,152, \dots, 4\,096\}$ that fits.
-\item \textbf{Device Wavefront Pool.} When plain device tiling no longer fits, and the model is short-range with two layers ($L=2$), $N \ge 2^{20}$ atoms, and at least 12 occupied (nonempty) planes along axis~0 (preventing vacuum slabs with empty planes from falsely triggering a 100\%-live wavefront while leaving dense cells unchanged), LoupMD switches to wavefront scheduling with a device-resident inter-layer row pool (device lists, then host lists).
+\item \textbf{Device Wavefront Pool.} When plain device tiling no longer fits, and the model is short-range with two layers, $N \ge 2^{20}$ atoms, and at least 12 occupied (nonempty) planes along axis~0 (preventing vacuum slabs with empty planes from falsely triggering a 100\%-live wavefront while leaving dense cells unchanged), LoupMD switches to wavefront scheduling with a device-resident inter-layer row pool (device lists, then host lists).
 \item \textbf{Plain Aliased Host-State Tiling.} When device inter-layer storage is exhausted (or when moving to host state permits a substantially larger tile cap for $N \ge 2^{20}$), full inter-layer state moves to pinned host memory with a four-slot pipelined device transfer ring and aliased gradient windows.
 \item \textbf{Host Wavefront Pool.} At extreme atom counts where even full-system host state exceeds two-thirds of available host RAM, the wavefront row pool itself is placed in pinned host memory using best-fit coalescing contiguous tile blocks with a slack-1 pipelined ring ($R=4$ default, degrading cleanly to unpipelined transfers if VRAM is tight), overlapping PCIe transfers with GPU kernel execution.
 \end{enumerate}
@@ -115,17 +115,17 @@ Instead, as illustrated in \figref{fig:arch}b, automatic dispatch follows a tran
 \paragraph{Exact $O(N^{2/3})$ wavefront lifetime formulation}
 Consider a two-layer local potential partitioned into $T$ nonempty spatial tiles with tile $u$ owning $n_u > 0$ receiver atoms,
 \begin{equation}
- E = E_{\mathrm{base}} + \sum_{j=1}^{N} a_j(h_j) + \sum_{i=1}^{N} b_i\bigl(\{h_j : j \in S_i\},\, v_i\bigr), \qquad h_j = \Phi_j(v_j),
+ E = E_{\mathrm{base}} + \sum_{j=1}^{N} a_j(h_j) + \sum_{i=1}^{N} b_i\bigl(\{h_j : j \in S_i\},\, \mathcal{V}_i\bigr), \qquad h_j = \Phi_j(\mathcal{V}_j),
  \label{eq:two_layer}
 \end{equation}
-where $h_j$ is atom $j$'s first-layer output and $S_i$ contains atom $i$ and its neighbours.
+where $h_j$ is atom $j$'s first-layer output, $S_i$ contains atom $i$ and its neighbors, and $\mathcal{V}_i = \{\vct v_{ij} : j \in \mathcal{N}(i)\}$ denotes the local displacement set around atom $i$.
 Reverse differentiation yields the connecting adjoint
 \begin{equation}
  \bar h_j = \nabla_{h_j} a_j + \sum_{i:\, j \in S_i} \nabla_{h_j} b_i, \qquad
  \vct g_e = \nabla_{\vct v_e} E_{\mathrm{base}} + \sum_i \left.\nabla_{\vct v_e} b_i\right|_h + \sum_j (D_e h_j)^{\mathsf T} \bar h_j .
  \label{eq:two_layer_bwd}
 \end{equation}
-Let $\pi = (\pi_1,\dots,\pi_T)$ order the second-layer tile visits, and let $D_t \ni t$ denote the set of owner tiles whose atoms appear as local or ghost senders in tile $t$ (including the neighbour skin).
+Let $\pi = (\pi_1,\dots,\pi_T)$ order the second-layer tile visits, and let $D_t \ni t$ denote the set of owner tiles whose atoms appear as local or ghost senders in tile $t$ (including the neighbor skin).
 Owner $u$ has first and last consuming visits
 \begin{equation}
  f_u = \min\{k : u \in D_{\pi_k}\}, \qquad \ell_u = \max\{k : u \in D_{\pi_k}\}.
@@ -140,9 +140,10 @@ Therefore, for fixed $\pi$, the minimum peak number of simultaneously live paire
 This peak is attained directly by executing first-layer forward passes for all owners with $f_u = k$ immediately before visit $\pi_k$, evaluating and differentiating the second layer of $\pi_k$ while accumulating into $\bar h$, and immediately replaying and backpropagating $\Phi$ for all owners with $\ell_u = k$ to release their slots.
 Evaluating $P(\pi)$ via a difference array takes $O(T + \sum_t |D_t|)$ time~\cite{poletto1999}.
 
-On a periodic cubic grid of $m^3$ equal tiles of $b$ atoms where each tile reads its 27-tile Moore neighbourhood, plane-by-plane traversal achieves $P(\pi) \le b(4m^2 + 4m + 5)$---reducing inter-layer memory from volume $O(N)$ to cross-sectional area $O(N^{2/3})$---and matches the asymptotic lower bound $4bm^2$ established via the $\ell_\infty$ torus isoperimetric inequality of Baker et al.~\cite{baker2026} (\appref{sec:app_math}).
-In practice, thinning tiles along the outer sweep axis by a factor of $2$ (nominal aspect ratio $(d/2, \sqrt{2}d, \sqrt{2}d)$) and splitting narrow boundary strips at the periodic faces along axis~0 provides the overwhelming majority of achievable savings: even on a 26.8-million-atom periodic \sto{} cube (2\,187 tiles at cap 16\,384), exact global minimisation over all $2187!$ visit orders improves unpadded $P(\pi)$ over standard plane traversal by just 209 rows ($0.0065\%$, from $3\,236\,052$ to $3\,235\,843$) while increasing contiguous best-fit packed host rows by $+29\,285$ ($+0.75\%$), whereas geometric thinning alone cuts live rows by $2.64\times 10^6$ ($45\%$).
-We also emphasise transparently that \Eq{eq:wavefront_peak} models only connecting inter-layer rows: once inter-layer state is compressed to $O(N^{2/3})$ or moved to host memory, total GPU VRAM is dominated by $O(N)$ coordinates, forces, velocities, kept tile metadata, active tile workspace, and pipeline transfer rings, which we report directly via NVML and host RSS in \secref{sec:capacity}.
+On a periodic cubic grid of $m^3$ equal tiles of $b$ atoms where each tile reads its 27-tile Moore neighborhood, plane-by-plane traversal achieves $P(\pi) \le b(4m^2 + 4m + 5)$---reducing inter-layer memory from volume $O(N)$ to cross-sectional area $O(N^{2/3})$---and matches the asymptotic lower bound $4bm^2$ established via the $\ell_\infty$ torus isoperimetric inequality of Baker et al.~\cite{baker2026} (\appref{sec:app_math}).
+In practice, thinning tiles along the outer sweep axis by a factor of $2$ (nominal aspect ratio $(d/2, \sqrt{2}d, \sqrt{2}d)$) and splitting narrow boundary strips at the periodic faces along axis~0 provides the overwhelming majority of achievable savings.
+Even on a 26.8-million-atom periodic \sto{} cube (2\,187 tiles at cap 16\,384), exact global minimization over all $2\,187!$ visit orders improves unpadded $P(\pi)$ over standard plane traversal by just 209 rows ($0.0065\%$, from $3\,236\,052$ to $3\,235\,843$) while increasing contiguous best-fit packed host rows by $+29\,285$ ($+0.75\%$); by contrast, geometric thinning alone cuts live rows by $2.64\times 10^6$ ($45\%$).
+We also emphasize transparently that \Eq{eq:wavefront_peak} models only connecting inter-layer rows: once inter-layer state is compressed to $O(N^{2/3})$ or moved to host memory, total GPU VRAM is dominated by $O(N)$ coordinates, forces, velocities, kept tile metadata, active tile workspace, and pipeline transfer rings, which we report directly via NVML and host RSS in \secref{sec:capacity}.
 
 \paragraph{Closed-form periodic occupied-span screening}
 Anisotropic cells---especially vacuum slabs, surfaces, and nanorods---can defeat naive axis ordering.

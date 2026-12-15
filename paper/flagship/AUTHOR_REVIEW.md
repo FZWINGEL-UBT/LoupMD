@@ -14,8 +14,8 @@
 
 ## 2. Funding, Compute Acknowledgements & Licensing
 
-- **[Grant confirmation needed]:** Replace the `\pending{CONFIRM_ACKNOWLEDGMENTS}` block in `tex/discussion.tex` with exact funding agency names, grant numbers, institutional HPC/workstation acknowledgements, and any required conflict-of-interest statements.
-- **[License confirmation needed]:** Select the arXiv submission license (e.g., CC BY 4.0 or arXiv non-exclusive perpetual license) and confirm license headers for the accompanying benchmark scripts and CSV/JSON supplement (the compiled `loupmd` runtime library itself is licensed under `GPL-2.0-only`, with component licenses documented in `NOTICE.md`).
+- **[Grant confirmation needed]:** Confirm and expand the `Acknowledgments` section in `tex/discussion.tex` with exact funding agency names, grant numbers, institutional HPC/workstation acknowledgments, and any required conflict-of-interest statements.
+- **[License confirmation needed]:** Select the arXiv submission license (e.g., CC BY 4.0 or arXiv non-exclusive perpetual license) and confirm license headers for the accompanying benchmark summary datasets (`anc/` in the arXiv tarball) and public code release (the compiled `loupmd` runtime library itself is licensed under `GPL-2.0-only`, with component licenses documented in `NOTICE.md`).
 
 ## 3. Data Provenance & Zero Private-Redistribution Risk
 
@@ -24,7 +24,7 @@
 
 ## 4. Generative AI Disclosure & Human Responsibility
 
-- `tex/discussion.tex` includes a compliant human-responsibility disclosure stating that generative AI coding assistants (OpenAI Codex and Google Antigravity agents) assisted with software engineering, mathematical verification, benchmark scripting, figure generation, and drafting, while the human authors independently reviewed, verified, and retain full responsibility for all scientific claims, proofs, code, data, and text (per arXiv, ACS, Elsevier, and Nature Portfolio guidelines). Confirm wording matches institutional and target-venue policy before signing off.
+- `tex/discussion.tex` includes a compliant human-responsibility disclosure stating that AI coding assistants were used to accelerate kernel refactoring, benchmark automation, and manuscript preparation under continuous human oversight, while all software design, benchmark verification, and scientific conclusions remain the sole responsibility of the authors (per arXiv, ACS, Elsevier, and Nature Portfolio guidelines). Confirm wording matches institutional and target-venue policy before signing off.
 
 ## 5. Final Verification & Packaging Commands (WSL)
 

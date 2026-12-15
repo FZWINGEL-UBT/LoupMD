@@ -42,7 +42,7 @@ PRIMARY = {
     "polar1-l": ["water_648", "water_5184"],
 }
 
-GPU_ORDER = ["H100", "A100 80", "A100 40", "RTX 4000 Ada", "RTX A4000"]
+GPU_ORDER = ["H100 80", "H200 140", "A100 80", "A100 40", "RTX 4000 Ada", "RTX A4000"]
 
 MODE_NAMES = {
     "loupmd_auto": "LoupMD (auto)",
@@ -51,6 +51,7 @@ MODE_NAMES = {
     "loupmd_device_wavefront": "LoupMD device wavefront",
     "loupmd_host_tiled": "LoupMD host-state",
     "loupmd_host_wavefront": "LoupMD host wavefront",
+    "loupmd_static_auto": "LoupMD static E+F+S",
     "mace_cueq": "MACE+cuEq",
     "symmetrix_xl_standard": "Symmetrix-XL",
     "symmetrix_xl_tiled": "Symmetrix-XL tiled",
@@ -64,8 +65,10 @@ def tex_esc(s: Any) -> str:
 
 def short_gpu(name: str | None) -> str:
     s = str(name or "GPU").replace("NVIDIA ", "").replace("GeForce ", "")
+    if "H200" in s:
+        return "H200 140"
     if "H100" in s:
-        return "H100"
+        return "H100 80"
     if "A100" in s and "80" in s:
         return "A100 80"
     if "A100" in s:
@@ -88,6 +91,12 @@ def thin_tex(n: int | float) -> str:
 def fmt(v: Any, digits: int = 2) -> str:
     if v is None or v == "":
         return "---"
+    return f"{float(v):.{digits}f}"
+
+
+def fmt_cell(v: Any, digits: int = 2) -> str:
+    if v is None or v == "":
+        return r"\multicolumn{1}{c}{---}"
     return f"{float(v):.{digits}f}"
 
 
@@ -115,19 +124,35 @@ def _speedup(lp: dict, other: dict | None) -> float | None:
     return float(other["ms_per_step_median"]) / float(lp["ms_per_step_median"])
 
 
-# --------------------------------------------------------------------------- Table 1 & S3 (speed)
+# --------------------------------------------------------------------------- Table 1, S1 & S3 (speed/hardware)
 
-def speed_tables(speed_files: list[tuple[Path, dict]]) -> None:
+def speed_tables(speed_files: list[tuple[Path, dict]], cap_files: list[tuple[Path, dict]]) -> None:
     by_gpu: dict[str, dict[tuple[str, str], dict[str, dict]]] = defaultdict(lambda: defaultdict(dict))
-    hw_rows: dict[str, dict] = {}
+    hw_records: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
     for _, payload in speed_files:
         hw = payload.get("hardware", {})
         g = short_gpu(hw.get("gpu_name"))
-        hw_rows.setdefault(g, hw)
+        hw_records[g].append(hw)
         for r in payload.get("summary", []):
             if r.get("n_trials_ok", 0) <= 0:
                 continue
             by_gpu[g][(r["model"], r["structure"])][r["engine"]] = r
+
+    for _, payload in cap_files:
+        hw = payload.get("hardware", {})
+        if hw.get("gpu_name"):
+            hw_records[short_gpu(hw.get("gpu_name"))].append(hw)
+
+    # Also capture H200 hardware provenance from Modal-scheduled H100 symmetrix_lammps trials
+    for trial_path in sorted(DATA_DIR.glob("datacenter/h100/speed/trials/*symmetrix_lammps*.json")):
+        try:
+            thw = json.loads(trial_path.read_text(encoding="utf-8")).get("hardware", {})
+        except Exception:
+            continue
+        if "H200" in str(thw.get("gpu_name") or ""):
+            hw_records[short_gpu(thw.get("gpu_name"))].append(thw)
+            break
 
     main, ext = [], []
     for g in sorted(by_gpu, key=gpu_rank):
@@ -143,20 +168,32 @@ def speed_tables(speed_files: list[tuple[Path, dict]]) -> None:
                 main.append(
                     f"{g if first_row else ''} & {MODEL_NAMES[m]} & {thin_tex(lp['natoms'])} & "
                     f"{fmt(lp['ns_per_day_median'], 2)} & {fmt(lp['us_per_atom_step_median'], 3)} & "
-                    f"{fmt(sy and sy['ns_per_day_median'], 2)} & {fmt(sx and sx['ns_per_day_median'], 2)} & "
-                    f"{fmt(cq and cq['ns_per_day_median'], 3)} & "
-                    f"{fmt(_speedup(lp, sy), 1)} & {fmt(_speedup(lp, sx), 1)} & {fmt(_speedup(lp, cq), 0)} \\\\"
+                    f"{fmt_cell(sy and sy['ns_per_day_median'], 2)} & {fmt_cell(sx and sx['ns_per_day_median'], 2)} & "
+                    f"{fmt_cell(cq and cq['ns_per_day_median'], 3)} & "
+                    f"{fmt_cell(_speedup(lp, sy), 1)} & {fmt_cell(_speedup(lp, sx), 1)} & {fmt_cell(_speedup(lp, cq), 0)} \\\\"
                 )
                 first_row = False
-        if first_row is False:
-            main.append(r"\addlinespace[2pt]")
-        for (m, s), engs in sorted(cells.items(), key=lambda kv: (MODEL_ORDER.index(kv[0][0]) if kv[0][0] in MODEL_ORDER else 99, kv[0][1])):
+        if not first_row:
+            main.append(r"\addlinespace[4pt]")
+
+        if ext:
+            ext.append(r"\addlinespace[3pt]")
+        sorted_cells = sorted(
+            cells.items(),
+            key=lambda kv: (
+                MODEL_ORDER.index(kv[0][0]) if kv[0][0] in MODEL_ORDER else 99,
+                int(next(iter(kv[1].values()))["natoms"]),
+                kv[0][1],
+            ),
+        )
+        for (m, s), engs in sorted_cells:
             for e, r in sorted(engs.items()):
                 ext.append(
                     f"{g} & {MODEL_NAMES.get(m, tex_esc(m))} & {tex_esc(e)} & {thin_tex(r['natoms'])} & "
-                    f"{fmt(r['ns_per_day_median'], 3)} & {fmt(r.get('ns_per_day_iqr'), 3)} & "
-                    f"{fmt(r.get('rebuilds_median'), 0)} & {fmt(r.get('final_temp_K_median'), 1)} & "
-                    f"{fmt(r.get('nvml_peak_gib_median'), 2)} & {fmt(r.get('power_w_median'), 0)} \\\\"
+                    f"{int(r['n_trials_ok'])} & "
+                    f"{fmt_cell(r['ns_per_day_median'], 3)} & {fmt_cell(r.get('ns_per_day_iqr'), 3)} & "
+                    f"{fmt_cell(r.get('rebuilds_median'), 0)} & {fmt_cell(r.get('final_temp_K_median'), 1)} & "
+                    f"{fmt_cell(r.get('nvml_peak_gib_median'), 2)} & {fmt_cell(r.get('power_w_median'), 0)} \\\\"
                 )
     if main and main[-1].startswith(r"\addlinespace"):
         main.pop()
@@ -164,12 +201,18 @@ def speed_tables(speed_files: list[tuple[Path, dict]]) -> None:
     _write("tabs3_speed_ext", "\n".join(ext))
 
     hw_lines = []
-    for g in sorted(hw_rows, key=gpu_rank):
-        hw = hw_rows[g]
+    for g in sorted(hw_records, key=gpu_rank):
+        hws = hw_records[g]
+        hw = hws[0]
+        cores = next((h.get("cpu_logical_cores") for h in hws if h.get("cpu_logical_cores") is not None), None)
+        rams = sorted({int(round(float(h["host_ram_total_gib"]))) for h in hws if h.get("host_ram_total_gib") is not None})
+        ram_str = "---" if not rams else (f"{rams[0]}" if len(rams) == 1 else f"{rams[0]}--{rams[-1]}")
+        cuda_drv = next((h.get("cuda_driver_version") for h in hws if h.get("cuda_driver_version")), None)
+        cuda_str = tex_esc(cuda_drv) if cuda_drv else r"13.2$^{\dagger}$"
         hw_lines.append(
             f"{g} & {tex_esc(hw.get('compute_cap', '---'))} & {fmt(hw.get('vram_total_gib'), 1)} & "
-            f"{tex_esc(hw.get('cpu_count_logical', '---'))} / {fmt(hw.get('ram_total_gib'), 0)} & "
-            f"{tex_esc(hw.get('driver_version', '---'))} & {tex_esc(hw.get('cuda_version', '---'))} \\\\"
+            f"{cores if cores is not None else '---'} / {ram_str} & "
+            f"{tex_esc(hw.get('driver_version', '---'))} & {cuda_str} \\\\"
         )
     _write("tabs1_hardware", "\n".join(hw_lines))
 
@@ -181,12 +224,18 @@ def capacity_table(cap_files: list[tuple[Path, dict]]) -> None:
     oom: dict[tuple[str, str], int] = {}
     for _, payload in cap_files:
         for r in payload.get("rows", []):
-            if r.get("model") != "omat0-medium" or r.get("workload") != "md":
+            if r.get("model") != "omat0-medium":
                 continue
-            mode = r.get("mode_requested") or ""
-            if mode not in MODE_NAMES:
+            g = short_gpu(r.get("gpu_name"))
+            wl = r.get("workload")
+            req = r.get("mode_requested") or ""
+            if wl == "md" and req in MODE_NAMES:
+                mode = req
+            elif wl == "static" and req == "loupmd_auto" and g in ("RTX 4000 Ada", "RTX A4000"):
+                mode = "loupmd_static_auto"
+            else:
                 continue
-            key = (short_gpu(r.get("gpu_name")), mode)
+            key = (g, mode)
             n = int(float(r.get("natoms") or r.get("size_target") or 0))
             if r.get("status") == "ok":
                 if key not in best or n > int(best[key]["natoms"]):
@@ -199,13 +248,14 @@ def capacity_table(cap_files: list[tuple[Path, dict]]) -> None:
     for (g, mode) in sorted(best, key=lambda k: (gpu_rank(k[0]), mode_rank.index(k[1]))):
         r = best[(g, mode)]
         if prev_g is not None and g != prev_g:
-            lines.append(r"\addlinespace[2pt]")
+            lines.append(r"\addlinespace[4pt]")
         o = oom.get((g, mode))
+        oom_str = thin_tex(o) if o else r"\multicolumn{1}{c}{---}"
         lines.append(
             f"{g if g != prev_g else ''} & {MODE_NAMES[mode]} & {thin_tex(r['natoms'])} & "
-            f"{thin_tex(o) if o else '---'} & {fmt(r.get('us_per_atom_step'), 3)} & "
-            f"{fmt(r.get('nvml_peak_gib'), 2)} & {fmt(r.get('host_peak_rss_gib'), 2)} & "
-            f"{fmt(r.get('setup_plus_first_s'), 1)} \\\\"
+            f"{oom_str} & {fmt_cell(r.get('us_per_atom_step'), 3)} & "
+            f"{fmt_cell(r.get('nvml_peak_gib'), 2)} & {fmt_cell(r.get('host_peak_rss_gib'), 2)} & "
+            f"{fmt_cell(r.get('setup_plus_first_s'), 1)} \\\\"
         )
         prev_g = g
     _write("tab2_capacity", "\n".join(lines))
@@ -253,16 +303,21 @@ def nve_table(nve_files: list[tuple[Path, dict]]) -> None:
         g = short_gpu(d.get("hardware", {}).get("gpu_name")) if d.get("hardware") else p.parts[-4].upper()
         by_case[(g, d["model"], d["structure"], d["capacity_mode"])].append(d)
     lines = []
+    prev_g = None
     for (g, m, s, mode) in sorted(by_case, key=lambda k: (gpu_rank(k[0]), k[3] != "whole", MODEL_ORDER.index(k[1]))):
+        if prev_g is not None and g != prev_g:
+            lines.append(r"\addlinespace[2pt]")
         items = by_case[(g, m, s, mode)]
         ratios = [float(x["shadow_ratio_detrended"]) for x in items]
         drifts = [abs(float(x["base"]["drift_mev_per_atom_ps"])) for x in items]
         dt = float(items[0]["dt_base_fs"])
+        ratio_str = f"{ratios[0]:.2f}" if len(items) == 1 else f"{np.median(ratios):.2f} [{min(ratios):.2f}, {max(ratios):.2f}]"
         lines.append(
             f"{g} & {MODEL_NAMES[m]} & {tex_esc(mode)} & {thin_tex(items[0]['natoms'])} & {len(items)} & "
             f"{float(items[0]['nve_ps']):.0f} & {dt:g}/{dt / 2:g} & "
-            f"{np.median(ratios):.2f} [{min(ratios):.2f}, {max(ratios):.2f}] & {sci(max(drifts))} \\\\"
+            f"{ratio_str} & {sci(max(drifts))} \\\\"
         )
+        prev_g = g
     _write("tabs4_nve_obs", "\n".join(lines))
 
 
@@ -297,7 +352,7 @@ def main() -> None:
         raise FileNotFoundError(f"Missing datasets under data/: {missing}")
 
     if speed:
-        speed_tables(speed)
+        speed_tables(speed, cap)
         provenance_table(speed)
     if cap:
         capacity_table(cap)
@@ -308,7 +363,7 @@ def main() -> None:
     if args.draft_stubs:
         for name, cols, label in [
             ("tab1_speed", 11, "speed"), ("tabs1_hardware", 6, "hardware"), ("tabs2_provenance", 4, "provenance"),
-            ("tabs3_speed_ext", 10, "speed"), ("tab2_capacity", 8, "capacity"), ("tab3_accuracy", 8, "accuracy"),
+            ("tabs3_speed_ext", 11, "speed"), ("tab2_capacity", 8, "capacity"), ("tab3_accuracy", 8, "accuracy"),
             ("tabs4_nve_obs", 9, "NVE"),
         ]:
             if not (TAB_DIR / f"{name}.tex").exists():

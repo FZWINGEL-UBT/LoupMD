@@ -91,17 +91,32 @@ def add_member(archive: dict[str, bytes], name: str, content: Path | str | bytes
 
 def plain_abstract() -> str:
     raw = (ROOT / "tex" / "abstract.tex").read_text(encoding="utf-8")
-    text = " ".join(raw.split())
+    text = raw.replace(r"\par\smallskip", "\n")
+    text = " ".join(text.split())
+    # Thin-space thousands separator (5\,000 -> 5,000) before unit thin spaces (80\,GB -> 80 GB)
+    text = re.sub(r"(?<=\d)\\,(?=\d{3}\b)", ",", text)
     replacements = [
         (r"\textbf{LoupMD}", "LoupMD"),
-        (r"\%", "%"),
-        (r"\,", ","),
-        ("~", " "),
-        ("--", "-"),
+        (r"\loupmd{}", "LoupMD"),
+        (r"\loupmd", "LoupMD"),
+        (r"\sto{}", "SrTiO3"),
+        (r"\sto", "SrTiO3"),
+        (r"\water{}", "H2O"),
+        (r"\uatom{}", "us/atom-step"),
+        (r"\nsday{}", "ns/day"),
+        (r"\msunit{}", "meV/Angstrom^3"),
         (r"\sunit{}", "eV/Angstrom^3"),
+        (r"\mfunit{}", "meV/Angstrom"),
         (r"\funit{}", "eV/Angstrom"),
+        (r"\runit{}", "meV/(atom*ps)"),
         (r"\AA{}", "Angstrom"),
+        (r"\%", "%"),
+        (r"\,", " "),
+        ("~", " "),
+        ("---", " -- "),
+        ("--", "-"),
         (r"$10^4$--$10^5$", "10^4-10^5"),
+        (r"$10^4$-$10^5$", "10^4-10^5"),
         (r"$O(N^{2/3})$", "O(N^(2/3))"),
         (r"$O(\Delta t^2)$", "O(dt^2)"),
         (r"$8.86\times 10^{-5}$", "8.86 x 10^-5"),
@@ -109,7 +124,14 @@ def plain_abstract() -> str:
     for k, v in replacements:
         text = text.replace(k, v)
     text = re.sub(r"\$([\d.]+)\\times\s*10\^\{(-?\d+)\}\$", r"\1 x 10^\2", text)
+    text = re.sub(r"\$([\d.]+)\$-\$([\d.]+)\\times\$", r"\1-\2x", text)
+    text = re.sub(r"\$([\d.]+)-([\d.]+)\\times\$", r"\1-\2x", text)
+    text = re.sub(r"\$\\le\s*([\d.]+)\\times\$", r"<= \1x", text)
+    text = re.sub(r"\$<([\d.]+)\\times\$", r"<\1x", text)
+    text = re.sub(r"\$([\d.]+)\\times\$", r"\1x", text)
     text = text.replace(r"$\times$", "x")
+    text = re.sub(r"\$([\d.]+)\$", r"\1", text)
+    text = re.sub(r"\s+", " ", text).strip()
     if re.search(r"\\pending\{|\bTBD\b|placeholder", text, re.IGNORECASE):
         raise ValueError("Unresolved placeholder in abstract.tex")
     if not text.isascii() or re.search(r"[\\{}$]", text) or len(text) > 1920:
@@ -133,6 +155,8 @@ def build_arxiv_sources() -> dict[str, bytes]:
         src = ROOT / rel_path
         text = src.read_text(encoding="utf-8")
         text = re.sub(r"\\tabinput\{([^}]+)\}", inline_table, text)
+        if r"\csname @@input\endcsname" in text:
+            raise ValueError(f"Raw \\csname @@input\\endcsname found in {rel_path}; use \\tabinput{{...}}")
         if re.search(r"\\pending\{|\bTBD\b|\bTODO\b|placeholder|\\write18", text, re.IGNORECASE):
             raise ValueError(f"Unresolved placeholder or unsafe command in {rel_path}")
         if rel_path == "tex/main.tex":
@@ -192,7 +216,11 @@ def main() -> int:
 
     arxiv_src = build_arxiv_sources()
     n_figs = sum(1 for k in arxiv_src if k.endswith(".pdf"))
-    n_tabs = sum(b.count(rb"\begin{table}") for k, b in arxiv_src.items() if k.endswith(".tex"))
+    n_tabs = sum(
+        b.count(rb"\begin{table}") + b.count(rb"\begin{longtable}")
+        for k, b in arxiv_src.items()
+        if k.endswith(".tex")
+    )
     abs_txt = plain_abstract()
 
     submission = (
@@ -200,7 +228,7 @@ def main() -> int:
         f"Authors (confirm full byline, affiliations, email, and ORCID in AUTHOR_REVIEW.md)\n{AUTHORS}\n\n"
         f"Abstract\n{abs_txt}\n\n"
         f"Comments\n{pages} pages, {n_figs} figures, {n_tabs} tables. "
-        "Reproducible benchmark scripts and summary datasets included in ancillary files.\n\n"
+        "Public benchmark summary CSV datasets and SHA-256 checksums included in ancillary files.\n\n"
         "Primary category\nphysics.comp-ph (Computational Physics)\n\n"
         "Cross-list categories\n"
         "cond-mat.mtrl-sci (Materials Science)\n"

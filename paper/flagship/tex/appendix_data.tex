@@ -2,11 +2,13 @@
 \label{sec:app_data}
 
 This appendix documents the hardware, binary digests, and extended per-condition statistics behind Sections~\ref{sec:throughput}--\ref{sec:validation}.
-All raw per-trial JSON records, aggregated CSV/JSON summaries, NVE time series, and water trajectories analysed here are distributed with the numerical supplement.
+All raw per-trial JSON records, aggregated CSV/JSON summaries, NVE time series, and water trajectories analyzed here are distributed with the numerical supplement.
 
 \begin{table}[htbp]
 \caption{\textbf{Benchmark hardware.}
-Every measurement executed on an exclusive native-Linux GPU verified free of competing compute processes via NVML before launch. VRAM is the device total in GiB; the host column lists logical CPU threads and total RAM in GiB.}
+Every measurement executed on an exclusive native-Linux GPU verified free of competing compute processes via NVML before launch. VRAM is the device total in GiB; the host column lists logical CPU threads and total RAM in GiB (ranges on H100 and A100~40~GB reflect speed vs.\ capacity container allocations).
+Workstations report CUDA driver 13.2; Modal gVisor containers mask the driver-API query and execute on the CUDA 13.2 runtime ($^{\dagger}$).
+Modal transparently scheduled the 35 H100 \code{symmetrix\_lammps} speed trials on H200~140~GB (\code{sm\_90}, higher HBM3e bandwidth); A100~80~GB was used for baseline capacity ceilings and orientation checks.}
 \label{tab:s_hw}
 \centering\footnotesize
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrll@{}}
@@ -33,18 +35,22 @@ Artifact & Commit & SHA-256 (prefix) & Scope \\
 \end{table}
 
 {\scriptsize
-\setlength{\tabcolsep}{2.2pt}
+\setlength{\tabcolsep}{1.9pt}
 \setlength{\LTcapwidth}{\linewidth}
-\begin{longtable}{@{}lllrrrrrrr@{}}
-\caption{\textbf{Extended moving-MD throughput statistics ($n=5$ interleaved repeats).}
-Throughput medians and interquartile ranges in \nsday{}; rebuild count is the median number of neighbour-list rebuilds in the timed window ($0$ is reported by Symmetrix-XL, whose Python interface does not expose its internal rebuild counter); $T_{\mathrm{final}}$ is the median final kinetic temperature; VRAM is the NVML peak; power is the median board power. Engine suffixes: \code{\_ase} runs LoupMD through its ASE calculator, \code{\_direct}/\code{\_spme\_fp64}/\code{\_spme\_fp32} force the MACE-POLAR-1 reciprocal-space path.}
+\begin{longtable}{@{}lll@{\hspace{5pt}}r@{\hspace{4pt}}r@{\hspace{6pt}}rrrrrr@{}}
+\caption{\textbf{Extended moving-MD throughput statistics (typically $n=5$ interleaved repeats; exact $n$ in column 5).}
+Throughput medians and interquartile ranges in \nsday{}; rebuild count is the median number of neighbor-list rebuilds in the timed window ($0$ for Symmetrix-XL, whose Python interface omits its internal counter, and --- for \code{loupmd\_ase}, whose ASE wrapper does not expose internal rebuild counts); $T_{\mathrm{final}}$ is the median final kinetic temperature; VRAM is the NVML peak; power is the median board power.
+Engine suffixes: \code{\_ase} runs LoupMD via ASE; \code{\_direct}/\code{\_spme\_fp64}/\code{\_spme\_fp32} select the MACE-POLAR-1 reciprocal-space path; \code{\_mixed} denotes Symmetrix's optional mixed-precision Kokkos mode; \code{symmetrix\_xl\_lammps} denotes LAMMPS-coupled Symmetrix-XL.
+On H100~80~GB, Modal scheduled \code{symmetrix\_lammps} trials on H200~140~GB; A100~40~GB omits \code{loupmd} \mbox{POLAR-1-M} after a 425~s cloud timeout during 13\,824-atom \mbox{POLAR-1-S}, and \mbox{POLAR-1-L} was timed on workstations.
+Across all engines, 13\,824-atom liquid water reaches $T_{\mathrm{final}} = 398$--$522$~K during the short timed window due to initial structural relaxation from the packed $1.0\,\text{g\,cm}^{-3}$ starting box.}
 \label{tab:s_speed_ext}\\
 \toprule
-GPU & Model & Engine & $N$ & \nsday{} & IQR & Rebuilds & $T_{\mathrm{final}}$ (K) & VRAM (GiB) & Power (W) \\
+GPU & Model & Engine & $N$ & $n$ & \nsday{} & IQR & Rebuilds & $T_{\mathrm{final}}$ (K) & VRAM (GiB) & Power (W) \\
 \midrule
 \endfirsthead
+\multicolumn{11}{@{}l}{\small\sffamily\bfseries\color{accent}Table S3\textnormal{ \small(continued).}}\\[3pt]
 \toprule
-GPU & Model & Engine & $N$ & \nsday{} & IQR & Rebuilds & $T_{\mathrm{final}}$ (K) & VRAM (GiB) & Power (W) \\
+GPU & Model & Engine & $N$ & $n$ & \nsday{} & IQR & Rebuilds & $T_{\mathrm{final}}$ (K) & VRAM (GiB) & Power (W) \\
 \midrule
 \endhead
 \bottomrule
@@ -55,7 +61,7 @@ GPU & Model & Engine & $N$ & \nsday{} & IQR & Rebuilds & $T_{\mathrm{final}}$ (K
 
 \begin{table}[htbp]
 \caption{\textbf{Paired-timestep NVE conservation.}
-Each condition runs independent 300~K-equilibrated seeds at timestep $\Delta t$ and $\Delta t/2$ from identical starting states. The ratio column gives the median and range over seeds of the detrended total-energy standard deviation ratio $\sigma_E(\Delta t)/\sigma_E(\Delta t/2)$ (St\"ormer--Verlet theory: 4.0); drift is the largest absolute linear total-energy drift at $\Delta t$ in \runit{}.}
+Each condition runs independent 300~K-equilibrated seeds at timestep $\Delta t$ and $\Delta t/2$ from identical starting states. The ratio column gives the median and range over seeds of the detrended total-energy standard deviation ratio $\sigma_E(\Delta t)/\sigma_E(\Delta t/2)$ (St\"ormer--Verlet theory: 4.0; the single-seed A100~40~GB \mbox{POLAR-1-M} row reports its exact ratio); drift is the largest absolute linear total-energy drift at $\Delta t$ in \runit{}.}
 \label{tab:s_nve_obs}
 \centering\footnotesize
 \setlength{\tabcolsep}{3.0pt}
