@@ -22,7 +22,7 @@
 //   * Train the P16+coll supermodel in-tool, then diagnose (--epochs ...).
 //   * Diagnose a trained supermodel checkpoint (--load-ckpt ...).
 //   * --smoke: synthetic data only (explicit opt-in; never used for real data).
-// Checkpoint precision: LOUPFV3 stores d_P/d_E as FP64, so an FP32-trainer
+// Checkpoint precision: LOUPFV3/V4 store d_P/d_E as FP64, so an FP32-trainer
 // checkpoint widens losslessly into this FP64 tool and an FP64 checkpoint
 // rounds to FP32 when loaded by the FP32 trainer. Both directions go through
 // LoupFModel::read_ckpt_file / load_ckpt / save_ckpt and require the same
@@ -736,7 +736,7 @@ int main(int argc, char** argv) {
     if (tail_k_cli != 0) return fatal("pair tail is excluded from the P16 nested diagnostic (--tail-k 0)");
     if (sw_mode < SW_NONE || sw_mode > SW_ARITH) return fatal("--sw-mode must be 0, 1 or 2");
     if (basis_r2 != 0 && basis_r2 != 1) return fatal("--basis-r2 must be 0 or 1");
-    if (zbl_on != 0 && zbl_on != 1) return fatal("--zbl must be 0 or 1");
+    if (zbl_on < 0 || zbl_on > 2) return fatal("--zbl must be 0, 1 or 2");
     if (warp1 < 0.0 || warp2 < 0.0) return fatal("--warp1/--warp2 must be >= 0");
     if (H1 < 1 || H_exp < 1 || k2_cap < 1 || soap_refresh < 1) return fatal("--H1/--H-exp/--k2/--soap-refresh must be >= 1");
     if (!(rc1 > 0.0) || !(rc2 > 0.0) || !(rc_tail > 0.0)) return fatal("--rc1/--rc2/--tail-rc must be > 0");
@@ -881,11 +881,11 @@ int main(int argc, char** argv) {
     // Neighbor/ZBL prep uses the checkpoint geometry in load mode.
     const double prep_rc1 = have_ck_cfg ? ck_cfg.rc1 : rc1;
     const double prep_rc2 = have_ck_cfg ? ck_cfg.rc2 : rc2;
-    const bool prep_zbl = have_ck_cfg ? (ck_cfg.zbl_on != 0) : (zbl_on != 0);
+    const ZblTable core(have_ck_cfg ? ck_cfg.zbl_on : zbl_on,vocab);
     auto prep = [&](std::vector<Frame>& fl) {
         for (auto& f : fl) {
             build_frame_neighbors(f, prep_rc1, prep_rc2, 0.0);
-            compute_frame_zbl(f, prep_zbl);
+            precompute_frame_zbl(f, core);
         }
     };
     prep(tr_fr); prep(va_fr); prep(te_fr);

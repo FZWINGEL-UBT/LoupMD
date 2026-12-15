@@ -21,7 +21,7 @@ wall-times only with opt-in `--timing` (off by default).
 
 | Mode | Invocation | Behaviour |
 |---|---|---|
-| Gradcheck | `--gradcheck` (FP64 binary, no other flags) | 5-case FP64 FD/O(3)/Newton-III suite |
+| Gradcheck | `--gradcheck` (FP64 binary, no other flags) | 6-case FP64 FD/O(3)/Newton-III suite including shifted ZBL |
 | Selftest | `--selftest` (no other flags) | Targeted regressions: CLI strictness, extxyz malformed/unwrapped, exactly-once weighting, swapped head/species-order transfer, freeze-S1 identity + live updates, NaN-metric rejection |
 | Smoke | `--smoke` | **Only** mode using synthetic data. Trains, checkpoint reload parity, Gate0A parity, Stage-B freeze/clone sub-test. Default save paths `smoke_test.loupf`/`smoke_best.loupf` are refused if they already exist (pass explicit new paths to override) |
 | Fresh train | `--train-head …` (+ optional `--valid-head/--test-head`) | Dataset-defined vocab; standardization + per-head e0 fitted on train; scale = `--scale` or train force RMS |
@@ -50,7 +50,7 @@ Architecture/geometry (rejected with `--load-ckpt`; `--scale` also rejected with
 ```
 --s1-kind {0,1,2}  --s1-regime {0,1,2}  --p-dim {0,8,14,16}  --sw-mode {0,1,2}   --coll {0,1}
 --tail-k 0..8      --tail-rc R          --basis-r2 {0,1}      --warp1 X  --warp2 X
---zbl {0,1}        --rc1 R              --rc2 R
+--zbl {0,1,2}      --rc1 R              --rc2 R
 --k2 1..6          --H1 1..64           --H-exp N             --freeze-s1 {0,1}
 ```
 
@@ -62,6 +62,26 @@ Training: `--epochs N --batch N --eval-every N --lr X --lr-final X --beta1 X --b
 --soap-lr-mult X --soap-refresh N --wd X --wE X --wF X --wS X --seed N --scale X`
 (defaults: epochs 30, batch 4, lr 1e-2→1e-4 cosine+warmup, β=0.995/0.995 SOAP, ema 0.98,
 wE/wF/wS = 1/20/5, seed 42).
+
+## Conservative short-range core
+
+`--zbl 0` disables the core. `--zbl 1` (default) retains the legacy switch ending at
+0.65 times the sum of the covalent radii. `--zbl 2` selects a shifted screened Coulomb core.
+For the universal ZBL potential U (Ziegler, Biersack & Littmark, *The Stopping and Range of
+Ions in Matter*, 1985), subtract its quadratic Taylor polynomial at
+`R = 1.8 sqrt(r_cov,i r_cov,j)` for `r < R` and use zero outside. This cutoff and shift are
+Loup-F choices: the geometric mean reduces the range for dissimilar atomic sizes. Energy,
+force and curvature vanish at R. The core is zero at equilibrium H₂ and O₂ separations,
+but it can affect short multiple bonds. It is an additive repulsion, **not** a hard minimum
+distance or a substitute for fitting real hot and close-contact data. The larger of `--rc1`
+and `--rc2` must cover all active pair cutoffs in each frame.
+
+Use `--init-trunk parent.loupf --zbl 2` with target training data to refit a mode-1 parent.
+This changes the total potential; matching transferred weights do not preserve its predictions.
+For subsequent mode-2 transfers, continue to pass `--zbl 2`. No other mode changes are allowed.
+For evaluation/resume use `--load-ckpt` **without** `--zbl`; the stored core always governs.
+Mode 2 requires LOUPFV4 so older binaries reject it instead of applying the legacy switch.
+`--selftest` checks pair repulsion, cutoff continuity, periodic images, strain and checkpoint transfer.
 
 ## Hybrid workflow (Stage A teacher → Stage B DFT head)
 
@@ -86,12 +106,12 @@ loup_f_train --train-head dft=<DFT_TRAIN.xyz> --train-head teacher=<TEACHER_TRAI
              --init-trunk stageA.loupf --init-head dft=teacher --epochs <N> <arch flags>
 ```
 
-Transfer semantics (`init_trunk_from_ckpt`, LOUPFV3):
+Transfer semantics (`init_trunk_from_ckpt`, LOUPFV3/V4):
 - Species matched **by Z** (lmax must agree), heads matched **by exact name**; a head that exists
   only in the target (e.g. `dft`) keeps its fresh init **unless** `--init-head dft=teacher` clones
   the named source head — there is no silent head-0 clone and no index-based reordering
   (covered by `--selftest` with swapped head *and* species order).
-- Source `mu1/istd1` standardization and output `scale` are copied, so shared-species function is
+- Source `mu1/istd1` standardization and output `scale` are copied, so the shared-species residual is
   preserved even when the new labels have a different scale. `--scale` with `--init-trunk` is
   therefore rejected. Per-head `e0` is **separately fitted** on the target train frames
   (including the new DFT head) and is not overwritten by the transfer.
@@ -136,6 +156,6 @@ contain species/heads present in the checkpoint. Architecture flags, `--lmax-z`,
 - FP64 SOAP: dynamic shared memory `smem_a = 2·64·68·8 = 69632 B` exceeds the 48 KiB default;
   `cudaFuncSetAttribute(..., cudaFuncAttributeMaxDynamicSharedMemorySize, …)` opt-in is set for
   `k_soap_a`, `k_soap_ap` and `k_soap_eig` (FP32 large-d eig: 66048 B) in `common/loup_f_soap.cuh`.
-- Checkpoints are LOUPFV3 binary (named heads + head weights + e0 + full config); save paths must
+- Checkpoints are LOUPFV3 (modes 0/1) or LOUPFV4 (mode 2), with named heads, weights, e0 and full config. Save paths must
   differ from load/init sources. `--save-ckpt` writes final live+EMA; `--save-best` overwrites on
   each valid-F improvement.

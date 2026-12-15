@@ -52,12 +52,6 @@ static constexpr int SW_NONE  = 0;
 static constexpr int SW_PROD  = 1;
 static constexpr int SW_ARITH = 2;
 
-__host__ __device__ __forceinline__ int g1_sym_pair(int a, int b, int S) {
-    int lo = (a < b) ? a : b;
-    int hi = (a < b) ? b : a;
-    return lo * S - ((lo * (lo - 1)) >> 1) + (hi - lo);
-}
-
 // ============================================================================
 // 1. Model Configuration & Flat Parameter Offset Layout
 // ============================================================================
@@ -115,7 +109,7 @@ struct LoupFConfig {
     int coll_on   = 0;
     int tail_k    = 0; // 0..G1_NB
     int basis_r2  = 1;
-    int zbl_on    = 1;
+    int zbl_on    = 1; // 0=off, 1=legacy switch (V3), 2=shifted core (V4)
 
     double rc1     = 4.2;
     double rc2     = 5.2;
@@ -2553,7 +2547,7 @@ public:
         return h_loss;
     }
 
-    // ---- Shared Versioned Named Binary Checkpoint Reader/Writer (LOUPFV3) ----
+    // ---- Shared named binary checkpoints. V4 has V3 layout but a new PES. ----
     struct CkptData {
         LoupFConfig cfg{};
         Vocab vocab;
@@ -2568,9 +2562,9 @@ public:
 
         char magic[8] = {};
         uint32_t ver = 0, csz = 0;
-        if (std::fread(magic, 1, 8, fp) != 8 || std::memcmp(magic, "LOUPFV3", 7) != 0)
-            return close_fail("ckpt: bad magic/version in " + path + " (expected LOUPFV3)");
-        if (std::fread(&ver, sizeof(uint32_t), 1, fp) != 1 || ver != 3u)
+        if (std::fread(magic, 1, 8, fp) != 8 || std::fread(&ver, sizeof(uint32_t), 1, fp) != 1 ||
+            !((ver == 3 && std::memcmp(magic, "LOUPFV3", 8) == 0) ||
+              (ver == 4 && std::memcmp(magic, "LOUPFV4", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != (uint32_t)sizeof(LoupFConfig))
             return close_fail("ckpt: config struct size mismatch in " + path);
@@ -2578,6 +2572,8 @@ public:
         LoupFConfig lc{};
         if (std::fread(&lc, sizeof(LoupFConfig), 1, fp) != 1)
             return close_fail("ckpt: truncated config in " + path);
+        if (ver == 4 ? lc.zbl_on != 2 : (lc.zbl_on != 0 && lc.zbl_on != 1))
+            return close_fail("ckpt: ZBL mode/version mismatch in " + path);
         if (lc.S < 1 || lc.S > G1_MAX_SP || lc.n_heads < 1 || lc.n_heads > G1_MAX_HEADS || lc.off.total <= 0)
             return close_fail("ckpt: invalid dimensions in " + path);
 
@@ -2634,13 +2630,14 @@ public:
     }
 
     bool save_ckpt(const std::string& path) const {
+        if (cfg.zbl_on < 0 || cfg.zbl_on > 2) return false;
         FILE* fp = std::fopen(path.c_str(), "wb");
         if (!fp) return false;
         auto wr = [&](const void* ptr, size_t sz, size_t cnt) -> bool {
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
-        const char magic[8] = {'L','O','U','P','F','V','3','\0'};
-        uint32_t ver = 3u, csz = (uint32_t)sizeof(LoupFConfig);
+        const char* magic = cfg.zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
+        uint32_t ver = cfg.zbl_on == 2 ? 4u : 3u, csz = (uint32_t)sizeof(LoupFConfig);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)
                && wr(&cfg, sizeof(LoupFConfig), 1);
         int nh = vocab.n_heads;
@@ -2680,7 +2677,8 @@ public:
     }
 
     // ---- Stage-B Hybrid Transfer: strict named & compatibility-checked trunk transfer ----
-    // - Rejects mismatched Stage-1 architecture, basis/cutoffs/warps/zbl.
+    // - Rejects mismatched Stage-1 architecture/basis/cutoffs/warps. Only a
+    //   target refit with --zbl 2 may change the baseline from mode 1 to 2.
     // - Maps elements strictly by atomic number Z.
     // - Maps heads strictly by exact head name (never silently clones head 0 for a new head!).
     // - Explicit parent overrides via init_head_map[dst_head_name] = src_head_name (rejects missing parent).
@@ -2697,13 +2695,16 @@ public:
         const LoupFConfig& sc = ck.cfg;
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
+        const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
         if (sc.s1_kind != cfg.s1_kind || sc.s1_regime != cfg.s1_regime ||
             sc.D_in1 != cfg.D_in1 || sc.k2 != cfg.k2 || sc.H1 != cfg.H1 || sc.H_exp != cfg.H_exp ||
-            sc.basis_r2 != cfg.basis_r2 || sc.zbl_on != cfg.zbl_on ||
+            sc.basis_r2 != cfg.basis_r2 || (sc.zbl_on != cfg.zbl_on && !refit_core) ||
             !close_d(sc.rc1, cfg.rc1) || !close_d(sc.warp1, cfg.warp1))
         {
             return fail("init_trunk: incompatible Stage-1 config/basis/rc1/warp1/zbl in " + path);
         }
+        if (refit_core)
+            std::printf("[Transfer] ZBL 1 -> 2: changing core for target refit; total PES is not preserved\n");
         // Check matched elements have compatible lmax(Z)
         int z2s[MAX_Z + 1];
         for (int z = 0; z <= MAX_Z; ++z) z2s[z] = -1;

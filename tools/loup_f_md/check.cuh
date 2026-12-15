@@ -8,7 +8,8 @@ template<class T> struct Oracle {
     LoupFModel<T> model;
     DevBatch<T> batch;
     Device<T> ema;
-    explicit Oracle(const Checkpoint& ck) {
+    ZblTable core;
+    explicit Oracle(const Checkpoint& ck) : core(ck.cfg.zbl_on,ck.vocab) {
         model.cfg=ck.cfg; model.vocab=ck.vocab;
         ema.upload(std::vector<T>(ck.dE.begin(),ck.dE.end()));
     }
@@ -16,7 +17,7 @@ template<class T> struct Oracle {
     Result eval(Frame& f) {
         const auto& c=model.cfg;
         build_frame_csr(f,c.rc1,f.csr1); build_frame_csr(f,c.rc2,f.csr2);
-        precompute_frame_zbl(f,c.zbl_on);
+        precompute_frame_zbl(f,core);
         batch.upload({&f},model.vocab);
         model.eval_primal(batch,ema.p,true,false);
         T E,W[6]; std::vector<T> F(3*f.n);

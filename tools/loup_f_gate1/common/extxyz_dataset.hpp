@@ -100,6 +100,7 @@ struct Rng64 {
 };
 
 struct EdgeList {
+    double cutoff = 0.0;
     std::vector<int> row;     // [N + 1]
     std::vector<int> col;     // [E] neighbor j
     std::vector<double> dx;   // [E] r_j + shift - r_i
@@ -456,17 +457,85 @@ inline std::vector<Frame> load_extxyz(
     return frs;
 }
 
-// ---- Universal C^2-switched ZBL close-contact core ----
-inline void eval_zbl_pair_f64(int zi, int zj, double r, double& v, double& dv_dr) {
-    const double rs = 0.65 * (kCovRad[zi] + kCovRad[zj]);
+// ---- Universal C^2 ZBL close-contact cores ----
+__host__ __device__ __forceinline__ int g1_sym_pair(int a, int b, int S) {
+    int lo = (a < b) ? a : b;
+    int hi = (a < b) ? b : a;
+    return lo * S - ((lo * (lo - 1)) >> 1) + (hi - lo);
+}
+
+// Ziegler, Biersack & Littmark, The Stopping and Range of Ions in Matter
+// (1985), universal screening. Mode 2 is our C2 truncation, not part of ZBL.
+// The geometric mean keeps unequal-size pairs inside the additive bond scale.
+struct ZblPair {
+    double rs, zz, au;
+    double y[4], weight[4], quad;
+};
+
+inline ZblPair make_zbl_pair(int zi, int zj, int mode) {
+    ZblPair p{};
+    p.rs = mode == 2 ? 1.8 * std::sqrt(kCovRad[zi]*kCovRad[zj])
+                     : 0.65 * (kCovRad[zi]+kCovRad[zj]);
+    p.zz = double(zi*zj);
+    p.au = 0.8854 * 0.529177210903 / (std::pow(double(zi),0.23) + std::pow(double(zj),0.23));
+    if (mode == 2) {
+        for (int k=0; k<4; ++k) {
+            double y = p.y[k] = ZBL_D[k] * p.rs / p.au;
+            p.weight[k] = 0.5 * ZBL_KE * p.zz * ZBL_C[k] * std::exp(-y);
+            p.quad += p.weight[k] * (1.0 + y + 0.5*y*y);
+        }
+    }
+    return p;
+}
+
+// U(r) - T2[U](r;R) for r<R, zero beyond, directed half energy.
+// Write t=(R-r)/R, y=lambda R. Multiplying by r leaves a positive sum of
+// exp(yt)-1-yt-(yt)^2/2 + (1+y+y^2/2)t^3. Differentiate this same numerator;
+// unlike direct subtraction, both energy and repulsion retain sign at the join.
+__host__ __device__ inline void eval_shifted_zbl(const ZblPair& p, double r, double& v, double& dv_dr) {
+    if (r >= p.rs) { v = dv_dr = 0.0; return; }
+    const double t = (p.rs-r)/p.rs;
+    double n = p.quad*t*t*t, dn = 3.0*p.quad*t*t;
+    #pragma unroll
+    for (int k=0; k<4; ++k) {
+        const double x = p.y[k]*t;
+        // Through x^8 (relative remainder < 5e-15 for x < 0.025).
+        double rem, slope;
+        if (x < 0.025) {
+            rem = x*x*x/6.0 * (1.0+x/4.0*(1.0+x/5.0*(1.0+x/6.0*(1.0+x/7.0*(1.0+x/8.0)))));
+            const double x4 = x*x*x*x;
+            slope = 0.5*x*x + rem - x4*x4/40320.0;
+        } else {
+            slope = exp(x)-1.0-x;
+            rem = slope-0.5*x*x;
+        }
+        n += p.weight[k]*rem;
+        dn += p.weight[k]*p.y[k]*slope;
+    }
+    v = n/r;
+    dv_dr = -(dn/p.rs + v)/r;
+}
+
+struct ZblTable {
+    int mode, S;
+    std::vector<ZblPair> pairs;
+    ZblTable(int mode, const Vocab& vocab) : mode(mode), S(vocab.S), pairs(mode ? S*(S+1)/2 : 0) {
+        if (!mode) return;
+        for (int i=0; i<S; ++i) for (int j=i; j<S; ++j)
+            pairs[g1_sym_pair(i,j,S)] = make_zbl_pair(vocab.sp_z[i],vocab.sp_z[j],mode);
+    }
+    const ZblPair& operator()(int i, int j) const { return pairs[g1_sym_pair(i,j,S)]; }
+};
+
+inline void eval_legacy_zbl(const ZblPair& p, double r, double& v, double& dv_dr) {
+    const double rs = p.rs;
     if (r <= 1e-12 || r >= rs) { v = 0.0; dv_dr = 0.0; return; }
     const double inv_rs = 1.0 / rs;
     const double u = r * inv_rs;
     const double u2 = u * u, u5 = u2 * u2 * u, u6 = u5 * u;
     const double tau  = 1.0 - 28.0 * u6 + 48.0 * u6 * u - 21.0 * u6 * u2;
     const double dtau = (-168.0 * u5 + 336.0 * u6 - 168.0 * u6 * u) * inv_rs;
-    const double au = 0.8854 * 0.529177210903 / (std::pow((double)zi, 0.23) + std::pow((double)zj, 0.23));
-    const double inv_au = 1.0 / au;
+    const double inv_au = 1.0 / p.au;
     const double x = r * inv_au;
     double ph = 0.0, dph = 0.0;
     for (int k = 0; k < 4; ++k) {
@@ -475,13 +544,14 @@ inline void eval_zbl_pair_f64(int zi, int zj, double r, double& v, double& dv_dr
         dph -= (ZBL_D[k] * inv_au) * ex;
     }
     const double invr = 1.0 / r;
-    const double c = 0.5 * ZBL_KE * double(zi * zj); // 0.5 for directed edge sum
+    const double c = 0.5 * ZBL_KE * p.zz; // 0.5 for directed edge sum
     v     = c * invr * ph * tau;
     dv_dr = c * (-ph * tau * invr * invr + (dph * tau + ph * dtau) * invr);
 }
 
 // ---- Exact Periodic (arbitrary supercell image search) + Non-Periodic CSR Neighbor Builder ----
 inline void build_frame_csr(const Frame& f, double rc, EdgeList& out) {
+    out.cutoff = rc;
     const int N = f.n;
     out.row.assign(N + 1, 0);
     out.col.clear(); out.dx.clear(); out.dy.clear(); out.dz.clear(); out.rev.clear();
@@ -571,20 +641,29 @@ inline void build_frame_csr(const Frame& f, double rc, EdgeList& out) {
     }
 }
 
-inline void precompute_frame_zbl(Frame& f, bool zbl_on) {
+inline void precompute_frame_zbl(Frame& f, const ZblTable& core) {
     f.E_zbl = 0.0;
     f.F_zbl.assign(3 * f.n, 0.0);
     for (int k = 0; k < 6; ++k) f.W_zbl[k] = 0.0;
-    if (!zbl_on) return;
-    // Use csr1 (rc1 >= 3.2 A always covers max ZBL cutoff 0.65*(2.6+2.6) = 3.38 A; if rc2 > rc1 use csr2)
-    const EdgeList& el = (f.csr2.col.size() >= f.csr1.col.size()) ? f.csr2 : f.csr1;
+    if (!core.mode) return;
+    const EdgeList& el = f.csr2.cutoff >= f.csr1.cutoff ? f.csr2 : f.csr1;
     for (int i = 0; i < f.n; ++i) {
+        // The largest diagonal radius bounds every mixed pair on this frame.
+        int a = f.sp[i];
+        if (core.mode == 2 && core(a,a).rs > el.cutoff) {
+            std::fprintf(stderr, "ZBL 2: cutoff %.8g truncates core %.8g for active Z=%d\n",
+                         el.cutoff, core(a,a).rs, f.Z[i]);
+            std::exit(1);
+        }
         for (int e = el.row[i]; e < el.row[i + 1]; ++e) {
             int j = el.col[e];
             double dx = el.dx[e], dy = el.dy[e], dz = el.dz[e];
-            double r = std::sqrt(dx*dx + dy*dy + dz*dz);
-            double v, dv;
-            eval_zbl_pair_f64(f.Z[i], f.Z[j], r, v, dv);
+            const auto& p = core(a,f.sp[j]);
+            double r2 = dx*dx + dy*dy + dz*dz;
+            if (r2 >= p.rs*p.rs) continue;
+            double r = std::sqrt(r2), v, dv;
+            if (core.mode == 2) eval_shifted_zbl(p,r,v,dv);
+            else eval_legacy_zbl(p,r,v,dv);
             if (v == 0.0 && dv == 0.0) continue;
             f.E_zbl += v;
             // v already has 0.5 factor -> total pair potential is 2*v, so dE/dd_ij = 2*dv * d/r
@@ -663,7 +742,7 @@ inline void fit_per_head_e0(const std::vector<Frame>& train_frames, Vocab& vocab
 // Assign vocab indices, head IDs, CSR neighbor lists, and ZBL baselines to frames
 inline void prepare_frames(
     std::vector<Frame>& frames, Vocab& vocab,
-    double rc1, double rc2, double rc_tail, bool zbl_on, bool add_to_vocab)
+    double rc1, double rc2, double rc_tail, int zbl_on, bool add_to_vocab)
 {
     for (auto& f : frames) {
         if (add_to_vocab) {
@@ -688,8 +767,9 @@ inline void prepare_frames(
         build_frame_csr(f, rc1, f.csr1);
         build_frame_csr(f, rc2, f.csr2);
         if (rc_tail > 0.0) build_frame_csr(f, rc_tail, f.csr_tail);
-        precompute_frame_zbl(f, zbl_on);
     }
+    const ZblTable core(zbl_on,vocab);
+    for (auto& f : frames) precompute_frame_zbl(f,core);
 }
 
 // Synthetic multi-head test batch (Head 0: periodic crystal w/ asymmetric lmax={2,3,4} + 0.85 A contact;
@@ -766,10 +846,6 @@ inline void build_frame_neighbors(Frame& f, double rc1, double rc2, double rc_ta
     build_frame_csr(f, rc1, f.csr1);
     build_frame_csr(f, rc2, f.csr2);
     if (rc_tail > 0.0) build_frame_csr(f, rc_tail, f.csr_tail);
-}
-
-inline void compute_frame_zbl(Frame& f, bool zbl_on) {
-    precompute_frame_zbl(f, zbl_on);
 }
 
 inline bool read_extxyz_checked(
@@ -856,7 +932,9 @@ inline std::vector<Frame> make_synthetic_dataset(Vocab& vocab, int n_cryst, int 
         f.head_id = vocab.get_or_add_head(f.head_name, f.weight);
         f.sp.resize(f.n);
         for (int i = 0; i < f.n; ++i) f.sp[i] = vocab.get_or_add_z(f.Z[i]);
-
+    }
+    const ZblTable core(1,vocab);
+    for (auto& f : frs) {
         EdgeList el;
         build_frame_csr(f, rc_teach, el);
         f.E = 0.0;
@@ -901,7 +979,7 @@ inline std::vector<Frame> make_synthetic_dataset(Vocab& vocab, int n_cryst, int 
         // Add ZBL to synthetic teacher targets so ZBL subtraction recovers smooth residual!
         build_frame_csr(f, 4.2, f.csr1);
         build_frame_csr(f, 5.2, f.csr2);
-        precompute_frame_zbl(f, true);
+        precompute_frame_zbl(f, core);
         f.E += f.E_zbl;
         for (int k = 0; k < 3 * f.n; ++k) f.F[k] += f.F_zbl[k];
         for (int k = 0; k < 6; ++k) W6[k] += f.W_zbl[k];

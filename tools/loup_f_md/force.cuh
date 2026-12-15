@@ -51,7 +51,7 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
             !c.coll_on && !c.tail_k && (c.sw_mode == SW_ARITH || c.sw_mode == SW_PROD),
             "requires S1-B P14 Reg0/1 prod/arith without collective or tail");
     require(c.H1 > 0 && c.H1 <= 64 && c.H_exp >= 0 && c.H_exp <= 64 && c.k2 >= 1 && c.k2 <= 6 &&
-            (c.basis_r2 == 0 || c.basis_r2 == 1) && (c.zbl_on == 0 || c.zbl_on == 1) &&
+            (c.basis_r2 == 0 || c.basis_r2 == 1) &&
             c.rc1 > 0 && c.rc2 > 0 && c.scale > 0 && c.warp1 >= 0 && c.warp2 >= 0 &&
             std::isfinite(c.rc1+c.rc2+c.warp1+c.warp2+c.scale), "invalid geometry or site dimensions");
     auto layout = c;
@@ -96,15 +96,24 @@ struct Geometry {
     }
 };
 
-struct Core { double rs, zz, au; };
 #include "ilmlip_zbl_math.cuh"
 
 // Native neighbor list uses receiver-minus-sender shifts. Form the opposite
 // displacement in double (also for periodic images) before rounding to FP32.
-// ZBL: Ziegler, Biersack & Littmark (1985), with Gate 1's C2 switch. The
-// directed energy already includes 1/2; the receiver force does not.
+__device__ __forceinline__ double edge_r2(const loup::CellMat64& cell, const int* shifts,
+        const double* pos, int e, int i, int j, double* d) {
+    #pragma unroll
+    for (int k=0; k<3; ++k) {
+        double shift = shifts[e*3]*cell.c[k] + shifts[e*3+1]*cell.c[k+3] + shifts[e*3+2]*cell.c[k+6];
+        d[k] = (pos[j*3+k] - pos[i*3+k]) - shift;
+    }
+    return d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
+}
+
+// ZBL: Ziegler, Biersack & Littmark (1985). The directed energy already
+// includes 1/2; the receiver force does not. W = dE/d(strain).
 __global__ void geometry_core(int N, loup::CellMat64 cell, const int* row, const uint32_t* col,
-        const int* shifts, const double* pos, Geometry g, const Core* core,
+        const int* shifts, const double* pos, Geometry g, const ZblPair* core, int mode,
         double* energy, double* forces, double* W, double* min_r2) {
     int i = (blockIdx.x*blockDim.x + threadIdx.x)/32, lane = threadIdx.x & 31;
     if (i >= N) return;
@@ -112,20 +121,20 @@ __global__ void geometry_core(int N, loup::CellMat64 cell, const int* row, const
     for (int e = row[i]+lane; e < row[i+1]; e += 32) {
         int j = col[e];
         double d[3];
-        #pragma unroll
-        for (int k=0; k<3; ++k) {
-            double shift = shifts[e*3]*cell.c[k] + shifts[e*3+1]*cell.c[k+3] + shifts[e*3+2]*cell.c[k+6];
-            d[k] = (pos[j*3+k] - pos[i*3+k]) - shift;
-        }
-        double r2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
+        double r2 = edge_r2(cell,shifts,pos,e,i,j,d);
         nearest = fmin(nearest,r2);
         g.vec[e] = make_float4(d[0],d[1],d[2],0);
         if (!core) continue;
-        Core p = core[g1_sym_pair(g.species[i],g.species[j],g.S)];
+        const ZblPair& p = core[g1_sym_pair(g.species[i],g.species[j],g.S)];
         if (r2 >= p.rs*p.rs) continue;
-        double r = sqrt(r2);
-        E += eval_zbl_pair_val_d(r,p.rs,p.zz,p.au);
-        double t = eval_zbl_pair_deriv_d(r,p.rs,p.zz,p.au)/r;
+        double r = sqrt(r2), v, dv;
+        if (mode == 2) eval_shifted_zbl(p,r,v,dv);
+        else {
+            v = eval_zbl_pair_val_d(r,p.rs,p.zz,p.au);
+            dv = eval_zbl_pair_deriv_d(r,p.rs,p.zz,p.au);
+        }
+        E += v;
+        double t = dv/r;
         #pragma unroll
         for (int k=0; k<3; ++k) { F[k] += 2*t*d[k]; w[k] += t*d[k]*d[k]; }
         w[3]+=t*d[0]*d[1]; w[4]+=t*d[0]*d[2]; w[5]+=t*d[1]*d[2];
@@ -169,7 +178,7 @@ struct Potential {
     Device<int> species, active, index, heads;
     Device<float> params, coeff1, coeff2, env, grad, h, x, b, w, wbar, ones, e1, e2;
     Device<float4> f1, f2, vec;
-    Device<Core> core;
+    Device<ZblPair> core;
     Device<double> energy, forces, W, min_r2;
 
     Potential(const Checkpoint& ck, const Frame& fr) : c(ck.cfg), N(fr.n) {
@@ -201,14 +210,14 @@ struct Potential {
         }
         CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_S1C,&sc,sizeof(sc)));
         int pairs=S*(S+1)/2;
-        std::vector<Core> z(pairs);
+        std::vector<ZblPair> z(c.zbl_on ? pairs : 0);
         std::vector<float> r1(pairs*S1::RTOT*G1_NB),r2(pairs*4*G1_NB);
         for (int a=0;a<S;++a) for (int j=a;j<S;++j) {
             int pid=g1_sym_pair(ids[a],ids[j],c.S), local=g1_sym_pair(a,j,S);
-            int za=c.sp_z[ids[a]], zb=c.sp_z[ids[j]];
-            z[local]={0.65*(kCovRad[za]+kCovRad[zb]),double(za*zb),
-                      0.8854*0.529177210903/(std::pow(za,0.23)+std::pow(zb,0.23))};
-            require(!c.zbl_on || z[local].rs<=std::max(c.rc1,c.rc2),"checkpoint cutoff truncates ZBL");
+            if (c.zbl_on) {
+                z[local]=make_zbl_pair(c.sp_z[ids[a]],c.sp_z[ids[j]],c.zbl_on);
+                require(z[local].rs<=std::max(c.rc1,c.rc2),"checkpoint cutoff truncates ZBL");
+            }
             // Reg1 is linear in the eight analytic basis functions. Fold the
             // symmetric gate and mixing matrix once, only for active pairs.
             for (int r=0;r<S1::RTOT;++r) for (int k=0;k<G1_NB;++k) {
@@ -238,7 +247,7 @@ struct Potential {
         };
         Geometry g1=geometry(c.rc1,c.warp1,coeff1.p),g2=geometry(c.rc2,c.warp2,coeff2.p);
         energy.zero(1,st); W.zero(6,st); e1.zero(N,st);
-        geometry_core<<<groups,128,0,st>>>(N,cell,row,col,shifts,pos,g1,core.p,energy.p,forces.p,W.p,min_r2.p);
+        geometry_core<<<groups,128,0,st>>>(N,cell,row,col,shifts,pos,g1,core.p,c.zbl_on,energy.p,forces.p,W.p,min_r2.p);
         loup_f::k_s1_dual_fwd<1,0><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                        nullptr,nullptr,nullptr,nullptr,g1);
         // Identity frame indices give one scaled site energy per atom without

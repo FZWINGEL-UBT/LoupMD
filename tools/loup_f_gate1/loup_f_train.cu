@@ -498,6 +498,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.s1_kind = tc.s1_kind; cfg.s1_regime = tc.s1_regime; cfg.p_dim = tc.p_dim;
     cfg.sw_mode = tc.sw_mode; cfg.coll_on = tc.coll_on; cfg.tail_k = tc.tail_k;
     cfg.basis_r2 = tc.basis_r2; cfg.zbl_on = tc.zbl_on;
+    const ZblTable core(cfg.zbl_on,vocab);
     cfg.rc1 = 3.8; cfg.rc2 = 4.6; cfg.rc_tail = 4.8;
     cfg.warp1 = tc.basis_r2 ? 0.0 : 0.35;
     cfg.warp2 = tc.basis_r2 ? 0.0 : 0.25;
@@ -505,7 +506,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
 
     for (auto& f : frames) {
         build_frame_neighbors(f, cfg.rc1, cfg.rc2, cfg.tail_k > 0 ? cfg.rc_tail : 0.0);
-        compute_frame_zbl(f, cfg.zbl_on != 0);
+        precompute_frame_zbl(f, core);
         // Include ZBL in reference targets so residual loss is O(1) without 1e4 cancellation noise in FD
         f.E += f.E_zbl;
         for (int k = 0; k < 3 * f.n; ++k) f.F[k] += f.F_zbl[k];
@@ -550,8 +551,8 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
                 fp.pos[3*i+d] += h_pos; fm.pos[3*i+d] -= h_pos;
                 build_frame_neighbors(fp, cfg.rc1, cfg.rc2, cfg.tail_k > 0 ? cfg.rc_tail : 0.0);
                 build_frame_neighbors(fm, cfg.rc1, cfg.rc2, cfg.tail_k > 0 ? cfg.rc_tail : 0.0);
-                compute_frame_zbl(fp, cfg.zbl_on != 0);
-                compute_frame_zbl(fm, cfg.zbl_on != 0);
+                precompute_frame_zbl(fp, core);
+                precompute_frame_zbl(fm, core);
                 double f_zbl_fd = -(fp.E_zbl - fm.E_zbl) / (2.0 * h_pos);
                 fd_zbl_max = std::max(fd_zbl_max, std::fabs(f_zbl_fd - frames[fr_id].F_zbl[3*i+d]) / std::max(1.0, std::fabs(f_zbl_fd)));
 
@@ -783,6 +784,7 @@ static int run_all_gradchecks() {
     std::vector<GradCheckCase> cases = {
         {"S1-A RegA P14 prod+coll",   0, 0, 14, SW_PROD,  1, 6, 1, 1},
         {"S1-B RegB-Gate P8 arith",   1, 1,  8, SW_ARITH, 0, 4, 1, 1},
+        {"S1-B RegB-Gate P14 ZBL2",   1, 1, 14, SW_ARITH, 0, 0, 1, 2},
         {"S1-C RegB-Fact P16 prod+c", 2, 2, 16, SW_PROD,  1, 6, 0, 1},
         {"S1-A RegB-Fact P14 arith",  0, 2, 14, SW_ARITH, 1, 0, 0, 1},
         {"S1-B RegA S1-only+tail",    1, 0,  0, SW_NONE,  0, 6, 1, 1},
@@ -851,7 +853,7 @@ static void print_usage(FILE* out) {
         "  --test-head   NAME=PATH           Test ExtXYZ (repeatable)\n"
         "  --head-weight NAME=W              Per-head loss weight, finite >0 (x header frame weight, exactly once)\n"
         "  --init-head   DST=SRC             With --init-trunk: clone SRC head weights into new head DST\n"
-        "  --load-ckpt   PATH                Load LOUPFV3 ckpt BEFORE reading datasets (its vocab+geometry govern).\n"
+        "  --load-ckpt   PATH                Load LOUPFV3/V4 BEFORE reading datasets (its vocab+geometry govern).\n"
         "                                    Eval-only unless --epochs N>0 explicit (then resume training)\n"
         "  --init-trunk  PATH                Transfer by Z/head-name into dataset-defined target vocab\n"
         "  --save-ckpt   PATH                Save final (live+EMA) checkpoint at end of training\n"
@@ -860,7 +862,8 @@ static void print_usage(FILE* out) {
         "  --timing                          Opt-in wall-time prints (off by default)\n"
         "Architecture/geometry (rejected with --load-ckpt; --scale also rejected with --init-trunk):\n"
         "  --s1-kind 0|1|2  --s1-regime 0|1|2  --p-dim 0|8|14|16  --sw-mode 0|1|2  --coll 0|1\n"
-        "  --tail-k 0..8  --tail-rc R  --basis-r2 0|1  --warp1 X  --warp2 X  --zbl 0|1\n"
+        "  --tail-k 0..8  --tail-rc R  --basis-r2 0|1  --warp1 X  --warp2 X\n"
+        "  --zbl 0|1|2  Off, legacy (default), shifted C2 (V4; permits 1->2 --init-trunk refit)\n"
         "  --rc1 R  --rc2 R  --k2 1..6  --H1 1..64  --H-exp N  --freeze-s1 0|1  --lmax-z Z=L (L in {2,3,4})\n"
         "Training:\n"
         "  --epochs N  --batch N  --eval-every N  --lr X  --lr-final X  --beta1 X  --beta2 X  --ema X\n"
@@ -1044,7 +1047,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.p_dim != 0 && c.p_dim != 8 && c.p_dim != 14 && c.p_dim != 16) return fail("--p-dim must be in {0,8,14,16}");
     if (c.sw_mode < 0 || c.sw_mode > 2) return fail("--sw-mode must be in {0=none,1=prod,2=arith}");
     if (c.coll_on != 0 && c.coll_on != 1) return fail("--coll must be in {0,1}");
-    if (c.zbl_on != 0 && c.zbl_on != 1) return fail("--zbl must be in {0,1}");
+    if (c.zbl_on < 0 || c.zbl_on > 2) return fail("--zbl must be in {0,1,2}");
     if (c.basis_r2 != 0 && c.basis_r2 != 1) return fail("--basis-r2 must be in {0,1}");
     if (c.freeze_s1 != 0 && c.freeze_s1 != 1) return fail("--freeze-s1 must be in {0,1}");
     if (c.sw_mode > 0 && c.p_dim == 0) return fail("--sw-mode > 0 requires --p-dim > 0");
@@ -1192,6 +1195,8 @@ static bool run_gate1_selftests_impl() {
         report("cli: --load-ckpt + --init-trunk rejected", !try_full({"--load-ckpt", "a.loupf", "--init-trunk", "b.loupf"}, e));
         report("cli: --head-weight for unknown head rejected", !try_full({"--head-weight", "ghost=0.5", "--train-head", "teacher=a.xyz"}, e));
         report("cli: cfg flag with --load-ckpt rejected", !try_full({"--load-ckpt", "a.loupf", "--valid-head", "teacher=v.xyz", "--rc1", "5.0"}, e));
+        report("cli: no core override on resume", !try_full({"--load-ckpt", "a.loupf", "--train-head", "teacher=t.xyz", "--epochs", "1", "--zbl", "2"}, e));
+        report("cli: shifted core allowed for target refit", try_full({"--init-trunk", "a.loupf", "--train-head", "teacher=t.xyz", "--zbl", "2"}, e));
         report("cli: --train-head in load-eval rejected", !try_full({"--load-ckpt", "a.loupf", "--train-head", "teacher=t.xyz", "--valid-head", "teacher=v.xyz"}, e));
         TrainOpts o;
         bool ok = try_parse({"--train-head", "teacher=a.xyz", "--train-head", "teacher=b.xyz",
@@ -1327,6 +1332,95 @@ static bool run_gate1_selftests_impl() {
         std::remove(p_bad.c_str());
     }
 
+    // Check the standalone physical core, independent of any learned residual.
+    {
+        bool repulsive = true, fd = true, smooth = true;
+        for (auto z : {std::pair<int,int>{1,1}, {8,8}, {8,22}, {55,87}}) {
+            const auto p = make_zbl_pair(z.first,z.second,2);
+            const double R = p.rs;
+            auto at = [&](double r) {
+                double v, dv;
+                eval_shifted_zbl(p,r,v,dv);
+                return std::pair<double,double>{v,dv};
+            };
+            for (double t : {0.8,0.3,0.01,1e-4,1e-6}) {
+                const double r = R*(1-t), h = 1e-4*R*std::min(t,0.01);
+                const auto [v,dv] = at(r);
+                const double d = (at(r+h).first-at(r-h).first)/(2*h);
+                repulsive &= v > 0 && dv < 0;
+                fd &= std::abs(d-dv) < 5e-6*std::abs(dv);
+            }
+            // Cubic value and quadratic slope imply zero limiting curvature.
+            const auto [v1,d1] = at(R*(1-1e-6));
+            const auto [v2,d2] = at(R*(1-2e-6));
+            const auto [v0,d0] = at(R);
+            const auto [vo,doo] = at(R*(1+1e-6));
+            smooth &= v0 == 0 && d0 == 0 && vo == 0 && doo == 0 &&
+                      std::abs(v2/v1-8) < 1e-3 && std::abs(d2/d1-4) < 1e-3;
+        }
+        report("ZBL 2: positive energy, repulsive slope", repulsive);
+        report("ZBL 2: radial FD down to 1e-6 inside join", fd);
+        report("ZBL 2: C2 closure at pair-specific cutoff", smooth);
+
+        Vocab v;
+        const int oxygen = v.get_or_add_z(8), hydrogen = v.get_or_add_z(1);
+        v.get_or_add_z(87); // inactive large species must not enlarge the frame cutoff
+        const ZblTable core(2,v);
+        auto evaluate = [&](Frame& f) {
+            build_frame_neighbors(f,1.3,0.7,0.0);
+            precompute_frame_zbl(f,core);
+            return f.E_zbl;
+        };
+        Frame f;
+        f.n=2; f.Z={1,1}; f.sp={hydrogen,hydrogen};
+        f.pbc[0]=f.pbc[1]=f.pbc[2]=0;
+        f.pos={0,0,0,0.7414,0,0};
+        bool bonds = evaluate(f)==0 && f.F_zbl[0]==0;
+        f.Z={8,8}; f.sp={oxygen,oxygen}; f.pos[3]=1.208;
+        report("ZBL 2: no core on equilibrium H2 or O2", bonds && evaluate(f)==0 && f.F_zbl[0]==0);
+
+        // Independent full-pair Taylor subtraction, not the directed kernel.
+        auto pair_energy = [](double r) {
+            const double R=1.8*kCovRad[8], dr=r-R;
+            const double au=0.8854*0.529177210903/(2*std::pow(8.0,0.23));
+            double e=0;
+            for (int k=0;k<4;++k) {
+                double b=ZBL_D[k]/au, a=b+1/R;
+                e += ZBL_KE*64*ZBL_C[k]*(std::exp(-b*r)/r -
+                    std::exp(-b*R)/R*(1-a*dr+0.5*(a*a+1/(R*R))*dr*dr));
+            }
+            return e;
+        };
+        f.pos[3]=0.9;
+        const double full = evaluate(f), h=1e-6;
+        const double d = (pair_energy(0.9+h)-pair_energy(0.9-h))/(2*h);
+        report("ZBL 2: isolated pair E/F signs, counting and virial",
+               std::abs(full-pair_energy(0.9))<1e-10 && f.F_zbl[0]<0 &&
+               std::abs(f.F_zbl[0]-d)<1e-6 && f.F_zbl[0]==-f.F_zbl[3] &&
+               std::abs(f.W_zbl[0]-0.9*d)<1e-6);
+        precompute_frame_zbl(f,ZblTable(1,v));
+        report("ZBL 1: old O-O cutoff preserved", f.E_zbl==0 && f.F_zbl[0]==0);
+
+        // Exactly two inequivalent O-O bonds along a tilted periodic axis.
+        f.pbc[0]=1; f.cell[0]=1.68; f.cell[1]=0.22; f.cell[2]=0.11;
+        f.pos={0,0,0,0.79,0.19,-0.12};
+        double expected = pair_energy(std::hypot(0.79,0.19,-0.12)) +
+                          pair_energy(std::hypot(-0.89,-0.03,-0.23));
+        bool images = std::abs(evaluate(f)-expected)<1e-9;
+        constexpr int a[6]={0,1,2,0,0,1}, b[6]={0,1,2,1,2,2};
+        for (int k=0;k<6;++k) {
+            auto strained = [&](double eps) {
+                Frame q=f;
+                q.pos[3+a[k]] += eps*f.pos[3+b[k]];
+                for (int i=0;i<3;++i) q.cell[3*i+a[k]] += eps*f.cell[3*i+b[k]];
+                return evaluate(q);
+            };
+            double w=(strained(h)-strained(-h))/(2*h);
+            images &= std::abs(w-f.W_zbl[k]) < 1e-6;
+        }
+        report("ZBL 2: mixed PBC multi-image energy and all six strain FD", images);
+    }
+
     // ---- 3. Nontrivial head-order + species-order transfer, freeze identity, live updates, NaN metrics ----
     {
         auto make_cfg = [](int freeze) {
@@ -1381,6 +1475,35 @@ static bool run_gate1_selftests_impl() {
             xfer_ok = src.save_ckpt(ckpt_path);
         }
         report("transfer: source checkpoint written", xfer_ok);
+        if (xfer_ok) {
+            LoupFModel<Real> shifted, reloaded, legacy;
+            auto updated = make_cfg(0);
+            updated.zbl_on = 2;
+            shifted.init(updated,srcv,7ULL);
+            std::string err;
+            const std::string path = "gate1_selftest_shifted.loupf";
+            bool upgraded = shifted.init_trunk_from_ckpt(ckpt_path,{},true,&err) &&
+                            shifted.save_ckpt(path) && reloaded.load_ckpt(path,&err) &&
+                            reloaded.cfg.zbl_on == 2 && shifted.init_trunk_from_ckpt(path,{},true,&err);
+            report("transfer: V3 -> shifted refit, V4 reload and transfer", upgraded);
+            legacy.init(make_cfg(0),srcv,7ULL);
+            report("transfer: V4 -> legacy downgrade rejected",
+                   upgraded && !legacy.init_trunk_from_ckpt(path,{},true,&err));
+            if (upgraded) {
+                // Relabel the intact V4 body as V3: legacy readers must never
+                // silently interpret the shifted core as a boolean switch.
+                std::fstream file(path,std::ios::binary|std::ios::in|std::ios::out);
+                uint32_t version=3;
+                file.write("LOUPFV3",8);
+                file.write(reinterpret_cast<const char*>(&version),sizeof(version));
+                file.close();
+                typename LoupFModel<Real>::CkptData bad;
+                report("checkpoint: reject V3 containing mode 2",
+                       file.good() && !LoupFModel<Real>::read_ckpt_file(path,bad,&err) &&
+                       err.find("ZBL")!=std::string::npos);
+            }
+            std::remove(path.c_str());
+        }
 
         auto make_frames = [&](const Vocab& v) {
             std::vector<Frame> frs(2);
@@ -1416,9 +1539,10 @@ static bool run_gate1_selftests_impl() {
                 }
                 f.E = -2.0; f.has_E = f.has_F = true; f.has_S = false;
             }
+            const ZblTable core(1,v);
             for (auto& f : frs) {
                 build_frame_neighbors(f, 3.8, 4.6, 4.9);
-                compute_frame_zbl(f, true);
+                precompute_frame_zbl(f, core);
             }
             return frs;
         };
@@ -1753,10 +1877,11 @@ int main(int argc, char** argv) {
         apply_lmax_overrides(vocab, opt.lmax_overrides);
     }
 
+    const ZblTable core(geom.zbl_on,vocab);
     auto prep_list = [&](std::vector<Frame>& fl) {
         for (auto& f : fl) {
             build_frame_neighbors(f, geom.rc1, geom.rc2, geom.tail_k > 0 ? geom.rc_tail : 0.0);
-            compute_frame_zbl(f, geom.zbl_on != 0);
+            precompute_frame_zbl(f, core);
         }
     };
     prep_list(train_frames);
