@@ -1,18 +1,18 @@
 #pragma once
 // ============================================================================
-// b2p14_kernels.cuh — Gate 0A Production CUDA Kernels for Loup-F v2:
-//   1. k_b2p_tc<P_DIM, SW_MODE, FP16_PKT>:
-//      FP16 mma.sync.aligned.m16n8k16 (2 MMAs per 16-neighbor tile):
-//        - MMA 1: H_i += X^T diag(e) A   (16x8x16, X^T via v3_ldsm_x4_t)
-//        - MMA 2: Z    = X U_i           (16x8x16, X   via v3_ldsm_x4, U_i in regs!)
-//      Stages X once into XOR-swizzled SMEM, byte-28 FP32 switch unpacked
-//      before zeroing lane word so w_j never enters MMA, identical dequantized
-//      packets at both endpoint roles, 0 B stack, 0 force atomics.
-//   2. k_b2p_simt<P_DIM, SW_MODE, FP16_PKT, LPA>:
-//      Register-lean SIMT kernel (LPA = 8 or 16 lanes/atom), zero tile-tail
-//      waste at short neighbor lists (M_avg = 18..22), exact sparse T_m eval.
-//   3. k_b2p8_simt<SW_MODE>:
-//      8-wide (2,2,0,0) SIMT fast baseline mirroring loupt_ws.cuh B2-P FULL5.
+// b2p14_kernels.cuh — Gate 0A Production CUDA Kernels (v2 SASS-Optimized):
+//   1. k_b2p_tc<P_DIM, SW_MODE, FP16_PKT, DO_VIRIAL>:
+//      - Single deduplicated tile loop (HMMA = 2, ~50% smaller I-cache).
+//      - 64-entry power-of-2 ring buffer (eliminates per-tile queue shift LDS/STS).
+//      - Bank-conflict-free __half2 STS.32 writes for sU[16][8].
+//      - float4-aligned bank-conflict-free sZ[16][12] (2 x LDS.128 vs 8 x LDS.32).
+//      - Identical dequantized FP16 packets at sender & receiver, 0 B stack.
+//   2. k_b2p_simt<P_DIM, SW_MODE, FP16_PKT, LPA, DO_VIRIAL>:
+//      - Phased scalar/vector (lut[0]) then quadrupole/odd (lut[1]) evaluation,
+//        reusing 3 temp regs for M(Q)v one vector at a time -> <= 80-96 regs,
+//        0 B stack, higher SM occupancy.
+//   3. k_b2p8_simt<SW_MODE, DO_VIRIAL>:
+//      - 8-wide (2,2,0,0) SIMT fast baseline mirroring loupt_ws.cuh B2-P FULL5.
 //
 // References:
 //   - Loup_Foundation_Pareto.md §2, §3, §5
@@ -54,11 +54,11 @@ __device__ __forceinline__ void load_pkt16_f32(
 }
 
 // ============================================================================
-// 1. B2-P14+ / B2-P16 Tensor Core Kernel (1 warp/atom, 4 warps/CTA = 128 thr)
+// 1. B2-P14+ / B2-P16 Tensor Core Kernel v2 (1 warp/atom, 4 warps/CTA = 128 thr)
 // ============================================================================
 struct alignas(16) B2PTcWarp {
-    int   q_j[48];
-    float q_dx[48], q_dy[48], q_dz[48], q_r2[48]; // 960 B edge compaction queue
+    int   q_j[64];
+    float q_dx[64], q_dy[64], q_dz[64], q_r2[64]; // 1,280 B power-of-2 ring buffer (0 compaction shifts!)
     float sXi[16];                                // 64 B receiver packet in SMEM (0 stack!)
     union {
         struct {
@@ -66,8 +66,8 @@ struct alignas(16) B2PTcWarp {
             __half sAe[16][8]; // 256 B weighted geometry matrix e_ij * a_ij
         } mma;
         __half sU[16][8];      // 256 B one-time staging for U_i -> u_frag[2]
-        float  sZ[16][9];      // 576 B zero-bank-conflict Z = X U_i tile
-        float  sH[16][9];      // 576 B epilogue H_i scatter
+        float  sZ[16][12];     // 768 B float4-aligned bank-conflict-free Z = X U_i tile (2x LDS.128!)
+        float  sH[16][12];     // 768 B epilogue H_i scatter
     } u;
 };
 
@@ -129,15 +129,33 @@ __global__ void __launch_bounds__(128, 4) k_b2p_tc(
     const float wi = __shfl_sync(LF_FULL, wi_tmp, 0);
     LF_WSYNC();
 
-    // Build U_i[:, m] = T_m^T x_i once (lanes 0..7 each compute 1 column m = lane, 0 stack!)
-    if (lane < 8) {
-        float xi_r[16], col[16];
+    // Build U_i[:, m] = T_m^T x_i once (lanes 0..7), pack adjacent cols (2p, 2p+1) via warp shuffle
+    // and store with 8 bank-conflict-free __half2 STS.32 instructions (even lanes -> even rows, odd -> odd)!
+    {
+        float col[16];
+        if (lane < 8) {
+            float xi_r[16];
+            #pragma unroll
+            for (int c = 0; c < 16; ++c) xi_r[c] = w.sXi[c];
+            apply_Tm_vec<P_DIM>(d_b2p_P, lane, xi_r, col);
+            const float sgn = (lane < 2) ? 1.0f : -1.0f;
+            #pragma unroll
+            for (int c = 0; c < 16; ++c) col[c] *= sgn;
+        }
+        const int is_odd = lane & 1;
+        const int col_pair = lane & 6; // 0, 2, 4, 6
         #pragma unroll
-        for (int c = 0; c < 16; ++c) xi_r[c] = w.sXi[c];
-        apply_Tm_vec<P_DIM>(d_b2p_P, lane, xi_r, col);
-        const float sgn = (lane < 2) ? 1.0f : -1.0f;
-        #pragma unroll
-        for (int c = 0; c < 16; ++c) w.u.sU[c][lane] = __float2half_rn(sgn * col[c]);
+        for (int r = 0; r < 8; ++r) {
+            const float r0_self = col[2 * r + 0];
+            const float r1_self = col[2 * r + 1];
+            const float r0_peer = __shfl_xor_sync(LF_FULL, r0_self, 1);
+            const float r1_peer = __shfl_xor_sync(LF_FULL, r1_self, 1);
+            if (lane < 8) {
+                const float lo = is_odd ? r1_peer : r0_self;
+                const float hi = is_odd ? r1_self : r0_peer;
+                *reinterpret_cast<__half2*>(&w.u.sU[2 * r + is_odd][col_pair]) = __floats2half2_rn(lo, hi);
+            }
+        }
     }
     LF_WSYNC();
 
@@ -162,168 +180,157 @@ __global__ void __launch_bounds__(128, 4) k_b2p_tc(
     const float rc2_2 = R2 * R2;
     const float inv_R2 = 1.0f / R2;
 
-    auto process_tile = [&](int cnt) {
-        const int e = lane & 15;
-        float dx = 0.f, dy = 0.f, dz = 0.f;
-        float tx = 0.f, ty = 0.f, tz = 0.f;
-        float f0 = 0.f, df0 = 0.f, f1 = 0.f, df1 = 0.f;
-        float g0 = 0.f, dg0 = 0.f, g1 = 0.f, dg1 = 0.f;
-        float wj_shfl = 0.0f;
-        bool active_e = (lane < 16) && (e < cnt);
-
-        if (lane >= 16) {
-            uint4 b0 = make_uint4(0u, 0u, 0u, 0u), b1 = b0;
-            if (e < cnt) {
-                const int j = w.q_j[e];
-                if constexpr (FP16_PKT) {
-                    if constexpr (P_DIM == 14) {
-                        b0 = __ldg(&pkt14[j].u0);
-                        b1 = __ldg(&pkt14[j].u1);
-                        wj_shfl = __uint_as_float(b1.w);
-                        b1.w = 0u; // CRITICAL: switch never enters MMA!
-                    } else {
-                        b0 = __ldg(&pkt16[j].u0);
-                        b1 = __ldg(&pkt16[j].u1);
-                        wj_shfl = __ldg(&sw_in[j]);
-                    }
-                } else {
-                    const float4* xp = reinterpret_cast<const float4*>(X_f32 + (size_t)j * 16);
-                    float4 x0 = __ldg(xp + 0), x1 = __ldg(xp + 1), x2 = __ldg(xp + 2), x3 = __ldg(xp + 3);
-                    b0 = md_pack_h8(x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w);
-                    b1 = md_pack_h8(x2.x, x2.y, x2.z, x2.w, x3.x, x3.y,
-                                    (P_DIM == 16) ? x3.z : 0.0f, (P_DIM == 16) ? x3.w : 0.0f);
-                    wj_shfl = __ldg(&sw_in[j]);
-                }
-            }
-            *reinterpret_cast<uint4*>(&w.u.mma.sX[e][md_swz16_chunk(e, 0)]) = b0;
-            *reinterpret_cast<uint4*>(&w.u.mma.sX[e][md_swz16_chunk(e, 1)]) = b1;
-        }
-        // Pass w_j from lane (16 + e) to lane e in a single warp shuffle!
-        const float wj = __shfl_xor_sync(LF_FULL, wj_shfl, 16);
-        const float e_ij = (SW_MODE == B2P_SW_ARITH) ? (0.5f * (wi + wj)) : (wi * wj);
-
-        if (lane < 16) {
-            if (e < cnt) {
-                dx = w.q_dx[e]; dy = w.q_dy[e]; dz = w.q_dz[e];
-                const float rho = w.q_r2[e];
-                const int j = w.q_j[e];
-                const int spj = (int)__float_as_uint(__ldg(&pos_s[j]).w);
-                const float xf = rho * inv_du;
-                const int lk = min(max((int)xf, 0), LUT_NI - 1);
-                const float fxi = xf - (float)lk;
-                const size_t lidx = ((size_t)sym_pair(spi, spj, S) * LUT_NI + lk) * 2;
-                md_eval_h2_lut(__ldg(&lut_h16[lidx + 0]), fxi, f0, df0, f1, df1);
-                md_eval_h2_lut(__ldg(&lut_h16[lidx + 1]), fxi, g0, dg0, g1, dg1);
-                df0 *= inv_du; df1 *= inv_du; dg0 *= inv_du; dg1 *= inv_du;
-                tx = dx * inv_R2; ty = dy * inv_R2; tz = dz * inv_R2;
-
-                *reinterpret_cast<uint4*>(&w.u.mma.sAe[e][0]) = md_pack_h8(
-                    e_ij * f0, e_ij * f1,
-                    e_ij * g0 * tx, e_ij * g0 * ty, e_ij * g0 * tz,
-                    e_ij * g1 * tx, e_ij * g1 * ty, e_ij * g1 * tz);
-            } else {
-                *reinterpret_cast<uint4*>(&w.u.mma.sAe[e][0]) = make_uint4(0u, 0u, 0u, 0u);
-            }
-        }
-        LF_WSYNC();
-
-        // MMA 1: H_i (16x8) += X^T (16x16) * Ae (16x8)
-        uint32_t xT_f[4], ae_f[2];
-        v3_ldsm_x4_t(xT_f, &w.u.mma.sX[ld_a_r][ld_a_c]);
-        lf_ldsm_x2_t(ae_f, &w.u.mma.sAe[lane & 15][0]);
-        md_mma16816(H_acc, xT_f, ae_f[0], ae_f[1]);
-
-        // MMA 2: Z (16x8) = X (16x16) * U_i (16x8, already in registers!)
-        uint32_t x_f[4];
-        v3_ldsm_x4(x_f, &w.u.mma.sX[ld_rc_r][ld_rc_c]);
-        float Z_acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        md_mma16816(Z_acc, x_f, u_frag[0], u_frag[1]);
-        LF_WSYNC(); // sX / sAe dead -> reuse union for sZ
-
-        w.u.sZ[gid][c0]     = Z_acc[0];
-        w.u.sZ[gid][c0 + 1] = Z_acc[1];
-        w.u.sZ[gid + 8][c0]     = Z_acc[2];
-        w.u.sZ[gid + 8][c0 + 1] = Z_acc[3];
-        LF_WSYNC();
-
-        // Immediate consumption of Z (zero edge materialization)
-        if (active_e) {
-            const float u0  = w.u.sZ[e][0], u1  = w.u.sZ[e][1];
-            const float h0x = w.u.sZ[e][2], h0y = w.u.sZ[e][3], h0z = w.u.sZ[e][4];
-            const float h1x = w.u.sZ[e][5], h1y = w.u.sZ[e][6], h1z = w.u.sZ[e][7];
-
-            const float h0_t = fmaf(h0x, tx, fmaf(h0y, ty, h0z * tz));
-            const float h1_t = fmaf(h1x, tx, fmaf(h1y, ty, h1z * tz));
-            const float pair_u = fmaf(u0, f0, fmaf(u1, f1, fmaf(g0, h0_t, g1 * h1_t)));
-            wbar = fmaf((SW_MODE == B2P_SW_ARITH) ? 0.5f : wj, pair_u, wbar);
-
-            const float c_rad = 2.0f * fmaf(u0, df0, fmaf(u1, df1, fmaf(h0_t, dg0, h1_t * dg1)));
-            const float gx = e_ij * fmaf(c_rad, dx, inv_R2 * fmaf(g0, h0x, g1 * h1x));
-            const float gy = e_ij * fmaf(c_rad, dy, inv_R2 * fmaf(g0, h0y, g1 * h1y));
-            const float gz = e_ij * fmaf(c_rad, dz, inv_R2 * fmaf(g0, h0z, g1 * h1z));
-            fx += gx; fy += gy; fz += gz;
-
-            if constexpr (DO_VIRIAL) {
-                w0 = fmaf(0.5f * gx, dx, w0); w1 = fmaf(0.5f * gy, dy, w1); w2 = fmaf(0.5f * gz, dz, w2);
-                w3 = fmaf(0.5f * gx, dy, w3); w4 = fmaf(0.5f * gx, dz, w4); w5 = fmaf(0.5f * gy, dz, w5);
-            }
-        }
-        LF_WSYNC();
-    };
-
-    // Stream & compact active edges into 16-neighbor tiles (v2_stream_edges<16> pattern)
+    // Stream & compact active edges into 64-entry ring buffer; SINGLE deduplicated tile body (HMMA = 2)!
     const int e_beg = __ldg(&row2[i]);
     const int tot = __ldg(&row2[i + 1]) - e_beg;
-    int nq = 0;
+    int q_head = 0, nq = 0;
+    const int e = lane & 15;
+
     for (int off = 0; off < tot; off += 32) {
         const int t = off + lane;
         bool act = false;
-        int j = 0;
-        float dx = 0.f, dy = 0.f, dz = 0.f, r2 = 0.f;
+        int j_cand = 0;
+        float dx_c = 0.f, dy_c = 0.f, dz_c = 0.f, r2_c = 0.f;
         if (t < tot) {
             const uint32_t eid = __ldg(&col2[e_beg + t]);
-            j = (int)(eid >> 5);
-            const float4 rj = __ldg(&pos_s[j]);
+            j_cand = (int)(eid >> 5);
+            const float4 rj = __ldg(&pos_s[j_cand]);
             const float4 sh = d_b2p_shifts[eid & 31u];
-            dx = (rj.x + sh.x) - ri.x;
-            dy = (rj.y + sh.y) - ri.y;
-            dz = (rj.z + sh.z) - ri.z;
-            r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
-            act = (r2 > 1e-12f && r2 < rc2_2);
+            dx_c = (rj.x + sh.x) - ri.x;
+            dy_c = (rj.y + sh.y) - ri.y;
+            dz_c = (rj.z + sh.z) - ri.z;
+            r2_c = fmaf(dx_c, dx_c, fmaf(dy_c, dy_c, dz_c * dz_c));
+            act = (r2_c > 1e-12f && r2_c < rc2_2);
         }
         const uint32_t bm = __ballot_sync(LF_FULL, act);
         if (act) {
-            const int d = nq + __popc(bm & ((1u << lane) - 1u));
-            w.q_j[d] = j; w.q_dx[d] = dx; w.q_dy[d] = dy; w.q_dz[d] = dz; w.q_r2[d] = r2;
+            const int d = (q_head + nq + __popc(bm & ((1u << lane) - 1u))) & 63;
+            w.q_j[d] = j_cand; w.q_dx[d] = dx_c; w.q_dy[d] = dy_c; w.q_dz[d] = dz_c; w.q_r2[d] = r2_c;
         }
         nq += __popc(bm);
         LF_WSYNC();
-        while (nq >= 16) {
-            process_tile(16);
-            const int rem = nq - 16;
-            int tj = 0; float tx = 0.f, ty = 0.f, tz = 0.f, tr = 0.f;
-            if (lane < rem) {
-                tj = w.q_j[16 + lane]; tx = w.q_dx[16 + lane]; ty = w.q_dy[16 + lane];
-                tz = w.q_dz[16 + lane]; tr = w.q_r2[16 + lane];
+
+        const bool last_chunk = (off + 32 >= tot);
+        while (nq >= 16 || (last_chunk && nq > 0)) {
+            const int cnt = (nq >= 16) ? 16 : nq;
+            const int qidx = (q_head + e) & 63;
+
+            float dx = 0.f, dy = 0.f, dz = 0.f;
+            float tx = 0.f, ty = 0.f, tz = 0.f;
+            float f0 = 0.f, df0 = 0.f, f1 = 0.f, df1 = 0.f;
+            float g0 = 0.f, dg0 = 0.f, g1 = 0.f, dg1 = 0.f;
+            float wj_shfl = 0.0f;
+            const bool active_e = (lane < 16) && (e < cnt);
+
+            if (lane >= 16) {
+                uint4 b0 = make_uint4(0u, 0u, 0u, 0u), b1 = b0;
+                if (e < cnt) {
+                    const int j = w.q_j[qidx];
+                    if constexpr (FP16_PKT) {
+                        if constexpr (P_DIM == 14) {
+                            b0 = __ldg(&pkt14[j].u0);
+                            b1 = __ldg(&pkt14[j].u1);
+                            wj_shfl = __uint_as_float(b1.w);
+                            b1.w = 0u; // CRITICAL: switch never enters MMA!
+                        } else {
+                            b0 = __ldg(&pkt16[j].u0);
+                            b1 = __ldg(&pkt16[j].u1);
+                            wj_shfl = __ldg(&sw_in[j]);
+                        }
+                    } else {
+                        const float4* xp = reinterpret_cast<const float4*>(X_f32 + (size_t)j * 16);
+                        float4 x0 = __ldg(xp + 0), x1 = __ldg(xp + 1), x2 = __ldg(xp + 2), x3 = __ldg(xp + 3);
+                        b0 = md_pack_h8(x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w);
+                        b1 = md_pack_h8(x2.x, x2.y, x2.z, x2.w, x3.x, x3.y,
+                                        (P_DIM == 16) ? x3.z : 0.0f, (P_DIM == 16) ? x3.w : 0.0f);
+                        wj_shfl = __ldg(&sw_in[j]);
+                    }
+                }
+                *reinterpret_cast<uint4*>(&w.u.mma.sX[e][md_swz16_chunk(e, 0)]) = b0;
+                *reinterpret_cast<uint4*>(&w.u.mma.sX[e][md_swz16_chunk(e, 1)]) = b1;
+            }
+            const float wj = __shfl_xor_sync(LF_FULL, wj_shfl, 16);
+            const float e_ij = (SW_MODE == B2P_SW_ARITH) ? (0.5f * (wi + wj)) : (wi * wj);
+
+            if (lane < 16) {
+                if (e < cnt) {
+                    dx = w.q_dx[qidx]; dy = w.q_dy[qidx]; dz = w.q_dz[qidx];
+                    const float rho = w.q_r2[qidx];
+                    const int j = w.q_j[qidx];
+                    const int spj = (int)__float_as_uint(__ldg(&pos_s[j]).w);
+                    const float xf = rho * inv_du;
+                    const int lk = min(max((int)xf, 0), LUT_NI - 1);
+                    const float fxi = xf - (float)lk;
+                    const size_t lidx = ((size_t)sym_pair(spi, spj, S) * LUT_NI + lk) * 2;
+                    md_eval_h2_lut(__ldg(&lut_h16[lidx + 0]), fxi, f0, df0, f1, df1);
+                    md_eval_h2_lut(__ldg(&lut_h16[lidx + 1]), fxi, g0, dg0, g1, dg1);
+                    df0 *= inv_du; df1 *= inv_du; dg0 *= inv_du; dg1 *= inv_du;
+                    tx = dx * inv_R2; ty = dy * inv_R2; tz = dz * inv_R2;
+
+                    *reinterpret_cast<uint4*>(&w.u.mma.sAe[e][0]) = md_pack_h8(
+                        e_ij * f0, e_ij * f1,
+                        e_ij * g0 * tx, e_ij * g0 * ty, e_ij * g0 * tz,
+                        e_ij * g1 * tx, e_ij * g1 * ty, e_ij * g1 * tz);
+                } else {
+                    *reinterpret_cast<uint4*>(&w.u.mma.sAe[e][0]) = make_uint4(0u, 0u, 0u, 0u);
+                }
             }
             LF_WSYNC();
-            if (lane < rem) {
-                w.q_j[lane] = tj; w.q_dx[lane] = tx; w.q_dy[lane] = ty; w.q_dz[lane] = tz; w.q_r2[lane] = tr;
+
+            // MMA 1: H_i (16x8) += X^T (16x16) * Ae (16x8)
+            uint32_t xT_f[4], ae_f[2];
+            v3_ldsm_x4_t(xT_f, &w.u.mma.sX[ld_a_r][ld_a_c]);
+            lf_ldsm_x2_t(ae_f, &w.u.mma.sAe[e][0]);
+            md_mma16816(H_acc, xT_f, ae_f[0], ae_f[1]);
+
+            // MMA 2: Z (16x8) = X (16x16) * U_i (16x8, register-resident u_frag!)
+            uint32_t x_f[4];
+            v3_ldsm_x4(x_f, &w.u.mma.sX[ld_rc_r][ld_rc_c]);
+            float Z_acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            md_mma16816(Z_acc, x_f, u_frag[0], u_frag[1]);
+            LF_WSYNC();
+
+            // Scatter Z_acc to float4-aligned bank-conflict-free sZ[16][12]
+            *reinterpret_cast<float2*>(&w.u.sZ[gid][c0])     = make_float2(Z_acc[0], Z_acc[1]);
+            *reinterpret_cast<float2*>(&w.u.sZ[gid + 8][c0]) = make_float2(Z_acc[2], Z_acc[3]);
+            LF_WSYNC();
+
+            // Immediate consumption via 2 x LDS.128 (float4) loads — zero bank conflicts!
+            if (active_e) {
+                const float4 z0 = *reinterpret_cast<const float4*>(&w.u.sZ[e][0]);
+                const float4 z1 = *reinterpret_cast<const float4*>(&w.u.sZ[e][4]);
+                const float u0  = z0.x, u1  = z0.y;
+                const float h0x = z0.z, h0y = z0.w, h0z = z1.x;
+                const float h1x = z1.y, h1y = z1.z, h1z = z1.w;
+
+                const float h0_t = fmaf(h0x, tx, fmaf(h0y, ty, h0z * tz));
+                const float h1_t = fmaf(h1x, tx, fmaf(h1y, ty, h1z * tz));
+                const float pair_u = fmaf(u0, f0, fmaf(u1, f1, fmaf(g0, h0_t, g1 * h1_t)));
+                wbar = fmaf((SW_MODE == B2P_SW_ARITH) ? 0.5f : wj, pair_u, wbar);
+
+                const float c_rad = 2.0f * fmaf(u0, df0, fmaf(u1, df1, fmaf(h0_t, dg0, h1_t * dg1)));
+                const float gx = e_ij * fmaf(c_rad, dx, inv_R2 * fmaf(g0, h0x, g1 * h1x));
+                const float gy = e_ij * fmaf(c_rad, dy, inv_R2 * fmaf(g0, h0y, g1 * h1y));
+                const float gz = e_ij * fmaf(c_rad, dz, inv_R2 * fmaf(g0, h0z, g1 * h1z));
+                fx += gx; fy += gy; fz += gz;
+
+                if constexpr (DO_VIRIAL) {
+                    w0 = fmaf(0.5f * gx, dx, w0); w1 = fmaf(0.5f * gy, dy, w1); w2 = fmaf(0.5f * gz, dz, w2);
+                    w3 = fmaf(0.5f * gx, dy, w3); w4 = fmaf(0.5f * gx, dz, w4); w5 = fmaf(0.5f * gy, dz, w5);
+                }
             }
             LF_WSYNC();
-            nq = rem;
+
+            q_head = (q_head + cnt) & 63;
+            nq -= cnt;
         }
     }
-    if (nq > 0) process_tile(nq);
 
-    // Epilogue: scatter H_acc -> sH, contract b_i = sum_m T_m H[:, m]
-    w.u.sH[gid][c0]     = H_acc[0];
-    w.u.sH[gid][c0 + 1] = H_acc[1];
-    w.u.sH[gid + 8][c0]     = H_acc[2];
-    w.u.sH[gid + 8][c0 + 1] = H_acc[3];
+    // Epilogue: scatter H_acc -> sH[16][12], contract b_i = sum_m T_m H[:, m]
+    *reinterpret_cast<float2*>(&w.u.sH[gid][c0])     = make_float2(H_acc[0], H_acc[1]);
+    *reinterpret_cast<float2*>(&w.u.sH[gid + 8][c0]) = make_float2(H_acc[2], H_acc[3]);
     LF_WSYNC();
 
-    // Reduce fx, fy, fz, wbar (and virial) across lanes 0..15 (lanes 16..31 hold 0)
     #pragma unroll
     for (int off = 8; off > 0; off >>= 1) {
         fx   += __shfl_xor_sync(LF_FULL, fx, off);
@@ -337,11 +344,6 @@ __global__ void __launch_bounds__(128, 4) k_b2p_tc(
         }
     }
 
-    // Lanes 0..7 compute T_m * H[:, m] in parallel (8 columns -> warp-reduce into b_i!)
-    // Actually: lane 0..P_DIM-1 or lane 0..7 -> even simpler, lane m < 8 computes tm[16], writes to sZ[m][c]
-    // Wait: we can reuse q_dx/q_dy or compute directly in lane 0 with 212 FMAs, OR parallelize across 8 lanes!
-    // Parallel across 8 lanes using sZ[16][9] (Wait: sH is in the same union as sZ!).
-    // Load H_loc in lane m < 8, sync, write tm[16] into w.u.sZ[c][m] (which overwrites sH after read!), sync, reduce across m!
     float tm_col[16];
     if (lane < 8) {
         float hm[16];
@@ -358,8 +360,9 @@ __global__ void __launch_bounds__(128, 4) k_b2p_tc(
 
     float e_lane = 0.0f;
     if (lane < P_DIM) {
-        float bc = w.u.sZ[lane][0] + w.u.sZ[lane][1] + w.u.sZ[lane][2] + w.u.sZ[lane][3]
-                 + w.u.sZ[lane][4] + w.u.sZ[lane][5] + w.u.sZ[lane][6] + w.u.sZ[lane][7];
+        const float4 b0 = *reinterpret_cast<const float4*>(&w.u.sZ[lane][0]);
+        const float4 b1 = *reinterpret_cast<const float4*>(&w.u.sZ[lane][4]);
+        const float bc = (b0.x + b0.y + b0.z + b0.w) + (b1.x + b1.y + b1.z + b1.w);
         b_out[(size_t)i * P_DIM + lane] = bc;
         e_lane = w.sXi[lane] * bc;
     }
@@ -378,11 +381,28 @@ __global__ void __launch_bounds__(128, 4) k_b2p_tc(
 }
 
 // ============================================================================
-// 2. B2-P14+ / B2-P16 SIMT Kernel (LPA = 8 or 16 lanes/atom, 256 thr/CTA)
-//    Direct sparse accumulation of b_i[P_DIM] — zero tile-tail waste, 0 B stack!
+// 2. B2-P14+ / B2-P16 SIMT Kernel v2 (LPA = 8 or 16, phased low-register loop)
+//    Evaluates lut[0] (even) then lut[1] (odd) sequentially, streaming M(Q)v
+//    one vector at a time and reading receiver x_i/Q_i from SMEM -> <= 80-96 regs, 0 stack!
 // ============================================================================
+__device__ __forceinline__ void mq_mul_v(
+    float q0, float q1, float q2, float q3, float q4,
+    float vx, float vy, float vz,
+    float& ox, float& oy, float& oz)
+{
+    const float m00 =  INV_SQRT2_F * q0 - INV_SQRT6_F * q1;
+    const float m11 = -INV_SQRT2_F * q0 - INV_SQRT6_F * q1;
+    const float m22 =  TWO_ISQRT6_F * q1;
+    const float m01 =  INV_SQRT2_F * q2;
+    const float m02 =  INV_SQRT2_F * q3;
+    const float m12 =  INV_SQRT2_F * q4;
+    ox = fmaf(m00, vx, fmaf(m01, vy, m02 * vz));
+    oy = fmaf(m01, vx, fmaf(m11, vy, m12 * vz));
+    oz = fmaf(m02, vx, fmaf(m12, vy, m22 * vz));
+}
+
 template <int P_DIM, int SW_MODE, bool FP16_PKT, int LPA, bool DO_VIRIAL>
-__global__ void __launch_bounds__(256, 2) k_b2p_simt(
+__global__ void __launch_bounds__(256, (P_DIM == 14 && FP16_PKT && !DO_VIRIAL) ? 3 : 2) k_b2p_simt(
     int N, int S, float R2, float inv_du,
     const int* __restrict__ row2,
     const uint32_t* __restrict__ col2,
@@ -398,7 +418,7 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
     float* __restrict__ wbar_out,
     double* __restrict__ W_out)
 {
-    constexpr int APB = 256 / LPA; // 32 atoms/CTA (LPA=8) or 16 atoms/CTA (LPA=16)
+    constexpr int APB = 256 / LPA;
     constexpr int NS  = P_DIM - 11;
     constexpr int IV  = NS;
     constexpr int IQ  = NS + 6;
@@ -425,43 +445,33 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
     }
 
     if (live && ln == 0) {
-        float xi[16];
-        float wi = 1.0f;
+        float xi_loc[16];
+        float wi_loc = 1.0f;
         if constexpr (FP16_PKT) {
-            if constexpr (P_DIM == 14) load_pkt14_f32(pkt14, i, xi, wi);
-            else load_pkt16_f32(pkt16, sw_in, i, xi, wi);
+            if constexpr (P_DIM == 14) load_pkt14_f32(pkt14, i, xi_loc, wi_loc);
+            else load_pkt16_f32(pkt16, sw_in, i, xi_loc, wi_loc);
         } else {
             const float4* xp = reinterpret_cast<const float4*>(X_f32 + (size_t)i * 16);
             float4 x0 = __ldg(xp + 0), x1 = __ldg(xp + 1), x2 = __ldg(xp + 2), x3 = __ldg(xp + 3);
-            xi[0]=x0.x; xi[1]=x0.y; xi[2]=x0.z; xi[3]=x0.w;
-            xi[4]=x1.x; xi[5]=x1.y; xi[6]=x1.z; xi[7]=x1.w;
-            xi[8]=x2.x; xi[9]=x2.y; xi[10]=x2.z; xi[11]=x2.w;
-            xi[12]=x3.x; xi[13]=x3.y; xi[14]=(P_DIM==16)?x3.z:0.0f; xi[15]=(P_DIM==16)?x3.w:0.0f;
-            wi = __ldg(&sw_in[i]);
+            xi_loc[0]=x0.x; xi_loc[1]=x0.y; xi_loc[2]=x0.z; xi_loc[3]=x0.w;
+            xi_loc[4]=x1.x; xi_loc[5]=x1.y; xi_loc[6]=x1.z; xi_loc[7]=x1.w;
+            xi_loc[8]=x2.x; xi_loc[9]=x2.y; xi_loc[10]=x2.z; xi_loc[11]=x2.w;
+            xi_loc[12]=x3.x; xi_loc[13]=x3.y;
+            xi_loc[14]=(P_DIM==16)?x3.z:0.0f; xi_loc[15]=(P_DIM==16)?x3.w:0.0f;
+            wi_loc = __ldg(&sw_in[i]);
         }
         #pragma unroll
-        for (int c = 0; c < 16; ++c) sXi[la][c] = xi[c];
-        sWi[la] = wi;
+        for (int c = 0; c < 16; ++c) sXi[la][c] = xi_loc[c];
+        sWi[la] = wi_loc;
     }
     __syncwarp();
 
     if (!live) return;
 
+    const float* xi = sXi[la];
     const float wi = sWi[la];
     const float rc2_2 = R2 * R2;
     const float inv_R2 = 1.0f / R2;
-
-    // Keep receiver x_i in SMEM (sXi[la]) to save 14-16 regs/thread -> 0 B stack!
-    const float* xi = sXi[la];
-
-    // Precompute M(Q_i) components once per lane (only 6 floats)
-    const float qi0 = xi[IQ+0], qi1 = xi[IQ+1], qi2 = xi[IQ+2], qi3 = xi[IQ+3], qi4 = xi[IQ+4];
-    const float mi00 =  INV_SQRT2_F * qi0 - INV_SQRT6_F * qi1;
-    const float mi11 = -INV_SQRT2_F * qi0 - INV_SQRT6_F * qi1;
-    const float mi22 =  TWO_ISQRT6_F * qi1;
-    const float mi01 =  INV_SQRT2_F * qi2;
-    const float mi02 =  INV_SQRT2_F * qi3;
-    const float mi12 =  INV_SQRT2_F * qi4;
 
     float bi[P_DIM];
     #pragma unroll
@@ -489,142 +499,170 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
         const int lk = min(max((int)xf, 0), LUT_NI - 1);
         const float fxi = xf - (float)lk;
         const size_t lidx = ((size_t)sym_pair(spi, spj, S) * LUT_NI + lk) * 2;
-        float f0, df0, f1, df1, g0, dg0, g1, dg1;
-        md_eval_h2_lut(__ldg(&lut_h16[lidx + 0]), fxi, f0, df0, f1, df1);
-        md_eval_h2_lut(__ldg(&lut_h16[lidx + 1]), fxi, g0, dg0, g1, dg1);
-        df0 *= inv_du; df1 *= inv_du; dg0 *= inv_du; dg1 *= inv_du;
 
-        float xj[16], wj = 1.0f;
+        // Keep neighbor packet packed in 8 uint32 regs (u0, u1) when FP16_PKT=true to stay <= 80 regs!
+        uint4 pk0 = make_uint4(0u, 0u, 0u, 0u), pk1 = pk0;
+        float wj = 1.0f;
         if constexpr (FP16_PKT) {
-            if constexpr (P_DIM == 14) load_pkt14_f32(pkt14, j, xj, wj);
-            else load_pkt16_f32(pkt16, sw_in, j, xj, wj);
+            if constexpr (P_DIM == 14) {
+                pk0 = __ldg(&pkt14[j].u0);
+                pk1 = __ldg(&pkt14[j].u1);
+                wj  = __uint_as_float(pk1.w);
+            } else {
+                pk0 = __ldg(&pkt16[j].u0);
+                pk1 = __ldg(&pkt16[j].u1);
+                wj  = __ldg(&sw_in[j]);
+            }
         } else {
-            const float4* xp = reinterpret_cast<const float4*>(X_f32 + (size_t)j * 16);
-            float4 x0 = __ldg(xp + 0), x1 = __ldg(xp + 1), x2 = __ldg(xp + 2), x3 = __ldg(xp + 3);
-            xj[0]=x0.x; xj[1]=x0.y; xj[2]=x0.z; xj[3]=x0.w;
-            xj[4]=x1.x; xj[5]=x1.y; xj[6]=x1.z; xj[7]=x1.w;
-            xj[8]=x2.x; xj[9]=x2.y; xj[10]=x2.z; xj[11]=x2.w;
-            xj[12]=x3.x; xj[13]=x3.y; xj[14]=(P_DIM==16)?x3.z:0.0f; xj[15]=(P_DIM==16)?x3.w:0.0f;
             wj = __ldg(&sw_in[j]);
         }
 
+        auto get_xj = [&](int c) -> float {
+            if constexpr (FP16_PKT) {
+                uint32_t w32 = (c < 2) ? pk0.x : ((c < 4) ? pk0.y : ((c < 6) ? pk0.z : ((c < 8) ? pk0.w :
+                               ((c < 10) ? pk1.x : ((c < 12) ? pk1.y : ((c < 14) ? pk1.z : pk1.w))))));
+                float2 f2 = md_u2f2(w32);
+                return (c & 1) ? f2.y : f2.x;
+            } else {
+                return __ldg(&X_f32[(size_t)j * 16 + c]);
+            }
+        };
+
         const float e_ij = (SW_MODE == B2P_SW_ARITH) ? (0.5f * (wi + wj)) : (wi * wj);
-        const float tx = dx * inv_R2, ty = dy * inv_R2, tz = dz * inv_R2;
 
-        // Precompute M(Q_j)
-        const float qj0 = xj[IQ+0], qj1 = xj[IQ+1], qj2 = xj[IQ+2], qj3 = xj[IQ+3], qj4 = xj[IQ+4];
-        const float mj00 =  INV_SQRT2_F * qj0 - INV_SQRT6_F * qj1;
-        const float mj11 = -INV_SQRT2_F * qj0 - INV_SQRT6_F * qj1;
-        const float mj22 =  TWO_ISQRT6_F * qj1;
-        const float mj01 =  INV_SQRT2_F * qj2;
-        const float mj02 =  INV_SQRT2_F * qj3;
-        const float mj12 =  INV_SQRT2_F * qj4;
+        float pair_u = 0.0f;
+        float c_rad  = 0.0f;
 
-        // 1. Even contractions u0, u1 and b_i even updates
-        const float v00 = xi[IV+0]*xj[IV+0] + xi[IV+1]*xj[IV+1] + xi[IV+2]*xj[IV+2];
-        const float v01 = xi[IV+0]*xj[IV+3] + xi[IV+1]*xj[IV+4] + xi[IV+2]*xj[IV+5];
-        const float v10 = xi[IV+3]*xj[IV+0] + xi[IV+4]*xj[IV+1] + xi[IV+5]*xj[IV+2];
-        const float v11 = xi[IV+3]*xj[IV+3] + xi[IV+4]*xj[IV+4] + xi[IV+5]*xj[IV+5];
-        const float qdot = qi0*qj0 + qi1*qj1 + qi2*qj2 + qi3*qj3 + qi4*qj4;
+        // ---- Phase A: Even channels (lut[0] -> f0, df0, f1, df1) ----
+        {
+            float f0, df0, f1, df1;
+            md_eval_h2_lut(__ldg(&lut_h16[lidx + 0]), fxi, f0, df0, f1, df1);
+            df0 *= inv_du; df1 *= inv_du;
 
-        float u[2];
-        #pragma unroll
-        for (int k = 0; k < 2; ++k) {
-            const float fk = (k == 0) ? f0 : f1;
-            const float efk = e_ij * fk;
-            float sk = 0.0f;
-            #pragma unroll
-            for (int a = 0; a < NS; ++a) {
-                float row_j = 0.0f;
+            const float v00 = fmaf(xi[IV+0], get_xj(IV+0), fmaf(xi[IV+1], get_xj(IV+1), xi[IV+2]*get_xj(IV+2)));
+            const float v01 = fmaf(xi[IV+0], get_xj(IV+3), fmaf(xi[IV+1], get_xj(IV+4), xi[IV+2]*get_xj(IV+5)))
+                            + fmaf(xi[IV+3], get_xj(IV+0), fmaf(xi[IV+4], get_xj(IV+1), xi[IV+5]*get_xj(IV+2)));
+            const float v11 = fmaf(xi[IV+3], get_xj(IV+3), fmaf(xi[IV+4], get_xj(IV+4), xi[IV+5]*get_xj(IV+5)));
+            const float qdot = fmaf(xi[IQ+0], get_xj(IQ+0), fmaf(xi[IQ+1], get_xj(IQ+1),
+                               fmaf(xi[IQ+2], get_xj(IQ+2), fmaf(xi[IQ+3], get_xj(IQ+3), xi[IQ+4]*get_xj(IQ+4)))));
+
+            #pragma unroll 1
+            for (int k = 0; k < 2; ++k) {
+                const float fk  = (k == 0) ? f0  : f1;
+                const float dfk = (k == 0) ? df0 : df1;
+                const float efk = e_ij * fk;
+                float uk = 0.0f;
                 #pragma unroll
-                for (int b = 0; b < NS; ++b) row_j = fmaf(d_b2p_P.S[k][a][b], xj[b], row_j);
-                sk = fmaf(xi[a], row_j, sk);
-                bi[a] = fmaf(efk, row_j, bi[a]);
-            }
-            const float vk00 = d_b2p_P.V[k][0][0], vk01 = d_b2p_P.V[k][0][1], vk11 = d_b2p_P.V[k][1][1];
-            sk += vk00 * v00 + vk01 * (v01 + v10) + vk11 * v11 + d_b2p_P.Q[k] * qdot;
-            u[k] = sk;
+                for (int a = 0; a < NS; ++a) {
+                    float rj_s = 0.0f;
+                    #pragma unroll
+                    for (int b = 0; b < NS; ++b) rj_s = fmaf(d_b2p_P.S[k][a][b], get_xj(b), rj_s);
+                    uk = fmaf(xi[a], rj_s, uk);
+                    bi[a] = fmaf(efk, rj_s, bi[a]);
+                }
+                const float vk00 = d_b2p_P.V[k][0][0], vk01 = d_b2p_P.V[k][0][1], vk11 = d_b2p_P.V[k][1][1];
+                uk = fmaf(vk00, v00, fmaf(vk01, v01, fmaf(vk11, v11, fmaf(d_b2p_P.Q[k], qdot, uk))));
+                pair_u = fmaf(uk, fk, pair_u);
+                c_rad  = fmaf(uk, dfk, c_rad);
 
-            #pragma unroll
-            for (int d = 0; d < 3; ++d) {
-                bi[IV + d]     = fmaf(efk, fmaf(vk00, xj[IV+d], vk01 * xj[IV+3+d]), bi[IV + d]);
-                bi[IV + 3 + d] = fmaf(efk, fmaf(vk01, xj[IV+d], vk11 * xj[IV+3+d]), bi[IV + 3 + d]);
+                #pragma unroll
+                for (int d = 0; d < 3; ++d) {
+                    const float xj0d = get_xj(IV+d), xj1d = get_xj(IV+3+d);
+                    bi[IV + d]     = fmaf(efk, fmaf(vk00, xj0d, vk01 * xj1d), bi[IV + d]);
+                    bi[IV + 3 + d] = fmaf(efk, fmaf(vk01, xj0d, vk11 * xj1d), bi[IV + 3 + d]);
+                }
+                const float efq = efk * d_b2p_P.Q[k];
+                #pragma unroll
+                for (int c = 0; c < 5; ++c) bi[IQ + c] = fmaf(efq, get_xj(IQ + c), bi[IQ + c]);
             }
-            const float efq = efk * d_b2p_P.Q[k];
-            bi[IQ+0] = fmaf(efq, qj0, bi[IQ+0]); bi[IQ+1] = fmaf(efq, qj1, bi[IQ+1]);
-            bi[IQ+2] = fmaf(efq, qj2, bi[IQ+2]); bi[IQ+3] = fmaf(efq, qj3, bi[IQ+3]);
-            bi[IQ+4] = fmaf(efq, qj4, bi[IQ+4]);
         }
 
-        // 2. Odd contractions h0[3], h1[3] and b_i odd updates
-        // M(Q_j) * v_{ib} and M(Q_i) * v_{jb}
-        float mj_vi0[3] = {mj00*xi[IV+0]+mj01*xi[IV+1]+mj02*xi[IV+2],
-                           mj01*xi[IV+0]+mj11*xi[IV+1]+mj12*xi[IV+2],
-                           mj02*xi[IV+0]+mj12*xi[IV+1]+mj22*xi[IV+2]};
-        float mj_vi1[3] = {mj00*xi[IV+3]+mj01*xi[IV+4]+mj02*xi[IV+5],
-                           mj01*xi[IV+3]+mj11*xi[IV+4]+mj12*xi[IV+5],
-                           mj02*xi[IV+3]+mj12*xi[IV+4]+mj22*xi[IV+5]};
-        float mi_vj0[3] = {mi00*xj[IV+0]+mi01*xj[IV+1]+mi02*xj[IV+2],
-                           mi01*xj[IV+0]+mi11*xj[IV+1]+mi12*xj[IV+2],
-                           mi02*xj[IV+0]+mi12*xj[IV+1]+mi22*xj[IV+2]};
-        float mi_vj1[3] = {mi00*xj[IV+3]+mi01*xj[IV+4]+mi02*xj[IV+5],
-                           mi01*xj[IV+3]+mi11*xj[IV+4]+mi12*xj[IV+5],
-                           mi02*xj[IV+3]+mi12*xj[IV+4]+mi22*xj[IV+5]};
-        float mj_t[3] = {mj00*tx + mj01*ty + mj02*tz,
-                         mj01*tx + mj11*ty + mj12*tz,
-                         mj02*tx + mj12*ty + mj22*tz};
-        const float vj0_t = xj[IV+0]*tx + xj[IV+1]*ty + xj[IV+2]*tz;
-        const float vj1_t = xj[IV+3]*tx + xj[IV+4]*ty + xj[IV+5]*tz;
+        // ---- Phase B: Odd channels (lut[1] -> g0, dg0, g1, dg1; 0 simultaneous h0/h1 live regs!) ----
+        float ghx = 0.f, ghy = 0.f, ghz = 0.f;
+        {
+            float g0, dg0, g1, dg1;
+            md_eval_h2_lut(__ldg(&lut_h16[lidx + 1]), fxi, g0, dg0, g1, dg1);
+            dg0 *= inv_du; dg1 *= inv_du;
 
-        float h[2][3];
-        #pragma unroll
-        for (int k = 0; k < 2; ++k) {
-            const float gk = (k == 0) ? g0 : g1;
-            const float egk = e_ij * gk;
-            float ci0 = 0.f, ci1 = 0.f, cj0 = 0.f, cj1 = 0.f;
-            #pragma unroll
-            for (int a = 0; a < NS; ++a) {
-                const float c0a = d_b2p_P.C[k][a][0], c1a = d_b2p_P.C[k][a][1];
-                ci0 = fmaf(c0a, xi[a], ci0); ci1 = fmaf(c1a, xi[a], ci1);
-                cj0 = fmaf(c0a, xj[a], cj0); cj1 = fmaf(c1a, xj[a], cj1);
-                bi[a] = fmaf(egk, fmaf(c0a, vj0_t, c1a * vj1_t), bi[a]);
-            }
-            const float dk0 = d_b2p_P.D[k][0], dk1 = d_b2p_P.D[k][1];
-            #pragma unroll
-            for (int al = 0; al < 3; ++al) {
-                h[k][al] = ci0 * xj[IV+al] + ci1 * xj[IV+3+al]
-                         - cj0 * xi[IV+al] - cj1 * xi[IV+3+al]
-                         + dk0 * (mj_vi0[al] - mi_vj0[al])
-                         + dk1 * (mj_vi1[al] - mi_vj1[al]);
-            }
-            // Vector b_i update: egk * (-cj_b * t + dk_b * M(Q_j) t)
-            bi[IV+0] = fmaf(egk, fmaf(dk0, mj_t[0], -cj0 * tx), bi[IV+0]);
-            bi[IV+1] = fmaf(egk, fmaf(dk0, mj_t[1], -cj0 * ty), bi[IV+1]);
-            bi[IV+2] = fmaf(egk, fmaf(dk0, mj_t[2], -cj0 * tz), bi[IV+2]);
-            bi[IV+3] = fmaf(egk, fmaf(dk1, mj_t[0], -cj1 * tx), bi[IV+3]);
-            bi[IV+4] = fmaf(egk, fmaf(dk1, mj_t[1], -cj1 * ty), bi[IV+4]);
-            bi[IV+5] = fmaf(egk, fmaf(dk1, mj_t[2], -cj1 * tz), bi[IV+5]);
+            const float tx = dx * inv_R2, ty = dy * inv_R2, tz = dz * inv_R2;
+            const float vj0_t = fmaf(get_xj(IV+0), tx, fmaf(get_xj(IV+1), ty, get_xj(IV+2) * tz));
+            const float vj1_t = fmaf(get_xj(IV+3), tx, fmaf(get_xj(IV+4), ty, get_xj(IV+5) * tz));
 
-            // Quadrupole b_i update: -egk * sum_b dk_b * d/dQ_i (v_{jb}^T M(Q_i) t)
-            const float vx = dk0 * xj[IV+0] + dk1 * xj[IV+3];
-            const float vy = dk0 * xj[IV+1] + dk1 * xj[IV+4];
-            const float vz = dk0 * xj[IV+2] + dk1 * xj[IV+5];
-            bi[IQ+0] = fmaf(-egk * INV_SQRT2_F,  vx*tx - vy*ty, bi[IQ+0]);
-            bi[IQ+1] = fmaf(-egk, (-INV_SQRT6_F) * (vx*tx + vy*ty) + TWO_ISQRT6_F * (vz*tz), bi[IQ+1]);
-            bi[IQ+2] = fmaf(-egk * INV_SQRT2_F,  vx*ty + vy*tx, bi[IQ+2]);
-            bi[IQ+3] = fmaf(-egk * INV_SQRT2_F,  vx*tz + vz*tx, bi[IQ+3]);
-            bi[IQ+4] = fmaf(-egk * INV_SQRT2_F,  vy*tz + vz*ty, bi[IQ+4]);
+            // Combine scalar-vector odd into gh & c_rad one k at a time (saves 6 regs!)
+            #pragma unroll 1
+            for (int k = 0; k < 2; ++k) {
+                const float gk = (k == 0) ? g0 : g1;
+                const float dgk = (k == 0) ? dg0 : dg1;
+                const float egk = e_ij * gk;
+                float ci0 = 0.f, ci1 = 0.f, cj0 = 0.f, cj1 = 0.f;
+                #pragma unroll
+                for (int a = 0; a < NS; ++a) {
+                    const float c0a = d_b2p_P.C[k][a][0], c1a = d_b2p_P.C[k][a][1];
+                    ci0 = fmaf(c0a, xi[a], ci0); ci1 = fmaf(c1a, xi[a], ci1);
+                    cj0 = fmaf(c0a, get_xj(a), cj0); cj1 = fmaf(c1a, get_xj(a), cj1);
+                    bi[a] = fmaf(egk, fmaf(c0a, vj0_t, c1a * vj1_t), bi[a]);
+                }
+                const float hkx = ci0*get_xj(IV+0) + ci1*get_xj(IV+3) - cj0*xi[IV+0] - cj1*xi[IV+3];
+                const float hky = ci0*get_xj(IV+1) + ci1*get_xj(IV+4) - cj0*xi[IV+1] - cj1*xi[IV+4];
+                const float hkz = ci0*get_xj(IV+2) + ci1*get_xj(IV+5) - cj0*xi[IV+2] - cj1*xi[IV+5];
+                const float hk_t = fmaf(hkx, tx, fmaf(hky, ty, hkz * tz));
+                pair_u = fmaf(gk, hk_t, pair_u);
+                c_rad  = fmaf(dgk, hk_t, c_rad);
+                ghx = fmaf(gk, hkx, ghx); ghy = fmaf(gk, hky, ghy); ghz = fmaf(gk, hkz, ghz);
+
+                bi[IV+0] = fmaf(-egk*cj0, tx, bi[IV+0]); bi[IV+1] = fmaf(-egk*cj0, ty, bi[IV+1]); bi[IV+2] = fmaf(-egk*cj0, tz, bi[IV+2]);
+                bi[IV+3] = fmaf(-egk*cj1, tx, bi[IV+3]); bi[IV+4] = fmaf(-egk*cj1, ty, bi[IV+4]); bi[IV+5] = fmaf(-egk*cj1, tz, bi[IV+5]);
+            }
+
+            // Stream M(Q_j)*v_{ib} - M(Q_i)*v_{jb} directly into weighted (pair_u, c_rad, gh)!
+            {
+                const float gd0  = fmaf(g0,  d_b2p_P.D[0][0], g1  * d_b2p_P.D[1][0]);
+                const float dgd0 = fmaf(dg0, d_b2p_P.D[0][0], dg1 * d_b2p_P.D[1][0]);
+                const float gd1  = fmaf(g0,  d_b2p_P.D[0][1], g1  * d_b2p_P.D[1][1]);
+                const float dgd1 = fmaf(dg0, d_b2p_P.D[0][1], dg1 * d_b2p_P.D[1][1]);
+
+                float ax, ay, az, bx, by, bz;
+                mq_mul_v(get_xj(IQ+0), get_xj(IQ+1), get_xj(IQ+2), get_xj(IQ+3), get_xj(IQ+4),
+                         xi[IV+0], xi[IV+1], xi[IV+2], ax, ay, az);
+                mq_mul_v(xi[IQ+0], xi[IQ+1], xi[IQ+2], xi[IQ+3], xi[IQ+4],
+                         get_xj(IV+0), get_xj(IV+1), get_xj(IV+2), bx, by, bz);
+                ax -= bx; ay -= by; az -= bz;
+                const float dt0 = fmaf(ax, tx, fmaf(ay, ty, az * tz));
+                pair_u = fmaf(gd0, dt0, pair_u); c_rad = fmaf(dgd0, dt0, c_rad);
+                ghx = fmaf(gd0, ax, ghx); ghy = fmaf(gd0, ay, ghy); ghz = fmaf(gd0, az, ghz);
+
+                mq_mul_v(get_xj(IQ+0), get_xj(IQ+1), get_xj(IQ+2), get_xj(IQ+3), get_xj(IQ+4),
+                         xi[IV+3], xi[IV+4], xi[IV+5], ax, ay, az);
+                mq_mul_v(xi[IQ+0], xi[IQ+1], xi[IQ+2], xi[IQ+3], xi[IQ+4],
+                         get_xj(IV+3), get_xj(IV+4), get_xj(IV+5), bx, by, bz);
+                ax -= bx; ay -= by; az -= bz;
+                const float dt1 = fmaf(ax, tx, fmaf(ay, ty, az * tz));
+                pair_u = fmaf(gd1, dt1, pair_u); c_rad = fmaf(dgd1, dt1, c_rad);
+                ghx = fmaf(gd1, ax, ghx); ghy = fmaf(gd1, ay, ghy); ghz = fmaf(gd1, az, ghz);
+
+                mq_mul_v(get_xj(IQ+0), get_xj(IQ+1), get_xj(IQ+2), get_xj(IQ+3), get_xj(IQ+4),
+                         tx, ty, tz, ax, ay, az);
+                const float ed0 = e_ij * gd0;
+                const float ed1 = e_ij * gd1;
+                bi[IV+0] = fmaf(ed0, ax, bi[IV+0]); bi[IV+1] = fmaf(ed0, ay, bi[IV+1]); bi[IV+2] = fmaf(ed0, az, bi[IV+2]);
+                bi[IV+3] = fmaf(ed1, ax, bi[IV+3]); bi[IV+4] = fmaf(ed1, ay, bi[IV+4]); bi[IV+5] = fmaf(ed1, az, bi[IV+5]);
+
+                const float vx = fmaf(ed0, get_xj(IV+0), ed1 * get_xj(IV+3));
+                const float vy = fmaf(ed0, get_xj(IV+1), ed1 * get_xj(IV+4));
+                const float vz = fmaf(ed0, get_xj(IV+2), ed1 * get_xj(IV+5));
+                bi[IQ+0] = fmaf(-INV_SQRT2_F,  vx*tx - vy*ty, bi[IQ+0]);
+                bi[IQ+1] = fmaf(-1.0f, (-INV_SQRT6_F) * (vx*tx + vy*ty) + TWO_ISQRT6_F * (vz*tz), bi[IQ+1]);
+                bi[IQ+2] = fmaf(-INV_SQRT2_F,  vx*ty + vy*tx, bi[IQ+2]);
+                bi[IQ+3] = fmaf(-INV_SQRT2_F,  vx*tz + vz*tx, bi[IQ+3]);
+                bi[IQ+4] = fmaf(-INV_SQRT2_F,  vy*tz + vz*ty, bi[IQ+4]);
+            }
         }
 
-        const float h0_t = h[0][0]*tx + h[0][1]*ty + h[0][2]*tz;
-        const float h1_t = h[1][0]*tx + h[1][1]*ty + h[1][2]*tz;
-        const float pair_u = u[0]*f0 + u[1]*f1 + g0*h0_t + g1*h1_t;
         wbar = fmaf((SW_MODE == B2P_SW_ARITH) ? 0.5f : wj, pair_u, wbar);
-
-        const float c_rad = 2.0f * (u[0]*df0 + u[1]*df1 + h0_t*dg0 + h1_t*dg1);
-        const float gx = e_ij * (c_rad * dx + inv_R2 * (g0 * h[0][0] + g1 * h[1][0]));
-        const float gy = e_ij * (c_rad * dy + inv_R2 * (g0 * h[0][1] + g1 * h[1][1]));
-        const float gz = e_ij * (c_rad * dz + inv_R2 * (g0 * h[0][2] + g1 * h[1][2]));
+        const float cr2 = 2.0f * c_rad;
+        const float gx = e_ij * fmaf(cr2, dx, inv_R2 * ghx);
+        const float gy = e_ij * fmaf(cr2, dy, inv_R2 * ghy);
+        const float gz = e_ij * fmaf(cr2, dz, inv_R2 * ghz);
         fx += gx; fy += gy; fz += gz;
 
         if constexpr (DO_VIRIAL) {
