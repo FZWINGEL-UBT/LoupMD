@@ -1,0 +1,141 @@
+# Loup-F Gate 1 — Native CUDA Trainer, Ridge diagnostic & Hybrid Protocol
+
+Pure C++/CUDA, blocked SOAP. Zero PyTorch. Binaries (Makefile, `ARCH ?= sm_120`, override e.g. `ARCH=sm_89`):
+
+| Binary | Build | Role |
+|---|---|---|
+| `bin/loup_f_train` | FP32 trainer | Gate-1 training / strict checkpoint evaluation / hybrid transfer |
+| `bin/loup_f_train_f64` | `-DLOUPF_F64` | FP64 gradcheck suite + FP64 trainer |
+| `bin/gate1a_ridge` | FP32 ridge diagnostic | P16+coll nested-feature ridge screen (separate owner; see its `--help`) |
+
+```bash
+make -C tools/loup_f_gate1 ARCH=sm_120        # WSL only; git only from Git Bash
+```
+
+Local RTX 5060 Ti rule: **every** GPU process runs under
+`python3 /mnt/d/Margraf/FastMACE/tools/ci/local_gpu.py run --purpose "..." --wait-minutes 240 -- <cmd>`
+(check `--cpu-only` before heavy local CPU). No local timings/VRAM claims — the trainer prints
+wall-times only with opt-in `--timing` (off by default).
+
+## Modes (`loup_f_train[_f64]`; `--help` prints the same summary)
+
+| Mode | Invocation | Behaviour |
+|---|---|---|
+| Gradcheck | `--gradcheck` (FP64 binary, no other flags) | 5-case FP64 FD/O(3)/Newton-III suite |
+| Selftest | `--selftest` (no other flags) | Targeted regressions: CLI strictness, extxyz malformed/unwrapped, exactly-once weighting, swapped head/species-order transfer, freeze-S1 identity + live updates, NaN-metric rejection |
+| Smoke | `--smoke` | **Only** mode using synthetic data. Trains, checkpoint reload parity, Gate0A parity, Stage-B freeze/clone sub-test. Default save paths `smoke_test.loupf`/`smoke_best.loupf` are refused if they already exist (pass explicit new paths to override) |
+| Fresh train | `--train-head …` (+ optional `--valid-head/--test-head`) | Dataset-defined vocab; standardization + per-head e0 fitted on train; scale = `--scale` or train force RMS |
+| Hybrid transfer | `--init-trunk CKPT --init-head dst=src` | Target vocab from datasets; transfer by Z and head **name** (see below) |
+| Checkpoint eval | `--load-ckpt CKPT --valid-head/--test-head …` (no `--epochs`, or `--epochs 0`) | **Eval-only**: checkpoint vocab+geometry read **before** datasets; EMA metrics at loaded weights; no writes |
+| Resume | `--load-ckpt CKPT --epochs N>0 --train-head …` | Continues training from checkpoint (checkpoint config still governs architecture/geometry; `--freeze-s1` may be reset) |
+
+Strict CLI: unknown flags, missing values, duplicate singletons, non-finite/out-of-range numbers
+and invalid combinations are hard errors (exit 1 + usage). Nothing is silently ignored or defaulted
+to synthetic data.
+
+## Exact CLI config names
+
+Datasets/heads (all repeatable; the **same head name may repeat across files**, e.g. 3 teacher heads × 6 files):
+
+```
+--train-head NAME=PATH   --valid-head NAME=PATH   --test-head NAME=PATH
+--head-weight NAME=W     --init-head DST=SRC      --lmax-z Z=L   (L in {2,3,4})
+--load-ckpt PATH         --init-trunk PATH
+--save-ckpt PATH         --save-best PATH         --check-gate0a-parity
+--smoke                  --selftest               --gradcheck    --timing   --help
+```
+
+Architecture/geometry (rejected with `--load-ckpt`; `--scale` also rejected with `--init-trunk`):
+
+```
+--s1-kind {0,1,2}  --s1-regime {0,1,2}  --p-dim {0,8,14,16}  --sw-mode {0,1,2}   --coll {0,1}
+--tail-k 0..8      --tail-rc R          --basis-r2 {0,1}      --warp1 X  --warp2 X
+--zbl {0,1}        --rc1 R              --rc2 R
+--k2 1..6          --H1 1..64           --H-exp N             --freeze-s1 {0,1}
+```
+
+Kernel-array bounds behind `--H1`/`--k2`: the S1 atom kernels use local arrays `h1[64]`,
+`dh1_pre[64]`, `hat_h1[64]` (⇒ `H1 ≤ 64`) and projection arrays `V1[3][6]`, `Q1[5][6]`, `O1[7][6]`
+(⇒ `k2 ≤ 6`).
+
+Training: `--epochs N --batch N --eval-every N --lr X --lr-final X --beta1 X --beta2 X --ema X
+--soap-lr-mult X --soap-refresh N --wd X --wE X --wF X --wS X --seed N --scale X`
+(defaults: epochs 30, batch 4, lr 1e-2→1e-4 cosine+warmup, β=0.995/0.995 SOAP, ema 0.98,
+wE/wF/wS = 1/20/5, seed 42).
+
+## Hybrid workflow (Stage A teacher → Stage B DFT head)
+
+```bash
+# Stage A — teacher supermodel (repeatable heads/files; separate metrics per head are printed)
+loup_f_train --train-head teacher=<TRAIN.xyz> \
+             --valid-head teacher=<VALID.xyz> \
+             --save-ckpt stageA.loupf --epochs <N> <arch flags>
+
+# Stage B — new DFT head cloned explicitly from the teacher head; source scale/mu/istd,
+# shared-species weights and compatible S2/coll/tail are preserved by the transfer.
+loup_f_train --train-head dft=<DFT_TRAIN.xyz> \
+             --valid-head dft=<DFT_VALID.xyz> \
+             --init-trunk stageA.loupf --init-head dft=teacher \
+             --epochs <N> <same arch flags as Stage A, e.g. --freeze-s1 1>
+
+# Optional Stage-B variant: keep a little teacher data in the loss (no teacher val needed;
+# a train-only head never requires a matching valid file):
+loup_f_train --train-head dft=<DFT_TRAIN.xyz> --train-head teacher=<TEACHER_TRAIN.xyz> \
+             --head-weight teacher=0.15 \
+             --valid-head dft=<DFT_VALID.xyz> \
+             --init-trunk stageA.loupf --init-head dft=teacher --epochs <N> <arch flags>
+```
+
+Transfer semantics (`init_trunk_from_ckpt`, LOUPFV3):
+- Species matched **by Z** (lmax must agree), heads matched **by exact name**; a head that exists
+  only in the target (e.g. `dft`) keeps its fresh init **unless** `--init-head dft=teacher` clones
+  the named source head — there is no silent head-0 clone and no index-based reordering
+  (covered by `--selftest` with swapped head *and* species order).
+- Source `mu1/istd1` standardization and output `scale` are copied, so shared-species function is
+  preserved even when the new labels have a different scale. `--scale` with `--init-trunk` is
+  therefore rejected. Per-head `e0` is **separately fitted** on the target train frames
+  (including the new DFT head) and is not overwritten by the transfer.
+- Compatible Stage-2 (`theta_tm`, emitters, switch), collective (`chi/W_coll/G_coll`) and pair
+  tail (`W_tail`) transfer when both sides enable them with matching geometry; mismatches reject.
+- `--freeze-s1 1`: Stage-1 trunk blocks (radial/basis/mix/gates, `ez`, projections, `W1`, `b1`)
+  are not registered with the optimizer and stay bit-identical (live + EMA). Expert branch
+  (`W_exp/b_exp/u_exp`), **all** head readouts (`u_head`, incl. the new head), Stage-2, collective
+  and tail still update. `--selftest` and `--smoke` verify both halves.
+
+Strict `--load-ckpt` evaluation: the checkpoint is loaded before any dataset/edge is read; its
+vocab (species by Z, heads by name, e0, lmax) and geometry govern. Valid/test files must only
+contain species/heads present in the checkpoint. Architecture flags, `--lmax-z`, `--head-weight`,
+`--scale`, training flags and save flags are rejected in eval mode instead of being ignored.
+
+## Metrics (aggregation contract)
+
+- Reported weights: **EMA** for valid/test/best. Epoch-0 line uses init/live weights.
+- Per-component force RMSE (meV/Å), energy RMSE per atom (meV/atom), stress RMSE over the 6 Voigt
+  components (meV/Å³). Any NaN/Inf prediction, reference or metric aborts with an error.
+- Final-epoch line keeps the stable format (aggregators may parse it):
+  `[Epoch N] loss=… | Tr(E=… F=…) Va(E=… F=… S=…) [*BEST*]`
+  Per-head `Valid/Test Head[<name>]: …` lines follow when there is more than one head.
+- `Va(…)` is printed **only** for a real `--valid-head` set. Without one, the line shows
+  `Va(E=- F=- S=-)` and best-tracking is labelled `*TRAIN-BEST*` (train is never called validation);
+  `--save-best` (best **valid**-F EMA checkpoint) requires a valid set.
+- Test metrics use the best-valid EMA (`[Test @ Best EMA ep=N] …`), or the loaded EMA in eval mode.
+
+## Data contract & caveats
+
+- ExtXYZ: strict parsing (bad counts/species/positions/forces/pbc/singular cells, truncated or
+  empty files reject). Header `weight=` (frame) × `--head-weight` (head) is applied **exactly
+  once** (`frame.weight = head_w × frame_w`); the loss uses `frame.weight` only.
+- Every frame needs ≥1 label (E/F/S). Train needs F labels if `wF>0`, E if `wE>0`, S somewhere if
+  `wS>0` (use `--wS 0` for molecule-only data). Every provided valid/test set needs force labels.
+- Valid/test species and heads must already exist in the train (or checkpoint) vocab — unseen
+  Z/head is an error, never silently added.
+- Gate0A parity (`--check-gate0a-parity`, auto in `--smoke`): requires `p_dim=14`, switch prod/arith,
+  a frame with Stage-2 edges, representable 27-shift edges (coords unwrapped by more than one cell
+  reject — wrap into the home cell first), and a finite FP16 LUT. `W6/V` mismatch is part of the
+  pass criterion (tol 1e-2). Any failure is fatal (exit 1), never a silent skip.
+- FP64 SOAP: dynamic shared memory `smem_a = 2·64·68·8 = 69632 B` exceeds the 48 KiB default;
+  `cudaFuncSetAttribute(..., cudaFuncAttributeMaxDynamicSharedMemorySize, …)` opt-in is set for
+  `k_soap_a`, `k_soap_ap` and `k_soap_eig` (FP32 large-d eig: 66048 B) in `common/loup_f_soap.cuh`.
+- Checkpoints are LOUPFV3 binary (named heads + head weights + e0 + full config); save paths must
+  differ from load/init sources. `--save-ckpt` writes final live+EMA; `--save-best` overwrites on
+  each valid-F improvement.

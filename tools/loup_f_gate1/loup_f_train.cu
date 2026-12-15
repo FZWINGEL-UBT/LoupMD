@@ -1,0 +1,2103 @@
+// ============================================================================
+// loup_f_train.cu — Loup-F v2 Native Pure-CUDA Blocked-SOAP End-to-End Trainer,
+// FP64 Exhaustive Gradcheck Suite, and Gate 0A FP16-LUT Export Parity Verifier.
+//
+// Compile:
+//   FP32 trainer:   nvcc -O3 -std=c++17 -arch=sm_XX loup_f_train.cu -o bin/loup_f_train
+//   FP64 gradcheck: nvcc -O3 -std=c++17 -arch=sm_XX -DLOUPF_F64 loup_f_train.cu -o bin/loup_f_train_f64
+//
+// Modes (exact CLI in README.md; --help prints the same summary):
+//   --gradcheck            FP64 FD gradcheck + O(3) + Newton-III suite (FP64 binary only)
+//   --selftest             Targeted regressions: CLI strictness, head-order transfer,
+//                          freeze-S1 identity, exactly-once head/frame weighting,
+//                          extxyz malformed/unwrapped handling, NaN metric rejection
+//   --smoke                Synthetic end-to-end smoke (ONLY mode that uses synthetic data)
+//   --train-head N=PATH    Training ExtXYZ sets (repeatable; same head may repeat per file)
+//   --valid-head N=PATH    Validation ExtXYZ sets (repeatable; defines real valid metrics)
+//   --test-head N=PATH     Test ExtXYZ sets (repeatable; evaluated at best-valid EMA)
+//   --load-ckpt PATH       Strict checkpoint evaluation (vocab+geometry from ckpt, read
+//                          BEFORE datasets). Eval-only unless --epochs N>0 is explicit
+//                          (resume training; checkpoint config still governs geometry)
+//   --init-trunk PATH      Transfer trunk by Z / head NAME into the dataset-defined
+//                          target vocab; clone a NEW head only via --init-head dst=src
+// ============================================================================
+
+#include "loup_f_model.cuh"
+#include "../loup_f_gate0/gate0a/b2p14_kernels.cuh"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <set>
+#include <string>
+#include <vector>
+
+using namespace loup_f_g1;
+
+#ifdef LOUPF_F64
+using TrainReal = double;
+#else
+using TrainReal = float;
+#endif
+
+// ============================================================================
+// 1. Evaluation Metrics & Gate 0A Export Parity Helper
+// ============================================================================
+struct EvalMetrics {
+    double e_rmse_mev_at = 0.0;
+    double f_rmse_mev_a  = 0.0;
+    double s_rmse_mev_a3 = 0.0;
+    int n_e = 0, n_f = 0, n_s = 0;
+};
+
+struct PerHeadEval {
+    EvalMetrics overall;
+    std::vector<EvalMetrics> by_head;
+    bool finite_ok = true; // false if any prediction/reference/metric is NaN or Inf
+};
+
+template <typename Real>
+PerHeadEval evaluate_frames_chunked(
+    LoupFModel<Real>& model, const std::vector<Frame>& frames, const Real* P_ptr,
+    DevBatch<Real>& batch, int chunk_sz = 32)
+{
+    PerHeadEval out;
+    const int H = std::max(1, model.vocab.n_heads);
+    out.by_head.resize(H);
+    double se = 0.0, sf = 0.0, ss = 0.0;
+    std::vector<double> h_se(H, 0.0), h_sf(H, 0.0), h_ss(H, 0.0);
+    if (frames.empty()) return out;
+
+    std::vector<Real> hE, hF, hW, hEref, hFref, hSref;
+    for (size_t b0 = 0; b0 < frames.size(); b0 += (size_t)chunk_sz) {
+        size_t b1 = std::min(frames.size(), b0 + (size_t)chunk_sz);
+        std::vector<const Frame*> ptrs;
+        ptrs.reserve(b1 - b0);
+        for (size_t b = b0; b < b1; ++b) ptrs.push_back(&frames[b]);
+        batch.upload(ptrs, model.vocab);
+        model.eval_primal(batch, P_ptr, true, false);
+        LFG1_CUDA_CHECK(cudaDeviceSynchronize());
+
+        hE.resize(batch.B); hF.resize(3 * batch.N); hW.resize(6 * batch.B);
+        hEref.resize(batch.B); hFref.resize(3 * batch.N); hSref.resize(6 * batch.B);
+        LFG1_CUDA_CHECK(cudaMemcpy(hE.data(), model.d_E, batch.B * sizeof(Real), cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaMemcpy(hF.data(), model.d_F, 3 * batch.N * sizeof(Real), cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaMemcpy(hW.data(), model.d_W6, 6 * batch.B * sizeof(Real), cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaMemcpy(hEref.data(), batch.fr_Eref, batch.B * sizeof(Real), cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaMemcpy(hFref.data(), batch.at_Fref, 3 * batch.N * sizeof(Real), cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaMemcpy(hSref.data(), batch.fr_Sref, 6 * batch.B * sizeof(Real), cudaMemcpyDeviceToHost));
+
+        int a_off = 0;
+        for (int b = 0; b < batch.B; ++b) {
+            const Frame& fr = *ptrs[b];
+            int hd = std::max(0, std::min(H - 1, fr.head_id));
+            if (fr.has_E) {
+                double de = ((double)hE[b] - (double)hEref[b]) / fr.n;
+                if (!std::isfinite(de) || !std::isfinite((double)hE[b]) || !std::isfinite((double)hEref[b]))
+                    out.finite_ok = false;
+                se += de * de; ++out.overall.n_e;
+                h_se[hd] += de * de; ++out.by_head[hd].n_e;
+            }
+            if (fr.has_F) {
+                for (int i = 0; i < 3 * fr.n; ++i) {
+                    double df = (double)hF[3*a_off + i] - (double)hFref[3*a_off + i];
+                    if (!std::isfinite(df)) out.finite_ok = false;
+                    sf += df * df; ++out.overall.n_f;
+                    h_sf[hd] += df * df; ++out.by_head[hd].n_f;
+                }
+            }
+            if (fr.has_S && fr.vol > 1e-9) {
+                for (int k = 0; k < 6; ++k) {
+                    double ds = ((double)hW[6*b + k] - (double)hSref[6*b + k]) / fr.vol;
+                    if (!std::isfinite(ds)) out.finite_ok = false;
+                    ss += ds * ds; ++out.overall.n_s;
+                    h_ss[hd] += ds * ds; ++out.by_head[hd].n_s;
+                }
+            }
+            a_off += fr.n;
+        }
+    }
+    auto finish = [](EvalMetrics& m, double e, double f, double s) {
+        if (m.n_e > 0) m.e_rmse_mev_at = 1000.0 * std::sqrt(e / m.n_e);
+        if (m.n_f > 0) m.f_rmse_mev_a  = 1000.0 * std::sqrt(f / m.n_f);
+        if (m.n_s > 0) m.s_rmse_mev_a3 = 1000.0 * std::sqrt(s / m.n_s);
+    };
+    finish(out.overall, se, sf, ss);
+    for (int h = 0; h < H; ++h) finish(out.by_head[h], h_se[h], h_sf[h], h_ss[h]);
+    if (!std::isfinite(se) || !std::isfinite(sf) || !std::isfinite(ss) ||
+        !std::isfinite(out.overall.e_rmse_mev_at) || !std::isfinite(out.overall.f_rmse_mev_a) ||
+        !std::isfinite(out.overall.s_rmse_mev_a3))
+        out.finite_ok = false;
+    return out;
+}
+
+static void print_per_head(const char* split, const PerHeadEval& ev, const Vocab& vocab) {
+    if (vocab.n_heads <= 1) return;
+    for (int h = 0; h < vocab.n_heads; ++h) {
+        const auto& m = ev.by_head[h];
+        if (m.n_e == 0 && m.n_f == 0) continue;
+        std::printf("  %s Head[%s]: E=%.2f meV/at  F=%.2f meV/A  S=%.3f meV/A^3 (nE=%d)\n",
+                    split, vocab.head_names[h].c_str(), m.e_rmse_mev_at, m.f_rmse_mev_a, m.s_rmse_mev_a3, m.n_e);
+    }
+}
+
+// Host helpers for Gate0A parity (also exercised by --selftest):
+// Exact 27-shift encoding: given the RAW displacement r_j - r_i and the CSR edge
+// displacement (raw + true lattice shift), returns the shift-table code only if
+// raw + shift reproduces the CSR displacement within tol; NEVER a nearest shift.
+static int gate0a_shift_code(double raw_dx, double raw_dy, double raw_dz,
+                             double csr_dx, double csr_dy, double csr_dz,
+                             const std::vector<float4>& shifts27, double tol, double* err_out) {
+    int best_sc = -1;
+    double best_err = 1e300;
+    for (int sc = 0; sc < 27 && sc < (int)shifts27.size(); ++sc) {
+        double ex = std::fabs((raw_dx + (double)shifts27[sc].x) - csr_dx);
+        double ey = std::fabs((raw_dy + (double)shifts27[sc].y) - csr_dy);
+        double ez = std::fabs((raw_dz + (double)shifts27[sc].z) - csr_dz);
+        double err = ex + ey + ez;
+        if (err < best_err) { best_err = err; best_sc = sc; }
+    }
+    if (err_out) *err_out = best_err;
+    return (best_sc >= 0 && best_err <= tol) ? best_sc : -1;
+}
+
+// True iff every FP16 half packed in the LUT is finite (rejects inf/nan cubic bins).
+static bool gate0a_lut_all_finite_h16(const std::vector<uint4>& lut) {
+    for (const uint4& u : lut) {
+        uint32_t words[4] = {u.x, u.y, u.z, u.w};
+        for (int w = 0; w < 4; ++w) {
+            for (int h = 0; h < 2; ++h) {
+                uint16_t u16 = (uint16_t)((words[w] >> (16 * h)) & 0xffffu);
+                // FP16 inf/nan iff biased exponent is all ones (0x7c00)
+                if ((u16 & 0x7c00u) == 0x7c00u) return false;
+                __half hv = *reinterpret_cast<__half*>(&u16);
+                if (!std::isfinite((double)__half2float(hv))) return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Verify exact inference parity between LoupFModel Stage 2 and Gate 0A k_b2p_simt<14, LPA=8> (FP16 packet + FP16-cubic LUT).
+// FAILS (returns false) on: unsupported config (p_dim != 14 or sw_mode none), a frame
+// with no Stage-2 edges, non-finite packet/X/w, an LUT of wrong size or with non-finite
+// FP16 bins, any CSR edge whose shift is not representable in the 27-shift table, any
+// non-finite reference/Gate0A output, or W6/V mismatch beyond tolerance. No silent skip.
+template <typename Real>
+bool verify_gate0a_parity(LoupFModel<Real>& model, const Frame& fr, const Real* P_ptr) {
+    if (model.cfg.p_dim != 14 || model.cfg.sw_mode == SW_NONE) {
+        std::printf("[Gate0A Parity] FAIL unsupported config p_dim=%d sw_mode=%d (requires p_dim=14, sw_mode in {1=prod,2=arith})\n",
+                    model.cfg.p_dim, model.cfg.sw_mode);
+        return false;
+    }
+    if (fr.n <= 0) {
+        std::printf("[Gate0A Parity] FAIL empty frame\n");
+        return false;
+    }
+    std::vector<const Frame*> one = {&fr};
+    DevBatch<Real> batch;
+    batch.upload(one, model.vocab);
+    if (batch.E2 <= 0) {
+        std::printf("[Gate0A Parity] FAIL frame has no Stage-2 edges (E2=0); parity undefined, refusing zero-block launch\n");
+        batch.free_all();
+        return false;
+    }
+    model.eval_primal(batch, P_ptr, true, false);
+    LFG1_CUDA_CHECK(cudaDeviceSynchronize());
+
+    // Extract Stage-1 packet X[N, 16] and switch w[N] (must be finite before FP16 packing)
+    std::vector<Real> hX((size_t)fr.n * 16), hw(fr.n);
+    LFG1_CUDA_CHECK(cudaMemcpy(hX.data(), model.d_X, hX.size() * sizeof(Real), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(hw.data(), model.d_w, hw.size() * sizeof(Real), cudaMemcpyDeviceToHost));
+    for (size_t k = 0; k < hX.size(); ++k)
+        if (!std::isfinite((double)hX[k])) { std::printf("[Gate0A Parity] FAIL non-finite Stage-1 packet\n"); batch.free_all(); return false; }
+    for (int i = 0; i < fr.n; ++i)
+        if (!std::isfinite((double)hw[i])) { std::printf("[Gate0A Parity] FAIL non-finite switch w\n"); batch.free_all(); return false; }
+
+    // Reference Stage-2 ONLY (E2, direct F2, b_i, wbar_i, W6) via model's exact Stage-2 kernel
+    Real *d_E2_ref = nullptr, *d_F2_ref = nullptr, *d_hX_ref = nullptr, *d_hw_ref = nullptr, *d_W6_ref = nullptr, *d_one = nullptr;
+    LFG1_CUDA_CHECK(cudaMalloc(&d_E2_ref, sizeof(Real)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_F2_ref, 3 * fr.n * sizeof(Real)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_hX_ref, 16 * fr.n * sizeof(Real)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_hw_ref, fr.n * sizeof(Real)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_W6_ref, 6 * sizeof(Real)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_one, sizeof(Real)));
+    auto free_refs = [&]() {
+        cudaFree(d_E2_ref); cudaFree(d_F2_ref); cudaFree(d_hX_ref);
+        cudaFree(d_hw_ref); cudaFree(d_W6_ref); cudaFree(d_one);
+    };
+    Real one_val = Real(1);
+    LFG1_CUDA_CHECK(cudaMemcpy(d_one, &one_val, sizeof(Real), cudaMemcpyHostToDevice));
+    LFG1_CUDA_CHECK(cudaMemset(d_E2_ref, 0, sizeof(Real)));
+    LFG1_CUDA_CHECK(cudaMemset(d_F2_ref, 0, 3 * fr.n * sizeof(Real)));
+    LFG1_CUDA_CHECK(cudaMemset(d_hX_ref, 0, 16 * fr.n * sizeof(Real)));
+    LFG1_CUDA_CHECK(cudaMemset(d_hw_ref, 0, fr.n * sizeof(Real)));
+    LFG1_CUDA_CHECK(cudaMemset(d_W6_ref, 0, 6 * sizeof(Real)));
+
+    const int e2_blks = (batch.E2 + 127) / 128; // >= 1 because E2 > 0 checked above
+    k_g1_s2_b2p_fwd_bwd<Real><<<e2_blks, 128>>>(
+        model.cfg, batch.E2, false, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
+        batch.atom_sp, P_ptr, nullptr, nullptr, model.d_X, model.d_w,
+        nullptr, d_E2_ref, nullptr, nullptr, nullptr, nullptr, nullptr);
+    k_g1_s2_b2p_fwd_bwd<Real><<<e2_blks, 128>>>(
+        model.cfg, batch.E2, true, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
+        batch.atom_sp, P_ptr, nullptr, nullptr, model.d_X, model.d_w,
+        d_one, nullptr, d_hX_ref, d_hw_ref, d_F2_ref, d_W6_ref, nullptr);
+    LFG1_CUDA_CHECK(cudaDeviceSynchronize());
+
+    Real ref_E2 = 0;
+    std::vector<Real> ref_F2(3 * fr.n), ref_hX(16 * fr.n), ref_hw(fr.n), ref_W6(6);
+    LFG1_CUDA_CHECK(cudaMemcpy(&ref_E2, d_E2_ref, sizeof(Real), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(ref_F2.data(), d_F2_ref, 3 * fr.n * sizeof(Real), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(ref_hX.data(), d_hX_ref, 16 * fr.n * sizeof(Real), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(ref_hw.data(), d_hw_ref, fr.n * sizeof(Real), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(ref_W6.data(), d_W6_ref, 6 * sizeof(Real), cudaMemcpyDeviceToHost));
+    bool ref_finite = std::isfinite((double)ref_E2);
+    for (Real v : ref_F2) ref_finite = ref_finite && std::isfinite((double)v);
+    for (Real v : ref_hX) ref_finite = ref_finite && std::isfinite((double)v);
+    for (Real v : ref_hw) ref_finite = ref_finite && std::isfinite((double)v);
+    for (Real v : ref_W6) ref_finite = ref_finite && std::isfinite((double)v);
+    if (!ref_finite) {
+        std::printf("[Gate0A Parity] FAIL non-finite Stage-2 reference output\n");
+        free_refs(); batch.free_all();
+        return false;
+    }
+
+    // Export Stage-2 parameters + FP16-cubic LUTs to Gate 0A; validate the LUT before use
+    loup_f::B2PParamsF32 g0_P{};
+    std::vector<uint4> g0_lut;
+    model.export_stage2_to_gate0a(P_ptr, g0_P, g0_lut);
+    const size_t lut_expected = (size_t)model.cfg.n_pairs * (size_t)loup_f::LUT_NI * 2;
+    if (g0_lut.size() != lut_expected || !gate0a_lut_all_finite_h16(g0_lut)) {
+        std::printf("[Gate0A Parity] FAIL invalid LUT (size=%zu expected=%zu, all_finite=%d)\n",
+                    g0_lut.size(), lut_expected, (int)gate0a_lut_all_finite_h16(g0_lut));
+        free_refs(); batch.free_all();
+        return false;
+    }
+    LFG1_CUDA_CHECK(cudaMemcpyToSymbol(loup_f::d_b2p_P, &g0_P, sizeof(g0_P)));
+
+    // Pack B2P14Packet (32 B FP16 + byte-28 FP32 switch); FP16-rounded values must stay finite
+    std::vector<loup_f::B2P14Packet> h_pkt(fr.n);
+    std::vector<float4> h_pos(fr.n);
+    for (int i = 0; i < fr.n; ++i) {
+        double x14[14];
+        for (int c = 0; c < 14; ++c) x14[c] = (double)hX[(size_t)i * 16 + c];
+        double x_deq[14] = {};
+        h_pkt[i] = loup_f::pack_b2p14_host(x14, (double)hw[i], x_deq);
+        for (int c = 0; c < 14; ++c) {
+            if (!std::isfinite(x_deq[c])) {
+                std::printf("[Gate0A Parity] FAIL non-finite FP16 packet component (atom %d)\n", i);
+                free_refs(); batch.free_all();
+                return false;
+            }
+        }
+        h_pos[i] = make_float4((float)fr.pos[3*i+0], (float)fr.pos[3*i+1], (float)fr.pos[3*i+2],
+                               loup_f::host_uint_as_float((uint32_t)fr.sp[i]));
+    }
+
+    // Build 27-shift table for Gate 0A CSR encoding. Edges whose true lattice
+    // shift is outside {-1,0,1}^3 (e.g. unwrapped coords >1 cell out) are NOT
+    // representable: reject instead of silently using the nearest shift.
+    std::vector<float4> h_shifts(27, make_float4(0, 0, 0, 0));
+    if (fr.pbc[0] || fr.pbc[1] || fr.pbc[2]) {
+        for (int sx = -1; sx <= 1; ++sx)
+            for (int sy = -1; sy <= 1; ++sy)
+                for (int sz = -1; sz <= 1; ++sz) {
+                    int sc = (sx + 1) * 9 + (sy + 1) * 3 + (sz + 1);
+                    h_shifts[sc] = make_float4(
+                        (float)((fr.pbc[0] ? sx : 0)*fr.cell[0] + (fr.pbc[1] ? sy : 0)*fr.cell[3] + (fr.pbc[2] ? sz : 0)*fr.cell[6]),
+                        (float)((fr.pbc[0] ? sx : 0)*fr.cell[1] + (fr.pbc[1] ? sy : 0)*fr.cell[4] + (fr.pbc[2] ? sz : 0)*fr.cell[7]),
+                        (float)((fr.pbc[0] ? sx : 0)*fr.cell[2] + (fr.pbc[1] ? sy : 0)*fr.cell[5] + (fr.pbc[2] ? sz : 0)*fr.cell[8]), 0.0f);
+                }
+    }
+    std::vector<uint32_t> h_col2(fr.csr2.col.size());
+    for (int i = 0; i < fr.n; ++i) {
+        for (int e = fr.csr2.row[i]; e < fr.csr2.row[i + 1]; ++e) {
+            int j = fr.csr2.col[e];
+            double err = 0.0;
+            int sc = gate0a_shift_code(fr.pos[3*j+0] - fr.pos[3*i+0], fr.pos[3*j+1] - fr.pos[3*i+1],
+                                       fr.pos[3*j+2] - fr.pos[3*i+2],
+                                       fr.csr2.dx[e], fr.csr2.dy[e], fr.csr2.dz[e], h_shifts, 1e-3, &err);
+            if (sc < 0) {
+                std::printf("[Gate0A Parity] FAIL edge %d->%d shift not representable in 27-shift table (best_err=%.3e); wrap coordinates into the home cell\n",
+                            i, j, err);
+                free_refs(); batch.free_all();
+                return false;
+            }
+            h_col2[e] = ((uint32_t)j << 5) | (uint32_t)sc;
+        }
+    }
+
+    LFG1_CUDA_CHECK(cudaMemcpyToSymbol(loup_f::d_b2p_shifts, h_shifts.data(), 27 * sizeof(float4)));
+
+    int *d_row2 = nullptr; uint32_t *d_col2 = nullptr;
+    float4 *d_pos = nullptr, *d_g0_F4 = nullptr;
+    uint4 *d_lut = nullptr;
+    loup_f::B2P14Packet *d_pkt = nullptr;
+    double *d_g0_W = nullptr;
+    float *d_g0_Ea = nullptr, *d_g0_b = nullptr, *d_g0_wb = nullptr;
+
+    LFG1_CUDA_CHECK(cudaMalloc(&d_row2, (fr.n + 1) * sizeof(int)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_col2, std::max<size_t>(1, h_col2.size()) * sizeof(uint32_t)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_pos, fr.n * sizeof(float4)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_lut, g0_lut.size() * sizeof(uint4)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_pkt, fr.n * sizeof(loup_f::B2P14Packet)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_g0_Ea, fr.n * sizeof(float)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_g0_W, 6 * sizeof(double)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_g0_F4, fr.n * sizeof(float4)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_g0_b, 14 * fr.n * sizeof(float)));
+    LFG1_CUDA_CHECK(cudaMalloc(&d_g0_wb, fr.n * sizeof(float)));
+
+    LFG1_CUDA_CHECK(cudaMemcpy(d_row2, fr.csr2.row.data(), (fr.n + 1) * sizeof(int), cudaMemcpyHostToDevice));
+    if (!h_col2.empty()) LFG1_CUDA_CHECK(cudaMemcpy(d_col2, h_col2.data(), h_col2.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
+    LFG1_CUDA_CHECK(cudaMemcpy(d_pos, h_pos.data(), fr.n * sizeof(float4), cudaMemcpyHostToDevice));
+    LFG1_CUDA_CHECK(cudaMemcpy(d_lut, g0_lut.data(), g0_lut.size() * sizeof(uint4), cudaMemcpyHostToDevice));
+    LFG1_CUDA_CHECK(cudaMemcpy(d_pkt, h_pkt.data(), fr.n * sizeof(loup_f::B2P14Packet), cudaMemcpyHostToDevice));
+    LFG1_CUDA_CHECK(cudaMemset(d_g0_W, 0, 6 * sizeof(double)));
+
+    const float rc2 = (float)model.cfg.rc2;
+    const float inv_du = (float)loup_f::LUT_NI / (rc2 * rc2);
+    const int nblk = (fr.n + 31) / 32; // >= 1 because n >= 1 checked above
+    if (model.cfg.sw_mode == SW_ARITH) {
+        loup_f::k_b2p_simt<14, loup_f::B2P_SW_ARITH, true, 8, true><<<nblk, 256>>>(
+            fr.n, model.cfg.S, rc2, inv_du, d_row2, d_col2, d_pos, d_lut,
+            d_pkt, nullptr, nullptr, nullptr, d_g0_Ea, d_g0_F4, d_g0_b, d_g0_wb, d_g0_W);
+    } else {
+        loup_f::k_b2p_simt<14, loup_f::B2P_SW_PROD, true, 8, true><<<nblk, 256>>>(
+            fr.n, model.cfg.S, rc2, inv_du, d_row2, d_col2, d_pos, d_lut,
+            d_pkt, nullptr, nullptr, nullptr, d_g0_Ea, d_g0_F4, d_g0_b, d_g0_wb, d_g0_W);
+    }
+    LFG1_CUDA_CHECK(cudaDeviceSynchronize());
+
+    double g0_E = 0.0, g0_W[6] = {};
+    std::vector<float> g0_Ea(fr.n), g0_b(14 * fr.n), g0_wb(fr.n);
+    std::vector<float4> g0_F4(fr.n);
+    LFG1_CUDA_CHECK(cudaMemcpy(g0_Ea.data(), d_g0_Ea, fr.n * sizeof(float), cudaMemcpyDeviceToHost));
+    for (int i = 0; i < fr.n; ++i) g0_E += (double)g0_Ea[i];
+    LFG1_CUDA_CHECK(cudaMemcpy(g0_W, d_g0_W, 6 * sizeof(double), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(g0_F4.data(), d_g0_F4, fr.n * sizeof(float4), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(g0_b.data(), d_g0_b, 14 * fr.n * sizeof(float), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(g0_wb.data(), d_g0_wb, fr.n * sizeof(float), cudaMemcpyDeviceToHost));
+
+    free_refs();
+    cudaFree(d_row2); cudaFree(d_col2); cudaFree(d_pos); cudaFree(d_lut);
+    cudaFree(d_pkt); cudaFree(d_g0_Ea); cudaFree(d_g0_W); cudaFree(d_g0_F4); cudaFree(d_g0_b); cudaFree(d_g0_wb);
+    batch.free_all();
+
+    bool g0_finite = std::isfinite(g0_E);
+    for (float v : g0_Ea) g0_finite = g0_finite && std::isfinite((double)v);
+    for (float v : g0_b) g0_finite = g0_finite && std::isfinite((double)v);
+    for (float v : g0_wb) g0_finite = g0_finite && std::isfinite((double)v);
+    for (int i = 0; i < fr.n; ++i)
+        g0_finite = g0_finite && std::isfinite((double)g0_F4[i].x) && std::isfinite((double)g0_F4[i].y) && std::isfinite((double)g0_F4[i].z);
+    for (int k = 0; k < 6; ++k) g0_finite = g0_finite && std::isfinite(g0_W[k]);
+    if (!g0_finite) {
+        std::printf("[Gate0A Export Parity] FAIL non-finite Gate0A output\n");
+        return false;
+    }
+
+    double dE_at = std::fabs(g0_E - (double)ref_E2) / fr.n;
+    double sf = 0.0, sb = 0.0, sw = 0.0;
+    for (int i = 0; i < fr.n; ++i) {
+        double dfx = g0_F4[i].x - (double)ref_F2[3*i+0];
+        double dfy = g0_F4[i].y - (double)ref_F2[3*i+1];
+        double dfz = g0_F4[i].z - (double)ref_F2[3*i+2];
+        sf += dfx*dfx + dfy*dfy + dfz*dfz;
+        for (int c = 0; c < 14; ++c) { double d = g0_b[14*i + c] - (double)ref_hX[16*i + c]; sb += d * d; }
+        double dw = g0_wb[i] - (double)ref_hw[i]; sw += dw * dw;
+    }
+    double f_rmse = std::sqrt(sf / (3 * fr.n));
+    double b_rmse = std::sqrt(sb / (14 * fr.n));
+    double w_rmse = std::sqrt(sw / fr.n);
+    double w6_max = 0.0;
+    for (int k = 0; k < 6; ++k) w6_max = std::max(w6_max, std::fabs(g0_W[k] - (double)ref_W6[k]) / std::max(1.0, fr.vol));
+
+    // W6/V is part of the pass criterion (was previously only printed).
+    bool ok = (std::isfinite(dE_at) && std::isfinite(f_rmse) && std::isfinite(b_rmse) &&
+               std::isfinite(w_rmse) && std::isfinite(w6_max) &&
+               dE_at < 5e-4 && f_rmse < 2e-3 && b_rmse < 2e-3 && w_rmse < 2e-3 && w6_max < 1e-2);
+    std::printf("[Gate0A Export Parity -> k_b2p_simt<14,LPA=8,FP16-LUT>] dE/at=%.2e  F_rmse=%.2e  b_rmse=%.2e  wbar_rmse=%.2e  W6/V_max=%.2e  [%s]\n",
+                dE_at, f_rmse, b_rmse, w_rmse, w6_max, ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+// ============================================================================
+// 2. Exhaustive FP64 Gradcheck + O(3) + Newton-III Verification Suite
+// ============================================================================
+#ifdef LOUPF_F64
+struct GradCheckCase {
+    const char* name;
+    int s1_kind, s1_regime, p_dim, sw_mode, coll_on, tail_k, basis_r2, zbl_on;
+};
+
+static bool run_single_gradcheck(const GradCheckCase& tc) {
+    // Build a compact 2-frame multi-head batch:
+    //   Frame 0: head 0, periodic 8-atom triclinic-like box with 3 species having heterogeneous lmax = {2, 3, 4}!
+    //   Frame 1: head 1, non-periodic 6-atom molecule (pbc=0 0 0) with close contact!
+    Vocab vocab;
+    int s0 = vocab.get_or_add_z(8,  2); // O:  lmax=2
+    int s1 = vocab.get_or_add_z(14, 3); // Si: lmax=3
+    int s2 = vocab.get_or_add_z(22, 4); // Ti: lmax=4
+    (void)s0; (void)s1; (void)s2;
+    int h0 = vocab.get_or_add_head("crystal");
+    int h1 = vocab.get_or_add_head("molecule");
+    vocab.e0.assign(vocab.n_heads * vocab.S, 0.0);
+
+    Rng64 rng(20261215ULL ^ (uint64_t)(tc.s1_kind * 31 + tc.s1_regime * 7 + tc.p_dim * 13 + tc.sw_mode * 3));
+    std::vector<Frame> frames(2);
+
+    // Frame 0: periodic 8 atoms in 6.2 A box
+    {
+        Frame& f = frames[0];
+        f.n = 8; f.head_id = h0; f.weight = 1.0;
+        f.pbc[0] = f.pbc[1] = f.pbc[2] = 1;
+        f.cell[0]=6.2; f.cell[1]=0.15; f.cell[2]=0.0;
+        f.cell[3]=0.10; f.cell[4]=6.1; f.cell[5]=0.12;
+        f.cell[6]=0.0; f.cell[7]=0.08; f.cell[8]=6.3;
+        f.vol = std::fabs(det3x3(f.cell));
+        f.Z.resize(f.n); f.sp.resize(f.n); f.pos.resize(3 * f.n);
+        f.F.resize(3 * f.n); f.has_E = f.has_F = f.has_S = true;
+        int zseq[8] = {8, 14, 22, 8, 14, 22, 8, 22};
+        for (int i = 0; i < f.n; ++i) {
+            f.Z[i] = zseq[i]; f.sp[i] = vocab.z_to_sp[zseq[i]];
+            int ix = i & 1, iy = (i >> 1) & 1, iz = (i >> 2) & 1;
+            f.pos[3*i+0] = 0.7 + 2.8*ix + rng.unif(-0.3, 0.3);
+            f.pos[3*i+1] = 0.8 + 2.7*iy + rng.unif(-0.3, 0.3);
+            f.pos[3*i+2] = 0.6 + 2.9*iz + rng.unif(-0.3, 0.3);
+            for (int d = 0; d < 3; ++d) f.F[3*i+d] = rng.unif(-0.5, 0.5);
+        }
+        f.E = rng.unif(-5.0, 5.0);
+        for (int k = 0; k < 9; ++k) f.S[k] = rng.unif(-0.02, 0.02);
+        f.S[3]=f.S[1]; f.S[6]=f.S[2]; f.S[7]=f.S[5];
+    }
+    // Frame 1: non-periodic 6-atom molecule (includes close contact 1.15 A for ZBL check!)
+    {
+        Frame& f = frames[1];
+        f.n = 6; f.head_id = h1; f.weight = 0.7;
+        f.pbc[0] = f.pbc[1] = f.pbc[2] = 0;
+        f.vol = 0.0;
+        f.Z.resize(f.n); f.sp.resize(f.n); f.pos.resize(3 * f.n);
+        f.F.resize(3 * f.n); f.has_E = f.has_F = true; f.has_S = false;
+        int zseq[6] = {8, 22, 14, 8, 22, 14};
+        double base[6][3] = {{0.0,0.0,0.0}, {1.15,0.05,-0.02}, {0.3,1.75,0.4},
+                             {-1.5,0.6,1.1}, {1.4,-1.3,1.2}, {-0.6,-1.6,-1.1}};
+        for (int i = 0; i < f.n; ++i) {
+            f.Z[i] = zseq[i]; f.sp[i] = vocab.z_to_sp[zseq[i]];
+            for (int d = 0; d < 3; ++d) {
+                f.pos[3*i+d] = base[i][d] + rng.unif(-0.08, 0.08);
+                f.F[3*i+d] = rng.unif(-0.5, 0.5);
+            }
+        }
+        f.E = rng.unif(-3.0, 3.0);
+    }
+
+    LoupFConfig cfg{};
+    cfg.s1_kind = tc.s1_kind; cfg.s1_regime = tc.s1_regime; cfg.p_dim = tc.p_dim;
+    cfg.sw_mode = tc.sw_mode; cfg.coll_on = tc.coll_on; cfg.tail_k = tc.tail_k;
+    cfg.basis_r2 = tc.basis_r2; cfg.zbl_on = tc.zbl_on;
+    cfg.rc1 = 3.8; cfg.rc2 = 4.6; cfg.rc_tail = 4.8;
+    cfg.warp1 = tc.basis_r2 ? 0.0 : 0.35;
+    cfg.warp2 = tc.basis_r2 ? 0.0 : 0.25;
+    cfg.k2 = 3; cfg.H1 = 16; cfg.H_exp = 6; // fast exact gradcheck dims
+
+    for (auto& f : frames) {
+        build_frame_neighbors(f, cfg.rc1, cfg.rc2, cfg.tail_k > 0 ? cfg.rc_tail : 0.0);
+        compute_frame_zbl(f, cfg.zbl_on != 0);
+        // Include ZBL in reference targets so residual loss is O(1) without 1e4 cancellation noise in FD
+        f.E += f.E_zbl;
+        for (int k = 0; k < 3 * f.n; ++k) f.F[k] += f.F_zbl[k];
+    }
+
+    LoupFModel<double> model;
+    model.init(cfg, vocab, 12345ULL + tc.s1_kind * 100 + tc.s1_regime * 10 + tc.p_dim);
+
+    std::vector<const Frame*> ptrs = {&frames[0], &frames[1]};
+    DevBatch<double> batch;
+    batch.upload(ptrs, vocab);
+    model.fit_standardization(batch);
+
+    // 1. Primal E, F, W6 + Newton's 3rd law check (including asymmetric lmax = {2,3,4}!)
+    model.eval_primal(batch, model.d_P, true, false);
+    LFG1_CUDA_CHECK(cudaDeviceSynchronize());
+    double hE[2] = {}, hW6[12] = {};
+    std::vector<double> hF(3 * batch.N);
+    LFG1_CUDA_CHECK(cudaMemcpy(hE, model.d_E, 2 * sizeof(double), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(hW6, model.d_W6, 12 * sizeof(double), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(hF.data(), model.d_F, 3 * batch.N * sizeof(double), cudaMemcpyDeviceToHost));
+
+    double n3l_max = 0.0;
+    for (int fr_id = 0; fr_id < 2; ++fr_id) {
+        int off = (fr_id == 0) ? 0 : frames[0].n;
+        int nf = frames[fr_id].n;
+        double sx = 0, sy = 0, sz = 0;
+        for (int i = 0; i < nf; ++i) {
+            sx += hF[3*(off+i)+0]; sy += hF[3*(off+i)+1]; sz += hF[3*(off+i)+2];
+        }
+        n3l_max = std::max(n3l_max, std::sqrt(sx*sx + sy*sy + sz*sz));
+    }
+
+    // 2. Central FD force check on Frame 0 (periodic) & Frame 1 (molecule) + ZBL force FD check
+    const double h_pos = 1e-6;
+    double fd_F_max = 0.0, fd_zbl_max = 0.0;
+    for (int fr_id = 0; fr_id < 2; ++fr_id) {
+        int off = (fr_id == 0) ? 0 : frames[0].n;
+        for (int i = 0; i < 2; ++i) {
+            for (int d = 0; d < 3; ++d) {
+                Frame fp = frames[fr_id], fm = frames[fr_id];
+                fp.pos[3*i+d] += h_pos; fm.pos[3*i+d] -= h_pos;
+                build_frame_neighbors(fp, cfg.rc1, cfg.rc2, cfg.tail_k > 0 ? cfg.rc_tail : 0.0);
+                build_frame_neighbors(fm, cfg.rc1, cfg.rc2, cfg.tail_k > 0 ? cfg.rc_tail : 0.0);
+                compute_frame_zbl(fp, cfg.zbl_on != 0);
+                compute_frame_zbl(fm, cfg.zbl_on != 0);
+                double f_zbl_fd = -(fp.E_zbl - fm.E_zbl) / (2.0 * h_pos);
+                fd_zbl_max = std::max(fd_zbl_max, std::fabs(f_zbl_fd - frames[fr_id].F_zbl[3*i+d]) / std::max(1.0, std::fabs(f_zbl_fd)));
+
+                std::vector<const Frame*> p_pair = {&fp, &fm};
+                DevBatch<double> bp;
+                bp.upload(p_pair, vocab);
+                model.eval_primal(bp, model.d_P, false, false);
+                LFG1_CUDA_CHECK(cudaDeviceSynchronize());
+                double ep[2];
+                LFG1_CUDA_CHECK(cudaMemcpy(ep, model.d_E, 2 * sizeof(double), cudaMemcpyDeviceToHost));
+                bp.free_all();
+                double f_fd = -(ep[0] - ep[1]) / (2.0 * h_pos);
+                double f_an = hF[3*(off+i)+d];
+                fd_F_max = std::max(fd_F_max, std::fabs(f_fd - f_an) / std::max(1e-6, std::fabs(f_fd)));
+            }
+        }
+    }
+
+    // 3. Central FD Virial check (all 6 symmetric strain components on periodic Frame 0)
+    const double h_eps = 1e-6;
+    double fd_W_max = 0.0;
+    const int v_a[6] = {0, 1, 2, 0, 0, 1};
+    const int v_b[6] = {0, 1, 2, 1, 2, 2};
+    for (int k = 0; k < 6; ++k) {
+        auto make_strained = [&](double eps) {
+            Frame fs = frames[0];
+            double M[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
+            if (v_a[k] == v_b[k]) M[v_a[k]][v_b[k]] += eps;
+            else { M[v_a[k]][v_b[k]] += 0.5 * eps; M[v_b[k]][v_a[k]] += 0.5 * eps; }
+            for (int r = 0; r < 3; ++r) {
+                double c0 = frames[0].cell[3*r+0], c1 = frames[0].cell[3*r+1], c2 = frames[0].cell[3*r+2];
+                fs.cell[3*r+0] = M[0][0]*c0 + M[0][1]*c1 + M[0][2]*c2;
+                fs.cell[3*r+1] = M[1][0]*c0 + M[1][1]*c1 + M[1][2]*c2;
+                fs.cell[3*r+2] = M[2][0]*c0 + M[2][1]*c1 + M[2][2]*c2;
+            }
+            for (int i = 0; i < fs.n; ++i) {
+                double x = frames[0].pos[3*i+0], y = frames[0].pos[3*i+1], z = frames[0].pos[3*i+2];
+                fs.pos[3*i+0] = M[0][0]*x + M[0][1]*y + M[0][2]*z;
+                fs.pos[3*i+1] = M[1][0]*x + M[1][1]*y + M[1][2]*z;
+                fs.pos[3*i+2] = M[2][0]*x + M[2][1]*y + M[2][2]*z;
+            }
+            build_frame_neighbors(fs, cfg.rc1, cfg.rc2, cfg.tail_k > 0 ? cfg.rc_tail : 0.0);
+            return fs;
+        };
+        Frame fp = make_strained(+h_eps), fm = make_strained(-h_eps);
+        std::vector<const Frame*> p_pair = {&fp, &fm};
+        DevBatch<double> bp; bp.upload(p_pair, vocab);
+        model.eval_primal(bp, model.d_P, false, false);
+        LFG1_CUDA_CHECK(cudaDeviceSynchronize());
+        double ep[2]; LFG1_CUDA_CHECK(cudaMemcpy(ep, model.d_E, 2 * sizeof(double), cudaMemcpyDeviceToHost));
+        bp.free_all();
+        double w_fd = (ep[0] - ep[1]) / (2.0 * h_eps);
+        double w_an = hW6[k];
+        // Note: dE/deps_ab = -sum gx*dx = -W_ab? Wait: let's check sign!
+        // Since d_ij = (I + eps) d_ij^0, d(r2)/deps_ab = d_a d_b + d_b d_a.
+        // In our kernel: gx = +dE/d(d_x) so dE/deps_xx = +sum gx * dx = +W_xx!
+        fd_W_max = std::max(fd_W_max, std::fabs(w_fd - w_an) / std::max(1e-6, std::fabs(w_fd)));
+    }
+
+    // 4. O(3) Proper Rotation + Improper Reflection Invariance Check (det Q = -1!)
+    double o3_E_max = 0.0, o3_F_max = 0.0;
+    {
+        double Q[3][3];
+        // Build random Householder reflection * rotation (det = -1)
+        double u[3] = {0.37, -0.81, 0.455};
+        double un = std::sqrt(u[0]*u[0] + u[1]*u[1] + u[2]*u[2]);
+        u[0]/=un; u[1]/=un; u[2]/=un;
+        double H1[3][3], H2[3][3], H3[3][3];
+        for (int a=0;a<3;++a) for (int b=0;b<3;++b) H1[a][b] = (a==b?1.0:0.0) - 2.0*u[a]*u[b];
+        double v[3] = {-0.62, 0.24, 0.747};
+        double vn = std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]); v[0]/=vn; v[1]/=vn; v[2]/=vn;
+        for (int a=0;a<3;++a) for (int b=0;b<3;++b) H2[a][b] = (a==b?1.0:0.0) - 2.0*v[a]*v[b];
+        double w[3] = {0.51, 0.59, -0.626};
+        double wn = std::sqrt(w[0]*w[0]+w[1]*w[1]+w[2]*w[2]); w[0]/=wn; w[1]/=wn; w[2]/=wn;
+        for (int a=0;a<3;++a) for (int b=0;b<3;++b) H3[a][b] = (a==b?1.0:0.0) - 2.0*w[a]*w[b];
+        // Product of 3 reflections has det = -1 (full O(3) improper rotation!)
+        double T[3][3] = {};
+        for (int a=0;a<3;++a) for (int b=0;b<3;++b) for (int c=0;c<3;++c) T[a][b] += H1[a][c]*H2[c][b];
+        for (int a=0;a<3;++a) for (int b=0;b<3;++b) { Q[a][b]=0; for (int c=0;c<3;++c) Q[a][b] += T[a][c]*H3[c][b]; }
+
+        std::vector<Frame> rfr = frames;
+        for (auto& f : rfr) {
+            if (f.pbc[0]||f.pbc[1]||f.pbc[2]) {
+                double oc[9]; std::memcpy(oc, f.cell, sizeof(oc));
+                for (int r = 0; r < 3; ++r)
+                    for (int a = 0; a < 3; ++a)
+                        f.cell[3*r+a] = Q[a][0]*oc[3*r+0] + Q[a][1]*oc[3*r+1] + Q[a][2]*oc[3*r+2];
+            }
+            for (int i = 0; i < f.n; ++i) {
+                double x=f.pos[3*i+0], y=f.pos[3*i+1], z=f.pos[3*i+2];
+                f.pos[3*i+0] = Q[0][0]*x + Q[0][1]*y + Q[0][2]*z;
+                f.pos[3*i+1] = Q[1][0]*x + Q[1][1]*y + Q[1][2]*z;
+                f.pos[3*i+2] = Q[2][0]*x + Q[2][1]*y + Q[2][2]*z;
+            }
+            build_frame_neighbors(f, cfg.rc1, cfg.rc2, cfg.tail_k > 0 ? cfg.rc_tail : 0.0);
+        }
+        std::vector<const Frame*> rptrs = {&rfr[0], &rfr[1]};
+        DevBatch<double> br; br.upload(rptrs, vocab);
+        model.eval_primal(br, model.d_P, true, false);
+        LFG1_CUDA_CHECK(cudaDeviceSynchronize());
+        double rE[2]; std::vector<double> rF(3 * br.N);
+        LFG1_CUDA_CHECK(cudaMemcpy(rE, model.d_E, 2 * sizeof(double), cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaMemcpy(rF.data(), model.d_F, 3 * br.N * sizeof(double), cudaMemcpyDeviceToHost));
+        br.free_all();
+        for (int b = 0; b < 2; ++b) o3_E_max = std::max(o3_E_max, std::fabs(rE[b] - hE[b]));
+        for (int i = 0; i < batch.N; ++i) {
+            double qf[3];
+            for (int a = 0; a < 3; ++a)
+                qf[a] = Q[a][0]*hF[3*i+0] + Q[a][1]*hF[3*i+1] + Q[a][2]*hF[3*i+2];
+            for (int a = 0; a < 3; ++a) o3_F_max = std::max(o3_F_max, std::fabs(rF[3*i+a] - qf[a]));
+        }
+    }
+
+    // 5. Exhaustive Parameter Gradient FD Check across EVERY parameter group on combined E + F + S loss!
+    const double wE = 1.0, wF = 1.0, wS = 1.0;
+    double loss0 = model.forward_backward_loss(batch, wE, wF, wS, true);
+    (void)loss0;
+    std::vector<double> hP(model.cfg.off.total), hG(model.cfg.off.total);
+    LFG1_CUDA_CHECK(cudaMemcpy(hP.data(), model.d_P, hP.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(hG.data(), model.d_gP, hG.size() * sizeof(double), cudaMemcpyDeviceToHost));
+
+    // Helper: evaluate scalar loss L(P) purely via primal eval
+    auto eval_loss_only = [&]() -> double {
+        model.eval_primal(batch, model.d_P, true, false);
+        LFG1_CUDA_CHECK(cudaMemset(model.d_loss, 0, sizeof(double)));
+        int nt = std::max(batch.B, batch.N);
+        k_g1_loss_and_seeds<double><<<(nt + 127) / 128, 128>>>(
+            batch.B, batch.N, wE, wF, wS,
+            batch.fr_n, batch.fr_hasE, batch.fr_hasF, batch.fr_hasS,
+            batch.fr_w, batch.fr_vol, model.d_E, batch.fr_Eref, model.d_W6, batch.fr_Sref,
+            batch.atom_fr, model.d_F, batch.at_Fref, model.d_loss, model.d_hatEd, model.d_u_at, model.d_U_fr);
+        double L = 0.0;
+        LFG1_CUDA_CHECK(cudaMemcpy(&L, model.d_loss, sizeof(double), cudaMemcpyDeviceToHost));
+        return L;
+    };
+
+    // Sample 2 indices from EVERY active parameter group!
+    struct PGroup { const char* name; int off; int cnt; };
+    const auto& C = model.cfg;
+    const auto& O = C.off;
+    std::vector<PGroup> groups;
+    if (C.s1_regime == 0) groups.push_back({"W_rad1", O.W_rad1, C.n_pairs * C.RTOT * G1_NB});
+    else {
+        groups.push_back({"W_basis1", O.W_basis1, G1_N_BASIS1 * G1_NB});
+        groups.push_back({"M_mix1", O.M_mix1, C.RTOT * G1_N_BASIS1});
+        if (C.s1_regime == 1) groups.push_back({"G_pair1", O.G_pair1, C.n_pairs * G1_N_BASIS1});
+        else                  groups.push_back({"psi1", O.psi1, C.S * G1_RANK_FACT * G1_N_BASIS1});
+    }
+    groups.push_back({"ez", O.ez, C.S * C.CG});
+    groups.push_back({"Pv1", O.Pv1, C.S * (C.R1 * C.CG) * C.K1});
+    groups.push_back({"Pq1", O.Pq1, C.S * (C.R2 * C.CG) * C.K2});
+    groups.push_back({"Po1", O.Po1, C.S * (C.R3 * C.CG) * C.K3});
+    groups.push_back({"Ph1", O.Ph1, C.S * (C.R4 * C.CG) * C.K4});
+    groups.push_back({"W1", O.W1, C.D_in1 * C.H1});
+    groups.push_back({"b1", O.b1, C.S * C.H1});
+    groups.push_back({"W_exp", O.W_exp, C.S * C.H1 * C.H_exp});
+    groups.push_back({"b_exp", O.b_exp, C.S * C.H_exp});
+    groups.push_back({"u_exp", O.u_exp, C.S * C.H_exp});
+    groups.push_back({"u_head", O.u_head, C.n_heads * C.S * C.H1});
+    if (C.p_dim > 0) {
+        groups.push_back({"W_xs", O.W_xs, C.S * (C.H1 + C.R0 * C.CG) * C.n0});
+        groups.push_back({"b_xs", O.b_xs, C.S * C.n0});
+        groups.push_back({"W_xv", O.W_xv, C.S * 2 * C.K1});
+        groups.push_back({"W_gv", O.W_gv, C.S * C.H1 * 2});
+        if (C.has_q) {
+            groups.push_back({"W_xq", O.W_xq, C.S * C.K2});
+            groups.push_back({"W_gq", O.W_gq, C.S * C.H1});
+        }
+        if (C.sw_mode > 0) {
+            groups.push_back({"W_sw", O.W_sw, C.S * C.H1});
+            groups.push_back({"b_sw", O.b_sw, C.S});
+        }
+        groups.push_back({"theta_tm", O.theta_tm, C.n_tm});
+        if (C.s1_regime == 0) groups.push_back({"W_rad2", O.W_rad2, C.n_pairs * 4 * G1_NB});
+        else {
+            groups.push_back({"W_basis2", O.W_basis2, 4 * G1_NB});
+            if (C.s1_regime == 1) groups.push_back({"G_pair2", O.G_pair2, C.n_pairs * 4});
+            else                  groups.push_back({"psi2", O.psi2, C.S * G1_RANK_FACT * 4});
+        }
+        if (C.coll_on) {
+            groups.push_back({"chi", O.chi, C.S});
+            groups.push_back({"W_coll", O.W_coll, (C.s1_regime == 0 ? C.n_pairs : 1) * G1_NB});
+            if (C.s1_regime > 0) groups.push_back({"G_coll", O.G_coll, (C.s1_regime == 1) ? C.n_pairs : (C.S * G1_RANK_FACT)});
+        }
+    }
+    if (C.tail_k > 0) groups.push_back({"W_tail", O.W_tail, C.n_pairs * C.tail_k});
+
+    const double h_p = 3e-6;
+    double fd_P_max = 0.0, fd_P_abs = 0.0;
+    std::string worst_grp = "none";
+    for (const auto& g : groups) {
+        if (g.cnt <= 0) continue;
+        // Pick up to 2 indices with largest |g_an| in this group (so we test truly active params, not near-zero k=7 tails!)
+        int best0 = g.off, best1 = g.off;
+        for (int k = 0; k < g.cnt; ++k) {
+            if (std::fabs(hG[g.off + k]) > std::fabs(hG[best0])) { best1 = best0; best0 = g.off + k; }
+            else if (std::fabs(hG[g.off + k]) > std::fabs(hG[best1]) && (g.off + k) != best0) best1 = g.off + k;
+        }
+        int idxs[2] = {best0, best1};
+        int n_samp = (best1 != best0) ? 2 : 1;
+        for (int s = 0; s < n_samp; ++s) {
+            int idx = idxs[s];
+            double orig = hP[idx];
+            double vp = orig + h_p, vm = orig - h_p;
+            LFG1_CUDA_CHECK(cudaMemcpy(model.d_P + idx, &vp, sizeof(double), cudaMemcpyHostToDevice));
+            double Lp = eval_loss_only();
+            LFG1_CUDA_CHECK(cudaMemcpy(model.d_P + idx, &vm, sizeof(double), cudaMemcpyHostToDevice));
+            double Lm = eval_loss_only();
+            LFG1_CUDA_CHECK(cudaMemcpy(model.d_P + idx, &orig, sizeof(double), cudaMemcpyHostToDevice));
+            double g_fd = (Lp - Lm) / (2.0 * h_p);
+            double g_an = hG[idx];
+            double aerr = std::fabs(g_fd - g_an);
+            double rerr = aerr / std::max(1e-4, std::fabs(g_fd));
+            if (rerr > fd_P_max) { fd_P_max = rerr; fd_P_abs = aerr; worst_grp = g.name; }
+        }
+    }
+
+    bool ok = (fd_F_max < 1e-6 && fd_W_max < 1e-6 && fd_P_max < 1e-6 && fd_zbl_max < 1e-6 &&
+               n3l_max < 1e-13 && o3_E_max < 1e-12 && o3_F_max < 1e-12);
+    std::printf("[%s] %-26s FD_F=%.2e FD_W=%.2e FD_P=%.2e(abs=%.1e,%s) ZBL=%.2e N3L=%.2e O3_E=%.2e O3_F=%.2e\n",
+                ok ? "PASS" : "FAIL", tc.name, fd_F_max, fd_W_max, fd_P_max, fd_P_abs, worst_grp.c_str(),
+                fd_zbl_max, n3l_max, o3_E_max, o3_F_max);
+    batch.free_all();
+    return ok;
+}
+
+static int run_all_gradchecks() {
+    std::printf("=== Loup-F v2 Gate 1 Exhaustive FP64 Gradcheck + O(3) + Newton-III Suite ===\n");
+    std::vector<GradCheckCase> cases = {
+        {"S1-A RegA P14 prod+coll",   0, 0, 14, SW_PROD,  1, 6, 1, 1},
+        {"S1-B RegB-Gate P8 arith",   1, 1,  8, SW_ARITH, 0, 4, 1, 1},
+        {"S1-C RegB-Fact P16 prod+c", 2, 2, 16, SW_PROD,  1, 6, 0, 1},
+        {"S1-A RegB-Fact P14 arith",  0, 2, 14, SW_ARITH, 1, 0, 0, 1},
+        {"S1-B RegA S1-only+tail",    1, 0,  0, SW_NONE,  0, 6, 1, 1},
+    };
+    bool all_ok = true;
+    for (const auto& tc : cases) all_ok &= run_single_gradcheck(tc);
+    std::printf("Gate 1 FP64 Gradcheck OVERALL: %s\n", all_ok ? "ALL PASS" : "FAILED");
+    return all_ok ? 0 : 1;
+}
+#endif
+
+// ============================================================================
+// 3. Main Trainer Driver
+// ============================================================================
+struct TrainOpts {
+    bool gradcheck = false;
+    bool smoke = false;
+    bool selftest = false;
+    bool timing = false;   // opt-in wall-time prints (OFF by default: local timings are meaningless)
+    bool help = false;
+    bool check_gate0a = false;
+    std::vector<std::pair<std::string, std::string>> train_heads; // (head_name, path), repeatable incl. same head
+    std::vector<std::pair<std::string, std::string>> valid_heads;
+    std::vector<std::pair<std::string, std::string>> test_heads;
+    std::map<std::string, double> head_weights;                    // head_name -> weight (exactly once, x frame weight)
+    std::map<std::string, std::string> init_head_map;              // --init-head dst=src (explicit new-head clone)
+    std::map<int, int> lmax_overrides;
+    std::set<std::string> explicit_flags;                          // canonical flag names seen on the CLI
+
+    LoupFConfig cfg{};
+    double scale_override = -1.0; // <= 0 -> auto = train force RMS
+    int epochs = 30;
+    int batch_size = 4;
+    int eval_every = 0; // 0 -> auto (~5 prints)
+    double lr = 1e-2;
+    double lr_final = 1e-4;
+    double beta1 = 0.995;
+    double beta2 = 0.995;
+    double ema_decay = 0.98;
+    double soap_lr_mult = 1.5;
+    int soap_refresh = 10;
+    double wd = 0.0;
+    double wE = 1.0, wF = 20.0, wS = 5.0;
+    uint64_t seed = 42;
+    std::string save_ckpt;
+    std::string save_best;
+    std::string load_ckpt;
+    std::string init_trunk;
+};
+
+// (split_kv removed: named CLI arguments are parsed strictly by parse_cli below.)
+
+// ============================================================================
+// 3a. Strict CLI parsing / validation (unknown flags, missing values, bad
+//     numbers and invalid combinations are hard errors — never silent defaults)
+// ============================================================================
+static void print_usage(FILE* out) {
+    std::fprintf(out,
+        "Loup-F Gate 1 trainer (native CUDA, blocked SOAP). Modes are mutually exclusive where noted.\n"
+        "  --gradcheck                       FP64 gradcheck suite (FP64 binary only; no other flags)\n"
+        "  --selftest                        Targeted regressions (no other flags)\n"
+        "  --smoke                           Synthetic smoke data (only mode using synthetic data;\n"
+        "                                    no dataset/load/init flags allowed)\n"
+        "  --train-head  NAME=PATH           Training ExtXYZ (repeatable; same NAME may repeat per file)\n"
+        "  --valid-head  NAME=PATH           Validation ExtXYZ (repeatable)\n"
+        "  --test-head   NAME=PATH           Test ExtXYZ (repeatable)\n"
+        "  --head-weight NAME=W              Per-head loss weight, finite >0 (x header frame weight, exactly once)\n"
+        "  --init-head   DST=SRC             With --init-trunk: clone SRC head weights into new head DST\n"
+        "  --load-ckpt   PATH                Load LOUPFV3 ckpt BEFORE reading datasets (its vocab+geometry govern).\n"
+        "                                    Eval-only unless --epochs N>0 explicit (then resume training)\n"
+        "  --init-trunk  PATH                Transfer by Z/head-name into dataset-defined target vocab\n"
+        "  --save-ckpt   PATH                Save final (live+EMA) checkpoint at end of training\n"
+        "  --save-best   PATH                Save best-valid-EMA checkpoint whenever valid F improves (needs --valid-head)\n"
+        "  --check-gate0a-parity             Gate0A FP16-LUT parity check (p_dim=14, sw prod/arith only; failure is fatal)\n"
+        "  --timing                          Opt-in wall-time prints (off by default)\n"
+        "Architecture/geometry (rejected with --load-ckpt; --scale also rejected with --init-trunk):\n"
+        "  --s1-kind 0|1|2  --s1-regime 0|1|2  --p-dim 0|8|14|16  --sw-mode 0|1|2  --coll 0|1\n"
+        "  --tail-k 0..8  --tail-rc R  --basis-r2 0|1  --warp1 X  --warp2 X  --zbl 0|1\n"
+        "  --rc1 R  --rc2 R  --k2 1..6  --H1 1..64  --H-exp N  --freeze-s1 0|1  --lmax-z Z=L (L in {2,3,4})\n"
+        "Training:\n"
+        "  --epochs N  --batch N  --eval-every N  --lr X  --lr-final X  --beta1 X  --beta2 X  --ema X\n"
+        "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
+        "Hybrid protocol (exact commands + caveats in README.md):\n"
+        "  Stage A: --train-head teacher=<file> ... --valid-head teacher=<file> ... --save-ckpt stageA.loupf\n"
+        "  Stage B: --train-head dft=<file> --valid-head dft=<file> --init-trunk stageA.loupf --init-head dft=teacher\n"
+        "           (optionally + --train-head teacher=<file> --head-weight teacher=0.15; no teacher val needed)\n");
+}
+
+static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
+    int i = 1;
+    std::string cur;
+    auto fail = [&](const std::string& m) -> bool { err = m; return false; };
+    auto mark = [&](const char* name) -> bool {
+        if (opt.explicit_flags.count(name)) { err = std::string("duplicate flag --") + name; return false; }
+        opt.explicit_flags.insert(name);
+        return true;
+    };
+    auto take_value = [&]() -> const char* {
+        if (i + 1 >= argc) { err = "missing value for " + cur; return nullptr; }
+        const char* v = argv[i + 1];
+        if (std::strncmp(v, "--", 2) == 0) {
+            err = "missing value for " + cur + " (next token '" + v + "' looks like a flag)";
+            return nullptr;
+        }
+        ++i;
+        return v;
+    };
+    auto take_int = [&](int& out) -> bool {
+        const char* v = take_value();
+        if (!v) return false;
+        if (!parse_strict_int(v, out)) { err = "invalid integer '" + std::string(v) + "' for " + cur; return false; }
+        return true;
+    };
+    auto take_double = [&](double& out) -> bool {
+        const char* v = take_value();
+        if (!v) return false;
+        if (!parse_strict_double(v, out)) { err = "invalid/non-finite number '" + std::string(v) + "' for " + cur; return false; }
+        return true;
+    };
+    auto take_named = [&](std::string& name, std::string& value) -> bool {
+        const char* v = take_value();
+        if (!v) return false;
+        std::string s = v;
+        size_t eq = s.find('=');
+        if (eq == std::string::npos || eq == 0 || eq + 1 >= s.size()) {
+            err = "expected NAME=VALUE for " + cur + ", got '" + s + "'";
+            return false;
+        }
+        name = s.substr(0, eq);
+        value = s.substr(eq + 1);
+        return true;
+    };
+
+    for (; i < argc; ++i) {
+        std::string a = argv[i];
+        cur = a;
+        if (a == "--help" || a == "-h") { if (!mark("help")) return false; opt.help = true; }
+        else if (a == "--gradcheck") { if (!mark("gradcheck")) return false; opt.gradcheck = true; }
+        else if (a == "--smoke") { if (!mark("smoke")) return false; opt.smoke = true; }
+        else if (a == "--selftest") { if (!mark("selftest")) return false; opt.selftest = true; }
+        else if (a == "--timing") { if (!mark("timing")) return false; opt.timing = true; }
+        else if (a == "--check-gate0a-parity") { if (!mark("check-gate0a-parity")) return false; opt.check_gate0a = true; }
+        else if (a == "--train-head" || a == "--valid-head" || a == "--test-head") {
+            opt.explicit_flags.insert(a.substr(2));
+            std::string n, p;
+            if (!take_named(n, p)) return false;
+            if (a == "--train-head") opt.train_heads.emplace_back(n, p);
+            else if (a == "--valid-head") opt.valid_heads.emplace_back(n, p);
+            else opt.test_heads.emplace_back(n, p);
+        }
+        else if (a == "--head-weight") {
+            opt.explicit_flags.insert("head-weight");
+            std::string n, vs;
+            if (!take_named(n, vs)) return false;
+            double w = 0.0;
+            if (!parse_strict_double(vs, w) || !(w > 0.0)) return fail("--head-weight value for '" + n + "' must be finite and > 0, got '" + vs + "'");
+            if (opt.head_weights.count(n)) return fail("--head-weight given twice for head '" + n + "'");
+            opt.head_weights[n] = w;
+        }
+        else if (a == "--init-head") {
+            opt.explicit_flags.insert("init-head");
+            std::string dst, src;
+            if (!take_named(dst, src)) return false;
+            if (opt.init_head_map.count(dst)) return fail("--init-head given twice for dst head '" + dst + "'");
+            opt.init_head_map[dst] = src;
+        }
+        else if (a == "--lmax-z") {
+            opt.explicit_flags.insert("lmax-z");
+            std::string zs, vs;
+            if (!take_named(zs, vs)) return false;
+            int z = 0, l = 0;
+            if (!parse_strict_int(zs, z) || z < 1 || z > MAX_Z) return fail("--lmax-z atomic number out of range [1," + std::to_string(MAX_Z) + "]: '" + zs + "'");
+            if (!parse_strict_int(vs, l) || (l != 2 && l != 3 && l != 4)) return fail("--lmax-z value for Z=" + zs + " must be in {2,3,4}, got '" + vs + "'");
+            if (opt.lmax_overrides.count(z)) return fail("--lmax-z given twice for Z=" + zs);
+            opt.lmax_overrides[z] = l;
+        }
+        else if (a == "--load-ckpt") { if (!mark("load-ckpt")) return false; const char* v = take_value(); if (!v) return false; opt.load_ckpt = v; }
+        else if (a == "--init-trunk") { if (!mark("init-trunk")) return false; const char* v = take_value(); if (!v) return false; opt.init_trunk = v; }
+        else if (a == "--save-ckpt") { if (!mark("save-ckpt")) return false; const char* v = take_value(); if (!v) return false; opt.save_ckpt = v; }
+        else if (a == "--save-best") { if (!mark("save-best")) return false; const char* v = take_value(); if (!v) return false; opt.save_best = v; }
+        else if (a == "--s1-kind") { if (!mark("s1-kind")) return false; if (!take_int(opt.cfg.s1_kind)) return false; }
+        else if (a == "--s1-regime") { if (!mark("s1-regime")) return false; if (!take_int(opt.cfg.s1_regime)) return false; }
+        else if (a == "--p-dim") { if (!mark("p-dim")) return false; if (!take_int(opt.cfg.p_dim)) return false; }
+        else if (a == "--sw-mode") { if (!mark("sw-mode")) return false; if (!take_int(opt.cfg.sw_mode)) return false; }
+        else if (a == "--coll") { if (!mark("coll")) return false; if (!take_int(opt.cfg.coll_on)) return false; }
+        else if (a == "--tail-k") { if (!mark("tail-k")) return false; if (!take_int(opt.cfg.tail_k)) return false; }
+        else if (a == "--tail-rc") { if (!mark("tail-rc")) return false; if (!take_double(opt.cfg.rc_tail)) return false; }
+        else if (a == "--basis-r2") { if (!mark("basis-r2")) return false; if (!take_int(opt.cfg.basis_r2)) return false; }
+        else if (a == "--warp1") { if (!mark("warp1")) return false; if (!take_double(opt.cfg.warp1)) return false; }
+        else if (a == "--warp2") { if (!mark("warp2")) return false; if (!take_double(opt.cfg.warp2)) return false; }
+        else if (a == "--scale") { if (!mark("scale")) return false; if (!take_double(opt.scale_override)) return false; }
+        else if (a == "--zbl") { if (!mark("zbl")) return false; if (!take_int(opt.cfg.zbl_on)) return false; }
+        else if (a == "--rc1") { if (!mark("rc1")) return false; if (!take_double(opt.cfg.rc1)) return false; }
+        else if (a == "--rc2") { if (!mark("rc2")) return false; if (!take_double(opt.cfg.rc2)) return false; }
+        else if (a == "--k2") { if (!mark("k2")) return false; if (!take_int(opt.cfg.k2)) return false; }
+        else if (a == "--H1") { if (!mark("H1")) return false; if (!take_int(opt.cfg.H1)) return false; }
+        else if (a == "--H-exp") { if (!mark("H-exp")) return false; if (!take_int(opt.cfg.H_exp)) return false; }
+        else if (a == "--freeze-s1") { if (!mark("freeze-s1")) return false; if (!take_int(opt.cfg.freeze_s1)) return false; }
+        else if (a == "--epochs") { if (!mark("epochs")) return false; if (!take_int(opt.epochs)) return false; }
+        else if (a == "--batch") { if (!mark("batch")) return false; if (!take_int(opt.batch_size)) return false; }
+        else if (a == "--eval-every") { if (!mark("eval-every")) return false; if (!take_int(opt.eval_every)) return false; }
+        else if (a == "--lr") { if (!mark("lr")) return false; if (!take_double(opt.lr)) return false; }
+        else if (a == "--lr-final") { if (!mark("lr-final")) return false; if (!take_double(opt.lr_final)) return false; }
+        else if (a == "--beta1") { if (!mark("beta1")) return false; if (!take_double(opt.beta1)) return false; }
+        else if (a == "--beta2") { if (!mark("beta2")) return false; if (!take_double(opt.beta2)) return false; }
+        else if (a == "--ema") { if (!mark("ema")) return false; if (!take_double(opt.ema_decay)) return false; }
+        else if (a == "--soap-lr-mult") { if (!mark("soap-lr-mult")) return false; if (!take_double(opt.soap_lr_mult)) return false; }
+        else if (a == "--soap-refresh") { if (!mark("soap-refresh")) return false; if (!take_int(opt.soap_refresh)) return false; }
+        else if (a == "--wd") { if (!mark("wd")) return false; if (!take_double(opt.wd)) return false; }
+        else if (a == "--wE") { if (!mark("wE")) return false; if (!take_double(opt.wE)) return false; }
+        else if (a == "--wF") { if (!mark("wF")) return false; if (!take_double(opt.wF)) return false; }
+        else if (a == "--wS") { if (!mark("wS")) return false; if (!take_double(opt.wS)) return false; }
+        else if (a == "--seed") {
+            if (!mark("seed")) return false;
+            const char* v = take_value();
+            if (!v) return false;
+            std::string s = v;
+            bool digits = !s.empty();
+            for (char c : s) digits = digits && (c >= '0' && c <= '9');
+            if (!digits) return fail("--seed must be an unsigned integer, got '" + s + "'");
+            opt.seed = (uint64_t)std::strtoull(s.c_str(), nullptr, 10);
+        }
+        else return fail("unknown argument '" + a + "' (typos are rejected; see --help)");
+    }
+    return true;
+}
+
+static bool validate_cli(const TrainOpts& opt, std::string& err) {
+    auto fail = [&](const std::string& m) -> bool { err = m; return false; };
+    auto has = [&](const char* n) { return opt.explicit_flags.count(n) > 0; };
+    const LoupFConfig& c = opt.cfg;
+
+    if (opt.gradcheck) {
+        for (const auto& f : opt.explicit_flags)
+            if (f != "gradcheck" && f != "help") return fail("--gradcheck cannot be combined with --" + f);
+    }
+    if (opt.selftest) {
+        for (const auto& f : opt.explicit_flags)
+            if (f != "selftest" && f != "help") return fail("--selftest cannot be combined with --" + f);
+    }
+    if (opt.smoke && has("load-ckpt")) return fail("--smoke cannot be combined with --load-ckpt");
+    if (opt.smoke && has("init-trunk")) return fail("--smoke cannot be combined with --init-trunk");
+    if (opt.smoke && (!opt.train_heads.empty() || !opt.valid_heads.empty() || !opt.test_heads.empty()))
+        return fail("--smoke uses synthetic data only; --train-head/--valid-head/--test-head are not allowed with --smoke");
+    if (has("load-ckpt") && has("init-trunk")) return fail("--load-ckpt and --init-trunk are mutually exclusive");
+    if (!opt.init_head_map.empty() && opt.init_trunk.empty())
+        return fail("--init-head requires --init-trunk (explicit dst=src head cloning only applies to a trunk transfer)");
+    auto path_clash = [&](const std::string& x, const std::string& y) -> bool {
+        return !x.empty() && x == y;
+    };
+    if (path_clash(opt.save_ckpt, opt.load_ckpt)) return fail("--save-ckpt must differ from --load-ckpt (would overwrite the loaded checkpoint)");
+    if (path_clash(opt.save_best, opt.load_ckpt)) return fail("--save-best must differ from --load-ckpt");
+    if (path_clash(opt.save_ckpt, opt.save_best)) return fail("--save-ckpt and --save-best must be different files");
+    if (path_clash(opt.save_ckpt, opt.init_trunk)) return fail("--save-ckpt must differ from --init-trunk (would overwrite the transfer source)");
+    if (path_clash(opt.save_best, opt.init_trunk)) return fail("--save-best must differ from --init-trunk");
+
+    if (c.s1_kind < 0 || c.s1_kind > 2) return fail("--s1-kind must be in {0,1,2}");
+    if (c.s1_regime < 0 || c.s1_regime > 2) return fail("--s1-regime must be in {0,1,2}");
+    if (c.p_dim != 0 && c.p_dim != 8 && c.p_dim != 14 && c.p_dim != 16) return fail("--p-dim must be in {0,8,14,16}");
+    if (c.sw_mode < 0 || c.sw_mode > 2) return fail("--sw-mode must be in {0=none,1=prod,2=arith}");
+    if (c.coll_on != 0 && c.coll_on != 1) return fail("--coll must be in {0,1}");
+    if (c.zbl_on != 0 && c.zbl_on != 1) return fail("--zbl must be in {0,1}");
+    if (c.basis_r2 != 0 && c.basis_r2 != 1) return fail("--basis-r2 must be in {0,1}");
+    if (c.freeze_s1 != 0 && c.freeze_s1 != 1) return fail("--freeze-s1 must be in {0,1}");
+    if (c.sw_mode > 0 && c.p_dim == 0) return fail("--sw-mode > 0 requires --p-dim > 0");
+    if (c.coll_on && c.p_dim == 0) return fail("--coll 1 requires --p-dim > 0");
+    if (c.tail_k < 0 || c.tail_k > G1_NB) return fail("--tail-k must be in [0," + std::to_string(G1_NB) + "]");
+    if (c.tail_k > 0 && !(std::isfinite(c.rc_tail) && c.rc_tail > 0.0)) return fail("--tail-rc must be finite and > 0 when --tail-k > 0");
+    if (!(std::isfinite(c.rc1) && c.rc1 > 0.0)) return fail("--rc1 must be finite and > 0");
+    if (!(std::isfinite(c.rc2) && c.rc2 > 0.0)) return fail("--rc2 must be finite and > 0");
+    if (!std::isfinite(c.warp1) || !std::isfinite(c.warp2)) return fail("--warp1/--warp2 must be finite");
+    // Kernel-array bounds: s1 atom kernels use local Num h1[64] / dh1_pre[64] / hat_h1[64];
+    // projection kernels use Num V1[3][6], Q1[5][6], O1[7][6] (K1/K2/K3 <= 6).
+    if (c.H1 < 1 || c.H1 > 64) return fail("--H1 must be in [1,64] (kernel local arrays h1[64]/dh1_pre[64]/hat_h1[64])");
+    if (c.k2 < 1 || c.k2 > 6) return fail("--k2 must be in [1,6] (kernel projection arrays dimensioned [ ][6])");
+    if (c.H_exp < 1) return fail("--H-exp must be >= 1");
+    if (has("scale") && !(std::isfinite(opt.scale_override) && opt.scale_override > 0.0))
+        return fail("--scale must be finite and > 0");
+    if (opt.epochs < 0) return fail("--epochs must be >= 0");
+    if (opt.epochs == 0 && opt.load_ckpt.empty())
+        return fail("--epochs 0 is only valid for --load-ckpt evaluation (fresh training needs --epochs >= 1; --smoke defaults epochs)");
+    if (opt.batch_size < 1) return fail("--batch must be >= 1");
+    if (opt.eval_every < 0) return fail("--eval-every must be >= 0");
+    if (!(std::isfinite(opt.lr) && opt.lr > 0.0)) return fail("--lr must be finite and > 0");
+    if (!(std::isfinite(opt.lr_final) && opt.lr_final >= 0.0)) return fail("--lr-final must be finite and >= 0");
+    if (!(opt.beta1 >= 0.0 && opt.beta1 < 1.0)) return fail("--beta1 must be in [0,1)");
+    if (!(opt.beta2 >= 0.0 && opt.beta2 < 1.0)) return fail("--beta2 must be in [0,1)");
+    if (!(opt.ema_decay >= 0.0 && opt.ema_decay < 1.0)) return fail("--ema must be in [0,1)");
+    if (!(std::isfinite(opt.soap_lr_mult) && opt.soap_lr_mult > 0.0)) return fail("--soap-lr-mult must be finite and > 0");
+    if (opt.soap_refresh < 1) return fail("--soap-refresh must be >= 1");
+    if (!(std::isfinite(opt.wd) && opt.wd >= 0.0)) return fail("--wd must be finite and >= 0");
+    if (!(std::isfinite(opt.wE) && opt.wE >= 0.0)) return fail("--wE must be finite and >= 0");
+    if (!(std::isfinite(opt.wF) && opt.wF >= 0.0)) return fail("--wF must be finite and >= 0");
+    if (!(std::isfinite(opt.wS) && opt.wS >= 0.0)) return fail("--wS must be finite and >= 0");
+    if (opt.wE == 0.0 && opt.wF == 0.0 && opt.wS == 0.0) return fail("at least one of --wE/--wF/--wS must be > 0");
+    for (const auto& kv : opt.lmax_overrides)
+        if (kv.second != 2 && kv.second != 3 && kv.second != 4) return fail("--lmax-z value must be in {2,3,4}");
+    {
+        std::set<std::string> names;
+        for (const auto& kv : opt.train_heads) names.insert(kv.first);
+        for (const auto& kv : opt.valid_heads) names.insert(kv.first);
+        for (const auto& kv : opt.test_heads) names.insert(kv.first);
+        for (const auto& kv : opt.head_weights)
+            if (!names.count(kv.first))
+                return fail("--head-weight refers to unknown head '" + kv.first + "' (no dataset flag with that name; possible typo)");
+    }
+
+    const bool load_eval = !opt.load_ckpt.empty() && (!has("epochs") || opt.epochs == 0);
+    if (!opt.load_ckpt.empty()) {
+        // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
+        static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","scale"};
+        for (const char* f : kArch)
+            if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
+        if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
+        if (has("head-weight")) return fail("--head-weight is rejected with --load-ckpt: checkpoint head weights govern");
+    }
+    if (load_eval) {
+        if (!opt.train_heads.empty())
+            return fail("--load-ckpt evaluation mode does not accept --train-head (pass an explicit --epochs N>0 to resume training from the checkpoint)");
+        if (has("save-ckpt") || has("save-best"))
+            return fail("--save-ckpt/--save-best are not allowed in --load-ckpt evaluation mode (evaluation never writes checkpoints)");
+        static const char* kTrain[] = {"freeze-s1","batch","eval-every","lr","lr-final","beta1","beta2","ema",
+                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS"};
+        for (const char* f : kTrain)
+            if (has(f)) return fail(std::string("--") + f + " is a training flag and is not allowed in --load-ckpt evaluation mode");
+    }
+    if (!opt.init_trunk.empty() && has("scale"))
+        return fail("--scale is rejected with --init-trunk: the source checkpoint scale is preserved so the transferred weights keep their function");
+    return true;
+}
+
+// Dataset label contract: every frame needs >= 1 label; splits that feed a metric or a
+// loss term need that label present somewhere. Null/unlabelled data is rejected here.
+static bool validate_frames_labeled(const std::vector<Frame>& frs, const char* split,
+                                    bool need_E, bool need_F, bool need_S, std::string& err) {
+    auto fail = [&](const std::string& m) -> bool { err = m; return false; };
+    if (frs.empty()) return fail(std::string(split) + " set is empty");
+    bool anyE = false, anyF = false, anyS = false;
+    for (size_t fi = 0; fi < frs.size(); ++fi) {
+        const Frame& f = frs[fi];
+        if (!f.has_E && !f.has_F && !f.has_S)
+            return fail(std::string(split) + " frame " + std::to_string(fi) + " has no labels (needs at least one of energy/forces/stress)");
+        if (!std::isfinite(f.E) && f.has_E) return fail(std::string(split) + " frame " + std::to_string(fi) + " has non-finite energy");
+        for (double v : f.pos) if (!std::isfinite(v)) return fail(std::string(split) + " frame " + std::to_string(fi) + " has non-finite position");
+        if (f.has_F) for (double v : f.F) if (!std::isfinite(v)) return fail(std::string(split) + " frame " + std::to_string(fi) + " has non-finite force");
+        if (f.has_S) for (int k = 0; k < 9; ++k) if (!std::isfinite(f.S[k])) return fail(std::string(split) + " frame " + std::to_string(fi) + " has non-finite stress");
+        anyE = anyE || f.has_E; anyF = anyF || f.has_F; anyS = anyS || f.has_S;
+    }
+    if (need_F && !anyF) return fail(std::string(split) + " set has no force labels; force RMSE/loss would be undefined");
+    if (need_E && !anyE) return fail(std::string(split) + " set has no energy labels but wE > 0");
+    if (need_S && !anyS) return fail(std::string(split) + " set has no stress labels but wS > 0 (use --wS 0 for energy/force-only training)");
+    return true;
+}
+
+static void check_eval_finite(const PerHeadEval& ev, const char* split) {
+    if (!ev.finite_ok) {
+        std::fprintf(stderr, "error: non-finite %s metric (NaN/Inf prediction or reference); aborting\n", split);
+        std::exit(1);
+    }
+}
+
+static bool path_exists(const std::string& p) {
+    FILE* f = std::fopen(p.c_str(), "rb");
+    if (f) { std::fclose(f); return true; }
+    return false;
+}
+
+// ============================================================================
+// 3b. Targeted regressions (--selftest): CLI strictness, extxyz malformed /
+//     unwrapped handling, exactly-once head x frame weighting, nontrivial
+//     head-order + species-order checkpoint transfer, freeze-S1 identity with
+//     live new-head/S2 updates, unfrozen S1/S2 updates, NaN metric rejection,
+//     and Gate0A shift/LUT helper guards overlapping verify_gate0a_parity.
+// ============================================================================
+template <typename Real>
+static bool run_gate1_selftests_impl() {
+    bool all_ok = true;
+    int n_pass = 0, n_fail = 0;
+    auto report = [&](const char* name, bool ok) {
+        std::printf("[Selftest] %-58s %s\n", name, ok ? "PASS" : "FAIL");
+        if (ok) ++n_pass; else ++n_fail;
+        all_ok = all_ok && ok;
+    };
+
+    // ---- 1. CLI parser/validator ----
+    {
+        auto try_parse = [](std::vector<std::string> args, TrainOpts& o, std::string& e) -> bool {
+            std::vector<char*> av;
+            av.push_back((char*)"loup_f_train");
+            for (auto& s : args) av.push_back(s.data());
+            return parse_cli((int)av.size(), av.data(), o, e);
+        };
+        auto try_full = [&](std::vector<std::string> args, std::string& e) -> bool {
+            TrainOpts o;
+            return try_parse(args, o, e) && validate_cli(o, e);
+        };
+        std::string e;
+        report("cli: unknown flag rejected", !try_full({"--bogus"}, e));
+        report("cli: missing value at end rejected", !try_full({"--epochs"}, e));
+        report("cli: missing value before next flag rejected", !try_full({"--epochs", "--lr", "0.1"}, e));
+        report("cli: --train-head without NAME= rejected", !try_full({"--train-head", "file.xyz"}, e));
+        report("cli: duplicate singleton --seed rejected", !try_full({"--seed", "1", "--seed", "2"}, e));
+        report("cli: --H1 65 rejected (kernel h1[64] bound)", !try_full({"--H1", "65", "--epochs", "1", "--train-head", "t=a.xyz"}, e));
+        report("cli: --k2 7 rejected (kernel [6] bound)", !try_full({"--k2", "7", "--epochs", "1", "--train-head", "t=a.xyz"}, e));
+        report("cli: --init-head without --init-trunk rejected", !try_full({"--init-head", "dft=teacher"}, e));
+        report("cli: --load-ckpt + --init-trunk rejected", !try_full({"--load-ckpt", "a.loupf", "--init-trunk", "b.loupf"}, e));
+        report("cli: --head-weight for unknown head rejected", !try_full({"--head-weight", "ghost=0.5", "--train-head", "teacher=a.xyz"}, e));
+        report("cli: cfg flag with --load-ckpt rejected", !try_full({"--load-ckpt", "a.loupf", "--valid-head", "teacher=v.xyz", "--rc1", "5.0"}, e));
+        report("cli: --train-head in load-eval rejected", !try_full({"--load-ckpt", "a.loupf", "--train-head", "teacher=t.xyz", "--valid-head", "teacher=v.xyz"}, e));
+        TrainOpts o;
+        bool ok = try_parse({"--train-head", "teacher=a.xyz", "--train-head", "teacher=b.xyz",
+                             "--valid-head", "teacher=c.xyz", "--epochs", "2"}, o, e)
+               && validate_cli(o, e);
+        report("cli: repeated same-head files accepted", ok && o.train_heads.size() == 2 && o.valid_heads.size() == 1);
+        TrainOpts o2;
+        ok = try_parse({"--load-ckpt", "a.loupf", "--valid-head", "teacher=v.xyz"}, o2, e) && validate_cli(o2, e);
+        report("cli: bare --load-ckpt + valid accepted (eval mode)", ok);
+    }
+
+    // ---- 2. ExtXYZ: malformed inputs, exactly-once weighting, unwrapped periodic ----
+    {
+        auto write_tmp = [](const std::string& path, const std::string& content) -> bool {
+            std::ofstream f(path);
+            f << content;
+            return f.good();
+        };
+        const std::string good_hdr =
+            "Lattice=\"5.0 0.0 0.0 0.0 5.0 0.0 0.0 0.0 5.0\" pbc=\"T T T\" energy=-2.0 "
+            "stress=\"0.01 0.01 0.01 0.0 0.0 0.0\" weight=0.4 head=teacher "
+            "Properties=species:S:1:pos:R:3:forces:R:3\n";
+        const std::string p_unwrapped = "gate1_selftest_unwrapped.xyz";
+        const std::string p_wrapped   = "gate1_selftest_wrapped.xyz";
+        const std::string p_bad       = "gate1_selftest_bad.xyz";
+        std::string err;
+        std::vector<Frame> frs;
+
+        bool ok = write_tmp(p_unwrapped, "2\n" + good_hdr +
+            "Si 0.4 0.0 0.0 0.1 0.0 0.0\nO 5.9 0.2 0.1 -0.1 0.0 0.0\n");
+        ok = ok && load_extxyz_checked(p_unwrapped, frs, "teacher", "teacher", 2.5, &err);
+        report("extxyz: valid unwrapped file loads; weight = 2.5*0.4 once",
+               ok && frs.size() == 1 && std::fabs(frs[0].weight - 1.0) < 1e-12);
+        if (ok) {
+            // DevBatch frame weight must be exactly head_w * frame_w (no second head-weight multiply)
+            Vocab v2;
+            std::vector<Frame> frs2;
+            bool ok2 = read_extxyz_checked(p_unwrapped, v2, "teacher", 2.5, true, frs2, &err);
+            double dev_w = -1.0;
+            if (ok2) {
+                DevBatch<Real> batch;
+                std::vector<const Frame*> ptrs = {&frs2[0]};
+                batch.upload(ptrs, v2);
+                Real hw_host = Real(0);
+                LFG1_CUDA_CHECK(cudaMemcpy(&hw_host, batch.fr_w, sizeof(Real), cudaMemcpyDeviceToHost));
+                dev_w = (double)hw_host;
+                batch.free_all();
+            }
+            report("extxyz+DevBatch: fr_w == head_w*frame_w == 1.0 exactly once",
+                   ok2 && std::fabs((double)v2.head_weights[0] - 2.5) < 1e-12 && std::fabs(dev_w - 1.0) < 1e-6);
+            // Unwrapped neighbor: raw dx=5.5 must find the -1-cell image at dx=0.5
+            EdgeList el;
+            build_frame_csr(frs[0], 2.0, el);
+            bool edge_ok = false;
+            for (int e = el.row[0]; e < el.row[1]; ++e)
+                if (el.col[e] == 1 && std::fabs(el.dx[e] - 0.5) < 1e-12 &&
+                    std::fabs(el.dy[e] - 0.2) < 1e-12 && std::fabs(el.dz[e] - 0.1) < 1e-12)
+                    edge_ok = true;
+            report("extxyz: unwrapped coords find correct periodic image", edge_ok);
+            // Same edge on wrapped coords must give identical displacement
+            write_tmp(p_wrapped, "2\n" + good_hdr +
+                "Si 0.4 0.0 0.0 0.1 0.0 0.0\nO 0.9 0.2 0.1 -0.1 0.0 0.0\n");
+            std::vector<Frame> frw;
+            EdgeList elw;
+            bool okw = load_extxyz_checked(p_wrapped, frw, "teacher", "teacher", 1.0, &err);
+            if (okw) build_frame_csr(frw[0], 2.0, elw);
+            bool wrap_ok = false;
+            if (okw) for (int e = elw.row[0]; e < elw.row[1]; ++e)
+                if (elw.col[e] == 1 && std::fabs(elw.dx[e] - 0.5) < 1e-12) wrap_ok = true;
+            report("extxyz: wrapped coords give same image displacement", ok && wrap_ok);
+            // Gate0A shift representability: -1 cell OK, -2 cells (10.9 unwrapped) rejected
+            std::vector<float4> shifts(27, make_float4(0, 0, 0, 0));
+            for (int sx = -1; sx <= 1; ++sx)
+                for (int sy = -1; sy <= 1; ++sy)
+                    for (int sz = -1; sz <= 1; ++sz)
+                        shifts[(sx+1)*9+(sy+1)*3+(sz+1)] = make_float4(5.0f*sx, 5.0f*sy, 5.0f*sz, 0.0f);
+            int sc1 = gate0a_shift_code(5.5, 0.2, 0.1, 0.5, 0.2, 0.1, shifts, 1e-3, nullptr);
+            int sc2 = gate0a_shift_code(10.5, 0.2, 0.1, 0.5, 0.2, 0.1, shifts, 1e-3, nullptr);
+            report("gate0a: +-1 cell shift accepted, +-2 cells rejected (no nearest shift)",
+                   sc1 >= 0 && sc2 < 0);
+            // Truly unwrapped CSR (+10.9) still builds the edge the parity check must reject
+            write_tmp(p_bad, "2\n" + good_hdr +
+                "Si 0.4 0.0 0.0 0.1 0.0 0.0\nO 10.9 0.2 0.1 -0.1 0.0 0.0\n");
+            std::vector<Frame> frb;
+            EdgeList elb;
+            bool okb = load_extxyz_checked(p_bad, frb, "teacher", "teacher", 1.0, &err);
+            if (okb) build_frame_csr(frb[0], 2.0, elb);
+            int sc3 = -2;
+            if (okb) for (int e = elb.row[0]; e < elb.row[1]; ++e)
+                if (elb.col[e] == 1)
+                    sc3 = gate0a_shift_code(10.5, 0.2, 0.1, elb.dx[e], elb.dy[e], elb.dz[e], shifts, 1e-3, nullptr);
+            report("gate0a: CSR edge needing >27-table shift is rejected", okb && sc3 < 0);
+        }
+        struct BadCase { const char* name; const char* content; };
+        const BadCase bad_cases[] = {
+            {"extxyz: truncated frame rejected",
+             "3\nLattice=\"5 0 0 0 5 0 0 0 5\" pbc=\"T T T\" energy=-1.0 Properties=species:S:1:pos:R:3:forces:R:3\nSi 0 0 0 0 0 0\nO 1 0 0 0 0 0\n"},
+            {"extxyz: unknown species rejected",
+             "1\nenergy=-1.0 Properties=species:S:1:pos:R:3\nXx 0 0 0\n"},
+            {"extxyz: NaN position rejected",
+             "1\nenergy=-1.0 Properties=species:S:1:pos:R:3\nSi nan 0 0\n"},
+            {"extxyz: malformed pbc rejected",
+             "1\nLattice=\"5 0 0 0 5 0 0 0 5\" pbc=\"T F\" energy=-1.0 Properties=species:S:1:pos:R:3\nSi 0 0 0\n"},
+            {"extxyz: singular periodic cell rejected",
+             "1\nLattice=\"0 0 0 0 0 0 0 0 0\" pbc=\"T T T\" energy=-1.0 Properties=species:S:1:pos:R:3\nSi 0 0 0\n"},
+            {"extxyz: bad atom count rejected", "two\nfoo\nSi 0 0 0\n"},
+        };
+        for (const auto& bc : bad_cases) {
+            std::vector<Frame> fb;
+            std::string be;
+            bool wok = write_tmp(p_bad, bc.content);
+            bool lok = wok && load_extxyz_checked(p_bad, fb, "teacher", "teacher", 1.0, &be);
+            report(bc.name, wok && !lok);
+        }
+        {
+            // Loader accepts unlabelled frames; the trainer dataset contract must reject them
+            std::vector<Frame> fu;
+            std::string ue;
+            bool wok = write_tmp(p_bad, "1\nProperties=species:S:1:pos:R:3\nSi 0 0 0\n");
+            bool lok = wok && load_extxyz_checked(p_bad, fu, "teacher", "teacher", 1.0, &ue);
+            std::string ve;
+            bool vok = lok && validate_frames_labeled(fu, "Train", false, true, false, ve);
+            report("dataset contract: unlabelled frame rejected", lok && !vok);
+        }
+        {
+            std::vector<uint4> lut_ok = {make_uint4(0, 0, 0, 0)};
+            std::vector<uint4> lut_bad = {make_uint4(0x7e000000u, 0, 0, 0)}; // +inf FP16 half
+            report("gate0a: LUT finite check (inf FP16 bin rejected)",
+                   gate0a_lut_all_finite_h16(lut_ok) && !gate0a_lut_all_finite_h16(lut_bad));
+        }
+        std::remove(p_unwrapped.c_str());
+        std::remove(p_wrapped.c_str());
+        std::remove(p_bad.c_str());
+    }
+
+    // ---- 3. Nontrivial head-order + species-order transfer, freeze identity, live updates, NaN metrics ----
+    {
+        auto make_cfg = [](int freeze) {
+            LoupFConfig c{};
+            c.s1_kind = 0; c.s1_regime = 0; c.p_dim = 14; c.sw_mode = SW_ARITH;
+            c.coll_on = 1; c.tail_k = 3; c.basis_r2 = 1; c.zbl_on = 1;
+            c.rc1 = 3.8; c.rc2 = 4.6; c.rc_tail = 4.9; c.warp1 = 0.0; c.warp2 = 0.0;
+            c.k2 = 2; c.H1 = 8; c.H_exp = 4; c.freeze_s1 = freeze; c.scale = 1.7;
+            return c;
+        };
+        auto make_src_vocab = []() {
+            Vocab v;
+            v.get_or_add_z(14, 3); // Si first in source
+            v.get_or_add_z(8, 2);  // O second
+            v.get_or_add_head("teacher", 1.0);
+            v.e0.assign((size_t)v.n_heads * v.S, 0.0);
+            return v;
+        };
+        auto make_dst_vocab = []() {
+            Vocab v;
+            v.get_or_add_z(8, 2);  // O first in target (species order swapped)
+            v.get_or_add_z(14, 3); // Si second
+            v.get_or_add_head("dft", 1.0);     // new head FIRST in target
+            v.get_or_add_head("teacher", 1.0); // exact-match head second
+            v.e0.assign((size_t)v.n_heads * v.S, 0.0);
+            return v;
+        };
+        const std::string ckpt_path = "gate1_selftest_src.loupf";
+        Vocab srcv = make_src_vocab();
+        Vocab dstv = make_dst_vocab();
+        const int H1 = 8;
+        std::vector<Real> src_W1, src_uhead_teacher, src_chi, src_tail;
+        bool xfer_ok = false;
+        {
+            LoupFModel<Real> src;
+            src.init(make_cfg(0), srcv, 7ULL);
+            const auto& C = src.cfg;
+            std::vector<Real> hP(C.off.total);
+            LFG1_CUDA_CHECK(cudaMemcpy(hP.data(), src.d_P, (size_t)C.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
+            for (int s = 0; s < C.S; ++s) {
+                for (int h = 0; h < H1; ++h)
+                    hP[C.off.u_head + (0 * C.S + s) * H1 + h] = Real((s + 1) * 10.0 + 0.01 * h); // distinctive per source species
+                hP[C.off.chi + s] = Real(100.0 + s);
+            }
+            for (int p = 0; p < C.n_pairs * C.tail_k; ++p) hP[C.off.W_tail + p] = Real(10.0 * p + 0.001 * p);
+            src_W1.assign(hP.begin() + C.off.W1, hP.begin() + C.off.W1 + C.D_in1 * C.H1);
+            src_uhead_teacher.assign(hP.begin() + C.off.u_head, hP.begin() + C.off.u_head + C.S * H1);
+            src_chi = {hP[C.off.chi + 0], hP[C.off.chi + 1]};
+            src_tail.assign(hP.begin() + C.off.W_tail, hP.begin() + C.off.W_tail + C.n_pairs * C.tail_k);
+            LFG1_CUDA_CHECK(cudaMemcpy(src.d_P, hP.data(), (size_t)C.off.total * sizeof(Real), cudaMemcpyHostToDevice));
+            LFG1_CUDA_CHECK(cudaMemcpy(src.d_ema, hP.data(), (size_t)C.off.total * sizeof(Real), cudaMemcpyHostToDevice));
+            xfer_ok = src.save_ckpt(ckpt_path);
+        }
+        report("transfer: source checkpoint written", xfer_ok);
+
+        auto make_frames = [&](const Vocab& v) {
+            std::vector<Frame> frs(2);
+            int dft_id = -1;
+            for (int h = 0; h < v.n_heads; ++h) if (v.head_names[h] == "dft") dft_id = h;
+            {
+                Frame& f = frs[0];
+                f.n = 4; f.head_id = dft_id; f.head_name = "dft"; f.weight = 1.0;
+                f.pbc[0] = f.pbc[1] = f.pbc[2] = 1;
+                f.cell[0]=6.0; f.cell[1]=0.1; f.cell[2]=0.0; f.cell[3]=0.0; f.cell[4]=6.1; f.cell[5]=0.1; f.cell[6]=0.0; f.cell[7]=0.0; f.cell[8]=6.2;
+                f.vol = std::fabs(det3x3(f.cell));
+                int zs[4] = {8, 14, 8, 14};
+                f.Z = {zs[0], zs[1], zs[2], zs[3]};
+                f.sp.resize(f.n); f.pos.resize(3 * f.n); f.F.resize(3 * f.n);
+                double pp[4][3] = {{0.8,0.9,0.7},{3.4,1.0,0.9},{1.0,3.6,3.2},{3.6,3.4,3.8}};
+                for (int i = 0; i < f.n; ++i) {
+                    f.sp[i] = v.z_to_sp[f.Z[i]];
+                    for (int d = 0; d < 3; ++d) { f.pos[3*i+d] = pp[i][d]; f.F[3*i+d] = 0.1 * std::sin(1.7 * (i + 1) + d); }
+                }
+                f.E = -4.0; f.has_E = f.has_F = f.has_S = true;
+                f.S[0]=0.01; f.S[4]=0.012; f.S[8]=0.009;
+            }
+            {
+                Frame& f = frs[1];
+                f.n = 3; f.head_id = dft_id; f.head_name = "dft"; f.weight = 1.0;
+                f.pbc[0] = f.pbc[1] = f.pbc[2] = 0; f.vol = 0.0;
+                f.Z = {14, 8, 14};
+                f.sp.resize(f.n); f.pos.resize(3 * f.n); f.F.resize(3 * f.n);
+                double pp[3][3] = {{0.0,0.0,0.0},{1.6,0.3,0.2},{0.4,1.7,-0.3}};
+                for (int i = 0; i < f.n; ++i) {
+                    f.sp[i] = v.z_to_sp[f.Z[i]];
+                    for (int d = 0; d < 3; ++d) { f.pos[3*i+d] = pp[i][d]; f.F[3*i+d] = 0.07 * (i - d); }
+                }
+                f.E = -2.0; f.has_E = f.has_F = true; f.has_S = false;
+            }
+            for (auto& f : frs) {
+                build_frame_neighbors(f, 3.8, 4.6, 4.9);
+                compute_frame_zbl(f, true);
+            }
+            return frs;
+        };
+
+        auto blk_maxdiff = [](const std::vector<Real>& a, const std::vector<Real>& b, int off, int cnt) {
+            double m = 0.0;
+            for (int k = 0; k < cnt; ++k) m = std::max(m, std::fabs((double)a[off + k] - (double)b[off + k]));
+            return m;
+        };
+
+        if (xfer_ok) {
+            LoupFModel<Real> dst;
+            dst.init(make_cfg(1), dstv, 99ULL);
+            const auto& C = dst.cfg;
+            std::map<std::string, std::string> cmap = {{"dft", "teacher"}};
+            std::string terr;
+            bool tok = dst.init_trunk_from_ckpt(ckpt_path, cmap, true, &terr);
+            std::vector<Real> hE_dst(C.off.total);
+            if (tok) LFG1_CUDA_CHECK(cudaMemcpy(hE_dst.data(), dst.d_ema, (size_t)C.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
+            bool uhead_ok = tok, chi_ok = tok, w1_ok = tok, tail_ok = tok;
+            double chi_d = -1.0, w1d = -1.0, tail_d = -1.0;
+            if (tok) {
+                chi_d = 0.0; w1d = 0.0; tail_d = 0.0;
+                for (int sd = 0; sd < dstv.S; ++sd) {
+                    int ss = srcv.z_to_sp[dstv.sp_z[sd]]; // source species index for same Z
+                    chi_d = std::max(chi_d, std::fabs((double)hE_dst[C.off.chi + sd] - (double)src_chi[ss]));
+                    for (int hd = 0; hd < dstv.n_heads; ++hd) { // both dft (cloned) and teacher (exact)
+                        for (int h = 0; h < H1; ++h) {
+                            double expect = (double)src_uhead_teacher[(0 * srcv.S + ss) * H1 + h];
+                            double got = (double)hE_dst[C.off.u_head + (hd * C.S + sd) * H1 + h];
+                            if (std::fabs(got - expect) > 1e-4) uhead_ok = false;
+                        }
+                    }
+                }
+                chi_ok = (chi_d <= 1e-5);
+                for (int k = 0; k < C.D_in1 * C.H1; ++k) w1d = std::max(w1d, std::fabs((double)hE_dst[C.off.W1 + k] - (double)src_W1[k]));
+                w1_ok = (w1d <= 1e-5);
+                // Pair blocks map by Z-pair (species order swapped => pair indices differ)
+                for (int a = 0; a < dstv.S; ++a) {
+                    int sa = srcv.z_to_sp[dstv.sp_z[a]];
+                    for (int b = a; b < dstv.S; ++b) {
+                        int sb = srcv.z_to_sp[dstv.sp_z[b]];
+                        int pd = g1_sym_pair(a, b, dstv.S), ps = g1_sym_pair(sa, sb, srcv.S);
+                        for (int k = 0; k < C.tail_k; ++k) {
+                            double expect = (double)src_tail[ps * C.tail_k + k];
+                            double got = (double)hE_dst[C.off.W_tail + pd * C.tail_k + k];
+                            tail_d = std::max(tail_d, std::fabs(got - expect));
+                        }
+                    }
+                }
+                tail_ok = (tail_d <= 1e-4);
+            }
+            std::printf("[SelftestDetail] transfer maxdiff: chi=%.3e W1=%.3e W_tail=%.3e\n", chi_d, w1d, tail_d);
+            report("transfer: u_head by NAME+Z under swapped head/species order (dft=teacher clone)", uhead_ok);
+            report("transfer: chi by Z copied", chi_ok);
+            report("transfer: W1 trunk copied", w1_ok);
+            report("transfer: W_tail copied", tail_ok);
+
+            // Freeze-S1 identity + new-head/S2/expert live updates on dft frames only
+            std::vector<Frame> frs = make_frames(dstv);
+            std::vector<Real> P0(C.off.total), E0(C.off.total);
+            LFG1_CUDA_CHECK(cudaMemcpy(P0.data(), dst.d_P, (size_t)C.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
+            LFG1_CUDA_CHECK(cudaMemcpy(E0.data(), dst.d_ema, (size_t)C.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
+            LoupFSoapOptimizer<Real> so;
+            dst.register_optimizer(so);
+            DevBatch<Real> batch;
+            std::vector<const Frame*> ptrs = {&frs[0], &frs[1]};
+            int dft_id = -1, teacher_id = -1;
+            for (int h = 0; h < dstv.n_heads; ++h) {
+                if (dstv.head_names[h] == "dft") dft_id = h;
+                if (dstv.head_names[h] == "teacher") teacher_id = h;
+            }
+            for (int step = 1; step <= 6; ++step) {
+                batch.upload(ptrs, dstv);
+                dst.forward_backward_loss_async(batch, Real(1.0), Real(20.0), Real(5.0), true, nullptr);
+                so.step(5e-3, step);
+            }
+            LFG1_CUDA_CHECK(cudaDeviceSynchronize());
+            batch.free_all();
+            std::vector<Real> P1(C.off.total), E1(C.off.total);
+            LFG1_CUDA_CHECK(cudaMemcpy(P1.data(), dst.d_P, (size_t)C.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
+            LFG1_CUDA_CHECK(cudaMemcpy(E1.data(), dst.d_ema, (size_t)C.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
+            struct Blk { int off, cnt; };
+            std::vector<Blk> frozen = {
+                {C.off.W_rad1, C.n_pairs * C.RTOT * G1_NB}, {C.off.ez, C.S * C.CG},
+                {C.off.Pv1, C.S * (C.R1 * C.CG) * C.K1}, {C.off.Pq1, C.S * (C.R2 * C.CG) * C.K2},
+                {C.off.Po1, C.S * (C.R3 * C.CG) * C.K3}, {C.off.Ph1, C.S * (C.R4 * C.CG) * C.K4},
+                {C.off.W1, C.D_in1 * C.H1}, {C.off.b1, C.S * C.H1}};
+            bool frozen_ok = true;
+            for (const auto& b : frozen)
+                frozen_ok = frozen_ok && blk_maxdiff(P1, P0, b.off, b.cnt) == 0.0 && blk_maxdiff(E1, E0, b.off, b.cnt) == 0.0;
+            report("freeze-s1: trunk blocks bit-identical in d_P and EMA", frozen_ok);
+            double dft_d = blk_maxdiff(P1, P0, C.off.u_head + dft_id * C.S * H1, C.S * H1);
+            double tea_d = blk_maxdiff(P1, P0, C.off.u_head + teacher_id * C.S * H1, C.S * H1);
+            double tm_d = blk_maxdiff(P1, P0, C.off.theta_tm, C.n_tm);
+            double exp_d = blk_maxdiff(P1, P0, C.off.W_exp, C.S * C.H1 * C.H_exp);
+            report("freeze-s1: new dft head, theta_tm, expert still update", dft_d > 0.0 && tm_d > 0.0 && exp_d > 0.0);
+            report("freeze-s1: untouched teacher head does not move", tea_d == 0.0);
+        }
+
+        // Unfrozen: S1 and S2 really update (no hidden skips)
+        {
+            Vocab v3 = make_dst_vocab();
+            LoupFModel<Real> m;
+            m.init(make_cfg(0), v3, 123ULL);
+            const auto& C = m.cfg;
+            std::vector<Frame> frs = make_frames(v3);
+            std::vector<Real> P0(C.off.total);
+            LFG1_CUDA_CHECK(cudaMemcpy(P0.data(), m.d_P, (size_t)C.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
+            LoupFSoapOptimizer<Real> so;
+            m.register_optimizer(so);
+            DevBatch<Real> batch;
+            std::vector<const Frame*> ptrs = {&frs[0], &frs[1]};
+            for (int step = 1; step <= 6; ++step) {
+                batch.upload(ptrs, v3);
+                m.forward_backward_loss_async(batch, Real(1.0), Real(20.0), Real(5.0), true, nullptr);
+                so.step(5e-3, step);
+            }
+            LFG1_CUDA_CHECK(cudaDeviceSynchronize());
+            batch.free_all();
+            std::vector<Real> P1(C.off.total);
+            LFG1_CUDA_CHECK(cudaMemcpy(P1.data(), m.d_P, (size_t)C.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
+            bool s1_ok = blk_maxdiff(P1, P0, C.off.W_rad1, C.n_pairs * C.RTOT * G1_NB) > 0.0 &&
+                         blk_maxdiff(P1, P0, C.off.W1, C.D_in1 * C.H1) > 0.0;
+            bool s2_ok = blk_maxdiff(P1, P0, C.off.theta_tm, C.n_tm) > 0.0;
+            report("unfrozen: Stage-1 blocks really update", s1_ok);
+            report("unfrozen: Stage-2 theta_tm really updates", s2_ok);
+            // NaN weights must poison the metric flag (trainer aborts on it in main)
+            std::vector<Real> hP = P1;
+            hP[C.off.W1] = Real(std::nan(""));
+            LFG1_CUDA_CHECK(cudaMemcpy(m.d_P, hP.data(), (size_t)C.off.total * sizeof(Real), cudaMemcpyHostToDevice));
+            DevBatch<Real> eb;
+            PerHeadEval ev = evaluate_frames_chunked(m, frs, m.d_P, eb, 32);
+            eb.free_all();
+            report("metrics: NaN prediction flagged non-finite", !ev.finite_ok);
+        }
+        std::remove(ckpt_path.c_str());
+    }
+
+    std::printf("[Selftest] %d PASS, %d FAIL -> %s\n", n_pass, n_fail, all_ok ? "ALL PASS" : "FAILED");
+    return all_ok;
+}
+
+int main(int argc, char** argv) {
+    TrainOpts opt;
+    std::string err;
+    if (!parse_cli(argc, argv, opt, err)) {
+        std::fprintf(stderr, "error: %s\n", err.c_str());
+        print_usage(stderr);
+        return 1;
+    }
+    if (opt.help) { print_usage(stdout); return 0; }
+    if (!validate_cli(opt, err)) {
+        std::fprintf(stderr, "error: %s\n", err.c_str());
+        print_usage(stderr);
+        return 1;
+    }
+
+    if (opt.gradcheck) {
+#ifdef LOUPF_F64
+        return run_all_gradchecks();
+#else
+        std::fprintf(stderr, "Build with -DLOUPF_F64 (bin/loup_f_train_f64) for --gradcheck!\n");
+        return 1;
+#endif
+    }
+    if (opt.selftest) {
+        return run_gate1_selftests_impl<TrainReal>() ? 0 : 1;
+    }
+
+    auto has_flag = [&](const char* n) { return opt.explicit_flags.count(n) > 0; };
+    const bool load_eval = !opt.load_ckpt.empty() && (!has_flag("epochs") || opt.epochs == 0);
+    const bool load_resume = !opt.load_ckpt.empty() && !load_eval;
+
+    if (opt.smoke) {
+        if (!has_flag("epochs")) opt.epochs = 25;
+        if (!has_flag("batch")) opt.batch_size = 4;
+        if (!has_flag("check-gate0a-parity")) opt.check_gate0a = true;
+        if (!has_flag("save-ckpt")) {
+            opt.save_ckpt = "smoke_test.loupf";
+            if (path_exists(opt.save_ckpt)) {
+                std::fprintf(stderr, "error: --smoke default checkpoint '%s' already exists; refusing to overwrite it. Pass an explicit --save-ckpt <new path>.\n", opt.save_ckpt.c_str());
+                return 1;
+            }
+        } else if (path_exists(opt.save_ckpt)) {
+            std::printf("[Smoke] WARNING: overwriting explicit --save-ckpt '%s'\n", opt.save_ckpt.c_str());
+        }
+        if (!has_flag("save-best")) {
+            opt.save_best = "smoke_best.loupf";
+            if (path_exists(opt.save_best)) {
+                std::fprintf(stderr, "error: --smoke default checkpoint '%s' already exists; refusing to overwrite it. Pass an explicit --save-best <new path>.\n", opt.save_best.c_str());
+                return 1;
+            }
+        } else if (path_exists(opt.save_best)) {
+            std::printf("[Smoke] WARNING: overwriting explicit --save-best '%s'\n", opt.save_best.c_str());
+        }
+        if (!opt.save_ckpt.empty() && opt.save_ckpt == opt.save_best) {
+            std::fprintf(stderr, "error: --smoke --save-ckpt and --save-best paths collide\n");
+            return 1;
+        }
+    }
+    if (load_resume && opt.train_heads.empty()) {
+        std::fprintf(stderr, "error: resume training from --load-ckpt requires --train-head (explicit --epochs %d given)\n", opt.epochs);
+        return 1;
+    }
+    if (load_eval && opt.valid_heads.empty() && opt.test_heads.empty()) {
+        std::fprintf(stderr, "error: --load-ckpt evaluation requires at least one --valid-head or --test-head\n");
+        return 1;
+    }
+    if (!opt.smoke && opt.load_ckpt.empty() && opt.train_heads.empty()) {
+        std::fprintf(stderr, "error: no --train-head given (synthetic data is used only with explicit --smoke)\n");
+        return 1;
+    }
+
+    cudaDeviceProp prop{};
+    LFG1_CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
+    std::printf("Loup-F v2 Gate 1 Trainer (%s) on %s (sm_%d%d)\n",
+                sizeof(TrainReal) == 8 ? "FP64" : "FP32", prop.name, prop.major, prop.minor);
+    if (load_eval) std::printf("[Mode] --load-ckpt EVAL-ONLY (checkpoint vocab+geometry govern; no training, no checkpoint writes)\n");
+    else if (load_resume) std::printf("[Mode] resume training from --load-ckpt (explicit --epochs %d)\n", opt.epochs);
+    else if (!opt.init_trunk.empty()) std::printf("[Mode] fresh target vocab + --init-trunk transfer\n");
+    else if (opt.smoke) std::printf("[Mode] --smoke synthetic\n");
+    else std::printf("[Mode] fresh training\n");
+
+    // ---- Model / vocab / geometry BEFORE reading datasets ----
+    // --load-ckpt: checkpoint vocab (species by Z, heads by name, e0, lmax) and
+    // geometry (rc1/rc2/tail/zbl/scale/mu/istd) govern; datasets are then resolved
+    // strictly against it (unseen species/head = error). --init-trunk/fresh: the
+    // training datasets define the target vocab.
+    LoupFModel<TrainReal> model;
+    Vocab vocab;
+    LoupFConfig geom = opt.cfg; // fresh/smoke geometry; overwritten by checkpoint in load modes
+    if (!opt.load_ckpt.empty()) {
+        if (!model.load_ckpt(opt.load_ckpt, &err)) {
+            std::fprintf(stderr, "error: failed to load checkpoint '%s': %s\n", opt.load_ckpt.c_str(), err.c_str());
+            return 1;
+        }
+        vocab = model.vocab;
+        geom = model.cfg;
+        if (load_resume && has_flag("freeze-s1")) model.cfg.freeze_s1 = opt.cfg.freeze_s1;
+        std::printf("Loaded checkpoint %s (%d params, S=%d heads=%d scale=%.4f freeze_s1=%d)\n",
+                    opt.load_ckpt.c_str(), model.cfg.off.total, model.cfg.S, model.cfg.n_heads,
+                    model.cfg.scale, model.cfg.freeze_s1);
+    }
+
+    // ---- Datasets ----
+    std::vector<Frame> train_frames, valid_frames, test_frames;
+    auto read_list = [&](const std::vector<std::pair<std::string, std::string>>& specs, const char* split,
+                         bool add_to_vocab, std::vector<Frame>& out) -> bool {
+        for (const auto& kv : specs) {
+            double hw = opt.head_weights.count(kv.first) ? opt.head_weights[kv.first] : 1.0;
+            std::vector<Frame> frs;
+            std::string rerr;
+            if (!read_extxyz_checked(kv.second, vocab, kv.first, hw, add_to_vocab, frs, &rerr)) {
+                std::fprintf(stderr, "error: %s dataset '%s' (head '%s'): %s\n", split, kv.second.c_str(), kv.first.c_str(), rerr.c_str());
+                return false;
+            }
+            out.insert(out.end(), frs.begin(), frs.end());
+        }
+        return true;
+    };
+    if (opt.smoke) {
+        std::printf("[Mode] Synthetic Multi-Head Smoke Dataset (periodic crystals + non-periodic molecules + ZBL close contacts)\n");
+        train_frames = make_synthetic_dataset(vocab, 16, 4, 20261215ULL);
+        valid_frames = make_synthetic_dataset(vocab, 4, 2, 20269999ULL);
+        test_frames  = make_synthetic_dataset(vocab, 4, 2, 20267777ULL);
+    } else {
+        const bool train_add = opt.load_ckpt.empty(); // fresh/init-trunk: train defines vocab; load: strict ckpt vocab
+        if (!read_list(opt.train_heads, "Train", train_add, train_frames)) return 1;
+        if (!read_list(opt.valid_heads, "Valid", false, valid_frames)) return 1;
+        if (!read_list(opt.test_heads, "Test", false, test_frames)) return 1;
+    }
+
+    if (!opt.load_ckpt.empty()) {
+        // vocab/geom already govern; nothing to override
+    } else {
+        for (const auto& kv : opt.lmax_overrides) {
+            bool present = false;
+            for (int z : vocab.sp_z) present = present || (z == kv.first);
+            if (!present) {
+                std::fprintf(stderr, "error: --lmax-z %d=%d refers to Z=%d not present in training data (possible typo)\n",
+                             kv.first, kv.second, kv.first);
+                return 1;
+            }
+        }
+        apply_lmax_overrides(vocab, opt.lmax_overrides);
+    }
+
+    auto prep_list = [&](std::vector<Frame>& fl) {
+        for (auto& f : fl) {
+            build_frame_neighbors(f, geom.rc1, geom.rc2, geom.tail_k > 0 ? geom.rc_tail : 0.0);
+            compute_frame_zbl(f, geom.zbl_on != 0);
+        }
+    };
+    prep_list(train_frames);
+    prep_list(valid_frames);
+    prep_list(test_frames);
+
+    // Label contract (null/unlabelled data rejected; valid/test always need forces)
+    if (!train_frames.empty() &&
+        !validate_frames_labeled(train_frames, "Train", opt.wE > 0, opt.wF > 0, opt.wS > 0, err)) {
+        std::fprintf(stderr, "error: %s\n", err.c_str()); return 1;
+    }
+    if (!valid_frames.empty() && !validate_frames_labeled(valid_frames, "Valid", false, true, false, err)) {
+        std::fprintf(stderr, "error: %s\n", err.c_str()); return 1;
+    }
+    if (!test_frames.empty() && !validate_frames_labeled(test_frames, "Test", false, true, false, err)) {
+        std::fprintf(stderr, "error: %s\n", err.c_str()); return 1;
+    }
+    if (!opt.save_best.empty() && valid_frames.empty()) {
+        std::fprintf(stderr, "error: --save-best requires a real --valid-head set (training data is never used as validation for best-checkpoint selection)\n");
+        return 1;
+    }
+
+    // Per-head e0: fitted on TRAIN frames for fresh/init-trunk target heads
+    // (incl. a new DFT head). In load modes the checkpoint e0 is preserved.
+    if (opt.load_ckpt.empty()) fit_per_head_e0(train_frames, vocab);
+
+    // ---- Model init / transfer / standardization ----
+    if (opt.load_ckpt.empty()) {
+        LoupFConfig model_cfg = opt.cfg;
+        if (opt.init_trunk.empty()) {
+            model_cfg.scale = has_flag("scale") ? opt.scale_override : compute_train_force_rms(train_frames);
+        }
+        model.init(model_cfg, vocab, opt.seed);
+        if (!opt.init_trunk.empty()) {
+            for (const auto& kv : opt.init_head_map) {
+                bool dst_present = false;
+                for (const auto& hn : model.vocab.head_names) dst_present = dst_present || (hn == kv.first);
+                if (!dst_present) {
+                    std::fprintf(stderr, "error: --init-head dst '%s' is not a target head (target heads come from --train-head names)\n", kv.first.c_str());
+                    return 1;
+                }
+            }
+            if (!model.init_trunk_from_ckpt(opt.init_trunk, opt.init_head_map, true, &err)) {
+                std::fprintf(stderr, "error: --init-trunk transfer failed: %s\n", err.c_str());
+                return 1;
+            }
+            // init_trunk_from_ckpt has copied source mu1/istd1/scale + shared-species
+            // weights (by Z) + named heads (by name / explicit --init-head clone).
+            // Target e0 (fitted above, stored in model.vocab) is untouched by transfer.
+        } else {
+            model.fit_standardization_frames(train_frames, 32);
+        }
+    }
+
+    vocab = model.vocab;
+    std::printf("Config: S=%d heads=%d s1_kind=%d reg=%d p_dim=%d sw=%d coll=%d tail_k=%d basis_r2=%d warp=(%.2f,%.2f) zbl=%d k2=%d H1=%d H_exp=%d rc=(%.2f,%.2f,%.2f) scale=%.4f freeze_s1=%d | params=%d | train=%zu valid=%zu test=%zu\n",
+                model.cfg.S, model.cfg.n_heads, model.cfg.s1_kind, model.cfg.s1_regime,
+                model.cfg.p_dim, model.cfg.sw_mode, model.cfg.coll_on, model.cfg.tail_k,
+                model.cfg.basis_r2, model.cfg.warp1, model.cfg.warp2, model.cfg.zbl_on,
+                model.cfg.k2, model.cfg.H1, model.cfg.H_exp, model.cfg.rc1, model.cfg.rc2, model.cfg.rc_tail,
+                model.cfg.scale, model.cfg.freeze_s1, model.cfg.off.total,
+                train_frames.size(), valid_frames.size(), test_frames.size());
+    if (!opt.init_head_map.empty()) {
+        std::printf("[Init-Head] explicit clones:");
+        for (const auto& kv : opt.init_head_map) std::printf(" %s=%s", kv.first.c_str(), kv.second.c_str());
+        std::printf("\n");
+    }
+
+    LoupFSoapOptimizer<TrainReal> soap;
+    if (opt.epochs > 0) {
+        soap.cfg.soap_b1      = opt.beta1;
+        soap.cfg.soap_b2      = opt.beta2;
+        soap.cfg.ema_decay    = opt.ema_decay;
+        soap.cfg.soap_lr_mult = opt.soap_lr_mult;
+        soap.cfg.soap_refresh = opt.soap_refresh;
+        soap.cfg.soap_wd      = opt.wd;
+        model.register_optimizer(soap);
+    }
+
+    DevBatch<TrainReal> tr_batch, ev_batch;
+    const bool have_valid = !valid_frames.empty();
+    PerHeadEval ev0;
+    bool have_ev0 = false;
+    if (have_valid) {
+        ev0 = evaluate_frames_chunked(model, valid_frames, load_eval ? model.d_ema : model.d_P, ev_batch, 32);
+        check_eval_finite(ev0, "valid");
+        have_ev0 = true;
+        std::printf("[Epoch   0] Valid E=%.2f meV/at  F=%.2f meV/A  S=%.3f meV/A^3\n",
+                    ev0.overall.e_rmse_mev_at, ev0.overall.f_rmse_mev_a, ev0.overall.s_rmse_mev_a3);
+        print_per_head("Valid", ev0, vocab);
+    } else if (!train_frames.empty()) {
+        ev0 = evaluate_frames_chunked(model, train_frames, model.d_P, ev_batch, 32);
+        check_eval_finite(ev0, "train");
+        have_ev0 = true;
+        std::printf("[Epoch   0] Train E=%.2f meV/at  F=%.2f meV/A  S=%.3f meV/A^3 (no valid set; train metrics are not validation)\n",
+                    ev0.overall.e_rmse_mev_at, ev0.overall.f_rmse_mev_a, ev0.overall.s_rmse_mev_a3);
+        print_per_head("Train", ev0, vocab);
+    }
+
+    bool smoke_ok = true;
+    std::vector<TrainReal> best_ema_P(model.cfg.off.total);
+    LFG1_CUDA_CHECK(cudaMemcpy(best_ema_P.data(), model.d_ema, best_ema_P.size() * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+    double best_metric = 1e30;
+    int best_ep = 0;
+
+    if (opt.epochs > 0) {
+        std::vector<int> order(train_frames.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = (int)i;
+        Rng64 shuf_rng(opt.seed + 777);
+        double* d_ep_loss = nullptr;
+        LFG1_CUDA_CHECK(cudaMalloc(&d_ep_loss, sizeof(double)));
+        const int n_steps_ep = ((int)train_frames.size() + opt.batch_size - 1) / opt.batch_size;
+        const int total_steps = std::max(1, opt.epochs * n_steps_ep);
+        const int eval_every = (opt.eval_every > 0) ? opt.eval_every : std::max(1, opt.epochs / 5);
+        int global_step = 0;
+        std::vector<const Frame*> ptrs;
+        ptrs.reserve(opt.batch_size);
+
+        std::vector<TrainReal> smoke_P_pre;
+        if (opt.smoke) {
+            smoke_P_pre.resize(model.cfg.off.total);
+            LFG1_CUDA_CHECK(cudaMemcpy(smoke_P_pre.data(), model.d_P, smoke_P_pre.size() * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+        }
+
+        auto t0 = std::chrono::steady_clock::now();
+        double train_only_sec = 0.0;
+        for (int ep = 1; ep <= opt.epochs; ++ep) {
+            auto tep0 = std::chrono::steady_clock::now();
+            for (int i = (int)order.size() - 1; i > 0; --i)
+                std::swap(order[i], order[(int)(shuf_rng.next() % (uint64_t)(i + 1))]);
+            LFG1_CUDA_CHECK(cudaMemsetAsync(d_ep_loss, 0, sizeof(double)));
+            for (int b0 = 0; b0 < (int)order.size(); b0 += opt.batch_size) {
+                int b1 = std::min((int)order.size(), b0 + opt.batch_size);
+                ptrs.clear();
+                for (int k = b0; k < b1; ++k) ptrs.push_back(&train_frames[order[k]]);
+                tr_batch.upload(ptrs, vocab);
+                model.forward_backward_loss_async(tr_batch, (TrainReal)opt.wE, (TrainReal)opt.wF, (TrainReal)opt.wS, true, d_ep_loss);
+                ++global_step;
+                double frac = (double)global_step / (double)total_steps;
+                double warm = std::min(1.0, (double)global_step / std::max(1.0, 0.05 * total_steps));
+                double lr_cos = opt.lr_final + (opt.lr - opt.lr_final) * 0.5 * (1.0 + std::cos(3.141592653589793 * frac));
+                soap.step(lr_cos * warm, global_step);
+            }
+            if (opt.timing) train_only_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - tep0).count();
+            bool do_eval = (ep == 1 || ep == opt.epochs || (ep % eval_every == 0));
+            if (do_eval) {
+                double h_ep_loss = 0.0;
+                LFG1_CUDA_CHECK(cudaMemcpy(&h_ep_loss, d_ep_loss, sizeof(double), cudaMemcpyDeviceToHost));
+                PerHeadEval evt = evaluate_frames_chunked(model, train_frames, model.d_ema, ev_batch, 32);
+                check_eval_finite(evt, "train");
+                PerHeadEval evv;
+                double metric = evt.overall.f_rmse_mev_a; // train-best only when no valid set (labelled as such)
+                if (have_valid) {
+                    evv = evaluate_frames_chunked(model, valid_frames, model.d_ema, ev_batch, 32);
+                    check_eval_finite(evv, "valid");
+                    metric = evv.overall.f_rmse_mev_a;
+                }
+                bool is_best = (metric < best_metric);
+                if (is_best) {
+                    best_metric = metric;
+                    best_ep = ep;
+                    LFG1_CUDA_CHECK(cudaMemcpy(best_ema_P.data(), model.d_ema, best_ema_P.size() * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+                    if (have_valid && !opt.save_best.empty() && !model.save_ckpt(opt.save_best)) {
+                        std::fprintf(stderr, "error: failed to write --save-best checkpoint '%s'\n", opt.save_best.c_str());
+                        cudaFree(d_ep_loss);
+                        return 1;
+                    }
+                }
+                char va_seg[96];
+                if (have_valid)
+                    std::snprintf(va_seg, sizeof(va_seg), "Va(E=%.2f F=%.2f S=%.3f)", evv.overall.e_rmse_mev_at, evv.overall.f_rmse_mev_a, evv.overall.s_rmse_mev_a3);
+                else
+                    std::snprintf(va_seg, sizeof(va_seg), "Va(E=- F=- S=-)");
+                const char* best_tag = !is_best ? "" : (have_valid ? " *BEST*" : " *TRAIN-BEST*");
+                if (opt.timing) {
+                    double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                    std::printf("[Epoch %3d] loss=%.4f | Tr(E=%.2f F=%.2f) %s%s [%.1fs]\n",
+                                ep, h_ep_loss / std::max<size_t>(1, train_frames.size()),
+                                evt.overall.e_rmse_mev_at, evt.overall.f_rmse_mev_a, va_seg, best_tag, dt);
+                } else {
+                    std::printf("[Epoch %3d] loss=%.4f | Tr(E=%.2f F=%.2f) %s%s\n",
+                                ep, h_ep_loss / std::max<size_t>(1, train_frames.size()),
+                                evt.overall.e_rmse_mev_at, evt.overall.f_rmse_mev_a, va_seg, best_tag);
+                }
+                if (ep == opt.epochs) {
+                    if (have_valid) print_per_head("Valid", evv, vocab);
+                    else print_per_head("Train", evt, vocab);
+                }
+            }
+        }
+        LFG1_CUDA_CHECK(cudaDeviceSynchronize());
+        cudaFree(d_ep_loss);
+        if (opt.timing) {
+            std::printf("[Timing] %.2f ms/epoch (train-only %.2fs / %d ep, zero per-step malloc/sync)\n",
+                        1000.0 * train_only_sec / std::max(1, opt.epochs), train_only_sec, opt.epochs);
+        }
+        if (opt.smoke && !smoke_P_pre.empty()) {
+            std::vector<TrainReal> post(model.cfg.off.total);
+            LFG1_CUDA_CHECK(cudaMemcpy(post.data(), model.d_P, post.size() * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+            auto blk_diff = [&](int off, int cnt) {
+                double m = 0.0;
+                for (int k = 0; k < cnt; ++k) m = std::max(m, std::fabs((double)post[off + k] - (double)smoke_P_pre[off + k]));
+                return m;
+            };
+            bool upd_ok = blk_diff(model.cfg.off.W1, model.cfg.D_in1 * model.cfg.H1) > 0.0;
+            if (model.cfg.p_dim > 0) upd_ok = upd_ok && blk_diff(model.cfg.off.theta_tm, model.cfg.n_tm) > 0.0;
+            std::printf("[Smoke S1/S2 Update] W1/theta_tm moved [%s]\n", upd_ok ? "PASS" : "FAIL");
+            smoke_ok = smoke_ok && upd_ok;
+        }
+    }
+
+    // Final EMA metrics. Split labels are honest: Va only for a real valid set.
+    PerHeadEval ev_final;
+    if (have_valid) {
+        ev_final = evaluate_frames_chunked(model, valid_frames, model.d_ema, ev_batch, 32);
+        check_eval_finite(ev_final, "valid");
+        if (load_eval) {
+            std::printf("[Eval-Only] Valid @ loaded EMA: E=%.2f meV/at  F=%.2f meV/A  S=%.3f meV/A^3\n",
+                        ev_final.overall.e_rmse_mev_at, ev_final.overall.f_rmse_mev_a, ev_final.overall.s_rmse_mev_a3);
+            print_per_head("Valid", ev_final, vocab);
+        }
+    } else if (!train_frames.empty() && opt.epochs > 0) {
+        ev_final = evaluate_frames_chunked(model, train_frames, model.d_ema, ev_batch, 32);
+        check_eval_finite(ev_final, "train");
+    }
+    if (opt.smoke && have_ev0) {
+        smoke_ok = smoke_ok && (ev_final.overall.f_rmse_mev_a < ev0.overall.f_rmse_mev_a);
+        std::printf("[Smoke Training Convergence] F_rmse: %.2f -> %.2f meV/A (best=%.2f @ ep %d) [%s]\n",
+                    ev0.overall.f_rmse_mev_a, ev_final.overall.f_rmse_mev_a, best_metric, best_ep,
+                    smoke_ok ? "PASS" : "FAIL");
+    }
+
+    if (!opt.save_ckpt.empty()) {
+        bool saved = model.save_ckpt(opt.save_ckpt);
+        std::printf("[Checkpoint] Saved %s [%s]\n", opt.save_ckpt.c_str(), saved ? "OK" : "FAIL");
+        smoke_ok = smoke_ok && saved;
+        if (!saved) return 1;
+        if (opt.smoke && saved) {
+            LoupFModel<TrainReal> reloaded;
+            std::string rerr;
+            bool loaded = reloaded.load_ckpt(opt.save_ckpt, &rerr);
+            PerHeadEval evr = evaluate_frames_chunked(reloaded, valid_frames, reloaded.d_ema, ev_batch, 32);
+            check_eval_finite(evr, "valid(reload)");
+            double diff = std::fabs(evr.overall.f_rmse_mev_a - ev_final.overall.f_rmse_mev_a)
+                        + std::fabs(evr.overall.e_rmse_mev_at - ev_final.overall.e_rmse_mev_at);
+            bool io_ok = loaded && (diff < 1e-5);
+            std::printf("[Checkpoint Reload Parity] diff=%.2e [%s]\n", diff, io_ok ? "PASS" : "FAIL");
+            smoke_ok = smoke_ok && io_ok;
+        }
+    }
+
+    // Test set: best-valid EMA when training tracked one; loaded EMA in eval mode.
+    if (!test_frames.empty()) {
+        PerHeadEval ev_test;
+        if (best_ep > 0) {
+            LFG1_CUDA_CHECK(cudaMemcpy(model.d_ema, best_ema_P.data(), best_ema_P.size() * sizeof(TrainReal), cudaMemcpyHostToDevice));
+            ev_test = evaluate_frames_chunked(model, test_frames, model.d_ema, ev_batch, 32);
+            check_eval_finite(ev_test, "test");
+            std::printf("[Test @ Best EMA ep=%d] E=%.2f meV/at  F=%.2f meV/A  S=%.3f meV/A^3\n",
+                        best_ep, ev_test.overall.e_rmse_mev_at, ev_test.overall.f_rmse_mev_a, ev_test.overall.s_rmse_mev_a3);
+        } else {
+            ev_test = evaluate_frames_chunked(model, test_frames, model.d_ema, ev_batch, 32);
+            check_eval_finite(ev_test, "test");
+            std::printf("[Test @ Loaded EMA] E=%.2f meV/at  F=%.2f meV/A  S=%.3f meV/A^3\n",
+                        ev_test.overall.e_rmse_mev_at, ev_test.overall.f_rmse_mev_a, ev_test.overall.s_rmse_mev_a3);
+        }
+        print_per_head("Test", ev_test, vocab);
+    }
+
+    if (opt.check_gate0a) {
+        const Frame* pf = nullptr;
+        const char* psplit = "";
+        auto pick = [&](const std::vector<Frame>& v, const char* nm) {
+            if (pf) return;
+            for (const auto& f : v) if (!f.csr2.col.empty()) { pf = &f; psplit = nm; break; }
+        };
+        pick(valid_frames, "valid");
+        pick(test_frames, "test");
+        pick(train_frames, "train");
+        if (!pf) {
+            std::fprintf(stderr, "error: --check-gate0a-parity requested but no frame with Stage-2 edges exists in valid/test/train sets\n");
+            return 1;
+        }
+        std::printf("[Gate0A Parity] frame from %s set (n=%d, E2=%zu)\n", psplit, pf->n, pf->csr2.col.size());
+        bool pok = verify_gate0a_parity(model, *pf, model.d_ema);
+        smoke_ok = smoke_ok && pok;
+        if (!pok) {
+            std::fprintf(stderr, "error: Gate0A parity check FAILED\n");
+            return 1;
+        }
+    }
+
+    // Smoke Stage-B: --init-trunk + --freeze-s1 with EXPLICIT new-head clone (dft_r2scan = omat_cryst),
+    // exact transferred-head check, and frozen-trunk identity after training the new head.
+    if (opt.smoke && !opt.save_ckpt.empty()) {
+        Vocab v3 = vocab;
+        int h_dft = v3.get_or_add_head("dft_r2scan", 1.0);
+        int h_src = -1;
+        for (int h = 0; h < v3.n_heads; ++h) if (v3.head_names[h] == "omat_cryst") h_src = h;
+        std::vector<Frame> tr3 = train_frames;
+        for (size_t k = 0; k < tr3.size(); k += 3) { tr3[k].head_id = h_dft; tr3[k].head_name = "dft_r2scan"; }
+        fit_per_head_e0(tr3, v3);
+
+        LoupFConfig c3 = model.cfg;
+        c3.freeze_s1 = 1;
+        LoupFModel<TrainReal> m3;
+        m3.init(c3, v3, opt.seed + 101);
+        std::map<std::string, std::string> smap = {{"dft_r2scan", "omat_cryst"}};
+        std::string serr;
+        bool tr_ok = m3.init_trunk_from_ckpt(opt.save_ckpt, smap, true, &serr);
+        if (!tr_ok) std::fprintf(stderr, "error: smoke Stage-B transfer failed: %s\n", serr.c_str());
+
+        // Exact clone check: dft_r2scan u_head must equal source omat_cryst u_head (same species order)
+        LoupFModel<TrainReal>::CkptData ck;
+        bool exact_ok = false;
+        if (tr_ok && h_src >= 0 && LoupFModel<TrainReal>::read_ckpt_file(opt.save_ckpt, ck, &serr)) {
+            std::vector<TrainReal> hE3(m3.cfg.off.total);
+            LFG1_CUDA_CHECK(cudaMemcpy(hE3.data(), m3.d_ema, (size_t)m3.cfg.off.total * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+            exact_ok = true;
+            for (int s = 0; s < m3.cfg.S; ++s)
+                for (int h = 0; h < m3.cfg.H1; ++h) {
+                    double expect = ck.dE[ck.cfg.off.u_head + (h_src * ck.cfg.S + s) * ck.cfg.H1 + h];
+                    double got = (double)hE3[m3.cfg.off.u_head + (h_dft * m3.cfg.S + s) * m3.cfg.H1 + h];
+                    if (std::fabs(got - expect) > 1e-6) exact_ok = false;
+                }
+        }
+
+        auto frozen_blocks = [&](const LoupFConfig& C) {
+            std::vector<std::pair<int, int>> blks;
+            if (C.s1_regime == 0) blks.emplace_back(C.off.W_rad1, C.n_pairs * C.RTOT * G1_NB);
+            else {
+                blks.emplace_back(C.off.W_basis1, G1_N_BASIS1 * G1_NB);
+                blks.emplace_back(C.off.M_mix1, C.RTOT * G1_N_BASIS1);
+                if (C.s1_regime == 1) blks.emplace_back(C.off.G_pair1, C.n_pairs * G1_N_BASIS1);
+                else blks.emplace_back(C.off.psi1, C.S * G1_RANK_FACT * G1_N_BASIS1);
+            }
+            blks.emplace_back(C.off.ez, C.S * C.CG);
+            blks.emplace_back(C.off.Pv1, C.S * (C.R1 * C.CG) * C.K1);
+            blks.emplace_back(C.off.Pq1, C.S * (C.R2 * C.CG) * C.K2);
+            blks.emplace_back(C.off.Po1, C.S * (C.R3 * C.CG) * C.K3);
+            blks.emplace_back(C.off.Ph1, C.S * (C.R4 * C.CG) * C.K4);
+            blks.emplace_back(C.off.W1, C.D_in1 * C.H1);
+            blks.emplace_back(C.off.b1, C.S * C.H1);
+            return blks;
+        };
+        std::vector<TrainReal> P_pre(m3.cfg.off.total), E_pre(m3.cfg.off.total);
+        LFG1_CUDA_CHECK(cudaMemcpy(P_pre.data(), m3.d_P, (size_t)m3.cfg.off.total * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaMemcpy(E_pre.data(), m3.d_ema, (size_t)m3.cfg.off.total * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+
+        LoupFSoapOptimizer<TrainReal> s3;
+        m3.register_optimizer(s3);
+        PerHeadEval e3_0 = evaluate_frames_chunked(m3, tr3, m3.d_ema, ev_batch, 32);
+        check_eval_finite(e3_0, "smoke stage-B train");
+        int gstep = 0;
+        for (int ep = 1; ep <= 5; ++ep) {
+            for (size_t b0 = 0; b0 < tr3.size(); b0 += 4) {
+                size_t b1 = std::min(tr3.size(), b0 + 4);
+                std::vector<const Frame*> p3;
+                for (size_t k = b0; k < b1; ++k) p3.push_back(&tr3[k]);
+                tr_batch.upload(p3, v3);
+                m3.forward_backward_loss_async(tr_batch, (TrainReal)1.0, (TrainReal)20.0, (TrainReal)5.0, true, nullptr);
+                s3.step(5e-3, ++gstep);
+            }
+        }
+        PerHeadEval e3_1 = evaluate_frames_chunked(m3, tr3, m3.d_ema, ev_batch, 32);
+        check_eval_finite(e3_1, "smoke stage-B train");
+        std::vector<TrainReal> P_post(m3.cfg.off.total), E_post(m3.cfg.off.total);
+        LFG1_CUDA_CHECK(cudaMemcpy(P_post.data(), m3.d_P, (size_t)m3.cfg.off.total * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaMemcpy(E_post.data(), m3.d_ema, (size_t)m3.cfg.off.total * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+        bool frozen_ok = true, dft_moved = false;
+        for (const auto& b : frozen_blocks(m3.cfg)) {
+            for (int k = 0; k < b.second; ++k) {
+                if (P_post[b.first + k] != P_pre[b.first + k] || E_post[b.first + k] != E_pre[b.first + k]) frozen_ok = false;
+            }
+        }
+        for (int k = 0; k < m3.cfg.S * m3.cfg.H1; ++k)
+            if (std::fabs((double)P_post[m3.cfg.off.u_head + h_dft * m3.cfg.S * m3.cfg.H1 + k] -
+                          (double)P_pre[m3.cfg.off.u_head + h_dft * m3.cfg.S * m3.cfg.H1 + k]) > 0.0) dft_moved = true;
+        bool xfer_ok = tr_ok && exact_ok && frozen_ok && dft_moved &&
+                       std::isfinite(e3_1.overall.f_rmse_mev_a) && (e3_1.overall.f_rmse_mev_a < e3_0.overall.f_rmse_mev_a + 10.0);
+        std::printf("[Stage-B Init-Trunk + Freeze-S1 (explicit dft_r2scan=omat_cryst clone)] Tr F: %.2f -> %.2f meV/A exact=%d frozen_id=%d dft_moved=%d [%s]\n",
+                    e3_0.overall.f_rmse_mev_a, e3_1.overall.f_rmse_mev_a, (int)exact_ok, (int)frozen_ok, (int)dft_moved,
+                    xfer_ok ? "PASS" : "FAIL");
+        smoke_ok = smoke_ok && xfer_ok;
+    }
+
+    if (opt.smoke) std::printf("Gate 1 Trainer SMOKE OVERALL: %s\n", smoke_ok ? "ALL PASS" : "FAILED");
+    else if (load_eval) std::printf("Gate 1 Trainer EVAL OVERALL: PASS\n");
+    return smoke_ok ? 0 : 1;
+}

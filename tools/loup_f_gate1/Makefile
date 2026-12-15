@@ -1,0 +1,33 @@
+# ============================================================================
+# Loup-F v2 Gate 1 Native CUDA Trainer & Frozen-Encoder Ridge Screen Makefile
+# Pure C++/CUDA — ZERO PyTorch dependencies!
+# ============================================================================
+
+NVCC ?= /usr/local/cuda-13.3/bin/nvcc
+ARCH ?= sm_120
+NVCCFLAGS := -O3 -std=c++17 -arch=$(ARCH) --expt-relaxed-constexpr -Xcompiler "-Wall -Wextra -Wno-unused-function"
+
+BIN_DIR := bin
+TARGETS := $(BIN_DIR)/loup_f_train $(BIN_DIR)/loup_f_train_f64 $(BIN_DIR)/gate1a_ridge
+
+GATE0_HDRS := ../loup_f_gate0/common/cuda_helpers.cuh ../loup_f_gate0/common/spline_lut.hpp ../loup_f_gate0/gate0a/b2p14_math.cuh ../loup_f_gate0/gate0a/b2p14_kernels.cuh
+COMMON_HDRS := common/extxyz_dataset.hpp common/loup_f_dual.cuh common/loup_f_soap.cuh common/loup_f_soap_kernels.cuh loup_f_model.cuh $(GATE0_HDRS)
+
+.PHONY: all clean
+
+all: $(TARGETS)
+
+$(BIN_DIR):
+	mkdir -p $(BIN_DIR)
+
+$(BIN_DIR)/loup_f_train: loup_f_train.cu $(COMMON_HDRS) | $(BIN_DIR)
+	$(NVCC) $(NVCCFLAGS) $< -o $@
+
+$(BIN_DIR)/loup_f_train_f64: loup_f_train.cu $(COMMON_HDRS) | $(BIN_DIR)
+	$(NVCC) $(NVCCFLAGS) -DLOUPF_F64 $< -o $@
+
+$(BIN_DIR)/gate1a_ridge: gate1a_ridge.cu $(COMMON_HDRS) | $(BIN_DIR)
+	$(NVCC) $(NVCCFLAGS) $< -o $@
+
+clean:
+	rm -rf $(BIN_DIR)
