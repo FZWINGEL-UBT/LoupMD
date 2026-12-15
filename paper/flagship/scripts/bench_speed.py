@@ -403,7 +403,14 @@ def _run_symmetrix_xl(args, atoms, spec: bc.ModelSpec, ckpt: Path, rec: dict[str
         kw["use_kokkos"] = True
     if spec.head:
         kw["head"] = spec.head
-    calc = Symmetrix(str(model_json), **kw)
+    try:
+        calc = Symmetrix(str(model_json), **kw)
+    except ValueError as exc:
+        if "head" in kw and "does not identify a prediction head" in str(exc):
+            kw.pop("head")
+            calc = Symmetrix(str(model_json), **kw)
+        else:
+            raise
     rec["setup_s"] = time.perf_counter() - t0
     rec["symmetrix_json"] = str(model_json)
     rec["symmetrix_version"] = getattr(symmetrix, "__version__", None)

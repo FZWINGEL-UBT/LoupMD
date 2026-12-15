@@ -495,7 +495,14 @@ def _run_capacity_symmetrix(args, atoms, dt_fs: float, spec: bc.ModelSpec, ckpt:
         kw["use_kokkos"] = True
     if spec.head:
         kw["head"] = spec.head
-    calc = Symmetrix(str(model_json), **kw)
+    try:
+        calc = Symmetrix(str(model_json), **kw)
+    except ValueError as exc:
+        if "head" in kw and "does not identify a prediction head" in str(exc):
+            kw.pop("head")
+            calc = Symmetrix(str(model_json), **kw)
+        else:
+            raise
     rec["engine_create_s"] = time.perf_counter() - t0
     rec["symmetrix_json"] = str(model_json)
 
