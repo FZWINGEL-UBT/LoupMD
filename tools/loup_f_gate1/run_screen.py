@@ -149,22 +149,34 @@ def sha256_of(path):
 
 
 def count_extxyz_frames(path):
-    lines = Path(path).read_text().splitlines()
-    n_frames, i, total = 0, 0, len(lines)
-    while True:
-        while i < total and not lines[i].strip():
-            i += 1
-        if i >= total:
-            break
-        try:
-            natoms = int(lines[i].split()[0])
-        except (ValueError, IndexError):
-            raise ValueError(f"{path}: frame {n_frames + 1} does not start "
-                             f"with an atom count: {lines[i]!r}")
-        i += 1 + 1 + natoms          # comment line + atom lines
-        if i > total:
-            raise ValueError(f"{path}: truncated ExtXYZ frame {n_frames + 1}")
-        n_frames += 1
+    """Streaming single-pass ExtXYZ frame count (valid files unchanged).
+
+    Rejects nonpositive atom counts and truncated frames.
+    """
+    n_frames = 0
+    with open(path) as f:
+        while True:
+            line = next(f, None)
+            while line is not None and not line.strip():
+                line = next(f, None)
+            if line is None:
+                break
+            try:
+                natoms = int(line.split()[0])
+            except (ValueError, IndexError):
+                raise ValueError(f"{path}: frame {n_frames + 1} does not "
+                                 f"start with an atom count: {line!r}")
+            if natoms <= 0:
+                raise ValueError(f"{path}: frame {n_frames + 1} has "
+                                 f"nonpositive atom count {natoms}")
+            if next(f, None) is None:      # comment line
+                raise ValueError(f"{path}: truncated ExtXYZ "
+                                 f"frame {n_frames + 1}")
+            for _ in range(natoms):        # atom lines
+                if next(f, None) is None:
+                    raise ValueError(f"{path}: truncated ExtXYZ "
+                                     f"frame {n_frames + 1}")
+            n_frames += 1
     if n_frames == 0:
         raise ValueError(f"{path}: no ExtXYZ frames found")
     return n_frames
