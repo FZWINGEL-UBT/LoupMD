@@ -3251,7 +3251,7 @@ void GenericModel::record(const GenericPassInputs& in) {
             }
         } else {
             L->last_preloc = can_preloc(L);
-            const int var = (conv_var_override_ >= 0 && conv_var_override_ < conv_fwd_variants(L->lmax_x, Cx))
+            const int var = (conv_var_override_ >= 0 && conv_var_override_ < conv_fwd_variants(L->lmax_x, Cx, conv_fwd_lab_))
                                 ? conv_var_override_ : L->fwd_var;
             launch_conv_fwd(L->lmax_x, st, N, Cx, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
                             in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, L->last_preloc, in.species,

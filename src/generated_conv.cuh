@@ -3450,6 +3450,8 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse(
 template <bool WANT_DX, int C_FIX = 0, bool PRELOC = false, bool EXPANDED = false>
 #if defined(LOUP_HIP)
 __global__ void __launch_bounds__(256) gconv_bwd_planes_comb(
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+__global__ void __launch_bounds__(512) gconv_bwd_planes_comb(
 #else
 __global__ void __launch_bounds__(256, 4) gconv_bwd_planes_comb(
 #endif

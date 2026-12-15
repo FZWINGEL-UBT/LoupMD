@@ -1549,7 +1549,19 @@ def emit_conv_bwd_lp(lx, l3s=(0, 1, 2, 3), name=None, qs_name=None, *, planes=Fa
     if planes:
         # CUDA's second argument is a minimum block count per SM. HIP interprets it
         # as waves per SIMD, which caps CDNA at 128 VGPRs and spills receiver adjoints.
-        declaration = f"""#if defined(LOUP_HIP)
+        # On sm_120 (CUDA 13.0), hard min_blocks=4 forces 24-32 B inner-loop spills in
+        # gconv_bwd_planes_comb; single-arg __launch_bounds__(256) avoids spilling there
+        # while keeping __launch_bounds__(256, 4) on sm_80/sm_89/sm_90 (and stock planes).
+        if combine_k:
+            declaration = f"""#if defined(LOUP_HIP)
+__global__ void __launch_bounds__(256) {name}(
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+__global__ void __launch_bounds__(512) {name}(
+#else
+__global__ void __launch_bounds__(256, 4) {name}(
+#endif"""
+        else:
+            declaration = f"""#if defined(LOUP_HIP)
 __global__ void __launch_bounds__(256) {name}(
 #else
 __global__ void __launch_bounds__(256, 4) {name}(
