@@ -1,8 +1,114 @@
 # Loup-F: pretraining and checkpoint choice
 
-**120-epoch result:** [full-data training](#full-data-120-epoch-pretraining) improves general OMat24 and low-force MatPES, but not the rare-contact tail at epoch 120. It exposes a Kr–F coverage gap and still misses the 1 fs gate.
+**[Million-structure result](#million-structure-experiment):** keep the 222k control as the fast periodic baseline. The 1.01M model improves low-force accuracy at matched epoch 100, but adds 18% to measured Ada step time without improving rare contacts. Neither clears the 40-atom Verlet gate. Use the validation-selected seed-42 wide checkpoint for the primary accuracy comparison, not the best-looking final test row.
 
-**Current choice:** keep [robust K5](#harder-omat24-training-geometries) as the materials reference and joint 24 as the transfer control. The [48 + 16 element split](#fixed-element-experts) is the best of these fits for the new OMat24 formulas, **not** a universal replacement. [Novel prototypes](#prototype-disjoint-evaluation) expose much larger errors than the formula panels. [Molecular transfer](#molecule-disjoint-evaluation) fails on unseen families. See also the [1 fs energy tests](../../tools/loup_f_md/README.md) and [full-step throughput](TRAINING_THROUGHPUT.md).
+**Earlier transfer baselines:** [robust K5](#harder-omat24-training-geometries) and joint 24 remain the reference and transfer control. The new split tests periodic materials; it does not resolve the [prototype](#prototype-disjoint-evaluation) or [molecule](#molecule-disjoint-evaluation) failures. See the [1 fs tests](../../tools/loup_f_md/README.md) and [earlier A100 results](TRAINING_THROUGHPUT.md).
+
+## Million-structure experiment
+
+### Data and controls
+
+[TRAIN audit](million_audit.json) · [element-pair counts](million_pairs.csv) · [sources, splits and SHA-256](million_sources.json) · [OMat24 TRAIN members](million_shards.csv)
+
+**1,048,576 distinct periodic DFT geometries, 12,601,905 atoms, 83 elements.** The union has 811,989 MP/AGM parents, 762,069 reduced formulas (594,912 new), 259,438 element sets and 3,112 distinct unlike element pairs. A pair count is co-occurrence in a frame, not necessarily a short bond. No pseudo-labels, repeats counted as structures, or molecular data.
+
+| TRAIN source | Frames | Parents | Formulas | Frames with max ‖F‖ ≥5 eV/Å | Non-H pair <1 Å |
+|---|---:|---:|---:|---:|---:|
+| [MatPES PBE](https://arxiv.org/abs/2503.04070), v2025.3 | 327,680 | 91,097 | 62,014 | 7,168 | 47 |
+| [OMat24](https://arxiv.org/abs/2410.12771), 241018 rattled subsamples | 720,896 | 720,892 | 704,336 | 506,214 | 249 |
+
+Both previous TRAIN sets are byte-identical prefixes. Rank new MatPES examples by previous parent and formula occurrences, with shuffled ties. Scan 11,319,164 OMat24 rows across 1,408 nonempty shards, then interleave 300/500/1,000 K families while prioritizing novel formulas. New OMat24 examples have peak force ≤50 eV/Å. Five 500 K frames of **one** F₁₁Kr₃Sb parent are the only intentional OMat24 siblings. The five 300 K KrF₂ rows stay out because KrF₂ was previously unseen and present in development.
+
+Check raw and serialized geometries against 23,885 development and prior panel records: no shared ID, parent or geometry fingerprint. A match on **any** of these vetoes a frame: volume and sorted species-labelled minimum-image pair distances at 10⁻⁶ precision, or cell and sorted species positions (wrapped fractional or Cartesian) at 10⁻⁴. These are geometric deduplication rules, not prototype clustering. All 3,072 OMat24 formulas of the [120-epoch panel](long120_blind.csv) remain unseen. MatPES has 218 unseen and 294 previously represented formulas. The panel was used before; it is not a new blind test.
+
+Run [prepare_million.py](../../tools/loup_f_gate1/prepare_million.py) with `--cache-root CACHE --outdir FRESH` on Linux. See its module header for dependencies and names. The split requires the pinned historical prefixes and evaluation XYZs in addition to raw TRAIN. The script looks up OMat24 keys from the prefix IDs during the raw scan. It emits per-frame source and label digests, independently rereads the serialized frames and checks both XYZ hashes. A clean CPU reconstruction reproduced both XYZs, both frame ledgers, the audit and pair counts byte for byte.
+
+Both widths use the shared 55→64 S1-B trunk, K5, P14, Reg1, shifted ZBL and two DFT heads. Only the element-specific readout width changes, 16→160. Each atom uses one block (10,240 active matrix weights at width 160), not an ensemble. **222,077 vs 1,010,909 parameters**, with one caveat for interpreting capacity: SOAP's default 128-dimensional limit makes the wide expert matrix one-sided. The same seed fixes the data order, not every initialized weight.
+
+Before scaling, four full passes over 16,779 training examples on one idle RTX 4000 Ada took 395/291/225/192 ms per epoch at batches 64/128/256/512 respectively for the wide model (train-only, short screen, not inference). Batch 256 retains twice the updates of 512 at a 17% time premium here. Both widths use 409,600 updates, a 5% warmup and cosine decay, every TRAIN frame once per epoch. Validation uses the two original 512-frame sets at every epoch; `best` minimizes their joint force-component RMSE, `final` is epoch 100. No checkpoint is selected by the comparison panel.
+
+### What changed after scaling?
+
+**Most of the OMat24 gain is already present in the 222k control.** The wide model yields a small further improvement in general OMat24 and recovers some low-force MatPES accuracy, but does not reduce rare-contact RMSE. These are native EMA **force-component RMSE in meV/Å**, not vector errors. The rows use identical atoms. `old` is seed 42 of the [266,708-frame experiment](#full-data-120-epoch-pretraining), not the three-seed pooled score. It differs in batch, duration and data; the old-to-new difference is not an isolated causal estimate for data alone.
+
+| Fit | Epoch | OMat24 general | OMat24 rare contact | MatPES low |
+|---|---:|---:|---:|---:|
+| old best | 42 | 279.32 | 513.96 | 190.65 |
+| control best | 98 | 239.91 | 416.22 | 197.55 |
+| wide best | 79 | 239.35 | 416.69 | 187.00 |
+| paired43 best | 48 | 242.26 | 410.61 | 192.50 |
+| replicate best | 42 | 238.71 | 415.98 | 191.34 |
+| old final | 120 | 269.18 | 538.49 | 179.76 |
+| control final | 100 | 239.83 | 415.11 | 198.93 |
+| wide final | 100 | 238.46 | 418.55 | 183.72 |
+| paired43 final | 100 | 238.11 | 402.60 | 189.55 |
+| replicate final | 100 | 235.10 | 419.87 | 178.80 |
+
+General: all 27,755 atoms of 2,048 formulas. Contact: 2,529 distinct endpoints in 1,024 separate, label-selected structures. Use a true periodic minimum image, non-H pairs with original TRAIN support <100, distance <1 Å or ≤0.8 summed [Cordero radii](https://doi.org/10.1039/B801115J), and endpoint reference force norm ≥5 eV/Å. Low: 9,751 atoms below 0.5 eV/Å in 510 of 512 MatPES structures whose peak force is ≤1 eV/Å. Do not mix the deliberately enriched contact slice into a generalization claim.
+
+[Errors and signed biases](million_force.csv) · [per-frame contributions](million_frames.csv) · [paired 95% intervals](million_paired.csv) · [native full-head E/F/S](million_native.csv). [Matched widths](million_width.csv) pool squared errors over both seeds before taking the square root, not ensemble predictions. `control`/`wide` are the original matched pair at seed 42. `paired43` is the extra 222k control added after the 1.01M `replicate` showed a large development regression at seed 43. Use the same frame draw across widths and seeds. Each frame has a distinct formula and parent within the panel. The paired 95% bootstrap intervals (10,000 resamples, seed 20261216) measure panel uncertainty **conditional on these two seeds**, not variation across retraining.
+
+| Wide minus narrow, meV/Å | General | Rare contact | MatPES low |
+|---|---:|---:|---:|
+| Selected by validation | −2.06 [−3.84, −0.31] | +2.92 [−8.85, +16.02] | −5.86 [−13.93, +1.30] |
+| Matched epoch 100 | −2.18 [−3.94, −0.40] | +10.31 [−1.65, +23.95] | −13.02 [−20.96, −5.82] |
+
+### Same structures against three foundation checkpoints
+
+[Model identities and licenses](million_models.json) · [frame coverage](million_coverage.csv) · [element cohorts](million_cohorts.json) · [reference prediction digests](million_reference.csv)
+
+Restrict **every** model to the same 2,910 of 3,584 original frames: 1,733 general, 697 contact and 480 MatPES. The archived native exports lack exact pair tensors for 674 frames. This is a local export limitation, not evidence that the upstream models lack those elements. Missing pairs can bias the comparison, especially on rare contacts. Keep the original frame and atom IDs; intersect each mask above with `included=1`. All Z and DFT force labels were checked before scoring. No clipping, fitting or centering.
+
+| Model, force RMSE / MAE (meV/Å) | General (23,530 atoms) | Rare contact (1,722 atoms) | MatPES low (9,287 atoms) |
+|---|---:|---:|---:|
+| Loup-F control best | 236.46 / 154.44 | 408.68 / 279.94 | 196.00 / 106.95 |
+| Loup-F wide best | 236.21 / 152.64 | 417.27 / 281.45 | 187.14 / 100.58 |
+| [MACE-OMAT-0 small](https://github.com/ACEsuit/mace-foundations/releases/tag/mace_omat_0) | 171.59 / 103.43 | 270.46 / 184.72 | 159.82 / 78.62 |
+| MACE-OMAT-0 medium | 160.03 / 94.09 | 253.83 / 171.04 | 146.94 / 72.63 |
+| [MACE-MatPES PBE](https://github.com/ACEsuit/mace-foundations/releases/tag/mace_matpes_0) | 425.95 / 220.98 | 924.71 / 558.70 | 60.67 / 28.52 |
+
+External models use [MACE](https://arxiv.org/abs/2206.07697) via native LoupMD 0.0.10, built-in core once, no D3. The 184 cohorts use only explicitly stored species and pair coefficients from the same model, with both directions and layers checked. Compared to prior native exports on 354 controls per model, the worst component discrepancy was 6.49×10⁻⁶ eV/Å. These are native comparisons, not independent verification against another implementation.
+
+**External training overlap is not ruled out.** The MatPES intersection includes 202 upstream TRAIN and 278 validation records. On the latter alone, low-force RMSE on 4,293 atoms is 144.67 for wide, 138.19/129.43 for OMAT small/medium and 55.71 for MatPES PBE (`validation_low`). OMat24 uses upstream validation shards. Compare within each source; this is not an equal-data or blind leaderboard.
+
+### Continuous validation and failure modes
+
+[Epoch curves](million_curves.csv) · [selected and final checkpoint hashes](million_selection.csv) · [development errors](million_development.csv) · [influence calculations](million_influence.csv)
+
+| Fit | Best validation F | Final validation F | Train seconds/epoch |
+|---|---:|---:|---:|
+| control, 42 | 279.17 | 280.35 | 8.79 |
+| wide, 42 | 277.42 | 281.00 | 12.11 |
+| paired43, 43 | 288.69 | 297.63 | 8.76 |
+| replicate, 43 | 278.60 | 320.56 | 12.25 |
+
+These rates are observed train-only time across 100 passes, one independent idle RTX 4000 Ada per fit. Do not select `replicate-final` post hoc for its panel scores. Its development MatPES force RMSE rose from 310.77 to 382.55. Six elemental nitrogen cells (24 of 7,040 atoms) account for **40.63% of final MatPES squared force error**. On the two-atom `matpes-20240214_1061298_774`, the error reached 11.83 eV/Å per component. The matching narrow seed also struggled there (4.76 eV/Å); nitrogen cells contributed 22.78% of its MatPES squared error. Removing those six cells **only for diagnosis** changes the wide final RMSE to 295.25 meV/Å. Of 66,753 nitrogen-bearing training frames, [only 57 are pure nitrogen](million_nitrogen.csv), all inherited. In contrast, the old KrF₂ outlier falls from 6,654 to 728 meV/Å comparing seed-42 old and wide finals. Do not infer general Kr–F transfer from this one example.
+
+### Inference and conservation
+
+[Native checks](million_checks.csv) · [Verlet trajectories](million_nve.csv) · [timings](million_timing.csv). All 40 numerical probes passed on the eight trained EMAs: nominal graph and eager, 0.8 Å perturbed STO, and close MatPES and OMat24 inputs. This includes FP64 agreement, energy finite differences and rotations/reflections; it is not a trajectory pass. All eight 5,000-atom 10 ps STO trajectories passed the 0.02 meV/atom maximum excursion gate (worst 0.00934). **All eight 40-atom starts failed** (0.02154–0.03461). Same MatPES head, 300 K initial velocities, velocity seed 42, Verlet at 1 fs, 0.5 Å skin, graph on, no thermostat. Keep the existing production decision.
+
+At seed 42, the selected 222k and 1.01M models took **137.20 and 161.98 ns/atom-step** (18.1% higher for the wide model). Absolute rates on one idle RTX 4000 Ada, same binary and starting structure, separate processes in ABBA/BAAB order. Medians of four complete 15,000-step timed windows per model after 1,000 warm steps, measured between synchronized step reports (`--every 1000`); includes neighbors, forces, virial, integration and diagnostics. These are distinct trained potentials, not an isolated kernel speedup, an A100 measurement or the 10 ps acceptance runs.
+
+### Reproduce the fits
+
+Build `bin/loup_f_train`, `bin/loup_f_train_f64`, `bin/loup_f_forces` in `tools/loup_f_gate1/` and `all` in `tools/loup_f_md/` with `ARCH=sm_89` (CUDA 13.2, revision `629afbf`). Use separate output paths for `(WIDTH, SEED) = (16,42), (160,42), (160,43), (16,43)` in that order for `control`, `wide`, `replicate`, `paired43`. `T` is the recreated TRAIN folder and `CACHE` is the historical cache used for preparation. The named development paths are pinned in the input manifest. Invoke under the applicable GPU reservation.
+
+```bash
+bin/loup_f_train --train-head matpes="$T/matpes.xyz" \
+  --valid-head matpes="$CACHE/loup-f-large/matpes128k/valid512.xyz" \
+  --train-head omat24="$T/omat24.xyz" \
+  --valid-head omat24="$CACHE/loup-f-large/omat24_128k/validation.xyz" \
+  --head-weight matpes=1 --head-weight omat24=1 --s1-kind 1 --s1-regime 1 \
+  --p-dim 14 --sw-mode 2 --coll 0 --tail-k 0 --tail-rc 5.5 --basis-r2 1 \
+  --warp1 0 --warp2 0 --zbl 2 --rc1 4.2 --rc2 5.2 --H1 64 --H-exp "$WIDTH" \
+  --k2 5 --message-pass 0 --epochs 100 --batch 256 --eval-every 1 --skip-train-eval \
+  --lr .003 --lr-final .0001 --ema 0.98 --wE 1 --wF 20 --wS 100 --seed "$SEED" \
+  --soap-refresh 32 --pair-noise 0.1 --timing --save-ckpt "$OUT/final.loupf" \
+  --save-best "$OUT/best.loupf"
+```
+
+Use [prepare_long120.py](../../tools/loup_f_gate1/prepare_long120.py) for the frozen XYZs. For each checkpoint and head, run `bin/loup_f_forces MODEL.loupf HEAD PANEL/HEAD.xyz` (zero-based frame and atom IDs); evaluate native E/F/S using `bin/loup_f_train --load-ckpt MODEL.loupf --epochs 0 --valid-head matpes=PANEL/matpes.xyz --valid-head omat24=PANEL/omat24.xyz`. GPU summation order can change the last digits and the selected epoch.
 
 ## Full-data 120-epoch pretraining
 

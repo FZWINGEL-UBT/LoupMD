@@ -1,0 +1,203 @@
+{
+  "omat0-small": {
+    "model": "omat0-small",
+    "release": "MACE-OMAT-0 small",
+    "url": "https://github.com/ACEsuit/mace-foundations/releases/tag/mace_omat_0",
+    "checkpoint": "mace-omat-0-small.model",
+    "model_sha256": "0abfde07862cf1e93b8b4d03cb702f29ce9c344ff2fc4de2ec0d7166d6c113a5",
+    "head": "omat_pbe",
+    "functional": "PBE",
+    "license": "Academic Software License (non-commercial use only)",
+    "source_cohorts_sha256": "44634614aafd7cc3730881826da6ae9827c0a95c5bf7683c910e3c47eeb32b10",
+    "source_chain_sha256": "100a843fc79fc985d5e435dd7d3cfd332a1d317d43bd599ef198d3e49bb865eb",
+    "cohort_count": 184,
+    "bundle_chain_sha256": "a848a240103ec72e15a28067a3ec104bd0e1e319dc003e6cc87991978ec3b80b",
+    "cohort_plan_sha256": "da51535a3d3c2e243ab89ea2f1887f6a44cc981db201f9d078088c551eeccb71",
+    "native_library_sha256": "078d96e67812258b4c52e1e2b383ce556601ca474052e5c441645113aa2cdf79",
+    "runtime": "LoupMD 0.0.10 native, skin 0.5 A, PBC xyz, stress=True, built-in ZBL once, no D3",
+    "control_frames": 354,
+    "control_max_eVA": 3.105814434967158e-06,
+    "control_RMSE_eVA": 2.512719632113768e-07,
+    "controls": "Compare predictions on unchanged throughput panel structures to the earlier archived native force CSV using its original validated bundle chain.",
+    "support": "Complete pair cliques only; each copied symmetric spline tensor and both ordered ZBL entries explicitly present for that same atomic-number pair, both layers, same checkpoint. No inferred rows. 674 unsupported frames explicitly excluded; this can bias rare chemistry.",
+    "upstream_training": "OMat24 (Meta AI)",
+    "protocol": "MACE: https://arxiv.org/abs/2206.07697 ; native LoupEngine via archived score_both.DirectFF and compare_forces.score with ASE labels. Public CSV retains original frame numbers, never dense/reassigned.",
+    "source_pin_sha256": "0e53ef7af3f0a758225b787ca6b68edd27ac7c995410bdc91d9cc34827b9ecd9",
+    "mask_manifest_sha256": "3bf39f1c94b7cb92b627a7ea68843e284f9a0293f49b9a3c69fec185833ea9c9",
+    "control_sha256": "2daa03b78d44c0366a14813636df759d23d16e49343dd18dec3a3f4083ec18eb",
+    "bundle_manifest_sha256": "a61ec596508d53d03b439b89a86410b498b46d89b246fe80da8f46420cdebff2",
+    "coverage_sha256": "ef8e21f130375bc9b3c53d840188a16e5ac9b4daa2c1215b1bac216885446af7",
+    "panel_lock_sha256": "d86c0c0906a08b5d8ff9ea9268396649a7be89132e0ccae666d507f3e0f1acf0",
+    "recipe_pins_sha256": "48f5cc839d7eae5178009b2735ba705e64350c13a9e53907943e13b042230b63",
+    "analysis_sha256": "7fcc6a85aa5c46045f1973b9fc94bcaa2deeaab2a128a8c26157fe26e572aadd",
+    "support_sha256": {
+      "matpes": "9e7c4cd55dbe14a37f000fa46d468d36a78db120b6bb2d4ff70cf61634a74808",
+      "omat24": "c9ff0aa0c9fd6ebf3c5541f09d175016a42921050cfd6ecb00c7149d0c882746"
+    },
+    "overlap": "Source corpora overlap external training domains. MatPES contains train.parquet and validation.parquet, OMat24 contains validation shards. Exact external pretraining and fine-tuning IDs not independently audited. Not a clean holdout or equal-data generalization ranking.",
+    "source_counts": {
+      "matpes": {
+        "low_force,validation.parquet": 278,
+        "low_force,train.parquet": 202
+      },
+      "omat24": {
+        "general,val-300.aselmdb": 512,
+        "general,val-500.aselmdb": 585,
+        "general,val-1000.aselmdb": 636,
+        "contact,val-1000.aselmdb": 234,
+        "contact,val-500.aselmdb": 252,
+        "contact,val-300.aselmdb": 211
+      }
+    },
+    "score": "For each selected site pool all three Cartesian components, error=prediction-reference in eV/A. RMSE=1000*sqrt(mean(error^2)), MAE=1000*mean(abs(error)); meV/A. No centering, fitting, clipping or frame reweighting.",
+    "masks": "OMat24 general/all: all atoms in general; contact/heavy_rare_high: exactly high_indices on contact frames (norm >=5 eV/A). MatPES low_force/all: all atoms in low-force frames; low_force/low: those with norm <0.5 eV/A. All intersected with coverage.csv included=1.",
+    "predictions": {
+      "matpes": {
+        "xyz_sha256": "a9836b2ecc0f90019db4361ee67f578c517cc571d189f8f483b297d6500ec54b",
+        "force_sha256": "707d6d319f35930b4ca4624aff11912ea7d29b3efe37551169dcfb5d41752445",
+        "frames": "480",
+        "atoms": "10114"
+      },
+      "omat24": {
+        "xyz_sha256": "5690975efd01c58038a437991269d22a8775be46dbe521e1e342fbd6d7291ba8",
+        "force_sha256": "5965856db49a38b4b6f4936b4908e18e1907c5f6158518db93d85736524dd9a3",
+        "frames": "2430",
+        "atoms": "32999"
+      }
+    }
+  },
+  "omat0-medium": {
+    "model": "omat0-medium",
+    "release": "MACE-OMAT-0 medium",
+    "url": "https://github.com/ACEsuit/mace-foundations/releases/tag/mace_omat_0",
+    "checkpoint": "mace-omat-0-medium.model",
+    "model_sha256": "d4b14be9afa294eebdbe31a0280b26a0fa29715771e978cbfd3ca24e0d90307a",
+    "head": "default",
+    "functional": "PBE",
+    "license": "Academic Software License (non-commercial use only)",
+    "source_cohorts_sha256": "5a35985c2800e6c4e000d51c108c1bdbb8a8933d28eb7d7cc2a4d000715b15a3",
+    "source_chain_sha256": "6abe2b5c8fad48c71a5f90e6a2a96b9874754231a487b238c74dcf0ed4e9dae7",
+    "cohort_count": 184,
+    "bundle_chain_sha256": "d25bc2fe7bfa4432983ac1009aa70623f14ca25305537d7e9f0295423e2d0d19",
+    "cohort_plan_sha256": "da51535a3d3c2e243ab89ea2f1887f6a44cc981db201f9d078088c551eeccb71",
+    "native_library_sha256": "078d96e67812258b4c52e1e2b383ce556601ca474052e5c441645113aa2cdf79",
+    "runtime": "LoupMD 0.0.10 native, skin 0.5 A, PBC xyz, stress=True, built-in ZBL once, no D3",
+    "control_frames": 354,
+    "control_max_eVA": 3.5654114829419825e-06,
+    "control_RMSE_eVA": 2.597859687133056e-07,
+    "controls": "Compare predictions on unchanged throughput panel structures to the earlier archived native force CSV using its original validated bundle chain.",
+    "support": "Complete pair cliques only; each copied symmetric spline tensor and both ordered ZBL entries explicitly present for that same atomic-number pair, both layers, same checkpoint. No inferred rows. 674 unsupported frames explicitly excluded; this can bias rare chemistry.",
+    "upstream_training": "OMat24 (Meta AI)",
+    "protocol": "MACE: https://arxiv.org/abs/2206.07697 ; native LoupEngine via archived score_both.DirectFF and compare_forces.score with ASE labels. Public CSV retains original frame numbers, never dense/reassigned.",
+    "source_pin_sha256": "f0a41dc764c06ed28cc066684d6d768030e5ec42d246dfd210dae52f0364f144",
+    "mask_manifest_sha256": "3bf39f1c94b7cb92b627a7ea68843e284f9a0293f49b9a3c69fec185833ea9c9",
+    "control_sha256": "2a07ecbe8b6138c03d84340ce079a1ad9fb6a74cc50b394f67ee885c47a319d8",
+    "bundle_manifest_sha256": "9fd3c707bc964fab373e5462d2ff795f6e19cf064de96875c2fb946986000eb0",
+    "coverage_sha256": "ef8e21f130375bc9b3c53d840188a16e5ac9b4daa2c1215b1bac216885446af7",
+    "panel_lock_sha256": "d86c0c0906a08b5d8ff9ea9268396649a7be89132e0ccae666d507f3e0f1acf0",
+    "recipe_pins_sha256": "48f5cc839d7eae5178009b2735ba705e64350c13a9e53907943e13b042230b63",
+    "analysis_sha256": "7fcc6a85aa5c46045f1973b9fc94bcaa2deeaab2a128a8c26157fe26e572aadd",
+    "support_sha256": {
+      "matpes": "9e7c4cd55dbe14a37f000fa46d468d36a78db120b6bb2d4ff70cf61634a74808",
+      "omat24": "c9ff0aa0c9fd6ebf3c5541f09d175016a42921050cfd6ecb00c7149d0c882746"
+    },
+    "overlap": "Source corpora overlap external training domains. MatPES contains train.parquet and validation.parquet, OMat24 contains validation shards. Exact external pretraining and fine-tuning IDs not independently audited. Not a clean holdout or equal-data generalization ranking.",
+    "source_counts": {
+      "matpes": {
+        "low_force,validation.parquet": 278,
+        "low_force,train.parquet": 202
+      },
+      "omat24": {
+        "general,val-300.aselmdb": 512,
+        "general,val-500.aselmdb": 585,
+        "general,val-1000.aselmdb": 636,
+        "contact,val-1000.aselmdb": 234,
+        "contact,val-500.aselmdb": 252,
+        "contact,val-300.aselmdb": 211
+      }
+    },
+    "score": "For each selected site pool all three Cartesian components, error=prediction-reference in eV/A. RMSE=1000*sqrt(mean(error^2)), MAE=1000*mean(abs(error)); meV/A. No centering, fitting, clipping or frame reweighting.",
+    "masks": "OMat24 general/all: all atoms in general; contact/heavy_rare_high: exactly high_indices on contact frames (norm >=5 eV/A). MatPES low_force/all: all atoms in low-force frames; low_force/low: those with norm <0.5 eV/A. All intersected with coverage.csv included=1.",
+    "predictions": {
+      "matpes": {
+        "xyz_sha256": "a9836b2ecc0f90019db4361ee67f578c517cc571d189f8f483b297d6500ec54b",
+        "force_sha256": "014c73c3b64e4434b0c67248f3870cc5b2928ee850f859ccfe4c9f0728b4691f",
+        "frames": "480",
+        "atoms": "10114"
+      },
+      "omat24": {
+        "xyz_sha256": "5690975efd01c58038a437991269d22a8775be46dbe521e1e342fbd6d7291ba8",
+        "force_sha256": "88857284a971375721d4f97bcbc3eb0213e3db1bc9edd637bb35c1cc851361ba",
+        "frames": "2430",
+        "atoms": "32999"
+      }
+    }
+  },
+  "matpes-pbe": {
+    "model": "matpes-pbe",
+    "release": "MACE-MatPES PBE",
+    "url": "https://github.com/ACEsuit/mace-foundations/releases/tag/mace_matpes_0",
+    "checkpoint": "MACE-matpes-pbe-omat-ft.model",
+    "model_sha256": "e618ad582b84239905b9c3b77ce6e9ce111b0ecd1533223a1a6aac7a696b8aa0",
+    "head": "default",
+    "functional": "PBE",
+    "license": "Academic Software License (non-commercial use only)",
+    "source_cohorts_sha256": "9748f43e83605cc1896fd2cc3fb3186cb158fce601dc4d432ee4e97e01a66250",
+    "source_chain_sha256": "a71e3d3bec10526267cc8bd965f67f971abedd86e1e4e08bee51fe69bd8c83a0",
+    "cohort_count": 184,
+    "bundle_chain_sha256": "4ed0b8c0b090be434f4a3959cc1e7cac7c800a6904214aa3566320d2ad7c6f76",
+    "cohort_plan_sha256": "da51535a3d3c2e243ab89ea2f1887f6a44cc981db201f9d078088c551eeccb71",
+    "native_library_sha256": "078d96e67812258b4c52e1e2b383ce556601ca474052e5c441645113aa2cdf79",
+    "runtime": "LoupMD 0.0.10 native, skin 0.5 A, PBC xyz, stress=True, built-in ZBL once, no D3",
+    "control_frames": 354,
+    "control_max_eVA": 6.487421767786827e-06,
+    "control_RMSE_eVA": 2.546238211586856e-07,
+    "controls": "Compare predictions on unchanged throughput panel structures to the earlier archived native force CSV using its original validated bundle chain.",
+    "support": "Complete pair cliques only; each copied symmetric spline tensor and both ordered ZBL entries explicitly present for that same atomic-number pair, both layers, same checkpoint. No inferred rows. 674 unsupported frames explicitly excluded; this can bias rare chemistry.",
+    "upstream_training": "OMAT-0 fine-tuned on MatPES (PBE)",
+    "protocol": "MACE: https://arxiv.org/abs/2206.07697 ; native LoupEngine via archived score_both.DirectFF and compare_forces.score with ASE labels. Public CSV retains original frame numbers, never dense/reassigned.",
+    "source_pin_sha256": "07110681bd819f2ea5be8ef7840d75196b27c8afaccbbbb9ddf7dfc04d17cb19",
+    "mask_manifest_sha256": "3bf39f1c94b7cb92b627a7ea68843e284f9a0293f49b9a3c69fec185833ea9c9",
+    "control_sha256": "cfff704fdf0c5338b35b78b75132a0deb8278d9388093bde441cc0a238653289",
+    "bundle_manifest_sha256": "70b2958723667e1425306b10e7f2b7fb9921cc98368d9b798e6be414297d9440",
+    "coverage_sha256": "ef8e21f130375bc9b3c53d840188a16e5ac9b4daa2c1215b1bac216885446af7",
+    "panel_lock_sha256": "d86c0c0906a08b5d8ff9ea9268396649a7be89132e0ccae666d507f3e0f1acf0",
+    "recipe_pins_sha256": "48f5cc839d7eae5178009b2735ba705e64350c13a9e53907943e13b042230b63",
+    "analysis_sha256": "7fcc6a85aa5c46045f1973b9fc94bcaa2deeaab2a128a8c26157fe26e572aadd",
+    "support_sha256": {
+      "matpes": "9e7c4cd55dbe14a37f000fa46d468d36a78db120b6bb2d4ff70cf61634a74808",
+      "omat24": "c9ff0aa0c9fd6ebf3c5541f09d175016a42921050cfd6ecb00c7149d0c882746"
+    },
+    "overlap": "Source corpora overlap external training domains. MatPES contains train.parquet and validation.parquet, OMat24 contains validation shards. Exact external pretraining and fine-tuning IDs not independently audited. Not a clean holdout or equal-data generalization ranking.",
+    "source_counts": {
+      "matpes": {
+        "low_force,validation.parquet": 278,
+        "low_force,train.parquet": 202
+      },
+      "omat24": {
+        "general,val-300.aselmdb": 512,
+        "general,val-500.aselmdb": 585,
+        "general,val-1000.aselmdb": 636,
+        "contact,val-1000.aselmdb": 234,
+        "contact,val-500.aselmdb": 252,
+        "contact,val-300.aselmdb": 211
+      }
+    },
+    "score": "For each selected site pool all three Cartesian components, error=prediction-reference in eV/A. RMSE=1000*sqrt(mean(error^2)), MAE=1000*mean(abs(error)); meV/A. No centering, fitting, clipping or frame reweighting.",
+    "masks": "OMat24 general/all: all atoms in general; contact/heavy_rare_high: exactly high_indices on contact frames (norm >=5 eV/A). MatPES low_force/all: all atoms in low-force frames; low_force/low: those with norm <0.5 eV/A. All intersected with coverage.csv included=1.",
+    "predictions": {
+      "matpes": {
+        "xyz_sha256": "a9836b2ecc0f90019db4361ee67f578c517cc571d189f8f483b297d6500ec54b",
+        "force_sha256": "75acf302fb779ef8e0d5f36157bdb54b46d0cb23a49c66a30fe51175cd2aa9ec",
+        "frames": "480",
+        "atoms": "10114"
+      },
+      "omat24": {
+        "xyz_sha256": "5690975efd01c58038a437991269d22a8775be46dbe521e1e342fbd6d7291ba8",
+        "force_sha256": "228eb39429afa1253db8225d3c21bfce2322693c2d5da27906ff13be3eb07431",
+        "frames": "2430",
+        "atoms": "32999"
+      }
+    }
+  }
+}
