@@ -39,6 +39,23 @@ Heating also reports `closest_pair`, the atom indices (zero-based), and the step
 
 For physical step `h`, the kick-first palindrome is `K(λh) D(h/2) K((1−2λ)h) D(h/2) K(λh)`, where `K` changes velocity by force divided by mass times duration, and `D` advances position at fixed velocity. `λ = 0.1931833275037836`. See [Omelyan, Mryglod & Folk, Phys. Rev. E **65**, 056706 (2002)](https://doi.org/10.1103/PhysRevE.65.056706), [Eqs. (13) and (16)](https://arxiv.org/abs/cond-mat/0110438). This symmetric second-order splitting is not two half-sized Verlet steps. It needs **two new full force evaluations per step** (20,001 including initialization here), checking the neighbor list after both drifts. `min_A` includes both stages, while PE, KE and all energy statistics use only full-step states after the final kick. No energy correction is applied. `2mn_peak10ps` uses the same threshold below, but **cannot pass the required Verlet gate** (`verlet_gate10ps=NOT_RUN`).
 
+## Experimental single-force NVE after startup
+
+`--mode nve --integrator sy4` tests a symmetric fourth-order **multistep** method. It does not change the timestep, energy, forces, masses or temperature initialization. It advances the positions differently from Verlet. It uses three physical steps of 4MN to start, then **one full new force per step**: 10,013 calls including initialization for 10 ps at 1 fs. All three startup steps count toward the peak. The skin is checked at every force evaluation. Only the startup uses internal stages.
+
+For displacement `d[n] = x[n] − x[n−1]`, acceleration `a[n] = F[n]/m` and step `h`, use
+
+```text
+d[n+1] = d[n−2] + h² (5 a[n] + 2 a[n−1] + 5 a[n−2])/4
+x[n+1] = x[n] + d[n+1]
+v[n+1] = (d[n+1] + d[n] + d[n−1])/(3h)
+         + h (13 a[n+1] + 36 a[n] + 9 a[n−1] + 2 a[n−2])/40
+```
+
+The velocity comes from integrating a cubic acceleration interpolant over the preceding three intervals, weighted by `1−u/3` for time `u` steps before the endpoint. It enters the ordinary kinetic energy, not the next displacement. There is no energy projection. For the position formula choose `ρ(z) = (z−1)²(z²+z+1)` and match Taylor coefficients through fourth order using [Quinlan, equations 2 and 7](https://arxiv.org/abs/astro-ph/9901136). This is not the paper's SY8. The extra roots allow parasitic three-step oscillations. Even linear stability requires `hω < √2` for a harmonic mode of angular frequency `ω`; nonlinear resonance can occur inside that interval. Check stiff contacts separately. Reinitializing from positions and velocities alone does not reproduce a multistep history.
+
+This is a fixed-cell NVE diagnostic, not a production replacement. The runner reports `sy4_peak10ps` against the same physical peak threshold and always prints `verlet_gate10ps=NOT_RUN`. The native oscillator checks the force count and convergence of both state and energy; the existing reversal checks apply only to the splittings.
+
 ## High-accuracy NVE at 1 fs
 
 Use `--integrator 4mn` for stiff starts such as unrelaxed Si₁₂O₄ where 2MN still fails. For the 40-atom contact-trained STO specialist, **prefer 2MN**: it met the same peak limit on all five starts with two rather than five new forces per step. Always run the separate Verlet control when evaluating the Verlet gate.
