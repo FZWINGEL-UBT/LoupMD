@@ -368,6 +368,29 @@ wall time, identical parameter initialization across shapes or equal
 convergence. This tests readout capacity at one budget, not every possible
 way to enlarge the network.
 
+### Fit and capacity diagnosis
+
+[Twelve final EMAs](capacity_fits.csv) · [learning curves](capacity_learning.csv).
+Medians over seeds. Idle RTX 4000 Ada, one seed per workstation,
+staggered arm order. Native FP32 training time only, excluding evaluation
+and data preparation. These are fit costs, not paired MD timings.
+
+| Arm | Parameters | s/epoch | Train F | Dev F | Dev E | Dev stress |
+|---|---:|---:|---:|---:|---:|---:|
+| Control | 222,077 | 3.913 | 264.36 | 309.33 | 156.78 | 22.442 |
+| Hard | 222,077 | 3.945 | 269.43 | 306.34 | 150.24 | 25.328 |
+| Rich | 222,653 | 3.955 | 271.26 | 313.20 | 163.60 | 30.512 |
+| Wide | 309,725 | 4.248 | 266.37 | 310.94 | 155.61 | 32.784 |
+
+Train and dev columns are RMSE over both heads in meV/Å, meV/atom
+and meV/Å³ respectively. The 1,024 dev structures are shared. Do not
+compare train error across different data mixes. At epoch 24, `wide`
+lowered train force error versus `hard` in **all three** fits (−2.04,
+−6.20, −2.39) but changed dev F by −1.68, +6.81, +5.02. At epoch 16
+the corresponding median train errors were still 279.17 and 279.77.
+Extra readout capacity helps fit the data; this is not evidence that
+the base model has saturated or that the extra capacity transfers.
+
 ### Held-out chemistry
 
 [Source offsets](capacity_records.csv) · [panel composition](capacity_distribution.csv).
@@ -398,6 +421,97 @@ Retire these formulas from future blind evaluation.
    frame contributes all eight sub-Å non-H endpoints. Only four MatPES
    targeted formulas remained, none with compressed non-H contacts.
    Neither panel supports a fresh sub-Å conclusion.
+
+### Does the extra coverage transfer?
+
+Freeze all twelve checkpoint hashes before scoring. [Native E/F/S and
+force-dump hashes](capacity_native.csv) cover 72 evaluations (four arms,
+three seeds, two heads, three panels). Native F and reconstruction from
+aligned per-atom forces agree within 0.006 meV/Å. Native E/S are for
+the combined files, not the general stratum alone. Force scores below
+pool **losses**, not predictions, over three fixed seeds, atoms and
+Cartesian components, in meV/Å. [Seed scores and signed errors](capacity_force.csv)
+· [paired differences](capacity_paired.csv) · [frame errors](capacity_frames.csv).
+95% percentile intervals resample contributing formulas together across
+all fits (parents on the prototype challenge), 10,000 draws, RNG
+20261216. Stratify combined panels by selection stratum. No interval
+below ten units, no seed resampling or multiple-comparison correction.
+
+| Fresh panel and subset | Atoms | Control | Hard | Rich | Wide | Hard − control 95% interval |
+|---|---:|---:|---:|---:|---:|---:|
+| OMat24 general, RMSE | 14,119 | 304.88 | 305.13 | 307.66 | 306.22 | −2.29 to +2.80 |
+| OMat24 general, rare compressed high RMSE | 379 | 543.33 | 528.25 | 536.79 | 550.30 | −30.83 to +1.21 |
+| OMat24 contact, RMSE | 18,528 | 481.99 | 476.90 | 477.14 | 478.95 | −12.69 to +1.73 |
+| ↳ compressed non-H high RMSE | 10,771 | 542.48 | 533.80 | 533.83 | 538.54 | −19.69 to +1.27 |
+| ↳ rare compressed high RMSE | 3,968 | 636.65 | 625.75 | 626.57 | 629.16 | −33.36 to +8.97 |
+| ↳ rare compressed high **MAE** | 3,968 | 433.95 | **425.70** | 429.67 | 428.71 | **−14.38 to −2.01** |
+| MatPES general, RMSE | 36,997 | 294.45 | 276.73 | 272.18 | 265.64 | −42.96 to +4.26 |
+| ↳ excluding the one peak >50 frame | 36,964 | **213.34** | 216.27 | 216.75 | 215.89 | **+1.21 to +4.71** |
+| ↳ atom norm <0.5 eV/Å | 31,331 | **183.27** | 186.58 | 187.19 | 187.11 | **+1.39 to +5.29** |
+
+- `hard` reduced OMat24 contact MAE (324.86 → 320.93, difference
+  −6.00 to −1.87) and improved squared error on 600/1,024 formulas.
+  On the stricter rare-pair subset, MAE improved in every seed; RMSE
+  improved in two of three. The interval for RMSE includes zero.
+  The nearest-rank 99th percentile of **frame RMSE** rose from 1,116.64
+  to 1,165.23. Do not equate lower MAE with eliminating extreme errors.
+- [Post-hoc exposure](capacity_exposure.csv): of 3,968 targeted rare
+  endpoints, 3,861 touched at least one pair type with more high-force
+  training endpoints. Their RMSE changed 623.29 → 605.14 (−40.71 to
+  +0.47). Among 96 with prior examples but no increase, 839.63 → 980.43.
+  Eleven from four formulas had no compressed high-force training example
+  for any qualifying pair in either split. This is a descriptive partition,
+  not a randomized treatment. [Element scores](capacity_elements.csv) and
+  [intervals](capacity_elements_paired.csv) also show heterogeneity:
+  targeted Hf improved 465.7 → 436.3, F regressed 557.1 → 595.6.
+- MatPES general contains one 33-atom Ba₂C₁₂CuO₁₈ cell with 150.71 eV/Å
+  peak. Removing it reverses the apparent advantage of targeted training.
+  General MatPES MAE increased 132.95 → 134.54 (+0.36 to +2.74).
+  Neither extra invariants nor width recovered the low-force loss.
+- Development only: 56 OMat24 sub-Å non-H endpoints from 28 earlier
+  contact formulas scored 2,977.37 / 2,412.40 / 2,066.43 / 2,330.25 RMSE
+  in table order. `rich` minus `hard` spans −843.44 to +167.38.
+  This is a reason to collect independent labels, not to promote `rich`.
+- On the reused structural challenge below, 98 MatPES parents scored
+  231.20 / 228.51 / 225.37 / 220.94 and 151 OMat24 parents scored
+  2,724.15 / 2,758.64 / 2,788.73 / 3,008.69. OMat24 strict subset
+  (16 parents): 2,431.08 / 2,255.76 / 2,295.84 / 2,255.03.
+  Intervals include zero for the data, width and representation contrasts.
+  No new prototype-disjointness claim.
+
+**Decision:** keep the shared 55×64×16 default and the overlapping bank
+experimental. The targeted mix is useful for contact MAE but not a general
+replacement. The larger dense readout (+39.5% parameters, +7.7% median
+training time) and nine extra contractions (+0.26% parameters) did not
+produce a reliable rare-contact advantage over `hard`. Prioritize an
+anchored mix of low-force frames and new high-force pair families before
+further width scaling.
+
+### Numerical and dynamics gates
+
+[52 numerical checks](capacity_checks.csv): nominal and 0.8 Å SrTiO₃,
+both close-contact DFT heads and seed-42 eager checks. Both O(3)
+transforms passed throughout. Maximum absolute mean signed force error
+against FP64 was 2.69×10⁻⁶ eV/Å. **51/52 passed**: `wide` seed 44 at
+0.8 Å failed stress parity (2.309×10⁻⁷ vs limit 1.747×10⁻⁷ eV/Å³).
+The FD line inherits the parity failure in [check.cuh](../../tools/loup_f_md/check.cuh);
+the separate measured force and strain residuals satisfied their own
+bounds in all 52. The rejected check still counts as a failure.
+
+[36 trajectories](capacity_nve.csv): MatPES SrTiO₃, 10 ps, **1 fs**,
+300 K, velocity seed 42. The 0.02 meV/atom peak excursion gate is unchanged.
+
+| Arm | 40-atom Verlet passes | Peak by fit seed 42 / 43 / 44 (meV/atom) |
+|---|---:|---|
+| Control | 3/3 | 0.018056 / 0.018987 / 0.017676 |
+| Hard | 3/3 | 0.017647 / 0.019860 / 0.019211 |
+| Rich | 1/3 | **0.020598** / 0.017548 / **0.020181** |
+| Wide | 2/3 | 0.019483 / 0.018383 / **0.020015** |
+
+All 12 passed 5,000-atom Verlet (worst 0.007668) and 40-atom 4MN
+(worst 0.000621). The latter uses five fresh forces per step and does
+not rescue Verlet. These checks cover one material and one velocity
+seed, not general stability. No new A100 timing.
 
 ## Prototype-disjoint evaluation
 
