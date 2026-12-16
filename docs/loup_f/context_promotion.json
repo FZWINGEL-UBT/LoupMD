@@ -1,0 +1,12 @@
+{
+ "schema": "loup-f-context-1",
+ "arms": {"control": 0, "balanced": 0, "chem": 1, "axial": 2, "both": 3},
+ "seeds": [42, 43, 44],
+ "epochs": 24, "frames_per_epoch": 262144, "batch": 64, "updates": 98304,
+ "estimator": "Final EMA, pool component losses over the same three seeds, never predictions. Fresh general strata separately per head; primary is OMat24 targeted high-force atoms on actually compressed rare non-H pairs. Formula cluster resamples paired across methods with fixed seeds. Previous challenges are development and stress diagnostics only.",
+ "contrasts": "All candidates versus control. Each architecture must additionally beat balanced.",
+ "target": {"head":"omat24", "stratum":"contact", "subset":"heavy_rare_high", "rule":"RMSE and MAE both improve, RMSE improves for all 3 paired seeds, paired 95% upper delta below zero for both metrics and one-sided Bonferroni upper RMSE delta below zero across 4 control comparisons (98.75th percentile)."},
+ "protect": {"heads":["matpes","omat24"], "stratum":"general", "rule":"No increase in low-force (<0.5 eV/A) RMSE and MAE point estimates on either head; upper 95% paired RMSE delta <= 2% of baseline on both low and all masks of each head. Guard against peak >50 via frame_max50 RMSE also."},
+ "physics":"Each seed must pass all numerical checks and the 0.02 meV/atom max excursion gate in 40- and 5000-atom SrTiO3 using 10 ps of 1 fs Verlet. 4MN cannot replace a failed Verlet test.",
+ "action":"Do not scale on any failure, missing endpoint, or lack of a qualified architecture. Do not select or tune a seed on blind labels."
+}
