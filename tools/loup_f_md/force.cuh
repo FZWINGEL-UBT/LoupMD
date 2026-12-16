@@ -184,8 +184,27 @@ struct Potential {
 
     Potential(const Checkpoint& ck, const Frame& fr) : c(ck.cfg), N(fr.n) {
         const auto& P = ck.dE; // EMA, not live parameters
-        std::vector<float> p(P.begin(), P.end());
+        // S1-B P14: k2=4 uses four vector channels, k2=5/6 use five.
+        constexpr int H=SiteShape<4>::H, J=SiteShape<4>::J;
+        const bool warp_site_enabled=c.K1>=4 && c.H1==H && c.H_exp==J;
+        const int offset=site_reverse_offset(c.off.total);
+        std::vector<float> p;
+        p.reserve(warp_site_enabled ? offset+H*H+c.S*H*J : c.off.total);
+        p.assign(P.begin(), P.end());
         for (float v : p) require(std::isfinite(v), "EMA overflows FP32");
+        if (warp_site_enabled) {
+            // In the input adjoint, adjacent lanes own adjacent inputs. Pack once,
+            // not per force evaluation; keep the FP32 values and dot-product order.
+            p.resize(offset+H*H+c.S*H*J);
+            for (int h=0;h<H;++h)
+                for (int k=0;k<c.D_in1;++k)
+                    p[offset+h*H+k]=p[c.off.W1+k*H+h];
+            for (int s=0;s<c.S;++s)
+                for (int j=0;j<J;++j)
+                    for (int h=0;h<H;++h)
+                        p[offset+H*H+(s*J+j)*H+h]=p[c.off.W_exp+(s*H+h)*J+j];
+            site.reserve(size_t(N)*(c.K1==4 ? sizeof(SiteTape<float,4>) : sizeof(SiteTape<float,5>)));
+        }
         params.upload(p);
         // Both the warp sites and FP32 check oracle bypass model.init().
         upload_gaunt_tables(c.K1);
@@ -236,10 +255,6 @@ struct Potential {
         coeff1.upload(r1); coeff2.upload(r2);
         if (c.zbl_on) core.upload(z);
         env.reserve(size_t(N)*c.M1); grad.reserve(size_t(N)*c.M1);
-        // read_checkpoint enforces S1-B P14. For k2 >= 4, only the vector
-        // projection width varies; k2=6 also uses five vector channels.
-        if (c.K1>=4 && c.H1==SiteShape<4>::H && c.H_exp==SiteShape<4>::J)
-            site.reserve(size_t(N)*(c.K1==4 ? sizeof(SiteTape<float,4>) : sizeof(SiteTape<float,5>)));
         x.reserve(size_t(N)*16); b.reserve(size_t(N)*16); w.reserve(N); wbar.reserve(N);
         e1.reserve(N); e2.reserve(N); f1.reserve(N); f2.reserve(N);
         energy.reserve(1); forces.reserve(3*N); W.reserve(6); min_r2.reserve(N);
@@ -263,7 +278,7 @@ struct Potential {
         } else {
             k_g1_site_packet<float,true><<<groups,128,packet,st>>>(
                 c,N,species.p,index.p,heads.p,params.p,env.p,t,x.p,w.p,nullptr,b.p,wbar.p,ones.p,nullptr);
-            k_g1_site_dense<float,true><<<groups,128,0,st>>>(
+            k_g1_site_dense<float,true,K,true><<<groups,128,0,st>>>(
                 c,N,species.p,index.p,params.p,t,ones.p,nullptr);
             k_g1_site_features<float,true><<<groups,128,features,st>>>(
                 c,N,species.p,params.p,env.p,t,nullptr,false,grad.p,nullptr);

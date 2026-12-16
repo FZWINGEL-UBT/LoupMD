@@ -2,7 +2,31 @@
 
 ## A100 qualification at 5,000 atoms
 
-**The stretch target was missed.** At 120 ns/atom-step the budget is 0.600 ms/step. [Robust K5](PRETRAINING_LONG.md#harder-omat24-training-geometries) took 0.6824 ms at 1 fs, 13.7% above budget. [Individual trajectories](qualification_a100.csv), NVIDIA A100-SXM4-40GB, 400 W cap, driver 620.70.10, native CUDA 13.2 `sm_80`, one trajectory on one GPU. Absolute measurements, not a paired kernel speedup.
+**Robust K5 now meets the 120 ns/atom-step target with Verlet.** The standalone native executable took **111.36 ns/atom-step** (0.557 ms/step) on the 5,000-atom STO benchmark below. This is a whole-step rate at 1 fs, not a force-call estimate or a general small-cell stability result. The trained checkpoint, FP32 contractions, analytic gradients, stress, skin and timestep are unchanged. Only the MD input adjoint reads transposed dense weights, prepared once at model load. Checkpoints and training still use their original layout.
+
+[Standalone trajectories](qualification_a100_packed_runs.csv), same protocol and hardware as below. Each trajectory passed its 10 ps peak-energy gate. The target applies to the single-force path; the more stable 4MN integrator still costs five forces.
+
+| Robust / MatPES | Velocity seeds | ns/atom-step | Worst peak meV/atom |
+|---|---|---:|---:|
+| Verlet | 42–44 | 111.36 | 0.007655 |
+| 2MN | 42 | 212.33 | 0.000243 |
+| 4MN | 42 | 514.49 | 0.000119 |
+
+[40-atom reference checks](qualification_a100_packed_parity.csv): robust K5 and direct K4 passed nominal and 0.8 Å contact in original, packed graph and packed eager modes. The separate contact specialist remains unqualified: at 0.8 Å its force RMSE was identical at printed precision (3.0068 × 10⁻⁵ eV/Å) in all three modes. The FP32-derived bound varied, passing the original in this repeat and failing both packed runs. The original also failed in the first measurement below. No tolerances were changed.
+
+### Force-kernel profile
+
+The original site dense reverse kernel took **151 µs**, about a quarter of the eleven force kernels. In the reverse dot products, adjacent lanes previously read weights 64 or 16 floats apart. A read-only transpose gives contiguous reads in both loops without changing summation order. For 83 elements it adds 348 KiB plus at most 124 bytes of alignment on the device.
+
+[Original per-kernel timings](qualification_a100_profile.csv) and [sampling windows](qualification_a100_profile_runs.csv): CUDA 13.2 CUPTI concurrent kernel, copy and memset activities, graph node timestamps, no dropped records. Use the same command below with 1,500 steps; average steps 251–1,499, excluding setup, warmup and teardown. At skin 0.5 Å, the median across seeds 42–44 was 598.19 µs in the eleven force kernels, 9.80 µs amortized in list kernels and 31.14 µs in integration and sampling. Copies and clears were another 9.37 µs. The remaining traced gaps include instrumentation and scheduling; they are not a CPU time measurement. Untraced 6,000-step controls gave a median 138.30 ns/atom-step. The single-seed 0.2 and 1.0 Å skin controls gave 135.88 and 147.65, respectively. Neither reached 120.
+
+**Isolated layout experiment.** Both layouts in one process, mirrored compilation and execution order (ABBA seed 42, BAAB seed 43), fresh cache per process, A original / B transposed. Each [untraced arm](qualification_a100_layout.csv) ran 10,000 full steps and passed; all arms retained, including the first at 147.29. Pooled median 136.41 → 110.80 ns/atom-step (1.231×; by order 1.278× and 1.233×). [Separate traces](qualification_a100_layout_trace.csv) confirmed B engaged: reverse dense 151.20 → 17.61 µs, sum of all force kernels 602.09 → 469.08 µs. [Full-cell force comparison](qualification_a100_layout_parity.csv): cross-layout RMS differences 2.13–2.24 × 10⁻⁷ eV/Å, within repeat variation. [Nominal and contact checks](qualification_a100_layout_checks.csv) passed for both builds. The standalone rates above are not included in this paired ratio.
+
+**Next targets.** In the [standalone packed trace](qualification_a100_packed_trace.csv) (seed 42), S1 reverse took 104.77 µs, P14 78.42 µs and S1 forward 73.21 µs of 467.65 µs total. Start with sender-gradient gathers in S1 reverse and the half-warp moment reduction in S1 forward. The [original resource census](qualification_a100_profile_sass.csv) reports 204/195 registers per thread respectively, no local spills. Register pressure is a hypothesis, not a measured stall breakdown. The census counts static SASS instructions, not executed instructions.
+
+### Original layout baseline
+
+At 120 ns/atom-step the budget is 0.600 ms/step. [Robust K5](PRETRAINING_LONG.md#harder-omat24-training-geometries) originally took 0.6824 ms at 1 fs, 13.7% above budget. [Individual trajectories](qualification_a100.csv), NVIDIA A100-SXM4-40GB, 400 W cap, driver 620.70.10, native CUDA 13.2 `sm_80`, one trajectory on one GPU. Absolute measurements, not a paired kernel speedup.
 
 | EMA seed 42 / head | Integrator | Fresh forces/step | ns/atom-step | Largest peak error (meV/atom) |
 |---|---|---:|---:|---:|

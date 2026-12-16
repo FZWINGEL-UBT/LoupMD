@@ -1312,9 +1312,15 @@ __device__ __forceinline__ void site_hidden(
     }
 }
 
+// Native MD appends two immutable reverse views after the checkpoint parameters:
+// W1[H][H] (D columns used) and W_exp[S][J][H]. Align each row to a cache line.
+__host__ __device__ constexpr int site_reverse_offset(int total) {
+    return (total + 31) & ~31;
+}
+
 // One warp per site, two hidden coordinates per lane. No horizontal reduction.
 // Writes to tape are consumed by other lanes only after the warp barrier.
-template <typename Num, bool Reverse, int K>
+template <typename Num, bool Reverse, int K, bool PackedReverse = false>
 __global__ void k_g1_site_dense(
     LoupFConfig cfg, int N, const int* __restrict__ atom_sp, const int* __restrict__ atom_fr,
     const typename ScalarOf<Num>::type* __restrict__ P, SiteTape<Num,K>* __restrict__ tape,
@@ -1326,8 +1332,9 @@ __global__ void k_g1_site_dense(
     if (i >= N) return;
     auto& t = tape[i];
     const int sp = atom_sp[i];
-    const Real* W = P + cfg.off.W1;
-    const Real* Wexp = P + cfg.off.W_exp + sp * H * J;
+    static_assert(!PackedReverse || (Reverse && D <= H));
+    const Real* W = P + (PackedReverse ? site_reverse_offset(cfg.off.total) : cfg.off.W1);
+    const Real* Wexp = (PackedReverse ? W + H*H : P + cfg.off.W_exp) + sp * H * J;
     if constexpr (!Reverse) {
         const Real* b = P + cfg.off.b1 + sp * H;
         Num a(b[lane]), c(b[lane + 32]);
@@ -1368,7 +1375,7 @@ __global__ void k_g1_site_dense(
             #pragma unroll
             for (int j = 0; j < J; ++j) {
                 const Num dp = t.dy[j];
-                bar += dp * Wexp[h * J + j];
+                bar += dp * Wexp[PackedReverse ? j * H + h : h * J + j];
             }
             t.bar[h] = bar * t.dh[h];
             if (gP) atomic_add_pgrad(gP + cfg.off.b1 + sp * H + h, t.bar[h]);
@@ -1377,7 +1384,7 @@ __global__ void k_g1_site_dense(
         for (int k = lane; k < D; k += 32) {
             Num a(Real(0));
             #pragma unroll 8
-            for (int h = 0; h < H; ++h) a += t.bar[h] * W[k * H + h];
+            for (int h = 0; h < H; ++h) a += t.bar[h] * W[PackedReverse ? h * H + k : k * H + h];
             t.dh[k] = a * Real(cfg.istd1[k]);
         }
     }
