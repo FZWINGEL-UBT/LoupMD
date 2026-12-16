@@ -18,7 +18,7 @@ int main(int argc,char** argv) try {
                       "  eval prints full energy, stress and forces. check compares EMA with Gate 1 FP64 + ZBL/E0 and finite differences.\n"
                       "  check: [--contact 0.8] perturb the nearest pair of the input cell (angstrom).\n"
                       "  nve/heat: [--steps N (default 10 ps)] [--dt-fs 1] [--temp 300] [--seed 42] [--every 250]\n"
-                      "  nve only: [--integrator verlet|2mn] default verlet; 2mn uses two fresh forces per step, not a Verlet gate.\n"
+                      "  nve only: [--integrator verlet|2mn|4mn] default verlet; 2mn/4mn use 2/5 fresh forces per step, not a Verlet gate.\n"
                       "  heat: [--end-temp 5000] [--damp-fs 100] Langevin heating ramp. All: [--skin 0.5] [--no-graph]");
             return 0;
         }
@@ -33,8 +33,10 @@ int main(int argc,char** argv) try {
         else if (flag=="--head") o.head=v;
         else if (flag=="--mode") o.mode=v;
         else if (flag=="--integrator") {
-            require(v=="verlet" || v=="2mn","--integrator must be verlet or 2mn");
-            o.two_mn=v=="2mn";
+            if (v==verlet.name) o.integrator=&verlet;
+            else if (v==two_mn.name) o.integrator=&two_mn;
+            else if (v==four_mn.name) o.integrator=&four_mn;
+            else throw std::runtime_error("--integrator must be verlet, 2mn or 4mn");
         }
         else if (flag=="--frame") o.frame=integer(0);
         else if (flag=="--steps") o.steps=integer(1);

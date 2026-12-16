@@ -14,42 +14,42 @@ __global__ void oscillator(const double* x,double* force,double* pe,double* r2) 
 }
 
 struct Errors { double state,peak; };
-Errors trajectory(bool two_mn,int steps) {
+Errors trajectory(const Split& split,int steps,int fresh) {
     constexpr double m=2, duration=4;
     const double h=duration/steps, omega=1/std::sqrt(m);
-    Device<double> x,v,x0,mass,outer,middle,force,energy,W,r2;
+    Device<double> x,v,x0,mass,force,energy,W,r2;
     Device<unsigned> disp;
     Device<int> rebuild;
     Device<Sample> stats;
     std::vector<double> im={1/m};
     x.upload({1,0,0}); x0.upload({1,0,0}); v.upload({0,0,0}); mass.upload({m});
-    upload_kicks({m},im,two_mn,outer,middle);
+    Kicks kicks(split,{m},im);
     force.upload({-1,0,0}); energy.reserve(1); W.reserve(6); r2.reserve(1);
     disp.upload({0,0,0}); rebuild.upload({0}); stats.reserve(1);
     NveState state{1,1,nullptr,0.25,force.p,energy.p,W.p,x0.p,x.p,v.p,disp.p,rebuild.p};
     int calls=0;
-    auto refresh=[&](bool midpoint) {
+    auto refresh=[&](int stage) {
         oscillator<<<1,1>>>(x.p,force.p,energy.p,r2.p);
-        if (midpoint) sample_midpoint<<<1,128>>>(1,r2.p,stats.p);
+        if (stage) sample_stage<<<1,128>>>(1,r2.p,stats.p,stage);
         ++calls;
     };
     double peak=0;
     for (int i=0;i<steps;++i) {
-        state.step(h,outer.p,middle.p,refresh);
-        sample<<<1,128>>>(1,mass.p,x.p,x0.p,v.p,r2.p,energy.p,stats.p,two_mn);
+        state.step(h,kicks,refresh);
+        sample<<<1,128>>>(1,mass.p,x.p,x0.p,v.p,r2.p,energy.p,stats.p,fresh>1);
         Sample y;
         stats.get(&y,1);
         require(std::isfinite(y.ke+y.pe),"nonfinite oscillator energy");
         peak=std::max(peak,std::abs(y.ke+y.pe-0.5));
     }
-    require(calls==steps*(two_mn?2:1),"wrong number of new forces");
+    require(calls==steps*fresh,"wrong number of new forces");
     double q,u;
     x.get(&q,1); v.get(&u,1);
     double err=std::hypot(q-std::cos(omega*duration),u/omega+std::sin(omega*duration));
-    for (int i=0;i<steps;++i) state.step(-h,outer.p,middle.p,refresh);
+    for (int i=0;i<steps;++i) state.step(-h,kicks,refresh);
     x.get(&q,1); v.get(&u,1);
     double reverse=std::hypot(q-1,u/omega);
-    std::printf("%s steps=%d state_error=%.6g peak=%.6g reverse=%.6g\n",two_mn?"2mn":"verlet",steps,err,peak,reverse);
+    std::printf("%s steps=%d state_error=%.6g peak=%.6g reverse=%.6g\n",split.name,steps,err,peak,reverse);
     require(reverse<1e-12,"oscillator failed forward/backward reversal");
     return {err,peak};
 }
@@ -57,7 +57,10 @@ Errors trajectory(bool two_mn,int steps) {
 
 int main() try {
     using namespace md;
-    const Errors vv=trajectory(false,24), a=trajectory(true,24), b=trajectory(true,48);
+    const Errors vv=trajectory(verlet,24,1), a=trajectory(two_mn,24,2), b=trajectory(two_mn,48,2);
+    const Errors c=trajectory(four_mn,24,5), d=trajectory(four_mn,48,5);
+    require(c.state/d.state>15.5 && c.state/d.state<16.5,"expected fourth-order state convergence");
+    require(c.peak/d.peak>15.5 && c.peak/d.peak<16.5 && c.peak<a.peak,"unexpected 4MN energy error");
     require(a.state/b.state>3.9 && a.state/b.state<4.1,"expected second-order convergence");
     // Two half-sized standard Verlet steps would give about 1/4 of this
     // oscillator's Verlet energy excursion; 2MN must do materially better.
