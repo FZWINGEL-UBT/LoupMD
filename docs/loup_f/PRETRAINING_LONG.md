@@ -513,6 +513,142 @@ All 12 passed 5,000-atom Verlet (worst 0.007668) and 40-atom 4MN
 not rescue Verlet. These checks cover one material and one velocity
 seed, not general stability. No new A100 timing.
 
+## Append-only data and environment-dependent pair interactions
+
+### Which examples were new?
+
+Keep **every byte** of both 131,072-frame controls (MatPES after contact
+substitutions, OMat24 robust, **not** the harder replacement variant).
+Append real periodic DFT, with no model or teacher selection:
+
+- [OMat24 TRAIN](context_omat24.csv): 741,030 records in 93 shards yielded
+  just 2,225 eligible unexposed reduced formulas. Pick one geometry per new
+  formula **and** parent. 1,536 have peak atom norm 8–50 eV/Å or are one of
+  seven non-H sub-Å exceptions up to 150. Favor compressed high-force
+  environments, rare chemistry and new prototype stems, allocating scarce
+  families first. Add 512 below 5 eV/Å; weight `min(1,(35/peak)^1.5)`.
+  Of 2,048 new chemistry-specific prototype labels, just 23 geometries cover
+  18 new structure stems (prefix before `:` vs original OMat24 TRAIN).
+  This is mainly **chemical**, not structural, diversity.
+- [MatPES PBE TRAIN](context_matpes.csv): 1,383 new parents at weight 2,
+  all with peak ≤1 eV/Å (median 0.104). Their 1,131 reduced formulas were
+  already seen in training. These protect the low-force regime; they do not
+  add 1,383 new compositions. Neither append adds elements to its head.
+- Reject historical IDs, parents, evaluation formulas and matching geometry
+  fingerprints. The OMat24 append also excludes historical training formulas.
+  Fingerprint filtering is not proof of crystallographic inequivalence.
+
+Sources: [Kaplan et al., MatPES](https://arxiv.org/abs/2503.04070),
+[Barroso-Luque et al., OMat24](https://arxiv.org/abs/2410.12771).
+Replay from the PBE train/validation parquet and the original 93 TRAIN and
+three validation ASE shards. `source_zero_based` means a parquet row or a
+literal ASE LMDB key, **not** a sorted-key index. All four reconstructed
+files must match SHA-256. The replay used NumPy 2.2.6, ASE 3.27.0,
+pyarrow 25.0.1 and lmdb 3.0.0. Do not mix the `blind/` files into TRAIN
+or validation.
+
+```bash
+# From tools/loup_f_gate1. M0 and O0 are the two unmodified controls above.
+python prepare_context.py --matpes "$M0" --omat24 "$O0" --raw-dir "$RAW" --outdir "$WORK/context"
+# MV and OV are the original 512-frame validation files. OUT is a fresh directory.
+for seed in 42 43 44; do
+  for arm in control balanced chem axial both; do
+    m="$WORK/context/train/matpes.xyz"; o="$WORK/context/train/omat24.xyz"
+    case $arm in
+      control)  m=$M0; o=$O0; mode=0;;
+      balanced) mode=0;;
+      chem)     mode=1;;
+      axial)    mode=2;;
+      both)     mode=3;;
+    esac
+    bin/loup_f_train --train-head matpes="$m" --valid-head matpes="$MV" \
+      --train-head omat24="$o" --valid-head omat24="$OV" --head-weight matpes=1 --head-weight omat24=1 \
+      --s1-kind 1 --s1-regime 1 --p-dim 14 --sw-mode 2 --coll 0 --tail-k 0 --tail-rc 5.5 \
+      --basis-r2 1 --warp1 0 --warp2 0 --zbl 2 --rc1 4.2 --rc2 5.2 --H1 64 --H-exp 16 --k2 5 \
+      --pair-context "$mode" --epoch-samples 262144 --epochs 24 --batch 64 --eval-every 8 \
+      --lr .003 --lr-final .0001 --ema 0.98 --wE 1 --wF 20 --wS 100 --seed "$seed" \
+      --soap-refresh 32 --pair-noise 0.1 --timing --save-ckpt "$OUT/$arm-$seed.loupf"
+  done
+done
+```
+
+Every fit starts fresh and uses **98,304 blocked SOAP updates**. Shuffle
+the whole pool each epoch and draw without replacement. Expanded arms have
+265,575 frames, hence 23.69 expected visits per geometry vs 24 for control.
+Full-pool train statistics and E0 are recomputed. Balanced vs control thus
+measures the data **recipe**, including weights, changed order and E0, not
+just the new high-force rows. Within expanded arms the draw budget and data
+are identical. Use the final EMA, never validation-best or a selected seed.
+Run all five arms of a seed on the same GPU: RTX A4000 for 42, RTX 4000 Ada
+for 43 and 44, identical source, counterbalanced order (mean position 3).
+
+### What can the second interaction distinguish?
+
+`chem` gates two element-pair radial channels using both endpoints'
+learned environment scalars. This changes chemical response without adding
+parameters. `axial` adds two learned coefficients to the reciprocal message.
+At fixed distance, parallel and transverse equal-length vector packets can
+have identical mutual dot product; the traceless projection on the bond
+distinguishes them. This is a distinction in the **message**, not a claim
+that the full old potential maps those geometries to the same energy.
+`both` enables both effects. No extra hop, scalar Gaunt input, expert bank
+or increased cutoff. All forces and virials differentiate the same energy.
+
+### Held-out protocol
+
+[Decision rule frozen before training](context_promotion.json) ·
+[identities and exact endpoints](context_blind.csv) ·
+[panel composition](context_distribution.csv).
+
+Use 3,072 distinct formulas, IDs and parents disjoint from both appends
+and an index of 192,016 historical formulas. This is a **conditional**
+composition split, not IID, not prototype-disjoint and not an official test.
+Draw 1,024 general formulas per head by hash before targeting. Only 1,049
+MatPES formulas remained, all 33–42 sites; the OMat24 pool had 57,415.
+Of 7,197 remaining eligible OMat24 contact formulas take 960 by hash and
+64 by largest remaining exact endpoint force. Keep these separate from
+general scores. Retire this panel after this comparison.
+
+The primary target counts 2,565 distinct atoms with DFT norm ≥5 eV/Å on
+a **specific** non-H pair with <100 original OMat24 TRAIN co-occurrences
+and distinct-site MIC distance <1 Å or ≤0.8 times the sum of
+[ASE covalent radii](https://doi.org/10.1039/B801115J). A rare third atom
+or nearby hydrogen cannot qualify that pair. No fresh non-H sub-Å contacts
+or frame peaks >50 eV/Å remain; `frame_max50` duplicates the full set here.
+Use the older stress panel only as a regression diagnostic.
+
+Pool squared and absolute Cartesian component errors over the same three
+seeds before taking roots. Intervals below are paired 10,000-draw formula
+bootstraps (seed 20261216), stratified by draw, conditional on these seeds.
+Negative means better. A gain requires lower target RMSE on **each** seed,
+negative 95% upper bounds for RMSE and MAE, plus a negative 98.75th
+percentile for RMSE across four comparisons to control. A new interaction
+must also beat balanced. Require non-increasing low-force (<0.5 eV/Å)
+RMSE and MAE on **each** general head, upper 95% RMSE differences ≤2%
+of baseline for low and all, and all numerical and Verlet gates. No
+promotion by averaging failures away.
+
+### Did the new data actually cover the target?
+
+The OMat24 append contains 1,459 frames with compressed non-H high-force
+endpoints, spanning 1,460 pair types, **237** rare under the strict
+pair-specific definition. Of 566 rare compressed target pair types, just
+175 gained such an example. [Endpoint exposure](context_exposure.csv):
+910 of 2,565 atoms in 395 of 1,024 formulas had at least one of their
+qualifying pair types covered by the append. For **615** of the 910, the
+best-covered qualifying pair gained only one frame. The remaining 1,655
+atoms had no match. These are counts of *added* examples, not of all
+prior support. Coverage is observational, not randomized. The exposure
+table stores element pairs as `min(Z):max(Z)` and indices from zero.
+
+For a directional diagnostic use the smallest normalized distance among
+each endpoint's qualifying pairs (first index breaks ties). Store the MIC
+unit direction **u** from atom to partner. Resolve the force error **e**
+into parallel squared error `(e·u)²` and transverse per-component squared
+error `(|e|²−(e·u)²)/2`. Thus the parallel and twice the transverse MSE
+sum to three times the Cartesian MSE. Splits by coverage and by hash vs
+enriched draw are diagnostics, not alternative promotion targets.
+
 ## Prototype-disjoint evaluation
 
 This is a **structural**, not formula-disjoint, challenge. [Generate the parent labels](../../tools/loup_f_gate1/prepare_prototype_parents.py) then [build both panels](../../tools/loup_f_gate1/prepare_prototype.py), including the sibling geometries, the new reserve and both prior challenges in the exclusion set. No tuning on this set. [Audit](qualification_proto_audit.csv): 432,917 historical rows; zero shared IDs, parents, accepted prototype keys or near-neighbor profiles under the following test.
