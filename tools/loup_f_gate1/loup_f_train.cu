@@ -208,12 +208,13 @@ bool verify_gate0a_parity(LoupFModel<Real>& model, const Frame& fr, const Real* 
         batch.free_all();
         return false;
     }
-    model.eval_primal(batch, P_ptr, true, false);
-    LFG1_CUDA_CHECK(cudaDeviceSynchronize());
+    model.eval_stage1(batch, P_ptr, false, false);
+    Real* packet=transport_packet<false,Real,Real>(model.cfg,batch,P_ptr,nullptr,nullptr,
+        model.d_X,model.d_hG1,nullptr,nullptr,nullptr,nullptr);
 
-    // Extract Stage-1 packet X[N, 16] and switch w[N] (must be finite before FP16 packing)
+    // Probe the actual input of the reciprocal kernel, including any tensor update.
     std::vector<Real> hX((size_t)fr.n * 16), hw(fr.n);
-    LFG1_CUDA_CHECK(cudaMemcpy(hX.data(), model.d_X, hX.size() * sizeof(Real), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(hX.data(), packet, hX.size() * sizeof(Real), cudaMemcpyDeviceToHost));
     LFG1_CUDA_CHECK(cudaMemcpy(hw.data(), model.d_w, hw.size() * sizeof(Real), cudaMemcpyDeviceToHost));
     for (size_t k = 0; k < hX.size(); ++k)
         if (!std::isfinite((double)hX[k])) { std::printf("[Gate0A Parity] FAIL non-finite Stage-1 packet\n"); batch.free_all(); return false; }
@@ -243,11 +244,11 @@ bool verify_gate0a_parity(LoupFModel<Real>& model, const Frame& fr, const Real* 
     const int e2_blks = (batch.E2 + 127) / 128; // >= 1 because E2 > 0 checked above
     k_g1_s2_b2p_fwd_bwd<Real><<<e2_blks, 128>>>(
         model.cfg, batch.E2, false, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
-        batch.atom_sp, P_ptr, nullptr, nullptr, model.d_X, model.d_w,
+        batch.atom_sp, P_ptr, nullptr, nullptr, packet, model.d_w,
         nullptr, d_E2_ref, nullptr, nullptr, nullptr, nullptr, nullptr);
     k_g1_s2_b2p_fwd_bwd<Real><<<e2_blks, 128>>>(
         model.cfg, batch.E2, true, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
-        batch.atom_sp, P_ptr, nullptr, nullptr, model.d_X, model.d_w,
+        batch.atom_sp, P_ptr, nullptr, nullptr, packet, model.d_w,
         d_one, nullptr, d_hX_ref, d_hw_ref, d_F2_ref, d_W6_ref, nullptr);
     LFG1_CUDA_CHECK(cudaDeviceSynchronize());
 
@@ -941,6 +942,7 @@ static int run_all_gradchecks() {
         {"S1-B message raw",          1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 2},
         {"S1-B message even",         1, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 3},
         {"S1-B message bounded",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 4},
+        {"S1-B tensor transport",     1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 5},
         {"S1-C RegB-Fact P16 prod+c", 2, 2, 16, SW_PROD,  1, 6, 0, 1},
         {"S1-A RegB-Fact P14 arith",  0, 2, 14, SW_ARITH, 1, 0, 0, 1},
         {"S1-B RegA S1-only+tail",    1, 0,  0, SW_NONE,  0, 6, 1, 1},
@@ -1030,7 +1032,7 @@ static void print_usage(FILE* out) {
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
-        "  --message-pass 0|1|2|3|4         P14: off, unit, d/rc2, even only, unit with bounded messages.\n"
+        "  --message-pass 0|1|2|3|4|5       P14: off, unit, d/rc2, even only, bounded unit, tensor transport.\n"
         "  --epoch-samples N                TRAIN draws per epoch (default all, no replay unless requested).\n"
         "  --balance-low NAME=N             Include all NAME, replay N distinct frames with >=half |F| <0.5 eV/A.\n"
         "  --protect-tail NAME=N            With --balance-low, include the last N frames of another TRAIN head.\n"
@@ -1258,7 +1260,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.pair_context && !c.valid_pair_context())
         return fail("--pair-context must be 0..3 (nonzero requires P14, shared W1 and no extra Gaunt features)");
     if (c.message_pass && !c.valid_message_pass())
-        return fail("--message-pass must be 0..4 (nonzero requires shared S1-B Reg1 P14, switch, no pair context, extra inputs, collective or tail)");
+        return fail("--message-pass must be 0..5 (nonzero requires shared S1-B Reg1 P14, switch, no pair context, extra inputs, collective or tail)");
     if (opt.protect && (!opt.replay || opt.low_head == opt.tail_head))
         return fail("--protect-tail needs --balance-low on a different TRAIN head");
     if (opt.replay && !has("epoch-samples"))

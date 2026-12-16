@@ -160,7 +160,7 @@ struct LoupFConfig {
     alignas(double) int message_pass = 0;
     int message_offset() const { return off.total-8*S; }
     bool valid_message_pass() const {
-        return message_pass >= 1 && message_pass <= 4 && s1_kind == 1 && s1_regime == 1 &&
+        return message_pass >= 1 && message_pass <= 5 && s1_kind == 1 && s1_regime == 1 &&
                p_dim == 14 && (sw_mode == SW_ARITH || sw_mode == SW_PROD) && !coll_on && !tail_k &&
                !private_width && !overlap_bank && !extra_gaunt && !pair_context;
     }
@@ -2958,7 +2958,13 @@ public:
             }
         }
         if (cfg.tail_k > 0) fill(cfg.off.W_tail, cfg.n_pairs * cfg.tail_k, 0.05);
-        if (cfg.message_pass) {
+        if (cfg.message_pass==5) {
+            for (int i=0;i<cfg.S;++i) {
+                Real* p=hP.data()+cfg.message_offset()+8*i;
+                std::fill_n(p,6,Real(0.25));
+                p[6]=p[7]=Real(0);
+            }
+        } else if (cfg.message_pass) {
             for (int k=0;k<2*cfg.S;++k) {
                 Real* p=hP.data()+cfg.message_offset()+4*k;
                 p[0]=p[1]=p[3]=Real(1);
@@ -3142,12 +3148,14 @@ public:
     void eval_primal(const DevBatch<Real>& batch, const Real* P_ptr, bool need_forces = true, bool save_in1 = false) {
         eval_stage1(batch, P_ptr, save_in1, false);
 
+        Real* packet=transport_packet<false,Real,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_hG1,
+                                                      nullptr,nullptr,nullptr,nullptr);
         // Preserve the energy-addition order when collective or tail terms follow.
         const bool fuse_e2 = need_forces && !cfg.coll_on && !cfg.tail_k;
         if (cfg.p_dim > 0 && batch.E2 > 0 && !fuse_e2) {
             k_g1_s2_b2p_fwd_bwd<Real><<<(batch.E2 + 127) / 128, 128>>>(
                 cfg, batch.E2, false, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
-                batch.atom_sp, P_ptr, nullptr, nullptr, d_X, d_w,
+                batch.atom_sp, P_ptr, nullptr, nullptr, packet, d_w,
                 nullptr, d_E, nullptr, nullptr, nullptr, nullptr, nullptr);
             if (cfg.coll_on) {
                 LFG1_CUDA_CHECK(cudaMemsetAsync(d_phi, 0, (size_t)batch.N * sizeof(Real)));
@@ -3166,7 +3174,7 @@ public:
         }
 
         if (!need_forces) {
-            if (cfg.message_pass && batch.E2)
+            if (cfg.message_pass && cfg.message_pass!=5 && batch.E2)
                 run_messages<Real,false,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_w,d_hG1,
                     nullptr,d_E,nullptr,nullptr,nullptr,nullptr,nullptr);
             return;
@@ -3182,7 +3190,7 @@ public:
             dispatch_s2([&](auto fast) {
                 k_g1_s2_b2p_fwd_bwd<Real, decltype(fast)::value><<<(batch.E2 + 127) / 128, 128>>>(
                     cfg, batch.E2, true, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
-                    batch.atom_sp, P_ptr, nullptr, nullptr, d_X, d_w,
+                    batch.atom_sp, P_ptr, nullptr, nullptr, packet, d_w,
                     d_hatE_r, fuse_e2 ? d_E : nullptr, d_hX, d_hw, d_F, d_W6, nullptr);
             });
             if (cfg.coll_on) {
@@ -3199,7 +3207,9 @@ public:
                 cfg, batch.Et, true, batch.et_i, batch.et_j, batch.et_fr, batch.et_d,
                 batch.atom_sp, P_ptr, nullptr, nullptr, d_hatE_r, nullptr, d_F, d_W6, nullptr);
         }
-        if (cfg.message_pass && batch.E2)
+        if (cfg.message_pass==5)
+            transport_packet<true,Real,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_hG1,d_hX,d_F,d_W6,nullptr);
+        else if (cfg.message_pass && batch.E2)
             run_messages<Real,true,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_w,d_hG1,
                 d_hatE_r,d_E,d_hX,d_hw,d_F,d_W6,nullptr);
         site_backward<Real>(batch, P_ptr, d_G1, d_hatE_r, d_hX, d_hw, d_hG1, nullptr);
@@ -3308,10 +3318,12 @@ public:
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_hXd, 0, (size_t)16 * batch.N * sizeof(Dual<Real>)));
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_hwd, 0, (size_t)batch.N * sizeof(Dual<Real>)));
         if (cfg.p_dim > 0 && batch.E2 > 0) {
+            auto* packet=transport_packet<false,Dual<Real>,Real>(cfg,batch,d_P,d_u_at,d_U_fr,
+                d_Xd,d_hG1d,nullptr,nullptr,nullptr,nullptr);
             auto launch_s2 = [&](auto p14) {
                 k_g1_s2_b2p_fwd_bwd<Dual<Real>, decltype(p14)::value><<<(batch.E2 + 127) / 128, 128>>>(
                     cfg, batch.E2, true, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
-                    batch.atom_sp, d_P, d_u_at, d_U_fr, d_Xd, d_wd,
+                    batch.atom_sp, d_P, d_u_at, d_U_fr, packet, d_wd,
                     d_hatEd, nullptr, d_hXd, d_hwd, nullptr, nullptr, d_gP);
             };
             dispatch_s2(launch_s2);
@@ -3329,7 +3341,10 @@ public:
                 cfg, batch.Et, true, batch.et_i, batch.et_j, batch.et_fr, batch.et_d,
                 batch.atom_sp, d_P, d_u_at, d_U_fr, d_hatEd, nullptr, nullptr, nullptr, d_gP);
         }
-        if (cfg.message_pass && batch.E2)
+        if (cfg.message_pass==5)
+            transport_packet<true,Dual<Real>,Real>(cfg,batch,d_P,d_u_at,d_U_fr,d_Xd,d_hG1d,
+                                                   d_hXd,nullptr,nullptr,d_gP);
+        else if (cfg.message_pass && batch.E2)
             run_messages<Dual<Real>,true,Real>(cfg,batch,d_P,d_u_at,d_U_fr,d_Xd,d_wd,d_hG1d,
                 d_hatEd,nullptr,d_hXd,d_hwd,nullptr,nullptr,d_gP);
         site_backward<Dual<Real>>(batch, d_P, d_G1d, d_hatEd, d_hXd, d_hwd, d_hG1d, d_gP);
@@ -3553,8 +3568,12 @@ public:
         // Check Stage-2 compatibility if both enable Stage-2
         bool xfer_s2 = (cfg.p_dim > 0 && sc.p_dim > 0);
         if (xfer_s2) {
+            // A plain P14 trunk lifts exactly into the tensor model with
+            // zero residual gains. Never reinterpret the V9 readout weights.
+            const bool lift = !sc.message_pass && cfg.message_pass==5;
             if (sc.p_dim != cfg.p_dim || sc.sw_mode != cfg.sw_mode || sc.pair_context != cfg.pair_context ||
-                sc.message_pass != cfg.message_pass || !close_d(sc.rc2, cfg.rc2) || !close_d(sc.warp2, cfg.warp2))
+                (!lift && sc.message_pass != cfg.message_pass) ||
+                !close_d(sc.rc2, cfg.rc2) || !close_d(sc.warp2, cfg.warp2))
                 return fail("init_trunk: incompatible Stage-2 p_dim/sw_mode/pair_context/message_pass/rc2/warp2 in " + path);
         }
         bool xfer_coll = (xfer_s2 && cfg.coll_on && sc.coll_on);
@@ -3660,8 +3679,10 @@ public:
             const int s_in = cfg.H1 + cfg.R0 * cfg.CG;
             for (int sd = 0; sd < cfg.S; ++sd) {
                 int ss = z2s[cfg.sp_z[sd]]; if (ss < 0) continue;
-                if (cfg.message_pass)
+                if (sc.message_pass)
                     cpy_blk(cfg.message_offset()+8*sd,sc.message_offset()+8*ss,8);
+                else if (cfg.message_pass==5)
+                    std::fill_n(dst.data()+cfg.message_offset()+8*sd,8,Real(0));
                 cpy_blk(cfg.off.W_xs + sd*s_in*cfg.n0, sc.off.W_xs + ss*s_in*sc.n0, s_in*cfg.n0);
                 cpy_blk(cfg.off.b_xs + sd*cfg.n0, sc.off.b_xs + ss*sc.n0, cfg.n0);
                 cpy_blk(cfg.off.W_xv + sd*2*cfg.K1, sc.off.W_xv + ss*2*sc.K1, 2*cfg.K1);

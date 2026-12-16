@@ -331,23 +331,34 @@ struct Potential {
             k_g1_s1_atom_fwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,
                                                           env.p,nullptr,nullptr,x.p,w.p,e1.p);
         else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<false>(st,t); });
+        // Borrow grad until the site pullback: 14*N message sums + 16*N
+        // updated packets. Keep the original x for the sender gradients.
+        auto gather = [&](auto reverse, auto tensor) {
+            message_gather<decltype(reverse)::value,decltype(tensor)::value><<<groups,128,0,st>>>(
+                N,c.message_pass,g2,row,col,species.p,params.p+c.message_offset(),
+                x.p,w.p,grad.p,e2.p,b.p,wbar.p,f2.p,W.p);
+        };
+        float* packet=x.p;
+        if (c.message_pass==5) {
+            gather(std::false_type{},std::true_type{});
+            packet=grad.p+16*N; // preserve float4 alignment for odd N
+        }
         auto stage2 = [&](auto mode) {
             loup_f::dispatch_pair_context(c.pair_context,[&](auto context) {
                 loup_f::k_b2p_simt<14,decltype(mode)::value,false,8,true,Geometry,decltype(context)::value>
                     <<<(N+31)/32,256,0,st>>>(N,S,float(c.rc2),0,row,col,nullptr,nullptr,nullptr,nullptr,
-                                             x.p,w.p,e2.p,f2.p,b.p,wbar.p,W.p,g2,axial);
+                                             packet,w.p,e2.p,f2.p,b.p,wbar.p,W.p,g2,axial);
             });
         };
         if (c.sw_mode==SW_ARITH) stage2(std::integral_constant<int,loup_f::B2P_SW_ARITH>{});
         else stage2(std::integral_constant<int,loup_f::B2P_SW_PROD>{});
-        if (c.message_pass) {
-            // grad is first written by the site reverse; borrow its first 8*N entries.
-            auto gather = [&](auto reverse) {
-                message_gather<decltype(reverse)::value><<<groups,128,0,st>>>(N,c.message_pass,g2,row,col,
-                    species.p,params.p+c.message_offset(),x.p,w.p,grad.p,e2.p,b.p,wbar.p,f2.p,W.p);
-            };
-            gather(std::false_type{});
-            gather(std::true_type{});
+        if (c.message_pass==5) {
+            k_tensor_mix<true,float,float><<<blocks,128,0,st>>>(N,species.p,params.p+c.message_offset(),
+                                                               x.p,grad.p,b.p,nullptr);
+            gather(std::true_type{},std::true_type{});
+        } else if (c.message_pass) {
+            gather(std::false_type{},std::false_type{});
+            gather(std::true_type{},std::false_type{});
         }
         if (!site.p)
             k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,

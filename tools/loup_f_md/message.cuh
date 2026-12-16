@@ -8,13 +8,16 @@ __device__ __forceinline__ float message_sum(float x) {
     return x;
 }
 
-template<bool Reverse>
+// Tensor transport runs before the reciprocal energy; its pullback runs
+// after it. Use the same two directed CSR gathers as the scalar/vector pass.
+template<bool Reverse, bool Tensor=false>
 __global__ void message_gather(int n, int mode, Geometry geo, const int* row, const uint32_t* col,
         const int* sp, const float* p, const float* x, const float* w, float* tape,
         float* energy, float* hx, float* hw, float4* force, double* W) {
+    constexpr int M=Tensor ? 14 : 8;
     int i=(blockIdx.x*blockDim.x+threadIdx.x)/32, lane=threadIdx.x&31;
     if (i>=n) return;
-    float accum[8]={}, F[3]={}, vir[6]={};
+    float accum[M]={}, F[3]={}, vir[6]={};
     const int zi=geo.species[i];
     for (int e=row[i]+lane;e<row[i+1];e+=32) {
         float4 vec=geo.vec[e];
@@ -27,16 +30,16 @@ __global__ void message_gather(int n, int mode, Geometry geo, const int* row, co
         float inv=message_direction(mode,r2,geo.inv_rc);
         float u[3]={d[0]*inv,d[1]*inv,d[2]*inv};
         if constexpr (!Reverse) {
-            message_add(x+16*j,u,f,accum);
+            message_add<Tensor>(x+16*j,u,f,accum);
         } else {
             float hu[3]={},hf[4],g[3];
-            message_pull<false,float>(x+16*j,u,f,tape+8*i,nullptr,hf,hu);
+            message_pull<Tensor,false,float>(x+16*j,u,f,tape+M*i,nullptr,hf,hu);
             message_geometry_grad(message_unit(mode),inv,d,u,df,hf,hu,g);
             // Sum dE_i/d(strain) once. The j row will contribute dE_j.
             vir[0]+=g[0]*d[0]; vir[1]+=g[1]*d[1]; vir[2]+=g[2]*d[2];
             vir[3]+=g[0]*d[1]; vir[4]+=g[0]*d[2]; vir[5]+=g[1]*d[2];
             float rev[3]={-u[0],-u[1],-u[2]}, hur[3]={},gr[3];
-            message_pull<true>(x+16*i,rev,f,tape+8*j,accum,hf,hur);
+            message_pull<Tensor,true>(x+16*i,rev,f,tape+M*j,accum,hf,hur);
             // For E_j the displacement is -d, hence add its radial term
             // and subtract its projected direction derivative.
             float dr[3]={-d[0],-d[1],-d[2]};
@@ -46,9 +49,15 @@ __global__ void message_gather(int n, int mode, Geometry geo, const int* row, co
         }
     }
     #pragma unroll
-    for (int a=0;a<8;++a) accum[a]=message_sum(accum[a]);
+    for (int a=0;a<M;++a) accum[a]=message_sum(accum[a]);
     if constexpr (!Reverse) {
-        if (!lane) {
+        if constexpr (Tensor) {
+            if (!lane) {
+                tensor_mix<false,float>(p+8*sp[i],x+16*i,accum,tape+16*n+16*i,nullptr,nullptr);
+                #pragma unroll
+                for (int a=0;a<M;++a) tape[M*i+a]=accum[a];
+            }
+        } else if (!lane) {
             energy[i]+=message_site<true>(mode,p+8*sp[i],x+16*i,w[i],accum,1.f,hx+16*i,hw+i,nullptr);
             #pragma unroll
             for (int a=0;a<8;++a) tape[8*i+a]=accum[a];
@@ -62,11 +71,7 @@ __global__ void message_gather(int n, int mode, Geometry geo, const int* row, co
             float4 v=force[i];
             force[i]=make_float4(v.x+F[0],v.y+F[1],v.z+F[2],v.w);
             #pragma unroll
-            for (int k=0;k<2;++k) {
-                hx[16*i+k]+=accum[4*k];
-                #pragma unroll
-                for (int a=0;a<3;++a) hx[16*i+3+3*k+a]+=accum[4*k+1+a];
-            }
+            for (int k=0;k<M;++k) hx[16*i+packet_slot(k)]+=accum[k];
             #pragma unroll
             for (int a=0;a<6;++a) atomicAdd(W+a,double(vir[a]));
         }

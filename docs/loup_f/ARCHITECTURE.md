@@ -183,8 +183,8 @@ Controls carried alongside (same harness, same cells):
 
 #### Second message pass (P14, V9)
 
-The experimental `--message-pass` keeps the reciprocal pair energy and
-**also** updates the receiver after gathering all its neighbors. This is
+Experimental `--message-pass` modes 1–4 keep the reciprocal pair energy and
+**also** update the receiver after gathering all its neighbors. This is
 a two-channel scalar/vector interaction, inspired by
 [Schütt, Unke & Gastegger, PaiNN, ICML 2021](https://proceedings.mlr.press/v139/schutt21a.html),
 not a reproduction of their architecture. For each of the first two
@@ -222,6 +222,37 @@ the scalar/vector cross terms and their tangents for force and stress
 training. This limits the quadratic message contribution without a
 discontinuous coordination count or force clipping. It does not bound
 the whole energy Hessian or guarantee finite-step energy conservation.
+
+**Tensor transport (`--message-pass 5`).** Instead of adding a separate
+energy correction, first update **both** endpoints of every reciprocal
+energy term. Let $Q$ denote the sender's traceless symmetric tensor in
+the orthonormal P14 basis, $Y=[u\otimes u]_2$ and $[\,]_2$ the symmetric
+traceless projection. For $k=0,1$ use the two scalar and vector sums
+above, without the factor $1/4$. For each directed edge add the following
+terms to the receiver's packet sum $M$ (all inputs on the right are
+from the original sender, $f_0,\ldots,f_3$ are the four pair filters):
+
+$$
+\begin{aligned}
+M_{v_1}&\mathrel{+}=f_3 Q u,\\
+M_{s_2}&\mathrel{+}=f_0 s_2 + f_2(Q:Y),\\
+M_Q&\mathrel{+}=f_1 Q + f_2 s_2 Y + f_3[v_1\otimes u]_2 .
+\end{aligned}
+$$
+
+The reciprocal kernel now consumes $X'=X+A_Z M/\sqrt{16+M^\top M}$.
+The species map has three scalar gains, a full two-by-two vector mixing
+matrix shared over Cartesian axes, and one tensor gain. Start at $I/4$
+or zero for shared elements when transferring a mode-0 trunk. The eight
+coefficients per species have different meanings from modes 1–4. The
+original switch, local energy and core remain unchanged. No extra learned
+pair table or wider dense layer is needed.
+
+Both derivatives of the reciprocal energy feed the update. The pullback
+includes the normalization projection, both sender and receiver paths,
+the radial filters, and the unit-direction Jacobian. The MD gathers reuse
+the environment-adjoint buffer until the site reverse; the training graph
+differentiates the same operations through the force and strain loss.
 
 #### Optional second-stage context (P14, V8)
 

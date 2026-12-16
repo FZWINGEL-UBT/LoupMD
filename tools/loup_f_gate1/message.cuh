@@ -2,9 +2,36 @@
 // Included inside loup_f_g1 after the radial helpers. Scalar/vector transport
 // inspired by PaiNN (Schütt, Unke & Gastegger, https://arxiv.org/abs/2102.03150).
 // Two channels use the P14 site's learned packets and the four pair filters.
-// The only mutable tape is the 8-component sum, overwritten by its adjoint.
+// Modes 1–4 read out an invariant energy. Mode 5 instead transports the
+// complete packet through l=2 and feeds the result to the reciprocal PES.
+__device__ __forceinline__ bool message_unit(int mode) { return mode==1 || mode==4 || mode==5; }
 
-__device__ __forceinline__ bool message_unit(int mode) { return mode==1 || mode==4; }
+// Compact messages are (scalar,vector) x 2, then scalar, quadrupole.
+// Packets are (3 scalars,2 vectors,quadrupole,2 pads).
+__device__ constexpr int packet_slot(int k) {
+    return k<4 ? (k ? k+2 : 0) : k<8 ? (k==4 ? 1 : k+1) : k==8 ? 2 : k;
+}
+
+// Q u and the adjoint symmetric traceless projection of v ⊗ u, in the
+// same orthonormal Cartesian basis as the P14 bilinear form.
+template<class T>
+__device__ __forceinline__ void q_apply(const T* q, const T* u, T* out) {
+    using R=typename ScalarOf<T>::type;
+    constexpr R a=R(loup_f::INV_SQRT2_D), b=R(loup_f::INV_SQRT6_D);
+    out[0]=a*(q[0]*u[0]+q[2]*u[1]+q[3]*u[2])-b*q[1]*u[0];
+    out[1]=a*(q[2]*u[0]-q[0]*u[1]+q[4]*u[2])-b*q[1]*u[1];
+    out[2]=a*(q[3]*u[0]+q[4]*u[1])+R(2)*b*q[1]*u[2];
+}
+template<class T>
+__device__ __forceinline__ void q_project(const T* v, const T* u, T* out) {
+    using R=typename ScalarOf<T>::type;
+    constexpr R a=R(loup_f::INV_SQRT2_D), b=R(loup_f::INV_SQRT6_D);
+    out[0]=a*(v[0]*u[0]-v[1]*u[1]);
+    out[1]=b*(R(2)*v[2]*u[2]-v[0]*u[0]-v[1]*u[1]);
+    out[2]=a*(v[0]*u[1]+v[1]*u[0]);
+    out[3]=a*(v[0]*u[2]+v[2]*u[0]);
+    out[4]=a*(v[1]*u[2]+v[2]*u[1]);
+}
 
 template<class T>
 __device__ __forceinline__ T message_direction(int mode, T r2, typename ScalarOf<T>::type inv_rc) {
@@ -12,7 +39,7 @@ __device__ __forceinline__ T message_direction(int mode, T r2, typename ScalarOf
     return message_unit(mode) ? num_rsqrt(r2) : mode == 2 ? T(inv_rc) : T(0);
 }
 
-template<class T>
+template<bool Tensor, class T>
 __device__ __forceinline__ void message_add(const T* x, const T* u, const T* f, T* m) {
     #pragma unroll
     for (int k=0;k<2;++k) {
@@ -25,11 +52,25 @@ __device__ __forceinline__ void message_add(const T* x, const T* u, const T* f, 
         }
         m[4*k] += f[k]*x[k] + f[k+2]*proj;
     }
+    if constexpr (Tensor) {
+        T y[5],qu[3],vu[5],proj(0);
+        eval_sh2_num(u[0],u[1],u[2],y);
+        q_apply(x+9,u,qu);
+        q_project(x+6,u,vu);
+        #pragma unroll
+        for (int a=0;a<3;++a) m[5+a]+=f[3]*qu[a];
+        #pragma unroll
+        for (int a=0;a<5;++a) {
+            proj+=x[9+a]*y[a];
+            m[9+a]+=f[1]*x[9+a]+f[2]*x[2]*y[a]+f[3]*vu[a];
+        }
+        m[8]+=f[0]*x[2]+f[2]*proj;
+    }
 }
 
 // Return the filter and direction adjoints of ONE directed message. Sender
 // adjoints use compact (s,vx,vy,vz) layout, not the padded P14 layout.
-template<bool Sender, class T>
+template<bool Tensor, bool Sender, class T>
 __device__ __forceinline__ void message_pull(const T* x, const T* u, const T* f, const T* h,
                                              T* hx, T* hf, T* hu) {
     #pragma unroll
@@ -49,6 +90,40 @@ __device__ __forceinline__ void message_pull(const T* x, const T* u, const T* f,
         if constexpr (Sender) hx[4*k] += ds;
         hf[k]=even;
         hf[k+2]=odd;
+    }
+    if constexpr (Tensor) {
+        T y[5],hy[5],dq[3],dh[3],p(0);
+        eval_sh2_num(u[0],u[1],u[2],y);
+        hf[0]+=h[8]*x[2];
+        #pragma unroll
+        for (int a=0;a<5;++a) {
+            hf[1]+=h[9+a]*x[9+a];
+            T c=h[8]*x[9+a]+x[2]*h[9+a];
+            hf[2]+=c*y[a];
+            hy[a]=c*f[2];
+        }
+        eval_sh2_bwd_num(u[0],u[1],u[2],hy,hu[0],hu[1],hu[2]);
+        // d/du of h_v·(Q u) + v·(H_Q u), using symmetric Q and H_Q.
+        q_apply(x+9,h+5,dq);
+        q_apply(h+9,x+6,dh);
+        #pragma unroll
+        for (int a=0;a<3;++a) {
+            hf[3]+=(dq[a]+dh[a])*u[a];
+            hu[a]+=f[3]*(dq[a]+dh[a]);
+        }
+        if constexpr (Sender) {
+            T v[3],q[5];
+            q_apply(h+9,u,v);
+            q_project(h+5,u,q);
+            #pragma unroll
+            for (int a=0;a<3;++a) hx[5+a]+=f[3]*v[a];
+            #pragma unroll
+            for (int a=0;a<5;++a) {
+                p+=h[9+a]*y[a];
+                hx[9+a]+=f[1]*h[9+a]+f[2]*h[8]*y[a]+f[3]*q[a];
+            }
+            hx[8]+=f[0]*h[8]+f[2]*p;
+        }
     }
 }
 
@@ -127,9 +202,61 @@ __device__ __forceinline__ T message_site(int mode, const typename ScalarOf<T>::
     return w*energy;
 }
 
+// Bound the whole message before a per-element equivariant residual.
+// The input adjoint already contains the identity path. Reverse overwrites
+// the raw sum with dE/dm; no edge tape or second packet adjoint needed.
+template<bool Reverse, class T>
+__device__ __forceinline__ void tensor_mix(const typename ScalarOf<T>::type* p,
+        const T* x, T* m, T* y, const T* h, typename ScalarOf<T>::type* gp) {
+    using R=typename ScalarOf<T>::type;
+    T norm(16), dot(0), dm[14], dp[8]={};
+    #pragma unroll
+    for (int a=0;a<14;++a) norm+=m[a]*m[a];
+    T inv=num_rsqrt(norm);
+    #pragma unroll
+    for (int a=0;a<14;++a) {
+        int j=packet_slot(a);
+        int k=j<3 ? j : j<6 ? 3 : j<9 ? 4 : 5;
+        if constexpr (!Reverse) {
+            T z=m[a]*p[k];
+            if (k==3) z+=m[a+4]*p[6];
+            if (k==4) z+=m[a-4]*p[7];
+            y[j]=x[j]+inv*z;
+        } else {
+            dm[a]=h[j]*p[k];
+            if (k==3) dm[a]+=h[j+3]*p[7];
+            if (k==4) dm[a]+=h[j-3]*p[6];
+            dot+=dm[a]*m[a];
+            if constexpr (!std::is_same_v<T,R>) {
+                dp[k]+=h[j]*m[a];
+                if (k==3) dp[6]+=h[j]*m[a+4];
+                if (k==4) dp[7]+=h[j]*m[a-4];
+            }
+        }
+    }
+    if constexpr (Reverse) {
+        dot*=inv*inv;
+        #pragma unroll
+        for (int a=0;a<14;++a) m[a]=inv*(dm[a]-m[a]*dot);
+        if constexpr (!std::is_same_v<T,R>) {
+            #pragma unroll
+            for (int k=0;k<8;++k) atomic_add_pgrad(gp+k,inv*dp[k]);
+        }
+    } else y[14]=y[15]=T(0);
+}
+
+template<bool Reverse, class T, class R>
+__global__ void k_tensor_mix(int n, const int* sp, const R* p, const T* x, T* tape, const T* h, R* gp) {
+    int i=blockDim.x*blockIdx.x+threadIdx.x;
+    if (i>=n) return;
+    int off=8*sp[i];
+    tensor_mix<Reverse,T>(p+off,x+16*i,tape+14*i,tape+16*n+16*i,
+                          Reverse ? h+16*i : nullptr,gp ? gp+off : nullptr);
+}
+
 // The training batches carry COO edges. Regenerate the four radial filters
 // on reverse rather than retaining O(E) intermediates or their tangents.
-template<class T, bool Reverse, class R>
+template<class T, bool Reverse, class R, bool Tensor=false>
 __global__ void k_message_edges(LoupFConfig cfg, int n, const int* left, const int* right,
         const int* frame, const R* displacement, const int* sp, const R* p,
         const R* tangent, const R* strain, const T* x, T* tape, T* hx, R* force, R* virial, R* gp) {
@@ -144,20 +271,17 @@ __global__ void k_message_edges(LoupFConfig cfg, int n, const int* left, const i
     T u[3]={d[0]*inv,d[1]*inv,d[2]*inv}, f[4],df[4];
     RadialBasis<T,4> basis;
     eval_s2_rad_edge(cfg,p,1,sp[i],sp[j],r2,basis,f,df);
-    T buf[8]={};
+    constexpr int M=Tensor ? 14 : 8;
+    T buf[M]={};
     if constexpr (!Reverse) {
-        message_add(x+16*j,u,f,buf);
+        message_add<Tensor>(x+16*j,u,f,buf);
         #pragma unroll
-        for (int a=0;a<8;++a) atomic_add_num(tape+8*i+a,buf[a]);
+        for (int a=0;a<M;++a) atomic_add_num(tape+M*i+a,buf[a]);
     } else {
         T hu[3]={},hf[4];
-        message_pull<true>(x+16*j,u,f,tape+8*i,buf,hf,hu);
+        message_pull<Tensor,true>(x+16*j,u,f,tape+M*i,buf,hf,hu);
         #pragma unroll
-        for (int k=0;k<2;++k) {
-            atomic_add_num(hx+16*j+k,buf[4*k]);
-            #pragma unroll
-            for (int a=0;a<3;++a) atomic_add_num(hx+16*j+3+3*k+a,buf[4*k+1+a]);
-        }
+        for (int k=0;k<M;++k) atomic_add_num(hx+16*j+packet_slot(k),buf[k]);
         if constexpr (std::is_same_v<T,R>) {
             R g[3];
             message_geometry_grad(message_unit(cfg.message_pass),inv,d,u,df,hf,hu,g);
@@ -174,6 +298,25 @@ __global__ void k_message_edges(LoupFConfig cfg, int n, const int* left, const i
             bwd_s2_rad_params(cfg,p,gp,1,sp[i],sp[j],basis,hf);
         }
     }
+}
+
+// Reuse the 80-slot environment adjoint until stage-1 reverse starts.
+template<bool Reverse, class T, class R>
+T* transport_packet(const LoupFConfig& c, const DevBatch<R>& b, const R* p, const R* tangent,
+        const R* strain, T* x, T* tape, T* hx, R* force, R* virial, R* gp) {
+    if (c.message_pass!=5 || !b.E2) return x;
+    auto edges=[&]() {
+        k_message_edges<T,Reverse,R,true><<<(b.E2+127)/128,128>>>(c,b.E2,b.e2_i,b.e2_j,b.e2_fr,
+            b.e2_d,b.atom_sp,p,tangent,strain,x,tape,hx,force,virial,gp);
+    };
+    if constexpr (!Reverse) {
+        LFG1_CUDA_CHECK(cudaMemsetAsync(tape,0,size_t(b.N)*14*sizeof(T)));
+        edges();
+    }
+    k_tensor_mix<Reverse,T,R><<<(b.N+127)/128,128>>>(b.N,b.atom_sp,p+c.message_offset(),
+        x,tape,hx,gp ? gp+c.message_offset() : nullptr);
+    if constexpr (Reverse) edges();
+    return tape+16*b.N;
 }
 
 template<class T, bool Reverse, class R>

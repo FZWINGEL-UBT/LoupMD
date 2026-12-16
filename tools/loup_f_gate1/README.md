@@ -105,13 +105,17 @@ energy readout to shared S1-B, regime 1, P14 with an arithmetic or product
 switch. Use `2` for displacement divided by the cutoff instead of unit
 vectors, or `3` to suppress scalar/vector conversion but retain like-to-like
 messages. Mode `4` uses unit directions with a smooth bound on each summed
-scalar/vector channel before site readout. The default `0` keeps the
-original model and checkpoint bytes.
+scalar/vector channel before site readout. Mode `5` instead updates the
+three scalars, two vectors and quadrupole **before** the reciprocal energy
+calculation. This is a second interaction, not a wider readout. The
+default `0` keeps the original model and checkpoint bytes.
 The new modes use LOUPFV9 and are incompatible with private experts, the
 overlap bank, extra Gaunt features, pair context, collective or tail terms.
 See [equations and controls](../../docs/loup_f/ARCHITECTURE.md#second-message-pass-p14-v9).
 Do not specify the flag with `--load-ckpt`; transfer of stage two requires
-the same mode. The frozen gate-0 kernel probes only the reciprocal pair
+the same mode except for `0` → `5` via `--init-trunk`. This initializes
+the new residual gains to zero on shared elements (the target E0 is still
+refit). The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
 `--epoch-samples N` fixes the sample budget when comparing different

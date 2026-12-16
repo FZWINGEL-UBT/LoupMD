@@ -2,6 +2,8 @@
 
 This standalone executable uses EMA weights, not a random model. It reads LOUPFV3 (ZBL 0 off, 1 legacy), LOUPFV4 (ZBL 2 shifted), LOUPFV5 (48 shared + 16 element-private first-layer columns), LOUPFV6 (experimental overlapping 64-of-128 bank), LOUPFV7 (nine extra cross-radial invariants), LOUPFV8 (P14 chemical gates and/or axial coupling), and LOUPFV9 (second scalar/vector message pass). Check ZBL mode separately for V5–V9. For V6, the engine packs the selected 64 columns for each active element once for both forward and reverse evaluation. There is no per-step router. Shared first-layer checkpoints support 16- and 32-unit dense residual readouts on the warp path at H1=64 and k2 ≥4. A 160-unit per-element readout is supported with shared H1=64, k2 ≥5 and the original 55 invariants.
 
+V9 also supports [mode 5 tensor transport](../../docs/loup_f/ARCHITECTURE.md#second-message-pass-p14-v9). It gathers complete P14 packets **before** the pair energy and pulls back through both endpoint updates. The checkpoint selects the mode; V3–V8 models incur no message launches.
+
 It does not install a training or inference API into `loupmd`. Use an analytic S1-B P14 Reg0 or Reg1 checkpoint, a named head, and one fully periodic extended XYZ record. Use `--frame N` (zero-based) for a multi-record file. The checkpoint vocabulary can include inactive species; an 83-element vocabulary does not require an 83-element simulation. Use only supported P14 architectures without collective or tail terms. Unsupported layouts and missing heads are errors.
 
 From the worktree root, build for the device architecture with the CUDA compiler on PATH:
