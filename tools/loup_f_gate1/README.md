@@ -85,6 +85,13 @@ without changing the local inputs. Both choices have native warp paths
 for P14 with `--H1 64` and can be used together. Trunk transfer requires
 matching feature and readout dimensions.
 
+`--H-exp 160` with shared W1, S1-B P14, `--H1 64 --k2 5 --extra-gaunt 0`
+selects the wide warp readout in training and MD. Each atom evaluates
+only its central element's block. With 83 elements, two heads and the Reg1
+arithmetic-switch recipe, this gives 1,010,909 parameters. It does not
+increase the edge count or add neighbor passes. The width exceeds the
+default SOAP dimension limit of 128, so only the 64-row side is preconditioned.
+
 `--pair-context` is an opt-in P14 interaction (LOUPFV8 for nonzero
 modes, shared W1, `--extra-gaunt 0`). `1` modulates the two even
 element-pair channels separately with scalar features of **both** local
@@ -156,6 +163,11 @@ Training: `--epochs N --batch N --eval-every N --lr X --lr-final X --beta1 X --b
 --soap-lr-mult X --soap-refresh N --wd X --wE X --wF X --wS X --seed N --scale X`
 (defaults: epochs 30, batch 4, lr 1e-2→1e-4 cosine+warmup, β=0.995/0.995 SOAP, ema 0.98,
 wE/wF/wS = 1/20/5, seed 42).
+
+For a large training set, `--eval-every 1 --skip-train-eval` keeps the
+training loss and reports validation for each head every epoch, without a
+second pass over TRAIN. Requires `--valid-head`. `Tr(E=- F=-)` means
+not evaluated. Selection still uses the overall validation force RMSE.
 
 For a fresh `--s1-regime 1` fit, `--pair-noise 0.1` starts the two stages'
 radial pair gates near a common positive value. A fraction `p` in [0,1]
@@ -329,8 +341,9 @@ rounds up to six of 512.
   reject — wrap into the home cell first), and a finite FP16 LUT. `W6/V` mismatch is part of the
   pass criterion (tol 1e-2). Any failure is fatal (exit 1), never a silent skip.
 - FP32 automatically selects warp site kernels for S1-B/P14 with `H1=64`,
-  `H_exp=16` and `--k2 4` (50 inputs) or `--k2 5` (55 inputs). The S1-B
-  radial counts cap `--k2 6` at the same widths as 5. Other site shapes and
+  `H_exp=16` or shared `H_exp=32` and `--k2 4` (50 inputs) or `--k2 5`
+  (55 inputs), plus the shared 160-unit case above. The S1-B radial
+  counts cap `--k2 6` at the same widths as 5. Other site shapes and
   FP64 stay generic. Reg1 specializes S1-B edges and P14 force/dual pairs
   independently. No extra flags are needed.
 - Two-sided FP32 SOAP schedules small and thin matrices separately, preserving

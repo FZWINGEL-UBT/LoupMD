@@ -50,7 +50,8 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
     require(c.s1_kind == 1 && (c.s1_regime == 0 || c.s1_regime == 1) && c.p_dim == 14 &&
             !c.coll_on && !c.tail_k && (c.sw_mode == SW_ARITH || c.sw_mode == SW_PROD),
             "requires S1-B P14 Reg0/1 prod/arith without collective or tail");
-    require(c.H1 > 0 && c.H1 <= 64 && c.H_exp >= 0 && c.H_exp <= 64 && c.k2 >= 1 && c.k2 <= 6 &&
+    require(c.H1 > 0 && c.H1 <= 64 && c.H_exp >= 0 && (c.H_exp <= 64 || warp_site_shape(c)) &&
+            c.k2 >= 1 && c.k2 <= 6 &&
             (c.basis_r2 == 0 || c.basis_r2 == 1) &&
             c.rc1 > 0 && c.rc2 > 0 && c.scale > 0 && c.warp1 >= 0 && c.warp2 >= 0 &&
             std::isfinite(c.rc1+c.rc2+c.warp1+c.warp2+c.scale), "invalid geometry or site dimensions");

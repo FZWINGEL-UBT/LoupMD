@@ -1175,7 +1175,8 @@ struct SiteTape {
 inline bool warp_site_shape(const LoupFConfig& c) {
     return c.s1_kind == 1 && c.p_dim == 14 && (c.K1 == 4 || c.K1 == 5) &&
            c.K2 == 4 && c.K3 == 3 && c.K4 == 2 && c.H1 == 64 &&
-           (c.H_exp == 16 || (c.H_exp == 32 && !c.private_width && !c.overlap_bank));
+           (c.H_exp == 16 || (!c.private_width && !c.overlap_bank &&
+               (c.H_exp == 32 || (c.H_exp == 160 && c.K1 == 5 && !c.extra_gaunt))));
 }
 
 // One dispatch for allocation, training (including dual numbers) and MD.
@@ -1185,7 +1186,9 @@ inline void dispatch_site_tape(const LoupFConfig& c, void* mem, Launch launch) {
         if (c.H_exp == 32) launch(wide);
         else launch(narrow);
     };
-    if (c.extra_gaunt)
+    if (c.H_exp == 160)
+        launch(static_cast<SiteTape<Num,5,false,160>*>(mem));
+    else if (c.extra_gaunt)
         select(static_cast<SiteTape<Num,5,true>*>(mem),static_cast<SiteTape<Num,5,true,32>*>(mem));
     else if (c.K1 == 4)
         select(static_cast<SiteTape<Num,4>*>(mem),static_cast<SiteTape<Num,4,false,32>*>(mem));
@@ -1437,7 +1440,8 @@ __global__ void k_g1_site_dense(
 {
     using Real = typename ScalarOf<Num>::type;
     constexpr int H = SiteShape<K,Extra>::H, D = SiteShape<K,Extra>::D;
-    static_assert(J == 16 || J == 32);
+    static_assert(J == 16 || J == 32 || J == 160);
+    constexpr int stripes = (J + 31) / 32;
     const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
     if (i >= N) return;
     auto& t = tape[i];
@@ -1472,38 +1476,78 @@ __global__ void k_g1_site_dense(
         num_silu_and_der(c, t.h[lane+32], t.dh[lane+32]);
         __syncwarp();
         if (lane < J) {
-            Num e(P[cfg.off.b_exp + sp * J + lane]);
+            // One warp still visits exactly one Z. Reuse each shared hidden
+            // value across contiguous 32-column stripes of the active block.
+            Num e[stripes];
+            #pragma unroll
+            for (int s = 0; s < stripes; ++s) e[s] = Num(P[cfg.off.b_exp + sp*J + lane + 32*s]);
             #pragma unroll 8
-            for (int h = 0; h < H; ++h) e += t.h[h] * Wexp[h * J + lane];
-            num_silu_and_der(e, t.y[lane], t.dy[lane]);
+            for (int h = 0; h < H; ++h) {
+                const Num x = t.h[h];
+                #pragma unroll
+                for (int s = 0; s < stripes; ++s) e[s] += x * Wexp[h*J + lane + 32*s];
+            }
+            #pragma unroll
+            for (int s = 0; s < stripes; ++s)
+                num_silu_and_der(e[s], t.y[lane + 32*s], t.dy[lane + 32*s]);
         }
     } else {
-        if (lane < J) {
-            const int j = sp * J + lane;
+        #pragma unroll
+        for (int k = lane; k < J; k += 32) {
+            const int j = sp * J + k;
             const Num hE = Real(cfg.scale) * hat_E_fr[atom_fr[i]];
-            const Num dp = hE * P[cfg.off.u_exp + j] * t.dy[lane];
+            const Num dp = hE * P[cfg.off.u_exp + j] * t.dy[k];
             if (gP) {
-                atomic_add_pgrad(gP + cfg.off.u_exp + j, hE * t.y[lane]);
+                atomic_add_pgrad(gP + cfg.off.u_exp + j, hE * t.y[k]);
                 atomic_add_pgrad(gP + cfg.off.b_exp + j, dp);
             }
-            t.dy[lane] = dp;
+            t.dy[k] = dp;
         }
         __syncwarp();
-        if (gP) {
-            // Coalesced expert-weight writes instead of striding by J.
-            for (int j = lane; j < H*J; j += 32)
-                atomic_add_pgrad(gP + cfg.off.W_exp + sp*H*J + j, t.dy[j%J] * t.h[j/J]);
-        }
-        #pragma unroll
-        for (int h = lane; h < H; h += 32) {
-            Num bar = t.bar[h];
+        if constexpr (J > 32 && !PackedReverse) {
+            // Training has row-major weights. Fuse dW and the hidden VJP
+            // rather than rereading the wide block down strided columns.
+            Num dp[stripes];
             #pragma unroll
-            for (int j = 0; j < J; ++j) {
-                const Num dp = t.dy[j];
-                bar += dp * Wexp[PackedReverse ? j * H + h : h * J + j];
+            for (int s = 0; s < stripes; ++s) dp[s] = t.dy[lane + 32*s];
+            #pragma unroll 2
+            for (int h = 0; h < H; ++h) {
+                Num sum(0.f);
+                #pragma unroll
+                for (int s = 0; s < stripes; ++s) {
+                    const int j = h*J + lane + 32*s;
+                    sum += dp[s] * Wexp[j];
+                    if (gP) atomic_add_pgrad(gP + cfg.off.W_exp + sp*H*J + j, dp[s]*t.h[h]);
+                }
+                #pragma unroll
+                for (int d = 16; d; d >>= 1) {
+                    if constexpr (std::is_same_v<Num,float>)
+                        sum += __shfl_down_sync(0xffffffff, sum, d);
+                    else {
+                        sum.v += __shfl_down_sync(0xffffffff, sum.v, d);
+                        sum.d += __shfl_down_sync(0xffffffff, sum.d, d);
+                    }
+                }
+                if (!lane) {
+                    t.bar[h] = (t.bar[h] + sum) * t.dh[h];
+                    if (gP) atomic_add_pgrad(gP + cfg.off.b1 + sp*H + h, t.bar[h]);
+                }
             }
-            t.bar[h] = bar * t.dh[h];
-            if (gP) atomic_add_pgrad(gP + cfg.off.b1 + sp * H + h, t.bar[h]);
+        } else {
+            if (gP) {
+                // Coalesced expert-weight writes instead of striding by J.
+                for (int j = lane; j < H*J; j += 32)
+                    atomic_add_pgrad(gP + cfg.off.W_exp + sp*H*J + j, t.dy[j%J] * t.h[j/J]);
+            }
+            #pragma unroll
+            for (int h = lane; h < H; h += 32) {
+                Num bar = t.bar[h];
+                #pragma unroll 8
+                for (int j = 0; j < J; ++j)
+                    bar += t.dy[j] * Wexp[PackedReverse ? j * H + h : h * J + j];
+                t.bar[h] = bar * t.dh[h];
+                if (gP) atomic_add_pgrad(gP + cfg.off.b1 + sp * H + h, t.bar[h]);
+            }
         }
         __syncwarp(); // dh is dead; keep in for the segmented weight gradient
         for (int k = lane; k < D; k += 32) {

@@ -449,7 +449,7 @@ struct GradCheckCase {
 static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
                                       const std::vector<Frame>& frames, int k2) {
     cfg.k2 = k2; cfg.H1 = 64;
-    if (cfg.H_exp != 32) cfg.H_exp = 16;
+    if (cfg.H_exp < 16) cfg.H_exp = 16;
     std::vector<const Frame*> probe = {&frames[0], &frames[1]};
     // The molecule adds 30 edges per stage. Keep a tail in BOTH lists.
     for (int copies = 1; copies <= 2; ++copies) {
@@ -505,7 +505,11 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     const int shared = c.H1-c.private_width;
     compare("last-W1", o.W1+(c.D_in1-1)*shared, shared);
     if (c.extra_gaunt) compare("cross",o.W1+45*shared,9*shared);
-    if (c.H_exp == 32) compare("wide",o.W_exp,c.S*c.H1*c.H_exp);
+    if (c.H_exp > 16) {
+        compare("wide",o.W_exp,c.S*c.H1*c.H_exp);
+        compare("readout",o.u_exp,c.S*c.H_exp);
+        compare("bias",o.b_exp,c.S*c.H_exp);
+    }
     if (c.overlap_bank) {
         const int n=c.D_in1*64;
         compare("copy0",o.W1,n);
@@ -617,7 +621,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.warp2 = tc.basis_r2 ? 0.0 : 0.25;
     cfg.k2 = 3; cfg.H1 = 16; cfg.H_exp = 6; // fast exact gradcheck dims
     if (tc.extra_gaunt) { cfg.extra_gaunt=1; cfg.k2=5; }
-    if (tc.expert_width == 32) cfg.H_exp=32;
+    if (tc.expert_width > 16) cfg.H_exp = tc.expert_width;
     if (tc.private_width) { cfg.H1=64; cfg.private_width=tc.private_width; }
     if (tc.overlap_bank) {
         cfg.H1=64; cfg.overlap_bank=1;
@@ -903,7 +907,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
                 ok ? "PASS" : "FAIL", tc.name, fd_F_max, fd_W_max, fd_P_max, fd_P_abs, worst_grp.c_str(),
                 fd_zbl_max, n3l_max, o3_E_max, o3_F_max);
     if (tc.s1_kind == 1 && tc.s1_regime == 1 && tc.p_dim == 14) {
-        for (int k2 = tc.extra_gaunt ? 5 : 3; k2 <= 6; ++k2)
+        for (int k2 = tc.extra_gaunt || tc.expert_width == 160 ? 5 : 3; k2 <= 6; ++k2)
             ok &= check_fp32_edge_gradients(cfg, vocab, frames, k2);
         if (!tc.extra_gaunt) {
             for (int kind : {0, 2}) {
@@ -929,6 +933,7 @@ static int run_all_gradchecks() {
         {"S1-B RegB P14 64/128",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 1},
         {"S1-B RegB cross-radial",    1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 1},
         {"S1-B RegB wide dense",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 32},
+        {"S1-B RegB 160 per Z",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 160},
         {"S1-B RegB chemical",        1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 1},
         {"S1-B RegB axial",           1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 2},
         {"S1-B RegB chemical+axial",  1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 3},
@@ -974,6 +979,7 @@ struct TrainOpts {
     int replay = 0, protect = 0;
     int batch_size = 4;
     int eval_every = 0; // 0 -> auto (~5 prints)
+    bool skip_train_eval = false;
     double lr = 1e-2;
     double lr_final = 1e-4;
     double beta1 = 0.995;
@@ -1030,6 +1036,7 @@ static void print_usage(FILE* out) {
         "  --protect-tail NAME=N            With --balance-low, include the last N frames of another TRAIN head.\n"
         "Training:\n"
         "  --epochs N  --batch N  --eval-every N  --lr X  --lr-final X  --beta1 X  --beta2 X  --ema X\n"
+        "  --skip-train-eval                Report loss and validation per head without rescoring TRAIN (needs --valid-head)\n"
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
         "  --pair-noise X    Fresh --s1-regime 1 only: pair gate noise fraction [0,1] (default 1)\n"
         "Hybrid protocol (exact commands + caveats in README.md):\n"
@@ -1166,6 +1173,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--epochs") { if (!mark("epochs")) return false; if (!take_int(opt.epochs)) return false; }
         else if (a == "--batch") { if (!mark("batch")) return false; if (!take_int(opt.batch_size)) return false; }
         else if (a == "--eval-every") { if (!mark("eval-every")) return false; if (!take_int(opt.eval_every)) return false; }
+        else if (a == "--skip-train-eval") { if (!mark("skip-train-eval")) return false; opt.skip_train_eval = true; }
         else if (a == "--lr") { if (!mark("lr")) return false; if (!take_double(opt.lr)) return false; }
         else if (a == "--lr-final") { if (!mark("lr-final")) return false; if (!take_double(opt.lr_final)) return false; }
         else if (a == "--beta1") { if (!mark("beta1")) return false; if (!take_double(opt.beta1)) return false; }
@@ -1270,6 +1278,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--epochs 0 is only valid for --load-ckpt evaluation (fresh training needs --epochs >= 1; --smoke defaults epochs)");
     if (opt.batch_size < 1) return fail("--batch must be >= 1");
     if (opt.eval_every < 0) return fail("--eval-every must be >= 0");
+    if (opt.skip_train_eval && opt.valid_heads.empty()) return fail("--skip-train-eval requires --valid-head");
     if (!(std::isfinite(opt.lr) && opt.lr > 0.0)) return fail("--lr must be finite and > 0");
     if (!(std::isfinite(opt.lr_final) && opt.lr_final >= 0.0)) return fail("--lr-final must be finite and >= 0");
     if (!(opt.beta1 >= 0.0 && opt.beta1 < 1.0)) return fail("--beta1 must be in [0,1)");
@@ -1309,7 +1318,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
             return fail("--load-ckpt evaluation mode does not accept --train-head (pass an explicit --epochs N>0 to resume training from the checkpoint)");
         if (has("save-ckpt") || has("save-best"))
             return fail("--save-ckpt/--save-best are not allowed in --load-ckpt evaluation mode (evaluation never writes checkpoints)");
-        static const char* kTrain[] = {"freeze-s1","batch","epoch-samples","balance-low","protect-tail","eval-every","lr","lr-final","beta1","beta2","ema",
+        static const char* kTrain[] = {"freeze-s1","batch","epoch-samples","balance-low","protect-tail","eval-every","skip-train-eval","lr","lr-final","beta1","beta2","ema",
                                        "soap-lr-mult","soap-refresh","wd","wE","wF","wS"};
         for (const char* f : kTrain)
             if (has(f)) return fail(std::string("--") + f + " is a training flag and is not allowed in --load-ckpt evaluation mode");
@@ -2502,15 +2511,22 @@ int main(int argc, char** argv) {
                 // update. Time whole training intervals, not host enqueue time.
                 if (opt.timing)
                     train_only_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - train_start).count();
-                PerHeadEval evt = evaluate_frames_chunked(model, train_frames, model.d_ema, ev_batch, 32);
-                check_eval_finite(evt, "train");
-                PerHeadEval evv;
-                double metric = evt.overall.f_rmse_mev_a; // train-best only when no valid set (labelled as such)
+                if (!std::isfinite(h_ep_loss)) {
+                    std::fprintf(stderr, "error: nonfinite training loss at epoch %d\n", ep);
+                    cudaFree(d_ep_loss);
+                    return 1;
+                }
+                PerHeadEval evt, evv;
+                if (!opt.skip_train_eval) {
+                    evt = evaluate_frames_chunked(model, train_frames, model.d_ema, ev_batch, 32);
+                    check_eval_finite(evt, "train");
+                }
                 if (have_valid) {
                     evv = evaluate_frames_chunked(model, valid_frames, model.d_ema, ev_batch, 32);
                     check_eval_finite(evv, "valid");
-                    metric = evv.overall.f_rmse_mev_a;
                 }
+                const auto& last = have_valid ? evv : evt;
+                const double metric = last.overall.f_rmse_mev_a;
                 bool is_best = (metric < best_metric);
                 if (is_best) {
                     best_metric = metric;
@@ -2532,21 +2548,20 @@ int main(int argc, char** argv) {
                 else
                     std::snprintf(va_seg, sizeof(va_seg), "Va(E=- F=- S=-)");
                 const char* best_tag = !is_best ? "" : (have_valid ? " *BEST*" : " *TRAIN-BEST*");
+                char tr_seg[80];
+                if (opt.skip_train_eval) std::snprintf(tr_seg, sizeof(tr_seg), "Tr(E=- F=-)");
+                else std::snprintf(tr_seg, sizeof(tr_seg), "Tr(E=%.2f F=%.2f)",
+                                   evt.overall.e_rmse_mev_at, evt.overall.f_rmse_mev_a);
+                char elapsed[48] = {};
                 if (opt.timing) {
                     double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                    std::printf("[Epoch %3d] loss=%.4f | Tr(E=%.2f F=%.2f) %s%s [%.1fs]\n",
-                                ep, h_ep_loss / samples,
-                                evt.overall.e_rmse_mev_at, evt.overall.f_rmse_mev_a, va_seg, best_tag, dt);
-                } else {
-                    std::printf("[Epoch %3d] loss=%.4f | Tr(E=%.2f F=%.2f) %s%s\n",
-                                ep, h_ep_loss / samples,
-                                evt.overall.e_rmse_mev_at, evt.overall.f_rmse_mev_a, va_seg, best_tag);
+                    std::snprintf(elapsed, sizeof(elapsed), " [%.1fs]", dt);
                 }
-                if (ep == opt.epochs) {
-                    const auto& last = have_valid ? evv : evt;
-                    final_metrics = last.overall;
+                std::printf("[Epoch %3d] loss=%.4f | %s %s%s%s\n",
+                            ep, h_ep_loss / samples, tr_seg, va_seg, best_tag, elapsed);
+                if (ep == opt.epochs) final_metrics = last.overall;
+                if (ep == opt.epochs || opt.skip_train_eval)
                     print_per_head(have_valid ? "Valid" : "Train", last, vocab);
-                }
                 if (opt.timing) train_start = std::chrono::steady_clock::now();
             }
         }
