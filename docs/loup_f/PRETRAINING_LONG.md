@@ -797,6 +797,85 @@ RMSE / MAE in meV/Å per Cartesian component. Low-force columns use 1,037 OMat24
 
 The 40-atom Verlet means are 0.01807 / 0.01842 / 0.02098 / 0.01826 in table order. Only `message` fails the absolute bound (42 and 43), but none lowers the mean versus the concurrent control. Do not interpret small differences between three-seed means as statistically resolved. Passing force derivatives does not ensure integration accuracy; 4MN does not rescue the Verlet gate.
 
+## Balanced replay, targeted contacts and bounded messages
+
+### What was controlled?
+
+Six arms, seeds 42–44, 24 epochs × 262,144 TRAIN presentations, batch 64, 98,304 updates each. All fits start from scratch. Use `--epoch-samples 262144` and the preceding [message experiment](#repeated-high-force-pairs-and-a-second-equivariant-message-pass) optimizer, labels, loss weights, final EMAs and 1 fs dynamics protocol. Control and expanded are concurrent refits, not their previously reported scores. `M0` is the same 131,072-frame [MatPES PBE](https://arxiv.org/abs/2503.04070) set throughout. `O0` denotes robust [OMat24](https://arxiv.org/abs/2410.12771), `O1` adds the prior 4,096 donors, `O2` adds the new gap donors to `O1` without changing its prefix.
+
+| Arm | OMat24 data | `--message-pass` | `--balance-low` | `--protect-tail` |
+|---|---|---:|---|---|
+| `control` | O0 | 0 | omitted | omitted |
+| `expanded` | O1 | 0 | omitted | omitted |
+| `balanced` | O1 | 0 | matpes=8192 | omat24=4096 |
+| `targeted` | O2 | 0 | matpes=8192 | omat24=4564 |
+| `unit` | O2 | 1 | matpes=8192 | omat24=4564 |
+| `smooth` | O2 | 4 | matpes=8192 | omat24=4564 |
+
+**Sampling.** Draw every MatPES frame exactly once, then replay 8,192 *distinct* frames sampled from 67,762 with ≥half the atoms below 0.5 eV/Å reference force norm. Guarantee all appended OMat24 donors once, filling the remaining slots without replacement from robust. Shuffle the combined draw. An [independent reconstruction](balance_draws.csv) from the serialized forces matches every instrumented epoch hash. The extra draws average 117,211 low-force sites per epoch (+10.8% over 1,084,660) rather than simply multiplying loss weights. Moving from `balanced` to `targeted` replaces 468 of the ordinary OMat24 slots with new donors; the other draws and their positions are identical. Reference energies and automatic scaling are computed on the respective unduplicated TRAIN pools. `targeted`, `unit` and `smooth` use exactly the same order within each seed. Equal frame/update counts are not equal numbers of atoms or seconds.
+
+**Conditioning.** [Mode 4](ARCHITECTURE.md#second-message-pass-p14-v9) bounds the aggregate by replacing each four-component scalar/vector packet `t` with `t / sqrt(1 + t·t)` before the energy nonlinearity. This is equivariant, has identity derivative at zero and retains exact energy derivatives. No change to pair filters, switch, channel count, coefficient count, cutoff, timestep or integrator. Before fitting mode 4, switch only this selector on the three previous mode-1 EMAs. On 2,542 retired exact sites the [frozen force change](balance_intervention.csv) is 62.39 / 74.50 / 36.19 meV/Å RMS (required >1 each). On identical STO starts, 40-atom Verlet peaks change from 0.02083 / 0.02422 / 0.01789 to 0.02126 / 0.02014 / 0.01721 meV/atom. Two still fail; this is a sensitivity test, not a trained comparison.
+
+### Which gaps were filled?
+
+Use the previous message TRAIN XYZ as an immutable prefix, not its evaluation sets. Acquire full [OMat24 TRAIN](https://arxiv.org/abs/2410.12771) rattled-subsample archives at 300, 500 and 1,000 K. Select using retired pair/family identities and TRAIN labels, not errors on the new panels. Candidates must have an exact compressed high-force endpoint, not just both elements in the cell. Reject ID, parent, reduced-formula or geometry overlap with prior data or reservations. The 468 added frames (72 / 222 / 174 by temperature) cover 157 anonymous parent families, 2,043 exact sites and 321 actual pair types. Of those frames, 463 are from newly accessed shards. Seven frames have sub-Å non-H contacts. Retain the same DFT quality guards and weight attenuation as the previous append.
+
+- **OMat24-specific gaps:** all 34 unordered pairs from the previous OMat24 evaluation strata missing in the 4,096-donor append now occur in at least two families each in the new append. For 32 of 34, at least two of these families are also new to that pair relative to robust. Only N–Gd, Ti–Lu, V–Lu and Mo–Lu had zero prior exact TRAIN contacts; each now has eight parents. La–Gd had four robust parents but only one family and no previous append hit. The new donors add four parents from four *other* families (13 high sites). See the [coordinate recount](balance_pair_dose.csv); `previous_gap` refers to this 34-pair set, not to absence from all TRAIN.
+- **Broader target list:** among all retired panels and heads, 72 pair types had no prior append hit. Eight MatPES-only targets fall outside the OMat24 rarity threshold. All 64 eligible omissions received examples; 63 span ≥2 new families (Mn–Eu: two parents, one family). All 182 low-support targets received hits. These sets overlap. Of 235 targeted **pair plus family** combinations, 73 received donors and 56 received multiple parents. This does not close the remaining 162 family gaps. [All retired codes and eligibility](balance_coverage.csv) · [Family requests](balance_families.csv).
+
+Replay from [shards](balance_shards.csv), [donors](balance_donors.csv) and [reserved frames](balance_blind.csv). `--train-archives` accepts full archives instead of `--train-raw-dir`. Replaying from extracted shards reproduced both evaluation files and TRAIN byte-for-byte.
+
+```bash
+python prepare_balance.py --omat24 "$WORK/message/train/omat24.xyz" --raw-dir "$RAW" \
+    --train-raw-dir "$BALANCE_RAW" --outdir "$WORK/balance"
+```
+
+### Evaluation boundaries
+
+- Fresh OMat24 validation: 1,024 general formulas plus 1,024 selected for exact contacts (2,508 high-force sites), disjoint by ID, parent, reduced formula and geometry. Same physical mask as above: actual non-H endpoints with force norm ≥5 eV/Å, species-pair support <100 in original TRAIN and either <1 Å or ≤0.8 summed [Cordero radii](https://doi.org/10.1039/B801115J) under periodic minimum image. A multiply partnered site counts once. The general panel is not pooled with the label-selected contact panel for promotion.
+- Fresh MatPES: 1,024 new parents, IDs and geometries at peak ≤1 eV/Å with **previously seen compositions**. This measures low-force geometry transfer only. Keep the 25 remaining new formulas separate and descriptive. The prior `mp` and `context` panels are retired regression checks; they informed which chemistry to acquire, so any improvement on their gaps is not blind evidence.
+- Final EMAs sealed before scoring. Pool squared or absolute force-component errors, not predictions. Paired 10,000-draw formula bootstrap with the three fits fixed; no interval below ten formulas. Require primary OMat24 exact-site RMSE wins at all three seeds, upper paired 95% RMSE and MAE differences below zero and the 99th percentile RMSE difference below zero versus control (five comparisons). Message variants must also clear the 95% and seed criteria versus `targeted`.
+- Require nonincreasing low-force RMSE and MAE on each new safety panel and both retired general panels versus concurrent control. On each fresh safety panel the upper 95% RMSE increase must be ≤2% for low, all and frame peak ≤50. Require all numerical checks, both STO sizes below the 0.02 meV/atom peak ceiling at every seed, and lower mean 40-atom peak. Do not replace Verlet with 4MN to qualify a model.
+
+### What changed on held-out structures?
+
+**No arm passes the joint gate. Do not extend these fits.** Component RMSE / MAE in meV/Å, pooled over seeds. Low denotes reference norm <0.5 eV/Å on the respective safety panel (1,053 OMat24 and 18,915 MatPES sites). Time is the median training seconds per epoch across the three RTX 4000 Ada fits, not an MD timing. The MatPES column is not an unseen-composition result.
+
+| Arm | OMat24 exact high | OMat24 general low | MatPES low | s/epoch |
+|---|---:|---:|---:|---:|
+| `control` | 564.44 / 374.48 | 148.22 / 101.97 | 171.79 / 98.25 | 3.924 |
+| `expanded` | 535.78 / 356.01 | 148.57 / 101.73 | 172.45 / 98.27 | 3.917 |
+| `balanced` | 548.86 / 360.82 | 150.90 / 103.34 | 172.44 / 97.58 | 3.998 |
+| `targeted` | 545.22 / 359.64 | 151.15 / 103.29 | 172.23 / 97.76 | 3.991 |
+| `unit` | 544.34 / 361.52 | 149.30 / 103.14 | 169.03 / 96.85 | 4.673 |
+| `smooth` | 548.45 / 364.16 | 151.96 / 104.65 | 168.98 / 97.38 | 4.673 |
+
+- **Expansion alone** is the only arm to pass the primary accuracy gate. Difference vs control −28.66 [−41.53, −16.83] RMSE and −18.48 [−24.29, −12.76] MAE (paired 95% intervals); three seed wins, RMSE upper 99th percentile −14.43. It misses both fresh low-force RMSE point guards and all three small-cell runs.
+- **Low-force replay** vs expanded changes MatPES low RMSE by −0.007 [−2.93, +2.88], not an established gain. The exact high-force penalty is +13.08 [+1.39, +25.37]. Protecting donor counts does not protect their accuracy when replacing ordinary OMat24 examples.
+- **Acquisition** vs balanced reduces exact RMSE in all three fits, −3.65 [−9.68, +2.23] overall. The interval includes zero. Versus control it loses seed 42. On the [exploratory subset](balance_gap_effect.csv) with at least one pair missing from the first append but present in the new donors, 77 sites from 35 new formulas improve from 521.49 to 452.78 (−68.71 [−144.72, −1.19]). Just 20/35 formulas improve; HLu₂Ti and AlHoLuRu account for 86% of the net squared-error reduction. Do not extrapolate to all rare chemistry. Only nine sites from five formulas involve a pair with **zero** previous exact TRAIN contacts; no confidence interval there.
+- **Original second pass** improves fresh low MatPES vs control (−2.76 [−5.63, −0.05] RMSE, three seed wins). It regresses on the retired `mp` low MatPES set (251.97 → 264.08), misses the OMat24 low guards and does not beat `targeted` on the primary task (−0.88 [−11.32, +9.81]). Bounding the second pass changes primary RMSE by +4.11 [−3.76, +12.40] vs `unit`.
+- **Remaining gaps:** the [fresh contact audit](balance_remaining.csv) finds 15 pair types missing from both appends. Only Li–Eu, Fe–Eu and As–Lu have no exact TRAIN contact in the robust prefix either; each occurs in just one fresh test formula. None were fed back into the selection. Treat these panels as retired for subsequent design.
+
+[Fit receipts](balance_fits.csv) · [Native E/F/stress](balance_native.csv) · [Force subsets by seed](balance_force.csv) · [Paired differences](balance_paired.csv) · [Fresh frames](balance_frames.csv) · [Exact sites](balance_endpoints.csv) · [Pooled elements](balance_elements.csv) · [Element differences vs control](balance_elements_paired.csv) · [Append exposure](balance_exposure.csv) · [Promotion decisions](balance_decision.csv). `gap_new_pair` means absent from the **first append**, not necessarily absent from robust. `no_prior_exact` additionally requires zero previous robust support. Cohorts overlap; secondary intervals are unadjusted. Blank target-vs-targeted gates are inapplicable to non-message arms.
+
+### 10 ps conservation and local stiffness
+
+[All 78 numerical checks](balance_checks.csv) passed including parity, finite differences and O(3). [Dynamics](balance_nve.csv) use the MatPES head, the same STO cell and initial velocities (seed 42), 300 K initial temperature, 1 fs throughout. Values are maximum absolute excursions in meV/atom over **every** step. The three seeds vary the fit, not the initial velocity. These are not terminal errors or fitted slopes.
+
+| Arm | 40 atoms, Verlet 42 / 43 / 44 | Mean | Worst 5,000 atoms | Worst 40 atoms, 4MN |
+|---|---:|---:|---:|---:|
+| `control` | 0.02178 / 0.01782 / 0.01870 | 0.01943 | 0.00696 | 0.00063 |
+| `expanded` | 0.02234 / 0.02117 / 0.02434 | 0.02262 | 0.00654 | 0.00051 |
+| `balanced` | 0.01956 / 0.020001833 / 0.01924 | 0.01960 | 0.00733 | 0.00065 |
+| `targeted` | 0.02058 / 0.02289 / 0.01848 | 0.02065 | 0.00765 | 0.00051 |
+| `unit` | 0.02082 / 0.01949 / 0.02039 | 0.02023 | 0.00647 | 0.00060 |
+| `smooth` | 0.01846 / 0.02955 / 0.01856 | 0.02219 | 0.00761 | 0.00054 |
+
+- 18/18 large-cell passes but only 8/18 small-cell Verlet passes. Every arm has at least one failure. The near miss `balanced-43` is 0.020001833, not a pass. It would be wrong to round before applying the gate.
+- `smooth` improves two individual training seeds over `unit`, yet worsens the mean and worst peak. `smooth-43` reaches 0.029548339 despite terminal error +0.003382 and fitted slope +0.000197 meV/atom/ps. All 18 diagnostic 4MN runs pass; none count toward the Verlet gate.
+- [Same-weight intervention](balance_postfit.csv): on a separate RTX A4000, run both selectors for each of the six new message EMAs. Changing the selector moves the fresh exact-site forces by 52–107 meV/Å RMS. Switching on the bound reduces the peak on only 2/6 comparisons. Compare within each pair: do not subtract trajectories across machines. The stored RMSE columns evaluate the two selectors on **one fixed fit**, not two trained arms.
+- [Initial stiffness diagnostic](balance_curvature.csv): form the 40-atom energy Hessian by centered FP64 force differences at ±0.0002 and ±0.0001 Å, Richardson extrapolate, symmetrize and mass-weight with ASE atomic masses. Largest relative step change <3e-7 and antisymmetric fraction <7e-8. Highest local frequency equivalents for `unit` → `smooth` are 22.71 → 22.58, 23.28 → 23.61 and 23.25 → 22.65 THz. No consistent softening. One nonstationary starting geometry does not give a phonon spectrum or bound stiffness along a trajectory.
+
 ## Prototype-disjoint evaluation
 
 This is a **structural**, not formula-disjoint, challenge. [Generate the parent labels](../../tools/loup_f_gate1/prepare_prototype_parents.py) then [build both panels](../../tools/loup_f_gate1/prepare_prototype.py), including the sibling geometries, the new reserve and both prior challenges in the exclusion set. No tuning on this set. [Audit](qualification_proto_audit.csv): 432,917 historical rows; zero shared IDs, parents, accepted prototype keys or near-neighbor profiles under the following test.
