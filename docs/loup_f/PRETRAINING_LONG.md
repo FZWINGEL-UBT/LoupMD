@@ -1,6 +1,6 @@
-# Loup-F V4: pretraining and checkpoint choice
+# Loup-F: pretraining and checkpoint choice
 
-**Current choice:** use [robust K5](#harder-omat24-training-geometries) for OMat24 force tails and retain joint 24 as the transfer control. Neither is a production foundation model. [Novel prototypes](#prototype-disjoint-evaluation) expose much larger errors than the formula panels. [Molecular transfer](#molecule-disjoint-evaluation) fails on unseen families. See also the [1 fs energy tests](../../tools/loup_f_md/README.md) and [full-step throughput](TRAINING_THROUGHPUT.md).
+**Current choice:** keep [robust K5](#harder-omat24-training-geometries) as the materials reference and joint 24 as the transfer control. The [48 + 16 element split](#fixed-element-experts) is the best of these fits for the new OMat24 formulas, **not** a universal replacement. [Novel prototypes](#prototype-disjoint-evaluation) expose much larger errors than the formula panels. [Molecular transfer](#molecule-disjoint-evaluation) fails on unseen families. See also the [1 fs energy tests](../../tools/loup_f_md/README.md) and [full-step throughput](TRAINING_THROUGHPUT.md).
 
 ## Joint K5: one trunk, two DFT heads
 
@@ -174,6 +174,47 @@ python3 "$g/prepare_tail.py" --omat24-128k "$oma" --raw-dir "$omat_raw" \
 ```
 
 For either panel, use [score_tail.py](../../tools/loup_f_gate1/score_tail.py) with the locked checkpoints, native `loup_f_train` valid-head E/F/S logs and `loup_f_forces` dumps as described in its header. Each record must match frame, atom, Z and reference force; the native and reconstructed force RMSE must agree within 0.006 meV/Å. New fits need a new lock.
+
+## Fixed element experts
+
+**The first-layer split is a small but reproducible gain on new OMat24 compositions. It does not fix extrapolation.** Test the split against an equal-update continuation, not against the shorter-trained parent alone. In all three fits the ordinary K5 residual branch already uses one 16-unit expert selected by the central atom's element. In the new arm, the 55-input **first** matrix also specializes: 48 common columns and 16 of its own for each of 83 elements. Each atom still evaluates 64 columns, with no learned gate or mixture weights. LOUPFV5 stores 294,237 parameters versus 222,077 for V4. This is not the proposed overlapping 64-of-128 selection.
+
+**Matched training.** [Six final checkpoints, training hashes and epoch-zero parity](expert_fits.csv), native trainer `95f9710`. For each seed 42–44 start from the matching robust EMA. Refit the per-head energy references identically, copy the standardization and scale, and clone the final 16 shared columns into all element blocks for the private arm. Epoch-zero E/F/S matched between arms at printed precision. Both see the same training data, 32,768 blocked SOAP updates and no new teacher. Compare the final EMA only. Median train-only seconds/epoch on idle RTX 4000 Ada: 3.960 shared, 4.032 private. These are fit costs, not a paired inference benchmark.
+
+```bash
+# Use the robust recipe's paths above. For each seed set parent to its robust final.
+for w in 0 16; do
+  "$t" --init-trunk "$parent" --private-width "$w" \
+    --train-head "matpes=$mat/train131072.xyz" --train-head "omat24=$hard/train.xyz" \
+    --valid-head "matpes=$mat/valid512.xyz" --valid-head "omat24=$oma/validation.xyz" \
+    --s1-kind 1 --s1-regime 1 --p-dim 14 --sw-mode 2 --coll 0 --tail-k 0 --tail-rc 5.5 \
+    --basis-r2 1 --warp1 0 --warp2 0 --zbl 2 --rc1 4.2 --rc2 5.2 --H1 64 --H-exp 16 \
+    --k2 5 --epochs 8 --batch 64 --soap-refresh 32 --eval-every 4 --lr .0006 \
+    --lr-final .00004 --ema .98 --wE 1 --wF 20 --wS 100 --seed "$seed" --timing \
+    --save-ckpt "$out/w$w-s$seed.loupf"
+done
+```
+
+**New formulas.** Freeze all nine checkpoints before scoring. [Raw IDs, zero-based source rows and per-frame RMSE](expert_formulas.csv) in evaluation order. No duplicated or previously used reduced formulas, IDs or parents across the two panels against a history of 181,181 formulas. No official tests, no selection on label magnitude or model error. [MatPES PBE](https://arxiv.org/abs/2503.04070): 2,012 unused native train and 36 validation frames. Previous training screens condition what is left: just 1,058 eligible formulas up to 32 atoms. The other 990 have 33–42 atoms. [OMat24](https://arxiv.org/abs/2410.12771): corrected rattled-subsample validation, 10–32 atoms. [Panel composition](expert_distribution.csv). These are not standard leaderboard splits.
+
+Pooled per-component force RMSE (meV/Å) across three fixed seeds, **not** ensemble predictions. Rare and high as above. [Paired formula bootstrap](expert_paired.csv) uses the same 10,000-draw protocol; intervals below are for private minus shared and do not estimate variation from retraining. [All masks, seeds and reused development panels](expert_force.csv) · [Per-element scores](expert_elements.csv) · [Native E/F/S, force bias and digests](expert_native.csv).
+
+| Panel | Atoms | Robust parent | Shared | Private | Δ, 95% interval |
+|---|---:|---:|---:|---:|---:|
+| OMat24 | 28,026 | 314.43 | 312.76 | 311.27 | −1.94 to −1.05 |
+| Rare | 6,881 | 383.55 | 381.84 | 379.46 | −3.19 to −1.63 |
+| High force | 6,270 | 463.28 | 461.27 | 458.56 | −4.02 to −1.46 |
+| Rare and high | 1,699 | 549.81 | 547.58 | 543.05 | −6.62 to −2.55 |
+| MatPES | 40,673 | 331.82 | 334.44 | 335.95 | −3.00 to +6.55 |
+| Rare | 12,032 | 226.98 | 226.02 | 224.60 | −2.06 to −0.78 |
+
+Private lowered OMat24 RMSE for each seed and squared error for 1,417/2,048 formulas. On MatPES, MAE improved 140.32 → 139.50 but RMSE was unresolved. At ≤32 sites RMSE fell 426.26 → 418.77; in the larger stratum it rose 320.08 → 323.19. **Keep the extremes in the result.** Sixteen MatPES frames with peak force above 50 eV/Å contribute 53.97% of private squared error. The other 2,032 give 230.22 → 229.18. Frame 1101 alone contributes 23.42%: the worst atom is Li with an O neighbor at 0.998 Å. Force projected toward O is −38.13 eV/Å in DFT versus −72.56, −41.91, −58.90 in the private fits. Omitting that one frame reverses the overall delta from +1.52 to −1.20. This is a sensitivity analysis, not a corrected score.
+
+**Previously examined prototype panels.** [Native scores](expert_prototype_native.csv) · [per-frame losses](expert_prototype_frames.csv) · [paired structure intervals](expert_prototype_paired.csv). Shared → private RMSE: 226.23 → 225.88 on 98 MatPES parents and 3,080.56 → 3,065.53 on 151 OMat24 parents. Both intervals include zero. On the 80 OMat24 parents below the 50 eV/Å frame ceiling, 663.16 → 661.34 is still worse in point estimate than the robust parent's 655.30. The 16-parent strict OMat24 subset favors private (2,429.91 → 2,306.23); too small to override the full comparison.
+
+**Zero-shot molecules.** On the [same rMD17 diagnostic](#molecule-disjoint-evaluation), [median over three seeds](expert_molecules.csv) fell from 414.07 to 411.74 (MatPES head) and 439.14 to 434.78 (OMat24). Both heads got worse at seed 43. The paired median changes were only −1.61 and −0.68, respectively; ten correlated molecule series are not evidence of molecular coverage.
+
+**Where to get more hard labels?** [MatPES TRAIN-only donor census](expert_siblings.csv). Exclude held-out parents/formulas, require PBE, finite E/F/S, minimum distance 0.7 Å, volume ≥2 Å³/atom, minimum cell height 1 Å, an unused ID and a peak atom force of 8–150 eV/Å above that of an existing frame. At ≤32 sites there are only 309 possible one-to-one swaps matching both MP parent and formula when excluding prior training expansions, or 669 allowing historical training IDs. This cannot reproduce the 26,090-swap OMat24 intervention. Test targeted, method-matched training geometries against a replay-only control, not a larger router alone. Retire the new formulas as development data for any change prompted by their errors.
 
 ## Prototype-disjoint evaluation
 
