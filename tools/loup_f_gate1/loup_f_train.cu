@@ -33,6 +33,7 @@
 #include <fstream>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace loup_f_g1;
@@ -71,24 +72,25 @@ PerHeadEval evaluate_frames_chunked(
     std::vector<double> h_se(H, 0.0), h_sf(H, 0.0), h_ss(H, 0.0);
     if (frames.empty()) return out;
 
-    std::vector<Real> hE, hF, hW, hEref, hFref, hSref;
+    std::vector<Real> hE, hF, hW;
+    std::vector<const Frame*> ptrs;
+    ptrs.reserve(chunk_sz);
     for (size_t b0 = 0; b0 < frames.size(); b0 += (size_t)chunk_sz) {
         size_t b1 = std::min(frames.size(), b0 + (size_t)chunk_sz);
-        std::vector<const Frame*> ptrs;
-        ptrs.reserve(b1 - b0);
+        ptrs.clear();
         for (size_t b = b0; b < b1; ++b) ptrs.push_back(&frames[b]);
         batch.upload(ptrs, model.vocab);
         model.eval_primal(batch, P_ptr, true, false);
-        LFG1_CUDA_CHECK(cudaDeviceSynchronize());
 
+        // These are the very same Real residual labels uploaded above, with
+        // per-head E0 and the configured ZBL contribution already subtracted.
+        const auto& hEref = batch.h_Eref;
+        const auto& hFref = batch.h_Fref;
+        const auto& hSref = batch.h_Sref;
         hE.resize(batch.B); hF.resize(3 * batch.N); hW.resize(6 * batch.B);
-        hEref.resize(batch.B); hFref.resize(3 * batch.N); hSref.resize(6 * batch.B);
         LFG1_CUDA_CHECK(cudaMemcpy(hE.data(), model.d_E, batch.B * sizeof(Real), cudaMemcpyDeviceToHost));
         LFG1_CUDA_CHECK(cudaMemcpy(hF.data(), model.d_F, 3 * batch.N * sizeof(Real), cudaMemcpyDeviceToHost));
         LFG1_CUDA_CHECK(cudaMemcpy(hW.data(), model.d_W6, 6 * batch.B * sizeof(Real), cudaMemcpyDeviceToHost));
-        LFG1_CUDA_CHECK(cudaMemcpy(hEref.data(), batch.fr_Eref, batch.B * sizeof(Real), cudaMemcpyDeviceToHost));
-        LFG1_CUDA_CHECK(cudaMemcpy(hFref.data(), batch.at_Fref, 3 * batch.N * sizeof(Real), cudaMemcpyDeviceToHost));
-        LFG1_CUDA_CHECK(cudaMemcpy(hSref.data(), batch.fr_Sref, 6 * batch.B * sizeof(Real), cudaMemcpyDeviceToHost));
 
         int a_off = 0;
         for (int b = 0; b < batch.B; ++b) {
@@ -433,6 +435,63 @@ struct GradCheckCase {
     int s1_kind, s1_regime, p_dim, sw_mode, coll_on, tail_k, basis_r2, zbl_on;
 };
 
+// Compare production-width FP32 gradients against independent generic FP64
+// dispatch. Both models use the same seed, standardization and E/F/stress loss.
+static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
+                                      const std::vector<Frame>& frames) {
+    cfg.k2 = 4; cfg.H1 = 64; cfg.H_exp = 16;
+    std::vector<const Frame*> probe = {&frames[0], &frames[1]};
+    // The molecule adds 30 edges per stage. Keep a tail in BOTH lists.
+    for (int copies = 1; copies <= 2; ++copies) {
+        if ((frames[0].csr1.col.size() + copies * frames[1].csr1.col.size()) % 32 &&
+            (frames[0].csr2.col.size() + copies * frames[1].csr2.col.size()) % 32) break;
+        probe.push_back(&frames[1]);
+    }
+    DevBatch<double> b64;
+    DevBatch<float> b32;
+    b64.upload(probe, vocab);
+    b32.upload(probe, vocab);
+    LoupFModel<double> ref;
+    LoupFModel<float> fast;
+    ref.init(cfg, vocab, 12469);
+    fast.init(cfg, vocab, 12469);
+    ref.fit_standardization(b64);
+    fast.cfg = ref.cfg;
+    ref.forward_backward_loss(b64, 1., 1., 1.);
+    unsigned paths = 0;
+    LFG1_CUDA_CHECK(cudaMemcpyToSymbol(d_gradcheck_edge_paths, &paths, sizeof(paths)));
+    fast.forward_backward_loss(b32, 1.f, 1.f, 1.f);
+    LFG1_CUDA_CHECK(cudaMemcpyFromSymbol(&paths, d_gradcheck_edge_paths, sizeof(paths)));
+
+    const auto& c = ref.cfg;
+    const auto& o = c.off;
+    std::vector<double> g64(o.total);
+    std::vector<float> g32(o.total);
+    LFG1_CUDA_CHECK(cudaMemcpy(g64.data(), ref.d_gP, o.total * sizeof(double), cudaMemcpyDeviceToHost));
+    LFG1_CUDA_CHECK(cudaMemcpy(g32.data(), fast.d_gP, o.total * sizeof(float), cudaMemcpyDeviceToHost));
+    bool ok = paths == 0x7f && b32.E1 % 32 && b32.E2 % 32;
+    std::printf("[FP32 S1-B Reg1 P14] E1=%d E2=%d paths=0x%x relL2", b32.E1, b32.E2, paths);
+    auto compare = [&](const char* name, int off, int n) {
+        double norm = 0., err = 0.;
+        for (int i = off; i < off + n; ++i) {
+            const double delta = g32[i] - g64[i];
+            norm += g64[i] * g64[i];
+            err += delta * delta;
+        }
+        norm = std::sqrt(norm);
+        err = std::sqrt(err);
+        ok &= std::isfinite(norm) && norm > 0. && err <= 5e-4 * norm + 1e-7;
+        std::printf(" %s=%.2e", name, err / norm);
+    };
+    compare("all", 0, o.total);
+    compare("mix", o.M_mix1, c.RTOT * G1_N_BASIS1);
+    compare("basis1", o.W_basis1, G1_N_BASIS1 * G1_NB);
+    compare("theta", o.theta_tm, c.n_tm);
+    compare("basis2", o.W_basis2, 4 * G1_NB);
+    std::printf(" %s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 static bool run_single_gradcheck(const GradCheckCase& tc) {
     // Build a compact 2-frame multi-head batch:
     //   Frame 0: head 0, periodic 8-atom triclinic-like box with 3 species having heterogeneous lmax = {2, 3, 4}!
@@ -775,6 +834,8 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     std::printf("[%s] %-26s FD_F=%.2e FD_W=%.2e FD_P=%.2e(abs=%.1e,%s) ZBL=%.2e N3L=%.2e O3_E=%.2e O3_F=%.2e\n",
                 ok ? "PASS" : "FAIL", tc.name, fd_F_max, fd_W_max, fd_P_max, fd_P_abs, worst_grp.c_str(),
                 fd_zbl_max, n3l_max, o3_E_max, o3_F_max);
+    if (tc.s1_kind == 1 && tc.s1_regime == 1 && tc.p_dim == 14)
+        ok &= check_fp32_edge_gradients(cfg, vocab, frames);
     batch.free_all();
     return ok;
 }
@@ -1732,6 +1793,57 @@ static bool run_gate1_selftests_impl() {
     return all_ok;
 }
 
+// Check the state that inference and resume actually consume. Compare logical
+// fields, not host struct padding; float -> checkpoint double -> float is exact.
+static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<TrainReal>& b) {
+    auto fields = [](const LoupFConfig& c) {
+        const auto& o = c.off;
+        return std::tie(c.S, c.n_heads, c.s1_kind, c.s1_regime, c.p_dim, c.sw_mode, c.coll_on,
+            c.tail_k, c.basis_r2, c.zbl_on, c.rc1, c.rc2, c.rc_tail, c.warp1, c.warp2, c.scale,
+            c.k2, c.H1, c.H_exp, c.freeze_s1, c.CG, c.R0, c.R1, c.R2, c.R3, c.R4, c.RTOT, c.M1,
+            c.OFF1, c.OFF2, c.OFF3, c.OFF4, c.K1, c.K2, c.K3, c.K4, c.D_in1, c.n0, c.has_q,
+            c.n_tm, c.n_pairs, o.W_rad1, o.W_basis1, o.M_mix1, o.G_pair1, o.psi1, o.ez, o.Pv1,
+            o.Pq1, o.Po1, o.Ph1, o.W1, o.b1, o.W_exp, o.b_exp, o.u_exp, o.u_head, o.W_xs, o.b_xs,
+            o.W_xv, o.W_gv, o.W_xq, o.W_gq, o.W_sw, o.b_sw, o.theta_tm, o.W_rad2, o.W_basis2,
+            o.G_pair2, o.psi2, o.chi, o.W_coll, o.G_coll, o.W_tail, o.total);
+    };
+    const auto& u = a.vocab;
+    const auto& v = b.vocab;
+    if (fields(a.cfg) != fields(b.cfg) ||
+        !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
+        !std::equal(a.cfg.sp_lmax, a.cfg.sp_lmax + a.cfg.S, b.cfg.sp_lmax) ||
+        !std::equal(a.cfg.mu1, a.cfg.mu1 + G1_MAX_IN1, b.cfg.mu1) ||
+        !std::equal(a.cfg.istd1, a.cfg.istd1 + G1_MAX_IN1, b.cfg.istd1) ||
+        u.S != v.S || u.sp_z != v.sp_z || u.sp_lmax != v.sp_lmax ||
+        !std::equal(u.z_to_sp, u.z_to_sp + MAX_Z + 1, v.z_to_sp) ||
+        u.n_heads != v.n_heads || u.head_names != v.head_names ||
+        u.head_weights != v.head_weights || u.e0 != v.e0) return false;
+    std::vector<TrainReal> x(a.cfg.off.total), y(a.cfg.off.total);
+    auto identical = [&](const TrainReal* p, const TrainReal* q) {
+        const size_t bytes = x.size() * sizeof(TrainReal);
+        LFG1_CUDA_CHECK(cudaMemcpy(x.data(), p, bytes, cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaMemcpy(y.data(), q, bytes, cudaMemcpyDeviceToHost));
+        return std::memcmp(x.data(), y.data(), bytes) == 0;
+    };
+    return identical(a.d_P, b.d_P) && identical(a.d_ema, b.d_ema);
+}
+
+// Even identical FP32 states have non-bitwise force/energy reductions (atomic
+// ordering). Evaluate both actual EMA states in FP64 for the tight metric gate.
+static EvalMetrics smoke_ema64(const LoupFModel<TrainReal>& src, const std::vector<Frame>& frames) {
+    LoupFModel<double> ref;
+    ref.init(src.cfg, src.vocab, 1);
+    ref.cfg = src.cfg; // preserve trained standardization after layout initialization
+    std::vector<TrainReal> ema(src.cfg.off.total);
+    LFG1_CUDA_CHECK(cudaMemcpy(ema.data(), src.d_ema, ema.size() * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+    std::vector<double> p(ema.begin(), ema.end());
+    LFG1_CUDA_CHECK(cudaMemcpy(ref.d_ema, p.data(), p.size() * sizeof(double), cudaMemcpyHostToDevice));
+    DevBatch<double> batch;
+    auto ev = evaluate_frames_chunked(ref, frames, ref.d_ema, batch);
+    check_eval_finite(ev, "valid(smoke FP64)");
+    return ev.overall;
+}
+
 int main(int argc, char** argv) {
     TrainOpts opt;
     std::string err;
@@ -1944,6 +2056,8 @@ int main(int argc, char** argv) {
                 model.cfg.k2, model.cfg.H1, model.cfg.H_exp, model.cfg.rc1, model.cfg.rc2, model.cfg.rc_tail,
                 model.cfg.scale, model.cfg.freeze_s1, model.cfg.off.total,
                 train_frames.size(), valid_frames.size(), test_frames.size());
+    if (model.use_site_warp())
+        std::printf("[S1] FP32 warp dense 50x64x16 (primal + dual, shared by training and EMA evaluation)\n");
     if (!opt.init_head_map.empty()) {
         std::printf("[Init-Head] explicit clones:");
         for (const auto& kv : opt.init_head_map) std::printf(" %s=%s", kv.first.c_str(), kv.second.c_str());
@@ -1951,7 +2065,7 @@ int main(int argc, char** argv) {
     }
 
     LoupFSoapOptimizer<TrainReal> soap;
-    if (opt.epochs > 0) {
+    if (!load_eval) {
         soap.cfg.soap_b1      = opt.beta1;
         soap.cfg.soap_b2      = opt.beta2;
         soap.cfg.ema_decay    = opt.ema_decay;
@@ -1982,12 +2096,12 @@ int main(int argc, char** argv) {
     }
 
     bool smoke_ok = true;
-    std::vector<TrainReal> best_ema_P(model.cfg.off.total);
-    LFG1_CUDA_CHECK(cudaMemcpy(best_ema_P.data(), model.d_ema, best_ema_P.size() * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+    std::vector<TrainReal> best_ema_P;
+    EvalMetrics final_metrics;
     double best_metric = 1e30;
     int best_ep = 0;
 
-    if (opt.epochs > 0) {
+    if (!load_eval) {
         std::vector<int> order(train_frames.size());
         for (size_t i = 0; i < order.size(); ++i) order[i] = (int)i;
         Rng64 shuf_rng(opt.seed + 777);
@@ -2007,9 +2121,9 @@ int main(int argc, char** argv) {
         }
 
         auto t0 = std::chrono::steady_clock::now();
+        auto train_start = t0;
         double train_only_sec = 0.0;
         for (int ep = 1; ep <= opt.epochs; ++ep) {
-            auto tep0 = std::chrono::steady_clock::now();
             for (int i = (int)order.size() - 1; i > 0; --i)
                 std::swap(order[i], order[(int)(shuf_rng.next() % (uint64_t)(i + 1))]);
             LFG1_CUDA_CHECK(cudaMemsetAsync(d_ep_loss, 0, sizeof(double)));
@@ -2025,11 +2139,14 @@ int main(int argc, char** argv) {
                 double lr_cos = opt.lr_final + (opt.lr - opt.lr_final) * 0.5 * (1.0 + std::cos(3.141592653589793 * frac));
                 soap.step(lr_cos * warm, global_step);
             }
-            if (opt.timing) train_only_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - tep0).count();
             bool do_eval = (ep == 1 || ep == opt.epochs || (ep % eval_every == 0));
             if (do_eval) {
                 double h_ep_loss = 0.0;
                 LFG1_CUDA_CHECK(cudaMemcpy(&h_ep_loss, d_ep_loss, sizeof(double), cudaMemcpyDeviceToHost));
+                // The required loss copy also waits for the last optimizer
+                // update. Time whole training intervals, not host enqueue time.
+                if (opt.timing)
+                    train_only_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - train_start).count();
                 PerHeadEval evt = evaluate_frames_chunked(model, train_frames, model.d_ema, ev_batch, 32);
                 check_eval_finite(evt, "train");
                 PerHeadEval evv;
@@ -2043,7 +2160,11 @@ int main(int argc, char** argv) {
                 if (is_best) {
                     best_metric = metric;
                     best_ep = ep;
-                    LFG1_CUDA_CHECK(cudaMemcpy(best_ema_P.data(), model.d_ema, best_ema_P.size() * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+                    // Only a later test at an earlier best epoch needs a snapshot.
+                    if (!test_frames.empty() && ep < opt.epochs) {
+                        best_ema_P.resize(model.cfg.off.total);
+                        LFG1_CUDA_CHECK(cudaMemcpy(best_ema_P.data(), model.d_ema, best_ema_P.size() * sizeof(TrainReal), cudaMemcpyDeviceToHost));
+                    }
                     if (have_valid && !opt.save_best.empty() && !model.save_ckpt(opt.save_best)) {
                         std::fprintf(stderr, "error: failed to write --save-best checkpoint '%s'\n", opt.save_best.c_str());
                         cudaFree(d_ep_loss);
@@ -2067,15 +2188,16 @@ int main(int argc, char** argv) {
                                 evt.overall.e_rmse_mev_at, evt.overall.f_rmse_mev_a, va_seg, best_tag);
                 }
                 if (ep == opt.epochs) {
-                    if (have_valid) print_per_head("Valid", evv, vocab);
-                    else print_per_head("Train", evt, vocab);
+                    const auto& last = have_valid ? evv : evt;
+                    final_metrics = last.overall;
+                    print_per_head(have_valid ? "Valid" : "Train", last, vocab);
                 }
+                if (opt.timing) train_start = std::chrono::steady_clock::now();
             }
         }
-        LFG1_CUDA_CHECK(cudaDeviceSynchronize());
         cudaFree(d_ep_loss);
         if (opt.timing) {
-            std::printf("[Timing] %.2f ms/epoch (train-only %.2fs / %d ep, zero per-step malloc/sync)\n",
+            std::printf("[Timing] %.2f ms/epoch (train-only %.2fs / %d ep, through completed optimizer steps)\n",
                         1000.0 * train_only_sec / std::max(1, opt.epochs), train_only_sec, opt.epochs);
         }
         if (opt.smoke && !smoke_P_pre.empty()) {
@@ -2093,24 +2215,16 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Final EMA metrics. Split labels are honest: Va only for a real valid set.
-    PerHeadEval ev_final;
-    if (have_valid) {
-        ev_final = evaluate_frames_chunked(model, valid_frames, model.d_ema, ev_batch, 32);
-        check_eval_finite(ev_final, "valid");
-        if (load_eval) {
-            std::printf("[Eval-Only] Valid @ loaded EMA: E=%.2f meV/at  F=%.2f meV/A  S=%.3f meV/A^3\n",
-                        ev_final.overall.e_rmse_mev_at, ev_final.overall.f_rmse_mev_a, ev_final.overall.s_rmse_mev_a3);
-            print_per_head("Valid", ev_final, vocab);
-        }
-    } else if (!train_frames.empty() && opt.epochs > 0) {
-        ev_final = evaluate_frames_chunked(model, train_frames, model.d_ema, ev_batch, 32);
-        check_eval_finite(ev_final, "train");
+    // The last epoch always evaluated EMA. Evaluation-only used EMA at epoch 0.
+    if (load_eval && have_valid) {
+        std::printf("[Eval-Only] Valid @ loaded EMA: E=%.2f meV/at  F=%.2f meV/A  S=%.3f meV/A^3\n",
+                    ev0.overall.e_rmse_mev_at, ev0.overall.f_rmse_mev_a, ev0.overall.s_rmse_mev_a3);
+        print_per_head("Valid", ev0, vocab);
     }
     if (opt.smoke && have_ev0) {
-        smoke_ok = smoke_ok && (ev_final.overall.f_rmse_mev_a < ev0.overall.f_rmse_mev_a);
+        smoke_ok = smoke_ok && (final_metrics.f_rmse_mev_a < ev0.overall.f_rmse_mev_a);
         std::printf("[Smoke Training Convergence] F_rmse: %.2f -> %.2f meV/A (best=%.2f @ ep %d) [%s]\n",
-                    ev0.overall.f_rmse_mev_a, ev_final.overall.f_rmse_mev_a, best_metric, best_ep,
+                    ev0.overall.f_rmse_mev_a, final_metrics.f_rmse_mev_a, best_metric, best_ep,
                     smoke_ok ? "PASS" : "FAIL");
     }
 
@@ -2119,16 +2233,27 @@ int main(int argc, char** argv) {
         std::printf("[Checkpoint] Saved %s [%s]\n", opt.save_ckpt.c_str(), saved ? "OK" : "FAIL");
         smoke_ok = smoke_ok && saved;
         if (!saved) return 1;
-        if (opt.smoke && saved) {
+        if (opt.smoke) {
+            const auto before = smoke_ema64(model, valid_frames);
             LoupFModel<TrainReal> reloaded;
             std::string rerr;
-            bool loaded = reloaded.load_ckpt(opt.save_ckpt, &rerr);
-            PerHeadEval evr = evaluate_frames_chunked(reloaded, valid_frames, reloaded.d_ema, ev_batch, 32);
+            if (!reloaded.load_ckpt(opt.save_ckpt, &rerr)) {
+                std::fprintf(stderr, "error: smoke checkpoint reload failed: %s\n", rerr.c_str());
+                return 1;
+            }
+            if (!smoke_same_state(model, reloaded)) {
+                std::fprintf(stderr, "[Checkpoint Reload Parity] state mismatch [FAIL]\n");
+                return 1;
+            }
+            auto evr = evaluate_frames_chunked(reloaded, valid_frames, reloaded.d_ema, ev_batch);
             check_eval_finite(evr, "valid(reload)");
-            double diff = std::fabs(evr.overall.f_rmse_mev_a - ev_final.overall.f_rmse_mev_a)
-                        + std::fabs(evr.overall.e_rmse_mev_at - ev_final.overall.e_rmse_mev_at);
-            bool io_ok = loaded && (diff < 1e-5);
-            std::printf("[Checkpoint Reload Parity] diff=%.2e [%s]\n", diff, io_ok ? "PASS" : "FAIL");
+            auto distance = [](const EvalMetrics& x, const EvalMetrics& y) {
+                return std::fabs(x.f_rmse_mev_a - y.f_rmse_mev_a) + std::fabs(x.e_rmse_mev_at - y.e_rmse_mev_at);
+            };
+            const double diff = distance(before, smoke_ema64(reloaded, valid_frames));
+            const bool io_ok = diff < 1e-5;
+            std::printf("[Checkpoint Reload Parity] diff=%.2e [%s] FP64; exact_state=1 native_FP%zu_diff=%.2e\n",
+                        diff, io_ok ? "PASS" : "FAIL", 8 * sizeof(TrainReal), distance(final_metrics, evr.overall));
             smoke_ok = smoke_ok && io_ok;
         }
     }
@@ -2137,7 +2262,8 @@ int main(int argc, char** argv) {
     if (!test_frames.empty()) {
         PerHeadEval ev_test;
         if (best_ep > 0) {
-            LFG1_CUDA_CHECK(cudaMemcpy(model.d_ema, best_ema_P.data(), best_ema_P.size() * sizeof(TrainReal), cudaMemcpyHostToDevice));
+            if (best_ep != opt.epochs)
+                LFG1_CUDA_CHECK(cudaMemcpy(model.d_ema, best_ema_P.data(), best_ema_P.size() * sizeof(TrainReal), cudaMemcpyHostToDevice));
             ev_test = evaluate_frames_chunked(model, test_frames, model.d_ema, ev_batch, 32);
             check_eval_finite(ev_test, "test");
             std::printf("[Test @ Best EMA ep=%d] E=%.2f meV/at  F=%.2f meV/A  S=%.3f meV/A^3\n",

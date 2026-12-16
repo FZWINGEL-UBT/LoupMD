@@ -22,6 +22,10 @@ namespace lrsk_opt {
 constexpr int TS = 64;
 constexpr int LD = 65;
 constexpr int LDV = 68; // 16-byte aligned + bank-conflict-free stride
+constexpr int kSoapLD128 = 129; // shared leading dimension of the 128-dim SMEM Jacobi Bs block
+constexpr int kSoapCompactDim = 72;
+constexpr int kSoapCompactLD = kSoapCompactDim + 1;
+constexpr int kSoapCompactFloats = kSoapCompactDim * (kSoapCompactLD + kSoapCompactDim);
 
 template <typename T>
 struct PDesc {
@@ -372,19 +376,17 @@ __device__ void jacobi_smem(const T* Bg, T* Qg, int d, int maxsw, double tol, T*
     __syncthreads();
 }
 
-// Fast SMEM cyclic Jacobi for FP32 with 64 < d <= 128:
-// Keeps Bs[d * 129] in dynamic SMEM (<= 66,048 B) with 1-pass 2x2 rotations,
-// and transposes Q -> Qt (row-major columns!) in global scratch for 100% coalesced L2 updates!
-template <typename T>
-__device__ void jacobi_smem_128(const T* Bg, T* Qg, T* Qt, int d, int maxsw, double tol, T* Bs) {
-    constexpr int LD128 = 129;
+// FP32 cyclic Jacobi for 64 < d <= 128. Bs uses a padded shared pitch;
+// transposed Q is contiguous in shared or global scratch.
+template <typename T, int Pitch>
+__device__ void jacobi_smem_large(const T* Bg, T* Qg, T* Qt, int d, int maxsw, double tol, T* Bs) {
     __shared__ JRot<T> rot_[64];
     __shared__ int2 pq_[64];
     __shared__ double jred[2][32];
     const int nw = blockDim.x >> 5, warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     for (int e = threadIdx.x; e < d * d; e += blockDim.x) {
         const int i = e / d, j = e % d;
-        Bs[i * LD128 + j] = Bg[e];
+        Bs[i * Pitch + j] = Bg[e];
         Qt[j * d + i] = Qg[e];
     }
     const int n = d + (d & 1), np = n / 2, n1 = n - 1;
@@ -396,7 +398,7 @@ __device__ void jacobi_smem_128(const T* Bg, T* Qg, T* Qt, int d, int maxsw, dou
         double off = 0.0, tot = 0.0;
         for (int e = threadIdx.x; e < d * d; e += blockDim.x) {
             const int i = e / d, j = e % d;
-            const double x = (double)Bs[i * LD128 + j];
+            const double x = (double)Bs[i * Pitch + j];
             const double xx = x * x;
             tot += xx;
             if (i != j) off += xx;
@@ -421,7 +423,7 @@ __device__ void jacobi_smem_128(const T* Bg, T* Qg, T* Qt, int d, int maxsw, dou
                 if (p > q) { int tmp = p; p = q; q = tmp; }
                 pq_[k] = make_int2(p, q);
                 if (q < d) {
-                    const T app = Bs[p * LD128 + p], aqq = Bs[q * LD128 + q], apq = Bs[p * LD128 + q];
+                    const T app = Bs[p * Pitch + p], aqq = Bs[q * Pitch + q], apq = Bs[p * Pitch + q];
                     JRot<T> r;
                     if constexpr (std::is_same<T, float>::value) {
                         if (fabsf(apq) <= 1e-12f * (fabsf(app) + fabsf(aqq))) {
@@ -449,8 +451,8 @@ __device__ void jacobi_smem_128(const T* Bg, T* Qg, T* Qt, int d, int maxsw, dou
                 for (int ka = ka0; ka < np; ka += bstep) {
                     const int2 pq = pq_[ka];
                     const bool ra = pq.y < d;
-                    T* const rp = Bs + pq.x * LD128;
-                    T* const rq = Bs + pq.y * LD128;
+                    T* const rp = Bs + pq.x * Pitch;
+                    T* const rq = Bs + pq.y * Pitch;
                     T x00 = rp[pqc.x], x01 = cb ? rp[pqc.y] : T(0);
                     T x10 = ra ? rq[pqc.x] : T(0), x11 = ra && cb ? rq[pqc.y] : T(0);
                     if (ra) {
@@ -1012,7 +1014,7 @@ __global__ void __launch_bounds__(256) k_soap_a(
 // rounds. Same arithmetic, same results.
 // G128: 64 < d <= 128 takes jacobi_global (GPUs whose opt-in shared memory is under 128 x 129 floats, e.g. the
 // T4's 64 KB; 3 Dec 2026: kw2 died there with "invalid argument").
-template <typename T, bool QS = false, bool G128 = false>
+template <typename T, bool QS = false, bool G128 = false, bool Compact = false>
 __global__ void __launch_bounds__(256) k_soap_eig(
     const SoapMat* __restrict__ mats, const int2* __restrict__ eig_units,
     T* __restrict__ ws, int maxsw, double tol
@@ -1044,9 +1046,15 @@ __global__ void __launch_bounds__(256) k_soap_eig(
         bmm_any<T>(tmp, d, L, d, 1, Q, d, 1, d, d, d, T(1), T(0), S0, S1);
         bmm_any<T>(B, d, Q, 1, d, tmp, d, 1, d, d, d, T(1), T(0), S0, S1);
         if constexpr (std::is_same<T, float>::value && !G128) {
-            if (d <= 128) {
-                T* Qt = QS ? (S0 + 128 * 129) : (is_left ? (ws + mt.W3) : (ws + mt.W4));
-                jacobi_smem_128<T>(B, Q, Qt, d, maxsw, tol, S0);
+            if (d <= (Compact ? kSoapCompactDim : 128)) {
+                // Reuse the bmm tile after its final barrier. Both matrices fit
+                // for every compact unit; wider launches can still reuse spare
+                // rows of the 128 tile. Jacobi barriers also cover Qt updates.
+                constexpr int pitch = Compact ? kSoapCompactLD : kSoapLD128;
+                const bool qt_smem = Compact || d * (pitch + d) <= 128 * kSoapLD128;
+                T* Qt = QS ? S0 + 128 * kSoapLD128
+                           : (qt_smem ? S0 + d * pitch : (is_left ? ws + mt.W3 : ws + mt.W4));
+                jacobi_smem_large<T, pitch>(B, Q, Qt, d, maxsw, tol, S0);
                 return;
             }
         }

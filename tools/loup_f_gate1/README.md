@@ -16,12 +16,14 @@ Local RTX 5060 Ti rule: **every** GPU process runs under
 `python3 /mnt/d/Margraf/FastMACE/tools/ci/local_gpu.py run --purpose "..." --wait-minutes 240 -- <cmd>`
 (check `--cpu-only` before heavy local CPU). No local timings/VRAM claims — the trainer prints
 wall-times only with opt-in `--timing` (off by default).
+The train timer includes shuffling, upload and completed optimizer steps, not
+setup or EMA validation. See [training throughput and numerical checks](../../docs/loup_f/TRAINING_THROUGHPUT.md).
 
 ## Modes (`loup_f_train[_f64]`; `--help` prints the same summary)
 
 | Mode | Invocation | Behaviour |
 |---|---|---|
-| Gradcheck | `--gradcheck` (FP64 binary, no other flags) | 6-case FP64 FD/O(3)/Newton-III suite including shifted ZBL |
+| Gradcheck | `--gradcheck` (FP64 binary, no other flags) | 6-case FP64 FD/O(3)/Newton-III suite including shifted ZBL, plus production-width FP32 vs FP64 gradients |
 | Selftest | `--selftest` (no other flags) | Targeted regressions: CLI strictness, extxyz malformed/unwrapped, exactly-once weighting, swapped head/species-order transfer, freeze-S1 identity + live updates, NaN-metric rejection |
 | Smoke | `--smoke` | **Only** mode using synthetic data. Trains, checkpoint reload parity, Gate0A parity, Stage-B freeze/clone sub-test. Default save paths `smoke_test.loupf`/`smoke_best.loupf` are refused if they already exist (pass explicit new paths to override) |
 | Fresh train | `--train-head …` (+ optional `--valid-head/--test-head`) | Dataset-defined vocab; standardization + per-head e0 fitted on train; scale = `--scale` or train force RMS |
@@ -32,6 +34,12 @@ wall-times only with opt-in `--timing` (off by default).
 Strict CLI: unknown flags, missing values, duplicate singletons, non-finite/out-of-range numbers
 and invalid combinations are hard errors (exit 1 + usage). Nothing is silently ignored or defaulted
 to synthetic data.
+
+`--smoke` requires exact live and EMA weight round trips and matching checkpoint
+metadata. It checks the sum of absolute changes in validation E and F RMSE
+(meV/atom and meV/Å) against `<1e-5` using FP64 EMA evaluations before and after
+reload. Native metrics must be finite; `native_FP32_diff` is diagnostic because
+FP32 atomic reductions can vary even with identical weights.
 
 ## Exact CLI config names
 
@@ -155,7 +163,10 @@ contain species/heads present in the checkpoint. Architecture flags, `--lmax-z`,
   pass criterion (tol 1e-2). Any failure is fatal (exit 1), never a silent skip.
 - FP64 SOAP: dynamic shared memory `smem_a = 2·64·68·8 = 69632 B` exceeds the 48 KiB default;
   `cudaFuncSetAttribute(..., cudaFuncAttributeMaxDynamicSharedMemorySize, …)` opt-in is set for
-  `k_soap_a`, `k_soap_ap` and `k_soap_eig` (FP32 large-d eig: 66048 B) in `common/loup_f_soap.cuh`.
+  `k_soap_a`, `k_soap_ap` and `k_soap_eig` in `common/loup_f_soap.cuh`.
+  FP32 eigensolves request 41,760 B for a maximum active dimension of 65–72;
+  any larger active dimension keeps the grid generic (66,048 B if a 65–128 tile
+  is present; dimensions above 128 use global scratch).
 - Checkpoints are LOUPFV3 (modes 0/1) or LOUPFV4 (mode 2), with named heads, weights, e0 and full config. Save paths must
   differ from load/init sources. `--save-ckpt` writes final live+EMA; `--save-best` overwrites on
   each valid-F improvement.

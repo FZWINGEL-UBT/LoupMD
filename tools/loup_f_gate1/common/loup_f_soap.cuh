@@ -66,6 +66,7 @@ public:
     std::vector<T*> owned_bufs;
     long ws_elems = 0;
     size_t smem_a = 0, smem_eig = 0;
+    bool compact_eig = false;
     bool finalized = false;
 
     ~LoupFSoapOptimizer() { destroy(); }
@@ -210,18 +211,22 @@ public:
 
         smem_a = (size_t)(2 * lrsk_opt::TS * lrsk_opt::LDV) * sizeof(T);
         smem_eig = smem_a;
-        int max_d = 0;
-        for (const auto& mt : h_mats) {
-            if (mt.pm) max_d = std::max(max_d, mt.m);
-            if (mt.pn) max_d = std::max(max_d, mt.n);
-        }
-        // Only the FP32 eig kernel takes the 128-dim shared-memory Jacobi path
-        // (needs 128*129 floats). FP64 eig with d > TS uses jacobi_global and
-        // never needs more than smem_a; requesting 128*129*8 = 132096 B here
-        // exceeds the device opt-in limit ("invalid argument" on sm_120).
+        // One launch covers both sides of all active matrices. Compact FP32
+        // tiles include Qt; any larger side keeps the entire grid generic.
+        // FP64 and dimensions above 128 use global Jacobi scratch.
         if constexpr (std::is_same<T, float>::value) {
-            if (max_d > lrsk_opt::TS && max_d <= 128) {
-                smem_eig = std::max(smem_eig, (size_t)(128 * 129) * sizeof(float));
+            int max_d = 0;
+            bool shared_large = false;
+            for (const auto& u : h_eig_units) {
+                const auto& mt = h_mats[u.x];
+                const int d = u.y == 0 ? mt.m : mt.n;
+                max_d = std::max(max_d, d);
+                shared_large |= d > lrsk_opt::TS && d <= 128;
+            }
+            compact_eig = max_d > lrsk_opt::TS && max_d <= lrsk_opt::kSoapCompactDim;
+            if (shared_large) {
+                const int tile = compact_eig ? lrsk_opt::kSoapCompactFloats : 128 * lrsk_opt::kSoapLD128;
+                smem_eig = std::max(smem_a, tile * sizeof(float));
             }
         }
         // Dynamic shared memory above the 48 KiB default requires an explicit
@@ -236,7 +241,10 @@ public:
         };
         opt_in((const void*)lrsk_opt::k_soap_a<T>, smem_a);
         opt_in((const void*)lrsk_opt::k_soap_ap<T>, smem_a);
-        opt_in((const void*)lrsk_opt::k_soap_eig<T, false, false>, smem_eig);
+        if (compact_eig)
+            opt_in((const void*)lrsk_opt::k_soap_eig<T, false, false, true>, smem_eig);
+        else
+            opt_in((const void*)lrsk_opt::k_soap_eig<T>, smem_eig);
         finalized = true;
     }
 
@@ -265,8 +273,12 @@ public:
                 d_mats, d_units, d_desc, d_sc, d_ws, eff_lr, cfg.soap_b2, cfg.soap_eps, do_ref);
             if (do_ref) {
                 if (!h_eig_units.empty()) {
-                    lrsk_opt::k_soap_eig<T, false, false><<<(int)h_eig_units.size(), 256, smem_eig>>>(
-                        d_mats, d_eig_units, d_ws, cfg.jacobi_sw, cfg.jacobi_tol);
+                    if (compact_eig)
+                        lrsk_opt::k_soap_eig<T, false, false, true><<<(int)h_eig_units.size(), 256, smem_eig>>>(
+                            d_mats, d_eig_units, d_ws, cfg.jacobi_sw, cfg.jacobi_tol);
+                    else
+                        lrsk_opt::k_soap_eig<T><<<(int)h_eig_units.size(), 256, smem_eig>>>(
+                            d_mats, d_eig_units, d_ws, cfg.jacobi_sw, cfg.jacobi_tol);
                 }
                 lrsk_opt::k_soap_ap<T><<<(int)h_units.size(), 256, smem_a>>>(
                     d_mats, d_units, d_desc, d_sc, d_ws, eff_lr, cfg.soap_b2, cfg.soap_eps);
