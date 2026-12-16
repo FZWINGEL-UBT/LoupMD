@@ -1,0 +1,61 @@
+{
+  "candidate_rows": 492218,
+  "coordination": "Distinct frames per (center Z, nearest in-shell Z or 0, min(CN,16)); all periodic images within 1.2 times summed ASE covalent radii, excluding zero self.",
+  "extra_chemical_systems": 102751,
+  "extra_environment_types": 61200,
+  "extra_frames_by_sampling_K": {
+    "1000": 39591,
+    "300": 37159,
+    "500": 54322
+  },
+  "extra_frames_peak_le_eVA": {
+    "1": 6128,
+    "2": 50121,
+    "3": 79323,
+    "5": 107187,
+    "10": 131072,
+    "35": 131072,
+    "50": 131072
+  },
+  "extra_frames_with_new_environment": 1892,
+  "extra_frames_with_support_lt10": 24464,
+  "extra_prototype_families": 8109,
+  "formula_overlap": 0,
+  "frozen_evaluation_frames": 23885,
+  "geometry_guard": "Reduced formulas disjoint across entire prefix, evaluation and append boundary; raw and printed MIC/Cartesian/fractional SHA256 against evaluation, append and prefix raw MIC.",
+  "geometry_overlap": 0,
+  "long120_omat24_still_novel_formulas": 3072,
+  "new_environment_types": 1433,
+  "omat24": {
+    "concatenated_xyz_sha256": "937bc4bd4f68ddeafd5efe8a5081aa3a6f87da0787224b6408950c19f3e0cccf",
+    "extra_atoms": 1668431,
+    "extra_bytes": 218971473,
+    "extra_csv_sha256": "ed8d99b7ae4d2a7670c035aab9bedf8c84ee9e1771151f7d087ff90f2ca9f84f",
+    "extra_formulas": 131072,
+    "extra_frames": 131072,
+    "extra_parents": 131072,
+    "extra_xyz_sha256": "b5479e9c59fbd5a901a6963800045b78ae20333df4392d2a823fe215b3e66516",
+    "max_abs_stress_eVA3": 1.9752673511674304,
+    "max_force_eVA": 9.999796941532828,
+    "min_distance_A": 0.7504679592567578,
+    "train_raw_label_checks": 131072
+  },
+  "parent_overlap": 0,
+  "prefix_environment_types": 74803,
+  "prefix_formulas": 784082,
+  "prefix_frames": 1081344,
+  "prefix_manifest": "targeted_audit.json",
+  "prefix_parents": 839368,
+  "prefix_sha256": "9570be5481074c3a0f88bb8b7abdd9363feaf184b61bd4ef80e777ed60b2e4a6",
+  "rejected_before_cutoff": {
+    "cell": 216,
+    "min_distance": 70
+  },
+  "selection": "Minimum peak per shard/parent/composition; 65536 gentlest distinct formulas before guards, then sparse coordination, chemical system and prototype rounds. One new formula and new parent per frame.",
+  "shortlist_distinct_formulas": 416075,
+  "source_manifest": "million_sources.json",
+  "source_sha256": "8ae2d4cf96f0e6c6a1e150c2b58ba9df9ccfc0dc907319b0212fb7eb6bbf34ea",
+  "total_frames": 1212416,
+  "train_shards": 1408,
+  "uid_overlap": 0
+}
