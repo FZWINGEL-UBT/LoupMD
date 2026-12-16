@@ -21,7 +21,7 @@ Run **each** command under the required GPU reservation/idle guard. Replace `mat
 
 `eval` prints total energy (eV), forces (eV/Å) and tensile-positive configurational stress (eV/Å³, **xx yy zz xy xz yz**, not ASE's six-element order). `check` compares this full potential, including E0 and ZBL, against the Gate 1 FP64 primal with the same EMA parameters. This is numerical parity, **not** a fit score against the labels. Limits use three times the Gate 1 FP32 error with absolute floors (energy per atom and per-component force RMS: 1e-5; maximum stress: 1e-7). `F_signed` is the mean force error projected onto the sign of each reference component, so systematic shrinkage is negative. The finite differences differentiate FP64 total energy along the largest-magnitude force component and six homogeneous strains. The two O(3) checks transform the lattice and positions, comparing energy, rotated forces and rotated stress for a reflection and a proper rotation. The two FP32 evaluations get twice the single-evaluation limits. For a real short-contact probe pass its own file without any perturbation. Optional `--contact 0.8` instead **modifies** the shortest distinct-atom bond of the input cell for a separate diagnostic.
 
-`nve` and `heat` are independent starts from the specified frame. The former uses FP64 velocity Verlet, the latter a Langevin target-temperature ramp. `--every` sets the reporting interval only. `min_A` is the sampled nearest separation; `closest_A` covers all steps. `MSD_A2` and `fraction_gt_1A` describe displacement from the starting configuration, not a thermodynamic melting criterion. Examine measured `T_K`, close encounters and potential energy as well as disorder; a completed heating run does not exclude collapse.
+`nve` and `heat` are independent starts from the specified frame. NVE defaults to FP64 velocity Verlet; heating uses a Langevin target-temperature ramp. `--every` sets the reporting interval only. `min_A` is the sampled nearest separation; `closest_A` covers all steps. `MSD_A2` and `fraction_gt_1A` describe displacement from the starting configuration, not a thermodynamic melting criterion. Examine measured `T_K`, close encounters and potential energy as well as disorder; a completed heating run does not exclude collapse.
 
 Heating also reports `closest_pair`, the atom indices (zero-based), and the step at the closest sampled periodic separation, including the initial frame. This identifies one pair if several tie.
 
@@ -35,7 +35,59 @@ Heating also reports `closest_pair`, the atom indices (zero-based), and the step
 
 For physical step `h`, the kick-first palindrome is `K(λh) D(h/2) K((1−2λ)h) D(h/2) K(λh)`, where `K` changes velocity by force divided by mass times duration, and `D` advances position at fixed velocity. `λ = 0.1931833275037836`. See [Omelyan, Mryglod & Folk, Phys. Rev. E **65**, 056706 (2002)](https://doi.org/10.1103/PhysRevE.65.056706), [Eqs. (13) and (16)](https://arxiv.org/abs/cond-mat/0110438). This symmetric second-order splitting is not two half-sized Verlet steps. It needs **two new full force evaluations per step** (20,001 including initialization here), checking the neighbor list after both drifts. `min_A` includes both stages, while PE, KE and all energy statistics use only full-step states after the final kick. No energy correction is applied. `2mn_peak10ps` uses the same threshold below, but **cannot pass the required Verlet gate** (`verlet_gate10ps=NOT_RUN`).
 
-For an isolated numerical check, append `integrator-test` to the build command above. This builds but does not run `build/loup_f_md/sm_89/test_integrator`. Run it under the same GPU guard. It compares the native steps with an analytic oscillator, checks energy excursion and second-order convergence, and reverses the trajectory.
+## High-accuracy NVE at 1 fs
+
+Use `--integrator 4mn` for stiff starts such as unrelaxed Si₁₂O₄ where 2MN still fails. For the 40-atom contact-trained STO specialist, **prefer 2MN**: it met the same peak limit on all five starts with two rather than five new forces per step. Always run the separate Verlet control when evaluating the Verlet gate.
+
+```sh
+# Joint-24 MatPES head, zero-based development frame 194 (or frame 0 of its single-record export).
+"$bin" --ckpt "$checkpoint" --xyz "$xyz" --frame 194 --head matpes --mode nve \
+  --integrator 4mn --seed 42 --temp 300 --dt-fs 1 --steps 10000 --skin 0.5 --every 250
+```
+
+`4mn` is the fourth-order, symmetric Omelyan–Mryglod–Folk **4MN5FV** split, not four Verlet steps. For one physical step `h`, alternate six kicks and five drifts with the following signed fractions of `h` ([Takaishi & de Forcrand, Eqs. 24–25](https://arxiv.org/abs/hep-lat/0505020)):
+
+- Kicks: `θ, λ, ½−λ−θ, ½−λ−θ, λ, θ` with `θ = 0.08398315262876693`, `λ = 0.6822365335719091`.
+- Drifts: `ρ, μ, 1−2(ρ+μ), μ, ρ` with `ρ = 0.2539785108410595`, `μ = −0.03230286765269967`.
+
+Each drift checks the skin, refreshes the full conservative force and contributes to the minimum separation. Reusing the endpoint force gives **50,001 evaluations** for 10,000 steps including initialization. Only the endpoint after the last kick contributes to PE + KE, with physical masses and no correction. `4mn_peak10ps` applies the unchanged limit; `verlet_gate10ps=NOT_RUN` is explicit.
+
+For the [native oscillator test](../../docs/loup_f/qualification_nve_oscillator.csv), append `integrator-test` to the build command above and run `build/loup_f_md/sm_89/test_integrator` under the GPU guard. It checks force counts and reversal, and compares the numerical trajectory with the exact solution. Halving the step reduced 4MN state error by 16.0× and peak energy error by 16.1×; the largest reversal error across methods was below 5×10⁻¹⁶. These are smooth oscillator results, not an order guarantee on a learned potential.
+
+### Small-cell comparison
+
+[Paired trajectories and commands](../../docs/loup_f/qualification_nve.csv) · [Nominal and close checks](../../docs/loup_f/qualification_nve_checks.csv) · [Fourth-order screen](../../docs/loup_f/qualification_nve_screen.csv)
+
+Peak **meV/atom**, worst over the listed starts, 10 ps at 1 fs, 300 K initial, no equilibration, graph on, RTX 4000 Ada. These are [development probes](../../docs/loup_f/PRETRAINING_LONG.md), not independent test data. The joint-24 checkpoint uses seed 42, its matching DFT head and velocity seeds 42–44. STO uses the `dft` head of each contact specialist with velocity seed 42, plus velocities 43 and 44 for training seed 42.
+
+| Cell | Starts | Verlet | 2MN | 4MN |
+|---|---:|---:|---:|---:|
+| STO, 40 atoms | 5 | 0.04196 | 0.00218 | 0.000444 |
+| Si₁₂O₄ | 3 | 0.77170 | 0.10696 | 0.009762 |
+| Cd₄Se₁₂ | 3 | 0.11697 | 0.00858 | 0.001346 |
+| Na₃AsCl₆ | 3 | 0.03396 | 0.00626 | 0.001708 |
+| Rb₂NaGdCl₆, Ba₄In₂Ag₄, PmDy₂Y₇ | 9 | 0.01797 | 0.00251 | 0.002233 |
+| **Passed 0.02 peak** | **23** | **9** | **20** | **23** |
+
+The separate `--no-graph` runs for training and velocity seed 42 on Si₁₂O₄ and STO agreed with graph mode at every printed step (`--every 1`) for all three integrators. Recomputing peak excursions from printed PE and KE gave the same decisions. `printed_PE_KE_peak_meV_at` uses only printed rows and their rounded energies; use `max_abs_meV_at` for the gate. The commands in the CSV use `xyz` matching the indicated SHA-256, with broad inputs exported as single records and STO using the full QE validation file. All ten numerical checks passed, including the two real sub-ångström probes and the 0.8 Å STO perturbations.
+
+The Si₁₂O₄ screen compared four kick-first splittings. The three-force Forest–Ruth (`fr`) and four-force extended variant (`efrl`) passed 0/3 and 2/3 respectively ([Omelyan et al., Eqs. 8, 17 and 21](https://arxiv.org/abs/cond-mat/0110585)). Five-force 4MN and six-force [Blanes–Moan S₆, Table 2](https://personales.upv.es/serblaza/2002JCAM.pdf) (`bm6`, kicks `a`, drifts `b`) passed 3/3. Only the cheaper of those two is available here; `fr`, `efrl` and `bm6` identify experimental binaries, not current CLI options. The later Si₁₂O₄ runs repeat the same starts, not additional evidence of generalization.
+
+**Numerical conservation is not a model validation.** Despite small 4MN energy errors, the two unrelaxed broad cells ended at 1,354–2,207 K with 99–190 Å² MSD. Changing integrators neither relaxes these structures nor establishes a stable phase or accurate forces.
+
+### Separate robust-fit check
+
+[Robust trajectories](../../docs/loup_f/qualification_nve_robust.csv) · [Numerical probes](../../docs/loup_f/qualification_nve_robust_checks.csv) · [Oscillator](../../docs/loup_f/qualification_nve_robust_oscillator.csv)
+
+On the same two unrelaxed cells with the robust joint fits (training seeds 42–44, velocity seed 42), all 12 nominal and real close-contact checks passed. The full panel used an RTX 5060 Ti for accuracy only, graph on, 1 fs, 10 ps, same peak limit. Worst peak over training seeds in meV/atom:
+
+| Cell | Verlet | 2MN | 4MN |
+|---|---:|---:|---:|
+| Si₁₂O₄ | 0.67372 | 0.13222 | 0.007493 |
+| Cd₄Se₁₂ | 0.10941 | 0.00762 | 0.001251 |
+| **Passed 0.02 peak** | **0/6** | **3/6** | **6/6** |
+
+The 4MN final temperatures spanned 1,677–2,927 K. Do not compare the two panels as a training ablation: both weights and hardware differ. A separate, incomplete RTX 4000 Ada run of robust seed 42 on Si₁₂O₄ also failed Verlet and 2MN (0.98968 and 0.03998); those two results are not pooled with the complete panel.
 
 ## NVE: peak excursion is not drift
 

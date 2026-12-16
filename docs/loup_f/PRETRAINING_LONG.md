@@ -1,5 +1,7 @@
 # Loup-F V4: pretraining and checkpoint choice
 
+**Current choice:** use [robust K5](#harder-omat24-training-geometries) for OMat24 force tails and retain joint 24 as the transfer control. Neither is a production foundation model. [Novel prototypes](#prototype-disjoint-evaluation) expose much larger errors than the formula panels. [Molecular transfer](#molecule-disjoint-evaluation) fails on unseen families. See also the [1 fs energy tests](../../tools/loup_f_md/README.md) and [full-step throughput](TRAINING_THROUGHPUT.md).
+
 ## Joint K5: one trunk, two DFT heads
 
 **Use the 24-epoch joint recipe as a transfer starting point, not for production MD.** The representative is seed 42, EMA `4044f8688e0f…`; 43 and 44 are replications, not an ensemble. `matpes` and `omat24` select different labels and energy references in the **same** 83-element, 222,077-parameter checkpoint. The broad fit uses open DFT labels only. The hot teacher and small QE sets enter later, only for specialists.
@@ -100,7 +102,7 @@ To reproduce, use `prepare_gate1_data.py sto-contacts` in the [hybrid workflow](
 
 ### Qualification boundary
 
-Use joint 12 for cost-sensitive screens, joint 24 for transfer, and a validated method-specific head rather than assuming a universal energy zero. The tests do not establish prototype-disjoint performance, OMol coverage, full simultaneous-species throughput, phonons, elastic or barrier accuracy, NPT, melting or transport. No production model or global Pareto optimum has been demonstrated.
+Use joint 12 for cost-sensitive screens, joint 24 for transfer, and a validated method-specific head rather than assuming a universal energy zero. OMol coverage, full simultaneous-species throughput, phonons, elastic or barrier accuracy, NPT, melting and transport remain unestablished.
 
 ### What the dynamics show
 
@@ -128,12 +130,78 @@ t=tools/loup_f_gate1/bin/loup_f_train
   --save-ckpt "$out/final.loupf" --save-best "$out/best.loupf"
 ```
 
-For the cheaper schedule use `--epochs 12 --batch 32 --soap-refresh 10 --eval-every 4 --wS 5`. For the expanded training and separate composition challenges, point `raw` at the pinned PBE parquet files, `omat_raw` at the OMat24 cache and `fresh` at a new directory. Use Python ≥3.11 with NumPy, ASE, PyArrow and LMDB:
+For the cheaper schedule use `--epochs 12 --batch 32 --soap-refresh 10 --eval-every 4 --wS 5`. For the expanded training and separate composition challenges, point `raw` at the pinned PBE parquet files, `omat_raw` at the OMat24 cache and `fresh` at a new directory. Use Python 3.12, NumPy 2.5.5, ASE 3.30.0, PyArrow 26.0.1 and LMDB 3.0.0 for the original byte pins:
 
 ```bash
 python3 tools/loup_f_gate1/prepare_frontier.py --matpes128k "$mat" --omat24-128k "$oma" \
   --raw-dir "$raw" --omat-raw-dir "$omat_raw" --outdir "$fresh"
 ```
+
+## Harder OMat24 training geometries
+
+`robust` is a continuation of joint 24, **not** a new architecture or an ensemble. Starting from each final checkpoint (42–44), run four epochs of native blocked SOAP, 16,384 updates, with the original MatPES set. The matched `control` continues on unchanged OMat24. `robust` replaces 26,090 of 131,072 OMat24 geometries with siblings from TRAIN, matched by exact parent, prototype and species inventory. Select a sibling by its largest reference atom norm $v$ in [8,150] eV/Å, subject to the geometric and label guards in [prepare_tail.py](../../tools/loup_f_gate1/prepare_tail.py). Of the replacements, 21,768 increase $v$. Apply frame weight $\min(1,(35/v)^{1.5})$ to replacements only; 2,126 were attenuated. No force clipping or new teacher.
+
+[Matched fit ledger](qualification_tail_fits.csv): median training cost 3.944 s/epoch robust vs 3.940 s control on idle RTX 4000 Ada, excluding data preparation and evaluation. Seed 42 robust EMA `ff4b3aecb4a5…`. The earlier 2,048-frame challenges became **development** data for this experiment. [Per-seed scores](qualification_tail_dev.csv), [worst elements](qualification_tail_dev_elements.csv) and [deletion analysis](qualification_tail_dev_paired.csv): OMat24 median force RMSE 358.05 → 343.85, vs 356.45 control. The replacement-only ablation reached 343.03; do not credit attenuation separately. MatPES dev512 stress RMSE **worsened**, 32.22 → 34.77 meV/Å³ (32.74 control).
+
+**Fresh formula evaluation.** Freeze all nine checkpoints before scoring the next 4,096 OMat24 and remaining 364 MatPES eligible validation parents. One frame and one distinct reduced formula per parent, disjoint across these two panels and from the original training, expansion, dev and challenge sets. No E/F/S selection on these panels. The [full scores](qualification_fresh.csv) include tails, sign bias and all seeds. Force units below are meV/Å per Cartesian component, pooling squared errors over atoms and the three fixed fits, never averaging predictions.
+
+| Fresh panel / atom mask | Atoms | Joint 24 | Control | Robust | Robust − control, paired 95% interval |
+|---|---:|---:|---:|---:|---:|
+| OMat24 all | 56,409 | 337.59 | 336.72 | 325.79 | −23.08 to −2.44 |
+| Rare | 13,593 | 390.41 | 388.98 | 383.64 | −10.32 to −2.09 |
+| High force | 12,479 | 545.68 | 545.00 | 514.14 | −60.91 to −7.51 |
+| Rare and high | 3,234 | 594.76 | 592.63 | 577.95 | −27.86 to −6.01 |
+| All atoms of frames with max norm ≤50 | 56,087 | 304.73 | 303.48 | 300.64 | −4.32 to −1.65 |
+| MatPES all | 5,892 | 352.22 | 351.97 | 352.45 | +0.13 to +1.17 |
+
+Rare means an atom has at least one co-occurring species with <100 original same-head training structures containing the pair (unary: element count). High means reference atom norm ≥5 eV/Å. [Paired parent bootstrap](qualification_fresh_paired.csv): 10,000 resamples of contributing parents shared across fits, RNG 20261216, percentile intervals conditional on these seeds, blank below ten parents. The ceiling row is a sensitivity analysis, not the headline. Only 2,012/4,096 parents improved over control despite lower pooled OMat24 RMSE. [Element breakdown](qualification_fresh_elements.csv): Ni improved 803.83 → 709.67 but Sn regressed 224.91 → 230.59. No general MatPES gain.
+
+### Reproduce the continuation and holdouts
+
+Run the previous preparation command first, then use a **different** directory for `reserve`. For the scored reserve, replacement and prototype serializations use the [workstation environment](qualification_proto_inputs.csv) (Python 3.10.12, NumPy 2.2.6, ASE 3.27.0, PyArrow 25.0.1, LMDB 3.0.0). Both environments selected identical offsets in identical order (`.rows` SHA256 MatPES `a92aba69387c75ec4949c373c2b0aebc3fbd7c0d29dbde04e341280c51a029e2`, OMat24 `652a0a483bd8f03ffa5c8e9d0f2aa5c9c7f91d1748608b796dab526b7e613858`). Header and force labels matched exactly; periodic wrapping changed coordinate bytes by at most 1.42×10⁻⁸ Å modulo lattice translations. Keep each panel with its own manifest.
+
+```bash
+g=tools/loup_f_gate1
+python3 "$g/prepare_frontier.py" --matpes128k "$mat" --omat24-128k "$oma" \
+  --raw-dir "$raw" --omat-raw-dir "$omat_raw" --reserve-from "$fresh" --outdir "$reserve"
+python3 "$g/prepare_tail.py" --omat24-128k "$oma" --raw-dir "$omat_raw" \
+  --raw-dir "$omat32_raw" --recipe robust --outdir "$hard"
+# Repeat per seed with parent=matching joint final. Control: replace $hard/train.xyz with $oma/train.xyz.
+"$t" --load-ckpt "$parent" --train-head "matpes=$mat/train131072.xyz" --train-head "omat24=$hard/train.xyz" \
+  --valid-head "matpes=$mat/valid512.xyz" --valid-head "omat24=$oma/validation.xyz" \
+  --epochs 4 --batch 64 --soap-refresh 32 --eval-every 4 --lr .0006 --lr-final .00004 \
+  --ema .98 --wE 1 --wF 20 --wS 100 --seed "$seed" --timing --save-ckpt "$dest"
+```
+
+For either panel, use [score_tail.py](../../tools/loup_f_gate1/score_tail.py) with the locked checkpoints, native `loup_f_train` valid-head E/F/S logs and `loup_f_forces` dumps as described in its header. Each record must match frame, atom, Z and reference force; the native and reconstructed force RMSE must agree within 0.006 meV/Å. New fits need a new lock.
+
+## Prototype-disjoint evaluation
+
+This is a **structural**, not formula-disjoint, challenge. [Generate the parent labels](../../tools/loup_f_gate1/prepare_prototype_parents.py) then [build both panels](../../tools/loup_f_gate1/prepare_prototype.py), including the sibling geometries, the new reserve and both prior challenges in the exclusion set. No tuning on this set. [Audit](qualification_proto_audit.csv): 432,917 historical rows; zero shared IDs, parents, accepted prototype keys or near-neighbor profiles under the following test.
+
+- Ignore elements when matching space group (>2) and the sorted counts of orbits per distinct Wyckoff letter at 0.03 and 0.15 Å, including cross-tolerance matches. This tolerates relabeling by an origin shift. Include OMat24 parent metadata and block SID families: the rattled structures alone mostly look like P1. MatPES uses non-MD validation parents; 10,066 historical MP parents lack static proxies.
+- Also require RMS separation >0.02 in units of $(V/N)^{1/3}$ between projected periodic neighbor distance distributions (12 ranks × 8 equal-mass bins). This is not a full structure matcher or proof of novelty under arbitrary distortion. See [spglib](https://doi.org/10.1080/27660400.2024.2384822) and [Widdowson & Kurlin](https://arxiv.org/abs/2108.04798).
+
+| Prototype panel | Parents | Joint 24 | Control | Robust | Robust − control, paired 95% interval |
+|---|---:|---:|---:|---:|---:|
+| MatPES | 98 | 228.96 | 227.17 | 227.55 | −0.47 to +1.23 |
+| OMat24 | 151 | 2,946.83 | 3,013.71 | 2,937.98 | −172.75 to +45.18 |
+| OMat24, whole frames with max norm ≤50 | 80 | 661.82 | 663.31 | 655.30 | −16.31 to +1.08 |
+
+No resolved overall improvement here. Do not compare these scores directly to the formula panels. OMat24 has **71/151** parents above the original training ceiling; [262/6,393 atoms](qualification_proto_force_bins.csv) at ≥50 eV/Å contributed 90.54% of joint-24 seed-42 squared error. The strict OMat24 subset (16 parents) regressed in point estimate, 2,264 → 2,484. Only 4 MatPES and 42 OMat24 frames have ≤32 atoms. [Per-seed E/F/S](qualification_prototype.csv), [elements](qualification_prototype_elements.csv), [paired subsets](qualification_prototype_paired.csv). Independent [K4 vs joint-24](qualification_proto_summary.csv) comparisons use [paired single-seed changes](qualification_proto_paired.csv); [per-frame results](qualification_proto_frames.csv) include seed dispersion, not calibrated uncertainty.
+
+## Molecule-disjoint evaluation
+
+Use [revised MD17](https://doi.org/10.6084/m9.figshare.12672038.v4) PBE/def2-SVP labels and [pinned author splits](qualification_molecules_sources.csv), not teachers. [Preparation and training](../../tools/loup_f_gate1/prepare_molecules.py) and [scorer](../../tools/loup_f_gate1/prepare_molecules_score.py). Two reciprocal five-molecule folds, 192 training and 256 evaluation conformers per molecule; pool 2,560 unseen-molecule structures (39,936 atoms) per seed. Report the **median** of three pooled force RMSEs. These time-correlated conformers are not independent replicates.
+
+| Model | Unseen molecule | Seen molecule, new conformer |
+|---|---:|---:|
+| Joint 24, MatPES / OMat24, zero shot | 421.39 / 454.31 | — |
+| Robust, MatPES / OMat24, zero shot | 416.31 / 436.39 | — |
+| Joint 24 MatPES → molecular head and trunk | 737.60 | 71.43 |
+| Matched molecular scratch | 657.01 | 92.67 |
+
+[Transfer scores](qualification_molecules.csv) show **negative force transfer** to unseen molecules despite better energy RMSE (55.31 vs 95.45 meV/atom). [By molecule](qualification_molecules_detail.csv): training fold B has no N–N example. On seed 42 the two azobenzene N atoms account for 84.89% of fold A transfer force SSE, [outward error +10.98 eV/Å](qualification_molecules_azo.csv). [Robust zero shot](qualification_molecules_robust.csv) reuses the panel without molecular fitting or a matched continuation arm. These ten neutral CHNO molecules are treated as closed shell; no charge/spin labels, ion, radical or OMol coverage claim.
 
 ## Historical K4: when does longer training stop helping forces?
 

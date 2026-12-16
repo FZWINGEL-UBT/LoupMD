@@ -1,5 +1,31 @@
 # Loup-F V4 training throughput
 
+## A100 qualification at 5,000 atoms
+
+**The stretch target was missed.** At 120 ns/atom-step the budget is 0.600 ms/step. [Robust K5](PRETRAINING_LONG.md#harder-omat24-training-geometries) took 0.6824 ms at 1 fs, 13.7% above budget. [Individual trajectories](qualification_a100.csv), NVIDIA A100-SXM4-40GB, 400 W cap, driver 620.70.10, native CUDA 13.2 `sm_80`, one trajectory on one GPU. Absolute measurements, not a paired kernel speedup.
+
+| EMA seed 42 / head | Integrator | Fresh forces/step | ns/atom-step | Largest peak error (meV/atom) |
+|---|---|---:|---:|---:|
+| Robust / MatPES | Verlet | 1 | 136.47 | 0.007647 |
+| Joint 24 / MatPES | Verlet | 1 | 136.50 | 0.008169 |
+| Contact / QE | Verlet | 1 | 137.39 | 0.010108 |
+| Robust / MatPES | 2MN | 2 | 263.86 | 0.000245 |
+| Robust / MatPES | 4MN | 5 | 645.33 | 0.000121 |
+
+Time the **entire** step, not a force call. STO QE validation frame 0, repeated 5×5×5 without changing density. Velocity seeds 42–44 for Verlet (median time, worst peak), 42 only for 2MN/4MN. The three Verlet checkpoints ran in table order, reversed order, then table order. Each run used a new process and cache; record monotonic wall time between flushed steps 0 and 10,000, divided by 50 million atom-steps. This includes skin checks, rebuilds, integration, energy, force, virial and output, not setup or the initial force. NVML sampled clocks, power, device memory and compute processes every 50 ms; no second compute process observed. All eleven 10 ps runs passed the 0.02 meV/atom physical energy threshold. Only the nine Verlet runs test the one-force gate.
+
+[Separate 40-atom checks](qualification_a100_checks.csv) used the original untiled frame, first nominal and then with `--contact 0.8`. All three passed nominal checks, but **only robust passed both**. Joint 24 missed the close stress bound (1.960 vs 1.743 × 10⁻⁷ eV/Å³); the contact specialist missed the force bound (3.007 vs 2.977 × 10⁻⁵ eV/Å). Both O(3) tests passed in every case. The finite-difference status is cumulative after parity. Do not infer cross-device parity from the earlier Ada checks, or small-cell stability from an extensive average.
+
+```bash
+make -C tools/loup_f_md ARCH=sm_80 NVCC="$(command -v nvcc)" all census
+# The measured executable relinked the same object with static host runtimes.
+nvcc -arch=sm_80 build/loup_f_md/sm_80/loup_f_md.o -Xcompiler -static-libstdc++ -Xcompiler -static-libgcc -ldl -o md-sm_80
+./md-sm_80 --ckpt "$ckpt" --head "$head" --xyz sto-5000.xyz --mode nve --skin 0.5 \
+  --integrator "$method" --dt-fs 1 --steps 10000 --every 250 --seed "$seed" --temp 300
+```
+
+Use `head=matpes` for both broad fits, `head=dft` for the specialist, and `method=verlet`, `2mn` or `4mn` as above. Leave graphs enabled. The [small-cell protocol](../../tools/loup_f_md/README.md) defines the peak and the distinct gate keys.
+
 ## K5 compact SOAP and schedule cost
 
 On a strictly idle RTX 4000 Ada, the compact Jacobi specialization (`dfe9a4f`) reduced **full update** cost from 0.821953 to 0.811250 ms on MatPES and from 0.699688 to 0.688242 ms on OMat24. Same-process ABBA, both build orders, trained K5 inputs, 44 × 128 updates per arm (≥3.87 s). AB / BA speed ratios: 1.01364 / 1.01361 and 1.01658 / 1.01628. Whole-call savings: 0.71% / 1.12%. The larger Jacobi-only trace improvements (205.70 → 178.85 and 204.99 → 181.65 µs/update) are **not** whole-trainer savings.
