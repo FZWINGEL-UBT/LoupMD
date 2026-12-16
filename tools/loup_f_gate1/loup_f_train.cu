@@ -191,8 +191,8 @@ static bool gate0a_lut_all_finite_h16(const std::vector<uint4>& lut) {
 // non-finite reference/Gate0A output, or W6/V mismatch beyond tolerance. No silent skip.
 template <typename Real>
 bool verify_gate0a_parity(LoupFModel<Real>& model, const Frame& fr, const Real* P_ptr) {
-    if (model.cfg.p_dim != 14 || model.cfg.sw_mode == SW_NONE) {
-        std::printf("[Gate0A Parity] FAIL unsupported config p_dim=%d sw_mode=%d (requires p_dim=14, sw_mode in {1=prod,2=arith})\n",
+    if (model.cfg.radial_bank() || model.cfg.p_dim != 14 || model.cfg.sw_mode == SW_NONE) {
+        std::printf("[Gate0A Parity] FAIL unsupported config p_dim=%d sw_mode=%d (requires pair model p_dim=14, sw_mode in {1=prod,2=arith})\n",
                     model.cfg.p_dim, model.cfg.sw_mode);
         return false;
     }
@@ -482,7 +482,9 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     LFG1_CUDA_CHECK(cudaMemcpy(g32.data(), fast.d_gP, o.total * sizeof(float), cudaMemcpyDeviceToHost));
     const bool expect_warp = cfg.s1_kind == 1 && k2 >= 4;
     bool ok = fast.use_site_warp() == expect_warp && b32.E1 % 32 && b32.E2 % 32;
-    if (cfg.s1_kind == 1) ok &= paths == 0x7f;
+    // Require both full and partial warps of the active second stage.
+    // 0x70 belongs to B2P (scalar rows and fast pair dispatch) only.
+    if (cfg.s1_kind == 1) ok &= paths == (cfg.radial_bank() ? 0x18fu : 0x7fu);
     if (expect_warp) ok &= c.D_in1 == (c.extra_gaunt ? 64 : k2 == 4 ? 50 : 55);
     std::printf("[FP32 Reg1 P14] kind=%d k2=%d K1=%d warp=%d E1=%d E2=%d paths=0x%x relL2",
                 cfg.s1_kind, k2, c.K1, int(fast.use_site_warp()), b32.E1, b32.E2, paths);
@@ -543,8 +545,12 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     compare("theta", o.theta_tm, c.n_tm);
     if (c.pair_context & loup_f::B2P_AXIAL)
         compare("axial", o.theta_tm+loup_f::B2P_BASE_PARAMS, 2);
-    compare("basis2", o.W_basis2, 4 * G1_NB);
-    if (c.message_pass) compare("message",c.message_offset(),8*c.S);
+    compare("basis2", o.W_basis2, c.filters2() * G1_NB);
+    if (c.radial_bank()) {
+        for (int k=0;k<c.filters2();++k) compare("filter",o.W_basis2+k*G1_NB,G1_NB);
+        compare("pair-gates",o.G_pair2,c.n_pairs*c.filters2());
+    }
+    if (c.message_size()) compare("message",c.message_offset(),c.message_size());
     std::printf(" %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
@@ -855,13 +861,13 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
             groups.push_back({"b_sw", O.b_sw, C.S});
         }
         groups.push_back({"theta_tm", O.theta_tm, C.n_tm});
-        if (C.message_pass) groups.push_back({"message",C.message_offset(),8*C.S});
+        if (C.message_size()) groups.push_back({"message",C.message_offset(),C.message_size()});
         if (C.pair_context & loup_f::B2P_AXIAL)
             groups.push_back({"axial", O.theta_tm+loup_f::B2P_BASE_PARAMS, 2});
         if (C.s1_regime == 0) groups.push_back({"W_rad2", O.W_rad2, C.n_pairs * 4 * G1_NB});
         else {
-            groups.push_back({"W_basis2", O.W_basis2, 4 * G1_NB});
-            if (C.s1_regime == 1) groups.push_back({"G_pair2", O.G_pair2, C.n_pairs * 4});
+            groups.push_back({"W_basis2", O.W_basis2, C.filters2() * G1_NB});
+            if (C.s1_regime == 1) groups.push_back({"G_pair2", O.G_pair2, C.n_pairs * C.filters2()});
             else                  groups.push_back({"psi2", O.psi2, C.S * G1_RANK_FACT * 4});
         }
         if (C.coll_on) {
@@ -943,6 +949,8 @@ static int run_all_gradchecks() {
         {"S1-B message even",         1, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 3},
         {"S1-B message bounded",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 4},
         {"S1-B tensor transport",     1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 5},
+        {"S1-B radial bank",          1, 1, 14, SW_ARITH, 0, 0, 0, 2, 0, 0, 0, 16, 0, 6},
+        {"S1-B radial chemistry",     1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 7},
         {"S1-C RegB-Fact P16 prod+c", 2, 2, 16, SW_PROD,  1, 6, 0, 1},
         {"S1-A RegB-Fact P14 arith",  0, 2, 14, SW_ARITH, 1, 0, 0, 1},
         {"S1-B RegA S1-only+tail",    1, 0,  0, SW_NONE,  0, 6, 1, 1},
@@ -1032,7 +1040,8 @@ static void print_usage(FILE* out) {
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
-        "  --message-pass 0|1|2|3|4|5       P14: off, unit, d/rc2, even only, bounded unit, tensor transport.\n"
+        "  --message-pass 0..7              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
+        "                                   radial bank, radial bank + coordination (6/7 replace B2; sw-mode 2).\n"
         "  --epoch-samples N                TRAIN draws per epoch (default all, no replay unless requested).\n"
         "  --balance-low NAME=N             Include all NAME, replay N distinct frames with >=half |F| <0.5 eV/A.\n"
         "  --protect-tail NAME=N            With --balance-low, include the last N frames of another TRAIN head.\n"
@@ -1260,7 +1269,9 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.pair_context && !c.valid_pair_context())
         return fail("--pair-context must be 0..3 (nonzero requires P14, shared W1 and no extra Gaunt features)");
     if (c.message_pass && !c.valid_message_pass())
-        return fail("--message-pass must be 0..5 (nonzero requires shared S1-B Reg1 P14, switch, no pair context, extra inputs, collective or tail)");
+        return fail("--message-pass must be 0..7 (nonzero requires shared S1-B Reg1 P14, switch (2 for 6/7), no pair context, extra inputs, collective or tail)");
+    if (c.radial_bank() && opt.check_gate0a)
+        return fail("--check-gate0a-parity requires a pair model, not a radial bank");
     if (opt.protect && (!opt.replay || opt.low_head == opt.tail_head))
         return fail("--protect-tail needs --balance-low on a different TRAIN head");
     if (opt.replay && !has("epoch-samples"))
@@ -2192,7 +2203,7 @@ int main(int argc, char** argv) {
     if (opt.smoke) {
         if (!has_flag("epochs")) opt.epochs = 25;
         if (!has_flag("batch")) opt.batch_size = 4;
-        if (!has_flag("check-gate0a-parity")) opt.check_gate0a = true;
+        if (!has_flag("check-gate0a-parity")) opt.check_gate0a = !opt.cfg.radial_bank();
         if (!has_flag("save-ckpt")) {
             opt.save_ckpt = "smoke_test.loupf";
             if (path_exists(opt.save_ckpt)) {
@@ -2582,7 +2593,12 @@ int main(int argc, char** argv) {
             };
             bool upd_ok = blk_diff(model.cfg.off.W1, model.cfg.D_in1 * model.cfg.w1_width()) > 0.0;
             if (model.cfg.p_dim > 0) upd_ok = upd_ok && blk_diff(model.cfg.off.theta_tm, model.cfg.n_tm) > 0.0;
-            if (model.cfg.message_pass) upd_ok = upd_ok && blk_diff(model.cfg.message_offset(),8*model.cfg.S)>0.0;
+            if (model.cfg.message_size())
+                upd_ok = upd_ok && blk_diff(model.cfg.message_offset(),model.cfg.message_size())>0.0;
+            if (model.cfg.radial_bank()) {
+                for (int k=0;k<model.cfg.filters2();++k)
+                    upd_ok = upd_ok && blk_diff(model.cfg.off.W_basis2+k*G1_NB,G1_NB)>0.0;
+            }
             std::printf("[Smoke S1/S2 Update] W1/theta_tm moved [%s]\n", upd_ok ? "PASS" : "FAIL");
             smoke_ok = smoke_ok && upd_ok;
         }

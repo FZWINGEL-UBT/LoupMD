@@ -334,6 +334,10 @@ template<class T, bool Reverse, class R>
 void run_messages(const LoupFConfig& c, const DevBatch<R>& b, const R* p, const R* tangent,
         const R* strain, const T* x, const T* w, T* tape, const T* he, T* energy,
         T* hx, T* hw, R* force, R* virial, R* gp) {
+    if (c.radial_bank()) {
+        run_bank<Reverse>(c,b,p,tangent,strain,x,w,tape,he,energy,hx,hw,force,virial,gp);
+        return;
+    }
     // The stage-1 adjoint buffer is dead until the subsequent site reverse,
     // which overwrites all its inputs. P14/S1-B has 80 slots per atom.
     LFG1_CUDA_CHECK(cudaMemsetAsync(tape,0,size_t(b.N)*8*sizeof(T)));

@@ -98,6 +98,7 @@ struct Geometry {
 };
 
 #include "message.cuh"
+#include "radial.cuh"
 #include "ilmlip_zbl_math.cuh"
 
 // Native neighbor list uses receiver-minus-sender shifts. Form the opposite
@@ -215,11 +216,13 @@ struct Potential {
         params.upload(p);
         // Both the warp sites and FP32 check oracle bypass model.init().
         upload_gaunt_tables(warp_site_enabled ? c.K1 : 0,c.extra_gaunt);
-        loup_f_g1::B2PTm<float> tm;
-        unpack_theta_tm(14,p.data()+c.off.theta_tm,tm);
-        axial = c.axial_weights(p.data());
-        static_assert(sizeof(tm)==sizeof(loup_f::B2PParamsF32));
-        CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_b2p_P,&tm,sizeof(tm)));
+        if (!c.radial_bank()) {
+            loup_f_g1::B2PTm<float> tm;
+            unpack_theta_tm(14,p.data()+c.off.theta_tm,tm);
+            axial = c.axial_weights(p.data());
+            static_assert(sizeof(tm)==sizeof(loup_f::B2PParamsF32));
+            CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_b2p_P,&tm,sizeof(tm)));
+        }
         std::vector<int> ids, compact(N), map(c.S,-1), order(N);
         for (int i=0;i<N;++i) {
             int a=fr.sp[i];
@@ -251,7 +254,7 @@ struct Potential {
         CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_S1C,&sc,sizeof(sc)));
         int pairs=S*(S+1)/2;
         std::vector<ZblPair> z(c.zbl_on ? pairs : 0);
-        std::vector<float> r1(pairs*S1::RTOT*G1_NB),r2(pairs*4*G1_NB);
+        std::vector<float> r1(pairs*S1::RTOT*G1_NB),r2(pairs*c.filters2()*G1_NB);
         for (int a=0;a<S;++a) for (int j=a;j<S;++j) {
             int pid=g1_sym_pair(ids[a],ids[j],c.S), local=g1_sym_pair(a,j,S);
             if (c.zbl_on) {
@@ -267,8 +270,8 @@ struct Potential {
                     y+=P[c.off.M_mix1+r*G1_N_BASIS1+u]*P[c.off.G_pair1+pid*G1_N_BASIS1+u]*P[c.off.W_basis1+u*G1_NB+k];
                 r1[(local*S1::RTOT+r)*G1_NB+k]=float(y);
             }
-            for (int r=0;r<4;++r) for (int k=0;k<G1_NB;++k)
-                r2[(local*4+r)*G1_NB+k]=c.s1_regime ? P[c.off.W_basis2+r*G1_NB+k]*P[c.off.G_pair2+pid*4+r]
+            for (int r=0;r<c.filters2();++r) for (int k=0;k<G1_NB;++k)
+                r2[(local*c.filters2()+r)*G1_NB+k]=c.s1_regime ? P[c.off.W_basis2+r*G1_NB+k]*P[c.off.G_pair2+pid*c.filters2()+r]
                                                     : P[c.off.W_rad2+(pid*4+r)*G1_NB+k];
         }
         coeff1.upload(r1); coeff2.upload(r2);
@@ -331,34 +334,52 @@ struct Potential {
             k_g1_s1_atom_fwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,
                                                           env.p,nullptr,nullptr,x.p,w.p,e1.p);
         else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<false>(st,t); });
-        // Borrow grad until the site pullback: 14*N message sums + 16*N
-        // updated packets. Keep the original x for the sender gradients.
-        auto gather = [&](auto reverse, auto tensor) {
-            message_gather<decltype(reverse)::value,decltype(tensor)::value><<<groups,128,0,st>>>(
-                N,c.message_pass,g2,row,col,species.p,params.p+c.message_offset(),
-                x.p,w.p,grad.p,e2.p,b.p,wbar.p,f2.p,W.p);
-        };
-        float* packet=x.p;
-        if (c.message_pass==5) {
-            gather(std::false_type{},std::true_type{});
-            packet=grad.p+16*N; // preserve float4 alignment for odd N
-        }
-        auto stage2 = [&](auto mode) {
-            loup_f::dispatch_pair_context(c.pair_context,[&](auto context) {
-                loup_f::k_b2p_simt<14,decltype(mode)::value,false,8,true,Geometry,decltype(context)::value>
-                    <<<(N+31)/32,256,0,st>>>(N,S,float(c.rc2),0,row,col,nullptr,nullptr,nullptr,nullptr,
-                                             packet,w.p,e2.p,f2.p,b.p,wbar.p,W.p,g2,axial);
-            });
-        };
-        if (c.sw_mode==SW_ARITH) stage2(std::integral_constant<int,loup_f::B2P_SW_ARITH>{});
-        else stage2(std::integral_constant<int,loup_f::B2P_SW_PROD>{});
-        if (c.message_pass==5) {
-            k_tensor_mix<true,float,float><<<blocks,128,0,st>>>(N,species.p,params.p+c.message_offset(),
-                                                               x.p,grad.p,b.p,nullptr);
-            gather(std::true_type{},std::true_type{});
-        } else if (c.message_pass) {
-            gather(std::false_type{},std::false_type{});
-            gather(std::true_type{},std::false_type{});
+        if (c.radial_bank()) {
+            // No reciprocal pair term. Stage-1 reverse will overwrite grad.
+            const float* theta=params.p+c.off.theta_tm;
+            auto convolve=[&](auto chem) {
+                constexpr bool C=decltype(chem)::value;
+                auto gather=[&](auto reverse) {
+                    radial_gather<decltype(reverse)::value,C><<<groups,128,0,st>>>(
+                        N,g2,row,col,theta,x.p,grad.p,b.p,f2.p,W.p);
+                };
+                gather(std::false_type{});
+                radial_sites<C><<<blocks,128,0,st>>>(N,species.p,theta,C?params.p+c.message_offset():nullptr,
+                    x.p,w.p,grad.p,e2.p,b.p,wbar.p);
+                gather(std::true_type{});
+            };
+            if (c.message_pass==7) convolve(std::true_type{});
+            else convolve(std::false_type{});
+        } else {
+            // Borrow grad until the site pullback: 14*N message sums + 16*N
+            // updated packets. Keep the original x for the sender gradients.
+            auto gather = [&](auto reverse, auto tensor) {
+                message_gather<decltype(reverse)::value,decltype(tensor)::value><<<groups,128,0,st>>>(
+                    N,c.message_pass,g2,row,col,species.p,params.p+c.message_offset(),
+                    x.p,w.p,grad.p,e2.p,b.p,wbar.p,f2.p,W.p);
+            };
+            float* packet=x.p;
+            if (c.message_pass==5) {
+                gather(std::false_type{},std::true_type{});
+                packet=grad.p+16*N; // preserve float4 alignment for odd N
+            }
+            auto stage2 = [&](auto mode) {
+                loup_f::dispatch_pair_context(c.pair_context,[&](auto context) {
+                    loup_f::k_b2p_simt<14,decltype(mode)::value,false,8,true,Geometry,decltype(context)::value>
+                        <<<(N+31)/32,256,0,st>>>(N,S,float(c.rc2),0,row,col,nullptr,nullptr,nullptr,nullptr,
+                                                 packet,w.p,e2.p,f2.p,b.p,wbar.p,W.p,g2,axial);
+                });
+            };
+            if (c.sw_mode==SW_ARITH) stage2(std::integral_constant<int,loup_f::B2P_SW_ARITH>{});
+            else stage2(std::integral_constant<int,loup_f::B2P_SW_PROD>{});
+            if (c.message_pass==5) {
+                k_tensor_mix<true,float,float><<<blocks,128,0,st>>>(N,species.p,params.p+c.message_offset(),
+                                                                   x.p,grad.p,b.p,nullptr);
+                gather(std::true_type{},std::true_type{});
+            } else if (c.message_pass) {
+                gather(std::false_type{},std::false_type{});
+                gather(std::true_type{},std::false_type{});
+            }
         }
         if (!site.p)
             k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,

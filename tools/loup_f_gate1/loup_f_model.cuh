@@ -1,4 +1,5 @@
 #pragma once
+#include <stdexcept>
 // ============================================================================
 // loup_f_model.cuh — Loup-F v2 Pure-CUDA Conservative MLIP Model & Exact
 // Reverse-over-Forward Training Engine (Templated Real = float|double).
@@ -83,8 +84,8 @@ struct LoupFParamOff {
     // Stage 2 reciprocal interaction
     int theta_tm = 0; // [n_tm] (20 / 36 / 38 axial / 62)
     int W_rad2   = 0; // RegA: [n_pairs * 4 * G1_NB]
-    int W_basis2 = 0; // RegB: [4 * G1_NB]
-    int G_pair2  = 0; // RegB-Gate: [n_pairs * 4]
+    int W_basis2 = 0; // RegB: [filters2() * G1_NB]
+    int G_pair2  = 0; // RegB-Gate: [n_pairs * filters2()]
     int psi2     = 0; // RegB-Fact: [S * 2 * 4]
     // Optional collective scalar response
     int chi      = 0; // [S]
@@ -155,12 +156,17 @@ struct LoupFConfig {
     // V8 keeps the complete V7 prefix. V8 modes are separate experiments,
     // not new defaults or alternate routes through a private expert bank.
     alignas(double) int pair_context = 0;
-    // V9 appends the site readout after the old flat parameters, leaving the
-    // offset table and all previous on-disk layouts unchanged.
+    // Modes 6/7 reuse the V9 tag, not the pair model's parameter layout.
+    // Recompute the offsets from the mode before interpreting any payload.
     alignas(double) int message_pass = 0;
-    int message_offset() const { return off.total-8*S; }
+    bool radial_bank() const { return message_pass==6 || message_pass==7; }
+    int filters2() const { return radial_bank() ? 12 : 4; }
+    int message_stride() const { return radial_bank() ? (message_pass==7 ? 12 : 0) : (message_pass ? 8 : 0); }
+    int message_size() const { return S*message_stride(); }
+    int message_offset() const { return off.total-message_size(); }
     bool valid_message_pass() const {
-        return message_pass >= 1 && message_pass <= 5 && s1_kind == 1 && s1_regime == 1 &&
+        return message_pass >= 1 && message_pass <= 7 && (!radial_bank() || sw_mode==SW_ARITH) &&
+               s1_kind == 1 && s1_regime == 1 &&
                p_dim == 14 && (sw_mode == SW_ARITH || sw_mode == SW_PROD) && !coll_on && !tail_k &&
                !private_width && !overlap_bank && !extra_gaunt && !pair_context;
     }
@@ -220,7 +226,7 @@ struct LoupFConfig {
         else if (p_dim == 8)  { n0 = 2; has_q = 0; n_tm = 20; }
         else if (p_dim == 14) {
             n0 = 3; has_q = 1;
-            n_tm = loup_f::B2P_BASE_PARAMS + ((pair_context & loup_f::B2P_AXIAL) ? 2 : 0);
+            n_tm = radial_bank() ? 4*16 : loup_f::B2P_BASE_PARAMS + ((pair_context & loup_f::B2P_AXIAL) ? 2 : 0);
         }
         else if (p_dim == 16) { n0 = 5; has_q = 1; n_tm = 62; }
         else { std::fprintf(stderr, "LoupFConfig: invalid p_dim=%d\n", p_dim); std::exit(1); }
@@ -268,8 +274,8 @@ struct LoupFConfig {
             if (s1_regime == 0) {
                 off.W_rad2 = alloc(n_pairs * 4 * G1_NB);
             } else {
-                off.W_basis2 = alloc(4 * G1_NB);
-                if (s1_regime == 1) off.G_pair2 = alloc(n_pairs * 4);
+                off.W_basis2 = alloc(filters2() * G1_NB);
+                if (s1_regime == 1) off.G_pair2 = alloc(n_pairs * filters2());
                 else                off.psi2    = alloc(S * G1_RANK_FACT * 4);
             }
             if (coll_on) {
@@ -283,7 +289,7 @@ struct LoupFConfig {
             }
         }
         if (tail_k > 0) off.W_tail = alloc(n_pairs * tail_k);
-        if (message_pass) alloc(8*S);
+        if (message_size()) alloc(message_size());
         off.total = cur;
 
         for (int k = 0; k < G1_MAX_IN1; ++k) { mu1[k] = 0.0; istd1[k] = 1.0; }
@@ -1838,6 +1844,7 @@ __global__ void k_g1_s1_atom_fwd(
     }
 }
 
+#include "radial.cuh"
 #include "message.cuh"
 
 // ---- Kernel 3: Stage-2 Reciprocal B2-P{8,14,16} Forward + Backward (1 thread per e2) ----
@@ -2944,8 +2951,8 @@ public:
             } else fill(cfg.off.theta_tm, cfg.n_tm, 0.12);
             if (cfg.s1_regime == 0) fill(cfg.off.W_rad2, cfg.n_pairs * 4 * G1_NB, 0.25);
             else {
-                fill(cfg.off.W_basis2, 4 * G1_NB, 0.30);
-                if (cfg.s1_regime == 1) pair_gates(cfg.off.G_pair2, 4);
+                fill(cfg.off.W_basis2, cfg.filters2() * G1_NB, 0.30);
+                if (cfg.s1_regime == 1) pair_gates(cfg.off.G_pair2, cfg.filters2());
                 else                    fill(cfg.off.psi2, cfg.S * G1_RANK_FACT * 4, 0.65);
             }
             if (cfg.coll_on) {
@@ -2958,7 +2965,17 @@ public:
             }
         }
         if (cfg.tail_k > 0) fill(cfg.off.W_tail, cfg.n_pairs * cfg.tail_k, 0.05);
-        if (cfg.message_pass==5) {
+        if (cfg.radial_bank()) {
+            // Constant, scalar/vector/tensor sender; receiver; bounded
+            // self-contraction and output gain. Both modes share these draws.
+            for (int c=0;c<4;++c) {
+                Real* p=hP.data()+cfg.off.theta_tm+16*c;
+                p[0]+=Real(0.5); p[7]+=Real(0.8);
+                for (int k=1;k<=6;++k) { p[k]*=Real(3); p[7+k]*=Real(3); }
+                p[15]=Real(c%2 ? -0.3 : 0.3);
+            }
+            if (cfg.message_size()) fill(cfg.message_offset(),cfg.message_size(),0.02);
+        } else if (cfg.message_pass==5) {
             for (int i=0;i<cfg.S;++i) {
                 Real* p=hP.data()+cfg.message_offset()+8*i;
                 std::fill_n(p,6,Real(0.25));
@@ -3030,8 +3047,8 @@ public:
             reg_adam(cfg.off.theta_tm, cfg.n_tm);
             if (cfg.s1_regime == 0) reg_soap(cfg.off.W_rad2, cfg.n_pairs, 4, G1_NB);
             else {
-                reg_soap(cfg.off.W_basis2, 1, 4, G1_NB);
-                if (cfg.s1_regime == 1) reg_adam(cfg.off.G_pair2, cfg.n_pairs * 4);
+                reg_soap(cfg.off.W_basis2, 1, cfg.filters2(), G1_NB);
+                if (cfg.s1_regime == 1) reg_adam(cfg.off.G_pair2, cfg.n_pairs * cfg.filters2());
                 else                    reg_adam(cfg.off.psi2,    cfg.S * G1_RANK_FACT * 4);
             }
             if (cfg.coll_on) {
@@ -3044,7 +3061,7 @@ public:
             }
         }
         if (cfg.tail_k > 0) reg_adam(cfg.off.W_tail, cfg.n_pairs * cfg.tail_k);
-        if (cfg.message_pass) reg_adam(cfg.message_offset(),8*cfg.S);
+        if (cfg.message_size()) reg_adam(cfg.message_offset(),cfg.message_size());
         opt.finalize();
     }
 
@@ -3152,7 +3169,7 @@ public:
                                                       nullptr,nullptr,nullptr,nullptr);
         // Preserve the energy-addition order when collective or tail terms follow.
         const bool fuse_e2 = need_forces && !cfg.coll_on && !cfg.tail_k;
-        if (cfg.p_dim > 0 && batch.E2 > 0 && !fuse_e2) {
+        if (cfg.p_dim > 0 && batch.E2 > 0 && !fuse_e2 && !cfg.radial_bank()) {
             k_g1_s2_b2p_fwd_bwd<Real><<<(batch.E2 + 127) / 128, 128>>>(
                 cfg, batch.E2, false, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
                 batch.atom_sp, P_ptr, nullptr, nullptr, packet, d_w,
@@ -3186,7 +3203,7 @@ public:
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_hX, 0, (size_t)16 * batch.N * sizeof(Real)));
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_hw, 0, (size_t)batch.N * sizeof(Real)));
 
-        if (cfg.p_dim > 0 && batch.E2 > 0) {
+        if (cfg.p_dim > 0 && batch.E2 > 0 && !cfg.radial_bank()) {
             dispatch_s2([&](auto fast) {
                 k_g1_s2_b2p_fwd_bwd<Real, decltype(fast)::value><<<(batch.E2 + 127) / 128, 128>>>(
                     cfg, batch.E2, true, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
@@ -3317,7 +3334,7 @@ public:
 
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_hXd, 0, (size_t)16 * batch.N * sizeof(Dual<Real>)));
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_hwd, 0, (size_t)batch.N * sizeof(Dual<Real>)));
-        if (cfg.p_dim > 0 && batch.E2 > 0) {
+        if (cfg.p_dim > 0 && batch.E2 > 0 && !cfg.radial_bank()) {
             auto* packet=transport_packet<false,Dual<Real>,Real>(cfg,batch,d_P,d_u_at,d_U_fr,
                 d_Xd,d_hG1d,nullptr,nullptr,nullptr,nullptr);
             auto launch_s2 = [&](auto p14) {
@@ -3675,12 +3692,13 @@ public:
         // Stage-2 transfer
         if (xfer_s2) {
             cpy_blk(cfg.off.theta_tm, sc.off.theta_tm, cfg.n_tm);
-            if (cfg.s1_regime > 0) cpy_blk(cfg.off.W_basis2, sc.off.W_basis2, 4 * G1_NB);
+            if (cfg.s1_regime > 0) cpy_blk(cfg.off.W_basis2, sc.off.W_basis2, cfg.filters2() * G1_NB);
             const int s_in = cfg.H1 + cfg.R0 * cfg.CG;
             for (int sd = 0; sd < cfg.S; ++sd) {
                 int ss = z2s[cfg.sp_z[sd]]; if (ss < 0) continue;
-                if (sc.message_pass)
-                    cpy_blk(cfg.message_offset()+8*sd,sc.message_offset()+8*ss,8);
+                const int width=sc.message_stride();
+                if (width)
+                    cpy_blk(cfg.message_offset()+width*sd,sc.message_offset()+width*ss,width);
                 else if (cfg.message_pass==5)
                     std::fill_n(dst.data()+cfg.message_offset()+8*sd,8,Real(0));
                 cpy_blk(cfg.off.W_xs + sd*s_in*cfg.n0, sc.off.W_xs + ss*s_in*sc.n0, s_in*cfg.n0);
@@ -3703,7 +3721,10 @@ public:
                     int sb = z2s[cfg.sp_z[b]]; if (sb < 0) continue;
                     int pd = g1_sym_pair(a, b, cfg.S), ps = g1_sym_pair(sa, sb, sc.S);
                     if (cfg.s1_regime == 0) cpy_blk(cfg.off.W_rad2 + pd*4*G1_NB, sc.off.W_rad2 + ps*4*G1_NB, 4*G1_NB);
-                    else if (cfg.s1_regime == 1) cpy_blk(cfg.off.G_pair2 + pd*4, sc.off.G_pair2 + ps*4, 4);
+                    else if (cfg.s1_regime == 1) {
+                        int n=cfg.filters2();
+                        cpy_blk(cfg.off.G_pair2 + pd*n, sc.off.G_pair2 + ps*n, n);
+                    }
                 }
             }
         }
@@ -3766,6 +3787,7 @@ public:
         loup_f::B2PParamsF32& out_Pf32,
         std::vector<uint4>& out_lut_h16, float2& axial) const
     {
+        if (cfg.radial_bank()) throw std::invalid_argument("no Gate0A pair export for a radial bank");
         std::vector<Real> hP(cfg.off.total);
         LFG1_CUDA_CHECK(cudaMemcpy(hP.data(), P_ptr, (size_t)cfg.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
         axial = cfg.axial_weights(hP.data());
