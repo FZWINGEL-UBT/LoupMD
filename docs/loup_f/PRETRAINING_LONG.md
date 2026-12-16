@@ -1,8 +1,73 @@
 # Loup-F: pretraining and checkpoint choice
 
+**[Targeted chemistry and tensor transport](#targeted-chemistry-and-tensor-transport):** keep the added DFT examples and the 222k architecture. A learned second interaction changes forces but does not earn its runtime cost. The single-force history method resolves the 40-atom energy excursion in these tests, not the mandatory Verlet gate. No production promotion.
+
 **[Million-structure result](#million-structure-experiment):** keep the 222k control as the fast periodic baseline. The 1.01M model improves low-force accuracy at matched epoch 100, but adds 18% to measured Ada step time without improving rare contacts. Neither clears the 40-atom Verlet gate. Use the validation-selected seed-42 wide checkpoint for the primary accuracy comparison, not the best-looking final test row.
 
 **Earlier transfer baselines:** [robust K5](#harder-omat24-training-geometries) and joint 24 remain the reference and transfer control. The new split tests periodic materials; it does not resolve the [prototype](#prototype-disjoint-evaluation) or [molecule](#molecule-disjoint-evaluation) failures. See the [1 fs tests](../../tools/loup_f_md/README.md) and [earlier A100 results](TRAINING_THROUGHPUT.md).
+
+## Targeted chemistry and tensor transport
+
+### Controlled changes
+
+[Append audit](targeted_audit.json) · [rebuild from TRAIN](../../tools/loup_f_gate1/prepare_targeted.py) · [transport equations](ARCHITECTURE.md#second-message-pass-p14-v9)
+
+**1,081,344 periodic DFT structures, 13,079,874 atoms.** Append 51 MatPES PBE and 32,717 OMat24 structures to the byte-identical [million](#million-structure-experiment) prefixes. No teacher, new elements, synthetic labels or change to the stress filter. The OMat24 addition brings 22,013 new reduced formulas and 27,379 new parents. The 38 new pure-N MatPES frames are 120-atom structures from **one** TRAIN parent, not 38 independent phases. Another 70 come from 16 OMat24 parents. No ID, parent or raw/serialized geometry collision against the 23,885 protected records. All 3,072 OMat24 panel formulas remain unseen in TRAIN. This is a reused diagnostic panel, not a new blind split or evidence of prototype or molecular transfer.
+
+| TRAIN coverage | Before | After |
+|---|---:|---:|
+| Pure-element structures | 2,041 | 4,486 |
+| Pure nitrogen structures | 57 | 165 |
+| Frames with N–N below 1.2 Å | 4,021 | 10,297 |
+| Frames with a non-H pair below 1 Å | 296 | 2,748 |
+| Rare high-force endpoints | 274,500 | 361,893 |
+| Pair types represented by those endpoints | 1,055 | 1,099 |
+
+For both TRAIN heads, use the fixed <100 structure support in the first 131,072 OMat24 frames. Count a ≥5 eV/Å endpoint once if its periodic non-H pair distance is <1 Å or ≤0.8 times the sum of [Cordero radii](https://doi.org/10.1039/B801115J).
+
+**Interaction, not width.** Keep K5, 55→64→16 and both energy heads. V9 `--message-pass 5` gathers scalar, polar-vector and traceless rank-two environments over directed edges. Both endpoints receive a bounded, species-dependent update before their reciprocal energy is evaluated. The update adds 8 coefficients per element, 222,077 → 222,741 parameters. The force, stress and training pullback include the transport path. No inference-time mixture or routing. The old model stays V4, mode 0. `--basis-r2 0` separately changes the radial coordinate from squared to linear distance. The name `smooth` denotes that intervention with transport, not a claim of improved smoothness.
+
+Use the [million recipe](#reproduce-the-fits) with width 16 and seeds 42–44. First run `python prepare_targeted.py --cache-root CACHE --million MILLION --outdir FRESH` in `tools/loup_f_gate1` with the complete original reconstruction including its scratch ledgers. Except for `ref`, add `--train-head matpes=FRESH/matpes.xyz --train-head omat24=FRESH/omat24.xyz` (same head names). Set `--epoch-samples 1048576 --epochs 12`, keeping batch 256: **49,152 updates** each, not 12 complete passes through the expanded pool. Draw without replacement within each epoch. Extra coverage does not delete old examples, but an expanded epoch samples only 32/33 of its pool. The four-epoch comparison uses seeds 42/43, the same sample budget per epoch, `--init-trunk` from the matched 222k validation-selected `control`/`paired43` EMA, no `--pair-noise`, `--lr .00025 --lr-final .000025`. This refits E0 and resets the optimizer. New transport gains start at zero on copied species.
+
+[Continuous validation](tensor_curves.csv) · [selection and checkpoint IDs](tensor_selection.csv) · [native E/F/S](tensor_native.csv). Score **final** EMAs at matched updates, not whichever checkpoint wins on the panel. `best` is recorded by joint development force RMSE at every epoch. Seeds 42/43 ran on RTX 4000 Ada. Seed 44 used Ada for the reference and targeted fits, then RTX A4000 for targeted evaluation and the remaining three fits and evaluations. Cross-device summation is a potential confound. The matched seed-42/43 comparison does not have this switch.
+
+### What changes the forces?
+
+[Pooled errors](tensor_pooled.csv) · [all models, MAE and signed errors](tensor_force.csv) · [per-frame contributions](tensor_frames.csv) · [paired intervals](tensor_paired.csv) · [MatPES development](tensor_development.csv) · [six nitrogen cases](tensor_nitrogen.csv)
+
+Force-component RMSE (meV/Å) on identical atoms, pooling squared errors, **not** predictions. Same definitions as the [million panel](#what-changed-after-scaling): 27,755 general sites, 2,529 label-selected rare high-force endpoints and 9,751 low-force sites. The N column is diagnostic only (24 atoms, six previously identified development cells). It is not part of the panel.
+
+| Arm | Data | Message | Radial | General | Rare | Low | N diagnostic |
+|---|---|---:|---|---:|---:|---:|---:|
+| ref | million | 0 | r² | 257.52 | 442.08 | 210.36 | 1,585.26 |
+| targeted | expanded | 0 | r² | 257.35 | 431.91 | 211.57 | 894.52 |
+| tensor | expanded | 5 | r² | 256.22 | 433.58 | 211.28 | 800.16 |
+| radius | expanded | 0 | r | 259.17 | 434.30 | 215.96 | 1,028.02 |
+| smooth | expanded | 5 | r | 257.34 | 430.43 | 213.83 | 1,017.90 |
+| resume, four epochs | expanded | 0 | r² | 239.12 | 405.66 | 194.10 | 1,489.62 |
+| lift, four epochs | expanded | 5 | r² | 238.99 | 405.46 | 194.35 | 1,491.16 |
+
+**Keep the expanded pool.** At equal updates, rare RMSE improves for each seed (about −3, −10, −17). The pooled difference is −10.17 [−18.38, −2.70]; rare MAE improves by 4.54. General changes by −0.17 [−1.31, +0.92], low by +1.21 [−3.41, +6.01]. This is not a guarantee of low-force non-regression. The intervals are paired frame percentiles over 10,000 resamples (seed 20261216), conditional on these fits, without a multiple-comparison correction. Do not equate adding high-force examples with resolving all rare chemistry.
+
+**Do not replace V4 with mode 5.** At r², adding transport changes general RMSE by −1.13 [−2.19, −0.05] but rare RMSE by +1.67 [−3.10, +6.39]. With r, transport helps general by 1.83 relative to its own weaker control. Its apparent rare gain against `ref` mixes three interventions. Comparing `smooth` to `radius` gives −3.87 [−9.42, +3.04]. A larger follow-on fit is not justified by these numbers. Train-only time on the two Ada cards averaged 8.92 s/epoch for `targeted` and 10.60 s for `tensor` at the matched batch size.
+
+**Is the new path active?** On [frozen copies](tensor_muted.csv), zero all eight gains for each species in both parameter arrays, or zero just gain 5 (zero-based), the quadrupole *output*. Do not refit; the shared norm and quadrupole contributions to other channels remain in the latter experiment. Across six fresh mode-5 fits the general-panel prediction changes by 78.53–93.32 meV/Å RMS for the whole block and 9.15–22.05 for the quadrupole output alone. Removing that output worsens RMSE by only 0.06–0.61. For the two transfers, removing the whole block changes predictions by 16.77–17.03 and costs 0.67–0.76 RMSE. A frozen knockout measures reliance, not the gain over retraining mode 0.
+
+**Use `resume` as the accuracy-per-cost candidate for further experiments, not production.** The two [unmodified parent EMAs](million_force.csv) pool to 241.09 / 413.42 / 195.04. A four-epoch native refit without transport improves all three pooled numbers. That comparison includes additional updates and an optimizer restart. A matched transport refit changes them by only −0.14 / −0.21 / +0.25 relative to `resume`. The old N failure is still much worse than in the short fresh models. No across-budget comparison isolates the architecture.
+
+### 1 fs small cells and inference cost
+
+[Static probes](tensor_checks.csv) · [every-step Verlet peaks](tensor_nve.csv) · [two-force controls](tensor_split.csv) · [single-force history and paired stress tests](tensor_history.csv) · [local curvature](tensor_stiffness.csv) · [timings](tensor_timing.csv)
+
+**Do not promote.** All 95 nominal, eager, perturbed 0.8 Å and real close-contact checks passed their FP64, force/strain difference and O(3) limits. All 19 5,000-atom STO runs passed Verlet (worst <0.00927 meV/atom). Only **1/57** 40-atom Verlet starts passed: `tensor-44`, velocity 43. The same checkpoint fails both other starts. The linear radial coordinate did not fix the problem (0/18). Use MatPES head, initial 300 K, 0.5 Å skin, graph on, 10,000 steps of 1 fs, velocities 42–44 for the small cell and 42 for the large one, no relaxation or thermostat. The criterion remains **maximum absolute PE + KE excursion ≤0.02 meV/atom at any step**, not an endpoint or fitted slope.
+
+At the original 40-atom geometry, compare the MatPES head with the QE label as a **cross-source** probe, not a held-out MatPES score. All 21 checkpoints (19 final and two parent EMAs) project below unity onto the reference force: `F_pred · F_QE / ‖F_QE‖²` = 0.795–0.915. Deliberately softening the forces to pass a numerical gate would be suspect. Central force differences for every coordinate at ±0.001 and ±0.002 Å give highest local mass-weighted frequencies of 23.50–25.46 THz at the finer spacing. The symmetrized matrices differ by <0.052% in relative Frobenius norm. This is a curvature diagnostic at a distorted start, not an equilibrium phonon spectrum.
+
+**The integration method matters at fixed timestep.** The five-model 2MN subset passed all 15 starts but needs 20,001 force calls. The new [symmetric four-step method](../../tools/loup_f_md/README.md#experimental-single-force-nve-after-startup) (`--mode nve --integrator sy4`) takes 10,013 calls including startup, versus 10,001 for Verlet. It passed **63/63** STO starts (21 checkpoints × 3 velocities, worst 0.002696). Same timestep, masses and initial conditions, original PE and ordinary kinetic energy using reconstructed endpoint velocities. Each peak includes startup. The 48→96 step oscillator errors fell 14.6× in state and 16.0× in peak energy. Graph and eager agreed at each printed step of a 200-step forced-rebuild test. Multistep history has resonance risks; its verdict is explicitly **not** a Verlet pass.
+
+**Stress test:** use the other six [qualification cells](qualification_nve.csv) byte for byte, matching DFT heads, three velocities, the original seed-42 222k control (A4000) and `tensor-42` (4000 Ada). No transfer of trajectories between methods; always restart. Only compare integrators within the same checkpoint and device. Verlet passed 18/36; SY4 passed 30/36 including every Cd₄Se₁₂ start. All six SY4 misses were unrelaxed Si₁₂O₄ (0.05687–0.11202). [4MN reruns](tensor_stiff_cell.csv) passed those six at 1 fs, worst 0.005675, but require 50,001 calls and ended at 2,022–2,980 K. These are **post-failure diagnostics**, not a universal integrator pass, a runtime selection rule or proof of a stable phase.
+
+**Cost.** On one idle RTX 4000 Ada, the unchanged epoch-98 control (`e5fddb5aa84c…`) measured **138.62 ns/atom-step** with Verlet and **139.15** with SY4. The `tensor-42` and `smooth-42` finals with Verlet measured **161.19** and **160.99**. Median of four windows per case, same binary, separate processes in ABCDDCBA / DCBAABCD order (A control, B tensor, C smooth, D control with SY4). Each uses 1,000 warm and 15,000 timed steps of 5,000-atom STO, between synchronized step reports, skin 0.5 Å, 300 K initial, velocity 42. SY4 startup is outside the timed interval. These are whole-run rates, not an isolated kernel speedup, an A100 measurement or evidence of equivalent trajectories.
 
 ## Million-structure experiment
 
