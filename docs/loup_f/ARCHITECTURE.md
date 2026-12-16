@@ -200,12 +200,15 @@ term); it is **optional** and only adopted if it passes its own A/B gate.
   private columns per element, keeping both the active width and the
   downstream expert branch unchanged. It does not pool across atoms or
   change which route is used when a distant species enters the cell.
-- **Design only**: a bank of 128 columns with overlapping sets of 64
-  selected per element. Fit the selection offline, account for redundancy
-  by refitting the remaining readout after deletion, and weakly tie
-  underrepresented elements. Compare to both controls before deployment.
-  If a changed channel also feeds the packet, a frozen linear score alone
-  cannot establish the effect; retrain and revalidate the whole energy.
+- **[Experimental overlap bank](../../tools/loup_f_gate1/README.md)**:
+  `--overlap-bank 1` learns one static 64-of-128 mask per element. Each
+  eight-column group chooses one of two weakly tied copies. Cluster
+  per-element training gradients separately for each group, defaulting to
+  the majority copy at low support. Preserve column order and jointly
+  retrain the full energy model: these nonlinear features also feed the
+  packet, so a frozen linear deletion score would not measure their effect.
+  This restricted search does not explore arbitrary 64-column subsets.
+  Neither experimental layout is the production default.
 - **Additional heads** for other functionals and molecular labels are
   targets, not evidence of coverage.
   Head selection is a runtime choice; heads are calibrated per corpus, never

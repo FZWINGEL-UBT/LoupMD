@@ -177,6 +177,7 @@ struct Potential {
     double e0 = 0;
     Device<int> species, active, index, heads;
     Device<float> params, coeff1, coeff2, env, grad, x, b, w, wbar, ones, e1, e2;
+    Device<float> bank_in, bank_transpose;
     Device<char> site;
     Device<float4> f1, f2, vec;
     Device<ZblPair> core;
@@ -189,7 +190,7 @@ struct Potential {
         const bool warp_site_enabled=c.K1>=4 && c.H1==H && c.H_exp==J;
         const int offset=site_reverse_offset(c.off.total);
         std::vector<float> p;
-        const int experts=offset+c.w1_width()*H;
+        const int experts=offset+(c.overlap_bank ? 0 : c.w1_width()*H);
         p.reserve(warp_site_enabled ? experts+c.S*H*J : c.off.total);
         p.assign(P.begin(), P.end());
         for (float v : p) require(std::isfinite(v), "EMA overflows FP32");
@@ -197,7 +198,7 @@ struct Potential {
             // In the input adjoint, adjacent lanes own adjacent inputs. Pack once,
             // not per force evaluation; keep the FP32 values and dot-product order.
             p.resize(experts+c.S*H*J);
-            for (int s=0;s<(c.private_width ? c.S : 1);++s)
+            for (int s=0;s<(c.overlap_bank ? 0 : c.private_width ? c.S : 1);++s)
                 for (int h=(s ? H-c.private_width : 0);h<H;++h)
                     for (int k=0;k<c.D_in1;++k)
                         p[offset+(h+s*c.private_width)*H+k]=p[c.off.W1+c.w1_index(s,k,h)];
@@ -222,6 +223,17 @@ struct Potential {
             e0+=ck.vocab.e0[fr.head_id*c.S+a];
         }
         S=int(ids.size());
+        if (warp_site_enabled && c.overlap_bank) {
+            // Compile masks once for the present species. The 64 logical lanes
+            // keep their order in all element-specific biases and consumers.
+            std::vector<float> in(S*c.D_in1*H), tr(S*H*H);
+            for (int a=0;a<S;++a)
+                for (int k=0;k<c.D_in1;++k)
+                    for (int h=0;h<H;++h)
+                        in[(a*c.D_in1+k)*H+h]=tr[(a*H+h)*H+k]=p[c.off.W1+c.w1_index(ids[a],k,h)];
+            bank_in.upload(in);
+            bank_transpose.upload(tr);
+        }
         std::iota(order.begin(),order.end(),0);
         index.upload(order); active.upload(compact); species.upload(fr.sp);
         heads.upload(std::vector<int>(N,fr.head_id)); ones.upload(std::vector<float>(N,1));
@@ -275,7 +287,11 @@ struct Potential {
                 c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr);
         };
         auto launch_dense = [&] {
-            if (c.private_width) dense(std::integral_constant<int,16>{});
+            if (c.overlap_bank)
+                k_g1_site_dense<float,Reverse,K,Reverse,0,false,true><<<groups,128,0,st>>>(
+                    c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr,
+                    active.p, Reverse ? bank_transpose.p : bank_in.p);
+            else if (c.private_width) dense(std::integral_constant<int,16>{});
             else dense(std::integral_constant<int,0>{});
         };
         if constexpr (!Reverse) {

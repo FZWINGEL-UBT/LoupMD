@@ -26,7 +26,7 @@ for workload, whole-call measurements and FP32 run-to-run variation.
 
 | Mode | Invocation | Behaviour |
 |---|---|---|
-| Gradcheck | `--gradcheck` (FP64 binary, no other flags) | 7-case FP64 FD/O(3)/Newton-III suite including shifted ZBL and private columns, plus production-width FP32 vs FP64 gradients |
+| Gradcheck | `--gradcheck` (FP64 binary, no other flags) | 8-case FP64 FD/O(3)/Newton-III suite including shifted ZBL, private columns and the overlap bank, plus production-width FP32 vs FP64 gradients |
 | Selftest | `--selftest` (no other flags) | Targeted regressions: CLI strictness, extxyz malformed/unwrapped, exactly-once weighting, swapped head/species-order transfer, freeze-S1 identity + live updates, NaN-metric rejection |
 | Smoke | `--smoke` | **Only** mode using synthetic data. Trains, checkpoint reload parity, Gate0A parity, Stage-B freeze/clone sub-test. Default save paths `smoke_test.loupf`/`smoke_best.loupf` are refused if they already exist (pass explicit new paths to override) |
 | Fresh train | `--train-head …` (+ optional `--valid-head/--test-head`) | Dataset-defined vocab; standardization + per-head e0 fitted on train; scale = `--scale` or train force RMS |
@@ -64,6 +64,7 @@ Architecture/geometry (rejected with `--load-ckpt`; `--scale` also rejected with
 --zbl {0,1,2}      --rc1 R              --rc2 R
 --k2 1..6          --H1 1..64           --H-exp N             --freeze-s1 {0,1}
 --private-width {0,16}
+--overlap-bank {0,1}
 ```
 
 Kernel-array bounds behind `--H1`/`--k2`: the S1 atom kernels use local arrays `h1[64]`,
@@ -76,6 +77,23 @@ species. Biases and the subsequent `--H-exp` branch are already element-specific
 central element's 16 private columns. No learned gate, neighbor routing, or
 competition between atoms. The optimizer fits the shared matrix and each
 private block separately. This changes parameter count, not active width.
+
+`--overlap-bank 1` is an alternative, not an extra layer. Use `--H1 64`
+and `--private-width 0`. For a new bank use the FP32 S1-B P14 warp path.
+Two copies of the shared `W1` start identical. In one extra, frozen pass
+over TRAIN, accumulate per-element `W1` gradients of the joint E/F/S loss.
+For each eight-column block, split normalized gradient directions into two
+groups by spherical two-means. The group with more atoms uses copy 0.
+Elements with fewer than `min(64, floor(n_atoms / (4 * n_species)))`
+training atoms or no usable direction use copy 0. No validation labels,
+coordinates at inference or other atoms' route choices enter the mask.
+
+The eight bits per element select 64 of 128 columns in their original
+positions. Fit both matrices with separate SOAP blocks. While unfrozen,
+add `1e-4 / 2 * ||W1[0] - W1[1]||²` per frame to the optimization
+objective, not to the reported data loss or the interatomic energy.
+Calibration time is separate from epoch time. This experimental layout
+is off by default; see [paired results](../../docs/loup_f/PRETRAINING_LONG.md).
 
 Training: `--epochs N --batch N --eval-every N --lr X --lr-final X --beta1 X --beta2 X --ema X
 --soap-lr-mult X --soap-refresh N --wd X --wE X --wF X --wS X --seed N --scale X`
@@ -148,7 +166,12 @@ replay file in Stage B. Use `--head-weight teacher=0.0375` once. The 12 compress
 frames carry their own multiplier, giving effective weight 0.001. Keep these
 out of the DFT head and every validation set.
 
-Transfer semantics (`init_trunk_from_ckpt`, LOUPFV3/V4/V5):
+Transfer semantics (`init_trunk_from_ckpt`, LOUPFV3/V4/V5/V6):
+- A shared source plus `--overlap-bank 1` clones both copies and learns
+  routes once. V6-to-V6 transfers copy both matrices and remap masks by
+  atomic number (new Z: majority copy). No recalibration on these transfers
+  or `--load-ckpt`; omit layout flags on load. Do not mix private and
+  overlapping layouts or collapse a bank back into a shared matrix.
 - To branch from a shared `H1=64` checkpoint, set `--private-width 16`. Columns
   0–47 stay shared; columns 48–63 are copied into every target element block.
   For private-to-private transfer, blocks follow atomic number, not species
