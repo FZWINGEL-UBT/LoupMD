@@ -724,6 +724,79 @@ worst 0.00781421. Just 7/15 small Verlet runs passed. Even the best count
 step. That is not a Verlet pass. The original model remains a comparator,
 not a qualified deployment. The bank remains experimental and off.
 
+## Repeated high-force pairs and a second equivariant message pass
+
+**No promotion or longer fit.** The targeted DFT addition beats the control on rare contacts. The new interaction uses directional information but does not establish a gain over the data-only fit. No candidate passes both low-force protection and improved conservation.
+
+### How much coverage is actually new?
+
+[OMat24](https://arxiv.org/abs/2410.12771) rattled-subsample **TRAIN** (241018, CC BY 4.0): the next 16 nonempty members at each of 300, 500 and 1,000 K, beyond the previous 93. The 500 K member at ordinal 45 is empty. Of 395,241 rows, append 4,096 different parents and reduced formulas (1,080 / 1,368 / 1,648 by temperature). Keep all 131,072 robust frames byte-for-byte; the old context append is history for exclusions, **not** part of either arm. No new MatPES training data, teacher labels or validation donors. All new formulas, IDs and parents were excluded from the reserved panel and checked against history. No geometry matches in the historical coordinate and species-distance audit.
+
+A qualifying site has force norm ≥5 eV/Å and is itself one end of a non-H contact, periodic minimum-image separation <1 Å or ≤0.8 times the sum of [Cordero radii](https://doi.org/10.1039/B801115J). That same unordered element pair must occur in fewer than 100 original OMat24 training frames. Count sites once even with multiple partners. Retain the robust geometry, peak and label guards; 62 donors receive `min(1,(35/peak)^1.5)` below one. There are 12,182 such sites; only 23 donor frames have sub-Å non-H contacts. This is mostly **relative compression**, not thousands of sub-Å collisions.
+
+[Independent before/after counts](message_exposure.csv) on serialized coordinates: all 856 selected pairs have qualifying contacts across ≥2 appended parents and ≥2 anonymous families, 652 across ≥4 families. Only **24** had no such high-force contact in robust, and 82 had fewer than two labeled families there. For example Na–Mo goes from zero to ten qualifying parents in ten families. For 559 pairs the range of the per-frame minimum distance/radii ratio spans ≥0.1 in the append. A stem strips chemistry after `:`; a family additionally ignores assignment to A/B/... by using Pearson symbol, space group and sorted Wyckoff blocks. Relative to labeled robust + context parents, the append adds 414 stems and **124 families** (954 frames), touching 513 pairs in new families. These are parent-label proxies, not relaxed-structure equivalence proofs.
+
+[Source hashes and URLs](message_shards.csv) · [TRAIN assignments, masks and weights](message_donors.csv) · [Reserved formulas and exact site indices](message_blind.csv). Rebuild from the same raw validation and [MatPES PBE](https://arxiv.org/abs/2503.04070) cache as the preceding screen. `O0` is robust, `M0` is the unchanged 131,072-frame MatPES training set. Pass `--train-raw-dir` instead of `--train-archives` for uncompressed shards. Both input forms reproduce all three XYZ hashes.
+
+```bash
+python prepare_message.py --omat24 "$O0" --raw-dir "$RAW" --train-archives "$PREFIXES" --outdir "$WORK/message"
+```
+
+### Does direction matter before and after fitting?
+
+The [new interaction](ARCHITECTURE.md#second-message-pass-p14-v9) gathers learned scalar and vector packets, **then** recomputes a nonlinear invariant energy at each receiver. A neighbor's first shell can influence another atom through this path. The old reciprocal term stays intact. The V9 variants add 664 coefficients, not hidden width or an expert bank.
+
+Before fitting, extend the three preceding [context controls](context_fits.csv) with `(1,1,0.5,1)` for each element and channel in both live and EMA arrays. Change only the direction selector across V9 copies. Evaluate frozen EMA on 2,565 exact sites in the **retired** OMat24 contact panel, never the fresh formulas. Require RMS force-component changes ≥10 meV/Å versus mode 3 (no directional conversion) and ≥5 versus mode 2 (cutoff-scaled displacement) **for each seed**. Observed 2,326–4,290 and 2,163–3,899 respectively. This large disturbance actually worsened error without refitting. It demonstrates sensitivity, not accuracy.
+
+After all final EMAs were sealed, repeat on the new exact sample with no parameter changes. To remove the entire pass (`base`), strip only the appended readout and restore the old configuration/parameter count. No knockout is a separately trained control. [Matched mode swaps and knockouts](message_knockout.csv) report RMS prediction changes and DFT errors in meV/Å. `zero` preserves scalar→scalar and vector→vector messages, not the directional conversions.
+
+| Fixed weights | Unit directions | Cutoff-scaled | No conversions | Whole pass off |
+|---|---:|---:|---:|---:|
+| `message` | 515.67 | 519.87 | 521.74 | 591.14 |
+| `raw` | 571.35 | 524.64 | 525.69 | 575.12 |
+
+Unit-trained weights still move by 52.8–98.6 meV/Å RMS when conversions are removed. Removing the whole pass worsens RMSE in all six fits, but removing conversions slightly **improves** RMSE at seed 44 for both variants. A network relying on a term does not establish that training a network with the term is better.
+
+### Matched screening procedure
+
+Use the preceding joint K5 screen from scratch with `--pair-context 0`, `--epoch-samples 262144`, original equal head weights, 24 epochs, batch 64, seeds 42/43/44. Every fit sees 6,291,456 frame presentations and 98,304 optimizer updates. For each seed use the same GPU, development sets and optimizer schedule. Final EMA only. `control` uses M0/O0. `expanded` changes O0 to `message/train/omat24.xyz` (266,240 frames jointly). `message` and `raw` use that same expanded pool and change only `--message-pass` to 1 or 2 respectively. Shuffle without replacement within epochs. Identical sample budgets do not mean identical atoms, updates to each element, or elapsed seconds. Only the expanded-pool arms share the same sampling population.
+
+Reserve one new formula per frame: 1,024 OMat24 general and 1,024 exact-contact formulas selected by hash without tail enrichment, plus 226 fresh MatPES PBE formulas. All 2,274 formulas are different. MatPES is a **size-shift** test (100–240 atoms); four frames exceed 50 eV/Å and the maximum is 427.61. Keep those, show the ≤50 frame sensitivity and score low-force atoms separately. These are internal validation draws, not official tests. Lock all twelve fits before inference. The earlier context and stress panels are retired diagnostics.
+
+Primary endpoint: Cartesian component RMSE on the 2,542 exact sites of the new OMat24 contact sample. Pool losses across the three fits, never predictions. Paired 10,000-draw formula bootstrap (seed 20261216) with fits fixed; no interval below ten formulas. Demand lower RMSE at every seed, negative upper 95% paired bounds for both RMSE and MAE, and negative 98.75th percentile RMSE difference versus control. Require the message arms to beat `expanded` too. Protect each general head versus control: no point increase in low-force (<0.5 eV/Å) RMSE or MAE on fresh and context panels, and upper 95% RMSE increases ≤2% on fresh low, all and frame-peak ≤50 subsets. Require all numerical checks, all 10 ps, 1 fs Verlet peaks ≤0.02 meV/atom on both STO sizes, and lower mean 40-atom peak. No integrator substitution or longer fit on a failed gate.
+
+### What improved at the same budget?
+
+RMSE / MAE in meV/Å per Cartesian component. Low-force columns use 1,037 OMat24 and 10,034 MatPES sites. Median training seconds per epoch on RTX 4000 Ada exclude input, validation and saving. These are screen costs, not a separate inference benchmark.
+
+| Fit | Exact high OMat24 | Low OMat24 | Low MatPES | s/epoch |
+|---|---:|---:|---:|---:|
+| `control` | 541.59 / 357.13 | 138.36 / 96.14 | 243.18 / 157.09 | 3.925 |
+| `expanded` | 519.91 / 346.80 | 137.95 / 96.01 | 250.08 / 157.70 | 3.912 |
+| `message` | 515.67 / 345.76 | 140.32 / 97.68 | 251.19 / 160.73 | 4.522 |
+| `raw` | 524.64 / 345.93 | 143.16 / 99.19 | 255.21 / 160.52 | 4.534 |
+
+- **Data helps the targeted chemistry.** `expanded` minus `control` is −21.69 [−40.35, −3.98] RMSE and −10.33 [−17.36, −3.90] MAE on exact contacts. RMSE improves in all three fits; the 98.75th percentile is −1.70. OMat24 general RMSE also improves by 5.00 [1.35, 8.89]. But low-force MatPES RMSE increases by 6.91 [−0.77, 15.02]. The guard fails; this is not proof of a statistically significant regression.
+- **The architecture gain is unresolved.** `message` beats `control` by 25.92 [9.00, 44.30] but versus `expanded` its difference is only −4.23 [−16.55, +7.83] RMSE and −1.04 [−5.92, +3.79] MAE. It wins RMSE in two of three fits. Unit minus cutoff-scaled is −8.97 [−22.95, +2.84]. Both message variants cost about 16% more per training epoch and miss low-force protection. Raw MatPES all-site RMSE appears better (469.12 vs 491.93), but excluding just the four frames above 50 eV/Å reverses the comparison (414.42 vs 409.13).
+- **Repeated exposure is not unseen-family transfer.** The append repeats an exact pair for 2,491/2,542 sites in 1,005 formulas. There `expanded` gains 23.01 [4.75, 42.26] and `message` gains 28.65 [12.39, 47.47] versus control. On 288 sites in 115 formulas with unseen labeled OMat24 TRAIN families, neither gain is resolved: −6.14 [−39.94, +33.28] and −15.11 [−47.67, +18.80]. Repeated-contact membership is not randomized. Only 19 sites in eight formulas involve a pair with zero previous exact examples but positive new coverage. Do not extrapolate from that tiny subset. The largest control error, a La–Gd endpoint in DyGdLaPr, has no qualifying donor pair in this append.
+
+[Fits and checkpoint hashes](message_fits.csv) · [Native E/F/S](message_native.csv) · [Force subsets](message_force.csv) · [Paired intervals](message_paired.csv) · [Fresh formulas](message_frames.csv) · [Exact endpoints](message_endpoints.csv) · [Exposure subsets](message_dose.csv) · [Elements](message_elements.csv) · [Element comparisons](message_elements_paired.csv) · [Gate decisions](message_decision.csv)
+
+### Conservative derivatives versus finite-step dynamics
+
+[All 52 checks](message_checks.csv) passed: native FP32 MD versus FP64, force and six stress finite differences, reflection and rotation. Cases include nominal 40-atom STO, a forced 0.8 Å contact, real close contacts on both heads and seed-42 eager replay. Worst force-component RMSE was 9.77e−6 eV/Å, absolute mean signed difference 1.57e−6 eV/Å and maximum stress error 3.26e−7 eV/Å³. All three V9 modes passed FP64 mixed gradients, update, reload, trunk-transfer and frozen eager/graph probes. Frozen V4–V8 validations matched the archived printed metrics.
+
+[Peak absolute excursion](message_nve.csv) in meV/atom for seeds 42 / 43 / 44. Same initial velocities (seed 42, 300 K), 10,000 steps × 1 fs, MatPES head. 4MN uses five fresh forces per step and is diagnostic only.
+
+| Fit | 40 atoms, Verlet | 5,000 atoms, Verlet | 40 atoms, 4MN |
+|---|---:|---:|---:|
+| `control` | 0.01956 / 0.01675 / 0.01789 | 0.00724 / 0.00770 / 0.00616 | 0.00042 / 0.00041 / 0.00047 |
+| `expanded` | 0.01701 / 0.01953 / 0.01871 | 0.00644 / 0.00533 / 0.00772 | 0.00054 / 0.00039 / 0.00055 |
+| `message` | 0.02083 / 0.02422 / 0.01789 | 0.00541 / 0.00416 / 0.00647 | 0.00051 / 0.00031 / 0.00069 |
+| `raw` | 0.01849 / 0.01694 / 0.01934 | 0.00596 / 0.00592 / 0.00626 | 0.00037 / 0.00029 / 0.00040 |
+
+The 40-atom Verlet means are 0.01807 / 0.01842 / 0.02098 / 0.01826 in table order. Only `message` fails the absolute bound (42 and 43), but none lowers the mean versus the concurrent control. Do not interpret small differences between three-seed means as statistically resolved. Passing force derivatives does not ensure integration accuracy; 4MN does not rescue the Verlet gate.
+
 ## Prototype-disjoint evaluation
 
 This is a **structural**, not formula-disjoint, challenge. [Generate the parent labels](../../tools/loup_f_gate1/prepare_prototype_parents.py) then [build both panels](../../tools/loup_f_gate1/prepare_prototype.py), including the sibling geometries, the new reserve and both prior challenges in the exclusion set. No tuning on this set. [Audit](qualification_proto_audit.csv): 432,917 historical rows; zero shared IDs, parents, accepted prototype keys or near-neighbor profiles under the following test.

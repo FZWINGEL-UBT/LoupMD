@@ -1,0 +1,4 @@
+candidate,target_vs_control,blind_omat24_low_point,context_omat24_low_point,omat24_low_noninferior,omat24_all_noninferior,omat24_frame_max50_noninferior,blind_matpes_low_point,context_matpes_low_point,matpes_low_noninferior,matpes_all_noninferior,matpes_frame_max50_noninferior,numerical,small,verlet,lower_mean_small,all_pass,target_vs_expanded
+expanded,True,True,False,True,True,True,False,False,False,False,False,True,True,True,False,False,
+message,True,False,False,False,True,True,False,False,False,False,False,True,False,True,False,False,False
+raw,False,False,False,False,True,True,False,True,False,True,False,True,True,True,False,False,False
