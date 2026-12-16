@@ -20,6 +20,74 @@ The longer schedule lowered F on both corpora in all three pairs. At seed 42 alo
 - **Data balance:** same-size sources, equal head weights. At seed 42 and three epochs, reducing OMat24 weight to 0.11119 helped MatPES slightly (362.35 → 357.42) but hurt OMat24 (332.74 → 400.73). Replacing the 12-epoch schedule by eight epochs on 262,144 MatPES + 131,072 OMat24 frames also worsened both (344.77 / 298.92 → 350.06 / 310.68). Same frame presentations, not the same atoms.
 - **Physics:** on the original two nonequilibrium cells, all ten checkpoint/head probes passed nominal and real sub-ångström FP64 parity, finite differences and O(3). All ten failed the 10 ps, 1 fs Verlet peak limit of 0.02 meV/atom. Only the four OMat24 runs passed with two fresh force evaluations per step (2MN). At 24 epochs, Verlet peaks were 0.454 / 0.117; 2MN peaks 0.072 / 0.009. Neither finite heating trajectories nor small fitted drift qualify a model for MD. See [protocol and units](../../tools/loup_f_md/README.md).
 
+### Composition challenge: the old and new checkpoints
+
+[All scores and hashes](frontier_challenge_summary.csv) · [Paired intervals](frontier_challenge_paired.csv) · [Force bins](frontier_challenge_force_bins.csv) · [Per-element errors](frontier_challenge_per_element.csv)
+
+Each challenge has 2,048 validation structures from 2,048 distinct source parents and 2,048 distinct reduced formulas. The formulas and wrapped four-decimal geometry fingerprints are absent from both training sets, the MatPES expansion and the 512-frame development sets. This is **not** a prototype-disjoint split or an official test set. Different sampling and reference force distributions make raw scores on dev and challenge non-interchangeable. No evaluation used unlabelled or filtered-out force components.
+
+The 21 checkpoint/head pairs (15 distinct checkpoint hashes) were locked before scoring, with the K4 direct comparator first and joint 24 seed 42 primary. The table gives that pair of comparisons, not the best seed on each split. Δ is candidate minus comparator. Pointwise 95% percentile intervals use 10,000 paired parent resamples (NumPy `default_rng(20261216)`), recomputing component-pooled RMSE on each draw. Intervals are conditional on fixed weights and not adjusted for multiple comparisons.
+
+| Challenge | Direct K4 F | Joint 12 F | Joint 24 F | Δ vs K4 [95% interval] | Joint 24 MAE / p99 |
+|---|---:|---:|---:|---|---|
+| MatPES PBE | 232.79 | 188.76 | 185.02 | −47.76 [−84.99, −24.39] | 94.50 / 687.89 |
+| OMat24 | 498.23 | 348.29 | 354.36 | −143.87 [−276.08, −56.84] | 198.87 / 1,121.02 |
+
+Joint 24 vs 12: ΔF −3.74 [−9.35, +3.05] / +6.07 [−10.71, +25.93]. **No resolved RMSE advantage over the cheaper recipe.** Joint 24 has lower MAE on both and better specialist transfer. Three-seed median F is 185.02 / 358.05 at 24 epochs versus 188.76 / 356.80 at 12. On OMat24 the worst 21 frames account for 35% of primary force SSE. Ordinary component bias is nearly zero, but projection onto the reference signs gives −21.07 / −32.21 meV/Å. These are model-to-DFT residuals, not FP32-to-FP64 errors.
+
+Among elements appearing in ≥10 challenge structures, the largest primary RMSEs were Ga (413, 87 structures) on MatPES and Tc (1,094, 71 structures) on OMat24. Oxygen accounted for 16.4% of OMat24 SSE. Separately, [same-formula probes](frontier_oxides.csv) on unseen MatPES parents gave 78.86 for NaNbO₃ and 50.35 for NaTaO₃. Only one eligible validation structure each; none for NaNbCl₆. All three formulas were in training.
+
+For the primary comparison, run `python compare_forces.py "$fresh/matpes_challenge.xyz" "$out/matpes.csv" --loup-f "$out/final.loupf" --head matpes --by-element` from `tools/loup_f_gate1` with absolute paths and the native force binary built. Substitute `omat24` for the other corpus. Use `--load-ckpt "$out/final.loupf" --valid-head "matpes=$fresh/matpes_challenge.xyz" --epochs 0` in the trainer for energy and stress. Bin edges in the CSV refer to reference **atom** force norm in meV/Å; tails use absolute component errors. Check support counts before interpreting individual elements. The MACE comparisons below use the original 512-frame sets only; the exported cohorts did not cover all new frames.
+
+### Specialist transfer
+
+[All transfer scores](frontier_transfer.csv) · [Calibration sweep](frontier_calibration.csv) · [Early replay dynamics](frontier_early_replay_md.csv)
+
+Copy the `matpes` head and trunk into a family specialist; never average the DFT methods. Median F over three training seeds, **after** adaptation, not zero shot. Li–Na–K–Cl, Mo–Nb–Ta–W and water each use 16 teacher frames, 96 updates and 30/90/30 held-out frames respectively. Their labels are MH-1 `omat_pbe` for the first two and OFF24-medium for water, **not DFT**. The first two STO columns use separate QE PBE sets (60 validation, 96 R1); hot is agreement of the DFT head with 48 withheld teacher frames, not a DFT or melting score. Energy references across methods are not comparable.
+
+| Parent | Salt | Alloy | Water | STO QE | STO R1 | STO hot |
+|---|---:|---:|---:|---:|---:|---:|
+| Direct MatPES 3, original initialization | 127.06 | 287.99 | 99.25 | 25.95 | 34.70 | 233.52 |
+| Direct MatPES 3, aligned | 102.51 | 167.94 | 84.40 | 24.33 | 32.34 | 225.08 |
+| Joint 12 | 75.90 | 128.15 | 82.02 | 23.03 | 29.86 | 210.72 |
+| Joint 24 | 74.30 | 123.45 | 80.63 | 20.74 | 27.11 | 212.63 |
+
+The 24-epoch parent beat 12 on both QE sets in all three pairs, but median water stress rose from 1.662 to 4.384. The table uses the [original replay schedule](STABILITY_RESULTS.md#exploratory-replay-during-qe-calibration) for STO. On validation frame 0, training seed 42, three velocity starts, the direct aligned specialist reached **0.882 Å O–O** on one ramp. Joint 24 stayed above 1.42 Å. All six 1 fs Verlet runs failed; all six 2MN runs passed the peak criterion.
+
+**STO calibration sweep.** With the joint-24 parent, keep the six-epoch teacher stage fixed and change QE calibration. The two low-weight options use 208 epochs, 3,744 updates, weight 0.0375 on the teacher head and identical QE data. The 48-frame version replays all the hot training frames, not extra validation labels. Changing batch size to keep updates matched changes the stochastic optimization as well. R1 and the hot proxy were inspected in the sweep; these are development scores.
+
+| Replayed hot frames / batch / weight | QE F | R1 F | Hot F | Hot S | Calibration-only train s / process s |
+|---|---:|---:|---:|---:|---:|
+| 12 / 4 / 0.0375 | 13.91 | 19.18 | 234.14 | 11.498 | 3.03 / 3.45 |
+| 12 / 4 / 0.15 | 14.97 | 20.43 | 221.11 | 10.773 | 3.13 / 3.61 |
+| 48 / 6 / 0.0375 | 14.77 | 19.93 | 199.91 | 9.674 | 6.64 / 7.19 |
+
+At weight 0.0375 the 12-frame option clears 20 meV/Å on both QE sets in every seed; the 48-frame alternative misses R1 once (20.42) but lowers hot F in every seed. Calibration times exclude the teacher fit, broad pretraining and evaluation of R1/hot. `frontier_calibration.csv` includes the shorter runs and the seed-42 416-epoch control that worsened hot F. Blank scores mean not evaluated.
+
+**None of these three recipes passed all seeds.** In [compressed-pair scans](frontier_compression.csv) using the [fixed midpoint protocol](STABILITY_RESULTS.md#full-potential-scans), the low-weight 12-frame model reversed O–O at 1.2 Å for seed 44. At weight 0.15 there were three inward points across seeds 43–44. With 48 frames, seed 42 was inward at 0.9, 1.0 and 1.2 Å (−26.43 eV/Å at 1.0). All 63 compressed Ti–O points were outward. No force labels were inferred from these scans.
+
+[Small-cell checks](frontier_specialist_md.csv): each model used velocity seed 42; training seed 42 also used velocities 43 and 44. The 12-frame, low-weight seed 43 failed nominal stress parity (1.0943×10⁻⁷ vs 10⁻⁷ eV/Å³). Its dynamics are diagnostic only. At 1 fs, 0/15 Verlet and 15/15 2MN starts met the peak limit. All heating minima exceeded 1.39 Å; heating alone missed the inward-force failures. The two seed-42 12-frame checkpoints passed both sampled compression and numerical checks but **not** small-cell Verlet.
+
+Reproduce from the [teacher and replay commands](STABILITY_RESULTS.md#reproduction) with `z=2`, adding `--k2 5 --lmax-z 8=3 --lmax-z 22=4 --lmax-z 38=2` to both stages. Use the same seed as the joint parent. For the specialist replace the QE-stage command with the following; use `count=12; batch=4` or `count=48; batch=6`. Start from the teacher EMA, **not** from a 26-epoch final. `cfg` below is the original specialist array with those K5 and element settings; omit its `--batch 4` entry.
+
+```bash
+"$t" "${cfg[@]}" --batch "$batch" --soap-refresh 10 --train-head "dft=$qe/train.xyz" \
+  --train-head "teacher=$hot/melt$count.xyz" --valid-head "dft=$qe/valid.xyz" \
+  --head-weight teacher=0.0375 --init-trunk "$out/teacher.loupf" \
+  --init-head dft=teacher --init-head teacher=teacher --epochs 208 --eval-every 208 \
+  --timing --save-ckpt "$out/final.loupf"
+```
+
+### What the dynamics show
+
+**Target-size result:** [5,000-atom STO](frontier_sto5k.csv), 10 ps, 1 fs, 300 K initial. Seven of seven Verlet runs passed: joint 24 (MatPES head) 0.00674–0.00817, 48-frame QE 0.00898–0.01005 and 12-frame QE 0.00902 meV/atom peak. The first two vary velocity seeds 42–44 and the third uses 42, all with **training seed 42**. Median wall costs on RTX 4000 Ada were 173.72, 172.47 and 172.62 ns/atom-step, excluding initialization. Two additional seed-42 2MN runs passed. A cell average over 5,000 atoms can hide local errors; neither this nor a stable ambient trajectory certifies compressed or small cells.
+
+The two original starts are not relaxed crystals. Their DFT component force RMS is 911 and 1,423 meV/Å. [Matched native MACE controls](frontier_reference_md.csv) used the same masses, momenta, positions and 1 fs Verlet steps. MatPES PBE on Si₁₂O₄ and OMAT-0 medium on Cd₄Se₁₂ also heated to 1,897 and 1,785 K, releasing 3.10 and 2.88 eV/cell of potential energy. Both failed the peak gate (0.584 and 0.096 meV/atom). Heating alone is not evidence of numerical energy creation. These comparisons do **not** waive the failures.
+
+[Four additional starts](frontier_lower_force_md.csv) used the two lowest DFT force RMS records with different reduced formulas per dev set, before running the student (8–48 atoms, 3D periodic, nearest distance 1.15–3.5 Å, 6–60 Å³/atom, mass ≥10 u). No equilibration. Three passed Verlet, all four passed 2MN. Na₃AsCl₆ failed Verlet (0.02733); both OMat24 cells moved substantially even on energy-conserving runs.
+
+On STO frame 0, [permutation, wrapped translation, replication and skin checks](frontier_invariance.csv) for the joint-24 MatPES head and 48-frame QE specialist gave maximum force-component changes below 3×10⁻⁶ eV/Å. These were independent neighbor-list builds, not a comparison of dynamic rebuild histories.
+
 ### Reproduce joint training
 
 Use the original 131,072/512 splits for each corpus, not the extension. `screen` rows used an experimental trainer based on `0fe3cd9`; `native` rows used `e7db058` before the compact Jacobi optimization. Scores are **final EMA**, never a pooled best substituted for head-specific results. Times repeat across heads, not additive. The trainer prints epoch time to 0.01 ms; `train_s` is that time multiplied by epochs. Checkpoint hashes identify archived runs, not a bitwise reproducibility guarantee.

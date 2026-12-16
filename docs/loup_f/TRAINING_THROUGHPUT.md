@@ -6,6 +6,19 @@ On a strictly idle RTX 4000 Ada, the compact Jacobi specialization (`dfe9a4f`) r
 
 All 25 warm/cold solver comparisons matched bitwise. Integrated gradient relative L2 A/A vs A/B was 1.25e−6 vs 1.39e−6 and 8.06e−7 vs 8.18e−7. Maximum nominal/close force difference was 2.39e−7 eV/Å or smaller. Optimization does not make the entire training trajectory deterministic. See [the two-head runs](PRETRAINING_LONG.md#joint-k5-one-trunk-two-dft-heads) for actual time to accuracy on different schedules. Those fits predate this change; do not compound speed ratios.
 
+## Joint K5 whole-step cost
+
+[36 individual runs](frontier_timings.csv) on RTX 4000 Ada (130 W cap); the same `dfe9a4f` native binary, MatPES head, EMA seed 42, STO QE validation frame 0 tiled 5³ / 10³ / 20³. Median of three strict-idle runs per cell in **ns/atom-step**, 1 fs NVE, 300 K initial, 0.5 Å skin, graph on. Wall time from step zero through final output includes rebuilds, integration, forces, energy, virial and diagnostics, not initialization. All measurements ≥4.4 s. These are absolute rates for two different trained checkpoints, not a kernel speedup comparison.
+
+| Model / new full forces per step | 5,000 atoms | 40,000 | 320,000 |
+|---|---:|---:|---:|
+| Joint 12 / Verlet (1) | 174.87 | 160.03 | 158.57 |
+| Joint 24 / Verlet (1) | 175.76 | 160.75 | 158.49 |
+| Joint 12 / 2MN (2) | 340.66 | 315.39 | 311.86 |
+| Joint 24 / 2MN (2) | 342.49 | 316.62 | 312.70 |
+
+All of these timing trajectories report `NOT_10PS`. Do not infer a 10 ps pass or an A100 rate from them.
+
 ## Earlier direct K4 passes
 
 **The second optimization pass cut training time per update by about half versus `67bbd59`**, to 0.8145 ms on MatPES and 0.6971 ms on OMat24. These are measurements of direct V4 training on RTX 4000 Ada, not projections for a full corpus, joint training, other GPUs or MD.
