@@ -97,7 +97,9 @@ requires matching modes. These switches do not change the cutoffs.
 energy readout to shared S1-B, regime 1, P14 with an arithmetic or product
 switch. Use `2` for displacement divided by the cutoff instead of unit
 vectors, or `3` to suppress scalar/vector conversion but retain like-to-like
-messages. The default `0` keeps the original model and checkpoint bytes.
+messages. Mode `4` uses unit directions with a smooth bound on each summed
+scalar/vector channel before site readout. The default `0` keeps the
+original model and checkpoint bytes.
 The new modes use LOUPFV9 and are incompatible with private experts, the
 overlap bank, extra Gaunt features, pair context, collective or tail terms.
 See [equations and controls](../../docs/loup_f/ARCHITECTURE.md#second-message-pass-p14-v9).
@@ -111,6 +113,22 @@ distinct frames; `N` must be positive and cannot exceed the pool size.
 The optimization schedule uses `ceil(N / batch)` steps per epoch. E0,
 standardization and the reported train RMSE still use the full TRAIN set.
 Omit the flag for full epochs.
+
+`--balance-low NAME=N` requires an explicit epoch budget. Draw that whole
+TRAIN head once and replay N different frames from it, each with at least
+half its sites below 0.5 eV/Å in reference force **norm**. Optional
+`--protect-tail OTHER=K` guarantees inclusion of the last K frames of a
+different TRAIN head (in input order, across files). Fill the remaining
+slots without replacement from the other frames, then shuffle. The budget
+cannot exceed the unduplicated training population. Infeasible quotas,
+absent heads and missing reference forces on the replay head are errors.
+The trainer logs eligibility and an order hash for matching seeds. This
+changes only draws, not the energy baselines, loss weights, geometry lists
+or validation set. For the 4,096-frame OMat24 append, for example:
+
+```sh
+--epoch-samples 262144 --balance-low matpes=8192 --protect-tail omat24=4096
+```
 
 `--private-width 16` requires `--H1 64`: evaluate 48 common columns and the
 central element's 16 private columns. No learned gate, neighbor routing, or

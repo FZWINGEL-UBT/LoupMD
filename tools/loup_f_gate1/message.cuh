@@ -4,10 +4,12 @@
 // Two channels use the P14 site's learned packets and the four pair filters.
 // The only mutable tape is the 8-component sum, overwritten by its adjoint.
 
+__device__ __forceinline__ bool message_unit(int mode) { return mode==1 || mode==4; }
+
 template<class T>
 __device__ __forceinline__ T message_direction(int mode, T r2, typename ScalarOf<T>::type inv_rc) {
     // Mode 3 removes just directional transport, retaining both even channels.
-    return mode == 1 ? num_rsqrt(r2) : mode == 2 ? T(inv_rc) : T(0);
+    return message_unit(mode) ? num_rsqrt(r2) : mode == 2 ? T(inv_rc) : T(0);
 }
 
 template<class T>
@@ -68,7 +70,7 @@ __device__ __forceinline__ void message_geometry_grad(bool unit, T inv, const T*
 // At initialization z-s is m_s + (|v+m_v|²-|v|²)/2. Subtract the unmessaged
 // readout so an isolated site has exactly zero change, including its gradients.
 template<bool Reverse, class T>
-__device__ __forceinline__ T message_site(const typename ScalarOf<T>::type* p,
+__device__ __forceinline__ T message_site(int mode, const typename ScalarOf<T>::type* p,
         const T* x, T w, T* m, T he, T* hx, T* hw, typename ScalarOf<T>::type* gp) {
     using R=typename ScalarOf<T>::type;
     constexpr R norm=R(0.25); // fixed 1/sqrt(16), no discrete degree at the cutoff
@@ -83,6 +85,17 @@ __device__ __forceinline__ T message_site(const typename ScalarOf<T>::type* p,
             dot+=v[a]*x[3+3*k+a];
             sq+=v[a]*v[a];
         }
+        // Smooth per-channel bound after summation. Keep the small-signal
+        // Jacobian and the zero-neighbor limit; do not divide by degree.
+        T gain(1);
+        if (mode==4) {
+            gain=num_rsqrt(T(1)+s*s+sq);
+            s*=gain;
+            dot*=gain;
+            sq*=gain*gain;
+            #pragma unroll
+            for (int a=0;a<3;++a) v[a]*=gain;
+        }
         T z=x[k]+b[0]*s+b[1]*dot+b[2]*sq;
         T y,dy,y0,dy0;
         num_silu_and_der(z,y,dy);
@@ -91,11 +104,16 @@ __device__ __forceinline__ T message_site(const typename ScalarOf<T>::type* p,
         if constexpr (Reverse) {
             T hy=he*w*b[3], hz=hy*dy;
             hx[k]+=hy*(dy-dy0);
-            m[4*k]=hz*(norm*b[0]);
+            // y = gain * (s,v); dy/d(s,v) = gain * (I - y y^T).
+            // Preserve the projection term in both primal and dual reverse.
+            T proj(0);
+            if (mode==4) proj=b[0]*s+b[1]*dot+R(2)*b[2]*sq;
+            m[4*k]=mode==4 ? norm*hz*gain*(b[0]-s*proj) : hz*(norm*b[0]);
             #pragma unroll
             for (int a=0;a<3;++a) {
                 hx[3+3*k+a]+=hz*b[1]*v[a];
-                m[4*k+1+a]=norm*hz*(b[1]*x[3+3*k+a]+R(2)*b[2]*v[a]);
+                T dv=b[1]*x[3+3*k+a]+R(2)*b[2]*v[a];
+                m[4*k+1+a]=norm*hz*(mode==4 ? gain*(dv-v[a]*proj) : dv);
             }
             if constexpr (!std::is_same_v<T,R>) {
                 atomic_add_pgrad(gp+4*k, hz*s);
@@ -142,7 +160,7 @@ __global__ void k_message_edges(LoupFConfig cfg, int n, const int* left, const i
         }
         if constexpr (std::is_same_v<T,R>) {
             R g[3];
-            message_geometry_grad(cfg.message_pass==1,inv,d,u,df,hf,hu,g);
+            message_geometry_grad(message_unit(cfg.message_pass),inv,d,u,df,hf,hu,g);
             #pragma unroll
             for (int a=0;a<3;++a) {
                 atomic_add_real(force+3*i+a,g[a]);
@@ -159,12 +177,12 @@ __global__ void k_message_edges(LoupFConfig cfg, int n, const int* left, const i
 }
 
 template<class T, bool Reverse, class R>
-__global__ void k_message_sites(int n, const int* sp, const int* frame, const R* p, const T* x,
+__global__ void k_message_sites(int n, int mode, const int* sp, const int* frame, const R* p, const T* x,
         const T* w, T* tape, const T* he, T* energy, T* hx, T* hw, R* gp) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if (i>=n) return;
     int b=frame[i], off=8*sp[i];
-    T e=message_site<Reverse>(p+off,x+16*i,w[i],tape+8*i,Reverse ? he[b] : T(0),
+    T e=message_site<Reverse>(mode,p+off,x+16*i,w[i],tape+8*i,Reverse ? he[b] : T(0),
                               Reverse ? hx+16*i : nullptr,Reverse ? hw+i : nullptr,gp ? gp+off : nullptr);
     if (energy) atomic_add_num(energy+b,e);
 }
@@ -181,7 +199,7 @@ void run_messages(const LoupFConfig& c, const DevBatch<R>& b, const R* p, const 
             b.e2_d,b.atom_sp,p,tangent,strain,x,tape,hx,force,virial,gp);
     };
     edges(std::false_type{});
-    k_message_sites<T,Reverse,R><<<(b.N+127)/128,128>>>(b.N,b.atom_sp,b.atom_fr,p+c.message_offset(),
+    k_message_sites<T,Reverse,R><<<(b.N+127)/128,128>>>(b.N,c.message_pass,b.atom_sp,b.atom_fr,p+c.message_offset(),
         x,w,tape,he,energy,hx,hw,gp ? gp+c.message_offset() : nullptr);
     if constexpr (Reverse) edges(std::true_type{});
 }

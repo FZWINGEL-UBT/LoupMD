@@ -160,7 +160,7 @@ struct LoupFConfig {
     alignas(double) int message_pass = 0;
     int message_offset() const { return off.total-8*S; }
     bool valid_message_pass() const {
-        return message_pass >= 1 && message_pass <= 3 && s1_kind == 1 && s1_regime == 1 &&
+        return message_pass >= 1 && message_pass <= 4 && s1_kind == 1 && s1_regime == 1 &&
                p_dim == 14 && (sw_mode == SW_ARITH || sw_mode == SW_PROD) && !coll_on && !tail_k &&
                !private_width && !overlap_bank && !extra_gaunt && !pair_context;
     }

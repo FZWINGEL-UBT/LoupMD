@@ -213,6 +213,16 @@ $(I-uu^\top)/|d|$. Mode 3 removes only the direction-dependent conversions,
 not all vector information. The bank and the earlier pair-context ablations
 are separate, mutually exclusive experiments.
 
+**Conditioned unit messages (`--message-pass 4`).** Keep the same filters,
+unit directions and coefficients as mode 1. Before forming $z_i$, map each
+summed four-vector $t=(m_i,q_i)$ to $y=g t$, with
+$g=(1+t^\top t)^{-1/2}$. Its norm is below one and the map is equivariant
+with identity derivative at zero. Reverse uses $g(I-yy^\top)$, including
+the scalar/vector cross terms and their tangents for force and stress
+training. This limits the quadratic message contribution without a
+discontinuous coordination count or force clipping. It does not bound
+the whole energy Hessian or guarantee finite-step energy conservation.
+
 #### Optional second-stage context (P14, V8)
 
 Let $s_{ik},v_{ik}$ be scalar and vector channels of the normalized

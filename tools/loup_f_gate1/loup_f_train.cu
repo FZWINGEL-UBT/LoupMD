@@ -935,6 +935,7 @@ static int run_all_gradchecks() {
         {"S1-B message unit",         1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 1},
         {"S1-B message raw",          1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 2},
         {"S1-B message even",         1, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 3},
+        {"S1-B message bounded",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 4},
         {"S1-C RegB-Fact P16 prod+c", 2, 2, 16, SW_PROD,  1, 6, 0, 1},
         {"S1-A RegB-Fact P14 arith",  0, 2, 14, SW_ARITH, 1, 0, 0, 1},
         {"S1-B RegA S1-only+tail",    1, 0,  0, SW_NONE,  0, 6, 1, 1},
@@ -969,6 +970,8 @@ struct TrainOpts {
     double pair_noise = 1.0;
     int epochs = 30;
     int epoch_samples = 0; // 0 uses all available training frames
+    std::string low_head, tail_head;
+    int replay = 0, protect = 0;
     int batch_size = 4;
     int eval_every = 0; // 0 -> auto (~5 prints)
     double lr = 1e-2;
@@ -1021,8 +1024,10 @@ static void print_usage(FILE* out) {
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
-        "  --message-pass 0|1|2|3           P14: off, unit direction, d/rc2, even channels only.\n"
-        "  --epoch-samples N                Draw N TRAIN frames per epoch without replacement (default all).\n"
+        "  --message-pass 0|1|2|3|4         P14: off, unit, d/rc2, even only, unit with bounded messages.\n"
+        "  --epoch-samples N                TRAIN draws per epoch (default all, no replay unless requested).\n"
+        "  --balance-low NAME=N             Include all NAME, replay N distinct frames with >=half |F| <0.5 eV/A.\n"
+        "  --protect-tail NAME=N            With --balance-low, include the last N frames of another TRAIN head.\n"
         "Training:\n"
         "  --epochs N  --batch N  --eval-every N  --lr X  --lr-final X  --beta1 X  --beta2 X  --ema X\n"
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
@@ -1149,6 +1154,14 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--pair-context") { if (!mark("pair-context")) return false; if (!take_int(opt.cfg.pair_context)) return false; }
         else if (a == "--message-pass") { if (!mark("message-pass")) return false; if (!take_int(opt.cfg.message_pass)) return false; }
         else if (a == "--epoch-samples") { if (!mark("epoch-samples")) return false; if (!take_int(opt.epoch_samples)) return false; }
+        else if (a == "--balance-low" || a == "--protect-tail") {
+            if (!mark(a.c_str()+2)) return false;
+            const bool low = a == "--balance-low";
+            std::string value;
+            int& n = low ? opt.replay : opt.protect;
+            if (!take_named(low ? opt.low_head : opt.tail_head, value)) return false;
+            if (!parse_strict_int(value,n) || n<=0) return fail(a + " requires NAME=positive_count");
+        }
         else if (a == "--freeze-s1") { if (!mark("freeze-s1")) return false; if (!take_int(opt.cfg.freeze_s1)) return false; }
         else if (a == "--epochs") { if (!mark("epochs")) return false; if (!take_int(opt.epochs)) return false; }
         else if (a == "--batch") { if (!mark("batch")) return false; if (!take_int(opt.batch_size)) return false; }
@@ -1237,7 +1250,11 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.pair_context && !c.valid_pair_context())
         return fail("--pair-context must be 0..3 (nonzero requires P14, shared W1 and no extra Gaunt features)");
     if (c.message_pass && !c.valid_message_pass())
-        return fail("--message-pass must be 0..3 (requires shared S1-B Reg1 P14, switch, no pair context, extra inputs, collective or tail)");
+        return fail("--message-pass must be 0..4 (nonzero requires shared S1-B Reg1 P14, switch, no pair context, extra inputs, collective or tail)");
+    if (opt.protect && (!opt.replay || opt.low_head == opt.tail_head))
+        return fail("--protect-tail needs --balance-low on a different TRAIN head");
+    if (opt.replay && !has("epoch-samples"))
+        return fail("--balance-low needs an explicit --epoch-samples budget");
     if (has("epoch-samples") && opt.epoch_samples <= 0)
         return fail("--epoch-samples must be positive");
     if (has("scale") && !(std::isfinite(opt.scale_override) && opt.scale_override > 0.0))
@@ -1292,7 +1309,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
             return fail("--load-ckpt evaluation mode does not accept --train-head (pass an explicit --epochs N>0 to resume training from the checkpoint)");
         if (has("save-ckpt") || has("save-best"))
             return fail("--save-ckpt/--save-best are not allowed in --load-ckpt evaluation mode (evaluation never writes checkpoints)");
-        static const char* kTrain[] = {"freeze-s1","batch","epoch-samples","eval-every","lr","lr-final","beta1","beta2","ema",
+        static const char* kTrain[] = {"freeze-s1","batch","epoch-samples","balance-low","protect-tail","eval-every","lr","lr-final","beta1","beta2","ema",
                                        "soap-lr-mult","soap-refresh","wd","wE","wF","wS"};
         for (const char* f : kTrain)
             if (has(f)) return fail(std::string("--") + f + " is a training flag and is not allowed in --load-ckpt evaluation mode");
@@ -1339,6 +1356,66 @@ static bool path_exists(const std::string& p) {
 }
 
 // ============================================================================
+// Shuffle only indices; fitting E0, scales, evaluation and checkpoint
+// vocabulary always use the original (unduplicated) TRAIN population.
+static void shuffle_indices(std::vector<int>& ids, Rng64& rng) {
+    for (int i=int(ids.size())-1; i>0; --i)
+        std::swap(ids[i], ids[int(rng.next() % uint64_t(i+1))]);
+}
+
+struct BalancedDraw {
+    std::vector<int> fixed, low, pool;
+    int replay = 0, other = 0;
+
+    bool prepare(const std::vector<Frame>& frames, const TrainOpts& opt, std::string& err) {
+        auto fail = [&](const char* text) { err=text; return false; };
+        // Walk backwards so the protected suffix is relative to that head,
+        // even with multiple files or unrelated heads later in the input.
+        int remaining=opt.protect;
+        for (int i=int(frames.size())-1; i>=0; --i) {
+            const Frame& f=frames[i];
+            if (f.head_name==opt.low_head) {
+                if (!f.has_F) return fail("--balance-low requires reference forces on every frame of that head");
+                fixed.push_back(i);
+                int quiet=0;
+                for (int a=0;a<f.n;++a) {
+                    const double* v=&f.F[3*a];
+                    quiet += v[0]*v[0]+v[1]*v[1]+v[2]*v[2] < 0.25;
+                }
+                if (2*quiet>=f.n) low.push_back(i);
+            } else if (remaining && f.head_name==opt.tail_head) {
+                fixed.push_back(i);
+                --remaining;
+            } else pool.push_back(i);
+        }
+        if (remaining) return fail("--protect-tail exceeds frames for that TRAIN head");
+        if (size_t(opt.replay)>low.size()) return fail("--balance-low exceeds eligible low-force TRAIN frames");
+        if (fixed.size()+opt.replay>size_t(opt.epoch_samples))
+            return fail("--epoch-samples cannot cover the full balanced head, replay and protected tail");
+        replay=opt.replay;
+        other=opt.epoch_samples-int(fixed.size())-replay;
+        // Preserve the input order of required frames before permutation.
+        std::reverse(fixed.begin(),fixed.end());
+        std::printf("[Balance] low_head=%s base=%zu eligible=%zu replay=%d tail_head=%s protected=%d other=%d\n",
+                    opt.low_head.c_str(),fixed.size()-opt.protect,low.size(),replay,
+                    opt.protect ? opt.tail_head.c_str() : "-",opt.protect,other);
+        return true;
+    }
+
+    void draw(std::vector<int>& order, Rng64& rng) {
+        shuffle_indices(low,rng);
+        shuffle_indices(pool,rng);
+        order.clear();
+        // Take ordinary draws from the right: appending K protected frames
+        // displaces exactly K slots, without moving any other observation.
+        order.insert(order.end(),low.begin(),low.begin()+replay);
+        order.insert(order.end(),fixed.begin(),fixed.end());
+        order.insert(order.end(),pool.end()-other,pool.end());
+        shuffle_indices(order,rng);
+    }
+};
+
+// ============================================================================
 // 3b. Targeted regressions (--selftest): CLI strictness, extxyz malformed /
 //     unwrapped handling, exactly-once head x frame weighting, nontrivial
 //     head-order + species-order checkpoint transfer, freeze-S1 identity with
@@ -1355,6 +1432,60 @@ static bool run_gate1_selftests_impl() {
         all_ok = all_ok && ok;
     };
 
+    {
+        // Noncontiguous heads, vector-norm threshold, odd-sized frames and
+        // an exact-fit budget. Only frame 1 may be sampled twice.
+        std::vector<Frame> frames(6);
+        for (int i=0;i<6;++i) {
+            Frame& f=frames[i];
+            f.head_name=i==1 || i==3 ? "quiet" : i==5 ? "extra" : "tail";
+            f.n=3; f.has_F=true; f.F={0.3,0.3,0.3, 0.5,0,0, 0,0,0};
+        }
+        frames[1].F[3]=0.49;
+        TrainOpts o;
+        o.low_head="quiet"; o.tail_head="tail"; o.replay=1; o.protect=2; o.epoch_samples=5;
+        std::string e;
+        BalancedDraw plan;
+        bool ok=plan.prepare(frames,o,e);
+        if (ok) {
+            Rng64 rng(41);
+            std::vector<int> order;
+            plan.draw(order,rng);
+            std::sort(order.begin(),order.end());
+            ok=order==std::vector<int>({1,1,2,3,4});
+        }
+        report("sampling: protected suffix and distinct low-frame replay",ok);
+        o.epoch_samples=6;
+        BalancedDraw old, extended;
+        bool matched=old.prepare(frames,o,e);
+        auto fuller=frames;
+        fuller.push_back(frames[4]);
+        ++o.protect;
+        matched=matched && extended.prepare(fuller,o,e);
+        if (matched) {
+            Rng64 a(42),b(42);
+            std::vector<int> before,after;
+            for (int ep=0;ep<3;++ep) {
+                old.draw(before,a);
+                extended.draw(after,b);
+                int changes=0;
+                for (int i=0;i<6;++i) {
+                    if (before[i]==after[i]) continue;
+                    ++changes;
+                    matched=matched && after[i]==6 && (before[i]==0 || before[i]==5);
+                }
+                matched=matched && changes==1;
+            }
+        }
+        report("sampling: appending one donor displaces one ordinary draw",matched);
+        --o.protect;
+        o.epoch_samples=4;
+        report("sampling: reject impossible coverage", !BalancedDraw{}.prepare(frames,o,e));
+        o.epoch_samples=6; o.replay=2;
+        report("sampling: reject insufficient eligible frames", !BalancedDraw{}.prepare(frames,o,e));
+        o.replay=1; frames[3].has_F=false;
+        report("sampling: reject missing force labels", !BalancedDraw{}.prepare(frames,o,e));
+    }
     // ---- 1. CLI parser/validator ----
     {
         auto try_parse = [](std::vector<std::string> args, TrainOpts& o, std::string& e) -> bool {
@@ -2161,6 +2292,15 @@ int main(int argc, char** argv) {
         apply_lmax_overrides(vocab, opt.lmax_overrides);
     }
 
+    BalancedDraw balanced;
+    if (size_t(opt.epoch_samples) > train_frames.size()) {
+        std::fprintf(stderr,"error: --epoch-samples exceeds available TRAIN frames (%zu)\n",train_frames.size());
+        return 1;
+    }
+    if (opt.replay && !balanced.prepare(train_frames,opt,err)) {
+        std::fprintf(stderr,"error: %s\n",err.c_str()); return 1;
+    }
+
     const ZblTable core(geom.zbl_on,vocab);
     auto prep_list = [&](std::vector<Frame>& fl) {
         for (auto& f : fl) {
@@ -2171,11 +2311,6 @@ int main(int argc, char** argv) {
     prep_list(train_frames);
     prep_list(valid_frames);
     prep_list(test_frames);
-
-    if (size_t(opt.epoch_samples) > train_frames.size()) {
-        std::fprintf(stderr,"error: --epoch-samples exceeds available TRAIN frames (%zu)\n",train_frames.size());
-        return 1;
-    }
 
     // Label contract (null/unlabelled data rejected; valid/test always need forces)
     if (!train_frames.empty() &&
@@ -2307,8 +2442,12 @@ int main(int argc, char** argv) {
     int best_ep = 0;
 
     if (!load_eval) {
-        std::vector<int> order(train_frames.size());
-        for (size_t i = 0; i < order.size(); ++i) order[i] = (int)i;
+        std::vector<int> order;
+        if (opt.replay) order.reserve(opt.epoch_samples);
+        else {
+            order.resize(train_frames.size());
+            for (size_t i=0; i<order.size(); ++i) order[i]=int(i);
+        }
         Rng64 shuf_rng(opt.seed + 777);
         double* d_ep_loss = nullptr;
         LFG1_CUDA_CHECK(cudaMalloc(&d_ep_loss, sizeof(double)));
@@ -2332,8 +2471,12 @@ int main(int argc, char** argv) {
         auto train_start = t0;
         double train_only_sec = 0.0;
         for (int ep = 1; ep <= opt.epochs; ++ep) {
-            for (int i = (int)order.size() - 1; i > 0; --i)
-                std::swap(order[i], order[(int)(shuf_rng.next() % (uint64_t)(i + 1))]);
+            if (opt.replay) {
+                balanced.draw(order,shuf_rng);
+                uint64_t hash=14695981039346656037ULL;
+                for (int idx:order) hash=(hash^uint64_t(idx))*1099511628211ULL;
+                std::printf("[Draw] epoch=%d hash=%016llx\n",ep,(unsigned long long)hash);
+            } else shuffle_indices(order,shuf_rng);
             LFG1_CUDA_CHECK(cudaMemsetAsync(d_ep_loss, 0, sizeof(double)));
             for (int b0 = 0; b0 < samples; b0 += opt.batch_size) {
                 int b1 = std::min(samples, b0 + opt.batch_size);

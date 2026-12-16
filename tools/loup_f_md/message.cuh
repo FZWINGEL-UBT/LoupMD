@@ -31,7 +31,7 @@ __global__ void message_gather(int n, int mode, Geometry geo, const int* row, co
         } else {
             float hu[3]={},hf[4],g[3];
             message_pull<false,float>(x+16*j,u,f,tape+8*i,nullptr,hf,hu);
-            message_geometry_grad(mode==1,inv,d,u,df,hf,hu,g);
+            message_geometry_grad(message_unit(mode),inv,d,u,df,hf,hu,g);
             // Sum dE_i/d(strain) once. The j row will contribute dE_j.
             vir[0]+=g[0]*d[0]; vir[1]+=g[1]*d[1]; vir[2]+=g[2]*d[2];
             vir[3]+=g[0]*d[1]; vir[4]+=g[0]*d[2]; vir[5]+=g[1]*d[2];
@@ -40,7 +40,7 @@ __global__ void message_gather(int n, int mode, Geometry geo, const int* row, co
             // For E_j the displacement is -d, hence add its radial term
             // and subtract its projected direction derivative.
             float dr[3]={-d[0],-d[1],-d[2]};
-            message_geometry_grad(mode==1,inv,dr,rev,df,hf,hur,gr);
+            message_geometry_grad(message_unit(mode),inv,dr,rev,df,hf,hur,gr);
             #pragma unroll
             for (int a=0;a<3;++a) F[a]+=g[a]-gr[a];
         }
@@ -49,7 +49,7 @@ __global__ void message_gather(int n, int mode, Geometry geo, const int* row, co
     for (int a=0;a<8;++a) accum[a]=message_sum(accum[a]);
     if constexpr (!Reverse) {
         if (!lane) {
-            energy[i]+=message_site<true>(p+8*sp[i],x+16*i,w[i],accum,1.f,hx+16*i,hw+i,nullptr);
+            energy[i]+=message_site<true>(mode,p+8*sp[i],x+16*i,w[i],accum,1.f,hx+16*i,hw+i,nullptr);
             #pragma unroll
             for (int a=0;a<8;++a) tape[8*i+a]=accum[a];
         }
