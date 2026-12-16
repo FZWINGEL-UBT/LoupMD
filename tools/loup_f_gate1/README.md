@@ -74,6 +74,14 @@ Training: `--epochs N --batch N --eval-every N --lr X --lr-final X --beta1 X --b
 (defaults: epochs 30, batch 4, lr 1e-2→1e-4 cosine+warmup, β=0.995/0.995 SOAP, ema 0.98,
 wE/wF/wS = 1/20/5, seed 42).
 
+For a fresh `--s1-regime 1` fit, `--pair-noise 0.1` starts the two stages'
+radial pair gates near a common positive value. A fraction `p` in [0,1]
+initializes each gate as `0.5 * (sqrt(1 - p*p) + p * N(0,1))`. The default
+`1` keeps independent zero-mean draws. At `0` the initial gates are identical
+but still learn independently. The same seed gives the same other weights;
+input statistics are fitted after initialization. This is not a checkpoint
+setting: omit the flag for resume, evaluation and trunk transfer.
+
 ## Conservative short-range core
 
 `--zbl 0` disables the core. `--zbl 1` (default) retains the legacy switch ending at

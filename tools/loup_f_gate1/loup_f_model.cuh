@@ -2610,7 +2610,7 @@ public:
         k_fill_ones<Real><<<(cap_B + 127) / 128, 128>>>(d_hatE_r, cap_B);
     }
 
-    void init(const LoupFConfig& c, const Vocab& v, uint64_t seed) {
+    void init(const LoupFConfig& c, const Vocab& v, uint64_t seed, double pair_noise = 1.0) {
         destroy();
         cfg = c;
         vocab = v;
@@ -2629,12 +2629,21 @@ public:
         auto fill = [&](int off, int cnt, double sc) {
             for (int k = 0; k < cnt; ++k) hP[off + k] = Real(rng.normal() * sc);
         };
+        // Start rare pairs near a shared radial filter, without tying their updates.
+        // Keep E[g²]=1/4 and consume the same random draws even at zero noise.
+        auto pair_gates = [&](int off, int channels) {
+            const double center = 0.5 * std::sqrt(1.0 - pair_noise * pair_noise);
+            for (int k = 0; k < cfg.n_pairs * channels; ++k) {
+                const Real g = Real(0.5 * rng.normal());
+                hP[off + k] = Real(center + pair_noise * g);
+            }
+        };
         if (cfg.s1_regime == 0) {
             fill(cfg.off.W_rad1, cfg.n_pairs * cfg.RTOT * G1_NB, 0.25);
         } else {
             fill(cfg.off.W_basis1, G1_N_BASIS1 * G1_NB, 0.30);
             fill(cfg.off.M_mix1, cfg.RTOT * G1_N_BASIS1, 1.0 / std::sqrt((double)G1_N_BASIS1));
-            if (cfg.s1_regime == 1) fill(cfg.off.G_pair1, cfg.n_pairs * G1_N_BASIS1, 0.5);
+            if (cfg.s1_regime == 1) pair_gates(cfg.off.G_pair1, G1_N_BASIS1);
             else                    fill(cfg.off.psi1, cfg.S * G1_RANK_FACT * G1_N_BASIS1, 0.65);
         }
         for (int s = 0; s < cfg.S; ++s)
@@ -2669,7 +2678,7 @@ public:
             if (cfg.s1_regime == 0) fill(cfg.off.W_rad2, cfg.n_pairs * 4 * G1_NB, 0.25);
             else {
                 fill(cfg.off.W_basis2, 4 * G1_NB, 0.30);
-                if (cfg.s1_regime == 1) fill(cfg.off.G_pair2, cfg.n_pairs * 4, 0.5);
+                if (cfg.s1_regime == 1) pair_gates(cfg.off.G_pair2, 4);
                 else                    fill(cfg.off.psi2, cfg.S * G1_RANK_FACT * 4, 0.65);
             }
             if (cfg.coll_on) {

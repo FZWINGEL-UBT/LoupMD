@@ -891,6 +891,7 @@ struct TrainOpts {
 
     LoupFConfig cfg{};
     double scale_override = -1.0; // <= 0 -> auto = train force RMS
+    double pair_noise = 1.0;
     int epochs = 30;
     int batch_size = 4;
     int eval_every = 0; // 0 -> auto (~5 prints)
@@ -943,6 +944,7 @@ static void print_usage(FILE* out) {
         "Training:\n"
         "  --epochs N  --batch N  --eval-every N  --lr X  --lr-final X  --beta1 X  --beta2 X  --ema X\n"
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
+        "  --pair-noise X    Fresh --s1-regime 1 only: pair gate noise fraction [0,1] (default 1)\n"
         "Hybrid protocol (exact commands + caveats in README.md):\n"
         "  Stage A: --train-head teacher=<file> ... --valid-head teacher=<file> ... --save-ckpt stageA.loupf\n"
         "  Stage B: --train-head dft=<file> --valid-head dft=<file> --init-trunk stageA.loupf --init-head dft=teacher\n"
@@ -1052,6 +1054,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--warp1") { if (!mark("warp1")) return false; if (!take_double(opt.cfg.warp1)) return false; }
         else if (a == "--warp2") { if (!mark("warp2")) return false; if (!take_double(opt.cfg.warp2)) return false; }
         else if (a == "--scale") { if (!mark("scale")) return false; if (!take_double(opt.scale_override)) return false; }
+        else if (a == "--pair-noise") { if (!mark("pair-noise")) return false; if (!take_double(opt.pair_noise)) return false; }
         else if (a == "--zbl") { if (!mark("zbl")) return false; if (!take_int(opt.cfg.zbl_on)) return false; }
         else if (a == "--rc1") { if (!mark("rc1")) return false; if (!take_double(opt.cfg.rc1)) return false; }
         else if (a == "--rc2") { if (!mark("rc2")) return false; if (!take_double(opt.cfg.rc2)) return false; }
@@ -1139,6 +1142,12 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.H_exp < 1) return fail("--H-exp must be >= 1");
     if (has("scale") && !(std::isfinite(opt.scale_override) && opt.scale_override > 0.0))
         return fail("--scale must be finite and > 0");
+    if (has("pair-noise")) {
+        if (!opt.init_trunk.empty() || !opt.load_ckpt.empty() || c.s1_regime != 1)
+            return fail("--pair-noise requires fresh training with --s1-regime 1");
+        if (!(opt.pair_noise >= 0.0 && opt.pair_noise <= 1.0))
+            return fail("--pair-noise must be in [0,1]");
+    }
     if (opt.epochs < 0) return fail("--epochs must be >= 0");
     if (opt.epochs == 0 && opt.load_ckpt.empty())
         return fail("--epochs 0 is only valid for --load-ckpt evaluation (fresh training needs --epochs >= 1; --smoke defaults epochs)");
@@ -1272,6 +1281,10 @@ static bool run_gate1_selftests_impl() {
         report("cli: cfg flag with --load-ckpt rejected", !try_full({"--load-ckpt", "a.loupf", "--valid-head", "teacher=v.xyz", "--rc1", "5.0"}, e));
         report("cli: no core override on resume", !try_full({"--load-ckpt", "a.loupf", "--train-head", "teacher=t.xyz", "--epochs", "1", "--zbl", "2"}, e));
         report("cli: shifted core allowed for target refit", try_full({"--init-trunk", "a.loupf", "--train-head", "teacher=t.xyz", "--zbl", "2"}, e));
+        report("cli: pair noise cannot reinitialize transferred gates",
+               !try_full({"--init-trunk", "a.loupf", "--train-head", "teacher=t.xyz", "--s1-regime", "1", "--pair-noise", "0.1"}, e));
+        report("cli: pair noise cannot override checkpoint weights",
+               !try_full({"--load-ckpt", "a.loupf", "--valid-head", "teacher=v.xyz", "--pair-noise", "0.1"}, e));
         report("cli: --train-head in load-eval rejected", !try_full({"--load-ckpt", "a.loupf", "--train-head", "teacher=t.xyz", "--valid-head", "teacher=v.xyz"}, e));
         TrainOpts o;
         bool ok = try_parse({"--train-head", "teacher=a.xyz", "--train-head", "teacher=b.xyz",
@@ -1526,6 +1539,29 @@ static bool run_gate1_selftests_impl() {
         const std::string ckpt_path = "gate1_selftest_src.loupf";
         Vocab srcv = make_src_vocab();
         Vocab dstv = make_dst_vocab();
+        {
+            auto c = make_cfg(0);
+            c.s1_regime = 1;
+            LoupFModel<Real> m;
+            auto initialized = [&](double noise) {
+                m.init(c, srcv, 7ULL, noise);
+                std::vector<Real> p(m.cfg.off.total);
+                LFG1_CUDA_CHECK(cudaMemcpy(p.data(), m.d_P, p.size()*sizeof(Real), cudaMemcpyDeviceToHost));
+                return p;
+            };
+            const auto random = initialized(1.0);
+            const auto common = initialized(0.0);
+            const auto& o = m.cfg.off;
+            auto in_gate = [&](int i, int off, int width) {
+                return i >= off && i < off + m.cfg.n_pairs * width;
+            };
+            bool aligned = true;
+            for (int i = 0; i < o.total; ++i) {
+                bool gate = in_gate(i, o.G_pair1, G1_N_BASIS1) || in_gate(i, o.G_pair2, 4);
+                aligned &= common[i] == (gate ? Real(0.5) : random[i]);
+            }
+            report("zero pair noise aligns only radial gates, preserving seed stream", aligned);
+        }
         const int H1 = 8;
         std::vector<Real> src_W1, src_uhead_teacher, src_chi, src_tail;
         bool xfer_ok = false;
@@ -2040,7 +2076,9 @@ int main(int argc, char** argv) {
         if (opt.init_trunk.empty()) {
             model_cfg.scale = has_flag("scale") ? opt.scale_override : compute_train_force_rms(train_frames);
         }
-        model.init(model_cfg, vocab, opt.seed);
+        model.init(model_cfg, vocab, opt.seed, opt.pair_noise);
+        if (has_flag("pair-noise"))
+            std::printf("[Init] radial pair noise fraction %.9g\n", opt.pair_noise);
         if (!opt.init_trunk.empty()) {
             for (const auto& kv : opt.init_head_map) {
                 bool dst_present = false;
