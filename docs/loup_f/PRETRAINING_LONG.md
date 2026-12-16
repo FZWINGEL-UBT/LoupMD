@@ -1,6 +1,51 @@
-# Loup-F V4: when does longer training stop helping forces?
+# Loup-F V4: pretraining and checkpoint choice
 
-**Keep the epoch-60 checkpoints for a multi-seed comparison.** Both 100-epoch runs reached their lowest sampled validation force error at epoch 60. The last 163,840 updates reduced training error but did not improve validation forces. On MatPES they also raised validation stress error by 44%. This is a validation result, not an independent test or an MD qualification.
+## Joint K5: one trunk, two DFT heads
+
+**Use the 24-epoch joint recipe as a transfer starting point, not for production MD.** The representative is seed 42, EMA `4044f8688e0f…`; 43 and 44 are replications, not an ensemble. `matpes` and `omat24` select different labels and energy references in the **same** 83-element, 222,077-parameter checkpoint. The broad fit uses open DFT labels only. The hot teacher and small QE sets enter later, only for specialists.
+
+[49 fits, per-head metrics and checkpoint digests](frontier_fits.csv) · [Physics probes](frontier_md.csv) · [Training and MD timings](TRAINING_THROUGHPUT.md)
+
+Medians over seeds 42–44 on the existing 512-frame development sets. E/F/S = RMSE in meV/atom, meV/Å per Cartesian component, meV/Å³. Timings are measured on RTX 4000 Ada; the process includes input, validation and saving, not queueing. Both schedules use 98,304 optimizer updates. Larger batches reduce epoch time, **not** total time at equal update count.
+
+| K5 schedule (batch / SOAP refresh / stress weight) | MatPES PBE E/F/S | OMat24 E/F/S | Train s/epoch | Train s | Process s |
+|---|---|---|---:|---:|---:|
+| 12 (32 / 10 / 5) | 190.32 / 344.58 / 32.370 | 129.62 / 301.51 / 17.396 | 6.375 | 76.50 | 101.05 |
+| 24 (64 / 32 / 100) | 170.36 / 326.28 / 32.220 | 108.00 / 285.12 / 13.556 | 3.877 | 93.04 | 117.45 |
+
+The longer schedule lowered F on both corpora in all three pairs. At seed 42 alone, keeping stress weight 5 at 24 epochs gave slightly lower F (323.32 / 298.24) but worse S (40.396 / 15.944). The 24-epoch changes are a **recipe comparison**, not an isolated batch-size effect. Keep the 12-epoch alternative when cost matters.
+
+- **Initialization:** start element-pair filters near a common value (`--pair-noise 0.1`) but update them independently. At three epochs on each direct fit, median F fell from 447.65 to 386.38 and 513.21 to 339.81, respectively, with no change to the MD calculation. MatPES median S rose from 32.417 to 35.121. Zero noise also worked at seed 42; the screen does not establish an optimum.
+- **Sharing:** an experimental hard tie of the two species-specific site matrices sped up updates by 1.14× / 1.17×. It worsened seed-42 aligned F from 385.50 to 399.27 / 342.96 to 358.32. Not in the production trainer. `shared_expert=1` rows are experimental; `params` counts allocated coefficients, not independent ones.
+- **Data balance:** same-size sources, equal head weights. At seed 42 and three epochs, reducing OMat24 weight to 0.11119 helped MatPES slightly (362.35 → 357.42) but hurt OMat24 (332.74 → 400.73). Replacing the 12-epoch schedule by eight epochs on 262,144 MatPES + 131,072 OMat24 frames also worsened both (344.77 / 298.92 → 350.06 / 310.68). Same frame presentations, not the same atoms.
+- **Physics:** on the original two nonequilibrium cells, all ten checkpoint/head probes passed nominal and real sub-ångström FP64 parity, finite differences and O(3). All ten failed the 10 ps, 1 fs Verlet peak limit of 0.02 meV/atom. Only the four OMat24 runs passed with two fresh force evaluations per step (2MN). At 24 epochs, Verlet peaks were 0.454 / 0.117; 2MN peaks 0.072 / 0.009. Neither finite heating trajectories nor small fitted drift qualify a model for MD. See [protocol and units](../../tools/loup_f_md/README.md).
+
+### Reproduce joint training
+
+Use the original 131,072/512 splits for each corpus, not the extension. `screen` rows used an experimental trainer based on `0fe3cd9`; `native` rows used `e7db058` before the compact Jacobi optimization. Scores are **final EMA**, never a pooled best substituted for head-specific results. Times repeat across heads, not additive. The trainer prints epoch time to 0.01 ms; `train_s` is that time multiplied by epochs. Checkpoint hashes identify archived runs, not a bitwise reproducibility guarantee.
+
+```bash
+t=tools/loup_f_gate1/bin/loup_f_train
+"$t" --train-head "matpes=$mat/train131072.xyz" --valid-head "matpes=$mat/valid512.xyz" \
+  --train-head "omat24=$oma/train.xyz" --valid-head "omat24=$oma/validation.xyz" \
+  --head-weight matpes=1 --head-weight omat24=1 \
+  --s1-kind 1 --s1-regime 1 --p-dim 14 --sw-mode 2 --coll 0 --tail-k 0 --tail-rc 5.5 \
+  --basis-r2 1 --warp1 0 --warp2 0 --zbl 2 --rc1 4.2 --rc2 5.2 --H1 64 --H-exp 16 \
+  --k2 5 --pair-noise 0.1 --epochs 24 --batch 64 --soap-refresh 32 --eval-every 8 \
+  --lr 0.003 --lr-final 0.0001 --ema 0.98 --wE 1 --wF 20 --wS 100 --seed 42 --timing \
+  --save-ckpt "$out/final.loupf" --save-best "$out/best.loupf"
+```
+
+For the cheaper schedule use `--epochs 12 --batch 32 --soap-refresh 10 --eval-every 4 --wS 5`. For the expanded training and separate composition challenges, point `raw` at the pinned PBE parquet files, `omat_raw` at the OMat24 cache and `fresh` at a new directory. Use Python ≥3.11 with NumPy, ASE, PyArrow and LMDB:
+
+```bash
+python3 tools/loup_f_gate1/prepare_frontier.py --matpes128k "$mat" --omat24-128k "$oma" \
+  --raw-dir "$raw" --omat-raw-dir "$omat_raw" --outdir "$fresh"
+```
+
+## Historical K4: when does longer training stop helping forces?
+
+**Epoch 60 is the direct-fit comparator.** Both 100-epoch runs reached their lowest sampled validation force error at epoch 60. The last 163,840 updates reduced training error but did not improve validation forces. On MatPES they also raised validation stress error by 44%. This is a validation result, not an independent test or an MD qualification.
 
 [Training curves](pretraining_curves.csv) · [Three-epoch controls](pretraining_controls.csv) · [Force errors](pretraining_forces.csv) · [Force bins](pretraining_bins.csv) · [Highest-error frames](pretraining_outliers.csv) · [Chemistry support](pretraining_support.csv)
 

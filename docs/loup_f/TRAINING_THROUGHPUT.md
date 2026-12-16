@@ -1,5 +1,13 @@
 # Loup-F V4 training throughput
 
+## K5 compact SOAP and schedule cost
+
+On a strictly idle RTX 4000 Ada, the compact Jacobi specialization (`dfe9a4f`) reduced **full update** cost from 0.821953 to 0.811250 ms on MatPES and from 0.699688 to 0.688242 ms on OMat24. Same-process ABBA, both build orders, trained K5 inputs, 44 × 128 updates per arm (≥3.87 s). AB / BA speed ratios: 1.01364 / 1.01361 and 1.01658 / 1.01628. Whole-call savings: 0.71% / 1.12%. The larger Jacobi-only trace improvements (205.70 → 178.85 and 204.99 → 181.65 µs/update) are **not** whole-trainer savings.
+
+All 25 warm/cold solver comparisons matched bitwise. Integrated gradient relative L2 A/A vs A/B was 1.25e−6 vs 1.39e−6 and 8.06e−7 vs 8.18e−7. Maximum nominal/close force difference was 2.39e−7 eV/Å or smaller. Optimization does not make the entire training trajectory deterministic. See [the two-head runs](PRETRAINING_LONG.md#joint-k5-one-trunk-two-dft-heads) for actual time to accuracy on different schedules. Those fits predate this change; do not compound speed ratios.
+
+## Earlier direct K4 passes
+
 **The second optimization pass cut training time per update by about half versus `67bbd59`**, to 0.8145 ms on MatPES and 0.6971 ms on OMat24. These are measurements of direct V4 training on RTX 4000 Ada, not projections for a full corpus, joint training, other GPUs or MD.
 
 | Corpus | Train ms/update A → B | Train speedup | By build order AB / BA | Warm native call (s) A → B | Call speedup |
@@ -112,3 +120,7 @@ Independent trained-EMA probes on actual validation frames, not synthetic compre
 - **sm89: 18/18 invocations passed**, including 53/53 selftests each for FP32 and FP64, V3 P8+tail, an edgeless cell, V4 32+1 resume/reload on both corpora, ridge, Gate0A export, frozen-trunk transfer and nominal MD parity/finite differences/O(3). These are not timing comparisons.
 - `loup_f_train_f64 --gradcheck` passed all six FP64 cases: F/W/parameter/ZBL finite differences `<1e−6`, O(3) E/F `<1e−12`, Newton III `<1e−13`. FP32 versus generic FP64 required `||g32−g64||₂ ≤ 5e−4 ||g64||₂ + 1e−7` for the whole gradient and each shared block. Relative L2 was `1.06e−6` overall and `1.85e−6 / 2.21e−6 / 2.00e−6 / 1.13e−6` for mix, S1 basis, pair coefficients and S2 basis. `paths=0x7f` confirms dual P14 and full-warp and fallback paths at all three reduction widths.
 - An earlier native FP32 smoke reload failed (`1.53e−5` combined E/F RMSE drift vs `<1e−5`). Smoke now requires exact live/EMA state and that numerical gate on FP64 EMA evaluations. Native metrics must be finite; their difference is diagnostic. The sm89 round trip matched exactly, with FP64 drift `0` and native FP32 drift `9.87e−6`.
+
+## Warp sites in fixed-cell MD
+
+On an idle RTX A4000 (sm86), replacing the serial site kernels with the warp forward and input-only reverse accelerated [native MD](../../tools/loup_f_md/README.md) in both build orders. For **5k / 40k / 320k atoms** (5³ / 10³ / 20³ copies of SrTiO₃ QE validation frame 0), median **ns/atom-step** went from 527 / 626 / 743 to **423 / 386 / 396** (1.25× / 1.62× / 1.88×) for the width-4 MatPES 128k replay specialist (`dab757131105`) and from 554 / 680 / 791 to **455 / 411 / 419** (1.22× / 1.65× / 1.89×) for the width-5 broad MatPES 128k × 3 repeat (`0be6a6b1c59f`). These compare implementations at fixed weights, not widths. Each same-process ABBA arm timed ≥4.19 s after warmup, excluding output but including graph launches, 0.5 Å skin checks and rebuilds, energy, forces, virial and synchronized diagnostics. Each 1 fs **2MN** step uses two fresh force evaluations. In separate 10 ps probes of the specialist and both widths on each corpus’s nominal frame above, **all five Verlet runs failed** the 0.02 meV/atom peak gate. Four passed 2MN; width-5 MatPES failed (0.04216). Both width-5 broad checkpoints reproduced the serial kernels’ logged trajectories for both integrators, including that failure.
