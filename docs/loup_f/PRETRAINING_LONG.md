@@ -78,6 +78,30 @@ Reproduce from the [teacher and replay commands](STABILITY_RESULTS.md#reproducti
   --timing --save-ckpt "$out/final.loupf"
 ```
 
+### STO: adding compressed training examples
+
+**Prefer the contact-trained 9,517-parameter specialist for further STO experiments, not production MD.** Use the `dft` head. The seed-42 checkpoint starts with `969e6e20651a…`. The broad parent and its held-out results are unchanged. This is a response to a development failure, not a blind test of the original recipe.
+
+| Calibration from the same three teacher fits | Updates | Train s | QE F | R1 F | Hot F | Outward on frame 0 |
+|---|---:|---:|---:|---:|---:|---:|
+| 12 hot, 208 epochs | 3,744 | 3.03 | 13.91 | 19.18 | 234.14 | 41/42 |
+| 12 hot, 243 epochs | 4,374 | 3.61 | 13.61 | 18.88 | 237.11 | 41/42 |
+| 12 hot + 12 compressed, 208 epochs | 4,368 | 3.47 | 13.85 | 19.43 | 225.45 | 42/42 |
+
+[Per-seed scores and digests](frontier_contact_scores.csv). Medians; train times exclude label generation and the upstream fits. All six additional fits were below 20 meV/Å on each QE set. Extra updates without contact data gave slightly better ambient QE errors but still produced an inward O–O point at 1.4 Å for seed 44 (−2.29 eV/Å). The contact fit improved hot force agreement for each seed relative to 243 epochs. These are small, correlated samples, not independent estimates of a failure probability.
+
+To reproduce, use `prepare_gate1_data.py sto-contacts` in the [hybrid workflow](../../tools/loup_f_gate1/README.md#hybrid-workflow-stage-a-teacher--stage-b-dft-head) and append `--train-head "teacher=$out/contacts.xyz"` to the 12-frame, 208-epoch command above. Keep the 0.0375 teacher weight; the contact file includes a frame multiplier for effective weight 0.001. The 243-epoch control changes both `--epochs` and `--eval-every` to 243 with no contact file.
+
+- Start with QE training frames 0, 5, …, 55. Move both atoms of the nearest minimum-image O–O pair around its fixed midpoint, cycling through 1.05, 1.30 and 1.55 Å. No validation IDs, cells or geometries matched. Use all 12 new MH-1 `omat_pbe` E/F/S labels, **not** the unperturbed DFT labels. Both MH-1 and a separate MatPES PBE check were outward on all twelve; only MH-1 entered training. These are teacher predictions, not compressed-cell DFT.
+- [Full-potential scans](frontier_contact_scan.csv): minimum outward force over three seeds was +11.64 eV/Å for O–O and +7.82 for Ti–O on frame 0. A second check on validation frame 8 (O atoms 2 and 4; 0.85, 1.10, 1.25, 1.45 Å) gave 12/12 outward, minimum +12.21. This was a new compression probe on a known validation structure, not a new composition. No guarantee between points, on other environments or on a regenerated checkpoint.
+- [40-atom checks](frontier_contact_md.csv): 6/6 nominal and 0.8 Å probes passed. Five heating ramps stayed above 1.42 Å. All five 10 ps, 1 fs Verlet runs failed the 0.02 meV/atom peak gate; all five 2MN runs passed. **Do not waive the Verlet gate.**
+- [5,000-atom trajectories](frontier_contact_sto5k.csv): all five Verlet and one 2MN runs passed. At 0.5 Å skin, 300 K initial, velocity seed 42, three training seeds, median Verlet wall cost **176.66 ns/atom-step** on RTX 4000 Ada. For seed 42, skins 0.1/0.5/1.4 Å gave 3,145/643/1 list builds including initialization. This is a rebuild sensitivity check, not an A/B speedup. It does not establish the A100 target.
+- Regenerating the labels reproduced the same geometries and weights, not the same bits (max force difference 3.19×10⁻⁶ eV/Å). A separate seed-42 refit with the regenerated file gave 13.81 / 19.53 on QE / R1. The physics tables refer to the archived checkpoints only.
+
+### Qualification boundary
+
+Use joint 12 for cost-sensitive screens, joint 24 for transfer, and a validated method-specific head rather than assuming a universal energy zero. The tests do not establish prototype-disjoint performance, OMol coverage, full simultaneous-species throughput, phonons, elastic or barrier accuracy, NPT, melting or transport. No production model or global Pareto optimum has been demonstrated.
+
 ### What the dynamics show
 
 **Target-size result:** [5,000-atom STO](frontier_sto5k.csv), 10 ps, 1 fs, 300 K initial. Seven of seven Verlet runs passed: joint 24 (MatPES head) 0.00674–0.00817, 48-frame QE 0.00898–0.01005 and 12-frame QE 0.00902 meV/atom peak. The first two vary velocity seeds 42–44 and the third uses 42, all with **training seed 42**. Median wall costs on RTX 4000 Ada were 173.72, 172.47 and 172.62 ns/atom-step, excluding initialization. Two additional seed-42 2MN runs passed. A cell average over 5,000 atoms can hide local errors; neither this nor a stable ambient trajectory certifies compressed or small cells.
