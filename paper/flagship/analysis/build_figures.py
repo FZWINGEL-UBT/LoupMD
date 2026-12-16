@@ -83,17 +83,31 @@ def build_fig2_speed() -> None:
     ]
     engines = ["loupmd", "symmetrix_lammps", "symmetrix_xl", "mace_cueq", "mace_oeq"]
 
-    fig, axes = plt.subplots(1, 4, figsize=(TEXT_WIDTH_IN, 3.35), sharey=True)
-    fig.subplots_adjust(wspace=0.16, top=0.76, bottom=0.19, left=0.18, right=0.985)
+    # True 1:1 A4 text width with balanced panel margins (center of 4 panels = 0.580)
+    left_m, right_m = 0.172, 0.988
+    panel_mid_x = 0.5 * (left_m + right_m)
+    fig, axes = plt.subplots(1, 4, figsize=(TEXT_WIDTH_IN, 3.25), sharey=True)
+    fig.subplots_adjust(wspace=0.14, top=0.79, bottom=0.215, left=left_m, right=right_m)
 
     y_pos = np.arange(len(models))
+    marker_ms = {
+        "loupmd":           5.2,
+        "symmetrix_lammps": 4.4,
+        "symmetrix_xl":     4.4,
+        "mace_cueq":        4.7,
+        "mace_oeq":         4.6,
+    }
 
     for idx, (gkey, glabel) in enumerate(gpus):
         ax = axes[idx]
         rows = _read_csv(GPU_META[gkey][1] / "speed" / "speed_summary.csv")
         lookup = {(r["model"], r["structure"], r["engine"]): r for r in rows}
 
-        # Draw Cleveland horizontal stems per row first
+        # Subtle horizontal tracking rails + divider between SR (5k) and POLAR/XL rows
+        for m_idx in range(len(models)):
+            ax.axhline(m_idx, color="#F0F2F5", lw=0.65, zorder=0)
+        ax.axhline(3.5, color="#D8DDE3", lw=0.70, ls="--", zorder=1)
+
         for m_idx, (m, sys_name, _) in enumerate(models):
             row_vals: dict[str, tuple[float, float]] = {}
             for eng in engines:
@@ -104,38 +118,44 @@ def build_fig2_speed() -> None:
                 iqr = _f(r.get("us_per_atom_step_iqr")) or 0.0
                 if val is not None and val > 0:
                     row_vals[eng] = (val, iqr)
+
+            # Dumbbell connectors: cobalt for hero gap (LoupMD -> fastest rival), silver for rival span
             if len(row_vals) >= 2:
                 xs_all = [v[0] for v in row_vals.values()]
                 ax.plot([min(xs_all), max(xs_all)], [m_idx, m_idx],
-                        color=PALETTE["stem"], lw=1.0, zorder=1)
+                        color="#D0D5DC", lw=1.15, solid_capstyle="round", zorder=2)
                 if "loupmd" in row_vals:
                     vl = row_vals["loupmd"][0]
                     comps = [v[0] for k, v in row_vals.items() if k != "loupmd"]
                     if comps:
                         ax.plot([vl, min(comps)], [m_idx, m_idx],
-                                color=PALETTE["loup_soft"], lw=1.4, zorder=2)
+                                color="#7BA9D4", lw=1.65, solid_capstyle="round", zorder=3)
 
-            # Plot aligned markers (slight ±0.10 y-nudge only if cuEq and OEq sit very close)
+            # Separate only genuinely colliding cuEq/OEq triangle pairs (ratio < 1.48)
             y_nudge = {eng: 0.0 for eng in row_vals}
             if "mace_cueq" in row_vals and "mace_oeq" in row_vals:
-                ratio = max(row_vals["mace_cueq"][0], row_vals["mace_oeq"][0]) / min(row_vals["mace_cueq"][0], row_vals["mace_oeq"][0])
-                if ratio < 1.35:
-                    y_nudge["mace_cueq"] = -0.15
-                    y_nudge["mace_oeq"] = 0.15
+                hi = max(row_vals["mace_cueq"][0], row_vals["mace_oeq"][0])
+                lo = min(row_vals["mace_cueq"][0], row_vals["mace_oeq"][0])
+                if hi / lo < 1.48:
+                    y_nudge["mace_cueq"] = -0.19
+                    y_nudge["mace_oeq"] = 0.19
 
             for eng in engines:
                 if eng not in row_vals:
                     continue
                 st = ENGINE_STYLE[eng]
-                val, iqr = row_vals[eng]
-                ax.errorbar(
-                    [val], [m_idx + y_nudge[eng]], xerr=[0.5 * iqr],
-                    fmt=st["marker"], color=st["color"],
-                    markersize=st["ms"], elinewidth=0.85, capsize=1.3,
-                    zorder=st["zorder"], linestyle="none",
+                val, _iqr = row_vals[eng]
+                # Crisp white halo separates foreground LoupMD dot and close competitor symbols cleanly
+                halo_w = 0.65 if eng == "loupmd" else 0.45
+                ax.plot(
+                    [val], [m_idx + y_nudge[eng]],
+                    marker=st["marker"], color=st["color"],
+                    mfc=st["color"], mec="white", mew=halo_w,
+                    markersize=marker_ms[eng], linestyle="none",
+                    zorder=st["zorder"] + 2,
                 )
 
-            # Speedup label strictly inside axis to the left of LoupMD dot
+            # Bold cobalt speedup callout left of LoupMD dot (or clean "not timed" note on A100 POLAR-1-M)
             if "loupmd" in row_vals:
                 vl = row_vals["loupmd"][0]
                 sp_sym = (row_vals["symmetrix_lammps"][0] / vl) if "symmetrix_lammps" in row_vals else None
@@ -148,42 +168,55 @@ def build_fig2_speed() -> None:
                     txt = ""
                 if txt:
                     ax.annotate(
-                        txt, xy=(vl, m_idx), xytext=(-6.5, 0), textcoords="offset points",
-                        fontsize=6.3, color=PALETTE["loup"], fontweight="bold",
-                        va="center", ha="right", zorder=7,
+                        txt, xy=(vl, m_idx), xytext=(-6.0, 0), textcoords="offset points",
+                        fontsize=6.4, color=PALETTE["loup"], fontweight="bold",
+                        va="center", ha="right", zorder=10,
                     )
+            elif gkey == "a100" and m == "polar1-m" and "symmetrix_lammps" in row_vals:
+                ax.annotate(
+                    "not timed‡", xy=(row_vals["symmetrix_lammps"][0], m_idx),
+                    xytext=(-6.5, 0), textcoords="offset points",
+                    fontsize=5.8, color="#8C929A", style="italic",
+                    va="center", ha="right", zorder=10,
+                )
 
         ax.set_xscale("log")
-        ax.set_xlim(0.0085, 950)
+        ax.set_xlim(0.011, 700)
         set_plain_log_ticks(ax, "x", [0.1, 1, 10, 100], ["0.1", "1", "10", "100"])
         ax.set_yticks(y_pos)
-        ax.set_yticklabels([m[2] for m in models], fontsize=7.5)
-        panel_title(ax, chr(ord("a") + idx), glabel, x_letter_pt=-6.5, x_title_pt=5.5, y_pt=5.5, title_fs=8.2)
+        ax.set_yticklabels([m[2] for m in models], fontsize=7.4)
+        ax.tick_params(axis="y", pad=4)
+        panel_title(ax, chr(ord("a") + idx), glabel, x_letter_pt=-6.5, x_title_pt=5.5, y_pt=6.0, title_fs=8.2)
 
-    # Invert shared y-axis ONCE outside the loop so OMAT-0-S is on top and
-    # leave clean open whitespace at the top for "← lower = better"
+    # Invert shared y-axis once so OMAT-0-S is on top with clean breathing room for directional cue
     axes[0].invert_yaxis()
     axes[0].set_ylim(len(models) - 0.45, -1.05)
-    axes[0].text(0.03, 0.97, "← lower = better", transform=axes[0].transAxes,
-                 fontsize=6.8, color=PALETTE["muted"], va="top", ha="left")
+    axes[0].text(0.04, 0.965, "← lower = better", transform=axes[0].transAxes,
+                 fontsize=6.7, color=PALETTE["muted"], va="top", ha="left")
 
-    fig.supxlabel("Time per atom-step (µs, moving 300 K MD)", fontsize=8.5, y=0.055)
+    # Center both x-axis label and explanatory note identically over the 4 panels
     fig.text(
-        0.58, 0.012,
-        "Speedup labels: vs. Symmetrix (f82a0952); † vs. MACE + cuEq (Symmetrix unsupported)",
-        ha="center", va="bottom", fontsize=6.6, color=PALETTE["muted"],
+        panel_mid_x, 0.078,
+        "Time per atom-step (µs, moving 300 K MD)",
+        ha="center", va="center", fontsize=8.4, color=PALETTE["navy"],
+    )
+    fig.text(
+        panel_mid_x, 0.016,
+        "Speedup labels: vs. Symmetrix (f82a0952); † vs. MACE + cuEq (Symmetrix unsupported); ‡ omitted (session timeout)",
+        ha="center", va="bottom", fontsize=6.1, color=PALETTE["muted"],
     )
 
     handles = [
         Line2D([0], [0], color=ENGINE_STYLE[e]["color"], marker=ENGINE_STYLE[e]["marker"],
-               lw=0, ms=ENGINE_STYLE[e]["ms"], label=ENGINE_STYLE[e]["label"])
+               mfc=ENGINE_STYLE[e]["color"], mec="white", mew=0.45,
+               lw=0, ms=marker_ms[e], label=ENGINE_STYLE[e]["label"])
         for e in engines
     ]
-    fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.56, 0.96),
-               ncol=5, frameon=False, columnspacing=0.95, handletextpad=0.30, fontsize=7.3)
+    fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.545, 0.975),
+               ncol=5, frameon=False, columnspacing=0.80, handletextpad=0.28, fontsize=7.2)
 
     out = FIGS / "fig2_speed.pdf"
-    fig.savefig(out)
+    fig.savefig(out, bbox_inches=None)
     plt.close(fig)
     print(f"Wrote {out}")
 
