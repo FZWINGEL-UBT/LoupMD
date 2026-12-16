@@ -1,6 +1,6 @@
 # Loup-F trained CUDA evaluation and fixed-cell MD
 
-This standalone executable uses EMA weights, not a random model. The banner distinguishes LOUPFV3 (ZBL 0 off, 1 legacy) from LOUPFV4 (ZBL 2 shifted). It does not install a training or inference API into `loupmd`. Use an analytic S1-B P14 Reg0 or Reg1 checkpoint, a named head, and one fully periodic extended XYZ record. Use `--frame N` (zero-based) for a multi-record file. The checkpoint vocabulary can include inactive species; an 83-element vocabulary does not require an 83-element simulation. Use only supported P14 architectures without collective or tail terms. Unsupported layouts and missing heads are errors.
+This standalone executable uses EMA weights, not a random model. It reads LOUPFV3 (ZBL 0 off, 1 legacy), LOUPFV4 (ZBL 2 shifted) and LOUPFV5 (48 shared + 16 element-private first-layer columns; check the ZBL mode separately). It does not install a training or inference API into `loupmd`. Use an analytic S1-B P14 Reg0 or Reg1 checkpoint, a named head, and one fully periodic extended XYZ record. Use `--frame N` (zero-based) for a multi-record file. The checkpoint vocabulary can include inactive species; an 83-element vocabulary does not require an 83-element simulation. Use only supported P14 architectures without collective or tail terms. Unsupported layouts and missing heads are errors.
 
 From the worktree root, build for the device architecture with the CUDA compiler on PATH:
 

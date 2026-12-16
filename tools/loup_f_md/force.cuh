@@ -189,20 +189,22 @@ struct Potential {
         const bool warp_site_enabled=c.K1>=4 && c.H1==H && c.H_exp==J;
         const int offset=site_reverse_offset(c.off.total);
         std::vector<float> p;
-        p.reserve(warp_site_enabled ? offset+H*H+c.S*H*J : c.off.total);
+        const int experts=offset+c.w1_width()*H;
+        p.reserve(warp_site_enabled ? experts+c.S*H*J : c.off.total);
         p.assign(P.begin(), P.end());
         for (float v : p) require(std::isfinite(v), "EMA overflows FP32");
         if (warp_site_enabled) {
             // In the input adjoint, adjacent lanes own adjacent inputs. Pack once,
             // not per force evaluation; keep the FP32 values and dot-product order.
-            p.resize(offset+H*H+c.S*H*J);
-            for (int h=0;h<H;++h)
-                for (int k=0;k<c.D_in1;++k)
-                    p[offset+h*H+k]=p[c.off.W1+k*H+h];
+            p.resize(experts+c.S*H*J);
+            for (int s=0;s<(c.private_width ? c.S : 1);++s)
+                for (int h=(s ? H-c.private_width : 0);h<H;++h)
+                    for (int k=0;k<c.D_in1;++k)
+                        p[offset+(h+s*c.private_width)*H+k]=p[c.off.W1+c.w1_index(s,k,h)];
             for (int s=0;s<c.S;++s)
                 for (int j=0;j<J;++j)
                     for (int h=0;h<H;++h)
-                        p[offset+H*H+(s*J+j)*H+h]=p[c.off.W_exp+(s*H+h)*J+j];
+                        p[experts+(s*J+j)*H+h]=p[c.off.W_exp+(s*H+h)*J+j];
             site.reserve(size_t(N)*(c.K1==4 ? sizeof(SiteTape<float,4>) : sizeof(SiteTape<float,5>)));
         }
         params.upload(p);
@@ -268,18 +270,24 @@ struct Potential {
         auto* t = reinterpret_cast<SiteTape<float,K>*>(site.p);
         const int groups=(N+3)/4;
         constexpr size_t features=4*(2*T::P+T::D)*sizeof(float), packet=4*20*sizeof(float);
+        auto dense = [&](auto width) {
+            k_g1_site_dense<float,Reverse,K,Reverse,decltype(width)::value><<<groups,128,0,st>>>(
+                c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr);
+        };
+        auto launch_dense = [&] {
+            if (c.private_width) dense(std::integral_constant<int,16>{});
+            else dense(std::integral_constant<int,0>{});
+        };
         if constexpr (!Reverse) {
             k_g1_site_features<float,false><<<groups,128,features,st>>>(
                 c,N,species.p,params.p,env.p,t,nullptr,false,nullptr,nullptr);
-            k_g1_site_dense<float,false><<<groups,128,0,st>>>(
-                c,N,species.p,index.p,params.p,t,nullptr,nullptr);
+            launch_dense();
             k_g1_site_packet<float,false><<<groups,128,packet,st>>>(
                 c,N,species.p,index.p,heads.p,params.p,env.p,t,x.p,w.p,e1.p,nullptr,nullptr,nullptr,nullptr);
         } else {
             k_g1_site_packet<float,true><<<groups,128,packet,st>>>(
                 c,N,species.p,index.p,heads.p,params.p,env.p,t,x.p,w.p,nullptr,b.p,wbar.p,ones.p,nullptr);
-            k_g1_site_dense<float,true,K,true><<<groups,128,0,st>>>(
-                c,N,species.p,index.p,params.p,t,ones.p,nullptr);
+            launch_dense();
             k_g1_site_features<float,true><<<groups,128,features,st>>>(
                 c,N,species.p,params.p,env.p,t,nullptr,false,grad.p,nullptr);
         }

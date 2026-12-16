@@ -26,7 +26,7 @@ for workload, whole-call measurements and FP32 run-to-run variation.
 
 | Mode | Invocation | Behaviour |
 |---|---|---|
-| Gradcheck | `--gradcheck` (FP64 binary, no other flags) | 6-case FP64 FD/O(3)/Newton-III suite including shifted ZBL, plus production-width FP32 vs FP64 gradients |
+| Gradcheck | `--gradcheck` (FP64 binary, no other flags) | 7-case FP64 FD/O(3)/Newton-III suite including shifted ZBL and private columns, plus production-width FP32 vs FP64 gradients |
 | Selftest | `--selftest` (no other flags) | Targeted regressions: CLI strictness, extxyz malformed/unwrapped, exactly-once weighting, swapped head/species-order transfer, freeze-S1 identity + live updates, NaN-metric rejection |
 | Smoke | `--smoke` | **Only** mode using synthetic data. Trains, checkpoint reload parity, Gate0A parity, Stage-B freeze/clone sub-test. Default save paths `smoke_test.loupf`/`smoke_best.loupf` are refused if they already exist (pass explicit new paths to override) |
 | Fresh train | `--train-head …` (+ optional `--valid-head/--test-head`) | Dataset-defined vocab; standardization + per-head e0 fitted on train; scale = `--scale` or train force RMS |
@@ -63,11 +63,19 @@ Architecture/geometry (rejected with `--load-ckpt`; `--scale` also rejected with
 --tail-k 0..8      --tail-rc R          --basis-r2 {0,1}      --warp1 X  --warp2 X
 --zbl {0,1,2}      --rc1 R              --rc2 R
 --k2 1..6          --H1 1..64           --H-exp N             --freeze-s1 {0,1}
+--private-width {0,16}
 ```
 
 Kernel-array bounds behind `--H1`/`--k2`: the S1 atom kernels use local arrays `h1[64]`,
 `dh1_pre[64]`, `hat_h1[64]` (⇒ `H1 ≤ 64`) and projection arrays `V1[3][6]`, `Q1[5][6]`, `O1[7][6]`
 (⇒ `k2 ≤ 6`).
+
+`--private-width 0` (default) shares the first weight matrix `W1` across all
+species. Biases and the subsequent `--H-exp` branch are already element-specific.
+`--private-width 16` requires `--H1 64`: evaluate 48 common columns and the
+central element's 16 private columns. No learned gate, neighbor routing, or
+competition between atoms. The optimizer fits the shared matrix and each
+private block separately. This changes parameter count, not active width.
 
 Training: `--epochs N --batch N --eval-every N --lr X --lr-final X --beta1 X --beta2 X --ema X
 --soap-lr-mult X --soap-refresh N --wd X --wE X --wF X --wS X --seed N --scale X`
@@ -99,7 +107,7 @@ Use `--init-trunk parent.loupf --zbl 2` with target training data to refit a mod
 This changes the total potential; matching transferred weights do not preserve its predictions.
 For subsequent mode-2 transfers, continue to pass `--zbl 2`. No other mode changes are allowed.
 For evaluation/resume use `--load-ckpt` **without** `--zbl`; the stored core always governs.
-Mode 2 requires LOUPFV4 so older binaries reject it instead of applying the legacy switch.
+Mode 2 requires LOUPFV4 or newer so older binaries reject it instead of applying the legacy switch.
 `--selftest` checks pair repulsion, cutoff continuity, periodic images, strain and checkpoint transfer.
 
 ## Hybrid workflow (Stage A teacher → Stage B DFT head)
@@ -140,7 +148,12 @@ replay file in Stage B. Use `--head-weight teacher=0.0375` once. The 12 compress
 frames carry their own multiplier, giving effective weight 0.001. Keep these
 out of the DFT head and every validation set.
 
-Transfer semantics (`init_trunk_from_ckpt`, LOUPFV3/V4):
+Transfer semantics (`init_trunk_from_ckpt`, LOUPFV3/V4/V5):
+- To branch from a shared `H1=64` checkpoint, set `--private-width 16`. Columns
+  0–47 stay shared; columns 48–63 are copied into every target element block.
+  For private-to-private transfer, blocks follow atomic number, not species
+  order. Private-to-shared transfer is rejected: distinct blocks cannot be
+  merged losslessly. `--load-ckpt` always uses the stored layout.
 - Species matched **by Z** (lmax must agree), heads matched **by exact name**; a head that exists
   only in the target (e.g. `dft`) keeps its fresh init **unless** `--init-head dft=teacher` clones
   the named source head — there is no silent head-0 clone and no index-based reordering
@@ -249,6 +262,8 @@ rounds up to six of 512.
   FP32 eigensolves request 41,760 B for a maximum active dimension of 65–72;
   any larger active dimension keeps the grid generic (66,048 B if a 65–128 tile
   is present; dimensions above 128 use global scratch).
-- Checkpoints are LOUPFV3 (modes 0/1) or LOUPFV4 (mode 2), with named heads, weights, e0 and full config. Save paths must
+- Checkpoints are LOUPFV3 (modes 0/1), LOUPFV4 (mode 2), or LOUPFV5
+  (private columns, with the ZBL mode stored separately). Shared models
+  retain the V3/V4 layout. All store named heads, weights, e0 and full config. Save paths must
   differ from load/init sources. `--save-ckpt` writes final live+EMA; `--save-best` overwrites on
   each valid-F improvement.

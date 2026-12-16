@@ -65,7 +65,7 @@ struct LoupFParamOff {
     int Pq1      = 0; // [S * (R2*CG) * K2]
     int Po1      = 0; // [S * (R3*CG) * K3]
     int Ph1      = 0; // [S * (R4*CG) * K4]
-    int W1       = 0; // [D_in1 * H1]
+    int W1       = 0; // shared [D_in1, H1-private_width], then [S, D_in1, private_width]
     int b1       = 0; // [S * H1]
     int W_exp    = 0; // [S * H1 * H_exp]
     int b_exp    = 0; // [S * H_exp]
@@ -137,6 +137,19 @@ struct LoupFConfig {
 
     LoupFParamOff off;
 
+    // V5 extends the old on-disk prefix, including its trailing alignment.
+    alignas(double) int private_width = 0;
+
+    __host__ __device__ int w1_width() const { return H1 + (S-1)*private_width; }
+    __host__ __device__ int w1_index(int sp, int k, int h) const {
+        const int shared = H1 - private_width;
+        if (h < shared) return k*shared + h;
+        return (shared + sp*private_width)*D_in1 + k*private_width + (h-shared);
+    }
+    const char* checkpoint_magic() const {
+        return private_width ? "LOUPFV5" : zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
+    }
+
     void finalize_layout() {
         if (s1_kind == 0) {
             CG=1; R0=8; R1=6; R2=4; R3=4; R4=2; RTOT=24; OFF1=8; OFF2=26; OFF3=46; OFF4=74; M1=92;
@@ -184,7 +197,7 @@ struct LoupFConfig {
         off.Pq1    = alloc(S * (R2 * CG) * K2);
         off.Po1    = alloc(S * (R3 * CG) * K3);
         off.Ph1    = alloc(S * (R4 * CG) * K4);
-        off.W1     = alloc(D_in1 * H1);
+        off.W1     = alloc(D_in1 * w1_width());
         off.b1     = alloc(S * H1);
         off.W_exp  = alloc(S * H1 * H_exp);
         off.b_exp  = alloc(S * H_exp);
@@ -1305,7 +1318,7 @@ __device__ __forceinline__ void site_hidden(
     const auto* b1 = P + cfg.off.b1 + sp * cfg.H1;
     for (int h = 0; h < cfg.H1; ++h) {
         Num acc(b1[h]);
-        for (int k = 0; k < cfg.D_in1; ++k) acc += in1[k] * W1[k * cfg.H1 + h];
+        for (int k = 0; k < cfg.D_in1; ++k) acc += in1[k] * W1[cfg.w1_index(sp,k,h)];
         Num dy;
         num_silu_and_der(acc, h1[h], dy);
         if (dh1) dh1[h] = dy;
@@ -1313,14 +1326,14 @@ __device__ __forceinline__ void site_hidden(
 }
 
 // Native MD appends two immutable reverse views after the checkpoint parameters:
-// W1[H][H] (D columns used) and W_exp[S][J][H]. Align each row to a cache line.
+// W1[w1_width][H] (D columns used) and W_exp[S][J][H]. Align each row to a cache line.
 __host__ __device__ constexpr int site_reverse_offset(int total) {
     return (total + 31) & ~31;
 }
 
 // One warp per site, two hidden coordinates per lane. No horizontal reduction.
 // Writes to tape are consumed by other lanes only after the warp barrier.
-template <typename Num, bool Reverse, int K, bool PackedReverse = false>
+template <typename Num, bool Reverse, int K, bool PackedReverse = false, int Private = 0>
 __global__ void k_g1_site_dense(
     LoupFConfig cfg, int N, const int* __restrict__ atom_sp, const int* __restrict__ atom_fr,
     const typename ScalarOf<Num>::type* __restrict__ P, SiteTape<Num,K>* __restrict__ tape,
@@ -1334,14 +1347,24 @@ __global__ void k_g1_site_dense(
     const int sp = atom_sp[i];
     static_assert(!PackedReverse || (Reverse && D <= H));
     const Real* W = P + (PackedReverse ? site_reverse_offset(cfg.off.total) : cfg.off.W1);
-    const Real* Wexp = (PackedReverse ? W + H*H : P + cfg.off.W_exp) + sp * H * J;
+    constexpr int shared = H - Private;
+    static_assert(Private == 0 || Private == 16);
+    const Real* Wexp = (PackedReverse ? W + (H+(cfg.S-1)*Private)*H : P + cfg.off.W_exp) + sp * H * J;
+    // The active lanes stay in the same order for every consumer of h. Species
+    // selects a block of input columns, never a queue or a geometry-dependent mask.
+    auto weight = [&](int k, int h) {
+        if constexpr (PackedReverse)
+            return W[(h + (h < shared ? 0 : sp*Private))*H + k];
+        if (h < shared) return W[k*shared+h];
+        return W[(shared+sp*Private)*D + k*Private + h-shared];
+    };
     if constexpr (!Reverse) {
         const Real* b = P + cfg.off.b1 + sp * H;
         Num a(b[lane]), c(b[lane + 32]);
         #pragma unroll 5
         for (int k = 0; k < D; ++k) {
-            a += t.in[k] * W[k * H + lane];
-            c += t.in[k] * W[k * H + lane + 32];
+            a += t.in[k] * weight(k,lane);
+            c += t.in[k] * weight(k,lane+32);
         }
         num_silu_and_der(a, t.h[lane], t.dh[lane]);
         num_silu_and_der(c, t.h[lane+32], t.dh[lane+32]);
@@ -1384,16 +1407,17 @@ __global__ void k_g1_site_dense(
         for (int k = lane; k < D; k += 32) {
             Num a(Real(0));
             #pragma unroll 8
-            for (int h = 0; h < H; ++h) a += t.bar[h] * W[PackedReverse ? h * H + k : k * H + h];
+            for (int h = 0; h < H; ++h) a += t.bar[h] * weight(k,h);
             t.dh[k] = a * Real(cfg.istd1[k]);
         }
     }
 }
 
-// One warp owns two contiguous 64-column W1 rows across up to 16 sites.
-// Atomic order across chunks is unspecified, as it was across individual sites.
-template<int K>
-__global__ void k_g1_site_dW1(int N, const SiteTape<Dual<float>,K>* tape, float* grad) {
+// One warp reduces two W1 rows across up to 16 sites. Only shared columns
+// may be pooled across species; scatter the private block to the owning Z.
+template<int Private, int K>
+__global__ void k_g1_site_dW1(int N, const int* species, const SiteTape<Dual<float>,K>* tape, float* grad) {
+    constexpr int shared = 64-Private;
     constexpr int chunk = 16, D = SiteShape<K>::D;
     int k = 2*((blockIdx.x * blockDim.x + threadIdx.x) >> 5);
     int h = threadIdx.x & 31;
@@ -1406,16 +1430,23 @@ __global__ void k_g1_site_dW1(int N, const SiteTape<Dual<float>,K>* tape, float*
         const auto& t = tape[i];
         auto x = t.in[k], u = t.bar[h], v = t.bar[h+32];
         a += (u*x).d;
-        b += (v*x).d;
-        if (paired) {
-            auto y = t.in[k+1];
-            c += (u*y).d;
-            d += (v*y).d;
+        if (paired) c += (u*t.in[k+1]).d;
+        if (h+32 < shared) {
+            b += (v*x).d;
+            if (paired) d += (v*t.in[k+1]).d;
+        } else {
+            float* dst = grad + (shared+species[i]*Private)*D + k*Private + (h+32-shared);
+            atomicAdd(dst, (v*x).d);
+            if (paired) atomicAdd(dst+Private, (v*t.in[k+1]).d);
         }
     }
-    float* base = grad + k*64 + h;
-    atomicAdd(base, a); atomicAdd(base+32, b);
-    if (paired) { atomicAdd(base+64, c); atomicAdd(base+96, d); }
+    float* base = grad + k*shared + h;
+    atomicAdd(base, a);
+    if (paired) atomicAdd(base+shared, c);
+    if (h+32 < shared) {
+        atomicAdd(base+32, b);
+        if (paired) atomicAdd(base+shared+32, d);
+    }
 }
 
 // P14 packet: [3 scalars, 2 gated vectors, gated quadrupole]. The forward
@@ -2174,7 +2205,7 @@ __global__ void k_g1_s1_atom_bwd(
             }
         }
 
-        // ---- Backward 3: Shared MLP trunk -> din1 ----
+        // ---- Backward 3: Active site MLP columns -> din1 ----
         const Real* W1 = P + cfg.off.W1;
         for (int k = 0; k < cfg.D_in1; ++k) din1[k] = Num(Real(0));
         Real* gW1 = gP ? (gP + cfg.off.W1) : nullptr;
@@ -2183,8 +2214,9 @@ __global__ void k_g1_s1_atom_bwd(
             Num dp = hat_h1[h] * dh1_pre[h];
             if (gb1) atomic_add_pgrad(&gb1[h], dp);
             for (int k = 0; k < cfg.D_in1; ++k) {
-                din1[k] += dp * W1[k * cfg.H1 + h];
-                if (gW1) atomic_add_pgrad(&gW1[k * cfg.H1 + h], dp * in1[k]);
+                const int idx = cfg.w1_index(sp,k,h);
+                din1[k] += dp * W1[idx];
+                if (gW1) atomic_add_pgrad(&gW1[idx], dp * in1[k]);
             }
         }
         for (int k = 0; k < cfg.D_in1; ++k) din1[k] *= Real(cfg.istd1[k]);
@@ -2661,6 +2693,13 @@ public:
         fill(cfg.off.Po1, cfg.S * (cfg.R3 * cfg.CG) * cfg.K3, 1.0 / std::sqrt((double)(cfg.R3 * cfg.CG)));
         fill(cfg.off.Ph1, cfg.S * (cfg.R4 * cfg.CG) * cfg.K4, 1.0 / std::sqrt((double)(cfg.R4 * cfg.CG)));
         fill(cfg.off.W1, cfg.D_in1 * cfg.H1, 1.0 / std::sqrt((double)cfg.D_in1));
+        // All elements start from one common private block, without changing
+        // the number of RNG draws for subsequent layers.
+        if (cfg.private_width) {
+            const int n = cfg.D_in1 * cfg.private_width;
+            const auto first = hP.begin() + cfg.off.W1 + cfg.D_in1 * (cfg.H1-cfg.private_width);
+            for (int s=1;s<cfg.S;++s) std::copy_n(first, n, first+s*n);
+        }
         fill(cfg.off.b1, cfg.S * cfg.H1, 0.05);
         fill(cfg.off.W_exp, cfg.S * cfg.H1 * cfg.H_exp, 0.5 / std::sqrt((double)cfg.H1));
         fill(cfg.off.b_exp, cfg.S * cfg.H_exp, 0.02);
@@ -2730,7 +2769,9 @@ public:
             reg_soap(cfg.off.Pq1, cfg.S, cfg.R2 * cfg.CG, cfg.K2);
             reg_soap(cfg.off.Po1, cfg.S, cfg.R3 * cfg.CG, cfg.K3);
             reg_soap(cfg.off.Ph1, cfg.S, cfg.R4 * cfg.CG, cfg.K4);
-            reg_soap(cfg.off.W1,  1, cfg.D_in1, cfg.H1);
+            const int shared = cfg.H1 - cfg.private_width;
+            reg_soap(cfg.off.W1, 1, cfg.D_in1, shared);
+            reg_soap(cfg.off.W1 + cfg.D_in1*shared, cfg.S, cfg.D_in1, cfg.private_width);
             reg_adam(cfg.off.b1,  cfg.S * cfg.H1);
         }
         reg_soap(cfg.off.W_exp, cfg.S, cfg.H1, cfg.H_exp);
@@ -2772,6 +2813,22 @@ public:
         opt.finalize();
     }
 
+    template<typename Num, bool Reverse, int K>
+    void launch_dense(const DevBatch<Real>& b, const Real* P, SiteTape<Num,K>* tape,
+                      const Num* hE, Real* gP) {
+        auto launch = [&](auto width) {
+            constexpr int private_cols = decltype(width)::value;
+            k_g1_site_dense<Num,Reverse,K,false,private_cols><<<(b.N+3)/4,128>>>(
+                cfg,b.N,b.atom_sp,b.atom_fr,P,tape,hE,gP);
+            if constexpr (Reverse && std::is_same_v<Num,Dual<float>>) {
+                k_g1_site_dW1<private_cols><<<dim3((SiteShape<K>::D+7)/8,(b.N+15)/16),128>>>(
+                    b.N,b.atom_sp,tape,gP+cfg.off.W1);
+            }
+        };
+        if (cfg.private_width) launch(std::integral_constant<int,16>{});
+        else launch(std::integral_constant<int,0>{});
+    }
+
     template <typename Num>
     void site_forward(const DevBatch<Real>& b, const Real* P, const Num* G,
                       Num* raw, Num* X, Num* w, Num* E) {
@@ -2782,8 +2839,7 @@ public:
                 k_g1_site_features<Num, false><<<(b.N+3)/4, 128, smem>>>(
                     cfg, b.N, b.atom_sp, P, G, t, raw, raw && !E, nullptr, nullptr);
                 if (raw && !E) return;
-                k_g1_site_dense<Num, false><<<(b.N + 3) / 4, 128>>>(
-                    cfg, b.N, b.atom_sp, b.atom_fr, P, t, nullptr, nullptr);
+                launch_dense<Num,false>(b,P,t,nullptr,nullptr);
                 k_g1_site_packet<Num, false><<<(b.N+3)/4, 128, 4*20*sizeof(Num)>>>(
                     cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, t, X, w, E, nullptr, nullptr, nullptr, nullptr);
             });
@@ -2803,11 +2859,7 @@ public:
                 else { X = d_Xd; w = d_wd; }
                 k_g1_site_packet<Num, true><<<(b.N+3)/4, 128, 4*20*sizeof(Num)>>>(
                     cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, t, X, w, nullptr, hX, hw, hE, gP);
-                k_g1_site_dense<Num, true><<<(b.N + 3) / 4, 128>>>(
-                    cfg, b.N, b.atom_sp, b.atom_fr, P, t, hE, gP);
-                if constexpr (std::is_same_v<Num, Dual<float>>) {
-                    k_g1_site_dW1<<<dim3((T::D+7)/8,(b.N+15)/16),128>>>(b.N, t, gP + cfg.off.W1);
-                }
+                launch_dense<Num,true>(b,P,t,hE,gP);
                 constexpr size_t smem = 4*(2*T::P + T::D)*sizeof(Num);
                 k_g1_site_features<Num, true><<<(b.N+3)/4, 128, smem>>>(
                     cfg, b.N, b.atom_sp, P, G, t, nullptr, false, hG, gP);
@@ -3058,15 +3110,19 @@ public:
         uint32_t ver = 0, csz = 0;
         if (std::fread(magic, 1, 8, fp) != 8 || std::fread(&ver, sizeof(uint32_t), 1, fp) != 1 ||
             !((ver == 3 && std::memcmp(magic, "LOUPFV3", 8) == 0) ||
-              (ver == 4 && std::memcmp(magic, "LOUPFV4", 8) == 0)))
+              (ver == 4 && std::memcmp(magic, "LOUPFV4", 8) == 0) ||
+              (ver == 5 && std::memcmp(magic, "LOUPFV5", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
-        if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != (uint32_t)sizeof(LoupFConfig))
+        const size_t expected = ver == 5 ? sizeof(LoupFConfig) : offsetof(LoupFConfig,private_width);
+        if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
             return close_fail("ckpt: config struct size mismatch in " + path);
 
         LoupFConfig lc{};
-        if (std::fread(&lc, sizeof(LoupFConfig), 1, fp) != 1)
+        if (std::fread(&lc, csz, 1, fp) != 1)
             return close_fail("ckpt: truncated config in " + path);
-        if (ver == 4 ? lc.zbl_on != 2 : (lc.zbl_on != 0 && lc.zbl_on != 1))
+        if (ver == 5 && (lc.private_width != 16 || lc.H1 != 64))
+            return close_fail("ckpt: invalid element-private layout in " + path);
+        if (lc.zbl_on < 0 || lc.zbl_on > 2 || std::memcmp(magic,lc.checkpoint_magic(),8))
             return close_fail("ckpt: ZBL mode/version mismatch in " + path);
         if (lc.S < 1 || lc.S > G1_MAX_SP || lc.n_heads < 1 || lc.n_heads > G1_MAX_HEADS || lc.off.total <= 0)
             return close_fail("ckpt: invalid dimensions in " + path);
@@ -3074,7 +3130,8 @@ public:
         // Recompute layout to validate stored offsets match exact config
         LoupFConfig check_cfg = lc;
         check_cfg.finalize_layout();
-        if (check_cfg.off.total != lc.off.total)
+        if (std::memcmp(&check_cfg.off,&lc.off,sizeof(lc.off)) ||
+            check_cfg.D_in1 != lc.D_in1 || check_cfg.K1 != lc.K1)
             return close_fail("ckpt: corrupted offset table in " + path);
 
         Vocab lv;
@@ -3130,10 +3187,11 @@ public:
         auto wr = [&](const void* ptr, size_t sz, size_t cnt) -> bool {
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
-        const char* magic = cfg.zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
-        uint32_t ver = cfg.zbl_on == 2 ? 4u : 3u, csz = (uint32_t)sizeof(LoupFConfig);
+        const char* magic = cfg.checkpoint_magic();
+        uint32_t ver = cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
+        uint32_t csz = cfg.private_width ? sizeof(LoupFConfig) : offsetof(LoupFConfig,private_width);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)
-               && wr(&cfg, sizeof(LoupFConfig), 1);
+               && wr(&cfg, csz, 1);
         int nh = vocab.n_heads;
         ok = ok && wr(&nh, sizeof(int), 1);
         for (int h = 0; h < nh && ok; ++h) {
@@ -3190,6 +3248,8 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
+        if (sc.private_width && sc.private_width != cfg.private_width)
+            return fail("init_trunk: cannot collapse private columns; use --private-width 16");
         if (sc.s1_kind != cfg.s1_kind || sc.s1_regime != cfg.s1_regime ||
             sc.D_in1 != cfg.D_in1 || sc.k2 != cfg.k2 || sc.H1 != cfg.H1 || sc.H_exp != cfg.H_exp ||
             sc.basis_r2 != cfg.basis_r2 || (sc.zbl_on != cfg.zbl_on && !refit_core) ||
@@ -3243,7 +3303,20 @@ public:
         };
 
         // Shared Stage-1 weights
-        cpy_blk(cfg.off.W1, sc.off.W1, cfg.D_in1 * cfg.H1);
+        // A shared parent expands exactly into all target private blocks. For
+        // private parents remap by Z below, never by order in the target cell.
+        const int shared = cfg.H1 - cfg.private_width;
+        for (int k=0;k<cfg.D_in1;++k)
+            cpy_blk(cfg.off.W1+k*shared, sc.off.W1+k*(sc.H1-sc.private_width), shared);
+        if (cfg.private_width) {
+            for (int sd=0;sd<cfg.S;++sd) {
+                int ss = z2s[cfg.sp_z[sd]];
+                if (ss<0 && sc.private_width) continue; // new element: common initialization
+                for (int k=0;k<cfg.D_in1;++k)
+                    cpy_blk(cfg.off.W1+cfg.w1_index(sd,k,shared),
+                            sc.off.W1+sc.w1_index(ss,k,shared), cfg.private_width);
+            }
+        }
         if (cfg.s1_regime > 0) {
             cpy_blk(cfg.off.W_basis1, sc.off.W_basis1, G1_N_BASIS1 * G1_NB);
             cpy_blk(cfg.off.M_mix1,   sc.off.M_mix1,   cfg.RTOT * G1_N_BASIS1);

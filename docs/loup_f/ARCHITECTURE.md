@@ -190,15 +190,24 @@ term); it is **optional** and only adopted if it passes its own A/B gate.
 
 ## 5. Stage 3 — Readout and Long-Range
 
-- **Shared MLP** trunk applied to every atom environment.
-- **Static per-element sparse experts**: a 128-expert bank, **64 active per
-  element**, compiled **contiguously per cell** (experts for the species
-  actually present are packed at cell build time — no runtime gather over the
-  full bank). An expert is deleted only under the **weakly-tied backward
-  deletion criterion** (candidate whose backward gradient ties are weak
-  across the gated corpus); no ad-hoc pruning.
-- **Multi-head linear readout heads**: `omat`, `mp`, `r2scan`, `omol` —
-  one scalar energy head per teacher corpus, sharing the trunk/experts.
+- **Trained K5 baseline**: each atom uses the same 64-column first weight
+  matrix with an element-specific bias. Its 16-unit residual SiLU branch
+  uses only that element's weights. This is static specialization, not
+  learned top-k routing. Heads `matpes` and `omat24` distinguish two
+  open DFT label sources. There is no trained OMol head in these fits.
+- **[Fixed-split control](../../tools/loup_f_gate1/README.md)**:
+  `--private-width 16` splits the *first* matrix into 48 shared and 16
+  private columns per element, keeping both the active width and the
+  downstream expert branch unchanged. It does not pool across atoms or
+  change which route is used when a distant species enters the cell.
+- **Design only**: a bank of 128 columns with overlapping sets of 64
+  selected per element. Fit the selection offline, account for redundancy
+  by refitting the remaining readout after deletion, and weakly tie
+  underrepresented elements. Compare to both controls before deployment.
+  If a changed channel also feeds the packet, a frozen linear score alone
+  cannot establish the effect; retrain and revalidate the whole energy.
+- **Additional heads** for other functionals and molecular labels are
+  targets, not evidence of coverage.
   Head selection is a runtime choice; heads are calibrated per corpus, never
   silently mixed.
 - **ZBL close-contact core** (Ziegler–Biersack–Littmark): short-range repulsive

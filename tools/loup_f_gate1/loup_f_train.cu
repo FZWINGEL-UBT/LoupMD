@@ -433,6 +433,7 @@ bool verify_gate0a_parity(LoupFModel<Real>& model, const Frame& fr, const Real* 
 struct GradCheckCase {
     const char* name;
     int s1_kind, s1_regime, p_dim, sw_mode, coll_on, tail_k, basis_r2, zbl_on;
+    int private_width = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -491,8 +492,13 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     compare("mix", o.M_mix1, c.RTOT * G1_N_BASIS1);
     compare("Pv1", o.Pv1, c.S * c.R1 * c.CG * c.K1);
     compare("W_xv", o.W_xv, c.S * 2 * c.K1);
-    compare("W1", o.W1, c.D_in1 * c.H1);
-    compare("last-W1", o.W1+(c.D_in1-1)*c.H1, c.H1);
+    compare("W1", o.W1, c.D_in1 * c.w1_width());
+    const int shared = c.H1-c.private_width;
+    compare("last-W1", o.W1+(c.D_in1-1)*shared, shared);
+    if (c.private_width) {
+        for (int s=0;s<c.S;++s)
+            compare("private", o.W1+c.w1_index(s,0,shared), c.D_in1*c.private_width);
+    }
     compare("W_xq", o.W_xq, c.S * c.K2);
     compare("basis1", o.W_basis1, G1_N_BASIS1 * G1_NB);
     compare("theta", o.theta_tm, c.n_tm);
@@ -571,6 +577,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.warp1 = tc.basis_r2 ? 0.0 : 0.35;
     cfg.warp2 = tc.basis_r2 ? 0.0 : 0.25;
     cfg.k2 = 3; cfg.H1 = 16; cfg.H_exp = 6; // fast exact gradcheck dims
+    if (tc.private_width) { cfg.H1=64; cfg.private_width=tc.private_width; }
 
     for (auto& f : frames) {
         build_frame_neighbors(f, cfg.rc1, cfg.rc2, cfg.tail_k > 0 ? cfg.rc_tail : 0.0);
@@ -774,7 +781,9 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     groups.push_back({"Pq1", O.Pq1, C.S * (C.R2 * C.CG) * C.K2});
     groups.push_back({"Po1", O.Po1, C.S * (C.R3 * C.CG) * C.K3});
     groups.push_back({"Ph1", O.Ph1, C.S * (C.R4 * C.CG) * C.K4});
-    groups.push_back({"W1", O.W1, C.D_in1 * C.H1});
+    groups.push_back({"W1", O.W1, C.D_in1 * (C.H1-C.private_width)});
+    if (C.private_width)
+        groups.push_back({"W1_private", O.W1+C.D_in1*(C.H1-C.private_width), C.D_in1*C.S*C.private_width});
     groups.push_back({"b1", O.b1, C.S * C.H1});
     groups.push_back({"W_exp", O.W_exp, C.S * C.H1 * C.H_exp});
     groups.push_back({"b_exp", O.b_exp, C.S * C.H_exp});
@@ -860,6 +869,7 @@ static int run_all_gradchecks() {
         {"S1-A RegA P14 prod+coll",   0, 0, 14, SW_PROD,  1, 6, 1, 1},
         {"S1-B RegB-Gate P8 arith",   1, 1,  8, SW_ARITH, 0, 4, 1, 1},
         {"S1-B RegB-Gate P14 ZBL2",   1, 1, 14, SW_ARITH, 0, 0, 1, 2},
+        {"S1-B RegB P14 48+16",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 16},
         {"S1-C RegB-Fact P16 prod+c", 2, 2, 16, SW_PROD,  1, 6, 0, 1},
         {"S1-A RegB-Fact P14 arith",  0, 2, 14, SW_ARITH, 1, 0, 0, 1},
         {"S1-B RegA S1-only+tail",    1, 0,  0, SW_NONE,  0, 6, 1, 1},
@@ -929,7 +939,7 @@ static void print_usage(FILE* out) {
         "  --test-head   NAME=PATH           Test ExtXYZ (repeatable)\n"
         "  --head-weight NAME=W              Per-head loss weight, finite >0 (x header frame weight, exactly once)\n"
         "  --init-head   DST=SRC             With --init-trunk: clone SRC head weights into new head DST\n"
-        "  --load-ckpt   PATH                Load LOUPFV3/V4 BEFORE reading datasets (its vocab+geometry govern).\n"
+        "  --load-ckpt   PATH                Load LOUPFV3/V4/V5 BEFORE reading datasets (its vocab+geometry govern).\n"
         "                                    Eval-only unless --epochs N>0 explicit (then resume training)\n"
         "  --init-trunk  PATH                Transfer by Z/head-name into dataset-defined target vocab\n"
         "  --save-ckpt   PATH                Save final (live+EMA) checkpoint at end of training\n"
@@ -941,6 +951,7 @@ static void print_usage(FILE* out) {
         "  --tail-k 0..8  --tail-rc R  --basis-r2 0|1  --warp1 X  --warp2 X\n"
         "  --zbl 0|1|2  Off, legacy (default), shifted C2 (V4; permits 1->2 --init-trunk refit)\n"
         "  --rc1 R  --rc2 R  --k2 1..6  --H1 1..64  --H-exp N  --freeze-s1 0|1  --lmax-z Z=L (L in {2,3,4})\n"
+        "  --private-width 0|16              Element-private W1 columns (16 requires H1=64; default 0).\n"
         "Training:\n"
         "  --epochs N  --batch N  --eval-every N  --lr X  --lr-final X  --beta1 X  --beta2 X  --ema X\n"
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
@@ -1061,6 +1072,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--k2") { if (!mark("k2")) return false; if (!take_int(opt.cfg.k2)) return false; }
         else if (a == "--H1") { if (!mark("H1")) return false; if (!take_int(opt.cfg.H1)) return false; }
         else if (a == "--H-exp") { if (!mark("H-exp")) return false; if (!take_int(opt.cfg.H_exp)) return false; }
+        else if (a == "--private-width") { if (!mark("private-width")) return false; if (!take_int(opt.cfg.private_width)) return false; }
         else if (a == "--freeze-s1") { if (!mark("freeze-s1")) return false; if (!take_int(opt.cfg.freeze_s1)) return false; }
         else if (a == "--epochs") { if (!mark("epochs")) return false; if (!take_int(opt.epochs)) return false; }
         else if (a == "--batch") { if (!mark("batch")) return false; if (!take_int(opt.batch_size)) return false; }
@@ -1140,6 +1152,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.H1 < 1 || c.H1 > 64) return fail("--H1 must be in [1,64] (kernel local arrays h1[64]/dh1_pre[64]/hat_h1[64])");
     if (c.k2 < 1 || c.k2 > 6) return fail("--k2 must be in [1,6] (kernel projection arrays dimensioned [ ][6])");
     if (c.H_exp < 1) return fail("--H-exp must be >= 1");
+    if (c.private_width && (c.private_width != 16 || c.H1 != 64))
+        return fail("--private-width must be 0 or 16 (16 requires --H1 64)");
     if (has("scale") && !(std::isfinite(opt.scale_override) && opt.scale_override > 0.0))
         return fail("--scale must be finite and > 0");
     if (has("pair-noise")) {
@@ -1181,7 +1195,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -2110,6 +2124,8 @@ int main(int argc, char** argv) {
                 train_frames.size(), valid_frames.size(), test_frames.size());
     if (model.use_site_warp())
         std::printf("[S1] FP32 warp dense %dx64x16 (primal + dual, shared by training and EMA evaluation)\n", model.cfg.D_in1);
+    if (model.cfg.private_width)
+        std::printf("[S1] W1: 48 shared + 16 private columns per element (%d total, 64 active)\n", model.cfg.w1_width());
     if (!opt.init_head_map.empty()) {
         std::printf("[Init-Head] explicit clones:");
         for (const auto& kv : opt.init_head_map) std::printf(" %s=%s", kv.first.c_str(), kv.second.c_str());
@@ -2401,7 +2417,7 @@ int main(int argc, char** argv) {
             blks.emplace_back(C.off.Pq1, C.S * (C.R2 * C.CG) * C.K2);
             blks.emplace_back(C.off.Po1, C.S * (C.R3 * C.CG) * C.K3);
             blks.emplace_back(C.off.Ph1, C.S * (C.R4 * C.CG) * C.K4);
-            blks.emplace_back(C.off.W1, C.D_in1 * C.H1);
+            blks.emplace_back(C.off.W1, C.D_in1 * C.w1_width());
             blks.emplace_back(C.off.b1, C.S * C.H1);
             return blks;
         };

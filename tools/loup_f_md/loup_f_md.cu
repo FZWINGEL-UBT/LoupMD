@@ -72,7 +72,7 @@ int main(int argc,char** argv) try {
     }
     if (close) contact(f,std::max(ck.cfg.rc1,ck.cfg.rc2),close);
     std::printf("%s EMA %s head=%s regime=%d S=%d N=%d frame=%d rc1=%.7g rc2=%.7g scale=%.9g ZBL=%d analytic P14-SIMT8 FP32 graph=%d\n",
-        ck.cfg.zbl_on==2?"LOUPFV4":"LOUPFV3",o.ckpt.c_str(),o.head.c_str(),ck.cfg.s1_regime,ck.cfg.S,f.n,
+        ck.cfg.checkpoint_magic(),o.ckpt.c_str(),o.head.c_str(),ck.cfg.s1_regime,ck.cfg.S,f.n,
         o.frame,ck.cfg.rc1,ck.cfg.rc2,ck.cfg.scale,ck.cfg.zbl_on,int(o.graph));
     System system(ck,f,o);
     Result y=system.result();
