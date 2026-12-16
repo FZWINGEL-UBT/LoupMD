@@ -70,12 +70,12 @@ CAPACITY_MODES = (
 
 # Conservative host-RAM budget estimates (bytes/atom) to prevent Linux OOM kills on 83/250 GiB hosts
 EST_HOST_BYTES_PER_ATOM = {
-    "loupmd_auto": 2200,
+    "loupmd_auto": 1350,
     "loupmd_whole": 400,
     "loupmd_folded_tiled": 800,
     "loupmd_device_wavefront": 800,
     "loupmd_host_tiled": 3200,
-    "loupmd_host_wavefront": 3000,
+    "loupmd_host_wavefront": 1350,
     "mace_cueq": 1200,
     "symmetrix_lammps": 800,
     "symmetrix_lammps_mixed": 800,

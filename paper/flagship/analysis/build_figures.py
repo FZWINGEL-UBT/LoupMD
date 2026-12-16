@@ -250,6 +250,24 @@ def build_fig3_capacity() -> None:
         _plot_series(ax_t, ax_v, ax_r, "symmetrix_xl_tiled", "md", "symmetrix_xl", hollow_when_tiled=True, ls="--")
         _plot_series(ax_t, ax_v, ax_r, "loupmd_auto", "md", "loupmd", hollow_when_tiled=True)
 
+        # Workstation host-wavefront moving MD extension up to 131M (A4000) / 155.9M (Ada)
+        hwf_ext = []
+        if gkey in ("murphy_rtx4000ada", "coraline_rtxa4000"):
+            auto_md = sorted(by_key.get(("loupmd_auto", "md"), []), key=lambda x: int(x["natoms"]))
+            hwf_md = sorted(by_key.get(("loupmd_host_wavefront", "md"), []), key=lambda x: int(x["natoms"]))
+            hwf_ext = [p for p in hwf_md if int(p["natoms"]) > 9_841_500]
+            if hwf_ext and auto_md:
+                bridge = [auto_md[-1]] + hwf_ext
+                ns = [int(p["natoms"]) for p in bridge]
+                us = [_f(p["us_per_atom_step"]) for p in bridge]
+                vr = [_f(p["nvml_peak_gib"]) for p in bridge]
+                rs = [_f(p["host_peak_rss_gib"]) for p in bridge]
+                st = ENGINE_STYLE["loupmd"]
+                for ax_i, vals in ((ax_t, us), (ax_v, vr), (ax_r, rs)):
+                    ax_i.plot(ns, vals, color=st["color"], ls="-", lw=st["lw"], zorder=st["zorder"])
+                    ax_i.plot(ns[1:], vals[1:], marker=st["marker"], color=st["color"], mfc="white",
+                              mec=st["color"], mew=1.2, ms=st["ms"] - 0.4, ls="none", zorder=st["zorder"] + 1)
+
         # Workstation static E+F+S extension to 98.4M atoms
         if gkey in ("murphy_rtx4000ada", "coraline_rtxa4000"):
             static_pts = sorted(by_key.get(("loupmd_auto", "static"), []), key=lambda x: int(x["natoms"]))
@@ -263,32 +281,31 @@ def build_fig3_capacity() -> None:
                     ax_i.plot(ns, vals, color=PALETTE["loup_mid"], ls=":", lw=1.35, zorder=5)
                     ax_i.plot(ns, vals, color=PALETTE["loup_mid"], marker="s", mfc="white",
                               mec=PALETTE["loup_mid"], mew=1.15, ms=4.0, ls="none", zorder=6)
-                # Static ceiling callout strictly inside right panel boundary
+                # Static ceiling callout strictly below the moving MD curve
                 top_st = ext[-1]
                 ax_t.annotate(
                     "98.4M static",
                     xy=(int(top_st["natoms"]), _f(top_st["us_per_atom_step"])),
-                    xytext=(2, 8), textcoords="offset points",
-                    ha="right", va="bottom", fontsize=6.1, color=PALETTE["loup_mid"], fontweight="bold",
+                    xytext=(4, -10), textcoords="offset points",
+                    ha="right", va="top", fontsize=5.9, color=PALETTE["loup_mid"], fontweight="bold",
                 )
 
         # GPU VRAM ceiling line + right-aligned label (zero collision with MACE+cuEq on left)
         ax_v.axhline(vram_cap, color=PALETTE["muted"], ls="--", lw=0.85, zorder=1)
-        ax_v.text(1.45e8, vram_cap * 1.12, f"{int(vram_cap)} GiB", fontsize=6.3,
+        ax_v.text(2.6e8, vram_cap * 1.12, f"{int(vram_cap)} GiB", fontsize=6.3,
                   color=PALETTE["muted"], va="bottom", ha="right")
 
         # Annotate max MD atoms strictly inside panel bounds
-        md_pts = by_key.get(("loupmd_auto", "md"), [])
+        md_pts = list(by_key.get(("loupmd_auto", "md"), [])) + list(hwf_ext)
         if md_pts:
             top_md = max(md_pts, key=lambda x: int(x["natoms"]))
             nmax = int(top_md["natoms"])
             lbl = f"{nmax/1e6:.1f}M MD" if nmax >= 1e6 else f"{nmax//1000}k"
-            y_off = -11 if gkey in ("murphy_rtx4000ada", "coraline_rtxa4000") else 7
-            va_md = "top" if y_off < 0 else "bottom"
+            y_off = 18 if gkey == "murphy_rtx4000ada" else 7
             ax_t.annotate(
                 lbl, xy=(nmax, _f(top_md["us_per_atom_step"])),
-                xytext=(3, y_off), textcoords="offset points",
-                ha="right", va=va_md, fontsize=6.3, fontweight="bold", color=PALETTE["loup"],
+                xytext=(5, y_off), textcoords="offset points",
+                ha="right", va="bottom", fontsize=6.3, fontweight="bold", color=PALETTE["loup"],
             )
 
         # Clarify A100 40 GB Host RSS V-spike (Tier 3 host-state at 9.8M -> Tier 2 device wavefront at 14.8-21.3M)
@@ -306,7 +323,7 @@ def build_fig3_capacity() -> None:
         panel_title(ax_t, chr(ord("a") + col), glabel, x_letter_pt=-6.5, x_title_pt=5.5, y_pt=5.5, title_fs=8.2)
         ax_t.set_xscale("log")
         ax_t.set_yscale("log")
-        ax_t.set_xlim(750, 1.9e8)
+        ax_t.set_xlim(750, 3.2e8)
         ax_t.set_ylim(0.3, 130)
         set_plain_log_ticks(ax_t, "y", [0.3, 1, 3, 10, 30, 100], ["0.3", "1", "3", "10", "30", "100"])
 
@@ -317,7 +334,7 @@ def build_fig3_capacity() -> None:
 
         # Row 3: Log Host RSS + alternating decade x-tick labels (all 6 ticks, zero label collisions)
         ax_r.set_yscale("log")
-        ax_r.set_ylim(0.45, 240)
+        ax_r.set_ylim(0.45, 310)
         set_plain_log_ticks(ax_r, "y", [1, 3, 10, 30, 100], ["1", "3", "10", "30", "100"])
         set_plain_log_ticks(ax_r, "x", [1e3, 1e4, 1e5, 1e6, 1e7, 1e8], ["1k", "", "100k", "", "10M", ""])
 

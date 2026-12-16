@@ -1,14 +1,14 @@
 \section{Single-GPU Capacity Scaling and Anisotropic Orientation}
 \label{sec:capacity}
 
-To quantify how many atoms a single GPU can simulate without multi-GPU domain decomposition, we sweep cubic \sto{} supercells under OMAT-0-M from 1\,080 to 98\,415\,000 atoms across all four GPUs, recording per-atom throughput (\uatom{}), peak NVML device VRAM, and peak host process RSS (\figref{fig:capacity} and \tabref{tab:capacity}).
+To quantify how many atoms a single GPU can simulate without multi-GPU domain decomposition, we sweep cubic \sto{} supercells under OMAT-0-M from 1\,080 to 155\,889\,360 atoms across all four GPUs, recording per-atom throughput (\uatom{}), peak NVML device VRAM, and peak host process RSS (\figref{fig:capacity} and \tabref{tab:capacity}).
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/fig3_capacity.pdf}
-  \caption{\textbf{Single-GPU atom-count scaling from $10^3$ to $9.84\times 10^7$ atoms (OMAT-0-M \sto{}).}
+  \caption{\textbf{Single-GPU atom-count scaling from $10^3$ to $1.56\times 10^8$ atoms (OMAT-0-M \sto{}).}
   Top row: time per atom-step (\uatom{}); middle row: peak NVML GPU VRAM (GiB, dashed line marks device capacity); bottom row: peak host process RSS (GiB) across \textbf{(a)}~H100~80~GB, \textbf{(b)}~A100~40~GB, \textbf{(c)}~RTX~4000 Ada~20~GB, and \textbf{(d)}~RTX~A4000~16~GB.
-  Filled cobalt circles denote whole-cell execution; hollow cobalt circles denote \loupmd{} tiled/wavefront execution; dotted cobalt squares on workstations show static energy+force+stress evaluation extending to $98.42\times 10^6$ atoms.
+  Filled cobalt circles denote whole-cell execution; hollow cobalt circles denote \loupmd{} tiled/wavefront moving MD (extending to $155.9\times 10^6$ atoms on Ada~20~GB and $131.0\times 10^6$ atoms on A4000~16~GB via host wavefront streaming); dotted cobalt squares show static energy+force+stress evaluation up to $98.4\times 10^6$ atoms.
   Competing MACE+cuEq and Symmetrix-XL curves terminate at their respective single-GPU OOM ceilings.}
   \label{fig:capacity}
 \end{figure}
@@ -23,8 +23,8 @@ By contrast, \loupmd{}'s five-tier planner transitions automatically as system s
 \begin{itemize}[leftmargin=1.4em]
   \item \textbf{Datacenter moving MD (21.3M--33.8M atoms):} On H100~80~GB, \loupmd{} transitions from whole-cell (up to 497\,260 atoms) through folded tiling ($9.84\times 10^6$ atoms) to zero-host-staging device wavefront execution, reaching \textbf{33\,756\,345 atoms} of moving MD at $0.509$\,\uatom{}, $74.87$~GiB NVML VRAM, and only \textbf{13.78~GiB host RSS} (compared to $107.63$~GiB host RSS for plain host tiling at $26.80\times 10^6$ atoms).
   On A100~40~GB, automatic dispatch reaches \textbf{21\,257\,640 atoms} of moving MD at $0.967$\,\uatom{}, $37.92$~GiB VRAM, and $9.91$~GiB host RSS (explicit device wavefront reaches the same size at $0.968$\,\uatom{} and $9.64$~GiB host RSS).
-  \item \textbf{Workstation moving MD (9.84M atoms) and 98.4M-atom static evaluation:} On 20~GB RTX~4000 Ada and 16~GB RTX~A4000 workstations (251~GiB host RAM), \loupmd{} runs moving MD up to \textbf{9\,841\,500 atoms} ($2.294$\,\uatom{} on Ada, $3.092$\,\uatom{} on A4000 in automatic mode; host wavefront cuts host RSS from $48.01$~GiB to $25.80$~GiB on A4000, while zero-host-staging device wavefront reaches $9.84\times 10^6$ atoms on Ada and $4.72\times 10^6$ on A4000).
-  For static energy, force, and stress evaluation, host wavefront reaches \textbf{98\,415\,000 atoms} on both the 16~GB RTX~A4000 ($3.075$\,\uatom{}, $13.54$~GiB VRAM, $103.87$~GiB host RSS) and the 20~GB RTX~4000 Ada ($2.301$\,\uatom{}, $16.64$~GiB VRAM, $119.77$~GiB host RSS).
+  \item \textbf{Workstation moving MD (131.0M--155.9M atoms) and 98.4M-atom static evaluation:} On 20~GB RTX~4000 Ada and 16~GB RTX~A4000 workstations (251~GiB host RAM), zero-host-staging device wavefront reaches $9.84\times 10^6$ atoms on Ada and $4.72\times 10^6$ on A4000, while host-wavefront streaming with automatic host-integrator fallback pushes moving 300~K MD to \textbf{155\,889\,360 atoms} on Ada~20~GB ($4.813$\,\uatom{}, $16.95$~GiB VRAM, $185.79$~GiB RSS; $15\,374\times$ MACE+cuEq, $157\times$ tiled Symmetrix-XL) and \textbf{130\,990\,365 atoms} on A4000~16~GB ($4.269$\,\uatom{}, $13.94$~GiB VRAM, $148.59$~GiB RSS).
+  At 50.39M atoms, moving MD stays at $2.278$\,\uatom{} on Ada and $3.028$\,\uatom{} on A4000, matching static E+F+S ($98.42\times 10^6$ atoms at $2.301$--$3.075$\,\uatom{}).
 \end{itemize}
 
 \begin{table}[t]
