@@ -240,8 +240,69 @@ struct DevGaunt {
 
 __constant__ DevGaunt d_G1_GAUNT;
 
+// S1-B: pack the 4 radial projections (V, Q, O, H) into 12+20+21+18
+// coordinates. Emit both incidence lists in the *same* order as the scalar
+// pass: each warp lane owns a whole sum, even for repeated inputs (x*x).
+struct SiteTerms {
+    static constexpr int P = 71, D = 50, scalar = 6, cubic = 35;
+    struct Term { unsigned char x, y, z, degree; float weight; };
+    int offset[D + P + 1];
+    // Forward: at most 29 Gram rows of length 9 and 15 Gaunt rows.
+    // Reverse: two and three contributions per forward term respectively.
+    Term entries[3 * 29 * 9 + 4 * 15 * G1_MAX_GAUNT];
+};
+// Lanes read different rows, so use cached global, not broadcast constant memory.
+__device__ SiteTerms d_site_terms;
+
+inline void upload_site_terms(const AllGauntTables& tables) {
+    using T = SiteTerms;
+    std::vector<T::Term> rows[T::D + T::P];
+    int row = T::scalar;
+    auto emit = [&](int degree, int x, int y, int z = 0, float weight = 1.f) {
+        auto term = [&](int a, int b, int c) -> T::Term {
+            return {uint8_t(a), uint8_t(b), uint8_t(c), uint8_t(degree), weight};
+        };
+        rows[row].push_back(term(x, y, z));
+        rows[T::D + x].push_back(term(row, y, z));
+        rows[T::D + y].push_back(term(row, x, z));
+        if (row >= T::cubic) rows[T::D + z].push_back(term(row, x, y));
+    };
+    constexpr int V = 0, Q = 12, O = 32, H = 53;
+    auto gram = [&](int l, int base, int width) {
+        for (int a = 0; a < width; ++a)
+            for (int b = a; b < width; ++b, ++row)
+                for (int m = 0; m <= 2*l; ++m)
+                    emit(l, base + m*width + a, base + m*width + b);
+    };
+    gram(1, V, 4); gram(2, Q, 4); gram(3, O, 3); gram(4, H, 2);
+    auto triple = [&](const std::vector<GauntEntry>& terms, int l, int a, int b, int c) {
+        auto idx = [](int base, int m) { return base + m * (base < O ? 4 : base < H ? 3 : 2); };
+        for (const auto& g : terms)
+            emit(l, idx(a, g.m1), idx(b, g.m2), idx(c, g.m3), float(g.val));
+        ++row;
+    };
+    auto both = [&](const std::vector<GauntEntry>& terms, int l, int a, int b, int c) {
+        for (int k = 0; k < 2; ++k) triple(terms, l, a+k, b+k, c+k);
+    };
+    both(tables.g112, 2, V, V, Q); triple(tables.g112, 2, V, V+1, Q);
+    both(tables.g222, 2, Q, Q, Q);
+    both(tables.g123, 3, V, Q, O); both(tables.g233, 3, Q, O, O);
+    both(tables.g134, 4, V, O, H); both(tables.g224, 4, Q, Q, H);
+    both(tables.g334, 4, O, O, H);
+
+    T table;
+    int count = 0;
+    for (int i = 0; i < T::D + T::P; ++i) {
+        table.offset[i] = count;
+        for (auto term : rows[i]) table.entries[count++] = term;
+    }
+    table.offset[T::D + T::P] = count;
+    LFG1_CUDA_CHECK(cudaMemcpyToSymbol(d_site_terms, &table, offsetof(T, entries) + count*sizeof(T::Term)));
+}
+
 inline void upload_gaunt_tables() {
     AllGauntTables T = build_exact_gaunt_tables();
+    upload_site_terms(T);
     DevGaunt dg{};
     auto copy_g = [](const std::vector<GauntEntry>& src, int& cnt, int* idx, double* val) {
         cnt = std::min((int)src.size(), G1_MAX_GAUNT);
@@ -699,23 +760,38 @@ struct RadialBasis {
     typename ScalarOf<Num>::type gate[Channels];
 };
 
+// Expose the S1-B layout to the edge loops without specializing species,
+// lmax, cutoffs or the Chebyshev basis. All other shapes use the live config.
+struct EdgeS1B {
+    static constexpr int s1_regime = 1, CG = 1, M1 = 80, RTOT = 20;
+    static constexpr int R0 = 6, R1 = 5, R2 = 4, R3 = 3, R4 = 2;
+    static constexpr int OFF1 = 6, OFF2 = 21, OFF3 = 41, OFF4 = 62;
+};
+
+template <bool Fast>
+__device__ __forceinline__ decltype(auto) edge_shape(const LoupFConfig& cfg) {
+    if constexpr (Fast) return EdgeS1B{};
+    else return (cfg);
+}
+
 // Only primal force evaluation needs explicit radial derivatives. Dual tangents
 // already propagate through the values and must not be differentiated again.
-template <bool NeedDr2, typename Num>
+template <bool NeedDr2, bool Fast, typename Num>
 __device__ __forceinline__ void eval_s1_rad_edge(
     const LoupFConfig& cfg, const typename ScalarOf<Num>::type* P,
     int spi, int spj, Num r2, RadialBasis<Num, G1_N_BASIS1>& basis,
     Num p_out[G1_MAX_RTOT], Num* dp_out = nullptr)
 {
     using Real = typename ScalarOf<Num>::type;
+    const auto& shape = edge_shape<Fast>(cfg);
     auto& phi = basis.phi;
     Num dphi[G1_NB];
     eval_cheb_basis(r2, Real(1.0 / cfg.rc1), Real(1.0 / (cfg.rc1 * cfg.rc1)),
                     cfg.basis_r2, Real(cfg.warp1), phi, dphi);
     const int pid = g1_sym_pair(spi, spj, cfg.S);
-    if (cfg.s1_regime == 0) {
-        const Real* W = P + cfg.off.W_rad1 + (size_t)pid * cfg.RTOT * G1_NB;
-        for (int r = 0; r < cfg.RTOT; ++r) {
+    if (shape.s1_regime == 0) {
+        const Real* W = P + cfg.off.W_rad1 + (size_t)pid * shape.RTOT * G1_NB;
+        for (int r = 0; r < shape.RTOT; ++r) {
             Num sv(Real(0)), sdv(Real(0));
             for (int k = 0; k < G1_NB; ++k) {
                 Real w = W[r * G1_NB + k];
@@ -731,7 +807,7 @@ __device__ __forceinline__ void eval_s1_rad_edge(
         Num bv[G1_N_BASIS1], dbv[G1_N_BASIS1];
         for (int b = 0; b < G1_N_BASIS1; ++b) {
             Real g = Real(1);
-            if (cfg.s1_regime == 1) {
+            if (shape.s1_regime == 1) {
                 g = P[cfg.off.G_pair1 + pid * G1_N_BASIS1 + b];
             } else {
                 const Real* pi = P + cfg.off.psi1 + spi * G1_RANK_FACT * G1_N_BASIS1;
@@ -749,7 +825,7 @@ __device__ __forceinline__ void eval_s1_rad_edge(
             bv[b] = g * sv;
             if constexpr (NeedDr2) dbv[b] = g * sdv;
         }
-        for (int r = 0; r < cfg.RTOT; ++r) {
+        for (int r = 0; r < shape.RTOT; ++r) {
             Num sv(Real(0)), sdv(Real(0));
             for (int b = 0; b < G1_N_BASIS1; ++b) {
                 Real m = Mm[r * G1_N_BASIS1 + b];
@@ -763,18 +839,19 @@ __device__ __forceinline__ void eval_s1_rad_edge(
 }
 
 // Helper: backprop Stage-1 radial hat_p[r] into parameter grads of W_rad1 / W_basis1 / M_mix1 / G_pair1 / psi1
-template <typename Num>
+template <bool Fast, typename Num>
 __device__ __forceinline__ void bwd_s1_rad_params(
     const LoupFConfig& cfg, const typename ScalarOf<Num>::type* P,
     typename ScalarOf<Num>::type* gP,
     int spi, int spj, const RadialBasis<Num, G1_N_BASIS1>& basis, const Num hat_p[G1_MAX_RTOT])
 {
     using Real = typename ScalarOf<Num>::type;
+    const auto& shape = edge_shape<Fast>(cfg);
     const auto& phi = basis.phi;
     const int pid = g1_sym_pair(spi, spj, cfg.S);
-    if (cfg.s1_regime == 0) {
-        Real* gW = gP + cfg.off.W_rad1 + (size_t)pid * cfg.RTOT * G1_NB;
-        for (int r = 0; r < cfg.RTOT; ++r)
+    if (shape.s1_regime == 0) {
+        Real* gW = gP + cfg.off.W_rad1 + (size_t)pid * shape.RTOT * G1_NB;
+        for (int r = 0; r < shape.RTOT; ++r)
             for (int k = 0; k < G1_NB; ++k)
                 atomic_add_pgrad(&gW[r * G1_NB + k], hat_p[r] * phi[k]);
     } else {
@@ -786,7 +863,8 @@ __device__ __forceinline__ void bwd_s1_rad_params(
         const bool complete = __activemask() == 0xffffffffu;
         Num hat_bv[G1_N_BASIS1];
         for (int b = 0; b < G1_N_BASIS1; ++b) hat_bv[b] = Num(Real(0));
-        for (int r = 0; r < cfg.RTOT; ++r) {
+        #pragma unroll 1
+        for (int r = 0; r < shape.RTOT; ++r) {
             Real row[G1_N_BASIS1];
             #pragma unroll
             for (int b = 0; b < G1_N_BASIS1; ++b) {
@@ -802,7 +880,7 @@ __device__ __forceinline__ void bwd_s1_rad_params(
             for (int k = 0; k < G1_NB; ++k) row[k] = (hat_raw * phi[k]).d;
             add_shared_gradient(complete, gWb + b * G1_NB, row);
             Num hat_g = hat_bv[b] * raw_b[b];
-            if (cfg.s1_regime == 1) {
+            if (shape.s1_regime == 1) {
                 atomic_add_pgrad(&gP[cfg.off.G_pair1 + pid * G1_N_BASIS1 + b], hat_g);
             } else {
                 const Real* pi = P + cfg.off.psi1 + spi * G1_RANK_FACT * G1_N_BASIS1;
@@ -930,7 +1008,7 @@ __device__ __forceinline__ void load_edge_d(
 }
 
 // ---- Kernel 1: Stage-1 Edge Forward (1 thread per Stage-1 edge e) ----
-template <typename Num>
+template <typename Num, bool Fast>
 __global__ void k_g1_s1_edge_fwd(
     LoupFConfig cfg, int E1,
     const int* __restrict__ e1_i, const int* __restrict__ e1_j, const int* __restrict__ e1_fr,
@@ -942,6 +1020,7 @@ __global__ void k_g1_s1_edge_fwd(
     Num* __restrict__ G1_out) // [N * M1 * CG]
 {
     using Real = typename ScalarOf<Num>::type;
+    const auto& shape = edge_shape<Fast>(cfg);
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= E1) return;
     const int i = e1_i[e], j = e1_j[e], fi = e1_fr[e];
@@ -958,50 +1037,136 @@ __global__ void k_g1_s1_edge_fwd(
 
     Num pv[G1_MAX_RTOT];
     RadialBasis<Num, G1_N_BASIS1> basis;
-    eval_s1_rad_edge<false>(cfg, P, spi, spj, r2, basis, pv);
+    eval_s1_rad_edge<false, Fast>(cfg, P, spi, spj, r2, basis, pv);
 
-    Num* dst = G1_out + (size_t)i * cfg.M1 * cfg.CG;
-    const Real* ez = P + cfg.off.ez + spj * cfg.CG;
+    Num* dst = G1_out + (size_t)i * shape.M1 * shape.CG;
+    const Real* ez = P + cfg.off.ez + spj * shape.CG;
     auto emit = [&](int m, Num a) {
-        for (int c = 0; c < cfg.CG; ++c)
-            atomic_add_num(&dst[m * cfg.CG + c], a * ez[c]);
+        for (int c = 0; c < shape.CG; ++c)
+            atomic_add_num(&dst[m * shape.CG + c], a * ez[c]);
     };
-    for (int r = 0; r < cfg.R0; ++r) emit(r, pv[r]);
-    for (int r = 0; r < cfg.R1; ++r) {
-        emit(cfg.OFF1 + 3*r + 0, pv[cfg.R0 + r] * ux);
-        emit(cfg.OFF1 + 3*r + 1, pv[cfg.R0 + r] * uy);
-        emit(cfg.OFF1 + 3*r + 2, pv[cfg.R0 + r] * uz);
+    for (int r = 0; r < shape.R0; ++r) emit(r, pv[r]);
+    for (int r = 0; r < shape.R1; ++r) {
+        emit(shape.OFF1 + 3*r + 0, pv[shape.R0 + r] * ux);
+        emit(shape.OFF1 + 3*r + 1, pv[shape.R0 + r] * uy);
+        emit(shape.OFF1 + 3*r + 2, pv[shape.R0 + r] * uz);
     }
     {
         Num y2[5]; eval_sh2_num(ux, uy, uz, y2);
-        for (int r = 0; r < cfg.R2; ++r)
-            for (int m = 0; m < 5; ++m) emit(cfg.OFF2 + 5*r + m, pv[cfg.R0 + cfg.R1 + r] * y2[m]);
+        for (int r = 0; r < shape.R2; ++r)
+            for (int m = 0; m < 5; ++m) emit(shape.OFF2 + 5*r + m, pv[shape.R0 + shape.R1 + r] * y2[m]);
     }
     if (lmax_i >= 3) {
         Num y3[7]; eval_sh3_num(ux, uy, uz, y3);
-        for (int r = 0; r < cfg.R3; ++r)
-            for (int m = 0; m < 7; ++m) emit(cfg.OFF3 + 7*r + m, pv[cfg.R0 + cfg.R1 + cfg.R2 + r] * y3[m]);
+        for (int r = 0; r < shape.R3; ++r)
+            for (int m = 0; m < 7; ++m) emit(shape.OFF3 + 7*r + m, pv[shape.R0 + shape.R1 + shape.R2 + r] * y3[m]);
     }
     if (lmax_i >= 4) {
         Num y4[9]; eval_sh4_num(ux, uy, uz, y4);
-        for (int r = 0; r < cfg.R4; ++r)
-            for (int m = 0; m < 9; ++m) emit(cfg.OFF4 + 9*r + m, pv[cfg.R0 + cfg.R1 + cfg.R2 + cfg.R3 + r] * y4[m]);
+        for (int r = 0; r < shape.R4; ++r)
+            for (int m = 0; m < 9; ++m) emit(shape.OFF4 + 9*r + m, pv[shape.R0 + shape.R1 + shape.R2 + shape.R3 + r] * y4[m]);
     }
 }
 
 // ---- Kernel 2: Stage-1 Projections + Invariants + Trunk/Expert/Head MLP + Packet Emitter Forward ----
-// The scalar path and the split site kernels use the same projections, Gram
-// and Gaunt sums. In the split path only the independent dense outputs are
-// distributed over a warp; each dot product keeps its serial summation order.
-enum class SitePass { Full, Features, Packet };
+// Split S1-B sites distribute independent outputs over warp lanes. Each
+// projection, invariant and dense dot retains its serial summation order.
 
 template <typename Num>
 struct SiteTape {
     static constexpr int D = 50, H = 64, J = 16;
     Num in[D], h[H], dh[H], bar[H], y[J], dy[J];
-    // Once the packet has been differentiated V,Q hold their adjoints.
-    Num v[3][4], q[5][4], g0[6];
+    Num projection[SiteTerms::P], packet_grad[32], g0[6];
+    Num gate[3], raw[11], inv_norm;
 };
+
+// The 4 groups have static radial count R, projection width K and 2L+1
+// components. Each lane owns one projected value (or one input in reverse).
+template <int L, int R, int K, bool Reverse, typename Num>
+__device__ __forceinline__ void site_group(int lane, int lmax, int off, int sp, const float* P,
+                                           const Num* G, Num* proj, Num* dG, float* gP) {
+    constexpr int M = 2*L + 1;
+    const int base = off + sp*R*K;
+    if constexpr (!Reverse) {
+        if (lane >= M*K) return;
+        const int m = lane/K, k = lane%K;
+        Num v(0.f);
+        if (lmax >= L)
+            for (int r = 0; r < R; ++r) v += G[r*M + m] * P[base + r*K + k];
+        proj[lane] = v;
+    } else {
+        if (lane >= R*M) return;
+        const int r = lane/M, m = lane%M;
+        Num v(0.f);
+        if (lmax >= L) {
+            for (int k = 0; k < K; ++k) {
+                Num dp = proj[m*K + k];
+                v += dp * P[base + r*K + k];
+                if (gP) atomic_add_pgrad(gP + base + r*K + k, dp * G[lane]);
+            }
+        }
+        dG[lane] = v;
+    }
+}
+
+template<typename Num, bool Reverse>
+__global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict__ atom_sp,
+                                   const float* __restrict__ P, const Num* __restrict__ G,
+                                   SiteTape<Num>* __restrict__ tape, Num* raw, bool raw_only,
+                                   Num* dG, float* gP) {
+    using T = SiteTerms;
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
+    if (i >= N) return;
+    extern __shared__ float sh_site[];
+    Num* proj = reinterpret_cast<Num*>(sh_site) + (threadIdx.x >> 5)*(2*T::P + T::D);
+    Num* adj = proj + T::P;
+    Num* din = adj + T::P;
+    auto& t = tape[i];
+    const int sp = atom_sp[i], lmax = cfg.sp_lmax[sp];
+    const Num* g = G + size_t(i)*80;
+    auto project = [&](Num* v, Num* dg) {
+        site_group<1,5,4,Reverse>(lane, lmax, cfg.off.Pv1, sp, P, g+6,  v,    dg, gP);
+        site_group<2,4,4,Reverse>(lane, lmax, cfg.off.Pq1, sp, P, g+21, v+12, dg+15, gP);
+        site_group<3,3,3,Reverse>(lane, lmax, cfg.off.Po1, sp, P, g+41, v+32, dg+35, gP);
+        site_group<4,2,2,Reverse>(lane, lmax, cfg.off.Ph1, sp, P, g+62, v+53, dg+56, gP);
+    };
+    if constexpr (!Reverse) {
+        project(proj, proj); // dg unused
+        __syncwarp();
+        if (!raw_only)
+            for (int j = lane; j < T::P; j += 32) t.projection[j] = proj[j];
+        for (int j = lane; j < T::D; j += 32) {
+            Num v = j < T::scalar ? g[j] : Num(0.f);
+            for (int e = d_site_terms.offset[j]; e < d_site_terms.offset[j+1]; ++e) {
+                auto p = d_site_terms.entries[e];
+                if (p.degree > lmax) break;
+                if (j < T::cubic) v += proj[p.x] * proj[p.y];
+                else v += p.weight * proj[p.x] * proj[p.y] * proj[p.z];
+            }
+            if (raw) raw[size_t(i)*T::D + j] = v;
+            if (!raw_only) t.in[j] = (v - float(cfg.mu1[j])) * float(cfg.istd1[j]);
+        }
+    } else {
+        for (int j = lane; j < T::P; j += 32) proj[j] = t.projection[j];
+        for (int j = lane; j < T::D; j += 32) din[j] = t.dh[j];
+        __syncwarp();
+        for (int j = lane; j < T::P; j += 32) {
+            Num v = j < 32 ? t.packet_grad[j] : Num(0.f);
+            for (int e = d_site_terms.offset[T::D+j]; e < d_site_terms.offset[T::D+j+1]; ++e) {
+                auto p = d_site_terms.entries[e];
+                // Gram for this degree precedes Gaunt terms in nondecreasing degree.
+                if (p.degree > lmax) break;
+                if (p.x < T::cubic) v += din[p.x] * proj[p.y];
+                else v += din[p.x] * p.weight * proj[p.y] * proj[p.z];
+            }
+            adj[j] = v;
+        }
+        __syncwarp();
+        Num* dg = dG + size_t(i)*80;
+        if (lane < T::scalar) dg[lane] = t.g0[lane] + din[lane];
+        project(adj, dg+6);
+    }
+}
 
 template <typename Num>
 __device__ __forceinline__ void site_project(
@@ -1177,6 +1342,11 @@ __global__ void k_g1_site_dense(
             t.dy[lane] = dp;
         }
         __syncwarp();
+        if (gP) {
+            // Coalesced expert-weight writes instead of striding by J.
+            for (int j = lane; j < H*J; j += 32)
+                atomic_add_pgrad(gP + cfg.off.W_exp + sp*H*J + j, t.dy[j%J] * t.h[j/J]);
+        }
         #pragma unroll
         for (int h = lane; h < H; h += 32) {
             Num bar = t.bar[h];
@@ -1184,34 +1354,155 @@ __global__ void k_g1_site_dense(
             for (int j = 0; j < J; ++j) {
                 const Num dp = t.dy[j];
                 bar += dp * Wexp[h * J + j];
-                if (gP) atomic_add_pgrad(gP + cfg.off.W_exp + (sp * H + h) * J + j, dp * t.h[h]);
             }
             t.bar[h] = bar * t.dh[h];
-            if (gP) {
-                atomic_add_pgrad(gP + cfg.off.b1 + sp * H + h, t.bar[h]);
-                #pragma unroll 5
-                for (int k = 0; k < D; ++k)
-                    atomic_add_pgrad(gP + cfg.off.W1 + k * H + h, t.bar[h] * t.in[k]);
-            }
+            if (gP) atomic_add_pgrad(gP + cfg.off.b1 + sp * H + h, t.bar[h]);
         }
-        __syncwarp(); // all dW1 users have finished with t.in
+        __syncwarp(); // dh is dead; keep in for the segmented weight gradient
         for (int k = lane; k < D; k += 32) {
             Num a(Real(0));
             #pragma unroll 8
             for (int h = 0; h < H; ++h) a += t.bar[h] * W[k * H + h];
-            t.in[k] = a * Real(cfg.istd1[k]);
+            t.dh[k] = a * Real(cfg.istd1[k]);
         }
     }
 }
 
-template <typename Num, SitePass Pass = SitePass::Full>
+// One warp owns two contiguous 64-column W1 rows across up to 16 sites.
+// Atomic order across chunks is unspecified, as it was across individual sites.
+__global__ void k_g1_site_dW1(int N, const SiteTape<Dual<float>>* tape, float* grad) {
+    constexpr int chunk = 16;
+    int k = 2*((blockIdx.x * blockDim.x + threadIdx.x) >> 5);
+    int h = threadIdx.x & 31;
+    if (k >= SiteTerms::D) return;
+    float a = 0, b = 0, c = 0, d = 0;
+    int start = blockIdx.y * chunk;
+    #pragma unroll 4
+    for (int i = start; i < min(start+chunk, N); ++i) {
+        const auto& t = tape[i];
+        auto x = t.in[k], y = t.in[k+1], u = t.bar[h], v = t.bar[h+32];
+        a += (u*x).d;
+        b += (v*x).d;
+        c += (u*y).d;
+        d += (v*y).d;
+    }
+    float* base = grad + k*64 + h;
+    atomicAdd(base, a); atomicAdd(base+32, b);
+    atomicAdd(base+64, c); atomicAdd(base+96, d);
+}
+
+// P14 packet: [3 scalars, 2 gated vectors, gated quadrupole]. The forward
+// and reverse share the emitter layout and saved pre-gate projections. Never
+// reconstruct a raw projection by dividing by a potentially saturated gate.
+template <typename Num, bool Reverse>
+__global__ void k_g1_site_packet(
+    LoupFConfig cfg, int N, const int* atom_sp, const int* atom_fr, const int* atom_hd,
+    const float* P, const Num* G, SiteTape<Num>* tape, Num* X, Num* w, Num* E,
+    const Num* hX, const Num* hw, const Num* hE, float* gP)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
+    if (i >= N) return;
+    auto& t = tape[i];
+    const int sp = atom_sp[i], fi = atom_fr[i];
+    const int xs = cfg.off.W_xs + sp*70*3, bs = cfg.off.b_xs + sp*3;
+    const int xv = cfg.off.W_xv + sp*8, xq = cfg.off.W_xq + sp*4;
+    const int gv = cfg.off.W_gv + sp*128, gq = cfg.off.W_gq + sp*64;
+    const int sw = cfg.off.W_sw + sp*64, bswitch = cfg.off.b_sw + sp;
+    const int head = cfg.off.u_head + (atom_hd[i]*cfg.S + sp)*64;
+    auto* x = X + size_t(i)*16;
+    const auto* g = G + size_t(i)*80;
+    extern __shared__ float sh_packet[];
+    Num* s = reinterpret_cast<Num*>(sh_packet) + (threadIdx.x >> 5)*20;
+    if constexpr (!Reverse) {
+        // Lanes 0..2 emit scalars, 3..5 gates, 6 the switch, 7 the primal energy.
+        if (lane < 6 + int(cfg.sw_mode != 0) || (lane == 7 && E)) {
+            const int start = lane < 3 ? xs+lane : lane < 5 ? gv+lane-3 :
+                              lane == 5 ? gq : lane == 6 ? sw : head;
+            const int stride = lane < 3 ? 3 : lane < 5 ? 2 : 1;
+            Num a(lane < 3 ? P[bs+lane] : lane == 6 ? P[bswitch] : 0.f);
+            #pragma unroll 8
+            for (int h = 0; h < 64; ++h) a += t.h[h] * P[start+h*stride];
+            if (lane < 3) {
+                for (int r = 0; r < 6; ++r) a += g[r] * P[xs+(64+r)*3+lane];
+                s[lane] = a;
+            } else if (lane < 6) {
+                s[14+lane-3] = t.gate[lane-3] = num_tanh(a);
+            } else if (lane == 6) {
+                w[i] = num_sigmoid(a);
+            } else {
+                for (int j = 0; j < 16; ++j) a += P[cfg.off.u_exp + sp*16 + j] * t.y[j];
+                atomic_add_num(&E[fi], float(cfg.scale)*a);
+            }
+        }
+        if (lane == 6 && !cfg.sw_mode) w[i] = Num(1.f);
+        __syncwarp();
+        if (lane < 11) {
+            const int b = lane < 6 ? lane/3 : 2;
+            const int start = b < 2 ? xv+b*4 : xq;
+            const int src = lane < 6 ? lane%3 : lane-3;
+            Num a(0.f);
+            for (int k = 0; k < 4; ++k) a += t.projection[src*4+k] * P[start+k];
+            t.raw[lane] = a;
+            s[3+lane] = (1.f + s[14+b]) * a;
+        }
+        __syncwarp();
+        Num norm(0.f);
+        for (int j = 0; j < 14; ++j) norm += s[j]*s[j];
+        const Num inv = num_rsqrt(1.f + norm);
+        if (!lane) t.inv_norm = inv;
+        if (lane < 16) x[lane] = lane < 14 ? s[lane]*inv : Num(0.f);
+    } else {
+        const auto* hx = hX + size_t(i)*16;
+        Num dot(0.f);
+        for (int j = 0; j < 14; ++j) dot += x[j]*hx[j];
+        if (lane < 14) s[lane] = (hx[lane] - x[lane]*dot)*t.inv_norm;
+        __syncwarp();
+        if (lane < 3) {
+            const int start = lane*3, n = lane < 2 ? 3 : 5;
+            Num a(0.f);
+            for (int j = start; j < start+n; ++j) a += s[3+j] * t.raw[j];
+            s[14+lane] = a * (1.f - t.gate[lane]*t.gate[lane]);
+            if (gP) atomic_add_pgrad(gP+bs+lane, s[lane]);
+        }
+        if (lane == 3 && cfg.sw_mode) {
+            s[17] = hw[i]*w[i]*(1.f-w[i]);
+            if (gP) atomic_add_pgrad(gP+bswitch, s[17]);
+        }
+        const int m = lane/4, k = lane%4;
+        Num dp(0.f);
+        for (int b = m < 3 ? 0 : 2; b < (m < 3 ? 2 : 3); ++b) {
+            const int off = b < 2 ? xv+b*4+k : xq+k;
+            const Num d = s[3 + (b < 2 ? b*3+m : m+3)] * (1.f + t.gate[b]);
+            dp += d * P[off];
+            if (gP) atomic_add_pgrad(gP+off, d * t.projection[lane]);
+        }
+        t.packet_grad[lane] = dp;
+        __syncwarp();
+        auto add = [&](Num& bar, int off, Num seed, Num v) {
+            bar += seed * P[off];
+            if (gP) atomic_add_pgrad(gP+off, seed * v);
+        };
+        for (int h = lane; h < 70; h += 32) {
+            Num bar(0.f), v = h < 64 ? t.h[h] : g[h-64];
+            for (int a = 0; a < 3; ++a) add(bar, xs+h*3+a, s[a], v);
+            if (h < 64) {
+                for (int b = 0; b < 2; ++b) add(bar, gv+h*2+b, s[14+b], v);
+                add(bar, gq+h, s[16], v);
+                if (cfg.sw_mode) add(bar, sw+h, s[17], v);
+                add(bar, head+h, float(cfg.scale)*hE[fi], v);
+                t.bar[h] = bar;
+            } else t.g0[h-64] = bar;
+        }
+    }
+}
+
+template <typename Num>
 __global__ void k_g1_s1_atom_fwd(
     LoupFConfig cfg, int N,
     const int* __restrict__ atom_sp, const int* __restrict__ atom_fr, const int* __restrict__ atom_hd,
     const typename ScalarOf<Num>::type* __restrict__ P,
     const Num* __restrict__ G1, Num* __restrict__ in1_raw_out, Num* __restrict__ h1_out,
-    Num* __restrict__ X_out, Num* __restrict__ w_out, Num* __restrict__ E_fr_out,
-    SiteTape<Num>* __restrict__ tape = nullptr)
+    Num* __restrict__ X_out, Num* __restrict__ w_out, Num* __restrict__ E_fr_out)
 {
     using Real = typename ScalarOf<Num>::type;
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1220,13 +1511,7 @@ __global__ void k_g1_s1_atom_fwd(
     const int lmax = cfg.sp_lmax[sp];
     const Num* g1 = G1 + (size_t)i * cfg.M1 * cfg.CG;
     Num V1[3][6], Q1[5][6], h1[64];
-    if constexpr (Pass == SitePass::Packet) {
-        for (int k = 0; k < 4; ++k) {
-            for (int d = 0; d < 3; ++d) V1[d][k] = tape[i].v[d][k];
-            for (int m = 0; m < 5; ++m) Q1[m][k] = tape[i].q[m][k];
-        }
-        for (int h = 0; h < 64; ++h) h1[h] = tape[i].h[h];
-    } else {
+    {
         Num O1[7][6], H4[9][4], in1[G1_MAX_IN1];
         site_project(cfg, sp, lmax, P, g1, V1, Q1, O1, H4);
         site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
@@ -1236,14 +1521,6 @@ __global__ void k_g1_s1_atom_fwd(
         }
         for (int k = 0; k < cfg.D_in1; ++k)
             in1[k] = (in1[k] - Real(cfg.mu1[k])) * Real(cfg.istd1[k]);
-        if constexpr (Pass == SitePass::Features) {
-            for (int k = 0; k < SiteTape<Num>::D; ++k) tape[i].in[k] = in1[k];
-            for (int k = 0; k < 4; ++k) {
-                for (int d = 0; d < 3; ++d) tape[i].v[d][k] = V1[d][k];
-                for (int m = 0; m < 5; ++m) tape[i].q[m][k] = Q1[m][k];
-            }
-            return;
-        }
         site_hidden<Num>(cfg, sp, P, in1, h1, nullptr);
         if (h1_out) for (int h = 0; h < cfg.H1; ++h) h1_out[(size_t)i * cfg.H1 + h] = h1[h];
     }
@@ -1258,13 +1535,9 @@ __global__ void k_g1_s1_atom_fwd(
         const Real* bexp = P + cfg.off.b_exp + sp * cfg.H_exp;
         const Real* uexp = P + cfg.off.u_exp + sp * cfg.H_exp;
         for (int j = 0; j < cfg.H_exp; ++j) {
-            Num y;
-            if constexpr (Pass == SitePass::Packet) y = tape[i].y[j];
-            else {
-                Num acc(bexp[j]), dy;
-                for (int h = 0; h < cfg.H1; ++h) acc += h1[h] * Wexp[h * cfg.H_exp + j];
-                num_silu_and_der(acc, y, dy);
-            }
+            Num acc(bexp[j]), y, dy;
+            for (int h = 0; h < cfg.H1; ++h) acc += h1[h] * Wexp[h * cfg.H_exp + j];
+            num_silu_and_der(acc, y, dy);
             e1 += uexp[j] * y;
         }
         atomic_add_num(&E_fr_out[fi], Real(cfg.scale) * e1);
@@ -1362,7 +1635,7 @@ __global__ void k_g1_s2_b2p_fwd_bwd(
     if (num_val(r2) <= Real(1e-12) || num_val(r2) >= Real(cfg.rc2 * cfg.rc2)) return;
 
 #ifdef LOUPF_F64
-    if constexpr (TrainP14) {
+    if constexpr (TrainP14 && !std::is_same_v<Num, Real>) {
         if (e == 0) atomicOr(&d_gradcheck_edge_paths, 64u);
     }
 #endif
@@ -1675,7 +1948,7 @@ __global__ void k_g1_tail_fwd_bwd(
 }
 
 // ---- Kernel 6: Stage-1 Atom Backward (exact reverse of Kernel 2 -> hat_G1 + all atom param grads) ----
-template <typename Num, SitePass Pass = SitePass::Full>
+template <typename Num>
 __global__ void k_g1_s1_atom_bwd(
     LoupFConfig cfg, int N,
     const int* __restrict__ atom_sp, const int* __restrict__ atom_fr, const int* __restrict__ atom_hd,
@@ -1685,8 +1958,7 @@ __global__ void k_g1_s1_atom_bwd(
     const Num* __restrict__ hat_X,
     const Num* __restrict__ hat_w,
     Num* __restrict__ hat_G1_out,
-    typename ScalarOf<Num>::type* __restrict__ gP,
-    SiteTape<Num>* __restrict__ tape = nullptr)
+    typename ScalarOf<Num>::type* __restrict__ gP)
 {
     using Real = typename ScalarOf<Num>::type;
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1697,21 +1969,11 @@ __global__ void k_g1_s1_atom_bwd(
 
     Num V1[3][6], Q1[5][6], O1[7][6], H4[9][4];
     Num in1[G1_MAX_IN1], h1[64], dh1_pre[64];
-    if constexpr (Pass == SitePass::Packet) {
-        for (int k = 0; k < 4; ++k) {
-            for (int d = 0; d < 3; ++d) V1[d][k] = tape[i].v[d][k];
-            for (int m = 0; m < 5; ++m) Q1[m][k] = tape[i].q[m][k];
-        }
-        for (int h = 0; h < 64; ++h) h1[h] = tape[i].h[h];
-    } else {
-        site_project(cfg, sp, lmax, P, g1, V1, Q1, O1, H4);
-        if constexpr (Pass == SitePass::Full) {
-            site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
-            for (int k = 0; k < cfg.D_in1; ++k)
-                in1[k] = (in1[k] - Real(cfg.mu1[k])) * Real(cfg.istd1[k]);
-            site_hidden(cfg, sp, P, in1, h1, dh1_pre);
-        }
-    }
+    site_project(cfg, sp, lmax, P, g1, V1, Q1, O1, H4);
+    site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
+    for (int k = 0; k < cfg.D_in1; ++k)
+        in1[k] = (in1[k] - Real(cfg.mu1[k])) * Real(cfg.istd1[k]);
+    site_hidden(cfg, sp, P, in1, h1, dh1_pre);
 
     // Adjoints to accumulate
     Num hat_h1[64];
@@ -1725,7 +1987,7 @@ __global__ void k_g1_s1_atom_bwd(
     for (int r = 0; r < cfg.R0 * cfg.CG; ++r) hat_g0[r] = Num(Real(0));
 
     // ---- Backward 5: Stage-2 packet emitter & switch ----
-    if (Pass != SitePass::Features && cfg.p_dim > 0) {
+    if (cfg.p_dim > 0) {
         // Recompute z, x, invd, gates
         Num z[16], raw_v[2][3], raw_q[5], gv_t[2], gq_t(Real(0));
         for (int c = 0; c < 16; ++c) z[c] = Num(Real(0));
@@ -1852,29 +2114,13 @@ __global__ void k_g1_s1_atom_bwd(
 
     // ---- Backward 4: Multi-head readout + expert residual ----
     Num din1[G1_MAX_IN1];
-    if constexpr (Pass == SitePass::Features) {
-        for (int k = 0; k < SiteTape<Num>::D; ++k) din1[k] = tape[i].in[k];
-        for (int k = 0; k < 4; ++k) {
-            for (int d = 0; d < 3; ++d) dV1[d][k] = tape[i].v[d][k];
-            for (int m = 0; m < 5; ++m) dQ1[m][k] = tape[i].q[m][k];
-        }
-        for (int r = 0; r < 6; ++r) hat_g0[r] = tape[i].g0[r];
-    } else {
+    {
         Num hE_s = Real(cfg.scale) * hat_E_fr[fi];
         const Real* uh = P + cfg.off.u_head + ((size_t)hd * cfg.S + sp) * cfg.H1;
         Real* guh = gP ? (gP + cfg.off.u_head + ((size_t)hd * cfg.S + sp) * cfg.H1) : nullptr;
         for (int h = 0; h < cfg.H1; ++h) {
             hat_h1[h] += hE_s * uh[h];
             if (guh) atomic_add_pgrad(&guh[h], hE_s * h1[h]);
-        }
-        if constexpr (Pass == SitePass::Packet) {
-            for (int h = 0; h < 64; ++h) tape[i].bar[h] = hat_h1[h];
-            for (int k = 0; k < 4; ++k) {
-                for (int d = 0; d < 3; ++d) tape[i].v[d][k] = dV1[d][k];
-                for (int m = 0; m < 5; ++m) tape[i].q[m][k] = dQ1[m][k];
-            }
-            for (int r = 0; r < 6; ++r) tape[i].g0[r] = hat_g0[r];
-            return;
         }
         const Real* Wexp = P + cfg.off.W_exp + (size_t)sp * cfg.H1 * cfg.H_exp;
         const Real* bexp = P + cfg.off.b_exp + sp * cfg.H_exp;
@@ -2035,7 +2281,7 @@ __global__ void k_g1_s1_atom_bwd(
 }
 
 // ---- Kernel 7: Stage-1 Edge Backward (1 thread per e1 -> exact Newton-III F, W6, and Stage-1 radial/ez grads) ----
-template <typename Num>
+template <typename Num, bool Fast>
 __global__ void k_g1_s1_edge_bwd(
     LoupFConfig cfg, int E1,
     const int* __restrict__ e1_i, const int* __restrict__ e1_j, const int* __restrict__ e1_fr,
@@ -2050,6 +2296,7 @@ __global__ void k_g1_s1_edge_bwd(
     typename ScalarOf<Num>::type* __restrict__ gP)
 {
     using Real = typename ScalarOf<Num>::type;
+    const auto& shape = edge_shape<Fast>(cfg);
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= E1) return;
     const int i = e1_i[e], j = e1_j[e], fi = e1_fr[e];
@@ -2067,16 +2314,16 @@ __global__ void k_g1_s1_edge_bwd(
     constexpr bool primal = std::is_same_v<Num, Real>;
     Num pv[G1_MAX_RTOT], dpv[primal ? G1_MAX_RTOT : 1];
     RadialBasis<Num, G1_N_BASIS1> basis;
-    eval_s1_rad_edge<primal>(cfg, P, spi, spj, r2, basis, pv, dpv);
+    eval_s1_rad_edge<primal, Fast>(cfg, P, spi, spj, r2, basis, pv, dpv);
 
-    const Num* hGi = hat_G1 + (size_t)i * cfg.M1 * cfg.CG;
-    const Real* ez = P + cfg.off.ez + spj * cfg.CG;
+    const Num* hGi = hat_G1 + (size_t)i * shape.M1 * shape.CG;
+    const Real* ez = P + cfg.off.ez + spj * shape.CG;
     Num hat_ez[G1_MAX_CG] = {};
     // Visit m in ascending order, accumulating the same ez dot products in place.
     auto dAi = [&](int m, Num a) -> Num {
         Num s(Real(0));
-        for (int c = 0; c < cfg.CG; ++c) {
-            Num h = hGi[m * cfg.CG + c];
+        for (int c = 0; c < shape.CG; ++c) {
+            Num h = hGi[m * shape.CG + c];
             if constexpr (!primal) hat_ez[c] += h * a;
             s += h * ez[c];
         }
@@ -2084,18 +2331,18 @@ __global__ void k_g1_s1_edge_bwd(
     };
 
     Num hat_p[G1_MAX_RTOT];
-    for (int r = 0; r < cfg.RTOT; ++r) hat_p[r] = Num(Real(0));
+    for (int r = 0; r < shape.RTOT; ++r) hat_p[r] = Num(Real(0));
 
     Num gux(Real(0)), guy(Real(0)), guz(Real(0));
 
     // l = 0
-    for (int r = 0; r < cfg.R0; ++r) hat_p[r] = dAi(r, pv[r]);
+    for (int r = 0; r < shape.R0; ++r) hat_p[r] = dAi(r, pv[r]);
     // l = 1
-    for (int r = 0; r < cfg.R1; ++r) {
-        int b = cfg.OFF1 + 3*r;
-        Num pr = pv[cfg.R0 + r];
+    for (int r = 0; r < shape.R1; ++r) {
+        int b = shape.OFF1 + 3*r;
+        Num pr = pv[shape.R0 + r];
         Num a0 = dAi(b+0, pr*ux), a1 = dAi(b+1, pr*uy), a2 = dAi(b+2, pr*uz);
-        hat_p[cfg.R0 + r] = a0*ux + a1*uy + a2*uz;
+        hat_p[shape.R0 + r] = a0*ux + a1*uy + a2*uz;
         gux += a0*pr; guy += a1*pr; guz += a2*pr;
     }
     // l = 2
@@ -2103,16 +2350,16 @@ __global__ void k_g1_s1_edge_bwd(
         Num y2[5], gy2[5];
         eval_sh2_num(ux, uy, uz, y2);
         for (int m = 0; m < 5; ++m) gy2[m] = Num(Real(0));
-        for (int r = 0; r < cfg.R2; ++r) {
-            int b = cfg.OFF2 + 5*r;
-            Num pr = pv[cfg.R0 + cfg.R1 + r];
+        for (int r = 0; r < shape.R2; ++r) {
+            int b = shape.OFF2 + 5*r;
+            Num pr = pv[shape.R0 + shape.R1 + r];
             Num hp(Real(0));
             for (int m = 0; m < 5; ++m) {
                 Num am = dAi(b+m, pr * y2[m]);
                 hp += am * y2[m];
                 gy2[m] += am * pr;
             }
-            hat_p[cfg.R0 + cfg.R1 + r] = hp;
+            hat_p[shape.R0 + shape.R1 + r] = hp;
         }
         eval_sh2_bwd_num(ux, uy, uz, gy2, gux, guy, guz);
     }
@@ -2121,16 +2368,16 @@ __global__ void k_g1_s1_edge_bwd(
         Num y3[7], gy3[7];
         eval_sh3_num(ux, uy, uz, y3);
         for (int m = 0; m < 7; ++m) gy3[m] = Num(Real(0));
-        for (int r = 0; r < cfg.R3; ++r) {
-            int b = cfg.OFF3 + 7*r;
-            Num pr = pv[cfg.R0 + cfg.R1 + cfg.R2 + r];
+        for (int r = 0; r < shape.R3; ++r) {
+            int b = shape.OFF3 + 7*r;
+            Num pr = pv[shape.R0 + shape.R1 + shape.R2 + r];
             Num hp(Real(0));
             for (int m = 0; m < 7; ++m) {
                 Num am = dAi(b+m, pr * y3[m]);
                 hp += am * y3[m];
                 gy3[m] += am * pr;
             }
-            hat_p[cfg.R0 + cfg.R1 + cfg.R2 + r] = hp;
+            hat_p[shape.R0 + shape.R1 + shape.R2 + r] = hp;
         }
         eval_sh3_bwd_num(ux, uy, uz, gy3, gux, guy, guz);
     }
@@ -2139,32 +2386,32 @@ __global__ void k_g1_s1_edge_bwd(
         Num y4[9], gy4[9];
         eval_sh4_num(ux, uy, uz, y4);
         for (int m = 0; m < 9; ++m) gy4[m] = Num(Real(0));
-        for (int r = 0; r < cfg.R4; ++r) {
-            int b = cfg.OFF4 + 9*r;
-            Num pr = pv[cfg.R0 + cfg.R1 + cfg.R2 + cfg.R3 + r];
+        for (int r = 0; r < shape.R4; ++r) {
+            int b = shape.OFF4 + 9*r;
+            Num pr = pv[shape.R0 + shape.R1 + shape.R2 + shape.R3 + r];
             Num hp(Real(0));
             for (int m = 0; m < 9; ++m) {
                 Num am = dAi(b+m, pr * y4[m]);
                 hp += am * y4[m];
                 gy4[m] += am * pr;
             }
-            hat_p[cfg.R0 + cfg.R1 + cfg.R2 + cfg.R3 + r] = hp;
+            hat_p[shape.R0 + shape.R1 + shape.R2 + shape.R3 + r] = hp;
         }
         eval_sh4_bwd_num(ux, uy, uz, gy4, gux, guy, guz);
     }
 
     // Parameter grads: ez[spj][c] and Stage-1 radials
     if constexpr (!primal) {
-        for (int c = 0; c < cfg.CG; ++c)
-            atomic_add_pgrad(&gP[cfg.off.ez + spj * cfg.CG + c], hat_ez[c]);
-        bwd_s1_rad_params<Num>(cfg, P, gP, spi, spj, basis, hat_p);
+        for (int c = 0; c < shape.CG; ++c)
+            atomic_add_pgrad(&gP[cfg.off.ez + spj * shape.CG + c], hat_ez[c]);
+        bwd_s1_rad_params<Fast>(cfg, P, gP, spi, spj, basis, hat_p);
     }
 
     // Primal force & virial: exact equal-and-opposite (+g, -g) -> Newton III to machine precision!
     if constexpr (std::is_same<Num, Real>::value) {
         if (F_out) {
             Real c_r2(0);
-            for (int r = 0; r < cfg.RTOT; ++r) c_r2 += hat_p[r] * dpv[r];
+            for (int r = 0; r < shape.RTOT; ++r) c_r2 += hat_p[r] * dpv[r];
             Real gdot = gux*ux + guy*uy + guz*uz;
             Real gx = Real(2)*c_r2*dx + invr * (gux - gdot*ux);
             Real gy = Real(2)*c_r2*dy + invr * (guy - gdot*uy);
@@ -2482,14 +2729,14 @@ public:
         if constexpr (std::is_same<Real, float>::value) {
             if (d_site) {
                 auto* t = static_cast<SiteTape<Num>*>(d_site);
-                const int blocks = (b.N + 31) / 32;
-                k_g1_s1_atom_fwd<Num, SitePass::Features><<<blocks, 32>>>(
-                    cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, raw, nullptr, X, w, E, t);
+                constexpr size_t smem = 4*(2*SiteTerms::P + SiteTerms::D)*sizeof(Num);
+                k_g1_site_features<Num, false><<<(b.N+3)/4, 128, smem>>>(
+                    cfg, b.N, b.atom_sp, P, G, t, raw, raw && !E, nullptr, nullptr);
                 if (raw && !E) return;
                 k_g1_site_dense<Num, false><<<(b.N + 3) / 4, 128>>>(
                     cfg, b.N, b.atom_sp, b.atom_fr, P, t, nullptr, nullptr);
-                k_g1_s1_atom_fwd<Num, SitePass::Packet><<<blocks, 32>>>(
-                    cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, nullptr, nullptr, X, w, E, t);
+                k_g1_site_packet<Num, false><<<(b.N+3)/4, 128, 4*20*sizeof(Num)>>>(
+                    cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, t, X, w, E, nullptr, nullptr, nullptr, nullptr);
                 return;
             }
         }
@@ -2503,13 +2750,19 @@ public:
         if constexpr (std::is_same<Real, float>::value) {
             if (d_site) {
                 auto* t = static_cast<SiteTape<Num>*>(d_site);
-                const int blocks = (b.N + 31) / 32;
-                k_g1_s1_atom_bwd<Num, SitePass::Packet><<<blocks, 32>>>(
-                    cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, hE, hX, hw, hG, gP, t);
+                Num *X, *w;
+                if constexpr (std::is_same_v<Num, float>) { X = d_X; w = d_w; }
+                else { X = d_Xd; w = d_wd; }
+                k_g1_site_packet<Num, true><<<(b.N+3)/4, 128, 4*20*sizeof(Num)>>>(
+                    cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, t, X, w, nullptr, hX, hw, hE, gP);
                 k_g1_site_dense<Num, true><<<(b.N + 3) / 4, 128>>>(
                     cfg, b.N, b.atom_sp, b.atom_fr, P, t, hE, gP);
-                k_g1_s1_atom_bwd<Num, SitePass::Features><<<blocks, 32>>>(
-                    cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, hE, hX, hw, hG, gP, t);
+                if constexpr (std::is_same_v<Num, Dual<float>>) {
+                    k_g1_site_dW1<<<dim3((SiteTerms::D+7)/8,(b.N+15)/16),128>>>(b.N, t, gP + cfg.off.W1);
+                }
+                constexpr size_t smem = 4*(2*SiteTerms::P + SiteTerms::D)*sizeof(Num);
+                k_g1_site_features<Num, true><<<(b.N+3)/4, 128, smem>>>(
+                    cfg, b.N, b.atom_sp, P, G, t, nullptr, false, hG, gP);
                 return;
             }
         }
@@ -2517,6 +2770,13 @@ public:
             cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, hE, hX, hw, hG, gP);
     }
 
+    template <class Launch>
+    void dispatch_edges(bool candidate, Launch launch) {
+        if constexpr (std::is_same_v<Real, float>) {
+            if (candidate && cfg.s1_regime == 1) return launch(std::true_type{});
+        }
+        launch(std::false_type{});
+    }
     void eval_stage1(const DevBatch<Real>& batch, const Real* P_ptr, bool save_in1, bool features_only) {
         ensure_scratch(batch.B, batch.N);
         if (save_in1 && !d_in1)
@@ -2525,9 +2785,11 @@ public:
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_G1, 0, (size_t)batch.N * cfg.M1 * cfg.CG * sizeof(Real)));
 
         if (batch.E1 > 0)
-            k_g1_s1_edge_fwd<Real><<<(batch.E1 + 127) / 128, 128>>>(
-                cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
-                batch.atom_sp, P_ptr, nullptr, nullptr, d_G1);
+            dispatch_edges(cfg.s1_kind == 1, [&](auto fast) {
+                k_g1_s1_edge_fwd<Real, decltype(fast)::value><<<(batch.E1 + 127) / 128, 128>>>(
+                    cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
+                    batch.atom_sp, P_ptr, nullptr, nullptr, d_G1);
+            });
 
         site_forward<Real>(batch, P_ptr, d_G1, save_in1 ? d_in1 : nullptr, d_X, d_w, features_only ? nullptr : d_E);
     }
@@ -2568,10 +2830,12 @@ public:
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_hw, 0, (size_t)batch.N * sizeof(Real)));
 
         if (cfg.p_dim > 0 && batch.E2 > 0) {
-            k_g1_s2_b2p_fwd_bwd<Real><<<(batch.E2 + 127) / 128, 128>>>(
-                cfg, batch.E2, true, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
-                batch.atom_sp, P_ptr, nullptr, nullptr, d_X, d_w,
-                d_hatE_r, fuse_e2 ? d_E : nullptr, d_hX, d_hw, d_F, d_W6, nullptr);
+            dispatch_edges(cfg.p_dim == 14, [&](auto fast) {
+                k_g1_s2_b2p_fwd_bwd<Real, decltype(fast)::value><<<(batch.E2 + 127) / 128, 128>>>(
+                    cfg, batch.E2, true, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
+                    batch.atom_sp, P_ptr, nullptr, nullptr, d_X, d_w,
+                    d_hatE_r, fuse_e2 ? d_E : nullptr, d_hX, d_hw, d_F, d_W6, nullptr);
+            });
             if (cfg.coll_on) {
                 k_g1_coll_atom<Real><<<(batch.N + 127) / 128, 128>>>(
                     cfg, batch.N, true, batch.atom_sp, batch.atom_fr, P_ptr,
@@ -2588,9 +2852,11 @@ public:
         }
         site_backward<Real>(batch, P_ptr, d_G1, d_hatE_r, d_hX, d_hw, d_hG1, nullptr);
         if (batch.E1 > 0) {
-            k_g1_s1_edge_bwd<Real><<<(batch.E1 + 127) / 128, 128>>>(
-                cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
-                batch.atom_sp, P_ptr, nullptr, nullptr, d_hG1, d_F, d_W6, nullptr);
+            dispatch_edges(cfg.s1_kind == 1, [&](auto fast) {
+                k_g1_s1_edge_bwd<Real, decltype(fast)::value><<<(batch.E1 + 127) / 128, 128>>>(
+                    cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
+                    batch.atom_sp, P_ptr, nullptr, nullptr, d_hG1, d_F, d_W6, nullptr);
+            });
         }
     }
 
@@ -2672,9 +2938,11 @@ public:
 
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_G1d,  0, (size_t)batch.N * cfg.M1 * cfg.CG * sizeof(Dual<Real>)));
         if (batch.E1 > 0)
-            k_g1_s1_edge_fwd<Dual<Real>><<<(batch.E1 + 127) / 128, 128>>>(
-                cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
-                batch.atom_sp, d_P, d_u_at, d_U_fr, d_G1d);
+            dispatch_edges(cfg.s1_kind == 1, [&](auto fast) {
+                k_g1_s1_edge_fwd<Dual<Real>, decltype(fast)::value><<<(batch.E1 + 127) / 128, 128>>>(
+                    cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
+                    batch.atom_sp, d_P, d_u_at, d_U_fr, d_G1d);
+            });
         // The split reverse also consumes its hidden-state tape on edgeless batches.
         if (d_site || (cfg.p_dim > 0 && batch.E2 > 0))
             site_forward<Dual<Real>>(batch, d_P, d_G1d, nullptr, d_Xd, d_wd, nullptr);
@@ -2694,12 +2962,7 @@ public:
                     batch.atom_sp, d_P, d_u_at, d_U_fr, d_Xd, d_wd,
                     d_hatEd, nullptr, d_hXd, d_hwd, nullptr, nullptr, d_gP);
             };
-            if constexpr (std::is_same_v<Real, float>) {
-                if (cfg.p_dim == 14 && cfg.s1_regime == 1) launch_s2(std::true_type{});
-                else launch_s2(std::false_type{});
-            } else {
-                launch_s2(std::false_type{});
-            }
+            dispatch_edges(cfg.p_dim == 14, launch_s2);
             if (cfg.coll_on) {
                 k_g1_coll_atom<Dual<Real>><<<(batch.N + 127) / 128, 128>>>(
                     cfg, batch.N, true, batch.atom_sp, batch.atom_fr, d_P,
@@ -2716,9 +2979,11 @@ public:
         }
         site_backward<Dual<Real>>(batch, d_P, d_G1d, d_hatEd, d_hXd, d_hwd, d_hG1d, d_gP);
         if (batch.E1 > 0) {
-            k_g1_s1_edge_bwd<Dual<Real>><<<(batch.E1 + 127) / 128, 128>>>(
-                cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
-                batch.atom_sp, d_P, d_u_at, d_U_fr, d_hG1d, nullptr, nullptr, d_gP);
+            dispatch_edges(cfg.s1_kind == 1, [&](auto fast) {
+                k_g1_s1_edge_bwd<Dual<Real>, decltype(fast)::value><<<(batch.E1 + 127) / 128, 128>>>(
+                    cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
+                    batch.atom_sp, d_P, d_u_at, d_U_fr, d_hG1d, nullptr, nullptr, d_gP);
+            });
         }
     }
 

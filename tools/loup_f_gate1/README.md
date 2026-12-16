@@ -17,7 +17,10 @@ Local RTX 5060 Ti rule: **every** GPU process runs under
 (check `--cpu-only` before heavy local CPU). No local timings/VRAM claims — the trainer prints
 wall-times only with opt-in `--timing` (off by default).
 The train timer includes shuffling, upload and completed optimizer steps, not
-setup or EMA validation. See [training throughput and numerical checks](../../docs/loup_f/TRAINING_THROUGHPUT.md).
+setup or EMA validation. On RTX 4000 Ada, 4,096-frame direct V4 training was
+2.04× faster for MatPES and 2.17× faster for OMat24 than `67bbd59`. See
+[training throughput and numerical checks](../../docs/loup_f/TRAINING_THROUGHPUT.md)
+for workload, whole-call measurements and FP32 run-to-run variation.
 
 ## Modes (`loup_f_train[_f64]`; `--help` prints the same summary)
 
@@ -161,6 +164,12 @@ contain species/heads present in the checkpoint. Architecture flags, `--lmax-z`,
   a frame with Stage-2 edges, representable 27-shift edges (coords unwrapped by more than one cell
   reject — wrap into the home cell first), and a finite FP16 LUT. `W6/V` mismatch is part of the
   pass criterion (tol 1e-2). Any failure is fatal (exit 1), never a silent skip.
+- FP32 automatically selects warp site kernels for S1-B/P14 (`k2=4`, `H1=64`,
+  `H_exp=16`). Reg1 independently specializes S1-B edges and P14 force/dual
+  pairs. Other shapes retain their generic paths. No extra flags are needed.
+- Two-sided FP32 SOAP schedules small and thin matrices separately, preserving
+  the blocked preconditioner. Large Adam fields use tiled updates with one
+  cautious count per field.
 - FP64 SOAP: dynamic shared memory `smem_a = 2·64·68·8 = 69632 B` exceeds the 48 KiB default;
   `cudaFuncSetAttribute(..., cudaFuncAttributeMaxDynamicSharedMemorySize, …)` opt-in is set for
   `k_soap_a`, `k_soap_ap` and `k_soap_eig` in `common/loup_f_soap.cuh`.

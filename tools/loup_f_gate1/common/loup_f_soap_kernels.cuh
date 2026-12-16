@@ -7,7 +7,7 @@
 //  - Supports arbitrary parameter counts and arbitrary 2D/3D matrix block shapes:
 //      * Fast 2-CTA/SM shared-memory path for m <= 64, (pn == 0 || n <= 64) with 64-col chunking for wide matrices.
 //      * General global-backed Block-Jacobi + tiled bmm path for any 64 < d <= soap_max_dim (e.g. 128 or 256).
-//  - Exact cautious AMSGrad-Adam with warp-ballot popc count (ZERO global atomics).
+//  - Exact cautious AMSGrad-Adam with field-wide integer mask counts.
 //  - Fused EMA update inside parameter stores.
 //  - Decoupled SOAP weight decay + L2/radial-smooth/wd_ro regularizer gradient additions.
 #pragma once
@@ -134,7 +134,7 @@ __global__ void k_opt_prep(
 }
 
 // =============================================================================
-// 2. Compact Cautious AMSGrad-Adam (1 CTA per non-SOAP param) + SOAP Prep (decoupled WD + m + dir)
+// 2. Compact Cautious AMSGrad-Adam + SOAP Prep (decoupled WD + m + dir)
 // =============================================================================
 template <typename T>
 __global__ void __launch_bounds__(256) k_soap_prep_params(
@@ -155,15 +155,63 @@ __global__ void __launch_bounds__(256) k_soap_prep_params(
     }
 }
 
+// Up to four iterations stay CTA-local. Larger fields use at most
+// 64 CTAs each, with no empty tiles even in a mixed-size model.
+constexpr int kAdamLocal = 4 * 256;
+constexpr int kAdamStride = 64 * 256;
+
+template <typename T>
+__device__ __forceinline__ void adam_moments(
+    const PDesc<T>& q, long i, T g, T b1, T omb1, T b2, T omb2, T& m, T& v
+) {
+    m = b1 * q.m[i] + omb1 * g;
+    v = b2 * q.v[i] + omb2 * g * g;
+    q.m[i] = m; q.v[i] = v;
+    if (q.vmax) { v = v > q.vmax[i] ? v : q.vmax[i]; q.vmax[i] = v; }
+}
+
+template <typename T>
+__device__ __forceinline__ void adam_apply_tile(
+    const PDesc<T>& q, long start, int stride, int tot, const T* sc, T eps
+) {
+    const T cs = (T)((double)q.n / ((double)tot + 1.0));
+    for (long i = start; i < q.n; i += stride) {
+        T p = q.p[i];
+        const T g = q.g[i] * sc[0];
+        const T m = q.m[i];
+        const T v = q.vmax ? q.vmax[i] : q.v[i];
+        if (m * g > T(0)) {
+            const T denom = o_sqrt(v) / sc[2] + eps;
+            p -= cs * (sc[1] * m / denom);
+            q.p[i] = p;
+        }
+        if (q.ema) q.ema[i] -= sc[3] * (q.ema[i] - p);
+    }
+}
+
+template <typename T>
+__global__ void __launch_bounds__(256) k_caut_adam_apply(
+    const PDesc<T>* __restrict__ d, const int* __restrict__ tiles,
+    const int* __restrict__ totals, const T* __restrict__ sc, double eps_d
+) {
+    const int pid = tiles[2 * blockIdx.x];
+    const long start = tiles[2 * blockIdx.x + 1] + threadIdx.x;
+    adam_apply_tile(d[pid], start, kAdamStride, totals[pid], sc, (T)eps_d);
+}
+
 template <typename T>
 __global__ void __launch_bounds__(256) k_caut_adam_compact(
     const PDesc<T>* __restrict__ d, const int* __restrict__ adam_pids,
-    const T* __restrict__ sc, double b1_d, double b2_d, double eps_d, int do_caut
+    const T* __restrict__ sc, double b1_d, double b2_d, double eps_d, int do_caut,
+    const int* __restrict__ tiles = nullptr, int* __restrict__ totals = nullptr
 ) {
     __shared__ int sm_c[8];
-    const int pid = adam_pids[blockIdx.x];
+    const int pid = tiles ? tiles[2 * blockIdx.x] : adam_pids[blockIdx.x];
     const PDesc<T> q = d[pid];
     const int tid = threadIdx.x;
+    const bool split = tiles && q.n > kAdamLocal;
+    const long start = split ? tiles[2 * blockIdx.x + 1] + tid : tid;
+    const int stride = split ? kAdamStride : 256;
     const T coef = sc[0];
     const T step_size = sc[1];
     const T bc2s = sc[2];
@@ -174,13 +222,11 @@ __global__ void __launch_bounds__(256) k_caut_adam_compact(
     const bool do_ema = (q.ema != nullptr);
 
     if (!do_caut) {
-        for (long i = tid; i < q.n; i += 256) {
+        for (long i = start; i < q.n; i += stride) {
             T p = q.p[i];
             const T g = q.g[i] * coef;
-            const T m = b1 * q.m[i] + omb1 * g;
-            T v = b2 * q.v[i] + omb2 * g * g;
-            q.m[i] = m; q.v[i] = v;
-            if (q.vmax) { v = v > q.vmax[i] ? v : q.vmax[i]; q.vmax[i] = v; }
+            T m, v;
+            adam_moments(q, i, g, b1, omb1, b2, omb2, m, v);
             p -= step_size * m / (o_sqrt(v) / bc2s + eps);
             q.p[i] = p;
             if (do_ema) q.ema[i] -= omd * (q.ema[i] - p);
@@ -194,10 +240,7 @@ __global__ void __launch_bounds__(256) k_caut_adam_compact(
         if (tid < q.n) {
             p = q.p[tid];
             const T g = q.g[tid] * coef;
-            m = b1 * q.m[tid] + omb1 * g;
-            v = b2 * q.v[tid] + omb2 * g * g;
-            q.m[tid] = m; q.v[tid] = v;
-            if (q.vmax) { v = v > q.vmax[tid] ? v : q.vmax[tid]; q.vmax[tid] = v; }
+            adam_moments(q, tid, g, b1, omb1, b2, omb2, m, v);
             if (m * g > T(0)) pos = 1;
         }
         const int wcnt = __popc(__ballot_sync(0xffffffffu, pos != 0));
@@ -220,12 +263,10 @@ __global__ void __launch_bounds__(256) k_caut_adam_compact(
 
     // Two-pass for q.n > 256: pass 1 updates m, v, vmax and counts m*g > 0; pass 2 applies cautious update + EMA
     int cnt = 0;
-    for (long i = tid; i < q.n; i += 256) {
+    for (long i = start; i < q.n; i += stride) {
         const T g = q.g[i] * coef;
-        const T m = b1 * q.m[i] + omb1 * g;
-        T v = b2 * q.v[i] + omb2 * g * g;
-        q.m[i] = m; q.v[i] = v;
-        if (q.vmax) { v = v > q.vmax[i] ? v : q.vmax[i]; q.vmax[i] = v; }
+        T m, v;
+        adam_moments(q, i, g, b1, omb1, b2, omb2, m, v);
         if (m * g > T(0)) ++cnt;
     }
     #pragma unroll
@@ -235,18 +276,10 @@ __global__ void __launch_bounds__(256) k_caut_adam_compact(
     int tot = 0;
     #pragma unroll
     for (int k = 0; k < 8; ++k) tot += sm_c[k];
-    const T cs = (T)((double)q.n / ((double)tot + 1.0));
-    for (long i = tid; i < q.n; i += 256) {
-        T p = q.p[i];
-        const T g = q.g[i] * coef;
-        const T m = q.m[i];
-        const T v = q.vmax ? q.vmax[i] : q.v[i];
-        if (m * g > T(0)) {
-            const T denom = o_sqrt(v) / bc2s + eps;
-            p -= cs * (step_size * m / denom);
-            q.p[i] = p;
-        }
-        if (do_ema) q.ema[i] -= omd * (q.ema[i] - p);
+    if (split) {
+        if (tid == 0) atomicAdd(totals + pid, tot);
+    } else {
+        adam_apply_tile(q, start, stride, tot, sc, eps);
     }
 }
 
@@ -392,6 +425,8 @@ __device__ void jacobi_smem_large(const T* Bg, T* Qg, T* Qt, int d, int maxsw, d
     const int n = d + (d & 1), np = n / 2, n1 = n - 1;
     const int bstep = blockDim.x / np, kb0 = threadIdx.x % np, ka0 = threadIdx.x / np;
     const bool bact = ka0 < bstep;
+    const int qk0 = threadIdx.x / d, qi0 = threadIdx.x % d;
+    const int qstep = blockDim.x / d, qrem = blockDim.x % d;
     __syncthreads();
     const double tol2 = tol * tol;
     for (int sw = 0; sw < maxsw; ++sw) {
@@ -418,8 +453,10 @@ __device__ void jacobi_smem_large(const T* Bg, T* Qg, T* Qt, int d, int maxsw, d
         for (int rd = 0; rd < n1; ++rd) {
             if (threadIdx.x < np) {
                 const int k = threadIdx.x;
-                int p = k == 0 ? 0 : 1 + (k - 1 - rd + n1) % n1;
-                int q = 1 + (n1 - 1 - k - rd + n1) % n1;
+                // Match round-robin pairs on [1,n1]; index zero stays fixed.
+                int p = k == 0 ? 0 : k - rd + (k <= rd ? n1 : 0);
+                int q = n1 - k - rd;
+                if (q <= 0) q += n1;
                 if (p > q) { int tmp = p; p = q; q = tmp; }
                 pq_[k] = make_int2(p, q);
                 if (q < d) {
@@ -471,17 +508,22 @@ __device__ void jacobi_smem_large(const T* Bg, T* Qg, T* Qt, int d, int maxsw, d
                     if (ra) { rq[pqc.x] = x10; if (cb) rq[pqc.y] = x11; }
                 }
             }
-            for (int e = threadIdx.x; e < np * d; e += blockDim.x) {
-                const int k = e / d, i = e % d;
-                const int2 pq = pq_[k];
+            // Advance (row, column) by blockDim.x with at most one carry.
+            for (int k = qk0, i = qi0; k < np; ) {
+                const int row = k, col = i;
+                i += qrem;
+                const bool wrap = i >= d;
+                i -= wrap ? d : 0;
+                k += qstep + wrap;
+                const int2 pq = pq_[row];
                 if (pq.y >= d) continue;
-                const JRot<T> r = rot_[k];
+                const JRot<T> r = rot_[row];
                 if (r.s == T(0)) continue;
                 T* const qp = Qt + pq.x * d;
                 T* const qq = Qt + pq.y * d;
-                const T vp = qp[i], vq = qq[i];
-                qp[i] = r.c * vp - r.s * vq;
-                qq[i] = r.s * vp + r.c * vq;
+                const T vp = qp[col], vq = qq[col];
+                qp[col] = r.c * vp - r.s * vq;
+                qq[col] = r.s * vp + r.c * vq;
             }
             __syncthreads();
         }
@@ -746,6 +788,98 @@ __device__ void smem_qtlq_jacobi(const T* L, T* Q, int d, int maxsw, double tol,
 // =============================================================================
 // 4. SOAP Apply (SMEM path + General path) and Kernels (k_soap_a, k_soap_eig, k_soap_ap)
 // =============================================================================
+// Two-sided FP32 SOAP for small matrices. A stripe owns up to 256 outputs;
+// each dot keeps its original increasing-k order. Shared memory holds both
+// bases (+1 pitch on Qn), gradients and moments plus two projection buffers.
+template<int Rows = 0, int Cols = 0>
+__device__ void soap_thin(const SoapMat& mt, const PDesc<float>& q, const float* sc,
+    float* ws, float f, double b2_d, float eps, bool covariance, bool apply, float* X) {
+    const int m = Rows ? Rows : mt.m, n = Cols ? Cols : mt.n;
+    const int tid = threadIdx.x, size = m*n;
+    const float b2 = (float)b2_d, a2 = (float)(1. - b2_d);
+    float *M = X + size, *Y = M + size, *H = Y + size, *L = H + size, *R = L + m*m;
+    for (int e = tid; e < size; e += 256) {
+        const long p = mt.off + (e/n) * mt.xi + (e%n) * mt.xj;
+        X[e] = q.dir[p];
+        if (apply) M[e] = q.m[p];
+    }
+    if (apply) {
+        if (tid < m*m) L[tid] = ws[mt.Qm + tid];
+        for (int e = tid; e < n*n; e += 256) R[e + e/n] = ws[mt.Qn + e];
+    }
+    __syncthreads();
+    if (covariance) {
+        #pragma unroll
+        for (int side = 0; side < 2; ++side) {
+            const int d = side ? n : m, K = side ? m : n;
+            float* C = ws + (side ? mt.Rn : mt.Lm);
+            for (int e = tid; e < d*d; e += 256) {
+                const int i = e / d, j = e % d;
+                float a = 0;
+                #pragma unroll 4
+                for (int k = 0; k < K; ++k)
+                    a += X[side ? k*n+i : i*n+k] * X[side ? k*n+j : j*n+k];
+                C[e] = a2 * a + b2 * C[e];
+            }
+        }
+    }
+    if (!apply) return;
+    #pragma unroll
+    for (int back = 0; back < 2; ++back) {
+        // Forward: Qm^T (X,M) Qn; backward: Qm U Qn^T.
+        for (int e = tid; e < size; e += 256) {
+            const int r = e / n, c = e % n;
+            float g = 0, h = 0;
+            #pragma unroll 4
+            for (int k = 0; k < m; ++k) {
+                const float a = L[back ? r*m+k : k*m+r];
+                g += a * X[k*n+c];
+                if (!back) h += a * M[k*n+c];
+            }
+            Y[e] = g;
+            if (!back) H[e] = h;
+        }
+        __syncthreads();
+        for (int e = tid; e < size; e += 256) {
+            const int r = e / n, c = e % n;
+            float g = 0, h = 0;
+            #pragma unroll 4
+            for (int k = 0; k < n; ++k) {
+                const float a = R[back ? c*(n+1)+k : k*(n+1)+c];
+                g += Y[r*n+k] * a;
+                if (!back) h += H[r*n+k] * a;
+            }
+            if (!back) {
+                // Match existing V update: round a2*g*g before fusing b2*V.
+                float& v = ws[mt.V + e];
+                v = __fmaf_rn(b2, v, a2 * g * g);
+                X[e] = (h * sc[4]) / (sqrtf(v * sc[5]) + eps);
+            } else {
+                const long p = mt.off + r * mt.xi + c * mt.xj;
+                const float updated = q.p[p] - f * g;
+                q.p[p] = updated;
+                if (q.ema) q.ema[p] -= sc[3] * (q.ema[p] - updated);
+            }
+        }
+        if (!back) __syncthreads();
+    }
+}
+
+template<bool Tiny>
+__global__ void __launch_bounds__(Tiny ? 32 : 256) k_soap_thin(
+    const SoapMat* mats, const int2* units, const PDesc<float>* desc, const float* sc,
+    float* ws, double f, double b2, double eps, bool covariance, bool apply) {
+    extern __shared__ float X[];
+    const auto mt = mats[units[blockIdx.x].x];
+    const auto q = desc[mt.param];
+    if (!Tiny && mt.m == 16 && mt.n == 64)
+        soap_thin<16,64>(mt, q, sc, ws, f, b2, eps, covariance, apply, X);
+    else if (!Tiny && mt.m == 3 && mt.n == 70)
+        soap_thin<3,70>(mt, q, sc, ws, f, b2, eps, covariance, apply, X);
+    else
+        soap_thin<>(mt, q, sc, ws, f, b2, eps, covariance, apply, X);
+}
+
 template <typename T>
 __device__ void soap_apply_smem(
     const SoapMat& mt, const PDesc<T>& q, T* ws, int c0, int nc,

@@ -55,6 +55,7 @@ public:
     std::vector<int> h_adam_pids, h_soap_pids;
     std::vector<lrsk_opt::SoapMat> h_mats;
     std::vector<int2> h_units, h_eig_units;
+    int tiny_count = 0, thin_count = 0;
 
     lrsk_opt::PDesc<T>* d_desc = nullptr;
     int *d_adam_pids = nullptr, *d_soap_pids = nullptr;
@@ -65,6 +66,7 @@ public:
 
     std::vector<T*> owned_bufs;
     long ws_elems = 0;
+    int adam_blocks = 0, adam_split_blocks = 0;
     size_t smem_a = 0, smem_eig = 0;
     bool compact_eig = false;
     bool finalized = false;
@@ -85,7 +87,9 @@ public:
         if (d_norm2) { cudaFree(d_norm2); d_norm2 = nullptr; }
         h_desc.clear(); h_adam_pids.clear(); h_soap_pids.clear();
         h_mats.clear(); h_units.clear(); h_eig_units.clear();
+        tiny_count = thin_count = 0;
         ws_elems = 0;
+        adam_blocks = adam_split_blocks = 0;
         finalized = false;
     }
 
@@ -172,8 +176,32 @@ public:
         if (!h_desc.empty())
             LFG1_CUDA_CHECK(cudaMemcpy(d_desc, h_desc.data(), h_desc.size() * sizeof(lrsk_opt::PDesc<T>), cudaMemcpyHostToDevice));
         if (!h_adam_pids.empty()) {
-            LFG1_CUDA_CHECK(cudaMalloc(&d_adam_pids, h_adam_pids.size() * sizeof(int)));
+            // Keep the original pid list. Only large models append a packed
+            // (pid, tile) schedule and one integer count per descriptor.
+            for (int pid : h_adam_pids) {
+                const long n = h_desc[pid].n;
+                if (n > lrsk_opt::kAdamLocal)
+                    adam_split_blocks += (std::min<long>(n, lrsk_opt::kAdamStride) + 255) / 256;
+                else
+                    ++adam_blocks;
+            }
+            adam_blocks += adam_split_blocks;
+            const size_t extra = adam_split_blocks ? 2 * adam_blocks + h_desc.size() : 0;
+            LFG1_CUDA_CHECK(cudaMalloc(&d_adam_pids, (h_adam_pids.size() + extra) * sizeof(int)));
             LFG1_CUDA_CHECK(cudaMemcpy(d_adam_pids, h_adam_pids.data(), h_adam_pids.size() * sizeof(int), cudaMemcpyHostToDevice));
+            if (adam_split_blocks) {
+                std::vector<int> tiles;
+                tiles.reserve(2 * adam_blocks);
+                for (int pid : h_adam_pids) {
+                    const long n = h_desc[pid].n;
+                    if (n <= lrsk_opt::kAdamLocal) continue;
+                    for (int off = 0; off < n && off < lrsk_opt::kAdamStride; off += 256)
+                        tiles.insert(tiles.end(), {pid, off});
+                }
+                for (int pid : h_adam_pids)
+                    if (h_desc[pid].n <= lrsk_opt::kAdamLocal) tiles.insert(tiles.end(), {pid, 0});
+                LFG1_CUDA_CHECK(cudaMemcpy(d_adam_pids + h_adam_pids.size(), tiles.data(), tiles.size() * sizeof(int), cudaMemcpyHostToDevice));
+            }
         }
         if (!h_soap_pids.empty()) {
             LFG1_CUDA_CHECK(cudaMalloc(&d_soap_pids, h_soap_pids.size() * sizeof(int)));
@@ -184,6 +212,21 @@ public:
             LFG1_CUDA_CHECK(cudaMemcpy(d_mats, h_mats.data(), h_mats.size() * sizeof(lrsk_opt::SoapMat), cudaMemcpyHostToDevice));
         }
         if (!h_units.empty()) {
+            if constexpr (std::is_same_v<T, float>) {
+                // Subdivide only the independent update grid; matrix offsets,
+                // chunk order within Lp and the eigensolver grid stay intact.
+                auto thin = [&](int2 u) {
+                    const auto& a = h_mats[u.x];
+                    const int m = a.m, n = a.n;
+                    return a.pm && a.pn && !a.to_dir && m <= 16 && n <= 128 &&
+                           4*m*n + m*m + n*(n+1) <= 2 * lrsk_opt::TS * lrsk_opt::LDV;
+                };
+                auto mid = std::partition(h_units.begin(), h_units.end(), [&](int2 u) {
+                    return h_mats[u.x].n <= 5 && thin(u);
+                });
+                tiny_count = int(mid - h_units.begin());
+                thin_count = int(std::partition(mid, h_units.end(), thin) - mid);
+            }
             LFG1_CUDA_CHECK(cudaMalloc(&d_units, h_units.size() * sizeof(int2)));
             LFG1_CUDA_CHECK(cudaMemcpy(d_units, h_units.data(), h_units.size() * sizeof(int2), cudaMemcpyHostToDevice));
         }
@@ -248,6 +291,27 @@ public:
         finalized = true;
     }
 
+    void matrix_pass(double lr, bool covariance, bool apply) {
+        if constexpr (std::is_same_v<T, float>) {
+            // n <= 5: all four rectangles and both bases fit in 155 words,
+            // with at most 25 outputs per stage (one warp rather than eight).
+            if (tiny_count)
+                lrsk_opt::k_soap_thin<true><<<tiny_count, 32, 160 * sizeof(float)>>>(
+                    d_mats, d_units, d_desc, d_sc, d_ws, lr, cfg.soap_b2, cfg.soap_eps, covariance, apply);
+            if (thin_count)
+                lrsk_opt::k_soap_thin<false><<<thin_count, 256, smem_a>>>(
+                    d_mats, d_units + tiny_count, d_desc, d_sc, d_ws, lr, cfg.soap_b2, cfg.soap_eps, covariance, apply);
+        }
+        const int offset = tiny_count + thin_count, count = (int)h_units.size() - offset;
+        if (!count) return;
+        if (covariance)
+            lrsk_opt::k_soap_a<T><<<count, 256, smem_a>>>(
+                d_mats, d_units + offset, d_desc, d_sc, d_ws, lr, cfg.soap_b2, cfg.soap_eps, !apply);
+        else
+            lrsk_opt::k_soap_ap<T><<<count, 256, smem_a>>>(
+                d_mats, d_units + offset, d_desc, d_sc, d_ws, lr, cfg.soap_b2, cfg.soap_eps);
+    }
+
     void step(double lr, int step_t) {
         if (!finalized) finalize();
         if (h_desc.empty()) return;
@@ -259,9 +323,15 @@ public:
             d_norm2, cfg.grad_clip, lr, cfg.adam_b1, cfg.adam_b2,
             cfg.soap_b1, cfg.soap_b2, cfg.ema_decay, step_t, d_sc);
 
-        if (!h_adam_pids.empty()) {
-            lrsk_opt::k_caut_adam_compact<T><<<(int)h_adam_pids.size(), 256>>>(
-                d_desc, d_adam_pids, d_sc, cfg.adam_b1, cfg.adam_b2, cfg.adam_eps, cfg.cautious);
+        if (adam_blocks) {
+            const int* tiles = adam_split_blocks ? d_adam_pids + h_adam_pids.size() : nullptr;
+            int* totals = adam_split_blocks && cfg.cautious ? d_adam_pids + h_adam_pids.size() + 2 * adam_blocks : nullptr;
+            if (totals) LFG1_CUDA_CHECK(cudaMemsetAsync(totals, 0, h_desc.size() * sizeof(int)));
+            lrsk_opt::k_caut_adam_compact<T><<<adam_blocks, 256>>>(
+                d_desc, d_adam_pids, d_sc, cfg.adam_b1, cfg.adam_b2, cfg.adam_eps, cfg.cautious, tiles, totals);
+            if (totals)
+                lrsk_opt::k_caut_adam_apply<T><<<adam_split_blocks, 256>>>(
+                    d_desc, tiles, totals, d_sc, cfg.adam_eps);
         }
         if (!h_soap_pids.empty() && !h_units.empty()) {
             dim3 gprep(4, (unsigned)h_soap_pids.size(), 1);
@@ -269,8 +339,7 @@ public:
                 d_desc, d_soap_pids, d_sc, lr, cfg.soap_lr_mult, cfg.soap_wd, cfg.soap_b1);
             const int do_ref = ((step_t == 1) || (step_t % std::max(1, cfg.soap_refresh) == 0)) ? 1 : 0;
             const double eff_lr = lr * cfg.soap_lr_mult;
-            lrsk_opt::k_soap_a<T><<<(int)h_units.size(), 256, smem_a>>>(
-                d_mats, d_units, d_desc, d_sc, d_ws, eff_lr, cfg.soap_b2, cfg.soap_eps, do_ref);
+            matrix_pass(eff_lr, true, !do_ref);
             if (do_ref) {
                 if (!h_eig_units.empty()) {
                     if (compact_eig)
@@ -280,8 +349,7 @@ public:
                         lrsk_opt::k_soap_eig<T><<<(int)h_eig_units.size(), 256, smem_eig>>>(
                             d_mats, d_eig_units, d_ws, cfg.jacobi_sw, cfg.jacobi_tol);
                 }
-                lrsk_opt::k_soap_ap<T><<<(int)h_units.size(), 256, smem_a>>>(
-                    d_mats, d_units, d_desc, d_sc, d_ws, eff_lr, cfg.soap_b2, cfg.soap_eps);
+                matrix_pass(eff_lr, false, true);
             }
         }
     }
