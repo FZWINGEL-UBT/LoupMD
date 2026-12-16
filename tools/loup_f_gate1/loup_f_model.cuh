@@ -155,6 +155,15 @@ struct LoupFConfig {
     // V8 keeps the complete V7 prefix. V8 modes are separate experiments,
     // not new defaults or alternate routes through a private expert bank.
     alignas(double) int pair_context = 0;
+    // V9 appends the site readout after the old flat parameters, leaving the
+    // offset table and all previous on-disk layouts unchanged.
+    alignas(double) int message_pass = 0;
+    int message_offset() const { return off.total-8*S; }
+    bool valid_message_pass() const {
+        return message_pass >= 1 && message_pass <= 3 && s1_kind == 1 && s1_regime == 1 &&
+               p_dim == 14 && (sw_mode == SW_ARITH || sw_mode == SW_PROD) && !coll_on && !tail_k &&
+               !private_width && !overlap_bank && !extra_gaunt && !pair_context;
+    }
     bool valid_pair_context() const {
         return pair_context >= 1 && pair_context <= 3 && p_dim == 14 &&
                !private_width && !overlap_bank && !extra_gaunt;
@@ -174,11 +183,13 @@ struct LoupFConfig {
         return (shared + sp*private_width)*D_in1 + k*private_width + (h-shared);
     }
     const char* checkpoint_magic() const {
-        return pair_context ? "LOUPFV8" : extra_gaunt ? "LOUPFV7" : overlap_bank ? "LOUPFV6" : private_width ? "LOUPFV5" :
+        return message_pass ? "LOUPFV9" : pair_context ? "LOUPFV8" :
+               extra_gaunt ? "LOUPFV7" : overlap_bank ? "LOUPFV6" : private_width ? "LOUPFV5" :
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version == 8 ? sizeof(LoupFConfig) : version == 7 ? offsetof(LoupFConfig,pair_context) :
+        return version == 9 ? sizeof(LoupFConfig) : version == 8 ? offsetof(LoupFConfig,message_pass) :
+               version == 7 ? offsetof(LoupFConfig,pair_context) :
                version == 6 ? offsetof(LoupFConfig,extra_gaunt) :
                version == 5 ? offsetof(LoupFConfig,overlap_bank) : offsetof(LoupFConfig,private_width);
     }
@@ -272,6 +283,7 @@ struct LoupFConfig {
             }
         }
         if (tail_k > 0) off.W_tail = alloc(n_pairs * tail_k);
+        if (message_pass) alloc(8*S);
         off.total = cur;
 
         for (int k = 0; k < G1_MAX_IN1; ++k) { mu1[k] = 0.0; istd1[k] = 1.0; }
@@ -1782,6 +1794,8 @@ __global__ void k_g1_s1_atom_fwd(
     }
 }
 
+#include "message.cuh"
+
 // ---- Kernel 3: Stage-2 Reciprocal B2-P{8,14,16} Forward + Backward (1 thread per e2) ----
 template <typename Num, int FastContext = -1>
 __global__ void k_g1_s2_b2p_fwd_bwd(
@@ -2900,6 +2914,13 @@ public:
             }
         }
         if (cfg.tail_k > 0) fill(cfg.off.W_tail, cfg.n_pairs * cfg.tail_k, 0.05);
+        if (cfg.message_pass) {
+            for (int k=0;k<2*cfg.S;++k) {
+                Real* p=hP.data()+cfg.message_offset()+4*k;
+                p[0]=p[1]=p[3]=Real(1);
+                p[2]=Real(0.5);
+            }
+        }
 
         LFG1_CUDA_CHECK(cudaMemcpy(d_P, hP.data(), (size_t)cfg.off.total * sizeof(Real), cudaMemcpyHostToDevice));
         LFG1_CUDA_CHECK(cudaMemcpy(d_ema, hP.data(), (size_t)cfg.off.total * sizeof(Real), cudaMemcpyHostToDevice));
@@ -2973,6 +2994,7 @@ public:
             }
         }
         if (cfg.tail_k > 0) reg_adam(cfg.off.W_tail, cfg.n_pairs * cfg.tail_k);
+        if (cfg.message_pass) reg_adam(cfg.message_offset(),8*cfg.S);
         opt.finalize();
     }
 
@@ -3099,7 +3121,12 @@ public:
                 batch.atom_sp, P_ptr, nullptr, nullptr, nullptr, d_E, nullptr, nullptr, nullptr);
         }
 
-        if (!need_forces) return;
+        if (!need_forces) {
+            if (cfg.message_pass && batch.E2)
+                run_messages<Real,false,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_w,d_hG1,
+                    nullptr,d_E,nullptr,nullptr,nullptr,nullptr,nullptr);
+            return;
+        }
 
         // Exact primal backward pass -> F[3*N] and W6[6*B] (ZERO host sync!)
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_F,  0, (size_t)3 * batch.N * sizeof(Real)));
@@ -3128,6 +3155,9 @@ public:
                 cfg, batch.Et, true, batch.et_i, batch.et_j, batch.et_fr, batch.et_d,
                 batch.atom_sp, P_ptr, nullptr, nullptr, d_hatE_r, nullptr, d_F, d_W6, nullptr);
         }
+        if (cfg.message_pass && batch.E2)
+            run_messages<Real,true,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_w,d_hG1,
+                d_hatE_r,d_E,d_hX,d_hw,d_F,d_W6,nullptr);
         site_backward<Real>(batch, P_ptr, d_G1, d_hatE_r, d_hX, d_hw, d_hG1, nullptr);
         if (batch.E1 > 0) {
             dispatch_edges(cfg.s1_kind == 1, [&](auto fast) {
@@ -3255,6 +3285,9 @@ public:
                 cfg, batch.Et, true, batch.et_i, batch.et_j, batch.et_fr, batch.et_d,
                 batch.atom_sp, d_P, d_u_at, d_U_fr, d_hatEd, nullptr, nullptr, nullptr, d_gP);
         }
+        if (cfg.message_pass && batch.E2)
+            run_messages<Dual<Real>,true,Real>(cfg,batch,d_P,d_u_at,d_U_fr,d_Xd,d_wd,d_hG1d,
+                d_hatEd,nullptr,d_hXd,d_hwd,nullptr,nullptr,d_gP);
         site_backward<Dual<Real>>(batch, d_P, d_G1d, d_hatEd, d_hXd, d_hwd, d_hG1d, d_gP);
         if (batch.E1 > 0) {
             dispatch_edges(cfg.s1_kind == 1, [&](auto fast) {
@@ -3293,7 +3326,8 @@ public:
               (ver == 5 && std::memcmp(magic, "LOUPFV5", 8) == 0) ||
               (ver == 6 && std::memcmp(magic, "LOUPFV6", 8) == 0) ||
               (ver == 7 && std::memcmp(magic, "LOUPFV7", 8) == 0) ||
-              (ver == 8 && std::memcmp(magic, "LOUPFV8", 8) == 0)))
+              (ver == 8 && std::memcmp(magic, "LOUPFV8", 8) == 0) ||
+              (ver == 9 && std::memcmp(magic, "LOUPFV9", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3302,6 +3336,8 @@ public:
         LoupFConfig lc{};
         if (std::fread(&lc, csz, 1, fp) != 1)
             return close_fail("ckpt: truncated config in " + path);
+        if (ver == 9 && !lc.valid_message_pass())
+            return close_fail("ckpt: invalid message readout in " + path);
         if (ver == 8 && !lc.valid_pair_context())
             return close_fail("ckpt: invalid reciprocal pair context in " + path);
         if (ver == 7 && !lc.valid_extra_gaunt())
@@ -3376,7 +3412,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
+        uint32_t ver = cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)
@@ -3474,8 +3510,8 @@ public:
         bool xfer_s2 = (cfg.p_dim > 0 && sc.p_dim > 0);
         if (xfer_s2) {
             if (sc.p_dim != cfg.p_dim || sc.sw_mode != cfg.sw_mode || sc.pair_context != cfg.pair_context ||
-                !close_d(sc.rc2, cfg.rc2) || !close_d(sc.warp2, cfg.warp2))
-                return fail("init_trunk: incompatible Stage-2 p_dim/sw_mode/pair_context/rc2/warp2 in " + path);
+                sc.message_pass != cfg.message_pass || !close_d(sc.rc2, cfg.rc2) || !close_d(sc.warp2, cfg.warp2))
+                return fail("init_trunk: incompatible Stage-2 p_dim/sw_mode/pair_context/message_pass/rc2/warp2 in " + path);
         }
         bool xfer_coll = (xfer_s2 && cfg.coll_on && sc.coll_on);
         bool xfer_tail = (cfg.tail_k > 0 && sc.tail_k > 0);
@@ -3580,6 +3616,8 @@ public:
             const int s_in = cfg.H1 + cfg.R0 * cfg.CG;
             for (int sd = 0; sd < cfg.S; ++sd) {
                 int ss = z2s[cfg.sp_z[sd]]; if (ss < 0) continue;
+                if (cfg.message_pass)
+                    cpy_blk(cfg.message_offset()+8*sd,sc.message_offset()+8*ss,8);
                 cpy_blk(cfg.off.W_xs + sd*s_in*cfg.n0, sc.off.W_xs + ss*s_in*sc.n0, s_in*cfg.n0);
                 cpy_blk(cfg.off.b_xs + sd*cfg.n0, sc.off.b_xs + ss*sc.n0, cfg.n0);
                 cpy_blk(cfg.off.W_xv + sd*2*cfg.K1, sc.off.W_xv + ss*2*sc.K1, 2*cfg.K1);

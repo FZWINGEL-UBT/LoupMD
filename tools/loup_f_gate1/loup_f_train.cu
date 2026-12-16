@@ -441,6 +441,7 @@ struct GradCheckCase {
     int extra_gaunt = 0;
     int expert_width = 16;
     int pair_context = 0;
+    int message_pass = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -538,6 +539,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     if (c.pair_context & loup_f::B2P_AXIAL)
         compare("axial", o.theta_tm+loup_f::B2P_BASE_PARAMS, 2);
     compare("basis2", o.W_basis2, 4 * G1_NB);
+    if (c.message_pass) compare("message",c.message_offset(),8*c.S);
     std::printf(" %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
@@ -608,6 +610,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.sw_mode = tc.sw_mode; cfg.coll_on = tc.coll_on; cfg.tail_k = tc.tail_k;
     cfg.basis_r2 = tc.basis_r2; cfg.zbl_on = tc.zbl_on;
     cfg.pair_context = tc.pair_context;
+    cfg.message_pass = tc.message_pass;
     const ZblTable core(cfg.zbl_on,vocab);
     cfg.rc1 = 3.8; cfg.rc2 = 4.6; cfg.rc_tail = 4.8;
     cfg.warp1 = tc.basis_r2 ? 0.0 : 0.35;
@@ -847,6 +850,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
             groups.push_back({"b_sw", O.b_sw, C.S});
         }
         groups.push_back({"theta_tm", O.theta_tm, C.n_tm});
+        if (C.message_pass) groups.push_back({"message",C.message_offset(),8*C.S});
         if (C.pair_context & loup_f::B2P_AXIAL)
             groups.push_back({"axial", O.theta_tm+loup_f::B2P_BASE_PARAMS, 2});
         if (C.s1_regime == 0) groups.push_back({"W_rad2", O.W_rad2, C.n_pairs * 4 * G1_NB});
@@ -928,6 +932,9 @@ static int run_all_gradchecks() {
         {"S1-B RegB chemical",        1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 1},
         {"S1-B RegB axial",           1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 2},
         {"S1-B RegB chemical+axial",  1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 3},
+        {"S1-B message unit",         1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 1},
+        {"S1-B message raw",          1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 2},
+        {"S1-B message even",         1, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 3},
         {"S1-C RegB-Fact P16 prod+c", 2, 2, 16, SW_PROD,  1, 6, 0, 1},
         {"S1-A RegB-Fact P14 arith",  0, 2, 14, SW_ARITH, 1, 0, 0, 1},
         {"S1-B RegA S1-only+tail",    1, 0,  0, SW_NONE,  0, 6, 1, 1},
@@ -998,7 +1005,7 @@ static void print_usage(FILE* out) {
         "  --test-head   NAME=PATH           Test ExtXYZ (repeatable)\n"
         "  --head-weight NAME=W              Per-head loss weight, finite >0 (x header frame weight, exactly once)\n"
         "  --init-head   DST=SRC             With --init-trunk: clone SRC head weights into new head DST\n"
-        "  --load-ckpt   PATH                Load LOUPFV3/V4/V5/V6 BEFORE reading datasets (its vocab+geometry govern).\n"
+        "  --load-ckpt   PATH                Load LOUPFV3–V9 BEFORE reading datasets (its vocab+geometry govern).\n"
         "                                    Eval-only unless --epochs N>0 explicit (then resume training)\n"
         "  --init-trunk  PATH                Transfer by Z/head-name into dataset-defined target vocab\n"
         "  --save-ckpt   PATH                Save final (live+EMA) checkpoint at end of training\n"
@@ -1014,6 +1021,7 @@ static void print_usage(FILE* out) {
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
+        "  --message-pass 0|1|2|3           P14: off, unit direction, d/rc2, even channels only.\n"
         "  --epoch-samples N                Draw N TRAIN frames per epoch without replacement (default all).\n"
         "Training:\n"
         "  --epochs N  --batch N  --eval-every N  --lr X  --lr-final X  --beta1 X  --beta2 X  --ema X\n"
@@ -1139,6 +1147,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--overlap-bank") { if (!mark("overlap-bank")) return false; if (!take_int(opt.cfg.overlap_bank)) return false; }
         else if (a == "--extra-gaunt") { if (!mark("extra-gaunt")) return false; if (!take_int(opt.cfg.extra_gaunt)) return false; }
         else if (a == "--pair-context") { if (!mark("pair-context")) return false; if (!take_int(opt.cfg.pair_context)) return false; }
+        else if (a == "--message-pass") { if (!mark("message-pass")) return false; if (!take_int(opt.cfg.message_pass)) return false; }
         else if (a == "--epoch-samples") { if (!mark("epoch-samples")) return false; if (!take_int(opt.epoch_samples)) return false; }
         else if (a == "--freeze-s1") { if (!mark("freeze-s1")) return false; if (!take_int(opt.cfg.freeze_s1)) return false; }
         else if (a == "--epochs") { if (!mark("epochs")) return false; if (!take_int(opt.epochs)) return false; }
@@ -1227,6 +1236,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--extra-gaunt must be 0 or 1 (1 requires S1-B, --k2 >= 5 and shared W1)");
     if (c.pair_context && !c.valid_pair_context())
         return fail("--pair-context must be 0..3 (nonzero requires P14, shared W1 and no extra Gaunt features)");
+    if (c.message_pass && !c.valid_message_pass())
+        return fail("--message-pass must be 0..3 (requires shared S1-B Reg1 P14, switch, no pair context, extra inputs, collective or tail)");
     if (has("epoch-samples") && opt.epoch_samples <= 0)
         return fail("--epoch-samples must be positive");
     if (has("scale") && !(std::isfinite(opt.scale_override) && opt.scale_override > 0.0))
@@ -1270,7 +1281,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -1969,6 +1980,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
     if (fields(a.cfg) != fields(b.cfg) ||
         a.cfg.overlap_bank != b.cfg.overlap_bank || a.cfg.private_width != b.cfg.private_width ||
         a.cfg.extra_gaunt != b.cfg.extra_gaunt || a.cfg.pair_context != b.cfg.pair_context ||
+        a.cfg.message_pass != b.cfg.message_pass ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
         !std::equal(a.cfg.sp_lmax, a.cfg.sp_lmax + a.cfg.S, b.cfg.sp_lmax) ||
@@ -2303,7 +2315,8 @@ int main(int argc, char** argv) {
         const int samples = opt.epoch_samples ? opt.epoch_samples : int(train_frames.size());
         const int n_steps_ep = 1 + (samples - 1) / opt.batch_size;
         const int total_steps = std::max(1, opt.epochs * n_steps_ep);
-        std::printf("[Budget] pair_context=%d epoch_samples=%d updates=%d\n",model.cfg.pair_context,samples,total_steps);
+        std::printf("[Budget] pair_context=%d message_pass=%d epoch_samples=%d updates=%d\n",
+                    model.cfg.pair_context,model.cfg.message_pass,samples,total_steps);
         const int eval_every = (opt.eval_every > 0) ? opt.eval_every : std::max(1, opt.epochs / 5);
         int global_step = 0;
         std::vector<const Frame*> ptrs;
@@ -2409,6 +2422,7 @@ int main(int argc, char** argv) {
             };
             bool upd_ok = blk_diff(model.cfg.off.W1, model.cfg.D_in1 * model.cfg.w1_width()) > 0.0;
             if (model.cfg.p_dim > 0) upd_ok = upd_ok && blk_diff(model.cfg.off.theta_tm, model.cfg.n_tm) > 0.0;
+            if (model.cfg.message_pass) upd_ok = upd_ok && blk_diff(model.cfg.message_offset(),8*model.cfg.S)>0.0;
             std::printf("[Smoke S1/S2 Update] W1/theta_tm moved [%s]\n", upd_ok ? "PASS" : "FAIL");
             smoke_ok = smoke_ok && upd_ok;
         }

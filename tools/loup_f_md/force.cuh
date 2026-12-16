@@ -96,6 +96,7 @@ struct Geometry {
     }
 };
 
+#include "message.cuh"
 #include "ilmlip_zbl_math.cuh"
 
 // Native neighbor list uses receiver-minus-sender shifts. Form the opposite
@@ -338,6 +339,15 @@ struct Potential {
         };
         if (c.sw_mode==SW_ARITH) stage2(std::integral_constant<int,loup_f::B2P_SW_ARITH>{});
         else stage2(std::integral_constant<int,loup_f::B2P_SW_PROD>{});
+        if (c.message_pass) {
+            // grad is first written by the site reverse; borrow its first 8*N entries.
+            auto gather = [&](auto reverse) {
+                message_gather<decltype(reverse)::value><<<groups,128,0,st>>>(N,c.message_pass,g2,row,col,
+                    species.p,params.p+c.message_offset(),x.p,w.p,grad.p,e2.p,b.p,wbar.p,f2.p,W.p);
+            };
+            gather(std::false_type{});
+            gather(std::true_type{});
+        }
         if (!site.p)
             k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,
                                                           ones.p,b.p,wbar.p,grad.p,nullptr);

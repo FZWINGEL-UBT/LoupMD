@@ -181,6 +181,38 @@ Controls carried alongside (same harness, same cells):
   selected by neighbour-list length and target architecture (sm_80/86/89/90…).
   Both paths must pass the same exactness gate before either ships.
 
+#### Second message pass (P14, V9)
+
+The experimental `--message-pass` keeps the reciprocal pair energy and
+**also** updates the receiver after gathering all its neighbors. This is
+a two-channel scalar/vector interaction, inspired by
+[Schütt, Unke & Gastegger, PaiNN, ICML 2021](https://proceedings.mlr.press/v139/schutt21a.html),
+not a reproduction of their architecture. For each of the first two
+learned S1-B packet channels, let $s_i,v_i$ denote a scalar and a polar
+vector. The existing four learned, species-pair gated radial filters give
+$a_{ij},b_{ij}$ (channels $k,k+2$, zero-based). With $d_{ij}=r_j-r_i$
+including periodic images, use $u=d/|d|$ (1), $d/r_{c2}$ (2), or zero (3).
+
+$$
+m_i = \tfrac14\sum_j(a_{ij}s_j+b_{ij}u_{ij}\cdot v_j),\qquad
+q_i = \tfrac14\sum_j(a_{ij}v_j+b_{ij}u_{ij}s_j).
+$$
+
+$$
+z_i=s_i+c_0m_i+c_1v_i\cdot q_i+c_2 q_i\cdot q_i,\qquad
+\Delta E_i=w_i\sum_k c_3[\operatorname{SiLU}(z_i)-\operatorname{SiLU}(s_i)]_k.
+$$
+
+Here $w_i$ is the site switch. Each channel has four learned receiver-element
+coefficients initialized to $(1,1,1/2,1)$. The subtraction makes the energy
+increment zero without neighbors. Squaring the summed vector and applying
+SiLU **after** aggregation couples distinct neighbors and their first-shell
+environments. No force head is used. Reverse propagation includes sender and
+receiver packet derivatives, the switch, filter gradients and, for mode 1,
+$(I-uu^\top)/|d|$. Mode 3 removes only the direction-dependent conversions,
+not all vector information. The bank and the earlier pair-context ablations
+are separate, mutually exclusive experiments.
+
 #### Optional second-stage context (P14, V8)
 
 Let $s_{ik},v_{ik}$ be scalar and vector channels of the normalized
