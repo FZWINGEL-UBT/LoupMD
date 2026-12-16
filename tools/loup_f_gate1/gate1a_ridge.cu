@@ -857,14 +857,14 @@ int main(int argc, char** argv) {
                     parse_err = std::string(name) + ": " + err;
                     return false;
                 }
-                out.insert(out.end(), frs.begin(), frs.end());
+                append_frames(out, std::move(frs));
             }
             return true;
         };
         // Train first (builds vocab in train mode); valid/test never extend it,
         // so unseen species/heads in any split are fatal (unknown Z in the
         // checkpoint vocab included). Positions are kept unwrapped exactly as
-        // read; build_frame_csr performs the exact periodic image search.
+        // read; build_frame_neighbors performs the exact periodic image search.
         if (!load_split(train_heads, !load_mode, tr_fr, "train")) return fatal(parse_err);
         if (!load_split(valid_heads, false, va_fr, "valid")) return fatal(parse_err);
         if (!load_split(test_heads, false, te_fr, "test")) return fatal(parse_err);
