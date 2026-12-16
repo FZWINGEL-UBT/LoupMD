@@ -220,6 +220,55 @@ Private lowered OMat24 RMSE for each seed and squared error for 1,417/2,048 form
 
 [18 trajectories](expert_nve.csv) on SrTiO₃, `matpes` head, 300 K initial, velocity seed 42, skin 0.5 Å, 10 ps at 1 fs, 0.02 meV/atom **peak** limit. Both arms passed 3/3 with Verlet at 5,000 atoms. At 40 atoms, shared passed 3/3; private passed **2/3** (seed 42 peaked at 0.02428). The separate 4MN check passed all six 40-atom starts at the same timestep, but costs five new force evaluations per step. It does not erase the Verlet failure. No universal stability or inference-speed claim.
 
+## Hard MatPES geometries and an overlapping element bank
+
+**Keep the shared default.** The extra TRAIN geometries improved sub-ångström errors. The bank helped on the enriched OMat24 panel, not reliably on general compositions or rare high-force chemistry. Neither intervention passed all physics gates.
+
+### Matched continuations
+
+Use the [fixed-expert recipe](#fixed-element-experts) above, not V5 as the starting point. `parent` is the robust EMA; `shared` is its unchanged eight-epoch continuation. For `coverage` and `bank`, replace **only** the MatPES train file with the output of:
+
+```bash
+python tools/loup_f_gate1/prepare_matpes_contacts.py \
+  --train "$mat/train131072.xyz" --raw-dir "$raw_matpes_pbe" --outdir "$contacts"
+```
+
+Use `--train-head "matpes=$contacts/train.xyz"` and replace `--private-width "$w"` with `--overlap-bank 0` or `--overlap-bank 1` respectively, saving to distinct paths. [Six fits](overlap_fits.csv), seeds 42–44: the two new arms start independently from the same robust EMA per seed with refitted energy references, identical epoch-zero E/F/S at printed precision, unchanged robust OMat24, 262,144 frames, 32,768 updates, no teacher and no best-epoch selection. Coverage used the original shared executable, bank used `dd584de`. V5 on the old mix is **not** a matched bank control.
+
+[309 TRAIN replacements](overlap_donors.csv) across 290 parents, out of 131,072 MatPES frames. Use the strict donor census above, preserve first occurrences of species, maximize the number of replacements, then exact atom inventories (300), then total increase in peak atom force. No new parent or reduced formula; 130,763 frames byte-identical. Downweight only the incoming frames by `min(1,(35/peak)^1.5)` (132 affected), preserving every DFT label. This tests selection **and** weighting together. Among replaced frames only, median minimum distance fell from 1.876 to 1.296 Å; 281 got closer. Frames with any distinct-site pair below 1 Å rose from 19 to 53; those with a non-H/non-H pair below 1 Å rose from zero to 42.
+
+[Bank training and transfer](../../tools/loup_f_gate1/README.md): 225,597 instead of 222,077 parameters, 64 active first-layer columns either way. [Masks](overlap_routes.csv) are hex bytes in eight groups of eight. Each bit selects an entire block from its twin matrix. Distinct masks among the 83 elements: 65/70/69. Mean shared columns per unordered element pair: 32.23/31.81/32.45. Pearson correlations across seeds of the 3,403 pairwise overlap counts were −0.016, −0.010 and +0.011. Do not interpret these fits as a reproducible chemical taxonomy. Median train-only seconds/epoch on idle RTX 4000 Ada: 3.875 coverage, 3.906 bank plus 3.313 s **once** for calibration. Not a paired inference benchmark.
+
+### Fresh compositions, not a leaderboard split
+
+The previous 4,096 formulas are now `dev`. There, coverage cut MatPES pooled F RMSE from 334.44 to 303.55 meV/Å and sub-Å RMSE from 1,330.55 to 1,001.72. On the prior strict prototype subsets the shared → coverage → bank scores were 258.19 → 259.33 → 259.95 (59 MatPES parents) and 2,429.91 → 2,450.14 → 2,478.36 (16 OMat24 parents). These are diagnostic panels, not new independent tests.
+
+[Fresh source rows and per-frame scores](overlap_formulas.csv), [distribution](overlap_distribution.csv). Freeze the panels without predictions, then seal all 12 checkpoints before scoring. No repeated reduced formula, parent or ID within or across heads or against indexed history (185,278 formulas). Use unused MatPES PBE train/validation and corrected OMat24 rattled-subsample validation, never official tests. General: take 1,024 formulas per corpus by SHA-256 of `loup-f-overlap-eval-v1:` + formula, breaking member ties by the same hash of the ID. No force-magnitude screen. Contact: among the remaining frames with peak ≤150 eV/Å, cycle through shortest pair below 1 Å, lowest ratio ≤0.80 and highest peak ≥8 eV/Å until 1,024 formulas or exhaustion. History and geometry requirements condition both samples: all selected MatPES cells have 33–42 atoms; OMat24 has 10–32. Do not pool these strata to estimate population performance or reuse them as a blind test.
+
+Force RMSE, meV/Å per Cartesian component, pooled over **errors**, not predictions, of the three final EMAs. Last column isolates the bank on identical training data. Brackets: pointwise 95% paired percentile intervals, 10,000 resamples of contributing formulas at fixed seeds; no multiplicity correction.
+
+| Fresh stratum / atom subset | Frames | Shared | Coverage | Bank | Bank − coverage |
+|---|---:|---:|---:|---:|---:|
+| MatPES general | 1,024 | 692.76 | 685.50 | 693.14 | +7.64 [0.47, 13.03] |
+| MatPES contact | 590 | 583.42 | 579.91 | 578.20 | −1.71 [−5.55, 2.18] |
+| MatPES contact, below 1 Å | 183 | 420.22 | 387.59 | 389.44 | +1.86 [−7.15, 15.81] |
+| OMat24 general | 1,024 | 309.16 | 310.00 | 309.29 | −0.71 [−2.11, 0.21] |
+| OMat24 general, rare and high | 251 | 526.25 | 531.48 | 531.62 | +0.14 [−1.84, 2.52] |
+| OMat24 contact | 1,024 | 853.53 | 845.50 | 837.66 | −7.84 [−13.62, −2.19] |
+| OMat24 contact, below 1 Å | 214 | 1,430.96 | 1,406.94 | 1,394.41 | −12.53 [−27.45, 2.40] |
+| OMat24 contact, rare and high | 468 | 1,315.79 | 1,302.76 | 1,303.84 | +1.08 [−6.03, 8.67] |
+
+- **Isolate coverage first.** On sub-Å atoms in the contact strata it beat shared in all three seeds for both heads. Pooled differences: MatPES −32.63 [−62.81, −2.54], OMat24 −24.03 [−44.27, −3.78]. For the wider `short` definition, both coverage-only intervals include zero. On OMat24 `short`, the bank added −10.67 [−18.47, −2.89]; this is not a uniform win across seeds.
+- **Contact composition matters.** Post-hoc split `lt1A_heavy` includes either endpoint of any non-H/non-H pair below 1 Å, not just the shortest pair in each frame. `lt1A_H_only` is the remaining sub-Å atoms. Of 1,759 sub-Å MatPES contact atoms only 16 in four formulas belong to the former. On OMat24, 56 such atoms in 28 formulas scored 3,382.40 → 3,295.14 → 3,243.46, while the other 460 scored 950.87 → 947.95 → 948.88. These errors remain large. A close bond is not necessarily a collision.
+- **Keep extreme frames visible.** One general MatPES cell, `mp-1100893` (Mn₁₁S₂₀Y₆, peak 213.69 eV/Å), accounts for 74.6% of bank squared error. The 1,019 general cells with peak ≤50 score 246.82 → 245.92 → 245.79. This diagnostic is not the headline result.
+- [Force scores by seed](overlap_force.csv), [paired changes](overlap_paired.csv), [elements](overlap_elements.csv), [native E/F/S and hashes](overlap_native.csv). `short` means a distinct-site minimum-image distance <1 Å **or** distance divided by summed [ASE covalent radii](https://doi.org/10.1039/B801115J) ≤0.80. `rare` means minimum same-head training pair count <100, `high` means reference atom norm ≥5 eV/Å. `frame_*` uses whole cells. Bootstrap unit is parent for the prototype panel; omit intervals below ten units. Native head totals include both strata on the fresh panel.
+
+### Deployment gates
+
+[26 numerical checks](overlap_checks.csv). Bank 13/13 passed, including 0.8 Å compression, real short contacts from both corpora, FP64 comparison, finite differences and O(3). Coverage 12/13: seed 43 nominal stress reached 1.0997 × 10⁻⁷ against 1.0826 × 10⁻⁷ eV/Å³; the subsequent FD status includes the previous failure. No tolerance changes. On bank seed 42, combining separated SiO₂ and C₂H in either order preserved forces at printed precision. Flipping only the Si mask changed SiO₂ forces by up to 0.24638 eV/Å and did not change C₂H. V6 transfer to a reordered four-element vocabulary and resume preserved masks by Z.
+
+[18 trajectories](overlap_nve.csv) under the same 10 ps, 1 fs, 300 K SrTiO₃ protocol as above. At 5,000 atoms Verlet passed all six. At 40 atoms, coverage passed 2/3 (seed 42: 0.02255 meV/atom); bank passed **1/3** (42: 0.02062, 44: 0.02114) at the unchanged 0.02 peak limit. Separate 4MN checks passed all six at 1 fs. They do not qualify the one-force Verlet path. No new A100 timing or inference-speed claim.
+
 ## Prototype-disjoint evaluation
 
 This is a **structural**, not formula-disjoint, challenge. [Generate the parent labels](../../tools/loup_f_gate1/prepare_prototype_parents.py) then [build both panels](../../tools/loup_f_gate1/prepare_prototype.py), including the sibling geometries, the new reserve and both prior challenges in the exclusion set. No tuning on this set. [Audit](qualification_proto_audit.csv): 432,917 historical rows; zero shared IDs, parents, accepted prototype keys or near-neighbor profiles under the following test.
