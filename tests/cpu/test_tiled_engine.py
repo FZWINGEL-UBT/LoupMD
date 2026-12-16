@@ -446,3 +446,48 @@ def test_the_report_names_what_the_plan_keeps_in_host_memory():
     assert line(host_bytes=6 << 30, host_lists=True, host_state=True).endswith(
         "; the tile lists' edges and the layer state in pinned host memory (6.00 GiB)")
     assert line(host_bytes=2 << 30).endswith("the tile lists' edges in pinned host memory (2.00 GiB)")  # older record
+
+
+def test_push_passes_user_receivers_not_stale_evaluate_cap():
+    """After Simulation._start() runs evaluate() with receivers=0, _push() must pass 0 (not the pre-TiledMD cap)
+    so tiled_md_forces re-plans against the remaining free VRAM once TiledMD buffers are allocated."""
+    raw = DeviceTileSpringEngine("bundle")
+    seen_receivers = []
+    orig_set_state = raw.tiled_set_state
+
+    def spy_set_state(*args, **kwargs):
+        seen_receivers.append(kwargs.get("receivers"))
+        return orig_set_state(*args, **kwargs)
+
+    raw.tiled_set_state = spy_set_state
+    at = _big()
+    eng = TiledEngine(raw, receivers=0, wavefront=True)
+    eng.set_system(at.get_atomic_numbers(), at.get_masses())
+    eng.set_state(at.positions, np.zeros((len(at), 3)), at.cell.array)
+    eng.evaluate(at.positions, at.cell.array, compute_stress=False)
+    assert eng.receivers > 0
+    it = integrators.Langevin(timestep_fs=1.0, temperature_K=300.0, friction_per_fs=0.01).to_config(seed=1).to_struct()
+    eng.run(2, it)
+    assert seen_receivers == [0]
+
+
+def test_device_md_oom_at_step_zero_falls_back_to_host_integrator():
+    """When GPU-resident TiledMD raises OOM on step 0, TiledEngine seamlessly falls back to the host integrator
+    while continuing to evaluate forces via tiled/wavefront GPU calls."""
+    raw = DeviceTileSpringEngine("bundle")
+
+    def oom_set_state(*args, **kwargs):
+        raise BackendError("loup_tiled_set_state: CUDA error: out of memory", call="loup_tiled_set_state")
+
+    raw.tiled_set_state = oom_set_state
+    at = _big()
+    eng = TiledEngine(raw, receivers=0, wavefront=True)
+    eng.set_system(at.get_atomic_numbers(), at.get_masses())
+    eng.set_state(at.positions, np.zeros((len(at), 3)), at.cell.array)
+    eng.evaluate(at.positions, at.cell.array, compute_stress=False)
+    assert eng.integrator_on == "device"
+    it = integrators.Langevin(timestep_fs=1.0, temperature_K=300.0, friction_per_fs=0.01).to_config(seed=1).to_struct()
+    stats = eng.run(3, it)
+    assert eng.integrator_on == "host"
+    assert np.isfinite(stats.final_potential_energy_ev) and np.isfinite(stats.final_temperature_k)
+

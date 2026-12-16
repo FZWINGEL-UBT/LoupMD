@@ -8647,6 +8647,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     if (!keep && !same_cell && asked <= 0) receivers = asked;
     if (!keep) {
         release_tiled_state(h);
+        if (!d_positions && !d_out_forces && h->tiled_md) release_tiled_md(h);
         st = nullptr;
         if (!positions) {  // the planner and the list builds read the positions on the host
             host_positions.resize((size_t)n_atoms * 3);
@@ -10763,21 +10764,36 @@ static int tiled_set_state_impl(LoupHandle* h, int n_atoms, const int* atomic_nu
     TiledMD* md = h->tiled_md;
     if (!md || md->n != n) {
         release_tiled_md(h);
+        // Drop any cached tiled/whole workspace (e.g. from Simulation._start()'s initial evaluate())
+        // before allocating TiledMD's GPU arrays so they never OOM against stale workspace.
+        h->free_system();
         md = h->tiled_md = new TiledMD();
         const size_t v3 = (size_t)n * 3 * sizeof(double), v1 = (size_t)n * sizeof(double);
         DeviceBufferGuard* vec3[] = {&md->pos, &md->vel, &md->forces};
         DeviceBufferGuard* vec1[] = {&md->masses, &md->inv_m};
+        auto alloc_md = [&](void** p, size_t bytes, int line) -> int {
+            cudaError_t err = loup::device_malloc(p, bytes);
+            if (err != cudaSuccess) {
+                release_tiled_md(h);
+                loup::set_error("loup_tiled_set_state: CUDA error at %s:%d: %s", __FILE__, line,
+                                cudaGetErrorString(err));
+                return -1;
+            }
+            return 0;
+        };
         // through device_malloc, as every buffer that scales with the system: under WSL 2 a plain cudaMalloc past
         // the free memory pages the card out instead of failing (LAMMPS_TILED_PLAN.md LT0)
-        for (DeviceBufferGuard* g : vec3) CUDA_CHECK(loup::device_malloc(&g->p, v3));
-        for (DeviceBufferGuard* g : vec1) CUDA_CHECK(loup::device_malloc(&g->p, v1));
-        CUDA_CHECK(loup::device_malloc(&md->com.p, 6 * sizeof(double)));
-        CUDA_CHECK(loup::device_malloc(&md->target.p, 5 * sizeof(double)));
-        CUDA_CHECK(loup::device_malloc(&md->step.p, sizeof(unsigned long long)));
-        CUDA_CHECK(loup::device_malloc(&md->int_state.p, kIntStateSlots * sizeof(double)));
-        CUDA_CHECK(loup::device_malloc(&md->int_work.p, kIntWorkSlots * sizeof(double)));
-        CUDA_CHECK(loup::device_malloc(&md->disp.p, 2 * sizeof(unsigned int)));
-        CUDA_CHECK(loup::device_malloc(&md->ke.p, sizeof(double)));
+        for (DeviceBufferGuard* g : vec3)
+            if (alloc_md(&g->p, v3, __LINE__) != 0) return -1;
+        for (DeviceBufferGuard* g : vec1)
+            if (alloc_md(&g->p, v1, __LINE__) != 0) return -1;
+        if (alloc_md(&md->com.p, 6 * sizeof(double), __LINE__) != 0) return -1;
+        if (alloc_md(&md->target.p, 5 * sizeof(double), __LINE__) != 0) return -1;
+        if (alloc_md(&md->step.p, sizeof(unsigned long long), __LINE__) != 0) return -1;
+        if (alloc_md(&md->int_state.p, kIntStateSlots * sizeof(double), __LINE__) != 0) return -1;
+        if (alloc_md(&md->int_work.p, kIntWorkSlots * sizeof(double), __LINE__) != 0) return -1;
+        if (alloc_md(&md->disp.p, 2 * sizeof(unsigned int), __LINE__) != 0) return -1;
+        if (alloc_md(&md->ke.p, sizeof(double), __LINE__) != 0) return -1;
         md->n = n;
     }
     std::vector<double> m((size_t)n), im((size_t)n), v(velocities, velocities + (size_t)n * 3);
@@ -10921,9 +10937,21 @@ static int tiled_run_impl(LoupHandle* h, const LoupIntegrator* it, int n_steps, 
     const double* inv_m = static_cast<const double*>(md->inv_m.p);
     {  // tiled-modes list 2 idea 5: the noise arrays on first use (langevin_f_ready is false until they are set)
         const bool lang = kind == LOUP_LANGEVIN || kind == LOUP_BAOAB_NPT;
-        const size_t v3 = (size_t)N * 3 * sizeof(double);
-        if (lang && !md->rnd_vel.p) CUDA_CHECK(loup::device_malloc(&md->rnd_vel.p, v3));
-        if (lang && fix_com && !md->rnd_pos.p) CUDA_CHECK(loup::device_malloc(&md->rnd_pos.p, v3));
+        const bool need_rv = lang && !md->rnd_vel.p;
+        const bool need_rp = lang && fix_com && !md->rnd_pos.p;
+        if (need_rv || need_rp) {
+            const size_t v3 = (size_t)N * 3 * sizeof(double);
+            const size_t need_b = (need_rv ? v3 : 0) + (need_rp ? v3 : 0);
+            size_t free_b = 0, total_b = 0;
+            CUDA_CHECK(device_memory(&free_b, &total_b));
+            if (free_b < need_b + (64ULL << 20)) {
+                // Free cached tiled workspace and re-plan receivers after allocating Langevin noise arrays.
+                h->free_system();
+                md->receivers = 0;
+            }
+            if (need_rv) CUDA_CHECK(loup::device_malloc(&md->rnd_vel.p, v3));
+            if (need_rp) CUDA_CHECK(loup::device_malloc(&md->rnd_pos.p, v3));
+        }
     }
     double* rnd_vel = static_cast<double*>(md->rnd_vel.p);
     double* rnd_pos = static_cast<double*>(md->rnd_pos.p);

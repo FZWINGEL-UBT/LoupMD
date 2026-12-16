@@ -43,6 +43,7 @@ class TiledEngine:
 
     def __init__(self, engine, receivers: int = 0, memory_fraction: float = 0.9, wavefront: bool = False):
         self._eng = engine
+        self._receivers_asked = int(receivers)   # user-requested cap (0 = auto-plan against live free VRAM)
         self.receivers = int(receivers)          # 0 until the first call takes the plan's cap
         self.memory_fraction = float(memory_fraction)
         self.mode = _core.LOUP_EXEC_WAVEFRONT if wavefront else _core.LOUP_EXEC_TILED
@@ -55,6 +56,7 @@ class TiledEngine:
         self._d3 = None
         self._dev = False                        # the device's tiled MD state is the current one
         self._host = True                        # the host arrays are the current state
+        self._host_md_fallback = False           # switched to host integrator when device TiledMD cannot fit VRAM
         self._v0 = None                          # V0 of a barostat's volume limits (set_reference_volume)
 
     # ------------------------------------------------------------------------------------------------- system
@@ -73,6 +75,7 @@ class TiledEngine:
         self._int_state = np.zeros(_SLOTS)
         self._int_kind = -1
         self._dev, self._host = False, True
+        self._host_md_fallback = False
         self._close_d3()
         self._eng.set_execution(self.mode, self.receivers, self.memory_fraction)
 
@@ -123,7 +126,7 @@ class TiledEngine:
     # ------------------------------------------------------------------------------------------------- device state
     def _device_md(self, kind=None) -> bool:
         """Whether this run goes to the device loop."""
-        if os.environ.get("LOUP_TILED_HOST_MD") == "1" or self.dispersion is not None:
+        if self._host_md_fallback or os.environ.get("LOUP_TILED_HOST_MD") == "1" or self.dispersion is not None:
             return False
         if not (hasattr(self._eng, "has_tiled_md") and self._eng.has_tiled_md()):
             return False
@@ -154,8 +157,10 @@ class TiledEngine:
         """The host state onto the device (when the device's is not current)."""
         if self._dev:
             return
+        # Pass the user-requested receivers cap (0 = auto) so tiled_md_forces plans against
+        # the remaining free VRAM after TiledMD's GPU arrays are allocated.
         self._eng.tiled_set_state(self._numbers, self._masses, self._pos, self._vel, self._cell, fixed=self._fixed,
-                                  receivers=self.receivers, skin=self.skin, noise_step=self._noise_step,
+                                  receivers=self._receivers_asked, skin=self.skin, noise_step=self._noise_step,
                                   int_state=self._int_state if self._int_kind >= 0 else None,
                                   int_state_kind=self._int_kind)
         if self._v0 is not None and self._barostats():
@@ -210,7 +215,18 @@ class TiledEngine:
             raise PlanRefused(f"integrator kind {it.kind} in tiled mode", why="the tiled mode has no such integrator",
                               next_step="Use NVE, an NVT or an NPT integrator of loupmd.integrators.")
         if self._device_md(it.kind):
-            return self._run_device(n_steps, it)
+            try:
+                return self._run_device(n_steps, it)
+            except BackendError as err:
+                msg = str(err).lower()
+                mem_err = ("out of memory" in msg or "do not fit the device" in msg)
+                if not (mem_err and self._md_steps == 0 and self._host and it.kind in _SUPPORTED):
+                    raise
+                # Automatic host-integrator fallback when GPU-resident TiledMD + wavefront exceeds VRAM
+                # (e.g. 75M-150M+ atoms on 16-20 GB GPUs); host wavefront force evaluation still runs on GPU.
+                self._host_md_fallback = True
+                self._dev = False
+                self.receivers = self._receivers_asked
         if it.kind in _NPT_KINDS:
             raise PlanRefused(f"a barostat (integrator kind {it.kind}) in tiled mode on the host loop",
                               why="the host loop (with a dispersion term, LOUP_TILED_HOST_MD=1, or a library without "
@@ -258,23 +274,37 @@ class TiledEngine:
                 c5 = dt ** 1.5 * sigma / (2.0 * np.sqrt(3.0))
                 c4 = fr / 2.0 * c5
                 rng = np.random.default_rng([int(it.seed), self._noise_step])
-                xi, eta = rng.standard_normal((self._n, 3)), rng.standard_normal((self._n, 3))
-                rnd_pos = c5 * eta
-                rnd_vel = c3 * xi - c4 * eta
+                xi = rng.standard_normal((self._n, 3))
+                eta = rng.standard_normal((self._n, 3))
+                rnd_vel = xi
+                rnd_vel *= c3
+                rnd_vel -= c4 * eta
+                rnd_pos = eta
+                rnd_pos *= c5
+                del xi, eta
                 if self._fixed is not None:
                     rnd_pos[self._fixed] = 0.0
                     rnd_vel[self._fixed] = 0.0
                 if fix_com:
                     rnd_pos -= (m * rnd_pos).sum(axis=0) / total_mass
                     rnd_vel -= (m * rnd_vel).sum(axis=0) / total_mass
-                v += c1 * f * inv_m - c2 * v + rnd_vel
-                step = dt * v + rnd_pos
+                v *= (1.0 - c2)
+                v += c1 * f * inv_m
+                v += rnd_vel
+                if self._fixed is not None:
+                    v[self._fixed] = 0.0
+                step = rnd_pos
+                step += dt * v
                 if self._fixed is not None:
                     step[self._fixed] = 0.0
-                    v[self._fixed] = 0.0
                 x += step
+                largest = max(largest, float(np.sqrt(np.einsum("ij,ij->i", step, step).max())))
+                del step, rnd_pos
                 e, f, _ = self._force_call(stress=False)
-                v += c1 * f * inv_m - c2 * v + rnd_vel
+                v *= (1.0 - c2)
+                v += c1 * f * inv_m
+                v += rnd_vel
+                del rnd_vel
                 if fix_com:
                     v -= (m * v).sum(axis=0) / total_mass
                 self._noise_step += 1
@@ -282,10 +312,11 @@ class TiledEngine:
                 v += 0.5 * dt * f * inv_m
                 step = dt * v
                 x += step
+                largest = max(largest, float(np.sqrt(np.einsum("ij,ij->i", step, step).max())))
+                del step
                 e, f, _ = self._force_call(stress=False)
                 v += 0.5 * dt * f * inv_m
             # SPDX-SnippetEnd
-            largest = max(largest, float(np.sqrt((step * step).sum(axis=1).max())))
             self._md_steps += 1
             if it.thermo_every and self._md_steps % it.thermo_every == 0:
                 e_kin = 0.5 * float((m * v * v).sum())
