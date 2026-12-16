@@ -289,12 +289,17 @@ __global__ void __launch_bounds__(256) k_caut_adam_compact(
 template <typename T>
 struct alignas(2 * sizeof(T)) JRot { T c, s; };
 
-// Fast SMEM cyclic Jacobi for d <= 64 (Bs[d*LD], Qs[d*LD] preloaded or loaded from Bg/Qg)
-template <typename T>
-__device__ void jacobi_smem(const T* Bg, T* Qg, int d, int maxsw, double tol, T* Bs, T* Qs, bool preloaded = false) {
+// Fixed even sides have no dummy row or column; the compact FP32 grid
+// launches exactly eight warps. The compact path uses signed strides;
+// keep blockDim.x's unsigned division on the generic and FP64 paths.
+template <typename T, bool Compact, int Fixed = 0>
+__device__ void jacobi_smem(const T* Bg, T* Qg, int dim, int maxsw, double tol, T* Bs, T* Qs, bool preloaded = false) {
+    static_assert(Fixed % 2 == 0);
+    const int d = Fixed ? Fixed : dim;
+    const std::conditional_t<Compact, int, unsigned> threads = Fixed ? 256 : blockDim.x;
     __shared__ JRot<T> rot_[TS / 2 + 1];
     __shared__ int2 pq_[TS / 2 + 1];
-    __shared__ double jred[2][32];
+    __shared__ double jred[2][Fixed ? 8 : 32];
     const int nw = blockDim.x >> 5, warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     if (!preloaded) {
         for (int e = threadIdx.x; e < d * d; e += blockDim.x) {
@@ -304,8 +309,8 @@ __device__ void jacobi_smem(const T* Bg, T* Qg, int d, int maxsw, double tol, T*
         }
     }
     const int n = d + (d & 1), np = n / 2, n1 = n - 1;
-    const int bstep = blockDim.x / np, kb0 = threadIdx.x % np, ka0 = threadIdx.x / np;
-    const int qstep = blockDim.x / d, qk0 = threadIdx.x / d;
+    const int bstep = threads / np, kb0 = threadIdx.x % np, ka0 = threadIdx.x / np;
+    const int qstep = threads / d, qk0 = threadIdx.x / d;
     T* const qrow = Qs + (threadIdx.x % d) * LD;
     const bool bact = ka0 < bstep, qact = qk0 < qstep;
     __syncthreads();
@@ -336,11 +341,19 @@ __device__ void jacobi_smem(const T* Bg, T* Qg, int d, int maxsw, double tol, T*
         __syncthreads();
         if (off <= tol2 * tot) break;
 
+        #pragma unroll 1
         for (int rd = 0; rd < n1; ++rd) {
             if (threadIdx.x < np) {
                 const int k = threadIdx.x;
-                int p = k == 0 ? 0 : 1 + (k - 1 - rd + n1) % n1;
-                int q = 1 + (n1 - 1 - k - rd + n1) % n1;
+                int p, q;
+                if constexpr (Compact) {
+                    p = k == 0 ? 0 : k - rd + (k <= rd ? n1 : 0);
+                    q = n1 - k - rd;
+                    if (q <= 0) q += n1;
+                } else {
+                    p = k == 0 ? 0 : 1 + (k - 1 - rd + n1) % n1;
+                    q = 1 + (n1 - 1 - k - rd + n1) % n1;
+                }
                 if (p > q) { int tmp = p; p = q; q = tmp; }
                 pq_[k] = make_int2(p, q);
                 if (q < d) {
@@ -367,11 +380,11 @@ __device__ void jacobi_smem(const T* Bg, T* Qg, int d, int maxsw, double tol, T*
             __syncthreads();
             if (bact) {
                 const int2 pqc = pq_[kb0];
-                const bool cb = pqc.y < d;
+                const bool cb = Fixed || pqc.y < d;
                 const JRot<T> rc = rot_[kb0];
                 for (int ka = ka0; ka < np; ka += bstep) {
                     const int2 pq = pq_[ka];
-                    const bool ra = pq.y < d;
+                    const bool ra = Fixed || pq.y < d;
                     T* const rp = Bs + pq.x * LD;
                     T* const rq = Bs + pq.y * LD;
                     T x00 = rp[pqc.x], x01 = cb ? rp[pqc.y] : T(0);
@@ -395,7 +408,7 @@ __device__ void jacobi_smem(const T* Bg, T* Qg, int d, int maxsw, double tol, T*
             if (qact) {
                 for (int k = qk0; k < np; k += qstep) {
                     const int2 pq = pq_[k];
-                    if (pq.y >= d) continue;
+                    if (!Fixed && pq.y >= d) continue;
                     const JRot<T> r = rot_[k];
                     const T qp = qrow[pq.x], qv = qrow[pq.y];
                     qrow[pq.x] = r.c * qp - r.s * qv;
@@ -411,11 +424,14 @@ __device__ void jacobi_smem(const T* Bg, T* Qg, int d, int maxsw, double tol, T*
 
 // FP32 cyclic Jacobi for 64 < d <= 128. Bs uses a padded shared pitch;
 // transposed Q is contiguous in shared or global scratch.
-template <typename T, int Pitch>
-__device__ void jacobi_smem_large(const T* Bg, T* Qg, T* Qt, int d, int maxsw, double tol, T* Bs) {
+template <typename T, int Pitch, int Fixed = 0>
+__device__ void jacobi_smem_large(const T* Bg, T* Qg, T* Qt, int dim, int maxsw, double tol, T* Bs) {
+    static_assert(Fixed % 2 == 0);
+    const int d = Fixed ? Fixed : dim;
+    const std::conditional_t<Pitch == kSoapCompactLD, int, unsigned> threads = Fixed ? 256 : blockDim.x;
     __shared__ JRot<T> rot_[64];
     __shared__ int2 pq_[64];
-    __shared__ double jred[2][32];
+    __shared__ double jred[2][Fixed ? 8 : 32];
     const int nw = blockDim.x >> 5, warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     for (int e = threadIdx.x; e < d * d; e += blockDim.x) {
         const int i = e / d, j = e % d;
@@ -423,10 +439,10 @@ __device__ void jacobi_smem_large(const T* Bg, T* Qg, T* Qt, int d, int maxsw, d
         Qt[j * d + i] = Qg[e];
     }
     const int n = d + (d & 1), np = n / 2, n1 = n - 1;
-    const int bstep = blockDim.x / np, kb0 = threadIdx.x % np, ka0 = threadIdx.x / np;
+    const int bstep = threads / np, kb0 = threadIdx.x % np, ka0 = threadIdx.x / np;
     const bool bact = ka0 < bstep;
     const int qk0 = threadIdx.x / d, qi0 = threadIdx.x % d;
-    const int qstep = blockDim.x / d, qrem = blockDim.x % d;
+    const int qstep = threads / d, qrem = threads % d;
     __syncthreads();
     const double tol2 = tol * tol;
     for (int sw = 0; sw < maxsw; ++sw) {
@@ -450,6 +466,7 @@ __device__ void jacobi_smem_large(const T* Bg, T* Qg, T* Qt, int d, int maxsw, d
         __syncthreads();
         if (off <= tol2 * tot) break;
 
+        #pragma unroll 1
         for (int rd = 0; rd < n1; ++rd) {
             if (threadIdx.x < np) {
                 const int k = threadIdx.x;
@@ -483,11 +500,11 @@ __device__ void jacobi_smem_large(const T* Bg, T* Qg, T* Qt, int d, int maxsw, d
             __syncthreads();
             if (bact) {
                 const int2 pqc = pq_[kb0];
-                const bool cb = pqc.y < d;
+                const bool cb = Fixed || pqc.y < d;
                 const JRot<T> rc = rot_[kb0];
                 for (int ka = ka0; ka < np; ka += bstep) {
                     const int2 pq = pq_[ka];
-                    const bool ra = pq.y < d;
+                    const bool ra = Fixed || pq.y < d;
                     T* const rp = Bs + pq.x * Pitch;
                     T* const rq = Bs + pq.y * Pitch;
                     T x00 = rp[pqc.x], x01 = cb ? rp[pqc.y] : T(0);
@@ -516,7 +533,7 @@ __device__ void jacobi_smem_large(const T* Bg, T* Qg, T* Qt, int d, int maxsw, d
                 i -= wrap ? d : 0;
                 k += qstep + wrap;
                 const int2 pq = pq_[row];
-                if (pq.y >= d) continue;
+                if (!Fixed && pq.y >= d) continue;
                 const JRot<T> r = rot_[row];
                 if (r.s == T(0)) continue;
                 T* const qp = Qt + pq.x * d;
@@ -759,7 +776,7 @@ __device__ __forceinline__ void load_sq_smem_T(T* S, const T* Q, int d) {
     }
 }
 
-template <typename T>
+template <typename T, bool Compact>
 __device__ void smem_qtlq_jacobi(const T* L, T* Q, int d, int maxsw, double tol, T* S0, T* S1) {
     load_sq_smem_T<T>(S0, L, d); // S0[k*LDV + r] = L[r, k]
     load_sq_smem<T>(S1, Q, d);   // S1[k*LDV + c] = Q[k, c]
@@ -782,7 +799,11 @@ __device__ void smem_qtlq_jacobi(const T* L, T* Q, int d, int maxsw, double tol,
         for (int j = 0; j < 4; ++j)
             if (r0 + i < d && c0 + j < d) S0[(r0 + i) * LD + (c0 + j)] = acc[i][j];
     for (int e = threadIdx.x; e < d * d; e += blockDim.x) S1[(e / d) * LD + (e % d)] = Q[e];
-    jacobi_smem<T>(nullptr, Q, d, maxsw, tol, S0, S1, true);
+    // W_exp: 32 valid pairs, four 2x2 tiles and eight Q rotations per thread.
+    if constexpr (Compact) {
+        if (d == 64) return jacobi_smem<T, true, 64>(nullptr, Q, d, maxsw, tol, S0, S1, true);
+    }
+    jacobi_smem<T, Compact>(nullptr, Q, d, maxsw, tol, S0, S1, true);
 }
 
 // =============================================================================
@@ -1148,8 +1169,10 @@ __global__ void __launch_bounds__(256) k_soap_a(
 // rounds. Same arithmetic, same results.
 // G128: 64 < d <= 128 takes jacobi_global (GPUs whose opt-in shared memory is under 128 x 129 floats, e.g. the
 // T4's 64 KB; 3 Dec 2026: kw2 died there with "invalid argument").
+// Only the compact FP32 tile targets two CTAs/SM. Zero leaves the
+// minimum unspecified for generic and FP64 grids (not a one-CTA target).
 template <typename T, bool QS = false, bool G128 = false, bool Compact = false>
-__global__ void __launch_bounds__(256) k_soap_eig(
+__global__ void __launch_bounds__(256, (Compact && sizeof(T) == 4 ? 2 : 0)) k_soap_eig(
     const SoapMat* __restrict__ mats, const int2* __restrict__ eig_units,
     T* __restrict__ ws, int maxsw, double tol
 ) {
@@ -1173,7 +1196,7 @@ __global__ void __launch_bounds__(256) k_soap_eig(
         __syncthreads();
     }
     if (d <= TS) {
-        smem_qtlq_jacobi<T>(L, Q, d, maxsw, tol, S0, S1);
+        smem_qtlq_jacobi<T, Compact && std::is_same_v<T, float>>(L, Q, d, maxsw, tol, S0, S1);
     } else {
         // General d > 64: B = Q^T (L Q) via bmm_any using W1/W2 as scratch
         T* tmp = is_left ? (ws + mt.W1) : (ws + mt.W2);
@@ -1188,6 +1211,10 @@ __global__ void __launch_bounds__(256) k_soap_eig(
                 const bool qt_smem = Compact || d * (pitch + d) <= 128 * kSoapLD128;
                 T* Qt = QS ? S0 + 128 * kSoapLD128
                            : (qt_smem ? S0 + d * pitch : (is_left ? ws + mt.W3 : ws + mt.W4));
+                // W_xs: 35 valid pairs, five 2x2 tiles per active thread.
+                if constexpr (Compact) {
+                    if (d == 70) return jacobi_smem_large<T, pitch, 70>(B, Q, Qt, d, maxsw, tol, S0);
+                }
                 jacobi_smem_large<T, pitch>(B, Q, Qt, d, maxsw, tol, S0);
                 return;
             }
