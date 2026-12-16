@@ -18,8 +18,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace loup_f_g1 {
@@ -106,7 +108,6 @@ struct EdgeList {
     std::vector<double> dx;   // [E] r_j + shift - r_i
     std::vector<double> dy;
     std::vector<double> dz;
-    std::vector<int> rev;     // [E] reverse edge index (j -> i) for symmetric backward scatter/gather
 };
 
 struct Frame {
@@ -136,6 +137,11 @@ struct Frame {
     // Neighbor lists
     EdgeList csr1, csr2, csr_tail;
 };
+
+inline void append_frames(std::vector<Frame>& out, std::vector<Frame>&& frames) {
+    if (out.empty()) out = std::move(frames);
+    else out.insert(out.end(), std::make_move_iterator(frames.begin()), std::make_move_iterator(frames.end()));
+}
 
 struct Vocab {
     int S = 0;
@@ -550,11 +556,25 @@ inline void eval_legacy_zbl(const ZblPair& p, double r, double& v, double& dv_dr
 }
 
 // ---- Exact Periodic (arbitrary supercell image search) + Non-Periodic CSR Neighbor Builder ----
-inline void build_frame_csr(const Frame& f, double rc, EdgeList& out) {
-    out.cutoff = rc;
+struct CsrTarget {
+    EdgeList& edges;
+    double cutoff;
+};
+
+// Enumerate the largest image box once. Filtering in (i,j,sx,sy,sz) order
+// gives each list the same rows and displacements as a separate traversal.
+template<size_t K>
+inline void build_frame_csrs(const Frame& f, const CsrTarget (&targets)[K]) {
     const int N = f.n;
-    out.row.assign(N + 1, 0);
-    out.col.clear(); out.dx.clear(); out.dy.clear(); out.dz.clear(); out.rev.clear();
+    double rc = 0.0, cutoff2[K];
+    for (size_t k = 0; k < K; ++k) {
+        EdgeList& out = targets[k].edges;
+        out.cutoff = targets[k].cutoff;
+        out.row.assign(N + 1, 0);
+        out.col.clear(); out.dx.clear(); out.dy.clear(); out.dz.clear();
+        cutoff2[k] = out.cutoff > 0.0 ? out.cutoff * out.cutoff : 0.0;
+        rc = std::max(rc, out.cutoff);
+    }
     if (rc <= 0.0 || N == 0) return;
 
     const double rc2 = rc * rc;
@@ -576,8 +596,6 @@ inline void build_frame_csr(const Frame& f, double rc, EdgeList& out) {
 
     // Exact unwrapped periodic image search: bound lattice shifts per pair using fractional displacement
     // df_d = (r_j - r_i) . (cell_inv)[:, d] -> s_d in [ceil(-df_d - rc/h_d), floor(-df_d + rc/h_d)]
-    struct RawEdge { int j; int sx, sy, sz; double dx, dy, dz; };
-    std::vector<std::vector<RawEdge>> adj(N);
     for (int i = 0; i < N; ++i) {
         const double xi = f.pos[3*i+0], yi = f.pos[3*i+1], zi = f.pos[3*i+2];
         for (int j = 0; j < N; ++j) {
@@ -604,41 +622,33 @@ inline void build_frame_csr(const Frame& f, double rc, EdgeList& out) {
                         double dy = ry + shy;
                         double dz = rz + shz;
                         double r2 = dx*dx + dy*dy + dz*dz;
-                        if (r2 > 1e-18 && r2 < rc2) {
-                            adj[i].push_back({j, sx, sy, sz, dx, dy, dz});
+                        if (!(r2 > 1e-18 && r2 < rc2)) continue;
+                        for (size_t k = 0; k < K; ++k) {
+                            if (r2 >= cutoff2[k]) continue;
+                            EdgeList& out = targets[k].edges;
+                            out.col.push_back(j);
+                            out.dx.push_back(dx);
+                            out.dy.push_back(dy);
+                            out.dz.push_back(dz);
                         }
                     }
                 }
             }
         }
+        for (const auto& target : targets)
+            target.edges.row[i+1] = (int)target.edges.col.size();
     }
+}
 
-    // Flatten and build exact reverse-edge map (j -> i with shift (-sx, -sy, -sz))
-    for (int i = 0; i < N; ++i) {
-        out.row[i] = (int)out.col.size();
-        for (const auto& e : adj[i]) {
-            out.col.push_back(e.j);
-            out.dx.push_back(e.dx);
-            out.dy.push_back(e.dy);
-            out.dz.push_back(e.dz);
-        }
-    }
-    out.row[N] = (int)out.col.size();
-    out.rev.assign(out.col.size(), -1);
-    for (int i = 0; i < N; ++i) {
-        for (size_t k = 0; k < adj[i].size(); ++k) {
-            int e_idx = out.row[i] + (int)k;
-            const auto& e = adj[i][k];
-            int j = e.j;
-            for (size_t m = 0; m < adj[j].size(); ++m) {
-                const auto& r = adj[j][m];
-                if (r.j == i && r.sx == -e.sx && r.sy == -e.sy && r.sz == -e.sz) {
-                    out.rev[e_idx] = out.row[j] + (int)m;
-                    break;
-                }
-            }
-        }
-    }
+inline void build_frame_csr(const Frame& f, double rc, EdgeList& out) {
+    build_frame_csrs(f, {{out, rc}});
+}
+
+inline void build_frame_neighbors(Frame& f, double rc1, double rc2, double rc_tail) {
+    if (rc_tail > 0.0)
+        build_frame_csrs(f, {{f.csr1, rc1}, {f.csr2, rc2}, {f.csr_tail, rc_tail}});
+    else
+        build_frame_csrs(f, {{f.csr1, rc1}, {f.csr2, rc2}});
 }
 
 inline void precompute_frame_zbl(Frame& f, const ZblTable& core) {
@@ -716,24 +726,32 @@ inline void fit_per_head_e0(const std::vector<Frame>& train_frames, Vocab& vocab
     for (int h = 0; h < H; ++h) {
         std::vector<double> ATA((size_t)S * S, 0.0), ATy(S, 0.0);
         int n_fr = 0;
+        double fraction[MAX_Z] = {};
+        int active[MAX_Z];
         for (const auto& f : train_frames) {
             if (f.head_id != h || !f.has_E) continue;
-            std::vector<double> cnt(S, 0.0);
-            for (int s : f.sp) cnt[s] += 1.0;
+            int n_active = 0;
+            for (int s : f.sp)
+                if (fraction[s]++ == 0.0) active[n_active++] = s;
+            for (int i = 0; i < n_active; ++i) fraction[active[i]] /= double(f.n);
             double y = (f.E - f.E_zbl) / double(f.n);
-            double w = f.weight;
-            for (int a = 0; a < S; ++a) {
-                double ca = cnt[a] / double(f.n);
-                ATy[a] += w * ca * y;
-                for (int b = 0; b < S; ++b)
-                    ATA[a * S + b] += w * ca * (cnt[b] / double(f.n));
+            // Keep frame order and the original FP64 operations for each nonzero entry.
+            for (int i = 0; i < n_active; ++i) {
+                int a = active[i];
+                double wa = f.weight * fraction[a];
+                ATy[a] += wa * y;
+                for (int j = 0; j < n_active; ++j) {
+                    int b = active[j];
+                    ATA[a * S + b] += wa * fraction[b];
+                }
             }
+            for (int i = 0; i < n_active; ++i) fraction[active[i]] = 0.0;
             ++n_fr;
         }
         if (n_fr == 0) continue;
         for (int a = 0; a < S; ++a) ATA[a * S + a] += ridge;
         std::vector<double> sol;
-        if (solve_linear_f64(S, ATA, ATy, sol)) {
+        if (solve_linear_f64(S, std::move(ATA), std::move(ATy), sol)) {
             for (int a = 0; a < S; ++a) vocab.e0[(size_t)h * S + a] = sol[a];
         }
     }
@@ -764,9 +782,7 @@ inline void prepare_frames(
                 f.sp[i] = s;
             }
         }
-        build_frame_csr(f, rc1, f.csr1);
-        build_frame_csr(f, rc2, f.csr2);
-        if (rc_tail > 0.0) build_frame_csr(f, rc_tail, f.csr_tail);
+        build_frame_neighbors(f, rc1, rc2, rc_tail);
     }
     const ZblTable core(zbl_on,vocab);
     for (auto& f : frames) precompute_frame_zbl(f,core);
@@ -840,12 +856,6 @@ inline std::vector<Frame> make_synthetic_multihead_frames(
         out.push_back(std::move(f));
     }
     return out;
-}
-
-inline void build_frame_neighbors(Frame& f, double rc1, double rc2, double rc_tail) {
-    build_frame_csr(f, rc1, f.csr1);
-    build_frame_csr(f, rc2, f.csr2);
-    if (rc_tail > 0.0) build_frame_csr(f, rc_tail, f.csr_tail);
 }
 
 inline bool read_extxyz_checked(
@@ -935,8 +945,8 @@ inline std::vector<Frame> make_synthetic_dataset(Vocab& vocab, int n_cryst, int 
     }
     const ZblTable core(1,vocab);
     for (auto& f : frs) {
-        EdgeList el;
-        build_frame_csr(f, rc_teach, el);
+        build_frame_neighbors(f, 4.2, rc_teach, 0.0);
+        const EdgeList& el = f.csr2;
         f.E = 0.0;
         f.F.assign(3 * f.n, 0.0);
         double W6[6] = {};
@@ -977,8 +987,6 @@ inline std::vector<Frame> make_synthetic_dataset(Vocab& vocab, int n_cryst, int 
             }
         }
         // Add ZBL to synthetic teacher targets so ZBL subtraction recovers smooth residual!
-        build_frame_csr(f, 4.2, f.csr1);
-        build_frame_csr(f, 5.2, f.csr2);
         precompute_frame_zbl(f, core);
         f.E += f.E_zbl;
         for (int k = 0; k < 3 * f.n; ++k) f.F[k] += f.F_zbl[k];

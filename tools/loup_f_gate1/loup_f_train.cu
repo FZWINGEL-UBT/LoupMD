@@ -1972,7 +1972,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "error: %s dataset '%s' (head '%s'): %s\n", split, kv.second.c_str(), kv.first.c_str(), rerr.c_str());
                 return false;
             }
-            out.insert(out.end(), frs.begin(), frs.end());
+            append_frames(out, std::move(frs));
         }
         return true;
     };

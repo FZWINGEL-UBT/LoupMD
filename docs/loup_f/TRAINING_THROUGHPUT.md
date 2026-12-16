@@ -43,6 +43,37 @@ Compared with `621bf55`, using the same two-order ABBA procedure and 4,096/64 wo
 
 On the first width-5 update (40-epoch schedule), gradient relative L2 for baseline repeat / optimized versus baseline was `1.59e−6 / 1.52e−6` on MatPES and `8.25e−7 / 9.31e−7` on OMat24. Across the four nominal and close-contact EMA probes below, maximum absolute force differences were ≤4.77e−7 eV/Å. Interleaving widths 4 → 5 → 4 and reloading width 5 changed pooled E/F/W by at most 2.91e−7 relative L2. The native FP64 gradcheck passed, including FP32 comparisons against generic FP64 for widths 3–6, mixed angular masks and the last of 55 input-gradient rows.
 
+## Setup and time to validation accuracy
+
+Building all cutoffs together and fitting the energy offsets on the species
+present in each structure reduces CPU setup time. For the two 4,096-frame
+training samples together (g++ 11.4, `-O3 -std=c++17`, serial, same-process
+ABBA), parsing through ZBL and E0 fitting took 526 → 278 ms and 521 → 278 ms
+in the two build orders. With a 5.5 Å tail: 729 → 338 ms and 738 → 338 ms.
+The ordered neighbor lists, ZBL energies/forces/virials and all 162 atomic
+offsets matched bitwise. This does **not** shorten a GPU training epoch.
+
+Separate K5 schedule screen **before** the CPU change: `8fbc518`, one
+fresh seed-42 fit per row on the [128k splits](PRETRAINING_128K.md),
+same initial and final LR, 12,288 updates. Times are train-only / whole
+process in seconds. Validation E/F/S are final EMA RMSE in meV/atom,
+meV/Å and meV/Å³. All runs used the same 512 validation frames per corpus.
+
+| Corpus | Batch / SOAP refresh | Epochs | Seconds | E / F / S |
+|---|---:|---:|---:|---:|
+| MatPES | 32 / 10 | 3 | 10.06 / 27.28 | 425.64 / 452.04 / 28.755 |
+| MatPES | 32 / 32 | 3 | 9.06 / 25.48 | 423.40 / 454.44 / 30.101 |
+| MatPES | 64 / 32 | 6 | 13.17 / 29.63 | 374.10 / 418.39 / 34.695 |
+| OMat24 | 32 / 10 | 3 | 8.82 / 21.94 | 306.83 / 510.29 / 31.329 |
+| OMat24 | 32 / 32 | 3 | 7.76 / 20.76 | 301.05 / 512.94 / 30.502 |
+| OMat24 | 64 / 32 | 6 | 10.40 / 23.61 | 285.83 / 484.25 / 28.206 |
+
+Increasing refresh spacing alone saved training time but gave slightly
+higher F in both fits. Doubling the batch at equal updates showed the model
+twice as many frames, cost more time and lowered F, but raised MatPES stress
+error. Batch 32 sampled epochs 1/2/3 and batch 64 sampled 1/3/6. These
+are single runs, not evidence that changing refresh preserves accuracy.
+
 ## Second-pass kernel breakdown
 
 Separate one-epoch CUPTI traces of B, **µs per update** over 128 updates. These are selected kernel groups, not wall times or independent speedups. SOAP eigensolves ran 13 times; the table amortizes their cost over all updates.
