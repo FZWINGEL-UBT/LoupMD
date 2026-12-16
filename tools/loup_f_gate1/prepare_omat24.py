@@ -162,8 +162,13 @@ LARGE_SHARDS = {
 
 
 def sha256(path):
-    with path.open('rb') as f:
-        return hashlib.file_digest(f, 'sha256').hexdigest()
+    # Workstation data-prep environments use Python 3.10 (no file_digest).
+    digest = hashlib.sha256()
+    block = memoryview(bytearray(1 << 20))
+    with path.open('rb', buffering=0) as f:
+        while size := f.readinto(block):
+            digest.update(block[:size])
+    return digest.hexdigest()
 
 
 def fetch(raw, split, temp, shards, base_dirs, n_train):

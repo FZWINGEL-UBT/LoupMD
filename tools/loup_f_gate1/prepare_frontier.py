@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Reproduce the two sealed 2,048-frame challenges and nested MatPES 262,144 train.
 
-Offline CPU only (Python >=3.11, numpy, ase, pyarrow, lmdb). First reproduce the
+Offline CPU only. For the pinned files use Python 3.12, numpy 2.5.5, ase 3.30.0,
+pyarrow 26.0.1 and lmdb 3.0.0 (wrapping depends on floating-point math).
+First reproduce the
 128k files as in docs/loup_f/PRETRAINING_128K.md, keeping both raw caches:
 
   python3 prepare_frontier.py --matpes128k DATA/matpes128k \
       --omat24-128k DATA/omat24_128k --raw-dir MATPES_PARQUET_DIR \
       --omat-raw-dir ORIGINAL_4096/omat24/raw --outdir NEW_DIRECTORY
+
+For the independent follow-up, add --reserve-from ORIGINAL_OUTDIR and use a
+new --outdir. This excludes the original panels and the 262k expansion before
+selecting all 364 remaining MatPES and the next 4,096 OMat24 unseen formulas.
 
 The challenges are evaluation-only, NOT validation for model/checkpoint choice.
 Use the original valid512.xyz for training. No published test split is read.
@@ -119,10 +125,13 @@ class Exclusions:
         self.cartesian.add(cart)
         self.fractional.add(frac)
 
-    def read_base(self, path, *, validation, omat24):
-        require_hash(path, BASE[path.name])
+    def read_base(self, path, *, validation, omat24, prefix=None):
+        require_hash(path, BASE[path.name] if path.name in BASE else OUTPUT[path.name])
         vocab = set()
         with path.open(encoding='ascii') as f:
+            # The pinned 262k file begins with the entire pinned 128k file.
+            if prefix:
+                f.seek(prefix.stat().st_size)
             while line := f.readline():
                 header = next(f)
                 cell = np.fromstring(re.search(r'Lattice="([^"]+)"', header)[1], sep=' ').reshape(3, 3)
@@ -199,12 +208,12 @@ def matpes_challenge(parquet, seen, common):
         yield str(i), matpes.row_to_extxyz(r, 'challenge')
 
 
-def omat_challenge(sources, seen, common):
+def omat_challenge(sources, seen, common, count=N_EVAL):
     # Reuse the pinned selector's LMDB key ordering, not its label-tail filters.
     with ExitStack() as stack:
         streams = list(omat.candidates(sources, 'val', stack))
         calc_ids = {path.name: src['calc_id'] for path, src in sources.items()}
-        for i in range(N_EVAL):
+        for i in range(count):
             name, txn, keys = streams[i % len(streams)]
             for k in keys:
                 r = json.loads(zlib.decompress(txn.get(k)))
@@ -317,8 +326,6 @@ def save(out, name, rows, quota, prefix=None):
     rows.close()
     if prefix:
         require_hash(indices, '713bd8b4df05444e1e079ed6aa851e2b38468336b641f68793157b50a6cd16ab')
-    require_hash(path, OUTPUT[name])
-    print(f'{OUTPUT[name]}  {name}', flush=True)
     return omat.sha256(indices)
 
 
@@ -343,12 +350,34 @@ def prepare(args, out):
         sources[path] = dict(split='val', sha256=expected, sampling_K=temp, calc_id=f'rattled-{temp}-subsampled',
                              url=f'{omat.BASE}241220/omat/val/rattled-{temp}-subsampled.tar.gz')
     offsets = {}
-    offsets['matpes_challenge'] = save(out, 'matpes_challenge.xyz',
-                                       matpes_challenge(parquet['validation'], seen, common), N_EVAL)
-    offsets['omat24_challenge'] = save(out, 'omat24_challenge.xyz', omat_challenge(sources, seen, common), N_EVAL)
-    offsets['train262144'] = save(out, 'train262144.xyz', extension(parquet['train'], seen), N_EXTRA, train)
+    inputs = BASE.copy()
+    if args.reserve_from:
+        previous = args.reserve_from
+        seen.read_base(previous / 'train262144.xyz', validation=False, omat24=False, prefix=train)
+        seen.read_base(previous / 'matpes_challenge.xyz', validation=True, omat24=False)
+        seen.read_base(previous / 'omat24_challenge.xyz', validation=True, omat24=True)
+        inputs.update(OUTPUT)
+        suffix, n_mat, n_om = 'fresh', 364, 4096
+    else:
+        suffix, n_mat, n_om = 'challenge', N_EVAL, N_EVAL
+    offsets[f'matpes_{suffix}'] = save(out, f'matpes_{suffix}.xyz',
+                                      matpes_challenge(parquet['validation'], seen, common), n_mat)
+    offsets[f'omat24_{suffix}'] = save(out, f'omat24_{suffix}.xyz',
+                                      omat_challenge(sources, seen, common, n_om), n_om)
+    if not args.reserve_from:
+        offsets['train262144'] = save(out, 'train262144.xyz', extension(parquet['train'], seen), N_EXTRA, train)
+    outputs = {}
+    for stem in offsets:
+        path = out / f'{stem}.xyz'
+        if path.name in OUTPUT:
+            require_hash(path, OUTPUT[path.name])
+            outputs[path.name] = OUTPUT[path.name]
+        else:
+            outputs[path.name] = omat.sha256(path)
+        print(f'{outputs[path.name]}  {path.name}', flush=True)
     manifest = dict(matpes=dict(dataset=matpes.REPO, revision=matpes.PINNED_SHA, config='pbe', sha256=PARQUET),
-                    omat24={p.name: src for p, src in sources.items()}, inputs=BASE, outputs=OUTPUT,
+                    omat24={p.name: src for p, src in sources.items()}, inputs=inputs,
+                    outputs=outputs,
                     rows_sha256=offsets, rows='Zero-based MatPES parquet offsets (extension only for train), '
                     'or OMat24 shard:key. Challenges are evaluation-only; do not fit or tune on these rows.')
     (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='ascii')
@@ -358,6 +387,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for arg in ('matpes128k', 'omat24-128k', 'raw-dir', 'omat-raw-dir', 'outdir'):
         ap.add_argument('--' + arg, type=Path, required=True)
+    ap.add_argument('--reserve-from', type=Path, help='Exclude all three pinned outputs of the first run')
     args = ap.parse_args()
     out = args.outdir.resolve()
     if out.exists() or out.is_relative_to(Path(__file__).resolve().parents[2]):
