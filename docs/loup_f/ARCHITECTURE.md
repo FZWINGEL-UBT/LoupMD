@@ -87,6 +87,29 @@ For full-periodic-table cells the pair table must not explode as $S^2$:
 Regime selection is a per-cell dispatch on $S_{\text{cell}}$; both regimes
 produce the same environment tensor within the gated tolerance.
 
+### 3.3a Cross-radial representation versus dense capacity
+
+The shared S1-B K5 site has 55 invariant inputs.
+The optional `--extra-gaunt 1` representation uses
+the same edge moments but adds nine scalar
+[ACE-style contractions](https://doi.org/10.1103/PhysRevB.99.014104).
+For the vector ($V$) and quadrupole ($Q$) projections, the zero-based
+radial triples are:
+
+| Angular coupling | Radial indices |
+|---|---|
+| $V V Q$ | 222, 333, 440, 023, 132, 241 |
+| $Q Q Q$ | 222, 333, 012 |
+
+All use $\ell\le2$, so the features survive every supported angular
+cutoff. They enter the first dense matrix alongside the other invariants
+and can affect both the local energy and the outgoing packet. At width
+64 this adds 576 shared coefficients. It changes neither the P14 message
+width nor the 16-unit residual branch. The separate `--H-exp 32` control
+keeps the original 55 inputs and doubles the dense residual width per
+element. Both retain a single conservative energy. The overlapping bank
+is a separate opt-in experiment, not part of either change.
+
 ### 3.4 Per-$Z$ angular cutoff $\ell_{\max}(Z)$ with exact masking
 
 Each element carries $\ell_{\max}(Z) \in \{2,3,4\}$ (heavy/high-coordination

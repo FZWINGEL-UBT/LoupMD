@@ -269,6 +269,136 @@ Force RMSE, meV/Å per Cartesian component, pooled over **errors**, not predicti
 
 [18 trajectories](overlap_nve.csv) under the same 10 ps, 1 fs, 300 K SrTiO₃ protocol as above. At 5,000 atoms Verlet passed all six. At 40 atoms, coverage passed 2/3 (seed 42: 0.02255 meV/atom); bank passed **1/3** (42: 0.02062, 44: 0.02114) at the unchanged 0.02 peak limit. Separate 4MN checks passed all six at 1 fs. They do not qualify the one-force Verlet path. No new A100 timing or inference-speed claim.
 
+## Compressed non-H coverage, representation and capacity
+
+### Matched DFT training sets
+
+[OMat24 241018 rattled TRAIN](https://arxiv.org/abs/2410.12771), 93 pinned
+shards, 741,030 source rows. Start with the **geometries**, not the
+checkpoint, from `robust`. Match unused static siblings by exact parent,
+prototype label and elemental inventory, allowing a different sampling
+temperature. Require periodic E/F/S, minimum distance 0.75 Å, volume
+3–120 Å³/atom, lattice heights ≥1 Å, energy −30 to 5 eV/atom, maximum
+absolute stress ≤2 eV/Å³ and peak atom force 8–150 eV/Å. No teacher.
+The 38,367 incoming IDs and geometries had zero matches against 148
+distinct historical XYZ files (1,602,069 records) and 72 pilot offsets.
+Geometry checks use wrapped coordinates rounded to four decimals and
+species-labelled minimum-image distances and volume at 10⁻⁶ resolution,
+not full structural equivalence.
+
+Protect all 34,384 frames with peak <5, all 3,570 with peak ≥35,
+every existing sub-Å non-H contact, one high-force example per compressed
+non-H pair type and one per rare high-force element. At each remaining
+slot require no decrease in atom counts for high, rare-high, compressed
+non-H, compressed non-H high, sub-Å, sub-Å non-H and sub-Å non-H high.
+Require a strict increase for at least one of the three high-force
+intersections. Rank lexicographically by sub-Å non-H high, sub-Å non-H,
+compressed non-H high, rare high, high, compressed non-H, frame weight,
+peak and source ID. Retain the robust weight rule for replacements only;
+815 new rows have weight below one. This tests a changed mix at fixed
+size, not a pure reweighting or a larger training set.
+
+[Counts](capacity_training.csv) · [independent endpoint audit](capacity_endpoints.csv) · [pair types](capacity_pairs.csv).
+Count atoms once per mask, not once per incident pair. High means DFT
+force norm ≥5 eV/Å. Heavy means either endpoint of a distinct-site
+non-H/non-H pair with periodic distance <1 Å or ≤0.80 times summed
+[ASE covalent radii](https://doi.org/10.1039/B801115J). Rare means an
+element pair present in fewer than 100 original same-head training
+frames; composition and therefore those support counts are unchanged.
+`rare_high` tests any co-occurring species. `heavy_rare_high` requires
+the **compressed pair itself** to be rare, not a third element in the cell.
+
+| OMat24 TRAIN | Control | Targeted |
+|---|---:|---:|
+| Frames / atoms | 131,072 / 1,799,799 | 131,072 / 1,799,799 |
+| Rare high-force atoms | 80,058 | 102,618 |
+| Compressed non-H high-force atoms | 345,246 | 455,120 |
+| Of those, rare compressed pair | 34,340 | 46,191 |
+| Non-H sub-Å high-force atoms | 148 | 274 |
+| Rare compressed high-force pair types | 963 | 980 |
+
+Among the 980 rare pair types with a high-force compressed endpoint,
+776 gained endpoints and 55 lost some. Counts by pair can overlap
+when an atom touches several species. No entire existing type disappeared.
+The intervention mainly adds examples of known chemistry, not new species.
+
+### Reproduce the four fits
+
+The [source map](capacity_donors.csv) uses zero-based slots in the
+original OMat24 128k file, native LMDB keys and explicit TRAIN shard
+names. Use `contact_key` and its shard if present; otherwise use
+`robust_key` on the original shard. This replaces 56,690 original
+slots, including 7,767 where a new sibling superseded a robust one.
+The other 92,705 frames relative to robust are byte-identical.
+Both TRAIN files were reconstructed byte-for-byte. Use the same
+`$contacts/train.xyz` MatPES split as the preceding experiment.
+
+```bash
+g=tools/loup_f_gate1
+python3 "$g/prepare_tail.py" --omat24-128k "$oma" --raw-dir "$omat_raw" \
+  --raw-dir "$omat32_raw" --recipe contacts --outdir "$targeted"
+# $hard/train.xyz = prior --recipe robust output. Use a fresh $out directory.
+for seed in 42 43 44; do
+  for arm in control hard rich wide; do
+    oma_train=$targeted/train.xyz; width=16; extra=()
+    case $arm in
+      control) oma_train=$hard/train.xyz ;;
+      rich) extra=(--extra-gaunt 1) ;;
+      wide) width=32 ;;
+    esac
+    "$g/bin/loup_f_train" --train-head "matpes=$contacts/train.xyz" --valid-head "matpes=$mat/valid512.xyz" \
+      --train-head "omat24=$oma_train" --valid-head "omat24=$oma/validation.xyz" \
+      --head-weight matpes=1 --head-weight omat24=1 --s1-kind 1 --s1-regime 1 --p-dim 14 --sw-mode 2 \
+      --coll 0 --tail-k 0 --tail-rc 5.5 --basis-r2 1 --warp1 0 --warp2 0 --zbl 2 --rc1 4.2 --rc2 5.2 \
+      --H1 64 --H-exp "$width" --k2 5 "${extra[@]}" --epochs 24 --batch 64 --eval-every 8 \
+      --lr .003 --lr-final .0001 --ema 0.98 --wE 1 --wF 20 --wS 100 --seed "$seed" \
+      --soap-refresh 32 --pair-noise 0.1 --timing --save-ckpt "$out/$arm-$seed.loupf"
+  done
+done
+```
+
+All four train from scratch, 98,304 blocked SOAP updates per fit.
+Compare the final EMA only. `control` → `hard` isolates the OMat24
+intervention. `hard` → `rich` changes the [local representation](ARCHITECTURE.md)
+from 55 to 64 invariants at fixed hidden width. `hard` → `wide`
+changes only the dense residual width from 16 to 32. The 64-unit shared
+first layer, 83 elements, P14 packet and cutoffs are fixed. No arm uses
+private columns or the overlap bank. Equal updates do not imply equal
+wall time, identical parameter initialization across shapes or equal
+convergence. This tests readout capacity at one budget, not every possible
+way to enlarge the network.
+
+### Held-out chemistry
+
+[Source offsets](capacity_records.csv) · [panel composition](capacity_distribution.csv).
+Use the same [MatPES](https://arxiv.org/abs/2503.04070) revision
+`d989f232ca2cf792b2aecdfa5d0086a81bc71f20` (TRAIN and validation) and
+OMat24 validation shards. No official tests. The 3,076 DFT structures
+share **no ID, parent or reduced formula** with one another or the indexed
+history (437,517 IDs, 237,436 parents, 188,940 formulas including the
+previous 3,662, now development). This is not a new prototype split.
+Retire these formulas from future blind evaluation.
+
+1. Periodic cells, finite E/F/S, minimum lattice height 1 Å, elements in
+   both heads. Take 1,024 formulas per head before targeting either head,
+   MatPES first. Sort by SHA-256 of `loup-f-capacity-eval-v1:` + reduced
+   formula, then by the same hash of ID and finally source offset.
+   Formula order is alphabetical by symbol with explicit unit counts.
+   No E/F/S magnitude screens here. This `general` sample is conditional
+   on geometry and remaining history, not an IID public benchmark.
+2. Select `contact` from the remainder up to 150 eV/Å peak. Cycle
+   through queues for sub-Å non-H high, compressed non-H high on a rare
+   atom, compressed non-H high and rare high. Most qualifying atoms
+   first, then the same hash ordering. This deliberately uses labels.
+   Do **not** pool it with general to claim population accuracy.
+   `heavy_high_rare_atom` is the loose intersection used for selection;
+   `heavy_rare_high` in the force scores is the stricter pair-local test.
+3. OMat24 yielded 1,024 targeted formulas but **no** eligible sub-Å
+   non-H pair in either stratum. MatPES general spans 33–42 atoms; one
+   frame contributes all eight sub-Å non-H endpoints. Only four MatPES
+   targeted formulas remained, none with compressed non-H contacts.
+   Neither panel supports a fresh sub-Å conclusion.
+
 ## Prototype-disjoint evaluation
 
 This is a **structural**, not formula-disjoint, challenge. [Generate the parent labels](../../tools/loup_f_gate1/prepare_prototype_parents.py) then [build both panels](../../tools/loup_f_gate1/prepare_prototype.py), including the sibling geometries, the new reserve and both prior challenges in the exclusion set. No tuning on this set. [Audit](qualification_proto_audit.csv): 432,917 historical rows; zero shared IDs, parents, accepted prototype keys or near-neighbor profiles under the following test.
