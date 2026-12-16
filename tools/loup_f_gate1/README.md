@@ -84,6 +84,22 @@ input dimension from 55 to 64 and requires LOUPFV7. In contrast,
 without changing the local inputs. Both choices have native warp paths
 for P14 with `--H1 64` and can be used together. Trunk transfer requires
 matching feature and readout dimensions.
+
+`--pair-context` is an opt-in P14 interaction (LOUPFV8 for nonzero
+modes, shared W1, `--extra-gaunt 0`). `1` modulates the two even
+element-pair channels separately with scalar features of **both** local
+environments. `2` adds two learned traceless bond projections between
+vector features on opposite sites. `3` combines them. The default `0`
+keeps the existing bilinear interaction. Transfer between two P14 models
+requires matching modes. These switches do not change the cutoffs.
+
+`--epoch-samples N` fixes the sample budget when comparing different
+TRAIN sizes. Shuffle the entire pool each epoch and use the first N
+distinct frames; `N` must be positive and cannot exceed the pool size.
+The optimization schedule uses `ceil(N / batch)` steps per epoch. E0,
+standardization and the reported train RMSE still use the full TRAIN set.
+Omit the flag for full epochs.
+
 `--private-width 16` requires `--H1 64`: evaluate 48 common columns and the
 central element's 16 private columns. No learned gate, neighbor routing, or
 competition between atoms. The optimizer fits the shared matrix and each

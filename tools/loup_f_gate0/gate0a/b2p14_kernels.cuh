@@ -386,7 +386,8 @@ __global__ void __launch_bounds__(128, 4) k_b2p_tc(
 // unbounded image vectors and an analytic radial evaluator, sharing the
 // complete reciprocal contraction, force, adjoints and virial below.
 struct PackedB2P {};
-template <int P_DIM, int SW_MODE, bool FP16_PKT, int LPA, bool DO_VIRIAL, class Geometry = PackedB2P>
+template <int P_DIM, int SW_MODE, bool FP16_PKT, int LPA, bool DO_VIRIAL, class Geometry = PackedB2P,
+          int Context = 0>
 __global__ void __launch_bounds__(256, 2) k_b2p_simt(
     int N, int S, float R2, float inv_du,
     const int* __restrict__ row2,
@@ -401,8 +402,9 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
     float4* __restrict__ F_out,
     float* __restrict__ b_out,
     float* __restrict__ wbar_out,
-    double* __restrict__ W_out, Geometry geometry = {})
+    double* __restrict__ W_out, Geometry geometry = {}, float2 axial = {})
 {
+    static_assert(!Context || P_DIM == 14);
     constexpr bool native = !std::is_same_v<Geometry, PackedB2P>;
     constexpr int APB = 256 / LPA; // 32 atoms/CTA (LPA=8) or 16 atoms/CTA (LPA=16)
     constexpr int NS  = P_DIM - 11;
@@ -475,6 +477,7 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
     float bi[P_DIM];
     #pragma unroll
     for (int c = 0; c < P_DIM; ++c) bi[c] = 0.0f;
+    float pair_energy = 0.f;
     float fx = 0.f, fy = 0.f, fz = 0.f, wbar = 0.f;
     float w0 = 0.f, w1 = 0.f, w2 = 0.f, w3 = 0.f, w4 = 0.f, w5 = 0.f;
 
@@ -544,6 +547,8 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
         const float mj02 =  INV_SQRT2_F * qj3;
         const float mj12 =  INV_SQRT2_F * qj4;
 
+        const float t[3] = {tx, ty, tz};
+        float direct[3] = {};
         // 1. Even contractions u0, u1 and b_i even updates
         const float v00 = xi[IV+0]*xj[IV+0] + xi[IV+1]*xj[IV+1] + xi[IV+2]*xj[IV+2];
         const float v01 = xi[IV+0]*xj[IV+3] + xi[IV+1]*xj[IV+4] + xi[IV+2]*xj[IV+5];
@@ -555,7 +560,8 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
         #pragma unroll
         for (int k = 0; k < 2; ++k) {
             const float fk = (k == 0) ? f0 : f1;
-            const float efk = e_ij * fk;
+            const float gate = (Context & B2P_CHEM) ? chemical_gate(xi[k],xj[k]) : 1.f;
+            const float efk = e_ij * fk * gate;
             float sk = 0.0f;
             #pragma unroll
             for (int a = 0; a < NS; ++a) {
@@ -567,7 +573,19 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
             }
             const float vk00 = d_b2p_P.V[k][0][0], vk01 = d_b2p_P.V[k][0][1], vk11 = d_b2p_P.V[k][1][1];
             sk += vk00 * v00 + vk01 * (v01 + v10) + vk11 * v11 + d_b2p_P.Q[k] * qdot;
-            u[k] = sk;
+            if constexpr (Context & B2P_AXIAL) {
+                const int v = IV+3*k;
+                const AxialTerm<float> bond(xi+v,xj+v,t);
+                const float a = k == 0 ? axial.x : axial.y;
+                sk += a*bond.value();
+                #pragma unroll
+                for (int d=0; d<3; ++d) {
+                    bi[v+d] += efk*a*(bond.pj*t[d] - bond.trace*xj[v+d]);
+                    direct[d] += fk*gate*a*bond.dt(xi[v+d],xj[v+d],t[d]);
+                }
+            }
+            if constexpr (Context & B2P_CHEM) bi[k] += 0.5f*e_ij*fk*sk;
+            u[k] = gate*sk;
 
             #pragma unroll
             for (int d = 0; d < 3; ++d) {
@@ -644,11 +662,14 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
         const float h1_t = h[1][0]*tx + h[1][1]*ty + h[1][2]*tz;
         const float pair_u = u[0]*f0 + u[1]*f1 + g0*h0_t + g1*h1_t;
         wbar = fmaf((SW_MODE == B2P_SW_ARITH) ? 0.5f : wj, pair_u, wbar);
+        // The chemical gate makes the energy nonlinear in xi: xi·bi no
+        // longer recovers it. Accumulate the actual energy in that case.
+        if constexpr (Context & B2P_CHEM) pair_energy += e_ij*pair_u;
 
         const float c_rad = 2.0f * (u[0]*df0 + u[1]*df1 + h0_t*dg0 + h1_t*dg1);
-        const float gx = e_ij * (c_rad * dx + inv_R2 * (g0 * h[0][0] + g1 * h[1][0]));
-        const float gy = e_ij * (c_rad * dy + inv_R2 * (g0 * h[0][1] + g1 * h[1][1]));
-        const float gz = e_ij * (c_rad * dz + inv_R2 * (g0 * h[0][2] + g1 * h[1][2]));
+        const float gx = e_ij * (c_rad * dx + inv_R2 * (g0 * h[0][0] + g1 * h[1][0] + direct[0]));
+        const float gy = e_ij * (c_rad * dy + inv_R2 * (g0 * h[0][1] + g1 * h[1][1] + direct[1]));
+        const float gz = e_ij * (c_rad * dz + inv_R2 * (g0 * h[0][2] + g1 * h[1][2] + direct[2]));
         fx += gx; fy += gy; fz += gz;
 
         if constexpr (DO_VIRIAL) {
@@ -663,6 +684,7 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
         fx   += __shfl_down_sync(LF_FULL, fx, off, LPA);
         fy   += __shfl_down_sync(LF_FULL, fy, off, LPA);
         fz   += __shfl_down_sync(LF_FULL, fz, off, LPA);
+        if constexpr (Context & B2P_CHEM) pair_energy += __shfl_down_sync(LF_FULL, pair_energy, off, LPA);
         wbar += __shfl_down_sync(LF_FULL, wbar, off, LPA);
         #pragma unroll
         for (int c = 0; c < P_DIM; ++c) bi[c] += __shfl_down_sync(LF_FULL, bi[c], off, LPA);
@@ -678,9 +700,9 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
         #pragma unroll
         for (int c = 0; c < P_DIM; ++c) {
             b_out[(size_t)i * (native ? 16 : P_DIM) + c] = bi[c];
-            ei = fmaf(xi[c], bi[c], ei);
+            if constexpr (!(Context & B2P_CHEM)) ei = fmaf(xi[c], bi[c], ei);
         }
-        E_atom_out[i] = 0.5f * ei;
+        E_atom_out[i] = 0.5f * ((Context & B2P_CHEM) ? pair_energy : ei);
         F_out[i] = make_float4(fx, fy, fz, 0.0f);
         wbar_out[i] = wbar;
         if constexpr (DO_VIRIAL) {

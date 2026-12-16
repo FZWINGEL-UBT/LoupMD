@@ -81,7 +81,7 @@ struct LoupFParamOff {
     int W_sw     = 0; // [S * H1] (if sw_mode > 0)
     int b_sw     = 0; // [S]      (if sw_mode > 0)
     // Stage 2 reciprocal interaction
-    int theta_tm = 0; // [n_tm] (20 / 36 / 62)
+    int theta_tm = 0; // [n_tm] (20 / 36 / 38 axial / 62)
     int W_rad2   = 0; // RegA: [n_pairs * 4 * G1_NB]
     int W_basis2 = 0; // RegB: [4 * G1_NB]
     int G_pair2  = 0; // RegB-Gate: [n_pairs * 4]
@@ -152,6 +152,20 @@ struct LoupFConfig {
                !private_width && !overlap_bank;
     }
 
+    // V8 keeps the complete V7 prefix. V8 modes are separate experiments,
+    // not new defaults or alternate routes through a private expert bank.
+    alignas(double) int pair_context = 0;
+    bool valid_pair_context() const {
+        return pair_context >= 1 && pair_context <= 3 && p_dim == 14 &&
+               !private_width && !overlap_bank && !extra_gaunt;
+    }
+    template<class Real>
+    float2 axial_weights(const Real* p) const {
+        if (!(pair_context & loup_f::B2P_AXIAL)) return {};
+        const int base = off.theta_tm + loup_f::B2P_BASE_PARAMS;
+        return make_float2(float(p[base]),float(p[base+1]));
+    }
+
     __host__ __device__ int w1_width() const { return overlap_bank ? 128 : H1 + (S-1)*private_width; }
     __host__ __device__ int w1_index(int sp, int k, int h) const {
         if (overlap_bank) return (((route[sp] >> (h/8)) & 1)*D_in1+k)*64+h;
@@ -160,11 +174,12 @@ struct LoupFConfig {
         return (shared + sp*private_width)*D_in1 + k*private_width + (h-shared);
     }
     const char* checkpoint_magic() const {
-        return extra_gaunt ? "LOUPFV7" : overlap_bank ? "LOUPFV6" : private_width ? "LOUPFV5" :
+        return pair_context ? "LOUPFV8" : extra_gaunt ? "LOUPFV7" : overlap_bank ? "LOUPFV6" : private_width ? "LOUPFV5" :
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version == 7 ? sizeof(LoupFConfig) : version == 6 ? offsetof(LoupFConfig,extra_gaunt) :
+        return version == 8 ? sizeof(LoupFConfig) : version == 7 ? offsetof(LoupFConfig,pair_context) :
+               version == 6 ? offsetof(LoupFConfig,extra_gaunt) :
                version == 5 ? offsetof(LoupFConfig,overlap_bank) : offsetof(LoupFConfig,private_width);
     }
 
@@ -192,7 +207,10 @@ struct LoupFConfig {
 
         if (p_dim == 0) { n0 = 0; has_q = 0; n_tm = 0; }
         else if (p_dim == 8)  { n0 = 2; has_q = 0; n_tm = 20; }
-        else if (p_dim == 14) { n0 = 3; has_q = 1; n_tm = 36; }
+        else if (p_dim == 14) {
+            n0 = 3; has_q = 1;
+            n_tm = loup_f::B2P_BASE_PARAMS + ((pair_context & loup_f::B2P_AXIAL) ? 2 : 0);
+        }
         else if (p_dim == 16) { n0 = 5; has_q = 1; n_tm = 62; }
         else { std::fprintf(stderr, "LoupFConfig: invalid p_dim=%d\n", p_dim); std::exit(1); }
 
@@ -1765,7 +1783,7 @@ __global__ void k_g1_s1_atom_fwd(
 }
 
 // ---- Kernel 3: Stage-2 Reciprocal B2-P{8,14,16} Forward + Backward (1 thread per e2) ----
-template <typename Num, bool TrainP14 = false>
+template <typename Num, int FastContext = -1>
 __global__ void k_g1_s2_b2p_fwd_bwd(
     LoupFConfig cfg, int E2, bool do_bwd,
     const int* __restrict__ e2_i, const int* __restrict__ e2_j, const int* __restrict__ e2_fr,
@@ -1787,6 +1805,8 @@ __global__ void k_g1_s2_b2p_fwd_bwd(
     using Real = typename ScalarOf<Num>::type;
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= E2) return;
+    constexpr bool TrainP14 = FastContext >= 0;
+    const int context = TrainP14 ? FastContext : cfg.pair_context;
     const int i = e2_i[e], j = e2_j[e], fi = e2_fr[e];
     const int spi = atom_sp[i], spj = atom_sp[j];
 
@@ -1821,33 +1841,66 @@ __global__ void k_g1_s2_b2p_fwd_bwd(
 
     Num Z[8], dxi[16], dxj[16], hat_z[8];
     for (int c = 0; c < 16; ++c) { dxi[c] = Num(Real(0)); dxj[c] = Num(Real(0)); }
-    for (int m = 0; m < 8; ++m) hat_z[m] = Num(Real(0));
-
-    if (!TrainP14 && !do_bwd) {
-        b2p_bilinear_fwd_bwd<Num>(p_dim, P + cfg.off.theta_tm, xi, xj, Z, false, hat_z, dxi, dxj, nullptr);
-        Num pair_u(Real(0));
-        for (int m = 0; m < 8; ++m) pair_u += Z[m] * a[m];
-        atomic_add_num(&E_fr_out[fi], Real(0.5) * e_ij * pair_u);
-        return;
-    }
-
-    Num hE = hat_E_fr[fi];
+    const bool reverse = TrainP14 || do_bwd;
+    Num hE = reverse ? hat_E_fr[fi] : Num(Real(0));
     Num half_hE_e = Real(0.5) * hE * e_ij;
     for (int m = 0; m < 8; ++m) hat_z[m] = half_hE_e * a[m];
-
-    b2p_bilinear_fwd_bwd<Num>(p_dim, P + cfg.off.theta_tm, xi, xj, Z, true, hat_z, dxi, dxj,
+    Num gates[2];
+    #pragma unroll
+    for (int k = 0; k < 2; ++k) {
+        gates[k] = (context & loup_f::B2P_CHEM) ? loup_f::chemical_gate(xi[k],xj[k]) : Num(1);
+        hat_z[k] *= gates[k];
+    }
+    b2p_bilinear_fwd_bwd<Num>(p_dim, P + cfg.off.theta_tm, xi, xj, Z, reverse, hat_z, dxi, dxj,
                               gP ? (gP + cfg.off.theta_tm) : nullptr);
+
+    // Use the same corrected Z for energy, switch, radial adjoints and
+    // virial. Only the explicit bond-direction derivative is separate.
+    const Num t[3] = {tx,ty,tz};
+    Num direct[3] = {};
+    #pragma unroll
+    for (int k = 0; k < 2; ++k) {
+        if (context & loup_f::B2P_AXIAL) {
+            const int v = 3 + 3*k, off = cfg.off.theta_tm + loup_f::B2P_BASE_PARAMS + k;
+            const loup_f::AxialTerm<Num> bond(xi+v,xj+v,t);
+            const Real coeff = P[off];
+            Z[k] += coeff*bond.value();
+            if (reverse) {
+                if constexpr (!std::is_same_v<Num,Real>) {
+                    Real grad[] = {(hat_z[k]*bond.value()).d};
+                    add_shared_gradient(__activemask()==0xffffffffu, gP+off, grad);
+                }
+                #pragma unroll
+                for (int d=0; d<3; ++d) {
+                    const Num bar = coeff*hat_z[k];
+                    dxi[v+d] += bar*(bond.pj*t[d] - bond.trace*xj[v+d]);
+                    dxj[v+d] += bar*(bond.pi*t[d] - bond.trace*xi[v+d]);
+                    if constexpr (std::is_same_v<Num,Real>)
+                        direct[d] += f[k]*gates[k]*coeff*bond.dt(xi[v+d],xj[v+d],t[d]);
+                }
+            }
+        }
+        if (context & loup_f::B2P_CHEM) {
+            if (reverse) {
+                const Num bar = Real(0.5)*half_hE_e*f[k]*Z[k];
+                dxi[k] += bar;
+                dxj[k] += bar;
+            }
+            Z[k] *= gates[k];
+        }
+    }
+    Num pair_u(Real(0));
+    for (int m = 0; m < 8; ++m) pair_u += Z[m] * a[m];
+    if constexpr (std::is_same_v<Num, Real>) {
+        if (E_fr_out) atomic_add_num(&E_fr_out[fi], Real(0.5) * e_ij * pair_u);
+    }
+    if (!reverse) return;
 
     for (int c = 0; c < p_dim; ++c) {
         atomic_add_num(&hat_X_out[(size_t)i * 16 + c], dxi[c]);
         atomic_add_num(&hat_X_out[(size_t)j * 16 + c], dxj[c]);
     }
 
-    Num pair_u(Real(0));
-    for (int m = 0; m < 8; ++m) pair_u += Z[m] * a[m];
-    if constexpr (std::is_same_v<Num, Real>) {
-        if (E_fr_out) atomic_add_num(&E_fr_out[fi], Real(0.5) * e_ij * pair_u);
-    }
     if (cfg.sw_mode == SW_ARITH) {
         Num hw = Real(0.25) * hE * pair_u;
         atomic_add_num(&hat_w_out[i], hw);
@@ -1870,9 +1923,9 @@ __global__ void k_g1_s2_b2p_fwd_bwd(
     if constexpr (std::is_same<Num, Real>::value) {
         if (F_out) {
             Real c_r2 = Real(2) * (Z[0]*df[0] + Z[1]*df[1] + h0_t*df[2] + h1_t*df[3]);
-            Real gx = half_hE_e * (c_r2 * dx + inv_R2 * (f[2]*Z[2] + f[3]*Z[5]));
-            Real gy = half_hE_e * (c_r2 * dy + inv_R2 * (f[2]*Z[3] + f[3]*Z[6]));
-            Real gz = half_hE_e * (c_r2 * dz + inv_R2 * (f[2]*Z[4] + f[3]*Z[7]));
+            Real gx = half_hE_e * (c_r2 * dx + inv_R2 * (f[2]*Z[2] + f[3]*Z[5] + direct[0]));
+            Real gy = half_hE_e * (c_r2 * dy + inv_R2 * (f[2]*Z[3] + f[3]*Z[6] + direct[1]));
+            Real gz = half_hE_e * (c_r2 * dz + inv_R2 * (f[2]*Z[4] + f[3]*Z[7] + direct[2]));
             // Each directed edge contributes 0.5*e_ij*pair -> F_i += g, F_j -= g!
             atomic_add_real(&F_out[3*i+0],  gx); atomic_add_real(&F_out[3*i+1],  gy); atomic_add_real(&F_out[3*i+2],  gz);
             atomic_add_real(&F_out[3*j+0], -gx); atomic_add_real(&F_out[3*j+1], -gy); atomic_add_real(&F_out[3*j+2], -gz);
@@ -2825,7 +2878,12 @@ public:
                 fill(cfg.off.W_sw, cfg.S * cfg.H1, 0.1 / std::sqrt((double)cfg.H1));
                 for (int s = 0; s < cfg.S; ++s) hP[cfg.off.b_sw + s] = Real(1.0);
             }
-            fill(cfg.off.theta_tm, cfg.n_tm, 0.12);
+            // Do not perturb the shared radial initialization in paired runs.
+            if (cfg.pair_context & loup_f::B2P_AXIAL) {
+                fill(cfg.off.theta_tm, loup_f::B2P_BASE_PARAMS, 0.12);
+                hP[cfg.off.theta_tm+loup_f::B2P_BASE_PARAMS] = Real(0.12);
+                hP[cfg.off.theta_tm+loup_f::B2P_BASE_PARAMS+1] = Real(-0.12);
+            } else fill(cfg.off.theta_tm, cfg.n_tm, 0.12);
             if (cfg.s1_regime == 0) fill(cfg.off.W_rad2, cfg.n_pairs * 4 * G1_NB, 0.25);
             else {
                 fill(cfg.off.W_basis2, 4 * G1_NB, 0.30);
@@ -2989,6 +3047,14 @@ public:
         }
         launch(std::false_type{});
     }
+    template <class Launch>
+    void dispatch_s2(Launch launch) const {
+        if constexpr (std::is_same_v<Real,float>) {
+            if (cfg.p_dim == 14 && cfg.s1_regime == 1)
+                return loup_f::dispatch_pair_context(cfg.pair_context,launch);
+        }
+        launch(std::integral_constant<int,-1>{});
+    }
     void eval_stage1(const DevBatch<Real>& batch, const Real* P_ptr, bool save_in1, bool features_only) {
         ensure_scratch(batch.B, batch.N);
         if (save_in1 && !d_in1)
@@ -3042,7 +3108,7 @@ public:
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_hw, 0, (size_t)batch.N * sizeof(Real)));
 
         if (cfg.p_dim > 0 && batch.E2 > 0) {
-            dispatch_edges(cfg.p_dim == 14, [&](auto fast) {
+            dispatch_s2([&](auto fast) {
                 k_g1_s2_b2p_fwd_bwd<Real, decltype(fast)::value><<<(batch.E2 + 127) / 128, 128>>>(
                     cfg, batch.E2, true, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
                     batch.atom_sp, P_ptr, nullptr, nullptr, d_X, d_w,
@@ -3174,7 +3240,7 @@ public:
                     batch.atom_sp, d_P, d_u_at, d_U_fr, d_Xd, d_wd,
                     d_hatEd, nullptr, d_hXd, d_hwd, nullptr, nullptr, d_gP);
             };
-            dispatch_edges(cfg.p_dim == 14, launch_s2);
+            dispatch_s2(launch_s2);
             if (cfg.coll_on) {
                 k_g1_coll_atom<Dual<Real>><<<(batch.N + 127) / 128, 128>>>(
                     cfg, batch.N, true, batch.atom_sp, batch.atom_fr, d_P,
@@ -3226,7 +3292,8 @@ public:
               (ver == 4 && std::memcmp(magic, "LOUPFV4", 8) == 0) ||
               (ver == 5 && std::memcmp(magic, "LOUPFV5", 8) == 0) ||
               (ver == 6 && std::memcmp(magic, "LOUPFV6", 8) == 0) ||
-              (ver == 7 && std::memcmp(magic, "LOUPFV7", 8) == 0)))
+              (ver == 7 && std::memcmp(magic, "LOUPFV7", 8) == 0) ||
+              (ver == 8 && std::memcmp(magic, "LOUPFV8", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3235,6 +3302,8 @@ public:
         LoupFConfig lc{};
         if (std::fread(&lc, csz, 1, fp) != 1)
             return close_fail("ckpt: truncated config in " + path);
+        if (ver == 8 && !lc.valid_pair_context())
+            return close_fail("ckpt: invalid reciprocal pair context in " + path);
         if (ver == 7 && !lc.valid_extra_gaunt())
             return close_fail("ckpt: invalid cross-radial layout in " + path);
         if (ver == 6 && (lc.overlap_bank != 1 || lc.private_width || lc.H1 != 64))
@@ -3250,7 +3319,7 @@ public:
         LoupFConfig check_cfg = lc;
         check_cfg.finalize_layout();
         if (std::memcmp(&check_cfg.off,&lc.off,sizeof(lc.off)) ||
-            check_cfg.D_in1 != lc.D_in1 || check_cfg.K1 != lc.K1)
+            check_cfg.D_in1 != lc.D_in1 || check_cfg.K1 != lc.K1 || check_cfg.n_tm != lc.n_tm)
             return close_fail("ckpt: corrupted offset table in " + path);
 
         Vocab lv;
@@ -3307,7 +3376,8 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u : cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
+        uint32_t ver = cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
+                       cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)
                && wr(&cfg, csz, 1);
@@ -3403,9 +3473,9 @@ public:
         // Check Stage-2 compatibility if both enable Stage-2
         bool xfer_s2 = (cfg.p_dim > 0 && sc.p_dim > 0);
         if (xfer_s2) {
-            if (sc.p_dim != cfg.p_dim || sc.sw_mode != cfg.sw_mode ||
+            if (sc.p_dim != cfg.p_dim || sc.sw_mode != cfg.sw_mode || sc.pair_context != cfg.pair_context ||
                 !close_d(sc.rc2, cfg.rc2) || !close_d(sc.warp2, cfg.warp2))
-                return fail("init_trunk: incompatible Stage-2 p_dim/sw_mode/rc2/warp2 in " + path);
+                return fail("init_trunk: incompatible Stage-2 p_dim/sw_mode/pair_context/rc2/warp2 in " + path);
         }
         bool xfer_coll = (xfer_s2 && cfg.coll_on && sc.coll_on);
         bool xfer_tail = (cfg.tail_k > 0 && sc.tail_k > 0);
@@ -3591,10 +3661,11 @@ public:
     void export_stage2_to_gate0a(
         const Real* P_ptr,
         loup_f::B2PParamsF32& out_Pf32,
-        std::vector<uint4>& out_lut_h16) const
+        std::vector<uint4>& out_lut_h16, float2& axial) const
     {
         std::vector<Real> hP(cfg.off.total);
         LFG1_CUDA_CHECK(cudaMemcpy(hP.data(), P_ptr, (size_t)cfg.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
+        axial = cfg.axial_weights(hP.data());
         B2PTm<Real> tm;
         unpack_theta_tm(cfg.p_dim, hP.data() + cfg.off.theta_tm, tm);
         out_Pf32 = loup_f::B2PParamsF32{};

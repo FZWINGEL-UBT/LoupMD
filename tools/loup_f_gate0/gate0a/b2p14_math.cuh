@@ -16,11 +16,51 @@
 #include "../common/cuda_helpers.cuh"
 #include "../common/spline_lut.hpp"
 #include <cmath>
+#include <type_traits>
 
 namespace loup_f {
 
 static constexpr int B2P_SW_ARITH = 0; // e_ij = 0.5 * (w_i + w_j)
 static constexpr int B2P_SW_PROD  = 1; // e_ij = w_i * w_j
+
+// P14 reciprocal extensions. Both endpoint roles read the same normalized
+// packet. Scalar gates act on individual even radial channels, not on the
+// complete pair energy. See docs/loup_f/ARCHITECTURE.md §4.2.
+constexpr int B2P_CHEM = 1, B2P_AXIAL = 2, B2P_BASE_PARAMS = 36;
+
+template<class Run>
+inline void dispatch_pair_context(int mode, Run run) {
+    switch (mode) {
+        case 0: return run(std::integral_constant<int,0>{});
+        case 1: return run(std::integral_constant<int,1>{});
+        case 2: return run(std::integral_constant<int,2>{});
+        case 3: return run(std::integral_constant<int,3>{});
+    }
+}
+
+template<class T>
+__device__ __forceinline__ T chemical_gate(T si, T sj) {
+    return T(1) + T(0.5)*(si+sj);
+}
+
+// Traceless longitudinal contraction vi^T (t t^T - |t|² I/3) vj.
+// t=d/rc, not a unit vector: smooth even as d -> 0. T may be a dual.
+template<class T>
+struct AxialTerm {
+    T pi, pj, trace, vv;
+
+    __device__ __forceinline__ AxialTerm(const T* vi, const T* vj, const T* t)
+        : pi(dot(vi,t)), pj(dot(vj,t)),
+          trace(dot(t,t)*T(1./3.)), vv(dot(vi,vj)) {}
+
+    __device__ __forceinline__ static T dot(const T* a, const T* b) {
+        return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+    }
+    __device__ __forceinline__ T value() const { return pi*pj - vv*trace; }
+    __device__ __forceinline__ T dt(T vi, T vj, T t) const {
+        return pj*vi + pi*vj - T(2./3.)*vv*t;
+    }
+};
 
 // Orthonormal quadrupole basis constants: tr(M(Q_i) M(Q_j)) = Q_i . Q_j
 static constexpr double INV_SQRT2_D  = 0.70710678118654752440;

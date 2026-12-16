@@ -181,6 +181,33 @@ Controls carried alongside (same harness, same cells):
   selected by neighbour-list length and target architecture (sm_80/86/89/90…).
   Both paths must pass the same exactness gate before either ships.
 
+#### Optional second-stage context (P14, V8)
+
+Let $s_{ik},v_{ik}$ be scalar and vector channels of the normalized
+element-specific packet, $t=d/r_{c2}$, and $u_k=x_i^T T_k x_j$ the
+even contraction for $k=0,1$. Replace $f_k u_k$ by
+
+$$
+f_k \left(1+\tfrac12(s_{ik}+s_{jk})\right)
+\left[u_k + a_k\left((v_{ik}\cdot t)(v_{jk}\cdot t)
+-\tfrac13 |t|^2(v_{ik}\cdot v_{jk})\right)\right].
+$$
+
+`--pair-context 1` uses only the first factor on $u_k$ (chemical
+modulation of the pair-dependent radial response). `2` uses only the
+bracket (two new trainable axial coefficients). `3` uses both. In
+particular, when both local packets consist of parallel vectors only,
+the old interaction cannot distinguish longitudinal from transverse
+alignment relative to the bond at fixed distance. The traceless term
+can. Neither proposal adds a neighbor pass, increases the receptive
+radius, nor changes the 55 local inputs.
+
+Both corrections are symmetric under endpoint exchange and $t\to-t$.
+The SIMT force pass differentiates through both packets and the explicit
+bond direction. With chemical gates the energy is not linear in a
+receiver packet, so evaluate it directly, not via a packet-adjoint dot
+product. The older tensor-core kernel is not used for these modes.
+
 ### 4.3 `B2-SplitRecip` — dual-list split
 
 Long-range pairs are handled on a second neighbour list so the short-range

@@ -272,7 +272,8 @@ bool verify_gate0a_parity(LoupFModel<Real>& model, const Frame& fr, const Real* 
     // Export Stage-2 parameters + FP16-cubic LUTs to Gate 0A; validate the LUT before use
     loup_f::B2PParamsF32 g0_P{};
     std::vector<uint4> g0_lut;
-    model.export_stage2_to_gate0a(P_ptr, g0_P, g0_lut);
+    float2 axial;
+    model.export_stage2_to_gate0a(P_ptr, g0_P, g0_lut, axial);
     const size_t lut_expected = (size_t)model.cfg.n_pairs * (size_t)loup_f::LUT_NI * 2;
     if (g0_lut.size() != lut_expected || !gate0a_lut_all_finite_h16(g0_lut)) {
         std::printf("[Gate0A Parity] FAIL invalid LUT (size=%zu expected=%zu, all_finite=%d)\n",
@@ -364,15 +365,16 @@ bool verify_gate0a_parity(LoupFModel<Real>& model, const Frame& fr, const Real* 
     const float rc2 = (float)model.cfg.rc2;
     const float inv_du = (float)loup_f::LUT_NI / (rc2 * rc2);
     const int nblk = (fr.n + 31) / 32; // >= 1 because n >= 1 checked above
-    if (model.cfg.sw_mode == SW_ARITH) {
-        loup_f::k_b2p_simt<14, loup_f::B2P_SW_ARITH, true, 8, true><<<nblk, 256>>>(
-            fr.n, model.cfg.S, rc2, inv_du, d_row2, d_col2, d_pos, d_lut,
-            d_pkt, nullptr, nullptr, nullptr, d_g0_Ea, d_g0_F4, d_g0_b, d_g0_wb, d_g0_W);
-    } else {
-        loup_f::k_b2p_simt<14, loup_f::B2P_SW_PROD, true, 8, true><<<nblk, 256>>>(
-            fr.n, model.cfg.S, rc2, inv_du, d_row2, d_col2, d_pos, d_lut,
-            d_pkt, nullptr, nullptr, nullptr, d_g0_Ea, d_g0_F4, d_g0_b, d_g0_wb, d_g0_W);
-    }
+    auto stage2 = [&](auto mode) {
+        loup_f::dispatch_pair_context(model.cfg.pair_context,[&](auto context) {
+            loup_f::k_b2p_simt<14,decltype(mode)::value,true,8,true,loup_f::PackedB2P,decltype(context)::value>
+                <<<nblk,256>>>(fr.n, model.cfg.S, rc2, inv_du, d_row2, d_col2, d_pos, d_lut, d_pkt,
+                               nullptr, nullptr, nullptr, d_g0_Ea, d_g0_F4, d_g0_b, d_g0_wb, d_g0_W,
+                               loup_f::PackedB2P{}, axial);
+        });
+    };
+    if (model.cfg.sw_mode == SW_ARITH) stage2(std::integral_constant<int,loup_f::B2P_SW_ARITH>{});
+    else stage2(std::integral_constant<int,loup_f::B2P_SW_PROD>{});
     LFG1_CUDA_CHECK(cudaDeviceSynchronize());
 
     double g0_E = 0.0, g0_W[6] = {};
@@ -438,6 +440,7 @@ struct GradCheckCase {
     int overlap_bank = 0;
     int extra_gaunt = 0;
     int expert_width = 16;
+    int pair_context = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -532,6 +535,8 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     compare("W_xq", o.W_xq, c.S * c.K2);
     compare("basis1", o.W_basis1, G1_N_BASIS1 * G1_NB);
     compare("theta", o.theta_tm, c.n_tm);
+    if (c.pair_context & loup_f::B2P_AXIAL)
+        compare("axial", o.theta_tm+loup_f::B2P_BASE_PARAMS, 2);
     compare("basis2", o.W_basis2, 4 * G1_NB);
     std::printf(" %s\n", ok ? "PASS" : "FAIL");
     return ok;
@@ -602,6 +607,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.s1_kind = tc.s1_kind; cfg.s1_regime = tc.s1_regime; cfg.p_dim = tc.p_dim;
     cfg.sw_mode = tc.sw_mode; cfg.coll_on = tc.coll_on; cfg.tail_k = tc.tail_k;
     cfg.basis_r2 = tc.basis_r2; cfg.zbl_on = tc.zbl_on;
+    cfg.pair_context = tc.pair_context;
     const ZblTable core(cfg.zbl_on,vocab);
     cfg.rc1 = 3.8; cfg.rc2 = 4.6; cfg.rc_tail = 4.8;
     cfg.warp1 = tc.basis_r2 ? 0.0 : 0.35;
@@ -841,6 +847,8 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
             groups.push_back({"b_sw", O.b_sw, C.S});
         }
         groups.push_back({"theta_tm", O.theta_tm, C.n_tm});
+        if (C.pair_context & loup_f::B2P_AXIAL)
+            groups.push_back({"axial", O.theta_tm+loup_f::B2P_BASE_PARAMS, 2});
         if (C.s1_regime == 0) groups.push_back({"W_rad2", O.W_rad2, C.n_pairs * 4 * G1_NB});
         else {
             groups.push_back({"W_basis2", O.W_basis2, 4 * G1_NB});
@@ -917,6 +925,9 @@ static int run_all_gradchecks() {
         {"S1-B RegB P14 64/128",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 1},
         {"S1-B RegB cross-radial",    1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 1},
         {"S1-B RegB wide dense",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 32},
+        {"S1-B RegB chemical",        1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 1},
+        {"S1-B RegB axial",           1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 2},
+        {"S1-B RegB chemical+axial",  1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 3},
         {"S1-C RegB-Fact P16 prod+c", 2, 2, 16, SW_PROD,  1, 6, 0, 1},
         {"S1-A RegB-Fact P14 arith",  0, 2, 14, SW_ARITH, 1, 0, 0, 1},
         {"S1-B RegA S1-only+tail",    1, 0,  0, SW_NONE,  0, 6, 1, 1},
@@ -950,6 +961,7 @@ struct TrainOpts {
     double scale_override = -1.0; // <= 0 -> auto = train force RMS
     double pair_noise = 1.0;
     int epochs = 30;
+    int epoch_samples = 0; // 0 uses all available training frames
     int batch_size = 4;
     int eval_every = 0; // 0 -> auto (~5 prints)
     double lr = 1e-2;
@@ -1001,6 +1013,8 @@ static void print_usage(FILE* out) {
         "  --private-width 0|16              Element-private W1 columns (16 requires H1=64; default 0).\n"
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
+        "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
+        "  --epoch-samples N                Draw N TRAIN frames per epoch without replacement (default all).\n"
         "Training:\n"
         "  --epochs N  --batch N  --eval-every N  --lr X  --lr-final X  --beta1 X  --beta2 X  --ema X\n"
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
@@ -1124,6 +1138,8 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--private-width") { if (!mark("private-width")) return false; if (!take_int(opt.cfg.private_width)) return false; }
         else if (a == "--overlap-bank") { if (!mark("overlap-bank")) return false; if (!take_int(opt.cfg.overlap_bank)) return false; }
         else if (a == "--extra-gaunt") { if (!mark("extra-gaunt")) return false; if (!take_int(opt.cfg.extra_gaunt)) return false; }
+        else if (a == "--pair-context") { if (!mark("pair-context")) return false; if (!take_int(opt.cfg.pair_context)) return false; }
+        else if (a == "--epoch-samples") { if (!mark("epoch-samples")) return false; if (!take_int(opt.epoch_samples)) return false; }
         else if (a == "--freeze-s1") { if (!mark("freeze-s1")) return false; if (!take_int(opt.cfg.freeze_s1)) return false; }
         else if (a == "--epochs") { if (!mark("epochs")) return false; if (!take_int(opt.epochs)) return false; }
         else if (a == "--batch") { if (!mark("batch")) return false; if (!take_int(opt.batch_size)) return false; }
@@ -1209,6 +1225,10 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--overlap-bank must be 0 or 1 (1 requires --H1 64 and --private-width 0)");
     if (c.extra_gaunt && !c.valid_extra_gaunt())
         return fail("--extra-gaunt must be 0 or 1 (1 requires S1-B, --k2 >= 5 and shared W1)");
+    if (c.pair_context && !c.valid_pair_context())
+        return fail("--pair-context must be 0..3 (nonzero requires P14, shared W1 and no extra Gaunt features)");
+    if (has("epoch-samples") && opt.epoch_samples <= 0)
+        return fail("--epoch-samples must be positive");
     if (has("scale") && !(std::isfinite(opt.scale_override) && opt.scale_override > 0.0))
         return fail("--scale must be finite and > 0");
     if (has("pair-noise")) {
@@ -1250,7 +1270,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -1261,7 +1281,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
             return fail("--load-ckpt evaluation mode does not accept --train-head (pass an explicit --epochs N>0 to resume training from the checkpoint)");
         if (has("save-ckpt") || has("save-best"))
             return fail("--save-ckpt/--save-best are not allowed in --load-ckpt evaluation mode (evaluation never writes checkpoints)");
-        static const char* kTrain[] = {"freeze-s1","batch","eval-every","lr","lr-final","beta1","beta2","ema",
+        static const char* kTrain[] = {"freeze-s1","batch","epoch-samples","eval-every","lr","lr-final","beta1","beta2","ema",
                                        "soap-lr-mult","soap-refresh","wd","wE","wF","wS"};
         for (const char* f : kTrain)
             if (has(f)) return fail(std::string("--") + f + " is a training flag and is not allowed in --load-ckpt evaluation mode");
@@ -1948,7 +1968,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
     const auto& v = b.vocab;
     if (fields(a.cfg) != fields(b.cfg) ||
         a.cfg.overlap_bank != b.cfg.overlap_bank || a.cfg.private_width != b.cfg.private_width ||
-        a.cfg.extra_gaunt != b.cfg.extra_gaunt ||
+        a.cfg.extra_gaunt != b.cfg.extra_gaunt || a.cfg.pair_context != b.cfg.pair_context ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
         !std::equal(a.cfg.sp_lmax, a.cfg.sp_lmax + a.cfg.S, b.cfg.sp_lmax) ||
@@ -2140,6 +2160,11 @@ int main(int argc, char** argv) {
     prep_list(valid_frames);
     prep_list(test_frames);
 
+    if (size_t(opt.epoch_samples) > train_frames.size()) {
+        std::fprintf(stderr,"error: --epoch-samples exceeds available TRAIN frames (%zu)\n",train_frames.size());
+        return 1;
+    }
+
     // Label contract (null/unlabelled data rejected; valid/test always need forces)
     if (!train_frames.empty() &&
         !validate_frames_labeled(train_frames, "Train", opt.wE > 0, opt.wF > 0, opt.wS > 0, err)) {
@@ -2275,8 +2300,10 @@ int main(int argc, char** argv) {
         Rng64 shuf_rng(opt.seed + 777);
         double* d_ep_loss = nullptr;
         LFG1_CUDA_CHECK(cudaMalloc(&d_ep_loss, sizeof(double)));
-        const int n_steps_ep = ((int)train_frames.size() + opt.batch_size - 1) / opt.batch_size;
+        const int samples = opt.epoch_samples ? opt.epoch_samples : int(train_frames.size());
+        const int n_steps_ep = 1 + (samples - 1) / opt.batch_size;
         const int total_steps = std::max(1, opt.epochs * n_steps_ep);
+        std::printf("[Budget] pair_context=%d epoch_samples=%d updates=%d\n",model.cfg.pair_context,samples,total_steps);
         const int eval_every = (opt.eval_every > 0) ? opt.eval_every : std::max(1, opt.epochs / 5);
         int global_step = 0;
         std::vector<const Frame*> ptrs;
@@ -2295,8 +2322,8 @@ int main(int argc, char** argv) {
             for (int i = (int)order.size() - 1; i > 0; --i)
                 std::swap(order[i], order[(int)(shuf_rng.next() % (uint64_t)(i + 1))]);
             LFG1_CUDA_CHECK(cudaMemsetAsync(d_ep_loss, 0, sizeof(double)));
-            for (int b0 = 0; b0 < (int)order.size(); b0 += opt.batch_size) {
-                int b1 = std::min((int)order.size(), b0 + opt.batch_size);
+            for (int b0 = 0; b0 < samples; b0 += opt.batch_size) {
+                int b1 = std::min(samples, b0 + opt.batch_size);
                 ptrs.clear();
                 for (int k = b0; k < b1; ++k) ptrs.push_back(&train_frames[order[k]]);
                 tr_batch.upload(ptrs, vocab);
@@ -2352,11 +2379,11 @@ int main(int argc, char** argv) {
                 if (opt.timing) {
                     double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                     std::printf("[Epoch %3d] loss=%.4f | Tr(E=%.2f F=%.2f) %s%s [%.1fs]\n",
-                                ep, h_ep_loss / std::max<size_t>(1, train_frames.size()),
+                                ep, h_ep_loss / samples,
                                 evt.overall.e_rmse_mev_at, evt.overall.f_rmse_mev_a, va_seg, best_tag, dt);
                 } else {
                     std::printf("[Epoch %3d] loss=%.4f | Tr(E=%.2f F=%.2f) %s%s\n",
-                                ep, h_ep_loss / std::max<size_t>(1, train_frames.size()),
+                                ep, h_ep_loss / samples,
                                 evt.overall.e_rmse_mev_at, evt.overall.f_rmse_mev_a, va_seg, best_tag);
                 }
                 if (ep == opt.epochs) {

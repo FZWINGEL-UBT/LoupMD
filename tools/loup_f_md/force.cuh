@@ -175,6 +175,7 @@ struct Potential {
     LoupFConfig c;
     int N, S;
     double e0 = 0;
+    float2 axial{};
     Device<int> species, active, index, heads;
     Device<float> params, coeff1, coeff2, env, grad, x, b, w, wbar, ones, e1, e2;
     Device<float> bank_in, bank_transpose;
@@ -214,6 +215,7 @@ struct Potential {
         upload_gaunt_tables(warp_site_enabled ? c.K1 : 0,c.extra_gaunt);
         loup_f_g1::B2PTm<float> tm;
         unpack_theta_tm(14,p.data()+c.off.theta_tm,tm);
+        axial = c.axial_weights(p.data());
         static_assert(sizeof(tm)==sizeof(loup_f::B2PParamsF32));
         CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_b2p_P,&tm,sizeof(tm)));
         std::vector<int> ids, compact(N), map(c.S,-1), order(N);
@@ -328,8 +330,11 @@ struct Potential {
                                                           env.p,nullptr,nullptr,x.p,w.p,e1.p);
         else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<false>(st,t); });
         auto stage2 = [&](auto mode) {
-            loup_f::k_b2p_simt<14,decltype(mode)::value,false,8,true><<<(N+31)/32,256,0,st>>>(
-                N,S,float(c.rc2),0,row,col,nullptr,nullptr,nullptr,nullptr,x.p,w.p,e2.p,f2.p,b.p,wbar.p,W.p,g2);
+            loup_f::dispatch_pair_context(c.pair_context,[&](auto context) {
+                loup_f::k_b2p_simt<14,decltype(mode)::value,false,8,true,Geometry,decltype(context)::value>
+                    <<<(N+31)/32,256,0,st>>>(N,S,float(c.rc2),0,row,col,nullptr,nullptr,nullptr,nullptr,
+                                             x.p,w.p,e2.p,f2.p,b.p,wbar.p,W.p,g2,axial);
+            });
         };
         if (c.sw_mode==SW_ARITH) stage2(std::integral_constant<int,loup_f::B2P_SW_ARITH>{});
         else stage2(std::integral_constant<int,loup_f::B2P_SW_PROD>{});
