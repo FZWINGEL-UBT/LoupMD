@@ -4,6 +4,8 @@
 
 [Pretraining](pretraining_fits.csv) · [Teacher and replay](pretraining_transfer.csv) · [Checks and dynamics](pretraining_md.csv). These are **final EMA validation** results, not best checkpoints. E/F/S are RMSE in meV/atom, meV/Å per force component and meV/Å³ over six stress components. Error tables report medians across training seeds 42/43/44. Counts compare the same seed and head; lower is better.
 
+For the same 128k splits, see [longer schedules, three-epoch controls and matched validation against MACE](PRETRAINING_LONG.md).
+
 ## Broad validation
 
 The primary contrast is **32,768 × 12 vs 131,072 × 3 per head**: identical frame presentations and optimizer updates within each training mode (batch 32). Direct fits take 12,288 updates; joint fits take 24,576, shared across both heads. The shorter 32k × 3 controls take 3,072 direct or 6,144 joint updates. The short direct control comes from [the prior V4 study](STABILITY_RESULTS.md); all nine joint checkpoints here are new. Each joint checkpoint contributes two named validation rows, not two independent fits.
