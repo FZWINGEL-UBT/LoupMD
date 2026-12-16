@@ -176,7 +176,8 @@ struct Potential {
     int N, S;
     double e0 = 0;
     Device<int> species, active, index, heads;
-    Device<float> params, coeff1, coeff2, env, grad, h, x, b, w, wbar, ones, e1, e2;
+    Device<float> params, coeff1, coeff2, env, grad, x, b, w, wbar, ones, e1, e2;
+    Device<char> site;
     Device<float4> f1, f2, vec;
     Device<ZblPair> core;
     Device<double> energy, forces, W, min_r2;
@@ -186,7 +187,7 @@ struct Potential {
         std::vector<float> p(P.begin(), P.end());
         for (float v : p) require(std::isfinite(v), "EMA overflows FP32");
         params.upload(p);
-        // The FP32 check oracle bypasses model.init(); it needs the effective site width.
+        // Both the warp sites and FP32 check oracle bypass model.init().
         upload_gaunt_tables(c.K1);
         loup_f_g1::B2PTm<float> tm;
         unpack_theta_tm(14,p.data()+c.off.theta_tm,tm);
@@ -234,10 +235,39 @@ struct Potential {
         }
         coeff1.upload(r1); coeff2.upload(r2);
         if (c.zbl_on) core.upload(z);
-        env.reserve(size_t(N)*c.M1); grad.reserve(size_t(N)*c.M1); h.reserve(size_t(N)*c.H1);
+        env.reserve(size_t(N)*c.M1); grad.reserve(size_t(N)*c.M1);
+        // read_checkpoint enforces S1-B P14. For k2 >= 4, only the vector
+        // projection width varies; k2=6 also uses five vector channels.
+        if (c.K1>=4 && c.H1==SiteShape<4>::H && c.H_exp==SiteShape<4>::J)
+            site.reserve(size_t(N)*(c.K1==4 ? sizeof(SiteTape<float,4>) : sizeof(SiteTape<float,5>)));
         x.reserve(size_t(N)*16); b.reserve(size_t(N)*16); w.reserve(N); wbar.reserve(N);
         e1.reserve(N); e2.reserve(N); f1.reserve(N); f2.reserve(N);
         energy.reserve(1); forces.reserve(3*N); W.reserve(6); min_r2.reserve(N);
+    }
+
+    // Keep the primal tape across the reciprocal pair pass. Null parameter
+    // gradients select the input-only reverse; every launch is on the capture stream.
+    template<int K, bool Reverse>
+    void warp_site(cudaStream_t st) {
+        using T = SiteShape<K>;
+        auto* t = reinterpret_cast<SiteTape<float,K>*>(site.p);
+        const int groups=(N+3)/4;
+        constexpr size_t features=4*(2*T::P+T::D)*sizeof(float), packet=4*20*sizeof(float);
+        if constexpr (!Reverse) {
+            k_g1_site_features<float,false><<<groups,128,features,st>>>(
+                c,N,species.p,params.p,env.p,t,nullptr,false,nullptr,nullptr);
+            k_g1_site_dense<float,false><<<groups,128,0,st>>>(
+                c,N,species.p,index.p,params.p,t,nullptr,nullptr);
+            k_g1_site_packet<float,false><<<groups,128,packet,st>>>(
+                c,N,species.p,index.p,heads.p,params.p,env.p,t,x.p,w.p,e1.p,nullptr,nullptr,nullptr,nullptr);
+        } else {
+            k_g1_site_packet<float,true><<<groups,128,packet,st>>>(
+                c,N,species.p,index.p,heads.p,params.p,env.p,t,x.p,w.p,nullptr,b.p,wbar.p,ones.p,nullptr);
+            k_g1_site_dense<float,true><<<groups,128,0,st>>>(
+                c,N,species.p,index.p,params.p,t,ones.p,nullptr);
+            k_g1_site_features<float,true><<<groups,128,features,st>>>(
+                c,N,species.p,params.p,env.p,t,nullptr,false,grad.p,nullptr);
+        }
     }
 
     void record(cudaStream_t st, loup::CellMat64 cell, const double* pos,
@@ -253,16 +283,22 @@ struct Potential {
                                                        nullptr,nullptr,nullptr,nullptr,g1);
         // Identity frame indices give one scaled site energy per atom without
         // an FP32 total-energy reduction. The site reverse reads the same ones.
-        k_g1_s1_atom_fwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,
-                                                      env.p,nullptr,h.p,x.p,w.p,e1.p);
+        if (!site.p)
+            k_g1_s1_atom_fwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,
+                                                          env.p,nullptr,nullptr,x.p,w.p,e1.p);
+        else if (c.K1==4) warp_site<4,false>(st);
+        else warp_site<5,false>(st);
         auto stage2 = [&](auto mode) {
             loup_f::k_b2p_simt<14,decltype(mode)::value,false,8,true><<<(N+31)/32,256,0,st>>>(
                 N,S,float(c.rc2),0,row,col,nullptr,nullptr,nullptr,nullptr,x.p,w.p,e2.p,f2.p,b.p,wbar.p,W.p,g2);
         };
         if (c.sw_mode==SW_ARITH) stage2(std::integral_constant<int,loup_f::B2P_SW_ARITH>{});
         else stage2(std::integral_constant<int,loup_f::B2P_SW_PROD>{});
-        k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,
-                                                      ones.p,b.p,wbar.p,grad.p,nullptr);
+        if (!site.p)
+            k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,
+                                                          ones.p,b.p,wbar.p,grad.p,nullptr);
+        else if (c.K1==4) warp_site<4,true>(st);
+        else warp_site<5,true>(st);
         loup_f::k_s1_dual_bwd<1,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                             nullptr,nullptr,f1.p,W.p,g1);
         finish_force<<<blocks,128,0,st>>>(N,e1.p,e2.p,f1.p,f2.p,e0,energy.p,forces.p);
