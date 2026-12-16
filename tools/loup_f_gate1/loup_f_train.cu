@@ -436,13 +436,16 @@ struct GradCheckCase {
     int s1_kind, s1_regime, p_dim, sw_mode, coll_on, tail_k, basis_r2, zbl_on;
     int private_width = 0;
     int overlap_bank = 0;
+    int extra_gaunt = 0;
+    int expert_width = 16;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
 // dispatch. Both models use the same seed, standardization and E/F/stress loss.
 static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
                                       const std::vector<Frame>& frames, int k2) {
-    cfg.k2 = k2; cfg.H1 = 64; cfg.H_exp = 16;
+    cfg.k2 = k2; cfg.H1 = 64;
+    if (cfg.H_exp != 32) cfg.H_exp = 16;
     std::vector<const Frame*> probe = {&frames[0], &frames[1]};
     // The molecule adds 30 edges per stage. Keep a tail in BOTH lists.
     for (int copies = 1; copies <= 2; ++copies) {
@@ -475,7 +478,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     const bool expect_warp = cfg.s1_kind == 1 && k2 >= 4;
     bool ok = fast.use_site_warp() == expect_warp && b32.E1 % 32 && b32.E2 % 32;
     if (cfg.s1_kind == 1) ok &= paths == 0x7f;
-    if (expect_warp) ok &= c.D_in1 == (k2 == 4 ? 50 : 55);
+    if (expect_warp) ok &= c.D_in1 == (c.extra_gaunt ? 64 : k2 == 4 ? 50 : 55);
     std::printf("[FP32 Reg1 P14] kind=%d k2=%d K1=%d warp=%d E1=%d E2=%d paths=0x%x relL2",
                 cfg.s1_kind, k2, c.K1, int(fast.use_site_warp()), b32.E1, b32.E2, paths);
     auto compare = [&](const char* name, int off, int n) {
@@ -497,6 +500,8 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     compare("W1", o.W1, c.D_in1 * c.w1_width());
     const int shared = c.H1-c.private_width;
     compare("last-W1", o.W1+(c.D_in1-1)*shared, shared);
+    if (c.extra_gaunt) compare("cross",o.W1+45*shared,9*shared);
+    if (c.H_exp == 32) compare("wide",o.W_exp,c.S*c.H1*c.H_exp);
     if (c.overlap_bank) {
         const int n=c.D_in1*64;
         compare("copy0",o.W1,n);
@@ -602,6 +607,8 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.warp1 = tc.basis_r2 ? 0.0 : 0.35;
     cfg.warp2 = tc.basis_r2 ? 0.0 : 0.25;
     cfg.k2 = 3; cfg.H1 = 16; cfg.H_exp = 6; // fast exact gradcheck dims
+    if (tc.extra_gaunt) { cfg.extra_gaunt=1; cfg.k2=5; }
+    if (tc.expert_width == 32) cfg.H_exp=32;
     if (tc.private_width) { cfg.H1=64; cfg.private_width=tc.private_width; }
     if (tc.overlap_bank) {
         cfg.H1=64; cfg.overlap_bank=1;
@@ -884,9 +891,15 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
                 ok ? "PASS" : "FAIL", tc.name, fd_F_max, fd_W_max, fd_P_max, fd_P_abs, worst_grp.c_str(),
                 fd_zbl_max, n3l_max, o3_E_max, o3_F_max);
     if (tc.s1_kind == 1 && tc.s1_regime == 1 && tc.p_dim == 14) {
-        for (int k2 : {3, 4, 5, 6}) ok &= check_fp32_edge_gradients(cfg, vocab, frames, k2);
-        for (int kind : {0, 2}) {
-            cfg.s1_kind = kind;
+        for (int k2 = tc.extra_gaunt ? 5 : 3; k2 <= 6; ++k2)
+            ok &= check_fp32_edge_gradients(cfg, vocab, frames, k2);
+        if (!tc.extra_gaunt) {
+            for (int kind : {0, 2}) {
+                cfg.s1_kind = kind;
+                ok &= check_fp32_edge_gradients(cfg, vocab, frames, 5);
+            }
+        } else {
+            cfg.H_exp = 32;
             ok &= check_fp32_edge_gradients(cfg, vocab, frames, 5);
         }
     }
@@ -902,6 +915,8 @@ static int run_all_gradchecks() {
         {"S1-B RegB-Gate P14 ZBL2",   1, 1, 14, SW_ARITH, 0, 0, 1, 2},
         {"S1-B RegB P14 48+16",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 16},
         {"S1-B RegB P14 64/128",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 1},
+        {"S1-B RegB cross-radial",    1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 1},
+        {"S1-B RegB wide dense",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 32},
         {"S1-C RegB-Fact P16 prod+c", 2, 2, 16, SW_PROD,  1, 6, 0, 1},
         {"S1-A RegB-Fact P14 arith",  0, 2, 14, SW_ARITH, 1, 0, 0, 1},
         {"S1-B RegA S1-only+tail",    1, 0,  0, SW_NONE,  0, 6, 1, 1},
@@ -985,6 +1000,7 @@ static void print_usage(FILE* out) {
         "  --rc1 R  --rc2 R  --k2 1..6  --H1 1..64  --H-exp N  --freeze-s1 0|1  --lmax-z Z=L (L in {2,3,4})\n"
         "  --private-width 0|16              Element-private W1 columns (16 requires H1=64; default 0).\n"
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
+        "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
         "Training:\n"
         "  --epochs N  --batch N  --eval-every N  --lr X  --lr-final X  --beta1 X  --beta2 X  --ema X\n"
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
@@ -1107,6 +1123,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--H-exp") { if (!mark("H-exp")) return false; if (!take_int(opt.cfg.H_exp)) return false; }
         else if (a == "--private-width") { if (!mark("private-width")) return false; if (!take_int(opt.cfg.private_width)) return false; }
         else if (a == "--overlap-bank") { if (!mark("overlap-bank")) return false; if (!take_int(opt.cfg.overlap_bank)) return false; }
+        else if (a == "--extra-gaunt") { if (!mark("extra-gaunt")) return false; if (!take_int(opt.cfg.extra_gaunt)) return false; }
         else if (a == "--freeze-s1") { if (!mark("freeze-s1")) return false; if (!take_int(opt.cfg.freeze_s1)) return false; }
         else if (a == "--epochs") { if (!mark("epochs")) return false; if (!take_int(opt.epochs)) return false; }
         else if (a == "--batch") { if (!mark("batch")) return false; if (!take_int(opt.batch_size)) return false; }
@@ -1190,6 +1207,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--private-width must be 0 or 16 (16 requires --H1 64)");
     if (c.overlap_bank && (c.overlap_bank != 1 || c.H1 != 64 || c.private_width))
         return fail("--overlap-bank must be 0 or 1 (1 requires --H1 64 and --private-width 0)");
+    if (c.extra_gaunt && !c.valid_extra_gaunt())
+        return fail("--extra-gaunt must be 0 or 1 (1 requires S1-B, --k2 >= 5 and shared W1)");
     if (has("scale") && !(std::isfinite(opt.scale_override) && opt.scale_override > 0.0))
         return fail("--scale must be finite and > 0");
     if (has("pair-noise")) {
@@ -1231,7 +1250,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -1929,6 +1948,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
     const auto& v = b.vocab;
     if (fields(a.cfg) != fields(b.cfg) ||
         a.cfg.overlap_bank != b.cfg.overlap_bank || a.cfg.private_width != b.cfg.private_width ||
+        a.cfg.extra_gaunt != b.cfg.extra_gaunt ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
         !std::equal(a.cfg.sp_lmax, a.cfg.sp_lmax + a.cfg.S, b.cfg.sp_lmax) ||
@@ -2180,7 +2200,8 @@ int main(int argc, char** argv) {
                 model.cfg.scale, model.cfg.freeze_s1, model.cfg.off.total,
                 train_frames.size(), valid_frames.size(), test_frames.size());
     if (model.use_site_warp())
-        std::printf("[S1] FP32 warp dense %dx64x16 (primal + dual, shared by training and EMA evaluation)\n", model.cfg.D_in1);
+        std::printf("[S1] FP32 warp dense %dx64x%d (primal + dual, shared by training and EMA evaluation)\n",
+                    model.cfg.D_in1,model.cfg.H_exp);
     if (model.cfg.private_width)
         std::printf("[S1] W1: 48 shared + 16 private columns per element (%d total, 64 active)\n", model.cfg.w1_width());
     if (!opt.init_head_map.empty()) {

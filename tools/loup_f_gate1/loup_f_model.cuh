@@ -145,6 +145,13 @@ struct LoupFConfig {
     alignas(double) int overlap_bank = 0;
     uint8_t route[G1_MAX_SP] = {};
 
+    // V7 uses previously unused radial channels in the cubic invariants.
+    alignas(double) int extra_gaunt = 0;
+    bool valid_extra_gaunt() const {
+        return extra_gaunt == 1 && s1_kind == 1 && k2 >= 5 && k2 <= 6 &&
+               !private_width && !overlap_bank;
+    }
+
     __host__ __device__ int w1_width() const { return overlap_bank ? 128 : H1 + (S-1)*private_width; }
     __host__ __device__ int w1_index(int sp, int k, int h) const {
         if (overlap_bank) return (((route[sp] >> (h/8)) & 1)*D_in1+k)*64+h;
@@ -153,10 +160,11 @@ struct LoupFConfig {
         return (shared + sp*private_width)*D_in1 + k*private_width + (h-shared);
     }
     const char* checkpoint_magic() const {
-        return overlap_bank ? "LOUPFV6" : private_width ? "LOUPFV5" : zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
+        return extra_gaunt ? "LOUPFV7" : overlap_bank ? "LOUPFV6" : private_width ? "LOUPFV5" :
+               zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version == 6 ? sizeof(LoupFConfig) :
+        return version == 7 ? sizeof(LoupFConfig) : version == 6 ? offsetof(LoupFConfig,extra_gaunt) :
                version == 5 ? offsetof(LoupFConfig,overlap_bank) : offsetof(LoupFConfig,private_width);
     }
 
@@ -173,10 +181,10 @@ struct LoupFConfig {
         K3 = std::min(k2, R3 * CG);
         K4 = std::min(2,  R4 * CG);
 
-        // Invariants: R0*CG scalars + nu2 Gram + 15 nu3 Gaunt triples
+        // Invariants: R0*CG scalars + nu2 Gram + 15 or 24 nu3 Gaunt triples
         D_in1 = R0 * CG
               + (K1*(K1+1))/2 + (K2*(K2+1))/2 + (K3*(K3+1))/2 + (K4*(K4+1))/2
-              + 15;
+              + 15 + 9*extra_gaunt;
         if (D_in1 > G1_MAX_IN1) {
             std::fprintf(stderr, "LoupFConfig: D_in1=%d > G1_MAX_IN1=%d\n", D_in1, G1_MAX_IN1);
             std::exit(1);
@@ -266,27 +274,38 @@ __constant__ DevGaunt d_G1_GAUNT;
 // S1-B: pack the 4 radial projections (V, Q, O, H) into 12+20+21+18
 // coordinates. Emit both incidence lists in the *same* order as the scalar
 // pass: each warp lane owns a whole sum, even for repeated inputs (x*x).
-template<int K>
+// ACE-style scalar contractions (Drautz, Phys. Rev. B 99, 014104, 2019).
+// Cross radial channels in the 112 and 222 blocks, including the last
+// vector and quadrupole. One order for the generic oracle and warp tables.
+// Insert BEFORE degree 3: reverse incidence lists terminate at lmax.
+template<class VVQ, class QQQ>
+__host__ __device__ inline void cross_radial_triples(VVQ vvq, QQQ qqq) {
+    vvq(2,2,2); vvq(3,3,3); vvq(4,4,0);
+    vvq(0,2,3); vvq(1,3,2); vvq(2,4,1);
+    qqq(2,2,2); qqq(3,3,3); qqq(0,1,2);
+}
+
+template<int K, bool Extra=false>
 struct SiteShape {
     static_assert(K == 4 || K == 5);
     // S1-B: only the vector width differs. O is also the packet adjoint count.
     static constexpr int Q = 3*K, O = Q+5*4, H4 = O+7*3, P = H4+9*2;
-    static constexpr int scalar = 6, cubic = scalar+K*(K+1)/2+10+6+3, D = cubic+15;
-    static constexpr int H = 64, J = 16;
+    static constexpr int scalar = 6, cubic = scalar+K*(K+1)/2+10+6+3, D = cubic+(Extra ? 24 : 15);
+    static constexpr int H = 64;
     struct Term { unsigned char x, y, z, degree; float weight; };
     int offset[D + P + 1];
     // Two and three reverse contributions per Gram and Gaunt term respectively.
     // Each real-harmonic pair contributes at most the sum and difference
     // azimuthal orders. The largest input pair here is 3x3 (7x7 components).
-    static constexpr int max_terms = 3*(cubic-scalar)*9 + 4*15*(2*7*7);
+    static constexpr int max_terms = 3*(cubic-scalar)*9 + 4*(D-cubic)*(2*7*7);
     Term entries[max_terms];
 };
 // Keep disjoint immutable rows: models of different widths may coexist.
-template<int K> __device__ SiteShape<K> d_site_terms;
+template<int K, bool Extra> __device__ SiteShape<K,Extra> d_site_terms;
 
-template<int K>
+template<int K, bool Extra=false>
 inline void upload_site_terms(const AllGauntTables& tables) {
-    using T = SiteShape<K>;
+    using T = SiteShape<K,Extra>;
     using Term = typename T::Term;
     std::vector<Term> rows[T::D + T::P];
     int row = T::scalar;
@@ -318,6 +337,9 @@ inline void upload_site_terms(const AllGauntTables& tables) {
     };
     both(tables.g112, 2, V, V, Q); triple(tables.g112, 2, V, V+1, Q);
     both(tables.g222, 2, Q, Q, Q);
+    if constexpr (Extra) cross_radial_triples(
+        [&](int a,int b,int c) { triple(tables.g112,2,V+a,V+b,Q+c); },
+        [&](int a,int b,int c) { triple(tables.g222,2,Q+a,Q+b,Q+c); });
     both(tables.g123, 3, V, Q, O); both(tables.g233, 3, Q, O, O);
     both(tables.g134, 4, V, O, H); both(tables.g224, 4, Q, Q, H);
     both(tables.g334, 4, O, O, H);
@@ -333,13 +355,16 @@ inline void upload_site_terms(const AllGauntTables& tables) {
         for (auto term : rows[i]) table.entries[count++] = term;
     }
     table.offset[T::D + T::P] = count;
-    LFG1_CUDA_CHECK(cudaMemcpyToSymbol(d_site_terms<K>, &table, offsetof(T, entries) + count*sizeof(Term)));
+    LFG1_CUDA_CHECK(cudaMemcpyToSymbol(d_site_terms<K,Extra>, &table, offsetof(T, entries) + count*sizeof(Term)));
 }
 
-inline void upload_gaunt_tables(int site_width) {
+inline void upload_gaunt_tables(int site_width, bool extra) {
     AllGauntTables T = build_exact_gaunt_tables();
     if (site_width == 4) upload_site_terms<4>(T);
-    if (site_width == 5) upload_site_terms<5>(T);
+    if (site_width == 5) {
+        if (extra) upload_site_terms<5,true>(T);
+        else upload_site_terms<5>(T);
+    }
     DevGaunt dg{};
     auto copy_g = [](const std::vector<GauntEntry>& src, int& cnt, int* idx, double* val) {
         cnt = std::min((int)src.size(), G1_MAX_GAUNT);
@@ -1109,13 +1134,34 @@ __global__ void k_g1_s1_edge_fwd(
 // Split S1-B sites distribute independent outputs over warp lanes. Each
 // projection, invariant and dense dot retains its serial summation order.
 
-template <typename Num, int K>
+template <typename Num, int K, bool Extra=false, int J=16>
 struct SiteTape {
-    using T = SiteShape<K>;
-    Num in[T::D], h[T::H], dh[T::H], bar[T::H], y[T::J], dy[T::J];
+    using T = SiteShape<K,Extra>;
+    Num in[T::D], h[T::H], dh[T::H], bar[T::H], y[J], dy[J];
     Num projection[T::P], packet_grad[T::O], g0[T::scalar];
     Num gate[3], raw[11], inv_norm;
 };
+
+inline bool warp_site_shape(const LoupFConfig& c) {
+    return c.s1_kind == 1 && c.p_dim == 14 && (c.K1 == 4 || c.K1 == 5) &&
+           c.K2 == 4 && c.K3 == 3 && c.K4 == 2 && c.H1 == 64 &&
+           (c.H_exp == 16 || (c.H_exp == 32 && !c.private_width && !c.overlap_bank));
+}
+
+// One dispatch for allocation, training (including dual numbers) and MD.
+template<typename Num, class Launch>
+inline void dispatch_site_tape(const LoupFConfig& c, void* mem, Launch launch) {
+    auto select = [&](auto* narrow,auto* wide) {
+        if (c.H_exp == 32) launch(wide);
+        else launch(narrow);
+    };
+    if (c.extra_gaunt)
+        select(static_cast<SiteTape<Num,5,true>*>(mem),static_cast<SiteTape<Num,5,true,32>*>(mem));
+    else if (c.K1 == 4)
+        select(static_cast<SiteTape<Num,4>*>(mem),static_cast<SiteTape<Num,4,false,32>*>(mem));
+    else
+        select(static_cast<SiteTape<Num,5>*>(mem),static_cast<SiteTape<Num,5,false,32>*>(mem));
+}
 
 // The 4 groups have static radial count R, projection width K and 2L+1
 // components. Each lane owns one projected value (or one input in reverse).
@@ -1146,13 +1192,13 @@ __device__ __forceinline__ void site_group(int lane, int lmax, int off, int sp, 
     }
 }
 
-template<typename Num, bool Reverse, int K>
+template<typename Num, bool Reverse, int K, bool Extra, int J>
 __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict__ atom_sp,
                                    const float* __restrict__ P, const Num* __restrict__ G,
-                                   SiteTape<Num,K>* __restrict__ tape, Num* raw, bool raw_only,
+                                   SiteTape<Num,K,Extra,J>* __restrict__ tape, Num* raw, bool raw_only,
                                    Num* dG, float* gP) {
-    using T = SiteShape<K>;
-    const auto& terms = d_site_terms<K>;
+    using T = SiteShape<K,Extra>;
+    const auto& terms = d_site_terms<K,Extra>;
     const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
     if (i >= N) return;
     extern __shared__ float sh_site[];
@@ -1289,7 +1335,7 @@ __device__ __forceinline__ void site_invariants(
             if (lmax >= 4) for (int m = 0; m < 9; ++m) s += H4[m][a] * H4[m][b];
             in1[p++] = s;
         }
-    // nu3 7 Gaunt triples (15 invariants)
+    // nu3: seven angular couplings, with optional extra radial combinations
     auto gaunt3 = [](int cnt, const int* idx, const double* val,
                      const auto& A, int ka, const auto& B, int kb, const auto& C, int kc) -> Num {
         Num s(Real(0));
@@ -1306,6 +1352,13 @@ __device__ __forceinline__ void site_invariants(
     in1[p++] = gaunt3(d_G1_GAUNT.n112, d_G1_GAUNT.idx112, d_G1_GAUNT.val112, V1, 0,   V1, v1b, Q1, 0);
     in1[p++] = gaunt3(d_G1_GAUNT.n222, d_G1_GAUNT.idx222, d_G1_GAUNT.val222, Q1, 0,   Q1, 0,   Q1, 0);
     in1[p++] = gaunt3(d_G1_GAUNT.n222, d_G1_GAUNT.idx222, d_G1_GAUNT.val222, Q1, q1b, Q1, q1b, Q1, q1b);
+    if (cfg.extra_gaunt) cross_radial_triples(
+        [&](int a,int b,int c) {
+            in1[p++] = gaunt3(d_G1_GAUNT.n112,d_G1_GAUNT.idx112,d_G1_GAUNT.val112,V1,a,V1,b,Q1,c);
+        },
+        [&](int a,int b,int c) {
+            in1[p++] = gaunt3(d_G1_GAUNT.n222,d_G1_GAUNT.idx222,d_G1_GAUNT.val222,Q1,a,Q1,b,Q1,c);
+        });
     in1[p++] = (lmax >= 3) ? gaunt3(d_G1_GAUNT.n123, d_G1_GAUNT.idx123, d_G1_GAUNT.val123, V1, 0,   Q1, 0,   O1, 0)   : Num(Real(0));
     in1[p++] = (lmax >= 3) ? gaunt3(d_G1_GAUNT.n123, d_G1_GAUNT.idx123, d_G1_GAUNT.val123, V1, v1b, Q1, q1b, O1, o1b) : Num(Real(0));
     in1[p++] = (lmax >= 3) ? gaunt3(d_G1_GAUNT.n233, d_G1_GAUNT.idx233, d_G1_GAUNT.val233, Q1, 0,   O1, 0,   O1, 0)   : Num(Real(0));
@@ -1344,16 +1397,17 @@ __host__ __device__ constexpr int site_reverse_offset(int total) {
 // One warp per site, two hidden coordinates per lane. No horizontal reduction.
 // Writes to tape are consumed by other lanes only after the warp barrier.
 template <typename Num, bool Reverse, int K, bool PackedReverse = false, int Private = 0,
-          bool Bank = false, bool Compiled = false>
+          bool Bank = false, bool Compiled = false, bool Extra, int J>
 __global__ void k_g1_site_dense(
     LoupFConfig cfg, int N, const int* __restrict__ atom_sp, const int* __restrict__ atom_fr,
-    const typename ScalarOf<Num>::type* __restrict__ P, SiteTape<Num,K>* __restrict__ tape,
+    const typename ScalarOf<Num>::type* __restrict__ P, SiteTape<Num,K,Extra,J>* __restrict__ tape,
     const Num* __restrict__ hat_E_fr, typename ScalarOf<Num>::type* __restrict__ gP,
     const int* __restrict__ active = nullptr,
     const typename ScalarOf<Num>::type* __restrict__ packed = nullptr)
 {
     using Real = typename ScalarOf<Num>::type;
-    constexpr int H = SiteShape<K>::H, D = SiteShape<K>::D, J = SiteShape<K>::J;
+    constexpr int H = SiteShape<K,Extra>::H, D = SiteShape<K,Extra>::D;
+    static_assert(J == 16 || J == 32);
     const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
     if (i >= N) return;
     auto& t = tape[i];
@@ -1433,10 +1487,10 @@ __global__ void k_g1_site_dense(
 
 // One warp reduces two W1 rows across up to 16 sites. Only shared columns
 // may be pooled across species; scatter the private block to the owning Z.
-template<int Private, int K>
-__global__ void k_g1_site_dW1(int N, const int* species, const SiteTape<Dual<float>,K>* tape, float* grad) {
+template<int Private, int K, bool Extra, int J>
+__global__ void k_g1_site_dW1(int N, const int* species, const SiteTape<Dual<float>,K,Extra,J>* tape, float* grad) {
     constexpr int shared = 64-Private;
-    constexpr int chunk = 16, D = SiteShape<K>::D;
+    constexpr int chunk = 16, D = SiteShape<K,Extra>::D;
     int k = 2*((blockIdx.x * blockDim.x + threadIdx.x) >> 5);
     int h = threadIdx.x & 31;
     if (k >= D) return;
@@ -1469,10 +1523,10 @@ __global__ void k_g1_site_dW1(int N, const int* species, const SiteTape<Dual<flo
 
 // Exact mixed derivative of a tied input column. For calibration keep the
 // element contributions separate; during fitting reduce by the frozen mask.
-template<bool Probe, int K>
+template<bool Probe, int K, bool Extra, int J>
 __global__ void k_g1_bank_dW1(LoupFConfig cfg, int N, const int* species,
-                               const SiteTape<Dual<float>,K>* tape, float* grad) {
-    constexpr int D = SiteShape<K>::D;
+                               const SiteTape<Dual<float>,K,Extra,J>* tape, float* grad) {
+    constexpr int D = SiteShape<K,Extra>::D;
     const int lane = blockIdx.x * blockDim.x + threadIdx.x;
     const int k = lane / 64, h = lane % 64;
     if (k >= D) return;
@@ -1495,13 +1549,13 @@ __global__ void k_g1_bank_dW1(LoupFConfig cfg, int N, const int* species,
 // P14 packet: [3 scalars, 2 gated vectors, gated quadrupole]. The forward
 // and reverse share the emitter layout and saved pre-gate projections. Never
 // reconstruct a raw projection by dividing by a potentially saturated gate.
-template <typename Num, bool Reverse, int K>
+template <typename Num, bool Reverse, int K, bool Extra, int J>
 __global__ void k_g1_site_packet(
     LoupFConfig cfg, int N, const int* atom_sp, const int* atom_fr, const int* atom_hd,
-    const float* P, const Num* G, SiteTape<Num,K>* tape, Num* X, Num* w, Num* E,
+    const float* P, const Num* G, SiteTape<Num,K,Extra,J>* tape, Num* X, Num* w, Num* E,
     const Num* hX, const Num* hw, const Num* hE, float* gP)
 {
-    using T = SiteShape<K>;
+    using T = SiteShape<K,Extra>;
     const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
     if (i >= N) return;
     auto& t = tape[i];
@@ -1532,7 +1586,7 @@ __global__ void k_g1_site_packet(
             } else if (lane == 6) {
                 w[i] = num_sigmoid(a);
             } else {
-                for (int j = 0; j < 16; ++j) a += P[cfg.off.u_exp + sp*16 + j] * t.y[j];
+                for (int j = 0; j < J; ++j) a += P[cfg.off.u_exp + sp*J + j] * t.y[j];
                 atomic_add_num(&E[fi], float(cfg.scale)*a);
             }
         }
@@ -2308,6 +2362,13 @@ __global__ void k_g1_s1_atom_bwd(
     gaunt3_bwd(din1[p++], d_G1_GAUNT.n112, d_G1_GAUNT.idx112, d_G1_GAUNT.val112, V1, 0,   dV1, V1, v1b, dV1, Q1, 0,   dQ1);
     gaunt3_bwd(din1[p++], d_G1_GAUNT.n222, d_G1_GAUNT.idx222, d_G1_GAUNT.val222, Q1, 0,   dQ1, Q1, 0,   dQ1, Q1, 0,   dQ1);
     gaunt3_bwd(din1[p++], d_G1_GAUNT.n222, d_G1_GAUNT.idx222, d_G1_GAUNT.val222, Q1, q1b, dQ1, Q1, q1b, dQ1, Q1, q1b, dQ1);
+    if (cfg.extra_gaunt) cross_radial_triples(
+        [&](int a,int b,int c) {
+            gaunt3_bwd(din1[p++],d_G1_GAUNT.n112,d_G1_GAUNT.idx112,d_G1_GAUNT.val112,V1,a,dV1,V1,b,dV1,Q1,c,dQ1);
+        },
+        [&](int a,int b,int c) {
+            gaunt3_bwd(din1[p++],d_G1_GAUNT.n222,d_G1_GAUNT.idx222,d_G1_GAUNT.val222,Q1,a,dQ1,Q1,b,dQ1,Q1,c,dQ1);
+        });
     if (lmax >= 3) {
         gaunt3_bwd(din1[p++], d_G1_GAUNT.n123, d_G1_GAUNT.idx123, d_G1_GAUNT.val123, V1, 0,   dV1, Q1, 0,   dQ1, O1, 0,   dO1);
         gaunt3_bwd(din1[p++], d_G1_GAUNT.n123, d_G1_GAUNT.idx123, d_G1_GAUNT.val123, V1, v1b, dV1, Q1, q1b, dQ1, O1, o1b, dO1);
@@ -2647,15 +2708,12 @@ public:
     }
 
     bool use_site_warp() const {
-        return std::is_same<Real, float>::value && cfg.s1_kind == 1 && cfg.p_dim == 14 &&
-               (cfg.K1 == 4 || cfg.K1 == 5) && cfg.K2 == 4 && cfg.K3 == 3 && cfg.K4 == 2 &&
-               cfg.H1 == SiteShape<4>::H && cfg.H_exp == SiteShape<4>::J;
+        return std::is_same<Real, float>::value && warp_site_shape(cfg);
     }
 
     template<typename Num, class Launch>
     void with_site_tape(Launch launch) {
-        if (cfg.K1 == 4) launch(static_cast<SiteTape<Num,4>*>(d_site));
-        else             launch(static_cast<SiteTape<Num,5>*>(d_site));
+        dispatch_site_tape<Num>(cfg,d_site,launch);
     }
 
     void ensure_scratch(int B, int N) {
@@ -2700,7 +2758,7 @@ public:
         cfg.n_heads = v.n_heads;
         for (int s = 0; s < v.S; ++s) { cfg.sp_z[s] = v.sp_z[s]; cfg.sp_lmax[s] = v.sp_lmax[s]; }
         cfg.finalize_layout();
-        upload_gaunt_tables(use_site_warp() ? cfg.K1 : 0);
+        upload_gaunt_tables(use_site_warp() ? cfg.K1 : 0,cfg.extra_gaunt);
 
         LFG1_CUDA_CHECK(cudaMalloc(&d_P,   (size_t)cfg.off.total * sizeof(Real)));
         LFG1_CUDA_CHECK(cudaMalloc(&d_ema, (size_t)cfg.off.total * sizeof(Real)));
@@ -2860,19 +2918,20 @@ public:
         opt.finalize();
     }
 
-    template<typename Num, bool Reverse, int K>
-    void launch_dense(const DevBatch<Real>& b, const Real* P, SiteTape<Num,K>* tape,
+    template<typename Num, bool Reverse, int K, bool Extra, int J>
+    void launch_dense(const DevBatch<Real>& b, const Real* P, SiteTape<Num,K,Extra,J>* tape,
                       const Num* hE, Real* gP) {
         auto launch = [&](auto width) {
             constexpr int private_cols = decltype(width)::value;
             k_g1_site_dense<Num,Reverse,K,false,private_cols><<<(b.N+3)/4,128>>>(
                 cfg,b.N,b.atom_sp,b.atom_fr,P,tape,hE,gP);
             if constexpr (Reverse && std::is_same_v<Num,Dual<float>>) {
-                k_g1_site_dW1<private_cols><<<dim3((SiteShape<K>::D+7)/8,(b.N+15)/16),128>>>(
+                k_g1_site_dW1<private_cols><<<dim3((SiteShape<K,Extra>::D+7)/8,(b.N+15)/16),128>>>(
                     b.N,b.atom_sp,tape,gP+cfg.off.W1);
             }
         };
-        if (cfg.overlap_bank) {
+        if constexpr (Extra || J != 16) launch(std::integral_constant<int,0>{});
+        else if (cfg.overlap_bank) {
             k_g1_site_dense<Num,Reverse,K,false,0,true><<<(b.N+3)/4,128>>>(
                 cfg,b.N,b.atom_sp,b.atom_fr,P,tape,hE,gP);
             if constexpr (Reverse && std::is_same_v<Num,Dual<float>>)
@@ -3166,7 +3225,8 @@ public:
             !((ver == 3 && std::memcmp(magic, "LOUPFV3", 8) == 0) ||
               (ver == 4 && std::memcmp(magic, "LOUPFV4", 8) == 0) ||
               (ver == 5 && std::memcmp(magic, "LOUPFV5", 8) == 0) ||
-              (ver == 6 && std::memcmp(magic, "LOUPFV6", 8) == 0)))
+              (ver == 6 && std::memcmp(magic, "LOUPFV6", 8) == 0) ||
+              (ver == 7 && std::memcmp(magic, "LOUPFV7", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3175,6 +3235,8 @@ public:
         LoupFConfig lc{};
         if (std::fread(&lc, csz, 1, fp) != 1)
             return close_fail("ckpt: truncated config in " + path);
+        if (ver == 7 && !lc.valid_extra_gaunt())
+            return close_fail("ckpt: invalid cross-radial layout in " + path);
         if (ver == 6 && (lc.overlap_bank != 1 || lc.private_width || lc.H1 != 64))
             return close_fail("ckpt: invalid overlap bank layout in " + path);
         if (ver == 5 && (lc.private_width != 16 || lc.H1 != 64))
@@ -3245,7 +3307,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.overlap_bank ? 6u : cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
+        uint32_t ver = cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u : cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)
                && wr(&cfg, csz, 1);

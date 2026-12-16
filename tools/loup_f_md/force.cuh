@@ -186,8 +186,9 @@ struct Potential {
     Potential(const Checkpoint& ck, const Frame& fr) : c(ck.cfg), N(fr.n) {
         const auto& P = ck.dE; // EMA, not live parameters
         // S1-B P14: k2=4 uses four vector channels, k2=5/6 use five.
-        constexpr int H=SiteShape<4>::H, J=SiteShape<4>::J;
-        const bool warp_site_enabled=c.K1>=4 && c.H1==H && c.H_exp==J;
+        constexpr int H=SiteShape<4>::H;
+        const int J=c.H_exp;
+        const bool warp_site_enabled=warp_site_shape(c);
         const int offset=site_reverse_offset(c.off.total);
         std::vector<float> p;
         const int experts=offset+(c.overlap_bank ? 0 : c.w1_width()*H);
@@ -206,11 +207,11 @@ struct Potential {
                 for (int j=0;j<J;++j)
                     for (int h=0;h<H;++h)
                         p[experts+(s*J+j)*H+h]=p[c.off.W_exp+(s*H+h)*J+j];
-            site.reserve(size_t(N)*(c.K1==4 ? sizeof(SiteTape<float,4>) : sizeof(SiteTape<float,5>)));
+            dispatch_site_tape<float>(c,nullptr,[&](auto* t) { site.reserve(size_t(N)*sizeof(*t)); });
         }
         params.upload(p);
         // Both the warp sites and FP32 check oracle bypass model.init().
-        upload_gaunt_tables(c.K1);
+        upload_gaunt_tables(warp_site_enabled ? c.K1 : 0,c.extra_gaunt);
         loup_f_g1::B2PTm<float> tm;
         unpack_theta_tm(14,p.data()+c.off.theta_tm,tm);
         static_assert(sizeof(tm)==sizeof(loup_f::B2PParamsF32));
@@ -276,10 +277,9 @@ struct Potential {
 
     // Keep the primal tape across the reciprocal pair pass. Null parameter
     // gradients select the input-only reverse; every launch is on the capture stream.
-    template<int K, bool Reverse>
-    void warp_site(cudaStream_t st) {
-        using T = SiteShape<K>;
-        auto* t = reinterpret_cast<SiteTape<float,K>*>(site.p);
+    template<bool Reverse, int K, bool Extra, int J>
+    void warp_site(cudaStream_t st, SiteTape<float,K,Extra,J>* t) {
+        using T = SiteShape<K,Extra>;
         const int groups=(N+3)/4;
         constexpr size_t features=4*(2*T::P+T::D)*sizeof(float), packet=4*20*sizeof(float);
         auto dense = [&](auto width) {
@@ -287,7 +287,8 @@ struct Potential {
                 c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr);
         };
         auto launch_dense = [&] {
-            if (c.overlap_bank)
+            if constexpr (Extra || J != 16) dense(std::integral_constant<int,0>{});
+            else if (c.overlap_bank)
                 k_g1_site_dense<float,Reverse,K,Reverse,0,false,true><<<groups,128,0,st>>>(
                     c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr,
                     active.p, Reverse ? bank_transpose.p : bank_in.p);
@@ -325,8 +326,7 @@ struct Potential {
         if (!site.p)
             k_g1_s1_atom_fwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,
                                                           env.p,nullptr,nullptr,x.p,w.p,e1.p);
-        else if (c.K1==4) warp_site<4,false>(st);
-        else warp_site<5,false>(st);
+        else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<false>(st,t); });
         auto stage2 = [&](auto mode) {
             loup_f::k_b2p_simt<14,decltype(mode)::value,false,8,true><<<(N+31)/32,256,0,st>>>(
                 N,S,float(c.rc2),0,row,col,nullptr,nullptr,nullptr,nullptr,x.p,w.p,e2.p,f2.p,b.p,wbar.p,W.p,g2);
@@ -336,8 +336,7 @@ struct Potential {
         if (!site.p)
             k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,
                                                           ones.p,b.p,wbar.p,grad.p,nullptr);
-        else if (c.K1==4) warp_site<4,true>(st);
-        else warp_site<5,true>(st);
+        else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<true>(st,t); });
         loup_f::k_s1_dual_bwd<1,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                             nullptr,nullptr,f1.p,W.p,g1);
         finish_force<<<blocks,128,0,st>>>(N,e1.p,e2.p,f1.p,f2.p,e0,energy.p,forces.p);

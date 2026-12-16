@@ -26,7 +26,7 @@ for workload, whole-call measurements and FP32 run-to-run variation.
 
 | Mode | Invocation | Behaviour |
 |---|---|---|
-| Gradcheck | `--gradcheck` (FP64 binary, no other flags) | 8-case FP64 FD/O(3)/Newton-III suite including shifted ZBL, private columns and the overlap bank, plus production-width FP32 vs FP64 gradients |
+| Gradcheck | `--gradcheck` (FP64 binary, no other flags) | 10-case FP64 FD/O(3)/Newton-III suite including shifted ZBL, private columns, overlap bank, cross-radial features and wider readout, plus production-width FP32 vs FP64 gradients |
 | Selftest | `--selftest` (no other flags) | Targeted regressions: CLI strictness, extxyz malformed/unwrapped, exactly-once weighting, swapped head/species-order transfer, freeze-S1 identity + live updates, NaN-metric rejection |
 | Smoke | `--smoke` | **Only** mode using synthetic data. Trains, checkpoint reload parity, Gate0A parity, Stage-B freeze/clone sub-test. Default save paths `smoke_test.loupf`/`smoke_best.loupf` are refused if they already exist (pass explicit new paths to override) |
 | Fresh train | `--train-head …` (+ optional `--valid-head/--test-head`) | Dataset-defined vocab; standardization + per-head e0 fitted on train; scale = `--scale` or train force RMS |
@@ -65,14 +65,25 @@ Architecture/geometry (rejected with `--load-ckpt`; `--scale` also rejected with
 --k2 1..6          --H1 1..64           --H-exp N             --freeze-s1 {0,1}
 --private-width {0,16}
 --overlap-bank {0,1}
+--extra-gaunt {0,1}
 ```
 
 Kernel-array bounds behind `--H1`/`--k2`: the S1 atom kernels use local arrays `h1[64]`,
 `dh1_pre[64]`, `hat_h1[64]` (⇒ `H1 ≤ 64`) and projection arrays `V1[3][6]`, `Q1[5][6]`, `O1[7][6]`
 (⇒ `k2 ≤ 6`).
 
-`--private-width 0` (default) shares the first weight matrix `W1` across all
-species. Biases and the subsequent `--H-exp` branch are already element-specific.
+With default flags `--private-width 0 --overlap-bank 0 --extra-gaunt 0`,
+the first weight matrix `W1` is shared across all species. Biases and the
+subsequent `--H-exp` branch are already element-specific.
+
+`--extra-gaunt 1` requires S1-B, `--k2 5` or `6` and shared `W1`. It adds
+nine cubic scalar features formed from the higher radial channels of the
+vector and quadrupole projections, not nine neurons. This changes the
+input dimension from 55 to 64 and requires LOUPFV7. In contrast,
+`--H-exp 32` doubles the width of the existing dense residual readout
+without changing the local inputs. Both choices have native warp paths
+for P14 with `--H1 64` and can be used together. Trunk transfer requires
+matching feature and readout dimensions.
 `--private-width 16` requires `--H1 64`: evaluate 48 common columns and the
 central element's 16 private columns. No learned gate, neighbor routing, or
 competition between atoms. The optimizer fits the shared matrix and each
@@ -166,7 +177,7 @@ replay file in Stage B. Use `--head-weight teacher=0.0375` once. The 12 compress
 frames carry their own multiplier, giving effective weight 0.001. Keep these
 out of the DFT head and every validation set.
 
-Transfer semantics (`init_trunk_from_ckpt`, LOUPFV3/V4/V5/V6):
+Transfer semantics (`init_trunk_from_ckpt`, LOUPFV3–V7):
 - A shared source plus `--overlap-bank 1` clones both copies and learns
   routes once. V6-to-V6 transfers copy both matrices and remap masks by
   atomic number (new Z: majority copy). No recalibration on these transfers
