@@ -2,9 +2,9 @@
 """Portable Gate-1 data preparation: teacher screen subsamples, DFT label
 conversion to ASE extxyz, and geometry-overlap verification.
 
-Stdlib only. No model/engine imports. All paths come from the CLI — this
-script contains no machine-specific paths and writes no data into the repo
-unless --outdir points there (point it at scratch/NFS instead).
+Only sto-contacts requires NumPy, ASE and the native LoupMD engine. Other
+commands use the standard library only. All paths come from the CLI;
+point outputs at scratch/NFS.
 
 Subcommands:
   screen   Deterministic evenly-spaced subsample of an existing train/valid
@@ -17,6 +17,10 @@ Subcommands:
            train = train_ft, valid = train_ev (test sets never included), and the
            optional Round-1 batch as valid_r1. Stress: _JSON 3x3 -> Voigt
            (xx, yy, zz, yz, xz, xy), ASE sign convention as labelled.
+  sto-contacts
+           Compress the nearest O-O pair on every fifth frozen QE train_ft
+           frame. Label all 12 with the pinned MH-1 omat_pbe bundle, for
+           --train-head teacher=FILE --head-weight teacher=0.0375.
   nb-dft   Convert LoupDFT-labelled NaNbOCl4 frames: keep only frames with
            the requested natoms and exact species set, dedupe by pool_id and
            geometry hash, optionally exclude geometries present in a teacher
@@ -300,6 +304,82 @@ def _file_sha256(path):
     return h.hexdigest()
 
 
+def _sto_contact(frame, radius):
+    """Compress about the minimum-image midpoint, retaining each site's image."""
+    import numpy as np
+    from ase.geometry import find_mic
+
+    cell = np.fromstring(frame["kv"]["Lattice"], sep=" ").reshape(3, 3)
+    pos = np.array(frame["pos"])
+    oxygen = np.flatnonzero(np.array(frame["species"]) == "O")
+    left, right = np.triu_indices(len(oxygen), k=1)
+    left, right = oxygen[left], oxygen[right]
+    delta = pos[right] - pos[left]
+    vectors, lengths = find_mic(delta, cell, pbc=True)
+    k = lengths.argmin()
+    i, j = left[k], right[k]
+    unit = vectors[k] / lengths[k]
+    shift = np.rint((vectors[k] - delta[k]) @ np.linalg.inv(cell)).astype(int)
+    image = shift @ cell
+    midpoint = (pos[i] + pos[j] + image) * 0.5
+    pos[i] = midpoint - 0.5 * radius * unit
+    pos[j] = midpoint + 0.5 * radius * unit - image
+    return cell, pos, i, j, unit
+
+
+def cmd_sto_contacts(a):
+    # Pin the entire train_ft split (including order) and the head-specific
+    # MH-1 omat_pbe export for O, Ti, Sr. Never export or resolve a model label.
+    train_sha = "6196a97716a68b33c737f7f533a5604b7d90f6c855a6960ac55e7d2834058193"
+    bundle_sha = "216042fbe387adab8580e36ddff6f6ed89b3ac2c7d517a3428217597f5b69522"
+    if os.path.lexists(a.output):
+        raise SystemExit(f"sto-contacts: refusing to overwrite {a.output}")
+    if _file_sha256(a.train) != train_sha:
+        raise SystemExit(f"sto-contacts: expected 60-frame QE train_ft SHA-256 {train_sha}")
+    if _file_sha256(a.bundle) != bundle_sha:
+        raise SystemExit(f"sto-contacts: expected MH-1 omat_pbe bundle SHA-256 {bundle_sha}")
+
+    import numpy as np
+    from ase.data import atomic_numbers
+    import loupmd
+
+    def fmt(values):
+        return " ".join(f"{v:.17g}" for v in values)
+
+    engine = loupmd.LoupEngine(a.bundle)
+    # The trainer multiplies this once by the shared teacher head weight.
+    weight = 0.001 / 0.0375
+    lines, outward = [], []
+    for index, frame in enumerate(read_frames(a.train)):
+        if index % 5:
+            continue
+        radius = (1.05, 1.30, 1.55)[(index // 5) % 3]
+        cell, pos, i, j, unit = _sto_contact(frame, radius)
+        species = frame["species"]
+        engine.set_system([atomic_numbers[s] for s in species], skin=0.5)
+        energy, forces, stress = engine.evaluate(pos, cell, compute_stress=True)
+        if not (np.isfinite(energy) and np.isfinite(forces).all() and np.isfinite(stress).all()):
+            raise SystemExit(f"sto-contacts: nonfinite teacher labels at train frame {index}")
+        outward.append(0.5 * (forces[j] - forces[i]) @ unit)
+        if outward[-1] <= 0:
+            raise SystemExit(f"sto-contacts: non-repulsive O-O pair at train frame {index}")
+
+        # New headers and atom rows: no QE labels, no core subtraction or offsets.
+        lines.append(str(len(species)))
+        lines.append(
+            f'Lattice="{fmt(cell.ravel())}" Properties=species:S:1:pos:R:3:forces:R:3 '
+            f'energy={energy:.17g} stress="{fmt(voigt_from_3x3(stress))}" '
+            f'source=mh1-omat teacher_head=omat_pbe teacher_bundle_sha256={bundle_sha} '
+            f'split=train parent_frame={index} parent_id={frame["kv"]["frame_id"]} '
+            f'OO_i={i} OO_j={j} target_A={radius} pbc="T T T" weight={weight:.17g}')
+        lines.extend(f"{s} {fmt(p)} {fmt(f)}" for s, p, f in zip(species, pos, forces))
+
+    with open(a.output, "x", newline="\n") as fh:
+        fh.write("\n".join(lines) + "\n")
+    print(f"sto-contacts: {len(outward)} frames, min outward force {min(outward):.9g} eV/A, "
+          f"sha256={_file_sha256(a.output)} -> {a.output}")
+
+
 def _bin_quotas(total, nbins):
     base, rem = divmod(total, nbins)
     return [base + (1 if i < rem else 0) for i in range(nbins)]
@@ -489,6 +569,13 @@ def main(argv=None):
                    help="comma list; default train_ev only — test sets stay untouched unless explicitly requested")
     p.add_argument("--outdir", required=True)
     p.set_defaults(fn=cmd_sto_qe)
+
+    p = sub.add_parser("sto-contacts", help="native MH-1 omat_pbe O-O contact replay for STO")
+    p.add_argument("--train", required=True, help="frozen 60-frame QE train_ft train.xyz")
+    p.add_argument("--bundle", required=True, help="pinned MH-1 omat_pbe O/Ti/Sr .loup")
+    p.add_argument("--output", required=True, help="new XYZ for --train-head teacher=FILE "
+                   "--head-weight teacher=0.0375")
+    p.set_defaults(fn=cmd_sto_contacts)
 
     p = sub.add_parser("nb-dft")
     p.add_argument("--input", action="append", required=True, help="labelled extxyz (repeatable)")

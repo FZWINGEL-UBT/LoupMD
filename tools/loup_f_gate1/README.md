@@ -125,6 +125,21 @@ loup_f_train --train-head dft=<DFT_TRAIN.xyz> --train-head teacher=<TEACHER_TRAI
              --init-trunk stageA.loupf --init-head dft=teacher --epochs <N> <arch flags>
 ```
 
+For the [SrTiO₃ contact experiment](../../docs/loup_f/PRETRAINING_LONG.md#specialist-transfer),
+generate a separate teacher file from the pinned 60-frame QE **training** split.
+Run under the GPU guard with ASE, NumPy, `loupmd` and the native `LOUP_LIB`:
+
+```bash
+python3 prepare_gate1_data.py sto-contacts --train "$qe/train.xyz" \
+    --bundle "$references/bounded/mh1-omat-stock.loup" --output "$out/contacts.xyz"
+```
+
+This accepts only the experiment's native MH-1 `omat_pbe` export and a new output
+path. Add `--train-head "teacher=$out/contacts.xyz"` **after** the existing hot
+replay file in Stage B. Use `--head-weight teacher=0.0375` once. The 12 compressed
+frames carry their own multiplier, giving effective weight 0.001. Keep these
+out of the DFT head and every validation set.
+
 Transfer semantics (`init_trunk_from_ckpt`, LOUPFV3/V4):
 - Species matched **by Z** (lmax must agree), heads matched **by exact name**; a head that exists
   only in the target (e.g. `dft`) keeps its fresh init **unless** `--init-head dft=teacher` clones
