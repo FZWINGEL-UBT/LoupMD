@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.12 — 2026-12-16
+
+- **Host-wavefront moving MD scaling (`131M–155.9M` atoms on single 16–20 GB GPUs):**
+  - Fixed a VRAM collision in `loup_tiled_set_state` / `loup_tiled_run` (`src/engine.cu`): `tiled_set_state_impl` now calls `h->free_system()` before allocating `TiledMD` GPU buffers (with rollback on OOM), `tiled_run_impl` frees stale tiled workspace and resets `md->receivers = 0` when VRAM is tight before allocating Langevin `rnd_vel`/`rnd_pos`, and `evaluate_tiled_impl` releases unused `h->tiled_md` on host calls.
+  - Updated `TiledEngine` (`loupmd/tiled_engine.py`) so `_push()` passes the user-requested `receivers` cap (`0` when auto) instead of the pre-`TiledMD` `evaluate()` cap, `run()` falls back seamlessly to the host integrator if GPU-resident `TiledMD` OOMs at step 0 while keeping host-wavefront GPU force evaluation, and the host Langevin step updates in-place to minimize transient host RAM at `100M+` atoms.
+  - **Measured single-GPU moving 300 K MD (`OMAT-0-M`, `SrTiO3`):** `155,889,360` atoms on RTX 4000 Ada 20 GB (`16.95 GiB` VRAM, `185.79 GiB` RSS, `4.813 µs/at`) and `130,990,365` atoms on RTX A4000 16 GB (`13.94 GiB` VRAM, `148.59 GiB` RSS, `4.269 µs/at`), up `13.3×–15.8×` from `9.84M`.
+
 ## 0.0.11 — 2026-12-15
 
 - **Foundation-model High-Precision MD speedups (strict 3× FP32-vs-FP64 gate, default ON):**
