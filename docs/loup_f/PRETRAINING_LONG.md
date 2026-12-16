@@ -649,6 +649,81 @@ error `(|e|²−(e·u)²)/2`. Thus the parallel and twice the transverse MSE
 sum to three times the Cartesian MSE. Splits by coverage and by hash vs
 enriched draw are diagnostics, not alternative promotion targets.
 
+### Matched results: keep the original shared K5 as the reference
+
+**Do not scale any candidate.** None improved target RMSE on all three
+seeds; every target MAE point estimate was worse than control. Every
+adjusted upper RMSE bound was positive. The lowest target RMSE alone would
+have selected the combined variant and missed a low-force regression.
+
+Force errors in meV/Å, pooled final EMAs. Low columns use general atoms
+only (32,238 MatPES / 1,108 OMat24). Last column is 40-atom Verlet passes.
+
+| Arm | Target RMSE | Δ vs control [95%] | Target MAE | Low MatPES | Low OMat24 | Small NVE |
+|---|---:|---:|---:|---:|---:|---:|
+| Control | 612.64 | — | 396.44 | 193.42 | 145.79 | 1/3 |
+| Balanced | 613.84 | +1.20 [−20.66, +21.78] | 399.31 | 194.73 | 145.40 | 3/3 |
+| Chemical | 611.19 | −1.45 [−26.47, +21.45] | 397.13 | 195.37 | 147.38 | 2/3 |
+| Axial | 620.05 | +7.41 [−14.10, +27.66] | 399.65 | 193.11 | 145.08 | 0/3 |
+| Both | 607.96 | −4.68 [−33.39, +22.44] | 398.18 | 194.72 | 147.45 | 1/3 |
+
+- Only axial passed the low-force protection rule. Balanced raised MatPES
+  low RMSE and both heads' low MAE. Combined raised OMat24 low MAE by
+  1.79 [0.47, 3.14]. General RMSE for MatPES / OMat24 was 218.04 / 289.32
+  for control, 219.44 / 289.27 for balanced, 220.31 / 290.33 for both.
+- Against **balanced**, target ΔRMSE was −2.65 [−24.19, +19.87] for
+  chemical, +6.21 [−6.06, +19.60] for axial and −5.88 [−25.52, +13.94]
+  for both. Against control the combined variant changed RMSE by −11.23,
+  −13.73 and +10.55 by seed. The 960 hash draws got **worse** (+4.54);
+  the 64 enriched formulas drove the pooled decrease (−66.52). Neither
+  subgroup interval excludes zero. On the 910 newly covered endpoints
+  balanced was +18.14 [−7.24, +44.45], not a demonstrated transfer gain.
+- [Directional diagnostics](context_components.csv): control parallel /
+  transverse RMSE 809.66 / 484.99. Against balanced, axial reduced
+  transverse error by 4.70 [0.55, 8.95] but increased parallel error by
+  19.16 [−7.83, +48.13]. These are exploratory, unadjusted contrasts.
+- [Frozen interventions](context_knockout.csv): on separate copies, turn
+  off chemical modulation or zero just the two axial coefficients. Use
+  the same A4000 executable for both sides, no refit. Full-model target
+  scores match the original inference within 0.00004 meV/Å. Disabling
+  chemistry raises pooled target RMSE by 93.92 (chemical) or 99.05 (both).
+  Disabling axial changes it by just +0.013 (axial) or −0.003 (both);
+  corresponding RMS changes to the forces themselves are 1.38 and 0.67.
+  The fits use the chemical gate but can learn around its absence when
+  retrained. The extra directional path has very little direct leverage;
+  the differences between entire retrainings are not its isolated effect.
+- On the **reused** OMat24 stress panel's 56 sub-Å non-H endpoints
+  (28 formulas), control / balanced / chemical / axial / both give
+  3038 / 3216 / 3009 / 3047 / 3338. No general short-range claim.
+  The older strict prototype OMat24 slice has only 16 parents, 11 after
+  the peak ≤50 filter. Neither is a fresh confirmation.
+
+[15 fits](context_fits.csv) · [120 native E/F/S scores and hashes](context_native.csv)
+· [force scores](context_force.csv) · [paired intervals](context_paired.csv)
+· [decisions](context_decision.csv) · [frames](context_frames.csv)
+· [elements](context_elements.csv) · [element contrasts](context_elements_paired.csv).
+The train-only timer spans 3.85–4.00 s/epoch on Ada, 4.82–4.90 s on
+Ampere. Context arms were within 0.7% of balanced on each host. These
+are observed training costs, not a speedup or an MD benchmark.
+
+### Numerical and integration gates
+
+[64/65 checks passed](context_checks.csv), including all 39 for the
+context architectures. Balanced seed 44 at 0.8 Å failed FP32 stress parity
+(2.8491e−7 vs 2.8151e−7 eV/Å³). Its reported FD status includes that
+failure; the separate directional force and strain residuals are within
+their FD bounds. No threshold was relaxed. Both O(3) transforms passed on
+all checks; max absolute mean signed force difference 1.263e−6 eV/Å.
+
+[45 trajectories](context_nve.csv): MatPES SrTiO₃, 300 K initial
+velocities (seed 42), 10 ps, 1 fs per outer step, max absolute energy
+excursion ≤0.02 meV/atom. All 15 large (5,000-atom) Verlet runs passed,
+worst 0.00781421. Just 7/15 small Verlet runs passed. Even the best count
+(balanced) came within 0.000103 of the limit in one seed. All 15 small
+4MN runs passed, worst 0.00066017, at **five** fresh force evaluations per
+step. That is not a Verlet pass. The original model remains a comparator,
+not a qualified deployment. The bank remains experimental and off.
+
 ## Prototype-disjoint evaluation
 
 This is a **structural**, not formula-disjoint, challenge. [Generate the parent labels](../../tools/loup_f_gate1/prepare_prototype_parents.py) then [build both panels](../../tools/loup_f_gate1/prepare_prototype.py), including the sibling geometries, the new reserve and both prior challenges in the exclusion set. No tuning on this set. [Audit](qualification_proto_audit.csv): 432,917 historical rows; zero shared IDs, parents, accepted prototype keys or near-neighbor profiles under the following test.
