@@ -170,7 +170,7 @@ CSV untouched.
 make bin/loup_f_forces ARCH=sm_89
 python compare_forces.py valid.xyz ema.csv --loup-f final.loupf --head matpes
 python compare_forces.py valid.xyz mace.csv --mace matpes-pbe --head default --bundles reference.loup
-python compare_forces.py valid.xyz ema.csv
+python compare_forces.py valid.xyz ema.csv --by-element
 ```
 
 Loup-F uses the checkpoint's FP32 EMA residual **plus its stored core force**.
@@ -196,6 +196,12 @@ The CSV uses zero-based frame and atom indices, Z and reference/predicted
 Cartesian forces in eV/Å. Rescoring checks the XYZ digest, order, elements,
 references and finite values. All components are pooled without filtering.
 Errors are prediction minus reference (meV/Å); percentiles use absolute errors.
+`--by-element` adds the same statistics separately for each element present,
+keyed by chemical symbol. Check atom counts before comparing rare elements.
+`signed_along_ref_sign_meV_A` averages each component error times the sign
+of its reference, including zero contributions at zero reference. A negative
+value indicates net underprediction along those directions; unlike the ordinary
+signed mean it need not cancel between opposite forces.
 `relative_RMS` is the error L2 norm divided by the reference L2 norm
 (`undefined` at zero). Bins use the reference atom force norm in eV/Å.
 `SSE_share` is a fraction of total squared error; the worst 1% of frames

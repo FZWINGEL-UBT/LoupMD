@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+from ase.data import chemical_symbols
 from ase.io import iread
 from ase.io.extxyz import key_val_str_to_dict
 
@@ -44,12 +45,13 @@ def statistics(ref, err):
     return dict(n_atoms=len(err), count_components=err.size, SSE_eV2=sse,
                 MAE_meV_A=1000 * absolute.mean(), RMSE_meV_A=1000 * np.sqrt(sse / err.size),
                 signed_mean_meV_A=1000 * err.mean(),
+                signed_along_ref_sign_meV_A=1000 * np.einsum('ij,ij->', err, np.sign(ref)) / err.size,
                 relative_RMS=np.sqrt(sse / norm) if norm else 'undefined',
                 worst_component_meV_A=1000 * absolute.max(),
                 **{f'p{q}_meV_A': 1000 * v for q, v in zip((50, 90, 95, 99), np.percentile(absolute, (50, 90, 95, 99)))})
 
 
-def score(path, frames, xyz_sha, head, expected_sha):
+def score(path, frames, xyz_sha, head, expected_sha, *, by_element=False):
     meta = {}
     n = sum(map(len, frames))
     values = np.empty((n, 6))
@@ -97,8 +99,20 @@ def score(path, frames, xyz_sha, head, expected_sha):
     per_frame = np.add.reduceat(np.sum(err * err, axis=1), starts)
     worst = (len(frames) + 99) // 100  # six on each 512-frame split
     share = np.sort(per_frame)[-worst:].sum() / total if total else 0.
-    return dict(identity=meta, pred_sha256=sha256(path), n_frames=len(frames), n_atoms=n,
-                overall=overall, norm_bins=bins, frame_pooling=dict(worst1pct_frames=worst, worst1pct_SSE_share=share))
+    report = dict(identity=meta, pred_sha256=sha256(path), n_frames=len(frames), n_atoms=n,
+                  overall=overall, norm_bins=bins, frame_pooling=dict(worst1pct_frames=worst, worst1pct_SSE_share=share))
+    if by_element:
+        # Group once by atomic number, not by the model's local species order.
+        numbers = np.concatenate([atoms.numbers for atoms in frames])
+        order = np.argsort(numbers, kind='stable')
+        counts = np.bincount(numbers)
+        offsets = np.cumsum(counts)
+        elements = {}
+        for z in np.flatnonzero(counts):
+            indices = order[offsets[z] - counts[z]:offsets[z]]
+            elements[chemical_symbols[z]] = dict(Z=int(z), **statistics(ref[indices], err[indices]))
+        report['by_element'] = elements
+    return report
 
 
 def mace(args, frames, out):
@@ -152,6 +166,7 @@ def main():
     parser.add_argument('xyz', type=Path)
     parser.add_argument('csv', type=Path, help='existing predictions, or destination when producing them')
     parser.add_argument('--head')
+    parser.add_argument('--by-element', action='store_true', help='also score each chemical element separately')
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--loup-f', type=Path, metavar='CHECKPOINT')
     source.add_argument('--mace', metavar='LABEL', help='LoupMD model label or source checkpoint SHA-256')
@@ -166,7 +181,8 @@ def main():
         parser.error('empty validation data or frame')
     digest = sha256(a.xyz)
     if not (a.loup_f or a.mace):
-        report = json.dumps(score(a.csv, frames, digest, a.head, a.sha256), indent=2, allow_nan=False)
+        report = json.dumps(score(a.csv, frames, digest, a.head, a.sha256, by_element=a.by_element),
+                            indent=2, allow_nan=False)
     else:
         if not a.head or not re.fullmatch(r'\S+', a.head):
             parser.error('prediction requires --head NAME')
@@ -186,7 +202,8 @@ def main():
                     subprocess.run([exe, a.loup_f, a.head, a.xyz], stdout=f, check=True)
                 else:
                     mace(a, frames, f)
-            report = json.dumps(score(path, frames, digest, a.head, a.sha256), indent=2, allow_nan=False)
+            report = json.dumps(score(path, frames, digest, a.head, a.sha256, by_element=a.by_element),
+                                indent=2, allow_nan=False)
             path.replace(a.csv)
     print(report)
 
