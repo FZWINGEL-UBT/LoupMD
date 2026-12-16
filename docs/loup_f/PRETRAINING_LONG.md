@@ -1,6 +1,91 @@
 # Loup-F: pretraining and checkpoint choice
 
+**120-epoch result:** [full-data training](#full-data-120-epoch-pretraining) improves general OMat24 and low-force MatPES, but not the rare-contact tail at epoch 120. It exposes a Kr–F coverage gap and still misses the 1 fs gate.
+
 **Current choice:** keep [robust K5](#harder-omat24-training-geometries) as the materials reference and joint 24 as the transfer control. The [48 + 16 element split](#fixed-element-experts) is the best of these fits for the new OMat24 formulas, **not** a universal replacement. [Novel prototypes](#prototype-disjoint-evaluation) expose much larger errors than the formula panels. [Molecular transfer](#molecule-disjoint-evaluation) fails on unseen families. See also the [1 fs energy tests](../../tools/loup_f_md/README.md) and [full-step throughput](TRAINING_THROUGHPUT.md).
+
+## Full-data 120-epoch pretraining
+
+**Question:** does the 24-epoch screen underestimate what the shared model can learn? Run the same 222,077-parameter, 83-element K5 chemistry model with the shifted repulsive core and separate [MatPES PBE](https://arxiv.org/abs/2503.04070) and [OMat24](https://arxiv.org/abs/2410.12771) DFT heads. No new architecture, hidden-width change, teacher, force clipping or change to MD. This is a longer fit requested despite the earlier joint gate failures, not permission to deploy.
+
+Each of three fresh seeds (42–44) gets **all** 131,072 MatPES and 135,636 OMat24 structures each epoch, including the 4,096 and 468 appended high-force examples. No subsampling, replay or new loss weights. At batch 64 the last partial batch has 20 frames. Each fit makes 4,168 updates per epoch, 500,160 total and 32,004,960 frame presentations. The native FP32 trainer uses blocked SOAP and the same learning-rate endpoints stretched over 120 epochs. The three seeds are independent fits, not a distributed fit or prediction ensemble.
+
+Selection uses the lowest pooled force-component RMSE on the **existing** 512 + 512 development structures, at epoch 1 and every sixth epoch thereafter. `best` is that EMA, `final` is epoch 120, `early` is the best available through epoch 24 **within the same schedule**. `expanded` is the earlier 24-epoch winner on rare sites. It has a different schedule, the first append only and 262,144 random presentations per epoch, so its difference is not attributable to epochs alone. Report the same three seeds for every comparison, without selecting on held-out panels or trajectories.
+
+### New evaluation panel
+
+[Manifest](long120_blind.csv) from the offline eligibility pools, sealed before evaluating any of these checkpoints. In order of SHA-256 salted by `loup-f-long120-eval-v1:` (reduced formula, UID, then source offset to break ties):
+
+- 2,048 general OMat24 validation structures, then 1,024 more enriched for exact rare compressed non-H contacts, peak ≤150 eV/Å. All 3,072 formulas are new. The latter contain 2,529 distinct high-force sites under the [previous mask](#evaluation-boundaries); these are deliberately difficult and **not** a general RMSE estimate.
+- 512 MatPES PBE structures with peak reference force norm ≤1 eV/Å. **New parents and geometries, seen compositions**. This is not a new composition test. Report low sites (<0.5 eV/Å) separately. Neither upstream test split was accessed.
+- No matches by ID, parent or the recorded geometry fingerprints against prior history. The `balance` and `context` panels are reused regression sets. No claim of unseen prototypes, independent molecular coverage or a leaderboard score.
+
+Forces are Cartesian components in meV/Å. Pool squared or absolute errors over components, sites and three fixed fits, never predictions. Signed differences are candidate minus comparator. Paired 95% intervals resample formulas 10,000 times (seed 20261216) and do not capture training-seed uncertainty. No interval below ten formulas. Only the general OMat24 panel measures broad OMat24 error here.
+
+### Fit and checkpoint choice
+
+| Seed | Selected epoch | Train F at 24 → selected → 120 | Development F at 24 → selected → 120 | Development S at selected → 120 | Train s/epoch |
+|---|---:|---|---|---|---:|
+| 42 | 42 | 290.13 → 270.96 → 245.24 | 318.01 → 311.48 → 327.56 | 32.878 → 53.130 | 4.019 |
+| 43 | 48 | 293.68 → 265.38 → 243.60 | 316.78 → 307.14 → 317.21 | 26.984 → 50.951 | 3.946 |
+| 44 | 30 | 301.65 → 279.27 → 242.83 | 316.77 → 311.67 → 326.68 | 31.169 → 49.864 | 4.062 |
+
+Training and development use the EMA. Force F in meV/Å per component, stress S in meV/Å³ over six components. Train-only timing is from three RTX 4000 Ada workstations; elapsed training-loop times including evaluations were 538–552 seconds. All three `early` minima are at epoch 24. From the selected checkpoint to the end, training force errors **fall** while development force and stress errors **rise** in all three runs. Development energy error still falls. The divergence is consistent with overfitting force labels; it is not evidence that the final weights are universally worse or that the architecture is at its theoretical limit.
+
+### Does longer fitting generalize?
+
+| Evaluation subset | Sites | Expanded 24 | Within-run 24 | Selected | Final 120 | Selected − within-run 24 [95%] |
+|---|---:|---:|---:|---:|---:|---:|
+| New OMat24 general | 27,755 | 279.91 | 286.45 | 278.99 | 268.10 | -7.47 [-9.07, -5.71] |
+| New OMat24, low sites | 2,060 | 150.65 | 151.50 | 147.37 | 141.13 | -4.13 [-5.85, -2.49] |
+| New OMat24, sites ≥5 eV/Å | 5,387 | 409.66 | 420.76 | 410.68 | 401.65 | -10.09 [-15.18, -4.76] |
+| New OMat24, exact enriched sites | 2,529 | 515.66 | 528.35 | 514.07 | 526.27 | -14.28 [-24.17, -4.48] |
+| New MatPES low-force frames, all sites | 10,626 | 191.11 | 195.92 | 191.14 | 181.69 | -4.77 [-8.71, -0.61] |
+| New MatPES, low sites | 9,751 | 189.94 | 193.64 | 189.21 | 179.78 | -4.43 [-8.53, +0.08] |
+| Balance OMat24 general | 14,082 | 290.31 | 298.34 | 290.60 | 279.50 | -7.74 [-10.59, -4.95] |
+| Balance OMat24 exact | 2,508 | 535.78 | 553.27 | 541.61 | 553.08 | -11.67 [-18.83, -3.67] |
+| Balance MatPES low sites | 18,915 | 172.45 | 178.47 | 173.33 | 164.02 | -5.14 [-8.30, -1.95] |
+| Context MatPES general | 37,016 | 218.45 | 225.81 | 228.11 | 247.55 | +2.30 [-5.73, +13.14] |
+
+- From epoch 24 to 120 in the **same fits**, general OMat24 improves by 18.35 meV/Å (6.4%; paired interval for the difference −21.03 to −15.34), in every seed and 1,742 of 2,048 formulas. MAE falls from 187.92 to 172.33. Against the previous separately trained `expanded` comparator the improvement is smaller: −11.81 [−14.19, −9.38]. High-force sites (norm ≥5 eV/Å) contribute 43.6% of the final squared error on this general panel.
+- MatPES low sites on the 512 new geometries also improve in all three fits: −13.86 [−18.42, −8.99] from epoch 24 to 120. **Not** a universal MatPES gain: the older context panel deteriorates. The selected checkpoints do not reliably improve over `expanded` on either new general OMat24 or new MatPES low sites.
+- The 2,529 exact high sites improve at the validation minimum, but not convincingly at the end: −2.08 [−21.21, +18.19] final vs epoch 24. General accuracy improves well past the pooled validation minimum; the hardest rare contacts do not show the same effect. Keep the validation selection rule and report both checkpoints, not the best per eval set.
+
+### Why does development RMSE rise?
+
+[Per-frame errors](long120_development.csv) on both development heads and the older general MatPES panel show a concentrated failure. With seeds pooled, MatPES development RMSE rises 334.18 → 359.16 from epoch 24 to 120, yet MAE falls 178.47 → 165.41 and 398/512 structures improve. One six-atom KrF₂ frame (`matpes-20240214_558928_4`) rises from 1,723 to 6,117 meV/Å. Removing that one frame *only as an influence diagnostic* reverses the RMSE trend to 330.52 → 311.76. On the separate context panel, `mp-30011` and `mp-30010` (KrSbF₇ and KrAsF₇) also deteriorate sharply; without them the trend is 222.45 → 206.15 instead of 225.81 → 247.55. All three are kept in every headline metric. The new panel has no Kr and cannot detect this failure.
+
+The [training support census](long120_support.csv) finds just five MatPES frames and one OMat24 frame containing Kr, **all elemental Kr**. Not one of the 266,708 training frames contains both Kr and F. The repeated errors on Kr compounds expose a coverage gap; they do not prove a specific mechanism or that filling that gap alone would fix the force tails. Prioritize genuinely different Kr-containing compounds for training and reserve different parents/formulas for future evaluation.
+
+### No production MD promotion
+
+Same 10 ps, 1 fs Verlet, 300 K initial STO protocol with the MatPES head. Absolute maximum energy excursion in meV/atom, seeds 42 / 43 / 44, ceiling 0.020. The seeds refer to training, not initial velocities.
+
+| EMA | 40 atoms | 5,000 atoms |
+|---|---|---|
+| Selected | 0.02017 / 0.01890 / 0.02149 | 0.00617 / 0.00705 / 0.00760 |
+| Final | 0.01706 / 0.02218 / 0.02323 | 0.00550 / 0.00710 / 0.00596 |
+
+Only 2/6 small-cell runs pass, versus 6/6 large-cell runs. 25/26 numerical probes pass. At the forced 0.8 Å contact, final seed 44 misses the FP32 vs FP64 stress tolerance (2.7173e-7 vs 1.3172e-7 eV/Å³) and the finite-difference check. Both O(3) tests pass. No timestep, tolerance or integrator change to rescue the run.
+
+### Reproduce the long run
+
+Build the [native trainer and force exporter](../../tools/loup_f_gate1/README.md) and prepare the [balanced study inputs](#which-gaps-were-filled) without enabling the replay sampler. `M0` and `O2` refer to the unmodified training XYZs there; `MV` and `OV` are the original 512-frame development files. The [checkpoint and selection table](long120_selection.csv) uses the SHA-256 of the entire native file (live weights plus EMA); evaluate the EMA with `--load-ckpt`, not the live weights or an ensemble. From `tools/loup_f_gate1` for one seed per run:
+
+```bash
+python prepare_long120.py --raw-dir "$RAW" --outdir "$WORK/long120-blind"
+seed=42  # also 43 and 44
+bin/loup_f_train --train-head matpes="$M0" --valid-head matpes="$MV" \
+  --train-head omat24="$O2" --valid-head omat24="$OV" \
+  --head-weight matpes=1 --head-weight omat24=1 --s1-kind 1 --s1-regime 1 \
+  --p-dim 14 --sw-mode 2 --coll 0 --tail-k 0 --tail-rc 5.5 --basis-r2 1 \
+  --warp1 0 --warp2 0 --zbl 2 --rc1 4.2 --rc2 5.2 --H1 64 --H-exp 16 --k2 5 \
+  --message-pass 0 --epochs 120 --batch 64 --eval-every 6 --lr .003 --lr-final .0001 \
+  --ema 0.98 --wE 1 --wF 20 --wS 100 --seed "$seed" --soap-refresh 32 --pair-noise 0.1 \
+  --timing --save-ckpt "$out/final-$seed.loupf" --save-best "$out/best-$seed.loupf"
+```
+
+The `--save-best` path is overwritten on every new validation minimum. To keep the within-run comparator too, archive the file on each `*BEST*` log line through epoch 24 (line-buffer stdout). [Training curve](long120_curves.csv) · [Development reloads](long120_dev.csv) · [New panel assignments](long120_blind.csv) · [Native E/F/stress](long120_native.csv) · [Component errors](long120_force.csv) · [Paired uncertainty](long120_paired.csv) · [Fresh frame losses](long120_frames.csv) · [Numerical probes](long120_checks.csv) · [Trajectories](long120_nve.csv). Native per-head metrics combine strata in each file; do not use the contact-enriched mixture as a general score.
 
 ## Joint K5: one trunk, two DFT heads
 
