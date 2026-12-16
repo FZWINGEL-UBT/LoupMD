@@ -186,7 +186,8 @@ struct Potential {
         std::vector<float> p(P.begin(), P.end());
         for (float v : p) require(std::isfinite(v), "EMA overflows FP32");
         params.upload(p);
-        upload_gaunt_tables();
+        // The FP32 check oracle bypasses model.init(); it needs the effective site width.
+        upload_gaunt_tables(c.K1);
         loup_f_g1::B2PTm<float> tm;
         unpack_theta_tm(14,p.data()+c.off.theta_tm,tm);
         static_assert(sizeof(tm)==sizeof(loup_f::B2PParamsF32));

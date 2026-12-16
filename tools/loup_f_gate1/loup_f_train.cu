@@ -438,8 +438,8 @@ struct GradCheckCase {
 // Compare production-width FP32 gradients against independent generic FP64
 // dispatch. Both models use the same seed, standardization and E/F/stress loss.
 static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
-                                      const std::vector<Frame>& frames) {
-    cfg.k2 = 4; cfg.H1 = 64; cfg.H_exp = 16;
+                                      const std::vector<Frame>& frames, int k2) {
+    cfg.k2 = k2; cfg.H1 = 64; cfg.H_exp = 16;
     std::vector<const Frame*> probe = {&frames[0], &frames[1]};
     // The molecule adds 30 edges per stage. Keep a tail in BOTH lists.
     for (int copies = 1; copies <= 2; ++copies) {
@@ -469,8 +469,12 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     std::vector<float> g32(o.total);
     LFG1_CUDA_CHECK(cudaMemcpy(g64.data(), ref.d_gP, o.total * sizeof(double), cudaMemcpyDeviceToHost));
     LFG1_CUDA_CHECK(cudaMemcpy(g32.data(), fast.d_gP, o.total * sizeof(float), cudaMemcpyDeviceToHost));
-    bool ok = paths == 0x7f && b32.E1 % 32 && b32.E2 % 32;
-    std::printf("[FP32 S1-B Reg1 P14] E1=%d E2=%d paths=0x%x relL2", b32.E1, b32.E2, paths);
+    const bool expect_warp = cfg.s1_kind == 1 && k2 >= 4;
+    bool ok = fast.use_site_warp() == expect_warp && b32.E1 % 32 && b32.E2 % 32;
+    if (cfg.s1_kind == 1) ok &= paths == 0x7f;
+    if (expect_warp) ok &= c.D_in1 == (k2 == 4 ? 50 : 55);
+    std::printf("[FP32 Reg1 P14] kind=%d k2=%d K1=%d warp=%d E1=%d E2=%d paths=0x%x relL2",
+                cfg.s1_kind, k2, c.K1, int(fast.use_site_warp()), b32.E1, b32.E2, paths);
     auto compare = [&](const char* name, int off, int n) {
         double norm = 0., err = 0.;
         for (int i = off; i < off + n; ++i) {
@@ -485,6 +489,11 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     };
     compare("all", 0, o.total);
     compare("mix", o.M_mix1, c.RTOT * G1_N_BASIS1);
+    compare("Pv1", o.Pv1, c.S * c.R1 * c.CG * c.K1);
+    compare("W_xv", o.W_xv, c.S * 2 * c.K1);
+    compare("W1", o.W1, c.D_in1 * c.H1);
+    compare("last-W1", o.W1+(c.D_in1-1)*c.H1, c.H1);
+    compare("W_xq", o.W_xq, c.S * c.K2);
     compare("basis1", o.W_basis1, G1_N_BASIS1 * G1_NB);
     compare("theta", o.theta_tm, c.n_tm);
     compare("basis2", o.W_basis2, 4 * G1_NB);
@@ -834,8 +843,13 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     std::printf("[%s] %-26s FD_F=%.2e FD_W=%.2e FD_P=%.2e(abs=%.1e,%s) ZBL=%.2e N3L=%.2e O3_E=%.2e O3_F=%.2e\n",
                 ok ? "PASS" : "FAIL", tc.name, fd_F_max, fd_W_max, fd_P_max, fd_P_abs, worst_grp.c_str(),
                 fd_zbl_max, n3l_max, o3_E_max, o3_F_max);
-    if (tc.s1_kind == 1 && tc.s1_regime == 1 && tc.p_dim == 14)
-        ok &= check_fp32_edge_gradients(cfg, vocab, frames);
+    if (tc.s1_kind == 1 && tc.s1_regime == 1 && tc.p_dim == 14) {
+        for (int k2 : {3, 4, 5, 6}) ok &= check_fp32_edge_gradients(cfg, vocab, frames, k2);
+        for (int kind : {0, 2}) {
+            cfg.s1_kind = kind;
+            ok &= check_fp32_edge_gradients(cfg, vocab, frames, 5);
+        }
+    }
     batch.free_all();
     return ok;
 }
@@ -2057,7 +2071,7 @@ int main(int argc, char** argv) {
                 model.cfg.scale, model.cfg.freeze_s1, model.cfg.off.total,
                 train_frames.size(), valid_frames.size(), test_frames.size());
     if (model.use_site_warp())
-        std::printf("[S1] FP32 warp dense 50x64x16 (primal + dual, shared by training and EMA evaluation)\n");
+        std::printf("[S1] FP32 warp dense %dx64x16 (primal + dual, shared by training and EMA evaluation)\n", model.cfg.D_in1);
     if (!opt.init_head_map.empty()) {
         std::printf("[Init-Head] explicit clones:");
         for (const auto& kv : opt.init_head_map) std::printf(" %s=%s", kv.first.c_str(), kv.second.c_str());

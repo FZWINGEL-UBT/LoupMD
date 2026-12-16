@@ -206,9 +206,11 @@ rounds up to six of 512.
   a frame with Stage-2 edges, representable 27-shift edges (coords unwrapped by more than one cell
   reject — wrap into the home cell first), and a finite FP16 LUT. `W6/V` mismatch is part of the
   pass criterion (tol 1e-2). Any failure is fatal (exit 1), never a silent skip.
-- FP32 automatically selects warp site kernels for S1-B/P14 (`k2=4`, `H1=64`,
-  `H_exp=16`). Reg1 independently specializes S1-B edges and P14 force/dual
-  pairs. Other shapes retain their generic paths. No extra flags are needed.
+- FP32 automatically selects warp site kernels for S1-B/P14 with `H1=64`,
+  `H_exp=16` and `--k2 4` (50 inputs) or `--k2 5` (55 inputs). The S1-B
+  radial counts cap `--k2 6` at the same widths as 5. Other site shapes and
+  FP64 stay generic. Reg1 specializes S1-B edges and P14 force/dual pairs
+  independently. No extra flags are needed.
 - Two-sided FP32 SOAP schedules small and thin matrices separately, preserving
   the blocked preconditioner. Large Adam fields use tiled updates with one
   cautious count per field.

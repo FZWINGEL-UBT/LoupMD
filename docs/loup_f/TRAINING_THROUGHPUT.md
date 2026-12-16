@@ -7,7 +7,7 @@
 | MatPES | 1.6603 → 0.8145 | 2.0384× | 2.041× / 2.039× | 11.8038 → 6.5695 | 1.7968× |
 | OMat24 | 1.5139 → 0.6971 | 2.1718× | 2.177× / 2.170× | 10.5239 → 5.4273 | 1.9391× |
 
-A is the first-pass winner (B3, `67bbd59`), B the current [native trainer](../../tools/loup_f_gate1/README.md). Each side ran four times, **40 epochs × 128 updates** per run, each ≥3.55 s of training. Speedups are ratios of medians. Final EMA validation force RMSE (meV/Å) varied across repeats: MatPES A 453.65–465.89, B 445.13–459.17; OMat24 A 588.76–614.09, B 589.26–600.67. These short runs do not establish equal convergence.
+A is the first-pass winner (B3, `67bbd59`), B the [native trainer](../../tools/loup_f_gate1/README.md) at `621bf55`. Each side ran four times, **40 epochs × 128 updates** per run, each ≥3.55 s of training. Speedups are ratios of medians. Final EMA validation force RMSE (meV/Å) varied across repeats: MatPES A 453.65–465.89, B 445.13–459.17; OMat24 A 588.76–614.09, B 589.26–600.67. These short runs do not establish equal convergence.
 
 **Earlier comparison, not cumulative.** At 18 epochs, `80ca593` (timer synchronized after its last update) → `67bbd59` took 5.1279 → 1.6633 ms/update for MatPES and 4.2416 → 1.5193 for OMat24, speedups 3.0830× and 2.7919×. Warm calls sped up 2.6294× and 2.4732×. The second pass remeasured `67bbd59` with a longer schedule. Do not multiply the ratios.
 
@@ -32,7 +32,18 @@ This reproduces the workload, not the paired harness. On an idle RTX 4000 Ada, b
 
 SHA-256 prefixes: second-pass source manifests A/B `15b4773fc89b` / `721863177003`, standalone B trainer sm89 `1e4f64a70f71`; MatPES/OMat24 starting checkpoints `2b63a0fcb3f6` / `768646d19689`.
 
-## Where time goes now
+## Wider S1-B sites (`--k2 5`)
+
+Compared with `621bf55`, using the same two-order ABBA procedure and 4,096/64 workload above. At each width both sides loaded the **same trained checkpoint**, not the same weights across widths. For width 4 use the checkpoints above; for width 5 use the corresponding seed-42 direct 128k × 3 controls trained with `--k2 5` (SHA-256 prefixes MatPES `26d295a27f61`, OMat24 `556d30325c94`). The checkpoint supplies the width at load. These are short throughput measurements, not full-split or long-fit accuracy results.
+
+| Corpus | Width 5 train ms/update | Speedup AB / BA | Median train / call speedup | Default width 4 train / call time change |
+|---|---:|---:|---:|---:|
+| MatPES | 2.62473 → 0.82523 | 3.187× / 3.174× | 3.181× / 2.776× | +0.08% / +0.01% |
+| OMat24 | 2.54535 → 0.70141 | 3.628× / 3.626× | 3.629× / 3.201× | +0.35% / +0.29% |
+
+On the first width-5 update (40-epoch schedule), gradient relative L2 for baseline repeat / optimized versus baseline was `1.59e−6 / 1.52e−6` on MatPES and `8.25e−7 / 9.31e−7` on OMat24. Across the four nominal and close-contact EMA probes below, maximum absolute force differences were ≤4.77e−7 eV/Å. Interleaving widths 4 → 5 → 4 and reloading width 5 changed pooled E/F/W by at most 2.91e−7 relative L2. The native FP64 gradcheck passed, including FP32 comparisons against generic FP64 for widths 3–6, mixed angular masks and the last of 55 input-gradient rows.
+
+## Second-pass kernel breakdown
 
 Separate one-epoch CUPTI traces of B, **µs per update** over 128 updates. These are selected kernel groups, not wall times or independent speedups. SOAP eigensolves ran 13 times; the table amortizes their cost over all updates.
 
@@ -41,7 +52,7 @@ Separate one-epoch CUPTI traces of B, **µs per update** over 128 updates. These
 | MatPES | 204.50 | 169.49 | 149.70 | 77.27 | 210.47 | 14.64 |
 | OMat24 | 206.23 | 113.52 | 88.77 | 76.81 | 211.09 | 14.76 |
 
-- FP32 S1-B/P14 (`k2=4`, `H1=64`, `H_exp=16`) splits features, dense layers and packet work across warp lanes and accumulates W1 gradients in site groups. Other shapes and FP64 retain generic site evaluation.
+- FP32 S1-B/P14 (`H1=64`, `H_exp=16`) splits features, dense layers and packet work across warp lanes and accumulates W1 gradients in site groups. The trace used `k2=4`; the same path now covers `k2=5` and `6` (both capped at five vector channels). Other shapes and FP64 retain generic site evaluation.
 - Reg1 specializes FP32 S1-B edges and P14 force and dual pair passes independently. The energy-only pair kernel stays generic. Directed edges, per-species angular limits, cutoffs and precision are unchanged.
 - Two-sided FP32 SOAP partitions eligible matrices once, using a warp for widths ≤5 and shared projections for thin blocks such as 16×64 and 3×70. Other blocks keep their generic paths. Jacobi indexing and large-field Adam tiling change scheduling, not the preconditioner, refresh interval or field-wide cautious mask count.
 
