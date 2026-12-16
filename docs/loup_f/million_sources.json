@@ -1,0 +1,208 @@
+{
+  "energy": "Raw total energy (eV) from energy column in each split, not energy_corrected_mp2020. Forces eV/A.",
+  "inputs": {
+    "loup-f-balance/data/omat24.xyz": "15cb6f5f38af07e543eb96b07588c220631911997a0aeacf61eef9a7ec760b38",
+    "loup-f-balance/panel/matpes.xyz": "6d0c724f2458011fa84b7e99c1c0fe3ed88715d81fc95776b945960db36fe899",
+    "loup-f-balance/panel/omat24.xyz": "8713e49a73f4fbfa7c366d84e25f5eedaf4ee2e7212971a6e98705505b42c90d",
+    "loup-f-capacity/panel/matpes.xyz": "b9c6508c7649fdf86c50c938ac65fd99cd166ddf98e81a8a6c378ac9bd4d5610",
+    "loup-f-capacity/panel/omat24.xyz": "c1588bb77dd5570892e6730a8b5a19f7f20da9ca671e61a51677e35385e55634",
+    "loup-f-context/panel/matpes.xyz": "858f9ce76f3743bcda7fc1f3254909666c0d2c1a53be154b8eafeebc152dca2e",
+    "loup-f-context/panel/omat24.xyz": "308bacd63a199557d42214cc0e0670ee2368590f31b3d346ac0417ea1656fe3d",
+    "loup-f-experts/blind/matpes.xyz": "d2136f555a847c179264cc55d1ec1af0056cdea7bb58305b192f3ea2e9f705a3",
+    "loup-f-experts/blind/omat24.xyz": "d15c6551819c70adcf4f129cc669ae868b79b32fcc1e5c2e7eddcb528b8c5000",
+    "loup-f-large/matpes128k/valid512.xyz": "07909f99c012562e47584e18857595dc366fbfcef75d4a69e49bb97882f917c2",
+    "loup-f-large/omat24_128k/validation.xyz": "66404231232ca6c130a4592bf322c2369ca2c9d5e9f1da52b88f51263ff474a4",
+    "loup-f-long120/panel/matpes.xyz": "a9836b2ecc0f90019db4361ee67f578c517cc571d189f8f483b297d6500ec54b",
+    "loup-f-long120/panel/omat24.xyz": "5690975efd01c58038a437991269d22a8775be46dbe521e1e342fbd6d7291ba8",
+    "loup-f-mp/panel/matpes.xyz": "586f64cd9c2dad1dcf11d329700d99c115e9176eeee3e6d6ebb4c9b6d04fa92a",
+    "loup-f-mp/panel/omat24.xyz": "e77cfd5d9079126ea73a34acc3d5eed4ad76787f94ef6d11ed9e85ce36eed800",
+    "loup-f-overlap/coverage/train.xyz": "25d194fce6382454c00facdcc5c27acf528f3895b9ee82febec54bb4f2ed7c65",
+    "loup-f-overlap/panel/matpes.xyz": "541204d59754c46e9e1819f01a42e4ae21f939415f3c43d6014c26ed17989e77",
+    "loup-f-overlap/panel/omat24.xyz": "f8fcab18f6e01627f7b75bd6b915005f77dc62a11f39f21496feb064e851ab1e"
+  },
+  "matpes": {
+    "bytes": 524241652,
+    "citation": "Kaplan et al., arXiv:2503.04070, BSD-3-Clause, v2025.3",
+    "sha256": "91b2c484f3b5bb21701a9d0ffc7015bd622e80640a5ce54c7864f5b67d3685ac",
+    "split": "train",
+    "stress": "VASP kbar, Voigt xx yy zz yz xz xy multiplied by -0.1/160.2176634",
+    "url": "https://huggingface.co/datasets/materialyze/matpes/resolve/d989f232ca2cf792b2aecdfa5d0086a81bc71f20/pbe/train.parquet"
+  },
+  "omat24": {
+    "archives": {
+      "1000": {
+        "bytes": 7618050580,
+        "empty": [],
+        "rows": 3879741,
+        "sha256": "33bb26e3cb2a6ede15cba4715f9a254a1f87974af6f3b9943245a97980772308",
+        "source_count": 464,
+        "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-1000-subsampled.tar.gz"
+      },
+      "300": {
+        "bytes": 6801949713,
+        "empty": [
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-300-subsampled",
+            "member": "rattled-300-subsampled/db_122.aselmdb",
+            "ordinal": 131,
+            "rows": 0,
+            "sampling_K": 300,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-300-subsampled.tar.gz"
+          },
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-300-subsampled",
+            "member": "rattled-300-subsampled/db_128.aselmdb",
+            "ordinal": 349,
+            "rows": 0,
+            "sampling_K": 300,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-300-subsampled.tar.gz"
+          },
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-300-subsampled",
+            "member": "rattled-300-subsampled/db_126.aselmdb",
+            "ordinal": 351,
+            "rows": 0,
+            "sampling_K": 300,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-300-subsampled.tar.gz"
+          },
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-300-subsampled",
+            "member": "rattled-300-subsampled/db_124.aselmdb",
+            "ordinal": 353,
+            "rows": 0,
+            "sampling_K": 300,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-300-subsampled.tar.gz"
+          },
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-300-subsampled",
+            "member": "rattled-300-subsampled/db_326.aselmdb",
+            "ordinal": 415,
+            "rows": 0,
+            "sampling_K": 300,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-300-subsampled.tar.gz"
+          },
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-300-subsampled",
+            "member": "rattled-300-subsampled/db_33.aselmdb",
+            "ordinal": 425,
+            "rows": 0,
+            "sampling_K": 300,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-300-subsampled.tar.gz"
+          },
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-300-subsampled",
+            "member": "rattled-300-subsampled/db_327.aselmdb",
+            "ordinal": 426,
+            "rows": 0,
+            "sampling_K": 300,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-300-subsampled.tar.gz"
+          },
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-300-subsampled",
+            "member": "rattled-300-subsampled/db_328.aselmdb",
+            "ordinal": 427,
+            "rows": 0,
+            "sampling_K": 300,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-300-subsampled.tar.gz"
+          },
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-300-subsampled",
+            "member": "rattled-300-subsampled/db_329.aselmdb",
+            "ordinal": 428,
+            "rows": 0,
+            "sampling_K": 300,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-300-subsampled.tar.gz"
+          }
+        ],
+        "rows": 3464007,
+        "sha256": "d78389c6807730184525b661ad06fb4547f4e9e716cf1e850be69317135e9131",
+        "source_count": 464,
+        "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-300-subsampled.tar.gz"
+      },
+      "500": {
+        "bytes": 7774085407,
+        "empty": [
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-500-subsampled",
+            "member": "rattled-500-subsampled/db_117.aselmdb",
+            "ordinal": 30,
+            "rows": 0,
+            "sampling_K": 500,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-500-subsampled.tar.gz"
+          },
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-500-subsampled",
+            "member": "rattled-500-subsampled/db_118.aselmdb",
+            "ordinal": 45,
+            "rows": 0,
+            "sampling_K": 500,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-500-subsampled.tar.gz"
+          },
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-500-subsampled",
+            "member": "rattled-500-subsampled/db_126.aselmdb",
+            "ordinal": 242,
+            "rows": 0,
+            "sampling_K": 500,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-500-subsampled.tar.gz"
+          },
+          {
+            "bytes": 8192,
+            "calc_id": "rattled-500-subsampled",
+            "member": "rattled-500-subsampled/db_127.aselmdb",
+            "ordinal": 268,
+            "rows": 0,
+            "sampling_K": 500,
+            "sha256": "aa3332ccb64e0ca8399c89a935fcb4eac425d0bdee08307e8c658c3a0a20493a",
+            "split": "train",
+            "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-500-subsampled.tar.gz"
+          }
+        ],
+        "rows": 3975416,
+        "sha256": "62e1a6dd5c65225bfb4ed56648290b9d5a3d04f786b904cd70a2dca1424e0bc2",
+        "source_count": 480,
+        "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-500-subsampled.tar.gz"
+      }
+    },
+    "citation": "Barroso-Luque et al., arXiv:2410.12771, CC BY 4.0, 241018 TRAIN",
+    "index_sha256": "28a65ae37b748587cfecdef1401ccbf296bef3128ee1ae1aea3ad1262740c36b",
+    "member_index": "million_shards.csv",
+    "stress": "native ASE eV/A^3, symmetric full matrix from Voigt"
+  }
+}
