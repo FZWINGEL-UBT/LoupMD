@@ -29,5 +29,8 @@ $(BIN_DIR)/loup_f_train_f64: loup_f_train.cu $(COMMON_HDRS) | $(BIN_DIR)
 $(BIN_DIR)/gate1a_ridge: gate1a_ridge.cu $(COMMON_HDRS) | $(BIN_DIR)
 	$(NVCC) $(NVCCFLAGS) $< -o $@
 
+$(BIN_DIR)/loup_f_forces: loup_f_forces.cu $(COMMON_HDRS) ../loup_f_gate0/gate0b/s1_sh4.cuh | $(BIN_DIR)
+	$(NVCC) $(NVCCFLAGS) $< -o $@
+
 clean:
 	rm -rf $(BIN_DIR)

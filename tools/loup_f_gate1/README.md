@@ -151,6 +151,48 @@ contain species/heads present in the checkpoint. Architecture flags, `--lmax-z`,
   `--save-best` (best **valid**-F EMA checkpoint) requires a valid set.
 - Test metrics use the best-valid EMA (`[Test @ Best EMA ep=N] …`), or the loaded EMA in eval mode.
 
+## Compare forces on a frozen validation set
+
+From `tools/loup_f_gate1`, use the same force-labelled ExtXYZ for every model.
+The first two predictions require CUDA; rescoring needs only Python with ASE
+and NumPy. Each command prints JSON. A failed prediction leaves an existing
+CSV untouched.
+
+```bash
+make bin/loup_f_forces ARCH=sm_89
+python compare_forces.py valid.xyz ema.csv --loup-f final.loupf --head matpes
+python compare_forces.py valid.xyz mace.csv --mace matpes-pbe --head default --bundles reference.loup
+python compare_forces.py valid.xyz ema.csv
+```
+
+Loup-F uses the checkpoint's FP32 EMA residual **plus its stored core force**.
+For MACE, install `loupmd` and supply already exported `.loup` files. The label
+(or source checkpoint SHA-256) and head must match each bundle. No model
+conversion or Torch inference runs here.
+
+If the element set is too large, group whole frames and export one bundle per
+group using its union of atomic numbers. Pass paths in group order, e.g.
+`--bundles c00.loup c01.loup --cohorts plan.json split validation`. For three
+frames, a minimal plan is
+`{"split":{"cohorts":[{"elements":[1,8]},{"elements":[6,8]}],"frame_cohort":{"validation":[0,1,0]}}}`.
+The zero-based assignment decides ties, even when both bundles cover a frame.
+Use the same assignment, ordered bundle hashes and native library as the
+reference manifest. The comparison used anonymous files; ordinary `.loup`
+files with the same bytes work with `loupmd.load`. The CSV `ckpt_sha256` is
+the file hash for one model or, for cohorts, SHA-256 of concatenated lowercase
+bundle hashes. With only a published CSV, rescore with `--head NAME --sha256 HASH`
+using the manifest's `ckpt_sha256_header`. This checks the recorded identity
+and references; it does not rerun inference.
+
+The CSV uses zero-based frame and atom indices, Z and reference/predicted
+Cartesian forces in eV/Å. Rescoring checks the XYZ digest, order, elements,
+references and finite values. All components are pooled without filtering.
+Errors are prediction minus reference (meV/Å); percentiles use absolute errors.
+`relative_RMS` is the error L2 norm divided by the reference L2 norm
+(`undefined` at zero). Bins use the reference atom force norm in eV/Å.
+`SSE_share` is a fraction of total squared error; the worst 1% of frames
+rounds up to six of 512.
+
 ## Data contract & caveats
 
 - ExtXYZ: strict parsing (bad counts/species/positions/forces/pbc/singular cells, truncated or
