@@ -1,0 +1,203 @@
+{
+  "scope": "Fresh E24 B0-42 vs Q-42 after ordered V43 motion fix. Moving STO-5000, whole-step wall on different trajectories. NOT_10PS. Not an accuracy or stability qualification, not an isolated kernel or cross-device estimate. Archive zero-gain lift not repeated.",
+  "observations": "Q-42 angular transport=1; B0-42 angular transport=0. Site, scalar, bond joint flags off. Both processes run ABBA then BAAB, reversed A/B roles in the second process.",
+  "model_order": ["LOUPFV35","LOUPFV43"],
+  "timing": {
+    "wall_ratio": 1.2105493,
+    "process_ratios": [1.20990632,1.21119109],
+    "quartet_ratios": [1.20977411,1.21003835,1.21156572,1.21081745],
+    "mean_ns_atom_step": [152.122915,184.15228838],
+    "mean_SM_MHz": [2385,2387.89828431],
+    "timed_s_range": [3.6034347,4.38788412]
+  },
+  "ratio_definition": "Mean V43 wall / mean V35 wall. Two separate processes, each ABBA then BAAB, first A=V35 then A=V43. Quartet ratios follow execution order.",
+  "source": "5662557754317d276a200d2e23571c21559cc694",
+  "build": "NativeEngine sm_89 loup_f_md, CUDA 13.2.86. Same pinned executable across preflight and both orders; see inputs_sha256.",
+  "device": "leeloo; NVIDIA RTX 4000 Ada Generation, 595.99.02, 130.00 W",
+  "binary_ids": {
+    "order": "ABBABAAB",
+    "build_id": "96db8ded5ae70709",
+    "A_id": "71c37691d6198031",
+    "B_id": "b00cfdd846219b43",
+    "xyz_id": "a4143e7b57ebc353",
+    "device": 0,
+    "sm": 89,
+    "driver": 13020,
+    "runtime": 13020,
+    "gpu": "NVIDIA RTX 4000 Ada Generation"
+  },
+  "trained_pair": "Independent fresh E24 B0-42 and Q-42 EMA. Each final.loupf SHA-256 matches epoch-24.loupf. The only command.json difference is --angular-transport 0 vs 1.",
+  "inputs_sha256": {
+    "/mnt/homes/zwingel/loup-f3r-angular-e24/runs/B0-42/final.loupf": "2185da5f8c95cf7ef03002656942a51721fbd0a0ab3a644c21a4eb5408ed62ea",
+    "/mnt/homes/zwingel/loup-f3r-angular-e24/runs/Q-42/final.loupf": "c3dd23bf33b61689a7f99853228734018e41dd747654dbe33dfae25f6a5abac0",
+    "/mnt/homes/zwingel/loup-f-experts/exp1/sto-5000.xyz": "a51ac871438a31e44f0c6d51e9a2e7e4bcf06800809c37e49791b8e55f7b8f6d",
+    "/mnt/homes/zwingel/loup-f3r-kernel/angular-replay/build/loup_f_md/sm_89/loup_f_md": "0ab1b9fc66cc7e3c96671a65bf802302cfd35dce9066b7901f652b9405d86fb2"
+  },
+  "SASS": {
+    "kernel": "P14 arithmetic SIMT8 md::Geometry; Angular k_angular_md false/true, project and feedback (FP32 MD specialization). Static instruction slots incl. padding; not dynamic cost.",
+    "resources_sha256": "319208f7abc214ed2c1e5a0966b19a3593d691bc80e7216766dcd4c8cdd58fbf",
+    "uncompressed_sha256": "570971eba3649ee21bfefedc3b569d9f0b691c4386dc054f8e19b94b0a797b57",
+    "columns": ["kernel","REG","SASS_slots","LDL_STL","STACK_bytes","LOCAL_bytes"],
+    "resources": [
+      ["P14",122,1088,0,0,0],
+      ["k_angular_md<false>",48,392,0,0,0],
+      ["k_angular_md<true>",96,952,0,0,0],
+      ["k_angular_strain",16,80,0,0,0],
+      ["project<false,float,float,false>",40,360,0,0,0],
+      ["project<true,float,float,false>",40,1416,0,0,0],
+      ["feedback<false,float,float,false>",27,480,0,0,0],
+      ["feedback<true,float,float,false>",39,120,0,0,0],
+      ["project<false,float,float,true>",40,368,0,0,0],
+      ["project<true,float,float,true>",40,1416,0,0,0],
+      ["feedback<false,float,float,true>",27,480,0,0,0],
+      ["feedback<true,float,float,true>",39,136,0,0,0]
+    ]
+  },
+  "prequalification": {
+    "clearance": "NativeEngine: Q-42 nominal/contact on both fixtures, O3, FD, stress, odd 39 tail memcheck/race/sync, initial 32 STO-5000 graph/eager steps aligned. B0 unchanged control.",
+    "rule": "Prior to measured comparisons both arms independently run 200 steps without --compare-ckpt, --every 1. Require both finite, closest >0.8 Å, max absolute energy excursion <=0.020 meV/atom on 201 reported samples. This is not a 10 ps qualification."
+  },
+  "moving_200fs_before_timing": [
+    {
+      "closest_A": 1.69829,
+      "max_abs_meV_at": 0.0069162693,
+      "final_meV_at": 0.0024123097,
+      "final_K": 289.219,
+      "T_K_range": [247.5524,302.2881],
+      "final_MSD_A2": 0.06243426,
+      "final_fraction_gt_1A": 0,
+      "rebuilds": 12,
+      "step_at_peak": 129,
+      "signed_peak": 0.0069162693,
+      "first_over_0_020": null
+    },
+    {
+      "closest_A": 1.70087,
+      "max_abs_meV_at": 0.0063024829,
+      "final_meV_at": 0.001232287,
+      "final_K": 290.6052,
+      "T_K_range": [251.2416,305.5229],
+      "final_MSD_A2": 0.05621295,
+      "final_fraction_gt_1A": 0,
+      "rebuilds": 12,
+      "step_at_peak": 126,
+      "signed_peak": 0.0063024829,
+      "first_over_0_020": null
+    }
+  ],
+  "protocol": "Fresh LOUP_CACHE_DIR and CUDA cache per process. Each arm restarts frame 0, same velocities, MatPES head, analytic P14-SIMT8 FP32 resident graph. Synchronized host wall includes Verlet, force graph, list maintenance, reporting and memory samples. Memory is device-wide sampled usage, not allocation peak.",
+  "command": "loup_f_md --mode nve --ckpt A --compare-ckpt B --xyz sto-5000.xyz --head matpes --frame 0 --integrator verlet --dt-fs 1 --temp 300 --seed 42 --skin 0.5 --steps 5000 --every 250",
+  "per_arm": {
+    "warm_steps": 250,
+    "timed_steps": 4750,
+    "total_forces": 5001,
+    "timed_forces": 4750,
+    "timed_graph_launches": 4750,
+    "memory_samples": 20
+  },
+  "movement_first_of_each_model": [
+    {
+      "closest_A": 1.68076,
+      "max_abs_meV_at": 0.0069842269,
+      "final_meV_at": 0.0035729228,
+      "final_K": 274.2592,
+      "T_K_range": [254.6713,300],
+      "final_MSD_A2": 0.04878028,
+      "final_fraction_gt_1A": 0,
+      "rebuilds": 306
+    },
+    {
+      "closest_A": 1.69913,
+      "max_abs_meV_at": 0.0063024829,
+      "final_meV_at": 0.0034477698,
+      "final_K": 276.751,
+      "T_K_range": [259.1313,300],
+      "final_MSD_A2": 0.0517129,
+      "final_fraction_gt_1A": 0,
+      "rebuilds": 304
+    }
+  ],
+  "diagnostics": "Exclusive gpu_guard.py with two zero-utilization samples and zero compute apps before each launch. nvidia-smi sampled every 250 ms, approximate wall windows ending at nve_clock log timestamp. No clock or power adjustment.",
+  "evidence_directory": "/mnt/homes/zwingel/loup-f3r-check/angular-5662557754",
+  "preflight": {
+    "guard": "[guard] util=0/0 apps=0 mem=2MiB 23:39:40 CET",
+    "raw_sha256": {
+      "evidence/fresh-pre.log": "7f634fafe9cf139eaff51b7cfa7e0ff8cf67cb347f2337bac812577e608132c5",
+      "evidence/fresh-pre-gpu.csv": "7dc5cd6577e5faa330df9188addd0826d18faedc43c7b833956decc60fc7a3b6"
+    }
+  },
+  "processes": [
+    {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 23:39:50 CET",
+      "raw_sha256": {
+        "evidence/fresh-fwd.log": "99193b20e6c17cafbab3bb1b5e73d28168f579b6f5931803e3bbdaebd0a59bcb",
+        "evidence/fresh-fwd-gpu.csv": "e62775518e13287c4c744c15cebd449c3e20693b5ebf0728faa2f7250cf0ccad"
+      }
+    },
+    {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 23:40:31 CET",
+      "raw_sha256": {
+        "evidence/fresh-rev.log": "4ddd563a36bbd4608b88cd4e7a9341e044599f4afb967a8899ae3ffce2eef4e9",
+        "evidence/fresh-rev-gpu.csv": "9869f5c61fbad45e0bac455a71964908fdfdce0a10cd47c0342b6d681a4a12eb"
+      }
+    }
+  ],
+  "columns": ["model","wall_s","ns_atom_step","timed_rebuilds","max_sampled_used_bytes","n_gpu","SM_mean_MHz","SM_min_MHz","SM_max_MHz","memory_min_MHz","memory_max_MHz","util_min_pct","util_max_pct","power_min_W","power_max_W","min_C","max_C"],
+  "rows": [
+    ["LOUPFV35",3.6034347,151.723566,291,219217920,14,2400,2400,2400,8551,8551,97,97,18.86,90.66,41,46],
+    ["LOUPFV43",4.36042711,183.596931,289,221315072,18,2400,2400,2400,8551,8551,97,98,90.79,96.23,47,50],
+    ["LOUPFV43",4.36732141,183.887217,289,221315072,17,2397.35294118,2385,2400,8551,8551,98,98,95.31,96.7,50,53],
+    ["LOUPFV35",3.61092741,152.039049,291,219217920,14,2385,2385,2385,8551,8551,87,98,90.95,95.63,52,54],
+    ["LOUPFV43",4.36957486,183.982099,289,221315072,18,2385,2385,2385,8551,8551,97,98,92.14,97.64,54,57],
+    ["LOUPFV35",3.61153917,152.064807,291,219217920,14,2385,2385,2385,8551,8551,97,98,92.71,96.35,56,58],
+    ["LOUPFV35",3.61240431,152.101234,291,219217920,14,2385,2385,2385,8551,8551,97,98,92.35,93.43,58,59],
+    ["LOUPFV43",4.37167379,184.070475,289,221315072,18,2385,2385,2385,8551,8551,87,98,93.27,98.9,59,61],
+    ["LOUPFV43",4.37193032,184.081277,289,221315072,17,2385,2385,2385,8551,8551,98,98,25.31,98.41,56,60],
+    ["LOUPFV35",3.61124652,152.052485,291,219217920,15,2385,2385,2385,8551,8551,97,98,93.33,97.12,60,61],
+    ["LOUPFV35",3.61184929,152.077865,291,219217920,15,2385,2385,2385,8551,8551,97,97,93.02,94.05,61,62],
+    ["LOUPFV43",4.37932494,184.392629,289,221315072,17,2385,2385,2385,8551,8551,95,98,94.16,99.56,63,64],
+    ["LOUPFV35",3.61702712,152.295879,291,219217920,15,2385,2385,2385,8551,8551,97,98,94.62,99.66,64,65],
+    ["LOUPFV43",4.38079825,184.454663,289,221315072,17,2385,2385,2385,8551,8551,86,98,94.53,100.3,65,67],
+    ["LOUPFV43",4.38788412,184.753016,289,221315072,18,2380.83333333,2370,2385,8551,8551,98,98,99.44,100.81,67,68],
+    ["LOUPFV35",3.62492533,152.628435,291,219217920,14,2370,2370,2370,8551,8551,97,97,95.55,98.69,67,68]
+  ],
+  "measurement_date_CET": "2026-12-17",
+  "command_json_sha256": ["b71b7fec846bd2d897aee3b79bfa15df16a4187afece096d6fd563a2e94f7498","2076569c6b05eefcc717eab49253eb1f8ae1c369fbdd725aca7ad7ded751ed49"],
+  "strict_replay": "PASS",
+  "prior_failure": {
+    "source": "fe1c4d6c62a9da08246b85798f6c6236d0ad9bad",
+    "receipt": "docs/loup_f3r/angular_inference_fe1c4d6.json",
+    "receipt_commit": "940e7751504c355a7445801f3aeb3c584ea55b87",
+    "strict_replay": "FAIL: replay consistency",
+    "max_same_step_MSD_spread_A2": 8e-8
+  },
+  "per_model_replay": [
+    {
+      "model": "LOUPFV35",
+      "count": 8,
+      "reported_states": 1,
+      "rebuilds": [291],
+      "final_MSD_A2": [0.04878028,0.04878028,0.04878028,0.04878028,0.04878028,0.04878028,0.04878028,0.04878028],
+      "final_meV_at": [0.0035729228,0.0035729228,0.0035729228,0.0035729228,0.0035729228,0.0035729228,0.0035729228,0.0035729228]
+    },
+    {
+      "model": "LOUPFV43",
+      "count": 8,
+      "reported_states": 1,
+      "rebuilds": [289],
+      "final_MSD_A2": [0.0517129,0.0517129,0.0517129,0.0517129,0.0517129,0.0517129,0.0517129,0.0517129],
+      "final_meV_at": [0.0034477698,0.0034477698,0.0034477698,0.0034477698,0.0034477698,0.0034477698,0.0034477698,0.0034477698]
+    }
+  ],
+  "replay_metric": "Within each model, reported_states counts distinct 21-row trajectories (parsed values in nve step logs). Values below the print resolution cannot be distinguished; not a bitwise state comparison.",
+  "clock_observations": {
+    "all_samples_MHz": [2370,2400],
+    "after_first_250ms_per_arm_MHz": [2370,2400],
+    "below_2000_MHz_per_order_arm_offset_s_MHz": [
+      [],
+      []
+    ],
+    "exclusions": 0
+  },
+  "preflight_matches_prior_initial_samples": true
+}
