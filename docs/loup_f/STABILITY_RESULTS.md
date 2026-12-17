@@ -94,6 +94,19 @@ STO-40 stays below 0.00092 for all four trajectories. Use 4MN as
 the long-horizon comparator. This single paired start per model does
 not establish a drift law or qualify either for arbitrary durations.
 
+[Two more trained seeds on Ampere](drift52.csv) add four Si₁₂O₄
+starts, one per fit, not independent samples of a single PES. Across
+the six paired starts, LOB4 has a negative slope in all six and goes
+above 0.02 in three. 4MN stays below it in all six (worst 0.01890).
+[Stable Ada V24 replay](scale3_lob_ada.csv) still passes **36/36**
+actual 10 ps gates, worst 0.01007. Do not count repeat runs on different
+hardware as new initial conditions. [Seeds 43–44 numerical checks](bins49_long4344.csv)
+pass 16/16 stable, 15/16 unsorted: the latter misses 0.7 Å on seed 44
+(1.0378e−7 vs 1e−7 stress). [Separate precision comparison](radial48_long4344.csv)
+accepts even the unsorted control with the same absolute error against
+a different FP32 oracle limit. No evidence that this marginal flip fixes
+the underlying arithmetic.
+
 ### Why change where forces are evaluated?
 
 [Step-resolved Si₁₂O₄ traces](phase_error.csv), matching initial position,

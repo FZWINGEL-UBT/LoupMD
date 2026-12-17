@@ -7,6 +7,77 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### V24 pressure transfer and prospective acquisition
+
+**Retain broad force + stress replay for pressure, not as a general accuracy fix.**
+Repeat the V19 broad continuation on each guarded 100-epoch **V24** final.
+Use the same 8,192 quiet vs 50 GPa slots, common optimizer restart,
+4 × 1,048,576 draws, batch 256, draw seed 1500 + fit seed,
+65,536 low-force replay and 229,325 protected OMat24. [Draws, atoms,
+edges and elapsed training](span3_curves.csv) match in draws and atoms
+within seed, not edges. 54.0–55.8 s per fit on Ada. No pressure-energy
+targets. Score the final EMA, never pick the best seed.
+
+| Development metric | Quiet | 50 GPa | Paired Δ, 95% by formula |
+|---|---:|---:|---:|
+| General F | 219.35 | 219.38 | −0.02 to +0.09 |
+| Rare F | 362.30 | 362.60 | −0.07 to +0.70 |
+| Low F | 158.16 | 158.39 | −0.11 to +0.55 |
+| 25 GPa F | 132.46 | 124.92 | −11.45 to −3.97 |
+| 150 GPa F | 465.94 | 446.07 | −26.65 to −13.02 |
+| 25→150 GPa ΔH MAE (meV/atom) | 164.68 | 143.75 | −30.41 to −12.51 |
+
+[Force masks](span3_force.csv), [paired against quiet](span3_controls_paired.csv)
+and [against parent](span3_paired.csv). Same 128 fixed WBM pairs:
+[matched comparison](span3_controls_pressure_summary.csv), [parent comparison](span3_pressure_summary.csv),
+[frame errors](span3_pressure_errors.csv), [hashes](span3_pressure_files.csv).
+This does not overtake pressure-adapted V19 on 150 GPa forces or ΔH.
+[Checkpoints and gates](span3_selection.csv): dose passes 15/15 numerical
+probes but **0/9** STO-40 Verlet starts. [LOB4](span3_lob.csv) passes
+36/36 at 1 fs, 10 ps, worst 0.00580 meV/atom. [100 ps Si₁₂O₄](span3_long.csv)
+peaks at 0.01432/0.01433/0.02847 vs 4MN 0.00981/0.01556/0.01593.
+These longer diagnostics use Ampere, the 10 ps runs Ada.
+
+**Harder examples did not yield better generalization.** From the
+alternative 251210 OMat24 TRAIN pool, 17,050 eligible structures with
+distinct parents, trajectories and formulas, new to the random-prefix
+recipe, not necessarily to all previous data experiments. Use V19
+guarded 42–44 predictions to rank, never to label. Select 2,048
+structures per arm, 39,388 atoms in identical source/size slots.
+Stratification also matches the committee's predicted peak-force bins.
+[Ledger, digests and overlap](committee53_selection.json). Training-pool
+error below is the square root of mean frame MSE of the committee mean,
+not the evaluation statistic.
+
+| Selector | Selected TRAIN error | General F | Rare F | Low F |
+|---|---:|---:|---:|---:|
+| Random | 161.06 | 219.44 | 358.67 | 158.17 |
+| Predicted peak | 271.07 | 219.47 | 358.81 | 158.55 |
+| Stratified | 222.80 | 219.51 | 358.95 | 158.24 |
+| Committee | 296.24 | 219.51 | 358.59 | 158.37 |
+
+[One matched seed, 42](committee53_selection.csv), all arms restart
+from V24 E100, **not** from a pressure continuation. Use the same dose
+recipe above plus 8 copies of each selected OMat24 file, protected tail
+245,709. At fixed budget these displace 16,384 random draws per epoch.
+[Identical shuffles and 51,028,575 atoms per fit](committee53_curves.csv);
+65.8–66.8 s on A4000. [Masks](committee53_force.csv), [against random](committee53_paired.csv),
+[against stratified](committee53_controls_paired.csv). Rare Δ vs random
+−0.08 [−0.82,+0.61]. Stop this concentration of replay; no evidence
+to scale it. This does not test acquiring more distinct trajectories.
+
+```sh
+# In tools/loup_f_gate1; use the prepare_matpes.py environment.
+python committee_train.py prepare "$CACHE" pool
+mkdir pred
+for seed in 42 43 44; do
+  ck=$CHECKPOINTS/secure1-$seed/final.loupf
+  bin/loup_f_forces "$ck" omat24 pool/pool.xyz >"pred/$seed.csv"
+  sha256sum "$ck" "pred/$seed.csv" pool/pool.xyz | cut -d' ' -f1 >"pred/$seed.sha256"
+done
+python committee_train.py select pool pred slots
+```
+
 ### 100 epochs: directed V19 versus wider V24
 
 Same 2,019,167-frame pool, 65,536 low-force replay, guarded SOAP,
