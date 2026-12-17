@@ -141,6 +141,14 @@ transfer broadcasts its shared sender; V12 transfer uses exact names or
 `--init-head dst=src` for the sender as well as the readout. Collapsing
 V12 to a shared sender is not supported.
 
+`--chemical-mix 2` (LOUPFV16) retains V14 and gives the four reciprocal
+P14 filters element-dependent radial shapes. Each of the eight basis
+coefficients is `G[i,j,c] * (W[c,k] + A[i,c,k] + A[j,c,k])`. Both
+contributions apply to self pairs. A starts at zero; a V14 transfer
+preserves the original shapes. These are Stage 2 parameters (trainable
+with frozen S1). Requires switched P14, C2. Dropping shapes on transfer
+is rejected. Use `--chemical-mix 1` as the matched control.
+
 `--cutoff-order 4` with `--chemical-mix 1` (LOUPFV15) is a fresh-fit
 experiment. Both learned shells use the survival function of Beta(8,5)
 instead of Beta(5,3), with four instead of two derivatives vanishing at

@@ -12,6 +12,9 @@ LOUPFV14 compiles the element-dependent mixing matrix into the same
 eight coefficients per active pair and radial channel as the ordered path.
 LOUPFV15 uses the same packing with C4 learned cutoffs. The checkpoint
 determines both envelopes; do not override the cutoffs at deployment.
+LOUPFV16 folds the two element shape shifts and the pair gate into
+the existing four P14 coefficient rows. It retains C2 and the same
+two neighbor passes, not a second per-edge network.
 
 From the worktree root, build for the device architecture with the CUDA compiler on PATH:
 

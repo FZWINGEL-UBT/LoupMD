@@ -284,7 +284,7 @@ struct Potential {
                 r1[(local*S1::RTOT+r)*G1_NB+k]=float(y);
             }
             if (c.p_dim) for (int r=0;r<c.filters2();++r) for (int k=0;k<G1_NB;++k)
-                r2[(local*c.filters2()+r)*G1_NB+k]=c.s1_regime ? P[c.off.W_basis2+r*G1_NB+k]*P[c.off.G_pair2+pid*c.filters2()+r]
+                r2[(local*c.filters2()+r)*G1_NB+k]=c.s1_regime ? c.second_basis(P.data(),ids[a],ids[j],r*G1_NB+k)*P[c.off.G_pair2+pid*c.filters2()+r]
                                                     : P[c.off.W_rad2+(pid*4+r)*G1_NB+k];
         }
         if (c.ordered) {
