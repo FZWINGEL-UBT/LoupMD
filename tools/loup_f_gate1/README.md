@@ -155,6 +155,12 @@ Fresh fits scale B by the inverse square root of the rank. Importing
 a matching rank-zero trunk zeros B on shared species. Expanding rank
 copies the trained columns and zeros B only for the new columns.
 Reducing rank is rejected. `--freeze-s1` freezes both factors.
+`--site-rank 64` uses a full `D×64` additive matrix for each element
+instead of factors. Start with the rank-32 draw multiplied out and
+train the correction and shared matrix with separate blocked SOAP
+states. A transfer from smaller rank folds the original correction.
+This is a full-width parameterization, not a claim of 64 independent
+directions for the 50- or 55-input sites.
 Use Reg1, `--chemical-mix 4 --H1 64 --H-exp 16`, with or without P14:
 S1-B `--k2 4` or `5` (50 or 55 inputs) or S1-D `--k2 6` (80 inputs,
 optionally shell phase). No Relay or tensor rank. On S1-D alone,

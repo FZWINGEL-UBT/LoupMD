@@ -183,20 +183,26 @@ struct LoupFConfig {
     alignas(double) int tensor_rank = 0; // V27: learned cross-radial tensor factors
     alignas(double) int shell_phase = 0; // V29: fixed / species-pair radial resolution
     alignas(double) int site_rank = 0; // V30: element-specific Gram/Gaunt contractions
+    // At full hidden width store the correction itself, not two factors.
+    // In particular S1-B has fewer than 64 inputs: do not allocate a
+    // redundant 64x64 right factor or give it an optimizer state.
+    __host__ __device__ bool direct_site() const { return site_rank==64; }
+    int site_weights() const { return S*site_rank*(D_in1+(direct_site() ? 0 : H1)); }
     bool valid_site_rank() const {
-        if ((site_rank!=8 && site_rank!=16 && site_rank!=32) || tensor_rank || relay) return false;
+        if ((site_rank!=8 && site_rank!=16 && site_rank!=32 && !direct_site()) || tensor_rank || relay) return false;
         // S1-D already transports the post-site packet through the P14
         // adjoint. The compact radial-bank messages use a different tape.
         if (s1_kind==3) return shell_phase ? valid_shell_phase() : valid_wide();
         return s1_kind==1 && !message_pass && !shell_phase && k2<=5 && H1==64 && H_exp==16 &&
                chemical_mix==4 && !tensor_norm && valid_mix();
     }
-    // A[D,R] and B[H,R] per element immediately follow the common W1.
+    // All A[D,R], then all B[H,R] (factored only), immediately follow W1.
     __host__ __device__ int site_A(int sp) const { return off.W1+D_in1*(H1+sp*site_rank); }
     __host__ __device__ int site_B(int sp) const { return site_A(S)+sp*H1*site_rank; }
     template<class R>
     __host__ __device__ R site_weight(const R* p,int sp,int k,int h) const {
         R w=p[off.W1+w1_index(sp,k,h)];
+        if (direct_site()) return w+p[site_A(sp)+k*H1+h];
         for (int j=0;j<site_rank;++j)
             w+=p[site_A(sp)+k*site_rank+j]*p[site_B(sp)+h*site_rank+j];
         return w;
@@ -453,7 +459,7 @@ struct LoupFConfig {
         off.Po1    = alloc(S * (R3 * CG) * K3);
         off.Ph1    = alloc(S * (R4 * CG) * K4);
         off.W1     = alloc(D_in1 * w1_width());
-        if (site_rank) alloc(S*(D_in1+H1)*site_rank);
+        if (site_rank) alloc(site_weights());
         off.b1     = alloc(S * H1);
         off.W_exp  = alloc(S * H1 * H_exp);
         off.b_exp  = alloc(S * H_exp);
@@ -2043,16 +2049,19 @@ __global__ void k_g1_site_dense(
                                       : P + cfg.off.W_exp) + sp * H * J;
     if constexpr (Compiled) W = packed + active[i]*H*(PackedReverse ? pitch : D);
     const unsigned mask = Bank ? cfg.route[sp] : 0;
+    constexpr bool direct = R==H;
+    constexpr bool factored = R>0 && !direct;
     extern __shared__ double sh_rank[];
-    Num* latent = reinterpret_cast<Num*>(sh_rank)+(threadIdx.x/32)*(2*R);
+    Num* latent = reinterpret_cast<Num*>(sh_rank)+(threadIdx.x/32)*(factored ? 2*R : 0);
     static_assert(!R || ((T::bank_eligible || std::is_same_v<T,SiteD>) && !Compiled && !PackedReverse));
-    if constexpr (R) {
+    if constexpr (factored) {
         if (!Reverse || gP) site_rank_project<D,R>(t.in,P+cfg.site_A(sp),latent,lane);
     }
     // The active lanes stay in the same order for every consumer of h. Species
     // selects a block of input columns, never a queue or a geometry-dependent mask.
     auto weight = [&](int k, int h) {
         if constexpr (Bank) return W[(((mask >> (h/8)) & 1)*D+k)*H+h];
+        if constexpr (direct) return W[k*H+h]+W[((1+sp)*D+k)*H+h];
         if constexpr (PackedReverse)
             return W[(h + (h < shared ? 0 : sp*Private))*pitch + k];
         if (h < shared) return W[k*shared+h];
@@ -2066,7 +2075,7 @@ __global__ void k_g1_site_dense(
             a += t.in[k] * weight(k,lane);
             c += t.in[k] * weight(k,lane+32);
         }
-        if constexpr (R) {
+        if constexpr (factored) {
             const Real* B=P+cfg.site_B(sp)+R*lane;
             #pragma unroll
             for (int r=0;r<R;++r) {
@@ -2152,7 +2161,7 @@ __global__ void k_g1_site_dense(
             }
         }
         __syncwarp(); // dh is dead; keep in for the segmented weight gradient
-        if constexpr (R) {
+        if constexpr (factored) {
             site_rank_project<H,R>(t.bar,P+cfg.site_B(sp),latent+R,lane);
             if (gP) {
                 #pragma unroll 4
@@ -2167,7 +2176,7 @@ __global__ void k_g1_site_dense(
             Num a(Real(0));
             #pragma unroll 8
             for (int h = 0; h < H; ++h) a += t.bar[h] * weight(k,h);
-            if constexpr (R) {
+            if constexpr (factored) {
                 #pragma unroll
                 for (int r=0;r<R;++r) a+=latent[R+r]*P[cfg.site_A(sp)+R*k+r];
             }
@@ -2178,8 +2187,9 @@ __global__ void k_g1_site_dense(
 
 // One warp reduces two W1 rows across up to 16 sites. Only shared columns
 // may be pooled across species; scatter the private block to the owning Z.
-template<int Private, class T, int J>
+template<int Private, bool Direct=false, class T, int J>
 __global__ void k_g1_site_dW1(int N, const int* species, const SiteTape<Dual<float>,T,J>* tape, float* grad) {
+    static_assert(!Direct || Private==0);
     constexpr int shared = 64-Private;
     constexpr int chunk = 16, D = T::D;
     int k = 2*((blockIdx.x * blockDim.x + threadIdx.x) >> 5);
@@ -2192,11 +2202,24 @@ __global__ void k_g1_site_dW1(int N, const int* species, const SiteTape<Dual<flo
     for (int i = start; i < min(start+chunk, N); ++i) {
         const auto& t = tape[i];
         auto x = t.in[k], u = t.bar[h], v = t.bar[h+32];
-        a += (u*x).d;
-        if (paired) c += (u*t.in[k+1]).d;
+        const float ax=(u*x).d, cx=paired ? (u*t.in[k+1]).d : 0.f;
+        a += ax;
+        c += cx;
         if (h+32 < shared) {
-            b += (v*x).d;
-            if (paired) d += (v*t.in[k+1]).d;
+            const float bx=(v*x).d, dx=paired ? (v*t.in[k+1]).d : 0.f;
+            b += bx;
+            d += dx;
+            if constexpr (Direct) {
+                // Both derivatives are the same outer product. Reduce the
+                // common one as usual; scatter the other to the owning Z.
+                float* dst=grad+((1+species[i])*D+k)*64+h;
+                atomicAdd(dst,ax);
+                atomicAdd(dst+32,bx);
+                if (paired) {
+                    atomicAdd(dst+64,cx);
+                    atomicAdd(dst+96,dx);
+                }
+            }
         } else {
             float* dst = grad + (shared+species[i]*Private)*D + k*Private + (h+32-shared);
             atomicAdd(dst, (v*x).d);
@@ -3064,7 +3087,8 @@ __global__ void k_g1_s1_atom_bwd(
                 if (gW1) {
                     Num dw=dp*in1[k];
                     atomic_add_pgrad(gW1+cfg.w1_index(sp,k,h),dw);
-                    for (int j=0;j<cfg.site_rank;++j) {
+                    if (cfg.direct_site()) atomic_add_pgrad(gP+cfg.site_A(sp)+k*cfg.H1+h,dw);
+                    else for (int j=0;j<cfg.site_rank;++j) {
                         int a=cfg.site_A(sp)+k*cfg.site_rank+j, b=cfg.site_B(sp)+h*cfg.site_rank+j;
                         atomic_add_pgrad(gP+a,dw*P[b]);
                         atomic_add_pgrad(gP+b,dw*P[a]);
@@ -3715,13 +3739,25 @@ public:
             // nonzero B on fresh fits tests both factors from step one.
             // Keep the initial variance of A B^T independent of rank.
             const double scale=1/std::sqrt(double(cfg.D_in1));
-            const double b_scale=0.01*std::sqrt(8.0/cfg.site_rank);
+            // Match rank 32 at initialization; only the parameterization
+            // and its SOAP geometry change, not the initial function.
+            const int r=cfg.direct_site() ? 32 : cfg.site_rank;
+            const double b_scale=0.01*std::sqrt(8.0/r);
+            std::vector<Real> factors(cfg.direct_site() ? (cfg.D_in1+cfg.H1)*r : 0);
             for (int s=0;s<cfg.S;++s) {
                 Rng64 local(seed ^ (0xd1b54a32d192ed03ULL*cfg.sp_z[s]));
-                for (int k=0;k<cfg.D_in1*cfg.site_rank;++k)
-                    hP[cfg.site_A(s)+k]=Real(scale*local.normal());
-                for (int k=0;k<cfg.H1*cfg.site_rank;++k)
-                    hP[cfg.site_B(s)+k]=Real(b_scale*local.normal());
+                Real* a=cfg.direct_site() ? factors.data() : &hP[cfg.site_A(s)];
+                Real* b=cfg.direct_site() ? a+cfg.D_in1*r : &hP[cfg.site_B(s)];
+                for (int k=0;k<cfg.D_in1*r;++k) a[k]=Real(scale*local.normal());
+                for (int k=0;k<cfg.H1*r;++k) b[k]=Real(b_scale*local.normal());
+                if (cfg.direct_site()) {
+                    for (int k=0;k<cfg.D_in1;++k)
+                        for (int h=0;h<cfg.H1;++h) {
+                            Real d=0;
+                            for (int j=0;j<r;++j) d+=a[k*r+j]*b[h*r+j];
+                            hP[cfg.site_A(s)+k*cfg.H1+h]=d;
+                        }
+                }
             }
         }
         if (cfg.tensor_rank) {
@@ -3814,7 +3850,7 @@ public:
             reg_soap(cfg.off.W1 + cfg.D_in1*shared, cfg.S, cfg.D_in1, cfg.private_width);
             if (cfg.site_rank) {
                 reg_soap(cfg.site_A(0),cfg.S,cfg.D_in1,cfg.site_rank);
-                reg_soap(cfg.site_B(0),cfg.S,cfg.H1,cfg.site_rank);
+                if (!cfg.direct_site()) reg_soap(cfg.site_B(0),cfg.S,cfg.H1,cfg.site_rank);
             }
             reg_adam(cfg.off.b1,  cfg.S * cfg.H1);
         }
@@ -3876,15 +3912,17 @@ public:
             if (cfg.site_rank) {
                 auto adapted = [&](auto rank) {
                     constexpr int R=decltype(rank)::value;
-                    k_g1_site_dense<Num,Reverse,T,false,0,false,false,R><<<(b.N+3)/4,128,8*R*sizeof(Num)>>>(
+                    constexpr bool direct=R==T::H;
+                    k_g1_site_dense<Num,Reverse,T,false,0,false,false,R><<<(b.N+3)/4,128,direct ? 0 : 8*R*sizeof(Num)>>>(
                         cfg,b.N,b.atom_sp,b.atom_fr,P,tape,hE,gP);
+                    if constexpr (Reverse && std::is_same_v<Num,Dual<float>>)
+                        k_g1_site_dW1<0,direct><<<dim3((T::D+7)/8,(b.N+15)/16),128>>>(
+                            b.N,b.atom_sp,tape,gP+cfg.off.W1);
                 };
                 if (cfg.site_rank==8) adapted(std::integral_constant<int,8>{});
                 else if (cfg.site_rank==16) adapted(std::integral_constant<int,16>{});
+                else if (cfg.direct_site()) adapted(std::integral_constant<int,64>{});
                 else adapted(std::integral_constant<int,32>{});
-                if constexpr (Reverse && std::is_same_v<Num,Dual<float>>)
-                    k_g1_site_dW1<0><<<dim3((T::D+7)/8,(b.N+15)/16),128>>>(
-                        b.N,b.atom_sp,tape,gP+cfg.off.W1);
                 return;
             }
         }
@@ -4620,7 +4658,17 @@ public:
             if (cfg.site_rank) {
                 if (sc.site_rank==cfg.site_rank) {
                     cpy_blk(cfg.site_A(sd),sc.site_A(ss),cfg.D_in1*cfg.site_rank);
-                    cpy_blk(cfg.site_B(sd),sc.site_B(ss),cfg.H1*cfg.site_rank);
+                    if (!cfg.direct_site()) cpy_blk(cfg.site_B(sd),sc.site_B(ss),cfg.H1*cfg.site_rank);
+                } else if (cfg.direct_site()) {
+                    // Fold the source correction only. The shared matrix is
+                    // already transferred, and must not be added twice.
+                    for (int k=0;k<cfg.D_in1;++k)
+                        for (int h=0;h<cfg.H1;++h) {
+                            double d=0;
+                            for (int j=0;j<sc.site_rank;++j)
+                                d+=src[sc.site_A(ss)+k*sc.site_rank+j]*src[sc.site_B(ss)+h*sc.site_rank+j];
+                            dst[cfg.site_A(sd)+k*cfg.H1+h]=Real(d);
+                        }
                 } else {
                     // New A columns keep their initialization. Zero only the
                     // new output paths so their first B gradient is live.

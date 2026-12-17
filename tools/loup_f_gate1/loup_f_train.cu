@@ -556,7 +556,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     if (c.tensor_rank) compare("pooled", c.pooled_offset(0), c.S*c.pooled_stride());
     if (c.site_rank) {
         compare("site_A",c.site_A(0),c.S*c.D_in1*c.site_rank);
-        compare("site_B",c.site_B(0),c.S*c.H1*c.site_rank);
+        if (!c.direct_site()) compare("site_B",c.site_B(0),c.S*c.H1*c.site_rank);
     }
     if (c.ordered) compare("ordered", c.order_offset(0), c.order_size());
     if (c.chemical_mix) {
@@ -967,7 +967,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     if (C.tensor_rank) groups.push_back({"pooled", C.pooled_offset(0), C.S*C.pooled_stride()});
     if (C.site_rank) {
         groups.push_back({"site_A",C.site_A(0),C.S*C.D_in1*C.site_rank});
-        groups.push_back({"site_B",C.site_B(0),C.S*C.H1*C.site_rank});
+        if (!C.direct_site()) groups.push_back({"site_B",C.site_B(0),C.S*C.H1*C.site_rank});
     }
     if (C.ordered) groups.push_back({"ordered", C.order_offset(0), C.order_size()});
     if (C.chemical_mix) for (int l=0;l<C.mix_terms();++l)
@@ -1118,11 +1118,13 @@ static int run_all_gradchecks() {
         {"S1-D shell site",           3, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2, 8},
         {"S1-D site rank16",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2, 16},
         {"S1-D site rank32",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 32},
+        {"S1-D site direct",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 64},
         {"S1-D site + transport",    3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 5, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 8},
         {"S1-D site + cross Gram",   3, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 16},
         {"S1-B elemental site",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 8},
         {"S1-B site rank16",          1, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 16},
         {"S1-B site rank32",          1, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 32},
+        {"S1-B site direct",          1, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 64},
         {"S1-B asymmetric local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 4},
         {"S1-B asymmetric P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4},
         {"S1-B asymmetric transport", 1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 7, 0, 1, false, false, 4},
@@ -1274,7 +1276,7 @@ static void print_usage(FILE* out) {
         "  --relay 0..2                     S1-D only: scalar (1) or polar (2) transport before site contraction.\n"
         "  --tensor-rank 0|4|8              S1-D only: rank of local cross-radial tensor products instead of Relay.\n"
         "  --shell-phase 0..3               S1-D r2: original, fixed/chemical quartic odds, or bounded rational pair warp.\n"
-        "  --site-rank 0|8|16|32            S1-B k2=4/5 or S1-D: elemental first-layer contractions (default off).\n"
+        "  --site-rank 0|8|16|32|64         S1-B k2=4/5 or S1-D: elemental first layer (64: full additive matrix).\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
         "  --message-pass 0..9              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
@@ -1576,7 +1578,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.shell_phase && !c.valid_shell_phase())
         return fail("--shell-phase needs 0, or 1..3 with S1-D --basis-r2 1, no message passing, Relay or tensor rank; 3 needs --warp1 >= 0");
     if (c.site_rank && !c.valid_site_rank())
-        return fail("--site-rank needs 0, or 8/16/32 with S1-B k2=4/5 or S1-D, mix 4, H1 64, H-exp 16 and no Relay or pooled tensor rank; transport only with S1-D P14 modes 5/9 and shell phase 0");
+        return fail("--site-rank needs 0, or 8/16/32/64 with S1-B k2=4/5 or S1-D, mix 4, H1 64, H-exp 16 and no Relay or pooled tensor rank; transport only with S1-D P14 modes 5/9 and shell phase 0");
     if (c.tensor_rank && !c.valid_tensor_rank())
         return fail("--tensor-rank must be 0, or 4 or 8 with S1-D and no Relay");
     if (c.relay && !c.valid_relay())
@@ -3440,7 +3442,7 @@ int main(int argc, char** argv) {
                 upd_ok = upd_ok && blk_diff(model.cfg.pooled_offset(0),model.cfg.pooled_stride()*model.cfg.S)>0.0;
             if (model.cfg.site_rank)
                 upd_ok &= blk_diff(model.cfg.site_A(0),model.cfg.S*model.cfg.D_in1*model.cfg.site_rank)>0 &&
-                          blk_diff(model.cfg.site_B(0),model.cfg.S*model.cfg.H1*model.cfg.site_rank)>0;
+                          (model.cfg.direct_site() || blk_diff(model.cfg.site_B(0),model.cfg.S*model.cfg.H1*model.cfg.site_rank)>0);
             if (model.cfg.relay)
                 upd_ok = upd_ok && blk_diff(model.cfg.relay_offset(0),model.cfg.relay_stride()*model.cfg.S)>0.0;
             if (model.cfg.ordered)
@@ -3575,7 +3577,7 @@ int main(int argc, char** argv) {
             LFG1_CUDA_CHECK(cudaMemcpy(hE3.data(), m3.d_ema, (size_t)m3.cfg.off.total * sizeof(TrainReal), cudaMemcpyDeviceToHost));
             exact_ok = true;
             if (m3.cfg.site_rank)
-                for (int i=0;i<m3.cfg.site_rank*m3.cfg.S*(m3.cfg.D_in1+m3.cfg.H1);++i)
+                for (int i=0;i<m3.cfg.site_weights();++i)
                     exact_ok &= hE3[m3.cfg.site_A(0)+i] == TrainReal(ck.dE[ck.cfg.site_A(0)+i]);
             if (m3.cfg.tensor_rank)
                 for (int i=0;i<m3.cfg.pooled_stride()*m3.cfg.S;++i)
@@ -3626,7 +3628,7 @@ int main(int argc, char** argv) {
             if (C.refine) blks.emplace_back(C.refine_offset(0),8*C.S);
             if (C.relay) blks.emplace_back(C.relay_offset(0),C.relay_stride()*C.S);
             if (C.tensor_rank) blks.emplace_back(C.pooled_offset(0),C.pooled_stride()*C.S);
-            if (C.site_rank) blks.emplace_back(C.site_A(0),C.site_rank*C.S*(C.D_in1+C.H1));
+            if (C.site_rank) blks.emplace_back(C.site_A(0),C.site_weights());
             if (C.ordered) blks.emplace_back(C.order_offset(0),C.order_size());
             if (C.free_pairs()) blks.emplace_back(C.pair_offset(0,0),C.pair_weights());
             if (C.chemical_mix) blks.emplace_back(C.mix_offset(0),C.mix_weights());
