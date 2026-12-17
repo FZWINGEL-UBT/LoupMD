@@ -30,6 +30,18 @@ training time 1,367.62 → 1,483.57 s. Through the V24 terminal clock
 263.54 → 250.07. The new curve still spikes: 387.42 at E60, with
 six atoms of KrF₂ contributing 70.18% of the MatPES head SSE.
 
+**Against released models.** Rejoin the [pinned force files](site100_models.csv)
+to identical structures, sites and DFT labels before [pairing by
+formula](site100_external.csv). Rank eight minus ILMlip OAM-M:
+general +8.09 [+5.63,+10.71], rare +14.71 [+5.11,+25.52],
+low −3.21 [−16.79,+9.43]. The smaller upstream-validation low subset
+alone favors Loup (−24.70 [−44.88,−3.75]). DPA4 Mini and GRACE-3L
+lead on all three full masks, including general gaps of 66.0 and
+93.7. [Residuals](site100_residual.csv): on rare contacts, lower RMSE
+coexists with **more** mean underprediction along the DFT force
+(−24.40 → −32.39). Same evaluation, not matched training exposure,
+functional-specific fitting or inference costs.
+
 - [Thermal](long82a_reserve.csv): overall 154.96 → 152.64 and
   new formulas 116.99 → 115.24, neither resolved. High 684.26 → 559.86
   [−247.20,−3.75], but only −16.51 omitting BeH₂Sb. [Sources](long82a_reserve_sources.csv),
@@ -84,8 +96,11 @@ Neither high 580.17 → 544.39 nor new formulas 119.39 → 119.08 resolve.
 [Sources](rank79_reserve_sources.csv), [leverage](rank79_influence.csv).
 [WBM](rank79_pressure_summary.csv) 25/150 GPa forces 136.03/352.97 →
 141.15/371.76, neither resolved. [Frames](rank79_pressure_errors.csv),
-[files](rank79_pressure_files.csv). Worth a longer test, not a basis
-for defaulting to larger rank.
+[files](rank79_pressure_files.csv). [Phonon RMSE](rank79_phonon.csv)
+improves on five of six head/material combinations, but MatPES STO
+worsens 1.842 → 1.905 THz and the same head predicts 10 → 15 silica
+modes below −0.5 THz across the three fits (DFT: zero). Worth a longer
+test, not a basis for defaulting to larger rank.
 
 **Radial resolution × site rank.** Add only `--warp1 1.5` to the two
 original arms below. [Same exposures](site78_curves.csv),
