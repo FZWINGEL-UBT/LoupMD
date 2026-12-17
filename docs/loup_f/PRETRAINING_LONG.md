@@ -137,6 +137,41 @@ site weighting held fixed, seed 42: 256.17 / 433.16 / 180.04. General
 is flat and all three intervals include zero. [Scores](source42_force.csv),
 [work](source42_curves.csv), [checks](source42_selection.csv).
 
+### Conditional radial, pressure and attention screens
+
+Test whether element interactions should specialize by functional, whether
+unusual hydrostatic residuals divert training away from ordinary forces, and
+whether selective aggregation improves on a simple independent radial bank.
+Compare final EMA after the same 49,152 updates, 12,582,912 presentations,
+ordered chemistry and site weighting. Require a ≥1% general or rare gain
+with a paired interval below zero, no deterioration on the other masks
+or conservation, and no loss of throughput advantage before scaling.
+
+| Fit | Seeds | General | Rare | Low | Low, validation only | Small STO passes |
+|---|---:|---:|---:|---:|---:|---:|
+| Shared senders | 42–44 | 256.51 | 427.24 | 190.79 | 148.24 | 3/9 |
+| Named DFT senders | 42–44 | 256.69 | 430.72 | 187.18 | 146.15 | 4/9 |
+| Shared senders | 42 | 256.21 | 426.51 | 184.09 | 145.79 | 1/3 |
+| Hydrostatic pseudo-Huber, D=0.05 | 42 | 255.91 | 428.49 | 187.50 | 146.26 | 0/3 |
+| No stress loss | 42 | 255.66 | 424.64 | 191.27 | 149.85 | 1/3 |
+| Four axial channels, mode 7 | 42 | 256.01 | 428.12 | 189.56 | 148.51 | 2/3 |
+| With shell attention, mode 8 | 42 | 254.58 | 428.73 | 185.35 | 148.33 | 1/3 |
+
+- [Source conditioning](source3_paired.csv) changes low RMSE by −3.61
+  (paired interval −9.9 to +1.1) and rare by +3.48 (−1.6 to +9.9).
+  Keep shared senders. [Metrics](source3_force.csv), [work](source3_curves.csv),
+  [checks](source3_selection.csv).
+- [Pressure](stress42_paired.csv): neither intervention clearly improves
+  general or rare. Removing all stress supervision raises low-force error
+  by 7.18 (+2.7 to +12.6); robustifying only the trace raises it by 3.41
+  (+0.6 to +6.4). Keep quadratic stress; do not remove rare earths.
+  [Metrics](stress42_force.csv), [work](stress42_curves.csv), [checks](stress42_selection.csv).
+- [Attention](bank42_paired.csv) vs shared: −1.63 general (−3.8 to +0.4).
+  Even the point estimate is below the gate. [Ada mirrored clocks](attention_ada_abba.csv)
+  at 5,000 atoms: K5 139.01, mode 8 181.43 ns/atom-step, same protocol
+  below. Not a speed estimate for mode 7. [Metrics](bank42_force.csv),
+  [work](bank42_curves.csv), [checks](bank42_selection.csv).
+
 ### Fresh fits after excluding reserved prototypes
 
 Discard the inherited weights and exclude the 12,449 additional MatPES
@@ -206,6 +241,15 @@ The worst peaks for control and tensor are 0.102 and 0.160 meV/atom,
 worse than SY4's 0.083 and 0.112. Five 4MN starts then one fresh force
 per step (10,021 forces total), physical endpoint KE+PE, original 1 fs
 and 0.02 meV/atom. Reject as a general replacement; this is not Verlet.
+
+[Four-force integrators](four_stage.csv): same six trained models,
+40-atom STO and Si12O4, 300 K initial, seeds 42–44, 10,000 full 1 fs steps,
+**40,001** full force calls including initialization. MA4 passes 18/18
+per cell, worst peaks 0.001053 and 0.018115 meV/atom respectively. VEFRL
+passes 18/18 and 13/18 (0.002365 and 0.031809). Same initial states;
+no rescaling or shadow-energy correction. MA4 is non-palindromic: inverse
+order is required to reverse it. These are separate experiments, not
+evidence for the one-force Verlet rates or long-time stability.
 
 ### Local compression versus a second interaction
 

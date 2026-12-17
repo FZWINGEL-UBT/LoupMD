@@ -7,14 +7,46 @@ Each directory contains {matpes,omat24}.csv from loup_f_forces or
 benchmark_external.py. Supply matching seeds in order; one directory per
 model is also supported. Intervals condition on those fits. Pool errors,
 not predictions; resample reduced formulas, not individual atoms.
+
+For OMol25/SPICE adaptation, supply --molecular, --panel pointing at the
+prepare_molecular_transfer.py output, and dev.csv predictions in each
+directory. Uses only DEV, never the locked TEST. Compare equal prefixes.
 """
 
 import argparse
+import csv
 from pathlib import Path
 
 import numpy as np
 
 import benchmark_external as be
+
+
+class MolecularPanel(be.Panel):
+    """Same force statistics, different identity, composition and PBC contract."""
+
+    def __init__(self, folder):
+        ledger, xyz = folder/'dev.csv', folder/'dev.xyz'
+        be.models.require_hash(ledger, '63730c691e686dae549c0745a7e6fde28f9023a1b1cae488d6463a45fc7b71c5')
+        be.models.require_hash(xyz, 'd2fe08a28f2ab64b8933aa12a5a547aa17552ccda0a6fd012ba5e0de10d2f89f')
+        with ledger.open(newline='') as f:
+            self.rows = list(csv.DictReader(f))
+        self.atoms = list(be.iread(xyz, format='extxyz'))
+        for i, (row, a) in enumerate(zip(self.rows, self.atoms, strict=True)):
+            if (i != int(row['frame']) or len(a) != int(row['atoms']) or a.pbc.any()
+                    or a.info['sid'] != 'omol25_spice_' + row['OMol25_id']):
+                raise ValueError(f'{xyz}: wrong frame, identity or PBC at {i}')
+            row['parent'] = row['mapped_smiles']
+        self.length = np.array(list(map(len, self.atoms)))
+        self.frame = np.repeat(np.arange(len(self.rows)), self.length)
+        self.z = np.concatenate([a.numbers for a in self.atoms])
+        self.ref = np.concatenate([a.get_forces(apply_constraint=False) for a in self.atoms])
+        family = np.array([r['family'] for r in self.rows])[self.frame]
+        self.masks = {}
+        for label in ['all', *np.unique(family)]:
+            mask = np.ones(len(family), dtype=bool) if label == 'all' else family == label
+            counts = len(np.unique(self.frame[mask])), int(mask.sum()), len(np.unique(self.z[mask]))
+            self.masks['mol', 'dev', label, 'full'] = mask, counts
 
 
 def load(path, panel):
@@ -72,6 +104,7 @@ def paired(panel, key, groups, errors):
 def main():
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument('--panel', type=Path, required=True)
+    cli.add_argument('--molecular', action='store_true')
     cli.add_argument('--outdir', type=Path, required=True)
     cli.add_argument('entry', nargs='+', metavar='NAME=DIR[,DIR...]')
     args = cli.parse_args()
@@ -84,11 +117,14 @@ def main():
             cli.error('Use distinct names and directories, with equal numbers of paired fits')
         groups.append(name)
         paths.append(group)
-    tables = Path(__file__).resolve().parents[2] / 'docs/loup_f'
-    blind = be.table(tables, 'long120_blind.csv')
-    coverage = be.table(tables, 'million_coverage.csv')
-    panels = {h: be.Panel(args.panel/f'{h}.xyz', h, blind, coverage) for h in be.XYZ}
-    be.baselines(tables, panels)
+    if args.molecular:
+        panels = {'dev': MolecularPanel(args.panel)}
+    else:
+        tables = Path(__file__).resolve().parents[2] / 'docs/loup_f'
+        blind = be.table(tables, 'long120_blind.csv')
+        coverage = be.table(tables, 'million_coverage.csv')
+        panels = {h: be.Panel(args.panel/f'{h}.xyz', h, blind, coverage) for h in be.XYZ}
+        be.baselines(tables, panels)
     summaries, results = [], []
     for h, p in panels.items():
         errors = []
@@ -99,11 +135,14 @@ def main():
                 current.append(pred - p.ref)
                 summaries.extend(dict(fit=i, **row) for row in p.scores(name, pred))
             errors.append(np.stack(current))
-        subsets = ([('low_force', 'low'), ('low_force', 'validation_low')] if h == 'matpes'
-                   else [('general', 'all'), ('contact', 'heavy_rare_high')])
-        for cat, subset in subsets:
-            for pop in ['full', 'common']:
-                results.extend(paired(p, (h, cat, subset, pop), groups, errors))
+        if args.molecular:
+            keys = p.masks
+        else:
+            subsets = ([('low_force', 'low'), ('low_force', 'validation_low')] if h == 'matpes'
+                       else [('general', 'all'), ('contact', 'heavy_rare_high')])
+            keys = [(h, cat, subset, pop) for cat, subset in subsets for pop in ['full', 'common']]
+        for key in keys:
+            results.extend(paired(p, key, groups, errors))
     args.outdir.mkdir(parents=True)
     be.write_csv(args.outdir/'force.csv', summaries)
     be.write_csv(args.outdir/'paired.csv', results)

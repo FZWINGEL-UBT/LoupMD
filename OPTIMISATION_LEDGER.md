@@ -1025,6 +1025,20 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+<a id="lf-ma4"></a>
+#### lf-ma4: fourth-order integration with four fresh forces
+- Switch: `--integrator ma4` or `vefrl`, unchanged 1 fs step and physical peak gate.
+- Stage: 17 December 2026, `54a901f97`. Six trained checkpoints, identical starts per pair, 10 ps, no thermostat.
+- Effect: 36/36 MA4 passes vs 31/36 VEFRL; among 18 stiff starts 18 vs 13. Not one-force qualification.
+- Evidence: [measurements](docs/loup_f/four_stage.csv), [controls](docs/loup_f/PRETRAINING_LONG.md#whole-step-cost-and-integration-controls).
+
+<a id="lf-conditioned"></a>
+#### lf-conditioned: source specialization, pressure objective and learned axial aggregation
+- Switch: `--ordered 2`, `--pressure-huber .05`, `--wS 0` or ordered `--message-pass 7|8`, vs ordered site weighting.
+- Stage: 17 December 2026, `58359852`, `51de4da22`, `6d898d0dd`. Preserve the reference labels and paired training draws.
+- Effect: no significant general/rare gain. Mode 8 costs 181.43 vs K5 139.01 ns/atom-step, mirrored RTX 4000 Ada whole MD. No long fits.
+- Evidence: [scores and intervals](docs/loup_f/PRETRAINING_LONG.md#conditional-radial-pressure-and-attention-screens), [windows](docs/loup_f/attention_ada_abba.csv).
+
 <a id="lf-local"></a>
 #### lf-local: omit the second interaction
 - Switch: `--p-dim 0 --sw-mode 0`; retain full smooth core even beyond the learned radius.
