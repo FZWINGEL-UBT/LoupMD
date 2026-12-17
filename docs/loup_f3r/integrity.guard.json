@@ -1,0 +1,2881 @@
+{
+  "adjacent": [
+    {
+      "block": "bp100",
+      "formula": "Al1O4P1",
+      "frame": 64931,
+      "panel": "dev_matpes",
+      "panel_frame": 400,
+      "rms_A": 0.00706258738502,
+      "uid": "mp-3955"
+    },
+    {
+      "block": "bp100",
+      "formula": "C2Fe2O7",
+      "frame": 79577,
+      "panel": "dev_matpes",
+      "panel_frame": 183,
+      "rms_A": 0.00749195557341,
+      "uid": "mp-752896"
+    },
+    {
+      "block": "bp100",
+      "formula": "Cl3Cs1Pb1",
+      "frame": 114256,
+      "panel": "dev_matpes",
+      "panel_frame": 445,
+      "rms_A": 0.019259362979,
+      "uid": "mp-1539667"
+    },
+    {
+      "block": "bp100",
+      "formula": "Co2Cr3Li4O16Sn3",
+      "frame": 43206,
+      "panel": "valid_matpes",
+      "panel_frame": 190,
+      "rms_A": 0.0457365520604,
+      "uid": "mp-774701"
+    },
+    {
+      "block": "bp100",
+      "formula": "Co3Li2O8Sn1",
+      "frame": 59891,
+      "panel": "dev_matpes",
+      "panel_frame": 361,
+      "rms_A": 0.0349275531683,
+      "uid": "mp-1343846"
+    },
+    {
+      "block": "bp100",
+      "formula": "Cr1Fe3Li2O8",
+      "frame": 106826,
+      "panel": "valid_matpes",
+      "panel_frame": 15,
+      "rms_A": 0.00568411741565,
+      "uid": "mp-769871"
+    }
+  ],
+  "contrasts": [
+    {
+      "a": {
+        "bandgap": 0.0,
+        "block": "bp100",
+        "energy_eV_per_atom": -6.414271834285715,
+        "formula": "Co9In3Sm2",
+        "frame": 132718,
+        "key": 283559,
+        "max_abs_stress_eVA3": 0.0249112521,
+        "mean_abs_spin": 1.7123571428571427,
+        "mean_spin": 0.16778571428571437,
+        "parent": "mp-672646",
+        "peak_eVA": 0.3472314874241417,
+        "provenance": {
+          "materials_project_version": "v2023.11.1",
+          "md_ensemble": null,
+          "md_pressure": null,
+          "md_step": null,
+          "md_temperature": null,
+          "mlip_name": null,
+          "original_mp_id": "mp-672646"
+        },
+        "source": "matpes/static",
+        "uid": "mp-672646"
+      },
+      "b": {
+        "bandgap": 0.0,
+        "block": "bp100",
+        "energy_eV_per_atom": -5.977046975714286,
+        "formula": "Co9In3Sm2",
+        "frame": 110794,
+        "key": 212832,
+        "max_abs_stress_eVA3": 0.01965795962,
+        "mean_abs_spin": 0.9623571428571428,
+        "mean_spin": 0.8664999999999999,
+        "parent": "mp-934093",
+        "peak_eVA": 0.35764924618418115,
+        "provenance": {
+          "materials_project_version": "v2023.11.1",
+          "md_ensemble": null,
+          "md_pressure": null,
+          "md_step": null,
+          "md_temperature": null,
+          "mlip_name": null,
+          "original_mp_id": "mp-934093"
+        },
+        "source": "matpes/static",
+        "uid": "mp-934093"
+      },
+      "dE": 0.437224858571,
+      "dF": 0.0700784688901,
+      "dS": 0.00304310740145,
+      "delta": {
+        "cohesive_energy_per_atom": 0.4372248585714287,
+        "formation_energy_per_atom": 0.43722485857142906
+      },
+      "force_work": -0.00036187483799,
+      "peak_A": 0.0317419625639,
+      "residual": 0.437599269791107,
+      "rms_A": 0.0182862948909,
+      "spin_RMS_lower_bound": 1.9137500583185583,
+      "strain": 0.00134562704487,
+      "stress_work": -1.2536382117e-05
+    },
+    {
+      "a": {
+        "bandgap": 0.0,
+        "block": "bp100",
+        "energy_eV_per_atom": -7.211074623529412,
+        "formula": "Cs2N2Tb6Te7",
+        "frame": 95553,
+        "key": 291997,
+        "max_abs_stress_eVA3": 0.005228047403,
+        "mean_abs_spin": 2.035235294117647,
+        "mean_spin": 2.035235294117647,
+        "parent": "mp-655613",
+        "peak_eVA": 0.5736953369490664,
+        "provenance": {
+          "materials_project_version": "v2023.11.1",
+          "md_ensemble": null,
+          "md_pressure": null,
+          "md_step": null,
+          "md_temperature": null,
+          "mlip_name": null,
+          "original_mp_id": "mp-655613"
+        },
+        "source": "matpes/static",
+        "uid": "mp-655613"
+      },
+      "b": {
+        "bandgap": 0.16700000000000026,
+        "block": "bp100",
+        "energy_eV_per_atom": -5.93694024882353,
+        "formula": "Cs2N2Tb6Te7",
+        "frame": 5154,
+        "key": 10010,
+        "max_abs_stress_eVA3": 0.002090896377,
+        "mean_abs_spin": 0.028764705882352942,
+        "mean_spin": 0.0034705882352941177,
+        "parent": "mp-646007",
+        "peak_eVA": 0.27187838619038185,
+        "provenance": {
+          "materials_project_version": "v2023.11.1",
+          "md_ensemble": null,
+          "md_pressure": null,
+          "md_step": null,
+          "md_temperature": null,
+          "mlip_name": null,
+          "original_mp_id": "mp-646007"
+        },
+        "source": "matpes/static",
+        "uid": "mp-646007"
+      },
+      "dE": 1.27413437471,
+      "dF": 0.175252954822,
+      "dS": 0.00148442051447,
+      "delta": {
+        "cohesive_energy_per_atom": 1.2741343747058833,
+        "formation_energy_per_atom": 1.2741343747058824
+      },
+      "force_work": -0.00232588139416,
+      "peak_A": 0.082537437155,
+      "residual": 1.276323388866726,
+      "rms_A": 0.0388963243049,
+      "spin_RMS_lower_bound": 3.405495662290932,
+      "strain": 0.00267264701093,
+      "stress_work": 0.000136867237434
+    },
+    {
+      "a": {
+        "bandgap": 1.4767000000000001,
+        "block": "bp100",
+        "energy_eV_per_atom": -5.3022174191666664,
+        "formula": "F4Fe1Li1",
+        "frame": 139624,
+        "key": 244541,
+        "max_abs_stress_eVA3": 0.005075221987,
+        "mean_abs_spin": 0.8079999999999999,
+        "mean_spin": 0.8079999999999999,
+        "parent": "mp-777801",
+        "peak_eVA": 0.3765320515957201,
+        "provenance": {
+          "materials_project_version": "v2023.11.1",
+          "md_ensemble": null,
+          "md_pressure": null,
+          "md_step": null,
+          "md_temperature": null,
+          "mlip_name": null,
+          "original_mp_id": "mp-777801"
+        },
+        "source": "matpes/static",
+        "uid": "mp-777801"
+      },
+      "b": {
+        "bandgap": 0.6332,
+        "block": "bp100",
+        "energy_eV_per_atom": -5.0606626975,
+        "formula": "F4Fe1Li1",
+        "frame": 68295,
+        "key": 58749,
+        "max_abs_stress_eVA3": 0.05369911363,
+        "mean_abs_spin": 0.16866666666666666,
+        "mean_spin": -0.16216666666666665,
+        "parent": "mp-1393169",
+        "peak_eVA": 1.2578148305629742,
+        "provenance": {
+          "materials_project_version": "v2023.11.1",
+          "md_ensemble": null,
+          "md_pressure": null,
+          "md_step": null,
+          "md_temperature": null,
+          "mlip_name": null,
+          "original_mp_id": "mp-1393169"
+        },
+        "source": "matpes/static",
+        "uid": "mp-1393169"
+      },
+      "dE": 0.241554721667,
+      "dF": 0.44842427703,
+      "dS": 0.0224091844652,
+      "delta": {
+        "cohesive_energy_per_atom": 0.2415547216666667,
+        "formation_energy_per_atom": 0.2415547216666667
+      },
+      "force_work": -0.000331913194228,
+      "peak_A": 0.0603754827314,
+      "residual": 0.24185792563702813,
+      "rms_A": 0.0353589393604,
+      "spin_RMS_lower_bound": 1.3228939236890211,
+      "strain": 0.00340000395399,
+      "stress_work": 2.87092241999e-05
+    },
+    {
+      "a": {
+        "bandgap": 0.0,
+        "block": "bp100",
+        "energy_eV_per_atom": -7.21075028875,
+        "formula": "Li4Mn1O8V3",
+        "frame": 44915,
+        "key": 101511,
+        "max_abs_stress_eVA3": 0.1028010652,
+        "mean_abs_spin": 0.0235,
+        "mean_spin": -0.016375,
+        "parent": "mp-1408159",
+        "peak_eVA": 0.7052155167657032,
+        "provenance": {
+          "materials_project_version": "v2023.11.1",
+          "md_ensemble": null,
+          "md_pressure": null,
+          "md_step": null,
+          "md_temperature": null,
+          "mlip_name": null,
+          "original_mp_id": "mp-1408159"
+        },
+        "source": "matpes/static",
+        "uid": "mp-1408159"
+      },
+      "b": {
+        "bandgap": 0.0,
+        "block": "bp100",
+        "energy_eV_per_atom": -7.306963366875,
+        "formula": "Li4Mn1O8V3",
+        "frame": 74216,
+        "key": 209249,
+        "max_abs_stress_eVA3": 0.04475347488,
+        "mean_abs_spin": 0.5828749999999999,
+        "mean_spin": 0.582625,
+        "parent": "mp-1177391",
+        "peak_eVA": 0.3477111101430478,
+        "provenance": {
+          "materials_project_version": "v2023.11.1",
+          "md_ensemble": null,
+          "md_pressure": null,
+          "md_step": null,
+          "md_temperature": null,
+          "mlip_name": null,
+          "original_mp_id": "mp-1177391"
+        },
+        "source": "matpes/static",
+        "uid": "mp-1177391"
+      },
+      "dE": -0.096213078125,
+      "dF": 0.190051707444,
+      "dS": 0.0318938515346,
+      "delta": {
+        "cohesive_energy_per_atom": -0.09621307812500035,
+        "formation_energy_per_atom": -0.09621307812500035
+      },
+      "force_work": 0.00180641060852,
+      "peak_A": 0.0709890090123,
+      "residual": -0.10024968079329001,
+      "rms_A": 0.035996660976,
+      "spin_RMS_lower_bound": 1.1989842576114167,
+      "strain": 0.008890499794,
+      "stress_work": 0.00223019205977
+    },
+    {
+      "a": {
+        "bandgap": 0.0,
+        "block": "bp100",
+        "energy_eV_per_atom": -3.05533547,
+        "formula": "Mg2Pr1Yb1",
+        "frame": 163116,
+        "key": 148686,
+        "max_abs_stress_eVA3": 0.0007730669102,
+        "mean_abs_spin": 0.5842499999999999,
+        "mean_spin": -0.5647499999999999,
+        "parent": "mp-981397",
+        "peak_eVA": 0.0,
+        "provenance": {
+          "materials_project_version": "v2022.10.28",
+          "md_ensemble": "NpT",
+          "md_pressure": 1.0,
+          "md_step": 0,
+          "md_temperature": 300.0,
+          "mlip_name": "M3GNet-MP-2021.2.8-DIRECT",
+          "original_mp_id": "mp-981397"
+        },
+        "source": "matpes/NpT",
+        "uid": "matpes-20240214_981397_0"
+      },
+      "b": {
+        "bandgap": 0.0,
+        "block": "bp100",
+        "energy_eV_per_atom": -2.87146208,
+        "formula": "Mg2Pr1Yb1",
+        "frame": 70253,
+        "key": 17825,
+        "max_abs_stress_eVA3": 0.0503236016,
+        "mean_abs_spin": 0.008,
+        "mean_spin": 0.006999999999999999,
+        "parent": "mp-981397",
+        "peak_eVA": 0.0,
+        "provenance": {
+          "materials_project_version": "v2023.11.1",
+          "md_ensemble": null,
+          "md_pressure": null,
+          "md_step": null,
+          "md_temperature": null,
+          "mlip_name": null,
+          "original_mp_id": "mp-981397"
+        },
+        "source": "matpes/static",
+        "uid": "mp-981397"
+      },
+      "dE": 0.18387339,
+      "dF": 0.0,
+      "dS": 0.0295006752278,
+      "delta": {
+        "cohesive_energy_per_atom": 0.18387339000000003,
+        "formation_energy_per_atom": null
+      },
+      "force_work": 0.0,
+      "peak_A": 1.13986571835e-05,
+      "residual": 0.17620205063393,
+      "rms_A": 6.93259077113e-06,
+      "spin_RMS_lower_bound": 1.128159673982367,
+      "strain": 0.00591245007848,
+      "stress_work": 0.00767133936607
+    },
+    {
+      "a": {
+        "bandgap": 0.6029,
+        "block": "bp100",
+        "energy_eV_per_atom": -7.454762306999999,
+        "formula": "Mn2Nb2O9Zn2",
+        "frame": 61072,
+        "key": 180277,
+        "max_abs_stress_eVA3": 0.02024074776,
+        "mean_abs_spin": 0.37963333333333343,
+        "mean_spin": 0.3173000000000001,
+        "parent": "mp-1426023",
+        "peak_eVA": 1.2305780171453409,
+        "provenance": {
+          "materials_project_version": "v2023.11.1",
+          "md_ensemble": null,
+          "md_pressure": null,
+          "md_step": null,
+          "md_temperature": null,
+          "mlip_name": null,
+          "original_mp_id": "mp-1426023"
+        },
+        "source": "matpes/static",
+        "uid": "mp-1426023"
+      },
+      "b": {
+        "bandgap": 0.9333000000000005,
+        "block": "bp100",
+        "energy_eV_per_atom": -7.595801747333334,
+        "formula": "Mn2Nb2O9Zn2",
+        "frame": 1693,
+        "key": 1672,
+        "max_abs_stress_eVA3": 0.01009465652,
+        "mean_abs_spin": 0.6338666666666668,
+        "mean_spin": 0.6338666666666668,
+        "parent": "mp-554400",
+        "peak_eVA": 0.4465168171416828,
+        "provenance": {
+          "materials_project_version": "v2023.11.1",
+          "md_ensemble": null,
+          "md_pressure": null,
+          "md_step": null,
+          "md_temperature": null,
+          "mlip_name": null,
+          "original_mp_id": "mp-554400"
+        },
+        "source": "matpes/static",
+        "uid": "mp-554400"
+      },
+      "dE": -0.141039440333,
+      "dF": 0.337948356628,
+      "dS": 0.00478394310293,
+      "delta": {
+        "cohesive_energy_per_atom": -0.1410394403333335,
+        "formation_energy_per_atom": -0.1410394403333337
+      },
+      "force_work": -0.0114622054236,
+      "peak_A": 0.056527841542,
+      "residual": -0.12976484781955602,
+      "rms_A": 0.03735223935,
+      "spin_RMS_lower_bound": 1.15485599390862,
+      "strain": 0.000718953571015,
+      "stress_work": 0.000187612910156
+    }
+  ],
+  "guard": {
+    "criteria": {
+      "DEV": 3,
+      "VALID": 12,
+      "dev_matpes": 1,
+      "dev_omat24": 2,
+      "either": 15,
+      "near_DEV": 16,
+      "near_VALID": 32,
+      "near_either": 48,
+      "valid_matpes": 4,
+      "valid_omat24": 8
+    },
+    "frame_peak_bin_lower_bounds": [
+      0,
+      0.5,
+      1,
+      5,
+      10,
+      35,
+      50
+    ],
+    "groups": {
+      "all": {
+        "DEV": {
+          "F2": 462677.6272011457,
+          "atoms": 64004,
+          "direct_rows": 4973,
+          "frame_peak_bins": [
+            1460,
+            668,
+            2518,
+            158,
+            136,
+            31,
+            2
+          ],
+          "frame_share": 0.0024628968282464996,
+          "frames": 4973,
+          "matched_formulas": 281,
+          "parents": 2261,
+          "projected_F2": 462677.6272011457,
+          "site_bins": [
+            34310,
+            27308,
+            2386
+          ],
+          "translation_F2": 7.994134641570825e-14
+        },
+        "VALID": {
+          "F2": 1695238.2404204365,
+          "atoms": 91913,
+          "direct_rows": 6733,
+          "frame_peak_bins": [
+            1524,
+            634,
+            3213,
+            554,
+            709,
+            97,
+            2
+          ],
+          "frame_share": 0.003334543403294527,
+          "frames": 6733,
+          "matched_formulas": 274,
+          "parents": 2923,
+          "projected_F2": 1695238.2404204365,
+          "site_bins": [
+            38195,
+            45740,
+            7978
+          ],
+          "translation_F2": 1.2075027453757393e-13
+        },
+        "dev_matpes": {
+          "F2": 462677.6272011457,
+          "atoms": 64004,
+          "direct_rows": 4973,
+          "frame_peak_bins": [
+            1460,
+            668,
+            2518,
+            158,
+            136,
+            31,
+            2
+          ],
+          "frame_share": 0.0024628968282464996,
+          "frames": 4973,
+          "matched_formulas": 281,
+          "parents": 2261,
+          "projected_F2": 462677.6272011457,
+          "site_bins": [
+            34310,
+            27308,
+            2386
+          ],
+          "translation_F2": 7.994134641570825e-14
+        },
+        "dev_omat24": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "matched_formulas": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "either": {
+          "F2": 1887370.2394942276,
+          "atoms": 125790,
+          "direct_rows": 10382,
+          "frame_peak_bins": [
+            2800,
+            1215,
+            4886,
+            619,
+            742,
+            116,
+            4
+          ],
+          "frame_share": 0.0051417242853117155,
+          "frames": 10382,
+          "matched_formulas": 542,
+          "parents": 4358,
+          "projected_F2": 1887370.2394942276,
+          "site_bins": [
+            59845,
+            57368,
+            8577
+          ],
+          "translation_F2": 1.7896257108065228e-13
+        },
+        "near_DEV": {
+          "F2": 28.151077535283665,
+          "atoms": 78,
+          "frame_peak_bins": [
+            3,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 1.981014943290971e-06,
+          "frames": 4,
+          "parents": 4,
+          "projected_F2": 28.151077535283665,
+          "site_bins": [
+            58,
+            20,
+            0
+          ],
+          "translation_F2": 7.476190447646704e-17
+        },
+        "near_VALID": {
+          "F2": 27.046305768293543,
+          "atoms": 56,
+          "frame_peak_bins": [
+            0,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 9.905074716454855e-07,
+          "frames": 2,
+          "parents": 2,
+          "projected_F2": 27.046305768293543,
+          "site_bins": [
+            28,
+            28,
+            0
+          ],
+          "translation_F2": 3.2142856206963786e-17
+        },
+        "near_either": {
+          "F2": 55.19738330357721,
+          "atoms": 134,
+          "frame_peak_bins": [
+            3,
+            0,
+            3,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 2.9715224149364564e-06,
+          "frames": 6,
+          "parents": 6,
+          "projected_F2": 55.19738330357721,
+          "site_bins": [
+            86,
+            48,
+            0
+          ],
+          "translation_F2": 1.0690476068343084e-16
+        },
+        "population": {
+          "F2": 828061275.8973013,
+          "atoms": 26523062,
+          "frame_peak_bins": [
+            101410,
+            89211,
+            681314,
+            557021,
+            561386,
+            28222,
+            603
+          ],
+          "frames": 2019167,
+          "parents": 1782749,
+          "projected_F2": 828061264.7518518,
+          "site_bins": [
+            3376902,
+            18099405,
+            5046755
+          ],
+          "translation_F2": 11.145449482557064
+        },
+        "valid_matpes": {
+          "F2": 1615421.4217818605,
+          "atoms": 88945,
+          "direct_rows": 6498,
+          "frame_peak_bins": [
+            1492,
+            604,
+            3098,
+            542,
+            668,
+            93,
+            1
+          ],
+          "frame_share": 0.003218158775376182,
+          "frames": 6498,
+          "matched_formulas": 223,
+          "parents": 2770,
+          "projected_F2": 1615421.4217818605,
+          "site_bins": [
+            37043,
+            44269,
+            7633
+          ],
+          "translation_F2": 1.1564415273954913e-13
+        },
+        "valid_omat24": {
+          "F2": 81445.28202149898,
+          "atoms": 2996,
+          "direct_rows": 237,
+          "frame_peak_bins": [
+            32,
+            30,
+            115,
+            13,
+            42,
+            4,
+            1
+          ],
+          "frame_share": 0.00011737513538999002,
+          "frames": 237,
+          "matched_formulas": 52,
+          "parents": 155,
+          "projected_F2": 81445.28202149898,
+          "site_bins": [
+            1153,
+            1489,
+            354
+          ],
+          "translation_F2": 5.166538464324272e-15
+        }
+      },
+      "bp100": {
+        "DEV": {
+          "F2": 147604.9861355637,
+          "atoms": 60258,
+          "direct_rows": 4732,
+          "frame_peak_bins": [
+            1460,
+            668,
+            2475,
+            93,
+            34,
+            0,
+            2
+          ],
+          "frame_share": 0.015008785785423842,
+          "frames": 4732,
+          "parents": 2142,
+          "projected_F2": 147604.9861355637,
+          "site_bins": [
+            34086,
+            25122,
+            1050
+          ],
+          "translation_F2": 7.383745843075135e-14
+        },
+        "VALID": {
+          "F2": 196167.78176593286,
+          "atoms": 71703,
+          "direct_rows": 5412,
+          "frame_peak_bins": [
+            1524,
+            632,
+            2931,
+            247,
+            78,
+            0,
+            0
+          ],
+          "frame_share": 0.017165585095248063,
+          "frames": 5412,
+          "parents": 2397,
+          "projected_F2": 196167.78176593286,
+          "site_bins": [
+            37084,
+            33067,
+            1552
+          ],
+          "translation_F2": 8.702975878828172e-14
+        },
+        "dev_matpes": {
+          "F2": 147604.9861355637,
+          "atoms": 60258,
+          "direct_rows": 4732,
+          "frame_peak_bins": [
+            1460,
+            668,
+            2475,
+            93,
+            34,
+            0,
+            2
+          ],
+          "frame_share": 0.015008785785423842,
+          "frames": 4732,
+          "parents": 2142,
+          "projected_F2": 147604.9861355637,
+          "site_bins": [
+            34086,
+            25122,
+            1050
+          ],
+          "translation_F2": 7.383745843075135e-14
+        },
+        "dev_omat24": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "either": {
+          "F2": 249137.30064699438,
+          "atoms": 104390,
+          "direct_rows": 8988,
+          "frame_peak_bins": [
+            2800,
+            1213,
+            4589,
+            297,
+            87,
+            0,
+            2
+          ],
+          "frame_share": 0.02850781205397073,
+          "frames": 8988,
+          "parents": 3762,
+          "projected_F2": 249137.30064699438,
+          "site_bins": [
+            58678,
+            43981,
+            1731
+          ],
+          "translation_F2": 1.4359698677238506e-13
+        },
+        "near_DEV": {
+          "F2": 28.151077535283665,
+          "atoms": 78,
+          "frame_peak_bins": [
+            3,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 1.2687054763671888e-05,
+          "frames": 4,
+          "parents": 4,
+          "projected_F2": 28.151077535283665,
+          "site_bins": [
+            58,
+            20,
+            0
+          ],
+          "translation_F2": 7.476190447646704e-17
+        },
+        "near_VALID": {
+          "F2": 27.046305768293543,
+          "atoms": 56,
+          "frame_peak_bins": [
+            0,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 6.343527381835944e-06,
+          "frames": 2,
+          "parents": 2,
+          "projected_F2": 27.046305768293543,
+          "site_bins": [
+            28,
+            28,
+            0
+          ],
+          "translation_F2": 3.2142856206963786e-17
+        },
+        "near_either": {
+          "F2": 55.19738330357721,
+          "atoms": 134,
+          "frame_peak_bins": [
+            3,
+            0,
+            3,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 1.903058214550783e-05,
+          "frames": 6,
+          "parents": 6,
+          "projected_F2": 55.19738330357721,
+          "site_bins": [
+            86,
+            48,
+            0
+          ],
+          "translation_F2": 1.0690476068343084e-16
+        },
+        "population": {
+          "F2": 5560913.7514868975,
+          "atoms": 2598693,
+          "frame_peak_bins": [
+            89543,
+            68167,
+            150696,
+            5628,
+            1131,
+            55,
+            62
+          ],
+          "frames": 315282,
+          "parents": 84206,
+          "projected_F2": 5560913.7514868975,
+          "site_bins": [
+            1412335,
+            1169652,
+            16706
+          ],
+          "translation_F2": 5.742670355396298e-12
+        },
+        "valid_matpes": {
+          "F2": 194872.1180313552,
+          "atoms": 69799,
+          "direct_rows": 5247,
+          "frame_peak_bins": [
+            1492,
+            602,
+            2828,
+            247,
+            78,
+            0,
+            0
+          ],
+          "frame_share": 0.016642244086246597,
+          "frames": 5247,
+          "parents": 2314,
+          "projected_F2": 194872.1180313552,
+          "site_bins": [
+            35977,
+            32270,
+            1552
+          ],
+          "translation_F2": 8.356516477077596e-14
+        },
+        "valid_omat24": {
+          "F2": 1295.6637345776703,
+          "atoms": 1904,
+          "direct_rows": 165,
+          "frame_peak_bins": [
+            32,
+            30,
+            103,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0005233410090014653,
+          "frames": 165,
+          "parents": 83,
+          "projected_F2": 1295.6637345776703,
+          "site_bins": [
+            1107,
+            797,
+            0
+          ],
+          "translation_F2": 3.4645940175057538e-15
+        }
+      },
+      "growth_random": {
+        "DEV": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "VALID": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "dev_matpes": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "dev_omat24": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "either": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_DEV": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_VALID": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_either": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "population": {
+          "F2": 439565073.56536204,
+          "atoms": 10823207,
+          "frame_peak_bins": [
+            85,
+            1261,
+            177044,
+            260746,
+            299217,
+            15311,
+            0
+          ],
+          "frames": 753664,
+          "parents": 753664,
+          "projected_F2": 439565073.56536204,
+          "site_bins": [
+            659158,
+            7502394,
+            2661655
+          ],
+          "translation_F2": 1.8818593828805846e-11
+        },
+        "valid_matpes": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "valid_omat24": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        }
+      },
+      "matpes": {
+        "DEV": {
+          "F2": 147604.9861355637,
+          "atoms": 60258,
+          "direct_rows": 4732,
+          "frame_peak_bins": [
+            1460,
+            668,
+            2475,
+            93,
+            34,
+            0,
+            2
+          ],
+          "frame_share": 0.015008785785423842,
+          "frames": 4732,
+          "matched_formulas": 267,
+          "parents": 2142,
+          "projected_F2": 147604.9861355637,
+          "site_bins": [
+            34086,
+            25122,
+            1050
+          ],
+          "translation_F2": 7.383745843075135e-14
+        },
+        "VALID": {
+          "F2": 196167.78176593286,
+          "atoms": 71703,
+          "direct_rows": 5412,
+          "frame_peak_bins": [
+            1524,
+            632,
+            2931,
+            247,
+            78,
+            0,
+            0
+          ],
+          "frame_share": 0.017165585095248063,
+          "frames": 5412,
+          "matched_formulas": 228,
+          "parents": 2397,
+          "projected_F2": 196167.78176593286,
+          "site_bins": [
+            37084,
+            33067,
+            1552
+          ],
+          "translation_F2": 8.702975878828172e-14
+        },
+        "dev_matpes": {
+          "F2": 147604.9861355637,
+          "atoms": 60258,
+          "direct_rows": 4732,
+          "frame_peak_bins": [
+            1460,
+            668,
+            2475,
+            93,
+            34,
+            0,
+            2
+          ],
+          "frame_share": 0.015008785785423842,
+          "frames": 4732,
+          "matched_formulas": 267,
+          "parents": 2142,
+          "projected_F2": 147604.9861355637,
+          "site_bins": [
+            34086,
+            25122,
+            1050
+          ],
+          "translation_F2": 7.383745843075135e-14
+        },
+        "dev_omat24": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "matched_formulas": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "either": {
+          "F2": 249137.30064699438,
+          "atoms": 104390,
+          "direct_rows": 8988,
+          "frame_peak_bins": [
+            2800,
+            1213,
+            4589,
+            297,
+            87,
+            0,
+            2
+          ],
+          "frame_share": 0.02850781205397073,
+          "frames": 8988,
+          "matched_formulas": 482,
+          "parents": 3762,
+          "projected_F2": 249137.30064699438,
+          "site_bins": [
+            58678,
+            43981,
+            1731
+          ],
+          "translation_F2": 1.4359698677238506e-13
+        },
+        "near_DEV": {
+          "F2": 28.151077535283665,
+          "atoms": 78,
+          "frame_peak_bins": [
+            3,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 1.2687054763671888e-05,
+          "frames": 4,
+          "parents": 4,
+          "projected_F2": 28.151077535283665,
+          "site_bins": [
+            58,
+            20,
+            0
+          ],
+          "translation_F2": 7.476190447646704e-17
+        },
+        "near_VALID": {
+          "F2": 27.046305768293543,
+          "atoms": 56,
+          "frame_peak_bins": [
+            0,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 6.343527381835944e-06,
+          "frames": 2,
+          "parents": 2,
+          "projected_F2": 27.046305768293543,
+          "site_bins": [
+            28,
+            28,
+            0
+          ],
+          "translation_F2": 3.2142856206963786e-17
+        },
+        "near_either": {
+          "F2": 55.19738330357721,
+          "atoms": 134,
+          "frame_peak_bins": [
+            3,
+            0,
+            3,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 1.903058214550783e-05,
+          "frames": 6,
+          "parents": 6,
+          "projected_F2": 55.19738330357721,
+          "site_bins": [
+            86,
+            48,
+            0
+          ],
+          "translation_F2": 1.0690476068343084e-16
+        },
+        "population": {
+          "F2": 5560913.7514868975,
+          "atoms": 2598693,
+          "frame_peak_bins": [
+            89543,
+            68167,
+            150696,
+            5628,
+            1131,
+            55,
+            62
+          ],
+          "frames": 315282,
+          "parents": 84206,
+          "projected_F2": 5560913.7514868975,
+          "site_bins": [
+            1412335,
+            1169652,
+            16706
+          ],
+          "translation_F2": 5.742670355396298e-12
+        },
+        "valid_matpes": {
+          "F2": 194872.1180313552,
+          "atoms": 69799,
+          "direct_rows": 5247,
+          "frame_peak_bins": [
+            1492,
+            602,
+            2828,
+            247,
+            78,
+            0,
+            0
+          ],
+          "frame_share": 0.016642244086246597,
+          "frames": 5247,
+          "matched_formulas": 210,
+          "parents": 2314,
+          "projected_F2": 194872.1180313552,
+          "site_bins": [
+            35977,
+            32270,
+            1552
+          ],
+          "translation_F2": 8.356516477077596e-14
+        },
+        "valid_omat24": {
+          "F2": 1295.6637345776703,
+          "atoms": 1904,
+          "direct_rows": 165,
+          "frame_peak_bins": [
+            32,
+            30,
+            103,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0005233410090014653,
+          "frames": 165,
+          "matched_formulas": 18,
+          "parents": 83,
+          "projected_F2": 1295.6637345776703,
+          "site_bins": [
+            1107,
+            797,
+            0
+          ],
+          "translation_F2": 3.4645940175057538e-15
+        }
+      },
+      "omat24": {
+        "DEV": {
+          "F2": 315072.64106558193,
+          "atoms": 3746,
+          "direct_rows": 241,
+          "frame_peak_bins": [
+            0,
+            0,
+            43,
+            65,
+            102,
+            31,
+            0
+          ],
+          "frame_share": 0.00014144147052177816,
+          "frames": 241,
+          "matched_formulas": 54,
+          "parents": 119,
+          "projected_F2": 315072.64106558193,
+          "site_bins": [
+            224,
+            2186,
+            1336
+          ],
+          "translation_F2": 6.103887984956898e-15
+        },
+        "VALID": {
+          "F2": 1499070.4586545033,
+          "atoms": 20210,
+          "direct_rows": 1321,
+          "frame_peak_bins": [
+            0,
+            2,
+            282,
+            307,
+            631,
+            97,
+            2
+          ],
+          "frame_share": 0.000775287064561282,
+          "frames": 1321,
+          "matched_formulas": 105,
+          "parents": 526,
+          "projected_F2": 1499070.4586545033,
+          "site_bins": [
+            1111,
+            12673,
+            6426
+          ],
+          "translation_F2": 3.372051574929221e-14
+        },
+        "dev_matpes": {
+          "F2": 315072.64106558193,
+          "atoms": 3746,
+          "direct_rows": 241,
+          "frame_peak_bins": [
+            0,
+            0,
+            43,
+            65,
+            102,
+            31,
+            0
+          ],
+          "frame_share": 0.00014144147052177816,
+          "frames": 241,
+          "matched_formulas": 54,
+          "parents": 119,
+          "projected_F2": 315072.64106558193,
+          "site_bins": [
+            224,
+            2186,
+            1336
+          ],
+          "translation_F2": 6.103887984956898e-15
+        },
+        "dev_omat24": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "matched_formulas": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "either": {
+          "F2": 1638232.938847233,
+          "atoms": 21400,
+          "direct_rows": 1394,
+          "frame_peak_bins": [
+            0,
+            2,
+            297,
+            322,
+            655,
+            116,
+            2
+          ],
+          "frame_share": 0.000818130331565804,
+          "frames": 1394,
+          "matched_formulas": 153,
+          "parents": 596,
+          "projected_F2": 1638232.938847233,
+          "site_bins": [
+            1167,
+            13387,
+            6846
+          ],
+          "translation_F2": 3.536558430826722e-14
+        },
+        "near_DEV": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_VALID": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_either": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "population": {
+          "F2": 822500362.1458157,
+          "atoms": 23924369,
+          "frame_peak_bins": [
+            11867,
+            21044,
+            530618,
+            551393,
+            560255,
+            28167,
+            541
+          ],
+          "frames": 1703885,
+          "parents": 1698543,
+          "projected_F2": 822500351.0003662,
+          "site_bins": [
+            1964567,
+            16929753,
+            5030049
+          ],
+          "translation_F2": 11.145449482551324
+        },
+        "valid_matpes": {
+          "F2": 1420549.3037505052,
+          "atoms": 19146,
+          "direct_rows": 1251,
+          "frame_peak_bins": [
+            0,
+            2,
+            270,
+            295,
+            590,
+            93,
+            1
+          ],
+          "frame_share": 0.0007342044797624252,
+          "frames": 1251,
+          "matched_formulas": 67,
+          "parents": 456,
+          "projected_F2": 1420549.3037505052,
+          "site_bins": [
+            1066,
+            11999,
+            6081
+          ],
+          "translation_F2": 3.207898796877319e-14
+        },
+        "valid_omat24": {
+          "F2": 80149.61828692132,
+          "atoms": 1092,
+          "direct_rows": 72,
+          "frame_peak_bins": [
+            0,
+            0,
+            12,
+            13,
+            42,
+            4,
+            1
+          ],
+          "frame_share": 4.225637293596692e-05,
+          "frames": 72,
+          "matched_formulas": 39,
+          "parents": 72,
+          "projected_F2": 80149.61828692132,
+          "site_bins": [
+            46,
+            692,
+            354
+          ],
+          "translation_F2": 1.7019444468185192e-15
+        }
+      },
+      "omat24_million": {
+        "DEV": {
+          "F2": 19043.59330491821,
+          "atoms": 646,
+          "direct_rows": 46,
+          "frame_peak_bins": [
+            0,
+            0,
+            16,
+            15,
+            15,
+            0,
+            0
+          ],
+          "frame_share": 6.38094815340909e-05,
+          "frames": 46,
+          "parents": 46,
+          "projected_F2": 19043.59330491821,
+          "site_bins": [
+            51,
+            454,
+            141
+          ],
+          "translation_F2": 1.0787500031713558e-15
+        },
+        "VALID": {
+          "F2": 137516.30196503218,
+          "atoms": 1890,
+          "direct_rows": 129,
+          "frame_peak_bins": [
+            0,
+            0,
+            20,
+            24,
+            79,
+            4,
+            2
+          ],
+          "frame_share": 0.00017894398082386363,
+          "frames": 129,
+          "parents": 129,
+          "projected_F2": 137516.30196503218,
+          "site_bins": [
+            89,
+            1158,
+            643
+          ],
+          "translation_F2": 3.2116666831514786e-15
+        },
+        "dev_matpes": {
+          "F2": 19043.59330491821,
+          "atoms": 646,
+          "direct_rows": 46,
+          "frame_peak_bins": [
+            0,
+            0,
+            16,
+            15,
+            15,
+            0,
+            0
+          ],
+          "frame_share": 6.38094815340909e-05,
+          "frames": 46,
+          "parents": 46,
+          "projected_F2": 19043.59330491821,
+          "site_bins": [
+            51,
+            454,
+            141
+          ],
+          "translation_F2": 1.0787500031713558e-15
+        },
+        "dev_omat24": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "either": {
+          "F2": 152238.92943605367,
+          "atoms": 2466,
+          "direct_rows": 170,
+          "frame_peak_bins": [
+            0,
+            0,
+            35,
+            38,
+            91,
+            4,
+            2
+          ],
+          "frame_share": 0.00023581764914772728,
+          "frames": 170,
+          "parents": 170,
+          "projected_F2": 152238.92943605367,
+          "site_bins": [
+            137,
+            1574,
+            755
+          ],
+          "translation_F2": 4.166250022372773e-15
+        },
+        "near_DEV": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_VALID": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_either": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "population": {
+          "F2": 336087857.8052929,
+          "atoms": 9851029,
+          "frame_peak_bins": [
+            224,
+            2589,
+            211869,
+            254586,
+            240428,
+            10659,
+            541
+          ],
+          "frames": 720896,
+          "parents": 720892,
+          "projected_F2": 336087857.8052929,
+          "site_bins": [
+            688265,
+            7060280,
+            2102484
+          ],
+          "translation_F2": 1.8020688271640464e-11
+        },
+        "valid_matpes": {
+          "F2": 66523.96844367016,
+          "atoms": 864,
+          "direct_rows": 61,
+          "frame_peak_bins": [
+            0,
+            0,
+            8,
+            12,
+            39,
+            1,
+            1
+          ],
+          "frame_share": 8.461692116477273e-05,
+          "frames": 61,
+          "parents": 61,
+          "projected_F2": 66523.96844367016,
+          "site_bins": [
+            44,
+            503,
+            317
+          ],
+          "translation_F2": 1.6012500095166467e-15
+        },
+        "valid_omat24": {
+          "F2": 72620.79690428506,
+          "atoms": 1054,
+          "direct_rows": 70,
+          "frame_peak_bins": [
+            0,
+            0,
+            12,
+            13,
+            41,
+            3,
+            1
+          ],
+          "frame_share": 9.710138494318181e-05,
+          "frames": 70,
+          "parents": 70,
+          "projected_F2": 72620.79690428506,
+          "site_bins": [
+            46,
+            673,
+            335
+          ],
+          "translation_F2": 1.6708333399343212e-15
+        }
+      },
+      "omat24_radial": {
+        "DEV": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "VALID": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "dev_matpes": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "dev_omat24": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "either": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_DEV": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_VALID": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_either": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "population": {
+          "F2": 7961672.810475871,
+          "atoms": 1668431,
+          "frame_peak_bins": [
+            633,
+            5495,
+            101059,
+            23885,
+            0,
+            0,
+            0
+          ],
+          "frames": 131072,
+          "parents": 131072,
+          "projected_F2": 7961672.810475871,
+          "site_bins": [
+            269087,
+            1331245,
+            68099
+          ],
+          "translation_F2": 3.2690735387525554e-12
+        },
+        "valid_matpes": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "valid_omat24": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        }
+      },
+      "omat24_targeted": {
+        "DEV": {
+          "F2": 296029.0477606638,
+          "atoms": 3100,
+          "direct_rows": 195,
+          "frame_peak_bins": [
+            0,
+            0,
+            27,
+            50,
+            87,
+            31,
+            0
+          ],
+          "frame_share": 0.005960204175199438,
+          "frames": 195,
+          "parents": 78,
+          "projected_F2": 296029.0477606638,
+          "site_bins": [
+            173,
+            1732,
+            1195
+          ],
+          "translation_F2": 5.0251379817855415e-15
+        },
+        "VALID": {
+          "F2": 1361554.1566894713,
+          "atoms": 18320,
+          "direct_rows": 1192,
+          "frame_peak_bins": [
+            0,
+            2,
+            262,
+            283,
+            552,
+            93,
+            0
+          ],
+          "frame_share": 0.03643365834275759,
+          "frames": 1192,
+          "parents": 421,
+          "projected_F2": 1361554.1566894713,
+          "site_bins": [
+            1022,
+            11515,
+            5783
+          ],
+          "translation_F2": 3.0508849066140736e-14
+        },
+        "dev_matpes": {
+          "F2": 296029.0477606638,
+          "atoms": 3100,
+          "direct_rows": 195,
+          "frame_peak_bins": [
+            0,
+            0,
+            27,
+            50,
+            87,
+            31,
+            0
+          ],
+          "frame_share": 0.005960204175199438,
+          "frames": 195,
+          "parents": 78,
+          "projected_F2": 296029.0477606638,
+          "site_bins": [
+            173,
+            1732,
+            1195
+          ],
+          "translation_F2": 5.0251379817855415e-15
+        },
+        "dev_omat24": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "either": {
+          "F2": 1485994.0094111795,
+          "atoms": 18934,
+          "direct_rows": 1224,
+          "frame_peak_bins": [
+            0,
+            2,
+            262,
+            284,
+            564,
+            112,
+            0
+          ],
+          "frame_share": 0.03741174313048262,
+          "frames": 1224,
+          "parents": 450,
+          "projected_F2": 1485994.0094111795,
+          "site_bins": [
+            1030,
+            11813,
+            6091
+          ],
+          "translation_F2": 3.119933428589445e-14
+        },
+        "near_DEV": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_VALID": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_either": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "population": {
+          "F2": 35977699.90672723,
+          "atoms": 473370,
+          "frame_peak_bins": [
+            19,
+            48,
+            911,
+            9605,
+            19965,
+            2169,
+            0
+          ],
+          "frames": 32717,
+          "parents": 30816,
+          "projected_F2": 35977699.90672723,
+          "site_bins": [
+            15028,
+            272635,
+            185707
+          ],
+          "translation_F2": 8.164606510365713e-13
+        },
+        "valid_matpes": {
+          "F2": 1354025.335306835,
+          "atoms": 18282,
+          "direct_rows": 1190,
+          "frame_peak_bins": [
+            0,
+            2,
+            262,
+            283,
+            551,
+            92,
+            0
+          ],
+          "frame_share": 0.036372528043524775,
+          "frames": 1190,
+          "parents": 419,
+          "projected_F2": 1354025.335306835,
+          "site_bins": [
+            1022,
+            11496,
+            5764
+          ],
+          "translation_F2": 3.0477737959256537e-14
+        },
+        "valid_omat24": {
+          "F2": 7528.821382636268,
+          "atoms": 38,
+          "direct_rows": 2,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            0
+          ],
+          "frame_share": 6.113029923281475e-05,
+          "frames": 2,
+          "parents": 2,
+          "projected_F2": 7528.821382636268,
+          "site_bins": [
+            0,
+            19,
+            19
+          ],
+          "translation_F2": 3.11111068841981e-17
+        }
+      },
+      "random": {
+        "DEV": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "VALID": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "dev_matpes": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "dev_omat24": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "either": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_DEV": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_VALID": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "near_either": {
+          "F2": 0.0,
+          "atoms": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "population": {
+          "F2": 2908058.0579567067,
+          "atoms": 1108332,
+          "frame_peak_bins": [
+            10906,
+            11651,
+            39735,
+            2571,
+            645,
+            28,
+            0
+          ],
+          "frames": 65536,
+          "parents": 65536,
+          "projected_F2": 2908046.9125072244,
+          "site_bins": [
+            333029,
+            763199,
+            12104
+          ],
+          "translation_F2": 11.145449482510399
+        },
+        "valid_matpes": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        },
+        "valid_omat24": {
+          "F2": 0.0,
+          "atoms": 0,
+          "direct_rows": 0,
+          "frame_peak_bins": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "frame_share": 0.0,
+          "frames": 0,
+          "parents": 0,
+          "projected_F2": 0.0,
+          "site_bins": [
+            0,
+            0,
+            0
+          ],
+          "translation_F2": 0.0
+        }
+      }
+    },
+    "guard_sha256": "1c918366124342e50651741592102fee64c80b033a4d151c3c1a70c1f1573aed",
+    "panels": {
+      "dev_matpes": 512,
+      "dev_omat24": 3072,
+      "valid_matpes": 485,
+      "valid_omat24": 512
+    },
+    "site_bin_lower_bounds": [
+      0,
+      0.5,
+      5
+    ]
+  },
+  "host": "leto",
+  "integrity": "dca5b3e050caed3db3a2c0cde1846daa8f7f710a24ca748dff60ff2dad256650",
+  "numpy": "2.2.6",
+  "protocol": "F3R-integrity-guard-1",
+  "pyarrow": "25.0.1",
+  "python": "3.10.12",
+  "raw_matpes": {
+    "checked": 12,
+    "max_force_abs_eVA": 0.0,
+    "max_xyz_abs_A": 4.999991531917658e-09,
+    "schema": {
+      "functional": "PBE",
+      "schema_version": "1.0",
+      "source": "MatPES-PBE-2025.3-train.jsonl",
+      "units": {
+        "bandgap": "eV",
+        "cohesive_energy_per_atom": "eV/atom",
+        "energy": "eV",
+        "forces": "eV/angstrom",
+        "formation_energy_per_atom": "eV/atom",
+        "lattice": "angstrom",
+        "magmoms": "bohr_magneton",
+        "positions": "angstrom",
+        "stress": "kbar (VASP sign convention, compressive positive; Voigt xx, yy, zz, yz, xz, xy)"
+      },
+      "version": "2025.3"
+    },
+    "sha256": "91b2c484f3b5bb21701a9d0ffc7015bd622e80640a5ce54c7864f5b67d3685ac"
+  },
+  "source": "2348b4985f95ea2e520ff7df47e32fef3c39fa781fa73d22e59e2745f242d71e"
+}
