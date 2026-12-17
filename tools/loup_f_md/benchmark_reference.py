@@ -5,7 +5,7 @@
 Use benchmark_reference.sh on the staged workstation. Inputs: sto-{40,5000}.xyz
 and the corresponding .csv from loup-f-frontier/Reference/initial XYZ dft
 (libstdc++ mt19937_64, COM removal and normalization as dynamics.cuh), plus
-the released OAM .pt, GRACE -kokkos.npz or stock O/Ti/Sr MACE .loup bundles.
+the released OAM/DPA4C .pt, GRACE -kokkos.npz or stock O/Ti/Sr MACE .loup bundles.
 No labels are used.
 Native LoupMD fixed-cell Verlet has no virial. Use host-stress for per-step
 stress on both engines, or host-ef for energy/forces only. Neither host loop
@@ -28,7 +28,8 @@ from ase.io.extxyz import key_val_str_to_dict
 from ase.stress import full_3x3_to_voigt_6_stress
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'loup_f_gate1'))
-from benchmark_external_models import GRACE, OAM, require_hash
+from benchmark_external_models import DPA4C, GRACE, OAM, require_hash
+from compare_forces import sha256
 
 # SHA256 of the frozen QE development start and its libstdc++ start table.
 STARTS = {
@@ -124,6 +125,49 @@ def grace_calculator(folder, name):
     return calc, dict(backend='grace-runtime', device=calc.backend, module=backend, packages=packages,
                       ckpt_sha256=GRACE[name], head='single', precision='release default',
                       neighbour_list='device', license='ASL academic non-commercial use only')
+
+
+def compact_calculator(folder, name, export):
+    """Li et al., arXiv:2608.19041. Compile only a hash-pinned release for inference."""
+    packages = {'deepmd-kit': '3.2.1', 'torch': '2.11.0+cu130', 'triton': '3.6.0',
+                'vesin': '0.6.2', 'vesin-torch': '0.6.2', 'ase': '3.29.0', 'numpy': '2.2.6'}
+    for lib, expected in packages.items():
+        if version(lib) != expected:
+            raise RuntimeError(f'{lib} must be {expected}, found {version(lib)}')
+    source = folder / f'{name}.pt'
+    require_hash(source, DPA4C[name])
+    from deepmd.calculator import DP
+    from deepmd.pt_expt.entrypoints.main import freeze
+
+    compressed = export == 'compact'
+    info = dict(backend='deepmd-kit AOTInductor', packages=packages, export=export,
+                ckpt_sha256=DPA4C[name], head='single', neighbour_list='vesin')
+    if compressed:
+        from deepmd.pt_expt.kernels.dpa4c.canonical import op_available
+        # The stock wheel may contain only CPU registrations. An optional
+        # companion library adds the upstream CUDA dispatch to those schemas.
+        if os.environ.get('DP_CUDA_OPERATORS'):
+            import ctypes
+            operators = Path(os.environ['DP_CUDA_OPERATORS'])
+            ctypes.CDLL(str(operators))
+            info['operators_sha256'] = sha256(operators)
+        if not op_available():
+            raise RuntimeError('missing compressed DPA4C CUDA operators')
+    # Never publish a generated artifact next to the original checkpoint.
+    artifact = Path(os.environ['TMPDIR']) / f'{name}-{export}.pt2'
+    if artifact.exists():
+        raise FileExistsError(artifact)
+    freeze(str(source), str(artifact), lower_kind='graph', with_comm=False, compress=compressed)
+    calc = DP(model=artifact, freeze=False, neighbor_graph_method='vesin', neighbor_skin=SKIN)
+    runner = calc.dp.deep_eval
+    kind = runner.metadata['lower_input_kind']
+    if (runner._device.type != 'cuda' or not runner._is_pt2 or runner._pt2_runner is None
+            or runner._neighbor_skin != SKIN or runner._neighbor_graph_method != 'vesin'
+            or (kind == 'dpa_canonical') != compressed):
+        raise RuntimeError(f'wrong DPA4C deployment: {runner._device} {kind} {export}')
+    info.update(device=str(runner._device), graph=kind, cutoff_A=calc.dp.get_rcut(),
+                compiled_sha256=sha256(artifact))
+    return calc, info
 
 
 def prepare(folder):
@@ -249,7 +293,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--inputs', type=Path, default=Path('inputs'))
     p.add_argument('--prepare', action='store_true')
-    p.add_argument('model', nargs='?', choices=(*MACE, *OAM, *GRACE))
+    p.add_argument('model', nargs='?', choices=(*MACE, *OAM, *GRACE, *DPA4C))
+    p.add_argument('--dp-export', choices=('compact', 'graph'), help='DPA4C only; default compact')
     p.add_argument('--atoms', type=int, choices=STARTS, default=5000)
     p.add_argument('--mode', choices=('native', 'host-stress', 'host-ef'))
     p.add_argument('--steps', type=int, default=10000)
@@ -266,6 +311,8 @@ def main():
     args.mode = args.mode or ('native' if mace else 'host-stress')
     if not mace and args.mode == 'native':
         p.error('only MACE supports LoupMD native NVE')
+    if args.dp_export and args.model not in DPA4C:
+        p.error('--dp-export is a DPA4C-only option')
     if args.model not in OAM and any((args.kernels, args.neighbour_list, args.dtype)):
         p.error('--kernels, --neighbour-list and --dtype are OAM-only options')
     atoms, mass, v = start(args.inputs, args.atoms)
@@ -280,6 +327,8 @@ def main():
                     cutoff_A=gpu.r_max, graph='LoupMD CUDA graph')
     elif args.model in GRACE:
         calc, info = grace_calculator(args.inputs, args.model)
+    elif args.model in DPA4C:
+        calc, info = compact_calculator(args.inputs, args.model, args.dp_export or 'compact')
     else:
         args.kernels = args.kernels or 'fused'
         args.neighbour_list = args.neighbour_list or 'host'

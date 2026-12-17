@@ -1088,9 +1088,35 @@ timing windows. Do not divide these by Loup-F numbers as kernel speedups.
 | ILMlip OAM-XS | — | 1389.63 | 0.01358 |
 | ILMlip OAM-S | — | 1521.76 | 0.01172 |
 | ILMlip OAM-M | — | 1780.77 | 0.01227 |
+| DPA4C Mini | — | 423.17 | 0.01337 |
+| DPA4C Air | — | 569.06 | 0.01222 |
+| DPA4C Plus | — | 881.70 | 0.01325 |
 | GRACE-1L-OMAT | — | 2320.68 | 0.01058 |
 | GRACE-2L-OMAT | — | 5733.94 | 0.01265 |
 | GRACE-3L-OMAT-large | — | 52006.96 | 0.01164 |
+
+[DPA4C clocks](dpa4c_ada_sto.json): [official OMat24 weights](https://huggingface.co/OutisLi/DPA4C-Paper),
+DeePMD-kit 3.2.1, canonical compressed export with AOTInductor, no
+communication nodes; Vesin neighbor graph, 0.5 Å skin. Same geometry
+**and velocity hashes** as the other 5,000-atom releases. Exclude
+compilation and initialization; include every host-stress step. The
+second-half clocks are 421.73, 568.97 and 882.44 ns/atom-step. One
+trajectory per model on the same RTX 4000 Ada (130 W, driver 595.99.02);
+not A100 and not a comparison of production inference kernels.
+
+Reproduce with [`build_dpa4c_reference.sh`](../../tools/loup_f_md/build_dpa4c_reference.sh)
+then `benchmark_reference.sh DPA4C-Mini-OMat24 --dp-export compact
+--atoms 5000 --steps 10000 --every 250 --mode host-stress`, substituting
+Air and Plus. The stock wheel lacked the canonical CUDA operator.
+Compile the **upstream** operator shards for sm89 from the pinned sdist,
+not a new model. The checked environment used Python 3.12.12, ASE 3.29.0,
+e3nn 0.5.9, Vesin and vesin-torch 0.6.2, Torch 2.11.0+cu130 and Triton
+3.6.0 **for the external release only**. The graph-only export is a
+separate diagnostic. [Parity](dpa4c_compact_parity.csv) against CPU
+predictions on STO-40, initial and atom 0 displaced by 0.01 and 0.03 Å
+in x, nine comparisons: worst absolute energy per atom 1.72e−6 eV,
+force component RMSE 2.48e−6 eV/Å, maximum stress error 2.72e−7
+eV/Å³. These are implementation checks, not errors against DFT.
 
 [GRACE clocks](grace_ada_sto.json) use the released
 [GRACE](https://arxiv.org/abs/2508.17936) academic checkpoints and the

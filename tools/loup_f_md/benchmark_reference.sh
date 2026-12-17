@@ -29,6 +29,19 @@ if [[ ${1:-} == GRACE-* ]]; then
     python=$r/extended/.grace/bin/python
     export PYTHONPATH=$r/extended/gpu:$r/extended/tools/loup_f_gate1
     export GRACE_RUNTIME_STRICT=1 LD_LIBRARY_PATH=$r/extended/gpu/nvidia/cublas/lib
+elif [[ ${1:-} == DPA4C-* ]]; then
+    # Official external checkpoint export only; no Loup model uses this ABI.
+    python=$r/.dp/bin/python
+    dp=$r/dp-release-gpu
+    inc=$tc/targets/x86_64-linux/include
+    export PYTHONPATH=$dp/lib:$dp/deps:$r/extended/tools/loup_f_gate1
+    export LD_LIBRARY_PATH=$r/.dp/lib:$nv/cusparselt/lib:$nv/cudnn/lib:$nv/nccl/lib:$nv/nvshmem/lib:$nv/cu13/lib:$tc/lib:$tc/nvvm/lib64
+    export CPATH=$inc:$inc/cccl LIBRARY_PATH=$tc/lib PATH=$r/.dp/bin:$PATH
+    export TORCHINDUCTOR_CACHE_DIR=$run/inductor TRITON_CACHE_DIR=$run/triton TORCH_EXTENSIONS_DIR=$run/extensions
+    export DP_INTRA_OP_PARALLELISM_THREADS=1 DP_INTER_OP_PARALLELISM_THREADS=1 TORCHINDUCTOR_COMPILE_THREADS=2 MAX_JOBS=2
+    if [[ -f $dp/aot89/libdp_cuda89.so ]]; then
+        export DP_CUDA_OPERATORS=$dp/aot89/libdp_cuda89.so
+    fi
 fi
 cmd=("$python" -u "${script%/*}/benchmark_reference.py" --inputs "$w/inputs")
 if [[ ${1:-} == --prepare ]]; then
