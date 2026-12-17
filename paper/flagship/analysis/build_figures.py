@@ -283,45 +283,22 @@ def build_fig3_capacity() -> None:
         _plot_series(ax_t, ax_v, ax_r, "symmetrix_xl_tiled", "md", "symmetrix_xl", hollow_when_tiled=True, ls="--")
         _plot_series(ax_t, ax_v, ax_r, "loupmd_auto", "md", "loupmd", hollow_when_tiled=True)
 
-        # Workstation host-wavefront moving MD extension up to 131M (A4000) / 155.9M (Ada)
-        hwf_ext = []
-        if gkey in ("murphy_rtx4000ada", "coraline_rtxa4000"):
-            auto_md = sorted(by_key.get(("loupmd_auto", "md"), []), key=lambda x: int(x["natoms"]))
-            hwf_md = sorted(by_key.get(("loupmd_host_wavefront", "md"), []), key=lambda x: int(x["natoms"]))
-            hwf_ext = [p for p in hwf_md if int(p["natoms"]) > 9_841_500]
-            if hwf_ext and auto_md:
-                bridge = [auto_md[-1]] + hwf_ext
-                ns = [int(p["natoms"]) for p in bridge]
-                us = [_f(p["us_per_atom_step"]) for p in bridge]
-                vr = [_f(p["nvml_peak_gib"]) for p in bridge]
-                rs = [_f(p["host_peak_rss_gib"]) for p in bridge]
-                st = ENGINE_STYLE["loupmd"]
-                for ax_i, vals in ((ax_t, us), (ax_v, vr), (ax_r, rs)):
-                    ax_i.plot(ns, vals, color=st["color"], ls="-", lw=st["lw"], zorder=st["zorder"])
-                    ax_i.plot(ns[1:], vals[1:], marker=st["marker"], color=st["color"], mfc="white",
-                              mec=st["color"], mew=1.2, ms=st["ms"] - 0.4, ls="none", zorder=st["zorder"] + 1)
-
-        # Workstation static E+F+S extension to 98.4M atoms
-        if gkey in ("murphy_rtx4000ada", "coraline_rtxa4000"):
-            static_pts = sorted(by_key.get(("loupmd_auto", "static"), []), key=lambda x: int(x["natoms"]))
-            ext = [p for p in static_pts if int(p["natoms"]) >= 9_841_500]
-            if ext:
-                ns = [int(p["natoms"]) for p in ext]
-                us = [_f(p["us_per_atom_step"]) for p in ext]
-                vr = [_f(p["nvml_peak_gib"]) for p in ext]
-                rs = [_f(p["host_peak_rss_gib"]) for p in ext]
-                for ax_i, vals in ((ax_t, us), (ax_v, vr), (ax_r, rs)):
-                    ax_i.plot(ns, vals, color=PALETTE["loup_mid"], ls=":", lw=1.35, zorder=5)
-                    ax_i.plot(ns, vals, color=PALETTE["loup_mid"], marker="s", mfc="white",
-                              mec=PALETTE["loup_mid"], mew=1.15, ms=4.0, ls="none", zorder=6)
-                # Static ceiling callout strictly below the moving MD curve
-                top_st = ext[-1]
-                ax_t.annotate(
-                    "98.4M static",
-                    xy=(int(top_st["natoms"]), _f(top_st["us_per_atom_step"])),
-                    xytext=(4, -10), textcoords="offset points",
-                    ha="right", va="top", fontsize=5.9, color=PALETTE["loup_mid"], fontweight="bold",
-                )
+        # Explicit host-wavefront moving MD extension beyond auto ceiling on ALL 4 GPUs
+        auto_md = sorted(by_key.get(("loupmd_auto", "md"), []), key=lambda x: int(x["natoms"]))
+        auto_max_n = int(auto_md[-1]["natoms"]) if auto_md else 0
+        hwf_md = sorted(by_key.get(("loupmd_host_wavefront", "md"), []), key=lambda x: int(x["natoms"]))
+        hwf_ext = [p for p in hwf_md if int(p["natoms"]) > auto_max_n]
+        if hwf_ext and auto_md:
+            bridge = [auto_md[-1]] + hwf_ext
+            ns = [int(p["natoms"]) for p in bridge]
+            us = [_f(p["us_per_atom_step"]) for p in bridge]
+            vr = [_f(p["nvml_peak_gib"]) for p in bridge]
+            rs = [_f(p["host_peak_rss_gib"]) for p in bridge]
+            st = ENGINE_STYLE["loupmd"]
+            for ax_i, vals in ((ax_t, us), (ax_v, vr), (ax_r, rs)):
+                ax_i.plot(ns, vals, color=st["color"], ls="--", lw=1.55, zorder=st["zorder"])
+                ax_i.plot(ns[1:], vals[1:], marker=st["marker"], color=st["color"], mfc="white",
+                          mec=st["color"], mew=1.2, ms=st["ms"] - 0.4, ls="none", zorder=st["zorder"] + 1)
 
         # GPU VRAM ceiling line + right-aligned label (zero collision with MACE+cuEq on left)
         ax_v.axhline(vram_cap, color=PALETTE["muted"], ls="--", lw=0.85, zorder=1)
@@ -329,12 +306,12 @@ def build_fig3_capacity() -> None:
                   color=PALETTE["muted"], va="bottom", ha="right")
 
         # Annotate max MD atoms strictly inside panel bounds
-        md_pts = list(by_key.get(("loupmd_auto", "md"), [])) + list(hwf_ext)
+        md_pts = list(auto_md) + list(hwf_ext)
         if md_pts:
             top_md = max(md_pts, key=lambda x: int(x["natoms"]))
             nmax = int(top_md["natoms"])
-            lbl = f"{nmax/1e6:.1f}M MD" if nmax >= 1e6 else f"{nmax//1000}k"
-            y_off = 18 if gkey == "murphy_rtx4000ada" else 7
+            lbl = f"{nmax/1e9:.2f}B MD" if nmax >= 1e9 else (f"{nmax/1e6:.1f}M MD" if nmax >= 1e6 else f"{nmax//1000}k")
+            y_off = 12 if gkey == "murphy_rtx4000ada" else 7
             ax_t.annotate(
                 lbl, xy=(nmax, _f(top_md["us_per_atom_step"])),
                 xytext=(5, y_off), textcoords="offset points",
@@ -356,7 +333,7 @@ def build_fig3_capacity() -> None:
         panel_title(ax_t, chr(ord("a") + col), glabel, x_letter_pt=-6.5, x_title_pt=5.5, y_pt=5.5, title_fs=8.2)
         ax_t.set_xscale("log")
         ax_t.set_yscale("log")
-        ax_t.set_xlim(750, 3.2e8)
+        ax_t.set_xlim(750, 2.8e9)
         ax_t.set_ylim(0.3, 130)
         set_plain_log_ticks(ax_t, "y", [0.3, 1, 3, 10, 30, 100], ["0.3", "1", "3", "10", "30", "100"])
 
@@ -369,7 +346,7 @@ def build_fig3_capacity() -> None:
         ax_r.set_yscale("log")
         ax_r.set_ylim(0.45, 310)
         set_plain_log_ticks(ax_r, "y", [1, 3, 10, 30, 100], ["1", "3", "10", "30", "100"])
-        set_plain_log_ticks(ax_r, "x", [1e3, 1e4, 1e5, 1e6, 1e7, 1e8], ["1k", "", "100k", "", "10M", ""])
+        set_plain_log_ticks(ax_r, "x", [1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9], ["1k", "", "100k", "", "10M", "", "1B"])
 
         if col == 0:
             ax_t.text(0.04, 0.94, "↓ lower = better", transform=ax_t.transAxes,
@@ -380,12 +357,12 @@ def build_fig3_capacity() -> None:
     axes[2, 0].set_ylabel("Peak Host RSS\n(GiB)")
     fig.supxlabel("Atoms in the cell (OMAT-0-M · SrTiO₃)", fontsize=8.5, y=0.015)
 
-    # Balanced 2x3 frameless top legend matching owner reference #2
+    # Balanced 2x3 frameless top legend (pure moving MD — no static E+F+S)
     handles = [
-        Line2D([0], [0], color=PALETTE["loup"], marker="o", mfc=PALETTE["loup"], lw=1.8, ms=4.5, label="LoupMD (MD)"),
+        Line2D([0], [0], color=PALETTE["loup"], marker="o", mfc=PALETTE["loup"], lw=1.8, ms=4.5, label="LoupMD (auto MD)"),
         Line2D([0], [0], color=PALETTE["symxl"], marker="D", mfc=PALETTE["symxl"], lw=1.4, ms=4.3, label="Symmetrix-XL"),
         Line2D([0], [0], color=PALETTE["cueq"], marker="^", mfc=PALETTE["cueq"], lw=1.4, ms=4.6, label="MACE + cuEq"),
-        Line2D([0], [0], color=PALETTE["loup_mid"], marker="s", mfc="white", mew=1.15, ls=":", lw=1.35, ms=4.0, label="LoupMD static E+F+S"),
+        Line2D([0], [0], color=PALETTE["loup"], marker="o", mfc="white", mew=1.2, ls="--", lw=1.55, ms=4.4, label="LoupMD (host wavefront MD)"),
         Line2D([0], [0], color=PALETTE["slate"], marker="o", mfc="white", mew=1.2, lw=0, ms=4.5, label="tiled / wavefront"),
         Line2D([0], [0], color=PALETTE["muted"], ls="--", lw=0.9, label="GPU VRAM limit"),
     ]

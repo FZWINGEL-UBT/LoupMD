@@ -1,0 +1,103 @@
+{
+  "benchmark": "capacity_scaling",
+  "model": "omat0-medium",
+  "system": "srtio3",
+  "size_target": 2500000,
+  "mode": "symmetrix_xl_tiled",
+  "workload": "md",
+  "skin_A": 0.5,
+  "receivers_requested": 0,
+  "memory_fraction": 0.9,
+  "hardware": {
+    "timestamp_utc": "2026-12-15T11:31:42Z",
+    "hostname": "murphy",
+    "os": "Linux-6.8.0-149-generic-x86_64-with-glibc2.35",
+    "kernel": "6.8.0-149-generic",
+    "machine": "x86_64",
+    "cpu_model": "Intel(R) Xeon(R) w5-2565X",
+    "cpu_logical_cores": 36,
+    "host_ram_total_gib": 250.94860076904297,
+    "host_ram_available_gib": 245.70449829101562,
+    "physical_gpu_index": 0,
+    "cuda_visible_devices": "0",
+    "omp_num_threads": "4",
+    "omp_proc_bind": "spread",
+    "cuda_driver_version": "13.2",
+    "gpu_name": "NVIDIA RTX 4000 Ada Generation",
+    "gpu_uuid": "GPU-c0a0b842-7060-5160-d80b-a5972b8c267a",
+    "compute_cap": "8.9",
+    "vram_total_gib": 19.9951171875,
+    "driver_version": "595.99.02",
+    "sm_clock_max_mhz": 3105.0
+  },
+  "software": {
+    "engine": "symmetrix_xl_tiled",
+    "python_executable": "/mnt/homes/zwingel/benchmark-loup-20261112/prefix/venvs/symmetrix-xl/bin/python",
+    "python_version": "3.12.16",
+    "numpy_version": "2.5.4",
+    "ase_version": "3.27.0",
+    "matscipy_version": "1.3.1",
+    "vesin_version": null,
+    "symmetrix_pkg_version": null,
+    "symmetrix_version": "0.1.1",
+    "symmetrix_file": "/mnt/homes/zwingel/benchmark-loup-20261112/prefix/venvs/symmetrix-xl/lib/python3.12/site-packages/symmetrix/__init__.py"
+  },
+  "status": "oom",
+  "host_ram_available_pre_gib": 245.7200050354004,
+  "est_host_ram_gib": 2.3283064365386963,
+  "gpu_exclusive_pre": {
+    "physical_gpu_index": 0,
+    "competing_apps": [],
+    "gpu_util_pct": 0.0,
+    "backend": "nvidia-smi",
+    "exclusive_ok": true
+  },
+  "build_structure_s": 0.1730384910479188,
+  "natoms": 2657205,
+  "repeat": [
+    [
+      27,
+      27,
+      27
+    ],
+    [
+      3,
+      3,
+      3
+    ]
+  ],
+  "dt_fs": 1.0,
+  "cell_lengths_A": [
+    316.30499999999995,
+    316.30499999999995,
+    316.30499999999995
+  ],
+  "engine_create_s": 8.71934674307704,
+  "symmetrix_json": "/mnt/homes/zwingel/loupmd-paper-v0011/models/symxl/omat0-medium.symxl.json",
+  "nvml": {
+    "nvml_backend": "nvidia-smi",
+    "nvml_samples": 5,
+    "nvml_baseline_device_mib": 2.0,
+    "nvml_peak_process_mib": 15640.0,
+    "nvml_peak_process_gib": 15.2734375,
+    "nvml_peak_device_mib": 15778.0,
+    "nvml_peak_device_gib": 15.408203125,
+    "nvml_delta_device_gib": 15.40625,
+    "nvml_peak_gib": 15.2734375,
+    "sm_clock_mhz_median": 2175.0,
+    "sm_clock_mhz_min": 465.0,
+    "sm_clock_mhz_max": 2310.0,
+    "power_w_median": 40.6,
+    "power_w_max": 84.56,
+    "gpu_temp_c_max": 67.0,
+    "competing_pids_seen": []
+  },
+  "host_rss": {
+    "vmhwm_gib": 1.7126731872558594,
+    "ru_maxrss_gib": 1.7126731872558594,
+    "host_peak_rss_gib": 1.7126731872558594
+  },
+  "error": "RuntimeError: Kokkos ERROR: Cuda memory space failed to allocate 5.068 GiB (label=\"Dual-layer graph H1 adjoint\").",
+  "traceback": "Traceback (most recent call last):\n  File \"/mnt/homes/zwingel/loupmd-paper-v0011/scripts/bench_capacity.py\", line 779, in run_capacity_worker\n    _run_capacity_symmetrix(args, atoms, dt_fs, spec, ckpt, rec)\n  File \"/mnt/homes/zwingel/loupmd-paper-v0011/scripts/bench_capacity.py\", line 532, in _run_capacity_symmetrix\n    dyn.run(w_n)\n  File \"/mnt/homes/zwingel/benchmark-loup-20261112/prefix/venvs/symmetrix-xl/lib/python3.12/site-packages/ase/md/md.py\", line 195, in run\n    for _ in self.irun(steps=steps):\n             ^^^^^^^^^^^^^^^^^^^^^^\n  File \"/mnt/homes/zwingel/benchmark-loup-20261112/prefix/venvs/symmetrix-xl/lib/python3.12/site-packages/ase/md/md.py\", line 163, in irun\n    self.atoms.get_forces()\n  File \"/mnt/homes/zwingel/benchmark-loup-20261112/prefix/venvs/symmetrix-xl/lib/python3.12/site-packages/ase/atoms.py\", line 1994, in get_forces\n    forces = self._calc.get_forces(self)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/mnt/homes/zwingel/benchmark-loup-20261112/prefix/venvs/symmetrix-xl/lib/python3.12/site-packages/ase/calculators/abc.py\", line 32, in get_forces\n    return self.get_property('forces', atoms)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/mnt/homes/zwingel/benchmark-loup-20261112/prefix/venvs/symmetrix-xl/lib/python3.12/site-packages/ase/calculators/calculator.py\", line 519, in get_property\n    self.calculate(atoms, [name], system_changes)\n  File \"/mnt/homes/zwingel/benchmark-loup-20261112/prefix/venvs/symmetrix-xl/lib/python3.12/site-packages/symmetrix/calculator.py\", line 3947, in calculate\n    mace_inputs = self._mace_inputs(\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/mnt/homes/zwingel/benchmark-loup-20261112/prefix/venvs/symmetrix-xl/lib/python3.12/site-packages/symmetrix/calculator.py\", line 3113, in _mace_inputs\n    i_list, j_list, r, xyz = self._cached_neighbor_geometry(\n                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/mnt/homes/zwingel/benchmark-loup-20261112/prefix/venvs/symmetrix-xl/lib/python3.12/site-packages/symmetrix/calculator.py\", line 2954, in _cached_neighbor_geometry\n    device_graph = device_builder(\n                   ^^^^^^^^^^^^^^^\nRuntimeError: Kokkos ERROR: Cuda memory space failed to allocate 5.068 GiB (label=\"Dual-layer graph H1 adjoint\").\n",
+  "host_peak_rss_gib": 1.7126731872558594
+}

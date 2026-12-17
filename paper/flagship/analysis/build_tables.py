@@ -231,8 +231,6 @@ def capacity_table(cap_files: list[tuple[Path, dict]]) -> None:
             req = r.get("mode_requested") or ""
             if wl == "md" and req in MODE_NAMES:
                 mode = req
-            elif wl == "static" and req == "loupmd_auto" and g in ("RTX 4000 Ada", "RTX A4000"):
-                mode = "loupmd_static_auto"
             else:
                 continue
             key = (g, mode)
