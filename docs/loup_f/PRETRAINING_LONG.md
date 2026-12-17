@@ -7,6 +7,61 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Matched 100 epochs: chemistry helps, but one nitrogen cell gets much worse
+
+Fresh ordered and V14 EMA fits, seed 42, after bp100 purge, random
+additions, same 1,265,503-frame pool. Factored C2, K5, P14, ordered 1,
+12-site denominator. Keep 32,768 low MatPES replays and 229,325 protected
+OMat tail slots per epoch. SOAP refresh 32, batch 256, EMA 0.98, 5% warmup,
+cosine 0.003 → 0.0001, E/F/S 1/20/100. Change only `--chemical-mix 0`
+to `1`. The [200 epoch records](matrix100_curves.csv) match draw hashes,
+409,600 updates, 104,857,600 structures, 1,262,368,421 atoms and
+16,534,786,632 / 31,749,066,272 directed S1/S2 edges per fit. Train-only
+A4000 seconds 1,121.70 / 1,135.44 on different boards, not a timing A/B.
+
+| Full development mask | Ordered 100 | Matrix 100 | Difference, 95% | Matrix 100 MAE | Matrix 61 RMSE |
+|---|---:|---:|---:|---:|---:|
+| General | 239.71 | 230.01 | −11.71 to −7.70 | 148.77 | 233.89 |
+| Rare high force | 408.26 | 387.24 | −32.61 to −8.76 | 265.81 | 388.80 |
+| Low MatPES | 176.72 | 166.41 | −18.85 to −2.89 | 90.44 | 170.38 |
+| Low, upstream validation only | 141.27 | 131.95 | −14.66 to −4.35 | 67.63 | 132.16 |
+
+[All errors and tails](matrix100_force.csv) · [paired formula intervals](matrix100_paired.csv)
+· [12 vs 100](matrix100_scale.csv). The intervals condition on a single pair
+of fits. Against a separately scheduled 12-epoch matrix fit, final general,
+rare and low fall by 13.22, 15.86 and 15.79 meV/Å. One seed is not
+replication. On the common element subset the 100-epoch matrix result is
+226.29 / 377.90 / 166.89, still behind MACE-OMAT-0 Medium. No independent
+lock, common-clock or A100 claim here.
+
+**Selection risk.** The trainer validates on 512 + 512 frames, not the
+development panels. Global validation force RMSE selected epochs 96 and 61.
+For V14, epoch 61 → 100 improves OMat validation 236.36 → 232.51 but
+regresses MatPES 311.02 → 332.24. One ten-site nitrogen structure,
+`mp-1080711` (zero-based frame 20), goes from 2.67 to **4.47 eV/Å** RMSE,
+10.44% → 25.74% of MatPES validation SSE. The other 511 improve
+294.55 → 286.51 meV/Å. This is a real tail regression, not a reason to
+remove the frame. [All 512 contributions](matrix100_influence.csv).
+Retain both checkpoints, monitor worst-parent error separately and use
+other source families for training, never this validation structure.
+
+[Final E/F/S and MD](matrix100_selection.csv) and [validation-selected E/F/S
+and MD](matrix100_selected.csv) give run hashes and both checkpoint hashes;
+the latter uses `best_sha256`, at `valid_best_epoch`, with full-run cost.
+All 20 derivative checks, including close contacts, and four large STO
+starts pass. Ordered final passes 1/3 and matrix final 0/3 small STO
+Verlet starts (worst 0.029005 meV/atom); both selected pass 0/3. No
+promotion. [NIMS response errors](STABILITY_RESULTS.md#finite-displacement-curvature).
+
+**Counterexample to global source upweighting.** With the same 12-epoch
+bp100 random draws, seed 42, change MatPES weight 1 → 4. Low improves
+182.20 → 171.96 (validation-only 148.53 → 129.29); general regresses
+243.23 → 253.53 and rare 403.10 → 416.39, both intervals above zero.
+Small STO Verlet improves 0/3 → 2/3 but phonons get worse. Do not scale
+this recipe. Different GPUs; do not compare elapsed time.
+[Errors](emphasis42_force.csv) · [intervals](emphasis42_paired.csv) ·
+[work](emphasis42_curves.csv) · [checks](emphasis42_selection.csv).
+
 ### Chemical mixing matrix, V14
 
 Does element identity need to change the **shape**, not just the amplitude,

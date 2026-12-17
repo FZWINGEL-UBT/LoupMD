@@ -1025,6 +1025,8 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+17 Dec 2026 — [100 epochs, fresh bp100](docs/loup_f/PRETRAINING_LONG.md): matched A4000 seed 42 ordered → V14 matrix 239.71/408.26/176.72 → 230.01/387.24/166.41 meV/Å. 1,121.70/1,135.44 train seconds; not an MD timing. No promotion: matrix 0/3 small-cell Verlet, N-only validation outlier worsens to 4.47 eV/Å; [spectra](docs/loup_f/STABILITY_RESULTS.md) too soft on Si and silica. Fourfold MatPES emphasis improves low by 10.24 but costs 10.31/13.30 general/rare at 12 epochs.
+
 17 Dec 2026 — V14 native SOAP: CTA per-pair adjoint yields 1.187–1.188× A4000; lane-striped atomics separately 1.041–1.042× A4000, 1.062× RTX 4000 Ada. Gradient parity, not exact optimizer replay. [Mirrored receipts](docs/loup_f/TRAINING_THROUGHPUT.md). V15 C4 learned envelopes do not rescue SY4 Si₁₂O₄ or STO Verlet; stop. SY4 added <1% time for V14 vs K5 at 1,080 and 5,000 atoms on Ada with the same integrator. [Gates and caveats](docs/loup_f/STABILITY_RESULTS.md).
 
 <a id="lf-matrix"></a>

@@ -1,5 +1,47 @@
 # Loup-F stability: shifted core, hot data and integration
 
+## Finite-displacement curvature
+
+Atsushi Togo's [PhononDB](https://github.com/atztogo/phonondb), NIMS MDR,
+CC BY 4.0: [diamond Si, mp-149](https://mdr.nims.go.jp/datasets/634c64a4-2849-47ae-9011-f53d1cf6bcac),
+[cubic STO, mp-5229](https://mdr.nims.go.jp/datasets/3befc128-a9c1-44cd-beab-54f3d23774a8),
+[Im-3m silica, mp-639741](https://mdr.nims.go.jp/datasets/d7d8c1ee-ba99-4d54-8a9a-d849b067ab23).
+**Development diagnostics**, not chemistry-disjoint, and the PBEsol
+reference is not an exact functional match to either model head.
+
+[Procedure](../../tools/loup_f_gate1/phonon_dev.py): regenerate the
+ordered DFT supercells, apply the recorded 0.01 Å displacements, subtract
+the model's own undisplaced force at the **same geometry**. Use the
+recorded reference forces. Fit both using [Phonopy](https://phonopy.github.io/phonopy/phonopy-yaml.html)
+2.48.0 traditional force constants and two acoustic-sum-rule symmetrization
+iterations, without non-analytical corrections. Compare sorted signed
+frequencies per commensurate q, not tracked dispersion branches.
+Si / STO / SiO₂: 64/135/144 sites, 1/4/12 displacements and 32/27/2
+q points (192/405/432 modes). See the reference-geometry residual force
+too: several models are far from stationary on silica.
+
+| Frequency RMSE (THz) | Si | STO | SiO₂ |
+|---|---:|---:|---:|
+| K5, 12 epochs, OMat head | 1.526 | 1.214 | 1.571 |
+| Ordered, bp100 100, OMat head | 1.566 | 0.970 | 1.403 |
+| V14, bp100 12, OMat head | 1.533 | 1.030 | 1.215 |
+| V14, bp100 100, OMat head | 1.159 | 1.037 | 1.045 |
+| V14, bp100 100, MatPES head | 1.334 | 1.184 | 1.639 |
+| ILMlip OAM-M | 0.514 | 0.423 | 0.332 |
+| DPA4C Plus | 0.446 | 0.442 | 0.256 |
+| DPA4 Mini | 0.131 | 0.336 | 0.344 |
+| GRACE-3L-OMAT-large | 0.124 | 0.219 | 0.180 |
+
+[Short fits](phonon_dev.csv) · [scaling and head weighting](phonon_scale.csv)
+· [ten released models](phonon_external.csv). These are measured accuracies,
+not timing comparisons. Loup uses native MD evaluation; releases use their
+reference CPU calculators. The long V14 OMat head remains too soft on Si
+(mean −1.057 THz) and silica (−0.973 THz). It misses all three STO modes
+below −0.5 THz and gives eight such modes on silica vs DFT zero. Improving
+a Verlet peak by further reducing frequencies would move the model in the
+wrong direction. Preserve the 1 fs gate and test independent DFT force
+*differences* with their own functional head.
+
 ## Does smoothing the learned shells rescue 1 fs? No (17 Dec 2026)
 
 Matched seed 42, original distribution, 12 epochs, ordered chemical matrix, P14, 12-site weighting. Change only `--cutoff-order 2` → `4`. Motivated by the smoothness diagnostics of [Fu et al.](https://arxiv.org/abs/2502.12147); this is a different envelope. C4 on **learned shells** is not a claim that the ZBL switch or the whole PES is C4. Changing the envelope also changes its shape. Use new fits, not a basis swap in an old checkpoint.
