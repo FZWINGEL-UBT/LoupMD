@@ -55,7 +55,26 @@ struct SoapMat {
     long W1, W2, W3, W4; // scratch for general (!use_smem) path
     int to_dir;     // 1: store the update U in dir instead of applying it (loupt --opt soapmuon orthogonalises it)
     int active_only; // suppress momentum-only displacements for absent blocks
+    int guard;
+    unsigned* peak; // optional max |projected step| > 1, positive FP32 bits
 };
+
+// With coupled betas and a fixed basis the bias-corrected moments obey
+// E[g]^2 <= E[g^2]. A SOAP refresh rotates the first moment from the
+// physical basis, but not the history in the diagonal second moment.
+// Only bound a finite violation, before the orthogonal reconstruction.
+// This is an update guard, not an exact transport of the covariance.
+template<class T>
+__device__ __forceinline__ T soap_direction(const SoapMat& mt,T u) {
+    if (mt.guard || mt.peak) {
+        const T a = u < T(0) ? -u : u;
+        if (a > T(1)) {
+            if (mt.peak) atomicMax(mt.peak,__float_as_uint(float(a)));
+            if (mt.guard && isfinite(a)) return u < T(0) ? T(-1) : T(1);
+        }
+    }
+    return u;
+}
 
 // =============================================================================
 // Math helpers
@@ -938,7 +957,7 @@ __device__ void soap_thin(const SoapMat& mt, const PDesc<float>& q, const float*
                 // Match existing V update: round a2*g*g before fusing b2*V.
                 float& v = ws[mt.V + e];
                 v = __fmaf_rn(b2, v, a2 * g * g);
-                X[e] = (h * sc[4]) / (sqrtf(v * sc[5]) + eps);
+                X[e] = soap_direction(mt,(h * sc[4]) / (sqrtf(v * sc[5]) + eps));
             } else {
                 const long p = mt.off + r * mt.xi + c * mt.xj;
                 const float updated = q.p[p] - f * g;
@@ -1051,7 +1070,7 @@ __device__ void soap_apply_smem(
         #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const int r = r0 + i, c = c0t + j;
-            S0[r * LDV + c] = (r < m && c < nc) ? ((acc[i][j] * inv_bc1) / denom[i][j]) : T(0);
+            S0[r * LDV + c] = (r < m && c < nc) ? soap_direction(mt,(acc[i][j] * inv_bc1) / denom[i][j]) : T(0);
         }
     if (mt.pm) load_sq_smem_T<T>(S1, Qm, m);
     __syncthreads();
@@ -1127,7 +1146,7 @@ __device__ void soap_apply_general(
         const T g = Gr[k];
         const T v = b2 * V[k] + a2 * g * g;
         V[k] = v;
-        Gr[k] = (Mr[k] * inv_bc1) / (o_sqrt(v * inv_bc2) + eps);
+        Gr[k] = soap_direction(mt,(Mr[k] * inv_bc1) / (o_sqrt(v * inv_bc2) + eps));
     }
     __syncthreads();
     T* U = Gr;

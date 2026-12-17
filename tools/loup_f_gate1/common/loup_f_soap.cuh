@@ -36,6 +36,8 @@ struct SoapOptConfig {
     int    cautious     = 1;
     bool   active_caution = false;
     bool   active_soap = false;
+    bool   soap_guard = false;
+    bool   soap_audit = false;
     double soap_b1      = 0.995;
     double soap_b2      = 0.995;
     double soap_eps     = 1e-8;
@@ -65,6 +67,8 @@ public:
     int2 *d_units = nullptr, *d_eig_units = nullptr;
     T *d_ws = nullptr, *d_sc = nullptr;
     double* d_norm2 = nullptr;
+    unsigned* d_peaks = nullptr;
+    std::vector<float> peaks;
 
     std::vector<T*> owned_bufs;
     long ws_elems = 0;
@@ -87,6 +91,8 @@ public:
         if (d_ws) { cudaFree(d_ws); d_ws = nullptr; }
         if (d_sc) { cudaFree(d_sc); d_sc = nullptr; }
         if (d_norm2) { cudaFree(d_norm2); d_norm2 = nullptr; }
+        if (d_peaks) { cudaFree(d_peaks); d_peaks = nullptr; }
+        peaks.clear();
         h_desc.clear(); h_adam_pids.clear(); h_soap_pids.clear();
         h_mats.clear(); h_units.clear(); h_eig_units.clear();
         tiny_count = thin_count = 0;
@@ -141,6 +147,7 @@ public:
         mt.nch = (mt.use_smem && !mt.pn && mt.n > lrsk_opt::TS) ? ((mt.n + lrsk_opt::TS - 1) / lrsk_opt::TS) : 1;
         mt.to_dir = 0;
         mt.active_only = cfg.active_soap;
+        mt.guard = cfg.soap_guard;
 
         auto reserve = [&](long cnt) -> long {
             long o = ws_elems;
@@ -211,6 +218,12 @@ public:
             LFG1_CUDA_CHECK(cudaMemcpy(d_soap_pids, h_soap_pids.data(), h_soap_pids.size() * sizeof(int), cudaMemcpyHostToDevice));
         }
         if (!h_mats.empty()) {
+            if (cfg.soap_audit) {
+                peaks.resize(h_mats.size());
+                LFG1_CUDA_CHECK(cudaMalloc(&d_peaks,peaks.size()*sizeof(unsigned)));
+                LFG1_CUDA_CHECK(cudaMemset(d_peaks,0,peaks.size()*sizeof(unsigned)));
+                for (size_t j=0;j<h_mats.size();++j) h_mats[j].peak=d_peaks+j;
+            }
             LFG1_CUDA_CHECK(cudaMalloc(&d_mats, h_mats.size() * sizeof(lrsk_opt::SoapMat)));
             LFG1_CUDA_CHECK(cudaMemcpy(d_mats, h_mats.data(), h_mats.size() * sizeof(lrsk_opt::SoapMat), cudaMemcpyHostToDevice));
         }
@@ -322,6 +335,15 @@ public:
         if (totals)
             lrsk_opt::k_caut_adam_apply<T,Active><<<adam_split_blocks,256>>>(
                 d_desc,tiles,totals,d_sc,cfg.adam_eps);
+    }
+
+    // Read only at evaluation boundaries. Positive floats have the same
+    // ordering as their unsigned representations, including across chunks.
+    void collect_peaks() {
+        if (!d_peaks) return;
+        const size_t bytes=peaks.size()*sizeof(unsigned);
+        LFG1_CUDA_CHECK(cudaMemcpy(peaks.data(),d_peaks,bytes,cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaMemsetAsync(d_peaks,0,bytes));
     }
 
     void step(double lr, int step_t) {

@@ -320,6 +320,18 @@ refresh, decoupled weight decay and EMA still run on the original clock.
 This is **not** per-entry masking or a change to the potential. Both
 support controls default off.
 
+`--soap-audit` reports the number of matrices with a pre-update normalized
+coordinate above 1.00001 in magnitude since the last evaluation. The peak
+is the largest magnitude above one (zero if none); `block` is its zero-based
+registration index. With equal betas and a fixed orthogonal basis,
+the bias-corrected mean squared cannot exceed the bias-corrected second
+moment. [SOAP](https://arxiv.org/abs/2409.11321) refreshes the projection;
+the momentum is reprojected but the diagonal variance history can then
+refer to other directions. `--soap-guard` bounds only the normalized
+projected step to ±1 before transforming back, not the gradient, weights,
+forces or EMA. This does not reconstruct the full covariance. Both flags
+require equal betas, work independently and default off.
+
 `--pair-basis 1` trains both radial gate banks in coordinates shared by
 periodic-table families; `2` is the matched shuffled-family control, `0`
 the independent default. Requires unfrozen Reg1 with four S2 filters and
