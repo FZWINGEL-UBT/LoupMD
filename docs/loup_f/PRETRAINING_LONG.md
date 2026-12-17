@@ -7,6 +7,59 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Can local channel selection replace extra transport?
+
+**A cheaper general-force result, not a physical upgrade.** Use the
+V35 P14 control below, then change only `--packet-gates 1` for
+[V36](ARCHITECTURE.md#local-selection-of-outgoing-tensor-channels-v36-experimental)
+or only `--warp1 1.5` for the inward control. Same final-EMA E12
+budget, blocked centered SOAP, 83 elements, seeds 42–44 and draws.
+One Ada and two A4000 fits per arm. Errors are pooled per component
+in meV/Å, not ensemble errors. Intervals condition on these fits.
+
+| Change to P14 | General | Rare | Low | Small STO Verlet /9 |
+|---|---:|---:|---:|---:|
+| None | 213.47 | 351.73 | 152.72 | 4 |
+| Independent gates | 212.09 | 352.78 | 152.01 | 3 |
+| Inward spline spacing | 211.93 | 350.71 | 155.90 | 1 |
+
+- [Gate pairs](copy119_paired.csv): general −1.38 [−2.08,−0.74],
+  other primary changes unresolved. [Forces](copy119_force.csv),
+  [training](copy119_curves.csv), [checks](copy119_selection.csv).
+  [5k STO on Ada](copy119_ada.csv) 155.62 → 157.32 ns/atom-step.
+  Seed 44 train-only 197.59 → 205.13 s. The V35→V36 tied-gate
+  transfer check differs by at most 4.18e−7 eV/Å on STO-40.
+- [Versus adaptive V35](copy119vs9_paired.csv): general +0.04
+  [−0.78,+0.87], rare −0.25 [−3.25,+2.98], low +3.19
+  [−0.75,+6.75]. Not an equivalence test. [Same-process clocks](copy119vs9_ada.csv)
+  177.89 → 156.79 ns/atom-step (−11.9%). [Forces](copy119vs9_force.csv),
+  [exposure](copy119vs9_curves.csv), [identities](copy119vs9_selection.csv).
+  Training device changes for seeds 42 and 44. Both clock pairs use
+  seed 44 and the mirrored 5 ps, 1 fs Verlet protocol below.
+- [V36 thermal](copy119_reserve.csv): new formulas 112.70 → 111.71
+  [−1.84,−0.14]; [hot sites](copy119_reserve_sources.csv) unresolved
+  ([influence](copy119_influence.csv)). [WBM](copy119_pressure_summary.csv)
+  25 GPa forces 133.96 → 120.77 [−27.36,−0.82], 150 GPa unresolved.
+  [Errors](copy119_pressure_errors.csv), [pins](copy119_pressure_files.csv).
+  However [PBEsol displacement response](copy119_curvature.csv) on the
+  MatPES head **worsens** .26020 → .27528 eV/Å² [+.00628,+.02383]
+  across [256 formulas](copy119_per_formula.csv). [NIMS](copy119_phonon.csv):
+  MatPES Si frequency RMSE .856 → .760 THz, STO 1.871 → 1.903.
+- [Inward](inner118_paired.csv): general −1.54 [−2.45,−0.68],
+  low +3.18 [−0.26,+7.11]. [Fits](inner118_force.csv),
+  [exposure](inner118_curves.csv), [checks](inner118_selection.csv),
+  [Ada](inner118_ada.csv) 153.01 → 153.57. [Thermal](inner118_reserve.csv)
+  and [displacement](inner118_curvature.csv) inconclusive. Reject:
+  [WBM](inner118_pressure_summary.csv) 25 GPa pressure RMSE rises
+  3.06 → 3.58 GPa and enthalpy-span MAE 149.28 → 173.60 meV/atom
+  [Δ +9.95,+39.06]. [Frames](inner118_pressure_errors.csv),
+  [files](inner118_pressure_files.csv), [phonons](inner118_phonon.csv),
+  [formula errors](inner118_per_formula.csv), [sources](inner118_reserve_sources.csv)
+  and [sensitivity](inner118_influence.csv).
+
+All three arms pass 15/15 numerical checks and three large-cell starts.
+Neither new variant clears the paired accuracy and conservation screen.
+
 ### Replicating the spline screen with and without transport
 
 **The E12 accuracy and time gains replicate. The conservation gain does
@@ -40,6 +93,14 @@ pilot below is included once. Both modes use P14 and pair cutoffs.
 - Every arm passed 15/15 numerical checks and 3/3 large 10 ps starts.
   [Independent velocities](STABILITY_RESULTS.md#spline-replication-at-1-fs)
   still expose small-cell failures on the P14 fits.
+
+**Against released weights.** On [identical sites](cross117_external.csv),
+adaptive V35 minus ILMlip OAM-M: +6.09 [+3.79,+8.55] general,
++14.73 [+5.16,+24.50] rare, −6.42 [−18.99,+5.23] low. Restricting
+low to upstream validation gives −27.90 [−48.10,−7.42]. This is a
+different mask, not a replacement. [Checkpoint hashes](cross117_models.csv)
+and [other comparators](cross117_residual.csv); `site` denotes cubic
+P14 in those files. Independent training exposure is not established.
 
 **Whole-step time.** Same-process mirrored ABBA/BAAB, 250 steps of
 warmup per leg, every timed leg ≥3 s. Moving STO at 300 K, 1 fs Verlet,

@@ -1,5 +1,41 @@
 # Loup-F stability: shifted core, hot data and integration
 
+## Equal-weight midpoint quadrature does not replace LOB4
+
+**Reject HM4 for deployment.** Test the [two-force recurrence](../../tools/loup_f_md/README.md#experimental-two-force-hybrid-at-1-fs)
+against HY4 with the same three E12 P14 fits of each model and the
+same velocities 93–98 as Verlet and LOB4. One case per fit, velocity
+and cell. Same physical 10 ps, 1 fs, 300 K initial, no rescaling.
+The extra oscillator test gives state errors 1.898e−6 and 1.204e−7
+at 96 and 192 steps over the same interval. Both GPUs pass the
+three-step HY4 startup comparison, 32-step graph/eager replay and
+memcheck, racecheck and synccheck. This does not predict stiff MD.
+
+| Method | Calls incl. startup | V32 Si₁₂O₄ passes /18, peak | V35 Si₁₂O₄ passes /18, peak | V32 / V35 STO-40 passes /18 |
+|---|---:|---:|---:|---:|
+| Verlet | 10,001 | 0, .73432 | 0, 1.36427 | 7 / 8 |
+| HY4 | 20,002 | 15, .02587 | 8, .04297 | 18 / 18 |
+| HM4 | 20,002 | 15, .03023 | 7, .03781 | 18 / 18 |
+| LOB4 | 30,002 | 18, .01257 | 18, .01392 | 18 / 18 |
+
+Worst physical peak in meV/atom, limit 0.02. [HY4 and HM4](hm121_dyn.csv)
+share input and checkpoint hashes with the rows below. On V35 Si₁₂O₄,
+the worst absolute fitted slope falls .00504 → .00174 meV/atom/ps,
+but fewer runs pass. Reducing the response to one frequency is
+insufficient. There is also a consistent difference between fits
+using global polynomials and cubic splines. This is not a controlled
+isolation of continuity at the knots: the trained potentials differ.
+
+**Full cost** on 5,000 moving STO atoms, RTX 4000 Ada, same E12
+seed-44 checkpoints, 1 fs, velocity 42, 250 warm + 9,750 timed steps,
+ABBA/BAAB and swapped argument order. [HM4](cubic121_hm.csv) V32/V35
+375.05/299.15 and [LOB4](cubic120_lob.csv) 554.29/440.46 ns/atom-step.
+Peak sampled device usage 221,315,072 / 219,217,920 bytes respectively.
+All clock legs pass the large-cell gate; repeated timings are not
+independent velocities. Compare [single-force times](cubic115_ada.csv)
+separately: the V35 LOB4 clock is about 2.84× the 5 ps Verlet clock,
+not a force-kernel speedup. Integration protocols are not interchangeable.
+
 ## Spline replication at 1 fs
 
 Re-run unrelaxed STO-40 and Si₁₂O₄ on velocities 93–98. All entries
@@ -10,6 +46,12 @@ with the latter's timings.
 
 | Fit | STO-40 Verlet passes, peak | Si₁₂O₄ Verlet passes, peak | LOB4 passes both, worst peak |
 |---|---:|---:|---:|
+| [V32 P14 E12 seed 42](cubic117_dyn.csv) | 2/6, .02787 | 0/6, .60328 | 12/12, .00520 |
+| [V35 P14 E12 seed 42](cubic117_dyn.csv) | 1/6, .02560 | 0/6, 1.36427 | 12/12, .01069 |
+| [V32 P14 E12 seed 43](cubic117_dyn43.csv) | 2/6, .02444 | 0/6, .73432 | 12/12, .01257 |
+| [V35 P14 E12 seed 43](cubic117_dyn43.csv) | 3/6, .02734 | 0/6, .89331 | 12/12, .01392 |
+| [V32 adaptive E12 seed 42](adapt117_dyn.csv) | 3/6, .02378 | 0/6, .90081 | 12/12, .00832 |
+| [V35 adaptive E12 seed 42](adapt117_dyn.csv) | 1/6, .02799 | 0/6, .62619 | 12/12, .00700 |
 | [V32 P14 E12 seed 44](cubic115_dyn.csv) | 3/6, .02727 | 0/6, .69659 | 12/12, .00374 |
 | [V35 P14 E12 seed 44](cubic115_dyn.csv) | 4/6, .02543 | 0/6, .89778 | 12/12, .01040 |
 | [V32 P14 E100 seed 42](long111_dyn.csv) | 1/6, .02875 | 0/6, .77666 | 12/12, .00647 |

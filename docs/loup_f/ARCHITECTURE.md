@@ -146,6 +146,31 @@ the ordered chemical coefficients before MD. No extra inference passes.
 The larger representation changes parameter shapes: train a fresh model,
 do not reinterpret a V19 checkpoint.
 
+### Local selection of outgoing tensor channels (V36, experimental)
+
+V35 predicts two polar vectors and one traceless tensor per site. The
+six input copies to each output were combined in a fixed ratio, then
+rescaled by a single gate. Instead let the nonlinear site state $h$
+select **which radial copies** to send. For each output $b$ use
+
+$$
+P_b=\sum_{k=1}^6 x_{bk}\,[1+\tanh(h^\top W_{Z,bk})]\,T_{bk}.
+$$
+
+$T$ is the corresponding local vector or quadrupole. Each gain is a
+scalar shared across its spatial components, so the sum transforms
+like the input. Unlike [V34](#scalar-conditioned-channel-rotations-v34-experimental),
+this uses all local invariants after nonlinear mixing and does not
+change the features entering that layer. Related: the gated equivariant
+updates of [PaiNN](https://arxiv.org/abs/2102.03150). Keep the common
+14-component normalization, pair energy and both neighbor lists.
+
+Start with identical columns within each output; allow their gradients
+to diverge. At 83 elements this adds 79,680 parameters. A V35 lift
+duplicates columns and preserves the function in real arithmetic;
+there is no general inverse. A gate in (0,2) does not bound its slope
+as a function of position. Check displacement response separately.
+
 ### Local support in radial coefficient space (V35, experimental)
 
 V32's pair radius sets *which* neighbors interact. V35 changes *how*

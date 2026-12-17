@@ -41,6 +41,15 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [HM4](docs/loup_f/STABILITY_RESULTS.md#equal-weight-midpoint-quadrature-does-not-replace-lob4):
+  299.15 vs 440.46 ns/atom-step for LOB4, V35 Ada 5k, 1 fs. HM4
+  clears 7/18 V35 Si₁₂O₄ peaks vs HY4 8/18 and LOB4 18/18. Keep
+  LOB4 as the diagnostic, not a way to qualify the Verlet clock.
+- 17 Dec 2026 — [V36 P14 gates](docs/loup_f/PRETRAINING_LONG.md#can-local-channel-selection-replace-extra-transport).
+  General −1.38 vs cubic, no resolved rare/low improvement; vs adaptive
+  −11.9% Ada time with accuracy equivalence unproven. Reject promotion: MatPES
+  displacement error +.01508 and small Verlet 3/9. Inward V35 knots
+  improve general but regress enthalpy-span MAE by 24.33 meV/atom.
 - 17 Dec 2026 — [V35 replication](docs/loup_f/PRETRAINING_LONG.md#replicating-the-spline-screen-with-and-without-transport).
   General/rare fall 2.49/6.26 (P14), 2.78/4.72 (adaptive); 15.8–19.7%
   less whole-step time on 5k STO on Ada and A4000. P14 thermal high
