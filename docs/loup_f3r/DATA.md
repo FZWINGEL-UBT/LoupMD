@@ -198,3 +198,55 @@ controls. Only TRAIN controls are read before freezing. Checks on the V41
 build: V40 first-pack replay within 2.14e−14, V40 cached metrics and
 intervals reproduced, shared control differences ≤6.33e−15, scalar
 lift/closure errors ≤2.45e−14.
+
+**V42: moving the interaction before P14.** Use `--site-from "$V40_OUT"`
+instead of `--scalar-from`, again with fresh output. V42 is **nonlinear**
+in its four gains. The native V35 lift takes twelve unit columns of the
+learned shared W1, ranked by squared energy-head weight summed over heads
+and species (ties by column index). The first four are feedback directions,
+the next four receiver and the last four sender projections. Keep all
+three blocks fixed. They use standardized scalar, Gram and Gaunt features,
+not the three P14 scalars. This is a local information test for those
+particular directions, not an upper bound on a trainable site encoder.
+
+Predeclared checks before DEV: require zero gains to recover B0 (1e−8).
+Use symmetric FP64 differences at ±2⁻¹⁰ and ±2⁻¹¹ on all TRAIN samples.
+For each gain, head and E/F/S quantity, require RMS disagreement ≤max(1e−8,
+0.001 × fine RMS). Fit the fine derivatives by the same four-vs-four and
+nested force projection. Re-evaluate the **actual** nonlinear TRAIN models
+at both frozen solutions. Reject DEV for all seeds if either solution in
+any seed has nonfinite predictions, an actual force change above 10% of
+B0 force-error RMS, or disagreement with the tangent above 25% of the
+predicted force-change RMS (equal head weight). No line search, retuning,
+or DEV linearization. This reuses the V40 cohort, not a new experiment
+on unseen labels.
+
+**[V42 receipt](site_response.json): independent directions, little residual
+signal.** Angular row norms were 0.764–0.962. Rank four survived
+conditioning in each EMA, retaining 95.81–99.86% of individual column norms.
+Zero-lift discrepancy ≤2.85e−14; maximum relative stencil disagreement
+5.89e−7. All six nonlinear TRAIN checks passed: at most 2.58% relative
+force change, 0.361% discrepancy relative to the predicted change.
+
+| Seed | Actual site − old | Actual nested − old | Actual nested − tangent |
+|---|---:|---:|---:|
+| 42 | +0.01106 | −0.00515 | −0.000015 |
+| 43 | +0.04645 | −0.00818 | −0.000104 |
+| 44 | +0.00590 | −0.02145 | +0.000111 |
+
+Above: equal-head TRAIN force RMSE differences in meV/Å. `train` in the
+receipt is the linear estimate; `direct_train` is attained. Below: direct
+DEV force RMSE (meV/Å). No resolved improvement over the old control, even
+on the small unseen low subset (nested − old −0.188 [−0.377, +0.033]).
+
+| Mask | Site | Nested | Site − old [95%] | Nested − old [95%] |
+|---|---:|---:|---:|---:|
+| General | 210.959 | 210.978 | −0.018 [−0.055, +0.025] | +0.002 [−0.021, +0.028] |
+| Rare | 354.927 | 354.988 | −0.067 [−0.188, +0.048] | −0.006 [−0.071, +0.062] |
+| Validation low | 103.236 | 103.300 | −0.127 [−0.316, +0.054] | −0.063 [−0.164, +0.039] |
+
+At MD `2763129583` on `coraline`, 15 native TRAIN windows including
+stencils took 148.10 s total and three direct DEV windows 12.26 s
+(maximum 11.45 s each; includes native setup/I/O, excludes guard, Python
+and compilation; **not** MD or training throughput). V40/V41 first-pack
+comparisons stayed within 2.71e−14 of the archived responses.
