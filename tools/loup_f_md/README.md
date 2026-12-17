@@ -38,7 +38,7 @@ before reciprocal P14. Mode 5 uses the static mixer; mode 9 mixes
 according to local and incoming vector and tensor overlap. Both reuse
 the second neighbor list but add forward and reverse edge work. Neither
 is a drop-in replacement for the V24 timing or stability baseline.
-LOUPFV30 folds the learned rank-eight correction into each present
+LOUPFV30 folds the learned rank-8 or rank-16 correction into each present
 element's 80×64 site matrix and its reverse transpose at setup. No
 factor multiplication inside an MD step. Check against the independent
 FP64 evaluation before using a new fitted checkpoint.
