@@ -125,6 +125,14 @@ Initializing from the unmodified trunk preserves its predictions by
 zeroing just the inherited sender factors. Frozen trunks include both
 factors. Compiled MD stores only the active ordered pair weights.
 
+`--ordered 2` (LOUPFV12) keeps the center shared and specializes each
+sender by named DFT head **before** collecting moments. Its gain is
+`1 + center[i,r] * sender[head,j,r]`. All heads start with identical
+senders. MD compiles one active head into the same table as V11. V11
+transfer broadcasts its shared sender; V12 transfer uses exact names or
+`--init-head dst=src` for the sender as well as the readout. Collapsing
+V12 to a shared sender is not supported.
+
 `--refine 1` (LOUPFV10) updates the first four projected vector and
 quadrupole channels before the invariant readout. Use shared S1-B Reg1,
 `--k2 4` or `5`, with `--p-dim 0 --sw-mode 0` for a local fit or

@@ -292,7 +292,7 @@ struct Potential {
             std::vector<float> gains(S*S*S1::RTOT);
             for (int a=0;a<S;++a) for (int b=0;b<S;++b)
                 for (int r=0;r<S1::RTOT;++r)
-                    gains[(a*S+b)*S1::RTOT+r]=float(P[c.off.ez+ids[b]]*c.order_gain(P.data(),ids[a],ids[b],r));
+                    gains[(a*S+b)*S1::RTOT+r]=float(P[c.off.ez+ids[b]]*c.order_gain(P.data(),ids[a],ids[b],r,fr.head_id));
             directed.upload(gains);
         }
         coeff1.upload(r1);

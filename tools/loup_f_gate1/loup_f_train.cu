@@ -512,7 +512,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     compare("Pv1", o.Pv1, c.S * c.R1 * c.CG * c.K1);
     if (c.p_dim) compare("W_xv", o.W_xv, c.S * 2 * c.K1);
     if (c.refine) compare("refine", c.refine_offset(0), c.S*8);
-    if (c.ordered) compare("ordered", c.order_offset(0), c.S*2*c.RTOT);
+    if (c.ordered) compare("ordered", c.order_offset(0), c.order_size());
     compare("W1", o.W1, c.D_in1 * c.w1_width());
     const int shared = c.H1-c.private_width;
     compare("last-W1", o.W1+(c.D_in1-1)*shared, shared);
@@ -640,7 +640,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.k2 = 3; cfg.H1 = 16; cfg.H_exp = 6; // fast exact gradcheck dims
     if (tc.extra_gaunt) { cfg.extra_gaunt=1; cfg.k2=5; }
     if (tc.refine) { cfg.refine=1; cfg.k2=5; }
-    if (tc.ordered) { cfg.ordered=1; cfg.k2=5; }
+    if (tc.ordered) { cfg.ordered=tc.ordered; cfg.k2=5; }
     if (tc.expert_width > 16) cfg.H_exp = tc.expert_width;
     if (tc.private_width) { cfg.H1=64; cfg.private_width=tc.private_width; }
     if (tc.overlap_bank) {
@@ -849,7 +849,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     }
     groups.push_back({"ez", O.ez, C.S * C.CG});
     if (C.refine) groups.push_back({"refine", C.refine_offset(0), C.S*8});
-    if (C.ordered) groups.push_back({"ordered", C.order_offset(0), C.S*2*C.RTOT});
+    if (C.ordered) groups.push_back({"ordered", C.order_offset(0), C.order_size()});
     groups.push_back({"Pv1", O.Pv1, C.S * (C.R1 * C.CG) * C.K1});
     groups.push_back({"Pq1", O.Pq1, C.S * (C.R2 * C.CG) * C.K2});
     groups.push_back({"Po1", O.Po1, C.S * (C.R3 * C.CG) * C.K3});
@@ -964,6 +964,7 @@ static int run_all_gradchecks() {
         {"S1-B refined P14",          1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 1},
         {"S1-B ordered local",        1, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1},
         {"S1-B ordered P14",          1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1},
+        {"S1-B DFT sender P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2},
         {"S1-B RegB P14 48+16",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 16},
         {"S1-B RegB P14 64/128",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 1},
         {"S1-B RegB cross-radial",    1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 1},
@@ -1070,7 +1071,7 @@ static void print_usage(FILE* out) {
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
         "  --refine 0|1                     Refine four local vector/tensor channels before scalar compression.\n"
-        "  --ordered 0|1                    Directional center/sender chemical factors for all 20 radial channels.\n"
+        "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
         "  --message-pass 0..7              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
         "                                   radial bank, radial bank + coordination (6/7 replace B2; sw-mode 2).\n"
@@ -1309,7 +1310,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.message_pass && !c.valid_message_pass())
         return fail("--message-pass must be 0..7 (nonzero requires shared S1-B Reg1 P14, switch (2 for 6/7), no pair context, extra inputs, collective or tail)");
     if (c.ordered && !c.valid_ordered())
-        return fail("--ordered must be 0 or 1 (1 requires shared S1-B Reg1 k2>=4, local or switched P14, no other branches)");
+        return fail("--ordered must be 0, 1 or 2 (nonzero requires shared S1-B Reg1 k2>=4, local or switched P14, no other branches)");
     if (c.refine && !c.valid_refine())
         return fail("--refine must be 0 or 1 (1 requires shared S1-B Reg1 k2>=4, local or switched P14, no other branches)");
     if (c.radial_bank() && opt.check_gate0a)
@@ -2452,7 +2453,7 @@ int main(int argc, char** argv) {
     if (model.cfg.refine)
         std::printf("[S1] local refinement: 4 normalized (Qv, vv) channels, %d gains\n",8*model.cfg.S);
     if (model.cfg.ordered)
-        std::printf("[S1] ordered chemical factors: %d channels, %d weights\n",model.cfg.RTOT,2*model.cfg.RTOT*model.cfg.S);
+        std::printf("[S1] ordered chemical factors: %d channels, %d weights, %d sender sets\n",model.cfg.RTOT,model.cfg.order_size(),model.cfg.senders());
     if (!opt.init_head_map.empty()) {
         std::printf("[Init-Head] explicit clones:");
         for (const auto& kv : opt.init_head_map) std::printf(" %s=%s", kv.first.c_str(), kv.second.c_str());
@@ -2660,7 +2661,7 @@ int main(int argc, char** argv) {
             if (model.cfg.refine)
                 upd_ok = upd_ok && blk_diff(model.cfg.refine_offset(0),8*model.cfg.S)>0.0;
             if (model.cfg.ordered)
-                upd_ok = upd_ok && blk_diff(model.cfg.order_offset(0),2*model.cfg.RTOT*model.cfg.S)>0.0;
+                upd_ok = upd_ok && blk_diff(model.cfg.order_offset(0),model.cfg.order_size())>0.0;
             if (model.cfg.radial_bank()) {
                 for (int k=0;k<model.cfg.filters2();++k)
                     upd_ok = upd_ok && blk_diff(model.cfg.off.W_basis2+k*G1_NB,G1_NB)>0.0;
@@ -2785,9 +2786,14 @@ int main(int argc, char** argv) {
             if (m3.cfg.refine)
                 for (int i=0;i<8*m3.cfg.S;++i)
                     exact_ok &= hE3[m3.cfg.refine_offset(0)+i] == TrainReal(ck.dE[ck.cfg.refine_offset(0)+i]);
-            if (m3.cfg.ordered)
-                for (int i=0;i<2*m3.cfg.RTOT*m3.cfg.S;++i)
-                    exact_ok &= hE3[m3.cfg.order_offset(0)+i] == TrainReal(ck.dE[ck.cfg.order_offset(0)+i]);
+            if (m3.cfg.ordered) {
+                for (int s=0;s<m3.cfg.S;++s) for (int r=0;r<m3.cfg.RTOT;++r) {
+                    exact_ok &= hE3[m3.cfg.order_offset(s)+r] == TrainReal(ck.dE[ck.cfg.order_offset(s)+r]);
+                    for (int h=0;h<m3.cfg.senders();++h)
+                        exact_ok &= hE3[m3.cfg.sender_offset(s,h)+r] ==
+                                    TrainReal(ck.dE[ck.cfg.sender_offset(s,h==h_dft ? h_src : h)+r]);
+                }
+            }
             for (int s = 0; s < m3.cfg.S; ++s)
                 for (int h = 0; h < m3.cfg.H1; ++h) {
                     double expect = ck.dE[ck.cfg.off.u_head + (h_src * ck.cfg.S + s) * ck.cfg.H1 + h];
@@ -2807,7 +2813,7 @@ int main(int argc, char** argv) {
             }
             blks.emplace_back(C.off.ez, C.S * C.CG);
             if (C.refine) blks.emplace_back(C.refine_offset(0),8*C.S);
-            if (C.ordered) blks.emplace_back(C.order_offset(0),2*C.RTOT*C.S);
+            if (C.ordered) blks.emplace_back(C.order_offset(0),C.order_size());
             blks.emplace_back(C.off.Pv1, C.S * (C.R1 * C.CG) * C.K1);
             blks.emplace_back(C.off.Pq1, C.S * (C.R2 * C.CG) * C.K2);
             blks.emplace_back(C.off.Po1, C.S * (C.R3 * C.CG) * C.K3);

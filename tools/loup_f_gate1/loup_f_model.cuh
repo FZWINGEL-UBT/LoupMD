@@ -171,12 +171,18 @@ struct LoupFConfig {
                !coll_on && !tail_k;
     }
     bool valid_refine() const { return refine==1 && !ordered && local_trial_shape(); }
-    bool valid_ordered() const { return ordered==1 && !refine && local_trial_shape(); }
-    // V11: independent element factors after mixing the symmetric radial basis.
-    __host__ __device__ int order_offset(int sp) const { return off.total-2*RTOT*(S-sp); }
+    bool valid_ordered() const { return (ordered==1 || ordered==2) && !refine && local_trial_shape(); }
+    // One receiver and either one shared sender (V11) or one sender
+    // per named DFT surface (V12). MD compiles only the selected surface.
+    __host__ __device__ int senders() const { return ordered==2 ? n_heads : 1; }
+    __host__ __device__ int order_size() const { return (1+senders())*RTOT*S; }
+    __host__ __device__ int order_offset(int sp) const { return off.total-(1+senders())*RTOT*(S-sp); }
+    __host__ __device__ int sender_offset(int sp,int head) const {
+        return order_offset(sp)+(1+(ordered==2 ? head : 0))*RTOT;
+    }
     template<class T>
-    __host__ __device__ T order_gain(const T* p,int i,int j,int r) const {
-        return T(1)+p[order_offset(i)+r]*p[order_offset(j)+RTOT+r];
+    __host__ __device__ T order_gain(const T* p,int i,int j,int r,int head) const {
+        return T(1)+p[order_offset(i)+r]*p[sender_offset(j,head)+r];
     }
     __host__ __device__ int refine_offset(int sp) const { return off.total-8*(S-sp); }
     bool radial_bank() const { return message_pass==6 || message_pass==7; }
@@ -209,12 +215,12 @@ struct LoupFConfig {
         return (shared + sp*private_width)*D_in1 + k*private_width + (h-shared);
     }
     const char* checkpoint_magic() const {
-        return ordered ? "LOUPFV11" : refine ? "LOUPFV10" : message_pass ? "LOUPFV9" : pair_context ? "LOUPFV8" :
+        return ordered==2 ? "LOUPFV12" : ordered ? "LOUPFV11" : refine ? "LOUPFV10" : message_pass ? "LOUPFV9" : pair_context ? "LOUPFV8" :
                extra_gaunt ? "LOUPFV7" : overlap_bank ? "LOUPFV6" : private_width ? "LOUPFV5" :
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version == 11 ? sizeof(LoupFConfig) : version == 10 ? offsetof(LoupFConfig,ordered) :
+        return version >= 11 ? sizeof(LoupFConfig) : version == 10 ? offsetof(LoupFConfig,ordered) :
                version == 9 ? offsetof(LoupFConfig,refine) :
                version == 8 ? offsetof(LoupFConfig,message_pass) :
                version == 7 ? offsetof(LoupFConfig,pair_context) :
@@ -313,7 +319,7 @@ struct LoupFConfig {
         if (tail_k > 0) off.W_tail = alloc(n_pairs * tail_k);
         if (message_size()) alloc(message_size());
         if (refine) alloc(8*S);
-        if (ordered) alloc(2*S*RTOT);
+        if (ordered) alloc(order_size());
         off.total = cur;
 
         for (int k = 0; k < G1_MAX_IN1; ++k) { mu1[k] = 0.0; istd1[k] = 1.0; }
@@ -901,7 +907,7 @@ __device__ __forceinline__ decltype(auto) edge_shape(const LoupFConfig& cfg) {
 template <bool NeedDr2, bool Fast, typename Num>
 __device__ __forceinline__ void eval_s1_rad_edge(
     const LoupFConfig& cfg, const typename ScalarOf<Num>::type* P,
-    int spi, int spj, Num r2, RadialBasis<Num, G1_N_BASIS1>& basis,
+    int spi, int spj, int head, Num r2, RadialBasis<Num, G1_N_BASIS1>& basis,
     Num p_out[G1_MAX_RTOT], Num* dp_out = nullptr)
 {
     using Real = typename ScalarOf<Num>::type;
@@ -954,7 +960,7 @@ __device__ __forceinline__ void eval_s1_rad_edge(
                 sv  += m * bv[b];
                 if constexpr (NeedDr2) sdv += m * dbv[b];
             }
-            Real gain=cfg.ordered ? cfg.order_gain(P,spi,spj,r) : Real(1);
+            Real gain=cfg.ordered ? cfg.order_gain(P,spi,spj,r,head) : Real(1);
             p_out[r] = sv*gain;
             if constexpr (NeedDr2) dp_out[r] = sdv*gain;
         }
@@ -966,7 +972,7 @@ template <bool Fast, typename Num>
 __device__ __forceinline__ void bwd_s1_rad_params(
     const LoupFConfig& cfg, const typename ScalarOf<Num>::type* P,
     typename ScalarOf<Num>::type* gP,
-    int spi, int spj, const RadialBasis<Num, G1_N_BASIS1>& basis, const Num hat_p[G1_MAX_RTOT])
+    int spi, int spj, int head, const RadialBasis<Num, G1_N_BASIS1>& basis, const Num hat_p[G1_MAX_RTOT])
 {
     using Real = typename ScalarOf<Num>::type;
     const auto& shape = edge_shape<Fast>(cfg);
@@ -988,7 +994,7 @@ __device__ __forceinline__ void bwd_s1_rad_params(
         for (int b = 0; b < G1_N_BASIS1; ++b) hat_bv[b] = Num(Real(0));
         #pragma unroll 1
         for (int r = 0; r < shape.RTOT; ++r) {
-            const Real gain=cfg.ordered ? cfg.order_gain(P,spi,spj,r) : Real(1);
+            const Real gain=cfg.ordered ? cfg.order_gain(P,spi,spj,r,head) : Real(1);
             Real row[G1_N_BASIS1], h_gain=0;
             const Num adj=hat_p[r]*gain;
             #pragma unroll
@@ -1000,7 +1006,7 @@ __device__ __forceinline__ void bwd_s1_rad_params(
                 hat_bv[b] += adj*mix;
             }
             if (cfg.ordered) {
-                int a=cfg.order_offset(spi)+r, b=cfg.order_offset(spj)+cfg.RTOT+r;
+                int a=cfg.order_offset(spi)+r, b=cfg.sender_offset(spj,head)+r;
                 atomic_add_real(gP+a,h_gain*P[b]);
                 atomic_add_real(gP+b,h_gain*P[a]);
             }
@@ -1146,7 +1152,7 @@ __global__ void k_g1_s1_edge_fwd(
     LoupFConfig cfg, int E1,
     const int* __restrict__ e1_i, const int* __restrict__ e1_j, const int* __restrict__ e1_fr,
     const typename ScalarOf<Num>::type* __restrict__ e1_d,
-    const int* __restrict__ atom_sp,
+    const int* __restrict__ atom_sp, const int* __restrict__ fr_hd,
     const typename ScalarOf<Num>::type* __restrict__ P,
     const typename ScalarOf<Num>::type* __restrict__ u_at,
     const typename ScalarOf<Num>::type* __restrict__ U_fr,
@@ -1170,7 +1176,8 @@ __global__ void k_g1_s1_edge_fwd(
 
     Num pv[G1_MAX_RTOT];
     RadialBasis<Num, G1_N_BASIS1> basis;
-    eval_s1_rad_edge<false, Fast>(cfg, P, spi, spj, r2, basis, pv);
+    const int head=cfg.ordered==2 ? fr_hd[fi] : 0;
+    eval_s1_rad_edge<false, Fast>(cfg, P, spi, spj, head, r2, basis, pv);
 
     Num* dst = G1_out + (size_t)i * shape.M1 * shape.CG;
     const Real* ez = P + cfg.off.ez + spj * shape.CG;
@@ -2655,7 +2662,7 @@ __global__ void k_g1_s1_edge_bwd(
     LoupFConfig cfg, int E1,
     const int* __restrict__ e1_i, const int* __restrict__ e1_j, const int* __restrict__ e1_fr,
     const typename ScalarOf<Num>::type* __restrict__ e1_d,
-    const int* __restrict__ atom_sp,
+    const int* __restrict__ atom_sp, const int* __restrict__ fr_hd,
     const typename ScalarOf<Num>::type* __restrict__ P,
     const typename ScalarOf<Num>::type* __restrict__ u_at,
     const typename ScalarOf<Num>::type* __restrict__ U_fr,
@@ -2683,7 +2690,8 @@ __global__ void k_g1_s1_edge_bwd(
     constexpr bool primal = std::is_same_v<Num, Real>;
     Num pv[G1_MAX_RTOT], dpv[primal ? G1_MAX_RTOT : 1];
     RadialBasis<Num, G1_N_BASIS1> basis;
-    eval_s1_rad_edge<primal, Fast>(cfg, P, spi, spj, r2, basis, pv, dpv);
+    const int head=cfg.ordered==2 ? fr_hd[fi] : 0;
+    eval_s1_rad_edge<primal, Fast>(cfg, P, spi, spj, head, r2, basis, pv, dpv);
 
     const Num* hGi = hat_G1 + (size_t)i * shape.M1 * shape.CG;
     const Real* ez = P + cfg.off.ez + spj * shape.CG;
@@ -2773,7 +2781,7 @@ __global__ void k_g1_s1_edge_bwd(
     if constexpr (!primal) {
         for (int c = 0; c < shape.CG; ++c)
             atomic_add_pgrad(&gP[cfg.off.ez + spj * shape.CG + c], hat_ez[c]);
-        bwd_s1_rad_params<Fast>(cfg, P, gP, spi, spj, basis, hat_p);
+        bwd_s1_rad_params<Fast>(cfg, P, gP, spi, spj, head, basis, hat_p);
     }
 
     // Primal force & virial: exact equal-and-opposite (+g, -g) -> Newton III to machine precision!
@@ -3092,7 +3100,8 @@ public:
                 for (int r=0;r<cfg.RTOT;++r) {
                     double prior=r&1 ? std::log(kMass[z]/50.)/3 : kCovRad[z]-1.4;
                     hP[base+r]=Real((r&2 ? -0.5 : 0.5)+0.1*prior);
-                    hP[base+cfg.RTOT+r]=Real(0.5*prior);
+                    for (int h=0;h<cfg.senders();++h)
+                        hP[cfg.sender_offset(s,h)+r]=Real(0.5*prior);
                 }
             }
         }
@@ -3132,7 +3141,7 @@ public:
             }
             reg_adam(cfg.off.ez, cfg.S * cfg.CG);
             if (cfg.refine) reg_adam(cfg.refine_offset(0),8*cfg.S);
-            if (cfg.ordered) reg_adam(cfg.order_offset(0),2*cfg.RTOT*cfg.S);
+            if (cfg.ordered) reg_adam(cfg.order_offset(0),cfg.order_size());
             reg_soap(cfg.off.Pv1, cfg.S, cfg.R1 * cfg.CG, cfg.K1);
             reg_soap(cfg.off.Pq1, cfg.S, cfg.R2 * cfg.CG, cfg.K2);
             reg_soap(cfg.off.Po1, cfg.S, cfg.R3 * cfg.CG, cfg.K3);
@@ -3272,7 +3281,7 @@ public:
             dispatch_edges(cfg.s1_kind == 1, [&](auto fast) {
                 k_g1_s1_edge_fwd<Real, decltype(fast)::value><<<(batch.E1 + 127) / 128, 128>>>(
                     cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
-                    batch.atom_sp, P_ptr, nullptr, nullptr, d_G1);
+                    batch.atom_sp, batch.fr_hd, P_ptr, nullptr, nullptr, d_G1);
             });
 
         site_forward<Real>(batch, P_ptr, d_G1, save_in1 ? d_in1 : nullptr, d_X, d_w, features_only ? nullptr : d_E);
@@ -3353,7 +3362,7 @@ public:
             dispatch_edges(cfg.s1_kind == 1, [&](auto fast) {
                 k_g1_s1_edge_bwd<Real, decltype(fast)::value><<<(batch.E1 + 127) / 128, 128>>>(
                     cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
-                    batch.atom_sp, P_ptr, nullptr, nullptr, d_hG1, d_F, d_W6, nullptr);
+                    batch.atom_sp, batch.fr_hd, P_ptr, nullptr, nullptr, d_hG1, d_F, d_W6, nullptr);
             });
         }
     }
@@ -3439,7 +3448,7 @@ public:
             dispatch_edges(cfg.s1_kind == 1, [&](auto fast) {
                 k_g1_s1_edge_fwd<Dual<Real>, decltype(fast)::value><<<(batch.E1 + 127) / 128, 128>>>(
                     cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
-                    batch.atom_sp, d_P, d_u_at, d_U_fr, d_G1d);
+                    batch.atom_sp, batch.fr_hd, d_P, d_u_at, d_U_fr, d_G1d);
             });
         // The split reverse also consumes its hidden-state tape on edgeless batches.
         if (d_site || (cfg.p_dim > 0 && batch.E2 > 0))
@@ -3490,7 +3499,7 @@ public:
             dispatch_edges(cfg.s1_kind == 1, [&](auto fast) {
                 k_g1_s1_edge_bwd<Dual<Real>, decltype(fast)::value><<<(batch.E1 + 127) / 128, 128>>>(
                     cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
-                    batch.atom_sp, d_P, d_u_at, d_U_fr, d_hG1d, nullptr, nullptr, d_gP);
+                    batch.atom_sp, batch.fr_hd, d_P, d_u_at, d_U_fr, d_hG1d, nullptr, nullptr, d_gP);
             });
         }
     }
@@ -3526,7 +3535,8 @@ public:
               (ver == 8 && std::memcmp(magic, "LOUPFV8", 8) == 0) ||
               (ver == 9 && std::memcmp(magic, "LOUPFV9", 8) == 0) ||
               (ver == 10 && std::memcmp(magic, "LOUPFV10", 8) == 0) ||
-              (ver == 11 && std::memcmp(magic, "LOUPFV11", 8) == 0)))
+              (ver == 11 && std::memcmp(magic, "LOUPFV11", 8) == 0) ||
+              (ver == 12 && std::memcmp(magic, "LOUPFV12", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3535,7 +3545,7 @@ public:
         LoupFConfig lc{};
         if (std::fread(&lc, csz, 1, fp) != 1)
             return close_fail("ckpt: truncated config in " + path);
-        if (ver == 11 && !lc.valid_ordered())
+        if (ver >= 11 && !lc.valid_ordered())
             return close_fail("ckpt: invalid ordered chemical factors in " + path);
         if (ver == 10 && !lc.valid_refine())
             return close_fail("ckpt: invalid local refinement in " + path);
@@ -3615,7 +3625,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
+        uint32_t ver = cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)
@@ -3678,8 +3688,8 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
-        if (sc.ordered && !cfg.ordered)
-            return fail("init_trunk: cannot drop ordered chemical factors");
+        if (sc.ordered > cfg.ordered)
+            return fail("init_trunk: cannot drop ordered chemical factors or collapse DFT senders");
         if (sc.refine && !cfg.refine)
             return fail("init_trunk: cannot drop local tensor refinement");
         if (sc.overlap_bank && !cfg.overlap_bank)
@@ -3778,9 +3788,12 @@ public:
             ++matched_sp;
             cpy_blk(cfg.off.ez + sd*cfg.CG, sc.off.ez + ss*sc.CG, cfg.CG);
             if (cfg.ordered) {
-                if (sc.ordered) cpy_blk(cfg.order_offset(sd),sc.order_offset(ss),2*cfg.RTOT);
-                // Preserve the source potential without killing both factors' gradients.
-                else std::fill_n(dst.begin()+cfg.order_offset(sd)+cfg.RTOT,cfg.RTOT,Real(0));
+                if (sc.ordered) cpy_blk(cfg.order_offset(sd),sc.order_offset(ss),cfg.RTOT);
+                // V12 -> V12 inherits senders only through named head transfer below.
+                for (int h=0;h<cfg.senders();++h) {
+                    if (sc.ordered==1) cpy_blk(cfg.sender_offset(sd,h),sc.sender_offset(ss,0),cfg.RTOT);
+                    else if (!sc.ordered) std::fill_n(dst.begin()+cfg.sender_offset(sd,h),cfg.RTOT,Real(0));
+                }
             }
             if (cfg.refine) {
                 if (sc.refine) cpy_blk(cfg.refine_offset(sd),sc.refine_offset(ss),8);
@@ -3815,6 +3828,7 @@ public:
                 int ss = z2s[cfg.sp_z[sd]];
                 if (ss < 0) continue;
                 cpy_blk(cfg.off.u_head + (hd*cfg.S + sd)*cfg.H1, sc.off.u_head + (hs*sc.S + ss)*sc.H1, cfg.H1);
+                if (sc.ordered==2) cpy_blk(cfg.sender_offset(sd,hd),sc.sender_offset(ss,hs),cfg.RTOT);
             }
         }
 
