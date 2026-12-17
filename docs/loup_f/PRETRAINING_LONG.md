@@ -7,6 +7,137 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Compression changes the ranking against MACE-MatPES
+
+[De Breuck et al., WBM-MatPES](https://arxiv.org/abs/2610.14891),
+[Alexandria data](https://alexandria.icams.rub.de/data/matpes/wbm/README.md)
+(CC BY 4.0). **Fixed DFT geometries, not the published relaxation task.**
+No relaxations, fitting or selection on these structures. Compare the
+MatPES head with the [MACE-MatPES PBE default head](https://github.com/ACEsuit/mace-foundations/releases/tag/mace_matpes_0).
+These are the epoch-100 expanded V19 fits, not an ensemble. Pressure
+residual measures stationarity against imposed pressure, **not** stress
+error: no six DFT stress labels in these archives. Forces use the actual
+DFT residuals, not zeros. H = E + PV; never add PV twice.
+
+| GPa | Model | Component F RMSE (meV/Å) | H MAE (meV/atom) | Pressure residual MAE (GPa) |
+|---:|---|---:|---:|---:|
+| 25 | V19 expanded | 136.36 | 79.51 | 2.04 |
+| 25 | MACE-MatPES | 100.97 | 48.14 | 2.95 |
+| 150 | V19 expanded | 405.99 | 176.52 | 10.92 |
+| 150 | MACE-MatPES | 676.71 | 226.79 | 20.63 |
+
+[Paired comparisons](pressure_dev_summary.csv): 10,000 resamples of
+128 formulas, retaining both pressures and all fits. MACE minus expanded
+F RMSE intervals [−60.15, −9.70] and [+79.06, +465.90]. The **change**
+in H between pressures cancels constant element offsets: MAE 214.97
+MACE vs 142.76 expanded [+35.69, +111.94] meV/atom. Original V19
+161.70 vs expanded 142.76 [−36.94, −0.57] for expanded minus original;
+no resolved force improvement from expansion at either pressure.
+
+**Influence.** BiCl₅ at 150 GPa contributes 74% of MACE pressure
+squared residual and 25% of force SSE. Stock CPU MACE predicts
+**−305.514 GPa** there. With both BiCl₅ frames excluded for sensitivity
+only, 150 GPa F RMSE is 402.51 vs 588.26 and pressure residual RMSE is
+15.13 vs 23.89 GPa (expanded vs MACE). Keep all frames in scoring.
+[Native vs stock](pressure_dev_stock.csv), all 256 geometries:
+maximum |ΔE|/atom 4.28e−5 eV, within-frame force component RMS
+difference 1.01e−4 eV/Å and |ΔP| 2.57e−5 eV/Å³ (rounded up).
+Stock comparison: released checkpoint, `mace-torch 0.3.16` calculator
+in float64 on CPU, ASE 3.27.0, single points only. These are discrepancies
+between implementations, **not** DFT errors or deployment parity gates.
+An independent native replay was not bit-identical: maximum |ΔE|
+8.49e−7 eV per cell, |ΔF| 2.08e−6 eV/Å per component and |ΔP|
+1.59e−7 eV/Å³. All 120 estimates and their interval endpoints agreed
+within 3.1e−5 in reported units; hashes identify runs, not a determinism
+contract.
+
+[Support audit](pressure_dev_audit.json): reject unsupported species and
+known parent or reduced formula across both pretraining pools (even
+dropped rows), existing development, locked and phonon panels. Of 1,927
+common eligible formulas, 716 fit at least one frozen release export.
+Take up to 16 distinct hash-ranked formulas per cohort in a greedy
+eight-cohort cover; match parent and formula across endpoints (670 atoms
+each). This is **development**, not a random draw from the archive;
+no guarantee against external training overlap. The OMat tag is unseen
+at both endpoints for 23 pairs; tags are incomplete, not certified
+prototype exclusion. [Frame index](pressure_dev_frames.csv),
+[checkpoint hashes](pressure_dev_models.csv), [prediction hashes](pressure_dev_files.csv),
+[errors](pressure_dev_errors.csv), [release bundles and −dE/dV checks](pressure_dev_mace.json).
+No pressure benchmark examples are eligible for training.
+
+Reproduce from `tools/loup_f_gate1` with Python 3.10, NumPy 2.2.6,
+PyYAML and ASE 3.27.0. Use the existing frozen data root, the two
+`matpes_P{025,150}_test_00000.json.bz2` archives in `WBM` and the
+original `mace-matpes-pbe_cNN.loup` exports in `BUNDLES`:
+
+```bash
+D=../../docs/loup_f
+python pressure_dev.py "$CACHE" "$WBM" "$D/pretraining_cohorts.json" dev
+python pressure_mace.py dev "$D/pressure_dev_mace.json" "$BUNDLES" ref
+for fit in k5 matrix symmetric directed{42,43,44} expanded{42,43,44}; do
+  "$ORACLE_PANEL" "$CKPTS/$fit.loupf" matpes dev/pressure.xyz >"$fit.csv"
+  bin/loup_f_forces "$CKPTS/$fit.loupf" matpes dev/pressure.xyz >"$fit-forces.csv"
+done
+python pressure_score.py dev comparison expanded=expanded42,expanded43,expanded44 \
+  directed=directed42,directed43,directed44 K5=k5 V14=matrix V17=symmetric MACE=ref/mace
+```
+
+### Does the sparse optimizer explain catastrophic extrapolation?
+
+Expanded V19, 12 epochs, 49,152 updates, 12,582,912 presentations.
+Each intervention uses the same three seeds, same draws, equal evaluation
+budget and its **own build's control**. A change must improve generalization
+without sacrificing a panel or physical qualification. Do not select by
+the one KrF₂ frame. The first three rows share the same control.
+
+| Update rule | General | Rare | Low | MatPES >500 epochs /36 | Small STO passes /9 |
+|---|---:|---:|---:|---:|---:|
+| Standard | 232.95 | 388.47 | 170.36 | 5 | 4 |
+| Active cautious Adam | 232.88 | 385.70 | 171.95 | 5 | 2 |
+| SOAP β₁=β₂=0.98 | 234.42 | 388.61 | 171.90 | 3 | 6 |
+| Standard, second build | 232.56 | 386.42 | 170.65 | 11 | 3 |
+| Hold absent SOAP matrices | 233.08 | 387.61 | 169.88 | 0 | 4 |
+
+`--active-caution` regresses upstream-validation-only low by 1.89
+[+0.07, +3.60]; general and rare unresolved. Seed 44 epoch 3:
+**250.58 eV/Å** on KrF₂ alone. Shorter SOAP memory worsens general
+[+0.33, +3.00]. `--active-soap` suppresses all >500 events **in this
+screen**, but the 11 control events are one fit and general worsens
+[+0.04, +1.02]. The control reaches 138,361 eV/Å on KrF₂ (epoch 3,
+seed 44); the full head reaches 4,039,268 meV/Å. Training loss also
+spikes. Near-unit SSE shares rounded to nine significant digits cannot
+recover the remainder reliably; those diagnostics are blank. All
+75 numerical and 15 large-cell checks pass. No optimizer promotion.
+
+- Active: [contrasts](active3_paired.csv), [heads](active3_heads.csv),
+  [work](active3_curves.csv), [checks](active3_selection.csv).
+- Short memory: [contrasts](beta3_paired.csv), [heads](beta3_heads.csv),
+  [work](beta3_curves.csv), [checks](beta3_selection.csv).
+- Hold: [contrasts](hold3_paired.csv), [heads](hold3_heads.csv),
+  [work](hold3_curves.csv), [checks](hold3_selection.csv).
+
+**Crossed randomness.** For weight seeds 42/43/44, draw seeds
+42/43/44, [44/42/43](draw3_heads.csv) and [43/44/42](cycle3_heads.csv)
+complete the 3×3 grid. The three permutations show 5, 2 and 16 MatPES
+epochs over 500; KrF₂ leads all 23. General RMSE across these groups is
+232.95, [235.31](draw3_paired.csv), [232.92](cycle3_paired.csv).
+The two controls change both order **and the sampled ordinary subset**
+for an individual fit; only the full exposure multiset across three fits
+is identical. Even [repeating identical binaries and draws](same3_heads.csv)
+gives 1 event instead of 5; same A4000s in 43/44, second Ada in 42.
+[Repeated scores](same3_paired.csv) 233.24/388.60/170.46, all intervals
+include zero. Do not infer a treatment effect from one tail trajectory
+or interpret a formula bootstrap as uncertainty across training runs.
+
+[Reconstructed 100-epoch exposure](growth3_exposure.csv): reproduce
+all 300 draw hashes with `BalancedDraw`, counting the five Sb–Kr–F
+siblings, one Kr–Si example and elemental Kr separately. Batch positions
+are one-based; −1 means absent or no prior encounter. Of 113 MatPES
+head spikes above 500, 89 fall in epochs 21–70, only 2 in 71–100.
+Sixteen occur in 53 epochs with **no** joint Kr+F presentation. The
+three worst epochs each saw two joint frames and no Kr–Si. This does
+not identify causes or recover unsaved model outputs.
+
 ### Replication of the 100-epoch recipe comparison
 
 Three paired seeds, same [diagonal comparison](#larger-v19-pool-at-fixed-100-epoch-budget)
@@ -1214,6 +1345,12 @@ predictions on STO-40, initial and atom 0 displaced by 0.01 and 0.03 Å
 in x, nine comparisons: worst absolute energy per atom 1.72e−6 eV,
 force component RMSE 2.48e−6 eV/Å, maximum stress error 2.72e−7
 eV/Å³. These are implementation checks, not errors against DFT.
+
+[Small-cell control](dpa4c_ada_sto40.json): repeat canonical DPA4C
+with `--atoms 40`, identical velocity and geometry hashes across the
+three releases, 10,000 steps at 1 fs, 300 K initial. Mini, Air and Plus
+all fail the unchanged 0.02 meV/atom peak gate (0.03295, 0.03223,
+0.03359). This does not qualify a Loup-F checkpoint or change the limit.
 
 [GRACE clocks](grace_ada_sto.json) use the released
 [GRACE](https://arxiv.org/abs/2508.17936) academic checkpoints and the

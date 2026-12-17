@@ -1,0 +1,25 @@
+{
+  "25": {
+    "total": 8154,
+    "parent": 2486,
+    "formula": 2662,
+    "vocabulary": 813,
+    "eligible": 2193
+  },
+  "150": {
+    "total": 7473,
+    "vocabulary": 700,
+    "parent": 2283,
+    "formula": 2488,
+    "eligible": 2002
+  },
+  "pairs": {
+    "common_formula_parent": 1927,
+    "covered": 716,
+    "chosen": 128
+  },
+  "sha256": {
+    "pressure.xyz": "90cf109cc002842c90335d2fd49d2bfdbd606405fed30d5746e5118328789b45",
+    "frames.csv": "7b05277d8091dc3cf6f2ab9916f508029f907952f9479f4ddbbecf6725ce03d7"
+  }
+}
