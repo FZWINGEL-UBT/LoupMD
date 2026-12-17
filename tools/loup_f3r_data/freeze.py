@@ -103,7 +103,16 @@ def exposure(seed, log):
                 f'{log}: unmatched epoch {epoch} for seed {seed}')
     digest = hashlib.sha256(('\n'.join(draws) + '\n').encode()).hexdigest()
     require(digest == selection['draw_sha256'], f'{log}: draw hash mismatch')
-    return {k: selection[k] for k in ('seed', 'draw_sha256', 'structures', 'updates', 'atoms')}
+    proof = {k: selection[k] for k in ('seed', 'draw_sha256', 'structures', 'updates', 'atoms')}
+    # Native B0 has two lists; F3R reports a different list at a different cutoff.
+    # Record actual cumulative work. Never use B0 edges to certify a sample stream.
+    keys = ('edges',) if 'edges' in work[0] else ('s1_edges', 's2_edges', 'tail_edges')
+    counts = {k: [int(row[k]) for row in work] for k in keys}
+    for key, series in counts.items():
+        require(series[0] >= (0 if key == 'tail_edges' else 1)
+                and all(b >= a for a, b in zip(series, series[1:])), f'{log}: invalid {key} totals')
+    proof['cumulative_edges'] = counts
+    return proof
 
 
 def catalogue():

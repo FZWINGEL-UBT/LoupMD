@@ -1,0 +1,80 @@
+{
+  "by_source": {},
+  "draw_seed": "loup-f-diverse-v1",
+  "excluded_by_missing_matpes_annotation": 73,
+  "excluded_sha256": "82274c45a30db2e1e8c2acef96dfdb946a3a13d914f7bc96841f3651ebca2f66",
+  "exclusions": {
+    "forms": 208579,
+    "mic": 166443,
+    "parents": 248216,
+    "shapes": 1841,
+    "stems": 7846,
+    "tags": 28323,
+    "trajectories": 39118
+  },
+  "growth103": {
+    "counts": {
+      "prior_formula": 27203,
+      "prior_parent": 607067,
+      "prior_prototype": 45160,
+      "unannotated_shape": 781
+    },
+    "pool_sha256": "412e8888a56e09cc0120b032531416c4a4bbd04a52c3c52ad25cb88bd4e82148"
+  },
+  "historical_controls": {
+    "coverage104": {
+      "atoms": 811708,
+      "frames": 65536,
+      "parents": 16384,
+      "shared_frames": 46718,
+      "sources": {
+        "aimd-from-PBE-1000-npt": 19728,
+        "aimd-from-PBE-1000-nvt": 17576,
+        "rattled-relax": 28232
+      }
+    },
+    "hot67": {
+      "atoms": 574824,
+      "frames": 8192,
+      "parents": 2048,
+      "shared_frames": 5993,
+      "sources": {
+        "aimd-from-PBE-3000-npt": 4452,
+        "aimd-from-PBE-3000-nvt": 3740
+      }
+    }
+  },
+  "hot66": {
+    "counts": {
+      "prior_formula": 9182,
+      "prior_parent": 62712,
+      "prior_prototype": 14849,
+      "unannotated_shape": 13
+    },
+    "pool_sha256": "cb2002cc01b46ed7580be452250edfb769db36a421faafd35fad8484c7773df8"
+  },
+  "independent": 0,
+  "index": {
+    "atoms": 0,
+    "csv_sha256": "a973a5388e4a2880d421fc3ebe3a36ea907c0e6eb2cd65220d5730cc6cfaa25f",
+    "frames": 0,
+    "rare_endpoints": 0,
+    "sources": {}
+  },
+  "preliminary_parents": 2,
+  "preliminary_stems": 1,
+  "requested": null,
+  "seed": "F3R-TRAIN-v1:",
+  "status": "screened metadata only; not TRAIN authorization",
+  "surviving_parents": 0,
+  "thermal60b": {
+    "counts": {
+      "preliminary_frames": 73,
+      "prior_formula": 13008,
+      "prior_parent": 51552,
+      "prior_prototype": 41679,
+      "unannotated_shape": 456
+    },
+    "pool_sha256": "6d15241308bf868038efa89d96284742d3d5553533fb07deb192be3c8184e650"
+  }
+}

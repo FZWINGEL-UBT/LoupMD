@@ -36,4 +36,34 @@ Pool squared component errors over seeds 42–44, not model predictions. [Paired
 
 Report full-mask candidate minus B0 deltas: general ≤−5, rare ≤−10, low ≤+2 for the research screen; separately report whether low actually improves (<0). Require no systematic energy or stress degradation, numerical checks, thermal-reserve review and small-cell physics evidence as in the contract. No production qualification from these numbers: retain the 1 fs, 10 ps, ≤0.02 meV/atom physical excursion gate on **every** required start, no damping or trajectory removal.
 
+`exposure` returns `cumulative_edges` separately by native list and epoch. B0's two 5.2 Å lists are **not** the F3R 6 Å list. Compare actual edge counts between arms with the same list definition and cutoff only.
+
+## Acquisition: zero new structures released
+
+[Measured exclusion ledger](acquisition.json) · [CPU indexer](../../tools/loup_f3r_data/acquire.py) · [upstream pool builder](../../tools/loup_f_gate1/thermal_pool.py)
+
+The three retained OMat24 TRAIN indices contain **873,735 rows**, not that many independent parents. CPU metadata census on leto, first applicable exclusion per row:
+
+| Index | Rows | Prior parent | Prior formula | Prior stem or tag | Unresolved shape | Preliminary |
+|---|---:|---:|---:|---:|---:|---:|
+| thermal60b | 106,768 | 51,552 | 13,008 | 41,679 | 456 | 73 |
+| hot66 | 86,756 | 62,712 | 9,182 | 14,849 | 13 | 0 |
+| growth103 | 680,211 | 607,067 | 27,203 | 45,160 | 781 | 0 |
+
+All 73 preliminary rows belong to two parents and one annotated stem. Their anonymous stoichiometry (4:4:7) also occurs in the pre-purge MatPES ledger without an AFLOW annotation. **Quarantine all 73.** Anonymous counts alone cannot establish that two structures have the same prototype. Zero recipients survive even before the remaining history checks, so the raw-label and serialization path was not run. A one-slot release request failed with no output directory. This is a result for these retained indices and vetoes, not a claim about all of OMat24.
+
+**Historical controls only**, checked slot by slot across random and temporal-stratified ledgers: hot67 matches 8,192 frames, 2,048 parents, 574,824 atoms per arm; coverage104 matches 65,536 frames, 16,384 parents, 811,708 atoms per arm. The two arms share 5,993 and 46,718 frames respectively. Do not count those controls as new acquisitions or as model scores.
+
+Use the [million-data CPU stack](../../tools/loup_f_gate1/prepare_million.py) with assertions enabled and a fresh output outside the checkout:
+
+```sh
+export PYTHONPATH=$C/loup-f-qualify/Prototype/site
+A=tools/loup_f3r_data/acquire.py
+"$C/environments/mace_cueq_latest/bin/python" -B "$A" index "$C" "$C/f3r-new-index"
+```
+
+`index` validates pinned CSVs and writes `audit.json`, `index.csv` and `excluded.csv` (preliminary survivors subsequently quarantined). Parent closure spans ensembles and trajectory steps. Exclusions include historical acquisition arms, committee queries, pressure and harmonic identities, reserve and independent lock metadata. The periodic fingerprint checks species-labelled minimum-image distances and volume. Excluding the entire reduced formula is stronger than a distance threshold for species-preserving near duplicates, including permuted, displaced and repeated cells; it intentionally rejects distinct polymorphs too. Missing or inconsistent stem data widen exclusions rather than demonstrate novelty.
+
+For a new approved TRAIN prefix, first pin its pool, audit and raw-member source in `POOLS` with the same provenance as the retained indices. Remaining candidates trigger the full historical inventory, both growth variants, prior TRAIN probes and screened parents. Only `release CACHE FRESH --count N` produces native OMat24 training files, and only with enough independent parents, formulas and stems. Draw one representative by seeded hash, then use the [matched contact sampler](../../tools/loup_f_gate1/prepare_diverse.py) with identical source and atom count per slot. Check archive and compressed-row digests, identities and periodic geometry against raw TRAIN before writing either arm. Use one arm per fit in a separate data study, never silently change B0 exposure.
+
 Data sources: [Kaplan et al., MatPES](https://arxiv.org/abs/2503.04070), PBE v2025.3 (BSD-3-Clause); [Barroso-Luque et al., OMat24](https://arxiv.org/abs/2410.12771), TRAIN 241018 and 251210 (CC BY 4.0). [Original provenance](../loup_f/PRETRAINING_LONG.md). No structures or weights redistributed.
