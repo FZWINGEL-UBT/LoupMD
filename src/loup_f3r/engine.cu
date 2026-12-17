@@ -84,10 +84,11 @@ template<class R> struct Engine<R>::Impl {
         for (int a:cfg.species) for (int b:cfg.species) host.push_back(loup_f_g1::make_zbl_pair(a,b,2));
         pairs=core.upload(host);
         e0=offset.upload(cfg.e0);
-        // Retain atom checkpoints, replay one layer's projected fields on
-        // reverse. No E x hidden-width buffer, even for the mixed pass.
+        // Training writes each forward layer directly into its own atom
+        // slice. MD reuses a single slice and recomputes it in reverse.
         int slots=s.mode==1 ? 7 : 10;
         size_t values=size_t(n)*((slots+5)*s.W+10*components*s.K+3*packet);
+        if (mixed) values+=size_t(n)*(5*s.W+(s.mode==1 ? 25 : 31)*components*s.K);
         state.allocate(values*(mixed ? sizeof(Dual<R>) : sizeof(R)));
         static_assert(sizeof(Geometry<Dual<R>>)<=2*sizeof(Geometry<R>));
         geometry.allocate(size_t(e)*2*sizeof(Geometry<R>));
@@ -113,9 +114,15 @@ template<class R> struct Engine<R>::Impl {
         T* adj=anchor+(s.mode==1 ? 7 : 10)*W;
         T* other=adj+W; T* danc=other+W;
         T* scratch=danc+W;
-        Scratch<T> z{scratch,scratch+P,scratch+2*P,scratch+3*P,scratch+4*P,
-                     scratch+5*P,scratch+6*P,scratch+7*P,scratch+8*P,scratch+9*P,
-                     scratch+10*P,scratch+10*P+W};
+        T* raw=scratch+5*P+W;
+        T* fields=raw+3*size_t(n)*packet;
+        Scratch<T> z{};
+        z.da=scratch; z.db=scratch+P; z.dq=scratch+2*P; z.du=scratch+3*P;
+        z.dv=scratch+4*P; z.dy=scratch+5*P;
+        auto local_fields=[&](int t) {
+            z.a=fields+(dual ? t*(5*P+W) : 0);
+            z.b=z.a+P; z.q=z.b+P; z.u=z.q+P; z.v=z.u+P; z.y=z.v+P;
+        };
         auto geo=static_cast<Geometry<T>*>(geometry.ptr);
         Geometry<T>* dg=nullptr;
         if constexpr (!mixed) if (g.edges) { dg=geo+g.edges; zero(dg,g.edges); }
@@ -136,13 +143,14 @@ template<class R> struct Engine<R>::Impl {
             couple<false><<<angular,128,0,st>>>(s,p,cg.data,L.quartic,z.u,z.b,z.v,z.du,z.db,z.dv);
             mix<false><<<linear,64,0,st>>>(s,p,L,x,anchor,other,danc,z);
         };
-        // Cache only the pre-normalization neighbor sum and its per-rank
-        // effective count. Reverse reconstructs the projected endpoints
-        // from the atom checkpoint, never the expensive neighbor reduction.
-        auto message_fields=[&](int stage,Edge E,T* x) {
-            projections(std::false_type{},std::true_type{},Local{},E,x);
+        // Both modes cache the raw aggregate and effective count. Training
+        // also retains both endpoint projections after the six local slices.
+        auto message_fields=[&](int stage,Edge E,T* x,bool reverse) {
+            z.a=fields+(dual ? 6*(5*P+W)+2*stage*P : 0);
+            z.b=z.a+P;
+            if (!reverse || !dual) projections(std::false_type{},std::true_type{},Local{},E,x);
             Scratch<T> m=z;
-            m.q=z.dy+W+size_t(stage)*n*packet;
+            m.q=raw+size_t(stage)*n*packet;
             m.u=m.q+size_t(n)*(packet-s.K);
             return m;
         };
@@ -150,6 +158,7 @@ template<class R> struct Engine<R>::Impl {
         T* x=anchor;
         for (int t=0;t<6;++t) {
             Local L=plan.local[t];
+            local_fields(t);
             products(L,x);
             refine<false><<<channels,128,0,st>>>(s,p,L,x,x+W,other,adj,z);
             x+=W;
@@ -157,7 +166,7 @@ template<class R> struct Engine<R>::Impl {
                 readout<false><<<n,128,0,st>>>(g,s,p,L,x,adj,t==1 ? e0 : nullptr,out.energy,seeds);
             if (s.mode!=1 && communicate(t)) {
                 Edge E=plan.edge[b];
-                auto m=message_fields(b++,E,x);
+                auto m=message_fields(b++,E,x,false);
                 if (s.mode==2) send_scalar<false><<<dim3(n,(s.K+127)/128),128,0,st>>>(g,s,p,E,geo,dg,m);
                 else send_moments<false><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,bond.data,send_paths.data,geo,m);
                 if (E.joint>=0) correlate<false><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,cg.data,joint_paths.data,geo,m);
@@ -170,7 +179,7 @@ template<class R> struct Engine<R>::Impl {
         for (int t=5;t>=0;--t) {
             if (s.mode!=1 && communicate(t)) {
                 Edge E=plan.edge[--b]; x-=W;
-                auto m=message_fields(b,E,x);
+                auto m=message_fields(b,E,x,true);
                 zero(z.du,size_t(n)*s.K);
                 aggregate<true><<<linear,64,0,st>>>(s,p,E,m,x,x+W,adj);
                 zero(z.da,2*P);
@@ -190,7 +199,8 @@ template<class R> struct Engine<R>::Impl {
             Local L=plan.local[t];
             if (L.energy>=0) readout<true><<<n,128,0,st>>>(g,s,p,L,x,adj,nullptr,nullptr,seeds);
             x-=W;
-            products(L,x);
+            local_fields(t);
+            if (!dual) products(L,x);
             residual();
             refine<true><<<channels,128,0,st>>>(s,p,L,x,x+W,other,adj,z);
             mix<true><<<linear,64,0,st>>>(s,p,L,x,anchor,other,danc,z);
