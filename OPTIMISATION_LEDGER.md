@@ -1088,6 +1088,13 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **Adaptive rank 16, E100 seed 42:** [matched pilot](docs/loup_f/PRETRAINING_LONG.md#adaptive-rank-16-after-100-epochs).
+  Mode 0 → 9: general/rare/low 213.21/355.77/150.74 →
+  211.16/343.04/143.43 meV/Å, formula intervals exclude zero.
+  Same 409,600 updates; Ada training +10.7%, STO-5k +13.0%.
+  Worse pressure and STO frequencies; 0/3 primary small-cell Verlet.
+  Replicate; investigate mixed hot and stress replay. Do not promote.
+
 - **17 Dec — [V31 field](docs/loup_f/field97-grade_paired.csv)**,
   removing reciprocal P14 loses general +2.19 and low +6.86 meV/Å
   despite cheaper training. Stop. [V30 direct plus transport](docs/loup_f/full96_paired.csv)

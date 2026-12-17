@@ -198,6 +198,54 @@ and ΔH MAE 147.49, unresolved vs compact shared. [IDs](compact81_pressure_files
 OMat Si/STO/silica 1.387/1.386/1.368 → 1.198/1.250/.965 THz.
 This is a candidate for the cheaper tier, not a fully qualified model.
 
+### Adaptive rank 16 after 100 epochs
+
+**First matched pair, not a promotion.** Start both fits from scratch as
+in the guarded V24 run, seed 42, draw seed 42, `--site-rank 16`. Change
+only `--message-pass 0` to `9` (adaptive). Use the final EMA, not a
+panel-selected checkpoint. [Training](current94_curves.csv) matches all
+100 draw hashes and both edge counts at every epoch. RTX 4000 Ada:
+1,525.71 → 1,688.47 s. [Mirrored 5 ps windows](current94_ada.csv), 5,000
+moving STO atoms, 1 fs Verlet: 183.83 → 207.79 ns/atom-step, +13.0%.
+Identical reported storage, 219,217,920 bytes. Neither is an A100 result.
+
+| Force component RMSE | Site | Adaptive | Δ, formula 95% | Adaptive − ILMlip OAM-M, 95% |
+|---|---:|---:|---:|---:|
+| General | 213.21 | 211.16 | −3.90 to −0.34 | +2.49 to +8.10 |
+| Rare | 355.77 | 343.04 | −23.20 to −2.90 | −7.44 to +17.63 |
+| Low | 150.74 | 143.43 | −14.80 to −0.44 | −24.81 to +0.30 |
+
+[Per fit](current94_force.csv) · [within architecture](current94_paired.csv) ·
+[matched external](current94_external.csv) · [tails](current94_residual.csv) ·
+[identities](current94_models.csv). Same stored external forces as the
+three-seed comparison, not equal training exposure. Low MAE falls to
+77.93 vs OAM-M 84.25 [Δ −11.43, −1.28]; do not claim a low RMSE win.
+Rare p99 falls 1,152.64 → 1,110.84, still above OAM-M 1,086.17.
+On the [2,046 matched structures per side](current94_gap.csv), adaptive
+TRAIN 210.42 vs development 211.28, difference −11.48 to +13.52.
+The improvement does not look confined to memorizing those examples.
+
+**Transfer is mixed.** [Differential response](current94_curvature.csv)
+on [paired displacements](current94_per_formula.csv) improves .2549 →
+.2412 MatPES and .1759 → .1639 OMat. [NIMS](current94_phonon.csv)
+frequency RMSE improves for Si and silica but regresses for STO on both
+heads. OMat silica has a spurious mode at −2.14 THz. [Thermal](current94_reserve.csv)
+all 147.90 → 147.24, new formula Δ −5.61 to −.76. [High sites](current94_reserve_sources.csv)
+542.87 → 621.70 [Δ −12.65,+154.33]; [omitting BeH₂Sb](current94_influence.csv)
+shrinks Δ +78.83 to +5.61. This is not the rare-contact panel.
+[Pressure](current94_pressure_summary.csv) does regress: 150 GPa pressure
+RMSE 14.47 → 20.34 GPa [Δ +2.08,+10.08], 25→150 GPa ΔH MAE 129.40 →
+170.09 meV/atom [Δ +14.74,+67.78]. [Frames](current94_pressure_errors.csv)
+and [hashes](current94_pressure_files.csv). Test broad pressure replay
+before adding more parameters.
+
+[Checks and digests](current94_selection.csv): 3/5 → 5/5, both pass
+5,000-atom STO 10 ps, small STO 1/3 → 0/3. [Six more velocities](current94_dyn.csv)
+per system at 1 fs, 10 ps, adaptive: Verlet passes 2/6 STO-40, 0/6
+Si₁₂O₄ (worst 1.035 meV/atom). LOB4 passes all 12, worst .00804,
+but takes 30,002 evaluations instead of 10,001. No Verlet cost claim
+for the passing integrator. Apply .02 meV/atom to every trajectory.
+
 ### Is the final reciprocal pair pass dispensable?
 
 **Not with the V31 field readout.** In this [matched E12
