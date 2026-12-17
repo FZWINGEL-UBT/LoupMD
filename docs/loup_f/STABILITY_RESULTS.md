@@ -64,6 +64,27 @@ as a single-force result. Neither an integration pass nor accurate
 derivatives certify the potential: the [phonon challenge](skew19long_phonons.csv)
 still has missing and spurious imaginary modes.
 
+### Expanded V19: independent starts at the same timestep
+
+[120 more 10 ps trajectories](growlong_dynamics.csv) with seed-42
+V19 trained on the expanded pool, EMA at epochs 100 and 55 (validation
+selection), six new velocity seeds 57–62 per cell and checkpoint.
+The same physical energy, 1 fs endpoints, 0.02 meV/atom excursion
+limit and original initial structures. Worst absolute peaks in meV/atom:
+
+| Method | STO-40 passes / peak | Si₁₂O₄ passes / peak |
+|---|---:|---:|
+| Verlet | 4/12 / 0.02916 | 0/12 / 0.72130 |
+| SY4 | 12/12 / 0.00175 | 0/12 / 0.14688 |
+| HFG4 | 12/12 / 0.00083 | 12/12 / 0.01827 |
+| MA4 | 12/12 / 0.00064 | 12/12 / 0.01121 |
+| 4MN | 12/12 / 0.00065 | 12/12 / 0.00557 |
+
+HFG4 clears this sample with three new forces, but not the preceding
+one. MA4 and 4MN still need four and five respectively. Do not combine
+these pass counts with the single-force speed measurement or use
+checkpoint selection to declare the integration problem solved.
+
 ### Packed-force precision at fixed weights
 
 Fifteen trained checkpoints, eight tests per checkpoint: STO-40 graph

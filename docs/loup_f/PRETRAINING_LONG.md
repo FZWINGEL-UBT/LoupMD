@@ -38,6 +38,60 @@ accounts for 51.2% of expanded SSE. Including it: 280.7 → 405.8 meV/Å.
 Diagnostic excluding it: 276.9 → 283.7. [Elemental sites](growlong_influence.csv)
 also regress 376.6 → 493.2. No challenge sibling or label is added to TRAIN.
 
+### Does normalizing the tensors stabilize extrapolation?
+
+**No evidence for scaling V21.** Change only `--tensor-norm C` on V19,
+2.019M pool, high replay. Normalize each nonscalar radial multiplet
+before forming Gram and cubic invariants. Test whether compressing large
+multiplet norms without discarding amplitudes improves rare contacts by
+at least 1% without degrading general or quiet sites. Refit C=0 in the
+same build. [Nine fits](tensor3_selection.csv), paired seeds 42–44,
+12 epochs, identical draws and work within seed, final EMA.
+
+| C | General | Rare | Low | Small STO Verlet passes |
+|---:|---:|---:|---:|---:|
+| 0 | 233.00 | 387.05 | 170.75 | 4/9 |
+| 1 | 232.44 | 385.18 | 169.30 | 3/9 |
+| 4 | 233.04 | 384.32 | 171.16 | 3/9 |
+
+[Formula intervals](tensor3_paired.csv) include zero for both comparisons
+on all three panels and validation-only low. All 45 numerical checks
+and nine large-cell trajectories pass. [Per-fit scores](tensor3_force.csv),
+[work curves](tensor3_curves.csv). The [KrF₂ outlier](tensor3_impact.csv)
+gets worse at seed 42 (2.69 → 11.81 → 48.60 **eV/Å**); seed 44 goes
+the other way at C=4 (4.87 → 1.63). Not a reliable repair.
+
+### Which force terms fail on rare chemistry?
+
+[Signed decomposition](growlong_attribution.csv), `force_components`
+on all 512 MatPES validation frames at eight checkpoints. Keep the
+entire differentiable path to each energy term. Report component RMS
+(eV/Å) and dot products with the force error divided by its squared
+norm. The four projections **minus** the DFT projection sum to one;
+RMS values do not add. Maximum FP64 vector closure error <1.4e−13,
+RMS disagreement with the FP32 predictor <8.4e−6 eV/Å.
+
+* On `mp-558928` the expanded final model's shared head, elemental
+  readout and packet have RMS 12.73, 5.00 and 0.50; projections +1.276,
+  −0.482 and −0.045. The core is zero. At validation epoch 55 the
+  head and elemental readout still have RMS 8.79 and 11.73 despite
+  net error 2.45. **Cancellation is not calibration.**
+* On the same frame at V21 C=4, seed 42, the elemental readout explains
+  +0.856 of the signed residual vs +0.013 from P14. The failing term is
+  not consistently the same across fits. Test support and local readout
+  conditioning before spending more compute on packet transport.
+* `others` excludes KrF₂, N (`mp-1080711`) and Ho₂Si₃Pd (`mp-1212362`)
+  only for sensitivity analysis: 259.96 → 259.13 meV/Å at E100.
+  Keep all 512 structures for model comparison.
+
+The [5,000-atom Ada comparison](growlong_ada.csv) at fixed V19
+architecture gives 153.943 → 153.945 ns/atom-step, not A100 data.
+[Phonon RMSE](growlong_phonons.csv) worsens on all three cells:
+1.002 → 1.385 THz Si, 0.986 → 1.167 STO, 0.698 → 0.752 SiO₂.
+The OMat24 head still misses all three negative STO modes; spurious
+negative silica modes fall from eight to five. These are cross-method
+PBEsol references, not held-out OMat24 labels.
+
 ### Can a wider packet neighborhood rescue a cheaper first stage?
 
 [Four fresh fits](shell42_selection.csv), expanded V19, high replay, 12
