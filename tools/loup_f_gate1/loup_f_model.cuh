@@ -202,19 +202,25 @@ struct LoupFConfig {
     alignas(double) int bond_joint = 0; // V40: rank-2 bond-frame joint within P14
     alignas(double) int scalar_joint = 0; // V41: nonlinear 0+ x 0+ instead of V40
     alignas(double) int site_joint = 0; // V42: residual on normalized invariants, before W1
+    alignas(double) int angular_transport = 0; // V43: polar and STF transport before Gram/Gaunt
     bool joint_base() const {
         return s1_kind==3 && p_dim==14 && sw_mode==SW_ARITH &&
                !message_pass && ordered==1 && site_rank==16 && !matrix_depth &&
                !packet_gates && spline_degree==3 && valid_spline();
     }
     bool valid_joint() const {
-        return !site_joint && ((bond_joint==1 && !scalar_joint) || (scalar_joint==1 && !bond_joint)) &&
+        return !angular_transport && !site_joint && ((bond_joint==1 && !scalar_joint) || (scalar_joint==1 && !bond_joint)) &&
                joint_base();
     }
     bool valid_site_joint() const {
-        return site_joint==1 && !bond_joint && !scalar_joint && !pair_context && joint_base();
+        return site_joint==1 && !angular_transport && !bond_joint && !scalar_joint && !pair_context && joint_base();
     }
-    __host__ __device__ int site_joint_offset() const { return off.total-(site_joint ? SITE_JOINT_PARAMS : 0); }
+    bool valid_angular() const {
+        return angular_transport==1 && !site_joint && !bond_joint && !scalar_joint && joint_base();
+    }
+    __host__ __device__ int angular_size() const { return angular_transport ? 40*S+16 : 0; }
+    __host__ __device__ int angular_offset(int sp) const { return off.total-angular_size()+40*sp; }
+    __host__ __device__ int site_joint_offset() const { return angular_offset(0)-(site_joint ? SITE_JOINT_PARAMS : 0); }
 
     // Score hidden directions over all readouts, without using labels. Stable
     // ties and no RNG draws keep the base/trial initialization paired.
@@ -477,6 +483,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (angular_transport) return "LOUPFV43";
         if (site_joint) return "LOUPFV42";
         if (scalar_joint) return "LOUPFV41";
         if (bond_joint) return "LOUPFV40";
@@ -511,7 +518,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 42 ? sizeof(LoupFConfig) : version >= 41 ? offsetof(LoupFConfig,site_joint) :
+        return version >= 43 ? sizeof(LoupFConfig) : version >= 42 ? offsetof(LoupFConfig,angular_transport) :
+               version >= 41 ? offsetof(LoupFConfig,site_joint) :
                version >= 40 ? offsetof(LoupFConfig,scalar_joint) :
                version >= 39 ? offsetof(LoupFConfig,bond_joint) :
                version >= 37 ? offsetof(LoupFConfig,matrix_depth) :
@@ -647,6 +655,7 @@ struct LoupFConfig {
         if (ordered) alloc(order_size());
         if (joint_size()) alloc(joint_size());
         if (site_joint) alloc(SITE_JOINT_PARAMS);
+        if (angular_transport) alloc(angular_size());
         off.total = cur;
 
         for (int k = 0; k < G1_MAX_IN1; ++k) { mu1[k] = 0.0; istd1[k] = 1.0; }
@@ -1812,6 +1821,7 @@ __device__ __forceinline__ T subwarp_sum(T value, unsigned mask, int width) {
 #include "relay.cuh"
 #include "pooled.cuh"
 #include "compact.cuh"
+#include "angular.cuh"
 
 // Split S1-B sites distribute independent outputs over warp lanes. Each
 // projection, invariant and dense dot retains its serial summation order.
@@ -3963,6 +3973,7 @@ public:
     Real *d_phi = nullptr, *d_hphi = nullptr;
     // Primal reverse completes before the dual forward, so both can reuse this tape.
     void* d_site = nullptr;
+    angular::State<Dual<Real>>* d_angular = nullptr;
     site_joint::State<Dual<Real>>* d_joint = nullptr;
     site_joint::Reference<Dual<Real>>* d_joint_ref = nullptr;
     Dual<Real>* d_joint_input = nullptr;
@@ -3985,6 +3996,7 @@ public:
         f(d_u_at); f(d_U_fr); f(d_loss);
         f(d_site);
         f(d_joint); f(d_joint_input); f(d_joint_ref);
+        f(d_angular);
         cap_B = cap_N = 0;
     }
 
@@ -4039,6 +4051,7 @@ public:
         if (use_site_warp()) with_site_tape<Dual<Real>>([&](auto* t) {
             LFG1_CUDA_CHECK(cudaMalloc(&d_site, (size_t)cap_N * sizeof(*t)));
         });
+        if (cfg.angular_transport) al(d_angular,size_t(cap_N)*angular::K);
         if (cfg.site_joint) {
             al(d_joint,cap_N);
             al(d_joint_input,size_t(cap_N)*site_joint::D);
@@ -4305,6 +4318,22 @@ public:
                 }
             }
         }
+        if (cfg.angular_transport) {
+            // No draws from the base stream. In each rank, [receiver v,Q;
+            // sender v,Q] precedes the two v and two Q output gains.
+            const double gains[8]={.15,.075,-.075,.15, -.075,.15,.15,.075};
+            for(int s=0;s<cfg.S;++s) {
+                Rng64 local(seed ^ (0xbf58476d1ce4e5b9ULL*cfg.sp_z[s]));
+                for(int r=0;r<angular::K;++r) {
+                    Real* row=hP.data()+cfg.angular_offset(s)+r*angular::width;
+                    for(int k=0;k<16;++k)row[k]=Real(.5*local.normal());
+                    std::copy_n(gains+4*r,4,row+16);
+                }
+            }
+            // (constant, slope) for v→v, Q→v, Q→Q, v→Q in each rank.
+            const double radial[]={1,.5,1.25,-.25,1,-.5,1.25,.25, 1,-.5,-1.25,.25,1,.5,1.25,-.25};
+            std::copy_n(radial,16,hP.data()+cfg.angular_offset(cfg.S));
+        }
         if (cfg.site_joint) cfg.init_site_joint(hP,false);
         if (cfg.bond_joint) {
             // Nonzero QQ and scalar-Q paths in both banks, with no change
@@ -4366,6 +4395,10 @@ public:
             reg_soap(cfg.off.Po1, cfg.S, cfg.R3 * cfg.CG, cfg.K3);
             reg_soap(cfg.off.Ph1, cfg.S, cfg.R4 * cfg.CG, cfg.K4);
             const int shared = cfg.H1 - cfg.private_width;
+            if (cfg.angular_transport) {
+                reg_soap(cfg.angular_offset(0),cfg.S,angular::K,angular::width);
+                reg_soap(cfg.angular_offset(cfg.S),1,angular::K,8);
+            }
             if (cfg.site_joint) {
                 reg_adam(cfg.site_joint_offset(),4);
                 reg_soap(cfg.site_joint_offset()+4,3,4,site_joint::D);
@@ -4613,6 +4646,7 @@ public:
         relay_train<false,Real,Real>(cfg,batch,P_ptr,d_G1,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr);
         pooled<false>(cfg,batch.N,batch.atom_sp,P_ptr,d_G1);
         compact<false>(cfg,batch.N,batch.atom_sp,P_ptr,d_G1);
+        angular::train<false,Real,Real>(cfg,batch,P_ptr,d_G1,nullptr,d_angular,nullptr,nullptr,nullptr,nullptr,nullptr);
         site_forward<Real>(batch, P_ptr, d_G1, save_in1 ? d_in1 : nullptr, d_X, d_w, features_only ? nullptr : d_E);
     }
 
@@ -4691,6 +4725,7 @@ public:
             run_messages<Real,true,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_w,d_hG1,
                 d_hatE_r,d_E,d_hX,d_hw,d_F,d_W6,nullptr);
         site_backward<Real>(batch, P_ptr, d_G1, d_hatE_r, d_hX, d_hw, d_hG1, nullptr);
+        angular::train<true,Real,Real>(cfg,batch,P_ptr,d_G1,d_hG1,d_angular,nullptr,nullptr,d_F,d_W6,nullptr);
         compact<true>(cfg,batch.N,batch.atom_sp,P_ptr,d_G1,d_hG1);
         pooled<true>(cfg,batch.N,batch.atom_sp,P_ptr,d_G1,d_hG1);
         relay_train<true,Real,Real>(cfg,batch,P_ptr,d_G1,d_hG1,nullptr,nullptr,d_F,d_W6,nullptr);
@@ -4800,6 +4835,7 @@ public:
         relay_train<false,Dual<Real>,Real>(cfg,batch,d_P,d_G1d,nullptr,d_u_at,d_U_fr,nullptr,nullptr,nullptr);
         pooled<false>(cfg,batch.N,batch.atom_sp,d_P,d_G1d);
         compact<false>(cfg,batch.N,batch.atom_sp,d_P,d_G1d);
+        angular::train<false,Dual<Real>,Real>(cfg,batch,d_P,d_G1d,nullptr,d_angular,d_u_at,d_U_fr,nullptr,nullptr,nullptr);
         // The split reverse also consumes its hidden-state tape on edgeless batches.
         if (d_site || d_joint_ref || (cfg.p_dim > 0 && batch.E2 > 0))
             site_forward<Dual<Real>>(batch, d_P, d_G1d, nullptr, d_Xd, d_wd, nullptr);
@@ -4853,6 +4889,7 @@ public:
                 d_hatEd,nullptr,d_hXd,d_hwd,nullptr,nullptr,d_gP);
         site_backward<Dual<Real>>(batch, d_P, d_G1d, d_hatEd, d_hXd, d_hwd, d_hG1d, d_gP);
         if (batch.E1 > 0 && !cfg.freeze_s1) {
+            angular::train<true,Dual<Real>,Real>(cfg,batch,d_P,d_G1d,d_hG1d,d_angular,d_u_at,d_U_fr,nullptr,nullptr,d_gP);
             compact<true>(cfg,batch.N,batch.atom_sp,d_P,d_G1d,d_hG1d,d_gP);
             pooled<true>(cfg,batch.N,batch.atom_sp,d_P,d_G1d,d_hG1d,d_gP);
             relay_train<true,Dual<Real>,Real>(cfg,batch,d_P,d_G1d,d_hG1d,d_u_at,d_U_fr,nullptr,nullptr,d_gP);
@@ -4935,7 +4972,8 @@ public:
               (ver == 39 && std::memcmp(magic, "LOUPFV39", 8) == 0) ||
               (ver == 40 && std::memcmp(magic, "LOUPFV40", 8) == 0) ||
               (ver == 41 && std::memcmp(magic, "LOUPFV41", 8) == 0) ||
-              (ver == 42 && std::memcmp(magic, "LOUPFV42", 8) == 0)))
+              (ver == 42 && std::memcmp(magic, "LOUPFV42", 8) == 0) ||
+              (ver == 43 && std::memcmp(magic, "LOUPFV43", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4946,6 +4984,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 43 && !lc.valid_angular())
+            return close_fail("ckpt: invalid pre-Gram angular layout in " + path);
         if (ver == 42 && !lc.valid_site_joint())
             return close_fail("ckpt: invalid pre-site joint layout in " + path);
         if ((ver == 40 || ver == 41) && !lc.valid_joint())
@@ -5153,6 +5193,10 @@ public:
             return fail("init_trunk: cannot discard elemental site factors");
         if (sc.shell_phase != cfg.shell_phase)
             return fail("init_trunk: cannot change Stage-1 shell phase");
+        if (sc.angular_transport && !cfg.angular_transport)
+            return fail("init_trunk: cannot discard or replace angular transport");
+        if (cfg.angular_transport && !sc.angular_transport && std::strcmp(sc.checkpoint_magic(),"LOUPFV35"))
+            return fail("init_trunk: angular transport requires a V35 or V43 trunk");
         if (sc.site_joint && !cfg.site_joint)
             return fail("init_trunk: cannot discard or replace a site joint");
         if (cfg.site_joint && !sc.site_joint && std::strcmp(sc.checkpoint_magic(),"LOUPFV35"))
@@ -5330,6 +5374,11 @@ public:
                 // live so a lifted factor has a nonzero first derivative.
                 for (int k=sc.tensor_rank;k<cfg.tensor_rank;++k)
                     std::fill_n(dst.begin()+cfg.pooled_offset(sd)+16*k+12,4,Real(0));
+            }
+            if(cfg.angular_transport) {
+                if(sc.angular_transport)cpy_blk(cfg.angular_offset(sd),sc.angular_offset(ss),40);
+                else for(int r=0;r<angular::K;++r)
+                    std::fill_n(dst.data()+cfg.angular_offset(sd)+angular::width*r+16,4,Real(0));
             }
             if (cfg.relay) {
                 std::fill_n(dst.begin()+cfg.relay_offset(sd),cfg.relay_stride(),Real(0));
@@ -5510,6 +5559,10 @@ public:
             }
         }
 
+        if(cfg.angular_transport) {
+            if(sc.angular_transport)cpy_blk(cfg.angular_offset(cfg.S),sc.angular_offset(sc.S),16);
+            else std::puts("[Init-Trunk] Angular transport: zero v/Q gains for transferred elements");
+        }
         if (cfg.site_joint) {
             if (sc.site_joint) cpy_blk(cfg.site_joint_offset(),sc.site_joint_offset(),SITE_JOINT_PARAMS);
             else {

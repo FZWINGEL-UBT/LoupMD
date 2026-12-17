@@ -65,6 +65,17 @@ This does not predict where a trajectory integrated in FP64 would go.
 No energy correction, qualification credit or timing from this tool.
 Exit 2 still means the regular 10 ps peak check failed.
 
+LOUPFV43 prints `[S1] Angular transport=1`. The
+[pre-Gram vector and tensor update](../loup_f_gate1/README.md#pre-gram-angular-transport-experimental-loupfv43)
+uses the existing S1 list out to `rc1` (5.2 Å for the matched V35
+recipe), not the shorter element-pair spline support. It adds one
+directed gather per image list and its reverse, with two ranks and
+344 bytes of FP32 scratch per atom, no edge tape. Reverse uses the
+negated image displacement for the incoming force and counts each
+directed term once for strain. A zero-gain V35 lift still executes
+both gathers. The P14 kernel, cutoff radii and MD CLI are unchanged.
+Run `make census` to inspect `k_angular_md` alongside the pair kernel.
+
 LOUPFV42 prints `[S1] Site joint=1` and performs an additional
 [pre-P14 site update](../loup_f_gate1/README.md#pre-p14-site-interaction-experimental-loupfv42)
 on the existing S1 list. Its smooth weight extends to `rc1`, **not** to

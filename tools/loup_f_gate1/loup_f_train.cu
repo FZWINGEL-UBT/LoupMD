@@ -477,6 +477,7 @@ struct GradCheckCase {
     int bond_joint = 0;
     int scalar_joint = 0;
     int site_joint = 0;
+    int angular_transport = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -593,6 +594,10 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
         compare("site_output",base+644,320);
     }
     if (c.tensor_rank) compare("pooled", c.pooled_offset(0), c.S*c.pooled_stride());
+    if (c.angular_transport) {
+        compare("angular_roles_and_gains",c.angular_offset(0),40*c.S);
+        for(int r=0;r<2;++r)compare("angular_radial",c.angular_offset(c.S)+8*r,8);
+    }
     if (c.rotate_channels) compare("rotor",c.rotor_offset(0),c.S*c.rotor_size);
     if (c.matrix_depth) compare("compact",c.matrix_offset(0),c.S*c.matrix_depth*c.matrix_layer);
     if (c.site_rank) {
@@ -773,6 +778,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.bond_joint = tc.bond_joint;
     cfg.scalar_joint = tc.scalar_joint;
     cfg.site_joint = tc.site_joint;
+    cfg.angular_transport = tc.angular_transport;
     cfg.pair_context = tc.pair_context;
     cfg.message_pass = tc.message_pass;
     const ZblTable core(cfg.zbl_on,vocab);
@@ -1025,6 +1031,12 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
         for(int k=0;k<12;++k)groups.push_back({"site_projection",base+4+80*k,80});
     }
     if (C.tensor_rank) groups.push_back({"pooled", C.pooled_offset(0), C.S*C.pooled_stride()});
+    if (C.angular_transport) {
+        for(int r=0;r<2;++r) {
+            for(int j=0;j<5;++j)groups.push_back({"angular_role_gain",C.angular_offset(0)+20*r+4*j,4});
+            for(int k=0;k<8;++k)groups.push_back({"angular_radial",C.angular_offset(C.S)+8*r+k,1});
+        }
+    }
     if (C.rotate_channels) groups.push_back({"rotor",C.rotor_offset(0),C.S*C.rotor_size});
     for (int l=0;l<C.matrix_depth;++l)
         groups.push_back({"compact",C.matrix_offset(0)+l*C.matrix_layer,C.matrix_layer});
@@ -1106,7 +1118,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
             // Tiny normalized feedback slopes otherwise change the summed
             // synthetic loss by ~1e-10. Keep the same error denominator and
             // tolerance, but resolve those central differences above roundoff.
-            const double h_p = C.site_joint && idx >= C.site_joint_offset() ? 3e-5 : 3e-6;
+            const double h_p = (C.site_joint || C.angular_transport) && idx >= C.site_joint_offset() ? 3e-5 : 3e-6;
             double orig = hP[idx];
             double vp = orig + h_p, vm = orig - h_p;
             LFG1_CUDA_CHECK(cudaMemcpy(model.d_P + idx, &vp, sizeof(double), cudaMemcpyHostToDevice));
@@ -1196,6 +1208,7 @@ static int run_all_gradchecks() {
         {"S1-D bond joint P14",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 1},
         {"S1-D scalar joint P14",     3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 0, 1},
         {"S1-D site joint P14",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 0, 0, 1},
+        {"S1-D angular transport",    3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 0, 0, 0, 1},
         {"S1-D spline adaptive",      3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16},
         {"S1-D copy gates P14",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1},
         {"S1-D copy gates adaptive",  3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1},
@@ -1382,6 +1395,7 @@ static void print_usage(FILE* out) {
         "  --bond-joint 0|1                 V35 P14: gated rank-2 joint in the reciprocal pass.\n"
         "  --scalar-joint 0|1               V35 P14: nonlinear scalar products instead of --bond-joint.\n"
         "  --site-joint 0|1                 V35: refine 80 site inputs before P14, exclusive with both P14 joints.\n"
+        "  --angular-transport 0|1          V35: exchange polar and STF moments before contractions, instead of joints.\n"
         "  --spline-knots 0|16              S1-D/F pair support: cardinal spline in place of S1 Chebyshev coefficients.\n"
         "  --spline-degree 3|5              With --spline-knots 16: cubic (default) or quintic; same C2 envelope.\n"
         "  --packet-gates 0|1               With --spline-knots 16 gate each angular copy before P14 compression.\n"
@@ -1561,6 +1575,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--bond-joint") { if (!mark("bond-joint") || !take_int(opt.cfg.bond_joint)) return false; }
         else if (a == "--scalar-joint") { if (!mark("scalar-joint") || !take_int(opt.cfg.scalar_joint)) return false; }
         else if (a == "--site-joint") { if (!mark("site-joint") || !take_int(opt.cfg.site_joint)) return false; }
+        else if (a == "--angular-transport") { if (!mark("angular-transport") || !take_int(opt.cfg.angular_transport)) return false; }
         else if (a == "--spline-knots") { if (!mark("spline-knots") || !take_int(opt.cfg.spline_knots)) return false; }
         else if (a == "--spline-degree") { if (!mark("spline-degree") || !take_int(opt.cfg.spline_degree)) return false; }
         else if (a == "--packet-gates") { if (!mark("packet-gates") || !take_int(opt.cfg.packet_gates)) return false; }
@@ -1715,6 +1730,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--packet-gates needs 0, or 1 with --spline-knots 16 and P14");
     if (c.spline_knots && !c.valid_spline())
         return fail("--spline-knots needs 0, or 16 with S1-D --shell-phase 4 and no channel rotations");
+    if (c.angular_transport && !c.valid_angular())
+        return fail("--angular-transport must be 0, or 1 on V35 ordered cubic S1-D rank 16 P14, without other joints");
     if (c.site_joint && !c.valid_site_joint())
         return fail("--site-joint must be 0, or 1 on V35 ordered cubic S1-D rank 16 P14, without other joints");
     if ((c.bond_joint || c.scalar_joint) && !c.valid_joint())
@@ -1813,7 +1830,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","shell-phase","site-rank","rotate-channels","spline-knots","spline-degree","packet-gates","matrix-depth","bond-joint","scalar-joint","site-joint","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","shell-phase","site-rank","rotate-channels","spline-knots","spline-degree","packet-gates","matrix-depth","bond-joint","scalar-joint","site-joint","angular-transport","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -3056,6 +3073,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
         a.cfg.bond_joint != b.cfg.bond_joint ||
         a.cfg.scalar_joint != b.cfg.scalar_joint ||
         a.cfg.site_joint != b.cfg.site_joint ||
+        a.cfg.angular_transport != b.cfg.angular_transport ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -3359,6 +3377,7 @@ int main(int argc, char** argv) {
     if (model.cfg.rotate_channels)
         std::printf("[S1] Scalar-conditioned rotations: %d planes, %d weights\n",model.cfg.planes,model.cfg.S*model.cfg.rotor_size);
     std::printf("[S1] Site joint=%d\n",model.cfg.site_joint);
+    std::printf("[S1] Angular transport=%d\n",model.cfg.angular_transport);
     std::printf("[S2] Bond joint=%d\n",model.cfg.bond_joint);
     std::printf("[S2] Scalar joint=%d\n",model.cfg.scalar_joint);
     if (model.cfg.matrix_depth)
@@ -3734,6 +3753,10 @@ int main(int argc, char** argv) {
                 upd_ok &= blk_diff(model.cfg.second_offset(0),model.cfg.S*4*G1_NB)>0;
             if (model.cfg.message_pass==8) upd_ok &= blk_diff(model.cfg.off.theta_tm+64,32)>0;
             if (model.cfg.joint_size()) upd_ok &= blk_diff(model.cfg.joint_offset(),model.cfg.joint_size())>0;
+            if (model.cfg.angular_transport) {
+                upd_ok &= blk_diff(model.cfg.angular_offset(0),40*model.cfg.S)>0;
+                for(int r=0;r<2;++r)upd_ok &= blk_diff(model.cfg.angular_offset(model.cfg.S)+8*r,8)>0;
+            }
             if (model.cfg.site_joint) {
                 int base=model.cfg.site_joint_offset();
                 upd_ok &= blk_diff(base,4)>0;
@@ -3879,6 +3902,9 @@ int main(int argc, char** argv) {
             if (m3.cfg.site_rank)
                 for (int i=0;i<m3.cfg.site_weights();++i)
                     exact_ok &= hE3[m3.cfg.site_A(0)+i] == TrainReal(ck.dE[ck.cfg.site_A(0)+i]);
+            if (m3.cfg.angular_transport)
+                for(int i=0;i<m3.cfg.angular_size();++i)
+                    exact_ok &= hE3[m3.cfg.angular_offset(0)+i]==TrainReal(ck.dE[ck.cfg.angular_offset(0)+i]);
             if (m3.cfg.tensor_rank)
                 for (int i=0;i<m3.cfg.pooled_stride()*m3.cfg.S;++i)
                     exact_ok &= hE3[m3.cfg.pooled_offset(0)+i] == TrainReal(ck.dE[ck.cfg.pooled_offset(0)+i]);
@@ -3928,6 +3954,7 @@ int main(int argc, char** argv) {
             if (C.refine) blks.emplace_back(C.refine_offset(0),8*C.S);
             if (C.relay) blks.emplace_back(C.relay_offset(0),C.relay_stride()*C.S);
             if (C.tensor_rank) blks.emplace_back(C.pooled_offset(0),C.pooled_stride()*C.S);
+            if (C.angular_transport) blks.emplace_back(C.angular_offset(0),C.angular_size());
             if (C.site_rank) blks.emplace_back(C.site_A(0),C.site_weights());
             if (C.rotate_channels) blks.emplace_back(C.rotor_offset(0),C.S*C.rotor_size);
             if (C.matrix_depth) blks.emplace_back(C.matrix_offset(0),C.S*C.matrix_depth*C.matrix_layer);

@@ -155,6 +155,114 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+### Pre-Gram angular transport (experimental LOUPFV43)
+
+Add `--angular-transport 1` to the ordered cubic V35 P14 recipe
+(`--s1-kind 3 --s1-regime 1 --p-dim 14 --sw-mode 2 --k2 6 --ordered 1
+--chemical-mix 4 --shell-phase 4 --spline-knots 16 --site-rank 16`).
+Keep all three joint switches and `--message-pass` off. Both the trainer
+and MD identify the branch with `[S1] Angular transport=1`. The default
+zero preserves the old checkpoint format and skips all V43 kernels.
+
+This is an alternative to [V42](#pre-p14-site-interaction-experimental-loupfv42),
+not an addition to it. V42 exchanges invariants **after** Gram/Gaunt
+contractions; V43 exchanges vectors and symmetric traceless (STF) tensors
+**before** them. The question is whether relative orientation between
+two neighboring environments adds useful information. The
+[E24 V42 comparison](../../docs/loup_f3r/DATA.md)
+shows why neither short fits nor muting a frozen model decides that.
+
+For each of two ranks and each element, four independent four-term
+linear combinations of raw S1-D channels 0–3 form a receiver $(p,P)$
+and sender $(v,Q)$. Normalize each pair separately, e.g.
+$(v,Q)\gets(v,Q)/\sqrt{1/16+v^2+Q:Q}$. For a directed image $i\gets j$
+let $u=(r_j-r_i)/r_{c1}$ include the image displacement, $t=2u^2-1$,
+$h=[1-u^2]_+^3$, and $b=p_i\cdot v_j+P_i:Q_j$. With four independent
+learned affine functions of $t$ per rank, accumulate
+
+$$
+M_i=\sum_j h\left(1+\frac{b}{\sqrt{1+4b^2}}\right)
+\begin{pmatrix}
+ A(t)v_j+B(t)Q_j u\\
+ C(t)Q_j+D(t)\operatorname{STF}(v_j\otimes u)
+\end{pmatrix},\qquad
+Y_i=\frac{M_i}{\sqrt{1+\sum_jh+M_i\cdot M_i}}.
+$$
+
+STF takes the symmetric part and subtracts a third of its trace times
+the identity. The five stored tensor coordinates use an orthonormal
+basis: their dot product is the full Frobenius contraction. The adjoint
+of $Q\mapsto Qu$ is $v\mapsto\operatorname{STF}(v\otimes u)$. Each
+cross-degree path changes sign with the bond, giving a polar vector
+and an even tensor under inversion. No unit vector or division by
+distance is used. Each rank adds learned multiples of its vector and
+tensor outputs to the corresponding raw channels 4 and 5. The ordinary
+site projections, Gram/Gaunt inputs, energy and P14 all use these
+updated moments. No pair energy or second readout is added.
+
+Unlike [V26 and V27](../../docs/loup_f/ARCHITECTURE.md#relay-transport-before-contraction-v26-experimental),
+this is neither a linear scalar/polar relay nor a local tensor product.
+The weight depends on both oriented endpoints, not just the radius.
+[V34](../../docs/loup_f/ARCHITECTURE.md#scalar-conditioned-channel-rotations-v34-experimental)
+rotates local radial channels without exchanging directions. V28
+transports a compressed packet, while V40 and V41 change the pair
+energy on emitted packets. Related methods: [PaiNN](https://arxiv.org/abs/2102.03150)
+and [NequIP](https://doi.org/10.1038/s41467-022-29939-5).
+
+**Weights and lift.** The V35 parameter prefix is unchanged. For $S$
+species, append $40S+16$ entries. Each species in vocabulary order
+gets a 2×20 SOAP block. In each rank row the four input mixtures are
+ordered $p,P,v,Q$ (four coefficients each) followed by two vector and
+two tensor gains. A final shared 2×8 SOAP block holds constant and
+slope for $A,B,C,D$ per rank. Columns 16–19 are the only gain slots;
+muting them preserves the same graph and normalization statistics.
+
+Fresh role weights have standard deviation 0.5 on separate element and
+seed streams. The two gain rows start at `(0.15,0.075,-0.075,0.15)`
+and `(-0.075,0.15,0.15,0.075)`. Radial rows start at
+`(1,0.5,1.25,-0.25,1,-0.5,1.25,0.25)` and
+`(1,-0.5,-1.25,0.25,1,0.5,1.25,-0.25)`. Fresh feature statistics are
+fitted after transport. `--init-trunk` from matching V35 retains the
+trunk statistics and zeros the four gains of each rank for every
+transferred element. A V43 trunk copies learned rows by element and
+keeps the shared radial filters. `--freeze-s1 1` freezes both kinds
+of block. Cross-variant replacement and downgrading are rejected.
+
+**Native numerical control, not a learning result.** On sm_86, start32
+B0 seed 42 plus `--angular-transport 1` ran 32 blocked SOAP updates
+(batch 16, 512 frames). Initial live and EMA prefixes were byte-equal to
+B0; 3,306 of 3,336 new live entries moved. Re-importing the V43 EMA
+preserved all 725,103 parameters exactly. Lifting E24 B0-42 in the
+original vocabulary preserved its entire EMA prefix, E0 and input
+statistics. On the first five `valid-matpes.xyz` frames, maximum FP64
+changes in energy, force and cell derivative were respectively
+$8.9\,10^{-16}$, $1.7\,10^{-15}$ and $7.6\,10^{-15}$. Only the gain
+columns had nonzero added gradients there (norms 1.81 and 3.08).
+
+On the **fresh trained** EMA and those frames, muting rank 0 or 1
+changed the largest force component by 0.175 or 0.100 eV/Å and the
+largest packet component by 0.0752 or 0.0287. Mixed force and strain
+adjoints (`--force-sites 12`, weights 20 and 100) were checked against
+FP64 central differences with Richardson extrapolation: all 16 shared
+coefficients, the largest-gradient species for each of the 40 columns,
+and ten trunk/packet parameters. Peak error divided by
+$\max(10^{-4},|g_\mathrm{FD}|)$ was $1.97\,10^{-9}$ ordinary and
+$2.03\,10^{-9}$ after setting the first Yb pair to 0.8 Å. The FP32
+added-block relative L2 errors were $1.43\,10^{-6}$ and $1.58\,10^{-6}$.
+Separate STO-40 MD checks, ordinary / 0.8 Å, gave FP64-reference force
+RMSE below $2.37\,10^{-7}$ eV/Å and maximum stress error below
+$1.39\,10^{-8}$ eV/Å³, with all six strains, O(3), graph and eager
+execution checked. These are implementation errors, **not** DFT errors.
+
+Reproduction: `/mnt/homes/zwingel/loup-f3r-screen/start32/plan.json`
+`commands.B0`, replacing the binary with this trainer and appending
+the angular switch. The native probes, `run.py`, `mature.log`,
+`mixed.log`, `contact.log` and `bj{False,True}.log` are under
+`/mnt/homes/zwingel/loup-f3r-kernel/hybrid43/`. `bj/final.loupf`
+SHA256 `5d3b132502cc2c4827e801462d7132e8b44070cb9b6f2efb70ac5073f1b3d072`;
+the zero-gain lift `original-vocab.loupf` is
+`e58c40c89ab3c7b6b7f79c8ac673adcdd2ec84dfd7455aa62ccd4d90c6e0a9dd`.
+
 ### Pre-P14 site interaction (experimental LOUPFV42)
 
 Use `--site-joint 1` on the ordered V35 recipe below, **instead** of

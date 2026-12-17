@@ -196,6 +196,7 @@ struct OrderedGeometry : Geometry {
 #include "message.cuh"
 #include "relay.cuh"
 #include "site_joint.cuh"
+#include "angular.cuh"
 #include "radial.cuh"
 #include "ilmlip_zbl_math.cuh"
 
@@ -284,6 +285,7 @@ struct Potential {
     Device<float> directed;
     Device<char> site;
     Device<site_joint::State<float>> joint;
+    Device<angular::State<float>> angular_state;
     Device<float4> f1, f2, vec;
     Device<ZblPair> core;
     Device<double> energy, forces, W, min_r2;
@@ -297,6 +299,10 @@ struct Potential {
         if(c.site_joint) {
             require(warp_site_enabled && c.valid_site_joint(),"unsupported site joint");
             joint.reserve(N);
+        }
+        if(c.angular_transport) {
+            require(warp_site_enabled && c.valid_angular(),"unsupported angular transport");
+            angular_state.reserve(size_t(N)*angular::K);
         }
         const int offset=site_reverse_offset(c.off.total);
         std::vector<float> p;
@@ -525,6 +531,7 @@ struct Potential {
         relay(std::false_type{});
         pooled<false,float,float>(c,N,species.p,params.p,env.p,nullptr,nullptr,st);
         compact<false,float,float>(c,N,species.p,params.p,env.p,nullptr,nullptr,st);
+        angular_md<false>(c,N,row,col,g1,species.p,params.p,angular_state.p,forces.p,W.p,st);
         // Identity frame indices give one scaled site energy per atom without
         // an FP32 total-energy reduction. The site reverse reads the same ones.
         if (!site.p)
@@ -604,6 +611,7 @@ struct Potential {
             k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,
                                                           ones.p,b.p,wbar.p,grad.p,nullptr);
         else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<true>(st,t,g1,row,col); });
+        angular_md<true>(c,N,row,col,g1,species.p,params.p,angular_state.p,forces.p,W.p,st);
         compact<true,float,float>(c,N,species.p,params.p,env.p,grad.p,nullptr,st);
         pooled<true,float,float>(c,N,species.p,params.p,env.p,grad.p,nullptr,st);
         relay(std::true_type{});
