@@ -1029,6 +1029,21 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+**Directed S1, 17 Dec 2026** (`0b4e41d`, `700dd15`). [Matched
+chemical parity](docs/loup_f/PRETRAINING_LONG.md#directed-radial-shapes-a-gain-at-fixed-update-count):
+three 12-epoch 2.019M fits, 65,536 low replays, V17 → V19 general / rare /
+low 238.29 / 396.29 / 174.12 → 232.74 / 388.81 / 168.53 meV/Å.
+Original-pool Ada 5k measured cost +8.9%; not an A100 clock. V17 already
+showed that early rank gains can disappear after 100 epochs. Input
+normalization (`1399d64`) ~3× faster on 16,779 structures, not per epoch.
+[Matched 1 fs trajectories](docs/loup_f/STABILITY_RESULTS.md#matched-expanded-v19-integrators):
+of 36 starts each, Verlet 6, SY4 18, HFG4 34, MA4 36, 4MN 36 pass.
+Restoring original geometry arithmetic: caching r² alone regresses the
+numeric gate; even FP64 radial polynomials leave contact failures.
+Retain close-contact checks, worst-frame contributions and the full
+force-error masks. Expanded-pool KrF₂ still fails badly.
+
+
 <a id="lf-rank"></a>
 **V17, three paired 12-epoch fits.** [Higher rank without more neighbor work](docs/loup_f/PRETRAINING_LONG.md#higher-rank-without-more-neighbor-work).
 S1 factor rank bound 2 → 8 improves all three full masks for each seed

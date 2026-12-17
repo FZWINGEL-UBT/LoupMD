@@ -23,6 +23,53 @@ DFT forces. Potential energy release is not itself a failure of *total*
 energy conservation, nor does a good total-energy trace validate that
 release against DFT. Do not select easy velocities.
 
+### Matched expanded V19 integrators
+
+Same 36 starts in each row: 3 checkpoints × 6 velocities (45–50) ×
+2 cells. Identical checkpoint, XYZ and executable hashes, physical
+endpoints every 1 fs, 10,000 steps. The peaks are **worst cases** in
+meV/atom, not final errors or fitted slopes.
+
+| Method | Force calls per run | STO pass / peak | Si₁₂O₄ pass / peak |
+|---|---:|---:|---:|
+| [Verlet](verlet30.csv) | 10,001 | 6/18 / 0.02640 | 0/18 / 0.80719 |
+| [SY4](sy430.csv) | 10,013 | 18/18 / 0.00158 | 0/18 / 0.10279 |
+| [HFG4](hfg27low.csv) | 30,001 | 18/18 / 0.00072 | 16/18 / 0.03449 |
+| [MA4](ma430.csv) | 40,001 | 18/18 / 0.00062 | 18/18 / 0.01217 |
+| [4MN](four_mn30.csv) | 50,001 | 18/18 / 0.00055 | 18/18 / 0.00524 |
+
+MA4 uses the fewest force evaluations of the methods that clear this
+panel, but [failed an earlier checkpoint](ma4_unseen.csv). Keep 4MN
+as the numerical reference. Neither result clears single-force deployment.
+The HFG4 row is the second cohort above, not another 36 runs.
+
+### Packed-force precision at fixed weights
+
+Fifteen trained checkpoints, eight tests per checkpoint: STO-40 graph
+and eager, synthetic 0.7/0.8/0.9/1.0 Å contacts, real close MatPES and
+OMat24 frames. Native `--mode check`, including symmetries and
+finite differences, original tolerances; `status=2` counts a miss.
+Validation uses an independent FP64 evaluator and the same rule based
+on the FP32 trainer error for every variant. The trainer uses atomic
+reductions, so an individual numeric tolerance can vary between launches.
+These include deliberately challenging checkpoints, not estimates of a
+failure probability.
+
+| Radial arithmetic | Passes | Median force discrepancy, µeV/Å |
+|---|---:|---:|
+| [Production FP32](rho28.csv), recompute r² from rounded coordinates | 111/120 | 1.559 |
+| [Cache FP64-origin r²](rho28.csv), rounded once to FP32 | 109/120 | 1.479 |
+| [Cached + FP64 basis](rho29.csv), FP32 projections | 115/120 | 1.045 |
+| [Cached + FP64 projections](rho29.csv), FP32 basis | 115/120 | 1.391 |
+| [Cached + both](rho29.csv), outputs still FP32 | 117/120 | 0.854 |
+
+[Twelve other fitted checkpoints](rho29_hold.csv), same tests:
+production → both 88/96 → 94/96. Median force discrepancy drops
+1.450 → 0.841 µeV/Å but mean signed component discrepancy along the
+reference sign moves −0.087 → −0.196 µeV/Å. Two synthetic contact
+stress failures remain. No change to production arithmetic. This is
+neither a timing nor evidence for improved trajectory conservation.
+
 ## Finite-displacement curvature
 
 Atsushi Togo's [PhononDB](https://github.com/atztogo/phonondb), NIMS MDR,
