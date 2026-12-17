@@ -2810,7 +2810,8 @@ __global__ void k_g1_loss_and_seeds(
     double* __restrict__ loss_out,      // [1]
     Dual<Real>* __restrict__ hat_E_out, // [B] Dual(1, lambda_E)
     Real* __restrict__ u_at_out,        // [3 * N] -dL/dF_i
-    Real* __restrict__ U_fr_out)        // [6 * B] dL/dW6_fr (with off-diags halved for symmetric matvec!)
+    Real* __restrict__ U_fr_out,        // [6 * B] dL/dW6_fr (with off-diags halved for symmetric matvec!)
+    int force_sites, Real force_huber)
 {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
     // Frame energies & stresses
@@ -2846,13 +2847,21 @@ __global__ void k_g1_loss_and_seeds(
         int fi = atom_fr[tid];
         if (fr_hasF[fi] && wF > Real(0)) {
             Real wf = fr_w[fi];
-            Real inv3N = Real(1) / Real(3 * fr_n[fi]);
-            for (int d = 0; d < 3; ++d) {
-                Real df = F_pred[3*tid + d] - F_ref[3*tid + d];
-                atomicAdd(loss_out, (double)(wf * wF * inv3N * df * df));
-                // u_i = -dL/dF_i
-                u_at_out[3*tid + d] = -Real(2) * wf * wF * inv3N * df;
+            Real inv3N = Real(1) / (Real(3) * Real(force_sites ? force_sites : fr_n[fi]));
+            Real df[3];
+            for (int d = 0; d < 3; ++d) df[d] = F_pred[3*tid + d] - F_ref[3*tid + d];
+            Real scale = wf * wF * inv3N;
+            if (force_huber > Real(0)) {
+                // Vector pseudo-Huber on site RMS, not three axis-dependent penalties.
+                // Rationalized loss retains the quadratic limit near zero residual.
+                Real sq = df[0]*df[0] + df[1]*df[1] + df[2]*df[2];
+                Real r = sqrt(force_huber*force_huber + sq/Real(3));
+                atomicAdd(loss_out, double(scale * sq * (Real(2)*force_huber/(r + force_huber))));
+                scale *= force_huber / r;
+            } else {
+                for (int d = 0; d < 3; ++d) atomicAdd(loss_out, double(scale * df[d] * df[d]));
             }
+            for (int d = 0; d < 3; ++d) u_at_out[3*tid + d] = -Real(2) * scale * df[d];
         } else {
             u_at_out[3*tid + 0] = u_at_out[3*tid + 1] = u_at_out[3*tid + 2] = Real(0);
         }
@@ -2869,6 +2878,9 @@ public:
     LoupFConfig cfg;
     Vocab vocab;
 
+    // Optimizer-run settings, deliberately not part of the inference checkpoint.
+    int force_sites = 0;
+    Real force_huber = 0;
     Real *d_P = nullptr, *d_ema = nullptr, *d_gP = nullptr;
 
     // Reusable scratch buffers (auto-grown on demand)
@@ -3418,7 +3430,7 @@ public:
             batch.B, batch.N, wE, wF, wS,
             batch.fr_n, batch.fr_hasE, batch.fr_hasF, batch.fr_hasS,
             batch.fr_w, batch.fr_vol, d_E, batch.fr_Eref, d_W6, batch.fr_Sref,
-            batch.atom_fr, d_F, batch.at_Fref, lp, d_hatEd, d_u_at, d_U_fr);
+            batch.atom_fr, d_F, batch.at_Fref, lp, d_hatEd, d_u_at, d_U_fr, force_sites, force_huber);
 
         if (zero_grad) LFG1_CUDA_CHECK(cudaMemsetAsync(d_gP, 0, (size_t)cfg.off.total * sizeof(Real)));
 

@@ -187,6 +187,15 @@ Training: `--epochs N --batch N --eval-every N --lr X --lr-final X --beta1 X --b
 (defaults: epochs 30, batch 4, lr 1e-2→1e-4 cosine+warmup, β=0.995/0.995 SOAP, ema 0.98,
 wE/wF/wS = 1/20/5, seed 42).
 
+`--force-sites N` replaces the force-loss denominator `3 * atoms_in_frame`
+with `3 * N` across all frames. Set N near the mean frame size for a
+comparable force scale. `--force-huber D` applies vector pseudo-Huber to
+the RMS force residual x of each site, in eV/Å:
+`x² → 2 D² (sqrt(1 + (x/D)²) - 1)`. It preserves rotational invariance
+and the small-error Hessian of squared loss. Both default to zero (off).
+Energy, stress, sampling, validation metrics and inference are unchanged.
+Repeat these training options explicitly on resume.
+
 For a large training set, `--eval-every 1 --skip-train-eval` keeps the
 training loss and reports validation for each head every epoch, without a
 second pass over TRAIN. Requires `--valid-head`. `Tr(E=- F=-)` means
