@@ -49,4 +49,11 @@ if [[ ${1:-} == --prepare ]]; then
     exec "${cmd[@]}" --prepare
 fi
 export JAX_PLATFORMS=cuda,cpu
+if [[ -n ${LOUP_F_NVML_TRACE:-} ]]; then
+    # Only the sampler sees the JAX overlay's NVML binding. Never mix
+    # the reference engine's Python environment with another runtime.
+    cmd=("$r/.venv/bin/python" -I -c
+         'import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); sys.argv.pop(0); runpy.run_path(sys.argv[0],run_name="__main__")'
+         "$w/jax" "${script%/*}/benchmark_memory.py" "$LOUP_F_NVML_TRACE" "${cmd[@]}")
+fi
 exec /usr/bin/python3 "$z/loupmd-s140-20261119/gpu_guard.py" "${cmd[@]}" "$@"

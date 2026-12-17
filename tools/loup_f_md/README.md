@@ -102,6 +102,25 @@ Each `nve_clock` line measures synchronized wall time through the last step, inc
 
 At the synchronized warm boundary, each subsequent reporting boundary and the final step, `cudaMemGetInfo` samples **device-wide** free memory. `max_sampled_used_bytes = total_bytes − min_free_bytes` includes driver/context and other processes; it is neither a per-model allocation nor an absolute peak. The executable (`/proc/self/exe`), checkpoint and XYZ IDs use the engine's non-cryptographic file fingerprint. Record SHA-256 separately for archival comparisons. Do not use the local 5060 Ti for timings or VRAM.
 
+For per-process residency set `LOUP_F_NVML_TRACE` to a new absolute
+CSV path before running `benchmark_reference.sh`. Install `nvidia-ml-py`
+in the observer environment. Use the same `benchmark_memory.py` observer
+around native runs. Sample the child PID rather than subtracting two
+device totals. Record both the synchronized MD window and full process,
+which can include model conversion. The 20 ms samples include the CUDA
+context and allocator caches and can miss transient peaks.
+
+[Matched Ada observations](../../docs/loup_f/memory50.csv) use the same
+two STO input hashes across 13 models. At 40 → 5,000 atoms, sampled MD
+maxima in MiB were 168 → 198 for V19, 168 → 200 for V24, 246 → 676 and
+280 → 800 for native MACE-OMAT-0 Small and Medium. Host-stress reference
+paths ranged from 1,048 (GRACE-1L) to 7,544 (GRACE-3L-large) at 5,000;
+DPA4C Mini used 1,352 in MD but 4,904 over the whole process. Different
+libraries, run lengths, reporting cadence and warmup costs: these are
+deployment footprints, **not** per-model tensor sizes, mirrored speed
+trials or limits on feasible problem size. Exact settings, sample counts,
+checkpoint, log and trace hashes are in the CSV.
+
 ## Optional two-stage NVE
 
 `--mode nve` defaults to `--integrator verlet`. Only NVE accepts `--integrator`. To compare the two-stage minimum-norm integrator on exactly the same physical time grid, use:

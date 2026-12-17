@@ -7,6 +7,57 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### STO Relay: separate range, vector transport and the extra hop
+
+These are **specialist** LoupGYM validation errors on the 366-frame STO
+train and 30-frame validation split, not OMat24 results. No test frames
+scored. In the original `tools/pareto/receipt.json`, scalar to polar was
+a clean 60-epoch comparison; best extended-range and three-hop entries
+also changed training duration or cutoffs. Refit all four modes at
+H=32, R=L=5.3 Å, taper 0.85, 580 epochs (212,280 updates), LR 0.0035,
+seeds 42–44. Force RMSE in meV/Å, pooled squared errors of independent
+fits, not prediction averaging. Select minimum EMA validation F within
+each fit; final-epoch column checks sensitivity to that selection.
+
+| updater | transport | selected F | final F | selected stress RMSE (meV/Å³) |
+|---|---|---:|---:|---:|
+| native | local | 36.625 | 36.640 | 0.15980 |
+| native | scalar | 16.425 | 16.440 | 0.08487 |
+| native | polar | 11.465 | 11.476 | 0.05946 |
+| native | conditioned polar | 11.025 | 11.030 | 0.06507 |
+| matched | polar | 11.525 | 11.533 | 0.06146 |
+| matched | conditioned polar | 11.232 | 11.241 | 0.06551 |
+
+[Selection and checks](relay58_selection.csv) · [all validation
+observations](relay58_curves.csv). Native mode 3 changes the parameter
+layout. [Controlled comparison](../../tools/loup_f_gate1/relay_control.py):
+use the same padded optimizer and zero prepass for both, disable modulation
+only for the polar control. Hash-identical initial parameters and identical
+initial predictions per pair. Re-export and check each model with the
+unmodified native evaluator (FP64 mixed, displacement and affine
+derivatives, O(3), FP32 replay). Paired selected force changes −0.440,
+−0.154, −0.292, modest and consistent on this one validation trajectory;
+stress **worse** pooled. No evidence that this replaces a fast Loup-T
+student, or that extending range alone produced the old gain. The 74.53
+ns/atom-step Relay and 19.03 Edge receipts use different MD protocols.
+Carry scalar and polar transport into the matched Loup-F screen, not
+the additional conditioned pass.
+
+### DFT-specific senders: validation is not the low-force gate
+
+V24, shared (`--ordered 1`) versus head-specific (`--ordered 2`) factors,
+seeds 42–44, identical protected 12-epoch draws and centered SOAP. Only
+the development validation low-force subset resolves (129.75 → 125.88
+meV/Å). On the established panels: general 228.28 → 227.89, rare
+377.66 → 376.21, low 167.14 → 166.32. Paired formula intervals for
+all three include zero. Do not fork the production basis by method
+on this evidence; keep the existing DFT heads and their labels distinct.
+
+[Receipts](source54_selection.csv) · [curves](source54_curves.csv) ·
+[slices](source54_force.csv) · [paired errors](source54_paired.csv).
+See [per-process memory](../../tools/loup_f_md/README.md#mirrored-whole-nve-comparison)
+for the separate 13-model, two-size deployment comparison.
+
 ### V24 pressure transfer and prospective acquisition
 
 **Retain broad force + stress replay for pressure, not as a general accuracy fix.**
