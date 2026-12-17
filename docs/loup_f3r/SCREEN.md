@@ -22,7 +22,27 @@ native=(--trainer "$TRAINER" --native "$NATIVE" --md-rev "$MD_REV" --gym-rev "$G
 python3 "$GPU_GUARD" python -B "$screen" pilot "$CACHE" "$OUT/tiny" "${native[@]}"
 ```
 
-`pilot` is a **tiny integration check only**. It verifies both `smoke_only` SHA-256 values before copying unchanged DFT frames. The first eight frames per head train; zero-based MatPES 182/223 and OMat24 58/89 validate. These are disjoint frames with in-vocabulary elements, not a parent-independent generalization test. Each narrow R1–R6 fit uses seed 42, two epochs of 16 presentations, batch 4, microbatch 2, eight optimizer updates. Re-evaluation of the saved EMA uses the four validation frames, not the development panel. The report compares reloaded and trainer E/F/S RMSE; it emits no B0 delta or force decision.
+`pilot` is a **tiny integration check only**. It verifies both `smoke_only` SHA-256 values before copying unchanged DFT frames. The first eight frames per head train; zero-based MatPES 182/223 and OMat24 58/89 validate. These are disjoint frames with in-vocabulary elements, not a parent-independent generalization test. Each narrow R1–R6 fit uses seed 42, two epochs of 16 presentations, batch 4, microbatch 2, eight optimizer updates. The pinned CPU `--draw-only` plan for all arms is `e91bc43e6744fe2f`, `0d979375cb1b0a7b`, with 404 cumulative atom presentations and supervision fingerprint `84c7055b04f29731`. Planned draws alone never count as training.
+
+Re-evaluation of the saved EMA uses the four validation frames, not the development panel. Reloaded and trainer E/F/S RMSE must agree within 0.01 meV/atom, 0.01 meV/Å and 0.0001 meV/Å³ respectively. The pilot emits no B0 delta or force decision.
+
+### Separate tiny V35 control
+
+After `pilot`, run [pilot_b0.py](../../tools/loup_f3r_screen/pilot_b0.py) on the same GPU class and driver. This is **not** `history` and produces no accuracy ranking.
+
+```sh
+python3 "$GPU_GUARD" python -B tools/loup_f3r_screen/pilot_b0.py "$CACHE" "$OUT/tiny" "$OUT/tiny-b0"
+```
+
+The control pins the archived seed-42 V35 P14 training command and both legacy CUDA executables by SHA-256. It replaces only data, exposure and output arguments: identical split bytes and hashes, the same seed, two whole-split shuffles without replay, batch 4, eight updates and terminal EMA. It checks actual draws and atom presentations against the completed pilot. The legacy trainer has no microbatching; capacity, initialization and the two 5.2 Å lists differ. E/F/S cover the same complete validation frames and sites. Gate 1 prints rounded per-head energy and stress; independently reloading the saved EMA must reproduce the terminal metrics. The force CSV is also checked against original labels and atom order. No small-cell or production decision follows.
+
+### Recorded integration checks, not a model comparison
+
+The [six narrow fits](screen_tiny.json) used LoupMD `581485f626` and LoupGYM `59e2f9454c6128362296e5fe74d5e270f525cd96` on an otherwise idle RTX A4000 at launch (coraline, CUDA 13.2, sm_86). **This predates the full-width stress precision fix `d94fbdde23`** and does not qualify that revision. One shared engine object was linked into the trainer, checker and prediction driver. The six initialization checks and 24 trained checks (two heads × synthetic and real geometry) passed. Across the 12 trained head evaluations the largest absolute differences between reload and trainer RMSE were 0.000023 meV/atom, 0.000024 meV/Å and 0.0000016 meV/Å³, rounded up. These are implementation agreement checks, not errors against DFT.
+
+The [separate legacy fit](screen_tiny_b0.json) used the same four split digests, draws, 32 presentations, 404 atom presentations and eight updates. Each B0 list counted 9,824 edges; the F3R list counted 15,256. B0's tiny vocabulary gives 248,742 parameters, not the 721,767 of the historical control. Do not rank these short fits. The six-arm run took 569 s from plan to summary including numerical checks, **not** a training or inference benchmark. To check a new integrated revision repeat `pilot` with freshly rebuilt binaries and a new destination; preserve these earlier receipts.
+
+### Matched development campaign
 
 `full` is a long experiment, not a smoke test. Run once per `SEED` (42, 43, 44) with a shared experiment root. Device class must match that seed's B0 fit. Each invocation runs **all six** reference-width arms into a fresh `seed-N` directory. Only after all three complete, run the CPU `score` command once:
 

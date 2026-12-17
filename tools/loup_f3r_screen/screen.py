@@ -19,6 +19,9 @@ from report import ARMS, BASE, HEADS, MANIFEST, ROOT, SEEDS, sha256
 
 FREEZE = ROOT / 'tools/loup_f3r_data/freeze.py'
 PILOT_VALID = {'matpes': (182, 223), 'omat24': (58, 89)}
+# CPU --draw-only on the byte slices below, before any candidate fit.
+PILOT_DRAWS = ['e91bc43e6744fe2f', '0d979375cb1b0a7b']
+PILOT_SUPERVISION = '84c7055b04f29731'
 POLICY = ['--lr', '.003', '--lr-final', '.0001', '--ema', '.98', '--soap-refresh', '32',
           '--soap-center', '--wE', '1', '--wF', '20', '--wS', '100', '--force-sites', '12']
 
@@ -80,6 +83,8 @@ def audit_training(path, arm, seed, pilot):
     if not pilot:
         freeze('exposure', str(seed), path)
     work, draws = fields(log, 'Work'), fields(log, 'Draw')
+    if pilot and (cfg['supervision'] != PILOT_SUPERVISION or [d['hash'] for d in draws] != PILOT_DRAWS):
+        raise ValueError(f'{path}: wrong pilot labels or draws')
     for i, w, d in zip(range(1, epochs + 1), work, draws, strict=True):
         # Both policies are past the 5% warm-up at every epoch boundary.
         rate = .0001 + .0029 * .5 * (1 + math.cos(math.pi * i / epochs))
@@ -204,7 +209,7 @@ def execute(args):
             [('train', args.trainer), ('md', args.native / 'loup_f3r_md'), ('check', args.native / 'check')]}
     hashes = {key: sha256(Path(path)) for key, path in bins.items()}
     seeds = [SEEDS[0] if pilot else args.seed]
-    gpu = subprocess.check_output(['nvidia-smi', '--query-gpu=name,driver_version,uuid',
+    gpu = subprocess.check_output(['nvidia-smi', '--query-gpu=name,driver_version',
                                    '--format=csv,noheader'], text=True).strip()
     if not pilot and (len(gpu.splitlines()) != 1 or gpu.split(',')[0] != hardware(args.seed)):
         raise ValueError(f'Seed {args.seed} requires the B0 device class: {hardware(args.seed)}')
@@ -228,7 +233,7 @@ def execute(args):
     for arm in ARMS:
         numerical(out, bins['check'], arm, pilot)
 
-    metrics, receipts, exposure, models = {}, {}, {}, {}
+    metrics, receipts, exposure, models, reload_delta = {}, {}, {}, {}, {}
     checkpoints = set()
     for seed in seeds:
         for arm in ARMS:
@@ -255,14 +260,18 @@ def execute(args):
                 numerical(folder, bins['check'], arm, pilot, h)
                 numerical(folder, bins['check'], arm, pilot, h, xyz[h])
             scores = {}
+            if pilot:
+                reload_delta[arm] = {}
             for h in HEADS:
                 run(folder, predict[h], f'{h}.csv')
                 if pilot:
                     scores[h] = report.pilot_scores(folder, h, frames[h])
                     final, = [r for r in fields(log, 'Valid') if r['epoch'] == '2' and r['head'] == h]
                     # Same tiny split through two independent consumers of the EMA.
+                    delta = {k: scores[h][k] - float(final[k]) for k in 'EFS'}
+                    reload_delta[arm][h] = delta
                     for k, tol in [('E', .01), ('F', .01), ('S', .0001)]:
-                        if abs(scores[h][k] - float(final[k])) > tol:
+                        if abs(delta[k]) > tol:
                             raise ValueError(f'{folder}: reloaded EMA disagrees on {h} {k}')
             receipts[folder.name] = digests(folder)
             if receipts[folder.name]['final.f3r'] != checkpoint:
@@ -273,10 +282,17 @@ def execute(args):
             or {h: sha256(x) for h, x in xyz.items()} != plan['evaluation']
             or any(digests(out / name) != items for name, items in receipts.items())):
         raise ValueError('Native binary, evaluation input or fit changed during experiment')
-    save(out / 'receipts.json', dict(inputs=digests(out), fits=receipts))
+    inputs = digests(out)
+    save(out / 'receipts.json', dict(inputs=inputs, fits=receipts))
     result = dict(plan=plan, receipts_sha256=sha256(out / 'receipts.json'), exposure=exposure, models=models)
     if pilot:
         result['tiny_validation_RMSE_milli'] = metrics
+        result['reloaded_minus_trainer_milli'] = reload_delta
+        result['final_ema_sha256'] = {name: proof['final.f3r'] for name, proof in receipts.items()}
+        result['numerical_pass_sha256'] = {
+            **{name: sha for name, sha in inputs.items() if name.startswith('smoke-') and name.endswith('.log')},
+            **{f'{fit}/{name}': sha for fit, proof in receipts.items() for name, sha in proof.items()
+               if name.startswith('check-') and name.endswith('.log')}}
     return result
 
 

@@ -1,0 +1,74 @@
+{
+  "mode": "tiny-B0-integration-only",
+  "model": "V35 P14",
+  "seed": 42,
+  "host": "coraline",
+  "gpu": "NVIDIA RTX A4000, 595.99.02",
+  "archived_command_sha256": "4f223d85f5d8890b9cd3d402353a549ac22b8fc4ccf56051aa2eea7a0ff7feab",
+  "binaries_sha256": {
+    "loup_f_train": "e3546f106c1057c5b2c269c09d669d0bb7c9784edc7ba3c8424bd623dfec46c0",
+    "loup_f_forces": "9c4c3e8f98aff546379ccdf5d9f92bd1c4b0de703f091f7e982e37828404365c"
+  },
+  "split": {
+    "train-matpes.xyz": "314aee52c09cd3de9d038913941d086057b350d57302de24ee4c290191268a46",
+    "train-omat24.xyz": "16a73616091a6b3b4994351cd874e32703caf67ed3e2fb45bb2809fe9f387a2c",
+    "valid-matpes.xyz": "75bd5f6dbbcc6bf20811c6eeaa8f73c1944f98d69dadc47e554219a2dd5a6a42",
+    "valid-omat24.xyz": "39def6fe2b2a664033104f4d560ba611a14b2c24ff51b2e7f82cfb615b005d0c"
+  },
+  "paired_pilot_sha256": "2e32f4ac78e32f5e13395670bdcb8b815b22899a589cea0f90b09e8756efad5a",
+  "draws": [
+    "e91bc43e6744fe2f",
+    "0d979375cb1b0a7b"
+  ],
+  "work": [
+    {
+      "epoch": "1",
+      "updates": "4",
+      "structures": "16",
+      "atoms": "202",
+      "s1_edges": "4912",
+      "s2_edges": "4912",
+      "tail_edges": "0",
+      "train_s": "0.007706"
+    },
+    {
+      "epoch": "2",
+      "updates": "8",
+      "structures": "32",
+      "atoms": "404",
+      "s1_edges": "9824",
+      "s2_edges": "9824",
+      "tail_edges": "0",
+      "train_s": "0.011248"
+    }
+  ],
+  "final_ema_sha256": "91daed5651b620da7fb861ed5ee3f249cf68fa83e0749ab7b5aeedb1a30aa3f1",
+  "validation_RMSE_milli": {
+    "matpes": {
+      "E": 2275.72,
+      "F": 1234.28,
+      "S": 12.254,
+      "F_csv": 1234.282219339963
+    },
+    "omat24": {
+      "E": 4529.03,
+      "F": 2392.96,
+      "S": 71.208,
+      "F_csv": 2392.9551339632217
+    }
+  },
+  "evidence": {
+    "commands.json": "f0c29084751eab78d40b456d22c6755facce4133c747dea0f63cf2f2b24faf3a",
+    "final.loupf": "91daed5651b620da7fb861ed5ee3f249cf68fa83e0749ab7b5aeedb1a30aa3f1",
+    "matpes.csv": "8fc94c7ed972c51901d74811a75ced16fbd2c56f93dfc132811f0b3fa98dd5a1",
+    "matpes.csv.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "omat24.csv": "9d998abc802dc7531718cbbd412a20d68cc0ad330410ad5baab120c31e2dca90",
+    "omat24.csv.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "reload.log": "7e30531adbe5c78393b6cf9c066a2f235a852bc99c0362de4ddd381506ab4ccb",
+    "reload.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "train.log": "d4c510ab88f6beb9a1172408fbea9928849b508c43b1fc9bb41464fe8a16a4b4",
+    "train.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "differences": "5.2 A lists; no microbatch; not capacity matched; E/F/S from rounded native reload",
+  "qualification": "none; not an accuracy comparison or rank"
+}

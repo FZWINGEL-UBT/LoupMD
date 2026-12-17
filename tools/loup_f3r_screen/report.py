@@ -91,7 +91,7 @@ def properties(path, frames):
                 S=1000 * np.sqrt(np.mean((data[:, 3:] - stress) ** 2)))
 
 
-def pilot_scores(folder, head, frames):
+def pilot_force(folder, head, frames):
     # The pilot validation split has no development masks. Reuse the identical
     # atom/label/order checks, but never mix these errors into paired.csv.
     from types import SimpleNamespace
@@ -100,8 +100,11 @@ def pilot_scores(folder, head, frames):
                             z=np.concatenate([a.numbers for a in frames]),
                             ref=np.concatenate([a.get_forces(apply_constraint=False) for a in frames]))
     pred = paired.load(folder / f'{head}.csv', panel)
-    return dict(**properties(folder / f'{head}_frames.csv', frames),
-                F=1000 * np.sqrt(np.mean((pred - panel.ref) ** 2)))
+    return 1000 * np.sqrt(np.mean((pred - panel.ref) ** 2))
+
+
+def pilot_scores(folder, head, frames):
+    return dict(**properties(folder / f'{head}_frames.csv', frames), F=pilot_force(folder, head, frames))
 
 
 def trends(candidate, control):

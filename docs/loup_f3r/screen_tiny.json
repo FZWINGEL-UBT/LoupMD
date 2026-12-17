@@ -1,0 +1,328 @@
+{
+  "plan": {
+    "mode": "pilot",
+    "protocol": "tiny-smoke-only",
+    "manifest": "389cb90b806e25d64a7e8ee8ac1dc44c256a8b30eaedbd546ee454cafd57f3ff",
+    "md_rev": "581485f626",
+    "gym_rev": "59e2f9454c6128362296e5fe74d5e270f525cd96",
+    "host": "coraline",
+    "gpu": "NVIDIA RTX A4000, 595.99.02",
+    "precision": "fp32",
+    "tools": {
+      "train": "/mnt/homes/zwingel/loup-f3r-screen/compare1/LoupGYM-F3R/src/train/f3r/build/f3r_train",
+      "md": "/mnt/homes/zwingel/loup-f3r-screen/compare1/LoupMD-F3R/build/loup_f3r_md/sm_86/loup_f3r_md",
+      "check": "/mnt/homes/zwingel/loup-f3r-screen/compare1/LoupMD-F3R/build/loup_f3r_md/sm_86/check"
+    },
+    "binaries_sha256": {
+      "train": "6c2c72ef907490becf5924aecfeffae191d7f9db4034dcc312cd7a9f5b12ffc9",
+      "md": "17cb5e5344da69ce2756a62615c627275d197b4565b92f438482cad01ebc21a9",
+      "check": "783d7c4bf400934cce30175da48664fd43aa7849647c9fb3486ea653fd2d5ee1"
+    },
+    "python": "3.12.12",
+    "numpy": "2.2.6",
+    "ase": "3.29.0",
+    "arms": [
+      "R1",
+      "R2",
+      "R3",
+      "R4",
+      "R5",
+      "R6"
+    ],
+    "seeds": [
+      42
+    ],
+    "inputs": [
+      "--train-head",
+      "matpes=/mnt/homes/zwingel/loup-f3r-screen/tiny1/train-matpes.xyz",
+      "--train-head",
+      "omat24=/mnt/homes/zwingel/loup-f3r-screen/tiny1/train-omat24.xyz",
+      "--valid-head",
+      "matpes=/mnt/homes/zwingel/loup-f3r-screen/tiny1/valid-matpes.xyz",
+      "--valid-head",
+      "omat24=/mnt/homes/zwingel/loup-f3r-screen/tiny1/valid-omat24.xyz",
+      "--batch",
+      "4",
+      "--epoch-samples",
+      "16",
+      "--epochs",
+      "2"
+    ],
+    "evaluation": {
+      "matpes": "75bd5f6dbbcc6bf20811c6eeaa8f73c1944f98d69dadc47e554219a2dd5a6a42",
+      "omat24": "39def6fe2b2a664033104f4d560ba611a14b2c24ff51b2e7f82cfb615b005d0c"
+    },
+    "split": {
+      "train-matpes.xyz": "314aee52c09cd3de9d038913941d086057b350d57302de24ee4c290191268a46",
+      "train-omat24.xyz": "16a73616091a6b3b4994351cd874e32703caf67ed3e2fb45bb2809fe9f387a2c",
+      "valid-matpes.xyz": "75bd5f6dbbcc6bf20811c6eeaa8f73c1944f98d69dadc47e554219a2dd5a6a42",
+      "valid-omat24.xyz": "39def6fe2b2a664033104f4d560ba611a14b2c24ff51b2e7f82cfb615b005d0c"
+    }
+  },
+  "receipts_sha256": "c0d887a3334782adbac60f122c20a2379e88651d9f6082967b4ccc25777a5def",
+  "exposure": {
+    "42": {
+      "supervision": "84c7055b04f29731",
+      "draws": [
+        "e91bc43e6744fe2f",
+        "0d979375cb1b0a7b"
+      ],
+      "work": [
+        {
+          "updates": 4,
+          "structures": 16,
+          "atoms": 202,
+          "edges": 7628
+        },
+        {
+          "updates": 8,
+          "structures": 32,
+          "atoms": 404,
+          "edges": 15256
+        }
+      ]
+    }
+  },
+  "models": {
+    "R1": {
+      "species": "30",
+      "heads": "2",
+      "params": "15124",
+      "max_atoms": "64",
+      "max_edges": "4096",
+      "recipe": "eae9aa8eaf2e6e8b"
+    },
+    "R2": {
+      "species": "30",
+      "heads": "2",
+      "params": "15454",
+      "max_atoms": "64",
+      "max_edges": "4096",
+      "recipe": "76d25eca4af8ec6d"
+    },
+    "R3": {
+      "species": "30",
+      "heads": "2",
+      "params": "16882",
+      "max_atoms": "64",
+      "max_edges": "4096",
+      "recipe": "f02b43df90120630"
+    },
+    "R4": {
+      "species": "30",
+      "heads": "2",
+      "params": "17974",
+      "max_atoms": "64",
+      "max_edges": "4096",
+      "recipe": "039539748a8b88a2"
+    },
+    "R5": {
+      "species": "30",
+      "heads": "2",
+      "params": "18628",
+      "max_atoms": "64",
+      "max_edges": "4096",
+      "recipe": "23df3703d391e590"
+    },
+    "R6": {
+      "species": "30",
+      "heads": "2",
+      "params": "19648",
+      "max_atoms": "64",
+      "max_edges": "4096",
+      "recipe": "96a108f04c8c602a"
+    }
+  },
+  "tiny_validation_RMSE_milli": {
+    "R1": {
+      "matpes": {
+        "E": 2591.1997869349343,
+        "S": 12.498830287363495,
+        "F": 1135.5167108023038
+      },
+      "omat24": {
+        "E": 5798.045314416668,
+        "S": 92.82363128803124,
+        "F": 2411.478546783062
+      }
+    },
+    "R2": {
+      "matpes": {
+        "E": 2408.618455139872,
+        "S": 10.483736595557712,
+        "F": 1114.5271570895413
+      },
+      "omat24": {
+        "E": 5765.662425177026,
+        "S": 92.8310342773577,
+        "F": 2402.6109397841155
+      }
+    },
+    "R3": {
+      "matpes": {
+        "E": 2397.6884161925004,
+        "S": 10.508523096332063,
+        "F": 1122.1229377033303
+      },
+      "omat24": {
+        "E": 5763.7564602391685,
+        "S": 92.56000419554903,
+        "F": 2404.005832194433
+      }
+    },
+    "R4": {
+      "matpes": {
+        "E": 2403.1280428157856,
+        "S": 10.585407768414873,
+        "F": 1126.9070206183624
+      },
+      "omat24": {
+        "E": 5787.946693176019,
+        "S": 92.85397302672216,
+        "F": 2407.1437810864977
+      }
+    },
+    "R5": {
+      "matpes": {
+        "E": 2372.964262963182,
+        "S": 9.409082030983795,
+        "F": 1112.2542895813317
+      },
+      "omat24": {
+        "E": 5733.633280231474,
+        "S": 91.83521191784818,
+        "F": 2413.4542157780324
+      }
+    },
+    "R6": {
+      "matpes": {
+        "E": 2361.865662269756,
+        "S": 9.458488258759449,
+        "F": 1118.0138503941287
+      },
+      "omat24": {
+        "E": 5743.465661518851,
+        "S": 91.92888181438117,
+        "F": 2414.132766514124
+      }
+    }
+  },
+  "reloaded_minus_trainer_milli": {
+    "R1": {
+      "matpes": {
+        "E": -1.3065065559203504e-05,
+        "F": -9.197696272167377e-06,
+        "S": 5.873634947306527e-07
+      },
+      "omat24": {
+        "E": 4.416667252371553e-06,
+        "F": -3.2169377846003044e-06,
+        "S": -1.311968759409865e-06
+      }
+    },
+    "R2": {
+      "matpes": {
+        "E": 1.5139871720748488e-05,
+        "F": 1.7089541415771237e-05,
+        "S": 1.095557712105233e-06
+      },
+      "omat24": {
+        "E": 5.177026650926564e-06,
+        "F": 1.978411546588177e-05,
+        "S": -8.226422920643017e-07
+      }
+    },
+    "R3": {
+      "matpes": {
+        "E": -3.807499524555169e-06,
+        "F": -2.296669663337525e-06,
+        "S": -4.036679381869135e-07
+      },
+      "omat24": {
+        "E": 2.3916891223052517e-07,
+        "F": 2.2194432858668733e-05,
+        "S": -4.044509722689327e-07
+      }
+    },
+    "R4": {
+      "matpes": {
+        "E": 1.2815785794373369e-05,
+        "F": -9.38163771024847e-06,
+        "S": -2.315851261869284e-07
+      },
+      "omat24": {
+        "E": -1.6823981241032016e-05,
+        "F": -8.913502369978232e-06,
+        "S": -1.5732778422261617e-06
+      }
+    },
+    "R5": {
+      "matpes": {
+        "E": 2.963181941595394e-06,
+        "F": -4.186683781881584e-07,
+        "S": -1.2290162043626651e-06
+      },
+      "omat24": {
+        "E": 2.3147367755882442e-07,
+        "F": -4.221967628836865e-06,
+        "S": 1.1784818809701392e-07
+      }
+    },
+    "R6": {
+      "matpes": {
+        "E": 2.2269755845627515e-05,
+        "F": -9.60587135523383e-06,
+        "S": -2.312405520399352e-07
+      },
+      "omat24": {
+        "E": -1.8481148799764924e-05,
+        "F": -2.3485876226914115e-05,
+        "S": 4.1438117648340267e-07
+      }
+    }
+  },
+  "final_ema_sha256": {
+    "R1-42": "68126690585c98947f105ae5d3d6893b425e450ce465c658656ff704237b6503",
+    "R2-42": "807c7958493da625a1bb77a16f7d898daa89f0cacb393981eb70dd720c49e11c",
+    "R3-42": "246c42625b0d7f84cbb07558ce131b221d77e377ff15223c1b8f02e0f998e25a",
+    "R4-42": "69ef211d61092ed0d4e8ff3dae84a6c18349d3e3e0cf6c0c076ad00266e5fd28",
+    "R5-42": "047bf02225c9e93de7c2fe174586462e9431d4b6ceeb3e3b3fb7f47027297959",
+    "R6-42": "d1e72a630246b0a48d79b6955efd69389ffe620b43d48009ea6d0c08a7b7f8d7"
+  },
+  "numerical_pass_sha256": {
+    "smoke-R1.log": "3b4b1cfdfc133fd786230ec4c53199c4549d29127058c28b6b6c8007e6c4254d",
+    "smoke-R2.log": "623a407fc95a8d7a22d03ff7177e17b6d377a76a1c8981115c9d6a393f7f0f75",
+    "smoke-R3.log": "828ae8c4308536ace301db5ac9864796eb073e36cb89e5a6a24aad495f9ca719",
+    "smoke-R4.log": "6b7ae4e968ee9d146783f223511d7f1f97c653484816e8cc68a199992f659b6f",
+    "smoke-R5.log": "dde9367272edf7b5a14ba09f8befcac6759f33c161a4c13a1536207ad7c0cd75",
+    "smoke-R6.log": "72e5bdfba18de992043cbe660488aabc03225c836d9f8ebd773083e64b248e55",
+    "R1-42/check-matpes-geometry.log": "7d2994c88bd451e5769b3669d088af1778e02eb2657e84916a65779d6603d7e7",
+    "R1-42/check-matpes-synthetic.log": "47f8c92283756ceaf52eccc5899e0c2fd4e5b5262a5d81608d13e140d4f2ca40",
+    "R1-42/check-omat24-geometry.log": "ef895e69f5d951dbe7d0fb1038c55a7b8fcbc5a5346afba5c4d6dad3ffa5e098",
+    "R1-42/check-omat24-synthetic.log": "56ba98d767cba0396d5dd97040629e1168974758057cf8cacedcaca52a0a357a",
+    "R2-42/check-matpes-geometry.log": "b544a3b5d018bc28f435773e866f9d0ebbbe1333cf99e74e13fb32a7697e1800",
+    "R2-42/check-matpes-synthetic.log": "ea9a34b44e34b4ac3685cabf671e536c325436e2fa5288f294f818cdc979a47f",
+    "R2-42/check-omat24-geometry.log": "5ba7a56fc0a99d8a0bbcbbd5cad87671de6b45ec07766a27b7dd6eab22430311",
+    "R2-42/check-omat24-synthetic.log": "54d7c846e89edc15fcbe271d335bd0c2ddb1831e55d7a598a448bed93e8f6881",
+    "R3-42/check-matpes-geometry.log": "06655fe2928473c5ed591ed8a8fb2aac358ab727e2e5e3ed780d84b579fa5964",
+    "R3-42/check-matpes-synthetic.log": "81630a7ed9973272737095ff0c68f47869a291e79fddd584a91b10b9d44f4842",
+    "R3-42/check-omat24-geometry.log": "070eab7844779bce380fe4d8a1f4ad9c9dba590d215b368dad2a701f8d6fbbd5",
+    "R3-42/check-omat24-synthetic.log": "c5f8c927d0134f3ad68fa3e91b73c91ffda4dbd8e9327df91434593660c9e301",
+    "R4-42/check-matpes-geometry.log": "e1cb01be2b5888d2f0c396446f2f0df6c912cc03f622696e05f30daf8e3369b5",
+    "R4-42/check-matpes-synthetic.log": "dd55de3320cd84a9464cd582ba269f61096e5ccbb479712c7db365768e978dd1",
+    "R4-42/check-omat24-geometry.log": "67ceb927d654c7e6778e2d0922b8dba926014a093c63747a8792ef0d90082693",
+    "R4-42/check-omat24-synthetic.log": "0b446d2ca530eb321cae03b9e6c68e9d00f35c8b29124370d2e462ca7c507b1f",
+    "R5-42/check-matpes-geometry.log": "a00d25a2454880f41bcfbb40526e693b5d0a80a4c8b54dacec4a85f90a270bbb",
+    "R5-42/check-matpes-synthetic.log": "33a236361f52f15c58f7c0bdda431958123b7e1dad353e19cf1b3a9d50b17fb2",
+    "R5-42/check-omat24-geometry.log": "63d8926a002fa8e7e9f4dd32b18e100c9342496974562e9d714b40b587662eff",
+    "R5-42/check-omat24-synthetic.log": "5368be3bbc72f479263476e691ebd841d9552173fd0773aaed0e5d074da480f9",
+    "R6-42/check-matpes-geometry.log": "5e269f35dbb984db450080bd9cfaca75955f9da9569fc43a2931079c4588c118",
+    "R6-42/check-matpes-synthetic.log": "9890d491de60681eb7137ad7eca3241059888350a5583e816fe13f7b56f49915",
+    "R6-42/check-omat24-geometry.log": "44d6714a5ad17666ba30532374f4391454013cf029f8e6408b39250eea25cbb9",
+    "R6-42/check-omat24-synthetic.log": "227882182ecdeb9bab2ff413723079d46fa7dc61c24b149d1bb98684974657cd"
+  },
+  "mode": "pilot",
+  "research_qualification": "not established",
+  "small_cell_physics": "not assessed",
+  "production_qualification": "not assessed"
+}
