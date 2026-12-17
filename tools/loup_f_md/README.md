@@ -89,6 +89,18 @@ At the synchronized warm boundary, each subsequent reporting boundary and the fi
 
 For physical step `h`, the kick-first palindrome is `K(λh) D(h/2) K((1−2λ)h) D(h/2) K(λh)`, where `K` changes velocity by force divided by mass times duration, and `D` advances position at fixed velocity. `λ = 0.1931833275037836`. See [Omelyan, Mryglod & Folk, Phys. Rev. E **65**, 056706 (2002)](https://doi.org/10.1103/PhysRevE.65.056706), [Eqs. (13) and (16)](https://arxiv.org/abs/cond-mat/0110438). This symmetric second-order splitting is not two half-sized Verlet steps. It needs **two new full force evaluations per step** (20,001 including initialization here), checking the neighbor list after both drifts. `min_A` includes both stages, while PE, KE and all energy statistics use only full-step states after the final kick. No energy correction is applied. `2mn_peak10ps` uses the same threshold below, but **cannot pass the required Verlet gate** (`verlet_gate10ps=NOT_RUN`).
 
+## Experimental shifted-force NVE
+
+`--mode nve --integrator hfg4` is a **three-force** reversible fourth-order
+experiment ([Hessian-free force-gradient integrators, Eq. 24](https://arxiv.org/html/2403.10370v2#S3.E24)).
+Use endpoint kicks of duration `h/6`, two drifts of `h/2`, and a central
+kick of `2h/3` evaluated at `q_mid + h² F(q_mid)/(24 m)`. The unshifted
+midpoint is restored before the second drift. Minimum separation and skin
+checks include the displaced probe; PE, KE and saved trajectories use
+physical endpoints. At 1 fs this costs 30,001 forces over 10 ps including
+initialization. It is **not symplectic**: a passing `hfg4_peak10ps` is not
+a Verlet pass or evidence against long-time drift.
+
 ## Experimental single-force NVE after startup
 
 `--mode nve --integrator sy4` tests a symmetric fourth-order **multistep** method. It does not change the timestep, energy, forces, masses or temperature initialization. It advances the positions differently from Verlet. It uses three physical steps of 4MN to start, then **one full new force per step**: 10,013 calls including initialization for 10 ps at 1 fs. All three startup steps count toward the peak. The skin is checked at every force evaluation. Only the startup uses internal stages.

@@ -97,12 +97,13 @@ int main() try {
     // Two half-sized standard Verlet steps would give about 1/4 of this
     // oscillator's Verlet energy excursion; 2MN must do materially better.
     require(a.peak<0.1*vv.peak,"unexpected oscillator energy error");
-    for (const Split* split:{&ma4,&vefrl}) {
-        const Errors coarse=trajectory(*split,24,4), fine=trajectory(*split,48,4);
+    for (const Split* split:{&ma4,&vefrl,&hfg4}) {
+        const int fresh=split==&hfg4 ? 3 : 4;
+        const Errors coarse=trajectory(*split,24,fresh), fine=trajectory(*split,48,fresh);
         const double state_ratio=coarse.state/fine.state, peak_ratio=coarse.peak/fine.peak;
         std::printf("%s state_order=%.5g peak_order=%.5g\n",split->name,std::log2(state_ratio),std::log2(peak_ratio));
-        require(state_ratio>15.5 && state_ratio<16.5,"expected fourth-order four-force trajectory");
-        require(peak_ratio>15.5 && peak_ratio<16.5 && coarse.peak<a.peak,"unexpected four-force physical energy error");
+        require(state_ratio>15.5 && state_ratio<16.5,"expected fourth-order trajectory");
+        require(peak_ratio>15.5 && peak_ratio<16.5 && coarse.peak<a.peak,"unexpected fourth-order physical energy error");
     }
     const Errors e=trajectory(four_mn,48,5,&sy4), f=trajectory(four_mn,96,5,&sy4);
     require(e.state/f.state>14 && e.state/f.state<18,"unexpected SY4 trajectory order");

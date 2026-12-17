@@ -18,12 +18,18 @@ struct Split {
     int stages;
     double kick[5],drift[5];
     bool endpoint_kick=true;
+    bool midpoint_probe=false;
+    int fresh() const { return stages+int(midpoint_probe); }
 };
 constexpr Split verlet={"verlet",1,{0.5},{1}};
 // Omelyan, Mryglod & Folk, Phys. Rev. E 65, 056706 (2002),
 // doi:10.1103/PhysRevE.65.056706, Eqs. (13), (16) (kick-first form).
 constexpr double lambda_2mn=0.1931833275037836;
 constexpr Split two_mn={"2mn",2,{lambda_2mn,1-2*lambda_2mn},{0.5,0.5}};
+
+// Hessian-free force-gradient integrators, arXiv:2403.10370v2, Eq. (24).
+// Reversible, NOT symplectic: check secular drift as well as peak error.
+constexpr Split hfg4={"hfg4",2,{1./6,2./3},{0.5,0.5},true,true};
 
 // McLachlan & Atela, Nonlinearity 5, 541 (1992), doi:10.1088/0951-7715/5/2/011.
 // Quadratic kinetic energy; b = kick, a = drift as in arXiv:0711.3466, Eq. (7).
@@ -78,10 +84,12 @@ struct Result {
 struct Kicks {
     const Split& scheme;
     Device<double> coeff[5];
+    Device<double> midpoint;
 
     // The fused kernel kicks for half the drift length. Scale only its
     // acceleration coefficients, never the masses used for physical KE.
     Kicks(const Split& s,const std::vector<double>& mass,std::vector<double>& inv_mass):scheme(s) {
+        if (s.midpoint_probe) midpoint.reserve(3*mass.size());
         for (int j=0;j<s.stages;++j) {
             if (s.stages>1) {
                 const double scale=2*s.kick[j]/s.drift[j];
@@ -91,6 +99,22 @@ struct Kicks {
         }
     }
 };
+
+// Shift only the force evaluation, not the physical drift. A probe can
+// expire the neighbor list even when the two physical endpoints do not.
+__global__ void probe_midpoint(int n,double scale,const double* coeff,const double* forces,
+                               const double* ref,double* pos,double* saved,double limit2,int* rebuild) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=n) return;
+    double d2=0;
+    for (int k=3*i;k<3*i+3;++k) {
+        saved[k]=pos[k];
+        pos[k]+=scale*coeff[i]*forces[k];
+        double d=pos[k]-ref[k];
+        d2+=d*d;
+    }
+    if (d2>limit2) atomicExch(rebuild,1);
+}
 
 struct NveState {
     int n, blocks;
@@ -111,6 +135,16 @@ struct NveState {
             loup::nve_first_half_skin_zero_kernel<<<blocks,128,0,stream>>>(n,dt*s.drift[j],half_skin,forces,
                 energy,virial,kicks.coeff[j].p,ref,pos,vel,nullptr,disp,rebuild,nullptr);
             refresh(j+1<s.stages ? j+1 : 0); // 1-based internal stage, or 0 at endpoint
+            if (s.midpoint_probe && j==0) {
+                // q* = q_mid + h² M⁻¹ F(q_mid)/24. Undo the kick scaling
+                // of coeff[0] so that this uses the actual inverse mass.
+                double scale=dt*dt/24*(s.drift[0]/(2*s.kick[0]));
+                probe_midpoint<<<blocks,128,0,stream>>>(n,scale,kicks.coeff[0].p,forces,ref,pos,
+                                                        kicks.midpoint.p,half_skin*half_skin,rebuild);
+                refresh(2);
+                CUDA_CHECK_THROW(cudaMemcpyAsync(pos,kicks.midpoint.p,3*n*sizeof(double),
+                                                 cudaMemcpyDeviceToDevice,stream));
+            }
         }
         if (s.endpoint_kick)
             loup::nve_second_half_kernel<<<blocks,128,0,stream>>>(n,dt*s.drift[0],forces,
@@ -480,7 +514,7 @@ public:
                 method->name,opt.dt,warm,1LL+steps+(four_mn.stages-1LL)*warm);
         } else if (split.stages>1)
             std::printf("integrator=%s dt_fs=%.12g fresh_forces_per_step=%d initial_forces=1 min_stages=%s total_forces=%lld\n",
-                split.name,opt.dt,split.stages,split.stages==2?"midpoint+endpoint":"all",1LL+1LL*steps*split.stages);
+                split.name,opt.dt,split.fresh(),split.fresh()==2?"midpoint+endpoint":"all",1LL+1LL*steps*split.fresh());
         NveState nve{n,blocks,st,nl.skin/2,model.forces.p,model.energy.p,model.W.p,nl.ref.p,
                      pos.p,vel.p,disp.p,nl.rebuild.p};
         auto refresh=[&](int stage) {
