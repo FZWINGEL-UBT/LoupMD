@@ -141,6 +141,17 @@ transfer broadcasts its shared sender; V12 transfer uses exact names or
 `--init-head dst=src` for the sender as well as the readout. Collapsing
 V12 to a shared sender is not supported.
 
+`--chemical-mix 1` (LOUPFV14) gives each S1 mixing coefficient a
+symmetric matrix over pairs of elements. For channel `r` and basis `b`,
+use `M[r,b] + A[i,r,b] B[j,r,b] + A[j,r,b] B[i,r,b]` before contracting
+the pair gates and basis. This changes function shape, not just amplitude.
+Use S1-B Reg1, K4–6, local or switched P14 as below, optionally ordered.
+MD folds these into the same active pair coefficients. FP32 training
+builds one table per primal evaluation and reuses it through the mixed
+derivative. FP64 contracts the full expression per edge. Transfer maps
+both factors by element; from older checkpoints B starts at zero for
+inherited species. Freezing S1 also freezes A and B.
+
 `--refine 1` (LOUPFV10) updates the first four projected vector and
 quadrupole channels before the invariant readout. Use shared S1-B Reg1,
 `--k2 4` or `5`, with `--p-dim 0 --sw-mode 0` for a local fit or

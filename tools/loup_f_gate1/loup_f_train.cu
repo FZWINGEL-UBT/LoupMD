@@ -447,6 +447,7 @@ struct GradCheckCase {
     int ordered = 0;
     bool site_loss = false;
     bool robust_pressure = false;
+    bool chemical_mix = false;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -494,7 +495,9 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     bool ok = fast.use_site_warp() == expect_warp && b32.E1 % 32 && b32.E2 % 32;
     // Require both full and partial warps of the active second stage.
     // 0x70 belongs to B2P (scalar rows and fast pair dispatch) only.
-    if (cfg.s1_kind == 1) ok &= paths == (!cfg.p_dim ? 0xfu : cfg.radial_bank() ? 0x18fu : 0x7fu);
+    // Compiled S1 accumulates per-pair adjoints, not shared 8/16-wide rows.
+    if (cfg.chemical_mix) ok &= paths == (!cfg.p_dim ? 0x600u : 0x67cu);
+    else if (cfg.s1_kind == 1) ok &= paths == (!cfg.p_dim ? 0xfu : cfg.radial_bank() ? 0x18fu : 0x7fu);
     if (expect_warp) ok &= c.D_in1 == (c.extra_gaunt ? 64 : k2 == 4 ? 50 : 55);
     std::printf("[FP32 Reg1 P%d] kind=%d k2=%d K1=%d warp=%d E1=%d E2=%d paths=0x%x relL2",
                 cfg.p_dim,cfg.s1_kind, k2, c.K1, int(fast.use_site_warp()), b32.E1, b32.E2, paths);
@@ -516,6 +519,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     if (c.p_dim) compare("W_xv", o.W_xv, c.S * 2 * c.K1);
     if (c.refine) compare("refine", c.refine_offset(0), c.S*8);
     if (c.ordered) compare("ordered", c.order_offset(0), c.order_size());
+    if (c.chemical_mix) compare("chemical_mix",c.mix_offset(0),2*c.S*c.mix_size());
     compare("W1", o.W1, c.D_in1 * c.w1_width());
     const int shared = c.H1-c.private_width;
     compare("last-W1", o.W1+(c.D_in1-1)*shared, shared);
@@ -645,6 +649,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     if (tc.extra_gaunt) { cfg.extra_gaunt=1; cfg.k2=5; }
     if (tc.refine) { cfg.refine=1; cfg.k2=5; }
     if (tc.ordered) { cfg.ordered=tc.ordered; cfg.k2=5; }
+    if (tc.chemical_mix) { cfg.chemical_mix=1; cfg.k2=5; }
     if (tc.expert_width > 16) cfg.H_exp = tc.expert_width;
     if (tc.private_width) { cfg.H1=64; cfg.private_width=tc.private_width; }
     if (tc.overlap_bank) {
@@ -855,6 +860,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     groups.push_back({"ez", O.ez, C.S * C.CG});
     if (C.refine) groups.push_back({"refine", C.refine_offset(0), C.S*8});
     if (C.ordered) groups.push_back({"ordered", C.order_offset(0), C.order_size()});
+    if (C.chemical_mix) groups.push_back({"chemical_mix",C.mix_offset(0),2*C.S*C.mix_size()});
     groups.push_back({"Pv1", O.Pv1, C.S * (C.R1 * C.CG) * C.K1});
     groups.push_back({"Pq1", O.Pq1, C.S * (C.R2 * C.CG) * C.K2});
     groups.push_back({"Po1", O.Po1, C.S * (C.R3 * C.CG) * C.K3});
@@ -938,7 +944,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
                 fd_zbl_max, n3l_max, o3_E_max, o3_F_max);
     if (tc.site_loss || tc.robust_pressure) {
         ok &= check_fp32_edge_gradients(cfg, vocab, frames, 5, tc.site_loss, tc.robust_pressure);
-    } else if (tc.refine || tc.ordered || !tc.p_dim) {
+    } else if (tc.refine || tc.ordered || tc.chemical_mix || !tc.p_dim) {
         if (tc.s1_kind == 1 && tc.s1_regime == 1)
             for (int k2 : {4,5}) ok &= check_fp32_edge_gradients(cfg,vocab,frames,k2);
     } else if (tc.s1_kind == 1 && tc.s1_regime == 1 && tc.p_dim == 14) {
@@ -971,6 +977,8 @@ static int run_all_gradchecks() {
         {"S1-B refined P14",          1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 1},
         {"S1-B ordered local",        1, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1},
         {"S1-B ordered P14",          1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1},
+        {"S1-B chemical local",       1, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, true},
+        {"S1-B chemical P14",         1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, true},
         {"S1-B DFT sender P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2},
         {"S1-B RegB P14 48+16",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 16},
         {"S1-B RegB P14 64/128",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 1},
@@ -1082,6 +1090,7 @@ static void print_usage(FILE* out) {
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
         "  --refine 0|1                     Refine four local vector/tensor channels before scalar compression.\n"
+        "  --chemical-mix 0|1               Symmetric rank-two element factors for every S1 mixing coefficient.\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
         "  --message-pass 0..8              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
@@ -1217,6 +1226,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--overlap-bank") { if (!mark("overlap-bank")) return false; if (!take_int(opt.cfg.overlap_bank)) return false; }
         else if (a == "--extra-gaunt") { if (!mark("extra-gaunt")) return false; if (!take_int(opt.cfg.extra_gaunt)) return false; }
         else if (a == "--refine") { if (!mark("refine")) return false; if (!take_int(opt.cfg.refine)) return false; }
+        else if (a == "--chemical-mix") { if (!mark("chemical-mix") || !take_int(opt.cfg.chemical_mix)) return false; }
         else if (a == "--ordered") { if (!mark("ordered")) return false; if (!take_int(opt.cfg.ordered)) return false; }
         else if (a == "--pair-context") { if (!mark("pair-context")) return false; if (!take_int(opt.cfg.pair_context)) return false; }
         else if (a == "--message-pass") { if (!mark("message-pass")) return false; if (!take_int(opt.cfg.message_pass)) return false; }
@@ -1322,6 +1332,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--pair-context must be 0..3 (nonzero requires P14, shared W1 and no extra Gaunt features)");
     if (c.message_pass && !c.valid_message_pass())
         return fail("--message-pass must be 0..8 (nonzero requires shared S1-B Reg1 P14, switch (2 for 6-8), no pair context, extra inputs, collective or tail)");
+    if (c.chemical_mix && !c.valid_mix())
+        return fail("--chemical-mix must be 0 or 1 (shared S1-B Reg1 k2>=4, local or switched P14, optionally ordered)");
     if (c.ordered && !c.valid_ordered())
         return fail("--ordered must be 0, 1 or 2 (nonzero requires shared S1-B Reg1 k2>=4, local or switched P14, optionally message-pass 7/8)");
     if (c.refine && !c.valid_refine())
@@ -1385,7 +1397,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -1518,6 +1530,28 @@ static bool run_gate1_selftests_impl() {
         if (ok) ++n_pass; else ++n_fail;
         all_ok = all_ok && ok;
     };
+
+    {
+        // The last FP32 bin inside the cutoff must still decay as u^3,
+        // slope as u^2, for both force evaluation and the dual force loss.
+        bool smooth=true;
+        for (Real warp : {Real(0),Real(2)}) {
+            Dual<Real> p[G1_NB],dp[G1_NB];
+            Real t=std::nextafter(Real(1),Real(0)),u=Real(1)-t;
+            eval_cheb_basis(Dual<Real>(t,1),Real(1),Real(1),1,warp,p,dp);
+            Real value=Real(35)*u*u*u,slope=Real(-105)*u*u;
+            for (int k=0;k<G1_NB;++k) {
+                smooth &= std::abs(p[k].v/value-1)<2e-5 && std::abs(dp[k].v/slope-1)<2e-5;
+                smooth &= std::abs(p[k].d/slope-1)<2e-5 && std::abs(dp[k].d/(Real(210)*u)-1)<2e-5;
+            }
+            for (Real x : {Real(1),std::nextafter(Real(1),Real(2))}) {
+                eval_cheb_basis(Dual<Real>(x,1),Real(1),Real(1),1,warp,p,dp);
+                for (int k=0;k<G1_NB;++k)
+                    smooth &= p[k].v==0 && p[k].d==0 && dp[k].v==0 && dp[k].d==0;
+            }
+        }
+        report("C2 radial energy, force and curvature at cutoff",smooth);
+    }
 
     {
         // Noncontiguous heads, vector-norm threshold, odd-sized frames and
@@ -2198,6 +2232,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
     if (fields(a.cfg) != fields(b.cfg) ||
         a.cfg.overlap_bank != b.cfg.overlap_bank || a.cfg.private_width != b.cfg.private_width ||
         a.cfg.extra_gaunt != b.cfg.extra_gaunt || a.cfg.pair_context != b.cfg.pair_context ||
+        a.cfg.chemical_mix != b.cfg.chemical_mix ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -2472,6 +2507,8 @@ int main(int argc, char** argv) {
         std::printf("[S1] W1: 48 shared + 16 private columns per element (%d total, 64 active)\n", model.cfg.w1_width());
     if (model.cfg.refine)
         std::printf("[S1] local refinement: 4 normalized (Qv, vv) channels, %d gains\n",8*model.cfg.S);
+    if (model.cfg.chemical_mix)
+        std::printf("[S1] chemical mixing: %d weights, compiled=%d\n",2*model.cfg.S*model.cfg.mix_size(),int(std::is_same_v<TrainReal,float>));
     if (model.cfg.ordered)
         std::printf("[S1] ordered chemical factors: %d channels, %d weights, %d sender sets\n",model.cfg.RTOT,model.cfg.order_size(),model.cfg.senders());
     if (!opt.init_head_map.empty()) {
@@ -2682,6 +2719,8 @@ int main(int argc, char** argv) {
                 upd_ok = upd_ok && blk_diff(model.cfg.refine_offset(0),8*model.cfg.S)>0.0;
             if (model.cfg.ordered)
                 upd_ok = upd_ok && blk_diff(model.cfg.order_offset(0),model.cfg.order_size())>0.0;
+            if (model.cfg.chemical_mix)
+                upd_ok &= blk_diff(model.cfg.mix_offset(0),2*model.cfg.S*model.cfg.mix_size())>0;
             if (model.cfg.message_pass==8) upd_ok &= blk_diff(model.cfg.off.theta_tm+64,32)>0;
             if (model.cfg.radial_bank()) {
                 for (int k=0;k<model.cfg.filters2();++k)
@@ -2807,6 +2846,9 @@ int main(int argc, char** argv) {
             if (m3.cfg.refine)
                 for (int i=0;i<8*m3.cfg.S;++i)
                     exact_ok &= hE3[m3.cfg.refine_offset(0)+i] == TrainReal(ck.dE[ck.cfg.refine_offset(0)+i]);
+            if (m3.cfg.chemical_mix)
+                for (int i=0;i<2*m3.cfg.S*m3.cfg.mix_size();++i)
+                    exact_ok &= hE3[m3.cfg.mix_offset(0)+i] == TrainReal(ck.dE[ck.cfg.mix_offset(0)+i]);
             if (m3.cfg.ordered) {
                 for (int s=0;s<m3.cfg.S;++s) for (int r=0;r<m3.cfg.RTOT;++r) {
                     exact_ok &= hE3[m3.cfg.order_offset(s)+r] == TrainReal(ck.dE[ck.cfg.order_offset(s)+r]);
@@ -2835,6 +2877,7 @@ int main(int argc, char** argv) {
             blks.emplace_back(C.off.ez, C.S * C.CG);
             if (C.refine) blks.emplace_back(C.refine_offset(0),8*C.S);
             if (C.ordered) blks.emplace_back(C.order_offset(0),C.order_size());
+            if (C.chemical_mix) blks.emplace_back(C.mix_offset(0),2*C.S*C.mix_size());
             blks.emplace_back(C.off.Pv1, C.S * (C.R1 * C.CG) * C.K1);
             blks.emplace_back(C.off.Pq1, C.S * (C.R2 * C.CG) * C.K2);
             blks.emplace_back(C.off.Po1, C.S * (C.R3 * C.CG) * C.K3);

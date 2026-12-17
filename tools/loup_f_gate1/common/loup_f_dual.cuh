@@ -183,9 +183,12 @@ __host__ __device__ __forceinline__ void eval_cheb_basis(
         return;
     }
 
-    Num t2 = t * t, t4 = t2 * t2, t5 = t4 * t, t6 = t5 * t, t7 = t6 * t;
-    Num env  = Num(Real(1)) - Real(21)*t5 + Real(35)*t6 - Real(15)*t7;
-    Num denv = (Real(-105)*t4 + Real(210)*t5 - Real(105)*t6) * dt_dr2;
+    // Keep the triple root explicit. Expanded FP32 terms of order 10
+    // otherwise leave a finite jump in the last representable shell.
+    Num u = Real(1) - t, u2 = u * u, t2 = t * t;
+    Num shape = Real(1) + t * (Real(3) + t * (Real(6) + t * (Real(10) + Real(15) * t)));
+    Num env = (u * u2) * shape;
+    Num denv = Real(-105) * (t2 * t2) * u2 * dt_dr2;
 
     Num s, ds_dr2;
     if (warp > Real(0)) {

@@ -279,7 +279,8 @@ struct Potential {
                 double y=0;
                 if (!c.s1_regime) y=P[c.off.W_rad1+(pid*S1::RTOT+r)*G1_NB+k];
                 else for (int u=0;u<G1_N_BASIS1;++u)
-                    y+=P[c.off.M_mix1+r*G1_N_BASIS1+u]*P[c.off.G_pair1+pid*G1_N_BASIS1+u]*P[c.off.W_basis1+u*G1_NB+k];
+                    y+=c.radial_mix(P.data(),ids[a],ids[j],r*G1_N_BASIS1+u)*
+                       P[c.off.G_pair1+pid*G1_N_BASIS1+u]*P[c.off.W_basis1+u*G1_NB+k];
                 r1[(local*S1::RTOT+r)*G1_NB+k]=float(y);
             }
             if (c.p_dim) for (int r=0;r<c.filters2();++r) for (int k=0;k<G1_NB;++k)
