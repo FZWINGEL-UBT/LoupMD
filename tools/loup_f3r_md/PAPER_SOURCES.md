@@ -42,6 +42,21 @@ Leeloo, same 32-atom input and three-step weights. A = `d94fbdde23`, B = `3f1701
 
 Maximum paired differences across orders: `1.78e-15` eV/atom, `2.55e-7` eV/Å force RMS, `7.00e-9` eV/Å³ stress, `8.75e-8` relative parameter-gradient L2. Additional parity controls used narrow initialized R1–R5 and the trained narrow R6; no speed claim for those controls.
 
+**R5/R6 joint product.** For edge $e=(i,j)$, let $a_e=P_e A_i$, $b_e=P_e B_j$, and $w_e$ be the envelope, attention and radial product. Form $C=\sum_e w_e a_e b_e^T$ per receiver and rank, then apply the same ordered CG coefficients and path weights to $C$. Both projectors stay **inside** the edge sum. For $H=\partial L/\partial C$, the projected endpoint adjoints are $w_e H b_e$ and $w_e H^T a_e$; $a_e^T H b_e$ drives the scalar weight pullback. Reverse also differentiates both projectors. Mixed mode contracts the dual moment with the output adjoint over all magnetic orders before each path update.
+
+Four edges at a time share a block. Neither the moment nor its adjoint persists in global memory. The largest shared array is 2,950 scalar slots per block (47,200 bytes for dual FP64), independent of atoms, neighbors and rank. The two fixed CSR views of the 8,208 CG entries cost 141,332 bytes for the endpoint pullback and, only with mixed mode enabled, 132,372 more for the 260 path gradients. R1–R4 allocate neither view.
+
+**Measured joint change.** Leeloo, same 32 Se atoms and three-step checkpoint, A = cache `3f17017fcc`, B = joint moment with the same cache. CUDA events around direct engine calls and their joint kernels, not captured graphs. No gradient clear, transfer, neighbor build or optimizer in these intervals. Each build order used a fresh cache and a single process for both arms. Per arm: alternate evaluation and mixed calls for ≥3.2 s, average the second half (8 A or 19 B pairs); 2,385–2,400 MHz. Mean ms per call, summing all three stages. Mixed joint reverse includes the path gradient kernel.
+
+| Order | Call | Joint forward A → B | Joint reverse A → B | Whole call A → B |
+| --- | --- | ---: | ---: | ---: |
+| ABBA | E/F/strain | 15.448 → 0.652 | 27.800 → 1.145 | 75.452 → 36.994 |
+| BAAB | E/F/strain | 15.463 → 0.655 | 27.751 → 1.148 | 75.466 → 36.975 |
+| ABBA | Mixed VJP | 17.530 → 0.818 | 54.208 → 3.022 | 114.227 → 45.893 |
+| BAAB | Mixed VJP | 17.655 → 0.820 | 54.158 → 3.025 | 114.387 → 45.872 |
+
+Across both orders and the trained narrow and full R6 checkpoints, A vs B in FP64 differed by at most 5.19e−16 eV/Å force RMS. B vs its FP64 reference reached 6.57e−7 eV/Å force RMS and 2.41e−8 eV/Å³ maximum stress error. For fixed energy, force and strain residual seeds, the worst FP32 mixed block used 2.44% of its [error limit](CHECKS.md). These are single-frame results, not MD or optimizer speedups.
+
 | Input | SHA-256 |
 | --- | --- |
 | `r6-full-1step.f3r` | `33cf836be3fdb849b6d96a1cfe8eab84bf6f9624470418a976471247540a9eaf` |

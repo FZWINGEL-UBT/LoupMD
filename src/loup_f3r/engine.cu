@@ -28,6 +28,28 @@ struct Table {
     Routes data;
     explicit Table(const Couplings& t):data{rows.upload(t.row),terms.upload(t.terms)} {}
 };
+// Two static CSR views of the same CG entries. No geometry-dependent
+// allocations; the adjoint view indexes paths, the parameter view pairs.
+struct JointTable {
+    Buffer rows,terms;
+    JointRoutes data{};
+    void build(bool by_path) {
+        const auto& t=product();
+        int n=by_path ? t.paths : components*components;
+        std::vector<int> row(n+1);
+        auto pair=[](Term x){return x.a*components+x.b;};
+        auto key=[&](Term x){return by_path ? x.path : pair(x);};
+        for (auto x:t.terms) ++row[key(x)+1];
+        for (int i=1;i<=n;++i) row[i]+=row[i-1];
+        auto index=row;
+        std::vector<JointEntry> entries(t.terms.size());
+        for (int q=0;q<components;++q) for (int i=t.row[q];i<t.row[q+1];++i) {
+            auto x=t.terms[i];
+            entries[index[key(x)]++]={q,by_path ? pair(x) : x.path,x.value};
+        }
+        data={rows.upload(row),terms.upload(entries),n};
+    }
+};
 template<class T> __global__ void sum_anchor(size_t n,T* dest,const T* src) {
     size_t i=size_t(blockIdx.x)*blockDim.x+threadIdx.x;
     if (i<n) dest[i]+=src[i];
@@ -40,6 +62,7 @@ template<class R> struct Engine<R>::Impl {
     int nmax,emax,head_count,packet;
     bool dual;
     Table cg{product()},bond{transport()};
+    JointTable joint_pairs,joint_paths;
     Buffer offset,core,state,geometry;
     const double* e0;
     const ZblPair* pairs;
@@ -49,6 +72,10 @@ template<class R> struct Engine<R>::Impl {
             dual(mixed) {
         require(n>=0 && e>=0 && n<=std::numeric_limits<int>::max()/3 && e<=std::numeric_limits<int>::max()/3,"invalid F3R capacity");
         const auto& s=plan.s;
+        if (s.mode>=5) {
+            joint_pairs.build(false);
+            if (mixed) joint_paths.build(true);
+        }
         std::vector<ZblPair> host;
         host.reserve(s.S*s.S);
         for (int a:cfg.species) for (int b:cfg.species) host.push_back(loup_f_g1::make_zbl_pair(a,b,2));
@@ -130,7 +157,7 @@ template<class R> struct Engine<R>::Impl {
                 auto m=message_fields(b++,E,x);
                 dim3 grid(n,s.mode==2 ? 1 : angular.y);
                 send<false><<<grid,128,0,st>>>(g,s,p,E,bond.data,geo,dg,m);
-                if (E.joint>=0) correlate<false><<<dim3(n,s.K),components,0,st>>>(g,s,p,E,cg.data,geo,dg,m);
+                if (E.joint>=0) correlate<false><<<dim3(n,s.K),joint_threads,0,st>>>(g,s,p,E,cg.data,joint_paths.data,geo,m);
                 aggregate<false><<<linear,64,0,st>>>(s,p,E,m,x,x+W,adj);
                 x+=W;
             }
@@ -146,7 +173,10 @@ template<class R> struct Engine<R>::Impl {
                 zero(z.da,2*P);
                 dim3 grid(n,s.mode==2 ? 1 : angular.y);
                 send<true><<<grid,128,0,st>>>(g,s,p,E,bond.data,geo,dg,z);
-                if (E.joint>=0) correlate<true><<<dim3(n,s.K),components,0,st>>>(g,s,p,E,cg.data,geo,dg,z);
+                if (E.joint>=0) {
+                    correlate_pull<<<dim3(n,s.K),joint_threads,0,st>>>(g,s,p,E,joint_pairs.data,geo,dg,z);
+                    if constexpr (mixed) correlate<true><<<dim3(n,s.K),joint_threads,0,st>>>(g,s,p,E,cg.data,joint_paths.data,geo,z);
+                }
                 residual();
                 projections(std::true_type{},std::true_type{},Local{},E,x);
                 std::swap(adj,other);
