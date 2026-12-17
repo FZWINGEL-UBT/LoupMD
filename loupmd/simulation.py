@@ -279,6 +279,8 @@ class Simulation:
         else:
             positions, velocities = atoms.positions, atoms.get_velocities()
             engine.set_state(positions, velocities, atoms.cell.array)
+            if self.execution["mode"] in ("tiled", "wavefront") and "momenta" in atoms.arrays:
+                del atoms.arrays["momenta"]
             energy, forces, stress = engine.evaluate(positions, atoms.cell.array, compute_stress=self._npt)
             self._engine = engine
             if self.output is not None:

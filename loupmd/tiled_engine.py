@@ -109,8 +109,8 @@ class TiledEngine:
         return hasattr(self._eng, "has_tiled_barostats") and self._eng.has_tiled_barostats()
 
     def set_state(self, positions, velocities, cell):
-        self._pos = np.array(positions, dtype=np.float64)
-        self._vel = np.array(velocities, dtype=np.float64)
+        self._pos = np.ascontiguousarray(positions, dtype=np.float64)
+        self._vel = np.ascontiguousarray(velocities, dtype=np.float64)
         self._cell = np.array(cell, dtype=np.float64)
         if self._fixed is not None:
             self._vel[self._fixed] = 0.0

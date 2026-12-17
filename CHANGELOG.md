@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.13 — 2026-12-17
+
+- **1B-atom single-GPU host-wavefront moving MD (exact FP32):**
+  - Added on-the-fly GPU tile neighbor-list rebuilding (`stream_lists`, default when `host_lists` is active; override via `LOUP_TILE_STREAM_LISTS=0`), eliminating host-pinned edge arrays and per-tile `row_ptr` GPU storage.
+  - Added host-resident whole-system state (`host_whole`) for host-wavefront mode, eliminating GPU `whole_pos`, `ref_pos`, `forces`, `row_atom`, and `img` allocations (`<14 GiB` device state even at `1.001B` atoms).
+  - Replaced fixed-block host-wavefront pool allocation with a coalescing variable-size free-list allocator and fixed `row_slot` VRAM accounting in `host_state` mode.
+  - Added exact-FP32 SSD-backed `mmap` host-wavefront pool support (`LOUP_TILE_HSTATE_MMAP=<dir>`) with auto-unlinked temp files and `MADV_SEQUENTIAL`.
+  - Streamed `TileDomain` construction one tile at a time (`O(1)` setup host RAM), made `TiledEngine.set_state` zero-copy, and dropped duplicate `atoms.arrays["momenta"]` during tiled runs.
+
 ## 0.0.12 — 2026-12-16
 
 - **Host-wavefront moving MD scaling (`131M–155.9M` atoms on single 16–20 GB GPUs):**
