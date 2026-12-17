@@ -405,3 +405,26 @@ setting a fresh `OUT`, adding `--epochs 100` to **every** stage and omitting
 single guarded GPU and one matching sm86 or sm89 pair of native binaries
 from `2763129583` throughout the new study. Historical E24 alone remains
 replayable at `6bd7cd1d65`.
+
+## E24 angular-transport development protocol
+
+This is a **separate** set of nine fits (three seeds, each a fresh
+B0/V35, P/V42 and Q/V43 triplet). Use the same signed TRAIN blocks,
+full long120 masks, paired formula analysis and overlap cautions as
+above. Do not mix in B0 or P predictions from a different build.
+Primary: final Q minus B0 at 98,304 updates with the same general,
+rare and low thresholds and E/S checks. Secondary: final Q minus P.
+Neither a threshold nor an interval by itself qualifies an architecture.
+
+Report per-seed errors, pooled RMSE and MAE, full-head E/F/S, retained
+support and low sensitivities. E12, E16 and E20 are descriptive only.
+Compare Q also at its latest epoch within each reference arm's native
+training seconds for that seed. No repeat, muted model or checkpoint
+selection. Replay the E24 commands above with `$C/loup-f3r-angular-e24`,
+a fresh `OUT` and `--angular --pin "$PIN"` on all stages, where `PIN`
+is `fe1c4d6c62a9da08246b85798f6c6236d0ad9bad` (the native release for
+all nine fits, with [training driver](../../tools/loup_f3r_screen/angular.py)
+at `8382f79793`). Predict all B0, P and Q runs for seeds 42–44
+and request `--budget-only` for just Q-42, Q-43
+and Q-44. Both reference-time points share one prediction if equal.
+The paired E100 evaluation code is archived separately at `1a010d5c9a`.

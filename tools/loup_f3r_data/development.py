@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Frozen B0 / V42 development curves. Only `predict` needs a guarded GPU."""
+"""Frozen paired and angular development curves. Only `predict` needs a guarded GPU."""
 
 import argparse
 import csv
@@ -31,7 +31,7 @@ MILESTONES = {24:(1, 4, 8, 12, 16, 20, 24), 100:(1, 4, 8, 12, 16, 24, 40, 60, 80
 E24_DIGEST = 'dc5ca8ef86e8518461e57d1ddd695b45193e8b37a09240d781ce352e986385a5'
 ARMS = ('B0', 'P')
 REPEAT = 'B0-repeat-42'
-PAIRED = tuple(f'{a}-{s}' for s in SEEDS for a in ARMS)
+TRIPLET = (*ARMS, 'Q')
 VERSION = '27631295837f4ecd09a4d9ff91a757e8063f4026'
 BINARIES = {
     '8.6':{
@@ -154,16 +154,47 @@ def audit(cache):
                 panel=be.XYZ, retained=SPLIT, tables=be.TABLES, exclusion_only=PLAN['exclusion_only'])
 
 
-def fit(root, run, epochs):
+class Study:
+    """Bind the schedule, native build and allowed contrasts before seeing scores."""
+
+    def __init__(self, root, epochs, angular, pin=None):
+        self.epochs = epochs
+        self.angular = angular
+        self.legacy = not angular and epochs == 24
+        self.arms = TRIPLET if angular else ARMS
+        self.candidate = self.arms[-1]
+        self.runs = tuple(f'{a}-{s}' for s in SEEDS for a in self.arms)
+        if self.legacy:
+            self.runs += (REPEAT,)
+        if angular:
+            require(epochs == 24, 'The separate angular triplet uses E24 only')
+            import angular as trainer
+            build = load(root/'build.json')
+            require(build['pin'] == pin and build['archive'] == sha256(root/'source.tar'), 'Wrong angular release')
+            self.count = trainer.COUNT
+            self.engine, self.source = build['pin'], build['archive']
+            self.binaries = {f'8.{sm[1]}':build['builds'][sm]['binaries'] for sm in ('86','89')}
+            self.metrics = trainer.metrics
+            self.points, self.name = (12,16,20,24), 'angular'
+        else:
+            self.count = {'B0':pretrain.N, 'B0-repeat':pretrain.N, 'P':pretrain.N+964}
+            self.engine, self.source = VERSION, pretrain.SOURCE
+            self.binaries = BINARIES
+            self.metrics = lambda folder,arm: pretrain.metrics(folder,arm,epochs)
+            self.points, self.name = MILESTONES[epochs], f'e{epochs}'
+
+
+def fit(root, run, study):
     arm, s = run.rsplit('-', 1)
     folder = root/'runs'/run
     plan, receipt = [load(folder/f) for f in ('plan.json','fit.json')]
     files = receipt['files']
     check_files(folder, {k:files[k] for k in ('plan.json','train.log','command.json','final.loupf','epoch-0.loupf')})
     require((plan['md'], plan['source'], plan['seed'], plan['arm']) ==
-            (VERSION, pretrain.SOURCE, int(s), arm) and plan['frozen'] == sha256(root/'frozen.json') and
-            files[f'epoch-{epochs}.loupf'] == files['final.loupf'] == receipt['final'], 'Wrong fit provenance')
-    return folder, receipt, pretrain.metrics(folder, arm, epochs)
+            (study.engine, study.source, int(s), arm) and plan['frozen'] == sha256(root/'frozen.json') and
+            plan['binaries'] in study.binaries.values() and
+            files[f'epoch-{study.epochs}.loupf'] == files['final.loupf'] == receipt['final'], 'Wrong fit provenance')
+    return folder, receipt, study.metrics(folder, arm)
 
 
 def schedule(baseline, candidate):
@@ -174,14 +205,14 @@ def schedule(baseline, candidate):
                 terminal=candidate['curve'][-1]['train_s'])
 
 
-def driver(root):
+def driver(root, study):
     device, sm = subprocess.check_output(
         ['nvidia-smi','--query-gpu=name,uuid,driver_version,compute_cap','--format=csv,noheader'],
         text=True).strip().rsplit(', ', 1)
-    source = root/'src86' if sm == '8.6' else root.parent/'loup-f3r-v42/native'
+    source = root/('src'+sm.replace('.','')) if study.angular or sm == '8.6' else root.parent/'loup-f3r-v42/native'
     tools = source/'tools/loup_f_gate1/bin'
-    check_files(tools, BINARIES[sm])
-    return tools, device, BINARIES[sm]
+    check_files(tools, study.binaries[sm])
+    return tools, device, study.binaries[sm]
 
 
 def mute(model, dest):
@@ -201,23 +232,24 @@ def mute(model, dest):
     return dict(original=before['amplitudes'][1], byte_offset=offset, muted=sha256(dest))
 
 
-def predict(root, out, run, budget_only, epochs):
-    folder, receipt, metrics = fit(root, run, epochs)
+def predict(root, out, run, budget_only, study):
+    require(run in study.runs, 'Unknown run for this study')
+    folder, receipt, metrics = fit(root, run, study)
     panel = root.parent/PLAN['development']
     check_files(panel, {h+'.xyz':v for h,v in be.XYZ.items()})
-    points = MILESTONES[epochs]
+    points = study.points
     if budget_only:
-        require(run.startswith('P-'), 'Budget point applies to P only')
-        epoch = schedule(fit(root, 'B0-'+run.split('-')[1], epochs)[2], metrics)['epoch']
-        if epoch in points:
+        arm, seed = run.rsplit('-', 1)
+        require(arm == study.candidate, 'Budget points apply only to the candidate')
+        reached = {schedule(fit(root, f'{a}-{seed}', study)[2], metrics)['epoch'] for a in study.arms[:-1]}
+        points = sorted(reached.difference(points))
+        if not points:
             return
-        points = (epoch,)
     elif run == REPEAT:
-        require(epochs == 24, 'The repeat belongs only to E24')
         points = (24,)
-    elif epochs == 24 and run.startswith('P-'):
+    elif study.legacy and run.startswith('P-'):
         points = (*points, 'mute')
-    tools, device, binary = driver(root)
+    tools, device, binary = driver(root, study)
     for point in points:
         epoch = 24 if point == 'mute' else point
         name = f'epoch-{epoch}.loupf'
@@ -234,7 +266,7 @@ def predict(root, out, run, budget_only, epochs):
                 ckpt = Path(tmp)/'mute.loupf'
                 record['mute'] = mute(model, ckpt)
             commands = {h+'.csv':[tools/'loup_f_forces', ckpt, h, panel/(h+'.xyz')] for h in HEADS}
-            if epochs == 100 or point == 24:
+            if not study.legacy or point == 24:
                 commands['efs.log'] = [tools/'loup_f_train','--load-ckpt',ckpt,
                                         *[x for h in HEADS for x in ('--valid-head',f'{h}={panel}/{h}.xyz')]]
             for file, cmd in commands.items():
@@ -246,11 +278,16 @@ def predict(root, out, run, budget_only, epochs):
         print(run, point, digest, flush=True)
 
 
-def properties(path, forces, site):
+def properties(path, forces, arm, study):
     text = path.read_text()
+    site, transport = arm == 'P', arm == 'Q'
+    if study.angular:
+        require(f'[S1] Angular transport={int(transport)}' in text and '[S2] Bond joint=0' in text and
+                '[S2] Scalar joint=0' in text, 'Unexpected angular or post-P14 switches')
     require('[Mode] --load-ckpt EVAL-ONLY' in text and '[Eval-Only] Valid @ loaded EMA:' in text and
             'Gate 1 Trainer EVAL OVERALL: PASS' in text and f'[S1] Site joint={int(site)}' in text and
-            f'params={pretrain.N+964*site} | train=0 valid=3584 test=0' in text, 'Wrong EMA or evaluation panel')
+            f'params={study.count[arm]} | train=0 valid=3584 test=0' in text,
+            'Wrong EMA or evaluation panel')
     heads = re.findall(r'Valid Head\[(\w+)\]: E=(\S+) meV/at\s+F=(\S+) meV/A\s+S=(\S+) meV/A\^3 \(nE=(\d+)\)', text)
     require([(r[0],int(r[4])) for r in heads] == [('matpes',512),('omat24',3072)]*2, 'Incomplete per-head EMA')
     result = {}
@@ -265,11 +302,11 @@ def force_metrics(e):
     return dict(rmse=1000*np.sqrt(np.mean(e**2)), mae=1000*np.mean(abs(e)))
 
 
-def read_point(out, run, point, folder, receipt, metrics, data, devices):
+def read_point(out, run, point, folder, receipt, metrics, data, devices, study):
     dest = out/run/str(point)
     inference = dest/'inference.json'
     rec = load(inference)
-    sm, = [k for k,v in BINARIES.items() if v == rec['binaries']]
+    sm, = [k for k,v in study.binaries.items() if v == rec['binaries']]
     devices.add((rec['host'], rec['device'], sm))
     epoch = 24 if point == 'mute' else point
     ckpt = folder/f'epoch-{epoch}.loupf'
@@ -278,7 +315,7 @@ def read_point(out, run, point, folder, receipt, metrics, data, devices):
             rec['train_s'] == metrics['curve'][epoch-1]['train_s'],
             'Prediction is for the wrong model, epoch, budget or executable')
     files = [h+'.csv' for h in HEADS]
-    if len(metrics['curve']) == 100 or point == 24:
+    if not study.legacy or point == 24:
         files.append('efs.log')
     require(set(files) == set(rec['files']), 'Missing evaluation files')
     check_files(dest, rec['files'])
@@ -290,7 +327,7 @@ def read_point(out, run, point, folder, receipt, metrics, data, devices):
         errors[h] = paired.load(path,p)-p.ref
     row = dict(model=rec['model'], receipt=sha256(inference), train_s=rec['train_s'])
     if 'efs.log' in files:
-        row['full'] = properties(dest/'efs.log', errors, run.startswith('P-'))
+        row['full'] = properties(dest/'efs.log', errors, run.rsplit('-',1)[0], study)
     if point == 'mute':
         with tempfile.TemporaryDirectory(dir=out) as tmp:
             row['mute'] = mute(ckpt, Path(tmp)/'mute.loupf')
@@ -330,7 +367,7 @@ def compare(data, tag, a, b, retained=False):
             for name,key in MASKS.items() if not retained or name != 'low'}
 
 
-def low_split(panel, seen_frames, b, p):
+def low_split(panel, seen_frames, names, b, p):
     """Split the existing full low mask without substituting validation-only rows."""
     key = MASKS['low']
     low = panel.masks[(*key,'full')][0]
@@ -341,18 +378,18 @@ def low_split(panel, seen_frames, b, p):
         counts = len(np.unique(panel.frame[use])), int(use.sum()), len(np.unique(panel.z[use]))
         panel.masks[(*key,kind)] = use, counts
         result[kind] = dict(available=len(np.unique(panel.frame[keep])), frames=counts[0], sites=counts[1],
-                            contrast=contrast(panel, (*key,kind), ARMS, (b,p)))
+                            contrast=contrast(panel, (*key,kind), names, (b,p)))
     require(sum(v['sites'] for v in result.values()) == low.sum(), 'Incomplete low partition')
     return result
 
 
-def trajectory(data, curves):
+def trajectory(data, curves, names):
     out = {}
     for epoch, groups in curves.items():
         out[epoch] = {}
         for name, key in MASKS.items():
-            samples = [np.stack([v[key[0]] for v in groups[a]]) for a in ARMS]
-            _, row = paired.paired(data[key[0]], (*key,'full'), ARMS, samples)
+            samples = [np.stack([v[key[0]] for v in groups[a]]) for a in names]
+            _, row = paired.paired(data[key[0]], (*key,'full'), names, samples)
             out[epoch][name] = [row[k] for k in ('delta_RMSE','lo95_RMSE','hi95_RMSE')]
     return out
 
@@ -371,18 +408,19 @@ def archived_e24(root):
 def previous_schedule(cache, data, fits, terminal, archive, ordered):
     root = cache/'loup-f3r-e24'
     out = cache/'loup-f3r-mature/development/by-formula'
+    study = Study(root, 24, False)
     devices = set()
     result = {}
     for arm in ARMS:
         old, props, models = [], [], []
         for seed in SEEDS:
             run = f'{arm}-{seed}'
-            folder, receipt, metrics = fit(root, run, 24)
+            folder, receipt, metrics = fit(root, run, study)
             signed = archive['fits'][run]
             million.require_hash(folder/'fit.json', signed['fit'])
             # Same exposure and initialization, not the same LR schedule.
             pretrain.compare(metrics, dict(init=fits[run][2]['init'], curve=fits[run][2]['curve'][:24]))
-            row, errors = read_point(out, run, 24, folder, receipt, metrics, data, devices)
+            row, errors = read_point(out, run, 24, folder, receipt, metrics, data, devices, study)
             require(row == signed['points']['24'], 'E24 terminal predictions or labels changed')
             models.append(row['model'])
             props.append(row['full'])
@@ -393,30 +431,30 @@ def previous_schedule(cache, data, fits, terminal, archive, ordered):
     return result
 
 
-def score(root, out, epochs):
+def score(root, out, study):
     cache = root.parent
     data = panels(cache)
     records, devices = {}, set()
     audit_record = load(out/'audit.json')
-    runs = (*PAIRED,REPEAT) if epochs == 24 else PAIRED
-    fits = {run:fit(root, run, epochs) for run in runs}
-    budgets = {s:schedule(*(fits[f'{a}-{s}'][2] for a in ARMS)) for s in SEEDS}
-    curves = {epoch:{a:[] for a in ARMS} for epoch in MILESTONES[epochs][:-1]}
-    terminal = {a:[] for a in ('B0','P','mute','attained','repeat')}
+    fits = {run:fit(root,run,study) for run in study.runs}
+    epochs, candidate = study.epochs, study.candidate
+    budgets = {a:{s:schedule(fits[f'{a}-{s}'][2],fits[f'{candidate}-{s}'][2]) for s in SEEDS}
+               for a in study.arms[:-1]}
+    curves = {epoch:{a:[] for a in study.arms} for epoch in study.points[:-1]}
+    terminal = {a:[] for a in (*study.arms,'mute','repeat')}
+    attained = {a:[] for a in budgets}
     for run,(folder,receipt,metrics) in fits.items():
         arm, seed = run.rsplit('-',1)
         if run == REPEAT:
             pretrain.compare(metrics,fits['B0-42'][2])
-        points = [24] if run == REPEAT else list(MILESTONES[epochs])
-        if arm == 'P':
-            budget = budgets[int(seed)]['epoch']
-            if budget not in points:
-                points.append(budget)
-            if epochs == 24:
+        points = [24] if run == REPEAT else list(study.points)
+        if arm == candidate:
+            points.extend(sorted({r[int(seed)]['epoch'] for r in budgets.values()}.difference(points)))
+            if study.legacy:
                 points.append('mute')
         snapshots = {}
         for point in points:
-            row, errors = read_point(out, run, point, folder, receipt, metrics, data, devices)
+            row, errors = read_point(out, run, point, folder, receipt, metrics, data, devices, study)
             snapshots[str(point)] = row
             if point == epochs:
                 terminal['repeat' if run == REPEAT else arm].append(errors)
@@ -424,20 +462,37 @@ def score(root, out, epochs):
                 curves[point][arm].append(errors)
             if point == 'mute':
                 terminal['mute'].append(errors)
-            if arm == 'P' and point == budget:
-                terminal['attained'].append(errors)
+            if arm == candidate:
+                for a, times in budgets.items():
+                    if point == times[int(seed)]['epoch']:
+                        attained[a].append(errors)
         records[run] = dict(fit=sha256(folder/'fit.json'), points=snapshots)
     require(len(devices) == 1, 'Mixed inference devices')
     host, device, sm = devices.pop()
-    b,p = terminal['B0'],terminal['P']
-    primary = compare(data,'B0->P',b,p)
-    curve = trajectory(data, curves)
-    curve[epochs] = {k:r['delta_rmse'] for k,r in primary.items()}
-    split = low_split(data['matpes'], audit_record['matpes_seen_frames'], b, p)
+    b,p = terminal['B0'],terminal[candidate]
     limits = PLAN['primary_delta_max_meV_A']
     def ordered(arm):
         return [records[f'{arm}-{s}']['points'][str(epochs)]['full'] for s in SEEDS]
-    if epochs == 24:
+
+    def versus(a):
+        names = (a, candidate)
+        tag = '->'.join(names)
+        full = compare(data, tag, terminal[a], p)
+        curve = trajectory(data, curves, names)
+        curve[epochs] = {k:r['delta_rmse'] for k,r in full.items()}
+        split = low_split(data['matpes'], audit_record['matpes_seen_frames'], names, terminal[a], p)
+        energy = report.trends(ordered(candidate),ordered(a))
+        for stat in energy.values():
+            stat['increases'] = int(sum(v > 0 for v in stat['delta']))
+            del stat['worse_beyond_B0_rounding']
+        label = f'{candidate}_minus_{a}'
+        return {'curve_delta_rmse':curve, 'low_formula_sensitivity':split, 'budgets':budgets[a],
+                label:full, 'retained_'+label:compare(data, tag, terminal[a], p, True),
+                'within_budget_minus_'+a:compare(data, a+'->attained', terminal[a], attained[a]), 'ES':energy}
+
+    baseline = versus('B0')
+    primary = baseline[f'{candidate}_minus_B0']
+    if study.legacy:
         archive = report.baseline(cache)
         reference = report.historical_fits(archive, PLAN['arm'])
         old = [{h:paired.load(folder/(h+'.csv'),v)-v.ref for h,v in data.items()} for folder in archive]
@@ -450,24 +505,19 @@ def score(root, out, epochs):
     else:
         archive = archived_e24(root)
         require(archive['audit'] == audit_record, 'Changed TRAIN or DEV membership')
-        extra = dict(e24_receipt=E24_DIGEST, E100_minus_E24=previous_schedule(cache,data,fits,terminal,archive,ordered))
-    energy = report.trends(ordered('P'),ordered('B0'))
-    # Same precision on both fresh arms: no rounding exemption.
-    for stat in energy.values():
-        stat['increases'] = int(sum(v > 0 for v in stat['delta']))
-        del stat['worse_beyond_B0_rounding']
-    return dict(engine=VERSION, binaries=BINARIES[sm], device=(host,device), audit=audit_record,
-                curve_delta_rmse=curve, low_formula_sensitivity=split,
-                epochs=MILESTONES[epochs], seeds=SEEDS, fits=records, budgets=budgets,
+        if study.angular:
+            extra = dict(secondary=versus('P'), build=sha256(root/'build.json'))
+        else:
+            extra = dict(e24_receipt=E24_DIGEST, E100_minus_E24=previous_schedule(cache,data,fits,terminal,archive,ordered))
+    return dict(engine=study.engine, binaries=study.binaries[sm], device=(host,device), audit=audit_record,
+                epochs=study.points, seeds=SEEDS, fits=records,
                 units='meV/angstrom; per_seed=[delta_RMSE, delta_MAE, prediction_difference_RMS]; '
                       'delta_*=[estimate, formula_p025, formula_p975]; E meV/atom, S meV/angstrom^3',
-                P_minus_B0=primary, retained_P_minus_B0=compare(data,'B0->P',b,p,True),
-                within_budget_minus_B0=compare(data,'B0->attained',b,terminal['attained']),
-                ES=energy, **extra,
+                **baseline, **extra,
                 screen=dict(limits=limits, within_margin={k:bool(primary[k]['delta_rmse'][0] <= v)
                                                          for k,v in limits.items()},
                             low_strictly_better=bool(primary['low']['delta_rmse'][0] < 0),
-                            systematic_ES_increase=[k for k,v in energy.items() if v['increases'] == 3]))
+                            systematic_ES_increase=[k for k,v in baseline['ES'].items() if v['increases'] == 3]))
 
 
 def main():
@@ -476,22 +526,27 @@ def main():
     parser.add_argument('root', type=Path, help='Matched pretraining run root under cache')
     parser.add_argument('out', type=Path)
     parser.add_argument('--epochs', type=int, choices=MILESTONES, default=24)
-    parser.add_argument('--runs', nargs='+', choices=(*PAIRED,REPEAT))
+    parser.add_argument('--angular', action='store_true', help='Independent three-arm E24 study')
+    parser.add_argument('--pin', help='Full release SHA, required only with --angular')
+    parser.add_argument('--runs', nargs='+')
     parser.add_argument('--budget-only', action='store_true')
     args = parser.parse_args()
     root, out = args.root.resolve(), args.out.resolve()
+    if args.angular != bool(args.pin):
+        parser.error('Use --angular and --pin together')
+    study = Study(root, args.epochs, args.angular, args.pin)
     if args.stage == 'audit':
         out.mkdir()
-        result = audit(root.parent) if args.epochs == 24 else archived_e24(root)['audit']
+        result = audit(root.parent) if study.legacy else archived_e24(root)['audit']
         save(out/'audit.json', result)
         print(result['overlaps'], result['populations'])
     elif args.stage == 'predict':
         require(args.runs, 'Select completed runs')
         for run in args.runs:
-            predict(root, out, run, args.budget_only, args.epochs)
+            predict(root, out, run, args.budget_only, study)
     else:
-        result = score(root, out, args.epochs)
-        path = out/f'e{args.epochs}_development.json'
+        result = score(root, out, study)
+        path = out/f'{study.name}_development.json'
         if args.stage == 'verify':
             require(json.loads(json.dumps(result,allow_nan=False)) == load(path), 'Changed development result')
         else:
