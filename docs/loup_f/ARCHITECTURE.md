@@ -7,9 +7,11 @@ a later gate is implemented or validated.
 
 ## 1. Goal and non-negotiable contract
 
-Loup-F is a **Pareto-optimal periodic-table conservative MLIP engine** covering
-$Z = 1..89$ for general chemistry/materials cells, at a small fraction of the
-cost of a foundation teacher:
+Loup-F is a research family of conservative potentials targeting the
+accuracy–cost frontier for materials and molecules. The following are
+**original design targets**, not demonstrated coverage, deployment
+support or measurements. The [measured development comparisons](PRETRAINING_LONG.md)
+use separate trained checkpoints; no global Pareto claim.
 
 - Target throughput: **~15–21 ns/atom-step on A100** vs. **~800 ns/atom-step
   for `MACE-OMAT-0-M`** — i.e. **~40× faster** at comparable accuracy on the
@@ -143,6 +145,37 @@ quadrupoles, derive from the same neighbor list and geometry. Compile only
 the ordered chemical coefficients before MD. No extra inference passes.
 The larger representation changes parameter shapes: train a fresh model,
 do not reinterpret a V19 checkpoint.
+
+### Local support in radial coefficient space (V35, experimental)
+
+V32's pair radius sets *which* neighbors interact. V35 changes *how*
+a neighbor contributes within that radius. In place of a degree-seven
+global expansion use sixteen independent controls for each of the
+sixteen learned radial functions. This adds 128 trainable scalars, not
+eight independent weights for every species pair. Unlike a coordinate
+warp, learning one interior control only changes four adjacent spans.
+
+For $t=r^2/r_{c,ij}^2<1$ let $u=13(1+w)t/(1+wt)$, $i=\min(12,\lfloor u\rfloor)$,
+$x=u-i$, $y=1-x$. Multiply the existing C² cutoff by the four weights
+
+$$
+(y^3,\;4-6x^2+3x^3,\;4-6y^2+3y^3,\;x^3)/6.
+$$
+
+These are uniform cubic B-splines (de Boor, *A Practical Guide to
+Splines*, 2001). Both passes use controls $i$ through $i+3$ and the
+derivative of **both** the envelope and the basis. Neighbor exchange
+shares the interval but not the ordered coefficients. The interval
+index changes discretely; each fixed coefficient has matching value,
+slope and curvature across the join. Third derivatives can jump.
+Neither low curvature nor improved energy conservation follows.
+
+Related: [DPA4C](https://arxiv.org/abs/2608.19041) compresses learned
+distance mappings. Here there is no fitted lookup approximation after
+training. Compile chemical mixing into ordered controls before a
+trajectory. Train from the same random draws sampled at the interior
+control abscissae, repeating endpoints. The initial function is not
+identical. Keep P14 and its original radial basis unchanged.
 
 ### Element-specific mixing before the nonlinearity (V30)
 

@@ -159,6 +159,42 @@ __device__ __forceinline__ void atomic_add_pgrad(Real* gp, const Dual<Real>& hat
 //    value and first/second derivatives vanish; third derivative jumps).
 // ============================================================================
 static constexpr int G1_NB = 8;
+static constexpr int G1_SPLINE = 16;
+static constexpr int G1_STENCIL = 4;
+static constexpr int G1_SPANS = G1_SPLINE - G1_STENCIL + 1;
+
+// Uniform cardinal cubic, de Boor, A Practical Guide to Splines (2001).
+// Unlike tabulation of a frozen network (DPA4C, arXiv:2608.19041), these
+// are the training coordinates themselves. The C2 envelope is not warped.
+template<typename Num>
+__host__ __device__ __forceinline__ int eval_spline_basis(
+    Num rho, typename ScalarOf<Num>::type inv_rc2, typename ScalarOf<Num>::type warp,
+    Num* phi, Num* dphi)
+{
+    using R=typename ScalarOf<Num>::type;
+    Num t=rho*inv_rc2;
+    if (num_val(t)>=R(1)) {
+        for (int k=0;k<G1_STENCIL;++k) phi[k]=dphi[k]=Num(R(0));
+        return 0;
+    }
+    Num u=R(1)-t, u2=u*u, t2=t*t;
+    Num e=u*u2*(R(1)+t*(R(3)+t*(R(6)+t*(R(10)+R(15)*t))));
+    Num de=R(-105)*t2*t2*u2*inv_rc2;
+    Num inv=Num(R(1))/(R(1)+warp*t);
+    Num x=R(G1_SPANS)*(R(1)+warp)*t*inv;
+    Num dx=R(G1_SPANS)*(R(1)+warp)*inv_rc2*inv*inv;
+    // Rounding can put the last in-support sample exactly at G1_SPANS.
+    int first=num_val(x)<R(G1_SPANS) ? int(num_val(x)) : G1_SPANS-1;
+    Num a=x-R(first), b=R(1)-a, aa=a*a, bb=b*b;
+    Num w[]={bb*b, R(4)+aa*(R(3)*a-R(6)), R(4)+bb*(R(3)*b-R(6)), aa*a};
+    Num dw[]={-bb, a*(R(3)*a-R(4)), b*(R(4)-R(3)*b), aa};
+    for (int k=0;k<G1_STENCIL;++k) {
+        Num q=R(1./6.)*w[k];
+        phi[k]=e*q;
+        dphi[k]=de*q+R(.5)*e*dx*dw[k];
+    }
+    return first;
+}
 
 template <typename Num>
 __host__ __device__ __forceinline__ void eval_cheb_basis(

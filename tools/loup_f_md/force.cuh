@@ -147,6 +147,41 @@ struct AsymmetricGeometry : Geometry {
 
 template<int Kind> struct WideGeometry : AsymmetricGeometry { static constexpr int kind=Kind; };
 
+// One shared knot interval for both ordered filters. Only the four
+// contributing controls enter the force pass, no interpolation cache.
+struct SplineGeometry : WideGeometry<3> {
+    template<int Channels>
+    __device__ __forceinline__ float support(int a,int b) const {
+        return coeff[S*S*Channels*G1_SPLINE+g1_sym_pair(a,b,S)];
+    }
+    template<int Channels>
+    __device__ __forceinline__ bool in_shell(int a,int b,float rho) const {
+        return rho*support<Channels>(a,b)<1.f;
+    }
+    template<int Channels>
+    __device__ __forceinline__ void radial(int a,int b,float rho,float* value,float* slope,
+                                           float* reverse=nullptr,float* reverse_slope=nullptr) const {
+        float phi[G1_STENCIL],dphi[G1_STENCIL];
+        int first=eval_spline_basis(rho,support<Channels>(a,b),warp,phi,dphi);
+        auto apply=[&](int row,float* dst,float* dr) {
+            const float* p=coeff+row*Channels*G1_SPLINE+first;
+            #pragma unroll
+            for (int r=0;r<Channels;++r) {
+                float v=0,d=0;
+                #pragma unroll
+                for (int k=0;k<G1_STENCIL;++k) {
+                    const float w=p[r*G1_SPLINE+k];
+                    v=fmaf(w,phi[k],v);
+                    d=fmaf(w,dphi[k],d);
+                }
+                dst[r]=v; dr[r]=d;
+            }
+        };
+        apply(a*S+b,value,slope);
+        if (reverse) apply(b*S+a,reverse,reverse_slope);
+    }
+};
+
 struct OrderedGeometry : Geometry {
     static constexpr bool ordered=true;
     const float* weights;
@@ -317,19 +352,20 @@ struct Potential {
         int pairs=S*(S+1)/2;
         std::vector<ZblPair> z(c.zbl_on ? pairs : 0);
         const bool asymmetric=c.asymmetric_mix();
-        const int channels1=(asymmetric ? S*S : pairs)*c.RTOT*G1_NB;
+        const int stride=c.radial_width();
+        const int channels1=(asymmetric ? S*S : pairs)*c.RTOT*stride;
         const int channels2=c.p_dim ? pairs*c.filters2()*G1_NB : 0;
         std::vector<float> r1(channels1+(c.shell_phase>=2 ? pairs : 0)),r2(channels2*(1+c.split_transport()));
         for (int a=0;a<S;++a) for (int j=asymmetric ? 0 : a;j<S;++j) {
             int pid=g1_sym_pair(ids[a],ids[j],c.S), local=g1_sym_pair(a,j,S);
             int row=asymmetric ? a*S+j : local;
-            // Fold chemical factors into the eight analytic coefficients.
-            for (int r=0;r<c.RTOT;++r) for (int k=0;k<G1_NB;++k) {
+            // Fold chemical factors into the analytic coefficients.
+            for (int r=0;r<c.RTOT;++r) for (int k=0;k<stride;++k) {
                 double y=0;
                 if (!c.s1_regime) y=P[c.off.W_rad1+(pid*c.RTOT+r)*G1_NB+k];
                 else for (int u=0;u<G1_N_BASIS1;++u)
                     y+=c.radial_mix(P.data(),ids[a],ids[j],r*G1_N_BASIS1+u)*
-                       P[c.off.G_pair1+pid*G1_N_BASIS1+u]*P[c.off.W_basis1+u*G1_NB+k];
+                       P[c.off.G_pair1+pid*G1_N_BASIS1+u]*P[c.off.W_basis1+u*stride+k];
                 if (asymmetric) {
                     // V23 frees each active ordered filter in the physical
                     // eight-coefficient basis. No extra per-neighbor reads.
@@ -338,7 +374,7 @@ struct Potential {
                     y*=P[c.off.ez+ids[j]];
                     if (c.ordered) y*=c.order_gain(P.data(),ids[a],ids[j],r,fr.head_id);
                 }
-                r1[(row*c.RTOT+r)*G1_NB+k]=float(y);
+                r1[(row*c.RTOT+r)*stride+k]=float(y);
             }
             if (j<a) continue;
             if (c.shell_phase==4) {
@@ -435,7 +471,8 @@ struct Potential {
             loup_f::k_s1_dual_fwd<kind,0><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                               nullptr,nullptr,nullptr,nullptr,geom);
         };
-        if (c.s1_kind==4) forward(WideGeometry<4>{{g1}});
+        if (c.spline_knots) forward(SplineGeometry{{{g1}}});
+        else if (c.s1_kind==4) forward(WideGeometry<4>{{g1}});
         else if (c.s1_kind==3) forward(WideGeometry<3>{{g1}});
         else if (c.asymmetric_mix()) forward(AsymmetricGeometry{g1});
         else if (c.ordered) forward(OrderedGeometry{g1,directed.p});
@@ -536,7 +573,8 @@ struct Potential {
             loup_f::k_s1_dual_bwd<kind,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                                    nullptr,nullptr,f1.p,W.p,geom);
         };
-        if (c.s1_kind==4) reverse(WideGeometry<4>{{g1}});
+        if (c.spline_knots) reverse(SplineGeometry{{{g1}}});
+        else if (c.s1_kind==4) reverse(WideGeometry<4>{{g1}});
         else if (c.s1_kind==3) reverse(WideGeometry<3>{{g1}});
         else if (c.asymmetric_mix()) reverse(AsymmetricGeometry{g1});
         else if (c.ordered) reverse(OrderedGeometry{g1,directed.p});

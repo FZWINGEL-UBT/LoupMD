@@ -41,6 +41,13 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [V35 cubic S1](docs/loup_f/PRETRAINING_LONG.md#four-active-spline-coefficients-first-matched-screen).
+  E12 seed 44, four live controls. Ada 5k whole steps 193.00 → 154.92
+  ns/atom-step; general −2.22, rare/low unresolved. Small 2/3 → 0/3.
+  [V32 E100 control](docs/loup_f/long111_paired.csv): with adaptive pass
+  no resolved primary gain on seed 42, [Ada](docs/loup_f/long111_ada.csv)
+  189.56 → 214.59. Keep for thermal transfer, not default speed.
+
 - 17 Dec 2026 — [Source and revisit controls](docs/loup_f/PRETRAINING_LONG.md#measuring-the-fit-ceiling-before-adding-depth):
   20 V32 P14 fits. OMat TRAIN 3.12, general DEV 664.82 on 4,096;
   32,768 general 304.28 → 355.00 with 16 → 128 visits. At 262,144

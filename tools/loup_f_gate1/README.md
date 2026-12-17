@@ -37,7 +37,7 @@ processes are started.
 |---|---|---|
 | Gradcheck | `--gradcheck` (FP64 binary, no other flags) | 10-case FP64 FD/O(3)/Newton-III suite including shifted ZBL, private columns, overlap bank, cross-radial features and wider readout, plus production-width FP32 vs FP64 gradients |
 | Selftest | `--selftest` (no other flags) | Targeted regressions: CLI strictness, extxyz malformed/unwrapped, exactly-once weighting, swapped head/species-order transfer, freeze-S1 identity + live updates, NaN-metric rejection |
-| Smoke | `--smoke` | **Only** mode using synthetic data. Trains, checkpoint reload parity, Gate0A parity, Stage-B freeze/clone sub-test. Default save paths `smoke_test.loupf`/`smoke_best.loupf` are refused if they already exist (pass explicit new paths to override) |
+| Smoke | `--smoke` | **Only** mode using synthetic data. Trains, checkpoint reload parity, Gate0A parity, Stage-B freeze/clone sub-test at `--lr-final`. Default save paths `smoke_test.loupf`/`smoke_best.loupf` are refused if they already exist (pass explicit new paths to override) |
 | Fresh train | `--train-head …` (+ optional `--valid-head/--test-head`) | Dataset-defined vocab; standardization + per-head e0 fitted on train; scale = `--scale` or train force RMS |
 | Hybrid transfer | `--init-trunk CKPT --init-head dst=src` | Target vocab from datasets; transfer by Z and head **name** (see below) |
 | Checkpoint eval | `--load-ckpt CKPT --valid-head/--test-head …` (no `--epochs`, or `--epochs 0`) | **Eval-only**: checkpoint vocab+geometry read **before** datasets; EMA metrics at loaded weights; no writes |
@@ -154,6 +154,15 @@ residual gains), or S1-D `9` → `11` (copy both radial blocks from the
 shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
+
+`--spline-knots 16` (experimental LOUPFV35, S1-D with `--shell-phase 4`,
+no channel rotations) replaces the eight global S1 Chebyshev coefficients
+by sixteen trainable cardinal cubic controls spanning thirteen intervals.
+Only four controls per radial channel contribute at a given distance.
+Use the same squared-distance coordinate, optional rational warp, C2
+envelope and pair supports. P14 is unchanged. Initialize from samples of
+the original random filters, not an exact lift: train from scratch or
+transfer from another V35. Zero (default) retains the original basis.
 
 `--rotate-channels 1` (experimental LOUPFV34) applies
 [scalar-conditioned radial rotations](../../docs/loup_f/ARCHITECTURE.md#scalar-conditioned-channel-rotations-v34-experimental)

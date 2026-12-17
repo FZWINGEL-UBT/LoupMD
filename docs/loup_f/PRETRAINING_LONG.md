@@ -7,6 +7,56 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Four active spline coefficients: first matched screen
+
+V35 vs V32, rank 16, P14 without extra transport, seed 44. Only
+`--spline-knots 16` changes. The [radial representation](ARCHITECTURE.md#local-support-in-radial-coefficient-space-v35-experimental)
+uses 721,767 rather than 721,639 parameters. Same [E12 draws and candidate
+edges](spline115m0-44-eval_curves.csv); train-only 200.36 → 197.59 s
+on RTX 4000 Ada. [General](spline115m0-44-eval_force.csv)
+215.68 → 213.47, rare 356.79 → 352.20, low 153.86 → 152.07.
+Only general [resolves](spline115m0-44-eval_paired.csv), −2.22
+[−3.55,−0.86] conditional on these fits.
+
+[Paired 5 ps clocks](cubic115_ada.csv): 193.00 → 154.92 ns/atom-step,
+**19.7% lower time**. As below, 5k STO on Ada, both build orders,
+eight windows each, 1 fs Verlet. Peak sampled device bytes 219,217,920
+for both. Not an A100 result. [Five numerical checks](spline115m0-44-eval_selection.csv)
+and the separate large 10 ps run pass for both. Small STO falls from
+2/3 to **0/3**; cubic peaks .02307, .02165, .02393 meV/atom. Replicate
+both the force and physics results; no deployment promotion.
+
+### Pair support at E100: is the extra pass worth paying for?
+
+Same rank-16 V32, seed 42, guarded SOAP, [409,600 matched updates](long111_curves.csv)
+and final EMAs. Neither is strictly local. The [extra pass](long111_paired.csv)
+does not resolve any primary force difference at this seed. Keep P14
+alone for the cost control, but test transport for thermal transfer.
+
+| Model | General | Rare | Low | Train s | Ada ns/atom-step |
+|---|---:|---:|---:|---:|---:|
+| P14 | 207.72 | 343.42 | 144.99 | 1674.00 | 189.56 |
+| P14 + adaptive | 206.99 | 345.06 | 145.24 | 1869.48 | 214.59 |
+
+[Full masks](long111_force.csv), [mirrored 5 ps STO-5k](long111_ada.csv)
+as below. The adaptive fit is the same one as in the earlier V32
+support comparison, not another seed. [Numerical and 10 ps checks](long111_selection.csv):
+both 1/3 small, 1/1 large. P14 alone passes 4/5 numerical checks,
+missing imposed-contact stress (2.1125e−7 vs 1e−7 eV/Å³). Adaptive 5/5.
+
+- [Thermal transfer](long111_reserve.csv): overall 147.71 → 143.19;
+  382 new formulas 109.34 → 102.32 [−12.66,−1.94], still better
+  under [every one-formula deletion](long111_influence.csv).
+  [High sites](long111_reserve_sources.csv) 639.14 → 608.31 unresolved.
+- [WBM](long111_pressure_summary.csv) 25 GPa force RMSE improves
+  139.22 → 108.16 [−62.18,−1.94]. No resolved 150 GPa or span gain.
+  [IDs](long111_pressure_files.csv), [frame errors](long111_pressure_errors.csv).
+- [PBEsol response](long111_curvature.csv) 0.23859 → 0.24002 and
+  0.17132 → 0.17831 eV/Å² on MatPES and OMat24 heads, neither resolved
+  across [256 formulas](long111_per_formula.csv). [NIMS](long111_phonon.csv):
+  OMat-head Si improves 1.603 → 0.730 THz; STO and silica worsen
+  0.945 → 1.439 and 0.659 → 0.993 THz.
+
 ### Which interaction to keep as the baseline?
 
 **Preserve the reciprocal P14 interaction. Treat the extra adaptive

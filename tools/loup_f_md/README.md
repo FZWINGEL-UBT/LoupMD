@@ -53,6 +53,12 @@ between two second-shell gathers **instead of** the reciprocal pair
 kernel. Use `--mode check` on a trained checkpoint, including stress
 and contacts. Do not equate packet dimensions with the V28 cost.
 
+LOUPFV35 compiles sixteen cubic spline controls per ordered pair and
+first-stage channel. The forward and conservative force pass use four
+adjacent controls with the same interval for both directions. The second
+interaction still uses the original eight-term basis. No sampled-force
+interpolation or additional edge traversal.
+
 LOUPFV34 rotates pairs of projected radial channels with angles set
 by the local scalar densities. Unlike static site weights, these
 rotations change during MD. Both contractions and packet emission

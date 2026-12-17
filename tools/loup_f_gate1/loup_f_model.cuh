@@ -68,7 +68,7 @@ static constexpr int SW_ARITH = 2;
 // ============================================================================
 struct LoupFParamOff {
     int W_rad1   = 0; // RegA: [n_pairs * RTOT * G1_NB]
-    int W_basis1 = 0; // RegB: [16 * G1_NB]
+    int W_basis1 = 0; // RegB: [16 * radial_width()]
     int M_mix1   = 0; // RegB: [RTOT * 16]
     int G_pair1  = 0; // RegB-Gate: [n_pairs * 16]
     int psi1     = 0; // RegB-Fact: [S * 2 * 16]
@@ -184,6 +184,12 @@ struct LoupFConfig {
     alignas(double) int shell_phase = 0; // V29: radial resolution; V32: pair support
     alignas(double) int site_rank = 0; // V30: element-specific Gram/Gaunt contractions
     alignas(double) int rotate_channels = 0; // V34: scalar-conditioned orthogonal radial mixing
+    alignas(double) int spline_knots = 0; // V35: cardinal cubic on S1 pair support
+    int radial_width() const { return spline_knots ? G1_SPLINE : G1_NB; }
+    bool valid_spline() const {
+        return spline_knots==G1_SPLINE && shell_phase==4 && valid_shell_phase() &&
+               !rotate_channels && (!site_rank || valid_site_rank());
+    }
     static constexpr int planes=9, rotor_size=EdgeS1D::R0*planes;
     __host__ __device__ int rotor_offset(int sp) const { return off.W1-(S-sp)*rotor_size; }
     bool valid_rotation() const {
@@ -390,6 +396,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (spline_knots) return "LOUPFV35";
         if (rotate_channels) return "LOUPFV34";
         if (split_transport()) return "LOUPFV33";
         if (shell_phase==4) return "LOUPFV32";
@@ -416,7 +423,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 34 ? sizeof(LoupFConfig) : version >= 30 ? offsetof(LoupFConfig,rotate_channels) :
+        return version >= 35 ? sizeof(LoupFConfig) : version >= 34 ? offsetof(LoupFConfig,spline_knots) :
+               version >= 30 ? offsetof(LoupFConfig,rotate_channels) :
                version >= 29 ? offsetof(LoupFConfig,site_rank) :
                version >= 27 ? offsetof(LoupFConfig,shell_phase) :
                version >= 26 ? offsetof(LoupFConfig,tensor_rank) :
@@ -481,7 +489,7 @@ struct LoupFConfig {
         if (s1_regime == 0) {
             off.W_rad1 = alloc(n_pairs * RTOT * G1_NB);
         } else {
-            off.W_basis1 = alloc(G1_N_BASIS1 * G1_NB);
+            off.W_basis1 = alloc(G1_N_BASIS1 * radial_width());
             off.M_mix1   = alloc(RTOT * G1_N_BASIS1);
             if (s1_regime == 1) off.G_pair1 = alloc(n_pairs * G1_N_BASIS1);
             else                off.psi1    = alloc(S * G1_RANK_FACT * G1_N_BASIS1);
@@ -1134,13 +1142,14 @@ template <typename Num, int Channels>
 struct RadialBasis {
     Num phi[G1_NB], raw[Channels];
     typename ScalarOf<Num>::type gate[Channels];
+    int first = 0;
 };
 
 // Specialize the layout, not species, angular masks, or cutoffs.
 template<int Fast>
 __device__ __forceinline__ decltype(auto) edge_shape(const LoupFConfig& cfg) {
     if constexpr (Fast==4) return EdgeS1E{};
-    else if constexpr (Fast==3) return EdgeS1D{};
+    else if constexpr (Fast==3 || Fast==5) return EdgeS1D{};
     else if constexpr (Fast==1) return EdgeS1B{};
     else return (cfg);
 }
@@ -1166,10 +1175,10 @@ __device__ __forceinline__ void add_mix_gradient(const LoupFConfig& c,const R* p
     }
 }
 
-template<bool Reverse,int R>
+template<bool Reverse,int R,int Width=G1_NB>
 __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
                                     float* __restrict__ table,float* __restrict__ grad) {
-    constexpr int G1_PAIR_ROW=R*G1_NB;
+    constexpr int G1_PAIR_ROW=R*Width;
     int i=blockIdx.x,j=blockIdx.y;
     if (!c.asymmetric_mix() && i>j) return;
     int pid=g1_sym_pair(i,j,c.S),t=threadIdx.x;
@@ -1182,39 +1191,39 @@ __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
         coeff[t/B][t%B]=c.radial_mix(p,i,j,t)*gate[t%B];
         __syncthreads();
         if (t>=G1_PAIR_ROW) return;
-        int r=t/G1_NB,k=t%G1_NB;
+        int r=t/Width,k=t%Width;
         float y=0;
         #pragma unroll
         for (int b=0;b<B;++b)
-            y+=coeff[r][b]*p[c.off.W_basis1+b*G1_NB+k];
+            y+=coeff[r][b]*p[c.off.W_basis1+b*Width+k];
         if (c.free_pairs()) y+=float(c.pair_scale)*p[c.pair_offset(i,j)+t];
         row[t]=y;
     } else {
         // Contract one pair per CTA before hitting shared W_basis1.
         constexpr int B=G1_N_BASIS1;
-        static_assert(B>=G1_NB && R>=G1_NB);
-        __shared__ float h[R][G1_NB], coeff[R][B], dg[R][B];
+        static_assert(B>=Width && R>=Width);
+        __shared__ float h[R][Width], coeff[R][B], dg[R][B];
         float dy=t<G1_PAIR_ROW ? row[t] : 0;
-        if(t<G1_PAIR_ROW) h[t/G1_NB][t%G1_NB]=dy;
+        if(t<G1_PAIR_ROW) h[t/Width][t%Width]=dy;
         if (!__syncthreads_or(dy!=0)) return;
         if (c.free_pairs() && t<G1_PAIR_ROW)
             grad[c.pair_offset(i,j)+t]+=float(c.pair_scale)*dy;
         int r=t/B,b=t%B;
         float dm=0;
         #pragma unroll
-        for(int k=0;k<G1_NB;++k) dm+=h[r][k]*p[c.off.W_basis1+b*G1_NB+k];
+        for(int k=0;k<Width;++k) dm+=h[r][k]*p[c.off.W_basis1+b*Width+k];
         float m=c.radial_mix(p,i,j,t),g=gate[b];
         coeff[r][b]=m*g;
         dg[r][b]=dm*m;
         atomicAdd(grad+c.off.M_mix1+t,dm*g);
         add_mix_gradient(c,p,grad,i,j,t,dm*g);
         __syncthreads();
-        if (t<B*G1_NB) {
+        if (t<B*Width) {
             int k=t/B;
             float dw=0;
             #pragma unroll
             for(int q=0;q<R;++q) dw+=h[q][k]*coeff[q][b];
-            atomicAdd(grad+c.off.W_basis1+b*G1_NB+k,dw);
+            atomicAdd(grad+c.off.W_basis1+b*Width+k,dw);
         }
         if (t<B) {
             float sum=0;
@@ -1272,15 +1281,19 @@ __device__ __forceinline__ void eval_s1_rad_edge(
         if (cfg.shell_phase==3) warp=phase;
         else gain=phase;
     } else if (cfg.shell_phase==1) gain=Real(1)+warp;
-    eval_cheb_basis(r2, Real(1.0 / rc), Real(1.0 / (rc * rc)),
-                    cfg.basis_r2, warp, phi, dphi, cfg.cutoff_order,gain);
+    constexpr int width=Fast==5 ? G1_SPLINE : G1_NB, live=Fast==5 ? G1_STENCIL : G1_NB;
+    if constexpr (Fast==5)
+        basis.first=eval_spline_basis(r2,Real(1.0/(rc*rc)),warp,phi,dphi);
+    else
+        eval_cheb_basis(r2, Real(1.0 / rc), Real(1.0 / (rc * rc)),
+                        cfg.basis_r2, warp, phi, dphi, cfg.cutoff_order,gain);
     const int pid = Compiled && cfg.asymmetric_mix() ? spi*cfg.S+spj : g1_sym_pair(spi, spj, cfg.S);
     if (Compiled || shape.s1_regime == 0) {
-        const Real* W = (Compiled ? table : P + cfg.off.W_rad1) + (size_t)pid * shape.RTOT * G1_NB;
+        const Real* W = (Compiled ? table : P + cfg.off.W_rad1) + (size_t)pid * shape.RTOT * width + basis.first;
         for (int r = 0; r < shape.RTOT; ++r) {
             Num sv(Real(0)), sdv(Real(0));
-            for (int k = 0; k < G1_NB; ++k) {
-                Real w = W[r * G1_NB + k];
+            for (int k = 0; k < live; ++k) {
+                Real w = W[r * width + k];
                 sv += w * phi[k];
                 if constexpr (NeedDr2) sdv += w * dphi[k];
             }
@@ -1302,8 +1315,8 @@ __device__ __forceinline__ void eval_s1_rad_edge(
                 g = pi[b] * pj[b] + pi[G1_N_BASIS1 + b] * pj[G1_N_BASIS1 + b];
             }
             Num sv(Real(0)), sdv(Real(0));
-            for (int k = 0; k < G1_NB; ++k) {
-                Real w = Wb[b * G1_NB + k];
+            for (int k = 0; k < live; ++k) {
+                Real w = Wb[b * width + basis.first + k];
                 sv += w * phi[k];
                 if constexpr (NeedDr2) sdv += w * dphi[k];
             }
@@ -1316,7 +1329,7 @@ __device__ __forceinline__ void eval_s1_rad_edge(
             Num sv(Real(0)), sdv(Real(0));
             for (int b = 0; b < G1_N_BASIS1; ++b) {
                 int q=r*G1_N_BASIS1+b;
-                Real m = Fast ? Mm[q] : cfg.radial_mix(P,spi,spj,q);
+                Real m = Fast && Fast!=5 ? Mm[q] : cfg.radial_mix(P,spi,spj,q);
                 sv  += m * bv[b];
                 if constexpr (NeedDr2) sdv += m * dbv[b];
             }
@@ -1348,7 +1361,8 @@ __device__ __forceinline__ void bwd_s1_rad_params(
     const auto& phi = basis.phi;
     const int pid = Compiled && cfg.asymmetric_mix() ? spi*cfg.S+spj : g1_sym_pair(spi, spj, cfg.S);
     if (Compiled || shape.s1_regime == 0) {
-        int base=pid*shape.RTOT*G1_NB;
+        constexpr int width=Fast==5 ? G1_SPLINE : G1_NB, live=Fast==5 ? G1_STENCIL : G1_NB;
+        int base=pid*shape.RTOT*width+basis.first;
         Real* gW = (Compiled ? gtable : gP + cfg.off.W_rad1) + base;
 #ifdef LOUPF_F64
         if constexpr (Compiled) {
@@ -1359,16 +1373,16 @@ __device__ __forceinline__ void bwd_s1_rad_params(
         // A warp often visits the same pair simultaneously. Distribute its
         // eight coefficient adjoints over one sector instead of contending on
         // a single word. The lane-local permutation stays in registers.
-        static_assert(G1_NB == 8);
-        const int stripe=Compiled ? int(threadIdx.x)&7 : 0;
-        Num ph[G1_NB];
+        static_assert((live & (live-1)) == 0);
+        const int stripe=Compiled ? int(threadIdx.x)&(live-1) : 0;
+        Num ph[live];
         #pragma unroll
-        for(int k=0;k<G1_NB;++k) ph[k]=phi[k];
+        for(int k=0;k<live;++k) ph[k]=phi[k];
         if constexpr (Compiled) {
             #pragma unroll
-            for(int bit=1;bit<G1_NB;bit*=2) {
+            for(int bit=1;bit<live;bit*=2) {
                 #pragma unroll
-                for(int k=0;k<G1_NB;++k) if (!(k&bit)) {
+                for(int k=0;k<live;++k) if (!(k&bit)) {
                     Num a=ph[k],b=ph[k+bit];
                     ph[k]=(stripe&bit)?b:a;
                     ph[k+bit]=(stripe&bit)?a:b;
@@ -1377,8 +1391,8 @@ __device__ __forceinline__ void bwd_s1_rad_params(
         }
         for (int r = 0; r < shape.RTOT; ++r) {
             Real gain=Compiled && cfg.ordered ? cfg.order_gain(P,spi,spj,r,head) : Real(1), h=0;
-            for (int k = 0; k < G1_NB; ++k) {
-                int q=r*G1_NB+(k^stripe);
+            for (int k = 0; k < live; ++k) {
+                int q=r*width+(k^stripe);
                 Real partial=(hat_p[r]*ph[k]).d;
                 atomic_add_real(gW+q,partial*gain);
                 if (Compiled && cfg.ordered) h+=partial*table[base+q];
@@ -1407,8 +1421,8 @@ __device__ __forceinline__ void bwd_s1_rad_params(
             for (int b = 0; b < G1_N_BASIS1; ++b) {
                 const Real partial=(hat_p[r] * (g_val[b] * raw_b[b])).d;
                 int q=r*G1_N_BASIS1+b;
-                const Real mix=Fast ? Mm[q] : cfg.radial_mix(P,spi,spj,q);
-                if (!Fast && cfg.chemical_mix) add_mix_gradient(cfg,P,gP,spi,spj,q,partial*gain);
+                const Real mix=Fast && Fast!=5 ? Mm[q] : cfg.radial_mix(P,spi,spj,q);
+                if ((!Fast || Fast==5) && cfg.chemical_mix) add_mix_gradient(cfg,P,gP,spi,spj,q,partial*gain);
                 if (cfg.ordered) h_gain+=partial*mix;
                 row[b]=partial*gain;
                 hat_bv[b] += adj*mix;
@@ -1430,10 +1444,16 @@ __device__ __forceinline__ void bwd_s1_rad_params(
         }
         for (int b = 0; b < G1_N_BASIS1; ++b) {
             Num hat_raw = hat_bv[b] * g_val[b];
-            Real row[G1_NB];
-            #pragma unroll
-            for (int k = 0; k < G1_NB; ++k) row[k] = (hat_raw * phi[k]).d;
-            add_shared_gradient(complete, gWb + b * G1_NB, row);
+            if constexpr (Fast==5) {
+                // In the FP64 oracle lanes can use different spline spans.
+                for (int k=0;k<G1_STENCIL;++k)
+                    atomic_add_pgrad(gWb+b*G1_SPLINE+basis.first+k,hat_raw*phi[k]);
+            } else {
+                Real row[G1_NB];
+                #pragma unroll
+                for (int k = 0; k < G1_NB; ++k) row[k] = (hat_raw * phi[k]).d;
+                add_shared_gradient(complete, gWb + b * G1_NB, row);
+            }
             Num hat_g = hat_bv[b] * raw_b[b];
             if (shape.s1_regime == 1) {
                 atomic_add_pgrad(&gP[cfg.off.G_pair1 + pid * G1_N_BASIS1 + b], hat_g);
@@ -3803,6 +3823,24 @@ public:
             fill(cfg.off.W_rad1, cfg.n_pairs * cfg.RTOT * G1_NB, 0.25);
         } else {
             fill(cfg.off.W_basis1, G1_N_BASIS1 * G1_NB, 0.30);
+            if (cfg.spline_knots) {
+                // Sample the same smooth Chebyshev draw at the control
+                // abscissae, including constant endpoint extensions. Traverse
+                // backwards so expansion never clobbers a pending source row.
+                for (int b=G1_N_BASIS1-1;b>=0;--b) {
+                    Real w[G1_NB];
+                    std::copy_n(hP.data()+cfg.off.W_basis1+b*G1_NB,G1_NB,w);
+                    for (int k=0;k<G1_SPLINE;++k) {
+                        Real x=Real(2)*std::clamp(k-1,0,G1_SPANS)/Real(G1_SPANS)-Real(1);
+                        Real y=w[0]+x*w[1], a=1, t=x;
+                        for (int q=2;q<G1_NB;++q) {
+                            Real u=2*x*t-a;
+                            y+=w[q]*u; a=t; t=u;
+                        }
+                        hP[cfg.off.W_basis1+b*G1_SPLINE+k]=y;
+                    }
+                }
+            }
             fill(cfg.off.M_mix1, cfg.RTOT * G1_N_BASIS1, 1.0 / std::sqrt((double)G1_N_BASIS1));
             if (cfg.s1_regime == 1) pair_gates(cfg.off.G_pair1, G1_N_BASIS1);
             else                    fill(cfg.off.psi1, cfg.S * G1_RANK_FACT * G1_N_BASIS1, 0.65);
@@ -4022,7 +4060,7 @@ public:
             if (cfg.s1_regime == 0) {
                 reg_soap(cfg.off.W_rad1, cfg.n_pairs, cfg.RTOT, G1_NB);
             } else {
-                reg_soap(cfg.off.W_basis1, 1, G1_N_BASIS1, G1_NB);
+                reg_soap(cfg.off.W_basis1, 1, G1_N_BASIS1, cfg.radial_width());
                 reg_soap(cfg.off.M_mix1,   1, cfg.RTOT, G1_N_BASIS1);
                 if (cfg.s1_regime == 1) reg_adam(cfg.off.G_pair1, cfg.n_pairs * G1_N_BASIS1);
                 else                    reg_adam(cfg.off.psi1,    cfg.S * G1_RANK_FACT * G1_N_BASIS1);
@@ -4179,6 +4217,8 @@ public:
 
     template <class Launch>
     void dispatch_edges(Launch launch) {
+        if (cfg.spline_knots)
+            return launch(std::integral_constant<int,5>{},std::is_same<Real,float>{});
         if constexpr (std::is_same_v<Real, float>) {
             if (cfg.s1_kind==4) return launch(std::integral_constant<int,4>{},std::true_type{});
             if (cfg.s1_kind==3) return launch(std::integral_constant<int,3>{},std::true_type{});
@@ -4200,7 +4240,9 @@ public:
     template<bool Reverse>
     void compile_s1(const float* p,float* table,float* grad) {
         dim3 grid(cfg.S,cfg.S);
-        if (cfg.s1_kind==4)
+        if (cfg.spline_knots)
+            k_g1_chemical_table<Reverse,EdgeS1D::RTOT,G1_SPLINE><<<grid,cfg.mix_size()>>>(cfg,p,table,grad);
+        else if (cfg.s1_kind==4)
             k_g1_chemical_table<Reverse,EdgeS1E::RTOT><<<grid,cfg.mix_size()>>>(cfg,p,table,grad);
         else if (cfg.s1_kind==3)
             k_g1_chemical_table<Reverse,EdgeS1D::RTOT><<<grid,cfg.mix_size()>>>(cfg,p,table,grad);
@@ -4210,7 +4252,7 @@ public:
     void prepare_s1_table(const Real* P_ptr) {
         if constexpr (std::is_same_v<Real,float>) if (cfg.chemical_mix) {
             // Evaluation-only oracles supply external weights without init().
-            if (!d_table) LFG1_CUDA_CHECK(cudaMalloc(&d_table,cfg.mix_rows()*cfg.RTOT*G1_NB*sizeof(Real)));
+            if (!d_table) LFG1_CUDA_CHECK(cudaMalloc(&d_table,cfg.mix_rows()*cfg.RTOT*cfg.radial_width()*sizeof(Real)));
             compile_s1<false>(P_ptr,d_table,nullptr);
         }
     }
@@ -4479,7 +4521,7 @@ public:
             // Resume can unfreeze a stored trunk after init. Allocate its
             // table adjoint only on the first unfrozen training batch.
             if (d_table) {
-                size_t bytes=cfg.mix_rows()*cfg.RTOT*G1_NB*sizeof(Real);
+                size_t bytes=cfg.mix_rows()*cfg.RTOT*cfg.radial_width()*sizeof(Real);
                 if (!d_gtable) LFG1_CUDA_CHECK(cudaMalloc(&d_gtable,bytes));
                 LFG1_CUDA_CHECK(cudaMemsetAsync(d_gtable,0,bytes));
             }
@@ -4547,7 +4589,8 @@ public:
               (ver == 31 && std::memcmp(magic, "LOUPFV31", 8) == 0) ||
               (ver == 32 && std::memcmp(magic, "LOUPFV32", 8) == 0) ||
               (ver == 33 && std::memcmp(magic, "LOUPFV33", 8) == 0) ||
-              (ver == 34 && std::memcmp(magic, "LOUPFV34", 8) == 0)))
+              (ver == 34 && std::memcmp(magic, "LOUPFV34", 8) == 0) ||
+              (ver == 35 && std::memcmp(magic, "LOUPFV35", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4558,6 +4601,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 35 && !lc.valid_spline())
+            return close_fail("ckpt: invalid S1-D cubic spline in " + path);
         if (ver == 34 && !lc.valid_rotation())
             return close_fail("ckpt: invalid S1-D channel rotation in " + path);
         if (ver == 33 && (!lc.split_transport() || !lc.wide_transport() || !lc.valid_wide() ||
@@ -4740,6 +4785,8 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
+        if (sc.spline_knots != cfg.spline_knots)
+            return fail("init_trunk: cannot change Stage-1 spline basis");
         if (sc.rotate_channels && !cfg.rotate_channels)
             return fail("init_trunk: cannot discard channel rotations");
         if (sc.site_rank>cfg.site_rank)
@@ -4860,7 +4907,7 @@ public:
             }
         }
         if (cfg.s1_regime > 0) {
-            cpy_blk(cfg.off.W_basis1, sc.off.W_basis1, G1_N_BASIS1 * G1_NB);
+            cpy_blk(cfg.off.W_basis1, sc.off.W_basis1, G1_N_BASIS1 * cfg.radial_width());
             cpy_blk(cfg.off.M_mix1,   sc.off.M_mix1,   cfg.RTOT * G1_N_BASIS1);
         }
 

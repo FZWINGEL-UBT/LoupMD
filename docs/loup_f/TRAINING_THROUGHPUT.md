@@ -1,5 +1,15 @@
 # Loup-F V4 training throughput
 
+## V35 first interaction: evaluate four live controls
+
+On sm_89, static `cuobjdump -sass` counts in the production S1-D
+forward/reverse kernels (V32 → V35): FFMA 300/1409 → 169/1014,
+LDG 232/567 → 119/342. No local load/store instructions. Register
+counts 255/255 → 147/254 on both sm_86 and sm_89. These are counts
+in the binary, not dynamic issue or memory transactions. The reverse
+still has high register pressure. See [training and whole-step clocks](PRETRAINING_LONG.md#four-active-spline-coefficients-first-matched-screen)
+for the trained comparison; training does not speed up proportionally.
+
 ## Training normalization on the directed model
 
 One full input-standardization pass, **not an optimizer epoch**. RTX 4000
