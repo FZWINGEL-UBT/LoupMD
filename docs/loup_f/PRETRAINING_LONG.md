@@ -183,6 +183,40 @@ Absolute H MAE at 25 GPa **rises** 79.51 → 88.94. ΔH beats
 regressions under quite different extra labels argue for varying replay
 breadth and update budget before increasing the high-pressure fraction.
 
+### Centered SOAP: correct the projected mean, not the force
+
+**Test.** Keep V19, both data sources, protection, 12 epochs, `--soap-audit`
+and the same native binary on Ada. Add only `--soap-center` vs raw SOAP.
+Pair initializations 42/43/44 with draws 43/44/42, respectively. Test the
+moving-basis mechanism: the normalized step should not exceed the
+equal-decay bound, and validation spikes should disappear without a
+force or gradient clamp. Not a comparison against `--soap-guard`.
+[Work](central3_curves.csv), [optimizer audit](central3_audit.csv),
+[leading residuals](central3_heads.csv), [checkpoint selection](central3_selection.csv).
+
+| 36 epochs per arm | Raw | Centered |
+|---|---:|---:|
+| Block-epochs exceeding the bound | 2,704 | 0 |
+| MatPES validation F RMSE >500 meV/Å | 13 | 0 |
+| Largest MatPES F RMSE, meV/Å | 64,399.98 | 385.80 |
+| KrF₂ leads head squared error | 27 | 1 |
+| Mean training, s per 12 epochs | 125.30 | 125.40 |
+| STO-40 Verlet pass | 6/9 | 3/9 |
+
+The control at seed 44, epoch 2 assigns 99.9973% of MatPES SSE to
+the six-atom KrF₂ frame (2,206 eV/Å component RMSE). Its best epoch
+was 1, vs 11 centered. The [pooled final head](central3_kr.csv)
+collapses 1,226.37 → 299.77 meV/Å, **but the other 511 structures**
+move 295.65 → 296.31. Do not call this a fourfold accuracy gain.
+
+[Final paired development masks](central3_paired.csv), meV/Å:
+general 233.18 → 232.60 [−1.16,−0.03], rare 384.28 → 387.33
+[+0.66,+5.52], low 171.36 → 171.09 [−2.83,+2.11]. These grouped
+intervals do not quantify seed uncertainty. Both pass 15/15 numerical
+comparisons and 3/3 large-cell trajectories. **Reject general promotion.**
+Use the same centered optimizer on both sides of the independent-width
+screen to avoid selecting a new geometry by one catastrophic control.
+
 ### Does the sparse optimizer explain catastrophic extrapolation?
 
 Expanded V19, 12 epochs, 49,152 updates, 12,582,912 presentations.

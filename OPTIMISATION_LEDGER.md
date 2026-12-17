@@ -1033,6 +1033,19 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- V24 (8ef7046): [28 independent radial channels](docs/loup_f/ARCHITECTURE.md#independent-moment-width-v24).
+  Same-binary CUDA 13.2 `cuobjdump` sm_86 and sm_89, V19 → V24 directed
+  forward: 1,056 → 1,120 instructions, 248 → 298 FFMA, 171 → 237 LDG/STG,
+  217 → 255 registers, 20,992 → 27,136 B shared. Reverse: 2,656 → 3,200,
+  1,101 → 1,407 FFMA, 415 → 567 LDG/STG, 254 → 255 registers,
+  1,280 → 1,664 B shared. No stack/local or LDL/STL in these four kernels.
+  Ada local/P14 FD_F ≤8.78e−9, FD_W ≤1.20e−8, FD_P ≤6.05e−8,
+  FP32 vs FP64 mixed gradient relative L2 ≤1.30e−6. No speed projection.
+- [Centered moments](docs/loup_f/central3_selection.csv) three rotated pairs,
+  125.30 → 125.40 s/12 epochs. Bound violations 2,704 → 0 block-epochs,
+  catastrophic validation >500 in 13 → 0/36, but excluding KrF₂ head
+  295.65 → 296.31 and rare gets worse. No production change.
+
 - 17 Dec 2026 — [Frozen 50 GPa transfer](docs/loup_f/frozen3_selection.csv),
   three initializations × replay / F / F+S, same 3,456 SOAP updates.
   F+S freezing vs full: 7.30 vs 9.41 s training, ambient F 223/372/164
