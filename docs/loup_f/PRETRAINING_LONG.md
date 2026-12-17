@@ -7,6 +7,87 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Which changes still help after elemental mixing?
+
+Two matched E12 screens, **not** a single five-way race. All final EMAs,
+seeds 42/43 on A4000 and 44 on RTX 4000 Ada, same sampling, objectives,
+SOAP and workloads as [the site experiment](#elemental-site-mixing-at-fixed-inference-width).
+Force RMSE in meV/Å. Bootstrap formulas with all fits kept together.
+All reported panels here are development panels.
+
+**Double the rank without adding inference work.** Rerun rank eight
+in the rank-16 build (ca2f638); 626,023 vs 721,639 trainable weights.
+Do not recycle the previous rank-eight fits as independent replicates.
+
+| Rank | General | Rare | Low | Small STO Verlet | Mean train s, A4000 / Ada |
+|---|---:|---:|---:|---:|---:|
+| 8 | 223.29 | 367.83 | 159.86 | 5/9 | 218.33 / 175.16 |
+| 16 | 221.18 | 363.51 | 158.89 | 5/9 | 223.48 / 180.38 |
+
+[Paired](rank79_paired.csv) Δ intervals: [−2.92,−1.27],
+[−7.96,−0.56], [−5.18,+3.88]. [Per seed](rank79_force.csv), general
+and rare improve in all three pairs. [Draws](rank79_curves.csv),
+[gates](rank79_selection.csv): 30/30 numerical, 6/6 large STO.
+S1-D sm_89 dual site reverse went from 48 to 64 registers, no local
+loads/stores in either binary. The two orientations of each effective
+matrix still have the same size. This is not a measured MD speedup.
+
+[Reserve](rank79_reserve.csv): low 102.55 → 101.48 [−1.95,−0.22].
+Neither high 580.17 → 544.39 nor new formulas 119.39 → 119.08 resolve.
+[Sources](rank79_reserve_sources.csv), [leverage](rank79_influence.csv).
+[WBM](rank79_pressure_summary.csv) 25/150 GPa forces 136.03/352.97 →
+141.15/371.76, neither resolved. [Frames](rank79_pressure_errors.csv),
+[files](rank79_pressure_files.csv). Worth a longer test, not a basis
+for defaulting to larger rank.
+
+**Radial resolution × site rank.** Add only `--warp1 1.5` to the two
+original arms below. [Same exposures](site78_curves.csv),
+[per-fit forces](site78_force.csv), [gates](site78_selection.csv),
+[paired vs shared](site78_paired.csv).
+
+| Warp / rank | General | Rare | Low | Thermal high | Small STO Verlet |
+|---|---:|---:|---:|---:|---:|
+| 0 / 0 | 228.52 | 378.27 | 166.69 | 553.16 | 1/9 |
+| 0 / 8 | 223.21 | 367.88 | 159.69 | 593.93 | 2/9 |
+| 1.5 / 0 | 228.10 | 375.48 | 165.57 | 535.41 | 2/9 |
+| 1.5 / 8 | 222.61 | 363.74 | 157.06 | 507.92 | 4/9 |
+
+Adding the warp [at rank eight](site78_vs_rank8.csv) has unresolved
+primary differences [−1.57,+0.34], [−8.49,+0.42], [−5.90,+0.71].
+But on [thermal high](site78_cond_reserve.csv), 240 atoms, 29 formulas,
+the reduction is 86.01 [4.32,172.02]. It is at least 24.48 omitting
+any one formula, including BeH₂Sb. These are **not** rare-contact labels.
+[All arms](site78_reserve.csv), [influence](site78_influence.csv),
+[by source](site78_reserve_sources.csv), [conditional influence](site78_cond_influence.csv),
+[conditional sources](site78_cond_reserve_sources.csv).
+
+- [By element](site78_elements.csv), 38/78 general, 50/74 rare and
+  35/78 low improve with warp at rank eight. Rare p99 1,203 → 1,190.
+  [By geometry](site78_distance.csv), the 630 low-force sites with a
+  nearest periodic neighbor below 1.25 Å improve 259.83 → 242.44;
+  540 at 2.75–3.00 Å **worsen** 72.76 → 76.50. Shorter than 1.75 Å
+  accounts for more than the entire net general reduction in SSE.
+  Nearest neighbor within 4.2 Å, including periodic self-images, not
+  necessarily the rare pair. Bins are left-inclusive, no neighbor
+  enters the last bin, formulas can span bins. Parallel SSE projects
+  along the nearest bond, ties ordered by species and Cartesian offset.
+  Separate exploratory partitions, no multiplicity correction.
+- [Phonons](site78_phonon.csv): Si improves on both heads but **four
+  of six** pooled frequency RMSEs worsen. [Pressure](site78_pressure_summary.csv):
+  versus shared unwarped, 25→150 GPa enthalpy-difference MAE improves
+  170.60 → 151.20 meV/atom [−36.83,−1.68], but force RMSE point
+  estimates worsen at both pressures (140.81/370.83 → 150.76/412.72).
+  [Frames](site78_pressure_errors.csv), [hashes](site78_pressure_files.csv).
+- Both warped arms pass 15/15 numerical and 3/3 large starts each.
+  Same mirrored 5 ps windows as below, changing warp at rank eight:
+  [A4000](site78_ampere.csv) 250.03 → 251.60, [Ada](site78_ada.csv)
+  181.49 → 182.39 ns/atom-step.
+
+The gain is concentrated in short bonds. Test whether a **bounded
+pair-dependent rational warp** retains the gain without costing long
+bonds or frequency accuracy. Compare to both zero and uniform shift;
+the earlier covalent quartic changes polynomial order as well.
+
 ### Elemental site mixing at fixed inference width
 
 **Advance to a longer pilot, not production.** Compare V24 and

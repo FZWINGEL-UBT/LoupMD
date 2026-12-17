@@ -1088,6 +1088,16 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **17 Dec, V30 A/Bs.** `docs/loup_f/PRETRAINING_LONG.md` →
+  `site78_*`, `rank79_*`. Frozen E12 ×3: doubling compiled site rank to
+  16 moves force RMSE 223.29/367.83/159.86 → 221.18/363.51/158.89,
+  +2–3% training cost; unresolved low, 5/9 small 1 fs starts both.
+  Uniform inward warp conditional on rank eight yields 222.61/363.74/157.06
+  vs 223.21/367.88/159.69, within uncertainty on all three. Better on
+  hot reserve, a reversal at longer bonds, four worse phonon errors.
+  Don't pool rank-eight controls across builds. Test selective warping
+  and check supervised generalization, not just validation minima.
+
 - [Element-specific contraction](docs/loup_f/PRETRAINING_LONG.md#elemental-site-mixing-at-fixed-inference-width)
   (51734ba): all three force masks improve in three E12 pairs at
   <0.5% whole-step change on Ada and A4000. Training +8.5%. Reject
