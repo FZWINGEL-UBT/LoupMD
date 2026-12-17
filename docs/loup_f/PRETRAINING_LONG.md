@@ -7,6 +7,44 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Replication: pair-specific supports gain transfer but lose compression accuracy
+
+Three paired seeds 42–44 on Ada, including the [pilot](#which-neighbors-buy-accuracy-at-fixed-parameter-count).
+Same adaptive rank 16, P14 5.2 Å, optimizer and draws across all
+nine fits. [Learning curves](pair103_curves.csv) count list candidates.
+Pooled force RMSE across fits, not the RMSE of averaged predictions.
+
+| S1 radius | General | Rare | Low | Mean training s | Small STO / 9 |
+|---|---:|---:|---:|---:|---:|
+| 4.2 Å | 218.61 | 358.95 | 154.77 | 202.63 | 5 |
+| V32 4.16–5.2 Å | 215.08 | 357.82 | 152.15 | 222.02 | 6 |
+| 5.2 Å | 218.17 | 367.97 | 156.55 | 241.90 | 5 |
+
+[Vs short](pair103_paired.csv): general −3.54 [−4.60,−2.43],
+neither rare nor low resolves. [Vs long](pair103_vs_fixed.csv):
+general −3.10, rare −10.16, low −4.41, all intervals below zero.
+Upstream-validation low alone does **not** resolve vs long.
+[Individual force masks](pair103_force.csv), [hashes and gates](pair103_selection.csv).
+45/45 numerical and 9/9 large pass. No 1 fs small-cell clearance.
+
+Transfer tests use **only short and V32**, in that order:
+
+- [Thermal reserve](pair103_reserve.csv): overall 154.15 → 150.45,
+  382 new formulas 114.59 → 110.39 [−6.48,−2.02]. The latter gain
+  survives [all single-formula deletions](pair103_influence.csv).
+  High 543.77 → 553.90 unresolved. [By source](pair103_reserve_sources.csv).
+- [Displacement response](pair103_curvature.csv), pooled over 256
+  [formulas](pair103_per_formula.csv): OMat 0.17950 → 0.17123 eV/Å²
+  (paired formula interval −0.01452 to −0.00271 at fixed fits),
+  MatPES 0.25998 → 0.25373 unresolved. [Phonons](pair103_phonon.csv):
+  silica improves on both heads, STO does not.
+- [WBM at 150 GPa](pair103_pressure_summary.csv): pressure 13.47 →
+  15.08 GPa, forces 378.79 → 431.61 meV/Å, and 25–150 GPa ΔH MAE
+  155.85 → 171.40 meV/atom, all intervals above zero.
+  [Frames](pair103_pressure_errors.csv), [provenance](pair103_pressure_files.csv).
+  This is a reason to test compressed-state supervision independently,
+  not to promote the ambient-force winner.
+
 ### Which neighbors buy accuracy at fixed parameter count?
 
 Keep V30 adaptive rank 16 (738,903 parameters), 12 epochs, 49,152

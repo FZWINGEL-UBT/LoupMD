@@ -1088,6 +1088,11 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **V32, 3 paired seeds:** [transfer and pressure](docs/loup_f/PRETRAINING_LONG.md#replication-pair-specific-supports-gain-transfer-but-lose-compression-accuracy).
+  Beats fixed-long on general/rare/low; vs short only general resolves.
+  New-formula thermal 114.59 → 110.39 meV/Å, but WBM 150 GPa forces
+  378.79 → 431.61, pressure and ΔH also worse. No production switch.
+
 - **S1 vs P14 range:** [matched screens](docs/loup_f/PRETRAINING_LONG.md#which-neighbors-buy-accuracy-at-fixed-parameter-count).
   Fixed 4.6 Å S1 on two seeds inconclusive; reducing only P14 trades
   general for low. V32 pair cutoff vs 4.2 and 5.2 Å on seed 44:
