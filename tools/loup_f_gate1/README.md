@@ -128,7 +128,8 @@ the cutoff. Modes `7` and `8` also accept ordered filters. Mode `8` and
 combined ordered banks use LOUPFV13. Plain S1-B modes 1–7 use LOUPFV9.
 S1-D accepts `--message-pass 5` (fixed element-specific transport)
 or `9` (environment-conditioned transport) with switched P14 and no
-Relay or pooled tensor rank. These save LOUPFV28. Mode 9 uses the same
+Relay, shell phase or pooled tensor rank. These save LOUPFV28 without
+elemental site factors and LOUPFV30 with them. Mode 9 uses the same
 bounded incoming scalar/vector/quadrupole field as mode 5, but learns
 a 16×13 matrix per receiver element. Local/incoming dot products and
 incoming norms condition scalar shifts and mixing of like irreps before
@@ -156,15 +157,24 @@ copies the eight trained columns and zeros B only for the new columns.
 Reducing rank is rejected. `--freeze-s1` freezes both factors.
 Use Reg1, `--chemical-mix 4 --H1 64 --H-exp 16`, with or without P14:
 S1-B `--k2 4` or `5` (50 or 55 inputs) or S1-D `--k2 6` (80 inputs,
-optionally shell phase). No Relay, tensor rank or message pass.
+optionally shell phase). No Relay or tensor rank. On S1-D alone,
+`--shell-phase 0` also allows P14 transport (`--message-pass 5` or `9`).
+Compare against `--message-pass 0` at the same rank. Lifting a V30
+mode-0 checkpoint with `--init-trunk` preserves the site factors while
+initializing the transport correction to zero for shared species.
 `0` keeps the original checkpoint.
 
-`--shell-phase 1|2` (LOUPFV29) on S1-D with `--basis-r2 1` changes
+`--shell-phase 1|2|3` (LOUPFV29, or V30 with site rank) on S1-D with `--basis-r2 1` changes
 only the Chebyshev argument. Write `t=(r/rc1)^2`, `K=1+warp1`. Mode 1
 uses `s=K*t*t/(1-t+K*t*t)` instead of `K*t/(1-t+K*t)`. Mode 2
 also multiplies K by `(2.3 Å / (R_i+R_j))^4` clipped to [0.25,4]
 using the [covalent radii](https://doi.org/10.1039/B801115J).
 Use `--warp1 7` for half phase at about 2.29 Å in mode 1 at rc1=4.2.
+Mode 3 retains the original **rational** coordinate with a separate
+`w = min(warp1, max(0, (2.5 Å / (R_i+R_j))² - 1))` per element pair
+and `K=1+w`. `--warp1 1.5` limits the inward shift for small atoms
+and leaves pairs with a radius sum ≥2.5 Å unwarped. The cap must be
+nonnegative; zero gives the ordinary unwarped basis.
 The C2 envelope, S2, core and number of filters are unchanged. Do
 not combine with Relay, tensor rank or message passing. Changing
 phase requires fresh weights. Mode 0 retains the original basis.

@@ -41,12 +41,15 @@ is a drop-in replacement for the V24 timing or stability baseline.
 LOUPFV30 folds the learned rank-8 or rank-16 correction into each present
 element's site matrix (50/55×64 for S1-B, 80×64 for S1-D)
 and its reverse transpose at setup. No
-factor multiplication inside an MD step. Check against the independent
+factor multiplication inside an MD step. For S1-D with packet transport,
+the folded site feeds the V28 gather and its transpose receives the full
+packet adjoint. This still costs two additional edge passes. Check against the independent
 FP64 evaluation before using a new fitted checkpoint.
 
 LOUPFV29 changes S1 radial resolution, not the cutoff or list.
-The species-dependent variant compiles one constant per active unordered
-pair at setup; both directions share that phase and its derivative.
+Chemical quartic and bounded rational modes compile one constant per
+active unordered pair at setup. Both directions share that phase and
+its derivative. The cap applies to the chemical parameter, not distance.
 Neighbor builds keep atom-index order within a bin. This fixes the
 order of FP32 moment sums for graph and eager runs; FP64 global
 energy and virial atomics still need roundoff tolerance.

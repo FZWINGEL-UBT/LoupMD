@@ -184,9 +184,11 @@ struct LoupFConfig {
     alignas(double) int shell_phase = 0; // V29: fixed / species-pair radial resolution
     alignas(double) int site_rank = 0; // V30: element-specific Gram/Gaunt contractions
     bool valid_site_rank() const {
-        if ((site_rank!=8 && site_rank!=16) || tensor_rank || relay || message_pass) return false;
-        if (s1_kind==3) return (!shell_phase || valid_shell_phase()) && valid_wide();
-        return s1_kind==1 && !shell_phase && k2<=5 && H1==64 && H_exp==16 &&
+        if ((site_rank!=8 && site_rank!=16) || tensor_rank || relay) return false;
+        // S1-D already transports the post-site packet through the P14
+        // adjoint. The compact radial-bank messages use a different tape.
+        if (s1_kind==3) return shell_phase ? valid_shell_phase() : valid_wide();
+        return s1_kind==1 && !message_pass && !shell_phase && k2<=5 && H1==64 && H_exp==16 &&
                chemical_mix==4 && !tensor_norm && valid_mix();
     }
     // A[D,R] and B[H,R] per element immediately follow the common W1.
@@ -200,7 +202,8 @@ struct LoupFConfig {
         return w;
     }
     bool valid_shell_phase() const {
-        return (shell_phase==1 || shell_phase==2) && s1_kind==3 && basis_r2==1 &&
+        return (shell_phase==1 || shell_phase==2 || (shell_phase==3 && warp1>=0)) &&
+               s1_kind==3 && basis_r2==1 &&
                !message_pass && !relay && !tensor_rank && valid_wide();
     }
     bool valid_tensor_rank() const {
@@ -1187,7 +1190,14 @@ __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
 // A common phase axis at 2.3 A, or adapt its r^4 term to the sum of
 // covalent radii (Cordero et al., doi:10.1039/B801115J). Bound the shift
 // so atypical radii do not remove resolution from the rest of the shell.
-__host__ __device__ inline double shell_gain(double warp, double a, double b) {
+__host__ __device__ inline double shell_parameter(int phase, double warp, double a, double b) {
+    if (phase==3) {
+        // For short pairs make the rational coordinate locally proportional
+        // to (r/(Ri+Rj))^2. Never reduce resolution at larger radii than
+        // the unwarped map for species with Ri+Rj >= 2.5 A.
+        double q=2.5/(a+b);
+        return fmin(warp,fmax(0.,q*q-1.));
+    }
     double q=2.3/(a+b), q2=q*q;
     return (1.+warp)*fmin(4.,fmax(.25,q2*q2));
 }
@@ -1210,13 +1220,15 @@ __device__ __forceinline__ void eval_s1_rad_edge(
     const auto& shape = edge_shape<Fast>(cfg);
     auto& phi = basis.phi;
     Num dphi[G1_NB];
-    Real gain=Real(0);
-    if (cfg.shell_phase==2)
-        gain=Real(shell_gain(cfg.warp1,d_shell_radii[cfg.sp_z[spi]],d_shell_radii[cfg.sp_z[spj]]));
-    else if (cfg.shell_phase==1)
-        gain=Real(1)+Real(cfg.warp1);
+    Real warp=Real(cfg.warp1), gain=Real(0);
+    if (cfg.shell_phase>=2) {
+        const Real phase=Real(shell_parameter(cfg.shell_phase,cfg.warp1,
+                                             d_shell_radii[cfg.sp_z[spi]],d_shell_radii[cfg.sp_z[spj]]));
+        if (cfg.shell_phase==3) warp=phase;
+        else gain=phase;
+    } else if (cfg.shell_phase==1) gain=Real(1)+warp;
     eval_cheb_basis(r2, Real(1.0 / cfg.rc1), Real(1.0 / (cfg.rc1 * cfg.rc1)),
-                    cfg.basis_r2, Real(cfg.warp1), phi, dphi, cfg.cutoff_order,gain);
+                    cfg.basis_r2, warp, phi, dphi, cfg.cutoff_order,gain);
     const int pid = Compiled && cfg.asymmetric_mix() ? spi*cfg.S+spj : g1_sym_pair(spi, spj, cfg.S);
     if (Compiled || shape.s1_regime == 0) {
         const Real* W = (Compiled ? table : P + cfg.off.W_rad1) + (size_t)pid * shape.RTOT * G1_NB;
@@ -3570,7 +3582,7 @@ public:
         for (int s = 0; s < v.S; ++s) { cfg.sp_z[s] = v.sp_z[s]; cfg.sp_lmax[s] = v.sp_lmax[s]; }
         cfg.finalize_layout();
         upload_gaunt_tables(use_site_warp() ? cfg.K1 : 0,cfg.extra_gaunt,cfg.s1_kind);
-        if (cfg.shell_phase==2) upload_shell_radii();
+        if (cfg.shell_phase>=2) upload_shell_radii();
 
         LFG1_CUDA_CHECK(cudaMalloc(&d_P,   (size_t)cfg.off.total * sizeof(Real)));
         LFG1_CUDA_CHECK(cudaMalloc(&d_ema, (size_t)cfg.off.total * sizeof(Real)));

@@ -722,7 +722,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.message_pass = tc.message_pass;
     const ZblTable core(cfg.zbl_on,vocab);
     cfg.rc1 = 3.8; cfg.rc2 = 4.6; cfg.rc_tail = 4.8;
-    cfg.warp1 = tc.shell_phase ? 7.0 : tc.basis_r2 ? 0.0 : 0.35;
+    cfg.warp1 = tc.shell_phase==3 ? 1.5 : tc.shell_phase ? 7.0 : tc.basis_r2 ? 0.0 : 0.35;
     cfg.warp2 = tc.basis_r2 ? 0.0 : 0.25;
     cfg.k2 = 3; cfg.H1 = 16; cfg.H_exp = 6; // fast exact gradcheck dims
     if (tc.extra_gaunt) { cfg.extra_gaunt=1; cfg.k2=5; }
@@ -1113,9 +1113,12 @@ static int run_all_gradchecks() {
         {"S1-D pooled P14",           3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 8},
         {"S1-D shell phase",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 1},
         {"S1-D chemical phase",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2},
+        {"S1-D bounded pair warp",    3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 3, 8},
         {"S1-D elemental site",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 8},
         {"S1-D shell site",           3, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2, 8},
         {"S1-D site rank16",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2, 16},
+        {"S1-D site + transport",    3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 5, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 8},
+        {"S1-D site + cross Gram",   3, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 16},
         {"S1-B elemental site",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 8},
         {"S1-B site rank16",          1, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 16},
         {"S1-B asymmetric local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 4},
@@ -1268,7 +1271,7 @@ static void print_usage(FILE* out) {
         "  --tensor-norm C                  0 (off) to 16: smooth channel RMS before Gram and packet (--chemical-mix 4, no message pass).\n"
         "  --relay 0..2                     S1-D only: scalar (1) or polar (2) transport before site contraction.\n"
         "  --tensor-rank 0|4|8              S1-D only: rank of local cross-radial tensor products instead of Relay.\n"
-        "  --shell-phase 0|1|2              S1-D r2: original, fixed quartic odds, or covalent-radius-scaled odds.\n"
+        "  --shell-phase 0..3               S1-D r2: original, fixed/chemical quartic odds, or bounded rational pair warp.\n"
         "  --site-rank 0|8|16               S1-B k2=4/5 or S1-D: elemental first-layer contractions (default off).\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
@@ -1569,9 +1572,9 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.invariant_compression && !c.valid_compression())
         return fail("--invariant-compression must be in [0,1] and requires --chemical-mix for nonzero values");
     if (c.shell_phase && !c.valid_shell_phase())
-        return fail("--shell-phase must be 0, or 1 or 2 with S1-D --basis-r2 1, no message passing, Relay or pooled tensor rank");
+        return fail("--shell-phase needs 0, or 1..3 with S1-D --basis-r2 1, no message passing, Relay or tensor rank; 3 needs --warp1 >= 0");
     if (c.site_rank && !c.valid_site_rank())
-        return fail("--site-rank needs 0, or 8/16 with S1-B k2=4/5 or S1-D, mix 4, H1 64, H-exp 16 and no message passing, Relay or pooled tensor rank");
+        return fail("--site-rank needs 0, or 8/16 with S1-B k2=4/5 or S1-D, mix 4, H1 64, H-exp 16 and no Relay or pooled tensor rank; transport only with S1-D P14 modes 5/9 and shell phase 0");
     if (c.tensor_rank && !c.valid_tensor_rank())
         return fail("--tensor-rank must be 0, or 4 or 8 with S1-D and no Relay");
     if (c.relay && !c.valid_relay())
@@ -3118,7 +3121,9 @@ int main(int argc, char** argv) {
         std::printf("[S1] Pooled tensor rank=%d before compression\n",model.cfg.tensor_rank);
     if (model.cfg.site_rank)
         std::printf("[S1] Elemental site rank=%d before SiLU\n",model.cfg.site_rank);
-    if (model.cfg.shell_phase)
+    if (model.cfg.shell_phase==3)
+        std::printf("[S1] Shell phase=3 rational pair warp cap=%.9g\n",model.cfg.warp1);
+    else if (model.cfg.shell_phase)
         std::printf("[S1] Shell phase=%d gain=%.9g before chemical scaling\n",model.cfg.shell_phase,1.+model.cfg.warp1);
     if (model.cfg.relay)
         std::printf("[S1] Relay: mode=%d filters=%d before compression\n",model.cfg.relay,model.cfg.relay_stride()/3);
