@@ -446,12 +446,14 @@ struct GradCheckCase {
     int refine = 0;
     int ordered = 0;
     bool site_loss = false;
+    bool robust_pressure = false;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
 // dispatch. Both models use the same seed, standardization and E/F/stress loss.
 static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
-                                      const std::vector<Frame>& frames, int k2, bool site_loss = false) {
+                                      const std::vector<Frame>& frames, int k2, bool site_loss = false,
+                                      bool robust_pressure = false) {
     cfg.k2 = k2; cfg.H1 = 64;
     if (cfg.H_exp < 16) cfg.H_exp = 16;
     std::vector<const Frame*> probe = {&frames[0], &frames[1]};
@@ -473,6 +475,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
         fast.force_sites = ref.force_sites = 12;
         fast.force_huber = ref.force_huber = 0.5;
     }
+    if (robust_pressure) fast.pressure_huber = ref.pressure_huber = 0.05;
     ref.fit_standardization(b64);
     fast.cfg = ref.cfg;
     ref.forward_backward_loss(b64, 1., 1., 1.);
@@ -660,6 +663,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     LoupFModel<double> model;
     model.init(cfg, vocab, 12345ULL + tc.s1_kind * 100 + tc.s1_regime * 10 + tc.p_dim);
     if (tc.site_loss) { model.force_sites = 12; model.force_huber = 0.5; }
+    if (tc.robust_pressure) model.pressure_huber = 0.05;
 
     std::vector<const Frame*> ptrs = {&frames[0], &frames[1]};
     DevBatch<double> batch;
@@ -830,7 +834,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
             batch.fr_n, batch.fr_hasE, batch.fr_hasF, batch.fr_hasS,
             batch.fr_w, batch.fr_vol, model.d_E, batch.fr_Eref, model.d_W6, batch.fr_Sref,
             batch.atom_fr, model.d_F, batch.at_Fref, model.d_loss, model.d_hatEd, model.d_u_at, model.d_U_fr,
-            model.force_sites, model.force_huber);
+            model.force_sites, model.force_huber, model.pressure_huber);
         double L = 0.0;
         LFG1_CUDA_CHECK(cudaMemcpy(&L, model.d_loss, sizeof(double), cudaMemcpyDeviceToHost));
         return L;
@@ -932,8 +936,8 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     std::printf("[%s] %-26s FD_F=%.2e FD_W=%.2e FD_P=%.2e(abs=%.1e,%s) ZBL=%.2e N3L=%.2e O3_E=%.2e O3_F=%.2e\n",
                 ok ? "PASS" : "FAIL", tc.name, fd_F_max, fd_W_max, fd_P_max, fd_P_abs, worst_grp.c_str(),
                 fd_zbl_max, n3l_max, o3_E_max, o3_F_max);
-    if (tc.site_loss) {
-        ok &= check_fp32_edge_gradients(cfg, vocab, frames, 5, true);
+    if (tc.site_loss || tc.robust_pressure) {
+        ok &= check_fp32_edge_gradients(cfg, vocab, frames, 5, tc.site_loss, tc.robust_pressure);
     } else if (tc.refine || tc.ordered || !tc.p_dim) {
         if (tc.s1_kind == 1 && tc.s1_regime == 1)
             for (int k2 : {4,5}) ok &= check_fp32_edge_gradients(cfg,vocab,frames,k2);
@@ -961,6 +965,7 @@ static int run_all_gradchecks() {
         {"S1-B RegB-Gate P8 arith",   1, 1,  8, SW_ARITH, 0, 4, 1, 1},
         {"S1-B RegB-Gate P14 ZBL2",   1, 1, 14, SW_ARITH, 0, 0, 1, 2},
         {"S1-B vector site loss",     1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 0, true},
+        {"S1-B robust pressure",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, true},
         {"S1-B local",                1, 1,  0, SW_NONE,  0, 0, 1, 2},
         {"S1-B refined local",        1, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 1},
         {"S1-B refined P14",          1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 1},
@@ -1035,6 +1040,7 @@ struct TrainOpts {
     double wE = 1.0, wF = 20.0, wS = 5.0;
     int force_sites = 0;
     double force_huber = 0;
+    double pressure_huber = 0;
     uint64_t seed = 42;
     std::string save_ckpt;
     std::string save_best;
@@ -1089,6 +1095,7 @@ static void print_usage(FILE* out) {
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
         "  --force-sites N   Fixed force denominator 3*N instead of 3*n_atoms (0: per frame)\n"
         "  --force-huber X   Site vector pseudo-Huber scale in eV/A RMS (0: squared error)\n"
+        "  --pressure-huber X   Hydrostatic pseudo-Huber scale in eV/A^3 (0: squared error)\n"
         "  --pair-noise X    Fresh --s1-regime 1 only: pair gate noise fraction [0,1] (default 1)\n"
         "Hybrid protocol (exact commands + caveats in README.md):\n"
         "  Stage A: --train-head teacher=<file> ... --valid-head teacher=<file> ... --save-ckpt stageA.loupf\n"
@@ -1239,6 +1246,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--wF") { if (!mark("wF")) return false; if (!take_double(opt.wF)) return false; }
         else if (a == "--force-sites") { if (!mark("force-sites") || !take_int(opt.force_sites)) return false; }
         else if (a == "--force-huber") { if (!mark("force-huber") || !take_double(opt.force_huber)) return false; }
+        else if (a == "--pressure-huber") { if (!mark("pressure-huber") || !take_double(opt.pressure_huber)) return false; }
         else if (a == "--wS") { if (!mark("wS")) return false; if (!take_double(opt.wS)) return false; }
         else if (a == "--seed") {
             if (!mark("seed")) return false;
@@ -1355,6 +1363,10 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--force-huber must be zero or a positive scale with a representable FP32 square");
     if (opt.wF == 0 && (opt.force_sites || opt.force_huber))
         return fail("--force-sites and --force-huber require nonzero --wF");
+    if (opt.pressure_huber != 0 && !(opt.pressure_huber >= 1e-18 && opt.pressure_huber <= 1e18))
+        return fail("--pressure-huber must be zero or a positive scale with a representable FP32 square");
+    if (opt.wS == 0 && opt.pressure_huber)
+        return fail("--pressure-huber requires nonzero --wS");
     if (!(std::isfinite(opt.wS) && opt.wS >= 0.0)) return fail("--wS must be finite and >= 0");
     if (opt.wE == 0.0 && opt.wF == 0.0 && opt.wS == 0.0) return fail("at least one of --wE/--wF/--wS must be > 0");
     for (const auto& kv : opt.lmax_overrides)
@@ -1385,7 +1397,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         if (has("save-ckpt") || has("save-best"))
             return fail("--save-ckpt/--save-best are not allowed in --load-ckpt evaluation mode (evaluation never writes checkpoints)");
         static const char* kTrain[] = {"freeze-s1","batch","epoch-samples","balance-low","protect-tail","eval-every","skip-train-eval","lr","lr-final","beta1","beta2","ema",
-                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","force-sites","force-huber"};
+                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","force-sites","force-huber","pressure-huber"};
         for (const char* f : kTrain)
             if (has(f)) return fail(std::string("--") + f + " is a training flag and is not allowed in --load-ckpt evaluation mode");
     }
@@ -2312,6 +2324,9 @@ int main(int argc, char** argv) {
     LoupFModel<TrainReal> model;
     model.force_sites = opt.force_sites;
     model.force_huber = TrainReal(opt.force_huber);
+    model.pressure_huber = TrainReal(opt.pressure_huber);
+    if (model.pressure_huber)
+        std::printf("[Loss] pressure_huber_eV_A3=%.9g\n", double(model.pressure_huber));
     if (model.force_sites || model.force_huber)
         std::printf("[Loss] force_sites=%d force_huber_RMS_eV_A=%.9g\n", model.force_sites, double(model.force_huber));
     Vocab vocab;

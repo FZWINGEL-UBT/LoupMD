@@ -396,7 +396,7 @@ bool required_finite(const RidgeMetrics& m, double wE, double wF) {
 }
 
 // Fit one nested subset. Weighted normal equations mirror the trainer loss
-// kernel k_g1_loss_and_seeds exactly, per frame b with weight wf:
+// kernel k_g1_loss_and_seeds with default quadratic weights, per frame b:
 //   E (has_E, wE>0): wf*wE * (err_E/N_b)^2          -> design rows already /N_b
 //   F (has_F, wF>0): wf*wF/(3*N_b) * |err_F|^2
 //   S (has_S&vol, wS>0): wf*wS/6 * |err_W/V|^2      -> design rows already /V

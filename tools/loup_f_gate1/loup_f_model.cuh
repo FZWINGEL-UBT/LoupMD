@@ -2824,7 +2824,7 @@ __global__ void k_g1_loss_and_seeds(
     Dual<Real>* __restrict__ hat_E_out, // [B] Dual(1, lambda_E)
     Real* __restrict__ u_at_out,        // [3 * N] -dL/dF_i
     Real* __restrict__ U_fr_out,        // [6 * B] dL/dW6_fr (with off-diags halved for symmetric matvec!)
-    int force_sites, Real force_huber)
+    int force_sites, Real force_huber, Real pressure_huber)
 {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
     // Frame energies & stresses
@@ -2842,10 +2842,22 @@ __global__ void k_g1_loss_and_seeds(
         if (fr_hasS[tid] && wS > Real(0) && fr_vol[tid] > Real(1e-9)) {
             Real invV = Real(1) / fr_vol[tid];
             Real sc = wf * wS / Real(6);
+            // Project the diagonal residual onto the hydrostatic direction.
+            // Robustify only that mode; never downweight shear, E or F with it.
+            Real mean=0, hydro=0;
+            if (pressure_huber>0) {
+                for (int k=0;k<3;++k) mean+=W6_pred[6*tid+k]-W6_ref[6*tid+k];
+                mean*=invV/Real(3);
+                Real r=sqrt(pressure_huber*pressure_huber+mean*mean);
+                hydro=mean*(pressure_huber/r);
+                atomicAdd(loss_out,double(Real(3)*sc*mean*mean*(Real(2)*pressure_huber/(r+pressure_huber))));
+            }
             // Voigt-6: {xx, yy, zz, xy, xz, yz}; off-diag stress terms count once each in 6-comp MSE
             for (int k = 0; k < 6; ++k) {
                 Real ds = (W6_pred[6*tid + k] - W6_ref[6*tid + k]) * invV;
+                if (k<3) ds-=mean;
                 atomicAdd(loss_out, (double)(sc * ds * ds));
+                if (k<3) ds+=hydro;
                 Real dL_dWk = Real(2) * sc * ds * invV;
                 // Since W_xy = sum gx*dy and U_fr*d uses U[3]*(gx*dy + gy*dx) -> use 0.5 for symmetric off-diag!
                 // Wait: W_xy is symmetric by rotational invariance, so (0.5*dL_dWxy)*(gx*dy + gy*dx) = dL_dWxy * W_xy!
@@ -2894,6 +2906,7 @@ public:
     // Optimizer-run settings, deliberately not part of the inference checkpoint.
     int force_sites = 0;
     Real force_huber = 0;
+    Real pressure_huber = 0;
     Real *d_P = nullptr, *d_ema = nullptr, *d_gP = nullptr;
 
     // Reusable scratch buffers (auto-grown on demand)
@@ -3450,7 +3463,7 @@ public:
             batch.B, batch.N, wE, wF, wS,
             batch.fr_n, batch.fr_hasE, batch.fr_hasF, batch.fr_hasS,
             batch.fr_w, batch.fr_vol, d_E, batch.fr_Eref, d_W6, batch.fr_Sref,
-            batch.atom_fr, d_F, batch.at_Fref, lp, d_hatEd, d_u_at, d_U_fr, force_sites, force_huber);
+            batch.atom_fr, d_F, batch.at_Fref, lp, d_hatEd, d_u_at, d_U_fr, force_sites, force_huber, pressure_huber);
 
         if (zero_grad) LFG1_CUDA_CHECK(cudaMemsetAsync(d_gP, 0, (size_t)cfg.off.total * sizeof(Real)));
 

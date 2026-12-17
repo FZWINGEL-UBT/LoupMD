@@ -212,6 +212,13 @@ and the small-error Hessian of squared loss. Both default to zero (off).
 Energy, stress, sampling, validation metrics and inference are unchanged.
 Repeat these training options explicitly on resume.
 
+`--pressure-huber D` applies the same penalty only to the mean diagonal
+stress residual `p = trace(S_pred - S_ref)/3` in eV/Å³. The stress
+numerator is the squared Voigt-6 norm of `residual - p I` plus three
+times the pseudo-Huber penalty of `p`. All structures remain included.
+Zero (default) retains ordinary squared error. Requires nonzero `--wS`;
+repeat on resume. This flag changes neither force weights nor validation.
+
 For a large training set, `--eval-every 1 --skip-train-eval` keeps the
 training loss and reports validation for each head every epoch, without a
 second pass over TRAIN. Requires `--valid-head`. `Tr(E=- F=-)` means
