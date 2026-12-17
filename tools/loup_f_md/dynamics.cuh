@@ -4,6 +4,8 @@
 #include "integrator.cu"
 #include <array>
 #include <chrono>
+#include <climits>
+#include <memory>
 #include <random>
 
 namespace md {
@@ -53,8 +55,8 @@ struct Multistep {
 constexpr Multistep sy4={"sy4",3}, sy6={"sy6",5};
 
 struct Options {
-    std::string ckpt, xyz, head, mode="eval";
-    int frame=0, steps=0, every=250, seed=42;
+    std::string ckpt, xyz, head, mode="eval", trajectory;
+    int frame=0, steps=0, every=250, seed=42, hold=0, cool=0;
     double dt=1, temp=300, end=5000, damp=100, skin=0.5;
     bool graph=true;
     const Split* integrator=&verlet;
@@ -353,6 +355,42 @@ struct NveTiming {
     }
 };
 
+// Snapshot fields are deliberately not ExtXYZ training labels. Preserve
+// unwrapped positions and physical endpoint velocities for transport analysis.
+class Trajectory {
+    std::unique_ptr<FILE,decltype(&std::fclose)> file{nullptr,&std::fclose};
+    std::vector<double> data;
+public:
+    Trajectory(const std::string& path,int n) {
+        if (path.empty()) return;
+        file.reset(std::fopen(path.c_str(),"wx"));
+        require(bool(file),"cannot create new trajectory "+path);
+        data.resize(size_t(n)*9);
+    }
+    void write(const Frame& f,int step,double time_fs,const Sample& y,
+               const Device<double>& pos,const Device<double>& vel,const Device<double>& force) {
+        if (!file) return;
+        const size_t size=size_t(f.n)*3;
+        double* x=data.data();
+        double* v=x+size;
+        double* g=v+size;
+        pos.get(x,size);
+        vel.get(v,size);
+        force.get(g,size);
+        FILE* out=file.get();
+        std::fprintf(out,"%d\nLattice=\"",f.n);
+        for (int k=0;k<9;++k) std::fprintf(out,"%s%.17g",k?" ":"",f.cell[k]);
+        std::fprintf(out,"\" pbc=\"T T T\" Properties=species:S:1:pos:R:3:velocity_A_fs:R:3:pred_force:R:3"
+                         " step=%d time_fs=%.17g pred_PE_eV=%.17g KE_eV=%.17g\n",step,time_fs,y.pe,y.ke);
+        for (int i=0;i<f.n;++i) {
+            const int j=3*i;
+            std::fprintf(out,"%s %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n",
+                         kSym[f.Z[i]],x[j],x[j+1],x[j+2],fs*v[j],fs*v[j+1],fs*v[j+2],g[j],g[j+1],g[j+2]);
+        }
+        require(std::fflush(out)==0 && !std::ferror(out),"writing trajectory");
+    }
+};
+
 class System {
     int n;
     Potential model;
@@ -403,9 +441,13 @@ public:
     bool run(const Frame& f,const Options& opt,NveTiming* timing=nullptr) {
         require(n>1,"MD requires at least two atoms");
         const bool heating=opt.mode=="heat";
-        const int steps=opt.steps ? opt.steps : int(std::llround(10000/opt.dt));
+        const long long ramp=opt.steps ? opt.steps : std::llround(10000/opt.dt);
+        require(ramp+opt.hold+opt.cool<INT_MAX,"too many MD steps");
+        const int top=int(ramp)+opt.hold, steps=top+opt.cool;
         const double dt=opt.dt*fs, gamma=1/(opt.damp*fs), noise=sqrt(24*gamma*kb/dt);
-        const double rate=heating ? (opt.end-opt.temp)/steps : 0;
+        const double rate=heating ? (opt.end-opt.temp)/ramp : 0;
+        const double cooling=opt.cool ? (opt.temp-opt.end)/opt.cool : 0;
+        Trajectory snapshots(opt.trajectory,n);
         const int blocks=(n+127)/128, dof=3*n-3;
         std::vector<double> m(n),im(n);
         for (int i=0;i<n;++i) { m[i]=kMass[f.Z[i]]; im[i]=1/m[i]; }
@@ -456,6 +498,10 @@ public:
         for (int step=0;step<=steps;++step) {
             if (step) {
                 if (heating) {
+                    // The preceding sample synchronized the stream. Change only
+                    // the target schedule, retaining the bath, RNG and velocities.
+                    if (step==top+1) target.upload({opt.end+cooling,cooling});
+                    else if (step==ramp+1) target.upload({opt.end,0.});
                     loup::langevin_first_half_skin_zero_kernel<<<blocks,128,0,st>>>(n,dt,nl.skin/2,
                         model.forces.p,bath.p,model.energy.p,model.W.p,inv.p,nl.ref.p,pos.p,vel.p,
                         nullptr,disp.p,nl.rebuild.p,nullptr);
@@ -482,9 +528,11 @@ public:
                 closest_step=step;
             }
             lowest=std::min(lowest,y.min_r); excursion=std::max(excursion,std::abs(delta));
-            if (step%opt.every==0 || step==steps) {
+            if (step%opt.every==0 || step==steps || step==ramp || step==top) {
+                const double target_K=step<=ramp ? opt.temp+rate*step : opt.end+cooling*std::max(0,step-top);
+                snapshots.write(f,step,step*opt.dt,y,pos,vel,model.forces);
                 std::printf("%s step=%d ps=%.6f target_K=%.3f T_K=%.4f PE_eV=%.12g KE_eV=%.10g dE_meV_at=%.8g min_A=%.6g MSD_A2=%.7g fraction_gt_1A=%.5g\n",
-                    heating?"heat":"nve",step,step*opt.dt/1000,opt.temp+rate*step,2*y.ke/(kb*dof),y.pe,y.ke,delta,y.min_r,y.msd,y.escaped);
+                    heating?"heat":"nve",step,step*opt.dt/1000,target_K,2*y.ke/(kb*dof),y.pe,y.ke,delta,y.min_r,y.msd,y.escaped);
                 std::fflush(stdout);
                 if (timing && step>=opt.every) timing->boundary(nl.builds,force_calls,graph_launches);
             }

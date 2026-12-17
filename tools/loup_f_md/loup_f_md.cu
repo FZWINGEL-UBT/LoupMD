@@ -116,12 +116,14 @@ int main(int argc,char** argv) try {
                       "  eval prints full energy, stress and forces. check compares EMA with Gate 1 FP64 + ZBL/E0 and finite differences.\n"
                       "  check: [--contact 0.8] perturb the nearest pair of the input cell (angstrom).\n"
                       "  nve/heat: [--steps N (default 10 ps)] [--dt-fs 1] [--temp 300] [--seed 42] [--every 250]\n"
+                      "  nve/heat: [--trajectory NEW.xyz] write unwrapped ExtXYZ at reports; not with --compare-ckpt.\n"
                       "  nve only: [--integrator verlet|2mn|4mn|ma4|vefrl|sy4|sy6] default verlet; 2mn/4mn use 2/5 fresh forces per step.\n"
                       "  Experimental ma4 (asymmetric) and vefrl (symmetric): 4 fresh forces per step.\n"
                       "  Experimental sy4/sy6: 3/5 steps of 4mn then 1 new force per step. sy6 requires 1 fs.\n"
                       "  Only verlet runs the Verlet gate.\n"
                       "  nve only: [--compare-ckpt MODEL.loupf] mirrored ABBA BAAB wall timing; requires --steps >= 2*--every.\n"
-                      "  heat: [--end-temp 5000] [--damp-fs 100] Langevin heating ramp. All: [--skin 0.5] [--no-graph]");
+                      "  heat: [--end-temp 5000] [--damp-fs 100] Langevin ramp. [--hold-steps N] then [--cool-steps N]\n"
+                      "  append a hold at end temperature and a return ramp to the initial target. All: [--skin 0.5] [--no-graph]");
             return 0;
         }
         require(seen.insert(flag).second,"duplicate option: "+flag);
@@ -150,6 +152,12 @@ int main(int argc,char** argv) try {
         }
         else if (flag=="--frame") o.frame=integer(0);
         else if (flag=="--steps") o.steps=integer(1);
+        else if (flag=="--hold-steps") o.hold=integer(1);
+        else if (flag=="--cool-steps") o.cool=integer(1);
+        else if (flag=="--trajectory") {
+            require(!v.empty(),"empty --trajectory");
+            o.trajectory=v;
+        }
         else if (flag=="--every") o.every=integer(1);
         else if (flag=="--seed") o.seed=integer(0);
         else if (flag=="--skin") o.skin=positive();
@@ -168,10 +176,14 @@ int main(int argc,char** argv) try {
     require(o.mode=="nve" || !seen.count("--integrator"),"--integrator requires nve mode");
     if (!compare.empty()) {
         require(o.mode=="nve","--compare-ckpt requires nve mode");
+        require(o.trajectory.empty(),"--trajectory is not supported with --compare-ckpt");
         require(o.steps>=2LL*o.every,"--compare-ckpt requires explicit --steps >= 2*--every");
     }
     require(o.multistep!=&sy6 || o.dt==1,"sy6 requires --dt-fs 1");
-    require(o.mode=="heat" || (!seen.count("--end-temp") && !seen.count("--damp-fs")),"heating settings require heat mode");
+    require(run || o.trajectory.empty(),"--trajectory requires nve or heat mode");
+    require(o.mode=="heat" || (!seen.count("--end-temp") && !seen.count("--damp-fs") && !o.hold && !o.cool),
+            "heating settings require heat mode");
+    require(!o.cool || o.end>o.temp,"--cool-steps requires --end-temp above --temp");
     if (!run) for (auto flag:{"--steps","--every","--dt-fs","--temp","--seed"})
         require(!seen.count(flag),std::string(flag)+" requires MD mode");
     Checkpoint ck;

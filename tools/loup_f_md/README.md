@@ -44,6 +44,26 @@ Run **each** command under the required GPU reservation/idle guard. Replace `mat
 
 Heating also reports `closest_pair`, the atom indices (zero-based), and the step at the closest sampled periodic separation, including the initial frame. This identifies one pair if several tie.
 
+To follow one continuous temperature cycle without restarting the velocities,
+thermostat or noise sequence:
+
+```sh
+"$bin" --mode heat --ckpt model.loupf --head matpes --xyz nominal.xyz \
+  --temp 300 --end-temp 5000 --damp-fs 100 --dt-fs 1 --steps 10000 \
+  --hold-steps 2000 --cool-steps 10000 --every 250 --trajectory cycle.xyz
+```
+
+The two optional segments **add** steps to the first ramp. Hold keeps the
+final target fixed; cooling requires a rising first ramp and returns the
+target to `--temp`. Reports include both junctions, the start and the last
+step. The measured temperature need not equal the target.
+
+`--trajectory` writes a **new** ExtXYZ file at report boundaries in `nve`
+or `heat` mode, never during mirrored timing. Positions are unwrapped (Å).
+`velocity_A_fs` is in Å/fs, `pred_force` in eV/Å, `pred_PE_eV` and `KE_eV`
+are cell energies. These predictions are not DFT labels. Use an independent
+reference to interpret changes in short bonds or potential energy.
+
 ## Mirrored whole-NVE comparison
 
 On a guarded native Linux workstation, use `--ckpt` for A and `--compare-ckpt` for B. For example, with matched K5 and V11 models and a common frame:
