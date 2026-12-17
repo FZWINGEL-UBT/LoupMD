@@ -99,3 +99,75 @@ MD="$C/loup-f3r-screen/integrated-ce0b950/build/loup_f3r_md/sm_86/loup_f3r_md"
 python3 -B "$GPU_GUARD" "$PY" -B "$A" "$C" "$SCORE_OUT" --md "$MD"
 cmp "$ID_OUT/selection.json" "$SCORE_OUT/selection.json"
 ```
+
+## Does the projected joint explain mature V35 force residuals?
+
+**Frozen diagnostic, not retraining.** Use the three archived P14 final EMAs,
+not validation-best weights. Keep all 721,767 parameters, species order, heads,
+standardization, energy offsets and core unchanged. At fixed gates
+`(c0,d0,c1,d1)=(.75,.5,−.75,.5)`, the projected joint is affine in four
+amplitudes. [Native FP64 responses](../../tools/loup_f_gate1/joint_response.cu)
+differentiate the complete energy through both endpoints. Zero amplitudes
+must recover B0. A simultaneous nonzero prediction must close against the
+eight separate columns in energy per atom, every force and tensile stress
+component (absolute tolerance 1e−8 in eV units).
+
+[Selection](../../tools/loup_f3r_data/joint_split.py): take 2,048 distinct
+TRAIN formulas per head by SHA-256 of `F3R-response-1:` plus UID among the
+first 65,536 bp100 MatPES / million OMat24 released frames (≤64 atoms).
+Exclude all long120 formulas from the solve. Exclude the earlier smoke,
+curve, release-slice and transfer identities, plus reserve and lock metadata,
+by UID, parent and reduced formula. Score only the remaining **upstream
+validation** frames with the original general, rare endpoint and validation-low
+masks. No retained UID or parent matched the seven historical B0 metadata
+ledgers after bp100 drops. The available B0 pool contained 127/142 retained
+low formulas, versus no general or rare formulas. The 15 unseen low formulas
+are a sensitivity check only. This is not a new test set, a complete historical
+geometry/prototype audit or evidence of transfer to unseen chemistry.
+
+[Projection](../../tools/loup_f3r_data/joint_response.py): equal total weight
+per head, uniform over its TRAIN force components. Compare changes to four
+old P14 coefficients (`Q[k]`, `S[k,k]` for each even radial channel) against
+the four joint amplitudes and the eight-column union. Column-normalized
+FP64 SVD on TRAIN only, no ridge, reject rank loss at relative 1e−10;
+QR residualization checks the joint contribution conditional on those four
+old directions, **not** on every retrainable encoder degree of freedom.
+Freeze all solves before DEV inference. Pool squared errors across seeds
+and use the same 2,000 paired reduced-formula bootstrap draws as above.
+
+**[V40 receipt](joint_response.json): no material held-out gain.** Rank four
+survived conditioning in each seed (38–99% of individual column norms), but
+the nested solve removed just 0.022–0.041 meV/Å of TRAIN RMSE beyond the
+old four-direction control. DEV force-component RMSE (meV/Å), positive Δ
+means worse. These are **subsets**, not the original full-panel scores.
+
+| Mask | Formulas / sites | B0 | Old | Joint | Nested | Nested − old [95%] |
+|---|---:|---:|---:|---:|---:|---:|
+| General | 1945 / 26325 | 210.958 | 210.977 | 210.984 | 210.982 | +0.006 [−0.020, +0.032] |
+| Rare | 921 / 2261 | 354.911 | 354.994 | 355.023 | 354.990 | −0.004 [−0.081, +0.076] |
+| Validation low | 142 / 2171 | 103.286 | 103.363 | 103.380 | 103.484 | +0.121 [−0.047, +0.337] |
+
+The unseen low subset reversed direction (−0.250 [−0.425, −0.059], 195 sites,
+mixed seed signs). Joint-only MatPES energy and OMat24 stress RMSE rose
+slightly in every seed; see per-head E/F/S in the receipt. This does not
+test end-to-end retraining. On all TRAIN and the first 32 DEV frames per
+head, lift and affine closure errors were ≤3.18e−14. DEV uses direct native
+predictions at the frozen coefficients. Base force RMS disagreement with
+the archived FP32 predictions was ≤8.32e−7 eV/Å.
+
+Guarded `coraline`, RTX A4000, MD `13a2f5dbd6`, CUDA 13.2.86. Use fresh
+directories in the shared home. `train` means response extraction and
+projection only. Each native call is guarded and capped at 35 s. The receipt
+retains separate binary hashes: after the original 60 s campaign cap,
+completed TRAIN arrays were reused and the direct DEV scorer's TRAIN path
+was checked on matched first packs (max difference 1.43e−14).
+
+```sh
+A=tools/loup_f3r_data
+"$PY" -B "$A/joint_split.py" "$C" "$SPLIT"
+nvcc -arch=sm_86 -O3 -std=c++17 --expt-relaxed-constexpr -DLOUPF_F64 \
+  tools/loup_f_gate1/joint_response.cu -o "$BIN"
+for phase in train dev; do
+  "$PY" -B "$A/joint_response.py" "$phase" "$GPU_GUARD" "$C" "$SPLIT" "$BIN" "$OUT" || exit
+done
+```
