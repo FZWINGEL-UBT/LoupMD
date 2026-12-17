@@ -1,0 +1,30 @@
+{
+  "cover": {
+    "atoms": 202927,
+    "endpoints": 449,
+    "high": 1029,
+    "index_sha256": "754705729ae58fecd2b90ea85cc756f3cbaeb1fba6852dbd302e8ba921721a4b",
+    "pairs": 133,
+    "repeated": 27,
+    "xyz_sha256": "64d0dec94e4a87b318b8067cbc9ba9fcd299765543e0aa3acedb48059b1074a2"
+  },
+  "random": {
+    "atoms": 202927,
+    "endpoints": 44,
+    "high": 152,
+    "index_sha256": "ce78a04d825628d92be82026842f6975dd5da295800beb4e618b929953a9aad1",
+    "pairs": 22,
+    "repeated": 1,
+    "xyz_sha256": "d05c0104700dd03cfa12ea5a005afc80272357038905cba1427410bd0f67e49a"
+  },
+  "source": "098f474e63309329115ecc11ba852c9074748f77db7a6ecf60e97c08d1c155fe",
+  "stratified": {
+    "atoms": 202927,
+    "endpoints": 54,
+    "high": 161,
+    "index_sha256": "4d0e456c9ac1cb5858aefe67b8a6d48262630081f53746fdd98ff32b660bf533",
+    "pairs": 17,
+    "repeated": 3,
+    "xyz_sha256": "2c1a422b9f671510aae4f33067b1262c330efb15dc2ab466584e510c1d048dc7"
+  }
+}

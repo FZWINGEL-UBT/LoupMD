@@ -52,6 +52,27 @@ One trained 278,517-weight parent, same 3,210-atom batch (59,332/114,390 directe
 
 [40-atom reference checks](qualification_a100_packed_parity.csv): robust K5 and direct K4 passed nominal and 0.8 Å contact in original, packed graph and packed eager modes. The separate contact specialist remains unqualified: at 0.8 Å its force RMSE was identical at printed precision (3.0068 × 10⁻⁵ eV/Å) in all three modes. The FP32-derived bound varied, passing the original in this repeat and failing both packed runs. The original also failed in the first measurement below. No tolerances were changed.
 
+### Where the second interaction spends time
+
+[CUPTI activities](trace108.csv) on RTX 4000 Ada, the same moving
+5,000-atom STO input and V33 executable for all four checkpoints.
+Sum device activities from geometry through force completion over
+1,249 interior steps per model. The step span also includes time
+outside that region. **Neither column is an uninstrumented clock.**
+
+| Seed 42 checkpoint | Force activities µs | S1 edge forward + reverse share | Step span µs |
+|---|---:|---:|---:|
+| V30 rank 16, P14, E100 | 845.91 | 45.33% | 934.14 |
+| + adaptive transport, E100 | 964.93 | 39.66% | 1,056.61 |
+| V32 pair support, adaptive, E12 | 1,007.62 | 41.60% | 1,099.39 |
+| V33 separate transport filters, E12 | 1,003.19 | 41.81% | 1,094.48 |
+
+V32 S1 edge reverse, forward and geometry take 260.01, 159.18
+and 155.52 µs respectively. Increasing computation at every edge
+is not free. Compare to the [actual paired whole-step windows](support105s42_ada.csv)
+before spending MD time on more passes. The E12 and E100 fits are
+different checkpoints; this is not a scaling law or an A100 estimate.
+
 ### Force-kernel profile
 
 The original site dense reverse kernel took **151 µs**, about a quarter of the eleven force kernels. In the reverse dot products, adjacent lanes previously read weights 64 or 16 floats apart. A read-only transpose gives contiguous reads in both loops without changing summation order. For 83 elements it adds 348 KiB plus at most 124 bytes of alignment on the device.

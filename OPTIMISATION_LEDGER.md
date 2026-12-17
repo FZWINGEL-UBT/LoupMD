@@ -41,6 +41,19 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [S1 support × adaptive transport](docs/loup_f/PRETRAINING_LONG.md#which-interaction-to-keep-as-the-baseline):
+  E12, three seeds. Pair support alone 220.91 → 215.96 general,
+  364.18 → 357.99 rare. Extra pass then buys 1.38 general, rare
+  unresolved. P14 retained. V34 rotation pilot improves low only;
+  small STO 3/3 → 1/3. [Device trace](docs/loup_f/TRAINING_THROUGHPUT.md#where-the-second-interaction-spends-time)
+  assigns 41.6% of V32 force activities to S1 edges, not a clock.
+- 17 Dec 2026 — [V32 E100 seed 42](docs/loup_f/PRETRAINING_LONG.md#pair-dependent-support-at-100-epochs-not-a-replacement):
+  general 211.16 → 206.99, Ada 207.76 → 216.46 ns/atom-step, N
+  parent .774 → 3.871 eV/Å. Not promoted. [Separate filters](docs/loup_f/PRETRAINING_LONG.md#separate-transport-filters-weak-contact-signal)
+  hurt compressed forces on two seeds despite a small E12 rare gain
+  on three. [One-state draw](docs/loup_f/PRETRAINING_LONG.md#one-state-per-additional-trajectory)
+  does not beat random despite 449 vs 44 rare endpoints.
+
 - 17 Dec 2026 — [V28 pilot](docs/loup_f/PRETRAINING_LONG.md#conditional-packet-transport-engagement-versus-net-gain):
   adaptive vs none −2.18 general, +14.4% whole-step on A4000.
   Static costs almost as much for no general gain. Scalar overlaps

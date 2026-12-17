@@ -7,6 +7,155 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Which interaction to keep as the baseline?
+
+**Preserve the reciprocal P14 interaction. Treat the extra adaptive
+pass as optional.** Cross physical support and adaptive transport at
+rank 16. Modes 0 and 9 both retain P14. All 12 final EMAs use 49,152
+updates, matching per-epoch draw, structures, atoms and P14 edges
+within seed, and S1 edges within support. Seeds 42/43 on A4000 and
+44 on Ada. This reuses the short-support packet study; do not count
+the same fit twice. [Curves](factor108_curves.csv), [checkpoint and
+physics checks](factor108_selection.csv), [per-fit forces](factor108_force.csv).
+
+| S1 support | Extra adaptive pass | General | Rare | Low | Small STO /9 |
+|---|---|---:|---:|---:|---:|
+| Fixed 4.2 Å | No | 220.91 | 364.18 | 156.31 | 2 |
+| Fixed 4.2 Å | Yes | 218.58 | 358.69 | 155.10 | 3 |
+| Pair 4.16–5.2 Å | No | 215.96 | 357.99 | 155.20 | 5 |
+| Pair 4.16–5.2 Å | Yes | 214.58 | 357.72 | 153.21 | 5 |
+
+Changing support alone [reduces general and rare](factor108_paired.csv)
+by 4.95 and 6.19. With that support the [extra pass](factor108_vs_site.csv)
+gives −1.38 [−2.47,−0.34] general, −0.28 [−4.04,+3.70] rare and
+−1.98 [−5.80,+1.38] low. This is not an equivalence or interaction
+test. Both pair arms passed all numerical checks and large starts.
+No matched MD clock for the pair arm **without** the extra pass.
+Compare this simpler arm against the adaptive model before adding
+depth. Neither is strictly local.
+
+**V34 pilot.** Change only `--rotate-channels 1` on V32 mode 9
+(seed 42, Ada). [Exact work](rotor109-42-eval_curves.csv),
+224.26 → 224.68 training seconds. [Force errors](rotor109-42-eval_force.csv)
+215.94 / 355.97 / 152.71 → 215.35 / 355.57 / 147.78.
+Only [low resolves](rotor109-42-eval_paired.csv), −4.94 [−9.32,−0.86].
+[Checks](rotor109-42-eval_selection.csv) 5/5 numerical and 1/1 large
+each, small STO 3/3 → 1/3. No second seed or V34 speed measurement.
+Not a reason to commit to long pretraining.
+
+V34 built for sm_86 and sm_89. On sm_89, local/adaptive FP64
+finite differences for force, virial and parameters ≤1.77e−7;
+FP32 mixed-gradient relative L2 on rotation weights 9.09e−7 and
+1.75e−6. Smoke modes 0/9/11, identity trunk transfer and unchanged
+printed V30/32/33 energies and forces passed. No memcheck, racecheck
+or synccheck findings for the trained mode-9 smoke MD evaluation.
+This is not execution coverage on sm_86.
+
+**Fit diagnostic, not another candidate.** For the replicated adaptive
+V30 E100 fits, [within-seed spread](long105_residual.csv) is the
+sum of squared deviations from the three-fit mean divided by total
+squared error. Thus `RMSE * sqrt(1 − spread)` gives the RMSE of
+averaging their predictions: 202.65 / 330.19 / 134.81. Even this
+three-model diagnostic misses Balanced. Site and adaptive mean
+residuals have cosine .960 general and .946 rare. Along with the
+[matched TRAIN comparison](long105_train_gap.csv), this argues for
+testing what the current representation and objective can actually
+fit, not treating seed noise or unfamiliar formulas as the whole gap.
+It does not identify a unique cause or a data-scaling limit.
+
+### Pair-dependent support at 100 epochs: not a replacement
+
+V30 adaptive versus V32, seed 42, rank 16. The same [100 draws](support105s42_curves.csv)
+and 409,600 updates, 104,857,600 structures, 1,266,758,570 atoms,
+32.75 billion S2 slots each. S1 **candidate** edges increase from
+17.02 to 32.75 billion. Final EMA, no panel selection. Training
+1,688.47 → 1,869.48 s on RTX 4000 Ada. At the control's terminal
+clock V32 has 90 epochs and median last-ten joint validation force
+RMSE 262.52 vs 240.13. Not a time-to-accuracy win on that metric.
+
+| Force RMSE, meV/Å | V30 | V32 | Δ, formula 95% |
+|---|---:|---:|---:|
+| General OMat24 | 211.16 | 206.99 | −5.92 to −2.38 |
+| Rare non-H high | 343.04 | 345.06 | −6.68 to +10.33 |
+| Low MatPES | 143.43 | 145.24 | −4.66 to +8.75 |
+| Thermal new formulas | 110.24 | 102.32 | −12.47 to −3.75 |
+
+[Forces](support105s42_force.csv) · [intervals](support105s42_paired.csv) ·
+[thermal](support105s42_reserve.csv) · [sources](support105s42_reserve_sources.csv) ·
+[influence](support105s42_influence.csv). Conditional on this pair of fits.
+Thermal high is inconclusive. The separate 512-frame MatPES **trainer**
+validation gets worse, 266.84 → 301.15. [Per parent](support105s42_parents.csv):
+the ten-site N structure `mp-1080711` rises 0.774 → 3.871 eV/Å and
+contributes +431.63 (eV/Å)² to a net +411.54 squared-error change.
+The other 511 improve 265.43 → 263.63. Keep that parent in the score
+and out of TRAIN. [Peak contributors every epoch](support105s42_heads.csv).
+Neither the low-force mask nor the aggregate alone shows this risk.
+
+- [WBM](support105s42_pressure_summary.csv): 150 GPa pressure RMSE
+  improves 20.34 → 15.24 GPa [−9.64,−0.74]. Force and enthalpy-span
+  changes unresolved. [Frames](support105s42_pressure_errors.csv),
+  [inputs](support105s42_pressure_files.csv). The short-screen pressure
+  regression did not persist for this seed.
+- [PBEsol displacement response](support105s42_curvature.csv), 256
+  [paired formulas](support105s42_per_formula.csv): OMat head .1639 →
+  .1783 eV/Å² [+.0034,+.0261], despite lower force error on those
+  structures. MatPES .2412 → .2400, unresolved. Cross-method, not
+  same-surface phonons. [NIMS checks](support105s42_phonon.csv).
+- [Checks and hashes](support105s42_selection.csv): 5/5 numerical and
+  1/1 large each, STO-40 Verlet 0/3 → 1/3. [V32 velocities 93–98](support105s42_dynamics.csv):
+  Verlet passes 3/6 STO and 0/6 strongly relaxing Si₁₂O₄; worst peaks
+  .02733 and .82909 meV/atom. LOB4 passes all 12 with peaks .000491
+  and .00813. Same 10 ps, 1 fs, .02 meV/atom, 30,002 vs 10,001
+  evaluations. [Whole-step STO-5k](support105s42_ada.csv): **Verlet**
+  207.76 → 216.46 ns/atom-step, mirrored 5 ps windows as below.
+  Not LOB4 throughput, A100 performance or production qualification.
+
+### Separate transport filters: weak contact signal
+
+V32 vs V33, mode 9 vs 11. Rank 16, E12, seeds 42–44 with identical
+draws, atoms and both edge counts within each seed. [Work](split108_curves.csv),
+[checks](split108_selection.csv), [force](split108_force.csv),
+[intervals](split108_paired.csv). Full general 214.83 → 214.24
+[−1.38,+0.11], rare 357.75 → 354.67 [−6.05,−0.14], low 153.22 →
+152.86 [−4.34,+4.10]. The rare effect does not resolve on common
+elements. 15/15 numerical and 3/3 large starts for each; small STO
+6/9 → 5/9. Formula intervals are conditional on fits, not corrected
+for architecture selection.
+
+The [first two fits](split106_selection.csv) on each side are
+**nested**, not a second replication. Their [general effect](split106_paired.csv)
+looked stronger (−1.18, [−2.13,−0.28]). [Masks](split106_force.csv),
+[draws](split106_curves.csv). On these same fits [thermal](split106_reserve.csv)
+changes are unresolved ([sources](split106_reserve_sources.csv),
+[influence](split106_influence.csv)); [WBM](split106_pressure_summary.csv)
+150 GPa force error **increases** 424.43 → 467.95 [5.75,77.66].
+[Errors](split106_pressure_errors.csv), [inputs](split106_pressure_files.csv).
+[Seed 42 mirrored Ada](split106_ada.csv) 214.71 → 213.76 ns/atom-step;
+do not infer a speedup. Insufficient reason to scale.
+
+### One state per additional trajectory
+
+Same V32 seed-42 budget for all three fits: 12 × 1,064,960 structures,
+49,920 updates. Control keeps the original pool, 454,817 ordinary
+OMat draws. Expansion adds 16,384 structures from as many parents
+to the protected suffix, now 245,709, leaving 438,433 ordinary draws.
+The original MatPES and protected OMat counts stay fixed. From each
+four-state selection below take the first random record or maximize
+(rare endpoints, peak force) among the four coverage records.
+[Hashes](one107_selection.json). Both selectors agree on 202,927 atom
+slots and ordered parents, not edge counts. The control matches
+updates and presentations, not the draw stream.
+
+Despite 44 → 449 rare endpoints and 1 → 27 pair types on multiple
+parents, no resolved [advantage over random](one107pair_vs_random.csv).
+Control / random / coverage: 215.00 / 215.77 / 215.77 general,
+356.26 / 356.66 / 358.51 rare, 151.92 / 152.13 / 155.54 low.
+[Vs control](one107pair_paired.csv), [per fit](one107pair_force.csv),
+[exposures](one107pair_curves.csv), [checks](one107pair_selection.csv).
+Single seed; no matched fixed-support or temporal-quartile result
+for this one-state comparison. More endpoints alone are not evidence
+of diversity or an accuracy gain.
+
 ### Replication: pair-specific supports gain transfer but lose compression accuracy
 
 Three paired seeds 42–44 on Ada, including the [pilot](#which-neighbors-buy-accuracy-at-fixed-parameter-count).
