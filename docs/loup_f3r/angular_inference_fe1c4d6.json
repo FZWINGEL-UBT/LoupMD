@@ -1,0 +1,341 @@
+{
+  "measurement_date_CET": "2026-12-17",
+  "scope": "V43 pre-Gram angular transport, moving STO-5000 whole-step. Only archive passes strict replay. Fresh Q-42 fails exact final printed MSD replay. NOT_10PS. No A100, physical qualification or isolated-kernel inference.",
+  "source": "fe1c4d6c62a9da08246b85798f6c6236d0ad9bad",
+  "device": "leeloo; NVIDIA RTX 4000 Ada Generation, 595.99.02, 130.00 W",
+  "SASS": {
+    "kernel": "P14 arithmetic SIMT8 md::Geometry; k_angular_md, FP32 project and feedback specializations. Static instruction slots incl. padding; not dynamic cost.",
+    "resources_sha256": "0f08b0bf873213e0019a6097c2012b88ef5c0ce7d17428a9b3537d010bdb8991",
+    "uncompressed_sha256": "7240855b6a8eab4560f2aa70681fbccec51e868ed40585034ee878b38472a744",
+    "columns": ["kernel","REG","SASS_slots","LDL_STL","STACK_bytes","LOCAL_bytes"],
+    "resources": [
+      ["P14",122,1088,0,0,0],
+      ["k_angular_md<false>",48,384,0,0,0],
+      ["k_angular_md<true>",96,920,0,0,0],
+      ["project<false,float,float,false>",40,360,0,0,0],
+      ["project<true,float,float,false>",40,1416,0,0,0],
+      ["feedback<false,float,float,false>",27,480,0,0,0],
+      ["feedback<true,float,float,false>",39,120,0,0,0],
+      ["project<false,float,float,true>",40,368,0,0,0],
+      ["project<true,float,float,true>",40,1416,0,0,0],
+      ["feedback<false,float,float,true>",27,480,0,0,0],
+      ["feedback<true,float,float,true>",39,136,0,0,0]
+    ]
+  },
+  "protocol": "Fresh LOUP_CACHE_DIR and CUDA cache per process. Each arm restarts frame 0, same velocities, MatPES head, analytic P14-SIMT8 FP32 resident graph. Synchronized host wall includes Verlet, force graph, list maintenance, reporting and memory samples. Memory is device-wide sampled usage, not allocation peak.",
+  "command": "loup_f_md --mode nve --ckpt A --compare-ckpt B --xyz sto-5000.xyz --head matpes --frame 0 --integrator verlet --dt-fs 1 --temp 300 --seed 42 --skin 0.5 --steps 5000 --every 250",
+  "ratio_definition": "Mean V43 wall / mean V35 wall. Two separate processes, each ABBA then BAAB, first A=V35 then A=V43. Quartet ratios follow execution order.",
+  "per_arm": {
+    "warm_steps": 250,
+    "timed_steps": 4750,
+    "total_forces": 5001,
+    "timed_forces": 4750,
+    "timed_graph_launches": 4750,
+    "memory_samples": 20
+  },
+  "diagnostics": "Exclusive gpu_guard.py with two zero-utilization samples and zero compute apps before each launch. nvidia-smi sampled every 250 ms, approximate wall windows ending at nve_clock log timestamp. No clock or power adjustment. Retained 210 MHz samples 0.134 s into archive reverse arm 1, 0.175 and 0.096 s into fresh forward/reverse arm 1. All other in-window samples 2370–2400 MHz. No timing correction, exclusions or power/temperature normalization.",
+  "evidence_directory": "/mnt/homes/zwingel/loup-f3r-check/angular-fe1c4d6c62",
+  "model_order": ["LOUPFV35","LOUPFV43"],
+  "columns": ["model","wall_s","ns_atom_step","timed_rebuilds","max_sampled_used_bytes","n_gpu","SM_mean_MHz","SM_min_MHz","SM_max_MHz","memory_min_MHz","memory_max_MHz","util_min_pct","util_max_pct","power_min_W","power_max_W","min_C","max_C"],
+  "build": "Shared sm_89 loup_f_md supplied by Dynamics at source pin; CUDA toolkit 13.2.86. Same binary SHA-256 and embedded build ID throughout.",
+  "preflight_rule": "Before each comparison: separate 200-step runs at the same settings, --every 1. Both must stay within 0.020 meV/atom, finite movement, minimum separation >0.8 Å. Matched lift also tested --mode eval on STO-5000 and --mode check on STO-40.",
+  "archive": {
+    "scope": "V35 B0 vs V43; whole-step moving STO-5000, one matched trained EMA pair. NOT_10PS. Not an isolated kernel, accuracy or physical stability result.",
+    "observations": "All 201 reported preflight samples agree. All 21 reported movement samples match across all 16 timed arms, 285 timed rebuilds each. S1 Angular transport=1 only on lifted V43, site, bond and scalar joint off. PASS including strict printed-MSD replay.",
+    "timing": {
+      "wall_ratio": 1.20727545,
+      "process_ratios": [1.20709922,1.20745126],
+      "quartet_ratios": [1.20675067,1.20744768,1.20721402,1.207688],
+      "mean_ns_atom_step": [153.00860975,184.72353813],
+      "mean_SM_MHz": [2386.875,2369.52818627],
+      "timed_s_range": [3.62836195,4.40196743]
+    },
+    "binary_ids": {
+      "order": "ABBABAAB",
+      "build_id": "e288f79540e7c10e",
+      "A_id": "1a8d7789eee507f1",
+      "B_id": "812bacb054dbee8e",
+      "xyz_id": "a4143e7b57ebc353",
+      "device": 0,
+      "sm": 89,
+      "driver": 13020,
+      "runtime": 13020,
+      "gpu": "NVIDIA RTX 4000 Ada Generation"
+    },
+    "trained_pair": "Archived E24-B0-42 EMA vs its V43 zero-gain lift retaining vocabulary order, reference energies, stats and V35 prefix. NativeEngine export; no angular weight learning in this arm.",
+    "inputs_sha256": {
+      "/mnt/homes/zwingel/loup-f3r-e24/runs/B0-42/final.loupf": "63a19d6ba79198a04b31647ba64ad583e353ffb5e489c4b43ab7b465b92e0aa6",
+      "/mnt/homes/zwingel/loup-f3r-kernel/hybrid43/original-vocab.loupf": "e58c40c89ab3c7b6b7f79c8ac673adcdd2ec84dfd7455aa62ccd4d90c6e0a9dd",
+      "/mnt/homes/zwingel/loup-f-experts/exp1/sto-5000.xyz": "a51ac871438a31e44f0c6d51e9a2e7e4bcf06800809c37e49791b8e55f7b8f6d",
+      "/mnt/homes/zwingel/loup-f3r-md/angular-e24-fe1c4d6c62/build/loup_f_md/sm_89/loup_f_md": "255de4d5a1a55afc878642807a7f516ddd7abda0457c4f197aaee7e1fe1d9e66"
+    },
+    "prequalification": {
+      "sto40": "MatPES nominal and --contact 0.8; both FP64 parity, FP64 FD and both O(3) transforms PASS on both models.",
+      "source_xyz_sha256": "c0dfe67a42de4157464fd7f14c83511bfa84bf3de3db088a3330bc1738a5f451",
+      "sto5000": "n=15000 dE_eV_at=0 dS_eV_A3=0 F_RMSE_eV_A=0 F_max_eV_A=0 F_signed=0 absmax_reference_F=1.41822884181",
+      "sha256": {
+        "lift-pre-B0-nominal.log": "9096e12d44fe59a2ca1cd735ea20183e7dede661f511213c31368ae3393fa248",
+        "lift-pre-B0-contact.log": "ccad0b0f920539046c05011e138d25304e2125860186fa853fd073e7bcce92b1",
+        "lift-pre-zero-nominal.log": "850cc1be3aa9298f351bc9082eca5630886de3ad28dbc2a350d3daaa67b1573f",
+        "lift-pre-zero-contact.log": "77243869688dbca146db037e53ddc2ead847c530744e6363297694cfcaa15bf7",
+        "lift-pre-B0.eval": "ed701e41dcc34ab90e03e0ee87e624ad21810561012d9f563c87bf54ef625807",
+        "lift-pre-zero.eval": "506a3f9398b5becb5a9699bef1ede24c7177757e760638339908a80bce7eabca"
+      }
+    },
+    "moving_200fs_before_timing": [
+      {
+        "closest_A": 1.69815,
+        "max_abs_meV_at": 0.0077454866,
+        "final_meV_at": 0.0013295546,
+        "final_K": 295.1114,
+        "T_K_range": [240.371,300],
+        "final_MSD_A2": 0.05939975,
+        "final_fraction_gt_1A": 0,
+        "rebuilds": 12,
+        "step_at_peak": 135,
+        "signed_peak": 0.0077454866,
+        "first_over_0_020": null
+      },
+      {
+        "closest_A": 1.69815,
+        "max_abs_meV_at": 0.0077454866,
+        "final_meV_at": 0.0013295546,
+        "final_K": 295.1114,
+        "T_K_range": [240.371,300],
+        "final_MSD_A2": 0.05939975,
+        "final_fraction_gt_1A": 0,
+        "rebuilds": 12,
+        "step_at_peak": 135,
+        "signed_peak": 0.0077454866,
+        "first_over_0_020": null
+      }
+    ],
+    "movement_first_of_each_model": [
+      {
+        "closest_A": 1.69154,
+        "max_abs_meV_at": 0.0077454866,
+        "final_meV_at": 0.0040168119,
+        "final_K": 267.5447,
+        "T_K_range": [249.0852,300],
+        "final_MSD_A2": 0.0550608,
+        "final_fraction_gt_1A": 0,
+        "rebuilds": 300
+      },
+      {
+        "closest_A": 1.69154,
+        "max_abs_meV_at": 0.0077454866,
+        "final_meV_at": 0.0040168119,
+        "final_K": 267.5447,
+        "T_K_range": [249.0852,300],
+        "final_MSD_A2": 0.0550608,
+        "final_fraction_gt_1A": 0,
+        "rebuilds": 300
+      }
+    ],
+    "preflight": {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 23:29:21 CET",
+      "raw_sha256": {
+        "evidence/lift-pre.log": "f43ede935bc3f3522876d2aeb25de5a170334bf9b9600e666a3899b54269b103",
+        "evidence/lift-pre-gpu.csv": "686a95a4ee7bed36b540d7f6093f4429692255927b645393a223a5b57c68bcf1"
+      }
+    },
+    "processes": [
+      {
+        "guard": "[guard] util=0/0 apps=0 mem=2MiB 23:29:38 CET",
+        "raw_sha256": {
+          "evidence/lift-fwd.log": "6bda09098b45da6da23cd0ec3a886f489d37e58689786cd2eafb06c9761f7a93",
+          "evidence/lift-fwd-gpu.csv": "b8210b7f34aed39e9fc0423cd84524063b6125dfa71d2fc69229f52cbca50c61"
+        }
+      },
+      {
+        "guard": "[guard] util=0/0 apps=0 mem=2MiB 23:30:20 CET",
+        "raw_sha256": {
+          "evidence/lift-rev.log": "05cc70131dca87858da3de8c3fd6d68f61651189ebbe4cee0d04e3c61034adae",
+          "evidence/lift-rev-gpu.csv": "fc2c436f5417253b4ce7663dafa71be109affaf34a0c848eeb19693e5699bb75"
+        }
+      }
+    ],
+    "rows": [
+      ["LOUPFV35",3.62991359,152.838467,285,219217920,14,2400,2400,2400,8551,8551,97,97,17.43,90.61,44,49],
+      ["LOUPFV43",4.37612624,184.257947,285,221315072,18,2389.16666667,2385,2400,8551,8551,97,98,90.74,95.45,50,53],
+      ["LOUPFV43",4.38280263,184.539058,285,221315072,17,2385,2385,2385,8551,8551,98,98,94.61,96.22,53,55],
+      ["LOUPFV35",3.62836195,152.773135,285,219217920,15,2385,2385,2385,8551,8551,87,97,91.53,95.49,55,57],
+      ["LOUPFV43",4.38083477,184.456201,285,221315072,17,2385,2385,2385,8551,8551,98,98,92.54,97.2,57,59],
+      ["LOUPFV35",3.62905032,152.802119,285,219217920,15,2385,2385,2385,8551,8551,86,97,92.46,96.35,59,60],
+      ["LOUPFV35",3.63121044,152.893071,285,219217920,15,2385,2385,2385,8551,8551,97,98,92.79,93.83,60,61],
+      ["LOUPFV43",4.38555022,184.654746,285,221315072,17,2385,2385,2385,8551,8551,97,98,93.86,98.65,62,64],
+      ["LOUPFV43",4.38555717,184.655039,285,221315072,17,2257.05882353,210,2385,405,8551,1,98,12.72,98.23,51,62],
+      ["LOUPFV35",3.63412549,153.01581,285,219217920,15,2385,2385,2385,8551,8551,97,98,94.03,98.26,62,63],
+      ["LOUPFV35",3.63467742,153.039049,285,219217920,14,2385,2385,2385,8551,8551,97,98,93.81,95.01,63,65],
+      ["LOUPFV43",4.38944358,184.818677,285,221315072,18,2385,2385,2385,8551,8551,87,98,94.69,99.73,65,66],
+      ["LOUPFV35",3.64241471,153.36483,285,219217920,14,2385,2385,2385,8551,8551,97,98,94.71,99.71,66,67],
+      ["LOUPFV43",4.3951902,185.06064,285,221315072,18,2385,2385,2385,8551,8551,98,98,95.82,100.46,67,68],
+      ["LOUPFV43",4.40196743,185.345997,285,221315072,17,2385,2385,2385,8551,8551,87,98,99.48,100.79,69,69],
+      ["LOUPFV35",3.64188193,153.342397,285,219217920,15,2385,2385,2385,8551,8551,97,98,96.31,100.83,69,69]
+    ],
+    "strict_replay": "PASS"
+  },
+  "fresh": {
+    "strict_replay": "FAIL: replay consistency",
+    "scope": "Descriptive timing only: all eight Q-42 arms start at identical printed state and have 289 timed rebuilds but final MSD varies. B0-42 repeats identically. No changed gate, discarded arms or retries.",
+    "observations": "S1 Angular transport=1 only on Q-42. Site, scalar and bond joint off. The two angular contributions use unordered FP64 atomic additions to each receiver (tools/loup_f_md/angular.cuh:34-39); a possible mechanism, not a diagnosis.",
+    "replay": [
+      {
+        "model": "LOUPFV35",
+        "start_unique": 1,
+        "total_rebuilds": [306],
+        "timed_rebuilds": [291],
+        "closest_A": [1.68076,1.68076],
+        "max_abs_meV_at": [0.0069842269,0.0069842269],
+        "final_MSD_A2": [0.04878028,0.04878028,0.04878028,0.04878028,0.04878028,0.04878028,0.04878028,0.04878028],
+        "final_meV_at": [0.0035729228,0.0035729228,0.0035729228,0.0035729228,0.0035729228,0.0035729228,0.0035729228,0.0035729228],
+        "max_same_step_range": {
+          "MSD_A2": 0,
+          "T_K": 0,
+          "PE_eV": 0,
+          "KE_eV": 0,
+          "min_A": 0,
+          "dE_meV_at": 0
+        }
+      },
+      {
+        "model": "LOUPFV43",
+        "start_unique": 1,
+        "total_rebuilds": [304],
+        "timed_rebuilds": [289],
+        "closest_A": [1.69913,1.69913],
+        "max_abs_meV_at": [0.0063024829,0.0063024829],
+        "final_MSD_A2": [0.05171296,0.05171293,0.05171297,0.05171295,0.051713,0.05171301,0.051713,0.05171295],
+        "final_meV_at": [0.0034418123,0.0034474741,0.003456344,0.0034460874,0.0034476208,0.0034451395,0.0034485279,0.0034485659],
+        "max_same_step_range": {
+          "MSD_A2": 7.99999999995249e-8,
+          "T_K": 0.0002000000000066393,
+          "PE_eV": 0.0001329000006080605,
+          "KE_eV": 0.00010900000000901855,
+          "min_A": 0.000010000000000065512,
+          "dE_meV_at": 0.000019857300000000397
+        }
+      }
+    ],
+    "timing_descriptive_only": {
+      "wall_ratio": 1.20643926,
+      "process_ratios": [1.20629476,1.20658347],
+      "quartet_ratios": [1.20679883,1.20579197,1.20651847,1.2066484],
+      "mean_ns_atom_step": [152.64818725,184.1607655],
+      "mean_SM_MHz": [2360.89285714,2364.27083333],
+      "timed_s_range": [3.61281479,4.38438538]
+    },
+    "binary_ids": {
+      "order": "ABBABAAB",
+      "build_id": "e288f79540e7c10e",
+      "A_id": "71c37691d6198031",
+      "B_id": "b00cfdd846219b43",
+      "xyz_id": "a4143e7b57ebc353",
+      "device": 0,
+      "sm": 89,
+      "driver": 13020,
+      "runtime": 13020,
+      "gpu": "NVIDIA RTX 4000 Ada Generation"
+    },
+    "trained_pair": "Independent fresh E24 B0-42 and Q-42 EMA. Each final.loupf SHA-256 matches epoch-24.loupf. The only command.json difference is --angular-transport 0 vs 1.",
+    "command_json_sha256": ["b71b7fec846bd2d897aee3b79bfa15df16a4187afece096d6fd563a2e94f7498","2076569c6b05eefcc717eab49253eb1f8ae1c369fbdd725aca7ad7ded751ed49"],
+    "inputs_sha256": {
+      "/mnt/homes/zwingel/loup-f3r-angular-e24/runs/B0-42/final.loupf": "2185da5f8c95cf7ef03002656942a51721fbd0a0ab3a644c21a4eb5408ed62ea",
+      "/mnt/homes/zwingel/loup-f3r-angular-e24/runs/Q-42/final.loupf": "c3dd23bf33b61689a7f99853228734018e41dd747654dbe33dfae25f6a5abac0",
+      "/mnt/homes/zwingel/loup-f-experts/exp1/sto-5000.xyz": "a51ac871438a31e44f0c6d51e9a2e7e4bcf06800809c37e49791b8e55f7b8f6d",
+      "/mnt/homes/zwingel/loup-f3r-md/angular-e24-fe1c4d6c62/build/loup_f_md/sm_89/loup_f_md": "255de4d5a1a55afc878642807a7f516ddd7abda0457c4f197aaee7e1fe1d9e66"
+    },
+    "prequalification": "Dynamics reported nominal and 0.8 Å contact controls passed for this pair in this binary. Separate STO-40 and Si 10 ps gates failed on both. No qualification inferred from these STO-5000 durations.",
+    "moving_200fs_before_timing": [
+      {
+        "closest_A": 1.69829,
+        "max_abs_meV_at": 0.0069162693,
+        "final_meV_at": 0.0024123097,
+        "final_K": 289.219,
+        "T_K_range": [247.5524,302.2881],
+        "final_MSD_A2": 0.06243426,
+        "final_fraction_gt_1A": 0,
+        "rebuilds": 12,
+        "step_at_peak": 129,
+        "signed_peak": 0.0069162693,
+        "first_over_0_020": null
+      },
+      {
+        "closest_A": 1.70087,
+        "max_abs_meV_at": 0.0063024829,
+        "final_meV_at": 0.001232287,
+        "final_K": 290.6052,
+        "T_K_range": [251.2416,305.5229],
+        "final_MSD_A2": 0.05621295,
+        "final_fraction_gt_1A": 0,
+        "rebuilds": 12,
+        "step_at_peak": 126,
+        "signed_peak": 0.0063024829,
+        "first_over_0_020": null
+      }
+    ],
+    "movement_first_of_each_model": [
+      {
+        "closest_A": 1.68076,
+        "max_abs_meV_at": 0.0069842269,
+        "final_meV_at": 0.0035729228,
+        "final_K": 274.2592,
+        "T_K_range": [254.6713,300],
+        "final_MSD_A2": 0.04878028,
+        "final_fraction_gt_1A": 0,
+        "rebuilds": 306
+      },
+      {
+        "closest_A": 1.69913,
+        "max_abs_meV_at": 0.0063024829,
+        "final_meV_at": 0.0034418123,
+        "final_K": 276.7511,
+        "T_K_range": [259.1313,300],
+        "final_MSD_A2": 0.05171296,
+        "final_fraction_gt_1A": 0,
+        "rebuilds": 304
+      }
+    ],
+    "preflight": {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 23:31:03 CET",
+      "raw_sha256": {
+        "evidence/fresh-pre.log": "59c00d0cb7646fa1fa3d8555319a9edde70bfff0c819c1a7b3b2f6fdacca7822",
+        "evidence/fresh-pre-gpu.csv": "49720ec34a75a5f9267239be54320b9e021a640f615c578f789bdf4003a8d109"
+      }
+    },
+    "processes": [
+      {
+        "guard": "[guard] util=0/0 apps=0 mem=2MiB 23:31:14 CET",
+        "raw_sha256": {
+          "evidence/fresh-fwd.log": "4bf7133505bdb7d0566f960f192ac2bb5c2f747b9497f2e9a6c4e2b9e10266a3",
+          "evidence/fresh-fwd-gpu.csv": "345fb3405a4fc328600bd4e8206cdf0aebede06decf6a314f53370f956d18297"
+        }
+      },
+      {
+        "guard": "[guard] util=0/0 apps=0 mem=2MiB 23:31:59 CET",
+        "raw_sha256": {
+          "evidence/fresh-rev.log": "ea1582f38cec056410c1c36348ee31889aff5129bc1c3b5245553e9d02e20ca5",
+          "evidence/fresh-rev-gpu.csv": "447eb4bf8907b61995eee88c98a36a1515fbc1b2e214c4547a56b4653a0d2ad8"
+        }
+      }
+    ],
+    "rows": [
+      ["LOUPFV35",3.61281479,152.118518,291,219217920,14,2229.64285714,210,2385,405,8551,0,97,12.88,94.59,52,62],
+      ["LOUPFV43",4.36222856,183.672782,289,221315072,18,2385,2385,2385,8551,8551,86,98,94.2,100.65,60,65],
+      ["LOUPFV43",4.36854222,183.93862,289,221315072,17,2385,2385,2385,8551,8551,98,98,99.73,101.09,65,67],
+      ["LOUPFV35",3.62183822,152.498451,291,219217920,14,2385,2385,2385,8551,8551,97,98,95.46,101.21,67,67],
+      ["LOUPFV43",4.37205461,184.08651,289,221315072,18,2385,2385,2385,8551,8551,86,98,95.26,101.99,67,69],
+      ["LOUPFV35",3.62696884,152.714478,291,219217920,14,2385,2385,2385,8551,8551,97,98,96.3,102.06,69,69],
+      ["LOUPFV35",3.6260271,152.674825,291,219217920,14,2385,2385,2385,8551,8551,87,98,95.86,96.82,68,70],
+      ["LOUPFV43",4.37354966,184.149459,289,221315072,18,2385,2385,2385,8551,8551,98,98,97.26,102.71,70,71],
+      ["LOUPFV43",4.37245157,184.103224,289,221315072,18,2264.16666667,210,2385,405,8551,18,98,13.16,100.89,56,67],
+      ["LOUPFV35",3.62466018,152.617271,291,219217920,15,2385,2385,2385,8551,8551,97,98,95.34,100.89,66,67],
+      ["LOUPFV35",3.62856073,152.781504,291,219217920,14,2377.5,2370,2385,8551,8551,86,98,95,96,67,68],
+      ["LOUPFV43",4.37869343,184.366039,289,221315072,18,2370,2370,2370,8551,8551,98,98,96.41,102.1,68,70],
+      ["LOUPFV35",3.63107652,152.887433,291,219217920,14,2370,2370,2370,8551,8551,92,98,95.84,100.89,69,70],
+      ["LOUPFV43",4.37864001,184.36379,289,221315072,18,2370,2370,2370,8551,8551,98,98,97.31,102.68,70,71],
+      ["LOUPFV43",4.38438538,184.6057,289,221315072,18,2370,2370,2370,8551,8551,98,98,101.73,102.89,71,72],
+      ["LOUPFV35",3.63120918,152.893018,291,219217920,14,2370,2370,2370,8551,8551,88,98,97,102.5,71,72]
+    ]
+  }
+}
