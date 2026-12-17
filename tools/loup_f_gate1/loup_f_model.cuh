@@ -182,6 +182,21 @@ struct LoupFConfig {
     alignas(double) int relay = 0; // V26: scalar (1) or polar (2) before the S1-D site
     alignas(double) int tensor_rank = 0; // V27: learned cross-radial tensor factors
     alignas(double) int shell_phase = 0; // V29: fixed / species-pair radial resolution
+    alignas(double) int site_rank = 0; // V30: element-specific Gram/Gaunt contractions
+    bool valid_site_rank() const {
+        return site_rank==8 && s1_kind==3 && !tensor_rank && !relay && !message_pass &&
+               (!shell_phase || valid_shell_phase()) && valid_wide();
+    }
+    // A[D,8] and B[H,8] per element immediately follow the common W1.
+    __host__ __device__ int site_A(int sp) const { return off.W1+D_in1*(H1+sp*site_rank); }
+    __host__ __device__ int site_B(int sp) const { return site_A(S)+sp*H1*site_rank; }
+    template<class R>
+    __host__ __device__ R site_weight(const R* p,int sp,int k,int h) const {
+        R w=p[off.W1+w1_index(sp,k,h)];
+        for (int j=0;j<site_rank;++j)
+            w+=p[site_A(sp)+k*site_rank+j]*p[site_B(sp)+h*site_rank+j];
+        return w;
+    }
     bool valid_shell_phase() const {
         return (shell_phase==1 || shell_phase==2) && s1_kind==3 && basis_r2==1 &&
                !message_pass && !relay && !tensor_rank && valid_wide();
@@ -337,6 +352,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (site_rank) return "LOUPFV30";
         if (shell_phase) return "LOUPFV29";
         if (wide_transport()) return "LOUPFV28";
         if (tensor_rank) return "LOUPFV27";
@@ -358,7 +374,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 29 ? sizeof(LoupFConfig) : version >= 27 ? offsetof(LoupFConfig,shell_phase) :
+        return version >= 30 ? sizeof(LoupFConfig) : version >= 29 ? offsetof(LoupFConfig,site_rank) :
+               version >= 27 ? offsetof(LoupFConfig,shell_phase) :
                version >= 26 ? offsetof(LoupFConfig,tensor_rank) :
                version >= 21 ? offsetof(LoupFConfig,relay) :
                version >= 18 ? offsetof(LoupFConfig,tensor_norm) :
@@ -431,6 +448,7 @@ struct LoupFConfig {
         off.Po1    = alloc(S * (R3 * CG) * K3);
         off.Ph1    = alloc(S * (R4 * CG) * K4);
         off.W1     = alloc(D_in1 * w1_width());
+        if (site_rank) alloc(S*(D_in1+H1)*site_rank);
         off.b1     = alloc(S * H1);
         off.W_exp  = alloc(S * H1 * H_exp);
         off.b_exp  = alloc(S * H_exp);
@@ -1946,11 +1964,10 @@ __device__ __forceinline__ void site_hidden(
     const LoupFConfig& cfg, int sp, const typename ScalarOf<Num>::type* P,
     const Num* in1, Num* h1, Num* dh1)
 {
-    const auto* W1 = P + cfg.off.W1;
     const auto* b1 = P + cfg.off.b1 + sp * cfg.H1;
     for (int h = 0; h < cfg.H1; ++h) {
         Num acc(b1[h]);
-        for (int k = 0; k < cfg.D_in1; ++k) acc += in1[k] * W1[cfg.w1_index(sp,k,h)];
+        for (int k = 0; k < cfg.D_in1; ++k) acc += in1[k] * cfg.site_weight(P,sp,k,h);
         Num dy;
         num_silu_and_der(acc, h1[h], dy);
         if (dh1) dh1[h] = dy;
@@ -1963,10 +1980,29 @@ __host__ __device__ constexpr int site_reverse_offset(int total) {
     return (total + 31) & ~31;
 }
 
+// Train the low-rank contraction in factorized form, never materializing
+// a species x D x H gradient. Four 8-lane groups partition the input rows.
+template<int M,class Num>
+__device__ __forceinline__ void site_rank_project(const Num* x,const float* w,Num* y,int lane) {
+    Num v(0.f);
+    #pragma unroll 4
+    for (int k=lane/8;k<M;k+=4) v+=x[k]*w[8*k+lane%8];
+    #pragma unroll
+    for (int d=16;d>=8;d/=2) {
+        if constexpr (std::is_same_v<Num,float>) v+=__shfl_xor_sync(0xffffffff,v,d);
+        else {
+            v.v+=__shfl_xor_sync(0xffffffff,v.v,d);
+            v.d+=__shfl_xor_sync(0xffffffff,v.d,d);
+        }
+    }
+    if (lane<8) y[lane]=v;
+    __syncwarp();
+}
+
 // One warp per site, two hidden coordinates per lane. No horizontal reduction.
 // Writes to tape are consumed by other lanes only after the warp barrier.
 template <typename Num, bool Reverse, class T, bool PackedReverse = false, int Private = 0,
-          bool Bank = false, bool Compiled = false, int J>
+          bool Bank = false, bool Compiled = false, bool Adapt = false, int J>
 __global__ void k_g1_site_dense(
     LoupFConfig cfg, int N, const int* __restrict__ atom_sp, const int* __restrict__ atom_fr,
     const typename ScalarOf<Num>::type* __restrict__ P, SiteTape<Num,T,J>* __restrict__ tape,
@@ -1992,6 +2028,12 @@ __global__ void k_g1_site_dense(
                                       : P + cfg.off.W_exp) + sp * H * J;
     if constexpr (Compiled) W = packed + active[i]*H*(PackedReverse ? pitch : D);
     const unsigned mask = Bank ? cfg.route[sp] : 0;
+    extern __shared__ double sh_rank[];
+    Num* latent = reinterpret_cast<Num*>(sh_rank)+(threadIdx.x/32)*16;
+    static_assert(!Adapt || (std::is_same_v<T,SiteD> && !Compiled && !PackedReverse));
+    if constexpr (Adapt) {
+        if (!Reverse || gP) site_rank_project<D>(t.in,P+cfg.site_A(sp),latent,lane);
+    }
     // The active lanes stay in the same order for every consumer of h. Species
     // selects a block of input columns, never a queue or a geometry-dependent mask.
     auto weight = [&](int k, int h) {
@@ -2008,6 +2050,14 @@ __global__ void k_g1_site_dense(
         for (int k = 0; k < D; ++k) {
             a += t.in[k] * weight(k,lane);
             c += t.in[k] * weight(k,lane+32);
+        }
+        if constexpr (Adapt) {
+            const Real* B=P+cfg.site_B(sp)+8*lane;
+            #pragma unroll
+            for (int r=0;r<8;++r) {
+                a+=latent[r]*B[r];
+                c+=latent[r]*B[r+32*8];
+            }
         }
         num_silu_and_der(a, t.h[lane], t.dh[lane]);
         num_silu_and_der(c, t.h[lane+32], t.dh[lane+32]);
@@ -2087,10 +2137,25 @@ __global__ void k_g1_site_dense(
             }
         }
         __syncwarp(); // dh is dead; keep in for the segmented weight gradient
+        if constexpr (Adapt) {
+            site_rank_project<H>(t.bar,P+cfg.site_B(sp),latent+8,lane);
+            if (gP) {
+                #pragma unroll 4
+                for (int j=lane;j<8*H;j+=32)
+                    atomic_add_pgrad(gP+cfg.site_B(sp)+j,t.bar[j/8]*latent[j%8]);
+                #pragma unroll 4
+                for (int j=lane;j<8*D;j+=32)
+                    atomic_add_pgrad(gP+cfg.site_A(sp)+j,t.in[j/8]*latent[8+j%8]);
+            }
+        }
         for (int k = lane; k < D; k += 32) {
             Num a(Real(0));
             #pragma unroll 8
             for (int h = 0; h < H; ++h) a += t.bar[h] * weight(k,h);
+            if constexpr (Adapt) {
+                #pragma unroll
+                for (int r=0;r<8;++r) a+=latent[8+r]*P[cfg.site_A(sp)+8*k+r];
+            }
             t.dh[k] = site_input_adj(cfg,k,t.in[k],a);
         }
     }
@@ -2973,7 +3038,6 @@ __global__ void k_g1_s1_atom_bwd(
         }
 
         // ---- Backward 3: Active site MLP columns -> din1 ----
-        const Real* W1 = P + cfg.off.W1;
         for (int k = 0; k < cfg.D_in1; ++k) din1[k] = Num(Real(0));
         Real* gW1 = gP ? (gP + cfg.off.W1) : nullptr;
         Real* gb1 = gP ? (gP + cfg.off.b1 + sp * cfg.H1) : nullptr;
@@ -2981,9 +3045,16 @@ __global__ void k_g1_s1_atom_bwd(
             Num dp = hat_h1[h] * dh1_pre[h];
             if (gb1) atomic_add_pgrad(&gb1[h], dp);
             for (int k = 0; k < cfg.D_in1; ++k) {
-                const int idx = cfg.w1_index(sp,k,h);
-                din1[k] += dp * W1[idx];
-                if (gW1) atomic_add_pgrad(&gW1[idx], dp * in1[k]);
+                din1[k] += dp * cfg.site_weight(P,sp,k,h);
+                if (gW1) {
+                    Num dw=dp*in1[k];
+                    atomic_add_pgrad(gW1+cfg.w1_index(sp,k,h),dw);
+                    for (int j=0;j<cfg.site_rank;++j) {
+                        int a=cfg.site_A(sp)+k*cfg.site_rank+j, b=cfg.site_B(sp)+h*cfg.site_rank+j;
+                        atomic_add_pgrad(gP+a,dw*P[b]);
+                        atomic_add_pgrad(gP+b,dw*P[a]);
+                    }
+                }
             }
         }
         for (int k = 0; k < cfg.D_in1; ++k)
@@ -3624,6 +3695,18 @@ public:
         }
 
         // Local stream keeps all shared parameters identical to the V24 draw.
+        if (cfg.site_rank) {
+            // Low-rank adaptation (Hu et al., arXiv:2106.09685). Small
+            // nonzero B on fresh fits tests both factors from step one.
+            for (int s=0;s<cfg.S;++s) {
+                Rng64 local(seed ^ (0xd1b54a32d192ed03ULL*cfg.sp_z[s]));
+                const double scale=1/std::sqrt(double(cfg.D_in1));
+                for (int k=0;k<cfg.D_in1*cfg.site_rank;++k)
+                    hP[cfg.site_A(s)+k]=Real(scale*local.normal());
+                for (int k=0;k<cfg.H1*cfg.site_rank;++k)
+                    hP[cfg.site_B(s)+k]=Real(0.01*local.normal());
+            }
+        }
         if (cfg.tensor_rank) {
             const double output_scale=0.25/std::sqrt(double(cfg.tensor_rank));
             for (int s=0;s<cfg.S;++s) {
@@ -3712,6 +3795,10 @@ public:
             const int shared = cfg.H1 - cfg.private_width;
             reg_soap(cfg.off.W1, cfg.overlap_bank ? 2 : 1, cfg.D_in1, shared);
             reg_soap(cfg.off.W1 + cfg.D_in1*shared, cfg.S, cfg.D_in1, cfg.private_width);
+            if (cfg.site_rank) {
+                reg_soap(cfg.site_A(0),cfg.S,cfg.D_in1,cfg.site_rank);
+                reg_soap(cfg.site_B(0),cfg.S,cfg.H1,cfg.site_rank);
+            }
             reg_adam(cfg.off.b1,  cfg.S * cfg.H1);
         }
         reg_soap(cfg.off.W_exp, cfg.S, cfg.H1, cfg.H_exp);
@@ -3768,6 +3855,16 @@ public:
                     b.N,b.atom_sp,tape,gP+cfg.off.W1);
             }
         };
+        if constexpr (std::is_same_v<T,SiteD> && J==16) {
+            if (cfg.site_rank) {
+                k_g1_site_dense<Num,Reverse,T,false,0,false,false,true><<<(b.N+3)/4,128,64*sizeof(Num)>>>(
+                    cfg,b.N,b.atom_sp,b.atom_fr,P,tape,hE,gP);
+                if constexpr (Reverse && std::is_same_v<Num,Dual<float>>)
+                    k_g1_site_dW1<0><<<dim3((T::D+7)/8,(b.N+15)/16),128>>>(
+                        b.N,b.atom_sp,tape,gP+cfg.off.W1);
+                return;
+            }
+        }
         if constexpr (!T::bank_eligible || J != 16) launch(std::integral_constant<int,0>{});
         else if (cfg.overlap_bank) {
             k_g1_site_dense<Num,Reverse,T,false,0,true><<<(b.N+3)/4,128>>>(
@@ -4185,7 +4282,8 @@ public:
               (ver == 26 && std::memcmp(magic, "LOUPFV26", 8) == 0) ||
               (ver == 27 && std::memcmp(magic, "LOUPFV27", 8) == 0) ||
               (ver == 28 && std::memcmp(magic, "LOUPFV28", 8) == 0) ||
-              (ver == 29 && std::memcmp(magic, "LOUPFV29", 8) == 0)))
+              (ver == 29 && std::memcmp(magic, "LOUPFV29", 8) == 0) ||
+              (ver == 30 && std::memcmp(magic, "LOUPFV30", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4196,6 +4294,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 30 && !lc.valid_site_rank())
+            return close_fail("ckpt: invalid S1-D site rank in " + path);
         if (ver == 29 && !lc.valid_shell_phase())
             return close_fail("ckpt: invalid S1-D shell phase in " + path);
         if (ver == 28 && (!lc.wide_transport() || !lc.valid_wide()))
@@ -4366,6 +4466,8 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
+        if (sc.site_rank && sc.site_rank!=cfg.site_rank)
+            return fail("init_trunk: cannot discard elemental site factors");
         if (sc.shell_phase != cfg.shell_phase)
             return fail("init_trunk: cannot change Stage-1 shell phase");
         if (sc.tensor_rank > cfg.tensor_rank)
@@ -4492,6 +4594,12 @@ public:
             if (ss < 0) continue;
             ++matched_sp;
             cpy_blk(cfg.off.ez + sd*cfg.CG, sc.off.ez + ss*sc.CG, cfg.CG);
+            if (cfg.site_rank) {
+                if (sc.site_rank) {
+                    cpy_blk(cfg.site_A(sd),sc.site_A(ss),cfg.D_in1*cfg.site_rank);
+                    cpy_blk(cfg.site_B(sd),sc.site_B(ss),cfg.H1*cfg.site_rank);
+                } else std::fill_n(dst.begin()+cfg.site_B(sd),cfg.H1*cfg.site_rank,Real(0));
+            }
             if (cfg.tensor_rank) {
                 if (sc.tensor_rank) cpy_blk(cfg.pooled_offset(sd),sc.pooled_offset(ss),sc.pooled_stride());
                 // Zero only the new output maps: keep learned or fresh inputs

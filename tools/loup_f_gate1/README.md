@@ -144,6 +144,17 @@ the new residual gains to zero on shared elements (the target E0 is still
 refit). The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+`--site-rank 8` (experimental LOUPFV30) learns two eight-column
+matrices per central element. The 80×64 matrix before the first SiLU
+is `W1 + A_Z B_Zᵀ`, so all projected Gram and Gaunt combinations
+can specialize without widening the site or adding a neighbor pass.
+Related: [low-rank adaptation](https://arxiv.org/abs/2106.09685).
+Here the shared matrix is also trained. Both factors use blocked SOAP.
+Fresh fits initialize small nonzero B. Importing an ordinary S1-D trunk
+zeros B on matched species; `--freeze-s1` freezes both factors.
+Use S1-D with or without P14 and optionally shell phase; no Relay,
+tensor rank or message pass. `0` keeps the original checkpoint.
+
 `--shell-phase 1|2` (LOUPFV29) on S1-D with `--basis-r2 1` changes
 only the Chebyshev argument. Write `t=(r/rc1)^2`, `K=1+warp1`. Mode 1
 uses `s=K*t*t/(1-t+K*t*t)` instead of `K*t/(1-t+K*t)`. Mode 2

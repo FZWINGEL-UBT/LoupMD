@@ -245,7 +245,8 @@ struct Potential {
         const bool warp_site_enabled=warp_site_shape(c);
         const int offset=site_reverse_offset(c.off.total);
         std::vector<float> p;
-        const int experts=offset+(c.overlap_bank ? 0 : c.w1_width()*pitch);
+        const bool fold=c.overlap_bank || c.site_rank;
+        const int experts=offset+(fold ? 0 : c.w1_width()*pitch);
         p.reserve(warp_site_enabled ? experts+c.S*H*J : c.off.total);
         p.assign(P.begin(), P.end());
         for (float v : p) require(std::isfinite(v), "EMA overflows FP32");
@@ -253,7 +254,7 @@ struct Potential {
             // In the input adjoint, adjacent lanes own adjacent inputs. Pack once,
             // not per force evaluation; keep the FP32 values and dot-product order.
             p.resize(experts+c.S*H*J);
-            for (int s=0;s<(c.overlap_bank ? 0 : c.private_width ? c.S : 1);++s)
+            for (int s=0;s<(fold ? 0 : c.private_width ? c.S : 1);++s)
                 for (int h=(s ? H-c.private_width : 0);h<H;++h)
                     for (int k=0;k<c.D_in1;++k)
                         p[offset+(h+s*c.private_width)*pitch+k]=p[c.off.W1+c.w1_index(s,k,h)];
@@ -281,14 +282,14 @@ struct Potential {
             e0+=ck.vocab.e0[fr.head_id*c.S+a];
         }
         S=int(ids.size());
-        if (warp_site_enabled && c.overlap_bank) {
-            // Compile masks once for the present species. The 64 logical lanes
-            // keep their order in all element-specific biases and consumers.
-            std::vector<float> in(S*c.D_in1*H), tr(S*H*H);
+        if (warp_site_enabled && fold) {
+            // Compile the actual elemental contraction once. The S1-D
+            // transpose has 80 columns, not the 64 of the original bank.
+            std::vector<float> in(S*c.D_in1*H), tr(S*H*pitch);
             for (int a=0;a<S;++a)
                 for (int k=0;k<c.D_in1;++k)
                     for (int h=0;h<H;++h)
-                        in[(a*c.D_in1+k)*H+h]=tr[(a*H+h)*H+k]=p[c.off.W1+c.w1_index(ids[a],k,h)];
+                        in[(a*c.D_in1+k)*H+h]=tr[(a*H+h)*pitch+k]=c.site_weight(p.data(),ids[a],k,h);
             bank_in.upload(in);
             bank_transpose.upload(tr);
         }
@@ -370,13 +371,17 @@ struct Potential {
                 c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr);
         };
         auto launch_dense = [&] {
-            if constexpr (!T::bank_eligible || J != 16) dense(std::integral_constant<int,0>{});
-            else if (c.overlap_bank)
-                k_g1_site_dense<float,Reverse,T,Reverse,0,false,true><<<groups,128,0,st>>>(
-                    c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr,
-                    active.p, Reverse ? bank_transpose.p : bank_in.p);
-            else if (c.private_width) dense(std::integral_constant<int,16>{});
-            else dense(std::integral_constant<int,0>{});
+            if constexpr ((T::bank_eligible || std::is_same_v<T,SiteD>) && J==16) {
+                if (c.overlap_bank || c.site_rank) {
+                    k_g1_site_dense<float,Reverse,T,Reverse,0,false,true><<<groups,128,0,st>>>(
+                        c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr,
+                        active.p, Reverse ? bank_transpose.p : bank_in.p);
+                    return;
+                }
+                if constexpr (T::bank_eligible)
+                    if (c.private_width) return dense(std::integral_constant<int,16>{});
+            }
+            dense(std::integral_constant<int,0>{});
         };
         if constexpr (!Reverse) {
             k_g1_site_features<float,false><<<groups,128,features,st>>>(
