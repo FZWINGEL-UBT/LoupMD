@@ -124,6 +124,26 @@ The primal and reverse share the base radial polynomial; the adjoint
 from the other endpoint uses **its own** ordered factor before angular
 parity is applied. No inverse gate is needed, even for zero weights.
 
+### Independent moment width (V24)
+
+`--s1-kind 3 --s1-regime 1 --chemical-mix 4 --k2 6 --H1 64 --H-exp 16`
+uses 10 scalar, 6 vector, 6 quadrupole, 4 octupole and 2 rank-four
+radial channels. Compare with V19's 6/5/4/3/2 at fixed cutoffs, readout
+and optimizer budget. The question is whether adding independent densities
+*before* compression is more effective than adding contractions to a
+fixed density set. Related: [Walsh et al.](https://arxiv.org/abs/2611.11544)
+learn independent radial transforms for each polynomial; here the 28
+ordered filters are shared across contractions.
+
+The complete per-degree Gram matrices give 55 angular invariants.
+Together with the ten scalar densities and the same 15 cubic terms this
+is 80 inputs, not 80 hidden units. Retain the same 64+16 readout,
+local-only or reciprocal P14. All 104 components, including the additional
+quadrupoles, derive from the same neighbor list and geometry. Compile only
+the ordered chemical coefficients before MD. No extra inference passes.
+The larger representation changes parameter shapes: train a fresh model,
+do not reinterpret a V19 checkpoint.
+
 ### Direction-preserving tensor conditioning (V21)
 
 `--chemical-mix 4 --tensor-norm C` applies the same transform to all

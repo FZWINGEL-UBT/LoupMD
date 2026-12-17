@@ -8,10 +8,18 @@
 #include "../loup_f_gate0/gate0b/s1_dual_kernels.cuh"
 #include <numeric>
 
+// V24 reuses the native half-warp gather, with both directed polynomials
+// folded at load time. The extra radial channels never add an edge pass.
+namespace loup_f {
+template<> struct S1Cfg<3> : loup_f_g1::EdgeS1D {
+    static constexpr int M1_STR=M1+2, M1_U4=M1/8, NU4=RTOT/2;
+    static constexpr bool SEP_SIG=true;
+};
+}
+
 namespace md {
 using namespace loup_f_g1;
 using Checkpoint = LoupFModel<double>::CkptData;
-using S1 = loup_f::S1Cfg<1>;
 
 inline void require(bool ok, const std::string& msg) {
     if (!ok) throw std::runtime_error(msg);
@@ -49,8 +57,8 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
     const auto& c = ck.cfg;
     const bool local = c.p_dim == 0 && c.sw_mode == SW_NONE;
     const bool pair = c.p_dim == 14 && (c.sw_mode == SW_ARITH || c.sw_mode == SW_PROD);
-    require(c.s1_kind == 1 && (c.s1_regime == 0 || c.s1_regime == 1) && (local || pair) &&
-            !c.coll_on && !c.tail_k, "requires S1-B Reg0/1 local or P14 prod/arith without collective or tail");
+    require((c.s1_kind == 1 || c.valid_wide()) && (c.s1_regime == 0 || c.s1_regime == 1) && (local || pair) &&
+            !c.coll_on && !c.tail_k, "requires S1-B Reg0/1 or S1-D Reg1, local or switched P14 without collective or tail");
     require(c.H1 > 0 && c.H1 <= 64 && c.H_exp >= 0 && (c.H_exp <= 64 || warp_site_shape(c)) &&
             c.k2 >= 1 && c.k2 <= 6 &&
             (c.basis_r2 == 0 || c.basis_r2 == 1) &&
@@ -117,6 +125,8 @@ struct AsymmetricGeometry : Geometry {
         if (reverse) project<Channels>(b*S+a,phi,dphi,reverse,reverse_slope);
     }
 };
+
+struct WideGeometry : AsymmetricGeometry {};
 
 struct OrderedGeometry : Geometry {
     static constexpr bool ordered=true;
@@ -220,13 +230,13 @@ struct Potential {
 
     Potential(const Checkpoint& ck, const Frame& fr) : c(ck.cfg), N(fr.n) {
         const auto& P = ck.dE; // EMA, not live parameters
-        // S1-B P14: k2=4 uses four vector channels, k2=5/6 use five.
         constexpr int H=SiteShape<4>::H;
+        const int pitch=std::max(H,c.D_in1);
         const int J=c.H_exp;
         const bool warp_site_enabled=warp_site_shape(c);
         const int offset=site_reverse_offset(c.off.total);
         std::vector<float> p;
-        const int experts=offset+(c.overlap_bank ? 0 : c.w1_width()*H);
+        const int experts=offset+(c.overlap_bank ? 0 : c.w1_width()*pitch);
         p.reserve(warp_site_enabled ? experts+c.S*H*J : c.off.total);
         p.assign(P.begin(), P.end());
         for (float v : p) require(std::isfinite(v), "EMA overflows FP32");
@@ -237,7 +247,7 @@ struct Potential {
             for (int s=0;s<(c.overlap_bank ? 0 : c.private_width ? c.S : 1);++s)
                 for (int h=(s ? H-c.private_width : 0);h<H;++h)
                     for (int k=0;k<c.D_in1;++k)
-                        p[offset+(h+s*c.private_width)*H+k]=p[c.off.W1+c.w1_index(s,k,h)];
+                        p[offset+(h+s*c.private_width)*pitch+k]=p[c.off.W1+c.w1_index(s,k,h)];
             for (int s=0;s<c.S;++s)
                 for (int j=0;j<J;++j)
                     for (int h=0;h<H;++h)
@@ -286,14 +296,14 @@ struct Potential {
         int pairs=S*(S+1)/2;
         std::vector<ZblPair> z(c.zbl_on ? pairs : 0);
         const bool asymmetric=c.asymmetric_mix();
-        std::vector<float> r1((asymmetric ? S*S : pairs)*S1::RTOT*G1_NB),r2(c.p_dim ? pairs*c.filters2()*G1_NB : 0);
+        std::vector<float> r1((asymmetric ? S*S : pairs)*c.RTOT*G1_NB),r2(c.p_dim ? pairs*c.filters2()*G1_NB : 0);
         for (int a=0;a<S;++a) for (int j=asymmetric ? 0 : a;j<S;++j) {
             int pid=g1_sym_pair(ids[a],ids[j],c.S), local=g1_sym_pair(a,j,S);
             int row=asymmetric ? a*S+j : local;
             // Fold chemical factors into the eight analytic coefficients.
-            for (int r=0;r<S1::RTOT;++r) for (int k=0;k<G1_NB;++k) {
+            for (int r=0;r<c.RTOT;++r) for (int k=0;k<G1_NB;++k) {
                 double y=0;
-                if (!c.s1_regime) y=P[c.off.W_rad1+(pid*S1::RTOT+r)*G1_NB+k];
+                if (!c.s1_regime) y=P[c.off.W_rad1+(pid*c.RTOT+r)*G1_NB+k];
                 else for (int u=0;u<G1_N_BASIS1;++u)
                     y+=c.radial_mix(P.data(),ids[a],ids[j],r*G1_N_BASIS1+u)*
                        P[c.off.G_pair1+pid*G1_N_BASIS1+u]*P[c.off.W_basis1+u*G1_NB+k];
@@ -305,7 +315,7 @@ struct Potential {
                     y*=P[c.off.ez+ids[j]];
                     if (c.ordered) y*=c.order_gain(P.data(),ids[a],ids[j],r,fr.head_id);
                 }
-                r1[(row*S1::RTOT+r)*G1_NB+k]=float(y);
+                r1[(row*c.RTOT+r)*G1_NB+k]=float(y);
             }
             if (j<a) continue;
             if (c.zbl_on) {
@@ -319,10 +329,10 @@ struct Potential {
         if (c.ordered && !asymmetric) {
             // Fold sender identity and the low-rank directional modulation
             // once, only for active ordered pairs. No division at zero gates.
-            std::vector<float> gains(S*S*S1::RTOT);
+            std::vector<float> gains(S*S*c.RTOT);
             for (int a=0;a<S;++a) for (int b=0;b<S;++b)
-                for (int r=0;r<S1::RTOT;++r)
-                    gains[(a*S+b)*S1::RTOT+r]=float(P[c.off.ez+ids[b]]*c.order_gain(P.data(),ids[a],ids[b],r,fr.head_id));
+                for (int r=0;r<c.RTOT;++r)
+                    gains[(a*S+b)*c.RTOT+r]=float(P[c.off.ez+ids[b]]*c.order_gain(P.data(),ids[a],ids[b],r,fr.head_id));
             directed.upload(gains);
         }
         coeff1.upload(r1);
@@ -349,7 +359,7 @@ struct Potential {
                 c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr);
         };
         auto launch_dense = [&] {
-            if constexpr (Extra || J != 16) dense(std::integral_constant<int,0>{});
+            if constexpr (K==6 || Extra || J != 16) dense(std::integral_constant<int,0>{});
             else if (c.overlap_bank)
                 k_g1_site_dense<float,Reverse,K,Reverse,0,false,true><<<groups,128,0,st>>>(
                     c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr,
@@ -383,10 +393,12 @@ struct Potential {
         energy.zero(1,st); W.zero(6,st); e1.zero(N,st);
         geometry_core<<<groups,128,0,st>>>(N,cell,row,col,shifts,pos,g1,core.p,c.zbl_on,energy.p,forces.p,W.p,min_r2.p);
         auto forward=[&](auto geom) {
-            loup_f::k_s1_dual_fwd<1,0><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
-                                                           nullptr,nullptr,nullptr,nullptr,geom);
+            constexpr int kind=std::is_same_v<decltype(geom),WideGeometry> ? 3 : 1;
+            loup_f::k_s1_dual_fwd<kind,0><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
+                                                              nullptr,nullptr,nullptr,nullptr,geom);
         };
-        if (c.asymmetric_mix()) forward(AsymmetricGeometry{g1});
+        if (c.s1_kind==3) forward(WideGeometry{{g1}});
+        else if (c.asymmetric_mix()) forward(AsymmetricGeometry{g1});
         else if (c.ordered) forward(OrderedGeometry{g1,directed.p});
         else forward(g1);
         // Identity frame indices give one scaled site energy per atom without
@@ -448,10 +460,12 @@ struct Potential {
                                                           ones.p,b.p,wbar.p,grad.p,nullptr);
         else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<true>(st,t); });
         auto reverse=[&](auto geom) {
-            loup_f::k_s1_dual_bwd<1,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
-                                                                nullptr,nullptr,f1.p,W.p,geom);
+            constexpr int kind=std::is_same_v<decltype(geom),WideGeometry> ? 3 : 1;
+            loup_f::k_s1_dual_bwd<kind,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
+                                                                   nullptr,nullptr,f1.p,W.p,geom);
         };
-        if (c.asymmetric_mix()) reverse(AsymmetricGeometry{g1});
+        if (c.s1_kind==3) reverse(WideGeometry{{g1}});
+        else if (c.asymmetric_mix()) reverse(AsymmetricGeometry{g1});
         else if (c.ordered) reverse(OrderedGeometry{g1,directed.p});
         else reverse(g1);
         finish_force<<<blocks,128,0,st>>>(N,e1.p,e2.p,f1.p,f2.p,e0,energy.p,forces.p);

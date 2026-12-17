@@ -43,7 +43,16 @@ static constexpr int G1_MAX_SP      = 89;
 static constexpr int G1_MAX_HEADS   = 16;
 static constexpr int G1_N_BASIS1    = 16;
 static constexpr int G1_RANK_FACT   = 2;
-static constexpr int G1_MAX_RTOT    = 24;
+// Spend extra capacity on independent equivariant densities, not extra
+// scalar polynomials of the same densities (cf. arXiv:2611.11544).
+template<int S,int V,int Q,int O,int H> struct MomentLayout {
+    static constexpr int s1_regime=1, CG=1, R0=S, R1=V, R2=Q, R3=O, R4=H;
+    static constexpr int RTOT=S+V+Q+O+H, OFF1=S, OFF2=S+3*V, OFF3=OFF2+5*Q;
+    static constexpr int OFF4=OFF3+7*O, M1=OFF4+9*H;
+};
+using EdgeS1B=MomentLayout<6,5,4,3,2>;
+using EdgeS1D=MomentLayout<10,6,6,4,2>;
+static constexpr int G1_MAX_RTOT    = EdgeS1D::RTOT;
 static constexpr int G1_MAX_CG      = 2;
 static constexpr int G1_MAX_IN1     = 80;
 static constexpr int G1_MAX_GAUNT   = 256;
@@ -176,7 +185,13 @@ struct LoupFConfig {
         return invariant_compression>0 && invariant_compression<=1 && valid_mix() &&
                (cutoff_order==2 || (cutoff_order==4 && chemical_mix==1));
     }
+    bool valid_wide() const {
+        return s1_kind==3 && k2==6 && H1==64 && H_exp==16 && chemical_mix==4 &&
+               !tensor_norm && !invariant_compression && !refine && cutoff_order==2 &&
+               ordered>=0 && ordered<=2 && local_trial_shape();
+    }
     bool valid_mix() const {
+        if (s1_kind==3) return valid_wide();
         // V20 keeps the directed S1 kernel. The second radial bank
         // replaces (rather than augments) the P14 pair readout.
         if (message_pass)
@@ -235,7 +250,7 @@ struct LoupFConfig {
         return w;
     }
     bool local_trial_shape() const {
-        return s1_kind == 1 && s1_regime == 1 && k2 >= 4 && k2 <= 6 &&
+        return (s1_kind == 1 || s1_kind == 3) && s1_regime == 1 && k2 >= 4 && k2 <= 6 &&
                ((p_dim == 0 && sw_mode == SW_NONE) ||
                 (p_dim == 14 && (sw_mode == SW_PROD || sw_mode == SW_ARITH))) &&
                !message_pass && !pair_context && !extra_gaunt && !private_width && !overlap_bank &&
@@ -293,6 +308,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (s1_kind==3) return "LOUPFV24";
         if (free_pairs()) return "LOUPFV23";
         if (chemical_mix==5) return "LOUPFV22";
         if (tensor_norm) return "LOUPFV21";
@@ -323,8 +339,14 @@ struct LoupFConfig {
     void finalize_layout() {
         if (s1_kind == 0) {
             CG=1; R0=8; R1=6; R2=4; R3=4; R4=2; RTOT=24; OFF1=8; OFF2=26; OFF3=46; OFF4=74; M1=92;
-        } else if (s1_kind == 1) {
-            CG=1; R0=6; R1=5; R2=4; R3=3; R4=2; RTOT=20; OFF1=6; OFF2=21; OFF3=41; OFF4=62; M1=80;
+        } else if (s1_kind == 1 || s1_kind == 3) {
+            auto layout=[&](auto shape) {
+                CG=shape.CG; R0=shape.R0; R1=shape.R1; R2=shape.R2; R3=shape.R3; R4=shape.R4;
+                RTOT=shape.RTOT; OFF1=shape.OFF1; OFF2=shape.OFF2; OFF3=shape.OFF3;
+                OFF4=shape.OFF4; M1=shape.M1;
+            };
+            if (s1_kind==3) layout(EdgeS1D{});
+            else layout(EdgeS1B{});
         } else {
             CG=2; R0=4; R1=4; R2=3; R3=2; R4=1; RTOT=14; OFF1=4; OFF2=16; OFF3=31; OFF4=45; M1=54;
         }
@@ -448,11 +470,14 @@ __host__ __device__ inline void cross_radial_triples(VVQ vvq, QQQ qqq) {
 
 template<int K, bool Extra=false>
 struct SiteShape {
-    static_assert(K == 4 || K == 5);
-    // S1-B: only the vector width differs. O is also the packet adjoint count.
-    static constexpr int Q = 3*K, O = Q+5*4, H4 = O+7*3, P = H4+9*2;
-    static constexpr int scalar = 6, cubic = scalar+K*(K+1)/2+10+6+3, D = cubic+(Extra ? 24 : 15);
-    static constexpr int H = 64;
+    static_assert(K == 4 || K == 5 || (K == 6 && !Extra));
+    using Layout=std::conditional_t<K==6,EdgeS1D,EdgeS1B>;
+    static constexpr int nq=Layout::R2, no=Layout::R3;
+    static_assert(5*nq<=32 && 7*no<=32);
+    static constexpr int Q=3*K, O=Q+5*nq, H4=O+7*no, P=H4+9*2;
+    static constexpr int scalar=Layout::R0, cubic=scalar+(K*(K+1)+nq*(nq+1)+no*(no+1))/2+3;
+    static constexpr int D=cubic+(Extra ? 24 : 15), H=64, pitch=D>H ? D : H;
+    static_assert(D<=G1_MAX_IN1);
     struct Term { unsigned char x, y, z, degree; float weight; };
     int offset[D + P + 1];
     // Two and three reverse contributions per Gram and Gaunt term respectively.
@@ -486,9 +511,9 @@ inline void upload_site_terms(const AllGauntTables& tables) {
                 for (int m = 0; m <= 2*l; ++m)
                     emit(l, base + m*width + a, base + m*width + b);
     };
-    gram(1, V, K); gram(2, Q, 4); gram(3, O, 3); gram(4, H, 2);
+    gram(1,V,K); gram(2,Q,T::nq); gram(3,O,T::no); gram(4,H,2);
     auto triple = [&](const std::vector<GauntEntry>& terms, int l, int a, int b, int c) {
-        auto idx = [](int base, int m) { return base + m * (base < Q ? K : base < O ? 4 : base < H ? 3 : 2); };
+        auto idx = [](int base, int m) { return base + m * (base < Q ? K : base < O ? T::nq : base < H ? T::no : 2); };
         for (const auto& g : terms)
             emit(l, idx(a, g.m1), idx(b, g.m2), idx(c, g.m3), float(g.val));
         ++row;
@@ -521,6 +546,7 @@ inline void upload_site_terms(const AllGauntTables& tables) {
 
 inline void upload_gaunt_tables(int site_width, bool extra) {
     AllGauntTables T = build_exact_gaunt_tables();
+    if (site_width == 6) upload_site_terms<6>(T);
     if (site_width == 4) upload_site_terms<4>(T);
     if (site_width == 5) {
         if (extra) upload_site_terms<5,true>(T);
@@ -997,23 +1023,16 @@ struct RadialBasis {
     typename ScalarOf<Num>::type gate[Channels];
 };
 
-// Expose the S1-B layout to the edge loops without specializing species,
-// lmax, cutoffs or the Chebyshev basis. All other shapes use the live config.
-struct EdgeS1B {
-    static constexpr int s1_regime = 1, CG = 1, M1 = 80, RTOT = 20;
-    static constexpr int R0 = 6, R1 = 5, R2 = 4, R3 = 3, R4 = 2;
-    static constexpr int OFF1 = 6, OFF2 = 21, OFF3 = 41, OFF4 = 62;
-};
-
-template <bool Fast>
+// Specialize the layout, not species, angular masks, or cutoffs.
+template<int Fast>
 __device__ __forceinline__ decltype(auto) edge_shape(const LoupFConfig& cfg) {
-    if constexpr (Fast) return EdgeS1B{};
+    if constexpr (Fast==3) return EdgeS1D{};
+    else if constexpr (Fast==1) return EdgeS1B{};
     else return (cfg);
 }
 
 // For training, form the S1 table on device once per step, including EMA
 // evaluation. V19 has directed rows but keeps the shared symmetric G_pair1.
-constexpr int G1_PAIR_ROW = EdgeS1B::RTOT*G1_NB;
 
 template<class R>
 __device__ __forceinline__ void add_mix_gradient(const LoupFConfig& c,const R* p,R* grad,
@@ -1033,9 +1052,10 @@ __device__ __forceinline__ void add_mix_gradient(const LoupFConfig& c,const R* p
     }
 }
 
-template<bool Reverse>
+template<bool Reverse,int R>
 __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
                                     float* __restrict__ table,float* __restrict__ grad) {
+    constexpr int G1_PAIR_ROW=R*G1_NB;
     int i=blockIdx.x,j=blockIdx.y;
     if (!c.asymmetric_mix() && i>j) return;
     int pid=g1_sym_pair(i,j,c.S),t=threadIdx.x;
@@ -1044,7 +1064,7 @@ __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
     if constexpr (!Reverse) {
         // Form each chemical coefficient only once for all eight projections.
         constexpr int B=G1_N_BASIS1;
-        __shared__ float coeff[EdgeS1B::RTOT][B];
+        __shared__ float coeff[R][B];
         coeff[t/B][t%B]=c.radial_mix(p,i,j,t)*gate[t%B];
         __syncthreads();
         if (t>=G1_PAIR_ROW) return;
@@ -1056,9 +1076,8 @@ __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
         if (c.free_pairs()) y+=float(c.pair_scale)*p[c.pair_offset(i,j)+t];
         row[t]=y;
     } else {
-        // One CTA owns the pair. Contract its 20 channels before touching
-        // W_basis1: per-channel atomics serialize on the same 128 addresses.
-        constexpr int R=EdgeS1B::RTOT, B=G1_N_BASIS1;
+        // Contract one pair per CTA before hitting shared W_basis1.
+        constexpr int B=G1_N_BASIS1;
         static_assert(B>=G1_NB && R>=G1_NB);
         __shared__ float h[R][G1_NB], coeff[R][B], dg[R][B];
         float dy=t<G1_PAIR_ROW ? row[t] : 0;
@@ -1097,7 +1116,7 @@ __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
 
 // Only primal force evaluation needs explicit radial derivatives. Dual tangents
 // already propagate through the values and must not be differentiated again.
-template <bool NeedDr2, bool Fast, bool Compiled, typename Num>
+template <bool NeedDr2, int Fast, bool Compiled, typename Num>
 __device__ __forceinline__ void eval_s1_rad_edge(
     const LoupFConfig& cfg, const typename ScalarOf<Num>::type* P,
     const typename ScalarOf<Num>::type* table,
@@ -1172,7 +1191,7 @@ __device__ __forceinline__ void eval_s1_rad_edge(
 }
 
 // Helper: backprop Stage-1 radial hat_p[r] into parameter grads of W_rad1 / W_basis1 / M_mix1 / G_pair1 / psi1
-template <bool Fast, bool Compiled, typename Num>
+template <int Fast, bool Compiled, typename Num>
 __device__ __forceinline__ void bwd_s1_rad_params(
     const LoupFConfig& cfg, const typename ScalarOf<Num>::type* P,
     typename ScalarOf<Num>::type* gP,
@@ -1435,7 +1454,7 @@ __device__ __forceinline__ void load_edge_d(
 }
 
 // ---- Kernel 1: Stage-1 Edge Forward (1 thread per Stage-1 edge e) ----
-template <typename Num, bool Fast, bool Compiled>
+template <typename Num, int Fast, bool Compiled>
 __global__ void k_g1_s1_edge_fwd(
     LoupFConfig cfg, int E1,
     const int* __restrict__ e1_i, const int* __restrict__ e1_j, const int* __restrict__ e1_fr,
@@ -1507,12 +1526,13 @@ __global__ void k_g1_s1_edge_fwd(
 template <typename Num, int K, bool Extra=false, int J=16>
 struct SiteTape {
     using T = SiteShape<K,Extra>;
-    Num in[T::D], h[T::H], dh[T::H], bar[T::H], y[J], dy[J];
+    Num in[T::D], h[T::H], dh[T::pitch], bar[T::H], y[J], dy[J];
     Num projection[T::P], packet_grad[T::O], g0[T::scalar];
     Num gate[3], raw[11], inv_norm;
 };
 
 inline bool warp_site_shape(const LoupFConfig& c) {
+    if (c.s1_kind==3) return c.valid_wide();
     return c.s1_kind == 1 && (c.p_dim == 14 || c.p_dim == 0) && (c.K1 == 4 || c.K1 == 5) &&
            c.K2 == 4 && c.K3 == 3 && c.K4 == 2 && c.H1 == 64 &&
            (c.H_exp == 16 || (!c.private_width && !c.overlap_bank &&
@@ -1526,7 +1546,9 @@ inline void dispatch_site_tape(const LoupFConfig& c, void* mem, Launch launch) {
         if (c.H_exp == 32) launch(wide);
         else launch(narrow);
     };
-    if (c.H_exp == 160)
+    if (c.s1_kind==3)
+        launch(static_cast<SiteTape<Num,6>*>(mem));
+    else if (c.H_exp == 160)
         launch(static_cast<SiteTape<Num,5,false,160>*>(mem));
     else if (c.extra_gaunt)
         select(static_cast<SiteTape<Num,5,true>*>(mem),static_cast<SiteTape<Num,5,true,32>*>(mem));
@@ -1650,12 +1672,13 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
     Num* din = adj + T::P;
     auto& t = tape[i];
     const int sp = atom_sp[i], lmax = cfg.sp_lmax[sp];
-    const Num* g = G + size_t(i)*80;
+    using L=typename T::Layout;
+    const Num* g = G + size_t(i)*L::M1;
     auto project = [&](Num* v, Num* dg) {
-        site_group<1,5,K,Reverse>(lane, lmax, cfg.off.Pv1, sp, P, g+6,  v,       dg,    gP);
-        site_group<2,4,4,Reverse>(lane, lmax, cfg.off.Pq1, sp, P, g+21, v+T::Q, dg+15, gP);
-        site_group<3,3,3,Reverse>(lane, lmax, cfg.off.Po1, sp, P, g+41, v+T::O, dg+35, gP);
-        site_group<4,2,2,Reverse>(lane, lmax, cfg.off.Ph1, sp, P, g+62, v+T::H4,dg+56, gP);
+        site_group<1,L::R1,K,Reverse>(lane,lmax,cfg.off.Pv1,sp,P,g+L::OFF1,v,dg+L::OFF1,gP);
+        site_group<2,L::R2,T::nq,Reverse>(lane,lmax,cfg.off.Pq1,sp,P,g+L::OFF2,v+T::Q,dg+L::OFF2,gP);
+        site_group<3,L::R3,T::no,Reverse>(lane,lmax,cfg.off.Po1,sp,P,g+L::OFF3,v+T::O,dg+L::OFF3,gP);
+        site_group<4,2,2,Reverse>(lane,lmax,cfg.off.Ph1,sp,P,g+L::OFF4,v+T::H4,dg+L::OFF4,gP);
     };
     if constexpr (!Reverse) {
         project(proj, proj); // dg unused
@@ -1695,7 +1718,7 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
             adj[j] = v;
         }
         __syncwarp();
-        Num* dg = dG + size_t(i)*80;
+        Num* dg = dG + size_t(i)*L::M1;
         if (cfg.tensor_norm) warp_tensor<true,K>(lane,float(cfg.tensor_norm),proj,adj);
         if (cfg.refine) {
             // Recompute only the two linear projections. The invariant and
@@ -1711,7 +1734,7 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
             __syncwarp();
         }
         if (lane < T::scalar) dg[lane] = (cfg.p_dim ? t.g0[lane] : Num(0.f)) + din[lane];
-        project(adj, dg+6);
+        project(adj, dg);
     }
 }
 
@@ -1887,21 +1910,22 @@ __global__ void k_g1_site_dense(
     if (i >= N) return;
     auto& t = tape[i];
     const int sp = atom_sp[i];
-    static_assert(!PackedReverse || (Reverse && D <= H));
+    static_assert(!PackedReverse || Reverse);
+    constexpr int pitch=SiteShape<K,Extra>::pitch;
     constexpr int shared = H - Private;
     static_assert(Private == 0 || Private == 16);
     static_assert(!(Bank && (Private || Compiled || PackedReverse)) && !(Compiled && Private));
     const Real* W = P + (PackedReverse ? site_reverse_offset(cfg.off.total) : cfg.off.W1);
-    const Real* Wexp = (PackedReverse ? W + (Compiled ? 0 : (H+(cfg.S-1)*Private)*H)
+    const Real* Wexp = (PackedReverse ? W + (Compiled ? 0 : (H+(cfg.S-1)*Private)*pitch)
                                       : P + cfg.off.W_exp) + sp * H * J;
-    if constexpr (Compiled) W = packed + active[i]*H*(PackedReverse ? H : D);
+    if constexpr (Compiled) W = packed + active[i]*H*(PackedReverse ? pitch : D);
     const unsigned mask = Bank ? cfg.route[sp] : 0;
     // The active lanes stay in the same order for every consumer of h. Species
     // selects a block of input columns, never a queue or a geometry-dependent mask.
     auto weight = [&](int k, int h) {
         if constexpr (Bank) return W[(((mask >> (h/8)) & 1)*D+k)*H+h];
         if constexpr (PackedReverse)
-            return W[(h + (h < shared ? 0 : sp*Private))*H + k];
+            return W[(h + (h < shared ? 0 : sp*Private))*pitch + k];
         if (h < shared) return W[k*shared+h];
         return W[(shared+sp*Private)*D + k*Private + h-shared];
     };
@@ -2075,8 +2099,9 @@ __global__ void k_g1_site_packet(
     if (i >= N) return;
     auto& t = tape[i];
     const int sp = atom_sp[i], fi = atom_fr[i];
-    const int xs = cfg.off.W_xs + sp*70*3, bs = cfg.off.b_xs + sp*3;
-    const int xv = cfg.off.W_xv + sp*2*K, xq = cfg.off.W_xq + sp*4;
+    constexpr int scalar_in=T::H+T::scalar;
+    const int xs = cfg.off.W_xs + sp*scalar_in*3, bs = cfg.off.b_xs + sp*3;
+    const int xv = cfg.off.W_xv + sp*2*K, xq = cfg.off.W_xq + sp*T::nq;
     const int gv = cfg.off.W_gv + sp*128, gq = cfg.off.W_gq + sp*64;
     const int sw = cfg.off.W_sw + sp*64, bswitch = cfg.off.b_sw + sp;
     const int head = cfg.off.u_head + (atom_hd[i]*cfg.S + sp)*64;
@@ -2096,7 +2121,7 @@ __global__ void k_g1_site_packet(
         return;
     }
     auto* x = X + size_t(i)*16;
-    const auto* g = G + size_t(i)*80;
+    const auto* g = G + size_t(i)*T::Layout::M1;
     extern __shared__ float sh_packet[];
     Num* s = reinterpret_cast<Num*>(sh_packet) + (threadIdx.x >> 5)*20;
     if constexpr (!Reverse) {
@@ -2109,7 +2134,7 @@ __global__ void k_g1_site_packet(
             #pragma unroll 8
             for (int h = 0; h < 64; ++h) a += t.h[h] * P[start+h*stride];
             if (lane < 3) {
-                for (int r = 0; r < 6; ++r) a += g[r] * P[xs+(64+r)*3+lane];
+                for (int r = 0; r < T::scalar; ++r) a += g[r] * P[xs+(64+r)*3+lane];
                 s[lane] = a;
             } else if (lane < 6) {
                 s[14+lane-3] = t.gate[lane-3] = num_tanh(a);
@@ -2125,9 +2150,9 @@ __global__ void k_g1_site_packet(
         if (lane < 11) {
             const int b = lane < 6 ? lane/3 : 2;
             const int start = b < 2 ? xv+b*K : xq;
-            const int src = b < 2 ? (lane%3)*K : T::Q+(lane-6)*4;
+            const int src = b < 2 ? (lane%3)*K : T::Q+(lane-6)*T::nq;
             Num a(0.f);
-            for (int k = 0; k < (b < 2 ? K : 4); ++k) a += t.projection[src+k] * P[start+k];
+            for (int k = 0; k < (b < 2 ? K : T::nq); ++k) a += t.projection[src+k] * P[start+k];
             t.raw[lane] = a;
             s[3+lane] = (1.f + s[14+b]) * a;
         }
@@ -2154,11 +2179,11 @@ __global__ void k_g1_site_packet(
             s[17] = hw[i]*w[i]*(1.f-w[i]);
             if (gP) atomic_add_pgrad(gP+bswitch, s[17]);
         }
-        // At K=5 the final three quadrupole derivatives need a second pass.
+        // K >= 5 spans more than one warp of packet derivatives.
         for (int j = lane; j < T::O; j += 32) {
             const bool vec = j < T::Q;
-            const int m = vec ? j/K : (j-T::Q)/4;
-            const int k = vec ? j%K : (j-T::Q)%4;
+            const int m = vec ? j/K : (j-T::Q)/T::nq;
+            const int k = vec ? j%K : (j-T::Q)%T::nq;
             Num dp(0.f);
             for (int b = vec ? 0 : 2; b < (vec ? 2 : 3); ++b) {
                 const int off = vec ? xv+b*K+k : xq+k;
@@ -2173,7 +2198,7 @@ __global__ void k_g1_site_packet(
             bar += seed * P[off];
             if (gP) atomic_add_pgrad(gP+off, seed * v);
         };
-        for (int h = lane; h < 70; h += 32) {
+        for (int h = lane; h < scalar_in; h += 32) {
             Num bar(0.f), v = h < 64 ? t.h[h] : g[h-64];
             for (int a = 0; a < 3; ++a) add(bar, xs+h*3+a, s[a], v);
             if (h < 64) {
@@ -3034,7 +3059,7 @@ __global__ void k_g1_s1_atom_bwd(
 }
 
 // ---- Kernel 7: Stage-1 Edge Backward (1 thread per e1 -> exact Newton-III F, W6, and Stage-1 radial/ez grads) ----
-template <typename Num, bool Fast, bool Compiled>
+template <typename Num, int Fast, bool Compiled>
 __global__ void k_g1_s1_edge_bwd(
     LoupFConfig cfg, int E1,
     const int* __restrict__ e1_i, const int* __restrict__ e1_j, const int* __restrict__ e1_fr,
@@ -3644,7 +3669,7 @@ public:
                     b.N,b.atom_sp,tape,gP+cfg.off.W1);
             }
         };
-        if constexpr (Extra || J != 16) launch(std::integral_constant<int,0>{});
+        if constexpr (K==6 || Extra || J != 16) launch(std::integral_constant<int,0>{});
         else if (cfg.overlap_bank) {
             k_g1_site_dense<Num,Reverse,K,false,0,true><<<(b.N+3)/4,128>>>(
                 cfg,b.N,b.atom_sp,b.atom_fr,P,tape,hE,gP);
@@ -3699,6 +3724,7 @@ public:
     template <class Launch>
     void dispatch_edges(Launch launch) {
         if constexpr (std::is_same_v<Real, float>) {
+            if (cfg.s1_kind==3) return launch(std::integral_constant<int,3>{},std::true_type{});
             if (cfg.chemical_mix) return launch(std::true_type{},std::true_type{});
             if (cfg.s1_kind==1 && cfg.s1_regime==1) return launch(std::true_type{},std::false_type{});
         }
@@ -3714,11 +3740,19 @@ public:
         }
         direct(std::integral_constant<int,-1>{});
     }
+    template<bool Reverse>
+    void compile_s1(const float* p,float* table,float* grad) {
+        dim3 grid(cfg.S,cfg.S);
+        if (cfg.s1_kind==3)
+            k_g1_chemical_table<Reverse,EdgeS1D::RTOT><<<grid,cfg.mix_size()>>>(cfg,p,table,grad);
+        else
+            k_g1_chemical_table<Reverse,EdgeS1B::RTOT><<<grid,cfg.mix_size()>>>(cfg,p,table,grad);
+    }
     void prepare_s1_table(const Real* P_ptr) {
         if constexpr (std::is_same_v<Real,float>) if (cfg.chemical_mix) {
             // Evaluation-only oracles supply external weights without init().
-            if (!d_table) LFG1_CUDA_CHECK(cudaMalloc(&d_table,cfg.mix_rows()*G1_PAIR_ROW*sizeof(Real)));
-            k_g1_chemical_table<false><<<dim3(cfg.S,cfg.S),cfg.mix_size()>>>(cfg,P_ptr,d_table,nullptr);
+            if (!d_table) LFG1_CUDA_CHECK(cudaMalloc(&d_table,cfg.mix_rows()*cfg.RTOT*G1_NB*sizeof(Real)));
+            compile_s1<false>(P_ptr,d_table,nullptr);
         }
     }
 
@@ -3978,7 +4012,7 @@ public:
             // Resume can unfreeze a stored trunk after init. Allocate its
             // table adjoint only on the first unfrozen training batch.
             if (d_table) {
-                size_t bytes=cfg.mix_rows()*G1_PAIR_ROW*sizeof(Real);
+                size_t bytes=cfg.mix_rows()*cfg.RTOT*G1_NB*sizeof(Real);
                 if (!d_gtable) LFG1_CUDA_CHECK(cudaMalloc(&d_gtable,bytes));
                 LFG1_CUDA_CHECK(cudaMemsetAsync(d_gtable,0,bytes));
             }
@@ -3988,7 +4022,7 @@ public:
                     batch.atom_sp, batch.fr_hd, d_P, d_u_at, d_U_fr, d_hG1d, nullptr, nullptr, d_gP,d_table,d_gtable);
             });
             if constexpr (std::is_same_v<Real,float>) if (cfg.chemical_mix)
-                k_g1_chemical_table<true><<<dim3(cfg.S,cfg.S),cfg.mix_size()>>>(cfg,d_P,d_gtable,d_gP);
+                compile_s1<true>(d_P,d_gtable,d_gP);
         }
     }
 
@@ -4035,7 +4069,8 @@ public:
               (ver == 20 && std::memcmp(magic, "LOUPFV20", 8) == 0) ||
               (ver == 21 && std::memcmp(magic, "LOUPFV21", 8) == 0) ||
               (ver == 22 && std::memcmp(magic, "LOUPFV22", 8) == 0) ||
-              (ver == 23 && std::memcmp(magic, "LOUPFV23", 8) == 0)))
+              (ver == 23 && std::memcmp(magic, "LOUPFV23", 8) == 0) ||
+              (ver == 24 && std::memcmp(magic, "LOUPFV24", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4046,6 +4081,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 24 && !lc.valid_wide())
+            return close_fail("ckpt: invalid S1-D moment layout in " + path);
         if (ver == 23 && (!lc.free_pairs() || lc.tensor_norm || !lc.valid_mix()))
             return close_fail("ckpt: invalid directed filters in " + path);
         if (ver == 22 && (lc.chemical_mix!=5 || lc.tensor_norm || !lc.valid_mix()))
@@ -4084,7 +4121,7 @@ public:
         LoupFConfig check_cfg = lc;
         check_cfg.finalize_layout();
         if (std::memcmp(&check_cfg.off,&lc.off,sizeof(lc.off)) ||
-            check_cfg.D_in1 != lc.D_in1 || check_cfg.K1 != lc.K1 || check_cfg.n_tm != lc.n_tm)
+            std::memcmp(&check_cfg.CG,&lc.CG,offsetof(LoupFConfig,mu1)-offsetof(LoupFConfig,CG)))
             return close_fail("ckpt: corrupted offset table in " + path);
 
         Vocab lv;
@@ -4141,7 +4178,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.free_pairs() ? 23u : cfg.chemical_mix==5 ? 22u : cfg.tensor_norm ? 21u :
+        uint32_t ver = cfg.s1_kind==3 ? 24u : cfg.free_pairs() ? 23u : cfg.chemical_mix==5 ? 22u : cfg.tensor_norm ? 21u :
                        cfg.asymmetric_mix() ? (cfg.message_pass ? 20u : 19u) :
                        cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
