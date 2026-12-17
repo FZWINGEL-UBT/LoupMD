@@ -43,3 +43,27 @@ python3 -B "$GUARD" "$PY" -B "$runner" fit . ../loup-f3r-curve "$pin" || exit $?
 ```
 
 Raw logs, exact per-fit `command.json`, `fit.json`, predictions, initial/epoch snapshots and terminal `final.loupf` files: `/mnt/homes/zwingel/loup-f3r-hybrid/runs/{B0,H}-{42,43,44}/`. The auxiliary run is `B0-repeat-42/`.
+
+## Standalone V41 scalar joint
+
+[Separate scalar receipt](screen_joint_scalar.json). V41 (`S`) adds 12 scalar parameters with the directional joint **off**. A new V35 control was fitted for each seed using the same build as S, not pooled with any previous build. All other data, exposure, loss, optimizer, ordering and evaluation choices were unchanged, including the independent B0 repeat. Each pair matched the old live and EMA payload at initialization. The V41 EMA moved.
+
+**No gate success.** General OMat24 force error and OMat24 energy error increased in all three pairs. Rare and low-force signs were inconsistent; neither stress head worsened in every seed. Masked component RMSE, meV/Å, conditional paired intervals:
+
+|Mask|Fresh B0|S|S−B0 [95% interval]|Δ 42 / 43 / 44|
+|---|---:|---:|---:|---:|
+|General OMat24|1046.81|1077.67|+30.86 [+8.69, +54.60]|+11.59 / +34.37 / +47.03|
+|Rare contact|2325.73|2303.35|−22.38 [−80.96, +22.19]|−15.95 / −95.52 / +46.89|
+|Low MatPES|183.95|179.77|−4.19 [−17.24, +6.13]|+2.54 / +4.15 / −19.52|
+
+Removing Co₂F₁Nb₁ reduces the rare gain to −0.23; omitting the largest squared-error contributor Au₁B₁C₂Fe₁P₁ leaves −22.89. The same-binary B0 repetition at 42 shifted general/rare/low by −11.94/−31.54/−10.00. Fresh B0 minus the earlier curve B0 was −3.28/+14.21/+7.38 and −14.08/−2.73/+6.01 for seeds 42 and 43; S minus historical R6 was −54.31/+135.70/−6.04 and +31.40/−30.17/+21.19. These historical contrasts are not paired comparisons within this build.
+
+|Seed|B0 train / wall s|S train / wall s|Latest S step ≤ B0 train seconds|
+|---|---:|---:|---:|
+|42|0.841091 / 2.020|0.835375 / 1.857|512|
+|43|0.837928 / 1.870|0.837451 / 1.873|512|
+|44|0.836877 / 1.861|0.836794 / 1.862|512|
+
+The attained-time comparison therefore uses the same terminal scores. The smallest measured margin is only 0.083 ms; this is not evidence of faster inference or statistically distinguishable training speed.
+
+For replay, use a separate workspace and archive pin `e51e5515e04e8196b3a4dcd3597c512d5b0f1487`, passing `--scalar` to each `build`, `fit` and `score` command above. The raw workspace is `/mnt/homes/zwingel/loup-f3r-v41/runs/{B0,S}-{42,43,44}/`. The `verify` stage recomputes the receipt from saved artifacts without running a trainer or predictor; it reproduced the original V40 result unchanged.
