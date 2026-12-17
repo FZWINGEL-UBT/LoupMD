@@ -1,5 +1,83 @@
 # Loup-F: pretraining and checkpoint choice
 
+## Loup-F2 development evidence
+
+Use component force RMSE (meV/Å) on the same three masks throughout:
+general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
+and MatPES sites below 0.5 eV/Å. **Development, not final test.**
+Do not join different panels or timings by architecture name.
+
+### Matched released checkpoints
+
+[External calculator runner](../../tools/loup_f_gate1/benchmark_external.py)
+and [release pins](../../tools/loup_f_gate1/benchmark_external_models.py).
+CPU single points on the same frozen 3,584 frames. The **common** masks
+intersect the earlier native MACE vocabulary (2,910 eligible frames);
+**full** masks use the whole development panel. External pretraining may
+overlap these sources, in particular the 202 MatPES frames from upstream
+TRAIN. `validation_low` in the CSVs excludes these. No dispersion correction,
+zero-point refit or cross-head relabeling.
+
+| Model | Common general | Common rare | Common low | Full general | Full rare | Full low |
+|---|---:|---:|---:|---:|---:|---:|
+| K5 222k, epoch 98 | 236.46 | 408.68 | 196.00 | 239.91 | 416.22 | 197.55 |
+| MACE-OMAT-0 small | 171.59 | 270.46 | 159.82 | — | — | — |
+| MACE-OMAT-0 medium | 160.03 | 253.83 | 146.94 | — | — | — |
+| MACE-MatPES PBE | 425.95 | 924.71 | 60.67 | — | — | — |
+| ILMlip OAM-XS | 225.94 | 374.31 | 195.18 | 230.30 | 382.59 | 193.80 |
+| ILMlip OAM-S | 209.89 | 344.81 | 167.15 | 211.92 | 351.64 | 166.05 |
+| ILMlip OAM-M | 204.08 | 328.37 | 155.37 | 205.96 | 338.30 | 155.24 |
+| DPA4C Nano | 255.48 | 459.21 | 268.06 | 258.99 | 463.32 | 265.30 |
+| DPA4C Mini | 217.95 | 365.51 | 214.66 | 220.56 | 368.15 | 212.23 |
+| DPA4 Nano | 186.95 | 304.88 | 151.71 | 189.86 | 316.09 | 150.66 |
+| DPA4 Mini | 144.17 | 230.82 | 125.62 | 148.05 | 248.20 | 124.96 |
+
+- [ILMlip](https://jhaens.github.io/ilmlip/models.html): [force](oam_force.csv),
+  [energy, forces, stress](oam_efs.csv), [provenance](oam_provenance.json).
+- [DPA4C](https://huggingface.co/OutisLi/DPA4C-Paper) and
+  [noncompact DPA4](https://huggingface.co/deepmodelingcommunity/DPA4-OMat24):
+  [force](dp_force.csv), [E/F/S](dp_efs.csv), [provenance](dp_provenance.json).
+  Mini is **not** interchangeable between these model families.
+- [Original native scores](million_force.csv) and [paired differences](external_paired.csv).
+  K5 is the validation-selected `control-best`; `resume` here is one
+  targeted continuation (seed 42), not the three-seed pooled estimate.
+  The paired 95% interval for DPA4 Mini minus K5 full contact RMSE is
+  −194 to −147 meV/Å. The [DPA4 paper](https://arxiv.org/abs/2606.02419)
+  motivates testing adaptive edge aggregation, not attributing this entire
+  gap to any one component. Training exposures and sources are not matched.
+- No DeepTensorMoment number: the [checkpoint deposit](https://zenodo.org/records/24503861)
+  referenced by [DataCite](https://doi.org/10.5281/zenodo.24503860) was
+  withdrawn. No inference speed ranking follows from CPU single points.
+
+### Local compression versus a second interaction
+
+[Per-fit scores](refine3_force.csv), [paired uncertainty](refine3_paired.csv),
+[seed 42 factorial scores](directional42_force.csv) and [intervals](directional42_paired.csv).
+Use [paired_screen.py](../../tools/loup_f_gate1/paired_screen.py) with CSVs
+from `loup_f_forces`. Check all identities, reference components and masks.
+Average squared errors across training seeds **before** the square root;
+never average predictions. Resample whole reduced formulas 2,000 times
+with matching draws across arms. Intervals are conditional on these fits,
+not estimates of training-seed variance. Final EMA after 12 × 4,096 updates,
+same learning rates, blocked SOAP and sample-index hashes as `scaled`.
+
+- K5 → `--refine 1` before scalar compression, seeds 42–44:
+  **259.10 / 434.64 / 207.47 → 257.20 / 431.80 / 207.39** (full).
+  The general difference is reproducible in this panel (95% interval
+  −3.5 to −0.4), but neither general nor rare meets the 1% improvement
+  screen. Rare interval −11.8 to +4.4. No long run for this refinement.
+- Removing P14 (`--p-dim 0 --sw-mode 0`) at seed 42 changes
+  262.17 / 440.85 / 209.49 to **287.15 / 482.01 / 227.24**.
+  Refining the local tensors gives 287.60 / 472.37 / 222.17. Neither
+  meets the allowed 3% penalty. This rejects these local models, not
+  strict locality in general.
+- Replacing the tensor change with `--ordered 1` on P14 at seed 42:
+  **254.58 / 425.40 / 201.37**. With the stratified trajectory addition
+  below: **255.46 / 423.04 / 197.73**. Directional chemistry warrants
+  replication. The extra data alone give 263.30 / 439.55 / 201.49
+  versus 262.08 / 436.43 / 201.94 random. More rare endpoints did not
+  establish a rare-accuracy gain. Do not select using the independent lock.
+
 ## Independent trajectory and structural-family reservation
 
 [Selection](../../tools/loup_f_gate1/lock_diverse.py) · [metadata lock](holdout_lock.json)
@@ -21,6 +99,18 @@ are **zero** fresh, certified novel stems. The 183 different certified stems
 from the 251210 data screen are a separate secondary diagnostic, **not**
 untouched. In all tiers a stem means the exact upstream parent label before
 the colon, not an inference from the distorted snapshot.
+
+[Optional TRAIN purge](../../tools/loup_f_gate1/purge_diverse.py) ·
+[manifest](holdout_purge.json). To measure exact upstream-stem extrapolation
+on **fresh** fits only, `bp100` removes 12,449 MatPES frames including full
+parent closure, retaining 1,265,503 training frames and all 83 species.
+No annotated OMat24 TRAIN parent matches the selected stems; every unannotated
+TRAIN parent with matching anonymous stoichiometry is excluded. This certifies
+28 of the 71 conditional frames against that training set, not against historical
+experiments. Use the same `certified.csv` for the random and stratified arms.
+No initialization or transfer from unpurged fits. The tighter `bp10` removes
+1,074 frames but certifies only three. No metric has been used to choose these
+subsets.
 
 ## Matched trajectory and relaxation additions
 

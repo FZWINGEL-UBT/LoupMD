@@ -39,6 +39,14 @@ Conventions:
 
 ## Index by area
 
+### Loup-F native student and foundation kernels
+
+| ID | Idea | Switch/flag | Path | Status | Stage | Effect | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| [lf-local](#lf-local) | Remove second interaction | `--p-dim 0 --sw-mode 0` | S1-B | Rejected at matched budget | F2 | 113.14 vs 140.17 ns; +9.5% general force RMSE | [Ada windows](docs/loup_f/directional42_windows.csv) |
+| [lf-refine](#lf-refine) | Normalized equivariant refinement | `--refine 1` | S1-B | Below accuracy screen | F2 | 141.33 vs 140.17 ns; −0.73% general RMSE | [Three seeds](docs/loup_f/refine3_paired.csv) |
+| [lf-ordered](#lf-ordered) | Ordered center/sender chemistry | `--ordered 1` | S1-B | Experimental | F2 | General −2.9% at seed 42, small-cell misses | [Matched screen](docs/loup_f/directional42_paired.csv) |
+
 ### Interaction-1 radial spline forward (`spline_forward_inter1`)
 
 | ID | Idea | Switch/flag | Path | Status | Stage | Effect | Evidence |
@@ -1012,6 +1020,29 @@ Do not retry these unless the stated condition changes.
 ## Appendix: entries
 
 Each entry has the same fields. Unless stated, the system is OMAT-0 medium on the specialised path.
+
+### Loup-F 2, native development screens
+
+<a id="lf-local"></a>
+#### lf-local: omit the second interaction
+- Switch: `--p-dim 0 --sw-mode 0`; retain full smooth core even beyond the learned radius.
+- Stage: 17 December 2026, `5b8894e58f`. Fixed 4.2 Å learned radius. Removing P14 also removes the 5.2 Å second shell.
+- Effect: 113.14 vs 140.17 ns/atom-step, but general OMat24 RMSE 287.15 vs 262.17 meV/Å. Fail the ≤3% allowed penalty.
+- Evidence: [profile](STATUS_AND_PROFILE.md#loup-f2-screen-17-december-2026), [scores](docs/loup_f/directional42_force.csv).
+
+<a id="lf-refine"></a>
+#### lf-refine: normalized local vector and quadrupole refinement
+- Switch: `--refine 1`, four channels of normalized Qv and traceless vv before compression.
+- Stage: 17 December 2026, `5b8894e58f`. Primal and analytical pullback in the existing site warp.
+- Effect: three-seed pooled 259.10 → 257.20 general, 434.64 → 431.80 rare meV/Å, below the 1% criterion. 141.33 ns/atom-step at seed 42.
+- Evidence: [paired scores](docs/loup_f/refine3_paired.csv), [profile](STATUS_AND_PROFILE.md#loup-f2-screen-17-december-2026).
+
+<a id="lf-ordered"></a>
+#### lf-ordered: compile direction-specific chemical filters
+- Switch: `--ordered 1`. Compile S² × 20 gains for active species and use both directions in the shared edge pullback.
+- Stage: 17 December 2026, `92ae439fd5`. Same S1 and P14 shells and update count as the symmetric model.
+- Effect: 262.17 → 254.58 general and 440.85 → 425.40 rare at seed 42. Not a speed claim or a production pass.
+- Evidence: [scores and criteria](docs/loup_f/PRETRAINING_LONG.md#local-compression-versus-a-second-interaction), [qualification](docs/loup_f/directional42_selection.csv).
 
 ### Interaction-1 radial spline forward
 

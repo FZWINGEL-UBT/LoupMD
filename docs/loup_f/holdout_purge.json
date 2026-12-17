@@ -1,0 +1,247 @@
+{
+  "annotated_omat_parents_union": 966826,
+  "baseline_frames_per_arm": 1277952,
+  "inputs": {
+    "matpes_million": {
+      "csv": {
+        "path": "loup-f-million/data/matpes.csv",
+        "sha256": "10a519a43be7671f3f3cdd97be7b768d2fb7009ee9c4482749152d35a91e8e0a"
+      },
+      "frames": 327680,
+      "xyz": {
+        "path": "loup-f-million/data/matpes.xyz",
+        "sha256": "a3d5b8ee443761b4004ffbca1559e57ea3e600fce49e7837dd5e11f66aa2d12e"
+      }
+    },
+    "matpes_targeted": {
+      "csv": {
+        "path": "loup-f-tensor/data/extra/matpes.csv",
+        "sha256": "16331f2e4b7d88edbc267de46702b77a27418752065a04fffd028093bf076b70"
+      },
+      "frames": 51,
+      "xyz": {
+        "path": "loup-f-tensor/data/extra/matpes.xyz",
+        "sha256": "1a8f3b434787fb994518af937e3706e0b0ae21fa8ae962f45b3d07b22da028d0"
+      }
+    },
+    "omat24_million": {
+      "csv": {
+        "path": "loup-f-million/data/omat24.csv",
+        "sha256": "df68b307541c944978f5008739ef374c5a28a3db4bbdfea3236aeb5632d652a8"
+      },
+      "frames": 720896,
+      "xyz": {
+        "path": "loup-f-million/data/omat24.xyz",
+        "sha256": "b688572b4aa45b114892dfe53fd6b61d7525cc50ca61d3c8c9f67ee5cb65d2a3"
+      }
+    },
+    "omat24_radial": {
+      "csv": {
+        "path": "loup-f-radial-data/extra/omat24.csv",
+        "sha256": "ed8d99b7ae4d2a7670c035aab9bedf8c84ee9e1771151f7d087ff90f2ca9f84f"
+      },
+      "frames": 131072,
+      "xyz": {
+        "path": "loup-f-radial-data/extra/omat24.xyz",
+        "sha256": "b5479e9c59fbd5a901a6963800045b78ae20333df4392d2a823fe215b3e66516"
+      }
+    },
+    "omat24_targeted": {
+      "csv": {
+        "path": "loup-f-tensor/data/extra/omat24.csv",
+        "sha256": "e2264ff08a64d3873109aa57225eefac14c3dd3b786b826dc5930cfaee35ba9b"
+      },
+      "frames": 32717,
+      "xyz": {
+        "path": "loup-f-tensor/data/extra/omat24.xyz",
+        "sha256": "47ba2f875d356af800432bb2925ff8cc696b2af937d498118ed29f267ea3cfc1"
+      }
+    },
+    "random": {
+      "csv": {
+        "path": "loup-f2-data/diverse65/random/omat24.csv",
+        "sha256": "6b14f66553fe3473b445c29f865942d63f10017c885aa24080007366964a4d5b"
+      },
+      "frames": 65536,
+      "xyz": {
+        "path": "loup-f2-data/diverse65/random/omat24.xyz",
+        "sha256": "783187bc4b8bdaf4bf93381dee2403b524486339ce7b02a0bff9e93770762a00"
+      }
+    },
+    "stratified": {
+      "csv": {
+        "path": "loup-f2-data/diverse65/stratified/omat24.csv",
+        "sha256": "90bfb4579fa7de8fa3820f106df05515652d3afb811d5ce3c1c6811f00e6c06d"
+      },
+      "frames": 65536,
+      "xyz": {
+        "path": "loup-f2-data/diverse65/stratified/omat24.xyz",
+        "sha256": "868773802ad30f42c2e91de94dda0e19073f40dd7a716fdd276d2002f0dfe83a"
+      }
+    }
+  },
+  "lock_sha256": "4d7bf040ff188fcbd15e5ab597a5bcece2a0d9fbd92dfa05091fafbe66ea8b84",
+  "objective": "Maximize unique conditional stems, then minimize parent-closed frame loss, then locked SHA rank.",
+  "original_matpes_parents": 91097,
+  "outputs": {
+    "bp10/certified.csv": "9b3988dde62eda11d0a156863aaa8d45e498c0304255bffd8ba6915e21756cbd",
+    "bp10/drop.csv": "209b8508db3841f2879bebd7dd594aedb8e31a0499203ecbc497035980e4fe04",
+    "bp10/matpes.xyz": "aad4ea9b3200b4ea4ce27c495b36c76d9eaa142c6011ee82813f38efec850a42",
+    "bp10/random.args": "d1cd5007714a54dbfbf66f9149a5ed0e8c26e9ffd6a1359756e1aa45f6b4ac3e",
+    "bp10/stratified.args": "319ecc53303e8175656e762689483c555a1b9137c72487a780fb1e3bbc4aaec1",
+    "bp100/certified.csv": "2ba36633e06366f5a63e1acf4c16ba56b92788b74a5e25625564223dfcc3ac3e",
+    "bp100/drop.csv": "175e38080c965a9a876f229d719b68d3b78280d2469b87a3ac272c3a0e461609",
+    "bp100/matpes.xyz": "88977c45ab11c74f59fbef8f4ed59bd3c15f0f5abf7459190087018ae51b52b1",
+    "bp100/random.args": "4c9b2aa8b674ebfc3b3be3ed63df3d597eaabe91b554d56631001e03016602cf",
+    "bp100/stratified.args": "72f6455d10a48b442cd4dfe67c286c9a200ca1148827bfdf59a7bddf7d8f904e",
+    "shapes.csv": "f5fa3331851d21c49181e112f8fae20c0968dc52ca75fe8e453321e8b5d2c2e7"
+  },
+  "plans": {
+    "bp10": {
+      "budget_bp": 10,
+      "cap_frames": 1277,
+      "certified_by_source": {
+        "aimd-from-PBE-1000-npt": 1,
+        "aimd-from-PBE-3000-nvt": 1,
+        "rattled-500": 1
+      },
+      "certified_stems": 3,
+      "drop_frames": 1074,
+      "dropped_by_block": {
+        "matpes_million": 1074
+      },
+      "dropped_parents": 591,
+      "kept_by_block": {
+        "matpes_million": 326606,
+        "matpes_targeted": 51
+      },
+      "mask": 832,
+      "matpes_frames": 326657,
+      "matpes_species": 83,
+      "next_count_min_loss": 1677,
+      "removed_atoms": 19132,
+      "retained_atoms": 2736343,
+      "retained_frames": 1276878,
+      "retained_parents": 90506
+    },
+    "bp100": {
+      "budget_bp": 100,
+      "cap_frames": 12779,
+      "certified_by_source": {
+        "aimd-from-PBE-1000-npt": 1,
+        "aimd-from-PBE-1000-nvt": 1,
+        "aimd-from-PBE-3000-nvt": 1,
+        "rattled-1000": 9,
+        "rattled-300": 9,
+        "rattled-500": 5,
+        "rattled-relax": 2
+      },
+      "certified_stems": 28,
+      "drop_frames": 12449,
+      "dropped_by_block": {
+        "matpes_million": 12449
+      },
+      "dropped_parents": 6891,
+      "kept_by_block": {
+        "matpes_million": 315231,
+        "matpes_targeted": 51
+      },
+      "mask": 980,
+      "matpes_frames": 315282,
+      "matpes_species": 83,
+      "next_count_min_loss": 13052,
+      "removed_atoms": 156782,
+      "retained_atoms": 2598693,
+      "retained_frames": 1265503,
+      "retained_parents": 84206
+    }
+  },
+  "records_sha256": "83646c98683ff74317a87433023246dd411358dab170ad4bfcdbd8c1e7ab6930",
+  "scope": "Fresh fits only. No unpurged initialization, transfer or resume. Exact OMat24 parent stem; MP anonymous stoichiometry veto. No global historical-evaluation novelty claim.",
+  "searched_unions": 1024,
+  "vocabulary": [
+    "Ac",
+    "Ag",
+    "Al",
+    "Ar",
+    "As",
+    "Au",
+    "B",
+    "Ba",
+    "Be",
+    "Bi",
+    "Br",
+    "C",
+    "Ca",
+    "Cd",
+    "Ce",
+    "Cl",
+    "Co",
+    "Cr",
+    "Cs",
+    "Cu",
+    "Dy",
+    "Er",
+    "Eu",
+    "F",
+    "Fe",
+    "Ga",
+    "Gd",
+    "Ge",
+    "H",
+    "He",
+    "Hf",
+    "Hg",
+    "Ho",
+    "I",
+    "In",
+    "Ir",
+    "K",
+    "Kr",
+    "La",
+    "Li",
+    "Lu",
+    "Mg",
+    "Mn",
+    "Mo",
+    "N",
+    "Na",
+    "Nb",
+    "Nd",
+    "Ni",
+    "O",
+    "Os",
+    "P",
+    "Pb",
+    "Pd",
+    "Pm",
+    "Pr",
+    "Pt",
+    "Rb",
+    "Re",
+    "Rh",
+    "Ru",
+    "S",
+    "Sb",
+    "Sc",
+    "Se",
+    "Si",
+    "Sm",
+    "Sn",
+    "Sr",
+    "Ta",
+    "Tb",
+    "Tc",
+    "Te",
+    "Ti",
+    "Tl",
+    "Tm",
+    "V",
+    "W",
+    "Xe",
+    "Y",
+    "Yb",
+    "Zn",
+    "Zr"
+  ]
+}

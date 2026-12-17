@@ -1,5 +1,31 @@
 # LoupMD Current State, Kernel Profiles, and Open Ideas
 
+## Loup-F2 screen, 17 December 2026
+
+Native FP32 graph, 5,000-atom STO, MatPES head, 300 K initial, velocity
+seed 42, 0.5 Å skin, 1 fs Verlet including neighbor maintenance,
+integration and observables. Idle RTX 4000 Ada. [All 16 wall-clock
+windows](docs/loup_f/directional42_windows.csv) use cold processes with
+1,000 warm and 15,000 timed steps. Mirrored ABCDDCBA / DCBAABCD;
+not same-process kernel A/B, not A100. Same 12-epoch training budget.
+
+| Case | Median ns/atom-step | General OMat24 force RMSE at seed 42, meV/Å |
+|---|---:|---:|
+| A: K5 `scaled` | 140.17 | 262.17 |
+| B: K5 refined | 141.33 | 258.82 |
+| C: local only | 113.14 | 287.15 |
+| D: local refined | 115.32 | 287.60 |
+
+[Training curves](docs/loup_f/directional42_curves.csv) count cumulative
+updates, structures, atoms, directed edges by stage and device-synchronized
+training wall seconds. [Selection and physics](docs/loup_f/directional42_selection.csv)
+include final and validation-best checkpoint digests. All eleven new fits
+passed five numerical checks and the separate large 10 ps peak check.
+Only two of 33 small 10 ps starts passed. The ordered S1 alternative
+shows a seed-42 [accuracy signal](docs/loup_f/directional42_paired.csv)
+but uses 254/255 registers (forward/reverse, zero stack on sm_86 and
+sm_89); speed needs its own measurement.
+
 ## Foundation-model MD update, 12 December 2026
 
 The measurements below were taken on the CUDA development branch before porting these
