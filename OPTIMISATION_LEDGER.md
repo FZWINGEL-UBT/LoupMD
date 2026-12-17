@@ -41,6 +41,12 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Hot DFT](docs/loup_f/PRETRAINING_LONG.md#more-hot-dft-states-versus-more-aggressive-targeting):
+  three matched V24 continuations per selector. Random 3,000 K replay
+  plus pressure beats parent on thermal transfer. The single-fit
+  high-force win for contact targeting reverses across three fits.
+  Do not scale the selector.
+
 - 17 Dec 2026 — [Teacher-ranked acquisition](docs/loup_f/PRETRAINING_LONG.md#snapshot-selection-with-a-teacher):
   2,048 new thermal frames per selector. Disagreement finds higher
   errors but does not separate from stratified sampling on the

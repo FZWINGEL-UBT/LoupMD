@@ -106,6 +106,45 @@ split between acquisition and reserve.
   11/10/19 repeated pair types. Selection uses DFT labels already paid
   for. More contacts are not evidence of lower error.
 
+#### More hot DFT states versus more aggressive targeting
+
+**Keep the expanded thermal pool. Do not privilege the hardest snapshot.**
+Same E100 V24 parents (42–44), pressure replay and optimizer restart
+as the next experiment. Replace the 2,048 × 8 snapshot slots per epoch
+with 8,192 × 2 from the larger 3,000 K pool. Random, temporal quartiles
+and contact targeting match on parents, atom counts and draws within
+each fit seed. The two acquisition experiments differ in system size
+and chemistry; their budgets are not mutually interchangeable.
+
+| Thermal selector | General | Rare | Low | Reserve | Reserve high |
+|---|---:|---:|---:|---:|---:|
+| Random | 219.67 | 362.64 | 157.89 | 153.17 | 661.28 |
+| Temporal quartiles | 219.67 | 362.53 | 157.77 | 153.19 | 662.32 |
+| Contact then peak | 219.68 | 362.57 | 157.83 | 153.27 | 668.22 |
+
+Pooled component RMSE (meV/Å), [per fit](hot70_force.csv),
+[paired vs random](hot70_paired.csv), [vs quartiles](hot70_vs_strat.csv).
+The quartile advantage on rare endpoints is resolved but just 0.11
+[0.03,0.19]. Doubling the number of rare endpoints did not help.
+[Work](hot70_curves.csv): 16,384 updates, 54.37–54.38M atom
+presentations, 69.1–69.8 training seconds per A4000 fit.
+[Qualification](hot70_selection.csv): 9/9 large, 13/27 small STO
+Verlet starts at 1 fs, 44/45 numerical checks. Random 44 at 0.8 Å
+missed stress (1.929e−7 vs 1.855e−7 eV/Å³). No promotion.
+
+[Reserve](hot70_reserve.csv): random vs parent improves overall by
+1.36 [0.48,2.31] and high sites by 10.62 [4.78,17.28]. The latter
+gain stays 8.28–12.13 on deleting any one formula. The separate
+pressure-only continuation used a different draw seed. Do not
+attribute all differences vs parent to the new data alone.
+
+Seed 42 suggested a **7.44 improvement** from contact targeting vs
+random on the high reserve. Pooling three fits instead gives **6.94
+worse** [−1.25,+14.12]. Removing BeH₂Sb reverses that contrast
+(−0.34). Reserve low worsens 0.088 [0.026,0.153]. [Sources](hot70_reserve_sources.csv)
+and [omission ranges](hot70_influence.csv). There are no rare sites
+in the reserve. Keep the two high-force assessments separate.
+
 #### Snapshot selection with a teacher
 
 **Keep the DFT labels and skip the teacher query for this recipe.**
