@@ -165,6 +165,11 @@ struct LoupFConfig {
     alignas(double) int ordered = 0;
     alignas(double) int chemical_mix = 0;
     alignas(double) int cutoff_order = 2;
+    double invariant_compression = 0;
+    bool valid_compression() const {
+        return invariant_compression>0 && invariant_compression<=1 && valid_mix() &&
+               (cutoff_order==2 || (cutoff_order==4 && chemical_mix==1));
+    }
     bool valid_mix() const {
         return (chemical_mix==1 || (cutoff_order==2 && (chemical_mix==3 || (chemical_mix==2 && p_dim==14)))) &&
                local_trial_shape() && !refine && (!ordered || valid_ordered());
@@ -254,6 +259,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (invariant_compression) return "LOUPFV18";
         if (chemical_mix==3) return "LOUPFV17";
         if (chemical_mix==2) return "LOUPFV16";
         if (cutoff_order==4) return "LOUPFV15";
@@ -264,7 +270,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 15 ? sizeof(LoupFConfig) : version == 14 ? offsetof(LoupFConfig,cutoff_order) :
+        return version >= 18 ? sizeof(LoupFConfig) : version >= 15 ? offsetof(LoupFConfig,invariant_compression) :
+               version == 14 ? offsetof(LoupFConfig,cutoff_order) :
                version >= 11 ? offsetof(LoupFConfig,chemical_mix) :
                version == 10 ? offsetof(LoupFConfig,ordered) :
                version == 9 ? offsetof(LoupFConfig,refine) :
@@ -1476,6 +1483,30 @@ __device__ __forceinline__ void site_group(int lane, int lmax, int off, int sp, 
     }
 }
 
+// Smooth signed square-root tails on standardized invariants. This map
+// leaves the origin's slope at one and has no hard saturation. Both the
+// native MD warp and generic mixed-derivative trainer use the same tape:
+// x = y sqrt(1 + (c y / 2)^2), so dy/dx needs only the stored output y.
+template<class Num>
+__device__ __forceinline__ Num site_input(const LoupFConfig& c, int k, Num raw) {
+    using R = typename ScalarOf<Num>::type;
+    Num x = (raw - R(c.mu1[k])) * R(c.istd1[k]);
+    if (!c.invariant_compression) return x;
+    Num t = x * R(c.invariant_compression);
+    return x * num_rsqrt(R(0.5) + R(0.5)*num_sqrt(R(1) + t*t));
+}
+
+template<class Num>
+__device__ __forceinline__ Num site_input_adj(const LoupFConfig& c, int k, Num y, Num adj) {
+    using R = typename ScalarOf<Num>::type;
+    if (c.invariant_compression) {
+        Num u = y * R(0.5*c.invariant_compression);
+        Num u2 = u*u;
+        adj *= num_sqrt(R(1) + u2) / (R(1) + R(2)*u2);
+    }
+    return adj * R(c.istd1[k]);
+}
+
 template<typename Num, bool Reverse, int K, bool Extra, int J>
 __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict__ atom_sp,
                                    const float* __restrict__ P, const Num* __restrict__ G,
@@ -1517,7 +1548,7 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
                 else v += p.weight * proj[p.x] * proj[p.y] * proj[p.z];
             }
             if (raw) raw[size_t(i)*T::D + j] = v;
-            if (!raw_only) t.in[j] = (v - float(cfg.mu1[j])) * float(cfg.istd1[j]);
+            if (!raw_only) t.in[j] = site_input(cfg,j,v);
         }
     } else {
         for (int j = lane; j < T::P; j += 32) proj[j] = t.projection[j];
@@ -1823,7 +1854,7 @@ __global__ void k_g1_site_dense(
             Num a(Real(0));
             #pragma unroll 8
             for (int h = 0; h < H; ++h) a += t.bar[h] * weight(k,h);
-            t.dh[k] = a * Real(cfg.istd1[k]);
+            t.dh[k] = site_input_adj(cfg,k,t.in[k],a);
         }
     }
 }
@@ -2041,7 +2072,7 @@ __global__ void k_g1_s1_atom_fwd(
             if (!E_fr_out) return; // standardization needs only the raw invariants
         }
         for (int k = 0; k < cfg.D_in1; ++k)
-            in1[k] = (in1[k] - Real(cfg.mu1[k])) * Real(cfg.istd1[k]);
+            in1[k] = site_input(cfg,k,in1[k]);
         site_hidden<Num>(cfg, sp, P, in1, h1, nullptr);
         if (h1_out) for (int h = 0; h < cfg.H1; ++h) h1_out[(size_t)i * cfg.H1 + h] = h1[h];
     }
@@ -2532,7 +2563,7 @@ __global__ void k_g1_s1_atom_bwd(
         refine_channel<false,6,6>(P+cfg.refine_offset(sp)+2*k,&V1[0][k],&Q1[0][k]);
     site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
     for (int k = 0; k < cfg.D_in1; ++k)
-        in1[k] = (in1[k] - Real(cfg.mu1[k])) * Real(cfg.istd1[k]);
+        in1[k] = site_input(cfg,k,in1[k]);
     site_hidden(cfg, sp, P, in1, h1, dh1_pre);
 
     // Adjoints to accumulate
@@ -2715,7 +2746,8 @@ __global__ void k_g1_s1_atom_bwd(
                 if (gW1) atomic_add_pgrad(&gW1[idx], dp * in1[k]);
             }
         }
-        for (int k = 0; k < cfg.D_in1; ++k) din1[k] *= Real(cfg.istd1[k]);
+        for (int k = 0; k < cfg.D_in1; ++k)
+            din1[k] = site_input_adj(cfg,k,in1[k],din1[k]);
     }
 
     // ---- Backward 2: Invariants -> dV1, dQ1, dO1, dH4, hat_g0 ----
@@ -3827,7 +3859,8 @@ public:
               (ver == 14 && std::memcmp(magic, "LOUPFV14", 8) == 0) ||
               (ver == 15 && std::memcmp(magic, "LOUPFV15", 8) == 0) ||
               (ver == 16 && std::memcmp(magic, "LOUPFV16", 8) == 0) ||
-              (ver == 17 && std::memcmp(magic, "LOUPFV17", 8) == 0)))
+              (ver == 17 && std::memcmp(magic, "LOUPFV17", 8) == 0) ||
+              (ver == 18 && std::memcmp(magic, "LOUPFV18", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3838,7 +3871,9 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
-        if (ver >= 14 && (!lc.valid_mix() || lc.chemical_mix!=(ver==17 ? 3 : ver==16 ? 2 : 1)))
+        if (ver == 18 && !lc.valid_compression())
+            return close_fail("ckpt: invalid invariant compression in " + path);
+        if (ver >= 14 && ver <= 17 && (!lc.valid_mix() || lc.chemical_mix!=(ver==17 ? 3 : ver==16 ? 2 : 1)))
             return close_fail("ckpt: invalid chemical radial matrix in " + path);
         if (ver == 13 && (!lc.valid_message_pass() || lc.refine || (lc.ordered && !lc.valid_ordered())))
             return close_fail("ckpt: invalid joint radial bank in " + path);
@@ -3922,7 +3957,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
+        uint32_t ver = cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)
@@ -3986,6 +4021,8 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
+        if (sc.invariant_compression != cfg.invariant_compression)
+            return fail("init_trunk: cannot change invariant compression");
         if (sc.chemical_mix > cfg.chemical_mix || (sc.chemical_mix==2 && cfg.chemical_mix!=2))
             return fail("init_trunk: cannot drop chemical radial matrices");
         if (sc.ordered > cfg.ordered)

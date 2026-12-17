@@ -17,6 +17,9 @@ the existing four P14 coefficient rows. It retains C2 and the same
 two neighbor passes, not a second per-edge network.
 LOUPFV17 contracts all four S1 factor pairs at setup. It retains the
 V14 active-pair layout and kernels, including the analytical reverse.
+LOUPFV18 uses the checkpoint's smooth compression of standardized site
+invariants. It needs no new neighbor pass. Use the same `check` and
+energy-conservation criteria as for the uncompressed control.
 
 From the worktree root, build for the device architecture with the CUDA compiler on PATH:
 

@@ -451,6 +451,7 @@ struct GradCheckCase {
     int cutoff_order = 2;
     bool paired = false;
     double center_weight = 0;
+    double invariant_compression = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -670,6 +671,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.sw_mode = tc.sw_mode; cfg.coll_on = tc.coll_on; cfg.tail_k = tc.tail_k;
     cfg.basis_r2 = tc.basis_r2; cfg.zbl_on = tc.zbl_on;
     cfg.cutoff_order = tc.cutoff_order;
+    cfg.invariant_compression = tc.invariant_compression;
     cfg.pair_context = tc.pair_context;
     cfg.message_pass = tc.message_pass;
     const ZblTable core(cfg.zbl_on,vocab);
@@ -1041,6 +1043,8 @@ static int run_all_gradchecks() {
         {"S1-B chemical both P14",    1, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 2},
         {"S1-B rank eight local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 3},
         {"S1-B rank eight P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 3},
+        {"S1-B compressed local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 4, false, 0, 1},
+        {"S1-B compressed P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 3, 2, false, 0, .25},
         {"S1-B displacement delta",   1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 2, true},
         {"S1-B delta site Huber",     1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, true, false, 1, 2, true},
         {"S1-B centered contrast",    1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 2, true, .001},
@@ -1163,6 +1167,7 @@ static void print_usage(FILE* out) {
         "  --refine 0|1                     Refine four local vector/tensor channels before scalar compression.\n"
         "  --chemical-mix 0|1|2|3           1: rank-two S1. 2: also P14 element shapes (C2). 3: rank-eight S1 only (C2).\n"
         "  --cutoff-order 2|4               Smoothness of learned radial envelopes (4 requires --chemical-mix 1).\n"
+        "  --invariant-compression C        0 (off) to 1: smooth square-root tails after standardization (requires chemical mixing).\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
         "  --message-pass 0..8              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
@@ -1303,6 +1308,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--refine") { if (!mark("refine")) return false; if (!take_int(opt.cfg.refine)) return false; }
         else if (a == "--chemical-mix") { if (!mark("chemical-mix") || !take_int(opt.cfg.chemical_mix)) return false; }
         else if (a == "--cutoff-order") { if (!mark("cutoff-order") || !take_int(opt.cfg.cutoff_order)) return false; }
+        else if (a == "--invariant-compression") { if (!mark("invariant-compression") || !take_double(opt.cfg.invariant_compression)) return false; }
         else if (a == "--ordered") { if (!mark("ordered")) return false; if (!take_int(opt.cfg.ordered)) return false; }
         else if (a == "--pair-context") { if (!mark("pair-context")) return false; if (!take_int(opt.cfg.pair_context)) return false; }
         else if (a == "--message-pass") { if (!mark("message-pass")) return false; if (!take_int(opt.cfg.message_pass)) return false; }
@@ -1431,6 +1437,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--cutoff-order must be 2, or 4 with --chemical-mix 1");
     if (c.chemical_mix && !c.valid_mix())
         return fail("--chemical-mix must be 0, 1, 2 or 3 (shared S1-B Reg1 k2>=4, local or switched P14; 2 requires C2 switched P14; 3 requires C2)");
+    if (c.invariant_compression && !c.valid_compression())
+        return fail("--invariant-compression must be in [0,1] and requires --chemical-mix for nonzero values");
     if (c.ordered && !c.valid_ordered())
         return fail("--ordered must be 0, 1 or 2 (nonzero requires shared S1-B Reg1 k2>=4, local or switched P14, optionally message-pass 7/8)");
     if (c.refine && !c.valid_refine())
@@ -1504,7 +1512,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -2432,6 +2440,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
         a.cfg.overlap_bank != b.cfg.overlap_bank || a.cfg.private_width != b.cfg.private_width ||
         a.cfg.extra_gaunt != b.cfg.extra_gaunt || a.cfg.pair_context != b.cfg.pair_context ||
         a.cfg.chemical_mix != b.cfg.chemical_mix || a.cfg.cutoff_order != b.cfg.cutoff_order ||
+        a.cfg.invariant_compression != b.cfg.invariant_compression ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -2716,6 +2725,8 @@ int main(int argc, char** argv) {
         std::printf("[S1] local refinement: 4 normalized (Qv, vv) channels, %d gains\n",8*model.cfg.S);
     if (model.cfg.chemical_mix)
         std::printf("[S1] chemical mixing: %d weights, compiled=%d cutoff=C%d\n",model.cfg.mix_weights(),int(std::is_same_v<TrainReal,float>),model.cfg.cutoff_order);
+    if (model.cfg.invariant_compression)
+        std::printf("[S1] invariant compression=%.9g\n",model.cfg.invariant_compression);
     if (model.cfg.chemical_mix==2)
         std::printf("[S2] chemical shapes: %d weights, compiled=%d\n",model.cfg.S*4*G1_NB,int(std::is_same_v<TrainReal,float>));
     if (model.cfg.ordered)

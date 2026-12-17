@@ -141,6 +141,15 @@ transfer broadcasts its shared sender; V12 transfer uses exact names or
 `--init-head dst=src` for the sender as well as the readout. Collapsing
 V12 to a shared sender is not supported.
 
+`--invariant-compression c` (LOUPFV18 for `0 < c <= 1`) tests a smooth
+alternative to clipping outliers. After TRAIN standardization and before
+the first dense layer, map each scalar `x` to
+`x / sqrt((1 + sqrt(1 + (c*x)^2))/2)`. The slope at zero is one and
+the large-input growth is proportional to the signed square root. This
+changes the energy, not the force labels or dynamics. It requires a
+chemical mixing model; use `0` (default) as the identity control. Keep
+the same `c` on trunk transfer. Checkpoint loading restores it directly.
+
 `--chemical-mix 3` (LOUPFV17) replaces the single symmetric factor pair
 in V14 with four independent pairs, giving rank at most eight per S1
 mixing coefficient. It starts at the same function as V14: the three
