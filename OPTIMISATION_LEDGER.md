@@ -41,6 +41,14 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Loup-F3R 512-update screen, negative](docs/loup_f3r/SCREEN.md):
+  ten fresh fits incl. two short controls (`c1a383fe8c`), 2048 TRAIN /
+  288 reduced DEV, formula/parent disjoint. R6 beats R1 general/rare
+  at 512 updates but not low or same-time; B0 train seconds far
+  smaller — no compelling R6/B0 win, no scale/pretraining. First-SOAP
+  ε=1e−5 (`df43b6abc5`) stabilizes direction but worsens both
+  held-out losses 4/4; production default kept.
+
 - 17 Dec 2026 — [Loup-F3R training-only speed](tools/loup_f3r_md/PAPER_SOURCES.md):
   MD chain `2dfee7c4b5` → `83f3d534a0` → `0a3447a38d` → `157ed54c70` →
   `9eabf7465d` → `4d8c6b03da` on baseline `14170c4758`/`ce0b95054c`
@@ -1250,6 +1258,20 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   greater); seed-42 8-update/128-frame R6 mean live loss +2.96%,
   held-out ranges overlap; no precision relaxation, no promotion.
   Primary timing docs: GYM `src/train/f3r/README.md` (being updated).
+
+- **MEASUREMENT — 512-update reduced screen + first-SOAP ε probe
+  (negative).** Ten fresh fits incl. two short controls
+  ([SCREEN.md](docs/loup_f3r/SCREEN.md), `c1a383fe8c`): 2048 TRAIN
+  (1024/head), 288 reduced DEV frames, formula/parent disjoint,
+  standard optimizer unchanged. At 512 updates R6 beats R1 pooled
+  general/rare but not low (+4.84 meV/Å) and not same-time budgets;
+  B0 train 0.84 s vs R6 ~58 s and R6−B0 general +26.88 — no
+  compelling R6/B0 win, prespecified criteria unmet. R2 recovers
+  only 30.0%/13.4% (<50%); short-cycle R6 loses on every mask. No
+  scale/pretraining. First-update ε=1e−5 (GYM README
+  `df43b6abc5`, “Isolating the first SOAP update”) greatly reduces
+  scatter but worsens both held-out head losses in 4/4 fresh pairs
+  (R1×3, R6×1) — production default kept.
 
 ### Loup-F 2, native development screens
 
