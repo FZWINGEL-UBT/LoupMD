@@ -2,6 +2,12 @@
 
 ## Loup-F2 screen, 17 December 2026
 
+**V17, 12 epochs:** [three matched A4000 fits per arm](docs/loup_f/PRETRAINING_LONG.md#higher-rank-without-more-neighbor-work).
+General / rare / low 244.02 / 406.14 / 182.39 → 240.45 / 396.25 / 176.68,
++6.3% train-only time, 140.77 → 140.66 ns/atom-step in the paired Ada
+5k STO Verlet comparison. Still fails 7/9 small STO starts. Do not mix
+these values with the 100-epoch curve or the K5 A100 clock.
+
 **V14 epoch 100**, [mirrored 5k STO on Ada](docs/loup_f/PRETRAINING_LONG.md#whole-step-cost-and-second-stage-chemistry-after-v14):
 141.97 vs 140.67 ns/atom-step for trained K5 Verlet, 141.01 vs 139.88 SY4
 on another board. SY4 passes 6/6 STO-40 starts but fails all six distorted

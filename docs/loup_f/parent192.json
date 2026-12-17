@@ -1,0 +1,12 @@
+{
+  "parent_site_cap": 192,
+  "renormalization": 1.043499086506994,
+  "frames": 315282,
+  "parents": 84206,
+  "clipped": 1140,
+  "weighted_sites": 2597864.777337704,
+  "max_before": 4604.0,
+  "max_after": 200.3518246093434,
+  "source_sha256": "88977c45ab11c74f59fbef8f4ed59bd3c15f0f5abf7459190087018ae51b52b1",
+  "sha256": "fbec08e0ef87cf427323665df043009f307f40d1c55f88c7c5149031bfe25897"
+}

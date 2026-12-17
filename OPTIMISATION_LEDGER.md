@@ -50,6 +50,7 @@ Conventions:
 | [lf-sy6](#lf-sy6) | Six-step symmetric integrator | `--integrator sy6` | NVE | Rejected for deployment | F2 | 0/15 Si12O4 passes | [Trained starts](docs/loup_f/sy6_60.csv) |
 | [lf-matrix](#lf-matrix) | Pair-conditioned radial shapes | `--chemical-mix 1` | S1-B | Retain in screens | F2 | V14 final 141.97 vs K5 140.67 ns on Ada | [Mirrored comparison](docs/loup_f/matrix100_ada_verlet.csv) |
 | [lf-shapes](#lf-shapes) | Element offsets on reciprocal filters | `--chemical-mix 2` | P14 | Below accuracy screen | F2 | General −0.30 meV/Å, MatPES stress worse | [Intervals](docs/loup_f/shape42_paired.csv) |
+| [lf-rank](#lf-rank) | Rank-eight S1 pair chemistry | `--chemical-mix 3` | P14 | Scale for accuracy | F2 | −3.57 general / −9.89 rare, Ada MD cost flat | [Intervals](docs/loup_f/rank3_paired.csv) |
 | [lf-response](#lf-response) | PBEsol paired-force transfer | `--paired-forces` | V14 | Experimental | F2 | Response error −17%, no general win | [Development](docs/loup_f/response3_response.csv) |
 
 ### Interaction-1 radial spline forward (`spline_forward_inter1`)
@@ -1027,6 +1028,14 @@ Do not retry these unless the stated condition changes.
 Each entry has the same fields. Unless stated, the system is OMAT-0 medium on the specialised path.
 
 ### Loup-F 2, native development screens
+
+<a id="lf-rank"></a>
+**V17, three paired 12-epoch fits.** [Higher rank without more neighbor work](docs/loup_f/PRETRAINING_LONG.md#higher-rank-without-more-neighbor-work).
+S1 factor rank bound 2 → 8 improves all three full masks for each seed
+at +6.3% train time. Same compiled edge table, 140.774 → 140.663 ns/atom-step
+Ada. The shared-projection trainer gains ~1% on A4000 V14. No promotion:
+7/9 small-cell failures. Radius 4.4 buys 5.6% lower MD cost at +7.6 general;
+4.7/4.7 saves only 0.3%. Reject the two-coordinate warp and parent cap.
 
 <a id="lf-response"></a>
 #### lf-response: force contrasts plus a weak mean term

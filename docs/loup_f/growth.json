@@ -1,0 +1,64 @@
+{
+  "blocked_formulas": 54632,
+  "blocked_parents": 1092026,
+  "bp100_sha256": "4d601e51eb159871a4d0605ad0730c6ef51428180a73cacc31749a174c03ef7e",
+  "eligible": 781261,
+  "harmonic_dev_index_sha256": "adc93f637b264c857354e1628af30c6a7b2e6516b85a2310b6fd4c9e7cf912c8",
+  "historical_pool_sha256": "2148a6f9b2c8634bd83a11dab551f6cc10bb04cee8d978ca1054b49fb0ca26fb",
+  "locked_stems_excluded": 254,
+  "matched_slots": 753664,
+  "members_sha256": "a3a6e560473cd86456d111abc5e0b4102ee5ed8cc6bec05ab3d6015dce1fa7cd",
+  "novel": {
+    "atoms": 10823207,
+    "distinct_formula_stems": 753621,
+    "formulas": 472777,
+    "formulas_new_to_both_arms": 259663,
+    "peak_at_least_eV_A": {
+      "1": 752319,
+      "5": 574836,
+      "10": 313346,
+      "35": 15444
+    },
+    "sha256": {
+      "omat24.csv": "3d41c092c4634c7846b50f9ae648edce11dfb4a4eb3179cf33747f24ebeb60df",
+      "omat24.xyz": "16d258cd1d309b86270a0baa14c5c780fa3a80333532a47ae46c8a4de6768ae6"
+    },
+    "stems": 22145,
+    "temperatures": {
+      "300": 215220,
+      "500": 269797,
+      "1000": 268647
+    },
+    "unique_parents": 753664
+  },
+  "random": {
+    "atoms": 10823207,
+    "distinct_formula_stems": 742363,
+    "formulas": 464063,
+    "formulas_new_to_both_arms": 249741,
+    "peak_at_least_eV_A": {
+      "1": 752318,
+      "5": 575274,
+      "10": 314528,
+      "35": 15311
+    },
+    "sha256": {
+      "omat24.csv": "862030e8a2ad5b93a3cfa401c0f72f77e9f2e8abae6f6d5bfe0ac9048138e3c3",
+      "omat24.xyz": "3e716b3059da8875c640de11b42db84f2bb2c8fa1ef069f52db5ac6364e30edf"
+    },
+    "stems": 22182,
+    "temperatures": {
+      "300": 215220,
+      "500": 269797,
+      "1000": 268647
+    },
+    "unique_parents": 753664
+  },
+  "rejected": {
+    "cell": 182,
+    "min_distance": 756,
+    "prototype": 65
+  },
+  "seed": "loup-f-bp100-growth-1",
+  "shared_frames": 727443
+}

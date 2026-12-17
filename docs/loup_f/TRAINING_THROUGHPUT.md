@@ -2,13 +2,14 @@
 
 ## V14 chemical filters: full blocked-SOAP updates
 
-Two successive changes on real DFT data. The first reduces the matrix adjoint by pair in a CTA before scattering to the element factors. The second rotates **both** the basis and destinations of the eight table atomics by lane XOR. Neither changes MD. At 256 frames/update (last batch partial), 16,779 training frames per epoch, same-process ABBA then BAAB, reversed build order and fresh caches, including completed optimizer work:
+Three successive changes on real DFT data. First reduce the matrix adjoint by pair in a CTA before scattering to the element factors. Then rotate **both** the basis and destinations of the eight table atomics by lane XOR. Finally share 320 radial contractions per CTA before the eight projections, costing 1,280 B shared and 38 → 40 forward registers on A4000. None changes MD. At 256 frames/update (last batch partial), 16,779 training frames per epoch, same-process ABBA then BAAB, reversed build order and fresh caches, including completed optimizer work:
 
 | Change | GPU | Updates/arm | ABBA A → B, µs/update | BAAB A → B | Evidence |
 |---|---|---:|---:|---:|---|
 | Original → CTA | RTX A4000 | 1,320 | 3939.52 → 3316.00 | 3962.70 → 3339.36 | [updates](matrix_cta_updates.csv), [parity](matrix_cta_parity.csv) |
 | CTA → striped | RTX A4000 | 1,320 | 3355.66 → 3220.98 | 3402.59 → 3269.33 | [updates](matrix_stripe_updates.csv), [parity](matrix_stripe_parity.csv) |
 | CTA → striped | RTX 4000 Ada | 1,584 | 2950.50 → 2779.14 | 2953.44 → 2781.38 | [updates](matrix_stripe_ada_updates.csv), [parity](matrix_stripe_ada_parity.csv) |
+| Striped → shared projection | RTX A4000 | 1,320 | 3224.40 → 3185.24 | 3261.50 → 3230.05 | [updates](matrix_projection_updates.csv), [parity](matrix_projection_parity.csv) |
 
 Do not multiply independent timings or extrapolate to the million-frame mix. On A4000 the [table reverse](matrix_training_trace.csv) fell 700.88 → 30.33 µs (40 → 38 registers, 3,200 B shared, no stack); [S1 mixed edge reverse](matrix_stripe_trace.csv) 821.63 → 570.11 µs (80 registers, 192 B stack unchanged). These are CUPTI kernel means over 192 interior updates, not epoch timings.
 

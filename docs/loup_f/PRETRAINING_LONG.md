@@ -7,6 +7,99 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Higher rank without more neighbor work
+
+V17 uses four symmetrized factor pairs per S1 radial basis and channel
+instead of one: rank **at most** eight instead of two. Added factors have
+one side zero at initialization. The 437,877-weight fit still compiles to
+the same active-pair 20 × 8 table as the 278,517-weight V14 fit. Use
+`--ordered 1 --chemical-mix 3` vs `1` for the mix, with the bp100/random
+settings below, **12 epochs**, seeds 42–44. The optimizer, initialization
+of the common weights, sampling and neighbor counts are matched. The
+higher rank costs training time, not an extra traversal in dynamics.
+
+| Full development mask | Rank 2 | Rank 8 | Paired change, 95% |
+|---|---:|---:|---:|
+| General | 244.02 | 240.45 | −4.73 to −2.50 |
+| Rare high force | 406.14 | 396.25 | −14.53 to −5.33 |
+| Low MatPES | 182.39 | 176.68 | −9.73 to −1.75 |
+| Low, upstream validation only | 143.56 | 139.79 | −10.47 to +0.96 |
+
+[Per-fit errors](rank3_force.csv) · [paired formulas](rank3_paired.csv)
+· [draws and learning curves](rank3_curves.csv) · [checkpoints and gates](rank3_selection.csv)
+· [validation tails](rank3_influence.csv). Pool squared errors, not
+predictions. General, rare and low improve for each seed. The intervals
+resample formulas conditional on these three fits; they do not capture
+training-seed uncertainty. Mean A4000 training time 133.62 → 142.10 s
+for 49,152 updates. All 30 reference checks pass. Small STO Verlet
+passes 1/9 → 2/9; large 3/3 → 3/3. Advance to a matched longer fit,
+not production.
+
+[Mirrored Ada Verlet](rank3_ada.csv), 5,000-atom STO, seed 42, 1 fs,
+250 warm + 9,750 timed steps, same native graph protocol below. Mean
+140.774 → 140.663 ns/atom-step, no material difference. Max sampled
+device use 212,926,464 → 217,120,768 bytes; not model weights alone.
+All 16 windows passed the 10 ps peak gate. Not A100.
+
+#### Radius, resolution and per-parent controls
+
+Single-seed screens; compare each with its own board and trainer control.
+
+- [Shorter second shell](narrow42_paired.csv), 4.2/5.2 → 4.2/4.4 Å:
+  [140.810 → 132.855 ns/atom-step](narrow42_ada.csv) on Ada but general
+  243.57 → 251.17 (95% change +5.2 to +9.7). Do not clip the 4.392 Å
+  Cs repulsive core to allow 4.2/4.2. [Fits](narrow42_force.csv),
+  [work](narrow42_curves.csv), [gates](narrow42_selection.csv).
+- [Shared 4.7 Å](radius42ad_paired.csv) changes general 243.08 → 243.96,
+  rare 402.30 → 404.78 and low 180.19 → 180.25, all inconclusive.
+  [141.155 → 140.692 ns/atom-step](radius42ad_ada.csv) is too small
+  to justify replacing 4.2/5.2. At 5.2/5.2 training takes 139.08 vs
+  110.65 s; no clear gain. [Fits](radius42ad_force.csv),
+  [work](radius42ad_curves.csv), [gates](radius42ad_selection.csv).
+- [Warping both rank-eight radial coordinates](warp42_paired.csv)
+  from `t=(r/rc)^2` to `2t/(1+t)` worsens general 240.51 → 243.83,
+  and fails nominal graph and eager stress (1.3532e−7 vs limit
+  1.014e−7 eV/Å³). [Fits](warp42_force.csv), [work](warp42_curves.csv),
+  [gates](warp42_selection.csv). Keep the original basis.
+- [Cap MatPES weight](../../tools/loup_f_gate1/parent_balance.py) at
+  192 weighted sites per parent, then restore total base site mass;
+  [1,140 of 84,206 parents clipped](parent192.json), identical draws.
+  This changes both the reference fit and losses, not a pure gradient
+  ablation. Low-force RMSE changes 180.19 → 177.28 for V14 and
+  175.15 → 177.77 for V17, neither resolved. Validation nitrogen
+  `mp-1080711` worsens [0.86 → 1.45](radius42ad_influence.csv) and
+  [0.99 → 2.63 eV/Å](warp42_influence.csv). Capped V17 also fails
+  nominal graph and eager stress (1.3265e−7 vs limit 1.1954e−7 eV/Å³).
+  Do not scale the cap.
+
+### Two-million-frame TRAIN pool
+
+[Generation](../../tools/loup_f_gate1/prepare_growth.py) · [digests and coverage](growth.json).
+From [OMat24](https://arxiv.org/abs/2410.12771) 241018 TRAIN (CC BY 4.0),
+add **one** 753,664-frame block to the bp100/random pool for 2,019,167
+frames. These are different AGM parents, **not** new source families:
+static rattles at 300, 500 and 1,000 K. Exclude prior parents from
+both original arms, 164 historical XYZ digests, validation, probes and
+the independent lock. Block their non-TRAIN formulas, plus the PhononDB
+development formulas and 254 non-seen locked stems. Repeated TRAIN
+formulas on other parents are allowed. Each accepted row has its
+uncorrected energy, forces, ASE stress, geometry and source identity
+checked against the raw LMDB. No new test labels were read.
+
+Run `prepare_growth.py CACHE_ROOT FRESH_OUT` with the million-frame census,
+bp100 release and indexed phonon data present. The random and novelty-priority
+arms match temperature and atom count **per slot** (10,823,207 atoms),
+share 727,443 frames and introduce 249,741 vs 259,663 formulas absent from
+both prior TRAIN ledgers. A peak force ≥5 eV/Å occurs in 575,274 vs
+574,836 frames; this is **not** the rare-contact metric. Insert
+`--train-head omat24=FRESH_OUT/{random OR novel}/omat24.xyz` immediately
+after the original 720,896 OMat frames and **before** the three protected
+blocks. Keep `--epoch-samples 1048576 --balance-low matpes=32768
+--protect-tail omat24=229325` and batch 256: the same 471,201 ordinary
+slots now draw from a larger population. Compare new arms at identical
+indices, not identical structures. The old-pool control matches updates
+and quotas, not RNG sequence or atom count.
+
 ### Matched 100 epochs: chemistry helps, but one nitrogen cell gets much worse
 
 Fresh ordered and V14 EMA fits, seed 42, after bp100 purge, random
