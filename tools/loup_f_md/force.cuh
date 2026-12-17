@@ -18,6 +18,7 @@ template<class L> struct PackedMoments : L {
 };
 template<> struct S1Cfg<3> : PackedMoments<loup_f_g1::EdgeS1D> {};
 template<> struct S1Cfg<4> : PackedMoments<loup_f_g1::EdgeS1E> {};
+template<> struct S1Cfg<5> : PackedMoments<loup_f_g1::EdgeS1F> {};
 }
 
 namespace md {
@@ -61,9 +62,9 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
     const bool local = c.p_dim == 0 && c.sw_mode == SW_NONE;
     const bool pair = c.p_dim == 14 && (c.sw_mode == SW_ARITH || c.sw_mode == SW_PROD);
     require((c.s1_kind == 1 || c.valid_wide()) && (c.s1_regime == 0 || c.s1_regime == 1) && (local || pair) &&
-            !c.coll_on && !c.tail_k, "requires S1-B Reg0/1 or S1-D/E Reg1, local or switched P14 without collective or tail");
+            !c.coll_on && !c.tail_k, "requires S1-B Reg0/1 or S1-D/E/F Reg1, local or switched P14 without collective or tail");
     require(c.H1 > 0 && c.H1 <= 64 && c.H_exp >= 0 && (c.H_exp <= 64 || warp_site_shape(c)) &&
-            c.k2 >= 1 && c.k2 <= 6 &&
+            c.k2 >= 1 && c.k2 <= c.max_k2() &&
             (c.basis_r2 == 0 || c.basis_r2 == 1) &&
             c.rc1 > 0 && c.rc2 > 0 && c.scale > 0 && c.warp1 >= 0 && c.warp2 >= 0 &&
             std::isfinite(c.rc1+c.rc2+c.warp1+c.warp2+c.scale), "invalid geometry or site dimensions");
@@ -148,7 +149,10 @@ struct AsymmetricGeometry : Geometry {
 template<int Kind> struct WideGeometry : AsymmetricGeometry { static constexpr int kind=Kind; };
 
 // Both directions share a stencil. No per-edge interpolation cache.
-template<int Live> struct SplineGeometry : WideGeometry<3> {
+template<int Live, int Kind=3> struct SplineGeometry : WideGeometry<Kind> {
+    using WideGeometry<Kind>::coeff;
+    using WideGeometry<Kind>::S;
+    using WideGeometry<Kind>::warp;
     template<int Channels>
     __device__ __forceinline__ float support(int a,int b) const {
         return coeff[S*S*Channels*G1_SPLINE+g1_sym_pair(a,b,S)];
@@ -428,7 +432,7 @@ struct Potential {
                 c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr);
         };
         auto launch_dense = [&] {
-            if constexpr ((T::bank_eligible || std::is_same_v<T,SiteD>) && J==16) {
+            if constexpr (T::rank_eligible && J==16) {
                 if (c.overlap_bank || c.site_rank) {
                     k_g1_site_dense<float,Reverse,T,Reverse,0,false,true><<<groups,128,0,st>>>(
                         c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr,
@@ -471,13 +475,19 @@ struct Potential {
             loup_f::k_s1_dual_fwd<kind,0><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                               nullptr,nullptr,nullptr,nullptr,geom);
         };
-        if (c.spline_degree==5) forward(SplineGeometry<6>{{{g1}}});
-        else if (c.spline_knots) forward(SplineGeometry<4>{{{g1}}});
-        else if (c.s1_kind==4) forward(WideGeometry<4>{{g1}});
-        else if (c.s1_kind==3) forward(WideGeometry<3>{{g1}});
-        else if (c.asymmetric_mix()) forward(AsymmetricGeometry{g1});
-        else if (c.ordered) forward(OrderedGeometry{g1,directed.p});
-        else forward(g1);
+        auto first_stage=[&](auto launch) {
+            if (c.s1_kind==5) {
+                if (c.spline_degree==5) launch(SplineGeometry<6,5>{{{g1}}});
+                else launch(SplineGeometry<4,5>{{{g1}}});
+            } else if (c.spline_degree==5) launch(SplineGeometry<6>{{{g1}}});
+            else if (c.spline_knots) launch(SplineGeometry<4>{{{g1}}});
+            else if (c.s1_kind==4) launch(WideGeometry<4>{{g1}});
+            else if (c.s1_kind==3) launch(WideGeometry<3>{{g1}});
+            else if (c.asymmetric_mix()) launch(AsymmetricGeometry{g1});
+            else if (c.ordered) launch(OrderedGeometry{g1,directed.p});
+            else launch(g1);
+        };
+        first_stage(forward);
         auto relay=[&](auto back){
             if (!c.relay) return;
             auto run=[&](auto polar) {
@@ -574,13 +584,7 @@ struct Potential {
             loup_f::k_s1_dual_bwd<kind,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                                    nullptr,nullptr,f1.p,W.p,geom);
         };
-        if (c.spline_degree==5) reverse(SplineGeometry<6>{{{g1}}});
-        else if (c.spline_knots) reverse(SplineGeometry<4>{{{g1}}});
-        else if (c.s1_kind==4) reverse(WideGeometry<4>{{g1}});
-        else if (c.s1_kind==3) reverse(WideGeometry<3>{{g1}});
-        else if (c.asymmetric_mix()) reverse(AsymmetricGeometry{g1});
-        else if (c.ordered) reverse(OrderedGeometry{g1,directed.p});
-        else reverse(g1);
+        first_stage(reverse);
         finish_force<<<blocks,128,0,st>>>(N,e1.p,e2.p,f1.p,f2.p,e0,energy.p,forces.p);
         CUDA_CHECK_THROW(cudaGetLastError());
     }

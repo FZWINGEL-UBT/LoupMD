@@ -548,7 +548,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     else if (cfg.field_energy()) ok &= paths==0x60cu; // compiled S1 plus both 8-wide radial paths
     else if (cfg.chemical_mix) ok &= paths == (!cfg.p_dim ? 0x600u : cfg.radial_bank() ? 0x78cu : 0x67cu);
     else if (cfg.s1_kind == 1) ok &= paths == (!cfg.p_dim ? 0xfu : cfg.radial_bank() ? 0x18fu : 0x7fu);
-    if (expect_warp) ok &= c.D_in1 == (c.s1_kind==4 ? 71 : c.s1_kind==3 ? 80 : c.extra_gaunt ? 64 : k2 == 4 ? 50 : 55);
+    if (expect_warp) ok &= c.D_in1 == (c.s1_kind==4 ? 71 : c.wide() ? 80 : c.extra_gaunt ? 64 : k2 == 4 ? 50 : 55);
     std::printf("[FP32 Reg1 P%d] kind=%d k2=%d K1=%d warp=%d E1=%d E2=%d paths=0x%x relL2",
                 cfg.p_dim,cfg.s1_kind, k2, c.K1, int(fast.use_site_warp()), b32.E1, b32.E2, paths);
     auto compare = [&](const char* name, int off, int n) {
@@ -764,7 +764,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     if (tc.refine) { cfg.refine=1; cfg.k2=5; }
     if (tc.ordered) { cfg.ordered=tc.ordered; cfg.k2=5; }
     if (tc.chemical_mix) { cfg.chemical_mix=tc.chemical_mix; cfg.k2=5; }
-    if ((tc.s1_kind==3 || tc.s1_kind==4)) { cfg.k2=6; cfg.H1=64; cfg.H_exp=16; }
+    if (cfg.wide()) { cfg.k2=cfg.max_k2(); cfg.H1=64; cfg.H_exp=16; }
     if (tc.site_rank && tc.s1_kind==1) { cfg.H1=64; cfg.H_exp=16; }
     if (tc.expert_width > 16) cfg.H_exp = tc.expert_width;
     if (tc.private_width) { cfg.H1=64; cfg.private_width=tc.private_width; }
@@ -1098,8 +1098,8 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     if (tc.paired) return ok;
     if (tc.site_loss || tc.robust_pressure) {
         ok &= check_fp32_edge_gradients(cfg, vocab, frames, 5, tc.site_loss, tc.robust_pressure);
-    } else if ((tc.s1_kind==3 || tc.s1_kind==4)) {
-        ok &= check_fp32_edge_gradients(cfg,vocab,frames,6);
+    } else if (cfg.wide()) {
+        ok &= check_fp32_edge_gradients(cfg,vocab,frames,cfg.k2);
     } else if (tc.refine || tc.ordered || tc.chemical_mix || !tc.p_dim) {
         if (tc.s1_kind == 1 && tc.s1_regime == 1)
             for (int k2 : {4,5}) ok &= check_fp32_edge_gradients(cfg,vocab,frames,k2);
@@ -1166,6 +1166,9 @@ static int run_all_gradchecks() {
         {"S1-D copy gates adaptive",  3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1},
         {"S1-D quintic P14",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 5},
         {"S1-D quintic adaptive",     3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1, 5},
+        {"S1-F cubic P14",            5, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16},
+        {"S1-F quintic adaptive",     5, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 5},
+        {"S1-F cubic local",          5, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16},
         {"S1-D elemental site",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 8},
         {"S1-D shell site",           3, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2, 8},
         {"S1-D site rank16",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2, 16},
@@ -1315,11 +1318,12 @@ static void print_usage(FILE* out) {
         "  --timing                          Opt-in wall-time prints (off by default)\n"
         "  --data-threads N                  CPU threads for parsing and neighbor/ZBL setup (default 1)\n"
         "Architecture/geometry (rejected with --load-ckpt; --scale also rejected with --init-trunk):\n"
-        "  --s1-kind 0|1|2|3|4  --s1-regime 0|1|2  --p-dim 0|8|14|16  --sw-mode 0|1|2  --coll 0|1\n"
+        "  --s1-kind 0|1|2|3|4|5  --s1-regime 0|1|2  --p-dim 0|8|14|16  --sw-mode 0|1|2  --coll 0|1\n"
+        "    5: S1-F (10,8,8,4,2), --k2 8 --shell-phase 4 --spline-knots 16 and the S1-D readout.\n"
         "    3: S1-D (10,6,6,4,2), 4: S1-E (7,6,5,4,2); Reg1, --k2 6 --chemical-mix 4 --H1 64 --H-exp 16.\n"
         "  --tail-k 0..8  --tail-rc R  --basis-r2 0|1  --warp1 X  --warp2 X\n"
         "  --zbl 0|1|2  Off, legacy (default), shifted C2 (V4; permits 1->2 --init-trunk refit)\n"
-        "  --rc1 R  --rc2 R  --k2 1..6  --H1 1..64  --H-exp N  --freeze-s1 0|1  --lmax-z Z=L (L in {2,3,4})\n"
+        "  --rc1 R  --rc2 R  --k2 1..6|8  --H1 1..64  --H-exp N  --freeze-s1 0|1  --lmax-z Z=L (L in {2,3,4})\n"
         "  --private-width 0|16              Element-private W1 columns (16 requires H1=64; default 0).\n"
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
@@ -1332,9 +1336,9 @@ static void print_usage(FILE* out) {
         "  --relay 0..2                     S1-D only: scalar (1) or polar (2) transport before site contraction.\n"
         "  --tensor-rank 0|4|8              S1-D only: rank of local cross-radial tensor products instead of Relay.\n"
         "  --shell-phase 0..4               S1-D r2: original, fixed/chemical quartic odds, bounded pair warp or pair cutoff.\n"
-        "  --site-rank 0|8|16|32|64         S1-B k2=4/5 or S1-D: elemental first layer (64: full additive matrix).\n"
+        "  --site-rank 0|8|16|32|64         S1-B k2=4/5 or S1-D/F: elemental first layer (64: full additive matrix).\n"
         "  --rotate-channels 0|1            S1-D: scalar-conditioned radial rotations before contraction.\n"
-        "  --spline-knots 0|16              S1-D pair support: cardinal spline in place of S1 Chebyshev coefficients.\n"
+        "  --spline-knots 0|16              S1-D/F pair support: cardinal spline in place of S1 Chebyshev coefficients.\n"
         "  --spline-degree 3|5              With --spline-knots 16: cubic (default) or quintic; same C2 envelope.\n"
         "  --packet-gates 0|1               With --spline-knots 16 gate each angular copy before P14 compression.\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
@@ -1612,7 +1616,9 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (path_clash(opt.save_ckpt, opt.init_trunk)) return fail("--save-ckpt must differ from --init-trunk (would overwrite the transfer source)");
     if (path_clash(opt.save_best, opt.init_trunk)) return fail("--save-best must differ from --init-trunk");
 
-    if (c.s1_kind < 0 || c.s1_kind > 4) return fail("--s1-kind must be in {0,1,2,3,4}");
+    if (c.s1_kind < 0 || c.s1_kind > 5) return fail("--s1-kind must be in 0..5");
+    if (c.s1_kind==5 && !c.valid_spline())
+        return fail("S1-F needs --k2 8 --spline-knots 16 --shell-phase 4, S1-D Reg1 widths and no copy gates or rotations");
     if (c.wide() && !c.valid_wide())
         return fail("S1-D/E requires Reg1, --k2 6 --chemical-mix 4 --H1 64 --H-exp 16 and shared local or switched P14; --message-pass 5/9/10/11 requires S1-D P14 without Relay or tensor rank, 10 requires --sw-mode 2");
     if (c.s1_regime < 0 || c.s1_regime > 2) return fail("--s1-regime must be in {0,1,2}");
@@ -1630,9 +1636,9 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!(std::isfinite(c.rc2) && c.rc2 > 0.0)) return fail("--rc2 must be finite and > 0");
     if (!std::isfinite(c.warp1) || !std::isfinite(c.warp2)) return fail("--warp1/--warp2 must be finite");
     // Kernel-array bounds: s1 atom kernels use local Num h1[64] / dh1_pre[64] / hat_h1[64];
-    // projection kernels use Num V1[3][6], Q1[5][6], O1[7][6] (K1/K2/K3 <= 6).
+    // Only S1-F uses eight projections and the corresponding block Gram table.
     if (c.H1 < 1 || c.H1 > 64) return fail("--H1 must be in [1,64] (kernel local arrays h1[64]/dh1_pre[64]/hat_h1[64])");
-    if (c.k2 < 1 || c.k2 > 6) return fail("--k2 must be in [1,6] (kernel projection arrays dimensioned [ ][6])");
+    if (c.k2 < 1 || c.k2 > c.max_k2()) return fail("--k2 must be in [1,6], or 8 with S1-F");
     if (c.H_exp < 1) return fail("--H-exp must be >= 1");
     if (c.private_width && (c.private_width != 16 || c.H1 != 64))
         return fail("--private-width must be 0 or 16 (16 requires --H1 64)");
@@ -1643,7 +1649,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.pair_context && !c.valid_pair_context())
         return fail("--pair-context must be 0..3 (nonzero requires P14, shared W1 and no extra Gaunt features)");
     if (c.message_pass && !c.valid_message_pass())
-        return fail("--message-pass requires shared Reg1 P14: S1-B modes 1..8 or S1-D 5/9/10/11 without Relay or tensor rank (switch 2 for 6-8 and 10)");
+        return fail("--message-pass requires shared Reg1 P14: S1-B modes 1..8, S1-D/F 5/9/11 or S1-D 10 without Relay or tensor rank (switch 2 for 6-8 and 10)");
     if (c.cutoff_order != 2 && !(c.cutoff_order == 4 && c.chemical_mix == 1))
         return fail("--cutoff-order must be 2, or 4 with --chemical-mix 1");
     if (c.chemical_mix && !c.valid_mix())
@@ -2363,7 +2369,7 @@ static bool run_gate1_selftests_impl() {
         report("cli: duplicate singleton --seed rejected", !try_full({"--seed", "1", "--seed", "2"}, e));
         report("cli: shuffle seed overflow rejected", !try_full({"--smoke","--draw-seed","18446744073709551616"},e));
         report("cli: --H1 65 rejected (kernel h1[64] bound)", !try_full({"--H1", "65", "--epochs", "1", "--train-head", "t=a.xyz"}, e));
-        report("cli: --k2 7 rejected (kernel [6] bound)", !try_full({"--k2", "7", "--epochs", "1", "--train-head", "t=a.xyz"}, e));
+        report("cli: --k2 7 rejected outside S1-F", !try_full({"--k2", "7", "--epochs", "1", "--train-head", "t=a.xyz"}, e));
         report("cli: --init-head without --init-trunk rejected", !try_full({"--init-head", "dft=teacher"}, e));
         report("cli: --load-ckpt + --init-trunk rejected", !try_full({"--load-ckpt", "a.loupf", "--init-trunk", "b.loupf"}, e));
         report("cli: --head-weight for unknown head rejected", !try_full({"--head-weight", "ghost=0.5", "--train-head", "teacher=a.xyz"}, e));

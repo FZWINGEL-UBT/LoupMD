@@ -155,12 +155,19 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+`--s1-kind 5 --k2 8` (experimental LOUPFV38, S1-F) on the S1-D
+`--shell-phase 4 --spline-knots 16` recipe uses eight independent
+vector and quadrupole channels each. Both cubic and quintic are
+supported. Use local or reciprocal P14, not rotating or copy gates.
+The new block Gram layout has 80 inputs like S1-D but their meaning
+changes: train from scratch, do not transfer the S1-D trunk.
+
 `--spline-knots 16 --spline-degree 5` (experimental LOUPFV37) uses
 six live controls across eleven spans, replacing the default cubic's
 four across thirteen. The interior knots are C4 but the outer cutoff
 is still C2. Train from scratch or transfer from another quintic fit.
 Changing degree on a trained trunk would change its radial functions.
-The `--packet-gates 1` option works with either degree.
+On S1-D the `--packet-gates 1` option works with either degree.
 
 `--packet-gates 1` (experimental LOUPFV36) requires the V35 spline
 configuration and reciprocal P14. Instead of rescaling each of the

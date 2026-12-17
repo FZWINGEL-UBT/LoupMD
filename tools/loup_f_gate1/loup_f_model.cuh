@@ -54,7 +54,17 @@ template<int S,int V,int Q,int O,int H> struct MomentLayout {
 using EdgeS1B=MomentLayout<6,5,4,3,2>;
 using EdgeS1D=MomentLayout<10,6,6,4,2>;
 using EdgeS1E=MomentLayout<7,6,5,4,2>;
-static constexpr int G1_MAX_RTOT    = EdgeS1D::RTOT;
+using EdgeS1F=MomentLayout<10,8,8,4,2>;
+static constexpr int G1_MAX_RTOT    = EdgeS1F::RTOT;
+static constexpr int G1_VQ_STRIDE   = EdgeS1F::R1;
+
+// V38: in each of l=1 and l=2 use both four-copy Gram blocks and
+// one bridge between their anchors. The preceding 8x8 learned change
+// of basis can mix all copies. Keep the W1 input width equal to S1-D.
+__host__ __device__ constexpr bool gram_pair(int n,int a,int b) {
+    return n!=8 || (a%2)==(b%2) || (a==0 && b==1);
+}
+constexpr int gram_width(int n) { return n==8 ? 2*10+1 : n*(n+1)/2; }
 static constexpr int G1_MAX_CG      = 2;
 static constexpr int G1_MAX_IN1     = 80;
 static constexpr int G1_MAX_GAUNT   = 256;
@@ -113,7 +123,7 @@ struct LoupFConfig {
     int sp_z[G1_MAX_SP] = {};
     int sp_lmax[G1_MAX_SP] = {};
 
-    int s1_kind   = 0; // 0=S1-A, 1=S1-B, 2=S1-C, 3=S1-D, 4=S1-E
+    int s1_kind   = 0; // 0=S1-A, 1=S1-B, 2=S1-C, 3=S1-D, 4=S1-E, 5=S1-F
     int s1_regime = 0; // 0=RegA, 1=RegB-PairGate, 2=RegB-Fact
     int p_dim     = 14; // 0=S1-only, 8, 14, 16
     int sw_mode   = SW_ARITH; // 0=none, 1=prod, 2=arith
@@ -190,7 +200,7 @@ struct LoupFConfig {
     __host__ __device__ int gate_copies() const { return packet_gates ? 6 : 1; }
     __host__ __device__ int packet_scratch() const { return packet_gates ? 33 : 20; }
     bool valid_packet_gates() const {
-        return packet_gates==1 && p_dim==14 && valid_spline();
+        return packet_gates==1 && s1_kind==3 && p_dim==14 && valid_spline();
     }
     int radial_width() const { return spline_knots ? G1_SPLINE : G1_NB; }
     bool valid_spline() const {
@@ -213,7 +223,7 @@ struct LoupFConfig {
         if ((site_rank!=8 && site_rank!=16 && site_rank!=32 && !direct_site()) || tensor_rank || relay) return false;
         // S1-D already transports the post-site packet through the P14
         // adjoint. The compact radial-bank messages use a different tape.
-        if (s1_kind==3) return shell_phase ? valid_shell_phase() : valid_wide();
+        if (s1_kind==3 || s1_kind==5) return shell_phase ? valid_shell_phase() : valid_wide();
         return s1_kind==1 && !message_pass && !shell_phase && k2<=5 && H1==64 && H_exp==16 &&
                chemical_mix==4 && !tensor_norm && valid_mix();
     }
@@ -229,7 +239,7 @@ struct LoupFConfig {
         return w;
     }
     bool valid_shell_phase() const {
-        if (s1_kind!=3 || basis_r2!=1 || relay || tensor_rank || !valid_wide()) return false;
+        if ((s1_kind!=3 && s1_kind!=5) || basis_r2!=1 || relay || tensor_rank || !valid_wide()) return false;
         if (shell_phase==4) return !message_pass || tensor_transport();
         return !message_pass && (shell_phase==1 || shell_phase==2 || (shell_phase==3 && warp1>=0));
     }
@@ -261,7 +271,8 @@ struct LoupFConfig {
         return invariant_compression>0 && invariant_compression<=1 && valid_mix() &&
                (cutoff_order==2 || (cutoff_order==4 && chemical_mix==1));
     }
-    bool wide() const { return s1_kind==3 || s1_kind==4; }
+    bool wide() const { return s1_kind>=3 && s1_kind<=5; }
+    int max_k2() const { return s1_kind==5 ? 8 : 6; }
     static constexpr int cross_stride=16*13;
     static constexpr int field_dim=24;
     bool field_energy() const { return message_pass==10; }
@@ -273,11 +284,12 @@ struct LoupFConfig {
     // The pair term retains the original offsets, including on trunk transfer.
     int transport_shift() const { return split_transport() ? 4*(G1_NB+n_pairs) : 0; }
     bool wide_transport() const {
-        return s1_kind==3 && p_dim==14 && !relay && !tensor_rank &&
+        return (s1_kind==3 || s1_kind==5) && p_dim==14 && !relay && !tensor_rank &&
                (tensor_transport() || (field_energy() && sw_mode==SW_ARITH && !shell_phase));
     }
     bool valid_wide() const {
-        return wide() && k2==6 && H1==64 && H_exp==16 && chemical_mix==4 &&
+        if (s1_kind==5 && (spline_knots!=G1_SPLINE || shell_phase!=4 || packet_gates)) return false;
+        return wide() && k2==max_k2() && H1==64 && H_exp==16 && chemical_mix==4 &&
                !tensor_norm && !invariant_compression && !refine && cutoff_order==2 &&
                ordered>=0 && ordered<=2 && local_trial_shape();
     }
@@ -341,7 +353,7 @@ struct LoupFConfig {
         return w;
     }
     bool local_trial_shape() const {
-        return (s1_kind == 1 || wide()) && s1_regime == 1 && k2 >= 4 && k2 <= 6 &&
+        return (s1_kind == 1 || wide()) && s1_regime == 1 && k2 >= 4 && k2 <= max_k2() &&
                ((p_dim == 0 && sw_mode == SW_NONE) ||
                 (p_dim == 14 && (sw_mode == SW_PROD || sw_mode == SW_ARITH))) &&
                (!message_pass || wide_transport()) && !pair_context && !extra_gaunt && !private_width && !overlap_bank &&
@@ -404,6 +416,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (s1_kind==5) return "LOUPFV38";
         if (spline_degree==5) return "LOUPFV37";
         if (packet_gates) return "LOUPFV36";
         if (spline_knots) return "LOUPFV35";
@@ -462,7 +475,8 @@ struct LoupFConfig {
                 RTOT=shape.RTOT; OFF1=shape.OFF1; OFF2=shape.OFF2; OFF3=shape.OFF3;
                 OFF4=shape.OFF4; M1=shape.M1;
             };
-            if (s1_kind==4) layout(EdgeS1E{});
+            if (s1_kind==5) layout(EdgeS1F{});
+            else if (s1_kind==4) layout(EdgeS1E{});
             else if (s1_kind==3) layout(EdgeS1D{});
             else layout(EdgeS1B{});
         } else {
@@ -475,7 +489,7 @@ struct LoupFConfig {
 
         // Invariants: R0*CG scalars + nu2 Gram + 15 or 24 nu3 Gaunt triples
         D_in1 = R0 * CG
-              + (K1*(K1+1))/2 + (K2*(K2+1))/2 + (K3*(K3+1))/2 + (K4*(K4+1))/2
+              + gram_width(K1) + gram_width(K2) + gram_width(K3) + gram_width(K4)
               + 15 + 9*extra_gaunt;
         if (D_in1 > G1_MAX_IN1) {
             std::fprintf(stderr, "LoupFConfig: D_in1=%d > G1_MAX_IN1=%d\n", D_in1, G1_MAX_IN1);
@@ -600,9 +614,10 @@ struct SiteShape {
     static constexpr bool extra=Extra;
     static constexpr bool bank_eligible=K<6 && !Extra;
     static constexpr int nq=Layout::R2, no=Layout::R3;
-    static_assert(5*nq<=32 && 7*no<=32);
+    static constexpr bool rank_eligible=bank_eligible || std::is_same_v<L,EdgeS1D> || std::is_same_v<L,EdgeS1F>;
+    static_assert(K<=G1_VQ_STRIDE && nq<=G1_VQ_STRIDE && 7*no<=32);
     static constexpr int Q=3*K, O=Q+5*nq, H4=O+7*no, P=H4+9*2;
-    static constexpr int scalar=Layout::R0, cubic=scalar+(K*(K+1)+nq*(nq+1)+no*(no+1))/2+3;
+    static constexpr int scalar=Layout::R0, cubic=scalar+gram_width(K)+gram_width(nq)+gram_width(no)+3;
     static constexpr int D=cubic+(Extra ? 24 : 15), H=64, pitch=D>H ? D : H;
     static_assert(D<=G1_MAX_IN1);
     struct Term { unsigned char x, y, z, degree; float weight; };
@@ -616,7 +631,8 @@ struct SiteShape {
 // Keep disjoint immutable rows: models of different widths may coexist.
 using SiteD=SiteShape<6,false,EdgeS1D>;
 using SiteE=SiteShape<6,false,EdgeS1E>;
-static_assert(SiteD::D==80 && SiteE::D==71);
+using SiteF=SiteShape<8,false,EdgeS1F>;
+static_assert(SiteD::D==80 && SiteE::D==71 && SiteF::D==80 && SiteF::P==110);
 template<class T> __device__ T d_site_terms;
 
 template<class T>
@@ -637,9 +653,12 @@ inline void upload_site_terms(const AllGauntTables& tables) {
     constexpr int V = 0, Q = T::Q, O = T::O, H = T::H4;
     auto gram = [&](int l, int base, int width) {
         for (int a = 0; a < width; ++a)
-            for (int b = a; b < width; ++b, ++row)
+            for (int b = a; b < width; ++b) {
+                if (!gram_pair(width,a,b)) continue;
                 for (int m = 0; m <= 2*l; ++m)
                     emit(l, base + m*width + a, base + m*width + b);
+                ++row;
+            }
     };
     gram(1,V,K); gram(2,Q,T::nq); gram(3,O,T::no); gram(4,H,2);
     auto triple = [&](const std::vector<GauntEntry>& terms, int l, int a, int b, int c) {
@@ -676,6 +695,7 @@ inline void upload_site_terms(const AllGauntTables& tables) {
 
 inline void upload_gaunt_tables(int site_width, bool extra, int kind=1) {
     AllGauntTables T = build_exact_gaunt_tables();
+    if (site_width == 8) upload_site_terms<SiteF>(T);
     if (site_width == 6) {
         if (kind==4) upload_site_terms<SiteE>(T);
         else upload_site_terms<SiteD>(T);
@@ -1160,7 +1180,8 @@ struct RadialBasis {
 // Specialize the layout, not species, angular masks, or cutoffs.
 template<int Fast>
 __device__ __forceinline__ decltype(auto) edge_shape(const LoupFConfig& cfg) {
-    if constexpr (Fast==4) return EdgeS1E{};
+    if constexpr (Fast==7 || Fast==8) return EdgeS1F{};
+    else if constexpr (Fast==4) return EdgeS1E{};
     else if constexpr (Fast==3 || Fast>=5) return EdgeS1D{};
     else if constexpr (Fast==1) return EdgeS1B{};
     else return (cfg);
@@ -1273,7 +1294,7 @@ __device__ __forceinline__ double s1_edge_radius(const LoupFConfig& cfg,int i,in
     return cfg.shell_phase==4 ? cfg.pair_support(d_shell_radii[cfg.sp_z[i]],d_shell_radii[cfg.sp_z[j]]) : cfg.rc1;
 }
 
-template<int Fast> constexpr int edge_stencil = Fast==6 ? 6 : Fast==5 ? 4 : G1_NB;
+template<int Fast> constexpr int edge_stencil = Fast<5 ? G1_NB : (Fast==6 || Fast==8) ? 6 : 4;
 
 // Only primal force evaluation needs explicit radial derivatives. Dual tangents
 // already propagate through the values and must not be differentiated again.
@@ -1381,7 +1402,10 @@ __device__ __forceinline__ void bwd_s1_rad_params(
 #ifdef LOUPF_F64
         if constexpr (Compiled) {
             unsigned mask=__activemask();
-            if (!(threadIdx.x & 31)) atomicOr(&d_gradcheck_edge_paths,mask==0xffffffffu ? 512u : 1024u);
+            // Pair-specific cutoffs may discard lane zero in every
+            // partial warp. Report the actual mask from its first live lane.
+            if (int(threadIdx.x & 31)==__ffs(mask)-1)
+                atomicOr(&d_gradcheck_edge_paths,mask==0xffffffffu ? 512u : 1024u);
         }
 #endif
         // A warp often visits the same pair simultaneously. Distribute its
@@ -1742,7 +1766,9 @@ inline void dispatch_site_tape(const LoupFConfig& c, void* mem, Launch launch) {
         if (c.H_exp == 32) launch(wide);
         else launch(narrow);
     };
-    if (c.s1_kind==4)
+    if (c.s1_kind==5)
+        launch(static_cast<SiteTape<Num,SiteF>*>(mem));
+    else if (c.s1_kind==4)
         launch(static_cast<SiteTape<Num,SiteE>*>(mem));
     else if (c.s1_kind==3)
         launch(static_cast<SiteTape<Num,SiteD>*>(mem));
@@ -1764,24 +1790,28 @@ __device__ __forceinline__ void site_group(int lane, int lmax, int off, int sp, 
     constexpr int M = 2*L + 1;
     const int base = off + sp*R*K;
     if constexpr (!Reverse) {
-        if (lane >= M*K) return;
-        const int m = lane/K, k = lane%K;
-        Num v(0.f);
-        if (lmax >= L)
-            for (int r = 0; r < R; ++r) v += G[r*M + m] * P[base + r*K + k];
-        proj[lane] = v;
-    } else {
-        if (lane >= R*M) return;
-        const int r = lane/M, m = lane%M;
-        Num v(0.f);
-        if (lmax >= L) {
-            for (int k = 0; k < K; ++k) {
-                Num dp = proj[m*K + k];
-                v += dp * P[base + r*K + k];
-                if (gP) atomic_add_pgrad(gP + base + r*K + k, dp * G[lane]);
-            }
+        #pragma unroll
+        for (int j=lane;j<M*K;j+=32) {
+            const int m = j/K, k = j%K;
+            Num v(0.f);
+            if (lmax >= L)
+                for (int r = 0; r < R; ++r) v += G[r*M + m] * P[base + r*K + k];
+            proj[j] = v;
         }
-        dG[lane] = v;
+    } else {
+        #pragma unroll
+        for (int j=lane;j<R*M;j+=32) {
+            const int r = j/M, m = j%M;
+            Num v(0.f);
+            if (lmax >= L) {
+                for (int k = 0; k < K; ++k) {
+                    Num dp = proj[m*K + k];
+                    v += dp * P[base + r*K + k];
+                    if (gP) atomic_add_pgrad(gP + base + r*K + k, dp * G[j]);
+                }
+            }
+            dG[j] = v;
+        }
     }
 }
 
@@ -2030,11 +2060,11 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
 
 template<bool Reverse, typename Num>
 __device__ __forceinline__ void generic_tensor(
-    const LoupFConfig& cfg, Num V[][6], Num Q[][6], Num O[][6], Num H[][4],
-    Num dV[][6], Num dQ[][6], Num dO[][6], Num dH[][4]) {
+    const LoupFConfig& cfg, Num V[][G1_VQ_STRIDE], Num Q[][G1_VQ_STRIDE], Num O[][6], Num H[][4],
+    Num dV[][G1_VQ_STRIDE], Num dQ[][G1_VQ_STRIDE], Num dO[][6], Num dH[][4]) {
     const auto c=typename ScalarOf<Num>::type(cfg.tensor_norm);
-    for (int k=0;k<cfg.K1;++k) site_tensor<Reverse,3,6>(c,&V[0][k],&dV[0][k]);
-    for (int k=0;k<cfg.K2;++k) site_tensor<Reverse,5,6>(c,&Q[0][k],&dQ[0][k]);
+    for (int k=0;k<cfg.K1;++k) site_tensor<Reverse,3,G1_VQ_STRIDE>(c,&V[0][k],&dV[0][k]);
+    for (int k=0;k<cfg.K2;++k) site_tensor<Reverse,5,G1_VQ_STRIDE>(c,&Q[0][k],&dQ[0][k]);
     for (int k=0;k<cfg.K3;++k) site_tensor<Reverse,7,6>(c,&O[0][k],&dO[0][k]);
     for (int k=0;k<cfg.K4;++k) site_tensor<Reverse,9,4>(c,&H[0][k],&dH[0][k]);
 }
@@ -2043,15 +2073,15 @@ __device__ __forceinline__ void generic_tensor(
 // hexadecapoles here have padded row strides, unlike the warp tape.
 template<bool Reverse,typename Num>
 __device__ inline void generic_rotate(const Num* g,const typename ScalarOf<Num>::type* w,
-    Num v[][6],Num q[][6],Num o[][6],Num h[][4],
-    Num dv[][6],Num dq[][6],Num dO[][6],Num dh[][4],
+    Num v[][G1_VQ_STRIDE],Num q[][G1_VQ_STRIDE],Num o[][6],Num h[][4],
+    Num dv[][G1_VQ_STRIDE],Num dq[][G1_VQ_STRIDE],Num dO[][6],Num dh[][4],
     Num* dg=nullptr,typename ScalarOf<Num>::type* dw=nullptr) {
     constexpr int J=LoupFConfig::planes;
     Num t[J],dt[J],inv=rotor_norm(g);
     for (int j=0;j<J;++j) t[j]=rotor_tangent(g,inv,w+j);
     for (int k=0;k<3;++k) {
-        dt[k]=rotor_plane<Reverse>(t[k],&v[0][k],&dv[0][k],3,6,3);
-        dt[3+k]=rotor_plane<Reverse>(t[3+k],&q[0][k],&dq[0][k],5,6,3);
+        dt[k]=rotor_plane<Reverse>(t[k],&v[0][k],&dv[0][k],3,G1_VQ_STRIDE,3);
+        dt[3+k]=rotor_plane<Reverse>(t[3+k],&q[0][k],&dq[0][k],5,G1_VQ_STRIDE,3);
     }
     for (int k=0;k<2;++k)
         dt[6+k]=rotor_plane<Reverse>(t[6+k],&o[0][k],&dO[0][k],7,6,2);
@@ -2064,7 +2094,7 @@ __device__ inline void generic_rotate(const Num* g,const typename ScalarOf<Num>:
 template <typename Num>
 __device__ __forceinline__ void site_project(
     const LoupFConfig& cfg, int sp, int lmax, const typename ScalarOf<Num>::type* P,
-    const Num* g1, Num V1[][6], Num Q1[][6], Num O1[][6], Num H4[][4])
+    const Num* g1, Num V1[][G1_VQ_STRIDE], Num Q1[][G1_VQ_STRIDE], Num O1[][6], Num H4[][4])
 {
     using Real = typename ScalarOf<Num>::type;
     const Real* Pv = P + cfg.off.Pv1 + (size_t)sp * (cfg.R1 * cfg.CG) * cfg.K1;
@@ -2115,21 +2145,23 @@ __device__ __forceinline__ void site_project(
 
 template <typename Num>
 __device__ __forceinline__ void site_invariants(
-    const LoupFConfig& cfg, int lmax, const Num* g1, const Num V1[][6], const Num Q1[][6],
+    const LoupFConfig& cfg, int lmax, const Num* g1, const Num V1[][G1_VQ_STRIDE], const Num Q1[][G1_VQ_STRIDE],
     const Num O1[][6], const Num H4[][4], Num* in1)
 {
     using Real = typename ScalarOf<Num>::type;
     int p = 0;
     for (int r = 0; r < cfg.R0; ++r)
         for (int c = 0; c < cfg.CG; ++c) in1[p++] = g1[r * cfg.CG + c];
-    // nu2 full symmetric Gram
+    // V38 uses connected four-copy blocks for vectors and quadrupoles.
     for (int a = 0; a < cfg.K1; ++a)
         for (int b = a; b < cfg.K1; ++b) {
+            if (!gram_pair(cfg.K1,a,b)) continue;
             Num s(Real(0)); for (int d = 0; d < 3; ++d) s += V1[d][a] * V1[d][b];
             in1[p++] = s;
         }
     for (int a = 0; a < cfg.K2; ++a)
         for (int b = a; b < cfg.K2; ++b) {
+            if (!gram_pair(cfg.K2,a,b)) continue;
             Num s(Real(0)); for (int m = 0; m < 5; ++m) s += Q1[m][a] * Q1[m][b];
             in1[p++] = s;
         }
@@ -2256,7 +2288,7 @@ __global__ void k_g1_site_dense(
     constexpr bool factored = R>0 && !direct;
     extern __shared__ double sh_rank[];
     Num* latent = reinterpret_cast<Num*>(sh_rank)+(threadIdx.x/32)*(factored ? 2*R : 0);
-    static_assert(!R || ((T::bank_eligible || std::is_same_v<T,SiteD>) && !Compiled && !PackedReverse));
+    static_assert(!R || (T::rank_eligible && !Compiled && !PackedReverse));
     if constexpr (factored) {
         if (!Reverse || gP) site_rank_project<D,R>(t.in,P+cfg.site_A(sp),latent,lane);
     }
@@ -2619,8 +2651,8 @@ __global__ void k_g1_site_packet(
 // multiplies all m of a copy, never individual Cartesian components.
 template<bool Reverse, class Num, class Real>
 __device__ void copy_gate_packet(const LoupFConfig& c, int sp, const Real* P,
-    const Num* h, const Num V[][6], const Num Q[][6], Num* z, const Num* dz=nullptr,
-    Num* dh=nullptr, Num dV[][6]=nullptr, Num dQ[][6]=nullptr, Real* gP=nullptr)
+    const Num* h, const Num V[][G1_VQ_STRIDE], const Num Q[][G1_VQ_STRIDE], Num* z, const Num* dz=nullptr,
+    Num* dh=nullptr, Num dV[][G1_VQ_STRIDE]=nullptr, Num dQ[][G1_VQ_STRIDE]=nullptr, Real* gP=nullptr)
 {
     for (int b=0;b<3;++b) {
         const int n=b<2 ? 3 : 5, width=b<2 ? 12 : 6;
@@ -2665,13 +2697,13 @@ __global__ void k_g1_s1_atom_fwd(
     const int sp = atom_sp[i], fi = atom_fr[i], hd = atom_hd[i];
     const int lmax = cfg.sp_lmax[sp];
     const Num* g1 = G1 + (size_t)i * cfg.M1 * cfg.CG;
-    Num V1[3][6], Q1[5][6], h1[64];
+    Num V1[3][G1_VQ_STRIDE], Q1[5][G1_VQ_STRIDE], h1[64];
     {
         Num O1[7][6], H4[9][4], in1[G1_MAX_IN1];
         site_project(cfg, sp, lmax, P, g1, V1, Q1, O1, H4);
         if (cfg.tensor_norm) generic_tensor<false>(cfg,V1,Q1,O1,H4,V1,Q1,O1,H4);
         if (cfg.refine) for (int k=0;k<4;++k)
-            refine_channel<false,6,6>(P+cfg.refine_offset(sp)+2*k,&V1[0][k],&Q1[0][k]);
+            refine_channel<false,G1_VQ_STRIDE,G1_VQ_STRIDE>(P+cfg.refine_offset(sp)+2*k,&V1[0][k],&Q1[0][k]);
         site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
         if (in1_raw_out) {
             for (int k = 0; k < cfg.D_in1; ++k) in1_raw_out[(size_t)i * cfg.D_in1 + k] = in1[k];
@@ -3166,12 +3198,12 @@ __global__ void k_g1_s1_atom_bwd(
     const int lmax = cfg.sp_lmax[sp];
     const Num* g1 = G1 + (size_t)i * cfg.M1 * cfg.CG;
 
-    Num V1[3][6], Q1[5][6], O1[7][6], H4[9][4];
+    Num V1[3][G1_VQ_STRIDE], Q1[5][G1_VQ_STRIDE], O1[7][6], H4[9][4];
     Num in1[G1_MAX_IN1], h1[64], dh1_pre[64];
     site_project(cfg, sp, lmax, P, g1, V1, Q1, O1, H4);
     if (cfg.tensor_norm) generic_tensor<false>(cfg,V1,Q1,O1,H4,V1,Q1,O1,H4);
     if (cfg.refine) for (int k=0;k<4;++k)
-        refine_channel<false,6,6>(P+cfg.refine_offset(sp)+2*k,&V1[0][k],&Q1[0][k]);
+        refine_channel<false,G1_VQ_STRIDE,G1_VQ_STRIDE>(P+cfg.refine_offset(sp)+2*k,&V1[0][k],&Q1[0][k]);
     site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
     for (int k = 0; k < cfg.D_in1; ++k)
         in1[k] = site_input(cfg,k,in1[k]);
@@ -3180,7 +3212,7 @@ __global__ void k_g1_s1_atom_bwd(
     // Adjoints to accumulate
     Num hat_h1[64];
     for (int h = 0; h < cfg.H1; ++h) hat_h1[h] = Num(Real(0));
-    Num dV1[3][6], dQ1[5][6], dO1[7][6], dH4[9][4];
+    Num dV1[3][G1_VQ_STRIDE], dQ1[5][G1_VQ_STRIDE], dO1[7][6], dH4[9][4];
     for (int d = 0; d < 3; ++d) for (int k = 0; k < cfg.K1; ++k) dV1[d][k] = Num(Real(0));
     for (int m = 0; m < 5; ++m) for (int k = 0; k < cfg.K2; ++k) dQ1[m][k] = Num(Real(0));
     for (int m = 0; m < 7; ++m) for (int k = 0; k < cfg.K3; ++k) dO1[m][k] = Num(Real(0));
@@ -3385,11 +3417,13 @@ __global__ void k_g1_s1_atom_bwd(
     for (int r = 0; r < cfg.R0 * cfg.CG; ++r) hat_g0[r] += din1[p++];
     for (int a = 0; a < cfg.K1; ++a)
         for (int b = a; b < cfg.K1; ++b) {
+            if (!gram_pair(cfg.K1,a,b)) continue;
             Num g = din1[p++];
             for (int d = 0; d < 3; ++d) { dV1[d][a] += g * V1[d][b]; dV1[d][b] += g * V1[d][a]; }
         }
     for (int a = 0; a < cfg.K2; ++a)
         for (int b = a; b < cfg.K2; ++b) {
+            if (!gram_pair(cfg.K2,a,b)) continue;
             Num g = din1[p++];
             for (int m = 0; m < 5; ++m) { dQ1[m][a] += g * Q1[m][b]; dQ1[m][b] += g * Q1[m][a]; }
         }
@@ -3452,7 +3486,7 @@ __global__ void k_g1_s1_atom_bwd(
         site_project(cfg,sp,lmax,P,g1,V1,Q1,O1,H4);
         for (int k=0;k<4;++k) {
             const int off = cfg.refine_offset(sp)+2*k;
-            refine_channel<true,6,6>(P+off,&V1[0][k],&Q1[0][k],&dV1[0][k],&dQ1[0][k],
+            refine_channel<true,G1_VQ_STRIDE,G1_VQ_STRIDE>(P+off,&V1[0][k],&Q1[0][k],&dV1[0][k],&dQ1[0][k],
                                      gP ? gP+off : nullptr);
         }
     }
@@ -4244,7 +4278,7 @@ public:
                     b.N,b.atom_sp,tape,gP+cfg.off.W1);
             }
         };
-        if constexpr ((T::bank_eligible || std::is_same_v<T,SiteD>) && J==16) {
+        if constexpr (T::rank_eligible && J==16) {
             if (cfg.site_rank) {
                 auto adapted = [&](auto rank) {
                     constexpr int R=decltype(rank)::value;
@@ -4316,6 +4350,11 @@ public:
 
     template <class Launch>
     void dispatch_edges(Launch launch) {
+        if (cfg.s1_kind==5) {
+            if (cfg.spline_degree==5)
+                return launch(std::integral_constant<int,8>{},std::is_same<Real,float>{});
+            return launch(std::integral_constant<int,7>{},std::is_same<Real,float>{});
+        }
         if (cfg.spline_degree==5)
             return launch(std::integral_constant<int,6>{},std::is_same<Real,float>{});
         if (cfg.spline_knots)
@@ -4341,7 +4380,9 @@ public:
     template<bool Reverse>
     void compile_s1(const float* p,float* table,float* grad) {
         dim3 grid(cfg.S,cfg.S);
-        if (cfg.spline_knots)
+        if (cfg.s1_kind==5)
+            k_g1_chemical_table<Reverse,EdgeS1F::RTOT,G1_SPLINE><<<grid,cfg.mix_size()>>>(cfg,p,table,grad);
+        else if (cfg.spline_knots)
             k_g1_chemical_table<Reverse,EdgeS1D::RTOT,G1_SPLINE><<<grid,cfg.mix_size()>>>(cfg,p,table,grad);
         else if (cfg.s1_kind==4)
             k_g1_chemical_table<Reverse,EdgeS1E::RTOT><<<grid,cfg.mix_size()>>>(cfg,p,table,grad);
@@ -4693,7 +4734,8 @@ public:
               (ver == 34 && std::memcmp(magic, "LOUPFV34", 8) == 0) ||
               (ver == 35 && std::memcmp(magic, "LOUPFV35", 8) == 0) ||
               (ver == 36 && std::memcmp(magic, "LOUPFV36", 8) == 0) ||
-              (ver == 37 && std::memcmp(magic, "LOUPFV37", 8) == 0)))
+              (ver == 37 && std::memcmp(magic, "LOUPFV37", 8) == 0) ||
+              (ver == 38 && std::memcmp(magic, "LOUPFV38", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4704,6 +4746,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 38 && (lc.s1_kind!=5 || !lc.valid_spline()))
+            return close_fail("ckpt: invalid S1-F block Gram in " + path);
         if (ver == 37 && (lc.spline_degree!=5 || !lc.valid_spline() ||
                           (lc.packet_gates && !lc.valid_packet_gates())))
             return close_fail("ckpt: invalid S1-D quintic spline in " + path);

@@ -53,6 +53,12 @@ between two second-shell gathers **instead of** the reciprocal pair
 kernel. Use `--mode check` on a trained checkpoint, including stress
 and contacts. Do not equate packet dimensions with the V28 cost.
 
+LOUPFV38 selects S1-F. Compile 32 directed filters rather than 28;
+retain the same pair support and spline degree as the fit. Two
+four-channel Gram blocks and one cross-block contraction per angular
+rank 1 and 2 feed the same 80-input layer. P14 uses all eight copies
+of each rank. No additional neighbor traversal.
+
 LOUPFV37 uses the same sixteen first-stage controls as V35 but six
 per interval, with a quintic cardinal basis. The interior joins are
 C4. The physical cutoff and core keep their original smoothness.
