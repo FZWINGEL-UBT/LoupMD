@@ -44,11 +44,15 @@ __device__ inline void direction(Graph g,int i,int e,Seeds seed,const double* d,
 using loup_f_g1::ZblPair;
 // Cardinal cubic B-splines (de Boor, A Practical Guide to Splines) with
 // 21 spans / 24 controls. Keep the C2 cutoff's triple zero explicit.
-template<class T> struct Geometry {
-    T y[81], phi[4], env;
+template<class T> struct Radial {
+    T phi[4],env;
     int first;
 };
-template<class T> __device__ void splines(T r,Real<T> rc,Geometry<T>& u) {
+template<class T> struct Geometry : Radial<T> { T y[81]; };
+// Compute *phase* before rounding: 21*r/rc - first loses much more than
+// one ulp in the outer shells if r is first narrowed to the feature type.
+// The same exact four weights and slopes feed primal, strain and mixed VJP.
+template<class T> __device__ void splines(T r,double rc,Radial<T>& u) {
     T t=r/rc,z=T(1)-t;
     u.env=z*z*z*(T(1)+t*(T(3)+T(6)*t));
     T x=T(21)*t;
@@ -90,17 +94,27 @@ template<class T> __global__ void prepare(Graph g,Shape s,Seeds seeds,Geometry<T
             continue;
         }
         if (r>=s.rc) { u.first=-1; continue; }
-        T unit[3],rho;
+        T unit[3];
+        double dr=0;
         if constexpr (mixed_v<T>) {
             double h[3]; direction(g,i,e,seeds,d,h);
-            double dr=(d[0]*h[0]+d[1]*h[1]+d[2]*h[2])/r;
-            rho=T(r,dr);
+            dr=(d[0]*h[0]+d[1]*h[1]+d[2]*h[2])/r;
             for (int k=0;k<3;++k) unit[k]=T(d[k]/r,(h[k]-d[k]*dr/r)/r);
         } else {
-            rho=T(r);
             for (int k=0;k<3;++k) unit[k]=T(d[k]/r);
         }
-        splines(rho,Real<T>(s.rc),u);
+        if constexpr (mixed_v<T>) {
+            Radial<Dual<double>> basis;
+            splines(Dual<double>(r,dr),s.rc,basis);
+            u.first=basis.first;
+            u.env=T(basis.env.v,basis.env.d);
+            for (int k=0;k<4;++k) u.phi[k]=T(basis.phi[k].v,basis.phi[k].d);
+        } else {
+            Radial<double> basis;
+            splines(r,s.rc,basis);
+            u.first=basis.first; u.env=T(basis.env);
+            for (int k=0;k<4;++k) u.phi[k]=T(basis.phi[k]);
+        }
         harmonics<false>(s.mode>=3?8:4,unit[0],unit[1],unit[2],u.y,nullptr);
     }
 }
@@ -120,8 +134,8 @@ template<class R> __global__ void forces(Graph g,Shape s,const Geometry<R>* grad
         eval_shifted_zbl(pairs[g.species[i]*s.S+g.species[j]],r,v,slope);
         if (v!=0) atomicAdd(out.energy+f,v);
         using D=Dual<R>;
-        Geometry<D> radial;
-        splines(D(r,1),R(s.rc),radial);
+        Radial<Dual<double>> radial;
+        splines(Dual<double>(r,1),s.rc,radial);
         slope+=u.env*radial.env.d;
         for (int k=0;k<4;++k) slope+=u.phi[k]*radial.phi[k].d;
         double h[3],dot=0;
