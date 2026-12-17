@@ -1,5 +1,24 @@
 # Loup-F stability: shifted core, hot data and integration
 
+## Does smoothing the learned shells rescue 1 fs? No (17 Dec 2026)
+
+Matched seed 42, original distribution, 12 epochs, ordered chemical matrix, P14, 12-site weighting. Change only `--cutoff-order 2` → `4`. Motivated by the smoothness diagnostics of [Fu et al.](https://arxiv.org/abs/2502.12147); this is a different envelope. C4 on **learned shells** is not a claim that the ZBL switch or the whole PES is C4. Changing the envelope also changes its shape. Use new fits, not a basis swap in an old checkpoint.
+
+| Development force RMSE (meV/Å) | C2 | C4 | Paired change, 95% interval |
+|---|---:|---:|---:|
+| OMat24 general | 242.41 | 243.91 | +0.3 to +2.8 |
+| Rare high-force endpoints | 404.74 | 399.61 | −10.7 to +0.0 |
+| MatPES low | 183.50 | 184.87 | −2.9 to +6.0 |
+| Upstream validation low | 146.39 | 145.47 | −5.7 to +3.4 |
+
+[Component metrics](smooth42_force.csv) · [paired intervals, not across training seeds](smooth42_paired.csv) · [training exposure](smooth42_curves.csv) · [checkpoint selection and Verlet](smooth42_selection.csv) · [48 separate trajectories](smooth42_nve.csv).
+
+At 10 ps, 1 fs, 0.02 meV/atom **peak** absolute excursion: small STO Verlet 1/3 → 0/3. SY4 passes 6/6 STO for each, but **0/6** each on unrelaxed Si₁₂O₄ (worst 0.05895 → 0.06395). MA4 and 4MN both pass all six Si starts for each fit at four/five fresh forces. Conservation alone doesn't validate this hot rearrangement. No rescue; keep C2 and do not scale C4.
+
+[Whole NVE timing including rebuilds](matrix_ada_sy4.csv), trained K5 vs the earlier V14 seed 42, RTX 4000 Ada, same input, thermostat off, 1 fs, SY4, seed 42, both checkpoint orders, 250-step warmup. At 5,000 STO atoms 141.20 → 142.17 ns/atom-step, peak ≤0.000132 in all repeated 10 ps runs. At 1,080 atoms 222.22 → 223.67, 20 ps for sustained timing, **not** the 10 ps gate. Peak sampled total device usage 215,023,616 / 187,760,640 bytes respectively including context, not isolated model allocations. Each step samples the physical total energy. These repeats measure timing scatter, not independent velocity seeds. Not A100 results.
+
+## Earlier specialist stability screens
+
 **V4 + hot teacher data + replay is the strongest candidate for further study, not release.** Before replay, all-V4 improved held-out hot teacher forces in 6/6 pairs and QE forces in 4/6, but reached sub-ångström contacts in two heating runs. Replay avoided them in this screen at extra training cost and with worse median QE stress. Neither passed any velocity-Verlet peak gate.
 
 [Final EMA fits and SHA256 lineage](stability_fits.csv) · [Compression scans](stability_scan.csv) · [Numerical checks and MD](stability_md.csv). The 72 primary fits (12 direct, 30 teacher and 30 QE) include [historical controls](SCALE_RESULTS.md). Six exploratory calibrations bring totals to 78 fits, 36 hot evaluations, 192 scan points and 126 MD/check records. Only final EMA validation metrics are used, never a best checkpoint or test set. E/F/S are RMSE in meV/atom, meV/Å per component and meV/Å³ over six stress components.

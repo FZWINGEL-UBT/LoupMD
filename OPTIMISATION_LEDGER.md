@@ -1025,6 +1025,8 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+17 Dec 2026 — V14 native SOAP: CTA per-pair adjoint yields 1.187–1.188× A4000; lane-striped atomics separately 1.041–1.042× A4000, 1.062× RTX 4000 Ada. Gradient parity, not exact optimizer replay. [Mirrored receipts](docs/loup_f/TRAINING_THROUGHPUT.md). V15 C4 learned envelopes do not rescue SY4 Si₁₂O₄ or STO Verlet; stop. SY4 added <1% time for V14 vs K5 at 1,080 and 5,000 atoms on Ada with the same integrator. [Gates and caveats](docs/loup_f/STABILITY_RESULTS.md).
+
 <a id="lf-matrix"></a>
 #### lf-matrix: pair-dependent matrix before radial compression
 - Switch: `--chemical-mix 1 --ordered 1 --force-sites 12`, P14. Stage: 17 December 2026, `8fa02e009` (original fits precede the algebraic cutoff refactor).
