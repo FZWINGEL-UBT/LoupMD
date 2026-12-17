@@ -67,6 +67,7 @@ __host__ __device__ constexpr bool gram_pair(int n,int a,int b) {
 constexpr int gram_width(int n) { return n==8 ? 2*10+1 : n*(n+1)/2; }
 static constexpr int G1_MAX_CG      = 2;
 static constexpr int G1_MAX_IN1     = 80;
+static constexpr int SITE_JOINT_PARAMS = 4+12*80;
 static constexpr int G1_MAX_GAUNT   = 256;
 
 static constexpr int SW_NONE  = 0;
@@ -200,11 +201,49 @@ struct LoupFConfig {
     alignas(double) int matrix_depth = 0; // V39: compact rank-0/1/2 products on raw moments
     alignas(double) int bond_joint = 0; // V40: rank-2 bond-frame joint within P14
     alignas(double) int scalar_joint = 0; // V41: nonlinear 0+ x 0+ instead of V40
-    bool valid_joint() const {
-        return ((bond_joint==1 && !scalar_joint) || (scalar_joint==1 && !bond_joint)) &&
-               s1_kind==3 && p_dim==14 && sw_mode==SW_ARITH &&
+    alignas(double) int site_joint = 0; // V42: residual on normalized invariants, before W1
+    bool joint_base() const {
+        return s1_kind==3 && p_dim==14 && sw_mode==SW_ARITH &&
                !message_pass && ordered==1 && site_rank==16 && !matrix_depth &&
                !packet_gates && spline_degree==3 && valid_spline();
+    }
+    bool valid_joint() const {
+        return !site_joint && ((bond_joint==1 && !scalar_joint) || (scalar_joint==1 && !bond_joint)) &&
+               joint_base();
+    }
+    bool valid_site_joint() const {
+        return site_joint==1 && !bond_joint && !scalar_joint && !pair_context && joint_base();
+    }
+    __host__ __device__ int site_joint_offset() const { return off.total-(site_joint ? SITE_JOINT_PARAMS : 0); }
+
+    // Score hidden directions over all readouts, without using labels. Stable
+    // ties and no RNG draws keep the base/trial initialization paired.
+    template<class R> void init_site_joint(std::vector<R>& p,bool lift) const {
+        double score[64]={};
+        int order[64];
+        for(int h=0;h<64;++h) {
+            order[h]=h;
+            for(int j=0;j<S*n_heads;++j) {
+                double w=p[off.u_head+j*64+h];
+                score[h]+=w*w;
+            }
+        }
+        std::sort(order,order+64,[&](int a,int b){
+            return score[a]==score[b] ? a<b : score[a]>score[b];
+        });
+        R* q=p.data()+site_joint_offset();
+        for(int k=0;k<4;++k)q[k]=lift ? R(0) : R(k%2 ? -.2 : .2);
+        // Layout: four amplitudes, R[4,80], S[4,80], C^T[4,80].
+        for(int j=0;j<12;++j) {
+            R* row=q+4+80*((j+8)%12);
+            double sq=0;
+            for(int d=0;d<80;++d) {
+                double w=p[off.W1+d*64+order[j]];
+                row[d]=R(w);
+                sq+=w*w;
+            }
+            if(sq>0)for(int d=0;d<80;++d)row[d]=R(double(row[d])/std::sqrt(sq));
+        }
     }
     __host__ __device__ int pair_kernel() const {
         return scalar_joint ? loup_f::B2P_SCALAR : bond_joint ? loup_f::B2P_JOINT : pair_context;
@@ -213,7 +252,7 @@ struct LoupFConfig {
     __host__ __device__ int joint_size() const {
         return scalar_joint ? loup_f::B2P_SCALAR_PARAMS : bond_joint ? loup_f::B2P_JOINT_PARAMS : 0;
     }
-    __host__ __device__ int joint_offset() const { return off.total-joint_size(); }
+    __host__ __device__ int joint_offset() const { return site_joint_offset()-joint_size(); }
     static constexpr int matrix_rank=8, matrix_layer=18*matrix_rank;
     int matrix_offset(int sp) const { return off.W1-(S-sp)*matrix_depth*matrix_layer; }
     bool valid_matrix() const {
@@ -438,6 +477,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (site_joint) return "LOUPFV42";
         if (scalar_joint) return "LOUPFV41";
         if (bond_joint) return "LOUPFV40";
         if (matrix_depth) return "LOUPFV39";
@@ -471,7 +511,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 41 ? sizeof(LoupFConfig) : version >= 40 ? offsetof(LoupFConfig,scalar_joint) :
+        return version >= 42 ? sizeof(LoupFConfig) : version >= 41 ? offsetof(LoupFConfig,site_joint) :
+               version >= 40 ? offsetof(LoupFConfig,scalar_joint) :
                version >= 39 ? offsetof(LoupFConfig,bond_joint) :
                version >= 37 ? offsetof(LoupFConfig,matrix_depth) :
                version >= 36 ? offsetof(LoupFConfig,spline_degree) :
@@ -605,6 +646,7 @@ struct LoupFConfig {
         if (chemical_mix) alloc(mix_weights());
         if (ordered) alloc(order_size());
         if (joint_size()) alloc(joint_size());
+        if (site_joint) alloc(SITE_JOINT_PARAMS);
         off.total = cur;
 
         for (int k = 0; k < G1_MAX_IN1; ++k) { mu1[k] = 0.0; istd1[k] = 1.0; }
@@ -1782,6 +1824,8 @@ struct SiteTape {
     Num gate[3], raw[11], inv_norm;
 };
 
+#include "site_joint.cuh"
+
 inline bool warp_site_shape(const LoupFConfig& c) {
     if (c.wide()) return c.valid_wide();
     return c.s1_kind == 1 && (c.p_dim == 14 || c.p_dim == 0) && (c.K1 == 4 || c.K1 == 5) &&
@@ -2446,7 +2490,8 @@ __global__ void k_g1_site_dense(
                 #pragma unroll
                 for (int r=0;r<R;++r) a+=latent[R+r]*P[cfg.site_A(sp)+R*k+r];
             }
-            t.dh[k] = site_input_adj(cfg,k,t.in[k],a);
+            // V42 takes the full residual pullback before standardization.
+            t.dh[k] = cfg.site_joint ? a : site_input_adj(cfg,k,t.in[k],a);
         }
     }
 }
@@ -2720,7 +2765,8 @@ __global__ void k_g1_s1_atom_fwd(
     const int* __restrict__ atom_sp, const int* __restrict__ atom_fr, const int* __restrict__ atom_hd,
     const typename ScalarOf<Num>::type* __restrict__ P,
     const Num* __restrict__ G1, Num* __restrict__ in1_raw_out, Num* __restrict__ h1_out,
-    Num* __restrict__ X_out, Num* __restrict__ w_out, Num* __restrict__ E_fr_out)
+    Num* __restrict__ X_out, Num* __restrict__ w_out, Num* __restrict__ E_fr_out,
+    site_joint::Reference<Num>* joint=nullptr)
 {
     using Real = typename ScalarOf<Num>::type;
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -2735,13 +2781,21 @@ __global__ void k_g1_s1_atom_fwd(
         if (cfg.tensor_norm) generic_tensor<false>(cfg,V1,Q1,O1,H4,V1,Q1,O1,H4);
         if (cfg.refine) for (int k=0;k<4;++k)
             refine_channel<false,G1_VQ_STRIDE,G1_VQ_STRIDE>(P+cfg.refine_offset(sp)+2*k,&V1[0][k],&Q1[0][k]);
-        site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
-        if (in1_raw_out) {
-            for (int k = 0; k < cfg.D_in1; ++k) in1_raw_out[(size_t)i * cfg.D_in1 + k] = in1[k];
-            if (!E_fr_out) return; // standardization needs only the raw invariants
+        if (joint && X_out) {
+            for(int k=0;k<site_joint::D;++k)in1[k]=joint[i].in[k];
+        } else {
+            site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
+            if (in1_raw_out) {
+                for (int k = 0; k < cfg.D_in1; ++k) in1_raw_out[(size_t)i * cfg.D_in1 + k] = in1[k];
+                if (!E_fr_out && !joint) return; // standardization needs only the raw invariants
+            }
+            for (int k = 0; k < cfg.D_in1; ++k)
+                in1[k] = site_input(cfg,k,in1[k]);
+            if (joint) {
+                for(int k=0;k<site_joint::D;++k)joint[i].in[k]=in1[k];
+                return;
+            }
         }
-        for (int k = 0; k < cfg.D_in1; ++k)
-            in1[k] = site_input(cfg,k,in1[k]);
         site_hidden<Num>(cfg, sp, P, in1, h1, nullptr);
         if (h1_out) for (int h = 0; h < cfg.H1; ++h) h1_out[(size_t)i * cfg.H1 + h] = h1[h];
     }
@@ -3237,7 +3291,8 @@ __global__ void k_g1_s1_atom_bwd(
     const Num* __restrict__ hat_X,
     const Num* __restrict__ hat_w,
     Num* __restrict__ hat_G1_out,
-    typename ScalarOf<Num>::type* __restrict__ gP)
+    typename ScalarOf<Num>::type* __restrict__ gP,
+    site_joint::Reference<Num>* joint=nullptr,bool resume=false)
 {
     using Real = typename ScalarOf<Num>::type;
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -3252,10 +3307,16 @@ __global__ void k_g1_s1_atom_bwd(
     if (cfg.tensor_norm) generic_tensor<false>(cfg,V1,Q1,O1,H4,V1,Q1,O1,H4);
     if (cfg.refine) for (int k=0;k<4;++k)
         refine_channel<false,G1_VQ_STRIDE,G1_VQ_STRIDE>(P+cfg.refine_offset(sp)+2*k,&V1[0][k],&Q1[0][k]);
-    site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
-    for (int k = 0; k < cfg.D_in1; ++k)
-        in1[k] = site_input(cfg,k,in1[k]);
-    site_hidden(cfg, sp, P, in1, h1, dh1_pre);
+    if (!resume) {
+        if(joint) {
+            for(int k=0;k<site_joint::D;++k)in1[k]=joint[i].in[k];
+        } else {
+            site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
+            for (int k = 0; k < cfg.D_in1; ++k)
+                in1[k] = site_input(cfg,k,in1[k]);
+        }
+        site_hidden(cfg, sp, P, in1, h1, dh1_pre);
+    }
 
     // Adjoints to accumulate
     Num hat_h1[64];
@@ -3268,6 +3329,14 @@ __global__ void k_g1_s1_atom_bwd(
     Num hat_g0[16];
     for (int r = 0; r < cfg.R0 * cfg.CG; ++r) hat_g0[r] = Num(Real(0));
 
+    Num din1[G1_MAX_IN1];
+    if (resume) {
+        auto& t=joint[i];
+        for(int k=0;k<site_joint::D;++k)din1[k]=t.dh[k];
+        for(int k=0;k<10;++k)hat_g0[k]=t.dg[k];
+        for(int m=0;m<3;++m)for(int k=0;k<6;++k)dV1[m][k]=t.dv[m][k];
+        for(int m=0;m<5;++m)for(int k=0;k<6;++k)dQ1[m][k]=t.dq[m][k];
+    } else {
     // ---- Backward 5: Stage-2 packet emitter & switch ----
     if (cfg.p_dim > 0) {
         // Recompute z, x, invd, gates
@@ -3405,7 +3474,6 @@ __global__ void k_g1_s1_atom_bwd(
     }
 
     // ---- Backward 4: Multi-head readout + expert residual ----
-    Num din1[G1_MAX_IN1];
     {
         Num hE_s = Real(cfg.scale) * hat_E_fr[fi];
         const Real* uh = P + cfg.off.u_head + ((size_t)hd * cfg.S + sp) * cfg.H1;
@@ -3454,8 +3522,17 @@ __global__ void k_g1_s1_atom_bwd(
                 }
             }
         }
+        if(joint) {
+            auto& t=joint[i];
+            for(int k=0;k<site_joint::D;++k)t.dh[k]=din1[k];
+            for(int k=0;k<10;++k)t.dg[k]=hat_g0[k];
+            for(int m=0;m<3;++m)for(int k=0;k<6;++k)t.dv[m][k]=dV1[m][k];
+            for(int m=0;m<5;++m)for(int k=0;k<6;++k)t.dq[m][k]=dQ1[m][k];
+            return;
+        }
         for (int k = 0; k < cfg.D_in1; ++k)
             din1[k] = site_input_adj(cfg,k,in1[k],din1[k]);
+    }
     }
 
     // ---- Backward 2: Invariants -> dV1, dQ1, dO1, dH4, hat_g0 ----
@@ -3886,6 +3963,9 @@ public:
     Real *d_phi = nullptr, *d_hphi = nullptr;
     // Primal reverse completes before the dual forward, so both can reuse this tape.
     void* d_site = nullptr;
+    site_joint::State<Dual<Real>>* d_joint = nullptr;
+    site_joint::Reference<Dual<Real>>* d_joint_ref = nullptr;
+    Dual<Real>* d_joint_input = nullptr;
     // Dual scratch buffers
     Dual<Real> *d_hatEd = nullptr;
     Dual<Real> *d_G1d = nullptr, *d_hG1d = nullptr;
@@ -3904,6 +3984,7 @@ public:
         f(d_Xd); f(d_hXd); f(d_wd); f(d_hwd); f(d_phid); f(d_hphid);
         f(d_u_at); f(d_U_fr); f(d_loss);
         f(d_site);
+        f(d_joint); f(d_joint_input); f(d_joint_ref);
         cap_B = cap_N = 0;
     }
 
@@ -3958,6 +4039,11 @@ public:
         if (use_site_warp()) with_site_tape<Dual<Real>>([&](auto* t) {
             LFG1_CUDA_CHECK(cudaMalloc(&d_site, (size_t)cap_N * sizeof(*t)));
         });
+        if (cfg.site_joint) {
+            al(d_joint,cap_N);
+            al(d_joint_input,size_t(cap_N)*site_joint::D);
+            if (!use_site_warp()) al(d_joint_ref,cap_N);
+        }
         // The primal adjoint of the sum of frame energies is always one.
         k_fill_ones<Real><<<(cap_B + 127) / 128, 128>>>(d_hatE_r, cap_B);
     }
@@ -4219,6 +4305,7 @@ public:
                 }
             }
         }
+        if (cfg.site_joint) cfg.init_site_joint(hP,false);
         if (cfg.bond_joint) {
             // Nonzero QQ and scalar-Q paths in both banks, with no change
             // to any shared draw. Only trunk lifts start at zero residual.
@@ -4279,6 +4366,10 @@ public:
             reg_soap(cfg.off.Po1, cfg.S, cfg.R3 * cfg.CG, cfg.K3);
             reg_soap(cfg.off.Ph1, cfg.S, cfg.R4 * cfg.CG, cfg.K4);
             const int shared = cfg.H1 - cfg.private_width;
+            if (cfg.site_joint) {
+                reg_adam(cfg.site_joint_offset(),4);
+                reg_soap(cfg.site_joint_offset()+4,3,4,site_joint::D);
+            }
             reg_soap(cfg.off.W1, cfg.overlap_bank ? 2 : 1, cfg.D_in1, shared);
             reg_soap(cfg.off.W1 + cfg.D_in1*shared, cfg.S, cfg.D_in1, cfg.private_width);
             if (cfg.site_rank) {
@@ -4377,6 +4468,22 @@ public:
         else launch(std::integral_constant<int,0>{});
     }
 
+    template<bool Back,class Num,class Tape>
+    void joint_train(const DevBatch<Real>& b,const Real* P,Tape* t,Real* gP) {
+        const int blocks=(b.N+3)/4;
+        const Real* p=P+cfg.site_joint_offset();
+        Real* grad=gP ? gP+cfg.site_joint_offset() : nullptr;
+        constexpr bool mixed=!std::is_same_v<Num,Real>;
+        auto* states=reinterpret_cast<site_joint::State<Num>*>(d_joint);
+        Num* x=mixed ? reinterpret_cast<Num*>(d_joint_input) : nullptr;
+        if constexpr (Back) site_joint::feedback<true><<<blocks,128>>>(b.N,p,t,states,grad);
+        else site_joint::project<false><<<blocks,128>>>(b.N,p,t,states,x,grad,cfg);
+        if(b.E1)site_joint::exchange<Back><<<(b.E1+127)/128,128>>>(b.E1,b.e1_i,b.e1_j,b.e1_fr,b.e1_d,
+            Real(1/cfg.rc1),mixed ? d_u_at : nullptr,mixed ? d_U_fr : nullptr,states,d_F,d_W6);
+        if constexpr (Back) site_joint::project<true><<<blocks,128>>>(b.N,p,t,states,x,grad,cfg);
+        else site_joint::feedback<false><<<blocks,128>>>(b.N,p,t,states,grad);
+    }
+
     template <typename Num>
     void site_forward(const DevBatch<Real>& b, const Real* P, const Num* G,
                       Num* raw, Num* X, Num* w, Num* E) {
@@ -4387,13 +4494,21 @@ public:
                 k_g1_site_features<Num, false><<<(b.N+3)/4, 128, smem>>>(
                     cfg, b.N, b.atom_sp, P, G, t, raw, raw && !E, nullptr, nullptr);
                 if (raw && !E) return;
+                if constexpr (std::is_same_v<T,SiteD>)
+                    if(cfg.site_joint)joint_train<false,Num>(b,P,t,nullptr);
                 launch_dense<Num,false>(b,P,t,nullptr,nullptr);
                 k_g1_site_packet<Num, false><<<(b.N+3)/4, 128, 4*cfg.packet_scratch()*sizeof(Num)>>>(
                     cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, t, X, w, E, nullptr, nullptr, nullptr, nullptr);
             });
         }
+        auto* ref=reinterpret_cast<site_joint::Reference<Num>*>(d_joint_ref);
+        if (ref && !(raw && !E)) {
+            k_g1_s1_atom_fwd<Num><<<(b.N + 127) / 128, 128>>>(
+                cfg,b.N,b.atom_sp,b.atom_fr,b.atom_hd,P,G,raw,nullptr,nullptr,nullptr,nullptr,ref);
+            joint_train<false,Num>(b,P,ref,nullptr);
+        } else ref=nullptr;
         k_g1_s1_atom_fwd<Num><<<(b.N + 127) / 128, 128>>>(
-            cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, raw, nullptr, X, w, E);
+            cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, raw, nullptr, X, w, E,ref);
     }
 
     template <typename Num>
@@ -4408,13 +4523,21 @@ public:
                 k_g1_site_packet<Num, true><<<(b.N+3)/4, 128, 4*cfg.packet_scratch()*sizeof(Num)>>>(
                     cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, t, X, w, nullptr, hX, hw, hE, gP);
                 launch_dense<Num,true>(b,P,t,hE,gP);
+                if constexpr (std::is_same_v<T,SiteD>)
+                    if(cfg.site_joint)joint_train<true,Num>(b,P,t,gP);
                 constexpr size_t smem = 4*(2*T::P + T::D)*sizeof(Num);
                 k_g1_site_features<Num, true><<<(b.N+3)/4, 128, smem>>>(
                     cfg, b.N, b.atom_sp, P, G, t, nullptr, false, hG, gP);
             });
         }
+        auto* ref=reinterpret_cast<site_joint::Reference<Num>*>(d_joint_ref);
         k_g1_s1_atom_bwd<Num><<<(b.N + 127) / 128, 128>>>(
-            cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, hE, hX, hw, hG, gP);
+            cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, hE, hX, hw, hG, gP,ref);
+        if (ref) {
+            joint_train<true,Num>(b,P,ref,gP);
+            k_g1_s1_atom_bwd<Num><<<(b.N + 127) / 128, 128>>>(
+                cfg,b.N,b.atom_sp,b.atom_fr,b.atom_hd,P,G,hE,hX,hw,hG,gP,ref,true);
+        }
     }
 
     template <class Launch>
@@ -4678,7 +4801,7 @@ public:
         pooled<false>(cfg,batch.N,batch.atom_sp,d_P,d_G1d);
         compact<false>(cfg,batch.N,batch.atom_sp,d_P,d_G1d);
         // The split reverse also consumes its hidden-state tape on edgeless batches.
-        if (d_site || (cfg.p_dim > 0 && batch.E2 > 0))
+        if (d_site || d_joint_ref || (cfg.p_dim > 0 && batch.E2 > 0))
             site_forward<Dual<Real>>(batch, d_P, d_G1d, nullptr, d_Xd, d_wd, nullptr);
         if (cfg.p_dim > 0 && cfg.coll_on && batch.E2 > 0) {
             LFG1_CUDA_CHECK(cudaMemsetAsync(d_phid, 0, (size_t)batch.N * sizeof(Dual<Real>)));
@@ -4811,7 +4934,8 @@ public:
               (ver == 38 && std::memcmp(magic, "LOUPFV38", 8) == 0) ||
               (ver == 39 && std::memcmp(magic, "LOUPFV39", 8) == 0) ||
               (ver == 40 && std::memcmp(magic, "LOUPFV40", 8) == 0) ||
-              (ver == 41 && std::memcmp(magic, "LOUPFV41", 8) == 0)))
+              (ver == 41 && std::memcmp(magic, "LOUPFV41", 8) == 0) ||
+              (ver == 42 && std::memcmp(magic, "LOUPFV42", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4822,7 +4946,9 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
-        if (ver >= 40 && !lc.valid_joint())
+        if (ver == 42 && !lc.valid_site_joint())
+            return close_fail("ckpt: invalid pre-site joint layout in " + path);
+        if ((ver == 40 || ver == 41) && !lc.valid_joint())
             return close_fail("ckpt: invalid P14 joint layout in " + path);
         if (ver == 39 && !lc.valid_matrix())
             return close_fail("ckpt: invalid S1-D matrix depth or layout in " + path);
@@ -5027,6 +5153,10 @@ public:
             return fail("init_trunk: cannot discard elemental site factors");
         if (sc.shell_phase != cfg.shell_phase)
             return fail("init_trunk: cannot change Stage-1 shell phase");
+        if (sc.site_joint && !cfg.site_joint)
+            return fail("init_trunk: cannot discard or replace a site joint");
+        if (cfg.site_joint && !sc.site_joint && std::strcmp(sc.checkpoint_magic(),"LOUPFV35"))
+            return fail("init_trunk: site joint requires a V35 or V42 trunk");
         if (sc.joint_size() && sc.pair_kernel()!=cfg.pair_kernel())
             return fail("init_trunk: cannot discard or replace a P14 joint");
         if (sc.matrix_depth > cfg.matrix_depth)
@@ -5380,6 +5510,13 @@ public:
             }
         }
 
+        if (cfg.site_joint) {
+            if (sc.site_joint) cpy_blk(cfg.site_joint_offset(),sc.site_joint_offset(),SITE_JOINT_PARAMS);
+            else {
+                cfg.init_site_joint(dst,true);
+                std::puts("[Init-Trunk] Site joint: V35 lift with zero feedback amplitudes");
+            }
+        }
         LFG1_CUDA_CHECK(cudaMemcpy(d_P,   dst.data(), (size_t)cfg.off.total * sizeof(Real), cudaMemcpyHostToDevice));
         LFG1_CUDA_CHECK(cudaMemcpy(d_ema, dst.data(), (size_t)cfg.off.total * sizeof(Real), cudaMemcpyHostToDevice));
         std::printf("[Init-Trunk] Transferred from %s (sp %d/%d, heads %d/%d, s2=%d, coll=%d, tail=%d, scale=%.4f, freeze_s1=%d)\n",

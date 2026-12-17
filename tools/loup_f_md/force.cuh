@@ -195,6 +195,7 @@ struct OrderedGeometry : Geometry {
 
 #include "message.cuh"
 #include "relay.cuh"
+#include "site_joint.cuh"
 #include "radial.cuh"
 #include "ilmlip_zbl_math.cuh"
 
@@ -282,6 +283,7 @@ struct Potential {
     Device<float> bank_in, bank_transpose;
     Device<float> directed;
     Device<char> site;
+    Device<site_joint::State<float>> joint;
     Device<float4> f1, f2, vec;
     Device<ZblPair> core;
     Device<double> energy, forces, W, min_r2;
@@ -292,6 +294,10 @@ struct Potential {
         const int pitch=std::max(H,c.D_in1);
         const int J=c.H_exp;
         const bool warp_site_enabled=warp_site_shape(c);
+        if(c.site_joint) {
+            require(warp_site_enabled && c.valid_site_joint(),"unsupported site joint");
+            joint.reserve(N);
+        }
         const int offset=site_reverse_offset(c.off.total);
         std::vector<float> p;
         const bool fold=c.overlap_bank || c.site_rank;
@@ -426,10 +432,25 @@ struct Potential {
     // Keep the primal tape across the reciprocal pair pass. Null parameter
     // gradients select the input-only reverse; every launch is on the capture stream.
     template<bool Reverse, class T, int J>
-    void warp_site(cudaStream_t st, SiteTape<float,T,J>* t) {
+    void warp_site(cudaStream_t st, SiteTape<float,T,J>* t,Geometry g,const int* row,const uint32_t* col) {
         const int groups=(N+3)/4;
         constexpr size_t features=4*(2*T::P+T::D)*sizeof(float);
         const size_t packet=4*c.packet_scratch()*sizeof(float);
+        auto refine_site = [&] {
+            if constexpr (std::is_same_v<T,SiteD>) {
+                if(!c.site_joint)return;
+                const float* p=params.p+c.site_joint_offset();
+                if constexpr (Reverse)
+                    site_joint::feedback<true><<<groups,128,0,st>>>(N,p,t,joint.p,(float*)nullptr);
+                else
+                    site_joint::project<false><<<groups,128,0,st>>>(N,p,t,joint.p,(float*)nullptr,(float*)nullptr,c);
+                k_site_joint_md<Reverse><<<groups,128,0,st>>>(N,row,col,g,joint.p,forces.p,W.p);
+                if constexpr (Reverse)
+                    site_joint::project<true><<<groups,128,0,st>>>(N,p,t,joint.p,(float*)nullptr,(float*)nullptr,c);
+                else
+                    site_joint::feedback<false><<<groups,128,0,st>>>(N,p,t,joint.p,(float*)nullptr);
+            }
+        };
         auto dense = [&](auto width) {
             k_g1_site_dense<float,Reverse,T,Reverse,decltype(width)::value><<<groups,128,0,st>>>(
                 c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr);
@@ -450,6 +471,7 @@ struct Potential {
         if constexpr (!Reverse) {
             k_g1_site_features<float,false><<<groups,128,features,st>>>(
                 c,N,species.p,params.p,env.p,t,nullptr,false,nullptr,nullptr);
+            refine_site();
             launch_dense();
             k_g1_site_packet<float,false><<<groups,128,packet,st>>>(
                 c,N,species.p,index.p,heads.p,params.p,env.p,t,x.p,w.p,e1.p,nullptr,nullptr,nullptr,nullptr);
@@ -457,6 +479,7 @@ struct Potential {
             k_g1_site_packet<float,true><<<groups,128,packet,st>>>(
                 c,N,species.p,index.p,heads.p,params.p,env.p,t,x.p,w.p,nullptr,b.p,wbar.p,ones.p,nullptr);
             launch_dense();
+            refine_site();
             k_g1_site_features<float,true><<<groups,128,features,st>>>(
                 c,N,species.p,params.p,env.p,t,nullptr,false,grad.p,nullptr);
         }
@@ -507,7 +530,7 @@ struct Potential {
         if (!site.p)
             k_g1_s1_atom_fwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,
                                                           env.p,nullptr,nullptr,x.p,w.p,e1.p);
-        else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<false>(st,t); });
+        else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<false>(st,t,g1,row,col); });
         if (c.field_energy()) {
             // One gather and its transpose, with the entire nonlinear
             // energy and packet pullback between them. No pair-energy pass.
@@ -580,7 +603,7 @@ struct Potential {
         if (!site.p)
             k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,
                                                           ones.p,b.p,wbar.p,grad.p,nullptr);
-        else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<true>(st,t); });
+        else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<true>(st,t,g1,row,col); });
         compact<true,float,float>(c,N,species.p,params.p,env.p,grad.p,nullptr,st);
         pooled<true,float,float>(c,N,species.p,params.p,env.p,grad.p,nullptr,st);
         relay(std::true_type{});

@@ -65,6 +65,16 @@ This does not predict where a trajectory integrated in FP64 would go.
 No energy correction, qualification credit or timing from this tool.
 Exit 2 still means the regular 10 ps peak check failed.
 
+LOUPFV42 prints `[S1] Site joint=1` and performs an additional
+[pre-P14 site update](../loup_f_gate1/README.md#pre-p14-site-interaction-experimental-loupfv42)
+on the existing S1 list. Its smooth weight extends to `rc1`, **not** to
+the shorter species-pair support of the S1 splines. The packet and
+site energy both depend on this update. The existing V35 reciprocal
+pair kernel is unchanged. The site pass and its transpose use atom-only
+scratch (34 FP32 values per atom), including in CUDA graphs. Even with
+zero feedback amplitudes the checkpoint takes the full V42 path;
+a zero lift is a cost control, not a way to disable the kernels.
+
 LOUPFV41 uses [nonlinear scalar products](../loup_f_gate1/README.md)
 instead of the V40 quadrupole term. Both run in the same reciprocal
 pass as standard P14, with different compiled specializations.

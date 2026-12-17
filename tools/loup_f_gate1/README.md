@@ -155,6 +155,101 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+### Pre-P14 site interaction (experimental LOUPFV42)
+
+Use `--site-joint 1` on the ordered V35 recipe below, **instead** of
+either P14 joint. `--site-joint 0` is the default. The trainer and MD
+print `[S1] Site joint=1` when active. V42 does not alter the pair
+energy formula or create a separate energy head. It changes what each
+site knows before the hidden layer, expert, packet and switch.
+
+Let $x_i$ be the 80 standardized S1-D scalar, angular Gram and Gaunt
+inputs. For four independent channels use $f(t)=t/\sqrt{1+t^2}$,
+$r_i=f(Rx_i)$ and $s_i=f(Sx_i)$. Aggregate directed messages, including
+periodic images, on the ordinary S1 graph:
+$$
+h_{ij}=[1-|d_{ij}|^2/r_{c1}^2]_+^3,\quad
+m_i=\frac{\sum_j h_{ij} f(2r_i\odot s_j)}{1+\sum_j h_{ij}},\quad
+x'_i=x_i+C[a\odot f(2m_i)].
+$$
+This is a message-passing update in the sense of
+[Gilmer et al., ICML 2017](https://proceedings.mlr.press/v70/gilmer17a.html).
+The nonlinearity acts **before** summing. The residual is applied once,
+without re-standardizing. Unlike V26, both endpoint roles see all
+angular contractions, not one raw scalar or polar vector. The unchanged
+ordered splines still use their element-pair supports. The message uses
+the full `rc1`, even when those splines vanish earlier. No change to
+the list cutoff or `rc2` is needed, but a packet can now see two hops.
+
+V42 appends 964 parameters after the V35 weights: $a[4]$, then row-major
+$R,S,C^\top$ of shape 4 by 80 each. For initialization, sort the 64
+shared W1 columns by decreasing sum of squared head readout weights
+over all elements and heads (lower index wins ties). Take normalized
+columns 1–4 for $C$, 5–8 for $R$, 9–12 for $S$. They train independently
+with blocked SOAP. The four amplitudes use cautious Adam and start at
+$(0.2,-0.2,0.2,-0.2)$. `--freeze-s1` freezes all four blocks.
+
+`--init-trunk` from matching V35 uses the transferred weights to choose
+the directions, but starts all amplitudes at zero. With identical heads,
+species and retained reference energies this is an identity lift.
+Only the four amplitude directions have a nonzero first derivative of
+the correction there. A V42-to-V42 transfer copies the learned blocks.
+A V42 trunk cannot be silently downgraded or substituted for a P14 joint.
+As for V35, a packed pair table alone is not the full model: generate
+the packet from the matching site network.
+
+#### Distance-four communication control
+
+This is a structural check, **not** a learning or accuracy gate. A V35
+site sees one hop; no V35 pair term depends on both terminals of a
+four-edge chain. A V42 center site can depend on both. Test the same
+trained V42 EMA twice, first unmodified and then with **only** the four
+amplitudes zero. Do not retrain, re-standardize or change the graph.
+
+For the `matpes` head use this fixed geometry in Å, periodic box
+`diag(50,25,25)`:
+
+```text
+Si   6.00  6.00  6.00
+O    8.86  6.43  6.21
+Ti  11.84  5.97  6.11
+Si  14.76  6.20  5.69
+O   17.73  6.14  6.05
+```
+
+Move only the left terminal by ±0.05 Å along x, then repeat from the
+original geometry moving only the right terminal. At every evaluation
+both 5.2 Å lists have exactly eight directed edges, all between adjacent
+sites, no image changes. In native FP64 subtract the force at the
+negative displacement from the force at the positive displacement:
+$\Delta F_x=F_{\mathrm{opposite},x}(+0.05)-F_{\mathrm{opposite},x}(-0.05)$
+with $F=-\nabla E$. Also take the largest absolute plus/minus difference
+among the 14 normalized center packet entries (`d_X[32:46]`).
+
+| Moved terminal | Active ΔFx (eV/Å) | Active max packet difference | Muted ΔFx / packet |
+|---|---:|---:|---:|
+| Left Si | +6.33112e−7 | 1.24133e−4 | 0 / 0 |
+| Right O | +6.05334e−7 | 1.04416e−5 | 0 / 0 |
+
+Reproduction: use `commands.B0` from
+`/mnt/homes/zwingel/loup-f3r-screen/start32/plan.json` with the V42
+trainer, append `--site-joint 1`, and choose fresh output names. Seed 42,
+512 MatPES/OMAT24 structures, batch 16, one epoch (32 updates),
+`--lr .003 --lr-final .0001 --ema 0.98 --wE 1 --wF 20 --wS 100
+--force-sites 12 --soap-refresh 32 --soap-center --pair-noise 0.1`.
+The measured EMA checkpoint is `bj/final.loupf` (SHA-256
+`be3735c25611fdd8c63eb3e5ea9935d4c35a16f08fd93b4926d3f91ae46e40a0`)
+under `/mnt/homes/zwingel/loup-f3r-kernel/hybrid42/`, alongside the
+native `probe.cu` and raw `mixed.log`. From that directory, under the
+workstation GPU guard, run `./export-probe bj/final.loupf
+../../loup-f3r-screen/start32/split/valid-matpes.xyz`. The first five
+validation structures supply a separate mute and mixed-gradient check,
+not the chain coordinates. The terminal response demonstrates a
+communication path on this checkpoint and geometry; its magnitude does
+not estimate a validation gain or a general interaction range.
+
+### P14 joint alternatives
+
 `--scalar-joint 1` (experimental LOUPFV41) tests a **separate** V35
 alternative to `--bond-joint 1` below, with the same prerequisites.
 [Muting R6 joint paths](../../docs/loup_f3r/SCREEN_MUTE.md) suggested
