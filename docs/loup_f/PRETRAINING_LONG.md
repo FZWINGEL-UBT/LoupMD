@@ -29,6 +29,9 @@ zero-point refit or cross-head relabeling.
 | ILMlip OAM-M | 204.08 | 328.37 | 155.37 | 205.96 | 338.30 | 155.24 |
 | DPA4C Nano | 255.48 | 459.21 | 268.06 | 258.99 | 463.32 | 265.30 |
 | DPA4C Mini | 217.95 | 365.51 | 214.66 | 220.56 | 368.15 | 212.23 |
+| DPA4C Neo | 212.33 | 345.21 | 216.06 | 214.26 | 349.23 | 213.33 |
+| DPA4C Air | 202.57 | 331.85 | 196.72 | 204.74 | 339.83 | 194.91 |
+| DPA4C Plus | 191.93 | 313.60 | 182.79 | 194.61 | 317.88 | 180.83 |
 | DPA4 Nano | 186.95 | 304.88 | 151.71 | 189.86 | 316.09 | 150.66 |
 | DPA4 Mini | 144.17 | 230.82 | 125.62 | 148.05 | 248.20 | 124.96 |
 
@@ -37,6 +40,8 @@ zero-point refit or cross-head relabeling.
 - [DPA4C](https://huggingface.co/OutisLi/DPA4C-Paper) and
   [noncompact DPA4](https://huggingface.co/deepmodelingcommunity/DPA4-OMat24):
   [force](dp_force.csv), [E/F/S](dp_efs.csv), [provenance](dp_provenance.json).
+  Neo, Air and Plus: [force](dp_extended_force.csv), [E/F/S](dp_extended_efs.csv),
+  [provenance](dp_extended_provenance.json).
   Mini is **not** interchangeable between these model families.
 - [Original native scores](million_force.csv) and [paired differences](external_paired.csv).
   K5 is the validation-selected `control-best`; `resume` here is one
@@ -62,6 +67,15 @@ SSE but not of force SSE. This grouping is post hoc. The ASE records do
 not establish electronic convergence. Keep every frame in the scores.
 [Reproduce](../../tools/loup_f_gate1/benchmark_dft_audit.py) with
 `CACHE oam-full dp-full --tables docs/loup_f`.
+
+[TRAIN-only source audit](rare_earth_train.json) with [matched controls](../../tools/loup_f_gate1/rare_earth_audit.py):
+Ce/Eu/Gd rows account for 1,777 of 1,786 baseline OMat24 TRAIN examples
+exceeding 1 eV/Å³ in any component. In 3,323 pairs matched before using
+stress, 349 targeted vs 2 control examples exceed 0.5. Even with similar
+minimum distance and volume, 31/334 vs 0/334 exceed that threshold.
+Matched MatPES has no such outliers. [FAIR's PBE54 inputs](https://github.com/facebookresearch/fairchem/blob/main/packages/fairchem-data/fairchem-data-omat/src/fairchem/data/omat/vasp/PBE54Base.yaml)
+use different PAW choices for these elements than for most other lanthanides.
+Neither unequal PAW choices nor initial magnetic moments certify SCF failure.
 
 ### Ordered chemistry and force weighting
 
@@ -94,6 +108,55 @@ increased by 1.63 and 1.11. The separate `--force-huber 0.5` arm reached
 256.67 / 430.40 / 200.10, no convincing gain. [Scores](site42_force.csv),
 [work](site42_curves.csv), [reload and NVE](site42_selection.csv).
 Neither loss passed all three 40-atom Verlet starts.
+
+[Three-seed site replay](sites3_paired.csv) supports retaining `--force-sites 12`
+for the next screens. Ordered → ordered with site weighting, identical draw hashes:
+
+| Force subset | RMSE before | RMSE after | 95% paired difference | MAE after |
+|---|---:|---:|---:|---:|
+| General | 256.15 | 256.51 | −0.50 to +1.19 | 168.33 |
+| Rare contact | 429.74 | 427.24 | −7.10 to +1.85 | 299.32 |
+| Low MatPES | 204.21 | 190.79 | −18.79 to −6.44 | 104.57 |
+
+Low upstream-validation-only RMSE also fell from 160.04 to 148.24.
+[All fits](sites3_force.csv), additional seeds [work](sites3_curves.csv)
+and [physics](sites3_selection.csv). All three site-weighted fits pass
+the 5k test; only three of nine 40-atom starts pass Verlet.
+[Named DFT senders](source42_paired.csv) instead of a shared sender, with
+site weighting held fixed, seed 42: 256.17 / 433.16 / 180.04. General
+is flat and all three intervals include zero. [Scores](source42_force.csv),
+[work](source42_curves.csv), [checks](source42_selection.csv).
+
+### Whole-step cost and integration controls
+
+[RTX 4000 Ada](ordered_ada_abba.csv) and [RTX A4000](ordered_ampere_abba.csv):
+5,000-atom STO, MatPES, 300 K initial, velocity seed 42, 0.5 Å skin,
+1 fs Verlet, 10,000 steps. `--compare-ckpt` with `--every 250` excludes
+only the first 250 steps from timing, not the physical gate. Each process
+runs ABBA BAAB, then repeat with swapped checkpoint arguments in a new
+cache. `model=B` denotes ordered, not necessarily execution arm B. The
+two checkpoints are `scaled-42` and `ordered-old-42`, both at 12 epochs,
+not the long-run or historical A100 model.
+
+| GPU | K5 mean ns/atom-step | Ordered mean | Worst peak meV/atom | Max sampled device use, bytes |
+|---|---:|---:|---:|---:|
+| RTX 4000 Ada | 139.19 | 140.26 | 0.006862 | 212,926,464 |
+| RTX A4000 | 192.36 | 194.05 | 0.006866 | 212,795,392 |
+
+All 32 windows include rebuilds, integration, per-step virial and
+thermodynamics. Each timed 9,750 graph launches and lasted at least 6.77 s.
+Device use includes context, sampled at synchronized report boundaries;
+not a peak allocation estimate. The first reporting script mistakenly
+tested a 1e−5 **cell** eV bound on repeated starts. Reprocessing the
+same trajectories in eV/atom gives maximum deviations below 1e−8, with
+identical initial KE. No change to the integrator or peak gate.
+
+[SY6 on 60 trained starts](sy6_60.csv): 15/15 40-atom STO starts pass
+and 30/30 on five additional systems pass. **0/15 Si12O4** starts pass.
+The worst peaks for control and tensor are 0.102 and 0.160 meV/atom,
+worse than SY4's 0.083 and 0.112. Five 4MN starts then one fresh force
+per step (10,021 forces total), physical endpoint KE+PE, original 1 fs
+and 0.02 meV/atom. Reject as a general replacement; this is not Verlet.
 
 ### Local compression versus a second interaction
 
