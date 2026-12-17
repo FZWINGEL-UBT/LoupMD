@@ -1,0 +1,52 @@
+{
+  "G_sha256": "f2cf0d1194cf9d3374ade023fe4165eacf3827223748984fc6191577c7490bf6",
+  "active": 1415717,
+  "boundary_sha256": "670bdbbcdec803feb0224dcb5407b76598813792a90c9aed0598e6ea41b82456",
+  "hard_counts": {
+    "benchmark_ids": 214722,
+    "certified_shapes": 6,
+    "forms": 271125,
+    "g_dynamic": 65536,
+    "g_forms": 1229554,
+    "g_parents": 1782743,
+    "g_shapes": 1930,
+    "g_stems": 29060,
+    "g_tags": 63306,
+    "mic": 166443,
+    "parents": 350366,
+    "protected_stems": 8290,
+    "protected_tags": 31114,
+    "stems": 254,
+    "trajectories": 39118,
+    "uids": 405802,
+    "unknown_shapes": 2089
+  },
+  "hard_sha256": "1c46e4d461551c860b9d6dc4546cf850ac9ff654ac635977144767be711e369b",
+  "keys_at_parent_cap": {
+    "1": 1409283,
+    "2": 2809167,
+    "3": 4192586,
+    "4": 5529836,
+    "5": 5804045,
+    "8": 6611816,
+    "10": 6882804
+  },
+  "parents_sha256": "08c9491470ab69450358a9b2d37519f32d7cfcaa89570a6e89045fd2566d97e2",
+  "parents_with_indexed_matches": 1409283,
+  "private_sha256": "db918d72da5c8d68ae03cea1cc1576e26d2112cbe4f484f2aec209edb15e25de",
+  "producer_sha256": "38ba4295c3de67426d71d5004e7fec2a3176c0c809191c03c337e3e40e25cc05",
+  "scope": "Metadata-only provisional seats before UID, composition, geometry, label or downstream checks.",
+  "script_sha256": "7faad1e5ce04f0879a01c304398ef77b9b54df3d34bcd265fa539b2779649402",
+  "seats_by_temperature": {
+    "300": 2115774,
+    "500": 2456154,
+    "1000": 2383062
+  },
+  "sidecars_sha256": "59f5874abc12a262073246bb4f13115971802bd788c56696544376a3116df0fb",
+  "source_members": 1408,
+  "waterfall": {
+    "authorized": 1415717,
+    "hard_formula": 191237,
+    "hard_parent": 26053
+  }
+}
