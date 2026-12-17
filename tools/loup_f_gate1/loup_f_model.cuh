@@ -956,24 +956,37 @@ __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
             y+=c.radial_mix(p,i,j,r*G1_N_BASIS1+b)*gate[b]*p[c.off.W_basis1+b*G1_NB+k];
         row[t]=y;
     } else {
-        // One block per unordered pair. An absent pair has no adjoint.
-        int r=t/G1_N_BASIS1,b=t%G1_N_BASIS1;
-        int w=c.off.W_basis1+b*G1_NB;
-        float h[G1_NB],dm=0;
-        bool used=false;
+        // One CTA owns the pair. Contract its 20 channels before touching
+        // W_basis1: per-channel atomics serialize on the same 128 addresses.
+        constexpr int R=EdgeS1B::RTOT, B=G1_N_BASIS1;
+        static_assert(B>=G1_NB && R>=G1_NB);
+        __shared__ float h[R][G1_NB], coeff[R][B], dg[R][B];
+        float dy=t<G1_PAIR_ROW ? row[t] : 0;
+        if(t<G1_PAIR_ROW) h[t/G1_NB][t%G1_NB]=dy;
+        if (!__syncthreads_or(dy!=0)) return;
+        int r=t/B,b=t%B;
+        float dm=0;
         #pragma unroll
-        for (int k=0;k<G1_NB;++k) {
-            h[k]=row[r*G1_NB+k];
-            used|=h[k]!=0;
-            dm+=h[k]*p[w+k];
+        for(int k=0;k<G1_NB;++k) dm+=h[r][k]*p[c.off.W_basis1+b*G1_NB+k];
+        float m=c.radial_mix(p,i,j,t),g=gate[b];
+        coeff[r][b]=m*g;
+        dg[r][b]=dm*m;
+        atomicAdd(grad+c.off.M_mix1+t,dm*g);
+        add_mix_gradient(c,p,grad,i,j,t,dm*g);
+        __syncthreads();
+        if (t<B*G1_NB) {
+            int k=t/B;
+            float dw=0;
+            #pragma unroll
+            for(int q=0;q<R;++q) dw+=h[q][k]*coeff[q][b];
+            atomicAdd(grad+c.off.W_basis1+b*G1_NB+k,dw);
         }
-        if (!used) return;
-        float m=c.radial_mix(p,i,j,t);
-        atomicAdd(grad+c.off.M_mix1+t,dm*gate[b]);
-        add_mix_gradient(c,p,grad,i,j,t,dm*gate[b]);
-        atomicAdd(grad+c.off.G_pair1+pid*G1_N_BASIS1+b,dm*m);
-        #pragma unroll
-        for (int k=0;k<G1_NB;++k) atomicAdd(grad+w+k,h[k]*(m*gate[b]));
+        if (t<B) {
+            float sum=0;
+            #pragma unroll
+            for(int q=0;q<R;++q) sum+=dg[q][b];
+            grad[c.off.G_pair1+pid*B+b]=sum;
+        }
     }
 }
 

@@ -1,0 +1,101 @@
+variant,kernel,windows,calls,us_per_update,median_us_per_call
+ordered,"k_g1_s1_edge_bwd<loup_f_g1::Dual<float>, true, false>",192,192,568.098671875,567.49
+ordered,"k_g1_s2_b2p_fwd_bwd<loup_f_g1::Dual<float>, 0>",192,192,312.63995833333337,313.47299999999996
+ordered,"k_g1_s1_edge_fwd<loup_f_g1::Dual<float>, true, false>",192,192,292.7720885416667,292.70550000000003
+ordered,"k_g1_s2_b2p_fwd_bwd<float, 0>",192,192,266.1546197916667,268.44849999999997
+ordered,"k_g1_site_dense<loup_f_g1::Dual<float>, true, 5, false, 0, false, false, false, 16>",192,192,206.81443229166666,207.48899999999998
+ordered,copy1,192,4032,171.19546875,1.472
+ordered,"k_g1_site_dense<float, true, 5, false, 0, false, false, false, 16>",192,192,168.10363541666666,170.2405
+ordered,"k_g1_site_features<loup_f_g1::Dual<float>, true, 5, false, 16>",192,192,130.671625,130.448
+ordered,"k_g1_s1_edge_fwd<float, true, false>",192,192,123.241265625,124.43299999999999
+ordered,"k_g1_s1_edge_bwd<float, true, false>",192,192,90.40499999999999,91.0245
+ordered,"k_g1_site_features<loup_f_g1::Dual<float>, false, 5, false, 16>",192,192,81.49963541666666,81.392
+ordered,"k_g1_site_features<float, true, 5, false, 16>",192,192,76.41259375,76.672
+ordered,lrsk_opt::k_soap_thin<false>,192,198,65.73055208333334,65.473
+ordered,"k_g1_site_features<float, false, 5, false, 16>",192,192,62.58708333333333,62.9925
+ordered,"lrsk_opt::k_soap_eig<float, false, false, true>",192,6,56.022703125,1554.118
+ordered,lrsk_opt::k_soap_a<float>,192,192,46.71932291666667,47.808
+ordered,"k_g1_site_packet<loup_f_g1::Dual<float>, true, 5, false, 16>",192,192,44.359828125,44.5125
+ordered,"k_g1_site_dense<loup_f_g1::Dual<float>, false, 5, false, 0, false, false, false, 16>",192,192,38.528109375,38.56
+ordered,lrsk_opt::k_soap_prep_params<float>,192,192,31.528453125,31.52
+ordered,"k_g1_site_packet<loup_f_g1::Dual<float>, false, 5, false, 16>",192,192,30.368932291666667,30.272
+ordered,"k_g1_site_dense<float, false, 5, false, 0, false, false, false, 16>",192,192,27.817921875,27.904
+ordered,"k_g1_site_dW1<0, 5, false, 16>",192,192,25.921739583333334,26.048
+ordered,"k_g1_site_packet<float, false, 5, false, 16>",192,192,23.618078125,23.776
+ordered,k_g1_loss_and_seeds<float>,192,192,22.95058333333333,23.008499999999998
+ordered,zero,192,2304,20.428760416666666,1.44
+ordered,lrsk_opt::k_grad_norm2<float>,192,192,17.044510416666668,17.024
+ordered,lrsk_opt::k_caut_adam_compact<float>,192,192,15.921109375,15.904
+ordered,"k_g1_site_packet<float, true, 5, false, 16>",192,192,11.124036458333334,11.168
+ordered,lrsk_opt::k_opt_prep<float>,192,192,11.01,11.04
+ordered,lrsk_opt::k_caut_adam_apply<float>,192,192,10.62375,10.624
+ordered,lrsk_opt::k_soap_thin<true>,192,198,6.9294062499999995,6.816
+ordered,lrsk_opt::k_soap_ap<float>,192,6,1.1418333333333333,36.576
+matrix,"k_g1_s1_edge_bwd<loup_f_g1::Dual<float>, true, true>",192,192,852.3681822916666,843.539
+matrix,k_g1_chemical_table<true>,192,192,700.8822343749999,678.338
+matrix,"k_g1_s2_b2p_fwd_bwd<loup_f_g1::Dual<float>, 0>",192,192,322.336,317.953
+matrix,"k_g1_s2_b2p_fwd_bwd<float, 0>",192,192,275.2536979166667,272.881
+matrix,"k_g1_s1_edge_fwd<loup_f_g1::Dual<float>, true, true>",192,192,230.99217187500003,226.09699999999998
+matrix,"k_g1_site_dense<loup_f_g1::Dual<float>, true, 5, false, 0, false, false, false, 16>",192,192,214.251984375,207.377
+matrix,"k_g1_site_dense<float, true, 5, false, 0, false, false, false, 16>",192,192,174.55851041666665,169.2485
+matrix,copy1,192,4032,170.94837500000003,1.472
+matrix,"k_g1_s1_edge_fwd<float, true, true>",192,192,151.47909895833334,152.5765
+matrix,"k_g1_site_features<loup_f_g1::Dual<float>, true, 5, false, 16>",192,192,134.83885416666666,131.12
+matrix,lrsk_opt::k_soap_thin<false>,192,198,87.50481770833333,84.545
+matrix,"k_g1_site_features<loup_f_g1::Dual<float>, false, 5, false, 16>",192,192,83.320515625,81.152
+matrix,"k_g1_s1_edge_bwd<float, true, true>",192,192,81.80761458333333,80.57650000000001
+matrix,"k_g1_site_features<float, true, 5, false, 16>",192,192,78.76880729166668,76.9285
+matrix,"lrsk_opt::k_soap_eig<float, false, false, true>",192,6,65.18140625,1743.478
+matrix,"k_g1_site_features<float, false, 5, false, 16>",192,192,65.05441666666667,63.264
+matrix,k_g1_chemical_table<false>,192,192,62.22858333333334,59.521
+matrix,lrsk_opt::k_soap_a<float>,192,192,48.168,47.744
+matrix,"k_g1_site_packet<loup_f_g1::Dual<float>, true, 5, false, 16>",192,192,45.47672395833334,44.8005
+matrix,"k_g1_site_dense<loup_f_g1::Dual<float>, false, 5, false, 0, false, false, false, 16>",192,192,39.93811458333334,38.464
+matrix,lrsk_opt::k_soap_prep_params<float>,192,192,33.43577083333333,32.896
+matrix,"k_g1_site_packet<loup_f_g1::Dual<float>, false, 5, false, 16>",192,192,31.039973958333334,30.2885
+matrix,"k_g1_site_dense<float, false, 5, false, 0, false, false, false, 16>",192,192,29.078078125,28.096
+matrix,"k_g1_site_dW1<0, 5, false, 16>",192,192,26.896604166666666,26.08
+matrix,zero,192,2496,25.091145833333332,1.472
+matrix,"k_g1_site_packet<float, false, 5, false, 16>",192,192,24.17191145833333,23.648
+matrix,k_g1_loss_and_seeds<float>,192,192,23.142770833333334,22.432
+matrix,lrsk_opt::k_grad_norm2<float>,192,192,21.538296875,20.72
+matrix,lrsk_opt::k_caut_adam_compact<float>,192,192,15.925041666666667,15.68
+matrix,"k_g1_site_packet<float, true, 5, false, 16>",192,192,11.485057291666665,11.168
+matrix,lrsk_opt::k_opt_prep<float>,192,192,11.159223958333333,10.72
+matrix,lrsk_opt::k_caut_adam_apply<float>,192,192,10.663703125,10.336
+matrix,lrsk_opt::k_soap_thin<true>,192,198,7.000682291666666,6.72
+matrix,lrsk_opt::k_soap_ap<float>,192,6,1.1621666666666666,36.336
+matrix_cta,"k_g1_s1_edge_bwd<loup_f_g1::Dual<float>, true, true>",192,192,821.6300312499999,821.4259999999999
+matrix_cta,"k_g1_s2_b2p_fwd_bwd<loup_f_g1::Dual<float>, 0>",192,192,308.1160052083333,308.273
+matrix_cta,"k_g1_s2_b2p_fwd_bwd<float, 0>",192,192,264.35536458333337,267.825
+matrix_cta,"k_g1_s1_edge_fwd<loup_f_g1::Dual<float>, true, true>",192,192,221.90019270833332,221.793
+matrix_cta,"k_g1_site_dense<loup_f_g1::Dual<float>, true, 5, false, 0, false, false, false, 16>",192,192,204.39760416666664,205.10500000000002
+matrix_cta,copy1,192,4032,177.7448125,1.536
+matrix_cta,"k_g1_site_dense<float, true, 5, false, 0, false, false, false, 16>",192,192,166.36484375,168.3045
+matrix_cta,"k_g1_s1_edge_fwd<float, true, true>",192,192,147.47509895833335,149.312
+matrix_cta,"k_g1_site_features<loup_f_g1::Dual<float>, true, 5, false, 16>",192,192,129.76477604166666,129.5525
+matrix_cta,lrsk_opt::k_soap_thin<false>,192,198,84.76219270833333,84.32
+matrix_cta,"k_g1_site_features<loup_f_g1::Dual<float>, false, 5, false, 16>",192,192,79.62505208333333,79.456
+matrix_cta,"k_g1_s1_edge_bwd<float, true, true>",192,192,78.332671875,78.4965
+matrix_cta,"k_g1_site_features<float, true, 5, false, 16>",192,192,75.88305729166667,76.192
+matrix_cta,"lrsk_opt::k_soap_eig<float, false, false, true>",192,6,63.09167708333333,1813.7655
+matrix_cta,"k_g1_site_features<float, false, 5, false, 16>",192,192,61.777171875,62.016
+matrix_cta,k_g1_chemical_table<false>,192,192,59.3926875,59.424
+matrix_cta,lrsk_opt::k_soap_a<float>,192,192,46.31459375,47.392
+matrix_cta,"k_g1_site_packet<loup_f_g1::Dual<float>, true, 5, false, 16>",192,192,43.84146354166666,43.8245
+matrix_cta,"k_g1_site_dense<loup_f_g1::Dual<float>, false, 5, false, 0, false, false, false, 16>",192,192,38.136463541666664,38.1605
+matrix_cta,lrsk_opt::k_soap_prep_params<float>,192,192,32.78490625,32.768
+matrix_cta,k_g1_chemical_table<true>,192,192,30.327942708333335,30.3845
+matrix_cta,"k_g1_site_packet<loup_f_g1::Dual<float>, false, 5, false, 16>",192,192,29.89707291666667,29.856
+matrix_cta,"k_g1_site_dense<float, false, 5, false, 0, false, false, false, 16>",192,192,27.784614583333333,27.887999999999998
+matrix_cta,"k_g1_site_dW1<0, 5, false, 16>",192,192,25.629875,25.632
+matrix_cta,zero,192,2496,24.394161458333333,1.44
+matrix_cta,"k_g1_site_packet<float, false, 5, false, 16>",192,192,23.195567708333332,23.328
+matrix_cta,k_g1_loss_and_seeds<float>,192,192,22.148703125,22.192
+matrix_cta,lrsk_opt::k_grad_norm2<float>,192,192,20.5401875,20.544
+matrix_cta,lrsk_opt::k_caut_adam_compact<float>,192,192,15.438208333333334,15.456
+matrix_cta,"k_g1_site_packet<float, true, 5, false, 16>",192,192,10.974052083333333,11.04
+matrix_cta,lrsk_opt::k_opt_prep<float>,192,192,10.620895833333334,10.624
+matrix_cta,lrsk_opt::k_caut_adam_apply<float>,192,192,10.243041666666667,10.24
+matrix_cta,lrsk_opt::k_soap_thin<true>,192,198,6.823864583333333,6.6884999999999994
+matrix_cta,lrsk_opt::k_soap_ap<float>,192,6,1.121171875,35.824
