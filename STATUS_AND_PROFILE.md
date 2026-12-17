@@ -2,6 +2,14 @@
 
 ## Loup-F2 screen, 17 December 2026
 
+**V14 epoch 100**, [mirrored 5k STO on Ada](docs/loup_f/PRETRAINING_LONG.md#whole-step-cost-and-second-stage-chemistry-after-v14):
+141.97 vs 140.67 ns/atom-step for trained K5 Verlet, 141.01 vs 139.88 SY4
+on another board. SY4 passes 6/6 STO-40 starts but fails all six distorted
+Si₁₂O₄ starts. V16 P14 element shifts are below the accuracy screen.
+[PhononDB](docs/loup_f/STABILITY_RESULTS.md#training-on-opposite-displacements-not-equilibrium-assumptions)
+paired adaptation improves response on unseen formulas but costs low-force
+accuracy. Not production qualified.
+
 **Same-process update:** [Ada](docs/loup_f/ordered_ada_abba.csv) and
 [A4000](docs/loup_f/ordered_ampere_abba.csv), eight 10 ps starts per
 model and device, both load orders. Ordered vs K5 costs +0.77% / +0.88%

@@ -42,6 +42,91 @@ a Verlet peak by further reducing frequencies would move the model in the
 wrong direction. Preserve the 1 fs gate and test independent DFT force
 *differences* with their own functional head.
 
+## Training on opposite displacements, not equilibrium assumptions
+
+Atsushi Togo's [2018-04-17 PhononDB snapshot](https://github.com/WMD-group/phononDB/tree/b5fa78d25c2d983d8fdfaf4ce063d713a529bfc2),
+CC BY 4.0, PBEsol. [Lock one parent and antipodal pair per formula](../../tools/loup_f_gate1/phonondb_pairs.py)
+before reading forces. Exclude the NIMS and MD chemistries, evaluation
+identities and anonymous counts of the 28 purged prototypes. No synthesized
+zero forces, no energies and no teacher. The extra PBEsol head has **no
+absolute energy calibration**. Do not rank phases with it.
+
+6,977 TRAIN and 256 DEV formulas. DEV has 512 frames and 27,193 paired sites.
+[Exposure](curvature_exposure.csv): 164 parents and 202 formulas occurred
+in bp100 pretraining, 15 and 33 in [65,536 replay frames](../../tools/loup_f_gate1/phonondb_replay.py).
+54 formulas are unseen by either source, **not** a prototype-disjoint test.
+No corresponding exposure guarantee for releases. No independent lock opened.
+
+[Score](../../tools/loup_f_gate1/score_curvature.py) the finite-displacement
+response `−(F+ − F−)/0.02 Å` relative to DFT over all sites and axes.
+This is one directional column per crystal, not a full Hessian. Report
+RMSE in eV/Å², slope through zero, and longitudinal stiffness at the
+displaced atom. Intervals use 4,000 paired formula draws. Pin the XYZ
+and index, confirm both sites and all DFT labels before scoring. The
+first named model defines the comparison. [Ten CPU release calculators](curvature_external.csv)
+on identical frames: OAM-M 0.0882, DPA4C Plus 0.0983, DPA4 Mini 0.0534,
+GRACE-3L 0.0484. These are not speeds or matched training budgets.
+
+Start each trial from V14 epoch 100 EMA, seed 42. Same active architecture
+and `--init-head pbesol=matpes`, ordinary MatPES then OMat24 then PBEsol
+TRAIN pairs. Four epochs, batch 96, SOAP refresh 32, EMA 0.98, 12-site
+denominator, E/F/S 1/20/100, all trainable. Use final EMA, never the best
+absolute validation epoch. Per fit: 317,960 frame slots, 9,194,740 atoms,
+151,978,696 / 286,679,408 directed edges, 3,316 updates. `control` masks
+the pair loss but keeps the slots, shuffles, normalization and update count.
+
+For the force residuals of the two signs, let `d=(e+ − e−)/2` and
+`m=(e+ + e−)/2`. Minimize the specified weights on `d²` and `m²`.
+The original panel columns are the **old heads**, not PBEsol.
+
+| LR 0.0001 → 0.00001 | d² | m² | PBEsol F meV/Å | Response | Slope | General / rare / low meV/Å |
+|---|---:|---:|---:|---:|---:|---:|
+| Starting MatPES | — | — | 147.44 | 0.2407 | 0.865 | 230.01 / 387.24 / 166.41 |
+| Replay control | 0 | 0 | 151.69 | 0.2297 | 0.874 | 230.95 / 390.73 / 168.24 |
+| Absolute | 20 | 20 | 73.76 | 0.5041 | 0.658 | 244.25 / 404.48 / 151.20 |
+| Weak absolute | .02 | .02 | 106.83 | 0.2550 | 0.851 | 230.83 / 390.80 / 167.06 |
+| Difference | 20 | 0 | 172.72 | 0.1393 | 0.992 | 230.95 / 390.75 / 169.19 |
+| Mixed | 20 | .02 | 111.19 | 0.1705 | 0.927 | 230.85 / 390.76 / 169.11 |
+
+[Responses](response42_curvature.csv) · [errors](response42_force.csv)
+· [paired changes from prior](response42_paired.csv) · [work](response42_curves.csv)
+· [checks](response42_selection.csv) · [spectra](response42_phonon.csv).
+Use `--paired-forces pbesol=delta --head-weight pbesol=20 --pair-center-weight .001`
+for mixed. `masked/weak/mixed` refit E0 on replay. `preserve/fixweak/fixed`
+repeat those three with `--keep-replay-e0`: the old initial validation
+energies improve 142.77/85.60 → 131.54/81.52 meV/atom without changing
+forces, but this does not remove replay regression. Compared with replay
+alone, mixed improves OMat-head SiO₂ frequency RMSE 0.872 → 0.599 THz
+and STO 1.024 → 0.989, but Si worsens 0.957 → 0.990. All three unstable
+STO modes are still missed. Strong absolute fitting more than doubles
+response error; **lower force error alone is not evidence for better phonons**.
+
+**Quarter learning rate, retained E0** (`slow`): same schedule and work.
+[Response](slow42_curvature.csv) · [errors](slow42_force.csv) · [intervals](slow42_paired.csv)
+· [curves](slow42_curves.csv) · [checks](slow42_selection.csv). Initializing
+PBEsol from **OMat24** instead trades off accuracy: mixed response 0.1925
+→ 0.1632, absolute forces 117.44 → 124.52. Its own replay control already
+gets 0.1794. [Crossed init](crossinit42_curvature.csv) · [forces](crossinit42_force.csv)
+· [paired](crossinit42_paired.csv) · [work](crossinit42_curves.csv) · [gates](crossinit42_selection.csv).
+
+**Three independent adaptation shuffles**, identical pretraining parent,
+MatPES initialization, quarter LR 0.000025 → 0.0000025. Pool squared
+errors across seeds 42–44, not predictions. Mixed vs the masked replay
+control brings PBEsol F 149.37 → 117.46 and response 0.23087 → 0.19191
+[−0.05382,−0.02413]. On the 54 unseen formulas 0.30181 → 0.23943
+[−0.09319,−0.02933]. OMat-head response 0.17957 → 0.16437
+[−0.02240,−0.00862]. Not a general accuracy win: 230.02 → 229.99 general,
+387.84 → 387.93 rare, 166.76 → 167.42 low [+0.1,+1.3]. Both pass 3/3
+large and **0/9** small STO Verlet starts. No production promotion.
+
+[Single-fit exposure slices](response42_fresh.csv) · [three-shuffle contrasts](response3_response.csv)
+· [directional scores](response3_curvature.csv) · [NIMS](response3_phonon.csv)
+· [force panels](response3_force.csv) · [paired](response3_paired.csv)
+· [work](response3_curves.csv) · [checks](response3_selection.csv).
+`exclude=all` in the contrast table denotes the entire development panel;
+`replay` and `bp100` omit both seen parents and seen formulas. Intervals
+condition on these fits, not uncertainty over independent parent training.
+
 ## Does smoothing the learned shells rescue 1 fs? No (17 Dec 2026)
 
 Matched seed 42, original distribution, 12 epochs, ordered chemical matrix, P14, 12-site weighting. Change only `--cutoff-order 2` → `4`. Motivated by the smoothness diagnostics of [Fu et al.](https://arxiv.org/abs/2502.12147); this is a different envelope. C4 on **learned shells** is not a claim that the ZBL switch or the whole PES is C4. Changing the envelope also changes its shape. Use new fits, not a basis swap in an old checkpoint.

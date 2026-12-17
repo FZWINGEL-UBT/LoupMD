@@ -48,6 +48,9 @@ Conventions:
 | [lf-ordered](#lf-ordered) | Ordered center/sender chemistry | `--ordered 1` | S1-B | Experimental | F2 | General −1.1% pooled, Ada cost +0.77% | [Matched screen](docs/loup_f/ordered3_paired.csv) |
 | [lf-sites](#lf-sites) | Equal force-component influence | `--force-sites 12` | Ordered P14 | Retain in screens | F2 | Low RMSE −6.6%, general flat | [Matched screen](docs/loup_f/sites3_paired.csv) |
 | [lf-sy6](#lf-sy6) | Six-step symmetric integrator | `--integrator sy6` | NVE | Rejected for deployment | F2 | 0/15 Si12O4 passes | [Trained starts](docs/loup_f/sy6_60.csv) |
+| [lf-matrix](#lf-matrix) | Pair-conditioned radial shapes | `--chemical-mix 1` | S1-B | Retain in screens | F2 | V14 final 141.97 vs K5 140.67 ns on Ada | [Mirrored comparison](docs/loup_f/matrix100_ada_verlet.csv) |
+| [lf-shapes](#lf-shapes) | Element offsets on reciprocal filters | `--chemical-mix 2` | P14 | Below accuracy screen | F2 | General −0.30 meV/Å, MatPES stress worse | [Intervals](docs/loup_f/shape42_paired.csv) |
+| [lf-response](#lf-response) | PBEsol paired-force transfer | `--paired-forces` | V14 | Experimental | F2 | Response error −17%, no general win | [Development](docs/loup_f/response3_response.csv) |
 
 ### Interaction-1 radial spline forward (`spline_forward_inter1`)
 
@@ -1024,6 +1027,15 @@ Do not retry these unless the stated condition changes.
 Each entry has the same fields. Unless stated, the system is OMAT-0 medium on the specialised path.
 
 ### Loup-F 2, native development screens
+
+<a id="lf-response"></a>
+#### lf-response: force contrasts plus a weak mean term
+- 17 Dec 2026, `86a99ce95`, `989e2ed68`. Three shuffles of matched replay at quarter LR, same V14 parent. PBEsol displacement-response error 0.231 → 0.192 eV/Å², 0.302 → 0.239 on 54 new formulas; low MatPES 166.76 → 167.42. No general/rare gain or small STO Verlet pass.
+- Strong absolute supervision instead makes the PES too soft. [Controls, coverage and spectra](docs/loup_f/STABILITY_RESULTS.md#training-on-opposite-displacements-not-equilibrium-assumptions).
+
+<a id="lf-shapes"></a>
+#### lf-shapes: element-dependent shifts in four P14 filters
+- 17 Dec 2026, `4244874aa`. A4000, 12 epochs, all three difference intervals include zero. Do not scale. [Matched comparison and long V14 Ada clocks](docs/loup_f/PRETRAINING_LONG.md#whole-step-cost-and-second-stage-chemistry-after-v14).
 
 17 Dec 2026 — [100 epochs, fresh bp100](docs/loup_f/PRETRAINING_LONG.md): matched A4000 seed 42 ordered → V14 matrix 239.71/408.26/176.72 → 230.01/387.24/166.41 meV/Å. 1,121.70/1,135.44 train seconds; not an MD timing. No promotion: matrix 0/3 small-cell Verlet, N-only validation outlier worsens to 4.47 eV/Å; [spectra](docs/loup_f/STABILITY_RESULTS.md) too soft on Si and silica. Fourfold MatPES emphasis improves low by 10.24 but costs 10.31/13.30 general/rare at 12 epochs.
 

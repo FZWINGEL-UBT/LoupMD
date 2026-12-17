@@ -62,6 +62,40 @@ this recipe. Different GPUs; do not compare elapsed time.
 [Errors](emphasis42_force.csv) · [intervals](emphasis42_paired.csv) ·
 [work](emphasis42_curves.csv) · [checks](emphasis42_selection.csv).
 
+### Whole-step cost and second-stage chemistry after V14
+
+[Verlet](matrix100_ada_verlet.csv) and [SY4](matrix100_ada_sy4.csv),
+5,000-atom STO, MatPES, 300 K initial, 1 fs, 0.5 Å skin, 10 ps, velocity
+seed 42. Trained `scaled-42` K5 vs the **final** V14 epoch 100. Same-process
+ABBA BAAB, then swapped checkpoint order with a new cache, excluding the
+first 250 steps of each run from timing but not from the gate. Counts
+include integration, forces, virials, thermodynamics and list maintenance.
+
+| RTX 4000 Ada | K5 ns/atom-step | V14 ns/atom-step | V14 worst peak meV/atom | Sampled device bytes, both |
+|---|---:|---:|---:|---:|
+| Verlet | 140.665 | 141.968 | 0.005286 | 212,926,464 |
+| SY4 | 139.878 | 141.014 | 0.000115 | 215,023,616 |
+
+Different boards between rows. Eight repeated windows per model, not eight
+independent initial conditions or a method speed comparison. Memory includes
+context. Neither result is A100 evidence.
+
+[Final](matrix100_final_nve.csv) and [validation-selected](matrix100_nve.csv)
+starts instead use velocities 42–47. All four fits/selections pass SY4 on
+40-atom STO (24/24) and fail SY4 on distorted Si₁₂O₄ (0/24). V14 final
+worst 0.001523 and 0.136323 meV/atom respectively. On the latter cell
+MA4 and 4MN both pass 24/24 at 40,001 and 50,001 force calls, vs 10,013
+for SY4. The integration result does not validate the hot disordered phase.
+
+**V16**: do independent element shifts on the four reciprocal P14 radial
+filters help after fitting V14? Change only `--chemical-mix 1` → `2`,
+seed 42, bp100 random continuation pool, fresh 12-epoch fits at the same
+49,152 updates. General 243.02 → 242.72 [−1.8,+1.3], rare 404.61 → 402.26
+[−8.5,+3.6], low 181.19 → 180.02 [−6.5,+3.5]. No ≥1% win; 0/3 small
+Verlet starts each. MatPES panel stress RMSE worsens 9.874 → 13.032
+meV/Å³. Don't scale. [Errors](shape42_force.csv) · [intervals](shape42_paired.csv)
+· [curves](shape42_curves.csv) · [selection and checks](shape42_selection.csv).
+
 ### Chemical mixing matrix, V14
 
 Does element identity need to change the **shape**, not just the amplitude,

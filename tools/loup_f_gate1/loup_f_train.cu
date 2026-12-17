@@ -1112,6 +1112,8 @@ struct TrainOpts {
     double force_huber = 0;
     std::string paired_head;
     bool paired_delta = false;
+    bool paired_control = false;
+    bool keep_replay_e0 = false;
     double center_weight = 0;
     double pressure_huber = 0;
     uint64_t seed = 42;
@@ -1169,7 +1171,8 @@ static void print_usage(FILE* out) {
         "  --skip-train-eval                Report loss and validation per head without rescoring TRAIN (needs --valid-head)\n"
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
         "  --force-sites N   Fixed force denominator 3*N instead of 3*n_atoms (0: per frame)\n"
-        "  --paired-forces NAME=delta|absolute   Keep displacement pairs together on this TRAIN head; even batch\n"
+        "  --paired-forces NAME=delta|absolute|control   Group displacement pairs on one TRAIN head; even batch\n"
+        "  --keep-replay-e0  With --init-trunk, keep energy offsets on unchanged heads, not clones\n"
         "  --pair-center-weight C   Retain 0..1 of the pair-mean squared error in delta mode (default 0)\n"
         "  --force-huber X   Site vector pseudo-Huber scale in eV/A RMS (0: squared error)\n"
         "  --pressure-huber X   Hydrostatic pseudo-Huber scale in eV/A^3 (0: squared error)\n"
@@ -1327,8 +1330,14 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--paired-forces") {
             std::string mode;
             if (!mark("paired-forces") || !take_named(opt.paired_head, mode)) return false;
-            if (mode!="delta" && mode!="absolute") return fail("--paired-forces requires NAME=delta or NAME=absolute");
+            if (mode!="delta" && mode!="absolute" && mode!="control")
+                return fail("--paired-forces requires NAME=delta, NAME=absolute or NAME=control");
             opt.paired_delta = mode=="delta";
+            opt.paired_control = mode=="control";
+        }
+        else if (a == "--keep-replay-e0") {
+            if (!mark("keep-replay-e0")) return false;
+            opt.keep_replay_e0 = true;
         }
         else if (a == "--pair-center-weight") {
             if (!mark("pair-center-weight") || !take_double(opt.center_weight)) return false;
@@ -1369,6 +1378,10 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (opt.smoke && (!opt.train_heads.empty() || !opt.valid_heads.empty() || !opt.test_heads.empty()))
         return fail("--smoke uses synthetic data only; --train-head/--valid-head/--test-head are not allowed with --smoke");
     if (has("load-ckpt") && has("init-trunk")) return fail("--load-ckpt and --init-trunk are mutually exclusive");
+    if (opt.keep_replay_e0 && opt.init_trunk.empty())
+        return fail("--keep-replay-e0 requires --init-trunk");
+    if (opt.paired_control && opt.init_trunk.empty())
+        return fail("--paired-forces control requires --init-trunk to keep normalization fixed");
     if (!opt.init_head_map.empty() && opt.init_trunk.empty())
         return fail("--init-head requires --init-trunk (explicit dst=src head cloning only applies to a trunk transfer)");
     auto path_clash = [&](const std::string& x, const std::string& y) -> bool {
@@ -2065,6 +2078,8 @@ static bool run_gate1_selftests_impl() {
         const std::string ckpt_path = "gate1_selftest_src.loupf";
         Vocab srcv = make_src_vocab();
         Vocab dstv = make_dst_vocab();
+        srcv.e0[0]=-5.1;
+        srcv.e0[1]=-7.7;
         {
             auto c = make_cfg(0);
             c.s1_regime = 1;
@@ -2237,6 +2252,12 @@ static bool run_gate1_selftests_impl() {
             report("transfer: chi by Z copied", chi_ok);
             report("transfer: W1 trunk copied", w1_ok);
             report("transfer: W_tail copied", tail_ok);
+            report("transfer: default reference fit retained", tok && dst.vocab.e0==dstv.e0);
+            LoupFModel<Real> replay;
+            replay.init(make_cfg(1),dstv,99ULL);
+            report("transfer: only same-name replay keeps reference by Z",
+                   replay.init_trunk_from_ckpt(ckpt_path,cmap,true,&terr,nullptr,true) &&
+                   replay.vocab.e0==std::vector<double>({0,0,-7.7,-5.1}));
 
             // Freeze-S1 identity + new-head/S2/expert live updates on dft frames only
             std::vector<Frame> frs = make_frames(dstv);
@@ -2661,13 +2682,14 @@ int main(int argc, char** argv) {
                     return 1;
                 }
             }
-            if (!model.init_trunk_from_ckpt(opt.init_trunk, opt.init_head_map, true, &err, &inherited_bank)) {
+            if (!model.init_trunk_from_ckpt(opt.init_trunk, opt.init_head_map, true, &err, &inherited_bank,
+                                            opt.keep_replay_e0)) {
                 std::fprintf(stderr, "error: --init-trunk transfer failed: %s\n", err.c_str());
                 return 1;
             }
             // init_trunk_from_ckpt has copied source mu1/istd1/scale + shared-species
             // weights (by Z) + named heads (by name / explicit --init-head clone).
-            // Target e0 (fitted above, stored in model.vocab) is untouched by transfer.
+            if (opt.keep_replay_e0) std::puts("[Init-Trunk] retaining non-cloned same-name head references");
         } else {
             model.fit_standardization_frames(train_frames, 32);
         }
@@ -2735,11 +2757,28 @@ int main(int argc, char** argv) {
         std::puts("");
     }
     if (!opt.paired_head.empty()) {
+        if (opt.paired_control) {
+            // Preserve batch boundaries and SOAP updates, including the last
+            // partial batch. Do not mask evaluation, change E0 or refit scales.
+            if (paired.singles.empty()) {
+                std::fprintf(stderr,"error: --paired-forces control requires ordinary replay frames\n");
+                return 1;
+            }
+            for (int start : paired.pairs) for (int i=start; i<=start+1; ++i) {
+                Frame& f=train_frames[i];
+                if (f.has_E || f.has_S) {
+                    std::fprintf(stderr,"error: --paired-forces control requires force-only paired data\n");
+                    return 1;
+                }
+                f.weight=0;
+            }
+        }
         if (opt.paired_delta) model.delta_head=paired.head;
         model.center_weight=TrainReal(opt.center_weight);
+        const char* mode=opt.paired_control?"control":(opt.paired_delta?"delta":"absolute");
         std::printf("[Pairs] head=%s mode=%s pairs=%zu separation_A=%.9g ordinary=%zu center_weight=%.9g\n",
-                    opt.paired_head.c_str(),opt.paired_delta?"delta":"absolute",
-                    paired.pairs.size(),paired.distance,paired.singles.size(),opt.paired_delta ? opt.center_weight : 1.);
+                    opt.paired_head.c_str(),mode,paired.pairs.size(),paired.distance,paired.singles.size(),
+                    opt.paired_control ? 0. : (opt.paired_delta ? opt.center_weight : 1.));
     }
     const bool have_valid = !valid_frames.empty();
     PerHeadEval ev0;

@@ -3955,7 +3955,8 @@ public:
         const std::map<std::string, std::string>& init_head_map = {},
         bool use_ema = true,
         std::string* err_out = nullptr,
-        bool* inherited_bank = nullptr)
+        bool* inherited_bank = nullptr,
+        bool keep_replay_e0 = false)
     {
         auto fail = [&](const std::string& m) -> bool { if (err_out) *err_out = m; return false; };
         CkptData ck;
@@ -4001,6 +4002,17 @@ public:
         for (const auto& kv : init_head_map) {
             if (src_head_idx.find(kv.second) == src_head_idx.end())
                 return fail("init_trunk: --init-head parent '" + kv.second + "' not found in " + path);
+        }
+
+        if (keep_replay_e0) {
+            if (refit_core || ck.vocab.e0.size()!=size_t(sc.S)*sc.n_heads)
+                return fail("init_trunk: --keep-replay-e0 requires unchanged core and source references");
+            for (int sd=0;sd<cfg.S;++sd)
+                if (z2s[cfg.sp_z[sd]] < 0)
+                    return fail("init_trunk: --keep-replay-e0 requires all target species in source");
+            if (std::none_of(vocab.head_names.begin(), vocab.head_names.end(), [&](const std::string& name){
+                    return src_head_idx.count(name) && !init_head_map.count(name); }))
+                return fail("init_trunk: --keep-replay-e0 requires a same-name, non-cloned head");
         }
 
         // Check Stage-2 compatibility if both enable Stage-2
@@ -4112,6 +4124,9 @@ public:
             for (int sd = 0; sd < cfg.S; ++sd) {
                 int ss = z2s[cfg.sp_z[sd]];
                 if (ss < 0) continue;
+                // A new method may borrow network weights, never its parent's energy gauge.
+                if (keep_replay_e0 && it_ov==init_head_map.end())
+                    vocab.e0[hd*cfg.S + sd]=ck.vocab.e0[hs*sc.S + ss];
                 cpy_blk(cfg.off.u_head + (hd*cfg.S + sd)*cfg.H1, sc.off.u_head + (hs*sc.S + ss)*sc.H1, cfg.H1);
                 if (sc.ordered==2) cpy_blk(cfg.sender_offset(sd,hd),sc.sender_offset(ss,hs),cfg.RTOT);
             }

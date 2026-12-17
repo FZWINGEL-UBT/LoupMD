@@ -249,6 +249,11 @@ one site, even batch size, full epochs and no bank calibration. Other
 TRAIN heads use ordinary forces. Energy and stress terms are unchanged;
 validation and checkpoint selection still use **absolute** forces.
 
+`pbesol=control` keeps the same batch slots but gives the paired TRAIN
+frames zero loss. Use it with `--init-trunk`, force-only pairs and at
+least one ordinary TRAIN frame. This isolates what replay alone changes;
+it does not mask validation. Count these slots as work, not supervision.
+
 `--pair-center-weight C` (delta mode only) additionally retains a fraction
 `C` of the squared mean residual `((error_at_plus + error_at_minus)/2)²`.
 Zero isolates curvature; one restores the ordinary quadratic loss. If
@@ -359,8 +364,12 @@ Transfer semantics (`init_trunk_from_ckpt`, LOUPFV3–V7):
   (covered by `--selftest` with swapped head *and* species order).
 - Source `mu1/istd1` standardization and output `scale` are copied, so the shared-species residual is
   preserved even when the new labels have a different scale. `--scale` with `--init-trunk` is
-  therefore rejected. Per-head `e0` is **separately fitted** on the target train frames
-  (including the new DFT head) and is not overwritten by the transfer.
+  therefore rejected. By default per-head `e0` is fitted on target TRAIN.
+  With `--keep-replay-e0` the original reference energies are retained
+  by atomic number on same-name, non-cloned heads only. Use this only
+  when replaying the same energy convention. Requires a matching head,
+  unchanged core and no new species. New and explicitly cloned heads
+  always use the target fit.
 - Compatible Stage-2 (`theta_tm`, emitters, switch), collective (`chi/W_coll/G_coll`) and pair
   tail (`W_tail`) transfer when both sides enable them with matching geometry; mismatches reject.
 - `--freeze-s1 1`: Stage-1 trunk blocks (radial/basis/mix/gates, `ez`, projections, `W1`, `b1`)
