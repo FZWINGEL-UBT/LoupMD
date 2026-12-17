@@ -686,6 +686,24 @@ inline void precompute_frame_zbl(Frame& f, const ZblTable& core) {
     }
 }
 
+// Local-only fits need the longer list solely for the core, e.g. Cs-Cs
+// reaches 4.392 A at a learned cutoff of 4.2 A. Never upload that list.
+inline void prepare_frame(Frame& f, double rc1, double rc2, double tail, bool packet, const ZblTable& core) {
+    if (packet || tail > 0) {
+        build_frame_neighbors(f,rc1,rc2,tail);
+    } else {
+        const bool longer = core.mode && rc2 > rc1 &&
+            std::any_of(f.sp.begin(),f.sp.end(),[&](int a){ return core(a,a).rs > rc1; });
+        if (longer) build_frame_neighbors(f,rc1,rc2,0);
+        else {
+            f.csr2 = {};
+            build_frame_csr(f,rc1,f.csr1);
+        }
+    }
+    precompute_frame_zbl(f,core);
+    if (!packet) f.csr2 = {};
+}
+
 // ---- Exact FP64 Dense Symmetric Linear Solver (Gaussian elimination w/ partial pivoting) ----
 inline bool solve_linear_f64(int n, std::vector<double> A, std::vector<double> b, std::vector<double>& x) {
     x.assign(n, 0.0);

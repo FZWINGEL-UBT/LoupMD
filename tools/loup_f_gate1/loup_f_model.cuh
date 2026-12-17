@@ -159,6 +159,17 @@ struct LoupFConfig {
     // Modes 6/7 reuse the V9 tag, not the pair model's parameter layout.
     // Recompute the offsets from the mode before interpreting any payload.
     alignas(double) int message_pass = 0;
+    // V10 refines the projected vector and quadrupole of four channels at
+    // each center. Keep the V9 prefix byte-identical for old checkpoints.
+    alignas(double) int refine = 0;
+    bool valid_refine() const {
+        return refine == 1 && s1_kind == 1 && s1_regime == 1 && k2 >= 4 && k2 <= 6 &&
+               ((p_dim == 0 && sw_mode == SW_NONE) ||
+                (p_dim == 14 && (sw_mode == SW_PROD || sw_mode == SW_ARITH))) &&
+               !message_pass && !pair_context && !extra_gaunt && !private_width && !overlap_bank &&
+               !coll_on && !tail_k;
+    }
+    __host__ __device__ int refine_offset(int sp) const { return off.total-8*(S-sp); }
     bool radial_bank() const { return message_pass==6 || message_pass==7; }
     int filters2() const { return radial_bank() ? 12 : 4; }
     int message_stride() const { return radial_bank() ? (message_pass==7 ? 12 : 0) : (message_pass ? 8 : 0); }
@@ -189,12 +200,13 @@ struct LoupFConfig {
         return (shared + sp*private_width)*D_in1 + k*private_width + (h-shared);
     }
     const char* checkpoint_magic() const {
-        return message_pass ? "LOUPFV9" : pair_context ? "LOUPFV8" :
+        return refine ? "LOUPFV10" : message_pass ? "LOUPFV9" : pair_context ? "LOUPFV8" :
                extra_gaunt ? "LOUPFV7" : overlap_bank ? "LOUPFV6" : private_width ? "LOUPFV5" :
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version == 9 ? sizeof(LoupFConfig) : version == 8 ? offsetof(LoupFConfig,message_pass) :
+        return version == 10 ? sizeof(LoupFConfig) : version == 9 ? offsetof(LoupFConfig,refine) :
+               version == 8 ? offsetof(LoupFConfig,message_pass) :
                version == 7 ? offsetof(LoupFConfig,pair_context) :
                version == 6 ? offsetof(LoupFConfig,extra_gaunt) :
                version == 5 ? offsetof(LoupFConfig,overlap_bank) : offsetof(LoupFConfig,private_width);
@@ -290,6 +302,7 @@ struct LoupFConfig {
         }
         if (tail_k > 0) off.W_tail = alloc(n_pairs * tail_k);
         if (message_size()) alloc(message_size());
+        if (refine) alloc(8*S);
         off.total = cur;
 
         for (int k = 0; k < G1_MAX_IN1; ++k) { mu1[k] = 0.0; istd1[k] = 1.0; }
@@ -1167,6 +1180,10 @@ __global__ void k_g1_s1_edge_fwd(
 }
 
 // ---- Kernel 2: Stage-1 Projections + Invariants + Trunk/Expert/Head MLP + Packet Emitter Forward ----
+#include "radial.cuh"
+#include "message.cuh"
+#include "refine.cuh"
+
 // Split S1-B sites distribute independent outputs over warp lanes. Each
 // projection, invariant and dense dot retains its serial summation order.
 
@@ -1179,7 +1196,7 @@ struct SiteTape {
 };
 
 inline bool warp_site_shape(const LoupFConfig& c) {
-    return c.s1_kind == 1 && c.p_dim == 14 && (c.K1 == 4 || c.K1 == 5) &&
+    return c.s1_kind == 1 && (c.p_dim == 14 || c.p_dim == 0) && (c.K1 == 4 || c.K1 == 5) &&
            c.K2 == 4 && c.K3 == 3 && c.K4 == 2 && c.H1 == 64 &&
            (c.H_exp == 16 || (!c.private_width && !c.overlap_bank &&
                (c.H_exp == 32 || (c.H_exp == 160 && c.K1 == 5 && !c.extra_gaunt))));
@@ -1256,6 +1273,11 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
     if constexpr (!Reverse) {
         project(proj, proj); // dg unused
         __syncwarp();
+        if (cfg.refine) {
+            if (lane < 4)
+                refine_channel<false,K,4>(P+cfg.refine_offset(sp)+2*lane,proj+lane,proj+T::Q+lane);
+            __syncwarp();
+        }
         if (!raw_only)
             for (int j = lane; j < T::P; j += 32) t.projection[j] = proj[j];
         for (int j = lane; j < T::D; j += 32) {
@@ -1274,7 +1296,7 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
         for (int j = lane; j < T::D; j += 32) din[j] = t.dh[j];
         __syncwarp();
         for (int j = lane; j < T::P; j += 32) {
-            Num v = j < T::O ? t.packet_grad[j] : Num(0.f);
+            Num v = cfg.p_dim && j < T::O ? t.packet_grad[j] : Num(0.f);
             for (int e = terms.offset[T::D+j]; e < terms.offset[T::D+j+1]; ++e) {
                 auto p = terms.entries[e];
                 // Gram for this degree precedes Gaunt terms in nondecreasing degree.
@@ -1286,7 +1308,20 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
         }
         __syncwarp();
         Num* dg = dG + size_t(i)*80;
-        if (lane < T::scalar) dg[lane] = t.g0[lane] + din[lane];
+        if (cfg.refine) {
+            // Recompute only the two linear projections. The invariant and
+            // packet pullbacks above both consume their refined values.
+            site_group<1,5,K,false>(lane,lmax,cfg.off.Pv1,sp,P,g+6,proj,proj,nullptr);
+            site_group<2,4,4,false>(lane,lmax,cfg.off.Pq1,sp,P,g+21,proj+T::Q,proj,nullptr);
+            __syncwarp();
+            if (lane < 4) {
+                int off = cfg.refine_offset(sp)+2*lane;
+                refine_channel<true,K,4>(P+off,proj+lane,proj+T::Q+lane,
+                                         adj+lane,adj+T::Q+lane,gP ? gP+off : nullptr);
+            }
+            __syncwarp();
+        }
+        if (lane < T::scalar) dg[lane] = (cfg.p_dim ? t.g0[lane] : Num(0.f)) + din[lane];
         project(adj, dg+6);
     }
 }
@@ -1645,6 +1680,21 @@ __global__ void k_g1_site_packet(
     const int gv = cfg.off.W_gv + sp*128, gq = cfg.off.W_gq + sp*64;
     const int sw = cfg.off.W_sw + sp*64, bswitch = cfg.off.b_sw + sp;
     const int head = cfg.off.u_head + (atom_hd[i]*cfg.S + sp)*64;
+    if (!cfg.p_dim) {
+        if constexpr (Reverse) {
+            const Num de = float(cfg.scale)*hE[fi];
+            for (int h=lane; h<64; h+=32) {
+                t.bar[h] = de*P[head+h];
+                if (gP) atomic_add_pgrad(gP+head+h,de*t.h[h]);
+            }
+        } else if (E && !lane) {
+            Num a(0.f);
+            for (int h=0;h<64;++h) a += t.h[h]*P[head+h];
+            for (int j=0;j<J;++j) a += P[cfg.off.u_exp+sp*J+j]*t.y[j];
+            atomic_add_num(&E[fi],float(cfg.scale)*a);
+        }
+        return;
+    }
     auto* x = X + size_t(i)*16;
     const auto* g = G + size_t(i)*80;
     extern __shared__ float sh_packet[];
@@ -1755,6 +1805,8 @@ __global__ void k_g1_s1_atom_fwd(
     {
         Num O1[7][6], H4[9][4], in1[G1_MAX_IN1];
         site_project(cfg, sp, lmax, P, g1, V1, Q1, O1, H4);
+        if (cfg.refine) for (int k=0;k<4;++k)
+            refine_channel<false,6,6>(P+cfg.refine_offset(sp)+2*k,&V1[0][k],&Q1[0][k]);
         site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
         if (in1_raw_out) {
             for (int k = 0; k < cfg.D_in1; ++k) in1_raw_out[(size_t)i * cfg.D_in1 + k] = in1[k];
@@ -1843,9 +1895,6 @@ __global__ void k_g1_s1_atom_fwd(
         }
     }
 }
-
-#include "radial.cuh"
-#include "message.cuh"
 
 // ---- Kernel 3: Stage-2 Reciprocal B2-P{8,14,16} Forward + Backward (1 thread per e2) ----
 template <typename Num, int FastContext = -1>
@@ -2249,6 +2298,8 @@ __global__ void k_g1_s1_atom_bwd(
     Num V1[3][6], Q1[5][6], O1[7][6], H4[9][4];
     Num in1[G1_MAX_IN1], h1[64], dh1_pre[64];
     site_project(cfg, sp, lmax, P, g1, V1, Q1, O1, H4);
+    if (cfg.refine) for (int k=0;k<4;++k)
+        refine_channel<false,6,6>(P+cfg.refine_offset(sp)+2*k,&V1[0][k],&Q1[0][k]);
     site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
     for (int k = 0; k < cfg.D_in1; ++k)
         in1[k] = (in1[k] - Real(cfg.mu1[k])) * Real(cfg.istd1[k]);
@@ -2500,6 +2551,15 @@ __global__ void k_g1_s1_atom_bwd(
         gaunt3_bwd(din1[p++], d_G1_GAUNT.n224, d_G1_GAUNT.idx224, d_G1_GAUNT.val224, Q1, q1b, dQ1, Q1, q1b, dQ1, H4, h1b, dH4);
         gaunt3_bwd(din1[p++], d_G1_GAUNT.n334, d_G1_GAUNT.idx334, d_G1_GAUNT.val334, O1, 0,   dO1, O1, 0,   dO1, H4, 0,   dH4);
         gaunt3_bwd(din1[p++], d_G1_GAUNT.n334, d_G1_GAUNT.idx334, d_G1_GAUNT.val334, O1, o1b, dO1, O1, o1b, dO1, H4, h1b, dH4);
+    }
+
+    if (cfg.refine) {
+        site_project(cfg,sp,lmax,P,g1,V1,Q1,O1,H4);
+        for (int k=0;k<4;++k) {
+            const int off = cfg.refine_offset(sp)+2*k;
+            refine_channel<true,6,6>(P+off,&V1[0][k],&Q1[0][k],&dV1[0][k],&dQ1[0][k],
+                                     gP ? gP+off : nullptr);
+        }
     }
 
     // ---- Backward 1: Projections -> hat_G1 & dPv1, dPq1, dPo1, dPh1 ----
@@ -2849,13 +2909,14 @@ public:
         };
         al(d_E, cap_B); al(d_F, 3 * cap_N); al(d_W6, 6 * cap_B); al(d_hatE_r, cap_B);
         al(d_G1, (size_t)cap_N * cfg.M1 * cfg.CG); al(d_hG1, (size_t)cap_N * cfg.M1 * cfg.CG);
-        al(d_X, (size_t)cap_N * 16); al(d_hX, (size_t)cap_N * 16);
-        al(d_w, cap_N); al(d_hw, cap_N);
-
         al(d_hatEd, cap_B);
         al(d_G1d, (size_t)cap_N * cfg.M1 * cfg.CG); al(d_hG1d, (size_t)cap_N * cfg.M1 * cfg.CG);
-        al(d_Xd, (size_t)cap_N * 16); al(d_hXd, (size_t)cap_N * 16);
-        al(d_wd, cap_N); al(d_hwd, cap_N);
+        if (cfg.p_dim) {
+            al(d_X, (size_t)cap_N * 16); al(d_hX, (size_t)cap_N * 16);
+            al(d_w, cap_N); al(d_hw, cap_N);
+            al(d_Xd, (size_t)cap_N * 16); al(d_hXd, (size_t)cap_N * 16);
+            al(d_wd, cap_N); al(d_hwd, cap_N);
+        }
         if (cfg.coll_on) {
             al(d_phi, cap_N); al(d_hphi, cap_N);
             al(d_phid, cap_N); al(d_hphid, cap_N);
@@ -2989,6 +3050,14 @@ public:
             }
         }
 
+        if (cfg.refine) {
+            // Identical gains across elements at start; do not perturb the
+            // paired control's shared parameter draws.
+            for (int s=0;s<cfg.S;++s) for (int k=0;k<4;++k) {
+                hP[cfg.refine_offset(s)+2*k]   = Real(k&1 ? -0.5 : 0.5);
+                hP[cfg.refine_offset(s)+2*k+1] = Real(k&2 ? -0.5 : 0.5);
+            }
+        }
         LFG1_CUDA_CHECK(cudaMemcpy(d_P, hP.data(), (size_t)cfg.off.total * sizeof(Real), cudaMemcpyHostToDevice));
         LFG1_CUDA_CHECK(cudaMemcpy(d_ema, hP.data(), (size_t)cfg.off.total * sizeof(Real), cudaMemcpyHostToDevice));
     }
@@ -3016,6 +3085,7 @@ public:
                 else                    reg_adam(cfg.off.psi1,    cfg.S * G1_RANK_FACT * G1_N_BASIS1);
             }
             reg_adam(cfg.off.ez, cfg.S * cfg.CG);
+            if (cfg.refine) reg_adam(cfg.refine_offset(0),8*cfg.S);
             reg_soap(cfg.off.Pv1, cfg.S, cfg.R1 * cfg.CG, cfg.K1);
             reg_soap(cfg.off.Pq1, cfg.S, cfg.R2 * cfg.CG, cfg.K2);
             reg_soap(cfg.off.Po1, cfg.S, cfg.R3 * cfg.CG, cfg.K3);
@@ -3200,8 +3270,10 @@ public:
         // Exact primal backward pass -> F[3*N] and W6[6*B] (ZERO host sync!)
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_F,  0, (size_t)3 * batch.N * sizeof(Real)));
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_W6, 0, (size_t)6 * batch.B * sizeof(Real)));
-        LFG1_CUDA_CHECK(cudaMemsetAsync(d_hX, 0, (size_t)16 * batch.N * sizeof(Real)));
-        LFG1_CUDA_CHECK(cudaMemsetAsync(d_hw, 0, (size_t)batch.N * sizeof(Real)));
+        if (cfg.p_dim) {
+            LFG1_CUDA_CHECK(cudaMemsetAsync(d_hX, 0, (size_t)16 * batch.N * sizeof(Real)));
+            LFG1_CUDA_CHECK(cudaMemsetAsync(d_hw, 0, (size_t)batch.N * sizeof(Real)));
+        }
 
         if (cfg.p_dim > 0 && batch.E2 > 0 && !cfg.radial_bank()) {
             dispatch_s2([&](auto fast) {
@@ -3332,8 +3404,10 @@ public:
                 batch.atom_sp, d_P, d_u_at, d_U_fr, d_Xd, d_phid);
         }
 
-        LFG1_CUDA_CHECK(cudaMemsetAsync(d_hXd, 0, (size_t)16 * batch.N * sizeof(Dual<Real>)));
-        LFG1_CUDA_CHECK(cudaMemsetAsync(d_hwd, 0, (size_t)batch.N * sizeof(Dual<Real>)));
+        if (cfg.p_dim) {
+            LFG1_CUDA_CHECK(cudaMemsetAsync(d_hXd, 0, (size_t)16 * batch.N * sizeof(Dual<Real>)));
+            LFG1_CUDA_CHECK(cudaMemsetAsync(d_hwd, 0, (size_t)batch.N * sizeof(Dual<Real>)));
+        }
         if (cfg.p_dim > 0 && batch.E2 > 0 && !cfg.radial_bank()) {
             auto* packet=transport_packet<false,Dual<Real>,Real>(cfg,batch,d_P,d_u_at,d_U_fr,
                 d_Xd,d_hG1d,nullptr,nullptr,nullptr,nullptr);
@@ -3403,7 +3477,8 @@ public:
               (ver == 6 && std::memcmp(magic, "LOUPFV6", 8) == 0) ||
               (ver == 7 && std::memcmp(magic, "LOUPFV7", 8) == 0) ||
               (ver == 8 && std::memcmp(magic, "LOUPFV8", 8) == 0) ||
-              (ver == 9 && std::memcmp(magic, "LOUPFV9", 8) == 0)))
+              (ver == 9 && std::memcmp(magic, "LOUPFV9", 8) == 0) ||
+              (ver == 10 && std::memcmp(magic, "LOUPFV10", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3412,6 +3487,8 @@ public:
         LoupFConfig lc{};
         if (std::fread(&lc, csz, 1, fp) != 1)
             return close_fail("ckpt: truncated config in " + path);
+        if (ver == 10 && !lc.valid_refine())
+            return close_fail("ckpt: invalid local refinement in " + path);
         if (ver == 9 && !lc.valid_message_pass())
             return close_fail("ckpt: invalid message readout in " + path);
         if (ver == 8 && !lc.valid_pair_context())
@@ -3488,7 +3565,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
+        uint32_t ver = cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)
@@ -3551,6 +3628,8 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
+        if (sc.refine && !cfg.refine)
+            return fail("init_trunk: cannot drop local tensor refinement");
         if (sc.overlap_bank && !cfg.overlap_bank)
             return fail("init_trunk: cannot collapse an overlap bank; use --overlap-bank 1");
         if (sc.private_width && sc.private_width != cfg.private_width)
@@ -3646,6 +3725,10 @@ public:
             if (ss < 0) continue;
             ++matched_sp;
             cpy_blk(cfg.off.ez + sd*cfg.CG, sc.off.ez + ss*sc.CG, cfg.CG);
+            if (cfg.refine) {
+                if (sc.refine) cpy_blk(cfg.refine_offset(sd),sc.refine_offset(ss),8);
+                else std::fill_n(dst.begin()+cfg.refine_offset(sd),8,Real(0));
+            }
             cpy_blk(cfg.off.Pv1 + sd*(cfg.R1*cfg.CG)*cfg.K1, sc.off.Pv1 + ss*(sc.R1*sc.CG)*sc.K1, (cfg.R1*cfg.CG)*cfg.K1);
             cpy_blk(cfg.off.Pq1 + sd*(cfg.R2*cfg.CG)*cfg.K2, sc.off.Pq1 + ss*(sc.R2*sc.CG)*sc.K2, (cfg.R2*cfg.CG)*cfg.K2);
             cpy_blk(cfg.off.Po1 + sd*(cfg.R3*cfg.CG)*cfg.K3, sc.off.Po1 + ss*(sc.R3*sc.CG)*sc.K3, (cfg.R3*cfg.CG)*cfg.K3);

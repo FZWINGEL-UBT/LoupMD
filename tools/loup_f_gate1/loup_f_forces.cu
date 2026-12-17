@@ -32,8 +32,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "frame %zu: wrong head or missing reference forces\n", j);
                 return 1;
             }
-            build_frame_neighbors(f, c.rc1, c.rc2, c.tail_k ? c.rc_tail : 0.);
-            precompute_frame_zbl(f, core);
+            prepare_frame(f,c.rc1,c.rc2,c.tail_k ? c.rc_tail : 0.,c.p_dim>0,core);
             chunk.push_back(&f);
         }
         batch.upload(chunk, model.vocab);

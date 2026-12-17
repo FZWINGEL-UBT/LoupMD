@@ -110,6 +110,26 @@ keeps the original 55 inputs and doubles the dense residual width per
 element. Both retain a single conservative energy. The overlapping bank
 is a separate opt-in experiment, not part of either change.
 
+### Local tensor refinement (V10)
+
+The [DeepTensorMoment](https://arxiv.org/abs/2611.40243) ablation motivates
+testing products on the pooled tensors **before** scalar compression. For
+each of the first four learned radial projections of a site let $v,Q$ be its
+polar vector and orthonormal traceless quadrupole. With two trainable gains
+per channel and central element, compute simultaneously
+
+$$
+d=(1+v^\top v+Q:Q)^{-1/2},\qquad
+v'=v+a d Qv,\qquad Q'=Q+b d(vv^\top-I\,v^\top v/3).
+$$
+
+Both products use the original tensors. Their growth is at most linear in
+the joint norm. This does not bound the energy Hessian. The invariant
+readout and optional reciprocal packet both consume the refined channels.
+A fifth vector and higher angular orders pass through unchanged. Compare
+`--refine 0` and `1` at both P0 and P14 with the same core, first cutoff,
+data and optimizer budget. No inference-time ensemble or extra edge pass.
+
 ### 3.4 Per-$Z$ angular cutoff $\ell_{\max}(Z)$ with exact masking
 
 Each element carries $\ell_{\max}(Z) \in \{2,3,4\}$ (heavy/high-coordination

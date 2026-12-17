@@ -4,7 +4,9 @@ This standalone executable uses EMA weights, not a random model. It reads LOUPFV
 
 V9 also supports [mode 5 tensor transport](../../docs/loup_f/ARCHITECTURE.md#second-message-pass-p14-v9). It gathers complete P14 packets **before** the pair energy and pulls back through both endpoint updates. The checkpoint selects the mode; V3–V8 models incur no message launches.
 
-It does not install a training or inference API into `loupmd`. Use an analytic S1-B P14 Reg0 or Reg1 checkpoint, a named head, and one fully periodic extended XYZ record. Use `--frame N` (zero-based) for a multi-record file. The checkpoint vocabulary can include inactive species; an 83-element vocabulary does not require an 83-element simulation. Use only supported P14 architectures without collective or tail terms. Unsupported layouts and missing heads are errors.
+It does not install a training or inference API into `loupmd`. Use an analytic S1-B local (`--p-dim 0 --sw-mode 0`) or P14 Reg0 or Reg1 checkpoint without collective or tail terms, a named head, and one fully periodic extended XYZ record. Use `--frame N` (zero-based) for a multi-record file. The checkpoint vocabulary can include inactive species; an 83-element vocabulary does not require an 83-element simulation. Unsupported layouts and missing heads are errors.
+
+LOUPFV10 supports [local tensor refinement](../../docs/loup_f/ARCHITECTURE.md#local-tensor-refinement-v10) with or without the reciprocal interaction. Keep `--rc2 5.2` even for local fits: the Cs core reaches 4.392 Å, beyond the 4.2 Å learned radius. For local MD the list covers only the learned radius and active core. No second pass.
 
 From the worktree root, build for the device architecture with the CUDA compiler on PATH:
 
@@ -109,6 +111,12 @@ On the same two unrelaxed cells with the robust joint fits (training seeds 42–
 | **Passed 0.02 peak** | **0/6** | **3/6** | **6/6** |
 
 The 4MN final temperatures spanned 1,677–2,927 K. Do not compare the two panels as a training ablation: both weights and hardware differ. A separate, incomplete RTX 4000 Ada run of robust seed 42 on Si₁₂O₄ also failed Verlet and 2MN (0.98968 and 0.03998); those two results are not pooled with the complete panel.
+
+## Local harmonic diagnostic
+
+Build `make -C tools/loup_f_md ARCH=sm_89 NVCC="$(command -v nvcc)" harmonic`.
+For a 40-atom periodic probe run `OPENBLAS_NUM_THREADS=1 python3 tools/loup_f_md/harmonic.py --native build/loup_f_md/sm_89/harmonic --ckpt MODEL.loupf --head matpes --xyz sto-40.xyz --seeds 42 43 44` under the GPU guard.
+The FP64 central differences keep images fixed. Check `near_cutoff_edges` and the stencil residuals. The quadratic keeps the starting force and uses the same initial velocities as MD. A saddle can diverge even when the real potential is stable; positive-mode-only diagnostics are not replacements for either the full quadratic or nonlinear trajectory.
 
 ## NVE: peak excursion is not drift
 

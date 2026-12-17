@@ -47,9 +47,10 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
     std::string err;
     if (!LoupFModel<double>::read_ckpt_file(path, ck, &err)) throw std::runtime_error(err);
     const auto& c = ck.cfg;
-    require(c.s1_kind == 1 && (c.s1_regime == 0 || c.s1_regime == 1) && c.p_dim == 14 &&
-            !c.coll_on && !c.tail_k && (c.sw_mode == SW_ARITH || c.sw_mode == SW_PROD),
-            "requires S1-B P14 Reg0/1 prod/arith without collective or tail");
+    const bool local = c.p_dim == 0 && c.sw_mode == SW_NONE;
+    const bool pair = c.p_dim == 14 && (c.sw_mode == SW_ARITH || c.sw_mode == SW_PROD);
+    require(c.s1_kind == 1 && (c.s1_regime == 0 || c.s1_regime == 1) && (local || pair) &&
+            !c.coll_on && !c.tail_k, "requires S1-B Reg0/1 local or P14 prod/arith without collective or tail");
     require(c.H1 > 0 && c.H1 <= 64 && c.H_exp >= 0 && (c.H_exp <= 64 || warp_site_shape(c)) &&
             c.k2 >= 1 && c.k2 <= 6 &&
             (c.basis_r2 == 0 || c.basis_r2 == 1) &&
@@ -165,10 +166,11 @@ __global__ void finish_force(int N, const float* e1, const float* e2, const floa
     int i = blockIdx.x*blockDim.x+threadIdx.x;
     double E = 0;
     if (i < N) {
-        E = double(e1[i]) + e2[i];
-        forces[3*i]   += double(f1[i].x)+f2[i].x;
-        forces[3*i+1] += double(f1[i].y)+f2[i].y;
-        forces[3*i+2] += double(f1[i].z)+f2[i].z;
+        const float4 second = f2 ? f2[i] : float4{};
+        E = double(e1[i]) + (e2 ? e2[i] : 0.f);
+        forces[3*i]   += double(f1[i].x)+second.x;
+        forces[3*i+1] += double(f1[i].y)+second.y;
+        forces[3*i+2] += double(f1[i].z)+second.z;
     }
     for (int off=16;off;off/=2) E += __shfl_down_sync(0xffffffff,E,off);
     if (!(i&31)) atomicAdd(energy, E + (i == 0 ? e0 : 0));
@@ -216,7 +218,7 @@ struct Potential {
         params.upload(p);
         // Both the warp sites and FP32 check oracle bypass model.init().
         upload_gaunt_tables(warp_site_enabled ? c.K1 : 0,c.extra_gaunt);
-        if (!c.radial_bank()) {
+        if (c.p_dim && !c.radial_bank()) {
             loup_f_g1::B2PTm<float> tm;
             unpack_theta_tm(14,p.data()+c.off.theta_tm,tm);
             axial = c.axial_weights(p.data());
@@ -254,7 +256,7 @@ struct Potential {
         CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_S1C,&sc,sizeof(sc)));
         int pairs=S*(S+1)/2;
         std::vector<ZblPair> z(c.zbl_on ? pairs : 0);
-        std::vector<float> r1(pairs*S1::RTOT*G1_NB),r2(pairs*c.filters2()*G1_NB);
+        std::vector<float> r1(pairs*S1::RTOT*G1_NB),r2(c.p_dim ? pairs*c.filters2()*G1_NB : 0);
         for (int a=0;a<S;++a) for (int j=a;j<S;++j) {
             int pid=g1_sym_pair(ids[a],ids[j],c.S), local=g1_sym_pair(a,j,S);
             if (c.zbl_on) {
@@ -270,15 +272,19 @@ struct Potential {
                     y+=P[c.off.M_mix1+r*G1_N_BASIS1+u]*P[c.off.G_pair1+pid*G1_N_BASIS1+u]*P[c.off.W_basis1+u*G1_NB+k];
                 r1[(local*S1::RTOT+r)*G1_NB+k]=float(y);
             }
-            for (int r=0;r<c.filters2();++r) for (int k=0;k<G1_NB;++k)
+            if (c.p_dim) for (int r=0;r<c.filters2();++r) for (int k=0;k<G1_NB;++k)
                 r2[(local*c.filters2()+r)*G1_NB+k]=c.s1_regime ? P[c.off.W_basis2+r*G1_NB+k]*P[c.off.G_pair2+pid*c.filters2()+r]
                                                     : P[c.off.W_rad2+(pid*4+r)*G1_NB+k];
         }
-        coeff1.upload(r1); coeff2.upload(r2);
+        coeff1.upload(r1);
+        if (c.p_dim) {
+            coeff2.upload(r2);
+            x.reserve(size_t(N)*16); b.reserve(size_t(N)*16); w.reserve(N); wbar.reserve(N);
+            e2.reserve(N); f2.reserve(N);
+        }
         if (c.zbl_on) core.upload(z);
         env.reserve(size_t(N)*c.M1); grad.reserve(size_t(N)*c.M1);
-        x.reserve(size_t(N)*16); b.reserve(size_t(N)*16); w.reserve(N); wbar.reserve(N);
-        e1.reserve(N); e2.reserve(N); f1.reserve(N); f2.reserve(N);
+        e1.reserve(N); f1.reserve(N);
         energy.reserve(1); forces.reserve(3*N); W.reserve(6); min_r2.reserve(N);
     }
 
@@ -350,7 +356,7 @@ struct Potential {
             };
             if (c.message_pass==7) convolve(std::true_type{});
             else convolve(std::false_type{});
-        } else {
+        } else if (c.p_dim) {
             // Borrow grad until the site pullback: 14*N message sums + 16*N
             // updated packets. Keep the original x for the sender gradients.
             auto gather = [&](auto reverse, auto tensor) {

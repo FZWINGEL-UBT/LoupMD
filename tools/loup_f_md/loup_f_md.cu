@@ -73,9 +73,10 @@ int main(int argc,char** argv) try {
         f.sp.push_back(sp);
     }
     if (close) contact(f,std::max(ck.cfg.rc1,ck.cfg.rc2),close);
-    std::printf("%s EMA %s head=%s regime=%d S=%d N=%d frame=%d rc1=%.7g rc2=%.7g scale=%.9g ZBL=%d analytic P14-SIMT8 FP32 graph=%d\n",
+    const char* path = !ck.cfg.p_dim ? "local" : ck.cfg.radial_bank() ? "radial" : "P14-SIMT8";
+    std::printf("%s EMA %s head=%s regime=%d S=%d N=%d frame=%d rc1=%.7g rc2=%.7g scale=%.9g ZBL=%d analytic %s FP32 graph=%d refine=%d\n",
         ck.cfg.checkpoint_magic(),o.ckpt.c_str(),o.head.c_str(),ck.cfg.s1_regime,ck.cfg.S,f.n,
-        o.frame,ck.cfg.rc1,ck.cfg.rc2,ck.cfg.scale,ck.cfg.zbl_on,int(o.graph));
+        o.frame,ck.cfg.rc1,ck.cfg.rc2,ck.cfg.scale,ck.cfg.zbl_on,path,int(o.graph),ck.cfg.refine);
     System system(ck,f,o);
     Result y=system.result();
     std::printf("E_eV=%.15g stress_eV_A3[xx yy zz xy xz yz]",y.E);

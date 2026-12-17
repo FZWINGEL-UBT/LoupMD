@@ -220,6 +220,34 @@ __global__ void heating_pair(int n,loup::CellMat64 cell,const int* row,const uin
     }
 }
 
+// Share the exact thermal start with the FP64 local quadratic diagnostic.
+inline std::vector<double> initial_velocities(const std::vector<double>& m,int seed,double temp) {
+    const int n=int(m.size()), dof=3*n-3;
+    std::mt19937_64 rng(seed);
+    std::normal_distribution<double> normal;
+    std::vector<double> v(3*n);
+    double momentum[3]={},total=0,twoke=0;
+    for (int i=0;i<n;++i) {
+        double im=1/m[i]; total+=m[i];
+        for (int k=0;k<3;++k) {
+            v[3*i+k]=normal(rng)*sqrt(im);
+            momentum[k]+=m[i]*v[3*i+k];
+        }
+    }
+    for (int k=0;k<3*n;++k) { v[k]-=momentum[k%3]/total; twoke+=m[k/3]*v[k]*v[k]; }
+    for (double& x:v) x*=sqrt(dof*kb*temp/twoke);
+    return v;
+}
+
+// A local model doesn't need rc2 outside the support of the analytic core.
+inline double interaction_radius(const LoupFConfig& c,const Frame& f) {
+    if (c.p_dim) return std::max(c.rc1,c.rc2);
+    double r=c.rc1;
+    if (c.zbl_on) for (int z:f.Z)
+        r=std::max(r,make_zbl_pair(z,z,c.zbl_on).rs);
+    return r;
+}
+
 class System {
     int n;
     Potential model;
@@ -243,7 +271,7 @@ class System {
     }
 public:
     System(const Checkpoint& ck,const Frame& f,const Options& opt)
-        :n(f.n),model(ck,f),nl(f,std::max(ck.cfg.rc1,ck.cfg.rc2),opt.skin),capture(opt.graph) {
+        :n(f.n),model(ck,f),nl(f,interaction_radius(ck.cfg,f),opt.skin),capture(opt.graph) {
         pos.upload(f.pos);
         CUDA_CHECK_THROW(cudaStreamCreate(&st));
         nl.build(st,pos.p,model);
@@ -269,19 +297,9 @@ public:
         const double dt=opt.dt*fs, gamma=1/(opt.damp*fs), noise=sqrt(24*gamma*kb/dt);
         const double rate=heating ? (opt.end-opt.temp)/steps : 0;
         const int blocks=(n+127)/128, dof=3*n-3;
-        std::mt19937_64 rng(opt.seed);
-        std::normal_distribution<double> normal;
-        std::vector<double> m(n),im(n),v(3*n);
-        double momentum[3]={},total=0,twoke=0;
-        for (int i=0;i<n;++i) {
-            m[i]=kMass[f.Z[i]]; im[i]=1/m[i]; total+=m[i];
-            for (int k=0;k<3;++k) {
-                v[3*i+k]=normal(rng)*sqrt(im[i]);
-                momentum[k]+=m[i]*v[3*i+k];
-            }
-        }
-        for (int k=0;k<3*n;++k) { v[k]-=momentum[k%3]/total; twoke+=m[k/3]*v[k]*v[k]; }
-        for (double& x:v) x*=sqrt(dof*kb*opt.temp/twoke);
+        std::vector<double> m(n),im(n);
+        for (int i=0;i<n;++i) { m[i]=kMass[f.Z[i]]; im[i]=1/m[i]; }
+        const auto v=initial_velocities(m,opt.seed,opt.temp);
         Device<double> mass,vel,start,com,rnd,bath,target;
         Device<unsigned long long> counter;
         Device<unsigned> disp;

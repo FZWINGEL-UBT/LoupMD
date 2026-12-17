@@ -118,6 +118,18 @@ the new residual gains to zero on shared elements (the target E0 is still
 refit). The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+`--refine 1` (LOUPFV10) updates the first four projected vector and
+quadrupole channels before the invariant readout. Use shared S1-B Reg1,
+`--k2 4` or `5`, with `--p-dim 0 --sw-mode 0` for a local fit or
+`--p-dim 14 --sw-mode 2` for the reciprocal control. Do not combine with
+other experimental branches or a tail. Both accept the same `--zbl 2`.
+Transferring an unrefined trunk starts the added gains at zero for
+inherited species. `--freeze-s1 1` also freezes these gains.
+With `--timing`, each validation interval reports cumulative TRAIN work:
+structures, atoms, directed edges by list, updates and elapsed training
+seconds including staging, excluding validation. Edge counts are input
+presentations, not kernel visits.
+
 `--epoch-samples N` fixes the sample budget when comparing different
 TRAIN sizes. Shuffle the entire pool each epoch and use the first N
 distinct frames; `N` must be positive and cannot exceed the pool size.

@@ -443,6 +443,7 @@ struct GradCheckCase {
     int expert_width = 16;
     int pair_context = 0;
     int message_pass = 0;
+    int refine = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -484,10 +485,10 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     bool ok = fast.use_site_warp() == expect_warp && b32.E1 % 32 && b32.E2 % 32;
     // Require both full and partial warps of the active second stage.
     // 0x70 belongs to B2P (scalar rows and fast pair dispatch) only.
-    if (cfg.s1_kind == 1) ok &= paths == (cfg.radial_bank() ? 0x18fu : 0x7fu);
+    if (cfg.s1_kind == 1) ok &= paths == (!cfg.p_dim ? 0xfu : cfg.radial_bank() ? 0x18fu : 0x7fu);
     if (expect_warp) ok &= c.D_in1 == (c.extra_gaunt ? 64 : k2 == 4 ? 50 : 55);
-    std::printf("[FP32 Reg1 P14] kind=%d k2=%d K1=%d warp=%d E1=%d E2=%d paths=0x%x relL2",
-                cfg.s1_kind, k2, c.K1, int(fast.use_site_warp()), b32.E1, b32.E2, paths);
+    std::printf("[FP32 Reg1 P%d] kind=%d k2=%d K1=%d warp=%d E1=%d E2=%d paths=0x%x relL2",
+                cfg.p_dim,cfg.s1_kind, k2, c.K1, int(fast.use_site_warp()), b32.E1, b32.E2, paths);
     auto compare = [&](const char* name, int off, int n) {
         double norm = 0., err = 0.;
         for (int i = off; i < off + n; ++i) {
@@ -503,7 +504,8 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     compare("all", 0, o.total);
     compare("mix", o.M_mix1, c.RTOT * G1_N_BASIS1);
     compare("Pv1", o.Pv1, c.S * c.R1 * c.CG * c.K1);
-    compare("W_xv", o.W_xv, c.S * 2 * c.K1);
+    if (c.p_dim) compare("W_xv", o.W_xv, c.S * 2 * c.K1);
+    if (c.refine) compare("refine", c.refine_offset(0), c.S*8);
     compare("W1", o.W1, c.D_in1 * c.w1_width());
     const int shared = c.H1-c.private_width;
     compare("last-W1", o.W1+(c.D_in1-1)*shared, shared);
@@ -540,12 +542,14 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
         for (int s=0;s<c.S;++s)
             compare("private", o.W1+c.w1_index(s,0,shared), c.D_in1*c.private_width);
     }
-    compare("W_xq", o.W_xq, c.S * c.K2);
     compare("basis1", o.W_basis1, G1_N_BASIS1 * G1_NB);
-    compare("theta", o.theta_tm, c.n_tm);
-    if (c.pair_context & loup_f::B2P_AXIAL)
-        compare("axial", o.theta_tm+loup_f::B2P_BASE_PARAMS, 2);
-    compare("basis2", o.W_basis2, c.filters2() * G1_NB);
+    if (c.p_dim) {
+        compare("W_xq", o.W_xq, c.S * c.K2);
+        compare("theta", o.theta_tm, c.n_tm);
+        if (c.pair_context & loup_f::B2P_AXIAL)
+            compare("axial", o.theta_tm+loup_f::B2P_BASE_PARAMS, 2);
+        compare("basis2", o.W_basis2, c.filters2() * G1_NB);
+    }
     if (c.radial_bank()) {
         for (int k=0;k<c.filters2();++k) compare("filter",o.W_basis2+k*G1_NB,G1_NB);
         compare("pair-gates",o.G_pair2,c.n_pairs*c.filters2());
@@ -628,6 +632,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.warp2 = tc.basis_r2 ? 0.0 : 0.25;
     cfg.k2 = 3; cfg.H1 = 16; cfg.H_exp = 6; // fast exact gradcheck dims
     if (tc.extra_gaunt) { cfg.extra_gaunt=1; cfg.k2=5; }
+    if (tc.refine) { cfg.refine=1; cfg.k2=5; }
     if (tc.expert_width > 16) cfg.H_exp = tc.expert_width;
     if (tc.private_width) { cfg.H1=64; cfg.private_width=tc.private_width; }
     if (tc.overlap_bank) {
@@ -833,6 +838,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
         else                  groups.push_back({"psi1", O.psi1, C.S * G1_RANK_FACT * G1_N_BASIS1});
     }
     groups.push_back({"ez", O.ez, C.S * C.CG});
+    if (C.refine) groups.push_back({"refine", C.refine_offset(0), C.S*8});
     groups.push_back({"Pv1", O.Pv1, C.S * (C.R1 * C.CG) * C.K1});
     groups.push_back({"Pq1", O.Pq1, C.S * (C.R2 * C.CG) * C.K2});
     groups.push_back({"Po1", O.Po1, C.S * (C.R3 * C.CG) * C.K3});
@@ -913,7 +919,10 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     std::printf("[%s] %-26s FD_F=%.2e FD_W=%.2e FD_P=%.2e(abs=%.1e,%s) ZBL=%.2e N3L=%.2e O3_E=%.2e O3_F=%.2e\n",
                 ok ? "PASS" : "FAIL", tc.name, fd_F_max, fd_W_max, fd_P_max, fd_P_abs, worst_grp.c_str(),
                 fd_zbl_max, n3l_max, o3_E_max, o3_F_max);
-    if (tc.s1_kind == 1 && tc.s1_regime == 1 && tc.p_dim == 14) {
+    if (tc.refine || !tc.p_dim) {
+        if (tc.s1_kind == 1 && tc.s1_regime == 1)
+            for (int k2 : {4,5}) ok &= check_fp32_edge_gradients(cfg,vocab,frames,k2);
+    } else if (tc.s1_kind == 1 && tc.s1_regime == 1 && tc.p_dim == 14) {
         for (int k2 = tc.extra_gaunt || tc.expert_width == 160 ? 5 : 3; k2 <= 6; ++k2)
             ok &= check_fp32_edge_gradients(cfg, vocab, frames, k2);
         if (!tc.extra_gaunt) {
@@ -936,6 +945,9 @@ static int run_all_gradchecks() {
         {"S1-A RegA P14 prod+coll",   0, 0, 14, SW_PROD,  1, 6, 1, 1},
         {"S1-B RegB-Gate P8 arith",   1, 1,  8, SW_ARITH, 0, 4, 1, 1},
         {"S1-B RegB-Gate P14 ZBL2",   1, 1, 14, SW_ARITH, 0, 0, 1, 2},
+        {"S1-B local",                1, 1,  0, SW_NONE,  0, 0, 1, 2},
+        {"S1-B refined local",        1, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 1},
+        {"S1-B refined P14",          1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 1},
         {"S1-B RegB P14 48+16",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 16},
         {"S1-B RegB P14 64/128",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 1},
         {"S1-B RegB cross-radial",    1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 1},
@@ -1039,6 +1051,7 @@ static void print_usage(FILE* out) {
         "  --private-width 0|16              Element-private W1 columns (16 requires H1=64; default 0).\n"
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
+        "  --refine 0|1                     Refine four local vector/tensor channels before scalar compression.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
         "  --message-pass 0..7              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
         "                                   radial bank, radial bank + coordination (6/7 replace B2; sw-mode 2).\n"
@@ -1169,6 +1182,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--private-width") { if (!mark("private-width")) return false; if (!take_int(opt.cfg.private_width)) return false; }
         else if (a == "--overlap-bank") { if (!mark("overlap-bank")) return false; if (!take_int(opt.cfg.overlap_bank)) return false; }
         else if (a == "--extra-gaunt") { if (!mark("extra-gaunt")) return false; if (!take_int(opt.cfg.extra_gaunt)) return false; }
+        else if (a == "--refine") { if (!mark("refine")) return false; if (!take_int(opt.cfg.refine)) return false; }
         else if (a == "--pair-context") { if (!mark("pair-context")) return false; if (!take_int(opt.cfg.pair_context)) return false; }
         else if (a == "--message-pass") { if (!mark("message-pass")) return false; if (!take_int(opt.cfg.message_pass)) return false; }
         else if (a == "--epoch-samples") { if (!mark("epoch-samples")) return false; if (!take_int(opt.epoch_samples)) return false; }
@@ -1270,6 +1284,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--pair-context must be 0..3 (nonzero requires P14, shared W1 and no extra Gaunt features)");
     if (c.message_pass && !c.valid_message_pass())
         return fail("--message-pass must be 0..7 (nonzero requires shared S1-B Reg1 P14, switch (2 for 6/7), no pair context, extra inputs, collective or tail)");
+    if (c.refine && !c.valid_refine())
+        return fail("--refine must be 0 or 1 (1 requires shared S1-B Reg1 k2>=4, local or switched P14, no other branches)");
     if (c.radial_bank() && opt.check_gate0a)
         return fail("--check-gate0a-parity requires a pair model, not a radial bank");
     if (opt.protect && (!opt.replay || opt.low_head == opt.tail_head))
@@ -1320,7 +1336,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -2133,7 +2149,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
     if (fields(a.cfg) != fields(b.cfg) ||
         a.cfg.overlap_bank != b.cfg.overlap_bank || a.cfg.private_width != b.cfg.private_width ||
         a.cfg.extra_gaunt != b.cfg.extra_gaunt || a.cfg.pair_context != b.cfg.pair_context ||
-        a.cfg.message_pass != b.cfg.message_pass ||
+        a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
         !std::equal(a.cfg.sp_lmax, a.cfg.sp_lmax + a.cfg.S, b.cfg.sp_lmax) ||
@@ -2203,7 +2219,8 @@ int main(int argc, char** argv) {
     if (opt.smoke) {
         if (!has_flag("epochs")) opt.epochs = 25;
         if (!has_flag("batch")) opt.batch_size = 4;
-        if (!has_flag("check-gate0a-parity")) opt.check_gate0a = !opt.cfg.radial_bank();
+        if (!has_flag("check-gate0a-parity"))
+            opt.check_gate0a = opt.cfg.p_dim==14 && opt.cfg.sw_mode!=SW_NONE && !opt.cfg.radial_bank();
         if (!has_flag("save-ckpt")) {
             opt.save_ckpt = "smoke_test.loupf";
             if (path_exists(opt.save_ckpt)) {
@@ -2326,8 +2343,7 @@ int main(int argc, char** argv) {
     const ZblTable core(geom.zbl_on,vocab);
     auto prep_list = [&](std::vector<Frame>& fl) {
         for (auto& f : fl) {
-            build_frame_neighbors(f, geom.rc1, geom.rc2, geom.tail_k > 0 ? geom.rc_tail : 0.0);
-            precompute_frame_zbl(f, core);
+            prepare_frame(f,geom.rc1,geom.rc2,geom.tail_k ? geom.rc_tail : 0.,geom.p_dim>0,core);
         }
     };
     prep_list(train_frames);
@@ -2398,6 +2414,8 @@ int main(int argc, char** argv) {
                     model.cfg.D_in1,model.cfg.H_exp);
     if (model.cfg.private_width)
         std::printf("[S1] W1: 48 shared + 16 private columns per element (%d total, 64 active)\n", model.cfg.w1_width());
+    if (model.cfg.refine)
+        std::printf("[S1] local refinement: 4 normalized (Qv, vv) channels, %d gains\n",8*model.cfg.S);
     if (!opt.init_head_map.empty()) {
         std::printf("[Init-Head] explicit clones:");
         for (const auto& kv : opt.init_head_map) std::printf(" %s=%s", kv.first.c_str(), kv.second.c_str());
@@ -2492,6 +2510,7 @@ int main(int argc, char** argv) {
         auto t0 = std::chrono::steady_clock::now();
         auto train_start = t0;
         double train_only_sec = 0.0;
+        unsigned long long atoms=0, edges1=0, edges2=0, edges_tail=0;
         for (int ep = 1; ep <= opt.epochs; ++ep) {
             if (opt.replay) {
                 balanced.draw(order,shuf_rng);
@@ -2505,6 +2524,9 @@ int main(int argc, char** argv) {
                 ptrs.clear();
                 for (int k = b0; k < b1; ++k) ptrs.push_back(&train_frames[order[k]]);
                 tr_batch.upload(ptrs, vocab);
+                if (opt.timing) {
+                    atoms+=tr_batch.N; edges1+=tr_batch.E1; edges2+=tr_batch.E2; edges_tail+=tr_batch.Et;
+                }
                 model.forward_backward_loss_async(tr_batch, (TrainReal)opt.wE, (TrainReal)opt.wF, (TrainReal)opt.wS, true, d_ep_loss);
                 ++global_step;
                 double frac = (double)global_step / (double)total_steps;
@@ -2572,6 +2594,9 @@ int main(int argc, char** argv) {
                 }
                 std::printf("[Epoch %3d] loss=%.4f | %s %s%s%s\n",
                             ep, h_ep_loss / samples, tr_seg, va_seg, best_tag, elapsed);
+                if (opt.timing)
+                    std::printf("[Work] epoch=%d updates=%d structures=%lld atoms=%llu s1_edges=%llu s2_edges=%llu tail_edges=%llu train_s=%.6f\n",
+                                ep,global_step,1LL*ep*samples,atoms,edges1,edges2,edges_tail,train_only_sec);
                 if (ep == opt.epochs) final_metrics = last.overall;
                 if (ep == opt.epochs || opt.skip_train_eval)
                     print_per_head(have_valid ? "Valid" : "Train", last, vocab);
@@ -2595,11 +2620,13 @@ int main(int argc, char** argv) {
             if (model.cfg.p_dim > 0) upd_ok = upd_ok && blk_diff(model.cfg.off.theta_tm, model.cfg.n_tm) > 0.0;
             if (model.cfg.message_size())
                 upd_ok = upd_ok && blk_diff(model.cfg.message_offset(),model.cfg.message_size())>0.0;
+            if (model.cfg.refine)
+                upd_ok = upd_ok && blk_diff(model.cfg.refine_offset(0),8*model.cfg.S)>0.0;
             if (model.cfg.radial_bank()) {
                 for (int k=0;k<model.cfg.filters2();++k)
                     upd_ok = upd_ok && blk_diff(model.cfg.off.W_basis2+k*G1_NB,G1_NB)>0.0;
             }
-            std::printf("[Smoke S1/S2 Update] W1/theta_tm moved [%s]\n", upd_ok ? "PASS" : "FAIL");
+            std::printf("[Smoke S1/S2 Update] active blocks moved [%s]\n", upd_ok ? "PASS" : "FAIL");
             smoke_ok = smoke_ok && upd_ok;
         }
     }
@@ -2716,6 +2743,9 @@ int main(int argc, char** argv) {
             std::vector<TrainReal> hE3(m3.cfg.off.total);
             LFG1_CUDA_CHECK(cudaMemcpy(hE3.data(), m3.d_ema, (size_t)m3.cfg.off.total * sizeof(TrainReal), cudaMemcpyDeviceToHost));
             exact_ok = true;
+            if (m3.cfg.refine)
+                for (int i=0;i<8*m3.cfg.S;++i)
+                    exact_ok &= hE3[m3.cfg.refine_offset(0)+i] == TrainReal(ck.dE[ck.cfg.refine_offset(0)+i]);
             for (int s = 0; s < m3.cfg.S; ++s)
                 for (int h = 0; h < m3.cfg.H1; ++h) {
                     double expect = ck.dE[ck.cfg.off.u_head + (h_src * ck.cfg.S + s) * ck.cfg.H1 + h];
@@ -2734,6 +2764,7 @@ int main(int argc, char** argv) {
                 else blks.emplace_back(C.off.psi1, C.S * G1_RANK_FACT * G1_N_BASIS1);
             }
             blks.emplace_back(C.off.ez, C.S * C.CG);
+            if (C.refine) blks.emplace_back(C.refine_offset(0),8*C.S);
             blks.emplace_back(C.off.Pv1, C.S * (C.R1 * C.CG) * C.K1);
             blks.emplace_back(C.off.Pq1, C.S * (C.R2 * C.CG) * C.K2);
             blks.emplace_back(C.off.Po1, C.S * (C.R3 * C.CG) * C.K3);
