@@ -13,6 +13,7 @@ w=$z/loup-f2-md
 r=$z/loup-f2-refs
 tc=$z/benchmark-loup-20261112/prefix/toolchain
 nv=$z/environments/mace_cueq_latest/lib/python3.10/site-packages/nvidia
+script=$(realpath "$0")
 cd "$w"
 run=$(mktemp -d "$w/run.XXXXXXXX")
 export HOME=$run TMPDIR=$run TMP=$run TEMP=$run XDG_CACHE_HOME=$run/cache CUDA_CACHE_PATH=$run/cuda
@@ -22,7 +23,14 @@ export PYTHONPATH=$w/jax:$w/mace:$r/tools/loup_f_gate1 CUDA_HOME=$tc PATH=$tc/bi
 export LD_LIBRARY_PATH=$tc/lib:$tc/nvvm/lib64:$nv/cudnn/lib:$nv/nccl/lib:$nv/nvshmem/lib:$nv/cu13/lib:$w/jax/cuequivariance_ops/lib
 export XLA_FLAGS="--xla_gpu_cuda_data_dir=$tc" XLA_PYTHON_CLIENT_PREALLOCATE=false
 mkdir -p "$LOUP_CACHE_DIR" "$CUDA_CACHE_PATH" "$XDG_CACHE_HOME"
-cmd=("$r/.venv/bin/python" -u "$w/benchmark_reference.py" --inputs "$w/inputs")
+python=$r/.venv/bin/python
+if [[ ${1:-} == GRACE-* ]]; then
+    # ASL research use. Overlay: grace-runtime-cuda12==0.1.4 and nvidia-cublas-cu12==12.9.1.4.
+    python=$r/extended/.grace/bin/python
+    export PYTHONPATH=$r/extended/gpu:$r/extended/tools/loup_f_gate1
+    export GRACE_RUNTIME_STRICT=1 LD_LIBRARY_PATH=$r/extended/gpu/nvidia/cublas/lib
+fi
+cmd=("$python" -u "${script%/*}/benchmark_reference.py" --inputs "$w/inputs")
 if [[ ${1:-} == --prepare ]]; then
     export CUDA_VISIBLE_DEVICES='' JAX_PLATFORMS=cpu
     exec "${cmd[@]}" --prepare

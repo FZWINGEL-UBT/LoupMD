@@ -41,6 +41,55 @@ not production.
 device use 212,926,464 → 217,120,768 bytes; not model weights alone.
 All 16 windows passed the 10 ps peak gate. Not A100.
 
+#### The short-run rank advantage does not persist at epoch 100
+
+Use the [same long-run protocol](#matched-100-epochs-chemistry-helps-but-one-nitrogen-cell-gets-much-worse)
+and change only `--chemical-mix 1` to `3`, same draw digest, seed 42.
+[Curves](ranklong_curves.csv) · [final](ranklong_selection.csv) ·
+[validation-selected](ranklong_selected.csv). Train-only time on separate
+A4000 boards: 1,123.54 vs 1,197.68 s. Rank eight has an epoch-loss spike
+to **993.82** at epoch 40, after 41.81 at 39. The EMA validation RMSE did
+not show the same spike. Do not equate this with stable optimization.
+
+| Full mask, force RMSE (meV/Å) | Rank two 100 | Rank eight 100 | Paired Δ, 95% | Rank two 91 | Rank eight 93 |
+|---|---:|---:|---:|---:|---:|
+| OMat24 general | 228.77 | 228.40 | −2.03 to +1.19 | 229.11 | 228.27 |
+| Rare high force | 388.96 | 387.55 | −16.08 to +13.35 | 389.55 | 388.80 |
+| MatPES low | 168.30 | 167.63 | −7.72 to +7.26 | 168.53 | 167.73 |
+| Low on upstream validation only | 134.13 | 134.31 | −6.51 to +8.76 | 133.32 | 133.09 |
+
+[Final force errors](ranklong_force.csv) · [paired formulas](ranklong_paired.csv) ·
+[best vs final](ranklong_best_force.csv) · [selection intervals](ranklong_best.csv).
+These are one-pair conditional intervals, not a demonstration of equivalence.
+Relative to [separately scheduled 12 epochs](ranklong_scale_force.csv),
+rank eight at 100 gained 12.11 general and 7.52 low. The rare gain was
+6.25, [interval](ranklong_scale.csv) −16.90 to +6.78 on the signed change.
+The largest [validation](ranklong_influence.csv) term is now `mp-1212362`.
+The ten-atom nitrogen structure improves (2,306 → 745), but the other
+elemental atoms regress (310 → 447). All 20 numerical checks and four
+large STO runs passed. At 1 fs Verlet, 40 atoms, velocity seeds 42–44,
+both final and selected rank two pass 0/3; both rank-eight fits pass
+1/3, **different** starts. None is qualified.
+
+[PhononDB](ranklong_phonons.csv), same three PBEsol systems and procedure
+as the earlier cross-method diagnostic. Final OMat24 head RMSE in THz:
+Si 1.134 → 1.664, STO 1.044 → 1.116, SiO₂ 0.960 → 0.944. Neither recovers
+the STO soft modes; each predicts spurious instabilities in SiO₂. Keep
+the lower rank as a reference, not a wider model by default.
+
+#### Large standardized features: smooth compression
+
+Rank eight, same seed-42 12-epoch draws on Ada. V18
+`--invariant-compression 0.25` replaces each standardized scalar $x$
+before the first dense layer by
+$x/\sqrt{(1+\sqrt{1+(0.25x)^2})/2}$. This limits the influence of
+large features, not the force or the measured error. [Training](compress42_curves.csv)
+and [checks](compress42_selection.csv): 117.97 → 118.03 s, ten numerical
+passes; small STO 0/3 → 1/3. [General / rare / low](compress42_force.csv):
+239.78 / 393.60 / 176.15 → 240.57 / 395.53 / 175.55. All
+[paired intervals](compress42_paired.csv) cross zero. No accuracy case
+for another long run of this variant.
+
 #### What the three seeds disagree on
 
 [Decomposition](../../tools/loup_f_gate1/force_residuals.py) ·
@@ -519,6 +568,20 @@ timing windows. Do not divide these by Loup-F numbers as kernel speedups.
 | ILMlip OAM-XS | — | 1389.63 | 0.01358 |
 | ILMlip OAM-S | — | 1521.76 | 0.01172 |
 | ILMlip OAM-M | — | 1780.77 | 0.01227 |
+| GRACE-1L-OMAT | — | 2320.68 | 0.01058 |
+| GRACE-2L-OMAT | — | 5733.94 | 0.01265 |
+| GRACE-3L-OMAT-large | — | 52006.96 | 0.01164 |
+
+[GRACE clocks](grace_ada_sto.json) use the released
+[GRACE](https://arxiv.org/abs/2508.17936) academic checkpoints and the
+CUDA runtime, not the training backend. Stage `tools/loup_f_md` beside
+the matching `tools/loup_f_gate1` utilities. Use `benchmark_reference.sh`
+with the model name first and `--atoms 5000 --steps 10000 --mode host-stress`.
+`grace-runtime-cuda12 0.1.4`, `nvidia-cublas-cu12 12.9.1.4`, Python 3.12,
+strict GPU dispatch (sm80 kernels on RTX 4000 Ada), no CPU fallback.
+These numbers apply to this runtime and host loop, **not** to optimized
+LAMMPS deployments. All three are single runs; no speed ranking from
+unmatched loops.
 
 [RTX 4000 Ada](ordered_ada_abba.csv) and [RTX A4000](ordered_ampere_abba.csv):
 5,000-atom STO, MatPES, 300 K initial, velocity seed 42, 0.5 Å skin,

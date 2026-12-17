@@ -5,7 +5,8 @@
 Use benchmark_reference.sh on the staged workstation. Inputs: sto-{40,5000}.xyz
 and the corresponding .csv from loup-f-frontier/Reference/initial XYZ dft
 (libstdc++ mt19937_64, COM removal and normalization as dynamics.cuh), plus
-the released OAM .pt and stock O/Ti/Sr MACE .loup bundles. No labels are used.
+the released OAM .pt, GRACE -kokkos.npz or stock O/Ti/Sr MACE .loup bundles.
+No labels are used.
 Native LoupMD fixed-cell Verlet has no virial. Use host-stress for per-step
 stress on both engines, or host-ef for energy/forces only. Neither host loop
 includes Loup-F's per-step nearest-distance / mobility reductions.
@@ -27,7 +28,7 @@ from ase.io.extxyz import key_val_str_to_dict
 from ase.stress import full_3x3_to_voigt_6_stress
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'loup_f_gate1'))
-from benchmark_external_models import OAM, require_hash
+from benchmark_external_models import GRACE, OAM, require_hash
 
 # SHA256 of the frozen QE development start and its libstdc++ start table.
 STARTS = {
@@ -105,6 +106,26 @@ def oam_calculator(folder, name, device, stress, kernels, neighbour_list, dtype)
     return calc, info
 
 
+def grace_calculator(folder, name):
+    # Lysogorskiy et al., https://arxiv.org/abs/2508.17936. Same frozen OMat
+    # exports as the CPU accuracy panel. Academic non-commercial use only.
+    from grace_runtime import GRACERuntimeCalculator
+
+    packages = {key: version(key) for key in ('grace-runtime', 'grace-runtime-cuda12', 'nvidia-cublas-cu12', 'ase')}
+    if packages['grace-runtime'] != '0.1.4' or packages['grace-runtime-cuda12'] != '0.1.4':
+        raise ValueError('expected matched GRACE 0.1.4 CUDA12 runtime and plugin')
+    path = folder / f'{name}-kokkos.npz'
+    require_hash(path, GRACE[name])
+    calc = GRACERuntimeCalculator(path, device='cuda', skin=SKIN, num_threads=1)
+    backend = calc.backend_info
+    if (backend['platform'] != 'cuda' or not backend['native'] or backend['fallback'] is not None
+            or calc.dispersion is not None or calc.uq_enabled):
+        raise RuntimeError(f'expected native GRACE CUDA forces without dispersion or UQ: {backend}')
+    return calc, dict(backend='grace-runtime', device=calc.backend, module=backend, packages=packages,
+                      ckpt_sha256=GRACE[name], head='single', precision='release default',
+                      neighbour_list='device', license='ASL academic non-commercial use only')
+
+
 def prepare(folder):
     if os.environ.get('CUDA_VISIBLE_DEVICES') != '' or os.environ.get('JAX_PLATFORMS') != 'cpu':
         raise RuntimeError('preparation requires CUDA_VISIBLE_DEVICES empty and JAX_PLATFORMS=cpu')
@@ -155,7 +176,7 @@ def measure(args, atoms, mass, v, info, engine=None, calc=None):
         return result['energy'], result['forces'], result['stress'] if stress else None
 
     pe, force, sigma = evaluate(first=True)
-    if calc is not None and calc.kernels != args.kernels:
+    if args.model in OAM and calc.kernels != args.kernels:
         raise RuntimeError('ILMlip fell back from the requested kernels')
     if stress:
         info['initial_stress_eV_A3'] = voigt(sigma)
@@ -194,7 +215,11 @@ def measure(args, atoms, mass, v, info, engine=None, calc=None):
     if native:
         x, _, _, _ = engine.get_state()
         info.update(rebuilds_during_run=rebuilds, dangerous_builds=danger, pipelined_steps=pipelined)
-    if calc is not None:
+    if args.model in GRACE:
+        if calc.skin != SKIN or calc.backend_info['fallback'] is not None:
+            raise RuntimeError('GRACE changed the requested skin or backend')
+        info.update(chunk_atoms=calc.chunksize)
+    if args.model in OAM:
         if calc.kernels != args.kernels or calc.skin != SKIN or calc.neighbour_list != args.neighbour_list:
             raise RuntimeError('ILMlip changed the requested kernels, skin or list mode')
         info.update(rebuilds_incl_initial=calc.n_rebuilds, device_builds=calc.n_device_builds,
@@ -224,14 +249,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--inputs', type=Path, default=Path('inputs'))
     p.add_argument('--prepare', action='store_true')
-    p.add_argument('model', nargs='?', choices=(*MACE, *OAM))
+    p.add_argument('model', nargs='?', choices=(*MACE, *OAM, *GRACE))
     p.add_argument('--atoms', type=int, choices=STARTS, default=5000)
     p.add_argument('--mode', choices=('native', 'host-stress', 'host-ef'))
     p.add_argument('--steps', type=int, default=10000)
     p.add_argument('--every', type=int, default=250)
-    p.add_argument('--kernels', choices=('fused', 'xla'), default='fused')
-    p.add_argument('--neighbour-list', choices=('device', 'host'), default='host')
-    p.add_argument('--dtype', choices=('tf32', 'float32'), default='tf32')
+    p.add_argument('--kernels', choices=('fused', 'xla'), help='OAM only; default fused')
+    p.add_argument('--neighbour-list', choices=('device', 'host'), help='OAM only; default host')
+    p.add_argument('--dtype', choices=('tf32', 'float32'), help='OAM only; default tf32')
     args = p.parse_args()
     if args.prepare:
         return prepare(args.inputs)
@@ -240,7 +265,9 @@ def main():
     mace = args.model in MACE
     args.mode = args.mode or ('native' if mace else 'host-stress')
     if not mace and args.mode == 'native':
-        p.error('released OAM uses a host integrator, not LoupMD native NVE')
+        p.error('only MACE supports LoupMD native NVE')
+    if args.model not in OAM and any((args.kernels, args.neighbour_list, args.dtype)):
+        p.error('--kernels, --neighbour-list and --dtype are OAM-only options')
     atoms, mass, v = start(args.inputs, args.atoms)
     engine = calc = None
     if mace:
@@ -251,7 +278,12 @@ def main():
         gpu = engine.info()
         info.update(device=gpu.gpu_name, kernel_signature=gpu.kernel_signature,
                     cutoff_A=gpu.r_max, graph='LoupMD CUDA graph')
+    elif args.model in GRACE:
+        calc, info = grace_calculator(args.inputs, args.model)
     else:
+        args.kernels = args.kernels or 'fused'
+        args.neighbour_list = args.neighbour_list or 'host'
+        args.dtype = args.dtype or 'tf32'
         calc, info = oam_calculator(args.inputs, args.model, 'gpu', args.mode == 'host-stress',
                                     args.kernels, args.neighbour_list, args.dtype)
     info.update(model=args.model, atoms=args.atoms, host=socket.gethostname(), steps=args.steps,
