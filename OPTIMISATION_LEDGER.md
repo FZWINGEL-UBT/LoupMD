@@ -41,6 +41,11 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [V27 at E100](docs/loup_f/PRETRAINING_LONG.md#does-rank-four-still-help-at-100-epochs):
+  rank 4 cuts general RMSE by 1.93 at +2.5% train time on Ada.
+  No rare gain, worse MatPES stress and three phonon RMSEs, 0/3
+  STO-40 Verlet. Stop scaling this variant.
+
 - 17 Dec 2026 — [Hot DFT](docs/loup_f/PRETRAINING_LONG.md#more-hot-dft-states-versus-more-aggressive-targeting):
   three matched V24 continuations per selector. Random 3,000 K replay
   plus pressure beats parent on thermal transfer. The single-fit

@@ -7,9 +7,41 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Does rank four still help at 100 epochs?
+
+**Keep as an accuracy ablation, not the next default.** One full
+from-scratch seed 42, guarded SOAP on the same RTX 4000 Ada.
+[All 100 draws](tp100b_curves.csv) agree in hashes, frames, atoms
+and both edge lists: 104,857,600 structures and 409,600 updates per
+model. Train-only 1,367.62 vs 1,401.46 s. Use the final EMA, not
+the validation-best epochs (59 and 88).
+
+| Mask, meV/Å | V24 | V27 rank 4 | Paired Δ, 95% by formula |
+|---|---:|---:|---:|
+| General | 219.70 | 217.76 | −3.49 to −0.53 |
+| Rare | 358.43 | 359.57 | −6.40 to +8.48 |
+| Low | 159.18 | 158.18 | −8.51 to +6.92 |
+
+[Force statistics](tp100b_force.csv) · [intervals](tp100b_paired.csv) ·
+[checkpoints and qualification](tp100b_selection.csv).
+General improves, but the short-screen rare gain is absent here.
+Both pass all five routine numerical probes and 5,000-atom Verlet,
+neither passes any of three 40-atom starts. The rank-4 worst
+excursion is 0.02702 vs 0.02561 meV/atom. Validation MatPES stress
+RMSE rises from 7.96 to 12.34 meV/Å³.
+
+[Reserve](tp100b_reserve.csv): overall −2.31 [−7.16,+1.67].
+[High sites](tp100b_reserve_sources.csv) appear 149.26 better,
+but [omitting BeH₂Sb](tp100b_influence.csv) leaves 11.36, and
+the full interval includes zero. [PBEsol spectra](tp100b_phonon.csv):
+MatPES-head frequency RMSE worsens on all three systems, including
+STO 1.196 → 1.306 THz. STO maximum rises from 22.68 to 23.88 THz,
+but neither fit recovers the unstable branches. No further long
+replicates on this evidence.
+
 ### Local tensor refinement at fixed neighbor work
 
-**Advance rank 4 to a single guarded long-run comparison, not release.**
+**The short screen selected rank 4 for the long comparison above.**
 Test whether cross-radial products improve the existing P14 model
 without a second edge tape. [Mechanism and checkpoint format](ARCHITECTURE.md#cross-radial-tensor-products-v27-experimental).
 Fresh controls in one Ada build, V24 recipe below, `--tensor-rank 0/4/8`.
