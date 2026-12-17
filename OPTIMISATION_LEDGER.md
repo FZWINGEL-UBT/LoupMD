@@ -41,6 +41,13 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Loup-F3R V42 at E24 full-pool pretraining, modest research gain](docs/loup_f3r/PRETRAIN_E24.md):
+  paired 24-epoch fits (`61c5f356fd`); full long120 Δgeneral/rare/low
+  −2.76/−6.90/−6.25 meV/Å, seeds 42–44 all favorable, short of
+  predeclared G/R gate magnitudes (`6bd7cd1d65`); train cost
+  +10.7–11.6%; matched TRAIN/DEV improve, no wider gap (`f5c6159883`);
+  physics 200 fs 3/6 each, 10 ps P 1/6 vs B0 3/6 — neither qualified
+  (`e9b4183c26`). Research signal only, no scale/promotion.
 - 17 Dec 2026 — [Loup-F3R V42 pre-P14 site interaction, negative](docs/loup_f3r/JOINT_SCREEN.md):
   native `--site-joint 1` (964 extra) before P14 compression.
   Frozen mature residual no gain vs old (`8aadf8aa9f`); fresh paired
@@ -1367,6 +1374,37 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   pair 1.12104349 (177.063→198.495 ns/atom-step) is trajectory-specific
   (294/350 rebuilds, 260/371 K, NOT_10PS, P-42 drift fail retained),
   not physical qualification. No promotion, calibration or scaling.
+
+- **MEASUREMENT — V42 (pre-P14 site joint) at E24: modest research
+  accuracy gain; NOT promoted/qualified (Main interpretation).**
+  Full-pool paired pretraining (2,019,167 TRAIN frames, 24 epochs ×
+  4,096 = 98,304 updates, seeds 42–44, final EMAs; protocol/curves
+  `61c5f356fdd2`, [PRETRAIN_E24.md](docs/loup_f3r/PRETRAIN_E24.md)):
+  internal VALID also reverses vs E8 (Mat/OMat −10.02/−1.16 meV/Å at
+  E24 vs +1.84/+0.88 at E8); P train time 1.107/1.110/1.116× B0
+  (+10.7–11.6%). Full long120 development (`6bd7cd1d65`,
+  [DATA.md](docs/loup_f3r/DATA.md) E24 section): P−B0 −2.76
+  [−3.65, −1.84] / −6.90 [−11.01, −2.99] / −6.25 [−10.92, −1.75]
+  meV/Å general/rare/low across seeds 42–44, all favorable — reversing
+  the 512-update rare/low signs — but short of the predeclared
+  general/rare gate magnitudes. Low gain appears on both seen-formula
+  (281/281 frames, −4.55 [−11.90, +1.12]) and unseen-formula (229/231
+  frames, −7.44 [−13.72, −1.06]) subsets (different chemistry, not a
+  causal contrast); same-seed B0-repeat-42 rare scatter −6.05; no E/S
+  metric worsened in all three pairs. **Limits:** previously used
+  development panel (281/512 MatPES DEV formulas occur in TRAIN; low
+  includes 216 upstream-TRAIN frames), no locked test scored, repeat
+  run is not a fourth seed. Train-gap (`f5c6159883`,
+  [TRAIN_GAP_E24.md](docs/loup_f3r/TRAIN_GAP_E24.md)): 2,046 matched
+  OMat24 pairs improve on TRAIN and DEV E12→E24 in both arms with gap
+  Δ intervals crossing 0 (no clear wider gap); unique TRAIN indices
+  1,997,645–1,997,904 (E12) → 2,018,835–2,018,891 (E24) of 2,019,167.
+  Physics ([PHYSICS_PREP14_E24.md](docs/loup_f3r/PHYSICS_PREP14_E24.md),
+  `e9b4183c266f`): 24/24 numerics pass; 200 fs 3/6 in each arm, 10 ps
+  P 1/6 vs B0 3/6, Si12O4 fails by 2–3 fs in both arms — neither arm
+  qualifies physically. The V42 NEGATIVE/HOLD above is scoped to the
+  frozen/512-update cohorts, not a blanket rejection. No further
+  scale, promotion or qualification claim.
 
 ### Loup-F 2, native development screens
 
