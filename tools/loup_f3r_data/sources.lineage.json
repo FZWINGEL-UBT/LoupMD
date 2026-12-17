@@ -1,0 +1,76 @@
+{
+  "attribution": "Alexandria, https://creativecommons.org/licenses/by/4.0/; summarized metadata only. https://doi.org/10.1088/2515-7639/ae6620 ; https://arxiv.org/abs/2610.14891",
+  "inputs_sha256": {
+    "ids.csv": "f72bec462833e1ce8ef7540cffe335b694afc0a67d640a4dc72aa684a8a07966",
+    "loup-f2-data/pressure-hull/flags.csv": "979419d94a91bbdd693595fd824b8890717bc3d636b8438a4704e4d6afcdf1e0",
+    "loup-f2-data/pressure-hull/veto.csv": "0cc144da28394b0f30e9f3c65c3f5967e07a24182f71fc58c5169bef924596a4",
+    "loup-f3r-integrity/v1/frames.csv": "c9b65650e64e94e41b17c093a28dfc14f03add146ab199e5b75a3242c69b4430",
+    "pbe_traj_0453.aselmdb": "b67c7de71d68aacfaaf531ca73957b4eeb444338eac08cbfb0a70f9fbb2544f8"
+  },
+  "overlap": {
+    "ambient_parent_flags_unique_prototype_then_unique_prototype_agm": {},
+    "benchmark_ids": "https://alexandria.icams.rub.de/data/geo_opt_paths/2025.07.02/pbe/benchmarks_pbe.csv",
+    "cohorts": {
+      "ambient_wbm_matpes": {
+        "catalog_ids": 182427,
+        "train_parents": 0,
+        "train_rows": 0,
+        "train_rows_by_block": {}
+      },
+      "other_official_benchmark_unclassified": {
+        "catalog_ids": 24621,
+        "train_parents": 295,
+        "train_rows": 507,
+        "train_rows_by_block": {
+          "growth_random": 93,
+          "omat24_million": 77,
+          "omat24_radial": 13,
+          "omat24_targeted": 318,
+          "random": 6
+        }
+      },
+      "pressure_union_not_ambient": {
+        "catalog_ids": 7674,
+        "train_parents": 2544,
+        "train_rows": 2563,
+        "train_rows_by_block": {
+          "growth_random": 1158,
+          "omat24_million": 1082,
+          "omat24_radial": 171,
+          "omat24_targeted": 68,
+          "random": 84
+        }
+      }
+    },
+    "flags": "https://alexandria.icams.rub.de/data/matpes/wbm/testset_flags.csv",
+    "scope": "Distinct parent links, not geometry, label or test-frame matches. Ambient takes precedence over pressure in the union. The remaining benchmark IDs carry no cohort in this ID list. The six guarded TRAIN drops are MatPES only and cannot change AGM counts."
+  },
+  "script_sha256": "68fcaf2e4780a7a77a29e277deb596645836281192ce19420b2259a27458b057",
+  "shard": {
+    "agm_token_rows": 0,
+    "bytes": 1339392,
+    "conclusion": "No usable AGM/run/step link in this sampled shard. The producer sets atoms.info.sid but calls db.write(atoms) without data=. Generic unique_id cannot establish lineage. No other shard tested. Require a verified producer crosswalk or re-export.",
+    "empty_data": 1180,
+    "producer": "https://alexandria.icams.rub.de/data/geo_opt_paths/2025.07.02/subsample.py",
+    "rows": 1180,
+    "rows_by_field": {
+      "__ndarray__": 1180,
+      "calculator": 1180,
+      "calculator_parameters": 1180,
+      "cell": 1180,
+      "ctime": 1180,
+      "data": 1180,
+      "energy": 1180,
+      "forces": 1180,
+      "mtime": 1180,
+      "numbers": 1180,
+      "pbc": 1180,
+      "positions": 1180,
+      "stress": 1180,
+      "unique_id": 1180,
+      "user": 1180
+    },
+    "sid_matches": 0,
+    "url": "https://alexandria.icams.rub.de/data/geo_opt_paths/2025.07.02/pbe/pbe_traj_0453.aselmdb"
+  }
+}
