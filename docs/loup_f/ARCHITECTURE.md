@@ -144,6 +144,28 @@ the ordered chemical coefficients before MD. No extra inference passes.
 The larger representation changes parameter shapes: train a fresh model,
 do not reinterpret a V19 checkpoint.
 
+### Element-specific mixing before the nonlinearity (V30)
+
+Keep all 80 S1-D descriptors and both site widths. Each central
+element Z learns an independent low-rank change to the shared matrix:
+`h = SiLU(xW + (xA_Z) B_Zᵀ + b_Z)`. This is not a discrete expert
+router and adds no environment-dependent neighbors. Both W and the
+two factors are trained. Compare [low-rank adaptation (Hu et al.)](https://arxiv.org/abs/2106.09685),
+which instead freezes a pretrained base. Here the chemical conditioning
+can be **compiled**: before a trajectory form `W + A_Z B_Zᵀ` once for
+each element present, pack both orientations, and differentiate with
+the same matrix. There is no separate per-step adapter multiply.
+
+`--site-rank 8` adds 95,616 parameters for 83 elements. At training
+time two projections per site, `xA_Z` and `bar(h_pre) B_Z`, suffice
+for the input and both factor gradients, including the dual pass for
+force and virial loss. Use one warp per site, not a series of small
+matrix launches indexed by the elements of a structure. Rank 16
+doubles the extra trainable weights but not the packed shape. The
+[rationale](PRETRAINING_LONG.md#elemental-site-mixing-at-fixed-inference-width)
+is a measured loss of predictive information on truncation, not an
+assumption that a larger factorization must train better.
+
 ### Conditional packet transport (V28, experimental)
 
 Is fixed mixing the bottleneck in the second interaction? Compare the

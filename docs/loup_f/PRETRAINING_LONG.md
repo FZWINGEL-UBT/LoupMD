@@ -7,6 +7,72 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Elemental site mixing at fixed inference width
+
+**Advance to a longer pilot, not production.** Compare V24 and
+[V30](ARCHITECTURE.md#element-specific-mixing-before-the-nonlinearity)
+with `--site-rank 0` vs `8` before SiLU. Same S1-D, switched P14,
+unwarped phase, 2,019,167 available examples, centered blocked SOAP,
+12 epochs, 49,152 updates, 12,582,912 presentations. 530,407 vs
+626,023 weights. Seeds 42/43 on A4000 and 44 on RTX 4000 Ada, same
+device within pairs. Compare paired arms, not another cohort's control.
+Final EMA, pooled squared errors, no ensembling. The 95% intervals
+resample groups of data, **not training seeds**.
+
+| Mask | Shared | Rank 8 | Paired Δ, 95% | Elements improved |
+|---|---:|---:|---:|---:|
+| General OMat24 | 228.52 | 223.21 | −6.69 to −4.11 | 74/78 |
+| Rare heavy contacts | 378.27 | 367.88 | −15.06 to −5.60 | 51/74 |
+| Low MatPES | 166.69 | 159.69 | −10.36 to −3.43 | 50/78 |
+
+All three effects have the same sign in every seed. [Force](site75_force.csv),
+[paired intervals](site75_paired.csv), [work and curves](site75_curves.csv),
+[checks and checkpoints](site75_selection.csv). General MAE drops
+148.48 → 145.01 and absolute component p99 drops 800.30 → 784.04.
+On rare contacts p99 falls 1,272.16 → 1,203.22 but component bias
+along the reference sign becomes more negative, −19.54 → −22.55.
+[Element totals](site75_elements.csv) pool over fits; improvement
+counts are descriptive, not individual significance tests.
+
+[Thermal development](site75_reserve.csv): overall 161.19 → 158.83,
+new formulas 121.85 → 119.40, low 105.58 → 102.85. The 29 high-force
+formulas go **553.16 → 593.93** (Δ interval −29.10 to +120.25).
+Without BeH₂Sb the change is −16.17. Do not remove that formula
+or claim resolved high-temperature transfer. [Influence](site75_influence.csv),
+[source split](site75_reserve_sources.csv). Five of six pooled head ×
+material [phonon RMSEs](site75_phonon.csv) improve, but STO MatPES
+worsens 1.536 → 1.736 THz. MatPES stress also worsens on two seeds,
+notably 7.736 → 11.737 meV/Å³ on seed 43.
+
+**Cost at fixed work.** A4000 training mean 200.90 → 218.16 s,
+Ada 164.14 → 177.97 s. Whole-step means below include list rebuilds,
+integration and observables. MatPES, 5,000 moving STO atoms, 300 K
+start, velocity seed 42, 1 fs Verlet, 0.5 Å skin, 250 warm and 4,750
+timed steps per window. Eight windows per arm, mirrored ABBA/BAAB,
+both construction orders. No claim for A100 or for the 10 ps gate
+from these 5 ps windows.
+
+| GPU / fit seed | Shared ns/atom-step | Rank 8 ns/atom-step | Peak sampled device bytes, both |
+|---|---:|---:|---:|
+| [A4000 / 42](site75_8_ampere.csv) | 249.984 | 251.075 | 219,086,848 |
+| [4000 Ada / 44](site75_8_ada.csv) | 181.437 | 181.177 | 219,217,920 |
+
+The difference is under 0.5% in both trials, with opposite signs.
+Both trained rank-eight probes were clean under memcheck and racecheck.
+Complete numerical gates improve 12/15 → 15/15, including two real
+contacts per fit. Large STO 3/3 in both; small STO 1/9 → 2/9.
+The original 0.02 meV/atom excursion requirement still fails.
+
+**Is rank eight used?** [SVD](site75_spectrum.csv) of each fitted
+`A_Z B_Zᵀ` (249 matrices) gives median participation ratio 5.81
+and median squared norm retained at rank seven 96.11%. Replace both
+factors by `U sqrt(S)` and `V sqrt(S)`, zero discarded columns and
+round back to FP32. Reconstructing all eight directions changes
+general forces by 0.00037 meV/Å RMS. Discarding just the last changes
+forces by 169.29 and raises RMSE by 56.12. Setting all corrections to
+zero raises RMSE by 322.14. [Frozen interventions](site75_intervention.csv)
+measure sensitivity, **not** gains from fitting at higher rank.
+
 ### Can V24 fit the residual on known structures?
 
 The [matched sample](#is-the-omat-general-gap-mainly-unseen-chemistry)

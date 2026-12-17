@@ -1088,6 +1088,12 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- [Element-specific contraction](docs/loup_f/PRETRAINING_LONG.md#elemental-site-mixing-at-fixed-inference-width)
+  (51734ba): all three force masks improve in three E12 pairs at
+  <0.5% whole-step change on Ada and A4000. Training +8.5%. Reject
+  post-fit rank truncation. No small-cell, thermal-tail or production
+  qualification; test whether the gains survive a long run.
+
 - [Narrow fit control](docs/loup_f/PRETRAINING_LONG.md#can-v24-fit-the-residual-on-known-structures):
   E100 V24 221 → 82 on a previously seen slice, 220 → 328 on matched
   unseen partners. Do not equate easier fitting with transfer. V29
