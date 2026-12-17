@@ -65,6 +65,13 @@ This does not predict where a trajectory integrated in FP64 would go.
 No energy correction, qualification credit or timing from this tool.
 Exit 2 still means the regular 10 ps peak check failed.
 
+LOUPFV40 adds the [bond joint](../loup_f_gate1/README.md) to V35 P14.
+The existing reciprocal SIMT pass includes both quadrupole projections,
+the nonlinear gate and their effect on forces and stress. No new list or
+edge tape is needed. The executable reports `[S2] Bond joint=1` for this
+checkpoint and `0` for older models. Use the same `--mode check` and
+`--contact 0.8` controls as V35; the checkpoint selects the variant.
+
 LOUPFV39 applies one or two compact matrix products per latent
 channel to S1-D before Gram, Gaunt and P14 emission. No additional
 neighbor traversal. Check trained forces, virials and close contacts:

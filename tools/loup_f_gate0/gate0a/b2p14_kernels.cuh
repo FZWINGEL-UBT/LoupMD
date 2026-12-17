@@ -26,6 +26,7 @@
 namespace loup_f {
 
 __constant__ B2PParamsF32 d_b2p_P;
+__constant__ float d_b2p_joint[B2P_JOINT_PARAMS];
 __constant__ float4 d_b2p_shifts[27];
 
 // Helper: unpack 32-byte B2P14Packet (bytes 0..27 = 14 halves, bytes 28..31 = FP32 w)
@@ -405,6 +406,7 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
     double* __restrict__ W_out, Geometry geometry = {}, float2 axial = {})
 {
     static_assert(!Context || P_DIM == 14);
+    constexpr bool explicit_energy = Context & (B2P_CHEM | B2P_JOINT);
     constexpr bool native = !std::is_same_v<Geometry, PackedB2P>;
     constexpr int APB = 256 / LPA; // 32 atoms/CTA (LPA=8) or 16 atoms/CTA (LPA=16)
     constexpr int NS  = P_DIM - 11;
@@ -657,14 +659,15 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
             bi[IQ+3] = fmaf(-egk * INV_SQRT2_F,  vx*tz + vz*tx, bi[IQ+3]);
             bi[IQ+4] = fmaf(-egk * INV_SQRT2_F,  vy*tz + vz*ty, bi[IQ+4]);
         }
+        if constexpr (Context == B2P_JOINT)
+            bond_joint<false,float,float>(xi,xj,t,d_b2p_joint,u,f0,f1,e_ij,bi,nullptr,direct,nullptr);
 
         const float h0_t = h[0][0]*tx + h[0][1]*ty + h[0][2]*tz;
         const float h1_t = h[1][0]*tx + h[1][1]*ty + h[1][2]*tz;
         const float pair_u = u[0]*f0 + u[1]*f1 + g0*h0_t + g1*h1_t;
         wbar = fmaf((SW_MODE == B2P_SW_ARITH) ? 0.5f : wj, pair_u, wbar);
-        // The chemical gate makes the energy nonlinear in xi: xi·bi no
-        // longer recovers it. Accumulate the actual energy in that case.
-        if constexpr (Context & B2P_CHEM) pair_energy += e_ij*pair_u;
+        // A nonlinear gate invalidates recovery of energy via xi·bi.
+        if constexpr (explicit_energy) pair_energy += e_ij*pair_u;
 
         const float c_rad = 2.0f * (u[0]*df0 + u[1]*df1 + h0_t*dg0 + h1_t*dg1);
         const float gx = e_ij * (c_rad * dx + inv_R2 * (g0 * h[0][0] + g1 * h[1][0] + direct[0]));
@@ -684,7 +687,7 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
         fx   += __shfl_down_sync(LF_FULL, fx, off, LPA);
         fy   += __shfl_down_sync(LF_FULL, fy, off, LPA);
         fz   += __shfl_down_sync(LF_FULL, fz, off, LPA);
-        if constexpr (Context & B2P_CHEM) pair_energy += __shfl_down_sync(LF_FULL, pair_energy, off, LPA);
+        if constexpr (explicit_energy) pair_energy += __shfl_down_sync(LF_FULL, pair_energy, off, LPA);
         wbar += __shfl_down_sync(LF_FULL, wbar, off, LPA);
         #pragma unroll
         for (int c = 0; c < P_DIM; ++c) bi[c] += __shfl_down_sync(LF_FULL, bi[c], off, LPA);
@@ -700,9 +703,9 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
         #pragma unroll
         for (int c = 0; c < P_DIM; ++c) {
             b_out[(size_t)i * (native ? 16 : P_DIM) + c] = bi[c];
-            if constexpr (!(Context & B2P_CHEM)) ei = fmaf(xi[c], bi[c], ei);
+            if constexpr (!explicit_energy) ei = fmaf(xi[c], bi[c], ei);
         }
-        E_atom_out[i] = 0.5f * ((Context & B2P_CHEM) ? pair_energy : ei);
+        E_atom_out[i] = 0.5f * (explicit_energy ? pair_energy : ei);
         F_out[i] = make_float4(fx, fy, fz, 0.0f);
         wbar_out[i] = wbar;
         if constexpr (DO_VIRIAL) {

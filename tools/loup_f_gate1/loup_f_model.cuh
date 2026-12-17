@@ -198,6 +198,15 @@ struct LoupFConfig {
     alignas(double) int packet_gates = 0; // V36: gate each angular copy before P14 compression
     alignas(double) int spline_degree = 3; // V37: quintic interior, same C2 envelope
     alignas(double) int matrix_depth = 0; // V39: compact rank-0/1/2 products on raw moments
+    alignas(double) int bond_joint = 0; // V40: rank-2 bond-frame joint within P14
+    bool valid_joint() const {
+        return bond_joint==1 && s1_kind==3 && p_dim==14 && sw_mode==SW_ARITH &&
+               !message_pass && ordered==1 && site_rank==16 && !matrix_depth &&
+               !packet_gates && spline_degree==3 && valid_spline();
+    }
+    __host__ __device__ int pair_kernel() const { return bond_joint ? loup_f::B2P_JOINT : pair_context; }
+    // V40 appends its parameters *after* the unmodified V35 payload.
+    __host__ __device__ int joint_offset() const { return off.total-bond_joint*loup_f::B2P_JOINT_PARAMS; }
     static constexpr int matrix_rank=8, matrix_layer=18*matrix_rank;
     int matrix_offset(int sp) const { return off.W1-(S-sp)*matrix_depth*matrix_layer; }
     bool valid_matrix() const {
@@ -332,7 +341,7 @@ struct LoupFConfig {
     int mix_rows() const { return asymmetric_mix() ? S*S : n_pairs; }
     __host__ __device__ int mix_weights() const { return 2*mix_terms()*S*mix_size(); }
     __host__ __device__ int mix_offset(int sp,int term=0) const {
-        return off.total-(ordered ? order_size() : 0)-mix_weights()+2*(term*S+sp)*mix_size();
+        return joint_offset()-(ordered ? order_size() : 0)-mix_weights()+2*(term*S+sp)*mix_size();
     }
     template<class T>
     __host__ __device__ T radial_mix(const T* p,int i,int j,int q) const {
@@ -374,7 +383,7 @@ struct LoupFConfig {
     // per named DFT surface (V12). MD compiles only the selected surface.
     __host__ __device__ int senders() const { return ordered==2 ? n_heads : 1; }
     __host__ __device__ int order_size() const { return (1+senders())*RTOT*S; }
-    __host__ __device__ int order_offset(int sp) const { return off.total-(1+senders())*RTOT*(S-sp); }
+    __host__ __device__ int order_offset(int sp) const { return joint_offset()-(1+senders())*RTOT*(S-sp); }
     __host__ __device__ int sender_offset(int sp,int head) const {
         return order_offset(sp)+(1+(ordered==2 ? head : 0))*RTOT;
     }
@@ -393,7 +402,7 @@ struct LoupFConfig {
     int message_size() const { return S*message_stride(); }
     // Messages precede the S1 factor matrices and directional gains.
     int message_offset() const {
-        return off.total-message_size()-(chemical_mix ? mix_weights() : 0)-(ordered ? order_size() : 0);
+        return joint_offset()-message_size()-(chemical_mix ? mix_weights() : 0)-(ordered ? order_size() : 0);
     }
     bool valid_message_pass() const {
         if (wide_transport()) return valid_wide();
@@ -422,6 +431,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (bond_joint) return "LOUPFV40";
         if (matrix_depth) return "LOUPFV39";
         if (s1_kind==5) return "LOUPFV38";
         if (spline_degree==5) return "LOUPFV37";
@@ -453,7 +463,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 39 ? sizeof(LoupFConfig) : version >= 37 ? offsetof(LoupFConfig,matrix_depth) :
+        return version >= 40 ? sizeof(LoupFConfig) : version >= 39 ? offsetof(LoupFConfig,bond_joint) :
+               version >= 37 ? offsetof(LoupFConfig,matrix_depth) :
                version >= 36 ? offsetof(LoupFConfig,spline_degree) :
                version >= 35 ? offsetof(LoupFConfig,packet_gates) :
                version >= 34 ? offsetof(LoupFConfig,spline_knots) :
@@ -584,6 +595,7 @@ struct LoupFConfig {
         if (tensor_rank) alloc(S*pooled_stride());
         if (chemical_mix) alloc(mix_weights());
         if (ordered) alloc(order_size());
+        if (bond_joint) alloc(loup_f::B2P_JOINT_PARAMS);
         off.total = cur;
 
         for (int k = 0; k < G1_MAX_IN1; ++k) { mu1[k] = 0.0; istd1[k] = 1.0; }
@@ -2833,7 +2845,7 @@ __global__ void k_g1_s2_b2p_fwd_bwd(
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= E2) return;
     constexpr bool TrainP14 = FastContext >= 0;
-    const int context = TrainP14 ? FastContext : cfg.pair_context;
+    const int context = TrainP14 ? FastContext : cfg.pair_kernel();
     const int i = e2_i[e], j = e2_j[e], fi = e2_fr[e];
     const int spi = atom_sp[i], spj = atom_sp[j];
 
@@ -2915,6 +2927,13 @@ __global__ void k_g1_s2_b2p_fwd_bwd(
             }
             Z[k] *= gates[k];
         }
+    }
+    if (context == loup_f::B2P_JOINT) {
+        Real row[loup_f::B2P_JOINT_PARAMS];
+        loup_f::bond_joint<true>(xi,xj,t,P+cfg.joint_offset(),Z,f[0],f[1],
+                                  half_hE_e,dxi,dxj,direct,row);
+        if constexpr (!std::is_same_v<Num,Real>)
+            add_shared_gradient(__activemask()==0xffffffffu,gP+cfg.joint_offset(),row);
     }
     Num pair_u(Real(0));
     for (int m = 0; m < 8; ++m) pair_u += Z[m] * a[m];
@@ -4181,6 +4200,13 @@ public:
                 }
             }
         }
+        if (cfg.bond_joint) {
+            // Nonzero QQ and scalar-Q paths in both banks, with no change
+            // to any shared draw. Only trunk lifts start at zero residual.
+            const Real joint[]={Real(.36),Real(.18),Real(.75),Real(.5),
+                                Real(-.36),Real(.18),Real(-.75),Real(.5)};
+            std::copy_n(joint,loup_f::B2P_JOINT_PARAMS,hP.data()+cfg.joint_offset());
+        }
         if (cfg.refine) {
             // Identical gains across elements at start; do not perturb the
             // paired control's shared parameter draws.
@@ -4257,6 +4283,7 @@ public:
                 reg_adam(cfg.off.b_sw, cfg.S);
             }
             reg_adam(cfg.off.theta_tm, cfg.n_tm);
+            if (cfg.bond_joint) reg_adam(cfg.joint_offset(),loup_f::B2P_JOINT_PARAMS);
             if (cfg.s1_regime == 0) reg_soap(cfg.off.W_rad2, cfg.n_pairs, 4, G1_NB);
             else {
                 reg_soap(cfg.off.W_basis2, 1, cfg.filters2(), G1_NB);
@@ -4391,7 +4418,7 @@ public:
         if constexpr (std::is_same_v<Real,float>) {
             if (cfg.chemical_mix==2) return launch(std::integral_constant<int,0>{},std::true_type{});
             if (cfg.p_dim == 14 && cfg.s1_regime == 1)
-                return loup_f::dispatch_pair_context(cfg.pair_context,direct);
+                return loup_f::dispatch_pair_context(cfg.pair_kernel(),direct);
         }
         direct(std::integral_constant<int,-1>{});
     }
@@ -4758,7 +4785,8 @@ public:
               (ver == 36 && std::memcmp(magic, "LOUPFV36", 8) == 0) ||
               (ver == 37 && std::memcmp(magic, "LOUPFV37", 8) == 0) ||
               (ver == 38 && std::memcmp(magic, "LOUPFV38", 8) == 0) ||
-              (ver == 39 && std::memcmp(magic, "LOUPFV39", 8) == 0)))
+              (ver == 39 && std::memcmp(magic, "LOUPFV39", 8) == 0) ||
+              (ver == 40 && std::memcmp(magic, "LOUPFV40", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4769,6 +4797,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 40 && !lc.valid_joint())
+            return close_fail("ckpt: invalid V40 bond joint layout in " + path);
         if (ver == 39 && !lc.valid_matrix())
             return close_fail("ckpt: invalid S1-D matrix depth or layout in " + path);
         if (ver == 38 && (lc.s1_kind!=5 || !lc.valid_spline()))
@@ -4972,6 +5002,8 @@ public:
             return fail("init_trunk: cannot discard elemental site factors");
         if (sc.shell_phase != cfg.shell_phase)
             return fail("init_trunk: cannot change Stage-1 shell phase");
+        if (sc.bond_joint && !cfg.bond_joint)
+            return fail("init_trunk: cannot discard the P14 bond joint");
         if (sc.matrix_depth > cfg.matrix_depth)
             return fail("init_trunk: cannot discard compact matrix products");
         if (sc.tensor_rank > cfg.tensor_rank)
@@ -5223,6 +5255,12 @@ public:
         // Stage-2 transfer
         if (xfer_s2) {
             cpy_blk(cfg.off.theta_tm, sc.off.theta_tm, cfg.n_tm);
+            if (sc.bond_joint)
+                cpy_blk(cfg.joint_offset(),sc.joint_offset(),loup_f::B2P_JOINT_PARAMS);
+            else if (cfg.bond_joint) {
+                for (int k=0;k<2;++k) std::fill_n(dst.data()+cfg.joint_offset()+4*k,2,Real(0));
+                std::puts("[Init-Trunk] P14 bond joint: zero output, trainable QQ and scalar-Q");
+            }
             if (cfg.s1_regime > 0) cpy_blk(cfg.off.W_basis2, sc.off.W_basis2, cfg.filters2() * G1_NB);
             if (cfg.split_transport())
                 cpy_blk(cfg.off.W_basis2+cfg.transport_shift(),sc.off.W_basis2+sc.transport_shift(),4*G1_NB);
@@ -5328,12 +5366,14 @@ public:
     void export_stage2_to_gate0a(
         const Real* P_ptr,
         loup_f::B2PParamsF32& out_Pf32,
-        std::vector<uint4>& out_lut_h16, float2& axial) const
+        std::vector<uint4>& out_lut_h16, float2& axial,
+        float (&joint)[loup_f::B2P_JOINT_PARAMS]) const
     {
         if (!cfg.pair_energy()) throw std::invalid_argument("Gate0A export requires a reciprocal pair energy");
         std::vector<Real> hP(cfg.off.total);
         LFG1_CUDA_CHECK(cudaMemcpy(hP.data(), P_ptr, (size_t)cfg.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
         axial = cfg.axial_weights(hP.data());
+        if (cfg.bond_joint) std::copy_n(hP.data()+cfg.joint_offset(),loup_f::B2P_JOINT_PARAMS,joint);
         B2PTm<Real> tm;
         unpack_theta_tm(cfg.p_dim, hP.data() + cfg.off.theta_tm, tm);
         out_Pf32 = loup_f::B2PParamsF32{};

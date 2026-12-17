@@ -45,6 +45,7 @@ static int evaluate(const Options& o,const std::string& model_path,const Checkpo
     std::printf("%s EMA %s head=%s regime=%d S=%d N=%d frame=%d rc1=%.7g rc2=%.7g scale=%.9g ZBL=%d analytic %s FP32 graph=%d refine=%d ordered=%d\n",
         ck.cfg.checkpoint_magic(),model_path.c_str(),o.head.c_str(),ck.cfg.s1_regime,ck.cfg.S,f.n,
         o.frame,ck.cfg.rc1,ck.cfg.rc2,ck.cfg.scale,ck.cfg.zbl_on,path,int(o.graph),ck.cfg.refine,ck.cfg.ordered);
+    std::printf("[S2] Bond joint=%d\n",ck.cfg.bond_joint);
     System system(ck,f,o);
     Result y=system.result();
     std::printf("E_eV=%.15g stress_eV_A3[xx yy zz xy xz yz]",y.E);

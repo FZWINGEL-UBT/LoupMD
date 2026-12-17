@@ -322,6 +322,9 @@ struct Potential {
             axial = c.axial_weights(p.data());
             static_assert(sizeof(tm)==sizeof(loup_f::B2PParamsF32));
             CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_b2p_P,&tm,sizeof(tm)));
+            if (c.bond_joint)
+                CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_b2p_joint,p.data()+c.joint_offset(),
+                                                     loup_f::B2P_JOINT_PARAMS*sizeof(float)));
         }
         std::vector<int> ids, compact(N), map(c.S,-1), order(N);
         for (int i=0;i<N;++i) {
@@ -553,7 +556,7 @@ struct Potential {
                 packet=grad.p+16*N; // preserve float4 alignment for odd N
             }
             auto stage2 = [&](auto mode) {
-                loup_f::dispatch_pair_context(c.pair_context,[&](auto context) {
+                loup_f::dispatch_pair_context(c.pair_kernel(),[&](auto context) {
                     loup_f::k_b2p_simt<14,decltype(mode)::value,false,8,true,Geometry,decltype(context)::value>
                         <<<(N+31)/32,256,0,st>>>(N,S,float(c.rc2),0,row,col,nullptr,nullptr,nullptr,nullptr,
                                                  packet,w.p,e2.p,f2.p,b.p,wbar.p,W.p,g2,axial);

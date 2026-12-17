@@ -27,6 +27,7 @@ static constexpr int B2P_SW_PROD  = 1; // e_ij = w_i * w_j
 // packet. Scalar gates act on individual even radial channels, not on the
 // complete pair energy. See docs/loup_f/ARCHITECTURE.md §4.2.
 constexpr int B2P_CHEM = 1, B2P_AXIAL = 2, B2P_BASE_PARAMS = 36;
+constexpr int B2P_JOINT = 4, B2P_JOINT_PARAMS = 8;
 
 template<class Run>
 inline void dispatch_pair_context(int mode, Run run) {
@@ -35,6 +36,7 @@ inline void dispatch_pair_context(int mode, Run run) {
         case 1: return run(std::integral_constant<int,1>{});
         case 2: return run(std::integral_constant<int,2>{});
         case 3: return run(std::integral_constant<int,3>{});
+        case B2P_JOINT: return run(std::integral_constant<int,B2P_JOINT>{});
     }
 }
 
@@ -87,6 +89,67 @@ struct B2PParamsF32 {
     float C[2][5][2];
     float D[2][2];
 };
+
+// V40. Bond-frame m=0 projection (cf. Passaro & Zitnick, eSCN,
+// arXiv:2302.03655), evaluated without choosing transverse axes. In the
+// orthonormal traceless basis below, p = sqrt(3/2) t^T M(Q) t / (t²+.01).
+// A pair of these projections contains a degree-four bond dependence;
+// neither Q_i:Q_j nor V8's vector axial term spans it. The denominator
+// softens the direction at contact, not the pair's C2 radial envelope.
+// MD gathers only the receiver adjoint. Training also needs the sender,
+// and takes the tangent of the parameter pullback for the E/F/strain loss.
+template<bool Both, class T, class Real>
+__device__ __forceinline__ void bond_joint(
+        const T* xi, const T* xj, const T* t, const Real* weights,
+        T* z, T f0, T f1, T seed, T* bi, T* bj, T* direct, Real* grad) {
+    constexpr bool mixed = !std::is_same_v<T,Real>;
+    const T x=t[0], y=t[1], w=t[2];
+    const T inv=T(1)/(x*x+y*y+w*w+T(.01)), c=T(.86602540378443864676);
+    const T Y[5]={inv*c*(x*x-y*y), inv*(w*w-T(.5)*(x*x+y*y)),
+                  inv*T(2)*c*x*y, inv*T(2)*c*x*w, inv*T(2)*c*y*w};
+    T pi(0), pj(0);
+    #pragma unroll
+    for (int l=0;l<5;++l) {
+        pi+=xi[9+l]*Y[l];
+        pj+=xj[9+l]*Y[l];
+    }
+    T dpi(0), dpj(0);
+    #pragma unroll
+    for (int k=0;k<2;++k) {
+        const T s=xi[k], r=xj[k], f=k ? f1 : f0;
+        const Real* p=weights+4*k;
+        const T a(p[0]), b(p[1]), u(p[2]), v(p[3]);
+        const T pp=pi*pj, sp=s*pj+r*pi, h=u*(pi+pj)+v*(s+r);
+        const T rec=T(1)/(T(1)+h*h), gate=T(1)+h*rec, base=a*pp+b*sp;
+        z[k]+=base*gate;
+        const T db=f*gate, dh=f*base*rec*(T(2)*rec-T(1));
+        dpi+=db*(a*pj+b*r)+dh*u;
+        dpj+=db*(a*pi+b*s)+dh*u;
+        bi[k]+=seed*(db*b*pj+dh*v);
+        if constexpr (Both) bj[k]+=seed*(db*b*pi+dh*v);
+        if constexpr (mixed) {
+            grad[4*k]  =(seed*db*pp).d;
+            grad[4*k+1]=(seed*db*sp).d;
+            grad[4*k+2]=(seed*dh*(pi+pj)).d;
+            grad[4*k+3]=(seed*dh*(s+r)).d;
+        }
+    }
+    T q[5];
+    #pragma unroll
+    for (int l=0;l<5;++l) {
+        bi[9+l]+=seed*dpi*Y[l];
+        if constexpr (Both) bj[9+l]+=seed*dpj*Y[l];
+        if constexpr (!mixed) q[l]=dpi*xi[9+l]+dpj*xj[9+l];
+    }
+    // d/dt of the numerator and the *shared* soft denominator. The
+    // caller applies the switch and 1/rc to the explicit direction force.
+    if constexpr (!mixed) {
+        const T tr=pi*dpi+pj*dpj;
+        direct[0]+=T(2)*inv*(c*(q[0]*x+q[2]*y+q[3]*w)-(T(.5)*q[1]+tr)*x);
+        direct[1]+=T(2)*inv*(c*(q[2]*x-q[0]*y+q[4]*w)-(T(.5)*q[1]+tr)*y);
+        direct[2]+=T(2)*inv*(c*(q[3]*x+q[4]*y)+(q[1]-tr)*w);
+    }
+}
 
 inline B2PParamsF64 make_random_b2p_params(uint64_t seed) {
     SplitMix64 rng(seed);

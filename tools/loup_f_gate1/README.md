@@ -155,6 +155,43 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+`--bond-joint 1` (experimental LOUPFV40) augments the **existing** V35
+ordered cubic P14 pair energy. Use `--s1-kind 3 --s1-regime 1 --k2 6
+--chemical-mix 4 --ordered 1 --shell-phase 4 --spline-knots 16
+--site-rank 16 --p-dim 14 --sw-mode 2 --message-pass 0`, without
+packet gates or matrix products. Zero (default) retains the old format.
+No new neighborhood, packet, or second message pass is required.
+
+For each normalized P14 endpoint use the soft bond-frame projection
+$p_i=\sqrt{3/2}\,t^\top Q_i t/(t^\top t+0.01)$, $t=d_{ij}/r_{c2}$.
+This is the longitudinal component of a traceless quadrupole without
+an arbitrary choice of transverse axes (bond-frame motivation:
+[Passaro & Zitnick, eSCN](https://arxiv.org/abs/2302.03655)).
+For each even radial channel $k=0,1$, add to its invariant **before**
+radial weighting, the arithmetic switch and summation:
+$$
+\Delta Z_k = [a_k p_i p_j+b_k(s_{ik}p_j+p_i s_{jk})]
+(1+h_k/(1+h_k^2)),\quad h_k=c_k(p_i+p_j)+d_k(s_{ik}+s_{jk}).
+$$
+The gate lies in $[0.5,1.5]$. Both projections change with the bond;
+the product contains angular degree four, absent from the V8 axial
+term. Exchanging the endpoints and reversing the bond leaves the
+result unchanged. The two rows $(a,b,c,d)$ start at
+$(0.36,0.18,0.75,0.5)$ and $(-0.36,0.18,-0.75,0.5)$ after the V35
+weights, with no change to shared random draws. They train like the
+P14 coefficients (cautious Adam alongside the blocked SOAP matrices).
+
+To lift a matched V35 EMA without changing its energy surface, pass
+`--init-trunk old.loupf --keep-replay-e0` with unchanged species,
+heads and core, omitting `--pair-noise`. Both output coefficients
+$a,b$ start at zero per row; the gate becomes trainable as these
+coefficients move. V40 → V40 copies all eight; discarding them via
+trunk transfer is rejected. For ordinary `--load-ckpt` do not supply
+architecture switches. Use `--save-epochs PREFIX --eval-every 1`
+to save live and EMA weights at initialization and each completed
+epoch (`PREFIX0.loupf`, `PREFIX1.loupf`, …), outside train-only timing.
+Use a fresh prefix; these snapshots do not include optimizer state.
+
 `--matrix-depth 1|2` (experimental LOUPFV39) on the S1-D spline
 configuration mixes three copies each of scalar, polar and traceless
 tensor densities into eight compact matrices. The first layer adds
