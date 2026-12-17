@@ -15,3 +15,37 @@
 - R1 has no neighbor-state communication. R2 passes only `0+`. R3–R6 use independent ordered angular operators. R4/R6 interpolate between learned path coefficient arrays using both endpoint scalar projections and the bond projection of their vector difference. R5/R6 use an additional learned product **before summation**, with each endpoint transformed by `I + Y_l Y_l^T` on every nonscalar sector. The even projector makes this a genuinely edge-dependent operation at both ends. Messages have independent raw and count-normalized channel maps, plus a smooth log-count input.
 - Readouts after refinements 2, 4 and 6 sum signed `0+` features and smooth invariant norms. The method-specific reference energy and shifted ZBL are each added once. A model file holds the ordered vocabulary, shape, variant, fixed offsets and finite binary64 parameters; the engine takes the entire directed graph, including separate periodic images. Skin entries outside the cutoff contribute nothing. A zero or nonfinite separation produces nonfinite results, not a softened core.
 - Strain stores `+dE/dF` for the deformation `x' = F x` in upper order `xx yy zz xy xz yz`, without a factor of two. Divide by positive cell volume for stress. In the mixed pass, the tangent of an edge is the receiver force seed minus the sender force seed plus the strain-seed matrix times the **image-inclusive** displacement. Differentiating the same local reverse over this tangent gives the parameter VJP. No coordinate differences are used to compute production forces or to train.
+
+## Trained precision and kernel measurements
+
+**Scope:** 17 December 2026, native CUDA 13.2 `sm_89`, GCC 11.4, RTX 4000 Ada Generation, no other compute PID, FP32 features with FP64 input coordinates and output reductions. The full R6 checkpoints have 2,673,568 parameters and one or three optimizer updates. These are engineering checks, not accuracy, MD trajectory or training-throughput claims.
+
+**Spline phase.** On `Si12O4.xyz` frame 0, MatPES head, 16 atoms and 764 directed entries including a 0.02 Å skin, six launches per checkpoint on leeloo gave these maximum absolute stress errors against FP64, in eV/Å³:
+
+| Updates | Original `114488cf30` | FP64 phase `d94fbdde23` | With cache `3f17017fcc` |
+| --- | ---: | ---: | ---: |
+| 1 | 1.059–1.291e−7 | 1.702–4.157e−8 | 2.366–3.010e−8 |
+| 3 | 1.019–1.176e−7 | 2.225–3.998e−8 | 1.998–3.402e−8 |
+
+The limit remained `1e-7`. Replacing the parameters by FP32-rounded values while retaining FP64 arithmetic changed stress by at most `5.9e-17`. Computing the spline span, fractional coordinate, weights and slopes from the original FP64 displacement before narrowing fixed the systematic error. No change to weights, cutoff or core.
+
+**Cost attribution.** On leto, `114488cf30`, three-step MatPES head, `valid-m.xyz` frame 3 (`mp-542605`, 32 Se, 852 edges, no skin), one warmup then three CUPTI traces gave mean kernel sums of 92.56 ms for E/F/strain and 136.41 ms for the mixed VJP. The joint product alone accounted for 56.17 and 89.62 ms respectively, including 26.95 and 54.82 ms in the reverse kernel. Replaying the joint and send reductions during reverse accounted for 17.71 and 21.42 ms. These are kernel activity sums, not the matched timings below.
+
+**Measured cache change.** Retain each stage's unnormalized sum and effective count, never an edge-feature tape. Reconstruct the two endpoint projections in reverse. Additional scalar slots per atom: R1 zero; R2 `3 × 2 × rank`; R3–R6 `3 × 51 × rank`. At rank 24 that is 14,688 bytes in FP32 or 29,376 bytes with dual storage. The force and mixed graphs each lost six nodes in R5–R6, three in R2–R4, none in R1.
+
+Leeloo, same 32-atom input and three-step weights. A = `d94fbdde23`, B = `3f17017fcc`. Independently rebuilt in both orders, fresh caches, paired graphs in one process per order. Each arm ran 16 A or 24 B evaluation-plus-VJP repetitions for ≥3.7 s, clocks sampled at 2,385 MHz after each order. CUDA events include gradient clearing, exclude transfers, neighbor construction and optimizer. Values are mean ms per graph over the two arms of each type.
+
+| Order | E/F/strain A → B | Mixed VJP A → B |
+| --- | ---: | ---: |
+| ABBA | 94.859 → 76.261 | 139.039 → 116.046 |
+| BAAB | 95.936 → 76.705 | 137.720 → 116.602 |
+
+Maximum paired differences across orders: `1.78e-15` eV/atom, `2.55e-7` eV/Å force RMS, `7.00e-9` eV/Å³ stress, `8.75e-8` relative parameter-gradient L2. Additional parity controls used narrow initialized R1–R5 and the trained narrow R6; no speed claim for those controls.
+
+| Input | SHA-256 |
+| --- | --- |
+| `r6-full-1step.f3r` | `33cf836be3fdb849b6d96a1cfe8eab84bf6f9624470418a976471247540a9eaf` |
+| `r6-full-3step.f3r` | `a19509a32b607a33e05e2539fd15c9c1756b1a25e81e7ae0c9e862c9b89fdb21` |
+| `r6-smoke.f3r` | `93abcc3a6d10475baca074161fb2b35e3891254555d33844ae2aa77926bd944b` |
+| `Si12O4.xyz` | `aa61b2446b117c86dcea7107756dd76b8ea43df8d2798d66810219976b81dfbf` |
+| `valid-m.xyz` | `41f7a03a5cb8a09b073e0d5fa47a71a231d2a8609790109dfe0c6d8b8bd6d739` |
