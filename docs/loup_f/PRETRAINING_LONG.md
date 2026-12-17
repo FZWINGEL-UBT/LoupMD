@@ -7,6 +7,57 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Directed radial shapes: a gain at fixed update count
+
+Does the *shape* of the radial filter need to depend on which atom
+receives a message? V17 has a directional gain but four symmetric factor
+pairs for each radial mixing entry. `--chemical-mix 4 --ordered 1`
+(V19) retains two symmetric terms and gives the other two **odd exchange
+parity**: `A_i B_j − B_i A_j`, exactly zero on elemental pairs. Same
+437,877 parameters, 20 channels, P14, cutoff, objective and sample
+sequence within each comparison. Compile both directions once per
+trajectory. They share the basis; differentiate **both** contributions
+to the same scalar energy. No exchange of unlike species in a fixed
+environment is assumed. The change costs extra directed rows, not
+another message pass.
+
+Three paired fits (42–44), 12 epochs, 49,152 blocked SOAP steps,
+12,582,912 presentations per fit. All values are full development
+RMSE; intervals for V19 minus V17 include paired fits and formula
+resampling. Only three independent seeds.
+
+| Pool and low-force replay per epoch | Mask | V17 | V19 | Paired 95% change |
+|---|---|---:|---:|---:|
+| Original, 32,768 | General | 240.32 | 234.56 | −6.79 to −4.75 |
+| | Rare | 396.35 | 392.75 | −9.71 to +3.64 |
+| | Low | 177.03 | 173.78 | −7.14 to +0.50 |
+| Random expansion, 65,536 | General | 238.29 | 232.74 | −7.07 to −4.25 |
+| | Rare | 396.29 | 388.81 | −13.00 to −1.51 |
+| | Low | 174.12 | 168.53 | −8.85 to −2.36 |
+
+Original: [paired](skew19_paired.csv), [errors](skew19_force.csv),
+[work](skew19_curves.csv), [gates](skew19_selection.csv),
+[influence](skew19_influence.csv). Expanded: [paired](skew19low_paired.csv),
+[errors](skew19low_force.csv), [work](skew19low_curves.csv),
+[gates](skew19low_selection.csv), [influence](skew19low_influence.csv).
+The [cross-pool comparison](skew19low_distribution.csv) also changes the
+replay count and should **not** be read as a pure effect of data volume.
+On the expanded pool the upstream-validation-only low mask improves
+137.96 → 131.13. Validation KrF₂ in fit 44 drops 30.22 → 5.72 eV/Å
+but still contributes 24% of MatPES squared error. Keep it in the score.
+
+**Not a production pass.** Original-pool V19 fails nominal graph and
+eager stress for fit 43 (1.2131e−7 vs 1.0e−7 eV/Å³). Original STO-40
+Verlet passes 1/9 → 3/9; expanded 3/9 → 2/9 despite all 30 expanded
+numerical checks passing. Every large STO trajectory passes.
+Expanded train-only cost, seconds per 12 epochs: 120.05 → 124.30 on
+Ada, mean 143.95 → 152.22 on A4000. The [separate original-pool
+whole-step comparison](skew19_ada.csv), seed 42, 5,000-atom STO on
+RTX 4000 Ada, same process with both build orders, gives 141.67 →
+154.22 ns/atom-step (+8.9%), sampled device allocation 217,120,768 B
+for both. Not an A100 timing. Test whether the gain persists at the end
+of a matched long schedule before scaling this variant.
+
 ### Higher rank without more neighbor work
 
 V17 uses four symmetrized factor pairs per S1 radial basis and channel

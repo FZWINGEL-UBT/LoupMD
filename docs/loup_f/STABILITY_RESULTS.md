@@ -1,5 +1,28 @@
 # Loup-F stability: shifted core, hot data and integration
 
+## Three fresh forces per step: shifted midpoint at 1 fs
+
+`--mode nve --integrator hfg4` tests a symmetric, fourth-order,
+**not symplectic** [Hessian-free force-gradient splitting, Eq. 24](https://arxiv.org/html/2403.10370v2#S3.E24).
+Restore the physical position after evaluating the shifted force; no
+shadow-energy substitution. Includes an initial force, 30,001 total for
+10 ps, 0.5 Å skin, 300 K initial velocities, MatPES head. Test the same
+0.02 meV/atom peak excursion at physical steps as for the other methods.
+A pass here cannot qualify single-force Verlet.
+
+- [Five checkpoints × two cells × six velocity seeds (42–47)](hfg27.csv):
+  30/30 STO-40, worst 0.000809 meV/atom. Only 27/30 on unrelaxed
+  Si₁₂O₄, worst 0.02505, max absolute fitted slope 0.002843 meV/atom/ps.
+- [Three expanded-pool V19 fits × two cells × six starts (45–50)](hfg27low.csv):
+  18/18 STO-40, **16/18** Si₁₂O₄ (worst 0.03449). Count 0.0200009 as
+  a failure; do not round before applying the gate.
+
+Across the 48 Si₁₂O₄ starts the median final kinetic temperature was
+1,947 K vs 306 K on STO. The unrelaxed `mp-32566` start has nonzero
+DFT forces. Potential energy release is not itself a failure of *total*
+energy conservation, nor does a good total-energy trace validate that
+release against DFT. Do not select easy velocities.
+
 ## Finite-displacement curvature
 
 Atsushi Togo's [PhononDB](https://github.com/atztogo/phonondb), NIMS MDR,
