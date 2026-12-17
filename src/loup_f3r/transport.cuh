@@ -42,14 +42,24 @@ template<bool Rev,class T> __global__ void send_scalar(Graph g,Shape s,Params<T>
 // fields, not in either endpoint alone. Contract the 50x50 moment with CG
 // once per atom/rank; in reverse its adjoint is shared by all neighbors.
 
-template<class T> __device__ void joint_project(const Geometry<T>& u,int q,int K,
-        const T* a,const T* b,T& pa,T& pb) {
-    int l=degree(q),startq=(q/25)*25+l*l;
-    pa=pb=T(0);
-    if (l) for (int m=0;m<=2*l;++m) {
-        T y=u.y[l*l+m];
-        pa+=y*a[(startq+m)*K]; pb+=y*b[(startq+m)*K];
+// Pack one entire parity into a warp so both projections need only one
+// global load per component. Segments (lengths 1/3/5/7/9) never cross.
+template<class T> __device__ T joint_shuffle(T x,int k) {
+    constexpr unsigned mask=(1u<<25)-1;
+    if constexpr (mixed_v<T>) return T(__shfl_sync(mask,x.v,k),__shfl_sync(mask,x.d,k));
+    else return __shfl_sync(mask,x,k);
+}
+template<class T> __device__ void joint_project(int q,T y,T a,T b,T& pa,T& pb) {
+    int l=degree(q),start=l*l,end=start+2*l;
+    pa=y*a;pb=y*b;
+    #pragma unroll
+    for (int s=1;s<=8;s*=2) {
+        int src=min(q+s,end);
+        T x=joint_shuffle(pa,src),z=joint_shuffle(pb,src);
+        if (q+s<=end) {pa+=x;pb+=z;}
     }
+    pa=joint_shuffle(pa,start);pb=joint_shuffle(pb,start);
+    if (!l) pa=pb=T(0);
 }
 
 // One lane per (edge,component) during projection, then each lane streams
@@ -57,58 +67,69 @@ template<class T> __device__ void joint_project(const Geometry<T>& u,int q,int K
 // VJP, reducing all edges and magnetic orders before a single path update.
 template<bool Grad,class T> __global__ void correlate(Graph g,Shape s,Params<T> p,Edge E,
         Routes t,MomentRoutes paths,const Geometry<T>* geo,Scratch<T> z) {
-    constexpr int M=components,N=(M*M+moment_threads-1)/moment_threads;
-    __shared__ Real<T> buffer[M*M*sizeof(T)/sizeof(Real<T>)];
+    constexpr int M=components;
+    static_assert(M==50 && moment_threads==256); // two 25-lane parity warps per edge
+    __shared__ Real<T> buffer[(M*M+(Grad?M:0))*sizeof(T)/sizeof(Real<T>)];
     T* matrix=reinterpret_cast<T*>(buffer);
     T* a=matrix;
     T* b=a+M*edge_tile;
-    int i=blockIdx.x,K=s.K,k=blockIdx.y,h=threadIdx.x,q=h%64,lane=h/64;
+    int K=s.K,h=threadIdx.x,lane=h/64,r=h%32,q=r+(h%64>=32?25:0);
+    size_t block=size_t(blockIdx.y)*gridDim.x+blockIdx.x;
+    int i=block/K,k=block%K;
     int ar=E.attention+k,as=ar+K;
     size_t dst=size_t(i)*M*K+k;
     auto ei=embedding(g,s,p,i,k);
-    T moment[N]={};
+    // A 10 x 25 thread grid holds a 5 x 2 register tile per lane.
+    T moment[5][2]={};
+    if constexpr (Grad) if (h<M) matrix[M*M+h]=z.dq[dst+h*K];
     for (int start=g.row[i];start<g.row[i+1];start+=edge_tile) {
         int e=start+lane;
-        if (q<M) {
+        if (r<25) {
             T va=0,vb=0;
             if (e<g.row[i+1] && geo[e].first>=0) {
                 const auto& u=geo[e];
                 int j=g.col[e];
                 size_t src=size_t(j)*M*K+k;
-                T pa,pb;
-                joint_project(u,q,K,z.a+dst,z.b+src,pa,pb);
+                T pa,pb,y=u.y[r],x=z.a[dst+q*K],v=z.b[src+q*K];
+                joint_project(r,y,x,v,pa,pb);
                 auto ej=embedding(g,s,p,j,k);
-                T att=num_sigmoid(T(p[ar]*ei+p[as]*ej)),r=radial(u,p,E.radial+k,K);
-                T y=u.y[q%25];
-                va=z.a[dst+q*K]+y*pa;
-                vb=(z.b[src+q*K]+y*pb)*(u.env*att*r);
+                T att=num_sigmoid(T(p[ar]*ei+p[as]*ej)),rho=radial(u,p,E.radial+k,K);
+                va=x+y*pa;
+                vb=(v+y*pb)*(u.env*att*rho);
             }
             a[lane*M+q]=va; b[lane*M+q]=vb;
         }
         __syncthreads();
-        #pragma unroll
-        for (int m=0;m<N;++m) {
-            int pair=h+m*moment_threads;
-            if (pair<M*M) {
+        if (h<250) {
+            #pragma unroll
+            for (int e0=0;e0<edge_tile;++e0) {
+                T b0=b[e0*M+h%25],b1=b[e0*M+h%25+25];
                 #pragma unroll
-                for (int r=0;r<edge_tile;++r)
-                    moment[m]+=a[r*M+pair/M]*b[r*M+pair%M];
+                for (int x=0;x<5;++x) {
+                    T v=a[e0*M+h/25+x*10];
+                    moment[x][0]+=v*b0;
+                    moment[x][1]+=v*b1;
+                }
             }
         }
         __syncthreads();
     }
-    #pragma unroll
-    for (int m=0;m<N;++m)
-        if (h+m*moment_threads<M*M) matrix[h+m*moment_threads]=moment[m];
+    if (h<250) {
+        #pragma unroll
+        for (int x=0;x<5;++x) {
+            matrix[(h/25+x*10)*M+h%25]=moment[x][0];
+            matrix[(h/25+x*10)*M+h%25+25]=moment[x][1];
+        }
+    }
     __syncthreads();
     if constexpr (Grad) {
-        for (int r=h;r<paths.rows;r+=moment_threads) {
+        for (int path=h;path<paths.rows;path+=moment_threads) {
             Real<T> sum=0;
-            for (int c=paths.row[r];c<paths.row[r+1];++c) {
+            for (int c=paths.row[path];c<paths.row[path+1];++c) {
                 auto term=paths.terms[c];
-                sum+=(matrix[term.index]*z.dq[dst+term.q*K]).d*Real<T>(term.value);
+                sum+=(matrix[term.index]*matrix[M*M+term.q]).d*Real<T>(term.value);
             }
-            p.add(E.joint+r*K+k,T(0,sum));
+            p.add(E.joint+path*K+k,T(0,sum));
         }
     } else {
         int out=h/4;
@@ -128,77 +149,100 @@ template<bool Grad,class T> __global__ void correlate(Graph g,Shape s,Params<T> 
 template<class T> __global__ void correlate_pull(Graph g,Shape s,Params<T> p,Edge E,
         MomentRoutes pairs,const Geometry<T>* geo,Geometry<T>* dg,Scratch<T> z) {
     constexpr int M=components,P=M+1; // odd pitch for both matrix orientations
-    __shared__ Real<T> buffer[(M*P+2*M*edge_tile)*sizeof(T)/sizeof(Real<T>)];
+    // Each H load serves two neighbors. Dual<double> keeps the original
+    // four-edge tile so the shared array fits below 48 KiB.
+    constexpr int W=sizeof(T)>8 ? 1 : 2, tile=W*edge_tile;
+    __shared__ Real<T> buffer[(M*P+2*M*tile)*sizeof(T)/sizeof(Real<T>)];
     T* H=reinterpret_cast<T*>(buffer);
     T* a=H+M*P;
-    T* b=a+M*edge_tile;
-    int i=blockIdx.x,K=s.K,k=blockIdx.y,h=threadIdx.x,q=h%64,lane=h/64;
+    T* b=a+M*tile;
+    int K=s.K,h=threadIdx.x,lane=h/64,r=h%32,q=r+(h%64>=32?25:0);
+    size_t block=size_t(blockIdx.y)*gridDim.x+blockIdx.x;
+    int i=block/K,k=block%K;
     int ar=E.attention+k,as=ar+K;
     size_t dst=size_t(i)*M*K+k;
+    // The pair contraction reuses all path weights. Until the projector
+    // tile becomes live, its slots hold the row of cotangents and weights.
+    // Joint paths occupy [joint,coord); the 50-component CG has 260.
+    static_assert(2*M*tile-M>=260);
+    if (h<M) a[h]=z.dq[dst+h*K];
+    auto weights=reinterpret_cast<Real<T>*>(a+M);
+    for (int path=h;path*K<E.coord-E.joint;path+=moment_threads)
+        weights[path]=p[E.joint+path*K+k];
+    __syncthreads();
     for (int pair=h;pair<M*M;pair+=moment_threads) {
         T v=0;
         for (int c=pairs.row[pair];c<pairs.row[pair+1];++c) {
             auto term=pairs.terms[c];
-            v+=z.dq[dst+term.q*K]*Real<T>(term.value)*p[E.joint+term.index*K+k];
+            v+=a[term.q]*Real<T>(term.value)*weights[term.index];
         }
         H[(pair/M)*P+pair%M]=v;
     }
+    __syncthreads();
     auto ei=embedding(g,s,p,i,k);
     a+=lane*M; b+=lane*M;
     T total=0;
-    for (int start=g.row[i];start<g.row[i+1];start+=edge_tile) {
-        int e=start+lane;
-        bool active=e<g.row[i+1] && geo[e].first>=0 && q<M;
-        int j=active ? g.col[e] : 0;
-        size_t src=size_t(j)*M*K+k;
-        T pa=0,pb=0,va=0,vb=0,y=0;
-        if (active) {
-            const auto& u=geo[e];
-            joint_project(u,q,K,z.a+dst,z.b+src,pa,pb);
-            y=u.y[q%25];
-            va=z.a[dst+q*K]+y*pa; vb=z.b[src+q*K]+y*pb;
-            a[q]=va; b[q]=vb;
+    for (int start=g.row[i];start<g.row[i+1];start+=tile) {
+        T pa[W]={},pb[W]={},va[W]={},vb[W]={},y[W]={},da[W]={},db[W]={};
+        int j[W]; bool active[W];
+        #pragma unroll
+        for (int t=0;t<W;++t) {
+            int e=start+lane+t*edge_tile;
+            active[t]=e<g.row[i+1] && geo[e].first>=0 && r<25;
+            if (active[t]) {
+                j[t]=g.col[e];
+                size_t src=size_t(j[t])*M*K+k;
+                y[t]=geo[e].y[r];
+                T x=z.a[dst+q*K],v=z.b[src+q*K];
+                joint_project(r,y[t],x,v,pa[t],pb[t]);
+                va[t]=x+y[t]*pa[t]; vb[t]=v+y[t]*pb[t];
+            }
+            if (r<25) {a[t*M*edge_tile+q]=va[t]; b[t*M*edge_tile+q]=vb[t];}
         }
         __syncthreads();
-        T da=0,db=0;
-        if (active) {
+        if (r<25) {
             #pragma unroll 5
             for (int c=0;c<M;++c) {
-                da+=H[q*P+c]*b[c]; db+=H[c*P+q]*a[c];
+                T left=H[q*P+c],right=H[c*P+q];
+                #pragma unroll
+                for (int t=0;t<W;++t) {
+                    da[t]+=left*b[t*M*edge_tile+c]; db[t]+=right*a[t*M*edge_tile+c];
+                }
             }
         }
-        __syncthreads();
-        T dot=moment_sum<32>(va*da);
-        if (active) {
-            const auto& u=geo[e];
-            auto ej=embedding(g,s,p,j,k);
-            T att=num_sigmoid(T(p[ar]*ei+p[as]*ej)),r=radial(u,p,E.radial+k,K);
-            T w=u.env*att*r;
-            a[q]=da=da*w; b[q]=db=db*w;
-            if (!(q%32)) {
-                radial_pull(u,dg,e,p,E.radial+k,K,dot*u.env*att);
-                if constexpr (mixed_v<T>) {
-                    T d=dot*r*u.env*att*(T(1)-att);
-                    p.add(ar,d*ei); p.add(as,d*ej);
-                    emb_pull(g,s,p,i,k,d*p[ar]); emb_pull(g,s,p,j,k,d*p[as]);
-                } else atomicAdd(&dg[e].env,dot*att*r);
+        #pragma unroll
+        for (int t=0;t<W;++t) {
+            T dot=moment_sum<32>(va[t]*da[t]);
+            if (active[t]) {
+                int e=start+lane+t*edge_tile;
+                size_t src=size_t(j[t])*M*K+k;
+                const auto& u=geo[e];
+                auto ej=embedding(g,s,p,j[t],k);
+                T att=num_sigmoid(T(p[ar]*ei+p[as]*ej)),rho=radial(u,p,E.radial+k,K);
+                T w=u.env*att*rho;
+                da[t]=da[t]*w; db[t]=db[t]*w;
+                if (!r) {
+                    radial_pull(u,dg,e,p,E.radial+k,K,dot*u.env*att);
+                    if constexpr (mixed_v<T>) {
+                        T d=dot*rho*u.env*att*(T(1)-att);
+                        p.add(ar,d*ei); p.add(as,d*ej);
+                        emb_pull(g,s,p,i,k,d*p[ar]); emb_pull(g,s,p,j[t],k,d*p[as]);
+                    } else atomicAdd(&dg[e].env,dot*att*rho);
+                }
+                T dpa,dpb;
+                joint_project(r,y[t],da[t],db[t],dpa,dpb);
+                if constexpr (!mixed_v<T>) if (degree(q)) atomicAdd(&dg[e].y[r],
+                    da[t]*pa[t]+db[t]*pb[t]+dpa*z.a[dst+q*K]+dpb*z.b[src+q*K]);
+                total+=da[t]+y[t]*dpa;
+                atomic_add_num(z.db+src+q*K,db[t]+y[t]*dpb);
             }
-        }
-        __syncthreads();
-        if (active) {
-            T dpa,dpb;
-            joint_project(geo[e],q,1,a,b,dpa,dpb);
-            if constexpr (!mixed_v<T>) if (degree(q)) atomicAdd(&dg[e].y[q%25],
-                da*pa+db*pb+dpa*z.a[dst+q*K]+dpb*z.b[src+q*K]);
-            total+=da+y*dpa;
-            atomic_add_num(z.db+src+q*K,db+y*dpb);
         }
         __syncthreads();
     }
-    if (q<M) a[q]=total;
+    if (r<25) a[q]=total;
     __syncthreads();
-    if (!lane && q<M) {
-        for (int r=1;r<edge_tile;++r) total+=a[r*M+q];
+    if (!lane && r<25) {
+        for (int t=1;t<edge_tile;++t) total+=a[t*M+q];
         z.da[dst+q*K]+=total;
     }
 }
