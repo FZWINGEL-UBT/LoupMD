@@ -1,0 +1,316 @@
+{
+  "measurement_date_CET": "2026-12-17",
+  "scope": "V42 pre-P14 site interaction. The fresh pair measures realized wall time on different trajectories. The archive measures the cost of the activated graph path with zero feedback on the same mature motion. Neither comparison is a physical qualification.",
+  "source": "27631295837f4ecd09a4d9ff91a757e8063f4026",
+  "build": "make -C tools/loup_f_md ARCH=sm_89 all; NVCC 13.2.86, NVCC_CCBIN=/usr/bin/g++",
+  "device": "leto; NVIDIA RTX 4000 Ada Generation, 595.99.02, 130.00 W",
+  "SASS": {
+    "kernel": "k_b2p_simt P14 arithmetic SIMT8 md::Geometry ELi0 (both), k_site_joint_md<false>, k_site_joint_md<true> (V42 only); static instruction slots including padding",
+    "registers": [122,34,48],
+    "shared_bytes": [2176,0,0],
+    "stack_bytes": [0,0,0],
+    "local_bytes": [0,0,0],
+    "slots": [1088,680,704],
+    "sha256": "5feb1f2f9bf60148e8e30e3380da6993a959546e4d407fd377c1fec9a1a0e00c"
+  },
+  "protocol": "Fresh LOUP_CACHE_DIR and CUDA cache per process. Each arm restarts frame 0, same velocities, MatPES head, analytic P14-SIMT8 FP32 resident graph. Synchronized host wall includes Verlet, force graph, list maintenance, reporting and memory samples. Memory is device-wide sampled usage, not allocation peak.",
+  "command": "loup_f_md --mode nve --ckpt A --compare-ckpt B --xyz sto-5000.xyz --head matpes --frame 0 --integrator verlet --dt-fs 1 --temp 300 --seed 42 --skin 0.5 --steps 5000 --every 250",
+  "ratio_definition": "Mean V42 wall / mean V35 wall. Two separate processes, each ABBA then BAAB, first A=V35 then A=V42. Quartet ratios follow execution order.",
+  "per_arm": {
+    "warm_steps": 250,
+    "timed_steps": 4750,
+    "total_forces": 5001,
+    "timed_forces": 4750,
+    "timed_graph_launches": 4750,
+    "memory_samples": 20
+  },
+  "diagnostics": "Exclusive gpu_guard.py with two zero-utilization samples and zero compute apps before each launch. nvidia-smi sampled every 250 ms, approximate wall windows ending at nve_clock log timestamp. No clock or power adjustment. Each fresh order includes a 210 MHz startup sample in its first window. The constant-2355 MHz final quartets give 1.12112207 and 1.12109148.",
+  "evidence_directory": "/mnt/homes/zwingel/loup-f3r-check/prep14-2763129583",
+  "model_order": ["LOUPFV35","LOUPFV42"],
+  "columns": ["model","wall_s","ns_atom_step","timed_rebuilds","max_sampled_used_bytes","n_gpu","SM_mean_MHz","SM_min_MHz","SM_max_MHz","memory_min_MHz","memory_max_MHz","util_min_pct","util_max_pct","power_min_W","power_max_W","min_C","max_C"],
+  "archive": {
+    "scope": "V35 E12 vs exact zero-feedback V42 lift on STO-5000, not a second fit. Whole-graph path cost on archived motion; NOT_10PS.",
+    "observations": "The zero-feedback lift increases whole-step time by 11.06% at matched reported motion. All arms have 291 timed rebuilds and the same 21 printed reports; this is not a claim of bitwise identity between unreported states. The entire reversed process sampled at 2355 MHz (ratio 1.11021).",
+    "timing": {
+      "wall_ratio": 1.11057061,
+      "process_ratios": [1.11093309,1.11020855],
+      "quartet_ratios": [1.11039595,1.11146931,1.11000951,1.1104075],
+      "mean_ns_atom_step": [154.2446755,171.29960275],
+      "mean_SM_MHz": [2354.96428571,2358.75],
+      "timed_s_range": [3.65504083,4.07318901]
+    },
+    "binary_ids": {
+      "order": "ABBABAAB",
+      "build_id": "426621b3ad07e828",
+      "A_id": "67829016a4ba0a12",
+      "B_id": "a8feb64a45df18bf",
+      "xyz_id": "a4143e7b57ebc353",
+      "device": 0,
+      "sm": 89,
+      "driver": 13020,
+      "runtime": 13020,
+      "gpu": "NVIDIA RTX 4000 Ada Generation"
+    },
+    "trained_pair": "spline115m0-42 E12 archived V35 EMA (BASELINES.json, cross117_models.csv) vs its original-vocabulary V42 lift. Native transfer preserves shared E12 payload and sets all four site feedback amplitudes to zero. [S1] Site joint=0/1 and both S2 joint flags=0 in every arm. Site kernels selected by configuration, not amplitude.",
+    "inputs_sha256": {
+      "/mnt/homes/zwingel/loup-f-refine/a116/results/spline115m0-42/final.loupf": "fa4d414a35bafbd805a1e9e35042b40c0e416ba987f01a81d955b3b143c7f17e",
+      "/mnt/homes/zwingel/loup-f3r-kernel/hybrid42/lift/original-vocab.loupf": "ac90f5d47e522d5b38aa6f7fd2793c1bcf0cd4200a3af031af4d558a82afd4cd",
+      "/mnt/homes/zwingel/loup-f-experts/exp1/sto-5000.xyz": "a51ac871438a31e44f0c6d51e9a2e7e4bcf06800809c37e49791b8e55f7b8f6d",
+      "/mnt/homes/zwingel/loup-f3r-check/prep14-2763129583/build/loup_f_md/sm_89/loup_f_md": "5059222141b3f014671125ec05f1c5eabacc2b6dee78ae8dbfaf5643bd837073"
+    },
+    "prequalification": "Murphy guard declined (75); leto after handoff. Both archived models passed STO-40 nominal and 0.8 Å FP64, force/strain FD and O(3). STO-5000 eval and 200 fs movement compared before timing.",
+    "moving_200fs_before_timing": [
+      {
+        "closest_A": 1.69302,
+        "max_abs_meV_at": 0.0078047549,
+        "final_meV_at": 0.001613587,
+        "final_K": 294.3257,
+        "T_K_range": [261.6147,300],
+        "final_MSD_A2": 0.06649682,
+        "final_fraction_gt_1A": 0,
+        "rebuilds": 12
+      },
+      {
+        "closest_A": 1.69302,
+        "max_abs_meV_at": 0.0078047549,
+        "final_meV_at": 0.001613587,
+        "final_K": 294.3257,
+        "T_K_range": [261.6147,300],
+        "final_MSD_A2": 0.06649682,
+        "final_fraction_gt_1A": 0,
+        "rebuilds": 12
+      }
+    ],
+    "movement_first_of_each_model": [
+      {
+        "closest_A": 1.68548,
+        "max_abs_meV_at": 0.0078047549,
+        "final_meV_at": 0.0044643508,
+        "final_K": 265.213,
+        "T_K_range": [245.3361,300],
+        "final_MSD_A2": 0.05191639,
+        "final_fraction_gt_1A": 0,
+        "rebuilds": 306
+      },
+      {
+        "closest_A": 1.68548,
+        "max_abs_meV_at": 0.0078047549,
+        "final_meV_at": 0.0044643508,
+        "final_K": 265.213,
+        "T_K_range": [245.3361,300],
+        "final_MSD_A2": 0.05191639,
+        "final_fraction_gt_1A": 0,
+        "rebuilds": 306
+      }
+    ],
+    "preflight": {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 21:06:35 CET",
+      "raw_sha256": {
+        "evidence/archive-leto.log": "272d07d4c49e1c3fda40700e60d06b01554d43edf078e1a432dfb79cab0aed48",
+        "evidence/archive-leto-gpu.csv": "aea4f0032a981b994a741f39b79394521b25886baec93fcb6bbb2d1a2d3ac40d"
+      },
+      "report_stride_steps": 50
+    },
+    "processes": [
+      {
+        "guard": "[guard] util=0/0 apps=0 mem=2MiB 21:06:53 CET",
+        "raw_sha256": {
+          "evidence/E12-zero.log": "0e62043b8e0eb21f01a74844d0bd088855a77a28ed341ba432adb1ecb8b34f24",
+          "evidence/E12-zero-gpu.csv": "e28fc258dd06d3d0a14c42cf5c98a6e146906fcbc8ff0093e8d447babc5827b6"
+        }
+      },
+      {
+        "guard": "[guard] util=0/0 apps=0 mem=2MiB 21:07:34 CET",
+        "raw_sha256": {
+          "evidence/zero-E12.log": "b0fc6bd7a84bd0085ac074e99ea2c714e9cc3d67b159629102ed4fffff2f551c",
+          "evidence/zero-E12-gpu.csv": "a9818b8003c30be4001b3fd025496c6416f330a772b3df06c8265f148a7537fb"
+        }
+      }
+    ],
+    "rows": [
+      ["LOUPFV35",3.65504083,153.896456,291,219217920,15,2344,2175,2370,8551,8551,97,98,21.51,91.17,40,47],
+      ["LOUPFV42",4.06319052,171.081706,291,221315072,17,2370,2370,2370,8551,8551,97,98,90.62,92.15,47,49],
+      ["LOUPFV42",4.06054728,170.970412,291,221315072,16,2370,2370,2370,8551,8551,98,98,91.75,93.25,50,52],
+      ["LOUPFV35",3.66103212,154.148721,291,219217920,14,2365.71428571,2355,2370,8551,8551,97,98,91.97,92.56,52,53],
+      ["LOUPFV42",4.07223196,171.462398,291,221315072,16,2355,2355,2355,8551,8551,98,98,92.16,93.61,53,55],
+      ["LOUPFV35",3.66426627,154.284895,291,219217920,15,2355,2355,2355,8551,8551,95,98,92.52,93.76,55,57],
+      ["LOUPFV35",3.66425003,154.284212,291,219217920,14,2355,2355,2355,8551,8551,97,98,92.82,93.96,56,58],
+      ["LOUPFV42",4.07318901,171.502695,291,221315072,17,2355,2355,2355,8551,8551,98,98,93.41,94.97,58,59],
+      ["LOUPFV42",4.06619452,171.20819,291,221315072,16,2355,2355,2355,8551,8551,98,98,24.98,95.11,55,58],
+      ["LOUPFV35",3.66427292,154.285175,291,219217920,15,2355,2355,2355,8551,8551,97,98,93.15,95.2,57,60],
+      ["LOUPFV35",3.66490881,154.31195,291,219217920,15,2355,2355,2355,8551,8551,91,98,93.71,94.91,60,61],
+      ["LOUPFV42",4.06926688,171.337553,291,221315072,16,2355,2355,2355,8551,8551,98,98,94.49,96.66,61,62],
+      ["LOUPFV35",3.66449347,154.294462,291,219217920,15,2355,2355,2355,8551,8551,97,98,94.82,96.76,63,63],
+      ["LOUPFV42",4.07222356,171.462045,291,221315072,16,2355,2355,2355,8551,8551,88,98,95.32,97.37,63,65],
+      ["LOUPFV42",4.0700808,171.371823,291,221315072,16,2355,2355,2355,8551,8551,98,98,96.47,97.7,65,66],
+      ["LOUPFV35",3.6682239,154.451533,291,219217920,15,2355,2355,2355,8551,8551,97,98,95.84,97.73,66,66]
+    ],
+    "matched_motion": {
+      "eval_mode": "--mode eval --head matpes --frame 0; STO-5000 at printed precision. Signed force error is mean (lift minus V35) times sign(V35) over 15000 components.",
+      "results": "n=15000 dE_eV_at=0 dS_eV_A3=0 F_RMSE_eV_A=0 F_max_eV_A=0 F_signed=0 absmax_reference_F=1.48911273429",
+      "reference_checks": [
+        "archive-leto-E12-nominal.log:vs_fp64 E_eV_at=1.0376e-07 F_RMSE_eV_A=7.5422e-07 S_max_eV_A3=5.2031e-08 F_signed=4.6897e-08 net_F_at=2.2515e-08 limits=1e-05,1e-05,1e-07 PASS",
+        "archive-leto-E12-nominal.log:fp64_energy_FD component=95 abs_dF=7.6347e-07 max_dS6=5.18137e-08 frame=0 PASS",
+        "archive-leto-E12-contact.log:vs_fp64 E_eV_at=1.8829e-07 F_RMSE_eV_A=1.6738e-06 S_max_eV_A3=3.5063e-08 F_signed=2.9055e-07 net_F_at=2.645e-08 limits=1e-05,1e-05,2.4813e-07 PASS",
+        "archive-leto-E12-contact.log:fp64_energy_FD component=53 abs_dF=1.2588e-05 max_dS6=3.51963e-08 frame=0 PASS",
+        "archive-leto-zero-nominal.log:vs_fp64 E_eV_at=1.0376e-07 F_RMSE_eV_A=7.5422e-07 S_max_eV_A3=5.2031e-08 F_signed=4.6897e-08 net_F_at=2.2515e-08 limits=1e-05,1e-05,1e-07 PASS",
+        "archive-leto-zero-nominal.log:fp64_energy_FD component=95 abs_dF=7.6347e-07 max_dS6=5.18137e-08 frame=0 PASS",
+        "archive-leto-zero-contact.log:vs_fp64 E_eV_at=1.8829e-07 F_RMSE_eV_A=1.6738e-06 S_max_eV_A3=3.5063e-08 F_signed=2.9055e-07 net_F_at=2.645e-08 limits=1e-05,1e-05,1.4816e-07 PASS",
+        "archive-leto-zero-contact.log:fp64_energy_FD component=53 abs_dF=1.2588e-05 max_dS6=3.51811e-08 frame=0 PASS"
+      ],
+      "sha256": {
+        "archive-leto-E12-nominal.log": "9dc4d44c33244d61dea942a8fe0894130b51f597b7de00cc93de672ec9a0fc71",
+        "archive-leto-E12-contact.log": "06903ab7ed2bb092370c85775a8d826c9154b2e69a27b4709648b6a8550e05de",
+        "archive-leto-zero-nominal.log": "5383bc61f149d5229d1aa7aa9160f0fcf21e8b2e3274d1d365cded91e74d4af8",
+        "archive-leto-zero-contact.log": "86f01f9dab9362013eb514986877cf99e9a55320f26081d09d6b21ce859a9a5d",
+        "archive-leto-E12.eval": "68de8c8e4597c5af8d73d778cb4878854ed8523149bec7c2d6e362d635e20e3e",
+        "archive-leto-zero.eval": "8dbbdeac51023e14e8351f63fd283dfe84497ba4dda0c21279058374943bee89"
+      },
+      "short_report_max_abs_differences": {
+        "T_K": 0,
+        "PE_eV": 0,
+        "KE_eV": 0,
+        "dE_meV_at": 0,
+        "min_A": 0,
+        "MSD_A2": 0,
+        "fraction_gt_1A": 0
+      },
+      "max_abs_difference_over_16_arms": {
+        "step": 0,
+        "ps": 0,
+        "target_K": 0,
+        "T_K": 0,
+        "PE_eV": 0,
+        "KE_eV": 0,
+        "dE_meV_at": 0,
+        "min_A": 0,
+        "MSD_A2": 0,
+        "fraction_gt_1A": 0
+      }
+    }
+  },
+  "fresh": {
+    "scope": "V35 B0 vs V42; whole-step moving STO-5000, one matched trained EMA pair. NOT_10PS. Not an isolated kernel, accuracy or physical stability result.",
+    "observations": "V42 took 12.10% more wall time here, with 350 vs 294 timed rebuilds, final 371 vs 260 K and MSD 1.62 vs 0.79 A^2. The two trained trajectories differ; use the archive for a control on matched motion. Startup clock samples retained; the second B0-first quartet at constant sampled 2355 MHz gives V42/V35 = 1.12112207.",
+    "timing": {
+      "wall_ratio": 1.12104349,
+      "process_ratios": [1.12095917,1.12112778],
+      "quartet_ratios": [1.12079628,1.12112207,1.12116408,1.12109148],
+      "mean_ns_atom_step": [177.06307487,198.49540712],
+      "mean_SM_MHz": [2339.22794118,2340.88815789],
+      "timed_s_range": [4.20318626,4.71539768]
+    },
+    "binary_ids": {
+      "order": "ABBABAAB",
+      "build_id": "426621b3ad07e828",
+      "A_id": "e21cf0261541f6af",
+      "B_id": "a1075d2c602c5aa0",
+      "xyz_id": "a4143e7b57ebc353",
+      "device": 0,
+      "sm": 89,
+      "driver": 13020,
+      "runtime": 13020,
+      "gpu": "NVIDIA RTX 4000 Ada Generation"
+    },
+    "trained_pair": "Matched fresh B0/P seed 42, EMA hashes equal fit.json final and epoch 4. command.json differs only in --site-joint 0 vs 1. [S1] Site joint=0/1 and both S2 joint flags=0 in every arm.",
+    "inputs_sha256": {
+      "/mnt/homes/zwingel/loup-f3r-v42/runs/B0-42/final.loupf": "0c240418f39b86dfec019d587b45527836adf5e97f805045bb79964dbf2d7b8f",
+      "/mnt/homes/zwingel/loup-f3r-v42/runs/P-42/final.loupf": "9d531049e277b560b4ab6e43bb1084758145c71ecdd40a31ad75bf459666f8c5",
+      "/mnt/homes/zwingel/loup-f-experts/exp1/sto-5000.xyz": "a51ac871438a31e44f0c6d51e9a2e7e4bcf06800809c37e49791b8e55f7b8f6d",
+      "/mnt/homes/zwingel/loup-f3r-check/prep14-2763129583/build/loup_f_md/sm_89/loup_f_md": "5059222141b3f014671125ec05f1c5eabacc2b6dee78ae8dbfaf5643bd837073"
+    },
+    "prequalification": "Both passed STO-40 and Si12O4 deployment checks (nominal/0.8 Å), but P failed STO-40 short drift at step 107, peaking at -0.025555985 meV/atom at step 130. Both models failed both small-cell 10 ps starts. See PHYSICS_PREP14.md. Timings gated separately on STO-5000 with every step recorded for 200 fs; threshold 0.020 meV/atom. No physical qualification.",
+    "moving_200fs_before_timing": [
+      {
+        "closest_A": 1.13206,
+        "max_abs_meV_at": 0.0013236872,
+        "final_meV_at": -0.000030441793,
+        "final_K": 227.0314,
+        "T_K_range": [175.9066,300],
+        "final_MSD_A2": 0.1593564,
+        "final_fraction_gt_1A": 0.0012,
+        "rebuilds": 11,
+        "step_at_peak": 63,
+        "signed_peak": 0.0013236872,
+        "first_over_0_020": null
+      },
+      {
+        "closest_A": 1.1008,
+        "max_abs_meV_at": 0.0061437153,
+        "final_meV_at": -0.0046223996,
+        "final_K": 324.3113,
+        "T_K_range": [243.3396,339.0544],
+        "final_MSD_A2": 0.2127392,
+        "final_fraction_gt_1A": 0.0042,
+        "rebuilds": 13,
+        "step_at_peak": 127,
+        "signed_peak": -0.0061437153,
+        "first_over_0_020": null
+      }
+    ],
+    "movement_first_of_each_model": [
+      {
+        "closest_A": 1.06369,
+        "max_abs_meV_at": 0.0013236872,
+        "final_meV_at": -0.00059556023,
+        "final_K": 260.3099,
+        "T_K_range": [240.5572,300],
+        "final_MSD_A2": 0.7887931,
+        "final_fraction_gt_1A": 0.159,
+        "rebuilds": 308
+      },
+      {
+        "closest_A": 1.05123,
+        "max_abs_meV_at": 0.0061437153,
+        "final_meV_at": -0.0033685564,
+        "final_K": 370.7458,
+        "T_K_range": [300,374.5854],
+        "final_MSD_A2": 1.615102,
+        "final_fraction_gt_1A": 0.3608,
+        "rebuilds": 366
+      }
+    ],
+    "preflight": {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 21:08:16 CET",
+      "raw_sha256": {
+        "evidence/fresh-leto.log": "48d9a7817b08018aa99c0afb411e0c087d0d4fa67a36357d531d351e73c198b1",
+        "evidence/fresh-leto-gpu.csv": "90506209ec0375a173a5ac9eb33e491b67d81ac7a7272a4bd2a7ec37b9ffe4a3"
+      },
+      "report_stride_steps": 1
+    },
+    "processes": [
+      {
+        "guard": "[guard] util=0/0 apps=0 mem=2MiB 21:08:24 CET",
+        "raw_sha256": {
+          "evidence/B0-P.log": "b6225714b45c05c74ddcf8a79e7f298377828e45d1e0111aee5e4ada94c0eb78",
+          "evidence/B0-P-gpu.csv": "96c2336a3f30e04e2aa62408006f9529f3228875cf498cc28eec2ebd848d2405"
+        }
+      },
+      {
+        "guard": "[guard] util=0/0 apps=0 mem=2MiB 21:09:10 CET",
+        "raw_sha256": {
+          "evidence/P-B0.log": "e94435b3a290072913c41f1a257cafd881a1019d00ea2ed76e56330a249840d6",
+          "evidence/P-B0-gpu.csv": "0fa8188175df4f0c2974f141cb4c5a64aa4b7d0e1aafc20467ca33f6872c34e8"
+        }
+      }
+    ],
+    "rows": [
+      ["LOUPFV35",4.20644125,177.113316,294,219217920,17,2228.82352941,210,2355,405,8551,1,98,11.86,89.43,51,60],
+      ["LOUPFV42",4.71427149,198.495642,350,221315072,19,2355,2355,2355,8551,8551,87,98,89.1,91.39,60,62],
+      ["LOUPFV42",4.71120772,198.366641,350,221315072,18,2355,2355,2355,8551,8551,98,98,90.64,92.3,62,64],
+      ["LOUPFV35",4.20318626,176.976263,294,219217920,17,2355,2355,2355,8551,8551,98,98,90.59,91.74,63,65],
+      ["LOUPFV42",4.71379205,198.475455,350,221315072,19,2355,2355,2355,8551,8551,98,98,90.93,92.92,65,66],
+      ["LOUPFV35",4.20481076,177.044663,294,219217920,17,2355,2355,2355,8551,8551,98,98,91.4,92.21,66,66],
+      ["LOUPFV35",4.20443609,177.028888,294,219217920,16,2355,2355,2355,8551,8551,98,98,91.36,92.23,66,67],
+      ["LOUPFV42",4.71400021,198.484219,350,221315072,19,2355,2355,2355,8551,8551,98,98,91.9,93.83,67,68],
+      ["LOUPFV42",4.71526054,198.537286,350,221315072,19,2242.10526316,210,2355,405,8551,2,98,12.38,92.46,56,65],
+      ["LOUPFV35",4.20554564,177.075606,294,219217920,17,2355,2355,2355,8551,8551,98,98,90.33,92.57,65,66],
+      ["LOUPFV35",4.20594234,177.092309,294,219217920,16,2355,2355,2355,8551,8551,88,98,90.43,91.72,66,67],
+      ["LOUPFV42",4.71539768,198.54306,350,221315072,19,2355,2355,2355,8551,8551,87,98,91.39,93.62,67,68],
+      ["LOUPFV35",4.20406692,177.013344,294,219217920,17,2355,2355,2355,8551,8551,91,98,91.21,93.08,67,68],
+      ["LOUPFV42",4.71507264,198.529374,350,221315072,19,2355,2355,2355,8551,8551,98,98,92.09,94.31,68,69],
+      ["LOUPFV42",4.71512502,198.53158,350,221315072,19,2355,2355,2355,8551,8551,98,98,93.06,94.38,69,69],
+      ["LOUPFV35",4.20755498,177.16021,294,219217920,16,2355,2355,2355,8551,8551,98,98,92.42,93.58,69,69]
+    ]
+  }
+}
