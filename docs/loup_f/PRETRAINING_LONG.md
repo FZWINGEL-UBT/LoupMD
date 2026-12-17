@@ -7,6 +7,96 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Which gains survive a long run?
+
+At epoch 100 the directed S1 filters improve general OMat24. This is
+one paired fit, not a population estimate across training seeds. Same
+trillian RTX A4000, seed 42, original bp100 pool, 32,768 low-force
+replays, identical draws through 409,600 updates, 104,857,600 structures,
+16.53 billion S1 and 31.75 billion S2 interactions. Force component
+RMSE (meV/Å) on the established **development** masks, not locked tests:
+
+| Initial choice | General | Rare | Low | Low, upstream validation only | Train s |
+|---|---:|---:|---:|---:|---:|
+| Symmetric V17 | 228.40 | 387.55 | 167.63 | 134.31 | 1197.68 |
+| Directed V19 | 224.33 | 376.54 | 169.99 | 131.08 | 1247.91 |
+
+[Paired formula intervals](skew19long_paired.csv) for the first three
+differences: −5.82 to −2.26, −29.01 to +4.45 and −7.05 to +12.12.
+General MAE improves by 3.43 [2.65, 4.17]. Do not promote for rare
+chemistry from these point estimates. [Errors](skew19long_force.csv) ·
+[work](skew19long_curves.csv) · [gates](skew19long_selection.csv).
+Against its own independent [12-epoch fit](skew19long_scale_force.csv),
+V19 improves general by 10.28 [8.20, 12.18] and rare by 10.63 [0.42, 21.83];
+[low is unresolved](skew19long_scale.csv). The short run has its own LR
+decay; it is not epoch 12 of the long run.
+
+Both validation minima occur at [epoch 93](skew19long_selected.csv).
+There the same comparison is 228.27/388.80/167.73 → 224.29/377.45/168.19;
+only general resolves ([errors](skew19long_best_force.csv),
+[intervals](skew19long_best.csv)). At epoch 100, on the full 512-frame
+[MatPES validation set](skew19long_influence.csv), other elemental sites
+excluding mp-1080711 improve 447.1 → 342.6 while mp-1080711 worsens
+745.4 → 840.9. The largest term remains Ho₂Si₃Pd. On the separate
+[PhononDB PBEsol diagnostic](skew19long_phonons.csv), V19 OMat24
+RMSE is 1.002/0.986/0.698 THz for Si/STO/SiO₂. It misses all three STO
+modes below −0.5 THz and gives eight such modes in silica where DFT has none.
+
+[Whole steps](skew19long_ada.csv), 5,000-atom STO, MatPES head, RTX 4000
+Ada leeloo, mirrored ABBA/BAAB and swapped build order, 250 warm + 9,750
+timed Verlet steps per window: 140.84 → 153.82 ns/atom-step (+9.2%),
+217,120,768 sampled device bytes for both. All 16 large trajectories pass;
+small STO-40 seed 42–44 passes 1/3 → 0/3 for final weights and 1/3 → 1/3
+for selected. All 20 numerical checks pass. Not A100 or deployment clearance.
+
+#### Separating data diversity from low-force replay
+
+Full V19 factorial, three paired seeds, 12 epochs, protected tails
+unchanged. Increasing replay displaces ordinary OMat24 slots, not the
+229,325 protected draws. [Per-fit errors](joint19_force.csv) ·
+[paired intervals](joint19_paired.csv) · [work](joint19_curves.csv) ·
+[validation](joint19_influence.csv) · [physics](joint19_selection.csv).
+
+| Pool | Replay | General | Rare | Low | Small Verlet pass |
+|---|---:|---:|---:|---:|---:|
+| Original | 32,768 | 234.56 | 392.75 | 173.78 | 3/9 |
+| Original | 65,536 | 234.46 | 388.51 | 168.86 | 5/9 |
+| Expanded random | 32,768 | 233.25 | 386.72 | 175.50 | 5/9 |
+| Expanded random | 65,536 | 232.74 | 388.81 | 168.53 | 2/9 |
+
+At [high replay](joint19_orig64.csv), expansion improves general by
+1.72 [0.74, 2.74], not rare or low. Within the [expanded pool](joint19_grow64.csv),
+replay improves low by 6.96 [3.66, 10.30] and upstream-validation low by
+5.09 [2.89, 7.21], not general or rare. At the two additional corners,
+V19 beats V17 on all three masks ([original 64k](joint19_origrank.csv)
+and [expanded 32k](joint19_growrank.csv)). All large runs pass but five
+of 60 numerical gates fail. Scale expanded 64k only as an accuracy test.
+
+#### Does a second interaction buy enough accuracy?
+
+Retain P14. Same expanded 64k, 12 epochs, seed 42, identical draws;
+the S1-only row drops S2 work. V20 replaces the P14 readout with 12
+radial scalar/vector/quadrupole channels; mode 8 adds axial weighting.
+All clocks as above, paired separately against P14 on leeloo. The
+V20 fits use the faster standardization pass; setup is outside the clocks.
+
+| Model | General | Rare | Low | Whole ns/atom-step | Paired P14 |
+|---|---:|---:|---:|---:|---:|
+| V19 P14 | 232.19 | 384.00 | 166.45 | — | — |
+| [Strictly local](local19_ada.csv) | 256.37 | 413.08 | 178.88 | 124.74 | 153.03 |
+| [Transport](joint7_ada.csv) | 234.02 | 384.75 | 170.82 | 182.76 | 153.56 |
+| [Axial transport](joint8_ada.csv) | 232.82 | 387.57 | 170.15 | 195.54 | 154.00 |
+
+[Local loses on all masks](interact42_paired.csv); its sampled allocation
+is 206,635,008 vs 217,120,768 bytes. [Errors](interact42_force.csv) ·
+[work](interact42_curves.csv) · [gates](interact42_selection.csv).
+On [three paired seeds](interact3_paired.csv), transport costs 19% more
+per MD step in the seed-42 comparison without a resolved force improvement:
+232.74/388.81/168.53 → 233.24/385.86/168.82. Differences [−0.57,+1.58],
+[−8.71,+2.37], [−4.44,+5.27]. Small gate 2/9 → 4/9, not clearance.
+[Errors](interact3_force.csv) · [work](interact3_curves.csv) ·
+[gates](interact3_selection.csv). Do not extend these banks to 100 epochs.
+
 ### Directed radial shapes: a gain at fixed update count
 
 Does the *shape* of the radial filter need to depend on which atom

@@ -43,6 +43,8 @@ Conventions:
 
 | ID | Idea | Switch/flag | Path | Status | Stage | Effect | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| [lf-directed100](docs/loup_f/PRETRAINING_LONG.md#which-gains-survive-a-long-run) | Directed S1 at 100 epochs | `--chemical-mix 4` | V19 | Experimental | F2 | 228.40 → 224.33 general meV/Å; +4.2% A4000 training, 140.84 → 153.82 ns/atom-step Ada 5k | [Intervals](docs/loup_f/skew19long_paired.csv) |
+| [lf-transport](docs/loup_f/PRETRAINING_LONG.md#does-a-second-interaction-buy-enough-accuracy) | Replace P14 on directed S1 | `--message-pass 7` or `8` | V20 | Rejected | F2 | +19% or +27% Ada MD without resolved gain. Removing P14 saves 18.5% but loses 24.18 general | [Development](docs/loup_f/interact3_paired.csv) |
 | [lf-local](#lf-local) | Remove second interaction | `--p-dim 0 --sw-mode 0` | S1-B | Rejected at matched budget | F2 | 113.14 vs 140.17 ns; +9.5% general force RMSE | [Ada windows](docs/loup_f/directional42_windows.csv) |
 | [lf-refine](#lf-refine) | Normalized equivariant refinement | `--refine 1` | S1-B | Below accuracy screen | F2 | 141.33 vs 140.17 ns; −0.73% general RMSE | [Three seeds](docs/loup_f/refine3_paired.csv) |
 | [lf-ordered](#lf-ordered) | Ordered center/sender chemistry | `--ordered 1` | S1-B | Experimental | F2 | General −1.1% pooled, Ada cost +0.77% | [Matched screen](docs/loup_f/ordered3_paired.csv) |
