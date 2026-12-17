@@ -169,7 +169,7 @@ __device__ __forceinline__ void eval_s1_radial(
 // ============================================================================
 // Native MD supplies analytic radial coefficients and FP32 site state,
 // bypassing the Gate 0 quadratic test readout and packed-gradient storage.
-struct PackedS1 {};
+struct PackedS1 { static constexpr bool ordered = false; };
 template <int KIND, int REGIME, class Geometry = PackedS1>
 __global__ void __launch_bounds__(64, 2) k_s1_dual_fwd(
     int N,
@@ -266,6 +266,10 @@ __global__ void __launch_bounds__(64, 2) k_s1_dual_fwd(
                 else eval_s1_radial<Cfg, REGIME, false>(
                     spi, spj, lk, xi, lut_pair_h16, lut_basis_h16, g_pair_h16, psi_sp_h16, pv, dp_dum);
 
+                if constexpr (Geometry::ordered) {
+                    #pragma unroll
+                    for (int r=0;r<Cfg::RTOT;++r) pv[r]*=geometry.weight(spi,spj,r);
+                }
                 float* dst = sm[a_slot].A[k];
                 // l = 0
                 #pragma unroll
@@ -570,7 +574,10 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
         #pragma unroll
         for (int c = 0; c < CG; ++c) ez_j[c] = d_S1C.ez[spj][c];
 
-        auto get_dA_i = [&](int m) -> float {
+        // Both directions use the same radial polynomial, but not the same
+        // chemical weight. Contract each site's adjoint before parity addition.
+        auto get_dA_i = [&](int m,int r) -> float {
+            if constexpr (Geometry::ordered) return sm_dG[a_slot][0][m]*geometry.weight(spi,spj,r);
             if constexpr (CG == 1) return sm_dG[a_slot][0][m] * ez_j[0];
             else return fmaf(sm_dG[a_slot][0][m], ez_j[0], sm_dG[a_slot][1][m] * ez_j[1]);
         };
@@ -610,7 +617,8 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
         // Helper to stream scalar dj[m] from cached 8-float block without register array indexing
         int cur_blk = -1;
         float blk_v[8] = {};
-        auto get_dj = [&](int m) -> float {
+        auto get_dj = [&](int m,int r) -> float {
+            if constexpr (Geometry::ordered) return geometry.grad[(size_t)j*M1+m]*geometry.weight(spj,spi,r);
             if constexpr (native) return geometry.grad[(size_t)j*M1 + m] * ez_i[0];
             int b = m >> 3;
             if (b != cur_blk) { load_dj_blk(b, blk_v); cur_blk = b; }
@@ -624,7 +632,7 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
         // l = 0 (parity +1)
         #pragma unroll
         for (int r = 0; r < Cfg::R0; ++r) {
-            float a = get_dA_i(r) + get_dj(r);
+            float a = get_dA_i(r,r) + get_dj(r,r);
             c_rad = fmaf(a, dpv[r], c_rad);
         }
 
@@ -632,9 +640,10 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
         #pragma unroll
         for (int r = 0; r < Cfg::R1; ++r) {
             const int b = Cfg::OFF1 + 3 * r;
-            const float ax = get_dA_i(b+0) - get_dj(b+0);
-            const float ay = get_dA_i(b+1) - get_dj(b+1);
-            const float az = get_dA_i(b+2) - get_dj(b+2);
+            const int c=Cfg::R0+r;
+            const float ax = get_dA_i(b+0,c) - get_dj(b+0,c);
+            const float ay = get_dA_i(b+1,c) - get_dj(b+1,c);
+            const float az = get_dA_i(b+2,c) - get_dj(b+2,c);
             const float pr = pv[Cfg::R0 + r], dpr = dpv[Cfg::R0 + r];
             c_rad = fmaf(ax*ux + ay*uy + az*uz, dpr, c_rad);
             gux = fmaf(ax, pr, gux); guy = fmaf(ay, pr, guy); guz = fmaf(az, pr, guz);
@@ -650,7 +659,8 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
                 const float pr = pv[Cfg::R0 + Cfg::R1 + r], dpr = dpv[Cfg::R0 + Cfg::R1 + r];
                 #pragma unroll
                 for (int m = 0; m < 5; ++m) {
-                    const float am = get_dA_i(b + m) + get_dj(b + m);
+                    const int c=Cfg::R0+Cfg::R1+r;
+                    const float am = get_dA_i(b+m,c) + get_dj(b+m,c);
                     c_rad = fmaf(am * y2[m].v, dpr, c_rad);
                     const float ap = am * pr;
                     gux = fmaf(ap, y2[m].dx, gux);
@@ -671,7 +681,8 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
                 const float dpr = dpv[Cfg::R0 + Cfg::R1 + Cfg::R2 + r];
                 #pragma unroll
                 for (int m = 0; m < 7; ++m) {
-                    const float am = get_dA_i(b + m) - get_dj(b + m);
+                    const int c=Cfg::R0+Cfg::R1+Cfg::R2+r;
+                    const float am = get_dA_i(b+m,c) - get_dj(b+m,c);
                     c_rad = fmaf(am * y3[m].v, dpr, c_rad);
                     const float ap = am * pr;
                     gux = fmaf(ap, y3[m].dx, gux);
@@ -692,7 +703,8 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
                 const float dpr = dpv[Cfg::R0 + Cfg::R1 + Cfg::R2 + Cfg::R3 + r];
                 #pragma unroll
                 for (int m = 0; m < 9; ++m) {
-                    const float am = get_dA_i(b + m) + get_dj(b + m);
+                    const int c=Cfg::R0+Cfg::R1+Cfg::R2+Cfg::R3+r;
+                    const float am = get_dA_i(b+m,c) + get_dj(b+m,c);
                     c_rad = fmaf(am * y4[m].v, dpr, c_rad);
                     const float ap = am * pr;
                     gux = fmaf(ap, y4[m].dx, gux);

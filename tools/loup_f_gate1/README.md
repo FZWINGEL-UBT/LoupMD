@@ -118,6 +118,13 @@ the new residual gains to zero on shared elements (the target E0 is still
 refit). The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+`--ordered 1` (LOUPFV11) applies distinct trainable center and sender
+factors to each of the 20 mixed Stage 1 radial channels. It has the same
+layout restrictions as `--refine 1` below; use one experiment at a time.
+Initializing from the unmodified trunk preserves its predictions by
+zeroing just the inherited sender factors. Frozen trunks include both
+factors. Compiled MD stores only the active ordered pair weights.
+
 `--refine 1` (LOUPFV10) updates the first four projected vector and
 quadrupole channels before the invariant readout. Use shared S1-B Reg1,
 `--k2 4` or `5`, with `--p-dim 0 --sw-mode 0` for a local fit or

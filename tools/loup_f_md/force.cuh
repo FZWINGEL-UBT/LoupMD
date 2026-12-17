@@ -73,6 +73,7 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
 }
 
 struct Geometry {
+    static constexpr bool ordered=false;
     const int* species; // active indices for folded pair coefficients
     float4* vec;  // d_ij = r_j - r_i + lattice image
     float *env, *grad;
@@ -95,6 +96,14 @@ struct Geometry {
             }
             value[r] = y; slope[r] = dy;
         }
+    }
+};
+
+struct OrderedGeometry : Geometry {
+    static constexpr bool ordered=true;
+    const float* weights;
+    __device__ __forceinline__ float weight(int i,int j,int r) const {
+        return weights[(i*S+j)*EdgeS1B::RTOT+r];
     }
 };
 
@@ -184,6 +193,7 @@ struct Potential {
     Device<int> species, active, index, heads;
     Device<float> params, coeff1, coeff2, env, grad, x, b, w, wbar, ones, e1, e2;
     Device<float> bank_in, bank_transpose;
+    Device<float> directed;
     Device<char> site;
     Device<float4> f1, f2, vec;
     Device<ZblPair> core;
@@ -251,7 +261,7 @@ struct Potential {
         sc.n_sp=S; sc.rc1_2=float(c.rc1*c.rc1);
         for (int a=0;a<S;++a) {
             sc.sp_lmax[a]=c.sp_lmax[ids[a]];
-            sc.ez[a][0]=p[c.off.ez+ids[a]];
+            sc.ez[a][0]=c.ordered ? 1.f : p[c.off.ez+ids[a]];
         }
         CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_S1C,&sc,sizeof(sc)));
         int pairs=S*(S+1)/2;
@@ -275,6 +285,15 @@ struct Potential {
             if (c.p_dim) for (int r=0;r<c.filters2();++r) for (int k=0;k<G1_NB;++k)
                 r2[(local*c.filters2()+r)*G1_NB+k]=c.s1_regime ? P[c.off.W_basis2+r*G1_NB+k]*P[c.off.G_pair2+pid*c.filters2()+r]
                                                     : P[c.off.W_rad2+(pid*4+r)*G1_NB+k];
+        }
+        if (c.ordered) {
+            // Fold sender identity and the low-rank directional modulation
+            // once, only for active ordered pairs. No division at zero gates.
+            std::vector<float> gains(S*S*S1::RTOT);
+            for (int a=0;a<S;++a) for (int b=0;b<S;++b)
+                for (int r=0;r<S1::RTOT;++r)
+                    gains[(a*S+b)*S1::RTOT+r]=float(P[c.off.ez+ids[b]]*c.order_gain(P.data(),ids[a],ids[b],r));
+            directed.upload(gains);
         }
         coeff1.upload(r1);
         if (c.p_dim) {
@@ -332,8 +351,12 @@ struct Potential {
         Geometry g1=geometry(c.rc1,c.warp1,coeff1.p),g2=geometry(c.rc2,c.warp2,coeff2.p);
         energy.zero(1,st); W.zero(6,st); e1.zero(N,st);
         geometry_core<<<groups,128,0,st>>>(N,cell,row,col,shifts,pos,g1,core.p,c.zbl_on,energy.p,forces.p,W.p,min_r2.p);
-        loup_f::k_s1_dual_fwd<1,0><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
-                                                       nullptr,nullptr,nullptr,nullptr,g1);
+        auto forward=[&](auto geom) {
+            loup_f::k_s1_dual_fwd<1,0><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
+                                                           nullptr,nullptr,nullptr,nullptr,geom);
+        };
+        if (c.ordered) forward(OrderedGeometry{g1,directed.p});
+        else forward(g1);
         // Identity frame indices give one scaled site energy per atom without
         // an FP32 total-energy reduction. The site reverse reads the same ones.
         if (!site.p)
@@ -391,8 +414,12 @@ struct Potential {
             k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,
                                                           ones.p,b.p,wbar.p,grad.p,nullptr);
         else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<true>(st,t); });
-        loup_f::k_s1_dual_bwd<1,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
-                                                            nullptr,nullptr,f1.p,W.p,g1);
+        auto reverse=[&](auto geom) {
+            loup_f::k_s1_dual_bwd<1,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
+                                                                nullptr,nullptr,f1.p,W.p,geom);
+        };
+        if (c.ordered) reverse(OrderedGeometry{g1,directed.p});
+        else reverse(g1);
         finish_force<<<blocks,128,0,st>>>(N,e1.p,e2.p,f1.p,f2.p,e0,energy.p,forces.p);
         CUDA_CHECK_THROW(cudaGetLastError());
     }

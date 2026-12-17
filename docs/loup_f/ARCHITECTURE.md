@@ -110,6 +110,20 @@ keeps the original 55 inputs and doubles the dense residual width per
 element. Both retain a single conservative energy. The overlapping bank
 is a separate opt-in experiment, not part of either change.
 
+### Directional chemical factors (V11)
+
+A single scalar sender weight limits the ways two species can differ
+across radial shells. Test whether a shared low-rank modulation helps
+pairs with few examples, keeping the reciprocal energy and basis fixed.
+After symmetric pair conditioning and radial mixing, multiply channel
+$r$ at center $i$ by $e_{Z_j}(1+A_{Z_i r}B_{Z_j r})$. Initialize $A,B$
+from alternating [covalent radius](https://doi.org/10.1039/B801115J) and
+log-mass contrasts; neither mass nor radius is an MD state variable.
+This adds 40 trainable scalars per element, not a second dense pair table.
+The primal and reverse share the base radial polynomial; the adjoint
+from the other endpoint uses **its own** ordered factor before angular
+parity is applied. No inverse gate is needed, even for zero weights.
+
 ### Local tensor refinement (V10)
 
 The [DeepTensorMoment](https://arxiv.org/abs/2611.40243) ablation motivates
