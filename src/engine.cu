@@ -7115,13 +7115,34 @@ struct TiledState {
     struct MmapBuf {
         void* p = nullptr;
         size_t bytes = 0;
+        int fd = -1;
         MmapBuf() = default;
         MmapBuf(const MmapBuf&) = delete;
         MmapBuf& operator=(const MmapBuf&) = delete;
-        MmapBuf(MmapBuf&& o) noexcept : p(o.p), bytes(o.bytes) { o.p = nullptr; o.bytes = 0; }
+        MmapBuf(MmapBuf&& o) noexcept : p(o.p), bytes(o.bytes), fd(o.fd) { o.p = nullptr; o.bytes = 0; o.fd = -1; }
         void reset() {
             if (p && p != MAP_FAILED) munmap(p, bytes);
-            p = nullptr; bytes = 0;
+            if (fd >= 0) close(fd);
+            p = nullptr; bytes = 0; fd = -1;
+        }
+        void prefetch(size_t off, size_t len) const {
+            if (!p || len == 0) return;
+            const size_t pg = 4096;
+            const size_t a = off & ~(pg - 1);
+            const size_t b = std::min(bytes, (off + len + pg - 1) & ~(pg - 1));
+            if (b > a) madvise(static_cast<char*>(p) + a, b - a, MADV_WILLNEED);
+        }
+        void discard(size_t off, size_t len) const {
+            if (!p || len == 0) return;
+            const size_t pg = 4096;
+            const size_t a = (off + pg - 1) & ~(pg - 1);
+            const size_t b = std::min(bytes, (off + len) & ~(pg - 1));
+            if (b > a) {
+#ifdef FALLOC_FL_PUNCH_HOLE
+                if (fd >= 0) (void)fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)a, (off_t)(b - a));
+#endif
+                madvise(static_cast<char*>(p) + a, b - a, MADV_DONTNEED);
+            }
         }
         ~MmapBuf() { reset(); }
     };
@@ -9135,10 +9156,9 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                             const size_t sz = std::max<size_t>(b, 4096);
                             if (ftruncate(fd, (off_t)sz) != 0) { close(fd); loup::set_error("tile host state (mmap): ftruncate failed"); return 1; }
                             void* p = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-                            close(fd);
-                            if (p == MAP_FAILED) { loup::set_error("tile host state (mmap): mmap failed"); return 1; }
+                            if (p == MAP_FAILED) { close(fd); loup::set_error("tile host state (mmap): mmap failed"); return 1; }
                             madvise(p, sz, MADV_SEQUENTIAL);
-                            mb.p = p; mb.bytes = sz;
+                            mb.p = p; mb.bytes = sz; mb.fd = fd;
                             return 0;
                         };
                         fail |= mmap_alloc(st->hx_mm[(size_t)t * 4 + l], bytes) |
@@ -10785,8 +10805,29 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         for (size_t k = 0; k < st->steps.size(); ++k) {
             const loup::SweepStep& s = st->steps[k];
             const TileList& t = lists[(size_t)s.tile];
+            if (st->hstate_mmap && k + 2 < st->steps.size()) {
+                const loup::SweepStep& nxt = st->steps[k + 2];
+                const TileList& tn = lists[(size_t)nxt.tile];
+                if (nxt.sweep == 2 || nxt.sweep == 3) {
+                    const auto& pool = (nxt.sweep == 2) ? st->hx_mm : st->hdx_mm;
+                    for (int l = 0; l < h->gen->hand_count(0); ++l) {
+                        const size_t w = (size_t)width(0, l);
+                        pool[(size_t)l].prefetch((size_t)tn.hbase * w * 4, (size_t)tn.n_local * w * 4);
+                    }
+                }
+            }
             if ((s.sweep == 1 ? forward(t, 0) : s.sweep == 2 ? last(t, 0) : backward(t, 0, 0)) != 0) return -1;
             if (wpipe && w_advance((int64_t)k) != 0) return -1;
+            if (st->hstate_mmap && s.sweep == 3) {
+                CUDA_CHECK(cudaStreamSynchronize(h->stream));
+                for (int l = 0; l < h->gen->hand_count(0); ++l) {
+                    const size_t w = (size_t)width(0, l);
+                    const size_t off = (size_t)t.hbase * w * 4;
+                    const size_t len = (size_t)t.n_local * w * 4;
+                    st->hx_mm[(size_t)l].discard(off, len);
+                    st->hdx_mm[(size_t)l].discard(off, len);
+                }
+            }
         }
         if (wpipe) {
             CUDA_CHECK(cudaStreamSynchronize(P.copy));
