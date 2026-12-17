@@ -70,7 +70,7 @@ template<bool Rev,class T> __global__ void send(Graph g,Shape s,Params<T> p,Edge
             if constexpr (!Rev) { sum+=weight*r*v; if (!q) coord+=weight; }
             else {
                 T dw=z.dq[dst+h]*r*v;
-                if (!q) dw+=z.du[dst+k];
+                if (!q) dw+=z.du[size_t(i)*K+k];
                 radial_pull(u,dg,e,p,E.radial+k,K,z.dq[dst+h]*weight*v);
                 if constexpr (mixed_v<T>) {
                     T da=dw*u.env*att*(T(1)-att);
@@ -80,8 +80,8 @@ template<bool Rev,class T> __global__ void send(Graph g,Shape s,Params<T> p,Edge
             }
         }
         if constexpr (!Rev) {
-            z.q[dst+h]=sum;
-            if (!q) z.u[dst+k]=coord;
+            z.q[size_t(i)*size+h]=sum;
+            if (!q) z.u[size_t(i)*K+k]=coord;
         }
     }
 }
@@ -161,10 +161,10 @@ template<bool Rev,class T> __global__ void correlate(Graph g,Shape s,Params<T> p
 template<bool Rev,class T> __global__ void aggregate(Shape s,Params<T> p,Edge E,Scratch<T> z,
         const T* x,T* out,const T* dout) {
     int i=blockIdx.x,K=s.K;
-    size_t a=size_t(i)*s.W,b=size_t(i)*components*K;
+    size_t a=size_t(i)*s.W,b=size_t(i)*K;
     for (int q=blockIdx.y;q<components;q+=gridDim.y) {
         int l=irrep(q),w=s.w[l];
-        size_t in=a+s.offset(l,q-start(l)),m=b+q*K;
+        size_t in=a+s.offset(l,q-start(l)),m=b*(s.mode==2 ? 1 : components)+q*K;
         bool active=s.mode!=2 || !q;
         T count=1,logc=0;
         if (!q) {
@@ -197,7 +197,7 @@ template<bool Rev,class T> __global__ void aggregate(Shape s,Params<T> p,Edge E,
                         if (!k) p.add(E.coord+c,dy*logc);
                     }
                 }
-                z.dq[m+k]=raw*Real<T>(.25)+norm*inv;
+                z.dq[b*components+q*K+k]=raw*Real<T>(.25)+norm*inv;
                 atomic_add_num(z.du+b+k,dc/(count*T(K))-T(.5)*norm*z.q[m+k]*inv*inv*inv);
             }
         }

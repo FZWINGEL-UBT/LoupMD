@@ -37,13 +37,16 @@ template<class T> __global__ void sum_anchor(size_t n,T* dest,const T* src) {
 using namespace detail;
 template<class R> struct Engine<R>::Impl {
     Plan plan;
-    int nmax,emax;
+    int nmax,emax,head_count,packet;
     bool dual;
     Table cg{product()},bond{transport()};
     Buffer offset,core,state,geometry;
     const double* e0;
     const ZblPair* pairs;
-    Impl(const Config& cfg,int n,int e,bool mixed):plan(cfg),nmax(n),emax(e),dual(mixed) {
+    Impl(const Config& cfg,int n,int e,bool mixed):plan(cfg),nmax(n),emax(e),
+            head_count(int(cfg.heads.size())),
+            packet(cfg.variant==1 ? 0 : (cfg.variant==2 ? 2 : components+1)*cfg.rank),
+            dual(mixed) {
         require(n>=0 && e>=0 && n<=std::numeric_limits<int>::max()/3 && e<=std::numeric_limits<int>::max()/3,"invalid F3R capacity");
         const auto& s=plan.s;
         std::vector<ZblPair> host;
@@ -54,7 +57,7 @@ template<class R> struct Engine<R>::Impl {
         // Retain atom checkpoints, replay one layer's projected fields on
         // reverse. No E x hidden-width buffer, even for the mixed pass.
         int slots=s.mode==1 ? 7 : 10;
-        size_t values=size_t(n)*((slots+5)*s.W+10*components*s.K);
+        size_t values=size_t(n)*((slots+5)*s.W+10*components*s.K+3*packet);
         state.allocate(values*(mixed ? sizeof(Dual<R>) : sizeof(R)));
         static_assert(sizeof(Geometry<Dual<R>>)<=2*sizeof(Geometry<R>));
         geometry.allocate(size_t(e)*2*sizeof(Geometry<R>));
@@ -103,11 +106,15 @@ template<class R> struct Engine<R>::Impl {
             couple<false><<<angular,128,0,st>>>(s,p,cg.data,L.quartic,z.u,z.b,z.v,z.du,z.db,z.dv);
             mix<false><<<linear,64,0,st>>>(s,p,L,x,anchor,other,danc,z);
         };
-        auto messages=[&](Edge E,T* x) {
+        // Cache only the pre-normalization neighbor sum and its per-rank
+        // effective count. Reverse reconstructs the projected endpoints
+        // from the atom checkpoint, never the expensive neighbor reduction.
+        auto message_fields=[&](int stage,Edge E,T* x) {
             projections(std::false_type{},std::true_type{},Local{},E,x);
-            dim3 grid(n,s.mode==2 ? 1 : angular.y);
-            send<false><<<grid,128,0,st>>>(g,s,p,E,bond.data,geo,dg,z);
-            if (E.joint>=0) correlate<false><<<dim3(n,s.K),components,0,st>>>(g,s,p,E,cg.data,geo,dg,z);
+            Scratch<T> m=z;
+            m.q=z.dy+W+size_t(stage)*n*packet;
+            m.u=m.q+size_t(n)*(packet-s.K);
+            return m;
         };
         int b=0;
         T* x=anchor;
@@ -119,9 +126,12 @@ template<class R> struct Engine<R>::Impl {
             if constexpr (!mixed) if (L.energy>=0)
                 readout<false><<<n,128,0,st>>>(g,s,p,L,x,adj,t==1 ? e0 : nullptr,out.energy,seeds);
             if (s.mode!=1 && communicate(t)) {
-                Edge E=plan.edge[b++];
-                messages(E,x);
-                aggregate<false><<<linear,64,0,st>>>(s,p,E,z,x,x+W,adj);
+                Edge E=plan.edge[b];
+                auto m=message_fields(b++,E,x);
+                dim3 grid(n,s.mode==2 ? 1 : angular.y);
+                send<false><<<grid,128,0,st>>>(g,s,p,E,bond.data,geo,dg,m);
+                if (E.joint>=0) correlate<false><<<dim3(n,s.K),components,0,st>>>(g,s,p,E,cg.data,geo,dg,m);
+                aggregate<false><<<linear,64,0,st>>>(s,p,E,m,x,x+W,adj);
                 x+=W;
             }
         }
@@ -130,9 +140,9 @@ template<class R> struct Engine<R>::Impl {
         for (int t=5;t>=0;--t) {
             if (s.mode!=1 && communicate(t)) {
                 Edge E=plan.edge[--b]; x-=W;
-                messages(E,x);
-                zero(z.du,P);
-                aggregate<true><<<linear,64,0,st>>>(s,p,E,z,x,x+W,adj);
+                auto m=message_fields(b,E,x);
+                zero(z.du,size_t(n)*s.K);
+                aggregate<true><<<linear,64,0,st>>>(s,p,E,m,x,x+W,adj);
                 zero(z.da,2*P);
                 dim3 grid(n,s.mode==2 ? 1 : angular.y);
                 send<true><<<grid,128,0,st>>>(g,s,p,E,bond.data,geo,dg,z);
@@ -161,11 +171,8 @@ template<class R> struct Engine<R>::Impl {
         if constexpr (!mixed) forces<<<n,64,0,st>>>(g,s,dg,pairs,out);
         cuda_ok(cudaGetLastError());
     }
-    int head_count;
 };
-template<class R> Engine<R>::Engine(const Config& cfg,int n,int e,bool mixed):p(new Impl(cfg,n,e,mixed)) {
-    p->head_count=int(cfg.heads.size());
-}
+template<class R> Engine<R>::Engine(const Config& cfg,int n,int e,bool mixed):p(new Impl(cfg,n,e,mixed)) {}
 template<class R> Engine<R>::~Engine() { delete p; }
 template<class R> void Engine<R>::evaluate(Graph g,const R* w,Output out,cudaStream_t stream) {
     p->template run<R>(g,{w,nullptr},out,{},stream);
