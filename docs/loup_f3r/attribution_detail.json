@@ -1,0 +1,9 @@
+{
+  "primary": "97f0de682627ef8bc0ad8085dfd1dc66135b56dd5c8f288cc9ddd9dc0d7d24cc",
+  "script": "ee7f252747698fa0f78831d125f4f5aa15e49842ae8dedc2a8a5e624ed70239d",
+  "historical_ledger": "df68b307541c944978f5008739ef374c5a28a3db4bbdfea3236aeb5632d652a8",
+  "outputs": {
+    "attribution_detail.csv": "81ed286f2361eebdb13ac3fd488d5898078c5c937d378b1751b4cc1b223afe51",
+    "attribution_witness.csv": "46f4fb3ec0a948d563484f3d34db96536d3e5136aa1943b208b907fbc4f3f241"
+  }
+}
