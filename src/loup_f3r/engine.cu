@@ -138,13 +138,14 @@ template<class R> struct Engine<R>::Impl {
             constexpr bool rev=decltype(reverse)::value,msg=decltype(message)::value;
             dim3 grid(n,msg && s.mode==2 ? 1 : components);
             project<rev,msg><<<grid,rev ? 64 : 32,0,st>>>(s,p,L,E,x,other,z);
+            if constexpr (mixed && rev) project_grad<msg>(st,n,s,p,L,E,x,z);
         };
         auto products=[&](Local L,T* x) {
             projections(std::false_type{},std::false_type{},L,Edge{},x);
             local_product<false>(st,n,s.K,p,local_cg.data,L.quad,z.a,z.b,z.q,z.da,z.db,z.dq);
             local_product<false>(st,n,s.K,p,local_cg.data,L.cubic,z.q,z.a,z.u,z.dq,z.da,z.du);
             local_product<false>(st,n,s.K,p,local_cg.data,L.quartic,z.u,z.b,z.v,z.du,z.db,z.dv);
-            mix<false><<<linear,64,0,st>>>(s,p,L,x,anchor,other,danc,z);
+            mix<<<linear,64,0,st>>>(s,p,L,x,anchor,z);
         };
         // Both modes cache the raw aggregate and effective count. Training
         // also retains both endpoint projections after the six local slices.
@@ -163,7 +164,7 @@ template<class R> struct Engine<R>::Impl {
             Local L=plan.local[t];
             local_fields(t);
             products(L,x);
-            refine<false><<<channels,128,0,st>>>(s,p,L,x,x+W,other,adj,z);
+            refine<false><<<channels,128,0,st>>>(s,p,L,x,x+W,adj,z);
             x+=W;
             if constexpr (!mixed) if (L.energy>=0)
                 readout<false><<<n,128,0,st>>>(g,s,p,L,x,adj,t==1 ? e0 : nullptr,out.energy,seeds);
@@ -205,8 +206,9 @@ template<class R> struct Engine<R>::Impl {
             local_fields(t);
             if (!dual) products(L,x);
             residual();
-            refine<true><<<channels,128,0,st>>>(s,p,L,x,x+W,other,adj,z);
-            mix<true><<<linear,64,0,st>>>(s,p,L,x,anchor,other,danc,z);
+            refine<true><<<channels,128,0,st>>>(s,p,L,x,x+W,adj,z);
+            gate_reverse(st,n,s,p,L,x,other,x+W);
+            mix_reverse(st,n,s,p,L,x,anchor,other,danc,z);
             local_product<true>(st,n,s.K,p,local_cg.data,L.quartic,z.u,z.b,z.v,z.du,z.db,z.dv);
             local_product<true>(st,n,s.K,p,local_cg.data,L.cubic,z.q,z.a,z.u,z.dq,z.da,z.du);
             local_product<true>(st,n,s.K,p,local_cg.data,L.quad,z.a,z.b,z.q,z.da,z.db,z.dq,true);

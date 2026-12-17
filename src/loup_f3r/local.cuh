@@ -1,5 +1,6 @@
 #pragma once
 #include "density.cuh"
+#include "dense.cuh"
 #include "local_product.cuh"
 namespace f3r::detail {
 struct Routes { const int* row; const Term* terms; };
@@ -31,63 +32,75 @@ template<bool Rev,bool Message,class T> __global__ void project(Shape s,Params<T
                 T d=0;
                 for (int k=0;k<s.K;++k) {
                     int h=c*s.K+k;
-                    if (left) {
-                        d+=z.da[out+k]*p[left+h];
-                        p.add(left+h,x[in+c]*z.da[out+k]);
-                    }
+                    if (left) d+=z.da[out+k]*p[left+h];
                     d+=z.db[out+k]*p[right+h];
-                    p.add(right+h,x[in+c]*z.db[out+k]);
                 }
                 dx[in+c]+=d;
             }
         }
     }
 }
+template<bool Message,class T> void project_grad(cudaStream_t st,int n,Shape s,Params<T> p,
+        Local L,Edge E,const T* x,Scratch<T> z) {
+    DenseBatch<T,20> batch;
+    for (int l=0;l<(Message && s.mode==2 ? 1 : 10);++l) {
+        int left=Message ? E.receiver[l] : L.left[l],right=Message ? E.sender[l] : L.right[l];
+        int m=2*(l%5)+1,q=center(l)-l%5;
+        auto add=[&](int w,T* bar) {
+            batch.add(x+s.base[l],nullptr,bar+q*s.K,s.W,components*s.K,s.w[l],s.K,w,m);
+        };
+        if (left) add(left,z.da);
+        add(right,z.db);
+    }
+    dense_reverse<false>(st,n,p,batch);
+}
 // Fused concat and matrix multiplication. No materialized concatenations.
-template<bool Rev,class T> __global__ void mix(Shape s,Params<T> p,Local L,const T* x,
-        const T* anchor,T* dx,T* danchor,Scratch<T> z) {
+template<class T> __global__ void mix(Shape s,Params<T> p,Local L,const T* x,
+        const T* anchor,Scratch<T> z) {
     int i=blockIdx.x;
     for (int q=blockIdx.y;q<components;q+=gridDim.y) {
         int l=irrep(q),w=s.w[l],n=l<5 ? 2*w : w;
         size_t in=size_t(i)*s.W+s.offset(l,q-start(l)),a=(size_t(i)*components+q)*s.K;
         int base=L.mix[l];
-        if constexpr (!Rev) {
-            for (int c=threadIdx.x;c<w;c+=blockDim.x) {
-                T v=0;
-                for (int h=0;h<w;++h) {
-                    v+=x[in+h]*p[base+h*w+c];
-                    if (l<5) v+=anchor[in+h]*p[base+(w+h)*w+c];
-                }
-                for (int k=0;k<s.K;++k) {
-                    int b=base+(n+k)*w+c;
-                    v+=z.q[a+k]*p[b]+z.u[a+k]*p[b+s.K*w]+z.v[a+k]*p[b+2*s.K*w];
-                }
-                z.y[in+c]=v;
+        for (int c=threadIdx.x;c<w;c+=blockDim.x) {
+            T v=0;
+            for (int h=0;h<w;++h) {
+                v+=x[in+h]*p[base+h*w+c];
+                if (l<5) v+=anchor[in+h]*p[base+(w+h)*w+c];
             }
-        } else {
-            for (int h=threadIdx.x;h<n+3*s.K;h+=blockDim.x) {
-                T d=0;
-                int k=h-n;
-                T v=h<w ? x[in+h] : h<n ? anchor[in+h-w] : k<s.K ? z.q[a+k] :
-                    k<2*s.K ? z.u[a+k-s.K] : z.v[a+k-2*s.K];
-                for (int c=0;c<w;++c) {
-                    T bar=z.dy[in+c];
-                    d+=bar*p[base+h*w+c];
-                    p.add(base+h*w+c,bar*v);
-                }
-                if (h<w) dx[in+h]+=d;
-                else if (h<n) danchor[in+h-w]+=d;
-                else if (k<s.K) z.dq[a+k]=d;
-                else if (k<2*s.K) z.du[a+k-s.K]=d;
-                else z.dv[a+k-2*s.K]=d;
+            for (int k=0;k<s.K;++k) {
+                int b=base+(n+k)*w+c;
+                v+=z.q[a+k]*p[b]+z.u[a+k]*p[b+s.K*w]+z.v[a+k]*p[b+2*s.K*w];
             }
+            z.y[in+c]=v;
         }
     }
+}
+template<class T> void mix_reverse(cudaStream_t st,int n,Shape s,Params<T> p,Local L,
+        const T* x,const T* anchor,T* dx,T* danchor,Scratch<T> z) {
+    DenseBatch<T,15> inputs;
+    DenseBatch<T,30> products;
+    for (int l=0;l<10;++l) {
+        int w=s.w[l],m=2*(l%5)+1,b=s.base[l],q=(center(l)-l%5)*s.K,base=L.mix[l];
+        inputs.add(x+b,dx+b,z.dy+b,s.W,s.W,w,w,base,m);
+        base+=w*w;
+        if (l<5) {
+            inputs.add(anchor+b,danchor+b,z.dy+b,s.W,s.W,w,w,base,m);
+            base+=w*w;
+        }
+        auto add=[&](T* y,T* dy) {
+            products.add(y+q,dy+q,z.dy+b,components*s.K,s.W,s.K,w,base,m);
+            base+=s.K*w;
+        };
+        add(z.q,z.dq); add(z.u,z.du); add(z.v,z.dv);
+    }
+    dense_reverse<true>(st,n,p,inputs);
+    dense_reverse<true,false>(st,n,p,products);
 }
 // Scalar gates see the complete dynamic chemical subspace. The denominator
 // is strictly positive even for directionally degenerate environments.
 template<bool Rev,class T> __global__ void refine(Shape s,Params<T> p,Local L,const T* x,T* out,
-        T* dx,const T* dout,Scratch<T> z) {
+        const T* dout,Scratch<T> z) {
     int i=blockIdx.x;
     size_t a=size_t(i)*s.W;
     for (int h=blockIdx.y*blockDim.x+threadIdx.x;h<s.H;h+=gridDim.y*blockDim.x) {
@@ -106,15 +119,16 @@ template<bool Rev,class T> __global__ void refine(Shape s,Params<T> p,Local L,co
             if constexpr (!Rev) out[j]=x[j]+g*inv*z.y[j];
             else z.dy[j]=g*inv*(dout[j]-dot*inv*inv*z.y[j]);
         }
-        if constexpr (Rev) {
-            T bar=dot*inv*g*(T(1)-g);
-            for (int j=0;j<s.w[0];++j) {
-                int wgt=L.gate+j*s.H+h;
-                atomic_add_num(dx+a+j,bar*p[wgt]);
-                p.add(wgt,bar*x[a+j]);
-            }
-        }
+        // The post-refine checkpoint is dead on reverse. Reuse its first
+        // n*H entries for the compact, per-channel gate adjoint.
+        if constexpr (Rev) out[size_t(i)*s.H+h]=dot*inv*g*(T(1)-g);
     }
+}
+template<class T> void gate_reverse(cudaStream_t st,int n,Shape s,Params<T> p,Local L,
+        const T* x,T* dx,const T* bar) {
+    DenseBatch<T,1> batch;
+    batch.add(x,dx,bar,s.W,s.H,s.w[0],s.H,L.gate,1);
+    dense_reverse<true>(st,n,p,batch);
 }
 // Contributions from even scalars and smooth 0+ norm contractions only.
 template<bool Rev,class T> __global__ void readout(Graph g,Shape s,Params<T> p,Local L,
