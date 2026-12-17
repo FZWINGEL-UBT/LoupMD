@@ -41,6 +41,18 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Loup-F3R V43 angular transport at E24, fails vs P](docs/loup_f3r/ANGULAR_E24.md):
+  pre-contraction vector+quadrupole transport active (twist 48/48,
+  `15e81e2e40`) but signed DEV Q−P general/rare +1.63/+5.91 resolved
+  worse, time-matched rare worse, physics 10 ps 1/6, contact 17/18
+  (`6cb0134164`, `162bfd5fcb`). Don't scale; timing deferred.
+- 17 Dec 2026 — [Loup-F3R V42 at E100 paired pretraining, delta persists](docs/loup_f3r/PRETRAIN_E100.md):
+  409,600-update pairs (`ff2007c409`, `4216550e3a`); long120
+  Δgeneral/rare/low −2.95/−6.85/−5.26, still misses G/R gates, rare
+  seed 43 adverse (`84fc36c132`); exposure complete by E60, modest
+  late gap widening (`bb41e73735`); physics 10 ps B0 2/6 vs P 1/6,
+  contact 11/12 (`bd47b04100`). Accuracy baseline for data research
+  only; timing deferred, no scale.
 - 17 Dec 2026 — [Loup-F3R V42 at E24 full-pool pretraining, modest research gain](docs/loup_f3r/PRETRAIN_E24.md):
   paired 24-epoch fits (`61c5f356fd`); full long120 Δgeneral/rare/low
   −2.76/−6.90/−6.25 meV/Å, seeds 42–44 all favorable, short of
@@ -1405,6 +1417,72 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   qualifies physically. The V42 NEGATIVE/HOLD above is scoped to the
   frozen/512-update cohorts, not a blanket rejection. No further
   scale, promotion or qualification claim.
+
+- **MEASUREMENT — V42 at E100: delta persists, gates still missed;
+  accuracy baseline for data research only; timing deferred.**
+  Paired full-pool pretraining at 100 epochs (409,600 updates,
+  104,857,600 presentations, seeds 42–44 + B0-repeat-42, final EMAs;
+  protocol `ff2007c409…`, training/curves `4216550e3a`,
+  [PRETRAIN_E100.md](docs/loup_f3r/PRETRAIN_E100.md)): P train time
+  1.105/1.112/1.116× B0, attained 90/89/89 epochs inside B0 budgets.
+  Full long120 DEV (`84fc36c132`,
+  [DATA.md](docs/loup_f3r/DATA.md) E100 section): P−B0 −2.95
+  [−4.15, −1.77] / −6.85 [−13.30, −1.13] / −5.26 [−10.63, −0.60]
+  meV/Å general/rare/low — intervals exclude 0 but miss the
+  predeclared general/rare gate magnitudes; rare seed 43 adverse
+  +2.29 (E24 was all-seeds favorable). Both arms improve E24→E100
+  similarly (B0 −3.69/−4.71/−5.26; P −3.88/−4.65/−4.27), so the
+  P−B0 delta persists at ≈E24 magnitude (−2.76/−6.90/−6.25).
+  Exposure/gap (`bb41e73735`,
+  [TRAIN_GAP_E100.md](docs/loup_f3r/TRAIN_GAP_E100.md)): 600 draw
+  hashes exact; all 2,019,167 unique indices visited by E60. Late
+  E60→E100 TRAIN falls ~1.5 meV/Å further than DEV (Δgap
+  +1.61 [0.55, 2.68] B0 / +1.43 [0.45, 2.43] P — modest widening, no
+  reversal; terminal gaps near zero); E100 DEV beats the completed
+  short E24 schedule by 3.69/3.89. Physics
+  (`bd47b04100`, [PHYSICS_PREP14_E100.md](docs/loup_f3r/PHYSICS_PREP14_E100.md)):
+  200 fs 3/6 each arm; 10 ps B0 2/6 vs P 1/6; Si12O4 fails within
+  2–3 fs in both arms. Nominal 12/12 but contact 11/12 — B0-42
+  STO-40 vs_fp64 stress 1.2125e-7 > 1e-7 eV/Å³ (energy/force pass)
+  is **observed FP64-comparison contact gate failure #1**, recorded
+  as observed with no threshold change or retry. Decision: V42 is
+  the accuracy baseline for data research only — no more repeated
+  passes first (new unique parents before revisits), no scale or
+  qualification. No sm89 timing receipt exists yet; timing is
+  deferred to the second ledger with no prediction recorded.
+
+- **NEGATIVE (don't scale) — V43 angular transport at E24:
+  representation active, accuracy fails vs P pooled and
+  time-matched; no physics qualification.** Native `fe1c4d6c62`
+  (pre-contraction polar + STF-quadrupole transport,
+  `--angular-transport 1` on B0; both post-compression joints off).
+  Directional activation (`15e81e2e40`,
+  [ANGULAR_TWIST.md](docs/loup_f3r/ANGULAR_TWIST.md)): 16/16 probe
+  scans, STF→roundoff on cutting C(r)Q, FD worst 6.98619e-14;
+  unmodified-binary all-nine E24 replay reported 48/48 PASS with
+  signed τ45 small/sign-mixed across seeds (5-site
+  +2.741e-6/−7.951e-8/−8.286e-6, 7-site
+  −1.978e-8/+2.703e-7/+6.441e-9 eV/rad; nulls ≤8.89e-16; max FD
+  4.76e-12) — genuine activation, not sign consistency or DFT
+  validation. Angular E24 triplets B0/P/Q (`b0e126bc65`,
+  [ANGULAR_E24.md](docs/loup_f3r/ANGULAR_E24.md)): 9/9 matched
+  shared init, all 216 exposures; terminal training loss P<Q<B0;
+  Q train 1.165/1.189/1.190× B0 and 1.055/1.071/1.070× P (attained
+  ≈E20/E22 inside B0/P budgets). Signed DEV (`6cb0134164`,
+  [DATA.md](docs/loup_f3r/DATA.md) angular section): Q−B0 −0.94
+  [−1.67, −0.25] / +2.15 [−0.56, +4.97] / −2.39 [−4.96, +0.13];
+  **Q−P +1.63 [+0.76, +2.56] / +5.91 [+2.53, +9.40] / +1.37
+  [−3.09, +5.92]** general/rare/low — Q worse than V42-P resolved
+  on general/rare; OMat stress worse in all seeds vs both controls;
+  time-matched Q20-vs-B024 rare +5.40 and Q22-vs-P24 +7.37 also
+  worse. Physics (`162bfd5fcb`,
+  [PHYSICS_ANGULAR_E24.md](docs/loup_f3r/PHYSICS_ANGULAR_E24.md)):
+  200 fs 3/6 each arm; 10 ps B0/P/Q 0/6, 1/6, 1/6 (P42/Q43 STO pass
+  motion only); nominal 18/18, contact 17/18 — Q43 STO-40 vs_fp64
+  stress 1.2351e-7 > 1.1354e-7 eV/Å³ is **observed FP64-comparison
+  contact gate failure #2**. Internal-VALID SSE leaders (#455 etc.)
+  are not DEV evidence. Decision: don't scale V43; no physics
+  qualification. Timing deferred with E100 to the second ledger.
 
 ### Loup-F 2, native development screens
 
