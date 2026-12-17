@@ -1110,6 +1110,7 @@ struct TrainOpts {
     LoupFConfig cfg{};
     double scale_override = -1.0; // <= 0 -> auto = train force RMS
     double pair_noise = 1.0;
+    double unary_weight = 1.0;
     int epochs = 30;
     int epoch_samples = 0; // 0 uses all available training frames
     std::string low_head, tail_head;
@@ -1193,6 +1194,7 @@ static void print_usage(FILE* out) {
         "  --epochs N  --batch N  --eval-every N  --lr X  --lr-final X  --beta1 X  --beta2 X  --ema X\n"
         "  --skip-train-eval                Report loss and validation per head without rescoring TRAIN (needs --valid-head)\n"
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
+        "  --unary-weight X  Multiply TRAIN loss for single-element structures after fitting E0 (default 1)\n"
         "  --force-sites N   Fixed force denominator 3*N instead of 3*n_atoms (0: per frame)\n"
         "  --paired-forces NAME=delta|absolute|control   Group displacement pairs on one TRAIN head; even batch\n"
         "  --keep-replay-e0  With --init-trunk, keep energy offsets on unchanged heads, not clones\n"
@@ -1352,6 +1354,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--wd") { if (!mark("wd")) return false; if (!take_double(opt.wd)) return false; }
         else if (a == "--wE") { if (!mark("wE")) return false; if (!take_double(opt.wE)) return false; }
         else if (a == "--wF") { if (!mark("wF")) return false; if (!take_double(opt.wF)) return false; }
+        else if (a == "--unary-weight") { if (!mark("unary-weight") || !take_double(opt.unary_weight)) return false; }
         else if (a == "--force-sites") { if (!mark("force-sites") || !take_int(opt.force_sites)) return false; }
         else if (a == "--paired-forces") {
             std::string mode;
@@ -1494,6 +1497,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!(std::isfinite(opt.wd) && opt.wd >= 0.0)) return fail("--wd must be finite and >= 0");
     if (!(std::isfinite(opt.wE) && opt.wE >= 0.0)) return fail("--wE must be finite and >= 0");
     if (!(std::isfinite(opt.wF) && opt.wF >= 0.0)) return fail("--wF must be finite and >= 0");
+    if (!(opt.unary_weight>0 && std::isfinite(opt.unary_weight)))
+        return fail("--unary-weight must be finite and positive");
     if (opt.force_sites < 0) return fail("--force-sites must be >= 0");
     if (has("pair-center-weight") &&
         (!opt.paired_delta || !(opt.center_weight>=0 && opt.center_weight<=1)))
@@ -1543,7 +1548,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         if (has("save-ckpt") || has("save-best"))
             return fail("--save-ckpt/--save-best are not allowed in --load-ckpt evaluation mode (evaluation never writes checkpoints)");
         static const char* kTrain[] = {"freeze-s1","batch","epoch-samples","balance-low","protect-tail","eval-every","skip-train-eval","lr","lr-final","beta1","beta2","ema",
-                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","force-sites","force-huber","pressure-huber"};
+                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","unary-weight","force-sites","force-huber","pressure-huber"};
         for (const char* f : kTrain)
             if (has(f)) return fail(std::string("--") + f + " is a training flag and is not allowed in --load-ckpt evaluation mode");
     }
@@ -1646,6 +1651,20 @@ struct PairedDraw {
         }
     }
 };
+
+// Apply once, after E0, scale and input statistics. Equally weighted
+// displacement partners have identical species and keep identical weights.
+template<class Real>
+static bool weight_unary(std::vector<Frame>& frames, double factor, size_t& count) {
+    count=0;
+    for (auto& f:frames) {
+        if (!std::all_of(f.Z.begin()+1,f.Z.end(),[&](int z){return z==f.Z.front();})) continue;
+        f.weight*=factor;
+        if (!(Real(f.weight)>0 && std::isfinite(Real(f.weight)))) return false;
+        ++count;
+    }
+    return true;
+}
 
 struct BalancedDraw {
     std::vector<int> fixed, low, pool;
@@ -1825,6 +1844,15 @@ static bool run_gate1_selftests_impl() {
         o.replay=1; frames[3].has_F=false;
         report("sampling: reject missing force labels", !BalancedDraw{}.prepare(frames,o,e));
     }
+    {
+        std::vector<Frame> frames(3);
+        frames[0].Z={14}; frames[1].Z={8,8,8}; frames[2].Z={8,8,14};
+        frames[0].weight=0.25; frames[1].weight=0.75; frames[2].weight=0.5;
+        size_t count;
+        report("loss: elemental multiplier preserves compounds and existing frame weights",
+               weight_unary<Real>(frames,4,count) && count==2 && frames[0].weight==1 &&
+               frames[1].weight==3 && frames[2].weight==0.5);
+    }
     // ---- 1. CLI parser/validator ----
     {
         auto try_parse = [](std::vector<std::string> args, TrainOpts& o, std::string& e) -> bool {
@@ -1848,6 +1876,8 @@ static bool run_gate1_selftests_impl() {
         report("cli: --init-head without --init-trunk rejected", !try_full({"--init-head", "dft=teacher"}, e));
         report("cli: --load-ckpt + --init-trunk rejected", !try_full({"--load-ckpt", "a.loupf", "--init-trunk", "b.loupf"}, e));
         report("cli: --head-weight for unknown head rejected", !try_full({"--head-weight", "ghost=0.5", "--train-head", "teacher=a.xyz"}, e));
+        report("cli: unary weighting cannot change evaluation",
+               !try_full({"--load-ckpt","a.loupf","--valid-head","t=v.xyz","--unary-weight","4"},e));
         report("cli: cfg flag with --load-ckpt rejected", !try_full({"--load-ckpt", "a.loupf", "--valid-head", "teacher=v.xyz", "--rc1", "5.0"}, e));
         report("cli: no core override on resume", !try_full({"--load-ckpt", "a.loupf", "--train-head", "teacher=t.xyz", "--epochs", "1", "--zbl", "2"}, e));
         report("cli: shifted core allowed for target refit", try_full({"--init-trunk", "a.loupf", "--train-head", "teacher=t.xyz", "--zbl", "2"}, e));
@@ -2785,6 +2815,18 @@ int main(int argc, char** argv) {
         model.register_optimizer(soap);
     }
 
+    if (opt.unary_weight!=1) {
+        size_t count;
+        if (!weight_unary<TrainReal>(train_frames,opt.unary_weight,count)) {
+            std::fprintf(stderr,"error: combined unary loss weight is not representable\n");
+            return 1;
+        }
+        if (!count) {
+            std::fprintf(stderr,"error: --unary-weight found no single-element TRAIN frames\n");
+            return 1;
+        }
+        std::printf("[Unary] frames=%zu multiplier=%.9g\n",count,opt.unary_weight);
+    }
     DevBatch<TrainReal> tr_batch, ev_batch;
     if (model.cfg.overlap_bank) {
         if (!inherited_bank) {

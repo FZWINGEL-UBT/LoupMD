@@ -286,6 +286,13 @@ Training: `--epochs N --batch N --eval-every N --lr X --lr-final X --beta1 X --b
 (defaults: epochs 30, batch 4, lr 1e-2→1e-4 cosine+warmup, β=0.995/0.995 SOAP, ema 0.98,
 wE/wF/wS = 1/20/5, seed 42).
 
+`--unary-weight X` multiplies each single-element TRAIN frame's existing
+loss weight by a positive factor (default 1). The multiplier applies to
+each active objective, not to labels, reference-energy fitting, input
+statistics, evaluation or the sampler. A non-unit value requires at least
+one unary TRAIN frame. Supply it again on resume; it is not a potential
+parameter. It cannot be used in evaluation-only mode.
+
 `--force-sites N` replaces the force-loss denominator `3 * atoms_in_frame`
 with `3 * N` across all frames. Set N near the mean frame size for a
 comparable force scale. `--force-huber D` applies vector pseudo-Huber to
