@@ -87,6 +87,40 @@ Throughput warrants attention before scaling: F3R took seconds for work B0 finis
 
 **Independent dynamics observation:** On leeloo, the R1 and R6 EMAs passed finite-difference and FP64 O(3) checks before matched 300 K, seed 42, MatPES graph velocity Verlet runs (1 fs). Peak absolute raw PE+KE change per atom over 40 fs exceeded 0.02 meV in all four cases: STO-40 R1 0.065400 (step 40), R6 0.025861 (35); Si12O4 R1 0.050985 (32), R6 0.063528 (36). No promotion, threshold change or extrapolation to long-run drift.
 
+### Does the effect of OMat sampling depend on architecture?
+
+[Factorial diagnostic](../../tools/loup_f3r_screen/factorial.py) uses the start32 executables, schedule, seeds, 256 MatPES training records and both original 16-frame validation sets. Its only intervention is **which 256 OMat TRAIN examples occupy the existing size slots**. It compares a size-matched random draw against a stratified draw, not against the nonrandom prefix. The B0/R1/R6 prefix models are reloaded for context; only six new 32-update fits are needed.
+
+```sh
+cd /mnt/homes/zwingel/loup-f3r-screen
+python3 "$GPU_GUARD" "$PYTHON" -B tools/loup_f3r_screen/factorial.py .. start32 "$FRESH" \
+  --md integrated-ce0b950/build/loup_f3r_md/sm_86/loup_f3r_md
+```
+
+The eligible pool comprises 8,066 smoke DFT records with unit weight, allowed sizes, only the original 75 OMat species, and no held-out OMat parent. Random sampling uses seed-42 hash priorities without replacement within size. Stratification cycles through occupied bins within size using those same priorities. A frame belongs to the rare chemistry group if any element appears in ≤3% of eligible frames. The second axis is force component RMS below 1, from 1 to <2, or ≥2 eV/Å. No score, validation force or acquisition row enters the sampler. Stratification changes rare frames from 82 to 126, and low/mid/high counts from 21/78/157 to 88/84/84. It tests a **joint** policy, not separate effects of chemistry and force.
+
+The random and stratified fits share 164 OMat rows at exactly the same draw positions. The other 92 replacements preserve every batch's atom count. The original prefix shares 12 OMat rows with random and 8 with stratified. Each cell has 512 distinct configurations, 7,013 atoms and draw `2d3413d7365c4e51`. An independent comparison of exact cell and sorted species/Cartesian coordinates found no duplicate among the 32 validation structures or overlap with any training split; this does not exclude structurally related examples.
+
+**Negative for this sampling rule.** Relative to random, stratification increased OMat force RMSE for every architecture. MatPES improved for B0 and R6 but worsened for R1. Below are held-out final EMA force RMSE / MAE in meV/Å. The [receipt](screen_factorial.json) retains row indices, input hashes, model and log hashes, interactions, timings, prefix reloads and all contrasts. Artifacts: `/mnt/homes/zwingel/loup-f3r-screen/factorial-1/`.
+
+| Fit | MatPES random | MatPES stratified | OMat random | OMat stratified |
+|---|---:|---:|---:|---:|
+| B0 | 1536.55 / 596.60 | 1487.67 / 557.93 | 1972.60 / 1263.28 | 2004.64 / 1261.82 |
+| R1 | 1522.65 / 600.75 | 1547.85 / 607.09 | 1835.49 / 1226.83 | 1929.97 / 1262.90 |
+| R6 | 1569.60 / 575.96 | 1544.13 / 555.61 | 1918.10 / 1281.95 | 2000.35 / 1353.10 |
+
+Define Δ as stratified minus random and ΔΔ as that change minus B0's change. Positive means worse.
+
+| Contrast | MatPES RMSE / MAE | OMat RMSE / MAE |
+|---|---:|---:|
+| Δ B0 | −48.89 / −38.67 | +32.04 / −1.46 |
+| Δ R1 | +25.20 / +6.34 | +94.48 / +36.07 |
+| Δ R6 | −25.47 / −20.36 | +82.25 / +71.15 |
+| ΔΔ R1 | +74.09 / +45.01 | +62.44 / +37.53 |
+| ΔΔ R6 | +23.42 / +18.32 | +50.21 / +72.61 |
+
+Hf₂FeCu still contributed 85.88–90.27% of MatPES force squared error across the six new fits. Omitting that frame **only for sensitivity** changes R6 MatPES ΔΔ RMSE from +23.42 to −23.61, while ΔΔ MAE remains positive (+10.05). Keep the full scores. With one seed, 16 held-out frames per head and no independent physics qualification, this does not justify choosing an architecture, adopting the policy or scaling.
+
 ### Matched development campaign
 
 `full` is a long experiment, not a smoke test. Run once per `SEED` (42, 43, 44) with a shared experiment root. Device class must match that seed's B0 fit. Each invocation runs **all six** reference-width arms into a fresh `seed-N` directory. Only after all three complete, run the CPU `score` command once:
