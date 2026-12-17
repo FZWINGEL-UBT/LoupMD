@@ -35,6 +35,7 @@ struct SoapOptConfig {
     double adam_eps     = 1e-8;
     int    cautious     = 1;
     bool   active_caution = false;
+    bool   active_soap = false;
     double soap_b1      = 0.995;
     double soap_b2      = 0.995;
     double soap_eps     = 1e-8;
@@ -139,6 +140,7 @@ public:
         mt.use_smem = (mt.m <= lrsk_opt::TS && (!mt.pn || mt.n <= lrsk_opt::TS)) ? 1 : 0;
         mt.nch = (mt.use_smem && !mt.pn && mt.n > lrsk_opt::TS) ? ((mt.n + lrsk_opt::TS - 1) / lrsk_opt::TS) : 1;
         mt.to_dir = 0;
+        mt.active_only = cfg.active_soap;
 
         auto reserve = [&](long cnt) -> long {
             long o = ws_elems;

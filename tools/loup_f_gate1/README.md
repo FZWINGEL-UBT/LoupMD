@@ -312,6 +312,14 @@ nonzero clipped gradients divided by one plus the number agreeing with
 the momentum sign. Normally the numerator is the array size, including
 absent species. All moment and EMA updates are preserved. No MD change.
 
+`--active-soap` independently suppresses momentum-only displacements of
+whole matrices with zero clipped gradient in the current batch. At
+β = 0.995 ordinary SOAP carries information from a rare species through
+many batches without that species. Here moments, covariance, eigenbasis
+refresh, decoupled weight decay and EMA still run on the original clock.
+This is **not** per-entry masking or a change to the potential. Both
+support controls default off.
+
 `--pair-basis 1` trains both radial gate banks in coordinates shared by
 periodic-table families; `2` is the matched shuffled-family control, `0`
 the independent default. Requires unfrozen Reg1 with four S2 filters and

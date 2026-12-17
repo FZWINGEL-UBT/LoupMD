@@ -54,6 +54,7 @@ struct SoapMat {
     long Lp;        // partial m*m chunks when nch > 1 && pm
     long W1, W2, W3, W4; // scratch for general (!use_smem) path
     int to_dir;     // 1: store the update U in dir instead of applying it (loupt --opt soapmuon orthogonalises it)
+    int active_only; // suppress momentum-only displacements for absent blocks
 };
 
 // =============================================================================
@@ -837,6 +838,41 @@ __device__ void smem_qtlq_jacobi(const T* L, T* Q, int d, int maxsw, double tol,
 // =============================================================================
 // 4. SOAP Apply (SMEM path + General path) and Kernels (k_soap_a, k_soap_eig, k_soap_ap)
 // =============================================================================
+// Loup-F registers contiguous matrices, even when the internal layout
+// is transposed. Decide on the *whole* matrix: an individual zero may
+// still have a valid update after projection. All chunks see the same
+// immutable clipped gradient; only chunk 0 ages state for an idle block.
+template<class T>
+__device__ bool decay_idle(const SoapMat& mt, const PDesc<T>& q, T* ws, const T* sc,
+                           int chunk, T b2, bool covariance, bool apply) {
+    const int size=mt.m*mt.n;
+    bool seen=false;
+    for (int e=threadIdx.x; e<size; e+=blockDim.x)
+        seen |= q.dir[mt.off+e]!=T(0);
+    if (__syncthreads_or(seen)) return false;
+    if (chunk) return true;
+    if (covariance) {
+        if (mt.pm) {
+            const long off=mt.nch>1 ? mt.Lp : mt.Lm;
+            for (int e=threadIdx.x; e<mt.nch*mt.m*mt.m; e+=blockDim.x)
+                ws[off+e]*=b2;
+        }
+        if (mt.pn)
+            for (int e=threadIdx.x; e<mt.n*mt.n; e+=blockDim.x)
+                ws[mt.Rn+e]*=b2;
+    }
+    // Decoupled decay and the first moment already ran in prep. Do
+    // not pause the second moment or the prediction EMA on empty steps.
+    if (apply) {
+        for (int e=threadIdx.x; e<size; e+=blockDim.x) {
+            ws[mt.V+e]*=b2;
+            const long j=mt.off+e;
+            if (q.ema) q.ema[j]-=sc[3]*(q.ema[j]-q.p[j]);
+        }
+    }
+    return true;
+}
+
 // Two-sided FP32 SOAP for small matrices. A stripe owns up to 256 outputs;
 // each dot keeps its original increasing-k order. Shared memory holds both
 // bases (+1 pitch on Qn), gradients and moments plus two projection buffers.
@@ -921,6 +957,7 @@ __global__ void __launch_bounds__(Tiny ? 32 : 256) k_soap_thin(
     extern __shared__ float X[];
     const auto mt = mats[units[blockIdx.x].x];
     const auto q = desc[mt.param];
+    if (mt.active_only && decay_idle(mt,q,ws,sc,0,float(b2),covariance,apply)) return;
     if (!Tiny && mt.m == 16 && mt.n == 64)
         soap_thin<16,64>(mt, q, sc, ws, f, b2, eps, covariance, apply, X);
     else if (!Tiny && mt.m == 3 && mt.n == 70)
@@ -1131,6 +1168,7 @@ __global__ void __launch_bounds__(256) k_soap_a(
     const PDesc<T> q = d[mt.param];
     const int m = mt.m, n = mt.n;
     const T b2 = (T)b2_d, a2 = (T)(1.0 - b2_d);
+    if (mt.active_only && decay_idle(mt,q,ws,sc,u.y,b2,true,!do_refresh)) return;
 
     if (mt.use_smem) {
         const int c0 = (mt.nch > 1) ? (u.y * TS) : 0;
@@ -1263,6 +1301,7 @@ __global__ void __launch_bounds__(256) k_soap_ap(
     const int2 u = units[blockIdx.x];
     const SoapMat mt = mats[u.x];
     const PDesc<T> q = d[mt.param];
+    if (mt.active_only && decay_idle(mt,q,ws,sc,u.y,T(b2_d),false,true)) return;
     if (mt.use_smem) {
         const int n = mt.n;
         const int c0 = (mt.nch > 1) ? (u.y * TS) : 0;

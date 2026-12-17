@@ -1168,6 +1168,7 @@ struct TrainOpts {
     uint64_t seed = 42;
     uint64_t draw_seed = 0;
     bool active_caution = false;
+    bool active_soap = false;
     std::string save_ckpt;
     std::string save_best;
     std::string load_ckpt;
@@ -1227,6 +1228,7 @@ static void print_usage(FILE* out) {
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
         "  --draw-seed N                     Shuffle seed only; defaults to --seed\n"
         "  --active-caution                  Normalize cautious Adam by nonzero gradient count\n"
+        "  --active-soap                     Suppress momentum-only steps on zero-gradient SOAP matrices\n"
         "  --unary-weight X  Multiply TRAIN loss for single-element structures after fitting E0 (default 1)\n"
         "  --force-sites N   Fixed force denominator 3*N instead of 3*n_atoms (0: per frame)\n"
         "  --paired-forces NAME=delta|absolute|control   Group displacement pairs on one TRAIN head; even batch\n"
@@ -1296,6 +1298,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--selftest") { if (!mark("selftest")) return false; opt.selftest = true; }
         else if (a == "--timing") { if (!mark("timing")) return false; opt.timing = true; }
         else if (a == "--active-caution") { if (!mark("active-caution")) return false; opt.active_caution=true; }
+        else if (a == "--active-soap") { if (!mark("active-soap")) return false; opt.active_soap=true; }
         else if (a == "--data-threads") { if (!mark("data-threads") || !take_int(opt.data_threads)) return false; }
         else if (a == "--check-gate0a-parity") { if (!mark("check-gate0a-parity")) return false; opt.check_gate0a = true; }
         else if (a == "--train-head" || a == "--valid-head" || a == "--test-head") {
@@ -1589,7 +1592,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         if (has("save-ckpt") || has("save-best"))
             return fail("--save-ckpt/--save-best are not allowed in --load-ckpt evaluation mode (evaluation never writes checkpoints)");
         static const char* kTrain[] = {"freeze-s1","batch","epoch-samples","balance-low","protect-tail","eval-every","skip-train-eval","lr","lr-final","beta1","beta2","ema",
-                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","unary-weight","pair-basis","force-sites","force-huber","pressure-huber","draw-seed","active-caution"};
+                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","unary-weight","pair-basis","force-sites","force-huber","pressure-huber","draw-seed","active-caution","active-soap"};
         for (const char* f : kTrain)
             if (has(f)) return fail(std::string("--") + f + " is a training flag and is not allowed in --load-ckpt evaluation mode");
     }
@@ -1975,6 +1978,57 @@ static bool run_gate1_selftests_impl() {
         }
         report("active caution: sparse updates independent of absent species and tile count",ok);
         cudaFree(p); cudaFree(g);
+    }
+    {
+        // One impulse, two silent batches (ordinary + refresh), then
+        // another impulse. An absent element must not drift for hundreds
+        // of updates. A different block in the same field stays active.
+        using R=TrainReal;
+        const int shape[][2]={{2,2},{16,64},{70,3},{20,20},{18,65},{3,133}};
+        int n=0;
+        for (auto& ab:shape) n+=ab[0]*ab[1];
+        const size_t bytes=2*n*sizeof(R);
+        std::vector<R> grad(2*n),first(2*n),now(2*n),ema(2*n);
+        R *p,*g,*avg;
+        LFG1_CUDA_CHECK(cudaMalloc(&p,bytes));
+        LFG1_CUDA_CHECK(cudaMalloc(&g,bytes));
+        LFG1_CUDA_CHECK(cudaMalloc(&avg,bytes));
+        LFG1_CUDA_CHECK(cudaMemset(p,0,bytes));
+        LFG1_CUDA_CHECK(cudaMemset(avg,0,bytes));
+        LoupFSoapOptimizer<R> so;
+        so.cfg.active_soap=true;
+        so.cfg.soap_refresh=3;
+        so.cfg.ema_decay=.5;
+        int pid=so.add_param(p,g,avg,2*n,true);
+        int off=0;
+        for (int copy=0;copy<2;++copy) for (auto& ab:shape) {
+            so.add_soap_block(pid,off,ab[0],ab[1]);
+            off+=ab[0]*ab[1];
+            grad[off-1]=R(.1);
+        }
+        LFG1_CUDA_CHECK(cudaMemcpy(g,grad.data(),bytes,cudaMemcpyHostToDevice));
+        so.step(.01,1);
+        LFG1_CUDA_CHECK(cudaMemcpy(first.data(),p,bytes,cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaMemset(g,0,n*sizeof(R)));
+        so.step(.01,2);
+        so.step(.01,3);
+        LFG1_CUDA_CHECK(cudaMemcpy(now.data(),p,bytes,cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaMemcpy(ema.data(),avg,bytes,cudaMemcpyDeviceToHost));
+        bool ok=true;
+        for (int i=0;i<n;++i)
+            // EMA warmup caps the three decays at 2/11, 3/12, 4/13.
+            ok &= now[i]==first[i] && std::abs(ema[i]-(1.-2./143)*first[i])<1e-8;
+        LFG1_CUDA_CHECK(cudaMemcpy(g,grad.data(),bytes,cudaMemcpyHostToDevice));
+        so.step(.01,4);
+        LFG1_CUDA_CHECK(cudaMemcpy(ema.data(),p,bytes,cudaMemcpyDeviceToHost));
+        off=0;
+        for (auto& ab:shape) {
+            off+=ab[0]*ab[1];
+            const int j=off-1;
+            ok &= first[j]<-.01 && now[j+n]<first[j+n] && ema[j]<first[j];
+        }
+        report("active SOAP: silent blocks hold, EMA advances and gradients reactivate",ok);
+        cudaFree(p); cudaFree(g); cudaFree(avg);
     }
     // ---- 1. CLI parser/validator ----
     {
@@ -2954,6 +3008,7 @@ int main(int argc, char** argv) {
         soap.cfg.soap_refresh = opt.soap_refresh;
         soap.cfg.soap_wd      = opt.wd;
         soap.cfg.active_caution=opt.active_caution;
+        soap.cfg.active_soap=opt.active_soap;
         model.register_optimizer(soap);
     }
 
@@ -3051,6 +3106,7 @@ int main(int argc, char** argv) {
         }
         const uint64_t draw=has_flag("draw-seed") ? opt.draw_seed : opt.seed;
         Rng64 shuf_rng(draw + 777);
+        if (opt.active_soap) std::puts("[SOAP] hold zero-gradient matrices");
         if (opt.active_caution || has_flag("draw-seed"))
             std::printf("[Schedule] seed=%llu draw_seed=%llu active_caution=%d\n",
                         (unsigned long long)opt.seed,(unsigned long long)draw,int(opt.active_caution));
@@ -3386,7 +3442,11 @@ int main(int argc, char** argv) {
         LFG1_CUDA_CHECK(cudaMemcpy(P_pre.data(), m3.d_P, (size_t)m3.cfg.off.total * sizeof(TrainReal), cudaMemcpyDeviceToHost));
         LFG1_CUDA_CHECK(cudaMemcpy(E_pre.data(), m3.d_ema, (size_t)m3.cfg.off.total * sizeof(TrainReal), cudaMemcpyDeviceToHost));
 
+        // Changing the trunk freeze must not silently revert the two
+        // sparse update rules being exercised by the transfer smoke.
         LoupFSoapOptimizer<TrainReal> s3;
+        s3.cfg.active_caution=opt.active_caution;
+        s3.cfg.active_soap=opt.active_soap;
         m3.register_optimizer(s3);
         PerHeadEval e3_0 = evaluate_frames_chunked(m3, tr3, m3.d_ema, ev_batch, 32);
         check_eval_finite(e3_0, "smoke stage-B train");
