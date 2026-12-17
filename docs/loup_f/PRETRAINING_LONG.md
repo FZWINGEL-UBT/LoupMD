@@ -125,6 +125,79 @@ MatPES rises to 0.2549 (+0.0030 to +0.0231 vs rank eight).
 [Si phonons](rank87_phonon.csv) still worse than V24. Do not select
 from general force point estimates alone.
 
+### Restoring differential response without fitting the panel
+
+The E100 site model softens on a 256-formula PBEsol diagnostic.
+Reuse the separate paired displacement **training** split. Starting
+from each rank-eight EMA, clone MatPES → PBEsol, keep existing E0s.
+Hold replay, ordering, optimizer and budget fixed. Control masks pair
+labels, delta uses only the difference and mixed adds a 0.001 center
+weight. Pair weight 20, separation 0.02 Å, 6,977 pairs plus 65,536
+ordinary frames per epoch, four epochs at batch 96, LR 2.5e−5 →
+2.5e−6, force sites 12, E/F/S 1/20/100, EMA .98, SOAP refresh 32.
+[Work](bend90_curves.csv): 3,316 steps, 317,960 structures, 9,194,740
+atoms per fit. Mean 13.41 / 13.43 / 13.48 training s on 4000 Ada.
+
+| Final EMA | MatPES response | OMat response | PBEsol response | PBEsol F | General / rare / low |
+|---|---:|---:|---:|---:|---:|
+| Unchanged | .2456 | .1812 | — | — | 214.64 / 356.16 / 150.79 |
+| Mask | .2392 | .1780 | .2405 | 136.97 | 214.78 / 357.36 / 151.44 |
+| Delta | .2183 | .1620 | .1439 | 148.33 | 214.77 / 357.35 / 152.29 |
+| Mixed | .2101 | .1567 | .1699 | 103.01 | 214.74 / 357.31 / 152.11 |
+
+Response RMSE in eV/Å² on identical PBEsol pairs, not same-method
+phonons for the other heads. Force RMSE in meV/Å. PBEsol head has
+no phase-energy validation. [Per formula](bend90_per_formula.csv),
+[by fit](bend90_curvature.csv), [pooled](bend90_effects.csv).
+Mixed minus mask: −.0404 to −.0180 MatPES and −.0313 to −.0123
+OMat (95% paired intervals). Independent [NIMS displacements](bend90_phonon.csv):
+all six frequency RMSEs fall vs mask, OMat silica .570 → .387 THz,
+STO 1.086 → 1.019; Si barely moves, 1.724 → 1.713. No reduction
+in spurious silica modes below −0.5 THz.
+
+**Against which control?** [Forces](bend90_force.csv), [vs mask](bend90_conditional.csv):
+mixed loses 0.67 [+0.17,+1.27] low; general and rare unresolved.
+[Vs original](bend90_paired.csv): mixed loses 1.32 low and 1.15
+rare, both resolved. Even masking loses 1.21 on rare. Isolate
+the paired update from replay before increasing supervision.
+
+[Checks](bend90_selection.csv): 3/9, 0/9, 3/9 small STO Verlet
+passes respectively, all large pass. Mixed seed 43 nominal and eager
+stress 1.5853e−7 vs 1e−7. [PBEsol check](bend90_stress.csv) fails
+seed 44 mixed, 1.6874e−7 vs 1.6394e−7. Retain the rejection and
+finish diagnostics on its original checkpoint and predictions. No
+promotion.
+
+### Can a smaller site model match shared wide in less time?
+
+S1-B K5, shared vs rank eight (437,877 vs 516,893 parameters),
+and shared S1-D K6 reference. Same E12 protocol as the V30 study.
+[Draws](compact81_curves.csv), [final checks](compact81_selection.csv),
+[per-fit force](compact81_force.csv), [paired](compact81_paired.csv).
+
+| Model | General | Rare | Low | Small STO / 9 |
+|---|---:|---:|---:|---:|
+| K5 shared | 233.06 | 385.31 | 170.65 | 4 |
+| K5 rank eight | 228.47 | 377.49 | 163.98 | 3 |
+| K6 shared | 228.52 | 378.27 | 166.69 | 1 |
+
+All three resolve vs compact shared. [Vs K6](compact81_vs_wide.csv)
+none resolve (not an equivalence test). Training 132.55 vs 164.14 s
+on Ada, 157.41 vs 200.90 on A4000. K5 site modification alone:
+5 ps mirrored 5k STO [Ada](compact81_ada.csv) 157.56 → 157.63,
+[A4000](compact81_ampere.csv) 211.76 → 211.75 ns/atom-step, no
+speed claim across separately scheduled runs. Both compact arms pass
+15/15 numerical and 3/3 large starts.
+
+[Thermal](compact81_reserve.csv): low 107.30 → 105.92 [−2.58,−0.28],
+high 588.33 → 602.24 unresolved, vs 553.16 for shared wide. [Source
+groups](compact81_reserve_sources.csv), [influence](compact81_influence.csv).
+[WBM](compact81_pressure_summary.csv) 25/150 GPa forces 132.79/376.12
+and ΔH MAE 147.49, unresolved vs compact shared. [IDs](compact81_pressure_files.csv),
+[errors](compact81_pressure_errors.csv). [NIMS](compact81_phonon.csv):
+OMat Si/STO/silica 1.387/1.386/1.368 → 1.198/1.250/.965 THz.
+This is a candidate for the cheaper tier, not a fully qualified model.
+
 ### Which changes still help after elemental mixing?
 
 Two matched E12 screens, **not** a single five-way race. All final EMAs,

@@ -1088,6 +1088,14 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **17 Dec, V30 displacement and compression controls.**
+  [Mixed pairs](docs/loup_f/PRETRAINING_LONG.md#restoring-differential-response-without-fitting-the-panel)
+  improve both original heads' directional response, but lose 1.32
+  low and 1.15 rare vs the parent. Failed stress and small-cell gates
+  retained. [Compact K5](docs/loup_f/PRETRAINING_LONG.md#can-a-smaller-site-model-match-shared-wide-in-less-time)
+  rank eight improves all three masks over shared K5 in three E12
+  pairs with tied Ada/A4000 whole-step cost. No tier qualification.
+
 - **17 Dec, V30 E100 ×3.** [Matched accuracy and whole MD](docs/loup_f/PRETRAINING_LONG.md#three-paired-e100-fits-site-mixing-helps-forces-not-stiffness).
   Rank eight 214.64/356.16/150.79, 181.01 vs 181.29 ns/atom-step
   (Ada 5k, seed 42). All full masks improve; the gain on the rare
