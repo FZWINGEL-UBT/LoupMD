@@ -730,6 +730,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     if (tc.ordered) { cfg.ordered=tc.ordered; cfg.k2=5; }
     if (tc.chemical_mix) { cfg.chemical_mix=tc.chemical_mix; cfg.k2=5; }
     if ((tc.s1_kind==3 || tc.s1_kind==4)) { cfg.k2=6; cfg.H1=64; cfg.H_exp=16; }
+    if (tc.site_rank && tc.s1_kind==1) { cfg.H1=64; cfg.H_exp=16; }
     if (tc.expert_width > 16) cfg.H_exp = tc.expert_width;
     if (tc.private_width) { cfg.H1=64; cfg.private_width=tc.private_width; }
     if (tc.overlap_bank) {
@@ -1115,6 +1116,8 @@ static int run_all_gradchecks() {
         {"S1-D elemental site",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 8},
         {"S1-D shell site",           3, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2, 8},
         {"S1-D site rank16",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2, 16},
+        {"S1-B elemental site",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 8},
+        {"S1-B site rank16",          1, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 16},
         {"S1-B asymmetric local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 4},
         {"S1-B asymmetric P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4},
         {"S1-B asymmetric transport", 1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 7, 0, 1, false, false, 4},
@@ -1266,7 +1269,7 @@ static void print_usage(FILE* out) {
         "  --relay 0..2                     S1-D only: scalar (1) or polar (2) transport before site contraction.\n"
         "  --tensor-rank 0|4|8              S1-D only: rank of local cross-radial tensor products instead of Relay.\n"
         "  --shell-phase 0|1|2              S1-D r2: original, fixed quartic odds, or covalent-radius-scaled odds.\n"
-        "  --site-rank 0|8|16               S1-D: elemental low-rank first-layer contractions (default off).\n"
+        "  --site-rank 0|8|16               S1-B k2=4/5 or S1-D: elemental first-layer contractions (default off).\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
         "  --message-pass 0..9              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
@@ -1568,7 +1571,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.shell_phase && !c.valid_shell_phase())
         return fail("--shell-phase must be 0, or 1 or 2 with S1-D --basis-r2 1, no message passing, Relay or pooled tensor rank");
     if (c.site_rank && !c.valid_site_rank())
-        return fail("--site-rank must be 0, or 8 or 16 with S1-D and no message passing, Relay or pooled tensor rank");
+        return fail("--site-rank needs 0, or 8/16 with S1-B k2=4/5 or S1-D, mix 4, H1 64, H-exp 16 and no message passing, Relay or pooled tensor rank");
     if (c.tensor_rank && !c.valid_tensor_rank())
         return fail("--tensor-rank must be 0, or 4 or 8 with S1-D and no Relay");
     if (c.relay && !c.valid_relay())

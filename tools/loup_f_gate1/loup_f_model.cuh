@@ -184,10 +184,12 @@ struct LoupFConfig {
     alignas(double) int shell_phase = 0; // V29: fixed / species-pair radial resolution
     alignas(double) int site_rank = 0; // V30: element-specific Gram/Gaunt contractions
     bool valid_site_rank() const {
-        return (site_rank==8 || site_rank==16) && s1_kind==3 && !tensor_rank && !relay && !message_pass &&
-               (!shell_phase || valid_shell_phase()) && valid_wide();
+        if ((site_rank!=8 && site_rank!=16) || tensor_rank || relay || message_pass) return false;
+        if (s1_kind==3) return (!shell_phase || valid_shell_phase()) && valid_wide();
+        return s1_kind==1 && !shell_phase && k2<=5 && H1==64 && H_exp==16 &&
+               chemical_mix==4 && !tensor_norm && valid_mix();
     }
-    // A[D,8] and B[H,8] per element immediately follow the common W1.
+    // A[D,R] and B[H,R] per element immediately follow the common W1.
     __host__ __device__ int site_A(int sp) const { return off.W1+D_in1*(H1+sp*site_rank); }
     __host__ __device__ int site_B(int sp) const { return site_A(S)+sp*H1*site_rank; }
     template<class R>
@@ -2031,7 +2033,7 @@ __global__ void k_g1_site_dense(
     const unsigned mask = Bank ? cfg.route[sp] : 0;
     extern __shared__ double sh_rank[];
     Num* latent = reinterpret_cast<Num*>(sh_rank)+(threadIdx.x/32)*(2*R);
-    static_assert(!R || (std::is_same_v<T,SiteD> && !Compiled && !PackedReverse));
+    static_assert(!R || ((T::bank_eligible || std::is_same_v<T,SiteD>) && !Compiled && !PackedReverse));
     if constexpr (R) {
         if (!Reverse || gP) site_rank_project<D,R>(t.in,P+cfg.site_A(sp),latent,lane);
     }
@@ -3695,7 +3697,7 @@ public:
             }
         }
 
-        // Local stream keeps all shared parameters identical to the V24 draw.
+        // Preserve the shared draw of the corresponding rank-zero model.
         if (cfg.site_rank) {
             // Low-rank adaptation (Hu et al., arXiv:2106.09685). Small
             // nonzero B on fresh fits tests both factors from step one.
@@ -3858,7 +3860,7 @@ public:
                     b.N,b.atom_sp,tape,gP+cfg.off.W1);
             }
         };
-        if constexpr (std::is_same_v<T,SiteD> && J==16) {
+        if constexpr ((T::bank_eligible || std::is_same_v<T,SiteD>) && J==16) {
             if (cfg.site_rank) {
                 auto adapted = [&](auto rank) {
                     constexpr int R=decltype(rank)::value;
@@ -4303,7 +4305,7 @@ public:
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
         if (ver == 30 && !lc.valid_site_rank())
-            return close_fail("ckpt: invalid S1-D site rank in " + path);
+            return close_fail("ckpt: invalid elemental site rank in " + path);
         if (ver == 29 && !lc.valid_shell_phase())
             return close_fail("ckpt: invalid S1-D shell phase in " + path);
         if (ver == 28 && (!lc.wide_transport() || !lc.valid_wide()))

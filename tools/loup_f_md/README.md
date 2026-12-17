@@ -39,7 +39,8 @@ according to local and incoming vector and tensor overlap. Both reuse
 the second neighbor list but add forward and reverse edge work. Neither
 is a drop-in replacement for the V24 timing or stability baseline.
 LOUPFV30 folds the learned rank-8 or rank-16 correction into each present
-element's 80×64 site matrix and its reverse transpose at setup. No
+element's site matrix (50/55×64 for S1-B, 80×64 for S1-D)
+and its reverse transpose at setup. No
 factor multiplication inside an MD step. Check against the independent
 FP64 evaluation before using a new fitted checkpoint.
 
