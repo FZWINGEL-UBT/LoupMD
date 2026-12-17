@@ -1,5 +1,27 @@
 # Loup-F stability: shifted core, hot data and integration
 
+## Spline replication at 1 fs
+
+Re-run unrelaxed STO-40 and Si₁₂O₄ on velocities 93–98. All entries
+are 10 ps, 300 K initial, no damping, peak physical energy excursion
+over all endpoints in meV/atom, unchanged 0.02 cutoff. **LOB4 costs
+30,002 evaluations, Verlet 10,001.** Do not mix the former's physics
+with the latter's timings.
+
+| Fit | STO-40 Verlet passes, peak | Si₁₂O₄ Verlet passes, peak | LOB4 passes both, worst peak |
+|---|---:|---:|---:|
+| [V32 P14 E12 seed 44](cubic115_dyn.csv) | 3/6, .02727 | 0/6, .69659 | 12/12, .00374 |
+| [V35 P14 E12 seed 44](cubic115_dyn.csv) | 4/6, .02543 | 0/6, .89778 | 12/12, .01040 |
+| [V32 P14 E100 seed 42](long111_dyn.csv) | 1/6, .02875 | 0/6, .77666 | 12/12, .00647 |
+| [V32 adaptive E100 seed 42](support105s42_dynamics.csv) | 3/6, .02733 | 0/6, .82909 | 12/12, .00813 |
+
+For the V35 pilot at velocity 42 on STO-40, even the FP64 fixed-list
+oracle misses at .022577 (step 8,031; fitted slope +.0000334 meV/atom/ps).
+The production peak was .023068. FP32 and list rebuilds are not required
+for the miss. Small fitted drift does not imply a small excursion.
+Neither these outcomes nor the [paired force results](PRETRAINING_LONG.md#replicating-the-spline-screen-with-and-without-transport)
+is a long-trajectory qualification.
+
 ## Does pre-contraction Relay fix the STO frequencies?
 
 No. [All 54 spectra](field59_phonon.csv) use the same three

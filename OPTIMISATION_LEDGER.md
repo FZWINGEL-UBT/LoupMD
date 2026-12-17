@@ -41,6 +41,11 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [V35 replication](docs/loup_f/PRETRAINING_LONG.md#replicating-the-spline-screen-with-and-without-transport).
+  General/rare fall 2.49/6.26 (P14), 2.78/4.72 (adaptive); 15.8–19.7%
+  less whole-step time on 5k STO on Ada and A4000. P14 thermal high
+  +16.80, adaptive small Verlet 6/9 → 2/9. Keep for screening only.
+
 - 17 Dec 2026 — [V35 cubic S1](docs/loup_f/PRETRAINING_LONG.md#four-active-spline-coefficients-first-matched-screen).
   E12 seed 44, four live controls. Ada 5k whole steps 193.00 → 154.92
   ns/atom-step; general −2.22, rare/low unresolved. Small 2/3 → 0/3.

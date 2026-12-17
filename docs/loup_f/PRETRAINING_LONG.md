@@ -7,6 +7,76 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Replicating the spline screen with and without transport
+
+**The E12 accuracy and time gains replicate. The conservation gain does
+not exist.** Use V35 without the extra pass as the new short-screen cost
+control, not as the production model. No long run on the strength of
+the force masks alone. All scores below are final EMAs, pooled squared
+errors across seeds 42–44, not prediction averages. Same 49,152 updates,
+draws, atoms and candidate edge counts within each seed. The seed-44
+pilot below is included once. Both modes use P14 and pair cutoffs.
+
+| Interaction / S1 | General | Rare | Low | STO-40 Verlet /9 |
+|---|---:|---:|---:|---:|
+| P14 / V32 | 215.96 | 357.99 | 155.20 | 5 |
+| P14 / V35 | 213.47 | 351.73 | 152.72 | 4 |
+| Adaptive / V32 | 214.83 | 357.75 | 153.22 | 6 |
+| Adaptive / V35 | 212.05 | 353.04 | 148.82 | 2 |
+
+- [P14](cubic117_paired.csv): Δ 95% by formula [−3.60,−1.49],
+  [−11.62,−1.48], [−5.60,+0.63]. [Fits](cubic117_force.csv),
+  [work](cubic117_curves.csv), [checks](cubic117_selection.csv).
+- [Adaptive](adapt117_paired.csv): [−3.80,−1.73], [−8.75,−0.82],
+  [−7.92,−0.81]. [Fits](adapt117_force.csv), [work](adapt117_curves.csv),
+  [checks](adapt117_selection.csv). Seed 42 uses the Ada-trained
+  `ada103pair-42`, not the other same-seed fit in `factor108`.
+  The rare gain on **common support** is unresolved in both comparisons.
+- [Adding transport to V35](cross117_paired.csv): general −1.42
+  [−2.34,−0.47], rare +1.31 [−1.60,+4.12], low −3.90 [−7.84,+0.14].
+  [Same six fits](cross117_selection.csv), [per fit](cross117_force.csv),
+  [exposure](cross117_curves.csv); seed 42 changes device in this last
+  contrast. Intervals condition on these fits, not retraining uncertainty.
+- Every arm passed 15/15 numerical checks and 3/3 large 10 ps starts.
+  [Independent velocities](STABILITY_RESULTS.md#spline-replication-at-1-fs)
+  still expose small-cell failures on the P14 fits.
+
+**Whole-step time.** Same-process mirrored ABBA/BAAB, 250 steps of
+warmup per leg, every timed leg ≥3 s. Moving STO at 300 K, 1 fs Verlet,
+0.5 Å skin. Times in ns/atom-step include integration, observables
+and rebuilds. Compare within rows only. None are A100 or LOB4 clocks.
+
+| GPU / atoms / model | Seed | Timed steps per leg | V32 | V35 | Peak sampled device bytes, both |
+|---|---:|---:|---:|---:|---:|
+| [Ada 1,080 P14](size118_ada.csv) | 44 | 22,250 | 276.34 | 231.93 | 194,052,096 |
+| [Ada 5,000 P14](cubic115_ada.csv) | 44 | 4,750 | 193.00 | 154.92 | 219,217,920 |
+| [Ada 20,480 P14](size118_ada.csv) | 44 | 1,500 | 178.80 | 143.12 | 321,978,368 |
+| [A4000 5,000 P14](cubic117_ampere.csv) | 42 | 4,750 | 261.51 | 215.72 | 219,086,848 |
+| [Ada 5,000 adaptive](adapt117_ada.csv) | 42 | 4,750 | 216.86 | 178.06 | 219,217,920 |
+| [A4000 5,000 adaptive](adapt117_ampere.csv) | 43 | 4,750 | 301.03 | 253.37 | 219,086,848 |
+
+**Does it transfer?** No resolved change on the 382 new thermal
+formulas in either mode. On 240 hot atoms from 29 formulas, [P14](cubic117_reserve.csv)
+**worsens** 519.92 → 536.72 [Δ +1.28,+32.18]. The increase is at least
+6.68 under [all single-formula deletions](cubic117_influence.csv).
+[Adaptive](adapt117_reserve.csv) 559.57 → 544.93 is unresolved and
+[reverses without BeH₂Sb](adapt117_influence.csv).
+[Sources, P14](cubic117_reserve_sources.csv) and [adaptive](adapt117_reserve_sources.csv).
+
+On [WBM P14](cubic117_pressure_summary.csv) and [adaptive](adapt117_pressure_summary.csv),
+25 GPa force RMSE improves 148.74 → 133.96 and 150.08 → 124.07.
+Enthalpy-span MAE improves 166.04 → 149.28 and 175.05 → 155.50
+meV/atom. Neither 150 GPa force change resolves.
+[P14 frames](cubic117_pressure_errors.csv), [hashes](cubic117_pressure_files.csv),
+[adaptive frames](adapt117_pressure_errors.csv), [hashes](adapt117_pressure_files.csv).
+On PBEsol displacements, [P14](cubic117_curvature.csv) changes neither
+head decisively. [Adaptive](adapt117_curvature.csv) improves MatPES
+.25433 → .24807 eV/Å² [−.01273,−.00029], not OMat24. Formula records
+[P14](cubic117_per_formula.csv) / [adaptive](adapt117_per_formula.csv).
+[NIMS P14](cubic117_phonon.csv) reduces OMat-head spurious silica modes
+40 → 26; [adaptive](adapt117_phonon.csv) worsens OMat-head silicon and
+silica frequency RMSE. These are development and cross-method checks.
+
 ### Four active spline coefficients: first matched screen
 
 V35 vs V32, rank 16, P14 without extra transport, seed 44. Only
