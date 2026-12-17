@@ -1,0 +1,166 @@
+{
+  "protocol": "F3R-dev-1",
+  "reference": "GRACE-3L-OMAT-large",
+  "exposure": [
+    {
+      "seed": "42",
+      "draw_sha256": "7371199be2731fb13c9f7d85a9c11bdce912b4f21a5a292e1c953d178b5b240e",
+      "structures": "12582912",
+      "updates": "49152",
+      "atoms": "152025426"
+    },
+    {
+      "seed": "43",
+      "draw_sha256": "1a051ce60a591536644b8170f2229b12ee6aaf57fc07a0988a04588b6e01621e",
+      "structures": "12582912",
+      "updates": "49152",
+      "atoms": "152012613"
+    },
+    {
+      "seed": "44",
+      "draw_sha256": "992abc780586aa3660857981065820303939a27faf05a6bbad5e1069c9c38456",
+      "structures": "12582912",
+      "updates": "49152",
+      "atoms": "152024164"
+    }
+  ],
+  "scores": [
+    {
+      "mask": "low",
+      "support": "full",
+      "atoms": 9751,
+      "formulas": 510,
+      "B0_by_seed": [
+        154.3271760078957,
+        151.7450776810694,
+        152.07374978480962
+      ],
+      "B0": 152.7196464425571,
+      "reference": 116.01950611259953,
+      "reference_minus_B0_formula95": [
+        -59.08357543982876,
+        -13.928890123024063
+      ]
+    },
+    {
+      "mask": "low",
+      "support": "common",
+      "atoms": 9287,
+      "formulas": 478,
+      "B0_by_seed": [
+        154.751412726821,
+        151.95635002452843,
+        152.8793858075866
+      ],
+      "B0": 153.20012908896757,
+      "reference": 116.24277200471754,
+      "reference_minus_B0_formula95": [
+        -59.221444558551916,
+        -13.274811620889048
+      ]
+    },
+    {
+      "mask": "validation_low",
+      "support": "full",
+      "atoms": 4523,
+      "formulas": 294,
+      "B0_by_seed": [
+        114.78940645019392,
+        119.45207927300824,
+        117.51553410736275
+      ],
+      "B0": 117.26793797733968,
+      "reference": 127.81990336721356,
+      "reference_minus_B0_formula95": [
+        -25.106911551251038,
+        46.63484247523011
+      ]
+    },
+    {
+      "mask": "validation_low",
+      "support": "common",
+      "atoms": 4293,
+      "formulas": 278,
+      "B0_by_seed": [
+        115.4871923429225,
+        120.39441689964227,
+        117.93057474897408
+      ],
+      "B0": 117.95440881470454,
+      "reference": 130.47846480303357,
+      "reference_minus_B0_formula95": [
+        -24.71626358030824,
+        50.48165354615987
+      ]
+    },
+    {
+      "mask": "general",
+      "support": "full",
+      "atoms": 27755,
+      "formulas": 2048,
+      "B0_by_seed": [
+        213.83879447644537,
+        213.11155487344755,
+        213.4655647057399
+      ],
+      "B0": 213.4721778584257,
+      "reference": 120.38672501726388,
+      "reference_minus_B0_formula95": [
+        -102.52751714903252,
+        -84.26977727450692
+      ]
+    },
+    {
+      "mask": "general",
+      "support": "common",
+      "atoms": 23530,
+      "formulas": 1733,
+      "B0_by_seed": [
+        210.67850533147129,
+        210.19933311323555,
+        210.428986142693
+      ],
+      "B0": 210.4356991727666,
+      "reference": 115.20371759875516,
+      "reference_minus_B0_formula95": [
+        -103.75528074143486,
+        -86.67629871843168
+      ]
+    },
+    {
+      "mask": "rare",
+      "support": "full",
+      "atoms": 2529,
+      "formulas": 1024,
+      "B0_by_seed": [
+        349.46339397289887,
+        353.51544282570893,
+        352.20005893347036
+      ],
+      "B0": 351.7303482101284,
+      "reference": 196.168852613079,
+      "reference_minus_B0_formula95": [
+        -173.9875093000909,
+        -136.95116009823795
+      ]
+    },
+    {
+      "mask": "rare",
+      "support": "common",
+      "atoms": 1722,
+      "formulas": 697,
+      "B0_by_seed": [
+        343.5096954436646,
+        346.33162606088064,
+        344.90692324902363
+      ],
+      "B0": 344.91800560852164,
+      "reference": 170.5669436272662,
+      "reference_minus_B0_formula95": [
+        -192.50133241920892,
+        -157.2137410989323
+      ]
+    }
+  ],
+  "verified": "archived fits, draws, development, validation, smoke, metadata; not full TRAIN bytes"
+}

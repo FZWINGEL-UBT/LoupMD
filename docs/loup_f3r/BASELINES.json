@@ -1,0 +1,52 @@
+{
+  "protocol": "F3R-dev-1",
+  "baseline": "V35 P14 cubic, no extra transport, E12 final EMA",
+  "arm": "spline115m0",
+  "fits": {
+    "42": "loup-f-refine/a116/results/spline115m0-42",
+    "43": "loup-f-refine/a116/results/spline115m0-43",
+    "44": "loup-f-refine/v115/results/spline115m0-44"
+  },
+  "reference": "GRACE-3L-OMAT-large",
+  "reference_path": "loup-f2-refs/extended/grace-full/GRACE-3L-OMAT-large",
+  "primary_rmse_meV_A": {
+    "B0": [213.47, 351.73, 152.72],
+    "GRACE-3L-OMAT-large": [120.39, 196.17, 116.02]
+  },
+  "primary_delta_max_meV_A": {"general": -5, "rare": -10, "low": 2},
+  "improvement_delta_strictly_below_meV_A": {"low": 0},
+  "exposure": {
+    "epochs": 12, "batch": 256, "available": 2019167, "per_epoch": 1048576,
+    "matpes_base": 315282, "matpes_low": 65536, "omat24_ordinary": 438433, "omat24_protected": 229325
+  },
+  "training_order": ["bp100", "omat24_million", "growth_random", "omat24_targeted", "omat24_radial", "random"],
+  "purge": "loup-f2-data/independent/purge/release",
+  "growth": "loup-f2-data/protected-growth",
+  "validation": {
+    "loup-f-large/matpes128k/valid512.xyz": "07909f99c012562e47584e18857595dc366fbfcef75d4a69e49bb97882f917c2",
+    "loup-f-large/omat24_128k/validation.xyz": "66404231232ca6c130a4592bf322c2369ca2c9d5e9f1da52b88f51263ff474a4"
+  },
+  "smoke_only": {
+    "loup-f-million/data/smoke-matpes.xyz": "2dd1572d997c86925c81783a4a42daffc25678439d67e210966fbdac6a96a441",
+    "loup-f-million/data/smoke-omat24.xyz": "d7d9b6820f5aa82f9d0fde78dd15a7996a5b9e98a609055a4794d9c8a8873d91"
+  },
+  "development": "loup-f-long120/panel",
+  "exclusion_only": {
+    "loup-f2-data/independent/locked/lock.json": "4d7bf040ff188fcbd15e5ab597a5bcece2a0d9fbd92dfa05091fafbe66ea8b84",
+    "loup-f2-data/independent/locked/records.csv": "83646c98683ff74317a87433023246dd411358dab170ad4bfcdbd8c1e7ab6930",
+    "loup-f2-data/independent/purge/release/bp100/certified.csv": "2ba36633e06366f5a63e1acf4c16ba56b92788b74a5e25625564223dfcc3ac3e",
+    "loup-f-refine/therm64/reserve/pool.csv": "9f6c3f19e6ab170d9a8168f4eaee1692cd409d3ae4ed66695b9cd96756bea3c1"
+  },
+  "docs_sha256": {
+    "holdout_purge.json": "4d601e51eb159871a4d0605ad0730c6ef51428180a73cacc31749a174c03ef7e",
+    "growth.json": "4b7c62965eae0d8427323a1bab8bb432ee65206da5c1a2bee6d7dd9c38ccee12",
+    "cross117_models.csv": "5095fae9ad47917d75b27adca49ff185440850c1758ed5b0e398c2c0176c1c10",
+    "cross117_curves.csv": "22fe6103e5a19c9cbac3c27876493c4a71ca63b116c3769fff29321526af76d0",
+    "cross117_selection.csv": "a86053256f8fb01bb3ebe0a9620d90b318931f0a94ed04d683b01d548703105e",
+    "cross117_paired.csv": "bdd1539d419b5a69956192b8c61f7eecea598e8ddd28fe429d632d4b861c268f",
+    "grace_force.csv": "8505e41f4a8f8212bc72803a66221c0beba0815a48450177d65b6b07911b2e41",
+    "dp_force.csv": "0ebd13d6e0a6897659d04cd323158b8c4927226ee36297d1eaf0dc008a3dd019",
+    "dp_extended_force.csv": "aa2dc22eca061628d24478b0a654d86c11bab360b2786c1acba5c81071a133bd",
+    "oam_force.csv": "39fb9f02907a743632f5668824dbc09076794ac2246d9a4d4edc8c5435a52166"
+  }
+}
