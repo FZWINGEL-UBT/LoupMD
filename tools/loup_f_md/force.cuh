@@ -73,7 +73,7 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
 }
 
 struct Geometry {
-    static constexpr bool ordered=false;
+    static constexpr bool ordered=false, asymmetric=false;
     const int* species; // active indices for folded pair coefficients
     float4* vec;  // d_ij = r_j - r_i + lattice image
     float *env, *grad;
@@ -82,10 +82,9 @@ struct Geometry {
     float inv_rc, inv_rc2, warp;
 
     template<int Channels>
-    __device__ __forceinline__ void radial(int a, int b, float rho, float* value, float* slope) const {
-        float phi[G1_NB], dphi[G1_NB];
-        eval_cheb_basis(rho, inv_rc, inv_rc2, basis_r2, warp, phi, dphi, cutoff_order);
-        const float* W = coeff + g1_sym_pair(a,b,S)*Channels*G1_NB;
+    __device__ __forceinline__ void project(int row, const float* phi, const float* dphi,
+                                             float* value, float* slope) const {
+        const float* W = coeff + row*Channels*G1_NB;
         #pragma unroll
         for (int r = 0; r < Channels; ++r) {
             float y = 0, dy = 0;
@@ -96,6 +95,26 @@ struct Geometry {
             }
             value[r] = y; slope[r] = dy;
         }
+    }
+    template<int Channels>
+    __device__ __forceinline__ void radial(int a, int b, float rho, float* value, float* slope) const {
+        float phi[G1_NB], dphi[G1_NB];
+        eval_cheb_basis(rho, inv_rc, inv_rc2, basis_r2, warp, phi, dphi, cutoff_order);
+        project<Channels>(g1_sym_pair(a,b,S),phi,dphi,value,slope);
+    }
+};
+
+// The V19 table already includes the sender embedding and directional gain.
+// In the force pass both polynomials share one geometric basis evaluation.
+struct AsymmetricGeometry : Geometry {
+    static constexpr bool asymmetric=true;
+    template<int Channels>
+    __device__ __forceinline__ void radial(int a,int b,float rho,float* value,float* slope,
+                                           float* reverse=nullptr,float* reverse_slope=nullptr) const {
+        float phi[G1_NB],dphi[G1_NB];
+        eval_cheb_basis(rho,inv_rc,inv_rc2,basis_r2,warp,phi,dphi,cutoff_order);
+        project<Channels>(a*S+b,phi,dphi,value,slope);
+        if (reverse) project<Channels>(b*S+a,phi,dphi,reverse,reverse_slope);
     }
 };
 
@@ -261,33 +280,39 @@ struct Potential {
         sc.n_sp=S; sc.rc1_2=float(c.rc1*c.rc1);
         for (int a=0;a<S;++a) {
             sc.sp_lmax[a]=c.sp_lmax[ids[a]];
-            sc.ez[a][0]=c.ordered ? 1.f : p[c.off.ez+ids[a]];
+            sc.ez[a][0]=(c.ordered || c.asymmetric_mix()) ? 1.f : p[c.off.ez+ids[a]];
         }
         CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_S1C,&sc,sizeof(sc)));
         int pairs=S*(S+1)/2;
         std::vector<ZblPair> z(c.zbl_on ? pairs : 0);
-        std::vector<float> r1(pairs*S1::RTOT*G1_NB),r2(c.p_dim ? pairs*c.filters2()*G1_NB : 0);
-        for (int a=0;a<S;++a) for (int j=a;j<S;++j) {
+        const bool asymmetric=c.asymmetric_mix();
+        std::vector<float> r1((asymmetric ? S*S : pairs)*S1::RTOT*G1_NB),r2(c.p_dim ? pairs*c.filters2()*G1_NB : 0);
+        for (int a=0;a<S;++a) for (int j=asymmetric ? 0 : a;j<S;++j) {
             int pid=g1_sym_pair(ids[a],ids[j],c.S), local=g1_sym_pair(a,j,S);
-            if (c.zbl_on) {
-                z[local]=make_zbl_pair(c.sp_z[ids[a]],c.sp_z[ids[j]],c.zbl_on);
-                require(z[local].rs<=std::max(c.rc1,c.rc2),"checkpoint cutoff truncates ZBL");
-            }
-            // Reg1 is linear in the eight analytic basis functions. Fold the
-            // symmetric gate and mixing matrix once, only for active pairs.
+            int row=asymmetric ? a*S+j : local;
+            // Fold chemical factors into the eight analytic coefficients.
             for (int r=0;r<S1::RTOT;++r) for (int k=0;k<G1_NB;++k) {
                 double y=0;
                 if (!c.s1_regime) y=P[c.off.W_rad1+(pid*S1::RTOT+r)*G1_NB+k];
                 else for (int u=0;u<G1_N_BASIS1;++u)
                     y+=c.radial_mix(P.data(),ids[a],ids[j],r*G1_N_BASIS1+u)*
                        P[c.off.G_pair1+pid*G1_N_BASIS1+u]*P[c.off.W_basis1+u*G1_NB+k];
-                r1[(local*S1::RTOT+r)*G1_NB+k]=float(y);
+                if (asymmetric) {
+                    y*=P[c.off.ez+ids[j]];
+                    if (c.ordered) y*=c.order_gain(P.data(),ids[a],ids[j],r,fr.head_id);
+                }
+                r1[(row*S1::RTOT+r)*G1_NB+k]=float(y);
+            }
+            if (j<a) continue;
+            if (c.zbl_on) {
+                z[local]=make_zbl_pair(c.sp_z[ids[a]],c.sp_z[ids[j]],c.zbl_on);
+                require(z[local].rs<=std::max(c.rc1,c.rc2),"checkpoint cutoff truncates ZBL");
             }
             if (c.p_dim) for (int r=0;r<c.filters2();++r) for (int k=0;k<G1_NB;++k)
                 r2[(local*c.filters2()+r)*G1_NB+k]=c.s1_regime ? c.second_basis(P.data(),ids[a],ids[j],r*G1_NB+k)*P[c.off.G_pair2+pid*c.filters2()+r]
                                                     : P[c.off.W_rad2+(pid*4+r)*G1_NB+k];
         }
-        if (c.ordered) {
+        if (c.ordered && !asymmetric) {
             // Fold sender identity and the low-rank directional modulation
             // once, only for active ordered pairs. No division at zero gates.
             std::vector<float> gains(S*S*S1::RTOT);
@@ -357,7 +382,8 @@ struct Potential {
             loup_f::k_s1_dual_fwd<1,0><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                            nullptr,nullptr,nullptr,nullptr,geom);
         };
-        if (c.ordered) forward(OrderedGeometry{g1,directed.p});
+        if (c.asymmetric_mix()) forward(AsymmetricGeometry{g1});
+        else if (c.ordered) forward(OrderedGeometry{g1,directed.p});
         else forward(g1);
         // Identity frame indices give one scaled site energy per atom without
         // an FP32 total-energy reduction. The site reverse reads the same ones.
@@ -421,7 +447,8 @@ struct Potential {
             loup_f::k_s1_dual_bwd<1,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                                 nullptr,nullptr,f1.p,W.p,geom);
         };
-        if (c.ordered) reverse(OrderedGeometry{g1,directed.p});
+        if (c.asymmetric_mix()) reverse(AsymmetricGeometry{g1});
+        else if (c.ordered) reverse(OrderedGeometry{g1,directed.p});
         else reverse(g1);
         finish_force<<<blocks,128,0,st>>>(N,e1.p,e2.p,f1.p,f2.p,e0,energy.p,forces.p);
         CUDA_CHECK_THROW(cudaGetLastError());

@@ -171,13 +171,17 @@ struct LoupFConfig {
                (cutoff_order==2 || (cutoff_order==4 && chemical_mix==1));
     }
     bool valid_mix() const {
-        return (chemical_mix==1 || (cutoff_order==2 && (chemical_mix==3 || (chemical_mix==2 && p_dim==14)))) &&
+        return (chemical_mix==1 || (cutoff_order==2 && (chemical_mix==3 || (chemical_mix==2 && p_dim==14) ||
+                (asymmetric_mix() && !invariant_compression)))) &&
                local_trial_shape() && !refine && (!ordered || valid_ordered());
     }
     __host__ __device__ int mix_size() const { return RTOT*G1_N_BASIS1; }
-    // Each term adds a symmetric rank-two matrix to each (channel,basis)
-    // coefficient. Term-major packing keeps the V14 block intact.
-    __host__ __device__ int mix_terms() const { return chemical_mix==3 ? 4 : 1; }
+    // At the V17 parameter budget, V19 uses two even and two odd terms
+    // under endpoint exchange. Term-major packing preserves the V14 block.
+    __host__ __device__ bool asymmetric_mix() const { return chemical_mix==4; }
+    __host__ __device__ bool skew_term(int l) const { return asymmetric_mix() && l>=2; }
+    __host__ __device__ int mix_terms() const { return chemical_mix>=3 ? 4 : 1; }
+    int mix_rows() const { return asymmetric_mix() ? S*S : n_pairs; }
     __host__ __device__ int mix_weights() const { return 2*mix_terms()*S*mix_size(); }
     __host__ __device__ int mix_offset(int sp,int term=0) const {
         return off.total-(ordered ? order_size() : 0)-mix_weights()+2*(term*S+sp)*mix_size();
@@ -188,7 +192,9 @@ struct LoupFConfig {
         if (!chemical_mix) return m;
         for (int l=0;l<mix_terms();++l) {
             int a=mix_offset(i,l)+q,b=mix_offset(j,l)+q,n=mix_size();
-            m=m+p[a]*p[b+n]+p[b]*p[a+n];
+            if (skew_term(l)) {
+                if (i!=j) m+=p[a]*p[b+n]-p[b]*p[a+n];
+            } else m=m+p[a]*p[b+n]+p[b]*p[a+n];
         }
         return m;
     }
@@ -259,6 +265,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (asymmetric_mix()) return "LOUPFV19";
         if (invariant_compression) return "LOUPFV18";
         if (chemical_mix==3) return "LOUPFV17";
         if (chemical_mix==2) return "LOUPFV16";
@@ -957,9 +964,8 @@ __device__ __forceinline__ decltype(auto) edge_shape(const LoupFConfig& cfg) {
     else return (cfg);
 }
 
-// A V14 MD trajectory needs only the symmetric table, computed in FP64 on
-// the host. For training, form it on device once per step, including EMA
-// evaluation. The mixed force derivative is linear in its table adjoint.
+// For training, form the S1 table on device once per step, including EMA
+// evaluation. V19 has directed rows but keeps the shared symmetric G_pair1.
 constexpr int G1_PAIR_ROW = EdgeS1B::RTOT*G1_NB;
 
 template<class R>
@@ -967,8 +973,10 @@ __device__ __forceinline__ void add_mix_gradient(const LoupFConfig& c,const R* p
                                                   int i,int j,int q,R h) {
     for (int l=0;l<c.mix_terms();++l) {
         int a=c.mix_offset(i,l)+q,b=c.mix_offset(j,l)+q,n=c.mix_size();
+        if (c.skew_term(l) && i==j) continue;
         atomic_add_real(grad+a,h*p[b+n]); atomic_add_real(grad+b+n,h*p[a]);
-        atomic_add_real(grad+b,h*p[a+n]); atomic_add_real(grad+a+n,h*p[b]);
+        R ht=c.skew_term(l) ? -h : h;
+        atomic_add_real(grad+b,ht*p[a+n]); atomic_add_real(grad+a+n,ht*p[b]);
     }
 }
 
@@ -976,10 +984,10 @@ template<bool Reverse>
 __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
                                     float* __restrict__ table,float* __restrict__ grad) {
     int i=blockIdx.x,j=blockIdx.y;
-    if (i>j) return;
+    if (!c.asymmetric_mix() && i>j) return;
     int pid=g1_sym_pair(i,j,c.S),t=threadIdx.x;
     auto* gate=p+c.off.G_pair1+pid*G1_N_BASIS1;
-    auto* row=table+pid*G1_PAIR_ROW;
+    auto* row=table+(c.asymmetric_mix() ? i*c.S+j : pid)*G1_PAIR_ROW;
     if constexpr (!Reverse) {
         // Form each chemical coefficient only once for all eight projections.
         constexpr int B=G1_N_BASIS1;
@@ -1023,8 +1031,10 @@ __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
             float sum=0;
             #pragma unroll
             for(int q=0;q<R;++q) sum+=dg[q][b];
-            // Unique writer, but zero_grad=false retains prior batches.
-            grad[c.off.G_pair1+pid*B+b]+=sum;
+            // Reciprocal rows in V19 share one gate adjoint.
+            auto* g=grad+c.off.G_pair1+pid*B+b;
+            if (c.asymmetric_mix()) atomicAdd(g,sum);
+            else *g+=sum;
         }
     }
 }
@@ -1044,7 +1054,7 @@ __device__ __forceinline__ void eval_s1_rad_edge(
     Num dphi[G1_NB];
     eval_cheb_basis(r2, Real(1.0 / cfg.rc1), Real(1.0 / (cfg.rc1 * cfg.rc1)),
                     cfg.basis_r2, Real(cfg.warp1), phi, dphi, cfg.cutoff_order);
-    const int pid = g1_sym_pair(spi, spj, cfg.S);
+    const int pid = Compiled && cfg.asymmetric_mix() ? spi*cfg.S+spj : g1_sym_pair(spi, spj, cfg.S);
     if (Compiled || shape.s1_regime == 0) {
         const Real* W = (Compiled ? table : P + cfg.off.W_rad1) + (size_t)pid * shape.RTOT * G1_NB;
         for (int r = 0; r < shape.RTOT; ++r) {
@@ -1108,7 +1118,7 @@ __device__ __forceinline__ void bwd_s1_rad_params(
     using Real = typename ScalarOf<Num>::type;
     const auto& shape = edge_shape<Fast>(cfg);
     const auto& phi = basis.phi;
-    const int pid = g1_sym_pair(spi, spj, cfg.S);
+    const int pid = Compiled && cfg.asymmetric_mix() ? spi*cfg.S+spj : g1_sym_pair(spi, spj, cfg.S);
     if (Compiled || shape.s1_regime == 0) {
         int base=pid*shape.RTOT*G1_NB;
         Real* gW = (Compiled ? gtable : gP + cfg.off.W_rad1) + base;
@@ -3571,7 +3581,7 @@ public:
 
         if constexpr (std::is_same_v<Real,float>) if (batch.E1 && cfg.chemical_mix) {
             // Evaluation-only oracles supply external weights without init().
-            if (!d_table) LFG1_CUDA_CHECK(cudaMalloc(&d_table,cfg.n_pairs*G1_PAIR_ROW*sizeof(Real)));
+            if (!d_table) LFG1_CUDA_CHECK(cudaMalloc(&d_table,cfg.mix_rows()*G1_PAIR_ROW*sizeof(Real)));
             k_g1_chemical_table<false><<<dim3(cfg.S,cfg.S),cfg.mix_size()>>>(cfg,P_ptr,d_table,nullptr);
         }
         if (batch.E1 > 0)
@@ -3808,7 +3818,7 @@ public:
             // Resume can unfreeze a stored trunk after init. Allocate its
             // table adjoint only on the first unfrozen training batch.
             if (d_table) {
-                size_t bytes=cfg.n_pairs*G1_PAIR_ROW*sizeof(Real);
+                size_t bytes=cfg.mix_rows()*G1_PAIR_ROW*sizeof(Real);
                 if (!d_gtable) LFG1_CUDA_CHECK(cudaMalloc(&d_gtable,bytes));
                 LFG1_CUDA_CHECK(cudaMemsetAsync(d_gtable,0,bytes));
             }
@@ -3860,7 +3870,8 @@ public:
               (ver == 15 && std::memcmp(magic, "LOUPFV15", 8) == 0) ||
               (ver == 16 && std::memcmp(magic, "LOUPFV16", 8) == 0) ||
               (ver == 17 && std::memcmp(magic, "LOUPFV17", 8) == 0) ||
-              (ver == 18 && std::memcmp(magic, "LOUPFV18", 8) == 0)))
+              (ver == 18 && std::memcmp(magic, "LOUPFV18", 8) == 0) ||
+              (ver == 19 && std::memcmp(magic, "LOUPFV19", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3871,6 +3882,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 19 && (!lc.asymmetric_mix() || !lc.valid_mix()))
+            return close_fail("ckpt: invalid asymmetric chemical matrix in " + path);
         if (ver == 18 && !lc.valid_compression())
             return close_fail("ckpt: invalid invariant compression in " + path);
         if (ver >= 14 && ver <= 17 && (!lc.valid_mix() || lc.chemical_mix!=(ver==17 ? 3 : ver==16 ? 2 : 1)))
@@ -3957,7 +3970,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
+        uint32_t ver = cfg.asymmetric_mix() ? 19u : cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)
@@ -4023,6 +4036,8 @@ public:
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
         if (sc.invariant_compression != cfg.invariant_compression)
             return fail("init_trunk: cannot change invariant compression");
+        if (sc.chemical_mix>=3 && cfg.chemical_mix>=3 && sc.chemical_mix!=cfg.chemical_mix)
+            return fail("init_trunk: cannot change chemical exchange parity");
         if (sc.chemical_mix > cfg.chemical_mix || (sc.chemical_mix==2 && cfg.chemical_mix!=2))
             return fail("init_trunk: cannot drop chemical radial matrices");
         if (sc.ordered > cfg.ordered)

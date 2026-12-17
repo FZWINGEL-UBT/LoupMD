@@ -1043,6 +1043,8 @@ static int run_all_gradchecks() {
         {"S1-B chemical both P14",    1, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 2},
         {"S1-B rank eight local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 3},
         {"S1-B rank eight P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 3},
+        {"S1-B asymmetric local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 4},
+        {"S1-B asymmetric P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4},
         {"S1-B compressed local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 4, false, 0, 1},
         {"S1-B compressed P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 3, 2, false, 0, .25},
         {"S1-B displacement delta",   1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 2, true},
@@ -1167,7 +1169,7 @@ static void print_usage(FILE* out) {
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
         "  --refine 0|1                     Refine four local vector/tensor channels before scalar compression.\n"
-        "  --chemical-mix 0|1|2|3           1: rank-two S1. 2: also P14 element shapes (C2). 3: rank-eight S1 only (C2).\n"
+        "  --chemical-mix 0|1|2|3|4         1: rank-two S1. 2: also P14 element shapes. 3: rank-eight S1. 4: asymmetric S1 (2-4 require C2).\n"
         "  --cutoff-order 2|4               Smoothness of learned radial envelopes (4 requires --chemical-mix 1).\n"
         "  --invariant-compression C        0 (off) to 1: smooth square-root tails after standardization (requires chemical mixing).\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
@@ -1439,7 +1441,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.cutoff_order != 2 && !(c.cutoff_order == 4 && c.chemical_mix == 1))
         return fail("--cutoff-order must be 2, or 4 with --chemical-mix 1");
     if (c.chemical_mix && !c.valid_mix())
-        return fail("--chemical-mix must be 0, 1, 2 or 3 (shared S1-B Reg1 k2>=4, local or switched P14; 2 requires C2 switched P14; 3 requires C2)");
+        return fail("--chemical-mix must be 0..4 (shared S1-B Reg1 k2>=4, local or switched P14; 2 requires C2 switched P14; 3 and 4 require C2; 4 excludes invariant compression)");
     if (c.invariant_compression && !c.valid_compression())
         return fail("--invariant-compression must be in [0,1] and requires --chemical-mix for nonzero values");
     if (c.ordered && !c.valid_ordered())
@@ -2740,6 +2742,8 @@ int main(int argc, char** argv) {
         std::printf("[S1] chemical mixing: %d weights, compiled=%d cutoff=C%d\n",model.cfg.mix_weights(),int(std::is_same_v<TrainReal,float>),model.cfg.cutoff_order);
     if (model.cfg.invariant_compression)
         std::printf("[S1] invariant compression=%.9g\n",model.cfg.invariant_compression);
+    if (model.cfg.asymmetric_mix())
+        std::printf("[S1] asymmetric mixing: 2 symmetric + 2 skew terms, %d ordered rows\n",model.cfg.mix_rows());
     if (model.cfg.chemical_mix==2)
         std::printf("[S2] chemical shapes: %d weights, compiled=%d\n",model.cfg.S*4*G1_NB,int(std::is_same_v<TrainReal,float>));
     if (model.cfg.ordered)

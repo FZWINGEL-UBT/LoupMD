@@ -169,7 +169,7 @@ __device__ __forceinline__ void eval_s1_radial(
 // ============================================================================
 // Native MD supplies analytic radial coefficients and FP32 site state,
 // bypassing the Gate 0 quadratic test readout and packed-gradient storage.
-struct PackedS1 { static constexpr bool ordered = false; };
+struct PackedS1 { static constexpr bool ordered = false, asymmetric = false; };
 template <int KIND, int REGIME, class Geometry = PackedS1>
 __global__ void __launch_bounds__(64, 2) k_s1_dual_fwd(
     int N,
@@ -566,7 +566,9 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
         const float dxf_dr = (2.0f * c_u1) * (r2 * invr) * (qv * qv);
 
         float pv[Cfg::RTOT], dpv[Cfg::RTOT];
-        if constexpr (native) geometry.template radial<Cfg::RTOT>(spi, spj, r2, pv, dpv);
+        float rev[Cfg::RTOT], drev[Cfg::RTOT];
+        if constexpr (Geometry::asymmetric) geometry.template radial<Cfg::RTOT>(spi,spj,r2,pv,dpv,rev,drev);
+        else if constexpr (native) geometry.template radial<Cfg::RTOT>(spi, spj, r2, pv, dpv);
         else eval_s1_radial<Cfg, REGIME, true>(
             spi, spj, lk, xi, lut_pair_h16, lut_basis_h16, g_pair_h16, psi_sp_h16, pv, dpv);
 
@@ -574,8 +576,8 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
         #pragma unroll
         for (int c = 0; c < CG; ++c) ez_j[c] = d_S1C.ez[spj][c];
 
-        // Both directions use the same radial polynomial, but not the same
-        // chemical weight. Contract each site's adjoint before parity addition.
+        // V19 folds the entire directed chemical weight into each polynomial.
+        // Retain distinct endpoint derivatives until after angular parity.
         auto get_dA_i = [&](int m,int r) -> float {
             if constexpr (Geometry::ordered) return sm_dG[a_slot][0][m]*geometry.weight(spi,spj,r);
             if constexpr (CG == 1) return sm_dG[a_slot][0][m] * ez_j[0];
@@ -628,12 +630,16 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
         };
 
         float c_rad = 0.0f, gux = 0.0f, guy = 0.0f, guz = 0.0f;
+        auto directed = [&](int m,int c,float parity) -> float2 {
+            float ai=sm_dG[a_slot][0][m], aj=parity*get_dj(m,c);
+            return make_float2(fmaf(ai,pv[c],aj*rev[c]),fmaf(ai,dpv[c],aj*drev[c]));
+        };
 
         // l = 0 (parity +1)
         #pragma unroll
         for (int r = 0; r < Cfg::R0; ++r) {
-            float a = get_dA_i(r,r) + get_dj(r,r);
-            c_rad = fmaf(a, dpv[r], c_rad);
+            if constexpr (Geometry::asymmetric) c_rad+=directed(r,r,1.f).y;
+            else c_rad=fmaf(get_dA_i(r,r)+get_dj(r,r),dpv[r],c_rad);
         }
 
         // l = 1 (parity -1)
@@ -641,6 +647,12 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
         for (int r = 0; r < Cfg::R1; ++r) {
             const int b = Cfg::OFF1 + 3 * r;
             const int c=Cfg::R0+r;
+            if constexpr (Geometry::asymmetric) {
+                float2 x=directed(b,c,-1.f),y=directed(b+1,c,-1.f),z=directed(b+2,c,-1.f);
+                gux+=x.x; guy+=y.x; guz+=z.x;
+                c_rad+=x.y*ux+y.y*uy+z.y*uz;
+                continue;
+            }
             const float ax = get_dA_i(b+0,c) - get_dj(b+0,c);
             const float ay = get_dA_i(b+1,c) - get_dj(b+1,c);
             const float az = get_dA_i(b+2,c) - get_dj(b+2,c);
@@ -660,9 +672,15 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
                 #pragma unroll
                 for (int m = 0; m < 5; ++m) {
                     const int c=Cfg::R0+Cfg::R1+r;
-                    const float am = get_dA_i(b+m,c) + get_dj(b+m,c);
-                    c_rad = fmaf(am * y2[m].v, dpr, c_rad);
-                    const float ap = am * pr;
+                    float ap;
+                    if constexpr (Geometry::asymmetric) {
+                        float2 a=directed(b+m,c,1.f);
+                        c_rad=fmaf(a.y,y2[m].v,c_rad); ap=a.x;
+                    } else {
+                        const float am = get_dA_i(b+m,c) + get_dj(b+m,c);
+                        c_rad = fmaf(am * y2[m].v, dpr, c_rad);
+                        ap = am * pr;
+                    }
                     gux = fmaf(ap, y2[m].dx, gux);
                     guy = fmaf(ap, y2[m].dy, guy);
                     guz = fmaf(ap, y2[m].dz, guz);
@@ -682,9 +700,15 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
                 #pragma unroll
                 for (int m = 0; m < 7; ++m) {
                     const int c=Cfg::R0+Cfg::R1+Cfg::R2+r;
-                    const float am = get_dA_i(b+m,c) - get_dj(b+m,c);
-                    c_rad = fmaf(am * y3[m].v, dpr, c_rad);
-                    const float ap = am * pr;
+                    float ap;
+                    if constexpr (Geometry::asymmetric) {
+                        float2 a=directed(b+m,c,-1.f);
+                        c_rad=fmaf(a.y,y3[m].v,c_rad); ap=a.x;
+                    } else {
+                        const float am = get_dA_i(b+m,c) - get_dj(b+m,c);
+                        c_rad = fmaf(am * y3[m].v, dpr, c_rad);
+                        ap = am * pr;
+                    }
                     gux = fmaf(ap, y3[m].dx, gux);
                     guy = fmaf(ap, y3[m].dy, guy);
                     guz = fmaf(ap, y3[m].dz, guz);
@@ -704,9 +728,15 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
                 #pragma unroll
                 for (int m = 0; m < 9; ++m) {
                     const int c=Cfg::R0+Cfg::R1+Cfg::R2+Cfg::R3+r;
-                    const float am = get_dA_i(b+m,c) + get_dj(b+m,c);
-                    c_rad = fmaf(am * y4[m].v, dpr, c_rad);
-                    const float ap = am * pr;
+                    float ap;
+                    if constexpr (Geometry::asymmetric) {
+                        float2 a=directed(b+m,c,1.f);
+                        c_rad=fmaf(a.y,y4[m].v,c_rad); ap=a.x;
+                    } else {
+                        const float am = get_dA_i(b+m,c) + get_dj(b+m,c);
+                        c_rad = fmaf(am * y4[m].v, dpr, c_rad);
+                        ap = am * pr;
+                    }
                     gux = fmaf(ap, y4[m].dx, gux);
                     guy = fmaf(ap, y4[m].dy, guy);
                     guz = fmaf(ap, y4[m].dz, guz);

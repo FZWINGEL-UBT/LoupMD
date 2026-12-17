@@ -157,6 +157,18 @@ changes the energy, not the force labels or dynamics. It requires a
 chemical mixing model; use `0` (default) as the identity control. Keep
 the same `c` on trunk transfer. Checkpoint loading restores it directly.
 
+`--chemical-mix 4` (LOUPFV19) tests ordered S1 *shapes* at the V17
+parameter count. For each channel and basis coefficient the first two
+terms are `A_i B_j + B_i A_j`, the last two `A_i B_j - B_i A_j` (zero
+for identical elements). This changes the radial shape on exchanging the
+endpoints, not just its amplitude. Only the learned site descriptor is
+directed: forces and virials differentiate both ends of the scalar energy.
+Use C2, shared S1-B and local or switched P14, without invariant
+compression. The cold start and V14 lift leave all three added terms
+zero with trainable gradients. Transfers between V17 and V19 are rejected
+because they would reinterpret trained weights. For MD, static S1 coefficient
+storage grows from one to two rows per active heteroatomic pair.
+
 `--chemical-mix 3` (LOUPFV17) replaces the single symmetric factor pair
 in V14 with four independent pairs, giving rank at most eight per S1
 mixing coefficient. It starts at the same function as V14: the three
