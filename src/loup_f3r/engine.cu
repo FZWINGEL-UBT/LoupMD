@@ -99,6 +99,8 @@ template<class R> struct Engine<R>::Impl {
     ProductTable<R,Buffer> local_cg;
     Table cg,bond;
     MomentTable joint_pairs,joint_paths,send_pairs,send_paths;
+    PathTape<Buffer> send_tape,joint_tape;
+    int tape_capacity=0;
     Buffer offset,core,state,geometry;
     const double* e0;
     const ZblPair* pairs;
@@ -108,15 +110,25 @@ template<class R> struct Engine<R>::Impl {
             dual(mixed),local_cg(mixed) {
         require(n>=0 && e>=0 && n<=std::numeric_limits<int>::max()/3 && e<=std::numeric_limits<int>::max()/3,"invalid F3R capacity");
         const auto& s=plan.s;
+        // Bound both training tapes together. Even a large-capacity engine
+        // can reuse responses when the actual packed call fits; retain
+        // the replay routes only if a larger call is possible.
         if (s.mode>=3) {
+            int banks=1+(s.mode==4 || s.mode==6);
+            size_t entries=banks*send_count+(s.mode>=5 ? joint_count : 0);
+            size_t bytes=3*entries*s.K*sizeof(Dual<float>);
+            if (mixed && std::is_same_v<R,float>)
+                tape_capacity=std::min(n,int((size_t(1)<<30)/bytes));
             bond.build(transport());
             send_pairs.build_send();
-            if (mixed) send_paths.build(transport(),81,true);
+            if (tape_capacity) send_tape.build(transport(),81,send_count,banks,size_t(tape_capacity)*s.K);
+            if (mixed && tape_capacity<n) send_paths.build(transport(),81,true);
         }
         if (s.mode>=5) {
             cg.build(product());
             joint_pairs.build(product(),components,false);
-            if (mixed) joint_paths.build(product(),components,true);
+            if (tape_capacity) joint_tape.build(product(),components,joint_count,1,size_t(tape_capacity)*s.K);
+            if (mixed && tape_capacity<n) joint_paths.build(product(),components,true);
         }
         std::vector<ZblPair> host;
         host.reserve(s.S*s.S);
@@ -194,6 +206,14 @@ template<class R> struct Engine<R>::Impl {
             m.u=m.q+size_t(n)*(packet-s.K);
             return m;
         };
+        size_t blocks=mixed && n<=tape_capacity ? size_t(n)*s.K : 0;
+        auto cached=[&](const auto& tape,int stage,int offset,int dynamic) {
+            if constexpr (std::is_same_v<T,Dual<float>>) if (blocks) {
+                cached_gradient<<<dim3(n,s.K),moment_threads,0,st>>>(s.K,p,offset,dynamic,tape.stage(stage,blocks),z.dq);
+                return true;
+            }
+            return false;
+        };
         int b=0;
         T* x=anchor;
         for (int t=0;t<6;++t) {
@@ -206,10 +226,11 @@ template<class R> struct Engine<R>::Impl {
                 readout<false><<<n,128,0,st>>>(g,s,p,L,x,adj,t==1 ? e0 : nullptr,out.energy,seeds);
             if (s.mode!=1 && communicate(t)) {
                 Edge E=plan.edge[b];
-                auto m=message_fields(b++,E,x,false);
+                auto m=message_fields(b,E,x,false);
                 if (s.mode==2) send_scalar<false><<<dim3(n,(s.K+127)/128),128,0,st>>>(g,s,p,E,geo,dg,m);
-                else send_moments<false><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,bond.data,send_paths.data,geo,m);
-                if (E.joint>=0) correlate<false><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,cg.data,joint_paths.data,geo,m);
+                else send_moments<false><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,bond.data,send_paths.data,geo,m,send_tape.stage(b,blocks));
+                if (E.joint>=0) correlate<false><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,cg.data,joint_paths.data,geo,m,joint_tape.stage(b,blocks));
+                ++b;
                 aggregate<false><<<linear,64,0,st>>>(s,p,E,m,x,x+W,adj);
                 x+=W;
             }
@@ -226,11 +247,13 @@ template<class R> struct Engine<R>::Impl {
                 if (s.mode==2) send_scalar<true><<<dim3(n,(s.K+127)/128),128,0,st>>>(g,s,p,E,geo,dg,z);
                 else {
                     send_pull<<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,send_pairs.data,geo,dg,z);
-                    if constexpr (mixed) send_moments<true><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,bond.data,send_paths.data,geo,z);
+                    if constexpr (mixed) if (!cached(send_tape,b,E.stat,E.dynamic))
+                        send_moments<true><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,bond.data,send_paths.data,geo,z);
                 }
                 if (E.joint>=0) {
                     correlate_pull<<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,joint_pairs.data,geo,dg,z);
-                    if constexpr (mixed) correlate<true><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,cg.data,joint_paths.data,geo,z);
+                    if constexpr (mixed) if (!cached(joint_tape,b,E.joint,-1))
+                        correlate<true><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,cg.data,joint_paths.data,geo,z);
                 }
                 residual();
                 projections(std::true_type{},std::true_type{},Local{},E,x);

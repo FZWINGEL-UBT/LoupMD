@@ -66,7 +66,7 @@ template<class T> __device__ void joint_project(int q,T y,T a,T b,T& pa,T& pb) {
 // ten entries of the moment. The same moment supplies the joint parameter
 // VJP, reducing all edges and magnetic orders before a single path update.
 template<bool Grad,class T> __global__ void correlate(Graph g,Shape s,Params<T> p,Edge E,
-        Routes t,MomentRoutes paths,const Geometry<T>* geo,Scratch<T> z) {
+        Routes t,MomentRoutes paths,const Geometry<T>* geo,Scratch<T> z,PathStage tape={}) {
     constexpr int M=components;
     static_assert(M==50 && moment_threads==256); // two 25-lane parity warps per edge
     __shared__ Real<T> buffer[(M*M+(Grad?M:0))*sizeof(T)/sizeof(Real<T>)];
@@ -134,6 +134,12 @@ template<bool Grad,class T> __global__ void correlate(Graph g,Shape s,Params<T> 
     } else {
         int out=h/4;
         T v=0;
+        if constexpr (std::is_same_v<T,Dual<float>>) if (tape.values) {
+            v=cache_paths<joint_count,moment_threads>(tape,0,block,K,E.joint,p,matrix);
+            v=moment_sum<4>(v);
+            if (out<M && !(h%4)) z.q[dst+out*K]+=v;
+            return;
+        }
         if (out<M) for (int c=t.row[out]+h%4;c<t.row[out+1];c+=4) {
             Term term=t.terms[c];
             v+=matrix[term.a*M+term.b]*Real<T>(term.value)*p[E.joint+term.path*K+k];

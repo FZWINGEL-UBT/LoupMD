@@ -1,5 +1,5 @@
 #pragma once
-#include "local.cuh"
+#include "path_tape.cuh"
 namespace f3r::detail {
 struct MomentEntry { int q,index; double value; };
 struct MomentRoutes { const int* row; const MomentEntry* terms; int rows; };
@@ -31,7 +31,7 @@ template<class T> __device__ T alignment(const T* a,const T* b,const T* y,int K)
 // through the same shared tile for contraction.
 // A double dual uses two row panels; its full 50 x 81 tile exceeds 48 KiB.
 template<bool Grad,class T> __global__ void send_moments(Graph g,Shape s,Params<T> p,Edge E,
-        Routes t,MomentRoutes paths,const Geometry<T>* geo,Scratch<T> z) {
+        Routes t,MomentRoutes paths,const Geometry<T>* geo,Scratch<T> z,PathStage tape={}) {
     constexpr int M=sizeof(T)>8 ? 25 : 50,P=81,rows=(M+7)/8,warps=moment_threads/32;
     __shared__ Real<T> buffer[M*P*sizeof(T)/sizeof(Real<T>)];
     T* matrix=reinterpret_cast<T*>(buffer);
@@ -115,6 +115,11 @@ template<bool Grad,class T> __global__ void send_moments(Graph g,Shape s,Params<
                     if (r<paths.rows && !(h%group)) p.add(offset+r*K+k,T(0,sum));
                 }
             } else {
+                if constexpr (std::is_same_v<T,Dual<float>>) if (tape.values) {
+                    result+=cache_paths<send_count,moment_threads>(tape,bank,block,K,offset,p,matrix);
+                    __syncthreads();
+                    continue;
+                }
                 int out=h/4;
                 if (out<components) for (int c=t.row[out]+h%4;c<t.row[out+1];c+=4) {
                     Term term=t.terms[c];int pair=(term.a-row)*P+term.b;
