@@ -7,6 +7,47 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Conditional packet transport: engagement versus net gain
+
+**Seed 42 pilot.** Does the receiver need a learned interaction
+between its own moments and the arriving packet? Fix S1-D, P14,
+centered SOAP, 12 epochs, 49,152 updates and all sampled structures
+on one RTX A4000. `--message-pass` 0/5/9 means none, static or
+[adaptive](ARCHITECTURE.md#conditional-packet-transport-v28-experimental).
+Evaluate final EMAs. Do not select on the best validation epoch.
+
+| Mode | General | Rare | Low | Training s | Small Verlet |
+|---|---:|---:|---:|---:|---:|
+| 0 | 228.42 | 374.96 | 166.31 | 200.74 | 2/3 |
+| 5 | 228.38 | 377.37 | 164.80 | 219.36 | 1/3 |
+| 9 | 226.24 | 372.19 | 163.57 | 219.76 | 1/3 |
+
+[All masks](cross70_force.csv) · [versus 0](cross70_paired.csv) ·
+[versus 5](cross70_static.csv) · [curves](cross70_curves.csv) ·
+[hashes and physics](cross70_selection.csv). General resolves vs 0
+(−2.18 [−3.84,−0.64]) and 5 (−2.14 [−4.3,−0.3]); rare and low
+do not. All 15 numerical checks and all three large STO trajectories
+pass. Worst small peak for mode 9 is 0.02728 meV/atom. CUDA memcheck
+and racecheck on both new trained paths reported zero errors or hazards.
+
+[Frozen V28 interventions](cross70_intervention.csv) zero the specified
+rows or columns of the 16×13 matrix for **all** elements. Removing the
+whole gate moves general force predictions by 188.92 meV/Å RMS and
+increases RMSE by 68.47. Zeroing only output columns 0–2 (scalar),
+3–10 (polar), or 11–12 (quadrupole) raises general RMSE by 61.32,
+14.30 or 0.44 respectively. Zeroing input rows 3–10 (all local ×
+incoming overlaps) costs 40.26; rows 6–14 (angular overlaps and
+incoming angular norms) cost 5.47. These are not additive effects
+or gains over retraining. The two matched controls are essential.
+
+**Cost.** RTX A4000, 5k STO, MatPES, 1 fs Verlet, 250 warm + 4,750
+timed steps, mirrored same-process ABBA/BAAB, mean of eight windows:
+[static](cross70_5_ampere.csv) 250.44 → 282.31, [adaptive](cross70_9_ampere.csv)
+247.48 → 283.04 ns/atom-step. All arms peaked at 219,086,848 bytes
+sampled device usage, not allocation high-water. A 14.4% whole-step
+penalty for less than 1% general improvement in this pilot. Replicate
+adaptive, not static, before considering the extra passes.
+
 ### Is the OMat general gap mainly unseen chemistry?
 
 **The fit error itself is large.** Match 2,046 of the 2,048 general

@@ -41,6 +41,11 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [V28 pilot](docs/loup_f/PRETRAINING_LONG.md#conditional-packet-transport-engagement-versus-net-gain):
+  adaptive vs none −2.18 general, +14.4% whole-step on A4000.
+  Static costs almost as much for no general gain. Scalar overlaps
+  matter more than output quadrupoles under frozen interventions.
+
 - 17 Dec 2026 — [Matched fit diagnostic](docs/loup_f/PRETRAINING_LONG.md#is-the-omat-general-gap-mainly-unseen-chemistry):
   E100 V24 TRAIN 221.19 vs dev 220.00 (2,046 pairs, three seeds).
   All TRAIN frames in this audit actually seen at least 14 times.
