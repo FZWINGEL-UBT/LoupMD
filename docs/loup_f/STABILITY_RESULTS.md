@@ -181,6 +181,16 @@ not a replacement for the live gate. [Local smoke](phase85_local.csv):
 seven fits × eight probes, 54 / 52 / 56 / 56 / 56 pass. No timing
 claim, no default change, and no implication for integration errors.
 
+[Seven further fits on Ada](phase89_ada.csv), same eight probes
+and order of methods: live passes **53, 56, 56, 55, 55 of 56**.
+Nominal, eager and 0.7 Å fail on the native E100 rank 16. Combined
+fold + phase misses the warped rank-16 0.7 Å force; full misses
+the unwarped transport control's 0.8 Å stress. Full reduces median
+force discrepancy from 1.675 to 1.263 µeV/Å but the peak is still
+39.33. At the absolute floors alone the counts would be 34, 38,
+44, 49, 49; diagnostic only. Do not select a precision default
+from live pass count on this cohort.
+
 ### Why change where forces are evaluated?
 
 [Step-resolved Si₁₂O₄ traces](phase_error.csv), matching initial position,

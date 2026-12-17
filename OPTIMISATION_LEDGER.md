@@ -1088,6 +1088,15 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **17 Dec 2026 — V30 after specialization.** Three matched E12
+  pairs: [adaptive P14](docs/loup_f/packet86_paired.csv) improves
+  both OMat masks, thermal transfer and displacement response but
+  costs 13% on 5k Ada and worsens MatPES stress. [Site 32](docs/loup_f/site88_paired.csv)
+  resolves general only, same packed cost. [Paired EMA subtraction](docs/loup_f/contrast91_paired.csv)
+  preserves both OMat masks while improving stiffness, not small
+  Verlet. [More precision probes](docs/loup_f/phase89_ada.csv)
+  leave live failures. No promotion or A100 extrapolation.
+
 - **17 Dec, V30 displacement and compression controls.**
   [Mixed pairs](docs/loup_f/PRETRAINING_LONG.md#restoring-differential-response-without-fitting-the-panel)
   improve both original heads' directional response, but lose 1.32

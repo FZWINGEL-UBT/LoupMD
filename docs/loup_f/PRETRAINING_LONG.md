@@ -198,6 +198,118 @@ and ΔH MAE 147.49, unresolved vs compact shared. [IDs](compact81_pressure_files
 OMat Si/STO/silica 1.387/1.386/1.368 → 1.198/1.250/.965 THz.
 This is a candidate for the cheaper tier, not a fully qualified model.
 
+### Capacity or a second interaction after specialization?
+
+Use the same centered SOAP E12 protocol as the site screen: three
+paired final EMAs per comparison, 49,152 updates, 12,582,912 presentations.
+These are **two separate** reruns of rank 16. Pool squared errors across
+fits, resample formulas together. Component force RMSE in meV/Å.
+
+| Comparison | General | Rare | Low | Numerical | STO-40 Verlet |
+|---|---:|---:|---:|---:|---:|
+| Site 16 | 220.91 | 364.18 | 156.31 | 14/15 | 2/9 |
+| + adaptive transport | 218.58 | 358.69 | 155.10 | 13/15 | 3/9 |
+| Site 16, second cohort | 220.68 | 364.42 | 158.22 | 15/15 | 3/9 |
+| Site 32 | 219.24 | 361.71 | 156.87 | 15/15 | 5/9 |
+
+All twelve large-cell 10 ps starts pass. Each clock below is a separate
+5,000-atom STO whole-MD comparison on RTX 4000 Ada, seed-44 fits, 1 fs
+Verlet, 250 warm + 4,750 measured steps, mirrored same-process ABBA
+and BAAB in swapped assignments. Means of eight windows, peak sampled
+219,217,920 device bytes. Not A100 or a 10 ps qualification.
+
+**Adaptive.** V30 rank 16 (`--message-pass 0` vs `9`); A4000 seeds
+42/43, Ada 44. [Intervals](packet86_paired.csv) −3.17 to −1.45
+general, −10.03 to −1.35 rare, −3.98 to +1.70 low. [Both OMat masks
+improve in each pair](packet86_force.csv). [MatPES stress](packet86_selection.csv)
+worsens 7.56 → 8.77 meV/Å³. All three live misses are seed-43
+stress: contact in both arms plus adaptive nominal. [Training](packet86_curves.csv)
+223.33 → 247.84 s on A4000, 184.86 → 205.27 on Ada.
+[MD](packet86_ada.csv) 184.03 → 208.06 ns/atom-step.
+
+- [Thermal reserve](packet86_reserve.csv): overall 158.35 → 154.43,
+  new formula 118.74 → 114.99, low 101.61 → 99.77, high 588.62 →
+  551.30. Intervals exclude zero even for high (−49.92 to −20.29).
+  [Omit any one high formula](packet86_influence.csv) and retain
+  31.28–42.14 of improvement. [Source breakdown](packet86_reserve_sources.csv).
+- [PBEsol displacement response](packet86_curvature.csv), [paired
+  formula losses](packet86_per_formula.csv): MatPES 0.2842 → 0.2616
+  and OMat 0.1901 → 0.1820 eV/Å², both resolved. [NIMS](packet86_phonon.csv)
+  OMat Si improves 1.094 → 0.745 THz, but STO worsens 1.136 → 1.245
+  and silica modes below −0.5 THz rise 24 → 29. [Pressure](packet86_pressure_summary.csv)
+  150 GPa forces 369.06 → 368.62 unresolved. [Frames](packet86_pressure_errors.csv),
+  [files](packet86_pressure_files.csv). Take to guarded E100, not deployment.
+
+**Increased rank.** Seeds 42/44 on Ada, 43 A4000. [Intervals](site88_paired.csv)
+−2.11 to −0.76 general, −6.74 to +1.08 rare, −3.86 to +1.22 low.
+[Forces](site88_force.csv), [selection](site88_selection.csv),
+[training](site88_curves.csv) 181.52 → 197.70 s Ada, 223.68 → 242.98
+A4000. [MD](site88_ada.csv) 183.78 → 184.47 ns/atom-step. Same
+packed shape, no demonstrated speedup.
+
+- [Thermal](site88_reserve.csv): overall 157.70 → 156.02 and new
+  formula 118.74 → 117.46 both narrowly resolve. High 578.30 →
+  531.30 does not; the gain falls to 10.82 without BeH₂Sb.
+  [Sensitivity](site88_influence.csv), [sources](site88_reserve_sources.csv).
+  [WBM](site88_pressure_summary.csv) 25 GPa force 141.89 → 126.80,
+  150 GPa 388.11 → 394.33, neither resolved. [Frames](site88_pressure_errors.csv),
+  [checksums](site88_pressure_files.csv).
+- [Neither head](site88_curvature.csv) resolves on [displacement
+  response](site88_per_formula.csv). [Phonons](site88_phonon.csv)
+  improve on Si but worsen on STO and silica in both heads. A single
+  compact K4 P14 Stage-B smoke on A4000 increased synthetic training
+  force 547.92 → 640.21 despite exact initialization and freezing.
+  [16 additional cases](site88_freeze.csv) pass unchanged; do not
+  count them as undoing the original failure.
+- [249 SVDs](site88_spectrum.csv), median participation 10.89.
+  [Frozen truncation](site88_intervention.csv) to 16 retains 95.72%
+  of squared norm at median yet raises general RMSE by 126.04;
+  at 24, 99.77% retained still costs 18.71. At 31 the loss is
+  0.021 [−0.001,+0.042]; all 32 reconstruct predictions within
+  0.002 RMS. Sensitivity of trained factors does not imply a
+  retrained wider model wins. Test a direct matrix control.
+
+Seed-44 pilots are **not extra replicates**: [rank](site88-44_paired.csv),
+[transport](packet86r16-44_paired.csv), [warp](rad88-44_paired.csv).
+Only `--warp1 1.5` changes in the last one: 220.69/364.49/156.37 →
+220.17/363.15/162.35, none resolved. [MatPES response](rad88-44_curvature.csv)
+improves, [OMat](rad88-44_per_formula.csv) does not resolve. Stop this
+warp line. Response CSVs sometimes name a different reference in a
+row; use per-formula SSE with the matched arm to compare.
+
+### Can the response update transfer without replay drift?
+
+The masked replay continuation also changes predictions. Subtract its
+EMA from the paired-supervision EMA, not from the labels. Following
+[Ilharco et al.](https://arxiv.org/abs/2212.04089), form **one**
+native checkpoint per dose: `lift(parent) + λ (mixed − mask)`.
+Lift the E100 rank-eight parent with the continuation's vocabulary,
+E0 and normalization; clone `pbesol` from `matpes`. Require the two
+continuations to share layout and references. Use the paired FP32
+EMA difference, scale and add in double, store FP32 in live and EMA.
+No inference ensemble. Three corresponding seeds at each dose.
+
+| λ | General | Rare | Low | MatPES response | OMat response | PBEsol response |
+|---|---:|---:|---:|---:|---:|---:|
+| 0 | 214.64 | 356.16 | 150.79 | 0.2456 | 0.1812 | 0.2456 |
+| 0.5 | 214.64 | 356.16 | 151.12 | 0.2306 | 0.1693 | 0.2054 |
+| 1 | 214.65 | 356.18 | 151.59 | 0.2163 | 0.1589 | 0.1730 |
+
+[Force](contrast91_force.csv) in meV/Å, [response](contrast91_curvature.csv)
+on PBEsol labels in eV/Å². Zero dose reproduces original-head scores.
+[Against the parent](contrast91_paired.csv), full dose costs 0.002
+[−0.054,+0.058] general, 0.024 [−0.146,+0.176] rare and 0.803
+[+0.317,+1.388] low. Thus the point estimates meet the one-unit
+budget, but the low-force interval does not establish noninferiority.
+[Formula pairing](contrast91_per_formula.csv) gives full-dose changes
+[−0.0403,−0.0184] MatPES and [−0.0324,−0.0130] OMat. All six
+pooled [NIMS](contrast91_phonon.csv) frequency RMSEs fall, e.g.
+silica OMat 0.578 → 0.348 THz but Si only 1.861 → 1.849.
+[Lineage and gates](contrast91_selection.csv): 18/18, 17/18,
+18/18 numerical (half-dose contact stress miss), all nine large
+starts pass, but **3/9, 0/9, 1/9** small Verlet. An effective
+response intervention, not an integration fix.
+
 ### Which changes still help after elemental mixing?
 
 Two matched E12 screens, **not** a single five-way race. All final EMAs,
