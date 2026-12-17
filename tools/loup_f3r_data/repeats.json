@@ -1,0 +1,311 @@
+{
+  "G_static_parents": 1633007,
+  "all_history_raw_candidates": {
+    "atoms": 11377,
+    "formulas": 98,
+    "frames": 263,
+    "high_frames": 261,
+    "parents": 98,
+    "peak_ge35": 65,
+    "rare_endpoints": 379,
+    "rare_frames": 64,
+    "rare_pair_types": 33,
+    "stems": 96,
+    "trajectories": 263
+  },
+  "by_temperature": {
+    "1000": {
+      "already_G": 563844,
+      "ambiguous_composition_size_or_lineage": 145834,
+      "peak_ge35": 40255,
+      "peak_ge5": 1966302,
+      "peak_gt50": 17512,
+      "prefiltered": 3859613,
+      "raw": 3879741,
+      "same_parent_ceiling": 2624012,
+      "same_parent_indexed": 3351202
+    },
+    "300": {
+      "already_G": 497958,
+      "ambiguous_composition_size_or_lineage": 128418,
+      "peak_ge35": 30157,
+      "peak_ge5": 1611563,
+      "peak_gt50": 13142,
+      "prefiltered": 3448559,
+      "raw": 3464007,
+      "same_parent_ceiling": 2323996,
+      "same_parent_indexed": 2963514
+    },
+    "500": {
+      "already_G": 576547,
+      "ambiguous_composition_size_or_lineage": 140830,
+      "peak_ge35": 34146,
+      "peak_ge5": 1875342,
+      "peak_gt50": 14843,
+      "prefiltered": 3955102,
+      "raw": 3975416,
+      "same_parent_ceiling": 2681260,
+      "same_parent_indexed": 3413480
+    }
+  },
+  "coverage": "Only the separate sources receipt applies the full history, probes, raw, UID and geometry checks.",
+  "current": 2019161,
+  "keys_at_parent_cap": {
+    "1": 1542177,
+    "2": 3074165,
+    "3": 4588276,
+    "4": 6051808,
+    "5": 6355061,
+    "8": 7248380,
+    "10": 7548330
+  },
+  "metadata": {
+    "by_temperature": {
+      "other_arms/formula": {
+        "300": 8,
+        "500": 8,
+        "1000": 12
+      },
+      "other_arms/parent": {
+        "300": 57,
+        "500": 53,
+        "1000": 75
+      },
+      "other_arms/stem_tag": {
+        "300": 35,
+        "500": 25,
+        "1000": 16
+      },
+      "panels/formula": {
+        "300": 17,
+        "500": 15,
+        "1000": 29
+      },
+      "panels/shape": {
+        "300": 1107,
+        "500": 1308,
+        "1000": 1309
+      },
+      "panels/stem_tag": {
+        "300": 622,
+        "500": 847,
+        "1000": 859
+      },
+      "prepurge_MP/formula": {
+        "300": 839,
+        "500": 967,
+        "1000": 832
+      },
+      "prepurge_MP/shape": {
+        "300": 293,
+        "500": 283,
+        "1000": 299
+      },
+      "queried/formula": {
+        "300": 77,
+        "500": 83,
+        "1000": 66
+      },
+      "queried/stem_tag": {
+        "300": 53,
+        "500": 60,
+        "1000": 63
+      },
+      "reserved/formula": {
+        "300": 178131,
+        "500": 192511,
+        "1000": 204331
+      },
+      "reserved/parent": {
+        "300": 3628,
+        "500": 4123,
+        "1000": 3887
+      },
+      "reserved/shape": {
+        "300": 258679,
+        "500": 308635,
+        "1000": 296667
+      },
+      "reserved/stem_tag": {
+        "300": 1880343,
+        "500": 2172152,
+        "1000": 2115474
+      },
+      "unresolved_after_metadata": {
+        "300": 107,
+        "500": 190,
+        "1000": 93
+      }
+    },
+    "first": {
+      "other_arms/formula": {
+        "keys": 28,
+        "parents": 11
+      },
+      "other_arms/parent": {
+        "keys": 185,
+        "parents": 59
+      },
+      "other_arms/stem_tag": {
+        "keys": 76,
+        "parents": 27
+      },
+      "panels/formula": {
+        "keys": 61,
+        "parents": 13
+      },
+      "panels/shape": {
+        "keys": 3724,
+        "parents": 868
+      },
+      "panels/stem_tag": {
+        "keys": 2328,
+        "parents": 541
+      },
+      "prepurge_MP/formula": {
+        "keys": 2638,
+        "parents": 658
+      },
+      "prepurge_MP/shape": {
+        "keys": 875,
+        "parents": 239
+      },
+      "queried/formula": {
+        "keys": 226,
+        "parents": 65
+      },
+      "queried/stem_tag": {
+        "keys": 176,
+        "parents": 49
+      },
+      "reserved/formula": {
+        "keys": 574973,
+        "parents": 115355
+      },
+      "reserved/parent": {
+        "keys": 11638,
+        "parents": 2352
+      },
+      "reserved/shape": {
+        "keys": 863981,
+        "parents": 176312
+      },
+      "reserved/stem_tag": {
+        "keys": 6167969,
+        "parents": 1245489
+      },
+      "unresolved_after_metadata": {
+        "keys": 390,
+        "parents": 139
+      }
+    },
+    "overlapping": {
+      "other_arms/formula": {
+        "keys": 3795375,
+        "parents": 781691
+      },
+      "other_arms/parent": {
+        "keys": 2617120,
+        "parents": 553100
+      },
+      "other_arms/stem_tag": {
+        "keys": 7609549,
+        "parents": 1537631
+      },
+      "panels/formula": {
+        "keys": 1767,
+        "parents": 333
+      },
+      "panels/shape": {
+        "keys": 7616560,
+        "parents": 1539000
+      },
+      "panels/stem_tag": {
+        "keys": 6963884,
+        "parents": 1405906
+      },
+      "prepurge_MP/formula": {
+        "keys": 265782,
+        "parents": 54836
+      },
+      "prepurge_MP/shape": {
+        "keys": 7627917,
+        "parents": 1541705
+      },
+      "prior_pools/formula": {
+        "keys": 111105,
+        "parents": 22408
+      },
+      "prior_pools/stem_tag": {
+        "keys": 4180574,
+        "parents": 839643
+      },
+      "queried/formula": {
+        "keys": 88073,
+        "parents": 17835
+      },
+      "queried/stem_tag": {
+        "keys": 6806105,
+        "parents": 1374434
+      },
+      "reserved/formula": {
+        "keys": 586611,
+        "parents": 117707
+      },
+      "reserved/parent": {
+        "keys": 11638,
+        "parents": 2352
+      },
+      "reserved/shape": {
+        "keys": 7617992,
+        "parents": 1539358
+      },
+      "reserved/stem_tag": {
+        "keys": 6700015,
+        "parents": 1351964
+      },
+      "trajectory_train/formula": {
+        "keys": 28274,
+        "parents": 6470
+      },
+      "trajectory_train/stem_tag": {
+        "keys": 7281443,
+        "parents": 1470621
+      }
+    },
+    "precedence": [
+      "reserved",
+      "panels",
+      "queried",
+      "prepurge_MP",
+      "other_arms",
+      "prior_pools",
+      "trajectory_train"
+    ]
+  },
+  "minimum_shortfall": 980576,
+  "needed_for_3M": 980839,
+  "parents_with_ceiling_keys": 1542177,
+  "pins": {
+    "G": "f2cf0d1194cf9d3374ade023fe4165eacf3827223748984fc6191577c7490bf6",
+    "boundary": "8956d04f95c3b7e880981735a83cf96cd84bdd5e49566f4a86d5dac617ad582e",
+    "census": "c9d13f6cf36f1398f1c06f1b6c208f9217c75ab9578dc31b53de78f18d5ccd5d",
+    "members": "a3a6e560473cd86456d111abc5e0b4102ee5ed8cc6bec05ab3d6015dce1fa7cd",
+    "sidecars": "59f5874abc12a262073246bb4f13115971802bd788c56696544376a3116df0fb",
+    "sources": "d3c67cf781ac0ab0f9f5febd219d1f4a711d4e26c1c1bcb597bbac537bce06b1"
+  },
+  "scope": "G static-parent TRAIN 241018, 2\u201364 sites; sidecar ceilings, NOT accepted keys or held clearance.",
+  "script_sha256": "a363cd3e2ce47770db86aaa315396cdd17512fd87045a81c10588d49a7e9e86e",
+  "shards": 1408,
+  "totals": {
+    "already_G": 1638349,
+    "ambiguous_composition_size_or_lineage": 415082,
+    "peak_ge35": 104558,
+    "peak_ge5": 5453207,
+    "peak_gt50": 45497,
+    "prefiltered": 11263274,
+    "raw": 11319164,
+    "same_parent_ceiling": 7629268,
+    "same_parent_indexed": 9728196
+  }
+}
