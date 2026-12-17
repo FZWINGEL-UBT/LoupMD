@@ -1,5 +1,28 @@
 # Loup-F V4 training throughput
 
+## Training normalization on the directed model
+
+One full input-standardization pass, **not an optimizer epoch**. RTX 4000
+Ada, fresh builds and caches in both orders, two warm-ups per process,
+≥3.1 s per measured arm, batch 256. [Individual timings and numerical
+checks](standardization30.csv). Same trained V19 snapshot, all 16,779
+structures (219,752 atoms, 3,355,996 directed first-shell edges) from the
+two smoke splits already prepared on the host. Include packing, transfers,
+feature computation and host statistics. Exclude file I/O and neighbor setup.
+
+| Order | Original, s | S1-only, s |
+|---|---:|---:|
+| ABBA | 0.16138 | 0.05438 |
+| BAAB | 0.16212 | 0.05418 |
+
+The new pass fits the same 55 means and inverse deviations with one
+chemical table per pass and up to 256 frames per chunk instead of 32.
+Max change across all calls including warm-ups: 5.51e−10 standard
+deviations in the mean, 1.12e−8 relative in the inverse deviation.
+Recompute the table on the next evaluation or optimizer step. Use
+`--timing` on a fresh fit to see `standardization_s`; no claim about
+training convergence, full-pool speedup or the cost of resuming a fit.
+
 ## V14 chemical filters: full blocked-SOAP updates
 
 Three successive changes on real DFT data. First reduce the matrix adjoint by pair in a CTA before scattering to the element factors. Then rotate **both** the basis and destinations of the eight table atomics by lane XOR. Finally share 320 radial contractions per CTA before the eight projections, costing 1,280 B shared and 38 → 40 forward registers on A4000. None changes MD. At 256 frames/update (last batch partial), 16,779 training frames per epoch, same-process ABBA then BAAB, reversed build order and fresh caches, including completed optimizer work:

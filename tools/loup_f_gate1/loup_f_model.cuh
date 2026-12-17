@@ -862,6 +862,8 @@ struct DevBatch {
         }
     }
 
+    // Input normalization needs only S1 geometry and atom/head identity.
+    template<bool FeaturesOnly=false>
     void upload(const std::vector<const Frame*>& frs, const Vocab& vocab) {
         B = (int)frs.size();
         h_sp.clear(); h_afr.clear(); h_ahd.clear();
@@ -869,21 +871,23 @@ struct DevBatch {
         h_e2i.clear(); h_e2j.clear(); h_e2f.clear(); h_e2d.clear();
         h_eti.clear(); h_etj.clear(); h_etf.clear(); h_etd.clear();
         h_Fref.clear();
-        h_fn.resize(B); h_fhd.resize(B); h_hE.resize(B); h_hF.resize(B); h_hS.resize(B);
-        h_fw.resize(B); h_fv.resize(B); h_Eref.resize(B); h_Sref.assign(6 * B, Real(0));
+        h_fhd.resize(B);
+        if constexpr (!FeaturesOnly) {
+            h_fn.resize(B); h_hE.resize(B); h_hF.resize(B); h_hS.resize(B);
+            h_fw.resize(B); h_fv.resize(B); h_Eref.resize(B); h_Sref.assign(6 * B, Real(0));
+        }
 
         int a_off = 0;
         for (int b = 0; b < B; ++b) {
             const Frame& fr = *frs[b];
-            h_fn[b] = fr.n; h_fhd[b] = fr.head_id;
-            h_hE[b] = fr.has_E ? 1 : 0; h_hF[b] = fr.has_F ? 1 : 0; h_hS[b] = fr.has_S ? 1 : 0;
-            h_fw[b] = Real(fr.weight); h_fv[b] = Real(fr.vol);
+            h_fhd[b] = fr.head_id;
 
             double e0_sum = 0.0;
             for (int i = 0; i < fr.n; ++i) {
                 h_sp.push_back(fr.sp[i]);
                 h_afr.push_back(b);
                 h_ahd.push_back(fr.head_id);
+                if constexpr (FeaturesOnly) continue;
                 if (!vocab.e0.empty()) e0_sum += vocab.e0[(size_t)fr.head_id * vocab.S + fr.sp[i]];
                 for (int d = 0; d < 3; ++d) {
                     double fz = ((size_t)(3*i+d) < fr.F_zbl.size()) ? fr.F_zbl[3*i+d] : 0.0;
@@ -891,10 +895,15 @@ struct DevBatch {
                     h_Fref.push_back(Real(ft));
                 }
             }
-            h_Eref[b] = Real((fr.has_E ? fr.E : 0.0) - e0_sum - fr.E_zbl);
-            if (fr.has_S && fr.vol > 1e-9) {
-                double s6[6] = {fr.S[0], fr.S[4], fr.S[8], fr.S[1], fr.S[2], fr.S[5]};
-                for (int k = 0; k < 6; ++k) h_Sref[6*b + k] = Real(s6[k] * fr.vol - fr.W_zbl[k]);
+            if constexpr (!FeaturesOnly) {
+                h_fn[b] = fr.n;
+                h_hE[b] = fr.has_E ? 1 : 0; h_hF[b] = fr.has_F ? 1 : 0; h_hS[b] = fr.has_S ? 1 : 0;
+                h_fw[b] = Real(fr.weight); h_fv[b] = Real(fr.vol);
+                h_Eref[b] = Real((fr.has_E ? fr.E : 0.0) - e0_sum - fr.E_zbl);
+                if (fr.has_S && fr.vol > 1e-9) {
+                    double s6[6] = {fr.S[0], fr.S[4], fr.S[8], fr.S[1], fr.S[2], fr.S[5]};
+                    for (int k = 0; k < 6; ++k) h_Sref[6*b + k] = Real(s6[k] * fr.vol - fr.W_zbl[k]);
+                }
             }
 
             auto append_csr = [&](const EdgeList& el, std::vector<int>& ei, std::vector<int>& ej,
@@ -912,12 +921,15 @@ struct DevBatch {
                 }
             };
             append_csr(fr.csr1, h_e1i, h_e1j, h_e1f, h_e1d);
-            append_csr(fr.csr2, h_e2i, h_e2j, h_e2f, h_e2d);
-            append_csr(fr.csr_tail, h_eti, h_etj, h_etf, h_etd);
+            if constexpr (!FeaturesOnly) {
+                append_csr(fr.csr2, h_e2i, h_e2j, h_e2f, h_e2d);
+                append_csr(fr.csr_tail, h_eti, h_etj, h_etf, h_etd);
+            }
             a_off += fr.n;
         }
         N = a_off; E1 = (int)h_e1i.size(); E2 = (int)h_e2i.size(); Et = (int)h_eti.size();
-        ensure_caps(std::max(1, B), std::max(1, N), std::max(1, E1), std::max(1, E2), std::max(1, Et));
+        ensure_caps(std::max(1, B), std::max(1, N), std::max(1, E1),
+                    FeaturesOnly ? 0 : std::max(1, E2), FeaturesOnly ? 0 : std::max(1, Et));
 
         auto cpy = [](auto* dst, const auto& vec) {
             using Elem = typename std::decay<decltype(vec)>::type::value_type;
@@ -926,9 +938,11 @@ struct DevBatch {
         };
         cpy(atom_sp, h_sp); cpy(atom_fr, h_afr); cpy(atom_hd, h_ahd);
         cpy(e1_i, h_e1i); cpy(e1_j, h_e1j); cpy(e1_fr, h_e1f); cpy(e1_d, h_e1d);
+        cpy(fr_hd, h_fhd);
+        if constexpr (FeaturesOnly) return;
         cpy(e2_i, h_e2i); cpy(e2_j, h_e2j); cpy(e2_fr, h_e2f); cpy(e2_d, h_e2d);
         cpy(et_i, h_eti); cpy(et_j, h_etj); cpy(et_fr, h_etf); cpy(et_d, h_etd);
-        cpy(fr_n, h_fn); cpy(fr_hd, h_fhd); cpy(fr_hasE, h_hE); cpy(fr_hasF, h_hF); cpy(fr_hasS, h_hS);
+        cpy(fr_n, h_fn); cpy(fr_hasE, h_hE); cpy(fr_hasF, h_hF); cpy(fr_hasS, h_hS);
         cpy(fr_w, h_fw); cpy(fr_vol, h_fv); cpy(fr_Eref, h_Eref); cpy(fr_Sref, h_Sref); cpy(at_Fref, h_Fref);
     }
 };
@@ -3572,18 +3586,26 @@ public:
         }
         direct(std::integral_constant<int,-1>{});
     }
+    void prepare_s1_table(const Real* P_ptr) {
+        if constexpr (std::is_same_v<Real,float>) if (cfg.chemical_mix) {
+            // Evaluation-only oracles supply external weights without init().
+            if (!d_table) LFG1_CUDA_CHECK(cudaMalloc(&d_table,cfg.mix_rows()*G1_PAIR_ROW*sizeof(Real)));
+            k_g1_chemical_table<false><<<dim3(cfg.S,cfg.S),cfg.mix_size()>>>(cfg,P_ptr,d_table,nullptr);
+        }
+    }
+
     void eval_stage1(const DevBatch<Real>& batch, const Real* P_ptr, bool save_in1, bool features_only) {
+        if (batch.E1) prepare_s1_table(P_ptr);
+        eval_prepared_stage1(batch,P_ptr,save_in1,features_only);
+    }
+
+    void eval_prepared_stage1(const DevBatch<Real>& batch, const Real* P_ptr, bool save_in1, bool features_only) {
         ensure_scratch(batch.B, batch.N);
         if (save_in1 && !d_in1)
             LFG1_CUDA_CHECK(cudaMalloc(&d_in1, (size_t)cap_N * cfg.D_in1 * sizeof(Real)));
         if (!features_only) LFG1_CUDA_CHECK(cudaMemsetAsync(d_E, 0, (size_t)batch.B * sizeof(Real)));
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_G1, 0, (size_t)batch.N * cfg.M1 * cfg.CG * sizeof(Real)));
 
-        if constexpr (std::is_same_v<Real,float>) if (batch.E1 && cfg.chemical_mix) {
-            // Evaluation-only oracles supply external weights without init().
-            if (!d_table) LFG1_CUDA_CHECK(cudaMalloc(&d_table,cfg.mix_rows()*G1_PAIR_ROW*sizeof(Real)));
-            k_g1_chemical_table<false><<<dim3(cfg.S,cfg.S),cfg.mix_size()>>>(cfg,P_ptr,d_table,nullptr);
-        }
         if (batch.E1 > 0)
             dispatch_edges([&](auto fast,auto compiled) {
                 k_g1_s1_edge_fwd<Real, decltype(fast)::value, decltype(compiled)::value><<<(batch.E1 + 127) / 128, 128>>>(
@@ -3709,12 +3731,22 @@ public:
         std::vector<Real> h_in;
         std::vector<const Frame*> ptrs;
         ptrs.reserve(chunk_sz);
-        for (size_t b0 = 0; b0 < frames.size(); b0 += (size_t)chunk_sz) {
-            size_t b1 = std::min(frames.size(), b0 + (size_t)chunk_sz);
+        // Weights cannot change within the statistics pass. Do not retain
+        // this assumption across training updates, loads or EMA evaluation.
+        bool prepared=false;
+        for (size_t b = 0; b < frames.size();) {
             ptrs.clear();
-            for (size_t b = b0; b < b1; ++b) ptrs.push_back(&frames[b]);
-            chunk.upload(ptrs, vocab);
-            eval_stage1(chunk, d_P, true, true);
+            int atoms=0;
+            do {
+                atoms+=frames[b].n;
+                ptrs.push_back(&frames[b++]);
+            } while (b<frames.size() && ptrs.size()<size_t(chunk_sz) && atoms+frames[b].n<=4096);
+            chunk.template upload<true>(ptrs, vocab);
+            if (!prepared && chunk.E1) {
+                prepare_s1_table(d_P);
+                prepared=true;
+            }
+            eval_prepared_stage1(chunk, d_P, true, true);
             h_in.resize((size_t)chunk.N * cfg.D_in1);
             LFG1_CUDA_CHECK(cudaMemcpy(h_in.data(), d_in1, h_in.size() * sizeof(Real), cudaMemcpyDeviceToHost));
             for (int i = 0; i < chunk.N; ++i) {

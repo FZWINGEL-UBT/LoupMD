@@ -2719,7 +2719,10 @@ int main(int argc, char** argv) {
             // weights (by Z) + named heads (by name / explicit --init-head clone).
             if (opt.keep_replay_e0) std::puts("[Init-Trunk] retaining non-cloned same-name head references");
         } else {
-            model.fit_standardization_frames(train_frames, 32);
+            const auto stats_start=DataClock::now();
+            model.fit_standardization_frames(train_frames, std::clamp(opt.batch_size,32,256));
+            if (opt.timing) std::printf("[Data] standardization_s=%.6f\n",
+                std::chrono::duration<double>(DataClock::now()-stats_start).count());
         }
     }
 

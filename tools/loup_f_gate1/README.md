@@ -26,8 +26,10 @@ for workload, whole-call measurements and FP32 run-to-run variation.
 ExtXYZ decoding and neighbor/ZBL preparation, including validation and
 checkpoint evaluation. Select a count within the CPU allocation. Frame
 order, vocabulary construction, reference energies and optimizer order
-stay serial. `--timing` reports `[Data]` read/setup and preparation
-separately from training. No additional GPU processes are started.
+stay serial. `--timing` reports `[Data]` read/setup, preparation and
+fresh-fit standardization separately from training. Standardization
+still uses the complete TRAIN set in file order. No additional GPU
+processes are started.
 
 ## Modes (`loup_f_train[_f64]`; `--help` prints the same summary)
 
