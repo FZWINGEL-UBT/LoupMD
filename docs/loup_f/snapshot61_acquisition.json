@@ -1,0 +1,72 @@
+{
+  "oracle": {
+    "atoms": 32196,
+    "frame_RMS_meV_A": 161.23194988240084,
+    "high_force_frames": 65,
+    "overlap_teacher": 1306,
+    "predicted_bins": [
+      398,
+      1301,
+      290,
+      39,
+      20
+    ]
+  },
+  "peak": {
+    "atoms": 32196,
+    "frame_RMS_meV_A": 150.6134493028997,
+    "high_force_frames": 100,
+    "overlap_teacher": 986,
+    "predicted_bins": [
+      136,
+      1404,
+      411,
+      70,
+      27
+    ]
+  },
+  "pool_sha256": "443bf0a27878e1fa707b8bcfe0ba11481580752696728773a833fb7570779d97",
+  "random": {
+    "atoms": 32196,
+    "frame_RMS_meV_A": 123.98731999644673,
+    "high_force_frames": 38,
+    "overlap_teacher": 502,
+    "predicted_bins": [
+      743,
+      1066,
+      204,
+      28,
+      7
+    ]
+  },
+  "stratified": {
+    "atoms": 32196,
+    "frame_RMS_meV_A": 148.30518170244122,
+    "high_force_frames": 62,
+    "overlap_teacher": 900,
+    "predicted_bins": [
+      405,
+      1308,
+      276,
+      40,
+      19
+    ]
+  },
+  "student_predictions_sha256": "ceb4819e86a778994f8913c80d87e37d364184995e7dccbd993ebb6caa6d0dc7",
+  "student_sha256": "98160723342641e4e11e9c32051e4b1c6bced3eef8a4adfcfdc303e5b0bbd849",
+  "teacher": {
+    "atoms": 32196,
+    "frame_RMS_meV_A": 156.6711114415274,
+    "high_force_frames": 66,
+    "overlap_teacher": 2048,
+    "predicted_bins": [
+      405,
+      1308,
+      276,
+      40,
+      19
+    ]
+  },
+  "teacher_predictions_sha256": "85b3514cb76f3a2ce88306b5808e455b0135139f0db9eca643ef6f675f3f6fa0",
+  "teacher_sha256": "d4b14be9afa294eebdbe31a0280b26a0fa29715771e978cbfd3ca24e0d90307a"
+}

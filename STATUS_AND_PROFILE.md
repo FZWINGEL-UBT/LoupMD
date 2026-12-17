@@ -2,6 +2,12 @@
 
 ## Loup-F2 screen, 17 December 2026
 
+**V27 rank 4, 12 epochs:** [three paired fits](docs/loup_f/tp63_paired.csv),
+228.63/378.96/167.86 → 227.63/373.42/167.66. General and rare gains,
+low unresolved. [5k Ada](docs/loup_f/tp63_r4_ada.csv) +2.2%;
+[STO phonons](docs/loup_f/tp63_phonon.csv) worse on both heads.
+Research candidate, not an E100 or production result.
+
 **V26, 12 epochs:** [three matched fits](docs/loup_f/field59_paired.csv),
 V24 → polar 228.29/377.93/166.70 → 228.04/376.49/167.42. No resolved
 force benefit; [5k Ada](docs/loup_f/field59_polar_ada.csv) +5.3%.

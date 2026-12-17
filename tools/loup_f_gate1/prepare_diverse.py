@@ -88,7 +88,8 @@ def init_contacts(old, work):
     scan.test = ct.CDLL(str(lib)).contacts
     scan.test.argtypes = [ct.c_int, ct.c_char_p] + [ct.c_void_p]*7
     scan.test.restype = ct.c_int
-    scan.pairs = (ct.c_int * (64*63//2))()
+    # Match the C++ contacts() bound, including 72–96 atom AIMD cells.
+    scan.pairs = (ct.c_int * (120*119//2))()
     scan.counts = (ct.c_int * 3)()
 
 

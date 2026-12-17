@@ -7,6 +7,105 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Local tensor refinement at fixed neighbor work
+
+**Advance rank 4 to a single guarded long-run comparison, not release.**
+Test whether cross-radial products improve the existing P14 model
+without a second edge tape. [Mechanism and checkpoint format](ARCHITECTURE.md#cross-radial-tensor-products-v27-experimental).
+Fresh controls in one Ada build, V24 recipe below, `--tensor-rank 0/4/8`.
+Order 048/480/804 over seeds 42/43/44. Centered blocked SOAP,
+12 epochs, 49,152 updates, 12,582,912 draws, same structures,
+atoms and directed edges by seed. Evaluate the final EMA.
+
+| S1-D + P14 | General | Rare high | Low | Mean training s | Small Verlet |
+|---|---:|---:|---:|---:|---:|
+| V24 | 228.63 | 378.96 | 167.86 | 163.55 | 2/9 |
+| V27 rank 4 | 227.63 | 373.42 | 167.66 | 167.84 | 3/9 |
+| V27 rank 8 | 227.78 | 375.44 | 166.00 | 167.29 | 4/9 |
+
+[Pooled component RMSE](tp63_paired.csv), [per-fit errors](tp63_force.csv),
+[exposure and time](tp63_curves.csv), [checks and checkpoints](tp63_selection.csv).
+95% paired formula intervals vs V24: rank 4 [−1.69,−0.34],
+[−10.06,−1.21], [−3.51,+3.20]; rank 8 [−1.53,−0.18],
+[−7.20,+0.25], [−4.70,+0.88]. [8 vs 4](tp63_vs_rank4.csv)
+unresolved. These are exploratory intervals conditional on the trained
+fits, not independent evidence that a selected rank wins across seeds.
+
+- [Mute trained outputs, seed 42](tp63_intervention.csv). Removing
+  both paths in rank 4 changes general predictions by 104.48 meV/Å RMS
+  and increases RMSE by 23.32. Muting only the vector or only the
+  quadrupole costs 14.92 or 6.61. This shows reliance, not the value
+  of adding these channels to a retrained model.
+- [Remove P14](tp63_local_paired.csv), seed 42: local 252.75/406.27/179.51,
+  local + rank 8 251.03/401.28/174.46, P14 229.10/376.99/169.23.
+  The two local fits used A4000, P14 used Ada. Not a timing comparison.
+  [Curves](tp63_local_curves.csv) · [checks](tp63_local_selection.csv) ·
+  [force](tp63_local_force.csv).
+- [Additional OMat24 trajectory development panel](tp63.csv):
+  4,096 frames, 512 formula groups. Overall 162.39 → 160.79 → 161.79;
+  rank 4 minus control [−3.72,+0.12]. Both improve the low subset,
+  but [only 29 formulas](tp63_sources.csv) support the high subset.
+  No resolved hot high-force gain. Do not equate this with the rare
+  compressed endpoint mask.
+- Same-process mirrored build orders, STO 5,000, graph Verlet 1 fs,
+  250 warm + 4,750 timed moving steps, RTX 4000 Ada:
+  [181.75 → 185.77](tp63_r4_ada.csv) and
+  [181.89 → 186.31](tp63_r8_ada.csv) ns/atom-step. Not A100.
+  All nine fits pass the 5,000-atom 10 ps test. Neither rank
+  qualifies at 40 atoms; do not reduce the timestep.
+- [54 spectra](tp63_phonon.csv), same three PBEsol systems and
+  procedure as [V26](STABILITY_RESULTS.md#does-pre-contraction-relay-fix-the-sto-frequencies).
+  STO MatPES-head frequency RMSE **worsens** 1.571 → 1.795 → 1.665 THz;
+  mean upper frequency 20.79 → 20.21 → 20.66 vs 24.65 THz.
+  All miss the unstable branches. Do not reward a softer spectrum
+  for a lower integration error. V27 passed 30/30 numerical probes,
+  V24 12/15: seed 43 missed FP64 stress parity in graph, eager and
+  imposed 0.8 Å contact. Keep those misses in the denominator.
+
+### Thermal DFT acquisition and held-back trajectories
+
+The question is which *states of a given system* to add, not whether
+to replace DFT with a teacher. [Pinned archive members](../../tools/loup_f_gate1/thermal_shards.py)
+from [OMat24](https://huggingface.co/datasets/fairchem/OMAT24) TRAIN
+(241018) only. [Pool builder](../../tools/loup_f_gate1/thermal_pool.py):
+reject prior and held parents, reserved formulas and prototype stems,
+invalid labels, short distances and repeated periodic geometries. Keep
+head, trajectory, structure and archive identity. All splits below are
+**development**; none establishes a locked test or a disjoint prototype
+split between acquisition and reserve.
+
+- [Five sources](thermal60_audit.json), 29 members: 742,657 numeric
+  keys → 106,768 eligible unique structures (≤64 sites), 3,528 parents,
+  3,564 trajectories, 935 structural families, 3,495 formulas. Only
+  2,607 frames reach 5 eV/Å. 164 rare endpoints in 29 pair types,
+  just **three** recurring on independent parents.
+- [Candidate and reserve builder](../../tools/loup_f_gate1/thermal_teacher.py).
+  1,839 parents support eight temporal bins and the released native
+  MACE-OMAT-0 Medium conversion banks. Take 1,024 by hash for the query,
+  one snapshot per bin (8,192 frames, 128,784 atoms). Reserve 512 other
+  parents disjoint by parent, formula, trajectory and periodic fingerprint;
+  4,096 frames, 66,896 atoms. Only 68 reserve frames reach 5 eV/Å and
+  none has a rare endpoint. [Scoring](../../tools/loup_f_gate1/thermal_transfer.py):
+  pool squared component errors over atoms and fits and resample formulas
+  10,000 times, grouping all time points.
+- [Three guarded V24 E100 models](thermal64_baseline.csv) score 154.52
+  overall. [Concentration](thermal64_baseline_sources.csv): the 18
+  3,000 K NPT parents supply 49% of total squared error and 91.7%
+  of high-site squared error. One formula alone supplies 57.6% of
+  high-site error. A large change on that subset need not generalize.
+- [Larger hot pool](hot66_audit.json): increase bounded member prefix
+  to 1,536 MiB for the two 3,000 K streams, allow up to 120 sites,
+  exclude previous pool parents and reserve formulas. 614,959 keys →
+  86,756 unique structures, 3,233 parents, 3,139 formulas, 700 families.
+  35,703 structures above 64 sites. 13,057 high frames and 1,491 rare
+  endpoints in 85 pair types, 29 recurring on independent parents.
+  [Matched draws](hot67_selection.json) via [thermal_hot.py](../../tools/loup_f_gate1/thermal_hot.py):
+  2,048 common parents × four states = 574,824 atoms per arm. Random,
+  one random per temporal quartile, or maximize rare endpoint count then
+  peak force per quartile. These yield 123/131/281 rare endpoints and
+  11/10/19 repeated pair types. Selection uses DFT labels already paid
+  for. More contacts are not evidence of lower error.
+
 ### Does the specialist's vector field transfer to the generalist?
 
 **No resolved DFT gain at the matched budget.** Keep V24. The control

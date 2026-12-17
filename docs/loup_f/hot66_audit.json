@@ -1,0 +1,45 @@
+{
+  "archives": {
+    "aimd-from-PBE-3000-npt": "0ff1efae1f7db388543a4704d8302ceeef083553437be585ba1285dabd6c4295",
+    "aimd-from-PBE-3000-nvt": "4d91a0845b37a8a520ff09d129a0835e0d90cc2e0ead3cf9a9066cb273335ee6"
+  },
+  "by_source": {
+    "aimd-from-PBE-3000-npt": {
+      "digit_keys": 327953,
+      "eligible": 49529,
+      "held_formula": 18859,
+      "held_prototype": 88261,
+      "labels": 56,
+      "min_distance_or_duplicate": 32,
+      "other_task": 331,
+      "prior_parent": 147874,
+      "size_or_vocabulary": 23011
+    },
+    "aimd-from-PBE-3000-nvt": {
+      "digit_keys": 287006,
+      "eligible": 37227,
+      "held_formula": 34467,
+      "held_prototype": 67863,
+      "labels": 24,
+      "min_distance_or_duplicate": 16,
+      "other_task": 443,
+      "prior_parent": 137339,
+      "size_or_vocabulary": 9627
+    }
+  },
+  "max_sites": 120,
+  "pool_sha256": "cb2002cc01b46ed7580be452250edfb769db36a421faafd35fad8484c7773df8",
+  "previous_pool": "6d15241308bf868038efa89d96284742d3d5553533fb07deb192be3c8184e650",
+  "totals": {
+    "digit_keys": 614959,
+    "eligible": 86756,
+    "held_formula": 53326,
+    "held_prototype": 156124,
+    "labels": 80,
+    "min_distance_or_duplicate": 48,
+    "other_task": 774,
+    "prior_parent": 285213,
+    "size_or_vocabulary": 32638
+  },
+  "withheld_formulas": "9f6c3f19e6ab170d9a8168f4eaee1692cd409d3ae4ed66695b9cd96756bea3c1"
+}

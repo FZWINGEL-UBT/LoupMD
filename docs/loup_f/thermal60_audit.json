@@ -1,0 +1,79 @@
+{
+  "archives": {
+    "aimd-from-PBE-1000-npt": "3e6a3b30cd867fb21a9fc53ab737adecaee3d6f80ea3a8b98bdd0e3c92bec84f",
+    "aimd-from-PBE-1000-nvt": "9b315530d6fa70ad0ed10fb30318907707cf14fcba2a320ce212e5fdb323aaec",
+    "aimd-from-PBE-3000-npt": "46c7aa9c1cca553ebc9438f666fde56ce509cbef24704ad9afffa1eab27be639",
+    "aimd-from-PBE-3000-nvt": "571aa6253d011e50986f4b27557df7ee04e1cc42bdc90d006c5ead1a05942270",
+    "rattled-relax": "d3f66bfd7bc459e713a73199ac0b4c65f59763e1d6ebc6baf6b885ec4cb9cede"
+  },
+  "by_source": {
+    "aimd-from-PBE-1000-npt": {
+      "digit_keys": 180048,
+      "eligible": 37136,
+      "held_formula": 1881,
+      "held_prototype": 35315,
+      "labels": 11,
+      "other_task": 1,
+      "prior_parent": 92413,
+      "size_or_vocabulary": 13291
+    },
+    "aimd-from-PBE-1000-nvt": {
+      "digit_keys": 240524,
+      "eligible": 23368,
+      "held_formula": 21583,
+      "held_prototype": 57008,
+      "labels": 1,
+      "other_task": 2,
+      "prior_parent": 120252,
+      "size_or_vocabulary": 18310
+    },
+    "aimd-from-PBE-3000-npt": {
+      "digit_keys": 58556,
+      "eligible": 6597,
+      "held_formula": 2969,
+      "held_prototype": 2105,
+      "labels": 108,
+      "min_distance_or_duplicate": 72,
+      "other_task": 43,
+      "prior_parent": 24666,
+      "size_or_vocabulary": 21996
+    },
+    "aimd-from-PBE-3000-nvt": {
+      "digit_keys": 44666,
+      "eligible": 1163,
+      "held_formula": 2210,
+      "held_prototype": 4288,
+      "labels": 5,
+      "min_distance_or_duplicate": 1,
+      "other_task": 90,
+      "prior_parent": 19580,
+      "size_or_vocabulary": 17329
+    },
+    "rattled-relax": {
+      "cell": 28,
+      "digit_keys": 218863,
+      "duplicate_append": 9,
+      "eligible": 38504,
+      "held_formula": 12059,
+      "held_prototype": 45093,
+      "labels": 60,
+      "min_distance_or_duplicate": 26,
+      "prior_parent": 104591,
+      "size_or_vocabulary": 18493
+    }
+  },
+  "pool_sha256": "6d15241308bf868038efa89d96284742d3d5553533fb07deb192be3c8184e650",
+  "totals": {
+    "cell": 28,
+    "digit_keys": 742657,
+    "duplicate_append": 9,
+    "eligible": 106768,
+    "held_formula": 40702,
+    "held_prototype": 143809,
+    "labels": 185,
+    "min_distance_or_duplicate": 99,
+    "other_task": 136,
+    "prior_parent": 361502,
+    "size_or_vocabulary": 89419
+  }
+}

@@ -43,7 +43,8 @@ Conventions:
 
 - 17 Dec 2026 — [V26 and V27](#loup-f-2-native-development-screens):
   pre-contraction polar transport fails the accuracy/cost screen.
-  Cross-radial tensor products reuse existing densities; no edge tape.
+  Cross-radial tensor products reuse existing densities: +2.2% Ada
+  whole-step, −5.54 meV/Å rare endpoints, softer STO modes at rank 4.
 
 - 17 Dec 2026 — [Numerics and 100 ps](docs/loup_f/STABILITY_RESULTS.md#trajectory-reproducibility-precision-and-the-100-ps-test):
   stable bin order restores force/state repeatability. FP64 radial phase
@@ -1067,8 +1068,12 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   still misses all three unstable STO modes. Not adopted.
 - [V27](docs/loup_f/ARCHITECTURE.md#cross-radial-tensor-products-v27-experimental):
   4/8-lane products, 16 weights per rank per species. Ada FP32 forward/reverse
-  40/48 registers, dual FP32 40/96, no stack or local memory. This is a
-  resource census, not a speed estimate.
+  40/48 registers, dual FP32 40/96, no stack or local memory.
+  [Paired screen](docs/loup_f/PRETRAINING_LONG.md#local-tensor-refinement-at-fixed-neighbor-work):
+  rank 4 general/rare 228.63/378.96 → 227.63/373.42, low unresolved.
+  163.55 → 167.84 training seconds, 181.75 → 185.77 ns/atom-step
+  (STO 5k Verlet Ada). No resolved advantage to rank 8. P14 remains
+  necessary. Small-cell pass rate 3/9 and worse STO phonons block promotion.
 
 - V24 (8ef7046): [28 independent radial channels](docs/loup_f/ARCHITECTURE.md#independent-moment-width-v24).
   Same-binary CUDA 13.2 `cuobjdump` sm_86 and sm_89, V19 → V24 directed
