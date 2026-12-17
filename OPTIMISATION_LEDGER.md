@@ -41,6 +41,15 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Loup-F3R V40/V41 joint on V35 P14, negative](docs/loup_f3r/JOINT_SCREEN.md):
+  native V40 `13a2f5dbd6` / V41 `e51e5515e0`. Frozen mature-V35
+  residual tests show no gain vs old-P14 nuisance (`03715941de`,
+  `03c95bf444`); fresh paired V40 scratch fails its gate
+  ([JOINT_SCREEN](docs/loup_f3r/JOINT_SCREEN.md)); frozen R6 mutes
+  (`d4d2fb9fda`) are sensitivity only. V40 10 ps 0/6 vs B0 1/6 with
+  training/trajectory confound ([PHYSICS_JOINT](docs/loup_f3r/PHYSICS_JOINT.md)).
+  No V41 scratch/physics/timing scores yet; no promotion.
+
 - 17 Dec 2026 — [Loup-F3R 512-update screen, negative](docs/loup_f3r/SCREEN.md):
   ten fresh fits incl. two short controls (`c1a383fe8c`), 2048 TRAIN /
   288 reduced DEV, formula/parent disjoint. R6 beats R1 general/rare
@@ -1272,6 +1281,27 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   `df43b6abc5`, “Isolating the first SOAP update”) greatly reduces
   scatter but worsens both held-out head losses in 4/4 fresh pairs
   (R1×3, R6×1) — production default kept.
+
+- **NEGATIVE — V40/V41 joint on V35 P14 (frozen ≠ trained).** Native
+  V40 `13a2f5dbd6` (`--bond-joint 1`, eight extra parameters): early
+  B0/H scratch `2f6662dd2d` showed no evidence of benefit; mature
+  frozen V35 E12 residual test `03715941de` nested−old DEV
+  +0.006/−0.004/+0.121 meV/Å (general/rare/low) — no gain vs the
+  old-P14 nuisance directions ([DATA.md](docs/loup_f3r/DATA.md)).
+  Fresh paired 512-update scratch fits fail the gate
+  ([JOINT_SCREEN.md](docs/loup_f3r/JOINT_SCREEN.md)): pooled H−B0
+  +3.73/+17.66/−0.73, energy RMSE up for both heads in all pairs,
+  within-budget step 384 worse on general/rare. Frozen R6 mutes
+  `d4d2fb9fda` ([SCREEN_MUTE.md](docs/loup_f3r/SCREEN_MUTE.md),
+  no updates): 0×0 paths are the largest single-pair effect and
+  keep-only-0×0 worsens rare in both seeds — sensitivity only, not
+  refit, P14 or V40 evidence. V41 native `e51e5515e0` scalar frozen
+  receipt `03c95bf444`: nested−old −0.005/+0.104/+0.361, low worse
+  in all seeds; **no V41 scratch/physics/timing scores yet**.
+  Physics ([PHYSICS_JOINT.md](docs/loup_f3r/PHYSICS_JOINT.md)):
+  24/24 numerics pass but 10 ps V40 0/6 vs B0 1/6 (both 6/6 at
+  200 fs), separate fits/trajectories confounded — no ranking,
+  promotion or scaling.
 
 ### Loup-F 2, native development screens
 
