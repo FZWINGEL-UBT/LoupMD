@@ -13,6 +13,12 @@ __global__ void oscillator(const double* x,double* force,double* pe,double* r2) 
     *r2=x[0]*x[0];
 }
 
+// MA4 is not self-adjoint. Invert each K-D pair by undoing its drift
+// before evaluating the force for the inverse kick at the restored x.
+__global__ void undo_oscillator_drift(double* x,const double* v,double dt) {
+    x[0]-=dt*v[0];
+}
+
 struct Errors { double state,peak; };
 constexpr double m=2;
 Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method=nullptr,double duration=4) {
@@ -25,7 +31,7 @@ Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method
     std::vector<double> im={1/m};
     x.upload({1,0,0}); x0.upload({1,0,0}); v.upload({0,0,0}); mass.upload({m});
     Kicks kicks(split,{m},im);
-    force.upload({-1,0,0}); energy.reserve(1); W.reserve(6); r2.reserve(1);
+    force.upload({0,0,0}); energy.reserve(1); W.reserve(6); r2.reserve(1);
     disp.upload({0,0,0}); rebuild.upload({0}); stats.reserve(1);
     NveState state{1,1,nullptr,0.25,force.p,energy.p,W.p,x0.p,x.p,v.p,disp.p,rebuild.p};
     int calls=0;
@@ -34,6 +40,7 @@ Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method
         if (stage) sample_stage<<<1,128>>>(1,r2.p,stats.p,stage);
         ++calls;
     };
+    refresh(0); // initial evaluation, shared with the first kick
     SyHistory history;
     double peak=0;
     for (int i=0;i<steps;++i) {
@@ -48,21 +55,33 @@ Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method
         require(std::isfinite(y.ke+y.pe),"nonfinite oscillator energy");
         peak=std::max(peak,std::abs(y.ke+y.pe-0.5));
     }
-    require(calls==(method ? steps+4*std::min(warm,steps) : steps*fresh),"wrong number of new forces");
+    const int forward=calls;
+    require(forward==1+(method ? steps+4*std::min(warm,steps) : steps*fresh),"wrong total force count");
     double q,u;
     x.get(&q,1); v.get(&u,1);
     double err=std::hypot(q-std::cos(omega*duration),u/omega+std::sin(omega*duration));
     if (method) {
         // A multistep restart from (x,v) alone is not the inverse map.
-        std::printf("%s steps=%d state_error=%.6g peak=%.6g new_forces=%d",method->name,steps,err,peak,calls);
+        std::printf("%s steps=%d state_error=%.6g peak=%.6g new_forces=%d total_forces=%d",
+                    method->name,steps,err,peak,forward-1,forward);
         if (method==&sy6) std::printf(" h_omega=%.8g",h*omega);
         std::puts("");
         return {err,peak};
     }
-    for (int i=0;i<steps;++i) state.step(-h,kicks,refresh);
+    for (int i=0;i<steps;++i) {
+        if (split.endpoint_kick) state.step(-h,kicks,refresh);
+        else for (int j=split.stages-1;j>=0;--j) {
+            const double dt=h*split.drift[j];
+            undo_oscillator_drift<<<1,1>>>(x.p,v.p,dt);
+            refresh(0);
+            loup::nve_second_half_kernel<<<1,128>>>(1,-dt,force.p,kicks.coeff[j].p,v.p,nullptr,nullptr,nullptr);
+        }
+    }
+    require(calls-forward==steps*fresh,"wrong inverse force count");
     x.get(&q,1); v.get(&u,1);
     double reverse=std::hypot(q-1,u/omega);
-    std::printf("%s steps=%d state_error=%.6g peak=%.6g reverse=%.6g\n",split.name,steps,err,peak,reverse);
+    std::printf("%s steps=%d state_error=%.6g peak=%.6g reverse=%.6g new_forces=%d total_forces=%d inverse_forces=%d\n",
+                split.name,steps,err,peak,reverse,forward-1,forward,calls-forward);
     require(reverse<1e-12,"oscillator failed forward/backward reversal");
     return {err,peak};
 }
@@ -78,6 +97,13 @@ int main() try {
     // Two half-sized standard Verlet steps would give about 1/4 of this
     // oscillator's Verlet energy excursion; 2MN must do materially better.
     require(a.peak<0.1*vv.peak,"unexpected oscillator energy error");
+    for (const Split* split:{&ma4,&vefrl}) {
+        const Errors coarse=trajectory(*split,24,4), fine=trajectory(*split,48,4);
+        const double state_ratio=coarse.state/fine.state, peak_ratio=coarse.peak/fine.peak;
+        std::printf("%s state_order=%.5g peak_order=%.5g\n",split->name,std::log2(state_ratio),std::log2(peak_ratio));
+        require(state_ratio>15.5 && state_ratio<16.5,"expected fourth-order four-force trajectory");
+        require(peak_ratio>15.5 && peak_ratio<16.5 && coarse.peak<a.peak,"unexpected four-force physical energy error");
+    }
     const Errors e=trajectory(four_mn,48,5,&sy4), f=trajectory(four_mn,96,5,&sy4);
     require(e.state/f.state>14 && e.state/f.state<18,"unexpected SY4 trajectory order");
     require(e.peak/f.peak>14 && e.peak/f.peak<18 && e.peak<b.peak,"unexpected SY4 physical energy error");
@@ -96,7 +122,7 @@ int main() try {
     const Errors inside=trajectory(four_mn,128,5,&sy6,span*0.83);
     const Errors outside=trajectory(four_mn,128,5,&sy6,span*0.85);
     require(inside.peak<0.05 && outside.peak>1,"unexpected SY6 oscillator stability boundary");
-    std::puts("PASS: native oscillator order, energy and time reversal");
+    std::puts("PASS: native oscillator order, energy and splitting inverses");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr,"test_integrator: %s\n",e.what());

@@ -9,18 +9,33 @@
 namespace md {
 constexpr double fs = 0.09822694788464063, kb = 8.617330337217213e-5; // src/engine.cu ASE units
 
-// Kick-first, symmetric NVE splittings. Each stage is K(kick*h) D(drift*h);
-// the final unpaired kick repeats kick[0] at the endpoint.
+// Kick-first NVE splittings. Each stage is K(kick*h) D(drift*h).
+// Palindromes repeat kick[0] at the endpoint; asymmetric MA4 ends on D.
 struct Split {
     const char* name;
     int stages;
     double kick[5],drift[5];
+    bool endpoint_kick=true;
 };
 constexpr Split verlet={"verlet",1,{0.5},{1}};
 // Omelyan, Mryglod & Folk, Phys. Rev. E 65, 056706 (2002),
 // doi:10.1103/PhysRevE.65.056706, Eqs. (13), (16) (kick-first form).
 constexpr double lambda_2mn=0.1931833275037836;
 constexpr Split two_mn={"2mn",2,{lambda_2mn,1-2*lambda_2mn},{0.5,0.5}};
+
+// McLachlan & Atela, Nonlinearity 5, 541 (1992), doi:10.1088/0951-7715/5/2/011.
+// Quadratic kinetic energy; b = kick, a = drift as in arXiv:0711.3466, Eq. (7).
+constexpr Split ma4={"ma4",4,
+    {0.1344961992774310892,-0.2248198030794208058,0.7563200005156682911,0.3340036032863214255},
+    {0.5153528374311229364,-0.0857820194129736460,0.4415830236164665242,0.1288461583653841854},
+    false};
+
+// Velocity-optimized EFRL, Omelyan, Mryglod & Folk, arXiv:cond-mat/0110585,
+// Eqs. (19), (21), not the general Eq. (17) coefficients of the old screen.
+constexpr Split vefrl=[] {
+    constexpr double xi=0.1644986515575760, chi=1.235692651138917, lambda=-0.02094333910398989;
+    return Split{"vefrl",4,{xi,chi,1-2*(chi+xi),chi},{0.5-lambda,lambda,lambda,0.5-lambda}};
+}();
 
 // Omelyan, Mryglod & Folk, 4MN5FV as tabulated by Takaishi & de Forcrand,
 // arXiv:hep-lat/0505020, Eqs. (24)–(25). Negative coefficients are essential.
@@ -85,8 +100,8 @@ struct NveState {
     unsigned* disp;
     int* rebuild;
 
-    // One fresh full force after each drift. The endpoint force survives
-    // the last kick, supplying the initial kick of the next physical step.
+    // One fresh full force after each drift. The endpoint force supplies
+    // the next initial kick whether or not this step has a final kick.
     template<class Refresh>
     void step(double dt,const Kicks& kicks,Refresh&& refresh) const {
         const Split& s=kicks.scheme;
@@ -95,8 +110,9 @@ struct NveState {
                 energy,virial,kicks.coeff[j].p,ref,pos,vel,nullptr,disp,rebuild,nullptr);
             refresh(j+1<s.stages ? j+1 : 0); // 1-based internal stage, or 0 at endpoint
         }
-        loup::nve_second_half_kernel<<<blocks,128,0,stream>>>(n,dt*s.drift[0],forces,
-            kicks.coeff[0].p,vel,nullptr,nullptr,nullptr);
+        if (s.endpoint_kick)
+            loup::nve_second_half_kernel<<<blocks,128,0,stream>>>(n,dt*s.drift[0],forces,
+                kicks.coeff[0].p,vel,nullptr,nullptr,nullptr);
     }
 };
 
@@ -421,8 +437,8 @@ public:
             std::printf("integrator=%s dt_fs=%.12g fresh_forces_per_step=1 initial_forces=1 startup=4mn startup_steps=%d total_forces=%lld\n",
                 method->name,opt.dt,warm,1LL+steps+(four_mn.stages-1LL)*warm);
         } else if (split.stages>1)
-            std::printf("integrator=%s dt_fs=%.12g fresh_forces_per_step=%d initial_forces=1 min_stages=%s\n",
-                split.name,opt.dt,split.stages,split.stages==2?"midpoint+endpoint":"all");
+            std::printf("integrator=%s dt_fs=%.12g fresh_forces_per_step=%d initial_forces=1 min_stages=%s total_forces=%lld\n",
+                split.name,opt.dt,split.stages,split.stages==2?"midpoint+endpoint":"all",1LL+1LL*steps*split.stages);
         NveState nve{n,blocks,st,nl.skin/2,model.forces.p,model.energy.p,model.W.p,nl.ref.p,
                      pos.p,vel.p,disp.p,nl.rebuild.p};
         auto refresh=[&](int stage) {

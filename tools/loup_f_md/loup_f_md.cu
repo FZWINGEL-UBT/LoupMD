@@ -116,7 +116,8 @@ int main(int argc,char** argv) try {
                       "  eval prints full energy, stress and forces. check compares EMA with Gate 1 FP64 + ZBL/E0 and finite differences.\n"
                       "  check: [--contact 0.8] perturb the nearest pair of the input cell (angstrom).\n"
                       "  nve/heat: [--steps N (default 10 ps)] [--dt-fs 1] [--temp 300] [--seed 42] [--every 250]\n"
-                      "  nve only: [--integrator verlet|2mn|4mn|sy4|sy6] default verlet; 2mn/4mn use 2/5 fresh forces per step.\n"
+                      "  nve only: [--integrator verlet|2mn|4mn|ma4|vefrl|sy4|sy6] default verlet; 2mn/4mn use 2/5 fresh forces per step.\n"
+                      "  Experimental ma4 (asymmetric) and vefrl (symmetric): 4 fresh forces per step.\n"
                       "  Experimental sy4/sy6: 3/5 steps of 4mn then 1 new force per step. sy6 requires 1 fs.\n"
                       "  Only verlet runs the Verlet gate.\n"
                       "  nve only: [--compare-ckpt MODEL.loupf] mirrored ABBA BAAB wall timing; requires --steps >= 2*--every.\n"
@@ -141,9 +142,11 @@ int main(int argc,char** argv) try {
             if (v==verlet.name) o.integrator=&verlet;
             else if (v==two_mn.name) o.integrator=&two_mn;
             else if (v==four_mn.name) o.integrator=&four_mn;
+            else if (v==ma4.name) o.integrator=&ma4;
+            else if (v==vefrl.name) o.integrator=&vefrl;
             else if (v==sy4.name) o.multistep=&sy4;
             else if (v==sy6.name) o.multistep=&sy6;
-            else throw std::runtime_error("--integrator must be verlet, 2mn, 4mn, sy4 or sy6");
+            else throw std::runtime_error("--integrator must be verlet, 2mn, 4mn, ma4, vefrl, sy4 or sy6");
         }
         else if (flag=="--frame") o.frame=integer(0);
         else if (flag=="--steps") o.steps=integer(1);

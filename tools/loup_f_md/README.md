@@ -124,6 +124,17 @@ Each drift checks the skin, refreshes the full conservative force and contribute
 
 For the [native oscillator test](../../docs/loup_f/qualification_nve_oscillator.csv), append `integrator-test` to the build command above and run `build/loup_f_md/sm_89/test_integrator` under the GPU guard. It checks force counts and reversal, and compares the numerical trajectory with the exact solution. Halving the step reduced 4MN state error by 16.0× and peak energy error by 16.1×; the largest reversal error across methods was below 5×10⁻¹⁶. These are smooth oscillator results, not an order guarantee on a learned potential.
 
+### Experimental four-force NVE at 1 fs
+
+To test a cheaper fourth-order splitting, replace `--integrator 4mn` in the same NVE command with `--integrator ma4` or `--integrator vefrl`. Each uses **four new full conservative forces per physical step**, including the endpoint reused for the next initial kick. No separate warm start: **40,001 evaluations** for 10,000 steps including initialization. Each signed drift checks the skin, refreshes the force and contributes to the minimum separation. Only full-step physical PE + KE enters the unchanged peak test (`ma4_peak10ps` or `vefrl_peak10ps`, always `verlet_gate10ps=NOT_RUN`).
+
+- **MA4** is the asymmetric symplectic [McLachlan–Atela fourth-order RKN method](https://doi.org/10.1088/0951-7715/5/2/011) for quadratic kinetic energy. Apply `K(bᵢh) D(aᵢh)` in the listed order ([MD convention, Eq. 7](https://arxiv.org/abs/0711.3466)). There is **no final kick**. The inverse applies `D(−aᵢh) K(−bᵢh)` from the last pair back to the first, not the forward sequence with negative `h`.
+  - `b = (0.1344961992774310892, −0.2248198030794208058, 0.7563200005156682911, 0.3340036032863214255)`
+  - `a = (0.5153528374311229364, −0.0857820194129736460, 0.4415830236164665242, 0.1288461583653841854)`
+- **VEFRL** uses the velocity-specific [Omelyan, Mryglod & Folk coefficients, Eqs. 19 and 21](https://arxiv.org/abs/cond-mat/0110585), **not** Eq. 17 used in the historical `efrl` screen below. Alternate five kicks `(ξ, χ, 1−2(χ+ξ), χ, ξ)` with four drifts `(½−λ, λ, λ, ½−λ)`, where `ξ = 0.1644986515575760`, `χ = 1.235692651138917`, `λ = −0.02094333910398989`. This palindrome is self-adjoint.
+
+The native oscillator checks each forward force count, fourth-order convergence of state and peak physical energy error, and the actual inverse. Neither method is qualified on a stiff cell by oscillator convergence alone.
+
 ### Small-cell comparison
 
 [Paired trajectories and commands](../../docs/loup_f/qualification_nve.csv) · [Nominal and close checks](../../docs/loup_f/qualification_nve_checks.csv) · [Fourth-order screen](../../docs/loup_f/qualification_nve_screen.csv)
