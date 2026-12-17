@@ -1,5 +1,27 @@
 # Loup-F: pretraining and checkpoint choice
 
+## Independent trajectory and structural-family reservation
+
+[Selection](../../tools/loup_f_gate1/lock_diverse.py) · [metadata lock](holdout_lock.json)
+· [identities](holdout_records.csv) · [label digests](holdout_release.json).
+The lock SHA256 `4d7bf040ff188fcbd15e5ab597a5bcece2a0d9fbd92dfa05091fafbe66ea8b84`
+precedes label decoding. It checks 166 historical XYZ digests and TRAIN
+ledgers including both 65k additions. Use `lock` then `release --expect`
+with the recorded digest. No filtering by prediction error or DFT labels.
+**Not for early stopping, feature selection or hyperparameter tuning.**
+These are [upstream OMat24](https://huggingface.co/datasets/facebook/OMAT24)
+TRAIN records; independence here is for Loup, not a guarantee about external fits.
+
+Never pool tiers. Fresh 241018 shards give 1,846 new-chemistry examples on
+735 known TRAIN stems and 71 examples on 71 stems absent from annotated
+history. All have unseen parent and reduced formula. Those 71 are
+**conditional**: missing MP and other historical annotations could contain
+the same stem. After excluding all such anonymous stoichiometries there
+are **zero** fresh, certified novel stems. The 183 different certified stems
+from the 251210 data screen are a separate secondary diagnostic, **not**
+untouched. In all tiers a stem means the exact upstream parent label before
+the colon, not an inference from the distorted snapshot.
+
 ## Matched trajectory and relaxation additions
 
 [Recipe](../../tools/loup_f_gate1/prepare_diverse.py) · [audit](diverse_data_audit.json)

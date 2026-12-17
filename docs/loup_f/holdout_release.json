@@ -1,0 +1,18 @@
+{
+  "lock_sha256": "4d7bf040ff188fcbd15e5ab597a5bcece2a0d9fbd92dfa05091fafbe66ea8b84",
+  "panels": {
+    "conditional": {
+      "frames": 71,
+      "sha256": "c5fa27b32854de00dd7990c3cdec798c0735b18362737ce34ca723eaf0c93c15"
+    },
+    "screened_strict": {
+      "frames": 183,
+      "sha256": "12b2d867dcac3314f15cd7133199e0e2c7b361bb0c052a8e6555b90d23044bf7"
+    },
+    "seen": {
+      "frames": 1846,
+      "sha256": "b9aaa3620775c0901905be57154d2c1e26e013858fd505d3805a6d2db4cbb923"
+    }
+  },
+  "records_sha256": "83646c98683ff74317a87433023246dd411358dab170ad4bfcdbd8c1e7ab6930"
+}

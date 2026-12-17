@@ -1,0 +1,510 @@
+{
+  "archives": {
+    "aimd-from-PBE-1000-npt": {
+      "compressed_bytes": [
+        0,
+        251658239
+      ],
+      "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/aimd-from-PBE-1000-npt.tar.gz"
+    },
+    "aimd-from-PBE-1000-nvt": {
+      "compressed_bytes": [
+        0,
+        251658239
+      ],
+      "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/aimd-from-PBE-1000-nvt.tar.gz"
+    },
+    "aimd-from-PBE-3000-npt": {
+      "compressed_bytes": [
+        0,
+        251658239
+      ],
+      "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/aimd-from-PBE-3000-npt.tar.gz"
+    },
+    "aimd-from-PBE-3000-nvt": {
+      "compressed_bytes": [
+        0,
+        251658239
+      ],
+      "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/aimd-from-PBE-3000-nvt.tar.gz"
+    },
+    "rattled-1000": {
+      "compressed_bytes": [
+        0,
+        184549375
+      ],
+      "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-1000.tar.gz"
+    },
+    "rattled-300": {
+      "compressed_bytes": [
+        0,
+        184549375
+      ],
+      "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-300.tar.gz"
+    },
+    "rattled-500": {
+      "compressed_bytes": [
+        0,
+        184549375
+      ],
+      "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-500.tar.gz"
+    },
+    "rattled-relax": {
+      "compressed_bytes": [
+        0,
+        251658239
+      ],
+      "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/241018/omat/train/rattled-relax.tar.gz"
+    }
+  },
+  "history": {
+    "diverse_audit_sha256": "db4147616331d8d1754fdf06a184e5fc0424b51afa30195ddb78e41792a52036",
+    "eval_prototype_sha256": {
+      "balance": "041715187ff6a2c3afbaaa33af4311405021dca4eef15f1182b6faaee36d5454",
+      "long120": "c94b4b3e2e2ec2743c645b1c465876d053ad9ea79a03bca3a5a477378c0e3a21",
+      "mp": "be855b637602eafe6bebc0565dc4be56ce09f86c3987fa133e54278346af57a5"
+    },
+    "historical_xyz_digests": 166,
+    "long120_pool_sha256": "2148a6f9b2c8634bd83a11dab551f6cc10bb04cee8d978ca1054b49fb0ca26fb",
+    "million_sources_sha256": "8ae2d4cf96f0e6c6a1e150c2b58ba9df9ccfc0dc907319b0212fb7eb6bbf34ea",
+    "parents": 1089924,
+    "radial_audit_sha256": "965727480ec56b74ab785f54897cae7d9b979508954f9dfd4d8db2e50cb4a43a",
+    "reduced_formulas": 1029418,
+    "stems": 19373,
+    "train_stems": 19337,
+    "unannotated_mp_shapes": 2225,
+    "unannotated_other_shapes": 287
+  },
+  "prior_screen_archive": "789ecc1306575a1652806b339265d7659c57282eeb1b3e3b54ba0e1154938b81",
+  "prior_screen_or_probe_parents": 502686,
+  "probe_members": {
+    "aimd-from-PBE-1000-npt/db_81.aselmdb": "bf4d9fe251780735f3c301440c2fc36527c65b9b59212415b9a9a3c8ac513940",
+    "aimd-from-PBE-1000-nvt/db_404.aselmdb": "3127091c01cd7da74ca40c4261380320091a252acc89e54598a6ac9cdb84ee1d",
+    "aimd-from-PBE-3000-npt/db_0.aselmdb": "c4efe966f1b58d67e23723205904c927d56ef79741c6a2c8531ce752ad197c51",
+    "aimd-from-PBE-3000-nvt/db_224.aselmdb": "411a5cfa843f69ab8e1b14bb31baac24f95462fb6d4b1bf26bda5d11f1248bd2",
+    "rattled-relax/db_242.aselmdb": "23e7fb5ed179934029c0ab312d34914e4341d74c82dbe13c0914e080992885e6"
+  },
+  "quarantined_members": {
+    "aimd-from-PBE-1000-npt/db_477.aselmdb": "21fc61882bb416d9fd09d118e2aaebc4e06602233942903adadaf01801a649f6",
+    "aimd-from-PBE-1000-npt/db_82.aselmdb": "a90c87dd6abcfc9b1b5a81b45f54329dd571bd201099d8b0f6cd3293829ab80a",
+    "aimd-from-PBE-1000-npt/db_83.aselmdb": "afd15cae52ae047991d46f8df85286bd1f3174d0adec271360f3af89476ed337",
+    "aimd-from-PBE-1000-nvt/db_387.aselmdb": "9561eb1ef58d74e22b2f2ba3a3a8f23d7e71b4dba82aac645a2795e5f5b0a463",
+    "aimd-from-PBE-1000-nvt/db_405.aselmdb": "dc73dc231c34f9774b472f4e5340c03bcb21813064a07260318a35ed0d97bb44",
+    "aimd-from-PBE-3000-npt/db_1.aselmdb": "148912f8041affc5c96b404573066af46fec8a6fb54f61100c1f0ca16462fb9c",
+    "aimd-from-PBE-3000-npt/db_10.aselmdb": "8d9b4ff979d5ce31551c3f5a65c1136d9337c5da9ea1f3cc71cd55900830e613",
+    "aimd-from-PBE-3000-npt/db_100.aselmdb": "0eb89b9f31e358d3714a5b2c39d001a272598da018efb16556f4907d9c2d66e8",
+    "aimd-from-PBE-3000-nvt/db_225.aselmdb": "ef233728615d447a0fdc51a95b16578e4642a03b634cfbc2104ede96269b3ca4",
+    "aimd-from-PBE-3000-nvt/db_226.aselmdb": "a62a9dffb5ffbaf98b59e57a2976d993effd95dc3f68cb33dd50b6e8be233cd9",
+    "rattled-1000/db_0.aselmdb": "b3cd99e156da91e5a293e91bfa3614b6362c394a4bc93c250f77ed9982f0d517",
+    "rattled-1000/db_1.aselmdb": "38915b958249723c331065dc59e25795b41830fc0cd9aa121506b6f3e27cb61c",
+    "rattled-1000/db_243.aselmdb": "2c62d0bedff04bc19b1c834f205ce975a49535c1c4217a10e6db0770dae4d344",
+    "rattled-300/db_372.aselmdb": "b5ad72fb02f24abe0b5b8e0a68ea1c2da5afab15c87583872aff3713ff5c7981",
+    "rattled-300/db_390.aselmdb": "9c0b32e640c5593a475575310188f92ad439a5577d255f3bb9fa4d45814b6cf1",
+    "rattled-300/db_391.aselmdb": "b65944eba61888311e8a49dfdfce8d55caba2c223cc51917da8dd58812923c16",
+    "rattled-300/db_426.aselmdb": "9f402ff6e0cb03ace9ffbdb07270bd1d39a0aa28d8b49a18d60a5db7c7478424",
+    "rattled-300/db_427.aselmdb": "e97cd4a4ef191a152ce90d9d498f99d93c361661ed8d938c09e56ddaed8b283c",
+    "rattled-300/db_428.aselmdb": "777f69b0c213649a5e44667a2b9d01c9497fe191371220fac6606fc24b9aae29",
+    "rattled-300/db_82.aselmdb": "31ca3f840a10c4a8008ac968af86a1c63598822472e25229407602e6e9508d1c",
+    "rattled-500/db_0.aselmdb": "dea054f7903d0312154e671f462d0274055d0c00b6bc5aca7025b809b49fdee0",
+    "rattled-500/db_1.aselmdb": "9304f043db6baaf854e652ffd9a654d3f87af15b31d384ad5a1925572891fbd8",
+    "rattled-500/db_10.aselmdb": "1680df2e13972e9b8507fbd2fc02a2e9fe2794b827ddeae098b8dc6e69732050",
+    "rattled-500/db_224.aselmdb": "b3056b71412caee4cba967450308b595e0a9334424528b5d1a13aedd95f442ff",
+    "rattled-500/db_225.aselmdb": "3103a2bc260a4670b1d04d37e9933494b7ce4f253ffc9a4fe9e53e7ff4fa254c",
+    "rattled-500/db_242.aselmdb": "6ace50bae80f60b45faaf4a0544f7291c8520b959f7b62a38386b658f73fafb7",
+    "rattled-500/db_243.aselmdb": "892e277ffbcd2941f4d3d2b4820beeff69ff00c275d77a9c25e2bc150c1e58ad",
+    "rattled-relax/db_224.aselmdb": "bec65a5dc4f23126a7ac5857a4f36961895790a86b4a925762fce9826b6a23f3",
+    "rattled-relax/db_243.aselmdb": "cf95bfc378813ee759c6ff0a2d978763a7e0fa17d1edc435801a872b213314e6",
+    "rattled-relax/db_244.aselmdb": "89c9ab0ccc3d1c01c1edff7fe2e6f9db05fa170d9d4bb48db116364aafdd8eb8",
+    "rattled-relax/db_245.aselmdb": "3d8cef2a1265e3fc64caf85594c63ad83ab87c01dfc60008423befdaf2538c58",
+    "rattled-relax/db_246.aselmdb": "ae36d1686a98cf805371af36097bd1f33a0177f366adde7e4e04c319061789a6",
+    "rattled-relax/db_422.aselmdb": "175e756e082ae1477950233f61f97b21df4055e4eeec55dfcb6d39cd7628d72a",
+    "rattled-relax/db_423.aselmdb": "286fd28e222a9194fe903f43c942aeaa04013847a92e6a06a9f19ddf256acc66"
+  },
+  "records_sha256": "83646c98683ff74317a87433023246dd411358dab170ad4bfcdbd8c1e7ab6930",
+  "rule": "New AGM parent and reduced formula globally. Exact parent stem before colon. Strict additionally excludes every anonymous shape with missing history annotation. Conditional is not evidence of global novelty. Seen requires a TRAIN stem.",
+  "screen": {
+    "aimd-from-PBE-1000-npt/db_477.aselmdb": {
+      "eligible_conditional": 113,
+      "eligible_seen": 13361,
+      "nontrajectory": 2,
+      "prior_formula": 2205,
+      "prior_parent": 17762,
+      "prior_screen_or_probe_parent": 7426,
+      "raw": 43080,
+      "size_or_vocabulary": 2211
+    },
+    "aimd-from-PBE-1000-npt/db_82.aselmdb": {
+      "eligible_seen": 8943,
+      "prior_formula": 8285,
+      "prior_parent": 19353,
+      "prior_screen_or_probe_parent": 9993,
+      "raw": 46574
+    },
+    "aimd-from-PBE-1000-npt/db_83.aselmdb": {
+      "eligible_seen": 7438,
+      "prior_formula": 8983,
+      "prior_parent": 21826,
+      "prior_screen_or_probe_parent": 8941,
+      "raw": 47188
+    },
+    "aimd-from-PBE-1000-nvt/db_387.aselmdb": {
+      "eligible_conditional": 28,
+      "eligible_seen": 14706,
+      "prior_formula": 1744,
+      "prior_parent": 18712,
+      "prior_screen_or_probe_parent": 7668,
+      "raw": 46377,
+      "size_or_vocabulary": 3519
+    },
+    "aimd-from-PBE-1000-nvt/db_405.aselmdb": {
+      "eligible_seen": 4325,
+      "prior_formula": 18465,
+      "prior_parent": 9478,
+      "prior_screen_or_probe_parent": 15528,
+      "raw": 50374,
+      "size_or_vocabulary": 2578
+    },
+    "aimd-from-PBE-3000-npt/db_1.aselmdb": {
+      "eligible_seen": 2128,
+      "nontrajectory": 8,
+      "prior_formula": 2466,
+      "prior_parent": 4698,
+      "prior_screen_or_probe_parent": 3464,
+      "raw": 13223,
+      "size_or_vocabulary": 459
+    },
+    "aimd-from-PBE-3000-npt/db_10.aselmdb": {
+      "eligible_seen": 1014,
+      "nontrajectory": 9,
+      "prior_formula": 2503,
+      "prior_parent": 2652,
+      "prior_screen_or_probe_parent": 1761,
+      "raw": 8409,
+      "size_or_vocabulary": 470
+    },
+    "aimd-from-PBE-3000-npt/db_100.aselmdb": {
+      "eligible_seen": 17,
+      "nontrajectory": 7,
+      "prior_formula": 8224,
+      "prior_parent": 2507,
+      "prior_screen_or_probe_parent": 5870,
+      "raw": 16625
+    },
+    "aimd-from-PBE-3000-nvt/db_225.aselmdb": {
+      "eligible_conditional": 5,
+      "eligible_seen": 4983,
+      "nontrajectory": 10,
+      "prior_formula": 1271,
+      "prior_parent": 8359,
+      "prior_screen_or_probe_parent": 2317,
+      "raw": 17451,
+      "size_or_vocabulary": 506
+    },
+    "aimd-from-PBE-3000-nvt/db_226.aselmdb": {
+      "eligible_conditional": 81,
+      "eligible_seen": 3752,
+      "min_distance": 5,
+      "nontrajectory": 13,
+      "prior_formula": 4370,
+      "prior_parent": 7614,
+      "prior_screen_or_probe_parent": 3268,
+      "raw": 19604,
+      "size_or_vocabulary": 501
+    },
+    "rattled-1000/db_0.aselmdb": {
+      "eligible_conditional": 91,
+      "eligible_seen": 6490,
+      "min_distance": 16,
+      "prior_formula": 5231,
+      "prior_parent": 9958,
+      "prior_screen_or_probe_parent": 2570,
+      "raw": 27334,
+      "size_or_vocabulary": 2978
+    },
+    "rattled-1000/db_1.aselmdb": {
+      "eligible_conditional": 43,
+      "eligible_seen": 6682,
+      "min_distance": 11,
+      "prior_formula": 7255,
+      "prior_parent": 7977,
+      "prior_screen_or_probe_parent": 2174,
+      "raw": 27363,
+      "size_or_vocabulary": 3221
+    },
+    "rattled-1000/db_243.aselmdb": {
+      "cell": 2,
+      "eligible_conditional": 45,
+      "eligible_seen": 12761,
+      "min_distance": 9,
+      "prior_formula": 3063,
+      "prior_parent": 7010,
+      "prior_screen_or_probe_parent": 1853,
+      "raw": 26609,
+      "size_or_vocabulary": 1866
+    },
+    "rattled-300/db_372.aselmdb": {
+      "cell": 2,
+      "eligible_conditional": 20,
+      "eligible_seen": 6779,
+      "min_distance": 1,
+      "prior_formula": 89,
+      "prior_parent": 5864,
+      "prior_screen_or_probe_parent": 496,
+      "raw": 13846,
+      "size_or_vocabulary": 595
+    },
+    "rattled-300/db_390.aselmdb": {
+      "eligible_conditional": 5,
+      "eligible_seen": 6156,
+      "min_distance": 3,
+      "prior_formula": 641,
+      "prior_parent": 3795,
+      "prior_screen_or_probe_parent": 894,
+      "raw": 13881,
+      "size_or_vocabulary": 2387
+    },
+    "rattled-300/db_391.aselmdb": {
+      "eligible_conditional": 42,
+      "eligible_seen": 6421,
+      "min_distance": 58,
+      "prior_formula": 115,
+      "prior_parent": 5423,
+      "prior_screen_or_probe_parent": 712,
+      "raw": 13784,
+      "size_or_vocabulary": 1013
+    },
+    "rattled-300/db_426.aselmdb": {
+      "eligible_seen": 4604,
+      "prior_formula": 3980,
+      "prior_parent": 4439,
+      "prior_screen_or_probe_parent": 1037,
+      "raw": 14060
+    },
+    "rattled-300/db_427.aselmdb": {
+      "eligible_conditional": 5,
+      "eligible_seen": 5526,
+      "prior_formula": 2177,
+      "prior_parent": 5582,
+      "prior_screen_or_probe_parent": 790,
+      "raw": 14080
+    },
+    "rattled-300/db_428.aselmdb": {
+      "eligible_seen": 4247,
+      "prior_formula": 3406,
+      "prior_parent": 5494,
+      "prior_screen_or_probe_parent": 915,
+      "raw": 14062
+    },
+    "rattled-300/db_82.aselmdb": {
+      "eligible_seen": 4288,
+      "prior_formula": 4122,
+      "prior_parent": 4468,
+      "prior_screen_or_probe_parent": 1022,
+      "raw": 13941,
+      "size_or_vocabulary": 41
+    },
+    "rattled-500/db_0.aselmdb": {
+      "eligible_conditional": 40,
+      "eligible_seen": 3744,
+      "min_distance": 6,
+      "prior_formula": 3138,
+      "prior_parent": 5749,
+      "prior_screen_or_probe_parent": 1388,
+      "raw": 14586,
+      "size_or_vocabulary": 521
+    },
+    "rattled-500/db_1.aselmdb": {
+      "eligible_conditional": 10,
+      "eligible_seen": 4030,
+      "min_distance": 24,
+      "prior_formula": 4260,
+      "prior_parent": 4618,
+      "prior_screen_or_probe_parent": 1164,
+      "raw": 14596,
+      "size_or_vocabulary": 490
+    },
+    "rattled-500/db_10.aselmdb": {
+      "eligible_seen": 2025,
+      "prior_formula": 5616,
+      "prior_parent": 3341,
+      "prior_screen_or_probe_parent": 913,
+      "raw": 12731,
+      "size_or_vocabulary": 836
+    },
+    "rattled-500/db_224.aselmdb": {
+      "cell": 2,
+      "eligible_conditional": 18,
+      "eligible_seen": 5133,
+      "min_distance": 15,
+      "prior_formula": 2946,
+      "prior_parent": 5231,
+      "prior_screen_or_probe_parent": 718,
+      "raw": 14629,
+      "size_or_vocabulary": 566
+    },
+    "rattled-500/db_225.aselmdb": {
+      "eligible_conditional": 15,
+      "eligible_seen": 6937,
+      "min_distance": 2,
+      "prior_formula": 1988,
+      "prior_parent": 4335,
+      "prior_screen_or_probe_parent": 675,
+      "raw": 14447,
+      "size_or_vocabulary": 495
+    },
+    "rattled-500/db_242.aselmdb": {
+      "eligible_conditional": 5,
+      "eligible_seen": 7935,
+      "min_distance": 2,
+      "prior_formula": 745,
+      "prior_parent": 4415,
+      "prior_screen_or_probe_parent": 950,
+      "raw": 14641,
+      "size_or_vocabulary": 589
+    },
+    "rattled-500/db_243.aselmdb": {
+      "eligible_conditional": 19,
+      "eligible_seen": 5759,
+      "min_distance": 5,
+      "prior_formula": 3370,
+      "prior_parent": 3413,
+      "prior_screen_or_probe_parent": 1153,
+      "raw": 14311,
+      "size_or_vocabulary": 592
+    },
+    "rattled-relax/db_224.aselmdb": {
+      "eligible_seen": 5756,
+      "prior_formula": 568,
+      "prior_parent": 6216,
+      "prior_screen_or_probe_parent": 2387,
+      "raw": 15588,
+      "size_or_vocabulary": 661
+    },
+    "rattled-relax/db_243.aselmdb": {
+      "eligible_seen": 4571,
+      "prior_formula": 1340,
+      "prior_parent": 7476,
+      "prior_screen_or_probe_parent": 1906,
+      "raw": 16056,
+      "size_or_vocabulary": 763
+    },
+    "rattled-relax/db_244.aselmdb": {
+      "cell": 6,
+      "eligible_seen": 5138,
+      "min_distance": 10,
+      "prior_formula": 1167,
+      "prior_parent": 6045,
+      "prior_screen_or_probe_parent": 1479,
+      "raw": 15006,
+      "size_or_vocabulary": 1161
+    },
+    "rattled-relax/db_245.aselmdb": {
+      "cell": 12,
+      "eligible_conditional": 40,
+      "eligible_seen": 6791,
+      "min_distance": 4,
+      "prior_formula": 1061,
+      "prior_parent": 8179,
+      "prior_screen_or_probe_parent": 3019,
+      "raw": 19894,
+      "size_or_vocabulary": 788
+    },
+    "rattled-relax/db_246.aselmdb": {
+      "eligible_seen": 5925,
+      "min_distance": 1,
+      "prior_formula": 879,
+      "prior_parent": 5071,
+      "prior_screen_or_probe_parent": 2253,
+      "raw": 15212,
+      "size_or_vocabulary": 1083
+    },
+    "rattled-relax/db_422.aselmdb": {
+      "cell": 5,
+      "eligible_seen": 3226,
+      "prior_formula": 7558,
+      "prior_parent": 7727,
+      "prior_screen_or_probe_parent": 5335,
+      "raw": 23851
+    },
+    "rattled-relax/db_423.aselmdb": {
+      "cell": 1,
+      "eligible_seen": 4030,
+      "prior_formula": 7332,
+      "prior_parent": 5646,
+      "prior_screen_or_probe_parent": 6233,
+      "raw": 23274,
+      "size_or_vocabulary": 32
+    }
+  },
+  "screened_strict_only": {
+    "members": {
+      "train/aimd-from-PBE-1000-npt/train.aselmdb": "ec55a38013eb2e7a60c3bed4a375e25e797730aa96ed5e7f00eef67c54f6e80b",
+      "train/aimd-from-PBE-1000-nvt/train.aselmdb": "acac5dae2b147f1193a0cfe0e32510272ade131c48ce7b9e45103babbaaa7bae",
+      "train/aimd-from-PBE-3000-npt/train.aselmdb": "f9c9c2b8cf156192dd1a40e6cf2ccdf67c1b88ce410a29bfebee84640da68e68",
+      "train/aimd-from-PBE-3000-nvt/train.aselmdb": "c5b315b3170eee4e22e4748ab64ba6989cb220a731710f102baa7c2f9e6f77be",
+      "train/rattled-relax/train.aselmdb": "d7be82771964f04109b97619ff6d7010c79ce7b2c55b69c298b73eba4ed7e138"
+    },
+    "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/251210/omat24_1M_251210.tar.gz",
+    "warning": "Previously TRAIN label-screened. Secondary only; never combine with untouched tiers."
+  },
+  "scripts": {
+    "holdout_history.py": "6ac4a46fa2a94bd73825ae2aee7112604e5a9fb8064b007ef874be8108fc83e9",
+    "lock_diverse.py": "65191dda00aa5aa867ebdcbe1b914d3ec5cc4b97657efee7e8c180aff7efb3ff"
+  },
+  "seed": "loup-f-independent-241018-v1:",
+  "selection": "Lowest seeded SHA256 of SID per parent, then per formula and stem, max 256/source/tier; max 1/stem for novel tiers, 8 for seen. No labels used.",
+  "split": "train",
+  "tiers": {
+    "conditional": {
+      "eligible_parents": 77,
+      "eligible_stems": 71,
+      "frames": 71,
+      "selected_by_source": {
+        "aimd-from-PBE-1000-npt": 3,
+        "aimd-from-PBE-1000-nvt": 1,
+        "aimd-from-PBE-3000-nvt": 4,
+        "rattled-1000": 32,
+        "rattled-300": 13,
+        "rattled-500": 16,
+        "rattled-relax": 2
+      },
+      "stems": 71
+    },
+    "screened_strict": {
+      "eligible_parents": 193,
+      "eligible_stems": 184,
+      "frames": 183,
+      "selected_by_source": {
+        "aimd-from-PBE-1000-npt": 49,
+        "aimd-from-PBE-1000-nvt": 49,
+        "aimd-from-PBE-3000-npt": 26,
+        "aimd-from-PBE-3000-nvt": 22,
+        "rattled-relax": 37
+      },
+      "stems": 183
+    },
+    "seen": {
+      "eligible_parents": 22191,
+      "eligible_stems": 1544,
+      "frames": 1846,
+      "selected_by_source": {
+        "aimd-from-PBE-1000-npt": 256,
+        "aimd-from-PBE-1000-nvt": 256,
+        "aimd-from-PBE-3000-npt": 54,
+        "aimd-from-PBE-3000-nvt": 256,
+        "rattled-1000": 256,
+        "rattled-300": 256,
+        "rattled-500": 256,
+        "rattled-relax": 256
+      },
+      "stems": 735
+    },
+    "strict": {
+      "eligible_parents": 0,
+      "eligible_stems": 0,
+      "frames": 0,
+      "selected_by_source": {},
+      "stems": 0
+    }
+  }
+}
