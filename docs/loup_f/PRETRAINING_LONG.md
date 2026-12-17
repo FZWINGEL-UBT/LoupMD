@@ -188,6 +188,21 @@ low-force SSE on 283 formulas but only 6.8% of general SSE. General
 Ce RMSE is 645 vs 612 for GRACE; the corresponding N values are 455 vs
 172. Avoid treating every large residual as a label problem.
 
+#### Higher angular order costs more without a resolved RMSE gain
+
+[Draws and gates](ang42_selection.csv) · [curves](ang42_curves.csv)
+· [errors](ang42_force.csv) · [paired intervals](ang42_paired.csv)
+· [STO clocks](ang42_ada.csv)
+
+Use the V14 bp100/random screen, seed 42. Override `--lmax-z Z=4` for
+Z = 1, 3–9, 11–17, 19–20, 31–35, 37–38, 49–53, 55–56 and 81–83 only.
+General / rare / low changes from **243.12 / 403.80 / 183.33** to
+**242.17 / 403.52 / 180.46** meV/Å. Even upstream-validation low,
+145.85 → 136.92, has a paired interval crossing zero [−22.7, +0.3].
+Small STO goes 0/3 → 1/3, numerical checks 10/10. Training takes 113.01 →
+118.05 s. The same 5,000-atom Ada mirrored Verlet protocol costs 141.73 →
+155.13 ns/atom-step; 16/16 pass. Do not expand angular support globally.
+
 #### Radius, resolution and per-parent controls
 
 Single-seed screens; compare each with its own board and trainer control.
@@ -246,6 +261,65 @@ blocks. Keep `--epoch-samples 1048576 --balance-low matpes=32768
 slots now draw from a larger population. Compare new arms at identical
 indices, not identical structures. The old-pool control matches updates
 and quotas, not RNG sequence or atom count.
+
+#### Pool size × chemical rank × low-force replay
+
+All rows are final EMAs after 12 epochs, 49,152 updates, 12,582,912
+presentations. Pair by seed and workstation (42 Ada, 43 and 44 A4000).
+Rank two and eight match draw digests, atoms and both neighbor counts
+for all nine comparisons at 32,768 replay. At 65,536 low-force draws,
+replace only ordinary OMat slots (471,201 → 438,433); the final 229,325
+protected slots and 315,282 base MatPES draws stay intact. The effects
+below are paired, not independent samples of new test data.
+
+| S1 rank | Pool | Low draws | General | Rare | Low | Small STO pass |
+|---|---|---:|---:|---:|---:|---:|
+| 2 | original | 32,768 | 244.06 | 406.98 | 182.89 | 1/9 |
+| 2 | random | 32,768 | 241.32 | 400.05 | 184.57 | 3/9 |
+| 2 | novelty | 32,768 | 240.64 | 400.92 | 184.13 | 5/9 |
+| 8 | original | 32,768 | 240.32 | 396.35 | 177.03 | 1/9 |
+| 8 | random | 32,768 | 239.18 | 394.59 | 181.11 | 4/9 |
+| 8 | novelty | 32,768 | 238.81 | 398.65 | 179.32 | 2/9 |
+| 8 | original | 65,536 | 240.98 | 401.72 | 173.42 | 3/9 |
+| 8 | random | 65,536 | 238.29 | 396.29 | 174.12 | 3/9 |
+| 8 | novelty | 65,536 | 239.53 | 400.21 | 173.92 | 4/9 |
+
+- At rank two both expansions improve general and rare RMSE; for random
+  the paired 95% intervals are [−4.12, −1.11] and [−12.04, −1.82].
+  At rank eight neither expansion resolves either improvement with the
+  original replay. Random **hurts** low by 4.08 [+0.1, +8.3].
+  Novelty priority does not beat the matched random control at either rank.
+- Raising replay on the expanded rank-eight pools restores low accuracy:
+  random −6.99 [−11.0, −3.2], novelty −5.40 [−9.2, −1.6]. On the original
+  pool it worsens rare by 5.37 [+0.35, +10.61]. Compare random expansion
+  **at fixed higher replay**: general −2.69 [−3.9, −1.4], rare −5.43
+  [−10.3, −0.6], low +0.70 [−2.3, +3.6]. Use this as a screening
+  contrast, **not** a reason to run 5M static rattles.
+- All 27 large STO integrator gates pass (worst 0.00704 meV/atom rounded
+  up), but only 133/135 numerical checks. Higher-replay novelty seed 43
+  misses nominal and eager stress (1.744e−7 vs 1.540e−7 eV/Å³).
+- **Tail failure outside the low panel:** on the 512-frame MatPES
+  development set random/65,536 seed 44 gives **931.5 meV/Å**. Six atoms
+  in KrF₂ `mp-558928` contribute 89.7% of squared error (30.22 eV/Å
+  component RMSE). The same seed gives 3.85 on random/32,768 and 1.71
+  on novelty/65,536. Native vs FP64 on the bad fit differs by only
+  3.68e−5 eV/Å. Removing the frame yields 299.0 meV/Å **only as an
+  influence diagnostic**. Neither expansion adds a single Kr+F structure;
+  all five joint occurrences remain siblings of one Sb–Kr–F parent.
+  Do not admit development KrF₂ siblings to fix this blind spot.
+
+Rank two: [curves](growth14three_curves.csv), [gates](growth14three_selection.csv),
+[errors](growth14three_force.csv), [contrasts](growth14three_paired.csv),
+[priority](growth14three_pick.csv), [influence](growth14three_influence.csv).
+Rank eight: [curves](replay3_curves.csv), [gates](replay3_selection.csv),
+[errors](replay3_force.csv), [contrasts](replay3_paired.csv),
+[priority](growth3_pick.csv), [32k influence](growth3_influence.csv),
+[64k influence](replay3_influence.csv). Rank contrasts:
+[random](growth_rankrandom.csv), [novelty](growth_ranknovel.csv).
+Replay contrasts: [random](replay3_random.csv), [novelty](replay3_novel.csv),
+[original](orig64_paired.csv), [fixed higher replay](orig64_expanded.csv).
+Original control [curves](orig64_curves.csv), [gates](orig64_selection.csv),
+[errors](orig64_force.csv), [influence](orig64_influence.csv).
 
 ### Matched 100 epochs: chemistry helps, but one nitrogen cell gets much worse
 
