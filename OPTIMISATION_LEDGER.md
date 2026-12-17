@@ -41,6 +41,14 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Loup-F3R trained-kernel increment](docs/loup_f3r/SCREEN.md):
+  `147c62d50f` → `ce0b95054c` separate hardware tests
+  ([PAPER_SOURCES](tools/loup_f3r_md/PAPER_SOURCES.md)), not whole-MD;
+  final six-checkpoint replay 24/24. Cold R6 update on idle guarded
+  `leto` Ada 5.011188 s training / 5.836407 s wall; 3-step pilot
+  0.143385 → 0.060545 s/update, no scaling claim. Final 40 fs driver
+  peak 0.045746 at step 33, `NOT_10PS`.
+
 - 17 Dec 2026 — [Loup-F3R](docs/loup_f3r/README.md#decision-gates):
   engine/trainer/driver/checks implemented on `feat/loup-f3r`. FP64
   spline-phase fix (`d94fbdde23`) resolves the one-step Si12O4 stress
@@ -1189,6 +1197,26 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   not a 10 ps result, and the kernel fix above is not permission to
   promote. New-data acquisition released zero structures: 73
   preliminary candidates quarantined ([DATA.md](docs/loup_f3r/DATA.md)).
+
+- **Trained-kernel increment (`147c62d50f` → `ce0b95054c`).** Separate
+  hardware tests in [PAPER_SOURCES.md](tools/loup_f3r_md/PAPER_SOURCES.md),
+  not whole-MD; final six-checkpoint FP64 replay 24/24 at `ce0b95054c`
+  ([SCREEN.md](docs/loup_f3r/SCREEN.md)). Cold R6 update, idle guarded
+  `leto` RTX 4000 Ada: 83 species, 2,673,568 parameters, smoke TRAIN
+  `--epoch-samples 256 --epochs 1 --batch 256 --microbatch 16 --seed 42
+  --draw-seed 42 --force-sites 12`, E/F/S 1/20/100 — 256 structures,
+  3,612 atoms, 166,414 directed edges; draw `000b74680cba433f`, loss
+  66.6428069, grad_norm 349.0638, max_excess=0; 5.011188 s training,
+  5.836407 s wall incl. EMA. Model
+  `/mnt/homes/zwingel/loup-f3r-gym/snap12/reference.{log,f3r}`, SHA-256
+  `d67e8db5d6184064f95d78b6e71d419a51b678a16ef2a2984eb57fa0e9cec158`.
+  Same trainer 3-step real pilot (batch 2, 90 atoms, 5240 edges, joint
+  first then warm GPU): ordered joint → moments 0.143385 → 0.060545
+  s/update, wall 4.445542 → 3.388632; draw `3a107a2112915fad`;
+  `snap12/{joint,send}.{log,f3r}`; no scaling claim. Final driver on
+  the same narrow smoke STO-40 (seed 42, leeloo): 40 fs peak
+  0.0457459914323 at step 33, `NOT_10PS`; trajectory
+  `/mnt/homes/zwingel/loup-f3r-md/ce0b95054c6e/`.
 
 ### Loup-F 2, native development screens
 
