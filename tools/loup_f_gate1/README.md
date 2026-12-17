@@ -167,6 +167,18 @@ sender factors and require C2 without invariant compression. Use a
 fresh fit for comparisons with the pair model. The two readouts are
 incompatible for `--init-trunk` if both models have a second stage.
 
+`--chemical-mix 5` (LOUPFV22) replaces the second symmetric product
+in V19 with independent center and sender contributions `(A_i+B_j)/4`
+per S1 mixing coefficient. These start at zero. The other three terms,
+initial predictions, number of weights and directed compilation layout
+are unchanged. Use for fresh fits, not to reinterpret V19 factors.
+
+`--chemical-mix 4 --tensor-norm C` (LOUPFV21 for `0 < C <= 16`)
+smoothly rescales each complete angular channel before the local
+contractions and packet. Both experiments require C2 and exclude a
+second message pass and invariant compression. See
+[the normalization and its derivative](../../docs/loup_f/ARCHITECTURE.md#direction-preserving-tensor-conditioning-v21).
+
 `--chemical-mix 4` (LOUPFV19) tests ordered S1 *shapes* at the V17
 parameter count. For each channel and basis coefficient the first two
 terms are `A_i B_j + B_i A_j`, the last two `A_i B_j - B_i A_j` (zero
@@ -441,6 +453,14 @@ contain species/heads present in the checkpoint. Architecture flags, `--lmax-z`,
 - Test metrics use the best-valid EMA (`[Test @ Best EMA ep=N] …`), or the loaded EMA in eval mode.
 
 ## Compare forces on a frozen validation set
+
+For ordinary P14 checkpoints, `make bin/force_components` then
+`bin/force_components MODEL.loupf HEAD PANEL.xyz >components.csv` reports
+signed FP64 Cartesian force components in eV/Å. `core`, `head`, `expert`
+and `packet` are derivatives of separate scalar energy terms, including
+the derivatives through packet inputs and switching. Their sum must
+match an independent evaluation with all terms on. These are not
+independent error estimates: large terms can cancel.
 
 From `tools/loup_f_gate1`, use the same force-labelled ExtXYZ for every model.
 The first two predictions require CUDA; rescoring needs only Python with ASE

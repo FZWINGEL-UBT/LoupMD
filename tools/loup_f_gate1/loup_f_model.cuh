@@ -169,7 +169,7 @@ struct LoupFConfig {
     // V21 acts on complete irreps before both contractions and emission.
     double tensor_norm = 0;
     bool valid_tensor_norm() const {
-        return tensor_norm>0 && tensor_norm<=16 && asymmetric_mix() &&
+        return tensor_norm>0 && tensor_norm<=16 && chemical_mix==4 &&
                !message_pass && valid_mix();
     }
     bool valid_compression() const {
@@ -180,7 +180,7 @@ struct LoupFConfig {
         // V20 keeps the directed S1 kernel. The second radial bank
         // replaces (rather than augments) the P14 pair readout.
         if (message_pass)
-            return asymmetric_mix() && cutoff_order==2 && !invariant_compression &&
+            return chemical_mix==4 && cutoff_order==2 && !invariant_compression &&
                    ordered && valid_ordered() && valid_message_pass();
         return (chemical_mix==1 || (cutoff_order==2 && (chemical_mix==3 || (chemical_mix==2 && p_dim==14) ||
                 (asymmetric_mix() && !invariant_compression)))) &&
@@ -189,7 +189,12 @@ struct LoupFConfig {
     __host__ __device__ int mix_size() const { return RTOT*G1_N_BASIS1; }
     // At the V17 parameter budget, V19 uses two even and two odd terms
     // under endpoint exchange. Term-major packing preserves the V14 block.
-    __host__ __device__ bool asymmetric_mix() const { return chemical_mix==4; }
+    __host__ __device__ bool asymmetric_mix() const { return chemical_mix==4 || chemical_mix==5; }
+    // V22: spend one exchange-even term on independent center and sender
+    // main effects. Unlike a product, each learns even when the other role
+    // has never been observed. The two skew terms are still independent.
+    __host__ __device__ bool role_term(int l) const { return chemical_mix==5 && l==1; }
+    static constexpr double role_scale = 0.25;
     __host__ __device__ bool skew_term(int l) const { return asymmetric_mix() && l>=2; }
     __host__ __device__ int mix_terms() const { return chemical_mix>=3 ? 4 : 1; }
     int mix_rows() const { return asymmetric_mix() ? S*S : n_pairs; }
@@ -203,7 +208,8 @@ struct LoupFConfig {
         if (!chemical_mix) return m;
         for (int l=0;l<mix_terms();++l) {
             int a=mix_offset(i,l)+q,b=mix_offset(j,l)+q,n=mix_size();
-            if (skew_term(l)) {
+            if (role_term(l)) m+=T(role_scale)*(p[a]+p[b+n]);
+            else if (skew_term(l)) {
                 if (i!=j) m+=p[a]*p[b+n]-p[b]*p[a+n];
             } else m=m+p[a]*p[b+n]+p[b]*p[a+n];
         }
@@ -279,6 +285,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (chemical_mix==5) return "LOUPFV22";
         if (tensor_norm) return "LOUPFV21";
         if (asymmetric_mix()) return message_pass ? "LOUPFV20" : "LOUPFV19";
         if (invariant_compression) return "LOUPFV18";
@@ -1003,6 +1010,12 @@ __device__ __forceinline__ void add_mix_gradient(const LoupFConfig& c,const R* p
                                                   int i,int j,int q,R h) {
     for (int l=0;l<c.mix_terms();++l) {
         int a=c.mix_offset(i,l)+q,b=c.mix_offset(j,l)+q,n=c.mix_size();
+        if (c.role_term(l)) {
+            const R value=h*R(LoupFConfig::role_scale);
+            atomic_add_real(grad+a,value);
+            atomic_add_real(grad+b+n,value);
+            continue;
+        }
         if (c.skew_term(l) && i==j) continue;
         atomic_add_real(grad+a,h*p[b+n]); atomic_add_real(grad+b+n,h*p[a]);
         R ht=c.skew_term(l) ? -h : h;
@@ -3478,8 +3491,15 @@ public:
         if (cfg.chemical_mix) {
             fill(cfg.mix_offset(0),2*cfg.S*cfg.mix_size(),0.20);
             // Exact V14 cold start. A random, B zero gives B a live gradient.
-            for (int l=1;l<cfg.mix_terms();++l)
-                for (int s=0;s<cfg.S;++s) fill(cfg.mix_offset(s,l),cfg.mix_size(),0.20);
+            for (int l=1;l<cfg.mix_terms();++l) {
+                for (int s=0;s<cfg.S;++s) {
+                    if (cfg.role_term(l)) {
+                        // Zero main effects; keep the two skew initializations
+                        // paired with V19 without writing a discarded matrix.
+                        for (int k=0;k<cfg.mix_size();++k) rng.normal();
+                    } else fill(cfg.mix_offset(s,l),cfg.mix_size(),0.20);
+                }
+            }
         }
         if (cfg.ordered) {
             // Cordero radii (doi:10.1039/B801115J) and log mass initialize
@@ -3983,7 +4003,8 @@ public:
               (ver == 18 && std::memcmp(magic, "LOUPFV18", 8) == 0) ||
               (ver == 19 && std::memcmp(magic, "LOUPFV19", 8) == 0) ||
               (ver == 20 && std::memcmp(magic, "LOUPFV20", 8) == 0) ||
-              (ver == 21 && std::memcmp(magic, "LOUPFV21", 8) == 0)))
+              (ver == 21 && std::memcmp(magic, "LOUPFV21", 8) == 0) ||
+              (ver == 22 && std::memcmp(magic, "LOUPFV22", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3994,10 +4015,12 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 22 && (lc.chemical_mix!=5 || lc.tensor_norm || !lc.valid_mix()))
+            return close_fail("ckpt: invalid chemical roles in " + path);
         if (ver == 21 && !lc.valid_tensor_norm())
             return close_fail("ckpt: invalid tensor normalization in " + path);
         if ((ver == 19 || ver == 20) &&
-            (!lc.asymmetric_mix() || !lc.valid_mix() || bool(lc.message_pass)!=(ver==20)))
+            (lc.chemical_mix!=4 || !lc.valid_mix() || bool(lc.message_pass)!=(ver==20)))
             return close_fail("ckpt: invalid asymmetric chemical matrix in " + path);
         if (ver == 18 && !lc.valid_compression())
             return close_fail("ckpt: invalid invariant compression in " + path);
@@ -4085,7 +4108,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.tensor_norm ? 21u : cfg.asymmetric_mix() ? (cfg.message_pass ? 20u : 19u) :
+        uint32_t ver = cfg.chemical_mix==5 ? 22u : cfg.tensor_norm ? 21u : cfg.asymmetric_mix() ? (cfg.message_pass ? 20u : 19u) :
                        cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
@@ -4273,8 +4296,10 @@ public:
                 for (int l=0;l<cfg.mix_terms();++l) {
                     if (sc.chemical_mix && l<sc.mix_terms())
                         cpy_blk(cfg.mix_offset(sd,l),sc.mix_offset(ss,l),2*cfg.mix_size());
-                    // Leave A trainable. Zeroing both factors would kill the gradient.
-                    else std::fill_n(dst.begin()+cfg.mix_offset(sd,l)+cfg.mix_size(),cfg.mix_size(),Real(0));
+                    // Missing role terms already start at zero. In product
+                    // terms leave A live; zeroing both would kill the gradient.
+                    else if (!cfg.role_term(l))
+                        std::fill_n(dst.begin()+cfg.mix_offset(sd,l)+cfg.mix_size(),cfg.mix_size(),Real(0));
                 }
             }
             if (cfg.ordered) {
