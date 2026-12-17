@@ -78,6 +78,75 @@ same learning rates, blocked SOAP and sample-index hashes as `scaled`.
   versus 262.08 / 436.43 / 201.94 random. More rare endpoints did not
   establish a rare-accuracy gain. Do not select using the independent lock.
 
+### Three-seed data × backbone comparison
+
+[Matched errors](cross3_force.csv) · [pooled paired differences](cross3_paired.csv)
+· [additional curves](cross3_curves.csv) · [checkpoint and gate results](cross3_selection.csv).
+Final EMA, seeds 42–44, identical budget. General / rare / low, full panel:
+
+| Model | Training distribution | General | Rare | Low | Low on upstream validation only |
+|---|---|---:|---:|---:|---:|
+| K5 | scaled | 259.10 | 434.64 | 207.47 | 163.01 |
+| Refined | scaled | 257.20 | 431.80 | 207.39 | 161.16 |
+| K5 | stratified additions | 261.05 | 435.65 | 202.21 | 160.07 |
+| Refined | stratified additions | 259.33 | 433.94 | 204.12 | 168.05 |
+
+At fixed exposure the addition trades away general accuracy on K5
+(+1.95, 95% interval +0.9 to +3.1) without demonstrating a rare gain.
+The upstream-only low-force slice even reverses the direction of the
+apparent improvement for the refined model. Neither change justifies
+longer pretraining by itself.
+
+### Fixed-step conservation audit
+
+The original 40-atom distorted STO start, MatPES head, 300 K initial,
+velocities 42–44, 10,000 × 1 fs, no thermostat. Use **peak absolute
+physical PE + KE excursion over every step** (limit 0.020 meV/atom).
+For `resume-42` the same failure survives three independent checks:
+
+| Velocity seed | Native FP32 PES | Nonlinear FP64 PES | Local quadratic FP64 PES |
+|---|---:|---:|---:|
+| 42 | 0.02426 | 0.02652 | 0.02575 |
+| 43 | 0.02965 | 0.02940 | 0.02308 |
+| 44 | 0.02313 | 0.02387 | 0.02207 |
+
+1. [Two-width FP64 force stencils](harmonic_40.csv) at 0.0001 and
+   0.0002 Å, fixed image identities. Keep the force at the distorted start
+   as the affine term. This is a local Hessian, **not** a phonon calculation
+   at equilibrium. The targeted checkpoint has no negative modes and the
+   highest frequency is 24.68 THz. Verlet exceeds the gate even for this
+   quadratic, while the analytic solution conserves energy. Do not interpret
+   indefinite quadratic models as finite excursions; the table omits those.
+2. [Full FP64 replay](nonlinear_40.csv) checks a fixed superset of periodic
+   images with per-step active filtering against fresh enumeration at the
+   **same coordinates**. Over four checkpoints and 12 starts: 508 rebuild
+   comparisons, max differences 4.27e−15 eV/atom, 7.21e−15 eV/Å and
+   2.50e−16 eV/Å³. The maximum displacement 0.778 Å is below the 2 Å
+   superset guard. Verlet's kick-work identity residual is below 8e−14
+   meV/atom per step; this is a diagnostic, not a correction. Only 2/12
+   passed the energy peak. The executable's exit code checks the diagnostics,
+   **not** production eligibility.
+3. [Independent FP64 ILMlip](external_oscillator.csv), OAM-XS/S/M using
+   the same frozen positions and velocities: 0/9 nonlinear Verlet peaks
+   passed. Do not interpret the saddle-point quadratic extensions or a
+   projection onto positive modes as qualification.
+
+This establishes a finite-step contribution large enough to fail at 1 fs.
+It does not establish that the nonlinear curvature is accurate. Neither
+roundoff nor image maintenance alone explains the misses. Keep the gate
+and the physical frequencies; do not train against the peak as a label.
+
+Build `harmonic` and `oracle-verlet` from `tools/loup_f_md`, then run under
+the guard, with `bin` pointing at the built architecture directory:
+
+```bash
+python3 harmonic.py --native "$bin/harmonic" --ckpt "$ckpt" --head matpes \
+  --xyz "$sto40" --seeds 42 43 44 --all-modes --save-start start.npz
+"$bin/oracle_verlet" "$ckpt" matpes "$sto40" 0 42 43 44 --trace trace.csv > replay.jsonl
+# CPU only, in the ILMlip reference environment:
+python3 harmonic_external.py --start start.npz --xyz "$sto40" --models "$weights" --workers 12
+```
+
 ## Independent trajectory and structural-family reservation
 
 [Selection](../../tools/loup_f_gate1/lock_diverse.py) · [metadata lock](holdout_lock.json)

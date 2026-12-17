@@ -19,8 +19,10 @@ potential terms. The stable-only sensitivity never redistributes removed KE.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -57,6 +59,17 @@ def native(args):
     meta.update(ckpt_sha256=digest(args.ckpt), xyz_sha256=digest(args.xyz), frame=args.frame,
                 head=args.head, force_tape_sha256=hashlib.sha256(forces).hexdigest())
     return meta, mass, ref, velocities, forces
+
+
+def save_start(path, meta, mass, velocities, seeds):
+    """Publish a complete archive by hard link; even concurrent writers cannot replace it."""
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        part = Path(tmp)/'start.npz'
+        np.savez(part, masses=mass, velocities=velocities, seeds=np.asarray(seeds, dtype=np.int64),
+                 xyz_sha256=meta['xyz_sha256'], mass_sha256=hashlib.sha256(mass).hexdigest(),
+                 velocity_sha256=[hashlib.sha256(v).hexdigest() for v in velocities],
+                 metadata=json.dumps(meta, allow_nan=False))
+        os.link(part, path)
 
 
 def modes(forces, mass, fine):
@@ -204,8 +217,17 @@ def main():
     p.add_argument('--frame', type=int, default=0)
     p.add_argument('--seeds', type=int, nargs='+', default=[42])
     p.add_argument('--all-modes', action='store_true', help='default: nonpositive and five highest modes')
+    p.add_argument('--save-start', type=Path, help='save native masses and velocities to a new .npz for harmonic_external.py')
     args = p.parse_args()
-    for row in records(*native(args), args.seeds, args.all_modes):
+    if args.save_start is not None:
+        if args.save_start.suffix != '.npz' or args.save_start.exists():
+            p.error('--save-start requires a new .npz path')
+        if len(set(args.seeds)) != len(args.seeds):
+            p.error('--save-start requires unique seeds')
+    meta, mass, ref, velocities, forces = native(args)
+    if args.save_start is not None:
+        save_start(args.save_start, meta, mass, velocities, args.seeds)
+    for row in records(meta, mass, ref, velocities, forces, args.seeds, args.all_modes):
         print(json.dumps(row, allow_nan=False), flush=True)
 
 
