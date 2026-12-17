@@ -1088,6 +1088,12 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **17 Dec — [direct vs rank 32](docs/loup_f/dense93_paired.csv)**,
+  paired E12, three seeds. General −1.21, rare −3.05 meV/Å; low
+  unresolved. [5k Ada](docs/loup_f/dense93_ada.csv) 182.82 vs
+  183.40 ns/atom-step. WBM ΔH MAE worsens by 21.75 meV/atom and
+  small 1 fs Verlet passes fall from 5 to 3 of 9. Development only.
+
 - **17 Dec 2026 — V30 after specialization.** Three matched E12
   pairs: [adaptive P14](docs/loup_f/packet86_paired.csv) improves
   both OMat masks, thermal transfer and displacement response but

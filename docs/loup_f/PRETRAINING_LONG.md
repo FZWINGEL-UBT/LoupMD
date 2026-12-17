@@ -198,6 +198,53 @@ and ΔH MAE 147.49, unresolved vs compact shared. [IDs](compact81_pressure_files
 OMat Si/STO/silica 1.387/1.386/1.368 → 1.198/1.250/.965 THz.
 This is a candidate for the cheaper tier, not a fully qualified model.
 
+### Does a direct site matrix earn its parameters?
+
+**A modest improvement at fixed clocks, with a pressure regression.**
+From 0651056, evaluate `--site-rank 32` vs `64` (direct additive
+matrix, no right factor). 912,871 → 955,367 weights. Start from the
+same rank-32 draw, multiplying it out for the direct parameterization.
+No extra neighbor passes or MD adapter. Both the hypothesis class and
+the optimizer coordinates change. S1-D, mode 0, same paired E12
+protocol, seeds 42/43 on A4000 and 44 on Ada, new fits in this build.
+
+| Force mask, meV/Å | Rank 32 | Direct | Paired Δ RMSE, 95% | MAE, 32 → direct |
+|---|---:|---:|---:|---:|
+| General | 219.69 | 218.48 | −1.82 to −0.61 | 142.73 → 142.07 |
+| Rare heavy contacts | 362.04 | 359.00 | −5.93 to −0.23 | 248.59 → 247.35 |
+| Low MatPES | 156.19 | 155.10 | −3.55 to +1.47 | 82.89 → 82.54 |
+
+[All masks](dense93_paired.csv), [per fit](dense93_force.csv).
+Both OMat changes have the same sign across all seeds. Low does not:
+seed 44 loses 5.06. [Gates](dense93_selection.csv) 12/15 → 15/15
+numerical, small STO 5/9 → 3/9, all six large STO pass. [Training](dense93_curves.csv)
+243.29 → 244.10 s mean A4000, 197.42 → 197.45 s Ada. Matched 5 ps
+[5k STO Ada](dense93_ada.csv), seed 44, eight windows per arm as
+below: 182.82 → 183.40 ns/atom-step, equal sampled bytes. No A100
+inference. [Seed-44 pilot](dense93-44_paired.csv) is included in
+these aggregates, not independent.
+
+- [Thermal](dense93_reserve.csv): overall 154.80 → 154.72,
+  high 538.56 → 547.22; no resolved improvement.
+  [Leverage](dense93_influence.csv), [source groups](dense93_reserve_sources.csv).
+- [Displacement response](dense93_curvature.csv) unresolved on
+  [both heads](dense93_per_formula.csv). Nevertheless all six
+  [pooled NIMS frequency RMSEs](dense93_phonon.csv) improve.
+  OMat Si/STO/silica 1.037/1.145/0.906 → 0.862/1.033/0.783 THz.
+  Silica modes below −0.5 THz fall 22 → 11; DFT: zero.
+- [WBM pressure](dense93_pressure_summary.csv): 25/150 GPa force
+  130.94/390.26 → 138.01/421.11, both differences unresolved.
+  Enthalpy-difference MAE **worsens** 146.51 → 168.26 meV/atom
+  [Δ +8.09,+36.51]. [Frame errors](dense93_pressure_errors.csv),
+  [inputs](dense93_pressure_files.csv). No production promotion.
+
+A [separate Ada seed-44 pilot](joint95-44_paired.csv) adding
+adaptive transport to the earlier rank-32 control improves neither
+OMat mask conclusively (general −0.69, rare +0.09).
+[Checks](joint95-44_selection.csv) worsen 5/5 → 4/5 numerical and
+3/3 → 1/3 small Verlet. Test whether the message readout can
+replace the reciprocal pass instead of paying for both.
+
 ### Capacity or a second interaction after specialization?
 
 Use the same centered SOAP E12 protocol as the site screen: three
