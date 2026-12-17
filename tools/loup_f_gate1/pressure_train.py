@@ -37,6 +37,7 @@ WBM = {
     'P150_test_00000': ARCHIVES[150][1],
 }
 SEATS = 8192
+STRESS = '5bd7a361c2e291a2571db3b6369e5529ea874fa5b8574d95c33ea0e271254bd8'
 
 
 def entries(path, pin):
@@ -140,7 +141,13 @@ def candidates(path, exclusions):
     return sorted(pool), counts
 
 
-def ordinary(root, ns):
+def quiet_atom(row):
+    # Same strict boundary and operation order as --balance-low in loup_f_train.
+    x, y, z = map(float, row.split()[4:7])
+    return x*x + y*y + z*z < 0.25
+
+
+def ordinary(root, ns, *, quiet=False):
     path = require_file(root / BASE / 'bp100/matpes.xyz', REPLAY)
     # Uniform hash ordering within atom count, one slot per old geometry.
     available = defaultdict(list)
@@ -152,14 +159,56 @@ def ordinary(root, ns):
                 break
             n = int(line)
             header = f.readline()
+            if quiet:
+                if 2*sum(quiet_atom(next(f)) for _ in range(n)) < n:
+                    continue
+            else:
+                for _ in range(n):
+                    next(f)
             if n in ns:
                 uid = re.search(rb' matpes_id=(\S+)', header)[1]
-                available[n].append((hashlib.sha256(b'replay50:' + uid).digest(), pos))
-            for _ in range(n):
-                next(f)
+                salt = b'quiet50:' if quiet else b'replay50:'
+                available[n].append((hashlib.sha256(salt + uid).digest(), pos))
     for group in available.values():
         group.sort(reverse=True)
     return path, available
+
+
+def write_replay(old, offset, expected, control):
+    old.seek(offset)
+    n = int(old.readline())
+    comment = old.readline().decode()
+    uid = re.search(r' matpes_id=(\S+)', comment)[1]
+    comment, removed = re.subn(r' energy=\S+', '', comment)
+    if removed != 1 or ' stress=' not in comment or n != expected:
+        raise ValueError('replay labels or size mismatch')
+    control.write(f'{n}\n{comment}')
+    for _ in range(n):
+        control.write(next(old).decode())
+    return uid
+
+
+def quiet_control(root, stress, out):
+    # Freeze the original filtered 50 GPa allocation, including its order.
+    # Otherwise low-force replay would change which OTHER frames are drawn.
+    with require_file(stress, STRESS).open('rb') as f:
+        sizes = []
+        for _ in range(SEATS):
+            n = int(next(f))
+            next(f)
+            if 2*sum(quiet_atom(next(f)) for _ in range(n)) < n:
+                raise ValueError('pressure example is ineligible for low-force replay')
+            sizes.append(n)
+        if f.read(1):
+            raise ValueError('extra pressure records')
+    path, available = ordinary(root, set(sizes), quiet=True)
+    for n, count in Counter(sizes).items():
+        if len(available[n]) < count:
+            raise ValueError(f'not enough low-force {n}-atom frames')
+    with path.open('rb') as old, out.open('x') as control:
+        for n in sizes:
+            write_replay(old, available[n].pop()[1], n, control)
+    print(f'{len(sizes)} slots, {sum(sizes)} atoms, sha256={digest(out)}')
 
 
 def encode(e):
@@ -210,16 +259,8 @@ def sample(root, index, hull, out):
             if i not in chosen:
                 continue
             offset, new = chosen[i]
-            old.seek(offset)
-            n = int(old.readline())
-            comment = old.readline().decode()
-            uid = re.search(r' matpes_id=(\S+)', comment)[1]
-            comment, removed = re.subn(r' energy=\S+', '', comment)
-            if removed != 1 or ' stress=' not in comment or n != len(e['structure']['sites']):
-                raise ValueError('replay labels or size mismatch')
-            control.write(f'{n}\n{comment}')
-            for _ in range(n):
-                control.write(next(old).decode())
+            n = len(e['structure']['sites'])
+            uid = write_replay(old, offset, n, control)
             header, label, rows, p, f = encode(e)
             force.write(header + '\n' + rows)
             stress.write(header + label + '\n' + rows)
@@ -242,9 +283,15 @@ def main():
     b.add_argument('index', type=Path)
     b.add_argument('hull', type=Path)
     b.add_argument('out', type=Path)
+    c = sub.add_parser('quiet', help='match low-force eligibility as well as atom count for broad replay')
+    c.add_argument('root', type=Path)
+    c.add_argument('stress', type=Path, help='stress.xyz from the frozen sample')
+    c.add_argument('out', type=Path)
     args = p.parse_args()
     if args.operation == 'veto':
         veto(args.wbm, args.index)
+    elif args.operation == 'quiet':
+        quiet_control(args.root, args.stress, args.out)
     else:
         sample(args.root, args.index, args.hull, args.out)
 

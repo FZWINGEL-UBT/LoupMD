@@ -7,6 +7,135 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### 100 epochs: directed V19 versus wider V24
+
+Same 2,019,167-frame pool, 65,536 low-force replay, guarded SOAP,
+409,600 updates per fit. Seed 42 on RTX 4000 Ada, seeds 43–44 on A4000.
+The [600 work records](scale3_curves.csv) match at **every** epoch on
+shuffle hash, presentations, atoms and both directed lists. Use the
+final EMA as the fixed-budget comparison, pool squared residuals (not
+model outputs), resample whole formulas together across models and fits.
+The intervals condition on the trained fits; three seeds do not give
+a small training-seed confidence interval.
+
+| Full force RMSE, meV/Å | V19 | V24 | Paired Δ, 95% | V24 MAE |
+|---|---:|---:|---:|---:|
+| OMat24 general | 222.78 | 219.86 | −3.89 to −1.95 | 142.50 |
+| OMat24 rare endpoints | 366.92 | 362.84 | −9.25 to +0.99 | 248.60 |
+| MatPES low | 163.31 | 159.38 | −7.98 to −0.13 | 84.42 |
+| Of which upstream validation | 125.93 | 119.83 | −11.18 to −2.00 | 60.71 |
+
+[Final fits](scale3_force.csv) · [intervals](scale3_paired.csv) ·
+[checkpoint digests and physical gates](scale3_selection.csv) ·
+[optimizer](scale3_audit.csv) · [head tails](scale3_heads.csv) ·
+[KrF₂](scale3_kr.csv). Rare **MAE** drops 4.56 [−7.19, −1.88] but
+the rare RMSE advantage of seed 42 alone does not resolve in the pool.
+[Validation-selected fits](scale3_best_force.csv) instead give V24
+222.05/366.30/161.30; only the upstream-validation low subset resolves
+among these [paired differences](scale3_best_paired.csv). No selection
+by the three reporting masks. Neither width has a MatPES validation
+epoch above 500. Elemental OOD remains weak.
+
+**Cost.** 437,877 → 530,407 parameters. Training-only seconds
+1,055.7 → 1,367.6 on Ada and 1,264–1,265 → 1,673–1,676 on A4000.
+At each V19 terminal clock, V24 had 77/75/75 complete epochs. Median
+last-ten validation force RMSE at that budget changes 254.41 → 263.00,
+258.26 → 258.73, 260.91 → 258.28. Not a consistent time-to-accuracy win.
+[Stable-order mirrored clocks](scale3_ada.csv), STO 5k, seed 42,
+1 fs Verlet, eight 10 ps windows per model with both argument orders:
+155.12 → 181.28 ns/atom-step. Both pass every large-cell start. Small
+Verlet passes 3/9 → 1/9. V24 passes the usual 15/15 numerical tests but
+fails a separate 0.7 Å force check. [Reconstructing the S1 radial
+phase](radial48_long42.csv) cuts that error from 17.64 to 3.91 µeV/Å
+and passes 16/16 in this pair only. [Ampere LOB4](scale3_lob_ampere.csv)
+passes 48/48 on the two A4000 seeds, with the three-force overhead.
+These are not A100 measurements or long-horizon clearance.
+
+**Generalization.** [Six ACWF fits](scaleprops47_phases.csv),
+[paired by element](scaleprops47_paired.csv). OMat relative-phase RMSE
+191.18 → 178.64 meV/atom [−30.84, −1.01]; curve RMSE 25.35 → 23.72
+[−2.90, −0.47]. No resolved gain on well counts or equilibrium volumes.
+[WBM scores](scale-pressure49_summary.csv) · [frames](scale-pressure49_errors.csv)
+· [IDs](scale-pressure49_files.csv). 25/150 GPa forces 140.35/418.63 →
+132.60/468.05 (neither resolved). Fixed-geometry ΔH MAE worsens
+142.56 → 163.61 meV/atom [+1.68, +42.49]. Keep V19 as a lower-cost
+control. Do not select by ambient error alone.
+
+**Is more of this width sufficient?** [Residual diagnostics](scale3_residual.csv)
+· [fit IDs](scale3_sources.csv). Averaging the three V24 predictions
+would yield 213.71/346.75/149.69. Only 5.5%, 8.7%, 11.8% of their
+respective squared error is within-fit dispersion about the mean.
+Cosines between mean V19 and V24 residuals are 0.967/0.953/0.933.
+Released OAM-M scores 205.96/338.30/155.24; DPA4 Mini (not DPA4C)
+148.05/248.20/124.96 and GRACE-3L-OMAT-large 120.39/196.17/116.02.
+For the general mask the mean signed residual along the DFT unit force
+is −39.06 for V24 versus −15.06 for DPA4 Mini. This projection is
+neither a force RMSE nor evidence that a global rescaling would fix it.
+
+### Finding difficult structures without using their DFT labels
+
+[Acquisition probe](../../tools/loup_f_gate1/acquisition_probe.py) ·
+[scores](scale3_acquisition.csv). On each existing development stratum
+rank **whole frames** using the three V19 finals; measure errors of
+the three separate V24 finals. No retraining or data acquisition from
+these panels. Equal frame weights, all atoms in each frame, squared
+component errors averaged before square root. This is not the atom- or
+endpoint-weighted leaderboard. Random is the exact expected frame MSE;
+stratified random matches the selected counts in atom-count × predicted
+peak-force bins. Bootstrap formulas at these fixed selections, not
+learned policies. The panels themselves were curated with DFT labels.
+
+| Top tenth by V19 disagreement | Frames | Random RMS | Matched RMS | Selected RMS | Selected share of frame MSE |
+|---|---:|---:|---:|---:|---:|
+| General | 205 | 220 | 253 | 400 | 33.0% |
+| Contact | 102 | 296 | 331 | 525 | 31.4% |
+| Low force | 51 | 141 | 225 | 292 | 43.0% |
+
+All three excess-error intervals versus matched sampling exclude zero.
+For general/contact, ranking by predicted peak alone captures 17.9/17.0%.
+For low-force frames this cheaper rule actually captures 46.4%.
+Ranking by disagreement with released GRACE-3L gives 405/537/292.
+Use native disagreement as a candidate selector, not as evidence of a
+training gain. No teacher replaced DFT.
+
+### Broad pressure continuation: match the replay eligibility too
+
+For the three guarded V19 finals, test whether the original narrow
+73,728-slot continuation caused the ambient regression. Retain the full
+pool and protected suffix; add one TRAIN file under the MatPES head.
+Use exactly the original 8,192 distinct 50 GPa F+stress-only geometries
+(109,509 atoms), or the same count of ordinary MatPES F+stress-only
+frames, **all** eligible for low-force replay, matched in atom count
+at every slot. Recreate the new control after `pressure_train.py sample`:
+
+```sh
+python pressure_train.py quiet "$CACHE" slots/stress.xyz quiet.xyz
+```
+
+Control SHA256 `290672e7a47f82a533a67ae08b505433d3b2b76504cb34916239bca0750fa2ef`.
+Continue from EMA, no new energy references, fresh guarded SOAP,
+learning rate 0.0001 → 0.00001, 4 × 1,048,576 presentations, batch 256,
+draw seed = fit seed + 1500. All 12 paired draws and atom counts match;
+edge counts change with geometry. [Work](broad3_curves.csv), 41.7–43.5 s
+training per fit on Ada. [Checks](broad3_selection.csv), [forces](broad3_force.csv),
+[vs parent](broad3_paired.csv), [vs quiet](broad3_controls_paired.csv).
+
+| WBM, fixed geometry | Parent | Quiet | 50 GPa | Δ vs quiet, 95% |
+|---|---:|---:|---:|---:|
+| F RMSE at 25 GPa, meV/Å | 140.35 | 140.31 | 133.73 | −11.70 to −2.55 |
+| F RMSE at 150 GPa | 418.63 | 417.84 | 407.40 | −17.79 to −3.97 |
+| ΔH MAE, meV/atom | 142.56 | 142.53 | 127.65 | −20.50 to −9.42 |
+
+[Parent contrast](broad3_pressure_summary.csv) · [quiet contrast](broad3_controls_pressure_summary.csv)
+· [paired frames](broad3_pressure_errors.csv) · [IDs](broad3_pressure_files.csv).
+Pressure residual MAE also drops 0.21/0.87 GPa vs quiet. Unlike the
+narrow replay experiment, the 25 GPa H penalty does not resolve.
+Ambient scores 222.31/366.45/162.57 vs quiet 222.32/366.47/162.47;
+none of those contrasts resolves. **This is not proof of equivalence.**
+All 30 standard numerical probes and 6 large STO starts pass. Small
+Verlet 5/9 quiet vs 3/9 pressure. Positive transfer without a resolved
+ambient cost, not a production pass.
+
 ### More independent radial moments: V19 versus V24
 
 **Width helps accuracy but costs more.** Use the 2,019,167-frame pool,
