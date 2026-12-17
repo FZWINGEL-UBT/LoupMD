@@ -40,7 +40,8 @@ static std::vector<int> species(const Frame& f,const Checkpoint& ck) {
 static int evaluate(const Options& o,const std::string& model_path,const Checkpoint& ck,Frame& f,
                     double close,NveTiming* timing=nullptr) {
     if (close) contact(f,std::max(ck.cfg.rc1,ck.cfg.rc2),close);
-    const char* path = !ck.cfg.p_dim ? "local" : ck.cfg.radial_bank() ? "radial" : "P14-SIMT8";
+    const char* path = !ck.cfg.p_dim ? "local" : ck.cfg.field_energy() ? "P14-field" :
+                       ck.cfg.radial_bank() ? "radial" : "P14-SIMT8";
     std::printf("%s EMA %s head=%s regime=%d S=%d N=%d frame=%d rc1=%.7g rc2=%.7g scale=%.9g ZBL=%d analytic %s FP32 graph=%d refine=%d ordered=%d\n",
         ck.cfg.checkpoint_magic(),model_path.c_str(),o.head.c_str(),ck.cfg.s1_regime,ck.cfg.S,f.n,
         o.frame,ck.cfg.rc1,ck.cfg.rc2,ck.cfg.scale,ck.cfg.zbl_on,path,int(o.graph),ck.cfg.refine,ck.cfg.ordered);

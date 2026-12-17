@@ -47,6 +47,12 @@ the folded site feeds the V28 gather and its transpose receives the full
 packet adjoint. This still costs two additional edge passes. Check against the independent
 FP64 evaluation before using a new fitted checkpoint.
 
+LOUPFV31 reports `P14-field`. It evaluates the
+[nonlinear field energy](../../docs/loup_f/ARCHITECTURE.md#nonlinear-field-energy-v31-experimental)
+between two second-shell gathers **instead of** the reciprocal pair
+kernel. Use `--mode check` on a trained checkpoint, including stress
+and contacts. Do not equate packet dimensions with the V28 cost.
+
 LOUPFV29 changes S1 radial resolution, not the cutoff or list.
 Chemical quartic and bounded rational modes compile one constant per
 active unordered pair at setup. Both directions share that phase and

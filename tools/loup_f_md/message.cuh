@@ -10,7 +10,7 @@ __device__ __forceinline__ float message_sum(float x) {
 
 // Tensor transport runs before the reciprocal energy; its pullback runs
 // after it. Use the same two directed CSR gathers as the scalar/vector pass.
-template<bool Reverse, bool Tensor=false>
+template<bool Reverse, bool Tensor=false, bool Field=false>
 __global__ void message_gather(int n, int mode, Geometry geo, const int* row, const uint32_t* col,
         const int* sp, const float* p, const float* x, const float* w, float* tape,
         float* energy, float* hx, float* hw, float4* force, double* W) {
@@ -53,8 +53,10 @@ __global__ void message_gather(int n, int mode, Geometry geo, const int* row, co
     if constexpr (!Reverse) {
         if constexpr (Tensor) {
             if (!lane) {
-                if (mode==5)
-                    tensor_mix<false,float>(p+8*sp[i],x+16*i,accum,tape+16*n+16*i,nullptr,nullptr);
+                if constexpr (!Field) {
+                    if (mode==5)
+                        tensor_mix<false,float>(p+8*sp[i],x+16*i,accum,tape+16*n+16*i,nullptr,nullptr);
+                }
                 #pragma unroll
                 for (int a=0;a<M;++a) tape[M*i+a]=accum[a];
             }
@@ -69,7 +71,7 @@ __global__ void message_gather(int n, int mode, Geometry geo, const int* row, co
         #pragma unroll
         for (int a=0;a<6;++a) vir[a]=message_sum(vir[a]);
         if (!lane) {
-            float4 v=force[i];
+            float4 v=Field ? float4{} : force[i];
             force[i]=make_float4(v.x+F[0],v.y+F[1],v.z+F[2],v.w);
             #pragma unroll
             for (int k=0;k<M;++k) hx[16*i+packet_slot(k)]+=accum[k];

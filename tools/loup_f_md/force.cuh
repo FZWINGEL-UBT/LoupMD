@@ -268,7 +268,7 @@ struct Potential {
         params.upload(p);
         // Both the warp sites and FP32 check oracle bypass model.init().
         upload_gaunt_tables(warp_site_enabled ? c.K1 : 0,c.extra_gaunt,c.s1_kind);
-        if (c.p_dim && !c.radial_bank()) {
+        if (c.pair_energy()) {
             loup_f_g1::B2PTm<float> tm;
             unpack_theta_tm(14,p.data()+c.off.theta_tm,tm);
             axial = c.axial_weights(p.data());
@@ -436,7 +436,19 @@ struct Potential {
             k_g1_s1_atom_fwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,
                                                           env.p,nullptr,nullptr,x.p,w.p,e1.p);
         else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<false>(st,t); });
-        if (c.radial_bank()) {
+        if (c.field_energy()) {
+            // One gather and its transpose, with the entire nonlinear
+            // energy and packet pullback between them. No pair-energy pass.
+            auto gather=[&](auto back) {
+                message_gather<decltype(back)::value,true,true><<<groups,128,0,st>>>(
+                    N,c.message_pass,g2,row,col,species.p,nullptr,x.p,nullptr,grad.p,
+                    nullptr,b.p,nullptr,f2.p,W.p);
+            };
+            gather(std::false_type{});
+            field_sites<true,true,float,float>(st,N,species.p,nullptr,params.p+c.message_offset(),
+                params.p+c.off.theta_tm,x.p,w.p,grad.p,nullptr,e2.p,b.p,wbar.p,nullptr,nullptr);
+            gather(std::true_type{});
+        } else if (c.radial_bank()) {
             // No reciprocal pair term. Stage-1 reverse will overwrite grad.
             const float* theta=params.p+c.off.theta_tm;
             auto convolve=[&](auto mode) {

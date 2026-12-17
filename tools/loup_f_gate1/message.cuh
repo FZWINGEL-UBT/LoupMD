@@ -4,7 +4,9 @@
 // Two channels use the P14 site's learned packets and the four pair filters.
 // Modes 1–4 read out an invariant energy. Mode 5 instead transports the
 // complete packet through l=2 and feeds the result to the reciprocal PES.
-__device__ __forceinline__ bool message_unit(int mode) { return mode==1 || mode==4 || mode==5 || mode==9; }
+__device__ __forceinline__ bool message_unit(int mode) {
+    return mode==1 || mode==4 || mode==5 || mode==9 || mode==10;
+}
 
 // Compact messages are (scalar,vector) x 2, then scalar, quadrupole.
 // Packets are (3 scalars,2 vectors,quadrupole,2 pads).
@@ -267,6 +269,111 @@ __device__ __forceinline__ T packet_dot(const T* a, const T* b) {
     return dot;
 }
 
+// V31: evaluate a nonlinear scalar energy of the *summed* equivariant
+// field, rather than transporting it through another pair evaluation.
+// Related to invariant message readouts in PaiNN (Schütt et al.,
+// https://arxiv.org/abs/2102.03150). All features vanish at zero field.
+// One warp per receiver. Each lane owns one hidden column, including
+// its mixed gradients. The 14*N incoming sums become their own adjoints.
+template<bool Reverse, bool MD, class T, class R>
+__global__ void k_field_sites(int n, const int* sp, const int* frame, const R* weights,
+        const R* output, const T* input, const T* sw, T* tape, const T* he, T* energy,
+        T* hx, T* hw, R* gw, R* go) {
+    constexpr int D=LoupFConfig::field_dim;
+    int i=(blockIdx.x*blockDim.x+threadIdx.x)/32, lane=threadIdx.x&31;
+    if (i>=n) return;
+    extern __shared__ double sh_field[];
+    T* x=reinterpret_cast<T*>(sh_field)+(threadIdx.x>>5)*(64+2*D);
+    T *m=x+16, *z=m+16, *bar=z+D, *dz=bar+32;
+    int off=sp[i]*D*32;
+    const R* W=weights+off;
+    T* raw=tape+14*i;
+    if (lane<14) {
+        x[lane]=input[16*i+lane];
+        m[packet_slot(lane)]=raw[lane];
+    }
+    __syncwarp();
+    T inv=num_rsqrt(T(16)+packet_dot<14>(m,m));
+    __syncwarp();
+    if (lane<14) m[lane]*=inv;
+    __syncwarp();
+    // Incoming scalars; full scalar, vector and tensor cross Grams;
+    // incoming polar Gram, quadrupole norm and individual scalar squares.
+    if (lane<3) {
+        z[lane]=m[lane];
+        z[17+lane]=packet_dot<3>(m+(lane==2 ? 6 : 3),m+(lane ? 6 : 3));
+        z[21+lane]=m[lane]*m[lane];
+    }
+    if (lane<9) z[3+lane]=x[lane/3]*m[lane%3];
+    if (lane<4) z[12+lane]=packet_dot<3>(x+3+3*(lane/2),m+3+3*(lane%2));
+    if (lane==4) z[16]=packet_dot<5>(x+9,m+9);
+    if (lane==5) z[20]=packet_dot<5>(m+9,m+9);
+    __syncwarp();
+    T a(0),y,dy;
+    #pragma unroll
+    for (int k=0;k<D;++k) a+=z[k]*W[k*32+lane];
+    num_silu_and_der(a,y,dy);
+    T e=subwarp_sum(y*output[lane],0xffffffffu,32);
+    int f=MD ? i : frame[i];
+    if (!lane) {
+        if constexpr (MD) energy[i]=sw[i]*e;
+        else if (energy) atomic_add_num(energy+f,sw[i]*e);
+    }
+    if constexpr (Reverse) {
+        T seed=MD ? T(1) : he[f], gain=seed*sw[i];
+        if (!lane) hw[i]=seed*e;
+        bar[lane]=gain*output[lane]*dy;
+        __syncwarp();
+        if (lane<D) {
+            T v(0);
+            #pragma unroll
+            for (int k=0;k<32;++k) v+=bar[k]*W[lane*32+k];
+            dz[lane]=v;
+        }
+        if constexpr (!std::is_same_v<T,R>) {
+            atomic_add_pgrad(go+lane,gain*y);
+            #pragma unroll 4
+            for (int k=0;k<D;++k) atomic_add_pgrad(gw+off+k*32+lane,bar[lane]*z[k]);
+        }
+        __syncwarp();
+        if (lane<14) {
+            T dx(0),dm(0);
+            if (lane<3) {
+                dm=dz[lane]+R(2)*dz[21+lane]*m[lane];
+                #pragma unroll
+                for (int k=0;k<3;++k) {
+                    dx+=dz[3+3*lane+k]*m[k];
+                    dm+=dz[3+3*k+lane]*x[k];
+                }
+            } else if (lane<9) {
+                int b=(lane-3)/3, k=3+(lane-3)%3;
+                dx=dz[12+2*b]*m[k]+dz[13+2*b]*m[k+3];
+                dm=dz[12+b]*x[k]+dz[14+b]*x[k+3]
+                  +R(2)*dz[17+2*b]*m[lane]+dz[18]*m[k+3*(1-b)];
+            } else {
+                dx=dz[16]*m[lane];
+                dm=dz[16]*x[lane]+R(2)*dz[20]*m[lane];
+            }
+            hx[16*i+lane]=dx;
+            z[lane]=dm;
+        }
+        __syncwarp();
+        if (lane<14) {
+            int k=packet_slot(lane);
+            raw[lane]=inv*(z[k]-m[k]*packet_dot<14>(m,z));
+        }
+    }
+}
+
+template<bool Reverse, bool MD, class T, class R>
+void field_sites(cudaStream_t st, int n, const int* sp, const int* frame, const R* weights,
+        const R* output, const T* input, const T* sw, T* tape, const T* he, T* energy,
+        T* hx, T* hw, R* gw, R* go) {
+    constexpr int shared=4*(64+2*LoupFConfig::field_dim)*sizeof(T);
+    k_field_sites<Reverse,MD,T,R><<<(n+3)/4,128,shared,st>>>(
+        n,sp,frame,weights,output,input,sw,tape,he,energy,hx,hw,gw,go);
+}
+
 template<bool Reverse, class T, class R>
 __global__ void k_cross_packet(int n, const int* sp, const R* p, const T* input,
                                 T* tape, T* adj, R* gp) {
@@ -458,6 +565,19 @@ void run_messages(const LoupFConfig& c, const DevBatch<R>& b, const R* p, const 
         T* hx, T* hw, R* force, R* virial, R* gp) {
     if (c.radial_bank()) {
         run_bank<Reverse>(c,b,p,tangent,strain,x,w,tape,he,energy,hx,hw,force,virial,gp);
+        return;
+    }
+    if (c.field_energy()) {
+        LFG1_CUDA_CHECK(cudaMemsetAsync(tape,0,size_t(b.N)*14*sizeof(T)));
+        auto edges=[&](auto rev) {
+            k_message_edges<T,decltype(rev)::value,R,true><<<(b.E2+127)/128,128>>>(c,b.E2,b.e2_i,b.e2_j,b.e2_fr,
+                b.e2_d,b.atom_sp,p,tangent,strain,x,tape,hx,force,virial,gp);
+        };
+        edges(std::false_type{});
+        field_sites<Reverse,false,T,R>(nullptr,b.N,b.atom_sp,b.atom_fr,p+c.message_offset(),
+            p+c.off.theta_tm,x,w,tape,he,energy,hx,hw,gp ? gp+c.message_offset() : nullptr,
+            gp ? gp+c.off.theta_tm : nullptr);
+        if constexpr (Reverse) edges(std::true_type{});
         return;
     }
     // The stage-1 adjoint buffer is dead until the subsequent site reverse,

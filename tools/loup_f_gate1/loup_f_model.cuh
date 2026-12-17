@@ -232,9 +232,13 @@ struct LoupFConfig {
     }
     bool wide() const { return s1_kind==3 || s1_kind==4; }
     static constexpr int cross_stride=16*13;
+    static constexpr int field_dim=24;
+    bool field_energy() const { return message_pass==10; }
+    bool pair_energy() const { return p_dim && !radial_bank() && !field_energy(); }
     bool tensor_transport() const { return message_pass==5 || message_pass==9; }
     bool wide_transport() const {
-        return s1_kind==3 && tensor_transport() && p_dim==14 && !relay && !tensor_rank;
+        return s1_kind==3 && p_dim==14 && !relay && !tensor_rank &&
+               (tensor_transport() || (field_energy() && sw_mode==SW_ARITH && !shell_phase));
     }
     bool valid_wide() const {
         return wide() && k2==6 && H1==64 && H_exp==16 && chemical_mix==4 &&
@@ -329,6 +333,7 @@ struct LoupFConfig {
     int filters2() const { return radial_bank() ? 12 : 4; }
     int message_stride() const {
         if (message_pass==9) return cross_stride;
+        if (field_energy()) return field_dim*32;
         return radial_bank() ? (message_pass>=7 ? 12 : 0) : (message_pass ? 8 : 0);
     }
     int message_size() const { return S*message_stride(); }
@@ -363,6 +368,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (field_energy()) return "LOUPFV31";
         if (site_rank) return "LOUPFV30";
         if (shell_phase) return "LOUPFV29";
         if (wide_transport()) return "LOUPFV28";
@@ -434,7 +440,8 @@ struct LoupFConfig {
         else if (p_dim == 8)  { n0 = 2; has_q = 0; n_tm = 20; }
         else if (p_dim == 14) {
             n0 = 3; has_q = 1;
-            n_tm = radial_bank() ? (message_pass==8 ? 96 : 64) : loup_f::B2P_BASE_PARAMS + ((pair_context & loup_f::B2P_AXIAL) ? 2 : 0);
+            n_tm = field_energy() ? 32 : radial_bank() ? (message_pass==8 ? 96 : 64) :
+                   loup_f::B2P_BASE_PARAMS + ((pair_context & loup_f::B2P_AXIAL) ? 2 : 0);
         }
         else if (p_dim == 16) { n0 = 5; has_q = 1; n_tm = 62; }
         else { std::fprintf(stderr, "LoupFConfig: invalid p_dim=%d\n", p_dim); std::exit(1); }
@@ -1619,6 +1626,19 @@ __global__ void k_g1_s1_edge_fwd(
         for (int r = 0; r < shape.R4; ++r)
             for (int m = 0; m < 9; ++m) emit(shape.OFF4 + 9*r + m, pv[shape.R0 + shape.R1 + shape.R2 + shape.R3 + r] * y4[m]);
     }
+}
+
+template<class T>
+__device__ __forceinline__ T subwarp_sum(T value, unsigned mask, int width) {
+    for (int h=width/2;h;h>>=1) {
+        if constexpr (std::is_same_v<T,typename ScalarOf<T>::type>)
+            value+=__shfl_xor_sync(mask,value,h,width);
+        else {
+            value.v+=__shfl_xor_sync(mask,value.v,h,width);
+            value.d+=__shfl_xor_sync(mask,value.d,h,width);
+        }
+    }
+    return value;
 }
 
 // ---- Kernel 2: Stage-1 Projections + Invariants + Trunk/Expert/Head MLP + Packet Emitter Forward ----
@@ -3679,6 +3699,8 @@ public:
                 hP[cfg.off.theta_tm+loup_f::B2P_BASE_PARAMS] = Real(0.12);
                 hP[cfg.off.theta_tm+loup_f::B2P_BASE_PARAMS+1] = Real(-0.12);
             } else fill(cfg.off.theta_tm, cfg.message_pass==8 ? 64 : cfg.n_tm, 0.12);
+            if (cfg.field_energy())
+                for (int k=cfg.n_tm;k<loup_f::B2P_BASE_PARAMS;++k) rng.normal();
             if (cfg.s1_regime == 0) fill(cfg.off.W_rad2, cfg.n_pairs * 4 * G1_NB, 0.25);
             else {
                 fill(cfg.off.W_basis2, cfg.filters2() * G1_NB, 0.30);
@@ -3710,6 +3732,12 @@ public:
             if (cfg.message_pass==8) for (int c=0;c<4;++c) {
                 Real* key=hP.data()+cfg.off.theta_tm+64+8*c;
                 for (int k=0;k<8;++k) key[k]=Real(((c+k)&1) ? 0.04 : -0.04);
+            }
+        } else if (cfg.field_energy()) {
+            for (int i=0;i<cfg.S;++i) {
+                Rng64 local(seed ^ (0xd1b54a32d192ed03ULL*cfg.sp_z[i]));
+                Real* p=hP.data()+cfg.message_offset()+cfg.message_stride()*i;
+                for (int k=0;k<cfg.message_stride();++k) p[k]=Real(0.25*local.normal());
             }
         } else if (cfg.message_pass==9) {
             // Keep the shared V24 and static-transport draws paired.
@@ -3891,7 +3919,8 @@ public:
             }
         }
         if (cfg.tail_k > 0) reg_adam(cfg.off.W_tail, cfg.n_pairs * cfg.tail_k);
-        if (cfg.message_pass==9) reg_soap(cfg.message_offset(),cfg.S,16,13);
+        if (cfg.field_energy()) reg_soap(cfg.message_offset(),cfg.S,cfg.field_dim,32);
+        else if (cfg.message_pass==9) reg_soap(cfg.message_offset(),cfg.S,16,13);
         else if (cfg.message_size()) reg_adam(cfg.message_offset(),cfg.message_size());
         opt.finalize();
     }
@@ -4048,7 +4077,7 @@ public:
                                                       nullptr,nullptr,nullptr,nullptr);
         // Preserve the energy-addition order when collective or tail terms follow.
         const bool fuse_e2 = need_forces && !cfg.coll_on && !cfg.tail_k;
-        if (cfg.p_dim > 0 && batch.E2 > 0 && !fuse_e2 && !cfg.radial_bank()) {
+        if (cfg.pair_energy() && batch.E2 > 0 && !fuse_e2) {
             k_g1_s2_b2p_fwd_bwd<Real><<<(batch.E2 + 127) / 128, 128>>>(
                 cfg, batch.E2, false, batch.e2_i, batch.e2_j, batch.e2_fr, batch.e2_d,
                 batch.atom_sp, P_ptr, nullptr, nullptr, packet, d_w,
@@ -4084,7 +4113,7 @@ public:
             LFG1_CUDA_CHECK(cudaMemsetAsync(d_hw, 0, (size_t)batch.N * sizeof(Real)));
         }
 
-        if (cfg.p_dim > 0 && batch.E2 > 0 && !cfg.radial_bank()) {
+        if (cfg.pair_energy() && batch.E2 > 0) {
             if constexpr (std::is_same_v<Real,float>) if (cfg.chemical_mix==2) {
                 if (!d_second) LFG1_CUDA_CHECK(cudaMalloc(&d_second,cfg.n_pairs*4*G1_NB*sizeof(Real)));
                 k_g1_second_table<false><<<dim3(cfg.S,cfg.S),32>>>(cfg,P_ptr,d_second,nullptr);
@@ -4236,7 +4265,7 @@ public:
             LFG1_CUDA_CHECK(cudaMemsetAsync(d_hXd, 0, (size_t)16 * batch.N * sizeof(Dual<Real>)));
             LFG1_CUDA_CHECK(cudaMemsetAsync(d_hwd, 0, (size_t)batch.N * sizeof(Dual<Real>)));
         }
-        if (cfg.p_dim > 0 && batch.E2 > 0 && !cfg.radial_bank()) {
+        if (cfg.pair_energy() && batch.E2 > 0) {
             auto* packet=transport_packet<false,Dual<Real>,Real>(cfg,batch,d_P,d_u_at,d_U_fr,
                 d_Xd,d_hG1d,nullptr,nullptr,nullptr,nullptr);
             if constexpr (std::is_same_v<Real,float>) if (cfg.chemical_mix==2) {
@@ -4344,7 +4373,8 @@ public:
               (ver == 27 && std::memcmp(magic, "LOUPFV27", 8) == 0) ||
               (ver == 28 && std::memcmp(magic, "LOUPFV28", 8) == 0) ||
               (ver == 29 && std::memcmp(magic, "LOUPFV29", 8) == 0) ||
-              (ver == 30 && std::memcmp(magic, "LOUPFV30", 8) == 0)))
+              (ver == 30 && std::memcmp(magic, "LOUPFV30", 8) == 0) ||
+              (ver == 31 && std::memcmp(magic, "LOUPFV31", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4355,6 +4385,9 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 31 && (!lc.field_energy() || !lc.wide_transport() || !lc.valid_wide() ||
+                          (lc.site_rank && !lc.valid_site_rank())))
+            return close_fail("ckpt: invalid S1-D field energy in " + path);
         if (ver == 30 && !lc.valid_site_rank())
             return close_fail("ckpt: invalid elemental site rank in " + path);
         if (ver == 29 && !lc.valid_shell_phase())
@@ -4863,7 +4896,7 @@ public:
         loup_f::B2PParamsF32& out_Pf32,
         std::vector<uint4>& out_lut_h16, float2& axial) const
     {
-        if (cfg.radial_bank()) throw std::invalid_argument("no Gate0A pair export for a radial bank");
+        if (!cfg.pair_energy()) throw std::invalid_argument("Gate0A export requires a reciprocal pair energy");
         std::vector<Real> hP(cfg.off.total);
         LFG1_CUDA_CHECK(cudaMemcpy(hP.data(), P_ptr, (size_t)cfg.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
         axial = cfg.axial_weights(hP.data());

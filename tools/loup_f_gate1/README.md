@@ -136,6 +136,12 @@ incoming norms condition scalar shifts and mixing of like irreps before
 the reciprocal energy. A zero incoming field leaves the packet unchanged.
 Use the same S1-D configuration with mode 0 for the no-transport control.
 A mode-0 trunk lifts into either transport model with zero initial update.
+`--message-pass 10` on S1-D with `--p-dim 14 --sw-mode 2` replaces
+the reciprocal pair term with a [receiver field energy](../../docs/loup_f/ARCHITECTURE.md#nonlinear-field-energy-v31-experimental).
+The second shell is still equivariant through the quadrupole. Use
+`--site-rank 0`, `8`, `16`, `32` or `64`; no Relay, shell phase or
+pooled rank. Train as a new model: a pair-energy checkpoint cannot
+supply this readout. The trainer saves LOUPFV31, not a Gate0A pair.
 All message modes are incompatible with private experts, the
 overlap bank, extra Gaunt features, pair context, collective or tail terms.
 See [equations and controls](../../docs/loup_f/ARCHITECTURE.md#second-message-pass-p14-v9).

@@ -200,7 +200,7 @@ static bool gate0a_lut_all_finite_h16(const std::vector<uint4>& lut) {
 // non-finite reference/Gate0A output, or W6/V mismatch beyond tolerance. No silent skip.
 template <typename Real>
 bool verify_gate0a_parity(LoupFModel<Real>& model, const Frame& fr, const Real* P_ptr) {
-    if (model.cfg.radial_bank() || model.cfg.p_dim != 14 || model.cfg.sw_mode == SW_NONE) {
+    if (!model.cfg.pair_energy() || model.cfg.p_dim != 14 || model.cfg.sw_mode == SW_NONE) {
         std::printf("[Gate0A Parity] FAIL unsupported config p_dim=%d sw_mode=%d (requires pair model p_dim=14, sw_mode in {1=prod,2=arith})\n",
                     model.cfg.p_dim, model.cfg.sw_mode);
         return false;
@@ -525,6 +525,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     // 0x70 belongs to B2P (scalar rows and fast pair dispatch) only.
     // Compiled S1 accumulates per-pair adjoints, not shared 8/16-wide rows.
     if (cfg.chemical_mix==2) ok &= paths==0xe70u; // no shared 8-wide B2 row
+    else if (cfg.field_energy()) ok &= paths==0x60cu; // compiled S1 plus both 8-wide radial paths
     else if (cfg.chemical_mix) ok &= paths == (!cfg.p_dim ? 0x600u : cfg.radial_bank() ? 0x78cu : 0x67cu);
     else if (cfg.s1_kind == 1) ok &= paths == (!cfg.p_dim ? 0xfu : cfg.radial_bank() ? 0x18fu : 0x7fu);
     if (expect_warp) ok &= c.D_in1 == (c.s1_kind==4 ? 71 : c.s1_kind==3 ? 80 : c.extra_gaunt ? 64 : k2 == 4 ? 50 : 55);
@@ -631,7 +632,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
             compare("axial", o.theta_tm+loup_f::B2P_BASE_PARAMS, 2);
         compare("basis2", o.W_basis2, c.filters2() * G1_NB);
     }
-    if (c.radial_bank()) {
+    if (c.radial_bank() || c.field_energy()) {
         for (int k=0;k<c.filters2();++k) compare("filter",o.W_basis2+k*G1_NB,G1_NB);
         compare("pair-gates",o.G_pair2,c.n_pairs*c.filters2());
         if (c.message_pass==8) compare("attention",o.theta_tm+64,32);
@@ -1121,6 +1122,8 @@ static int run_all_gradchecks() {
         {"S1-D site direct",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 64},
         {"S1-D site + transport",    3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 5, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 8},
         {"S1-D site + cross Gram",   3, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 16},
+        {"S1-D field energy",         3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0,10, 0, 1, false, false, 4},
+        {"S1-D field direct",         3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0,10, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 64},
         {"S1-B elemental site",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 8},
         {"S1-B site rank16",          1, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 16},
         {"S1-B site rank32",          1, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 32},
@@ -1279,9 +1282,10 @@ static void print_usage(FILE* out) {
         "  --site-rank 0|8|16|32|64         S1-B k2=4/5 or S1-D: elemental first layer (64: full additive matrix).\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
-        "  --message-pass 0..9              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
+        "  --message-pass 0..10             P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
         "                                   radial bank, +coordination, +attention (6-8 replace B2; sw-mode 2),\n"
-        "                                   9 cross-Gram transport. S1-D: 0, 5 or 9; transport excludes Relay and pooled rank.\n"
+        "                                   9 cross-Gram transport, 10 field energy (replaces B2, sw-mode 2).\n"
+        "                                   S1-D: 0, 5, 9 or 10; messages exclude Relay and pooled rank.\n"
         "  --epoch-samples N                TRAIN draws per epoch (default all, no replay unless requested).\n"
         "  --balance-low NAME=N             Include all NAME, replay N distinct frames with >=half |F| <0.5 eV/A.\n"
         "  --protect-tail NAME=N            With --balance-low, include the last N frames of another TRAIN head.\n"
@@ -1539,7 +1543,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
 
     if (c.s1_kind < 0 || c.s1_kind > 4) return fail("--s1-kind must be in {0,1,2,3,4}");
     if (c.wide() && !c.valid_wide())
-        return fail("S1-D/E requires Reg1, --k2 6 --chemical-mix 4 --H1 64 --H-exp 16 and shared local or switched P14; --message-pass 5/9 requires S1-D P14 without Relay or tensor rank");
+        return fail("S1-D/E requires Reg1, --k2 6 --chemical-mix 4 --H1 64 --H-exp 16 and shared local or switched P14; --message-pass 5/9/10 requires S1-D P14 without Relay or tensor rank, 10 requires --sw-mode 2");
     if (c.s1_regime < 0 || c.s1_regime > 2) return fail("--s1-regime must be in {0,1,2}");
     if (c.p_dim != 0 && c.p_dim != 8 && c.p_dim != 14 && c.p_dim != 16) return fail("--p-dim must be in {0,8,14,16}");
     if (c.sw_mode < 0 || c.sw_mode > 2) return fail("--sw-mode must be in {0=none,1=prod,2=arith}");
@@ -1568,7 +1572,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.pair_context && !c.valid_pair_context())
         return fail("--pair-context must be 0..3 (nonzero requires P14, shared W1 and no extra Gaunt features)");
     if (c.message_pass && !c.valid_message_pass())
-        return fail("--message-pass requires shared Reg1 P14: S1-B modes 1..8 (switch 2 for 6-8) or S1-D 5/9 without Relay or tensor rank");
+        return fail("--message-pass requires shared Reg1 P14: S1-B modes 1..8 or S1-D 5/9/10 without Relay or tensor rank (switch 2 for 6-8 and 10)");
     if (c.cutoff_order != 2 && !(c.cutoff_order == 4 && c.chemical_mix == 1))
         return fail("--cutoff-order must be 2, or 4 with --chemical-mix 1");
     if (c.chemical_mix && !c.valid_mix())
@@ -1586,11 +1590,11 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.tensor_norm && !c.valid_tensor_norm())
         return fail("--tensor-norm must be in [0,16] and requires --chemical-mix 4 without message passing");
     if (c.ordered && !c.valid_ordered())
-        return fail("--ordered requires 0, 1 or 2 (shared Reg1 k2>=4, local or switched P14; optional S1-B messages 7/8 or S1-D 5/9)");
+        return fail("--ordered requires 0, 1 or 2 (shared Reg1 k2>=4, local or switched P14; optional S1-B messages 7/8 or S1-D 5/9/10)");
     if (c.refine && !c.valid_refine())
         return fail("--refine must be 0 or 1 (1 requires shared S1-B Reg1 k2>=4, local or switched P14, no other branches)");
-    if (c.radial_bank() && opt.check_gate0a)
-        return fail("--check-gate0a-parity requires a pair model, not a radial bank");
+    if (!c.pair_energy() && opt.check_gate0a)
+        return fail("--check-gate0a-parity requires a reciprocal pair energy");
     if (opt.protect && (!opt.replay || opt.low_head == opt.tail_head))
         return fail("--protect-tail needs --balance-low on a different TRAIN head");
     if (opt.replay && !has("epoch-samples"))
@@ -2896,7 +2900,7 @@ int main(int argc, char** argv) {
         if (!has_flag("epochs")) opt.epochs = 25;
         if (!has_flag("batch")) opt.batch_size = 4;
         if (!has_flag("check-gate0a-parity"))
-            opt.check_gate0a = opt.cfg.p_dim==14 && opt.cfg.sw_mode!=SW_NONE && !opt.cfg.radial_bank();
+            opt.check_gate0a = opt.cfg.p_dim==14 && opt.cfg.sw_mode!=SW_NONE && opt.cfg.pair_energy();
         if (!has_flag("save-ckpt")) {
             opt.save_ckpt = "smoke_test.loupf";
             if (path_exists(opt.save_ckpt)) {
@@ -3455,7 +3459,7 @@ int main(int argc, char** argv) {
             if (model.cfg.chemical_mix==2)
                 upd_ok &= blk_diff(model.cfg.second_offset(0),model.cfg.S*4*G1_NB)>0;
             if (model.cfg.message_pass==8) upd_ok &= blk_diff(model.cfg.off.theta_tm+64,32)>0;
-            if (model.cfg.radial_bank()) {
+            if (model.cfg.radial_bank() || model.cfg.field_energy()) {
                 for (int k=0;k<model.cfg.filters2();++k)
                     upd_ok = upd_ok && blk_diff(model.cfg.off.W_basis2+k*G1_NB,G1_NB)>0.0;
             }

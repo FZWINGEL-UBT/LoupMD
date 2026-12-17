@@ -4,18 +4,6 @@
 // products, three learned mixtures choose distinct radial inputs. The
 // first four densities are never overwritten, so reverse needs no tape.
 // One lane per rank, only two output channels per irrep; no new edges.
-template<class T>
-__device__ __forceinline__ T pooled_sum(T value, unsigned mask, int width) {
-    for (int h=width/2;h;h>>=1) {
-        if constexpr (std::is_same_v<T,typename ScalarOf<T>::type>)
-            value+=__shfl_xor_sync(mask,value,h,width);
-        else {
-            value.v+=__shfl_xor_sync(mask,value.v,h,width);
-            value.d+=__shfl_xor_sync(mask,value.d,h,width);
-        }
-    }
-    return value;
-}
 
 template<bool Back, int Rank, class T, class R>
 __global__ void k_pooled(int n, const int* species, const R* weights, T* G, T* H, R* gradient) {
@@ -52,12 +40,12 @@ __global__ void k_pooled(int n, const int* species, const R* weights, T* G, T* H
         for (int k=0;k<2;++k) {
             #pragma unroll
             for (int j=0;j<3;++j) {
-                T sum=pooled_sum(w[12+k]*inv*a[j],mask,Rank);
+                T sum=subwarp_sum(w[12+k]*inv*a[j],mask,Rank);
                 if (lane==j) v[3*(4+k)+j]+=sum;
             }
             #pragma unroll
             for (int j=0;j<5;++j) {
-                T sum=pooled_sum(w[14+k]*inv*b[j],mask,Rank);
+                T sum=subwarp_sum(w[14+k]*inv*b[j],mask,Rank);
                 if (lane==j%Rank) q[5*(4+k)+j]+=sum;
             }
         }
@@ -106,13 +94,13 @@ __global__ void k_pooled(int n, const int* species, const R* weights, T* G, T* H
             for (int j=0;j<3;++j) {
                 wx+=v[3*k+j]*dx[j];
                 wy+=v[3*k+j]*dy[j];
-                T sum=pooled_sum(w[k]*dx[j]+w[4+k]*dy[j],mask,Rank);
+                T sum=subwarp_sum(w[k]*dx[j]+w[4+k]*dy[j],mask,Rank);
                 if (lane==j) dv[3*k+j]+=sum;
             }
             #pragma unroll
             for (int j=0;j<5;++j) {
                 wq+=q[5*k+j]*dQ[j];
-                T sum=pooled_sum(w[8+k]*dQ[j],mask,Rank);
+                T sum=subwarp_sum(w[8+k]*dQ[j],mask,Rank);
                 if (lane==j%Rank) dq[5*k+j]+=sum;
             }
             if (gradient) {

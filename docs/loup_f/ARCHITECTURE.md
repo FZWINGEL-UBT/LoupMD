@@ -168,6 +168,13 @@ latent coordinate; no cross-lane sum is needed. The
 is a measured loss of predictive information on truncation, not an
 assumption that a larger factorization must train better.
 
+With `--site-rank 64` train the additive matrix directly: initialize
+it from the product of the rank-32 factors, then use an independent
+blocked SOAP matrix per element. No second factor or extra adapter
+on the MD path. Training reuses the shared weight gradient outer
+product for the center element's block. The [matched comparison](PRETRAINING_LONG.md#does-a-direct-site-matrix-earn-its-parameters)
+tests parameterization as well as effective rank.
+
 ### Conditional packet transport (V28, experimental)
 
 Is fixed mixing the bottleneck in the second interaction? Compare the
@@ -201,6 +208,36 @@ and mixed parameter gradients use the same pullback. The screen
 requires a resolved gain on a primary error mask without material
 regression elsewhere; an extra edge pass must also earn its cost in
 a whole-step comparison. Do not select by training loss.
+
+### Nonlinear field energy (V31, experimental)
+
+Can the second interaction usefully evaluate a many-body energy once
+per receiver instead of changing the packets and traversing the edges
+again for a reciprocal pair energy? Compare `--message-pass 10` with
+0 and 9 at fixed S1-D, site rank, chemistry, sw-mode 2 and cutoffs.
+Mode 10 keeps mode 9's directional transport and the smooth incoming
+field $m=M/\sqrt{16+M\cdot M}$. For local packet $x$ build 24 invariants:
+
+- Three incoming scalars, nine local × incoming scalar products.
+- Four local × incoming vector dots and one quadrupole contraction.
+- Three unique incoming vector Gram entries, incoming quadrupole
+  norm squared and three individual incoming scalar squares.
+
+For receiver $i$ with switch $w_i$ and element $Z$, use
+$E^{(2)}_i=w_i\,u^\top\operatorname{SiLU}(z_i W_Z)$, with 32 shared
+output coefficients and a 24×32 matrix per element. No bias: zero
+incoming field gives exactly zero additional energy. The switch
+is a receiver weight, not a pair average. Both endpoints contribute
+to forces and strain derivatives. The derivative of the normalization
+is $(I-mm^\top)/\sqrt{16+M\cdot M}$. A warp computes the energy
+and its pullback; reuse the 14-component field for its own adjoints.
+The native trainer differentiates this same computation for mixed
+gradients. Related: [PaiNN](https://arxiv.org/abs/2102.03150).
+
+The hypothesis is a resolved OMat gain over mode 0 without losing
+low-force accuracy, at lower whole-step cost than mode 9. Stop on
+a resolved general regression or a severe extrapolation failure.
+Two gathers instead of three traversals is not a speed measurement.
 
 ### Cross-radial tensor products (V27, experimental)
 
