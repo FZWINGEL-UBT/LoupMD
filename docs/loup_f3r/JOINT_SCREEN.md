@@ -67,3 +67,27 @@ Removing Co₂F₁Nb₁ reduces the rare gain to −0.23; omitting the largest s
 The attained-time comparison therefore uses the same terminal scores. The smallest measured margin is only 0.083 ms; this is not evidence of faster inference or statistically distinguishable training speed.
 
 For replay, use a separate workspace and archive pin `e51e5515e04e8196b3a4dcd3597c512d5b0f1487`, passing `--scalar` to each `build`, `fit` and `score` command above. The raw workspace is `/mnt/homes/zwingel/loup-f3r-v41/runs/{B0,S}-{42,43,44}/`. The `verify` stage recomputes the receipt from saved artifacts without running a trainer or predictor; it reproduced the original V40 result unchanged.
+
+## V42 site interaction before P14 compression
+
+[Pre-P14 receipt](screen_joint_pre_p14.json). **This 512-update calibration did not meet the accuracy gate.** P improved pooled general error, but rare and low errors increased. Every mask changed direction across seeds; all three conditional 95% intervals include zero. Neither energy nor stress consistently worsened on either head. This scratch-fit comparison is separate from tests of frozen features, numerical correctness and physical stability.
+
+P activates `--site-joint 1`, with both post-compression joint switches off. Pair each seed with its own V35 B0 built from the same pin. Keep the 2,048 TRAIN and 288 development frames, draws, schedule, terminal EMA and ordering above. Live and EMA prefixes (693,492 parameters) matched at initialization; the receipt hashes the 964 additional values separately and records only the four amplitudes, which changed from their common initialization. No V40 or V41 fits enter this comparison.
+
+|Mask (meV/Å)|Fresh B0|P|P−B0 [95% interval]|Δ 42 / 43 / 44|
+|---|---:|---:|---:|---:|
+|General OMat24|1049.38|1042.38|−7.01 [−23.37, +6.14]|−23.65 / +7.13 / −3.65|
+|Rare contact|2306.70|2314.78|+8.08 [−33.26, +39.86]|−16.75 / +17.20 / +24.74|
+|Low MatPES|188.19|194.31|+6.13 [−7.21, +17.97]|+13.50 / −2.01 / +8.09|
+
+Rare influence: removing Co₂F₁Nb₁ changes Δ to +20.46. Removing the largest squared-error contributor, Au₁B₁C₂Fe₁P₁ (19.8% B0, 20.5% P), changes it to −2.67, still short of −10. No omission enters the primary score. The independent same-binary seed42 B0 repeat shifted general/rare/low by −15.51/−15.18/+6.30. The general improvement is smaller than that observed single-run variation; one repetition cannot estimate its distribution. Fresh B0 minus the earlier curve B0 was +16.88/−6.13/−2.78 and −21.42/−27.04/+5.20 for seeds 42/43. P minus earlier R6 was −69.40/+114.56/−5.24 and −3.17/+58.24/+14.22. The historical differences cannot isolate a build effect.
+
+|Seed|B0 train / wall s|P train / wall s|P over B0 budget at 512|Δ general / rare / low, P384 vs B0 at 512|
+|---|---:|---:|---:|---:|
+|42|0.836676 / 2.014|0.867641 / 1.899|30.965 ms|+5.58 / +41.61 / −1.75|
+|43|0.838116 / 1.864|0.869698 / 1.907|31.582 ms|+25.88 / +68.69 / −11.90|
+|44|0.836470 / 1.864|0.867977 / 1.944|31.507 ms|+13.68 / +60.67 / −7.96|
+
+P used 1.037–1.038× B0 training time. All three overruns were shorter than one epoch. The last completed P checkpoint within budget therefore had only 384 updates and an unfinished cosine schedule. **This is not a speed-adjusted failure.** The prespecified shorter full-cycle sensitivity required positive, consistent fixed-update accuracy and a missed budget. The accuracy condition was not met; no extra schedules or larger fits were run.
+
+Replay with a separate workspace, archive pin `27631295837f4ecd09a4d9ff91a757e8063f4026` and `--pre-p14` for `build`, `fit` and `score`. Logs and checkpoint hashes: `/mnt/homes/zwingel/loup-f3r-v42/runs/{B0,P}-{42,43,44}/`, plus `B0-repeat-42/`. The same runner's read-only `verify` stage reproduced both original V40 and V41 receipts from their archived predictions.

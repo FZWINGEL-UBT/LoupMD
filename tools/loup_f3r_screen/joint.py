@@ -28,6 +28,9 @@ from screen import HEADS, digests, fields, run, save, sha256
 SEEDS = (42, 43, 44)
 DIRECTIONAL = ('B0', 'H')
 SCALAR = ('B0', 'S')
+PRE_P14 = ('B0', 'P')
+REPORT = {DIRECTIONAL:'screen_joint.json', SCALAR:'screen_joint_scalar.json',
+          PRE_P14:'screen_joint_pre_p14.json'}
 REPEAT = 'B0-repeat'
 BASE_PARAMS = 693492
 CURVE = 'cfee157acbb9d2a3bf6610cbfa3d719c5093917cd23fdec9a78a885baba04f69'
@@ -75,7 +78,7 @@ def recipe(root, curve, seed, arm, arms):
     # Replace only the executable and add the two audit/ablation controls.
     args = curve_fit.command(curve, curve.parent, seed, 'B0')
     args[0] = str(root/'native'/GATE/'bin'/TARGETS[0])
-    flag = '--scalar-joint' if arms == SCALAR else '--bond-joint'
+    flag = {DIRECTIONAL:'--bond-joint', SCALAR:'--scalar-joint', PRE_P14:'--site-joint'}[arms]
     return [*args, '--save-epochs', 'epoch-', flag, str(int(arm == arms[1]))]
 
 
@@ -88,21 +91,28 @@ def payload(path, version, size):
         require(struct.unpack('<i', f.read(4))[0] == size, 'Wrong parameter count')
     a = np.memmap(path, mode='r', dtype='<f8', offset=offset, shape=(2, size))
     require(np.isfinite(a).all(), 'Nonfinite fitted parameters')
-    return dict(shared=[hashlib.sha256(v[:BASE_PARAMS]).hexdigest() for v in a],
-                joint=a[:, BASE_PARAMS:].tolist())
+    # Compare both live and EMA prefixes byte-for-byte via digests. Preserve
+    # historical tiny payloads on replay; do not ship V42 parameter arrays.
+    shared = [hashlib.sha256(v[:BASE_PARAMS]).hexdigest() for v in a]
+    if version == 42:
+        return dict(shared=shared, joint=[hashlib.sha256(v[BASE_PARAMS:]).hexdigest() for v in a],
+                    amplitudes=a[:,BASE_PARAMS:BASE_PARAMS+4].tolist(), appended=size-BASE_PARAMS)
+    return dict(shared=shared, joint=a[:, BASE_PARAMS:].tolist())
 
 
 def audit(folder, arm, draws, arms):
     text = (folder/'train.log').read_text()
-    version, extra = {'H':(40,8), 'S':(41,12)}.get(arm,(35,0))
+    version, extra = {'H':(40,8), 'S':(41,12), 'P':(42,964)}.get(arm,(35,0))
     count = BASE_PARAMS + extra
     require(f'params={count} | train=2048 valid=288 test=0' in text and
             '[Mode] fresh training' in text and '[SOAP] centered projected variance' in text and
             '[Budget] pair_context=0 message_pass=0 epoch_samples=2048 updates=512' in text and
             '[Loss] force_sites=12 force_huber_RMS_eV_A=0' in text and '[Checkpoint] Saved final.loupf [OK]' in text
             and f'[S2] Bond joint={int(version == 40)}' in text, 'Different recipe, capacity or joint switch')
-    if arms == SCALAR:
+    if arms != DIRECTIONAL:
         require(f'[S2] Scalar joint={int(version == 41)}' in text, 'Wrong scalar switch')
+    if arms == PRE_P14:
+        require(f'[S1] Site joint={int(version == 42)}' in text, 'Wrong pre-compression switch')
     observed = fields(text, 'Draw')
     require([(int(r['epoch']),r['hash']) for r in observed] == list(enumerate(draws, 1)), 'Wrong draw')
     valid = curve_score.native_epochs(text,'B0',4)
@@ -124,6 +134,10 @@ def audit(folder, arm, draws, arms):
     require(sha256(folder/'final.loupf') == checkpoints[-1]['sha256'], 'Terminal EMA mismatch')
     if extra:
         require(final['joint'][1] != init['joint'][1], 'Joint EMA did not move')
+    if version == 42:
+        fresh = np.array([.2,-.2,.2,-.2],dtype=np.float32)
+        require(np.all(np.asarray(init['amplitudes']) == fresh), 'Wrong fresh site-joint amplitudes')
+        require(final['amplitudes'][1] != init['amplitudes'][1], 'Site-joint EMA amplitudes did not move')
     return dict(initial=valid[0], init_payload=init, final_payload=final, checkpoints=checkpoints)
 
 
@@ -284,8 +298,15 @@ def score(root,curve,build_info,arms,verify):
                                                s2_edges=904934,tail_edges=0),epochs=4),
                   fits=fits, repeat42=repeat, final_deltas=deltas,
                   reached=budgets, historical=overlap, checks=checks)
+    if arms == PRE_P14:
+        # A sub-epoch overrun is not a speed-adjusted accuracy decision. Keep
+        # exact costs alongside the observable (possibly truncated) boundary.
+        for seed, row in budgets.items():
+            row['seconds_minus_budget'] = fits[seed]['P']['checkpoints'][-1]['train_s'] - row['budget']
+        result['time_rule'] = ('Last epoch completed within the paired B0 training budget. A miss shorter '
+                               'than one epoch leaves different schedule phases, not a time-adjusted gate.')
     result[arms[1]+'_minus_B0'] = pooled
-    output = root/('screen_joint_scalar.json' if arms == SCALAR else 'screen_joint.json')
+    output = root/REPORT[arms]
     if verify:
         require(json.loads(json.dumps(result,allow_nan=False)) == load(output), 'Archived result differs')
         print('Reproduced original result:',sha256(output))
@@ -299,13 +320,16 @@ def score(root,curve,build_info,arms,verify):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('stage', choices=['build','fit','score','verify'])
-    cli.add_argument('--scalar',action='store_true',help='standalone V41 against its own fresh V35 controls')
+    variant = cli.add_mutually_exclusive_group()
+    variant.add_argument('--scalar',action='store_const',const=SCALAR,dest='arms',help='standalone scalar V41')
+    variant.add_argument('--pre-p14',action='store_const',const=PRE_P14,dest='arms',help='pre-compression V42')
+    cli.set_defaults(arms=DIRECTIONAL)
     cli.add_argument('root',type=Path)
     cli.add_argument('curve',type=Path, help='read-only historical curve workspace')
     cli.add_argument('pin',help='full native git commit SHA')
     args = cli.parse_args()
     root,curve = args.root.resolve(),args.curve.resolve()
-    arms = SCALAR if args.scalar else DIRECTIONAL
+    arms = args.arms
     require(sha256(curve/'screen_curve.json') == CURVE, 'Changed historical result')
     curve_fit.inputs(curve/'split')
     if args.stage == 'build':

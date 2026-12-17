@@ -1,0 +1,2031 @@
+{
+  "scope": "Reduced DEVELOPMENT only. No scaling, model selection or inference-speed claims.",
+  "execution": {
+    "build": "c0ed10fa8cc82199368c3ba9320869d4ea1587d3199ef7a76072b698f51829b7",
+    "gpu": "NVIDIA RTX 4000 Ada Generation, GPU-6c3f704c-020b-d319-0cca-c9648af56888, 595.99.02",
+    "host": "leto",
+    "order": [
+      [
+        42,
+        "B0"
+      ],
+      [
+        42,
+        "P"
+      ],
+      [
+        43,
+        "P"
+      ],
+      [
+        43,
+        "B0"
+      ],
+      [
+        44,
+        "B0"
+      ],
+      [
+        44,
+        "P"
+      ],
+      [
+        42,
+        "B0-repeat"
+      ]
+    ],
+    "split": "70b9a257d806b1f6f12c6903c3cd776c831e1c4e25a7261c7f9e18065b419cf5",
+    "curve": "cfee157acbb9d2a3bf6610cbfa3d719c5093917cd23fdec9a78a885baba04f69"
+  },
+  "build": {
+    "pin": "27631295837f4ecd09a4d9ff91a757e8063f4026",
+    "candidate": "P",
+    "archive": "25b5b04479563cd288c121c3a091921fe30d5c3a326fd7f32ec7bfb6c8344382",
+    "make": [
+      "make",
+      "-j2",
+      "-C",
+      "/mnt/homes/zwingel/loup-f3r-v42/native/tools/loup_f_gate1",
+      "ARCH=sm_89",
+      "bin/loup_f_train",
+      "bin/loup_f_forces"
+    ],
+    "build_log": "d3ab357995299243ef20af5c56537779723a5748bca31e2c9beb7669832a8e7c",
+    "binaries": {
+      "loup_f_train": "3e946d8aebd3634aa96934806bb8514fc8f1abf65e9fc41454c2ff0af6e736ef",
+      "loup_f_forces": "cea942036a739314fb93c5e6c3aaf4d8a232eea68c454aca5cd733b589b8623e"
+    },
+    "oracle": "e2b4ef040cdc9ccc66ab664b54a58def7987154838ae60f57baffd405f593c2f",
+    "draw": [
+      "/mnt/homes/zwingel/loup-f3r-curve/gym/src/train/f3r/build/f3r_train",
+      "--train-head",
+      "matpes=/mnt/homes/zwingel/loup-f3r-curve/split/train-matpes.xyz",
+      "--train-head",
+      "omat24=/mnt/homes/zwingel/loup-f3r-curve/split/train-omat24.xyz",
+      "--batch",
+      "16",
+      "--epochs",
+      "4",
+      "--epoch-samples",
+      "2048",
+      "--seed",
+      "44",
+      "--draw-seed",
+      "44",
+      "--draw-only"
+    ],
+    "draws": {
+      "42": [
+        "58a47dd7bdf2d969",
+        "ce22edeac05714b3",
+        "e70128bc1c00cfef",
+        "bd9118b8f2bf14f3"
+      ],
+      "43": [
+        "316e4fe4898a4bbb",
+        "2957364786bf1f63",
+        "1667f4fafd6f435b",
+        "03907f56ab3c6113"
+      ],
+      "44": [
+        "3302a8c0dedc21d9",
+        "88218f5c184a631b",
+        "033eb483b434fe09",
+        "5f3644cce23b969d"
+      ]
+    },
+    "script": "2ef35469cf04e440d10c9dbb66536363bbeab0ee14ceffbc0eba228ff407340f"
+  },
+  "split": {
+    "train-matpes.xyz": "215b2336b6db91611a1914e4a12e474084e41f62cba83828ad83cd1957c782fc",
+    "train-omat24.xyz": "cedb849edc14ed374e9ff10cbd4b6f13ec7b083a851892567043b9a3ea86cd4d",
+    "valid-matpes.xyz": "1f3b51aa6a084519d4250577b338d8f6aa4f8d2791152c7f403a6305b5018f4c",
+    "valid-omat24.xyz": "da6f5cb3027853db02dc15a65c02293e29af6697dfcd596f243f1886b9473fd9"
+  },
+  "commands": {
+    "B0": [
+      "/mnt/homes/zwingel/loup-f3r-v42/native/tools/loup_f_gate1/bin/loup_f_train",
+      "--train-head",
+      "matpes=/mnt/homes/zwingel/loup-f3r-curve/split/train-matpes.xyz",
+      "--train-head",
+      "omat24=/mnt/homes/zwingel/loup-f3r-curve/split/train-omat24.xyz",
+      "--valid-head",
+      "matpes=/mnt/homes/zwingel/loup-f3r-curve/split/valid-matpes.xyz",
+      "--valid-head",
+      "omat24=/mnt/homes/zwingel/loup-f3r-curve/split/valid-omat24.xyz",
+      "--batch",
+      "16",
+      "--epoch-samples",
+      "2048",
+      "--epochs",
+      "4",
+      "--head-weight",
+      "matpes=1",
+      "--head-weight",
+      "omat24=1",
+      "--s1-kind",
+      "3",
+      "--s1-regime",
+      "1",
+      "--p-dim",
+      "14",
+      "--sw-mode",
+      "2",
+      "--coll",
+      "0",
+      "--tail-k",
+      "0",
+      "--tail-rc",
+      "5.5",
+      "--basis-r2",
+      "1",
+      "--warp1",
+      "0",
+      "--warp2",
+      "0",
+      "--zbl",
+      "2",
+      "--rc1",
+      "5.2",
+      "--rc2",
+      "5.2",
+      "--shell-phase",
+      "4",
+      "--H1",
+      "64",
+      "--H-exp",
+      "16",
+      "--k2",
+      "6",
+      "--message-pass",
+      "0",
+      "--spline-knots",
+      "16",
+      "--site-rank",
+      "16",
+      "--refine",
+      "0",
+      "--eval-every",
+      "1",
+      "--skip-train-eval",
+      "--lr",
+      ".003",
+      "--lr-final",
+      ".0001",
+      "--ema",
+      "0.98",
+      "--wE",
+      "1",
+      "--wF",
+      "20",
+      "--wS",
+      "100",
+      "--seed",
+      "42",
+      "--soap-refresh",
+      "32",
+      "--pair-noise",
+      "0.1",
+      "--timing",
+      "--data-threads",
+      "8",
+      "--ordered",
+      "1",
+      "--chemical-mix",
+      "4",
+      "--tensor-rank",
+      "0",
+      "--soap-audit",
+      "--soap-center",
+      "--force-sites",
+      "12",
+      "--save-ckpt",
+      "final.loupf",
+      "--save-epochs",
+      "epoch-",
+      "--site-joint",
+      "0"
+    ],
+    "P": [
+      "/mnt/homes/zwingel/loup-f3r-v42/native/tools/loup_f_gate1/bin/loup_f_train",
+      "--train-head",
+      "matpes=/mnt/homes/zwingel/loup-f3r-curve/split/train-matpes.xyz",
+      "--train-head",
+      "omat24=/mnt/homes/zwingel/loup-f3r-curve/split/train-omat24.xyz",
+      "--valid-head",
+      "matpes=/mnt/homes/zwingel/loup-f3r-curve/split/valid-matpes.xyz",
+      "--valid-head",
+      "omat24=/mnt/homes/zwingel/loup-f3r-curve/split/valid-omat24.xyz",
+      "--batch",
+      "16",
+      "--epoch-samples",
+      "2048",
+      "--epochs",
+      "4",
+      "--head-weight",
+      "matpes=1",
+      "--head-weight",
+      "omat24=1",
+      "--s1-kind",
+      "3",
+      "--s1-regime",
+      "1",
+      "--p-dim",
+      "14",
+      "--sw-mode",
+      "2",
+      "--coll",
+      "0",
+      "--tail-k",
+      "0",
+      "--tail-rc",
+      "5.5",
+      "--basis-r2",
+      "1",
+      "--warp1",
+      "0",
+      "--warp2",
+      "0",
+      "--zbl",
+      "2",
+      "--rc1",
+      "5.2",
+      "--rc2",
+      "5.2",
+      "--shell-phase",
+      "4",
+      "--H1",
+      "64",
+      "--H-exp",
+      "16",
+      "--k2",
+      "6",
+      "--message-pass",
+      "0",
+      "--spline-knots",
+      "16",
+      "--site-rank",
+      "16",
+      "--refine",
+      "0",
+      "--eval-every",
+      "1",
+      "--skip-train-eval",
+      "--lr",
+      ".003",
+      "--lr-final",
+      ".0001",
+      "--ema",
+      "0.98",
+      "--wE",
+      "1",
+      "--wF",
+      "20",
+      "--wS",
+      "100",
+      "--seed",
+      "42",
+      "--soap-refresh",
+      "32",
+      "--pair-noise",
+      "0.1",
+      "--timing",
+      "--data-threads",
+      "8",
+      "--ordered",
+      "1",
+      "--chemical-mix",
+      "4",
+      "--tensor-rank",
+      "0",
+      "--soap-audit",
+      "--soap-center",
+      "--force-sites",
+      "12",
+      "--save-ckpt",
+      "final.loupf",
+      "--save-epochs",
+      "epoch-",
+      "--site-joint",
+      "1"
+    ]
+  },
+  "exposure": {
+    "per_epoch": {
+      "updates": 128,
+      "structures": 2048,
+      "atoms": 30124,
+      "s1_edges": 904934,
+      "s2_edges": 904934,
+      "tail_edges": 0
+    },
+    "epochs": 4
+  },
+  "fits": {
+    "42": {
+      "B0": {
+        "initial": {
+          "matpes": {
+            "E": 737.38,
+            "F": 504.03,
+            "S": 28.494
+          },
+          "omat24": {
+            "E": 554.53,
+            "F": 2131.57,
+            "S": 73.647
+          }
+        },
+        "init_payload": {
+          "shared": [
+            "bc5c155483f7ff6b426e020e6ce7e6254054c7f479325b0987ca6f57be5a3568",
+            "bc5c155483f7ff6b426e020e6ce7e6254054c7f479325b0987ca6f57be5a3568"
+          ],
+          "joint": [
+            [],
+            []
+          ]
+        },
+        "final_payload": {
+          "shared": [
+            "40f814b9a209de00bb800ab7620785ca899f7a04e8b94ffab3d865469fc3d697",
+            "bc72b3166d2faf48894c65475945b419559ae4953b4dde5378c978d07317a32c"
+          ],
+          "joint": [
+            [],
+            []
+          ]
+        },
+        "checkpoints": [
+          {
+            "step": 128,
+            "train_s": 0.222935,
+            "loss": 51.9304,
+            "full": {
+              "matpes": {
+                "E": 686.58,
+                "F": 194.5189442143773,
+                "S": 24.332,
+                "F_mae": 110.04729802120487
+              },
+              "omat24": {
+                "E": 581.65,
+                "F": 1672.8456278177985,
+                "S": 74.835,
+                "F_mae": 1020.2029757894954
+              }
+            },
+            "sha256": "e0bfadf585a76baecdb4db985aa5274c7c351b199e3c3ea15b7ea046b1ac2500",
+            "masks": {
+              "validation_low": {
+                "rmse": 182.6394617837156,
+                "mae": 101.72370164445898
+              },
+              "general": {
+                "rmse": 1357.2691352046982,
+                "mae": 833.1193323041776
+              },
+              "rare": {
+                "rmse": 2788.761859044024,
+                "mae": 1971.2623957633427
+              }
+            }
+          },
+          {
+            "step": 256,
+            "train_s": 0.431162,
+            "loss": 26.1725,
+            "full": {
+              "matpes": {
+                "E": 660.64,
+                "F": 147.8738580503729,
+                "S": 20.106,
+                "F_mae": 87.53754703878695
+              },
+              "omat24": {
+                "E": 605.08,
+                "F": 1514.320153291045,
+                "S": 73.177,
+                "F_mae": 916.1854952934339
+              }
+            },
+            "sha256": "3d9a22d2ce029c150d20af3f35e06308c251c7b9396663879c5831a999ca6a15",
+            "masks": {
+              "validation_low": {
+                "rmse": 136.76718410814675,
+                "mae": 80.23577820465721
+              },
+              "general": {
+                "rmse": 1190.0949511936074,
+                "mae": 728.4750909958963
+              },
+              "rare": {
+                "rmse": 2486.318899219981,
+                "mae": 1778.995091052751
+              }
+            }
+          },
+          {
+            "step": 384,
+            "train_s": 0.635226,
+            "loss": 15.5771,
+            "full": {
+              "matpes": {
+                "E": 635.42,
+                "F": 154.26571141175876,
+                "S": 19.55,
+                "F_mae": 90.73061222741015
+              },
+              "omat24": {
+                "E": 545.29,
+                "F": 1433.7370642706107,
+                "S": 72.578,
+                "F_mae": 857.030698184661
+              }
+            },
+            "sha256": "8a011fc50de97131f4765eb7eb44143d771a5ca4eaca2300813f7a5ea7966c22",
+            "masks": {
+              "validation_low": {
+                "rmse": 141.7026267873437,
+                "mae": 83.37094298754789
+              },
+              "general": {
+                "rmse": 1114.2096633533688,
+                "mae": 670.94665955672
+              },
+              "rare": {
+                "rmse": 2399.816962465196,
+                "mae": 1679.2833017627217
+              }
+            }
+          },
+          {
+            "step": 512,
+            "train_s": 0.836676,
+            "loss": 11.0183,
+            "full": {
+              "matpes": {
+                "E": 628.89,
+                "F": 165.2985649772455,
+                "S": 19.658,
+                "F_mae": 96.76044482755307
+              },
+              "omat24": {
+                "E": 535.6,
+                "F": 1406.0015606585669,
+                "S": 72.067,
+                "F_mae": 837.9397985378073
+              }
+            },
+            "sha256": "0c240418f39b86dfec019d587b45527836adf5e97f805045bb79964dbf2d7b8f",
+            "masks": {
+              "validation_low": {
+                "rmse": 153.7501583561886,
+                "mae": 89.44052020084794
+              },
+              "general": {
+                "rmse": 1092.9370093469588,
+                "mae": 653.8254857822019
+              },
+              "rare": {
+                "rmse": 2361.1750423894528,
+                "mae": 1648.5384767058622
+              }
+            }
+          }
+        ],
+        "wall_s": 2.014349792152643,
+        "final": "0c240418f39b86dfec019d587b45527836adf5e97f805045bb79964dbf2d7b8f",
+        "inference_s": 2.0517133022658527,
+        "train_log": "eba129b78cfd6c4e2edf57d4895af95c0b905d694223fc09e4565c05b032334b",
+        "fit_sha256": "95bc8b381136392cae622a35b2defce7b602564325e4ac6f5e3bb270bd34ffdd",
+        "prediction_sha256": "9c3235c2cf58c2c30a8e3eba2c7611484a8869a01ae717240790a638206b243a"
+      },
+      "P": {
+        "initial": {
+          "matpes": {
+            "E": 737.09,
+            "F": 503.13,
+            "S": 28.496
+          },
+          "omat24": {
+            "E": 554.59,
+            "F": 2131.95,
+            "S": 73.641
+          }
+        },
+        "init_payload": {
+          "shared": [
+            "bc5c155483f7ff6b426e020e6ce7e6254054c7f479325b0987ca6f57be5a3568",
+            "bc5c155483f7ff6b426e020e6ce7e6254054c7f479325b0987ca6f57be5a3568"
+          ],
+          "joint": [
+            "fb3664eb47dd323abad51fd74c8a1639a85826218e6f049cdcf8ac21d0b5cac1",
+            "fb3664eb47dd323abad51fd74c8a1639a85826218e6f049cdcf8ac21d0b5cac1"
+          ],
+          "amplitudes": [
+            [
+              0.20000000298023224,
+              -0.20000000298023224,
+              0.20000000298023224,
+              -0.20000000298023224
+            ],
+            [
+              0.20000000298023224,
+              -0.20000000298023224,
+              0.20000000298023224,
+              -0.20000000298023224
+            ]
+          ],
+          "appended": 964
+        },
+        "final_payload": {
+          "shared": [
+            "6c5932d28dd031af14e33bf7a63c43dd29994a4dafcb6069047436a5d245c082",
+            "e42e965f6f28c58a1d11b7d6530fd8ab005b47d16960632e6459c1166d1be598"
+          ],
+          "joint": [
+            "76fe7eb52ddecd917f8dd3510921bb8eb4a4c17461d2271d3641fff4c69fd63f",
+            "88e8e1cce5ce83af8b72cf8002c5ea9b3b78362db27f55bbfc9dff52f4798e73"
+          ],
+          "amplitudes": [
+            [
+              0.2215823233127594,
+              -0.1794031262397766,
+              0.18105579912662506,
+              -0.17170247435569763
+            ],
+            [
+              0.22002863883972168,
+              -0.17833782732486725,
+              0.1800294667482376,
+              -0.1711602658033371
+            ]
+          ],
+          "appended": 964
+        },
+        "checkpoints": [
+          {
+            "step": 128,
+            "train_s": 0.230378,
+            "loss": 52.2691,
+            "full": {
+              "matpes": {
+                "E": 688.56,
+                "F": 190.72915157982953,
+                "S": 23.624,
+                "F_mae": 108.90071346632372
+              },
+              "omat24": {
+                "E": 582.1,
+                "F": 1664.5084374070593,
+                "S": 74.787,
+                "F_mae": 1012.6226003146805
+              }
+            },
+            "sha256": "eb31564837629edafd8cb82e5919e599d8feba0c36cf3271820f370077d966d3",
+            "masks": {
+              "validation_low": {
+                "rmse": 181.61661284199886,
+                "mae": 101.61174801874948
+              },
+              "general": {
+                "rmse": 1343.6839905059617,
+                "mae": 825.0104860403328
+              },
+              "rare": {
+                "rmse": 2782.0764450838165,
+                "mae": 1973.0947620120016
+              }
+            }
+          },
+          {
+            "step": 256,
+            "train_s": 0.44619,
+            "loss": 26.6646,
+            "full": {
+              "matpes": {
+                "E": 667.88,
+                "F": 154.7307743974127,
+                "S": 18.291,
+                "F_mae": 90.58579176789128
+              },
+              "omat24": {
+                "E": 597.23,
+                "F": 1515.874383457649,
+                "S": 72.439,
+                "F_mae": 917.1812691181382
+              }
+            },
+            "sha256": "1e4f0ec6578bc488230e6fd2b7f003dfd01fc887e29bc85996da7b5248365934",
+            "masks": {
+              "validation_low": {
+                "rmse": 142.67209284561176,
+                "mae": 82.83227990602276
+              },
+              "general": {
+                "rmse": 1186.5939664558641,
+                "mae": 727.3973522004867
+              },
+              "rare": {
+                "rmse": 2488.950982411024,
+                "mae": 1790.9664904073459
+              }
+            }
+          },
+          {
+            "step": 384,
+            "train_s": 0.658503,
+            "loss": 15.5862,
+            "full": {
+              "matpes": {
+                "E": 642.29,
+                "F": 165.13281107792372,
+                "S": 17.481,
+                "F_mae": 93.85934457663036
+              },
+              "omat24": {
+                "E": 543.63,
+                "F": 1428.1905294695289,
+                "S": 71.711,
+                "F_mae": 857.9212759155834
+              }
+            },
+            "sha256": "20265c812c641be512abeff0830b9de9e087e607b2caf5a22a79cc8828060a39",
+            "masks": {
+              "validation_low": {
+                "rmse": 152.0044580500494,
+                "mae": 85.61046966963222
+              },
+              "general": {
+                "rmse": 1098.5215482106912,
+                "mae": 670.7918794089298
+              },
+              "rare": {
+                "rmse": 2402.787369055629,
+                "mae": 1689.8841037717712
+              }
+            }
+          },
+          {
+            "step": 512,
+            "train_s": 0.867641,
+            "loss": 11.1669,
+            "full": {
+              "matpes": {
+                "E": 637.91,
+                "F": 178.35495641761236,
+                "S": 17.847,
+                "F_mae": 99.02414949768253
+              },
+              "omat24": {
+                "E": 535.59,
+                "F": 1397.0038713695653,
+                "S": 71.365,
+                "F_mae": 836.1490036196525
+              }
+            },
+            "sha256": "9d531049e277b560b4ab6e43bb1084758145c71ecdd40a31ad75bf459666f8c5",
+            "masks": {
+              "validation_low": {
+                "rmse": 167.25296797740867,
+                "mae": 90.97179604668125
+              },
+              "general": {
+                "rmse": 1069.2829162953474,
+                "mae": 650.4445199516372
+              },
+              "rare": {
+                "rmse": 2344.426245803386,
+                "mae": 1647.8481856504432
+              }
+            }
+          }
+        ],
+        "wall_s": 1.8994631613604724,
+        "final": "9d531049e277b560b4ab6e43bb1084758145c71ecdd40a31ad75bf459666f8c5",
+        "inference_s": 2.030439142137766,
+        "train_log": "eff4e43f459d32ff1c1cd53d989ddd814b7370d05961fc3537078ccf740b7841",
+        "fit_sha256": "64ff3c453af47f8053183ebba1c3f925ccbffb0cddec3f0ab59a4cde94351d93",
+        "prediction_sha256": "2fa1438cc55ec993bf2719617500873cd54d81f22f09fb9a1e1508e0915eb08f"
+      }
+    },
+    "43": {
+      "B0": {
+        "initial": {
+          "matpes": {
+            "E": 699.42,
+            "F": 295.81,
+            "S": 19.887
+          },
+          "omat24": {
+            "E": 554.79,
+            "F": 2140.9,
+            "S": 73.414
+          }
+        },
+        "init_payload": {
+          "shared": [
+            "dcc16311524fcee8b41abdb8001417e01b31ddda8cf3b2d6cce823cec282cc2a",
+            "dcc16311524fcee8b41abdb8001417e01b31ddda8cf3b2d6cce823cec282cc2a"
+          ],
+          "joint": [
+            [],
+            []
+          ]
+        },
+        "final_payload": {
+          "shared": [
+            "8ae2704624ec6a5f43f21ae1e3bc121b79b594790073cb4129a8ad6cecece24b",
+            "247ff3886b8f4569d6a6f2bcafea42a7d5fa72908ff7aaef2fe4e08e0ad64971"
+          ],
+          "joint": [
+            [],
+            []
+          ]
+        },
+        "checkpoints": [
+          {
+            "step": 128,
+            "train_s": 0.223369,
+            "loss": 51.911,
+            "full": {
+              "matpes": {
+                "E": 636.56,
+                "F": 203.46735935130752,
+                "S": 21.151,
+                "F_mae": 108.11806303387057
+              },
+              "omat24": {
+                "E": 613.76,
+                "F": 1698.520011288528,
+                "S": 73.701,
+                "F_mae": 1024.9639134980296
+              }
+            },
+            "sha256": "05b441523e3da7205e9d3a467939700a0e83ce4cf4258ddf9ed4ac7bb6862e83",
+            "masks": {
+              "validation_low": {
+                "rmse": 181.11205116426638,
+                "mae": 97.91053939334012
+              },
+              "general": {
+                "rmse": 1309.4450814487745,
+                "mae": 803.7275780542892
+              },
+              "rare": {
+                "rmse": 2874.475320124729,
+                "mae": 2008.2845857118557
+              }
+            }
+          },
+          {
+            "step": 256,
+            "train_s": 0.431706,
+            "loss": 29.8139,
+            "full": {
+              "matpes": {
+                "E": 632.54,
+                "F": 174.75053961851626,
+                "S": 19.749,
+                "F_mae": 94.75301894441598
+              },
+              "omat24": {
+                "E": 600.41,
+                "F": 1485.2124827723471,
+                "S": 72.813,
+                "F_mae": 898.1013705337992
+              }
+            },
+            "sha256": "1d51c7f92b78a9e34dc7e3dca94a125ce64f1f0951d1ee33b00f72a91991037c",
+            "masks": {
+              "validation_low": {
+                "rmse": 154.96170609009127,
+                "mae": 84.99547726692923
+              },
+              "general": {
+                "rmse": 1132.1331035178623,
+                "mae": 697.1850776204388
+              },
+              "rare": {
+                "rmse": 2499.0732510466682,
+                "mae": 1759.5468467616818
+              }
+            }
+          },
+          {
+            "step": 384,
+            "train_s": 0.636178,
+            "loss": 17.0859,
+            "full": {
+              "matpes": {
+                "E": 634.46,
+                "F": 194.68606805573356,
+                "S": 19.898,
+                "F_mae": 104.1549529547557
+              },
+              "omat24": {
+                "E": 560.02,
+                "F": 1415.7381068241734,
+                "S": 73.041,
+                "F_mae": 849.9968918665728
+              }
+            },
+            "sha256": "742487bc5e347f31859618c3cfbb565861256997a154d4a945bc6a40453eee01",
+            "masks": {
+              "validation_low": {
+                "rmse": 179.84942216731307,
+                "mae": 94.9100680466993
+              },
+              "general": {
+                "rmse": 1044.5937585447937,
+                "mae": 649.2345007741626
+              },
+              "rare": {
+                "rmse": 2396.7089111674604,
+                "mae": 1681.8793394691788
+              }
+            }
+          },
+          {
+            "step": 512,
+            "train_s": 0.838116,
+            "loss": 11.5392,
+            "full": {
+              "matpes": {
+                "E": 630.37,
+                "F": 207.15723429411287,
+                "S": 19.246,
+                "F_mae": 107.61864196429102
+              },
+              "omat24": {
+                "E": 546.56,
+                "F": 1389.2593949850389,
+                "S": 72.527,
+                "F_mae": 832.8482985918179
+              }
+            },
+            "sha256": "2377abb76e3ed40ff2b6b41263026763129bbff29eb68695120683ab4c5fcbec",
+            "masks": {
+              "validation_low": {
+                "rmse": 195.14774529483253,
+                "mae": 98.93240281341333
+              },
+              "general": {
+                "rmse": 1025.178769583501,
+                "mae": 633.1525728275961
+              },
+              "rare": {
+                "rmse": 2352.6057806201147,
+                "mae": 1652.9715195929377
+              }
+            }
+          }
+        ],
+        "wall_s": 1.864202359225601,
+        "final": "2377abb76e3ed40ff2b6b41263026763129bbff29eb68695120683ab4c5fcbec",
+        "inference_s": 2.0358079560101032,
+        "train_log": "a734e66ada4a23c951a3a85bd1017ac51a44cf1cda3c9b15f0442b5dbb63cd4c",
+        "fit_sha256": "b544fe554facadb526715ae21105810e385ec334d3e7c93fe53e9028ca22f050",
+        "prediction_sha256": "b72b1c68809375d02f901caff9f89808c30585348d1f14d6493e61e9b000598a"
+      },
+      "P": {
+        "initial": {
+          "matpes": {
+            "E": 699.64,
+            "F": 296.59,
+            "S": 19.956
+          },
+          "omat24": {
+            "E": 555.05,
+            "F": 2141.36,
+            "S": 73.406
+          }
+        },
+        "init_payload": {
+          "shared": [
+            "dcc16311524fcee8b41abdb8001417e01b31ddda8cf3b2d6cce823cec282cc2a",
+            "dcc16311524fcee8b41abdb8001417e01b31ddda8cf3b2d6cce823cec282cc2a"
+          ],
+          "joint": [
+            "b5b009621096aabb2cec4801d622690ad8b4bf269cbd8f598fb959515437bb96",
+            "b5b009621096aabb2cec4801d622690ad8b4bf269cbd8f598fb959515437bb96"
+          ],
+          "amplitudes": [
+            [
+              0.20000000298023224,
+              -0.20000000298023224,
+              0.20000000298023224,
+              -0.20000000298023224
+            ],
+            [
+              0.20000000298023224,
+              -0.20000000298023224,
+              0.20000000298023224,
+              -0.20000000298023224
+            ]
+          ],
+          "appended": 964
+        },
+        "final_payload": {
+          "shared": [
+            "e5e25d631ebf71ec922427d3eef3501b95d856bea3b71a11ed8fda877f1c8e81",
+            "724a08f7efec69d3e3e07cdafe25a4ffabc9344cda1b1294cedfa80b358a8fac"
+          ],
+          "joint": [
+            "15e1882a847941144d1358f8b82191ef3fd96c30dea0fa9e83eec931d8d2a724",
+            "917341ac353bacca156cb03423342dccc3e8770dbda92962cae2335026ecd999"
+          ],
+          "amplitudes": [
+            [
+              0.21812348067760468,
+              -0.1561962068080902,
+              0.14247243106365204,
+              -0.15087634325027466
+            ],
+            [
+              0.2172563225030899,
+              -0.15631698071956635,
+              0.14190828800201416,
+              -0.15050651133060455
+            ]
+          ],
+          "appended": 964
+        },
+        "checkpoints": [
+          {
+            "step": 128,
+            "train_s": 0.230712,
+            "loss": 51.9314,
+            "full": {
+              "matpes": {
+                "E": 642.26,
+                "F": 238.54215124521357,
+                "S": 22.293,
+                "F_mae": 115.74558636861252
+              },
+              "omat24": {
+                "E": 623.24,
+                "F": 1709.954346140735,
+                "S": 73.937,
+                "F_mae": 1033.4331982691237
+              }
+            },
+            "sha256": "951dad6d0f74520ac416103785ba2dd63a03c992cf687ea73f073ab6799902bb",
+            "masks": {
+              "validation_low": {
+                "rmse": 207.8728786153444,
+                "mae": 104.44448349976132
+              },
+              "general": {
+                "rmse": 1326.8555260142273,
+                "mae": 817.2244504065535
+              },
+              "rare": {
+                "rmse": 2862.0748459977726,
+                "mae": 1992.2792186618067
+              }
+            }
+          },
+          {
+            "step": 256,
+            "train_s": 0.44718,
+            "loss": 29.3861,
+            "full": {
+              "matpes": {
+                "E": 635.65,
+                "F": 180.4055424087801,
+                "S": 21.856,
+                "F_mae": 98.64833494835557
+              },
+              "omat24": {
+                "E": 617.85,
+                "F": 1486.9587216821185,
+                "S": 73.065,
+                "F_mae": 899.5554730001932
+              }
+            },
+            "sha256": "842bacfc52610b6c3bb92262fba8b66fe17307b249be7380ec2b7e7178c9b7d1",
+            "masks": {
+              "validation_low": {
+                "rmse": 159.98514453734347,
+                "mae": 88.86493251048547
+              },
+              "general": {
+                "rmse": 1135.5478290862743,
+                "mae": 701.3713866185126
+              },
+              "rare": {
+                "rmse": 2489.6659559114582,
+                "mae": 1763.4463066643902
+              }
+            }
+          },
+          {
+            "step": 384,
+            "train_s": 0.659636,
+            "loss": 17.607,
+            "full": {
+              "matpes": {
+                "E": 638.81,
+                "F": 196.40990203033797,
+                "S": 20.449,
+                "F_mae": 106.15182910113944
+              },
+              "omat24": {
+                "E": 568.83,
+                "F": 1427.7237000222817,
+                "S": 73.217,
+                "F_mae": 856.9270388663629
+              }
+            },
+            "sha256": "f67447c1ac5694966bcaebf6d724fd5eed484d60fbdd023100ddbdf36f95911c",
+            "masks": {
+              "validation_low": {
+                "rmse": 183.24344037249082,
+                "mae": 97.22232304266961
+              },
+              "general": {
+                "rmse": 1051.0613741235734,
+                "mae": 655.3682337062876
+              },
+              "rare": {
+                "rmse": 2421.29267218277,
+                "mae": 1702.034714139077
+              }
+            }
+          },
+          {
+            "step": 512,
+            "train_s": 0.869698,
+            "loss": 11.7808,
+            "full": {
+              "matpes": {
+                "E": 635.55,
+                "F": 203.48618658451895,
+                "S": 19.887,
+                "F_mae": 107.79941149769778
+              },
+              "omat24": {
+                "E": 554.14,
+                "F": 1401.205336611867,
+                "S": 72.59,
+                "F_mae": 838.3268222837122
+              }
+            },
+            "sha256": "eaf700b25fa2cb649eaf0e16769b7148474b098995f20a0dbe13a004bb7d309e",
+            "masks": {
+              "validation_low": {
+                "rmse": 193.14068864329127,
+                "mae": 99.81305366551551
+              },
+              "general": {
+                "rmse": 1032.3105648905587,
+                "mae": 639.8888516376214
+              },
+              "rare": {
+                "rmse": 2369.810616172876,
+                "mae": 1659.8417290685704
+              }
+            }
+          }
+        ],
+        "wall_s": 1.9069369756616652,
+        "final": "eaf700b25fa2cb649eaf0e16769b7148474b098995f20a0dbe13a004bb7d309e",
+        "inference_s": 2.0255406787618995,
+        "train_log": "4ed508cc74f43ca8cc060ed093543ef628321b272e6efee380df9318713fc2de",
+        "fit_sha256": "f791adca90e0aeebb287f8adfc1765c92414a4d92bc50a293ac508be619e4d08",
+        "prediction_sha256": "40b71961c4cc99f06304795eb189f78c23dc6b5d1d22d5f05d28210c5c43c9d5"
+      }
+    },
+    "44": {
+      "B0": {
+        "initial": {
+          "matpes": {
+            "E": 672.48,
+            "F": 259.23,
+            "S": 23.562
+          },
+          "omat24": {
+            "E": 544.76,
+            "F": 2133.38,
+            "S": 73.883
+          }
+        },
+        "init_payload": {
+          "shared": [
+            "5124c80ace17f8e30a5ba2e1190a69a746e0fc30b7f7a94599f7839cc9185076",
+            "5124c80ace17f8e30a5ba2e1190a69a746e0fc30b7f7a94599f7839cc9185076"
+          ],
+          "joint": [
+            [],
+            []
+          ]
+        },
+        "final_payload": {
+          "shared": [
+            "eee9619ef8379f0b40aea8d5cbbe3d6627f7b1a9d2227d7db4d5c8aa96710a32",
+            "f5abe7b021963da1994fec907f7ca1ebf3b60d072128e9908487de92d6d71e78"
+          ],
+          "joint": [
+            [],
+            []
+          ]
+        },
+        "checkpoints": [
+          {
+            "step": 128,
+            "train_s": 0.22205,
+            "loss": 49.8489,
+            "full": {
+              "matpes": {
+                "E": 661.99,
+                "F": 164.04335836379946,
+                "S": 16.84,
+                "F_mae": 93.99102919829157
+              },
+              "omat24": {
+                "E": 563.75,
+                "F": 1634.835177628328,
+                "S": 70.992,
+                "F_mae": 996.1307720309284
+              }
+            },
+            "sha256": "7e57823808a571c840dd340223c69d19a28b808a045e8e8de7458b81494e3a99",
+            "masks": {
+              "validation_low": {
+                "rmse": 149.36251812413948,
+                "mae": 84.67597019086661
+              },
+              "general": {
+                "rmse": 1363.6356737831427,
+                "mae": 815.8046179817627
+              },
+              "rare": {
+                "rmse": 2642.215039024312,
+                "mae": 1902.6438933718669
+              }
+            }
+          },
+          {
+            "step": 256,
+            "train_s": 0.430051,
+            "loss": 23.5731,
+            "full": {
+              "matpes": {
+                "E": 669.86,
+                "F": 184.6313670319918,
+                "S": 18.156,
+                "F_mae": 104.20859285012823
+              },
+              "omat24": {
+                "E": 512.94,
+                "F": 1425.3111461388307,
+                "S": 69.964,
+                "F_mae": 876.7494673305475
+              }
+            },
+            "sha256": "67012721d3671e4718ad54620e655138f4cc9d34d2515503de25384a60b376dd",
+            "masks": {
+              "validation_low": {
+                "rmse": 171.11267200479716,
+                "mae": 94.76842039896708
+              },
+              "general": {
+                "rmse": 1099.3416707690146,
+                "mae": 690.5310099030005
+              },
+              "rare": {
+                "rmse": 2360.567343470017,
+                "mae": 1721.7419454279836
+              }
+            }
+          },
+          {
+            "step": 384,
+            "train_s": 0.634397,
+            "loss": 14.4435,
+            "full": {
+              "matpes": {
+                "E": 662.35,
+                "F": 194.52949350037764,
+                "S": 17.958,
+                "F_mae": 106.24985997547701
+              },
+              "omat24": {
+                "E": 486.08,
+                "F": 1350.020367879514,
+                "S": 68.872,
+                "F_mae": 822.2606187697165
+              }
+            },
+            "sha256": "f18fe63e0fda0a3babbb87faa2d6e9e0ad0911191eab7a645fec940046bd2b22",
+            "masks": {
+              "validation_low": {
+                "rmse": 181.36795155968733,
+                "mae": 96.99665162193439
+              },
+              "general": {
+                "rmse": 1042.0314312770624,
+                "mae": 637.3743724547934
+              },
+              "rare": {
+                "rmse": 2230.7837586059304,
+                "mae": 1628.8064394507157
+              }
+            }
+          },
+          {
+            "step": 512,
+            "train_s": 0.83647,
+            "loss": 9.7148,
+            "full": {
+              "matpes": {
+                "E": 664.77,
+                "F": 219.9335048033643,
+                "S": 18.442,
+                "F_mae": 113.56177286479692
+              },
+              "omat24": {
+                "E": 477.26,
+                "F": 1333.0082516849984,
+                "S": 68.597,
+                "F_mae": 800.868151715912
+              }
+            },
+            "sha256": "b39e4548b690cfa8596a6773f5a68e8c8b1596c3fca8c6018fa625322740cc22",
+            "masks": {
+              "validation_low": {
+                "rmse": 210.99548949715862,
+                "mae": 105.49744901625822
+              },
+              "general": {
+                "rmse": 1028.645626499735,
+                "mae": 619.0291768732034
+              },
+              "rare": {
+                "rmse": 2202.869355859119,
+                "mae": 1593.6455865884368
+              }
+            }
+          }
+        ],
+        "wall_s": 1.8642135388217866,
+        "final": "b39e4548b690cfa8596a6773f5a68e8c8b1596c3fca8c6018fa625322740cc22",
+        "inference_s": 2.0280946800485253,
+        "train_log": "cceffb4a82d64c46148215a10c630b1b448be1ad6cc9f774a6a9c506f9d5943e",
+        "fit_sha256": "7cd37e30d9827a0be961f3cc18a4fcc4e014abdd7229347d402cc7c167f71fc2",
+        "prediction_sha256": "1dd46f926ca92881ec520692d7c71e133c914e552eb65ba1b1df739edd5ba872"
+      },
+      "P": {
+        "initial": {
+          "matpes": {
+            "E": 672.41,
+            "F": 259.18,
+            "S": 23.526
+          },
+          "omat24": {
+            "E": 544.73,
+            "F": 2133.4,
+            "S": 73.885
+          }
+        },
+        "init_payload": {
+          "shared": [
+            "5124c80ace17f8e30a5ba2e1190a69a746e0fc30b7f7a94599f7839cc9185076",
+            "5124c80ace17f8e30a5ba2e1190a69a746e0fc30b7f7a94599f7839cc9185076"
+          ],
+          "joint": [
+            "5bc2b0a8b8d8a47aa2fcd2b52a3b056d00136221b055b0b03522cb2fe7d631d8",
+            "5bc2b0a8b8d8a47aa2fcd2b52a3b056d00136221b055b0b03522cb2fe7d631d8"
+          ],
+          "amplitudes": [
+            [
+              0.20000000298023224,
+              -0.20000000298023224,
+              0.20000000298023224,
+              -0.20000000298023224
+            ],
+            [
+              0.20000000298023224,
+              -0.20000000298023224,
+              0.20000000298023224,
+              -0.20000000298023224
+            ]
+          ],
+          "appended": 964
+        },
+        "final_payload": {
+          "shared": [
+            "9a0f4b4578b870db6e128b5811c4159ad765c5d849c07a95eb53e92aafadf123",
+            "c28e21e46f8be73afde7bdb6d4b2c5227d010f827cd583c4a0a58c84beffdd13"
+          ],
+          "joint": [
+            "0711fb4ba2e6d59cbcce42f6afe4e175f62ef6aaf50592cb6c95e369ea980292",
+            "57c9c2c6a28c39f87e191e6201fe5ac7f7ef17915f43f2220fcf7b3cf3750a12"
+          ],
+          "amplitudes": [
+            [
+              0.21724340319633484,
+              -0.1766538769006729,
+              0.19364412128925323,
+              -0.20922745764255524
+            ],
+            [
+              0.21628308296203613,
+              -0.17719483375549316,
+              0.19298160076141357,
+              -0.20754589140415192
+            ]
+          ],
+          "appended": 964
+        },
+        "checkpoints": [
+          {
+            "step": 128,
+            "train_s": 0.229434,
+            "loss": 50.0635,
+            "full": {
+              "matpes": {
+                "E": 675.6,
+                "F": 167.01112525622838,
+                "S": 17.746,
+                "F_mae": 97.02576462905668
+              },
+              "omat24": {
+                "E": 558.65,
+                "F": 1581.7005518424198,
+                "S": 70.881,
+                "F_mae": 984.4267442123104
+              }
+            },
+            "sha256": "ff0ed5456b64db9e9a09006b778f40d628b64338cba422fb4c3eae9e8cd14527",
+            "masks": {
+              "validation_low": {
+                "rmse": 153.36988342863992,
+                "mae": 87.94498454403548
+              },
+              "general": {
+                "rmse": 1284.1357854616633,
+                "mae": 805.0775048029654
+              },
+              "rare": {
+                "rmse": 2659.5620188814914,
+                "mae": 1916.2348536460977
+              }
+            }
+          },
+          {
+            "step": 256,
+            "train_s": 0.445395,
+            "loss": 23.6977,
+            "full": {
+              "matpes": {
+                "E": 652.01,
+                "F": 197.82454568618502,
+                "S": 17.508,
+                "F_mae": 107.23615215348674
+              },
+              "omat24": {
+                "E": 506.62,
+                "F": 1420.5888575301813,
+                "S": 70.287,
+                "F_mae": 871.5996938222701
+              }
+            },
+            "sha256": "8f0d1f9f680c359063f068eafedd87051cc9909a672a516f35f5cb438c81e54a",
+            "masks": {
+              "validation_low": {
+                "rmse": 189.1405697336295,
+                "mae": 99.0731351080764
+              },
+              "general": {
+                "rmse": 1114.808915750197,
+                "mae": 692.4373323439429
+              },
+              "rare": {
+                "rmse": 2355.9383216332476,
+                "mae": 1714.8596007211654
+              }
+            }
+          },
+          {
+            "step": 384,
+            "train_s": 0.657875,
+            "loss": 15.5075,
+            "full": {
+              "matpes": {
+                "E": 652.13,
+                "F": 211.55794833310688,
+                "S": 18.246,
+                "F_mae": 110.80551106315289
+              },
+              "omat24": {
+                "E": 483.68,
+                "F": 1362.4358358063191,
+                "S": 69.625,
+                "F_mae": 824.3937079346385
+              }
+            },
+            "sha256": "d9707a7b83e1349d714aaea439996c610d910ace7841fa7335e8a9f8e97a0bfb",
+            "masks": {
+              "validation_low": {
+                "rmse": 203.03319999555168,
+                "mae": 102.60051537498578
+              },
+              "general": {
+                "rmse": 1042.3304252563364,
+                "mae": 639.7283024183832
+              },
+              "rare": {
+                "rmse": 2263.543457488946,
+                "mae": 1635.3963899885475
+              }
+            }
+          },
+          {
+            "step": 512,
+            "train_s": 0.867977,
+            "loss": 9.9005,
+            "full": {
+              "matpes": {
+                "E": 654.99,
+                "F": 225.6283696096139,
+                "S": 19.137,
+                "F_mae": 116.62802696194447
+              },
+              "omat24": {
+                "E": 473.73,
+                "F": 1339.187432323808,
+                "S": 69.254,
+                "F_mae": 802.1198903607914
+              }
+            },
+            "sha256": "9258cfe1b28797393cdfb75d8a45d1272127daa3116cafe0c96b6f12e4f94531",
+            "masks": {
+              "validation_low": {
+                "rmse": 219.08392677840968,
+                "mae": 108.97902821101482
+              },
+              "general": {
+                "rmse": 1024.9977999011783,
+                "mae": 618.6143968651996
+              },
+              "rare": {
+                "rmse": 2227.613452939828,
+                "mae": 1594.549179528241
+              }
+            }
+          }
+        ],
+        "wall_s": 1.944234849885106,
+        "final": "9258cfe1b28797393cdfb75d8a45d1272127daa3116cafe0c96b6f12e4f94531",
+        "inference_s": 2.063927927054465,
+        "train_log": "45741065bdb47674b32b55bcd089b6645d0a567c013a110ee4c4fabd312632dc",
+        "fit_sha256": "e08f12380bf2f13162e8d3ce7d5fc5278ebb6db16fb2a2129c79eed227cc5045",
+        "prediction_sha256": "4b1b4baf668c0777ede3d65801825c2c916a1cde7f60ca5473ee7f8ebfa1ef42"
+      }
+    }
+  },
+  "repeat42": {
+    "initial": {
+      "matpes": {
+        "E": 737.38,
+        "F": 504.03,
+        "S": 28.494
+      },
+      "omat24": {
+        "E": 554.53,
+        "F": 2131.57,
+        "S": 73.647
+      }
+    },
+    "init_payload": {
+      "shared": [
+        "bc5c155483f7ff6b426e020e6ce7e6254054c7f479325b0987ca6f57be5a3568",
+        "bc5c155483f7ff6b426e020e6ce7e6254054c7f479325b0987ca6f57be5a3568"
+      ],
+      "joint": [
+        [],
+        []
+      ]
+    },
+    "final_payload": {
+      "shared": [
+        "97b4dbf41ab4725c0b96183670c3a72e3e669d8b2c0ba8d133b995af806b33db",
+        "47f510a32377da913f42ce64d0d683051c24a312adcfcafba9f908c0627aa5ad"
+      ],
+      "joint": [
+        [],
+        []
+      ]
+    },
+    "checkpoints": [
+      {
+        "step": 128,
+        "train_s": 0.22261,
+        "loss": 51.9173,
+        "full": {
+          "matpes": {
+            "E": 685.28,
+            "F": 188.49887347176514,
+            "S": 24.643,
+            "F_mae": 108.92307393852089
+          },
+          "omat24": {
+            "E": 582.13,
+            "F": 1667.1228851649946,
+            "S": 74.808,
+            "F_mae": 1015.1898082989251
+          }
+        },
+        "sha256": "cc06aeeae621027ff764964bad3793e0ea876bd9ef779fcf2257a95a9826db1a",
+        "masks": {
+          "validation_low": {
+            "rmse": 177.8280151632654,
+            "mae": 101.37580359152142
+          },
+          "general": {
+            "rmse": 1365.1039455419523,
+            "mae": 831.7146282670228
+          },
+          "rare": {
+            "rmse": 2753.1354233750403,
+            "mae": 1962.8433036346694
+          }
+        }
+      },
+      {
+        "step": 256,
+        "train_s": 0.430611,
+        "loss": 25.9527,
+        "full": {
+          "matpes": {
+            "E": 650.13,
+            "F": 154.79177372900793,
+            "S": 19.431,
+            "F_mae": 91.11212966801915
+          },
+          "omat24": {
+            "E": 585.65,
+            "F": 1506.460939079738,
+            "S": 72.869,
+            "F_mae": 909.734957726688
+          }
+        },
+        "sha256": "b6cd903235c729f3a8d706b0e58ffd6fc995b848dcffda27f799f6c48e2a6798",
+        "masks": {
+          "validation_low": {
+            "rmse": 143.47875421513876,
+            "mae": 83.79035929323749
+          },
+          "general": {
+            "rmse": 1174.8415966601633,
+            "mae": 717.4148920213563
+          },
+          "rare": {
+            "rmse": 2495.5303465019406,
+            "mae": 1791.6118010596292
+          }
+        }
+      },
+      {
+        "step": 384,
+        "train_s": 0.634647,
+        "loss": 15.3849,
+        "full": {
+          "matpes": {
+            "E": 641.49,
+            "F": 156.18296021364543,
+            "S": 17.852,
+            "F_mae": 92.43309431302275
+          },
+          "omat24": {
+            "E": 536.32,
+            "F": 1424.4095079481976,
+            "S": 72.185,
+            "F_mae": 849.0747126357747
+          }
+        },
+        "sha256": "74df0b035e2f66b5741bdc7cdd126aedc63f4e801014f3c1296cd89a0529c371",
+        "masks": {
+          "validation_low": {
+            "rmse": 144.25519898012075,
+            "mae": 84.7225473750264
+          },
+          "general": {
+            "rmse": 1098.5678667014047,
+            "mae": 661.2595310306407
+          },
+          "rare": {
+            "rmse": 2389.7865059529463,
+            "mae": 1671.6134385779533
+          }
+        }
+      },
+      {
+        "step": 512,
+        "train_s": 0.836379,
+        "loss": 11.0087,
+        "full": {
+          "matpes": {
+            "E": 633.47,
+            "F": 172.22763384454916,
+            "S": 18.852,
+            "F_mae": 100.24037721011935
+          },
+          "omat24": {
+            "E": 524.3,
+            "F": 1396.2462277665727,
+            "S": 71.753,
+            "F_mae": 829.8261212888494
+          }
+        },
+        "sha256": "0e86f04efc6214b82ff9ba36c8aa5a593034d57fe2a15121cb5941092950894b",
+        "masks": {
+          "validation_low": {
+            "rmse": 160.04570452341272,
+            "mae": 91.94538269235997
+          },
+          "general": {
+            "rmse": 1077.426096858021,
+            "mae": 644.8925620338024
+          },
+          "rare": {
+            "rmse": 2345.9915202351353,
+            "mae": 1635.0501119211858
+          }
+        }
+      }
+    ],
+    "wall_s": 1.868225292302668,
+    "final": "0e86f04efc6214b82ff9ba36c8aa5a593034d57fe2a15121cb5941092950894b",
+    "inference_s": 2.083699665032327,
+    "train_log": "fb23f2cde3d50b80dc90f3ee299d17fe68fbf7b07a25c3ffa4c3e61f3dae1a4d",
+    "fit_sha256": "7758072f799b4bb3346feca2f3970eccb177515734861abbea6e1380022411a8",
+    "prediction_sha256": "e8d1558caca246733b3c25e8a53e4a272e1e44611ffd5269c74f9c63ec590dae",
+    "identical": false,
+    "delta": {
+      "masks": {
+        "general": -15.51091248893772,
+        "rare": -15.183522154317416,
+        "validation_low": 6.295546167224131
+      },
+      "full": {
+        "matpes": {
+          "E": 4.580000000000041,
+          "F": 6.92906886730367,
+          "S": -0.8060000000000009
+        },
+        "omat24": {
+          "E": -11.300000000000068,
+          "F": -9.755332891994158,
+          "S": -0.31399999999999295
+        }
+      }
+    }
+  },
+  "final_deltas": {
+    "42": {
+      "masks": {
+        "general": -23.654093051611426,
+        "rare": -16.748796586066874,
+        "validation_low": 13.50280962122008
+      },
+      "full": {
+        "matpes": {
+          "E": 9.019999999999982,
+          "F": 13.056391440366866,
+          "S": -1.811
+        },
+        "omat24": {
+          "E": -0.009999999999990905,
+          "F": -8.997689289001528,
+          "S": -0.7019999999999982
+        }
+      }
+    },
+    "43": {
+      "masks": {
+        "general": 7.1317953070577005,
+        "rare": 17.204835552761324,
+        "validation_low": -2.0070566515412622
+      },
+      "full": {
+        "matpes": {
+          "E": 5.17999999999995,
+          "F": -3.671047709593921,
+          "S": 0.6410000000000018
+        },
+        "omat24": {
+          "E": 7.580000000000041,
+          "F": 11.945941626828244,
+          "S": 0.06300000000000239
+        }
+      }
+    },
+    "44": {
+      "masks": {
+        "general": -3.647826598556776,
+        "rare": 24.744097080709253,
+        "validation_low": 8.08843728125106
+      },
+      "full": {
+        "matpes": {
+          "E": -9.779999999999973,
+          "F": 5.694864806249626,
+          "S": 0.6950000000000003
+        },
+        "omat24": {
+          "E": -3.5299999999999727,
+          "F": 6.179180638809612,
+          "S": 0.6570000000000107
+        }
+      }
+    }
+  },
+  "reached": {
+    "42": {
+      "budget": 0.836676,
+      "ratio": 1.0370095473038548,
+      "attained": 384,
+      "attained_delta": {
+        "masks": {
+          "general": 5.584538863732405,
+          "rare": 41.61232666617616,
+          "validation_low": -1.7457003061391845
+        },
+        "full": {
+          "matpes": {
+            "E": 13.399999999999977,
+            "F": -0.16575389932177131,
+            "S": -2.1769999999999996
+          },
+          "omat24": {
+            "E": 8.029999999999973,
+            "F": 22.188968810962024,
+            "S": -0.35599999999999454
+          }
+        }
+      },
+      "seconds_minus_budget": 0.03096500000000002
+    },
+    "43": {
+      "budget": 0.838116,
+      "ratio": 1.0376821346925724,
+      "attained": 384,
+      "attained_delta": {
+        "masks": {
+          "general": 25.882604540072407,
+          "rare": 68.68689156265509,
+          "validation_low": -11.904304922341709
+        },
+        "full": {
+          "matpes": {
+            "E": 8.43999999999994,
+            "F": -10.747332263774894,
+            "S": 1.203000000000003
+          },
+          "omat24": {
+            "E": 22.270000000000095,
+            "F": 38.464305037242866,
+            "S": 0.6899999999999977
+          }
+        }
+      },
+      "seconds_minus_budget": 0.031582
+    },
+    "44": {
+      "budget": 0.83647,
+      "ratio": 1.0376666228316616,
+      "attained": 384,
+      "attained_delta": {
+        "masks": {
+          "general": 13.684798756601367,
+          "rare": 60.674101629826964,
+          "validation_low": -7.962289501606932
+        },
+        "full": {
+          "matpes": {
+            "E": -12.639999999999986,
+            "F": -8.375556470257408,
+            "S": -0.1960000000000015
+          },
+          "omat24": {
+            "E": 6.420000000000016,
+            "F": 29.427584121320706,
+            "S": 1.0280000000000058
+          }
+        }
+      },
+      "seconds_minus_budget": 0.03150699999999995
+    }
+  },
+  "historical": {
+    "42": {
+      "fresh_B0_minus_old_B0": {
+        "masks": {
+          "general": 16.88020095516049,
+          "rare": -6.126809331131426,
+          "validation_low": -2.7825414429869113
+        },
+        "full": {
+          "matpes": {
+            "E": -13.490000000000009,
+            "F": -2.1644635431672725,
+            "S": -1.0869999999999997
+          },
+          "omat24": {
+            "E": 4.800000000000068,
+            "F": 10.871855218148994,
+            "S": 0.8979999999999961
+          }
+        }
+      },
+      "P_minus_R6": {
+        "masks": {
+          "general": -69.39954521054688,
+          "rare": 114.5638759853723,
+          "validation_low": -5.238906872087313
+        },
+        "full": {
+          "matpes": {
+            "E": -43.22699249854827,
+            "F": -5.850994952977118,
+            "S": -3.121650243340671
+          },
+          "omat24": {
+            "E": -65.80399343401825,
+            "F": -34.66370434502187,
+            "S": 2.031950553985226
+          }
+        }
+      },
+      "identical_B0": false
+    },
+    "43": {
+      "fresh_B0_minus_old_B0": {
+        "masks": {
+          "general": -21.41631713319225,
+          "rare": -27.039656601467414,
+          "validation_low": 5.202652785682886
+        },
+        "full": {
+          "matpes": {
+            "E": -4.3700000000000045,
+            "F": 7.366326458986663,
+            "S": -0.8390000000000022
+          },
+          "omat24": {
+            "E": 6.829999999999927,
+            "F": -16.048227633650413,
+            "S": 0.10899999999999466
+          }
+        }
+      },
+      "P_minus_R6": {
+        "masks": {
+          "general": -3.171671759672563,
+          "rare": 58.24208249113053,
+          "validation_low": 14.220892158074633
+        },
+        "full": {
+          "matpes": {
+            "E": -3.082785057925662,
+            "F": 13.84557319672001,
+            "S": -0.38930891901425824
+          },
+          "omat24": {
+            "E": 1.2456594629373967,
+            "F": 6.26090797622669,
+            "S": 4.456689521117013
+          }
+        }
+      },
+      "identical_B0": false
+    }
+  },
+  "checks": {
+    "limits": {
+      "general": -5.0,
+      "rare": -10.0,
+      "validation_low": 0.0
+    },
+    "pooled": false,
+    "all_seeds": false,
+    "train_cost": true,
+    "systematic_ES_worsening": [],
+    "physics": "separate, not qualified by this screen",
+    "promotion": false
+  },
+  "time_rule": "Last epoch completed within the paired B0 training budget. A miss shorter than one epoch leaves different schedule phases, not a time-adjusted gate.",
+  "P_minus_B0": {
+    "general": {
+      "head": "omat24",
+      "stratum": "general",
+      "subset": "all",
+      "support": "slice",
+      "frames": 96,
+      "atoms": 1331,
+      "elements": 74,
+      "formulas": 96,
+      "model": "P",
+      "baseline": "B0",
+      "fits": 3,
+      "RMSE_meV_A": 1042.377338470096,
+      "MAE_meV_A": 636.3159228181528,
+      "delta_RMSE": -7.0057566421462525,
+      "lo95_RMSE": -23.367692772050475,
+      "hi95_RMSE": 6.141475921635211,
+      "delta_MAE": 0.9801776571523533,
+      "lo95_MAE": -5.191284157488476,
+      "hi95_MAE": 7.266502498756781,
+      "seed_deltas": [
+        -23.654093051611426,
+        7.1317953070577005,
+        -3.647826598556776
+      ]
+    },
+    "rare": {
+      "head": "omat24",
+      "stratum": "contact",
+      "subset": "heavy_rare_high",
+      "support": "slice",
+      "frames": 96,
+      "atoms": 250,
+      "elements": 57,
+      "formulas": 96,
+      "model": "P",
+      "baseline": "B0",
+      "fits": 3,
+      "RMSE_meV_A": 2314.7784972689383,
+      "MAE_meV_A": 1634.0796980824177,
+      "delta_RMSE": 8.082813049252309,
+      "lo95_RMSE": -33.262135809906695,
+      "hi95_RMSE": 39.863523360727235,
+      "delta_MAE": 2.361170453338673,
+      "lo95_MAE": -26.45332855640327,
+      "hi95_MAE": 27.985392631487027,
+      "seed_deltas": [
+        -16.748796586066874,
+        17.204835552761324,
+        24.744097080709253
+      ],
+      "influence": {
+        "largest_delta_change": {
+          "formula": "Co2F1Nb1",
+          "uid": "agm002826118_ABC2_185_spg122_2_0_rattled-500-subsampled_mwi5rz",
+          "shares": [
+            0.03668190652581718,
+            0.026135931930270206
+          ],
+          "delta_without": 20.458468853004433
+        },
+        "largest_B0": {
+          "formula": "Au1B1C2Fe1P1",
+          "uid": "agm002086518_ABCDE2_20_spg8_3_0_rattled-500-subsampled_bb5cb4",
+          "shares": [
+            0.19784358278834765,
+            0.2054826193863724
+          ],
+          "delta_without": -2.6666998223258815
+        },
+        "largest_P": {
+          "formula": "Au1B1C2Fe1P1",
+          "uid": "agm002086518_ABCDE2_20_spg8_3_0_rattled-500-subsampled_bb5cb4",
+          "shares": [
+            0.19784358278834765,
+            0.2054826193863724
+          ],
+          "delta_without": -2.6666998223258815
+        }
+      }
+    },
+    "validation_low": {
+      "head": "matpes",
+      "stratum": "low_force",
+      "subset": "validation_low",
+      "support": "slice",
+      "frames": 96,
+      "atoms": 1521,
+      "elements": 64,
+      "formulas": 96,
+      "model": "P",
+      "baseline": "B0",
+      "fits": 3,
+      "RMSE_meV_A": 194.31473428393124,
+      "MAE_meV_A": 99.92129264107052,
+      "delta_RMSE": 6.129674412577032,
+      "lo95_RMSE": -7.212061228025354,
+      "hi95_RMSE": 17.965278157757492,
+      "delta_MAE": 1.964501964230692,
+      "lo95_MAE": -2.5822210135326085,
+      "hi95_MAE": 7.370707031084658,
+      "seed_deltas": [
+        13.50280962122008,
+        -2.0070566515412622,
+        8.08843728125106
+      ]
+    }
+  }
+}
