@@ -469,6 +469,7 @@ struct GradCheckCase {
     int rotate_channels = 0;
     int spline_knots = 0;
     int packet_gates = 0;
+    int spline_degree = 3;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -751,6 +752,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.rotate_channels = tc.rotate_channels;
     cfg.spline_knots = tc.spline_knots;
     cfg.packet_gates = tc.packet_gates;
+    cfg.spline_degree = tc.spline_degree;
     cfg.pair_context = tc.pair_context;
     cfg.message_pass = tc.message_pass;
     const ZblTable core(cfg.zbl_on,vocab);
@@ -1162,6 +1164,8 @@ static int run_all_gradchecks() {
         {"S1-D spline adaptive",      3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16},
         {"S1-D copy gates P14",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1},
         {"S1-D copy gates adaptive",  3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1},
+        {"S1-D quintic P14",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 5},
+        {"S1-D quintic adaptive",     3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1, 5},
         {"S1-D elemental site",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 8},
         {"S1-D shell site",           3, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2, 8},
         {"S1-D site rank16",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2, 16},
@@ -1302,7 +1306,7 @@ static void print_usage(FILE* out) {
         "  --head-weight NAME=W              Per-head loss weight, finite >0 (x header frame weight, exactly once)\n"
         "  --mask-train-head NAME            Full-shuffle control: zero one TRAIN loss after fitting input statistics\n"
         "  --init-head   DST=SRC             With --init-trunk: clone SRC head weights into new head DST\n"
-        "  --load-ckpt   PATH                Load LOUPFV3–V11 BEFORE reading datasets (its vocab+geometry govern).\n"
+        "  --load-ckpt   PATH                Load checkpoint BEFORE reading datasets (its vocab+geometry govern).\n"
         "                                    Eval-only unless --epochs N>0 explicit (then resume training)\n"
         "  --init-trunk  PATH                Transfer by Z/head-name into dataset-defined target vocab\n"
         "  --save-ckpt   PATH                Save final (live+EMA) checkpoint at end of training\n"
@@ -1330,7 +1334,8 @@ static void print_usage(FILE* out) {
         "  --shell-phase 0..4               S1-D r2: original, fixed/chemical quartic odds, bounded pair warp or pair cutoff.\n"
         "  --site-rank 0|8|16|32|64         S1-B k2=4/5 or S1-D: elemental first layer (64: full additive matrix).\n"
         "  --rotate-channels 0|1            S1-D: scalar-conditioned radial rotations before contraction.\n"
-        "  --spline-knots 0|16              S1-D pair support: C2 cubic controls in place of S1 Chebyshev coefficients.\n"
+        "  --spline-knots 0|16              S1-D pair support: cardinal spline in place of S1 Chebyshev coefficients.\n"
+        "  --spline-degree 3|5              With --spline-knots 16: cubic (default) or quintic; same C2 envelope.\n"
         "  --packet-gates 0|1               With --spline-knots 16 gate each angular copy before P14 compression.\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
@@ -1504,6 +1509,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--site-rank") { if (!mark("site-rank") || !take_int(opt.cfg.site_rank)) return false; }
         else if (a == "--rotate-channels") { if (!mark("rotate-channels") || !take_int(opt.cfg.rotate_channels)) return false; }
         else if (a == "--spline-knots") { if (!mark("spline-knots") || !take_int(opt.cfg.spline_knots)) return false; }
+        else if (a == "--spline-degree") { if (!mark("spline-degree") || !take_int(opt.cfg.spline_degree)) return false; }
         else if (a == "--packet-gates") { if (!mark("packet-gates") || !take_int(opt.cfg.packet_gates)) return false; }
         else if (a == "--ordered") { if (!mark("ordered")) return false; if (!take_int(opt.cfg.ordered)) return false; }
         else if (a == "--pair-context") { if (!mark("pair-context")) return false; if (!take_int(opt.cfg.pair_context)) return false; }
@@ -1646,6 +1652,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--invariant-compression must be in [0,1] and requires --chemical-mix for nonzero values");
     if (c.shell_phase && !c.valid_shell_phase())
         return fail("--shell-phase needs 0, or 1..4 with S1-D --basis-r2 1, no Relay or tensor rank; 3 needs --warp1 >= 0; only 4 allows transport 5/9/11");
+    if (has("spline-degree") && (c.spline_knots!=G1_SPLINE || (c.spline_degree!=3 && c.spline_degree!=5)))
+        return fail("--spline-degree needs 3 or 5 with --spline-knots 16");
     if (c.packet_gates && !c.valid_packet_gates())
         return fail("--packet-gates needs 0, or 1 with --spline-knots 16 and P14");
     if (c.spline_knots && !c.valid_spline())
@@ -1742,7 +1750,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","shell-phase","site-rank","rotate-channels","spline-knots","packet-gates","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","shell-phase","site-rank","rotate-channels","spline-knots","spline-degree","packet-gates","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -2010,15 +2018,17 @@ static bool run_gate1_selftests_impl() {
         report("C2 and C4 radial energy, force and curvature at cutoff",smooth);
         // At every internal knot both adjacent stencils must address the
         // same global controls with matching value, force and curvature.
-        bool joins=true;
-        for (int j=1;j<=G1_SPANS;++j) {
-            Real knot=Real(j)/G1_SPANS;
+        auto spline_joins=[](auto size) {
+          constexpr int live=decltype(size)::value, spans=G1_SPLINE-live+1;
+          bool joins=true;
+          for (int j=1;j<=spans;++j) {
+            Real knot=Real(j)/spans;
             Dual<Real> values[2][G1_SPLINE]{}, slopes[2][G1_SPLINE]{};
             for (int side : {0,1}) {
                 Real t=std::nextafter(knot,side ? Real(2) : Real(0));
-                Dual<Real> w[4],dw[4];
-                int start=eval_spline_basis(Dual<Real>(t,1),Real(1),Real(0),w,dw);
-                for (int k=0;k<4;++k) {
+                Dual<Real> w[live],dw[live];
+                int start=eval_spline_basis<live>(Dual<Real>(t,1),Real(1),Real(0),w,dw);
+                for (int k=0;k<live;++k) {
                     values[side][start+k]=w[k]; slopes[side][start+k]=dw[k];
                 }
             }
@@ -2028,8 +2038,28 @@ static bool run_gate1_selftests_impl() {
                          std::abs(slopes[0][k].v-slopes[1][k].v)<1024*eps &&
                          std::abs(slopes[0][k].d-slopes[1][k].d)<32768*eps;
             }
+          }
+          return joins;
+        };
+        report("spline: C2 control joins and cutoff",spline_joins(std::integral_constant<int,4>{}));
+        report("quintic: control joins and cutoff",spline_joins(std::integral_constant<int,6>{}));
+        // Cardinal controls proportional to the Greville abscissae must
+        // reproduce the warped coordinate and its slope on every span.
+        bool linear=true;
+        for (int j=0;j<65;++j) {
+            Real t=Real(j)/65, warp=Real(1.5), u=1-t, inv=1/(1+warp*t);
+            Real w[6],dw[6],p=0,q=0;
+            int first=eval_spline_basis<6>(t,Real(1),warp,w,dw);
+            for (int k=0;k<6;++k) {
+                Real c=Real(first+k-2)/11;
+                p+=c*w[k]; q+=c*dw[k];
+            }
+            Real e=u*u*u*(1+t*(3+t*(6+t*(10+15*t)))), de=-105*t*t*t*t*u*u;
+            Real s=(1+warp)*t*inv, ds=(1+warp)*inv*inv;
+            Real eps=std::numeric_limits<Real>::epsilon();
+            linear &= std::abs(p-e*s)<16*eps && std::abs(q-(de*s+e*ds))<128*eps;
         }
-        report("spline: C2 control joins and cutoff",joins);
+        report("quintic: warped linear profile and force",linear);
     }
 
     {
@@ -2958,6 +2988,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
         a.cfg.tensor_rank != b.cfg.tensor_rank || a.cfg.shell_phase != b.cfg.shell_phase ||
         a.cfg.site_rank != b.cfg.site_rank || a.cfg.rotate_channels != b.cfg.rotate_channels ||
         a.cfg.spline_knots != b.cfg.spline_knots || a.cfg.packet_gates != b.cfg.packet_gates ||
+        a.cfg.spline_degree != b.cfg.spline_degree ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -3263,7 +3294,8 @@ int main(int argc, char** argv) {
     if (model.cfg.packet_gates)
         std::printf("[S1] P14 gates: six independent copies per angular output\n");
     if (model.cfg.spline_knots)
-        std::printf("[S1] Cubic spline: %d controls, %d live per edge\n",model.cfg.spline_knots,G1_STENCIL);
+        std::printf("[S1] %s spline: %d controls, %d live per edge\n",
+                    model.cfg.spline_degree==5 ? "Quintic" : "Cubic",model.cfg.spline_knots,model.cfg.spline_degree+1);
     if (model.cfg.shell_phase==4)
         std::printf("[S1] Shell phase=4 pair cutoff [%.9g,%.9g] A; work counts are list edges\n",.8*model.cfg.rc1,model.cfg.rc1);
     else if (model.cfg.shell_phase==3)

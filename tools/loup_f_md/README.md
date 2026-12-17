@@ -53,6 +53,11 @@ between two second-shell gathers **instead of** the reciprocal pair
 kernel. Use `--mode check` on a trained checkpoint, including stress
 and contacts. Do not equate packet dimensions with the V28 cost.
 
+LOUPFV37 uses the same sixteen first-stage controls as V35 but six
+per interval, with a quintic cardinal basis. The interior joins are
+C4. The physical cutoff and core keep their original smoothness.
+The checkpoint selects both degree and packet gating.
+
 LOUPFV36 changes how each site emits the two vectors and one quadrupole
 of P14. Each radial copy gets an independent scalar multiplier shared
 by all its spatial components. The same warp evaluates and differentiates

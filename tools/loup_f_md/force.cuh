@@ -147,9 +147,8 @@ struct AsymmetricGeometry : Geometry {
 
 template<int Kind> struct WideGeometry : AsymmetricGeometry { static constexpr int kind=Kind; };
 
-// One shared knot interval for both ordered filters. Only the four
-// contributing controls enter the force pass, no interpolation cache.
-struct SplineGeometry : WideGeometry<3> {
+// Both directions share a stencil. No per-edge interpolation cache.
+template<int Live> struct SplineGeometry : WideGeometry<3> {
     template<int Channels>
     __device__ __forceinline__ float support(int a,int b) const {
         return coeff[S*S*Channels*G1_SPLINE+g1_sym_pair(a,b,S)];
@@ -161,15 +160,15 @@ struct SplineGeometry : WideGeometry<3> {
     template<int Channels>
     __device__ __forceinline__ void radial(int a,int b,float rho,float* value,float* slope,
                                            float* reverse=nullptr,float* reverse_slope=nullptr) const {
-        float phi[G1_STENCIL],dphi[G1_STENCIL];
-        int first=eval_spline_basis(rho,support<Channels>(a,b),warp,phi,dphi);
+        float phi[Live],dphi[Live];
+        int first=eval_spline_basis<Live>(rho,support<Channels>(a,b),warp,phi,dphi);
         auto apply=[&](int row,float* dst,float* dr) {
             const float* p=coeff+row*Channels*G1_SPLINE+first;
             #pragma unroll
             for (int r=0;r<Channels;++r) {
                 float v=0,d=0;
                 #pragma unroll
-                for (int k=0;k<G1_STENCIL;++k) {
+                for (int k=0;k<Live;++k) {
                     const float w=p[r*G1_SPLINE+k];
                     v=fmaf(w,phi[k],v);
                     d=fmaf(w,dphi[k],d);
@@ -472,7 +471,8 @@ struct Potential {
             loup_f::k_s1_dual_fwd<kind,0><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                               nullptr,nullptr,nullptr,nullptr,geom);
         };
-        if (c.spline_knots) forward(SplineGeometry{{{g1}}});
+        if (c.spline_degree==5) forward(SplineGeometry<6>{{{g1}}});
+        else if (c.spline_knots) forward(SplineGeometry<4>{{{g1}}});
         else if (c.s1_kind==4) forward(WideGeometry<4>{{g1}});
         else if (c.s1_kind==3) forward(WideGeometry<3>{{g1}});
         else if (c.asymmetric_mix()) forward(AsymmetricGeometry{g1});
@@ -574,7 +574,8 @@ struct Potential {
             loup_f::k_s1_dual_bwd<kind,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                                    nullptr,nullptr,f1.p,W.p,geom);
         };
-        if (c.spline_knots) reverse(SplineGeometry{{{g1}}});
+        if (c.spline_degree==5) reverse(SplineGeometry<6>{{{g1}}});
+        else if (c.spline_knots) reverse(SplineGeometry<4>{{{g1}}});
         else if (c.s1_kind==4) reverse(WideGeometry<4>{{g1}});
         else if (c.s1_kind==3) reverse(WideGeometry<3>{{g1}});
         else if (c.asymmetric_mix()) reverse(AsymmetricGeometry{g1});

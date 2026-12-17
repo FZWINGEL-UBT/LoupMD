@@ -155,6 +155,13 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+`--spline-knots 16 --spline-degree 5` (experimental LOUPFV37) uses
+six live controls across eleven spans, replacing the default cubic's
+four across thirteen. The interior knots are C4 but the outer cutoff
+is still C2. Train from scratch or transfer from another quintic fit.
+Changing degree on a trained trunk would change its radial functions.
+The `--packet-gates 1` option works with either degree.
+
 `--packet-gates 1` (experimental LOUPFV36) requires the V35 spline
 configuration and reciprocal P14. Instead of rescaling each of the
 three angular outputs, independently modulate its six radial copies

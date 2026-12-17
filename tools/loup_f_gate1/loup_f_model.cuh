@@ -186,6 +186,7 @@ struct LoupFConfig {
     alignas(double) int rotate_channels = 0; // V34: scalar-conditioned orthogonal radial mixing
     alignas(double) int spline_knots = 0; // V35: cardinal cubic on S1 pair support
     alignas(double) int packet_gates = 0; // V36: gate each angular copy before P14 compression
+    alignas(double) int spline_degree = 3; // V37: quintic interior, same C2 envelope
     __host__ __device__ int gate_copies() const { return packet_gates ? 6 : 1; }
     __host__ __device__ int packet_scratch() const { return packet_gates ? 33 : 20; }
     bool valid_packet_gates() const {
@@ -193,7 +194,8 @@ struct LoupFConfig {
     }
     int radial_width() const { return spline_knots ? G1_SPLINE : G1_NB; }
     bool valid_spline() const {
-        return spline_knots==G1_SPLINE && shell_phase==4 && valid_shell_phase() &&
+        return (spline_degree==3 || spline_degree==5) && spline_knots==G1_SPLINE &&
+               shell_phase==4 && valid_shell_phase() &&
                !rotate_channels && (!site_rank || valid_site_rank());
     }
     static constexpr int planes=9, rotor_size=EdgeS1D::R0*planes;
@@ -402,6 +404,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (spline_degree==5) return "LOUPFV37";
         if (packet_gates) return "LOUPFV36";
         if (spline_knots) return "LOUPFV35";
         if (rotate_channels) return "LOUPFV34";
@@ -430,7 +433,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 36 ? sizeof(LoupFConfig) : version >= 35 ? offsetof(LoupFConfig,packet_gates) :
+        return version >= 37 ? sizeof(LoupFConfig) : version >= 36 ? offsetof(LoupFConfig,spline_degree) :
+               version >= 35 ? offsetof(LoupFConfig,packet_gates) :
                version >= 34 ? offsetof(LoupFConfig,spline_knots) :
                version >= 30 ? offsetof(LoupFConfig,rotate_channels) :
                version >= 29 ? offsetof(LoupFConfig,site_rank) :
@@ -1157,7 +1161,7 @@ struct RadialBasis {
 template<int Fast>
 __device__ __forceinline__ decltype(auto) edge_shape(const LoupFConfig& cfg) {
     if constexpr (Fast==4) return EdgeS1E{};
-    else if constexpr (Fast==3 || Fast==5) return EdgeS1D{};
+    else if constexpr (Fast==3 || Fast>=5) return EdgeS1D{};
     else if constexpr (Fast==1) return EdgeS1B{};
     else return (cfg);
 }
@@ -1269,6 +1273,8 @@ __device__ __forceinline__ double s1_edge_radius(const LoupFConfig& cfg,int i,in
     return cfg.shell_phase==4 ? cfg.pair_support(d_shell_radii[cfg.sp_z[i]],d_shell_radii[cfg.sp_z[j]]) : cfg.rc1;
 }
 
+template<int Fast> constexpr int edge_stencil = Fast==6 ? 6 : Fast==5 ? 4 : G1_NB;
+
 // Only primal force evaluation needs explicit radial derivatives. Dual tangents
 // already propagate through the values and must not be differentiated again.
 template <bool NeedDr2, int Fast, bool Compiled, typename Num>
@@ -1289,9 +1295,9 @@ __device__ __forceinline__ void eval_s1_rad_edge(
         if (cfg.shell_phase==3) warp=phase;
         else gain=phase;
     } else if (cfg.shell_phase==1) gain=Real(1)+warp;
-    constexpr int width=Fast==5 ? G1_SPLINE : G1_NB, live=Fast==5 ? G1_STENCIL : G1_NB;
-    if constexpr (Fast==5)
-        basis.first=eval_spline_basis(r2,Real(1.0/(rc*rc)),warp,phi,dphi);
+    constexpr int width=Fast>=5 ? G1_SPLINE : G1_NB, live=edge_stencil<Fast>;
+    if constexpr (Fast>=5)
+        basis.first=eval_spline_basis<live>(r2,Real(1.0/(rc*rc)),warp,phi,dphi);
     else
         eval_cheb_basis(r2, Real(1.0 / rc), Real(1.0 / (rc * rc)),
                         cfg.basis_r2, warp, phi, dphi, cfg.cutoff_order,gain);
@@ -1337,7 +1343,7 @@ __device__ __forceinline__ void eval_s1_rad_edge(
             Num sv(Real(0)), sdv(Real(0));
             for (int b = 0; b < G1_N_BASIS1; ++b) {
                 int q=r*G1_N_BASIS1+b;
-                Real m = Fast && Fast!=5 ? Mm[q] : cfg.radial_mix(P,spi,spj,q);
+                Real m = Fast && Fast<5 ? Mm[q] : cfg.radial_mix(P,spi,spj,q);
                 sv  += m * bv[b];
                 if constexpr (NeedDr2) sdv += m * dbv[b];
             }
@@ -1369,7 +1375,7 @@ __device__ __forceinline__ void bwd_s1_rad_params(
     const auto& phi = basis.phi;
     const int pid = Compiled && cfg.asymmetric_mix() ? spi*cfg.S+spj : g1_sym_pair(spi, spj, cfg.S);
     if (Compiled || shape.s1_regime == 0) {
-        constexpr int width=Fast==5 ? G1_SPLINE : G1_NB, live=Fast==5 ? G1_STENCIL : G1_NB;
+        constexpr int width=Fast>=5 ? G1_SPLINE : G1_NB, live=edge_stencil<Fast>;
         int base=pid*shape.RTOT*width+basis.first;
         Real* gW = (Compiled ? gtable : gP + cfg.off.W_rad1) + base;
 #ifdef LOUPF_F64
@@ -1379,16 +1385,17 @@ __device__ __forceinline__ void bwd_s1_rad_params(
         }
 #endif
         // A warp often visits the same pair simultaneously. Distribute its
-        // eight coefficient adjoints over one sector instead of contending on
-        // a single word. The lane-local permutation stays in registers.
-        static_assert((live & (live-1)) == 0);
-        const int stripe=Compiled ? int(threadIdx.x)&(live-1) : 0;
+        // coefficient adjoints over power-of-two groups. For six controls
+        // XOR only bit zero, never spilling into the next span or row.
+        constexpr int group=live==6 ? 2 : live;
+        static_assert(live%group==0 && (group & (group-1))==0);
+        const int stripe=Compiled ? int(threadIdx.x)&(group-1) : 0;
         Num ph[live];
         #pragma unroll
         for(int k=0;k<live;++k) ph[k]=phi[k];
         if constexpr (Compiled) {
             #pragma unroll
-            for(int bit=1;bit<live;bit*=2) {
+            for(int bit=1;bit<group;bit*=2) {
                 #pragma unroll
                 for(int k=0;k<live;++k) if (!(k&bit)) {
                     Num a=ph[k],b=ph[k+bit];
@@ -1429,8 +1436,8 @@ __device__ __forceinline__ void bwd_s1_rad_params(
             for (int b = 0; b < G1_N_BASIS1; ++b) {
                 const Real partial=(hat_p[r] * (g_val[b] * raw_b[b])).d;
                 int q=r*G1_N_BASIS1+b;
-                const Real mix=Fast && Fast!=5 ? Mm[q] : cfg.radial_mix(P,spi,spj,q);
-                if ((!Fast || Fast==5) && cfg.chemical_mix) add_mix_gradient(cfg,P,gP,spi,spj,q,partial*gain);
+                const Real mix=Fast && Fast<5 ? Mm[q] : cfg.radial_mix(P,spi,spj,q);
+                if ((!Fast || Fast>=5) && cfg.chemical_mix) add_mix_gradient(cfg,P,gP,spi,spj,q,partial*gain);
                 if (cfg.ordered) h_gain+=partial*mix;
                 row[b]=partial*gain;
                 hat_bv[b] += adj*mix;
@@ -1452,9 +1459,9 @@ __device__ __forceinline__ void bwd_s1_rad_params(
         }
         for (int b = 0; b < G1_N_BASIS1; ++b) {
             Num hat_raw = hat_bv[b] * g_val[b];
-            if constexpr (Fast==5) {
+            if constexpr (Fast>=5) {
                 // In the FP64 oracle lanes can use different spline spans.
-                for (int k=0;k<G1_STENCIL;++k)
+                for (int k=0;k<edge_stencil<Fast>;++k)
                     atomic_add_pgrad(gWb+b*G1_SPLINE+basis.first+k,hat_raw*phi[k]);
             } else {
                 Real row[G1_NB];
@@ -3914,7 +3921,8 @@ public:
                     Real w[G1_NB];
                     std::copy_n(hP.data()+cfg.off.W_basis1+b*G1_NB,G1_NB,w);
                     for (int k=0;k<G1_SPLINE;++k) {
-                        Real x=Real(2)*std::clamp(k-1,0,G1_SPANS)/Real(G1_SPANS)-Real(1);
+                        const int spans=G1_SPLINE-cfg.spline_degree;
+                        Real x=Real(2)*std::clamp(k-cfg.spline_degree/2,0,spans)/Real(spans)-Real(1);
                         Real y=w[0]+x*w[1], a=1, t=x;
                         for (int q=2;q<G1_NB;++q) {
                             Real u=2*x*t-a;
@@ -4308,6 +4316,8 @@ public:
 
     template <class Launch>
     void dispatch_edges(Launch launch) {
+        if (cfg.spline_degree==5)
+            return launch(std::integral_constant<int,6>{},std::is_same<Real,float>{});
         if (cfg.spline_knots)
             return launch(std::integral_constant<int,5>{},std::is_same<Real,float>{});
         if constexpr (std::is_same_v<Real, float>) {
@@ -4682,7 +4692,8 @@ public:
               (ver == 33 && std::memcmp(magic, "LOUPFV33", 8) == 0) ||
               (ver == 34 && std::memcmp(magic, "LOUPFV34", 8) == 0) ||
               (ver == 35 && std::memcmp(magic, "LOUPFV35", 8) == 0) ||
-              (ver == 36 && std::memcmp(magic, "LOUPFV36", 8) == 0)))
+              (ver == 36 && std::memcmp(magic, "LOUPFV36", 8) == 0) ||
+              (ver == 37 && std::memcmp(magic, "LOUPFV37", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4693,6 +4704,9 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 37 && (lc.spline_degree!=5 || !lc.valid_spline() ||
+                          (lc.packet_gates && !lc.valid_packet_gates())))
+            return close_fail("ckpt: invalid S1-D quintic spline in " + path);
         if (ver == 36 && !lc.valid_packet_gates())
             return close_fail("ckpt: invalid S1-D packet gates in " + path);
         if (ver == 35 && !lc.valid_spline())
@@ -4881,7 +4895,7 @@ public:
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
         if (sc.packet_gates && !cfg.packet_gates)
             return fail("init_trunk: cannot collapse packet gates");
-        if (sc.spline_knots != cfg.spline_knots)
+        if (sc.spline_knots != cfg.spline_knots || sc.spline_degree != cfg.spline_degree)
             return fail("init_trunk: cannot change Stage-1 spline basis");
         if (sc.rotate_channels && !cfg.rotate_channels)
             return fail("init_trunk: cannot discard channel rotations");
