@@ -128,8 +128,8 @@ the cutoff. Modes `7` and `8` also accept ordered filters. Mode `8` and
 combined ordered banks use LOUPFV13. Plain S1-B modes 1–7 use LOUPFV9.
 S1-D accepts `--message-pass 5` (fixed element-specific transport)
 or `9` (environment-conditioned transport) with switched P14 and no
-Relay, shell phase or pooled tensor rank. These save LOUPFV28 without
-elemental site factors and LOUPFV30 with them. Mode 9 uses the same
+Relay or pooled tensor rank. With shell phase 0 these save LOUPFV28
+without site factors and LOUPFV30 with them. Mode 9 uses the same
 bounded incoming scalar/vector/quadrupole field as mode 5, but learns
 a 16×13 matrix per receiver element. Local/incoming dot products and
 incoming norms condition scalar shifts and mixing of like irreps before
@@ -170,11 +170,22 @@ directions for the 50- or 55-input sites.
 Use Reg1, `--chemical-mix 4 --H1 64 --H-exp 16`, with or without P14:
 S1-B `--k2 4` or `5` (50 or 55 inputs) or S1-D `--k2 6` (80 inputs,
 optionally shell phase). No Relay or tensor rank. On S1-D alone,
-`--shell-phase 0` also allows P14 transport (`--message-pass 5` or `9`).
+`--shell-phase 0` or `4` also allows P14 transport (`--message-pass 5` or `9`).
 Compare against `--message-pass 0` at the same rank. Lifting a V30
 mode-0 checkpoint with `--init-trunk` preserves the site factors while
 initializing the transport correction to zero for shared species.
 `0` keeps the original checkpoint.
+
+`--shell-phase 4` (experimental LOUPFV32, S1-D, `--basis-r2 1`)
+makes `--rc1` an upper bound. Multiply it by
+`clamp(0.8 + (R_i + R_j - 2)/7, 0.8, 1)` with the
+[Cordero radii](https://doi.org/10.1039/B801115J) in Å.
+Unlike the element maximum in [ILMlip](https://arxiv.org/abs/2611.33538),
+use the sum so that even a large central atom sees different supports
+for unlike neighbors. The envelope and polynomial both use this length.
+The ordered radial filters still share one support, the second stage
+and ZBL are unchanged. Report S1 candidate edges, not the smaller
+number of nonzero filters. Do not warm-start across support rules.
 
 `--shell-phase 1|2|3` (LOUPFV29, or V30 with site rank) on S1-D with `--basis-r2 1` changes
 only the Chebyshev argument. Write `t=(r/rc1)^2`, `K=1+warp1`. Mode 1

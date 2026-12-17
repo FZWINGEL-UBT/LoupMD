@@ -81,9 +81,10 @@ int main(int argc,char** argv) try {
     EdgeList shell;
     build_frame_csr(f,std::max(ck.cfg.rc1,ck.cfg.rc2)+2*fine,shell);
     int near=0;
-    for (size_t e=0;e<shell.col.size();++e) {
+    for (int i=0;i<f.n;++i) for (int e=shell.row[i];e<shell.row[i+1];++e) {
         double r=std::hypot(shell.dx[e],shell.dy[e],shell.dz[e]);
-        if (std::min(std::abs(r-ck.cfg.rc1),std::abs(r-ck.cfg.rc2))<=2*fine) ++near;
+        double support=ck.cfg.s1_radius(f.sp[i],f.sp[shell.col[e]]);
+        if (std::min(std::abs(r-support),std::abs(r-ck.cfg.rc2))<=2*fine) ++near;
     }
     std::printf("{\"N\":%d,\"fs\":%.17g,\"kb\":%.17g,\"temp_K\":%.17g,\"fine_A\":%.17g,"
                 "\"rc_A\":[%.17g,%.17g],\"fixed_edges\":[%zu,%zu],\"near_cutoff_edges\":%d,"

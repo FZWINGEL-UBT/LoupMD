@@ -28,10 +28,11 @@ struct Images {
     std::vector<unsigned char> previous;
     const std::vector<double> start;
     const double rc1,rc2;
+    const LoupFConfig& cfg;
     const ZblTable& core;
 
     Images(const Frame& f,const LoupFConfig& c,const ZblTable& z)
-        : start(f.pos),rc1(c.rc1),rc2(c.rc2),core(z) {
+        : start(f.pos),rc1(c.rc1),rc2(c.rc2),cfg(c),core(z) {
         double radius=std::max(rc1,rc2);
         if (core.mode) for (int a:f.sp) for (int b:f.sp)
             require(core(a,b).rs<=radius,"analytic core extends beyond Gate 1 cutoff");
@@ -86,11 +87,15 @@ struct Images {
                     a.col.push_back(j); a.dx.push_back(x); a.dy.push_back(y); a.dz.push_back(z);
                 };
                 unsigned mask=0;
-                if (r2<rc1*rc1) { append(f.csr1); mask|=1; }
+                // Keep the entire CSR for ZBL and the rebuilt-list comparison.
+                // Count physical S1 crossings, not crossings of the list bound.
+                if (r2<rc1*rc1) append(f.csr1);
+                const double support=cfg.s1_radius(f.sp[i],f.sp[j]);
+                if (r2<support*support) mask|=1;
                 if (r2<rc2*rc2) { append(f.csr2); mask|=2; }
                 double rs=core.mode ? core(f.sp[i],f.sp[j]).rs : 0;
                 if (r2<rs*rs) { ++stat.active_core; mask|=4; }
-                if (std::abs(r2-rc1*rc1)<1e-8 || std::abs(r2-rc2*rc2)<1e-8 ||
+                if (std::abs(r2-support*support)<1e-8 || std::abs(r2-rc2*rc2)<1e-8 ||
                     (core.mode && std::abs(r2-rs*rs)<1e-8)) ++stat.near;
                 unsigned changed=previous[e]^mask;
                 if (step && changed) for (int k=0;k<3;++k) stat.changes[k]+=(changed>>k)&1;

@@ -53,6 +53,12 @@ between two second-shell gathers **instead of** the reciprocal pair
 kernel. Use `--mode check` on a trained checkpoint, including stress
 and contacts. Do not equate packet dimensions with the V28 cost.
 
+LOUPFV32 uses [element-pair S1 cutoffs](../loup_f_gate1/README.md)
+from 0.8 × `rc1` to `rc1`. The list still covers the full range of
+both stages and the core. The two S1 passes skip inactive edges
+before projecting the ordered filters. `harmonic` and `oracle_verlet`
+count crossings at the pair-specific radius.
+
 LOUPFV29 changes S1 radial resolution, not the cutoff or list.
 Chemical quartic and bounded rational modes compile one constant per
 active unordered pair at setup. Both directions share that phase and

@@ -121,15 +121,25 @@ struct Geometry {
 // In the force pass both polynomials share one geometric basis evaluation.
 struct AsymmetricGeometry : Geometry {
     static constexpr bool asymmetric=true;
+    // V32 stores one inverse squared support per unordered active pair.
+    // Reject the whole directed projection (both rows in reverse) before
+    // loading any of its 28 x 8 coefficients.
+    template<int Channels>
+    __device__ __forceinline__ float shell(int a,int b) const {
+        return coeff[S*S*Channels*G1_NB+g1_sym_pair(a,b,S)];
+    }
+    template<int Channels>
+    __device__ __forceinline__ bool in_shell(int a,int b,float rho) const {
+        return shell_phase!=4 || rho*shell<Channels>(a,b)<1.f;
+    }
     template<int Channels>
     __device__ __forceinline__ void radial(int a,int b,float rho,float* value,float* slope,
                                            float* reverse=nullptr,float* reverse_slope=nullptr) const {
         float phi[G1_NB],dphi[G1_NB];
         // Both directed filters share the phase of the unordered pair.
-        const float phase=shell_phase>=2 ? coeff[S*S*Channels*G1_NB+g1_sym_pair(a,b,S)] :
-                          shell_phase ? 1.f+warp : 0.f;
-        eval_cheb_basis(rho,inv_rc,inv_rc2,basis_r2,shell_phase==3 ? phase : warp,
-                        phi,dphi,cutoff_order,shell_phase==3 ? 0.f : phase);
+        const float phase=shell_phase>=2 ? shell<Channels>(a,b) : shell_phase ? 1.f+warp : 0.f;
+        eval_cheb_basis(rho,inv_rc,shell_phase==4 ? phase : inv_rc2,basis_r2,
+                        shell_phase==3 ? phase : warp,phi,dphi,cutoff_order,shell_phase>=3 ? 0.f : phase);
         project<Channels>(a*S+b,phi,dphi,value,slope);
         if (reverse) project<Channels>(b*S+a,phi,dphi,reverse,reverse_slope);
     }
@@ -330,7 +340,10 @@ struct Potential {
                 r1[(row*c.RTOT+r)*G1_NB+k]=float(y);
             }
             if (j<a) continue;
-            if (c.shell_phase>=2)
+            if (c.shell_phase==4) {
+                double rc=c.s1_radius(ids[a],ids[j]);
+                r1[channels1+local]=float(1./(rc*rc));
+            } else if (c.shell_phase>=2)
                 r1[channels1+local]=shell_parameter(c.shell_phase,c.warp1,kCovRad[c.sp_z[ids[a]]],kCovRad[c.sp_z[ids[j]]]);
             if (c.zbl_on) {
                 z[local]=make_zbl_pair(c.sp_z[ids[a]],c.sp_z[ids[j]],c.zbl_on);

@@ -181,7 +181,7 @@ struct LoupFConfig {
     double tensor_norm = 0;
     alignas(double) int relay = 0; // V26: scalar (1) or polar (2) before the S1-D site
     alignas(double) int tensor_rank = 0; // V27: learned cross-radial tensor factors
-    alignas(double) int shell_phase = 0; // V29: fixed / species-pair radial resolution
+    alignas(double) int shell_phase = 0; // V29: radial resolution; V32: pair support
     alignas(double) int site_rank = 0; // V30: element-specific Gram/Gaunt contractions
     // At full hidden width store the correction itself, not two factors.
     // In particular S1-B has fewer than 64 inputs: do not allocate a
@@ -208,9 +208,19 @@ struct LoupFConfig {
         return w;
     }
     bool valid_shell_phase() const {
-        return (shell_phase==1 || shell_phase==2 || (shell_phase==3 && warp1>=0)) &&
-               s1_kind==3 && basis_r2==1 &&
-               !message_pass && !relay && !tensor_rank && valid_wide();
+        if (s1_kind!=3 || basis_r2!=1 || relay || tensor_rank || !valid_wide()) return false;
+        if (shell_phase==4) return !message_pass || tensor_transport();
+        return !message_pass && (shell_phase==1 || shell_phase==2 || (shell_phase==3 && warp1>=0));
+    }
+    // Element-dependent supports (cf. ILMlip, arXiv:2611.33538, II).
+    // We interpolate by *sum* of Cordero radii (doi:10.1039/B801115J)
+    // from 80% to 100% of the S1 list radius. No dynamic coordination,
+    // extra switch or derivative of a learned threshold.
+    __host__ __device__ double pair_support(double a,double b) const {
+        return rc1*fmin(1.,fmax(.8,.8+(a+b-2.)/7.));
+    }
+    double s1_radius(int i,int j) const {
+        return shell_phase==4 ? pair_support(kCovRad[sp_z[i]],kCovRad[sp_z[j]]) : rc1;
     }
     bool valid_tensor_rank() const {
         return (tensor_rank==4 || tensor_rank==8) && !relay && s1_kind==3 && valid_wide();
@@ -368,6 +378,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (shell_phase==4) return "LOUPFV32";
         if (field_energy()) return "LOUPFV31";
         if (site_rank) return "LOUPFV30";
         if (shell_phase) return "LOUPFV29";
@@ -1220,13 +1231,17 @@ inline void upload_shell_radii() {
     LFG1_CUDA_CHECK(cudaMemcpyToSymbol(d_shell_radii,kCovRad,sizeof(kCovRad)));
 }
 
+__device__ __forceinline__ double s1_edge_radius(const LoupFConfig& cfg,int i,int j) {
+    return cfg.shell_phase==4 ? cfg.pair_support(d_shell_radii[cfg.sp_z[i]],d_shell_radii[cfg.sp_z[j]]) : cfg.rc1;
+}
+
 // Only primal force evaluation needs explicit radial derivatives. Dual tangents
 // already propagate through the values and must not be differentiated again.
 template <bool NeedDr2, int Fast, bool Compiled, typename Num>
 __device__ __forceinline__ void eval_s1_rad_edge(
     const LoupFConfig& cfg, const typename ScalarOf<Num>::type* P,
     const typename ScalarOf<Num>::type* table,
-    int spi, int spj, int head, Num r2, RadialBasis<Num, G1_N_BASIS1>& basis,
+    int spi, int spj, int head, Num r2, double rc, RadialBasis<Num, G1_N_BASIS1>& basis,
     Num p_out[G1_MAX_RTOT], Num* dp_out = nullptr)
 {
     using Real = typename ScalarOf<Num>::type;
@@ -1234,13 +1249,13 @@ __device__ __forceinline__ void eval_s1_rad_edge(
     auto& phi = basis.phi;
     Num dphi[G1_NB];
     Real warp=Real(cfg.warp1), gain=Real(0);
-    if (cfg.shell_phase>=2) {
+    if (cfg.shell_phase==2 || cfg.shell_phase==3) {
         const Real phase=Real(shell_parameter(cfg.shell_phase,cfg.warp1,
                                              d_shell_radii[cfg.sp_z[spi]],d_shell_radii[cfg.sp_z[spj]]));
         if (cfg.shell_phase==3) warp=phase;
         else gain=phase;
     } else if (cfg.shell_phase==1) gain=Real(1)+warp;
-    eval_cheb_basis(r2, Real(1.0 / cfg.rc1), Real(1.0 / (cfg.rc1 * cfg.rc1)),
+    eval_cheb_basis(r2, Real(1.0 / rc), Real(1.0 / (rc * rc)),
                     cfg.basis_r2, warp, phi, dphi, cfg.cutoff_order,gain);
     const int pid = Compiled && cfg.asymmetric_mix() ? spi*cfg.S+spj : g1_sym_pair(spi, spj, cfg.S);
     if (Compiled || shape.s1_regime == 0) {
@@ -1589,7 +1604,8 @@ __global__ void k_g1_s1_edge_fwd(
     Num dx, dy, dz;
     load_edge_d<Num>(e, i, j, fi, e1_d, u_at, U_fr, dx, dy, dz);
     Num r2 = dx*dx + dy*dy + dz*dz;
-    if (num_val(r2) <= Real(1e-12) || num_val(r2) >= Real(cfg.rc1 * cfg.rc1)) return;
+    const double rc=s1_edge_radius(cfg,spi,spj);
+    if (num_val(r2) <= Real(1e-12) || num_val(r2) >= Real(rc * rc)) return;
 
     Num invr = num_rsqrt(r2);
     Num ux = dx * invr, uy = dy * invr, uz = dz * invr;
@@ -1597,7 +1613,7 @@ __global__ void k_g1_s1_edge_fwd(
     Num pv[G1_MAX_RTOT];
     RadialBasis<Num, G1_N_BASIS1> basis;
     const int head=cfg.ordered==2 ? fr_hd[fi] : 0;
-    eval_s1_rad_edge<false, Fast, Compiled>(cfg, P, table, spi, spj, head, r2, basis, pv);
+    eval_s1_rad_edge<false, Fast, Compiled>(cfg, P, table, spi, spj, head, r2, rc, basis, pv);
 
     Num* dst = G1_out + (size_t)i * shape.M1 * shape.CG;
     const Real* ez = P + cfg.off.ez + spj * shape.CG;
@@ -3288,7 +3304,8 @@ __global__ void k_g1_s1_edge_bwd(
     Num dx, dy, dz;
     load_edge_d<Num>(e, i, j, fi, e1_d, u_at, U_fr, dx, dy, dz);
     Num r2 = dx*dx + dy*dy + dz*dz;
-    if (num_val(r2) <= Real(1e-12) || num_val(r2) >= Real(cfg.rc1 * cfg.rc1)) return;
+    const double rc=s1_edge_radius(cfg,spi,spj);
+    if (num_val(r2) <= Real(1e-12) || num_val(r2) >= Real(rc * rc)) return;
 
     Num invr = num_rsqrt(r2);
     Num ux = dx * invr, uy = dy * invr, uz = dz * invr;
@@ -3297,7 +3314,7 @@ __global__ void k_g1_s1_edge_bwd(
     Num pv[G1_MAX_RTOT], dpv[primal ? G1_MAX_RTOT : 1];
     RadialBasis<Num, G1_N_BASIS1> basis;
     const int head=cfg.ordered==2 ? fr_hd[fi] : 0;
-    eval_s1_rad_edge<primal, Fast, Compiled>(cfg, P, table, spi, spj, head, r2, basis, pv, dpv);
+    eval_s1_rad_edge<primal, Fast, Compiled>(cfg, P, table, spi, spj, head, r2, rc, basis, pv, dpv);
 
     const Num* hGi = hat_G1 + (size_t)i * shape.M1 * shape.CG;
     const Real* ez = P + cfg.off.ez + spj * shape.CG;
@@ -4374,7 +4391,8 @@ public:
               (ver == 28 && std::memcmp(magic, "LOUPFV28", 8) == 0) ||
               (ver == 29 && std::memcmp(magic, "LOUPFV29", 8) == 0) ||
               (ver == 30 && std::memcmp(magic, "LOUPFV30", 8) == 0) ||
-              (ver == 31 && std::memcmp(magic, "LOUPFV31", 8) == 0)))
+              (ver == 31 && std::memcmp(magic, "LOUPFV31", 8) == 0) ||
+              (ver == 32 && std::memcmp(magic, "LOUPFV32", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4385,6 +4403,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 32 && (!lc.valid_shell_phase() || (lc.site_rank && !lc.valid_site_rank())))
+            return close_fail("ckpt: invalid S1-D pair support in " + path);
         if (ver == 31 && (!lc.field_energy() || !lc.wide_transport() || !lc.valid_wide() ||
                           (lc.site_rank && !lc.valid_site_rank())))
             return close_fail("ckpt: invalid S1-D field energy in " + path);

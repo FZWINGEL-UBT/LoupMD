@@ -252,7 +252,10 @@ __global__ void __launch_bounds__(64, 2) k_s1_dual_fwd(
                 spj = (int)__float_as_uint(rj.w);
             }
             const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
-            if (r2 > 1e-12f && r2 < rc1_2) {
+            bool active = r2 > 1e-12f && r2 < rc1_2;
+            if constexpr (Geometry::asymmetric)
+                active = active && geometry.template in_shell<Cfg::RTOT>(spi,spj,r2);
+            if (active) {
                 spj_loc = spj;
                 const float invr = rsqrtf(r2);
                 const float ux = dx * invr, uy = dy * invr, uz = dz * invr;
@@ -556,6 +559,8 @@ __global__ void __launch_bounds__(64, 4) k_s1_dual_bwd(
         }
         const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
         if (r2 <= 1e-12f || r2 >= rc1_2) continue;
+        if constexpr (Geometry::asymmetric)
+            if (!geometry.template in_shell<Cfg::RTOT>(spi,spj,r2)) continue;
         const int lmax_pair = max(lmax_i, d_S1C.sp_lmax[spj]);
         const float invr = rsqrtf(r2);
         const float ux = dx * invr, uy = dy * invr, uz = dz * invr;
