@@ -61,6 +61,8 @@ The replay binds all six saved EMA hashes and both validation inputs to the reco
 
 [Integrated replay at `147c62d50f`](screen_reload_147c62d.json): 24/24 frame checks passed on coraline in 8.439 s, including executable startup and output validation. Maximum absolute differences were 8.47e−8 eV/atom, 2.05e−7 eV/Å force RMS and 8.96e−9 eV/Å³ stress. Maximum absolute signed force bias was 9.06e−8 eV/Å. The checkpoints are unchanged from the earlier narrow fits.
 
+[Integrated replay at `ce0b95054c`](screen_reload_ce0b950.json): all 24 frame checks again passed on coraline in 7.832 s. Maxima were 7.58e−8 eV/atom, 2.06e−7 eV/Å force RMS, 9.14e−9 eV/Å³ stress, 1.20e−15 eV/Å net force per atom and 9.14e−8 eV/Å absolute signed bias. Elapsed times include overhead and do not establish a speed change.
+
 ### Matched development campaign
 
 `full` is a long experiment, not a smoke test. Run once per `SEED` (42, 43, 44) with a shared experiment root. Device class must match that seed's B0 fit. Each invocation runs **all six** reference-width arms into a fresh `seed-N` directory. Only after all three complete, run the CPU `score` command once:
