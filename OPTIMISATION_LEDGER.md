@@ -41,6 +41,15 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Loup-F3R](docs/loup_f3r/README.md#decision-gates):
+  engine/trainer/driver/checks implemented on `feat/loup-f3r`. FP64
+  spline-phase fix (`d94fbdde23`) resolves the one-step Si12O4 stress
+  error >1e-7; cached aggregates at `3f17017fcc`. Pinned 3-update R6
+  numerical check on trillian (`sm_86`) passes its probes (appendix
+  entry below); B0/GRACE are archived-prediction reproductions, no
+  scaled campaign, and the 40 fs narrow STO-40 smoke already exceeds
+  the excursion limit. Not promotion.
+
 - 17 Dec 2026 — [Range](docs/loup_f/radii124_paired.csv): 4.7 vs
   5.2 Å cuts 27% of S1 entries, only 3.7% of 5k Ada time; 5.8 Å
   hurts low. [100 ps](docs/loup_f/drift125.csv): V35 and V37 LOB4
@@ -1142,6 +1151,44 @@ Do not retry these unless the stated condition changes.
 ## Appendix: entries
 
 Each entry has the same fields. Unless stated, the system is OMAT-0 medium on the specialised path.
+
+### Loup-F3R, implementation and numerical checks (17 Dec 2026)
+
+- **F3R implemented, no scaled campaign.** Engine, LoupGYM trainer
+  (`feat/loup-f3r-training`), `loup_f3r_md` driver and checks exist on
+  `feat/loup-f3r`; contract and implementation map in
+  [docs/loup_f3r/README.md](docs/loup_f3r/README.md). B0 and GRACE values
+  in [DATA.md](docs/loup_f3r/DATA.md) are reproduced from archived
+  predictions, **not a new benchmark**, and no scaled F3R campaign has
+  been run.
+
+- **FIX — spline rounding (`d94fbdde23`).** Forming the spline phase,
+  interpolation weights and slopes in FP64 before narrowing to the
+  feature type fixes the one-step Si12O4 stress error >1e-7 seen when
+  they were formed after narrowing; `3f17017fcc` additionally caches
+  atom aggregates and counts for the conservative reverse. This is a
+  numerical correction only, not a physics qualification
+  ([PHYSICS.md](docs/loup_f3r/PHYSICS.md); conventions in
+  [PAPER_SOURCES.md](tools/loup_f3r_md/PAPER_SOURCES.md)).
+
+- **MEASUREMENT — pinned numerical check, `3f17017fcc`, trillian
+  `sm_86`.** Checkpoint `r6-full-d94fbdde23.f3r` (SHA-256
+  `a84c890dcc1e111256ce34802d1484d594abad53610d41f4b30a6f29a1549828`),
+  trained for only 3 updates: `matpes` 319/319 active, 638 probes,
+  mixed `max_scaled_FD 9.761e-8`, `FP32_max_fraction_of_limit 0.004321`.
+  C3: ΔE(0−π/3) −5.7709530e−7 eV; torque −8.4393939e−7 vs oracle
+  −8.4393843e−7, masked control invariant. Synthetic operator
+  sensitivity (not accuracy): muting dynamic max_dF 0.0982061, joint
+  max_dF 0.11533, directional-minus-collapsed +4.4578431e−3 eV.
+  Si12O4 one-step: F_rms 8.9033e-7, Smax 5.7364e-8. Receipts:
+  `/mnt/homes/zwingel/loup-f3r-check/3f17017fcc/evidence/`.
+
+- **Physics gate: smoke exceeded, 10 ps not tested.** Narrow R6 after
+  8 updates already exceeded 0.02 meV/atom by step 33 of a 40 fs
+  distorted STO-40 smoke (`NOT_10PS`, [PHYSICS.md](docs/loup_f3r/PHYSICS.md));
+  not a 10 ps result, and the kernel fix above is not permission to
+  promote. New-data acquisition released zero structures: 73
+  preliminary candidates quarantined ([DATA.md](docs/loup_f3r/DATA.md)).
 
 ### Loup-F 2, native development screens
 
