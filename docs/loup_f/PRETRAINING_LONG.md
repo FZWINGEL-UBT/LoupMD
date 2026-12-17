@@ -41,6 +41,27 @@ not production.
 device use 212,926,464 → 217,120,768 bytes; not model weights alone.
 All 16 windows passed the 10 ps peak gate. Not A100.
 
+#### What the three seeds disagree on
+
+[Decomposition](../../tools/loup_f_gate1/force_residuals.py) ·
+[summary](rank_errors_summary.csv) · [elements](rank_errors_elements.csv)
+· [prediction hashes](rank_errors_inputs.csv). For each atom compute
+the unbiased sample variance of its three prediction errors, sum over
+atoms and components and divide by the mean per-fit SSE. For rank eight
+this ratio is **10.2% general, 11.4% rare and 17.5% low**. It includes
+initialization, shuffling and numerical differences. It is not a DFT
+noise estimate. The intervals in the summary resample formulas, not fits.
+
+The cosine between mean rank-eight and rank-two residual vectors is
+0.967 general / 0.960 rare. Against GRACE-3L-OMAT-large it is 0.497 /
+0.491. The DFT-axis share of rank-eight SSE is 49.4% / 50.4%, with
+through-origin slopes 0.994 / 0.998. Roughly half the error is transverse
+to the **force**, not necessarily to the bond. No global rescaling or
+seed averaging resolves that shared error. O accounts for 46.5% of
+low-force SSE on 283 formulas but only 6.8% of general SSE. General
+Ce RMSE is 645 vs 612 for GRACE; the corresponding N values are 455 vs
+172. Avoid treating every large residual as a label problem.
+
 #### Radius, resolution and per-parent controls
 
 Single-seed screens; compare each with its own board and trainer control.
