@@ -23,7 +23,8 @@ struct Errors { double state,peak; };
 constexpr double m=2;
 Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method=nullptr,double duration=4) {
     const double h=duration/steps, omega=1/std::sqrt(m);
-    const int warm=method==&sy4 ? 3 : method==&sy6 ? 5 : 0;
+    const int warm=method ? method->startup : 0;
+    const bool single=method && method!=&hm4;
     const bool extra=&split==&hy4 || &split==&lob4;
     Device<double> x,v,x0,mass,force,energy,W,r2;
     Device<unsigned> disp;
@@ -48,7 +49,7 @@ Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method
         const int before=calls;
         if (method) history.step(*method,i+1,h,state,mass.p,kicks,refresh);
         else state.step(h,kicks,refresh);
-        const int expected=method && i>=warm ? 1 : fresh+int(extra && i==0);
+        const int expected=single && i>=warm ? 1 : fresh+int(extra && i==0);
         require(calls-before==expected,"incorrect fresh force count at step "+std::to_string(i+1));
         sample<<<1,128>>>(1,mass.p,x.p,x0.p,v.p,r2.p,energy.p,stats.p,expected>1);
         Sample y;
@@ -57,7 +58,7 @@ Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method
         peak=std::max(peak,std::abs(y.ke+y.pe-0.5));
     }
     const int forward=calls;
-    require(forward==1+(method ? steps+4*std::min(warm,steps) : steps*fresh+int(extra)),
+    require(forward==1+(single ? steps+4*std::min(warm,steps) : steps*fresh+int(extra)),
             "wrong total force count");
     double q,u;
     x.get(&q,1); v.get(&u,1);
@@ -145,6 +146,9 @@ int main() try {
     require(std::abs(h1.peak-peak_at_rest(48))<1e-13 && std::abs(h2.peak-peak_at_rest(96))<1e-13,
             "HY4 disagrees with oscillator modes");
     require(h1.peak/h2.peak>30 && h1.peak/h2.peak<34,"unexpected HY4 startup energy order");
+    const Errors m1=trajectory(hy4,96,2,&hm4,12), m2=trajectory(hy4,192,2,&hm4,12);
+    require(m1.state/m2.state>12 && m1.state/m2.state<20,"unexpected HM4 trajectory order");
+    require(m2.peak<m1.peak/10 && m2.peak<1e-6,"unexpected HM4 physical energy convergence");
     const Errors e=trajectory(four_mn,48,5,&sy4), f=trajectory(four_mn,96,5,&sy4);
     require(e.state/f.state>14 && e.state/f.state<18,"unexpected SY4 trajectory order");
     require(e.peak/f.peak>14 && e.peak/f.peak<18 && e.peak<b.peak,"unexpected SY4 physical energy error");

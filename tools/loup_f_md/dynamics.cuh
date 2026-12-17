@@ -66,9 +66,9 @@ constexpr Split four_mn=[] {
 
 struct Multistep {
     const char* name;
-    int startup; // number of 4MN steps, also the displacement history length
+    int startup; // number of starter steps, also the displacement history length
 };
-constexpr Multistep sy4={"sy4",3}, sy6={"sy6",5};
+constexpr Multistep sy4={"sy4",3}, sy6={"sy6",5}, hm4={"hm4",3};
 
 struct Options {
     std::string ckpt, xyz, head, mode="eval", trajectory;
@@ -276,8 +276,8 @@ struct NveState {
     }
 };
 
-// Both multistep schemes store (x_{i+1}-x_i, h^2 a_i), unwrapped.
-// The 4MN startup supplies real endpoint displacements and forces.
+// Multistep history stores (x_{i+1}-x_i, h^2 a_i), unwrapped.
+// The startup supplies real endpoint displacements and forces.
 __global__ void sy_begin(int n,double h2,const double* mass,const double* force,
                          const double* pos,double2* slot) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
@@ -367,8 +367,72 @@ __global__ void sy6_velocity(int n,double h,const double* mass,const double* for
     }
 }
 
+// Hybrid extension of SY4 (Quinlan 1999, astro-ph/9901136, eq. 2).
+// The endpoint and midpoint force weights each sum to 3/2, so a
+// one-cycle-per-step sinusoidal forcing cancels on the exact time grid.
+// A reflected midpoint is a probe, not a second physical time step.
+__global__ void hm4_seed(int n,double h2,const double* mass,const double* force,double* mid) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=n) return;
+    double scale=h2/mass[i];
+    for (int k=3*i;k<3*i+3;++k) mid[k]=scale*force[k];
+}
+
+__global__ void hm4_probe(int n,double h2,const double* mass,const double* force,
+                          const double* ref,double* pos,double* saved,double* previous,
+                          double* accel,double limit2,int* rebuild) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=n) return;
+    double scale=h2/mass[i],r2=0;
+    for (int k=3*i;k<3*i+3;++k) {
+        double x=pos[k],a=scale*force[k];
+        saved[k]=x;
+        accel[k]=a;
+        previous[k]=pos[k]=x+(x-previous[k])+a/4;
+        double dr=pos[k]-ref[k];
+        r2+=dr*dr;
+    }
+    if (r2>limit2) atomicExch(rebuild,1);
+}
+
+__global__ void hm4_end(int n,double h2,const double* mass,const double* force,
+                        const double* ref,double* pos,const double* saved,const double* accel,
+                        double2* oldest,const double2* lag2,const double2* lag1,
+                        double* m3,const double* m2,const double* m1,double limit2,int* rebuild) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=n) return;
+    double scale=h2/mass[i],r2=0;
+    for (int k=3*i;k<3*i+3;++k) {
+        double p=scale*force[k],a=accel[k];
+        double dx=oldest[k].x+(9*(a+lag2[k].y)+6*lag1[k].y)/16
+                            +(p+m3[k]+2*(m1[k]+m2[k]))/4;
+        oldest[k]=make_double2(dx,a);
+        m3[k]=p;
+        pos[k]=saved[k]+dx;
+        double dr=pos[k]-ref[k];
+        r2+=dr*dr;
+    }
+    if (r2>limit2) atomicExch(rebuild,1);
+}
+
+// Apply the closed seven-point Newton-Cotes rule over the last three
+// intervals to (1-u/3) a(t-u*h). The oldest endpoint has zero weight.
+__global__ void hm4_velocity(int n,double h,const double* mass,const double* force,double* vel,
+                             const double2* a,const double2* b,const double2* c,
+                             const double* p,const double* q,const double* r) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=n) return;
+    double scale=h*h/mass[i];
+    for (int k=3*i;k<3*i+3;++k) {
+        double mean=(a[k].x+b[k].x+c[k].x)/3;
+        double acc=(41*scale*force[k]+180*p[k]+18*a[k].y+136*q[k]+9*b[k].y+36*r[k])/280;
+        vel[k]=(mean+acc)/h;
+    }
+}
+
 struct SyHistory {
     Device<double2> history[sy6.startup];
+    Device<double> mid[hm4.startup];
     template<class Refresh>
     void step(const Multistep& method,int index,double dt,const NveState& s,const double* mass,
               Kicks& startup,Refresh&& refresh) {
@@ -377,14 +441,35 @@ struct SyHistory {
             history[j].reserve(3*s.n);
             auto* slot=history[j].p;
             sy_begin<<<s.blocks,128,0,s.stream>>>(s.n,dt*dt,mass,s.forces,s.pos,slot);
-            s.step(dt,startup,refresh);
+            if (&method==&hm4) {
+                mid[j].reserve(3*s.n);
+                // HFG4 first uses a trial, then evaluates the shifted probe.
+                // HY4 thereafter has exactly one internal evaluation.
+                s.step(dt,startup,[&](int stage) {
+                    refresh(stage);
+                    if (stage==(index==1 ? 2 : 1))
+                        hm4_seed<<<s.blocks,128,0,s.stream>>>(s.n,dt*dt,mass,s.forces,mid[j].p);
+                });
+            } else s.step(dt,startup,refresh);
             sy_end<<<s.blocks,128,0,s.stream>>>(s.n,s.pos,slot);
             return;
         }
         // Drift overwrites the oldest slot with the newest displacement
         // and its starting acceleration. Velocity then reads newest first.
         auto *a=history[j].p,*b=history[(j+1)%depth].p,*c=history[(j+2)%depth].p;
-        if (depth==sy4.startup) {
+        if (&method==&hm4) {
+            auto *p=mid[j].p,*q=mid[(j+1)%depth].p,*r=mid[(j+2)%depth].p;
+            double limit2=s.half_skin*s.half_skin;
+            // Velocity is reconstructed at the endpoint, so its slot is
+            // free for the starting acceleration during the two evaluations.
+            hm4_probe<<<s.blocks,128,0,s.stream>>>(s.n,dt*dt,mass,s.forces,s.ref,s.pos,startup.midpoint.p,
+                                                  startup.previous_probe.p,s.vel,limit2,s.rebuild);
+            refresh(1);
+            hm4_end<<<s.blocks,128,0,s.stream>>>(s.n,dt*dt,mass,s.forces,s.ref,s.pos,startup.midpoint.p,
+                                                s.vel,a,b,c,p,q,r,limit2,s.rebuild);
+            refresh(0);
+            hm4_velocity<<<s.blocks,128,0,s.stream>>>(s.n,dt,mass,s.forces,s.vel,a,c,b,p,r,q);
+        } else if (depth==sy4.startup) {
             sy4_drift<<<s.blocks,128,0,s.stream>>>(s.n,dt*dt,mass,s.forces,s.ref,s.pos,
                                                   s.half_skin*s.half_skin,s.rebuild,a,b,c);
             refresh(0);
@@ -618,7 +703,7 @@ public:
         int closest_step=-1;
         SyHistory history;
         const auto* method=opt.multistep;
-        const Split& split=method ? four_mn : *opt.integrator;
+        const Split& split=method==&hm4 ? hy4 : method ? four_mn : *opt.integrator;
         Kicks kicks(split,m,im);
         auto& inv=kicks.coeff[0]; // heat uses the unscaled Verlet inverse masses
         mass.upload(m); vel.upload(v); start.upload(f.pos);
@@ -632,7 +717,10 @@ public:
             loup::langevin_setup_fixcom_apply_kernel<<<blocks,128,0,st>>>(n,gamma,1./n,com.p,mass.p,inv.p,
                 vel.p,rnd.p,bath.p,0,nullptr);
         }
-        if (method) {
+        if (method==&hm4) {
+            std::printf("integrator=hm4 dt_fs=%.12g fresh_forces_per_step=2 initial_forces=1 startup=hy4 startup_steps=%d min_stages=all total_forces=%lld\n",
+                        opt.dt,std::min(method->startup,steps),2LL+2LL*steps);
+        } else if (method) {
             const int warm=std::min(method->startup,steps);
             std::printf("integrator=%s dt_fs=%.12g fresh_forces_per_step=1 initial_forces=1 startup=4mn startup_steps=%d total_forces=%lld\n",
                 method->name,opt.dt,warm,1LL+steps+(four_mn.stages-1LL)*warm);
@@ -678,7 +766,7 @@ public:
                 } else if (method) history.step(*method,step,dt,nve,mass.p,kicks,refresh);
                 else nve.step(dt,kicks,refresh);
             }
-            const bool internal=split.stages>1 && step && (!method || step<=method->startup);
+            const bool internal=split.stages>1 && step && (!method || method==&hm4 || step<=method->startup);
             sample<<<1,128,0,st>>>(n,mass.p,pos.p,start.p,vel.p,model.min_r2.p,model.energy.p,stats.p,internal);
             Sample y;
             CUDA_CHECK_THROW(cudaMemcpyAsync(&y,stats.p,sizeof(y),cudaMemcpyDeviceToHost,st));

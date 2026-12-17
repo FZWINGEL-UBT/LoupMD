@@ -224,6 +224,42 @@ The same physical `PE+KE` peak gate includes startup and all endpoints.
 No subcycling, force reuse in place of a new evaluation, or energy
 correction. The result is `hy4_peak10ps`, never a Verlet pass.
 
+## Experimental two-force hybrid at 1 fs
+
+`--mode nve --integrator hm4` uses three HY4 steps (including its
+HFG4 startup), then one reflected midpoint and one fresh endpoint
+evaluation per **1 fs**. Check skin and minimum separation at every
+evaluation. Including startup: 20,002 forces in 10 ps, same as HY4.
+`hm4_peak10ps` checks unmodified endpoint PE + KE including startup;
+it does not run or qualify Verlet.
+
+Use the displacement polynomial of SY4 below ([Quinlan 1999](https://arxiv.org/abs/astro-ph/9901136)),
+but include the staggered probes. Write `a[n] = h² F(x[n])/mass`,
+`p[n] = h² F(m[n])/mass`, where `m[n]` lies between steps n and n+1,
+and `d[n] = x[n] − x[n−1]`. The recurrence derived here is
+
+```text
+m[n] = 2 x[n] − m[n−1] + a[n]/4
+d[n+1] = d[n−2] + (9 a[n] + 6 a[n−1] + 9 a[n−2])/16
+                 + (p[n] + 2 p[n−1] + 2 p[n−2] + p[n−3])/4
+x[n+1] = x[n] + d[n+1]
+```
+
+Center on n−1. The endpoint and midpoint weights each sum to 3/2,
+so the net response to an imposed sinusoid at one cycle per step
+is zero on the exact time grid. Their joint second moment divided
+by two is 5/4, matching the fourth derivative in the position
+difference. This is a quadrature hypothesis, not a drift bound.
+Reconstruct velocity independently from the last three displacements
+as in SY4, using seven-point closed Newton–Cotes for the acceleration
+integral. In half-step lags from the new endpoint the weights for
+scaled accelerations in `h v` are `(41,180,18,136,9,36,0)/280`.
+Velocity does not feed back into the positions after startup.
+
+The three-step displacement mode and alternating probe mode can
+both pick up errors. This is a history-dependent diagnostic, not a
+symplectic splitting or a restart from coordinates and velocities alone.
+
 ## Experimental reflected Lobatto probes at 1 fs
 
 `--mode nve --integrator lob4` is a separate fixed-cell experiment, not
