@@ -49,6 +49,52 @@ zero-point refit or cross-head relabeling.
   referenced by [DataCite](https://doi.org/10.5281/zenodo.24503860) was
   withdrawn. No inference speed ranking follows from CPU single points.
 
+### Stress concentration in corrected OMat24 validation
+
+The [raw audit](dft_stress_audit.json) checks 3,072 comparison and 512
+monitor frames against the [OMat24](https://huggingface.co/datasets/facebook/OMAT24)
+LMDBs. Labels, atomic numbers and cells agree; the maximum wrapped
+coordinate difference is 1.43e−14 Å. Eight structures with a reference
+stress component above 1 eV/Å³ in magnitude account for 85.0–85.3% of
+stress SSE across seven external fits. All eight contain Ce, Eu or Gd.
+The 132 frames with any of these elements account for over 99% of stress
+SSE but not of force SSE. This grouping is post hoc. The ASE records do
+not establish electronic convergence. Keep every frame in the scores.
+[Reproduce](../../tools/loup_f_gate1/benchmark_dft_audit.py) with
+`CACHE oam-full dp-full --tables docs/loup_f`.
+
+### Ordered chemistry and force weighting
+
+Use the same 12-epoch protocol and masks as below. The [three-seed
+factorial](ordered3_paired.csv) pools squared errors, not predictions.
+`strat-o` trains `--ordered 1` on the 65,536 extra stratified frames
+plus the retained inputs. [Per-fit scores](ordered3_force.csv),
+[additional work curves](ordered3_curves.csv) and [checks](ordered3_selection.csv)
+complete the seed-42 records. The training draw hashes match within
+each data arm. Full force RMSE (meV/Å):
+
+| Training input | Sender | General | Rare | Low | Low, upstream validation only |
+|---|---|---:|---:|---:|---:|
+| Original | K5 | 259.10 | 434.64 | 207.47 | 163.01 |
+| Original | Ordered | 256.15 | 429.74 | 204.21 | 160.04 |
+| Stratified | K5 | 261.05 | 435.65 | 202.21 | 160.07 |
+| Stratified | Ordered | 256.44 | 428.25 | 200.09 | 158.24 |
+
+Only general clears the 1% gate with a paired interval below zero for
+ordered versus K5 on the original input. The ordered + stratified
+rare difference versus original K5 is −6.39 [−13.2, +0.5]. Not a
+demonstrated tail win. Use the ordered model as a screening control,
+not a new production checkpoint.
+
+[Force loss pilot](site42_paired.csv) on original inputs, seed 42, ordered
+filters: `--force-sites 12` changes only the frame force divisor from 3N
+to 36. Low RMSE fell from 201.37 to 184.09 [difference −23.2, −11.6];
+upstream-validation-only low fell from 156.57 to 145.79. General and rare
+increased by 1.63 and 1.11. The separate `--force-huber 0.5` arm reached
+256.67 / 430.40 / 200.10, no convincing gain. [Scores](site42_force.csv),
+[work](site42_curves.csv), [reload and NVE](site42_selection.csv).
+Neither loss passed all three 40-atom Verlet starts.
+
 ### Local compression versus a second interaction
 
 [Per-fit scores](refine3_force.csv), [paired uncertainty](refine3_paired.csv),
