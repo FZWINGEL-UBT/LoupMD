@@ -30,6 +30,14 @@ At fixed oscillator duration, 48→96 steps reduce the state error
 extended state returns to within 4.45e−16; restarting with positions and
 velocities alone is **not** that inverse.
 
+[LOB4 clocks](lob4_ada.csv), **separate short V19/V24 seed-42 fits**,
+RTX 4000 Ada, same mirrored order and inputs as the width study.
+At 5,000 atoms: 442.46/523.14 ns/atom-step (10 ps, all 16 pass).
+At 40 atoms: 10,034/10,822 ns/atom-step over 22,500 steps for timing;
+these are not counted as 10 ps tests. Both workloads discard 250 warm
+steps, then record exactly three force graph launches per timed step.
+Do not report Verlet throughput alongside a LOB4 qualification.
+
 ### Why change where forces are evaluated?
 
 [Step-resolved Si₁₂O₄ traces](phase_error.csv), matching initial position,

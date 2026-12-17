@@ -47,6 +47,71 @@ bytes, not an allocation peak. All 16 trajectories passed. Advance to
 a matched guarded long pilot, not production. Do not combine these
 numbers with K5's A100 speed.
 
+**Can local S1-D replace P14? No at this budget.** In a seed-42
+[ablation](localv24_paired.csv) use `--p-dim 0 --sw-mode 0`. Keep the
+same 12,582,912 structures and 2,042,466,236 S1 edges, remove all
+3,929,703,866 S2 edges. Training takes 127.79 s. Force RMSE becomes
+252.50/400.77/178.03 vs V19 232.74/384.08/169.11 and V24 P14
+228.16/373.77/167.65. General and rare regress even against V19.
+[Mirrored Ada clocks](localv24_ada.csv): 150.40 vs 157.37 ns/atom-step
+for V19. Do not spend two more seeds for that trade. [Masks](localv24_force.csv),
+[work](localv24_curves.csv), [physics](localv24_selection.csv).
+
+**Independent elemental properties.** [Six finals, both heads](widthprops47_phases.csv);
+[paired by element](widthprops47_paired.csv). On the 252 ACWF curves
+defined below, V24 OMat pressure RMSE changes 9.44 → 8.33 GPa
+[−3.33,+0.89]; MatPES 9.73 → 8.69 [−3.57,+1.38]. No resolved gain on
+the phase, volume or curve measures. Pool errors across the three fits
+before taking roots. The 10,000 resamples of 63 elements (seed 20261217)
+keep all phases, volumes and fits of the same element together. Count a
+missing well as a miss, never exclude it from the volume denominator.
+
+### Long V19: prevent projected SOAP outliers without changing the model
+
+**Keep the guard as a training control, not a qualified checkpoint.**
+Three paired 100-epoch runs, 409,600 updates per fit. Same 2,019,167
+structures and high replay recipe. Explicit `--draw-seed` equal to
+weight seed; `--soap-audit` both sides, `--soap-guard` only on secure1.
+Same binary and GPU per pair (42 Ada, 43–44 A4000), equal per-epoch
+draw and work signatures. Mean training 1194.66 → 1194.86 s across
+this hardware mix. Compare within this run, not against older binaries.
+
+| Measure | Audit | Guard |
+|---|---:|---:|
+| MatPES validation epochs above 500 / 300 | 70 | 0 |
+| Above 1,000 / 300 | 27 | 0 |
+| Worst MatPES epoch, meV/Å | 5,990.13 | 449.82 |
+| KrF₂ largest SSE contributor / 300 | 234 | 27 |
+| Final MatPES validation RMSE | 320.12 | 285.07 |
+| Same excluding the six KrF₂ atoms | 290.60 | 282.68 |
+| Same, elemental frames only | 581.11 | 464.09 |
+| KrF₂ alone | 4,608.49 | 1,294.54 |
+
+All 70 spikes are dominated by `mp-558928` (63.1–99.8% of SSE).
+This is a numerical training failure mode, not a broad 35 meV/Å win.
+The guard caps the projected update, not the physical force. The
+[audit](secure3_audit.csv) measures **pre-cap** violations. See
+[all epochs by head](secure3_heads.csv), [per-fit diagnostics](secure3_kr.csv),
+[learning curves](secure3_curves.csv) and [selection](secure3_selection.csv).
+
+| Full masks, general / rare / low, meV/Å | Audit | Guard |
+|---|---|---|
+| [Final](secure3_force.csv) | 222.97 / 368.60 / 161.87 | 222.78 / 366.92 / 163.31 |
+| [Validation-selected](secure3_best_force.csv) | 223.91 / 371.14 / 163.74 | 222.77 / 367.29 / 163.27 |
+
+[Final differences](secure3_paired.csv) all include zero. Only general
+resolves for [selected](secure3_best_paired.csv) (−1.95 to −0.37);
+epochs 97/84/73 → 88/97/98. Each arm passes 3/9 small and 3/3 large
+STO Verlet starts. Numerical checks 15/15 → 13/15: guarded seed 43
+nominal and eager stress errors both 1.9976e−7 eV/Å³, limits
+1.3421e−7 and 1e−7. Do not relax those checks.
+
+[Independent ACWF predictions](guardprops47_phases.csv), same pooling
+as above. [Element bootstrap](guardprops47_paired.csv) does **not**
+establish better elemental EOS. MatPES pair-order accuracy even
+falls 92.77% → 91.80% [−1.76,−0.35 percentage points]. Containing
+a single catastrophic force outlier does not fix phase energetics.
+
 ### Compression changes the ranking against MACE-MatPES
 
 [De Breuck et al., WBM-MatPES](https://arxiv.org/abs/2610.14891),
