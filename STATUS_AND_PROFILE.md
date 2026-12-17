@@ -2,6 +2,14 @@
 
 ## Loup-F2 screen, 17 December 2026
 
+**V26, 12 epochs:** [three matched fits](docs/loup_f/field59_paired.csv),
+V24 → polar 228.29/377.93/166.70 → 228.04/376.49/167.42. No resolved
+force benefit; [5k Ada](docs/loup_f/field59_polar_ada.csv) +5.3%.
+[Small-cell improvement](docs/loup_f/STABILITY_RESULTS.md#does-pre-contraction-relay-fix-the-sto-frequencies)
+does not qualify Verlet or fix the spectrum. The alternative
+[V27](docs/loup_f/ARCHITECTURE.md#cross-radial-tensor-products-v27-experimental)
+uses atom-local products instead of another neighborhood traversal.
+
 **V17, 12 epochs:** [three matched A4000 fits per arm](docs/loup_f/PRETRAINING_LONG.md#higher-rank-without-more-neighbor-work).
 General / rare / low 244.02 / 406.14 / 182.39 → 240.45 / 396.25 / 176.68,
 +6.3% train-only time, 140.77 → 140.66 ns/atom-step in the paired Ada

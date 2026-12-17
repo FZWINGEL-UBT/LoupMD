@@ -144,6 +144,39 @@ the ordered chemical coefficients before MD. No extra inference passes.
 The larger representation changes parameter shapes: train a fresh model,
 do not reinterpret a V19 checkpoint.
 
+### Cross-radial tensor products (V27, experimental)
+
+`--s1-kind 3 --chemical-mix 4 --tensor-rank 4` or `8` (no Relay).
+Unlike the diagonal V10 update, mix independently learned radial channels
+**before** coupling angular orders. The design is motivated by the pooled
+products of [Chen et al.](https://arxiv.org/abs/2611.40243), not their
+full network or edge attention. At each center and rank form two vectors
+$x,y$ and one traceless tensor $Q$ by three independent four-term linear
+combinations of the first four raw densities of the appropriate order.
+For each of the last two vector and tensor channels $k$ add
+
+$$
+\Delta v_k=\sum_r A_{rk}d_r Q_r x_r,\qquad
+\Delta Q_k=\sum_r B_{rk}d_r\,\mathrm{STF}(x_r y_r^\top),\qquad
+d_r=(1+x_r^2+y_r^2+Q_r:Q_r)^{-1/2}.
+$$
+
+Here STF symmetrizes and removes the trace. The 12 input and 4 output
+weights per rank are element-specific. The existing projections, Gram,
+Gaunt and optional P14 packet all see the result. No new edge traversal
+or tape: input and destination channels are disjoint. A rank-wide CUDA
+subwarp does both products and reduces their contributions. Reverse
+differentiates the joint denominator as well as both products and sends
+the combined adjoints to the unchanged geometric reverse for forces and
+stress. The same kernel on dual numbers supplies mixed derivatives.
+
+Fit with one rank-by-16 SOAP block per species; `--freeze-s1 1` freezes
+these blocks too. Fresh inputs have standard deviation 1/2, outputs
+$1/(4\sqrt{R})$, using separate streams by element and seed. Trunk
+transfer from V24, or rank 4 to 8, zeros only the added output weights
+for shared species, not their inputs. Reducing rank is rejected. Rank
+zero retains the original checkpoint layout and computation.
+
 ### Relay transport before contraction (V26, experimental)
 
 On S1-D add `--relay 1` for the scalar control, `--relay 2` for polar

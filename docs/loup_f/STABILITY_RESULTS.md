@@ -1,5 +1,27 @@
 # Loup-F stability: shifted core, hot data and integration
 
+## Does pre-contraction Relay fix the STO frequencies?
+
+No. [All 54 spectra](field59_phonon.csv) use the same three
+[NIMS](https://mdr.nims.go.jp/) finite-displacement structures, both
+heads and all nine [matched final checkpoints](field59_selection.csv).
+Use the same commensurate-q comparison below, not an absolute validation
+of MatPES PBE against PBEsol. STO, MatPES head, three fits per arm:
+
+| 12 epochs | RMS frequency error, THz | Signed bias, THz | Mean upper frequency, THz | 40-atom Verlet passes |
+|---|---:|---:|---:|---:|
+| V24 | 1.583 | −0.813 | 20.780 | 0/9 |
+| V26 scalar | 1.578 | −0.824 | 20.862 | 1/9 |
+| V26 polar | 1.577 | −0.809 | 20.729 | 5/9 |
+
+All nine miss the three reference modes below −0.5 THz; the reference
+upper frequency is 24.645 THz. Polar raises the upper frequency in two
+pairs and lowers it in the third. Its seed-44 fit passes two velocity
+starts yet has the **worst** polar frequency error (1.911 THz). This
+diagnostic neither explains the excursion changes by uniform softening
+nor establishes that the dynamics are accurate. Keep the 0.02 meV/atom
+gate at 1 fs and the independent frequency check.
+
 ## Off-centre reflected probes at 1 fs: LOB4
 
 **96/96 pass the original peak test for this integrator**, not Verlet.

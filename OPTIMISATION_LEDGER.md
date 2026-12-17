@@ -41,6 +41,10 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [V26 and V27](#loup-f-2-native-development-screens):
+  pre-contraction polar transport fails the accuracy/cost screen.
+  Cross-radial tensor products reuse existing densities; no edge tape.
+
 - 17 Dec 2026 — [Numerics and 100 ps](docs/loup_f/STABILITY_RESULTS.md#trajectory-reproducibility-precision-and-the-100-ps-test):
   stable bin order restores force/state repeatability. FP64 radial phase
   residuals reduce median errors but still fail the guarded seed-43
@@ -1056,6 +1060,15 @@ Do not retry these unless the stated condition changes.
 Each entry has the same fields. Unless stated, the system is OMAT-0 medium on the specialised path.
 
 ### Loup-F 2, native development screens
+
+- [Polar transport](docs/loup_f/PRETRAINING_LONG.md#does-the-specialists-vector-field-transfer-to-the-generalist)
+  (3b28bd7), Ada 5k STO ABBA/BAAB both orders: 181.45 → 191.11 ns/atom-step,
+  force intervals cross zero. The [phonon check](docs/loup_f/field59_phonon.csv)
+  still misses all three unstable STO modes. Not adopted.
+- [V27](docs/loup_f/ARCHITECTURE.md#cross-radial-tensor-products-v27-experimental):
+  4/8-lane products, 16 weights per rank per species. Ada FP32 forward/reverse
+  40/48 registers, dual FP32 40/96, no stack or local memory. This is a
+  resource census, not a speed estimate.
 
 - V24 (8ef7046): [28 independent radial channels](docs/loup_f/ARCHITECTURE.md#independent-moment-width-v24).
   Same-binary CUDA 13.2 `cuobjdump` sm_86 and sm_89, V19 → V24 directed

@@ -179,6 +179,12 @@ struct LoupFConfig {
     // V21 acts on complete irreps before both contractions and emission.
     double tensor_norm = 0;
     alignas(double) int relay = 0; // V26: scalar (1) or polar (2) before the S1-D site
+    alignas(double) int tensor_rank = 0; // V27: learned cross-radial tensor factors
+    bool valid_tensor_rank() const {
+        return (tensor_rank==4 || tensor_rank==8) && !relay && s1_kind==3 && valid_wide();
+    }
+    int pooled_stride() const { return tensor_rank*16; }
+    int pooled_offset(int sp) const { return mix_offset(0)-(S-sp)*pooled_stride(); }
     bool valid_relay() const {
         return (relay==1 || relay==2) && s1_kind==3 && valid_wide();
     }
@@ -316,6 +322,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (tensor_rank) return "LOUPFV27";
         if (relay) return "LOUPFV26";
         if (s1_kind==4) return "LOUPFV25";
         if (s1_kind==3) return "LOUPFV24";
@@ -334,7 +341,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 26 ? sizeof(LoupFConfig) : version >= 21 ? offsetof(LoupFConfig,relay) :
+        return version >= 27 ? sizeof(LoupFConfig) : version >= 26 ? offsetof(LoupFConfig,tensor_rank) :
+               version >= 21 ? offsetof(LoupFConfig,relay) :
                version >= 18 ? offsetof(LoupFConfig,tensor_norm) :
                version >= 15 ? offsetof(LoupFConfig,invariant_compression) :
                version == 14 ? offsetof(LoupFConfig,cutoff_order) :
@@ -448,6 +456,7 @@ struct LoupFConfig {
         if (refine) alloc(8*S);
         if (free_pairs()) alloc(pair_weights());
         if (relay) alloc(S*relay_stride());
+        if (tensor_rank) alloc(S*pooled_stride());
         if (chemical_mix) alloc(mix_weights());
         if (ordered) alloc(order_size());
         off.total = cur;
@@ -1543,6 +1552,7 @@ __global__ void k_g1_s1_edge_fwd(
 #include "message.cuh"
 #include "refine.cuh"
 #include "relay.cuh"
+#include "pooled.cuh"
 
 // Split S1-B sites distribute independent outputs over warp lanes. Each
 // projection, invariant and dense dot retains its serial summation order.
@@ -3568,6 +3578,15 @@ public:
             }
         }
 
+        // Local stream keeps all shared parameters identical to the V24 draw.
+        if (cfg.tensor_rank) {
+            const double output_scale=0.25/std::sqrt(double(cfg.tensor_rank));
+            for (int s=0;s<cfg.S;++s) {
+                Rng64 local(seed ^ (0x9e3779b97f4a7c15ULL*cfg.sp_z[s]));
+                for (int k=0;k<cfg.pooled_stride();++k)
+                    hP[cfg.pooled_offset(s)+k]=Real((k%16<12 ? 0.5 : output_scale)*local.normal());
+            }
+        }
         // Same initial scalar filter in both modes. Keep the RNG sequence
         // identical to V24. An imported V24 starts with zero filters instead.
         for (int s=0;cfg.relay && s<cfg.S;++s) {
@@ -3637,6 +3656,7 @@ public:
             reg_adam(cfg.off.ez, cfg.S * cfg.CG);
             if (cfg.refine) reg_adam(cfg.refine_offset(0),8*cfg.S);
             if (cfg.relay) reg_adam(cfg.relay_offset(0),cfg.relay_stride()*cfg.S);
+            if (cfg.tensor_rank) reg_soap(cfg.pooled_offset(0),cfg.S,cfg.tensor_rank,16);
             if (cfg.free_pairs()) reg_adam(cfg.pair_offset(0,0),cfg.pair_weights());
             if (cfg.chemical_mix) reg_soap(cfg.mix_offset(0),2*cfg.S*cfg.mix_terms(),cfg.RTOT,G1_N_BASIS1);
             if (cfg.ordered) reg_adam(cfg.order_offset(0),cfg.order_size());
@@ -3812,6 +3832,7 @@ public:
             });
 
         relay_train<false,Real,Real>(cfg,batch,P_ptr,d_G1,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr);
+        pooled<false>(cfg,batch.N,batch.atom_sp,P_ptr,d_G1);
         site_forward<Real>(batch, P_ptr, d_G1, save_in1 ? d_in1 : nullptr, d_X, d_w, features_only ? nullptr : d_E);
     }
 
@@ -3890,6 +3911,7 @@ public:
             run_messages<Real,true,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_w,d_hG1,
                 d_hatE_r,d_E,d_hX,d_hw,d_F,d_W6,nullptr);
         site_backward<Real>(batch, P_ptr, d_G1, d_hatE_r, d_hX, d_hw, d_hG1, nullptr);
+        pooled<true>(cfg,batch.N,batch.atom_sp,P_ptr,d_G1,d_hG1);
         relay_train<true,Real,Real>(cfg,batch,P_ptr,d_G1,d_hG1,nullptr,nullptr,d_F,d_W6,nullptr);
         if (batch.E1 > 0) {
             dispatch_edges([&](auto fast,auto compiled) {
@@ -3995,6 +4017,7 @@ public:
                     batch.atom_sp, batch.fr_hd, d_P, d_u_at, d_U_fr, d_G1d,d_table);
             });
         relay_train<false,Dual<Real>,Real>(cfg,batch,d_P,d_G1d,nullptr,d_u_at,d_U_fr,nullptr,nullptr,nullptr);
+        pooled<false>(cfg,batch.N,batch.atom_sp,d_P,d_G1d);
         // The split reverse also consumes its hidden-state tape on edgeless batches.
         if (d_site || (cfg.p_dim > 0 && batch.E2 > 0))
             site_forward<Dual<Real>>(batch, d_P, d_G1d, nullptr, d_Xd, d_wd, nullptr);
@@ -4048,6 +4071,7 @@ public:
                 d_hatEd,nullptr,d_hXd,d_hwd,nullptr,nullptr,d_gP);
         site_backward<Dual<Real>>(batch, d_P, d_G1d, d_hatEd, d_hXd, d_hwd, d_hG1d, d_gP);
         if (batch.E1 > 0 && !cfg.freeze_s1) {
+            pooled<true>(cfg,batch.N,batch.atom_sp,d_P,d_G1d,d_hG1d,d_gP);
             relay_train<true,Dual<Real>,Real>(cfg,batch,d_P,d_G1d,d_hG1d,d_u_at,d_U_fr,nullptr,nullptr,d_gP);
             // Resume can unfreeze a stored trunk after init. Allocate its
             // table adjoint only on the first unfrozen training batch.
@@ -4112,7 +4136,8 @@ public:
               (ver == 23 && std::memcmp(magic, "LOUPFV23", 8) == 0) ||
               (ver == 24 && std::memcmp(magic, "LOUPFV24", 8) == 0) ||
               (ver == 25 && std::memcmp(magic, "LOUPFV25", 8) == 0) ||
-              (ver == 26 && std::memcmp(magic, "LOUPFV26", 8) == 0)))
+              (ver == 26 && std::memcmp(magic, "LOUPFV26", 8) == 0) ||
+              (ver == 27 && std::memcmp(magic, "LOUPFV27", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4123,6 +4148,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 27 && !lc.valid_tensor_rank())
+            return close_fail("ckpt: invalid S1-D tensor rank in " + path);
         if (ver == 26 && !lc.valid_relay())
             return close_fail("ckpt: invalid S1-D Relay in " + path);
         if ((ver == 24 || ver == 25) && !lc.valid_wide())
@@ -4222,7 +4249,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.relay ? 26u : cfg.s1_kind==4 ? 25u : cfg.s1_kind==3 ? 24u : cfg.free_pairs() ? 23u : cfg.chemical_mix==5 ? 22u : cfg.tensor_norm ? 21u :
+        uint32_t ver = cfg.tensor_rank ? 27u : cfg.relay ? 26u : cfg.s1_kind==4 ? 25u : cfg.s1_kind==3 ? 24u : cfg.free_pairs() ? 23u : cfg.chemical_mix==5 ? 22u : cfg.tensor_norm ? 21u :
                        cfg.asymmetric_mix() ? (cfg.message_pass ? 20u : 19u) :
                        cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
@@ -4288,6 +4315,8 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
+        if (sc.tensor_rank > cfg.tensor_rank)
+            return fail("init_trunk: cannot discard cross-radial tensor factors");
         if (sc.relay > cfg.relay)
             return fail("init_trunk: cannot drop Relay channels");
         if (sc.tensor_norm != cfg.tensor_norm)
@@ -4410,6 +4439,13 @@ public:
             if (ss < 0) continue;
             ++matched_sp;
             cpy_blk(cfg.off.ez + sd*cfg.CG, sc.off.ez + ss*sc.CG, cfg.CG);
+            if (cfg.tensor_rank) {
+                if (sc.tensor_rank) cpy_blk(cfg.pooled_offset(sd),sc.pooled_offset(ss),sc.pooled_stride());
+                // Zero only the new output maps: keep learned or fresh inputs
+                // live so a lifted factor has a nonzero first derivative.
+                for (int k=sc.tensor_rank;k<cfg.tensor_rank;++k)
+                    std::fill_n(dst.begin()+cfg.pooled_offset(sd)+16*k+12,4,Real(0));
+            }
             if (cfg.relay) {
                 std::fill_n(dst.begin()+cfg.relay_offset(sd),cfg.relay_stride(),Real(0));
                 if (sc.relay) cpy_blk(cfg.relay_offset(sd),sc.relay_offset(ss),sc.relay_stride());
