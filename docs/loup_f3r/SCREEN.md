@@ -40,7 +40,13 @@ The control pins the archived seed-42 V35 P14 training command and both legacy C
 
 The [six narrow fits](screen_tiny.json) used LoupMD `581485f626` and LoupGYM `59e2f9454c6128362296e5fe74d5e270f525cd96` on an otherwise idle RTX A4000 at launch (coraline, CUDA 13.2, sm_86). **This predates the full-width stress precision fix `d94fbdde23`** and does not qualify that revision. One shared engine object was linked into the trainer, checker and prediction driver. The six initialization checks and 24 trained checks (two heads × synthetic and real geometry) passed. Across the 12 trained head evaluations the largest absolute differences between reload and trainer RMSE were 0.000023 meV/atom, 0.000024 meV/Å and 0.0000016 meV/Å³, rounded up. These are implementation agreement checks, not errors against DFT.
 
-The [separate legacy fit](screen_tiny_b0.json) used the same four split digests, draws, 32 presentations, 404 atom presentations and eight updates. Each B0 list counted 9,824 edges; the F3R list counted 15,256. B0's tiny vocabulary gives 248,742 parameters, not the 721,767 of the historical control. Do not rank these short fits. The six-arm run took 569 s from plan to summary including numerical checks, **not** a training or inference benchmark. To check a new integrated revision repeat `pilot` with freshly rebuilt binaries and a new destination; preserve these earlier receipts.
+The [separate legacy fit](screen_tiny_b0.json) used the same four split digests, draws, 32 presentations, 404 atom presentations and eight updates. Each B0 list counted 9,824 edges; the F3R list counted 15,256. B0's tiny vocabulary gives 248,742 parameters, not the 721,767 of the historical control. **Do not rank** eight-update, unmatched-capacity models on four frames chosen for species coverage.
+
+Observed file timestamp spans in seconds (coraline, 17 Dec 2026): F3R `plan.json` → `summary.json` **568.966857741**, legacy `commands.json` → `summary.json` **1.502970535**. The first includes 30 numerical suites; the second does not. These are elapsed receipt spans, **not** comparable training or inference benchmarks. Within F3R the intervals from each arm's `commands.json` through its last `omat24.csv` include training, trained checks and both predictions, excluding the initialized checks:
+
+| R1 | R2 | R3 | R4 | R5 | R6 |
+|---:|---:|---:|---:|---:|---:|
+| 13.552734759 | 15.437697868 | 54.823927037 | 64.787732035 | 118.928669816 | 129.280465506 |
 
 ### Matched development campaign
 
