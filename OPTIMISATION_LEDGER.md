@@ -41,6 +41,11 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Matched fit diagnostic](docs/loup_f/PRETRAINING_LONG.md#is-the-omat-general-gap-mainly-unseen-chemistry):
+  E100 V24 TRAIN 221.19 vs dev 220.00 (2,046 pairs, three seeds).
+  All TRAIN frames in this audit actually seen at least 14 times.
+  Seek lower fit error as well as broader support.
+
 - 17 Dec 2026 — [V27 at E100](docs/loup_f/PRETRAINING_LONG.md#does-rank-four-still-help-at-100-epochs):
   rank 4 cuts general RMSE by 1.93 at +2.5% train time on Ada.
   No rare gain, worse MatPES stress and three phonon RMSEs, 0/3

@@ -7,6 +7,42 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Is the OMat general gap mainly unseen chemistry?
+
+**The fit error itself is large.** Match 2,046 of the 2,048 general
+development frames to different OMat24 training frames from the
+720,896-frame base, before seeing predictions. Match the rattling
+temperature, atom count, number of elements and quarter-octave bin of
+the peak reference force. Exclude all development parents and reduced
+formulas on the TRAIN side. Sample a distinct parent and formula for
+each match, using a reservoir over first eligible occurrences. Each
+side has 27,721 atoms. This does not equate electronic states, motifs,
+coordination or every aspect of difficulty.
+
+| E100 model | Fits | TRAIN | Dev | Dev − TRAIN, 95% |
+|---|---:|---:|---:|---:|
+| V19 | 3 | 225.23 | 222.92 | −14.64 to +10.65 |
+| V24 | 3 | 221.19 | 220.00 | −13.43 to +11.71 |
+| V27 rank 4 | 1 | 219.50 | 217.89 | −14.21 to +11.42 |
+
+[Component force RMSE](train_gap73.csv), meV/Å, squared errors
+pooled over fits. Resample paired formulas, keeping fits together.
+[Checkpoints and predictions](train_gap73_models.csv) include early
+EMAs: E1 → E5 V24 TRAIN 368.27 → 263.11, dev 361.48 → 257.36.
+Only call those early frames *eligible*, not necessarily seen.
+[Actual presentations](train_gap73_visits.csv): replay `BalancedDraw`
+with the original ordered pool, seed + 777, 65,536 low replays and
+229,325 protected rows. All 300 per-epoch shuffle hashes agree.
+Across 6,138 frame–seed pairs, 4,362 had not been drawn at E1, 1,095
+at E5, **none** at E100 (14–46 visits, mean 29.87).
+
+[Rebuild and score](../../tools/loup_f_gate1/matched_train_gap.py).
+This diagnostic neither establishes a noise floor nor rules out data
+scaling. It argues against treating the roughly 45 meV/Å gap to the
+balanced goal as purely a generalization problem. Prioritize a reduction
+in training and development error together, at fixed work. Never use
+these TRAIN examples to claim independent generalization.
+
 ### Does rank four still help at 100 epochs?
 
 **Keep as an accuracy ablation, not the next default.** One full
