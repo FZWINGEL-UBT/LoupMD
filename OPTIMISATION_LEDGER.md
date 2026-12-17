@@ -41,6 +41,12 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Source and revisit controls](docs/loup_f/PRETRAINING_LONG.md#measuring-the-fit-ceiling-before-adding-depth):
+  20 V32 P14 fits. OMat TRAIN 3.12, general DEV 664.82 on 4,096;
+  32,768 general 304.28 → 355.00 with 16 → 128 visits. At 262,144
+  masking MatPES improves general only 1.86, below the declared 5.
+  Keep both sources and prioritize diversity over repeated small sets.
+
 - 17 Dec 2026 — [Adaptive transport on pair support](docs/loup_f/PRETRAINING_LONG.md#which-interaction-to-keep-as-the-baseline):
   E12 seed 44 [Ada whole steps](docs/loup_f/factor108_ada.csv)
   190.05 → 212.65 ns/atom-step. Improved displacement response on both

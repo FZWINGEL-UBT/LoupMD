@@ -82,6 +82,48 @@ set resists fitting, isolate the energy/stress tradeoff before investing
 in a new backbone. Keep low-force and conservation requirements for
 any proposed replacement.
 
+**Result: keep both sources. Do not spend the same budget revisiting
+small pools.** Seeds 42/43, final EMAs. TRAIN is full OMat TRAIN;
+general and rare use the unchanged OMat development masks. Masked
+scores remove MatPES loss, not its slots. Values pool squared component
+errors, not predictions, in meV/Å.
+
+| Distinct OMat | Visits | Updates | Joint TRAIN | Joint general / rare | Masked general / rare |
+|---:|---:|---:|---:|---:|---:|
+| 4,096 | 16 | 384 | 358.40 | 667.30 / 1358.88 | 656.38 / 1343.14 |
+| 4,096 | 1,024 | 24,576 | 3.12 | 664.82 / 1357.94 | 643.87 / 1317.13 |
+| 32,768 | 16 | 3,072 | 252.95 | 304.28 / 562.31 | 302.79 / 553.49 |
+| 32,768 | 128 | 24,576 | 131.82 | 355.00 / 748.67 | 361.76 / 759.04 |
+| 262,144 | 16 | 24,576 | 223.52 | 227.12 / 399.16 | 225.26 / 391.90 |
+
+Removing MatPES clears the intervention threshold only in the smallest,
+severely overfit regime. At 262,144 it gives −1.86 [−3.34,−0.40] general
+and −7.26 [−15.76,−0.05] rare, paired 95% formula intervals conditional
+on these fits. The latter barely excludes zero; no adjustment for multiple
+contrasts. At 32,768 neither contrast resolves. Do not interpret masking as
+a gain on both methods. On 2,046 matched anchors the joint DEV−TRAIN gap
+falls from 662.19 to 12.88 [1.43,24.81] at equal updates, **not zero**.
+The model can memorize. This does not distinguish an approximation limit
+on diverse environments from insufficient optimization. The equal-visit
+rows use independent cosine schedules, not early stops on the long runs.
+
+Reproduce with S1-D `--s1-regime 1 --p-dim 14 --sw-mode 2 --coll 0
+--tail-k 0 --basis-r2 1 --warp1 0 --warp2 0 --zbl 2 --rc1 5.2 --rc2 5.2
+--shell-phase 4 --H1 64 --H-exp 16 --k2 6 --message-pass 0 --site-rank 16
+--ordered 1 --chemical-mix 4 --wE 1 --wF 20 --wS 100 --soap-center
+--soap-audit --force-sites 12 --pair-noise 0.1 --timing`. Supply
+`--train-head` and `--valid-head` in MatPES then OMat24 order, lower-case
+head names; use both 512-frame validation files. Set `--eval-every` to
+epochs/8 and `--draw-seed` equal to `--seed`. `score_fit_ceiling.py
+CACHE MATCHED FRESH NAME=RUN42,RUN43 ...` checks work and draws before
+pooling. Use `--visits` for the short controls. The 262,144 point is
+shared. No additional fit or independent evaluation at that point.
+
+- Fixed updates: [checkpoints](fit113_selection.csv), [work](fit113_curves.csv),
+  [errors](fit113_force.csv), [paired](fit113_paired.csv), [matched](fit113_gap.csv).
+- Fixed visits: [checkpoints](fit114_selection.csv), [work](fit114_curves.csv),
+  [errors](fit114_force.csv), [paired](fit114_paired.csv), [matched](fit114_gap.csv).
+
 ### Context-conditioned rotations: stop after three seeds
 
 Change only `--rotate-channels 1` on V32 mode 9, first on seed 42,
