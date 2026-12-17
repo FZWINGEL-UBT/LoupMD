@@ -332,6 +332,16 @@ projected step to ±1 before transforming back, not the gradient, weights,
 forces or EMA. This does not reconstruct the full covariance. Both flags
 require equal betas, work independently and default off.
 
+`--soap-center` is an alternative training-only remedy. With coupled
+β and `D=1−βᵗ`, store `C=V−M²/D`. For projected gradient `g` and the
+current projected, bias-corrected mean `μ`, update the centered history
+as `βC+(1−β)D/(D−(1−β)) · (g−μ)²` and normalize by `sqrt(C/D+μ²)+ε`.
+The first sample (or β=0) has zero centered history. In a fixed basis
+this recovers the raw second moment; across refreshes the mean's
+contribution follows the new basis. Centered covariance remains a
+diagonal approximation, not an exact rotation. No clipping. Defaults
+off; may use `--soap-audit`, not `--soap-guard` or `--active-soap`.
+
 `--pair-basis 1` trains both radial gate banks in coordinates shared by
 periodic-table families; `2` is the matched shuffled-family control, `0`
 the independent default. Requires unfrozen Reg1 with four S2 filters and

@@ -151,6 +151,38 @@ bin/loup_f_train --load-ckpt "$FINAL" --train-head matpes="$REPLAY/matpes.xyz" \
 weights; optimizer moments restart. Report final EMA. Use distinct parent
 directories for each prediction stem when scoring multiple fits.
 
+### Can the high-pressure transfer protect ambient accuracy?
+
+Repeat the nine 50 GPa transfers above, **only** adding `--freeze-s1 1`.
+Same epoch-100 initializations, active 83-species vocabulary, 12 epochs,
+884,736 presentations and 3,456 updates. Keep the final EMA, not a
+pressure-selected checkpoint. [Receipts and checks](frozen3_selection.csv);
+[checkpoint hashes](frozen3_pressure_files.csv) and [per-frame contributions](frozen3_pressure_errors.csv).
+“Trained” in the tables is the preceding **unfrozen** F+S transfer.
+
+| Frozen S1 | General / rare / low (meV/Å) | STO-40 pass | Mean training (s) |
+|---|---:|---:|---:|
+| Ordinary extra replay | 223.05 / 371.90 / 164.80 | 3/9 | 7.01 |
+| 50 GPa F | 223.11 / 371.75 / 163.40 | 3/9 | 7.25 |
+| 50 GPa F+S | 223.12 / 371.83 / 163.96 | 1/9 | 7.30 |
+
+All 45 numerical comparisons and 9 large-cell trajectories pass. For
+F+S versus the [unchanged model](frozen3_paired.csv), the rare regression
+is still resolved [+0.24,+2.85], while general and low include zero.
+None of the three changes resolves against [frozen replay](frozen3_matched.csv).
+[Unfreezing](frozen3_unfreeze.csv) worsens all three ambient scores:
+[+1.00,+1.70], [+1.94,+6.17], [+2.52,+6.09].
+
+[Pressure response](frozen3_pressure_summary.csv): frozen F+S lowers
+25→150 GPa ΔH MAE 142.76 → 124.27 meV/atom [−30.21,−8.78] and F RMSE at
+25 GPa 136.36 → 128.46 meV/Å, not resolved at 150 GPa (405.99 → 401.30).
+Absolute H MAE at 25 GPa **rises** 79.51 → 88.94. ΔH beats
+[matched replay](frozen3_pressure_matched.csv) [−34.73,−10.52], but
+[unfreezing](frozen3_pressure_unfreeze.csv) buys another 9.74 meV/atom
+[5.57,14.04]. Retain as a specialist trade-off only. The three rare
+regressions under quite different extra labels argue for varying replay
+breadth and update budget before increasing the high-pressure fraction.
+
 ### Does the sparse optimizer explain catastrophic extrapolation?
 
 Expanded V19, 12 epochs, 49,152 updates, 12,582,912 presentations.

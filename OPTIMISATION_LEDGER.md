@@ -1033,6 +1033,17 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- 17 Dec 2026 — [Frozen 50 GPa transfer](docs/loup_f/frozen3_selection.csv),
+  three initializations × replay / F / F+S, same 3,456 SOAP updates.
+  F+S freezing vs full: 7.30 vs 9.41 s training, ambient F 223/372/164
+  vs 224/376/168, pressure ΔH MAE 124 vs 115. Frozen still regresses
+  rare vs no transfer; only 1/9 small trajectories pass.
+- `--soap-center` stores diagonal centered variance rather than a raw
+  second moment in moving bases. CUDA 13.2 `k_soap_ap<float>` on sm_86
+  and sm_89: 198 → 228 registers, zero stack/local, thin 40 and 64/65
+  unchanged. Not an inference change. FP32/64 projected impulse, idle,
+  sign reversal and stale-basis checks pass. No timing inference from SASS.
+
 - **[50 GPa MatPES PBE transfer](docs/loup_f/hull3_pressure_matched.csv):** 8,192 distinct hull formulas; matched 11,098,008 atom presentations, 9.41 s Ada. F+S vs ordinary replay 142→125 and 406→386 meV/Å at 25 and 150 GPa. ΔH MAE 147→115 meV/atom. 25 GPa absolute H worsens; all short continuations regress on ambient panels vs unchanged V19. Do not replace it.
 - **[SOAP guard](docs/loup_f/guard3_audit.csv):** Kr or Ar chemical blocks lead 127/144 peak violations including [rotated draws](docs/loup_f/rot3_audit.csv). KrF₂ leads head SSE 26→5/72 evaluations but no general accuracy win. Separate parity and derivative verdicts; preserve aggregate exit and limits.
 

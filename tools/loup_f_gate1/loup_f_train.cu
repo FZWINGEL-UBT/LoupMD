@@ -1170,6 +1170,7 @@ struct TrainOpts {
     bool active_caution = false;
     bool active_soap = false;
     bool soap_guard = false;
+    bool soap_center = false;
     bool soap_audit = false;
     std::string save_ckpt;
     std::string save_best;
@@ -1232,6 +1233,7 @@ static void print_usage(FILE* out) {
         "  --active-caution                  Normalize cautious Adam by nonzero gradient count\n"
         "  --active-soap                     Suppress momentum-only steps on zero-gradient SOAP matrices\n"
         "  --soap-guard                      Bound normalized SOAP coordinates by one (equal betas only)\n"
+        "  --soap-center                     Track centered variance in each SOAP direction (equal betas only)\n"
         "  --soap-audit                      Report pre-guard excesses at validation boundaries (equal betas only)\n"
         "  --unary-weight X  Multiply TRAIN loss for single-element structures after fitting E0 (default 1)\n"
         "  --force-sites N   Fixed force denominator 3*N instead of 3*n_atoms (0: per frame)\n"
@@ -1304,6 +1306,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--active-caution") { if (!mark("active-caution")) return false; opt.active_caution=true; }
         else if (a == "--active-soap") { if (!mark("active-soap")) return false; opt.active_soap=true; }
         else if (a == "--soap-guard") { if (!mark("soap-guard")) return false; opt.soap_guard=true; }
+        else if (a == "--soap-center") { if (!mark("soap-center")) return false; opt.soap_center=true; }
         else if (a == "--soap-audit") { if (!mark("soap-audit")) return false; opt.soap_audit=true; }
         else if (a == "--data-threads") { if (!mark("data-threads") || !take_int(opt.data_threads)) return false; }
         else if (a == "--check-gate0a-parity") { if (!mark("check-gate0a-parity")) return false; opt.check_gate0a = true; }
@@ -1541,8 +1544,10 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!(std::isfinite(opt.lr_final) && opt.lr_final >= 0.0)) return fail("--lr-final must be finite and >= 0");
     if (!(opt.beta1 >= 0.0 && opt.beta1 < 1.0)) return fail("--beta1 must be in [0,1)");
     if (!(opt.beta2 >= 0.0 && opt.beta2 < 1.0)) return fail("--beta2 must be in [0,1)");
-    if ((opt.soap_guard || opt.soap_audit) && opt.beta1!=opt.beta2)
-        return fail("--soap-guard and --soap-audit require equal --beta1 and --beta2");
+    if ((opt.soap_guard || opt.soap_center || opt.soap_audit) && opt.beta1!=opt.beta2)
+        return fail("--soap-guard, --soap-center and --soap-audit require equal --beta1 and --beta2");
+    if (opt.soap_center && (opt.soap_guard || opt.active_soap))
+        return fail("--soap-center cannot be combined with --soap-guard or --active-soap");
     if (!(opt.ema_decay >= 0.0 && opt.ema_decay < 1.0)) return fail("--ema must be in [0,1)");
     if (!(std::isfinite(opt.soap_lr_mult) && opt.soap_lr_mult > 0.0)) return fail("--soap-lr-mult must be finite and > 0");
     if (opt.soap_refresh < 1) return fail("--soap-refresh must be >= 1");
@@ -1600,7 +1605,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         if (has("save-ckpt") || has("save-best"))
             return fail("--save-ckpt/--save-best are not allowed in --load-ckpt evaluation mode (evaluation never writes checkpoints)");
         static const char* kTrain[] = {"freeze-s1","batch","epoch-samples","balance-low","protect-tail","eval-every","skip-train-eval","lr","lr-final","beta1","beta2","ema",
-                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","unary-weight","pair-basis","force-sites","force-huber","pressure-huber","draw-seed","active-caution","active-soap","soap-guard","soap-audit"};
+                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","unary-weight","pair-basis","force-sites","force-huber","pressure-huber","draw-seed","active-caution","active-soap","soap-guard","soap-center","soap-audit"};
         for (const char* f : kTrain)
             if (has(f)) return fail(std::string("--") + f + " is a training flag and is not allowed in --load-ckpt evaluation mode");
     }
@@ -2038,7 +2043,7 @@ static bool run_gate1_selftests_impl() {
         report("active SOAP: silent blocks hold, EMA advances and gradients reactivate",ok);
         cudaFree(p); cudaFree(g); cudaFree(avg);
     }
-    {
+    for (bool center : {false,true}) {
         // An orthogonal basis permutation exposes a stale diagonal entry.
         // Compare positive and negative impulses with a fixed-basis block,
         // including transposition, a wide block and a split last chunk.
@@ -2053,7 +2058,9 @@ static bool run_gate1_selftests_impl() {
         LFG1_CUDA_CHECK(cudaMalloc(&g,bytes));
         LFG1_CUDA_CHECK(cudaMemset(p,0,bytes));
         LoupFSoapOptimizer<R> so;
-        so.cfg.soap_guard=so.cfg.soap_audit=true;
+        so.cfg.soap_guard=!center;
+        so.cfg.soap_center=center;
+        so.cfg.soap_audit=true;
         so.cfg.soap_b1=so.cfg.soap_b2=.5;
         so.cfg.soap_lr_mult=1;
         int pid=so.add_param(p,g,nullptr,2*n,true);
@@ -2081,13 +2088,26 @@ static bool run_gate1_selftests_impl() {
         for (size_t k=0;k<blocks;k++) {
             off+=shape[k][0]*shape[k][1];
             const double sign=grad[off-1]>0 ? -1 : 1;
-            ok &= so.peaks[k]>1e6 && so.peaks[blocks+k]==0 &&
-                  std::abs(now[off-1]-sign*.02)<1e-7 &&
-                  std::abs(now[off-1+n]-sign*.01*(1.+1./std::sqrt(3.)))<1e-7;
+            const double fixed=sign*.01*(1.+1./std::sqrt(3.));
+            ok &= (center ? so.peaks[k]==0 : so.peaks[k]>1e6) && so.peaks[blocks+k]==0 &&
+                  std::abs(now[off-1]-(center ? fixed : sign*.02))<1e-7 &&
+                  std::abs(now[off-1+n]-fixed)<1e-7;
         }
         so.collect_peaks();
         for (float v:so.peaks) ok &= v==0;
-        report("SOAP guard: rotated stale history bounded, fixed basis unchanged",ok);
+        if (center) {
+            // g, zero, -g at beta=1/2: mean=-3g/7, second=5g^2/7.
+            for (R& v:grad) v=-v;
+            LFG1_CUDA_CHECK(cudaMemcpy(g,grad.data(),bytes,cudaMemcpyHostToDevice));
+            so.step(.01,3);
+            LFG1_CUDA_CHECK(cudaMemcpy(now.data(),p,bytes,cudaMemcpyDeviceToHost));
+            for (int i=0;i<2*n;++i) {
+                const double sign=(grad[i]>0)-(grad[i]<0);
+                ok &= std::abs(now[i]-sign*.01*(1.+1./std::sqrt(3.)-3./std::sqrt(35.)))<1e-7;
+            }
+        }
+        report(center ? "SOAP center: projected impulse, idle, reversal match raw moments" :
+                        "SOAP guard: rotated stale history bounded, fixed basis unchanged",ok);
         cudaFree(p); cudaFree(g);
     }
     // ---- 1. CLI parser/validator ----
@@ -3070,6 +3090,7 @@ int main(int argc, char** argv) {
         soap.cfg.active_caution=opt.active_caution;
         soap.cfg.active_soap=opt.active_soap;
         soap.cfg.soap_guard=opt.soap_guard;
+        soap.cfg.soap_center=opt.soap_center;
         soap.cfg.soap_audit=opt.soap_audit;
         model.register_optimizer(soap);
     }
@@ -3170,6 +3191,7 @@ int main(int argc, char** argv) {
         Rng64 shuf_rng(draw + 777);
         if (opt.active_soap) std::puts("[SOAP] hold zero-gradient matrices");
         if (opt.soap_guard) std::puts("[SOAP] unit bound on projected steps");
+        if (opt.soap_center) std::puts("[SOAP] centered projected variance");
         if (opt.active_caution || has_flag("draw-seed"))
             std::printf("[Schedule] seed=%llu draw_seed=%llu active_caution=%d\n",
                         (unsigned long long)opt.seed,(unsigned long long)draw,int(opt.active_caution));
@@ -3522,6 +3544,7 @@ int main(int argc, char** argv) {
         s3.cfg.active_caution=opt.active_caution;
         s3.cfg.active_soap=opt.active_soap;
         s3.cfg.soap_guard=opt.soap_guard;
+        s3.cfg.soap_center=opt.soap_center;
         m3.register_optimizer(s3);
         PerHeadEval e3_0 = evaluate_frames_chunked(m3, tr3, m3.d_ema, ev_batch, 32);
         check_eval_finite(e3_0, "smoke stage-B train");

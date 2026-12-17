@@ -84,6 +84,18 @@ __device__ __forceinline__ T o_sqrt(T x);
 template <> __device__ __forceinline__ float o_sqrt<float>(float x) { return sqrtf(x); }
 template <> __device__ __forceinline__ double o_sqrt<double>(double x) { return sqrt(x); }
 
+// Centered diagonal SOAP (original basis refresh: arXiv:2409.11321).
+// Keep C = V - M^2/D rather than V, D=1-beta^t. Projecting the physical
+// momentum restores its contribution in the *current* basis. We still
+// approximate the centered history by a diagonal; no covariance transport.
+template<class T>
+__device__ __forceinline__ T centered_direction(T g, T mean, T& c, T beta,
+                                                const T* sc, T eps) {
+    const T residual = g - mean;
+    c = beta * c + sc[6] * residual * residual;
+    return mean / (o_sqrt(c * sc[5] + mean * mean) + eps);
+}
+
 template <typename T>
 __device__ __forceinline__ T o_pow(T a, T b);
 template <> __device__ __forceinline__ float o_pow<float>(float a, float b) { return powf(a, b); }
@@ -133,7 +145,7 @@ template <typename T>
 __global__ void k_opt_prep(
     const double* __restrict__ norm2_ptr, double max_norm, double lr,
     double adam_b1, double adam_b2, double soap_b1, double soap_b2,
-    double ema_dmax, int step_t, T* __restrict__ sc_out
+    double ema_dmax, int step_t, bool centered, T* __restrict__ sc_out
 ) {
     if (threadIdx.x != 0) return;
     const double gn = sqrt(*norm2_ptr);
@@ -151,6 +163,12 @@ __global__ void k_opt_prep(
     sc_out[3] = (T)(1.0 - d_ema);
     sc_out[4] = (T)(1.0 / sbc1);
     sc_out[5] = (T)(1.0 / sbc2);
+    // Weighted Welford written using the updated mean, already projected
+    // for the step. The first observation has zero centered variance.
+    // Negative selects the original uncentered recurrence in all layouts.
+    const double k = 1.0 - soap_b2;
+    sc_out[6] = !centered ? T(-1) : (step_t == 1 || soap_b2 == 0.0)
+        ? T(0) : T(k * sbc2 / (soap_b2 * (1.0 - pow(soap_b2, t-1.0))));
 }
 
 // =============================================================================
@@ -954,10 +972,16 @@ __device__ void soap_thin(const SoapMat& mt, const PDesc<float>& q, const float*
                 if (!back) h += H[r*n+k] * a;
             }
             if (!back) {
-                // Match existing V update: round a2*g*g before fusing b2*V.
                 float& v = ws[mt.V + e];
-                v = __fmaf_rn(b2, v, a2 * g * g);
-                X[e] = soap_direction(mt,(h * sc[4]) / (sqrtf(v * sc[5]) + eps));
+                const float mean = h * sc[4];
+                float u;
+                if (sc[6] >= 0)
+                    u = centered_direction(g, mean, v, b2, sc, eps);
+                else {
+                    v = __fmaf_rn(b2, v, a2 * g * g);
+                    u = mean / (sqrtf(v * sc[5]) + eps);
+                }
+                X[e] = soap_direction(mt,u);
             } else {
                 const long p = mt.off + r * mt.xi + c * mt.xj;
                 const float updated = q.p[p] - f * g;
@@ -1027,7 +1051,8 @@ __device__ void soap_apply_smem(
         __syncthreads();
         smem_gemm<T>(acc, S0, S1, n); // (Qm^T X) Qn
     }
-    T denom[4][4];
+    // Reuse the denominator tile to carry projected g to the mean update.
+    T tile[4][4];
     #pragma unroll
     for (int i = 0; i < 4; ++i)
         #pragma unroll
@@ -1036,9 +1061,12 @@ __device__ void soap_apply_smem(
             if (r < m && c < nc) {
                 const long k = (long)r * n + c;
                 const T g = acc[i][j];
-                const T v = b2 * V[k] + a2 * g * g;
-                V[k] = v;
-                denom[i][j] = o_sqrt(v * inv_bc2) + eps;
+                if (sc[6] >= 0) tile[i][j] = g;
+                else {
+                    const T v = b2 * V[k] + a2 * g * g;
+                    V[k] = v;
+                    tile[i][j] = o_sqrt(v * inv_bc2) + eps;
+                }
             }
         }
     __syncthreads();
@@ -1070,7 +1098,14 @@ __device__ void soap_apply_smem(
         #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const int r = r0 + i, c = c0t + j;
-            S0[r * LDV + c] = (r < m && c < nc) ? soap_direction(mt,(acc[i][j] * inv_bc1) / denom[i][j]) : T(0);
+            T u = 0;
+            if (r < m && c < nc) {
+                const T mean = acc[i][j] * inv_bc1;
+                u = sc[6] >= 0
+                    ? centered_direction(tile[i][j], mean, V[(long)r*n+c], b2, sc, eps)
+                    : mean / tile[i][j];
+            }
+            S0[r * LDV + c] = soap_direction(mt,u);
         }
     if (mt.pm) load_sq_smem_T<T>(S1, Qm, m);
     __syncthreads();
@@ -1144,9 +1179,16 @@ __device__ void soap_apply_general(
     }
     for (long k = threadIdx.x; k < (long)m * n; k += blockDim.x) {
         const T g = Gr[k];
-        const T v = b2 * V[k] + a2 * g * g;
-        V[k] = v;
-        Gr[k] = soap_direction(mt,(Mr[k] * inv_bc1) / (o_sqrt(v * inv_bc2) + eps));
+        const T mean = Mr[k] * inv_bc1;
+        T u;
+        if (sc[6] >= 0)
+            u = centered_direction(g, mean, V[k], b2, sc, eps);
+        else {
+            const T v = b2 * V[k] + a2 * g * g;
+            V[k] = v;
+            u = mean / (o_sqrt(v * inv_bc2) + eps);
+        }
+        Gr[k] = soap_direction(mt,u);
     }
     __syncthreads();
     T* U = Gr;

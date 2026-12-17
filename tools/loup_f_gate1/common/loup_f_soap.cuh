@@ -37,6 +37,7 @@ struct SoapOptConfig {
     bool   active_caution = false;
     bool   active_soap = false;
     bool   soap_guard = false;
+    bool   soap_center = false;
     bool   soap_audit = false;
     double soap_b1      = 0.995;
     double soap_b2      = 0.995;
@@ -355,7 +356,7 @@ public:
         lrsk_opt::k_grad_norm2<T><<<gnorm, 256>>>(d_desc, (int)h_desc.size(), d_norm2);
         lrsk_opt::k_opt_prep<T><<<1, 1>>>(
             d_norm2, cfg.grad_clip, lr, cfg.adam_b1, cfg.adam_b2,
-            cfg.soap_b1, cfg.soap_b2, cfg.ema_decay, step_t, d_sc);
+            cfg.soap_b1, cfg.soap_b2, cfg.ema_decay, step_t, cfg.soap_center, d_sc);
 
         if (adam_blocks) {
             const int* tiles = adam_split_blocks ? d_adam_pids + h_adam_pids.size() : nullptr;
