@@ -1088,6 +1088,12 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **S1 vs P14 range:** [matched screens](docs/loup_f/PRETRAINING_LONG.md#which-neighbors-buy-accuracy-at-fixed-parameter-count).
+  Fixed 4.6 Å S1 on two seeds inconclusive; reducing only P14 trades
+  general for low. V32 pair cutoff vs 4.2 and 5.2 Å on seed 44:
+  general −4.67 and −3.69, Ada STO-5k +3.6% and −5.9% respectively.
+  FP64 fixed images still miss 0.02 meV/atom. Retain fixed controls.
+
 - **E100 adaptive continuation:** [WBM transfer](docs/loup_f/heated102_pressure_summary.csv).
   With identical hot replay, substitute 8,192 matched 50 GPa F/S
   examples. ΔH MAE 170.62 → 138.12 meV/atom, both pressure force panels

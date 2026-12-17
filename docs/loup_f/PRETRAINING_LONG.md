@@ -7,6 +7,49 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Which neighbors buy accuracy at fixed parameter count?
+
+Keep V30 adaptive rank 16 (738,903 parameters), 12 epochs, 49,152
+updates, 12,582,912 presentations, 2,019,167 available structures.
+Compare final EMAs. First test fixed radii on RTX A4000. Paired seeds
+42/43, S1/P14 4.2/5.2 → 4.6/4.9 or 4.6/5.2 Å: general 218.30 →
+217.43 or 217.28, rare 357.98 → 362.21 or 358.10, low 154.28 →
+153.47 or 155.27. None of those full-mask [intervals](exchange95_paired.csv)
+exclude zero. [Force](exchange95_force.csv), [work](exchange95_curves.csv),
+[checks](exchange95_selection.csv). Reducing **only** P14 to 4.9 Å on
+seed 42 improved low by 6.43 but cost 1.32 general, both resolved.
+[Contrasts](exchange95all_paired.csv), [force](exchange95all_force.csv),
+[work](exchange95all_curves.csv), [checks](exchange95all_selection.csv).
+Do not shorten P14 on that evidence.
+
+**V32 pilot.** Instead vary the physical support of S1 by
+[element pair](../../tools/loup_f_gate1/README.md), keeping P14 at 5.2 Å.
+Seed 44, RTX 4000 Ada. The short, pair-specific and uniformly long S1
+arms score 219.14, 214.47 and 218.16 on general. Pair-specific minus
+[4.2 Å](support99_paired.csv) −4.67 [−6.31,−3.08], minus
+[5.2 Å](support99_vs_fixed.csv) −3.69 [−5.62,−1.84]. Neither rare
+nor low resolves. [Masks](support99_force.csv), [checks](support99_selection.csv),
+[training](support99_curves.csv) 205.27, 220.81 and 240.83 s respectively.
+Count list candidates, not active edges: the last two arms have
+identical candidate geometry. Replicate including both controls.
+
+Paired STO-5k MatPES Verlet whole steps on Ada, 1 fs, 250 warm +
+4,750 timed, two counterbalanced build orders, ABBA/BAAB within each:
+[short vs pair](support99_ada.csv) 206.10 → 213.62,
+[long vs pair](fixed103_ada.csv) 227.49 → 213.98 ns/atom-step.
+Sampled peak 219,217,920 bytes in each arm. These are neither 10 ps
+gates nor A100 results.
+
+**Not a conservation fix.** All fifteen numerical checks and three
+large trajectories passed, STO-40 only 1/3, 1/3 and 2/3 respectively.
+[FP64 fixed-image diagnostic](support99_oracle.json) for the pair
+checkpoint (training seed 44, velocity 42), 10 ps at 1 fs: peak
+0.023972 meV/atom at step 8,909, fitted −0.000104 meV/atom/ps.
+65,152 physical S1 crossings, 4,314 P14 crossings; 42 list rebuild
+comparisons differed by at most 4.89e−15 eV/Å in force, 1.43e−15
+eV/atom in energy, 1.05e−16 eV/Å³ in stress. Neither lower precision
+nor list updates are necessary for the gate miss.
+
 ### Does the site effect survive 100 epochs?
 
 **Yes for general forces in the first pair. Not a qualification.**
