@@ -1,5 +1,6 @@
 #pragma once
 #include "density.cuh"
+#include "local_product.cuh"
 namespace f3r::detail {
 struct Routes { const int* row; const Term* terms; };
 template<class T> struct Scratch {
@@ -40,32 +41,6 @@ template<bool Rev,bool Message,class T> __global__ void project(Shape s,Params<T
                 dx[in+c]+=d;
             }
         }
-    }
-}
-// MACE (Batatia et al., arXiv:2206.07697, sec. 3): higher-order products.
-// F3R keeps independent left/right projections, ordered path weights and
-// both parities at each of Q=A*B, U=Q*A and V=U*B.
-template<bool Rev,class T> __global__ void couple(Shape s,Params<T> p,Routes t,int offset,
-        const T* a,const T* b,T* y,T* da,T* db,const T* dy) {
-    int i=blockIdx.x;
-    size_t base=size_t(i)*components*s.K;
-    for (int j=blockIdx.y*blockDim.x+threadIdx.x;j<components*s.K;j+=blockDim.x*gridDim.y) {
-        int q=j/s.K,k=j%s.K;
-        T v=0;
-        for (int h=t.row[q];h<t.row[q+1];++h) {
-            Term path=t.terms[h];
-            size_t ia=base+path.a*s.K+k,ib=base+path.b*s.K+k;
-            int w=offset+path.path*s.K+k;
-            Real<T> c=Real<T>(path.value);
-            if constexpr (!Rev) v+=a[ia]*b[ib]*(p[w]*c);
-            else {
-                T bar=dy[base+j]*c;
-                atomic_add_num(da+ia,bar*p[w]*b[ib]);
-                atomic_add_num(db+ib,bar*p[w]*a[ia]);
-                p.add(w,bar*a[ia]*b[ib]);
-            }
-        }
-        if constexpr (!Rev) y[base+j]=v;
     }
 }
 // Fused concat and matrix multiplication. No materialized concatenations.

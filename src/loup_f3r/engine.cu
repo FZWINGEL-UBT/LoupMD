@@ -25,8 +25,8 @@ struct Buffer {
 };
 struct Table {
     Buffer rows,terms;
-    Routes data;
-    explicit Table(const Couplings& t):data{rows.upload(t.row),terms.upload(t.terms)} {}
+    Routes data{};
+    void build(const Couplings& t) { data={rows.upload(t.row),terms.upload(t.terms)}; }
 };
 // Two static CSR views of the same CG entries. No geometry-dependent
 // allocations; the adjoint view indexes paths, the parameter view pairs.
@@ -60,7 +60,8 @@ template<class R> struct Engine<R>::Impl {
     Plan plan;
     int nmax,emax,head_count,packet;
     bool dual;
-    Table cg{product()},bond{transport()};
+    ProductTable<R,Buffer> local_cg;
+    Table cg,bond;
     MomentTable joint_pairs,joint_paths,send_pairs,send_paths;
     Buffer offset,core,state,geometry;
     const double* e0;
@@ -68,14 +69,16 @@ template<class R> struct Engine<R>::Impl {
     Impl(const Config& cfg,int n,int e,bool mixed):plan(cfg),nmax(n),emax(e),
             head_count(int(cfg.heads.size())),
             packet(cfg.variant==1 ? 0 : (cfg.variant==2 ? 2 : components+1)*cfg.rank),
-            dual(mixed) {
+            dual(mixed),local_cg(mixed) {
         require(n>=0 && e>=0 && n<=std::numeric_limits<int>::max()/3 && e<=std::numeric_limits<int>::max()/3,"invalid F3R capacity");
         const auto& s=plan.s;
         if (s.mode>=3) {
+            bond.build(transport());
             send_pairs.build(transport(),81,false);
             if (mixed) send_paths.build(transport(),81,true);
         }
         if (s.mode>=5) {
+            cg.build(product());
             joint_pairs.build(product(),components,false);
             if (mixed) joint_paths.build(product(),components,true);
         }
@@ -128,7 +131,7 @@ template<class R> struct Engine<R>::Impl {
         if constexpr (!mixed) if (g.edges) { dg=geo+g.edges; zero(dg,g.edges); }
         prepare<<<n,64,0,st>>>(g,s,seeds,geo,p.grad);
         dim3 channels(n,(s.H+127)/128),dens(n,(s.channel[5]+127)/128);
-        dim3 angular(n,(components*s.K+127)/128),linear(n,components);
+        dim3 linear(n,components);
         density<false><<<dens,128,0,st>>>(g,s,p,geo,dg,anchor,adj);
         chiral<false><<<n,64,0,st>>>(s,anchor,adj);
         auto projections=[&](auto reverse,auto message,Local L,Edge E,T* x) {
@@ -138,9 +141,9 @@ template<class R> struct Engine<R>::Impl {
         };
         auto products=[&](Local L,T* x) {
             projections(std::false_type{},std::false_type{},L,Edge{},x);
-            couple<false><<<angular,128,0,st>>>(s,p,cg.data,L.quad,z.a,z.b,z.q,z.da,z.db,z.dq);
-            couple<false><<<angular,128,0,st>>>(s,p,cg.data,L.cubic,z.q,z.a,z.u,z.dq,z.da,z.du);
-            couple<false><<<angular,128,0,st>>>(s,p,cg.data,L.quartic,z.u,z.b,z.v,z.du,z.db,z.dv);
+            local_product<false>(st,n,s.K,p,local_cg.data,L.quad,z.a,z.b,z.q,z.da,z.db,z.dq);
+            local_product<false>(st,n,s.K,p,local_cg.data,L.cubic,z.q,z.a,z.u,z.dq,z.da,z.du);
+            local_product<false>(st,n,s.K,p,local_cg.data,L.quartic,z.u,z.b,z.v,z.du,z.db,z.dv);
             mix<false><<<linear,64,0,st>>>(s,p,L,x,anchor,other,danc,z);
         };
         // Both modes cache the raw aggregate and effective count. Training
@@ -204,10 +207,9 @@ template<class R> struct Engine<R>::Impl {
             residual();
             refine<true><<<channels,128,0,st>>>(s,p,L,x,x+W,other,adj,z);
             mix<true><<<linear,64,0,st>>>(s,p,L,x,anchor,other,danc,z);
-            zero(z.da,2*P);
-            couple<true><<<angular,128,0,st>>>(s,p,cg.data,L.quartic,z.u,z.b,z.v,z.du,z.db,z.dv);
-            couple<true><<<angular,128,0,st>>>(s,p,cg.data,L.cubic,z.q,z.a,z.u,z.dq,z.da,z.du);
-            couple<true><<<angular,128,0,st>>>(s,p,cg.data,L.quad,z.a,z.b,z.q,z.da,z.db,z.dq);
+            local_product<true>(st,n,s.K,p,local_cg.data,L.quartic,z.u,z.b,z.v,z.du,z.db,z.dv);
+            local_product<true>(st,n,s.K,p,local_cg.data,L.cubic,z.q,z.a,z.u,z.dq,z.da,z.du);
+            local_product<true>(st,n,s.K,p,local_cg.data,L.quad,z.a,z.b,z.q,z.da,z.db,z.dq,true);
             projections(std::true_type{},std::false_type{},L,Edge{},x);
             std::swap(adj,other);
         }
