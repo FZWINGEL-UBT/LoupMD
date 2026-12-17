@@ -30,18 +30,80 @@ by 4.95 and 6.19. With that support the [extra pass](factor108_vs_site.csv)
 gives −1.38 [−2.47,−0.34] general, −0.28 [−4.04,+3.70] rare and
 −1.98 [−5.80,+1.38] low. This is not an equivalence or interaction
 test. Both pair arms passed all numerical checks and large starts.
-No matched MD clock for the pair arm **without** the extra pass.
-Compare this simpler arm against the adaptive model before adding
-depth. Neither is strictly local.
+[Whole-step clocks](factor108_ada.csv), seed 44: **190.05 → 212.65
+ns/atom-step** (+11.9%) for the extra pass on RTX 4000 Ada. Mirrored
+same-process ABBA/BAAB, 5,000 moving STO atoms, 1 fs Verlet, 250 warm
++ 4,750 timed steps per window, including integration and rebuilds.
+Not a 10 ps test or an A100 result. Neither model is strictly local.
 
-**V34 pilot.** Change only `--rotate-channels 1` on V32 mode 9
-(seed 42, Ada). [Exact work](rotor109-42-eval_curves.csv),
+The extra pass does contribute to [PBEsol displacement response](factor108_curvature.csv).
+[Resampling 256 formulas](factor108_per_formula.csv) gives RMSE
+.26546 → .25102 eV/Å² on the MatPES head, difference [−.01953,−.00914],
+and .17736 → .17247 on OMat24 [−.00947,−.00009]. Different DFT methods:
+not a same-surface phonon pass. [NIMS checks](factor108_phonon.csv)
+still find imaginary modes. The [thermal reserve](factor108_reserve.csv)
+has only 29 high-force formulas. There, relative to short, the
+site/pair gains of 68.70/36.32 shrink to 27.41/22.35 after omitting
+[Be₁H₂Sb₁](factor108_influence.csv). Do not choose depth from that tail.
+[Source breakdown](factor108_reserve_sources.csv). Against short, pair
+worsens [150 GPa pressure RMSE](factor108_pressure_summary.csv) by
+1.38 GPa [+.06,+2.78] and enthalpy-span MAE by 17.47 meV/atom
+[+.90,+35.23]. [Inputs](factor108_pressure_files.csv) and
+[per-structure errors](factor108_pressure_errors.csv). Keep P14 with
+pair supports but **without** adaptive transport as the cost control.
+
+### Measuring the fit ceiling before adding depth
+
+At fixed rank 16 and pair supports, compare joint E/F/stress against
+`--mask-train-head matpes`. The mask preserves all source frames for
+E0, scale, descriptor standardization and batch order. Only TRAIN loss
+weights change; it is not pure-OMat pretraining. Fit every point from
+scratch on the same input bytes, draw seed and parameter seed. No best
+epoch search. Never deploy or score the masked MatPES head as a model.
+
+`matched_train_gap.py prepare CACHE MATCHED` then `fit_ceiling.py CACHE
+MATCHED OUT` make the [nested inputs](fit113_data.csv). Exclude reserved
+parents and formulas in both sources. Each OMat prefix contains the same
+2,046 matched TRAIN anchors, then elemental coverage and a random fill;
+no DEV labels mixed into TRAIN. These are development diagnostics, not
+independent tests. Fixed 24,576 updates, batch 256, EMA .98, blocked
+SOAP .003 → .0001, 32-step refresh, audit and centering. Each run visits
+4,194,304 OMat and 2,097,152 MatPES slots. Distinct OMat structures
+4,096 / 32,768 / 262,144 mean 1,024 / 128 / 16 epochs. This changes
+revisit count and corpus size together. Compare only within size for
+the source effect. Require identical draw hashes, atoms and list edges.
+
+A drop in TRAIN RMSE alone is not a generalization win. If removing
+MatPES resolves ≥5 meV/Å on general OMat across paired seeds with
+no rare regression, test method separation before adding depth.
+If the small set memorizes but the large-set TRAIN gap vanishes,
+check coverage and optimization at matched visits. If even the small
+set resists fitting, isolate the energy/stress tradeoff before investing
+in a new backbone. Keep low-force and conservation requirements for
+any proposed replacement.
+
+### Context-conditioned rotations: stop after three seeds
+
+Change only `--rotate-channels 1` on V32 mode 9, first on seed 42,
+Ada. [Exact work](rotor109-42-eval_curves.csv),
 224.26 → 224.68 training seconds. [Force errors](rotor109-42-eval_force.csv)
 215.94 / 355.97 / 152.71 → 215.35 / 355.57 / 147.78.
 Only [low resolves](rotor109-42-eval_paired.csv), −4.94 [−9.32,−0.86].
 [Checks](rotor109-42-eval_selection.csv) 5/5 numerical and 1/1 large
-each, small STO 3/3 → 1/3. No second seed or V34 speed measurement.
-Not a reason to commit to long pretraining.
+each, small STO 3/3 → 1/3.
+
+The low-force effect **did not replicate** on 43 and 44. Holding
+[draws and both edge counts](rotor113_curves.csv) fixed by seed,
+[static → rotating](rotor113_paired.csv) across three E12 fits:
+general 214.83 → 214.50, rare 357.75 → 355.88, low 153.22 → 152.44
+meV/Å. All three paired 95% intervals cross zero. [Per-fit scores](rotor113_force.csv).
+[Numerical](rotor113_selection.csv) 15/15 each, large 3/3 each,
+small 6/9 → 4/9. [Seed 42 Ada](rotor113_ada.csv), mirrored 5 ps as
+above: 216.80 → 218.51 ns/atom-step. [Displacement](rotor113_curvature.csv)
+RMSE moves .25433 → .24970 and .17306 → .17328 eV/Å² (MatPES,
+OMat24); neither resolved over [256 formulas](rotor113_per_formula.csv).
+Use the matched Ada rerun for seed 42, not the Ampere realization in
+the four-way interaction screen. Do not scale V34.
 
 V34 built for sm_86 and sm_89. On sm_89, local/adaptive FP64
 finite differences for force, virial and parameters ≤1.77e−7;
@@ -49,7 +111,8 @@ FP32 mixed-gradient relative L2 on rotation weights 9.09e−7 and
 1.75e−6. Smoke modes 0/9/11, identity trunk transfer and unchanged
 printed V30/32/33 energies and forces passed. No memcheck, racecheck
 or synccheck findings for the trained mode-9 smoke MD evaluation.
-This is not execution coverage on sm_86.
+On sm_86 both selftests, full gradient check, three smoke modes,
+checkpoint compatibility, transfer and all three sanitizers also passed.
 
 **Fit diagnostic, not another candidate.** For the replicated adaptive
 V30 E100 fits, [within-seed spread](long105_residual.csv) is the

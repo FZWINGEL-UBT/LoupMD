@@ -1212,6 +1212,7 @@ struct TrainOpts {
     std::vector<std::pair<std::string, std::string>> valid_heads;
     std::vector<std::pair<std::string, std::string>> test_heads;
     std::map<std::string, double> head_weights;                    // head_name -> weight (exactly once, x frame weight)
+    std::string mask_train_head;                                  // omit gradients, preserve batches and normalization
     std::map<std::string, std::string> init_head_map;              // --init-head dst=src (explicit new-head clone)
     std::map<int, int> lmax_overrides;
     std::set<std::string> explicit_flags;                          // canonical flag names seen on the CLI
@@ -1276,6 +1277,7 @@ static void print_usage(FILE* out) {
         "  --valid-head  NAME=PATH           Validation ExtXYZ (repeatable)\n"
         "  --test-head   NAME=PATH           Test ExtXYZ (repeatable)\n"
         "  --head-weight NAME=W              Per-head loss weight, finite >0 (x header frame weight, exactly once)\n"
+        "  --mask-train-head NAME            Full-shuffle control: zero one TRAIN loss after fitting input statistics\n"
         "  --init-head   DST=SRC             With --init-trunk: clone SRC head weights into new head DST\n"
         "  --load-ckpt   PATH                Load LOUPFV3–V11 BEFORE reading datasets (its vocab+geometry govern).\n"
         "                                    Eval-only unless --epochs N>0 explicit (then resume training)\n"
@@ -1417,6 +1419,12 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
             if (opt.head_weights.count(n)) return fail("--head-weight given twice for head '" + n + "'");
             opt.head_weights[n] = w;
         }
+        else if (a == "--mask-train-head") {
+            if (!mark("mask-train-head")) return false;
+            const char* v = take_value();
+            if (!v || !*v) return fail("--mask-train-head requires a head name");
+            opt.mask_train_head = v;
+        }
         else if (a == "--init-head") {
             opt.explicit_flags.insert("init-head");
             std::string dst, src;
@@ -1557,6 +1565,9 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--keep-replay-e0 requires --init-trunk");
     if (opt.paired_control && opt.init_trunk.empty())
         return fail("--paired-forces control requires --init-trunk to keep normalization fixed");
+    if (!opt.mask_train_head.empty() &&
+        (opt.train_heads.empty() || opt.epoch_samples || !opt.paired_head.empty() || opt.cfg.overlap_bank))
+        return fail("--mask-train-head requires full ordinary training epochs without paired draws or bank calibration");
     if (!opt.init_head_map.empty() && opt.init_trunk.empty())
         return fail("--init-head requires --init-trunk (explicit dst=src head cloning only applies to a trunk transfer)");
     auto path_clash = [&](const std::string& x, const std::string& y) -> bool {
@@ -1825,6 +1836,25 @@ static bool weight_unary(std::vector<Frame>& frames, double factor, size_t& coun
     return true;
 }
 
+// Isolate the gradient effect of one source. Use resolved frame heads, not file
+// defaults: an ExtXYZ header can override the command-line head. Evaluation
+// remains unweighted and checkpoint head weights are never modified.
+static bool mask_train_head(std::vector<Frame>& frames, const TrainOpts& opt, size_t& count) {
+    count = 0;
+    bool energy = false, force = false, stress = false;
+    for (auto& f : frames) {
+        if (f.head_name == opt.mask_train_head) {
+            f.weight = 0;
+            ++count;
+        } else {
+            energy |= f.has_E;
+            force |= f.has_F;
+            stress |= f.has_S;
+        }
+    }
+    return count && (opt.wE == 0 || energy) && (opt.wF == 0 || force) && (opt.wS == 0 || stress);
+}
+
 struct BalancedDraw {
     std::vector<int> fixed, low, pool;
     int replay = 0, other = 0;
@@ -2011,6 +2041,19 @@ static bool run_gate1_selftests_impl() {
         report("loss: elemental multiplier preserves compounds and existing frame weights",
                weight_unary<Real>(frames,4,count) && count==2 && frames[0].weight==1 &&
                frames[1].weight==3 && frames[2].weight==0.5);
+        TrainOpts o;
+        o.mask_train_head = "aux";
+        frames[0].head_name = frames[2].head_name = "aux";
+        frames[1].head_name = "main";
+        frames[0].has_S = frames[1].has_F = frames[1].has_E = true;
+        frames[1].has_S = false;
+        report("loss: masking the only stress labels is invalid", !mask_train_head(frames,o,count));
+        o.wS = 0;
+        report("loss: mask repeated source, preserve active elemental weight",
+               mask_train_head(frames,o,count) && count==2 && frames[0].weight==0 &&
+               frames[1].weight==3 && frames[2].weight==0);
+        o.mask_train_head = "absent";
+        report("loss: reject absent training loss mask", !mask_train_head(frames,o,count));
     }
     {
         // Nine alkali-halide pairs span two iterations of the warp reduction.
@@ -2243,6 +2286,9 @@ static bool run_gate1_selftests_impl() {
         report("cli: --head-weight for unknown head rejected", !try_full({"--head-weight", "ghost=0.5", "--train-head", "teacher=a.xyz"}, e));
         report("cli: unary weighting cannot change evaluation",
                !try_full({"--load-ckpt","a.loupf","--valid-head","t=v.xyz","--unary-weight","4"},e));
+        report("cli: source mask rejects evaluation and partial draws",
+               !try_full({"--load-ckpt","a.loupf","--valid-head","t=v.xyz","--mask-train-head","t"},e) &&
+               !try_full({"--train-head","t=x.xyz","--train-head","u=y.xyz","--epoch-samples","4","--mask-train-head","u"},e));
         report("cli: cfg flag with --load-ckpt rejected", !try_full({"--load-ckpt", "a.loupf", "--valid-head", "teacher=v.xyz", "--rc1", "5.0"}, e));
         report("cli: no core override on resume", !try_full({"--load-ckpt", "a.loupf", "--train-head", "teacher=t.xyz", "--epochs", "1", "--zbl", "2"}, e));
         report("cli: shifted core allowed for target refit", try_full({"--init-trunk", "a.loupf", "--train-head", "teacher=t.xyz", "--zbl", "2"}, e));
@@ -3230,6 +3276,19 @@ int main(int argc, char** argv) {
         }
         std::printf("[Unary] frames=%zu multiplier=%.9g\n",count,opt.unary_weight);
     }
+    if (!opt.mask_train_head.empty()) {
+        size_t count;
+        if (model.cfg.overlap_bank) {
+            std::fprintf(stderr,"error: --mask-train-head is incompatible with bank calibration\n");
+            return 1;
+        }
+        if (!mask_train_head(train_frames,opt,count)) {
+            std::fprintf(stderr,"error: --mask-train-head needs a matching TRAIN source and remaining labels for every active loss\n");
+            return 1;
+        }
+        std::printf("[Mask] head=%s frames=%zu active=%zu\n",
+                    opt.mask_train_head.c_str(),count,train_frames.size()-count);
+    }
     DevBatch<TrainReal> tr_batch, ev_batch;
     if (model.cfg.overlap_bank) {
         if (!inherited_bank) {
@@ -3341,13 +3400,14 @@ int main(int argc, char** argv) {
         double train_only_sec = 0.0;
         unsigned long long atoms=0, edges1=0, edges2=0, edges_tail=0;
         for (int ep = 1; ep <= opt.epochs; ++ep) {
-            if (opt.replay || paired.head>=0) {
-                if (opt.replay) balanced.draw(order,shuf_rng);
-                else paired.draw(order,shuf_rng);
+            if (opt.replay) balanced.draw(order,shuf_rng);
+            else if (paired.head>=0) paired.draw(order,shuf_rng);
+            else shuffle_indices(order,shuf_rng);
+            if (opt.replay || paired.head>=0 || opt.timing) {
                 uint64_t hash=14695981039346656037ULL;
-                for (int idx:order) hash=(hash^uint64_t(idx))*1099511628211ULL;
+                for (int k=0;k<samples;++k) hash=(hash^uint64_t(order[k]))*1099511628211ULL;
                 std::printf("[Draw] epoch=%d hash=%016llx\n",ep,(unsigned long long)hash);
-            } else shuffle_indices(order,shuf_rng);
+            }
             LFG1_CUDA_CHECK(cudaMemsetAsync(d_ep_loss, 0, sizeof(double)));
             for (int b0 = 0; b0 < samples; b0 += opt.batch_size) {
                 int b1 = std::min(samples, b0 + opt.batch_size);
@@ -3451,7 +3511,9 @@ int main(int argc, char** argv) {
                     std::printf("[Work] epoch=%d updates=%d structures=%lld atoms=%llu s1_edges=%llu s2_edges=%llu tail_edges=%llu train_s=%.6f\n",
                                 ep,global_step,1LL*ep*samples,atoms,edges1,edges2,edges_tail,train_only_sec);
                 if (ep == opt.epochs) final_metrics = last.overall;
-                if (ep == opt.epochs || opt.skip_train_eval)
+                if (opt.timing && have_valid && !opt.skip_train_eval)
+                    print_per_head("Train", evt, vocab);
+                if (ep == opt.epochs || opt.skip_train_eval || opt.timing)
                     print_per_head(have_valid ? "Valid" : "Train", last, vocab);
                 if (opt.timing) train_start = std::chrono::steady_clock::now();
             }

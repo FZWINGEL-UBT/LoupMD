@@ -434,6 +434,18 @@ the decoded live and EMA gates. Repeat the flag when resuming.
 See [Taleblou et al.](https://doi.org/10.1021/acs.jcim.6c01725) for
 cross-element sharing, not this particular choice of basis.
 
+`--mask-train-head NAME` is a source-interference control. Use the same
+two training inputs, seed, draw seed and full epochs with and without
+this flag. It zeroes the named source's energy, force and stress losses
+**after** fitting E0, scale and descriptor statistics. Frames still
+occupy the same batch slots. Validation and stored head weights are not
+masked; repeat the flag on resume. This is not a single-source dataset
+or a usable fit for the masked head. No paired draws, subsampling or
+bank calibration. At least one unmasked label must remain for every
+active objective. `--timing` reports a `[Draw]` index hash for each
+epoch, including ordinary shuffles, plus per-head metrics at every
+evaluation for all evaluated splits. Check the input hashes separately.
+
 `--unary-weight X` multiplies each single-element TRAIN frame's existing
 loss weight by a positive factor (default 1). The multiplier applies to
 each active objective, not to labels, reference-energy fitting, input

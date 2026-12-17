@@ -41,11 +41,18 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Adaptive transport on pair support](docs/loup_f/PRETRAINING_LONG.md#which-interaction-to-keep-as-the-baseline):
+  E12 seed 44 [Ada whole steps](docs/loup_f/factor108_ada.csv)
+  190.05 → 212.65 ns/atom-step. Improved displacement response on both
+  heads, no clear rare or low-force gain across seeds. Retain the cheaper
+  reciprocal P14 as control. Neither is strictly local or A100 qualified.
+
 - 17 Dec 2026 — [S1 support × adaptive transport](docs/loup_f/PRETRAINING_LONG.md#which-interaction-to-keep-as-the-baseline):
   E12, three seeds. Pair support alone 220.91 → 215.96 general,
   364.18 → 357.99 rare. Extra pass then buys 1.38 general, rare
-  unresolved. P14 retained. V34 rotation pilot improves low only;
-  small STO 3/3 → 1/3. [Device trace](docs/loup_f/TRAINING_THROUGHPUT.md#where-the-second-interaction-spends-time)
+  unresolved. P14 retained. [V34 rotation](docs/loup_f/rotor113_paired.csv)
+  low-force pilot did not replicate. Small STO 6/9 → 4/9, Ada +0.8%.
+  [Device trace](docs/loup_f/TRAINING_THROUGHPUT.md#where-the-second-interaction-spends-time)
   assigns 41.6% of V32 force activities to S1 edges, not a clock.
 - 17 Dec 2026 — [V32 E100 seed 42](docs/loup_f/PRETRAINING_LONG.md#pair-dependent-support-at-100-epochs-not-a-replacement):
   general 211.16 → 206.99, Ada 207.76 → 216.46 ns/atom-step, N
