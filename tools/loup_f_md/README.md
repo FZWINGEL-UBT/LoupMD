@@ -8,6 +8,11 @@ It does not install a training or inference API into `loupmd`. Use an analytic S
 
 LOUPFV10 supports [local tensor refinement](../../docs/loup_f/ARCHITECTURE.md#local-tensor-refinement-v10) with or without the reciprocal interaction. Keep `--rc2 5.2` even for local fits: the Cs core reaches 4.392 Å, beyond the 4.2 Å learned radius. For local MD the list covers only the learned radius and active core. No second pass.
 
+LOUPFV14 compiles the element-dependent mixing matrix into the same
+eight coefficients per active pair and radial channel as the ordered path.
+LOUPFV15 uses the same packing with C4 learned cutoffs. The checkpoint
+determines both envelopes; do not override the cutoffs at deployment.
+
 From the worktree root, build for the device architecture with the CUDA compiler on PATH:
 
 ```sh

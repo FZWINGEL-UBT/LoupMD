@@ -164,7 +164,7 @@ template <typename Num>
 __host__ __device__ __forceinline__ void eval_cheb_basis(
     Num r2, typename ScalarOf<Num>::type inv_rc, typename ScalarOf<Num>::type inv_rc2,
     int basis_r2, typename ScalarOf<Num>::type warp,
-    Num phi[G1_NB], Num dphi_dr2[G1_NB])
+    Num phi[G1_NB], Num dphi_dr2[G1_NB], int cutoff_order)
 {
     using Real = typename ScalarOf<Num>::type;
     Num t, dt_dr2;
@@ -183,12 +183,23 @@ __host__ __device__ __forceinline__ void eval_cheb_basis(
         return;
     }
 
-    // Keep the triple root explicit. Expanded FP32 terms of order 10
-    // otherwise leave a finite jump in the last representable shell.
+    // Keep the multiple root explicit: expanded FP32 terms leave a jump
+    // in the last representable shell. C4 experiment motivated by Fu et al.,
+    // ICML 2025 (arXiv:2502.12147); the beta polynomial here is our choice.
     Num u = Real(1) - t, u2 = u * u, t2 = t * t;
-    Num shape = Real(1) + t * (Real(3) + t * (Real(6) + t * (Real(10) + Real(15) * t)));
-    Num env = (u * u2) * shape;
-    Num denv = Real(-105) * (t2 * t2) * u2 * dt_dr2;
+    Num env, denv;
+    if (cutoff_order == 4) {
+        // Survival function of Beta(8,5); integral 8/13 vs 5/8 for C2.
+        Num high = Real(70) + t * (Real(126) + t * (Real(210) + Real(330) * t));
+        Num shape = Real(1) + t * (Real(5) + t * (Real(15) + t * (Real(35) + t * high)));
+        Num u4 = u2 * u2;
+        env = (u * u4) * shape;
+        denv = Real(-3960) * (t2 * t2) * (t2 * t) * u4 * dt_dr2;
+    } else {
+        Num shape = Real(1) + t * (Real(3) + t * (Real(6) + t * (Real(10) + Real(15) * t)));
+        env = (u * u2) * shape;
+        denv = Real(-105) * (t2 * t2) * u2 * dt_dr2;
+    }
 
     Num s, ds_dr2;
     if (warp > Real(0)) {

@@ -78,13 +78,13 @@ struct Geometry {
     float4* vec;  // d_ij = r_j - r_i + lattice image
     float *env, *grad;
     const float* coeff;
-    int S, basis_r2;
+    int S, basis_r2, cutoff_order;
     float inv_rc, inv_rc2, warp;
 
     template<int Channels>
     __device__ __forceinline__ void radial(int a, int b, float rho, float* value, float* slope) const {
         float phi[G1_NB], dphi[G1_NB];
-        eval_cheb_basis(rho, inv_rc, inv_rc2, basis_r2, warp, phi, dphi);
+        eval_cheb_basis(rho, inv_rc, inv_rc2, basis_r2, warp, phi, dphi, cutoff_order);
         const float* W = coeff + g1_sym_pair(a,b,S)*Channels*G1_NB;
         #pragma unroll
         for (int r = 0; r < Channels; ++r) {
@@ -347,7 +347,8 @@ struct Potential {
                 const int* row, const uint32_t* col, const int* shifts) {
         const int blocks=(N+127)/128, groups=(N+3)/4;
         auto geometry = [&](double rc,double warp,const float* coeff) {
-            return Geometry{active.p,vec.p,env.p,grad.p,coeff,S,c.basis_r2,float(1/rc),float(1/(rc*rc)),float(warp)};
+            return Geometry{active.p,vec.p,env.p,grad.p,coeff,S,c.basis_r2,c.cutoff_order,
+                            float(1/rc),float(1/(rc*rc)),float(warp)};
         };
         Geometry g1=geometry(c.rc1,c.warp1,coeff1.p),g2=geometry(c.rc2,c.warp2,coeff2.p);
         energy.zero(1,st); W.zero(6,st); e1.zero(N,st);

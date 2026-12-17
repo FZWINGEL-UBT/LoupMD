@@ -141,6 +141,13 @@ transfer broadcasts its shared sender; V12 transfer uses exact names or
 `--init-head dst=src` for the sender as well as the readout. Collapsing
 V12 to a shared sender is not supported.
 
+`--cutoff-order 4` with `--chemical-mix 1` (LOUPFV15) is a fresh-fit
+experiment. Both learned shells use the survival function of Beta(8,5)
+instead of Beta(5,3), with four instead of two derivatives vanishing at
+the boundary. The ZBL core is unchanged; this is not a claim that the
+whole potential is C4. The default stays 2. Transfer cannot change the
+order. Motivation: [Fu et al., ICML 2025](https://arxiv.org/abs/2502.12147).
+
 `--chemical-mix 1` (LOUPFV14) gives each S1 mixing coefficient a
 symmetric matrix over pairs of elements. For channel `r` and basis `b`,
 use `M[r,b] + A[i,r,b] B[j,r,b] + A[j,r,b] B[i,r,b]` before contracting

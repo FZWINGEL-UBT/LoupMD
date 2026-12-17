@@ -242,7 +242,7 @@ __global__ void k_bank_edges(LoupFConfig cfg,int n,const int* left,const int* ri
     eval_sh2_num(y[1],y[2],y[3],y+4);
     R inv2=R(1/(cfg.rc2*cfg.rc2));
     T phi[G1_NB],dphi[G1_NB],f[12],slope[12],ds;
-    eval_cheb_basis(r2,R(1/cfg.rc2),inv2,cfg.basis_r2,R(cfg.warp2),phi,dphi);
+    eval_cheb_basis(r2,R(1/cfg.rc2),inv2,cfg.basis_r2,R(cfg.warp2),phi,dphi,cfg.cutoff_order);
     const int pair=cfg.off.G_pair2+12*g1_sym_pair(zi,zj,cfg.S);
     const R* theta=p+cfg.off.theta_tm;
     const R* weights=p+cfg.off.W_basis2;

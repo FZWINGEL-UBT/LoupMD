@@ -164,6 +164,7 @@ struct LoupFConfig {
     alignas(double) int refine = 0;
     alignas(double) int ordered = 0;
     alignas(double) int chemical_mix = 0;
+    alignas(double) int cutoff_order = 2;
     bool valid_mix() const {
         return chemical_mix==1 && local_trial_shape() && !refine && (!ordered || valid_ordered());
     }
@@ -236,6 +237,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (cutoff_order==4) return "LOUPFV15";
         if (chemical_mix) return "LOUPFV14";
         if (joint_bank()) return "LOUPFV13";
         return ordered==2 ? "LOUPFV12" : ordered ? "LOUPFV11" : refine ? "LOUPFV10" : message_pass ? "LOUPFV9" : pair_context ? "LOUPFV8" :
@@ -243,7 +245,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 14 ? sizeof(LoupFConfig) : version >= 11 ? offsetof(LoupFConfig,chemical_mix) :
+        return version >= 15 ? sizeof(LoupFConfig) : version == 14 ? offsetof(LoupFConfig,cutoff_order) :
+               version >= 11 ? offsetof(LoupFConfig,chemical_mix) :
                version == 10 ? offsetof(LoupFConfig,ordered) :
                version == 9 ? offsetof(LoupFConfig,refine) :
                version == 8 ? offsetof(LoupFConfig,message_pass) :
@@ -985,7 +988,8 @@ __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
             float sum=0;
             #pragma unroll
             for(int q=0;q<R;++q) sum+=dg[q][b];
-            grad[c.off.G_pair1+pid*B+b]=sum;
+            // Unique writer, but zero_grad=false retains prior batches.
+            grad[c.off.G_pair1+pid*B+b]+=sum;
         }
     }
 }
@@ -1004,7 +1008,7 @@ __device__ __forceinline__ void eval_s1_rad_edge(
     auto& phi = basis.phi;
     Num dphi[G1_NB];
     eval_cheb_basis(r2, Real(1.0 / cfg.rc1), Real(1.0 / (cfg.rc1 * cfg.rc1)),
-                    cfg.basis_r2, Real(cfg.warp1), phi, dphi);
+                    cfg.basis_r2, Real(cfg.warp1), phi, dphi, cfg.cutoff_order);
     const int pid = g1_sym_pair(spi, spj, cfg.S);
     if (Compiled || shape.s1_regime == 0) {
         const Real* W = (Compiled ? table : P + cfg.off.W_rad1) + (size_t)pid * shape.RTOT * G1_NB;
@@ -1079,11 +1083,30 @@ __device__ __forceinline__ void bwd_s1_rad_params(
             if (!(threadIdx.x & 31)) atomicOr(&d_gradcheck_edge_paths,mask==0xffffffffu ? 512u : 1024u);
         }
 #endif
+        // A warp often visits the same pair simultaneously. Distribute its
+        // eight coefficient adjoints over one sector instead of contending on
+        // a single word. The lane-local permutation stays in registers.
+        static_assert(G1_NB == 8);
+        const int stripe=Compiled ? int(threadIdx.x)&7 : 0;
+        Num ph[G1_NB];
+        #pragma unroll
+        for(int k=0;k<G1_NB;++k) ph[k]=phi[k];
+        if constexpr (Compiled) {
+            #pragma unroll
+            for(int bit=1;bit<G1_NB;bit*=2) {
+                #pragma unroll
+                for(int k=0;k<G1_NB;++k) if (!(k&bit)) {
+                    Num a=ph[k],b=ph[k+bit];
+                    ph[k]=(stripe&bit)?b:a;
+                    ph[k+bit]=(stripe&bit)?a:b;
+                }
+            }
+        }
         for (int r = 0; r < shape.RTOT; ++r) {
             Real gain=Compiled && cfg.ordered ? cfg.order_gain(P,spi,spj,r,head) : Real(1), h=0;
             for (int k = 0; k < G1_NB; ++k) {
-                int q=r*G1_NB+k;
-                Real partial=(hat_p[r]*phi[k]).d;
+                int q=r*G1_NB+(k^stripe);
+                Real partial=(hat_p[r]*ph[k]).d;
                 atomic_add_real(gW+q,partial*gain);
                 if (Compiled && cfg.ordered) h+=partial*table[base+q];
             }
@@ -1157,7 +1180,7 @@ __device__ __forceinline__ void eval_s2_rad_edge(
     constexpr bool primal = std::is_same_v<Num, Real>;
     Num dphi[G1_NB];
     eval_cheb_basis(r2, Real(1.0 / cfg.rc2), Real(1.0 / (cfg.rc2 * cfg.rc2)),
-                    cfg.basis_r2, Real(cfg.warp2), basis.phi, dphi);
+                    cfg.basis_r2, Real(cfg.warp2), basis.phi, dphi, cfg.cutoff_order);
     const int pid = g1_sym_pair(spi, spj, cfg.S);
     const Real* W = P + (regime ? cfg.off.W_basis2 : cfg.off.W_rad2 + pid * 4 * G1_NB);
     #pragma unroll
@@ -2202,7 +2225,7 @@ __device__ __forceinline__ void eval_coll_rad(
     using Real = typename ScalarOf<Num>::type;
     Num phi[G1_NB], dphi[G1_NB];
     eval_cheb_basis(r2, Real(1.0 / cfg.rc2), Real(1.0 / (cfg.rc2 * cfg.rc2)),
-                    cfg.basis_r2, Real(cfg.warp2), phi, dphi);
+                    cfg.basis_r2, Real(cfg.warp2), phi, dphi, cfg.cutoff_order);
     const int pid = g1_sym_pair(spi, spj, cfg.S);
     if (cfg.s1_regime == 0) {
         const Real* W = P + cfg.off.W_coll + pid * G1_NB;
@@ -2313,7 +2336,7 @@ __global__ void k_g1_coll_edge_bwd(
     if (gP) {
         Num phi[G1_NB], dphi[G1_NB];
         eval_cheb_basis(r2, Real(1.0 / cfg.rc2), Real(1.0 / (cfg.rc2 * cfg.rc2)),
-                        cfg.basis_r2, Real(cfg.warp2), phi, dphi);
+                        cfg.basis_r2, Real(cfg.warp2), phi, dphi, cfg.cutoff_order);
         const int pid = g1_sym_pair(spi, spj, cfg.S);
         Num hfc = hp * xj0;
         if (cfg.s1_regime == 0) {
@@ -2385,7 +2408,7 @@ __global__ void k_g1_tail_fwd_bwd(
 
     Num phi[G1_NB], dphi[G1_NB];
     eval_cheb_basis(r2, Real(1.0 / cfg.rc_tail), Real(1.0 / (cfg.rc_tail * cfg.rc_tail)),
-                    cfg.basis_r2, Real(0), phi, dphi);
+                    cfg.basis_r2, Real(0), phi, dphi, cfg.cutoff_order);
     const int pid = g1_sym_pair(atom_sp[i], atom_sp[j], cfg.S);
     const Real* W = P + cfg.off.W_tail + pid * cfg.tail_k;
     if (!do_bwd) {
@@ -3691,7 +3714,8 @@ public:
               (ver == 11 && std::memcmp(magic, "LOUPFV11", 8) == 0) ||
               (ver == 12 && std::memcmp(magic, "LOUPFV12", 8) == 0) ||
               (ver == 13 && std::memcmp(magic, "LOUPFV13", 8) == 0) ||
-              (ver == 14 && std::memcmp(magic, "LOUPFV14", 8) == 0)))
+              (ver == 14 && std::memcmp(magic, "LOUPFV14", 8) == 0) ||
+              (ver == 15 && std::memcmp(magic, "LOUPFV15", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3700,7 +3724,9 @@ public:
         LoupFConfig lc{};
         if (std::fread(&lc, csz, 1, fp) != 1)
             return close_fail("ckpt: truncated config in " + path);
-        if (ver == 14 && !lc.valid_mix())
+        if (ver == 15 && lc.cutoff_order != 4)
+            return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver >= 14 && !lc.valid_mix())
             return close_fail("ckpt: invalid chemical radial matrix in " + path);
         if (ver == 13 && (!lc.valid_message_pass() || lc.refine || (lc.ordered && !lc.valid_ordered())))
             return close_fail("ckpt: invalid joint radial bank in " + path);
@@ -3784,7 +3810,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
+        uint32_t ver = cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)
@@ -3859,7 +3885,8 @@ public:
             return fail("init_trunk: cannot collapse private columns; use --private-width 16");
         if (sc.s1_kind != cfg.s1_kind || sc.s1_regime != cfg.s1_regime ||
             sc.D_in1 != cfg.D_in1 || sc.k2 != cfg.k2 || sc.H1 != cfg.H1 || sc.H_exp != cfg.H_exp ||
-            sc.basis_r2 != cfg.basis_r2 || (sc.zbl_on != cfg.zbl_on && !refit_core) ||
+            sc.basis_r2 != cfg.basis_r2 || sc.cutoff_order != cfg.cutoff_order ||
+            (sc.zbl_on != cfg.zbl_on && !refit_core) ||
             !close_d(sc.rc1, cfg.rc1) || !close_d(sc.warp1, cfg.warp1))
         {
             return fail("init_trunk: incompatible Stage-1 config/basis/rc1/warp1/zbl in " + path);
@@ -4134,7 +4161,7 @@ public:
             double phi[G1_NB], dphi[G1_NB];
             double r2_clamped = std::max(rho, 1e-12);
             eval_cheb_basis<double>(r2_clamped, 1.0 / cfg.rc2, 1.0 / (cfg.rc2 * cfg.rc2),
-                                    cfg.basis_r2, cfg.warp2, phi, dphi);
+                                    cfg.basis_r2, cfg.warp2, phi, dphi, cfg.cutoff_order);
             int pid = g1_sym_pair(spi, spj, cfg.S);
             for (int c = 0; c < 4; ++c) {
                 double sv = 0.0, sdv = 0.0;
