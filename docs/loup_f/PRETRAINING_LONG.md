@@ -7,6 +7,71 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Can V24 fit the residual on known structures?
+
+The [matched sample](#is-the-omat-general-gap-mainly-unseen-chemistry)
+does not separate fit capacity from competition between structures.
+Restart the three guarded E100 V24 finals with `--load-ckpt` (restore
+live parameters and EMA, fresh optimizer). Train **only** on the
+2,046 previously seen TRAIN rows. Evaluate on their 2,046 disjoint
+development partners. Split `matched_train_gap.py prepare` output by
+the `group` column, preserving order; verify each frame SHA and use
+the original `pairs.csv` digest. No development data in optimization.
+This is a deliberately narrow fitting diagnostic, not new pretraining.
+
+Use the OMat24 head only, seeds 42–44 matching the parents. Centered
+SOAP with refresh 32, LR 0.0003 → 0.00001, EMA 0.98, force-sites 12,
+batch 256, 256 full passes (2,048 updates, 523,776 presentations per
+fit). Alternate execution order across seeds. Evaluate EMA after the
+first pass and every eight thereafter. The frozen control changes
+`--freeze-s1` only. The force-only control keeps a conservative energy
+model but sets `--wE 0 --wS 0` instead of 1 and 100. All use `--wF 20`.
+
+| Final EMA | TRAIN | Paired development | Gap, 95% |
+|---|---:|---:|---:|
+| E100 parent | 221.19 | 220.00 | −13.43 to +11.71 |
+| Freeze S1 | 161.63 | 252.84 | +80.05 to +102.72 |
+| Joint E/F/S | 82.13 | 327.83 | +232.92 to +259.23 |
+| Force loss only | 75.39 | 315.52 | +229.27 to +251.24 |
+
+[Curves](fit76_curves.csv), [paired formula bootstrap](fit76_gap.csv).
+**The model can fit far more of this slice, but the improvement does
+not transfer.** After just eight joint passes TRAIN is 204.94 while
+development is 224.75. Freezing the first stage limits both adaptation
+and damage. Removing energy and stress supervision buys only another
+6.74 on TRAIN and worsens final development energy RMSE from 99.47 to
+144.72 meV/atom. This does not identify a universal error floor, or
+predict the result of training on more diverse structures. Reject
+concentrated replay as a general-purpose remedy.
+
+### Chemical shell phase versus the rational warp
+
+Use nine fresh E12 fits of S1-D at equal exposure (three seeds, arm
+order 012/120/201). Compare `--warp1 1.5` with `--warp1 8 --shell-phase`
+1 or 2. At `t = r²/rc1²` the latter use `s = Kt²/(1−t+Kt²)`. K is 9,
+or 9 times `(2.3 Å / (Ri + Rj))⁴` with that multiplier clipped to
+[0.25, 4]. Keep the same C2 envelope in **t**, P14, centered SOAP,
+and no inter-site field. Seeds 42/44 on Ada, 43 on A4000.
+
+| Phase | General | Rare | Low | Thermal high |
+|---|---:|---:|---:|---:|
+| Rational | 228.51 | 374.06 | 165.36 | 532.51 |
+| Fixed quartic | 229.94 | 375.81 | 167.31 | 722.76 |
+| Chemical quartic | 227.03 | 374.27 | 161.83 | 604.43 |
+
+[Curves](shell74_curves.csv), [forces](shell74_force.csv),
+[paired](shell74_paired.csv), [gates](shell74_selection.csv).
+All 45 numerical checks and nine large runs pass. Each phase clears
+4/9 small STO starts. Reject the fixed quartic: general regresses
+(+0.35 to +2.59), as does [thermal high](shell74_reserve.csv)
+(+2.00 to +379.97). Chemistry improves general (−2.55 to −0.32)
+and narrowly low (−7.02 to −0.02), not rare. The chemical high-force
+estimate is unresolved (−4.22 to +160.55), +6.11 without BeH₂Sb
+rather than +71.93. [Sensitivity](shell74_influence.csv) and
+[source breakdown](shell74_reserve_sources.csv). [Phonons](shell74_phonon.csv):
+both heads improve on silicon with chemical phases but worsen on STO.
+No replacement of the standard radial basis.
+
 ### Radial resolution and conditional transport: replication
 
 Two **separate** three-seed trials (42–44), not one factorial. Both use

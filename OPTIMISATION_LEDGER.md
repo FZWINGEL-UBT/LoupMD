@@ -1088,6 +1088,12 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- [Narrow fit control](docs/loup_f/PRETRAINING_LONG.md#can-v24-fit-the-residual-on-known-structures):
+  E100 V24 221 → 82 on a previously seen slice, 220 → 328 on matched
+  unseen partners. Do not equate easier fitting with transfer. V29
+  fixed quartic regresses general and hot force error; scaling by
+  chemical radii recovers general but not rare contacts.
+
 - [Radial resolution and V28 replication](docs/loup_f/PRETRAINING_LONG.md#radial-resolution-and-conditional-transport-replication):
   three seeds, modest improvements on different force masks, no 1 fs
   small-cell promotion. Stronger warp helps high-temperature contacts
