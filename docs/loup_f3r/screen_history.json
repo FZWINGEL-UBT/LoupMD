@@ -1,0 +1,153 @@
+{
+  "historical_V35_only": {
+    "spline115m9": {
+      "force_meV_A": {
+        "general": {
+          "B0": 213.4721778584257,
+          "RMSE": 212.05293561402928,
+          "delta": -1.419242244396429,
+          "CI95": [
+            -2.337145475700968,
+            -0.4732447386827696
+          ],
+          "delta_by_seed": {
+            "42": -1.6317459927526272,
+            "43": -0.919836515213035,
+            "44": -1.7058288218784696
+          },
+          "nonincreasing_seeds": 3,
+          "exploratory_maximum": -5,
+          "within_margin": false,
+          "improved": true,
+          "nonincreasing": true
+        },
+        "rare": {
+          "B0": 351.7303482101284,
+          "RMSE": 353.0360298795389,
+          "delta": 1.3056816694104896,
+          "CI95": [
+            -1.600785173611989,
+            4.116817193836297
+          ],
+          "delta_by_seed": {
+            "42": 1.529270859041219,
+            "43": 1.1391479782515717,
+            "44": 1.2509074468308654
+          },
+          "nonincreasing_seeds": 0,
+          "exploratory_maximum": -10,
+          "within_margin": false,
+          "improved": false,
+          "nonincreasing": false
+        },
+        "low": {
+          "B0": 152.7196464425571,
+          "RMSE": 148.8176990694452,
+          "delta": -3.901947373111881,
+          "CI95": [
+            -7.843006856443678,
+            0.13901155983732308
+          ],
+          "delta_by_seed": {
+            "42": -6.361510020071535,
+            "43": -3.6174699153629035,
+            "44": -1.7258326879630772
+          },
+          "nonincreasing_seeds": 3,
+          "exploratory_maximum": 2,
+          "within_margin": true,
+          "improved": true,
+          "nonincreasing": true
+        }
+      },
+      "exploratory_force_only": false,
+      "force_with_low_nonincreasing": false,
+      "low_nonincreasing_all_seeds": true,
+      "energy_stress": {
+        "matpes_E_meV_atom": {
+          "candidate": [
+            105.36,
+            102.0,
+            104.06
+          ],
+          "B0": [
+            110.56,
+            101.22,
+            107.31
+          ],
+          "delta": [
+            -5.200000000000003,
+            0.7800000000000011,
+            -3.25
+          ],
+          "worse_beyond_B0_rounding": 1,
+          "pooled_delta": -2.617879776556123
+        },
+        "matpes_S_meV_A3": {
+          "candidate": [
+            8.827,
+            8.786,
+            8.503
+          ],
+          "B0": [
+            7.801,
+            7.681,
+            7.875
+          ],
+          "delta": [
+            1.0259999999999998,
+            1.1049999999999995,
+            0.6280000000000001
+          ],
+          "worse_beyond_B0_rounding": 3,
+          "pooled_delta": 0.9204479847659286
+        },
+        "omat24_E_meV_atom": {
+          "candidate": [
+            99.19,
+            103.34,
+            102.59
+          ],
+          "B0": [
+            101.14,
+            105.28,
+            103.08
+          ],
+          "delta": [
+            -1.9500000000000028,
+            -1.9399999999999977,
+            -0.4899999999999949
+          ],
+          "worse_beyond_B0_rounding": 0,
+          "pooled_delta": -1.4578339085515921
+        },
+        "omat24_S_meV_A3": {
+          "candidate": [
+            81.42,
+            81.539,
+            81.565
+          ],
+          "B0": [
+            81.579,
+            81.554,
+            81.516
+          ],
+          "delta": [
+            -0.15899999999999181,
+            -0.015000000000000568,
+            0.04899999999999238
+          ],
+          "worse_beyond_B0_rounding": 1,
+          "pooled_delta": -0.041646336637853665
+        }
+      },
+      "worse_all_seeds": [
+        "matpes_S_meV_A3"
+      ]
+    }
+  },
+  "mode": "history",
+  "research_qualification": "not established",
+  "small_cell_physics": "not assessed",
+  "production_qualification": "not assessed"
+}
