@@ -245,7 +245,12 @@ struct LoupFConfig {
     static constexpr int field_dim=24;
     bool field_energy() const { return message_pass==10; }
     bool pair_energy() const { return p_dim && !radial_bank() && !field_energy(); }
-    bool tensor_transport() const { return message_pass==5 || message_pass==9; }
+    bool split_transport() const { return message_pass==11; }
+    bool adaptive_transport() const { return message_pass==9 || split_transport(); }
+    bool tensor_transport() const { return message_pass==5 || adaptive_transport(); }
+    // V33 places a second [W_basis2,G_pair2] block immediately after the first.
+    // The pair term retains the original offsets, including on trunk transfer.
+    int transport_shift() const { return split_transport() ? 4*(G1_NB+n_pairs) : 0; }
     bool wide_transport() const {
         return s1_kind==3 && p_dim==14 && !relay && !tensor_rank &&
                (tensor_transport() || (field_energy() && sw_mode==SW_ARITH && !shell_phase));
@@ -342,7 +347,7 @@ struct LoupFConfig {
     bool radial_bank() const { return message_pass>=6 && message_pass<=8; }
     int filters2() const { return radial_bank() ? 12 : 4; }
     int message_stride() const {
-        if (message_pass==9) return cross_stride;
+        if (adaptive_transport()) return cross_stride;
         if (field_energy()) return field_dim*32;
         return radial_bank() ? (message_pass>=7 ? 12 : 0) : (message_pass ? 8 : 0);
     }
@@ -378,6 +383,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (split_transport()) return "LOUPFV33";
         if (shell_phase==4) return "LOUPFV32";
         if (field_energy()) return "LOUPFV31";
         if (site_rank) return "LOUPFV30";
@@ -505,6 +511,7 @@ struct LoupFConfig {
                 if (s1_regime == 1) off.G_pair2 = alloc(n_pairs * filters2());
                 else                off.psi2    = alloc(S * G1_RANK_FACT * 4);
                 if (chemical_mix==2) alloc(S*4*G1_NB);
+                if (split_transport()) alloc(transport_shift());
             }
             if (coll_on) {
                 off.chi = alloc(S);
@@ -3723,6 +3730,11 @@ public:
                 fill(cfg.off.W_basis2, cfg.filters2() * G1_NB, 0.30);
                 if (cfg.s1_regime == 1) pair_gates(cfg.off.G_pair2, cfg.filters2());
                 else                    fill(cfg.off.psi2, cfg.S * G1_RANK_FACT * 4, 0.65);
+                // Start on the exact mode-9 surface without changing the RNG stream.
+                if (cfg.split_transport()) {
+                    auto* w=hP.data()+cfg.off.W_basis2;
+                    std::copy_n(w,cfg.transport_shift(),w+cfg.transport_shift());
+                }
             }
             if (cfg.coll_on) {
                 fill(cfg.off.chi, cfg.S, 0.10);
@@ -3756,7 +3768,7 @@ public:
                 Real* p=hP.data()+cfg.message_offset()+cfg.message_stride()*i;
                 for (int k=0;k<cfg.message_stride();++k) p[k]=Real(0.25*local.normal());
             }
-        } else if (cfg.message_pass==9) {
+        } else if (cfg.adaptive_transport()) {
             // Keep the shared V24 and static-transport draws paired.
             for (int i=0;i<cfg.S;++i) {
                 Rng64 local(seed ^ (0xd1b54a32d192ed03ULL*cfg.sp_z[i]));
@@ -3923,6 +3935,10 @@ public:
             else {
                 reg_soap(cfg.off.W_basis2, 1, cfg.filters2(), G1_NB);
                 if (cfg.chemical_mix==2) reg_soap(cfg.second_offset(0),cfg.S,4,G1_NB);
+                if (cfg.split_transport()) {
+                    reg_soap(cfg.off.W_basis2+cfg.transport_shift(),1,4,G1_NB);
+                    reg_adam(cfg.off.G_pair2+cfg.transport_shift(),cfg.n_pairs*4);
+                }
                 if (cfg.s1_regime == 1) reg_adam(cfg.off.G_pair2, cfg.n_pairs * cfg.filters2());
                 else                    reg_adam(cfg.off.psi2,    cfg.S * G1_RANK_FACT * 4);
             }
@@ -3937,7 +3953,7 @@ public:
         }
         if (cfg.tail_k > 0) reg_adam(cfg.off.W_tail, cfg.n_pairs * cfg.tail_k);
         if (cfg.field_energy()) reg_soap(cfg.message_offset(),cfg.S,cfg.field_dim,32);
-        else if (cfg.message_pass==9) reg_soap(cfg.message_offset(),cfg.S,16,13);
+        else if (cfg.adaptive_transport()) reg_soap(cfg.message_offset(),cfg.S,16,13);
         else if (cfg.message_size()) reg_adam(cfg.message_offset(),cfg.message_size());
         opt.finalize();
     }
@@ -4392,7 +4408,8 @@ public:
               (ver == 29 && std::memcmp(magic, "LOUPFV29", 8) == 0) ||
               (ver == 30 && std::memcmp(magic, "LOUPFV30", 8) == 0) ||
               (ver == 31 && std::memcmp(magic, "LOUPFV31", 8) == 0) ||
-              (ver == 32 && std::memcmp(magic, "LOUPFV32", 8) == 0)))
+              (ver == 32 && std::memcmp(magic, "LOUPFV32", 8) == 0) ||
+              (ver == 33 && std::memcmp(magic, "LOUPFV33", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4403,6 +4420,9 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 33 && (!lc.split_transport() || !lc.wide_transport() || !lc.valid_wide() ||
+                          (lc.shell_phase && !lc.valid_shell_phase()) || (lc.site_rank && !lc.valid_site_rank())))
+            return close_fail("ckpt: invalid S1-D split transport in " + path);
         if (ver == 32 && (!lc.valid_shell_phase() || (lc.site_rank && !lc.valid_site_rank())))
             return close_fail("ckpt: invalid S1-D pair support in " + path);
         if (ver == 31 && (!lc.field_energy() || !lc.wide_transport() || !lc.valid_wide() ||
@@ -4649,7 +4669,8 @@ public:
         if (xfer_s2) {
             // A plain P14 trunk lifts exactly into the tensor model with
             // zero residual gains. Never reinterpret the V9 readout weights.
-            const bool lift = !sc.message_pass && cfg.tensor_transport();
+            const bool lift = (!sc.message_pass && cfg.tensor_transport()) ||
+                              (sc.message_pass==9 && cfg.split_transport());
             if (sc.p_dim != cfg.p_dim || sc.sw_mode != cfg.sw_mode || sc.pair_context != cfg.pair_context ||
                 (!lift && sc.message_pass != cfg.message_pass) ||
                 !close_d(sc.rc2, cfg.rc2) || !close_d(sc.warp2, cfg.warp2))
@@ -4821,6 +4842,8 @@ public:
         if (xfer_s2) {
             cpy_blk(cfg.off.theta_tm, sc.off.theta_tm, cfg.n_tm);
             if (cfg.s1_regime > 0) cpy_blk(cfg.off.W_basis2, sc.off.W_basis2, cfg.filters2() * G1_NB);
+            if (cfg.split_transport())
+                cpy_blk(cfg.off.W_basis2+cfg.transport_shift(),sc.off.W_basis2+sc.transport_shift(),4*G1_NB);
             const int s_in = cfg.H1 + cfg.R0 * cfg.CG;
             for (int sd = 0; sd < cfg.S; ++sd) {
                 int ss = z2s[cfg.sp_z[sd]]; if (ss < 0) continue;
@@ -4853,6 +4876,8 @@ public:
                     else if (cfg.s1_regime == 1) {
                         int n=cfg.filters2();
                         cpy_blk(cfg.off.G_pair2 + pd*n, sc.off.G_pair2 + ps*n, n);
+                        if (cfg.split_transport())
+                            cpy_blk(cfg.off.G_pair2+cfg.transport_shift()+pd*n,sc.off.G_pair2+sc.transport_shift()+ps*n,n);
                     }
                 }
             }

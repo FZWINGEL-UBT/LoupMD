@@ -209,6 +209,28 @@ requires a resolved gain on a primary error mask without material
 regression elsewhere; an extra edge pass must also earn its cost in
 a whole-step comparison. Do not select by training loss.
 
+### Independent transport filters (V33, experimental)
+
+Mode 9 uses the same four radial shapes and pair gains to transport
+the incoming field and to score the resulting packets. These are
+different objectives: a neighbor useful for determining a site's
+environment need not have the same distance response in the final
+interaction energy. Mode 11 keeps the [adaptive update](#conditional-packet-transport-v28-experimental)
+and the reciprocal P14 energy, but separates their radial weights.
+Unlike V20 and V31, this experiment does **not** replace the pair term.
+
+Initialize the transport block as a copy of the energy block, then
+differentiate and optimize them independently. Four eight-term profiles
+and four gains per unordered pair add 13,976 parameters for 83 species.
+Both directions of a given interaction use the same compiled table.
+No additional edge traversal, per-edge projection, packet width or
+site tape. This is a work count, not a measured timing.
+
+Compare mode 9 and 11 final EMAs at matched cutoffs, site rank, draws,
+updates and list edges. Require a resolved force gain without trading
+away the low-force or contact controls; remeasure whole-step time
+and physical gates before scaling.
+
 ### Nonlinear field energy (V31, experimental)
 
 Can the second interaction usefully evaluate a many-body energy once

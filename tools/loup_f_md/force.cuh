@@ -318,7 +318,8 @@ struct Potential {
         std::vector<ZblPair> z(c.zbl_on ? pairs : 0);
         const bool asymmetric=c.asymmetric_mix();
         const int channels1=(asymmetric ? S*S : pairs)*c.RTOT*G1_NB;
-        std::vector<float> r1(channels1+(c.shell_phase>=2 ? pairs : 0)),r2(c.p_dim ? pairs*c.filters2()*G1_NB : 0);
+        const int channels2=c.p_dim ? pairs*c.filters2()*G1_NB : 0;
+        std::vector<float> r1(channels1+(c.shell_phase>=2 ? pairs : 0)),r2(channels2*(1+c.split_transport()));
         for (int a=0;a<S;++a) for (int j=asymmetric ? 0 : a;j<S;++j) {
             int pid=g1_sym_pair(ids[a],ids[j],c.S), local=g1_sym_pair(a,j,S);
             int row=asymmetric ? a*S+j : local;
@@ -349,9 +350,15 @@ struct Potential {
                 z[local]=make_zbl_pair(c.sp_z[ids[a]],c.sp_z[ids[j]],c.zbl_on);
                 require(z[local].rs<=std::max(c.rc1,c.rc2),"checkpoint cutoff truncates ZBL");
             }
-            if (c.p_dim) for (int r=0;r<c.filters2();++r) for (int k=0;k<G1_NB;++k)
-                r2[(local*c.filters2()+r)*G1_NB+k]=c.s1_regime ? c.second_basis(P.data(),ids[a],ids[j],r*G1_NB+k)*P[c.off.G_pair2+pid*c.filters2()+r]
-                                                    : P[c.off.W_rad2+(pid*4+r)*G1_NB+k];
+            // V33 compiles an independent table for the two message gathers.
+            // Keep each table contiguous; no selector or extra loads per edge.
+            for (int bank=0;bank<1+c.split_transport() && c.p_dim;++bank) {
+                const double* weights=P.data()+bank*c.transport_shift();
+                for (int r=0;r<c.filters2();++r) for (int k=0;k<G1_NB;++k)
+                    r2[bank*channels2+(local*c.filters2()+r)*G1_NB+k]=c.s1_regime ?
+                        c.second_basis(weights,ids[a],ids[j],r*G1_NB+k)*weights[c.off.G_pair2+pid*c.filters2()+r]
+                        : weights[c.off.W_rad2+(pid*4+r)*G1_NB+k];
+            }
         }
         if (c.ordered && !asymmetric) {
             // Fold sender identity and the low-rank directional modulation
@@ -481,15 +488,17 @@ struct Potential {
         } else if (c.p_dim) {
             // Borrow grad until the site pullback: 14*N message sums + 16*N
             // updated packets. Keep the original x for the sender gradients.
+            Geometry transport=g2;
+            if (c.split_transport()) transport.coeff+=(S*(S+1)/2)*4*G1_NB;
             auto gather = [&](auto reverse, auto tensor) {
                 message_gather<decltype(reverse)::value,decltype(tensor)::value><<<groups,128,0,st>>>(
-                    N,c.message_pass,g2,row,col,species.p,params.p+c.message_offset(),
+                    N,c.message_pass,transport,row,col,species.p,params.p+c.message_offset(),
                     x.p,w.p,grad.p,e2.p,b.p,wbar.p,f2.p,W.p);
             };
             float* packet=x.p;
             if (c.tensor_transport()) {
                 gather(std::false_type{},std::true_type{});
-                if (c.message_pass==9)
+                if (c.adaptive_transport())
                     cross_packet<false,float,float>(st,N,species.p,params.p+c.message_offset(),
                                                     x.p,grad.p,nullptr,nullptr);
                 packet=grad.p+16*N; // preserve float4 alignment for odd N
@@ -504,7 +513,7 @@ struct Potential {
             if (c.sw_mode==SW_ARITH) stage2(std::integral_constant<int,loup_f::B2P_SW_ARITH>{});
             else stage2(std::integral_constant<int,loup_f::B2P_SW_PROD>{});
             if (c.tensor_transport()) {
-                if (c.message_pass==9)
+                if (c.adaptive_transport())
                     cross_packet<true,float,float>(st,N,species.p,params.p+c.message_offset(),
                                                    x.p,grad.p,b.p,nullptr);
                 else

@@ -5,7 +5,7 @@
 // Modes 1–4 read out an invariant energy. Mode 5 instead transports the
 // complete packet through l=2 and feeds the result to the reciprocal PES.
 __device__ __forceinline__ bool message_unit(int mode) {
-    return mode==1 || mode==4 || mode==5 || mode==9 || mode==10;
+    return mode==1 || mode==4 || mode==5 || mode==9 || mode==10 || mode==11;
 }
 
 // Compact messages are (scalar,vector) x 2, then scalar, quadrupole.
@@ -531,14 +531,17 @@ T* transport_packet(const LoupFConfig& c, const DevBatch<R>& b, const R* p, cons
         const R* strain, T* x, T* tape, T* hx, R* force, R* virial, R* gp) {
     if (!c.tensor_transport() || !b.E2) return x;
     auto edges=[&]() {
+        // Only the edge kernel reads the radial block. Keep the receiver
+        // matrix, pair energy and both of their adjoints at the original base.
+        const int shift=c.transport_shift();
         k_message_edges<T,Reverse,R,true><<<(b.E2+127)/128,128>>>(c,b.E2,b.e2_i,b.e2_j,b.e2_fr,
-            b.e2_d,b.atom_sp,p,tangent,strain,x,tape,hx,force,virial,gp);
+            b.e2_d,b.atom_sp,p+shift,tangent,strain,x,tape,hx,force,virial,gp ? gp+shift : nullptr);
     };
     if constexpr (!Reverse) {
         LFG1_CUDA_CHECK(cudaMemsetAsync(tape,0,size_t(b.N)*14*sizeof(T)));
         edges();
     }
-    if (c.message_pass==9)
+    if (c.adaptive_transport())
         cross_packet<Reverse,T,R>(nullptr,b.N,b.atom_sp,p+c.message_offset(),x,tape,hx,
                                   gp ? gp+c.message_offset() : nullptr);
     else

@@ -142,13 +142,17 @@ The second shell is still equivariant through the quadrupole. Use
 `--site-rank 0`, `8`, `16`, `32` or `64`; no Relay, shell phase or
 pooled rank. Train as a new model: a pair-energy checkpoint cannot
 supply this readout. The trainer saves LOUPFV31, not a Gate0A pair.
+`--message-pass 11` (LOUPFV33) retains mode 9's reciprocal energy
+but learns independent [message filters](../../docs/loup_f/ARCHITECTURE.md#independent-transport-filters-v33-experimental).
+Use the same S1-D, with fixed support or `--shell-phase 4`.
 All message modes are incompatible with private experts, the
 overlap bank, extra Gaunt features, pair context, collective or tail terms.
 See [equations and controls](../../docs/loup_f/ARCHITECTURE.md#second-message-pass-p14-v9).
 Do not specify the flag with `--load-ckpt`; transfer of stage two requires
-the same mode except for `0` → `5` or S1-D `0` → `9` via `--init-trunk`. This initializes
-the new residual gains to zero on shared elements (the target E0 is still
-refit). The frozen gate-0 kernel probes only the reciprocal pair
+the same mode except for `0` → `5` or S1-D `0` → `9`/`11` (zero new
+residual gains), or S1-D `9` → `11` (copy both radial blocks from the
+shared one) via `--init-trunk`. This applies to shared elements; the
+target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
 `--site-rank 8`, `16` or `32` (experimental LOUPFV30) learns two matrices
@@ -170,7 +174,7 @@ directions for the 50- or 55-input sites.
 Use Reg1, `--chemical-mix 4 --H1 64 --H-exp 16`, with or without P14:
 S1-B `--k2 4` or `5` (50 or 55 inputs) or S1-D `--k2 6` (80 inputs,
 optionally shell phase). No Relay or tensor rank. On S1-D alone,
-`--shell-phase 0` or `4` also allows P14 transport (`--message-pass 5` or `9`).
+`--shell-phase 0` or `4` also allows P14 transport (`--message-pass 5`, `9` or `11`).
 Compare against `--message-pass 0` at the same rank. Lifting a V30
 mode-0 checkpoint with `--init-trunk` preserves the site factors while
 initializing the transport correction to zero for shared species.

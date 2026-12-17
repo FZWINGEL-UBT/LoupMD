@@ -53,6 +53,11 @@ between two second-shell gathers **instead of** the reciprocal pair
 kernel. Use `--mode check` on a trained checkpoint, including stress
 and contacts. Do not equate packet dimensions with the V28 cost.
 
+LOUPFV33 splits the adaptive transport filters from the reciprocal
+pair filters. Both tables are compiled once for the active species.
+The forward and reverse message gathers read the same transport table.
+The optional pair-dependent S1 support still applies to S1 only.
+
 LOUPFV32 uses [element-pair S1 cutoffs](../loup_f_gate1/README.md)
 from 0.8 × `rc1` to `rc1`. The list still covers the full range of
 both stages and the core. The two S1 passes skip inactive edges
