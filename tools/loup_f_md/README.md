@@ -25,6 +25,9 @@ heteroatomic pair. LOUPFV20 keeps those filters but replaces P14 pair
 energies with a second scalar, vector and quadrupole interaction
 (mode 7 or 8). Both use the same `--mode check` command. Neither permits
 deploying the other model's second-stage weights.
+LOUPFV21 rescales projected angular channels before contractions.
+LOUPFV22 compiles separate center and sender terms into the same
+directed layout as V19. Neither adds a neighbor pass.
 
 From the worktree root, build for the device architecture with the CUDA compiler on PATH:
 
@@ -34,6 +37,13 @@ bin=build/loup_f_md/sm_89/loup_f_md
 ```
 
 Run **each** command under the required GPU reservation/idle guard. Replace `matpes` with the exact checkpoint head, e.g. `omat24` or `dft`, and supply the matching geometry.
+
+For single-point property panels, the separate `oracle-panel` make
+target builds `oracle_panel CHECKPOINT HEAD PANEL.xyz`. It evaluates
+each periodic structure independently with the FP64 EMA reference.
+Outputs are cell energy including E0 and the core, compression-positive
+pressure, and component force RMS, not force error. `Z=0` denotes a
+multi-element cell. This diagnostic is not an MD timing path.
 
 ```sh
 "$bin" --ckpt model.loupf --head matpes --xyz nominal.xyz --mode eval

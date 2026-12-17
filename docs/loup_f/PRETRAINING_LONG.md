@@ -7,6 +7,97 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Elemental phases: missing data and missing wells
+
+[TRAIN census](unary_census.csv) over the six source files in the
+expanded random arm: 4,486/2,019,167 single-element structures (49,043
+atoms; 2,031 MatPES and 2,455 OMat24). **Zero** in the new block of
+753,664. Only 48 in the original 720,896 ordinary OMat24 frames; 2,407
+in the protected suffix. `low` means ≥half of sites below 0.5 eV/Å;
+`peak_ge5` means at least one force norm ≥5 eV/Å. `expected_epoch`
+accounts for the 65,536 low replays, ordinary sampling and protection.
+These are full structures, not counts of same-species bonds in compounds.
+
+**Independent property reference, development use only.** Use the 63
+elements and four cubic phases of [Tahmasbi et al.](https://doi.org/10.1038/s41524-026-02251-2)
+([roster](https://doi.org/10.14278/rodare.4596)), not the placeholder
+labels in their input XYZ. Reconstruct SC, BCC, FCC and diamond primitive
+cells at the seven [ACWF VASP-PBE](https://doi.org/10.1038/s42254-023-00655-3)
+volumes, −6% to +6%, 1,764 structures per model. The same DFT grid
+is used for all methods. Not necessarily the same PAWs or magnetic
+states as training. No formula or prototype disjointness claim.
+
+| Model, final EMA for Loup | Interior /252 | Volume within 4% /252 | Lowest /63 | Phase RMSE | Curve RMSE | Pressure RMSE |
+|---|---:|---:|---:|---:|---:|---:|
+| K5, OMat24 | 133 | 114 | 48 | 248.0 | 27.88 | 8.68 |
+| V19 original, OMat24 | 152 | 136 | 49 | 213.1 | 26.16 | 8.64 |
+| V19 expanded, OMat24 | 154 | 142 | 48 | 193.1 | 25.52 | 8.92 |
+| V19 expanded, MatPES | 162 | 149 | 49 | 177.0 | 24.95 | 9.00 |
+| ILMlip OAM-M | 186 | 177 | 56 | 137.3 | 20.88 | 9.65 |
+| DPA4C Mini | 210 | 203 | 53 | 144.1 | 17.13 | 13.03 |
+| DPA4C Air | 207 | 200 | 55 | 90.0 | 14.21 | 8.28 |
+| DPA4C Plus | 208 | 195 | 58 | 86.9 | 14.37 | 6.26 |
+| DPA4 Mini | 218 | 213 | 57 | 81.2 | 10.32 | 3.65 |
+| GRACE-3L-OMAT-large | 214 | 211 | 60 | 55.1 | 14.00 | 10.76 |
+
+[All 18 evaluations](unary34_summary.csv) · [phase records](unary34_phases.csv)
+· [paired differences](unary34_paired.csv). Require an interior sampled
+minimum and a lower, positive-curvature stationary point inside the grid
+in a third-order Birch–Murnaghan fit. All 252 DFT volumes and moduli
+reproduce the published fits to <5e−7 relative error. Report symmetric
+percentage differences `200*(prediction-reference)/(prediction+reference)`
+for fits only. Failed fits **do** count against the 4% volume total.
+Lowest phase and all six pair gaps per element use fixed central DFT
+volumes, not fitted minima. Phase and curve errors in meV/atom, the
+latter for the six energies relative to each phase's center. Pressure
+in GPa across all seven volumes. Outliers matter: for GRACE, median
+per-curve pressure RMSE is 0.54 GPa but three hydrogen phases exceed
+80 GPa. No thermodynamic stability claim.
+
+10,000 paired resamples of entire elements, seed 20261217. Against the
+expanded OMat24 head, OAM-M gets +13.9 percentage points within 4%
+[+7.5,+20.6]; DPA4 Mini +28.2 [+21.8,+34.9]. The two V19 pools are not
+resolved on volume, curve, pressure or phase RMSE. The gap is broader
+than force tails. These intervals do not include training-seed variance.
+
+Reproduce with [`unary_eos.py`](../../tools/loup_f_gate1/unary_eos.py)
+and the pinned source URL in its help. Use `SOURCE prepare PANEL.xyz`,
+then `oracle_panel CHECKPOINT HEAD PANEL.xyz > PRED.csv` (FP64 EMA) or
+`SOURCE external PRED.csv MODEL WEIGHTS_DIR` with the release calculator.
+For all models use `SOURCE score phases.csv NAME=PRED.csv ...` then
+`SOURCE aggregate phases.csv summary.csv paired.csv --baseline NAME
+--checkpoint NAME=WEIGHTS ...` (repeat the last option for each model).
+No energy or volume fit to model outputs enters the DFT reference.
+
+### Does higher elemental loss weight repair the gap?
+
+**Reject fourfold weighting for the general model.** Same expanded pool,
+12 epochs, high replay, V19 seed 42, [matched work](weight42_curves.csv),
+`--unary-weight 1` vs `4`. Same [draw hash](weight42_selection.csv),
+4,486 affected TRAIN structures, unchanged E0 fit. Training 123.84 vs
+124.02 s on Ada. [OMat24 head volume successes](weight42_summary.csv)
+rise 123 → 139/252 ([+2.8,+10.3 percentage points](weight42_properties.csv)),
+but pair order stays 338/378, lowest stays 45/63, and the phase RMSE
+interval crosses zero. MatPES volume success change is unresolved.
+
+[Force RMSE](weight42_force.csv) **worsens on every panel**: general
+231.67 → 232.94, rare 380.60 → 388.01, low 168.58 → 172.79.
+[Formula intervals](weight42_paired.csv) exclude zero, also for
+validation-only low. [MatPES elemental sites](weight42_impact.csv)
+428 → 472; KrF₂ 3.66 → 9.42 eV/Å. STO-40 Verlet 1/3 for both.
+This is one seed, not a rejection of new elemental environments.
+
+### Does independent sender and receiver sharing help?
+
+V22 replaces one even radial product by additive element roles. The other
+even product and both skew terms remain. [Paired seeds 42 and 44](role2_selection.csv),
+same expanded recipe, [work and draws](role2_curves.csv), 12 epochs.
+V19 → V22 [general/rare/low](role2_force.csv) 233.03/385.18/167.23 →
+233.29/385.25/168.55, [all intervals](role2_paired.csv) cross zero.
+[KrF₂](role2_impact.csv) improves in both fits but the remaining 511
+validation frames and the elemental subset both worsen in both fits.
+Small STO Verlet 1/6 → 3/6. Do not scale based on one parent.
+
 ### Larger V19 pool at fixed 100-epoch budget
 
 Compare the two diagonal cells of the [12-epoch factorial](#separating-data-diversity-from-low-force-replay)
@@ -102,7 +193,10 @@ Relative to 4.2/5.2 Å, moving P14 to 6.0 Å increases its directed edge count
 of its edges, but general increases 232.28 → 239.71. The 3.8/6.0 combination
 costs 133.04 s and regresses general to 238.38 and rare to 390.78, both
 intervals above zero. [All masks](shell42_force.csv). Keep 4.2/5.2;
-training seconds do not establish an MD speedup.
+[Mirrored Ada whole-step windows](near38_ada.csv), STO 5,000, 10,000
+steps of 1 fs per run, same P14 cutoff: median 153.88 → 145.14
+ns/atom-step at 3.8 Å. The 5.7% saving comes with a 7.43 meV/Å
+general error increase; this is a tradeoff, not a free improvement.
 
 ### How broad is the remaining error?
 
