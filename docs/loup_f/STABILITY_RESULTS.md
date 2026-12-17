@@ -1,5 +1,26 @@
 # Loup-F stability: shifted core, hot data and integration
 
+## Beyond the gate: does the spline gain survive to 100 ps?
+
+No. [All 18 matched Si₁₂O₄ traces](drift125.csv) use the MatPES
+head and 300 K initial velocities, 1 fs, 0.5 Å skin, 100,000 physical
+steps. One further velocity per fit (42/99, 43/102, 44/105), same
+binary for each matched pair. The peak is measured every step, not
+just at the 250-step print stride. Compare to 0.02 as a diagnostic;
+these runs are **not** 10 ps gate results.
+
+| Method | Calls | V35 peaks (meV/atom) | V37 peaks (meV/atom) |
+|---|---:|---|---|
+| HM4 | 200,002 | .04391, .04683, .08440 | .03792, .05208, .04807 |
+| LOB4 | 300,002 | .03326, .03391, .04965 | .04773, .02205, .03254 |
+| 4MN | 500,001 | .01248, .01485, .04747 | .02216, .00890, .02213 |
+
+Even 4MN exceeds the reference level on three starts. Do not infer
+a reliable long-time solution from higher order, extra calls, or
+interior smoothness. The 100 ps experiment changes initial conditions
+as well as duration relative to the 10 ps experiment below. Neither
+establishes how much of the long-run error is FP32 force noise.
+
 ## Quintic versus cubic at 1 fs
 
 Replace only the first-stage cubic functions in the V35 experiment

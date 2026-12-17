@@ -7,6 +7,30 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Change S1 range alone, not the second interaction
+
+Cubic V35 P14, seed 44. Vary only `--rc1`; support for each pair is
+80–100% of the listed value. Same 49,152 updates, 12,582,912 draws,
+152,024,164 atoms and 3,930,317,074 second-list edges. The S1 counts
+are list entries, not the number inside each pair's support. All use
+final EMAs. [Exposure](radii124_curves.csv), [forces](radii124_force.csv),
+[checks](radii124_selection.csv), [formula intervals](radii124_paired.csv).
+
+| S1 list Å | S1 edges, billions | Train s | General | Rare | Low | Small STO /3 |
+|---|---:|---:|---:|---:|---:|---:|
+| 4.7 | 2.867 | 179.97 | 214.38 | 356.94 | 156.98 | 2 |
+| 5.2 | 3.930 | 197.59 | 213.47 | 352.20 | 152.07 | 0 |
+| 5.8 | 5.492 | 218.34 | 211.89 | 353.53 | 158.07 | 1 |
+
+All pass five numerical checks and the separate large 10 ps test.
+Longer range improves general Δ −1.57 [−3.07,−.09] but worsens low
++6.00 [+1.5,+10.8]. Shorter range resolves no primary difference,
+with all three estimates worse. [Paired 5 ps Ada timing](near124_ada.csv)
+at 5k STO, same protocol as below: 153.21 → 147.58 ns/atom-step,
+only 3.7% lower despite 27% fewer S1 list entries. These are single-fit
+diagnostics. Retain 5.2 Å as control; do not assume speed scales with
+list length or that a longer local range solves rare contacts.
+
 ### Quintic radial functions: smoother trajectories but no clear force gain
 
 Change **only** `--spline-degree 5` on V35 P14. Use the same three

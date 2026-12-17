@@ -41,6 +41,11 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Range](docs/loup_f/radii124_paired.csv): 4.7 vs
+  5.2 Å cuts 27% of S1 entries, only 3.7% of 5k Ada time; 5.8 Å
+  hurts low. [100 ps](docs/loup_f/drift125.csv): V35 and V37 LOB4
+  all six peaks exceed .02 on Si₁₂O₄, even 4MN misses three.
+
 - 17 Dec 2026 — [V37](docs/loup_f/PRETRAINING_LONG.md#quintic-radial-functions-smoother-trajectories-but-no-clear-force-gain).
   Quintic S1 improves Si₁₂O₄ at 1 fs under HM4 7 → 17/18, HY4
   8 → 17/18, but Verlet stays 0/18. No resolved force gain and
