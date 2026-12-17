@@ -599,3 +599,71 @@ done
 "$PY" -B "$D" score "$R" "$OUT" --curation "$SHA" &&
   "$PY" -B "$D" verify "$R" "$OUT" --curation "$SHA"
 ```
+
+### Curation results
+
+[Signed development receipt](curated_development.json) · protocol
+`b10075ae72` · native V42 `fe1c4d6c62` · 27 snapshots, guarded trillian
+A4000. The approved [curation manifest](curation.json) SHA256 is
+`f2cf0d1194cf9d3374ade023fe4165eacf3827223748984fc6191577c7490bf6`.
+
+**Reject L.** Low RMSE worsened in all three seeds against both G and S.
+Compared with G, the shifts at seeds 42/43/44 were +5.06 / +6.72 / +3.55
+meV/Å. The paired formula interval includes zero, yet dropping any single
+formula leaves +3.31 to +5.93. Against S, the shifts were +1.51 / +8.31 /
++6.04 and the leave-one-formula range +4.44 to +5.99. Low MAE increased
+by +2.09 [+0.69, +3.56] versus G and +1.34 [+0.01, +2.75] versus S.
+No compensating rare improvement was resolved against either control.
+
+| Full mask | RMSE G / S / L | MAE G / S / L | ΔRMSE L − G [95%] | ΔRMSE L − S [95%] |
+|---|---:|---:|---:|---:|
+| General | 206.74 / 207.11 / 206.98 | 132.63 / 132.77 / 132.68 | +0.24 [−0.45, +0.93] | −0.14 [−0.83, +0.59] |
+| Rare | 344.79 / 342.29 / 341.35 | 236.44 / 236.28 / 235.54 | −3.43 [−8.17, +0.62] | −0.94 [−4.16, +2.08] |
+| Low | 144.47 / 144.29 / 149.58 | 76.40 / 77.15 / 78.49 | +5.11 [−0.20, +10.45] | +5.29 [+1.29, +9.09] |
+| Validation low | 107.78 / 107.15 / 109.40 | 55.22 / 55.71 / 56.03 | +1.62 [−3.84, +7.10] | +2.25 [−0.48, +5.24] |
+
+Intervals in meV/Å condition on these fits. At E12 / E20, low ΔRMSE
+was already +3.67 / +4.25 versus G and +3.34 / +4.02 versus S. On the
+retained 3,008 frames, final general / rare / validation-low L − G
+was +0.19 / −3.38 / +2.62. S − G on the full general / rare / low masks
+was +0.38 / −2.50 / −0.18. G minus historical angular P was +0.09 /
++3.50 / −2.61. All three latter intervals spanned zero: these results
+cannot isolate the effect of removing the six rows.
+
+**Where did the extra low error occur?** The 2,255 sites with fewer
+than three neighbors contributed 94.1% of the net increase in low squared
+error versus G and 97.2% versus S. Sites from unseen formulas in upstream
+train contributed 87.0% and 86.9%. These are **overlapping** partitions of
+the change in error, not independent causes or shares of baseline error.
+
+| Low subset | Sites | ΔRMSE L − G [95%] | ΔRMSE L − S [95%] |
+|---|---:|---:|---:|
+| Upstream train, seen | 482 | +2.74 [−4.52, +12.53] | −1.77 [−9.70, +6.73] |
+| Upstream train, unseen | 4,746 | +7.54 [−1.40, +16.96] | +7.80 [+1.08, +14.07] |
+| Validation, seen | 4,108 | +1.35 [−4.52, +7.04] | +2.23 [−0.79, +5.59] |
+| Validation, unseen | 415 | +4.34 [−5.34, +13.20] | +2.36 [−2.51, +6.41] |
+| Force norm <0.1 eV/Å | 5,724 | +1.34 [−3.64, +5.97] | +1.52 [−3.13, +5.82] |
+| Force norm ≥0.1 eV/Å | 4,027 | +8.93 [−0.38, +18.65] | +9.12 [+2.19, +15.87] |
+| Coordination <3 | 2,255 | +16.10 [+1.65, +31.23] | +17.26 [+8.07, +26.54] |
+| Coordination ≥3 | 7,496 | +0.44 [−3.41, +4.15] | +0.22 [−3.44, +4.11] |
+
+**Descriptive oxygen check.** Split each original full site mask at
+atomic number 8 in the signed E24 CSVs. Pool squared component errors
+over sites and seeds before taking the square root. Oxygen accounts for
+81.7% and 68.7% of the net low increase versus G and S respectively
+(subset count × change in squared RMSE divided by the same quantity
+for the whole mask). The rare oxygen subset is just 22 sites from 14
+formulas. Changing oxygen's weight alone was not tested.
+
+| Mask | Oxygen sites | Oxygen RMSE G / S / L | Other sites | Other RMSE G / S / L |
+|---|---:|---:|---:|---:|
+| General | 645 | 351.371 / 359.539 / 354.020 | 27,110 | 202.039 / 202.093 / 202.181 |
+| Rare | 22 | 482.069 / 499.301 / 501.096 | 2,507 | 343.339 / 340.594 / 339.620 |
+| Low | 3,620 | 155.511 / 156.878 / 165.801 | 6,131 | 137.534 / 136.307 / 139.117 |
+| Validation low | 1,593 | 125.695 / 125.493 / 128.824 | 2,930 | 96.657 / 95.719 / 97.223 |
+
+Full-head G / S / L energy RMSE (meV/atom) was 106.853 / 100.596 /
+105.590 on MatPES and 97.017 / 97.174 / 96.934 on OMat24. Stress RMSE
+(meV/Å³) was 11.504 / 8.466 / 9.154 and 81.365 / 81.364 / 81.510,
+respectively. L increased OMat24 stress RMSE against G in each seed
+(+0.186 / +0.124 / +0.126), another failure of the stated screen.
