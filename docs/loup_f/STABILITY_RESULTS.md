@@ -45,6 +45,55 @@ pass; worst Si₁₂O₄ peaks 0.01222 and 0.00761 meV/atom. Neither cohort is
 a V24 **100-epoch** test. These and the original 96 use the original
 unsorted neighbor bins. Requalify after changing summation order.
 
+### Trajectory reproducibility, precision and the 100 ps test
+
+One STO-40 graph/eager replay first differed **before stepping**.
+The atomic bin cursor permitted different orders within a bin. Use atom
+order for the single-bin case and stable key grouping otherwise.
+Verlet and LOB4 now agree between eager and graph through 32 steps with
+multiple rebuilds on STO-40 and STO-5000, including velocities and forces.
+Tested queued sm120 V24/V25 and Ada V19/V24/V25. This is not a general
+bitwise energy guarantee: on the large long-V24 start, the PE difference
+reached 1.46e−15 eV/atom. [Same 72 starts after sorting](lob4_stable.csv):
+72/72 still pass, but 36 peaks change. These are not 72 new starts.
+
+**Precision is a separate release blocker.** Compare 14 trained
+checkpoints × graph, eager, four imposed separations (0.7/0.8/0.9/1 Å)
+and two real close contacts. [Stable grouping](bins49.csv) passes
+110/112 vs 108/112 in the concurrent control. Guarded V19 seed 43 still
+misses twice (stress 1.998e−7 eV/Å³). The tolerance includes three times
+a separate FP32 oracle's discrepancy; its reduction order can change
+a marginal verdict even if the native result is identical. Retain all
+runs and the absolute errors, not the most favorable pass count.
+
+[Separate unsorted diagnostic](radial48.csv): store the FP64 squared
+distance minus its FP32 reconstruction in the fourth displacement lane.
+Restore it for FP64 basis evaluation before projection, keeping FP32
+directions. `s1` applies the correction only in S1; `phase` applies it
+in both stages; `pair` also accumulates projections in FP64. Median
+maximum stress errors (10⁻⁷ eV/Å³) 0.813 → 0.350/0.368/0.335; median
+force discrepancies (10⁻⁶ eV/Å) 1.438 → 0.983/1.001/0.776. All variants
+still miss both seed-43 probes. No switch to these slower arithmetic
+paths on this evidence. [Long seed 42](bins49_long42.csv): the new V24
+fit also misses 0.7 Å force parity with both bin orders.
+
+**Longer is not equivalent to more independent 10 ps runs.**
+[100 ps from velocity seed 93](drift49.csv), fixed 1 fs, 300 K initial
+conditions, MatPES head, guarded final seed 42. Every step contributes
+to the absolute peak and fitted slope. The 10 ps gate is not applied
+to a different horizon.
+
+| Si₁₂O₄ | Peak meV/atom | Slope meV/atom/ps | Forces including startup |
+|---|---:|---:|---:|
+| V19 LOB4 | 0.04409 | −0.000364 | 300002 |
+| V19 4MN | 0.01556 | −0.000054 | 500001 |
+| V24 LOB4 | 0.02075 | −0.000177 | 300002 |
+| V24 4MN | 0.00756 | −0.000050 | 500001 |
+
+STO-40 stays below 0.00092 for all four trajectories. Use 4MN as
+the long-horizon comparator. This single paired start per model does
+not establish a drift law or qualify either for arbitrary durations.
+
 ### Why change where forces are evaluated?
 
 [Step-resolved Si₁₂O₄ traces](phase_error.csv), matching initial position,

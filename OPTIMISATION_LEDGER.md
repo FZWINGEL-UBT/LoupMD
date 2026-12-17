@@ -41,6 +41,12 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Numerics and 100 ps](docs/loup_f/STABILITY_RESULTS.md#trajectory-reproducibility-precision-and-the-100-ps-test):
+  stable bin order restores force/state repeatability. FP64 radial phase
+  residuals reduce median errors but still fail the guarded seed-43
+  stress case. Keep 4MN for comparison: LOB4 Si₁₂O₄ reaches 0.0441 and
+  0.0208 meV/atom over 100 ps on the V19/V24 pair.
+
 - 17 Dec 2026 — [V25](docs/loup_f/PRETRAINING_LONG.md#compact-v25-smaller-tensors-did-not-make-a-faster-step)
   fails the cost screen: 96 vs 104 environment components but +18.8%
   vs V19 on Ada. No resolved force gain in the first pair. Stop.

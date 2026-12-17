@@ -66,6 +66,17 @@ before taking roots. The 10,000 resamples of 63 elements (seed 20261217)
 keep all phases, volumes and fits of the same element together. Count a
 missing well as a miss, never exclude it from the volume denominator.
 
+**Pressure transfer of the same six 12-epoch fits.** On the frozen
+128 WBM pairs, the gains on ambient masks do not resolve at pressure.
+[Scores](width-pressure49_summary.csv) · [frames](width-pressure49_errors.csv)
+· [prediction IDs](width-pressure49_files.csv). Force RMSE 140.98 → 144.93
+at 25 GPa and 382.03 → 398.03 at 150 GPa. ΔH MAE 160.71 → 174.10
+meV/atom, paired interval [−3.13, +29.72]. For the separate long V19
+guard test, ΔH MAE 158.85 → 142.56 [−30.60, −2.84] but neither force
+interval excludes zero. [Scores](secure-pressure49_summary.csv) ·
+[frames](secure-pressure49_errors.csv) · [IDs](secure-pressure49_files.csv).
+These are fixed-geometry predictions, not relaxed phases.
+
 ### Compact V25: smaller tensors did not make a faster step
 
 Stop this layout after the first pair. Compare V19 with
