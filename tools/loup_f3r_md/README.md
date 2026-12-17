@@ -9,6 +9,32 @@ bin=build/loup_f3r_md/sm_89/loup_f3r_md
 
 This standalone executable reads a **trained F3R deployment checkpoint** from LoupGYM, not a legacy `.loupf` file or optimizer state. No training command is installed into `loupmd`. Use the required GPU guard for each run. Benchmark only on an eligible native workstation, never the local development GPU.
 
+## Deployment decision: HOLD — 17 December 2026
+
+**No F3R tier qualifies for release, compression or A100 execution.** These are design ceilings, not measured F3R results. Each row applies to one model and precision, not the best score from each of several fits. R1–R6 identify architectural variants, not deployment tiers.
+
+| Target | General OMat24 | Rare contacts | Low-force MatPES | A100, 5,000-atom STO |
+|---|---:|---:|---:|---:|
+| F3R-FAST | 205 | 340 | 160 | 90 |
+| F3R-BALANCED | 175 | 285 | 130 | 120 |
+| F3R-ACCURATE | 155 | 240 | 100 | 220 |
+| F3R-REFERENCE | 120 | 190 | 90 | No initial speed ceiling |
+
+Force columns are component RMSE in meV/Å on the [full development masks](../../docs/loup_f3r/DATA.md#how-to-read-the-scores). The last column is moving, whole-step ns/atom-step, including list updates, forces, energy, stress and integration. **Unmeasured for F3R.** Do not substitute legacy K5 rates, extrapolate from Ada, or use the exploratory +2 meV/Å low-force margin for promotion.
+
+* **Accuracy not established.** The [32-update fits](../../docs/loup_f3r/screen_start32.json) used a single TRAIN-derived smoke split. They do not supply the matched three-seed development results or independent, parent- and prototype-disjoint confirmation. Require the [numerical checks](CHECKS.md), [decision gates](../../docs/loup_f3r/README.md#decision-gates), energy/stress and response checks, and independent thermal and trajectory evidence before promotion.
+* **Physical limit already exceeded on tested starts.** The [matched R1/R6 runs](../../docs/loup_f3r/SCREEN.md#do-full-width-models-learn-in-the-first-32-updates) reached 0.065400/0.025861 meV/atom on STO-40 and 0.050985/0.063528 on Si12O4. All four were `NOT_10PS` (40 fs, 300 K, seed 42); none can establish a pass. No other variant has a recorded all-start pass. Require **every** prescribed start and velocity seed to stay at or below 0.020 meV/atom maximum absolute physical PE+KE excursion over 10,000 undamped 1 fs Verlet steps. Missing starts, alternate integrators and corrected energies do not count.
+* **Hardware not authorized.** A shared-runtime availability note is not an allocation or permission. Preserve the hold until a scientifically eligible checkpoint and explicit A100 authorization both exist. A throughput-constrained tier then needs actual target-GPU evidence before release.
+
+**Offline build receipt.** A clean Git archive of `ce0b95054c6e4bb33059460522cf856181298f49` built and linked `driver.cu` and `engine.cu` in WSL with CUDA 13.3 (`nvcc V13.3.33`). `cuobjdump --list-elf` found three `sm_80` cubins in the executable (observed executable SHA-256 `a8c1c4bafd21687c5d5ce47b4a9cb5c57f2cb84afb46fe6f2a1cb6c47dd05fe4`). This confirms code generation and linkage only: no A100 runtime, memory, numerical or timing result.
+
+```sh
+make -C tools/loup_f3r_md NVCC=/usr/local/cuda-13.3/bin/nvcc ARCH=sm_80 -j2 loup_f3r_md
+/usr/local/cuda-13.3/bin/cuobjdump --list-elf build/loup_f3r_md/sm_80/loup_f3r_md
+```
+
+Decision sign-off: Dynamics, native MD qualification review — **HOLD**.
+
 ## Single structures and numerical checks
 
 ```sh
