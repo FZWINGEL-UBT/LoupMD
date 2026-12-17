@@ -406,6 +406,70 @@ single guarded GPU and one matching sm86 or sm89 pair of native binaries
 from `2763129583` throughout the new study. Historical E24 alone remains
 replayable at `6bd7cd1d65`.
 
+### E100 results
+
+[Signed development receipt](e100_development.json) · evaluation code
+`1a010d5c9a` · single guarded trillian A4000 · 68 distinct snapshots
+
+**Longer training lowered errors but did not widen V42's advantage over
+B0 appreciably.** The final general and rare shifts still missed −5 and
+−10 meV/Å. Low improved beyond the +2 guardrail. General and low improved
+in all three seeds; rare worsened for seed 43. The paired intervals below
+are conditional on these fits, not estimates of training variability.
+
+| Full mask | ΔRMSE by seed 42 / 43 / 44 | MAE B0 → P | ΔMAE [95%] |
+|---|---:|---:|---:|
+| General | −2.55 / −4.75 / −1.54 | 130.89 → 129.38 | −1.52 [−1.96, −1.07] |
+| Rare | −10.95 / +2.29 / −11.94 | 234.53 → 231.83 | −2.71 [−5.40, −0.32] |
+| Low | −2.49 / −8.41 / −4.95 | 76.85 → 74.07 | −2.78 [−4.81, −0.98] |
+| Validation low | −4.34 / −13.73 / −6.56 | 55.23 → 51.88 | −3.35 [−5.27, −1.61] |
+
+**Learning curves:** pooled B0 → P RMSE, then Δ [pointwise 95%], meV/Å.
+From E90 to E100, P gained 0.41 / 0.50 / 0.38, while B0 still gained
+2.01 on low. These small late changes do not prove convergence.
+
+| Epoch | General | Rare | Low |
+|---|---:|---:|---:|
+| 1 | 343.99 → 343.77<br>−0.22 [−0.66, +0.27] | 616.37 → 615.32<br>−1.05 [−2.63, +0.61] | 223.32 → 223.27<br>−0.05 [−1.02, +0.88] |
+| 4 | 249.47 → 249.65<br>+0.18 [−0.95, +1.36] | 446.10 → 443.08<br>−3.01 [−10.49, +2.57] | 187.67 → 184.23<br>−3.44 [−7.37, +0.35] |
+| 8 | 234.29 → 232.55<br>−1.73 [−3.05, −0.53] | 405.92 → 400.10<br>−5.82 [−9.49, −2.32] | 167.96 → 167.33<br>−0.63 [−3.66, +2.43] |
+| 12 | 228.59 → 226.39<br>−2.20 [−3.32, −1.05] | 392.66 → 383.48<br>−9.19 [−14.32, −3.72] | 164.87 → 164.38<br>−0.49 [−4.34, +3.17] |
+| 16 | 224.27 → 223.07<br>−1.20 [−2.64, +0.60] | 384.95 → 378.47<br>−6.48 [−10.91, −2.04] | 161.77 → 157.19<br>−4.58 [−9.76, +0.28] |
+| 24 | 221.20 → 219.56<br>−1.65 [−3.93, +2.10] | 374.31 → 367.47<br>−6.83 [−10.95, −3.00] | 157.20 → 155.82<br>−1.39 [−5.26, +2.71] |
+| 40 | 215.25 → 212.30<br>−2.95 [−4.10, −1.81] | 360.67 → 355.27<br>−5.39 [−10.08, −1.00] | 154.88 → 152.55<br>−2.32 [−6.32, +1.70] |
+| 60 | 209.98 → 206.82<br>−3.16 [−4.37, −2.00] | 352.86 → 343.99<br>−8.87 [−14.21, −4.10] | 150.90 → 146.89<br>−4.01 [−8.94, +0.16] |
+| 80 | 206.97 → 203.79<br>−3.17 [−4.37, −2.06] | 345.38 → 338.88<br>−6.50 [−12.57, −0.94] | 148.49 → 141.87<br>−6.62 [−11.71, −1.90] |
+| 90 | 206.11 → 203.21<br>−2.91 [−4.24, −1.55] | 343.80 → 336.74<br>−7.06 [−13.83, −1.10] | 148.30 → 141.41<br>−6.88 [−11.86, −2.41] |
+| 100 | 205.75 → 202.80<br>−2.95 [−4.15, −1.77] | 343.09 → 336.24<br>−6.85 [−13.30, −1.13] | 146.29 → 141.03<br>−5.26 [−10.63, −0.60] |
+
+**Time and schedule:** the last P epoch inside each paired B0 native
+training budget was 90 / 89 / 89. Restricting P to those epochs changed
+the contrast little. The two lower rows instead compare complete
+schedules within one architecture, over 4.17× as many updates.
+
+| ΔRMSE [95%] | General | Rare | Low |
+|---|---:|---:|---:|
+| P within budget − B0 E100 | −2.72 [−3.94, −1.49] | −6.93 [−13.36, −1.20] | −5.38 [−10.16, −1.23] |
+| B0 E100 − B0 E24 | −3.69 [−4.60, −2.76] | −4.71 [−9.09, −0.38] | −5.26 [−8.60, −1.74] |
+| P E100 − P E24 | −3.88 [−5.04, −2.67] | −4.65 [−10.55, +1.63] | −4.27 [−8.90, +0.95] |
+
+**Support matters.** Leave-one-formula ΔRMSE stayed negative for all
+three full masks. On the retained 3,008 frames, general shifted −2.91
+[−4.23, −1.64], rare −5.65 [−12.34, +0.26] and validation low −7.72
+[−14.47, −2.07]. Full validation low shifted 108.42 → 100.23 (−8.20
+[−16.92, −0.70]). Separating full low by TRAIN formula availability gave
+−8.30 [−16.96, −1.82] seen and −3.83 [−10.31, +2.53] unseen. The
+unseen subset had higher absolute error (172.83 → 169.00 versus
+109.00 → 100.70); these chemically different groups are not randomized.
+
+Final full-head energy / stress RMSE (meV/atom / meV/Å³) moved from
+108.450 / 11.334 to 100.220 / 10.742 on MatPES and from 90.158 /
+81.154 to 90.070 / 81.105 on OMat24. No metric worsened in all three
+pairs, but MatPES stress increased by 8.69 for seed 44. Against each
+arm's own E24 terminal, pooled MatPES stress fell by 2.716 for B0 but
+rose by 0.747 for P. All per-fit E/F/S scores and the descriptive
+validation-low curve are in the receipt.
+
 ## E24 angular-transport development protocol
 
 This is a **separate** set of nine fits (three seeds, each a fresh
