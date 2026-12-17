@@ -250,3 +250,129 @@ stencils took 148.10 s total and three direct DEV windows 12.26 s
 (maximum 11.45 s each; includes native setup/I/O, excludes guard, Python
 and compilation; **not** MD or training throughput). V40/V41 first-pack
 comparisons stayed within 2.71e−14 of the archived responses.
+
+## E24 paired pretraining: full development
+
+[Scoring tool](../../tools/loup_f3r_data/development.py) · [evaluation receipt](e24_development.json)
+
+Compare fresh B0 and V42 (`P`) **final EMA at 98,304 updates**, not
+best checkpoints. Same six released blocks, 1,048,576 presentations per
+epoch, 24 epochs and batch 256. The primary comparison pairs seeds 42–44
+at equal updates. Intermediate checkpoints are a resolution diagnostic.
+The last P epoch completed inside each B0 training-time budget is secondary:
+the schedules may be at different phases. Archived E12 is a separate
+completed schedule, not the midpoint of E24. The extra B0 run at seed 42
+is a repeat on another A4000, not a fourth seed or a noise distribution.
+
+**V42 improved all three primary force errors in each seed but missed
+the −5 general and −10 rare thresholds.** The low shift was favorable
+rather than just within the +2 margin. Force components, meV/Å; Δ is P
+minus B0. Intervals use 2,000 paired reduced-formula bootstrap replicates
+of seed-averaged squared or absolute errors (not averaged predictions).
+They condition on these fits, not the population of training runs.
+
+| Full mask | B0 → P RMSE | ΔRMSE [95%] | B0 → P MAE | ΔMAE [95%] |
+|---|---:|---:|---:|---:|
+| General | 209.44 → 206.69 | −2.76 [−3.65, −1.84] | 133.72 → 132.35 | −1.37 [−1.79, −0.96] |
+| Rare | 347.80 → 340.89 | −6.90 [−11.01, −2.99] | 238.21 → 236.20 | −2.01 [−4.04, +0.14] |
+| Low | 151.55 → 145.31 | −6.25 [−10.92, −1.75] | 79.83 → 76.15 | −3.68 [−5.56, −1.95] |
+| Validation low | 110.87 → 105.59 | −5.28 [−12.83, +0.61] | 57.08 → 54.05 | −3.03 [−4.65, −1.55] |
+
+**When could we distinguish the fits?** At epoch 1 all four ΔRMSE
+intervals spanned zero. General separated from epoch 4 onward, rare
+from epoch 12. Low separated at epoch 4, not 8 or 12, then consistently
+from epoch 16. The receipt includes validation low and per-fit curves.
+These repeated measurements are correlated; intervals are pointwise.
+Each cell shows pooled **B0 → P RMSE**, then Δ [95%], all in meV/Å.
+Errors still fell from E20 to E24 in both arms, but by less than
+1.4 general, 3.4 rare and 0.7 low. This does not establish convergence.
+
+| Epoch | General | Rare | Low |
+|---|---:|---:|---:|
+| 1 | 293.34 → 292.50<br>−0.85 [−2.17, +0.14] | 528.70 → 526.92<br>−1.78 [−7.64, +3.52] | 202.14 → 200.70<br>−1.45 [−4.24, +1.10] |
+| 4 | 240.25 → 238.54<br>−1.71 [−2.92, −0.61] | 421.40 → 424.44<br>+3.04 [−4.03, +11.41] | 178.57 → 169.91<br>−8.66 [−15.13, −2.08] |
+| 8 | 227.12 → 225.41<br>−1.70 [−3.13, −0.44] | 387.70 → 384.27<br>−3.43 [−7.78, +1.14] | 163.75 → 160.58<br>−3.17 [−6.31, +0.09] |
+| 12 | 220.66 → 218.39<br>−2.27 [−3.15, −1.38] | 371.06 → 365.63<br>−5.43 [−9.58, −1.13] | 159.43 → 158.62<br>−0.81 [−5.49, +4.23] |
+| 16 | 214.31 → 211.73<br>−2.58 [−3.52, −1.66] | 359.46 → 353.75<br>−5.71 [−9.34, −1.94] | 155.09 → 150.13<br>−4.96 [−8.84, −1.13] |
+| 20 | 210.78 → 208.00<br>−2.78 [−3.60, −1.90] | 351.16 → 343.96<br>−7.20 [−10.92, −3.57] | 152.16 → 145.97<br>−6.19 [−10.56, −2.00] |
+| 24 | 209.44 → 206.69<br>−2.76 [−3.65, −1.84] | 347.80 → 340.89<br>−6.90 [−11.01, −2.99] | 151.55 → 145.31<br>−6.25 [−10.92, −1.75] |
+
+For all seeds the last P checkpoint within B0's training seconds was E21.
+P21 minus B0-24 was −2.14 [−3.10, −1.23] / −5.41 [−9.51, −1.33] /
+−3.95 [−8.36, +0.52] (general / rare / low). Against archived final E12,
+B0-24 shifted −4.03 / −3.93 / −1.17; only general excluded zero.
+MatPES energy and stress worsened in each B0 seed versus E12, by +2.32
+meV/atom and +6.264 meV/Å³ pooled. This direction differs from the E24
+architecture comparison below.
+
+| Full-panel E24 | B0 → P energy RMSE (meV/atom) | B0 → P stress RMSE (meV/Å³) |
+|---|---:|---:|
+| MatPES | 108.75 → 103.37 | 14.050 → 9.994 |
+| OMat24 | 97.79 → 96.57 | 81.344 → 81.358 |
+
+No E/S metric worsened in all three pairs. This is not equivalence:
+OMat24 stress rose slightly when pooled, and B0 MatPES stress varied
+from 10.713 to 18.694 across fits. The energy and stress scores above
+pool the native, rounded per-head RMSEs.
+
+**Reliance versus refitting.** The RMS of the component-wise change in
+predictions was 74.68 / 134.29 / 83.19 for P versus B0, compared with
+50.14 / 99.03 / 52.71 for the seed-42 B0 repeat versus B0-42. That
+repeat alone shifted rare RMSE by −6.05, close to the pooled architecture
+shift. Separately, setting just the four deployed EMA gains to zero in
+byte-checked temporary V42 copies worsened RMSE by +167.30 / +289.70 /
++266.97 (prediction change RMS 313.00 / 529.44 / 389.94). This measures
+how strongly the fitted model relies on the interaction, **not** what
+retraining without it costs. Nothing here qualifies a model for MD.
+
+**Limits of the panel.** No UID, parent or shard/key in long120 matched the
+2,019,167 available TRAIN entries after bp100 drops. Each of the 3,584
+DEV frames has its own reduced formula. No OMat24 formulas overlapped
+TRAIN, but 281/512 MatPES formulas did. The low mask includes 216 frames
+from upstream TRAIN; excluding those frames is not the same as excluding
+seen chemistry. The established 3,008-frame retained panel has further
+historical exclusions and upstream-validation-only labels; 127 of its
+142 low formulas still occur in the available pool. Both are previously
+used development panels. UID/parent exclusion is not prototype or geometry
+novelty. The 1,024 logging-validation frames share no UID or parent with
+long120 but share 17 formulas.
+
+The available pool had zero matches to the 2,100 locked records by UID,
+parent, reduced formula or raw geometry digest. The thermal reserve shared
+125 formulas but no UID, parent or raw geometry digest. Only exclusion
+metadata was used. Long120 had no UID, parent or formula overlap with
+either; geometry digests were not available there. No upstream test or
+independent lock labels were scored.
+
+Within the same predictions, the 3,008 retained frames gave general
+−2.86 [−3.77, −1.94], rare −6.80 [−11.13, −2.68] and validation low
+−4.36 [−7.78, −0.88]. Splitting **full low** instead by formula presence
+in the TRAIN pool gave −4.55 [−11.90, +1.12] for seen formulas (281/281
+frames with low sites; 4,590 sites) and −7.44 [−13.72, −1.06] for unseen
+(229/231 frames; 5,161 sites). These subsets have different chemistry
+and force distributions, so their difference is not a causal effect.
+
+**Replay.** Use the exact E24 training root, native sm86 binaries and the
+hash-pinned `loup-f3r-mature/slice1/split.json` under `$C`. Use a fresh
+`$OUT` under the shared home. After workstation clearance, run `predict`
+under the guard only for completed fits; the two loops need not hold a GPU
+between calls. Native `loup_f_forces` uses EMA, adds the analytic core once
+and preserves label order. `loup_f_train --load-ckpt` in EVAL-ONLY mode
+reports per-head E/F/S on the same long120 frames, **not** training-log
+validation. Its energy/atom and tensile stress residuals use the stored
+head offsets, core and six-component order xx, yy, zz, xy, xz, yz. The
+force CSV and all-site per-head F must agree to logging precision.
+
+```sh
+D=tools/loup_f3r_data/development.py
+R="$C/loup-f3r-e24"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+"$PY" -B "$D" audit "$R" "$OUT" || exit
+for run in B0-repeat-42 B0-42 P-42 B0-43 P-43 B0-44 P-44; do
+  python3 "$GPU_GUARD" "$PY" -B "$D" predict "$R" "$OUT" --runs "$run" || exit
+done
+for run in P-42 P-43 P-44; do
+  python3 "$GPU_GUARD" "$PY" -B "$D" predict "$R" "$OUT" --runs "$run" --budget-only || exit
+done
+"$PY" -B "$D" score "$R" "$OUT" && "$PY" -B "$D" verify "$R" "$OUT"
+```
