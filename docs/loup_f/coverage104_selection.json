@@ -1,0 +1,47 @@
+{
+  "cover": {
+    "atoms": 811708,
+    "endpoints": 698,
+    "families": 2962,
+    "formulas": 16078,
+    "frames": 65536,
+    "high": 2061,
+    "index_sha256": "6a10914edf7ad7008af6b6203bc5a2b6d607f10c6c8ec91c6b797aab09a1388d",
+    "large": 0,
+    "parents": 16384,
+    "rare_pairs": 135,
+    "repeated_pairs": 28,
+    "xyz_sha256": "88018a60870952d8ae118bd6660cd67a90fbfa4a77c10dddf8d57319f3a1e9a0"
+  },
+  "pool_sha256": "412e8888a56e09cc0120b032531416c4a4bbd04a52c3c52ad25cb88bd4e82148",
+  "random": {
+    "atoms": 811708,
+    "endpoints": 203,
+    "families": 2962,
+    "formulas": 16078,
+    "frames": 65536,
+    "high": 627,
+    "index_sha256": "ac9d5617611455f1776d8eccf377b7d48bc5d278cbbf3c9a803eb5f9cf4ae659",
+    "large": 0,
+    "parents": 16384,
+    "rare_pairs": 53,
+    "repeated_pairs": 5,
+    "xyz_sha256": "5361ab429311228099dc8159784969d88b7835555eb0a5ec167dac4bc6727aab"
+  },
+  "reserve_sha256": "9f6c3f19e6ab170d9a8168f4eaee1692cd409d3ae4ed66695b9cd96756bea3c1",
+  "stratified": {
+    "atoms": 811708,
+    "endpoints": 212,
+    "families": 2962,
+    "formulas": 16078,
+    "frames": 65536,
+    "high": 651,
+    "index_sha256": "fb3695debc95d45c44b03e5163e1fd71e4ae9249e2973f08e59ad27c6f4881b2",
+    "large": 0,
+    "parents": 16384,
+    "rare_pairs": 59,
+    "repeated_pairs": 6,
+    "xyz_sha256": "12cbda0691f3900fe154b218a9c9e6f035627970f55d7fd05d8468057d273182"
+  },
+  "union": 135919
+}

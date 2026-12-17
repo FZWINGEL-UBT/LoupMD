@@ -37,6 +37,12 @@ HOT = {
     'aimd-from-PBE-3000-npt': '0ff1efae1f7db388543a4704d8302ceeef083553437be585ba1285dabd6c4295',
     'aimd-from-PBE-3000-nvt': '4d91a0845b37a8a520ff09d129a0835e0d90cc2e0ead3cf9a9066cb273335ee6',
 }
+EXPANDED = {
+    'rattled-relax': '08b09e533136a93fda9f6248b6d54ecaa7f6d0df9bde88277a7820daa8f10aa1',
+    'aimd-from-PBE-1000-nvt': '346aa9ac00e82158d5fe4cb14df3a2f31e42fe84ade4aee7bc05ac6937e97c33',
+    'aimd-from-PBE-1000-npt': '3b80f3396a64bb601f0f76f6249a8b51c777f429f2094a8cbc0ae82386bbc8b5',
+}
+HOT_POOL = 'cb2002cc01b46ed7580be452250edfb769db36a421faafd35fad8484c7773df8'
 INITIAL_POOL = '6d15241308bf868038efa89d96284742d3d5553533fb07deb192be3c8184e650'
 RESERVE_INDEX = '9f6c3f19e6ab170d9a8168f4eaee1692cd409d3ae4ed66695b9cd96756bea3c1'
 FRESH = '770727090a729a94101083931a22c539f5d26bceca20740b9ce248ec90d592f6'
@@ -160,35 +166,39 @@ def build(raw, out, workers, manifests):
     if not counts['eligible']:
         raise ValueError('empty train-only pool')
     summary = {'archives': manifests, 'by_source': report, 'totals': counts, 'pool_sha256': growth.census.sha(ledger)}
-    if manifests is HOT:
+    if manifests is not MANIFESTS:
         summary.update(previous_pool=INITIAL_POOL, withheld_formulas=RESERVE_INDEX, max_sites=max_sites)
+    if manifests is EXPANDED:
+        summary['previous_hot_pool'] = HOT_POOL
     (out/'audit.json').write_text(json.dumps(summary, indent=2, sort_keys=True)+'\n')
 
 
-def collect(old, work, root, fresh, raw, workers, hot):
+def collect(old, work, root, fresh, raw, workers, manifests, prior):
     global max_sites
-    max_sites = 120 if hot else 64
+    max_sites = 120 if manifests is HOT else 64
     # The contact library must be unmapped before cleaning its directory:
     # NFS may retain an open inode as .nfs* until the loading process exits.
     diverse.init_contacts(old, work)
     freeze(root, fresh, workers)
-    if hot:
-        # The longer compressed prefixes overlap the original LMDBs. Exclude
-        # whole parents (including unqueried siblings), not just selected IDs.
-        pool, reserve = hot
-        require_hash(pool, INITIAL_POOL)
+    if prior:
+        # Longer prefixes overlap the original LMDBs. Reject entire parents
+        # across all prior pools, including unqueried siblings in other sources.
+        *pools, reserve = prior
         require_hash(reserve, RESERVE_INDEX)
-        with pool.open() as f:
-            for r in csv.DictReader(f):
-                parents.add(r['parent'])
-                previous.add(r['reduced_formula'])
-                veto.add(bytes.fromhex(r['raw_mic_sha256']))
         with reserve.open() as f:
             held.update(r['reduced_formula'] for r in csv.DictReader(f))
+        pins = [INITIAL_POOL, HOT_POOL] if manifests is EXPANDED else [INITIAL_POOL]
+        for pool, pin in zip(pools, pins, strict=True):
+            require_hash(pool, pin)
+            with pool.open() as f:
+                for r in csv.DictReader(f):
+                    parents.add(r['parent'])
+                    previous.add(r['reduced_formula'])
+                    veto.add(bytes.fromhex(r['raw_mic_sha256']))
     print('Protected', len(parents), 'parents', len(held), 'formulas', len(stems), 'stems', len(tags), 'tags', flush=True)
     release = work/'release'
     release.mkdir()
-    build(raw, release, workers, HOT if hot else MANIFESTS)
+    build(raw, release, workers, manifests)
 
 
 def main():
@@ -196,11 +206,15 @@ def main():
     for name in ('cache_root', 'prefixes', 'committee_pool', 'output'):
         cli.add_argument(name, type=Path)
     cli.add_argument('--workers', type=int, default=6)
-    cli.add_argument('--hot', type=Path, nargs=2, metavar=('PRIOR_POOL_CSV', 'RESERVE_CSV'),
-                     help='3000 K only, 1536 MiB prefixes, up to 120 sites; exclude prior parents and reserve formulas')
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument('--hot', type=Path, nargs=2, metavar=('PRIOR_POOL_CSV', 'RESERVE_CSV'),
+                      help='3000 K only, 1536 MiB prefixes, up to 120 sites; exclude prior parents and reserve formulas')
+    mode.add_argument('--expand', type=Path, nargs=3, metavar=('PRIOR_POOL_CSV', 'HOT_POOL_CSV', 'RESERVE_CSV'),
+                      help='rattled relaxation and 1000 K, 3072 MiB prefixes, up to 64 sites; exclude both pools and reserve formulas')
     args = cli.parse_args()
     root, raw, fresh, out = (p.resolve() for p in (args.cache_root, args.prefixes, args.committee_pool, args.output))
-    hot = [p.resolve() for p in args.hot] if args.hot else None
+    manifests = EXPANDED if args.expand else HOT if args.hot else MANIFESTS
+    prior = [p.resolve() for p in (args.expand or args.hot or ())]
     if not __debug__ or out.exists() or out.is_relative_to(RECIPE.parents[2]) or args.workers < 1:
         cli.error('enable assertions, use positive workers and choose a new output outside the repository')
     os.environ.update(LOUPF_DATA_ROOT=str(root), LOUPF_TRAIN_LMDB=str(root/'loup-f-balance/data/raw'))
@@ -217,7 +231,7 @@ def main():
     diverse.scan, diverse.np = targeted_scan, np
     with TemporaryDirectory(dir=out.parent) as tmp:
         work = Path(tmp)
-        child = get_context('fork').Process(target=collect, args=(old, work, root, fresh, raw, args.workers, hot))
+        child = get_context('fork').Process(target=collect, args=(old, work, root, fresh, raw, args.workers, manifests, prior))
         child.start()
         child.join()
         if child.exitcode != 0:

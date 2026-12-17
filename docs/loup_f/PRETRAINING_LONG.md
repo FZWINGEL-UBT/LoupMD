@@ -1065,6 +1065,53 @@ split between acquisition and reserve.
   11/10/19 repeated pair types. Selection uses DFT labels already paid
   for. More contacts are not evidence of lower error.
 
+#### More trajectories versus more parents
+
+**680,211 eligible frames are only 18,929 parents.** Take 3,072 MiB
+from each OMat24 241018 TRAIN archive below. Exclude the reserved
+members, the same history and locked prototypes as before, both prior
+thermal pools by parent and periodic fingerprint, plus reserve formulas.
+[Audit](growth103_audit.json): 220 complete new-or-overlapping archive
+members, 7,000,174 numeric keys. The accepted frames cover 19,788
+trajectories, 18,528 reduced formulas and 3,186 parent-prototype stems.
+Those are counts within the pool, **not** counts of new prototypes.
+
+```sh
+for src in rattled-relax aimd-from-PBE-1000-nvt aimd-from-PBE-1000-npt; do
+  python thermal_shards.py "$RAW" --source "$src" --prefix-mib 3072
+done
+python thermal_pool.py "$CACHE" "$RAW" "$COMMITTEE" "$INDEX" --workers 8 --expand "$INITIAL/pool.csv" "$HOT/pool.csv" "$RESERVE/pool.csv"
+python thermal_hot.py "$CACHE" "$RAW" "$INDEX/pool.csv" "$RESERVE/pool.csv" "$OUT" --expand
+```
+
+Use the original `thermal_pool.py` inputs, `COMMITTEE` = the pinned
+fresh committee CSV. Choose one trajectory with ≥4 steps by hash per
+parent, then 16,384 parents by hash. Keep the same slot order, parent,
+trajectory, species and size across all three [draws](coverage104_selection.json):
+65,536 frames, 811,708 atoms and 16,078 formulas each. Random draws
+four different steps; stratified draws one per time quartile; cover
+starts at the step closest to the mean force vector, then repeatedly
+takes the step farthest from its nearest selection in the same trajectory
+([Gonzalez](https://doi.org/10.1016/0304-3975(85)90224-5)). Use the
+upstream order of the atoms and Cartesian axes, not a match across
+structures. This is **curation with known DFT forces**, not a prospective
+method for saving DFT calls.
+
+| Draw | Frames ≥5 eV/Å | Rare endpoints | Pair types | Types on ≥2 parents |
+|---|---:|---:|---:|---:|
+| Random | 627 | 203 | 53 | 5 |
+| Time quartiles | 651 | 212 | 59 | 6 |
+| Force coverage | 2,061 | 698 | 135 | 28 |
+
+The draws share 8,315 frames, union 135,919. Use only one per fit.
+Set `DRAW` to `random`, `stratified` or `cover`. Append `--train-head omat24=$OUT/$DRAW.xyz`
+after the protected blocks, change `--protect-tail omat24=294861`;
+keep low MatPES replay at 65,536 and total draws at 1,048,576.
+This gives 2,084,703 available frames and 372,897 unprotected draws.
+Compare against unchanged sampling too: new labels displace some
+presentations of the old pool. More rare endpoints need not improve
+rare forces or preserve equilibrium accuracy.
+
 #### More hot DFT states versus more aggressive targeting
 
 **Keep the expanded thermal pool. Do not privilege the hardest snapshot.**

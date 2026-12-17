@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
 
 from lock_diverse import BASE, MEMBERS, PROBES
+from prepare_million import require_hash
 
 # Pinned against independent/fresh/*.hdr; multipart ETags are validators,
 # not cryptographic hashes. Record per-member SHA-256 separately.
@@ -45,9 +46,7 @@ def verify(folder, source, manifest):
         path = folder/name
         if path.stat().st_size != info['bytes']:
             raise ValueError(f'wrong member length: {name}')
-        with path.open('rb') as f:
-            if hashlib.file_digest(f, 'sha256').hexdigest() != info['sha256']:
-                raise ValueError(f'changed member: {name}')
+        require_hash(path, info['sha256'])
 
 
 def acquire(source, dest, cap):

@@ -1,0 +1,63 @@
+{
+  "archives": {
+    "aimd-from-PBE-1000-npt": "3b80f3396a64bb601f0f76f6249a8b51c777f429f2094a8cbc0ae82386bbc8b5",
+    "aimd-from-PBE-1000-nvt": "346aa9ac00e82158d5fe4cb14df3a2f31e42fe84ade4aee7bc05ac6937e97c33",
+    "rattled-relax": "08b09e533136a93fda9f6248b6d54ecaa7f6d0df9bde88277a7820daa8f10aa1"
+  },
+  "by_source": {
+    "aimd-from-PBE-1000-npt": {
+      "cell": 240,
+      "digit_keys": 2289816,
+      "eligible": 261685,
+      "held_formula": 149151,
+      "held_prototype": 533044,
+      "labels": 38,
+      "min_distance_or_duplicate": 275,
+      "other_task": 38,
+      "prior_parent": 1150384,
+      "size_or_vocabulary": 194961
+    },
+    "aimd-from-PBE-1000-nvt": {
+      "digit_keys": 2307821,
+      "eligible": 235093,
+      "held_formula": 182432,
+      "held_prototype": 574268,
+      "labels": 5,
+      "min_distance_or_duplicate": 55,
+      "other_task": 28,
+      "prior_parent": 1161748,
+      "size_or_vocabulary": 154192
+    },
+    "rattled-relax": {
+      "cell": 69,
+      "digit_keys": 2402537,
+      "duplicate_append": 54,
+      "eligible": 183433,
+      "held_formula": 190197,
+      "held_prototype": 694206,
+      "labels": 554,
+      "min_distance_or_duplicate": 230,
+      "other_task": 2,
+      "prior_parent": 1183989,
+      "size_or_vocabulary": 149803
+    }
+  },
+  "max_sites": 64,
+  "pool_sha256": "412e8888a56e09cc0120b032531416c4a4bbd04a52c3c52ad25cb88bd4e82148",
+  "previous_hot_pool": "cb2002cc01b46ed7580be452250edfb769db36a421faafd35fad8484c7773df8",
+  "previous_pool": "6d15241308bf868038efa89d96284742d3d5553533fb07deb192be3c8184e650",
+  "totals": {
+    "cell": 309,
+    "digit_keys": 7000174,
+    "duplicate_append": 54,
+    "eligible": 680211,
+    "held_formula": 521780,
+    "held_prototype": 1801518,
+    "labels": 597,
+    "min_distance_or_duplicate": 560,
+    "other_task": 68,
+    "prior_parent": 3496121,
+    "size_or_vocabulary": 498956
+  },
+  "withheld_formulas": "9f6c3f19e6ab170d9a8168f4eaee1692cd409d3ae4ed66695b9cd96756bea3c1"
+}
