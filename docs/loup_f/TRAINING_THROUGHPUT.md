@@ -139,6 +139,16 @@ in the two build orders. With a 5.5 Å tail: 729 → 338 ms and 738 → 338 ms.
 The ordered neighbor lists, ZBL energies/forces/virials and all 162 atomic
 offsets matched bitwise. This does **not** shorten a GPU training epoch.
 
+**Larger training pools, host setup.** On `leto`, C++17 `-O3`, warm files,
+`--data-threads 1,8,4,4,8,1` in one process. Mean read + prepare seconds
+per call for the two 1/8-thread observations, respectively: 8,253 MatPES
+structures 0.254 → 0.064, 8,526 OMat24 structures 0.234 → 0.048. Both
+CSR lists, ZBL energies/forces/virials, labels, frame order and vocabularies
+matched the previous serial loader exactly. On a separate Ada workstation
+the 2,019,167-frame random expansion took 7.14 s to read/assign and
+8.17 s to prepare with eight threads. These times exclude standardization,
+device upload and training. They are **not** per-epoch speedups.
+
 Separate K5 schedule screen **before** the CPU change: `8fbc518`, one
 fresh seed-42 fit per row on the [128k splits](PRETRAINING_128K.md),
 same initial and final LR, 12,288 updates. Times are train-only / whole

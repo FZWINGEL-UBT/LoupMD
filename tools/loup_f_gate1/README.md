@@ -22,6 +22,13 @@ setup or EMA validation. On RTX 4000 Ada, 4,096-frame direct V4 training was
 [training throughput and numerical checks](../../docs/loup_f/TRAINING_THROUGHPUT.md)
 for workload, whole-call measurements and FP32 run-to-run variation.
 
+`--data-threads N` (1–64, default 1) uses at most N host threads for
+ExtXYZ decoding and neighbor/ZBL preparation, including validation and
+checkpoint evaluation. Select a count within the CPU allocation. Frame
+order, vocabulary construction, reference energies and optimizer order
+stay serial. `--timing` reports `[Data]` read/setup and preparation
+separately from training. No additional GPU processes are started.
+
 ## Modes (`loup_f_train[_f64]`; `--help` prints the same summary)
 
 | Mode | Invocation | Behaviour |

@@ -77,6 +77,37 @@ Si 1.134 → 1.664, STO 1.044 → 1.116, SiO₂ 0.960 → 0.944. Neither recover
 the STO soft modes; each predicts spurious instabilities in SiO₂. Keep
 the lower rank as a reference, not a wider model by default.
 
+[Matched whole steps](ranklong_ada.csv), MatPES head, RTX 4000 Ada,
+same mirrored protocol as the 12-epoch clocks. Means over eight windows,
+including graph launches, integration, virials and neighbor maintenance.
+Memory is device-wide sampled use including context, not peak allocation.
+
+| STO atoms | Steps | Rank two ns/atom-step | Rank eight ns/atom-step | Max bytes, two | Max bytes, eight |
+|---:|---:|---:|---:|---:|---:|
+| 1,080 | 25,000 | 220.03 | 219.59 | 187760640 | 191954944 |
+| 5,000 | 10,000 | 141.36 | 141.09 | 212926464 | 217120768 |
+| 20,480 | 2,000 | 129.89 | 129.54 | 307298304 | 309395456 |
+
+Only the 5,000-atom test is the specified 10 ps gate. All 16 windows
+pass, worst peak 0.006024 meV/atom. No meaningful rank speed gain.
+
+[Six-velocity controls](ranklong_dynamics.csv), each final model, 1 fs,
+10 ps: SY4 passes 12/12 on STO-40 but **0/12** on Si₁₂O₄ (worst
+0.09140). MA4 and 4MN both pass 12/12 on Si₁₂O₄ (0.01479 and 0.00977).
+These use four and five fresh evaluations per step, not the clocks above.
+
+[Thermal development probes](ranklong_thermal.csv): MatPES head,
+`--mode heat --steps 10000 --every 100 --temp 300 --damp-fs 100`
+with `--end-temp 300` or `5000`, seeds 42–44. All 48 completed.
+At a fixed 300 K target, STO-40 and Ho₂Si₃Pd (`mp-1212362`) stay near
+their starting configurations (median final MSD <0.07 Å² per model).
+The ten-atom N cell instead reaches **4,076 / 3,089 K** at sampled
+points, with potential drops up to 1.575 / 1.417 eV/atom and closest
+N–N distances 0.965 / 1.011 Å. Si₁₂O₄ also rearranges at 300 K
+(median final MSD 3.08 / 2.21 Å²). These starts have nonzero DFT forces.
+Neither a physical reconstruction nor model collapse can be established
+from displacement alone. The 5,000 K ramps are not melting temperatures.
+
 #### Large standardized features: smooth compression
 
 Rank eight, same seed-42 12-epoch draws on Ada. V18

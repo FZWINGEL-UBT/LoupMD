@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <iterator>
 #include <map>
 #include <string>
@@ -234,18 +235,35 @@ inline std::vector<double> parse_nums(const std::string& s) {
     return v;
 }
 
-inline std::vector<std::string> split_ws(const std::string& s) {
-    std::vector<std::string> out;
-    size_t i = 0, n = s.size();
-    while (i < n) {
-        while (i < n && (s[i] == ' ' || s[i] == '\t')) ++i;
-        if (i >= n) break;
-        size_t j = i;
-        while (j < n && s[j] != ' ' && s[j] != '\t') ++j;
-        out.emplace_back(s, i, j - i);
-        i = j;
+// Only the atom rows are tokenized in place. Each frame owns disjoint rows
+// in the file buffer, which stays alive until every worker has joined.
+inline void split_atom_row(char* s, std::vector<const char*>& fields) {
+    fields.clear();
+    while (*s) {
+        s += std::strspn(s, " \t");
+        if (!*s) break;
+        fields.push_back(s);
+        s += std::strcspn(s, " \t");
+        if (*s) *s++ = '\0';
     }
-    return out;
+}
+
+// One caller thread plus bounded workers. Keep vocabulary construction,
+// sampling and reductions serial and report failures in file order.
+template<class Work>
+inline std::string frame_ranges(size_t count, int threads, Work work) {
+    if (threads <= 1 || count <= 1024) return work(0, count);
+    const size_t n = std::min<size_t>(threads, (count + 1023) / 1024);
+    std::vector<std::future<std::string>> jobs;
+    jobs.reserve(n - 1);
+    for (size_t t = 1; t < n; ++t)
+        jobs.emplace_back(std::async(std::launch::async, work, count*t/n, count*(t+1)/n));
+    auto error = work(0, count/n);
+    for (auto& job : jobs) {
+        auto part = job.get();
+        if (error.empty()) error = std::move(part);
+    }
+    return error;
 }
 
 // Parse Properties=species:S:1:pos:R:3:forces:R:3...
@@ -279,13 +297,17 @@ inline bool parse_strict_int(const std::string& s, int& out) {
     return true;
 }
 
-inline bool parse_strict_double(const std::string& s, double& out) {
-    if (s.empty()) return false;
+inline bool parse_finite_field(const char* s, double& out) {
+    if (!*s) return false;
     char* end = nullptr;
-    double v = std::strtod(s.c_str(), &end);
+    double v = std::strtod(s, &end);
     if (!end || *end != '\0' || !std::isfinite(v)) return false;
     out = v;
     return true;
+}
+
+inline bool parse_strict_double(const std::string& s, double& out) {
+    return parse_finite_field(s.c_str(), out);
 }
 
 inline bool load_extxyz_checked(
@@ -293,7 +315,7 @@ inline bool load_extxyz_checked(
     const std::string& default_head = "default",
     const std::string& default_source = "teacher",
     double head_w = 1.0,
-    std::string* err_out = nullptr)
+    std::string* err_out = nullptr, int threads = 1)
 {
     auto fail = [&](const std::string& msg) -> bool {
         if (err_out) *err_out = msg;
@@ -315,30 +337,39 @@ inline bool load_extxyz_checked(
     }
     std::fclose(fp);
 
-    std::vector<std::string> lines;
+    std::vector<char*> lines;
     size_t p = 0;
     while (p < buf.size()) {
         size_t e = buf.find('\n', p);
         if (e == std::string::npos) e = buf.size();
-        size_t l = e;
-        if (l > p && buf[l - 1] == '\r') --l;
-        lines.emplace_back(buf, p, l - p);
+        else buf[e] = '\0';
+        if (e > p && buf[e - 1] == '\r') buf[e - 1] = '\0';
+        lines.push_back(buf.data() + p);
         p = e + 1;
     }
 
-    size_t li = 0;
-    while (li < lines.size()) {
-        if (lines[li].find_first_not_of(" \t") == std::string::npos) { ++li; continue; }
-        auto ntok = split_ws(lines[li]);
+    struct Start { size_t line; int count; };
+    std::vector<Start> starts;
+    std::vector<const char*> count_fields;
+    for (size_t li = 0; li < lines.size();) {
+        split_atom_row(lines[li], count_fields);
+        if (count_fields.empty()) { ++li; continue; }
         int n = 0;
-        if (ntok.size() != 1 || !parse_strict_int(ntok[0], n) || n <= 0)
+        if (count_fields.size() != 1 || !parse_strict_int(count_fields[0], n) || n <= 0)
             return fail("extxyz: invalid atom count at line " + std::to_string(li + 1) + " in " + path);
-        // Header is li+1, atoms are li+2 .. li+1+n -> need li + 2 + n <= lines.size()!
-        if (li + 2 + (size_t)n > lines.size())
+        if (li + 2 + size_t(n) > lines.size())
             return fail("extxyz: truncated frame at line " + std::to_string(li + 1) + " in " + path);
-
-        const std::string& hdr = lines[li + 1];
-        Frame f;
+        starts.push_back({li, n});
+        li += 2 + size_t(n);
+    }
+    if (starts.empty()) return fail("extxyz: empty file (0 frames) " + path);
+    frames_out.resize(starts.size());
+    auto parse = [&](size_t index, std::vector<const char*>& tk, std::string& error) {
+        auto fail = [&](std::string message) { error = std::move(message); return false; };
+        const size_t li = starts[index].line;
+        const int n = starts[index].count;
+        const std::string hdr = lines[li + 1];
+        Frame& f = frames_out[index];
         f.n = n;
         f.head_name = default_head;
         f.source_tag = default_source;
@@ -423,30 +454,39 @@ inline bool load_extxyz_checked(
         if (col_F >= 0) { f.F.resize(3 * n); f.has_F = true; }
 
         for (int i = 0; i < n; ++i) {
-            auto tk = split_ws(lines[li + 2 + i]);
+            split_atom_row(lines[li + 2 + i], tk);
             if ((int)tk.size() < req_cols)
                 return fail("extxyz: short atom row at line " + std::to_string(li + 3 + i) + " in " + path);
             int z = symbol_to_z(tk[col_sp]);
             if (z < 0) {
                 if (!parse_strict_int(tk[col_sp], z) || z < 1 || z > MAX_Z)
-                    return fail("extxyz: unknown species '" + tk[col_sp] + "' at line " + std::to_string(li + 3 + i));
+                    return fail("extxyz: unknown species '" + std::string(tk[col_sp]) + "' at line " + std::to_string(li + 3 + i));
             }
             f.Z[i] = z;
             for (int d = 0; d < 3; ++d) {
-                if (!parse_strict_double(tk[col_pos + d], f.pos[3*i + d]))
+                if (!parse_finite_field(tk[col_pos + d], f.pos[3*i + d]))
                     return fail("extxyz: invalid pos at line " + std::to_string(li + 3 + i));
             }
             if (col_F >= 0) {
                 for (int d = 0; d < 3; ++d) {
-                    if (!parse_strict_double(tk[col_F + d], f.F[3*i + d]))
+                    if (!parse_finite_field(tk[col_F + d], f.F[3*i + d]))
                         return fail("extxyz: invalid force at line " + std::to_string(li + 3 + i));
                 }
             }
         }
-        frames_out.push_back(std::move(f));
-        li += 2 + (size_t)n;
+        return true;
+    };
+    auto error = frame_ranges(starts.size(), threads, [&](size_t begin, size_t end) {
+        std::vector<const char*> fields;
+        std::string reason;
+        for (size_t i = begin; i < end; ++i)
+            if (!parse(i, fields, reason)) break;
+        return reason;
+    });
+    if (!error.empty()) {
+        frames_out.clear();
+        return fail(error);
     }
-    if (frames_out.empty()) return fail("extxyz: empty file (0 frames) " + path);
     return true;
 }
 
@@ -878,9 +918,9 @@ inline std::vector<Frame> make_synthetic_multihead_frames(
 
 inline bool read_extxyz_checked(
     const std::string& path, Vocab& vocab, const std::string& head_name, double weight,
-    bool add_to_vocab, std::vector<Frame>& out_frames, std::string* err_out = nullptr)
+    bool add_to_vocab, std::vector<Frame>& out_frames, std::string* err_out = nullptr, int threads = 1)
 {
-    if (!load_extxyz_checked(path, out_frames, head_name, "teacher", weight, err_out))
+    if (!load_extxyz_checked(path, out_frames, head_name, "teacher", weight, err_out, threads))
         return false;
     for (auto& f : out_frames) {
         if (add_to_vocab) {

@@ -1106,6 +1106,7 @@ struct TrainOpts {
     int replay = 0, protect = 0;
     int batch_size = 4;
     int eval_every = 0; // 0 -> auto (~5 prints)
+    int data_threads = 1;
     bool skip_train_eval = false;
     double lr = 1e-2;
     double lr_final = 1e-4;
@@ -1156,6 +1157,7 @@ static void print_usage(FILE* out) {
         "  --save-best   PATH                Save best-valid-EMA checkpoint whenever valid F improves (needs --valid-head)\n"
         "  --check-gate0a-parity             Gate0A FP16-LUT parity check (p_dim=14, sw prod/arith only; failure is fatal)\n"
         "  --timing                          Opt-in wall-time prints (off by default)\n"
+        "  --data-threads N                  CPU threads for parsing and neighbor/ZBL setup (default 1)\n"
         "Architecture/geometry (rejected with --load-ckpt; --scale also rejected with --init-trunk):\n"
         "  --s1-kind 0|1|2  --s1-regime 0|1|2  --p-dim 0|8|14|16  --sw-mode 0|1|2  --coll 0|1\n"
         "  --tail-k 0..8  --tail-rc R  --basis-r2 0|1  --warp1 X  --warp2 X\n"
@@ -1245,6 +1247,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--smoke") { if (!mark("smoke")) return false; opt.smoke = true; }
         else if (a == "--selftest") { if (!mark("selftest")) return false; opt.selftest = true; }
         else if (a == "--timing") { if (!mark("timing")) return false; opt.timing = true; }
+        else if (a == "--data-threads") { if (!mark("data-threads") || !take_int(opt.data_threads)) return false; }
         else if (a == "--check-gate0a-parity") { if (!mark("check-gate0a-parity")) return false; opt.check_gate0a = true; }
         else if (a == "--train-head" || a == "--valid-head" || a == "--test-head") {
             opt.explicit_flags.insert(a.substr(2));
@@ -1463,6 +1466,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (opt.epochs == 0 && opt.load_ckpt.empty())
         return fail("--epochs 0 is only valid for --load-ckpt evaluation (fresh training needs --epochs >= 1; --smoke defaults epochs)");
     if (opt.batch_size < 1) return fail("--batch must be >= 1");
+    if (opt.data_threads < 1 || opt.data_threads > 64) return fail("--data-threads must be in [1,64]");
     if (opt.eval_every < 0) return fail("--eval-every must be >= 0");
     if (opt.skip_train_eval && opt.valid_heads.empty()) return fail("--skip-train-eval requires --valid-head");
     if (!(std::isfinite(opt.lr) && opt.lr > 0.0)) return fail("--lr must be finite and > 0");
@@ -2588,6 +2592,8 @@ int main(int argc, char** argv) {
     }
 
     // ---- Datasets ----
+    using DataClock = std::chrono::steady_clock;
+    const auto read_start = opt.timing ? DataClock::now() : DataClock::time_point{};
     std::vector<Frame> train_frames, valid_frames, test_frames;
     PairedDraw paired;
     auto read_list = [&](const std::vector<std::pair<std::string, std::string>>& specs, const char* split,
@@ -2596,7 +2602,7 @@ int main(int argc, char** argv) {
             double hw = opt.head_weights.count(kv.first) ? opt.head_weights[kv.first] : 1.0;
             std::vector<Frame> frs;
             std::string rerr;
-            if (!read_extxyz_checked(kv.second, vocab, kv.first, hw, add_to_vocab, frs, &rerr)) {
+            if (!read_extxyz_checked(kv.second, vocab, kv.first, hw, add_to_vocab, frs, &rerr, opt.data_threads)) {
                 std::fprintf(stderr, "error: %s dataset '%s' (head '%s'): %s\n", split, kv.second.c_str(), kv.first.c_str(), rerr.c_str());
                 return false;
             }
@@ -2646,15 +2652,22 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,"error: %s\n",err.c_str()); return 1;
     }
 
+    const auto prep_start = opt.timing ? DataClock::now() : DataClock::time_point{};
     const ZblTable core(geom.zbl_on,vocab);
     auto prep_list = [&](std::vector<Frame>& fl) {
-        for (auto& f : fl) {
-            prepare_frame(f,geom.rc1,geom.rc2,geom.tail_k ? geom.rc_tail : 0.,geom.p_dim>0,core);
-        }
+        frame_ranges(fl.size(), opt.data_threads, [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i)
+                prepare_frame(fl[i],geom.rc1,geom.rc2,geom.tail_k ? geom.rc_tail : 0.,geom.p_dim>0,core);
+            return std::string{};
+        });
     };
     prep_list(train_frames);
     prep_list(valid_frames);
     prep_list(test_frames);
+    if (opt.timing)
+        std::printf("[Data] threads=%d read_s=%.6f prepare_s=%.6f\n", opt.data_threads,
+                    std::chrono::duration<double>(prep_start-read_start).count(),
+                    std::chrono::duration<double>(DataClock::now()-prep_start).count());
 
     // Label contract (null/unlabelled data rejected; valid/test always need forces)
     if (!train_frames.empty() &&
