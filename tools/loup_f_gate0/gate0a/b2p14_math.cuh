@@ -28,6 +28,7 @@ static constexpr int B2P_SW_PROD  = 1; // e_ij = w_i * w_j
 // complete pair energy. See docs/loup_f/ARCHITECTURE.md §4.2.
 constexpr int B2P_CHEM = 1, B2P_AXIAL = 2, B2P_BASE_PARAMS = 36;
 constexpr int B2P_JOINT = 4, B2P_JOINT_PARAMS = 8;
+constexpr int B2P_SCALAR = 8, B2P_SCALAR_PARAMS = 12;
 
 template<class Run>
 inline void dispatch_pair_context(int mode, Run run) {
@@ -37,6 +38,7 @@ inline void dispatch_pair_context(int mode, Run run) {
         case 2: return run(std::integral_constant<int,2>{});
         case 3: return run(std::integral_constant<int,3>{});
         case B2P_JOINT: return run(std::integral_constant<int,B2P_JOINT>{});
+        case B2P_SCALAR: return run(std::integral_constant<int,B2P_SCALAR>{});
     }
 }
 
@@ -148,6 +150,51 @@ __device__ __forceinline__ void bond_joint(
         direct[0]+=T(2)*inv*(c*(q[0]*x+q[2]*y+q[3]*w)-(T(.5)*q[1]+tr)*x);
         direct[1]+=T(2)*inv*(c*(q[2]*x-q[0]*y+q[4]*w)-(T(.5)*q[1]+tr)*y);
         direct[2]+=T(2)*inv*(c*(q[3]*x+q[4]*y)+(q[1]-tr)*w);
+    }
+}
+
+// V41. A scalar-only control motivated by docs/loup_f3r/SCREEN_MUTE.md.
+// Use *different* anchored projections for each role and symmetrize after
+// the nonlinear product, not before. Neither the quartic nor the signed
+// sextic leading term can be folded into S_k or the cubic V8 gate.
+template<bool Both, class T, class Real>
+__device__ __forceinline__ void scalar_joint(
+        int k, const T* xi, const T* xj, const Real* p, T& z, T seed,
+        T* bi, T* bj, Real* grad) {
+    // Indices (k,l,m) are cyclic. Anchoring u[k]=v[l]=1 removes the
+    // reciprocal scaling freedom between the two learned vectors.
+    const int l=k+1, m=k ? 0 : 2;
+    const T ui=xi[k]+p[2]*xi[l]+p[3]*xi[m], uj=xj[k]+p[2]*xj[l]+p[3]*xj[m];
+    const T vi=xi[l]+p[4]*xi[m]+p[5]*xi[k], vj=xj[l]+p[4]*xj[m]+p[5]*xj[k];
+    T da(0), db(0);
+    auto product = [&](T t) {
+        const T inv=T(1)/(T(1)+t*t), r=t*inv, w=r*r, h=p[0]+p[1]*t;
+        z+=T(.5)*w*h;
+        if constexpr (!std::is_same_v<T,Real>) {
+            da+=w;
+            db+=w*t;
+        }
+        // d(t/(1+t²))/dt = inv*(2*inv-1). Include 1/2 for reciprocity
+        // and 4 for the projection-product scale in the role pullback.
+        return T(2)*seed*(T(2)*h*r*inv*(T(2)*inv-T(1))+p[1]*w);
+    };
+    const T dij=product(T(4)*ui*vj), dji=product(T(4)*uj*vi);
+    const T dui=dij*vj, dvi=dji*uj, duj=dji*vi, dvj=dij*ui;
+    bi[k]+=dui+p[5]*dvi;
+    bi[l]+=p[2]*dui+dvi;
+    bi[m]+=p[3]*dui+p[4]*dvi;
+    if constexpr (Both) {
+        bj[k]+=duj+p[5]*dvj;
+        bj[l]+=p[2]*duj+dvj;
+        bj[m]+=p[3]*duj+p[4]*dvj;
+    }
+    if constexpr (!std::is_same_v<T,Real>) {
+        grad[0]=(T(.5)*seed*da).d;
+        grad[1]=(T(.5)*seed*db).d;
+        grad[2]=(dui*xi[l]+duj*xj[l]).d;
+        grad[3]=(dui*xi[m]+duj*xj[m]).d;
+        grad[4]=(dvi*xi[m]+dvj*xj[m]).d;
+        grad[5]=(dvi*xi[k]+dvj*xj[k]).d;
     }
 }
 

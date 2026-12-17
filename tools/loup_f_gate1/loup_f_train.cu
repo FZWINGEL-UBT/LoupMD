@@ -283,7 +283,7 @@ bool verify_gate0a_parity(LoupFModel<Real>& model, const Frame& fr, const Real* 
     loup_f::B2PParamsF32 g0_P{};
     std::vector<uint4> g0_lut;
     float2 axial;
-    float joint[loup_f::B2P_JOINT_PARAMS];
+    float joint[loup_f::B2P_SCALAR_PARAMS];
     model.export_stage2_to_gate0a(P_ptr, g0_P, g0_lut, axial, joint);
     const size_t lut_expected = (size_t)model.cfg.n_pairs * (size_t)loup_f::LUT_NI * 2;
     if (g0_lut.size() != lut_expected || !gate0a_lut_all_finite_h16(g0_lut)) {
@@ -293,8 +293,8 @@ bool verify_gate0a_parity(LoupFModel<Real>& model, const Frame& fr, const Real* 
         return false;
     }
     LFG1_CUDA_CHECK(cudaMemcpyToSymbol(loup_f::d_b2p_P, &g0_P, sizeof(g0_P)));
-    if (model.cfg.bond_joint)
-        LFG1_CUDA_CHECK(cudaMemcpyToSymbol(loup_f::d_b2p_joint,joint,sizeof(joint)));
+    if (model.cfg.joint_size())
+        LFG1_CUDA_CHECK(cudaMemcpyToSymbol(loup_f::d_b2p_joint,joint,model.cfg.joint_size()*sizeof(float)));
 
     // Pack B2P14Packet (32 B FP16 + byte-28 FP32 switch); FP16-rounded values must stay finite
     std::vector<loup_f::B2P14Packet> h_pkt(fr.n);
@@ -475,6 +475,7 @@ struct GradCheckCase {
     int spline_degree = 3;
     int matrix_depth = 0;
     int bond_joint = 0;
+    int scalar_joint = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -659,7 +660,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     if (c.p_dim) {
         compare("W_xq", o.W_xq, c.S * c.K2);
         compare("theta", o.theta_tm, c.n_tm);
-        if (c.bond_joint) compare("joint",c.joint_offset(),loup_f::B2P_JOINT_PARAMS);
+        if (c.joint_size()) compare("joint",c.joint_offset(),c.joint_size());
         if (c.pair_context & loup_f::B2P_AXIAL)
             compare("axial", o.theta_tm+loup_f::B2P_BASE_PARAMS, 2);
         compare("basis2", o.W_basis2, c.filters2() * G1_NB);
@@ -762,6 +763,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.spline_degree = tc.spline_degree;
     cfg.matrix_depth = tc.matrix_depth;
     cfg.bond_joint = tc.bond_joint;
+    cfg.scalar_joint = tc.scalar_joint;
     cfg.pair_context = tc.pair_context;
     cfg.message_pass = tc.message_pass;
     const ZblTable core(cfg.zbl_on,vocab);
@@ -1049,9 +1051,8 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
             groups.push_back({"b_sw", O.b_sw, C.S});
         }
         groups.push_back({"theta_tm", O.theta_tm, C.message_pass==8 ? 64 : C.n_tm});
-        if (C.bond_joint)
-            for (int j=0;j<loup_f::B2P_JOINT_PARAMS;++j)
-                groups.push_back({"joint",C.joint_offset()+j,1});
+        for (int j=0;j<C.joint_size();++j)
+            groups.push_back({"joint",C.joint_offset()+j,1});
         if (C.message_pass==8) groups.push_back({"attention", O.theta_tm+64,32});
         if (C.message_size()) groups.push_back({"message",C.message_offset(),C.message_size()});
         if (C.pair_context & loup_f::B2P_AXIAL)
@@ -1176,6 +1177,7 @@ static int run_all_gradchecks() {
         {"S1-D rotor adaptive",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 1},
         {"S1-D spline P14",           3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16},
         {"S1-D bond joint P14",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 1},
+        {"S1-D scalar joint P14",     3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 0, 1},
         {"S1-D spline adaptive",      3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16},
         {"S1-D copy gates P14",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1},
         {"S1-D copy gates adaptive",  3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1},
@@ -1360,6 +1362,7 @@ static void print_usage(FILE* out) {
         "  --rotate-channels 0|1            S1-D: scalar-conditioned radial rotations before contraction.\n"
         "  --matrix-depth 0|1|2             S1-D spline: alternating compact products before contraction.\n"
         "  --bond-joint 0|1                 V35 P14: gated rank-2 joint in the reciprocal pass.\n"
+        "  --scalar-joint 0|1               V35 P14: nonlinear scalar products instead of --bond-joint.\n"
         "  --spline-knots 0|16              S1-D/F pair support: cardinal spline in place of S1 Chebyshev coefficients.\n"
         "  --spline-degree 3|5              With --spline-knots 16: cubic (default) or quintic; same C2 envelope.\n"
         "  --packet-gates 0|1               With --spline-knots 16 gate each angular copy before P14 compression.\n"
@@ -1537,6 +1540,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--rotate-channels") { if (!mark("rotate-channels") || !take_int(opt.cfg.rotate_channels)) return false; }
         else if (a == "--matrix-depth") { if (!mark("matrix-depth") || !take_int(opt.cfg.matrix_depth)) return false; }
         else if (a == "--bond-joint") { if (!mark("bond-joint") || !take_int(opt.cfg.bond_joint)) return false; }
+        else if (a == "--scalar-joint") { if (!mark("scalar-joint") || !take_int(opt.cfg.scalar_joint)) return false; }
         else if (a == "--spline-knots") { if (!mark("spline-knots") || !take_int(opt.cfg.spline_knots)) return false; }
         else if (a == "--spline-degree") { if (!mark("spline-degree") || !take_int(opt.cfg.spline_degree)) return false; }
         else if (a == "--packet-gates") { if (!mark("packet-gates") || !take_int(opt.cfg.packet_gates)) return false; }
@@ -1691,8 +1695,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--packet-gates needs 0, or 1 with --spline-knots 16 and P14");
     if (c.spline_knots && !c.valid_spline())
         return fail("--spline-knots needs 0, or 16 with S1-D --shell-phase 4 and no channel rotations");
-    if (c.bond_joint && !c.valid_joint())
-        return fail("--bond-joint requires 0 or 1; 1 needs V35 cubic S1-D, --site-rank 16 --ordered 1 --p-dim 14 --sw-mode 2 without messages");
+    if ((c.bond_joint || c.scalar_joint) && !c.valid_joint())
+        return fail("--bond-joint and --scalar-joint take 0 or 1 and are mutually exclusive; 1 needs V35 cubic S1-D, --site-rank 16 --ordered 1 --p-dim 14 --sw-mode 2 without messages");
     if (c.matrix_depth && !c.valid_matrix())
         return fail("--matrix-depth needs 0, or 1 or 2 with S1-D splines and no packet gates");
     if (c.rotate_channels && !c.valid_rotation())
@@ -1787,7 +1791,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","shell-phase","site-rank","rotate-channels","spline-knots","spline-degree","packet-gates","matrix-depth","bond-joint","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","shell-phase","site-rank","rotate-channels","spline-knots","spline-degree","packet-gates","matrix-depth","bond-joint","scalar-joint","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -3028,6 +3032,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
         a.cfg.spline_degree != b.cfg.spline_degree ||
         a.cfg.matrix_depth != b.cfg.matrix_depth ||
         a.cfg.bond_joint != b.cfg.bond_joint ||
+        a.cfg.scalar_joint != b.cfg.scalar_joint ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -3331,6 +3336,7 @@ int main(int argc, char** argv) {
     if (model.cfg.rotate_channels)
         std::printf("[S1] Scalar-conditioned rotations: %d planes, %d weights\n",model.cfg.planes,model.cfg.S*model.cfg.rotor_size);
     std::printf("[S2] Bond joint=%d\n",model.cfg.bond_joint);
+    std::printf("[S2] Scalar joint=%d\n",model.cfg.scalar_joint);
     if (model.cfg.matrix_depth)
         std::printf("[S1] Compact matrix products: depth=%d rank=%d weights=%d\n",model.cfg.matrix_depth,
                     model.cfg.matrix_rank,model.cfg.S*model.cfg.matrix_depth*model.cfg.matrix_layer);
@@ -3703,7 +3709,7 @@ int main(int argc, char** argv) {
             if (model.cfg.chemical_mix==2)
                 upd_ok &= blk_diff(model.cfg.second_offset(0),model.cfg.S*4*G1_NB)>0;
             if (model.cfg.message_pass==8) upd_ok &= blk_diff(model.cfg.off.theta_tm+64,32)>0;
-            if (model.cfg.bond_joint) upd_ok &= blk_diff(model.cfg.joint_offset(),loup_f::B2P_JOINT_PARAMS)>0;
+            if (model.cfg.joint_size()) upd_ok &= blk_diff(model.cfg.joint_offset(),model.cfg.joint_size())>0;
             if (model.cfg.split_transport()) {
                 const int shift=model.cfg.transport_shift();
                 for (int off : {0,shift}) {

@@ -155,6 +155,32 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+`--scalar-joint 1` (experimental LOUPFV41) tests a **separate** V35
+alternative to `--bond-joint 1` below, with the same prerequisites.
+[Muting R6 joint paths](../../docs/loup_f3r/SCREEN_MUTE.md) suggested
+testing scalar products before pooling. That frozen-model evidence
+does not establish an accuracy benefit for a new fit. This test uses
+only the three normalized even scalars $s$ already in P14, not
+pseudoscalars, new packet channels or an extra neighbor pass.
+
+For each even radial channel $k=0,1$, use distinct receiver and sender
+projections and average the two **nonlinear** ordered terms:
+$$
+t_{ij}=4(u_k^\top s_i)(v_k^\top s_j),\qquad
+\phi_k(t)=\frac{a_k t^2+b_k t^3}{(1+t^2)^2},\qquad
+\Delta Z_k=\tfrac12[\phi_k(t_{ij})+\phi_k(t_{ji})].
+$$
+The factor four rescales products of normalized inputs. The bounded
+even and signed terms start at orders four and six in $s$, unlike
+P14's bilinear scalar form and V8's linear gate on that form.
+Let $l=(k+1)\bmod 3$, $m=(k+2)\bmod 3$. Fix $u_k[k]=v_k[l]=1$
+to remove the inverse scaling ambiguity. The two appended rows
+$(a_k,b_k,u_k[l],u_k[m],v_k[m],v_k[k])$ start at
+$(\pm0.24,0.16,0.5,-0.25,0.5,0.25)$, plus for the first row.
+An exact V35 trunk lift as below sets only $a_k,b_k$ to zero.
+Both switches default to zero. They cannot be combined, and neither
+joint checkpoint can be transferred into the other variant.
+
 `--bond-joint 1` (experimental LOUPFV40) augments the **existing** V35
 ordered cubic P14 pair energy. Use `--s1-kind 3 --s1-regime 1 --k2 6
 --chemical-mix 4 --ordered 1 --shell-phase 4 --spline-knots 16

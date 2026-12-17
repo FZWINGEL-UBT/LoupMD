@@ -26,7 +26,7 @@
 namespace loup_f {
 
 __constant__ B2PParamsF32 d_b2p_P;
-__constant__ float d_b2p_joint[B2P_JOINT_PARAMS];
+__constant__ float d_b2p_joint[B2P_SCALAR_PARAMS]; // shared by mutually exclusive V40/V41
 __constant__ float4 d_b2p_shifts[27];
 
 // Helper: unpack 32-byte B2P14Packet (bytes 0..27 = 14 halves, bytes 28..31 = FP32 w)
@@ -406,7 +406,7 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
     double* __restrict__ W_out, Geometry geometry = {}, float2 axial = {})
 {
     static_assert(!Context || P_DIM == 14);
-    constexpr bool explicit_energy = Context & (B2P_CHEM | B2P_JOINT);
+    constexpr bool explicit_energy = Context & (B2P_CHEM | B2P_JOINT | B2P_SCALAR);
     constexpr bool native = !std::is_same_v<Geometry, PackedB2P>;
     constexpr int APB = 256 / LPA; // 32 atoms/CTA (LPA=8) or 16 atoms/CTA (LPA=16)
     constexpr int NS  = P_DIM - 11;
@@ -586,6 +586,8 @@ __global__ void __launch_bounds__(256, 2) k_b2p_simt(
                     direct[d] += fk*gate*a*bond.dt(xi[v+d],xj[v+d],t[d]);
                 }
             }
+            if constexpr (Context == B2P_SCALAR)
+                scalar_joint<false,float,float>(k,xi,xj,d_b2p_joint+6*k,sk,efk,bi,nullptr,nullptr);
             if constexpr (Context & B2P_CHEM) bi[k] += 0.5f*e_ij*fk*sk;
             u[k] = gate*sk;
 

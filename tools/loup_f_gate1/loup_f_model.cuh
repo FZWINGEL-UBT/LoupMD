@@ -199,14 +199,21 @@ struct LoupFConfig {
     alignas(double) int spline_degree = 3; // V37: quintic interior, same C2 envelope
     alignas(double) int matrix_depth = 0; // V39: compact rank-0/1/2 products on raw moments
     alignas(double) int bond_joint = 0; // V40: rank-2 bond-frame joint within P14
+    alignas(double) int scalar_joint = 0; // V41: nonlinear 0+ x 0+ instead of V40
     bool valid_joint() const {
-        return bond_joint==1 && s1_kind==3 && p_dim==14 && sw_mode==SW_ARITH &&
+        return ((bond_joint==1 && !scalar_joint) || (scalar_joint==1 && !bond_joint)) &&
+               s1_kind==3 && p_dim==14 && sw_mode==SW_ARITH &&
                !message_pass && ordered==1 && site_rank==16 && !matrix_depth &&
                !packet_gates && spline_degree==3 && valid_spline();
     }
-    __host__ __device__ int pair_kernel() const { return bond_joint ? loup_f::B2P_JOINT : pair_context; }
-    // V40 appends its parameters *after* the unmodified V35 payload.
-    __host__ __device__ int joint_offset() const { return off.total-bond_joint*loup_f::B2P_JOINT_PARAMS; }
+    __host__ __device__ int pair_kernel() const {
+        return scalar_joint ? loup_f::B2P_SCALAR : bond_joint ? loup_f::B2P_JOINT : pair_context;
+    }
+    // Each joint variant appends its parameters after the unmodified V35 payload.
+    __host__ __device__ int joint_size() const {
+        return scalar_joint ? loup_f::B2P_SCALAR_PARAMS : bond_joint ? loup_f::B2P_JOINT_PARAMS : 0;
+    }
+    __host__ __device__ int joint_offset() const { return off.total-joint_size(); }
     static constexpr int matrix_rank=8, matrix_layer=18*matrix_rank;
     int matrix_offset(int sp) const { return off.W1-(S-sp)*matrix_depth*matrix_layer; }
     bool valid_matrix() const {
@@ -431,6 +438,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (scalar_joint) return "LOUPFV41";
         if (bond_joint) return "LOUPFV40";
         if (matrix_depth) return "LOUPFV39";
         if (s1_kind==5) return "LOUPFV38";
@@ -463,7 +471,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 40 ? sizeof(LoupFConfig) : version >= 39 ? offsetof(LoupFConfig,bond_joint) :
+        return version >= 41 ? sizeof(LoupFConfig) : version >= 40 ? offsetof(LoupFConfig,scalar_joint) :
+               version >= 39 ? offsetof(LoupFConfig,bond_joint) :
                version >= 37 ? offsetof(LoupFConfig,matrix_depth) :
                version >= 36 ? offsetof(LoupFConfig,spline_degree) :
                version >= 35 ? offsetof(LoupFConfig,packet_gates) :
@@ -595,7 +604,7 @@ struct LoupFConfig {
         if (tensor_rank) alloc(S*pooled_stride());
         if (chemical_mix) alloc(mix_weights());
         if (ordered) alloc(order_size());
-        if (bond_joint) alloc(loup_f::B2P_JOINT_PARAMS);
+        if (joint_size()) alloc(joint_size());
         off.total = cur;
 
         for (int k = 0; k < G1_MAX_IN1; ++k) { mu1[k] = 0.0; istd1[k] = 1.0; }
@@ -799,7 +808,7 @@ __device__ unsigned d_gradcheck_edge_paths;
 // edges, keeping one column per lane, then issue one atomic per column.
 // Never shuffle across a cutoff hole or the partial warp at the batch end.
 template <typename Real, int N>
-__device__ __forceinline__ void add_shared_gradient(bool complete, Real* dst, Real (&row)[N]) {
+__device__ __forceinline__ void add_shared_gradient(bool complete, Real* dst, Real (&row)[N], int active=N) {
     static_assert(N == 1 || N == 8 || N == 16);
     if constexpr (std::is_same_v<Real, float>) {
         constexpr unsigned full = 0xffffffffu;
@@ -822,12 +831,12 @@ __device__ __forceinline__ void add_shared_gradient(bool complete, Real* dst, Re
             #pragma unroll
             for (int h = 16; h >= N; h >>= 1)
                 row[0] += __shfl_down_sync(full, row[0], h);
-            if (lane < N) atomic_add_real(dst + lane, row[0]);
+            if (lane < active) atomic_add_real(dst + lane, row[0]);
             return;
         }
     }
     #pragma unroll
-    for (int k = 0; k < N; ++k) atomic_add_real(dst + k, row[k]);
+    for (int k = 0; k < N; ++k) if (k<active) atomic_add_real(dst + k, row[k]);
 }
 
 // Compute Z[8] where Z[m] = x_i^T T_m x_j (exact bilinear form for P in {8, 14, 16})
@@ -2934,6 +2943,16 @@ __global__ void k_g1_s2_b2p_fwd_bwd(
                                   half_hE_e,dxi,dxj,direct,row);
         if constexpr (!std::is_same_v<Num,Real>)
             add_shared_gradient(__activemask()==0xffffffffu,gP+cfg.joint_offset(),row);
+    } else if (context == loup_f::B2P_SCALAR) {
+        #pragma unroll
+        for (int k=0;k<2;++k) {
+            // Six columns per bank; pad only the shuffle, never the payload.
+            Real row[8]={};
+            const int off=cfg.joint_offset()+6*k;
+            loup_f::scalar_joint<true>(k,xi,xj,P+off,Z[k],hat_z[k],dxi,dxj,row);
+            if constexpr (!std::is_same_v<Num,Real>)
+                add_shared_gradient(__activemask()==0xffffffffu,gP+off,row,6);
+        }
     }
     Num pair_u(Real(0));
     for (int m = 0; m < 8; ++m) pair_u += Z[m] * a[m];
@@ -4206,6 +4225,11 @@ public:
             const Real joint[]={Real(.36),Real(.18),Real(.75),Real(.5),
                                 Real(-.36),Real(.18),Real(-.75),Real(.5)};
             std::copy_n(joint,loup_f::B2P_JOINT_PARAMS,hP.data()+cfg.joint_offset());
+        } else if (cfg.scalar_joint) {
+            for (int k=0;k<2;++k) {
+                const Real row[]={Real(k ? -.24 : .24),Real(.16),Real(.5),Real(-.25),Real(.5),Real(.25)};
+                std::copy_n(row,6,hP.data()+cfg.joint_offset()+6*k);
+            }
         }
         if (cfg.refine) {
             // Identical gains across elements at start; do not perturb the
@@ -4283,7 +4307,7 @@ public:
                 reg_adam(cfg.off.b_sw, cfg.S);
             }
             reg_adam(cfg.off.theta_tm, cfg.n_tm);
-            if (cfg.bond_joint) reg_adam(cfg.joint_offset(),loup_f::B2P_JOINT_PARAMS);
+            if (cfg.joint_size()) reg_adam(cfg.joint_offset(),cfg.joint_size());
             if (cfg.s1_regime == 0) reg_soap(cfg.off.W_rad2, cfg.n_pairs, 4, G1_NB);
             else {
                 reg_soap(cfg.off.W_basis2, 1, cfg.filters2(), G1_NB);
@@ -4786,7 +4810,8 @@ public:
               (ver == 37 && std::memcmp(magic, "LOUPFV37", 8) == 0) ||
               (ver == 38 && std::memcmp(magic, "LOUPFV38", 8) == 0) ||
               (ver == 39 && std::memcmp(magic, "LOUPFV39", 8) == 0) ||
-              (ver == 40 && std::memcmp(magic, "LOUPFV40", 8) == 0)))
+              (ver == 40 && std::memcmp(magic, "LOUPFV40", 8) == 0) ||
+              (ver == 41 && std::memcmp(magic, "LOUPFV41", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4797,8 +4822,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
-        if (ver == 40 && !lc.valid_joint())
-            return close_fail("ckpt: invalid V40 bond joint layout in " + path);
+        if (ver >= 40 && !lc.valid_joint())
+            return close_fail("ckpt: invalid P14 joint layout in " + path);
         if (ver == 39 && !lc.valid_matrix())
             return close_fail("ckpt: invalid S1-D matrix depth or layout in " + path);
         if (ver == 38 && (lc.s1_kind!=5 || !lc.valid_spline()))
@@ -5002,8 +5027,8 @@ public:
             return fail("init_trunk: cannot discard elemental site factors");
         if (sc.shell_phase != cfg.shell_phase)
             return fail("init_trunk: cannot change Stage-1 shell phase");
-        if (sc.bond_joint && !cfg.bond_joint)
-            return fail("init_trunk: cannot discard the P14 bond joint");
+        if (sc.joint_size() && sc.pair_kernel()!=cfg.pair_kernel())
+            return fail("init_trunk: cannot discard or replace a P14 joint");
         if (sc.matrix_depth > cfg.matrix_depth)
             return fail("init_trunk: cannot discard compact matrix products");
         if (sc.tensor_rank > cfg.tensor_rank)
@@ -5255,11 +5280,12 @@ public:
         // Stage-2 transfer
         if (xfer_s2) {
             cpy_blk(cfg.off.theta_tm, sc.off.theta_tm, cfg.n_tm);
-            if (sc.bond_joint)
-                cpy_blk(cfg.joint_offset(),sc.joint_offset(),loup_f::B2P_JOINT_PARAMS);
-            else if (cfg.bond_joint) {
-                for (int k=0;k<2;++k) std::fill_n(dst.data()+cfg.joint_offset()+4*k,2,Real(0));
-                std::puts("[Init-Trunk] P14 bond joint: zero output, trainable QQ and scalar-Q");
+            if (sc.joint_size())
+                cpy_blk(cfg.joint_offset(),sc.joint_offset(),sc.joint_size());
+            else if (cfg.joint_size()) {
+                for (int k=0;k<2;++k) std::fill_n(dst.data()+cfg.joint_offset()+k*(cfg.joint_size()/2),2,Real(0));
+                std::puts(cfg.scalar_joint ? "[Init-Trunk] P14 scalar joint: zero output, trainable even and odd amplitudes"
+                                           : "[Init-Trunk] P14 bond joint: zero output, trainable QQ and scalar-Q");
             }
             if (cfg.s1_regime > 0) cpy_blk(cfg.off.W_basis2, sc.off.W_basis2, cfg.filters2() * G1_NB);
             if (cfg.split_transport())
@@ -5367,13 +5393,13 @@ public:
         const Real* P_ptr,
         loup_f::B2PParamsF32& out_Pf32,
         std::vector<uint4>& out_lut_h16, float2& axial,
-        float (&joint)[loup_f::B2P_JOINT_PARAMS]) const
+        float (&joint)[loup_f::B2P_SCALAR_PARAMS]) const
     {
         if (!cfg.pair_energy()) throw std::invalid_argument("Gate0A export requires a reciprocal pair energy");
         std::vector<Real> hP(cfg.off.total);
         LFG1_CUDA_CHECK(cudaMemcpy(hP.data(), P_ptr, (size_t)cfg.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
         axial = cfg.axial_weights(hP.data());
-        if (cfg.bond_joint) std::copy_n(hP.data()+cfg.joint_offset(),loup_f::B2P_JOINT_PARAMS,joint);
+        if (cfg.joint_size()) std::copy_n(hP.data()+cfg.joint_offset(),cfg.joint_size(),joint);
         B2PTm<Real> tm;
         unpack_theta_tm(cfg.p_dim, hP.data() + cfg.off.theta_tm, tm);
         out_Pf32 = loup_f::B2PParamsF32{};

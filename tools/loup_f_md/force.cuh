@@ -322,9 +322,9 @@ struct Potential {
             axial = c.axial_weights(p.data());
             static_assert(sizeof(tm)==sizeof(loup_f::B2PParamsF32));
             CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_b2p_P,&tm,sizeof(tm)));
-            if (c.bond_joint)
+            if (c.joint_size())
                 CUDA_CHECK_THROW(cudaMemcpyToSymbol(loup_f::d_b2p_joint,p.data()+c.joint_offset(),
-                                                     loup_f::B2P_JOINT_PARAMS*sizeof(float)));
+                                                     c.joint_size()*sizeof(float)));
         }
         std::vector<int> ids, compact(N), map(c.S,-1), order(N);
         for (int i=0;i<N;++i) {
