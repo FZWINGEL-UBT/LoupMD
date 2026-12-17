@@ -155,6 +155,15 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+`--matrix-depth 1|2` (experimental LOUPFV39) on the S1-D spline
+configuration mixes three copies each of scalar, polar and traceless
+tensor densities into eight compact matrices. The first layer adds
+normalized squares to the other three copies. Depth two exchanges the
+roles, not the physical axes. Keep P14 and `--site-rank 16` for the
+matched comparison; `--packet-gates` must be off. Increasing depth
+with `--init-trunk` starts new updates at zero. Dropping layers is
+rejected. Related: [SPACE, II.5](https://arxiv.org/abs/2610.10830).
+
 `--s1-kind 5 --k2 8` (experimental LOUPFV38, S1-F) on the S1-D
 `--shell-phase 4 --spline-knots 16` recipe uses eight independent
 vector and quadrupole channels each. Both cubic and quintic are

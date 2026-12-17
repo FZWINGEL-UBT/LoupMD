@@ -470,6 +470,7 @@ struct GradCheckCase {
     int spline_knots = 0;
     int packet_gates = 0;
     int spline_degree = 3;
+    int matrix_depth = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -580,6 +581,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     if (c.relay) compare("relay", c.relay_offset(0), c.S*c.relay_stride());
     if (c.tensor_rank) compare("pooled", c.pooled_offset(0), c.S*c.pooled_stride());
     if (c.rotate_channels) compare("rotor",c.rotor_offset(0),c.S*c.rotor_size);
+    if (c.matrix_depth) compare("compact",c.matrix_offset(0),c.S*c.matrix_depth*c.matrix_layer);
     if (c.site_rank) {
         compare("site_A",c.site_A(0),c.S*c.D_in1*c.site_rank);
         if (!c.direct_site()) compare("site_B",c.site_B(0),c.S*c.H1*c.site_rank);
@@ -753,6 +755,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.spline_knots = tc.spline_knots;
     cfg.packet_gates = tc.packet_gates;
     cfg.spline_degree = tc.spline_degree;
+    cfg.matrix_depth = tc.matrix_depth;
     cfg.pair_context = tc.pair_context;
     cfg.message_pass = tc.message_pass;
     const ZblTable core(cfg.zbl_on,vocab);
@@ -1001,6 +1004,8 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     if (C.relay) groups.push_back({"relay", C.relay_offset(0), C.S*C.relay_stride()});
     if (C.tensor_rank) groups.push_back({"pooled", C.pooled_offset(0), C.S*C.pooled_stride()});
     if (C.rotate_channels) groups.push_back({"rotor",C.rotor_offset(0),C.S*C.rotor_size});
+    for (int l=0;l<C.matrix_depth;++l)
+        groups.push_back({"compact",C.matrix_offset(0)+l*C.matrix_layer,C.matrix_layer});
     if (C.site_rank) {
         groups.push_back({"site_A",C.site_A(0),C.S*C.D_in1*C.site_rank});
         if (!C.direct_site()) groups.push_back({"site_B",C.site_B(0),C.S*C.H1*C.site_rank});
@@ -1166,6 +1171,9 @@ static int run_all_gradchecks() {
         {"S1-D copy gates adaptive",  3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1},
         {"S1-D quintic P14",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 5},
         {"S1-D quintic adaptive",     3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1, 5},
+        {"S1-D matrix P14",           3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 2},
+        {"S1-D matrix adaptive",      3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 5, 2},
+        {"S1-D matrix local",         3, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 1},
         {"S1-F cubic P14",            5, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16},
         {"S1-F quintic adaptive",     5, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 5},
         {"S1-F cubic local",          5, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16},
@@ -1338,6 +1346,7 @@ static void print_usage(FILE* out) {
         "  --shell-phase 0..4               S1-D r2: original, fixed/chemical quartic odds, bounded pair warp or pair cutoff.\n"
         "  --site-rank 0|8|16|32|64         S1-B k2=4/5 or S1-D/F: elemental first layer (64: full additive matrix).\n"
         "  --rotate-channels 0|1            S1-D: scalar-conditioned radial rotations before contraction.\n"
+        "  --matrix-depth 0|1|2             S1-D spline: alternating compact products before contraction.\n"
         "  --spline-knots 0|16              S1-D/F pair support: cardinal spline in place of S1 Chebyshev coefficients.\n"
         "  --spline-degree 3|5              With --spline-knots 16: cubic (default) or quintic; same C2 envelope.\n"
         "  --packet-gates 0|1               With --spline-knots 16 gate each angular copy before P14 compression.\n"
@@ -1512,6 +1521,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--shell-phase") { if (!mark("shell-phase") || !take_int(opt.cfg.shell_phase)) return false; }
         else if (a == "--site-rank") { if (!mark("site-rank") || !take_int(opt.cfg.site_rank)) return false; }
         else if (a == "--rotate-channels") { if (!mark("rotate-channels") || !take_int(opt.cfg.rotate_channels)) return false; }
+        else if (a == "--matrix-depth") { if (!mark("matrix-depth") || !take_int(opt.cfg.matrix_depth)) return false; }
         else if (a == "--spline-knots") { if (!mark("spline-knots") || !take_int(opt.cfg.spline_knots)) return false; }
         else if (a == "--spline-degree") { if (!mark("spline-degree") || !take_int(opt.cfg.spline_degree)) return false; }
         else if (a == "--packet-gates") { if (!mark("packet-gates") || !take_int(opt.cfg.packet_gates)) return false; }
@@ -1664,6 +1674,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--packet-gates needs 0, or 1 with --spline-knots 16 and P14");
     if (c.spline_knots && !c.valid_spline())
         return fail("--spline-knots needs 0, or 16 with S1-D --shell-phase 4 and no channel rotations");
+    if (c.matrix_depth && !c.valid_matrix())
+        return fail("--matrix-depth needs 0, or 1 or 2 with S1-D splines and no packet gates");
     if (c.rotate_channels && !c.valid_rotation())
         return fail("--rotate-channels needs 0, or 1 with S1-D and no Relay or pooled tensor rank");
     if (c.site_rank && !c.valid_site_rank())
@@ -1756,7 +1768,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","shell-phase","site-rank","rotate-channels","spline-knots","spline-degree","packet-gates","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","shell-phase","site-rank","rotate-channels","spline-knots","spline-degree","packet-gates","matrix-depth","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -2995,6 +3007,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
         a.cfg.site_rank != b.cfg.site_rank || a.cfg.rotate_channels != b.cfg.rotate_channels ||
         a.cfg.spline_knots != b.cfg.spline_knots || a.cfg.packet_gates != b.cfg.packet_gates ||
         a.cfg.spline_degree != b.cfg.spline_degree ||
+        a.cfg.matrix_depth != b.cfg.matrix_depth ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -3297,6 +3310,9 @@ int main(int argc, char** argv) {
         std::printf("[S1] Elemental site rank=%d before SiLU\n",model.cfg.site_rank);
     if (model.cfg.rotate_channels)
         std::printf("[S1] Scalar-conditioned rotations: %d planes, %d weights\n",model.cfg.planes,model.cfg.S*model.cfg.rotor_size);
+    if (model.cfg.matrix_depth)
+        std::printf("[S1] Compact matrix products: depth=%d rank=%d weights=%d\n",model.cfg.matrix_depth,
+                    model.cfg.matrix_rank,model.cfg.S*model.cfg.matrix_depth*model.cfg.matrix_layer);
     if (model.cfg.packet_gates)
         std::printf("[S1] P14 gates: six independent copies per angular output\n");
     if (model.cfg.spline_knots)
@@ -3637,6 +3653,8 @@ int main(int argc, char** argv) {
                 upd_ok = upd_ok && blk_diff(model.cfg.pooled_offset(0),model.cfg.pooled_stride()*model.cfg.S)>0.0;
             if (model.cfg.rotate_channels)
                 upd_ok &= blk_diff(model.cfg.rotor_offset(0),model.cfg.S*model.cfg.rotor_size)>0;
+            if (model.cfg.matrix_depth)
+                upd_ok &= blk_diff(model.cfg.matrix_offset(0),model.cfg.S*model.cfg.matrix_depth*model.cfg.matrix_layer)>0;
             if (model.cfg.site_rank)
                 upd_ok &= blk_diff(model.cfg.site_A(0),model.cfg.S*model.cfg.D_in1*model.cfg.site_rank)>0 &&
                           (model.cfg.direct_site() || blk_diff(model.cfg.site_B(0),model.cfg.S*model.cfg.H1*model.cfg.site_rank)>0);
@@ -3783,6 +3801,9 @@ int main(int argc, char** argv) {
             if (m3.cfg.s1_regime)
                 for (int i=0;i<G1_N_BASIS1*m3.cfg.radial_width();++i)
                     exact_ok &= hE3[m3.cfg.off.W_basis1+i] == TrainReal(ck.dE[ck.cfg.off.W_basis1+i]);
+            if (m3.cfg.matrix_depth)
+                for (int i=0;i<m3.cfg.S*m3.cfg.matrix_depth*m3.cfg.matrix_layer;++i)
+                    exact_ok &= hE3[m3.cfg.matrix_offset(0)+i] == TrainReal(ck.dE[ck.cfg.matrix_offset(0)+i]);
             if (m3.cfg.rotate_channels)
                 for (int i=0;i<m3.cfg.S*m3.cfg.rotor_size;++i)
                     exact_ok &= hE3[m3.cfg.rotor_offset(0)+i] == TrainReal(ck.dE[ck.cfg.rotor_offset(0)+i]);
@@ -3840,6 +3861,7 @@ int main(int argc, char** argv) {
             if (C.tensor_rank) blks.emplace_back(C.pooled_offset(0),C.pooled_stride()*C.S);
             if (C.site_rank) blks.emplace_back(C.site_A(0),C.site_weights());
             if (C.rotate_channels) blks.emplace_back(C.rotor_offset(0),C.S*C.rotor_size);
+            if (C.matrix_depth) blks.emplace_back(C.matrix_offset(0),C.S*C.matrix_depth*C.matrix_layer);
             if (C.ordered) blks.emplace_back(C.order_offset(0),C.order_size());
             if (C.free_pairs()) blks.emplace_back(C.pair_offset(0,0),C.pair_weights());
             if (C.chemical_mix) blks.emplace_back(C.mix_offset(0),C.mix_weights());

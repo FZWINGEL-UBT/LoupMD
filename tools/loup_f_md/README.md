@@ -53,6 +53,12 @@ between two second-shell gathers **instead of** the reciprocal pair
 kernel. Use `--mode check` on a trained checkpoint, including stress
 and contacts. Do not equate packet dimensions with the V28 cost.
 
+LOUPFV39 applies one or two compact matrix products per latent
+channel to S1-D before Gram, Gaunt and P14 emission. No additional
+neighbor traversal. Check trained forces, virials and close contacts:
+at depth two, undoing the second additive update in FP32 need not
+reconstruct the first input bit-for-bit.
+
 LOUPFV38 selects S1-F. Compile 32 directed filters rather than 28;
 retain the same pair support and spline degree as the fit. Two
 four-channel Gram blocks and one cross-block contraction per angular

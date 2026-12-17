@@ -498,6 +498,7 @@ struct Potential {
         };
         relay(std::false_type{});
         pooled<false,float,float>(c,N,species.p,params.p,env.p,nullptr,nullptr,st);
+        compact<false,float,float>(c,N,species.p,params.p,env.p,nullptr,nullptr,st);
         // Identity frame indices give one scaled site energy per atom without
         // an FP32 total-energy reduction. The site reverse reads the same ones.
         if (!site.p)
@@ -577,6 +578,7 @@ struct Potential {
             k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,
                                                           ones.p,b.p,wbar.p,grad.p,nullptr);
         else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<true>(st,t); });
+        compact<true,float,float>(c,N,species.p,params.p,env.p,grad.p,nullptr,st);
         pooled<true,float,float>(c,N,species.p,params.p,env.p,grad.p,nullptr,st);
         relay(std::true_type{});
         auto reverse=[&](auto geom) {

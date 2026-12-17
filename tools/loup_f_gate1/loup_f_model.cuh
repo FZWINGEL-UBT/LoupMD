@@ -197,6 +197,12 @@ struct LoupFConfig {
     alignas(double) int spline_knots = 0; // V35: cardinal cubic on S1 pair support
     alignas(double) int packet_gates = 0; // V36: gate each angular copy before P14 compression
     alignas(double) int spline_degree = 3; // V37: quintic interior, same C2 envelope
+    alignas(double) int matrix_depth = 0; // V39: compact rank-0/1/2 products on raw moments
+    static constexpr int matrix_rank=8, matrix_layer=18*matrix_rank;
+    int matrix_offset(int sp) const { return off.W1-(S-sp)*matrix_depth*matrix_layer; }
+    bool valid_matrix() const {
+        return (matrix_depth==1 || matrix_depth==2) && s1_kind==3 && !packet_gates && valid_spline();
+    }
     __host__ __device__ int gate_copies() const { return packet_gates ? 6 : 1; }
     __host__ __device__ int packet_scratch() const { return packet_gates ? 33 : 20; }
     bool valid_packet_gates() const {
@@ -416,6 +422,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (matrix_depth) return "LOUPFV39";
         if (s1_kind==5) return "LOUPFV38";
         if (spline_degree==5) return "LOUPFV37";
         if (packet_gates) return "LOUPFV36";
@@ -446,7 +453,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 37 ? sizeof(LoupFConfig) : version >= 36 ? offsetof(LoupFConfig,spline_degree) :
+        return version >= 39 ? sizeof(LoupFConfig) : version >= 37 ? offsetof(LoupFConfig,matrix_depth) :
+               version >= 36 ? offsetof(LoupFConfig,spline_degree) :
                version >= 35 ? offsetof(LoupFConfig,packet_gates) :
                version >= 34 ? offsetof(LoupFConfig,spline_knots) :
                version >= 30 ? offsetof(LoupFConfig,rotate_channels) :
@@ -526,6 +534,7 @@ struct LoupFConfig {
         off.Po1    = alloc(S * (R3 * CG) * K3);
         off.Ph1    = alloc(S * (R4 * CG) * K4);
         if (rotate_channels) alloc(S*rotor_size);
+        if (matrix_depth) alloc(S*matrix_depth*matrix_layer);
         off.W1     = alloc(D_in1 * w1_width());
         if (site_rank) alloc(site_weights());
         off.b1     = alloc(S * H1);
@@ -1739,6 +1748,7 @@ __device__ __forceinline__ T subwarp_sum(T value, unsigned mask, int width) {
 #include "refine.cuh"
 #include "relay.cuh"
 #include "pooled.cuh"
+#include "compact.cuh"
 
 // Split S1-B sites distribute independent outputs over warp lanes. Each
 // projection, invariant and dense dot retains its serial summation order.
@@ -4124,6 +4134,13 @@ public:
                 }
             }
         }
+        if (cfg.matrix_depth) {
+            for (int s=0;s<cfg.S;++s) {
+                Rng64 local(seed ^ (0x94d049bb133111ebULL*cfg.sp_z[s]));
+                for (int k=0;k<cfg.matrix_depth*cfg.matrix_layer;++k)
+                    hP[cfg.matrix_offset(s)+k]=Real((k%18<9 ? 1./std::sqrt(3.) : 0.25/std::sqrt(cfg.matrix_rank))*local.normal());
+            }
+        }
         if (cfg.tensor_rank) {
             const double output_scale=0.25/std::sqrt(double(cfg.tensor_rank));
             for (int s=0;s<cfg.S;++s) {
@@ -4202,6 +4219,7 @@ public:
             if (cfg.refine) reg_adam(cfg.refine_offset(0),8*cfg.S);
             if (cfg.relay) reg_adam(cfg.relay_offset(0),cfg.relay_stride()*cfg.S);
             if (cfg.tensor_rank) reg_soap(cfg.pooled_offset(0),cfg.S,cfg.tensor_rank,16);
+            if (cfg.matrix_depth) reg_soap(cfg.matrix_offset(0),cfg.S*cfg.matrix_depth,cfg.matrix_rank,18);
             if (cfg.rotate_channels) reg_soap(cfg.rotor_offset(0),cfg.S,EdgeS1D::R0,cfg.planes);
             if (cfg.free_pairs()) reg_adam(cfg.pair_offset(0,0),cfg.pair_weights());
             if (cfg.chemical_mix) reg_soap(cfg.mix_offset(0),2*cfg.S*cfg.mix_terms(),cfg.RTOT,G1_N_BASIS1);
@@ -4420,6 +4438,7 @@ public:
 
         relay_train<false,Real,Real>(cfg,batch,P_ptr,d_G1,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr);
         pooled<false>(cfg,batch.N,batch.atom_sp,P_ptr,d_G1);
+        compact<false>(cfg,batch.N,batch.atom_sp,P_ptr,d_G1);
         site_forward<Real>(batch, P_ptr, d_G1, save_in1 ? d_in1 : nullptr, d_X, d_w, features_only ? nullptr : d_E);
     }
 
@@ -4498,6 +4517,7 @@ public:
             run_messages<Real,true,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_w,d_hG1,
                 d_hatE_r,d_E,d_hX,d_hw,d_F,d_W6,nullptr);
         site_backward<Real>(batch, P_ptr, d_G1, d_hatE_r, d_hX, d_hw, d_hG1, nullptr);
+        compact<true>(cfg,batch.N,batch.atom_sp,P_ptr,d_G1,d_hG1);
         pooled<true>(cfg,batch.N,batch.atom_sp,P_ptr,d_G1,d_hG1);
         relay_train<true,Real,Real>(cfg,batch,P_ptr,d_G1,d_hG1,nullptr,nullptr,d_F,d_W6,nullptr);
         if (batch.E1 > 0) {
@@ -4605,6 +4625,7 @@ public:
             });
         relay_train<false,Dual<Real>,Real>(cfg,batch,d_P,d_G1d,nullptr,d_u_at,d_U_fr,nullptr,nullptr,nullptr);
         pooled<false>(cfg,batch.N,batch.atom_sp,d_P,d_G1d);
+        compact<false>(cfg,batch.N,batch.atom_sp,d_P,d_G1d);
         // The split reverse also consumes its hidden-state tape on edgeless batches.
         if (d_site || (cfg.p_dim > 0 && batch.E2 > 0))
             site_forward<Dual<Real>>(batch, d_P, d_G1d, nullptr, d_Xd, d_wd, nullptr);
@@ -4658,6 +4679,7 @@ public:
                 d_hatEd,nullptr,d_hXd,d_hwd,nullptr,nullptr,d_gP);
         site_backward<Dual<Real>>(batch, d_P, d_G1d, d_hatEd, d_hXd, d_hwd, d_hG1d, d_gP);
         if (batch.E1 > 0 && !cfg.freeze_s1) {
+            compact<true>(cfg,batch.N,batch.atom_sp,d_P,d_G1d,d_hG1d,d_gP);
             pooled<true>(cfg,batch.N,batch.atom_sp,d_P,d_G1d,d_hG1d,d_gP);
             relay_train<true,Dual<Real>,Real>(cfg,batch,d_P,d_G1d,d_hG1d,d_u_at,d_U_fr,nullptr,nullptr,d_gP);
             // Resume can unfreeze a stored trunk after init. Allocate its
@@ -4735,7 +4757,8 @@ public:
               (ver == 35 && std::memcmp(magic, "LOUPFV35", 8) == 0) ||
               (ver == 36 && std::memcmp(magic, "LOUPFV36", 8) == 0) ||
               (ver == 37 && std::memcmp(magic, "LOUPFV37", 8) == 0) ||
-              (ver == 38 && std::memcmp(magic, "LOUPFV38", 8) == 0)))
+              (ver == 38 && std::memcmp(magic, "LOUPFV38", 8) == 0) ||
+              (ver == 39 && std::memcmp(magic, "LOUPFV39", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4746,6 +4769,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 39 && !lc.valid_matrix())
+            return close_fail("ckpt: invalid S1-D matrix depth or layout in " + path);
         if (ver == 38 && (lc.s1_kind!=5 || !lc.valid_spline()))
             return close_fail("ckpt: invalid S1-F block Gram in " + path);
         if (ver == 37 && (lc.spline_degree!=5 || !lc.valid_spline() ||
@@ -4947,6 +4972,8 @@ public:
             return fail("init_trunk: cannot discard elemental site factors");
         if (sc.shell_phase != cfg.shell_phase)
             return fail("init_trunk: cannot change Stage-1 shell phase");
+        if (sc.matrix_depth > cfg.matrix_depth)
+            return fail("init_trunk: cannot discard compact matrix products");
         if (sc.tensor_rank > cfg.tensor_rank)
             return fail("init_trunk: cannot discard cross-radial tensor factors");
         if (sc.relay > cfg.relay)
@@ -5097,6 +5124,14 @@ public:
                             cpy_blk(cfg.site_B(sd)+h*cfg.site_rank,sc.site_B(ss)+h*sc.site_rank,sc.site_rank);
                     }
                 }
+            }
+            if (cfg.matrix_depth) {
+                const int start=cfg.matrix_offset(sd);
+                if (sc.matrix_depth) cpy_blk(start,sc.matrix_offset(ss),sc.matrix_depth*cfg.matrix_layer);
+                // Lift a shallower trunk with identity shears. Leave the input
+                // projections live so each new output map gets gradients.
+                for (int k=sc.matrix_depth*cfg.matrix_rank;k<cfg.matrix_depth*cfg.matrix_rank;++k)
+                    std::fill_n(dst.begin()+start+k*18+9,9,Real(0));
             }
             if (cfg.rotate_channels) {
                 if (sc.rotate_channels) cpy_blk(cfg.rotor_offset(sd),sc.rotor_offset(ss),cfg.rotor_size);
