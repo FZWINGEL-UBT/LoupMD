@@ -1,5 +1,32 @@
 # Loup-F: pretraining and checkpoint choice
 
+## Matched trajectory and relaxation additions
+
+[Recipe](../../tools/loup_f_gate1/prepare_diverse.py) · [audit](diverse_data_audit.json)
+· [OMat24](https://huggingface.co/datasets/facebook/OMAT24) (CC BY 4.0).
+The old TRAIN pool is the full 1,212,416-frame `scaled` pool below. Each new
+arm **appends** 65,536 different parents and reduced formulas from the
+251210 TRAIN subsplit for 1,277,952 frames. Use one addition, never both.
+The additions share 43,589 frames with each other. Each slot has identical
+source and site count across arms: 54,694 AIMD (NPT/NVT, 1000/3000 K)
+and 10,842 rattled relaxation structures, 1,108,332 atoms. The sampler
+excludes prior TRAIN and protected evaluation parents and formulas. It does
+not enforce novelty of every prototype or represent the unrestricted corpus:
+it keeps 2–64 sites, the original 83 species and the documented label
+and geometry filters. Labels were checked against raw records, not teachers.
+
+Of 652,121 upstream rows, 159,629 independent candidates remained. Random
+selection gives 1,466 rare high-force endpoints covering 270 pair types.
+Stratification gives 3,491 covering 407, **not** a measured accuracy gain.
+The contact criterion is unchanged. For reproduction use `--count 65536`,
+append `--train-head omat24=$out/{random OR stratified}/omat24.xyz` after
+the previous last OMat24 block, and change `--protect-tail omat24=163789`
+to `--protect-tail omat24=229325`. Keep `--balance-low matpes=32768`.
+At 1,048,576 presentations per epoch the extra 65,536 slots reduce the
+unprotected OMat24 draw from 524,288 to 458,752, **not** the MatPES draw.
+A matched presentation budget does not imply matched edge counts.
+
+
 **[Independent radial channels and coordination](#independent-radial-channels-and-coordination):** the 251k model improves general OMat24 over the same-data 222k control. Low-force MatPES improves over the previous sampler, but rare-force errors and 1 fs small-cell Verlet still block promotion. Keep the 222k speed reference.
 
 **[Targeted chemistry and tensor transport](#targeted-chemistry-and-tensor-transport):** keep the added DFT examples and the 222k architecture. A learned second interaction changes forces but does not earn its runtime cost. The single-force history method resolves the 40-atom energy excursion in these tests, not the mandatory Verlet gate. No production promotion.

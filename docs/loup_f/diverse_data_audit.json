@@ -1,0 +1,183 @@
+{
+  "archive_sha256": "789ecc1306575a1652806b339265d7659c57282eeb1b3e3b54ba0e1154938b81",
+  "contacts": "Non-H, <1 A or <=0.8 summed ASE radii, >=5 eV/A endpoint, <100 co-occurrences in original 131072 OMat24 TRAIN.",
+  "frozen_evaluation_frames": 23885,
+  "independent_pool": 159629,
+  "independent_rare_high_frames": 1218,
+  "independent_rare_pair_types": 407,
+  "matched_source_size_slots": 65536,
+  "prefix_formulas": 915154,
+  "prefix_frames": 1212416,
+  "prefix_manifest": "radial_data_audit.json",
+  "prefix_parents": 970440,
+  "prefix_sha256": "965727480ec56b74ab785f54897cae7d9b979508954f9dfd4d8db2e50cb4a43a",
+  "random": {
+    "atoms": 1108332,
+    "frames": 65536,
+    "frames_by_source": {
+      "aimd-from-PBE-1000-npt": 23999,
+      "aimd-from-PBE-1000-nvt": 21038,
+      "aimd-from-PBE-3000-npt": 4292,
+      "aimd-from-PBE-3000-nvt": 5365,
+      "rattled-relax": 10842
+    },
+    "frames_peak_le_eVA": {
+      "1": 22557,
+      "2": 47930,
+      "5": 62292,
+      "10": 64863,
+      "35": 65508,
+      "50": 65536
+    },
+    "pairs_ge_families": {
+      "2": 143,
+      "3": 74,
+      "5": 17,
+      "10": 2
+    },
+    "pairs_ge_parents": {
+      "2": 146,
+      "3": 77,
+      "5": 20,
+      "10": 2
+    },
+    "rare_high_endpoints": 1466,
+    "rare_high_frames": 502,
+    "rare_high_pair_types": 270,
+    "raw_label_checks": 65536,
+    "sha256": {
+      "omat24.csv": "6b14f66553fe3473b445c29f865942d63f10017c885aa24080007366964a4d5b",
+      "omat24.xyz": "783187bc4b8bdaf4bf93381dee2403b524486339ce7b02a0bff9e93770762a00",
+      "pairs.csv": "be794b4aeca57d4e94cdd811209afcc419c53a50e339c3e5a34c06412e39e60c"
+    },
+    "unique_formulas": 65536,
+    "unique_parents": 65536,
+    "unique_trajectories": 65536
+  },
+  "screen": {
+    "aimd-from-PBE-1000-npt": {
+      "blocked_formula": 73114,
+      "blocked_parent": 45051,
+      "cell": 8,
+      "distance_or_duplicate": 24,
+      "eligible": 77434,
+      "labels": 11,
+      "size": 619,
+      "vocabulary": 15317
+    },
+    "aimd-from-PBE-1000-nvt": {
+      "blocked_formula": 75316,
+      "blocked_parent": 40910,
+      "cell": 8,
+      "distance_or_duplicate": 16,
+      "eligible": 68502,
+      "labels": 12,
+      "other_task": 6,
+      "size": 615,
+      "vocabulary": 16127
+    },
+    "aimd-from-PBE-3000-npt": {
+      "blocked_formula": 8675,
+      "blocked_parent": 13831,
+      "cell": 2,
+      "distance_or_duplicate": 18,
+      "eligible": 13992,
+      "labels": 22,
+      "other_task": 80,
+      "size": 22677,
+      "vocabulary": 1180
+    },
+    "aimd-from-PBE-3000-nvt": {
+      "blocked_formula": 11378,
+      "blocked_parent": 17663,
+      "cell": 3,
+      "distance_or_duplicate": 19,
+      "eligible": 17555,
+      "labels": 36,
+      "other_task": 119,
+      "size": 29546,
+      "vocabulary": 1692
+    },
+    "rattled-relax": {
+      "blocked_formula": 34660,
+      "blocked_parent": 21338,
+      "cell": 29,
+      "distance_or_duplicate": 24,
+      "eligible": 37022,
+      "labels": 107,
+      "size": 537,
+      "vocabulary": 6826
+    }
+  },
+  "seed": "loup-f-diverse-v1",
+  "selection": "One random representative per new AGM parent and reduced formula. Match random source and site count at each slot; prioritize distinct rare/high pair families then prototype rounds.",
+  "shared_frames": 43589,
+  "sources": {
+    "train/aimd-from-PBE-1000-npt/train.aselmdb": {
+      "rows": 211578,
+      "sha256": "ec55a38013eb2e7a60c3bed4a375e25e797730aa96ed5e7f00eef67c54f6e80b"
+    },
+    "train/aimd-from-PBE-1000-nvt/train.aselmdb": {
+      "rows": 201512,
+      "sha256": "acac5dae2b147f1193a0cfe0e32510272ade131c48ce7b9e45103babbaaa7bae"
+    },
+    "train/aimd-from-PBE-3000-npt/train.aselmdb": {
+      "rows": 60477,
+      "sha256": "f9c9c2b8cf156192dd1a40e6cf2ccdf67c1b88ce410a29bfebee84640da68e68"
+    },
+    "train/aimd-from-PBE-3000-nvt/train.aselmdb": {
+      "rows": 78011,
+      "sha256": "c5b315b3170eee4e22e4748ab64ba6989cb220a731710f102baa7c2f9e6f77be"
+    },
+    "train/rattled-relax/train.aselmdb": {
+      "rows": 100543,
+      "sha256": "d7be82771964f04109b97619ff6d7010c79ce7b2c55b69c298b73eba4ed7e138"
+    }
+  },
+  "split": "train",
+  "stratified": {
+    "atoms": 1108332,
+    "frames": 65536,
+    "frames_by_source": {
+      "aimd-from-PBE-1000-npt": 23999,
+      "aimd-from-PBE-1000-nvt": 21038,
+      "aimd-from-PBE-3000-npt": 4292,
+      "aimd-from-PBE-3000-nvt": 5365,
+      "rattled-relax": 10842
+    },
+    "frames_peak_le_eVA": {
+      "1": 22797,
+      "2": 48070,
+      "5": 62259,
+      "10": 64832,
+      "35": 65508,
+      "50": 65536
+    },
+    "pairs_ge_families": {
+      "2": 267,
+      "3": 195,
+      "5": 91,
+      "10": 12
+    },
+    "pairs_ge_parents": {
+      "2": 270,
+      "3": 201,
+      "5": 103,
+      "10": 22
+    },
+    "rare_high_endpoints": 3491,
+    "rare_high_frames": 1218,
+    "rare_high_pair_types": 407,
+    "raw_label_checks": 65536,
+    "sha256": {
+      "omat24.csv": "90bfb4579fa7de8fa3820f106df05515652d3afb811d5ce3c1c6811f00e6c06d",
+      "omat24.xyz": "868773802ad30f42c2e91de94dda0e19073f40dd7a716fdd276d2002f0dfe83a",
+      "pairs.csv": "b8cfb712ce970b977268fc592af78611a9241bac4899e4d23a1eb68b977f5dbf"
+    },
+    "unique_formulas": 65536,
+    "unique_parents": 65536,
+    "unique_trajectories": 65536
+  },
+  "trajectory": "SID minus final integer step; at most one frame per AGM across all sources.",
+  "url": "https://dl.fbaipublicfiles.com/opencatalystproject/data/omat/251210/omat24_1M_251210.tar.gz"
+}
