@@ -41,6 +41,24 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Loup-F3R V43 sm89 timing + deterministic fix, replay PASS](docs/loup_f3r/ANGULAR_TWIST_E24.md):
+  archived exact-motion cost +20.73% (153.009→184.724 ns/atom-step);
+  fresh-Q strict replay FAIL on pin `fe1c4d6c62` retained (`940e775150`);
+  deterministic fix `5662557754` corrected receipt (`0967fa1dc0`):
+  printed replay 21/21 PASS, trained Ada STO5k B0 152.123 vs Q
+  184.152 ns/atom-step (+21.05%). No A100 claim.
+- 17 Dec 2026 — [Loup-F3R dataset integrity, repeats cap and source limits](docs/loup_f3r/INTEGRITY.md):
+  zero confirmed exact/UID/parent overlap (`3b2100ebe0`); repeats gross
+  cap 7,629,268 keys is metadata headroom, not supply — reserved shapes
+  intersect 7,617,992 keys, shape ≠ prototype (`fc11060821`);
+  strict-novelty sources are tiny (`459993e498`); sAlex25 lineage
+  cannot close from sampled shard, geometry recovery unsafe
+  (`41103baba0`, `ca60bb509f`). No repeats expansion.
+- 17 Dec 2026 — [Loup-F3R curated G/S/L weighting at E24, L rejected](docs/loup_f3r/CURATION.md):
+  guarded G vs environment-upweighted L vs shuffled S
+  (`14a12dd3c01a`, `35a3edcf82`); signed DEV rejects L — low +5.11/+5.29
+  vs G/S worse all seeds, OMat stress +0.145 all seeds, harm in CN<3/O
+  subsets (`772d0bf8cb`); physics 10 ps 1/6 each (`3a7c071610`). Keep G.
 - 17 Dec 2026 — [Loup-F3R V43 angular transport at E24, fails vs P](docs/loup_f3r/ANGULAR_E24.md):
   pre-contraction vector+quadrupole transport active (twist 48/48,
   `15e81e2e40`) but signed DEV Q−P general/rare +1.63/+5.91 resolved
@@ -1483,6 +1501,110 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   contact gate failure #2**. Internal-VALID SSE leaders (#455 etc.)
   are not DEV evidence. Decision: don't scale V43; no physics
   qualification. Timing deferred with E100 to the second ledger.
+  Timing for E100/V43 is consolidated in the phase-2 entries below.
+
+- **MEASUREMENT — V43 sm89 timing and deterministic replay fix
+  (phase-2 consolidation).** Archived zero-gain exact motion
+  (`940e775150`, [angular_inference_fe1c4d6.json](docs/loup_f3r/angular_inference_fe1c4d6.json)):
+  PASS, +20.73% wall (153.009→184.724 ns/atom-step; order ratios
+  1.20710/1.20745; ΔF=0 on identical motion — isolated activated
+  graph cost on leeloo RTX 4000 Ada, 32/32 arms >3.61 s). Fresh E24
+  B0/Q descriptive +20.64% (152.648→184.161 ns/atom-step) is
+  trajectory-specific. **Strict replay FAIL on fresh Q only** at pin
+  `fe1c4d6c62`: max same-frame MSD spread 8e-8 Å² and |ΔE| spread
+  1.99e-5 meV/atom across 8 Q replays (same rebuilds); unordered
+  double atomic adds identified by NativeEngine as plausible, not
+  proven — FAIL retained in the receipt. Deterministic fix pin
+  `5662557754`, corrected receipt `0967fa1dc0`
+  ([angular_inference_5662557.json](docs/loup_f3r/angular_inference_5662557.json),
+  linking the original failure): fresh E24 B0/Q-42 strict replay
+  **PASS** — all 21 printed movement rows identical within each
+  model across 8 runs in both orders; trained whole-Ada STO-5000
+  B0 152.123 vs Q 184.152 ns/atom-step (**+21.05%**; order ratios
+  1.20990632/1.21119109; 3.603–4.388 s measured; Q final MSD
+  0.0517129 Å², ΔE 0.0034477698 meV/atom, 289 timed rebuilds).
+  Printed replay only — no bitwise-determinism or 10 ps claim, and
+  the original FAIL stands for the unfixed pin. All-nine twist
+  receipt `68041f1f783e` ([ANGULAR_TWIST_E24.md](docs/loup_f3r/ANGULAR_TWIST_E24.md)).
+  No A100 timing is claimed for any arm here.
+
+- **MEASUREMENT/NEGATIVE — dataset integrity, repeats cap and source
+  limits (phase-2).** Integrity (`3b2100ebe029`,
+  [INTEGRITY.md](docs/loup_f3r/INTEGRITY.md); receipts SHA-256
+  `dca5b3e050…` / `35f97a556a…`): on 2,019,167 TRAIN frames, zero
+  UID/parent/confirmed-exact-periodic overlap with long120 or
+  internal VALID; six MatPES near links (distinct parents) — guarded
+  G removes those six rows only. Ce/Eu/Gd frames are 2,455 of 2,480
+  with max |stress component| >1 eV/Å³ (concentration, not proof of
+  bad labels). All 31,827 frames with net-force drift >1 meV/Å
+  (286 >10) come from diverse65/random AIMD; no labels edited or
+  centred. A full formula union veto would remove 10,382 frames and
+  erase 2,247/4,486 unary rows across 31 elements — not applied.
+  Repeats (`fc11060821d978`, [REPEATS.md](docs/loup_f3r/REPEATS.md)):
+  the 7,629,268-key gross cap is metadata-only headroom, **not**
+  supply — reserved anonymous shapes alone intersect 7,617,992 of
+  7,629,268 keys; shape ≠ prototype/duplicate proof and a global
+  veto does not prove actual leakage. After cumulative screens only
+  390 keys / 139 parents remain unresolved, and the pre-existing
+  signed raw screen found just 263 same-parent candidates / 98
+  parents (none released); reaching 3M frames from existing parents
+  is impossible (980,839 more needed). Decision: **no repeats
+  expansion** — repeating draws is extra exposure, not new data.
+  Sources (`459993e498` / `ef60256415` / `41103baba0`): strict
+  OMat24 novelty is only 65 parents / 150 frames (59 independent
+  representatives, all high-force) among 18,934,297 cached keys, and
+  263 static-augmentation frames / 98 parents — not a general TRAIN
+  expansion bound; MatPES census 382,202 TRAIN frames (54,471
+  outside pre-purge, no independent recipients before labels); the
+  8,000-row public Alexandria catalog is **not** a sample of the
+  14,025,780 sAlex25 trajectory labels (2,576 seen parents; 2,110
+  new AGMs with seen formulas; 3,314 new AGMs/new formulas; 35
+  survive partial metadata shape filters; no certification, SID
+  persistence unknown). Lineage (`ca60bb509f`): the one approved
+  sampled shard `pbe_traj_0453.aselmdb` (1,180 records, distinct
+  opaque 32-hex IDs, empty data, no sid/AGM token) cannot close
+  lineage; geometry-only SID recovery was assessed **unsafe** under
+  the pre-geometry rule (no pre-geometry ID gate in the LMDB; no
+  JSON downloaded, geometry or E/F/S parsed) — a publisher
+  crosswalk / ID-bearing export is required. The 2,839 historical
+  TRAIN parent links disambiguate to 0 ambient WBM-MatPES, 2,544
+  pressure-union (not ambient), 295 unclassified official benchmark
+  IDs: parent linkage, **not** demonstrated test-frame leakage.
+
+- **NEGATIVE — curated G/S/L weighting at E24: reject L, keep G.**
+  Guarded corpus (`14a12dd3c01a`, [CURATION.md](docs/loup_f3r/CURATION.md)):
+  G = six-parent near-link exclusion only (2,019,161 frames, original
+  weights); L upweights underrepresented local environments
+  (parent-count/coordination/force classes, exact mass-matched);
+  S = L weights shuffled within strata (negative control). Screen
+  (`35a3edcf82`, [CURATED_E24.md](docs/loup_f3r/CURATED_E24.md)):
+  9/9 matched epoch-0 init (V42 `fe1c4d6c62`), 216 exposures audited;
+  internal VALID is diagnostic only. Signed DEV
+  (`772d0bf8cb`, [DATA.md](docs/loup_f3r/DATA.md) curated section;
+  evaluator `b10075ae72…`, verified `45f4109e…`): RMSE G/S/L
+  general 206.74/207.11/206.98, rare 344.79/342.29/341.35, low
+  144.47/144.29/149.58 meV/Å. **Reject L:** low Δ +5.11 [−0.20, +10.45]
+  vs G and +5.29 [+1.29, +9.09] vs S (worse in all seeds vs both;
+  low MAE also up); no resolved rare compensation; OMat24 stress
+  worse in all seeds vs G (+0.145 pooled). The extra low error
+  concentrates in coordination <3 sites (94.1%/97.2% of net ΔSSE vs
+  G/S) and oxygen sites (81.7%/68.7%, overlapping descriptive
+  partitions, not independent causes). G−historical-P differences
+  are unresolved — the six-row guard alone does not explain G.
+  Physics (`3a7c071610`,
+  [PHYSICS_CURATED_E24.md](docs/loup_f3r/PHYSICS_CURATED_E24.md)):
+  G/S/L 200 fs 3/6 each, 10 ps 1/6 each (STO-only passes), nominal
+  18/18 and contact 18/18 — no promotion. Decision: keep G weights;
+  environment upweighting as implemented is rejected. Exact-model
+  note for GRACE comparisons in these receipts: the evaluated
+  **GRACE-3L-OMat-large is OMat24-only**, distinct from the separate
+  `-ft-AM` variant ([HF CHANGELOG](https://huggingface.co/AMS-ICAMS-RUB/grace-foundation-models/blob/928a4d625f514d7eef9fb95587f8eaba6aa4c8dc/CHANGELOG.md#L119-L121));
+  its exact training count is undisclosed and must not be inferred.
+  The 3,072 official OMat24 validation frames are identified by
+  `long120_blind.csv` / `balance_shards.csv:146-148`; MatPES
+  provenance is 218 upstream-train frames (216 after the low-site
+  mask) / 294 upstream-validation frames. Nothing here claims the
+  100M-parameter checkpoint was evaluated.
 
 ### Loup-F 2, native development screens
 
