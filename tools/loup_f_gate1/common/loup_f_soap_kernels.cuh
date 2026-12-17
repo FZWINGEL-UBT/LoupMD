@@ -172,9 +172,9 @@ __device__ __forceinline__ void adam_moments(
 
 template <typename T>
 __device__ __forceinline__ void adam_apply_tile(
-    const PDesc<T>& q, long start, int stride, int tot, const T* sc, T eps
+    const PDesc<T>& q, long start, int stride, int tot, long support, const T* sc, T eps
 ) {
-    const T cs = (T)((double)q.n / ((double)tot + 1.0));
+    const T cs = (T)((double)support / ((double)tot + 1.0));
     for (long i = start; i < q.n; i += stride) {
         T p = q.p[i];
         const T g = q.g[i] * sc[0];
@@ -189,23 +189,29 @@ __device__ __forceinline__ void adam_apply_tile(
     }
 }
 
-template <typename T>
+template <typename T, bool Active>
 __global__ void __launch_bounds__(256) k_caut_adam_apply(
     const PDesc<T>* __restrict__ d, const int* __restrict__ tiles,
     const int* __restrict__ totals, const T* __restrict__ sc, double eps_d
 ) {
     const int pid = tiles[2 * blockIdx.x];
     const long start = tiles[2 * blockIdx.x + 1] + threadIdx.x;
-    adam_apply_tile(d[pid], start, kAdamStride, totals[pid], sc, (T)eps_d);
+    const int slot=Active ? 2*pid : pid;
+    adam_apply_tile(d[pid], start, kAdamStride, totals[slot],
+                    Active ? totals[slot+1] : d[pid].n, sc, (T)eps_d);
 }
 
-template <typename T>
+// Cautious Optimizers (Liang et al., arXiv:2411.16085). In the
+// active-support experiment, absent species must not inflate the step
+// of a present pair. Normalize over nonzero gradients, NOT just the
+// coordinates passing the sign test. Moments and EMA still update.
+template <typename T, bool Active>
 __global__ void __launch_bounds__(256) k_caut_adam_compact(
     const PDesc<T>* __restrict__ d, const int* __restrict__ adam_pids,
     const T* __restrict__ sc, double b1_d, double b2_d, double eps_d, int do_caut,
     const int* __restrict__ tiles = nullptr, int* __restrict__ totals = nullptr
 ) {
-    __shared__ int sm_c[8];
+    __shared__ int sm_c[8], sm_active[8];
     const int pid = tiles ? tiles[2 * blockIdx.x] : adam_pids[blockIdx.x];
     const PDesc<T> q = d[pid];
     const int tid = threadIdx.x;
@@ -236,22 +242,30 @@ __global__ void __launch_bounds__(256) k_caut_adam_compact(
 
     if (q.n <= 256) {
         T p = T(0), m = T(0), v = T(0);
-        int pos = 0;
+        int pos = 0, active = 0;
         if (tid < q.n) {
             p = q.p[tid];
             const T g = q.g[tid] * coef;
+            if constexpr (Active) active = g != T(0);
             adam_moments(q, tid, g, b1, omb1, b2, omb2, m, v);
             if (m * g > T(0)) pos = 1;
         }
         const int wcnt = __popc(__ballot_sync(0xffffffffu, pos != 0));
         if ((tid & 31) == 0) sm_c[tid >> 5] = wcnt;
+        if constexpr (Active) {
+            int n=__popc(__ballot_sync(0xffffffffu,active));
+            if ((tid & 31)==0) sm_active[tid>>5]=n;
+        }
         __syncthreads();
-        int tot = 0;
+        int tot = 0, support = Active ? 0 : q.n;
         #pragma unroll
-        for (int k = 0; k < 8; ++k) tot += sm_c[k];
+        for (int k = 0; k < 8; ++k) {
+            tot += sm_c[k];
+            if constexpr (Active) support+=sm_active[k];
+        }
         if (tid < q.n) {
             if (pos) {
-                const T cs = (T)((double)q.n / ((double)tot + 1.0));
+                const T cs = (T)((double)support / ((double)tot + 1.0));
                 const T denom = o_sqrt(v) / bc2s + eps;
                 p -= cs * (step_size * m / denom);
             }
@@ -262,24 +276,38 @@ __global__ void __launch_bounds__(256) k_caut_adam_compact(
     }
 
     // Two-pass for q.n > 256: pass 1 updates m, v, vmax and counts m*g > 0; pass 2 applies cautious update + EMA
-    int cnt = 0;
+    int cnt = 0, active = 0;
     for (long i = start; i < q.n; i += stride) {
         const T g = q.g[i] * coef;
         T m, v;
         adam_moments(q, i, g, b1, omb1, b2, omb2, m, v);
         if (m * g > T(0)) ++cnt;
+        if constexpr (Active) active+=g!=T(0);
     }
     #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) cnt += __shfl_xor_sync(0xffffffffu, cnt, o);
-    if ((tid & 31) == 0) sm_c[tid >> 5] = cnt;
+    for (int o = 16; o > 0; o >>= 1) {
+        cnt += __shfl_xor_sync(0xffffffffu, cnt, o);
+        if constexpr (Active) active+=__shfl_xor_sync(0xffffffffu,active,o);
+    }
+    if ((tid & 31) == 0) {
+        sm_c[tid >> 5] = cnt;
+        if constexpr (Active) sm_active[tid >> 5]=active;
+    }
     __syncthreads();
     int tot = 0;
+    long support=Active ? 0 : q.n;
     #pragma unroll
-    for (int k = 0; k < 8; ++k) tot += sm_c[k];
+    for (int k = 0; k < 8; ++k) {
+        tot += sm_c[k];
+        if constexpr (Active) support+=sm_active[k];
+    }
     if (split) {
-        if (tid == 0) atomicAdd(totals + pid, tot);
+        if (tid == 0) {
+            atomicAdd(totals+(Active ? 2*pid : pid),tot);
+            if constexpr (Active) atomicAdd(totals+2*pid+1,int(support));
+        }
     } else {
-        adam_apply_tile(q, start, stride, tot, sc, eps);
+        adam_apply_tile(q, start, stride, tot, support, sc, eps);
     }
 }
 

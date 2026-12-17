@@ -298,6 +298,20 @@ Training: `--epochs N --batch N --eval-every N --lr X --lr-final X --beta1 X --b
 (defaults: epochs 30, batch 4, lr 1e-2→1e-4 cosine+warmup, β=0.995/0.995 SOAP, ema 0.98,
 wE/wF/wS = 1/20/5, seed 42).
 
+`--draw-seed N` changes just the shuffle and replay stream, not the
+model initialization. Omit it for the original coupled `--seed`.
+`--timing` also logs the largest force squared-error contributor per
+validation head after each evaluation epoch: zero-based frame index
+in the concatenated validation inputs, atom count, component RMSE and
+fraction of that head's total squared force error. No frames are removed.
+
+`--active-caution` is a training-only control for
+[cautious Adam](https://arxiv.org/abs/2411.16085) within blocked SOAP.
+For each parameter array multiply accepted updates by the count of
+nonzero clipped gradients divided by one plus the number agreeing with
+the momentum sign. Normally the numerator is the array size, including
+absent species. All moment and EMA updates are preserved. No MD change.
+
 `--pair-basis 1` trains both radial gate banks in coordinates shared by
 periodic-table families; `2` is the matched shuffled-family control, `0`
 the independent default. Requires unfrozen Reg1 with four S2 filters and

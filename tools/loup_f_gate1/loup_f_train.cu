@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cerrno>
 #include <cstring>
 #include <fstream>
 #include <set>
@@ -54,6 +55,8 @@ struct EvalMetrics {
     double f_rmse_mev_a  = 0.0;
     double s_rmse_mev_a3 = 0.0;
     int n_e = 0, n_f = 0, n_s = 0;
+    double peak_frame_sse = 0;
+    size_t peak_frame = 0;
 };
 
 struct PerHeadEval {
@@ -65,7 +68,7 @@ struct PerHeadEval {
 template <typename Real>
 PerHeadEval evaluate_frames_chunked(
     LoupFModel<Real>& model, const std::vector<Frame>& frames, const Real* P_ptr,
-    DevBatch<Real>& batch, int chunk_sz = 32)
+    DevBatch<Real>& batch, int chunk_sz = 32, bool influence = false)
 {
     PerHeadEval out;
     const int H = std::max(1, model.vocab.n_heads);
@@ -106,11 +109,16 @@ PerHeadEval evaluate_frames_chunked(
                 h_se[hd] += de * de; ++out.by_head[hd].n_e;
             }
             if (fr.has_F) {
+                const double before=h_sf[hd];
                 for (int i = 0; i < 3 * fr.n; ++i) {
                     double df = (double)hF[3*a_off + i] - (double)hFref[3*a_off + i];
                     if (!std::isfinite(df)) out.finite_ok = false;
                     sf += df * df; ++out.overall.n_f;
                     h_sf[hd] += df * df; ++out.by_head[hd].n_f;
+                }
+                if (influence && h_sf[hd]-before>out.by_head[hd].peak_frame_sse) {
+                    out.by_head[hd].peak_frame_sse=h_sf[hd]-before;
+                    out.by_head[hd].peak_frame=b0+b;
                 }
             }
             if (fr.has_S && fr.vol > 1e-9) {
@@ -1158,6 +1166,8 @@ struct TrainOpts {
     double center_weight = 0;
     double pressure_huber = 0;
     uint64_t seed = 42;
+    uint64_t draw_seed = 0;
+    bool active_caution = false;
     std::string save_ckpt;
     std::string save_best;
     std::string load_ckpt;
@@ -1215,6 +1225,8 @@ static void print_usage(FILE* out) {
         "  --epochs N  --batch N  --eval-every N  --lr X  --lr-final X  --beta1 X  --beta2 X  --ema X\n"
         "  --skip-train-eval                Report loss and validation per head without rescoring TRAIN (needs --valid-head)\n"
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
+        "  --draw-seed N                     Shuffle seed only; defaults to --seed\n"
+        "  --active-caution                  Normalize cautious Adam by nonzero gradient count\n"
         "  --unary-weight X  Multiply TRAIN loss for single-element structures after fitting E0 (default 1)\n"
         "  --force-sites N   Fixed force denominator 3*N instead of 3*n_atoms (0: per frame)\n"
         "  --paired-forces NAME=delta|absolute|control   Group displacement pairs on one TRAIN head; even batch\n"
@@ -1283,6 +1295,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--smoke") { if (!mark("smoke")) return false; opt.smoke = true; }
         else if (a == "--selftest") { if (!mark("selftest")) return false; opt.selftest = true; }
         else if (a == "--timing") { if (!mark("timing")) return false; opt.timing = true; }
+        else if (a == "--active-caution") { if (!mark("active-caution")) return false; opt.active_caution=true; }
         else if (a == "--data-threads") { if (!mark("data-threads") || !take_int(opt.data_threads)) return false; }
         else if (a == "--check-gate0a-parity") { if (!mark("check-gate0a-parity")) return false; opt.check_gate0a = true; }
         else if (a == "--train-head" || a == "--valid-head" || a == "--test-head") {
@@ -1397,15 +1410,18 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--force-huber") { if (!mark("force-huber") || !take_double(opt.force_huber)) return false; }
         else if (a == "--pressure-huber") { if (!mark("pressure-huber") || !take_double(opt.pressure_huber)) return false; }
         else if (a == "--wS") { if (!mark("wS")) return false; if (!take_double(opt.wS)) return false; }
-        else if (a == "--seed") {
-            if (!mark("seed")) return false;
+        else if (a == "--seed" || a == "--draw-seed") {
+            if (!mark(a=="--seed" ? "seed" : "draw-seed")) return false;
             const char* v = take_value();
             if (!v) return false;
             std::string s = v;
             bool digits = !s.empty();
             for (char c : s) digits = digits && (c >= '0' && c <= '9');
-            if (!digits) return fail("--seed must be an unsigned integer, got '" + s + "'");
-            opt.seed = (uint64_t)std::strtoull(s.c_str(), nullptr, 10);
+            if (!digits) return fail(a+" must be an unsigned integer, got '" + s + "'");
+            errno=0;
+            auto value=std::strtoull(s.c_str(),nullptr,10);
+            if (errno==ERANGE) return fail(a+" must fit in uint64");
+            (a=="--seed" ? opt.seed : opt.draw_seed)=value;
         }
         else return fail("unknown argument '" + a + "' (typos are rejected; see --help)");
     }
@@ -1573,7 +1589,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         if (has("save-ckpt") || has("save-best"))
             return fail("--save-ckpt/--save-best are not allowed in --load-ckpt evaluation mode (evaluation never writes checkpoints)");
         static const char* kTrain[] = {"freeze-s1","batch","epoch-samples","balance-low","protect-tail","eval-every","skip-train-eval","lr","lr-final","beta1","beta2","ema",
-                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","unary-weight","pair-basis","force-sites","force-huber","pressure-huber"};
+                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","unary-weight","pair-basis","force-sites","force-huber","pressure-huber","draw-seed","active-caution"};
         for (const char* f : kTrain)
             if (has(f)) return fail(std::string("--") + f + " is a training flag and is not allowed in --load-ckpt evaluation mode");
     }
@@ -1920,6 +1936,46 @@ static bool run_gate1_selftests_impl() {
         }
         report("pair basis: preserve live function and share two gate adjoints by chemistry",ok);
     }
+    {
+        // Append absent species to the same three observations. Span
+        // single-warp, multi-warp, strided and cross-CTA reductions. The
+        // second step reverses one sign against its momentum.
+        const int lengths[]={3,193,777,1871,lrsk_opt::kAdamStride+3};
+        int total=0;
+        for (int n:lengths) total+=n;
+        std::vector<TrainReal> host(total,0);
+        TrainReal *p,*g;
+        size_t bytes=total*sizeof(TrainReal);
+        LFG1_CUDA_CHECK(cudaMalloc(&p,bytes));
+        LFG1_CUDA_CHECK(cudaMalloc(&g,bytes));
+        LFG1_CUDA_CHECK(cudaMemset(p,0,bytes));
+        LoupFSoapOptimizer<TrainReal> so;
+        so.cfg.active_caution=true;
+        int off=0;
+        for (int n:lengths) {
+            so.add_param(p+off,g+off,nullptr,n,false);
+            host[off]=host[off+n/2]=host[off+n-1]=TrainReal(.1);
+            off+=n;
+        }
+        LFG1_CUDA_CHECK(cudaMemcpy(g,host.data(),bytes,cudaMemcpyHostToDevice));
+        so.step(.01,1);
+        off=0;
+        for (int n:lengths) { host[off+n/2]=TrainReal(-.01); off+=n; }
+        LFG1_CUDA_CHECK(cudaMemcpy(g,host.data(),bytes,cudaMemcpyHostToDevice));
+        so.step(.01,2);
+        LFG1_CUDA_CHECK(cudaMemcpy(host.data(),p,bytes,cudaMemcpyDeviceToHost));
+        bool ok=true;
+        off=0;
+        for (int n:lengths) {
+            for (int k=0;k<n;++k) {
+                double expected=k==0 || k==n-1 ? -.0175 : k==n/2 ? -.0075 : 0;
+                ok &= std::abs(host[off+k]-expected)<1e-8;
+            }
+            off+=n;
+        }
+        report("active caution: sparse updates independent of absent species and tile count",ok);
+        cudaFree(p); cudaFree(g);
+    }
     // ---- 1. CLI parser/validator ----
     {
         auto try_parse = [](std::vector<std::string> args, TrainOpts& o, std::string& e) -> bool {
@@ -1938,6 +1994,7 @@ static bool run_gate1_selftests_impl() {
         report("cli: missing value before next flag rejected", !try_full({"--epochs", "--lr", "0.1"}, e));
         report("cli: --train-head without NAME= rejected", !try_full({"--train-head", "file.xyz"}, e));
         report("cli: duplicate singleton --seed rejected", !try_full({"--seed", "1", "--seed", "2"}, e));
+        report("cli: shuffle seed overflow rejected", !try_full({"--smoke","--draw-seed","18446744073709551616"},e));
         report("cli: --H1 65 rejected (kernel h1[64] bound)", !try_full({"--H1", "65", "--epochs", "1", "--train-head", "t=a.xyz"}, e));
         report("cli: --k2 7 rejected (kernel [6] bound)", !try_full({"--k2", "7", "--epochs", "1", "--train-head", "t=a.xyz"}, e));
         report("cli: --init-head without --init-trunk rejected", !try_full({"--init-head", "dft=teacher"}, e));
@@ -2896,6 +2953,7 @@ int main(int argc, char** argv) {
         soap.cfg.soap_lr_mult = opt.soap_lr_mult;
         soap.cfg.soap_refresh = opt.soap_refresh;
         soap.cfg.soap_wd      = opt.wd;
+        soap.cfg.active_caution=opt.active_caution;
         model.register_optimizer(soap);
     }
 
@@ -2991,7 +3049,11 @@ int main(int argc, char** argv) {
             order.resize(train_frames.size());
             for (size_t i=0; i<order.size(); ++i) order[i]=int(i);
         }
-        Rng64 shuf_rng(opt.seed + 777);
+        const uint64_t draw=has_flag("draw-seed") ? opt.draw_seed : opt.seed;
+        Rng64 shuf_rng(draw + 777);
+        if (opt.active_caution || has_flag("draw-seed"))
+            std::printf("[Schedule] seed=%llu draw_seed=%llu active_caution=%d\n",
+                        (unsigned long long)opt.seed,(unsigned long long)draw,int(opt.active_caution));
         double* d_ep_loss = nullptr;
         LFG1_CUDA_CHECK(cudaMalloc(&d_ep_loss, sizeof(double)));
         const int samples = opt.epoch_samples ? opt.epoch_samples : int(train_frames.size());
@@ -3063,8 +3125,17 @@ int main(int argc, char** argv) {
                     check_eval_finite(evt, "train");
                 }
                 if (have_valid) {
-                    evv = evaluate_frames_chunked(model, valid_frames, model.d_ema, ev_batch, 32);
+                    evv = evaluate_frames_chunked(model, valid_frames, model.d_ema, ev_batch, 32,opt.timing);
                     check_eval_finite(evv, "valid");
+                    if (opt.timing) for (int h=0;h<vocab.n_heads;++h) {
+                        const auto& m=evv.by_head[h];
+                        if (!m.peak_frame_sse) continue;
+                        const int n=valid_frames[m.peak_frame].n;
+                        const double rms=m.f_rmse_mev_a*1e-3;
+                        std::printf("[Influence] epoch=%d head=%s valid_index=%zu atoms=%d frame_F_meV_A=%.9g head_SSE_share=%.9g\n",
+                                    ep,vocab.head_names[h].c_str(),m.peak_frame,n,1000*std::sqrt(m.peak_frame_sse/(3*n)),
+                                    m.peak_frame_sse/(m.n_f*rms*rms));
+                    }
                 }
                 const auto& last = have_valid ? evv : evt;
                 const double metric = last.overall.f_rmse_mev_a;

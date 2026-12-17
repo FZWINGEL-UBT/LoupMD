@@ -34,6 +34,7 @@ struct SoapOptConfig {
     double adam_b2      = 0.99;
     double adam_eps     = 1e-8;
     int    cautious     = 1;
+    bool   active_caution = false;
     double soap_b1      = 0.995;
     double soap_b2      = 0.995;
     double soap_eps     = 1e-8;
@@ -177,7 +178,7 @@ public:
             LFG1_CUDA_CHECK(cudaMemcpy(d_desc, h_desc.data(), h_desc.size() * sizeof(lrsk_opt::PDesc<T>), cudaMemcpyHostToDevice));
         if (!h_adam_pids.empty()) {
             // Keep the original pid list. Only large models append a packed
-            // (pid, tile) schedule and one integer count per descriptor.
+            // (pid, tile) schedule and sign counts, optionally support.
             for (int pid : h_adam_pids) {
                 const long n = h_desc[pid].n;
                 if (n > lrsk_opt::kAdamLocal)
@@ -186,7 +187,7 @@ public:
                     ++adam_blocks;
             }
             adam_blocks += adam_split_blocks;
-            const size_t extra = adam_split_blocks ? 2 * adam_blocks + h_desc.size() : 0;
+            const size_t extra = adam_split_blocks ? 2 * adam_blocks + (1+cfg.active_caution)*h_desc.size() : 0;
             LFG1_CUDA_CHECK(cudaMalloc(&d_adam_pids, (h_adam_pids.size() + extra) * sizeof(int)));
             LFG1_CUDA_CHECK(cudaMemcpy(d_adam_pids, h_adam_pids.data(), h_adam_pids.size() * sizeof(int), cudaMemcpyHostToDevice));
             if (adam_split_blocks) {
@@ -312,6 +313,15 @@ public:
                 d_mats, d_units + offset, d_desc, d_sc, d_ws, lr, cfg.soap_b2, cfg.soap_eps);
     }
 
+    template<bool Active>
+    void adam_step(const int* tiles,int* totals) {
+        lrsk_opt::k_caut_adam_compact<T,Active><<<adam_blocks,256>>>(
+            d_desc,d_adam_pids,d_sc,cfg.adam_b1,cfg.adam_b2,cfg.adam_eps,cfg.cautious,tiles,totals);
+        if (totals)
+            lrsk_opt::k_caut_adam_apply<T,Active><<<adam_split_blocks,256>>>(
+                d_desc,tiles,totals,d_sc,cfg.adam_eps);
+    }
+
     void step(double lr, int step_t) {
         if (!finalized) finalize();
         if (h_desc.empty()) return;
@@ -326,12 +336,9 @@ public:
         if (adam_blocks) {
             const int* tiles = adam_split_blocks ? d_adam_pids + h_adam_pids.size() : nullptr;
             int* totals = adam_split_blocks && cfg.cautious ? d_adam_pids + h_adam_pids.size() + 2 * adam_blocks : nullptr;
-            if (totals) LFG1_CUDA_CHECK(cudaMemsetAsync(totals, 0, h_desc.size() * sizeof(int)));
-            lrsk_opt::k_caut_adam_compact<T><<<adam_blocks, 256>>>(
-                d_desc, d_adam_pids, d_sc, cfg.adam_b1, cfg.adam_b2, cfg.adam_eps, cfg.cautious, tiles, totals);
-            if (totals)
-                lrsk_opt::k_caut_adam_apply<T><<<adam_split_blocks, 256>>>(
-                    d_desc, tiles, totals, d_sc, cfg.adam_eps);
+            if (totals) LFG1_CUDA_CHECK(cudaMemsetAsync(totals,0,(1+cfg.active_caution)*h_desc.size()*sizeof(int)));
+            if (cfg.active_caution) adam_step<true>(tiles,totals);
+            else adam_step<false>(tiles,totals);
         }
         if (!h_soap_pids.empty() && !h_units.empty()) {
             dim3 gprep(4, (unsigned)h_soap_pids.size(), 1);
