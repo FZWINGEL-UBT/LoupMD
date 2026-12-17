@@ -2,6 +2,25 @@
 
 Use the **recorded** velocity-Verlet trajectory, not the difference between two independently integrated runs. The diagnostic recomputes FP64 potential energies and forces with the same F3R checkpoint and head at each recorded position. It never advances an FP64 trajectory, edits velocities or corrects the observed energy.
 
+## Matched 512-update fits: 40 fs and R6 at 200 fs
+
+**HOLD.** All four R6 starts stayed below 0.020 meV/atom for 40 fs, but both Si12O4 starts crossed it by 95 fs. All runs are `NOT_10PS`; a short window below the limit is not a pass. These are development fits (2,048 unique TRAIN structures, four epochs, batch 16). Compare R1 and R6 within this experiment. R2 is exploratory. The [32-update fits](SCREEN.md#do-full-width-models-learn-in-the-first-32-updates) used different training data and are not an isolated update-count intervention.
+
+Signed raw PE+KE change at **maximum absolute excursion** (meV/atom @ step). Bold entries exceeded the limit. The seed in the fit name is the training seed; all initial velocities use seed 42. R2 did not meet the four-start condition for extension.
+
+| Fit | EMA SHA-256 prefix | STO-40, 40 fs | Si12O4, 40 fs | STO-40, 200 fs | Si12O4, 200 fs |
+|---|---|---:|---:|---:|---:|
+| R1-42 | `6ac6fa35020f` | −0.002223 @12 | **−0.044807 @37** | — | — |
+| R1-43 | `d6efd928313a` | +0.005014 @20 | +0.004723 @30 | — | — |
+| R6-42 | `ca513c2fa2bd` | +0.003671 @22 | −0.014812 @37 | +0.004354 @72 | **−0.075747 @83** |
+| R6-43 | `5211a6d1221a` | +0.002694 @18 | −0.005956 @40 | −0.005240 @173 | **−0.020684 @95** |
+| R2-42 | `5c7052933fb0` | +0.004016 @25 | **−0.022932 @40** | — | — |
+| R2-43 | `3d1732343141` | +0.002822 @24 | −0.014757 @38 | — | — |
+
+**Attribution on Si12O4.** R1-42 and R2-42 first crossed at steps 33 and 38; FP64 quadrature + boundary at their respective peaks was −0.044849 and −0.023013 meV/atom. R6-42 and R6-43 first crossed at 68 and 94. At their peaks the same sum was −0.07562869 and −0.02067716, versus kick + readout of −0.00011827 and −0.00000697. **Integration alone exceeded the limit in all four cases.** Full R6-42 Si12O4 replay stopped at step 155 at the 2 Å displacement guard. For both R6 Si12O4 diagnoses, `probe --work` used the exact 101-frame prefix (0–100 fs, including both peaks; maximum closure <6.1e−13 meV/atom). All 201 endpoints of each 200 fs run counted toward the physical maximum. The longer runs started afresh with identical positions and velocities; over the first 40 fs their energy changes differed from the shorter runs by at most 0.000023 meV/atom.
+
+**Reproduction.** Guarded trillian RTX A4000, CUDA 13.2.86 `sm_86`, LoupMD `4d8c6b03da9879a2e42fed00588d66c67c37830d`. Under `/mnt/homes/zwingel`, verify `loup-f3r-curve/runs/<fit>/final.f3r` against `fit.json`. Use frame 0 of `loup-f-experts/exp1/sto-40.xyz` or `loup-f-tensor/sy1/panel/Si12O4.xyz` as geometry only. All 24 [driver checks](../../tools/loup_f3r_md/README.md#single-structures-and-numerical-checks) passed (each original and `--contact 0.8`, FP64 parity, net force, force and six stress differences, rotation and reflection). On the **originals** run the NVE command below with `--steps 40` or `--steps 200`, graph on, 1 fs Verlet, 0.5 Å skin, `--every 1`. Raw PE+KE recomputed from all 1,296 saved endpoints agreed with printed changes within 5e−14 meV/atom. Logs, trajectories, work and digests: `loup-f3r-md/curve512-4d8c6b03da/`, `receipt.sha256` SHA-256 `f1920d75e4be5402c24eb130e014a405c29e2524f0b45139b7bc4d9489d68bf8`.
+
 ## Measured short control: narrow R6, eight training updates
 
 **Both starts already crossed the physical limit by step 33.** This is a 40 fs smoke diagnosis (`NOT_10PS`), not qualification, a 10 ps drift forecast, or evidence about a production-width fit. The common initial coordinates and velocities were identical (distorted STO-40, MatPES head, 300 K, seed 42, 0.5 Å skin); each path was replayed on its own recorded coordinates.
