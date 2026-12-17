@@ -1,0 +1,196 @@
+{
+  "scope": "V35 B0 vs V40; whole-step moving STO-5000, one matched trained EMA pair. NOT_10PS. Not an isolated kernel, accuracy or physical stability result.",
+  "observations": "V40 took 3.39% less wall time here, but rebuilt 368 rather than 404 times in 4750 timed steps. Both cells heated and moved substantially; the physical paths differ. Even the reversed process at constant sampled 2385 MHz retained the wall difference.",
+  "model_order": [
+    "LOUPFV35",
+    "LOUPFV40"
+  ],
+  "timing": {
+    "wall_ratio": 0.96612723,
+    "process_ratios": [
+      0.96629618,
+      0.96595858
+    ],
+    "quartet_ratios": [
+      0.96640351,
+      0.96618903,
+      0.9657872,
+      0.96612983
+    ],
+    "mean_ns_atom_step": [
+      183.44594413,
+      177.23212088
+    ],
+    "mean_SM_MHz": [
+      2384.88970588,
+      2388.75
+    ],
+    "timed_s_range": [
+      4.20317758,
+      4.36406472
+    ]
+  },
+  "ratio_definition": "Mean V40 wall / mean V35 wall. Two separate processes, each ABBA then BAAB, first A=V35 then A=V40. Quartet ratios follow execution order.",
+  "source": "13a2f5dbd61542e650b87d086d3b5614290f43fa",
+  "build": "make -C tools/loup_f_md ARCH=sm_89 all; NVCC 13.2.86, NVCC_CCBIN=/usr/bin/g++",
+  "device": "leeloo; NVIDIA RTX 4000 Ada Generation, 595.99.02, 130.00 W",
+  "binary_ids": {
+    "order": "ABBABAAB",
+    "build_id": "cc1e8e37cfa20b28",
+    "A_id": "e4bfa14ea0306282",
+    "B_id": "d38caad4c7a7c3a5",
+    "xyz_id": "a4143e7b57ebc353",
+    "device": 0,
+    "sm": 89,
+    "driver": 13020,
+    "runtime": 13020,
+    "gpu": "NVIDIA RTX 4000 Ada Generation"
+  },
+  "trained_pair": "Seed 42; command.json differs only in --bond-joint 0 vs 1. Both final.loupf hashes match fit.json. [S2] Bond joint=0/1 confirmed every arm.",
+  "inputs_sha256": {
+    "/mnt/homes/zwingel/loup-f3r-hybrid/runs/B0-42/final.loupf": "2afc8a80eb27ebb14c2c785384e05cb8cf6a2eeddcb4fe21fde56082b046c1c3",
+    "/mnt/homes/zwingel/loup-f3r-hybrid/runs/H-42/final.loupf": "d58964b4ae525cbd2aad2dd7e519bf87b3b5766442bf6ca07978a88907374eb4",
+    "/mnt/homes/zwingel/loup-f-experts/exp1/sto-5000.xyz": "a51ac871438a31e44f0c6d51e9a2e7e4bcf06800809c37e49791b8e55f7b8f6d",
+    "/mnt/homes/zwingel/loup-f3r-check/hybrid-13a2f5dbd6/build/loup_f_md/sm_89/loup_f_md": "247ae5c5d48b69e3aba6a663d170bea0e141fab87384517c80ce281e668ff604"
+  },
+  "SASS": {
+    "kernel": "k_b2p_simt P14 arithmetic SIMT8 md::Geometry, B0 and variant; static instruction slots including padding, not runtime counts",
+    "context": [
+      0,
+      4
+    ],
+    "registers": [
+      122,
+      125
+    ],
+    "shared_bytes": [
+      2176,
+      2176
+    ],
+    "stack_bytes": [
+      0,
+      0
+    ],
+    "local_bytes": [
+      0,
+      0
+    ],
+    "slots": [
+      1088,
+      1248
+    ],
+    "sha256": "883c86c129fed161699d178d9c9b1cd0e2d2eeddca2a17c7da140f458bbce30f"
+  },
+  "prequalification": "Murphy guard declined (75) before GPU use. Leeloo after handoff. Seed 42 both models passed STO-40 and Si12O4 original/0.8 Å parity, force and strain FD, O(3) and 200 fs VV checks (loup-f3r-md/joint-13a2f5dbd6/42.audit.log).",
+  "moving_200fs_before_timing": [
+    {
+      "closest_A": 1.10687,
+      "max_abs_meV_at": 0.0041506257,
+      "final_meV_at": -0.0035026162,
+      "final_K": 390.9401,
+      "T_K_range": [
+        247.0275,
+        393.3284
+      ],
+      "final_MSD_A2": 0.2269597,
+      "final_fraction_gt_1A": 0.0058,
+      "rebuilds": 13
+    },
+    {
+      "closest_A": 1.10538,
+      "max_abs_meV_at": 0.0023180465,
+      "final_meV_at": -0.0015130715,
+      "final_K": 290.9351,
+      "T_K_range": [
+        222.7631,
+        300
+      ],
+      "final_MSD_A2": 0.245323,
+      "final_fraction_gt_1A": 0.0202,
+      "rebuilds": 12
+    }
+  ],
+  "protocol": "Fresh LOUP_CACHE_DIR and CUDA cache per process. Each arm restarts frame 0, same velocities, MatPES head, analytic P14-SIMT8 FP32 resident graph. Synchronized host wall includes Verlet, force graph, list maintenance, reporting and memory samples. Memory is device-wide sampled usage, not allocation peak.",
+  "command": "loup_f_md --mode nve --ckpt A --compare-ckpt B --xyz sto-5000.xyz --head matpes --frame 0 --integrator verlet --dt-fs 1 --temp 300 --seed 42 --skin 0.5 --steps 5000 --every 250",
+  "per_arm": {
+    "warm_steps": 250,
+    "timed_steps": 4750,
+    "total_forces": 5001,
+    "timed_forces": 4750,
+    "timed_graph_launches": 4750,
+    "memory_samples": 20
+  },
+  "movement_first_of_each_model": [
+    {
+      "closest_A": 1.02399,
+      "max_abs_meV_at": 0.0085848867,
+      "final_meV_at": -0.0069523509,
+      "final_K": 518.2705,
+      "T_K_range": [
+        300,
+        518.2705
+      ],
+      "final_MSD_A2": 4.062898,
+      "final_fraction_gt_1A": 0.7674,
+      "rebuilds": 421
+    },
+    {
+      "closest_A": 1.04395,
+      "max_abs_meV_at": 0.0039318517,
+      "final_meV_at": -0.002840577,
+      "final_K": 417.1476,
+      "T_K_range": [
+        300,
+        420.9812
+      ],
+      "final_MSD_A2": 3.537116,
+      "final_fraction_gt_1A": 0.5348,
+      "rebuilds": 384
+    }
+  ],
+  "diagnostics": "Exclusive gpu_guard.py with two zero-utilization samples and zero compute apps before each launch. nvidia-smi sampled every 250 ms, approximate wall windows ending at nve_clock log timestamp. No clock or power adjustment.",
+  "evidence_directory": "/mnt/homes/zwingel/loup-f3r-check/hybrid-13a2f5dbd6",
+  "preflight": {
+    "guard": "[guard] util=0/0 apps=0 mem=2MiB 20:35:38 CET",
+    "raw_sha256": {
+      "evidence/qual42-leeloo.log": "36529e4a4a734cb3424c68c4762b13f6d811764e1ab4f2a080e99eca96922926",
+      "evidence/qual42-leeloo-gpu.csv": "ea06be052d842f51f6e421679e73bfd2a1f02b21c1bec8558e8aaae9fd4bfbc9"
+    }
+  },
+  "processes": [
+    {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 20:35:49 CET",
+      "raw_sha256": {
+        "evidence/B0-H.log": "485ff6eb544320463172fa5208e143c2dd46531cbcae44aba60e3bbd8292cb9f",
+        "evidence/B0-H-gpu.csv": "8d8ffec854ae5220edff0f149e634f262421e331f2bb6e9ec37308b39befdd78"
+      }
+    },
+    {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 20:36:35 CET",
+      "raw_sha256": {
+        "evidence/H-B0.log": "1b914ebe2c4c5e8c37ef89b6b4493ddf78c113630bdce7dd48865c00c5c22eba",
+        "evidence/H-B0-gpu.csv": "a1a90ab4e09e6232073aac4e70afe24bc6f90064acc70719e0903ae042036b3e"
+      }
+    }
+  ],
+  "measurement_date_CET": "2026-12-17",
+  "columns": ["model","wall_s","ns_atom_step","timed_rebuilds","max_sampled_used_bytes","n_gpu","SM_mean_MHz","SM_min_MHz","SM_max_MHz","memory_min_MHz","memory_max_MHz","util_min_pct","util_max_pct","power_min_W","power_max_W","min_C","max_C"],
+  "rows": [
+    ["LOUPFV35",4.34648264,183.009795,404,219217920,17,2373.52941176,2175,2400,8551,8551,98,98,22.76,84.42,41,47],
+    ["LOUPFV40",4.20317758,176.975898,368,219217920,17,2400,2400,2400,8551,8551,87,98,84.01,86.62,47,50],
+    ["LOUPFV40",4.20338216,176.984512,368,219217920,17,2400,2400,2400,8551,8551,98,98,85.71,87.24,50,52],
+    ["LOUPFV35",4.35232656,183.255855,404,219217920,17,2395.58823529,2385,2400,8551,8551,98,98,85.29,86.44,52,54],
+    ["LOUPFV40",4.2074253,177.15475,368,219217920,17,2385,2385,2385,8551,8551,98,98,85.59,88.22,54,56],
+    ["LOUPFV35",4.35624909,183.421014,404,219217920,17,2385,2385,2385,8551,8551,98,98,86.09,87.42,55,57],
+    ["LOUPFV35",4.35624363,183.420785,404,219217920,18,2385,2385,2385,8551,8551,88,98,86.1,87.1,57,58],
+    ["LOUPFV40",4.21048957,177.283771,368,219217920,16,2385,2385,2385,8551,8551,93,98,86.95,89.34,58,60],
+    ["LOUPFV40",4.20908405,177.224591,368,219217920,17,2385,2385,2385,8551,8551,81,98,18.91,89,54,58],
+    ["LOUPFV35",4.35832025,183.508221,404,219217920,17,2385,2385,2385,8551,8551,98,98,86.97,88.36,58,60],
+    ["LOUPFV35",4.36019163,183.587016,404,219217920,17,2385,2385,2385,8551,8551,88,98,86.84,88.07,60,61],
+    ["LOUPFV40",4.21114311,177.311289,368,219217920,17,2385,2385,2385,8551,8551,98,98,87.92,90.31,61,63],
+    ["LOUPFV35",4.36085087,183.614774,404,219217920,18,2385,2385,2385,8551,8551,88,98,87.9,90.04,62,64],
+    ["LOUPFV40",4.21419984,177.439993,368,219217920,17,2385,2385,2385,8551,8551,98,98,88.53,90.94,64,65],
+    ["LOUPFV40",4.21520138,177.482163,368,219217920,17,2385,2385,2385,8551,8551,98,98,89.8,91.31,65,66],
+    ["LOUPFV35",4.36406472,183.750093,404,219217920,17,2385,2385,2385,8551,8551,87,98,88.77,90.78,65,66]
+  ]
+}
