@@ -1,5 +1,25 @@
 # Loup-F stability: shifted core, hot data and integration
 
+## Quintic versus cubic at 1 fs
+
+Replace only the first-stage cubic functions in the V35 experiment
+below. Same motion, inputs, 300 K initial velocities 93–98 and raw
+10 ps threshold. [144 V37 trajectories](quint123_dyn.csv), three
+separate fits per method. Count repeated velocity seeds across fits as
+matched starts, not independent initial conditions.
+
+| Method | STO-40 passes /18 | Si₁₂O₄ passes V35 → V37 /18 | V37 worst Si₁₂O₄ peak, meV/atom |
+|---|---:|---:|---:|
+| Verlet | 10 | 0 → 0 | .95136 |
+| HY4 | 18 | 8 → 17 | .02131 |
+| HM4 | 18 | 7 → 17 | .02496 |
+| LOB4 | 18 | 18 → 18 | .01032 |
+
+HY4 misses on fit 42, HM4 on fit 43. There is no single two-force
+method passing all starts. Do not select an integrator per trajectory.
+The comparison changes the learned PES as well as interior smoothness.
+It neither establishes a cause nor qualifies the [V37 clock](quint123_ada.csv).
+
 ## Equal-weight midpoint quadrature does not replace LOB4
 
 **Reject HM4 for deployment.** Test the [two-force recurrence](../../tools/loup_f_md/README.md#experimental-two-force-hybrid-at-1-fs)

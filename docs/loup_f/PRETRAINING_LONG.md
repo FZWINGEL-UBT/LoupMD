@@ -7,6 +7,44 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Quintic radial functions: smoother trajectories but no clear force gain
+
+Change **only** `--spline-degree 5` on V35 P14. Use the same three
+seeds, devices, full 2,019,167-structure pool, draw hashes, candidate
+edges, 49,152 updates, 12,582,912 presentations, final EMAs and
+721,767 parameters. See [basis](ARCHITECTURE.md#interior-regularity-at-fixed-control-count-v37-experimental),
+[exposure](quint123_curves.csv), [forces](quint123_force.csv),
+[checks](quint123_selection.csv). Seed 44 training 197.59 → 201.39 s.
+[Mirrored 5 ps windows](quint123_ada.csv), 5,000 moving STO atoms,
+RTX 4000 Ada, same protocol as V35: 155.50 → 162.59 ns/atom-step,
+**+4.6%**. Sampled device maximum 219,217,920 bytes in both arms.
+
+| Component RMSE (meV/Å) | V35 | V37 | Paired Δ, formula 95% |
+|---|---:|---:|---:|
+| General OMat24 | 213.47 | 212.70 | −1.57 to +0.06 |
+| Rare non-H high | 351.73 | 351.29 | −4.50 to +4.00 |
+| Low MatPES | 152.72 | 153.23 | −3.05 to +3.72 |
+
+[Intervals](quint123_paired.csv) condition on the fits. No effect
+resolves on these masks. [Thermal high](quint123_reserve.csv) rises
+536.72 → 574.83, Δ [−29.34,+105.20]; removing BeH₂Sb reverses
+the sign ([influence](quint123_influence.csv), [sources](quint123_reserve_sources.csv)).
+[WBM](quint123_pressure_summary.csv) does not resolve force, pressure
+or span changes ([errors](quint123_pressure_errors.csv), [pins](quint123_pressure_files.csv)).
+[Cross-method displacement](quint123_curvature.csv): MatPES .26020 →
+.25485 eV/Å² [−.01129,−.00005], OMat24 unresolved on [256 formulas](quint123_per_formula.csv).
+[NIMS](quint123_phonon.csv) frequency RMSE improves for silicon and
+STO on both heads but silica worsens on both. OMat-head silica modes
+below −0.5 THz rise 26 → 46 across seeds.
+
+**Keep as a physics control, not a long-run candidate.** The
+[matched dynamics](STABILITY_RESULTS.md#quintic-versus-cubic-at-1-fs)
+narrow the gap for two-force integration. Verlet still fails; the
+routine STO-40 gate moves from 4/9 to 5/9. All three 5k tests pass.
+Numerical parity falls 15/15 → 14/15. At 0.8 Å, seed 43 gives
+max stress discrepancy 2.5207e−7 vs limit 1.5082e−7 eV/Å³,
+despite passing the separate finite differences and O(3) checks.
+
 ### Can local channel selection replace extra transport?
 
 **A cheaper general-force result, not a physical upgrade.** Use the

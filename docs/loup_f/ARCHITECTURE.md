@@ -146,6 +146,18 @@ the ordered chemical coefficients before MD. No extra inference passes.
 The larger representation changes parameter shapes: train a fresh model,
 do not reinterpret a V19 checkpoint.
 
+### Interior regularity at fixed control count (V37, experimental)
+
+V35 has jumps in the third derivative at interior knots. V37 uses
+degree five with the same sixteen *trainable* coefficients. In the
+[coordinate below](#local-support-in-radial-coefficient-space-v35-experimental),
+replace 13 spans by 11 and apply the six consecutive nonzero uniform
+B-splines on each span (de Boor, *A Practical Guide to Splines*, 2001).
+Their first four derivatives match across interior knots; the cutoff,
+ZBL and second-stage filters are unchanged. This is not a globally
+C4 potential. Larger support per control also changes effective
+resolution. Compare fresh fits, never reinterpret cubic coefficients.
+
 ### Local selection of outgoing tensor channels (V36, experimental)
 
 V35 predicts two polar vectors and one traceless tensor per site. The

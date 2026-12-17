@@ -41,6 +41,11 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [V37](docs/loup_f/PRETRAINING_LONG.md#quintic-radial-functions-smoother-trajectories-but-no-clear-force-gain).
+  Quintic S1 improves Si₁₂O₄ at 1 fs under HM4 7 → 17/18, HY4
+  8 → 17/18, but Verlet stays 0/18. No resolved force gain and
+  +4.6% Ada step time. Keep as an integration control only.
+
 - 17 Dec 2026 — [HM4](docs/loup_f/STABILITY_RESULTS.md#equal-weight-midpoint-quadrature-does-not-replace-lob4):
   299.15 vs 440.46 ns/atom-step for LOB4, V35 Ada 5k, 1 fs. HM4
   clears 7/18 V35 Si₁₂O₄ peaks vs HY4 8/18 and LOB4 18/18. Keep
