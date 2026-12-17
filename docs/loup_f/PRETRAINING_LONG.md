@@ -7,6 +7,59 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Does the specialist's vector field transfer to the generalist?
+
+**No resolved DFT gain at the matched budget.** Keep V24. The control
+is a fresh fit with the *same* binary, not a row copied from an older
+screen. Use the V24 centered SOAP recipe below (12 epochs, 49,152
+updates, 12,582,912 draws) plus `--relay 0/1/2` for no transfer, scalar,
+or polar. Same protected input order, draws, atom and neighbor counts
+within each seed. Cycle 0/2/1, 1/0/2, 2/0/1 over seeds 42/43/44. One
+Ada seed and two A4000 seeds per arm. Final EMA, no validation selection.
+[Design and checkpoint rules](ARCHITECTURE.md#relay-transport-before-contraction-v26-experimental).
+
+| S1-D + P14 | general | rare high | low | 40-atom Verlet passes |
+|---|---:|---:|---:|---:|
+| V24 | 228.29 | 377.93 | 166.70 | 0/9 |
+| V26 scalar | 228.40 | 376.78 | 168.27 | 1/9 |
+| V26 polar | 228.04 | 376.49 | 167.42 | 5/9 |
+
+[Pooled component RMSE](field59_paired.csv), meV/Å. For polar minus
+V24, paired 95% formula intervals [−0.9,+0.4], [−4.9,+1.7],
+[−1.8,+3.3]. [Polar minus scalar](field59_vs_scalar.csv) also unresolved.
+Formula bootstrap keeps paired fits, not a confidence interval over
+training runs. [Per-fit scores](field59_force.csv) · [learning curves](field59_curves.csv)
+· [hashes and gates](field59_selection.csv). All 45 numerical checks
+pass including 0.8 Å, both close-contact panels and eager execution.
+All nine 5,000-atom STO runs pass 10 ps, 1 fs Verlet. Even polar misses
+the 0.02 meV/atom small-cell gate for four velocity/fit combinations;
+a higher pass fraction does not establish correct curvature.
+
+**Is the field used?** Yes. On the seed-42 V26 polar final, zero only
+filters B–E (coefficients 3:15 of every Relay row, raw and EMA), keeping
+A, input statistics and every other weight fixed. Prediction changes
+are 84.10/140.95/111.70 meV/Å RMS. Errors rise 15.31/25.30/32.90.
+[Interventions](field59_intervention.csv) also include removing A alone
+and all filters. A large response to muting does not imply a benefit
+over retraining the simpler model.
+
+**Replace rather than augment P14?** Seed 42: `--relay 2 --p-dim 0
+--sw-mode 0` improves local-only 252.50/400.77/178.03 to
+247.10/391.17/175.60. All three are still significantly worse than
+228.94/376.54/165.62 with P14. Same draw and S1 counts; remove
+3,929,703,866 P14 edges. Do not spend two more seeds on replacement.
+[Paired](field59_sub_paired.csv) · [slices](field59_sub_force.csv) ·
+[work](field59_sub_curves.csv) · [physics](field59_sub_selection.csv).
+
+**Cost.** CUDA 13.2 sm_89 MD forward/reverse registers: scalar 38/40,
+polar 39/56, zero local memory and stack. Native Ada, 5k STO,
+1 fs Verlet, 250 warm + 4,750 timed, complete graph steps, same-process
+ABBA and BAAB in both assignments, ≥3 s per measurement. V24 →
+[polar](field59_polar_ada.csv) 181.45 → 191.11 ns/atom-step, V24 →
+[scalar](field59_scalar_ada.csv) 184.84 → 194.37 in a separate pairing,
+V24 → [polar without P14](field59_sub_ada.csv) 181.50 → 156.50.
+The five-ps timing windows are **not** the ten-ps tests. No A100 inference.
+
 ### STO Relay: separate range, vector transport and the extra hop
 
 These are **specialist** LoupGYM validation errors on the 366-frame STO
@@ -42,6 +95,15 @@ student, or that extending range alone produced the old gain. The 74.53
 ns/atom-step Relay and 19.03 Edge receipts use different MD protocols.
 Carry scalar and polar transport into the matched Loup-F screen, not
 the additional conditioned pass.
+
+The subsequent optimized frozen student is a different implementation.
+`LoupGYM-matrix-moment/.tmp_o_/pareto_dec17/tune17/paired-{sto,water}.log`
+has reference/packed ABBA BAAB means 76.25/50.34 ns/atom-step on STO
+(320k, 246 steps, 1 fs) and 119.65/67.99 on water (41,472, 1,200,
+0.5 fs). This is an implementation gain for frozen Relay3, not a change
+to the force model or a comparison to Loup-F. The specialized layouts
+unroll an explicit 2/3-species basis; the 83-element generalist instead
+compiles active species and transports shared densities.
 
 ### DFT-specific senders: validation is not the low-force gate
 

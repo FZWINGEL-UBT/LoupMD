@@ -141,6 +141,7 @@ struct OrderedGeometry : Geometry {
 };
 
 #include "message.cuh"
+#include "relay.cuh"
 #include "radial.cuh"
 #include "ilmlip_zbl_math.cuh"
 
@@ -405,6 +406,15 @@ struct Potential {
         else if (c.asymmetric_mix()) forward(AsymmetricGeometry{g1});
         else if (c.ordered) forward(OrderedGeometry{g1,directed.p});
         else forward(g1);
+        auto relay=[&](auto back){
+            if (!c.relay) return;
+            auto run=[&](auto polar) {
+                k_relay_md<decltype(back)::value,decltype(polar)::value><<<groups,128,0,st>>>(
+                    N,row,col,g1,species.p,params.p+c.relay_offset(0),forces.p,W.p);
+            };
+            if (c.relay==2) run(std::true_type{}); else run(std::false_type{});
+        };
+        relay(std::false_type{});
         // Identity frame indices give one scaled site energy per atom without
         // an FP32 total-energy reduction. The site reverse reads the same ones.
         if (!site.p)
@@ -463,6 +473,7 @@ struct Potential {
             k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,
                                                           ones.p,b.p,wbar.p,grad.p,nullptr);
         else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<true>(st,t); });
+        relay(std::true_type{});
         auto reverse=[&](auto geom) {
             constexpr int kind=decltype(geom)::kind;
             loup_f::k_s1_dual_bwd<kind,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,

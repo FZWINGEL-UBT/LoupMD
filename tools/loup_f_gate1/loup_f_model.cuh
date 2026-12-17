@@ -178,6 +178,12 @@ struct LoupFConfig {
     double invariant_compression = 0;
     // V21 acts on complete irreps before both contractions and emission.
     double tensor_norm = 0;
+    alignas(double) int relay = 0; // V26: scalar (1) or polar (2) before the S1-D site
+    bool valid_relay() const {
+        return (relay==1 || relay==2) && s1_kind==3 && valid_wide();
+    }
+    int relay_stride() const { return relay==2 ? 15 : relay ? 3 : 0; }
+    int relay_offset(int sp) const { return mix_offset(0)-(S-sp)*relay_stride(); }
     bool valid_tensor_norm() const {
         return tensor_norm>0 && tensor_norm<=16 && chemical_mix==4 &&
                !message_pass && valid_mix();
@@ -310,6 +316,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (relay) return "LOUPFV26";
         if (s1_kind==4) return "LOUPFV25";
         if (s1_kind==3) return "LOUPFV24";
         if (free_pairs()) return "LOUPFV23";
@@ -327,7 +334,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 21 ? sizeof(LoupFConfig) : version >= 18 ? offsetof(LoupFConfig,tensor_norm) :
+        return version >= 26 ? sizeof(LoupFConfig) : version >= 21 ? offsetof(LoupFConfig,relay) :
+               version >= 18 ? offsetof(LoupFConfig,tensor_norm) :
                version >= 15 ? offsetof(LoupFConfig,invariant_compression) :
                version == 14 ? offsetof(LoupFConfig,cutoff_order) :
                version >= 11 ? offsetof(LoupFConfig,chemical_mix) :
@@ -439,6 +447,7 @@ struct LoupFConfig {
         if (message_size()) alloc(message_size());
         if (refine) alloc(8*S);
         if (free_pairs()) alloc(pair_weights());
+        if (relay) alloc(S*relay_stride());
         if (chemical_mix) alloc(mix_weights());
         if (ordered) alloc(order_size());
         off.total = cur;
@@ -1533,6 +1542,7 @@ __global__ void k_g1_s1_edge_fwd(
 #include "radial.cuh"
 #include "message.cuh"
 #include "refine.cuh"
+#include "relay.cuh"
 
 // Split S1-B sites distribute independent outputs over warp lanes. Each
 // projection, invariant and dense dot retains its serial summation order.
@@ -3558,6 +3568,12 @@ public:
             }
         }
 
+        // Same initial scalar filter in both modes. Keep the RNG sequence
+        // identical to V24. An imported V24 starts with zero filters instead.
+        for (int s=0;cfg.relay && s<cfg.S;++s) {
+            Real* row=hP.data()+cfg.relay_offset(s);
+            for (int k=0;k<cfg.relay_stride();k+=3) row[k]=Real(0.25);
+        }
         if (cfg.chemical_mix) {
             fill(cfg.mix_offset(0),2*cfg.S*cfg.mix_size(),0.20);
             // Exact V14 cold start. A random, B zero gives B a live gradient.
@@ -3620,6 +3636,7 @@ public:
             }
             reg_adam(cfg.off.ez, cfg.S * cfg.CG);
             if (cfg.refine) reg_adam(cfg.refine_offset(0),8*cfg.S);
+            if (cfg.relay) reg_adam(cfg.relay_offset(0),cfg.relay_stride()*cfg.S);
             if (cfg.free_pairs()) reg_adam(cfg.pair_offset(0,0),cfg.pair_weights());
             if (cfg.chemical_mix) reg_soap(cfg.mix_offset(0),2*cfg.S*cfg.mix_terms(),cfg.RTOT,G1_N_BASIS1);
             if (cfg.ordered) reg_adam(cfg.order_offset(0),cfg.order_size());
@@ -3794,6 +3811,7 @@ public:
                     batch.atom_sp, batch.fr_hd, P_ptr, nullptr, nullptr, d_G1,d_table);
             });
 
+        relay_train<false,Real,Real>(cfg,batch,P_ptr,d_G1,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr);
         site_forward<Real>(batch, P_ptr, d_G1, save_in1 ? d_in1 : nullptr, d_X, d_w, features_only ? nullptr : d_E);
     }
 
@@ -3872,6 +3890,7 @@ public:
             run_messages<Real,true,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_w,d_hG1,
                 d_hatE_r,d_E,d_hX,d_hw,d_F,d_W6,nullptr);
         site_backward<Real>(batch, P_ptr, d_G1, d_hatE_r, d_hX, d_hw, d_hG1, nullptr);
+        relay_train<true,Real,Real>(cfg,batch,P_ptr,d_G1,d_hG1,nullptr,nullptr,d_F,d_W6,nullptr);
         if (batch.E1 > 0) {
             dispatch_edges([&](auto fast,auto compiled) {
                 k_g1_s1_edge_bwd<Real, decltype(fast)::value, decltype(compiled)::value><<<(batch.E1 + 127) / 128, 128>>>(
@@ -3975,6 +3994,7 @@ public:
                     cfg, batch.E1, batch.e1_i, batch.e1_j, batch.e1_fr, batch.e1_d,
                     batch.atom_sp, batch.fr_hd, d_P, d_u_at, d_U_fr, d_G1d,d_table);
             });
+        relay_train<false,Dual<Real>,Real>(cfg,batch,d_P,d_G1d,nullptr,d_u_at,d_U_fr,nullptr,nullptr,nullptr);
         // The split reverse also consumes its hidden-state tape on edgeless batches.
         if (d_site || (cfg.p_dim > 0 && batch.E2 > 0))
             site_forward<Dual<Real>>(batch, d_P, d_G1d, nullptr, d_Xd, d_wd, nullptr);
@@ -4028,6 +4048,7 @@ public:
                 d_hatEd,nullptr,d_hXd,d_hwd,nullptr,nullptr,d_gP);
         site_backward<Dual<Real>>(batch, d_P, d_G1d, d_hatEd, d_hXd, d_hwd, d_hG1d, d_gP);
         if (batch.E1 > 0 && !cfg.freeze_s1) {
+            relay_train<true,Dual<Real>,Real>(cfg,batch,d_P,d_G1d,d_hG1d,d_u_at,d_U_fr,nullptr,nullptr,d_gP);
             // Resume can unfreeze a stored trunk after init. Allocate its
             // table adjoint only on the first unfrozen training batch.
             if (d_table) {
@@ -4090,7 +4111,8 @@ public:
               (ver == 22 && std::memcmp(magic, "LOUPFV22", 8) == 0) ||
               (ver == 23 && std::memcmp(magic, "LOUPFV23", 8) == 0) ||
               (ver == 24 && std::memcmp(magic, "LOUPFV24", 8) == 0) ||
-              (ver == 25 && std::memcmp(magic, "LOUPFV25", 8) == 0)))
+              (ver == 25 && std::memcmp(magic, "LOUPFV25", 8) == 0) ||
+              (ver == 26 && std::memcmp(magic, "LOUPFV26", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4101,6 +4123,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 26 && !lc.valid_relay())
+            return close_fail("ckpt: invalid S1-D Relay in " + path);
         if ((ver == 24 || ver == 25) && !lc.valid_wide())
             return close_fail("ckpt: invalid wide moment layout in " + path);
         if (ver == 23 && (!lc.free_pairs() || lc.tensor_norm || !lc.valid_mix()))
@@ -4198,7 +4222,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.s1_kind==4 ? 25u : cfg.s1_kind==3 ? 24u : cfg.free_pairs() ? 23u : cfg.chemical_mix==5 ? 22u : cfg.tensor_norm ? 21u :
+        uint32_t ver = cfg.relay ? 26u : cfg.s1_kind==4 ? 25u : cfg.s1_kind==3 ? 24u : cfg.free_pairs() ? 23u : cfg.chemical_mix==5 ? 22u : cfg.tensor_norm ? 21u :
                        cfg.asymmetric_mix() ? (cfg.message_pass ? 20u : 19u) :
                        cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
@@ -4264,6 +4288,8 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
+        if (sc.relay > cfg.relay)
+            return fail("init_trunk: cannot drop Relay channels");
         if (sc.tensor_norm != cfg.tensor_norm)
             return fail("init_trunk: cannot change tensor normalization");
         if (sc.invariant_compression != cfg.invariant_compression)
@@ -4384,6 +4410,10 @@ public:
             if (ss < 0) continue;
             ++matched_sp;
             cpy_blk(cfg.off.ez + sd*cfg.CG, sc.off.ez + ss*sc.CG, cfg.CG);
+            if (cfg.relay) {
+                std::fill_n(dst.begin()+cfg.relay_offset(sd),cfg.relay_stride(),Real(0));
+                if (sc.relay) cpy_blk(cfg.relay_offset(sd),sc.relay_offset(ss),sc.relay_stride());
+            }
             if (cfg.chemical_mix) {
                 for (int l=0;l<cfg.mix_terms();++l) {
                     if (sc.chemical_mix && l<sc.mix_terms())

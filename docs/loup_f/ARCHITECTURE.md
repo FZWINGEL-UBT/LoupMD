@@ -144,6 +144,35 @@ the ordered chemical coefficients before MD. No extra inference passes.
 The larger representation changes parameter shapes: train a fresh model,
 do not reinterpret a V19 checkpoint.
 
+### Relay transport before contraction (V26, experimental)
+
+On S1-D add `--relay 1` for the scalar control, `--relay 2` for polar
+transport. Off by default. This is a reduced transfer of the LoupGYM
+Relay field operator (`src/train/relay/kernels.cuh`), **not** the Relay
+student, trained weights or its conditioned extra hop. Use the first
+uncontracted scalar and polar-vector densities of neighbor j, q and v.
+For u = (r_j - r_i)/rc1 including the periodic image, add to the last
+scalar and vector channels at i, respectively, before the Gram matrices,
+cubic contractions and P14 emission:
+
+```
+Δs_i += A q + B (v·u)
+Δv_i += C v + u [D (v·u) + E q]
+```
+
+Only A is present in the scalar control. Each function is an independent
+receiver-element polynomial of degree two in `2|u|²−1`, multiplied by
+`(1−|u|²)³/8` inside the cutoff and zero outside. This keeps the map
+O(3)-equivariant without normalizing small vectors. The incoming channels
+already contain ordered chemical information. Sender and receiver slots
+are disjoint so neither pass needs a copy of the old moments. MD gathers
+the reciprocal displacement derivative on the force owner, counting only
+the directed derivative in the virial. The two additional traversals use
+the existing list, with no global edge tape. A V24 trunk lifted to V26
+starts with zero added terms for matching species; scalar → polar also
+starts with exactly the original scalar term. The reverse, lossy transfer
+is rejected.
+
 ### Compact independent moments (V25)
 
 Change V24 to `--s1-kind 4` (S1-E). Keep six vector channels, all
