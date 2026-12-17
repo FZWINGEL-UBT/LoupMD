@@ -7,6 +7,86 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Larger V19 pool at fixed 100-epoch budget
+
+Compare the two diagonal cells of the [12-epoch factorial](#separating-data-diversity-from-low-force-replay)
+on trillian, seed 42. A joint recipe test, **not** an estimate of the
+effect of data alone. Keep 409,600 updates, 104,857,600 presentations and
+the directed P14 backbone. Different pools imply different draws; S1/S2
+work grows 16.53/31.75 → 17.02/32.75 billion directed edges. Train only
+1,247.91 → 1,264.41 s. [Learning curves](growlong_curves.csv).
+
+| Pool / quiet replays | Selection | General | Rare | Low | Small STO Verlet |
+|---|---|---:|---:|---:|---:|
+| 1.266M / 32,768 | Final | 224.33 | 376.54 | 169.99 | 0/3 |
+| 2.019M / 65,536 | Final | 222.20 | 367.27 | 162.69 | 0/3 |
+| 1.266M / 32,768 | Validation, epoch 93 | 224.29 | 377.45 | 168.19 | 1/3 |
+| 2.019M / 65,536 | Validation, epoch 55 | 226.90 | 377.11 | 163.26 | 1/3 |
+
+[Final](growlong_force.csv) paired formula [intervals](growlong_paired.csv):
+general −3.9 to −0.3, rare −21.1 to +1.7, low −15.3 to −1.0.
+On upstream validation-only low, 131.08 → 123.79. Against the expanded
+12-epoch fit, [general and rare improve](growlong_scale.csv), not
+clearly [low](growlong_scale_force.csv). At [validation minima](growlong_best_force.csv)
+the general effect **reverses** (+0.6 to +4.4); [other intervals](growlong_best.csv)
+include zero. All four pass their five [numerical](growlong_selection.csv)
+[checks](growlong_selected.csv) and large STO runs.
+
+Do not promote. On the separate 512-structure MatPES validation set,
+[KrF₂](growlong_kr.csv) rises 1.59 → 9.94 eV/Å at the final epoch and
+accounts for 51.2% of expanded SSE. Including it: 280.7 → 405.8 meV/Å.
+Diagnostic excluding it: 276.9 → 283.7. [Elemental sites](growlong_influence.csv)
+also regress 376.6 → 493.2. No challenge sibling or label is added to TRAIN.
+
+### Can a wider packet neighborhood rescue a cheaper first stage?
+
+[Four fresh fits](shell42_selection.csv), expanded V19, high replay, 12
+epochs, seed 42 on leeloo. Same draws and [optimizer work](shell42_curves.csv).
+Relative to 4.2/5.2 Å, moving P14 to 6.0 Å increases its directed edge count
+3.93 → 6.10 billion, training 123.84 → 139.85 s, without a resolved
+[force improvement](shell42_paired.csv). Reducing S1 to 3.8 Å saves 26%
+of its edges, but general increases 232.28 → 239.71. The 3.8/6.0 combination
+costs 133.04 s and regresses general to 238.38 and rare to 390.78, both
+intervals above zero. [All masks](shell42_force.csv). Keep 4.2/5.2;
+training seconds do not establish an MD speedup.
+
+### How broad is the remaining error?
+
+Compare the original-pool V19 epoch 100 below, not a seed ensemble,
+with released weights on **identical full-mask structures**. This does
+not imply identical training exposure or that any model used the same DFT
+surface in training. In particular several external models use a single
+head when scored on both sets. Force component RMSE in meV/Å.
+
+| Checkpoint | OMat24 general | OMat24 rare | MatPES low |
+|---|---:|---:|---:|
+| Directed V19 | 224.33 | 376.54 | 169.99 |
+| ILMlip OAM-M | 205.96 | 338.30 | 155.24 |
+| DPA4C Mini | 220.56 | 368.15 | 212.23 |
+| DPA4C Plus | 194.61 | 317.88 | 180.83 |
+| DPA4 Mini (not DPA4C) | 148.05 | 248.20 | 124.96 |
+| GRACE-3L-OMAT-large | 120.39 | 196.17 | 116.02 |
+
+[Inputs](long19res_inputs.csv) · [residuals](long19res_summary.csv) ·
+[by element](long19res_elements.csv). On general OMat24 V19 beats V17
+for 65/78 elements but Plus for only 1/78 and GRACE for none. Residual
+cosines with V19 are 0.904 for V17, 0.760 for Plus, 0.510 for GRACE.
+V19's projection slope on DFT is 0.995. Roughly half the excess squared
+error over Plus is parallel to the reference forces. A global rescale
+or filling a few isolated holes is unlikely to suffice.
+
+[Geometry strata](long19res_coord.csv) are descriptive. S1 counts
+neighbors within 4.2 Å including nonzero periodic images, S2_only counts
+4.2–5.2 Å, distinct S1 counts species. CN uses a 1.25× sum of ASE
+covalent radii within 5.2 Å. Dipole and quadrupole are the norm of the
+mean unit vector and √(3/2) times the Frobenius norm of the mean traceless
+unit dyad over CN, both zero for CN=0. `gap_share` is a bin's V19 minus
+Plus SSE divided by the total difference. `stage_share` uses local minus
+P14 for the separate 12-epoch seed 42 fits. Of 27,755 general sites,
+15,712 have fewer than 12 S1 neighbors and contribute 64.9% of that
+stage gain. This motivates testing the outer range separately, not
+assuming a longer cutoff must help.
+
 ### Which gains survive a long run?
 
 At epoch 100 the directed S1 filters improve general OMat24. This is
