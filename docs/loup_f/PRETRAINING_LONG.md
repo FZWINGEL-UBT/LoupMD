@@ -279,6 +279,55 @@ and ΔH MAE 147.49, unresolved vs compact shared. [IDs](compact81_pressure_files
 OMat Si/STO/silica 1.387/1.386/1.368 → 1.198/1.250/.965 THz.
 This is a candidate for the cheaper tier, not a fully qualified model.
 
+### Replicated E100 adaptive model: fitting versus generalization
+
+Compare final EMAs from seeds 42–44. **Joint** change: rank eight,
+mode 0 → rank 16, mode 9. The [seed-42 comparison below](#adaptive-rank-16-after-100-epochs)
+isolates mode at rank 16, this one does not. Same 2,019,167 available
+frames and exact per-epoch draw, atom and edge counts within each seed.
+409,600 updates per fit; no model averaging. [Curves](long105_curves.csv)
+and [selection](long105_selection.csv). Train time Ada 1,483.57 →
+1,688.47 s, A4000 mean 1,820.39 → 2,072.28 s. At each control's
+terminal time the adaptive run had completed 87 epochs. Median joint
+validation force RMSE over the last ten epochs at those budgets:
+249.83/254.15/250.91 → 240.63/239.12/241.33 meV/Å.
+
+| Full force mask | Rank 8 | Adaptive | Δ RMSE, paired 95% | MAE, rank 8 → adaptive |
+|---|---:|---:|---:|---:|
+| General OMat24 | 214.64 | 210.01 | −5.72 to −3.61 | 139.08 → 135.65 |
+| Rare non-H high | 356.16 | 349.18 | −15.72 to +2.45 | 243.40 → 237.63 |
+| MatPES low | 150.79 | 145.67 | −11.32 to +1.52 | 80.46 → 77.73 |
+
+[Per fit](long105_force.csv), [paired formulas](long105_paired.csv).
+Only the general RMSE contrast resolves on full masks. On common
+support rare improves 350.51 → 335.90, not the headline definition.
+[By element](long105_elements.csv) lower SSE on 67/78, 52/74 and 54/78
+respectively. Largest rare regression is F. [Rare p99](long105_residual.csv)
+1,189 → 1,146. Matched [2,046 seen vs development pairs](long105_train_gap.csv)
+210.84 vs 210.14, Δ dev − TRAIN −0.70 [−13.03,+12.10]. No evidence
+that the remaining general error is mainly novel structures.
+
+[Same external predictions](long105_models.csv), [same sites](long105_external.csv):
+adaptive minus ILMlip OAM-M +4.05 [+1.51,+6.71] general, +10.87
+[−0.88,+23.98] rare, −9.56 [−23.03,+3.35] low. Low MAE is lower,
+−6.52 [−11.80,−1.58]. General RMSE still +61.96 vs DPA4 Mini and
++89.63 vs GRACE-3L-OMAT-large. No common speed measurement implied.
+
+- [Thermal](long105_reserve.csv): overall 152.33 → 147.94, new
+  formulas 116.41 → 110.35, both resolved. [High sites](long105_reserve_sources.csv)
+  593.69 → 568.80 unresolved, Δ +3.94 [without BeH₂Sb](long105_influence.csv).
+- [Displacement](long105_curvature.csv), [SSE by formula](long105_per_formula.csv):
+  OMat 0.18120 → 0.16992 eV/Å² (fixed-fit formula interval
+  −0.01930 to −0.00363), MatPES 0.24561 → 0.24042 unresolved.
+  [NIMS](long105_phonon.csv) OMat Si/STO/silica 1.861/1.102/0.578 →
+  1.428/1.046/0.735 THz. Spurious silica modes below −0.5 THz rise
+  from 2 to 16 over three fits.
+- [WBM](long105_pressure_summary.csv): 150 GPa pressure RMSE
+  14.71 → 19.35 GPa [+1.76,+7.87]. ΔH-span MAE and force changes
+  unresolved. [Frame errors](long105_pressure_errors.csv), [files](long105_pressure_files.csv).
+  Both arms pass 15/15 numerical and 3/3 large starts, but small STO
+  Verlet **3/9 → 0/9**. Keep the site baseline; no promotion.
+
 ### Adaptive rank 16 after 100 epochs
 
 **First matched pair, not a promotion.** Start both fits from scratch as

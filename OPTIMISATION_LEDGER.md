@@ -1088,6 +1088,12 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **[E100 ×3 adaptive rank 16 vs rank 8 without transport](docs/loup_f/long105_paired.csv)**:
+  214.64/356.16/150.79 → 210.01/349.18/145.67; only general resolves.
+  Lower validation error at equal training clock across all three seeds.
+  150 GPa pressure worse; STO-40 Verlet 3/9 → 0/9. Rank and message
+  both changed; do not attribute gains to transport alone.
+
 - **V32, 3 paired seeds:** [transfer and pressure](docs/loup_f/PRETRAINING_LONG.md#replication-pair-specific-supports-gain-transfer-but-lose-compression-accuracy).
   Beats fixed-long on general/rare/low; vs short only general resolves.
   New-formula thermal 114.59 → 110.39 meV/Å, but WBM 150 GPa forces
