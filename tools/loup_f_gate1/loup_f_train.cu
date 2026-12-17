@@ -524,7 +524,8 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     if (c.refine) compare("refine", c.refine_offset(0), c.S*8);
     if (c.ordered) compare("ordered", c.order_offset(0), c.order_size());
     if (c.chemical_mix) {
-        compare("chemical_mix",c.mix_offset(0),2*c.S*c.mix_size());
+        for (int l=0;l<c.mix_terms();++l)
+            compare("chemical_mix",c.mix_offset(0,l),2*c.S*c.mix_size());
         const int n=c.n_pairs*G1_N_BASIS1;
         compare("G_pair1",o.G_pair1,n);
         // Accumulating rather than resetting must preserve the previous
@@ -913,7 +914,8 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     groups.push_back({"ez", O.ez, C.S * C.CG});
     if (C.refine) groups.push_back({"refine", C.refine_offset(0), C.S*8});
     if (C.ordered) groups.push_back({"ordered", C.order_offset(0), C.order_size()});
-    if (C.chemical_mix) groups.push_back({"chemical_mix",C.mix_offset(0),2*C.S*C.mix_size()});
+    if (C.chemical_mix) for (int l=0;l<C.mix_terms();++l)
+        groups.push_back({"chemical_mix",C.mix_offset(0,l),2*C.S*C.mix_size()});
     if (C.chemical_mix==2) groups.push_back({"second_shapes",C.second_offset(0),C.S*4*G1_NB});
     groups.push_back({"Pv1", O.Pv1, C.S * (C.R1 * C.CG) * C.K1});
     groups.push_back({"Pq1", O.Pq1, C.S * (C.R2 * C.CG) * C.K2});
@@ -1037,6 +1039,8 @@ static int run_all_gradchecks() {
         {"S1-B chemical C4 local",    1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, true, 4},
         {"S1-B chemical C4 P14",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, true, 4},
         {"S1-B chemical both P14",    1, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 2},
+        {"S1-B rank eight local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 3},
+        {"S1-B rank eight P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 3},
         {"S1-B displacement delta",   1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 2, true},
         {"S1-B delta site Huber",     1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, true, false, 1, 2, true},
         {"S1-B centered contrast",    1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 2, true, .001},
@@ -1157,7 +1161,7 @@ static void print_usage(FILE* out) {
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
         "  --refine 0|1                     Refine four local vector/tensor channels before scalar compression.\n"
-        "  --chemical-mix 0|1|2             1: rank-two S1 chemical matrices. 2: also P14 element radial shapes (C2).\n"
+        "  --chemical-mix 0|1|2|3           1: rank-two S1. 2: also P14 element shapes (C2). 3: rank-eight S1 only (C2).\n"
         "  --cutoff-order 2|4               Smoothness of learned radial envelopes (4 requires --chemical-mix 1).\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
@@ -1426,7 +1430,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.cutoff_order != 2 && !(c.cutoff_order == 4 && c.chemical_mix == 1))
         return fail("--cutoff-order must be 2, or 4 with --chemical-mix 1");
     if (c.chemical_mix && !c.valid_mix())
-        return fail("--chemical-mix must be 0, 1 or 2 (shared S1-B Reg1 k2>=4, local or switched P14; 2 requires C2 switched P14)");
+        return fail("--chemical-mix must be 0, 1, 2 or 3 (shared S1-B Reg1 k2>=4, local or switched P14; 2 requires C2 switched P14; 3 requires C2)");
     if (c.ordered && !c.valid_ordered())
         return fail("--ordered must be 0, 1 or 2 (nonzero requires shared S1-B Reg1 k2>=4, local or switched P14, optionally message-pass 7/8)");
     if (c.refine && !c.valid_refine())
@@ -2711,7 +2715,7 @@ int main(int argc, char** argv) {
     if (model.cfg.refine)
         std::printf("[S1] local refinement: 4 normalized (Qv, vv) channels, %d gains\n",8*model.cfg.S);
     if (model.cfg.chemical_mix)
-        std::printf("[S1] chemical mixing: %d weights, compiled=%d cutoff=C%d\n",2*model.cfg.S*model.cfg.mix_size(),int(std::is_same_v<TrainReal,float>),model.cfg.cutoff_order);
+        std::printf("[S1] chemical mixing: %d weights, compiled=%d cutoff=C%d\n",model.cfg.mix_weights(),int(std::is_same_v<TrainReal,float>),model.cfg.cutoff_order);
     if (model.cfg.chemical_mix==2)
         std::printf("[S2] chemical shapes: %d weights, compiled=%d\n",model.cfg.S*4*G1_NB,int(std::is_same_v<TrainReal,float>));
     if (model.cfg.ordered)
@@ -2951,7 +2955,8 @@ int main(int argc, char** argv) {
             if (model.cfg.ordered)
                 upd_ok = upd_ok && blk_diff(model.cfg.order_offset(0),model.cfg.order_size())>0.0;
             if (model.cfg.chemical_mix)
-                upd_ok &= blk_diff(model.cfg.mix_offset(0),2*model.cfg.S*model.cfg.mix_size())>0;
+                for (int l=0;l<model.cfg.mix_terms();++l)
+                    upd_ok &= blk_diff(model.cfg.mix_offset(0,l),2*model.cfg.S*model.cfg.mix_size())>0;
             if (model.cfg.chemical_mix==2)
                 upd_ok &= blk_diff(model.cfg.second_offset(0),model.cfg.S*4*G1_NB)>0;
             if (model.cfg.message_pass==8) upd_ok &= blk_diff(model.cfg.off.theta_tm+64,32)>0;
@@ -3080,7 +3085,7 @@ int main(int argc, char** argv) {
                 for (int i=0;i<8*m3.cfg.S;++i)
                     exact_ok &= hE3[m3.cfg.refine_offset(0)+i] == TrainReal(ck.dE[ck.cfg.refine_offset(0)+i]);
             if (m3.cfg.chemical_mix)
-                for (int i=0;i<2*m3.cfg.S*m3.cfg.mix_size();++i)
+                for (int i=0;i<m3.cfg.mix_weights();++i)
                     exact_ok &= hE3[m3.cfg.mix_offset(0)+i] == TrainReal(ck.dE[ck.cfg.mix_offset(0)+i]);
             if (m3.cfg.chemical_mix==2)
                 for (int i=0;i<m3.cfg.S*4*G1_NB;++i)
@@ -3113,7 +3118,7 @@ int main(int argc, char** argv) {
             blks.emplace_back(C.off.ez, C.S * C.CG);
             if (C.refine) blks.emplace_back(C.refine_offset(0),8*C.S);
             if (C.ordered) blks.emplace_back(C.order_offset(0),C.order_size());
-            if (C.chemical_mix) blks.emplace_back(C.mix_offset(0),2*C.S*C.mix_size());
+            if (C.chemical_mix) blks.emplace_back(C.mix_offset(0),C.mix_weights());
             blks.emplace_back(C.off.Pv1, C.S * (C.R1 * C.CG) * C.K1);
             blks.emplace_back(C.off.Pq1, C.S * (C.R2 * C.CG) * C.K2);
             blks.emplace_back(C.off.Po1, C.S * (C.R3 * C.CG) * C.K3);

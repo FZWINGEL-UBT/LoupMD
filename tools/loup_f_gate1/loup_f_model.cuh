@@ -166,21 +166,26 @@ struct LoupFConfig {
     alignas(double) int chemical_mix = 0;
     alignas(double) int cutoff_order = 2;
     bool valid_mix() const {
-        return (chemical_mix==1 || (chemical_mix==2 && p_dim==14 && cutoff_order==2)) &&
+        return (chemical_mix==1 || (cutoff_order==2 && (chemical_mix==3 || (chemical_mix==2 && p_dim==14)))) &&
                local_trial_shape() && !refine && (!ordered || valid_ordered());
     }
     __host__ __device__ int mix_size() const { return RTOT*G1_N_BASIS1; }
-    __host__ __device__ int mix_offset(int sp) const {
-        return off.total-(ordered ? order_size() : 0)-2*(S-sp)*mix_size();
+    // Each term adds a symmetric rank-two matrix to each (channel,basis)
+    // coefficient. Term-major packing keeps the V14 block intact.
+    __host__ __device__ int mix_terms() const { return chemical_mix==3 ? 4 : 1; }
+    __host__ __device__ int mix_weights() const { return 2*mix_terms()*S*mix_size(); }
+    __host__ __device__ int mix_offset(int sp,int term=0) const {
+        return off.total-(ordered ? order_size() : 0)-mix_weights()+2*(term*S+sp)*mix_size();
     }
-    // One symmetric rank-two chemical matrix per (output channel, basis)
-    // entry. In contrast to an output gain this can change the radial shape.
     template<class T>
     __host__ __device__ T radial_mix(const T* p,int i,int j,int q) const {
         T m=p[off.M_mix1+q];
         if (!chemical_mix) return m;
-        int a=mix_offset(i)+q,b=mix_offset(j)+q,n=mix_size();
-        return m+p[a]*p[b+n]+p[b]*p[a+n];
+        for (int l=0;l<mix_terms();++l) {
+            int a=mix_offset(i,l)+q,b=mix_offset(j,l)+q,n=mix_size();
+            m=m+p[a]*p[b+n]+p[b]*p[a+n];
+        }
+        return m;
     }
     // V16: element-specific shape shifts, shared across every partner.
     // Zero shifts lift V14 exactly. The pair gate multiplies the full sum.
@@ -249,6 +254,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (chemical_mix==3) return "LOUPFV17";
         if (chemical_mix==2) return "LOUPFV16";
         if (cutoff_order==4) return "LOUPFV15";
         if (chemical_mix) return "LOUPFV14";
@@ -360,7 +366,7 @@ struct LoupFConfig {
         if (tail_k > 0) off.W_tail = alloc(n_pairs * tail_k);
         if (message_size()) alloc(message_size());
         if (refine) alloc(8*S);
-        if (chemical_mix) alloc(2*S*mix_size());
+        if (chemical_mix) alloc(mix_weights());
         if (ordered) alloc(order_size());
         off.total = cur;
 
@@ -952,9 +958,11 @@ constexpr int G1_PAIR_ROW = EdgeS1B::RTOT*G1_NB;
 template<class R>
 __device__ __forceinline__ void add_mix_gradient(const LoupFConfig& c,const R* p,R* grad,
                                                   int i,int j,int q,R h) {
-    int a=c.mix_offset(i)+q,b=c.mix_offset(j)+q,n=c.mix_size();
-    atomic_add_real(grad+a,h*p[b+n]); atomic_add_real(grad+b+n,h*p[a]);
-    atomic_add_real(grad+b,h*p[a+n]); atomic_add_real(grad+a+n,h*p[b]);
+    for (int l=0;l<c.mix_terms();++l) {
+        int a=c.mix_offset(i,l)+q,b=c.mix_offset(j,l)+q,n=c.mix_size();
+        atomic_add_real(grad+a,h*p[b+n]); atomic_add_real(grad+b+n,h*p[a]);
+        atomic_add_real(grad+b,h*p[a+n]); atomic_add_real(grad+a+n,h*p[b]);
+    }
 }
 
 template<bool Reverse>
@@ -966,11 +974,17 @@ __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
     auto* gate=p+c.off.G_pair1+pid*G1_N_BASIS1;
     auto* row=table+pid*G1_PAIR_ROW;
     if constexpr (!Reverse) {
+        // Form each chemical coefficient only once for all eight projections.
+        constexpr int B=G1_N_BASIS1;
+        __shared__ float coeff[EdgeS1B::RTOT][B];
+        coeff[t/B][t%B]=c.radial_mix(p,i,j,t)*gate[t%B];
+        __syncthreads();
+        if (t>=G1_PAIR_ROW) return;
         int r=t/G1_NB,k=t%G1_NB;
         float y=0;
         #pragma unroll
-        for (int b=0;b<G1_N_BASIS1;++b)
-            y+=c.radial_mix(p,i,j,r*G1_N_BASIS1+b)*gate[b]*p[c.off.W_basis1+b*G1_NB+k];
+        for (int b=0;b<B;++b)
+            y+=coeff[r][b]*p[c.off.W_basis1+b*G1_NB+k];
         row[t]=y;
     } else {
         // One CTA owns the pair. Contract its 20 channels before touching
@@ -3327,7 +3341,12 @@ public:
             }
         }
 
-        if (cfg.chemical_mix) fill(cfg.mix_offset(0),2*cfg.S*cfg.mix_size(),0.20);
+        if (cfg.chemical_mix) {
+            fill(cfg.mix_offset(0),2*cfg.S*cfg.mix_size(),0.20);
+            // Exact V14 cold start. A random, B zero gives B a live gradient.
+            for (int l=1;l<cfg.mix_terms();++l)
+                for (int s=0;s<cfg.S;++s) fill(cfg.mix_offset(s,l),cfg.mix_size(),0.20);
+        }
         if (cfg.ordered) {
             // Cordero radii (doi:10.1039/B801115J) and log mass initialize
             // signed sender contrasts; all entries train, including self pairs.
@@ -3377,7 +3396,7 @@ public:
             }
             reg_adam(cfg.off.ez, cfg.S * cfg.CG);
             if (cfg.refine) reg_adam(cfg.refine_offset(0),8*cfg.S);
-            if (cfg.chemical_mix) reg_soap(cfg.mix_offset(0),2*cfg.S,cfg.RTOT,G1_N_BASIS1);
+            if (cfg.chemical_mix) reg_soap(cfg.mix_offset(0),2*cfg.S*cfg.mix_terms(),cfg.RTOT,G1_N_BASIS1);
             if (cfg.ordered) reg_adam(cfg.order_offset(0),cfg.order_size());
             reg_soap(cfg.off.Pv1, cfg.S, cfg.R1 * cfg.CG, cfg.K1);
             reg_soap(cfg.off.Pq1, cfg.S, cfg.R2 * cfg.CG, cfg.K2);
@@ -3521,7 +3540,7 @@ public:
         if constexpr (std::is_same_v<Real,float>) if (batch.E1 && cfg.chemical_mix) {
             // Evaluation-only oracles supply external weights without init().
             if (!d_table) LFG1_CUDA_CHECK(cudaMalloc(&d_table,cfg.n_pairs*G1_PAIR_ROW*sizeof(Real)));
-            k_g1_chemical_table<false><<<dim3(cfg.S,cfg.S),G1_PAIR_ROW>>>(cfg,P_ptr,d_table,nullptr);
+            k_g1_chemical_table<false><<<dim3(cfg.S,cfg.S),cfg.mix_size()>>>(cfg,P_ptr,d_table,nullptr);
         }
         if (batch.E1 > 0)
             dispatch_edges([&](auto fast,auto compiled) {
@@ -3807,7 +3826,8 @@ public:
               (ver == 13 && std::memcmp(magic, "LOUPFV13", 8) == 0) ||
               (ver == 14 && std::memcmp(magic, "LOUPFV14", 8) == 0) ||
               (ver == 15 && std::memcmp(magic, "LOUPFV15", 8) == 0) ||
-              (ver == 16 && std::memcmp(magic, "LOUPFV16", 8) == 0)))
+              (ver == 16 && std::memcmp(magic, "LOUPFV16", 8) == 0) ||
+              (ver == 17 && std::memcmp(magic, "LOUPFV17", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3818,7 +3838,7 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
-        if (ver >= 14 && (!lc.valid_mix() || lc.chemical_mix!=(ver==16 ? 2 : 1)))
+        if (ver >= 14 && (!lc.valid_mix() || lc.chemical_mix!=(ver==17 ? 3 : ver==16 ? 2 : 1)))
             return close_fail("ckpt: invalid chemical radial matrix in " + path);
         if (ver == 13 && (!lc.valid_message_pass() || lc.refine || (lc.ordered && !lc.valid_ordered())))
             return close_fail("ckpt: invalid joint radial bank in " + path);
@@ -3902,7 +3922,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
+        uint32_t ver = cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)
@@ -3966,7 +3986,7 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
-        if (sc.chemical_mix > cfg.chemical_mix)
+        if (sc.chemical_mix > cfg.chemical_mix || (sc.chemical_mix==2 && cfg.chemical_mix!=2))
             return fail("init_trunk: cannot drop chemical radial matrices");
         if (sc.ordered > cfg.ordered)
             return fail("init_trunk: cannot drop ordered chemical factors or collapse DFT senders");
@@ -4080,9 +4100,12 @@ public:
             ++matched_sp;
             cpy_blk(cfg.off.ez + sd*cfg.CG, sc.off.ez + ss*sc.CG, cfg.CG);
             if (cfg.chemical_mix) {
-                if (sc.chemical_mix) cpy_blk(cfg.mix_offset(sd),sc.mix_offset(ss),2*cfg.mix_size());
-                // Leave A trainable. Zeroing both factors would permanently kill the gradient.
-                else std::fill_n(dst.begin()+cfg.mix_offset(sd)+cfg.mix_size(),cfg.mix_size(),Real(0));
+                for (int l=0;l<cfg.mix_terms();++l) {
+                    if (sc.chemical_mix && l<sc.mix_terms())
+                        cpy_blk(cfg.mix_offset(sd,l),sc.mix_offset(ss,l),2*cfg.mix_size());
+                    // Leave A trainable. Zeroing both factors would kill the gradient.
+                    else std::fill_n(dst.begin()+cfg.mix_offset(sd,l)+cfg.mix_size(),cfg.mix_size(),Real(0));
+                }
             }
             if (cfg.ordered) {
                 if (sc.ordered) cpy_blk(cfg.order_offset(sd),sc.order_offset(ss),cfg.RTOT);

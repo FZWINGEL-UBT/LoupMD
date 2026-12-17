@@ -141,6 +141,13 @@ transfer broadcasts its shared sender; V12 transfer uses exact names or
 `--init-head dst=src` for the sender as well as the readout. Collapsing
 V12 to a shared sender is not supported.
 
+`--chemical-mix 3` (LOUPFV17) replaces the single symmetric factor pair
+in V14 with four independent pairs, giving rank at most eight per S1
+mixing coefficient. It starts at the same function as V14: the three
+additional pairs each have one random and one zero factor. Use C2 and
+either local or switched P14. `--init-trunk` can lift V14 to V17 but
+cannot discard trained terms or V16's reciprocal element filters.
+
 `--chemical-mix 2` (LOUPFV16) retains V14 and gives the four reciprocal
 P14 filters element-dependent radial shapes. Each of the eight basis
 coefficients is `G[i,j,c] * (W[c,k] + A[i,c,k] + A[j,c,k])`. Both
