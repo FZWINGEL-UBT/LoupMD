@@ -1088,6 +1088,13 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- [Radial resolution and V28 replication](docs/loup_f/PRETRAINING_LONG.md#radial-resolution-and-conditional-transport-replication):
+  three seeds, modest improvements on different force masks, no 1 fs
+  small-cell promotion. Stronger warp helps high-temperature contacts
+  at flat Ada cost but worsens STO phonons. Adaptive transport improves
+  all six pooled spectra at higher cost. [Centered S1 phase](docs/loup_f/center74.csv)
+  reduces typical stress error but triples worst compressed force error.
+
 - [Polar transport](docs/loup_f/PRETRAINING_LONG.md#does-the-specialists-vector-field-transfer-to-the-generalist)
   (3b28bd7), Ada 5k STO ABBA/BAAB both orders: 181.45 → 191.11 ns/atom-step,
   force intervals cross zero. The [phonon check](docs/loup_f/field59_phonon.csv)

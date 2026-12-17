@@ -7,6 +7,75 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Radial resolution and conditional transport: replication
+
+Two **separate** three-seed trials (42–44), not one factorial. Both use
+V24 S1-D, 2,019,167 available examples, 65,536 low-force replay places,
+centered SOAP, 12 epochs × 4,096 updates of 256. Within each trial the
+per-epoch draw, structure, atom and neighbor counts agree across arms.
+Final EMA, pooled squared errors, 95% paired data-group intervals
+conditional on these fits. Do not treat the first V28 pilot again as
+independent evidence.
+
+**Move radial resolution inward without adding a channel.** Keep the
+first envelope and second layer fixed; replace the S1 polynomial
+coordinate `t = r²/rc1²` by `(1+w)t/(1+wt)` with `--warp1 w`, `--warp2 0`.
+All three fits per arm ran on RTX 4000 Ada.
+
+| w | General | Rare | Low | Small STO passes | Mean training s |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 228.63 | 378.96 | 167.86 | 2/9 | 163.55 |
+| 0.5 | 228.29 | 373.57 | 164.62 | 2/9 | 162.40 |
+| 1.5 | 228.42 | 375.40 | 165.52 | 3/9 | 163.63 |
+
+Only the mild change on rare contacts resolves (−5.39, −10.63 to
+−0.88) on these three masks. [Selection](warp69_selection.csv),
+[curves](warp69_curves.csv), [force](warp69_force.csv),
+[paired](warp69_paired.csv). Nominal, eager, imposed and real-contact
+numerical checks: 12, 15, 14 of 15, respectively. All nine large STO
+runs pass. Mirrored ABBA/BAAB at 5,000 moving STO atoms, 250 warm and
+4,750 measured 1 fs Verlet steps per window, medians of eight, seed 42:
+[0 vs 0.5](warp69_05_ada.csv) 181.975 vs 181.208 ns/atom-step;
+[0 vs 1.5](warp69_15_ada.csv) 181.966 vs 181.950. No meaningful cost
+increase on this system. Not an A100 measurement.
+
+The [thermal reserve](warp69_reserve.csv) changes the ranking.
+On its 29 high-force formulas, 569.93 → 597.60 / 532.29. The mild
+effect changes sign without BeH₂Sb; the stronger warp gains 37.64
+(7.36–63.26) and retains 27.54–47.93 under any one-formula deletion.
+Neither gain on the whole panel resolves. [Influence](warp69_influence.csv),
+[source split](warp69_reserve_sources.csv). On STO the MatPES
+[phonon](warp69_phonon.csv) frequency RMSE **worsens** from 1.571 to
+1.794 / 1.745 THz, while the mean predicted maximum falls from 20.79
+to 20.16 / 20.00 THz. Retain the stronger warp as a thermal hypothesis,
+not a new default or an energy-conservation fix.
+
+**Adapt the incoming scalar, vector and tensor field.** Using A4000
+throughout, repeat `--message-pass 0` vs `9` with the original phase.
+[Curves](cross74_curves.csv), [selection](cross74_selection.csv),
+[forces](cross74_force.csv), [paired](cross74_paired.csv).
+
+| Full mask | Off | Adaptive | Difference, 95% |
+|---|---:|---:|---:|
+| General | 228.24 | 225.85 | −3.31 to −1.50 |
+| Rare | 377.49 | 372.49 | −9.21 to −0.79 |
+| Low | 165.88 | 163.41 | −5.94 to +0.92 |
+
+All 30 numerical checks and six large STO runs pass. Small STO Verlet
+passes 2/9 vs 4/9, still insufficient. Mean train time rises from
+200.56 to 220.05 s. All six head-by-material [phonon](cross74_phonon.csv)
+RMSEs improve when pooling the three seeds. For instance, silica
+mp-639741 goes from 2.068 to 1.624 THz with MatPES and from 1.236 to
+0.962 with OMat24. This does not establish correct mode stability.
+
+The [reserve](cross74_reserve.csv) improves on new formulas (121.91
+to 118.53) and low force (105.83 to 103.91), but not overall.
+The high-force change is +41.14 (−19.10 to +95.05); without BeH₂Sb
+it is −2.24. Keep the untrimmed result. [Sources](cross74_reserve_sources.csv),
+[influence](cross74_influence.csv). The replicated gains are small for
+the extra whole-step cost below. Test whether chemistry can be moved
+out of the edge traversal; no promotion on intervention strength.
+
 ### Conditional packet transport: engagement versus net gain
 
 **Seed 42 pilot.** Does the receiver need a learned interaction

@@ -99,6 +99,29 @@ still miss both seed-43 probes. No switch to these slower arithmetic
 paths on this evidence. [Long seed 42](bins49_long42.csv): the new V24
 fit also misses 0.7 Å force parity with both bin orders.
 
+[Ada arithmetic follow-up](center74.csv), **17 distinct trained
+checkpoints** with stable bins × the same eight probes × four builds.
+`recompute` is native FP32. `center` precomputes the S1 unwarped
+Chebyshev coordinate `2r²/rc1²−1` in FP64, stores one float in the
+unused fourth displacement lane, and evaluates the warp and envelope
+in FP32. `angular` applies a compensated Newton correction to reciprocal
+length and uses the direct radial gradient `2d` rather than reconstructing
+it via the unit vector. Keep the independent FP32 oracle and all gates.
+
+| Variant | Failures / 136 | Median F RMSE, µeV/Å | Median max S, µeV/Å³ | Worst F RMSE, µeV/Å |
+|---|---:|---:|---:|---:|
+| Recompute | 11 | 1.315 | 0.0944 | 56.44 |
+| Center | 4 | 1.343 | 0.0491 | 167.14 |
+| Angular | 10 | 1.320 | 0.1000 | 52.41 |
+| Both | 7 | 1.300 | 0.0524 | 171.23 |
+
+Reject the substitution. Centering helps typical stress but worsens
+the worst compressed force. `res15-42` at 0.7 Å passes the adaptive
+FP64 comparison for center but fails the independent energy difference
+(0.001315 eV/Å on the selected component). Count the complete check,
+not just its first line. Neither the FP32 baseline nor this diagnostic
+qualifies the whole matrix.
+
 **Longer is not equivalent to more independent 10 ps runs.**
 [100 ps from velocity seed 93](drift49.csv), fixed 1 fs, 300 K initial
 conditions, MatPES head, guarded final seed 42. Every step contributes
