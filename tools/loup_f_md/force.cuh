@@ -531,7 +531,7 @@ struct Potential {
         relay(std::false_type{});
         pooled<false,float,float>(c,N,species.p,params.p,env.p,nullptr,nullptr,st);
         compact<false,float,float>(c,N,species.p,params.p,env.p,nullptr,nullptr,st);
-        angular_md<false>(c,N,row,col,g1,species.p,params.p,angular_state.p,forces.p,W.p,st);
+        angular_md<false>(c,N,row,col,g1,species.p,params.p,angular_state.p,nullptr,forces.p,W.p,st);
         // Identity frame indices give one scaled site energy per atom without
         // an FP32 total-energy reduction. The site reverse reads the same ones.
         if (!site.p)
@@ -611,7 +611,9 @@ struct Potential {
             k_g1_s1_atom_bwd<float><<<blocks,128,0,st>>>(c,N,species.p,index.p,heads.p,params.p,env.p,
                                                           ones.p,b.p,wbar.p,grad.p,nullptr);
         else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<true>(st,t,g1,row,col); });
-        angular_md<true>(c,N,row,col,g1,species.p,params.p,angular_state.p,forces.p,W.p,st);
+        // The packet adjoint (16*N) is dead after site reverse. Reuse
+        // 6*2*N floats for deterministic angular strain reduction.
+        angular_md<true>(c,N,row,col,g1,species.p,params.p,angular_state.p,b.p,forces.p,W.p,st);
         compact<true,float,float>(c,N,species.p,params.p,env.p,grad.p,nullptr,st);
         pooled<true,float,float>(c,N,species.p,params.p,env.p,grad.p,nullptr,st);
         relay(std::true_type{});

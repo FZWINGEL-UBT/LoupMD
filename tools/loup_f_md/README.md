@@ -74,7 +74,29 @@ directed gather per image list and its reverse, with two ranks and
 negated image displacement for the incoming force and counts each
 directed term once for strain. A zero-gain V35 lift still executes
 both gathers. The P14 kernel, cutoff radii and MD CLI are unchanged.
-Run `make census` to inspect `k_angular_md` alongside the pair kernel.
+Run `make census` to inspect `k_angular_md` and `k_angular_strain`.
+
+**V43 replay fix, separate from the `fe1c4d6c62` study.** The original
+two warps added rank forces to the same FP64 core force in unspecified
+order. A two-order diagnostic on the initial STO-5000 frame found
+513 unequal components **before** the final S1/P14 addition for E24
+Q-42, zero for the zero-gain lift. Each atom now adds core, rank 0
+then rank 1 in fixed order. The V43 strain increment uses a fixed
+FP64 tree over rank partials stored temporarily in the consumed
+packet-adjoint buffer. This is not a bitwise guarantee for the legacy
+total energy or stress reductions.
+
+On leeloo, the first 32 Verlet steps (`--seed 42 --temp 300 --dt-fs 1
+--skin 0.5`) gave identical printed MSD for two graph launches and an
+eager run. The 39-atom tail fixture (STO-40 minus its final atom)
+passed memcheck, racecheck and synccheck. Q-42 passed FP64 parity,
+energy differences for force and six strains, and O(3) on STO-40 and
+Si12O4, nominal and 0.8 Å. The separate Q-43 STO contact stress
+error remained `1.2351e-7` eV/Å³, **above** the original `1.1354e-7`
+limit. A different FP32 reference reduction can change the printed
+limit; it does not overturn that failure. Logs and diagnostic:
+`/mnt/homes/zwingel/loup-f3r-kernel/angular-replay/`. No prior motion,
+timing or model qualification result is replaced.
 
 LOUPFV42 prints `[S1] Site joint=1` and performs an additional
 [pre-P14 site update](../loup_f_gate1/README.md#pre-p14-site-interaction-experimental-loupfv42)
