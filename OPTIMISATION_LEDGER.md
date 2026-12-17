@@ -1033,6 +1033,9 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **[50 GPa MatPES PBE transfer](docs/loup_f/hull3_pressure_matched.csv):** 8,192 distinct hull formulas; matched 11,098,008 atom presentations, 9.41 s Ada. F+S vs ordinary replay 142→125 and 406→386 meV/Å at 25 and 150 GPa. ΔH MAE 147→115 meV/atom. 25 GPa absolute H worsens; all short continuations regress on ambient panels vs unchanged V19. Do not replace it.
+- **[SOAP guard](docs/loup_f/guard3_audit.csv):** Kr or Ar chemical blocks lead 127/144 peak violations including [rotated draws](docs/loup_f/rot3_audit.csv). KrF₂ leads head SSE 26→5/72 evaluations but no general accuracy win. Separate parity and derivative verdicts; preserve aggregate exit and limits.
+
 - **[WBM-MatPES fixed-geometry development transfer](docs/loup_f/pressure_dev_summary.csv)**: 128 fresh formulas at both 25/150 GPa, expanded V19 component RMSE 136/406 vs MACE-MatPES PBE 101/677 meV/Å. Opposite rankings; do not generalize to relaxation or the full benchmark. CPU stock confirms BiCl₅ pressure reversal. No use in training.
 - **[Optimizer controls](docs/loup_f/hold3_paired.csv)**: holding idle SOAP blocks reduces >500 MatPES epochs 11→0/36, but only one control fit fails and general worsens +0.52. Active cautious Adam and shortened β do not resolve the spikes. Same-binary repeats and full crossed seed × draw grid show strong tail variation. All DPA4C releases miss the 40-atom Verlet gate, despite 5k passes.
 

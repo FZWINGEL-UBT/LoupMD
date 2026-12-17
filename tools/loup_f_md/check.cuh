@@ -93,6 +93,7 @@ inline bool check(const Checkpoint& ck,Frame f,const Options& opt,const Result& 
     int component=int(std::max_element(ref.force.begin(),ref.force.end(),
         [](double x,double y){return std::abs(x)<std::abs(y);})-ref.force.begin());
     double force_err=0, stress_err=0;
+    bool fd_ok=true;
     for (int k=-1;k<6;++k) {
         double h=k<0 ? 1e-5 : 2e-6;
         auto energy=[&](double eps) {
@@ -110,15 +111,16 @@ inline bool check(const Checkpoint& ck,Frame f,const Options& opt,const Result& 
         double slope=(energy(h)-energy(-h))/(2*h);
         if (k<0) {
             force_err=std::abs(slope+y.force[component]);
-            ok &= force_err<=std::max(5*tolF,1e-6*std::abs(slope));
+            fd_ok &= force_err<=std::max(5*tolF,1e-6*std::abs(slope));
         } else {
             double err=std::abs(slope/f.vol-y.stress[k]);
             stress_err=std::max(stress_err,err);
-            ok &= err<=std::max(2*tolS,1e-6*std::abs(slope/f.vol));
+            fd_ok &= err<=std::max(2*tolS,1e-6*std::abs(slope/f.vol));
         }
     }
     std::printf("fp64_energy_FD component=%d abs_dF=%.6g max_dS6=%.6g frame=%d %s\n",
-                component,force_err,stress_err,opt.frame,ok?"PASS":"FAIL");
+                component,force_err,stress_err,opt.frame,fd_ok?"PASS":"FAIL");
+    ok &= fd_ok;
     // Each side is an independent FP32 evaluation, hence the triangle bound.
     for (int sign:{1,-1}) {
         const Error e=symmetry(ck,f,opt,y,sign);

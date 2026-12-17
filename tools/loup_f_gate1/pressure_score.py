@@ -107,13 +107,20 @@ def score(panel, out, specs):
     for spec in specs:
         name, raw = spec.split('=', 1)
         prefixes = raw.split(',')
-        if not name or name in groups or len(set(prefixes)) != len(prefixes):
+        if not name or name in groups or not all(prefixes):
             raise ValueError('empty or duplicate group or fit')
         groups.add(name)
+        # Native batch runs commonly use one directory per seed and a
+        # shared stem. Never merge those fits in the frame-level ledger.
+        paths = [Path(p) for p in prefixes]
+        labels = [p.name for p in paths]
+        if len(set(labels)) != len(labels):
+            labels = [f'{p.parent.name}/{p.name}' for p in paths]
+        if len(set(labels)) != len(labels) or len({p.resolve() for p in paths}) != len(paths):
+            raise ValueError(f'{name}: duplicate or ambiguous fit prefixes')
         fits = []
-        for prefix in prefixes:
+        for prefix, fit in zip(paths, labels, strict=True):
             a, hashes = load_model(prefix, ref)
-            fit = Path(prefix).name
             identities.append(dict(group=name, fit=fit, **hashes))
             for i, row in enumerate(info):
                 by_frame.append(dict(group=name, fit=fit, frame=i, parent=row['parent'],

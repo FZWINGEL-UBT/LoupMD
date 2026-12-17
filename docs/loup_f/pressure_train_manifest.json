@@ -1,0 +1,21 @@
+{
+  "exclusions": {
+    "eligible": 14349,
+    "formula": 8250,
+    "outside_support": 2238,
+    "parent": 9609,
+    "protected_shape": 5203,
+    "prototype": 18897
+  },
+  "files": {
+    "force.xyz": "369ebc6a125071dbce031b8ef300cf8f8ef10ee7d91598a92aee7f35d54ea717",
+    "replay.xyz": "8b197093285de9a851264270e3509781a0548945e41f83b6f85fe9ffec5d26e7",
+    "slots.csv": "2cebe585a12ccf47bb9331197992ba8c9c592c0cec9e6a2673e870984b77417c",
+    "stress.xyz": "5bd7a361c2e291a2571db3b6369e5529ea874fa5b8574d95c33ea0e271254bd8"
+  },
+  "hull": "72e83f2e9126c4b249c4d01afafc25ab60378ff3ef4dab49eb14afe5718aeefa",
+  "new_formulas": 6913,
+  "replay": "88977c45ab11c74f59fbef8f4ed59bd3c15f0f5abf7459190087018ae51b52b1",
+  "slots": 8192,
+  "veto": "0cc144da28394b0f30e9f3c65c3f5967e07a24182f71fc58c5169bef924596a4"
+}

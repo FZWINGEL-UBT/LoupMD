@@ -82,6 +82,75 @@ python pressure_score.py dev comparison expanded=expanded42,expanded43,expanded4
   directed=directed42,directed43,directed44 K5=k5 V14=matrix V17=symmetric MACE=ref/mace
 ```
 
+### Does equilibrium data at pressure transfer beyond its own pressure?
+
+**Yes for compression, not for ambient accuracy.** Start three separate
+continuations of each expanded V19 final. Keep 65,536 replay geometries
+(16,384 MatPES plus 49,152 OMat) and add 8,192 MatPES slots. Compare
+extra ordinary TRAIN replay, one 50 GPa force-only slot per distinct
+formula, and the same forces **plus** the DFT stress. Match every added
+slot on atom count. Do not mix in hull energies, ambient energy zeros
+or any WBM labels. 3,456 updates, 884,736 presentations, 11,098,008
+atoms per fit. The denser geometries cost 305M vs 285M S2 edges.
+Three RTX 4000 Ada GPUs in rotating arm order, training only.
+
+| Added slots | Seconds | F at 25 / 150 GPa | P MAE at 25 / 150 GPa | ΔH MAE | General / rare / low |
+|---|---:|---:|---:|---:|---:|
+| Unchanged checkpoint | — | 136.36 / 405.99 | 2.04 / 10.92 | 142.76 | 222.77 / 370.34 / 163.16 |
+| Replay | 9.13 | 142.14 / 405.82 | 1.99 / 11.15 | 147.48 | 224.27 / 376.51 / 167.82 |
+| 50 GPa F | 9.40 | 126.18 / 390.45 | 1.87 / 9.81 | 124.57 | 224.46 / 375.95 / 167.82 |
+| 50 GPa F+S | 9.41 | 124.79 / 385.93 | 1.73 / 9.38 | 114.53 | 224.47 / 375.89 / 168.29 |
+
+Forces: component RMSE in meV/Å. P: GPa against imposed pressure;
+ΔH: meV/atom. [Against unchanged](hull3_pressure_summary.csv),
+[against replay](hull3_pressure_matched.csv), [stress increment](hull3_pressure_stress.csv).
+Versus replay, 50 GPa F+S reduces F at both endpoints [−24.66, −11.16]
+and [−30.67, −10.47], and ΔH [−48.14, −20.36]. **Absolute H at
+25 GPa gets worse** by 8.72 [4.68, 12.66] meV/atom while 150 GPa
+improves by 45.44. Adding stress at fixed geometry reduces ΔH a further
+10.04 [6.10, 13.94] but costs 0.47 [0.27, 0.69] on low-force MatPES.
+[Ambient versus replay](hull3_matched.csv) does not resolve a force
+difference for F+S, yet [all continuations](hull3_paired.csv) degrade all
+three established masks relative to the starting fits. Do not replace
+V19 with this fine-tune. 45/45 numerical and 9/9 large-cell checks pass;
+small STO Verlet only 2/9, 5/9, 4/9, respectively. [Stress-only contrast](hull3_stress.csv),
+[work](hull3_curves.csv), [physical checks](hull3_selection.csv),
+[inputs](pressure_train_manifest.json), [outputs](hull3_pressure_files.csv),
+[errors](hull3_pressure_errors.csv).
+
+Adapted from [Alexandria, Cavignac et al.](https://doi.org/10.1088/2515-7639/ae6620)
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)),
+[50 GPa MatPES PBE hull, Jan 2026](https://alexandria.icams.rub.de/data/matpes/p050/).
+No test structures acquired as training sources. Build a veto from
+parent, reduced formula and prototype ID across **all** 182,427 ambient
+and 47,792 pressure WBM entries. Apply it to the new hull, along with
+reserved data, anonymous purged shapes, known training parents and
+harmonic chemistry. Of 58,546 entries, 14,349 are eligible. Deterministic
+hash sample: 8,192 distinct formulas, 6,913 not found in prior ledgers,
+109,509 atoms and 80 elements. Symmetrize stress and convert raw kbar to
+ASE tension in eV/Å³. Peak site force median 0.00352, maximum 0.01190
+eV/Å. **This is not high-force acquisition.** The veto does not establish
+non-overlap between old training sets and the full WBM archive.
+
+```bash
+python pressure_train.py veto "$WBM" veto.csv
+python pressure_train.py sample "$CACHE" veto.csv convex_hull.json.bz2 slots
+# Repeat for each starting final, coupling the seed to the original fit.
+bin/loup_f_train --load-ckpt "$FINAL" --train-head matpes="$REPLAY/matpes.xyz" \
+  --train-head omat24="$REPLAY/omat24.xyz" --train-head matpes="slots/$ARM.xyz" \
+  --valid-head matpes="$CACHE/loup-f-large/matpes128k/valid512.xyz" \
+  --valid-head omat24="$CACHE/loup-f-large/omat24_128k/validation.xyz" \
+  --batch 256 --epochs 12 --skip-train-eval --eval-every 1 --lr .0001 \
+  --lr-final .00001 --wE 1 --wF 20 --wS 100 --soap-refresh 32 --ema .98 \
+  --seed "$SEED" --draw-seed "$SEED" --data-threads 4 --timing \
+  --save-ckpt final.loupf --save-best best.loupf
+```
+
+`ARM` is `replay`, `force` or `stress`; `REPLAY` is the frozen
+`harmonic-dev/replay83` set. The checkpoint restores both live and EMA
+weights; optimizer moments restart. Report final EMA. Use distinct parent
+directories for each prediction stem when scoring multiple fits.
+
 ### Does the sparse optimizer explain catastrophic extrapolation?
 
 Expanded V19, 12 epochs, 49,152 updates, 12,582,912 presentations.
@@ -137,6 +206,36 @@ head spikes above 500, 89 fall in epochs 21–70, only 2 in 71–100.
 Sixteen occur in 53 epochs with **no** joint Kr+F presentation. The
 three worst epochs each saw two joint frames and no Kr–Si. This does
 not identify causes or recover unsaved model outputs.
+
+### SOAP basis audit: which parameters are at risk?
+
+With equal β, fixed coordinates imply |bias-corrected mean| ≤ RMS.
+The 144 epoch maxima in two paired 12-epoch studies (including pre-guard
+measurements) fall in S1 chemical matrices 138 times, **Kr 69, Ar 58**.
+Read `sp_z` from the saved model, not atomic-number order. Blocks
+2–665 are indexed by term, species, then A/B. Across the first three
+pairs the largest unguarded normalized update is 788.49 (Kr); a guarded
+run would have reached 981.38 before bounding (also Kr). This is
+**before** learning rate and back-projection, not the norm of the
+parameter change. Peaks do not prove the cause of an individual spike.
+
+- [Ordinary draws](guard3_paired.csv): 233.08/388.10/169.84 →
+  232.83/387.32/170.24. No resolved gain. KrF₂ leads MatPES SSE in
+  9→2/36 epochs; none over 500. [Audit](guard3_audit.csv),
+  [head attribution](guard3_heads.csv), [qualification](guard3_selection.csv).
+- [Rotated draws](rot3_paired.csv): 233.23/384.97/170.40 →
+  232.92/383.85/171.69. Low regresses [0.015, 2.585]; upstream-only
+  low interval includes zero. KrF₂ leads 17→3/36, head over 500 in
+  2→0. [Audit](rot3_audit.csv), [attribution](rot3_heads.csv),
+  [qualification](rot3_selection.csv). Only 5→6/18 small STO passes
+  across both experiments. No promotion on short runs.
+
+Two unguarded graph/eager parity failures at seed 42 are **one**
+STO-40 stress discrepancy, 1.948e−7 eV/Å³. A previous diagnostic
+printed the cumulative failure on the finite-difference line too.
+Replaying all nine graph/eager/0.8 Å combinations for three checkpoints
+passes the derivative-only test in all nine; those two comparisons to
+FP64 still fail and still return exit 2. No tolerance changed.
 
 ### Replication of the 100-epoch recipe comparison
 
