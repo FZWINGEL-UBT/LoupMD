@@ -7,6 +7,50 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Does the site effect survive 100 epochs?
+
+**Yes for general forces in the first pair. Not a qualification.**
+Same seed 42 on RTX 4000 Ada, same [guarded SOAP protocol as V24](#100-epochs-directed-v19-versus-wider-v24),
+add only `--site-rank 8`. Compare final EMAs; do not select by these
+panels. 409,600 updates, 104,857,600 presentations, 1,266,758,570 atoms
+and 17,021,332,270 / 32,750,008,340 S1 / S2 directed edges per fit.
+
+| Force component RMSE, meV/Å | V24 | Rank 8 | Δ, 95% by formula |
+|---|---:|---:|---:|
+| OMat24 general | 219.70 | 214.05 | −7.29 to −4.09 |
+| Rare non-H endpoints | 358.43 | 353.02 | −13.53 to +2.37 |
+| MatPES low | 159.18 | 152.03 | −15.22 to +1.38 |
+
+[Head and mask errors](site100_force.csv), [paired estimates](site100_paired.csv),
+[checks and hashes](site100_selection.csv). General p99 falls 772.30 →
+755.51. On common support the rare delta shrinks to −0.11. MatPES
+stress **worsens** 7.960 → 10.912 meV/Å³. [Learning curves](site100_curves.csv):
+training time 1,367.62 → 1,483.57 s. Through the V24 terminal clock
+(100 vs 92 completed epochs), median last-ten joint validation force RMSE
+263.54 → 250.07. The new curve still spikes: 387.42 at E60, with
+six atoms of KrF₂ contributing 70.18% of the MatPES head SSE.
+
+- [Thermal](long82a_reserve.csv): overall 154.96 → 152.64 and
+  new formulas 116.99 → 115.24, neither resolved. High 684.26 → 559.86
+  [−247.20,−3.75], but only −16.51 omitting BeH₂Sb. [Sources](long82a_reserve_sources.csv),
+  [influence](long82a_influence.csv). [Compression](long82a_pressure_summary.csv)
+  gets worse point estimates for forces but better ones for pressure
+  at 25 and 150 GPa; all four intervals include zero.
+  [Frames](long82a_pressure_errors.csv), [IDs](long82a_pressure_files.csv).
+- [Phonons](site100_phonon.csv): Si frequency RMSE **worsens** on
+  both heads (MatPES 1.289 → 2.456, OMat 1.138 → 2.466 THz).
+  Silica improves on both, STO worsens on both. Check this by seed
+  before attributing the shifts to the architecture.
+- [48 additional trajectories](site100_dynamics.csv): both finals,
+  MatPES head, STO-40 and Si₁₂O₄, 300 K initial velocities 93–98,
+  10 ps, 1 fs, 0.5 Å skin. Every step counts, unchanged 0.02 meV/atom
+  maximum excursion. **0/24 Verlet, 24/24 LOB4**. Worst STO peaks
+  0.03237 → 0.03113 with Verlet, 0.000575 → 0.000594 with LOB4;
+  Si₁₂O₄ 0.616 → 0.795 and 0.00411 → 0.00842 respectively.
+  The latter is a strongly relaxing start, not an equilibrium test.
+  LOB4 uses 30,002 evaluations including startup, **not** Verlet's
+  10,001. No LOB4 speed or 100 ps inference from the short run.
+
 ### Which changes still help after elemental mixing?
 
 Two matched E12 screens, **not** a single five-way race. All final EMAs,
@@ -30,7 +74,10 @@ and rare improve in all three pairs. [Draws](rank79_curves.csv),
 [gates](rank79_selection.csv): 30/30 numerical, 6/6 large STO.
 S1-D sm_89 dual site reverse went from 48 to 64 registers, no local
 loads/stores in either binary. The two orientations of each effective
-matrix still have the same size. This is not a measured MD speedup.
+matrix still have the same size. Mirrored whole-step 5 ps windows,
+5,000 STO atoms, 250 warm steps: [A4000](rank79_ampere.csv)
+250.75 → 250.06 and [RTX 4000 Ada](rank79_ada.csv) 183.41 → 183.25
+ns/atom-step. The differences are below 0.3%; treat as a tie.
 
 [Reserve](rank79_reserve.csv): low 102.55 → 101.48 [−1.95,−0.22].
 Neither high 580.17 → 544.39 nor new formulas 119.39 → 119.08 resolve.
