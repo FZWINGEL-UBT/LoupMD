@@ -2,7 +2,7 @@
 
 [Experiment lock](BASELINES.json) · [matched scores](BASELINES.csv) · [archived prediction replay](BASELINES.replay.json) · [decision gates](README.md#decision-gates)
 
-Use the existing Loup-F cache. **No upstream test labels, network access, new fit, or GPU are needed.** The paths below are relative to the cache unless otherwise noted. From the repository root on the shared Linux workstation:
+Use the existing Loup-F cache. **No upstream test labels, network access or new fit are needed.** The baseline replay is CPU-only; the separate [start32 comparison](#start32-versus-released-models) needs a guarded GPU for native predictions. The paths below are relative to the cache unless otherwise noted. From the repository root on the shared Linux workstation:
 
 ```sh
 C=/mnt/homes/zwingel
@@ -67,3 +67,35 @@ A=tools/loup_f3r_data/acquire.py
 For a new approved TRAIN prefix, first pin its pool, audit and raw-member source in `POOLS` with the same provenance as the retained indices. Remaining candidates trigger the full historical inventory, both growth variants, prior TRAIN probes and screened parents. Only `release CACHE FRESH --count N` produces native OMat24 training files, and only with enough independent parents, formulas and stems. Draw one representative by seeded hash, then use the [matched contact sampler](../../tools/loup_f_gate1/prepare_diverse.py) with identical source and atom count per slot. Check archive and compressed-row digests, identities and periodic geometry against raw TRAIN before writing either arm. Use one arm per fit in a separate data study, never silently change B0 exposure.
 
 Data sources: [Kaplan et al., MatPES](https://arxiv.org/abs/2503.04070), PBE v2025.3 (BSD-3-Clause); [Barroso-Luque et al., OMat24](https://arxiv.org/abs/2410.12771), TRAIN 241018 and 251210 (CC BY 4.0). [Original provenance](../loup_f/PRETRAINING_LONG.md). No structures or weights redistributed.
+
+## start32 versus released models
+
+**Neither 32-update smoke checkpoint approaches the public models on this slice.** R6 has higher low-force RMSE than R1 and is nearly tied on general OMat24. This is a separate diagnostic, not a ranking of converged fits or qualification. The development panel was used in earlier Loup research. Only the slice selection and native predictions are new. No upstream test or locked panel was opened. Public models' training overlap with these structures is unknown.
+
+Force component RMSE / MAE in meV/Å. Each column uses the **same sites**. All-site rows include the atoms omitted by the more selective rows, not independent samples.
+
+| Development subset | Frames / sites | R1 | R6 | GRACE-3L-OMAT-large | DPA4-Mini-OMat24-v20260805 | ILMlip OAM-M-omat |
+|---|---:|---:|---:|---:|---:|---:|
+| OMat24 general | 8 / 110 | 1406.33 / 951.86 | 1406.39 / 946.78 | 112.07 / 54.96 | 152.77 / 76.46 | 179.67 / 114.40 |
+| OMat24 heavy rare high endpoints | 8 / 23 | 3577.94 / 2792.25 | 3584.96 / 2837.04 | 174.67 / 102.91 | 372.51 / 217.64 | 401.53 / 240.99 |
+| OMat24 all sites | 16 / 238 | 2536.89 / 1530.58 | 2584.68 / 1539.14 | 128.33 / 72.17 | 218.95 / 121.37 | 303.85 / 178.99 |
+| MatPES validation low | 16 / 369 | 510.03 / 306.49 | 705.65 / 414.99 | 184.73 / 67.22 | 174.11 / 73.33 | 185.71 / 89.31 |
+| MatPES all sites | 16 / 379 | 524.13 / 315.07 | 710.17 / 419.23 | 192.68 / 72.78 | 178.46 / 76.84 | 192.79 / 93.95 |
+
+[Receipt with IDs, masks, digests and scores](release_slice.json) · [selection and scoring](../../tools/loup_f3r_data/release_slice.py) · [start32 fits](screen_start32.json)
+
+* Sample the historical development **full-support masks**, never `common`. Use only upstream validation shards, at most 64 atoms and species seen in the corresponding start32 TRAIN head. Low means force norm below 0.5 eV/Å on the selected MatPES `validation.parquet` frames; this is neither the full low nor the entire validation-low panel. The rare mask uses the original high-force endpoint indices. Within each stratum take eligible UIDs in ascending SHA-256 order with prefix `F3R-start32-dev-v1:` before opening prediction CSVs. No prediction-dependent substitutions.
+* Exclude both start32 heads' 512 training and 32 validation frames, checked byte-for-byte against their TRAIN ledger entries. Reject repeated UID, parent, shard/key, reduced formula, anonymous stoichiometry, available OMat24 prototype stem or periodic geometry fingerprint, also within the selected set. The fingerprint uses volume and sorted minimum-image distances rounded to five decimals. The composition veto also rejects displaced cells and supercells of the same chemistry. MatPES lacks comparable prototype annotations; anonymous counts are a conservative veto, **not** a prototype assignment. These restrictions bias this small slice toward unusual stoichiometries.
+* `matpes-20240214_1093742_14` (`mp-1093742`) is upstream `train.parquet:1955`, million frame 3360. It is **start32 validation frame 15**, not start32 training. It is excluded here. No claim is made about exclusion from the original million-frame training corpus for every previously published model.
+* Compare native FP32 forces with the pinned full prediction archives after checking checkpoint and input hashes, atom/frame indices, atomic numbers, finite outputs and every reference force within 1e-12 eV/Å. All three archived models use their recorded single head. The measured replay used the `ce0b95054c` sm_86 binary on guarded `trillian` (RTX A4000). The script checks its digest.
+
+With `C` the shared cache root and `GPU_GUARD` the workstation guard, choose two fresh output paths. The first call is CPU-only. Follow workstation preflight rules before the second.
+
+```sh
+PY="$C/loup-f2-refs/.venv/bin/python"
+A=tools/loup_f3r_data/release_slice.py
+MD="$C/loup-f3r-screen/integrated-ce0b950/build/loup_f3r_md/sm_86/loup_f3r_md"
+"$PY" -B "$A" "$C" "$ID_OUT"
+python3 -B "$GPU_GUARD" "$PY" -B "$A" "$C" "$SCORE_OUT" --md "$MD"
+cmp "$ID_OUT/selection.json" "$SCORE_OUT/selection.json"
+```

@@ -1,0 +1,853 @@
+{
+  "mode": "forces fp32",
+  "host": "trillian",
+  "md_revision": "ce0b95054c",
+  "md_sha256": "13ba39cca24ef1f45511308db637c547aafc08045f82e01aba850c4eb010dc7f",
+  "checkpoints_sha256": {
+    "R1": "403b55bf68361efa390e2821220b95058231d9dd09fb55547484726881ff08d9",
+    "R6": "555cf1ba664d761b0d890d30c09936f160542a4143b392b5e10a376eec222a99",
+    "GRACE-3L-OMAT-large": "9f62dd08e5adf1fd0dc9ae56383694bc7073f4690f58a6d2ac10dd5bb6a67d6a",
+    "DPA4-Mini-OMat24-v20260805": "13edeea63448c0f8a0b38e08fd8ba196fb1e2fad5f12486b1cd23320829da268",
+    "OAM-M-omat": "d91134cb05f478fc0dbd7c8f110ce02b5753b8cd898069a67eaed9426d666b0e"
+  },
+  "predictions_and_xyz_sha256": {
+    "omat24.xyz": "f12c42583ce4ce285bb637884a18b0c9589b83bc4719000a5c6e2d9a358b6333",
+    "GRACE-3L-OMAT-large/omat24.csv": "6f49354f18ba417811aaa4c26af8c69c0106cb11976f24c3e5afd71fa2ad072a",
+    "DPA4-Mini-OMat24-v20260805/omat24.csv": "f7e92d5b9b3a31935aa3e41d5916f246bd6afd5e405fc90ef15db3a578b7f5fc",
+    "OAM-M-omat/omat24.csv": "8ef4ad1f7381a4a4701a68b0c55154e3609ba0ed3c91b90502df20ffd2329ab6",
+    "R1-omat24.csv": "efb915e9a0f27d306eb19efa83edb85a3d3fa106d466dcc87dd3ec72990c1c40",
+    "R6-omat24.csv": "ae818f9970fc6c0e4d45f0199f5f0e551e81336dba280b714cf551f340010dac",
+    "matpes.xyz": "37963e99cb2b3e2b209b65f063cf21b908c773f63c3532ddd63b5f5f8141d7d4",
+    "GRACE-3L-OMAT-large/matpes.csv": "fdbf0a86bdef11957bdc44bcb2ce3b3faffab86d40b8186820fed73611b7be5f",
+    "DPA4-Mini-OMat24-v20260805/matpes.csv": "d70729bc50059f871e3da206a5c0cd9ca65453e29a5f37ce1cfba11989a96913",
+    "OAM-M-omat/matpes.csv": "4f9c4746e43eecf618c2eff83a8f3ab7d6cc1c9dd6e447ef3b3cb6f49c7ce1c1",
+    "R1-matpes.csv": "448e36af8d1b5106c48a41c241dffd0e8c9322cabadb7c325bcea8b47cf83a2a",
+    "R6-matpes.csv": "6e9c04cda080cd9d7b3f074a61e8ffb30462cbde18467a06082a34ab7953d178"
+  },
+  "scores": {
+    "omat24/all_sites": {
+      "frames": 16,
+      "sites": 238,
+      "components": 714,
+      "meV_A": {
+        "GRACE-3L-OMAT-large": {
+          "RMSE": 128.33000018854972,
+          "MAE": 72.16982001825261
+        },
+        "DPA4-Mini-OMat24-v20260805": {
+          "RMSE": 218.94739915339477,
+          "MAE": 121.36962979403023
+        },
+        "OAM-M-omat": {
+          "RMSE": 303.849732117195,
+          "MAE": 178.98602701014835
+        },
+        "R1": {
+          "RMSE": 2536.8885578281443,
+          "MAE": 1530.578484095815
+        },
+        "R6": {
+          "RMSE": 2584.6766640093,
+          "MAE": 1539.1423003605723
+        }
+      }
+    },
+    "omat24/general": {
+      "frames": 8,
+      "sites": 110,
+      "components": 330,
+      "meV_A": {
+        "GRACE-3L-OMAT-large": {
+          "RMSE": 112.07247670183611,
+          "MAE": 54.96211336298884
+        },
+        "DPA4-Mini-OMat24-v20260805": {
+          "RMSE": 152.7671401512754,
+          "MAE": 76.46411792089371
+        },
+        "OAM-M-omat": {
+          "RMSE": 179.67307703518912,
+          "MAE": 114.39694934232222
+        },
+        "R1": {
+          "RMSE": 1406.3278275545665,
+          "MAE": 951.8554359854996
+        },
+        "R6": {
+          "RMSE": 1406.3886642714028,
+          "MAE": 946.7838715640751
+        }
+      }
+    },
+    "omat24/rare": {
+      "frames": 8,
+      "sites": 23,
+      "components": 69,
+      "meV_A": {
+        "GRACE-3L-OMAT-large": {
+          "RMSE": 174.67033705665676,
+          "MAE": 102.91107239534107
+        },
+        "DPA4-Mini-OMat24-v20260805": {
+          "RMSE": 372.5108787361958,
+          "MAE": 217.63796411052363
+        },
+        "OAM-M-omat": {
+          "RMSE": 401.534918469657,
+          "MAE": 240.99498045284608
+        },
+        "R1": {
+          "RMSE": 3577.942161412562,
+          "MAE": 2792.247677042483
+        },
+        "R6": {
+          "RMSE": 3584.9585906469038,
+          "MAE": 2837.0413078248075
+        }
+      }
+    },
+    "matpes/all_sites": {
+      "frames": 16,
+      "sites": 379,
+      "components": 1137,
+      "meV_A": {
+        "GRACE-3L-OMAT-large": {
+          "RMSE": 192.68103143985326,
+          "MAE": 72.77601157229
+        },
+        "DPA4-Mini-OMat24-v20260805": {
+          "RMSE": 178.4616606140134,
+          "MAE": 76.84079833300977
+        },
+        "OAM-M-omat": {
+          "RMSE": 192.79282150015973,
+          "MAE": 93.95296919250386
+        },
+        "R1": {
+          "RMSE": 524.1314064599101,
+          "MAE": 315.07254613585286
+        },
+        "R6": {
+          "RMSE": 710.1652703057463,
+          "MAE": 419.22873557220083
+        }
+      }
+    },
+    "matpes/validation_low": {
+      "frames": 16,
+      "sites": 369,
+      "components": 1107,
+      "meV_A": {
+        "GRACE-3L-OMAT-large": {
+          "RMSE": 184.72653397365437,
+          "MAE": 67.21587599126156
+        },
+        "DPA4-Mini-OMat24-v20260805": {
+          "RMSE": 174.10989776242442,
+          "MAE": 73.32918637405844
+        },
+        "OAM-M-omat": {
+          "RMSE": 185.71365834906746,
+          "MAE": 89.3109236062527
+        },
+        "R1": {
+          "RMSE": 510.0257623107163,
+          "MAE": 306.48599300078484
+        },
+        "R6": {
+          "RMSE": 705.6485803621995,
+          "MAE": 414.9946011038595
+        }
+      }
+    }
+  },
+  "scope": "Historical development only. No public model training exclusions verified.",
+  "start32_sha256": "062b99ab6ab8d84dedfdcacf0702f2eb02f67bdca45f8a8992a84c11ba4fae2f",
+  "start32_exclusion": {
+    "matpes_valid_15": {
+      "uid": "matpes-20240214_1093742_14",
+      "parent": "mp-1093742",
+      "upstream": "train.parquet:1955",
+      "million_frame": 3360,
+      "start32_train": false
+    },
+    "matpes": {
+      "ledger": {
+        "path": "loup-f-million/data/matpes.csv",
+        "sha256": "10a519a43be7671f3f3cdd97be7b768d2fb7009ee9c4482749152d35a91e8e0a"
+      },
+      "train": 256,
+      "valid": 16,
+      "train_elements": 83,
+      "shared_ids": 0
+    },
+    "omat24": {
+      "ledger": {
+        "path": "loup-f-million/data/omat24.csv",
+        "sha256": "df68b307541c944978f5008739ef374c5a28a3db4bbdfea3236aeb5632d652a8"
+      },
+      "train": 256,
+      "valid": 16,
+      "train_elements": 75,
+      "shared_ids": 0
+    },
+    "distinct_excluded": {
+      "uid": 544,
+      "parent": 528,
+      "source": 544,
+      "formula": 514,
+      "anonymous_counts": 92,
+      "geometry_sha256": 544,
+      "prototype_stem": 162
+    },
+    "split_sha256": {
+      "train-matpes.xyz": "1e2846abdba8e123d3f27974aab1d406d811c4b30620dbb241bc370108149872",
+      "train-omat24.xyz": "3f28581d3ff9c158e6e94fd11795b74fb4c8c3c4bc37ee764d394dcd97c6d3b8",
+      "valid-matpes.xyz": "c3366f83f1dbf629b8c5a29fdcb51cd24b20e4bf77a8165c4657fb96c385b7bd",
+      "valid-omat24.xyz": "d9effbb8d7f81c9f79fa9edd2cab50a8792eb5066391c542a1776a877ec34835"
+    }
+  },
+  "panel_xyz_sha256": {
+    "matpes": "a9836b2ecc0f90019db4361ee67f578c517cc571d189f8f483b297d6500ec54b",
+    "omat24": "5690975efd01c58038a437991269d22a8775be46dbe521e1e342fbd6d7291ba8"
+  },
+  "prototypes_sha256": "c94b4b3e2e2ec2743c645b1c465876d053ad9ea79a03bca3a5a477378c0e3a21",
+  "ranking_sha256_prefix": "F3R-start32-dev-v1:",
+  "selection_sha256": "f0eb1b808fb0a048e3b693f487954fd867788270eed37e0e3d592981886ee59a",
+  "selected": {
+    "omat24": [
+      {
+        "frame": 712,
+        "bucket": "general",
+        "atoms": 18,
+        "sites": "all",
+        "uid": "agm005071612_ABCD6_14_spg149_0_0_rattled-300-subsampled_c7zbti",
+        "parent": "agm005071612",
+        "source": "val-300.aselmdb:21029",
+        "formula": "F6Mn1Rb1Sc1",
+        "anonymous_counts": [
+          1,
+          1,
+          1,
+          6
+        ],
+        "prototype_stem": "A6BCD_hP9_149_l_a_d_e",
+        "geometry_sha256": "40d89d5c54cb66064210df59d77373852df4a9b4d6b2613b08a4b335ee5811c6"
+      },
+      {
+        "frame": 530,
+        "bucket": "general",
+        "atoms": 12,
+        "sites": "all",
+        "uid": "agm004623811_AB2C3D6_175_spg12_2_0_rattled-500-subsampled_is7jod",
+        "parent": "agm004623811",
+        "source": "val-500.aselmdb:35674",
+        "formula": "Na2O6Ru1Sr3",
+        "anonymous_counts": [
+          1,
+          2,
+          3,
+          6
+        ],
+        "prototype_stem": "A2B6CD3_mC24_12_g_ij_a_dh",
+        "geometry_sha256": "bafe26be6b2728322133c89f6abdcaba9ed31281faae54ce9668a2368f11f392"
+      },
+      {
+        "frame": 210,
+        "bucket": "general",
+        "atoms": 10,
+        "sites": "all",
+        "uid": "agm006187718_AB4_91_spg221_3_0_rattled-1000-subsampled_c90uxk",
+        "parent": "agm006187718",
+        "source": "val-1000.aselmdb:28350",
+        "formula": "K4Pr1",
+        "anonymous_counts": [
+          1,
+          4
+        ],
+        "prototype_stem": "A4B_cP5_221_ac_b",
+        "geometry_sha256": "a74ac1964a00ea0b6f672cc11e3b5ff9700835a1f4bbace6faabbf028f4022ef"
+      },
+      {
+        "frame": 292,
+        "bucket": "general",
+        "atoms": 14,
+        "sites": "all",
+        "uid": "agm004543070_AB2C2D2_1_spg139_4_0_rattled-1000-subsampled_4bvnac",
+        "parent": "agm004543070",
+        "source": "val-1000.aselmdb:16249",
+        "formula": "C2I2Pr2Tb1",
+        "anonymous_counts": [
+          1,
+          2,
+          2,
+          2
+        ],
+        "prototype_stem": "A2B2C2D_tI14_139_c_e_e_a",
+        "geometry_sha256": "8612bca6569a79ea69ec0909887be255222a505a12ce45d65819de8e72b81bee"
+      },
+      {
+        "frame": 13,
+        "bucket": "general",
+        "atoms": 10,
+        "sites": "all",
+        "uid": "agm004515964_AB2C3D4_7_spg115_2_0_rattled-500-subsampled_t9dtve",
+        "parent": "agm004515964",
+        "source": "val-500.aselmdb:9634",
+        "formula": "Cd1Pr2Pt4Zn3",
+        "anonymous_counts": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "prototype_stem": "AB2C4D3_tP10_115_a_g_cdg_bg",
+        "geometry_sha256": "43e6ab747ad9055252192e9396f9f21e92a243d8c8ad6abda1dba3be1addb43c"
+      },
+      {
+        "frame": 1131,
+        "bucket": "general",
+        "atoms": 16,
+        "sites": "all",
+        "uid": "agm003478446_AB2C5_62_spg140_1_0_rattled-300-subsampled_415hyg",
+        "parent": "agm003478446",
+        "source": "val-300.aselmdb:3126",
+        "formula": "Co2Hg1Tb5",
+        "anonymous_counts": [
+          1,
+          2,
+          5
+        ],
+        "prototype_stem": "A2BC5_tI32_140_h_a_cl",
+        "geometry_sha256": "aa13c9e2f7999cb550ffb47307d2051f32cc7506904e06cc657621b5259e7240"
+      },
+      {
+        "frame": 1858,
+        "bucket": "general",
+        "atoms": 11,
+        "sites": "all",
+        "uid": "agm003518601_AB2C8_279_spg12_1_0_rattled-300-subsampled_dpbyrk",
+        "parent": "agm003518601",
+        "source": "val-300.aselmdb:18461",
+        "formula": "Dy1Sm2Y8",
+        "anonymous_counts": [
+          1,
+          2,
+          8
+        ],
+        "prototype_stem": "AB2C8_mC22_12_a_h_gij",
+        "geometry_sha256": "05c150d3dec762548f9db212dccffc15cb87cc60b4de3722ccae2af778609b82"
+      },
+      {
+        "frame": 1520,
+        "bucket": "general",
+        "atoms": 19,
+        "sites": "all",
+        "uid": "agm005818916_AB2C16_7_spg160_0_0_rattled-500-subsampled_qdyyeh",
+        "parent": "agm005818916",
+        "source": "val-500.aselmdb:7485",
+        "formula": "Li16Mg1Sr2",
+        "anonymous_counts": [
+          1,
+          2,
+          16
+        ],
+        "prototype_stem": "A16BC2_hR57_160_a3bc_a_2a",
+        "geometry_sha256": "546c1d702c07d50fa9dc15a98089920b9a939408cbd3982a6162015c3158fe3a"
+      },
+      {
+        "frame": 2543,
+        "bucket": "rare",
+        "atoms": 12,
+        "sites": [
+          4,
+          5,
+          6,
+          7
+        ],
+        "uid": "agm006128684_AB5C6_83_spg12_2_0_rattled-500-subsampled_c57wl6",
+        "parent": "agm006128684",
+        "source": "val-500.aselmdb:32701",
+        "formula": "Nd5P6Tm1",
+        "anonymous_counts": [
+          1,
+          5,
+          6
+        ],
+        "prototype_stem": "A5B6C_mC24_12_agh_ij_d",
+        "geometry_sha256": "f036fe9a4fd4cb7dcf42ab31b56be494dfe10a443e277c19c8db2c6a25409b26"
+      },
+      {
+        "frame": 2676,
+        "bucket": "rare",
+        "atoms": 16,
+        "sites": [
+          6,
+          7
+        ],
+        "uid": "agm004712012_AB3C4D8_65_spg12_4_0_rattled-500-subsampled_ji1hmm",
+        "parent": "agm004712012",
+        "source": "val-500.aselmdb:6185",
+        "formula": "Na4O8Pr3Ti1",
+        "anonymous_counts": [
+          1,
+          3,
+          4,
+          8
+        ],
+        "prototype_stem": "A4B8C3D_hR48_166_ae_ch_d_b",
+        "geometry_sha256": "a9fa225a576a0d5ec71749df2598c7e429abe21564e787d07e1542e0d8ae495b"
+      },
+      {
+        "frame": 2756,
+        "bucket": "rare",
+        "atoms": 10,
+        "sites": [
+          1,
+          2,
+          7,
+          8,
+          9
+        ],
+        "uid": "agm006127106_AB4C5_62_spg12_3_0_rattled-500-subsampled_1fe4h7",
+        "parent": "agm006127106",
+        "source": "val-500.aselmdb:23912",
+        "formula": "C4H1Hf5",
+        "anonymous_counts": [
+          1,
+          4,
+          5
+        ],
+        "prototype_stem": "A4BC5_mC20_12_2i_a_c2i",
+        "geometry_sha256": "b28499cfe69b072879672ef19ddc9543ddbd70be3ad8a88568b829b4b517294d"
+      },
+      {
+        "frame": 2726,
+        "bucket": "rare",
+        "atoms": 17,
+        "sites": [
+          0,
+          1,
+          3
+        ],
+        "uid": "agm003589348_AB4C12_21_spg71_2_0_rattled-300-subsampled_oiq7u7",
+        "parent": "agm003589348",
+        "source": "val-300.aselmdb:4163",
+        "formula": "O12Sr1Tc4",
+        "anonymous_counts": [
+          1,
+          4,
+          12
+        ],
+        "prototype_stem": "A12BC4_cI34_229_h_a_c",
+        "geometry_sha256": "7d1015ee28ebcc6339ca748f6df24ad1b8a04667e2b59a44c8d919626de995c7"
+      },
+      {
+        "frame": 2531,
+        "bucket": "rare",
+        "atoms": 20,
+        "sites": [
+          0,
+          3
+        ],
+        "uid": "agm004708140_AB3C4D12_99_spg155_3_0_rattled-300-subsampled_51ckat",
+        "parent": "agm004708140",
+        "source": "val-300.aselmdb:24185",
+        "formula": "Be4Na1O12Sb3",
+        "anonymous_counts": [
+          1,
+          3,
+          4,
+          12
+        ],
+        "prototype_stem": "A4BC12D3_hR60_155_ad_b_2df_e",
+        "geometry_sha256": "b2c44d2d9e1ab4b8cb49b62c903b6fe24deb5fa7d6e3a6a6433a3ef11b81d7f6"
+      },
+      {
+        "frame": 2631,
+        "bucket": "rare",
+        "atoms": 28,
+        "sites": [
+          5,
+          6,
+          19,
+          25
+        ],
+        "uid": "agm005920545_AB3C3_79_spg214_4_0_rattled-1000-subsampled_3nlma8",
+        "parent": "agm005920545",
+        "source": "val-1000.aselmdb:9009",
+        "formula": "Cl3Ir1Nd3",
+        "anonymous_counts": [
+          1,
+          3,
+          3
+        ],
+        "prototype_stem": "A3BC3_cI56_214_h_a_g",
+        "geometry_sha256": "b086e38b875e2120752eb326f1801fcf78d2c201277486697e9bd918f3033db4"
+      },
+      {
+        "frame": 2805,
+        "bucket": "rare",
+        "atoms": 10,
+        "sites": [
+          4,
+          9
+        ],
+        "uid": "agm002029653_ABCDE_26_spg160_1_0_rattled-500-subsampled_e2a7ta",
+        "parent": "agm002029653",
+        "source": "val-500.aselmdb:4427",
+        "formula": "Cu1Ga1Mn1Nb1V1",
+        "anonymous_counts": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "prototype_stem": "ABCDE_hR15_160_a_a_a_a_a",
+        "geometry_sha256": "78f71b5b0226789a58bbfde448a7811f2d117e22d9c3315ec6d77cb8fe496934"
+      },
+      {
+        "frame": 2691,
+        "bucket": "rare",
+        "atoms": 15,
+        "sites": [
+          5
+        ],
+        "uid": "agm004684116_AB3C3D8_25_spg166_0_0_rattled-500-subsampled_phbopb",
+        "parent": "agm004684116",
+        "source": "val-500.aselmdb:9267",
+        "formula": "Ac3Cs3Hf1O8",
+        "anonymous_counts": [
+          1,
+          3,
+          3,
+          8
+        ],
+        "prototype_stem": "A3B3CD8_hR45_166_e_d_a_ch",
+        "geometry_sha256": "1510cc430b489a3ee390a68697b35098f5ddf39d63eac7ef1540bec36bd420d5"
+      }
+    ],
+    "matpes": [
+      {
+        "frame": 375,
+        "bucket": "validation_low",
+        "atoms": 25,
+        "sites": "all",
+        "uid": "mp-1218534",
+        "parent": "mp-1218534",
+        "source": "validation.parquet:7429",
+        "formula": "O15Sr5Ti4Zr1",
+        "anonymous_counts": [
+          1,
+          4,
+          5,
+          15
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "df176af2a14d0b533d0289e2b8f660ad709a6f5e0f73842d524a18d5e1851398"
+      },
+      {
+        "frame": 309,
+        "bucket": "validation_low",
+        "atoms": 13,
+        "sites": "all",
+        "uid": "mp-2219157",
+        "parent": "mp-2219157",
+        "source": "validation.parquet:8281",
+        "formula": "Mg1O8Ti4",
+        "anonymous_counts": [
+          1,
+          4,
+          8
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "3b7b8cf55767235a547463ab94b6d314d3c519d88496a9f418759f50c91c8e82"
+      },
+      {
+        "frame": 120,
+        "bucket": "validation_low",
+        "atoms": 30,
+        "sites": "all",
+        "uid": "mp-1182031",
+        "parent": "mp-1182031",
+        "source": "validation.parquet:14191",
+        "formula": "Al2Ca1O10Si2",
+        "anonymous_counts": [
+          1,
+          2,
+          2,
+          10
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "f2af5ecb14940374f68152abcf1ca520613db54eb07e53cb407e53ea50accbd1"
+      },
+      {
+        "frame": 22,
+        "bucket": "validation_low",
+        "atoms": 32,
+        "sites": "all",
+        "uid": "mp-1036646",
+        "parent": "mp-1036646",
+        "source": "validation.parquet:16271",
+        "formula": "Al1Mg14O16Sn1",
+        "anonymous_counts": [
+          1,
+          1,
+          14,
+          16
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "39ce4a5154be5f0f915238ed7ecbcd75e68cfc77e29b1bc5818344d351ca8b85"
+      },
+      {
+        "frame": 32,
+        "bucket": "validation_low",
+        "atoms": 14,
+        "sites": "all",
+        "uid": "mp-2242050",
+        "parent": "mp-2242050",
+        "source": "validation.parquet:6633",
+        "formula": "Ba2Cu3Mg1O7Y1",
+        "anonymous_counts": [
+          1,
+          1,
+          2,
+          3,
+          7
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "60a3da48e20cc3212c331ba0ad4cbeec76bf0a9c5fe2eecd9005fc578e3a698f"
+      },
+      {
+        "frame": 113,
+        "bucket": "validation_low",
+        "atoms": 28,
+        "sites": "all",
+        "uid": "mp-757105",
+        "parent": "mp-757105",
+        "source": "validation.parquet:8949",
+        "formula": "Li3Mg1O16V8",
+        "anonymous_counts": [
+          1,
+          3,
+          8,
+          16
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "429802a1ffa040d4449c8487b65a617614f2e611d47e08c7f6f4608b43f69e32"
+      },
+      {
+        "frame": 29,
+        "bucket": "validation_low",
+        "atoms": 22,
+        "sites": [
+          0,
+          1,
+          2,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          14,
+          21
+        ],
+        "uid": "mp-1567941",
+        "parent": "mp-1567941",
+        "source": "validation.parquet:7838",
+        "formula": "Ca1O6V4",
+        "anonymous_counts": [
+          1,
+          4,
+          6
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "543fa20ea0934a6efe62988df40e490aaedd95958876f69d1ce604a1a27fdc2a"
+      },
+      {
+        "frame": 250,
+        "bucket": "validation_low",
+        "atoms": 19,
+        "sites": "all",
+        "uid": "mp-2230273",
+        "parent": "mp-2230273",
+        "source": "validation.parquet:20445",
+        "formula": "Bi4Mg1O12Zn2",
+        "anonymous_counts": [
+          1,
+          2,
+          4,
+          12
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "67cec0019686400dfae91d03451eb0428e243ec93f9c219a6f568ed9febe1477"
+      },
+      {
+        "frame": 105,
+        "bucket": "validation_low",
+        "atoms": 36,
+        "sites": "all",
+        "uid": "mp-24097",
+        "parent": "mp-24097",
+        "source": "validation.parquet:16821",
+        "formula": "H4Mg3O9Si2",
+        "anonymous_counts": [
+          2,
+          3,
+          4,
+          9
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "7c410d2e7621cb7054587cd92e7b829455f77c63e5cf46eb640b75717e2f0373"
+      },
+      {
+        "frame": 245,
+        "bucket": "validation_low",
+        "atoms": 15,
+        "sites": "all",
+        "uid": "mp-32939",
+        "parent": "mp-32939",
+        "source": "validation.parquet:3612",
+        "formula": "Fe7O8",
+        "anonymous_counts": [
+          7,
+          8
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "5002339b501724666fcabe368b81fbeb1c8ea52a2ae35ea15c64263b54b93185"
+      },
+      {
+        "frame": 47,
+        "bucket": "validation_low",
+        "atoms": 15,
+        "sites": "all",
+        "uid": "mp-2228612",
+        "parent": "mp-2228612",
+        "source": "validation.parquet:10773",
+        "formula": "Cu2Ga4Mg1O8",
+        "anonymous_counts": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "18a0371e5b948a4c7847076a30de2435469ca557fabcdd7a8a3efb332b4a4cea"
+      },
+      {
+        "frame": 328,
+        "bucket": "validation_low",
+        "atoms": 22,
+        "sites": "all",
+        "uid": "mp-31417",
+        "parent": "mp-31417",
+        "source": "validation.parquet:1833",
+        "formula": "Nd3O7Ta1",
+        "anonymous_counts": [
+          1,
+          3,
+          7
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "33fb83e721ac7369179c421a3ba55c2e954bf7389844b13f45869e482693c990"
+      },
+      {
+        "frame": 220,
+        "bucket": "validation_low",
+        "atoms": 19,
+        "sites": [
+          0,
+          1,
+          2,
+          3,
+          5,
+          6,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18
+        ],
+        "uid": "mp-2230255",
+        "parent": "mp-2230255",
+        "source": "validation.parquet:10133",
+        "formula": "Co6F5Mg1O7",
+        "anonymous_counts": [
+          1,
+          5,
+          6,
+          7
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "9737a465d7d26a527efb943bc818293321c1f8a4cfc806d9f6cd5ca15acb1749"
+      },
+      {
+        "frame": 418,
+        "bucket": "validation_low",
+        "atoms": 15,
+        "sites": "all",
+        "uid": "mp-2232106",
+        "parent": "mp-2232106",
+        "source": "validation.parquet:9500",
+        "formula": "Mg1Nb4O10",
+        "anonymous_counts": [
+          1,
+          4,
+          10
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "81b2c46eda38d7293b2ebc55d80840312c5c08e5956642d044d07be28472a215"
+      },
+      {
+        "frame": 148,
+        "bucket": "validation_low",
+        "atoms": 38,
+        "sites": "all",
+        "uid": "mp-541901",
+        "parent": "mp-541901",
+        "source": "validation.parquet:8058",
+        "formula": "Cl4H18K1N6O8Os1",
+        "anonymous_counts": [
+          1,
+          1,
+          4,
+          6,
+          8,
+          18
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "0a9f1756407dc5d71be7a8ee73d27e6966c36c91ea70ed728a12c17cbb3e69ae"
+      },
+      {
+        "frame": 50,
+        "bucket": "validation_low",
+        "atoms": 36,
+        "sites": "all",
+        "uid": "mp-779418",
+        "parent": "mp-779418",
+        "source": "validation.parquet:18503",
+        "formula": "B2Fe1Li2Mn1O6",
+        "anonymous_counts": [
+          1,
+          1,
+          2,
+          2,
+          6
+        ],
+        "prototype_stem": null,
+        "geometry_sha256": "7fb21048eb943426e2e369fd20d10114e939fa09a9cc78d783f8c45c5d717d91"
+      }
+    ]
+  }
+}
