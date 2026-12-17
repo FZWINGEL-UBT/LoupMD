@@ -492,3 +492,59 @@ at `8382f79793`). Predict all B0, P and Q runs for seeds 42–44
 and request `--budget-only` for just Q-42, Q-43
 and Q-44. Both reference-time points share one prediction if equal.
 The paired E100 evaluation code is archived separately at `1a010d5c9a`.
+
+### Angular E24 results
+
+[Signed development receipt](angular_development.json) · evaluation
+`6564d327e8` · guarded trillian A4000 · 39 distinct snapshots
+
+**Q did not improve on P.** Q reduced general RMSE slightly relative
+to B0, but not by the required 5 meV/Å. Rare RMSE increased rather than
+falling by 10. Low RMSE stayed within the +2 guardrail; its paired
+interval included no change. Both general and rare favored P over Q
+in the pooled comparison. All numbers below use only the fresh triplets.
+
+| Full mask | RMSE B0 / P / Q | MAE B0 / P / Q | ΔRMSE Q − B0 [95%] | ΔRMSE Q − P [95%] |
+|---|---:|---:|---:|---:|
+| General | 209.22 / 206.65 / 208.28 | 133.68 / 132.20 / 133.11 | −0.94 [−1.67, −0.25] | +1.63 [+0.76, +2.56] |
+| Rare | 345.05 / 341.29 / 347.20 | 237.03 / 235.59 / 237.43 | +2.15 [−0.56, +4.97] | +5.91 [+2.53, +9.40] |
+| Low | 150.83 / 147.08 / 148.45 | 79.53 / 76.86 / 79.60 | −2.39 [−4.96, +0.13] | +1.37 [−3.09, +5.92] |
+| Validation low | 111.28 / 105.08 / 108.36 | 57.00 / 54.08 / 55.99 | −2.92 [−6.09, +0.15] | +3.28 [−2.77, +10.52] |
+
+Force units are meV/Å. The paired reduced-formula intervals condition
+on the three fits per arm. Q's general RMSE was between B0 and P for
+each seed. Rare shifts were +2.87 / +5.08 / −1.51 against B0 and
++6.19 / +12.31 / −0.74 against P (42 / 43 / 44). At E12, E16 and
+E20 the pooled general differences were already negative against B0
+and positive against P. The receipt gives the pointwise intervals,
+per-seed shifts, leave-one-formula ranges and all per-head scores.
+
+**Time sensitivity.** In every seed the last Q epoch within B0's
+training seconds was 20 and within P's was 22. At these checkpoints
+rare RMSE was higher for Q in every seed, not just in the pooled result.
+
+| ΔRMSE [95%] | General | Rare | Low |
+|---|---:|---:|---:|
+| Q20 − B0-24 | +0.30 [−0.48, +1.04] | +5.40 [+2.43, +8.34] | −0.85 [−3.99, +2.13] |
+| Q22 − P24 | +1.98 [+1.07, +2.94] | +7.37 [+3.62, +11.03] | +2.37 [−2.30, +7.06] |
+
+**Sensitivity to panel composition.** On the 3,008 retained frames,
+general / rare / validation-low ΔRMSE was −0.97 / +2.47 / −1.78
+against B0 and +1.72 / +6.08 / +2.77 against P. Full low ΔRMSE
+against B0 was −3.73 [−6.47, −1.25] on formulas present in the TRAIN
+pool but −1.71 [−5.28, +1.87] on those absent. Against P the shifts
+were +3.41 [−2.27, +10.41] and +0.30 [−6.21, +6.65]. The E24 panel
+limitations apply; these are not independent generalization tests.
+
+| Final full-head RMSE | B0 | P | Q |
+|---|---:|---:|---:|
+| MatPES energy (meV/atom) | 114.676 | 104.517 | 104.154 |
+| MatPES stress (meV/Å³) | 10.951 | 10.863 | 8.967 |
+| OMat24 energy (meV/atom) | 97.502 | 96.625 | 97.420 |
+| OMat24 stress (meV/Å³) | 81.331 | 81.356 | 81.386 |
+
+Q improved MatPES E/S against B0 in each seed but **increased OMat24
+stress RMSE in all three pairs** (+0.071 / +0.055 / +0.040 meV/Å³).
+The increases against P (+0.027 / +0.063 / +0.001) include
+one at the native reporting resolution. This checks the prespecified
+sign criterion; it does not establish a physically important change.
