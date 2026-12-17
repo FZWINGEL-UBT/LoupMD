@@ -449,6 +449,7 @@ struct GradCheckCase {
     bool robust_pressure = false;
     int chemical_mix = 0;
     int cutoff_order = 2;
+    bool paired = false;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -657,6 +658,11 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
         f.E = rng.unif(-3.0, 3.0);
     }
 
+    if (tc.paired) {
+        frames[1] = frames[0];
+        frames[1].pos[2] += 0.02;
+        for (auto& f : frames[1].F) f += rng.unif(-0.2,0.2);
+    }
     LoupFConfig cfg{};
     cfg.s1_kind = tc.s1_kind; cfg.s1_regime = tc.s1_regime; cfg.p_dim = tc.p_dim;
     cfg.sw_mode = tc.sw_mode; cfg.coll_on = tc.coll_on; cfg.tail_k = tc.tail_k;
@@ -692,6 +698,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     model.init(cfg, vocab, 12345ULL + tc.s1_kind * 100 + tc.s1_regime * 10 + tc.p_dim);
     if (tc.site_loss) { model.force_sites = 12; model.force_huber = 0.5; }
     if (tc.robust_pressure) model.pressure_huber = 0.05;
+    if (tc.paired) model.delta_head = h0;
 
     std::vector<const Frame*> ptrs = {&frames[0], &frames[1]};
     DevBatch<double> batch;
@@ -845,9 +852,28 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     }
 
     // 5. Exhaustive Parameter Gradient FD Check across EVERY parameter group on combined E + F + S loss!
-    const double wE = 1.0, wF = 1.0, wS = 1.0;
+    const double wE = tc.paired ? 0.0 : 1.0, wF = 1.0, wS = wE;
     double loss0 = model.forward_backward_loss(batch, wE, wF, wS, true);
-    (void)loss0;
+    if (tc.paired) {
+        // Independent double reference, including subtraction of both ZBL cores.
+        const int n = frames[0].n;
+        double expected = 0;
+        for (int i=0; i<n; ++i) {
+            double sq = 0;
+            for (int j=3*i; j<3*i+3; ++j) {
+                double d = (hF[j]-hF[3*n+j] - (frames[0].F[j]-frames[1].F[j])
+                            + (frames[0].F_zbl[j]-frames[1].F_zbl[j])) * 0.5;
+                sq += d*d;
+            }
+            double h = model.force_huber;
+            expected += h ? 6*h*(std::sqrt(h*h + sq/3)-h) : sq;
+        }
+        expected *= 2.0/(3*(model.force_sites ? model.force_sites : n));
+        if (!(expected>0 && std::abs(loss0-expected)<1e-11)) {
+            std::fprintf(stderr,"FAIL paired force projection %.12g vs %.12g\n",loss0,expected);
+            return false;
+        }
+    }
     std::vector<double> hP(model.cfg.off.total), hG(model.cfg.off.total);
     LFG1_CUDA_CHECK(cudaMemcpy(hP.data(), model.d_P, hP.size() * sizeof(double), cudaMemcpyDeviceToHost));
     LFG1_CUDA_CHECK(cudaMemcpy(hG.data(), model.d_gP, hG.size() * sizeof(double), cudaMemcpyDeviceToHost));
@@ -862,7 +888,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
             batch.fr_n, batch.fr_hasE, batch.fr_hasF, batch.fr_hasS,
             batch.fr_w, batch.fr_vol, model.d_E, batch.fr_Eref, model.d_W6, batch.fr_Sref,
             batch.atom_fr, model.d_F, batch.at_Fref, model.d_loss, model.d_hatEd, model.d_u_at, model.d_U_fr,
-            model.force_sites, model.force_huber, model.pressure_huber);
+            model.force_sites, model.force_huber, model.pressure_huber, batch.fr_hd, model.delta_head);
         double L = 0.0;
         LFG1_CUDA_CHECK(cudaMemcpy(&L, model.d_loss, sizeof(double), cudaMemcpyDeviceToHost));
         return L;
@@ -966,6 +992,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     std::printf("[%s] %-26s FD_F=%.2e FD_W=%.2e FD_P=%.2e(abs=%.1e,%s) ZBL=%.2e N3L=%.2e O3_E=%.2e O3_F=%.2e\n",
                 ok ? "PASS" : "FAIL", tc.name, fd_F_max, fd_W_max, fd_P_max, fd_P_abs, worst_grp.c_str(),
                 fd_zbl_max, n3l_max, o3_E_max, o3_F_max);
+    if (tc.paired) return ok;
     if (tc.site_loss || tc.robust_pressure) {
         ok &= check_fp32_edge_gradients(cfg, vocab, frames, 5, tc.site_loss, tc.robust_pressure);
     } else if (tc.refine || tc.ordered || tc.chemical_mix || !tc.p_dim) {
@@ -1006,6 +1033,8 @@ static int run_all_gradchecks() {
         {"S1-B chemical C4 local",    1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, true, 4},
         {"S1-B chemical C4 P14",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, true, 4},
         {"S1-B chemical both P14",    1, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 2},
+        {"S1-B displacement delta",   1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 2, true},
+        {"S1-B delta site Huber",     1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, true, false, 1, 2, true},
         {"S1-B DFT sender P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2},
         {"S1-B RegB P14 48+16",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 16},
         {"S1-B RegB P14 64/128",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 1},
@@ -1075,6 +1104,8 @@ struct TrainOpts {
     double wE = 1.0, wF = 20.0, wS = 5.0;
     int force_sites = 0;
     double force_huber = 0;
+    std::string paired_head;
+    bool paired_delta = false;
     double pressure_huber = 0;
     uint64_t seed = 42;
     std::string save_ckpt;
@@ -1131,6 +1162,7 @@ static void print_usage(FILE* out) {
         "  --skip-train-eval                Report loss and validation per head without rescoring TRAIN (needs --valid-head)\n"
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
         "  --force-sites N   Fixed force denominator 3*N instead of 3*n_atoms (0: per frame)\n"
+        "  --paired-forces NAME=delta|absolute   Keep displacement pairs together on this TRAIN head; even batch\n"
         "  --force-huber X   Site vector pseudo-Huber scale in eV/A RMS (0: squared error)\n"
         "  --pressure-huber X   Hydrostatic pseudo-Huber scale in eV/A^3 (0: squared error)\n"
         "  --pair-noise X    Fresh --s1-regime 1 only: pair gate noise fraction [0,1] (default 1)\n"
@@ -1284,6 +1316,12 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--wE") { if (!mark("wE")) return false; if (!take_double(opt.wE)) return false; }
         else if (a == "--wF") { if (!mark("wF")) return false; if (!take_double(opt.wF)) return false; }
         else if (a == "--force-sites") { if (!mark("force-sites") || !take_int(opt.force_sites)) return false; }
+        else if (a == "--paired-forces") {
+            std::string mode;
+            if (!mark("paired-forces") || !take_named(opt.paired_head, mode)) return false;
+            if (mode!="delta" && mode!="absolute") return fail("--paired-forces requires NAME=delta or NAME=absolute");
+            opt.paired_delta = mode=="delta";
+        }
         else if (a == "--force-huber") { if (!mark("force-huber") || !take_double(opt.force_huber)) return false; }
         else if (a == "--pressure-huber") { if (!mark("pressure-huber") || !take_double(opt.pressure_huber)) return false; }
         else if (a == "--wS") { if (!mark("wS")) return false; if (!take_double(opt.wS)) return false; }
@@ -1402,6 +1440,13 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!(std::isfinite(opt.wE) && opt.wE >= 0.0)) return fail("--wE must be finite and >= 0");
     if (!(std::isfinite(opt.wF) && opt.wF >= 0.0)) return fail("--wF must be finite and >= 0");
     if (opt.force_sites < 0) return fail("--force-sites must be >= 0");
+    if (!opt.paired_head.empty()) {
+        if (opt.wF == 0 || opt.batch_size % 2 || opt.epoch_samples || opt.cfg.overlap_bank)
+            return fail("--paired-forces requires positive --wF, even --batch, full epochs and no bank calibration");
+        if (std::none_of(opt.train_heads.begin(),opt.train_heads.end(),
+                         [&](const auto& kv){return kv.first==opt.paired_head;}))
+            return fail("--paired-forces requires a matching --train-head");
+    }
     if (opt.force_huber != 0 && !(opt.force_huber >= 1e-18 && opt.force_huber <= 1e18))
         return fail("--force-huber must be zero or a positive scale with a representable FP32 square");
     if (opt.wF == 0 && (opt.force_sites || opt.force_huber))
@@ -1493,6 +1538,57 @@ static void shuffle_indices(std::vector<int>& ids, Rng64& rng) {
         std::swap(ids[i], ids[int(rng.next() % uint64_t(i+1))]);
 }
 
+// Shuffle the paired head as indivisible doublets. Group ordinary replay
+// frames after shuffling so unrelated frames neither split a pair nor keep a
+// fixed neighbor across epochs. A spare single, if any, always comes last.
+struct PairedDraw {
+    int head = -1;
+    double distance = 0;
+    std::vector<int> pairs, singles;
+
+    bool add(const std::vector<Frame>& frames, int offset, bool paired) {
+        if (!paired) {
+            for (int i=0;i<int(frames.size());++i) singles.push_back(offset+i);
+            return true;
+        }
+        if (frames.empty() || frames.size()%2) return false;
+        head = frames[0].head_id;
+        for (int i=0;i<int(frames.size());i+=2) {
+            const Frame& a=frames[i]; const Frame& b=frames[i+1];
+            if (!a.has_F || !b.has_F || a.head_id!=head || b.head_id!=head || a.weight!=b.weight ||
+                a.Z!=b.Z || !std::equal(a.cell,a.cell+9,b.cell) || !std::equal(a.pbc,a.pbc+3,b.pbc)) return false;
+            double length=0;
+            for (int j=0;j<a.n;++j) {
+                double d=0;
+                for (int k=3*j;k<3*j+3;++k) {
+                    double dx=a.pos[k]-b.pos[k];
+                    d+=dx*dx;
+                }
+                if (d>1e-20) {
+                    if (length>0) return false;
+                    length=std::sqrt(d);
+                }
+            }
+            if (!length || (distance && std::abs(length-distance)>1e-8)) return false;
+            distance=length;
+            pairs.push_back(offset+i);
+        }
+        return true;
+    }
+
+    void draw(std::vector<int>& order, Rng64& rng) {
+        shuffle_indices(singles,rng);
+        order.clear();
+        for (int i:pairs) { order.push_back(i); order.push_back(i+1); }
+        order.insert(order.end(),singles.begin(),singles.end());
+        for (int i=int(order.size()/2)-1; i>0; --i) {
+            int j=int(rng.next()%uint64_t(i+1));
+            std::swap(order[2*i],order[2*j]);
+            std::swap(order[2*i+1],order[2*j+1]);
+        }
+    }
+};
+
 struct BalancedDraw {
     std::vector<int> fixed, low, pool;
     int replay = 0, other = 0;
@@ -1562,6 +1658,38 @@ static bool run_gate1_selftests_impl() {
         all_ok = all_ok && ok;
     };
 
+    {
+        // A trailing odd replay sample must never become the partner of
+        // a displaced crystal, even across a minibatch boundary.
+        std::vector<Frame> pair(2);
+        for (auto& f:pair) {
+            f.n=2; f.Z={1,8}; f.has_F=true; f.pos={0,0,0,1.1,0,0};
+        }
+        pair[1].pos[2]=.02;
+        PairedDraw groups;
+        bool ok=groups.add(pair,0,true) && groups.add(std::vector<Frame>(3),2,false) && groups.add(pair,5,true);
+        Rng64 rng(77);
+        std::vector<int> order;
+        for (int epoch=0;epoch<12;++epoch) {
+            groups.draw(order,rng);
+            for (int i:{0,5}) {
+                auto k=std::find(order.begin(),order.end(),i);
+                ok &= k!=order.end() && (k-order.begin())%2==0 && k+1!=order.end() && k[1]==i+1;
+            }
+            std::sort(order.begin(),order.end());
+            ok &= order==std::vector<int>({0,1,2,3,4,5,6});
+        }
+        report("paired replay: preserve doublets and every singleton",ok);
+        pair[1].weight=2;
+        ok=!groups.add(pair,7,true);
+        pair[1].weight=1; pair[1].pos[5]=.02;
+        ok &= !groups.add(pair,7,true);
+        pair[1].pos[5]=0; pair[1].pos[2]=.04;
+        ok &= !groups.add(pair,7,true);
+        pair[1].pos[2]=.02; std::swap(pair[1].Z[0],pair[1].Z[1]);
+        ok &= !groups.add(pair,7,true);
+        report("paired replay: reject unequal weights, sites, step or order",ok);
+    }
     {
         // Check the leading value and its first two derivatives immediately
         // inside the boundary, not just the zero branch at and above it.
@@ -2413,6 +2541,7 @@ int main(int argc, char** argv) {
 
     // ---- Datasets ----
     std::vector<Frame> train_frames, valid_frames, test_frames;
+    PairedDraw paired;
     auto read_list = [&](const std::vector<std::pair<std::string, std::string>>& specs, const char* split,
                          bool add_to_vocab, std::vector<Frame>& out) -> bool {
         for (const auto& kv : specs) {
@@ -2421,6 +2550,12 @@ int main(int argc, char** argv) {
             std::string rerr;
             if (!read_extxyz_checked(kv.second, vocab, kv.first, hw, add_to_vocab, frs, &rerr)) {
                 std::fprintf(stderr, "error: %s dataset '%s' (head '%s'): %s\n", split, kv.second.c_str(), kv.first.c_str(), rerr.c_str());
+                return false;
+            }
+            if (!opt.paired_head.empty() && &out==&train_frames &&
+                (std::any_of(frs.begin(),frs.end(),[&](const Frame& f){return f.head_name!=kv.first;}) ||
+                 !paired.add(frs,int(out.size()),kv.first==opt.paired_head))) {
+                std::fprintf(stderr,"error: --paired-forces needs adjacent, equally weighted, same-head, same-cell and atom-order force pairs with one fixed-length site displacement in %s\n",kv.second.c_str());
                 return false;
             }
             append_frames(out, std::move(frs));
@@ -2585,6 +2720,12 @@ int main(int argc, char** argv) {
             std::printf(" %d:%02x",model.cfg.sp_z[s],unsigned(model.cfg.route[s]));
         std::puts("");
     }
+    if (!opt.paired_head.empty()) {
+        if (opt.paired_delta) model.delta_head=paired.head;
+        std::printf("[Pairs] head=%s mode=%s pairs=%zu separation_A=%.9g ordinary=%zu\n",
+                    opt.paired_head.c_str(),opt.paired_delta?"delta":"absolute",
+                    paired.pairs.size(),paired.distance,paired.singles.size());
+    }
     const bool have_valid = !valid_frames.empty();
     PerHeadEval ev0;
     bool have_ev0 = false;
@@ -2613,6 +2754,7 @@ int main(int argc, char** argv) {
     if (!load_eval) {
         std::vector<int> order;
         if (opt.replay) order.reserve(opt.epoch_samples);
+        else if (paired.head>=0) order.reserve(train_frames.size());
         else {
             order.resize(train_frames.size());
             for (size_t i=0; i<order.size(); ++i) order[i]=int(i);
@@ -2641,8 +2783,9 @@ int main(int argc, char** argv) {
         double train_only_sec = 0.0;
         unsigned long long atoms=0, edges1=0, edges2=0, edges_tail=0;
         for (int ep = 1; ep <= opt.epochs; ++ep) {
-            if (opt.replay) {
-                balanced.draw(order,shuf_rng);
+            if (opt.replay || paired.head>=0) {
+                if (opt.replay) balanced.draw(order,shuf_rng);
+                else paired.draw(order,shuf_rng);
                 uint64_t hash=14695981039346656037ULL;
                 for (int idx:order) hash=(hash^uint64_t(idx))*1099511628211ULL;
                 std::printf("[Draw] epoch=%d hash=%016llx\n",ep,(unsigned long long)hash);

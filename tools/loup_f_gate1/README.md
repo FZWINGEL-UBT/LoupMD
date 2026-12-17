@@ -238,6 +238,26 @@ and the small-error Hessian of squared loss. Both default to zero (off).
 Energy, stress, sampling, validation metrics and inference are unchanged.
 Repeat these training options explicitly on resume.
 
+`--paired-forces pbesol=delta` keeps each adjacent TRAIN displacement
+doublet on that head together and trains on the antisymmetric residual
+`(error_at_plus - error_at_minus)/2` in eV/Å. Equal and opposite
+displacements about a common reference remove any constant model force
+and probe a Hessian column without assuming equilibrium. Use
+`pbesol=absolute` for the same draws with ordinary forces. Both require
+equal weights, labels, cell, PBC and atom order, a fixed separation on
+one site, even batch size, full epochs and no bank calibration. Other
+TRAIN heads use ordinary forces. Energy and stress terms are unchanged;
+validation and checkpoint selection still use **absolute** forces.
+
+[PhononDB pairs](phonondb_pairs.py) uses the [2018-04-17 PBEsol
+release](https://github.com/WMD-group/phononDB) by Atsushi Togo (CC BY 4.0).
+Run `phonondb_pairs.py source.tar.gz WORKSPACE locked`, then
+`phonondb_pairs.py source.tar.gz locked data --release`. The latter
+selects one opposite pair per formula, adds the Cartesian displacements
+to the recorded supercell and keeps the original forces. These are not
+MatPES labels. Use a separate PBEsol head (e.g. `--init-head pbesol=matpes`).
+No absolute energy labels exist on this head; do not use it to rank phases.
+
 `--pressure-huber D` applies the same penalty only to the mean diagonal
 stress residual `p = trace(S_pred - S_ref)/3` in eV/Å³. The stress
 numerator is the squared Voigt-6 norm of `residual - p I` plus three
