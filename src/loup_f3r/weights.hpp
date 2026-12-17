@@ -35,7 +35,7 @@ template<bool Read> struct Archive {
         bytes(&c.variant); bytes(c.width.data(),5); bytes(&c.chemical); bytes(&c.rank); bytes(&c.cutoff);
         int ns=int(c.species.size()),nh=int(c.heads.size());
         bytes(&ns); bytes(&nh);
-        require(ns>=1 && ns<=118 && nh>=1 && nh<=256,"bad F3R vocabulary");
+        require(ns>=1 && ns<=89 && nh>=1 && nh<=256,"bad F3R vocabulary");
         if constexpr (Read) { c.species.resize(ns); c.heads.resize(nh); c.e0.resize(ns*nh); }
         bytes(c.species.data(),ns);
         for (auto& h:c.heads) {
@@ -60,7 +60,7 @@ inline void validate_values(const Weights& w) {
 } // namespace detail
 int Config::head(const std::string& name) const { return detail::index(heads,name); }
 int Config::element(int z) const { return detail::index(species,z); }
-Layout::Layout(const Config& cfg) { detail::Plan plan(cfg,this); }
+Layout::Layout(const Config& cfg):species_(cfg.species) { detail::Plan plan(cfg,this); }
 std::vector<double> Layout::initialize(uint64_t seed) const {
     std::vector<double> v(size);
     // Key by block name so ablations preserve every shared initial coordinate.
@@ -77,6 +77,23 @@ std::vector<double> Layout::initialize(uint64_t seed) const {
         if (suffix=="coord") scale=.1;
         std::normal_distribution<double> normal(0.,scale);
         for (int j=0;j<b.rows*b.cols;++j) v[b.offset+j]=normal(rng);
+        // Smooth initialization only, not a frozen descriptor at inference.
+        // Transfer atomic size, period and periodic-table column; lanthanides
+        // share group 3. All coordinates remain freely optimizable.
+        if (suffix=="element") for (int j=0;j<b.rows;++j) {
+            int z=species_[j];
+            constexpr int end[]={2,10,18,36,54,86,118};
+            int period=1+int(std::lower_bound(end,end+7,z)-end);
+            int pos=z-(period==1 ? 0 : end[period-2]);
+            int group=pos;
+            if (period==1 && z==2) group=18;
+            if ((period==2 || period==3) && pos>2) group+=10;
+            if (period==6 && pos>2) group=std::max(3,pos-14);
+            double* row=v.data()+b.offset+j*b.cols;
+            row[0]+=loup_f_g1::kCovRad[z]-1.4;
+            if (b.cols>1) row[1]+=(period-4)*.2;
+            if (b.cols>2) row[2]+=(group-9)*.07;
+        }
     }
     return v;
 }

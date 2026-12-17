@@ -1,0 +1,178 @@
+#include "device_malloc.cuh"
+#include "weights.hpp"
+#include "transport.cuh"
+#include <limits>
+
+namespace f3r {
+namespace detail {
+inline void cuda_ok(cudaError_t status) {
+    if (status!=cudaSuccess) throw std::runtime_error(std::string("F3R: ")+cudaGetErrorString(status));
+}
+struct Buffer {
+    void* ptr=nullptr;
+    Buffer()=default;
+    Buffer(const Buffer&)=delete;
+    Buffer& operator=(const Buffer&)=delete;
+    ~Buffer() { if (ptr) cudaFree(ptr); }
+    void allocate(size_t n) { if (n) cuda_ok(loup::device_malloc(&ptr,n)); }
+    template<class V> auto upload(const V& src) {
+        using T=typename V::value_type;
+        size_t n=src.size()*sizeof(T);
+        allocate(n);
+        cuda_ok(cudaMemcpy(ptr,src.data(),n,cudaMemcpyHostToDevice));
+        return static_cast<const T*>(ptr);
+    }
+};
+struct Table {
+    Buffer rows,terms;
+    Routes data;
+    explicit Table(const Couplings& t):data{rows.upload(t.row),terms.upload(t.terms)} {}
+};
+template<class T> __global__ void sum_anchor(size_t n,T* dest,const T* src) {
+    size_t i=size_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    if (i<n) dest[i]+=src[i];
+}
+} // namespace detail
+
+using namespace detail;
+template<class R> struct Engine<R>::Impl {
+    Plan plan;
+    int nmax,emax;
+    bool dual;
+    Table cg{product()},bond{transport()};
+    Buffer offset,core,state,geometry;
+    const double* e0;
+    const ZblPair* pairs;
+    Impl(const Config& cfg,int n,int e,bool mixed):plan(cfg),nmax(n),emax(e),dual(mixed) {
+        require(n>=0 && e>=0 && n<=std::numeric_limits<int>::max()/3 && e<=std::numeric_limits<int>::max()/3,"invalid F3R capacity");
+        const auto& s=plan.s;
+        std::vector<ZblPair> host;
+        host.reserve(s.S*s.S);
+        for (int a:cfg.species) for (int b:cfg.species) host.push_back(loup_f_g1::make_zbl_pair(a,b,2));
+        pairs=core.upload(host);
+        e0=offset.upload(cfg.e0);
+        // Retain atom checkpoints, replay one layer's projected fields on
+        // reverse. No E x hidden-width buffer, even for the mixed pass.
+        int slots=s.mode==1 ? 7 : 10;
+        size_t values=size_t(n)*((slots+5)*s.W+10*components*s.K);
+        state.allocate(values*(mixed ? sizeof(Dual<R>) : sizeof(R)));
+        static_assert(sizeof(Geometry<Dual<R>>)<=2*sizeof(Geometry<R>));
+        geometry.allocate(size_t(e)*2*sizeof(Geometry<R>));
+    }
+    template<class T> void run(Graph g,Params<T> p,Output out,Seeds seeds,cudaStream_t st) {
+        constexpr bool mixed=mixed_v<T>;
+        const Shape s=plan.s;
+        require(g.n>=0 && g.n<=nmax && g.edges>=0 && g.edges<=emax,"graph exceeds F3R capacity");
+        require(g.frames>=1 && (g.frames==1 || (g.frame && g.heads)),"invalid packed frame map");
+        require(g.heads || (g.head>=0 && g.head<head_count),"bad F3R head index");
+        require(!g.n || (g.row && g.xyz && g.species && (!g.edges || g.col)),"incomplete CSR");
+        require(p.w && (mixed ? (dual && p.grad) : (out.energy && out.strain && (!g.n || out.force))),"invalid F3R buffers or mixed pass disabled");
+        auto zero=[&](auto* ptr,size_t count) {
+            if (count) cuda_ok(cudaMemsetAsync(ptr,0,count*sizeof(*ptr),st));
+        };
+        if constexpr (!mixed) {
+            zero(out.energy,g.frames); zero(out.strain,size_t(g.frames)*6); zero(out.force,3*g.n);
+        }
+        if (!g.n) return;
+        const int n=g.n;
+        const size_t W=size_t(n)*s.W,P=size_t(n)*components*s.K;
+        T* anchor=static_cast<T*>(state.ptr);
+        T* adj=anchor+(s.mode==1 ? 7 : 10)*W;
+        T* other=adj+W; T* danc=other+W;
+        T* scratch=danc+W;
+        Scratch<T> z{scratch,scratch+P,scratch+2*P,scratch+3*P,scratch+4*P,
+                     scratch+5*P,scratch+6*P,scratch+7*P,scratch+8*P,scratch+9*P,
+                     scratch+10*P,scratch+10*P+W};
+        auto geo=static_cast<Geometry<T>*>(geometry.ptr);
+        Geometry<T>* dg=nullptr;
+        if constexpr (!mixed) if (g.edges) { dg=geo+g.edges; zero(dg,g.edges); }
+        prepare<<<n,64,0,st>>>(g,s,seeds,geo,p.grad);
+        dim3 channels(n,(s.H+127)/128),dens(n,(s.channel[5]+127)/128);
+        dim3 angular(n,(components*s.K+127)/128),linear(n,components);
+        density<false><<<dens,128,0,st>>>(g,s,p,geo,dg,anchor,adj);
+        chiral<false><<<n,64,0,st>>>(s,anchor,adj);
+        auto projections=[&](auto reverse,auto message,Local L,Edge E,T* x) {
+            constexpr bool rev=decltype(reverse)::value,msg=decltype(message)::value;
+            dim3 grid(n,msg && s.mode==2 ? 1 : components);
+            project<rev,msg><<<grid,rev ? 64 : 32,0,st>>>(s,p,L,E,x,other,z);
+        };
+        auto products=[&](Local L,T* x) {
+            projections(std::false_type{},std::false_type{},L,Edge{},x);
+            couple<false><<<angular,128,0,st>>>(s,p,cg.data,L.quad,z.a,z.b,z.q,z.da,z.db,z.dq);
+            couple<false><<<angular,128,0,st>>>(s,p,cg.data,L.cubic,z.q,z.a,z.u,z.dq,z.da,z.du);
+            couple<false><<<angular,128,0,st>>>(s,p,cg.data,L.quartic,z.u,z.b,z.v,z.du,z.db,z.dv);
+            mix<false><<<linear,64,0,st>>>(s,p,L,x,anchor,other,danc,z);
+        };
+        auto messages=[&](Edge E,T* x) {
+            projections(std::false_type{},std::true_type{},Local{},E,x);
+            dim3 grid(n,s.mode==2 ? 1 : angular.y);
+            send<false><<<grid,128,0,st>>>(g,s,p,E,bond.data,geo,dg,z);
+            if (E.joint>=0) correlate<false><<<dim3(n,s.K),components,0,st>>>(g,s,p,E,cg.data,geo,dg,z);
+        };
+        int b=0;
+        T* x=anchor;
+        for (int t=0;t<6;++t) {
+            Local L=plan.local[t];
+            products(L,x);
+            refine<false><<<channels,128,0,st>>>(s,p,L,x,x+W,other,adj,z);
+            x+=W;
+            if constexpr (!mixed) if (L.energy>=0)
+                readout<false><<<n,128,0,st>>>(g,s,p,L,x,adj,t==1 ? e0 : nullptr,out.energy,seeds);
+            if (s.mode!=1 && communicate(t)) {
+                Edge E=plan.edge[b++];
+                messages(E,x);
+                aggregate<false><<<linear,64,0,st>>>(s,p,E,z,x,x+W,adj);
+                x+=W;
+            }
+        }
+        zero(adj,W); zero(danc,W);
+        auto residual=[&]() { cuda_ok(cudaMemcpyAsync(other,adj,W*sizeof(T),cudaMemcpyDeviceToDevice,st)); };
+        for (int t=5;t>=0;--t) {
+            if (s.mode!=1 && communicate(t)) {
+                Edge E=plan.edge[--b]; x-=W;
+                messages(E,x);
+                zero(z.du,P);
+                aggregate<true><<<linear,64,0,st>>>(s,p,E,z,x,x+W,adj);
+                zero(z.da,2*P);
+                dim3 grid(n,s.mode==2 ? 1 : angular.y);
+                send<true><<<grid,128,0,st>>>(g,s,p,E,bond.data,geo,dg,z);
+                if (E.joint>=0) correlate<true><<<dim3(n,s.K),components,0,st>>>(g,s,p,E,cg.data,geo,dg,z);
+                residual();
+                projections(std::true_type{},std::true_type{},Local{},E,x);
+                std::swap(adj,other);
+            }
+            Local L=plan.local[t];
+            if (L.energy>=0) readout<true><<<n,128,0,st>>>(g,s,p,L,x,adj,nullptr,nullptr,seeds);
+            x-=W;
+            products(L,x);
+            residual();
+            refine<true><<<channels,128,0,st>>>(s,p,L,x,x+W,other,adj,z);
+            mix<true><<<linear,64,0,st>>>(s,p,L,x,anchor,other,danc,z);
+            zero(z.da,2*P);
+            couple<true><<<angular,128,0,st>>>(s,p,cg.data,L.quartic,z.u,z.b,z.v,z.du,z.db,z.dv);
+            couple<true><<<angular,128,0,st>>>(s,p,cg.data,L.cubic,z.q,z.a,z.u,z.dq,z.da,z.du);
+            couple<true><<<angular,128,0,st>>>(s,p,cg.data,L.quad,z.a,z.b,z.q,z.da,z.db,z.dq);
+            projections(std::true_type{},std::false_type{},L,Edge{},x);
+            std::swap(adj,other);
+        }
+        sum_anchor<<<(W+127)/128,128,0,st>>>(W,adj,danc);
+        chiral<true><<<n,64,0,st>>>(s,anchor,adj);
+        density<true><<<dens,128,0,st>>>(g,s,p,geo,dg,anchor,adj);
+        if constexpr (!mixed) forces<<<n,64,0,st>>>(g,s,dg,pairs,out);
+        cuda_ok(cudaGetLastError());
+    }
+    int head_count;
+};
+template<class R> Engine<R>::Engine(const Config& cfg,int n,int e,bool mixed):p(new Impl(cfg,n,e,mixed)) {
+    p->head_count=int(cfg.heads.size());
+}
+template<class R> Engine<R>::~Engine() { delete p; }
+template<class R> void Engine<R>::evaluate(Graph g,const R* w,Output out,cudaStream_t stream) {
+    p->template run<R>(g,{w,nullptr},out,{},stream);
+}
+template<class R> void Engine<R>::mixed(Graph g,const R* w,Seeds seeds,R* grad,cudaStream_t stream) {
+    p->template run<Dual<R>>(g,{w,grad},{},seeds,stream);
+}
+template class Engine<float>;
+template class Engine<double>;
+} // namespace f3r

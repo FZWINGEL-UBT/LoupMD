@@ -25,6 +25,8 @@ struct Layout {
     std::vector<Block> blocks;
     int size = 0;
     std::vector<double> initialize(uint64_t seed) const;
+private:
+    std::vector<int> species_;
 };
 struct Weights {
     Config config;
@@ -38,7 +40,7 @@ struct Weights {
 // d_ij = xyz[j] - xyz[i] + image[e]; null image for isolated systems.
 struct Graph {
     int n, edges, head;
-    const int *species, *row, *col; // zero-based MODEL species indices; row[n]=edges
+    const int *species, *row, *col; // zero-based MODEL indices; row[n] <= edges (capacity)
     const double *xyz, *image;     // [n,3], [edges,3]
     // Optional disjoint CSR packing for training only. No cross-frame edges.
     int frames = 1;

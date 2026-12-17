@@ -1,6 +1,7 @@
 #pragma once
 #include "engine.cuh"
 #include "couplings.hpp"
+#include "../../tools/loup_f_gate1/common/extxyz_dataset.hpp"
 #include <set>
 #include <stdexcept>
 
@@ -28,12 +29,16 @@ struct Plan {
     int count=0;
     explicit Plan(const Config& cfg, Layout* layout=nullptr) {
         require(cfg.variant>=1 && cfg.variant<=6,"expected R1..R6");
-        require(cfg.cutoff>=2.0 && std::isfinite(cfg.cutoff),"cutoff must include 2 A core");
+        require(std::isfinite(cfg.cutoff),"invalid cutoff");
+        require(cfg.width[1]>=3,"chiral density requires three independent vectors");
         require(cfg.rank>=1 && cfg.rank<=128,"bad projection rank");
         require(cfg.chemical>=1 && cfg.chemical<=cfg.width[0],"chemical width must fit scalar sector");
-        require(!cfg.species.empty() && cfg.species.size()<=118 && !cfg.heads.empty() && cfg.heads.size()<=256,"bad vocabulary size");
+        require(!cfg.species.empty() && cfg.species.size()<=89 && !cfg.heads.empty() && cfg.heads.size()<=256,"bad vocabulary size");
         std::set<int> numbers;
-        for (auto z:cfg.species) require(z>=1 && z<=118 && numbers.insert(z).second,"invalid or duplicate species");
+        for (auto z:cfg.species) {
+            require(z>=1 && z<=89 && numbers.insert(z).second,"invalid or duplicate species (H..Ac)");
+            require(cfg.cutoff>=1.8*loup_f_g1::kCovRad[z],"cutoff truncates shifted ZBL core");
+        }
         std::set<std::string> names;
         for (const auto& h:cfg.heads) require(!h.empty() && h.size()<=255 && names.insert(h).second,"invalid or duplicate method");
         require(cfg.e0.size()==cfg.species.size()*cfg.heads.size(),"expected complete E0 table");
@@ -70,7 +75,7 @@ struct Plan {
             L.quad=add(pre+"quad",product().paths,K);
             L.cubic=add(pre+"cubic",product().paths,K);
             L.quartic=add(pre+"quartic",product().paths,K);
-            if (t==1 || t==3 || t==5) L.energy=add(pre+"energy",int(cfg.heads.size()),s.w[0]);
+            if (t==1 || t==3 || t==5) L.energy=add(pre+"energy",int(cfg.heads.size()),s.H);
             if (s.mode==1 || !communicate(t)) continue;
             auto& E=edge[b++];
             pre="transport"+std::to_string(b)+".";
@@ -78,7 +83,7 @@ struct Plan {
             for (int l=0;l<sectors;++l) {
                 auto sec=pre+std::to_string(l)+".";
                 E.sender[l]=add(sec+"sender",s.w[l],K);
-                if (s.mode>=5 || (s.mode==4 && !l)) E.receiver[l]=add(sec+"receiver",s.w[l],K);
+                if (s.mode>=5 || (s.mode==4 && l<=1)) E.receiver[l]=add(sec+"receiver",s.w[l],K);
                 E.out[l]=add(sec+"out",2*K,s.w[l]);
             }
             E.radial=add(pre+"radial",24,K);
