@@ -667,3 +667,62 @@ Full-head G / S / L energy RMSE (meV/atom) was 106.853 / 100.596 /
 (meV/Å³) was 11.504 / 8.466 / 9.154 and 81.365 / 81.364 / 81.510,
 respectively. L increased OMat24 stress RMSE against G in each seed
 (+0.186 / +0.124 / +0.126), another failure of the stated screen.
+
+## Same-parent static expansion: V42 development protocol
+
+[Scale evaluator](../../tools/loup_f3r_data/scale_development.py).
+Freeze the comparison before training. G is the signed 2,019,161-row
+guarded control above. M3 and M5 expand the pool to 3 and 5 million
+total structures, using **fresh static OMat24 frames of existing
+parents**, not new chemistry. Require the independent release proof
+to show zero new parents or formulas in either nested tier. Keep
+MatPES unchanged. Use each signed G epoch-zero V42 checkpoint to start
+both expanded fits on its original device. Match updates and draw
+quotas, not sampled identities: the larger pools change sampling.
+
+**Primary: M5 − G at final E24 EMA** (98,304 updates, seeds 42/43/44).
+Secondary: M3 − G and M5 − M3. E12 and E20 are descriptive. For the
+time sensitivity, cap every arm at the minimum of the three terminal
+native training times within each seed. Use the latest whole epoch
+inside that cap, without interpolation or extrapolation. This is not
+wall time. Reuse verified G predictions whenever available.
+
+Keep the same full long120 and retained masks, component RMSE/MAE,
+seed-wise contrasts, paired 2,000-draw reduced-formula intervals,
+leave-one-formula influence and per-head E/F/S. Pool seed errors,
+not predictions. On low sites report the frozen G formula × upstream,
+coordination and force-norm strata and oxygen versus other elements.
+Because same-parent admission requires unchanged formula membership,
+any new formula invalidates this protocol rather than changing strata.
+
+**Screen for a larger data experiment, not model acceptance.** Require
+M5 − G to have a 95% upper limit below zero on general or rare RMSE;
+neither pooled RMSE may worsen. Reject any increase in low RMSE,
+validation-low RMSE or low MAE, or any E/S metric worse in all seeds.
+Review the sensitivities even if these numeric criteria pass. Preserve
+the stronger −5 / −10 / +2 research margins separately. The intervals
+condition on these fits, DEV has already informed the research
+question, and physical qualification remains independent. No locked
+observations, architecture tuning or checkpoint selection.
+
+**Replay.** Keep the signed G control and its prediction root
+`$C/loup-f3r-mature/development/curated-e24` intact. After all six new
+fit receipts are available, use the same guarded trillian device.
+`PREP` and `PROOF` are the approved SHA256 digests of the trainer's
+`prepared.json` and the independent `loup-f3r-scale-audit-v1/audit.json`.
+Start with a fresh `OUT`. `predict` skips archived G points and computes
+only the union of missing time points and the fixed milestones.
+`score` also requires the signed trainer report `results/scale_e24.json`.
+
+```sh
+D=tools/loup_f3r_data/scale_development.py
+R="$C/loup-f3r-scale-e24"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+"$PY" -B "$D" audit "$R" "$OUT" --prepared "$PREP" --proof "$PROOF" || exit
+for run in G-42 M3-42 M5-42 G-43 M3-43 M5-43 G-44 M3-44 M5-44; do
+  python3 "$GPU_GUARD" "$PY" -B "$D" predict "$R" "$OUT" \
+    --prepared "$PREP" --proof "$PROOF" --runs "$run" || exit
+done
+"$PY" -B "$D" score "$R" "$OUT" --prepared "$PREP" --proof "$PROOF" &&
+  "$PY" -B "$D" verify "$R" "$OUT" --prepared "$PREP" --proof "$PROOF"
+```
