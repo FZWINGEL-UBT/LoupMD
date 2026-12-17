@@ -1088,6 +1088,13 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **17 Dec — [V31 field](docs/loup_f/field97-grade_paired.csv)**,
+  removing reciprocal P14 loses general +2.19 and low +6.86 meV/Å
+  despite cheaper training. Stop. [V30 direct plus transport](docs/loup_f/full96_paired.csv)
+  buys −1.47 general for +12.8% [Ada MD time](docs/loup_f/full96_ada.csv);
+  no resolved rare win, both STO phonon scores worsen. Retain the
+  factorized control for long training.
+
 - **17 Dec — [direct vs rank 32](docs/loup_f/dense93_paired.csv)**,
   paired E12, three seeds. General −1.21, rare −3.05 meV/Å; low
   unresolved. [5k Ada](docs/loup_f/dense93_ada.csv) 182.82 vs

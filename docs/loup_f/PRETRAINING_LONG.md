@@ -198,6 +198,65 @@ and ΔH MAE 147.49, unresolved vs compact shared. [IDs](compact81_pressure_files
 OMat Si/STO/silica 1.387/1.386/1.368 → 1.198/1.250/.965 THz.
 This is a candidate for the cheaper tier, not a fully qualified model.
 
+### Is the final reciprocal pair pass dispensable?
+
+**Not with the V31 field readout.** In this [matched E12
+pilot](field97-grade_paired.csv) replace the final P14 pair traversal
+with a nonlinear site contraction after the equivariant gather. Keep
+the V30 rank-16 S1-D trunk and setup (seed 44, Ada, centered SOAP,
+4.2 / 5.2 Å, no warp, switch 2). The default and adaptive controls are
+the existing seed-44 packet fits, not two new fits.
+
+| Message mode | General | Rare | Low | Training s |
+|---|---:|---:|---:|---:|
+| 0 reciprocal | 220.90 | 369.37 | 154.75 | 184.86 |
+| 9 adaptive then reciprocal | 219.14 | 360.12 | 156.72 | 205.27 |
+| 10 field only | 223.09 | 366.29 | 161.60 | 180.50 |
+
+[Work](field97-grade_curves.csv), [forces](field97-grade_force.csv),
+[checks](field97-grade_selection.csv). All three pass all five numerical
+checks and the 5,000-atom gate, but only 1/3 small STO starts each.
+Relative to 0, mode 10 worsens general +2.19 [+0.73,+3.70] and low
++6.86 [+0.43,+13.54] meV/Å. Neither its rare gain nor superiority of
+an arbitrary pair readout is established. **Stop this version**, even
+though it trains faster. No whole-MD speed claim. In e7a0630 the
+FP32 field pullback uses 44 registers, reverse gather 95, both with
+zero stack on sm86/89. Trained 40-atom eager evaluation clean under
+memcheck and racecheck on sm86; not an MD stability test.
+
+### Does transport still help the direct matrix?
+
+Hold the [direct control](#does-a-direct-site-matrix-earn-its-parameters)
+fixed; add `--message-pass 9` at rank 64, 972,631 parameters. Three
+paired E12 comparisons, including rather than re-counting the first
+two pilots. [Paired formula intervals](full96_paired.csv), [per
+fit](full96_force.csv), [training curves](full96_curves.csv).
+
+| Full mask | RMSE direct → adaptive | 95% Δ RMSE | MAE direct → adaptive |
+|---|---:|---:|---:|
+| General | 218.48 → 217.01 | −2.33 to −0.63 | 142.07 → 140.85 |
+| Rare | 359.00 → 356.77 | −5.82 to +1.26 | 247.35 → 245.85 |
+| Low | 155.10 → 152.96 | −5.48 to +1.19 | 82.54 → 81.81 |
+
+The general effect reverses on seed 44. Mean A4000 training time
+244.10 → 267.50 s; Ada 197.45 → 219.44 s. [Mirrored 5k STO Ada](full96_ada.csv)
+seed 44, 5 ps windows, same protocol as rank 16: 182.93 → 206.30
+ns/atom-step, sampled device bytes 219,217,920 → 221,315,072.
+[Numerical](full96_selection.csv) 15/15 each, small 1 fs Verlet
+3/9 → 4/9, large all pass; MatPES stress 9.51 → 9.98 meV/Å³.
+
+- [Thermal reserve](full96_reserve.csv): overall 154.72 → 153.37
+  [−2.70,−0.07], new formula 116.40 → 113.51 [−4.51,−1.26],
+  high unresolved. [Influence](full96_influence.csv) and [sources](full96_reserve_sources.csv).
+- [PBEsol displacement](full96_curvature.csv), [per formula](full96_per_formula.csv):
+  MatPES 0.2763 → 0.2605 [−0.0224,−0.0083] eV/Å²;
+  OMat 0.1863 → 0.1846 unresolved. [NIMS](full96_phonon.csv)
+  STO frequency RMSE worsens on **both** heads, 1.702 → 1.826 and
+  1.033 → 1.175 THz. OMat silica modes below −0.5 THz rise 11 → 16.
+- [WBM](full96_pressure_summary.csv): neither 25/150 GPa forces
+  nor ΔH resolves ([IDs](full96_pressure_files.csv), [frames](full96_pressure_errors.csv)).
+  This does not justify scaling direct transport over rank 16.
+
 ### Does a direct site matrix earn its parameters?
 
 **A modest improvement at fixed clocks, with a pressure regression.**
