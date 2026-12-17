@@ -33,6 +33,42 @@ struct Table {
 struct MomentTable {
     Buffer rows,terms;
     MomentRoutes data{};
+    // Group active sender/harmonic pairs by nonzero count. Every warp
+    // streams one contiguous strip per magnetic interaction, with equal
+    // lengths in all lanes. Keep parity panels separate for dual FP64.
+    void build_send() {
+        const auto& t=transport();
+        require(t.paths<=moment_threads,"F3R angular path overflow");
+        std::vector<std::vector<MomentEntry>> pair(components*81);
+        for (int q=0;q<components;++q) for (int j=t.row[q];j<t.row[q+1];++j) {
+            auto x=t.terms[j];
+            pair[x.a*81+x.b].push_back({q,x.path,x.value});
+        }
+        // First three offsets delimit the two parity panels. Remaining
+        // offsets point to 32-lane strips, each prefixed by pair indices
+        // and their common path counts. Negative indices pad a tail warp.
+        std::vector<int> row(3);
+        std::vector<MomentEntry> records;
+        for(int panel=0;panel<2;++panel) {
+            for (size_t width=1;width<=components;++width) {
+                int lane=0,start=0;
+                for(int id=0;id<25*81;++id) {
+                    auto& bucket=pair[id+panel*25*81];
+                    if (bucket.size()!=width) continue;
+                    if (!lane) {
+                        start=records.size();
+                        row.push_back(start);
+                        records.resize(start+(width+1)*32,MomentEntry{-1,0,0});
+                    }
+                    records[start+lane]={id,int(width),0};
+                    for(size_t j=0;j<width;++j) records[start+(j+1)*32+lane]=bucket[j];
+                    lane=(lane+1)%32;
+                }
+            }
+            row[panel+1]=row.size()-3;
+        }
+        data={rows.upload(row),terms.upload(records),t.paths};
+    }
     void build(const Couplings& t,int width,bool by_path) {
         int n=by_path ? t.paths : components*width;
         std::vector<int> row(n+1);
@@ -74,7 +110,7 @@ template<class R> struct Engine<R>::Impl {
         const auto& s=plan.s;
         if (s.mode>=3) {
             bond.build(transport());
-            send_pairs.build(transport(),81,false);
+            send_pairs.build_send();
             if (mixed) send_paths.build(transport(),81,true);
         }
         if (s.mode>=5) {
