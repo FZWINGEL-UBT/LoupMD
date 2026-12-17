@@ -376,3 +376,32 @@ for run in P-42 P-43 P-44; do
 done
 "$PY" -B "$D" score "$R" "$OUT" && "$PY" -B "$D" verify "$R" "$OUT"
 ```
+
+## E100 development protocol
+
+This is a fresh 409,600-update schedule, not an E24 continuation. Freeze
+the same six blocks, initialization, masks, conditional paired formula
+bootstrap and thresholds as E24. The primary comparison is final EMA
+V42 minus B0, paired seeds 42/43/44, pooled component RMSE and MAE
+on full long120. Report each seed, leave-one-formula sensitivity, the
+retained subset, validation low and seen/unseen low. The E24 coverage and
+overlap caveats apply unchanged. No repeat, gain intervention, locked
+evaluation or checkpoint selection.
+
+Measure the same full-head E/F/S at epochs 1, 4, 8, 12, 16, 24, 40,
+60, 80, 90 and 100 and at the latest V42 epoch within each B0's native
+training seconds. Plotting or comparing those milestones is descriptive.
+Independently compare **final E100 minus final E24** within each arm,
+not epoch 24 of E100. Require matching initialization and first 24 epochs
+of draws and work; reuse only the archived final predictions authenticated
+against [the E24 receipt](e24_development.json), including model, log and
+CSV hashes. The contrast includes the schedule change and fit variability.
+It does not establish convergence or an isolated effect of step count.
+
+Replay with the E24 commands above, replacing `R` by `$C/loup-f3r-e100`,
+setting a fresh `OUT`, adding `--epochs 100` to **every** stage and omitting
+`B0-repeat-42`. The signed E24 runs and
+`$C/loup-f3r-mature/development/by-formula` must remain in place. Use a
+single guarded GPU and one matching sm86 or sm89 pair of native binaries
+from `2763129583` throughout the new study. Historical E24 alone remains
+replayable at `6bd7cd1d65`.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Frozen E24 B0 / V42 development curves. Only `predict` needs a guarded GPU."""
+"""Frozen B0 / V42 development curves. Only `predict` needs a guarded GPU."""
 
 import argparse
 import csv
@@ -27,14 +27,21 @@ from screen import save, sha256
 
 be = paired.be
 SEEDS = report.SEEDS
-EPOCHS = (1, 4, 8, 12, 16, 20, 24)
+MILESTONES = {24:(1, 4, 8, 12, 16, 20, 24), 100:(1, 4, 8, 12, 16, 24, 40, 60, 80, 90, 100)}
+E24_DIGEST = 'dc5ca8ef86e8518461e57d1ddd695b45193e8b37a09240d781ce352e986385a5'
 ARMS = ('B0', 'P')
 REPEAT = 'B0-repeat-42'
-RUNS = tuple(f'{a}-{s}' for s in SEEDS for a in ARMS) + (REPEAT,)
+PAIRED = tuple(f'{a}-{s}' for s in SEEDS for a in ARMS)
 VERSION = '27631295837f4ecd09a4d9ff91a757e8063f4026'
 BINARIES = {
-    'loup_f_forces':'abcf8c7f8a573a4accfcc4fe4f39b8e1134cc8af0198d1ac98cf2fac91de40a3',
-    'loup_f_train':'08c585ca4ef28304665c26ce8417b8b806e09b620dda860e51546bb28e52ab7a',
+    '8.6':{
+        'loup_f_forces':'abcf8c7f8a573a4accfcc4fe4f39b8e1134cc8af0198d1ac98cf2fac91de40a3',
+        'loup_f_train':'08c585ca4ef28304665c26ce8417b8b806e09b620dda860e51546bb28e52ab7a',
+    },
+    '8.9':{
+        'loup_f_forces':'cea942036a739314fb93c5e6c3aaf4d8a232eea68c454aca5cd733b589b8623e',
+        'loup_f_train':'3e946d8aebd3634aa96934806bb8514fc8f1abf65e9fc41454c2ff0af6e736ef',
+    },
 }
 
 
@@ -147,7 +154,7 @@ def audit(cache):
                 panel=be.XYZ, retained=SPLIT, tables=be.TABLES, exclusion_only=PLAN['exclusion_only'])
 
 
-def fit(root, run):
+def fit(root, run, epochs):
     arm, s = run.rsplit('-', 1)
     folder = root/'runs'/run
     plan, receipt = [load(folder/f) for f in ('plan.json','fit.json')]
@@ -155,12 +162,11 @@ def fit(root, run):
     check_files(folder, {k:files[k] for k in ('plan.json','train.log','command.json','final.loupf','epoch-0.loupf')})
     require((plan['md'], plan['source'], plan['seed'], plan['arm']) ==
             (VERSION, pretrain.SOURCE, int(s), arm) and plan['frozen'] == sha256(root/'frozen.json') and
-            files['epoch-24.loupf'] == files['final.loupf'] == receipt['final'], 'Wrong fit provenance')
-    return folder, receipt, pretrain.metrics(folder, arm)
+            files[f'epoch-{epochs}.loupf'] == files['final.loupf'] == receipt['final'], 'Wrong fit provenance')
+    return folder, receipt, pretrain.metrics(folder, arm, epochs)
 
 
-def schedule(root, seed):
-    baseline, candidate = [fit(root, f'{a}-{seed}')[2] for a in ARMS]
+def schedule(baseline, candidate):
     pretrain.compare(baseline, candidate)
     budget = baseline['curve'][-1]['train_s']
     attained = max((x for x in candidate['curve'] if x['train_s'] <= budget), key=lambda x:x['epoch'])
@@ -169,10 +175,13 @@ def schedule(root, seed):
 
 
 def driver(root):
-    tools = root/'src86/tools/loup_f_gate1/bin'
-    binaries = {name:sha256(tools/name) for name in ('loup_f_train','loup_f_forces')}
-    require(binaries == BINARIES, 'Wrong sm86 binaries')
-    return tools, binaries
+    device, sm = subprocess.check_output(
+        ['nvidia-smi','--query-gpu=name,uuid,driver_version,compute_cap','--format=csv,noheader'],
+        text=True).strip().rsplit(', ', 1)
+    source = root/'src86' if sm == '8.6' else root.parent/'loup-f3r-v42/native'
+    tools = source/'tools/loup_f_gate1/bin'
+    check_files(tools, BINARIES[sm])
+    return tools, device, BINARIES[sm]
 
 
 def mute(model, dest):
@@ -192,21 +201,23 @@ def mute(model, dest):
     return dict(original=before['amplitudes'][1], byte_offset=offset, muted=sha256(dest))
 
 
-def predict(root, out, run, budget_only):
-    tools, binary = driver(root)
-    folder, receipt, metrics = fit(root, run)
+def predict(root, out, run, budget_only, epochs):
+    folder, receipt, metrics = fit(root, run, epochs)
     panel = root.parent/PLAN['development']
     check_files(panel, {h+'.xyz':v for h,v in be.XYZ.items()})
-    device = subprocess.check_output(['nvidia-smi','--query-gpu=name,uuid,driver_version','--format=csv,noheader'],
-                                     text=True).strip()
+    points = MILESTONES[epochs]
     if budget_only:
         require(run.startswith('P-'), 'Budget point applies to P only')
-        epoch = schedule(root, int(run.split('-')[1]))['epoch']
-        if epoch in EPOCHS:
+        epoch = schedule(fit(root, 'B0-'+run.split('-')[1], epochs)[2], metrics)['epoch']
+        if epoch in points:
             return
         points = (epoch,)
-    else:
-        points = (24,) if run == REPEAT else (*EPOCHS, 'mute') if run.startswith('P-') else EPOCHS
+    elif run == REPEAT:
+        require(epochs == 24, 'The repeat belongs only to E24')
+        points = (24,)
+    elif epochs == 24 and run.startswith('P-'):
+        points = (*points, 'mute')
+    tools, device, binary = driver(root)
     for point in points:
         epoch = 24 if point == 'mute' else point
         name = f'epoch-{epoch}.loupf'
@@ -223,7 +234,7 @@ def predict(root, out, run, budget_only):
                 ckpt = Path(tmp)/'mute.loupf'
                 record['mute'] = mute(model, ckpt)
             commands = {h+'.csv':[tools/'loup_f_forces', ckpt, h, panel/(h+'.xyz')] for h in HEADS}
-            if point == 24:
+            if epochs == 100 or point == 24:
                 commands['efs.log'] = [tools/'loup_f_train','--load-ckpt',ckpt,
                                         *[x for h in HEADS for x in ('--valid-head',f'{h}={panel}/{h}.xyz')]]
             for file, cmd in commands.items():
@@ -258,15 +269,16 @@ def read_point(out, run, point, folder, receipt, metrics, data, devices):
     dest = out/run/str(point)
     inference = dest/'inference.json'
     rec = load(inference)
-    devices.add((rec['host'], rec['device']))
+    sm, = [k for k,v in BINARIES.items() if v == rec['binaries']]
+    devices.add((rec['host'], rec['device'], sm))
     epoch = 24 if point == 'mute' else point
     ckpt = folder/f'epoch-{epoch}.loupf'
     million.require_hash(ckpt, receipt['files'][ckpt.name])
     require(rec['model'] == receipt['files'][ckpt.name] and rec['epoch'] == epoch and
-            rec['train_s'] == metrics['curve'][epoch-1]['train_s'] and rec['binaries'] == BINARIES,
+            rec['train_s'] == metrics['curve'][epoch-1]['train_s'],
             'Prediction is for the wrong model, epoch, budget or executable')
     files = [h+'.csv' for h in HEADS]
-    if point == 24:
+    if len(metrics['curve']) == 100 or point == 24:
         files.append('efs.log')
     require(set(files) == set(rec['files']), 'Missing evaluation files')
     check_files(dest, rec['files'])
@@ -277,7 +289,7 @@ def read_point(out, run, point, folder, receipt, metrics, data, devices):
             require(f.readline().strip() == '# zbl=2', path)
         errors[h] = paired.load(path,p)-p.ref
     row = dict(model=rec['model'], receipt=sha256(inference), train_s=rec['train_s'])
-    if point == 24:
+    if 'efs.log' in files:
         row['full'] = properties(dest/'efs.log', errors, run.startswith('P-'))
     if point == 'mute':
         with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -345,33 +357,68 @@ def trajectory(data, curves):
     return out
 
 
-def score(root, out):
+def archived_e24(root):
+    """Reuse the audited membership, not the E24 model or its training state."""
+    path = ROOT/'docs/loup_f3r/e24_development.json'
+    million.require_hash(path, E24_DIGEST)
+    million.require_hash(root/'frozen.json', sha256(root.parent/'loup-f3r-e24/frozen.json'))
+    archive = load(path)
+    require(archive['engine'] == VERSION and archive['audit']['retained'] == SPLIT and
+            archive['audit']['panel'] == be.XYZ, 'E24 panel drift')
+    return archive
+
+
+def previous_schedule(cache, data, fits, terminal, archive, ordered):
+    root = cache/'loup-f3r-e24'
+    out = cache/'loup-f3r-mature/development/by-formula'
+    devices = set()
+    result = {}
+    for arm in ARMS:
+        old, props, models = [], [], []
+        for seed in SEEDS:
+            run = f'{arm}-{seed}'
+            folder, receipt, metrics = fit(root, run, 24)
+            signed = archive['fits'][run]
+            million.require_hash(folder/'fit.json', signed['fit'])
+            # Same exposure and initialization, not the same LR schedule.
+            pretrain.compare(metrics, dict(init=fits[run][2]['init'], curve=fits[run][2]['curve'][:24]))
+            row, errors = read_point(out, run, 24, folder, receipt, metrics, data, devices)
+            require(row == signed['points']['24'], 'E24 terminal predictions or labels changed')
+            models.append(row['model'])
+            props.append(row['full'])
+            old.append(errors)
+        result[arm] = dict(final_e24=models, force=compare(data, 'E24->E100', old, terminal[arm]),
+                           ES=report.trends(ordered(arm), props))
+    require(len(devices) == 1, 'Mixed E24 devices')
+    return result
+
+
+def score(root, out, epochs):
     cache = root.parent
     data = panels(cache)
-    archive = report.baseline(cache)
-    reference = report.historical_fits(archive, PLAN['arm'])
-    old = [{h:paired.load(folder/(h+'.csv'),p)-p.ref for h,p in data.items()} for folder in archive]
-    budgets = {s:schedule(root,s) for s in SEEDS}
     records, devices = {}, set()
     audit_record = load(out/'audit.json')
-    curves = {epoch:{a:[] for a in ARMS} for epoch in EPOCHS[:-1]}
+    runs = (*PAIRED,REPEAT) if epochs == 24 else PAIRED
+    fits = {run:fit(root, run, epochs) for run in runs}
+    budgets = {s:schedule(*(fits[f'{a}-{s}'][2] for a in ARMS)) for s in SEEDS}
+    curves = {epoch:{a:[] for a in ARMS} for epoch in MILESTONES[epochs][:-1]}
     terminal = {a:[] for a in ('B0','P','mute','attained','repeat')}
-    for run in RUNS:
-        folder, receipt, metrics = fit(root, run)
+    for run,(folder,receipt,metrics) in fits.items():
         arm, seed = run.rsplit('-',1)
         if run == REPEAT:
-            pretrain.compare(metrics,fit(root,'B0-42')[2])
-        points = [24] if run == REPEAT else list(EPOCHS)
+            pretrain.compare(metrics,fits['B0-42'][2])
+        points = [24] if run == REPEAT else list(MILESTONES[epochs])
         if arm == 'P':
             budget = budgets[int(seed)]['epoch']
             if budget not in points:
                 points.append(budget)
-            points.append('mute')
+            if epochs == 24:
+                points.append('mute')
         snapshots = {}
         for point in points:
             row, errors = read_point(out, run, point, folder, receipt, metrics, data, devices)
             snapshots[str(point)] = row
-            if point == 24:
+            if point == epochs:
                 terminal['repeat' if run == REPEAT else arm].append(errors)
             elif point in curves:
                 curves[point][arm].append(errors)
@@ -381,32 +428,42 @@ def score(root, out):
                 terminal['attained'].append(errors)
         records[run] = dict(fit=sha256(folder/'fit.json'), points=snapshots)
     require(len(devices) == 1, 'Mixed inference devices')
+    host, device, sm = devices.pop()
     b,p = terminal['B0'],terminal['P']
     primary = compare(data,'B0->P',b,p)
     curve = trajectory(data, curves)
-    curve[24] = {k:r['delta_rmse'] for k,r in primary.items()}
+    curve[epochs] = {k:r['delta_rmse'] for k,r in primary.items()}
     split = low_split(data['matpes'], audit_record['matpes_seen_frames'], b, p)
-    history = compare(data,'E12->B0',old,b)
-    for k,target in zip(PLAN['primary_delta_max_meV_A'],PLAN['primary_rmse_meV_A']['B0'],strict=True):
-        require(round(history[k]['rmse'][0],2) == target, 'Archived E12 replay failed')
     limits = PLAN['primary_delta_max_meV_A']
     def ordered(arm):
-        return [records[f'{arm}-{s}']['points']['24']['full'] for s in SEEDS]
+        return [records[f'{arm}-{s}']['points'][str(epochs)]['full'] for s in SEEDS]
+    if epochs == 24:
+        archive = report.baseline(cache)
+        reference = report.historical_fits(archive, PLAN['arm'])
+        old = [{h:paired.load(folder/(h+'.csv'),v)-v.ref for h,v in data.items()} for folder in archive]
+        history = compare(data,'E12->B0',old,b)
+        for k,target in zip(limits, PLAN['primary_rmse_meV_A']['B0'], strict=True):
+            require(round(history[k]['rmse'][0],2) == target, 'Archived E12 replay failed')
+        extra = dict(muted_minus_P=compare(data,'P->mute',p,terminal['mute']),
+                     repeat_minus_B0=compare(data,'B0->repeat',b[:1],terminal['repeat']),
+                     B0_minus_archived_E12=history, B0_minus_archived_ES=report.trends(ordered('B0'),reference))
+    else:
+        archive = archived_e24(root)
+        require(archive['audit'] == audit_record, 'Changed TRAIN or DEV membership')
+        extra = dict(e24_receipt=E24_DIGEST, E100_minus_E24=previous_schedule(cache,data,fits,terminal,archive,ordered))
     energy = report.trends(ordered('P'),ordered('B0'))
     # Same precision on both fresh arms: no rounding exemption.
     for stat in energy.values():
         stat['increases'] = int(sum(v > 0 for v in stat['delta']))
         del stat['worse_beyond_B0_rounding']
-    return dict(engine=VERSION, binaries=BINARIES, device=devices.pop(), audit=audit_record,
+    return dict(engine=VERSION, binaries=BINARIES[sm], device=(host,device), audit=audit_record,
                 curve_delta_rmse=curve, low_formula_sensitivity=split,
-                epochs=EPOCHS, seeds=SEEDS, fits=records, budgets=budgets,
+                epochs=MILESTONES[epochs], seeds=SEEDS, fits=records, budgets=budgets,
                 units='meV/angstrom; per_seed=[delta_RMSE, delta_MAE, prediction_difference_RMS]; '
                       'delta_*=[estimate, formula_p025, formula_p975]; E meV/atom, S meV/angstrom^3',
                 P_minus_B0=primary, retained_P_minus_B0=compare(data,'B0->P',b,p,True),
                 within_budget_minus_B0=compare(data,'B0->attained',b,terminal['attained']),
-                muted_minus_P=compare(data,'P->mute',p,terminal['mute']),
-                repeat_minus_B0=compare(data,'B0->repeat',b[:1],terminal['repeat']),
-                B0_minus_archived_E12=history, ES=energy, B0_minus_archived_ES=report.trends(ordered('B0'),reference),
+                ES=energy, **extra,
                 screen=dict(limits=limits, within_margin={k:bool(primary[k]['delta_rmse'][0] <= v)
                                                          for k,v in limits.items()},
                             low_strictly_better=bool(primary['low']['delta_rmse'][0] < 0),
@@ -416,24 +473,25 @@ def score(root, out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stage', choices=['audit','predict','score','verify'])
-    parser.add_argument('root', type=Path, help='E24 run root under cache')
+    parser.add_argument('root', type=Path, help='Matched pretraining run root under cache')
     parser.add_argument('out', type=Path)
-    parser.add_argument('--runs', nargs='+', choices=RUNS)
+    parser.add_argument('--epochs', type=int, choices=MILESTONES, default=24)
+    parser.add_argument('--runs', nargs='+', choices=(*PAIRED,REPEAT))
     parser.add_argument('--budget-only', action='store_true')
     args = parser.parse_args()
     root, out = args.root.resolve(), args.out.resolve()
     if args.stage == 'audit':
         out.mkdir()
-        result = audit(root.parent)
+        result = audit(root.parent) if args.epochs == 24 else archived_e24(root)['audit']
         save(out/'audit.json', result)
         print(result['overlaps'], result['populations'])
     elif args.stage == 'predict':
         require(args.runs, 'Select completed runs')
         for run in args.runs:
-            predict(root, out, run, args.budget_only)
+            predict(root, out, run, args.budget_only, args.epochs)
     else:
-        result = score(root, out)
-        path = out/'e24_development.json'
+        result = score(root, out, args.epochs)
+        path = out/f'e{args.epochs}_development.json'
         if args.stage == 'verify':
             require(json.loads(json.dumps(result,allow_nan=False)) == load(path), 'Changed development result')
         else:
