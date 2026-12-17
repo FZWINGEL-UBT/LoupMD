@@ -41,6 +41,12 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [V24, matched training and inference](docs/loup_f/PRETRAINING_LONG.md#more-independent-radial-moments-v19-versus-v24).
+  Three paired 12-epoch fits resolve all three full-panel force improvements
+  (232.90/384.90/171.45 → 228.28/377.66/167.14 meV/Å). Cost: +29.6%
+  training and +17.4% whole-step 5k STO on RTX 4000 Ada; only 4/9
+  small-cell Verlet passes versus 7/9. Keep V19 as a separate cost point.
+
 | ID | Idea | Switch/flag | Path | Status | Stage | Effect | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | [lf-tensor-norm](docs/loup_f/PRETRAINING_LONG.md#does-normalizing-the-tensors-stabilize-extrapolation) | Normalize before Gram and Gaunt products | `--tensor-norm 1` or `4` | V21 | Rejected | F2 | No resolved gain, 4/9 → 3/9 STO-40; large cancelling local-force terms persist | [Paired](docs/loup_f/tensor3_paired.csv) |

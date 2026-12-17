@@ -7,6 +7,46 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### More independent radial moments: V19 versus V24
+
+**Width helps accuracy but costs more.** Use the 2,019,167-frame pool,
+65,536 low-force replay slots, identical draw and supervision hashes, 12 ×
+4,096 updates of 256 structures, `--soap-center --soap-audit` on **both**
+sides, seeds 42–44. Unlike the rotated-draw optimizer study, draw seed is
+the weight seed here. V19 `--s1-kind 1 --k2 5` versus V24
+`--s1-kind 3 --k2 6`, Reg1, chemical mix 4, switched P14, 4.2/5.2 Å,
+64/16 readout. The internal dimensions change initialization; the paired
+seeds are not a common parameter tensor. Every minimum was at epoch 12.
+
+| Full development force RMSE (meV/Å) | V19 | V24 | Paired Δ, 95% |
+|---|---:|---:|---:|
+| General OMat24 | 232.90 | 228.28 | −5.68 to −3.53 |
+| Rare heavy high-force endpoints | 384.90 | 377.66 | −12.73 to −0.94 |
+| Low MatPES | 171.45 | 167.14 | −8.75 to −0.25 |
+| Low, upstream validation only | 132.56 | 129.75 | −5.73 to −0.27 |
+
+These are pooled errors, not an ensemble. [Paired intervals](width3_paired.csv)
+resample data groups, not training seeds. General improved separately
+in all three pairs. No MatPES epoch exceeded 500 in either arm. Both
+passed all 15 numerical checks and all three large STO trajectories.
+**Small STO Verlet regressed** from 7/9 to 4/9, worst peak 0.02251 →
+0.02602 meV/atom. Compare [selection and physics](width3_selection.csv),
+[force](width3_force.csv), [work and curves](width3_curves.csv),
+[head attribution](width3_heads.csv), [SOAP audit](width3_audit.csv)
+and [KrF₂ receipts](width3_kr.csv).
+
+On RTX 4000 Ada, mean training time was 126.73 → 164.26 s (+29.6%).
+At a common 124.7 s cap the last completed validation was epoch
+11/12/11 vs 9/9/9; combined validation force improved on seeds 42
+and 43 but not 44. This is not a matched-time win on all panels.
+[Whole-step clocks](width_ada_5000.csv) for the seed-42 finals:
+5,000-atom STO, MatPES, 1 fs Verlet, 250 warm + 9,750 timed steps,
+ABBA and BAAB in both assignments. 157.47 → 184.94 ns/atom-step
+(+17.4%); maximum sampled device usage 217,120,768 → 219,217,920
+bytes, not an allocation peak. All 16 trajectories passed. Advance to
+a matched guarded long pilot, not production. Do not combine these
+numbers with K5's A100 speed.
+
 ### Compression changes the ranking against MACE-MatPES
 
 [De Breuck et al., WBM-MatPES](https://arxiv.org/abs/2610.14891),
