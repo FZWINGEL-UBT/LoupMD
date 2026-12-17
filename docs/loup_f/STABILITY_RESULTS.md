@@ -1,5 +1,62 @@
 # Loup-F stability: shifted core, hot data and integration
 
+## Off-centre reflected probes at 1 fs: LOB4
+
+**96/96 pass the original peak test for this integrator**, not Verlet.
+Use the [native recurrence](../../tools/loup_f_md/README.md#experimental-reflected-lobatto-probes-at-1-fs)
+with `--mode nve --integrator lob4 --head matpes --dt-fs 1 --temp 300
+--steps 10000 --every 250 --skin 0.5`. Score actual PE + KE at every
+endpoint including startup. No rescaling, fitted correction or exclusions.
+Evaluate 30,002 full forces (HY4: 20,002; Verlet: 10,001). Count the
+initial and startup evaluations and check list expiry at each probe.
+
+[LOB4 results and hashes](lob4_dynamics.csv) match all 72
+[HY4 trajectories](hy4_dynamics.csv) by input, checkpoint and velocity
+seed. Trained V19 original/expanded, both seed-42 selected and final,
+both seed-43 final. Unrelaxed cells; same 10 ps, same 0.02 meV/atom
+threshold. Add 24 starts using both seed-44 finals and velocities 69–74.
+
+| Cell, matched starts | HY4 → LOB4 passes | Median peak, meV/atom | Worst peak | Worst absolute fitted slope, meV/atom/ps |
+|---|---:|---:|---:|---:|
+| Si₁₂O₄ | 31 → 36 / 36 | 0.01132 → 0.00350 | 0.02636 → 0.00953 | 0.002478 → 0.000786 |
+| STO-40 | 36 → 36 / 36 | 0.000546 → 0.000448 | 0.000854 → 0.000703 | 0.0000473 → 0.0000200 |
+
+32/36 Si₁₂O₄ peaks and 29/36 STO peaks decrease. Neither extra
+cohort raises the worst peak. Across all 96, nearest contacts including
+probes were 1.352 and 1.684 Å respectively. These are development
+replications, not a held-out chemistry suite or long-time stability proof.
+At fixed oscillator duration, 48→96 steps reduce the state error
+3.498e−5→2.197e−6 and peak 5.259e−6→3.063e−7. Reversing the full
+extended state returns to within 4.45e−16; restarting with positions and
+velocities alone is **not** that inverse.
+
+### Why change where forces are evaluated?
+
+[Step-resolved Si₁₂O₄ traces](phase_error.csv), matching initial position,
+velocity and force hashes. `old`, `best`, `fresh`, `new` denote original
+42 final/54, expanded 42 selected/60, expanded 43 final/68, expanded 44
+final/71 (training fit / velocity). Three known HY4 misses and one
+different fit. Repeat with `--every 1 --trajectory NEW.xyz`. Use unwrapped
+positions and the physical velocities, masses and forces in consistent
+units. For central derivative D of order 4, 6 or 8, over steps 4–9996:
+
+```text
+D(PE+KE) = (D PE + F·D x) + (D KE − Mv·D v)
+         + F·(v − D x) + (Mv·D v − F·v)
+```
+
+Check the identity to 2e−11 meV/atom per step. Fit the slopes of
+cumulative residuals as diagnostics only. Verlet's energy oscillations
+correlate 0.977–0.997 with the leading kick-drift-kick expression
+`h² (v·D F/12 + F·M⁻¹F/24)`. The ratio of raw energy slope to
+cumulative first-term slope at order eight is +1.02…+1.07 for SY4,
+−0.51…−0.38 for HY4 and −0.54…−0.26 for HFG4. This sign change
+motivated testing the response to one cycle per step. LOB4 reduces
+absolute slopes on the three selected HY4 misses but its ratios
+(−0.27…+0.08) **do not** track a single-frequency quadrature factor.
+Aliasing is a hypothesis, not a complete explanation. No shadow
+Hamiltonian enters the gate.
+
 ## Three fresh forces per step: shifted midpoint at 1 fs
 
 `--mode nve --integrator hfg4` tests a symmetric, fourth-order,

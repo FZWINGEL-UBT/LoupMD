@@ -35,6 +35,12 @@ constexpr Split hfg4={"hfg4",2,{1./6,2./3},{0.5,0.5},true,true};
 // substitute the probe energy for the energy at the physical endpoint.
 constexpr Split hy4={"hy4",2,{1./6,2./3},{0.5,0.5},true,true,true};
 
+// Four-point Gauss-Lobatto endpoint quadrature. Unlike a splitting, the
+// two internal forces use reflected Taylor probes (see README, LOB4).
+constexpr double lob_c=(5.-2.2360679774997896964)/10, lob_d=1-lob_c;
+constexpr double lob_edge=1./12, lob_inner=5./12;
+constexpr Split lob4={"lob4",3,{lob_edge,lob_inner,lob_inner},{lob_c,lob_d-lob_c,lob_c}};
+
 // McLachlan & Atela, Nonlinearity 5, 541 (1992), doi:10.1088/0951-7715/5/2/011.
 // Quadratic kinetic energy; b = kick, a = drift as in arXiv:0711.3466, Eq. (7).
 constexpr Split ma4={"ma4",4,
@@ -89,11 +95,18 @@ struct Kicks {
     const Split& scheme;
     Device<double> coeff[5];
     Device<double> midpoint,previous_probe;
+    Device<double2> probes;
     bool seeded=false;
 
     // The fused kernel kicks for half the drift length. Scale only its
     // acceleration coefficients, never the masses used for physical KE.
     Kicks(const Split& s,const std::vector<double>& mass,std::vector<double>& inv_mass):scheme(s) {
+        if (&s==&lob4) {
+            probes.reserve(3*mass.size());
+            midpoint.reserve(3*mass.size());
+            coeff[0].upload(inv_mass);
+            return;
+        }
         if (s.midpoint_probe) midpoint.reserve(3*mass.size());
         if (s.reflect_probe) previous_probe.reserve(3*mass.size());
         for (int j=0;j<s.stages;++j) {
@@ -146,6 +159,58 @@ __global__ void reflect_midpoint(int n,double h,const double* coeff,const double
     if (d2>limit2) atomicExch(rebuild,1);
 }
 
+// Reflect the incoming residual across the plane normal to (c^3,d^3).
+// With signed step h, u=h*v and a=h^2*F/m, the cubic Taylor coefficients
+// are odd under reversal. Unlike independent reflections the homogeneous
+// history map is a rotation with neither a stationary nor alternating root.
+__host__ __device__ inline double2 lob_probes(double x,double u,double a,double2 prev) {
+    constexpr double c=lob_c,d=lob_d,p=c*c*c,q=d*d*d;
+    double rc=prev.y-x+c*u-0.5*c*c*a, rd=prev.x-x+d*u-0.5*d*d*a;
+    double s=2*(rc*p+rd*q)/(p*p+q*q);
+    return make_double2(x+(c*u+0.5*c*c*a+rc-p*s),x+(d*u+0.5*d*d*a+rd-q*s));
+}
+
+// First call only: a Taylor prediction at c estimates the jerk. Store
+// (x0, h^2*a0) in the not-yet-initialized probe pair until it is consumed.
+enum class LobStage { Trial, Seed, Predict, Second, End };
+template<LobStage Stage>
+__global__ void lob_drift(int n,double h,const double* inv,const double* force,const double* ref,
+                          double* pos,double* vel,double2* history,double* end,double limit2,int* rebuild) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=n) return;
+    constexpr double c=lob_c,d=lob_d,b=lob_inner;
+    double r2=0;
+    for (int k=3*i;k<3*i+3;++k) {
+        double a=h*h*inv[i]*force[k];
+        if constexpr (Stage==LobStage::Trial) {
+            history[k]=make_double2(pos[k],a);
+            pos[k]+=c*h*vel[k]+0.5*c*c*a;
+        } else if constexpr (Stage==LobStage::Seed || Stage==LobStage::Predict) {
+            double x=pos[k],u=h*vel[k];
+            double2 probe;
+            if constexpr (Stage==LobStage::Seed) {
+                x=history[k].x;
+                double jerk=(a-history[k].y)/c;
+                a=history[k].y;
+                probe=make_double2(x+c*(u+c*(a/2+c*jerk/6)),x+d*(u+d*(a/2+d*jerk/6)));
+            } else probe=lob_probes(x,u,a,history[k]);
+            history[k]=probe;
+            pos[k]=probe.x;
+            vel[k]+=lob_edge*a/h;
+            end[k]=x+h*vel[k];
+        } else {
+            vel[k]+=b*a/h;
+            if constexpr (Stage==LobStage::Second) {
+                end[k]+=b*d*a;
+                pos[k]=history[k].y;
+            } else pos[k]=end[k]+b*c*a;
+        }
+        double r=pos[k]-ref[k];
+        r2+=r*r;
+    }
+    if (r2>limit2) atomicExch(rebuild,1);
+}
+
 struct NveState {
     int n, blocks;
     cudaStream_t stream;
@@ -161,6 +226,25 @@ struct NveState {
     template<class Refresh>
     void step(double dt,Kicks& kicks,Refresh&& refresh) const {
         const Split& s=kicks.scheme;
+        if (&s==&lob4) {
+            int stage=0;
+            auto run=[&](auto tag) {
+                constexpr LobStage phase=decltype(tag)::value;
+                lob_drift<phase><<<blocks,128,0,stream>>>(n,dt,kicks.coeff[0].p,forces,ref,pos,vel,
+                    kicks.probes.p,kicks.midpoint.p,half_skin*half_skin,rebuild);
+                refresh(phase==LobStage::End ? 0 : ++stage);
+            };
+            if (!kicks.seeded) {
+                run(std::integral_constant<LobStage,LobStage::Trial>{});
+                run(std::integral_constant<LobStage,LobStage::Seed>{});
+                kicks.seeded=true;
+            } else run(std::integral_constant<LobStage,LobStage::Predict>{});
+            run(std::integral_constant<LobStage,LobStage::Second>{});
+            run(std::integral_constant<LobStage,LobStage::End>{});
+            loup::nve_second_half_kernel<<<blocks,128,0,stream>>>(n,dt*2*s.kick[0],forces,
+                kicks.coeff[0].p,vel,nullptr,nullptr,nullptr);
+            return;
+        }
         for (int j=0;j<s.stages;++j) {
             if (j==0 && s.reflect_probe && kicks.seeded) {
                 reflect_midpoint<<<blocks,128,0,stream>>>(n,dt,kicks.coeff[0].p,forces,ref,pos,vel,
@@ -552,6 +636,9 @@ public:
             const int warm=std::min(method->startup,steps);
             std::printf("integrator=%s dt_fs=%.12g fresh_forces_per_step=1 initial_forces=1 startup=4mn startup_steps=%d total_forces=%lld\n",
                 method->name,opt.dt,warm,1LL+steps+(four_mn.stages-1LL)*warm);
+        } else if (&split==&lob4) {
+            std::printf("integrator=lob4 dt_fs=%.12g fresh_forces_per_step=3 initial_forces=1 startup=jerk startup_steps=1 min_stages=all total_forces=%lld\n",
+                        opt.dt,2LL+3LL*steps);
         } else if (split.reflect_probe) {
             std::printf("integrator=%s dt_fs=%.12g fresh_forces_per_step=2 initial_forces=1 startup=hfg4 startup_steps=1 min_stages=all total_forces=%lld\n",
                 split.name,opt.dt,2LL+2LL*steps);

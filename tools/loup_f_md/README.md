@@ -147,6 +147,38 @@ The same physical `PE+KE` peak gate includes startup and all endpoints.
 No subcycling, force reuse in place of a new evaluation, or energy
 correction. The result is `hy4_peak10ps`, never a Verlet pass.
 
+## Experimental reflected Lobatto probes at 1 fs
+
+`--mode nve --integrator lob4` is a separate fixed-cell experiment, not
+Verlet. It evaluates three fresh full forces per physical 1 fs step
+(two internal probes and the endpoint), plus the initial force and
+one trial on startup: 30,002 evaluations in 10 ps. Every evaluation
+checks the skin. Gate the actual endpoint PE + KE including startup.
+
+Use four-point Gauss–Lobatto quadrature with nodes `0,c,d,1`, where
+`c=(5−√5)/10`, `d=1−c`, and weights `(1,5,5,1)/12`. The goal is to
+reduce aliasing of rapid force variations: the quadrature response
+to a sinusoid of one cycle per step is `(1+5 cos(2πc))/6`, versus
+−1/3 for Simpson. This is not a predicted accuracy ratio for real MD.
+
+For each component, let `u=h v`, `a=h² F(x)/m` and `T(t)=x+t u+t² a/2`.
+Subtract `(T(−c),T(−d))` from the last pair of probes in reverse order.
+Reflect that residual by `R=I−2 w wᵀ/(wᵀw)`, `w=(c³,d³)`, and add
+`(T(c),T(d))`. This flips the signed cubic Taylor term. On startup,
+estimate `h³ x'''` by `(a(T(c))−a(x))/c` for the two cubic Taylor
+predictions. With fresh scaled accelerations `p,q` at these positions:
+
+```text
+x' = x + u + (a + 5 d p + 5 c q)/12
+h v' = u + (a + 5 p + 5 q + a(x'))/12
+```
+
+This explicit probe recurrence is not implicit collocation. The
+extended state includes the previous two probe positions: reflect
+to the other side of the endpoint and swap them before reversing.
+Neither symplecticity nor nonlinear stability follows from the
+oscillator. No velocity rescaling, shadow energy or altered threshold.
+
 ## Experimental single-force NVE after startup
 
 `--mode nve --integrator sy4` tests a symmetric fourth-order **multistep** method. It does not change the timestep, energy, forces, masses or temperature initialization. It advances the positions differently from Verlet. It uses three physical steps of 4MN to start, then **one full new force per step**: 10,013 calls including initialization for 10 ps at 1 fs. All three startup steps count toward the peak. The skin is checked at every force evaluation. Only the startup uses internal stages.

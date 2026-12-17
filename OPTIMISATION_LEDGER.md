@@ -41,6 +41,11 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [LOB4](docs/loup_f/STABILITY_RESULTS.md#off-centre-reflected-probes-at-1-fs-lob4):
+  explicit reflected internal nodes, 3N+2 force evaluations, no change to 1 fs.
+  Passes 96/96 small-cell V19 development starts (worst 0.00953 meV/atom).
+  Separate method, not a Verlet qualification or a one-force speed result.
+
 - 17 Dec 2026 — [V24, matched training and inference](docs/loup_f/PRETRAINING_LONG.md#more-independent-radial-moments-v19-versus-v24).
   Three paired 12-epoch fits resolve all three full-panel force improvements
   (232.90/384.90/171.45 → 228.28/377.66/167.14 meV/Å). Cost: +29.6%

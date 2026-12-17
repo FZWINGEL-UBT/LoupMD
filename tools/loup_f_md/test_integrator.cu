@@ -24,6 +24,7 @@ constexpr double m=2;
 Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method=nullptr,double duration=4) {
     const double h=duration/steps, omega=1/std::sqrt(m);
     const int warm=method==&sy4 ? 3 : method==&sy6 ? 5 : 0;
+    const bool extra=&split==&hy4 || &split==&lob4;
     Device<double> x,v,x0,mass,force,energy,W,r2;
     Device<unsigned> disp;
     Device<int> rebuild;
@@ -47,7 +48,7 @@ Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method
         const int before=calls;
         if (method) history.step(*method,i+1,h,state,mass.p,kicks,refresh);
         else state.step(h,kicks,refresh);
-        const int expected=method && i>=warm ? 1 : fresh+int(&split==&hy4 && i==0);
+        const int expected=method && i>=warm ? 1 : fresh+int(extra && i==0);
         require(calls-before==expected,"incorrect fresh force count at step "+std::to_string(i+1));
         sample<<<1,128>>>(1,mass.p,x.p,x0.p,v.p,r2.p,energy.p,stats.p,expected>1);
         Sample y;
@@ -56,7 +57,7 @@ Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method
         peak=std::max(peak,std::abs(y.ke+y.pe-0.5));
     }
     const int forward=calls;
-    require(forward==1+(method ? steps+4*std::min(warm,steps) : steps*fresh+int(&split==&hy4)),
+    require(forward==1+(method ? steps+4*std::min(warm,steps) : steps*fresh+int(extra)),
             "wrong total force count");
     double q,u;
     x.get(&q,1); v.get(&u,1);
@@ -74,6 +75,11 @@ Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method
         double last;
         kicks.previous_probe.get(&last,1);
         kicks.previous_probe.upload({2*q-last-h*h*q/(4*m),0,0});
+    } else if (&split==&lob4) {
+        double2 last;
+        kicks.probes.get(&last,1);
+        auto next=lob_probes(q,h*u,-h*h*q/m,last);
+        kicks.probes.upload({{next.y,next.x},{0,0},{0,0}});
     }
     for (int i=0;i<steps;++i) {
         if (split.endpoint_kick) state.step(-h,kicks,refresh);
@@ -112,6 +118,9 @@ int main() try {
         require(state_ratio>15.5 && state_ratio<16.5,"expected fourth-order trajectory");
         require(peak_ratio>15.5 && peak_ratio<16.5 && coarse.peak<a.peak,"unexpected fourth-order physical energy error");
     }
+    const Errors l1=trajectory(lob4,48,3,nullptr,12), l2=trajectory(lob4,96,3,nullptr,12);
+    require(l1.state/l2.state>12 && l1.state/l2.state<20,"unexpected LOB4 state order");
+    require(l2.peak<l1.peak/10 && l2.peak<1e-6,"unexpected LOB4 physical energy convergence");
     const Errors h1=trajectory(hy4,48,2,nullptr,12), h2=trajectory(hy4,96,2,nullptr,12);
     require(h1.state/h2.state>14 && h1.state/h2.state<18,"unexpected HY4 state order");
     // Starting at rest the physical oscillator has sixth-order energy
