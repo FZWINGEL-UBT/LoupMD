@@ -199,6 +199,11 @@ struct LoupFConfig {
                (cutoff_order==2 || (cutoff_order==4 && chemical_mix==1));
     }
     bool wide() const { return s1_kind==3 || s1_kind==4; }
+    static constexpr int cross_stride=16*13;
+    bool tensor_transport() const { return message_pass==5 || message_pass==9; }
+    bool wide_transport() const {
+        return s1_kind==3 && tensor_transport() && p_dim==14 && !relay && !tensor_rank;
+    }
     bool valid_wide() const {
         return wide() && k2==6 && H1==64 && H_exp==16 && chemical_mix==4 &&
                !tensor_norm && !invariant_compression && !refine && cutoff_order==2 &&
@@ -267,7 +272,7 @@ struct LoupFConfig {
         return (s1_kind == 1 || wide()) && s1_regime == 1 && k2 >= 4 && k2 <= 6 &&
                ((p_dim == 0 && sw_mode == SW_NONE) ||
                 (p_dim == 14 && (sw_mode == SW_PROD || sw_mode == SW_ARITH))) &&
-               !message_pass && !pair_context && !extra_gaunt && !private_width && !overlap_bank &&
+               (!message_pass || wide_transport()) && !pair_context && !extra_gaunt && !private_width && !overlap_bank &&
                !coll_on && !tail_k;
     }
     bool valid_refine() const { return refine==1 && !ordered && local_trial_shape(); }
@@ -290,13 +295,17 @@ struct LoupFConfig {
     __host__ __device__ int refine_offset(int sp) const { return off.total-8*(S-sp); }
     bool radial_bank() const { return message_pass>=6 && message_pass<=8; }
     int filters2() const { return radial_bank() ? 12 : 4; }
-    int message_stride() const { return radial_bank() ? (message_pass>=7 ? 12 : 0) : (message_pass ? 8 : 0); }
+    int message_stride() const {
+        if (message_pass==9) return cross_stride;
+        return radial_bank() ? (message_pass>=7 ? 12 : 0) : (message_pass ? 8 : 0);
+    }
     int message_size() const { return S*message_stride(); }
     // Messages precede the S1 factor matrices and directional gains.
     int message_offset() const {
         return off.total-message_size()-(chemical_mix ? mix_weights() : 0)-(ordered ? order_size() : 0);
     }
     bool valid_message_pass() const {
+        if (wide_transport()) return valid_wide();
         return message_pass >= 1 && message_pass <= 8 && (!radial_bank() || sw_mode==SW_ARITH) &&
                s1_kind == 1 && s1_regime == 1 &&
                p_dim == 14 && (sw_mode == SW_ARITH || sw_mode == SW_PROD) && !coll_on && !tail_k &&
@@ -322,6 +331,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (wide_transport()) return "LOUPFV28";
         if (tensor_rank) return "LOUPFV27";
         if (relay) return "LOUPFV26";
         if (s1_kind==4) return "LOUPFV25";
@@ -3564,6 +3574,14 @@ public:
                 Real* key=hP.data()+cfg.off.theta_tm+64+8*c;
                 for (int k=0;k<8;++k) key[k]=Real(((c+k)&1) ? 0.04 : -0.04);
             }
+        } else if (cfg.message_pass==9) {
+            // Keep the shared V24 and static-transport draws paired.
+            for (int i=0;i<cfg.S;++i) {
+                Rng64 local(seed ^ (0xd1b54a32d192ed03ULL*cfg.sp_z[i]));
+                Real* p=hP.data()+cfg.message_offset()+cfg.message_stride()*i;
+                for (int k=0;k<cfg.message_stride();++k) p[k]=Real(0.125*local.normal());
+                for (int k=0;k<3;++k) p[k*13+k]+=Real(0.25);
+            }
         } else if (cfg.message_pass==5) {
             for (int i=0;i<cfg.S;++i) {
                 Real* p=hP.data()+cfg.message_offset()+8*i;
@@ -3706,7 +3724,8 @@ public:
             }
         }
         if (cfg.tail_k > 0) reg_adam(cfg.off.W_tail, cfg.n_pairs * cfg.tail_k);
-        if (cfg.message_size()) reg_adam(cfg.message_offset(),cfg.message_size());
+        if (cfg.message_pass==9) reg_soap(cfg.message_offset(),cfg.S,16,13);
+        else if (cfg.message_size()) reg_adam(cfg.message_offset(),cfg.message_size());
         opt.finalize();
     }
 
@@ -3866,7 +3885,7 @@ public:
         }
 
         if (!need_forces) {
-            if (cfg.message_pass && cfg.message_pass!=5 && batch.E2)
+            if (cfg.message_pass && !cfg.tensor_transport() && batch.E2)
                 run_messages<Real,false,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_w,d_hG1,
                     nullptr,d_E,nullptr,nullptr,nullptr,nullptr,nullptr);
             return;
@@ -3905,7 +3924,7 @@ public:
                 cfg, batch.Et, true, batch.et_i, batch.et_j, batch.et_fr, batch.et_d,
                 batch.atom_sp, P_ptr, nullptr, nullptr, d_hatE_r, nullptr, d_F, d_W6, nullptr);
         }
-        if (cfg.message_pass==5)
+        if (cfg.tensor_transport())
             transport_packet<true,Real,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_hG1,d_hX,d_F,d_W6,nullptr);
         else if (cfg.message_pass && batch.E2)
             run_messages<Real,true,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_w,d_hG1,
@@ -4063,7 +4082,7 @@ public:
                 cfg, batch.Et, true, batch.et_i, batch.et_j, batch.et_fr, batch.et_d,
                 batch.atom_sp, d_P, d_u_at, d_U_fr, d_hatEd, nullptr, nullptr, nullptr, d_gP);
         }
-        if (cfg.message_pass==5)
+        if (cfg.tensor_transport())
             transport_packet<true,Dual<Real>,Real>(cfg,batch,d_P,d_u_at,d_U_fr,d_Xd,d_hG1d,
                                                    d_hXd,nullptr,nullptr,d_gP);
         else if (cfg.message_pass && batch.E2)
@@ -4137,7 +4156,8 @@ public:
               (ver == 24 && std::memcmp(magic, "LOUPFV24", 8) == 0) ||
               (ver == 25 && std::memcmp(magic, "LOUPFV25", 8) == 0) ||
               (ver == 26 && std::memcmp(magic, "LOUPFV26", 8) == 0) ||
-              (ver == 27 && std::memcmp(magic, "LOUPFV27", 8) == 0)))
+              (ver == 27 && std::memcmp(magic, "LOUPFV27", 8) == 0) ||
+              (ver == 28 && std::memcmp(magic, "LOUPFV28", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4148,6 +4168,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 28 && (!lc.wide_transport() || !lc.valid_wide()))
+            return close_fail("ckpt: invalid S1-D transport in " + path);
         if (ver == 27 && !lc.valid_tensor_rank())
             return close_fail("ckpt: invalid S1-D tensor rank in " + path);
         if (ver == 26 && !lc.valid_relay())
@@ -4249,7 +4271,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.tensor_rank ? 27u : cfg.relay ? 26u : cfg.s1_kind==4 ? 25u : cfg.s1_kind==3 ? 24u : cfg.free_pairs() ? 23u : cfg.chemical_mix==5 ? 22u : cfg.tensor_norm ? 21u :
+        uint32_t ver = cfg.wide_transport() ? 28u : cfg.tensor_rank ? 27u : cfg.relay ? 26u : cfg.s1_kind==4 ? 25u : cfg.s1_kind==3 ? 24u : cfg.free_pairs() ? 23u : cfg.chemical_mix==5 ? 22u : cfg.tensor_norm ? 21u :
                        cfg.asymmetric_mix() ? (cfg.message_pass ? 20u : 19u) :
                        cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
@@ -4380,7 +4402,7 @@ public:
         if (xfer_s2) {
             // A plain P14 trunk lifts exactly into the tensor model with
             // zero residual gains. Never reinterpret the V9 readout weights.
-            const bool lift = !sc.message_pass && cfg.message_pass==5;
+            const bool lift = !sc.message_pass && cfg.tensor_transport();
             if (sc.p_dim != cfg.p_dim || sc.sw_mode != cfg.sw_mode || sc.pair_context != cfg.pair_context ||
                 (!lift && sc.message_pass != cfg.message_pass) ||
                 !close_d(sc.rc2, cfg.rc2) || !close_d(sc.warp2, cfg.warp2))
@@ -4533,8 +4555,8 @@ public:
                 const int width=sc.message_stride();
                 if (width)
                     cpy_blk(cfg.message_offset()+width*sd,sc.message_offset()+width*ss,width);
-                else if (cfg.message_pass==5)
-                    std::fill_n(dst.data()+cfg.message_offset()+8*sd,8,Real(0));
+                else if (cfg.tensor_transport())
+                    std::fill_n(dst.data()+cfg.message_offset()+cfg.message_stride()*sd,cfg.message_stride(),Real(0));
                 cpy_blk(cfg.off.W_xs + sd*s_in*cfg.n0, sc.off.W_xs + ss*s_in*sc.n0, s_in*cfg.n0);
                 cpy_blk(cfg.off.b_xs + sd*cfg.n0, sc.off.b_xs + ss*sc.n0, cfg.n0);
                 cpy_blk(cfg.off.W_xv + sd*2*cfg.K1, sc.off.W_xv + ss*2*sc.K1, 2*cfg.K1);

@@ -4,7 +4,7 @@
 // Two channels use the P14 site's learned packets and the four pair filters.
 // Modes 1–4 read out an invariant energy. Mode 5 instead transports the
 // complete packet through l=2 and feeds the result to the reciprocal PES.
-__device__ __forceinline__ bool message_unit(int mode) { return mode==1 || mode==4 || mode==5; }
+__device__ __forceinline__ bool message_unit(int mode) { return mode==1 || mode==4 || mode==5 || mode==9; }
 
 // Compact messages are (scalar,vector) x 2, then scalar, quadrupole.
 // Packets are (3 scalars,2 vectors,quadrupole,2 pads).
@@ -254,6 +254,124 @@ __global__ void k_tensor_mix(int n, const int* sp, const R* p, const T* x, T* ta
                           Reverse ? h+16*i : nullptr,gp ? gp+off : nullptr);
 }
 
+// V28: a receiver uses the relative orientation of its environment and
+// the incoming field, not just a fixed species-dependent change of basis.
+// Like PaiNN (Schütt et al., https://arxiv.org/abs/2102.03150), only
+// invariants control the mixing of equal-parity irreps. Use P14 order in
+// shared memory. One warp per site; no persistent activations per edge.
+template<int N, class T>
+__device__ __forceinline__ T packet_dot(const T* a, const T* b) {
+    T dot(0);
+    #pragma unroll
+    for (int k=0;k<N;++k) dot+=a[k]*b[k];
+    return dot;
+}
+
+template<bool Reverse, class T, class R>
+__global__ void k_cross_packet(int n, const int* sp, const R* p, const T* input,
+                                T* tape, T* adj, R* gp) {
+    int i=(blockIdx.x*blockDim.x+threadIdx.x)/32, lane=threadIdx.x&31;
+    if (i>=n) return;
+    extern __shared__ double sh_cross[];
+    T* x=reinterpret_cast<T*>(sh_cross)+(threadIdx.x>>5)*112;
+    T *m=x+16, *z=m+16, *a=z+16, *h=a+16, *da=h+16, *dz=da+16;
+    int offset=sp[i]*LoupFConfig::cross_stride;
+    const R* w=p+offset;
+    T* raw=tape+14*i;
+    if (lane<14) {
+        x[lane]=input[16*i+lane];
+        m[packet_slot(lane)]=raw[lane];
+        if constexpr (Reverse) h[lane]=adj[16*i+lane];
+    }
+    __syncwarp();
+    T inv=num_rsqrt(T(16)+packet_dot<14>(m,m));
+    __syncwarp();
+    if (lane<14) m[lane]*=inv;
+    __syncwarp();
+
+    // Three scalar messages, three scalar products, the 2x2 cross
+    // Gram, Q:M, the incoming symmetric Gram and squared irrep norms.
+    // All vanish at zero field: isolated packets stay exactly unchanged.
+    if (lane<3) {
+        z[lane]=m[lane];
+        z[3+lane]=x[lane]*m[lane];
+        z[11+lane]=packet_dot<3>(m+(lane==2 ? 6 : 3),m+(lane ? 6 : 3));
+    }
+    if (lane<4) z[6+lane]=packet_dot<3>(x+3+3*(lane/2),m+3+3*(lane%2));
+    if (lane==4) z[10]=packet_dot<5>(x+9,m+9);
+    if (lane==5) z[14]=packet_dot<5>(m+9,m+9);
+    if (lane==6) z[15]=packet_dot<3>(m,m);
+    __syncwarp();
+    if (lane<13) {
+        T sum(0);
+        #pragma unroll
+        for (int k=0;k<16;++k) sum+=z[k]*w[13*k+lane];
+        a[lane]=num_tanh(sum);
+    }
+    __syncwarp();
+    if constexpr (!Reverse) {
+        T y(0);
+        if (lane<3) y=x[lane]+a[lane];
+        else if (lane<9) {
+            int k=3+(lane-3)%3, r=lane<6 ? 3 : 7;
+            y=x[lane]+a[r]*x[k]+a[r+1]*x[k+3]+a[r+2]*m[k]+a[r+3]*m[k+3];
+        } else if (lane<14) y=x[lane]+a[11]*x[lane]+a[12]*m[lane];
+        if (lane<16) tape[16*n+16*i+lane]=y;
+    } else {
+        if (lane<13) {
+            T bar;
+            if (lane<3) bar=h[lane];
+            else if (lane<11) {
+                int col=(lane-3)%4;
+                bar=packet_dot<3>(h+(lane<7 ? 3 : 6),(col<2 ? x : m)+3+3*(col%2));
+            } else bar=packet_dot<5>(h+9,(lane==11 ? x : m)+9);
+            da[lane]=bar*(T(1)-a[lane]*a[lane]);
+        }
+        __syncwarp();
+        if (lane<16) {
+            T bar(0);
+            #pragma unroll
+            for (int k=0;k<13;++k) bar+=da[k]*w[13*lane+k];
+            dz[lane]=bar;
+        }
+        if constexpr (!std::is_same_v<T,R>) {
+            for (int k=lane;k<LoupFConfig::cross_stride;k+=32)
+                atomic_add_pgrad(gp+offset+k,z[k/13]*da[k%13]);
+        }
+        __syncwarp();
+        // Keep the original h in shared memory until all cross terms
+        // have been pulled back. Only then add the sender contribution.
+        if (lane<14) {
+            T dx=h[lane], dm;
+            if (lane<3) {
+                dx+=dz[3+lane]*m[lane];
+                dm=dz[lane]+dz[3+lane]*x[lane]+R(2)*dz[15]*m[lane];
+            } else if (lane<9) {
+                int b=(lane-3)/3, k=3+(lane-3)%3;
+                dx+=a[3+b]*h[k]+a[7+b]*h[k+3]+dz[6+2*b]*m[k]+dz[7+2*b]*m[k+3];
+                dm=a[5+b]*h[k]+a[9+b]*h[k+3]+dz[6+b]*x[k]+dz[8+b]*x[k+3]
+                   +R(2)*dz[11+2*b]*m[lane]+dz[12]*m[k+3*(1-b)];
+            } else {
+                dx+=a[11]*h[lane]+dz[10]*m[lane];
+                dm=a[12]*h[lane]+dz[10]*x[lane]+R(2)*dz[14]*m[lane];
+            }
+            adj[16*i+lane]=dx;
+            z[lane]=dm;
+        }
+        __syncwarp();
+        if (lane<14) {
+            int j=packet_slot(lane);
+            raw[lane]=inv*(z[j]-m[j]*packet_dot<14>(m,z));
+        }
+    }
+}
+
+template<bool Reverse, class T, class R>
+void cross_packet(cudaStream_t st, int n, const int* sp, const R* p, const T* x,
+                  T* tape, T* h, R* gp) {
+    k_cross_packet<Reverse,T,R><<<(n+3)/4,128,4*112*sizeof(T),st>>>(n,sp,p,x,tape,h,gp);
+}
+
 // The training batches carry COO edges. Regenerate the four radial filters
 // on reverse rather than retaining O(E) intermediates or their tangents.
 template<class T, bool Reverse, class R, bool Tensor=false>
@@ -304,7 +422,7 @@ __global__ void k_message_edges(LoupFConfig cfg, int n, const int* left, const i
 template<bool Reverse, class T, class R>
 T* transport_packet(const LoupFConfig& c, const DevBatch<R>& b, const R* p, const R* tangent,
         const R* strain, T* x, T* tape, T* hx, R* force, R* virial, R* gp) {
-    if (c.message_pass!=5 || !b.E2) return x;
+    if (!c.tensor_transport() || !b.E2) return x;
     auto edges=[&]() {
         k_message_edges<T,Reverse,R,true><<<(b.E2+127)/128,128>>>(c,b.E2,b.e2_i,b.e2_j,b.e2_fr,
             b.e2_d,b.atom_sp,p,tangent,strain,x,tape,hx,force,virial,gp);
@@ -313,8 +431,12 @@ T* transport_packet(const LoupFConfig& c, const DevBatch<R>& b, const R* p, cons
         LFG1_CUDA_CHECK(cudaMemsetAsync(tape,0,size_t(b.N)*14*sizeof(T)));
         edges();
     }
-    k_tensor_mix<Reverse,T,R><<<(b.N+127)/128,128>>>(b.N,b.atom_sp,p+c.message_offset(),
-        x,tape,hx,gp ? gp+c.message_offset() : nullptr);
+    if (c.message_pass==9)
+        cross_packet<Reverse,T,R>(nullptr,b.N,b.atom_sp,p+c.message_offset(),x,tape,hx,
+                                  gp ? gp+c.message_offset() : nullptr);
+    else
+        k_tensor_mix<Reverse,T,R><<<(b.N+127)/128,128>>>(b.N,b.atom_sp,p+c.message_offset(),
+            x,tape,hx,gp ? gp+c.message_offset() : nullptr);
     if constexpr (Reverse) edges();
     return tape+16*b.N;
 }

@@ -125,7 +125,16 @@ function of the directed sender and chemical radial value; normalize by
 a smooth shell mean including the central self weight. Unlike a discrete
 top-k selection, both the numerator and normalization remain smooth at
 the cutoff. Modes `7` and `8` also accept ordered filters. Mode `8` and
-combined ordered banks use LOUPFV13. Other message modes use LOUPFV9.
+combined ordered banks use LOUPFV13. Plain S1-B modes 1–7 use LOUPFV9.
+S1-D accepts `--message-pass 5` (fixed element-specific transport)
+or `9` (environment-conditioned transport) with switched P14 and no
+Relay or pooled tensor rank. These save LOUPFV28. Mode 9 uses the same
+bounded incoming scalar/vector/quadrupole field as mode 5, but learns
+a 16×13 matrix per receiver element. Local/incoming dot products and
+incoming norms condition scalar shifts and mixing of like irreps before
+the reciprocal energy. A zero incoming field leaves the packet unchanged.
+Use the same S1-D configuration with mode 0 for the no-transport control.
+A mode-0 trunk lifts into either transport model with zero initial update.
 All message modes are incompatible with private experts, the
 overlap bank, extra Gaunt features, pair context, collective or tail terms.
 See [equations and controls](../../docs/loup_f/ARCHITECTURE.md#second-message-pass-p14-v9).

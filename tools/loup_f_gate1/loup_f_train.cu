@@ -1091,6 +1091,9 @@ static int run_all_gradchecks() {
         {"S1-E compact P14",          4, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4},
         {"S1-D wide local",           3, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 4},
         {"S1-D wide P14",             3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4},
+        {"S1-D static transport",     3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 5, 0, 1, false, false, 4},
+        {"S1-D cross Gram",           3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 1, false, false, 4},
+        {"S1-D cross Gram product",   3, 1, 14, SW_PROD,  0, 0, 0, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4},
         {"S1-D scalar Relay",         3, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 1},
         {"S1-D polar Relay",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 2},
         {"S1-D pooled local",         3, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 4, 2, false, 0, 0, 0, 0, 4},
@@ -1239,7 +1242,7 @@ static void print_usage(FILE* out) {
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
         "  --refine 0|1                     Refine four local vector/tensor channels before scalar compression.\n"
         "  --chemical-mix 0..6              1: rank-two S1. 2: also P14 element shapes. 3: rank-eight S1. 4: asymmetric. 5: directed main effects. 6: free directed filters (2-6 require C2).\n"
-        "                                  Message passing requires 4, --ordered 1|2 and --message-pass 7|8 for nonzero chemical mixing.\n"
+        "                                  With mixing 4, S1-B supports ordered messages 7|8; S1-D supports 5|9.\n"
         "  --cutoff-order 2|4               Smoothness of learned radial envelopes (4 requires --chemical-mix 1).\n"
         "  --invariant-compression C        0 (off) to 1: smooth square-root tails after standardization (requires chemical mixing).\n"
         "  --tensor-norm C                  0 (off) to 16: smooth channel RMS before Gram and packet (--chemical-mix 4, no message pass).\n"
@@ -1247,8 +1250,9 @@ static void print_usage(FILE* out) {
         "  --tensor-rank 0|4|8              S1-D only: rank of local cross-radial tensor products instead of Relay.\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
-        "  --message-pass 0..8              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
-        "                                   radial bank, +coordination, +attention (6-8 replace B2; sw-mode 2).\n"
+        "  --message-pass 0..9              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
+        "                                   radial bank, +coordination, +attention (6-8 replace B2; sw-mode 2),\n"
+        "                                   9 cross-Gram transport. S1-D: 0, 5 or 9; transport excludes Relay and pooled rank.\n"
         "  --epoch-samples N                TRAIN draws per epoch (default all, no replay unless requested).\n"
         "  --balance-low NAME=N             Include all NAME, replay N distinct frames with >=half |F| <0.5 eV/A.\n"
         "  --protect-tail NAME=N            With --balance-low, include the last N frames of another TRAIN head.\n"
@@ -1504,7 +1508,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
 
     if (c.s1_kind < 0 || c.s1_kind > 4) return fail("--s1-kind must be in {0,1,2,3,4}");
     if (c.wide() && !c.valid_wide())
-        return fail("S1-D/E requires Reg1, --k2 6 --chemical-mix 4 --H1 64 --H-exp 16 and shared local or switched P14");
+        return fail("S1-D/E requires Reg1, --k2 6 --chemical-mix 4 --H1 64 --H-exp 16 and shared local or switched P14; --message-pass 5/9 requires S1-D P14 without Relay or tensor rank");
     if (c.s1_regime < 0 || c.s1_regime > 2) return fail("--s1-regime must be in {0,1,2}");
     if (c.p_dim != 0 && c.p_dim != 8 && c.p_dim != 14 && c.p_dim != 16) return fail("--p-dim must be in {0,8,14,16}");
     if (c.sw_mode < 0 || c.sw_mode > 2) return fail("--sw-mode must be in {0=none,1=prod,2=arith}");
@@ -1533,11 +1537,11 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.pair_context && !c.valid_pair_context())
         return fail("--pair-context must be 0..3 (nonzero requires P14, shared W1 and no extra Gaunt features)");
     if (c.message_pass && !c.valid_message_pass())
-        return fail("--message-pass must be 0..8 (nonzero requires shared S1-B Reg1 P14, switch (2 for 6-8), no pair context, extra inputs, collective or tail)");
+        return fail("--message-pass requires shared Reg1 P14: S1-B modes 1..8 (switch 2 for 6-8) or S1-D 5/9 without Relay or tensor rank");
     if (c.cutoff_order != 2 && !(c.cutoff_order == 4 && c.chemical_mix == 1))
         return fail("--cutoff-order must be 2, or 4 with --chemical-mix 1");
     if (c.chemical_mix && !c.valid_mix())
-        return fail("--chemical-mix must be 0..6 (shared S1-B Reg1 k2>=4, local or switched P14; 2 requires C2 switched P14; 3-6 require C2; 4-6 exclude invariant compression; only 4 with --ordered 1|2 supports --message-pass 7|8)");
+        return fail("--chemical-mix must be 0..6 (shared Reg1 k2>=4; 2 requires C2 switched P14; 3-6 require C2; with 4: S1-B ordered messages 7/8 or S1-D 5/9)");
     if (c.invariant_compression && !c.valid_compression())
         return fail("--invariant-compression must be in [0,1] and requires --chemical-mix for nonzero values");
     if (c.tensor_rank && !c.valid_tensor_rank())
@@ -1547,7 +1551,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.tensor_norm && !c.valid_tensor_norm())
         return fail("--tensor-norm must be in [0,16] and requires --chemical-mix 4 without message passing");
     if (c.ordered && !c.valid_ordered())
-        return fail("--ordered must be 0, 1 or 2 (nonzero requires shared S1-B Reg1 k2>=4, local or switched P14, optionally message-pass 7/8)");
+        return fail("--ordered requires 0, 1 or 2 (shared Reg1 k2>=4, local or switched P14; optional S1-B messages 7/8 or S1-D 5/9)");
     if (c.refine && !c.valid_refine())
         return fail("--refine must be 0 or 1 (1 requires shared S1-B Reg1 k2>=4, local or switched P14, no other branches)");
     if (c.radial_bank() && opt.check_gate0a)

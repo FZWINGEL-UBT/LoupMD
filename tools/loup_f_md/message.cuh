@@ -53,7 +53,8 @@ __global__ void message_gather(int n, int mode, Geometry geo, const int* row, co
     if constexpr (!Reverse) {
         if constexpr (Tensor) {
             if (!lane) {
-                tensor_mix<false,float>(p+8*sp[i],x+16*i,accum,tape+16*n+16*i,nullptr,nullptr);
+                if (mode==5)
+                    tensor_mix<false,float>(p+8*sp[i],x+16*i,accum,tape+16*n+16*i,nullptr,nullptr);
                 #pragma unroll
                 for (int a=0;a<M;++a) tape[M*i+a]=accum[a];
             }

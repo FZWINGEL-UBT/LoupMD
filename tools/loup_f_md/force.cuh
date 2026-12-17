@@ -448,8 +448,11 @@ struct Potential {
                     x.p,w.p,grad.p,e2.p,b.p,wbar.p,f2.p,W.p);
             };
             float* packet=x.p;
-            if (c.message_pass==5) {
+            if (c.tensor_transport()) {
                 gather(std::false_type{},std::true_type{});
+                if (c.message_pass==9)
+                    cross_packet<false,float,float>(st,N,species.p,params.p+c.message_offset(),
+                                                    x.p,grad.p,nullptr,nullptr);
                 packet=grad.p+16*N; // preserve float4 alignment for odd N
             }
             auto stage2 = [&](auto mode) {
@@ -461,9 +464,13 @@ struct Potential {
             };
             if (c.sw_mode==SW_ARITH) stage2(std::integral_constant<int,loup_f::B2P_SW_ARITH>{});
             else stage2(std::integral_constant<int,loup_f::B2P_SW_PROD>{});
-            if (c.message_pass==5) {
-                k_tensor_mix<true,float,float><<<blocks,128,0,st>>>(N,species.p,params.p+c.message_offset(),
-                                                                   x.p,grad.p,b.p,nullptr);
+            if (c.tensor_transport()) {
+                if (c.message_pass==9)
+                    cross_packet<true,float,float>(st,N,species.p,params.p+c.message_offset(),
+                                                   x.p,grad.p,b.p,nullptr);
+                else
+                    k_tensor_mix<true,float,float><<<blocks,128,0,st>>>(N,species.p,params.p+c.message_offset(),
+                                                                       x.p,grad.p,b.p,nullptr);
                 gather(std::true_type{},std::true_type{});
             } else if (c.message_pass) {
                 gather(std::false_type{},std::false_type{});

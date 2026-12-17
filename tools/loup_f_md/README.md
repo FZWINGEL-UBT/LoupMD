@@ -33,6 +33,11 @@ directed layout as V19. Neither adds a neighbor pass.
 LOUPFV24 (S1-D) and LOUPFV25 (S1-E) both use six vector channels.
 They have distinct radial shapes, Gram matrices and parameter layouts.
 Each uses the same skin, packing and conservation protocol as V19.
+LOUPFV28 selects [S1-D packet transport](../../docs/loup_f/ARCHITECTURE.md#conditional-packet-transport-v28-experimental)
+before reciprocal P14. Mode 5 uses the static mixer; mode 9 mixes
+according to local and incoming vector and tensor overlap. Both reuse
+the second neighbor list but add forward and reverse edge work. Neither
+is a drop-in replacement for the V24 timing or stability baseline.
 Neighbor builds keep atom-index order within a bin. This fixes the
 order of FP32 moment sums for graph and eager runs; FP64 global
 energy and virial atomics still need roundoff tolerance.

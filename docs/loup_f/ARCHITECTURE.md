@@ -144,6 +144,40 @@ the ordered chemical coefficients before MD. No extra inference passes.
 The larger representation changes parameter shapes: train a fresh model,
 do not reinterpret a V19 checkpoint.
 
+### Conditional packet transport (V28, experimental)
+
+Is fixed mixing the bottleneck in the second interaction? Compare the
+same S1-D, switched P14, ordered filters and heads, with
+`--message-pass 0` (V24), `5` (static transport) or `9` (adaptive
+transport). Modes 5 and 9 add a forward and a reverse edge traversal
+on the existing second list, not a second list build. They exclude
+Relay and pooled rank. The shared MD/training implementation is in
+[message.cuh](../../tools/loup_f_gate1/message.cuh).
+
+Normalize the transported scalar, polar and traceless tensor packet
+as $m=M/\sqrt{16+M\cdot M}$. Mode 9 computes 16 invariants: three
+incoming scalars, their three products with the corresponding local
+scalars, the four local–incoming vector dots, one tensor overlap, three
+entries of the symmetric incoming vector Gram, and squared norms of
+incoming tensor and scalar blocks. For receiver element $Z$, apply
+$\tanh(zW_Z)$ with a learned $16\times13$ matrix and no bias. Use
+three outputs as scalar increments, eight to mix the two local and
+two incoming polar vectors into two residuals, and two for a tensor
+residual. The unchanged reciprocal energy then consumes the updated
+packet. This extends the invariant-controlled equivariant update in
+[Schütt et al., PaiNN](https://arxiv.org/abs/2102.03150) to the P14
+basis. The coefficients are bounded; that is not a bound on energy
+curvature or a stability guarantee.
+
+Transport vanishes with the incoming field. A V24 trunk lift starts
+with exactly zero transport weights; fresh mode-9 fits initialize them
+independently of the V24 weights. The reverse includes both the gain
+derivatives and the derivative of the common normalization. Primal
+and mixed parameter gradients use the same pullback. The screen
+requires a resolved gain on a primary error mask without material
+regression elsewhere; an extra edge pass must also earn its cost in
+a whole-step comparison. Do not select by training loss.
+
 ### Cross-radial tensor products (V27, experimental)
 
 `--s1-kind 3 --chemical-mix 4 --tensor-rank 4` or `8` (no Relay).
