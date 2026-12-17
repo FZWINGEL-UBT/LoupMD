@@ -109,7 +109,15 @@ scalar/vector channel before site readout. Mode `5` instead updates the
 three scalars, two vectors and quadrupole **before** the reciprocal energy
 calculation. This is a second interaction, not a wider readout. The
 default `0` keeps the original model and checkpoint bytes.
-The new modes use LOUPFV9 and are incompatible with private experts, the
+Modes `6`–`8` replace the pair term by four independent scalar, vector
+and tensor moment channels (`--sw-mode 2`). Mode `7` adds coordination
+conditioning. Mode `8` also weights incoming neighbors by a learned
+function of the directed sender and chemical radial value; normalize by
+a smooth shell mean including the central self weight. Unlike a discrete
+top-k selection, both the numerator and normalization remain smooth at
+the cutoff. Modes `7` and `8` also accept ordered filters. Mode `8` and
+combined ordered banks use LOUPFV13. Other message modes use LOUPFV9.
+All message modes are incompatible with private experts, the
 overlap bank, extra Gaunt features, pair context, collective or tail terms.
 See [equations and controls](../../docs/loup_f/ARCHITECTURE.md#second-message-pass-p14-v9).
 Do not specify the flag with `--load-ckpt`; transfer of stage two requires
@@ -120,7 +128,7 @@ branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
 `--ordered 1` (LOUPFV11) applies distinct trainable center and sender
 factors to each of the 20 mixed Stage 1 radial channels. It has the same
-layout restrictions as `--refine 1` below; use one experiment at a time.
+layout restrictions as `--refine 1` below except for the joint banks above.
 Initializing from the unmodified trunk preserves its predictions by
 zeroing just the inherited sender factors. Frozen trunks include both
 factors. Compiled MD stores only the active ordered pair weights.

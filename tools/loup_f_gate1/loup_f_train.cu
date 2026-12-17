@@ -560,6 +560,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     if (c.radial_bank()) {
         for (int k=0;k<c.filters2();++k) compare("filter",o.W_basis2+k*G1_NB,G1_NB);
         compare("pair-gates",o.G_pair2,c.n_pairs*c.filters2());
+        if (c.message_pass==8) compare("attention",o.theta_tm+64,32);
     }
     if (c.message_size()) compare("message",c.message_offset(),c.message_size());
     std::printf(" %s\n", ok ? "PASS" : "FAIL");
@@ -877,7 +878,8 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
             groups.push_back({"W_sw", O.W_sw, C.S * C.H1});
             groups.push_back({"b_sw", O.b_sw, C.S});
         }
-        groups.push_back({"theta_tm", O.theta_tm, C.n_tm});
+        groups.push_back({"theta_tm", O.theta_tm, C.message_pass==8 ? 64 : C.n_tm});
+        if (C.message_pass==8) groups.push_back({"attention", O.theta_tm+64,32});
         if (C.message_size()) groups.push_back({"message",C.message_offset(),C.message_size()});
         if (C.pair_context & loup_f::B2P_AXIAL)
             groups.push_back({"axial", O.theta_tm+loup_f::B2P_BASE_PARAMS, 2});
@@ -980,6 +982,9 @@ static int run_all_gradchecks() {
         {"S1-B tensor transport",     1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 5},
         {"S1-B radial bank",          1, 1, 14, SW_ARITH, 0, 0, 0, 2, 0, 0, 0, 16, 0, 6},
         {"S1-B radial chemistry",     1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 7},
+        {"S1-B ordered radial",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 7, 0, 1},
+        {"S1-B axial attention",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 8},
+        {"S1-B DFT attention",        1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 8, 0, 2},
         {"S1-C RegB-Fact P16 prod+c", 2, 2, 16, SW_PROD,  1, 6, 0, 1},
         {"S1-A RegB-Fact P14 arith",  0, 2, 14, SW_ARITH, 1, 0, 0, 1},
         {"S1-B RegA S1-only+tail",    1, 0,  0, SW_NONE,  0, 6, 1, 1},
@@ -1073,8 +1078,8 @@ static void print_usage(FILE* out) {
         "  --refine 0|1                     Refine four local vector/tensor channels before scalar compression.\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
-        "  --message-pass 0..7              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
-        "                                   radial bank, radial bank + coordination (6/7 replace B2; sw-mode 2).\n"
+        "  --message-pass 0..8              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
+        "                                   radial bank, +coordination, +attention (6-8 replace B2; sw-mode 2).\n"
         "  --epoch-samples N                TRAIN draws per epoch (default all, no replay unless requested).\n"
         "  --balance-low NAME=N             Include all NAME, replay N distinct frames with >=half |F| <0.5 eV/A.\n"
         "  --protect-tail NAME=N            With --balance-low, include the last N frames of another TRAIN head.\n"
@@ -1308,9 +1313,9 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.pair_context && !c.valid_pair_context())
         return fail("--pair-context must be 0..3 (nonzero requires P14, shared W1 and no extra Gaunt features)");
     if (c.message_pass && !c.valid_message_pass())
-        return fail("--message-pass must be 0..7 (nonzero requires shared S1-B Reg1 P14, switch (2 for 6/7), no pair context, extra inputs, collective or tail)");
+        return fail("--message-pass must be 0..8 (nonzero requires shared S1-B Reg1 P14, switch (2 for 6-8), no pair context, extra inputs, collective or tail)");
     if (c.ordered && !c.valid_ordered())
-        return fail("--ordered must be 0, 1 or 2 (nonzero requires shared S1-B Reg1 k2>=4, local or switched P14, no other branches)");
+        return fail("--ordered must be 0, 1 or 2 (nonzero requires shared S1-B Reg1 k2>=4, local or switched P14, optionally message-pass 7/8)");
     if (c.refine && !c.valid_refine())
         return fail("--refine must be 0 or 1 (1 requires shared S1-B Reg1 k2>=4, local or switched P14, no other branches)");
     if (c.radial_bank() && opt.check_gate0a)
@@ -2662,6 +2667,7 @@ int main(int argc, char** argv) {
                 upd_ok = upd_ok && blk_diff(model.cfg.refine_offset(0),8*model.cfg.S)>0.0;
             if (model.cfg.ordered)
                 upd_ok = upd_ok && blk_diff(model.cfg.order_offset(0),model.cfg.order_size())>0.0;
+            if (model.cfg.message_pass==8) upd_ok &= blk_diff(model.cfg.off.theta_tm+64,32)>0;
             if (model.cfg.radial_bank()) {
                 for (int k=0;k<model.cfg.filters2();++k)
                     upd_ok = upd_ok && blk_diff(model.cfg.off.W_basis2+k*G1_NB,G1_NB)>0.0;

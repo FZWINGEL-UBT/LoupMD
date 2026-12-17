@@ -171,7 +171,10 @@ struct LoupFConfig {
                !coll_on && !tail_k;
     }
     bool valid_refine() const { return refine==1 && !ordered && local_trial_shape(); }
-    bool valid_ordered() const { return (ordered==1 || ordered==2) && !refine && local_trial_shape(); }
+    bool valid_ordered() const {
+        return (ordered==1 || ordered==2) && !refine &&
+               (local_trial_shape() || (message_pass>=7 && k2>=4 && k2<=6 && valid_message_pass()));
+    }
     // One receiver and either one shared sender (V11) or one sender
     // per named DFT surface (V12). MD compiles only the selected surface.
     __host__ __device__ int senders() const { return ordered==2 ? n_heads : 1; }
@@ -185,13 +188,13 @@ struct LoupFConfig {
         return T(1)+p[order_offset(i)+r]*p[sender_offset(j,head)+r];
     }
     __host__ __device__ int refine_offset(int sp) const { return off.total-8*(S-sp); }
-    bool radial_bank() const { return message_pass==6 || message_pass==7; }
+    bool radial_bank() const { return message_pass>=6 && message_pass<=8; }
     int filters2() const { return radial_bank() ? 12 : 4; }
-    int message_stride() const { return radial_bank() ? (message_pass==7 ? 12 : 0) : (message_pass ? 8 : 0); }
+    int message_stride() const { return radial_bank() ? (message_pass>=7 ? 12 : 0) : (message_pass ? 8 : 0); }
     int message_size() const { return S*message_stride(); }
-    int message_offset() const { return off.total-message_size(); }
+    int message_offset() const { return off.total-message_size()-(ordered ? order_size() : 0); }
     bool valid_message_pass() const {
-        return message_pass >= 1 && message_pass <= 7 && (!radial_bank() || sw_mode==SW_ARITH) &&
+        return message_pass >= 1 && message_pass <= 8 && (!radial_bank() || sw_mode==SW_ARITH) &&
                s1_kind == 1 && s1_regime == 1 &&
                p_dim == 14 && (sw_mode == SW_ARITH || sw_mode == SW_PROD) && !coll_on && !tail_k &&
                !private_width && !overlap_bank && !extra_gaunt && !pair_context;
@@ -214,7 +217,9 @@ struct LoupFConfig {
         if (h < shared) return k*shared + h;
         return (shared + sp*private_width)*D_in1 + k*private_width + (h-shared);
     }
+    bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (joint_bank()) return "LOUPFV13";
         return ordered==2 ? "LOUPFV12" : ordered ? "LOUPFV11" : refine ? "LOUPFV10" : message_pass ? "LOUPFV9" : pair_context ? "LOUPFV8" :
                extra_gaunt ? "LOUPFV7" : overlap_bank ? "LOUPFV6" : private_width ? "LOUPFV5" :
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
@@ -254,7 +259,7 @@ struct LoupFConfig {
         else if (p_dim == 8)  { n0 = 2; has_q = 0; n_tm = 20; }
         else if (p_dim == 14) {
             n0 = 3; has_q = 1;
-            n_tm = radial_bank() ? 4*16 : loup_f::B2P_BASE_PARAMS + ((pair_context & loup_f::B2P_AXIAL) ? 2 : 0);
+            n_tm = radial_bank() ? (message_pass==8 ? 96 : 64) : loup_f::B2P_BASE_PARAMS + ((pair_context & loup_f::B2P_AXIAL) ? 2 : 0);
         }
         else if (p_dim == 16) { n0 = 5; has_q = 1; n_tm = 62; }
         else { std::fprintf(stderr, "LoupFConfig: invalid p_dim=%d\n", p_dim); std::exit(1); }
@@ -3051,7 +3056,7 @@ public:
                 fill(cfg.off.theta_tm, loup_f::B2P_BASE_PARAMS, 0.12);
                 hP[cfg.off.theta_tm+loup_f::B2P_BASE_PARAMS] = Real(0.12);
                 hP[cfg.off.theta_tm+loup_f::B2P_BASE_PARAMS+1] = Real(-0.12);
-            } else fill(cfg.off.theta_tm, cfg.n_tm, 0.12);
+            } else fill(cfg.off.theta_tm, cfg.message_pass==8 ? 64 : cfg.n_tm, 0.12);
             if (cfg.s1_regime == 0) fill(cfg.off.W_rad2, cfg.n_pairs * 4 * G1_NB, 0.25);
             else {
                 fill(cfg.off.W_basis2, cfg.filters2() * G1_NB, 0.30);
@@ -3078,6 +3083,12 @@ public:
                 p[15]=Real(c%2 ? -0.3 : 0.3);
             }
             if (cfg.message_size()) fill(cfg.message_offset(),cfg.message_size(),0.02);
+            // Same random stream as mode 7. Small nonzero keys exercise both
+            // normalization paths in the initial analytical gradient check.
+            if (cfg.message_pass==8) for (int c=0;c<4;++c) {
+                Real* key=hP.data()+cfg.off.theta_tm+64+8*c;
+                for (int k=0;k<8;++k) key[k]=Real(((c+k)&1) ? 0.04 : -0.04);
+            }
         } else if (cfg.message_pass==5) {
             for (int i=0;i<cfg.S;++i) {
                 Real* p=hP.data()+cfg.message_offset()+8*i;
@@ -3536,7 +3547,8 @@ public:
               (ver == 9 && std::memcmp(magic, "LOUPFV9", 8) == 0) ||
               (ver == 10 && std::memcmp(magic, "LOUPFV10", 8) == 0) ||
               (ver == 11 && std::memcmp(magic, "LOUPFV11", 8) == 0) ||
-              (ver == 12 && std::memcmp(magic, "LOUPFV12", 8) == 0)))
+              (ver == 12 && std::memcmp(magic, "LOUPFV12", 8) == 0) ||
+              (ver == 13 && std::memcmp(magic, "LOUPFV13", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3545,7 +3557,9 @@ public:
         LoupFConfig lc{};
         if (std::fread(&lc, csz, 1, fp) != 1)
             return close_fail("ckpt: truncated config in " + path);
-        if (ver >= 11 && !lc.valid_ordered())
+        if (ver == 13 && (!lc.valid_message_pass() || lc.refine || (lc.ordered && !lc.valid_ordered())))
+            return close_fail("ckpt: invalid joint radial bank in " + path);
+        if ((ver == 11 || ver == 12) && !lc.valid_ordered())
             return close_fail("ckpt: invalid ordered chemical factors in " + path);
         if (ver == 10 && !lc.valid_refine())
             return close_fail("ckpt: invalid local refinement in " + path);
@@ -3625,7 +3639,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
+        uint32_t ver = cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)

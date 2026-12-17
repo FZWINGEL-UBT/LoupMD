@@ -29,16 +29,33 @@ __device__ __forceinline__ T bank_dot(const typename ScalarOf<T>::type* p,const 
     return z;
 }
 
+// Motivated by adaptive edge aggregation in DPA4 (arXiv:2606.02419).
+// Here each bank competes over neighbors via a smooth shell mean, not
+// softmax. This keeps both geometry passes fused. f0 carries pair chemistry.
+template<class T>
+__device__ __forceinline__ T bank_attention(const typename ScalarOf<T>::type* key,
+                                            const T* a,T f0,T& slope) {
+    T s=bank_dot(key,a)+key[7]*f0;
+    T inv=num_rsqrt(T(1)+s*s);
+    slope=inv*inv*inv;
+    return T(1)+s*inv;
+}
+
 // y=(1,u,Y2(u)). Each channel carries a scalar, a polar vector and a
 // traceless tensor. Never contract different ranks into one edge scalar
 // before pooling over the neighbors.
-template<class T>
+template<bool Attention,class T>
 __device__ __forceinline__ void bank_add(const T* x,const T* y,const T* f,
-        const typename ScalarOf<T>::type* theta,T* m) {
+        const typename ScalarOf<T>::type* theta,T shell,T* m) {
     T a[7]; bank_project(x,y,a);
     #pragma unroll
     for (int c=0;c<4;++c) {
         T z=bank_dot(theta+16*c,a);
+        if constexpr (Attention) {
+            T slope,g=bank_attention(theta+64+8*c,a,f[3*c],slope);
+            z*=g;
+            m[38+c]+=shell*g;
+        }
         #pragma unroll
         for (int k=0;k<9;++k) m[9*c+k]+=z*f[3*c+(k==0?0:k<4?1:2)]*y[k];
     }
@@ -46,13 +63,17 @@ __device__ __forceinline__ void bank_add(const T* x,const T* y,const T* f,
 
 // Reverse one directed convolution. h is the adjoint of the receiver's
 // aggregated moments. The returned hy includes both uses of the same axis.
-template<bool Sender,class T,class R>
+template<bool Sender,bool Attention,class T,class R>
 __device__ __forceinline__ void bank_pull(const T* x,const T* y,const T* f,const R* theta,
-        const T* h,T* hx,T* hf,T* hy,R* gt) {
+        const T* h,T shell,T* hx,T* hf,T* hy,T& hs,R* gt) {
     T a[7],ha[7]={}; bank_project(x,y,a);
     #pragma unroll
     for (int c=0;c<4;++c) {
-        T z=bank_dot(theta+16*c,a),hz(0);
+        T value=bank_dot(theta+16*c,a),z=value,hz(0),gate(1),slope(0);
+        if constexpr (Attention) {
+            gate=bank_attention(theta+64+8*c,a,f[3*c],slope);
+            z*=gate;
+        }
         T dots[3]={};
         #pragma unroll
         for (int k=0;k<9;++k) {
@@ -65,6 +86,22 @@ __device__ __forceinline__ void bank_pull(const T* x,const T* y,const T* f,const
         for (int l=0;l<3;++l) {
             hf[3*c+l]=z*dots[l];
             hz+=f[3*c+l]*dots[l];
+        }
+        if constexpr (Attention) {
+            const R* key=theta+64+8*c;
+            T score=(hz*value+h[38+c]*shell)*slope;
+            hs+=h[38+c]*gate;
+            hf[3*c]+=score*key[7];
+            hz*=gate;
+            #pragma unroll
+            for (int k=1;k<7;++k) ha[k]+=key[k]*score;
+            if constexpr (!std::is_same_v<T,R>) {
+                R row[8];
+                #pragma unroll
+                for (int k=0;k<7;++k) row[k]=(score*a[k]).d;
+                row[7]=(score*f[3*c]).d;
+                add_shared_gradient(__activemask()==0xffffffffu,gt+64+8*c,row);
+            }
         }
         #pragma unroll
         for (int k=1;k<7;++k) ha[k]+=theta[16*c+k]*hz;
@@ -107,10 +144,10 @@ __device__ __forceinline__ T bank_shell(T r2,R inv_rc2,T& derivative) {
 // Four independent nonlinear site channels. The angular self-contractions
 // include cross-neighbor products; the local P14 packet also enters as a
 // receiver. Overwrite each primal moment only after its last use.
-template<bool Reverse,bool Chem,class T,class R>
+template<bool Reverse,bool Chem,bool Attention,class T,class R>
 __device__ __forceinline__ T bank_site(const R* theta,const R* cond,const T* x,T w,T* m,
                                         T he,T* hx,T* hw,R* gt,R* gc) {
-    T e(0),d(0),p(0),id(0),ip(0),hd(0),hp(0);
+    T e(0),d(0),p(0),id(0),ip(0),hd(0),hp(0),hcount(0);
     if constexpr (Chem) {
         id=T(1)/(T(4)+m[36]); ip=T(1)/(T(1)+m[36]);
         d=m[36]*id; p=m[37]*ip;
@@ -119,6 +156,14 @@ __device__ __forceinline__ T bank_site(const R* theta,const R* cond,const T* x,T
     for (int c=0;c<4;++c) {
         const R* a=theta+16*c;
         T* b=m+9*c;
+        // Identity when scores vanish, finite in vacuum and across the cutoff.
+        T scale(1),inv_sum(0);
+        if constexpr (Attention) {
+            inv_sum=T(1)/(T(1)+m[38+c]);
+            scale=(T(1)+m[36])*inv_sum;
+            #pragma unroll
+            for (int k=0;k<9;++k) b[k]*=scale;
+        }
         T coeff[9],dot(0),norm(0);
         coeff[0]=T(a[7]);
         #pragma unroll
@@ -164,20 +209,25 @@ __device__ __forceinline__ T bank_site(const R* theta,const R* cond,const T* x,T
             }
             #pragma unroll
             for (int k=0;k<5;++k) hx[9+k]+=hdot*a[13]*b[4+k];
+            if constexpr (Attention) {
+                T hlog=hdot*dot+hnorm*norm;
+                hcount+=hlog*ip;
+                m[38+c]=-hlog*inv_sum;
+            }
             #pragma unroll
-            for (int k=0;k<9;++k) b[k]=hdot*coeff[k]+hnorm*b[k];
+            for (int k=0;k<9;++k) b[k]=scale*(hdot*coeff[k]+hnorm*b[k]);
         }
     }
     if constexpr (Reverse) {
         *hw=he*e;
-        if constexpr (Chem) { m[36]=R(4)*id*id*hd-hp*p*ip; m[37]=hp*ip; }
+        if constexpr (Chem) { m[36]=R(4)*id*id*hd-hp*p*ip+hcount; m[37]=hp*ip; }
     }
     return w*e;
 }
 
 // COO batches already include both directed images. Recompute the analytic
 // filters in reverse, storing only atom sums in the dead Stage-1 adjoint.
-template<bool Reverse,class T,class R>
+template<bool Reverse,bool Attention,class T,class R>
 __global__ void k_bank_edges(LoupFConfig cfg,int n,const int* left,const int* right,
         const int* frame,const R* disp,const int* sp,const R* p,const R* tangent,const R* strain,
         const T* x,T* tape,T* hx,R* force,R* virial,R* gp) {
@@ -207,26 +257,32 @@ __global__ void k_bank_edges(LoupFConfig cfg,int n,const int* left,const int* ri
         f[c]=p[pair+c]*raw;
         if constexpr (Reverse) slope[c]=primal?p[pair+c]*dr:raw;
     }
-    bool chem=cfg.message_pass==7;
-    T* m=tape+(chem?38:36)*i;
+    bool chem=cfg.message_pass>=7;
+    T* m=tape+(Attention?42:chem?38:36)*i;
+    T weight(0);
     if (chem) {
-        T weight=bank_shell(r2,inv2,ds);
+        weight=bank_shell(r2,inv2,ds);
         if constexpr (!Reverse) { atomic_add_num(m+36,weight); if (zi==zj) atomic_add_num(m+37,weight); }
     }
     if constexpr (!Reverse) {
-        T a[BANK_MOMENTS]={};bank_add(x+16*j,y,f,theta,a);
+        T a[Attention?42:BANK_MOMENTS]={};bank_add<Attention>(x+16*j,y,f,theta,weight,a);
         #pragma unroll
         for (int k=0;k<BANK_MOMENTS;++k) atomic_add_num(m+k,a[k]);
+        if constexpr (Attention) {
+            #pragma unroll
+            for (int k=38;k<42;++k) atomic_add_num(m+k,a[k]);
+        }
     } else {
         T adj[14]={},hf[12],hy[9]={};
-        bank_pull<true>(x+16*j,y,f,theta,m,adj,hf,hy,gp?gp+cfg.off.theta_tm:nullptr);
+        T hs(0);
+        bank_pull<true,Attention>(x+16*j,y,f,theta,m,weight,adj,hf,hy,hs,gp?gp+cfg.off.theta_tm:nullptr);
         #pragma unroll
         for (int k=0;k<14;++k) atomic_add_num(hx+16*j+k,adj[k]);
         if constexpr (primal) {
             R radial=0,g[3];
             #pragma unroll
             for (int c=0;c<12;++c) radial+=hf[c]*slope[c];
-            if (chem) radial+=ds*(m[36]+(zi==zj?m[37]:R(0)));
+            if (chem) radial+=ds*(m[36]+(zi==zj?m[37]:R(0))+hs);
             bank_geometry(y,hy,inv,d,radial,g);
             #pragma unroll
             for (int k=0;k<3;++k) {
@@ -255,7 +311,7 @@ __global__ void k_bank_edges(LoupFConfig cfg,int n,const int* left,const int* ri
     }
 }
 
-template<bool Reverse,class T,class R>
+template<bool Reverse,bool Attention,class T,class R>
 __global__ void k_bank_sites(int n,bool chem,const int* sp,const int* frame,const R* theta,const R* cond,
         const T* x,const T* w,T* tape,const T* he,T* energy,T* hx,T* hw,R* gt,R* gc) {
     int i=blockDim.x*blockIdx.x+threadIdx.x;
@@ -263,25 +319,30 @@ __global__ void k_bank_sites(int n,bool chem,const int* sp,const int* frame,cons
     int b=frame[i];
     auto eval=[&](auto conditioned) {
         constexpr bool C=decltype(conditioned)::value;
-        return bank_site<Reverse,C,T,R>(theta,C?cond+12*sp[i]:nullptr,x+16*i,w[i],tape+(C?38:36)*i,
+        return bank_site<Reverse,C,Attention,T,R>(theta,C?cond+12*sp[i]:nullptr,x+16*i,w[i],tape+(Attention?42:C?38:36)*i,
             Reverse?he[b]:T(0),Reverse?hx+16*i:nullptr,Reverse?hw+i:nullptr,gt,gc?gc+12*sp[i]:nullptr);
     };
-    T e=chem?eval(std::true_type{}):eval(std::false_type{});
+    T e=(Attention || chem)?eval(std::true_type{}):eval(std::false_type{});
     if (energy) atomic_add_num(energy+b,e);
 }
 
 template<bool Reverse,class T,class R>
 void run_bank(const LoupFConfig& c,const DevBatch<R>& b,const R* p,const R* tangent,const R* strain,
         const T* x,const T* w,T* tape,const T* he,T* energy,T* hx,T* hw,R* force,R* virial,R* gp) {
-    bool chem=c.message_pass==7;
-    LFG1_CUDA_CHECK(cudaMemsetAsync(tape,0,sizeof(T)*size_t(b.N)*(chem?38:36)));
-    auto edges=[&](auto reverse) {
-        k_bank_edges<decltype(reverse)::value,T,R><<<(b.E2+127)/128,128>>>(c,b.E2,b.e2_i,b.e2_j,b.e2_fr,
-            b.e2_d,b.atom_sp,p,tangent,strain,x,tape,hx,force,virial,gp);
+    bool chem=c.message_pass>=7;
+    LFG1_CUDA_CHECK(cudaMemsetAsync(tape,0,sizeof(T)*size_t(b.N)*(c.message_pass==8?42:chem?38:36)));
+    auto pass=[&](auto attention) {
+        constexpr bool A=decltype(attention)::value;
+        auto edges=[&](auto reverse) {
+            k_bank_edges<decltype(reverse)::value,A,T,R><<<(b.E2+127)/128,128>>>(c,b.E2,b.e2_i,b.e2_j,b.e2_fr,
+                b.e2_d,b.atom_sp,p,tangent,strain,x,tape,hx,force,virial,gp);
+        };
+        edges(std::false_type{});
+        k_bank_sites<Reverse,A,T,R><<<(b.N+127)/128,128>>>(b.N,chem,b.atom_sp,b.atom_fr,p+c.off.theta_tm,
+            chem?p+c.message_offset():nullptr,x,w,tape,he,energy,hx,hw,gp?gp+c.off.theta_tm:nullptr,
+            gp && chem?gp+c.message_offset():nullptr);
+        if constexpr (Reverse) edges(std::true_type{});
     };
-    edges(std::false_type{});
-    k_bank_sites<Reverse,T,R><<<(b.N+127)/128,128>>>(b.N,chem,b.atom_sp,b.atom_fr,p+c.off.theta_tm,
-        chem?p+c.message_offset():nullptr,x,w,tape,he,energy,hx,hw,gp?gp+c.off.theta_tm:nullptr,
-        gp && chem?gp+c.message_offset():nullptr);
-    if constexpr (Reverse) edges(std::true_type{});
+    if (c.message_pass==8) pass(std::true_type{});
+    else pass(std::false_type{});
 }

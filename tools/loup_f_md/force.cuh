@@ -366,19 +366,20 @@ struct Potential {
         if (c.radial_bank()) {
             // No reciprocal pair term. Stage-1 reverse will overwrite grad.
             const float* theta=params.p+c.off.theta_tm;
-            auto convolve=[&](auto chem) {
-                constexpr bool C=decltype(chem)::value;
+            auto convolve=[&](auto mode) {
+                constexpr bool C=decltype(mode)::value>=7, A=decltype(mode)::value==8;
                 auto gather=[&](auto reverse) {
-                    radial_gather<decltype(reverse)::value,C><<<groups,128,0,st>>>(
+                    radial_gather<decltype(reverse)::value,C,A><<<groups,128,0,st>>>(
                         N,g2,row,col,theta,x.p,grad.p,b.p,f2.p,W.p);
                 };
                 gather(std::false_type{});
-                radial_sites<C><<<blocks,128,0,st>>>(N,species.p,theta,C?params.p+c.message_offset():nullptr,
+                radial_sites<C,A><<<blocks,128,0,st>>>(N,species.p,theta,C?params.p+c.message_offset():nullptr,
                     x.p,w.p,grad.p,e2.p,b.p,wbar.p);
                 gather(std::true_type{});
             };
-            if (c.message_pass==7) convolve(std::true_type{});
-            else convolve(std::false_type{});
+            if (c.message_pass==8) convolve(std::integral_constant<int,8>{});
+            else if (c.message_pass==7) convolve(std::integral_constant<int,7>{});
+            else convolve(std::integral_constant<int,6>{});
         } else if (c.p_dim) {
             // Borrow grad until the site pullback: 14*N message sums + 16*N
             // updated packets. Keep the original x for the sender gradients.
