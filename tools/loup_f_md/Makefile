@@ -6,22 +6,24 @@ TEST = $(BUILD)/test_integrator
 HARMONIC = $(BUILD)/harmonic
 ORACLE = $(BUILD)/oracle_verlet
 PANEL = $(BUILD)/oracle_panel
+WORK = $(BUILD)/oracle_work
 
-.PHONY: all census integrator-test harmonic oracle-verlet oracle-panel
+.PHONY: all census integrator-test harmonic oracle-verlet oracle-panel oracle-work
 all: $(BIN)
 harmonic: $(HARMONIC)
 oracle-verlet: $(ORACLE)
 oracle-panel: $(PANEL)
+oracle-work: $(WORK)
 integrator-test: $(TEST)
 
 $(BUILD)/%.o: %.cu
 	mkdir -p $(@D)
 	$(NVCC) -O3 -std=c++17 -arch=$(ARCH) --expt-relaxed-constexpr -I../../include -I../../src -MMD -MP -MF $(@:.o=.d) -c $< -o $@
 
-$(BIN) $(TEST) $(HARMONIC) $(ORACLE) $(PANEL): %: %.o
+$(BIN) $(TEST) $(HARMONIC) $(ORACLE) $(PANEL) $(WORK): %: %.o
 	$(NVCC) -arch=$(ARCH) $< -ldl -o $@
 
 census: $(BIN)
 	$(dir $(NVCC))cuobjdump --dump-resource-usage $< | grep -A1 -E 'k_b2p_simt|k_s1_dual|k_g1_s1_atom|message_gather'
 
--include $(BIN).d $(TEST).d $(HARMONIC).d $(ORACLE).d $(PANEL).d
+-include $(BIN).d $(TEST).d $(HARMONIC).d $(ORACLE).d $(PANEL).d $(WORK).d

@@ -681,7 +681,10 @@ public:
         return y;
     }
 
-    bool run(const Frame& f,const Options& opt,NveTiming* timing=nullptr) {
+    // The optional observer records the actual internal probes for
+    // oracle_work. Production specializations have no observer calls.
+    template<class Audit=void>
+    bool run(const Frame& f,const Options& opt,NveTiming* timing=nullptr,Audit* audit=nullptr) {
         require(n>1,"MD requires at least two atoms");
         const bool heating=opt.mode=="heat";
         const long long ramp=opt.steps ? opt.steps : std::llround(10000/opt.dt);
@@ -745,6 +748,8 @@ public:
             }
             force();
             if (stage) sample_stage<<<1,128,0,st>>>(n,model.min_r2.p,stats.p,stage);
+            if constexpr (!std::is_void_v<Audit>)
+                if (stage) audit->record(st,pos.p,model.forces.p,stage);
         };
         double e_initial=0, excursion=0, delta=0, sum=0, sum_t=0, lowest=1e300;
         for (int step=0;step<=steps;++step) {
@@ -772,6 +777,8 @@ public:
             CUDA_CHECK_THROW(cudaMemcpyAsync(&y,stats.p,sizeof(y),cudaMemcpyDeviceToHost,st));
             CUDA_CHECK_THROW(cudaStreamSynchronize(st));
             require(std::isfinite(y.ke+y.pe+y.msd) && y.min_r>1e-6,"invalid MD state at step "+std::to_string(step));
+            if constexpr (!std::is_void_v<Audit>)
+                audit->record(st,pos.p,model.forces.p,0,vel.p,&y);
             if (!step) e_initial=y.pe+y.ke;
             delta=(y.pe+y.ke-e_initial)*1000/n;
             sum+=delta; sum_t+=step*delta;
@@ -790,6 +797,7 @@ public:
             }
         }
         if (timing) timing->finish(nl.builds,force_calls,graph_launches);
+        if constexpr (!std::is_void_v<Audit>) audit->finish(st);
         const double fitted=12*(sum_t-steps*0.5*sum)/((steps+1.)*(steps+2.)); // OLS slope times total span
         std::printf("steps=%d elapsed_ps=%.6f rebuilds=%d closest_A=%.6g\n",steps,steps*opt.dt/1000,nl.builds,lowest);
         if (heating) {

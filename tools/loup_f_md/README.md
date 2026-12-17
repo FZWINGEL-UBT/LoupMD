@@ -53,6 +53,18 @@ between two second-shell gathers **instead of** the reciprocal pair
 kernel. Use `--mode check` on a trained checkpoint, including stress
 and contacts. Do not equate packet dimensions with the V28 cost.
 
+For a **diagnostic**, build `make oracle-work` and run
+`oracle_work CHECKPOINT HEAD XYZ SEED STEPS verlet|lob4|4mn` with a
+single periodic frame. Uses 300 K initial velocities, 1 fs, 0.5 Å skin.
+`WORK` gives the signed excursion at the worst physical step, decomposed
+into FP64 force work plus reference potential change (`path`), force
+roundoff work (`impulse`) and endpoint potential discrepancy (`readout`).
+The latter two are relative to the independent Gate 1 FP64 evaluator.
+All probes come from the actual native trajectory, not a second run.
+This does not predict where a trajectory integrated in FP64 would go.
+No energy correction, qualification credit or timing from this tool.
+Exit 2 still means the regular 10 ps peak check failed.
+
 LOUPFV39 applies one or two compact matrix products per latent
 channel to S1-D before Gram, Gaunt and P14 emission. No additional
 neighbor traversal. Check trained forces, virials and close contacts:
