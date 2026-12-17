@@ -63,6 +63,68 @@ functional-specific fitting or inference costs.
   LOB4 uses 30,002 evaluations including startup, **not** Verlet's
   10,001. No LOB4 speed or 100 ps inference from the short run.
 
+### Three paired E100 fits: site mixing helps forces, not stiffness
+
+V24 vs V30 rank eight, extending the seed-42 comparison to seeds 43
+and 44 on A4000. Final EMA, no averaging predictions. Same draws
+within seed through all 409,600 updates; intervals resample reduced
+formulas conditional on these fits. [Training](long87_curves.csv),
+[checks and checkpoint SHA256s](long87_selection.csv),
+[per-fit forces](long87_force.csv), [paired statistics](long87_paired.csv).
+
+| Full force mask, meV/Å | V24 | Rank 8 | 95% Δ RMSE | MAE, V24 → rank 8 |
+|---|---:|---:|---:|---:|
+| General OMat24 | 219.86 | 214.64 | −6.37 to −4.05 | 142.50 → 139.08 |
+| Rare contacts | 362.84 | 356.16 | −11.82 to −1.55 | 248.60 → 243.40 |
+| Low MatPES | 159.38 | 150.79 | −13.59 to −3.53 | 84.42 → 80.46 |
+
+All nine within-seed changes favor site mixing. [Pinned releases](long87_models.csv)
+on [identical sites](long87_external.csv): still +8.68 and +17.85 vs
+ILMlip OAM-M on general and rare; −4.44 [−17.94,+8.16] on low.
+[Rare p99](long87_residual.csv) falls only 1,197 → 1,189. On the
+[2,046 matched TRAIN/development pairs](long87_train_gap.csv) rank
+eight gets 216.34 / 214.77, vs 221.19 / 220.00. No resolved gap.
+An additional 8.5–8.9% train time buys better fit on **both** sets.
+
+- [Mirrored 5,000-atom STO Verlet](site100_ada.csv), seed-42 parents,
+  RTX 4000 Ada, 300 K initial, MatPES, 1 fs, 0.5 Å skin, 250 warm
+  + 9,750 timed, ABBA/BAAB then swap checkpoint order. Means
+  181.29 → 181.01 ns/atom-step; treat as equal. Both sample up to
+  219,217,920 total device bytes; all 16 large starts pass.
+  Across fits 15/15 numerical probes for each, 1/9 → 3/9 small STO
+  Verlet. The [inward-warp pilot](warp87_dyn.csv) also fails all
+  12 additional Verlet starts; LOB4 passes all 12.
+- [Thermal high](long87_reserve.csv): 671.90 → 593.69, Δ −131.94
+  to −12.74. Without BeH₂Sb the gain is 30.56. [Influence](long87_influence.csv)
+  and [sources](long87_reserve_sources.csv). Overall and new-formula
+  changes unresolved. [WBM](long87_pressure_summary.csv) 25/150 GPa
+  force 132.60/468.05 → 144.47/439.99; both unresolved.
+  [Errors](long87_pressure_errors.csv), [files](long87_pressure_files.csv).
+- [PBEsol response](long87_curvature.csv), [formula SSE](long87_per_formula.csv):
+  average SSE across fits per formula, then repeat the 4,000 paired
+  draws. MatPES 0.2364 → 0.2456 eV/Å² (Δ +0.0014 to +0.0171);
+  OMat 0.1785 → 0.1812 (−0.0037 to +0.0087). Individual CSV
+  comparisons use the baseline named in each row. [Phonons](long87_phonon.csv):
+  OMat-head Si 1.160 → 1.861 THz RMSE; STO 1.045 → 1.102; silica
+  0.814 → 0.578. Both heads worsen on Si and STO. Test paired
+  displacement supervision rather than trading away real frequencies.
+
+**Rank 16, E100 seed 42.** [Same budget](rank87_curves.csv), 1,526
+train s. [Forces](rank87_force.csv), [vs V24](rank87_paired.csv),
+[vs rank eight](rank87_conditional.csv): 213.21 / 355.77 / 150.74.
+None resolve against eight. [Checks](rank87_selection.csv):
+nominal and eager stress miss (1.2252e−7 vs 1.1615e−7 and 1e−7);
+1/3 small Verlet. [New velocities](rank87_dyn.csv): 2/12 Verlet,
+12/12 LOB4. [Thermal](rank87_reserve.csv) improves vs V24 overall
+and on high (542.87); [influence](rank87_influence.csv) and
+[sources](rank87_reserve_sources.csv). [Pressure](rank87_pressure_summary.csv)
+25→150 GPa ΔH MAE 159.95 → 129.40 meV/atom vs V24, no resolved
+force benefit. [Frames](rank87_pressure_errors.csv), [IDs](rank87_pressure_files.csv).
+[Response](rank87_curvature.csv), [formula SSE](rank87_per_formula.csv):
+MatPES rises to 0.2549 (+0.0030 to +0.0231 vs rank eight).
+[Si phonons](rank87_phonon.csv) still worse than V24. Do not select
+from general force point estimates alone.
+
 ### Which changes still help after elemental mixing?
 
 Two matched E12 screens, **not** a single five-way race. All final EMAs,
@@ -2419,6 +2481,24 @@ and matrix in one build. `new` = fresh matrix. Matrix scratch → transfer
 2.33 and 8.82 train seconds. Versus *transferred ordered* the intervals
 are −13.02 to +1.68 and −9.15 to +4.40: no clear advantage yet.
 [Forces](mol14_force.csv) · [fits](mol14_selection.csv) · [curves](mol14_curves.csv).
+
+**E100 transfer, V24 vs V30 rank eight.** Same OMol25/SPICE2 DEV,
+48 epochs, LR .003, one Ada, 24 fits. Use S1-D, mix 4, ordered 1,
+switched P14, default frame weighting, rank 0 or 8. Pretraining and
+fine-tuning seeds are paired (42–44); copy `mol=matpes` on transfer,
+refit E0, update all weights. No teacher. No molecular TEST evaluation.
+
+| Conformers | V24 fresh → transferred | V30 fresh → transferred | Transferred Δ, 95% | V30 train s |
+|---|---:|---:|---:|---:|
+| 1,024 | 281.09 → 244.79 | 281.24 → 239.83 | −9.21 to −1.28 | 2.52 |
+| 4,096 | 222.18 → 204.78 | 214.55 → 203.85 | −4.18 to +2.36 | 10.19 |
+
+[Paired by formula](mol89_paired.csv), [per fit](mol89_force.csv),
+[checkpoint lineage](mol89_selection.csv), [work](mol89_curves.csv).
+Both architectures benefit from periodic initialization at both
+prefixes. The advantage of the transferred site model over transferred
+V24 resolves only at 1,024. Not a zero-shot molecular result or a
+timing inclusive of periodic pretraining.
 
 ### Matched released checkpoints
 

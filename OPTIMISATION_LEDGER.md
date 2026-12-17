@@ -1088,6 +1088,13 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **17 Dec, V30 E100 ×3.** [Matched accuracy and whole MD](docs/loup_f/PRETRAINING_LONG.md#three-paired-e100-fits-site-mixing-helps-forces-not-stiffness).
+  Rank eight 214.64/356.16/150.79, 181.01 vs 181.29 ns/atom-step
+  (Ada 5k, seed 42). All full masks improve; the gain on the rare
+  common subset is unresolved. Trained small-cell Verlet 3/9. Silicon
+  and STO phonons regress. OMol25/SPICE2 transfer helps both prefixes;
+  rank 16 E100 is not established over rank eight. No A100 inference.
+
 - **17 Dec, V30 E100 pilot, seed 42.** [Warp and rank](docs/loup_f/PRETRAINING_LONG.md#does-the-inward-warp-still-help-at-100-epochs):
   V24 219.70/358.43/159.18 → site rank 8 plus warp 1.5
   213.83/351.11/148.97. No force mask resolves for warp conditional
