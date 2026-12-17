@@ -41,6 +41,11 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Teacher-ranked acquisition](docs/loup_f/PRETRAINING_LONG.md#snapshot-selection-with-a-teacher):
+  2,048 new thermal frames per selector. Disagreement finds higher
+  errors but does not separate from stratified sampling on the
+  formula-disjoint reserve. Keep the labels DFT-only.
+
 - 17 Dec 2026 — [V26 and V27](#loup-f-2-native-development-screens):
   pre-contraction polar transport fails the accuracy/cost screen.
   Cross-radial tensor products reuse existing densities: +2.2% Ada

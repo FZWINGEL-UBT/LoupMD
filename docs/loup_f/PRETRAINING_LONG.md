@@ -106,6 +106,41 @@ split between acquisition and reserve.
   11/10/19 repeated pair types. Selection uses DFT labels already paid
   for. More contacts are not evidence of lower error.
 
+#### Snapshot selection with a teacher
+
+**Keep the DFT labels and skip the teacher query for this recipe.**
+From the same eight candidates per parent, choose two by random draw,
+student peak force, MACE–V24 disagreement, a random control matched
+to the disagreement picks' predicted-force bins, or the actual V24
+force error (retrospective oracle). [Acquisition](snapshot61_acquisition.json):
+teacher disagreement found harder frames (156.67 vs 123.99 meV/Å
+student frame RMS for random), but did not improve transfer reliably.
+
+Use the same guarded V24 E100 seed 42, pressure replay and optimizer
+restart. Each arm adds 2,048 DFT structures × eight appearances per
+epoch. Same batch size, draws, 16,384 updates, 4,194,304 structures
+and atoms across arms; edges differ. [Training exposure](snapshot61_curves.csv)
+and [physical gates](snapshot61_selection.csv), final EMA. This is
+**one training seed**, not a universal conclusion about distillation.
+
+| Selector | General | Rare | Low | Reserve | Reserve high |
+|---|---:|---:|---:|---:|---:|
+| Random | 219.46 | 358.41 | 157.68 | 154.06 | 690.24 |
+| Peak | 219.46 | 358.49 | 157.55 | 154.04 | 690.96 |
+| Stratified | 219.46 | 358.43 | 157.57 | 154.07 | 692.56 |
+| Teacher | 219.45 | 358.38 | 157.58 | 153.83 | 691.99 |
+| Oracle | 219.46 | 358.52 | 157.55 | 153.94 | 694.36 |
+
+Force component RMSE, meV/Å. [Slices](snapshot61_force.csv),
+[paired vs random](snapshot61_paired.csv) and [vs stratified](snapshot61_vs_strat.csv).
+[Reserve](snapshot61_reserve.csv): teacher minus random −0.23
+[−0.62,+0.11], teacher minus stratified −0.24 [−0.62,+0.07].
+[Sources](snapshot61_reserve_sources.csv) and
+[leave-one-formula-out sensitivity](snapshot61_influence.csv): high-site
+error *increases* vs random by 1.75, or 0.16 excluding BeH₂Sb. Omission
+is diagnostic only. The oracle also fails to separate from random on
+reserve or on rare OMat24. This does not test teacher curvature targets.
+
 ### Does the specialist's vector field transfer to the generalist?
 
 **No resolved DFT gain at the matched budget.** Keep V24. The control

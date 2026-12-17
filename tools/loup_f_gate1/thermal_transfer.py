@@ -6,6 +6,8 @@ Use thermal_teacher.py reserve before fitting. Development only: disjoint from
 acquisition by parent and reduced formula, not a held-out test of pretraining.
 Each case is NAME=path/to/native.csv[,path/to/another_seed.csv,...]. Match
 seed order across arms and repeat the same formula draw for all comparisons.
+With --influence, also remove one complete formula at a time. This is a
+sensitivity diagnostic, not another confidence interval or a selection rule.
 """
 
 import argparse
@@ -17,7 +19,7 @@ from committee_train import read_forces
 from thermal_teacher import QUERIES, RESERVE, digest, labels, panel
 
 
-def evaluate(pool, reserve, predictions, output):
+def evaluate(pool, reserve, predictions, output, influence=None):
     candidates = panel(pool)
     rows = panel(reserve, RESERVE)
     for key in ('parent', 'trajectory', 'uid', 'raw_mic_sha256', 'reduced_formula'):
@@ -72,13 +74,18 @@ def evaluate(pool, reserve, predictions, output):
     squared = np.stack(errors)*1e6/(3*nfit)
     masks = {'all': np.ones(len(z), bool), 'new_formula': new[frame], 'low': force < .5, 'high': force >= 5}
     masks.update({src: source == src for src in sources})
-    records = []
+    records, sensitivity = [], []
     for name, mask in masks.items():
         if not mask.any():
             continue
         groups, idx, atoms = np.unique(group[frame[mask]], return_inverse=True, return_counts=True)
         sse = np.stack([np.bincount(idx, weights=e[mask]) for e in squared], axis=1)
-        rmse = np.sqrt(sse.sum(axis=0)/atoms.sum())
+        total = sse.sum(axis=0)
+        rmse = np.sqrt(total/atoms.sum())
+        if influence and len(groups) > 1:
+            # Drop the same formula from both numerator and denominator,
+            # including all its frames and fits. Never average per-formula RMSE.
+            omitted = np.sqrt((total-sse)/(atoms.sum()-atoms)[:, None])
         rng = np.random.default_rng(20261217)
         draws = np.empty((10000, len(methods)))
         for block in np.split(draws, 40):
@@ -89,6 +96,21 @@ def evaluate(pool, reserve, predictions, output):
             if b and baseline not in ('random', 'stratified'):
                 continue
             lo, hi = np.quantile(draws-draws[:, b:b+1], [.025, .975], axis=0)
+            if influence and len(groups) > 1:
+                dominant = sse[:, b].argmax()
+                for i, method in enumerate(methods):
+                    if i == b:
+                        continue
+                    delta = omitted[:, i]-omitted[:, b]
+                    low, high = delta.argmin(), delta.argmax()
+                    sensitivity.append({
+                        'subset': name, 'formulas': len(groups), 'fits': nfit,
+                        'model': method, 'baseline': baseline, 'delta_RMSE': rmse[i]-rmse[b],
+                        'dominant_baseline': formulas[groups[dominant]],
+                        'delta_without_dominant': delta[dominant],
+                        'min_delta': delta[low], 'omit_for_min': formulas[groups[low]],
+                        'max_delta': delta[high], 'omit_for_max': formulas[groups[high]],
+                    })
             for i, method in enumerate(methods):
                 records.append({
                     'subset': name, 'formulas': len(groups), 'frames': frames,
@@ -96,7 +118,12 @@ def evaluate(pool, reserve, predictions, output):
                     'RMSE_meV_A': rmse[i], 'delta_RMSE': rmse[i]-rmse[b], 'lo95_RMSE': lo[i],
                     'hi95_RMSE': hi[i], 'predictions_sha256': pins[i],
                 })
-    for path, table in [(output, records), (output.with_name(output.stem+'_sources.csv'), profiles)]:
+    tables = [(output, records), (output.with_name(output.stem+'_sources.csv'), profiles)]
+    if influence:
+        if not sensitivity:
+            raise ValueError('influence needs two models and two formulas')
+        tables.append((influence, sensitivity))
+    for path, table in tables:
         with path.open('x', newline='') as f:
             writer = csv.DictWriter(f, fieldnames=table[0], lineterminator='\n')
             writer.writeheader()
@@ -111,4 +138,5 @@ if __name__ == '__main__':
     cli.add_argument('reserve', type=Path)
     cli.add_argument('output', type=Path)
     cli.add_argument('predictions', nargs='+')
+    cli.add_argument('--influence', type=Path, help='optional leave-one-formula-out sensitivity CSV')
     evaluate(**vars(cli.parse_args()))
