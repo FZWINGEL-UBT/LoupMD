@@ -246,6 +246,42 @@ Si₁₂O₄ (worst 1.035 meV/atom). LOB4 passes all 12, worst .00804,
 but takes 30,002 evaluations instead of 10,001. No Verlet cost claim
 for the passing integrator. Apply .02 meV/atom to every trajectory.
 
+### Does an adaptive fit recover pressure response with broad replay?
+
+**Yes for transfer, no for deployment.** Start from the adaptive E100
+seed-42 checkpoint above. Reuse the [matched slots](#broad-pressure-continuation-match-the-replay-eligibility-too)
+and [thermal quartiles](hot67_selection.json). Both arms append the
+same 8,192 3,000 K OMat frames twice at the protected end (245,709
+slots). Append 8,192 additional MatPES F+stress-only frames: **quiet**
+or **50 GPa**, matching atom counts and replay eligibility. No pressure
+energies. `--load-ckpt`, fresh guarded SOAP, draw seed 1742, 65,536
+quiet repeats, batch 256, EMA .98, LR .0001 → .00001 in four sampled
+epochs. [Work](heated102_curves.csv): 16,384 updates, 4,194,304 frames,
+54,375,248 atoms per arm, 71.44 vs 71.65 training seconds on 4000 Ada.
+Same indices, not same geometries or neighbor counts.
+
+| WBM metric, 128 formulas | Quiet | 50 GPa | Δ, paired 95% |
+|---|---:|---:|---:|
+| 25 GPa force RMSE (meV/Å) | 132.99 | 126.50 | −11.72 to −1.03 |
+| 150 GPa force RMSE (meV/Å) | 480.99 | 469.39 | −24.35 to −0.54 |
+| 150 GPa pressure RMSE (GPa) | 20.82 | 18.46 | −3.31 to −1.36 |
+| ΔH MAE over 25→150 GPa (meV/atom) | 170.62 | 138.12 | −47.98 to −18.21 |
+
+[Pressure summary](heated102_pressure_summary.csv), [frame errors](heated102_pressure_errors.csv),
+[file identities](heated102_pressure_files.csv). Pressure recovery is
+partial vs the original nonadaptive fit. [Ambient](heated102_force.csv)
+210.87 / 344.41 / 142.54 → 210.89 / 344.34 / 142.45. No resolved
+change [between arms](heated102_paired.csv) or [vs E100](heated102_parent.csv).
+[Thermal all](heated102_reserve.csv) 145.30 → 145.12; [high sites](heated102_reserve_sources.csv)
+613.47 → 608.44, [Δ omitting BeH₂Sb](heated102_influence.csv) only −.89.
+This comparison does not isolate the effect of hot replay itself.
+
+[No promotion](heated102_selection.csv): 5/5 → 2/5 numerical probes.
+The 50 GPa checkpoint misses stress on nominal, eager and 0.8 Å;
+nominal maximum 1.372e−7 vs 1e−7 eV/Å³. STO-40 Verlet 2/3 → 1/3;
+both pass STO-5k. [Phonons](heated102_phonon.csv): both OMat heads
+have nine spurious silica modes below −0.5 THz.
+
 ### Is the final reciprocal pair pass dispensable?
 
 **Not with the V31 field readout.** In this [matched E12

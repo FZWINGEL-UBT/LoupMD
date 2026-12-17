@@ -1088,6 +1088,12 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **E100 adaptive continuation:** [WBM transfer](docs/loup_f/heated102_pressure_summary.csv).
+  With identical hot replay, substitute 8,192 matched 50 GPa F/S
+  examples. ΔH MAE 170.62 → 138.12 meV/atom, both pressure force panels
+  improve. No resolved ambient change, three numerical stress misses,
+  1/3 STO-40. Retain the data intervention, not the checkpoint.
+
 - **Adaptive rank 16, E100 seed 42:** [matched pilot](docs/loup_f/PRETRAINING_LONG.md#adaptive-rank-16-after-100-epochs).
   Mode 0 → 9: general/rare/low 213.21/355.77/150.74 →
   211.16/343.04/143.43 meV/Å, formula intervals exclude zero.
