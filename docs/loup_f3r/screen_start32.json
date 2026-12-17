@@ -1,0 +1,961 @@
+{
+  "gpu": "NVIDIA RTX A4000, 595.99.02",
+  "host": "coraline",
+  "inputs": {
+    "train-matpes.xyz": "1e2846abdba8e123d3f27974aab1d406d811c4b30620dbb241bc370108149872",
+    "train-omat24.xyz": "3f28581d3ff9c158e6e94fd11795b74fb4c8c3c4bc37ee764d394dcd97c6d3b8",
+    "valid-matpes.xyz": "c3366f83f1dbf629b8c5a29fdcb51cd24b20e4bf77a8165c4657fb96c385b7bd",
+    "valid-omat24.xyz": "d9effbb8d7f81c9f79fa9edd2cab50a8792eb5066391c542a1776a877ec34835"
+  },
+  "trainer": "1bcad2e90b943fe41bba483c162c4be26daaf66d69a21112b203284b1eb3ec61",
+  "b0": "e3546f106c1057c5b2c269c09d669d0bb7c9784edc7ba3c8424bd623dfec46c0",
+  "diagnostic": "32 updates from scratch; epoch 0 to final EMA. Single TRAIN smoke split; not a rank, gate, or scaling decision.",
+  "md": "ce0b95054c6e4bb33059460522cf856181298f49",
+  "gym": "7f160518f16db1069ff03311f7e4a253a7e355d4",
+  "smoke_sha256": {
+    "loup-f-million/data/smoke-matpes.xyz": "2dd1572d997c86925c81783a4a42daffc25678439d67e210966fbdac6a96a441",
+    "loup-f-million/data/smoke-omat24.xyz": "d7d9b6820f5aa82f9d0fde78dd15a7996a5b9e98a609055a4794d9c8a8873d91"
+  },
+  "selection": "TRAIN source order, first 256 distinct matpes_id/sid unit-weight frames per head, then first 16 further distinct unit-weight frames per head with <=16 atoms and species seen in the same head. Retain bytes.",
+  "atoms": {
+    "train": {
+      "matpes": 3384,
+      "omat24": 3629
+    },
+    "valid": {
+      "matpes": 128,
+      "omat24": 224
+    }
+  },
+  "root": "/mnt/homes/zwingel/loup-f3r-screen/start32",
+  "run": "From $root/$arm with gpu_guard.py and no other GPU processes. Commands for R2-R6 substitute arm for R1.",
+  "commands": {
+    "B0": "/mnt/homes/zwingel/loup-f-refine/a116/tools/loup_f_gate1/bin/loup_f_train --train-head matpes=/mnt/homes/zwingel/loup-f3r-screen/start32/split/train-matpes.xyz --train-head omat24=/mnt/homes/zwingel/loup-f3r-screen/start32/split/train-omat24.xyz --valid-head matpes=/mnt/homes/zwingel/loup-f3r-screen/start32/split/valid-matpes.xyz --valid-head omat24=/mnt/homes/zwingel/loup-f3r-screen/start32/split/valid-omat24.xyz --batch 16 --epoch-samples 512 --epochs 1 --head-weight matpes=1 --head-weight omat24=1 --s1-kind 3 --s1-regime 1 --p-dim 14 --sw-mode 2 --coll 0 --tail-k 0 --tail-rc 5.5 --basis-r2 1 --warp1 0 --warp2 0 --zbl 2 --rc1 5.2 --rc2 5.2 --shell-phase 4 --H1 64 --H-exp 16 --k2 6 --message-pass 0 --spline-knots 16 --site-rank 16 --refine 0 --eval-every 1 --lr .003 --lr-final .0001 --ema 0.98 --wE 1 --wF 20 --wS 100 --seed 42 --soap-refresh 32 --pair-noise 0.1 --timing --data-threads 8 --ordered 1 --chemical-mix 4 --tensor-rank 0 --soap-audit --soap-center --force-sites 12 --save-ckpt final.loupf",
+    "R1": "/mnt/homes/zwingel/loup-f3r-screen/start32/f3r_train --arm R1 --train-head matpes=/mnt/homes/zwingel/loup-f3r-screen/start32/split/train-matpes.xyz --train-head omat24=/mnt/homes/zwingel/loup-f3r-screen/start32/split/train-omat24.xyz --valid-head matpes=/mnt/homes/zwingel/loup-f3r-screen/start32/split/valid-matpes.xyz --valid-head omat24=/mnt/homes/zwingel/loup-f3r-screen/start32/split/valid-omat24.xyz --batch 16 --epoch-samples 512 --epochs 1 --seed 42 --draw-seed 42 --microbatch 16 --lr .003 --lr-final .0001 --ema .98 --soap-refresh 32 --soap-center --wE 1 --wF 20 --wS 100 --force-sites 12 --data-threads 8 --timing --train-metrics 512 --save-ema final.f3r"
+  },
+  "metrics": "Epoch 0 then final EMA: RMSE in meV/atom, meV/A, meV/A^3. delta = final minus initial. B0 archived logger prints rounded RMSE and no Train epoch zero (null).",
+  "objective": "Per head: 1e-6*(E^2 + 20*atoms/(frames*12)*F^2 + 100*S^2). Unit weights; mean over equal-size heads. Computed from printed RMSE, distinct from live average batch loss.",
+  "arms": {
+    "B0": {
+      "digests": {
+        "final.loupf": "70699661e8e0c7a2482aaf8304421f856b9aae0bcee42357e20020fa3bb5cd17",
+        "train.log": "cdc9c7924c4b3f027dbd12d6970be6473ed72bf7e72f6cf5cc9376bffba63200",
+        "train.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "invocation_s": 0.7260972880758345,
+      "draw_hash": "2d3413d7365c4e51",
+      "params": 721767,
+      "train_s": 0.078314,
+      "online_loss": 69.3854,
+      "work": {
+        "epoch": 1,
+        "updates": 32,
+        "structures": 512,
+        "atoms": 7013,
+        "s1_edges": 196358,
+        "s2_edges": 196358,
+        "tail_edges": 0
+      },
+      "Train": {
+        "matpes": {
+          "E": [
+            null,
+            559.59
+          ],
+          "F": [
+            null,
+            672.43
+          ],
+          "S": [
+            null,
+            63.257
+          ],
+          "objective": [
+            null,
+            10.674982146578124
+          ]
+        },
+        "omat24": {
+          "E": [
+            null,
+            420.5
+          ],
+          "F": [
+            null,
+            2044.72
+          ],
+          "S": [
+            null,
+            46.309
+          ],
+          "objective": [
+            null,
+            99.17000357930834
+          ]
+        },
+        "objective": [
+          null,
+          54.92249286294323
+        ]
+      },
+      "Valid": {
+        "matpes": {
+          "E": [
+            1270.07,
+            1232.06
+          ],
+          "F": [
+            1523.24,
+            1417.78
+          ],
+          "S": [
+            32.734,
+            32.114
+          ],
+          "objective": [
+            32.65703058183333,
+            28.422437788533333
+          ],
+          "delta_F": -105.46
+        },
+        "omat24": {
+          "E": [
+            526.37,
+            560.19
+          ],
+          "F": [
+            2075.41,
+            1969.26
+          ],
+          "S": [
+            50.472,
+            58.393
+          ],
+          "objective": [
+            101.03609657763332,
+            91.141102525
+          ],
+          "delta_F": -106.15
+        },
+        "objective": [
+          66.84656357973333,
+          59.78177015676666
+        ]
+      }
+    },
+    "R1": {
+      "digests": {
+        "final.f3r": "403b55bf68361efa390e2821220b95058231d9dd09fb55547484726881ff08d9",
+        "train.log": "963e9787d4ded99929d8e625cbd0ea5374311d5e88e24e9099313ca6de648371",
+        "train.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "matpes.csv": "22fa1ae45948b4b72e4cd901d69d3cb21a8ffc51c9064523d64bf972ac11dd16",
+        "matpes.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "matpes-frames.csv": "3b8eeaef0913d922d5afa26427fe6d3a0463a0e482221dafd298c6a40edd8e05"
+      },
+      "invocation_s": 8.68774200975895,
+      "draw_hash": "2d3413d7365c4e51",
+      "params": 2457232,
+      "recipe": "bfade19e9b487f7b",
+      "train_s": 5.321603,
+      "online_loss": 77.46873603,
+      "work": {
+        "epoch": 1,
+        "updates": 32,
+        "structures": 512,
+        "atoms": 7013,
+        "edges": 304754
+      },
+      "Train": {
+        "matpes": {
+          "E": [
+            687.724037,
+            610.250733
+          ],
+          "F": [
+            939.065637,
+            784.382959
+          ],
+          "S": [
+            66.351065,
+            45.5937174
+          ],
+          "F_mae": [
+            602.58201,
+            469.887538
+          ],
+          "objective": [
+            20.341342320259816,
+            14.135157213467298
+          ],
+          "delta_F": -154.682678
+        },
+        "omat24": {
+          "E": [
+            479.067176,
+            498.185919
+          ],
+          "F": [
+            2374.06794,
+            2055.46179
+          ],
+          "S": [
+            51.3638305,
+            48.4781673
+          ],
+          "F_mae": [
+            1506.78477,
+            1269.01275
+          ],
+          "objective": [
+            133.65586000848242,
+            100.30251357720485
+          ],
+          "delta_F": -318.60615
+        },
+        "objective": [
+          76.99860116437112,
+          57.21883539533607
+        ]
+      },
+      "Valid": {
+        "matpes": {
+          "E": [
+            1421.0111,
+            1270.49787
+          ],
+          "F": [
+            1571.47904,
+            1534.79606
+          ],
+          "S": [
+            40.816864,
+            34.4150745
+          ],
+          "F_mae": [
+            710.58411,
+            642.446601
+          ],
+          "objective": [
+            35.11315916046028,
+            33.14059051684557
+          ],
+          "delta_F": -36.68298
+        },
+        "omat24": {
+          "E": [
+            456.824591,
+            474.670084
+          ],
+          "F": [
+            2088.14115,
+            1894.86253
+          ],
+          "S": [
+            53.3661229,
+            51.6547796
+          ],
+          "F_mae": [
+            1376.74593,
+            1251.54383
+          ],
+          "objective": [
+            102.23459713515761,
+            84.2705601581504
+          ],
+          "delta_F": -193.27862
+        },
+        "objective": [
+          68.67387814780895,
+          58.70557533749799
+        ]
+      }
+    },
+    "R2": {
+      "digests": {
+        "final.f3r": "1e149426591e09fe855579e69b2613dce7068109fc23d2caa9de3013a1ad68d4",
+        "train.log": "5971cc1b5e952f2dabfc8bfdb2a47b0bb4ff2d98d85caffd24aa074c1938dcf7",
+        "train.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "invocation_s": 9.049839456100017,
+      "draw_hash": "2d3413d7365c4e51",
+      "params": 2515240,
+      "recipe": "19181e8f8eea0d92",
+      "train_s": 5.535834,
+      "online_loss": 78.35309327,
+      "work": {
+        "epoch": 1,
+        "updates": 32,
+        "structures": 512,
+        "atoms": 7013,
+        "edges": 304754
+      },
+      "Train": {
+        "matpes": {
+          "E": [
+            682.355583,
+            563.071805
+          ],
+          "F": [
+            961.419638,
+            726.898759
+          ],
+          "S": [
+            68.5437058,
+            42.2738736
+          ],
+          "F_mae": [
+            614.500812,
+            437.783318
+          ],
+          "objective": [
+            21.299528190696464,
+            12.136669556319486
+          ],
+          "delta_F": -234.520879
+        },
+        "omat24": {
+          "E": [
+            503.757835,
+            493.062401
+          ],
+          "F": [
+            2370.20958,
+            2059.82704
+          ],
+          "S": [
+            51.0945692,
+            47.917184
+          ],
+          "F_mae": [
+            1504.75915,
+            1268.4988
+          ],
+          "objective": [
+            133.24488525198024,
+            100.71645642168852
+          ],
+          "delta_F": -310.38254
+        },
+        "objective": [
+          77.27220672133835,
+          56.426562989004005
+        ]
+      },
+      "Valid": {
+        "matpes": {
+          "E": [
+            1416.48909,
+            1303.0934
+          ],
+          "F": [
+            1582.35097,
+            1513.8526
+          ],
+          "S": [
+            42.6868896,
+            29.6394667
+          ],
+          "F_mae": [
+            714.547512,
+            592.6403
+          ],
+          "objective": [
+            35.57311962659383,
+            32.34256480143973
+          ],
+          "delta_F": -68.49837
+        },
+        "omat24": {
+          "E": [
+            527.417302,
+            448.619869
+          ],
+          "F": [
+            2096.37658,
+            1890.00776
+          ],
+          "S": [
+            52.908342,
+            48.3334365
+          ],
+          "F_mae": [
+            1382.57654,
+            1249.43741
+          ],
+          "objective": [
+            103.10330946312611,
+            83.7845563286566
+          ],
+          "delta_F": -206.36882
+        },
+        "objective": [
+          69.33821454485997,
+          58.063560565048164
+        ]
+      }
+    },
+    "R3": {
+      "digests": {
+        "final.f3r": "ac66aa602efd79e6669dda50c85dc06de07d2536ad032558eb19ea1e1cda9a64",
+        "train.log": "6a6aa1c0edaed33c841cf550efa354cb205c89c7e66df111e01efcb555e78179",
+        "train.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "invocation_s": 12.970402584876865,
+      "draw_hash": "2d3413d7365c4e51",
+      "params": 2599984,
+      "recipe": "f89abbdf83a7598d",
+      "train_s": 7.831504,
+      "online_loss": 79.81961763,
+      "work": {
+        "epoch": 1,
+        "updates": 32,
+        "structures": 512,
+        "atoms": 7013,
+        "edges": 304754
+      },
+      "Train": {
+        "matpes": {
+          "E": [
+            681.635645,
+            568.783489
+          ],
+          "F": [
+            965.940643,
+            721.014262
+          ],
+          "S": [
+            69.5527698,
+            41.2546371
+          ],
+          "F_mae": [
+            617.277603,
+            431.323439
+          ],
+          "objective": [
+            21.504452640234547,
+            11.946909291684918
+          ],
+          "delta_F": -244.926381
+        },
+        "omat24": {
+          "E": [
+            502.24926,
+            484.864299
+          ],
+          "F": [
+            2370.34856,
+            2044.33945
+          ],
+          "S": [
+            51.0496604,
+            47.5778239
+          ],
+          "F_mae": [
+            1505.44703,
+            1249.95971
+          ],
+          "objective": [
+            133.2584749156655,
+            99.20342461276952
+          ],
+          "delta_F": -326.00911
+        },
+        "objective": [
+          77.38146377795002,
+          55.57516695222722
+        ]
+      },
+      "Valid": {
+        "matpes": {
+          "E": [
+            1415.31801,
+            1259.49209
+          ],
+          "F": [
+            1589.46829,
+            1504.59916
+          ],
+          "S": [
+            42.7273519,
+            30.2565404
+          ],
+          "F_mae": [
+            721.936602,
+            577.102149
+          ],
+          "objective": [
+            35.871146995009326,
+            31.862114578772985
+          ],
+          "delta_F": -84.86913
+        },
+        "omat24": {
+          "E": [
+            524.251129,
+            446.43601
+          ],
+          "F": [
+            2093.95164,
+            1882.2448
+          ],
+          "S": [
+            52.7328543,
+            48.8774081
+          ],
+          "F_mae": [
+            1382.18417,
+            1246.87114
+          ],
+          "objective": [
+            102.86102895388973,
+            83.10459991291303
+          ],
+          "delta_F": -211.70684
+        },
+        "objective": [
+          69.36608797444953,
+          57.48335724584301
+        ]
+      }
+    },
+    "R4": {
+      "digests": {
+        "final.f3r": "72b42a520f10c60f3f432d48b9879e0556686c8b86d68468d2f48013191d0cbc",
+        "train.log": "19e6d6943bcfaaed81bcde138b613b33542ea7d4b6300b67f1c9c29084d2e248",
+        "train.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "invocation_s": 16.855905192904174,
+      "draw_hash": "2d3413d7365c4e51",
+      "params": 2637568,
+      "recipe": "7f8ba4d786b7a5d9",
+      "train_s": 10.028436,
+      "online_loss": 79.49465662,
+      "work": {
+        "epoch": 1,
+        "updates": 32,
+        "structures": 512,
+        "atoms": 7013,
+        "edges": 304754
+      },
+      "Train": {
+        "matpes": {
+          "E": [
+            680.713764,
+            571.741937
+          ],
+          "F": [
+            995.014725,
+            752.08559
+          ],
+          "S": [
+            67.3136523,
+            47.2171442
+          ],
+          "F_mae": [
+            637.637154,
+            453.664389
+          ],
+          "objective": [
+            22.72861786933345,
+            13.011430899208055
+          ],
+          "delta_F": -242.929135
+        },
+        "omat24": {
+          "E": [
+            492.714347,
+            510.925827
+          ],
+          "F": [
+            2384.9808,
+            2049.18329
+          ],
+          "S": [
+            50.9598664,
+            47.8106153
+          ],
+          "F_mae": [
+            1522.89176,
+            1259.36158
+          ],
+          "objective": [
+            134.89201661151853,
+            99.70006802612822
+          ],
+          "delta_F": -335.79751
+        },
+        "objective": [
+          78.81031724042599,
+          56.355749462668136
+        ]
+      },
+      "Valid": {
+        "matpes": {
+          "E": [
+            1416.90501,
+            1327.54023
+          ],
+          "F": [
+            1605.8764,
+            1515.39508
+          ],
+          "S": [
+            42.9107463,
+            32.6519609
+          ],
+          "F_mae": [
+            736.524653,
+            597.170471
+          ],
+          "objective": [
+            36.57627318319154,
+            32.487941430506055
+          ],
+          "delta_F": -90.48132
+        },
+        "omat24": {
+          "E": [
+            498.225374,
+            472.944947
+          ],
+          "F": [
+            2122.52977,
+            1872.83475
+          ],
+          "S": [
+            52.0208873,
+            49.2233473
+          ],
+          "F_mae": [
+            1407.84026,
+            1242.76024
+          ],
+          "objective": [
+            105.6386070340246,
+            82.30787073367759
+          ],
+          "delta_F": -249.69502
+        },
+        "objective": [
+          71.10744010860807,
+          57.39790608209182
+        ]
+      }
+    },
+    "R5": {
+      "digests": {
+        "final.f3r": "d0c63cc9cf48eeea04b7bd57420bcb1256d084c4bd6bc0b5e19b9245bef289a3",
+        "train.log": "08b77440b6005750904ff9c0cb9710e366e3940b285264cd7cdfb345bbac950c",
+        "train.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "invocation_s": 17.35637240111828,
+      "draw_hash": "2d3413d7365c4e51",
+      "params": 2661328,
+      "recipe": "093b5b8ba5f76c42",
+      "train_s": 10.472843,
+      "online_loss": 83.73942703,
+      "work": {
+        "epoch": 1,
+        "updates": 32,
+        "structures": 512,
+        "atoms": 7013,
+        "edges": 304754
+      },
+      "Train": {
+        "matpes": {
+          "E": [
+            661.050106,
+            591.688918
+          ],
+          "F": [
+            985.278597,
+            758.868905
+          ],
+          "S": [
+            79.4543069,
+            50.9940248
+          ],
+          "F_mae": [
+            626.630125,
+            463.787896
+          ],
+          "objective": [
+            22.455648717480216,
+            13.297535474652088
+          ],
+          "delta_F": -226.409692
+        },
+        "omat24": {
+          "E": [
+            495.731516,
+            524.785506
+          ],
+          "F": [
+            2384.0403,
+            2063.09651
+          ],
+          "S": [
+            50.250025,
+            48.995309
+          ],
+          "F_mae": [
+            1521.00142,
+            1278.78203
+          ],
+          "objective": [
+            134.78184441230613,
+            101.07767132870234
+          ],
+          "delta_F": -320.94379
+        },
+        "objective": [
+          78.61874656489317,
+          57.187603401677215
+        ]
+      },
+      "Valid": {
+        "matpes": {
+          "E": [
+            1404.78551,
+            1293.76454
+          ],
+          "F": [
+            1588.37547,
+            1540.58682
+          ],
+          "S": [
+            41.4014179,
+            27.0334113
+          ],
+          "F_mae": [
+            735.39416,
+            608.973384
+          ],
+          "objective": [
+            35.78398518548862,
+            33.39234388371574
+          ],
+          "delta_F": -47.78865
+        },
+        "omat24": {
+          "E": [
+            507.619226,
+            476.155321
+          ],
+          "F": [
+            2126.77457,
+            1877.46778
+          ],
+          "S": [
+            49.724306,
+            50.7554218
+          ],
+          "F_mae": [
+            1410.85486,
+            1232.55387
+          ],
+          "objective": [
+            106.04556294329231,
+            82.73165802248252
+          ],
+          "delta_F": -249.30679
+        },
+        "objective": [
+          70.91477406439046,
+          58.06200095309913
+        ]
+      }
+    },
+    "R6": {
+      "digests": {
+        "final.f3r": "555cf1ba664d761b0d890d30c09936f160542a4143b392b5e10a376eec222a99",
+        "train.log": "1c9e15292ae41524ce5b73166ca512e872f2f5880fbc6930e608529765adfc9e",
+        "train.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "matpes.csv": "0f9e692211ddd748294f19546d620a3991e82d9efcea7a3d4e6412462f17cdc0",
+        "matpes.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "matpes-frames.csv": "0c935f3c44fdd889d604241a983286c74220eb38c491cda9f98c631c575f407a"
+      },
+      "invocation_s": 20.624227745924145,
+      "draw_hash": "2d3413d7365c4e51",
+      "params": 2673568,
+      "recipe": "614120a9be46cb51",
+      "train_s": 12.124587,
+      "online_loss": 83.16990237,
+      "work": {
+        "epoch": 1,
+        "updates": 32,
+        "structures": 512,
+        "atoms": 7013,
+        "edges": 304754
+      },
+      "Train": {
+        "matpes": {
+          "E": [
+            660.024541,
+            591.321163
+          ],
+          "F": [
+            1011.88381,
+            793.362613
+          ],
+          "S": [
+            80.3640135,
+            67.7393692
+          ],
+          "F_mae": [
+            645.466367,
+            487.528631
+          ],
+          "objective": [
+            23.639461601392014,
+            14.675525624675013
+          ],
+          "delta_F": -218.521197
+        },
+        "omat24": {
+          "E": [
+            488.275219,
+            487.18589
+          ],
+          "F": [
+            2402.7927,
+            2052.91612
+          ],
+          "S": [
+            50.2672085,
+            47.4047694
+          ],
+          "F_mae": [
+            1542.47085,
+            1273.61238
+          ],
+          "objective": [
+            136.8954858145269,
+            100.0342849664429
+          ],
+          "delta_F": -349.87658
+        },
+        "objective": [
+          80.26747370795945,
+          57.35490529555896
+        ]
+      },
+      "Valid": {
+        "matpes": {
+          "E": [
+            1404.94064,
+            1365.00033
+          ],
+          "F": [
+            1606.08199,
+            1601.30259
+          ],
+          "S": [
+            41.4779878,
+            30.9961435
+          ],
+          "F_mae": [
+            749.729517,
+            632.332399
+          ],
+          "objective": [
+            36.539225330482104,
+            36.148235121963474
+          ],
+          "delta_F": -4.7794
+        },
+        "omat24": {
+          "E": [
+            484.643261,
+            443.223681
+          ],
+          "F": [
+            2164.18347,
+            1856.96156
+          ],
+          "S": [
+            49.1541457,
+            47.8291312
+          ],
+          "F_mae": [
+            1445.96363,
+            1227.42112
+          ],
+          "objective": [
+            109.762594236878,
+            80.885688634612
+          ],
+          "delta_F": -307.22191
+        },
+        "objective": [
+          73.15090978368005,
+          58.51696187828773
+        ]
+      }
+    }
+  },
+  "independent_dynamics": {
+    "host": "leeloo",
+    "root": "/mnt/homes/zwingel/loup-f3r-md/ce0b95054c6e/{logs,out}/full32/",
+    "protocol": "Same revision, R1/R6 final EMA, matched seed 42, 300 K, matpes, graph velocity Verlet 1 fs, 40 fs total. FD/FP64 O(3) passed first. Independent short observation, not a screening gate or rank.",
+    "observable": "peak absolute change of raw PE + KE, [meV/atom, step]. All four exceeded 0.02 meV/atom.",
+    "STO-40": {
+      "R1": [
+        0.0654,
+        40
+      ],
+      "R6": [
+        0.025861,
+        35
+      ]
+    },
+    "Si12O4": {
+      "R1": [
+        0.050985,
+        32
+      ],
+      "R6": [
+        0.063528,
+        36
+      ]
+    }
+  },
+  "matpes_final_sensitivity": {
+    "scope": "After observing MAE vs RMSE, remove only B0 peak frame for sensitivity. Never substitute this result for full RMSE. Index is zero-based; errors in meV/A.",
+    "index": 15,
+    "matpes_id": "matpes-20240214_1093742_14",
+    "mp_id": "mp-1093742",
+    "atoms": 8,
+    "components": [
+      384,
+      360
+    ],
+    "B0_source": "Native train.log [Influence] peak force RMSE and fraction; full RMS reconstructed from both, agreeing with rounded validation.",
+    "R_source": "Guarded saved final EMA --mode forces --precision fp32 --ckpt $arm/final.f3r --head matpes --xyz split/valid-matpes.xyz --properties $arm/matpes-frames.csv; recompute from force components checked against XYZ.",
+    "driver_sha256": "13ba39cca24ef1f45511308db637c547aafc08045f82e01aba850c4eb010dc7f",
+    "B0": {
+      "largest_index": 15,
+      "share_frame_15": 0.8404621663658999,
+      "full": 1417.7779731188134,
+      "full_minus_logged": -0.002026881186566243,
+      "without_frame_15": 584.863382752617,
+      "frame_15": 5199.089578926463
+    },
+    "R1": {
+      "largest_index": 15,
+      "share_frame_15": 0.8262173251280028,
+      "full": 1534.796055964591,
+      "full_minus_logged": -4.035408892377745e-06,
+      "without_frame_15": 660.797323297768,
+      "frame_15": 5580.303432368979
+    },
+    "R6": {
+      "largest_index": 15,
+      "share_frame_15": 0.8634936496722451,
+      "full": 1601.3025783307003,
+      "full_minus_logged": -1.1669299738059635e-05,
+      "without_frame_15": 611.0323340143996,
+      "frame_15": 5952.000626657435
+    }
+  }
+}

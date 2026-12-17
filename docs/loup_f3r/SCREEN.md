@@ -63,6 +63,30 @@ The replay binds all six saved EMA hashes and both validation inputs to the reco
 
 [Integrated replay at `ce0b95054c`](screen_reload_ce0b950.json): all 24 frame checks again passed on coraline in 7.832 s. Maxima were 7.58e−8 eV/atom, 2.06e−7 eV/Å force RMS, 9.14e−9 eV/Å³ stress, 1.20e−15 eV/Å net force per atom and 9.14e−8 eV/Å absolute signed bias. Elapsed times include overhead and do not establish a speed change.
 
+### Do full-width models learn in the first 32 updates?
+
+**Yes on this split.** Held-out force RMSE and the weighted objective fell on both heads for every fit. [Start32 receipt](screen_start32.json) records the exact commands, input and model hashes, exposure, timing and per-head energy, force and stress at initialization and final EMA. Force changes below are final minus initial in meV/Å; negative means improvement. The objective uses equal head means, all labels and the actual force normalization of 12 sites. It is not the average live loss during updates.
+
+| Fit | MatPES F (Δ) | OMat24 F (Δ) | TRAIN objective | Held-out objective | Train seconds |
+|---|---:|---:|---:|---:|---:|
+| B0 V35 P14 | 1523.24 → 1417.78 (−105.46) | 2075.41 → 1969.26 (−106.15) | unlogged → 54.92 | 66.85 → 59.78 | 0.078314 |
+| R1 | 1571.48 → 1534.80 (−36.68) | 2088.14 → 1894.86 (−193.28) | 77.00 → 57.22 | 68.67 → 58.71 | 5.321603 |
+| R2 | 1582.35 → 1513.85 (−68.50) | 2096.38 → 1890.01 (−206.37) | 77.27 → 56.43 | 69.34 → 58.06 | 5.535834 |
+| R3 | 1589.47 → 1504.60 (−84.87) | 2093.95 → 1882.24 (−211.71) | 77.38 → 55.58 | 69.37 → 57.48 | 7.831504 |
+| R4 | 1605.88 → 1515.40 (−90.48) | 2122.53 → 1872.83 (−249.70) | 78.81 → 56.36 | 71.11 → 57.40 | 10.028436 |
+| R5 | 1588.38 → 1540.59 (−47.79) | 2126.77 → 1877.47 (−249.31) | 78.62 → 57.19 | 70.91 → 58.06 | 10.472843 |
+| R6 | 1606.08 → 1601.30 (−4.78) | 2164.18 → 1856.96 (−307.22) | 80.27 → 57.35 | 73.15 → 58.52 | 12.124587 |
+
+Guarded coraline RTX A4000, MD `ce0b95054c`, GYM `7f160518f1`, archived native B0. Per TRAIN smoke file, keep the first 256 distinct unit-weight IDs, then 16 new IDs with ≤16 atoms and species seen in the corresponding head. No overlap by `matpes_id`, `mp_id`, `sid` or the OMat ID prefix before `_`. Both heads include Sr, Ti, O and Si. No development or test data. Logs, models and exact input bytes: `/mnt/homes/zwingel/loup-f3r-screen/start32/`.
+
+Seed/draw 42/42, one pass, batch 16 (F3R microbatch 16, B0 no accumulation), centered SOAP, 0.003 → 0.0001, EMA 0.98, E/F/S 1/20/100. Identical draw `2d3413d7365c4e51`, 512 frames and 7,013 atoms. F3R counted 304,754 directed edges at 6 Å; B0 counted 196,358 on each 5.2 Å list. The legacy logger prints rounded metrics and no epoch-zero TRAIN score when validation is present.
+
+Throughput warrants attention before scaling: F3R took seconds for work B0 finished in under 0.1 s. This short run is not a sustained benchmark or an arm ranking. Training force RMSE fell on both heads for every F3R variant, but R6 improved by only 4.78 meV/Å on held-out MatPES despite a 218.52 decrease on TRAIN. Its held-out MatPES force MAE fell from 749.73 to 632.33. These small, single-seed changes cannot establish generalization.
+
+**Post-hoc sensitivity only.** The same eight-atom Hf₂FeCu frame (index 15, `matpes-20240214_1093742_14`) contributed 84.05%, 82.62% and 86.35% of final MatPES squared force error for B0, R1 and R6 respectively. Omitting its 24 of 384 components would change the RMSE from 1417.78 to 584.86, 1534.80 to 660.80 and 1601.30 to 611.03 meV/Å respectively. The full scores stand. The B0 trainer logged frame influence directly; guarded R1 and R6 saved-EMA predictions on the 16 MatPES frames reproduced validation RMSE within 0.000012 meV/Å.
+
+**Independent dynamics observation:** On leeloo, the R1 and R6 EMAs passed finite-difference and FP64 O(3) checks before matched 300 K, seed 42, MatPES graph velocity Verlet runs (1 fs). Peak absolute raw PE+KE change per atom over 40 fs exceeded 0.02 meV in all four cases: STO-40 R1 0.065400 (step 40), R6 0.025861 (35); Si12O4 R1 0.050985 (32), R6 0.063528 (36). No promotion, threshold change or extrapolation to long-run drift.
+
 ### Matched development campaign
 
 `full` is a long experiment, not a smoke test. Run once per `SEED` (42, 43, 44) with a shared experiment root. Device class must match that seed's B0 fit. Each invocation runs **all six** reference-width arms into a fresh `seed-N` directory. Only after all three complete, run the CPU `score` command once:
