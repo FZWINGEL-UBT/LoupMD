@@ -209,6 +209,36 @@ requires a resolved gain on a primary error mask without material
 regression elsewhere; an extra edge pass must also earn its cost in
 a whole-step comparison. Do not select by training loss.
 
+### Scalar-conditioned channel rotations (V34, experimental)
+
+S1-D projects the angular densities with a matrix fixed for a given
+central element. Can the local scalar densities steer which radial
+combinations participate in tensor products and packet emission?
+Keep all 28 filters, 80 scalar descriptors and 64 hidden units.
+Rotate **radial copies**, not the spatial axes, before any contraction.
+For the 6, 6, 4 and 2 copies of angular degrees 1 through 4, pair the
+first half with the second. For each of nine pairs and each center Z:
+
+$$
+x=g/\sqrt{1+g^\top g}, \quad t=x^\top W_{Z,j}, \qquad
+(u,v)=(a-tb,b+ta)/\sqrt{1+t^2}.
+$$
+
+Here $g$ contains the ten raw scalar densities. The same transform for
+every component commutes with rotations and reflections and preserves
+the joint squared norm. It does **not** bound derivatives of the PES.
+Use the combined packet and contraction adjoints to compute
+$\bar t=(u\cdot\bar v-v\cdot\bar u)/(1+t^2)$, rotate the component
+adjoints back, then differentiate $x$ including its denominator.
+The warp uses existing invariant scratch for the nine tangents and
+their adjoints. No new neighbor loop, edge features or trajectory tape.
+
+The comparator is the unrotated model at identical site rank, support,
+transport, exposure and optimizer settings. A gain must resolve on a
+primary mask without material regression elsewhere. Separately test
+force parity, compression, 1 fs dynamics and whole-step time. A nonzero
+angle alone is not evidence that the extra capacity helps.
+
 ### Independent transport filters (V33, experimental)
 
 Mode 9 uses the same four radial shapes and pair gains to transport

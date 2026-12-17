@@ -466,6 +466,7 @@ struct GradCheckCase {
     int tensor_rank = 0;
     int shell_phase = 0;
     int site_rank = 0;
+    int rotate_channels = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -560,6 +561,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     if (c.refine) compare("refine", c.refine_offset(0), c.S*8);
     if (c.relay) compare("relay", c.relay_offset(0), c.S*c.relay_stride());
     if (c.tensor_rank) compare("pooled", c.pooled_offset(0), c.S*c.pooled_stride());
+    if (c.rotate_channels) compare("rotor",c.rotor_offset(0),c.S*c.rotor_size);
     if (c.site_rank) {
         compare("site_A",c.site_A(0),c.S*c.D_in1*c.site_rank);
         if (!c.direct_site()) compare("site_B",c.site_B(0),c.S*c.H1*c.site_rank);
@@ -729,6 +731,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.tensor_rank = tc.tensor_rank;
     cfg.shell_phase = tc.shell_phase;
     cfg.site_rank = tc.site_rank;
+    cfg.rotate_channels = tc.rotate_channels;
     cfg.pair_context = tc.pair_context;
     cfg.message_pass = tc.message_pass;
     const ZblTable core(cfg.zbl_on,vocab);
@@ -976,6 +979,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     if (C.refine) groups.push_back({"refine", C.refine_offset(0), C.S*8});
     if (C.relay) groups.push_back({"relay", C.relay_offset(0), C.S*C.relay_stride()});
     if (C.tensor_rank) groups.push_back({"pooled", C.pooled_offset(0), C.S*C.pooled_stride()});
+    if (C.rotate_channels) groups.push_back({"rotor",C.rotor_offset(0),C.S*C.rotor_size});
     if (C.site_rank) {
         groups.push_back({"site_A",C.site_A(0),C.S*C.D_in1*C.site_rank});
         if (!C.direct_site()) groups.push_back({"site_B",C.site_B(0),C.S*C.H1*C.site_rank});
@@ -1133,6 +1137,8 @@ static int run_all_gradchecks() {
         {"S1-D pair transport",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16},
         {"S1-D split transport",      3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0,11, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16},
         {"S1-D split product",        3, 1, 14, SW_PROD,  0, 0, 0, 2, 0, 0, 0, 16, 0,11, 0, 2, false, false, 4},
+        {"S1-D rotor local",          3, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0,  0, 1},
+        {"S1-D rotor adaptive",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 1},
         {"S1-D elemental site",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 0, 8},
         {"S1-D shell site",           3, 1,  0, SW_NONE,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2, 8},
         {"S1-D site rank16",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2, 16},
@@ -1298,6 +1304,7 @@ static void print_usage(FILE* out) {
         "  --tensor-rank 0|4|8              S1-D only: rank of local cross-radial tensor products instead of Relay.\n"
         "  --shell-phase 0..4               S1-D r2: original, fixed/chemical quartic odds, bounded pair warp or pair cutoff.\n"
         "  --site-rank 0|8|16|32|64         S1-B k2=4/5 or S1-D: elemental first layer (64: full additive matrix).\n"
+        "  --rotate-channels 0|1            S1-D: scalar-conditioned radial rotations before contraction.\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
         "  --message-pass 0..11             P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
@@ -1462,6 +1469,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--tensor-rank") { if (!mark("tensor-rank") || !take_int(opt.cfg.tensor_rank)) return false; }
         else if (a == "--shell-phase") { if (!mark("shell-phase") || !take_int(opt.cfg.shell_phase)) return false; }
         else if (a == "--site-rank") { if (!mark("site-rank") || !take_int(opt.cfg.site_rank)) return false; }
+        else if (a == "--rotate-channels") { if (!mark("rotate-channels") || !take_int(opt.cfg.rotate_channels)) return false; }
         else if (a == "--ordered") { if (!mark("ordered")) return false; if (!take_int(opt.cfg.ordered)) return false; }
         else if (a == "--pair-context") { if (!mark("pair-context")) return false; if (!take_int(opt.cfg.pair_context)) return false; }
         else if (a == "--message-pass") { if (!mark("message-pass")) return false; if (!take_int(opt.cfg.message_pass)) return false; }
@@ -1600,6 +1608,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--invariant-compression must be in [0,1] and requires --chemical-mix for nonzero values");
     if (c.shell_phase && !c.valid_shell_phase())
         return fail("--shell-phase needs 0, or 1..4 with S1-D --basis-r2 1, no Relay or tensor rank; 3 needs --warp1 >= 0; only 4 allows transport 5/9/11");
+    if (c.rotate_channels && !c.valid_rotation())
+        return fail("--rotate-channels needs 0, or 1 with S1-D and no Relay or pooled tensor rank");
     if (c.site_rank && !c.valid_site_rank())
         return fail("--site-rank needs 0, or 8/16/32/64 with S1-B k2=4/5 or S1-D, mix 4, H1 64, H-exp 16 and no Relay or pooled tensor rank; P14 transport 5/9/11 allows shell phase 0/4, field mode 10 needs phase 0");
     if (c.tensor_rank && !c.valid_tensor_rank())
@@ -1690,7 +1700,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","shell-phase","site-rank","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","shell-phase","site-rank","rotate-channels","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -2847,7 +2857,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
         a.cfg.invariant_compression != b.cfg.invariant_compression ||
         a.cfg.tensor_norm != b.cfg.tensor_norm || a.cfg.relay != b.cfg.relay ||
         a.cfg.tensor_rank != b.cfg.tensor_rank || a.cfg.shell_phase != b.cfg.shell_phase ||
-        a.cfg.site_rank != b.cfg.site_rank ||
+        a.cfg.site_rank != b.cfg.site_rank || a.cfg.rotate_channels != b.cfg.rotate_channels ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -3148,6 +3158,8 @@ int main(int argc, char** argv) {
         std::printf("[S1] Pooled tensor rank=%d before compression\n",model.cfg.tensor_rank);
     if (model.cfg.site_rank)
         std::printf("[S1] Elemental site rank=%d before SiLU\n",model.cfg.site_rank);
+    if (model.cfg.rotate_channels)
+        std::printf("[S1] Scalar-conditioned rotations: %d planes, %d weights\n",model.cfg.planes,model.cfg.S*model.cfg.rotor_size);
     if (model.cfg.shell_phase==4)
         std::printf("[S1] Shell phase=4 pair cutoff [%.9g,%.9g] A; work counts are list edges\n",.8*model.cfg.rc1,model.cfg.rc1);
     else if (model.cfg.shell_phase==3)
@@ -3465,6 +3477,8 @@ int main(int argc, char** argv) {
                 upd_ok = upd_ok && blk_diff(model.cfg.refine_offset(0),8*model.cfg.S)>0.0;
             if (model.cfg.tensor_rank)
                 upd_ok = upd_ok && blk_diff(model.cfg.pooled_offset(0),model.cfg.pooled_stride()*model.cfg.S)>0.0;
+            if (model.cfg.rotate_channels)
+                upd_ok &= blk_diff(model.cfg.rotor_offset(0),model.cfg.S*model.cfg.rotor_size)>0;
             if (model.cfg.site_rank)
                 upd_ok &= blk_diff(model.cfg.site_A(0),model.cfg.S*model.cfg.D_in1*model.cfg.site_rank)>0 &&
                           (model.cfg.direct_site() || blk_diff(model.cfg.site_B(0),model.cfg.S*model.cfg.H1*model.cfg.site_rank)>0);
@@ -3608,6 +3622,9 @@ int main(int argc, char** argv) {
             std::vector<TrainReal> hE3(m3.cfg.off.total);
             LFG1_CUDA_CHECK(cudaMemcpy(hE3.data(), m3.d_ema, (size_t)m3.cfg.off.total * sizeof(TrainReal), cudaMemcpyDeviceToHost));
             exact_ok = true;
+            if (m3.cfg.rotate_channels)
+                for (int i=0;i<m3.cfg.S*m3.cfg.rotor_size;++i)
+                    exact_ok &= hE3[m3.cfg.rotor_offset(0)+i] == TrainReal(ck.dE[ck.cfg.rotor_offset(0)+i]);
             if (m3.cfg.site_rank)
                 for (int i=0;i<m3.cfg.site_weights();++i)
                     exact_ok &= hE3[m3.cfg.site_A(0)+i] == TrainReal(ck.dE[ck.cfg.site_A(0)+i]);
@@ -3661,6 +3678,7 @@ int main(int argc, char** argv) {
             if (C.relay) blks.emplace_back(C.relay_offset(0),C.relay_stride()*C.S);
             if (C.tensor_rank) blks.emplace_back(C.pooled_offset(0),C.pooled_stride()*C.S);
             if (C.site_rank) blks.emplace_back(C.site_A(0),C.site_weights());
+            if (C.rotate_channels) blks.emplace_back(C.rotor_offset(0),C.S*C.rotor_size);
             if (C.ordered) blks.emplace_back(C.order_offset(0),C.order_size());
             if (C.free_pairs()) blks.emplace_back(C.pair_offset(0,0),C.pair_weights());
             if (C.chemical_mix) blks.emplace_back(C.mix_offset(0),C.mix_weights());

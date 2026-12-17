@@ -183,6 +183,13 @@ struct LoupFConfig {
     alignas(double) int tensor_rank = 0; // V27: learned cross-radial tensor factors
     alignas(double) int shell_phase = 0; // V29: radial resolution; V32: pair support
     alignas(double) int site_rank = 0; // V30: element-specific Gram/Gaunt contractions
+    alignas(double) int rotate_channels = 0; // V34: scalar-conditioned orthogonal radial mixing
+    static constexpr int planes=9, rotor_size=EdgeS1D::R0*planes;
+    __host__ __device__ int rotor_offset(int sp) const { return off.W1-(S-sp)*rotor_size; }
+    bool valid_rotation() const {
+        return rotate_channels==1 && s1_kind==3 && !relay && !tensor_rank && valid_wide() &&
+               (!site_rank || valid_site_rank()) && (!shell_phase || valid_shell_phase());
+    }
     // At full hidden width store the correction itself, not two factors.
     // In particular S1-B has fewer than 64 inputs: do not allocate a
     // redundant 64x64 right factor or give it an optimizer state.
@@ -383,6 +390,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (rotate_channels) return "LOUPFV34";
         if (split_transport()) return "LOUPFV33";
         if (shell_phase==4) return "LOUPFV32";
         if (field_energy()) return "LOUPFV31";
@@ -408,7 +416,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 30 ? sizeof(LoupFConfig) : version >= 29 ? offsetof(LoupFConfig,site_rank) :
+        return version >= 34 ? sizeof(LoupFConfig) : version >= 30 ? offsetof(LoupFConfig,rotate_channels) :
+               version >= 29 ? offsetof(LoupFConfig,site_rank) :
                version >= 27 ? offsetof(LoupFConfig,shell_phase) :
                version >= 26 ? offsetof(LoupFConfig,tensor_rank) :
                version >= 21 ? offsetof(LoupFConfig,relay) :
@@ -482,6 +491,7 @@ struct LoupFConfig {
         off.Pq1    = alloc(S * (R2 * CG) * K2);
         off.Po1    = alloc(S * (R3 * CG) * K3);
         off.Ph1    = alloc(S * (R4 * CG) * K4);
+        if (rotate_channels) alloc(S*rotor_size);
         off.W1     = alloc(D_in1 * w1_width());
         if (site_rank) alloc(site_weights());
         off.b1     = alloc(S * H1);
@@ -1810,6 +1820,89 @@ __device__ __forceinline__ void warp_tensor(int lane, float c, Num* x, Num* adj)
     __syncwarp();
 }
 
+// V34: learned rotations in multiplicity space, not in physical space.
+// Each of the 9 disjoint channel pairs shares one angle over all m.
+// t = tan(angle) = g.W / sqrt(1+g.g), g = the ten raw scalar densities.
+// Both the Gram/Gaunt features and the emitted packet see the rotation.
+template<class Num>
+__device__ __forceinline__ Num rotor_norm(const Num* g) {
+    Num n(1);
+    #pragma unroll
+    for (int k=0;k<EdgeS1D::R0;++k) n+=g[k]*g[k];
+    return num_rsqrt(n);
+}
+
+template<class Num>
+__device__ __forceinline__ Num rotor_tangent(const Num* g, Num inv,
+                                             const typename ScalarOf<Num>::type* w) {
+    Num t(0);
+    #pragma unroll
+    for (int k=0;k<EdgeS1D::R0;++k) t+=g[k]*w[k*LoupFConfig::planes];
+    return inv*t;
+}
+
+// Reverse takes the stored *outputs*: dL/dangle = u*bar(v)-v*bar(u).
+// No reconstruction, saved trig functions or extra global tape.
+template<bool Reverse,class Num>
+__device__ __forceinline__ Num rotor_plane(Num t,Num* y,Num* dy,int m,int stride,int gap) {
+    Num c=num_rsqrt(Num(1)+t*t),s=t*c,d(0);
+    for (int i=0;i<m;++i) {
+        const int a=stride*i,b=a+gap;
+        const Num u=y[a],v=y[b];
+        if constexpr (Reverse) {
+            Num du=dy[a],dv=dy[b];
+            d+=u*dv-v*du;
+            dy[a]=c*du+s*dv;
+            dy[b]=c*dv-s*du;
+        } else {
+            y[a]=c*u-s*v;
+            y[b]=c*v+s*u;
+        }
+    }
+    return d*c*c;
+}
+
+template<class Num>
+__device__ __forceinline__ Num rotor_adjoint(
+    Num x,Num inv,const Num* t,const Num* dt,
+    const typename ScalarOf<Num>::type* w,typename ScalarOf<Num>::type* dw) {
+    Num a(0);
+    #pragma unroll
+    for (int j=0;j<LoupFConfig::planes;++j) {
+        a+=(w[j]-x*t[j])*dt[j];
+        if (dw) atomic_add_pgrad(dw+j,x*dt[j]);
+    }
+    return a*inv;
+}
+
+template<bool Reverse,class Num>
+__device__ __forceinline__ void warp_rotate(int lane,const Num* g,const float* w,
+                                            Num* y,Num* dy,Num* din,float* dw) {
+    // At reverse entry the invariant reduction is finished. Only the ten
+    // scalar adjoints in din are live; reuse the rest for the angle pullback.
+    constexpr int R=EdgeS1D::R0;
+    Num* t=din+R;
+    Num* dt=t+LoupFConfig::planes;
+    if (lane<R) {
+        const Num inv=rotor_norm(g);
+        if (lane<LoupFConfig::planes) {
+            int m=lane<3 ? 3 : lane<6 ? 5 : lane<8 ? 7 : 9;
+            int width=lane<6 ? 6 : lane<8 ? 4 : 2;
+            int idx=lane<3 ? lane : lane<6 ? SiteD::Q+lane-3 :
+                    lane<8 ? SiteD::O+lane-6 : SiteD::H4;
+            Num a=rotor_tangent(g,inv,w+lane);
+            Num da=rotor_plane<Reverse>(a,y+idx,dy+idx,m,width,width/2);
+            if constexpr (Reverse) { t[lane]=a; dt[lane]=da; }
+        }
+        if constexpr (Reverse) {
+            __syncwarp((1u<<R)-1);
+            const int k=lane*LoupFConfig::planes;
+            din[lane]+=rotor_adjoint(g[lane]*inv,inv,t,dt,w+k,dw ? dw+k : nullptr);
+        }
+    }
+    __syncwarp();
+}
+
 template<typename Num, bool Reverse, class T, int J>
 __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict__ atom_sp,
                                    const float* __restrict__ P, const Num* __restrict__ G,
@@ -1836,6 +1929,9 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
     if constexpr (!Reverse) {
         project(proj, proj); // dg unused
         __syncwarp();
+        if constexpr (std::is_same_v<T,SiteD>)
+            if (cfg.rotate_channels)
+                warp_rotate<false>(lane,g,P+cfg.rotor_offset(sp),proj,adj,din,nullptr);
         if (cfg.tensor_norm) warp_tensor<false,T>(lane,float(cfg.tensor_norm),proj,adj);
         if (cfg.refine) {
             if (lane < 4)
@@ -1872,6 +1968,12 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
         }
         __syncwarp();
         Num* dg = dG + size_t(i)*L::M1;
+        if constexpr (std::is_same_v<T,SiteD>) {
+            if (cfg.rotate_channels) {
+                const int r=cfg.rotor_offset(sp);
+                warp_rotate<true>(lane,g,P+r,proj,adj,din,gP ? gP+r : nullptr);
+            }
+        }
         if (cfg.tensor_norm) warp_tensor<true,T>(lane,float(cfg.tensor_norm),proj,adj);
         if (cfg.refine) {
             // Recompute only the two linear projections. The invariant and
@@ -1900,6 +2002,28 @@ __device__ __forceinline__ void generic_tensor(
     for (int k=0;k<cfg.K2;++k) site_tensor<Reverse,5,6>(c,&Q[0][k],&dQ[0][k]);
     for (int k=0;k<cfg.K3;++k) site_tensor<Reverse,7,6>(c,&O[0][k],&dO[0][k]);
     for (int k=0;k<cfg.K4;++k) site_tensor<Reverse,9,4>(c,&H[0][k],&dH[0][k]);
+}
+
+// Independent scalar layout for the FP64 reference. Octupoles and
+// hexadecapoles here have padded row strides, unlike the warp tape.
+template<bool Reverse,typename Num>
+__device__ inline void generic_rotate(const Num* g,const typename ScalarOf<Num>::type* w,
+    Num v[][6],Num q[][6],Num o[][6],Num h[][4],
+    Num dv[][6],Num dq[][6],Num dO[][6],Num dh[][4],
+    Num* dg=nullptr,typename ScalarOf<Num>::type* dw=nullptr) {
+    constexpr int J=LoupFConfig::planes;
+    Num t[J],dt[J],inv=rotor_norm(g);
+    for (int j=0;j<J;++j) t[j]=rotor_tangent(g,inv,w+j);
+    for (int k=0;k<3;++k) {
+        dt[k]=rotor_plane<Reverse>(t[k],&v[0][k],&dv[0][k],3,6,3);
+        dt[3+k]=rotor_plane<Reverse>(t[3+k],&q[0][k],&dq[0][k],5,6,3);
+    }
+    for (int k=0;k<2;++k)
+        dt[6+k]=rotor_plane<Reverse>(t[6+k],&o[0][k],&dO[0][k],7,6,2);
+    dt[8]=rotor_plane<Reverse>(t[8],&h[0][0],&dh[0][0],9,4,1);
+    if constexpr (Reverse)
+        for (int k=0;k<EdgeS1D::R0;++k)
+            dg[k]+=rotor_adjoint(g[k]*inv,inv,t,dt,w+k*J,dw ? dw+k*J : nullptr);
 }
 
 template <typename Num>
@@ -1950,7 +2074,8 @@ __device__ __forceinline__ void site_project(
                 H4[m][k] = s;
             }
     }
-
+    if (cfg.rotate_channels)
+        generic_rotate<false>(g1,P+cfg.rotor_offset(sp),V1,Q1,O1,H4,V1,Q1,O1,H4);
 }
 
 template <typename Num>
@@ -3208,6 +3333,10 @@ __global__ void k_g1_s1_atom_bwd(
         gaunt3_bwd(din1[p++], d_G1_GAUNT.n334, d_G1_GAUNT.idx334, d_G1_GAUNT.val334, O1, o1b, dO1, O1, o1b, dO1, H4, h1b, dH4);
     }
 
+    if (cfg.rotate_channels) {
+        const int r=cfg.rotor_offset(sp);
+        generic_rotate<true>(g1,P+r,V1,Q1,O1,H4,dV1,dQ1,dO1,dH4,hat_g0,gP ? gP+r : nullptr);
+    }
     if (cfg.tensor_norm) generic_tensor<true>(cfg,V1,Q1,O1,H4,dV1,dQ1,dO1,dH4);
     if (cfg.refine) {
         site_project(cfg,sp,lmax,P,g1,V1,Q1,O1,H4);
@@ -3790,6 +3919,13 @@ public:
             }
         }
 
+        if (cfg.rotate_channels) {
+            for (int s=0;s<cfg.S;++s) {
+                Rng64 local(seed ^ (0x94d049bb133111ebULL*cfg.sp_z[s]));
+                for (int j=0;j<cfg.rotor_size;++j)
+                    hP[cfg.rotor_offset(s)+j]=Real(0.02*local.normal());
+            }
+        }
         // Preserve the shared draw of the corresponding rank-zero model.
         if (cfg.site_rank) {
             // Low-rank adaptation (Hu et al., arXiv:2106.09685). Small
@@ -3895,6 +4031,7 @@ public:
             if (cfg.refine) reg_adam(cfg.refine_offset(0),8*cfg.S);
             if (cfg.relay) reg_adam(cfg.relay_offset(0),cfg.relay_stride()*cfg.S);
             if (cfg.tensor_rank) reg_soap(cfg.pooled_offset(0),cfg.S,cfg.tensor_rank,16);
+            if (cfg.rotate_channels) reg_soap(cfg.rotor_offset(0),cfg.S,EdgeS1D::R0,cfg.planes);
             if (cfg.free_pairs()) reg_adam(cfg.pair_offset(0,0),cfg.pair_weights());
             if (cfg.chemical_mix) reg_soap(cfg.mix_offset(0),2*cfg.S*cfg.mix_terms(),cfg.RTOT,G1_N_BASIS1);
             if (cfg.ordered) reg_adam(cfg.order_offset(0),cfg.order_size());
@@ -4409,7 +4546,8 @@ public:
               (ver == 30 && std::memcmp(magic, "LOUPFV30", 8) == 0) ||
               (ver == 31 && std::memcmp(magic, "LOUPFV31", 8) == 0) ||
               (ver == 32 && std::memcmp(magic, "LOUPFV32", 8) == 0) ||
-              (ver == 33 && std::memcmp(magic, "LOUPFV33", 8) == 0)))
+              (ver == 33 && std::memcmp(magic, "LOUPFV33", 8) == 0) ||
+              (ver == 34 && std::memcmp(magic, "LOUPFV34", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4420,6 +4558,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 34 && !lc.valid_rotation())
+            return close_fail("ckpt: invalid S1-D channel rotation in " + path);
         if (ver == 33 && (!lc.split_transport() || !lc.wide_transport() || !lc.valid_wide() ||
                           (lc.shell_phase && !lc.valid_shell_phase()) || (lc.site_rank && !lc.valid_site_rank())))
             return close_fail("ckpt: invalid S1-D split transport in " + path);
@@ -4600,6 +4740,8 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
+        if (sc.rotate_channels && !cfg.rotate_channels)
+            return fail("init_trunk: cannot discard channel rotations");
         if (sc.site_rank>cfg.site_rank)
             return fail("init_trunk: cannot discard elemental site factors");
         if (sc.shell_phase != cfg.shell_phase)
@@ -4754,6 +4896,10 @@ public:
                             cpy_blk(cfg.site_B(sd)+h*cfg.site_rank,sc.site_B(ss)+h*sc.site_rank,sc.site_rank);
                     }
                 }
+            }
+            if (cfg.rotate_channels) {
+                if (sc.rotate_channels) cpy_blk(cfg.rotor_offset(sd),sc.rotor_offset(ss),cfg.rotor_size);
+                else std::fill_n(dst.begin()+cfg.rotor_offset(sd),cfg.rotor_size,Real(0));
             }
             if (cfg.tensor_rank) {
                 if (sc.tensor_rank) cpy_blk(cfg.pooled_offset(sd),sc.pooled_offset(ss),sc.pooled_stride());

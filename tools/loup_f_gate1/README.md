@@ -155,6 +155,14 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+`--rotate-channels 1` (experimental LOUPFV34) applies
+[scalar-conditioned radial rotations](../../docs/loup_f/ARCHITECTURE.md#scalar-conditioned-channel-rotations-v34-experimental)
+on S1-D before Gram, Gaunt and optional packet emission. No Relay or
+pooled tensor rank. Each element adds one 10×9 SOAP block. Fresh runs
+use a separate random stream. `--init-trunk` from an unrotated S1-D
+makes these rotations identities for shared species; the reverse
+conversion is not lossless and is rejected.
+
 `--site-rank 8`, `16` or `32` (experimental LOUPFV30) learns two matrices
 with that many columns per central element. The matrix before the first SiLU
 is `W1 + A_Z B_Zᵀ`, so all projected Gram and Gaunt combinations

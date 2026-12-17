@@ -53,6 +53,11 @@ between two second-shell gathers **instead of** the reciprocal pair
 kernel. Use `--mode check` on a trained checkpoint, including stress
 and contacts. Do not equate packet dimensions with the V28 cost.
 
+LOUPFV34 rotates pairs of projected radial channels with angles set
+by the local scalar densities. Unlike static site weights, these
+rotations change during MD. Both contractions and packet emission
+use the rotated channels. The same force check covers their derivatives.
+
 LOUPFV33 splits the adaptive transport filters from the reciprocal
 pair filters. Both tables are compiled once for the active species.
 The forward and reverse message gathers read the same transport table.
