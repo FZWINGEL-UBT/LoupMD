@@ -1088,6 +1088,11 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **[Four snapshots per parent](docs/loup_f/PRETRAINING_LONG.md#four-snapshots-per-parent-transfer-at-the-expense-of-general-accuracy)**:
+  65,536 new AIMD/relaxation slots at fixed budget. Thermal low improves,
+  general OMat worsens in all six E12 screens; 698 vs 203 rare endpoints
+  does not improve rare RMSE over random. Test smaller additive quota.
+
 - **[E100 ×3 adaptive rank 16 vs rank 8 without transport](docs/loup_f/long105_paired.csv)**:
   214.64/356.16/150.79 → 210.01/349.18/145.67; only general resolves.
   Lower validation error at equal training clock across all three seeds.

@@ -311,7 +311,7 @@ that the remaining general error is mainly novel structures.
 adaptive minus ILMlip OAM-M +4.05 [+1.51,+6.71] general, +10.87
 [−0.88,+23.98] rare, −9.56 [−23.03,+3.35] low. Low MAE is lower,
 −6.52 [−11.80,−1.58]. General RMSE still +61.96 vs DPA4 Mini and
-+89.63 vs GRACE-3L-OMAT-large. No common speed measurement implied.
++89.62 vs GRACE-3L-OMAT-large. No common speed measurement implied.
 
 - [Thermal](long105_reserve.csv): overall 152.33 → 147.94, new
   formulas 116.41 → 110.35, both resolved. [High sites](long105_reserve_sources.csv)
@@ -1241,6 +1241,43 @@ This gives 2,084,703 available frames and 372,897 unprotected draws.
 Compare against unchanged sampling too: new labels displace some
 presentations of the old pool. More rare endpoints need not improve
 rare forces or preserve equilibrium accuracy.
+
+#### Four snapshots per parent: transfer at the expense of general accuracy
+
+Seed 42, rank 16 with adaptive transport, 12 epochs, 49,152 updates.
+Single-seed contrasts within each support on the same board. The
+fixed-4.2 Å controls are on A4000 and pair-dependent ones on Ada;
+do not estimate a pure interaction between architecture and data
+from this table. The three expansion arms match per-epoch draw
+indices, structures and atoms, not edges. The incumbent also differs
+in which ordinary frames are drawn and in fitted normalization.
+
+| Support, draw | General | Rare | Low | Thermal new formulas | Thermal low |
+|---|---:|---:|---:|---:|---:|
+| Fixed, original | 218.39 | 357.78 | 156.11 | 113.58 | 98.72 |
+| Fixed, random | 220.40 | 361.97 | 153.28 | 111.51 | 96.18 |
+| Fixed, quartiles | 221.13 | 363.56 | 156.23 | 111.27 | 96.43 |
+| Fixed, coverage | 220.39 | 361.11 | 153.62 | 111.57 | 96.41 |
+| Pair, original | 215.94 | 355.97 | 152.71 | 111.08 | 95.87 |
+| Pair, random | 218.98 | 358.44 | 151.68 | 108.51 | 91.36 |
+| Pair, quartiles | 218.52 | 357.64 | 150.85 | 109.36 | 92.64 |
+| Pair, coverage | 218.90 | 362.75 | 148.25 | 108.27 | 91.71 |
+
+All six general regressions and thermal low improvements resolve by
+paired formula. None of the three main full masks distinguishes
+coverage from random on either backbone. In particular 3.4× more
+rare endpoints **did not** buy better rare predictions. Thermal high
+is inconclusive. WBM ΔH-span MAE worsens under fixed-support coverage
+148.20 → 169.25 meV/atom, Δ [+0.44,+42.73]. The three new pair-support
+fits clear only 4/9 small STO starts, despite all 15 parity checks and
+three large STO passes. Do not scale this displacement policy.
+
+| Receipts | Fixed | Pair |
+|---|---|---|
+| Force contrasts | [Original](dist104old_vs_original.csv), [random](dist104old_paired.csv), [fits](dist104old_force.csv) | [Original](dist104pair_vs_original.csv), [random](dist104pair_paired.csv), [fits](dist104pair_force.csv) |
+| Work and gates | [Curves](dist104old_curves.csv), [checks](dist104old_selection.csv) | [Curves](dist104pair_curves.csv), [checks](dist104pair_selection.csv) |
+| Thermal | [Reserve](dist104old_reserve.csv), [source](dist104old_reserve_sources.csv), [influence](dist104old_influence.csv) | [Reserve](dist104pair_reserve.csv), [source](dist104pair_reserve_sources.csv), [influence](dist104pair_influence.csv) |
+| Pressure | [Scores](dist104old_pressure_summary.csv), [errors](dist104old_pressure_errors.csv), [files](dist104old_pressure_files.csv) | [Scores](dist104pair_pressure_summary.csv), [errors](dist104pair_pressure_errors.csv), [files](dist104pair_pressure_files.csv) |
 
 #### More hot DFT states versus more aggressive targeting
 
