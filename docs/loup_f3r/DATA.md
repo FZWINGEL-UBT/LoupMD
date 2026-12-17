@@ -161,6 +161,9 @@ projection only. Each native call is guarded and capped at 35 s. The receipt
 retains separate binary hashes: after the original 60 s campaign cap,
 completed TRAIN arrays were reused and the direct DEV scorer's TRAIN path
 was checked on matched first packs (max difference 1.43e−14).
+Set `C` to the archive root, `PY` to the NumPy/ASE interpreter,
+`GPU_GUARD` to the workstation guard script, and `SPLIT`, `BIN`, `OUT`
+to unused paths under the shared home. Keep BLAS single-threaded.
 
 ```sh
 A=tools/loup_f3r_data
@@ -171,3 +174,27 @@ for phase in train dev; do
   "$PY" -B "$A/joint_response.py" "$phase" "$GPU_GUARD" "$C" "$SPLIT" "$BIN" "$OUT" || exit
 done
 ```
+
+**[V41 scalar receipt](scalar_response.json): no material benefit either.**
+Same split, EMAs, weighting and controls, **not independent confirmation**.
+At `e51e5515e0` each scalar row starts at `[0, 0, .5, −.25, .5, .25]`;
+only the first two amplitudes enter the joint response. Conditional rank
+four (89–100% norms retained) removed just 0.008–0.040 meV/Å of TRAIN
+RMSE. In DEV, low-force error increased in all seeds for the nested
+contrast. On the 15 unseen formulas it was inconclusive (−0.242
+[−0.715, +0.321]). Intervals describe formula sampling for the fixed EMAs,
+not seed uncertainty or simultaneous coverage.
+
+| Mask | Scalar | Nested | Nested − old [95%], meV/Å |
+|---|---:|---:|---:|
+| General | 210.953 | 210.971 | −0.005 [−0.031, +0.020] |
+| Rare | 354.998 | 355.098 | +0.104 [+0.028, +0.179] |
+| Validation low | 103.594 | 103.724 | +0.361 [+0.086, +0.661] |
+
+Use the same build and phase loop with a fresh output directory and append
+`--scalar-from "$V40_OUT"` to each `joint_response.py` call. Retain the
+V40 raw `.f64` and JSON files: their hashes bind the reused B0 and P14
+controls. Only TRAIN controls are read before freezing. Checks on the V41
+build: V40 first-pack replay within 2.14e−14, V40 cached metrics and
+intervals reproduced, shared control differences ≤6.33e−15, scalar
+lift/closure errors ≤2.45e−14.

@@ -34,13 +34,15 @@ def indices(records):
     return energy, force, stress
 
 
-def response(native, ckpt, split, meta, phase, audit, output, guard):
+def response(native, ckpt, split, meta, phase, audit, output, guard, controls):
     coeff = output / f'{phase}.audit'
     data = output / f'{phase}.f64'
     np.savetxt(coeff, audit)
-    proc = subprocess.run(['python3', guard, 'timeout', '35s', native, ckpt, coeff, data,
-                           *[split / f'{phase}-{h}.xyz' for h in HEADS]],
-                          stdout=subprocess.PIPE, text=True)
+    cmd = ['python3', guard, 'timeout', '35s', native, ckpt, coeff, data,
+           *[split / f'{phase}-{h}.xyz' for h in HEADS]]
+    if controls:
+        cmd.extend(['--scalar-from', controls])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
     print(proc.stdout, end='', flush=True)
     if proc.returncode:
         raise SystemExit(proc.returncode)
@@ -171,7 +173,7 @@ def contrasts(dev, forces, bucket, unseen=False):
     return result
 
 
-def run(cache, split, native, output, guard, phase):
+def run(cache, split, native, output, guard, phase, scalar_from):
     million.require_hash(split/'split.json', SPLIT)
     meta = json.loads((split/'split.json').read_text())
     check_files(split, meta['files'])
@@ -180,33 +182,56 @@ def run(cache, split, native, output, guard, phase):
         million.require_hash(DOC / name, PLAN['docs_sha256'][name])
     ledger = {(r['fit'], r['head']): r['force_sha256'] for r in rows('cross117_models.csv')}
     pins = {r['seed']: r['final_sha256'] for r in rows(table) if r['arm'] == PLAN['arm']}
+    if scalar_from:
+        # Never consult the V40 DEV receipt to prepare a TRAIN solve.
+        name = 'frozen.json' if phase == 'train' else 'scores.json'
+        reference = json.loads((scalar_from/name).read_text())
+        require(reference['split_sha256'] == SPLIT and 'scalar_slopes' not in reference and
+                tuple(reference['columns']) == COLUMNS and tuple(reference['modes']) == MODES,
+                'incompatible V40 controls')
     if phase == 'train':
         output.mkdir()
         result = dict(split_sha256=SPLIT, train_native_sha256=sha256(native), modes=MODES, columns=COLUMNS,
                       history=meta['history'], seeds={})
+        if scalar_from:
+            result['scalar_slopes'] = [.5, -.25, .5, .25]
     else:
         result = json.loads((output/'frozen.json').read_text())
         require(result['split_sha256'] == SPLIT and tuple(result['columns']) == COLUMNS and
                 tuple(result['modes']) == MODES, 'incompatible TRAIN projection')
         result['dev_native_sha256'] = sha256(native)
+        require(('scalar_slopes' in result) == bool(scalar_from), 'changed joint family')
     forces = []
     for seed, folder in PLAN['fits'].items():
         ckpt = cache / folder / 'final.loupf'
         million.require_hash(ckpt, pins[seed])
         dest = output / seed
+        controls = None
+        if scalar_from:
+            controls = scalar_from / seed / f'{phase}.f64'
+            previous = reference['seeds'][seed]
+            require(previous['checkpoint'] == pins[seed], 'different V40 parent')
+            million.require_hash(controls, previous[phase+'_check']['sha256'])
         if phase == 'train':
             dest.mkdir()
-            train, audit = response(native, ckpt, split, meta, 'train', np.arange(1, 9)/32, dest, guard)
+            train, audit = response(native, ckpt, split, meta, 'train', np.arange(1, 9)/32, dest, guard, controls)
             coeff, diagnostics = projection(train)
             metrics, _ = evaluate(train, coeff)
             result['seeds'][seed] = dict(checkpoint=pins[seed], train_check=audit, svd=diagnostics, train=metrics)
+            if scalar_from:
+                result['seeds'][seed]['v40_train_sha256'] = previous['train_check']['sha256']
+                require(np.allclose(previous['svd']['old']['delta'], diagnostics['old']['delta'],
+                                    rtol=1e-8, atol=1e-10), 'changed P14 projection')
             print(seed, 'weighted TRAIN F RMSE', diagnostics['weighted_rmse'], flush=True)
             continue
         row = result['seeds'][seed]
         require(row['checkpoint'] == pins[seed], 'changed parent')
         million.require_hash(dest/'train.f64', row['train_check']['sha256'])
         fixed = np.asarray([row['svd'][mode]['delta'] for mode in MODES[1:]])
-        dev, row['dev_check'] = response(native, ckpt, split, meta, 'dev', fixed, dest, guard)
+        if scalar_from:
+            require(previous['train_check']['sha256'] == row['v40_train_sha256'], 'changed V40 controls')
+            row['v40_dev_sha256'] = previous['dev_check']['sha256']
+        dev, row['dev_check'] = response(native, ckpt, split, meta, 'dev', fixed, dest, guard, controls)
         row['dev'], errors = evaluate(dev, None)
         row['archive_force_rms_eV_A'] = parity(ckpt.parent, meta, errors, ledger)
         forces.append(errors)
@@ -228,5 +253,6 @@ if __name__ == '__main__':
     parser.add_argument('split', type=Path)
     parser.add_argument('native', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--scalar-from', type=Path, help='V41 with frozen slopes; reuse controls from V40 output')
     args = parser.parse_args()
-    run(args.cache, args.split, args.native.resolve(), args.output, args.guard, args.phase)
+    run(args.cache, args.split, args.native.resolve(), args.output, args.guard, args.phase, args.scalar_from)
