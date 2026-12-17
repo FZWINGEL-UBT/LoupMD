@@ -41,6 +41,16 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Loup-F3R training-only speed](tools/loup_f3r_md/PAPER_SOURCES.md):
+  MD chain `2dfee7c4b5` → `83f3d534a0` → `0a3447a38d` → `157ed54c70` →
+  `9eabf7465d` → `4d8c6b03da` on baseline `14170c4758`/`ce0b95054c`
+  (GYM `e154fec2fc` unchanged); receipts `58ea01bc3c`, pilot
+  `abd9bf3f8f` 24/24. Matched leto Ada start32 ordinary step 2
+  (upload+E/F/S+loss+mixed+SOAP+EMA, mean ms) R1 121.90→24.11 (5.06×),
+  R6 239.63→80.97 (2.96×); cold R6 train 5.011188→1.729310 s. Memory
+  traded up (appendix). Training-only, not time-to-accuracy; no
+  promotion.
+
 - 17 Dec 2026 — [Loup-F3R trained-kernel increment](docs/loup_f3r/SCREEN.md):
   `147c62d50f` → `ce0b95054c` separate hardware tests
   ([PAPER_SOURCES](tools/loup_f3r_md/PAPER_SOURCES.md)), not whole-MD;
@@ -1217,6 +1227,29 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   the same narrow smoke STO-40 (seed 42, leeloo): 40 fs peak
   0.0457459914323 at step 33, `NOT_10PS`; trajectory
   `/mnt/homes/zwingel/loup-f3r-md/ce0b95054c6e/`.
+
+- **MEASUREMENT — training-only speed (`14170c4758`/`ce0b95054c` + GYM
+  `e154fec2fc` unchanged → `4d8c6b03da`).** MD chain retained forward
+  `2dfee7c4b5` → joint `83f3d534a0` → local CSR `0a3447a38d` → dense
+  `157ed54c70` → angular `9eabf7465d` → bounded compact path tape
+  `4d8c6b03da`; kernel receipts in
+  [PAPER_SOURCES.md](tools/loup_f3r_md/PAPER_SOURCES.md) (`58ea01bc3c`),
+  independent trained pilot `abd9bf3f8f` 24/24, R6 319/319 active,
+  mixed FD 3.695e−8, mem/race/sync clean; same-engine cache kernels
+  202→517→518→202, mixed 6→6→0→6. Matched `leto` RTX 4000 Ada, real
+  start32 EMA-trained, first 16 frames (180 atoms/7176 edges),
+  same-process ABBA/BAAB ordinary step 2 with shared optimizer
+  history, upload+E/F/S+loss+mixed+SOAP+EMA mean ms: R1 121.90→24.11
+  (5.06×), R6 239.63→80.97 (2.96×); first refresh R1 134.19→36.24,
+  R6 253.17→94.89. Engine-only resident @512/32768 old→new MiB R1
+  160–162→314–316, R6 196–198→1392–1394 (memory cost). Guarded cold
+  R6 (256, micro16, same 3612 atoms/166414 edges): train
+  5.011188→1.729310 s, wall 5.836407→2.558455, loss 66.64280659, norm
+  349.0638. **Not time-to-accuracy:** first-refresh ΔEMA is comparable
+  to the step itself even on identical binaries (cross-binary
+  greater); seed-42 8-update/128-frame R6 mean live loss +2.96%,
+  held-out ranges overlap; no precision relaxation, no promotion.
+  Primary timing docs: GYM `src/train/f3r/README.md` (being updated).
 
 ### Loup-F 2, native development screens
 
