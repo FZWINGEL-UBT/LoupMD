@@ -1,0 +1,707 @@
+{
+  "raw": {
+    "raw_sha256": {
+      "val-300.aselmdb": "2baad54670f6816ae7f12c0c8094f022bb84b11d883509c118b9c4f7f6a3a41b",
+      "val-500.aselmdb": "b48f7e074463130ca14700dccb6b20d39495fb41688d762e740ed2b95f9c2e20",
+      "val-1000.aselmdb": "a8d36fbdf0cba838543cc7aad7b26c4e55d91cf860b1f1e5baf7bf19e803c21e"
+    },
+    "exact_EFS_rows": {
+      "val-300.aselmdb": 1079,
+      "val-500.aselmdb": 1245,
+      "val-1000.aselmdb": 1260
+    },
+    "max_wrapped_delta_A": 1.4210854715202004e-14,
+    "fields": [
+      "calculator",
+      "calculator_parameters",
+      "cell",
+      "ctime",
+      "data",
+      "energy",
+      "forces",
+      "initial_magmoms",
+      "mtime",
+      "numbers",
+      "pbc",
+      "positions",
+      "stress",
+      "unique_id",
+      "user"
+    ],
+    "data_fields": [
+      "calc_id",
+      "composition_reduced",
+      "correction_warnings",
+      "elements",
+      "energy_adjustments_mp2020",
+      "energy_corrected_mp2020",
+      "energy_correction_uncertainty_mp2020",
+      "parent_id",
+      "parent_prototype_label",
+      "prototype_error",
+      "prototype_label",
+      "sid",
+      "task_type"
+    ],
+    "dev_frames": 512,
+    "dev_max_abs_stress_eV_A3": 0.4537016699363886,
+    "dev_peak_force_eV_A": 43.051330529416205
+  },
+  "xyz_sha256": "5690975efd01c58038a437991269d22a8775be46dbe521e1e342fbd6d7291ba8",
+  "frames": 3072,
+  "atoms": 41665,
+  "max_abs_mean_force_component_eV_A": 3.000000070585429e-09,
+  "groups": {
+    "general": {
+      "frames": 2048,
+      "atoms": 27755,
+      "contact": 0,
+      "La_Lu_present": 662,
+      "Ce_Eu_Gd_present": 62
+    },
+    "contact": {
+      "frames": 1024,
+      "atoms": 13910,
+      "contact": 1024,
+      "La_Lu_present": 359,
+      "Ce_Eu_Gd_present": 70
+    },
+    "La_Lu_present": {
+      "frames": 1021,
+      "atoms": 14781,
+      "contact": 359,
+      "La_Lu_present": 1021,
+      "Ce_Eu_Gd_present": 132
+    },
+    "Ce_Eu_Gd_present_posthoc": {
+      "frames": 132,
+      "atoms": 1929,
+      "contact": 70,
+      "La_Lu_present": 132,
+      "Ce_Eu_Gd_present": 132
+    },
+    "max_abs_S_gt_0.5": {
+      "frames": 21,
+      "atoms": 297,
+      "contact": 15,
+      "La_Lu_present": 18,
+      "Ce_Eu_Gd_present": 18
+    },
+    "max_abs_S_gt_1": {
+      "frames": 8,
+      "atoms": 114,
+      "contact": 7,
+      "La_Lu_present": 8,
+      "Ce_Eu_Gd_present": 8
+    },
+    "max_abs_S_gt_2": {
+      "frames": 3,
+      "atoms": 38,
+      "contact": 3,
+      "La_Lu_present": 3,
+      "Ce_Eu_Gd_present": 3
+    }
+  },
+  "dev_xyz_sha256": "66404231232ca6c130a4592bf322c2369ca2c9d5e9f1da52b88f51263ff474a4",
+  "interpretation": "All scores use original eV/A and eV/A^3 labels. Negation and unit alternatives are diagnostics only. Group SSE shares overlap. Raw SCF convergence not recorded.",
+  "models": {
+    "control-best": {
+      "F_RMSE_meV_A": 272.45850994424194,
+      "F_SSE_pct": {
+        "general": 51.651489824112204,
+        "contact": 48.3485101758878,
+        "La_Lu_present": 35.0320480081933,
+        "Ce_Eu_Gd_present_posthoc": 15.781569450397193,
+        "max_abs_S_gt_0.5": 8.182491813477856,
+        "max_abs_S_gt_1": 4.1907034373937675,
+        "max_abs_S_gt_2": 2.725065394995269
+      },
+      "archived_S_RMSE_meV_A3": 82.341
+    },
+    "wide-best": {
+      "F_RMSE_meV_A": 277.01656426274377,
+      "F_SSE_pct": {
+        "general": 49.73090744761819,
+        "contact": 50.269092552381814,
+        "La_Lu_present": 35.72602637671867,
+        "Ce_Eu_Gd_present_posthoc": 15.5457132284147,
+        "max_abs_S_gt_0.5": 7.784375749444089,
+        "max_abs_S_gt_1": 3.9311348642782,
+        "max_abs_S_gt_2": 2.563501265899836
+      },
+      "archived_S_RMSE_meV_A3": 82.32
+    },
+    "OAM-XS-omat": {
+      "F_RMSE_meV_A": 258.2252441342259,
+      "F_SSE_pct": {
+        "general": 52.98732460670208,
+        "contact": 47.01267539329792,
+        "La_Lu_present": 33.90694541171123,
+        "Ce_Eu_Gd_present_posthoc": 16.617564760105633,
+        "max_abs_S_gt_0.5": 9.176615260849784,
+        "max_abs_S_gt_1": 4.691342362162559,
+        "max_abs_S_gt_2": 3.0761278331973774
+      },
+      "S_RMSE_meV_A3": 83.29445162597743,
+      "S_SSE_pct": {
+        "general": 10.559452598725468,
+        "contact": 89.44054740127451,
+        "La_Lu_present": 99.32155572677112,
+        "Ce_Eu_Gd_present_posthoc": 99.21692533322701,
+        "max_abs_S_gt_0.5": 95.38107988456223,
+        "max_abs_S_gt_1": 85.07765446736126,
+        "max_abs_S_gt_2": 60.50887844552148
+      },
+      "hydrostatic_SSE_pct": 99.50015939292314,
+      "S_MAE_meV_A3": 8.643853491057131,
+      "negated_label_MAE_meV_A3": 68.60134818781748,
+      "label_as_GPa_MAE_meV_A3": 31.68450520174905,
+      "label_as_VASP_kbar_MAE_meV_A3": 31.913761248942212,
+      "median_frame_RMS_meV_A3": 3.324997962933388,
+      "worst_stress_frame": 2128,
+      "worst_force_frame": 2267
+    },
+    "OAM-S-omat": {
+      "F_RMSE_meV_A": 240.21872040925686,
+      "F_SSE_pct": {
+        "general": 51.84563989859482,
+        "contact": 48.15436010140519,
+        "La_Lu_present": 35.6658045103023,
+        "Ce_Eu_Gd_present_posthoc": 18.65549938631406,
+        "max_abs_S_gt_0.5": 10.522824120294159,
+        "max_abs_S_gt_1": 5.331171859463269,
+        "max_abs_S_gt_2": 3.587817363479565
+      },
+      "S_RMSE_meV_A3": 83.293941294447,
+      "S_SSE_pct": {
+        "general": 10.520616982402972,
+        "contact": 89.47938301759703,
+        "La_Lu_present": 99.36355404250709,
+        "Ce_Eu_Gd_present_posthoc": 99.2664902228208,
+        "max_abs_S_gt_0.5": 95.42519333026169,
+        "max_abs_S_gt_1": 85.16003868015096,
+        "max_abs_S_gt_2": 60.586101109893164
+      },
+      "hydrostatic_SSE_pct": 99.53122590636507,
+      "S_MAE_meV_A3": 8.392675230659329,
+      "negated_label_MAE_meV_A3": 68.56628041057401,
+      "label_as_GPa_MAE_meV_A3": 31.64358081515295,
+      "label_as_VASP_kbar_MAE_meV_A3": 31.87274613827792,
+      "median_frame_RMS_meV_A3": 2.979603484567612,
+      "worst_stress_frame": 2128,
+      "worst_force_frame": 2267
+    },
+    "OAM-M-omat": {
+      "F_RMSE_meV_A": 232.38657284478663,
+      "F_SSE_pct": {
+        "general": 52.32548710085112,
+        "contact": 47.67451289914889,
+        "La_Lu_present": 36.07446632388258,
+        "Ce_Eu_Gd_present_posthoc": 19.321001864946243,
+        "max_abs_S_gt_0.5": 10.794288578544254,
+        "max_abs_S_gt_1": 5.354495316915641,
+        "max_abs_S_gt_2": 3.5839065450695062
+      },
+      "S_RMSE_meV_A3": 83.44804770247134,
+      "S_SSE_pct": {
+        "general": 10.455511306546928,
+        "contact": 89.54448869345309,
+        "La_Lu_present": 99.38355818489529,
+        "Ce_Eu_Gd_present_posthoc": 99.28676276697954,
+        "max_abs_S_gt_0.5": 95.47292334561789,
+        "max_abs_S_gt_1": 85.24842127115319,
+        "max_abs_S_gt_2": 60.65920426481289
+      },
+      "hydrostatic_SSE_pct": 99.53747811975622,
+      "S_MAE_meV_A3": 8.338726177189104,
+      "negated_label_MAE_meV_A3": 68.58167105156261,
+      "label_as_GPa_MAE_meV_A3": 31.65375307770757,
+      "label_as_VASP_kbar_MAE_meV_A3": 31.882857153128878,
+      "median_frame_RMS_meV_A3": 2.9029296103788034,
+      "worst_stress_frame": 2128,
+      "worst_force_frame": 2267
+    },
+    "DPA4C-Nano-OMat24": {
+      "F_RMSE_meV_A": 294.77138788400777,
+      "F_SSE_pct": {
+        "general": 51.423086626881684,
+        "contact": 48.576913373118316,
+        "La_Lu_present": 32.376879989891506,
+        "Ce_Eu_Gd_present_posthoc": 14.513683920442949,
+        "max_abs_S_gt_0.5": 7.970161224887296,
+        "max_abs_S_gt_1": 4.424567378758463,
+        "max_abs_S_gt_2": 2.8783989299639754
+      },
+      "S_RMSE_meV_A3": 83.21306587383627,
+      "S_SSE_pct": {
+        "general": 10.600991680779982,
+        "contact": 89.39900831922002,
+        "La_Lu_present": 99.2486413385256,
+        "Ce_Eu_Gd_present_posthoc": 99.13094477011906,
+        "max_abs_S_gt_0.5": 95.30587716637994,
+        "max_abs_S_gt_1": 85.04295300594619,
+        "max_abs_S_gt_2": 60.50246555222045
+      },
+      "hydrostatic_SSE_pct": 99.46102818397681,
+      "S_MAE_meV_A3": 8.83607686124917,
+      "negated_label_MAE_meV_A3": 68.50738846973854,
+      "label_as_GPa_MAE_meV_A3": 31.604622812130145,
+      "label_as_VASP_kbar_MAE_meV_A3": 31.834043084326225,
+      "median_frame_RMS_meV_A3": 3.326490621147763,
+      "worst_stress_frame": 2128,
+      "worst_force_frame": 2267
+    },
+    "DPA4C-Mini-OMat24": {
+      "F_RMSE_meV_A": 249.43815201364805,
+      "F_SSE_pct": {
+        "general": 52.0824165123894,
+        "contact": 47.9175834876106,
+        "La_Lu_present": 35.2704295867821,
+        "Ce_Eu_Gd_present_posthoc": 17.889246705165153,
+        "max_abs_S_gt_0.5": 9.726758463356992,
+        "max_abs_S_gt_1": 4.965010046859496,
+        "max_abs_S_gt_2": 3.254651953440318
+      },
+      "S_RMSE_meV_A3": 83.23014004181825,
+      "S_SSE_pct": {
+        "general": 10.542413712482748,
+        "contact": 89.45758628751726,
+        "La_Lu_present": 99.35421071166846,
+        "Ce_Eu_Gd_present_posthoc": 99.25675088896071,
+        "max_abs_S_gt_0.5": 95.41850623622562,
+        "max_abs_S_gt_1": 85.1120919489714,
+        "max_abs_S_gt_2": 60.56264153475598
+      },
+      "hydrostatic_SSE_pct": 99.52022055345812,
+      "S_MAE_meV_A3": 8.343349832493525,
+      "negated_label_MAE_meV_A3": 68.60573605440689,
+      "label_as_GPa_MAE_meV_A3": 31.67067049878169,
+      "label_as_VASP_kbar_MAE_meV_A3": 31.90054025691117,
+      "median_frame_RMS_meV_A3": 2.767681095265694,
+      "worst_stress_frame": 2128,
+      "worst_force_frame": 2267
+    },
+    "DPA4-Nano-OMat24-v20260805": {
+      "F_RMSE_meV_A": 216.49593740511057,
+      "F_SSE_pct": {
+        "general": 51.23207260806539,
+        "contact": 48.76792739193463,
+        "La_Lu_present": 38.45748159931947,
+        "Ce_Eu_Gd_present_posthoc": 22.239901538176543,
+        "max_abs_S_gt_0.5": 13.029557236295304,
+        "max_abs_S_gt_1": 6.649289063043245,
+        "max_abs_S_gt_2": 4.28826784353014
+      },
+      "S_RMSE_meV_A3": 83.17731007397563,
+      "S_SSE_pct": {
+        "general": 10.500598519680478,
+        "contact": 89.49940148031952,
+        "La_Lu_present": 99.43280479204657,
+        "Ce_Eu_Gd_present_posthoc": 99.34452741425224,
+        "max_abs_S_gt_0.5": 95.5058198797122,
+        "max_abs_S_gt_1": 85.19725905457597,
+        "max_abs_S_gt_2": 60.62814220749139
+      },
+      "hydrostatic_SSE_pct": 99.55839577427881,
+      "S_MAE_meV_A3": 7.961595605334089,
+      "negated_label_MAE_meV_A3": 68.66361992036312,
+      "label_as_GPa_MAE_meV_A3": 31.716399864452136,
+      "label_as_VASP_kbar_MAE_meV_A3": 31.946130037898925,
+      "median_frame_RMS_meV_A3": 2.3894292879735795,
+      "worst_stress_frame": 2128,
+      "worst_force_frame": 2267
+    },
+    "DPA4-Mini-OMat24-v20260805": {
+      "F_RMSE_meV_A": 171.9298224403574,
+      "F_SSE_pct": {
+        "general": 49.39392668552826,
+        "contact": 50.60607331447174,
+        "La_Lu_present": 45.86808996557065,
+        "Ce_Eu_Gd_present_posthoc": 33.00038805863466,
+        "max_abs_S_gt_0.5": 19.627902143549687,
+        "max_abs_S_gt_1": 10.206869998634719,
+        "max_abs_S_gt_2": 6.677271791774266
+      },
+      "S_RMSE_meV_A3": 83.14370859242693,
+      "S_SSE_pct": {
+        "general": 10.444050183399954,
+        "contact": 89.55594981660008,
+        "La_Lu_present": 99.48676272283171,
+        "Ce_Eu_Gd_present_posthoc": 99.41224292387534,
+        "max_abs_S_gt_0.5": 95.57188830043677,
+        "max_abs_S_gt_1": 85.28433555895077,
+        "max_abs_S_gt_2": 60.71884530680207
+      },
+      "hydrostatic_SSE_pct": 99.61446471863698,
+      "S_MAE_meV_A3": 7.433408293400615,
+      "negated_label_MAE_meV_A3": 68.83155496116846,
+      "label_as_GPa_MAE_meV_A3": 31.86126124422538,
+      "label_as_VASP_kbar_MAE_meV_A3": 32.09158392687663,
+      "median_frame_RMS_meV_A3": 1.731669637647483,
+      "worst_stress_frame": 2128,
+      "worst_force_frame": 2267
+    }
+  },
+  "highest_abs_reference_stress": [
+    {
+      "frame": 2128,
+      "uid": "agm001105078_ABC3_0_spg221_0_0_rattled-300-subsampled_u55reh",
+      "source": "val-300.aselmdb:11574",
+      "formula": "Gd1Ir1Lu3",
+      "stratum": "contact",
+      "min_A": 2.3416656655972012,
+      "peak_eV_A": 7.813297061620195,
+      "trace_over_3_eV_A3": -3.6717402749970276,
+      "predicted_trace_over_3_eV_A3": {
+        "OAM-XS-omat": -0.023368059057499713,
+        "OAM-S-omat": -0.02023742681984315,
+        "OAM-M-omat": -0.012889347073713503,
+        "DPA4C-Nano-OMat24": -0.02386680757496069,
+        "DPA4C-Mini-OMat24": -0.02264800989248884,
+        "DPA4-Nano-OMat24-v20260805": -0.02082934593167743,
+        "DPA4-Mini-OMat24-v20260805": -0.020019030279230184
+      },
+      "frame_F_RMSE_meV_A": {
+        "control-best": 499.4706492529122,
+        "wide-best": 499.3671283783016,
+        "OAM-XS-omat": 481.205606561509,
+        "OAM-S-omat": 445.409937700091,
+        "OAM-M-omat": 439.85752873372735,
+        "DPA4C-Nano-OMat24": 420.1056849711079,
+        "DPA4C-Mini-OMat24": 445.31703871647716,
+        "DPA4-Nano-OMat24-v20260805": 476.54787991866783,
+        "DPA4-Mini-OMat24-v20260805": 458.7173298493284
+      }
+    },
+    {
+      "frame": 2267,
+      "uid": "agm001212425_ABC2_18_spg123_2_0_rattled-500-subsampled_1xqxqn",
+      "source": "val-500.aselmdb:24717",
+      "formula": "Gd2Li1Sb1",
+      "stratum": "contact",
+      "min_A": 2.210650092430133,
+      "peak_eV_A": 9.705212783637336,
+      "trace_over_3_eV_A3": -2.6293379356972495,
+      "predicted_trace_over_3_eV_A3": {
+        "OAM-XS-omat": -0.021605923457220608,
+        "OAM-S-omat": -0.01963984459667427,
+        "OAM-M-omat": -0.020005646169310557,
+        "DPA4C-Nano-OMat24": -0.026904308018412298,
+        "DPA4C-Mini-OMat24": -0.022222445789185318,
+        "DPA4-Nano-OMat24-v20260805": -0.024441425377596138,
+        "DPA4-Mini-OMat24-v20260805": -0.023333713007471144
+      },
+      "frame_F_RMSE_meV_A": {
+        "control-best": 2211.459792519713,
+        "wide-best": 2182.384713007086,
+        "OAM-XS-omat": 2235.484786492794,
+        "OAM-S-omat": 2251.368312875985,
+        "OAM-M-omat": 2163.3165628469665,
+        "DPA4C-Nano-OMat24": 2487.5745327780455,
+        "DPA4C-Mini-OMat24": 2226.983880627047,
+        "DPA4-Nano-OMat24-v20260805": 2215.6107175082625,
+        "DPA4-Mini-OMat24-v20260805": 2197.520174669894
+      }
+    },
+    {
+      "frame": 3051,
+      "uid": "agm001170147_ABC4_12_spg216_2_0_rattled-1000-subsampled_osxb8k",
+      "source": "val-1000.aselmdb:3249",
+      "formula": "Al4Gd1Tm1",
+      "stratum": "contact",
+      "min_A": 2.3251376384253715,
+      "peak_eV_A": 8.315660095406162,
+      "trace_over_3_eV_A3": -2.3474533588325843,
+      "predicted_trace_over_3_eV_A3": {
+        "OAM-XS-omat": 0.031646752816311984,
+        "OAM-S-omat": 0.031528369471144145,
+        "OAM-M-omat": 0.04733531820710742,
+        "DPA4C-Nano-OMat24": 0.02695737033729419,
+        "DPA4C-Mini-OMat24": 0.027655153292762014,
+        "DPA4-Nano-OMat24-v20260805": 0.026281391260581755,
+        "DPA4-Mini-OMat24-v20260805": 0.02753650342851305
+      },
+      "frame_F_RMSE_meV_A": {
+        "control-best": 543.2297660530564,
+        "wide-best": 521.5524225367371,
+        "OAM-XS-omat": 515.4413127245056,
+        "OAM-S-omat": 514.6790925813566,
+        "OAM-M-omat": 564.6653525103336,
+        "DPA4C-Nano-OMat24": 534.8481594836824,
+        "DPA4C-Mini-OMat24": 503.1785620088246,
+        "DPA4-Nano-OMat24-v20260805": 494.12820957785243,
+        "DPA4-Mini-OMat24-v20260805": 488.904204989386
+      }
+    },
+    {
+      "frame": 2121,
+      "uid": "agm001223115_ABC2_18_spg123_0_0_rattled-300-subsampled_4unq6w",
+      "source": "val-300.aselmdb:7200",
+      "formula": "Gd1Sb1Sc2",
+      "stratum": "contact",
+      "min_A": 2.002169635508799,
+      "peak_eV_A": 20.904790268761168,
+      "trace_over_3_eV_A3": -1.7647313934537057,
+      "predicted_trace_over_3_eV_A3": {
+        "OAM-XS-omat": -0.02011059223440612,
+        "OAM-S-omat": -0.018195277740626323,
+        "OAM-M-omat": -0.016242052385749335,
+        "DPA4C-Nano-OMat24": -0.021014423736956583,
+        "DPA4C-Mini-OMat24": -0.021057950717026166,
+        "DPA4-Nano-OMat24-v20260805": -0.02135515898796406,
+        "DPA4-Mini-OMat24-v20260805": -0.02231349271831795
+      },
+      "frame_F_RMSE_meV_A": {
+        "control-best": 342.6837402776686,
+        "wide-best": 434.2313226799217,
+        "OAM-XS-omat": 382.6151931028057,
+        "OAM-S-omat": 402.0207287211405,
+        "OAM-M-omat": 360.05227897481234,
+        "DPA4C-Nano-OMat24": 368.191608071247,
+        "DPA4C-Mini-OMat24": 356.241924507782,
+        "DPA4-Nano-OMat24-v20260805": 336.27153400702014,
+        "DPA4-Mini-OMat24-v20260805": 334.0622412966918
+      }
+    },
+    {
+      "frame": 2377,
+      "uid": "agm001396725_ABCD_1_spg216_4_0_rattled-500-subsampled_fmxrqv",
+      "source": "val-500.aselmdb:21876",
+      "formula": "Eu1Lu1Pb1Pd1",
+      "stratum": "contact",
+      "min_A": 1.913262226759134,
+      "peak_eV_A": 24.546835628782148,
+      "trace_over_3_eV_A3": -1.5456535185574467,
+      "predicted_trace_over_3_eV_A3": {
+        "OAM-XS-omat": -0.031161195646099368,
+        "OAM-S-omat": -0.03078841762313854,
+        "OAM-M-omat": -0.03329206115800093,
+        "DPA4C-Nano-OMat24": -0.030641968936111468,
+        "DPA4C-Mini-OMat24": -0.030932983298441134,
+        "DPA4-Nano-OMat24-v20260805": -0.029744059935150627,
+        "DPA4-Mini-OMat24-v20260805": -0.03155772475412242
+      },
+      "frame_F_RMSE_meV_A": {
+        "control-best": 1081.0695788006278,
+        "wide-best": 997.3656375568876,
+        "OAM-XS-omat": 1092.0590622088343,
+        "OAM-S-omat": 999.9263507935099,
+        "OAM-M-omat": 942.8785539064734,
+        "DPA4C-Nano-OMat24": 1372.1514869828293,
+        "DPA4C-Mini-OMat24": 1046.9684680256653,
+        "DPA4-Nano-OMat24-v20260805": 1097.3412858902095,
+        "DPA4-Mini-OMat24-v20260805": 1057.0704912167196
+      }
+    },
+    {
+      "frame": 749,
+      "uid": "agm001923598_ABCD_1_spg216_0_0_rattled-300-subsampled_x7m9yz",
+      "source": "val-300.aselmdb:6417",
+      "formula": "Ce1Lu1Nd1Tm1",
+      "stratum": "general",
+      "min_A": 2.391624747927396,
+      "peak_eV_A": 9.8793441856954,
+      "trace_over_3_eV_A3": -1.427379190902247,
+      "predicted_trace_over_3_eV_A3": {
+        "OAM-XS-omat": 0.010209690624285913,
+        "OAM-S-omat": 0.00858432717757863,
+        "OAM-M-omat": 0.007679086031204124,
+        "DPA4C-Nano-OMat24": 0.009898060873646322,
+        "DPA4C-Mini-OMat24": 0.0096867329206893,
+        "DPA4-Nano-OMat24-v20260805": 0.009016658903466953,
+        "DPA4-Mini-OMat24-v20260805": 0.008158537040081383
+      },
+      "frame_F_RMSE_meV_A": {
+        "control-best": 999.6037141449651,
+        "wide-best": 994.9820989578923,
+        "OAM-XS-omat": 977.4696241979434,
+        "OAM-S-omat": 959.0000170467009,
+        "OAM-M-omat": 967.3281907679383,
+        "DPA4C-Nano-OMat24": 988.8661070741972,
+        "DPA4C-Mini-OMat24": 990.5070632386543,
+        "DPA4-Nano-OMat24-v20260805": 995.4975386477702,
+        "DPA4-Mini-OMat24-v20260805": 985.3682336147971
+      }
+    },
+    {
+      "frame": 2556,
+      "uid": "agm001847407_ABC_4_spg107_4_0_rattled-500-subsampled_s6fr5j",
+      "source": "val-500.aselmdb:20900",
+      "formula": "Gd1Mg1Sn1",
+      "stratum": "contact",
+      "min_A": 2.420992068727901,
+      "peak_eV_A": 7.951103055461492,
+      "trace_over_3_eV_A3": -1.2802917293386586,
+      "predicted_trace_over_3_eV_A3": {
+        "OAM-XS-omat": -0.03583654207843707,
+        "OAM-S-omat": -0.03623134350037108,
+        "OAM-M-omat": -0.022853542437819823,
+        "DPA4C-Nano-OMat24": -0.04415200309018933,
+        "DPA4C-Mini-OMat24": -0.043438418281688616,
+        "DPA4-Nano-OMat24-v20260805": -0.04181926005529915,
+        "DPA4-Mini-OMat24-v20260805": -0.04093268323160599
+      },
+      "frame_F_RMSE_meV_A": {
+        "control-best": 501.66718372603526,
+        "wide-best": 516.0352263709146,
+        "OAM-XS-omat": 459.09246844367476,
+        "OAM-S-omat": 475.7938159420001,
+        "OAM-M-omat": 488.9715920109293,
+        "DPA4C-Nano-OMat24": 454.58945941729866,
+        "DPA4C-Mini-OMat24": 495.8384791442288,
+        "DPA4-Nano-OMat24-v20260805": 500.02352674712955,
+        "DPA4-Mini-OMat24-v20260805": 476.6896201554849
+      }
+    },
+    {
+      "frame": 2549,
+      "uid": "agm001333031_ABCD_1_spg216_1_0_rattled-500-subsampled_bjs7d6",
+      "source": "val-500.aselmdb:19671",
+      "formula": "Ag1Au1Gd1Sn1",
+      "stratum": "contact",
+      "min_A": 2.255158440340453,
+      "peak_eV_A": 6.042993531328659,
+      "trace_over_3_eV_A3": -1.2415007436613321,
+      "predicted_trace_over_3_eV_A3": {
+        "OAM-XS-omat": -0.026437952209683632,
+        "OAM-S-omat": -0.026407913129971972,
+        "OAM-M-omat": -0.02022448238850887,
+        "DPA4C-Nano-OMat24": -0.030124506387963507,
+        "DPA4C-Mini-OMat24": -0.027083232164469364,
+        "DPA4-Nano-OMat24-v20260805": -0.030950573031591298,
+        "DPA4-Mini-OMat24-v20260805": -0.03129919040383705
+      },
+      "frame_F_RMSE_meV_A": {
+        "control-best": 599.2554974232681,
+        "wide-best": 599.9602614195555,
+        "OAM-XS-omat": 593.4168088274848,
+        "OAM-S-omat": 607.2530291793087,
+        "OAM-M-omat": 596.8683055321878,
+        "DPA4C-Nano-OMat24": 589.292868662098,
+        "DPA4C-Mini-OMat24": 618.5703513965773,
+        "DPA4-Nano-OMat24-v20260805": 621.2439372555123,
+        "DPA4-Mini-OMat24-v20260805": 588.6961728221397
+      }
+    },
+    {
+      "frame": 3042,
+      "uid": "agm001240941_ABC_0_spg216_2_0_rattled-300-subsampled_lznlsi",
+      "source": "val-300.aselmdb:9303",
+      "formula": "Eu1Ho1Rh1",
+      "stratum": "contact",
+      "min_A": 2.1454227662637635,
+      "peak_eV_A": 6.1785966931786165,
+      "trace_over_3_eV_A3": -0.9333525030384299,
+      "predicted_trace_over_3_eV_A3": {
+        "OAM-XS-omat": -0.008005698747566575,
+        "OAM-S-omat": -0.00779266651332379,
+        "OAM-M-omat": -0.007548493607153139,
+        "DPA4C-Nano-OMat24": -0.009599384183024022,
+        "DPA4C-Mini-OMat24": -0.007211547970614519,
+        "DPA4-Nano-OMat24-v20260805": -0.007242613868642459,
+        "DPA4-Mini-OMat24-v20260805": -0.008197003455935914
+      },
+      "frame_F_RMSE_meV_A": {
+        "control-best": 381.1424305812428,
+        "wide-best": 341.16026337664783,
+        "OAM-XS-omat": 362.3832707233695,
+        "OAM-S-omat": 368.1378042380391,
+        "OAM-M-omat": 364.0339692373201,
+        "DPA4C-Nano-OMat24": 362.26854365206924,
+        "DPA4C-Mini-OMat24": 363.88403904319557,
+        "DPA4-Nano-OMat24-v20260805": 366.60618650681744,
+        "DPA4-Mini-OMat24-v20260805": 371.41451684691253
+      }
+    },
+    {
+      "frame": 3000,
+      "uid": "agm001361854_ABCD_1_spg216_0_0_rattled-500-subsampled_hx0o6o",
+      "source": "val-500.aselmdb:34352",
+      "formula": "Eu1Ga1Ir1La1",
+      "stratum": "contact",
+      "min_A": 2.025726248441309,
+      "peak_eV_A": 14.29498010996741,
+      "trace_over_3_eV_A3": -0.8189212577937859,
+      "predicted_trace_over_3_eV_A3": {
+        "OAM-XS-omat": -0.038614883952482006,
+        "OAM-S-omat": -0.040566211266648174,
+        "OAM-M-omat": -0.03911728570355823,
+        "DPA4C-Nano-OMat24": -0.03985713884708061,
+        "DPA4C-Mini-OMat24": -0.03940597231796428,
+        "DPA4-Nano-OMat24-v20260805": -0.041137857230591685,
+        "DPA4-Mini-OMat24-v20260805": -0.04080419152608256
+      },
+      "frame_F_RMSE_meV_A": {
+        "control-best": 946.4202861572975,
+        "wide-best": 888.9048157264843,
+        "OAM-XS-omat": 926.954947162466,
+        "OAM-S-omat": 928.5931494055476,
+        "OAM-M-omat": 942.0981192099854,
+        "DPA4C-Nano-OMat24": 929.9290348697765,
+        "DPA4C-Mini-OMat24": 916.1321429918052,
+        "DPA4-Nano-OMat24-v20260805": 930.7973926645142,
+        "DPA4-Mini-OMat24-v20260805": 913.0784476836492
+      }
+    },
+    {
+      "frame": 2942,
+      "uid": "agm004571937_AB2C2D6_26_spg166_1_0_rattled-1000-subsampled_ccqn11",
+      "source": "val-1000.aselmdb:22583",
+      "formula": "Ce2Er1Li2O6",
+      "stratum": "contact",
+      "min_A": 1.7912084720632626,
+      "peak_eV_A": 10.045697116315853,
+      "trace_over_3_eV_A3": -0.7642182393590448,
+      "predicted_trace_over_3_eV_A3": {
+        "OAM-XS-omat": -0.007513469955656923,
+        "OAM-S-omat": -0.009784486648734717,
+        "OAM-M-omat": -0.01238779434780609,
+        "DPA4C-Nano-OMat24": -0.011812002880144135,
+        "DPA4C-Mini-OMat24": -0.009296664827165466,
+        "DPA4-Nano-OMat24-v20260805": -0.0085659507223584,
+        "DPA4-Mini-OMat24-v20260805": -0.009332713013222626
+      },
+      "frame_F_RMSE_meV_A": {
+        "control-best": 1617.243609612629,
+        "wide-best": 1600.0770083737948,
+        "OAM-XS-omat": 1708.1376787289428,
+        "OAM-S-omat": 1775.260043793618,
+        "OAM-M-omat": 1758.7773360558333,
+        "DPA4C-Nano-OMat24": 1678.261992379543,
+        "DPA4C-Mini-OMat24": 1714.2696127599304,
+        "DPA4-Nano-OMat24-v20260805": 1774.0371084607045,
+        "DPA4-Mini-OMat24-v20260805": 1764.042625762018
+      }
+    },
+    {
+      "frame": 1196,
+      "uid": "agm004785128_ABC2D4_343_spg10_2_0_rattled-300-subsampled_zimpbs",
+      "source": "val-300.aselmdb:35532",
+      "formula": "Ce1N4Nd1Pm2",
+      "stratum": "general",
+      "min_A": 1.9280660132208616,
+      "peak_eV_A": 10.750186124964298,
+      "trace_over_3_eV_A3": -0.6936769419185874,
+      "predicted_trace_over_3_eV_A3": {
+        "OAM-XS-omat": -0.035869567921624546,
+        "OAM-S-omat": -0.03594273052743379,
+        "OAM-M-omat": -0.03734089656510142,
+        "DPA4C-Nano-OMat24": -0.0343094886797066,
+        "DPA4C-Mini-OMat24": -0.03676466306546448,
+        "DPA4-Nano-OMat24-v20260805": -0.03479549554855612,
+        "DPA4-Mini-OMat24-v20260805": -0.04009705083111583
+      },
+      "frame_F_RMSE_meV_A": {
+        "control-best": 785.6289702167129,
+        "wide-best": 759.086174354767,
+        "OAM-XS-omat": 772.5308639410147,
+        "OAM-S-omat": 778.367966955097,
+        "OAM-M-omat": 791.7666165809625,
+        "DPA4C-Nano-OMat24": 824.5174852692276,
+        "DPA4C-Mini-OMat24": 794.4576730189372,
+        "DPA4-Nano-OMat24-v20260805": 802.678653652091,
+        "DPA4-Mini-OMat24-v20260805": 794.5678902184308
+      }
+    }
+  ]
+}
