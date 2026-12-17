@@ -464,6 +464,7 @@ struct GradCheckCase {
     double tensor_norm = 0;
     int relay = 0;
     int tensor_rank = 0;
+    int shell_phase = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -710,11 +711,12 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.tensor_norm = tc.tensor_norm;
     cfg.relay = tc.relay;
     cfg.tensor_rank = tc.tensor_rank;
+    cfg.shell_phase = tc.shell_phase;
     cfg.pair_context = tc.pair_context;
     cfg.message_pass = tc.message_pass;
     const ZblTable core(cfg.zbl_on,vocab);
     cfg.rc1 = 3.8; cfg.rc2 = 4.6; cfg.rc_tail = 4.8;
-    cfg.warp1 = tc.basis_r2 ? 0.0 : 0.35;
+    cfg.warp1 = tc.shell_phase ? 7.0 : tc.basis_r2 ? 0.0 : 0.35;
     cfg.warp2 = tc.basis_r2 ? 0.0 : 0.25;
     cfg.k2 = 3; cfg.H1 = 16; cfg.H_exp = 6; // fast exact gradcheck dims
     if (tc.extra_gaunt) { cfg.extra_gaunt=1; cfg.k2=5; }
@@ -1098,6 +1100,8 @@ static int run_all_gradchecks() {
         {"S1-D polar Relay",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 0, 2},
         {"S1-D pooled local",         3, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 4, 2, false, 0, 0, 0, 0, 4},
         {"S1-D pooled P14",           3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 8},
+        {"S1-D shell phase",          3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 1},
+        {"S1-D chemical phase",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 2},
         {"S1-B asymmetric local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 4},
         {"S1-B asymmetric P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4},
         {"S1-B asymmetric transport", 1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 7, 0, 1, false, false, 4},
@@ -1248,6 +1252,7 @@ static void print_usage(FILE* out) {
         "  --tensor-norm C                  0 (off) to 16: smooth channel RMS before Gram and packet (--chemical-mix 4, no message pass).\n"
         "  --relay 0..2                     S1-D only: scalar (1) or polar (2) transport before site contraction.\n"
         "  --tensor-rank 0|4|8              S1-D only: rank of local cross-radial tensor products instead of Relay.\n"
+        "  --shell-phase 0|1|2              S1-D r2: original, fixed quartic odds, or covalent-radius-scaled odds.\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
         "  --pair-context 0|1|2|3           P14: 0 baseline, 1 chemical gates, 2 axial transfer, 3 both.\n"
         "  --message-pass 0..9              P14: off, unit, d/rc2, even only, bounded unit, tensor transport,\n"
@@ -1408,6 +1413,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--tensor-norm") { if (!mark("tensor-norm") || !take_double(opt.cfg.tensor_norm)) return false; }
         else if (a == "--relay") { if (!mark("relay") || !take_int(opt.cfg.relay)) return false; }
         else if (a == "--tensor-rank") { if (!mark("tensor-rank") || !take_int(opt.cfg.tensor_rank)) return false; }
+        else if (a == "--shell-phase") { if (!mark("shell-phase") || !take_int(opt.cfg.shell_phase)) return false; }
         else if (a == "--ordered") { if (!mark("ordered")) return false; if (!take_int(opt.cfg.ordered)) return false; }
         else if (a == "--pair-context") { if (!mark("pair-context")) return false; if (!take_int(opt.cfg.pair_context)) return false; }
         else if (a == "--message-pass") { if (!mark("message-pass")) return false; if (!take_int(opt.cfg.message_pass)) return false; }
@@ -1544,6 +1550,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--chemical-mix must be 0..6 (shared Reg1 k2>=4; 2 requires C2 switched P14; 3-6 require C2; with 4: S1-B ordered messages 7/8 or S1-D 5/9)");
     if (c.invariant_compression && !c.valid_compression())
         return fail("--invariant-compression must be in [0,1] and requires --chemical-mix for nonzero values");
+    if (c.shell_phase && !c.valid_shell_phase())
+        return fail("--shell-phase must be 0, or 1 or 2 with S1-D --basis-r2 1, no message passing, Relay or pooled tensor rank");
     if (c.tensor_rank && !c.valid_tensor_rank())
         return fail("--tensor-rank must be 0, or 4 or 8 with S1-D and no Relay");
     if (c.relay && !c.valid_relay())
@@ -1632,7 +1640,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!opt.load_ckpt.empty()) {
         // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
-                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","scale"};
+                                      "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","shell-phase","scale"};
         for (const char* f : kArch)
             if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
         if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
@@ -2788,7 +2796,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
         a.cfg.chemical_mix != b.cfg.chemical_mix || a.cfg.cutoff_order != b.cfg.cutoff_order ||
         a.cfg.invariant_compression != b.cfg.invariant_compression ||
         a.cfg.tensor_norm != b.cfg.tensor_norm || a.cfg.relay != b.cfg.relay ||
-        a.cfg.tensor_rank != b.cfg.tensor_rank ||
+        a.cfg.tensor_rank != b.cfg.tensor_rank || a.cfg.shell_phase != b.cfg.shell_phase ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -3087,6 +3095,8 @@ int main(int argc, char** argv) {
         std::printf("[S1] chemical mixing: %d weights, compiled=%d cutoff=C%d\n",model.cfg.mix_weights(),int(std::is_same_v<TrainReal,float>),model.cfg.cutoff_order);
     if (model.cfg.tensor_rank)
         std::printf("[S1] Pooled tensor rank=%d before compression\n",model.cfg.tensor_rank);
+    if (model.cfg.shell_phase)
+        std::printf("[S1] Shell phase=%d gain=%.9g before chemical scaling\n",model.cfg.shell_phase,1.+model.cfg.warp1);
     if (model.cfg.relay)
         std::printf("[S1] Relay: mode=%d filters=%d before compression\n",model.cfg.relay,model.cfg.relay_stride()/3);
     if (model.cfg.tensor_norm)

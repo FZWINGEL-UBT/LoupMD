@@ -26,6 +26,7 @@
 //   - tools/loup_f_gate0/gate0b/s1_sh4.cuh
 // ============================================================================
 
+#include <cstdlib>
 #include "common/extxyz_dataset.hpp"
 #include "common/loup_f_dual.cuh"
 #include "common/loup_f_soap.cuh"
@@ -180,6 +181,11 @@ struct LoupFConfig {
     double tensor_norm = 0;
     alignas(double) int relay = 0; // V26: scalar (1) or polar (2) before the S1-D site
     alignas(double) int tensor_rank = 0; // V27: learned cross-radial tensor factors
+    alignas(double) int shell_phase = 0; // V29: fixed / species-pair radial resolution
+    bool valid_shell_phase() const {
+        return (shell_phase==1 || shell_phase==2) && s1_kind==3 && basis_r2==1 &&
+               !message_pass && !relay && !tensor_rank && valid_wide();
+    }
     bool valid_tensor_rank() const {
         return (tensor_rank==4 || tensor_rank==8) && !relay && s1_kind==3 && valid_wide();
     }
@@ -331,6 +337,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (shell_phase) return "LOUPFV29";
         if (wide_transport()) return "LOUPFV28";
         if (tensor_rank) return "LOUPFV27";
         if (relay) return "LOUPFV26";
@@ -351,7 +358,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 27 ? sizeof(LoupFConfig) : version >= 26 ? offsetof(LoupFConfig,tensor_rank) :
+        return version >= 29 ? sizeof(LoupFConfig) : version >= 27 ? offsetof(LoupFConfig,shell_phase) :
+               version >= 26 ? offsetof(LoupFConfig,tensor_rank) :
                version >= 21 ? offsetof(LoupFConfig,relay) :
                version >= 18 ? offsetof(LoupFConfig,tensor_norm) :
                version >= 15 ? offsetof(LoupFConfig,invariant_compression) :
@@ -1156,6 +1164,19 @@ __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
     }
 }
 
+// A common phase axis at 2.3 A, or adapt its r^4 term to the sum of
+// covalent radii (Cordero et al., doi:10.1039/B801115J). Bound the shift
+// so atypical radii do not remove resolution from the rest of the shell.
+__host__ __device__ inline double shell_gain(double warp, double a, double b) {
+    double q=2.3/(a+b), q2=q*q;
+    return (1.+warp)*fmin(4.,fmax(.25,q2*q2));
+}
+
+static __device__ __constant__ double d_shell_radii[MAX_Z+1];
+inline void upload_shell_radii() {
+    LFG1_CUDA_CHECK(cudaMemcpyToSymbol(d_shell_radii,kCovRad,sizeof(kCovRad)));
+}
+
 // Only primal force evaluation needs explicit radial derivatives. Dual tangents
 // already propagate through the values and must not be differentiated again.
 template <bool NeedDr2, int Fast, bool Compiled, typename Num>
@@ -1169,8 +1190,13 @@ __device__ __forceinline__ void eval_s1_rad_edge(
     const auto& shape = edge_shape<Fast>(cfg);
     auto& phi = basis.phi;
     Num dphi[G1_NB];
+    Real gain=Real(0);
+    if (cfg.shell_phase==2)
+        gain=Real(shell_gain(cfg.warp1,d_shell_radii[cfg.sp_z[spi]],d_shell_radii[cfg.sp_z[spj]]));
+    else if (cfg.shell_phase==1)
+        gain=Real(1)+Real(cfg.warp1);
     eval_cheb_basis(r2, Real(1.0 / cfg.rc1), Real(1.0 / (cfg.rc1 * cfg.rc1)),
-                    cfg.basis_r2, Real(cfg.warp1), phi, dphi, cfg.cutoff_order);
+                    cfg.basis_r2, Real(cfg.warp1), phi, dphi, cfg.cutoff_order,gain);
     const int pid = Compiled && cfg.asymmetric_mix() ? spi*cfg.S+spj : g1_sym_pair(spi, spj, cfg.S);
     if (Compiled || shape.s1_regime == 0) {
         const Real* W = (Compiled ? table : P + cfg.off.W_rad1) + (size_t)pid * shape.RTOT * G1_NB;
@@ -3470,6 +3496,7 @@ public:
         for (int s = 0; s < v.S; ++s) { cfg.sp_z[s] = v.sp_z[s]; cfg.sp_lmax[s] = v.sp_lmax[s]; }
         cfg.finalize_layout();
         upload_gaunt_tables(use_site_warp() ? cfg.K1 : 0,cfg.extra_gaunt,cfg.s1_kind);
+        if (cfg.shell_phase==2) upload_shell_radii();
 
         LFG1_CUDA_CHECK(cudaMalloc(&d_P,   (size_t)cfg.off.total * sizeof(Real)));
         LFG1_CUDA_CHECK(cudaMalloc(&d_ema, (size_t)cfg.off.total * sizeof(Real)));
@@ -4157,7 +4184,8 @@ public:
               (ver == 25 && std::memcmp(magic, "LOUPFV25", 8) == 0) ||
               (ver == 26 && std::memcmp(magic, "LOUPFV26", 8) == 0) ||
               (ver == 27 && std::memcmp(magic, "LOUPFV27", 8) == 0) ||
-              (ver == 28 && std::memcmp(magic, "LOUPFV28", 8) == 0)))
+              (ver == 28 && std::memcmp(magic, "LOUPFV28", 8) == 0) ||
+              (ver == 29 && std::memcmp(magic, "LOUPFV29", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4168,6 +4196,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 29 && !lc.valid_shell_phase())
+            return close_fail("ckpt: invalid S1-D shell phase in " + path);
         if (ver == 28 && (!lc.wide_transport() || !lc.valid_wide()))
             return close_fail("ckpt: invalid S1-D transport in " + path);
         if (ver == 27 && !lc.valid_tensor_rank())
@@ -4271,10 +4301,9 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.wide_transport() ? 28u : cfg.tensor_rank ? 27u : cfg.relay ? 26u : cfg.s1_kind==4 ? 25u : cfg.s1_kind==3 ? 24u : cfg.free_pairs() ? 23u : cfg.chemical_mix==5 ? 22u : cfg.tensor_norm ? 21u :
-                       cfg.asymmetric_mix() ? (cfg.message_pass ? 20u : 19u) :
-                       cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
-                       cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
+        // checkpoint_magic() returns a terminated literal even when all
+        // eight bytes on disk are occupied. Keep one version decision tree.
+        uint32_t ver = std::strtoul(magic + sizeof("LOUPFV") - 1, nullptr, 10);
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)
                && wr(&cfg, csz, 1);
@@ -4337,6 +4366,8 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
+        if (sc.shell_phase != cfg.shell_phase)
+            return fail("init_trunk: cannot change Stage-1 shell phase");
         if (sc.tensor_rank > cfg.tensor_rank)
             return fail("init_trunk: cannot discard cross-radial tensor factors");
         if (sc.relay > cfg.relay)

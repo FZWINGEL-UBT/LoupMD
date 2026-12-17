@@ -139,10 +139,20 @@ All message modes are incompatible with private experts, the
 overlap bank, extra Gaunt features, pair context, collective or tail terms.
 See [equations and controls](../../docs/loup_f/ARCHITECTURE.md#second-message-pass-p14-v9).
 Do not specify the flag with `--load-ckpt`; transfer of stage two requires
-the same mode except for `0` → `5` via `--init-trunk`. This initializes
+the same mode except for `0` → `5` or S1-D `0` → `9` via `--init-trunk`. This initializes
 the new residual gains to zero on shared elements (the target E0 is still
 refit). The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
+
+`--shell-phase 1|2` (LOUPFV29) on S1-D with `--basis-r2 1` changes
+only the Chebyshev argument. Write `t=(r/rc1)^2`, `K=1+warp1`. Mode 1
+uses `s=K*t*t/(1-t+K*t*t)` instead of `K*t/(1-t+K*t)`. Mode 2
+also multiplies K by `(2.3 Å / (R_i+R_j))^4` clipped to [0.25,4]
+using the [covalent radii](https://doi.org/10.1039/B801115J).
+Use `--warp1 7` for half phase at about 2.29 Å in mode 1 at rc1=4.2.
+The C2 envelope, S2, core and number of filters are unchanged. Do
+not combine with Relay, tensor rank or message passing. Changing
+phase requires fresh weights. Mode 0 retains the original basis.
 
 `--ordered 1` (LOUPFV11) applies distinct trainable center and sender
 factors to each of the 20 mixed Stage 1 radial channels. It has the same

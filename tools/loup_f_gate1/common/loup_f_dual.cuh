@@ -164,7 +164,8 @@ template <typename Num>
 __host__ __device__ __forceinline__ void eval_cheb_basis(
     Num r2, typename ScalarOf<Num>::type inv_rc, typename ScalarOf<Num>::type inv_rc2,
     int basis_r2, typename ScalarOf<Num>::type warp,
-    Num phi[G1_NB], Num dphi_dr2[G1_NB], int cutoff_order)
+    Num phi[G1_NB], Num dphi_dr2[G1_NB], int cutoff_order,
+    typename ScalarOf<Num>::type shell_gain=0)
 {
     using Real = typename ScalarOf<Num>::type;
     Num t, dt_dr2;
@@ -202,7 +203,14 @@ __host__ __device__ __forceinline__ void eval_cheb_basis(
     }
 
     Num s, ds_dr2;
-    if (warp > Real(0)) {
+    if (shell_gain > Real(0)) {
+        // Shell phase: s/(1-s) = K t^2/(1-t). The original C2
+        // envelope is still a function of t, not s.
+        Num a = shell_gain * t2;
+        Num invd = Num(Real(1)) / (u + a);
+        s = a * invd;
+        ds_dr2 = shell_gain * t * (Real(2)-t) * (invd*invd) * dt_dr2;
+    } else if (warp > Real(0)) {
         Num denom = Num(Real(1)) + warp * t;
         Num invd = Num(Real(1)) / denom;
         s = (Real(1) + warp) * t * invd;

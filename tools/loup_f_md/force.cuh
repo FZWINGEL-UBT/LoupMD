@@ -92,6 +92,7 @@ struct Geometry {
     const float* coeff;
     int S, basis_r2, cutoff_order;
     float inv_rc, inv_rc2, warp;
+    int shell_phase=0;
 
     template<int Channels>
     __device__ __forceinline__ void project(int row, const float* phi, const float* dphi,
@@ -124,7 +125,10 @@ struct AsymmetricGeometry : Geometry {
     __device__ __forceinline__ void radial(int a,int b,float rho,float* value,float* slope,
                                            float* reverse=nullptr,float* reverse_slope=nullptr) const {
         float phi[G1_NB],dphi[G1_NB];
-        eval_cheb_basis(rho,inv_rc,inv_rc2,basis_r2,warp,phi,dphi,cutoff_order);
+        // Both directed filters share the phase of the unordered pair.
+        float gain=shell_phase==2 ? coeff[S*S*Channels*G1_NB+g1_sym_pair(a,b,S)] :
+                   shell_phase ? 1.f+warp : 0.f;
+        eval_cheb_basis(rho,inv_rc,inv_rc2,basis_r2,warp,phi,dphi,cutoff_order,gain);
         project<Channels>(a*S+b,phi,dphi,value,slope);
         if (reverse) project<Channels>(b*S+a,phi,dphi,reverse,reverse_slope);
     }
@@ -301,7 +305,8 @@ struct Potential {
         int pairs=S*(S+1)/2;
         std::vector<ZblPair> z(c.zbl_on ? pairs : 0);
         const bool asymmetric=c.asymmetric_mix();
-        std::vector<float> r1((asymmetric ? S*S : pairs)*c.RTOT*G1_NB),r2(c.p_dim ? pairs*c.filters2()*G1_NB : 0);
+        const int channels1=(asymmetric ? S*S : pairs)*c.RTOT*G1_NB;
+        std::vector<float> r1(channels1+(c.shell_phase==2 ? pairs : 0)),r2(c.p_dim ? pairs*c.filters2()*G1_NB : 0);
         for (int a=0;a<S;++a) for (int j=asymmetric ? 0 : a;j<S;++j) {
             int pid=g1_sym_pair(ids[a],ids[j],c.S), local=g1_sym_pair(a,j,S);
             int row=asymmetric ? a*S+j : local;
@@ -323,6 +328,8 @@ struct Potential {
                 r1[(row*c.RTOT+r)*G1_NB+k]=float(y);
             }
             if (j<a) continue;
+            if (c.shell_phase==2)
+                r1[channels1+local]=shell_gain(c.warp1,kCovRad[c.sp_z[ids[a]]],kCovRad[c.sp_z[ids[j]]]);
             if (c.zbl_on) {
                 z[local]=make_zbl_pair(c.sp_z[ids[a]],c.sp_z[ids[j]],c.zbl_on);
                 require(z[local].rs<=std::max(c.rc1,c.rc2),"checkpoint cutoff truncates ZBL");
@@ -394,6 +401,7 @@ struct Potential {
                             float(1/rc),float(1/(rc*rc)),float(warp)};
         };
         Geometry g1=geometry(c.rc1,c.warp1,coeff1.p),g2=geometry(c.rc2,c.warp2,coeff2.p);
+        g1.shell_phase=c.shell_phase;
         energy.zero(1,st); W.zero(6,st); e1.zero(N,st);
         geometry_core<<<groups,128,0,st>>>(N,cell,row,col,shifts,pos,g1,core.p,c.zbl_on,energy.p,forces.p,W.p,min_r2.p);
         auto forward=[&](auto geom) {

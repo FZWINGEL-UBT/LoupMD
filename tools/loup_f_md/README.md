@@ -38,6 +38,9 @@ before reciprocal P14. Mode 5 uses the static mixer; mode 9 mixes
 according to local and incoming vector and tensor overlap. Both reuse
 the second neighbor list but add forward and reverse edge work. Neither
 is a drop-in replacement for the V24 timing or stability baseline.
+LOUPFV29 changes S1 radial resolution, not the cutoff or list.
+The species-dependent variant compiles one constant per active unordered
+pair at setup; both directions share that phase and its derivative.
 Neighbor builds keep atom-index order within a bin. This fixes the
 order of FP32 moment sums for graph and eager runs; FP64 global
 energy and virial atomics still need roundoff tolerance.

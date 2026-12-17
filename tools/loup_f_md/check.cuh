@@ -11,6 +11,7 @@ template<class T> struct Oracle {
     ZblTable core;
     explicit Oracle(const Checkpoint& ck) : core(ck.cfg.zbl_on,ck.vocab) {
         model.cfg=ck.cfg; model.vocab=ck.vocab;
+        if (ck.cfg.shell_phase==2) upload_shell_radii();
         ema.upload(std::vector<T>(ck.dE.begin(),ck.dE.end()));
     }
     ~Oracle() { batch.free_all(); }
