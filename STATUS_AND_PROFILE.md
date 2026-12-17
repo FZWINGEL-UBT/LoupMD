@@ -2,6 +2,14 @@
 
 ## Loup-F2 screen, 17 December 2026
 
+**Same-process update:** [Ada](docs/loup_f/ordered_ada_abba.csv) and
+[A4000](docs/loup_f/ordered_ampere_abba.csv), eight 10 ps starts per
+model and device, both load orders. Ordered vs K5 costs +0.77% / +0.88%
+on the mean of 9,750-step windows. All 32 peak gates passed. General
+RMSE improves [1.1% across three fit seeds](docs/loup_f/ordered3_paired.csv).
+No claim for A100, the long checkpoints or small-cell reliability.
+The separate-process local-only experiment below is not part of this ratio.
+
 Native FP32 graph, 5,000-atom STO, MatPES head, 300 K initial, velocity
 seed 42, 0.5 Å skin, 1 fs Verlet including neighbor maintenance,
 integration and observables. Idle RTX 4000 Ada. [All 16 wall-clock

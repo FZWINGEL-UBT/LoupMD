@@ -45,7 +45,9 @@ Conventions:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | [lf-local](#lf-local) | Remove second interaction | `--p-dim 0 --sw-mode 0` | S1-B | Rejected at matched budget | F2 | 113.14 vs 140.17 ns; +9.5% general force RMSE | [Ada windows](docs/loup_f/directional42_windows.csv) |
 | [lf-refine](#lf-refine) | Normalized equivariant refinement | `--refine 1` | S1-B | Below accuracy screen | F2 | 141.33 vs 140.17 ns; −0.73% general RMSE | [Three seeds](docs/loup_f/refine3_paired.csv) |
-| [lf-ordered](#lf-ordered) | Ordered center/sender chemistry | `--ordered 1` | S1-B | Experimental | F2 | General −2.9% at seed 42, small-cell misses | [Matched screen](docs/loup_f/directional42_paired.csv) |
+| [lf-ordered](#lf-ordered) | Ordered center/sender chemistry | `--ordered 1` | S1-B | Experimental | F2 | General −1.1% pooled, Ada cost +0.77% | [Matched screen](docs/loup_f/ordered3_paired.csv) |
+| [lf-sites](#lf-sites) | Equal force-component influence | `--force-sites 12` | Ordered P14 | Retain in screens | F2 | Low RMSE −6.6%, general flat | [Matched screen](docs/loup_f/sites3_paired.csv) |
+| [lf-sy6](#lf-sy6) | Six-step symmetric integrator | `--integrator sy6` | NVE | Rejected for deployment | F2 | 0/15 Si12O4 passes | [Trained starts](docs/loup_f/sy6_60.csv) |
 
 ### Interaction-1 radial spline forward (`spline_forward_inter1`)
 
@@ -1041,8 +1043,22 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 #### lf-ordered: compile direction-specific chemical filters
 - Switch: `--ordered 1`. Compile S² × 20 gains for active species and use both directions in the shared edge pullback.
 - Stage: 17 December 2026, `92ae439fd5`. Same S1 and P14 shells and update count as the symmetric model.
-- Effect: 262.17 → 254.58 general and 440.85 → 425.40 rare at seed 42. Not a speed claim or a production pass.
-- Evidence: [scores and criteria](docs/loup_f/PRETRAINING_LONG.md#local-compression-versus-a-second-interaction), [qualification](docs/loup_f/directional42_selection.csv).
+- Effect: pooled seeds 42–44, 259.10 → 256.15 general and 434.64 → 429.74 rare. Rare interval spans zero. Ada mean 139.19 → 140.26 ns/atom-step, A4000 192.36 → 194.05; no A100 inference.
+- Evidence: [scores](docs/loup_f/ordered3_paired.csv), [mirrored clocks and physics](docs/loup_f/PRETRAINING_LONG.md#whole-step-cost-and-integration-controls).
+
+<a id="lf-sites"></a>
+#### lf-sites: per-component force weighting
+- Switch: `--force-sites 12` with `--ordered 1`; use denominator 36 instead of 3N per frame.
+- Stage: 17 December 2026, `081be5c44a`; same sampling hashes and 49,152 blocked SOAP updates.
+- Effect: three-seed low 204.21 → 190.79, validation-only low 160.04 → 148.24. General and rare differences inconclusive. The separate `--force-huber 0.5` pilot does not warrant scaling.
+- Evidence: [paired scores](docs/loup_f/sites3_paired.csv), [loss pilot](docs/loup_f/site42_paired.csv).
+
+<a id="lf-sy6"></a>
+#### lf-sy6: symmetric sixth-order recurrence
+- Switch: `--integrator sy6`, unchanged 1 fs, 5 startup steps with 4MN, then one new force; 10,021 evaluations.
+- Stage: 17 December 2026, `eeef6f5e15`; distinct from velocity Verlet. Physical endpoint energy, no rescaling.
+- Effect: all 15 STO-40 trajectories pass but all 15 unrelaxed Si12O4 trajectories fail. Do not select by harmonic order.
+- Evidence: [trained starts](docs/loup_f/sy6_60.csv), [FP64 Verlet controls](docs/loup_f/nonlinear_40.csv).
 
 ### Interaction-1 radial spline forward
 
