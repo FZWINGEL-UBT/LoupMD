@@ -53,6 +53,12 @@ between two second-shell gathers **instead of** the reciprocal pair
 kernel. Use `--mode check` on a trained checkpoint, including stress
 and contacts. Do not equate packet dimensions with the V28 cost.
 
+LOUPFV36 changes how each site emits the two vectors and one quadrupole
+of P14. Each radial copy gets an independent scalar multiplier shared
+by all its spatial components. The same warp evaluates and differentiates
+the gates. It reuses the angular adjoint buffer until the reverse writes
+the projections; there is no new edge visit or stored edge feature.
+
 LOUPFV35 compiles sixteen cubic spline controls per ordered pair and
 first-stage channel. The forward and conservative force pass use four
 adjacent controls with the same interval for both directions. The second

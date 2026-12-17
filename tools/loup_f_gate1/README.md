@@ -155,6 +155,14 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+`--packet-gates 1` (experimental LOUPFV36) requires the V35 spline
+configuration and reciprocal P14. Instead of rescaling each of the
+three angular outputs, independently modulate its six radial copies
+before summation. The same local hidden state drives all 18 gates.
+The default is off. Fresh fits start at tied values, not tied parameters.
+Trunk transfer from V35 replicates the three gate columns for matched
+species. A collapse back to V35 is not lossless and is rejected.
+
 `--spline-knots 16` (experimental LOUPFV35, S1-D with `--shell-phase 4`,
 no channel rotations) replaces the eight global S1 Chebyshev coefficients
 by sixteen trainable cardinal cubic controls spanning thirteen intervals.

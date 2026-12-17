@@ -87,9 +87,9 @@ struct LoupFParamOff {
     int W_xs     = 0; // [S * (H1 + R0*CG) * n0]
     int b_xs     = 0; // [S * n0]
     int W_xv     = 0; // [S * 2 * K1]
-    int W_gv     = 0; // [S * H1 * 2]
+    int W_gv     = 0; // [S * H1 * 2 * gate_copies()]
     int W_xq     = 0; // [S * K2] (if has_q)
-    int W_gq     = 0; // [S * H1] (if has_q)
+    int W_gq     = 0; // [S * H1 * gate_copies()] (if has_q)
     int W_sw     = 0; // [S * H1] (if sw_mode > 0)
     int b_sw     = 0; // [S]      (if sw_mode > 0)
     // Stage 2 reciprocal interaction
@@ -185,6 +185,12 @@ struct LoupFConfig {
     alignas(double) int site_rank = 0; // V30: element-specific Gram/Gaunt contractions
     alignas(double) int rotate_channels = 0; // V34: scalar-conditioned orthogonal radial mixing
     alignas(double) int spline_knots = 0; // V35: cardinal cubic on S1 pair support
+    alignas(double) int packet_gates = 0; // V36: gate each angular copy before P14 compression
+    __host__ __device__ int gate_copies() const { return packet_gates ? 6 : 1; }
+    __host__ __device__ int packet_scratch() const { return packet_gates ? 33 : 20; }
+    bool valid_packet_gates() const {
+        return packet_gates==1 && p_dim==14 && valid_spline();
+    }
     int radial_width() const { return spline_knots ? G1_SPLINE : G1_NB; }
     bool valid_spline() const {
         return spline_knots==G1_SPLINE && shell_phase==4 && valid_shell_phase() &&
@@ -396,6 +402,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (packet_gates) return "LOUPFV36";
         if (spline_knots) return "LOUPFV35";
         if (rotate_channels) return "LOUPFV34";
         if (split_transport()) return "LOUPFV33";
@@ -423,7 +430,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 35 ? sizeof(LoupFConfig) : version >= 34 ? offsetof(LoupFConfig,spline_knots) :
+        return version >= 36 ? sizeof(LoupFConfig) : version >= 35 ? offsetof(LoupFConfig,packet_gates) :
+               version >= 34 ? offsetof(LoupFConfig,spline_knots) :
                version >= 30 ? offsetof(LoupFConfig,rotate_channels) :
                version >= 29 ? offsetof(LoupFConfig,site_rank) :
                version >= 27 ? offsetof(LoupFConfig,shell_phase) :
@@ -512,10 +520,10 @@ struct LoupFConfig {
             off.W_xs = alloc(S * (H1 + R0 * CG) * n0);
             off.b_xs = alloc(S * n0);
             off.W_xv = alloc(S * 2 * K1);
-            off.W_gv = alloc(S * H1 * 2);
+            off.W_gv = alloc(S * H1 * 2 * gate_copies());
             if (has_q) {
                 off.W_xq = alloc(S * K2);
-                off.W_gq = alloc(S * H1);
+                off.W_gq = alloc(S * H1 * gate_copies());
             }
             if (sw_mode > 0) {
                 off.W_sw = alloc(S * H1);
@@ -2465,7 +2473,8 @@ __global__ void k_g1_site_packet(
     constexpr int scalar_in=T::H+T::scalar;
     const int xs = cfg.off.W_xs + sp*scalar_in*3, bs = cfg.off.b_xs + sp*3;
     const int xv = cfg.off.W_xv + sp*2*K, xq = cfg.off.W_xq + sp*T::nq;
-    const int gv = cfg.off.W_gv + sp*128, gq = cfg.off.W_gq + sp*64;
+    const int copies = cfg.gate_copies();
+    const int gv = cfg.off.W_gv + sp*128*copies, gq = cfg.off.W_gq + sp*64*copies;
     const int sw = cfg.off.W_sw + sp*64, bswitch = cfg.off.b_sw + sp;
     const int head = cfg.off.u_head + (atom_hd[i]*cfg.S + sp)*64;
     if (!cfg.p_dim) {
@@ -2486,38 +2495,50 @@ __global__ void k_g1_site_packet(
     auto* x = X + size_t(i)*16;
     const auto* g = G + size_t(i)*T::Layout::M1;
     extern __shared__ float sh_packet[];
-    Num* s = reinterpret_cast<Num*>(sh_packet) + (threadIdx.x >> 5)*20;
+    Num* s = reinterpret_cast<Num*>(sh_packet) + (threadIdx.x >> 5)*cfg.packet_scratch();
+    const int ng = 3*copies;
     if constexpr (!Reverse) {
-        // Lanes 0..2 emit scalars, 3..5 gates, 6 the switch, 7 the primal energy.
-        if (lane < 6 + int(cfg.sw_mode != 0) || (lane == 7 && E)) {
-            const int start = lane < 3 ? xs+lane : lane < 5 ? gv+lane-3 :
-                              lane == 5 ? gq : lane == 6 ? sw : head;
-            const int stride = lane < 3 ? 3 : lane < 5 ? 2 : 1;
-            Num a(lane < 3 ? P[bs+lane] : lane == 6 ? P[bswitch] : 0.f);
+        // Scalars, then 3 or 18 gate logits, switch, optional primal energy.
+        const int j = lane-3;
+        if (j < ng+int(cfg.sw_mode != 0) || (j == ng+1 && E)) {
+            const int start = j < 0 ? xs+lane : j < 2*copies ? gv+j :
+                              j < ng ? gq+j-2*copies : j == ng ? sw : head;
+            const int stride = j < 0 ? 3 : j < 2*copies ? 2*copies : j < ng ? copies : 1;
+            Num a(j < 0 ? P[bs+lane] : j == ng ? P[bswitch] : 0.f);
             #pragma unroll 8
             for (int h = 0; h < 64; ++h) a += t.h[h] * P[start+h*stride];
             if (lane < 3) {
                 for (int r = 0; r < T::scalar; ++r) a += g[r] * P[xs+(64+r)*3+lane];
                 s[lane] = a;
-            } else if (lane < 6) {
-                s[14+lane-3] = t.gate[lane-3] = num_tanh(a);
-            } else if (lane == 6) {
+            } else if (j < ng) {
+                // In V36 the future projection adjoint is dead until the reverse.
+                s[14+j] = num_tanh(a);
+                if (cfg.packet_gates) t.packet_grad[j] = s[14+j];
+                else t.gate[j] = s[14+j];
+            } else if (j == ng) {
                 w[i] = num_sigmoid(a);
             } else {
                 for (int j = 0; j < J; ++j) a += P[cfg.off.u_exp + sp*J + j] * t.y[j];
                 atomic_add_num(&E[fi], float(cfg.scale)*a);
             }
         }
-        if (lane == 6 && !cfg.sw_mode) w[i] = Num(1.f);
+        if (j == ng && !cfg.sw_mode) w[i] = Num(1.f);
         __syncwarp();
         if (lane < 11) {
             const int b = lane < 6 ? lane/3 : 2;
             const int start = b < 2 ? xv+b*K : xq;
             const int src = b < 2 ? (lane%3)*K : T::Q+(lane-6)*T::nq;
             Num a(0.f);
-            for (int k = 0; k < (b < 2 ? K : T::nq); ++k) a += t.projection[src+k] * P[start+k];
-            t.raw[lane] = a;
-            s[3+lane] = (1.f + s[14+b]) * a;
+            if (cfg.packet_gates) {
+                #pragma unroll
+                for (int k=0;k<6;++k)
+                    a += t.projection[src+k] * (P[start+k]*(1.f+s[14+6*b+k]));
+                s[3+lane] = a;
+            } else {
+                for (int k=0;k<(b < 2 ? K : T::nq);++k) a += t.projection[src+k] * P[start+k];
+                t.raw[lane] = a;
+                s[3+lane] = (1.f+s[14+b])*a;
+            }
         }
         __syncwarp();
         Num norm(0.f);
@@ -2530,17 +2551,26 @@ __global__ void k_g1_site_packet(
         Num dot(0.f);
         for (int j = 0; j < 14; ++j) dot += x[j]*hx[j];
         if (lane < 14) s[lane] = (hx[lane] - x[lane]*dot)*t.inv_norm;
+        if (cfg.packet_gates && lane < 18) s[14+lane] = t.packet_grad[lane];
         __syncwarp();
-        if (lane < 3) {
-            const int start = lane*3, n = lane < 2 ? 3 : 5;
-            Num a(0.f);
-            for (int j = start; j < start+n; ++j) a += s[3+j] * t.raw[j];
-            s[14+lane] = a * (1.f - t.gate[lane]*t.gate[lane]);
-            if (gP) atomic_add_pgrad(gP+bs+lane, s[lane]);
+        Num dg(0.f);
+        if (lane < ng) {
+            const int b=lane/copies, k=lane%copies, n=b<2 ? 3 : 5;
+            if (cfg.packet_gates) {
+                const int src=b<2 ? 0 : T::Q, off=b<2 ? xv+lane : xq+k;
+                for (int m=0;m<n;++m) dg += s[3+3*b+m]*t.projection[src+6*m+k];
+                const Num gate=s[14+lane];
+                if (gP) atomic_add_pgrad(gP+off,dg*(1.f+gate));
+                dg *= P[off]*(1.f-gate*gate);
+            } else {
+                for (int m=0;m<n;++m) dg += s[3+3*b+m]*t.raw[3*b+m];
+                dg *= 1.f-t.gate[b]*t.gate[b];
+            }
         }
+        if (lane < 3 && gP) atomic_add_pgrad(gP+bs+lane, s[lane]);
         if (lane == 3 && cfg.sw_mode) {
-            s[17] = hw[i]*w[i]*(1.f-w[i]);
-            if (gP) atomic_add_pgrad(gP+bswitch, s[17]);
+            s[14+ng] = hw[i]*w[i]*(1.f-w[i]);
+            if (gP) atomic_add_pgrad(gP+bswitch, s[14+ng]);
         }
         // K >= 5 spans more than one warp of packet derivatives.
         for (int j = lane; j < T::O; j += 32) {
@@ -2550,12 +2580,15 @@ __global__ void k_g1_site_packet(
             Num dp(0.f);
             for (int b = vec ? 0 : 2; b < (vec ? 2 : 3); ++b) {
                 const int off = vec ? xv+b*K+k : xq+k;
-                const Num d = s[(vec ? 3+b*3 : 9)+m] * (1.f + t.gate[b]);
-                dp += d * P[off];
-                if (gP) atomic_add_pgrad(gP+off, d * t.projection[j]);
+                const Num gate = cfg.packet_gates ? s[14+b*6+k] : t.gate[b];
+                const Num d = s[(vec ? 3+b*3 : 9)+m] * (1.f+gate);
+                dp += d*P[off];
+                if (!cfg.packet_gates && gP) atomic_add_pgrad(gP+off,d*t.projection[j]);
             }
             t.packet_grad[j] = dp;
         }
+        __syncwarp();
+        if (lane < ng) s[14+lane] = dg;
         __syncwarp();
         auto add = [&](Num& bar, int off, Num seed, Num v) {
             bar += seed * P[off];
@@ -2565,12 +2598,48 @@ __global__ void k_g1_site_packet(
             Num bar(0.f), v = h < 64 ? t.h[h] : g[h-64];
             for (int a = 0; a < 3; ++a) add(bar, xs+h*3+a, s[a], v);
             if (h < 64) {
-                for (int b = 0; b < 2; ++b) add(bar, gv+h*2+b, s[14+b], v);
-                add(bar, gq+h, s[16], v);
-                if (cfg.sw_mode) add(bar, sw+h, s[17], v);
+                for (int b=0;b<2*copies;++b) add(bar,gv+h*2*copies+b,s[14+b],v);
+                for (int b=0;b<copies;++b) add(bar,gq+h*copies+b,s[14+2*copies+b],v);
+                if (cfg.sw_mode) add(bar,sw+h,s[14+ng],v);
                 add(bar, head+h, float(cfg.scale)*hE[fi], v);
                 t.bar[h] = bar;
             } else t.g0[h-64] = bar;
+        }
+    }
+}
+
+// Serial reference for the S1-D copy-specific emitter. A scalar response
+// multiplies all m of a copy, never individual Cartesian components.
+template<bool Reverse, class Num, class Real>
+__device__ void copy_gate_packet(const LoupFConfig& c, int sp, const Real* P,
+    const Num* h, const Num V[][6], const Num Q[][6], Num* z, const Num* dz=nullptr,
+    Num* dh=nullptr, Num dV[][6]=nullptr, Num dQ[][6]=nullptr, Real* gP=nullptr)
+{
+    for (int b=0;b<3;++b) {
+        const int n=b<2 ? 3 : 5, width=b<2 ? 12 : 6;
+        for (int k=0;k<6;++k) {
+            const int col=b<2 ? 6*b+k : k;
+            const int w=(b<2 ? c.off.W_xv : c.off.W_xq)+sp*width+col;
+            const int g=(b<2 ? c.off.W_gv : c.off.W_gq)+sp*64*width+col;
+            Num u(Real(0));
+            for (int a=0;a<64;++a) u+=h[a]*P[g+a*width];
+            Num t=num_tanh(u), gain=Real(1)+t, dw(Real(0));
+            for (int m=0;m<n;++m) {
+                const int j=3+3*b+m;
+                Num v=b<2 ? V[m][k] : Q[m][k];
+                if constexpr (Reverse) {
+                    dw+=dz[j]*v;
+                    (b<2 ? dV[m][k] : dQ[m][k])+=dz[j]*gain*P[w];
+                } else z[j]+=v*P[w]*gain;
+            }
+            if constexpr (Reverse) {
+                if (gP) atomic_add_pgrad(gP+w,dw*gain);
+                Num du=dw*P[w]*(Real(1)-t*t);
+                for (int a=0;a<64;++a) {
+                    dh[a]+=du*P[g+a*width];
+                    if (gP) atomic_add_pgrad(gP+g+a*width,du*h[a]);
+                }
+            }
         }
     }
 }
@@ -2641,30 +2710,34 @@ __global__ void k_g1_s1_atom_fwd(
                 acc += g1[r] * Wxs[(cfg.H1 + r) * cfg.n0 + a];
             z[a] = acc;
         }
-        // 2 polar vectors modulated by scalar gate (1 + tanh(gv))
-        const Real* Wxv = P + cfg.off.W_xv + (size_t)sp * 2 * cfg.K1;
-        const Real* Wgv = P + cfg.off.W_gv + (size_t)sp * cfg.H1 * 2;
-        for (int b = 0; b < 2; ++b) {
-            Num gv(Real(0));
-            for (int h = 0; h < cfg.H1; ++h) gv += h1[h] * Wgv[h * 2 + b];
-            Num gate = Num(Real(1)) + num_tanh(gv);
-            for (int d = 0; d < 3; ++d) {
-                Num vd(Real(0));
-                for (int k = 0; k < cfg.K1; ++k) vd += V1[d][k] * Wxv[b * cfg.K1 + k];
-                z[cfg.n0 + 3*b + d] = gate * vd;
+        if (cfg.packet_gates) {
+            copy_gate_packet<false>(cfg,sp,P,h1,V1,Q1,z);
+        } else {
+            // 2 polar vectors modulated by scalar gate (1 + tanh(gv))
+            const Real* Wxv = P + cfg.off.W_xv + (size_t)sp * 2 * cfg.K1;
+            const Real* Wgv = P + cfg.off.W_gv + (size_t)sp * cfg.H1 * 2;
+            for (int b = 0; b < 2; ++b) {
+                Num gv(Real(0));
+                for (int h = 0; h < cfg.H1; ++h) gv += h1[h] * Wgv[h * 2 + b];
+                Num gate = Num(Real(1)) + num_tanh(gv);
+                for (int d = 0; d < 3; ++d) {
+                    Num vd(Real(0));
+                    for (int k = 0; k < cfg.K1; ++k) vd += V1[d][k] * Wxv[b * cfg.K1 + k];
+                    z[cfg.n0 + 3*b + d] = gate * vd;
+                }
             }
-        }
-        // 1 orthonormal traceless quadrupole (linear path from Q1, modulated by scalar gate)
-        if (cfg.has_q) {
-            const Real* Wxq = P + cfg.off.W_xq + sp * cfg.K2;
-            const Real* Wgq = P + cfg.off.W_gq + sp * cfg.H1;
-            Num gq(Real(0));
-            for (int h = 0; h < cfg.H1; ++h) gq += h1[h] * Wgq[h];
-            Num gate = Num(Real(1)) + num_tanh(gq);
-            for (int m = 0; m < 5; ++m) {
-                Num qm(Real(0));
-                for (int k = 0; k < cfg.K2; ++k) qm += Q1[m][k] * Wxq[k];
-                z[cfg.n0 + 6 + m] = gate * qm;
+            // 1 orthonormal traceless quadrupole (linear path from Q1, modulated by scalar gate)
+            if (cfg.has_q) {
+                const Real* Wxq = P + cfg.off.W_xq + sp * cfg.K2;
+                const Real* Wgq = P + cfg.off.W_gq + sp * cfg.H1;
+                Num gq(Real(0));
+                for (int h = 0; h < cfg.H1; ++h) gq += h1[h] * Wgq[h];
+                Num gate = Num(Real(1)) + num_tanh(gq);
+                for (int m = 0; m < 5; ++m) {
+                    Num qm(Real(0));
+                    for (int k = 0; k < cfg.K2; ++k) qm += Q1[m][k] * Wxq[k];
+                    z[cfg.n0 + 6 + m] = gate * qm;
+                }
             }
         }
         Num n2(Real(0));
@@ -3122,32 +3195,36 @@ __global__ void k_g1_s1_atom_bwd(
             for (int r = 0; r < cfg.R0 * cfg.CG; ++r) acc += g1[r] * Wxs[(cfg.H1 + r) * cfg.n0 + a];
             z[a] = acc;
         }
-        const Real* Wxv = P + cfg.off.W_xv + (size_t)sp * 2 * cfg.K1;
-        const Real* Wgv = P + cfg.off.W_gv + (size_t)sp * cfg.H1 * 2;
-        for (int b = 0; b < 2; ++b) {
-            Num gv(Real(0));
-            for (int h = 0; h < cfg.H1; ++h) gv += h1[h] * Wgv[h * 2 + b];
-            gv_t[b] = num_tanh(gv);
-            Num gate = Num(Real(1)) + gv_t[b];
-            for (int d = 0; d < 3; ++d) {
-                Num vd(Real(0));
-                for (int k = 0; k < cfg.K1; ++k) vd += V1[d][k] * Wxv[b * cfg.K1 + k];
-                raw_v[b][d] = vd;
-                z[cfg.n0 + 3*b + d] = gate * vd;
+        if (cfg.packet_gates) {
+            copy_gate_packet<false>(cfg,sp,P,h1,V1,Q1,z);
+        } else {
+            const Real* Wxv = P + cfg.off.W_xv + (size_t)sp * 2 * cfg.K1;
+            const Real* Wgv = P + cfg.off.W_gv + (size_t)sp * cfg.H1 * 2;
+            for (int b = 0; b < 2; ++b) {
+                Num gv(Real(0));
+                for (int h = 0; h < cfg.H1; ++h) gv += h1[h] * Wgv[h * 2 + b];
+                gv_t[b] = num_tanh(gv);
+                Num gate = Num(Real(1)) + gv_t[b];
+                for (int d = 0; d < 3; ++d) {
+                    Num vd(Real(0));
+                    for (int k = 0; k < cfg.K1; ++k) vd += V1[d][k] * Wxv[b * cfg.K1 + k];
+                    raw_v[b][d] = vd;
+                    z[cfg.n0 + 3*b + d] = gate * vd;
+                }
             }
-        }
-        if (cfg.has_q) {
-            const Real* Wxq = P + cfg.off.W_xq + sp * cfg.K2;
-            const Real* Wgq = P + cfg.off.W_gq + sp * cfg.H1;
-            Num gq(Real(0));
-            for (int h = 0; h < cfg.H1; ++h) gq += h1[h] * Wgq[h];
-            gq_t = num_tanh(gq);
-            Num gate = Num(Real(1)) + gq_t;
-            for (int m = 0; m < 5; ++m) {
-                Num qm(Real(0));
-                for (int k = 0; k < cfg.K2; ++k) qm += Q1[m][k] * Wxq[k];
-                raw_q[m] = qm;
-                z[cfg.n0 + 6 + m] = gate * qm;
+            if (cfg.has_q) {
+                const Real* Wxq = P + cfg.off.W_xq + sp * cfg.K2;
+                const Real* Wgq = P + cfg.off.W_gq + sp * cfg.H1;
+                Num gq(Real(0));
+                for (int h = 0; h < cfg.H1; ++h) gq += h1[h] * Wgq[h];
+                gq_t = num_tanh(gq);
+                Num gate = Num(Real(1)) + gq_t;
+                for (int m = 0; m < 5; ++m) {
+                    Num qm(Real(0));
+                    for (int k = 0; k < cfg.K2; ++k) qm += Q1[m][k] * Wxq[k];
+                    raw_q[m] = qm;
+                    z[cfg.n0 + 6 + m] = gate * qm;
+                }
             }
         }
         Num n2(Real(0));
@@ -3173,48 +3250,54 @@ __global__ void k_g1_s1_atom_bwd(
                 if (gWxs) atomic_add_pgrad(&gWxs[(cfg.H1 + r) * cfg.n0 + a], dz[a] * g1[r]);
             }
         }
-        // Backprop 2 vectors
-        Real* gWxv = gP ? (gP + cfg.off.W_xv + (size_t)sp * 2 * cfg.K1) : nullptr;
-        Real* gWgv = gP ? (gP + cfg.off.W_gv + (size_t)sp * cfg.H1 * 2) : nullptr;
-        for (int b = 0; b < 2; ++b) {
-            Num gate = Num(Real(1)) + gv_t[b];
-            Num dgate(Real(0));
-            for (int d = 0; d < 3; ++d) {
-                Num ddz = dz[cfg.n0 + 3*b + d];
-                dgate += ddz * raw_v[b][d];
-                Num dv = ddz * gate;
-                for (int k = 0; k < cfg.K1; ++k) {
-                    dV1[d][k] += dv * Wxv[b * cfg.K1 + k];
-                    if (gWxv) atomic_add_pgrad(&gWxv[b * cfg.K1 + k], dv * V1[d][k]);
+        if (cfg.packet_gates) {
+            copy_gate_packet<true>(cfg,sp,P,h1,V1,Q1,z,dz,hat_h1,dV1,dQ1,gP);
+        } else {
+            const Real* Wxv = P + cfg.off.W_xv + (size_t)sp * 2 * cfg.K1;
+            const Real* Wgv = P + cfg.off.W_gv + (size_t)sp * cfg.H1 * 2;
+            // Backprop 2 vectors
+            Real* gWxv = gP ? (gP + cfg.off.W_xv + (size_t)sp * 2 * cfg.K1) : nullptr;
+            Real* gWgv = gP ? (gP + cfg.off.W_gv + (size_t)sp * cfg.H1 * 2) : nullptr;
+            for (int b = 0; b < 2; ++b) {
+                Num gate = Num(Real(1)) + gv_t[b];
+                Num dgate(Real(0));
+                for (int d = 0; d < 3; ++d) {
+                    Num ddz = dz[cfg.n0 + 3*b + d];
+                    dgate += ddz * raw_v[b][d];
+                    Num dv = ddz * gate;
+                    for (int k = 0; k < cfg.K1; ++k) {
+                        dV1[d][k] += dv * Wxv[b * cfg.K1 + k];
+                        if (gWxv) atomic_add_pgrad(&gWxv[b * cfg.K1 + k], dv * V1[d][k]);
+                    }
+                }
+                Num dgv = dgate * (Num(Real(1)) - gv_t[b] * gv_t[b]);
+                for (int h = 0; h < cfg.H1; ++h) {
+                    hat_h1[h] += dgv * Wgv[h * 2 + b];
+                    if (gWgv) atomic_add_pgrad(&gWgv[h * 2 + b], dgv * h1[h]);
                 }
             }
-            Num dgv = dgate * (Num(Real(1)) - gv_t[b] * gv_t[b]);
-            for (int h = 0; h < cfg.H1; ++h) {
-                hat_h1[h] += dgv * Wgv[h * 2 + b];
-                if (gWgv) atomic_add_pgrad(&gWgv[h * 2 + b], dgv * h1[h]);
-            }
-        }
-        // Backprop quadrupole
-        if (cfg.has_q) {
-            const Real* Wxq = P + cfg.off.W_xq + sp * cfg.K2;
-            const Real* Wgq = P + cfg.off.W_gq + sp * cfg.H1;
-            Real* gWxq = gP ? (gP + cfg.off.W_xq + sp * cfg.K2) : nullptr;
-            Real* gWgq = gP ? (gP + cfg.off.W_gq + sp * cfg.H1) : nullptr;
-            Num gate = Num(Real(1)) + gq_t;
-            Num dgate(Real(0));
-            for (int m = 0; m < 5; ++m) {
-                Num ddz = dz[cfg.n0 + 6 + m];
-                dgate += ddz * raw_q[m];
-                Num dq = ddz * gate;
-                for (int k = 0; k < cfg.K2; ++k) {
-                    dQ1[m][k] += dq * Wxq[k];
-                    if (gWxq) atomic_add_pgrad(&gWxq[k], dq * Q1[m][k]);
+            // Backprop quadrupole
+            if (cfg.has_q) {
+                const Real* Wxq = P + cfg.off.W_xq + sp * cfg.K2;
+                const Real* Wgq = P + cfg.off.W_gq + sp * cfg.H1;
+                Real* gWxq = gP ? (gP + cfg.off.W_xq + sp * cfg.K2) : nullptr;
+                Real* gWgq = gP ? (gP + cfg.off.W_gq + sp * cfg.H1) : nullptr;
+                Num gate = Num(Real(1)) + gq_t;
+                Num dgate(Real(0));
+                for (int m = 0; m < 5; ++m) {
+                    Num ddz = dz[cfg.n0 + 6 + m];
+                    dgate += ddz * raw_q[m];
+                    Num dq = ddz * gate;
+                    for (int k = 0; k < cfg.K2; ++k) {
+                        dQ1[m][k] += dq * Wxq[k];
+                        if (gWxq) atomic_add_pgrad(&gWxq[k], dq * Q1[m][k]);
+                    }
                 }
-            }
-            Num dgq = dgate * (Num(Real(1)) - gq_t * gq_t);
-            for (int h = 0; h < cfg.H1; ++h) {
-                hat_h1[h] += dgq * Wgq[h];
-                if (gWgq) atomic_add_pgrad(&gWgq[h], dgq * h1[h]);
+                Num dgq = dgate * (Num(Real(1)) - gq_t * gq_t);
+                for (int h = 0; h < cfg.H1; ++h) {
+                    hat_h1[h] += dgq * Wgq[h];
+                    if (gWgq) atomic_add_pgrad(&gWgq[h], dgq * h1[h]);
+                }
             }
         }
         // Backprop site switch
@@ -3875,10 +3958,18 @@ public:
             fill(cfg.off.W_xs, cfg.S * s_in * cfg.n0, 0.5 / std::sqrt((double)s_in));
             fill(cfg.off.b_xs, cfg.S * cfg.n0, 0.05);
             fill(cfg.off.W_xv, cfg.S * 2 * cfg.K1, 0.6 / std::sqrt((double)cfg.K1));
-            fill(cfg.off.W_gv, cfg.S * cfg.H1 * 2, 0.2 / std::sqrt((double)cfg.H1));
+            // Same random stream as V35. Copy each original logit into
+            // independent columns, so the initial PES agrees in real arithmetic.
+            auto init_gates=[&](int off,int blocks) {
+                const int n=cfg.S*cfg.H1*blocks;
+                fill(off,n,0.2/std::sqrt(double(cfg.H1)));
+                if (cfg.packet_gates)
+                    for (int j=n-1;j>=0;--j) std::fill_n(hP.data()+off+6*j,6,Real(hP[off+j]));
+            };
+            init_gates(cfg.off.W_gv,2);
             if (cfg.has_q) {
                 fill(cfg.off.W_xq, cfg.S * cfg.K2, 0.6 / std::sqrt((double)cfg.K2));
-                fill(cfg.off.W_gq, cfg.S * cfg.H1, 0.2 / std::sqrt((double)cfg.H1));
+                init_gates(cfg.off.W_gq,1);
             }
             if (cfg.sw_mode > 0) {
                 fill(cfg.off.W_sw, cfg.S * cfg.H1, 0.1 / std::sqrt((double)cfg.H1));
@@ -4096,10 +4187,10 @@ public:
             reg_soap(cfg.off.W_xs, cfg.S, s_in, cfg.n0);
             reg_adam(cfg.off.b_xs, cfg.S * cfg.n0);
             reg_adam(cfg.off.W_xv, cfg.S * 2 * cfg.K1);
-            reg_adam(cfg.off.W_gv, cfg.S * cfg.H1 * 2);
+            reg_adam(cfg.off.W_gv, cfg.S * cfg.H1 * 2 * cfg.gate_copies());
             if (cfg.has_q) {
                 reg_adam(cfg.off.W_xq, cfg.S * cfg.K2);
-                reg_adam(cfg.off.W_gq, cfg.S * cfg.H1);
+                reg_adam(cfg.off.W_gq, cfg.S * cfg.H1 * cfg.gate_copies());
             }
             if (cfg.sw_mode > 0) {
                 reg_adam(cfg.off.W_sw, cfg.S * cfg.H1);
@@ -4186,7 +4277,7 @@ public:
                     cfg, b.N, b.atom_sp, P, G, t, raw, raw && !E, nullptr, nullptr);
                 if (raw && !E) return;
                 launch_dense<Num,false>(b,P,t,nullptr,nullptr);
-                k_g1_site_packet<Num, false><<<(b.N+3)/4, 128, 4*20*sizeof(Num)>>>(
+                k_g1_site_packet<Num, false><<<(b.N+3)/4, 128, 4*cfg.packet_scratch()*sizeof(Num)>>>(
                     cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, t, X, w, E, nullptr, nullptr, nullptr, nullptr);
             });
         }
@@ -4203,7 +4294,7 @@ public:
                 Num *X, *w;
                 if constexpr (std::is_same_v<Num, float>) { X = d_X; w = d_w; }
                 else { X = d_Xd; w = d_wd; }
-                k_g1_site_packet<Num, true><<<(b.N+3)/4, 128, 4*20*sizeof(Num)>>>(
+                k_g1_site_packet<Num, true><<<(b.N+3)/4, 128, 4*cfg.packet_scratch()*sizeof(Num)>>>(
                     cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, t, X, w, nullptr, hX, hw, hE, gP);
                 launch_dense<Num,true>(b,P,t,hE,gP);
                 constexpr size_t smem = 4*(2*T::P + T::D)*sizeof(Num);
@@ -4590,7 +4681,8 @@ public:
               (ver == 32 && std::memcmp(magic, "LOUPFV32", 8) == 0) ||
               (ver == 33 && std::memcmp(magic, "LOUPFV33", 8) == 0) ||
               (ver == 34 && std::memcmp(magic, "LOUPFV34", 8) == 0) ||
-              (ver == 35 && std::memcmp(magic, "LOUPFV35", 8) == 0)))
+              (ver == 35 && std::memcmp(magic, "LOUPFV35", 8) == 0) ||
+              (ver == 36 && std::memcmp(magic, "LOUPFV36", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4601,6 +4693,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 36 && !lc.valid_packet_gates())
+            return close_fail("ckpt: invalid S1-D packet gates in " + path);
         if (ver == 35 && !lc.valid_spline())
             return close_fail("ckpt: invalid S1-D cubic spline in " + path);
         if (ver == 34 && !lc.valid_rotation())
@@ -4785,6 +4879,8 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
+        if (sc.packet_gates && !cfg.packet_gates)
+            return fail("init_trunk: cannot collapse packet gates");
         if (sc.spline_knots != cfg.spline_knots)
             return fail("init_trunk: cannot change Stage-1 spline basis");
         if (sc.rotate_channels && !cfg.rotate_channels)
@@ -5049,10 +5145,17 @@ public:
                 cpy_blk(cfg.off.W_xs + sd*s_in*cfg.n0, sc.off.W_xs + ss*s_in*sc.n0, s_in*cfg.n0);
                 cpy_blk(cfg.off.b_xs + sd*cfg.n0, sc.off.b_xs + ss*sc.n0, cfg.n0);
                 cpy_blk(cfg.off.W_xv + sd*2*cfg.K1, sc.off.W_xv + ss*2*sc.K1, 2*cfg.K1);
-                cpy_blk(cfg.off.W_gv + sd*cfg.H1*2, sc.off.W_gv + ss*sc.H1*2, cfg.H1*2);
+                auto copy_gates=[&](int to,int from,int blocks) {
+                    int n=cfg.H1*blocks;
+                    to+=sd*n*cfg.gate_copies();
+                    from+=ss*n*sc.gate_copies();
+                    if (cfg.packet_gates==sc.packet_gates) cpy_blk(to,from,n*cfg.gate_copies());
+                    else for (int j=0;j<n;++j) std::fill_n(dst.data()+to+6*j,6,Real(src[from+j]));
+                };
+                copy_gates(cfg.off.W_gv,sc.off.W_gv,2);
                 if (cfg.has_q) {
                     cpy_blk(cfg.off.W_xq + sd*cfg.K2, sc.off.W_xq + ss*sc.K2, cfg.K2);
-                    cpy_blk(cfg.off.W_gq + sd*cfg.H1, sc.off.W_gq + ss*sc.H1, cfg.H1);
+                    copy_gates(cfg.off.W_gq,sc.off.W_gq,1);
                 }
                 if (cfg.sw_mode > 0) {
                     cpy_blk(cfg.off.W_sw + sd*cfg.H1, sc.off.W_sw + ss*sc.H1, cfg.H1);

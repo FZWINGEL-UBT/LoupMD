@@ -422,7 +422,8 @@ struct Potential {
     template<bool Reverse, class T, int J>
     void warp_site(cudaStream_t st, SiteTape<float,T,J>* t) {
         const int groups=(N+3)/4;
-        constexpr size_t features=4*(2*T::P+T::D)*sizeof(float), packet=4*20*sizeof(float);
+        constexpr size_t features=4*(2*T::P+T::D)*sizeof(float);
+        const size_t packet=4*c.packet_scratch()*sizeof(float);
         auto dense = [&](auto width) {
             k_g1_site_dense<float,Reverse,T,Reverse,decltype(width)::value><<<groups,128,0,st>>>(
                 c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr);
