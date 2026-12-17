@@ -1025,6 +1025,13 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+<a id="lf-matrix"></a>
+#### lf-matrix: pair-dependent matrix before radial compression
+- Switch: `--chemical-mix 1 --ordered 1 --force-sites 12`, P14. Stage: 17 December 2026, `8fa02e009` (original fits precede the algebraic cutoff refactor).
+- Effect: 3 seeds, general/rare/low 256.51/427.24/190.79 → 242.69/401.23/180.98. Same-work fresh purged fit confirms general/rare direction. 140.14 vs K5 139.37 ns/atom-step on RTX 4000 Ada, not A100.
+- Reject dropping P14 (general +25.69), and reject promotion: 1/9 small Verlet starts. SY4 0/9 Si12O4. Additional MA4 failure on a previous ordered checkpoint. Factored C2 reduces median rounding error, not peak excursions.
+- Evidence: [measurements and molecular transfer](docs/loup_f/PRETRAINING_LONG.md#chemical-mixing-matrix-v14), [mirrored times](docs/loup_f/matrix_ada_abba.csv).
+
 <a id="lf-ma4"></a>
 #### lf-ma4: fourth-order integration with four fresh forces
 - Switch: `--integrator ma4` or `vefrl`, unchanged 1 fs step and physical peak gate.

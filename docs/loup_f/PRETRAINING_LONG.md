@@ -7,6 +7,110 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Chemical mixing matrix, V14
+
+Does element identity need to change the **shape**, not just the amplitude,
+of each radial channel? Keep the 12-epoch original `scaled` draw, P14,
+`--ordered 1 --force-sites 12`, optimizer and loss fixed. Add
+`--chemical-mix 1` (53,120 more weights, 278,517 total). The symmetric
+factor pair per channel and basis is shared across species combinations.
+[Filter definition](../../tools/loup_f_gate1/README.md). Each MD run folds
+the matrices once; no additional neighbor pass.
+
+[Final EMA](matrix3_selection.csv) · [all masks](matrix3_force.csv) ·
+[paired formula bootstrap](matrix3_paired.csv) · [work](matrix3_curves.csv).
+Seeds 42–44, identical sample hashes per pair. Pooled component errors in
+meV/Å. Intervals for **differences** condition on those fits. These fits and
+the MD clock used the original expanded C2 polynomial, before refactoring
+the cutoff. The later factored run below is a separate control.
+
+| Development subset | Ordered RMSE | Matrix RMSE | 95% difference | Matrix MAE |
+|---|---:|---:|---:|---:|
+| General | 256.51 | 242.69 | −16.59 to −11.74 | 158.01 |
+| Rare contact | 427.24 | 401.23 | −31.47 to −20.32 | 277.95 |
+| Low MatPES | 190.79 | 180.98 | −20.06 to −2.31 | 98.31 |
+| Low, upstream validation only | 148.24 | 143.30 | −11.00 to +3.15 | 73.29 |
+
+Pass the 1% predictive screen for general and rare. No demonstrated RMSE
+gain on the low validation-only slice. **Not a deployment pass:** all
+15 derivative/contact checks and all three 5k STO starts passed, but
+only 1/9 small STO Verlet starts passed versus 3/9 for ordered. Peak
+excursion across the nine increased to 0.02758 meV/atom.
+
+- Time to accuracy, A4000: even before training optimization, by epoch 9
+  (mean 129.71 train seconds) matrix reaches mean logged validation force
+  RMSE 279.75 vs ordered 289.66 at epoch 12 (131.65 s). This is the trainer
+  validation mix, **not** a panel score. Matrix epoch 12: 276.79 at 173.12 s.
+- [5000-atom STO](matrix_ada_abba.csv), same mirrored protocol below,
+  RTX 4000 Ada: `scaled-42` 139.37 vs `matrix-old-42` (B) 140.14 ns/atom-step,
+  8/8 passes each, worst peaks 0.00687 and 0.00577, maximum sampled usage
+  212,926,464 bytes for both. Do not assign the historical A100 rate to V14.
+- [Removing P14](matrix_dev_paired.csv), seed 42: 242.95 / 403.09 / 182.30
+  becomes 268.64 / 436.04 / 186.75. General and rare regress beyond the
+  3% limit even with richer local chemistry. [Masks](matrix_dev_force.csv),
+  [checks](matrix_dev_selection.csv), [work](matrix_dev_curves.csv).
+- [Fresh bp100](matrix_clean_paired.csv), random additions, seed 42.
+  Same factored C2 build for both fits, identical draws. Ordered
+  254.87 / 426.68 / 189.81 → matrix 243.23 / 403.10 / 182.20.
+  Train-only 131.94 → 142.61 s. Low validation only 146.21 → 148.53
+  (difference interval −12.2 to +24.0). [Scores](matrix_clean_force.csv),
+  [ordered checks](matrix_clean_selection.csv) and [work](matrix_clean_curves.csv);
+  the matrix fit is `clean-matrix-random` in the previous bullet's checks
+  and work. These are development results **after purging**, not results
+  on the 28 reserved prototypes.
+- [V14, independent starts](matrix3_nve.csv): same three original EMA
+  checkpoints, factored evaluator, 10 ps, 1 fs, 300 K initial, no thermostat,
+  velocity seeds 42–44. SY4 passes 54/54 outside Si12O4 including every
+  40-atom STO start (worst STO 0.00206). On Si12O4, **0/9** SY4 vs
+  **9/9** 4MN, peaks up to 0.10299 vs 0.00625. Different force budgets.
+  These tests measure integration accuracy, not the physical correctness
+  of the rapid heating on the distorted starts.
+
+### Periodic-to-molecular adaptation
+
+Can periodic DFT pretraining help on molecules without a molecular teacher?
+[Locked source and exclusions](molecular_transfer_lock.json) ·
+[preparation](../../tools/loup_f_gate1/prepare_molecular_transfer.py).
+[OpenFF SPICE2/OMol25](https://huggingface.co/datasets/openforcefield/descent-format-spice/tree/df0c8e3448e0bb9245e92cc0493d8be03417194d)
+(CC BY 4.0), [OMol25](https://arxiv.org/abs/2505.08762) ωB97M-V/def2-TZVPD
+recalculations, neutral singlet CHNOFS only. Nested training prefixes
+from 405 formulas, DEV 1,024 conformers / 64 disjoint reduced formulas.
+Not the official OMol test. The additional 64-formula TEST remains sealed.
+
+Use `--train-head mol=trainN.xyz --valid-head mol=dev.xyz --epochs 48
+--batch 32 --eval-every 4 --skip-train-eval --wE 1 --wF 20 --wS 0
+--ema .98 --soap-refresh 32 --lr-final .00005` and the corresponding
+architecture. Fit E0 per prefix. Compare fresh `--pair-noise 0.1`
+against `--init-trunk PARENT --init-head mol=matpes` with all weights
+unfrozen. Parent normalization transfers too; not a weights-only contrast.
+K5 uses `control-best` epoch 98. Ordered and matrix use the corresponding
+12-epoch site-weighted seed 42. Fine-tune seeds 42–44. Final EMA, no
+best-epoch shopping. Intervals resample formulas, not conformers.
+
+| Architecture | Prefix | Initial LR | Scratch RMSE | Transfer RMSE | Paired 95% difference | Transfer train s |
+|---|---:|---:|---:|---:|---:|---:|
+| K5 | 1,024 | .003 | 308.82 | 263.64 | −53.96 to −36.27 | 1.80 |
+| Ordered | 1,024 | .003 | 311.48 | 264.37 | −55.70 to −38.96 | 2.12 |
+| K5 | 4,096 | .003 | 239.82 | 223.89 | −25.03 to −7.71 | 7.04 |
+| Ordered | 4,096 | .003 | 238.86 | 217.83 | −28.80 to −14.56 | 8.49 |
+| K5 | 16,384 | .001 | 220.25 | 214.76 | −12.95 to +1.49 | 33.65 |
+| Ordered | 16,384 | .001 | 218.97 | 206.92 | −20.41 to −5.22 | 40.95 |
+
+[Paired](molecular_transfer_paired.csv), [forces](molecular_transfer_force.csv),
+[fits](molecular_transfer_selection.csv), [curves](molecular_transfer_curves.csv).
+Suffix `3` denotes .003 on Ada, others .001 on A4000. Average seconds exclude
+pretraining and validation. Changing LR alone is a strong control: at 4,096
+the .003 K5 scratch fit even beats the .001 transfer point estimate. At
+equal .003, transfer still helps both architectures. Do not compare times
+across devices.
+
+[Factored C2 replay](mol14_paired.csv), same .003 Ada protocol, ordered
+and matrix in one build. `new` = fresh matrix. Matrix scratch → transfer
+306.24 → 259.14 at 1,024 and 233.45 → 215.34 at 4,096. Transfer costs
+2.33 and 8.82 train seconds. Versus *transferred ordered* the intervals
+are −13.02 to +1.68 and −9.15 to +4.40: no clear advantage yet.
+[Forces](mol14_force.csv) · [fits](mol14_selection.csv) · [curves](mol14_curves.csv).
+
 ### Matched released checkpoints
 
 [External calculator runner](../../tools/loup_f_gate1/benchmark_external.py)
@@ -250,6 +354,22 @@ passes 18/18 and 13/18 (0.002365 and 0.031809). Same initial states;
 no rescaling or shadow-energy correction. MA4 is non-palindromic: inverse
 order is required to reverse it. These are separate experiments, not
 evidence for the one-force Verlet rates or long-time stability.
+
+[Unseen velocity starts](ma4_unseen.csv) overturn the apparent clean MA4
+sweep. Four fits × seven cells × seeds 45–47: 83/84 pass. Ordered sites,
+Si12O4 seed 47 reaches **0.02858**. [4MN](stiff5.csv) passes all 24 starts
+on this cell (same four fits × 42–47, worst 0.00830); 50,001 calls.
+
+[Cutoff arithmetic](c2_precision.csv): same nine trained checkpoints, same
+Ada, compare expanded vs factored C2 on nominal STO, contacts 0.7–1.0 Å
+and two real close frames. Median FP32 vs FP64 force RMSE improves
+3.54e−6 → 1.63e−6 eV/Å, median maximum stress error 1.59e−7 → 6.92e−8
+eV/Å³. Full checks 63/63 → **62/63**: clean random ordered at 0.9 Å misses
+stress (1.21e−7 vs 1.00e−7). Keep the original precision limits. The
+factored value and slope decay to the boundary instead of losing the
+root to cancellation. [Dynamics](c2_nve.csv), three checkpoints × six
+velocities per method: 40-atom STO Verlet passes 2 → 1, Si12O4 MA4
+17 → 16. The cancellation fix is not an integration fix.
 
 ### Local compression versus a second interaction
 
