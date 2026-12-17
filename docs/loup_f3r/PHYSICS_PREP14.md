@@ -23,6 +23,22 @@ Signed physical PE+KE change per atom at maximum absolute excursion (meV/atom @ 
 
 **Final energy would miss all eleven failures.** Sampling every 250 steps would miss four: both B0-42 starts and P-42/P-44 STO. P-42 STO first crossed at −0.021888042 meV/atom at 107 fs. Its largest excursion occurred before the first 250-step report. P-43 Si12O4 reached 2,448 K from a 300 K start; its final change was just −0.013516116 meV/atom. No start was discarded.
 
+## Why did P-42 STO cross at 107 fs?
+
+**The FP64 path term alone exceeded the limit.** At step 107, the physical change was −0.021888041521 meV/atom: path −0.021872503572, kick +0.000001484047 and readout −0.000017021996. Thus the crossing does not require the measured FP32 force or energy discrepancy. Here `path` is the change in FP64 potential plus FP64 impulse work evaluated on the *actual* native positions and velocities. It is not a trajectory integrated in FP64 or a replacement for the physical energy.
+
+Signed terms in meV/atom at each run's own absolute physical peak through 200 fs; closure is the maximum absolute residual over all endpoints.
+
+| STO-40 | Step | Physical | FP64 path | Kick | Readout | Max closure |
+|---|---:|---:|---:|---:|---:|---:|
+| P-42 | 130 | −0.0255559850 | −0.0255231009 | +1.14738e−6 | −3.40315e−5 | 5.72e−14 |
+| B0-42 | 191 | −0.0052956012 | −0.0052816912 | +2.65939e−6 | −1.65694e−5 | 7.48e−14 |
+| P-42, amplitudes zero | 129 | −0.0258665379 | −0.0258350341 | +7.55794e−8 | −3.15794e−5 | 8.37e−14 |
+
+**Muting the learned site residual did not remove the failure.** The muted run first crossed at step 106. Only the four EMA amplitudes were set to zero (32 bytes at offset 11,107,520, the start of the final 964 doubles). All other bytes were identical to P-42. The copy passed nominal and 0.8 Å checks. This tests the direct effect at fixed fitted weights, not how the shared weights would have trained without the branch. B0-42 is a separate fit.
+
+On the same guarded workstation and pin, build `make -C tools/loup_f_md ARCH=sm_89 NVCC=/path/to/nvcc oracle-work` and run `oracle_work "$ckpt" matpes "$sto40" 42 200 verlet`. In an isolated [oracle_work.cu](../../tools/loup_f_md/oracle_work.cu) copy, set `o.every=1` and print the `work` row every step instead of every 1,000; only reporting changed. All 201 printed `nve` rows matched exactly for each run: original 10 ps prefixes for P-42 and B0-42, separate 200-step native driver for the mute. No long-run decision changes. Work logs and checksums are in `attribution/` under the receipt directory below, `receipt.sha256` SHA-256 `f23ba7b88c1424a475dd1b991162b7f40071099e71a549a765f9cd6fd88bc5e4`.
+
 ## Checks and reproduction
 
 Both initial cells and both 0.8 Å perturbations passed for each EMA. Maximum absolute differences against Gate 1 FP64 were 5.1396e−8 eV/atom energy, 1.3921e−7 eV/Å force RMS, 1.4232e−8 eV/Å³ stress, 1.103e−8 eV/Å net force per atom and 2.3472e−8 eV/Å signed bias. Maximum discrepancies against FP64 energy differences were 5.41017e−7 eV/Å for the largest reference force component and 1.42348e−8 eV/Å³ across six stresses. Both rotation and reflection passed.
