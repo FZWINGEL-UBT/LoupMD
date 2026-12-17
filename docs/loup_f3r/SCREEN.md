@@ -48,6 +48,19 @@ Observed file timestamp spans in seconds (coraline, 17 Dec 2026): F3R `plan.json
 |---:|---:|---:|---:|---:|---:|
 | 13.552734759 | 15.437697868 | 54.823927037 | 64.787732035 | 118.928669816 | 129.280465506 |
 
+### Targeted replay after native changes
+
+Use [reload_pilot.py](../../tools/loup_f3r_screen/reload_pilot.py) with the original pilot directory and a freshly built MD executable. This does **not** refit or repeat the full suite.
+
+```sh
+python3 "$GPU_GUARD" python -B tools/loup_f3r_screen/reload_pilot.py "$OUT/tiny" "$OUT/reload" \
+  --md "$NATIVE/loup_f3r_md" --md-rev "$MD_REV"
+```
+
+The replay binds all six saved EMA hashes and both validation inputs to the recorded pilot. It checks every frame separately against the integrated executable's FP64 path. The [standard precision limits](../../tools/loup_f3r_md/CHECKS.md) are 1e−5 eV/atom, 1e−5 eV/Å component RMS and net force per atom, and 1e−7 eV/Å³ maximum stress error. The signed force diagnostic is the mean of `(F32 − F64) × sign(F64)`. A threshold failure is retained in the receipt and exits nonzero. This is not a new gradient, dynamics or independent accuracy qualification.
+
+[Integrated replay at `147c62d50f`](screen_reload_147c62d.json): 24/24 frame checks passed on coraline in 8.439 s, including executable startup and output validation. Maximum absolute differences were 8.47e−8 eV/atom, 2.05e−7 eV/Å force RMS and 8.96e−9 eV/Å³ stress. Maximum absolute signed force bias was 9.06e−8 eV/Å. The checkpoints are unchanged from the earlier narrow fits.
+
 ### Matched development campaign
 
 `full` is a long experiment, not a smoke test. Run once per `SEED` (42, 43, 44) with a shared experiment root. Device class must match that seed's B0 fit. Each invocation runs **all six** reference-width arms into a fresh `seed-N` directory. Only after all three complete, run the CPU `score` command once:

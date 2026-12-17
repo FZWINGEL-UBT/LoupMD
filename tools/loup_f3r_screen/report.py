@@ -71,8 +71,7 @@ def labels(xyz):
     return list(be.iread(xyz, format='extxyz', properties_parser=be.cf.properties))
 
 
-def properties(path, frames):
-    """Match Gate 1's per-frame energy/atom and six-component stress residuals."""
+def frame_predictions(path, frames):
     with path.open() as f:
         if f.readline().strip() != 'frame,atoms,energy_eV,xx,yy,zz,xy,xz,yz':
             raise ValueError(f'{path}: wrong stress convention')
@@ -81,24 +80,35 @@ def properties(path, frames):
     if (data.shape != (len(n), 9) or not np.isfinite(data).all()
             or not np.array_equal(data[:, 0], np.arange(len(n))) or not np.array_equal(data[:, 1], n)):
         raise ValueError(f'{path}: missing, reordered or invalid predictions')
+    return data[:, 2], data[:, 3:]
+
+
+def properties(path, frames):
+    """Match Gate 1's per-frame energy/atom and six-component stress residuals."""
+    predicted_energy, predicted_stress = frame_predictions(path, frames)
+    n = np.asarray(list(map(len, frames)))
     energy = np.array([a.get_potential_energy() for a in frames])
     stress = []
     for a in frames:
         # MatPES uses ASE Voigt. OMat24 uses row-major; take upper triangle.
         s = np.asarray(a.info['unused_stress']).reshape(-1)
         stress.append(s[[0, 1, 2, 5, 4, 3]] if s.size == 6 else s[[0, 4, 8, 1, 2, 5]])
-    return dict(E=1000 * np.sqrt(np.mean(((data[:, 2] - energy) / n) ** 2)),
-                S=1000 * np.sqrt(np.mean((data[:, 3:] - stress) ** 2)))
+    return dict(E=1000 * np.sqrt(np.mean(((predicted_energy - energy) / n) ** 2)),
+                S=1000 * np.sqrt(np.mean((predicted_stress - stress) ** 2)))
 
 
-def pilot_force(folder, head, frames):
+def pilot_panel(frames):
     # The pilot validation split has no development masks. Reuse the identical
     # atom/label/order checks, but never mix these errors into paired.csv.
     from types import SimpleNamespace
     length = np.array(list(map(len, frames)))
-    panel = SimpleNamespace(length=length, frame=np.repeat(np.arange(len(length)), length),
-                            z=np.concatenate([a.numbers for a in frames]),
-                            ref=np.concatenate([a.get_forces(apply_constraint=False) for a in frames]))
+    return SimpleNamespace(length=length, frame=np.repeat(np.arange(len(length)), length),
+                           z=np.concatenate([a.numbers for a in frames]),
+                           ref=np.concatenate([a.get_forces(apply_constraint=False) for a in frames]))
+
+
+def pilot_force(folder, head, frames):
+    panel = pilot_panel(frames)
     pred = paired.load(folder / f'{head}.csv', panel)
     return 1000 * np.sqrt(np.mean((pred - panel.ref) ** 2))
 
