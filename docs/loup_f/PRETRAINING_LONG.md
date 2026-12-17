@@ -150,6 +150,76 @@ pair-dependent rational warp** retains the gain without costing long
 bonds or frequency accuracy. Compare to both zero and uniform shift;
 the earlier covalent quartic changes polynomial order as well.
 
+**Bounded control (seed 44 only).** Keep S1-D rank eight and the E12
+budget, change the rational warp from zero to
+`clamp((2.5 Å / (Ri + Rj))² − 1, 0, 1.5)` per pair. Compare zero /
+uniform 1.5 / bounded: general 222.75 / 222.58 / 222.15, rare
+369.97 / 365.75 / 368.17, low 158.96 / 160.50 / 159.16. No clear
+gain over zero. Bounded passes 1/3 small starts and only 3/5 numerical
+probes: nominal and eager fail the same stress comparison. Do not
+scale it. [Work](cap44_curves.csv), [forces](cap44_force.csv),
+[paired](cap44_paired.csv), [gates](cap44_selection.csv).
+
+### Does the inward warp still help at 100 epochs?
+
+Seed 42, guarded SOAP, **identical** exposure and number of updates
+to the site pilot above. No change to cutoff or radial order. In
+order: V24 / site rank eight / rank eight + `--warp1 1.5`.
+[Curves](warp87_curves.csv), [checks](warp87_selection.csv),
+[errors](warp87_force.csv), [vs V24](warp87_paired.csv),
+[conditional on site rank](warp87_conditional.csv).
+
+| Full mask, force RMSE | V24 | Rank 8 | Rank 8 + warp | Warp alone, Δ 95% |
+|---|---:|---:|---:|---:|
+| General | 219.70 | 214.05 | 213.83 | −1.8 to +1.4 |
+| Rare | 358.43 | 353.02 | 351.11 | −10.7 to +6.6 |
+| Low | 159.18 | 152.03 | 148.97 | −9.3 to +3.5 |
+
+Relative to V24, general and low resolve. **No main mask resolves
+against the unwarped site model.** MatPES stress RMSE 7.96 / 10.91 /
+7.10 meV/Å³. All three pass all five numerical probes and large-cell
+Verlet; **0/9** STO-40 Verlet starts at 1 fs.
+
+- [Thermal](warp87_reserve.csv): overall 154.96 / 152.64 / 149.80,
+  low 100.04 / 98.71 / 97.23, high 684.26 / 559.86 / 477.72.
+  The high gain from warp alone drops from 82.14 to 13.61 without
+  BeH₂Sb; keep the formula. [Influence](warp87_influence.csv),
+  [sources](warp87_reserve_sources.csv), [vs rank eight](warp87_cond_reserve.csv),
+  [conditional influence](warp87_cond_influence.csv),
+  [conditional sources](warp87_cond_reserve_sources.csv).
+- [PBEsol displacement response](warp87_curvature.csv), same 256
+  PhononDB development formulas, **not** a functional match:
+  OMat head 0.1729 / 0.1764 / 0.1628 eV/Å². [One row per formula](warp87_per_formula.csv):
+  vs unwarped site rank, paired 4,000 draws (seed 20261217), Δ
+  −0.0261 to −0.0014. MatPES head 0.2340 / 0.2415 / 0.2295,
+  Δ −0.0256 to +0.0019. [NIMS phonons](warp87_phonon.csv):
+  Si OMat frequency RMSE 1.138 / 2.466 / 1.027 THz; both heads
+  improve vs site alone on Si and STO but worsen on silica.
+- [WBM](warp87_pressure_summary.csv): 150 GPa force RMSE
+  393.98 / 425.12 / 447.43; differences vs V24 unresolved, not
+  evidence of improved compression. [Per frame](warp87_pressure_errors.csv),
+  [hashes](warp87_pressure_files.csv). Keep warp for curvature
+  replication, not as a pressure remedy.
+
+### How much error changes with seed?
+
+[Same saved predictions](spread85_files.csv), **within** six paired
+three-fit groups (V24 E100, shared/site/joint E12 and a separate E12
+rank 8/16 comparison). Compare the pooled single-fit RMSE to averaging
+three force vectors before scoring. [Estimates](spread85_summary.csv):
+mean cross-seed residual cosine 0.917–0.924 on general. Rank 16 E12
+221.18 / 363.51 / 158.89 becomes 215.30 / 350.63 / 151.63, still
+well above target. Not a single-model result. `spread_fraction` is
+within-seed-group variance divided by MSE; `cross_ratio` is mean
+off-diagonal inner product divided by MSE. Intervals use 2,000
+paired draws of reduced formulas.
+
+For each held seed rank formulas by mean squared difference of the
+other two predictions per site. The top tenth (rounded up) accounts
+for 29.0 / 25.7 / 50.2% of held-seed SSE on 9.6 / 10.5 / 14.6% of
+the sites for rank 16. Average the three held-seed fractions. This
+is a development diagnostic, not a selection or retraining gain.
+
 ### Elemental site mixing at fixed inference width
 
 **Advance to a longer pilot, not production.** Compare V24 and

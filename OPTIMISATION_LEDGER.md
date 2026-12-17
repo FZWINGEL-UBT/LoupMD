@@ -1088,6 +1088,15 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **17 Dec, V30 E100 pilot, seed 42.** [Warp and rank](docs/loup_f/PRETRAINING_LONG.md#does-the-inward-warp-still-help-at-100-epochs):
+  V24 219.70/358.43/159.18 → site rank 8 plus warp 1.5
+  213.83/351.11/148.97. No force mask resolves for warp conditional
+  on site alone, but OMat-head force response improves. No STO-40
+  Verlet start passes. Bounded pair warp not supported at E12.
+  [Precision](docs/loup_f/phase85_ada.csv): FP64 S1 phase, recurrence
+  and first-layer folding reduce 6/120 misses to one, not zero.
+  Keep native defaults and thresholds. Code 64b6eec.
+
 - **17 Dec, V30 A/Bs.** `docs/loup_f/PRETRAINING_LONG.md` →
   `site78_*`, `rank79_*`. Frozen E12 ×3: doubling compiled site rank to
   16 moves force RMSE 223.29/367.83/159.86 → 221.18/363.51/158.89,

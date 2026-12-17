@@ -152,6 +152,35 @@ accepts even the unsorted control with the same absolute error against
 a different FP32 oracle limit. No evidence that this marginal flip fixes
 the underlying arithmetic.
 
+### Is the S1 polynomial or the compiled site matrix responsible?
+
+[RTX 4000 Ada](phase85_ada.csv), 15 fitted checkpoints × eight probes.
+`fold` forms the element-specific first-layer matrix in FP64, then
+casts to FP32. `phase` stores the residual of r² in the fourth
+displacement lane, restores r² and computes the cutoff and warped
+coordinate plus derivatives in FP64, then runs the Chebyshev recurrence
+in FP32. `both` combines these. `full` additionally uses FP64 through
+the S1 recurrence; projections and the remaining kernels still use
+FP32. No changes to the derivative or oracle criteria.
+
+| Variant | Passed | Median F RMSE, µeV/Å | Median max S, µeV/Å³ | Mean signed F, µeV/Å |
+|---|---:|---:|---:|---:|
+| Native | 114/120 | 1.406 | 0.0880 | −0.052 |
+| Fold | 115/120 | 1.353 | 0.0805 | −0.044 |
+| Phase | 117/120 | 1.413 | 0.0434 | −0.172 |
+| Both | 118/120 | 1.334 | 0.0396 | −0.189 |
+| Full | 119/120 | 1.041 | 0.0355 | −0.142 |
+
+The mean gives equal weight to each probe's mean discrepancy along the
+FP64 component sign. Full lowers peak force RMSE 36.51 → 19.67 µeV/Å,
+but misses stress on V30 rank eight E100 at 0.7 Å (1.2364e−7 vs
+1e−7). Importantly, the independent FP32 oracle yields **different**
+3× tolerances across runs. Re-evaluating the recorded discrepancies
+using the native run's limits gives 114 / 114 / 118 / 117 / 120,
+not a replacement for the live gate. [Local smoke](phase85_local.csv):
+seven fits × eight probes, 54 / 52 / 56 / 56 / 56 pass. No timing
+claim, no default change, and no implication for integration errors.
+
 ### Why change where forces are evaluated?
 
 [Step-resolved Si₁₂O₄ traces](phase_error.csv), matching initial position,
