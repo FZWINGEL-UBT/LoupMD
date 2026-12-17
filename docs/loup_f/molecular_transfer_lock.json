@@ -1,0 +1,263 @@
+{
+  "eligibility": {
+    "chemistry": 23847,
+    "eligible": 41857,
+    "history": 350,
+    "state_or_fragment": 23995,
+    "total": 90049
+  },
+  "files": {
+    "descent_data": [
+      "descent_data/train-00000-of-00005.parquet",
+      349045356,
+      [
+        [
+          157127867,
+          240290219,
+          "c0b027e0b033b375edef0d89981d80361444c06d4200fb977ea68481da4d04ff"
+        ],
+        [
+          348914284,
+          349045356,
+          "e89efc5687d351833ee6da02863fd014cec550be11bd3f6fa8ed72549050ba41"
+        ]
+      ]
+    ],
+    "metadata": [
+      "metadata/train-00000-of-00003.parquet",
+      210567922,
+      [
+        [
+          53945791,
+          55946567,
+          "539cca7d420ccb2cbe3e199cf8ea81396c15d7d8b4b173cd8657c9252026710e"
+        ],
+        [
+          101318950,
+          104289606,
+          "c1839dd6c6ae5e02b0102e29d067498faba1c8fd24f2484d6dc4109755a2fa90"
+        ],
+        [
+          210436850,
+          210567922,
+          "1f14dafc70db4b57054d2bb2fd09f474c482b3e16a49d1cc03b1c302cf40344a"
+        ]
+      ]
+    ]
+  },
+  "first_source_index": 180098,
+  "frames_per_reserve_formula": 16,
+  "history": {
+    "loup-f-balance/data/append.csv": "f25f570d3ea7dcacc9bcebc60a7afbc62674ca295ed5454244d7ce46bf10efa8",
+    "loup-f-context/data/new.csv": "9f9848b2181795ba38c62705d2945659b506e39a452a6cbd1189345265458b52",
+    "loup-f-gate1/data/n3tbu/train.xyz": "4f48ab5ead291622b2ecc861d422e4720ac6a2b67ac8ad57bc3a095ada24a486",
+    "loup-f-large/matpes128k/train131072.xyz": "4611e13b279f514f307fc66ab2dd81994e472aac4480a9a50c31c2f159b1dc83",
+    "loup-f-large/omat24_128k/train.xyz": "5fcf667e5c0fc498fa4692ec82455e90a408786b025028d175e820605597dca4",
+    "loup-f-million/data/matpes.csv": "10a519a43be7671f3f3cdd97be7b768d2fb7009ee9c4482749152d35a91e8e0a",
+    "loup-f-million/data/omat24.csv": "df68b307541c944978f5008739ef374c5a28a3db4bbdfea3236aeb5632d652a8",
+    "loup-f-mp/data/append.csv": "4ba1ce12a58b0bf241fed4fd3687a84eb7dfd2af521c2b6762c88b0bec810dab",
+    "loup-f-qualify/Molecules/qualification_molecules_sources.csv": "6995df9d23e102470ebf817ebf2723e9a12c2fe796d85bcff01d0477790f5898",
+    "loup-f-radial-data/extra/omat24.csv": "ed8d99b7ae4d2a7670c035aab9bedf8c84ee9e1771151f7d087ff90f2ca9f84f",
+    "loup-f-tensor/data/extra/matpes.csv": "16331f2e4b7d88edbc267de46702b77a27418752065a04fffd028093bf076b70",
+    "loup-f-tensor/data/extra/omat24.csv": "e2264ff08a64d3873109aa57225eefac14c3dd3b786b826dc5930cfaee35ba9b",
+    "loup-f2-data/diverse65/random/omat24.csv": "6b14f66553fe3473b445c29f865942d63f10017c885aa24080007366964a4d5b",
+    "loup-f2-data/diverse65/stratified/omat24.csv": "90bfb4579fa7de8fa3820f106df05515652d3afb811d5ce3c1c6811f00e6c06d"
+  },
+  "kcal_mol_to_eV": 0.043364104241800934,
+  "labels": "OpenFF float32; source energy kcal/mol and force kcal/mol/A converted to eV and eV/A. No stress. Coordinates in A.",
+  "ledger_sha256": {
+    "dev.csv": "63730c691e686dae549c0745a7e6fde28f9023a1b1cae488d6463a45fc7b71c5",
+    "test.csv": "a882b1d58197ddbdcbdc59d2d6e5c11d098582a61cd924b40c524a818fff9d0a",
+    "train.csv": "a50e77880eb99e2e5b04c35b1178475c353d5011b587148ce14499e0c9b79ce9"
+  },
+  "license": "CC-BY-4.0",
+  "method": "ORCA 6.0.0, RI-J/COSX, omegaB97M-V/def2-TZVPD (OMol25)",
+  "method_reference": "https://arxiv.org/abs/2505.08762",
+  "partitions": {
+    "dev": {
+      "atoms": 39264,
+      "by_chemistry": {
+        "CHNO": 512,
+        "F_without_S": 160,
+        "S_with_or_without_F": 352
+      },
+      "by_element": {
+        "C": 15584,
+        "F": 800,
+        "H": 16816,
+        "N": 3120,
+        "O": 2464,
+        "S": 480
+      },
+      "distinct_mapped_smiles": 158,
+      "frames": 1024,
+      "reduced_formulas": 64
+    },
+    "test": {
+      "atoms": 40576,
+      "by_chemistry": {
+        "CHNO": 512,
+        "F_without_S": 160,
+        "S_with_or_without_F": 352
+      },
+      "by_element": {
+        "C": 16240,
+        "F": 576,
+        "H": 17600,
+        "N": 3488,
+        "O": 2224,
+        "S": 448
+      },
+      "distinct_mapped_smiles": 159,
+      "frames": 1024,
+      "reduced_formulas": 64
+    },
+    "train1024": {
+      "atoms": 38082,
+      "by_chemistry": {
+        "CHNO": 382,
+        "F_without_S": 171,
+        "S_with_or_without_F": 471
+      },
+      "by_element": {
+        "C": 15178,
+        "F": 736,
+        "H": 16211,
+        "N": 2999,
+        "O": 2315,
+        "S": 643
+      },
+      "distinct_mapped_smiles": 584,
+      "frames": 1024,
+      "reduced_formulas": 405
+    },
+    "train16384": {
+      "atoms": 610915,
+      "by_chemistry": {
+        "CHNO": 6111,
+        "F_without_S": 2796,
+        "S_with_or_without_F": 7477
+      },
+      "by_element": {
+        "C": 243339,
+        "F": 11750,
+        "H": 260250,
+        "N": 48042,
+        "O": 37346,
+        "S": 10188
+      },
+      "distinct_mapped_smiles": 1124,
+      "frames": 16384,
+      "reduced_formulas": 405
+    },
+    "train4096": {
+      "atoms": 152761,
+      "by_chemistry": {
+        "CHNO": 1524,
+        "F_without_S": 697,
+        "S_with_or_without_F": 1875
+      },
+      "by_element": {
+        "C": 60824,
+        "F": 2922,
+        "H": 65091,
+        "N": 12025,
+        "O": 9343,
+        "S": 2556
+      },
+      "distinct_mapped_smiles": 908,
+      "frames": 4096,
+      "reduced_formulas": 405
+    }
+  },
+  "permitted_parents": "scratch or documented periodic-only MatPES/OMat24 TRAIN covered by pinned histories; no teachers, distilled or molecular checkpoints",
+  "revision": "df0c8e3448e0bb9245e92cc0493d8be03417194d",
+  "seed": "Loup-F/OMol25-SPICE/train-only/formula-v1",
+  "source": "https://huggingface.co/datasets/openforcefield/descent-format-spice",
+  "source_rows": 90049,
+  "spin": "OpenFF_spin=1 plus non-radical and electron parity checks. Multiplicity 1; total S=0.",
+  "test_and_dev_each": {
+    "CHNO": 32,
+    "F_without_S": 10,
+    "S_with_or_without_F": 22
+  },
+  "veto": [
+    "C1F1H2",
+    "C1F1H3",
+    "C1F1H3O2",
+    "C1F1H6N1",
+    "C1F2H2",
+    "C1F2H3N1O1S1",
+    "C1F3H1",
+    "C1F3H11O8S1",
+    "C1F4H1",
+    "C1H1",
+    "C1H1N1",
+    "C1H1N1O1",
+    "C1H1N1S2",
+    "C1H1N2",
+    "C1H1N2O1",
+    "C1H1N2S1",
+    "C1H1N3O1",
+    "C1H1O1",
+    "C1H1O2",
+    "C1H1S2",
+    "C1H1S3",
+    "C1H2",
+    "C1H2N5",
+    "C1H2O1",
+    "C1H2O2",
+    "C1H2O3",
+    "C1H2O4S1",
+    "C1H3N1",
+    "C1H3N1O2",
+    "C1H3O3",
+    "C1H3S1",
+    "C1H4",
+    "C1H4N2O1",
+    "C1H4N2O2S1",
+    "C1H4N2S1",
+    "C1H4S1",
+    "C1H5N1O2",
+    "C1H5S1",
+    "C1H6N2O2",
+    "C1H6N2S2",
+    "C1H6N4O3",
+    "C1H8N2",
+    "C2F2H1",
+    "C2H1",
+    "C2H1N2",
+    "C2H1N2O4",
+    "C2H1N3",
+    "C2H1O1",
+    "C2H1O2",
+    "C2H2N1O1",
+    "C2H2N2O1",
+    "C2H2S1",
+    "C2H4N1O2",
+    "C2H4N4S1",
+    "C2H5N3O3",
+    "C2H6O1",
+    "C2H6O4S1",
+    "C3H1",
+    "C3H12S1",
+    "C3H1O1",
+    "C3H2",
+    "C3H2N2O3",
+    "C3H4O2",
+    "C3H8N2O1",
+    "C4H1",
+    "C5H4",
+    "C5H4O2",
+    "C5H8",
+    "C6H1",
+    "C6H5N1",
+    "C6H6N1O1",
+    "C7H11N1O1",
+    "C7H6O3",
+    "C7H8",
+    "C8H1",
+    "C8H9N1O2",
+    "C9H8O4"
+  ]
+}
