@@ -1,0 +1,94 @@
+{
+  "certified_independent": 0,
+  "columns": [
+    "matpes_id",
+    "functional",
+    "mp_id",
+    "nsites",
+    "species",
+    "provenance.original_mp_id",
+    "provenance.md_step"
+  ],
+  "comparability": "MatPES: pure PBE, PAW PBE 64, controlled smearing (https://arxiv.org/abs/2503.04070). OMat24 uses PAW 5.4 and selective +U (https://arxiv.org/abs/2410.12771). Alexandria uses PAW 5.2 and selective +U (https://doi.org/10.1088/2515-7639/ae6620); MPtrj mixes MP GGA/+U and also supplies corrected energies (https://doi.org/10.6084/m9.figshare.23713842.v2). Unit conversion does not align total energies, forces or stresses across PAW, U or spin branches. No merging.",
+  "first_exclusion": {
+    "1": {
+      "site_limit": 168
+    },
+    "121+": {
+      "other_historical_uid": 98,
+      "site_limit": 294
+    },
+    "2-64": {
+      "other_historical_uid": 9109,
+      "other_prior_parent_or_trajectory": 9687,
+      "pre_purge_parent_or_trajectory": 2075,
+      "prior_formula": 988,
+      "vocabulary": 31462
+    },
+    "65-120": {
+      "other_historical_uid": 109,
+      "other_prior_parent_or_trajectory": 201,
+      "pre_purge_parent_or_trajectory": 247,
+      "pre_purge_unannotated_shape": 1,
+      "prior_formula": 12,
+      "vocabulary": 20
+    }
+  },
+  "limitation": "No parent AFLOW stem in this release. No raw OMat probes, geometry, CN, E/F/S selection, release, or training. Null coverage means not measured, not physically absent.",
+  "low_cn_and_low_force_coverage": null,
+  "matched_pre_purge": 327731,
+  "outside_earlier_uids": 45155,
+  "outside_pre_purge": 54471,
+  "policy": "UID, size/vocabulary, parent closure across ensembles/steps, reduced formula, anonymous stoichiometry, mandatory source parent prototype. Earlier failures short-circuit later vetoes.",
+  "populations": {
+    "outside_pre_purge/1": {
+      "formulas": 79,
+      "frames": 168,
+      "parents": 168,
+      "shapes": 1,
+      "sites": 168,
+      "static": 168
+    },
+    "outside_pre_purge/121+": {
+      "formulas": 231,
+      "frames": 392,
+      "md_snapshots": 392,
+      "parents": 239,
+      "shapes": 156,
+      "sites": 59068
+    },
+    "outside_pre_purge/2-64": {
+      "formulas": 10411,
+      "frames": 53321,
+      "md_snapshots": 43949,
+      "parents": 12112,
+      "shapes": 1087,
+      "sites": 536512,
+      "static": 9372
+    },
+    "outside_pre_purge/65-120": {
+      "formulas": 252,
+      "frames": 590,
+      "md_snapshots": 589,
+      "parents": 257,
+      "shapes": 150,
+      "sites": 64461,
+      "static": 1
+    }
+  },
+  "prior_mp_formulas": 62014,
+  "prior_mp_parents": 91097,
+  "prior_mp_shapes": 1526,
+  "raw_train": 382202,
+  "scope": "TRAIN-only metadata. Outside pre-purge is not never-seen: prior screens included all raw rows.",
+  "script_sha256": "9d8522127356cfbee7a79e8bf96e91ee893bff6ca71e3b33682c9ed8bc90b990",
+  "source": {
+    "bytes": 524241652,
+    "citation": "Kaplan et al., arXiv:2503.04070, BSD-3-Clause, v2025.3",
+    "sha256": "91b2c484f3b5bb21701a9d0ffc7015bd622e80640a5ce54c7864f5b67d3685ac",
+    "split": "train",
+    "stress": "VASP kbar, Voigt xx yy zz yz xz xy multiplied by -0.1/160.2176634",
+    "url": "https://huggingface.co/datasets/materialyze/matpes/resolve/d989f232ca2cf792b2aecdfa5d0086a81bc71f20/pbe/train.parquet"
+  },
+  "training_steps_added": 0
+}
