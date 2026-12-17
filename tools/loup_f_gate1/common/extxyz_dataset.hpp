@@ -102,6 +102,11 @@ struct Rng64 {
     }
 };
 
+inline void shuffle_indices(std::vector<int>& ids, Rng64& rng) {
+    for (int i=int(ids.size())-1; i>0; --i)
+        std::swap(ids[i], ids[int(rng.next() % uint64_t(i+1))]);
+}
+
 struct EdgeList {
     double cutoff = 0.0;
     std::vector<int> row;     // [N + 1]

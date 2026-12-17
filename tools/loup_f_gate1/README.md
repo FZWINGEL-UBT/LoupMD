@@ -286,6 +286,19 @@ Training: `--epochs N --batch N --eval-every N --lr X --lr-final X --beta1 X --b
 (defaults: epochs 30, batch 4, lr 1e-2→1e-4 cosine+warmup, β=0.995/0.995 SOAP, ema 0.98,
 wE/wF/wS = 1/20/5, seed 42).
 
+`--pair-basis 1` trains both radial gate banks in coordinates shared by
+periodic-table families; `2` is the matched shuffled-family control, `0`
+the independent default. Requires unfrozen Reg1 with four S2 filters and
+at least one repeated family. Group unordered column pairs separately for
+like and unlike atoms; keep H separate and group La–Lu with Ac.
+If P averages each group, the physical gates are `(I+P)U/2` for trainable
+coordinates U. This is invertible: initialize U with `(2I-P)G`, so initial
+gates G and representable potentials are unchanged. The same transform
+pulls back loss gradients before clipping. Checkpoints always contain
+the decoded live and EMA gates. Repeat the flag when resuming.
+See [Taleblou et al.](https://doi.org/10.1021/acs.jcim.6c01725) for
+cross-element sharing, not this particular choice of basis.
+
 `--unary-weight X` multiplies each single-element TRAIN frame's existing
 loss weight by a positive factor (default 1). The multiplier applies to
 each active objective, not to labels, reference-energy fitting, input

@@ -24,6 +24,7 @@
 
 #include "loup_f_model.cuh"
 #include "overlap.cuh"
+#include "pair_basis.cuh"
 #include "../loup_f_gate0/gate0a/b2p14_kernels.cuh"
 #include <algorithm>
 #include <chrono>
@@ -1110,6 +1111,7 @@ struct TrainOpts {
     LoupFConfig cfg{};
     double scale_override = -1.0; // <= 0 -> auto = train force RMS
     double pair_noise = 1.0;
+    int pair_basis = 0;
     double unary_weight = 1.0;
     int epochs = 30;
     int epoch_samples = 0; // 0 uses all available training frames
@@ -1202,6 +1204,7 @@ static void print_usage(FILE* out) {
         "  --force-huber X   Site vector pseudo-Huber scale in eV/A RMS (0: squared error)\n"
         "  --pressure-huber X   Hydrostatic pseudo-Huber scale in eV/A^3 (0: squared error)\n"
         "  --pair-noise X    Fresh --s1-regime 1 only: pair gate noise fraction [0,1] (default 1)\n"
+        "  --pair-basis N    Train Reg1 S1 and S2 pair gates: 0 independent, 1 periodic families, 2 shuffled families\n"
         "Hybrid protocol (exact commands + caveats in README.md):\n"
         "  Stage A: --train-head teacher=<file> ... --valid-head teacher=<file> ... --save-ckpt stageA.loupf\n"
         "  Stage B: --train-head dft=<file> --valid-head dft=<file> --init-trunk stageA.loupf --init-head dft=teacher\n"
@@ -1313,6 +1316,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--warp2") { if (!mark("warp2")) return false; if (!take_double(opt.cfg.warp2)) return false; }
         else if (a == "--scale") { if (!mark("scale")) return false; if (!take_double(opt.scale_override)) return false; }
         else if (a == "--pair-noise") { if (!mark("pair-noise")) return false; if (!take_double(opt.pair_noise)) return false; }
+        else if (a == "--pair-basis") { if (!mark("pair-basis") || !take_int(opt.pair_basis)) return false; }
         else if (a == "--zbl") { if (!mark("zbl")) return false; if (!take_int(opt.cfg.zbl_on)) return false; }
         else if (a == "--rc1") { if (!mark("rc1")) return false; if (!take_double(opt.cfg.rc1)) return false; }
         else if (a == "--rc2") { if (!mark("rc2")) return false; if (!take_double(opt.cfg.rc2)) return false; }
@@ -1474,6 +1478,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--epoch-samples must be positive");
     if (has("scale") && !(std::isfinite(opt.scale_override) && opt.scale_override > 0.0))
         return fail("--scale must be finite and > 0");
+    if (opt.pair_basis<0 || opt.pair_basis>2)
+        return fail("--pair-basis must be 0, 1 or 2");
     if (has("pair-noise")) {
         if (!opt.init_trunk.empty() || !opt.load_ckpt.empty() || c.s1_regime != 1)
             return fail("--pair-noise requires fresh training with --s1-regime 1");
@@ -1548,7 +1554,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         if (has("save-ckpt") || has("save-best"))
             return fail("--save-ckpt/--save-best are not allowed in --load-ckpt evaluation mode (evaluation never writes checkpoints)");
         static const char* kTrain[] = {"freeze-s1","batch","epoch-samples","balance-low","protect-tail","eval-every","skip-train-eval","lr","lr-final","beta1","beta2","ema",
-                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","unary-weight","force-sites","force-huber","pressure-huber"};
+                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","unary-weight","pair-basis","force-sites","force-huber","pressure-huber"};
         for (const char* f : kTrain)
             if (has(f)) return fail(std::string("--") + f + " is a training flag and is not allowed in --load-ckpt evaluation mode");
     }
@@ -1596,11 +1602,6 @@ static bool path_exists(const std::string& p) {
 // ============================================================================
 // Shuffle only indices; fitting E0, scales, evaluation and checkpoint
 // vocabulary always use the original (unduplicated) TRAIN population.
-static void shuffle_indices(std::vector<int>& ids, Rng64& rng) {
-    for (int i=int(ids.size())-1; i>0; --i)
-        std::swap(ids[i], ids[int(rng.next() % uint64_t(i+1))]);
-}
-
 // Shuffle the paired head as indivisible doublets. Group ordinary replay
 // frames after shuffling so unrelated frames neither split a pair nor keep a
 // fixed neighbor across epochs. A spare single, if any, always comes last.
@@ -1852,6 +1853,53 @@ static bool run_gate1_selftests_impl() {
         report("loss: elemental multiplier preserves compounds and existing frame weights",
                weight_unary<Real>(frames,4,count) && count==2 && frames[0].weight==1 &&
                frames[1].weight==3 && frames[2].weight==0.5);
+    }
+    {
+        // Nine alkali-halide pairs span two iterations of the warp reduction.
+        // A Na-F signal must reach K-Cl but neither Na-Na nor F-Cl.
+        Vocab v;
+        for (int z:{11,9,19,17,37,35}) v.get_or_add_z(z);
+        v.get_or_add_head("test",1.);
+        LoupFConfig cfg;
+        cfg.s1_regime=1;
+        LoupFModel<Real> m;
+        m.init(cfg,v,37);
+        const auto& c=m.cfg;
+        PairBasis<Real> basis;
+        bool ok=basis.prepare(c,false);
+        int n=c.off.total;
+        auto get=[&](Real* src) {
+            std::vector<Real> dst(n);
+            LFG1_CUDA_CHECK(cudaMemcpy(dst.data(),src,n*sizeof(Real),cudaMemcpyDeviceToHost));
+            return dst;
+        };
+        auto put=[&](Real* dst,const std::vector<Real>& src) {
+            LFG1_CUDA_CHECK(cudaMemcpy(dst,src.data(),n*sizeof(Real),cudaMemcpyHostToDevice));
+        };
+        auto initial=get(m.d_P);
+        std::vector<Real> zero(n),pulse(n);
+        int i=c.off.G_pair1+G1_N_BASIS1*g1_sym_pair(0,1,6)+15;
+        int j=c.off.G_pair2+4*g1_sym_pair(2,3,6)+3;
+        pulse[i]=pulse[j]=9;
+        put(m.d_ema,zero);
+        put(m.d_gP,pulse);
+        if (ok) {
+            basis.template apply<PairOp::Encode>(m);
+            basis.template apply<PairOp::Pullback>(m);
+            put(m.d_ema,pulse);
+            basis.template apply<PairOp::Decode>(m);
+            auto live=get(m.d_P),ema=get(m.d_ema),grad=get(m.d_gP);
+            for (int k=0;k<n;++k)
+                ok &= std::abs(live[k]-initial[k])<Real(1e-6);
+            for (int a=0;a<6;++a) for (int b=a;b<6;++b) {
+                int p=g1_sym_pair(a,b,6);
+                for (int k:{c.off.G_pair1+G1_N_BASIS1*p+15,c.off.G_pair2+4*p+3}) {
+                    Real expected=(a%2==b%2) ? Real(0) : (k==i || k==j) ? Real(5) : Real(.5);
+                    ok &= ema[k]==expected && grad[k]==expected;
+                }
+            }
+        }
+        report("pair basis: preserve live function and share two gate adjoints by chemistry",ok);
     }
     // ---- 1. CLI parser/validator ----
     {
@@ -2804,6 +2852,20 @@ int main(int argc, char** argv) {
         std::printf("\n");
     }
 
+    PairBasis<TrainReal> basis;
+    if (opt.pair_basis) {
+        const auto& c=model.cfg;
+        if (c.s1_regime!=1 || !c.p_dim || c.filters2()!=4 || c.freeze_s1) {
+            std::fprintf(stderr,"error: --pair-basis requires trainable Reg1 S1 and four S2 radial gates\n");
+            return 1;
+        }
+        if (!basis.prepare(c,opt.pair_basis==2)) {
+            std::fprintf(stderr,"error: --pair-basis has no shared families in this vocabulary\n");
+            return 1;
+        }
+        basis.apply<PairOp::Encode>(model);
+        std::printf("[PairBasis] mode=%d groups=%d pairs=%d\n",opt.pair_basis,basis.groups,c.n_pairs);
+    }
     LoupFSoapOptimizer<TrainReal> soap;
     if (!load_eval) {
         soap.cfg.soap_b1      = opt.beta1;
@@ -2956,7 +3018,9 @@ int main(int argc, char** argv) {
                     const int n=model.cfg.D_in1*64, off=model.cfg.off.W1;
                     k_bank_tie<<<(n+127)/128,128>>>(n,tr_batch.B,model.d_P+off,model.d_gP+off);
                 }
+                if (opt.pair_basis) basis.apply<PairOp::Pullback>(model);
                 soap.step(lr_cos * warm, global_step);
+                if (opt.pair_basis) basis.apply<PairOp::Decode>(model);
             }
             bool do_eval = (ep == 1 || ep == opt.epochs || (ep % eval_every == 0));
             if (do_eval) {

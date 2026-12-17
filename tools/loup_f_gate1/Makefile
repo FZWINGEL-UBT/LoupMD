@@ -20,10 +20,10 @@ all: $(TARGETS)
 $(BIN_DIR):
 	mkdir -p $(BIN_DIR)
 
-$(BIN_DIR)/loup_f_train: loup_f_train.cu overlap.cuh $(COMMON_HDRS) | $(BIN_DIR)
+$(BIN_DIR)/loup_f_train: loup_f_train.cu overlap.cuh pair_basis.cuh $(COMMON_HDRS) | $(BIN_DIR)
 	$(NVCC) $(NVCCFLAGS) $< -o $@
 
-$(BIN_DIR)/loup_f_train_f64: loup_f_train.cu overlap.cuh $(COMMON_HDRS) | $(BIN_DIR)
+$(BIN_DIR)/loup_f_train_f64: loup_f_train.cu overlap.cuh pair_basis.cuh $(COMMON_HDRS) | $(BIN_DIR)
 	$(NVCC) $(NVCCFLAGS) -DLOUPF_F64 $< -o $@
 
 $(BIN_DIR)/gate1a_ridge: gate1a_ridge.cu $(COMMON_HDRS) | $(BIN_DIR)
