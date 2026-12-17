@@ -144,6 +144,18 @@ the ordered chemical coefficients before MD. No extra inference passes.
 The larger representation changes parameter shapes: train a fresh model,
 do not reinterpret a V19 checkpoint.
 
+### Compact independent moments (V25)
+
+Change V24 to `--s1-kind 4` (S1-E). Keep six vector channels, all
+four octupoles and both rank-four channels. Remove three scalar and
+one quadrupole channel. The resulting 7/6/5/4/2 layout has 24 filters,
+96 components, 49 Gram entries and 71 inputs including the unchanged
+15 triples. This tests whether angular resolution can retain the
+general-force gain without paying for all 28 filters. Keep the 64+16
+readout, chemical mix, cutoffs, paired budget and P14 interaction fixed.
+Train from scratch. The checkpoint is distinct even though both
+V24 and V25 take `--k2 6`.
+
 ### Direction-preserving tensor conditioning (V21)
 
 `--chemical-mix 4 --tensor-norm C` applies the same transform to all

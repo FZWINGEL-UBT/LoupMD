@@ -38,6 +38,13 @@ these are not counted as 10 ps tests. Both workloads discard 250 warm
 steps, then record exactly three force graph launches per timed step.
 Do not report Verlet throughput alongside a LOB4 qualification.
 
+[Additional 72 starts](lob4_new.csv): same LOB4 recipe on the final
+guarded V19 100-epoch and centered V24 12-epoch fits (seeds 42–44).
+Six velocities per fit and cell, 93–110 and 75–92 respectively. All
+pass; worst Si₁₂O₄ peaks 0.01222 and 0.00761 meV/atom. Neither cohort is
+a V24 **100-epoch** test. These and the original 96 use the original
+unsorted neighbor bins. Requalify after changing summation order.
+
 ### Why change where forces are evaluated?
 
 [Step-resolved Si₁₂O₄ traces](phase_error.csv), matching initial position,

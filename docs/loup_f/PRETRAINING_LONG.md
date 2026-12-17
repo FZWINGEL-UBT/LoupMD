@@ -66,6 +66,26 @@ before taking roots. The 10,000 resamples of 63 elements (seed 20261217)
 keep all phases, volumes and fits of the same element together. Count a
 missing well as a miss, never exclude it from the volume denominator.
 
+### Compact V25: smaller tensors did not make a faster step
+
+Stop this layout after the first pair. Compare V19 with
+[S1-E](ARCHITECTURE.md#compact-independent-moments-v25) at seed 42
+with the same centered SOAP, high replay, 12 epochs, 64+16 readout,
+cutoffs and switched P14 as the V24 screen. [Matched exposures](compact42_curves.csv),
+[checks](compact42_selection.csv), [force](compact42_force.csv),
+[paired intervals](compact42_paired.csv). Full RMSE 232.67/382.12/168.52
+→ 231.28/376.18/168.08. All three intervals include zero. Training
+128.22 → 149.06 s. Both pass all five numerical checks and the large
+STO gate, but only 1/3 and 0/3 small STO starts respectively.
+
+[Mirrored Ada 5k clocks](compact42_ada.csv), old bin order:
+157.46 → 187.00 ns/atom-step (+18.8%), versus +17.4% for the larger V24
+in a separate pair. CUDA 13.2 sm89 forward/reverse disassembly for
+V19, V24, V25 respectively: 1056/2656, 1120/3200, 1176/2984 static
+instructions. S1-E still uses 254/255 registers with zero spill and
+25,088 bytes forward shared memory. The smaller descriptor didn't
+lower measured cost. Keep V24 for the longer experiment.
+
 ### Long V19: prevent projected SOAP outliers without changing the model
 
 **Keep the guard as a training control, not a qualified checkpoint.**

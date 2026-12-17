@@ -30,6 +30,12 @@ LOUPFV23 adds independent ordered-pair coefficients to V19 at setup,
 before the sender and head gains. It uses the same directed MD kernels.
 LOUPFV22 compiles separate center and sender terms into the same
 directed layout as V19. Neither adds a neighbor pass.
+LOUPFV24 (S1-D) and LOUPFV25 (S1-E) both use six vector channels.
+They have distinct radial shapes, Gram matrices and parameter layouts.
+Each uses the same skin, packing and conservation protocol as V19.
+Neighbor builds keep atom-index order within a bin. This fixes the
+order of FP32 moment sums for graph and eager runs; FP64 global
+energy and virial atomics still need roundoff tolerance.
 
 From the worktree root, build for the device architecture with the CUDA compiler on PATH:
 

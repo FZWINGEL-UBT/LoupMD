@@ -8,13 +8,16 @@
 #include "../loup_f_gate0/gate0b/s1_dual_kernels.cuh"
 #include <numeric>
 
-// V24 reuses the native half-warp gather, with both directed polynomials
-// folded at load time. The extra radial channels never add an edge pass.
+// Both directed polynomials are folded at load time. Additional radial
+// channels never add an edge pass. Keep complete 8-component tiles.
 namespace loup_f {
-template<> struct S1Cfg<3> : loup_f_g1::EdgeS1D {
-    static constexpr int M1_STR=M1+2, M1_U4=M1/8, NU4=RTOT/2;
+template<class L> struct PackedMoments : L {
+    static_assert(L::M1%8==0 && L::RTOT%2==0);
+    static constexpr int M1_STR=L::M1+2, M1_U4=L::M1/8, NU4=L::RTOT/2;
     static constexpr bool SEP_SIG=true;
 };
+template<> struct S1Cfg<3> : PackedMoments<loup_f_g1::EdgeS1D> {};
+template<> struct S1Cfg<4> : PackedMoments<loup_f_g1::EdgeS1E> {};
 }
 
 namespace md {
@@ -58,7 +61,7 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
     const bool local = c.p_dim == 0 && c.sw_mode == SW_NONE;
     const bool pair = c.p_dim == 14 && (c.sw_mode == SW_ARITH || c.sw_mode == SW_PROD);
     require((c.s1_kind == 1 || c.valid_wide()) && (c.s1_regime == 0 || c.s1_regime == 1) && (local || pair) &&
-            !c.coll_on && !c.tail_k, "requires S1-B Reg0/1 or S1-D Reg1, local or switched P14 without collective or tail");
+            !c.coll_on && !c.tail_k, "requires S1-B Reg0/1 or S1-D/E Reg1, local or switched P14 without collective or tail");
     require(c.H1 > 0 && c.H1 <= 64 && c.H_exp >= 0 && (c.H_exp <= 64 || warp_site_shape(c)) &&
             c.k2 >= 1 && c.k2 <= 6 &&
             (c.basis_r2 == 0 || c.basis_r2 == 1) &&
@@ -81,6 +84,7 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
 }
 
 struct Geometry {
+    static constexpr int kind=1;
     static constexpr bool ordered=false, asymmetric=false;
     const int* species; // active indices for folded pair coefficients
     float4* vec;  // d_ij = r_j - r_i + lattice image
@@ -126,7 +130,7 @@ struct AsymmetricGeometry : Geometry {
     }
 };
 
-struct WideGeometry : AsymmetricGeometry {};
+template<int Kind> struct WideGeometry : AsymmetricGeometry { static constexpr int kind=Kind; };
 
 struct OrderedGeometry : Geometry {
     static constexpr bool ordered=true;
@@ -256,7 +260,7 @@ struct Potential {
         }
         params.upload(p);
         // Both the warp sites and FP32 check oracle bypass model.init().
-        upload_gaunt_tables(warp_site_enabled ? c.K1 : 0,c.extra_gaunt);
+        upload_gaunt_tables(warp_site_enabled ? c.K1 : 0,c.extra_gaunt,c.s1_kind);
         if (c.p_dim && !c.radial_bank()) {
             loup_f_g1::B2PTm<float> tm;
             unpack_theta_tm(14,p.data()+c.off.theta_tm,tm);
@@ -349,19 +353,18 @@ struct Potential {
 
     // Keep the primal tape across the reciprocal pair pass. Null parameter
     // gradients select the input-only reverse; every launch is on the capture stream.
-    template<bool Reverse, int K, bool Extra, int J>
-    void warp_site(cudaStream_t st, SiteTape<float,K,Extra,J>* t) {
-        using T = SiteShape<K,Extra>;
+    template<bool Reverse, class T, int J>
+    void warp_site(cudaStream_t st, SiteTape<float,T,J>* t) {
         const int groups=(N+3)/4;
         constexpr size_t features=4*(2*T::P+T::D)*sizeof(float), packet=4*20*sizeof(float);
         auto dense = [&](auto width) {
-            k_g1_site_dense<float,Reverse,K,Reverse,decltype(width)::value><<<groups,128,0,st>>>(
+            k_g1_site_dense<float,Reverse,T,Reverse,decltype(width)::value><<<groups,128,0,st>>>(
                 c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr);
         };
         auto launch_dense = [&] {
-            if constexpr (K==6 || Extra || J != 16) dense(std::integral_constant<int,0>{});
+            if constexpr (!T::bank_eligible || J != 16) dense(std::integral_constant<int,0>{});
             else if (c.overlap_bank)
-                k_g1_site_dense<float,Reverse,K,Reverse,0,false,true><<<groups,128,0,st>>>(
+                k_g1_site_dense<float,Reverse,T,Reverse,0,false,true><<<groups,128,0,st>>>(
                     c,N,species.p,index.p,params.p,t,Reverse ? ones.p : nullptr,nullptr,
                     active.p, Reverse ? bank_transpose.p : bank_in.p);
             else if (c.private_width) dense(std::integral_constant<int,16>{});
@@ -393,11 +396,12 @@ struct Potential {
         energy.zero(1,st); W.zero(6,st); e1.zero(N,st);
         geometry_core<<<groups,128,0,st>>>(N,cell,row,col,shifts,pos,g1,core.p,c.zbl_on,energy.p,forces.p,W.p,min_r2.p);
         auto forward=[&](auto geom) {
-            constexpr int kind=std::is_same_v<decltype(geom),WideGeometry> ? 3 : 1;
+            constexpr int kind=decltype(geom)::kind;
             loup_f::k_s1_dual_fwd<kind,0><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                               nullptr,nullptr,nullptr,nullptr,geom);
         };
-        if (c.s1_kind==3) forward(WideGeometry{{g1}});
+        if (c.s1_kind==4) forward(WideGeometry<4>{{g1}});
+        else if (c.s1_kind==3) forward(WideGeometry<3>{{g1}});
         else if (c.asymmetric_mix()) forward(AsymmetricGeometry{g1});
         else if (c.ordered) forward(OrderedGeometry{g1,directed.p});
         else forward(g1);
@@ -460,11 +464,12 @@ struct Potential {
                                                           ones.p,b.p,wbar.p,grad.p,nullptr);
         else dispatch_site_tape<float>(c,site.p,[&](auto* t) { warp_site<true>(st,t); });
         auto reverse=[&](auto geom) {
-            constexpr int kind=std::is_same_v<decltype(geom),WideGeometry> ? 3 : 1;
+            constexpr int kind=decltype(geom)::kind;
             loup_f::k_s1_dual_bwd<kind,0,true><<<groups,64,0,st>>>(N,row,col,nullptr,nullptr,nullptr,nullptr,nullptr,
                                                                    nullptr,nullptr,f1.p,W.p,geom);
         };
-        if (c.s1_kind==3) reverse(WideGeometry{{g1}});
+        if (c.s1_kind==4) reverse(WideGeometry<4>{{g1}});
+        else if (c.s1_kind==3) reverse(WideGeometry<3>{{g1}});
         else if (c.asymmetric_mix()) reverse(AsymmetricGeometry{g1});
         else if (c.ordered) reverse(OrderedGeometry{g1,directed.p});
         else reverse(g1);

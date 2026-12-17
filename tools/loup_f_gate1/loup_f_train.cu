@@ -515,7 +515,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     std::vector<float> g32(o.total);
     LFG1_CUDA_CHECK(cudaMemcpy(g64.data(), ref.d_gP, o.total * sizeof(double), cudaMemcpyDeviceToHost));
     LFG1_CUDA_CHECK(cudaMemcpy(g32.data(), fast.d_gP, o.total * sizeof(float), cudaMemcpyDeviceToHost));
-    const bool expect_warp = (cfg.s1_kind == 1 && k2 >= 4) || cfg.s1_kind==3;
+    const bool expect_warp = (cfg.s1_kind == 1 && k2 >= 4) || cfg.wide();
     bool ok = fast.use_site_warp() == expect_warp && b32.E1 % 32 && b32.E2 % 32;
     // Require both full and partial warps of the active second stage.
     // 0x70 belongs to B2P (scalar rows and fast pair dispatch) only.
@@ -523,7 +523,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     if (cfg.chemical_mix==2) ok &= paths==0xe70u; // no shared 8-wide B2 row
     else if (cfg.chemical_mix) ok &= paths == (!cfg.p_dim ? 0x600u : cfg.radial_bank() ? 0x78cu : 0x67cu);
     else if (cfg.s1_kind == 1) ok &= paths == (!cfg.p_dim ? 0xfu : cfg.radial_bank() ? 0x18fu : 0x7fu);
-    if (expect_warp) ok &= c.D_in1 == (c.s1_kind==3 ? 80 : c.extra_gaunt ? 64 : k2 == 4 ? 50 : 55);
+    if (expect_warp) ok &= c.D_in1 == (c.s1_kind==4 ? 71 : c.s1_kind==3 ? 80 : c.extra_gaunt ? 64 : k2 == 4 ? 50 : 55);
     std::printf("[FP32 Reg1 P%d] kind=%d k2=%d K1=%d warp=%d E1=%d E2=%d paths=0x%x relL2",
                 cfg.p_dim,cfg.s1_kind, k2, c.K1, int(fast.use_site_warp()), b32.E1, b32.E2, paths);
     auto compare = [&](const char* name, int off, int n) {
@@ -541,7 +541,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     compare("all", 0, o.total);
     compare("mix", o.M_mix1, c.RTOT * G1_N_BASIS1);
     compare("Pv1", o.Pv1, c.S * c.R1 * c.CG * c.K1);
-    if (c.s1_kind==3) {
+    if (c.wide()) {
         compare("Pq1",o.Pq1,c.S*c.R2*c.K2);
         compare("Po1",o.Po1,c.S*c.R3*c.K3);
         if (c.p_dim) compare("W_xq",o.W_xq,c.S*c.K2);
@@ -715,7 +715,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     if (tc.refine) { cfg.refine=1; cfg.k2=5; }
     if (tc.ordered) { cfg.ordered=tc.ordered; cfg.k2=5; }
     if (tc.chemical_mix) { cfg.chemical_mix=tc.chemical_mix; cfg.k2=5; }
-    if (tc.s1_kind==3) { cfg.k2=6; cfg.H1=64; cfg.H_exp=16; }
+    if ((tc.s1_kind==3 || tc.s1_kind==4)) { cfg.k2=6; cfg.H1=64; cfg.H_exp=16; }
     if (tc.expert_width > 16) cfg.H_exp = tc.expert_width;
     if (tc.private_width) { cfg.H1=64; cfg.private_width=tc.private_width; }
     if (tc.overlap_bank) {
@@ -1037,7 +1037,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     if (tc.paired) return ok;
     if (tc.site_loss || tc.robust_pressure) {
         ok &= check_fp32_edge_gradients(cfg, vocab, frames, 5, tc.site_loss, tc.robust_pressure);
-    } else if (tc.s1_kind==3) {
+    } else if ((tc.s1_kind==3 || tc.s1_kind==4)) {
         ok &= check_fp32_edge_gradients(cfg,vocab,frames,6);
     } else if (tc.refine || tc.ordered || tc.chemical_mix || !tc.p_dim) {
         if (tc.s1_kind == 1 && tc.s1_regime == 1)
@@ -1079,6 +1079,8 @@ static int run_all_gradchecks() {
         {"S1-B chemical both P14",    1, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 2},
         {"S1-B rank eight local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 3},
         {"S1-B rank eight P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 3},
+        {"S1-E compact local",        4, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 4},
+        {"S1-E compact P14",          4, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4},
         {"S1-D wide local",           3, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 4},
         {"S1-D wide P14",             3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4},
         {"S1-B asymmetric local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 4},
@@ -1215,8 +1217,8 @@ static void print_usage(FILE* out) {
         "  --timing                          Opt-in wall-time prints (off by default)\n"
         "  --data-threads N                  CPU threads for parsing and neighbor/ZBL setup (default 1)\n"
         "Architecture/geometry (rejected with --load-ckpt; --scale also rejected with --init-trunk):\n"
-        "  --s1-kind 0|1|2|3  --s1-regime 0|1|2  --p-dim 0|8|14|16  --sw-mode 0|1|2  --coll 0|1\n"
-        "    3: S1-D (10,6,6,4,2) radial channels; Reg1, --k2 6 --chemical-mix 4 --H1 64 --H-exp 16.\n"
+        "  --s1-kind 0|1|2|3|4  --s1-regime 0|1|2  --p-dim 0|8|14|16  --sw-mode 0|1|2  --coll 0|1\n"
+        "    3: S1-D (10,6,6,4,2), 4: S1-E (7,6,5,4,2); Reg1, --k2 6 --chemical-mix 4 --H1 64 --H-exp 16.\n"
         "  --tail-k 0..8  --tail-rc R  --basis-r2 0|1  --warp1 X  --warp2 X\n"
         "  --zbl 0|1|2  Off, legacy (default), shifted C2 (V4; permits 1->2 --init-trunk refit)\n"
         "  --rc1 R  --rc2 R  --k2 1..6  --H1 1..64  --H-exp N  --freeze-s1 0|1  --lmax-z Z=L (L in {2,3,4})\n"
@@ -1484,9 +1486,9 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (path_clash(opt.save_ckpt, opt.init_trunk)) return fail("--save-ckpt must differ from --init-trunk (would overwrite the transfer source)");
     if (path_clash(opt.save_best, opt.init_trunk)) return fail("--save-best must differ from --init-trunk");
 
-    if (c.s1_kind < 0 || c.s1_kind > 3) return fail("--s1-kind must be in {0,1,2,3}");
-    if (c.s1_kind==3 && !c.valid_wide())
-        return fail("S1-D requires Reg1, --k2 6 --chemical-mix 4 --H1 64 --H-exp 16 and shared local or switched P14");
+    if (c.s1_kind < 0 || c.s1_kind > 4) return fail("--s1-kind must be in {0,1,2,3,4}");
+    if (c.wide() && !c.valid_wide())
+        return fail("S1-D/E requires Reg1, --k2 6 --chemical-mix 4 --H1 64 --H-exp 16 and shared local or switched P14");
     if (c.s1_regime < 0 || c.s1_regime > 2) return fail("--s1-regime must be in {0,1,2}");
     if (c.p_dim != 0 && c.p_dim != 8 && c.p_dim != 14 && c.p_dim != 16) return fail("--p-dim must be in {0,8,14,16}");
     if (c.sw_mode < 0 || c.sw_mode > 2) return fail("--sw-mode must be in {0=none,1=prod,2=arith}");

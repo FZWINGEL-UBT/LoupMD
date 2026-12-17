@@ -41,6 +41,13 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [V25](docs/loup_f/PRETRAINING_LONG.md#compact-v25-smaller-tensors-did-not-make-a-faster-step)
+  fails the cost screen: 96 vs 104 environment components but +18.8%
+  vs V19 on Ada. No resolved force gain in the first pair. Stop.
+- 17 Dec 2026 — [SOAP guard](docs/loup_f/PRETRAINING_LONG.md#long-v19-prevent-projected-soap-outliers-without-changing-the-model)
+  removes 70 severe validation spikes but no resolved improvement on
+  final full masks. Keep a separate numerical gate on the checkpoint.
+
 - 17 Dec 2026 — [LOB4](docs/loup_f/STABILITY_RESULTS.md#off-centre-reflected-probes-at-1-fs-lob4):
   explicit reflected internal nodes, 3N+2 force evaluations, no change to 1 fs.
   Passes 96/96 small-cell V19 development starts (worst 0.00953 meV/atom).
