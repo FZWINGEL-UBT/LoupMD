@@ -450,6 +450,7 @@ struct GradCheckCase {
     int chemical_mix = 0;
     int cutoff_order = 2;
     bool paired = false;
+    double center_weight = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -699,6 +700,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     if (tc.site_loss) { model.force_sites = 12; model.force_huber = 0.5; }
     if (tc.robust_pressure) model.pressure_huber = 0.05;
     if (tc.paired) model.delta_head = h0;
+    model.center_weight = tc.center_weight;
 
     std::vector<const Frame*> ptrs = {&frames[0], &frames[1]};
     DevBatch<double> batch;
@@ -864,6 +866,8 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
                 double d = (hF[j]-hF[3*n+j] - (frames[0].F[j]-frames[1].F[j])
                             + (frames[0].F_zbl[j]-frames[1].F_zbl[j])) * 0.5;
                 sq += d*d;
+                double center = hF[j] - frames[0].F[j] + frames[0].F_zbl[j] - d;
+                expected += tc.center_weight*center*center;
             }
             double h = model.force_huber;
             expected += h ? 6*h*(std::sqrt(h*h + sq/3)-h) : sq;
@@ -888,7 +892,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
             batch.fr_n, batch.fr_hasE, batch.fr_hasF, batch.fr_hasS,
             batch.fr_w, batch.fr_vol, model.d_E, batch.fr_Eref, model.d_W6, batch.fr_Sref,
             batch.atom_fr, model.d_F, batch.at_Fref, model.d_loss, model.d_hatEd, model.d_u_at, model.d_U_fr,
-            model.force_sites, model.force_huber, model.pressure_huber, batch.fr_hd, model.delta_head);
+            model.force_sites, model.force_huber, model.pressure_huber, batch.fr_hd, model.delta_head, model.center_weight);
         double L = 0.0;
         LFG1_CUDA_CHECK(cudaMemcpy(&L, model.d_loss, sizeof(double), cudaMemcpyDeviceToHost));
         return L;
@@ -1035,6 +1039,8 @@ static int run_all_gradchecks() {
         {"S1-B chemical both P14",    1, 1, 14, SW_PROD,  0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 2},
         {"S1-B displacement delta",   1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 2, true},
         {"S1-B delta site Huber",     1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, true, false, 1, 2, true},
+        {"S1-B centered contrast",    1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 2, true, .001},
+        {"S1-B paired full weight",   1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 2, true, 1.0},
         {"S1-B DFT sender P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2},
         {"S1-B RegB P14 48+16",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 16},
         {"S1-B RegB P14 64/128",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 1},
@@ -1106,6 +1112,7 @@ struct TrainOpts {
     double force_huber = 0;
     std::string paired_head;
     bool paired_delta = false;
+    double center_weight = 0;
     double pressure_huber = 0;
     uint64_t seed = 42;
     std::string save_ckpt;
@@ -1163,6 +1170,7 @@ static void print_usage(FILE* out) {
         "  --soap-lr-mult X  --soap-refresh N  --wd X  --wE X  --wF X  --wS X  --seed N  --scale X\n"
         "  --force-sites N   Fixed force denominator 3*N instead of 3*n_atoms (0: per frame)\n"
         "  --paired-forces NAME=delta|absolute   Keep displacement pairs together on this TRAIN head; even batch\n"
+        "  --pair-center-weight C   Retain 0..1 of the pair-mean squared error in delta mode (default 0)\n"
         "  --force-huber X   Site vector pseudo-Huber scale in eV/A RMS (0: squared error)\n"
         "  --pressure-huber X   Hydrostatic pseudo-Huber scale in eV/A^3 (0: squared error)\n"
         "  --pair-noise X    Fresh --s1-regime 1 only: pair gate noise fraction [0,1] (default 1)\n"
@@ -1322,6 +1330,9 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
             if (mode!="delta" && mode!="absolute") return fail("--paired-forces requires NAME=delta or NAME=absolute");
             opt.paired_delta = mode=="delta";
         }
+        else if (a == "--pair-center-weight") {
+            if (!mark("pair-center-weight") || !take_double(opt.center_weight)) return false;
+        }
         else if (a == "--force-huber") { if (!mark("force-huber") || !take_double(opt.force_huber)) return false; }
         else if (a == "--pressure-huber") { if (!mark("pressure-huber") || !take_double(opt.pressure_huber)) return false; }
         else if (a == "--wS") { if (!mark("wS")) return false; if (!take_double(opt.wS)) return false; }
@@ -1440,6 +1451,9 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!(std::isfinite(opt.wE) && opt.wE >= 0.0)) return fail("--wE must be finite and >= 0");
     if (!(std::isfinite(opt.wF) && opt.wF >= 0.0)) return fail("--wF must be finite and >= 0");
     if (opt.force_sites < 0) return fail("--force-sites must be >= 0");
+    if (has("pair-center-weight") &&
+        (!opt.paired_delta || !(opt.center_weight>=0 && opt.center_weight<=1)))
+        return fail("--pair-center-weight requires --paired-forces NAME=delta and a weight in [0,1]");
     if (!opt.paired_head.empty()) {
         if (opt.wF == 0 || opt.batch_size % 2 || opt.epoch_samples || opt.cfg.overlap_bank)
             return fail("--paired-forces requires positive --wF, even --batch, full epochs and no bank calibration");
@@ -2722,9 +2736,10 @@ int main(int argc, char** argv) {
     }
     if (!opt.paired_head.empty()) {
         if (opt.paired_delta) model.delta_head=paired.head;
-        std::printf("[Pairs] head=%s mode=%s pairs=%zu separation_A=%.9g ordinary=%zu\n",
+        model.center_weight=TrainReal(opt.center_weight);
+        std::printf("[Pairs] head=%s mode=%s pairs=%zu separation_A=%.9g ordinary=%zu center_weight=%.9g\n",
                     opt.paired_head.c_str(),opt.paired_delta?"delta":"absolute",
-                    paired.pairs.size(),paired.distance,paired.singles.size());
+                    paired.pairs.size(),paired.distance,paired.singles.size(),opt.paired_delta ? opt.center_weight : 1.);
     }
     const bool have_valid = !valid_frames.empty();
     PerHeadEval ev0;

@@ -3009,7 +3009,7 @@ __global__ void k_g1_loss_and_seeds(
     Real* __restrict__ u_at_out,        // [3 * N] -dL/dF_i
     Real* __restrict__ U_fr_out,        // [6 * B] dL/dW6_fr (with off-diags halved for symmetric matvec!)
     int force_sites, Real force_huber, Real pressure_huber,
-    const int* __restrict__ fr_hd, int delta_head)
+    const int* __restrict__ fr_hd, int delta_head, Real center_weight)
 {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
     // Frame energies & stresses
@@ -3060,15 +3060,25 @@ __global__ void k_g1_loss_and_seeds(
             Real inv3N = Real(1) / (Real(3) * Real(force_sites ? force_sites : fr_n[fi]));
             Real df[3];
             for (int d = 0; d < 3; ++d) df[d] = F_pred[3*tid + d] - F_ref[3*tid + d];
+            Real scale = wf * wF * inv3N;
+            Real center_grad[3] = {};
             if (delta_head >= 0 && fr_hd[fi] == delta_head) {
                 // Both endpoints have equal weights and opposite projected
                 // residuals. The antisymmetric projection is self-adjoint
                 // and idempotent, including after the odd Huber derivative.
                 int other = tid + ((fi & 1) ? -fr_n[fi] : fr_n[fi]);
-                for (int d = 0; d < 3; ++d)
-                    df[d] = Real(0.5) * (df[d] - (F_pred[3*other+d] - F_ref[3*other+d]));
+                for (int d = 0; d < 3; ++d) {
+                    Real partner = F_pred[3*other+d] - F_ref[3*other+d];
+                    if (center_weight>0) {
+                        // Orthogonal symmetric component, not a force at
+                        // an unlabelled equilibrium. Same sign on both sites.
+                        Real center = Real(0.5) * (df[d] + partner);
+                        center_grad[d] = -Real(2)*scale*center_weight*center;
+                        atomicAdd(loss_out,double(scale*center_weight*center*center));
+                    }
+                    df[d] = Real(0.5) * (df[d] - partner);
+                }
             }
-            Real scale = wf * wF * inv3N;
             if (force_huber > Real(0)) {
                 // Vector pseudo-Huber on site RMS, not three axis-dependent penalties.
                 // Rationalized loss retains the quadratic limit near zero residual.
@@ -3079,7 +3089,7 @@ __global__ void k_g1_loss_and_seeds(
             } else {
                 for (int d = 0; d < 3; ++d) atomicAdd(loss_out, double(scale * df[d] * df[d]));
             }
-            for (int d = 0; d < 3; ++d) u_at_out[3*tid + d] = -Real(2) * scale * df[d];
+            for (int d = 0; d < 3; ++d) u_at_out[3*tid + d] = center_grad[d] - Real(2) * scale * df[d];
         } else {
             u_at_out[3*tid + 0] = u_at_out[3*tid + 1] = u_at_out[3*tid + 2] = Real(0);
         }
@@ -3099,6 +3109,7 @@ public:
     // Optimizer-run settings, deliberately not part of the inference checkpoint.
     int force_sites = 0;
     int delta_head = -1; // training only; requires PairedDraw, never serialized
+    Real center_weight = 0;
     Real force_huber = 0;
     Real pressure_huber = 0;
     Real *d_P = nullptr, *d_ema = nullptr, *d_gP = nullptr;
@@ -3679,7 +3690,7 @@ public:
             batch.fr_n, batch.fr_hasE, batch.fr_hasF, batch.fr_hasS,
             batch.fr_w, batch.fr_vol, d_E, batch.fr_Eref, d_W6, batch.fr_Sref,
             batch.atom_fr, d_F, batch.at_Fref, lp, d_hatEd, d_u_at, d_U_fr, force_sites, force_huber, pressure_huber,
-            batch.fr_hd, delta_head);
+            batch.fr_hd, delta_head, center_weight);
 
         if (zero_grad) LFG1_CUDA_CHECK(cudaMemsetAsync(d_gP, 0, (size_t)cfg.off.total * sizeof(Real)));
 

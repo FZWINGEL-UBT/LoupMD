@@ -249,6 +249,12 @@ one site, even batch size, full epochs and no bank calibration. Other
 TRAIN heads use ordinary forces. Energy and stress terms are unchanged;
 validation and checkpoint selection still use **absolute** forces.
 
+`--pair-center-weight C` (delta mode only) additionally retains a fraction
+`C` of the squared mean residual `((error_at_plus + error_at_minus)/2)²`.
+Zero isolates curvature; one restores the ordinary quadratic loss. If
+`--force-huber` is enabled it robustifies the difference, not the mean.
+No force at an undisplaced structure is assumed to be zero.
+
 [PhononDB pairs](phonondb_pairs.py) uses the [2018-04-17 PBEsol
 release](https://github.com/WMD-group/phononDB) by Atsushi Togo (CC BY 4.0).
 Run `phonondb_pairs.py source.tar.gz WORKSPACE locked`, then
