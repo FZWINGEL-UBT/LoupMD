@@ -157,6 +157,8 @@ def audit(cache):
 class Study:
     """Bind the schedule, native build and allowed contrasts before seeing scores."""
 
+    site_arms = ('P',)
+
     def __init__(self, root, epochs, angular, pin=None):
         self.epochs = epochs
         self.angular = angular
@@ -280,7 +282,7 @@ def predict(root, out, run, budget_only, study):
 
 def properties(path, forces, arm, study):
     text = path.read_text()
-    site, transport = arm == 'P', arm == 'Q'
+    site, transport = arm in study.site_arms, arm == 'Q'
     if study.angular:
         require(f'[S1] Angular transport={int(transport)}' in text and '[S2] Bond joint=0' in text and
                 '[S2] Scalar joint=0' in text, 'Unexpected angular or post-P14 switches')

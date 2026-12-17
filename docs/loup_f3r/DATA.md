@@ -548,3 +548,54 @@ stress RMSE in all three pairs** (+0.071 / +0.055 / +0.040 meV/Å³).
 The increases against P (+0.027 / +0.063 / +0.001) include
 one at the native reporting resolution. This checks the prespecified
 sign criterion; it does not establish a physically important change.
+
+## Matched V42 curation: development protocol
+
+[Separate evaluator](../../tools/loup_f3r_data/curated_development.py).
+Freeze long120, its site masks and the same three seeds at 98,304
+updates. G is the guarded uniform control, S the shuffled-weight control
+and L the local-diversity weighting. All use the same guarded TRAIN
+identities and native V42 build as the angular study's P arm, **except**
+that the curated pool excludes [six adjacent TRAIN rows](integrity.guard.json).
+Require identical starting weights, paired draws and work within each
+triplet. The final EMA **L − G** is primary. L − S tests the allocation
+of weights, S − G the effect of shuffled weighting. G minus historical
+angular P is confounded by changes in eligible rows, draws, normalization
+and run variation; do not identify it with a six-row causal effect.
+
+Use full and retained support, per-seed component RMSE and MAE, 2,000
+paired reduced-formula bootstrap draws conditional on the three fits,
+leave-one-formula ranges and full-head E/F/S. E12 and E20 are descriptive.
+Do not advance L on any increase versus G in pooled general, rare, low
+or validation-low RMSE, low MAE, or any all-seed E/S deterioration.
+Require low RMSE to improve against **both** controls. Passing these
+conditions would still require interpretation of uncertainty and
+independent physics checks. Neither S nor a selected subset is a candidate.
+
+**Low sensitivities.** Subtract the guarded TRAIN parents from the
+signed support census before checking formula availability in either
+head. No long120 frame changes seen/unseen status. On the full low mask,
+the upstream train / validation × seen / unseen cells contain 482 / 4,746
+and 4,108 / 415 sites respectively (16 / 200 and 265 / 29 formulas).
+Upstream provenance is not evidence that a particular frame was fitted.
+Also report the fixed [attribution](ATTRIBUTION.md) groups below 0.1 eV/Å
+and below coordination three (5,724 and 2,255 sites) versus their separate
+complements. These overlapping exploratory groups are not tuning targets.
+
+**Replay.** Use the released angular inference environment on trillian,
+including the original P predictions and the signed TRAIN support census.
+`SHA` is the approved `loup-f3r-curated-v1/curation.json` digest and
+`OUT` a fresh directory. Wait for all nine completed runs before `audit`;
+the final score also checks the trainer's `results/curated_e24.json`.
+
+```sh
+D=tools/loup_f3r_data/curated_development.py
+R="$C/loup-f3r-curated-e24"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+"$PY" -B "$D" audit "$R" "$OUT" --curation "$SHA" || exit
+for run in G-42 S-42 L-42 G-43 S-43 L-43 G-44 S-44 L-44; do
+  python3 "$GPU_GUARD" "$PY" -B "$D" predict "$R" "$OUT" --curation "$SHA" --runs "$run" || exit
+done
+"$PY" -B "$D" score "$R" "$OUT" --curation "$SHA" &&
+  "$PY" -B "$D" verify "$R" "$OUT" --curation "$SHA"
+```
