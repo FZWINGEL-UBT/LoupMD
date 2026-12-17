@@ -1,0 +1,227 @@
+{
+  "ambiguous_parents": 2133,
+  "boundary_sha256": "670bdbbcdec803feb0224dcb5407b76598813792a90c9aed0598e6ea41b82456",
+  "by_source": {
+    "241018/aimd-from-PBE-1000-npt": {
+      "additional_trajectories": 13788,
+      "additional_uids": 605098,
+      "distinct_parents": 13788,
+      "duplicate_uids": 0,
+      "eligible": 605098,
+      "first_reason": {
+        "deny/formula_or_lock": 288096,
+        "deny/identity": 358483,
+        "deny/known_formula": 252436,
+        "deny/new_prototype_overlap": 13831,
+        "deny/other_G": 592825,
+        "novel": 320176,
+        "other_task": 38,
+        "repeat": 284922,
+        "size_or_vocabulary": 179009
+      },
+      "raw": 2289816
+    },
+    "241018/aimd-from-PBE-1000-nvt": {
+      "additional_trajectories": 14187,
+      "additional_uids": 625277,
+      "distinct_parents": 14187,
+      "duplicate_uids": 0,
+      "eligible": 625277,
+      "first_reason": {
+        "deny/formula_or_lock": 348786,
+        "deny/identity": 327704,
+        "deny/known_formula": 305719,
+        "deny/new_prototype_overlap": 526,
+        "deny/other_G": 545344,
+        "novel": 287111,
+        "other_task": 28,
+        "repeat": 338166,
+        "size_or_vocabulary": 154437
+      },
+      "raw": 2307821
+    },
+    "241018/aimd-from-PBE-3000-npt": {
+      "additional_trajectories": 2285,
+      "additional_uids": 58433,
+      "distinct_parents": 2285,
+      "duplicate_uids": 0,
+      "eligible": 58433,
+      "first_reason": {
+        "deny/formula_or_lock": 35521,
+        "deny/identity": 42335,
+        "deny/known_formula": 46704,
+        "deny/other_G": 121615,
+        "novel": 58433,
+        "other_task": 331,
+        "size_or_vocabulary": 23014
+      },
+      "raw": 327953
+    },
+    "241018/aimd-from-PBE-3000-nvt": {
+      "additional_trajectories": 1379,
+      "additional_uids": 32254,
+      "distinct_parents": 1379,
+      "duplicate_uids": 0,
+      "eligible": 32254,
+      "first_reason": {
+        "deny/formula_or_lock": 63629,
+        "deny/identity": 40622,
+        "deny/known_formula": 42623,
+        "deny/new_prototype_overlap": 162,
+        "deny/other_G": 97604,
+        "novel": 32254,
+        "other_task": 443,
+        "size_or_vocabulary": 9669
+      },
+      "raw": 287006
+    },
+    "241018/rattled-relax": {
+      "additional_trajectories": 24085,
+      "additional_uids": 602979,
+      "distinct_parents": 23970,
+      "duplicate_uids": 0,
+      "eligible": 602979,
+      "first_reason": {
+        "deny/formula_or_lock": 351221,
+        "deny/identity": 265305,
+        "deny/known_formula": 338142,
+        "deny/new_prototype_overlap": 2072,
+        "deny/other_G": 694637,
+        "novel": 374972,
+        "other_task": 2,
+        "repeat": 228007,
+        "size_or_vocabulary": 148179
+      },
+      "raw": 2402537
+    },
+    "251210/aimd-from-PBE-1000-npt": {
+      "additional_trajectories": 34381,
+      "additional_uids": 42947,
+      "distinct_parents": 38021,
+      "duplicate_uids": 4545,
+      "eligible": 47492,
+      "first_reason": {
+        "deny/formula_or_lock": 29132,
+        "deny/identity": 12286,
+        "deny/known_formula": 33592,
+        "deny/new_prototype_overlap": 400,
+        "deny/new_shape_overlap": 8,
+        "deny/other_G": 73280,
+        "locked_key": 49,
+        "novel": 25980,
+        "repeat": 21512,
+        "size_or_vocabulary": 15339
+      },
+      "raw": 211578
+    },
+    "251210/aimd-from-PBE-1000-nvt": {
+      "additional_trajectories": 29462,
+      "additional_uids": 37006,
+      "distinct_parents": 33355,
+      "duplicate_uids": 4875,
+      "eligible": 41881,
+      "first_reason": {
+        "deny/formula_or_lock": 30767,
+        "deny/identity": 12229,
+        "deny/known_formula": 33645,
+        "deny/new_prototype_overlap": 393,
+        "deny/new_shape_overlap": 10,
+        "deny/other_G": 66379,
+        "locked_key": 49,
+        "novel": 21623,
+        "other_task": 6,
+        "repeat": 20258,
+        "size_or_vocabulary": 16153
+      },
+      "raw": 201512
+    },
+    "251210/aimd-from-PBE-3000-npt": {
+      "additional_trajectories": 9426,
+      "additional_uids": 11317,
+      "distinct_parents": 9749,
+      "duplicate_uids": 389,
+      "eligible": 11706,
+      "first_reason": {
+        "deny/formula_or_lock": 7876,
+        "deny/identity": 3493,
+        "deny/known_formula": 9010,
+        "deny/new_prototype_overlap": 226,
+        "deny/new_shape_overlap": 4,
+        "deny/other_G": 25624,
+        "locked_key": 26,
+        "novel": 11696,
+        "other_task": 80,
+        "repeat": 10,
+        "size_or_vocabulary": 2432
+      },
+      "raw": 60477
+    },
+    "251210/aimd-from-PBE-3000-nvt": {
+      "additional_trajectories": 11830,
+      "additional_uids": 14206,
+      "distinct_parents": 12046,
+      "duplicate_uids": 265,
+      "eligible": 14471,
+      "first_reason": {
+        "deny/formula_or_lock": 10657,
+        "deny/identity": 4233,
+        "deny/known_formula": 11866,
+        "deny/new_prototype_overlap": 273,
+        "deny/new_shape_overlap": 11,
+        "deny/other_G": 32880,
+        "locked_key": 22,
+        "novel": 14462,
+        "other_task": 119,
+        "repeat": 9,
+        "size_or_vocabulary": 3479
+      },
+      "raw": 78011
+    },
+    "251210/rattled-relax": {
+      "additional_trajectories": 13165,
+      "additional_uids": 15673,
+      "distinct_parents": 16928,
+      "duplicate_uids": 5925,
+      "eligible": 21598,
+      "first_reason": {
+        "deny/formula_or_lock": 12902,
+        "deny/identity": 6061,
+        "deny/known_formula": 16136,
+        "deny/new_prototype_overlap": 359,
+        "deny/new_shape_overlap": 8,
+        "deny/other_G": 36580,
+        "locked_key": 37,
+        "novel": 12439,
+        "repeat": 9159,
+        "size_or_vocabulary": 6862
+      },
+      "raw": 100543
+    }
+  },
+  "eligible_rows": 2061189,
+  "eligible_uids": 2045190,
+  "manifest_sha256": {
+    "aimd-from-PBE-1000-npt": "3b80f3396a64bb601f0f76f6249a8b51c777f429f2094a8cbc0ae82386bbc8b5",
+    "aimd-from-PBE-1000-nvt": "346aa9ac00e82158d5fe4cb14df3a2f31e42fe84ade4aee7bc05ac6937e97c33",
+    "aimd-from-PBE-3000-npt": "0ff1efae1f7db388543a4704d8302ceeef083553437be585ba1285dabd6c4295",
+    "aimd-from-PBE-3000-nvt": "4d91a0845b37a8a520ff09d129a0835e0d90cc2e0ead3cf9a9066cb273335ee6",
+    "rattled-relax": "08b09e533136a93fda9f6248b6d54ecaa7f6d0df9bde88277a7820daa8f10aa1"
+  },
+  "member_index_sha256": "a3a6e560473cd86456d111abc5e0b4102ee5ed8cc6bec05ab3d6015dce1fa7cd",
+  "members": 266,
+  "nominees": 143690,
+  "nominees_sha256": "b48a417d16150bac04073dbec3c06c6db08872f7cf3b17c5bf5120ca6aa4a372",
+  "parents": 145823,
+  "raw": 8267254,
+  "relation": {
+    "novel": 88006,
+    "repeat": 55684
+  },
+  "scope": "TRAIN identity screen only. Not a release.",
+  "script_sha256": "18e936c89cad5d450fb38f228dd84e67efa8b2cfcf7008840481d2dd68a7b417",
+  "seed": "loup-f3r-mixed-dynamics-v1:",
+  "skipped": {},
+  "sources_sha256": "d3c67cf781ac0ab0f9f5febd219d1f4a711d4e26c1c1bcb597bbac537bce06b1",
+  "trajectories": 153988,
+  "workers": 6
+}
