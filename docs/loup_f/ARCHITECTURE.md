@@ -160,8 +160,10 @@ the same matrix. There is no separate per-step adapter multiply.
 time two projections per site, `xA_Z` and `bar(h_pre) B_Z`, suffice
 for the input and both factor gradients, including the dual pass for
 force and virial loss. Use one warp per site, not a series of small
-matrix launches indexed by the elements of a structure. Rank 16
-doubles the extra trainable weights but not the packed shape. The
+matrix launches indexed by the elements of a structure. Ranks 16
+and 32 double and quadruple the extra trainable weights, respectively,
+without changing the packed shape. At rank 32 each lane owns one
+latent coordinate; no cross-lane sum is needed. The
 [rationale](PRETRAINING_LONG.md#elemental-site-mixing-at-fixed-inference-width)
 is a measured loss of predictive information on truncation, not an
 assumption that a larger factorization must train better.

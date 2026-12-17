@@ -145,15 +145,15 @@ the new residual gains to zero on shared elements (the target E0 is still
 refit). The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
-`--site-rank 8` or `16` (experimental LOUPFV30) learns two matrices
+`--site-rank 8`, `16` or `32` (experimental LOUPFV30) learns two matrices
 with that many columns per central element. The matrix before the first SiLU
 is `W1 + A_Z B_Zᵀ`, so all projected Gram and Gaunt combinations
 can specialize without widening the site or adding a neighbor pass.
 Related: [low-rank adaptation](https://arxiv.org/abs/2106.09685).
 Here the shared matrix is also trained. Both factors use blocked SOAP.
 Fresh fits scale B by the inverse square root of the rank. Importing
-a matching rank-zero trunk zeros B on shared species. Expanding 8 → 16
-copies the eight trained columns and zeros B only for the new columns.
+a matching rank-zero trunk zeros B on shared species. Expanding rank
+copies the trained columns and zeros B only for the new columns.
 Reducing rank is rejected. `--freeze-s1` freezes both factors.
 Use Reg1, `--chemical-mix 4 --H1 64 --H-exp 16`, with or without P14:
 S1-B `--k2 4` or `5` (50 or 55 inputs) or S1-D `--k2 6` (80 inputs,

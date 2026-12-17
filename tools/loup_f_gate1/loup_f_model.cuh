@@ -184,7 +184,7 @@ struct LoupFConfig {
     alignas(double) int shell_phase = 0; // V29: fixed / species-pair radial resolution
     alignas(double) int site_rank = 0; // V30: element-specific Gram/Gaunt contractions
     bool valid_site_rank() const {
-        if ((site_rank!=8 && site_rank!=16) || tensor_rank || relay) return false;
+        if ((site_rank!=8 && site_rank!=16 && site_rank!=32) || tensor_rank || relay) return false;
         // S1-D already transports the post-site packet through the P14
         // adjoint. The compact radial-bank messages use a different tape.
         if (s1_kind==3) return shell_phase ? valid_shell_phase() : valid_wide();
@@ -1998,7 +1998,7 @@ __host__ __device__ constexpr int site_reverse_offset(int total) {
 // a species x D x H gradient. Each R-lane group traverses a stripe of rows.
 template<int M,int R,class Num>
 __device__ __forceinline__ void site_rank_project(const Num* x,const float* w,Num* y,int lane) {
-    static_assert(R==8 || R==16);
+    static_assert(R==8 || R==16 || R==32);
     Num v(0.f);
     #pragma unroll 4
     for (int k=lane/R;k<M;k+=32/R) v+=x[k]*w[R*k+lane%R];
@@ -3880,7 +3880,8 @@ public:
                         cfg,b.N,b.atom_sp,b.atom_fr,P,tape,hE,gP);
                 };
                 if (cfg.site_rank==8) adapted(std::integral_constant<int,8>{});
-                else adapted(std::integral_constant<int,16>{});
+                else if (cfg.site_rank==16) adapted(std::integral_constant<int,16>{});
+                else adapted(std::integral_constant<int,32>{});
                 if constexpr (Reverse && std::is_same_v<Num,Dual<float>>)
                     k_g1_site_dW1<0><<<dim3((T::D+7)/8,(b.N+15)/16),128>>>(
                         b.N,b.atom_sp,tape,gP+cfg.off.W1);
