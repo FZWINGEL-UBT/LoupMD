@@ -43,6 +43,27 @@ panel, but [failed an earlier checkpoint](ma4_unseen.csv). Keep 4MN
 as the numerical reference. Neither result clears single-force deployment.
 The HFG4 row is the second cohort above, not another 36 runs.
 
+### Long V19: fresh starts at 1 fs
+
+[120 more 10 ps trajectories](skew19long_dynamics.csv) with identical
+starts across methods, velocities 51–56, 300 K initial, final epoch 100
+and validation-selected epoch 93 of the same fit. MatPES head. Count
+every peak, not just endpoint drift. Same 0.02 meV/atom limit.
+
+| Method | STO-40 | Si₁₂O₄ | Worst peak (meV/atom) | New forces/step |
+|---|---:|---:|---:|---:|
+| Verlet | 1/12 | 0/12 | 0.64775 | 1 |
+| SY4 | 12/12 | 0/12 | 0.07547 | 1 after startup |
+| HFG4 | 12/12 | 10/12 | 0.02404 | 3 |
+| MA4 | 12/12 | 12/12 | 0.01114 | 4 |
+| 4MN | 12/12 | 12/12 | 0.00713 | 5 |
+
+HFG4 misses two additional Si₁₂O₄ starts on the final checkpoint.
+Keep MA4 as the least costly passing method **on this panel**, not
+as a single-force result. Neither an integration pass nor accurate
+derivatives certify the potential: the [phonon challenge](skew19long_phonons.csv)
+still has missing and spurious imaginary modes.
+
 ### Packed-force precision at fixed weights
 
 Fifteen trained checkpoints, eight tests per checkpoint: STO-40 graph

@@ -166,6 +166,12 @@ struct LoupFConfig {
     alignas(double) int chemical_mix = 0;
     alignas(double) int cutoff_order = 2;
     double invariant_compression = 0;
+    // V21 acts on complete irreps before both contractions and emission.
+    double tensor_norm = 0;
+    bool valid_tensor_norm() const {
+        return tensor_norm>0 && tensor_norm<=16 && asymmetric_mix() &&
+               !message_pass && valid_mix();
+    }
     bool valid_compression() const {
         return invariant_compression>0 && invariant_compression<=1 && valid_mix() &&
                (cutoff_order==2 || (cutoff_order==4 && chemical_mix==1));
@@ -273,6 +279,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (tensor_norm) return "LOUPFV21";
         if (asymmetric_mix()) return message_pass ? "LOUPFV20" : "LOUPFV19";
         if (invariant_compression) return "LOUPFV18";
         if (chemical_mix==3) return "LOUPFV17";
@@ -285,7 +292,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 18 ? sizeof(LoupFConfig) : version >= 15 ? offsetof(LoupFConfig,invariant_compression) :
+        return version >= 21 ? sizeof(LoupFConfig) : version >= 18 ? offsetof(LoupFConfig,tensor_norm) :
+               version >= 15 ? offsetof(LoupFConfig,invariant_compression) :
                version == 14 ? offsetof(LoupFConfig,cutoff_order) :
                version >= 11 ? offsetof(LoupFConfig,chemical_mix) :
                version == 10 ? offsetof(LoupFConfig,ordered) :
@@ -1539,6 +1547,52 @@ __device__ __forceinline__ Num site_input_adj(const LoupFConfig& c, int k, Num y
     return adj * R(c.istd1[k]);
 }
 
+// Channel RMS, inspired by FACTO (arXiv:2611.03276), but retain amplitude:
+// y=x*sqrt(2/(1+sqrt(1+c*mean(x*x)))). Unlike a normalized direction,
+// this is invertible even in a dense cage. x=y*sqrt(1+a*y.y), a=c/(4M).
+// Apply the inverse Jacobian to the *sum* of contraction and packet adjoints.
+// One lane owns all M components; neither a neighbor pass nor a new tape.
+template<bool Reverse, int M, int Stride, typename Num>
+__device__ __forceinline__ void site_tensor(typename ScalarOf<Num>::type c, Num* x, Num* adj) {
+    using R = typename ScalarOf<Num>::type;
+    Num sq(R(0)), dot(R(0));
+    #pragma unroll
+    for (int m=0; m<M; ++m) {
+        const Num u=x[m*Stride];
+        sq += u*u;
+        if constexpr (Reverse) dot += u*adj[m*Stride];
+    }
+    const R a=c/R(4*M);
+    if constexpr (Reverse) {
+        const Num inv=num_rsqrt(R(1)+a*sq);
+        const Num scale=(a*dot)/(R(1)+(R(2)*a)*sq);
+        #pragma unroll
+        for (int m=0; m<M; ++m)
+            adj[m*Stride]=inv*(adj[m*Stride]-scale*x[m*Stride]);
+    } else {
+        const Num inv=num_rsqrt(R(.5)+R(.5)*num_sqrt(R(1)+(R(4)*a)*sq));
+        #pragma unroll
+        for (int m=0; m<M; ++m) x[m*Stride]*=inv;
+    }
+}
+
+template<bool Reverse, int K, typename Num>
+__device__ __forceinline__ void warp_tensor(int lane, float c, Num* x, Num* adj) {
+    using T=SiteShape<K>;
+    if (lane<K) site_tensor<Reverse,3,K>(c,x+lane,adj+lane);
+    else if (lane<K+4) {
+        int j=T::Q+lane-K;
+        site_tensor<Reverse,5,4>(c,x+j,adj+j);
+    } else if (lane<K+7) {
+        int j=T::O+lane-K-4;
+        site_tensor<Reverse,7,3>(c,x+j,adj+j);
+    } else if (lane<K+9) {
+        int j=T::H4+lane-K-7;
+        site_tensor<Reverse,9,2>(c,x+j,adj+j);
+    }
+    __syncwarp();
+}
+
 template<typename Num, bool Reverse, int K, bool Extra, int J>
 __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict__ atom_sp,
                                    const float* __restrict__ P, const Num* __restrict__ G,
@@ -1564,6 +1618,7 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
     if constexpr (!Reverse) {
         project(proj, proj); // dg unused
         __syncwarp();
+        if (cfg.tensor_norm) warp_tensor<false,K>(lane,float(cfg.tensor_norm),proj,adj);
         if (cfg.refine) {
             if (lane < 4)
                 refine_channel<false,K,4>(P+cfg.refine_offset(sp)+2*lane,proj+lane,proj+T::Q+lane);
@@ -1599,6 +1654,7 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
         }
         __syncwarp();
         Num* dg = dG + size_t(i)*80;
+        if (cfg.tensor_norm) warp_tensor<true,K>(lane,float(cfg.tensor_norm),proj,adj);
         if (cfg.refine) {
             // Recompute only the two linear projections. The invariant and
             // packet pullbacks above both consume their refined values.
@@ -1615,6 +1671,17 @@ __global__ void k_g1_site_features(LoupFConfig cfg, int N, const int* __restrict
         if (lane < T::scalar) dg[lane] = (cfg.p_dim ? t.g0[lane] : Num(0.f)) + din[lane];
         project(adj, dg+6);
     }
+}
+
+template<bool Reverse, typename Num>
+__device__ __forceinline__ void generic_tensor(
+    const LoupFConfig& cfg, Num V[][6], Num Q[][6], Num O[][6], Num H[][4],
+    Num dV[][6], Num dQ[][6], Num dO[][6], Num dH[][4]) {
+    const auto c=typename ScalarOf<Num>::type(cfg.tensor_norm);
+    for (int k=0;k<cfg.K1;++k) site_tensor<Reverse,3,6>(c,&V[0][k],&dV[0][k]);
+    for (int k=0;k<cfg.K2;++k) site_tensor<Reverse,5,6>(c,&Q[0][k],&dQ[0][k]);
+    for (int k=0;k<cfg.K3;++k) site_tensor<Reverse,7,6>(c,&O[0][k],&dO[0][k]);
+    for (int k=0;k<cfg.K4;++k) site_tensor<Reverse,9,4>(c,&H[0][k],&dH[0][k]);
 }
 
 template <typename Num>
@@ -2096,6 +2163,7 @@ __global__ void k_g1_s1_atom_fwd(
     {
         Num O1[7][6], H4[9][4], in1[G1_MAX_IN1];
         site_project(cfg, sp, lmax, P, g1, V1, Q1, O1, H4);
+        if (cfg.tensor_norm) generic_tensor<false>(cfg,V1,Q1,O1,H4,V1,Q1,O1,H4);
         if (cfg.refine) for (int k=0;k<4;++k)
             refine_channel<false,6,6>(P+cfg.refine_offset(sp)+2*k,&V1[0][k],&Q1[0][k]);
         site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
@@ -2591,6 +2659,7 @@ __global__ void k_g1_s1_atom_bwd(
     Num V1[3][6], Q1[5][6], O1[7][6], H4[9][4];
     Num in1[G1_MAX_IN1], h1[64], dh1_pre[64];
     site_project(cfg, sp, lmax, P, g1, V1, Q1, O1, H4);
+    if (cfg.tensor_norm) generic_tensor<false>(cfg,V1,Q1,O1,H4,V1,Q1,O1,H4);
     if (cfg.refine) for (int k=0;k<4;++k)
         refine_channel<false,6,6>(P+cfg.refine_offset(sp)+2*k,&V1[0][k],&Q1[0][k]);
     site_invariants(cfg, lmax, g1, V1, Q1, O1, H4, in1);
@@ -2847,6 +2916,7 @@ __global__ void k_g1_s1_atom_bwd(
         gaunt3_bwd(din1[p++], d_G1_GAUNT.n334, d_G1_GAUNT.idx334, d_G1_GAUNT.val334, O1, o1b, dO1, O1, o1b, dO1, H4, h1b, dH4);
     }
 
+    if (cfg.tensor_norm) generic_tensor<true>(cfg,V1,Q1,O1,H4,dV1,dQ1,dO1,dH4);
     if (cfg.refine) {
         site_project(cfg,sp,lmax,P,g1,V1,Q1,O1,H4);
         for (int k=0;k<4;++k) {
@@ -3912,7 +3982,8 @@ public:
               (ver == 17 && std::memcmp(magic, "LOUPFV17", 8) == 0) ||
               (ver == 18 && std::memcmp(magic, "LOUPFV18", 8) == 0) ||
               (ver == 19 && std::memcmp(magic, "LOUPFV19", 8) == 0) ||
-              (ver == 20 && std::memcmp(magic, "LOUPFV20", 8) == 0)))
+              (ver == 20 && std::memcmp(magic, "LOUPFV20", 8) == 0) ||
+              (ver == 21 && std::memcmp(magic, "LOUPFV21", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3923,6 +3994,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 21 && !lc.valid_tensor_norm())
+            return close_fail("ckpt: invalid tensor normalization in " + path);
         if ((ver == 19 || ver == 20) &&
             (!lc.asymmetric_mix() || !lc.valid_mix() || bool(lc.message_pass)!=(ver==20)))
             return close_fail("ckpt: invalid asymmetric chemical matrix in " + path);
@@ -4012,7 +4085,7 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.asymmetric_mix() ? (cfg.message_pass ? 20u : 19u) :
+        uint32_t ver = cfg.tensor_norm ? 21u : cfg.asymmetric_mix() ? (cfg.message_pass ? 20u : 19u) :
                        cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
@@ -4077,6 +4150,8 @@ public:
 
         auto close_d = [](double a, double b) { return std::fabs(a - b) <= 1e-9; };
         const bool refit_core = sc.zbl_on == 1 && cfg.zbl_on == 2;
+        if (sc.tensor_norm != cfg.tensor_norm)
+            return fail("init_trunk: cannot change tensor normalization");
         if (sc.invariant_compression != cfg.invariant_compression)
             return fail("init_trunk: cannot change invariant compression");
         if (sc.chemical_mix>=3 && cfg.chemical_mix>=3 && sc.chemical_mix!=cfg.chemical_mix)

@@ -124,6 +124,32 @@ The primal and reverse share the base radial polynomial; the adjoint
 from the other endpoint uses **its own** ordered factor before angular
 parity is applied. No inverse gate is needed, even for zero weights.
 
+### Direction-preserving tensor conditioning (V21)
+
+`--chemical-mix 4 --tensor-norm C` applies the same transform to all
+components of each projected angular channel before the Gram, Gaunt and
+P14 paths. $C=0$ is unchanged V19; $0<C\le16$ selects V21. For one
+$M=2\ell+1$ component irrep $x$, define $a=C/(4M)$ and
+
+$$
+y=x\sqrt{\frac{2}{1+\sqrt{1+4a\,x^\top x}}},\qquad
+x=y\sqrt{1+a\,y^\top y}.
+$$
+
+Inspired by [FACTO](https://arxiv.org/abs/2611.03276), but retain a
+one-to-one map of magnitudes rather than projecting onto a sphere. This
+commutes with rotations, stays regular at zero and attenuates coherent
+high-density channels before products, unlike V18's standardized scalar
+compression. The combined adjoint $g$ of all consumers maps to
+$(g-a\,y(y^\top g)/(1+2a\,y^\top y))/\sqrt{1+a\,y^\top y}$.
+No trainable parameters or edges are added. Do not mix normalization
+strengths in a transferred trunk or change one on reload.
+
+[Fixed-weight intervention](norm21_probe.csv), expanded V19 P14 fit
+42, C=1/4/16: OMat24 RMS changes by 18/56/136 meV/Å, MatPES by
+36/93/184. These are prediction differences, not improvements.
+Matched-weights rerun noise is below 0.0004 meV/Å on both.
+
 ### Local tensor refinement (V10)
 
 The [DeepTensorMoment](https://arxiv.org/abs/2611.40243) ablation motivates
