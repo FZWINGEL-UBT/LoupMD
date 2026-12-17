@@ -46,9 +46,12 @@ Conventions:
   residual tests show no gain vs old-P14 nuisance (`03715941de`,
   `03c95bf444`); fresh paired V40 scratch fails its gate
   ([JOINT_SCREEN](docs/loup_f3r/JOINT_SCREEN.md)); frozen R6 mutes
-  (`d4d2fb9fda`) are sensitivity only. V40 10 ps 0/6 vs B0 1/6 with
-  training/trajectory confound ([PHYSICS_JOINT](docs/loup_f3r/PHYSICS_JOINT.md)).
-  No V41 scratch/physics/timing scores yet; no promotion.
+  (`d4d2fb9fda`) are sensitivity only. V40 200 fs 6/6 vs V35 5/6
+  (B0-43 crossed step 130), 10 ps 0/6 vs 1/6, confounded
+  ([PHYSICS_JOINT](docs/loup_f3r/PHYSICS_JOINT.md)). V41 scratch
+  fails general (+30.86 all seeds), physics 10 ps S 3/6 vs fresh
+  B0 0/6 with no fit passing both cells, timing
+  trajectory-specific only. No promotion.
 
 - 17 Dec 2026 — [Loup-F3R 512-update screen, negative](docs/loup_f3r/SCREEN.md):
   ten fresh fits incl. two short controls (`c1a383fe8c`), 2048 TRAIN /
@@ -1297,10 +1300,28 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   keep-only-0×0 worsens rare in both seeds — sensitivity only, not
   refit, P14 or V40 evidence. V41 native `e51e5515e0` scalar frozen
   receipt `03c95bf444`: nested−old −0.005/+0.104/+0.361, low worse
-  in all seeds; **no V41 scratch/physics/timing scores yet**.
-  Physics ([PHYSICS_JOINT.md](docs/loup_f3r/PHYSICS_JOINT.md)):
-  24/24 numerics pass but 10 ps V40 0/6 vs B0 1/6 (both 6/6 at
-  200 fs), separate fits/trajectories confounded — no ranking,
+  in all seeds. Fresh paired scratch ([JOINT_SCREEN.md](docs/loup_f3r/JOINT_SCREEN.md),
+  `e89042693a`): S−B0 general +30.86 [+8.69, +54.60] meV/Å
+  (42/43/44 +11.59/+34.37/+47.03, all worse; OMat energy up in all
+  pairs), rare −22.38 [−80.96, +22.19] signs inconsistent
+  (omitting Co₂F₁Nb₁ leaves −0.23), low −4.19 [−17.24, +6.13];
+  same-binary B0-repeat-42 scatter −11.94/−31.54/−10.00 — no gate
+  success, no late-fit claims. Physics
+  ([PHYSICS_JOINT.md](docs/loup_f3r/PHYSICS_JOINT.md), `f0b6275843`):
+  correction — short vs long V40: at 200 fs V40 6/6 within limit
+  (peaks ≤0.012504 meV/atom) vs V35 5/6 (B0-43 Si12O4 first
+  crossed step 130, peak +0.035893@140), then 10 ps V40 0/6 vs
+  B0 1/6 (V40 first-over 372–5307 steps); 24/24 numerics pass,
+  separate fits/trajectories confounded. V41 physics
+  ([PHYSICS_SCALAR.md](docs/loup_f3r/PHYSICS_SCALAR.md),
+  `01aabf4b53`): 24/24 numerics pass; 200 fs 6/6 both arms,
+  10 ps S 3/6 (S-42 Si12O4, S-43/S-44 STO-40) vs fresh B0 0/6,
+  no fit passes both cells, excursion pass ≠ structural
+  stability. Timing is trajectory-specific only, not isolated
+  speed or A100 gain: V41 S/B0 wall 0.9682555 (`1fa81564f8`,
+  [scalar_inference_e51e551.json](docs/loup_f3r/scalar_inference_e51e551.json);
+  rebuilds 283 vs 354, Tfinal 256 vs 392 K, NOT_10PS) and V40
+  0.96612723 on its own pair/device (`f33f125b9d`). No ranking,
   promotion or scaling.
 
 ### Loup-F 2, native development screens
