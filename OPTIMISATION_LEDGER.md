@@ -41,6 +41,15 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 17 Dec 2026 — [Loup-F3R V42 pre-P14 site interaction, negative](docs/loup_f3r/JOINT_SCREEN.md):
+  native `--site-joint 1` (964 extra) before P14 compression.
+  Frozen mature residual no gain vs old (`8aadf8aa9f`); fresh paired
+  scratch gate fails (general −7.01, rare +8.08, low +6.13, intervals
+  include 0); physics 200 fs 5/6 vs fresh 6/6 (P-42 crosses step 107;
+  FP64 path term alone exceeds limit, `5bb27aa7c7`), 10 ps 0/6 vs 1/6
+  (`9c45fade97`). Archived zero-lift direct cost 1.11057061 on
+  identical motion; fresh wall 1.12104349 trajectory-specific
+  NOT_10PS (`08d88cece8`). HOLD, no promotion.
 - 17 Dec 2026 — [Loup-F3R V40/V41 joint on V35 P14, negative](docs/loup_f3r/JOINT_SCREEN.md):
   native V40 `13a2f5dbd6` / V41 `e51e5515e0`. Frozen mature-V35
   residual tests show no gain vs old-P14 nuisance (`03715941de`,
@@ -1323,6 +1332,41 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   rebuilds 283 vs 354, Tfinal 256 vs 392 K, NOT_10PS) and V40
   0.96612723 on its own pair/device (`f33f125b9d`). No ranking,
   promotion or scaling.
+
+- **NEGATIVE/HOLD — V42 pre-P14 site interaction (frozen ≠ trained;
+  cohorts separate).** Native `27631295837f4ecd09a4d9ff91a757e8063f4026`
+  (`--site-joint 1`, `[S1] Site joint=1`, 964 extra parameters:
+  `a[4]` + `R,S,Cᵀ` 4×80; both post-compression joints off) moves
+  nonlinear joint pooling before P14 compression, giving distance-four
+  dependence ([gate1 README](tools/loup_f_gate1/README.md),
+  "Pre-P14 site interaction"). Frozen mature V35 (`8aadf8aa9f`,
+  [DATA.md](docs/loup_f3r/DATA.md) V42): independent directions but
+  nested−old DEV +0.002/−0.006/−0.063 meV/Å (general/rare/low), no
+  resolved gain — a local information test for those directions only.
+  Fresh paired 512-update scratch (`bb58da84f7`,
+  [JOINT_SCREEN.md](docs/loup_f3r/JOINT_SCREEN.md)): P−B0 general
+  −7.01 [−23.37, +6.14] (−23.65/+7.13/−3.65), rare +8.08
+  [−33.26, +39.86], low +6.13 [−7.21, +17.97] — gate fails, signs flip,
+  general effect below same-binary B0-repeat-42 scatter
+  (−15.51/−15.18/+6.30). Train time 1.037–1.038× B0 (overrun <1 epoch;
+  step-384 sensitivity not applicable since accuracy condition failed).
+  Physics ([PHYSICS_PREP14.md](docs/loup_f3r/PHYSICS_PREP14.md),
+  `9c45fade97`): 24/24 numerics pass; 200 fs P 5/6 vs fresh B0 6/6
+  (P-42 STO-40 first cross −0.021888042 meV/atom @107, peak @130);
+  10 ps P 0/6 vs fresh B0 1/6 (B0-44 STO-40 only). FP64 same-path
+  attribution (`5bb27aa7c7`): step-107 physical −0.021888041521 =
+  path −0.021872503572 + kick +0.000001484047 + readout −0.000017021996
+  (closure <8.38e−14, 603/603 rows) — the FP64 path term alone exceeds
+  the limit; muting the four amplitudes at fixed weights still crosses
+  @106, so the direct branch does not explain it and no counterfactual
+  FP64 trajectory is inferred. Timing (`08d88cece8`,
+  [site_inference_2763129.json](docs/loup_f3r/site_inference_2763129.json),
+  leto RTX 4000 Ada): archived E12 zero-lift direct 1.11057061
+  (154.245→171.300 ns/atom-step, signed ΔF=0, rebuilds 291/291,
+  identical 21-point motion — isolated activated-graph cost); fresh
+  pair 1.12104349 (177.063→198.495 ns/atom-step) is trajectory-specific
+  (294/350 rebuilds, 260/371 K, NOT_10PS, P-42 drift fail retained),
+  not physical qualification. No promotion, calibration or scaling.
 
 ### Loup-F 2, native development screens
 
