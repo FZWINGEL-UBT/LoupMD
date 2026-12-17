@@ -31,6 +31,21 @@ Run **each** command under the required GPU reservation/idle guard. Replace `mat
 
 Heating also reports `closest_pair`, the atom indices (zero-based), and the step at the closest sampled periodic separation, including the initial frame. This identifies one pair if several tie.
 
+## Mirrored whole-NVE comparison
+
+On a guarded native Linux workstation, use `--ckpt` for A and `--compare-ckpt` for B. For example, with matched K5 and V11 models and a common frame:
+
+```sh
+"$bin" --mode nve --ckpt "$k5" --compare-ckpt "$v11" --xyz "$xyz" --head matpes \
+  --frame 0 --integrator verlet --dt-fs 1 --temp 300 --seed 42 --skin 0.5 --steps 10000 --every 250
+```
+
+Comparison requires explicit `--steps` at least twice `--every`. It runs **A B B A B A A B** sequentially in one process. Both checkpoints must support the named head and all input elements; head IDs and species indices are mapped independently. Each run starts from the original geometry and seeded velocities with a fresh model, CUDA constant uploads, neighbor list and force graph. The trajectories may diverge. Initialization and the first `--every` steps are untimed, but **all** steps count for the unchanged energy gate. A failed gate returns status 2 after both mirrors; a short run still reports `NOT_10PS`.
+
+Each `nve_clock` line measures synchronized wall time through the last step, including force graph launches, integration, neighbor checks and rebuilds, observables, host transfers, reporting and memory sampling. `steps_s` and `ns_day` are physical steps per second and simulated nanoseconds per day; `ns_atom_step` is wall nanoseconds per atom per physical step. `total_forces` includes initialization; `timed_forces`, `timed_graph_launches` and `timed_rebuilds` cover only the measured interval. With `--no-graph`, the graph count should be zero. `nve_ratio` divides B wall time by A wall time separately for each four-run order and overall; below one means B took less time. Use sustained runs (at least three timed seconds per arm on power-capped Ada), recording shared processes and clocks.
+
+At the synchronized warm boundary, each subsequent reporting boundary and the final step, `cudaMemGetInfo` samples **device-wide** free memory. `max_sampled_used_bytes = total_bytes − min_free_bytes` includes driver/context and other processes; it is neither a per-model allocation nor an absolute peak. The executable (`/proc/self/exe`), checkpoint and XYZ IDs use the engine's non-cryptographic file fingerprint. Record SHA-256 separately for archival comparisons. Do not use the local 5060 Ti for timings or VRAM.
+
 ## Optional two-stage NVE
 
 `--mode nve` defaults to `--integrator verlet`. Only NVE accepts `--integrator`. To compare the two-stage minimum-norm integrator on exactly the same physical time grid, use:
@@ -57,6 +72,38 @@ v[n+1] = (d[n+1] + d[n] + d[n−1])/(3h)
 The velocity comes from integrating a cubic acceleration interpolant over the preceding three intervals, weighted by `1−u/3` for time `u` steps before the endpoint. It enters the ordinary kinetic energy, not the next displacement. There is no energy projection. For the position formula choose `ρ(z) = (z−1)²(z²+z+1)` and match Taylor coefficients through fourth order using [Quinlan, equations 2 and 7](https://arxiv.org/abs/astro-ph/9901136). This is not the paper's SY8. The extra roots allow parasitic three-step oscillations. Even linear stability requires `hω < √2` for a harmonic mode of angular frequency `ω`; nonlinear resonance can occur inside that interval. Check stiff contacts separately. Reinitializing from positions and velocities alone does not reproduce a multistep history.
 
 This is a fixed-cell NVE diagnostic, not a production replacement. The runner reports `sy4_peak10ps` against the same physical peak threshold and always prints `verlet_gate10ps=NOT_RUN`. The native oscillator checks the force count and convergence of both state and energy; the existing reversal checks apply only to the splittings.
+
+### Experimental six-step recurrence at 1 fs
+
+`--mode nve --integrator sy6` is a separate fixed-cell diagnostic for stiff starts, **not** a Verlet result or a guarantee of better stability. It requires the original 1 fs step. Use the same input, seed and temperature as the controls:
+
+```sh
+"$bin" --ckpt "$checkpoint" --xyz "$xyz" --frame 194 --head matpes --mode nve \
+  --integrator sy6 --seed 42 --temp 300 --dt-fs 1 --steps 10000 --skin 0.5 --every 250
+```
+
+The first five physical steps use 4MN, including all its neighbor checks and separation samples. Each later step evaluates the same conservative force once. For `N` steps the total is `1 + N + 4 min(N,5)` including initialization: **10,021** for 10 ps. Every endpoint, including startup, enters the unchanged **0.02 meV/atom** peak test of physical PE + KE. Output is `verlet_gate10ps=NOT_RUN sy6_peak10ps=...`. A short run never qualifies.
+
+With `d` and `a` as above, the symmetric position recurrence and independent endpoint velocity are
+
+```text
+d[n+1] = d[n−4] + h² (67 (a[n] + a[n−4]) − 8 (a[n−1] + a[n−3]) + 122 a[n−2])/48
+x[n+1] = x[n] + d[n+1]
+v[n+1] = (d[n+1] + d[n] + d[n−1] + d[n−2] + d[n−3])/(5h)
+         + h (610 a[n+1] + 2375 a[n] + 500 a[n−1] + 1250 a[n−2] + 250 a[n−3] + 55 a[n−4])/2016
+```
+
+These coefficients are derived here, not a tabulated SY8 method. Using [Quinlan (1999), §§2–3, 5](https://arxiv.org/abs/astro-ph/9901136), choose `ρ(z) = (z−1)(z⁵−1)` and match through sixth order. The velocity integrates a quintic acceleration interpolant at lags 0–5 with weight `1−u/5`, giving sixth-order reconstruction for smooth exact histories. It affects KE, never positions or forces. There is no energy correction. The 4MN starter is fourth order; its history errors can limit convergence, so sixth order of the recurrence does **not** guarantee sixth order of the complete run.
+
+The four parasitic roots at zero frequency are the nontrivial fifth roots of unity. For an oscillator let `s = (hω)²`, `y = z + 1/z`. The characteristic polynomial divided by `z³` is
+
+```text
+P(y) = (y−2)(y²+y−1) + s (67 y²−8 y−12)/48.
+```
+
+For `0 < s < 12/17`, the signs at `y = −2, 0, 1, 2` are `−, +, −, +`: three distinct roots inside `(−2,2)` give six simple unit-circle roots. At `s = 12/17` a pair collides at `z = −1`. The linear interval is **narrower** than for `sy4`; anharmonic contacts can excite parasitic resonances even inside it. Positions and velocities alone are insufficient for a multistep restart.
+
+The native `integrator-test` checks fresh forces at every step, state and physical energy orders on a smooth oscillator over more than one period, and bounded versus deliberately unstable trajectories at `hω = 0.83` and `0.85`. These dimensionless oscillator probes do not change MD timesteps or qualify a trained potential.
 
 ## High-accuracy NVE at 1 fs
 

@@ -14,9 +14,10 @@ __global__ void oscillator(const double* x,double* force,double* pe,double* r2) 
 }
 
 struct Errors { double state,peak; };
-Errors trajectory(const Split& split,int steps,int fresh,bool sy4=false) {
-    constexpr double m=2, duration=4;
+constexpr double m=2;
+Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method=nullptr,double duration=4) {
     const double h=duration/steps, omega=1/std::sqrt(m);
+    const int warm=method==&sy4 ? 3 : method==&sy6 ? 5 : 0;
     Device<double> x,v,x0,mass,force,energy,W,r2;
     Device<unsigned> disp;
     Device<int> rebuild;
@@ -33,24 +34,29 @@ Errors trajectory(const Split& split,int steps,int fresh,bool sy4=false) {
         if (stage) sample_stage<<<1,128>>>(1,r2.p,stats.p,stage);
         ++calls;
     };
-    Sy4 history;
+    SyHistory history;
     double peak=0;
     for (int i=0;i<steps;++i) {
-        if (sy4) history.step(i+1,h,state,mass.p,kicks,refresh);
+        const int before=calls;
+        if (method) history.step(*method,i+1,h,state,mass.p,kicks,refresh);
         else state.step(h,kicks,refresh);
-        sample<<<1,128>>>(1,mass.p,x.p,x0.p,v.p,r2.p,energy.p,stats.p,fresh>1 && (!sy4 || i<3));
+        const int expected=method && i>=warm ? 1 : fresh;
+        require(calls-before==expected,"incorrect fresh force count at step "+std::to_string(i+1));
+        sample<<<1,128>>>(1,mass.p,x.p,x0.p,v.p,r2.p,energy.p,stats.p,expected>1);
         Sample y;
         stats.get(&y,1);
         require(std::isfinite(y.ke+y.pe),"nonfinite oscillator energy");
         peak=std::max(peak,std::abs(y.ke+y.pe-0.5));
     }
-    require(calls==(sy4 ? steps+4*std::min(3,steps) : steps*fresh),"wrong number of new forces");
+    require(calls==(method ? steps+4*std::min(warm,steps) : steps*fresh),"wrong number of new forces");
     double q,u;
     x.get(&q,1); v.get(&u,1);
     double err=std::hypot(q-std::cos(omega*duration),u/omega+std::sin(omega*duration));
-    if (sy4) {
+    if (method) {
         // A multistep restart from (x,v) alone is not the inverse map.
-        std::printf("sy4 steps=%d state_error=%.6g peak=%.6g new_forces=%d\n",steps,err,peak,calls);
+        std::printf("%s steps=%d state_error=%.6g peak=%.6g new_forces=%d",method->name,steps,err,peak,calls);
+        if (method==&sy6) std::printf(" h_omega=%.8g",h*omega);
+        std::puts("");
         return {err,peak};
     }
     for (int i=0;i<steps;++i) state.step(-h,kicks,refresh);
@@ -72,9 +78,24 @@ int main() try {
     // Two half-sized standard Verlet steps would give about 1/4 of this
     // oscillator's Verlet energy excursion; 2MN must do materially better.
     require(a.peak<0.1*vv.peak,"unexpected oscillator energy error");
-    const Errors e=trajectory(four_mn,48,5,true), f=trajectory(four_mn,96,5,true);
+    const Errors e=trajectory(four_mn,48,5,&sy4), f=trajectory(four_mn,96,5,&sy4);
     require(e.state/f.state>14 && e.state/f.state<18,"unexpected SY4 trajectory order");
     require(e.peak/f.peak>14 && e.peak/f.peak<18 && e.peak<b.peak,"unexpected SY4 physical energy error");
+    // More than one period so phase error is visible above the fixed
+    // five-step 4MN start. Avoid roundoff at very small h. This checks
+    // the observed orders on this grid, not the asymptotic startup order.
+    const Errors g=trajectory(four_mn,96,5,&sy6,12), j=trajectory(four_mn,192,5,&sy6,12);
+    const double state_order=std::log2(g.state/j.state), energy_order=std::log2(g.peak/j.peak);
+    std::printf("sy6 state_order=%.5g peak_order=%.5g\n",state_order,energy_order);
+    require(std::abs(state_order-6)<0.2,"unexpected SY6 trajectory order");
+    require(std::abs(energy_order-6)<0.2,"unexpected SY6 physical energy order");
+
+    // The parasitic pair collides at z=-1 for h*omega=sqrt(12/17).
+    // Probe the actual recurrence either side, with the same warm start.
+    const double span=128*std::sqrt(m);
+    const Errors inside=trajectory(four_mn,128,5,&sy6,span*0.83);
+    const Errors outside=trajectory(four_mn,128,5,&sy6,span*0.85);
+    require(inside.peak<0.05 && outside.peak>1,"unexpected SY6 oscillator stability boundary");
     std::puts("PASS: native oscillator order, energy and time reversal");
     return 0;
 } catch (const std::exception& e) {

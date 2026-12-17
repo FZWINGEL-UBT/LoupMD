@@ -3,6 +3,7 @@
 #include "neighbors.cuh"
 #include "integrator.cu"
 #include <array>
+#include <chrono>
 #include <random>
 
 namespace md {
@@ -30,13 +31,19 @@ constexpr Split four_mn=[] {
     return Split{"4mn",5,{theta,lambda,inner,inner,lambda},{rho,mu,1-2*(mu+rho),mu,rho}};
 }();
 
+struct Multistep {
+    const char* name;
+    int startup; // number of 4MN steps, also the displacement history length
+};
+constexpr Multistep sy4={"sy4",3}, sy6={"sy6",5};
+
 struct Options {
     std::string ckpt, xyz, head, mode="eval";
     int frame=0, steps=0, every=250, seed=42;
     double dt=1, temp=300, end=5000, damp=100, skin=0.5;
     bool graph=true;
     const Split* integrator=&verlet;
-    bool sy4=false;
+    const Multistep* multistep=nullptr;
 };
 
 struct Result {
@@ -93,25 +100,26 @@ struct NveState {
     }
 };
 
-// Explicit symmetric four-step, fourth order. See Quinlan (1999),
-// https://arxiv.org/abs/astro-ph/9901136, eqs. (2), (7), (10) and the
-// warning on parasitic modes. Choose rho=(z-1)^2(z^2+z+1); matching
-// through h^4 fixes beta=(0,5/4,1/2,5/4,0). Not a Verlet splitting.
-// Each slot holds (x_{i+1}-x_i, h^2 a_i), with unwrapped coordinates.
-__global__ void sy4_begin(int n,double h2,const double* mass,const double* force,
-                          const double* pos,double2* slot) {
+// Both multistep schemes store (x_{i+1}-x_i, h^2 a_i), unwrapped.
+// The 4MN startup supplies real endpoint displacements and forces.
+__global__ void sy_begin(int n,double h2,const double* mass,const double* force,
+                         const double* pos,double2* slot) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if (i>=n) return;
     double scale=h2/mass[i];
     for (int k=3*i;k<3*i+3;++k) slot[k]=make_double2(pos[k],scale*force[k]);
 }
 
-__global__ void sy4_end(int n,const double* pos,double2* slot) {
+__global__ void sy_end(int n,const double* pos,double2* slot) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if (i>=n) return;
     for (int k=3*i;k<3*i+3;++k) slot[k].x=pos[k]-slot[k].x;
 }
 
+// Explicit symmetric four-step, fourth order. See Quinlan (1999),
+// https://arxiv.org/abs/astro-ph/9901136, eqs. (2), (7), (10) and the
+// warning on parasitic modes. Choose rho=(z-1)^2(z^2+z+1); matching
+// through h^4 fixes beta=(0,5/4,1/2,5/4,0). Not a Verlet splitting.
 __global__ void sy4_drift(int n,double h2,const double* mass,const double* force,
                           const double* ref,double* pos,double limit2,int* rebuild,
                           double2* oldest,const double2* middle,const double2* newest) {
@@ -143,24 +151,75 @@ __global__ void sy4_velocity(int n,double h,const double* mass,const double* for
     }
 }
 
-struct Sy4 {
-    Device<double2> history[3];
+// Six-step variant derived here using Quinlan (1999), astro-ph/9901136,
+// Secs. 2, 3 and 5. rho=(z-1)(z^5-1) has four simple parasitic roots.
+// Matching through h^6 gives 48 beta=(0,67,-8,122,-8,67,0).
+// The linear oscillator interval ends at (h omega)^2=12/17, not a
+// guarantee against nonlinear resonances even inside the interval.
+__global__ void sy6_drift(int n,double h2,const double* mass,const double* force,
+                          const double* ref,double* pos,double limit2,int* rebuild,
+                          double2* oldest,const double2* lag4,const double2* lag3,
+                          const double2* lag2,const double2* lag1) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=n) return;
+    double scale=h2/mass[i],r2=0;
+    for (int k=3*i;k<3*i+3;++k) {
+        double a=scale*force[k];
+        double dx=oldest[k].x+(67*(a+lag4[k].y)-8*(lag1[k].y+lag3[k].y)+122*lag2[k].y)/48;
+        oldest[k]=make_double2(dx,a);
+        pos[k]+=dx;
+        double dr=pos[k]-ref[k];
+        r2+=dr*dr;
+    }
+    if (r2>limit2) atomicExch(rebuild,1);
+}
+
+// Endpoint v = mean displacement / h + h integral_0^5 (1-u/5) a(t-u*h) du.
+// Integrate the degree-five interpolant at u=0..5. This physical velocity
+// is only for observations, not a recurrence variable or energy correction.
+__global__ void sy6_velocity(int n,double h,const double* mass,const double* force,
+                             double* vel,const double2* prev,const double2* prev2,
+                             const double2* prev3,const double2* prev4,const double2* prev5) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=n) return;
+    double scale=h*h/mass[i];
+    for (int k=3*i;k<3*i+3;++k) {
+        const double2 a=prev[k],b=prev2[k],c=prev3[k],d=prev4[k],e=prev5[k];
+        double mean=(a.x+b.x+c.x+d.x+e.x)/5;
+        double acc=(610*scale*force[k]+2375*a.y+500*b.y+1250*c.y+250*d.y+55*e.y)/2016;
+        vel[k]=(mean+acc)/h;
+    }
+}
+
+struct SyHistory {
+    Device<double2> history[sy6.startup];
     template<class Refresh>
-    void step(int index,double dt,const NveState& s,const double* mass,const Kicks& startup,Refresh&& refresh) {
-        int j=(index-1)%3;
-        if (index<=3) {
+    void step(const Multistep& method,int index,double dt,const NveState& s,const double* mass,
+              const Kicks& startup,Refresh&& refresh) {
+        const int depth=method.startup, j=(index-1)%depth;
+        if (index<=depth) {
             history[j].reserve(3*s.n);
             auto* slot=history[j].p;
-            sy4_begin<<<s.blocks,128,0,s.stream>>>(s.n,dt*dt,mass,s.forces,s.pos,slot);
+            sy_begin<<<s.blocks,128,0,s.stream>>>(s.n,dt*dt,mass,s.forces,s.pos,slot);
             s.step(dt,startup,refresh);
-            sy4_end<<<s.blocks,128,0,s.stream>>>(s.n,s.pos,slot);
+            sy_end<<<s.blocks,128,0,s.stream>>>(s.n,s.pos,slot);
             return;
         }
-        auto *a=history[j].p,*b=history[(j+1)%3].p,*c=history[(j+2)%3].p;
-        sy4_drift<<<s.blocks,128,0,s.stream>>>(s.n,dt*dt,mass,s.forces,s.ref,s.pos,
-                                              s.half_skin*s.half_skin,s.rebuild,a,b,c);
-        refresh(0);
-        sy4_velocity<<<s.blocks,128,0,s.stream>>>(s.n,dt,mass,s.forces,s.vel,a,c,b);
+        // Drift overwrites the oldest slot with the newest displacement
+        // and its starting acceleration. Velocity then reads newest first.
+        auto *a=history[j].p,*b=history[(j+1)%depth].p,*c=history[(j+2)%depth].p;
+        if (depth==sy4.startup) {
+            sy4_drift<<<s.blocks,128,0,s.stream>>>(s.n,dt*dt,mass,s.forces,s.ref,s.pos,
+                                                  s.half_skin*s.half_skin,s.rebuild,a,b,c);
+            refresh(0);
+            sy4_velocity<<<s.blocks,128,0,s.stream>>>(s.n,dt,mass,s.forces,s.vel,a,c,b);
+        } else {
+            auto *d=history[(j+3)%depth].p,*e=history[(j+4)%depth].p;
+            sy6_drift<<<s.blocks,128,0,s.stream>>>(s.n,dt*dt,mass,s.forces,s.ref,s.pos,
+                                                  s.half_skin*s.half_skin,s.rebuild,a,b,c,d,e);
+            refresh(0);
+            sy6_velocity<<<s.blocks,128,0,s.stream>>>(s.n,dt,mass,s.forces,s.vel,a,e,d,c,b);
+        }
     }
 };
 
@@ -248,6 +307,36 @@ inline double interaction_radius(const LoupFConfig& c,const Frame& f) {
     return r;
 }
 
+// Comparison only. Sample device-wide free memory at synchronized report
+// boundaries, not in the inner force loop. This is not an allocation peak.
+struct NveTiming {
+    using Clock=std::chrono::steady_clock;
+    Clock::time_point start;
+    double seconds=0;
+    size_t min_free=SIZE_MAX,total=0;
+    int samples=0,rebuilds=0;
+    long long total_forces=0,timed_forces=0,graph_launches=0;
+
+    void boundary(int builds,long long calls,long long launches) {
+        size_t available;
+        CUDA_CHECK_THROW(cudaMemGetInfo(&available,&total));
+        min_free=std::min(min_free,available);
+        if (++samples==1) {
+            rebuilds=builds;
+            timed_forces=calls;
+            graph_launches=launches;
+            start=Clock::now();
+        }
+    }
+    void finish(int builds,long long calls,long long launches) {
+        seconds=std::chrono::duration<double>(Clock::now()-start).count();
+        rebuilds=builds-rebuilds;
+        total_forces=calls;
+        timed_forces=calls-timed_forces;
+        graph_launches=launches-graph_launches;
+    }
+};
+
 class System {
     int n;
     Potential model;
@@ -256,6 +345,7 @@ class System {
     cudaStream_t st=nullptr;
     cudaGraphExec_t graph=nullptr;
     bool capture;
+    long long force_calls=0,graph_launches=0;
     void force() {
         if (!graph) {
             if (capture) CUDA_CHECK_THROW(cudaStreamBeginCapture(st,cudaStreamCaptureModeThreadLocal));
@@ -267,7 +357,11 @@ class System {
                 CUDA_CHECK_THROW(cudaGraphDestroy(g));
             }
         }
-        if (graph) CUDA_CHECK_THROW(cudaGraphLaunch(graph,st));
+        if (graph) {
+            CUDA_CHECK_THROW(cudaGraphLaunch(graph,st));
+            ++graph_launches;
+        }
+        ++force_calls;
     }
 public:
     System(const Checkpoint& ck,const Frame& f,const Options& opt)
@@ -290,7 +384,7 @@ public:
         return y;
     }
 
-    bool run(const Frame& f,const Options& opt) {
+    bool run(const Frame& f,const Options& opt,NveTiming* timing=nullptr) {
         require(n>1,"MD requires at least two atoms");
         const bool heating=opt.mode=="heat";
         const int steps=opt.steps ? opt.steps : int(std::llround(10000/opt.dt));
@@ -306,8 +400,9 @@ public:
         Device<Sample> stats;
         Device<int2> closest_pair;
         int closest_step=-1;
-        Sy4 history;
-        const Split& split=opt.sy4 ? four_mn : *opt.integrator;
+        SyHistory history;
+        const auto* method=opt.multistep;
+        const Split& split=method ? four_mn : *opt.integrator;
         Kicks kicks(split,m,im);
         auto& inv=kicks.coeff[0]; // heat uses the unscaled Verlet inverse masses
         mass.upload(m); vel.upload(v); start.upload(f.pos);
@@ -321,10 +416,11 @@ public:
             loup::langevin_setup_fixcom_apply_kernel<<<blocks,128,0,st>>>(n,gamma,1./n,com.p,mass.p,inv.p,
                 vel.p,rnd.p,bath.p,0,nullptr);
         }
-        if (opt.sy4)
-            std::printf("integrator=sy4 dt_fs=%.12g fresh_forces_per_step=1 initial_forces=1 startup=4mn startup_steps=%d total_forces=%lld\n",
-                opt.dt,std::min(3,steps),1LL+steps+4*std::min(3,steps));
-        else if (split.stages>1)
+        if (method) {
+            const int warm=std::min(method->startup,steps);
+            std::printf("integrator=%s dt_fs=%.12g fresh_forces_per_step=1 initial_forces=1 startup=4mn startup_steps=%d total_forces=%lld\n",
+                method->name,opt.dt,warm,1LL+steps+(four_mn.stages-1LL)*warm);
+        } else if (split.stages>1)
             std::printf("integrator=%s dt_fs=%.12g fresh_forces_per_step=%d initial_forces=1 min_stages=%s\n",
                 split.name,opt.dt,split.stages,split.stages==2?"midpoint+endpoint":"all");
         NveState nve{n,blocks,st,nl.skin/2,model.forces.p,model.energy.p,model.W.p,nl.ref.p,
@@ -353,10 +449,10 @@ public:
                         counter.p,mass.p,inv.p,rnd.p,com.p,nullptr);
                     loup::langevin_second_half_fixcom_apply_kernel<<<blocks,128,0,st>>>(n,dt,gamma,1./n,1,com.p,
                         model.forces.p,mass.p,inv.p,rnd.p,bath.p,vel.p,counter.p,target.p,nullptr,nullptr);
-                } else if (opt.sy4) history.step(step,dt,nve,mass.p,kicks,refresh);
+                } else if (method) history.step(*method,step,dt,nve,mass.p,kicks,refresh);
                 else nve.step(dt,kicks,refresh);
             }
-            const bool internal=split.stages>1 && step && (!opt.sy4 || step<=3);
+            const bool internal=split.stages>1 && step && (!method || step<=method->startup);
             sample<<<1,128,0,st>>>(n,mass.p,pos.p,start.p,vel.p,model.min_r2.p,model.energy.p,stats.p,internal);
             Sample y;
             CUDA_CHECK_THROW(cudaMemcpyAsync(&y,stats.p,sizeof(y),cudaMemcpyDeviceToHost,st));
@@ -374,8 +470,10 @@ public:
                 std::printf("%s step=%d ps=%.6f target_K=%.3f T_K=%.4f PE_eV=%.12g KE_eV=%.10g dE_meV_at=%.8g min_A=%.6g MSD_A2=%.7g fraction_gt_1A=%.5g\n",
                     heating?"heat":"nve",step,step*opt.dt/1000,opt.temp+rate*step,2*y.ke/(kb*dof),y.pe,y.ke,delta,y.min_r,y.msd,y.escaped);
                 std::fflush(stdout);
+                if (timing && step>=opt.every) timing->boundary(nl.builds,force_calls,graph_launches);
             }
         }
+        if (timing) timing->finish(nl.builds,force_calls,graph_launches);
         const double fitted=12*(sum_t-steps*0.5*sum)/((steps+1.)*(steps+2.)); // OLS slope times total span
         std::printf("steps=%d elapsed_ps=%.6f rebuilds=%d closest_A=%.6g\n",steps,steps*opt.dt/1000,nl.builds,lowest);
         if (heating) {
@@ -393,7 +491,7 @@ public:
         std::printf("NVE final_meV_at=%.8g max_abs_meV_at=%.8g fitted_meV_at=%.8g fitted_meV_at_ps=%.8g ",
                     delta,excursion,fitted,fitted*1000/(steps*opt.dt));
         if (split.stages==1) std::printf("gate10ps=");
-        else std::printf("verlet_gate10ps=NOT_RUN %s_peak10ps=",opt.sy4?"sy4":split.name);
+        else std::printf("verlet_gate10ps=NOT_RUN %s_peak10ps=",method?method->name:split.name);
         std::puts(!full?"NOT_10PS":ok?"PASS":"FAIL");
         return !full || ok;
     }
