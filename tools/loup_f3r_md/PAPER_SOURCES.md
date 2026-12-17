@@ -18,7 +18,7 @@
 
 ## Trained precision and kernel measurements
 
-**Scope:** 17 December 2026, native CUDA 13.2 `sm_89`, GCC 11.4, RTX 4000 Ada Generation, no other compute PID, FP32 features with FP64 input coordinates and output reductions. The full R6 checkpoints have 2,673,568 parameters and one or three optimizer updates. These are engineering checks, not accuracy, MD trajectory or training-throughput claims.
+**Scope:** 17 December 2026, native CUDA 13.2, GCC 11.4, RTX 4000 Ada Generation (`sm_89`) unless noted, no other compute PID at preflight, FP32 features with FP64 input coordinates and output reductions. The full R6 checkpoints have 2,673,568 parameters and one or three optimizer updates. These are engineering checks, not accuracy, MD trajectory or training-throughput claims.
 
 **Spline phase.** On `Si12O4.xyz` frame 0, MatPES head, 16 atoms and 764 directed entries including a 0.02 Å skin, six launches per checkpoint on leeloo gave these maximum absolute stress errors against FP64, in eV/Å³:
 
@@ -56,6 +56,17 @@ Four edges at a time share a block. Neither the moment nor its adjoint persists 
 | BAAB | Mixed VJP | 17.655 → 0.820 | 54.158 → 3.025 | 114.387 → 45.872 |
 
 Across both orders and the trained narrow and full R6 checkpoints, A vs B in FP64 differed by at most 5.19e−16 eV/Å force RMS. B vs its FP64 reference reached 6.57e−7 eV/Å force RMS and 2.41e−8 eV/Å³ maximum stress error. For fixed energy, force and strain residual seeds, the worst FP32 mixed block used 2.44% of its [error limit](CHECKS.md). These are single-frame results, not MD or optimizer speedups.
+
+**R3–R6 angular send.** For each receiver and rank, form $M_s=\sum_{e=(i,j)} w_e g_{es} B_j Y_e^T$ with the same edge weights as above. The static bank has $g_{e0}=1$; R4 and R6 also have $g_{e1}$ equal to the original two-endpoint alignment gate. Contract each moment with its own path weights and ordered CG coefficients. For $H_s=\partial L/\partial M_s$, the sender and harmonic adjoints are $w_e g_{es} H_s Y_e$ and $w_e g_{es} H_s^T B_j$. The scalar $B_j^T H_s Y_e$ differentiates both the edge weight and gate. Count only the envelope times attention once per edge, independent of bank. The joint and send paths share the same two CSR indexing schemes. Only one 50×81 moment or adjoint is live at a time per block (two successive 25×81 panels for dual FP64); no new atom or edge tape. Mixed reverse recomputes each moment for the path gradients.
+
+**Measured send change.** Trillian, RTX A4000 (`sm_86`), A = integrated joint `147c62d50f`, B = angular moments, same three-step 32 Se input. Mean CUDA-event ms per captured graph, including gradient clear but excluding transfers, neighbor construction and optimizer. Independent builds and fresh caches in both orders, one process per order. Each arm ran 40 A or 64 B evaluation-plus-VJP repetitions for ≥3.34 s; clocks sampled at 1,905 and 1,875 MHz after the orders.
+
+| Order | E/F/strain A → B | Mixed VJP A → B |
+| --- | ---: | ---: |
+| ABBA | 37.646 → 17.085 | 49.230 → 35.149 |
+| BAAB | 36.953 → 17.272 | 49.974 → 35.661 |
+
+Separate three-repeat CUPTI traces summed the send kernels across the three stages: E/F/strain 22.448 → 4.387 ms and mixed 20.689 → 7.549 ms. Mixed graphs gained three path-gradient nodes (165 → 168); evaluation stayed at 169. Across this frame and both asymmetric frame-0 MatPES (18 Li/Mn/O) and OMAT24 (16 Os/Pb/Ta) inputs for the trained narrow R3–R6 pilots, FP64 A vs B differed by at most 1.33e−15 eV/Å force RMS and 1.82e−16 eV/Å³ stress. B vs its own FP64 result reached 6.27e−7 eV/Å force RMS and 2.64e−8 eV/Å³ stress; no mixed parameter block used more than 0.75% of its [limit](CHECKS.md). No speed inference for other frames, checkpoints or hardware.
 
 | Input | SHA-256 |
 | --- | --- |

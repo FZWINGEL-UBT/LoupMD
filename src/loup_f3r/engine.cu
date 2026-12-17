@@ -30,19 +30,18 @@ struct Table {
 };
 // Two static CSR views of the same CG entries. No geometry-dependent
 // allocations; the adjoint view indexes paths, the parameter view pairs.
-struct JointTable {
+struct MomentTable {
     Buffer rows,terms;
-    JointRoutes data{};
-    void build(bool by_path) {
-        const auto& t=product();
-        int n=by_path ? t.paths : components*components;
+    MomentRoutes data{};
+    void build(const Couplings& t,int width,bool by_path) {
+        int n=by_path ? t.paths : components*width;
         std::vector<int> row(n+1);
-        auto pair=[](Term x){return x.a*components+x.b;};
+        auto pair=[width](Term x){return x.a*width+x.b;};
         auto key=[&](Term x){return by_path ? x.path : pair(x);};
         for (auto x:t.terms) ++row[key(x)+1];
         for (int i=1;i<=n;++i) row[i]+=row[i-1];
         auto index=row;
-        std::vector<JointEntry> entries(t.terms.size());
+        std::vector<MomentEntry> entries(t.terms.size());
         for (int q=0;q<components;++q) for (int i=t.row[q];i<t.row[q+1];++i) {
             auto x=t.terms[i];
             entries[index[key(x)]++]={q,by_path ? pair(x) : x.path,x.value};
@@ -62,7 +61,7 @@ template<class R> struct Engine<R>::Impl {
     int nmax,emax,head_count,packet;
     bool dual;
     Table cg{product()},bond{transport()};
-    JointTable joint_pairs,joint_paths;
+    MomentTable joint_pairs,joint_paths,send_pairs,send_paths;
     Buffer offset,core,state,geometry;
     const double* e0;
     const ZblPair* pairs;
@@ -72,9 +71,13 @@ template<class R> struct Engine<R>::Impl {
             dual(mixed) {
         require(n>=0 && e>=0 && n<=std::numeric_limits<int>::max()/3 && e<=std::numeric_limits<int>::max()/3,"invalid F3R capacity");
         const auto& s=plan.s;
+        if (s.mode>=3) {
+            send_pairs.build(transport(),81,false);
+            if (mixed) send_paths.build(transport(),81,true);
+        }
         if (s.mode>=5) {
-            joint_pairs.build(false);
-            if (mixed) joint_paths.build(true);
+            joint_pairs.build(product(),components,false);
+            if (mixed) joint_paths.build(product(),components,true);
         }
         std::vector<ZblPair> host;
         host.reserve(s.S*s.S);
@@ -155,9 +158,9 @@ template<class R> struct Engine<R>::Impl {
             if (s.mode!=1 && communicate(t)) {
                 Edge E=plan.edge[b];
                 auto m=message_fields(b++,E,x);
-                dim3 grid(n,s.mode==2 ? 1 : angular.y);
-                send<false><<<grid,128,0,st>>>(g,s,p,E,bond.data,geo,dg,m);
-                if (E.joint>=0) correlate<false><<<dim3(n,s.K),joint_threads,0,st>>>(g,s,p,E,cg.data,joint_paths.data,geo,m);
+                if (s.mode==2) send_scalar<false><<<dim3(n,(s.K+127)/128),128,0,st>>>(g,s,p,E,geo,dg,m);
+                else send_moments<false><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,bond.data,send_paths.data,geo,m);
+                if (E.joint>=0) correlate<false><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,cg.data,joint_paths.data,geo,m);
                 aggregate<false><<<linear,64,0,st>>>(s,p,E,m,x,x+W,adj);
                 x+=W;
             }
@@ -171,11 +174,14 @@ template<class R> struct Engine<R>::Impl {
                 zero(z.du,size_t(n)*s.K);
                 aggregate<true><<<linear,64,0,st>>>(s,p,E,m,x,x+W,adj);
                 zero(z.da,2*P);
-                dim3 grid(n,s.mode==2 ? 1 : angular.y);
-                send<true><<<grid,128,0,st>>>(g,s,p,E,bond.data,geo,dg,z);
+                if (s.mode==2) send_scalar<true><<<dim3(n,(s.K+127)/128),128,0,st>>>(g,s,p,E,geo,dg,z);
+                else {
+                    send_pull<<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,send_pairs.data,geo,dg,z);
+                    if constexpr (mixed) send_moments<true><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,bond.data,send_paths.data,geo,z);
+                }
                 if (E.joint>=0) {
-                    correlate_pull<<<dim3(n,s.K),joint_threads,0,st>>>(g,s,p,E,joint_pairs.data,geo,dg,z);
-                    if constexpr (mixed) correlate<true><<<dim3(n,s.K),joint_threads,0,st>>>(g,s,p,E,cg.data,joint_paths.data,geo,z);
+                    correlate_pull<<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,joint_pairs.data,geo,dg,z);
+                    if constexpr (mixed) correlate<true><<<dim3(n,s.K),moment_threads,0,st>>>(g,s,p,E,cg.data,joint_paths.data,geo,z);
                 }
                 residual();
                 projections(std::true_type{},std::true_type{},Local{},E,x);
