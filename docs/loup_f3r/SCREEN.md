@@ -134,7 +134,82 @@ python -B "$screen" score "$CACHE" "$OUT/experiment"
 - Frozen exposure means equal draws, order, presentations, atoms and updates, **not equal cost**. Compare actual 6 Å list counts between F3R arms only. Report those separately from B0's 5.2 Å first and second lists. Compare parameter counts as well; equal widths need not imply equal active capacity.
 - Require the [numerical suite](../../tools/loup_f3r_md/CHECKS.md) at the correct capacity before fitting. Check each resulting checkpoint on synthetic and real geometry for **both** heads before making predictions. Keep the plan, native commands, logs, SHA-256 receipts and summary together. A failed process or a partial shard is not evidence for a comparison; use a fresh destination on rerun.
 
-## Interpretation
+## Paired 512-update curves — reduced development only
+
+[Primary receipt](screen_curve.json) · [split](../../tools/loup_f3r_screen/curve_split.py) · [scoring](../../tools/loup_f3r_screen/curve_score.py)
+
+**R6 improved high-force accuracy per update relative to R1, not per second.** Its low-force error increased in both seeds. Neither comparison met the prespecified pooled −5/−10/0 meV/Å criteria and per-seed consistency. These are small, reused development slices, not full masks, independent tests or a basis for promotion.
+
+- Selection before scoring: first 32,768 TRAIN records per pinned bp100 MatPES / million OMat24 source, SHA-ranked by ID, unit weight, ≤32 atoms. Exclude all historical long120 development, smoke, independent holdout metadata, reserves and specified transfer/outlier families including Hf₂FeCu. No locked labels. After size/weight, exclusion and duplicate vetoes (42/10,462/2,460 and 1,919/2,888/344, respectively), take 1,024 per head. Both include Sr, Ti, Si and O. Across train and validation, 2,336 distinct reduced formulas and parents. This is a fixed slice, not a population sample.
+- Validation uses upstream validation rows only from the historical development panel (legacy file tag `blind`), ≤64 atoms, 96 formulas each. Preserve original general OMat24, rare-contact OMat24 and low MatPES masks (1,331/250/1,521 sites); also evaluate all sites of all 288 frames. No reselection. The receipt includes per-head all-site E/F/S, losses and per-mask RMSE/MAE. Intervals bootstrap the 96 reduced formulas jointly across paired fits, conditional on both seeds; they do not capture training-seed uncertainty.
+- New fits on guarded idle `leto`, RTX 4000 Ada. Order B0→R1→R6 for 42/42, reversed for 43/43; train and draw seed paired. Four complete shuffled passes, 512 updates at batch 16 (one F3R micro), centered SOAP refresh 32, cosine .003→.0001, E/F/S 1/20/100, 12 force sites, EMA .98. No resampling, best-checkpoint selection or restarts. Identical 8,192 presentations and 120,496 atoms; R1/R6 5,582,384 directed edges versus archived V35 P14 B0 3,619,736 per list. B0 is a fresh fit, not capacity-matched or the archived E12 outcome.
+- Seconds below are cumulative native training time, not kernel time. Wall includes initialization, validation and eight F3R state writes (B0 no periodic states). Post-fit reload/inference is separate. At each 64-update boundary F3R EMA is exported by the native restart reader. Terminal bytes must match the trainer's final EMA; validation must agree on each epoch boundary. B0 uses logged epoch metrics and terminal force reload only.
+
+|Seed|Arm|Train / wall s|General|Rare|Low|
+|---|---|---:|---:|---:|---:|
+|42|B0|0.837 / 1.474|1076.06|2367.30|156.53|
+|42|R1|15.482 / 26.544|1251.75|2554.98|168.10|
+|42|R6|58.106 / 73.670|1138.68|2229.86|172.49|
+|43|B0|0.839 / 1.334|1046.60|2379.65|189.95|
+|43|R1|15.947 / 25.993|1214.42|2523.54|173.66|
+|43|R6|58.420 / 72.511|1035.48|2311.57|178.92|
+
+Terminal pooled R6 minus control, component RMSE meV/Å [paired 95% interval]:
+
+|Control|General|Rare|Low|
+|---|---:|---:|---:|
+|R1|−144.92 [−216.44, −79.93]|−268.22 [−381.49, −160.47]|+4.84 [−5.05, +15.91]|
+|B0|+26.88 [−80.72, +131.45]|−102.40 [−440.60, +181.86]|+1.69 [−42.18, +34.42]|
+
+B0 general and low comparisons change sign across seeds. Leaving out the most influential rare formula (Au₁B₁C₂Fe₁P₁) flips the pooled rare contrast against B0 to +56.98; sensitivity only, never a replacement score. R6−R1 signs survive each mask's most influential omission.
+
+**Time budgets** are 50% and 100% of the faster F3R arm's measured final train seconds per seed. Take the latest completed checkpoint ≤budget, not nearest, best, or interpolated. At half time R1 reached steps 256/192 and R6 64/64 (seeds 42/43); B0 finished before either budget. At full time R6 reached only step 128, scoring 1448.72/2906.98/238.81 and 1399.23/2915.91/232.78, worse than R1 step 512 on all three masks. **Different horizons:** R6 still has three quarters of its LR schedule left; this is not a retuned short-horizon comparison.
+
+### Replay
+
+Use a fresh workspace with `gym/` and `md/` containing native sm_89 builds at GYM `27ec9d5083` and MD `4d8c6b03da`. These are prescribed source pins, not proof of a rebuild. The receipt records measured executable digests and checks matched executables across seeds. Use the same `tools/` and `docs/` layout as this revision, the archive cache as `..`, CUDA 13.2, `NVCC_CCBIN=/usr/bin/g++`, and the ordinary idle-device preflight and workstation guard. Raw commands, logs, states, EMA files and predictions live in `/mnt/homes/zwingel/loup-f3r-curve/runs/{arm}-{seed}/`.
+
+```bash
+S=tools/loup_f3r_screen
+python -B "$S/curve_split.py" .. split
+nvcc -O3 -std=c++17 -arch=sm_89 --expt-relaxed-constexpr \
+  -Igym/src/train/f3r -Imd/tools/loup_f_gate1/common -Imd/include -Imd/src \
+  "$S/curve_ema.cu" gym/src/train/f3r/build/engine.o -ldl -o curve_ema
+for seed in 42 43; do
+  for stage in fit predict; do
+    python3 -B "$GUARD" "$PY" -B "$S/curve_$stage.py" .. . "$seed" || exit $?
+  done
+done
+python -B "$S/curve_score.py" .. . screen_curve.json
+```
+
+### Secondary scalar-only R2 control
+
+[Separate receipt](screen_scalar.json), requested **after** the primary results. The hypothesis was that R2 would recover ≥50% of R6's pooled advantage over R1 on **each** OMat24 mask at ≤1.3× R1 train time per seed, without increasing pooled low error. Same held-out bytes, exposures, trainer and EMA policy as above, not a new independent test.
+
+R2 met the time criterion (16.687/16.820 s training, 27.205/27.177 s wall, 1.078×/1.055× R1 training for seeds 42/43), **not the accuracy criteria**. Against R1 the pooled deltas were −43.44 general, −36.05 rare and +5.23 low meV/Å. That recovers only 30.0% and 13.4% of the respective high-force improvements. Low changed by −0.56 and +10.66 across seeds. The separate comparison against B0 also failed: +128.36/+129.78/+2.08. All three are signed regressions.
+
+```bash
+for stage in fit predict; do
+  for seed in 42 43; do
+    python3 -B "$GUARD" "$PY" -B "$S/curve_$stage.py" .. . "$seed" --r2-only || exit $?
+  done
+done
+python -B "$S/curve_score.py" .. . screen_scalar.json --r2-primary screen_curve.json
+```
+
+### Sensitivity: shorter R6 cosine cycle
+
+[One-epoch receipt](screen_short.json). Repeat the secondary `fit` and `predict` loop above with `--short-r6` instead of `--r2-only`, then `python -B "$S/curve_score.py" .. . screen_short.json --short-primary screen_curve.json`. This uses `short/R6-{seed}` and the unchanged primary receipt. Only `--epochs 1` changes relative to the primary R6 recipe: same first draw, same LR endpoints, 128 updates, two state writes, terminal EMA.
+
+|Seed|Train / R1 budget s|Wall s|General / rare / low|All-site MatPES / OMat24 F|
+|---|---:|---:|---:|---:|
+|42|14.443 / 15.482|19.171|1515.04 / 2978.37 / 241.92|254.42 / 1837.80|
+|43|14.551 / 15.947|19.119|1467.38 / 3115.27 / 298.07|305.81 / 1859.99|
+
+Both fits were within budget and worse on every mask than both R1 at 512 updates and the original R6 at 128. This rejects the proposed explanation that finishing this cosine cycle would close the time-budget gap. It does not test unrelated schedules.
+
+## Interpretation of the full campaign
 
 `paired/force.csv` retains per-fit scores. `paired/paired.csv` comes directly from [paired_screen.py](../../tools/loup_f_gate1/paired_screen.py): pool squared errors, not predictions, and bootstrap reduced formulas jointly (2,000 replicates; intervals conditional on the fits). `summary.json` reports candidate minus B0, individual seed directions and intervals on the established **full** development masks. General OMat24 ≤ −5, rare high-force endpoints ≤ −10 and low-force MatPES ≤ +2 meV/Å are **exploratory only**. Positive low Δ is a regression even inside the margin. Require non-increasing low error (≤ 0), inspect consistency over seeds and distinguish strict improvement (< 0).
 
