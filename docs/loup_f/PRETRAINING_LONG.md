@@ -34,7 +34,17 @@ zero-point refit or cross-head relabeling.
 | DPA4C Plus | 191.93 | 313.60 | 182.79 | 194.61 | 317.88 | 180.83 |
 | DPA4 Nano | 186.95 | 304.88 | 151.71 | 189.86 | 316.09 | 150.66 |
 | DPA4 Mini | 144.17 | 230.82 | 125.62 | 148.05 | 248.20 | 124.96 |
+| GRACE-1L-OMAT | 190.06 | 302.25 | 195.85 | 192.22 | 315.69 | 195.13 |
+| GRACE-1L-OMAT-medium-base | 181.99 | 293.92 | 200.98 | 184.23 | 300.34 | 199.43 |
+| GRACE-1L-OMAT-large-base | 175.29 | 273.40 | 176.29 | 178.17 | 286.27 | 176.93 |
+| GRACE-2L-OMAT | 156.06 | 248.18 | 140.60 | 158.39 | 261.46 | 139.79 |
+| GRACE-2L-OMAT-medium-base | 144.63 | 231.28 | 139.87 | 148.19 | 247.94 | 138.74 |
+| GRACE-2L-OMAT-large-base | 140.79 | 221.98 | 133.77 | 143.81 | 239.75 | 132.59 |
+| GRACE-3L-OMAT-large | 115.20 | 170.57 | 116.24 | 120.39 | 196.17 | 116.02 |
 
+- GRACE OMat: [force](grace_force.csv), [E/F/S](grace_efs.csv),
+  [checkpoint IDs and data hashes](grace_provenance.json). These are
+  separately trained releases; the gap by depth isn't a depth ablation.
 - [ILMlip](https://jhaens.github.io/ilmlip/models.html): [force](oam_force.csv),
   [energy, forces, stress](oam_efs.csv), [provenance](oam_provenance.json).
 - [DPA4C](https://huggingface.co/OutisLi/DPA4C-Paper) and
@@ -127,7 +137,46 @@ site weighting held fixed, seed 42: 256.17 / 433.16 / 180.04. General
 is flat and all three intervals include zero. [Scores](source42_force.csv),
 [work](source42_curves.csv), [checks](source42_selection.csv).
 
+### Fresh fits after excluding reserved prototypes
+
+Discard the inherited weights and exclude the 12,449 additional MatPES
+frames before fitting the two 1,265,503-frame pools. Hold low-force replay,
+tail protection, 49,152 updates and the random number stream fixed, seed 42.
+The scores are still on development data, not the reserved structures.
+
+| Fit | General | Rare | Low | Low, upstream validation only | A4000 train s | Small STO passes / 3 |
+|---|---:|---:|---:|---:|---:|---:|
+| K5, random append | 260.84 | 434.23 | 202.08 | 164.78 | 126.86 | 1 |
+| K5, stratified | 262.24 | 439.07 | 202.78 | 166.17 | 127.77 | 0 |
+| Ordered, site weighting, random | 256.22 | 428.38 | 190.03 | 147.85 | 133.48 | 0 |
+| Ordered, site weighting, stratified | 255.90 | 428.64 | 190.35 | 146.01 | 133.76 | 1 |
+
+[Paired comparisons](fresh42_paired.csv) against random K5: with the same
+random append the combined model/loss change reduces general RMSE by 4.62
+(formula-bootstrap 95% interval 2.11–7.41), but the rare interval includes
+zero. This is not a benefit from stratification. The stratified ordered fit
+also **fails** the 0.8 Å stress check (4.6794e−7 vs limit 4.2025e−7 eV/Å³);
+all four pass 5,000-atom STO. No promotion. [Metrics](fresh42_force.csv),
+[curves](fresh42_curves.csv), [checkpoints and gates](fresh42_selection.csv).
+
 ### Whole-step cost and integration controls
+
+[Released models](release_ada_sto.json), RTX 4000 Ada, same input STO,
+velocity seed, skin, Verlet timestep and 10 ps duration as below. All pass
+the peak gate. Single whole-run wall clocks after initialization, not
+mirrored trials. Each host-stress step requests energy, forces and stress.
+MACE native uses LoupMD's pipelined GPU integrator without per-step virial.
+ILMlip uses JAX FP32 and a device list. The reference loops and Loup-F
+differ in graph capture, observables (including minimum separation) and
+timing windows. Do not divide these by Loup-F numbers as kernel speedups.
+
+| Model | Native ns/atom-step | Host-stress ns/atom-step | Host-stress peak meV/atom |
+|---|---:|---:|---:|
+| MACE-OMAT-0 Small | 963.89 | 1004.70 | 0.01163 |
+| MACE-OMAT-0 Medium | 1773.92 | 1870.67 | 0.01282 |
+| ILMlip OAM-XS | — | 1389.63 | 0.01358 |
+| ILMlip OAM-S | — | 1521.76 | 0.01172 |
+| ILMlip OAM-M | — | 1780.77 | 0.01227 |
 
 [RTX 4000 Ada](ordered_ada_abba.csv) and [RTX A4000](ordered_ampere_abba.csv):
 5,000-atom STO, MatPES, 300 K initial, velocity seed 42, 0.5 Å skin,
