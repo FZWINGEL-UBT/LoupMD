@@ -171,6 +171,11 @@ struct LoupFConfig {
                (cutoff_order==2 || (cutoff_order==4 && chemical_mix==1));
     }
     bool valid_mix() const {
+        // V20 keeps the directed S1 kernel. The second radial bank
+        // replaces (rather than augments) the P14 pair readout.
+        if (message_pass)
+            return asymmetric_mix() && cutoff_order==2 && !invariant_compression &&
+                   ordered && valid_ordered() && valid_message_pass();
         return (chemical_mix==1 || (cutoff_order==2 && (chemical_mix==3 || (chemical_mix==2 && p_dim==14) ||
                 (asymmetric_mix() && !invariant_compression)))) &&
                local_trial_shape() && !refine && (!ordered || valid_ordered());
@@ -238,7 +243,10 @@ struct LoupFConfig {
     int filters2() const { return radial_bank() ? 12 : 4; }
     int message_stride() const { return radial_bank() ? (message_pass>=7 ? 12 : 0) : (message_pass ? 8 : 0); }
     int message_size() const { return S*message_stride(); }
-    int message_offset() const { return off.total-message_size()-(ordered ? order_size() : 0); }
+    // Messages precede the S1 factor matrices and directional gains.
+    int message_offset() const {
+        return off.total-message_size()-(chemical_mix ? mix_weights() : 0)-(ordered ? order_size() : 0);
+    }
     bool valid_message_pass() const {
         return message_pass >= 1 && message_pass <= 8 && (!radial_bank() || sw_mode==SW_ARITH) &&
                s1_kind == 1 && s1_regime == 1 &&
@@ -265,7 +273,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
-        if (asymmetric_mix()) return "LOUPFV19";
+        if (asymmetric_mix()) return message_pass ? "LOUPFV20" : "LOUPFV19";
         if (invariant_compression) return "LOUPFV18";
         if (chemical_mix==3) return "LOUPFV17";
         if (chemical_mix==2) return "LOUPFV16";
@@ -3903,7 +3911,8 @@ public:
               (ver == 16 && std::memcmp(magic, "LOUPFV16", 8) == 0) ||
               (ver == 17 && std::memcmp(magic, "LOUPFV17", 8) == 0) ||
               (ver == 18 && std::memcmp(magic, "LOUPFV18", 8) == 0) ||
-              (ver == 19 && std::memcmp(magic, "LOUPFV19", 8) == 0)))
+              (ver == 19 && std::memcmp(magic, "LOUPFV19", 8) == 0) ||
+              (ver == 20 && std::memcmp(magic, "LOUPFV20", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -3914,7 +3923,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
-        if (ver == 19 && (!lc.asymmetric_mix() || !lc.valid_mix()))
+        if ((ver == 19 || ver == 20) &&
+            (!lc.asymmetric_mix() || !lc.valid_mix() || bool(lc.message_pass)!=(ver==20)))
             return close_fail("ckpt: invalid asymmetric chemical matrix in " + path);
         if (ver == 18 && !lc.valid_compression())
             return close_fail("ckpt: invalid invariant compression in " + path);
@@ -4002,7 +4012,8 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.asymmetric_mix() ? 19u : cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
+        uint32_t ver = cfg.asymmetric_mix() ? (cfg.message_pass ? 20u : 19u) :
+                       cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
         bool ok = wr(magic, 1, 8) && wr(&ver, sizeof(uint32_t), 1) && wr(&csz, sizeof(uint32_t), 1)

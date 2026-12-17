@@ -501,7 +501,7 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     // 0x70 belongs to B2P (scalar rows and fast pair dispatch) only.
     // Compiled S1 accumulates per-pair adjoints, not shared 8/16-wide rows.
     if (cfg.chemical_mix==2) ok &= paths==0xe70u; // no shared 8-wide B2 row
-    else if (cfg.chemical_mix) ok &= paths == (!cfg.p_dim ? 0x600u : 0x67cu);
+    else if (cfg.chemical_mix) ok &= paths == (!cfg.p_dim ? 0x600u : cfg.radial_bank() ? 0x78cu : 0x67cu);
     else if (cfg.s1_kind == 1) ok &= paths == (!cfg.p_dim ? 0xfu : cfg.radial_bank() ? 0x18fu : 0x7fu);
     if (expect_warp) ok &= c.D_in1 == (c.extra_gaunt ? 64 : k2 == 4 ? 50 : 55);
     std::printf("[FP32 Reg1 P%d] kind=%d k2=%d K1=%d warp=%d E1=%d E2=%d paths=0x%x relL2",
@@ -1045,6 +1045,8 @@ static int run_all_gradchecks() {
         {"S1-B rank eight P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 3},
         {"S1-B asymmetric local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 4},
         {"S1-B asymmetric P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4},
+        {"S1-B asymmetric transport", 1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 7, 0, 1, false, false, 4},
+        {"S1-B asymmetric attention", 1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 8, 0, 2, false, false, 4},
         {"S1-B compressed local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 4, false, 0, 1},
         {"S1-B compressed P14",       1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 3, 2, false, 0, .25},
         {"S1-B displacement delta",   1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 2, true},
@@ -1170,6 +1172,7 @@ static void print_usage(FILE* out) {
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
         "  --refine 0|1                     Refine four local vector/tensor channels before scalar compression.\n"
         "  --chemical-mix 0|1|2|3|4         1: rank-two S1. 2: also P14 element shapes. 3: rank-eight S1. 4: asymmetric S1 (2-4 require C2).\n"
+        "                                  Message passing requires 4, --ordered 1|2 and --message-pass 7|8 for nonzero chemical mixing.\n"
         "  --cutoff-order 2|4               Smoothness of learned radial envelopes (4 requires --chemical-mix 1).\n"
         "  --invariant-compression C        0 (off) to 1: smooth square-root tails after standardization (requires chemical mixing).\n"
         "  --ordered 0|1|2                  Ordered radial factors: 1 shared sender, 2 DFT-head-specific sender.\n"
@@ -1441,7 +1444,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.cutoff_order != 2 && !(c.cutoff_order == 4 && c.chemical_mix == 1))
         return fail("--cutoff-order must be 2, or 4 with --chemical-mix 1");
     if (c.chemical_mix && !c.valid_mix())
-        return fail("--chemical-mix must be 0..4 (shared S1-B Reg1 k2>=4, local or switched P14; 2 requires C2 switched P14; 3 and 4 require C2; 4 excludes invariant compression)");
+        return fail("--chemical-mix must be 0..4 (shared S1-B Reg1 k2>=4, local or switched P14; 2 requires C2 switched P14; 3 and 4 require C2; 4 excludes invariant compression; only 4 with --ordered 1|2 supports --message-pass 7|8)");
     if (c.invariant_compression && !c.valid_compression())
         return fail("--invariant-compression must be in [0,1] and requires --chemical-mix for nonzero values");
     if (c.ordered && !c.valid_ordered())
@@ -3115,6 +3118,8 @@ int main(int argc, char** argv) {
             if (m3.cfg.refine)
                 for (int i=0;i<8*m3.cfg.S;++i)
                     exact_ok &= hE3[m3.cfg.refine_offset(0)+i] == TrainReal(ck.dE[ck.cfg.refine_offset(0)+i]);
+            for (int i=0;i<m3.cfg.message_size();++i)
+                exact_ok &= hE3[m3.cfg.message_offset()+i] == TrainReal(ck.dE[ck.cfg.message_offset()+i]);
             if (m3.cfg.chemical_mix)
                 for (int i=0;i<m3.cfg.mix_weights();++i)
                     exact_ok &= hE3[m3.cfg.mix_offset(0)+i] == TrainReal(ck.dE[ck.cfg.mix_offset(0)+i]);

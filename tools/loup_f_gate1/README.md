@@ -159,6 +159,14 @@ changes the energy, not the force labels or dynamics. It requires a
 chemical mixing model; use `0` (default) as the identity control. Keep
 the same `c` on trunk transfer. Checkpoint loading restores it directly.
 
+`--chemical-mix 4 --ordered 1 --p-dim 14 --sw-mode 2 --message-pass 7`
+(LOUPFV20) tests the directed radial trunk with a second equivariant
+interaction instead of the reciprocal pair energy. Mode 8 also enables
+axial attention. Both modes accept `--ordered 2` for head-specific
+sender factors and require C2 without invariant compression. Use a
+fresh fit for comparisons with the pair model. The two readouts are
+incompatible for `--init-trunk` if both models have a second stage.
+
 `--chemical-mix 4` (LOUPFV19) tests ordered S1 *shapes* at the V17
 parameter count. For each channel and basis coefficient the first two
 terms are `A_i B_j + B_i A_j`, the last two `A_i B_j - B_i A_j` (zero

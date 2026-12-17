@@ -20,6 +20,11 @@ V14 active-pair layout and kernels, including the analytical reverse.
 LOUPFV18 uses the checkpoint's smooth compression of standardized site
 invariants. It needs no new neighbor pass. Use the same `check` and
 energy-conservation criteria as for the uncompressed control.
+LOUPFV19 compiles a separate radial shape for each direction of a
+heteroatomic pair. LOUPFV20 keeps those filters but replaces P14 pair
+energies with a second scalar, vector and quadrupole interaction
+(mode 7 or 8). Both use the same `--mode check` command. Neither permits
+deploying the other model's second-stage weights.
 
 From the worktree root, build for the device architecture with the CUDA compiler on PATH:
 
