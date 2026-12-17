@@ -1,0 +1,168 @@
+{
+  "also_outside_missing_family_control_shapes": {
+    "new_agm_new_formula": 35,
+    "new_agm_seen_formula": 0,
+    "same_agm": 0
+  },
+  "also_outside_pre_purge_mp_shape": {
+    "new_agm_new_formula": 146,
+    "new_agm_seen_formula": 0,
+    "same_agm": 0
+  },
+  "attribution": "Alexandria CC BY 4.0 https://alexandria.icams.rub.de/about.html ; Cavignac et al. https://doi.org/10.1088/2515-7639/ae6620 . Reduced formulas normalized; aggregate overlaps only.",
+  "benchmark_scope": "ID intersections are not frame matches or assignments to benchmark tiers. The pressure/WBM veto includes multiple pressures and governs additions, not a retrospective claim of split independence for historical TRAIN.",
+  "classes": {
+    "new_agm_new_formula": 3314,
+    "new_agm_seen_formula": 2110,
+    "same_agm": 2576
+  },
+  "controls": {
+    "loup-f-long120/panel/reserved.csv": {
+      "formula_rows": 15,
+      "official_benchmark_ids": 8,
+      "parent": 3
+    },
+    "loup-f-refine/therm64/reserve/pool.csv": {
+      "formula_rows": 0,
+      "official_benchmark_ids": 0,
+      "parent": 0
+    },
+    "loup-f2-data/harmonic-dev/cart/index.csv": {
+      "formula_rows": 24,
+      "official_benchmark_ids": 0,
+      "parent": 0
+    },
+    "loup-f2-data/independent/locked/records.csv": {
+      "formula_rows": 1,
+      "official_benchmark_ids": 4,
+      "parent": 1
+    },
+    "loup-f2-data/independent/purge/release/bp100/certified.csv": {
+      "formula_rows": 0,
+      "official_benchmark_ids": 0,
+      "parent": 0
+    },
+    "loup-f2-data/pressure-hull/confirm43/slots.csv": {
+      "formula_rows": 10,
+      "official_benchmark_ids": 5,
+      "parent": 1
+    },
+    "loup-f2-data/pressure-hull/veto.csv": {
+      "formula_rows": 647,
+      "official_benchmark_ids": 190101,
+      "parent": 8
+    }
+  },
+  "distinct_formulas_before_mp_shape": {
+    "new_agm_new_formula": 2527,
+    "new_agm_seen_formula": 1270,
+    "same_agm": 2083
+  },
+  "labels": "Converter uses last electronic e_fr_energy, eV/angstrom forces, stress=-0.1*GPa*Voigt(kbar). PAW 5.2 PBE/+U merits a separate head, not OMat24 PAW 5.4 or MatPES pure PBE 64. Audit SCF and stress independently: converter checks len(step) rather than electronic step count and compares ASE stress with 8000/GPa, not an 80 GPa threshold.",
+  "limitation": "Direct flags are not admission. Missing parent stems/tags, all history, trajectory/step, geometry and E/F/S still require separate checks. No split proof or yield extrapolation.",
+  "linkage": "Published subsample.py keys JSON by mat_id, constructs sid=mat_id_i_j with reversed runs and steps, and applies optional test_ids exclusions only to the ASE output. It writes atoms.info via db.write(atoms) without explicit data=. Actual SID persistence, step identity and exclusion coverage in ASE are unverified. No AGM-to-partition manifest in the listing.",
+  "outside_direct_flags_before_mp_shape": {
+    "new_agm_new_formula": 2737,
+    "new_agm_seen_formula": 1640,
+    "same_agm": 2396
+  },
+  "overlapping_flags": {
+    "control_formula": 679,
+    "control_parent": 13,
+    "official_benchmark_agm": 33,
+    "out_of_vocabulary": 373,
+    "pre_purge_mp_shape": 7811,
+    "protected_bp100_shape": 216,
+    "site_limit": 1,
+    "train_agm_cell_size_differs": 1509,
+    "train_agm_formula_conflict": 0,
+    "train_agm_missing_stem_or_tag": 0,
+    "train_agm_spacegroup_differs": 258
+  },
+  "public": {
+    "base": "https://alexandria.icams.rub.de/data/geo_opt_paths/2025.07.02/",
+    "benchmark_rows": 215792,
+    "benchmark_unique_ids": 214722,
+    "catalog_records": 5777914,
+    "metadata_bytes": 4578140,
+    "modified": {
+      "2023-11-16T07:57:59Z": 8000
+    },
+    "partitions": {
+      "aselmdb": {
+        "bytes": 15544823808,
+        "files": 454,
+        "first_bytes": 34787328,
+        "last_bytes": 1339392
+      },
+      "json": {
+        "bytes": 105454728599,
+        "files": 454,
+        "first_bytes": 236110769,
+        "last_bytes": 12360847
+      }
+    },
+    "sample_id_formula_sites_spacegroup_sha256": "76dfe739b7c5f68291cf7a749e267e28b568d8cdadd02446c4363acb7ddedd4f",
+    "sample_rows": 8000,
+    "sha256": {
+      "ids.csv": "f72bec462833e1ce8ef7540cffe335b694afc0a67d640a4dc72aa684a8a07966",
+      "index.html": "eefe5f2eb18964f0bbee32ef686268c22ebf32808af1792296898afccea60999",
+      "statistics": "9658a9017b0e939d49160cf2b96f7b6cbad8d567d0b0d4901d8682e243069873",
+      "subsample.txt": "ae22ba28d4590b8398822884ef350f702d64b280c26813933c1ad27cabf7272f"
+    },
+    "statistics": [
+      "",
+      "==== Summary json",
+      "nfiles:    454",
+      "nstruct:   4530394",
+      "ntraj:     111924457, 35591038, 11846634",
+      "traj/struct: 24.705, 7.856, 2.615",
+      "",
+      "",
+      "==== Summary aselmdb",
+      "nfiles:    454",
+      "ntraj:     14025780",
+      "nformulas: 3011728",
+      "struct/formulas: 4.657",
+      ""
+    ],
+    "urls": [
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=180309",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=541429",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=902549",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=1263668",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=1624788",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=1985907",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=2347027",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=2708147",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=3069266",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=3430386",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=3791506",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=4152625",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=4513745",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=4874864",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=5235984",
+      "https://alexandria.icams.rub.de/pbe/v1/structures?sort=id&page_limit=500&response_fields=immutable_id%2Cchemical_formula_reduced%2Cnsites%2C_alexandria_space_group%2Clast_modified&page_offset=5597104"
+    ]
+  },
+  "scope": "16 systematic 500-record windows of the ID-sorted public 3D PBE catalog, not random trajectories. The official benchmark list is a veto, not an attribution of every ID to WBM.",
+  "script_sha256": "b48fd720dc4429b5d821a792957ad4eb881e45aff959ed75ac9d582aac4680f8",
+  "training": {
+    "benchmark_and_pressure_wbm_parent_intersection": 2544,
+    "benchmark_parent_intersection": 2839,
+    "benchmark_rows_by_block": {
+      "growth_random": 1251,
+      "omat24_million": 1159,
+      "omat24_radial": 184,
+      "omat24_targeted": 386,
+      "random": 90
+    },
+    "frames": 2019167,
+    "guard_sha256": "35f97a556a7de8b7eafafb4e1f3eaa30bbca42585cc6340bed6a4ab539cfd7dc",
+    "guarded_frames": 2019161,
+    "pressure_wbm_parent_intersection": 2544,
+    "sampled_formulas_in_guarded": 3727,
+    "sampled_formulas_in_original": 3727,
+    "train_sha256": "c9b65650e64e94e41b17c093a28dfc14f03add146ab199e5b75a3242c69b4430"
+  }
+}
