@@ -19,7 +19,8 @@ struct Split {
     double kick[5],drift[5];
     bool endpoint_kick=true;
     bool midpoint_probe=false;
-    int fresh() const { return stages+int(midpoint_probe); }
+    bool reflect_probe=false;
+    int fresh() const { return stages+int(midpoint_probe && !reflect_probe); }
 };
 constexpr Split verlet={"verlet",1,{0.5},{1}};
 // Omelyan, Mryglod & Folk, Phys. Rev. E 65, 056706 (2002),
@@ -30,6 +31,9 @@ constexpr Split two_mn={"2mn",2,{lambda_2mn,1-2*lambda_2mn},{0.5,0.5}};
 // Hessian-free force-gradient integrators, arXiv:2403.10370v2, Eq. (24).
 // Reversible, NOT symplectic: check secular drift as well as peak error.
 constexpr Split hfg4={"hfg4",2,{1./6,2./3},{0.5,0.5},true,true};
+// HY4: one HFG4 startup, then a symmetric off-grid recurrence. Never
+// substitute the probe energy for the energy at the physical endpoint.
+constexpr Split hy4={"hy4",2,{1./6,2./3},{0.5,0.5},true,true,true};
 
 // McLachlan & Atela, Nonlinearity 5, 541 (1992), doi:10.1088/0951-7715/5/2/011.
 // Quadratic kinetic energy; b = kick, a = drift as in arXiv:0711.3466, Eq. (7).
@@ -84,12 +88,14 @@ struct Result {
 struct Kicks {
     const Split& scheme;
     Device<double> coeff[5];
-    Device<double> midpoint;
+    Device<double> midpoint,previous_probe;
+    bool seeded=false;
 
     // The fused kernel kicks for half the drift length. Scale only its
     // acceleration coefficients, never the masses used for physical KE.
     Kicks(const Split& s,const std::vector<double>& mass,std::vector<double>& inv_mass):scheme(s) {
         if (s.midpoint_probe) midpoint.reserve(3*mass.size());
+        if (s.reflect_probe) previous_probe.reserve(3*mass.size());
         for (int j=0;j<s.stages;++j) {
             if (s.stages>1) {
                 const double scale=2*s.kick[j]/s.drift[j];
@@ -103,15 +109,39 @@ struct Kicks {
 // Shift only the force evaluation, not the physical drift. A probe can
 // expire the neighbor list even when the two physical endpoints do not.
 __global__ void probe_midpoint(int n,double scale,const double* coeff,const double* forces,
-                               const double* ref,double* pos,double* saved,double limit2,int* rebuild) {
+                               const double* ref,double* pos,double* saved,double limit2,int* rebuild,
+                               double* initial_probe) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if (i>=n) return;
     double d2=0;
     for (int k=3*i;k<3*i+3;++k) {
         saved[k]=pos[k];
         pos[k]+=scale*coeff[i]*forces[k];
+        if (initial_probe) initial_probe[k]=pos[k];
         double d=pos[k]-ref[k];
         d2+=d*d;
+    }
+    if (d2>limit2) atomicExch(rebuild,1);
+}
+
+// The exact half-grid positions obey m+ + m- = 2x + h^2 a/4 + O(h^4).
+// Replace the HFG4 internal force argument, not the physical drift. The
+// previous probe is a recurrence variable, NOT an interpolated force.
+__global__ void reflect_midpoint(int n,double h,const double* coeff,const double* force,
+                                 const double* ref,double* pos,double* vel,double* previous,
+                                 double* saved,double limit2,int* rebuild) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=n) return;
+    double d2=0;
+    for (int k=3*i;k<3*i+3;++k) {
+        double x=pos[k];
+        double dv=(h/4)*coeff[i]*force[k]; // h*a_n/6
+        vel[k]+=dv;
+        saved[k]=x+(h/2)*vel[k];
+        double probe=x+(x-previous[k])+(1.5*h)*dv;
+        previous[k]=pos[k]=probe;
+        double dr=probe-ref[k];
+        d2+=dr*dr;
     }
     if (d2>limit2) atomicExch(rebuild,1);
 }
@@ -129,9 +159,17 @@ struct NveState {
     // One fresh full force after each drift. The endpoint force supplies
     // the next initial kick whether or not this step has a final kick.
     template<class Refresh>
-    void step(double dt,const Kicks& kicks,Refresh&& refresh) const {
+    void step(double dt,Kicks& kicks,Refresh&& refresh) const {
         const Split& s=kicks.scheme;
         for (int j=0;j<s.stages;++j) {
+            if (j==0 && s.reflect_probe && kicks.seeded) {
+                reflect_midpoint<<<blocks,128,0,stream>>>(n,dt,kicks.coeff[0].p,forces,ref,pos,vel,
+                    kicks.previous_probe.p,kicks.midpoint.p,half_skin*half_skin,rebuild);
+                refresh(1);
+                CUDA_CHECK_THROW(cudaMemcpyAsync(pos,kicks.midpoint.p,3*n*sizeof(double),
+                                                 cudaMemcpyDeviceToDevice,stream));
+                continue;
+            }
             loup::nve_first_half_skin_zero_kernel<<<blocks,128,0,stream>>>(n,dt*s.drift[j],half_skin,forces,
                 energy,virial,kicks.coeff[j].p,ref,pos,vel,nullptr,disp,rebuild,nullptr);
             refresh(j+1<s.stages ? j+1 : 0); // 1-based internal stage, or 0 at endpoint
@@ -140,7 +178,9 @@ struct NveState {
                 // of coeff[0] so that this uses the actual inverse mass.
                 double scale=dt*dt/24*(s.drift[0]/(2*s.kick[0]));
                 probe_midpoint<<<blocks,128,0,stream>>>(n,scale,kicks.coeff[0].p,forces,ref,pos,
-                                                        kicks.midpoint.p,half_skin*half_skin,rebuild);
+                                                        kicks.midpoint.p,half_skin*half_skin,rebuild,
+                                                        kicks.previous_probe.p);
+                kicks.seeded=s.reflect_probe;
                 refresh(2);
                 CUDA_CHECK_THROW(cudaMemcpyAsync(pos,kicks.midpoint.p,3*n*sizeof(double),
                                                  cudaMemcpyDeviceToDevice,stream));
@@ -247,7 +287,7 @@ struct SyHistory {
     Device<double2> history[sy6.startup];
     template<class Refresh>
     void step(const Multistep& method,int index,double dt,const NveState& s,const double* mass,
-              const Kicks& startup,Refresh&& refresh) {
+              Kicks& startup,Refresh&& refresh) {
         const int depth=method.startup, j=(index-1)%depth;
         if (index<=depth) {
             history[j].reserve(3*s.n);
@@ -512,6 +552,9 @@ public:
             const int warm=std::min(method->startup,steps);
             std::printf("integrator=%s dt_fs=%.12g fresh_forces_per_step=1 initial_forces=1 startup=4mn startup_steps=%d total_forces=%lld\n",
                 method->name,opt.dt,warm,1LL+steps+(four_mn.stages-1LL)*warm);
+        } else if (split.reflect_probe) {
+            std::printf("integrator=%s dt_fs=%.12g fresh_forces_per_step=2 initial_forces=1 startup=hfg4 startup_steps=1 min_stages=all total_forces=%lld\n",
+                split.name,opt.dt,2LL+2LL*steps);
         } else if (split.stages>1)
             std::printf("integrator=%s dt_fs=%.12g fresh_forces_per_step=%d initial_forces=1 min_stages=%s total_forces=%lld\n",
                 split.name,opt.dt,split.fresh(),split.fresh()==2?"midpoint+endpoint":"all",1LL+1LL*steps*split.fresh());

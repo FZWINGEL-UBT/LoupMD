@@ -26,6 +26,8 @@ energies with a second scalar, vector and quadrupole interaction
 (mode 7 or 8). Both use the same `--mode check` command. Neither permits
 deploying the other model's second-stage weights.
 LOUPFV21 rescales projected angular channels before contractions.
+LOUPFV23 adds independent ordered-pair coefficients to V19 at setup,
+before the sender and head gains. It uses the same directed MD kernels.
 LOUPFV22 compiles separate center and sender terms into the same
 directed layout as V19. Neither adds a neighbor pass.
 
@@ -115,6 +117,35 @@ checks include the displaced probe; PE, KE and saved trajectories use
 physical endpoints. At 1 fs this costs 30,001 forces over 10 ps including
 initialization. It is **not symplectic**: a passing `hfg4_peak10ps` is not
 a Verlet pass or evidence against long-time drift.
+
+## Experimental reflected midpoint at 1 fs
+
+`--mode nve --integrator hy4` uses one [HFG4](https://arxiv.org/abs/2403.10370)
+startup step. Keep its shifted midpoint `m−`. Instead of two midpoint
+evaluations at every subsequent step, use the following symmetric
+half-grid relation and evaluate the full force once there and once at
+the new endpoint, with a skin check at both positions. For acceleration
+`a = F/mass` and step `h`:
+
+```text
+m+ = 2 x − m− + h² a(x)/4
+x' = x + h v + h² [a(x)/6 + a(m+)/3]
+v' = v + h [a(x) + 4 a(m+) + a(x')]/6
+```
+
+The reflection matches the Taylor sum of positions at ±h/2 through
+third order; the initial HFG4 probe also matches the half-step through
+third order. The physical endpoint velocity drives the next step.
+For a harmonic mode `s=(hω)²`, eliminating probes gives the position
+recurrence `x[n+1]+x[n−1]=(2−s+s²/12)x[n]`. The probe also has a
+parasitic alternating mode. Oscillator accuracy alone cannot establish
+nonlinear stability. This is not a symplecticity claim or a restart
+from `(x,v)` alone: reverse the history side by reflection first.
+
+10,000 steps require 20,002 force evaluations including initialization.
+The same physical `PE+KE` peak gate includes startup and all endpoints.
+No subcycling, force reuse in place of a new evaluation, or energy
+correction. The result is `hy4_peak10ps`, never a Verlet pass.
 
 ## Experimental single-force NVE after startup
 

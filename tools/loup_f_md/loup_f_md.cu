@@ -117,8 +117,9 @@ int main(int argc,char** argv) try {
                       "  check: [--contact 0.8] perturb the nearest pair of the input cell (angstrom).\n"
                       "  nve/heat: [--steps N (default 10 ps)] [--dt-fs 1] [--temp 300] [--seed 42] [--every 250]\n"
                       "  nve/heat: [--trajectory NEW.xyz] write unwrapped ExtXYZ at reports; not with --compare-ckpt.\n"
-                      "  nve only: [--integrator verlet|2mn|4mn|ma4|vefrl|hfg4|sy4|sy6] default verlet; 2mn/4mn use 2/5 fresh forces per step.\n"
+                      "  nve only: [--integrator verlet|2mn|4mn|ma4|vefrl|hfg4|hy4|sy4|sy6] default verlet; 2mn/4mn use 2/5 fresh forces per step.\n"
                       "  Experimental hfg4: 3 fresh forces per step; reversible, non-symplectic.\n"
+                      "  Experimental hy4: 1 HFG4 startup step then 2 fresh forces per step; requires 1 fs.\n"
                       "  Experimental ma4 (asymmetric) and vefrl (symmetric): 4 fresh forces per step.\n"
                       "  Experimental sy4/sy6: 3/5 steps of 4mn then 1 new force per step. sy6 requires 1 fs.\n"
                       "  Only verlet runs the Verlet gate.\n"
@@ -145,12 +146,13 @@ int main(int argc,char** argv) try {
             if (v==verlet.name) o.integrator=&verlet;
             else if (v==two_mn.name) o.integrator=&two_mn;
             else if (v==hfg4.name) o.integrator=&hfg4;
+            else if (v==hy4.name) o.integrator=&hy4;
             else if (v==four_mn.name) o.integrator=&four_mn;
             else if (v==ma4.name) o.integrator=&ma4;
             else if (v==vefrl.name) o.integrator=&vefrl;
             else if (v==sy4.name) o.multistep=&sy4;
             else if (v==sy6.name) o.multistep=&sy6;
-            else throw std::runtime_error("--integrator must be verlet, 2mn, 4mn, ma4, vefrl, hfg4, sy4 or sy6");
+            else throw std::runtime_error("--integrator must be verlet, 2mn, 4mn, ma4, vefrl, hfg4, hy4, sy4 or sy6");
         }
         else if (flag=="--frame") o.frame=integer(0);
         else if (flag=="--steps") o.steps=integer(1);
@@ -182,6 +184,7 @@ int main(int argc,char** argv) try {
         require(o.steps>=2LL*o.every,"--compare-ckpt requires explicit --steps >= 2*--every");
     }
     require(o.multistep!=&sy6 || o.dt==1,"sy6 requires --dt-fs 1");
+    require(o.integrator!=&hy4 || o.dt==1,"hy4 requires --dt-fs 1");
     require(run || o.trajectory.empty(),"--trajectory requires nve or heat mode");
     require(o.mode=="heat" || (!seen.count("--end-temp") && !seen.count("--damp-fs") && !o.hold && !o.cool),
             "heating settings require heat mode");

@@ -298,6 +298,10 @@ struct Potential {
                     y+=c.radial_mix(P.data(),ids[a],ids[j],r*G1_N_BASIS1+u)*
                        P[c.off.G_pair1+pid*G1_N_BASIS1+u]*P[c.off.W_basis1+u*G1_NB+k];
                 if (asymmetric) {
+                    // V23 frees each active ordered filter in the physical
+                    // eight-coefficient basis. No extra per-neighbor reads.
+                    if (c.free_pairs())
+                        y+=c.pair_scale*P[c.pair_offset(ids[a],ids[j])+r*G1_NB+k];
                     y*=P[c.off.ez+ids[j]];
                     if (c.ordered) y*=c.order_gain(P.data(),ids[a],ids[j],r,fr.head_id);
                 }

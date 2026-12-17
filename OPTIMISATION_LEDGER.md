@@ -1033,6 +1033,14 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+**Reflected midpoint (17 Dec 2026)**. [Physical energy on matched
+starts](docs/loup_f/STABILITY_RESULTS.md#can-two-new-force-evaluations-replace-hfg4s-three):
+one HFG4 startup then two fresh forces per step, 1 fs throughout.
+STO passes all 36; Si₁₂O₄ fails 5/36. Fourth-order oscillator
+accuracy is insufficient. Neither the 45/48 matched HY4 nor 46/48
+HFG4 passes justify replacing the costlier MA4 and 4MN references.
+Do not report one-force clocks with their conservation results.
+
 **Directed S1, 17 Dec 2026** (`0b4e41d`, `700dd15`). [Matched
 chemical parity](docs/loup_f/PRETRAINING_LONG.md#directed-radial-shapes-a-gain-at-fixed-update-count):
 three 12-epoch 2.019M fits, 65,536 low replays, V17 → V19 general / rare /

@@ -167,6 +167,18 @@ sender factors and require C2 without invariant compression. Use a
 fresh fit for comparisons with the pair model. The two readouts are
 incompatible for `--init-trunk` if both models have a second stage.
 
+`--chemical-mix 6` (LOUPFV23) tests the opposite limit of chemical
+sharing. Add a free 20 × 8 Chebyshev matrix for each **ordered** pair
+to the V19 filters, before the optional ordered gain and sender scale.
+The increment is `D[center,sender]/8`. All D start at zero, including
+when lifting a V19 trunk. This retains a learned prior for unobserved
+pairs, but frequent pairs are no longer rank constrained. It costs
+160 S² extra trainable values; use the sparse pair-gate Adam update
+inside the blocked-SOAP trainer. The production neighbor loop still
+consumes one precompiled row. Same local or switched P14 shapes as V19;
+no tensor normalization or separate message-passing bank. Transferring
+V23 maps both axes by element identity. Do not load it as V19.
+
 `--chemical-mix 5` (LOUPFV22) replaces the second symmetric product
 in V19 with independent center and sender contributions `(A_i+B_j)/4`
 per S1 mixing coefficient. These start at zero. The other three terms,

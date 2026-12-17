@@ -47,7 +47,7 @@ Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method
         const int before=calls;
         if (method) history.step(*method,i+1,h,state,mass.p,kicks,refresh);
         else state.step(h,kicks,refresh);
-        const int expected=method && i>=warm ? 1 : fresh;
+        const int expected=method && i>=warm ? 1 : fresh+int(&split==&hy4 && i==0);
         require(calls-before==expected,"incorrect fresh force count at step "+std::to_string(i+1));
         sample<<<1,128>>>(1,mass.p,x.p,x0.p,v.p,r2.p,energy.p,stats.p,expected>1);
         Sample y;
@@ -56,7 +56,8 @@ Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method
         peak=std::max(peak,std::abs(y.ke+y.pe-0.5));
     }
     const int forward=calls;
-    require(forward==1+(method ? steps+4*std::min(warm,steps) : steps*fresh),"wrong total force count");
+    require(forward==1+(method ? steps+4*std::min(warm,steps) : steps*fresh+int(&split==&hy4)),
+            "wrong total force count");
     double q,u;
     x.get(&q,1); v.get(&u,1);
     double err=std::hypot(q-std::cos(omega*duration),u/omega+std::sin(omega*duration));
@@ -67,6 +68,12 @@ Errors trajectory(const Split& split,int steps,int fresh,const Multistep* method
         if (method==&sy6) std::printf(" h_omega=%.8g",h*omega);
         std::puts("");
         return {err,peak};
+    }
+    if (&split==&hy4) {
+        // Swap half-grid history sides before reversing the extended state.
+        double last;
+        kicks.previous_probe.get(&last,1);
+        kicks.previous_probe.upload({2*q-last-h*h*q/(4*m),0,0});
     }
     for (int i=0;i<steps;++i) {
         if (split.endpoint_kick) state.step(-h,kicks,refresh);
@@ -105,6 +112,30 @@ int main() try {
         require(state_ratio>15.5 && state_ratio<16.5,"expected fourth-order trajectory");
         require(peak_ratio>15.5 && peak_ratio<16.5 && coarse.peak<a.peak,"unexpected fourth-order physical energy error");
     }
+    const Errors h1=trajectory(hy4,48,2,nullptr,12), h2=trajectory(hy4,96,2,nullptr,12);
+    require(h1.state/h2.state>14 && h1.state/h2.state<18,"unexpected HY4 state order");
+    // Starting at rest the physical oscillator has sixth-order energy
+    // amplitude error, not fourth: v_max^2 / omega^2 = (1-s/12)^3 /
+    // (1-s/4+s*s/48) for unit position amplitude and s=(h*omega)^2.
+    // The HFG4 startup adds a probe mismatch s^2/288, hence a leading
+    // alternating velocity error of order h^5. Compare against the exact
+    // discrete modes as well as their combined peak order.
+    auto peak_at_rest=[](int steps) {
+        const double s=144./(steps*steps*m), c=1-s/2+s*s/24, t=1-s/8;
+        const double theta=std::acos(c), b=-s*s*s/(864*std::sin(theta));
+        const double noise=s*s/288-t*b*std::sin(theta)/(1+c);
+        double peak=0;
+        for (int i=1;i<=steps;++i) {
+            double co=std::cos(theta*i),si=std::sin(theta*i);
+            double q=co+b*si;
+            double hv=std::sin(theta)*(b*co-si)*(1+s*t/(3*(1+c)))+s/3*(i%2?-noise:noise);
+            peak=std::max(peak,0.5*std::abs(q*q+hv*hv/s-1));
+        }
+        return peak;
+    };
+    require(std::abs(h1.peak-peak_at_rest(48))<1e-13 && std::abs(h2.peak-peak_at_rest(96))<1e-13,
+            "HY4 disagrees with oscillator modes");
+    require(h1.peak/h2.peak>30 && h1.peak/h2.peak<34,"unexpected HY4 startup energy order");
     const Errors e=trajectory(four_mn,48,5,&sy4), f=trajectory(four_mn,96,5,&sy4);
     require(e.state/f.state>14 && e.state/f.state<18,"unexpected SY4 trajectory order");
     require(e.peak/f.peak>14 && e.peak/f.peak<18 && e.peak<b.peak,"unexpected SY4 physical energy error");

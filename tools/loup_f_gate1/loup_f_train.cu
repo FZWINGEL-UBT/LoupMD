@@ -478,6 +478,16 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     LoupFModel<float> fast;
     ref.init(cfg, vocab, 12469);
     fast.init(cfg, vocab, 12469);
+    if (cfg.free_pairs()) {
+        // Probe nonzero, distinct directed rows (a cold start hides a
+        // missing primal term and its contribution to the order gradient).
+        const int n=cfg.pair_weights(), offset=cfg.pair_offset(0,0);
+        std::vector<float> rows(n);
+        for (int i=0;i<n;++i) rows[i]=float(0.1*std::sin(double(i+1)));
+        std::vector<double> oracle(rows.begin(),rows.end());
+        LFG1_CUDA_CHECK(cudaMemcpy(ref.d_P+offset,oracle.data(),n*sizeof(double),cudaMemcpyHostToDevice));
+        LFG1_CUDA_CHECK(cudaMemcpy(fast.d_P+offset,rows.data(),n*sizeof(float),cudaMemcpyHostToDevice));
+    }
     if (site_loss) {
         fast.force_sites = ref.force_sites = 12;
         fast.force_huber = ref.force_huber = 0.5;
@@ -538,6 +548,12 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
                                   n*sizeof(float),cudaMemcpyDeviceToHost));
         for (int i=o.G_pair1;i<o.G_pair1+n;++i) g32[i]*=0.5f;
         compare("accumulated_pair",o.G_pair1,n);
+        if (c.free_pairs()) {
+            int offset=c.pair_offset(0,0), count=c.pair_weights();
+            LFG1_CUDA_CHECK(cudaMemcpy(g32.data()+offset,fast.d_gP+offset,count*sizeof(float),cudaMemcpyDeviceToHost));
+            for (int i=offset;i<offset+count;++i) g32[i]*=0.5f;
+            compare("accumulated_filters",offset,count);
+        }
         if (c.chemical_mix==2) {
             const int count=c.n_pairs*4;
             compare("second_shapes",c.second_offset(0),c.S*4*G1_NB);
@@ -921,6 +937,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     if (C.ordered) groups.push_back({"ordered", C.order_offset(0), C.order_size()});
     if (C.chemical_mix) for (int l=0;l<C.mix_terms();++l)
         groups.push_back({"chemical_mix",C.mix_offset(0,l),2*C.S*C.mix_size()});
+    if (C.free_pairs()) groups.push_back({"directed_filters",C.pair_offset(0,0),C.pair_weights()});
     if (C.chemical_mix==2) groups.push_back({"second_shapes",C.second_offset(0),C.S*4*G1_NB});
     groups.push_back({"Pv1", O.Pv1, C.S * (C.R1 * C.CG) * C.K1});
     groups.push_back({"Pq1", O.Pq1, C.S * (C.R2 * C.CG) * C.K2});
@@ -1052,6 +1069,8 @@ static int run_all_gradchecks() {
         {"S1-B asymmetric attention", 1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 8, 0, 2, false, false, 4},
         {"S1-B chemical roles local", 1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 5},
         {"S1-B chemical roles P14",   1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 5},
+        {"S1-B free filters local",   1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0, false, false, 6},
+        {"S1-B free filters P14",     1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 6},
         {"S1-B tensor norm local",    1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 16},
         {"S1-B tensor norm P14",      1, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 2, false, false, 4, 2, false, 0, 0, 1},
         {"S1-B compressed local",     1, 1,  0, SW_NONE,  0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 1, 4, false, 0, 1},
@@ -1180,7 +1199,7 @@ static void print_usage(FILE* out) {
         "  --overlap-bank 0|1               Learn eight paired W1 block routes (64/128; FP32 S1-B P14 warp).\n"
         "  --extra-gaunt 0|1                Add nine cross-radial invariants (S1-B, k2>=5, shared W1).\n"
         "  --refine 0|1                     Refine four local vector/tensor channels before scalar compression.\n"
-        "  --chemical-mix 0..5              1: rank-two S1. 2: also P14 element shapes. 3: rank-eight S1. 4: asymmetric. 5: directed main effects (2-5 require C2).\n"
+        "  --chemical-mix 0..6              1: rank-two S1. 2: also P14 element shapes. 3: rank-eight S1. 4: asymmetric. 5: directed main effects. 6: free directed filters (2-6 require C2).\n"
         "                                  Message passing requires 4, --ordered 1|2 and --message-pass 7|8 for nonzero chemical mixing.\n"
         "  --cutoff-order 2|4               Smoothness of learned radial envelopes (4 requires --chemical-mix 1).\n"
         "  --invariant-compression C        0 (off) to 1: smooth square-root tails after standardization (requires chemical mixing).\n"
@@ -1459,7 +1478,7 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (c.cutoff_order != 2 && !(c.cutoff_order == 4 && c.chemical_mix == 1))
         return fail("--cutoff-order must be 2, or 4 with --chemical-mix 1");
     if (c.chemical_mix && !c.valid_mix())
-        return fail("--chemical-mix must be 0..5 (shared S1-B Reg1 k2>=4, local or switched P14; 2 requires C2 switched P14; 3-5 require C2; 4-5 exclude invariant compression; only 4 with --ordered 1|2 supports --message-pass 7|8)");
+        return fail("--chemical-mix must be 0..6 (shared S1-B Reg1 k2>=4, local or switched P14; 2 requires C2 switched P14; 3-6 require C2; 4-6 exclude invariant compression; only 4 with --ordered 1|2 supports --message-pass 7|8)");
     if (c.invariant_compression && !c.valid_compression())
         return fail("--invariant-compression must be in [0,1] and requires --chemical-mix for nonzero values");
     if (c.tensor_norm && !c.valid_tensor_norm())
@@ -2842,6 +2861,9 @@ int main(int argc, char** argv) {
     if (model.cfg.asymmetric_mix())
         std::printf("[S1] asymmetric mixing: %s + 2 skew terms, %d ordered rows\n",
                     model.cfg.chemical_mix==5 ? "1 symmetric + directed main effects" : "2 symmetric",model.cfg.mix_rows());
+    if (model.cfg.free_pairs())
+        std::printf("[S1] directed filters: %d independent coefficients, scale=%.6g\n",
+                    model.cfg.pair_weights(),model.cfg.pair_scale);
     if (model.cfg.chemical_mix==2)
         std::printf("[S2] chemical shapes: %d weights, compiled=%d\n",model.cfg.S*4*G1_NB,int(std::is_same_v<TrainReal,float>));
     if (model.cfg.ordered)
@@ -3111,6 +3133,8 @@ int main(int argc, char** argv) {
             if (model.cfg.chemical_mix)
                 for (int l=0;l<model.cfg.mix_terms();++l)
                     upd_ok &= blk_diff(model.cfg.mix_offset(0,l),2*model.cfg.S*model.cfg.mix_size())>0;
+            if (model.cfg.free_pairs())
+                upd_ok &= blk_diff(model.cfg.pair_offset(0,0),model.cfg.pair_weights())>0;
             if (model.cfg.chemical_mix==2)
                 upd_ok &= blk_diff(model.cfg.second_offset(0),model.cfg.S*4*G1_NB)>0;
             if (model.cfg.message_pass==8) upd_ok &= blk_diff(model.cfg.off.theta_tm+64,32)>0;
@@ -3243,6 +3267,9 @@ int main(int argc, char** argv) {
             if (m3.cfg.chemical_mix)
                 for (int i=0;i<m3.cfg.mix_weights();++i)
                     exact_ok &= hE3[m3.cfg.mix_offset(0)+i] == TrainReal(ck.dE[ck.cfg.mix_offset(0)+i]);
+            if (m3.cfg.free_pairs())
+                for (int i=0;i<m3.cfg.pair_weights();++i)
+                    exact_ok &= hE3[m3.cfg.pair_offset(0,0)+i]==TrainReal(ck.dE[ck.cfg.pair_offset(0,0)+i]);
             if (m3.cfg.chemical_mix==2)
                 for (int i=0;i<m3.cfg.S*4*G1_NB;++i)
                     exact_ok &= hE3[m3.cfg.second_offset(0)+i] == TrainReal(ck.dE[ck.cfg.second_offset(0)+i]);
@@ -3274,6 +3301,7 @@ int main(int argc, char** argv) {
             blks.emplace_back(C.off.ez, C.S * C.CG);
             if (C.refine) blks.emplace_back(C.refine_offset(0),8*C.S);
             if (C.ordered) blks.emplace_back(C.order_offset(0),C.order_size());
+            if (C.free_pairs()) blks.emplace_back(C.pair_offset(0,0),C.pair_weights());
             if (C.chemical_mix) blks.emplace_back(C.mix_offset(0),C.mix_weights());
             blks.emplace_back(C.off.Pv1, C.S * (C.R1 * C.CG) * C.K1);
             blks.emplace_back(C.off.Pq1, C.S * (C.R2 * C.CG) * C.K2);

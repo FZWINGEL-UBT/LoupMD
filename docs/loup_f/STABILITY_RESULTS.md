@@ -85,6 +85,39 @@ one. MA4 and 4MN still need four and five respectively. Do not combine
 these pass counts with the single-force speed measurement or use
 checkpoint selection to declare the integration problem solved.
 
+### Can two new force evaluations replace HFG4's three?
+
+[Reflected midpoint (HY4)](../../tools/loup_f_md/README.md#experimental-reflected-midpoint-at-1-fs)
+uses HFG4 for the first 1 fs step, then reflects the previous off-grid
+probe through the current endpoint with an acceleration correction.
+Hypothesis: retain fourth-order accuracy with one less full force
+evaluation per subsequent step. Reject as a substitute if **any**
+10 ps peak exceeds 0.02 meV/atom. Measure actual physical PE + KE at
+every endpoint, not shadow energy.
+
+[72 trajectories](hy4_dynamics.csv). First 48: same checkpoint hashes,
+input hashes, temperatures and seeds as the preceding two cohorts,
+including both final and validation-selected weights. Use the same
+`--mode nve --head matpes --dt-fs 1 --temp 300 --skin 0.5 --steps 10000
+--every 250` and `--integrator hy4`. Counts include initialization.
+
+| Method | Force evaluations | Passes / 48 | Worst peak, meV/atom |
+|---|---:|---:|---:|
+| Verlet | 10,001 | 5 | 0.72130 |
+| SY4 | 10,013 | 24 | 0.14688 |
+| HY4 | 20,002 | 45 | 0.02636 |
+| HFG4 | 30,001 | 46 | 0.02404 |
+| MA4 | 40,001 | 48 | 0.01121 |
+| 4MN | 50,001 | 48 | 0.00713 |
+
+Replication: final weights of the two seed-43 fits, velocity seeds
+63–68, both cells. Another 2/12 misses on Si₁₂O₄, 12/12 passes on
+STO. Across all 72 HY4 starts, worst absolute fitted slope
+0.00248 meV/atom/ps. **Do not promote.** The harmonic trajectory is
+fourth order, matches the discrete-mode solution and reverses to
+within 3 × 10⁻¹⁶ in the oscillator check. That does not bound the
+nonlinear drift or eliminate the alternating mode. Counts are not timings.
+
 ### Packed-force precision at fixed weights
 
 Fifteen trained checkpoints, eight tests per checkpoint: STO-40 graph

@@ -189,7 +189,15 @@ struct LoupFConfig {
     __host__ __device__ int mix_size() const { return RTOT*G1_N_BASIS1; }
     // At the V17 parameter budget, V19 uses two even and two odd terms
     // under endpoint exchange. Term-major packing preserves the V14 block.
-    __host__ __device__ bool asymmetric_mix() const { return chemical_mix==4 || chemical_mix==5; }
+    __host__ __device__ bool asymmetric_mix() const { return chemical_mix>=4 && chemical_mix<=6; }
+    // V23 spans the entire directed filter space in the physical basis.
+    // The rank-eight component remains the prior for unobserved pairs.
+    __host__ __device__ bool free_pairs() const { return chemical_mix==6; }
+    static constexpr double pair_scale=0.125;
+    __host__ __device__ int pair_weights() const { return S*S*RTOT*G1_NB; }
+    __host__ __device__ int pair_offset(int i,int j) const {
+        return mix_offset(0)-pair_weights()+(i*S+j)*RTOT*G1_NB;
+    }
     // V22: spend one exchange-even term on independent center and sender
     // main effects. Unlike a product, each learns even when the other role
     // has never been observed. The two skew terms are still independent.
@@ -285,6 +293,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (free_pairs()) return "LOUPFV23";
         if (chemical_mix==5) return "LOUPFV22";
         if (tensor_norm) return "LOUPFV21";
         if (asymmetric_mix()) return message_pass ? "LOUPFV20" : "LOUPFV19";
@@ -403,6 +412,7 @@ struct LoupFConfig {
         if (tail_k > 0) off.W_tail = alloc(n_pairs * tail_k);
         if (message_size()) alloc(message_size());
         if (refine) alloc(8*S);
+        if (free_pairs()) alloc(pair_weights());
         if (chemical_mix) alloc(mix_weights());
         if (ordered) alloc(order_size());
         off.total = cur;
@@ -1043,6 +1053,7 @@ __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
         #pragma unroll
         for (int b=0;b<B;++b)
             y+=coeff[r][b]*p[c.off.W_basis1+b*G1_NB+k];
+        if (c.free_pairs()) y+=float(c.pair_scale)*p[c.pair_offset(i,j)+t];
         row[t]=y;
     } else {
         // One CTA owns the pair. Contract its 20 channels before touching
@@ -1053,6 +1064,8 @@ __global__ void k_g1_chemical_table(LoupFConfig c,const float* __restrict__ p,
         float dy=t<G1_PAIR_ROW ? row[t] : 0;
         if(t<G1_PAIR_ROW) h[t/G1_NB][t%G1_NB]=dy;
         if (!__syncthreads_or(dy!=0)) return;
+        if (c.free_pairs() && t<G1_PAIR_ROW)
+            grad[c.pair_offset(i,j)+t]+=float(c.pair_scale)*dy;
         int r=t/B,b=t%B;
         float dm=0;
         #pragma unroll
@@ -1143,6 +1156,14 @@ __device__ __forceinline__ void eval_s1_rad_edge(
                 sv  += m * bv[b];
                 if constexpr (NeedDr2) sdv += m * dbv[b];
             }
+            if (!Fast && cfg.free_pairs()) {
+                const Real* dw=P+cfg.pair_offset(spi,spj)+r*G1_NB;
+                for (int k=0;k<G1_NB;++k) {
+                    Real w=Real(cfg.pair_scale)*dw[k];
+                    sv+=w*phi[k];
+                    if constexpr (NeedDr2) sdv+=w*dphi[k];
+                }
+            }
             Real gain=cfg.ordered ? cfg.order_gain(P,spi,spj,r,head) : Real(1);
             p_out[r] = sv*gain;
             if constexpr (NeedDr2) dp_out[r] = sdv*gain;
@@ -1227,6 +1248,14 @@ __device__ __forceinline__ void bwd_s1_rad_params(
                 if (cfg.ordered) h_gain+=partial*mix;
                 row[b]=partial*gain;
                 hat_bv[b] += adj*mix;
+            }
+            if (!Fast && cfg.free_pairs()) {
+                int off=cfg.pair_offset(spi,spj)+r*G1_NB;
+                for (int k=0;k<G1_NB;++k) {
+                    Real t=Real(cfg.pair_scale)*(hat_p[r]*phi[k]).d;
+                    atomic_add_real(gP+off+k,t*gain);
+                    if (cfg.ordered) h_gain+=t*P[off+k];
+                }
             }
             if (cfg.ordered) {
                 int a=cfg.order_offset(spi)+r, b=cfg.sender_offset(spj,head)+r;
@@ -3550,6 +3579,7 @@ public:
             }
             reg_adam(cfg.off.ez, cfg.S * cfg.CG);
             if (cfg.refine) reg_adam(cfg.refine_offset(0),8*cfg.S);
+            if (cfg.free_pairs()) reg_adam(cfg.pair_offset(0,0),cfg.pair_weights());
             if (cfg.chemical_mix) reg_soap(cfg.mix_offset(0),2*cfg.S*cfg.mix_terms(),cfg.RTOT,G1_N_BASIS1);
             if (cfg.ordered) reg_adam(cfg.order_offset(0),cfg.order_size());
             reg_soap(cfg.off.Pv1, cfg.S, cfg.R1 * cfg.CG, cfg.K1);
@@ -4004,7 +4034,8 @@ public:
               (ver == 19 && std::memcmp(magic, "LOUPFV19", 8) == 0) ||
               (ver == 20 && std::memcmp(magic, "LOUPFV20", 8) == 0) ||
               (ver == 21 && std::memcmp(magic, "LOUPFV21", 8) == 0) ||
-              (ver == 22 && std::memcmp(magic, "LOUPFV22", 8) == 0)))
+              (ver == 22 && std::memcmp(magic, "LOUPFV22", 8) == 0) ||
+              (ver == 23 && std::memcmp(magic, "LOUPFV23", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4015,6 +4046,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 23 && (!lc.free_pairs() || lc.tensor_norm || !lc.valid_mix()))
+            return close_fail("ckpt: invalid directed filters in " + path);
         if (ver == 22 && (lc.chemical_mix!=5 || lc.tensor_norm || !lc.valid_mix()))
             return close_fail("ckpt: invalid chemical roles in " + path);
         if (ver == 21 && !lc.valid_tensor_norm())
@@ -4108,7 +4141,8 @@ public:
             return std::fwrite(ptr, sz, cnt, fp) == cnt;
         };
         const char* magic = cfg.checkpoint_magic();
-        uint32_t ver = cfg.chemical_mix==5 ? 22u : cfg.tensor_norm ? 21u : cfg.asymmetric_mix() ? (cfg.message_pass ? 20u : 19u) :
+        uint32_t ver = cfg.free_pairs() ? 23u : cfg.chemical_mix==5 ? 22u : cfg.tensor_norm ? 21u :
+                       cfg.asymmetric_mix() ? (cfg.message_pass ? 20u : 19u) :
                        cfg.invariant_compression ? 18u : cfg.chemical_mix==3 ? 17u : cfg.chemical_mix==2 ? 16u : cfg.cutoff_order==4 ? 15u : cfg.chemical_mix ? 14u : cfg.joint_bank() ? 13u : cfg.ordered==2 ? 12u : cfg.ordered ? 11u : cfg.refine ? 10u : cfg.message_pass ? 9u : cfg.pair_context ? 8u : cfg.extra_gaunt ? 7u : cfg.overlap_bank ? 6u :
                        cfg.private_width ? 5u : cfg.zbl_on == 2 ? 4u : 3u;
         uint32_t csz = LoupFConfig::checkpoint_size(ver);
@@ -4177,7 +4211,8 @@ public:
             return fail("init_trunk: cannot change tensor normalization");
         if (sc.invariant_compression != cfg.invariant_compression)
             return fail("init_trunk: cannot change invariant compression");
-        if (sc.chemical_mix>=3 && cfg.chemical_mix>=3 && sc.chemical_mix!=cfg.chemical_mix)
+        if (sc.chemical_mix>=3 && cfg.chemical_mix>=3 && sc.chemical_mix!=cfg.chemical_mix &&
+            !(sc.chemical_mix==4 && cfg.free_pairs()))
             return fail("init_trunk: cannot change chemical exchange parity");
         if (sc.chemical_mix > cfg.chemical_mix || (sc.chemical_mix==2 && cfg.chemical_mix!=2))
             return fail("init_trunk: cannot drop chemical radial matrices");
@@ -4353,8 +4388,11 @@ public:
         // Per-pair Stage-1 weights
         for (int a = 0; a < cfg.S; ++a) {
             int sa = z2s[cfg.sp_z[a]]; if (sa < 0) continue;
-            for (int b = a; b < cfg.S; ++b) {
+            for (int b = sc.free_pairs() ? 0 : a; b < cfg.S; ++b) {
                 int sb = z2s[cfg.sp_z[b]]; if (sb < 0) continue;
+                if (sc.free_pairs())
+                    cpy_blk(cfg.pair_offset(a,b),sc.pair_offset(sa,sb),cfg.RTOT*G1_NB);
+                if (b<a) continue;
                 int pd = g1_sym_pair(a, b, cfg.S), ps = g1_sym_pair(sa, sb, sc.S);
                 if (cfg.s1_regime == 0) cpy_blk(cfg.off.W_rad1 + pd*cfg.RTOT*G1_NB, sc.off.W_rad1 + ps*sc.RTOT*G1_NB, cfg.RTOT*G1_NB);
                 else if (cfg.s1_regime == 1) cpy_blk(cfg.off.G_pair1 + pd*G1_N_BASIS1, sc.off.G_pair1 + ps*G1_N_BASIS1, G1_N_BASIS1);
