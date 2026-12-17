@@ -1033,6 +1033,10 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
 
 ### Loup-F 2, native development screens
 
+- **V19 100-epoch recipe, three paired A4000 seeds.** Expanded 2.019M / 64k quiet replay vs 1.266M / 32k: 1,267 vs 1,248 s train only, 222.77/370.34/163.16 vs 224.70/376.39/168.22 meV/Å. General and low intervals exclude zero at epoch 100, none at validation selection. MatPES >500 in 113/300 vs 10/300 evaluations. Both 1/9 small STO Verlet, no promotion. [Evidence](docs/loup_f/growth3_paired.csv).
+- **V23 independent directed residuals:** 1,102,240 more parameters folded before MD. General +1.67 [0.17, 3.43] over V19, train +10%, KrF₂ 134.45 eV/Å in seed 42. Stop. [Evidence](docs/loup_f/free2_paired.csv). Periodic pair basis vs matched shuffled assignment unresolved on general/rare and periodic hurts low +3.31 [0.30, 6.10]. [Evidence](docs/loup_f/basis3_paired.csv).
+- **DPA4C canonical export**, official Mini/Air/Plus, released CUDA ops, same host-stress 10 ps, same 5k STO starts: 423.17/569.06/881.70 ns/atom-step, RTX 4000 Ada. No native Loup/A100 inference ratio. [Evidence](docs/loup_f/dpa4c_ada_sto.json).
+
 **Reflected midpoint (17 Dec 2026)**. [Physical energy on matched
 starts](docs/loup_f/STABILITY_RESULTS.md#can-two-new-force-evaluations-replace-hfg4s-three):
 one HFG4 startup then two fresh forces per step, 1 fs throughout.

@@ -7,6 +7,103 @@ general OMat24, rare compressed non-H endpoints with reference norm ≥5 eV/Å,
 and MatPES sites below 0.5 eV/Å. **Development, not final test.**
 Do not join different panels or timings by architecture name.
 
+### Replication of the 100-epoch recipe comparison
+
+Three paired seeds, same [diagonal comparison](#larger-v19-pool-at-fixed-100-epoch-budget)
+on RTX A4000. The independent variables are **both** pool size and replay.
+Hold V19, 409,600 updates, 104,857,600 presentations, optimizer, split and
+evaluation definitions fixed. Reverse execution order at seed 43.
+[Mean train-only time](growth3_curves.csv) 1,248.28 → 1,267.36 s.
+Scores pool squared component errors; no inference ensemble. Intervals
+resample matched formula groups, not independent draws of training seeds.
+
+| Mask | Original 32k | Expanded 64k | 95% Δ | Original selected | Expanded selected |
+|---|---:|---:|---:|---:|---:|
+| General OMat24 | 224.70 | 222.77 | −2.92 to −0.92 | 224.81 | 224.92 |
+| Rare high-force contacts | 376.39 | 370.34 | −14.09 to +2.15 | 377.07 | 373.79 |
+| Low MatPES | 168.22 | 163.16 | −10.79 to −0.26 | 167.16 | 163.16 |
+| Low, upstream validation only | 127.69 | 125.91 | −4.86 to +1.39 | 126.85 | 125.42 |
+
+[Epoch 100](growth3_force.csv), [paired](growth3_paired.csv) versus
+[best validation](growth3_best_force.csv) (epochs 93/98/96 → 55/100/80).
+All [selected intervals](growth3_best_paired.csv) include zero. In
+[final numerical checks](growth3_selection.csv) the original seed 43
+misses synthetic 0.8 Å stress (1.7032e−7 vs limit 1.3031e−7 eV/Å³);
+other 29 checks pass. Both recipes pass just 1/9 small and 3/3 large
+STO Verlet starts. No promotion or larger campaign.
+
+**Outlier cost.** On the separate 512-frame MatPES validation split,
+[per-head logs](growth3_heads.csv) show 10 → 113 of 300 post-training
+epoch evaluations above 500 meV/Å, and 2 → 56 above 1,000. Neither
+OMat24 validation series exceeds 500. The expanded seed 44 at epoch 28
+scores 7,461.63 on MatPES but 239.02 on OMat24. This is not a saved
+checkpoint; assigning a specific parent to that spike is not possible.
+
+[Replay](growth3_replay.csv) of 109 successive validation minima plus
+six finals reproduces logged MatPES RMSE within 0.005 meV/Å. The
+expanded seed 43 selected and final rows are separate evaluations of the
+same checkpoint. At epoch 100 the pooled MatPES validation error rises
+286.66 → 339.62. [KrF₂](growth3_kr.csv) per seed: 1.59/1.92/1.77 →
+9.94/1.86/4.69 **eV/Å**; the remaining 511 frames: 282.12 → 283.03
+meV/Å. [Elemental sites](growth3_influence.csv) worsen 431.53 → 469.77.
+No outlier is removed for model selection.
+
+The 1,408 retained OMat24 static TRAIN shard censuses contain only two
+joint Kr+F parents: five siblings of `agm005290458` (Sb₂Kr₆F₂₂),
+already trained, and five of `agm005231779` (Kr₄F₈), vetoed by the
+held-out reduced formula. **No new admissible joint parent here.**
+The expansion adds one Kr–Si frame. This is not a survey of all
+available DFT archives.
+
+### Free directed filters versus chemical factorization
+
+Can a separate 20 × 8 radial correction per ordered pair improve the
+accuracy of the **same compiled inference path**? V19 → V23 (437,877 →
+1,540,117 trainable coefficients, zero-initialized corrections). Same
+expanded 64k-replay sample streams, 49,152 updates, reverse run order
+for the second seed. Stop early on a resolved general regression or a
+major extrapolation failure. Both occur.
+
+[Final scores](free2_force.csv) and [paired intervals](free2_paired.csv),
+seeds 42/43: general 232.14 → 233.82 (+0.17 to +3.43), rare
+386.45 → 386.61 and low 171.11 → 170.59 (both unresolved). On
+[KrF₂](free2_impact.csv), 2.53 → **134.45 eV/Å** in seed 42;
+2.55 → 4.42 in seed 43. The 511 other frames change 296.0 → 297.9
+and 292.7 → 290.3 meV/Å respectively. [Train-only](free2_curves.csv)
+126.45 → 139.70 s on Ada, 150.22 → 165.78 s on A4000.
+[Checks](free2_selection.csv): 20/20 numerical, large STO 2/2 each,
+small STO 1/6 → 3/6. Do not trade extrapolation for two extra passes.
+
+### Periodic chemistry versus a shuffled grouping
+
+Can periodic neighbors provide a useful prior for the pair gates?
+Keep the V19 potential and its initial function fixed. Use
+`--pair-basis 0`, `1` (periodic columns), `2` (shuffled membership with
+the same group sizes). Change trainable coordinates only. The control
+for an apparent gain from periodicity is **both** the original model and
+the shuffled basis. Same expanded random pool, replay 65,536, 12 epochs,
+49,152 updates per fit, three paired seeds 42–44. Rotate order; seeds
+42 and 44 on RTX 4000 Ada, 43 on RTX A4000. Final EMA, no seed selection.
+
+| Frame/atom mask | Unshared | Periodic | Shuffled |
+|---|---:|---:|---:|
+| General OMat24 | 232.89 | 232.71 | 232.54 |
+| Rare high-force contacts | 387.45 | 385.96 | 385.48 |
+| Low MatPES | 169.32 | 172.64 | 171.83 |
+| Low, upstream validation only | 130.85 | 133.29 | 134.27 |
+| STO-40 Verlet passes | 2/9 | 5/9 | 4/9 |
+
+[Pooled component RMSE](basis3_paired.csv) in meV/Å. Neither alternative
+resolves general or rare errors against unshared at 95% by formula.
+Periodic sharing worsens the low mask (+0.30 to +6.10); shuffled worsens
+validation-only low (+1.14 to +6.06). All nine large runs pass.
+Stress parity misses: unshared seed 44 nominal, shuffled seed 42
+nominal and eager. No adjustments to tolerances.
+[KrF₂](basis3_impact.csv) improves in all three periodic comparisons,
+but the 511 other frames get worse for two seeds. Do not scale this
+grouping. [Per-fit scores](basis3_force.csv), [work](basis3_curves.csv),
+[checks and checkpoint hashes](basis3_selection.csv).
+
 ### Elemental phases: missing data and missing wells
 
 [TRAIN census](unary_census.csv) over the six source files in the
