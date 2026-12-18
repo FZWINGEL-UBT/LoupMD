@@ -1,0 +1,73 @@
+{
+  "primary": "161426b2af3afeef79daa7125f70ee8d2dbf9ed05a177f413dcf428d8349807b",
+  "release": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+  "boundary": "e776976469976af3a42fbfeae012f2a54732255ec933a6aa4f91871747c2582a",
+  "curation": "f2cf0d1194cf9d3374ade023fe4165eacf3827223748984fc6191577c7490bf6",
+  "control": "235bcb6cf0127cc0e4f3f750b64352564b11fdae7517a49570d71d0ab444e199",
+  "epochs": 72,
+  "period": 24,
+  "parents": 1474556,
+  "triplets": 1073202,
+  "eligible": {
+    "F": 1474560,
+    "T": 4137311
+  },
+  "headers": {
+    "common/extxyz_dataset.hpp": "26d06bc9973746844db5d4a4867e3040925c1998d2b072f5fa9daafc8bcf4698",
+    "common/parent_draw.hpp": "48e5739170280ed740188f9b3e8c2daa6827428321feb0a200445cdba74c97aa"
+  },
+  "corpus": "9957a66ed41fd342f343926f915004f1bba2499a05a26ce9f517d772a985135a",
+  "corpus_declarations": "79e9327211a7ed7c520437f396dfd808de59eea28df7d5d953489b4bd9397a6d",
+  "source": "cd5d0579f8f00b8b87c70d694a3bc271a26602af3d307d08045e107140aca8a6",
+  "script": "05e464983916a4ce35c4ea5fb8326aff08da96618f66f2cdb0af842a02e13151",
+  "binary": "fcf8c46b6e8328f9c5ff5dacaa6075e9472c1b5d9df4be6b90e737209afc0473",
+  "compile": [
+    "g++",
+    "-std=c++17",
+    "-O3",
+    "-pthread",
+    "-fopenmp",
+    "-D__host__=",
+    "-D__device__=",
+    "-D__forceinline__=inline",
+    "-I/mnt/homes/zwingel/loup-f3r-rotate-proof/tools/loup_f_gate1",
+    "-I/mnt/homes/zwingel/loup-f3r-rotate-proof",
+    "/mnt/homes/zwingel/loup-f3r-rotate-proof/tools/loup_f3r_screen/rotate_draw.cpp",
+    "-o",
+    "/mnt/homes/zwingel/loup-f3r-rotate-proof/rotate_draw"
+  ],
+  "args": [
+    "/mnt/homes/zwingel/loup-f3r-rotate-proof/rotate_draw",
+    "/mnt/homes/zwingel/loup-f3r-curated-v1",
+    "/mnt/homes/zwingel/loup-f3r-scale-v1",
+    "/mnt/homes/zwingel/loup-f3r-rotate-proof",
+    "0.2 0.31 0.28 1.28 0.96 0.84 0.76 0.71 0.66 0.57 0.58 1.66 1.41 1.21 1.11 1.07 1.05 1.02 1.06 2.03 1.76 1.7 1.6 1.53 1.39 1.39 1.32 1.26 1.24 1.32 1.22 1.22 1.2 1.19 1.2 1.2 1.16 2.2 1.95 1.9 1.75 1.64 1.54 1.47 1.46 1.42 1.39 1.45 1.44 1.42 1.39 1.39 1.38 1.39 1.4 2.44 2.15 2.07 2.04 2.03 2.01 1.99 1.98 1.98 1.96 1.94 1.92 1.92 1.89 1.9 1.87 1.87 1.75 1.7 1.62 1.51 1.44 1.41 1.36 1.36 1.32 1.45 1.46 1.48 1.4 1.5 1.5 2.6 2.21 2.15",
+    "72"
+  ],
+  "compiler": "g++ (Ubuntu 11.4.0-1ubuntu1~22.04.5) 11.4.0",
+  "orders": {
+    "F-42.bin": "c1e3736d2fff7f4b9aeac3a699993a99ca514c9a6e44c70f85c405bf8d41aa13",
+    "T-42.bin": "385cb21e9276dc809327fb66a02f77913303aebd138ec1dd77d73e3aa45e2e28",
+    "F-43.bin": "f61e3f1d81b5a4ebb08eda769ac410deb714ea8c818683732e21625309bce797",
+    "T-43.bin": "a2e967676075d2033013fac16f1879206bdb20c92da7c693ffa44eeb480e8f11",
+    "F-44.bin": "9c75786b1b60b3647954f9160594ea424449dcd894ed004a76f6023bdc7cd7b1",
+    "T-44.bin": "5c1e35718747c0d815ac6efc19eb147b80570277d9af8c16ee0bc1358d8b6624"
+  },
+  "capacity": {
+    "frame_capacity": 5541350,
+    "frame_bytes": 824,
+    "heap_bytes": 6213861648,
+    "csr_bytes": 125829607360,
+    "resident_bytes": 136609541408,
+    "min_available_gib": 176,
+    "max_batch_atoms": 3750,
+    "max_batch_edges_per_list": 116628,
+    "variable_device_bound_bytes": 194462768,
+    "parent_allowance_bytes": 4294967296
+  },
+  "input": "62ca7611ddc9c55a87355ecd5693c3c7cb5b6395f8143ea0a47c828a4368c976",
+  "draw": "20e56b4ae2c54f064585b53c5ca3565934fc2f81f51826193a34331c0ab04425",
+  "uptake": "71d48f6ea76f18811e5386ef8e8f8dbdd932ea8e89c751911fada337de6dab61",
+  "hist": "95068e2104efd0a775124ce0b144d28c333ab4dfc97889eea295a022f85965df",
+  "census": "3771a3e03affcf679568a849e74f21e50d5d7c70cea5aac8588bc72410a268b6"
+}

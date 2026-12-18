@@ -1,0 +1,6 @@
+path,frames,atoms,edges,max_sites,frame_bytes,heap_bytes,csr_bytes
+/mnt/homes/zwingel/loup-f3r-scale-v1/matpes.xyz,315276,2598559,93548354,120,824,272046948,7577315616
+/mnt/homes/zwingel/loup-f3r-scale-v1/ordinary.xyz,1474560,20674236,466454090,64,824,1890125936,38203493824
+/mnt/homes/zwingel/loup-f3r-scale-v1/protected.xyz,229325,3250133,70687814,64,824,296044587,5789027888
+/mnt/homes/zwingel/loup-f3r-scale-v1/add3.xyz,980839,13508115,298550036,64,824,1236793393,24481169584
+/mnt/homes/zwingel/loup-f3r-scale-v1/add5.xyz,2000000,27505018,607098992,64,824,2518850784,49778600448
