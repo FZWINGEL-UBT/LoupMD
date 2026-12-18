@@ -406,24 +406,24 @@ def build_fig1(out_path: Path | None = None) -> None:
         x_letter_pt=0.0, x_title_pt=12.5, y_pt=3.5, title_fs=8.5,
     )
 
-    # Flush-aligned tier cards with clean rounded T0..T4 pills + right-aligned ceiling badges
-    # Explicit 3-level hierarchy on left: GPU VRAM (T0-T2) -> + Host RAM (T3-T4) -> + NVMe SSD (T4 spill)
+    # Flush-aligned tier cards with clean rounded T0..T4 pills (pure architectural diagram; no benchmark numbers)
+    # Explicit 3-level hierarchy on left: GPU VRAM (T0-T2) -> + Host RAM (T3-T4) -> SSD (opt-in NVMe mmap spill)
     tiers = [
         ("T0", "Whole-Cell GPU",
          "CUDA-graph MD; peak speed; all state in VRAM",
-         "98k", PALETTE["loup"], "#EDF4FB", PALETTE["loup"], PALETTE["loup"], "#DCE9F6", PALETTE["loup"]),
+         PALETTE["loup"], "#EDF4FB", PALETTE["loup"], PALETTE["loup"]),
         ("T1", "Folded Device Tiling",
          "Tried first when folded; device → host lists",
-         "992k*", "#3676B2", "#F5F9FD", "#6B9FD0", PALETTE["navy"], "#E8F1FA", "#2B6296"),
+         "#3676B2", "#F5F9FD", "#6B9FD0", PALETTE["navy"]),
         ("T2", "Device Wavefront Pool",
          "$L = 2$ SR, $N \\geq 2^{20}$; $O(N^{2/3})$ pool in VRAM",
-         "9.84M", "#5E96C9", "#FAFCFE", "#9BBEE0", PALETTE["navy"], "#EDF4FB", "#3676B2"),
+         "#5E96C9", "#FAFCFE", "#9BBEE0", PALETTE["navy"]),
         ("T3", "Plain Aliased Host-State",
          "4-slot pinned-RAM ring; $O(N)$ host layer state",
-         "9.84M*", "#7A8087", "#F6F7F9", "#B8BEC6", PALETTE["navy"], "#EAEDF0", "#4A5058"),
+         "#7A8087", "#F6F7F9", "#B8BEC6", PALETTE["navy"]),
         ("T4", "Host Wavefront Pool",
-         "Hugepage RAM; 2.76 $\\mu$s/at (242 GiB RSS)",
-         "1.00B", "#343A40", "#FFFFFF", "#5A6068", PALETTE["navy"], "#343A40", "#FFFFFF"),
+         "Best-fit blocks; hugepage host-RAM pool",
+         "#343A40", "#FFFFFF", "#5A6068", PALETTE["navy"]),
     ]
 
     x_card = 0.118
@@ -432,7 +432,7 @@ def build_fig1(out_path: Path | None = None) -> None:
     dy = 0.171
     y_top = 0.820  # top = 0.964; T4 bottom = 0.820 - 4*0.171 = 0.136
 
-    for idx, (badge, t_name, t_desc, cap_lbl, badge_fc, card_fc, ec, tc, cap_fc, cap_tc) in enumerate(tiers):
+    for idx, (badge, t_name, t_desc, badge_fc, card_fc, ec, tc) in enumerate(tiers):
         y0 = y_top - idx * dy
         ax_b.add_patch(FancyBboxPatch(
             (x_card, y0), w_card, h_box,
@@ -452,31 +452,18 @@ def build_fig1(out_path: Path | None = None) -> None:
             bx_p + bw_p * 0.5, y0 + h_box * 0.5, badge,
             ha="center", va="center", fontsize=6.5, fontweight="bold", color="#FFFFFF", zorder=4,
         )
-        # Right-aligned ceiling badge (20 GB Ada, * = 16 GB A4000)
-        cw_p, ch_p = 0.152, 0.084
-        cx_p = x_card + w_card - cw_p - 0.020
-        cy_p = y0 + (h_box - ch_p) * 0.5
-        ax_b.add_patch(FancyBboxPatch(
-            (cx_p, cy_p), cw_p, ch_p,
-            boxstyle="round,pad=0.0,rounding_size=0.013",
-            facecolor=cap_fc, edgecolor="none", zorder=3,
-        ))
-        ax_b.text(
-            cx_p + cw_p * 0.5, y0 + h_box * 0.5, cap_lbl,
-            ha="center", va="center", fontsize=6.2, fontweight="bold", color=cap_tc, zorder=4,
-        )
-        # Flush-left title + single-line description
-        tx = bx_p + bw_p + 0.026
+        # Flush-left title + single-line description (full card width)
+        tx = bx_p + bw_p + 0.028
         ax_b.text(
             tx, y0 + h_box * 0.68, t_name,
-            ha="left", va="center", fontsize=6.85, fontweight="bold", color=tc, zorder=4,
+            ha="left", va="center", fontsize=7.0, fontweight="bold", color=tc, zorder=4,
         )
         ax_b.text(
             tx, y0 + h_box * 0.28, t_desc,
-            ha="left", va="center", fontsize=5.85, color="#4A5058", zorder=4,
+            ha="left", va="center", fontsize=6.15, color="#4A5058", zorder=4,
         )
 
-    # Dashed NVMe SSD mmap spill sub-card directly beneath T4 (y = 0.022 .. 0.114, flush with Panel C bottom!)
+    # Dashed NVMe SSD mmap spill sub-card directly beneath T4 (y = 0.022 .. 0.116, flush with Panel C bottom!)
     yn0, hn = 0.022, 0.094
     ax_b.add_patch(FancyBboxPatch(
         (x_card, yn0), w_card, hn,
@@ -494,18 +481,7 @@ def build_fig1(out_path: Path | None = None) -> None:
     )
     ax_b.text(
         x_card + 0.156, yn0 + hn * 0.5, "Opt-in SSD mmap spill beyond host RAM",
-        ha="left", va="center", fontsize=5.9, color="#3E444C", zorder=4,
-    )
-    cw_p, ch_p = 0.152, 0.062
-    cx_p = x_card + w_card - cw_p - 0.020
-    ax_b.add_patch(FancyBboxPatch(
-        (cx_p, yn0 + (hn - ch_p) * 0.5), cw_p, ch_p,
-        boxstyle="round,pad=0.0,rounding_size=0.011",
-        facecolor="#FFFFFF", edgecolor="#7A8087", linewidth=0.65, linestyle="--", zorder=3,
-    ))
-    ax_b.text(
-        cx_p + cw_p * 0.5, yn0 + hn * 0.5, "> RAM",
-        ha="center", va="center", fontsize=5.95, fontweight="bold", color="#343A40", zorder=4,
+        ha="left", va="center", fontsize=6.15, color="#3E444C", zorder=4,
     )
 
     # Clean three-level memory brackets on left (GPU VRAM / + Host RAM / + SSD)
