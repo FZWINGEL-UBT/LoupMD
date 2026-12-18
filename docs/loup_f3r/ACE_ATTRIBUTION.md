@@ -39,6 +39,31 @@ All 12 full-head intact replays passed the roundoff check on Training's trillian
 | BT | low | all | 286.249 | 178.523 [145.009, 217.085] | 78.396 [66.943, 90.336] | 81430.944 |
 | BT | low | quartic | 105.518 | 37.782 [25.232, 51.070] | 12.605 [9.545, 15.922] | 11916.265 |
 
+## H72 terminal result
+
+[Per-seed and pooled receipt](ace_attribution_e72.json) · CPU-verified SHA-256 `1ca570f83a173823d2c56741967c4b30dc35f9a9c1754bb2e6e063911fbf2349`. These are six independently trained 72-epoch terminal EMAs, not continuations of the E24 fits.
+
+All 36 seed × mask × intervention changes cleared the activity floor and increased force RMSE. The paired intervals for all pooled RMSE and MAE changes are above zero. Quartic removal again hurt most on low: +34.55 BF and +42.74 BT meV/Å. Quartic-only force perturbations were larger than at E24 on each matched arm and mask. That describes the fitted models, not the effect of allocating more training time in isolation.
+
+All 12 full-head intact replays passed on the signed trillian GPU, none byte-identically. Worst RMS `6.305e-7`, worst peak `1.0074e-5` eV/Å. Same units, masks, pooling and signed prediction baseline as E24.
+
+| Arm | Full mask | Mute | RMS force change | ΔRMSE [95%] | ΔMAE [95%] | ΔMSE | Resolved seeds |
+|---|---|---|---:|---:|---:|---:|---:|
+| BF | general | all | 229.346 | 104.418 [95.501, 114.194] | 61.723 [59.209, 64.339] | 52408.898 | 3/3 |
+| BF | general | quartic | 51.291 | 6.649 [4.770, 9.076] | 2.521 [2.112, 3.005] | 2687.147 | 3/3 |
+| BF | rare | all | 356.723 | 139.756 [121.944, 157.335] | 99.623 [91.354, 107.694] | 113247.450 | 3/3 |
+| BF | rare | quartic | 87.052 | 9.384 [5.416, 14.044] | 5.001 [3.359, 6.821] | 6380.352 | 3/3 |
+| BF | low | all | 311.013 | 200.564 [160.210, 253.276] | 89.102 [76.208, 103.871] | 94452.288 | 3/3 |
+| BF | low | quartic | 103.817 | 34.546 [24.433, 45.578] | 15.009 [11.564, 19.015] | 10533.569 | 3/3 |
+| BT | general | all | 224.986 | 102.606 [94.916, 111.200] | 62.286 [59.866, 64.743] | 51226.429 | 3/3 |
+| BT | general | quartic | 49.803 | 6.312 [4.626, 8.166] | 2.434 [2.015, 2.874] | 2543.439 | 3/3 |
+| BT | rare | all | 351.387 | 143.139 [124.285, 163.338] | 100.454 [91.933, 109.150] | 114675.692 | 3/3 |
+| BT | rare | quartic | 82.821 | 6.800 [3.379, 10.588] | 3.956 [2.483, 5.634] | 4520.929 | 3/3 |
+| BT | low | all | 315.518 | 202.797 [167.142, 244.946] | 93.437 [79.911, 108.411] | 97649.298 | 3/3 |
+| BT | low | quartic | 120.477 | 42.742 [29.943, 57.206] | 16.430 [12.525, 20.862] | 13739.789 | 3/3 |
+
+For H72 replay use the commands below with directory `e72`, guard scratch `e72-gate`, `--epochs 72`, `--training d8ccabe99587733bafa4ed5e77a774c88839d50b279fb3845209499d2b90753b`, `--development 58d7e33ec53bff34340388563e600bebafa57e27f56810eea60c167030df7f24`.
+
 ### Replay
 
 Private E24 directory: `/mnt/homes/zwingel/loup-f3r-check/ace-attribution-867c1af/e24`. The receipt pins the TRAIN and DEV reports, models, native release and executable, panels, original predictions, adjusted checkpoint digests, CSVs and driver. Training's `loup-f3r-mature/rotate-eval.sha256` manifest digest is `74af7b60eb7c53901d0f7231d298068582ef7830dd3a7e9d0a45ba928f511f6b`. Each replay uses a fresh private directory and scratch under the workstation home. Run `predict` only after a direct device handoff and explicit clearance on the signed device. `score` and `verify` are CPU-only. The latter rebuilds the two interventions per model and repeats the paired analysis from saved force CSVs; it does not launch CUDA.
