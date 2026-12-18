@@ -1,0 +1,244 @@
+{
+  "G_sha256": "f2cf0d1194cf9d3374ade023fe4165eacf3827223748984fc6191577c7490bf6",
+  "active_sha256": "cf7a1e1658b485dc48e34a0468132419a65123058aa073264097c58351e3cf0a",
+  "boundary_sha256": "670bdbbcdec803feb0224dcb5407b76598813792a90c9aed0598e6ea41b82456",
+  "code": {
+    "integrity.cpp": "fb11c4675414eab31794ac6043dde0012af54f44bc7f384f674d0ece52bf0747",
+    "scale_body.py": "0e8fbb034dd095fcfcf89c4a9b2dafb622e87b90a5ae0d88aebb38d42b8158f2",
+    "scale_sample.py": "44abde90cf59323d6eea1494696264945483d0fbbc29b723e4596c7542691a4f",
+    "scale_validate.cpp": "fc72d9a59d9a50ad19186da7ae01c89daa76b34ba50235a4f69fa25cbc43e435",
+    "scale_validate.py": "a3ccf8c29e70ea2a1916cf67f8fbbb86ed6c7aee611f0fd624bed43f275378ab",
+    "scale_validate.so": "7b4b8ebdd2c3647eed91688552f1a8a03538a5972e8d468051aee65afebf4334"
+  },
+  "draw_sha256": "01921f9c832127c7b571b2e17a80918923cd874a47fb3347f06aef07f5e467be",
+  "index_sha256": "774541e51211da67969503d30fc04c01b4f4ea9f173b53456f6150bdb455b9a2",
+  "keys_sha256": "bd00037c37499a2208e5ca50cb01beafe49acfafff3d1361988535a43670f847",
+  "manifest_sha256": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+  "overlay_sha256": "3e9a5a7623232b9b1a74cba08dad20c09adda86becde883cfc3d6ecfea83cae6",
+  "protocol": "scale-v1-independent",
+  "raw_checks": {
+    "groups": {
+      "add3.xyz:1000": {
+        "control": {
+          "frame": 1830971,
+          "peak_eVA": 7.408774873596882,
+          "weight": 1.0
+        },
+        "downweighted": {
+          "frame": 2262088,
+          "peak_eVA": 36.20401995291005,
+          "weight": 0.950532287
+        },
+        "low": {
+          "frame": 1981294,
+          "peak_eVA": 0.4614152186440289,
+          "weight": 1.0
+        },
+        "maximum": {
+          "frame": 1663624,
+          "peak_eVA": 49.99269568240876,
+          "weight": 0.585790378
+        },
+        "minimum": {
+          "frame": 2136321,
+          "peak_eVA": 0.2481130698309047,
+          "weight": 1.0
+        }
+      },
+      "add3.xyz:300": {
+        "control": {
+          "frame": 2301918,
+          "peak_eVA": 1.7769304494289315,
+          "weight": 1.0
+        },
+        "downweighted": {
+          "frame": 2017736,
+          "peak_eVA": 39.512351557456654,
+          "weight": 0.833686465
+        },
+        "low": {
+          "frame": 1677717,
+          "peak_eVA": 0.44123836467588023,
+          "weight": 1.0
+        },
+        "maximum": {
+          "frame": 1585740,
+          "peak_eVA": 49.999306615539815,
+          "weight": 0.585674201
+        },
+        "minimum": {
+          "frame": 2249403,
+          "peak_eVA": 0.1850244353464728,
+          "weight": 1.0
+        }
+      },
+      "add3.xyz:500": {
+        "control": {
+          "frame": 1684441,
+          "peak_eVA": 29.812124995668555,
+          "weight": 1.0
+        },
+        "downweighted": {
+          "frame": 2163184,
+          "peak_eVA": 40.87302789279742,
+          "weight": 0.792404346
+        },
+        "low": {
+          "frame": 1997913,
+          "peak_eVA": 0.4304642213596115,
+          "weight": 1.0
+        },
+        "maximum": {
+          "frame": 2258442,
+          "peak_eVA": 49.995560270087424,
+          "weight": 0.585740033
+        },
+        "minimum": {
+          "frame": 2390456,
+          "peak_eVA": 0.25009154257130145,
+          "weight": 1.0
+        }
+      },
+      "add5.xyz:1000": {
+        "control": {
+          "frame": 2951376,
+          "peak_eVA": 4.704656685537506,
+          "weight": 1.0
+        },
+        "downweighted": {
+          "frame": 2764282,
+          "peak_eVA": 48.53585648422346,
+          "weight": 0.6123617
+        },
+        "low": {
+          "frame": 4330384,
+          "peak_eVA": 0.3474086050717224,
+          "weight": 1.0
+        },
+        "maximum": {
+          "frame": 3548529,
+          "peak_eVA": 49.99864758763325,
+          "weight": 0.585685781
+        },
+        "minimum": {
+          "frame": 4147805,
+          "peak_eVA": 0.10807963346931049,
+          "weight": 1.0
+        }
+      },
+      "add5.xyz:300": {
+        "control": {
+          "frame": 3546290,
+          "peak_eVA": 4.194281633457744,
+          "weight": 1.0
+        },
+        "downweighted": {
+          "frame": 3416525,
+          "peak_eVA": 35.26147112934026,
+          "weight": 0.988897834
+        },
+        "low": {
+          "frame": 3266136,
+          "peak_eVA": 0.38281040916522396,
+          "weight": 1.0
+        },
+        "maximum": {
+          "frame": 3292676,
+          "peak_eVA": 49.99980337621857,
+          "weight": 0.585665473
+        },
+        "minimum": {
+          "frame": 4446962,
+          "peak_eVA": 0.19973587616483998,
+          "weight": 1.0
+        }
+      },
+      "add5.xyz:500": {
+        "control": {
+          "frame": 3082961,
+          "peak_eVA": 6.58890079967875,
+          "weight": 1.0
+        },
+        "downweighted": {
+          "frame": 4259413,
+          "peak_eVA": 44.231804765613184,
+          "weight": 0.703882352
+        },
+        "low": {
+          "frame": 3389019,
+          "peak_eVA": 0.4760655634254093,
+          "weight": 1.0
+        },
+        "maximum": {
+          "frame": 4372303,
+          "peak_eVA": 49.99190660346525,
+          "weight": 0.585804247
+        },
+        "minimum": {
+          "frame": 4390723,
+          "peak_eVA": 0.21023893644054378,
+          "weight": 1.0
+        }
+      }
+    },
+    "max_periodic_residual_A": 5.329070518200751e-15,
+    "rows": 30,
+    "scope": "Static only. Minimum/maximum peak and smallest compressed SHA globally, low (<0.5) and tail (>35) if present, per slice and temperature."
+  },
+  "retained": {
+    "matpes": {
+      "bytes": 332175986,
+      "frames": 315276,
+      "path": "/mnt/homes/zwingel/loup-f3r-curated-v1/G/matpes.xyz",
+      "sha256": "000f5bd30eb5454905b49857f3c0f1196c6b6976c576952f7f60d49cb6900e95",
+      "weight_f32le_sha256": "a51104a9e145b3e807af8961266c020c648d62bbb5fb0ae219a571c8750a43af"
+    },
+    "omat24": {
+      "bytes": 3049558401,
+      "frames": 1703885,
+      "path": "/mnt/homes/zwingel/loup-f3r-curated-v1/G/omat24.xyz",
+      "sha256": "8c4d0d3246714aaba4a5ca2db41e96cdaf0b7031295ad208492421a1a3ca36d4",
+      "weight_f32le_sha256": "d18a40d9ffe8985bc7ffc65e76a54e2d95d202978f53efc7ddd46e5b2ed75cee"
+    }
+  },
+  "scope": "New static identities only. Existing G unchanged. All benchmark IDs excluded; one unknown formula.",
+  "serialized_additions_sha256": "10999338d06718bf1d1f9c00cf13c751de3f27b45db500393a0a93ab3d4533c4",
+  "tiers": {
+    "3M": {
+      "added": 980839,
+      "added_atoms": 13508115,
+      "formulas": 769670,
+      "new_formulas": 0,
+      "new_parents": 0,
+      "parent_exposures": {
+        "1": 980839
+      },
+      "parents": 980839,
+      "raw_vs_serialized_signature_differences": 0,
+      "temperatures": {
+        "300": 293892,
+        "500": 348889,
+        "1000": 338058
+      }
+    },
+    "5M": {
+      "added": 2980839,
+      "added_atoms": 41013133,
+      "formulas": 1041912,
+      "new_formulas": 0,
+      "new_parents": 0,
+      "parent_exposures": {
+        "1": 9508,
+        "2": 1201180,
+        "3": 189657
+      },
+      "parents": 1400345,
+      "raw_vs_serialized_signature_differences": 0,
+      "temperatures": {
+        "300": 895578,
+        "500": 1060395,
+        "1000": 1024866
+      }
+    }
+  }
+}
