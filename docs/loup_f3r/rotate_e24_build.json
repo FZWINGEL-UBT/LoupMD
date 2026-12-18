@@ -1,0 +1,22 @@
+{
+  "pin": "fee3e1710f0a0b93d675ed01684cba9a33a3aaca",
+  "archive": "7626e8f9e89dd8f5513bf9b79dbb610be5ad024fbc2f2c731c2b7e7b60232e37",
+  "package": "/mnt/homes/zwingel/loup-f3r-kernel/backbone44",
+  "sha256sums": "33c09a9999092b96c49bf0d2c65456a0fa1deedbea7b6ceaf2b19bc0f8ae230c",
+  "builds": {
+    "86": {
+      "binaries": {
+        "loup_f_train": "fdd1e81ef9dd2dad850d5eaf89625304d060a60c56df9afdd05f6767654429cf",
+        "loup_f_forces": "209ad89afcc3861cf6087c293f886437a2a09b96332e135a3587777e23438c71"
+      },
+      "md": "58534a6aaa89ed188274e9977172790827733829ab8d9c03d5eab6dd82bfedc3"
+    },
+    "89": {
+      "binaries": {
+        "loup_f_train": "afd96d15c9e502b7063a005b9f4eae7cb0a095d140b9d961731446f0b834dddf",
+        "loup_f_forces": "ecacd2eda14a8f618b8348d66736c79f0cda9f4be9ff054ae887d5e107b5645b"
+      },
+      "md": "a37849066b0ab0f4c46b726bc913353396b675cd5c4074e20210614b738b2a4a"
+    }
+  }
+}
