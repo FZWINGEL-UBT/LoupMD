@@ -1039,3 +1039,54 @@ establish a different response to rotation.
   BT − RT remained negative: −2.67/−5.15/−7.88/−6.40, with all four
   paired intervals below zero. This whole-epoch sensitivity changes
   schedule position and is not an inference-speed measurement.
+
+## Separate V45 higher-order alternative: E24 preregistration
+
+[CT evaluator](../../tools/loup_f3r_data/alternative_development.py).
+Freeze this exploratory hypothesis **after** the V44 result but before
+V45 training. C adds a higher-order angular branch to B. Train only CT,
+three fresh E24 fits on the same T slots, seeds, devices, initialization
+prefix, optimizer and update budget. Use the existing signed RT and BT
+fits above, never refit or replace controls. No F, interaction or H72
+claim follows from this comparison. It cannot change the prior exposure
+diagnostic, and repeated use of long120 is not a new held-out test.
+
+**Primary CT − RT**, plus the paired CT − BT increment. Use the same
+E24 full masks, paired formula limits, per-seed RMSE/MAE, low strata,
+retained support, influence and E/F/S. Use a separate three-way native
+clock: latest whole epoch at or below the shortest of RT, BT and CT in
+each seed. Reuse authenticated predictions, running only missing
+checkpoints with each architecture's original signed executable.
+Report uncertainty even when a difference from B is small.
+
+Apply the same directional numeric rule as above to CT − RT: require
+both −5/−10 force margins, negative upper limits and consistent seeds,
+no general/rare reversal on retained support or at the new common clock,
+no low RMSE, validation-low RMSE or low MAE regression, low seed
+consistency and no all-seed E/S deterioration. Also require CT to match
+or improve BT's **terminal** pooled general, rare and low RMSE, without
+a tolerance. Common-time CT − BT is descriptive, not another veto.
+
+For further scaling also require independent technical and contact
+checks, lower median and worst 10 ps peak excursions than RT on **both**
+cells, and no worse median or worst on either cell than BT with at least
+as many passing starts as BT. Report any 200 fs deterioration. No numeric
+win implies authorization; every required 10 ps start must still pass
+for production.
+
+Replay with the original signed rotation archive and separate CT native
+build. Only `predict` needs an explicitly released idle guard. `TRAINING`
+is the approved `results/ct_e24.json` digest, not the prior E24 digest.
+
+```sh
+D=tools/loup_f3r_data/alternative_development.py
+R="$C/loup-f3r-ct-e24"
+OUT="$C/loup-f3r-mature/development/ct-e24"
+set -- "$R" "$OUT" --training "$TRAINING"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" audit "$@"
+for s in 42 43 44; do
+  python3 "$GUARD" "$PY" -B "$D" predict "$@" --runs "RT-$s" "BT-$s" "CT-$s"
+done
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" score "$@"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" verify "$@"
+```
