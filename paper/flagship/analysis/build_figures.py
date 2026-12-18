@@ -344,8 +344,8 @@ def build_fig3_capacity() -> None:
 
         # Row 3: Log Host RSS + alternating decade x-tick labels (all 6 ticks, zero label collisions)
         ax_r.set_yscale("log")
-        ax_r.set_ylim(0.45, 310)
-        set_plain_log_ticks(ax_r, "y", [1, 3, 10, 30, 100], ["1", "3", "10", "30", "100"])
+        ax_r.set_ylim(0.45, 360)
+        set_plain_log_ticks(ax_r, "y", [1, 3, 10, 30, 100, 300], ["1", "3", "10", "30", "100", "300"])
         set_plain_log_ticks(ax_r, "x", [1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9], ["1k", "", "100k", "", "10M", "", "1B"])
 
         if col == 0:

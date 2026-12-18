@@ -8,7 +8,7 @@ To quantify how many atoms a single GPU can simulate without multi-GPU domain de
   \includegraphics[width=\textwidth]{figures/fig3_capacity.pdf}
   \caption{\textbf{Single-GPU atom-count scaling from $10^3$ to $1.001\times 10^9$ atoms (OMAT-0-M \sto{}).}
   Top row: time per atom-step (\uatom{}); middle row: peak NVML GPU VRAM (GiB, dashed line marks device capacity); bottom row: peak host process RSS (GiB) across \textbf{(a)}~H100~80~GB, \textbf{(b)}~A100~40~GB, \textbf{(c)}~RTX~4000 Ada~20~GB, and \textbf{(d)}~RTX~A4000~16~GB.
-  Filled cobalt circles denote whole-cell execution; hollow cobalt circles denote \loupmd{} tiled/wavefront moving MD, with dashed cobalt curves extending via host-wavefront streaming to $>10^8$ atoms on every GPU.
+  Filled cobalt circles denote whole-cell execution; hollow cobalt circles denote \loupmd{} tiled/wavefront moving MD, with dashed cobalt curves extending via host-wavefront streaming to $>10^8$ atoms on both workstation GPUs (up to $1.001\times 10^9$ on RTX~4000 Ada) and to the probed host-RAM limits on H100/A100.
   Competing MACE+cuEq and Symmetrix-XL curves terminate at their respective single-GPU OOM ceilings.}
   \label{fig:capacity}
 \end{figure}

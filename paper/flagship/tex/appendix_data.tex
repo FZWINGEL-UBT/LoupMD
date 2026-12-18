@@ -2,7 +2,7 @@
 \label{sec:app_data}
 
 This appendix documents the hardware, binary digests, and extended per-condition statistics behind Sections~\ref{sec:throughput}--\ref{sec:validation}.
-The aggregated CSV summaries and table/figure build scripts are packaged with the arXiv source archive; the full source repository, per-trial JSON records, and release wheels (including the \code{v0.0.12} \code{TiledMD} host-wavefront extension used for the 26.8M--155.9M workstation moving-MD probes) are hosted at \url{https://github.com/FZWINGEL-UBT/LoupMD}.
+The aggregated CSV summaries and table/figure build scripts are packaged with the arXiv source archive; the full source repository, per-trial JSON records, and release wheels (including the \code{v0.0.13} \code{TiledMD} host-wavefront extension used for the 26.8M--1.001B workstation moving-MD probes) are hosted at \url{https://github.com/FZWINGEL-UBT/LoupMD}.
 
 \begin{table}[htbp]
 \caption{\textbf{Benchmark hardware.}
@@ -22,7 +22,7 @@ GPU & Compute capability & VRAM (GiB) & Host threads / RAM (GiB) & Driver & CUDA
 
 \begin{table}[htbp]
 \caption{\textbf{Pinned LoupMD binary.}
-All LoupMD timings, capacity sweeps, accuracy gates, and trajectories used this single wheel; the full 64-character digest is recorded in every raw JSON record.}
+All LoupMD timings, capacity sweeps, accuracy gates, and trajectories used this single wheel (except the \code{v0.0.13} \code{TiledMD} host-wavefront extension used for the 26.8M--1.001B workstation moving-MD probes); the full 64-character digest is recorded in every raw JSON record.}
 \label{tab:s_provenance}
 \centering\footnotesize
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llll@{}}

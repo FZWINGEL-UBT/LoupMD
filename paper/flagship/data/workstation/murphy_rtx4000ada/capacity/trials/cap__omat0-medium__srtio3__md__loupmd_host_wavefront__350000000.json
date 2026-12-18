@@ -149,7 +149,7 @@
     "ru_maxrss_gib": 185.7909049987793,
     "host_peak_rss_gib": 197.25
   },
-  "nvml_peak_gib": 16.947265625,
+  "nvml_peak_gib": 14.12,
   "host_peak_rss_gib": 197.25,
   "sm_clock_mhz_median": 1560.0,
   "power_w_median": 70.574,

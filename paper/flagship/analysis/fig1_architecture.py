@@ -421,7 +421,7 @@ def build_fig1(out_path: Path | None = None) -> None:
          "4-slot pinned-RAM ring; $O(N)$ host layer state",
          "#7A8087", "#F6F7F9", "#B8BEC6", PALETTE["navy"]),
         ("T4", "Host Wavefront Pool",
-         "Best-fit blocks + host MD fallback; up to 156M MD",
+         "Best-fit blocks + host/NVMe MD; up to 1.00B MD",
          "#4A4F55", "#FFFFFF", "#7A8087", PALETTE["navy"]),
     ]
 
