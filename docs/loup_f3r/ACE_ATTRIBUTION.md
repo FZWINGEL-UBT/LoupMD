@@ -14,3 +14,49 @@ Predeclared before terminal training or DEV outcomes. This cannot select a model
 For each horizon, BF/BT, intervention and mask, report each seed and a pooled estimate in meV/Å. The primary activity measure is RMS of the componentwise change in predicted force. Resolve it above replay noise only if it exceeds both ten times the intact replay RMS and 1e-5 meV/Å. Otherwise mark unresolved, not dead. Loss changes are **muted minus signed intact** force RMSE and MAE; positive means the fitted path helped on this panel. Pool squared or absolute errors over seeds and components before reducing, never average forces. Report MSE change in (meV/Å)² as well.
 
 Use the existing paired estimator: 2,000 paired reduced-formula bootstrap draws, 2.5/97.5 percentiles for RMSE and MAE changes, preserving seed pairs and site weights, with leave-one-formula-out RMSE range. Intervals describe sensitivity to the sampled DEV formulas conditional on these fits, not uncertainty over retraining. Keep F and T, E24 and H72 separate. No significance filter or cherry-picking.
+
+## E24 terminal result
+
+[Per-seed and pooled receipt](ace_attribution_e24.json) · [Native inference driver](../../tools/loup_f3r_data/ace_attribution.py) · Predeclaration `867c1af889`, driver `948ae90f60`. SHA-256 after independent CPU replay of the scoring:
+`120f0fa3c4d289c2806f1a0cb5535af8836b6682a5f64879a31e8378845885cf`.
+
+**The trained models use the quartics.** Removing just those two families changed forces and increased RMSE for all six models on all three masks. The largest pooled quartic loss increases were on low: +26.68 for BF and +37.78 for BT. Muting the full mixer hurt substantially more. All 36 seed × mask × intervention perturbations cleared the activity floor; all 36 RMSE changes were positive. These are dependencies within each trained model, not an estimate of the advantage over training V42.
+
+All 12 full-head intact replays passed the roundoff check on Training's trillian A4000; **none** were byte-identical. Maximum RMS `4.860e-7`, peak `1.526e-5` eV/Å. All changes below use the original signed predictions, not the replays. Force units are meV/Å, MSE units (meV/Å)². Brackets give paired formula intervals, not a seed confidence interval. The receipt includes leave-one-formula-out ranges, mask-specific noise and unrounded `per_seed` rows in order 42, 43, 44, each `[ΔRMSE, ΔMAE, RMS force change]`.
+
+| Arm | Full mask | Mute | RMS force change | ΔRMSE [95%] | ΔMAE [95%] | ΔMSE |
+|---|---|---|---:|---:|---:|---:|
+| BF | general | all | 213.687 | 92.040 [85.024, 99.403] | 56.221 [54.058, 58.466] | 45898.341 |
+| BF | general | quartic | 38.898 | 3.657 [2.800, 4.627] | 1.634 [1.348, 1.954] | 1500.411 |
+| BF | rare | all | 327.651 | 120.754 [103.371, 137.257] | 86.352 [78.540, 93.899] | 96125.458 |
+| BF | rare | quartic | 66.665 | 6.289 [3.525, 9.676] | 3.306 [2.124, 4.694] | 4286.212 |
+| BF | low | all | 278.460 | 169.165 [139.704, 199.500] | 77.544 [66.679, 89.190] | 76751.742 |
+| BF | low | quartic | 89.263 | 26.675 [18.204, 36.010] | 10.201 [7.270, 13.400] | 8301.830 |
+| BT | general | all | 208.959 | 89.526 [82.757, 96.604] | 55.340 [53.200, 57.530] | 44273.179 |
+| BT | general | quartic | 36.835 | 3.298 [2.530, 4.152] | 1.542 [1.260, 1.846] | 1346.554 |
+| BT | rare | all | 311.020 | 113.437 [97.443, 129.487] | 82.011 [74.776, 89.096] | 88927.638 |
+| BT | rare | quartic | 60.510 | 4.370 [2.290, 6.566] | 2.654 [1.639, 3.790] | 2949.298 |
+| BT | low | all | 286.249 | 178.523 [145.009, 217.085] | 78.396 [66.943, 90.336] | 81430.944 |
+| BT | low | quartic | 105.518 | 37.782 [25.232, 51.070] | 12.605 [9.545, 15.922] | 11916.265 |
+
+### Replay
+
+Private E24 directory: `/mnt/homes/zwingel/loup-f3r-check/ace-attribution-867c1af/e24`. The receipt pins the TRAIN and DEV reports, models, native release and executable, panels, original predictions, adjusted checkpoint digests, CSVs and driver. Training's `loup-f3r-mature/rotate-eval.sha256` manifest digest is `74af7b60eb7c53901d0f7231d298068582ef7830dd3a7e9d0a45ba928f511f6b`. Each replay uses a fresh private directory and scratch under the workstation home. Run `predict` only after a direct device handoff and explicit clearance on the signed device. `score` and `verify` are CPU-only. The latter rebuilds the two interventions per model and repeats the paired analysis from saved force CSVs; it does not launch CUDA.
+
+```bash
+C=/mnt/homes/zwingel
+T=$C/loup-f3r-mature/rotate-eval
+PY=$C/loup-f2-refs/.venv/bin/python
+export PYTHONPATH=$T/tools/loup_f3r_data:$T/tools/loup_f3r_screen
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+(cd "$T" && sha256sum --quiet -c ../rotate-eval.sha256) || exit 1
+set -- "$C" "$PWD/e24" --epochs 24 \
+    --training 02a1b04972cdffcd209fea6d06418ed5a5f9a63f4d1bd5acccc3150d404900b5 \
+    --development 6166d369a4e7256813ad55fedab4982688f4d82dd81e3adc709b09f52d455460
+source "$C/loup-f-experts/exp1/guard_idle.sh"
+loupf_scale_setup "$PWD/e24-gate"
+guard_idle_once || exit 75
+python3 -B "$C/loupmd-s140-20261119/gpu_guard.py" "$PY" -B ace_attribution.py predict "$@" || exit 1
+CUDA_VISIBLE_DEVICES='' "$PY" -B ace_attribution.py score "$@" || exit 1
+CUDA_VISIBLE_DEVICES='' "$PY" -B ace_attribution.py verify "$@"
+```
