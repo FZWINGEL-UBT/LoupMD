@@ -29,6 +29,25 @@ For an ordinary pool of N rows, d = 438,439 per epoch, each UID has expected vis
 
 Before release the CPU audit on trillian reproduced all 72 G draw/UID hashes and atom and edge totals from the archived training report. Largest G batches: 3,694 atoms and 111,640 edges per list. The G frame heap plus CSR census was 54.03 GB before the outer `vector<Frame>` (824 bytes per slot). For each new tier charge both separate 5.2 Å lists at their actual geometric allocation capacities, parser-owned vectors and the outer append capacity. Require available physical RAM after cgroup limits ≥ `ceil(1.15 × resident GiB) + 24 GiB`, without swap. This is a conservative planning estimate, not peak RSS. Record actual trainer maximum RSS. The frozen trainer stores TRAIN in ordinary host vectors, not corpus-sized pinned or CUDA memory. GPU allocations grow with batch maxima. Require the variable FP32 device allowance below 1 GiB and at least 14 GiB free GPU memory with the same model/optimizer.
 
+### Native preflight and exposure
+
+[Signed preparation](scale_prepared.json) `161426b2af3afeef79daa7125f70ee8d2dbf9ed05a177f413dcf428d8349807b` binds the independent [admission](scale_audit.json), build, recipes, [file order](scale_frozen.json), [graph census](scale_capacity.csv), [ordered draw witness](scale_draw.csv) and [uptake ledger](scale_uptake.csv). M3 contains 40,031,043 sites; M5 contains 67,536,061. Resident estimates were 82,695,625,920 and 136,609,481,456 bytes (113 and 171 GiB free required). Replay maxima were 3,696 and 3,671 atoms, 116,716 and 113,010 edges/list; variable-device bounds 192,178,784 and 190,666,768 bytes respectively.
+
+Native replay over the three seeds, mean ± sample SD, rounded to counts. A site presentation counts each occurrence, including repeats. “Old” here means the original, unprotected OMat pool. “New” combines both admitted tiers for M5.
+
+| Exposure over E24 | G | M3 | M5 |
+|---|---:|---:|---:|
+| New presentations | 0 | 4,204,057 ± 1,354 | 7,041,474 ± 1,324 |
+| Distinct new | 0 | 972,158 ± 133 | 2,732,855 ± 409 |
+| Old low sites | 9,619,518 ± 2,207 | 5,772,489 ± 1,758 | 3,183,606 ± 3,041 |
+| New low sites | 0 | 3,995,788 ± 3,847 | 6,705,253 ± 807 |
+| Old rare endpoints | 3,689,110 ± 3,105 | 2,216,334 ± 4,164 | 1,222,155 ± 852 |
+| New rare endpoints | 0 | 1,502,774 ± 2,053 | 2,491,781 ± 2,078 |
+| All distinct frames | 2,018,839 ± 28 | 2,978,218 ± 163 | 4,629,004 ± 664 |
+| All atom presentations | 304,015,773 ± 6,550 | 302,969,050 ± 1,516 | 302,180,526 ± 16,198 |
+
+The larger pools expose many more configurations but **fewer distinct parents** at fixed update count. Across seeds, G touched 1,782,390–1,782,443 parents; M3 1,777,228–1,777,396; M5 1,763,209–1,763,357. All touched the same 65,536 trajectories and protected 14,811,456 low sites and 2,343,024 rare endpoints. E2–24 MatPES low-replay intersections with G were 32,078–32,585 (M3) and 32,154–32,614 (M5) out of 65,536. Additional static draws therefore change diversity and dose, not just row count.
+
 ### Execution contract
 
 All paths under `/mnt/homes/zwingel`; use a fresh sibling of the signed `loup-f3r-curated-e24` and `loup-f3r-angular-e24` archives. Link `src86`, `src89`, `build.json` and `source.tar` to the angular archive. Use the reviewed runner checkout and create `runs`, per-host temp and cache directories under the study root. Only the CPU preparation reads the independent admission proof to authorize a fresh draw census. Each fit and the report recheck pinned inputs and manifests. Never submit to an occupied device or bypass a guard exit.
