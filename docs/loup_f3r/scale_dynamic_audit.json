@@ -1,0 +1,48 @@
+{
+  "above64": 9936,
+  "aliases": 0,
+  "atoms": 1929439,
+  "boundary_sha256": "670bdbbcdec803feb0224dcb5407b76598813792a90c9aed0598e6ea41b82456",
+  "by_source": {
+    "aimd-from-PBE-1000-npt": {
+      "novel": 8639,
+      "repeat": 9014
+    },
+    "aimd-from-PBE-1000-nvt": {
+      "novel": 7600,
+      "repeat": 8990
+    },
+    "aimd-from-PBE-3000-npt": {
+      "novel": 7050,
+      "repeat": 6
+    },
+    "aimd-from-PBE-3000-nvt": {
+      "novel": 8184,
+      "repeat": 3
+    },
+    "rattled-relax": {
+      "novel": 19901,
+      "repeat": 14584
+    }
+  },
+  "code": {
+    "scale_dynamic.cpp": "e8ce2dee925f57041eea4c2c8a2013eb6c3f9cf8750249b7e279dd25f3c30204",
+    "scale_dynamic.so": "345b2e7d27637724b7b3071af49d1feb706fc662789c1ea4049f64f4ec945e07",
+    "scale_dynamic_audit.py": "2381ec6d613c7c4adfc172363314dc41d34535f671f7b97711ed3e27a6f04975"
+  },
+  "frames": 83971,
+  "high_sites": 12316,
+  "inventory_sha256": "be8e6a485949cd86a7543284de314ab3ffe2cc557a5a890ca772a17d8ad003dd",
+  "low_sites": 669020,
+  "match_sha256": "3dea78fdacdd19ee688edb09e5d8046d1187514ee92d6b4007cb913fde8b445d",
+  "novel": 51374,
+  "novel_formulas": 50696,
+  "overlay_sha256": "3e9a5a7623232b9b1a74cba08dad20c09adda86becde883cfc3d6ecfea83cae6",
+  "primary_audit_sha256": "e776976469976af3a42fbfeae012f2a54732255ec933a6aa4f91871747c2582a",
+  "primary_manifest_sha256": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+  "qa_sha256": "4110be5d8ff1ffd08d0e3b75ff8975d95f75595ae92fab08189a8912e125e5c6",
+  "release_sha256": "a5d608eead0ff1c10373c15b688551283455a0bcde1a43fede22fd1e7aa61912",
+  "repeat": 32597,
+  "scope": "Independent dynamic supplement only; not part of either primary scale arm",
+  "trajectories": 83971
+}
