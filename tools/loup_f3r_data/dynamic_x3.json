@@ -1,0 +1,164 @@
+{
+  "G_sha256": "f2cf0d1194cf9d3374ade023fe4165eacf3827223748984fc6191577c7490bf6",
+  "boundary_sha256": "670bdbbcdec803feb0224dcb5407b76598813792a90c9aed0598e6ea41b82456",
+  "coverage": {
+    "blocks": {
+      "incoming": {
+        "above64": 9936,
+        "atoms": 1929439,
+        "frames": 83971,
+        "high_sites": 12316,
+        "low_sites": 669020,
+        "nonunit_weight": 31,
+        "quiet_frames": 39367
+      },
+      "outgoing": {
+        "above64": 0,
+        "atoms": 1156974,
+        "frames": 83971,
+        "high_sites": 252246,
+        "low_sites": 79700,
+        "nonunit_weight": 1220,
+        "quiet_frames": 1092
+      },
+      "retained": {
+        "above64": 0,
+        "atoms": 12351141,
+        "frames": 896868,
+        "high_sites": 2691744,
+        "low_sites": 852894,
+        "nonunit_weight": 13180,
+        "quiet_frames": 12216
+      }
+    },
+    "delta": {
+      "above64": 9936,
+      "atoms": 772465,
+      "frames": 0,
+      "high_sites": -239930,
+      "low_sites": 589320,
+      "nonunit_weight": -1189,
+      "quiet_frames": 38275
+    },
+    "expected_e24": {
+      "delta": {
+        "above64": 42580.41878163182,
+        "atoms": 3310374.717608014,
+        "frames": 0.0,
+        "high_sites": -1028212.5481357612,
+        "low_sites": 2525512.5197656266,
+        "nonunit_weight": -5095.422497117576,
+        "quiet_frames": 164026.3213432929
+      },
+      "draws_per_epoch": 438439,
+      "epochs": 24,
+      "new_presentations": 359855.10723756097,
+      "ordinary_pool": 2455399,
+      "protected_dynamic_presentations": 1572864,
+      "unique_new": 83222.94352805991,
+      "visits_per_ordinary_row": 4.28546887898871
+    },
+    "incoming_histories": {
+      "novel": 51374,
+      "repeat_G_only": 9718,
+      "repeat_replacing_same_parent_in_set": 1941,
+      "repeat_with_retained_add3": 20938
+    },
+    "m3": {
+      "atoms": 40031043,
+      "frames": 3000000,
+      "high_sites": 7990745,
+      "low_sites": 4309410
+    },
+    "m3_omat_parent_doses": {
+      "1": 715518,
+      "2": 980003,
+      "3": 2908,
+      "4": 106,
+      "5": 5,
+      "8": 1,
+      "9": 1,
+      "10": 1
+    },
+    "m3_omat_parents": 1698543,
+    "m3_trajectories": 65536,
+    "new_formulas": 50696,
+    "outgoing_sources": {
+      "rattled-1000-subsampled": 29016,
+      "rattled-300-subsampled": 25137,
+      "rattled-500-subsampled": 29818
+    },
+    "x3": {
+      "atoms": 40803508,
+      "frames": 3000000,
+      "high_sites": 7750815,
+      "low_sites": 4898730
+    },
+    "x3_omat_parent_doses": {
+      "1": 839024,
+      "2": 887137,
+      "3": 23618,
+      "4": 130,
+      "5": 5,
+      "8": 1,
+      "9": 1,
+      "10": 1
+    },
+    "x3_omat_parents": 1749917,
+    "x3_trajectories": 149507
+  },
+  "dynamic_audit_sha256": "fbbf8a2958bc1b6f972daa955ff5d8c503cb6a75abbef86e146fe269478767b1",
+  "dynamic_native_sha256": "f08a4fc4c426f8ff0cb837422af091ba2821b0985318fc45eabbfabdf8164fe2",
+  "dynamic_release_sha256": "a5d608eead0ff1c10373c15b688551283455a0bcde1a43fede22fd1e7aa61912",
+  "files": {
+    "add3_prefix.xyz": {
+      "bytes": 1584246934,
+      "frames": 896868,
+      "sha256": "02da1063152e1c877ccf9f6d0230eee71b3318ef248d543641b0e75fccd8003b"
+    },
+    "dynamic.xyz": {
+      "bytes": 217665482,
+      "frames": 83971,
+      "sha256": "f4cd7ee0f95832c9a61a2650534162c072b8b5e0218ee025d3edd3dd0df43a4c"
+    },
+    "index.csv": {
+      "bytes": 759,
+      "frames": 5,
+      "sha256": "07e2b5d6b652a6671a33c4097bc2c280f7cca38d013f5c5d7948c98a92c83900"
+    },
+    "matpes.xyz": {
+      "bytes": 332175986,
+      "frames": 315276,
+      "sha256": "000f5bd30eb5454905b49857f3c0f1196c6b6976c576952f7f60d49cb6900e95"
+    },
+    "ordinary.xyz": {
+      "bytes": 2638409537,
+      "frames": 1474560,
+      "sha256": "216763aa0c4da3c5b53f3db04d225ec67ea6793182d0bd0631db27fa3f20803d"
+    },
+    "protected.xyz": {
+      "bytes": 411148864,
+      "frames": 229325,
+      "sha256": "48c878e55fb99bd74e70f5500989f113cf77113ce130c9499ff7be81431cefd2"
+    }
+  },
+  "frames": 3000000,
+  "head_frames": {
+    "matpes": 315276,
+    "omat24": 2684724
+  },
+  "omat_order": [
+    "ordinary.xyz",
+    "add3_prefix.xyz",
+    "dynamic.xyz",
+    "protected.xyz"
+  ],
+  "overlay_sha256": "3e9a5a7623232b9b1a74cba08dad20c09adda86becde883cfc3d6ecfea83cae6",
+  "primary_audit_sha256": "e776976469976af3a42fbfeae012f2a54732255ec933a6aa4f91871747c2582a",
+  "primary_manifest_sha256": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+  "protocol": "X3-v1",
+  "scope": "X3 optional fixed-frame companion, not part of M3/M5. No training authorized.",
+  "script_sha256": "8dc4ca215147e6d3f22ef64cebb1dfc3d33fe68a0323cf0b1ad4e7bce4020160",
+  "source_license": "OMat24 (Barroso-Luque et al., https://arxiv.org/abs/2410.12771), CC BY 4.0; TRAIN subset, positions wrapped, original DFT E/F/S.",
+  "substitutions": 83971
+}

@@ -76,6 +76,35 @@ The two blocks share 22,785 possible AGMs (782 at ±5%). These are separate diag
 
 **D3 was not adopted or materialized.** [Exact feasibility](../../tools/loup_f3r_data/dynamic_size.json): 48,590 replacements (16,027 novel, 32,563 repeats) exclude 35,381 rows, including 35,347 novel AGMs. No `add3` system has 2–9 sites or >64 sites. Novel support is 8,407 at 1000 K, 180 at 3000 K and 7,440 relaxations; repeats are 17,983 at 1000 K and 14,580 relaxations. Across 700,465 replaced sites, low sites would rise from 48,446 to 397,532 (+349,086), high sites fall from 152,427 to 1,511 (−150,916). Relative to exact-parent `add3` without the volume band, dropping the parent constraint adds 25,711 potential matches.
 
+## X3: separate full-tranche companion, not part of the primary study
+
+**Question:** At fixed available frame count and fixed draw ordinals, what is the value of the complete optional tranche instead of the same number of static additions? This is not a test isolating chemistry, volume, size or dynamics. No G frame is removed. [M3/M5](SCALE_E24.md) and their training and evaluation inputs are unchanged.
+
+The [X3 manifest](../../tools/loup_f3r_data/dynamic_x3.json), SHA-256 `5616580e35f42fc32c7b96458a58e2412764d632c0dc18a18b5970cd4e68d0af`, commits five ordered segments in `/mnt/homes/zwingel/loup-f3r-x3-v1`. The 759-byte `index.csv` describes segments, **not** per-frame metadata. `start` is a zero-based ordinal within its head, `source` is home-relative, `source_frame` is zero throughout. Per-frame metadata comes from the signed scale and dynamics ledgers; the protected block follows the final M5 addition in the scale ledger, not directly after `add3`. The only copied XYZ bytes are the 1,584,246,934-byte prefix, verified byte-for-byte; the other four paths are links to immutable files.
+
+| Head | File in load order | Start | Frames |
+|---|---|---:|---:|
+| MatPES | `matpes.xyz` | 0 | 315,276 |
+| OMat24 | `ordinary.xyz` | 0 | 1,474,560 |
+| OMat24 | `add3_prefix.xyz` | 1,474,560 | 896,868 |
+| OMat24 | `dynamic.xyz` | 2,371,428 | 83,971 |
+| OMat24 | `protected.xyz` | 2,455,399 | 229,325 |
+
+Only the last 83,971 hashed `add3` rows are displaced, in favor of the entire independently checked `dynamic.xyz` in its existing order. The outgoing static rows comprise 25,137 / 29,818 / 29,016 at 300 / 500 / 1000 K. The incoming parents comprise 51,374 new AGMs and 32,597 G repeats. Of the repeats, 9,718 had G only in M3, 20,938 also have a retained `add3` row and 1,941 occur in the displaced set. This last number is an overlap of sets, **not** per-slot parent matches. No new parent was selected using performance or exposure.
+
+| Available support | M3 | X3 | X3 − M3 |
+|---|---:|---:|---:|
+| Frames | 3,000,000 | 3,000,000 | 0 |
+| Sites | 40,031,043 | 40,803,508 | +772,465 |
+| Low sites | 4,309,410 | 4,898,730 | +589,320 |
+| High sites | 7,990,745 | 7,750,815 | −239,930 |
+| OMat24 parents | 1,698,543 | 1,749,917 | +51,374 |
+| OMat24 trajectories | 65,536 | 149,507 | +83,971 |
+
+The exchanged blocks have 1,092 → 39,367 quiet frames and 1,220 → 31 non-unit weights. OMat24 parents with one / two / at least three available rows change from 715,518 / 980,003 / 3,022 to 839,024 / 887,137 / 23,756. The 50,696 new formulas enter without removing any G chemistry.
+
+**Design expectation, not realized training.** Keep M3's draws: every epoch all 315,276 base MatPES plus 65,536 low replay, 438,439 of 2,455,399 ordinary OMat24 rows without replacement and all 229,325 protected rows. The new dynamic rows are ordinary, not protected. For a uniform draw fraction `p = 438439/2455399`, each has `24p = 4.28547` expected visits and `1−(1−p)^24` probability of at least one visit assuming independent epochs. This yields about 359,855 new dynamic presentations across 83,223 distinct frames, in addition to the unchanged 1,572,864 protected trajectory presentations. Expected changes in presented sites / low / high are +3,310,375 / +2,525,513 / −1,028,213. Check actual native draw and low-replay ordinals against M3 before training; changed UIDs, atoms, edges and elapsed time are not equal-work guarantees.
+
 ## Private replay
 
 Authorized NFS workstation only, from this checkout on the pinned `prepare_million.py` stack. Use fresh private destination names; no downloads, GPU, tests or training. The seed prefix is `loup-f3r-mixed-dynamics-v1:`; minimize SHA-256 of prefix + UTF-8 UID, then member and numeric key. Membership tables and per-frame results stay private. The public JSON files contain counts and SHA-256 commitments, not structures or individual labels.
@@ -106,6 +135,8 @@ R=a5d608eead0ff1c10373c15b688551283455a0bcde1a43fede22fd1e7aa61912
 # Publication refuses an existing destination; do not overwrite the signed release.
 nice -n 10 "$P" -B "$D/dynamic_release.py" "$Q" "$M" "$H" --workers 6
 nice -n 10 "$P" -B "$D/dynamic_size.py" "$R" "$C/loup-f3r-mixed-size-v1"
+# Only with both independent dynamics proofs and the signed primary audit.
+nice -n 10 "$P" -B "$D/dynamic_x3.py"
 ```
 
 `$A/inventory.json` hashes the identity-only `nominees.csv`. `$Q/qa.json` hashes the private exclusion lists: `tickets.csv` SHA-256 `09fd726a4a636a5131d1ba195a25326e2f49fd5088d21a02e6d75f0d247aa3ec`, `novel.csv` SHA-256 `eafefda48dbf876f556b7d2b591b453d642d48606af59d5aa6616ccfa524f9db`. The latter is a **subset**, never a second independent dose.
