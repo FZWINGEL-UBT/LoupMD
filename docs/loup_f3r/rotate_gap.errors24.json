@@ -1,0 +1,98 @@
+{
+  "arms": [
+    "RF",
+    "RT",
+    "BF",
+    "BT"
+  ],
+  "checks": {
+    "BF-42": {
+      "general": 203.58899997234278,
+      "inference": "4c008d1f084a79dbdfac904ffdba6a1d61ff609ed863792f013f87dcf0ff7535",
+      "max_abs_eVA": 9.5367431640625e-06,
+      "rms_eVA": 3.901868613826096e-07
+    },
+    "BF-43": {
+      "general": 204.0522034694974,
+      "inference": "282a6aa69a8a8b9cd80ee9c82aea4165623a2d355dea5538fd2d31cc59292cec",
+      "max_abs_eVA": 1.1444091796875e-05,
+      "rms_eVA": 3.9641295935395816e-07
+    },
+    "BF-44": {
+      "general": 202.3133119887856,
+      "inference": "920d7a961aff7e91c8cec010532a3ed99b91b87adf7b6cd03757e93780a00ba2",
+      "max_abs_eVA": 1.1444091796875e-05,
+      "rms_eVA": 3.844698513021911e-07
+    },
+    "BT-42": {
+      "general": 202.66416237244798,
+      "inference": "620a3a1d9e00d9ff3487e313c05fce48d05e82f1c3cd8c368b8e4825877b51e3",
+      "max_abs_eVA": 6.67572021484375e-06,
+      "rms_eVA": 3.863223252823182e-07
+    },
+    "BT-43": {
+      "general": 202.70784496646928,
+      "inference": "0ac81104e47309ea366b8060a7898e9e07f16377b6ca20536e973c90df5c7a78",
+      "max_abs_eVA": 9.5367431640625e-06,
+      "rms_eVA": 4.061857855845174e-07
+    },
+    "BT-44": {
+      "general": 202.1311390418151,
+      "inference": "fccc3288d6fd0573f1ae750ccf972c16bc767a2d174b44a99aeb784d3524420d",
+      "max_abs_eVA": 7.62939453125e-06,
+      "rms_eVA": 3.852113242123192e-07
+    },
+    "RF-42": {
+      "general": 206.21964634332255,
+      "inference": "5ddd36e5f39d83ca8f84331d63e617aae3cd80e267e517a262071cbf166731b0",
+      "max_abs_eVA": 7.62939453125e-06,
+      "rms_eVA": 3.934831801195627e-07
+    },
+    "RF-43": {
+      "general": 206.9392349670018,
+      "inference": "684bb29aec9144dc5d9ea86933a5fd4689136ba7b9a0830c336d02d92f7c789b",
+      "max_abs_eVA": 5.7220458984375e-06,
+      "rms_eVA": 3.9191440649116583e-07
+    },
+    "RF-44": {
+      "general": 206.8713045925562,
+      "inference": "258430051e7d9391833e35a9b8efd6930e8e9d6b076f6d46918c25774d8d9c5e",
+      "max_abs_eVA": 9.5367431640625e-06,
+      "rms_eVA": 3.930531137605224e-07
+    },
+    "RT-42": {
+      "general": 205.2903677158576,
+      "inference": "01f28d142d6151e53cbb9b1aae70d61f2bb54ad4aecd06458bc19c9c95aa4407",
+      "max_abs_eVA": 9.5367431640625e-06,
+      "rms_eVA": 3.907181076421198e-07
+    },
+    "RT-43": {
+      "general": 206.36612368481804,
+      "inference": "67d6f41adb9c12db27703f93e4038e024a4c6985dd88acd64b95459afb0cc4e3",
+      "max_abs_eVA": 9.5367431640625e-06,
+      "rms_eVA": 3.938227868509236e-07
+    },
+    "RT-44": {
+      "general": 206.44001327385817,
+      "inference": "80d67f4c3918848061ff25a671fe66108cffcf36be99df6226a157d692c123dd",
+      "max_abs_eVA": 9.5367431640625e-06,
+      "rms_eVA": 4.0281692283232497e-07
+    }
+  },
+  "development": "6166d369a4e7256813ad55fedab4982688f4d82dd81e3adc709b09f52d455460",
+  "diagnostic": "B",
+  "dose": "62aa9f49b09064641cd23bb5986ad4e0d25f2e537aa13f6be6b5e3012c7bf876",
+  "driver": "ecacd2eda14a8f618b8348d66736c79f0cda9f4be9ff054ae887d5e107b5645b",
+  "e24": null,
+  "families": "338a8e9f86fd7a9e0bd05e787eed199bec98515ab8ba5e5279ca087fa871738c",
+  "pool": "d000cf66a4b3f675879a90829f65b85b26cd5c3bb4126c894e942861ec666b39",
+  "predictions": "1ac63b0aaa950c391d8a087339424471eeed3d1a38c3f6711ed4c06229a48cda",
+  "script": "390221f236a9bc7c9b99b4f00cd32e1ca55afd185575606c14be61fff254bd39",
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "sse": "86992216c0101ec2911b988d8883a7ee27b1d8fd8c3cbd63572f33d3f4e2bc2b",
+  "training": "02a1b04972cdffcd209fea6d06418ed5a5f9a63f4d1bd5acccc3150d404900b5"
+}

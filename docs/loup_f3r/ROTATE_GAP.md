@@ -1,5 +1,32 @@
 # What changes when the sampled parent stays the same but its configuration rotates?
 
+**At E24, rotation improves error on added configurations at a cost on some old configurations.** This is visible only in the rotating TRAIN families. The 2,046 historical TRAIN controls have no additions and see exactly the same visits in F and T. On that probe the richer backbone improves DEV and TRAIN together, with no clear change in their gap.
+
+## E24 results
+
+[Scores, exposure bands and per-seed estimates](rotate_gap.score24.json) · [Prediction hashes](rotate_gap.predictions24.json) · [Parity checks](rotate_gap.errors24.json)
+
+All figures are component force RMSE or changes in meV/Å. Intervals are paired 95% bootstrap intervals conditional on the three fits. The full and common matched populations coincide. The architecture comparison **BT−RT** gives −3.53 [−4.61, −2.53] on DEV, −3.09 [−3.87, −2.33] on TRAIN and −0.45 [−1.74, +0.83] on their gap. The architecture-by-rotation interaction on DEV is −0.17 [−1.07, +0.72].
+
+| Matched endpoint | RF | RT | BF | BT | RT−RF | BT−BF |
+|---|---:|---:|---:|---:|---:|---:|
+| DEV | 206.80 | 206.16 | 203.44 | 202.62 | −0.64 [−1.25, −0.05] | −0.82 [−1.53, −0.10] |
+| Old TRAIN | 208.39 | 207.89 | 205.37 | 204.80 | −0.50 [−1.06, +0.06] | −0.58 [−1.19, +0.05] |
+| DEV−TRAIN | −1.59 | −1.73 | −1.93 | −2.17 | −0.14 [−0.99, +0.69] | −0.24 [−1.15, +0.66] |
+
+The separate **TRAIN-only** panel compares each configuration with itself. Rotation lowers added-row error in every stratum on both backbones. For old rows the increase is clear for +1 on both backbones and +3 on R. The large +1 baseline errors make comparisons of absolute changes **between** strata particularly hard to interpret. These are different parent populations, not randomized dose levels.
+
+| Additions | Row | RF | RT | BF | BT | RT−RF | BT−BF |
+|---|---|---:|---:|---:|---:|---:|---:|
+| +1 | Old | 451.96 | 455.60 | 444.23 | 449.08 | +3.64 [+1.86, +5.49] | +4.84 [+2.99, +6.77] |
+| +1 | Added | 422.30 | 412.82 | 418.48 | 408.18 | −9.48 [−11.98, −7.18] | −10.30 [−16.21, −5.49] |
+| +2 | Old | 209.80 | 210.76 | 207.02 | 207.57 | +0.96 [−0.48, +2.41] | +0.55 [−0.75, +1.85] |
+| +2 | Added | 214.44 | 212.19 | 211.53 | 209.36 | −2.25 [−3.13, −1.39] | −2.17 [−3.23, −1.11] |
+| +3 | Old | 227.91 | 229.99 | 223.16 | 224.65 | +2.07 [+0.77, +3.58] | +1.49 [−0.68, +3.27] |
+| +3 | Added | 207.08 | 204.85 | 203.34 | 201.68 | −2.22 [−3.68, −1.16] | −1.67 [−2.60, −0.80] |
+
+The 12 terminal fits matched all 288 signed draw and parent hashes. Against the signed long120 predictions on the same 27,721 matched DEV sites per fit, maximum absolute component difference was 1.15 × 10⁻⁵ eV/Å or less. All raw component sums were independently cross-checked with decimal-point parsing. The probes did not enter the primary decision.
+
 ## Fixed diagnostic before prediction
 
 These probes **cannot choose a backbone, a schedule, data, or any checkpoint**. They are separate from the primary experiment. Both E24 modes load identical M5 bytes. F (`base`) cycles through the G configurations of an ordinary anchor parent; T (`rotate`) cycles through its eligible G and added configurations. Both retain the five-row G exception. Protected-tail exposures are separate. A parent represented only in the protected G tail is not an ordinary anchor, even when M5 contains additional ordinary configurations for it. No data admission or change to a fit.
@@ -47,3 +74,11 @@ Mean presentations per eligible configuration per seed, independent of backbone.
 | +3 | 7.143 | 1.803 | 1.780 | 21.430 | 5.367 | 5.354 |
 
 The first pass starts on the old row. Median first update for added rows in +1 / +2 / +3 is 20,472 / 27,545 / 34,469, compared with 6,982 / 6,516.5 / 6,959 on old rows. Exposure bins therefore also reflect when training first encounters a configuration.
+
+## Reproduction
+
+Use an empty private workspace directly below `/mnt/homes/zwingel`, with `HOME`, `TMPDIR` and caches there, `LC_ALL=C`, one BLAS/OpenMP thread, the signed `loup-f2-refs` Python environment and `tools/loup_f3r_screen` on `PYTHONPATH`. Resolve all script names in `tools/loup_f3r_data`. Use CPU only except for an expressly released, guarded `predict` stage. Keep all per-frame files private. Arguments in capitals below are the SHA-256 values of the corresponding signed inputs.
+
+1. `rotate_gap.py freeze` consumes only the signed TRAIN ledger. Commit the public order receipts before loading configuration bytes with `rotate_gap.py extract --freeze FREEZE`. Reproduce the historical probe and load the native order proof via `rotate_gap.replay.py PROOF`. `dose.json` binds per-configuration counts and first updates for all seeds.
+2. After a signed whole training release, [native prediction](../../tools/loup_f3r_data/rotate_gap.predict.py) uses `predict EPOCHS TRAINING DOSE`, with separate OMat24 calls for each panel. Do not retry a busy sample or guard refusal automatically. After independent DEV sign-off, use `verify EPOCHS TRAINING DOSE --development DEVELOPMENT --predictions PREDICTIONS`. This ties the V42/V44 branch, core setting, signed terminal model, labels and prediction order to the long120 controls.
+3. [Paired estimation](../../tools/loup_f3r_data/rotate_gap.score.py) takes `ERRORS24` and, only for a separately approved follow-up, `--e72 ERRORS72`. [Analytical checks](../../tools/loup_f3r_data/rotate_gap.test.py) cover parent weighting, paired interactions, triplet contrasts and the distinction between withheld and unseen.

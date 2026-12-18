@@ -1,0 +1,33 @@
+{
+  "dose": "62aa9f49b09064641cd23bb5986ad4e0d25f2e537aa13f6be6b5e3012c7bf876",
+  "driver": "ecacd2eda14a8f618b8348d66736c79f0cda9f4be9ff054ae887d5e107b5645b",
+  "files": {
+    "BF-42.families.csv": "8bd2823eaa22b724eb6ae64cb26d9faff4b264173bd1e4e71dce797a2ecff43e",
+    "BF-42.matched.csv": "164880d0c2e99b01a156451f711e6a67ec9e8b782b4ac739499f20061a2c44c7",
+    "BF-43.families.csv": "72cace9ed4b56985cbaff841e2151dba05ea541be1d379d9ad86c9a08085ff63",
+    "BF-43.matched.csv": "7fe723acd53dbf3fd6f9a3c26888e70c7bb869a0176d32574aef057cfccfe627",
+    "BF-44.families.csv": "79674a91086f2fba1639a58b731b6d6fdf9a3ce2468f53c01cfb036c0b78cf22",
+    "BF-44.matched.csv": "1f612927d9d3918b4188e4f71daddc1e7ce53bee95c68ff082098f7596b55290",
+    "BT-42.families.csv": "56d1f84075a76a34dc2c3ef1156a7f6dedc6219eae1ceae0f0f975d749d029d5",
+    "BT-42.matched.csv": "66fa7f9f4e5667c7fd673bf132a2be4a56ca46029972884c710e8723593fa0a4",
+    "BT-43.families.csv": "8b90ec3087a2bec8e95955472834edc02cd8540ea76fa02e8a099e74b293d9f0",
+    "BT-43.matched.csv": "fe2d5b061acfe9429724a754b47844062f29361eced889bf21cc3c6d6fbb7c5e",
+    "BT-44.families.csv": "0856a29a8638041a64a96c5054813893966e21afebe1f5c2f38029af48dd7aee",
+    "BT-44.matched.csv": "4159a8faf046c4405eb10ad467e7790987dd48db374814e455ed4ab69a8171df",
+    "RF-42.families.csv": "9851cbb76feb40c2601b764b3deb67c010cc3d8c7d7725b86a3c78549c562f09",
+    "RF-42.matched.csv": "d2883ab41249df54af7a46177b906d9066aa80d0652801bd28c6fc049ce6ef07",
+    "RF-43.families.csv": "a0c67f262600b05bbe62729f325134b19354879ea1879c41a4751042afc91236",
+    "RF-43.matched.csv": "6c310298cf1fe64546812c014743e32c8bd3efaf2fbf5765f4471a32e4b7da03",
+    "RF-44.families.csv": "e2e366ad5cb9f03e6ac5e0559e556b47b23e0a6223fb4dbfc26d67883547622b",
+    "RF-44.matched.csv": "ebbdc13f4b13246dc3da52005f5d79b3eb24336fff8061d7f2d7a69975ea507a",
+    "RT-42.families.csv": "763740f25ad994e90dd64d4cefeefb4422f052a946c045a032cd1991a331ed2e",
+    "RT-42.matched.csv": "1d718426a6a3ea5613b97c3de1e72ebcf48e4743e460e601ad81e4ed4d152327",
+    "RT-43.families.csv": "1905af102648258b7c04afb8640ae89d6a666f92e08f1938ac908364556cdfd6",
+    "RT-43.matched.csv": "54b49572865e1be46ab77fc38375d5ed82e75558808e7d0cf79bc2c477b72789",
+    "RT-44.families.csv": "c3306ce9f0c9824795499865ed95e9ec8d58edb9041ca220b44e5d361f9289e7",
+    "RT-44.matched.csv": "87707c41846551a4a220fc85463288b6c1e8cb6f35b8cef1ccb9247618e4c1d2"
+  },
+  "host": "leto",
+  "script": "390221f236a9bc7c9b99b4f00cd32e1ca55afd185575606c14be61fff254bd39",
+  "training": "02a1b04972cdffcd209fea6d06418ed5a5f9a63f4d1bd5acccc3150d404900b5"
+}
