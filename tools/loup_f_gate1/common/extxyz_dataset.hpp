@@ -22,6 +22,7 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -315,14 +316,59 @@ inline bool parse_strict_double(const std::string& s, double& out) {
     return parse_finite_field(s.c_str(), out);
 }
 
+// Optional TRAIN-only metadata. Do not grow Frame, change the checkpoint,
+// or parse evaluation identities. The numeric key is a lossless encoding of
+// the canonical nine AGM digits, NOT a hash of the composition or prototype.
+struct ParentKey {
+    uint32_t agm = UINT32_MAX;
+    int sites = 0;
+    std::string tag;
+};
+
+// Same lineage field as loup_f3r_data/acquire.py TAG. Indices following
+// spgNN distinguish source configurations and are not part of this tag.
+inline bool valid_parent_tag(std::string_view tag) {
+    const auto first = tag.find('_');
+    if (!first || first == tag.npos) return false;
+    for (size_t i = 0; i < first; ++i)
+        if (!(tag[i] >= 'A' && tag[i] <= 'Z') && !(tag[i] >= '0' && tag[i] <= '9')) return false;
+    size_t i = first + 1;
+    while (i < tag.size() && tag[i] >= '0' && tag[i] <= '9') ++i;
+    if (i == first+1 || tag.substr(i,4) != "_spg" || i+4 >= tag.size()) return false;
+    for (i += 4; i < tag.size(); ++i)
+        if (tag[i] < '0' || tag[i] > '9') return false;
+    return true;
+}
+
+inline bool parse_parent_sid(std::string_view sid, int sites, ParentKey& key) {
+    if (sites <= 0 || sid.size() <= 13 || sid.substr(0,3) != "agm" || sid[12] != '_') return false;
+    uint32_t id = 0;
+    for (size_t i = 3; i < 12; ++i) {
+        if (sid[i] < '0' || sid[i] > '9') return false;
+        id = 10*id + unsigned(sid[i]-'0');
+    }
+    const auto spg = sid.find("_spg",13);
+    if (spg == sid.npos) return false;
+    const auto end = sid.find('_',spg+4);
+    if (end == sid.npos || end+1 == sid.size() || sid.find_first_of(" \t\r\n\"") != sid.npos) return false;
+    auto tag = sid.substr(13,end-13);
+    if (!valid_parent_tag(tag)) return false;
+    key.agm = id;
+    key.sites = sites;
+    key.tag.assign(tag.data(),tag.size());
+    return true;
+}
+
 inline bool load_extxyz_checked(
     const std::string& path, std::vector<Frame>& frames_out,
     const std::string& default_head = "default",
     const std::string& default_source = "teacher",
     double head_w = 1.0,
-    std::string* err_out = nullptr, int threads = 1)
+    std::string* err_out = nullptr, int threads = 1, std::vector<ParentKey>* parent_keys = nullptr)
 {
+    const size_t key_start = parent_keys ? parent_keys->size() : 0;
     auto fail = [&](const std::string& msg) -> bool {
+        if (parent_keys) parent_keys->resize(key_start);
         if (err_out) *err_out = msg;
         return false;
     };
@@ -369,6 +415,7 @@ inline bool load_extxyz_checked(
     }
     if (starts.empty()) return fail("extxyz: empty file (0 frames) " + path);
     frames_out.resize(starts.size());
+    if (parent_keys) parent_keys->resize(key_start + starts.size());
     auto parse = [&](size_t index, std::vector<const char*>& tk, std::string& error) {
         auto fail = [&](std::string message) { error = std::move(message); return false; };
         const size_t li = starts[index].line;
@@ -382,6 +429,19 @@ inline bool load_extxyz_checked(
         std::string val;
         if (find_kv(hdr, "head", val)) f.head_name = val;
         if (find_kv(hdr, "source", val)) f.source_tag = val;
+        if (parent_keys) {
+            ParentKey& key = (*parent_keys)[key_start + index];
+            key.sites = n;
+            if (f.head_name != default_head || (default_head != "matpes" && default_head != "omat24"))
+                return fail("extxyz: invalid parent-draw TRAIN head at line " + std::to_string(li+2));
+            const bool sid = find_kv(hdr,"sid",val);
+            if (default_head == "omat24") {
+                if (!sid || hdr.find("sid=",hdr.find("sid=")+4) != hdr.npos || !parse_parent_sid(val,n,key))
+                    return fail("extxyz: missing, ambiguous or invalid OMat24 sid at line " + std::to_string(li+2));
+            } else if (sid) {
+                return fail("extxyz: unexpected sid on MatPES TRAIN frame at line " + std::to_string(li+2));
+            }
+        }
 
         double frame_w = 1.0;
         if (find_kv(hdr, "weight", val)) {
@@ -923,9 +983,11 @@ inline std::vector<Frame> make_synthetic_multihead_frames(
 
 inline bool read_extxyz_checked(
     const std::string& path, Vocab& vocab, const std::string& head_name, double weight,
-    bool add_to_vocab, std::vector<Frame>& out_frames, std::string* err_out = nullptr, int threads = 1)
+    bool add_to_vocab, std::vector<Frame>& out_frames, std::string* err_out = nullptr, int threads = 1,
+    std::vector<ParentKey>* parent_keys = nullptr)
 {
-    if (!load_extxyz_checked(path, out_frames, head_name, "teacher", weight, err_out, threads))
+    const size_t key_start = parent_keys ? parent_keys->size() : 0;
+    if (!load_extxyz_checked(path, out_frames, head_name, "teacher", weight, err_out, threads, parent_keys))
         return false;
     for (auto& f : out_frames) {
         if (add_to_vocab) {
@@ -936,6 +998,7 @@ inline bool read_extxyz_checked(
                 if (vocab.head_names[h] == f.head_name) { found_h = h; break; }
             if (found_h < 0) {
                 if (err_out) *err_out = "extxyz: unseen head '" + f.head_name + "' in " + path;
+                if (parent_keys) parent_keys->resize(key_start);
                 return false;
             }
             f.head_id = found_h;
@@ -948,6 +1011,7 @@ inline bool read_extxyz_checked(
                 int s = (f.Z[i] >= 1 && f.Z[i] <= MAX_Z) ? vocab.z_to_sp[f.Z[i]] : -1;
                 if (s < 0) {
                     if (err_out) *err_out = "extxyz: unseen Z=" + std::to_string(f.Z[i]) + " in " + path;
+                    if (parent_keys) parent_keys->resize(key_start);
                     return false;
                 }
                 f.sp[i] = s;
