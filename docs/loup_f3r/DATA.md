@@ -726,3 +726,45 @@ done
 "$PY" -B "$D" score "$R" "$OUT" --prepared "$PREP" --proof "$PROOF" &&
   "$PY" -B "$D" verify "$R" "$OUT" --prepared "$PREP" --proof "$PROOF"
 ```
+
+## X3 companion: equal-size replacement protocol
+
+[Separate evaluator](../../tools/loup_f3r_data/x3_development.py). Ask whether
+replacing the **last 83,971 static additions** of M3 with the complete
+admitted dynamic tranche helps at three million total frames. The guarded
+G rows, MatPES inputs, native V42 build, initial checkpoints, seeds and
+E24 update budget stay fixed. The substitution changes chemistry, parent
+coverage, forces, sizes, atom and edge counts; this is **not** a controlled
+estimate of a temperature effect. It cannot change the prior M5 decision.
+
+Require the separate admission proof and the signed static study before
+scoring. Check that the added dynamic formulas do not cross either DEV
+head. Retain the same G formula, source, oxygen, coordination and force
+strata. The main companion contrast is terminal X3 − M3; X3 − G gives
+context. Also score the last whole epoch of each arm within the shortest
+terminal training time of that seed, no interpolation. Reuse authenticated
+predictions from the G and static campaigns. Do not select checkpoints.
+
+Use the same conditional paired formula intervals, influence checks,
+full and retained masks, per-seed E/F/S and further-scale numeric screen
+as above, applied to **X3 − M3**. An advantage over G alone is insufficient.
+Use the same DEV labels, no locked scoring and no changes to any primary
+inputs, predictions, scripts or receipts.
+
+```sh
+D=tools/loup_f3r_data/x3_development.py
+R="$C/loup-f3r-x3-e24"
+OUT="$C/loup-f3r-mature/development/x3-e24"
+# Set PRIMARY to the published scale_development.json digest, PREP to the
+# signed X3 prepared.json digest and PROOF to the independent X3 audit digest.
+x3_eval() {
+  "$PY" -B "$D" "$1" "$R" "$OUT" --prepared "$PREP" --proof "$PROOF" --primary "$PRIMARY"
+}
+x3_eval audit
+for s in 42 43 44; do
+  python3 "$GUARD" "$PY" -B "$D" predict "$R" "$OUT" \
+    --prepared "$PREP" --proof "$PROOF" --primary "$PRIMARY" --runs "G-$s" "M3-$s" "X3-$s"
+done
+x3_eval score
+x3_eval verify
+```
