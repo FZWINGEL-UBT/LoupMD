@@ -14,6 +14,7 @@ from rotate_effects import ARMS, SEEDS, analyze, decisions
 
 FAMILIES = (223844, 8090, 1073202, 169419, 1)
 PROOF = 'e776976469976af3a42fbfeae012f2a54732255ec933a6aa4f91871747c2582a'
+ROTATION = 'c452fdd243c3c8a7a89e182a4a86b2d296d940f1103c810d265804ec077b0071'
 RELEASE = 'cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4'
 
 
@@ -66,10 +67,10 @@ class Rotation:
         self.arms = self.site_arms = arms
         self.runs = tuple(f'{a}-{s}' for s in SEEDS for a in self.arms)
         self.metrics = rotate.metrics
-        self.count = {a:778123 if a[0]=='B' else 722731 for a in self.arms}
+        self.count = {a:rotate.WIDTH[a[0]] for a in self.arms}
         build = dev.load(root/'build.json')
         self.engine, self.source = build['pin'],build['archive']
-        million.require_hash(root/'source.tar',self.source)
+        million.require_hash(Path(build['package'])/'source.tar',self.source)
         self.binaries = {f'8.{sm[1]}':build['builds'][sm]['binaries'] for sm in ('86','89')}
         require(ledger['build']==build and prepared['runner']==dev.sha256(Path(rotate.__file__)) and
                 prepared['preflight']==dev.sha256(Path(rotate_preflight.__file__)), 'Changed build or native reader')
@@ -79,17 +80,27 @@ def study(root, epochs, digest, prior=None):
     path = root/f'results/rotate_e{epochs}.json'
     million.require_hash(path,digest)
     ledger = dev.load(path)
+    million.require_hash(path.with_suffix('.csv'),ledger['table_sha256'])
     million.require_hash(root/'prepared.json',ledger['prepared'])
     p = dev.load(root/'prepared.json')
-    require(p['epochs']==epochs and p['release']==RELEASE, 'Different experiment')
-    check_files(root,{'frozen.json':p['frozen'],'rotate_draw.csv':p['draw'],'rotate_hist.csv':p['hist']})
+    require(p['epochs']==epochs and p['release']==RELEASE and p['proof']==ROTATION and
+            p['primary_audit']==PROOF and all(ledger[k]==p[k] for k in
+            ('epochs','backbone','prior','control','release','boundary','proof','draw','uptake','hist','curation')),
+            'Different experiment')
+    if prior:
+        require(p['prior']==prior['training']['training_report'] and
+                all(p[k]==prior['training'][k] for k in ('draw','hist','proof','boundary')), 'Different H72 prefix')
+    check_files(root,{'build.json':p['build'],'frozen.json':p['frozen'],'rotate_draw.csv':p['draw'],
+                      'rotate_hist.csv':p['hist']})
+    check_files(root.parent,{'loup-f3r-rotate-proof/proof.json':ROTATION,
+                             'loup-f3r-rotate-audit-v1/audit.json':p['boundary']})
     arms = ARMS if epochs==24 else tuple(prior['screen']['diagnostic']+m for m in 'FT')
     require(set(ledger['fits'])=={f'{a}-{s}' for s in SEEDS for a in arms}, 'Missing cell or different backbone')
     mode = Rotation(root,ledger,p,epochs,arms)
     return ledger,p,mode
 
 
-def draw_proof(path, epochs, old):
+def draw_proof(path, epochs):
     with path.open(newline='') as f:
         rows = {(r['seed'],r['mode'],int(r['epoch'])):r for r in csv.DictReader(f)}
     # The first visit is canonical G. All slots therefore agree for the first
@@ -103,20 +114,12 @@ def draw_proof(path, epochs, old):
                 require(all(r[k]==first[k] for k in slots), 'Unmatched parent, replay or mandatory slot')
             f,t = rows[s,'F',e],rows[s,'T',e]
             require(all((f[k]==t[k])==(e<=3) for k in ('draw','uid_fnv')), 'Incorrect first rotation')
-    if old:
-        prior = path.parent.parent/'loup-f3r-rotate-e24'/path.name
-        million.require_hash(prior,old['training']['draw'])
-        with prior.open(newline='') as f:
-            for r in csv.DictReader(f):
-                e = int(r['epoch'])
-                if e<=24:
-                    require(rows[r['seed'],r['mode'],e]==r,'Different short-horizon prefix')
     return rows
 
 
 def matches(root, epochs, ledger, p, mode, old):
     fits, signatures, budgets, matched = {},{},{},{}
-    draws = draw_proof(root/'rotate_draw.csv',epochs,old)
+    draws = draw_proof(root/'rotate_draw.csv',epochs)
     for seed in SEEDS:
         curves = {}
         for arm in mode.arms:
@@ -127,7 +130,7 @@ def matches(root, epochs, ledger, p, mode, old):
             plan = dev.load(folder/'plan.json')
             require(plan==item['plan'] and plan['prepared']==ledger['prepared'] and
                     (plan['architecture'],plan['mode'],plan['epochs'])==(arm[0],arm[1],epochs) and
-                    all(plan[k]==p[k] for k in ('runner','preflight','release','boundary','curation','frozen')) and
+                    all(plan[k]==p[k] for k in ('runner','preflight','release','boundary','proof','curation','frozen','build')) and
                     dev.load(folder/'command.json')==p['commands'][name]==item['command'], 'Different training plan')
             fit = dev.fit(root,name,mode)
             _, receipt, record = fit
@@ -145,15 +148,15 @@ def matches(root, epochs, ledger, p, mode, old):
         for a in mode.arms:
             for i,r in enumerate(curves[a]):
                 target = draws[str(seed),a[1],i+1]
-                require(all(r[k]==target[k] for k in ('draw','uid_fnv','parent_fnv')) and
+                require(all(r[k]==target[k] for k in ('draw','uid_fnv','parent_fnv','slot_fnv','low_fnv')) and
                         r['atoms']==int(target['atoms']) and r['s1_edges']==r['s2_edges']==int(target['edges']),
                         'Unmatched architecture draws')
         seconds = min(c[-1]['train_s'] for c in curves.values())
         budgets[str(seed)] = seconds
         matched[str(seed)] = {a:max(r['epoch'] for r in c if r['train_s']<=seconds) for a,c in curves.items()}
     require(budgets==ledger['budget_s'] and matched==ledger['matched_time'], 'Different common clock')
-    return dict(prepared=ledger['prepared'],draw=p['draw'],hist=p['hist'],matched_time=matched,
-                budget_s=budgets,fits=signatures),fits
+    return dict(prepared=ledger['prepared'],matched_time=matched,budget_s=budgets,fits=signatures,
+                **{k:p[k] for k in ('draw','hist','proof','boundary','build')}),fits
 
 
 def points(signed, name, epochs):
