@@ -1,0 +1,755 @@
+{
+  "scope": "Moving STO-5000 deployment cost on distinct trajectories of E24 RT-42 and BT-42. NOT_10PS. Not an accuracy or stability qualification, isolated ACE overhead, or cross-device estimate. Both failed the separate Si12O4 physics gate.",
+  "measurement_date_CET": "2026-12-18",
+  "source": "fee3e1710f0a0b93d675ed01684cba9a33a3aaca",
+  "build": "NativeEngine production loup_f_md, CUDA 13.2.86, sm_89. One pinned binary for both architectures and orders.",
+  "device": "leeloo; NVIDIA RTX 4000 Ada Generation, 595.99.02, 130.00 W",
+  "model_order": [
+    "LOUPFV42",
+    "LOUPFV44"
+  ],
+  "trained_pair": [
+    "RT-42",
+    "BT-42"
+  ],
+  "exposure": "E24 terminal EMA equals epoch-24 bytes, 98304 updates and 25165824 presentations each. All 24 draw, UID, parent, low and slot hashes, atom and both edge counts agree with the signed T/42 M5 rotation schedule. Only extra BT command argument: --ace-backbone 1.",
+  "training_sha256": {
+    "RT-42": {
+      "command.json": "a1576f1faf71eca52d2d7fcba4e49979672628971b0ba79ef269f774574b9492",
+      "fit.json": "93a309152b6dfa2ed5ee7c935cff57bc573ac6e60ee839dda0181bb6be9280fe",
+      "plan.json": "a86269f2545fc038df855393e56bea9a94144332cbf6e080b853143b079a19a5",
+      "final.loupf": "fe9766e4bb6cb91b43cc8744011d6e04bf6b786ecfdda4f022b2be0625be7974",
+      "epoch-24.loupf": "fe9766e4bb6cb91b43cc8744011d6e04bf6b786ecfdda4f022b2be0625be7974"
+    },
+    "BT-42": {
+      "command.json": "d7887e22836926c8075f8b8301bde6541d53e6cf8ba2dba0dc7a8bc930daa65b",
+      "fit.json": "d4425c52cc1f2f95cb032be53c2441bfa9a443b21c192515d97b3cf511479a8a",
+      "plan.json": "12854a76d2032fd44cac4ffc3e37804c335bc308ccda575cbc212447343abba3",
+      "final.loupf": "e64ee85990bb2a7e5a40ec8186f86df87d27d49dc78e677142799514dad1d15d",
+      "epoch-24.loupf": "e64ee85990bb2a7e5a40ec8186f86df87d27d49dc78e677142799514dad1d15d"
+    }
+  },
+  "inputs_sha256": {
+    "/mnt/homes/zwingel/loup-f3r-kernel/backbone44/src89/build/loup_f_md/sm_89/loup_f_md": "a37849066b0ab0f4c46b726bc913353396b675cd5c4074e20210614b738b2a4a",
+    "/mnt/homes/zwingel/loup-f-experts/exp1/sto-5000.xyz": "a51ac871438a31e44f0c6d51e9a2e7e4bcf06800809c37e49791b8e55f7b8f6d",
+    "/mnt/homes/zwingel/loup-f3r-kernel/backbone44/sha256sums": "33c09a9999092b96c49bf0d2c65456a0fa1deedbea7b6ceaf2b19bc0f8ae230c",
+    "/mnt/homes/zwingel/loup-f3r-rotate-e24/rotate_draw.csv": "20e56b4ae2c54f064585b53c5ca3565934fc2f81f51826193a34331c0ab04425",
+    "/mnt/homes/zwingel/loup-f3r-rotate-e24/prepared.json": "1fb339551643c7ed2e8515a134d209023dc6f62a4329414023378f82a4bfed94",
+    "/mnt/homes/zwingel/loup-f3r-rotate-e24/results/rotate_e24.json": "02a1b04972cdffcd209fea6d06418ed5a5f9a63f4d1bd5acccc3150d404900b5",
+    "/mnt/homes/zwingel/loup-f3r-rotate-e24/results/rotate_e24.csv": "a6934d591255f0c393d7c51bdb53e30f1bbf123052720c6c29f8db953b24b391",
+    "/mnt/homes/zwingel/loup-f3r-md/rotate-e24/receipt.sha256": "53d1e765883b5f8444412c2171041c36f47077652c62aab25dc36e26d55c2946",
+    "/mnt/homes/zwingel/loup-f3r-md/rotate-e24/manifest.json": "38e0495d1d063122627a6142c3dc476f9e6ab9850537248ae4ce479e81b2e9d5",
+    "/mnt/homes/zwingel/loup-f3r-md/rotate-e24/physics.json": "48a404fc501a22336bec31a2a1c0b99760b9c7de687cac26d3374916a27d105f"
+  },
+  "SASS": {
+    "kernel": "FP32 ACE products and SiteTape mixer, native site joint. Static slots incl. padding; not dynamic cost.",
+    "resources_sha256": "dd11480e8a56393aee4b9187b374063c7028354dacdb23003611026fa09d77a9",
+    "uncompressed_sha256": "7b78a5eb5f1be4e73916a9df7db030defa4467409231f9ab8eda94750e251e0b",
+    "columns": [
+      "kernel",
+      "REG",
+      "SASS_slots",
+      "LDL_STL",
+      "STACK_bytes",
+      "LOCAL_bytes",
+      "SHARED_bytes"
+    ],
+    "resources": [
+      [
+        "k_products<false>",
+        40,
+        600,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "k_products<true>",
+        64,
+        1224,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "mix<false>",
+        38,
+        96,
+        0,
+        0,
+        0,
+        2112
+      ],
+      [
+        "mix<true>",
+        37,
+        96,
+        0,
+        0,
+        0,
+        2112
+      ],
+      [
+        "k_site_joint_md<false>",
+        34,
+        680,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "k_site_joint_md<true>",
+        48,
+        704,
+        0,
+        0,
+        0,
+        0
+      ]
+    ]
+  },
+  "prequalification": "Signed Dynamics RT-42/BT-42 nominal and separate 0.8 Å derivative and covariance controls passed on STO-40 and Si12O4, no quarantine. Before timing: moving STO-5000 --steps 200 --every 1, all 201 samples finite, closest >0.8 Å, peak absolute drift <=0.020 meV/atom.",
+  "moving_200fs_before_timing": [
+    {
+      "closest_A": 1.68632,
+      "max_abs_meV_at": 0.007826044,
+      "final_meV_at": 0.002993505,
+      "final_K": 287.4951,
+      "T_K_range": [
+        235.2571,
+        300.0
+      ],
+      "final_MSD_A2": 0.05293835,
+      "final_fraction_gt_1A": 0.0,
+      "rebuilds": 12,
+      "step_at_peak": 132,
+      "signed_peak": 0.007826044,
+      "first_over_0_020": null
+    },
+    {
+      "closest_A": 1.68026,
+      "max_abs_meV_at": 0.0068677558,
+      "final_meV_at": 0.0034358474,
+      "final_K": 278.9698,
+      "T_K_range": [
+        231.3614,
+        300.0
+      ],
+      "final_MSD_A2": 0.04739483,
+      "final_fraction_gt_1A": 0.0,
+      "rebuilds": 12,
+      "step_at_peak": 132,
+      "signed_peak": 0.0068677558,
+      "first_over_0_020": null
+    }
+  ],
+  "protocol": "One process per order with fresh LOUP_CACHE_DIR and CUDA cache. Restart every arm from identical frame and seeded velocities. Whole-step synchronized host wall includes Verlet, force graph, list maintenance, reporting and memory samples. Memory is sampled device-wide, not peak allocation.",
+  "command": "loup_f_md --mode nve --ckpt A --compare-ckpt B --xyz sto-5000.xyz --head matpes --frame 0 --integrator verlet --dt-fs 1 --temp 300 --seed 42 --skin 0.5 --steps 5000 --every 250",
+  "per_arm": {
+    "warm_steps": 250,
+    "timed_steps": 4750,
+    "total_forces": 5001,
+    "timed_forces": 4750,
+    "timed_graph_launches": 4750,
+    "memory_samples": 20
+  },
+  "observations": "Each runtime banner verified ordered=1, graph=1, analytic P14-SIMT8 FP32, site joint=1; angular transport, bond and scalar joint off. ACE backbone=0 on RT, 1 on BT. Initial energy/stress and first sample matched respective preflight, distinct paths between fits.",
+  "ratio_definition": "Mean V44 wall / mean V42 wall. Each process runs ABBA then BAAB, first A=V42 then A=V44. Ratios normalized to V44/V42 regardless of order. All 16 arms included.",
+  "timing": {
+    "wall_ratio": 1.148792401,
+    "process_ratios": [
+      1.148577703,
+      1.149006983
+    ],
+    "quartet_ratios": [
+      1.14752444,
+      1.149631416,
+      1.149068717,
+      1.14894537
+    ],
+    "mean_ns_atom_step": [
+      169.648299,
+      194.890676625
+    ],
+    "mean_ms_step": [
+      0.848241495,
+      0.974453384
+    ],
+    "mean_SM_MHz": [
+      2386.875,
+      2372.7631625
+    ],
+    "mean_sampled_util_pct": [
+      97.84375,
+      97.1462
+    ],
+    "mean_rebuild_duty_pct": [
+      6.042105,
+      6.042105
+    ],
+    "timed_s_range": [
+      4.02450359,
+      4.63799296
+    ]
+  },
+  "strict_replay": "PASS",
+  "exceptions": [],
+  "per_model_replay": [
+    {
+      "model": "LOUPFV42",
+      "count": 8,
+      "reported_states": 1,
+      "timed_rebuilds": [
+        287
+      ],
+      "trajectory_sha256": [
+        "878833448186cfe64961d4c42934b37e2719c3b08bd6f4e651a1ef9f21662fc8",
+        "878833448186cfe64961d4c42934b37e2719c3b08bd6f4e651a1ef9f21662fc8",
+        "878833448186cfe64961d4c42934b37e2719c3b08bd6f4e651a1ef9f21662fc8",
+        "878833448186cfe64961d4c42934b37e2719c3b08bd6f4e651a1ef9f21662fc8",
+        "878833448186cfe64961d4c42934b37e2719c3b08bd6f4e651a1ef9f21662fc8",
+        "878833448186cfe64961d4c42934b37e2719c3b08bd6f4e651a1ef9f21662fc8",
+        "878833448186cfe64961d4c42934b37e2719c3b08bd6f4e651a1ef9f21662fc8",
+        "878833448186cfe64961d4c42934b37e2719c3b08bd6f4e651a1ef9f21662fc8"
+      ],
+      "final_MSD_A2": [
+        0.04998314,
+        0.04998314,
+        0.04998314,
+        0.04998314,
+        0.04998314,
+        0.04998314,
+        0.04998314,
+        0.04998314
+      ],
+      "final_meV_at": [
+        0.0048457218,
+        0.0048457218,
+        0.0048457218,
+        0.0048457218,
+        0.0048457218,
+        0.0048457218,
+        0.0048457218,
+        0.0048457218
+      ]
+    },
+    {
+      "model": "LOUPFV44",
+      "count": 8,
+      "reported_states": 1,
+      "timed_rebuilds": [
+        287
+      ],
+      "trajectory_sha256": [
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf"
+      ],
+      "final_MSD_A2": [
+        0.05181182,
+        0.05181182,
+        0.05181182,
+        0.05181182,
+        0.05181182,
+        0.05181182,
+        0.05181182,
+        0.05181182
+      ],
+      "final_meV_at": [
+        0.0040386292,
+        0.0040386292,
+        0.0040386292,
+        0.0040386292,
+        0.0040386292,
+        0.0040386292,
+        0.0040386292,
+        0.0040386292
+      ]
+    }
+  ],
+  "replay_metric": "Distinct printed trajectories within a model: initial energy/stress, all 21 nve reports, rebuild and energy summaries; no claim below print resolution.",
+  "movement_first_of_each_model": [
+    {
+      "closest_A": 1.6838,
+      "max_abs_meV_at": 0.007826044,
+      "final_meV_at": 0.0048457218,
+      "final_K": 262.3476,
+      "T_K_range": [
+        249.0596,
+        300.0
+      ],
+      "final_MSD_A2": 0.04998314,
+      "final_fraction_gt_1A": 0.0,
+      "rebuilds": 302
+    },
+    {
+      "closest_A": 1.68026,
+      "max_abs_meV_at": 0.0076568522,
+      "final_meV_at": 0.0040386292,
+      "final_K": 263.3046,
+      "T_K_range": [
+        245.7412,
+        300.0
+      ],
+      "final_MSD_A2": 0.05181182,
+      "final_fraction_gt_1A": 0.0,
+      "rebuilds": 302
+    }
+  ],
+  "binary_ids": [
+    {
+      "order": "ABBABAAB",
+      "build_id": "db38bf47cc933510",
+      "A_id": "322a6ca38710184a",
+      "B_id": "f3fa9533ccd3a502",
+      "xyz_id": "a4143e7b57ebc353",
+      "device": "0",
+      "sm": "89",
+      "driver": "13020",
+      "runtime": "13020",
+      "gpu": "NVIDIA RTX 4000 Ada Generation"
+    },
+    {
+      "order": "ABBABAAB",
+      "build_id": "db38bf47cc933510",
+      "A_id": "f3fa9533ccd3a502",
+      "B_id": "322a6ca38710184a",
+      "xyz_id": "a4143e7b57ebc353",
+      "device": "0",
+      "sm": "89",
+      "driver": "13020",
+      "runtime": "13020",
+      "gpu": "NVIDIA RTX 4000 Ada Generation"
+    }
+  ],
+  "diagnostics": "Exclusive gpu_guard.py and two idle samples before each launch. nvidia-smi sampled every 250 ms, approximate windows ending at nve_clock timestamps. Duty is rebuilds/timed steps; sampled GPU utilization reported separately. No clock or power adjustment.",
+  "evidence_directory": "/mnt/homes/zwingel/loup-f3r-check/ace-inference-fee3e1710f",
+  "preflight": {
+    "guard": "[guard] util=0/0 apps=0 mem=2MiB 14:26:12 CET",
+    "raw_sha256": {
+      "evidence/pre.log": "cef1b6fc1ba0590b872b45eabbd38987d0689c5fde7778270883b81bd9f62113",
+      "evidence/pre-gpu.csv": "38419c14e34cbab75b7b63bd9ee80a64dbefe6d3c35f4f3d5ba8a10de3143ae0"
+    }
+  },
+  "processes": [
+    {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 14:26:45 CET",
+      "raw_sha256": {
+        "evidence/fwd.log": "189bed5e61e849d0cc7119d094bd0fe13eb10c728c93515b965097c45270b540",
+        "evidence/fwd-gpu.csv": "e8581ab4760dac9a8acc2645e5f96fbf3c8c37e6f640e88ba904c0d81fcc847d"
+      }
+    },
+    {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 14:28:13 CET",
+      "raw_sha256": {
+        "evidence/rev.log": "d6e00f5814874d444e0b434bb0652ebbed662623e7ecc5735bbf2f9d0c16d6ef",
+        "evidence/rev-gpu.csv": "1f6c6fc9d0e97569dea2f9905bb048d8dd609fa00d7a67cb51f3b45e9a1effa5"
+      }
+    }
+  ],
+  "columns": [
+    "model",
+    "wall_s",
+    "ns_atom_step",
+    "timed_rebuilds",
+    "max_sampled_used_bytes",
+    "n_gpu",
+    "SM_mean_MHz",
+    "SM_min_MHz",
+    "SM_max_MHz",
+    "memory_min_MHz",
+    "memory_max_MHz",
+    "util_min_pct",
+    "util_max_pct",
+    "power_min_W",
+    "power_max_W",
+    "min_C",
+    "max_C",
+    "util_mean_pct",
+    "rebuild_duty_pct",
+    "ms_step"
+  ],
+  "rows": [
+    [
+      "LOUPFV42",
+      4.03195206,
+      169.766402,
+      287,
+      221315072,
+      16,
+      2400.0,
+      2400.0,
+      2400.0,
+      8551.0,
+      8551.0,
+      97.0,
+      98.0,
+      22.76,
+      91.82,
+      43.0,
+      48.0,
+      97.5,
+      6.042105,
+      0.848832013
+    ],
+    [
+      "LOUPFV44",
+      4.61627323,
+      194.369399,
+      287,
+      225509376,
+      19,
+      2400.0,
+      2400.0,
+      2400.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      91.94,
+      97.36,
+      47.0,
+      51.0,
+      98.0,
+      6.042105,
+      0.971846996
+    ],
+    [
+      "LOUPFV44",
+      4.63028219,
+      194.95925,
+      287,
+      225509376,
+      18,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      96.4,
+      97.81,
+      51.0,
+      54.0,
+      98.0,
+      6.042105,
+      0.974796251
+    ],
+    [
+      "LOUPFV42",
+      4.02587669,
+      169.510598,
+      287,
+      221315072,
+      16,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      93.0,
+      96.13,
+      54.0,
+      55.0,
+      98.0,
+      6.042105,
+      0.847552987
+    ],
+    [
+      "LOUPFV44",
+      4.62994333,
+      194.944982,
+      287,
+      225509376,
+      19,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      93.49,
+      98.79,
+      55.0,
+      58.0,
+      98.0,
+      6.042105,
+      0.974724912
+    ],
+    [
+      "LOUPFV42",
+      4.02730741,
+      169.570838,
+      287,
+      221315072,
+      16,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      87.0,
+      98.0,
+      93.39,
+      97.9,
+      58.0,
+      59.0,
+      97.3125,
+      6.042105,
+      0.847854192
+    ],
+    [
+      "LOUPFV42",
+      4.02708706,
+      169.56156,
+      287,
+      221315072,
+      16,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      93.9,
+      95.26,
+      59.0,
+      61.0,
+      98.0,
+      6.042105,
+      0.847807802
+    ],
+    [
+      "LOUPFV44",
+      4.62964159,
+      194.932277,
+      287,
+      225509376,
+      18,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      86.0,
+      98.0,
+      94.71,
+      100.37,
+      61.0,
+      63.0,
+      97.3333,
+      6.042105,
+      0.974661387
+    ],
+    [
+      "LOUPFV44",
+      4.62762129,
+      194.847212,
+      287,
+      225509376,
+      19,
+      2272.1053,
+      210.0,
+      2400.0,
+      405.0,
+      8551.0,
+      2.0,
+      98.0,
+      11.57,
+      97.79,
+      42.0,
+      54.0,
+      92.9474,
+      6.042105,
+      0.974236061
+    ],
+    [
+      "LOUPFV42",
+      4.02450359,
+      169.452783,
+      287,
+      221315072,
+      16,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      97.0,
+      98.0,
+      92.85,
+      96.7,
+      54.0,
+      56.0,
+      97.9375,
+      6.042105,
+      0.847263914
+    ],
+    [
+      "LOUPFV42",
+      4.02810928,
+      169.604601,
+      287,
+      221315072,
+      16,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      92.98,
+      94.27,
+      56.0,
+      58.0,
+      98.0,
+      6.042105,
+      0.848023006
+    ],
+    [
+      "LOUPFV44",
+      4.62538425,
+      194.753021,
+      287,
+      225509376,
+      18,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      90.0,
+      98.0,
+      93.99,
+      99.52,
+      58.0,
+      61.0,
+      97.5556,
+      6.042105,
+      0.973765105
+    ],
+    [
+      "LOUPFV42",
+      4.03058765,
+      169.708954,
+      287,
+      221315072,
+      16,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      94.66,
+      97.87,
+      60.0,
+      62.0,
+      98.0,
+      6.042105,
+      0.848544768
+    ],
+    [
+      "LOUPFV44",
+      4.63208975,
+      195.035358,
+      287,
+      225509376,
+      19,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      95.16,
+      100.44,
+      62.0,
+      64.0,
+      98.0,
+      6.042105,
+      0.975176789
+    ],
+    [
+      "LOUPFV44",
+      4.63799296,
+      195.283914,
+      287,
+      225509376,
+      18,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      86.0,
+      98.0,
+      99.48,
+      100.9,
+      64.0,
+      66.0,
+      97.3333,
+      6.042105,
+      0.976419571
+    ],
+    [
+      "LOUPFV42",
+      4.03775307,
+      170.010656,
+      287,
+      221315072,
+      16,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      95.94,
+      99.49,
+      65.0,
+      66.0,
+      98.0,
+      6.042105,
+      0.850053278
+    ]
+  ],
+  "admission_only": {
+    "guard": "util=98/0 apps=0 mem=2MiB 14:27:24 CET",
+    "status": 75,
+    "detail": "Immediate reverse-order preflight declined before any MD process or timing arm was launched. Fresh idle admission for that order only. No timing reruns or exclusions.",
+    "sha256": "4fba72d085173487228eac6b5fd5ce7175a903626c10624412d2807a8aaea9ec"
+  },
+  "paired_terminal_counts": {
+    "atoms": 304010124,
+    "s1_edges": 7859288362,
+    "s2_edges": 7859288362,
+    "draw": "ee4e3225091d757f",
+    "parent_fnv": "6a924d0ec472bd93"
+  },
+  "activation_energies_eV": [
+    -39230.2687712086,
+    -39313.7582395717
+  ],
+  "device_sample_range_MHz": [
+    210.0,
+    2400.0
+  ]
+}
