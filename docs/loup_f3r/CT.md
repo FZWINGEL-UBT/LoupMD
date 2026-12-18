@@ -4,6 +4,12 @@ This conditional experiment admits **one new treatment only**, CT. It does not r
 
 **CPU admission:** [commands](ct_e24_prepared.json) `b6e2b71060679ddc055490a6cfcf195f1431f82504f474bbbf9e9565a00a3e19` · [input order](ct_e24_frozen.json) · [binary identities](ct_e24_build.json) · [independent numerical checks](HIGH_CHECKS.md). The [CT reader](../../tools/loup_f3r_screen/ct.py) verified the six old T controls, the initial live/EMA prefix of all three C smokes, every high-role group and mixer row active after fitting, and 18/18 independent lift cases at source pin `7f46f5007c9b6231160b0e00c54768690d79ae02`. These are admission checks, not E24 training results.
 
+## Independent decisions
+
+**No numeric win or physical qualification.** In the [signed development report](ct_development_e24.json), CT − RT general and rare force RMSE were −5.85 and −7.99 meV/Å. The rare improvement misses the −10 margin. Against BT, general and rare improve by 2.32 and 2.04 meV/Å, but low and validation-low worsen by **1.06 and 1.90 meV/Å**. Uncertainty spanning zero does not meet the no-worsening rule.
+
+The [signed physical test](PHYSICS_CT_E24.md) passed 12/12 nominal and contact controls. Only **3/6** starts passed through 200 fs or through 10 ps, all STO-40. Si12O4 first exceeded 0.02 meV/atom after **3, 2 and 2 fs** (seeds 42–44). CT improved on RT but missed the BT comparison on STO median and Si12O4 worst peak. Passing a separate STO timing gate cannot reverse this result.
+
 ## Training result — 18 December 2026
 
 [Signed CT report](ct_e24.json) `75d038d5737ae6912d6b8259a2f436a6565ccd99c4905291d998db92d6afffe0` · [72 epoch rows](ct_e24.csv) · [original RT/BT rows](rotate_e24.csv).
