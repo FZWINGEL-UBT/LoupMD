@@ -979,3 +979,63 @@ done
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" score "$@"
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" verify "$@"
 ```
+
+### E24 result: V44 improves all four masks but misses both target gains
+
+[Verified E24 scores](rotate_development_e24.json) · SHA-256
+`6166d369a4e7256813ad55fedab4982688f4d82dd81e3adc709b09f52d455460`.
+The 12 signed fits (`02a1b04972cd…`, native `fee3e1710f…`) passed the
+matched-draw and activation checks. Guarded trillian inference scored
+12 terminal EMAs and nine additional common-clock checkpoints. Each
+architecture saw the same ordered configurations within mode. F and T
+had identical UIDs for the first three epochs and identical parent slots
+throughout. For multiplicities 1/2/3/4/5, visits per eligible T row were
+7–8 / 3–4 / 2–3 / 1–2 / 1–2. F gave each G row 7–8 visits except for
+the five-row parent (1–2); the additions received zero.
+
+Component force RMSE (meV/Å) after 98,304 updates. Brackets are conditional
+95% paired formula limits. RF/RT are V42, BF/BT V44; F uses the G rows,
+T rotates within the same parents. Contrasts use unrounded errors.
+
+| Mask | RF | RT | BF | BT | Primary BT − RT [limits] | Seeds 42 / 43 / 44 |
+|---|---:|---:|---:|---:|---:|---:|
+| General | 206.68 | 206.03 | 203.32 | 202.50 | −3.53 [−4.53, −2.54] | −2.63 / −3.66 / −4.31 |
+| Rare | 341.45 | 341.20 | 337.65 | 335.25 | −5.95 [−9.35, −2.55] | −7.31 / −6.80 / −3.74 |
+| Low | 149.00 | 148.31 | 142.27 | 138.81 | −9.50 [−14.23, −4.83] | −9.16 / −8.25 / −11.10 |
+| Validation low | 107.14 | 109.17 | 103.47 | 101.69 | −7.48 [−15.24, −1.25] | −6.71 / −6.52 / −9.16 |
+
+**Neither direction cleared the numeric rule.** V44 improved each mask
+in every seed and passed the safeguards. General and rare gains fell
+short of 5 and 10 meV/Å respectively. The predeclared H72 diagnostic
+therefore uses B by default, not because it qualified for scaling.
+
+| RMSE change | General | Rare | Low | Validation low |
+|---|---:|---:|---:|---:|
+| BF − RF | −3.36 | −3.81 | −6.72 | −3.67 |
+| RT − RF | −0.64 | −0.26 | −0.69 | +2.02 |
+| BT − BF | −0.82 | −2.40 | −3.47 | −1.78 |
+| Interaction | −0.17 [−1.05, +0.72] | −2.14 [−7.56, +2.76] | −2.78 [−7.46, +1.86] | −3.80 [−11.15, +1.37] |
+
+Rotation reduced general RMSE slightly in both backbones. For B it also
+reduced low RMSE (−3.47 [−6.02, −0.82]). **None of the interaction
+intervals excluded zero**: a larger measured rotation gain in B does not
+establish a different response to rotation.
+
+* BT − RT MAE changed by −2.43/−4.95/−4.06/−2.52 in mask order.
+  Removing one formula kept all four RMSE changes negative. Retained
+  general, rare and validation-low RMSE changed by −3.70, −5.46 and
+  −4.71; the last interval [−11.09, +0.14] included zero.
+* Exploratory low RMSE changed by −8.32/−10.53 for G-seen/unseen,
+  −9.65/−9.72 below/at least 0.1 eV/Å, −14.41/−7.56 below/at least
+  three neighbours and −12.02/−7.82 for oxygen/other. Upstream
+  validation **and** unseen had only 29 formulas (415 sites), with
+  +3.76 [−3.95, +9.86]; broad improvement is not uniform evidence.
+* Pooled full-head MatPES/OMat24 energy RMSE changed −5.720/−0.904
+  meV/atom and stress −5.839/−0.090 meV/Å³. OMat24 stress increased
+  by 0.006 for seed 42. Neither head worsened in every seed.
+* BT took 604.40/491.36/485.15 native training seconds versus RT
+  538.42/441.36/432.62. At the four-arm ceilings 536.31/441.05/432.62 s,
+  both B cells reached E21; RF reached E24/24/23 and RT E23/23/24.
+  BT − RT remained negative: −2.67/−5.15/−7.88/−6.40, with all four
+  paired intervals below zero. This whole-epoch sensitivity changes
+  schedule position and is not an inference-speed measurement.
