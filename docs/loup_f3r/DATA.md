@@ -727,6 +727,52 @@ done
   "$PY" -B "$D" verify "$R" "$OUT" --prepared "$PREP" --proof "$PROOF"
 ```
 
+### Static expansion results
+
+**The 5M pool improved rare-site force error but did not clear the
+further-scale screen.** The extra static frames added neither parents nor
+formulas. [Verified scores](scale_development.json), SHA-256
+`e972fe120c64cba7cf93e2e371c3409a02fc8025fa3c8bdd822148e8efad247f`,
+bind the native training report `2735f2d5190b…`, independent admission
+`e77697646997…` and preparation `161426b2af3a…`. The signed G predictions
+and all new predictions used the same guarded RTX A4000 on trillian.
+
+Final EMA component force RMSE (meV/Å), pooled across the three fits.
+Brackets are conditional 95% paired formula intervals, **not** uncertainty
+over future training seeds. The final column gives RMSE changes at equal
+updates in seed order 42/43/44. Differences use unrounded errors.
+
+| DEV mask | G | M3 | M5 | M5 − G [limits] | Per seed |
+|---|---:|---:|---:|---:|---:|
+| General | 206.74 | 206.95 | 206.52 | −0.22 [−1.07, +0.60] | +0.53 / −0.42 / −0.79 |
+| Rare | 344.79 | 340.12 | 338.18 | −6.61 [−13.12, −1.01] | −4.85 / −6.65 / −8.32 |
+| Low | 144.47 | 145.99 | 147.90 | +3.43 [−1.48, +8.21] | +2.77 / +7.38 / +0.06 |
+| Validation low | 107.78 | 105.46 | 109.36 | +1.58 [−4.57, +10.74] | −2.83 / +8.06 / −0.66 |
+
+* Rare-site M5 − G at E12/E20/E24 was −3.88/−8.36/−6.61. At E24,
+  dropping one formula at a time kept it between −7.08 and −4.69;
+  the retained panel gave −7.38 [−14.26, −1.48]. Neither M3 − G
+  (−4.67 [−10.91, +0.58]) nor M5 − M3 (−1.94 [−5.37, +1.34])
+  separately resolved the rare improvement.
+* M5 − G MAE changes in table order were −0.42, −2.95, **+0.52**
+  and −0.18. Low RMSE increased in all seeds, but the formula interval
+  included zero. Omitting one formula gave +2.05 to +4.16 for low;
+  validation low ranged from −2.36 to +2.99 and gave just +0.03 on
+  retained support. The low masks overlap; they are not replications.
+* Exploratory low RMSE changes: G-seen/unseen +1.53/+4.64, force norm
+  below/at least 0.1 eV/Å +1.55/+5.38, oxygen/other +5.20/+2.25.
+  CN < 3 gave +12.31 [−2.01, +26.46] at 2,255 sites versus −0.34
+  at 7,496 other sites. None of these subgroup intervals excluded zero.
+* Pooled MatPES/OMat24 energy RMSE changed by −1.685/−0.959 meV/atom
+  and stress by −2.627/+0.103 meV/Å³. OMat24 stress increased slightly
+  in **all three** fits (+0.083/+0.110/+0.115). This, low and
+  validation-low RMSE, and low MAE failed the predeclared safeguards.
+  None of the stricter −5/−10/+2 force margins were met either.
+* Common native training ceilings were 530.31/438.79/431.09 s by seed.
+  G/M3/M5 reached E23/E23/E24 for each: M5 − G became
+  −0.57/−7.40/+2.91/+1.81 in table order. Small timing differences
+  cost a full checkpoint, so this is a sensitivity, not a speed ranking.
+
 ## X3 companion: equal-size replacement protocol
 
 [Separate evaluator](../../tools/loup_f3r_data/x3_development.py). Ask whether
