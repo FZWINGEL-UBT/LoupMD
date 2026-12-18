@@ -41,6 +41,18 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 18 Dec 2026 — [Loup-F3R parent-balanced rotation + richer V44 at E24, no winner](docs/loup_f3r/ROTATE.md):
+  native per-parent sampling with configuration rotation (F fixed-row vs
+  T rotating; R V42 vs B richer V44), 12 fits at equal updates; BT−RT
+  −3.53/−5.95/−9.50/−7.48 all seeds/CIs<0 yet both required gains
+  missed (`02a1b04972`, `9d7fdca74a`); physics 10 ps RF/RT/BF/BT
+  1/6,1/6,0/6,2/6 (`e8d4cfcf77`). No promotion.
+- 18 Dec 2026 — [Loup-F3R H72 dose diagnostic + CT V45, still no qualified winner](docs/loup_f3r/CT.md):
+  H72 T−F −0.42/−6.28/+4.17/+2.41 with low-reversal interaction
+  +7.64 [3.11, 12.54] (`b76b77846d`, `119c810f82`); CT−RT improves all
+  seeds but misses −10 rare, CT−BT low +1.06 fails strict sign
+  (`5bce19de01`, `6f6882fd4a`, physics `9271fb71fc`). Only V44 reached
+  the H72 diagnostic; nothing qualified for scale/production.
 - 18 Dec 2026 — [Loup-F3R 5M static scale at E24, numeric screen fails](docs/loup_f3r/SCALE_E24.md):
   M5−G rare −6.61 [−13.12, −1.01] resolved better, but general −0.22 ns,
   low +3.43 up all seeds, OMat stress +0.103 worse all seeds
@@ -1684,6 +1696,78 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   and no 10M extension.** Future data work must protect exposure
   and add complementary dynamics or richer capacity against
   dilution — not blindly add more same-parent frames.
+
+- **NEGATIVE — parent-balanced sampling with configuration rotation,
+  richer V44 vs V42 at E24.** Native sampler ([PARENT_DRAW.md](docs/loup_f3r/PARENT_DRAW.md),
+  [ROTATE.md](docs/loup_f3r/ROTATE.md)): per-parent balanced draws over
+  the same physical M5 corpus; F presents the first G row per parent,
+  T rotates sibling configurations (`--parent-period 24`); R = V42,
+  B = substantially richer V44 (same CLI/core, signed terminal
+  per-site controls). 12 fits (RF/RT/BF/BT × seeds 42/43/44), equal
+  98,304 updates, signed report `02a1b04972`, DATA.md E24 section,
+  receipt `9d7fdca74a` (`rotate_development_e24.json` `6166d369…`).
+  **BT−RT ΔRMSE −3.53/−5.95/−9.50/−7.48 meV/Å** (general/rare/low/
+  val-low): lower in all seeds, all CIs < 0 — yet **both required
+  gains missed**, so neither arm is a numerical winner and no
+  interaction resolved. Physics
+  ([PHYSICS_ROTATE_E24.md](docs/loup_f3r/PHYSICS_ROTATE_E24.md)
+  `e8d4cfcf77`): 48/48 controls, 200 fs 3/6 each, 10 ps RF 1/6,
+  RT 1/6, BF 0/6, BT 2/6; all Si12O4 fail by 2–3 fs. TRAIN-only gap
+  diagnostic ([ROTATE_GAP.md](docs/loup_f3r/ROTATE_GAP.md), units
+  meV/Å): rotation lowers added-configuration error in every
+  +1/+2/+3 stratum on both backbones at a cost on some old rows
+  (+1 old-row increase resolved both backbones); the unchanged
+  2,046-pair probe (no additions, identical F/T visits) shows
+  BT−RT DEV −3.53 / TRAIN −3.09 with gap −0.45 unresolved — probes
+  are diagnostics, never the decision. Timing (paired ABBA/BAAB,
+  whole-MD moving STO-5000, RTX 4000 Ada):
+  RT-42 169.65 vs BT-42 194.89 ns/atom-step (**+14.88%**,
+  `fc4a9325c1`, `ace_inference_fee3e17.json`). Not A100; separate
+  runs must not be compounded into one ratio.
+
+- **DIAGNOSTIC — H72 paired exposure (B only, predeclared default).**
+  Only V44 advanced to the paired H72 dose diagnostic (24→72 epochs,
+  BF/BT × 3 seeds; signed `b76b77846d`, `58d7e33e…`;
+  [PHYSICS_ROTATE_E72.md](docs/loup_f3r/PHYSICS_ROTATE_E72.md)
+  `119c810f82`: 24/24 controls, 200 fs 3/6 each, 10 ps 1/6 each,
+  STO-42 only). **T−F at H72: −0.42/−6.28/+4.17/+2.41 meV/Å** —
+  extra budget changes general for both arms, but the low effect
+  reverses from E24 (−3.47) with a resolved interaction
+  **+7.64 [3.11, 12.54]**. Nuance on exposure matching: H72 realizes
+  the nominal triplet result only for +2 families; frame order
+  still differed in 144/144 BT and 38/144 BF epochs after cycle one
+  (even F advances the one five-row family's cursor), so per-
+  configuration exposure is not exactly equal for every family.
+  Equal visits do not imply equal errors (BT72 lowers the original
+  +2 row by 4.12 [2.29, 6.05] vs BF24 at matched visits, under 3×
+  updates / different LR history — not causal). Conditional dose
+  diagnostic only; no promotion.
+
+- **NEGATIVE — CT (V45 T-only architecture) at E24.** CT appends
+  `--ace-high 1` to BT under identical T data/optimizer (3 fits;
+  [CT.md](docs/loup_f3r/CT.md), signed `75d038d573`, DATA.md CT
+  section `5bce19de01`, `ct_development_e24.json` `6f6882fd…`).
+  Terminal DEV RMSE RT/BT/CT: general 206.03/202.50/200.18, rare
+  341.20/335.25/333.21, low 148.31/138.81/139.87, val-low
+  109.17/101.69/103.59 meV/Å. **CT−RT −5.85/−7.99/−8.44/−5.58**
+  improves every seed but **misses −10 rare**; **CT−BT
+  −2.32/−2.04/+1.06/+1.90** fails the strict no-increase low
+  requirement (low interval [−1.36, +3.64] inconclusive, sign
+  requirement unmet) → **no numeric win**. Physics
+  ([PHYSICS_CT_E24.md](docs/loup_f3r/PHYSICS_CT_E24.md)
+  `9271fb71fc`): 12/12 controls, 10 ps 3/6 (all STO pass, Si 0/3 at
+  steps 3/2/2), better median/worst vs RT but **worse than BT**
+  (STO median 0.019217288 > 0.018117995 meV/atom; Si worst
+  0.73402933 > 0.64033835) — fails scale physics vs BT. Timing:
+  BT-42 195.18 vs CT-42 209.90 ns/atom-step (**+7.54%**, paired
+  ABBA/BAAB Ada STO-5000, `2a8ad0f65`, `ace_inference_7f46f50.json`;
+  not A100, never compound with the RT/BT ratio). All GPU handbacks
+  complete by 15:49:46 CET.
+  **Decision: no winner is qualified for further scale or
+  production — this is not a promotion.** Only V44 advanced to the
+  paired H72 diagnostic as the predeclared default; V42 is not
+  scaled (scale/GAP verdicts above stand). 21 fits total in this
+  programme line (12 E24 + 6 H72 + 3 CT).
 
 ### Loup-F 2, native development screens
 
