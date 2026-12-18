@@ -65,6 +65,29 @@ This does not predict where a trajectory integrated in FP64 would go.
 No energy correction, qualification credit or timing from this tool.
 Exit 2 still means the regular 10 ps peak check failed.
 
+LOUPFV44 prints `[S1] ACE backbone=1` **and** `[S1] Site joint=1`.
+It mixes [128 angular density products](../loup_f_gate1/README.md#learned-angular-density-products-before-site-communication-experimental-loupfv44)
+into the 80 V42 site inputs before neighbor communication. The same
+V42 list, reciprocity, graph and `check` controls apply. The extra
+FP32 scratch is 128 floats (512 bytes) per atom, not per edge.
+Reverse reuses that space for product adjoints; the extra density
+forces enter the original S1 force and virial. `make census` includes
+`ace::k_products` and `ace::mix`. Lifting with a zero mixer retains
+this work. V42 and earlier checkpoints do not allocate or run it.
+
+Native smoke receipt: the G-42 lift after 32 updates on start32 (`2d3bc721c496`)
+passed STO-40 and Si12O4 `check` on sm89, at normal and 0.8 Å separation,
+including both O(3) signs. Worst FP32 vs FP64 force RMSE was `4.181e-7`
+eV/Å and stress discrepancy `1.936e-8` eV/Å³. Worst energy-difference
+checks: `6.06e-7` eV/Å for the probed force and `1.94e-8` eV/Å³ across
+six strains. STO-40 printed identical NVE step rows in graph and eager
+mode (32 steps at 1 fs, 300 K initial velocities, Verlet, seed 42).
+The two-checkpoint graph run recorded 31 timed graph launches per arm
+per run. STO-40 minus the last atom passed memcheck, racecheck and
+synccheck. See `/mnt/homes/zwingel/loup-f3r-kernel/backbone44/qa/`
+for arguments, training checkpoints and logs. These are execution and
+derivative checks, not accuracy, stability or throughput qualifications.
+
 LOUPFV43 prints `[S1] Angular transport=1`. The
 [pre-Gram vector and tensor update](../loup_f_gate1/README.md#pre-gram-angular-transport-experimental-loupfv43)
 uses the existing S1 list out to `rc1` (5.2 Å for the matched V35

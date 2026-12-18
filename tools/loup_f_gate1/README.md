@@ -155,6 +155,60 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+### Learned angular density products before site communication (experimental LOUPFV44)
+
+For a matched G control use `--load-ckpt G-42/epoch-0.loupf --seed 42 --epochs N`
+with the same training options in both arms. Add **only** `--ace-backbone 1`
+to grow the V44 arm. In particular use the same parent order, draw seed and
+training exposure; see [parent cycling](../../docs/loup_f3r/PARENT_DRAW.md).
+The native guard checks for an unfrozen V42, matching live and EMA, and exact
+regeneration of **every** original FP32 weight at that seed (G pair noise 0.1).
+Verify the archive SHA separately: regeneration does not authenticate E0,
+standardization or provenance. For an existing V44, load without the growth
+flag. Trained tails are retained. `--init-trunk` is not a V44 import path.
+
+This replaces neither the site network nor its communication. Each atom uses
+the original S1-D ten scalar, six vector and six symmetric traceless quadrupole
+densities. At each of 16 ranks the central species learns independent projections
+`x,y,Q,R,s` (six coefficients each for the first four, ten for the scalar).
+Normalize each angular projection separately by `sqrt(1/16 + z:z)` using the
+Euclidean or full Cartesian Frobenius metric. Put `M=STF((QR+RQ)/2)` and
+`g=1+s/sqrt(1+s²)`. In rank-major order the eight features are
+
+```
+g * [x·y, Q:R, x·Qy, x·Ry, M:Q, M:R, (Qx)·(Ry), M:M].
+```
+
+These are selected learned density contractions through fourth order, **not**
+a complete ACE basis (Drautz, [Phys. Rev. B 99, 014104](https://doi.org/10.1103/PhysRevB.99.014104);
+compare Batatia et al., [MACE](https://arxiv.org/abs/2206.07697)).
+A dense 128×80 matrix adds them to the *standardized* input before V42
+projection, neighbor exchange and P14 emission. No extra edges or cutoff
+changes. Each reverse includes both the density and standardization paths;
+the new branch uses the raw density, not the standardized adjoint.
+
+On disk, `LOUPFV44` requires V42 site communication, no angular transport
+and the additional ACE bit. After the unchanged V42 parameter prefix, both
+live and EMA append `[species,16,34]` in the projection order above, then
+`[128,80]`, row-major. For G this is 722,731 + 45,152 + 10,240 = 778,123
+parameters. Roles use species-local normalized Gaussian draws from seed XOR
+`(0xd1342543de82ef95 * Z)` with inverse square-root fan-in. Only the mixer
+starts at zero: the lift leaves the potential unchanged, its first gradient
+trains the mixer, and subsequent updates also train the projections. The
+mixer and per-species roles are separate blocked SOAP groups. Neither
+evaluation nor optimization skips the branch at zero.
+
+On the signed G-42, G-43 and G-44 archives the copied prefixes, live and
+EMA, matched byte for byte. The two one-batch controls (43/44) changed
+all 10,240 mixer entries and **no** projections on the first update;
+all five projection groups changed by the second. Reload of trained
+V44 preserved the complete checkpoint. The lift guarantees functional
+identity, not bitwise reproducibility of the packed FP32 training
+reductions: on start32 MatPES validation the lift/control component
+RMS was `9.67e-8` eV/Å versus `1.09e-7` for a control self-repeat.
+The nonzero-mixer gradcheck measured FP32 vs FP64 relative L2
+`1.62e-6` for the roles and `1.50e-6` for the mixer.
+
 ### Pre-Gram angular transport (experimental LOUPFV43)
 
 Add `--angular-transport 1` to the ordered cubic V35 P14 recipe

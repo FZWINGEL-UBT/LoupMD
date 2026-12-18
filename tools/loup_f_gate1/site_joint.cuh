@@ -69,7 +69,10 @@ __global__ void project(int n,const R* p,Tape* tape,State<T>* states,T* saved,
                 g+=v*p[o];
                 if(grad) atomic_add_pgrad(grad+o,v*saved[size_t(i)*D+d]);
             }
-            // V42 only accepts the affine standardization of V35.
+            // V44 branches after standardization. The dense and packet
+            // adjoints have consumed t.in; reuse it for the ACE adjoint,
+            // without dividing by the canonical input scale.
+            if(cfg.ace_backbone)t.in[d]=g;
             t.dh[d]=g*R(cfg.istd1[d]);
         }
     }

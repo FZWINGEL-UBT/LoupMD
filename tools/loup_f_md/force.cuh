@@ -286,6 +286,7 @@ struct Potential {
     Device<char> site;
     Device<site_joint::State<float>> joint;
     Device<angular::State<float>> angular_state;
+    Device<float> ace_products;
     Device<float4> f1, f2, vec;
     Device<ZblPair> core;
     Device<double> energy, forces, W, min_r2;
@@ -299,6 +300,7 @@ struct Potential {
         if(c.site_joint) {
             require(warp_site_enabled && c.valid_site_joint(),"unsupported site joint");
             joint.reserve(N);
+            if(c.ace_backbone)ace_products.reserve(size_t(N)*ace::channels);
         }
         if(c.angular_transport) {
             require(warp_site_enabled && c.valid_angular(),"unsupported angular transport");
@@ -446,6 +448,9 @@ struct Potential {
             if constexpr (std::is_same_v<T,SiteD>) {
                 if(!c.site_joint)return;
                 const float* p=params.p+c.site_joint_offset();
+                if constexpr (!Reverse)
+                    ace::run<false,float,SiteTape<float,T,J>,float>(c,N,species.p,params.p,g.env,nullptr,
+                                                                    t,ace_products.p,nullptr,st);
                 if constexpr (Reverse)
                     site_joint::feedback<true><<<groups,128,0,st>>>(N,p,t,joint.p,(float*)nullptr);
                 else
@@ -488,6 +493,9 @@ struct Potential {
             refine_site();
             k_g1_site_features<float,true><<<groups,128,features,st>>>(
                 c,N,species.p,params.p,env.p,t,nullptr,false,grad.p,nullptr);
+            if constexpr (std::is_same_v<T,SiteD>)
+                ace::run<true,float,SiteTape<float,T,J>,float>(c,N,species.p,params.p,g.env,g.grad,
+                                                               t,ace_products.p,nullptr,st);
         }
     }
 

@@ -203,6 +203,10 @@ struct LoupFConfig {
     alignas(double) int scalar_joint = 0; // V41: nonlinear 0+ x 0+ instead of V40
     alignas(double) int site_joint = 0; // V42: residual on normalized invariants, before W1
     alignas(double) int angular_transport = 0; // V43: polar and STF transport before Gram/Gaunt
+    alignas(double) int ace_backbone = 0; // V44: dense products before V42 joint exchange
+    static constexpr int ace_ranks=16, ace_width=34, ace_features=ace_ranks*8;
+    __host__ __device__ int ace_size() const { return ace_backbone ? S*ace_ranks*ace_width+ace_features*80 : 0; }
+    __host__ __device__ int ace_offset(int sp=0) const { return off.total-ace_size()+sp*ace_ranks*ace_width; }
     bool joint_base() const {
         return s1_kind==3 && p_dim==14 && sw_mode==SW_ARITH &&
                !message_pass && ordered==1 && site_rank==16 && !matrix_depth &&
@@ -219,7 +223,7 @@ struct LoupFConfig {
         return angular_transport==1 && !site_joint && !bond_joint && !scalar_joint && joint_base();
     }
     __host__ __device__ int angular_size() const { return angular_transport ? 40*S+16 : 0; }
-    __host__ __device__ int angular_offset(int sp) const { return off.total-angular_size()+40*sp; }
+    __host__ __device__ int angular_offset(int sp) const { return ace_offset()-angular_size()+40*sp; }
     __host__ __device__ int site_joint_offset() const { return angular_offset(0)-(site_joint ? SITE_JOINT_PARAMS : 0); }
 
     // Score hidden directions over all readouts, without using labels. Stable
@@ -483,6 +487,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (ace_backbone) return "LOUPFV44";
         if (angular_transport) return "LOUPFV43";
         if (site_joint) return "LOUPFV42";
         if (scalar_joint) return "LOUPFV41";
@@ -518,7 +523,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 43 ? sizeof(LoupFConfig) : version >= 42 ? offsetof(LoupFConfig,angular_transport) :
+        return version >= 44 ? sizeof(LoupFConfig) : version >= 43 ? offsetof(LoupFConfig,ace_backbone) :
+               version >= 42 ? offsetof(LoupFConfig,angular_transport) :
                version >= 41 ? offsetof(LoupFConfig,site_joint) :
                version >= 40 ? offsetof(LoupFConfig,scalar_joint) :
                version >= 39 ? offsetof(LoupFConfig,bond_joint) :
@@ -656,6 +662,7 @@ struct LoupFConfig {
         if (joint_size()) alloc(joint_size());
         if (site_joint) alloc(SITE_JOINT_PARAMS);
         if (angular_transport) alloc(angular_size());
+        if (ace_backbone) alloc(ace_size());
         off.total = cur;
 
         for (int k = 0; k < G1_MAX_IN1; ++k) { mu1[k] = 0.0; istd1[k] = 1.0; }
@@ -1835,6 +1842,8 @@ struct SiteTape {
 };
 
 #include "site_joint.cuh"
+#include "ace.cuh"
+#include "ace_mix.cuh"
 
 inline bool warp_site_shape(const LoupFConfig& c) {
     if (c.wide()) return c.valid_wide();
@@ -3977,6 +3986,7 @@ public:
     site_joint::State<Dual<Real>>* d_joint = nullptr;
     site_joint::Reference<Dual<Real>>* d_joint_ref = nullptr;
     Dual<Real>* d_joint_input = nullptr;
+    Dual<Real>* d_ace = nullptr;
     // Dual scratch buffers
     Dual<Real> *d_hatEd = nullptr;
     Dual<Real> *d_G1d = nullptr, *d_hG1d = nullptr;
@@ -3997,6 +4007,7 @@ public:
         f(d_site);
         f(d_joint); f(d_joint_input); f(d_joint_ref);
         f(d_angular);
+        f(d_ace);
         cap_B = cap_N = 0;
     }
 
@@ -4052,6 +4063,7 @@ public:
             LFG1_CUDA_CHECK(cudaMalloc(&d_site, (size_t)cap_N * sizeof(*t)));
         });
         if (cfg.angular_transport) al(d_angular,size_t(cap_N)*angular::K);
+        if (cfg.ace_backbone) al(d_ace,size_t(cap_N)*ace::channels);
         if (cfg.site_joint) {
             al(d_joint,cap_N);
             al(d_joint_input,size_t(cap_N)*site_joint::D);
@@ -4061,7 +4073,7 @@ public:
         k_fill_ones<Real><<<(cap_B + 127) / 128, 128>>>(d_hatE_r, cap_B);
     }
 
-    void init(const LoupFConfig& c, const Vocab& v, uint64_t seed, double pair_noise = 1.0) {
+    void allocate_model(const LoupFConfig& c, const Vocab& v) {
         destroy();
         cfg = c;
         vocab = v;
@@ -4075,7 +4087,9 @@ public:
         LFG1_CUDA_CHECK(cudaMalloc(&d_P,   (size_t)cfg.off.total * sizeof(Real)));
         LFG1_CUDA_CHECK(cudaMalloc(&d_ema, (size_t)cfg.off.total * sizeof(Real)));
         LFG1_CUDA_CHECK(cudaMalloc(&d_gP,  (size_t)cfg.off.total * sizeof(Real)));
+    }
 
+    static std::vector<Real> initial_weights(const LoupFConfig& cfg, uint64_t seed, double pair_noise) {
         std::vector<Real> hP(cfg.off.total, Real(0));
         Rng64 rng(seed);
         auto fill = [&](int off, int cnt, double sc) {
@@ -4355,6 +4369,25 @@ public:
                 hP[cfg.refine_offset(s)+2*k+1] = Real(k&2 ? -0.5 : 0.5);
             }
         }
+        return hP;
+    }
+
+    static void init_ace_roles(const LoupFConfig& cfg,Real* p,uint64_t seed) {
+        // Element-local streams are independent of species order and the
+        // parent stream. Both sides of every rank start independently.
+        for(int sp=0;sp<cfg.S;++sp) {
+            Rng64 rng(seed ^ (0xd1342543de82ef95ULL*cfg.sp_z[sp]));
+            Real* row=p+cfg.ace_offset(sp);
+            for(int r=0;r<ace::K;++r)
+                for(int k=0;k<ace::width;++k)
+                    *row++=Real(rng.normal()/std::sqrt(k<24 ? 6.0 : 10.0));
+        }
+    }
+
+    void init(const LoupFConfig& c, const Vocab& v, uint64_t seed, double pair_noise = 1.0) {
+        allocate_model(c,v);
+        auto hP=initial_weights(cfg,seed,pair_noise);
+        if(cfg.ace_backbone)init_ace_roles(cfg,hP.data(),seed);
         LFG1_CUDA_CHECK(cudaMemcpy(d_P, hP.data(), (size_t)cfg.off.total * sizeof(Real), cudaMemcpyHostToDevice));
         LFG1_CUDA_CHECK(cudaMemcpy(d_ema, hP.data(), (size_t)cfg.off.total * sizeof(Real), cudaMemcpyHostToDevice));
     }
@@ -4402,6 +4435,10 @@ public:
             if (cfg.site_joint) {
                 reg_adam(cfg.site_joint_offset(),4);
                 reg_soap(cfg.site_joint_offset()+4,3,4,site_joint::D);
+            }
+            if (cfg.ace_backbone) {
+                reg_soap(cfg.ace_offset(),cfg.S,ace::K,ace::width);
+                reg_soap(cfg.ace_offset(cfg.S),1,ace::channels,ace::outputs);
             }
             reg_soap(cfg.off.W1, cfg.overlap_bank ? 2 : 1, cfg.D_in1, shared);
             reg_soap(cfg.off.W1 + cfg.D_in1*shared, cfg.S, cfg.D_in1, cfg.private_width);
@@ -4527,8 +4564,11 @@ public:
                 k_g1_site_features<Num, false><<<(b.N+3)/4, 128, smem>>>(
                     cfg, b.N, b.atom_sp, P, G, t, raw, raw && !E, nullptr, nullptr);
                 if (raw && !E) return;
-                if constexpr (std::is_same_v<T,SiteD>)
+                if constexpr (std::is_same_v<T,SiteD>) {
+                    ace::run<false,Num,std::remove_pointer_t<decltype(t)>,Real>(
+                        cfg,b.N,b.atom_sp,P,G,nullptr,t,reinterpret_cast<Num*>(d_ace),nullptr);
                     if(cfg.site_joint)joint_train<false,Num>(b,P,t,nullptr);
+                }
                 launch_dense<Num,false>(b,P,t,nullptr,nullptr);
                 k_g1_site_packet<Num, false><<<(b.N+3)/4, 128, 4*cfg.packet_scratch()*sizeof(Num)>>>(
                     cfg, b.N, b.atom_sp, b.atom_fr, b.atom_hd, P, G, t, X, w, E, nullptr, nullptr, nullptr, nullptr);
@@ -4538,6 +4578,8 @@ public:
         if (ref && !(raw && !E)) {
             k_g1_s1_atom_fwd<Num><<<(b.N + 127) / 128, 128>>>(
                 cfg,b.N,b.atom_sp,b.atom_fr,b.atom_hd,P,G,raw,nullptr,nullptr,nullptr,nullptr,ref);
+            ace::run<false,Num,site_joint::Reference<Num>,Real>(
+                cfg,b.N,b.atom_sp,P,G,nullptr,ref,reinterpret_cast<Num*>(d_ace),nullptr);
             joint_train<false,Num>(b,P,ref,nullptr);
         } else ref=nullptr;
         k_g1_s1_atom_fwd<Num><<<(b.N + 127) / 128, 128>>>(
@@ -4561,6 +4603,8 @@ public:
                 constexpr size_t smem = 4*(2*T::P + T::D)*sizeof(Num);
                 k_g1_site_features<Num, true><<<(b.N+3)/4, 128, smem>>>(
                     cfg, b.N, b.atom_sp, P, G, t, nullptr, false, hG, gP);
+                if constexpr (std::is_same_v<T,SiteD>)
+                    ace::run<true>(cfg,b.N,b.atom_sp,P,G,hG,t,reinterpret_cast<Num*>(d_ace),gP);
             });
         }
         auto* ref=reinterpret_cast<site_joint::Reference<Num>*>(d_joint_ref);
@@ -4570,6 +4614,7 @@ public:
             joint_train<true,Num>(b,P,ref,gP);
             k_g1_s1_atom_bwd<Num><<<(b.N + 127) / 128, 128>>>(
                 cfg,b.N,b.atom_sp,b.atom_fr,b.atom_hd,P,G,hE,hX,hw,hG,gP,ref,true);
+            ace::run<true>(cfg,b.N,b.atom_sp,P,G,hG,ref,reinterpret_cast<Num*>(d_ace),gP);
         }
     }
 
@@ -4973,7 +5018,8 @@ public:
               (ver == 40 && std::memcmp(magic, "LOUPFV40", 8) == 0) ||
               (ver == 41 && std::memcmp(magic, "LOUPFV41", 8) == 0) ||
               (ver == 42 && std::memcmp(magic, "LOUPFV42", 8) == 0) ||
-              (ver == 43 && std::memcmp(magic, "LOUPFV43", 8) == 0)))
+              (ver == 43 && std::memcmp(magic, "LOUPFV43", 8) == 0) ||
+              (ver == 44 && std::memcmp(magic, "LOUPFV44", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -4984,6 +5030,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if (ver == 44 && (lc.ace_backbone!=1 || !lc.valid_site_joint()))
+            return close_fail("ckpt: invalid ACE backbone layout in " + path);
         if (ver == 43 && !lc.valid_angular())
             return close_fail("ckpt: invalid pre-Gram angular layout in " + path);
         if (ver == 42 && !lc.valid_site_joint())
@@ -5148,13 +5196,34 @@ public:
         return ok;
     }
 
-    bool load_ckpt(const std::string& path, std::string* err_out = nullptr) {
+    bool load_ckpt(const std::string& path, std::string* err_out = nullptr, const uint64_t* grow_ace_seed = nullptr) {
         CkptData ck;
         if (!read_ckpt_file(path, ck, err_out)) return false;
-        init(ck.cfg, ck.vocab, 1);
+        if (grow_ace_seed) {
+            // The paired G recipe initializes in FP32 with 0.1 pair noise.
+            // Verify every live and EMA weight, not a few sentinel gains.
+            auto initial=[&]() {
+                auto p=LoupFModel<float>::initial_weights(ck.cfg,*grow_ace_seed,0.1);
+                return std::equal(p.begin(),p.end(),ck.dP.begin(),ck.dP.end());
+            };
+            if (!ck.cfg.valid_site_joint() || ck.cfg.ace_backbone || ck.cfg.freeze_s1 ||
+                ck.dP!=ck.dE || !initial()) {
+                if(err_out)*err_out="ACE growth needs the original unfrozen V42 epoch-zero weights and matching seed";
+                return false;
+            }
+            ck.cfg.ace_backbone=1;
+            ck.cfg.off.total+=ck.cfg.ace_size();
+        }
+        allocate_model(ck.cfg,ck.vocab);
         cfg = ck.cfg; // restore exact mu1/istd1/scale
         std::vector<Real> hP(cfg.off.total), hE(cfg.off.total);
-        for (int k = 0; k < cfg.off.total; ++k) { hP[k] = Real(ck.dP[k]); hE[k] = Real(ck.dE[k]); }
+        std::copy(ck.dP.begin(),ck.dP.end(),hP.begin());
+        std::copy(ck.dE.begin(),ck.dE.end(),hE.begin());
+        if (grow_ace_seed) {
+            init_ace_roles(cfg,hP.data(),*grow_ace_seed);
+            // Value-initialization leaves the global mixer exactly zero.
+            std::copy(hP.begin()+cfg.ace_offset(),hP.end(),hE.begin()+cfg.ace_offset());
+        }
         LFG1_CUDA_CHECK(cudaMemcpy(d_P,   hP.data(), (size_t)cfg.off.total * sizeof(Real), cudaMemcpyHostToDevice));
         LFG1_CUDA_CHECK(cudaMemcpy(d_ema, hE.data(), (size_t)cfg.off.total * sizeof(Real), cudaMemcpyHostToDevice));
         return true;
@@ -5193,6 +5262,8 @@ public:
             return fail("init_trunk: cannot discard elemental site factors");
         if (sc.shell_phase != cfg.shell_phase)
             return fail("init_trunk: cannot change Stage-1 shell phase");
+        if (sc.ace_backbone || cfg.ace_backbone)
+            return fail("init_trunk: ACE requires a full checkpoint, not a partial trunk transfer");
         if (sc.angular_transport && !cfg.angular_transport)
             return fail("init_trunk: cannot discard or replace angular transport");
         if (cfg.angular_transport && !sc.angular_transport && std::strcmp(sc.checkpoint_magic(),"LOUPFV35"))

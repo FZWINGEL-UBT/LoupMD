@@ -23,6 +23,7 @@
 // ============================================================================
 
 #include "loup_f_model.cuh"
+#include "common/parent_draw.hpp"
 #include "overlap.cuh"
 #include "pair_basis.cuh"
 #include "../loup_f_gate0/gate0a/b2p14_kernels.cuh"
@@ -478,6 +479,7 @@ struct GradCheckCase {
     int scalar_joint = 0;
     int site_joint = 0;
     int angular_transport = 0;
+    int ace_backbone = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -507,6 +509,15 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     LoupFModel<float> fast;
     ref.init(cfg, vocab, 12469);
     fast.init(cfg, vocab, 12469);
+    if (cfg.ace_backbone) {
+        // An identically zero lift cannot test the inner FP32 gradients.
+        std::vector<float> rows(ace::channels*ace::outputs);
+        for(int i=0;i<int(rows.size());++i)rows[i]=float(0.03*std::sin(double(i+1)));
+        std::vector<double> oracle(rows.begin(),rows.end());
+        const int offset=ref.cfg.ace_offset(ref.cfg.S);
+        LFG1_CUDA_CHECK(cudaMemcpy(ref.d_P+offset,oracle.data(),oracle.size()*sizeof(double),cudaMemcpyHostToDevice));
+        LFG1_CUDA_CHECK(cudaMemcpy(fast.d_P+offset,rows.data(),rows.size()*sizeof(float),cudaMemcpyHostToDevice));
+    }
     if (cfg.free_pairs()) {
         // Probe nonzero, distinct directed rows (a cold start hides a
         // missing primal term and its contribution to the order gradient).
@@ -592,6 +603,10 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
         compare("site_receiver",base+4,320);
         compare("site_sender",base+324,320);
         compare("site_output",base+644,320);
+    }
+    if (c.ace_backbone) {
+        compare("ace_roles",c.ace_offset(),c.S*ace::K*ace::width);
+        compare("ace_mixer",c.ace_offset(c.S),ace::channels*ace::outputs);
     }
     if (c.tensor_rank) compare("pooled", c.pooled_offset(0), c.S*c.pooled_stride());
     if (c.angular_transport) {
@@ -779,6 +794,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.scalar_joint = tc.scalar_joint;
     cfg.site_joint = tc.site_joint;
     cfg.angular_transport = tc.angular_transport;
+    cfg.ace_backbone = tc.ace_backbone;
     cfg.pair_context = tc.pair_context;
     cfg.message_pass = tc.message_pass;
     const ZblTable core(cfg.zbl_on,vocab);
@@ -809,6 +825,14 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
 
     LoupFModel<double> model;
     model.init(cfg, vocab, 12345ULL + tc.s1_kind * 100 + tc.s1_regime * 10 + tc.p_dim);
+    if(cfg.ace_backbone) {
+        // The paired lift deliberately has zero inner gradients. Probe
+        // through a nonzero mixer here so the role and gate VJPs are live.
+        std::vector<double> matrix(ace::channels*ace::outputs);
+        for(double& v : matrix)v=0.025*rng.normal();
+        LFG1_CUDA_CHECK(cudaMemcpy(model.d_P+model.cfg.ace_offset(model.cfg.S),matrix.data(),
+                                   matrix.size()*sizeof(double),cudaMemcpyHostToDevice));
+    }
     if (tc.site_loss) { model.force_sites = 12; model.force_huber = 0.5; }
     if (tc.robust_pressure) model.pressure_huber = 0.05;
     if (tc.paired) model.delta_head = h0;
@@ -1030,6 +1054,14 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
         for(int k=0;k<4;++k)groups.push_back({"site_feedback",base+k,1});
         for(int k=0;k<12;++k)groups.push_back({"site_projection",base+4+80*k,80});
     }
+    if (C.ace_backbone) {
+        for(int r=0;r<ace::K;++r) {
+            int off=C.ace_offset()+r*ace::width;
+            for(int j=0;j<4;++j)groups.push_back({"ace_angular",off+6*j,6});
+            groups.push_back({"ace_gate",off+24,10});
+            groups.push_back({"ace_mixer",C.ace_offset(C.S)+r*ace::features*ace::outputs,ace::features*ace::outputs});
+        }
+    }
     if (C.tensor_rank) groups.push_back({"pooled", C.pooled_offset(0), C.S*C.pooled_stride()});
     if (C.angular_transport) {
         for(int r=0;r<2;++r) {
@@ -1209,6 +1241,7 @@ static int run_all_gradchecks() {
         {"S1-D scalar joint P14",     3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 0, 1},
         {"S1-D site joint P14",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 0, 0, 1},
         {"S1-D angular transport",    3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 0, 0, 0, 1},
+        {"S1-D ACE backbone",         3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 0, 0, 1, 0, 1},
         {"S1-D spline adaptive",      3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16},
         {"S1-D copy gates P14",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1},
         {"S1-D copy gates adaptive",  3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1},
@@ -1307,6 +1340,8 @@ struct TrainOpts {
     int epoch_samples = 0; // 0 uses all available training frames
     std::string low_head, tail_head;
     int replay = 0, protect = 0;
+    std::string parent_draw;
+    int parent_anchor = 0, parent_period = 0;
     int batch_size = 4;
     int eval_every = 0; // 0 -> auto (~5 prints)
     int data_threads = 1;
@@ -1363,6 +1398,7 @@ static void print_usage(FILE* out) {
         "  --init-head   DST=SRC             With --init-trunk: clone SRC head weights into new head DST\n"
         "  --load-ckpt   PATH                Load checkpoint BEFORE reading datasets (its vocab+geometry govern).\n"
         "                                    Eval-only unless --epochs N>0 explicit (then resume training)\n"
+        "  --ace-backbone 1                 Grow V42 epoch-zero on training load only; use the matching --seed.\n"
         "  --init-trunk  PATH                Transfer by Z/head-name into dataset-defined target vocab\n"
         "  --save-ckpt   PATH                Save final (live+EMA) checkpoint at end of training\n"
         "  --save-epochs PREFIX              With --eval-every 1, save PREFIX<epoch>.loupf incl. 0\n"
@@ -1409,6 +1445,9 @@ static void print_usage(FILE* out) {
         "  --epoch-samples N                TRAIN draws per epoch (default all, no replay unless requested).\n"
         "  --balance-low NAME=N             Include all NAME, replay N distinct frames with >=half |F| <0.5 eV/A.\n"
         "  --protect-tail NAME=N            With --balance-low, include the last N frames of another TRAIN head.\n"
+        "  --parent-draw base|rotate         Cycle distinct OMat TRAIN parents, with G-only or all anchored rows.\n"
+        "  --parent-anchor N                 First N ordinary OMat rows authorize the parent set.\n"
+        "  --parent-period N                 Repeat parent/replay/mix slots every N epochs, not config cursors.\n"
         "Training:\n"
         "  --epochs N  --batch N  --eval-every N  --lr X  --lr-final X  --beta1 X  --beta2 X  --ema X\n"
         "  --skip-train-eval                Report loss and validation per head without rescoring TRAIN (needs --valid-head)\n"
@@ -1576,6 +1615,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--scalar-joint") { if (!mark("scalar-joint") || !take_int(opt.cfg.scalar_joint)) return false; }
         else if (a == "--site-joint") { if (!mark("site-joint") || !take_int(opt.cfg.site_joint)) return false; }
         else if (a == "--angular-transport") { if (!mark("angular-transport") || !take_int(opt.cfg.angular_transport)) return false; }
+        else if (a == "--ace-backbone") { if (!mark("ace-backbone") || !take_int(opt.cfg.ace_backbone)) return false; }
         else if (a == "--spline-knots") { if (!mark("spline-knots") || !take_int(opt.cfg.spline_knots)) return false; }
         else if (a == "--spline-degree") { if (!mark("spline-degree") || !take_int(opt.cfg.spline_degree)) return false; }
         else if (a == "--packet-gates") { if (!mark("packet-gates") || !take_int(opt.cfg.packet_gates)) return false; }
@@ -1583,6 +1623,17 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--pair-context") { if (!mark("pair-context")) return false; if (!take_int(opt.cfg.pair_context)) return false; }
         else if (a == "--message-pass") { if (!mark("message-pass")) return false; if (!take_int(opt.cfg.message_pass)) return false; }
         else if (a == "--epoch-samples") { if (!mark("epoch-samples")) return false; if (!take_int(opt.epoch_samples)) return false; }
+        else if (a == "--parent-draw") {
+            if (!mark("parent-draw")) return false;
+            const char* v = take_value(); if (!v) return false;
+            opt.parent_draw = v;
+        }
+        else if (a == "--parent-anchor" || a == "--parent-period") {
+            if (!mark(a.c_str()+2)) return false;
+            const char* v = take_value(); if (!v) return false;
+            int& n = a == "--parent-anchor" ? opt.parent_anchor : opt.parent_period;
+            if (!parse_strict_int(v,n) || n<=0 || std::to_string(n)!=v) return fail(a+" requires a positive decimal integer");
+        }
         else if (a == "--balance-low" || a == "--protect-tail") {
             if (!mark(a.c_str()+2)) return false;
             const bool low = a == "--balance-low";
@@ -1760,6 +1811,18 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--balance-low needs an explicit --epoch-samples budget");
     if (has("epoch-samples") && opt.epoch_samples <= 0)
         return fail("--epoch-samples must be positive");
+    if (has("parent-draw") || has("parent-anchor") || has("parent-period")) {
+        if ((opt.parent_draw!="base" && opt.parent_draw!="rotate") || opt.parent_anchor<=0 ||
+            !opt.replay || opt.low_head!="matpes" || !opt.protect || opt.tail_head!="omat24" ||
+            opt.smoke || opt.train_heads.empty() || !opt.paired_head.empty() || opt.epochs<=0 ||
+            (!opt.load_ckpt.empty() && !has("epochs")))
+            return fail("--parent-draw base|rotate needs --parent-anchor N, MatPES low replay, OMat protected tail and real TRAIN epochs");
+        for (const auto& spec : opt.train_heads)
+            if (spec.first!="matpes" && spec.first!="omat24") return fail("parent draw supports only matpes and omat24 TRAIN");
+    }
+    if (has("ace-backbone") && (c.ace_backbone!=1 || opt.load_ckpt.empty() ||
+                                 !has("epochs") || opt.epochs<=0 || c.freeze_s1))
+        return fail("--ace-backbone 1 requires a V42 epoch-zero training load with --epochs N>0 and unfrozen S1");
     if (has("scale") && !(std::isfinite(opt.scale_override) && opt.scale_override > 0.0))
         return fail("--scale must be finite and > 0");
     if (opt.pair_basis<0 || opt.pair_basis>2)
@@ -3074,6 +3137,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
         a.cfg.scalar_joint != b.cfg.scalar_joint ||
         a.cfg.site_joint != b.cfg.site_joint ||
         a.cfg.angular_transport != b.cfg.angular_transport ||
+        a.cfg.ace_backbone != b.cfg.ace_backbone ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -3208,7 +3272,7 @@ int main(int argc, char** argv) {
     Vocab vocab;
     LoupFConfig geom = opt.cfg; // fresh/smoke geometry; overwritten by checkpoint in load modes
     if (!opt.load_ckpt.empty()) {
-        if (!model.load_ckpt(opt.load_ckpt, &err)) {
+        if (!model.load_ckpt(opt.load_ckpt, &err, opt.cfg.ace_backbone ? &opt.seed : nullptr)) {
             std::fprintf(stderr, "error: failed to load checkpoint '%s': %s\n", opt.load_ckpt.c_str(), err.c_str());
             return 1;
         }
@@ -3225,13 +3289,15 @@ int main(int argc, char** argv) {
     const auto read_start = opt.timing ? DataClock::now() : DataClock::time_point{};
     std::vector<Frame> train_frames, valid_frames, test_frames;
     PairedDraw paired;
+    std::vector<ParentKey> train_parents;
     auto read_list = [&](const std::vector<std::pair<std::string, std::string>>& specs, const char* split,
                          bool add_to_vocab, std::vector<Frame>& out) -> bool {
         for (const auto& kv : specs) {
             double hw = opt.head_weights.count(kv.first) ? opt.head_weights[kv.first] : 1.0;
             std::vector<Frame> frs;
             std::string rerr;
-            if (!read_extxyz_checked(kv.second, vocab, kv.first, hw, add_to_vocab, frs, &rerr, opt.data_threads)) {
+            if (!read_extxyz_checked(kv.second, vocab, kv.first, hw, add_to_vocab, frs, &rerr, opt.data_threads,
+                                     !opt.parent_draw.empty() && &out==&train_frames ? &train_parents : nullptr)) {
                 std::fprintf(stderr, "error: %s dataset '%s' (head '%s'): %s\n", split, kv.second.c_str(), kv.first.c_str(), rerr.c_str());
                 return false;
             }
@@ -3279,6 +3345,23 @@ int main(int argc, char** argv) {
     }
     if (opt.replay && !balanced.prepare(train_frames,opt,err)) {
         std::fprintf(stderr,"error: %s\n",err.c_str()); return 1;
+    }
+    ParentDraw parent_plan;
+    std::vector<uint32_t> parent_ids;
+    if (!opt.parent_draw.empty()) {
+        const uint64_t parent_seed=has_flag("draw-seed") ? opt.draw_seed : opt.seed;
+        if (train_parents.size()!=train_frames.size() ||
+            !parent_plan.prepare(train_parents,balanced.pool,opt.parent_anchor,balanced.other,
+                                 parent_seed,opt.parent_draw,err,opt.parent_period)) {
+            std::fprintf(stderr,"error: parent draw: %s\n",err.c_str()); return 1;
+        }
+        std::printf("[Parent] mode=%s anchor=%d parents=%d eligible=%d excluded=%zu period=%d\n",
+                    opt.parent_draw.c_str(),opt.parent_anchor,parent_plan.parents(),parent_plan.eligible(),
+                    balanced.pool.size()-parent_plan.eligible(),opt.parent_period);
+        parent_ids.reserve(train_parents.size());
+        for (const auto& k : train_parents) parent_ids.push_back(k.agm);
+        std::vector<ParentKey>().swap(train_parents);
+        std::vector<int>().swap(balanced.pool);
     }
 
     const auto prep_start = opt.timing ? DataClock::now() : DataClock::time_point{};
@@ -3378,6 +3461,7 @@ int main(int argc, char** argv) {
         std::printf("[S1] Scalar-conditioned rotations: %d planes, %d weights\n",model.cfg.planes,model.cfg.S*model.cfg.rotor_size);
     std::printf("[S1] Site joint=%d\n",model.cfg.site_joint);
     std::printf("[S1] Angular transport=%d\n",model.cfg.angular_transport);
+    std::printf("[S1] ACE backbone=%d\n",model.cfg.ace_backbone);
     std::printf("[S2] Bond joint=%d\n",model.cfg.bond_joint);
     std::printf("[S2] Scalar joint=%d\n",model.cfg.scalar_joint);
     if (model.cfg.matrix_depth)
@@ -3593,7 +3677,12 @@ int main(int argc, char** argv) {
         double train_only_sec = 0.0;
         unsigned long long atoms=0, edges1=0, edges2=0, edges_tail=0;
         for (int ep = 1; ep <= opt.epochs; ++ep) {
-            if (opt.replay) balanced.draw(order,shuf_rng);
+            if (!opt.parent_draw.empty()) {
+                parent_plan.draw(order,balanced.low,balanced.fixed,balanced.replay);
+                uint64_t hash=14695981039346656037ULL;
+                for (int i: order) hash=(hash^uint64_t(parent_ids[i]))*1099511628211ULL;
+                std::printf("[ParentDraw] epoch=%d parent=%016llx\n",ep,(unsigned long long)hash);
+            } else if (opt.replay) balanced.draw(order,shuf_rng);
             else if (paired.head>=0) paired.draw(order,shuf_rng);
             else shuffle_indices(order,shuf_rng);
             if (opt.replay || paired.head>=0 || opt.timing) {

@@ -47,6 +47,7 @@ static int evaluate(const Options& o,const std::string& model_path,const Checkpo
         o.frame,ck.cfg.rc1,ck.cfg.rc2,ck.cfg.scale,ck.cfg.zbl_on,path,int(o.graph),ck.cfg.refine,ck.cfg.ordered);
     std::printf("[S1] Site joint=%d\n",ck.cfg.site_joint);
     std::printf("[S1] Angular transport=%d\n",ck.cfg.angular_transport);
+    std::printf("[S1] ACE backbone=%d\n",ck.cfg.ace_backbone);
     std::printf("[S2] Bond joint=%d\n",ck.cfg.bond_joint);
     std::printf("[S2] Scalar joint=%d\n",ck.cfg.scalar_joint);
     System system(ck,f,o);
