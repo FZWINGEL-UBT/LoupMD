@@ -1,0 +1,888 @@
+{
+  "code_sha256": {
+    "rotate_audit.cpp": "da6db0127156f7e652185d0b50f2a448db6a3706052effe4dd01c99ebc331346",
+    "rotate_audit.py": "d69e624b3cf8335003b4b4df996a61cc49f9f96e08b94389688bcb3760b4c875",
+    "rotate_audit.test.cpp": "e2e4b2ebdbf86374988802acea9de2d63d46367f852886098fa63d1127243a85",
+    "verify": "0151dd6d99259912ad5ca00450813d127f259434d954eea046d26e7de3eb5951"
+  },
+  "compared_rows": {
+    "draw": 432,
+    "hist": 7382,
+    "uptake": 2592
+  },
+  "curation_sha256": "f2cf0d1194cf9d3374ade023fe4165eacf3827223748984fc6191577c7490bf6",
+  "eligible": {
+    "F": 1474560,
+    "T": 4137311
+  },
+  "epochs": 72,
+  "exposures": {
+    "F-42": {
+      "24": {
+        "blocks": {
+          "add3": {
+            "atoms": 0,
+            "first_frames": 0,
+            "frames": 0,
+            "high": 0,
+            "low": 0,
+            "sum_nw": 0.0,
+            "sum_w": 0.0
+          },
+          "add5": {
+            "atoms": 0,
+            "first_frames": 0,
+            "frames": 0,
+            "high": 0,
+            "low": 0,
+            "sum_nw": 0.0,
+            "sum_w": 0.0
+          },
+          "matpes": {
+            "atoms": 78474111,
+            "first_frames": 315276,
+            "frames": 9139488,
+            "high": 404652,
+            "low": 48479043,
+            "sum_nw": 78454079.44226074,
+            "sum_w": 9138254.098535925
+          },
+          "ordinary": {
+            "atoms": 147532821,
+            "first_frames": 1474560,
+            "frames": 10522536,
+            "high": 33996059,
+            "low": 9616258,
+            "sum_nw": 146847864.37811196,
+            "sum_w": 10487776.66052118
+          },
+          "protected_dynamics": {
+            "atoms": 26599968,
+            "first_frames": 65536,
+            "frames": 1572864,
+            "high": 290496,
+            "low": 7992696,
+            "sum_nw": 26593136.21235752,
+            "sum_w": 1572689.591653347
+          },
+          "protected_static": {
+            "atoms": 51403224,
+            "first_frames": 163789,
+            "frames": 3930936,
+            "high": 6091344,
+            "low": 6818760,
+            "sum_nw": 51147990.43034792,
+            "sum_w": 3918356.853708744
+          }
+        },
+        "total": {
+          "atoms": 304010124,
+          "first_frames": 2019161,
+          "frames": 25165824,
+          "high": 40782551,
+          "low": 72906757,
+          "sum_nw": 303043070.46307814,
+          "sum_w": 25117077.204419196
+        }
+      },
+      "72": {
+        "blocks": {
+          "add3": {
+            "atoms": 0,
+            "first_frames": 0,
+            "frames": 0,
+            "high": 0,
+            "low": 0,
+            "sum_nw": 0.0,
+            "sum_w": 0.0
+          },
+          "add5": {
+            "atoms": 0,
+            "first_frames": 0,
+            "frames": 0,
+            "high": 0,
+            "low": 0,
+            "sum_nw": 0.0,
+            "sum_w": 0.0
+          },
+          "matpes": {
+            "atoms": 235422333,
+            "first_frames": 315276,
+            "frames": 27418464,
+            "high": 1213956,
+            "low": 145437129,
+            "sum_nw": 235362238.32678223,
+            "sum_w": 27414762.295607775
+          },
+          "ordinary": {
+            "atoms": 442598463,
+            "first_frames": 1474560,
+            "frames": 31567608,
+            "high": 101988184,
+            "low": 28848778,
+            "sum_nw": 440543609.9464686,
+            "sum_w": 31463330.54196796
+          },
+          "protected_dynamics": {
+            "atoms": 79799904,
+            "first_frames": 65536,
+            "frames": 4718592,
+            "high": 871488,
+            "low": 23978088,
+            "sum_nw": 79779408.63707256,
+            "sum_w": 4718068.774960041
+          },
+          "protected_static": {
+            "atoms": 154209672,
+            "first_frames": 163789,
+            "frames": 11792808,
+            "high": 18274032,
+            "low": 20456280,
+            "sum_nw": 153443971.29104376,
+            "sum_w": 11755070.561126232
+          }
+        },
+        "total": {
+          "atoms": 912030372,
+          "first_frames": 2019161,
+          "frames": 75497472,
+          "high": 122347660,
+          "low": 218720275,
+          "sum_nw": 909129228.2013671,
+          "sum_w": 75351232.173662
+        }
+      }
+    },
+    "F-43": {
+      "24": {
+        "blocks": {
+          "add3": {
+            "atoms": 0,
+            "first_frames": 0,
+            "frames": 0,
+            "high": 0,
+            "low": 0,
+            "sum_nw": 0.0,
+            "sum_w": 0.0
+          },
+          "add5": {
+            "atoms": 0,
+            "first_frames": 0,
+            "frames": 0,
+            "high": 0,
+            "low": 0,
+            "sum_nw": 0.0,
+            "sum_w": 0.0
+          },
+          "matpes": {
+            "atoms": 78470171,
+            "first_frames": 315276,
+            "frames": 9139488,
+            "high": 404552,
+            "low": 48474231,
+            "sum_nw": 78450146.04860973,
+            "sum_w": 9138254.63783282
+          },
+          "ordinary": {
+            "atoms": 147529708,
+            "first_frames": 1474560,
+            "frames": 10522536,
+            "high": 33997613,
+            "low": 9614524,
+            "sum_nw": 146844422.21992984,
+            "sum_w": 10487766.919738814
+          },
+          "protected_dynamics": {
+            "atoms": 26599968,
+            "first_frames": 65536,
+            "frames": 1572864,
+            "high": 290496,
+            "low": 7992696,
+            "sum_nw": 26593136.21235752,
+            "sum_w": 1572689.591653347
+          },
+          "protected_static": {
+            "atoms": 51403224,
+            "first_frames": 163789,
+            "frames": 3930936,
+            "high": 6091344,
+            "low": 6818760,
+            "sum_nw": 51147990.43034792,
+            "sum_w": 3918356.853708744
+          }
+        },
+        "total": {
+          "atoms": 304003071,
+          "first_frames": 2019161,
+          "frames": 25165824,
+          "high": 40784005,
+          "low": 72900211,
+          "sum_nw": 303035694.911245,
+          "sum_w": 25117068.002933726
+        }
+      },
+      "72": {
+        "blocks": {
+          "add3": {
+            "atoms": 0,
+            "first_frames": 0,
+            "frames": 0,
+            "high": 0,
+            "low": 0,
+            "sum_nw": 0.0,
+            "sum_w": 0.0
+          },
+          "add5": {
+            "atoms": 0,
+            "first_frames": 0,
+            "frames": 0,
+            "high": 0,
+            "low": 0,
+            "sum_nw": 0.0,
+            "sum_w": 0.0
+          },
+          "matpes": {
+            "atoms": 235410513,
+            "first_frames": 315276,
+            "frames": 27418464,
+            "high": 1213656,
+            "low": 145422693,
+            "sum_nw": 235350438.1458292,
+            "sum_w": 27414763.91349846
+          },
+          "ordinary": {
+            "atoms": 442589124,
+            "first_frames": 1474560,
+            "frames": 31567608,
+            "high": 101992843,
+            "low": 28843583,
+            "sum_nw": 440533250.2884691,
+            "sum_w": 31463300.21350576
+          },
+          "protected_dynamics": {
+            "atoms": 79799904,
+            "first_frames": 65536,
+            "frames": 4718592,
+            "high": 871488,
+            "low": 23978088,
+            "sum_nw": 79779408.63707256,
+            "sum_w": 4718068.774960041
+          },
+          "protected_static": {
+            "atoms": 154209672,
+            "first_frames": 163789,
+            "frames": 11792808,
+            "high": 18274032,
+            "low": 20456280,
+            "sum_nw": 153443971.29104376,
+            "sum_w": 11755070.561126232
+          }
+        },
+        "total": {
+          "atoms": 912009213,
+          "first_frames": 2019161,
+          "frames": 75497472,
+          "high": 122352019,
+          "low": 218700644,
+          "sum_nw": 909107068.3624146,
+          "sum_w": 75351203.4630905
+        }
+      }
+    },
+    "F-44": {
+      "24": {
+        "blocks": {
+          "add3": {
+            "atoms": 0,
+            "first_frames": 0,
+            "frames": 0,
+            "high": 0,
+            "low": 0,
+            "sum_nw": 0.0,
+            "sum_w": 0.0
+          },
+          "add5": {
+            "atoms": 0,
+            "first_frames": 0,
+            "frames": 0,
+            "high": 0,
+            "low": 0,
+            "sum_nw": 0.0,
+            "sum_w": 0.0
+          },
+          "matpes": {
+            "atoms": 78477975,
+            "first_frames": 315276,
+            "frames": 9139488,
+            "high": 404618,
+            "low": 48484357,
+            "sum_nw": 78457951.37252212,
+            "sum_w": 9138254.110763848
+          },
+          "ordinary": {
+            "atoms": 147532859,
+            "first_frames": 1474560,
+            "frames": 10522536,
+            "high": 33997470,
+            "low": 9615313,
+            "sum_nw": 146847351.65645266,
+            "sum_w": 10487763.01075244
+          },
+          "protected_dynamics": {
+            "atoms": 26599968,
+            "first_frames": 65536,
+            "frames": 1572864,
+            "high": 290496,
+            "low": 7992696,
+            "sum_nw": 26593136.21235752,
+            "sum_w": 1572689.591653347
+          },
+          "protected_static": {
+            "atoms": 51403224,
+            "first_frames": 163789,
+            "frames": 3930936,
+            "high": 6091344,
+            "low": 6818760,
+            "sum_nw": 51147990.43034792,
+            "sum_w": 3918356.853708744
+          }
+        },
+        "total": {
+          "atoms": 304014026,
+          "first_frames": 2019161,
+          "frames": 25165824,
+          "high": 40783928,
+          "low": 72911126,
+          "sum_nw": 303046429.6716802,
+          "sum_w": 25117063.56687838
+        }
+      },
+      "72": {
+        "blocks": {
+          "add3": {
+            "atoms": 0,
+            "first_frames": 0,
+            "frames": 0,
+            "high": 0,
+            "low": 0,
+            "sum_nw": 0.0,
+            "sum_w": 0.0
+          },
+          "add5": {
+            "atoms": 0,
+            "first_frames": 0,
+            "frames": 0,
+            "high": 0,
+            "low": 0,
+            "sum_nw": 0.0,
+            "sum_w": 0.0
+          },
+          "matpes": {
+            "atoms": 235433925,
+            "first_frames": 315276,
+            "frames": 27418464,
+            "high": 1213854,
+            "low": 145453071,
+            "sum_nw": 235373854.11756635,
+            "sum_w": 27414762.332291543
+          },
+          "ordinary": {
+            "atoms": 442598577,
+            "first_frames": 1474560,
+            "frames": 31567608,
+            "high": 101992404,
+            "low": 28845948,
+            "sum_nw": 440542087.71199876,
+            "sum_w": 31463290.123678684
+          },
+          "protected_dynamics": {
+            "atoms": 79799904,
+            "first_frames": 65536,
+            "frames": 4718592,
+            "high": 871488,
+            "low": 23978088,
+            "sum_nw": 79779408.63707256,
+            "sum_w": 4718068.774960041
+          },
+          "protected_static": {
+            "atoms": 154209672,
+            "first_frames": 163789,
+            "frames": 11792808,
+            "high": 18274032,
+            "low": 20456280,
+            "sum_nw": 153443971.29104376,
+            "sum_w": 11755070.561126232
+          }
+        },
+        "total": {
+          "atoms": 912042078,
+          "first_frames": 2019161,
+          "frames": 75497472,
+          "high": 122351778,
+          "low": 218733387,
+          "sum_nw": 909139321.7576814,
+          "sum_w": 75351191.7920565
+        }
+      }
+    },
+    "T-42": {
+      "24": {
+        "blocks": {
+          "add3": {
+            "atoms": 27373374,
+            "first_frames": 875725,
+            "frames": 1971756,
+            "high": 6104998,
+            "low": 1811341,
+            "sum_nw": 27261483.393789113,
+            "sum_w": 1966008.6839916706
+          },
+          "add5": {
+            "atoms": 55706027,
+            "first_frames": 1787026,
+            "frames": 4019793,
+            "high": 12375471,
+            "low": 3708982,
+            "sum_nw": 55494905.969988465,
+            "sum_w": 4008616.8441261053
+          },
+          "matpes": {
+            "atoms": 78474111,
+            "first_frames": 315276,
+            "frames": 9139488,
+            "high": 404652,
+            "low": 48479043,
+            "sum_nw": 78454079.44226074,
+            "sum_w": 9138254.098535925
+          },
+          "ordinary": {
+            "atoms": 64453420,
+            "first_frames": 1474560,
+            "frames": 4530987,
+            "high": 15434382,
+            "low": 4096198,
+            "sum_nw": 64095451.82601273,
+            "sum_w": 4513478.263013586
+          },
+          "protected_dynamics": {
+            "atoms": 26599968,
+            "first_frames": 65536,
+            "frames": 1572864,
+            "high": 290496,
+            "low": 7992696,
+            "sum_nw": 26593136.21235752,
+            "sum_w": 1572689.591653347
+          },
+          "protected_static": {
+            "atoms": 51403224,
+            "first_frames": 163789,
+            "frames": 3930936,
+            "high": 6091344,
+            "low": 6818760,
+            "sum_nw": 51147990.43034792,
+            "sum_w": 3918356.853708744
+          }
+        },
+        "total": {
+          "atoms": 304010124,
+          "first_frames": 4681912,
+          "frames": 25165824,
+          "high": 40701343,
+          "low": 72907020,
+          "sum_nw": 303047047.2747565,
+          "sum_w": 25117404.33502938
+        }
+      },
+      "72": {
+        "blocks": {
+          "add3": {
+            "atoms": 82815397,
+            "first_frames": 875725,
+            "frames": 5964286,
+            "high": 18470693,
+            "low": 5481257,
+            "sum_nw": 82474102.22853673,
+            "sum_w": 5946807.392213166
+          },
+          "add5": {
+            "atoms": 168469216,
+            "first_frames": 1787026,
+            "frames": 12156512,
+            "high": 37432319,
+            "low": 11212420,
+            "sum_nw": 167828127.4960143,
+            "sum_w": 12122620.317227304
+          },
+          "matpes": {
+            "atoms": 235422333,
+            "first_frames": 315276,
+            "frames": 27418464,
+            "high": 1213956,
+            "low": 145437129,
+            "sum_nw": 235362238.32678223,
+            "sum_w": 27414762.295607775
+          },
+          "ordinary": {
+            "atoms": 191313850,
+            "first_frames": 1474560,
+            "frames": 13446810,
+            "high": 45842330,
+            "low": 12155726,
+            "sum_nw": 190250546.54551035,
+            "sum_w": 13394768.37379253
+          },
+          "protected_dynamics": {
+            "atoms": 79799904,
+            "first_frames": 65536,
+            "frames": 4718592,
+            "high": 871488,
+            "low": 23978088,
+            "sum_nw": 79779408.63707256,
+            "sum_w": 4718068.774960041
+          },
+          "protected_static": {
+            "atoms": 154209672,
+            "first_frames": 163789,
+            "frames": 11792808,
+            "high": 18274032,
+            "low": 20456280,
+            "sum_nw": 153443971.29104376,
+            "sum_w": 11755070.561126232
+          }
+        },
+        "total": {
+          "atoms": 912030372,
+          "first_frames": 4681912,
+          "frames": 75497472,
+          "high": 122104818,
+          "low": 218720900,
+          "sum_nw": 909138394.5249599,
+          "sum_w": 75352097.71492705
+        }
+      }
+    },
+    "T-43": {
+      "24": {
+        "blocks": {
+          "add3": {
+            "atoms": 27376357,
+            "first_frames": 875725,
+            "frames": 1972188,
+            "high": 6103054,
+            "low": 1812373,
+            "sum_nw": 27264330.925780594,
+            "sum_w": 1966434.0146870613
+          },
+          "add5": {
+            "atoms": 55711718,
+            "first_frames": 1787026,
+            "frames": 4020441,
+            "high": 12380683,
+            "low": 3709024,
+            "sum_nw": 55499890.956941366,
+            "sum_w": 4009235.075229168
+          },
+          "matpes": {
+            "atoms": 78470171,
+            "first_frames": 315276,
+            "frames": 9139488,
+            "high": 404552,
+            "low": 48474231,
+            "sum_nw": 78450146.04860973,
+            "sum_w": 9138254.63783282
+          },
+          "ordinary": {
+            "atoms": 64441633,
+            "first_frames": 1474560,
+            "frames": 4529907,
+            "high": 15434488,
+            "low": 4094002,
+            "sum_nw": 64083262.246234596,
+            "sum_w": 4512377.720170766
+          },
+          "protected_dynamics": {
+            "atoms": 26599968,
+            "first_frames": 65536,
+            "frames": 1572864,
+            "high": 290496,
+            "low": 7992696,
+            "sum_nw": 26593136.21235752,
+            "sum_w": 1572689.591653347
+          },
+          "protected_static": {
+            "atoms": 51403224,
+            "first_frames": 163789,
+            "frames": 3930936,
+            "high": 6091344,
+            "low": 6818760,
+            "sum_nw": 51147990.43034792,
+            "sum_w": 3918356.853708744
+          }
+        },
+        "total": {
+          "atoms": 304003071,
+          "first_frames": 4681912,
+          "frames": 25165824,
+          "high": 40704617,
+          "low": 72901086,
+          "sum_nw": 303038756.82027173,
+          "sum_w": 25117347.893281907
+        }
+      },
+      "72": {
+        "blocks": {
+          "add3": {
+            "atoms": 82814592,
+            "first_frames": 875725,
+            "frames": 5964281,
+            "high": 18470137,
+            "low": 5481350,
+            "sum_nw": 82473306.1816386,
+            "sum_w": 5946806.23192358
+          },
+          "add5": {
+            "atoms": 168458158,
+            "first_frames": 1787026,
+            "frames": 12156159,
+            "high": 37430253,
+            "low": 11212295,
+            "sum_nw": 167817128.26894647,
+            "sum_w": 12122265.024017632
+          },
+          "matpes": {
+            "atoms": 235410513,
+            "first_frames": 315276,
+            "frames": 27418464,
+            "high": 1213656,
+            "low": 145422693,
+            "sum_nw": 235350438.1458292,
+            "sum_w": 27414763.91349846
+          },
+          "ordinary": {
+            "atoms": 191316374,
+            "first_frames": 1474560,
+            "frames": 13447168,
+            "high": 45847462,
+            "low": 12153542,
+            "sum_nw": 190252534.16285607,
+            "sum_w": 13395095.810353741
+          },
+          "protected_dynamics": {
+            "atoms": 79799904,
+            "first_frames": 65536,
+            "frames": 4718592,
+            "high": 871488,
+            "low": 23978088,
+            "sum_nw": 79779408.63707256,
+            "sum_w": 4718068.774960041
+          },
+          "protected_static": {
+            "atoms": 154209672,
+            "first_frames": 163789,
+            "frames": 11792808,
+            "high": 18274032,
+            "low": 20456280,
+            "sum_nw": 153443971.29104376,
+            "sum_w": 11755070.561126232
+          }
+        },
+        "total": {
+          "atoms": 912009213,
+          "first_frames": 4681912,
+          "frames": 75497472,
+          "high": 122107028,
+          "low": 218704248,
+          "sum_nw": 909116786.6873868,
+          "sum_w": 75352070.31587969
+        }
+      }
+    },
+    "T-44": {
+      "24": {
+        "blocks": {
+          "add3": {
+            "atoms": 27386844,
+            "first_frames": 875725,
+            "frames": 1972561,
+            "high": 6109726,
+            "low": 1813104,
+            "sum_nw": 27274496.06526476,
+            "sum_w": 1966799.3866699934
+          },
+          "add5": {
+            "atoms": 55711744,
+            "first_frames": 1787026,
+            "frames": 4020282,
+            "high": 12379213,
+            "low": 3708161,
+            "sum_nw": 55500357.43318939,
+            "sum_w": 4009098.104326844
+          },
+          "matpes": {
+            "atoms": 78477975,
+            "first_frames": 315276,
+            "frames": 9139488,
+            "high": 404618,
+            "low": 48484357,
+            "sum_nw": 78457951.37252212,
+            "sum_w": 9138254.110763848
+          },
+          "ordinary": {
+            "atoms": 64434271,
+            "first_frames": 1474560,
+            "frames": 4529693,
+            "high": 15428018,
+            "low": 4095436,
+            "sum_nw": 64075662.77063185,
+            "sum_w": 4512155.45764789
+          },
+          "protected_dynamics": {
+            "atoms": 26599968,
+            "first_frames": 65536,
+            "frames": 1572864,
+            "high": 290496,
+            "low": 7992696,
+            "sum_nw": 26593136.21235752,
+            "sum_w": 1572689.591653347
+          },
+          "protected_static": {
+            "atoms": 51403224,
+            "first_frames": 163789,
+            "frames": 3930936,
+            "high": 6091344,
+            "low": 6818760,
+            "sum_nw": 51147990.43034792,
+            "sum_w": 3918356.853708744
+          }
+        },
+        "total": {
+          "atoms": 304014026,
+          "first_frames": 4681912,
+          "frames": 25165824,
+          "high": 40703415,
+          "low": 72912514,
+          "sum_nw": 303049594.28431356,
+          "sum_w": 25117353.504770666
+        }
+      },
+      "72": {
+        "blocks": {
+          "add3": {
+            "atoms": 82816999,
+            "first_frames": 875725,
+            "frames": 5964267,
+            "high": 18471657,
+            "low": 5481497,
+            "sum_nw": 82475654.80399936,
+            "sum_w": 5946789.322041869
+          },
+          "add5": {
+            "atoms": 168462398,
+            "first_frames": 1787026,
+            "frames": 12156249,
+            "high": 37433266,
+            "low": 11211715,
+            "sum_nw": 167821375.1758994,
+            "sum_w": 12122355.040885508
+          },
+          "matpes": {
+            "atoms": 235433925,
+            "first_frames": 315276,
+            "frames": 27418464,
+            "high": 1213854,
+            "low": 145453071,
+            "sum_nw": 235373854.11756635,
+            "sum_w": 27414762.332291543
+          },
+          "ordinary": {
+            "atoms": 191319180,
+            "first_frames": 1474560,
+            "frames": 13447092,
+            "high": 45845482,
+            "low": 12155048,
+            "sum_nw": 190254620.94089603,
+            "sum_w": 13395016.142423332
+          },
+          "protected_dynamics": {
+            "atoms": 79799904,
+            "first_frames": 65536,
+            "frames": 4718592,
+            "high": 871488,
+            "low": 23978088,
+            "sum_nw": 79779408.63707256,
+            "sum_w": 4718068.774960041
+          },
+          "protected_static": {
+            "atoms": 154209672,
+            "first_frames": 163789,
+            "frames": 11792808,
+            "high": 18274032,
+            "low": 20456280,
+            "sum_nw": 153443971.29104376,
+            "sum_w": 11755070.561126232
+          }
+        },
+        "total": {
+          "atoms": 912042078,
+          "first_frames": 4681912,
+          "frames": 75497472,
+          "high": 122109779,
+          "low": 218735699,
+          "sum_nw": 909148884.9664774,
+          "sum_w": 75352062.17372853
+        }
+      }
+    }
+  },
+  "independent_inputs": {
+    "F-42.bin": "c1e3736d2fff7f4b9aeac3a699993a99ca514c9a6e44c70f85c405bf8d41aa13",
+    "F-43.bin": "f61e3f1d81b5a4ebb08eda769ac410deb714ea8c818683732e21625309bce797",
+    "F-44.bin": "9c75786b1b60b3647954f9160594ea424449dcd894ed004a76f6023bdc7cd7b1",
+    "T-42.bin": "385cb21e9276dc809327fb66a02f77913303aebd138ec1dd77d73e3aa45e2e28",
+    "T-43.bin": "a2e967676075d2033013fac16f1879206bdb20c92da7c693ffa44eeb480e8f11",
+    "T-44.bin": "5c1e35718747c0d815ac6efc19eb147b80570277d9af8c16ee0bc1358d8b6624",
+    "curated": "bf01f3138bff9e0cb71d8d8bf43ff5519924b9a993caa5d1ca1bf78caf5c604b",
+    "frames": "c9b65650e64e94e41b17c093a28dfc14f03add146ab199e5b75a3242c69b4430",
+    "index": "774541e51211da67969503d30fc04c01b4f4ea9f173b53456f6150bdb455b9a2",
+    "input": "62ca7611ddc9c55a87355ecd5693c3c7cb5b6395f8143ea0a47c828a4368c976"
+  },
+  "manifest_sha256": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+  "masked_additions": 318088,
+  "masked_parents": 149634,
+  "orders": {
+    "F-42.bin": "c1e3736d2fff7f4b9aeac3a699993a99ca514c9a6e44c70f85c405bf8d41aa13",
+    "F-43.bin": "f61e3f1d81b5a4ebb08eda769ac410deb714ea8c818683732e21625309bce797",
+    "F-44.bin": "9c75786b1b60b3647954f9160594ea424449dcd894ed004a76f6023bdc7cd7b1",
+    "T-42.bin": "385cb21e9276dc809327fb66a02f77913303aebd138ec1dd77d73e3aa45e2e28",
+    "T-43.bin": "a2e967676075d2033013fac16f1879206bdb20c92da7c693ffa44eeb480e8f11",
+    "T-44.bin": "5c1e35718747c0d815ac6efc19eb147b80570277d9af8c16ee0bc1358d8b6624"
+  },
+  "parents": 1474556,
+  "parents_also_in_protected_by_T_arity": {
+    "1": 397,
+    "2": 142,
+    "3": 2527,
+    "4": 371,
+    "5": 0
+  },
+  "parents_by_T_arity": {
+    "1": 223844,
+    "2": 8090,
+    "3": 1073202,
+    "4": 169419,
+    "5": 1
+  },
+  "period": 24,
+  "preflight_sha256": "c452fdd243c3c8a7a89e182a4a86b2d296d940f1103c810d265804ec077b0071",
+  "preflight_tables": {
+    "draw": "20e56b4ae2c54f064585b53c5ca3565934fc2f81f51826193a34331c0ab04425",
+    "hist": "95068e2104efd0a775124ce0b144d28c333ab4dfc97889eea295a022f85965df",
+    "uptake": "71d48f6ea76f18811e5386ef8e8f8dbdd932ea8e89c751911fada337de6dab61"
+  },
+  "primary_audit_sha256": "e776976469976af3a42fbfeae012f2a54732255ec933a6aa4f91871747c2582a",
+  "scope": "Signed TRAIN CPU preflight; not a fit certificate. Exact visits, not reweighting or independent DFT samples.",
+  "slots_checked": 452984832,
+  "strata_sha256": "46958b2beb176be436d01d21f39a9f56de96196a130ded5ee76df70610ca96d9",
+  "triplet_configurations_per_seed": 3219606,
+  "triplets": 1073202
+}
