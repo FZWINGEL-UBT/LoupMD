@@ -850,3 +850,132 @@ Force RMSE in meV/Å, same conditional intervals as above. Seed order
   532.05/439.83/431.60 s ceilings. X3 − M3 was then
   −0.25/+1.35/+1.18/+1.72 in table order. This concerns one fixed
   substitution and budget, not the general value of dynamic data.
+
+## Parent-balanced architecture and exposure protocol
+
+[Evaluator](../../tools/loup_f3r_data/rotate_development.py) ·
+[Paired contrasts](../../tools/loup_f3r_data/rotate_effects.py).
+Freeze two experiments in order. **The second is a dose diagnostic even
+when neither architecture qualifies.** A larger campaign is a different
+decision. The earlier G, static scale and X3 scores do not enter the
+architecture contrast.
+
+### E24: matched capacity test
+
+Use three paired seeds (42, 43, 44), four fresh fits per seed on one
+device within seed. All load identical signed M5 TRAIN bytes and the same
+seed's guarded G epoch-zero V42 checkpoint. R is V42. B is V44, retaining
+the shared prefix and adding a species-conditioned angular-product branch
+with a zero initial mixer. Check both live and EMA, initial predictions,
+activation and numerical validity. Do not silently drop a failed seed or
+substitute a different start. Match native optimizer, schedule, losses,
+batch 256 and 98,304 updates; use only the completed E24 EMA.
+
+* **F** cycles the 1,474,560 G ordinary OMat rows across 1,474,556 parents.
+  One parent has five G rows and cycles them in **both** modes.
+* **T** rotates 4,137,311 eligible ordinary rows within those same
+  parents. Exclude 318,088 additions anchored only in protected G.
+  This is not sampling all five million rows. Match each slot's parent,
+  head, protected order and low replay to F, not the atoms or labels.
+  Within each mode match **every ordered UID** across architectures.
+  The per-epoch quotas are 315,276 MatPES + 65,536 low replays, 438,439
+  ordinary OMat and 229,325 protected OMat. Parent balance applies to the
+  ordinary slots only, not the unchanged protected suffix.
+* Primary **BT − RT**. Report BF − RF, RT − RF, BT − BF and
+  **(BT − RT) − (BF − RF)**. A negative interaction means rotation
+  favours B more than R, not necessarily that either improvement resolves.
+  Also score the latest whole epoch of each fit within that seed's
+  shortest terminal native train time across the four; report attained
+  epochs and times, not extrapolated equal-cost scores. Wall time is separate.
+
+Use signed long120 DEV only. Keep full, retained and exploratory low masks
+from the static study. Validation low uses upstream validation provenance;
+it overlaps full low and is not an independent replication or the native
+512-frame training monitor. Report force-component RMSE/MAE, per-seed
+changes, omit-one-formula influence and full-head E/F/S. Pool seed errors,
+not predictions. For each mask apply the same 2,000 paired reduced-formula
+resamples as `paired_screen.py` (RNG 20261217), carrying **all cells**
+together and recomputing nonlinear scores before taking contrasts. Use
+central 95% percentile limits conditional on these three fits. The interaction
+is not a difference of interval endpoints. Secondary contrasts and masks are
+descriptive, not opportunities to change the decision.
+
+### Numeric decision, diagnostic branch and physics
+
+Apply the established −5/−10/+2 meV/Å research margins to **candidate
+minus competitor on T** in either direction, not to an unmatched historical
+baseline. For a directional numeric win require all of:
+
+1. Both general and rare RMSE meet the margins, upper paired limits are
+   strictly negative, and each improves in at least two seeds. Neither
+   reverses sign on retained support or at the common training clock.
+2. No pooled worsening of low RMSE, validation-low RMSE or low MAE.
+   Low RMSE must not worsen for at least two seeds. Report strict low
+   improvement separately; the +2 exploratory tolerance cannot excuse
+   an increase here.
+3. No head has energy or stress RMSE increase in every seed.
+
+No automatic incumbent victory on a tie. For H72 use **B by default**,
+or R on an explicit reverse numeric win. Technical rejection (nonfinite
+training or repeated trained-derivative failure) is not a comparative
+victory: stop and resolve the fault before launch. Any exceptional
+diagnostic switch must be documented separately. H72 is conditional on
+this choice; it is not an independent confirmation of the chosen model.
+A numeric result alone never authorizes further scaling. Require physics
+improvement or a specifically isolated actionable cause, with **no**
+relaxation of the [numerical and physical gates](README.md#decision-gates).
+No production promotion unless every required 1 fs, 10 ps start passes.
+
+### H72: exposure diagnostic, not model selection
+
+Start the chosen F/T pair **afresh** from the same common initial states,
+with 294,912 updates and the longer horizon's annealing. Repeat the
+E24 parent/slot, head, low and protected schedule three times, continuing
+the configuration cursor across repeats. Compare completed H72 final
+EMAs with the **completed E24** fits of the same architecture, never the
+intermediate epoch 24 of H72. Report T − F at each horizon, both within-mode
+changes, **(T − F)72 − (T − F)24** and the descriptive T72 − F24 comparison.
+Use a separate minimum terminal training clock across the two H72 fits per
+seed for the time sensitivity.
+
+For a parent visited *v* times at E24 (7 or 8), H72 gives exactly *3v*
+ordinary slots. Each of the **1,073,202 three-configuration parents**
+thus contributes *v* visits to **every** T configuration: the same as
+that parent's single G row in F24. This identity holds from initialization,
+not for arbitrary sliding windows. The 223,844 singlets and 8,090
+doublets receive more visits per row; the 169,419 quartets receive fewer.
+The single five-row G family already rotates in F, so report it separately.
+Publish dose distributions for every multiplicity. There is **no** global
+per-UID match. More presentations also change the learning-rate path and
+repeat MatPES and protected data. The interaction asks whether extra budget
+helps rotation beyond ordinary repetition; a null result does not prove a
+capacity ceiling. No second H72 architecture is inferred from this pair.
+
+### Replay
+
+Use the approved engine, training report, input proof and matched runner
+for that horizon in a separate evaluator snapshot. Use the same signed
+G and long120 archive as above. The CPU admission audit checks the build,
+all terminal models, each ordered architecture draw, cyclic parent and
+low replay, and dose distributions. H72 also requires the published
+`rotate_development_e24.json` digest and original E24 predictions.
+Only `predict` uses the GPU, on explicit handoff and a fresh idle check.
+Do not run both horizons concurrently. Use a fresh `OUT` for each study.
+
+```sh
+D=tools/loup_f3r_data/rotate_development.py
+# Set E=24 and names="RF RT BF BT"; later E=72 and names to just the
+# chosen pair. TRAINING is the released rotate_e${E}.json SHA-256.
+R="$C/loup-f3r-rotate-e$E"
+OUT="$C/loup-f3r-mature/development/rotate-e$E"
+set -- "$R" "$OUT" --training "$TRAINING"
+if [ "$E" = 72 ]; then set -- "$@" --e24 "$E24_DEV"; fi
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" audit "$@"
+for s in 42 43 44; do
+  for a in $names; do
+    python3 "$GUARD" "$PY" -B "$D" predict "$@" --runs "$a-$s"
+  done
+done
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" score "$@"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" verify "$@"
+```
