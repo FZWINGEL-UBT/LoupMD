@@ -1141,3 +1141,46 @@ done
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" score "$@"
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" verify "$@"
 ```
+
+### CT result: better general forces, but no numeric win
+
+The [E24 receipt](ct_development_e24.json) uses signed training report
+`75d038d5737a…`, C engine `7f46f5007c9b…` and the archived R/B predictions.
+Only six C checkpoints required inference (E20 and E24, guarded trillian
+RTX A4000). The first CPU aggregation passed the archived fit tuple unpacked
+to a reader expecting one tuple. Correcting that call required no inference
+or protocol change. Score and replay of the saved predictions
+both gave `6f6882fd4afed34d3b0c8d1507660105b0fa97260aea249fc94b5ea515993391`.
+
+Terminal component force RMSE (meV/Å); brackets are paired 95% formula
+bootstrap limits conditional on these three fits per arm, not uncertainty
+over new seeds. This reuses the same DEV labels as the R/B comparison.
+
+| mask | RT | BT | CT | CT − RT | CT − BT |
+|---|---:|---:|---:|---:|---:|
+| general | 206.03 | 202.50 | 200.18 | −5.85 [−6.86, −4.84] | −2.32 [−3.13, −1.50] |
+| rare | 341.20 | 335.25 | 333.21 | −7.99 [−11.82, −4.14] | −2.04 [−5.15, +1.33] |
+| low | 148.31 | 138.81 | 139.87 | −8.44 [−12.92, −4.31] | +1.06 [−1.36, +3.64] |
+| validation_low | 109.17 | 101.69 | 103.59 | −5.58 [−11.58, −0.78] | +1.90 [−0.38, +4.39] |
+
+CT improves on RT in every seed on all four masks but misses the **−10
+rare** point threshold. Against BT the general gain repeats across seeds;
+rare changes by −0.90/+2.86/−8.12 and low by +1.84/+1.44/−0.11 in seed
+order. The low point estimate fails the **no increase vs BT** requirement
+even though the interval does not establish harm. Omitting any single
+formula leaves CT−BT low at +0.67 to +1.51. Seen/unseen low changes are
++2.20/+0.48; these subgroups are descriptive. In table order CT force MAEs
+are 127.70/228.40/74.17/53.36, changing by −4.23/−6.02/−3.50/−2.06 vs RT
+and −1.80/−1.07/+0.55/+0.47 vs BT.
+
+On retained general/rare sites CT−RT is −6.09/−7.62 and CT−BT is
+−2.38/−2.16. At common training budgets 538.42/441.36/432.62 s the latest
+eligible epochs are RT24/BT21/CT20 for each seed. In table order CT−RT is
+−4.05/−6.19/−6.27/−4.65 and CT−BT is −1.70/−1.38/+2.17/+1.91.
+These are whole-epoch comparisons, not interpolated equal-time scores.
+
+Terminal MatPES/OMat24 energy RMSE changes (meV/atom) are −6.604/+0.046
+vs RT and −0.884/+0.950 vs BT; stress (meV/Å³) −6.971/−0.079 vs RT and
+−1.132/+0.011 vs BT. No head triggers the three-seed E/S veto vs RT;
+OMat24 energy is worse than BT in all three seeds. Neither the general
+gain nor a separate physics result can override the two failed criteria.

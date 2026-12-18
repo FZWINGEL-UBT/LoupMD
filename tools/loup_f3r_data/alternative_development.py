@@ -135,7 +135,7 @@ def score(root,out,reference_out,prior,old,mode,signed,fits):
                 log = (folder/name/str(e)/'efs.log').read_text()
                 require('[S1] ACE backbone=1' in log and '[S1] ACE high=1' in log,'Inactive V45 prediction')
             else:
-                row,err = rot.read_point(folder,name,e,*fit,data,devices,old)
+                row,err = rot.read_point(folder,name,e,fit,data,devices,old)
                 if folder==reference_out:
                     require(row==prior['points'][name][str(e)],'Changed reference predictions')
             points[name][str(e)] = row
