@@ -105,6 +105,14 @@ The exchanged blocks have 1,092 → 39,367 quiet frames and 1,220 → 31 non-uni
 
 **Design expectation, not realized training.** Keep M3's draws: every epoch all 315,276 base MatPES plus 65,536 low replay, 438,439 of 2,455,399 ordinary OMat24 rows without replacement and all 229,325 protected rows. The new dynamic rows are ordinary, not protected. For a uniform draw fraction `p = 438439/2455399`, each has `24p = 4.28547` expected visits and `1−(1−p)^24` probability of at least one visit assuming independent epochs. This yields about 359,855 new dynamic presentations across 83,223 distinct frames, in addition to the unchanged 1,572,864 protected trajectory presentations. Expected changes in presented sites / low / high are +3,310,375 / +2,525,513 / −1,028,213. Check actual native draw and low-replay ordinals against M3 before training; changed UIDs, atoms, edges and elapsed time are not equal-work guarantees.
 
+**Native CPU replay, 24 epochs.** The independent X3 guard `loup-f3r-x3-audit-v1/audit.json` (`3e54488732dbe2144fe22199a5069ccbb66bd5634c46843790061b9098885857`) passed. The signed `loup-f3r-x3-e24/prepared.json` (`3f81fb8c4bb746c3758296118ffc3926abea15b05338df2835cff082a77f3bff`) binds the same X3 manifest to the native replay and `substitutions.csv`. Changes below are **presentations**, not available pool counts or completed optimizer work. At identical frame ordinals, low-force exposure increases while exposure to rare compressed high-force endpoints decreases.
+
+| Seed | Substitutions | Distinct new rows | Δ atoms | Δ low | Δ high | Δ rare endpoints |
+|---|---:|---:|---:|---:|---:|---:|
+| 42 | 358,879 | 83,226 | +3,336,119 | +2,519,676 | −1,025,058 | −125,011 |
+| 43 | 360,452 | 83,250 | +3,316,288 | +2,535,191 | −1,031,071 | −127,249 |
+| 44 | 359,074 | 83,237 | +3,298,913 | +2,516,234 | −1,026,156 | −125,415 |
+
 ## Private replay
 
 Authorized NFS workstation only, from this checkout on the pinned `prepare_million.py` stack. Use fresh private destination names; no downloads, GPU, tests or training. The seed prefix is `loup-f3r-mixed-dynamics-v1:`; minimize SHA-256 of prefix + UTF-8 UID, then member and numeric key. Membership tables and per-frame results stay private. The public JSON files contain counts and SHA-256 commitments, not structures or individual labels.
