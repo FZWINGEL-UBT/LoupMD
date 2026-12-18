@@ -1040,6 +1040,57 @@ establish a different response to rotation.
   paired intervals below zero. This whole-epoch sensitivity changes
   schedule position and is not an inference-speed measurement.
 
+### H72 result: extra updates helped general forces, but the low-force advantage reversed
+
+[Verified H72 scores](rotate_development_e72.json) · SHA-256
+`58d7e33ec53bff34340388563e600bebafa57e27f56810eea60c167030df7f24`.
+Six complete V44 fits (`d8ccabe99587…`), compared with the completed
+E24 controls above. The table gives component RMSE in meV/Å. Changes use
+unrounded errors; the last column subtracts the E24 rotation effect
+from the H72 rotation effect. Intervals condition on these fits.
+
+| Mask | BF72 | BT72 | BF72 − BF24 | BT72 − BT24 | BT72 − BF72 [limits] | Interaction [limits] |
+|---|---:|---:|---:|---:|---:|---:|
+| General | 198.75 | 198.33 | −4.57 | −4.18 | −0.42 [−1.10, +0.27] | +0.40 [−0.62, +1.47] |
+| Rare | 335.28 | 329.01 | −2.36 | −6.24 | −6.28 [−11.65, −0.98] | −3.88 [−9.37, +1.39] |
+| Low | 135.18 | 139.36 | −7.09 | +0.55 | +4.17 [+0.83, +8.20] | +7.64 [+3.11, +12.54] |
+| Validation low | 96.76 | 99.17 | −6.71 | −2.52 | +2.41 [+0.07, +5.01] | +4.19 [+0.74, +8.09] |
+
+**Budget matters.** General RMSE fell for every seed in both modes.
+The longer T schedule also reduced rare RMSE by 6.24 [1.29, 10.48].
+That is not evidence that T benefits *more* from lengthening than F on
+rare sites: the interaction spans zero. BT72 − BF24 was
+−4.99/−8.64/−2.92/−4.30, changing both the budget and the data.
+
+**Low sites tell a different story.** Rotation's low RMSE change went
+from −3.47 at E24 to +4.17 at H72 (+5.34/+4.84/+2.32 by seed).
+The difference mainly reflects improvement with F (−7.09 [−10.81, −3.56]),
+not a resolved absolute worsening with T (+0.55 [−3.72, +5.08]).
+Omitting one formula left the interaction between +5.91 and +8.31.
+Low MAE also showed an interaction of +1.95 [+0.33, +3.61], though
+its H72 T − F change alone was +0.93 [−0.16, +2.14].
+
+* At common clocks of 1812.66/1476.09/1455.50 native training seconds,
+  BF reached E71/72/72 and BT E72/71/71. T − F became
+  −0.47/−4.91/+4.19/+2.43. Only low still excluded zero
+  [+0.85, +8.32]. Retained general/rare/validation-low at the terminal
+  were −0.34/−4.36/+2.51, all intervals crossing zero.
+* Exploratory H72 low changes: seen/unseen +1.91/+5.57, force norm
+  below/at least 0.1 eV/Å +2.45/+5.95, oxygen/other +5.30/+3.42,
+  CN < 3 +11.12 [+1.66, +23.21] versus +1.23 otherwise.
+  These subgroups overlap. Full-head MatPES/OMat24 energy RMSE
+  changed −0.096/−1.299 meV/atom and stress +0.261/+0.024 meV/Å³.
+* T72 visits per configuration at multiplicities 1/2/3/4/5 were
+  21 or 24 / 10–12 / 7–8 / 5–6 / 4–5. F72 gave each G row 21 or
+  24 visits except 4–5 in the five-row family. Of the 3,219,606
+  triplet configurations, 438,723/437,997/438,048 received eight
+  visits by seed, the rest seven. Each matched its own parent's F24
+  dose. These are TRAIN exposure counts, not a triplet-only DEV panel.
+
+The data support continued learning at fixed V44 capacity. They do
+not isolate model capacity from annealing or establish a preferred
+long-horizon architecture. This diagnostic grants no scaling approval.
+
 ## Separate V45 higher-order alternative: E24 preregistration
 
 [CT evaluator](../../tools/loup_f3r_data/alternative_development.py).
