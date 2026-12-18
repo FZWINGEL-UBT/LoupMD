@@ -814,3 +814,39 @@ done
 x3_eval score
 x3_eval verify
 ```
+
+### X3 companion results
+
+**The substitution did not demonstrate an improvement over M3.** All four
+terminal RMSE intervals include zero. [Verified scores](x3_development.json),
+SHA-256 `bab53ce3c4009d50bab2d2f58ff04703c829c16c199e4bf98d2745906f6c5d22`,
+bind the primary scores above, training report `4dbdc4a5635f…`, admission
+`3e54488732db…` and preparation `3f81fb8c4bb7…`. The substitution added
+51,374 parents and 50,696 reduced formulas relative to the OMat pool.
+No dynamic formula crossed the two DEV heads, so G availability strata
+did not change. Only the six X3 E23/E24 checkpoints required new inference.
+
+Force RMSE in meV/Å, same conditional intervals as above. Seed order
+42/43/44. Deltas are computed before rounding.
+
+| DEV mask | X3 | X3 − M3 [limits] | Per seed vs M3 | X3 − G [limits] |
+|---|---:|---:|---:|---:|
+| General | 206.58 | −0.38 [−1.18, +0.30] | −0.85 / +0.32 / −0.59 | −0.16 [−0.97, +0.67] |
+| Rare | 341.45 | +1.33 [−2.24, +4.97] | −0.21 / +1.95 / +2.25 | −3.34 [−8.52, +1.38] |
+| Low | 146.90 | +0.91 [−2.10, +3.85] | +5.14 / −1.45 / −1.02 | +2.43 [−2.09, +6.45] |
+| Validation low | 107.01 | +1.55 [−1.90, +5.67] | +1.07 / −2.85 / +6.15 | −0.77 [−7.39, +6.66] |
+
+* X3 − M3 MAE changes were −0.12/+1.57/+0.23/+0.30 in table order.
+  Pooled MatPES/OMat24 energy RMSE rose +2.533/+0.123 meV/atom and
+  stress +0.583/+0.069 meV/Å³. OMat24 stress rose for each seed
+  (+0.035/+0.052/+0.121). The further-scale screen failed; of the
+  stricter force margins only the +2 low ceiling was met.
+* Dropping one formula gave low RMSE changes of +0.27 to +1.33.
+  Validation low changed sign on retained support (−2.56 [−5.96, +0.43]).
+  Exploratory low changes were +1.52/+0.62 for G-seen/unseen,
+  −1.40/+3.23 below/at least 0.1 eV/Å, +0.62/+1.06 below/at least
+  three neighbours and +1.13/+0.77 for oxygen/other. None resolved.
+* G/M3/X3 reached E23/24/23, E24/23/23 and E23/24/23 by seed at
+  532.05/439.83/431.60 s ceilings. X3 − M3 was then
+  −0.25/+1.35/+1.18/+1.72 in table order. This concerns one fixed
+  substitution and budget, not the general value of dynamic data.
