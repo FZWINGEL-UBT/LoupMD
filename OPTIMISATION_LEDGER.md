@@ -41,6 +41,15 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 18 Dec 2026 — [Loup-F3R 5M static scale at E24, numeric screen fails](docs/loup_f3r/SCALE_E24.md):
+  M5−G rare −6.61 [−13.12, −1.01] resolved better, but general −0.22 ns,
+  low +3.43 up all seeds, OMat stress +0.103 worse all seeds
+  (`2cbefddfc062`, `e972fe12`); stricter margins unmet. No promotion.
+- 18 Dec 2026 — [Loup-F3R X3 dynamics swap + scale physics/gap, both fail](docs/loup_f3r/X3_E24.md):
+  X3−M3 all four DEV masks unresolved, OMat stress worse all seeds
+  (`ba67776a19`, `bab53ce3`); 1 fs 10 ps 1/6, 1/6, 0/6, 1/6 for
+  G/M3/M5/X3 (`9f2720fc09`, `676949aa66`); M5−G gap Δ −1.73 dilution.
+  Preserve G comparator; no 10M extension.
 - 17 Dec 2026 — [Loup-F3R V43 sm89 timing + deterministic fix, replay PASS](docs/loup_f3r/ANGULAR_TWIST_E24.md):
   archived exact-motion cost +20.73% (153.009→184.724 ns/atom-step);
   fresh-Q strict replay FAIL on pin `fe1c4d6c62` retained (`940e775150`);
@@ -1605,6 +1614,76 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   provenance is 218 upstream-train frames (216 after the low-site
   mask) / 294 upstream-validation frames. Nothing here claims the
   100M-parameter checkpoint was evaluated.
+
+- **NEGATIVE — V42 scale-up to 3M/5M static frames at E24 (primary).**
+  Question fixed before training: at equal updates (24 × 4,096),
+  does presenting more distinct static DFT configurations of already
+  represented OMat24 parents improve terminal V42 EMA over signed G
+  (`35a3edcf82`, reused not refit; build `fe1c4d6c62`)? Arms G / M3
+  (3,000,000 available) / M5 (5,000,000) retain every guarded G row,
+  MatPES head, protected suffix and six-row exclusion; additions are
+  separately admitted 241018 TRAIN only ([SCALE_DATA.md](docs/loup_f3r/SCALE_DATA.md)
+  manifests `cf9e3c0c…` / `a5d608ee…`; [SCALE_E24.md](docs/loup_f3r/SCALE_E24.md),
+  prereg `c3da65dd5c`, receipt `2cbefddfc062`,
+  [DATA.md](docs/loup_f3r/DATA.md) static-expansion section,
+  `scale_development.json` SHA-256 `e972fe120c…`). Terminal EMA DEV
+  RMSE G/M3/M5 (meV/Å): general 206.74/206.95/206.52, rare
+  344.79/340.12/338.18, low 144.47/145.99/147.90, validation-low
+  107.78/105.46/109.36. **M5−G fails the predeclared numeric screen:**
+  general −0.22 [−1.07, +0.60] unresolved, rare −6.61 [−13.12, −1.01]
+  resolved better, low +3.43 [−1.48, +8.21] up in all seeds
+  (+2.77/+7.38/+0.06), validation-low +1.58 unresolved, low MAE
+  +0.52, OMat24 stress +0.103 meV/Å³ worse in all seeds
+  (+0.083/+0.110/+0.115); none of the stricter −5/−10/+2 margins met.
+  Intervals condition on the three fits, not seed-population
+  generalization. The additions added frames of known parents only —
+  no new parents or formulas — so this is more configurations, not
+  broader coverage. Private NFS roots (never in git):
+  `/mnt/homes/zwingel/loup-f3r-scale-v1`, `loup-f3r-dynamics-v1`,
+  `loup-f3r-scale-e24`. Honest limits: long120/monitor panels are
+  previously used development sets, not independent tests; DEV
+  formulas overlap TRAIN (seen strata reported); no locked labels
+  were scored and locked records stayed metadata-only exclusions.
+
+- **NEGATIVE — X3 dynamics-swap companion at 3M (secondary).**
+  X3 replaces only the last 83,971 static M3 additions with admitted
+  OMat24 trajectory frames (one per distinct parent/trajectory),
+  everything else identical ([X3_E24.md](docs/loup_f3r/X3_E24.md),
+  prereg `50165b44d0`, receipt `ba67776a19`, DATA.md X3 section,
+  `x3_development.json` SHA-256 `bab53ce3…`; manifest `5616580e…`,
+  root `/mnt/homes/zwingel/loup-f3r-x3-v1`, fits `loup-f3r-x3-e24`).
+  X3 DEV RMSE: general 206.58, rare 341.45, low 146.90,
+  validation-low 107.01. **X3−M3 unresolved on all four masks**
+  (−0.38 / +1.33 / +0.91 / +1.55, every interval spans zero); OMat24
+  stress worse in all seeds (+0.035/+0.052/+0.121 pooled +0.069);
+  the further-scale screen fails (only the +2 low ceiling met among
+  stricter margins). The swap changes parents, formulas, force and
+  size distributions together (+51,374 parents, +50,696 formulas vs
+  the OMat pool; more atoms/edges, far more low sites, fewer
+  high-force exposures), so it estimates no pure dynamics effect.
+  No dynamic formula crossed either DEV head.
+
+- **Physics + gap: neither larger pool qualifies; dilution signal.**
+  Undamped 1 fs × 10 ps every-step gate (≤0.020 meV/atom,
+  [PHYSICS_SCALE_E24.md](docs/loup_f3r/PHYSICS_SCALE_E24.md)
+  `9f2720fc09`; [PHYSICS_X3_E24.md](docs/loup_f3r/PHYSICS_X3_E24.md)
+  `676949aa66`): G/M3/M5/X3 pass 3/6 each at 200 fs and
+  1/6, 1/6, 0/6, 1/6 at 10 ps. Numerical/contact controls pass
+  36/36 newly measured (M3/M5/X3, 12/12 each); including retained G
+  controls, 48/48. Roots: `/mnt/homes/zwingel/loup-f3r-md/scale-e24-fe1c4d6c62`,
+  `x3-e24-fe1c4d6c62`. Fixed 2,046-pair matched diagnostic
+  ([SCALE_GAP.md](docs/loup_f3r/SCALE_GAP.md)): M5−G DEV−TRAIN gap
+  change −1.73 [−2.84, −0.62], driven by old-TRAIN error +1.51
+  [+0.71, +2.29] with DEV −0.22 unresolved — consistent with
+  exposure dilution (M5 sees ~1/3 of G's matched presentations),
+  not proof of cause. Benchmark-guard recovery for the 24,621
+  residual public IDs (`07b9706`, supplement SHA-256 `6e820d1e…`)
+  covers 24,620; one ID (`agm002135948`) has no retrievable formula
+  and remains explicitly blocked/uncovered.
+  **Decision: preserve G as the research comparator; no promotion
+  and no 10M extension.** Future data work must protect exposure
+  and add complementary dynamics or richer capacity against
+  dilution — not blindly add more same-parent frames.
 
 ### Loup-F 2, native development screens
 
