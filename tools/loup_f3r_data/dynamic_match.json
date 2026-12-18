@@ -1,0 +1,214 @@
+{
+  "aliases": 0,
+  "aliases_sha256": "b4fa1e6855993e3f99bd0786ace8f2c2a3eaa59b8b12b0d004a4b56964054d9a",
+  "common": {
+    "all": 22785,
+    "pm5": 782
+  },
+  "draw_sha256": "01921f9c832127c7b571b2e17a80918923cd874a47fb3347f06aef07f5e467be",
+  "excluded_novel": 0,
+  "index_sha256": "774541e51211da67969503d30fc04c01b4f4ea9f173b53456f6150bdb455b9a2",
+  "matched": {
+    "add3": {
+      "all": {
+        "atoms": 328710,
+        "dynamic_high": 640,
+        "dynamic_low": 188679,
+        "editions": {
+          "241018/aimd-from-PBE-1000-npt": 1952,
+          "241018/aimd-from-PBE-1000-nvt": 2203,
+          "241018/rattled-relax": 6607,
+          "251210/aimd-from-PBE-1000-npt": 4428,
+          "251210/aimd-from-PBE-1000-nvt": 4040,
+          "251210/aimd-from-PBE-3000-npt": 4,
+          "251210/aimd-from-PBE-3000-nvt": 1,
+          "251210/rattled-relax": 3644
+        },
+        "parents": 22879,
+        "possible_slots": 22879,
+        "sha256": "c878b5d275fd24d863709918f763b29de6b990d1439bad68c10d5a0fe8af9887",
+        "sources": {
+          "aimd-from-PBE-1000-npt": 6380,
+          "aimd-from-PBE-1000-nvt": 6243,
+          "aimd-from-PBE-3000-npt": 4,
+          "aimd-from-PBE-3000-nvt": 1,
+          "rattled-relax": 10251
+        },
+        "static": {
+          "rattled-1000-subsampled": 7566,
+          "rattled-300-subsampled": 7116,
+          "rattled-500-subsampled": 8197
+        },
+        "static_high": 67884,
+        "static_low": 23457,
+        "unknown_scf": 22879
+      },
+      "pm5": {
+        "atoms": 46168,
+        "dynamic_high": 116,
+        "dynamic_low": 27629,
+        "editions": {
+          "241018/aimd-from-PBE-1000-npt": 300,
+          "241018/aimd-from-PBE-1000-nvt": 280,
+          "241018/rattled-relax": 1031,
+          "251210/aimd-from-PBE-1000-npt": 635,
+          "251210/aimd-from-PBE-1000-nvt": 539,
+          "251210/aimd-from-PBE-3000-nvt": 1,
+          "251210/rattled-relax": 603
+        },
+        "parents": 3389,
+        "possible_slots": 3389,
+        "sha256": "bf8cdab88a1e550f5b994b22aa2ea396fcd8d1ede115e01b91ab6d4cbad376b4",
+        "sources": {
+          "aimd-from-PBE-1000-npt": 935,
+          "aimd-from-PBE-1000-nvt": 819,
+          "aimd-from-PBE-3000-nvt": 1,
+          "rattled-relax": 1634
+        },
+        "static": {
+          "rattled-1000-subsampled": 1130,
+          "rattled-300-subsampled": 1068,
+          "rattled-500-subsampled": 1191
+        },
+        "static_high": 9200,
+        "static_low": 2444,
+        "unknown_scf": 3389
+      }
+    },
+    "add5": {
+      "all": {
+        "atoms": 463562,
+        "dynamic_high": 895,
+        "dynamic_low": 265943,
+        "editions": {
+          "241018/aimd-from-PBE-1000-npt": 2733,
+          "241018/aimd-from-PBE-1000-nvt": 3169,
+          "241018/rattled-relax": 9357,
+          "251210/aimd-from-PBE-1000-npt": 6229,
+          "251210/aimd-from-PBE-1000-nvt": 5760,
+          "251210/aimd-from-PBE-3000-npt": 4,
+          "251210/aimd-from-PBE-3000-nvt": 1,
+          "251210/rattled-relax": 5170
+        },
+        "parents": 32423,
+        "possible_slots": 46486,
+        "sha256": "a31e5304582955d2d1d9f6ca00fd0c67b5b8c175eee3982784b4bd915ee15a97",
+        "sources": {
+          "aimd-from-PBE-1000-npt": 8962,
+          "aimd-from-PBE-1000-nvt": 8929,
+          "aimd-from-PBE-3000-npt": 4,
+          "aimd-from-PBE-3000-nvt": 1,
+          "rattled-relax": 14527
+        },
+        "static": {
+          "rattled-1000-subsampled": 10746,
+          "rattled-300-subsampled": 10008,
+          "rattled-500-subsampled": 11669
+        },
+        "static_high": 100491,
+        "static_low": 30057,
+        "unknown_scf": 32423
+      },
+      "pm5": {
+        "atoms": 89293,
+        "dynamic_high": 171,
+        "dynamic_low": 52541,
+        "editions": {
+          "241018/aimd-from-PBE-1000-npt": 571,
+          "241018/aimd-from-PBE-1000-nvt": 622,
+          "241018/rattled-relax": 1939,
+          "251210/aimd-from-PBE-1000-npt": 1197,
+          "251210/aimd-from-PBE-1000-nvt": 1128,
+          "251210/rattled-relax": 1092
+        },
+        "parents": 6549,
+        "possible_slots": 6964,
+        "sha256": "5d753013494bd189673843db8c9a97066b2bea44b789bc47cde2d1f586e19a46",
+        "sources": {
+          "aimd-from-PBE-1000-npt": 1768,
+          "aimd-from-PBE-1000-nvt": 1750,
+          "rattled-relax": 3031
+        },
+        "static": {
+          "rattled-1000-subsampled": 2238,
+          "rattled-300-subsampled": 1959,
+          "rattled-500-subsampled": 2352
+        },
+        "static_high": 18486,
+        "static_low": 4298,
+        "unknown_scf": 6549
+      }
+    },
+    "union": {
+      "all": {
+        "atoms": 465854,
+        "dynamic_high": 912,
+        "dynamic_low": 266684,
+        "editions": {
+          "241018/aimd-from-PBE-1000-npt": 2737,
+          "241018/aimd-from-PBE-1000-nvt": 3176,
+          "241018/rattled-relax": 9375,
+          "251210/aimd-from-PBE-1000-npt": 6253,
+          "251210/aimd-from-PBE-1000-nvt": 5785,
+          "251210/aimd-from-PBE-3000-npt": 5,
+          "251210/aimd-from-PBE-3000-nvt": 2,
+          "251210/rattled-relax": 5184
+        },
+        "parents": 32517,
+        "possible_slots": 69365,
+        "sha256": "4bb8de5b94d890b901d290692f184edb50cca83d7e3988cc06b036e40b401987",
+        "sources": {
+          "aimd-from-PBE-1000-npt": 8990,
+          "aimd-from-PBE-1000-nvt": 8961,
+          "aimd-from-PBE-3000-npt": 5,
+          "aimd-from-PBE-3000-nvt": 2,
+          "rattled-relax": 14559
+        },
+        "static": {
+          "rattled-1000-subsampled": 10802,
+          "rattled-300-subsampled": 10016,
+          "rattled-500-subsampled": 11699
+        },
+        "static_high": 108298,
+        "static_low": 25674,
+        "unknown_scf": 32517
+      },
+      "pm5": {
+        "atoms": 125121,
+        "dynamic_high": 253,
+        "dynamic_low": 74017,
+        "editions": {
+          "241018/aimd-from-PBE-1000-npt": 795,
+          "241018/aimd-from-PBE-1000-nvt": 843,
+          "241018/rattled-relax": 2724,
+          "251210/aimd-from-PBE-1000-npt": 1685,
+          "251210/aimd-from-PBE-1000-nvt": 1555,
+          "251210/aimd-from-PBE-3000-nvt": 1,
+          "251210/rattled-relax": 1553
+        },
+        "parents": 9156,
+        "possible_slots": 10353,
+        "sha256": "669f54a10b58b35f7d0313c0b549c829144c6f65d5c4510e5446e1107d52de05",
+        "sources": {
+          "aimd-from-PBE-1000-npt": 2480,
+          "aimd-from-PBE-1000-nvt": 2398,
+          "aimd-from-PBE-3000-nvt": 1,
+          "rattled-relax": 4277
+        },
+        "static": {
+          "rattled-1000-subsampled": 3100,
+          "rattled-300-subsampled": 2795,
+          "rattled-500-subsampled": 3261
+        },
+        "static_high": 26030,
+        "static_low": 6141,
+        "unknown_scf": 9156
+      }
+    }
+  },
+  "overlay_sha256": "3e9a5a7623232b9b1a74cba08dad20c09adda86becde883cfc3d6ecfea83cae6",
+  "qa_sha256": "4110be5d8ff1ffd08d0e3b75ff8975d95f75595ae92fab08189a8912e125e5c6",
+  "scope": "OMat24 TRAIN only, private exclusion-only swap projections; no release or substitutions",
+  "script_sha256": "108b9644738918efbe9064d40c1509c300d40ce0445f2fce6ee7cec467422ea8",
+  "serialized_checks": 89382
+}

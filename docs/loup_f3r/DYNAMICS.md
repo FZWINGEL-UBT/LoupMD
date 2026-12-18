@@ -48,6 +48,25 @@ Use the OMat24 ASE convention: total eV, forces eV/Å, tensile eV/Å³ stress in
 
 Low/high mean site force norm <0.5 / ≥5 eV/Å. Across 80 elements only one ticket contains Xe. The separate **novel** track covers 50,696 formulas, 1,461,044 sites, 401,624 low and 11,377 high. It includes all 9,936 tickets with 65–120 sites. These new parents cannot serve as same-AGM swaps. Only 4,430 repeats come within ±5% volume per atom of a G static row for the same parent; this is a reference count, not the support in the new additions.
 
+## Distinct questions for a mixed arm
+
+**Same-parent comparison.** Consider only approved repeats. Require identical AGM, formula and site count, hence identical elemental multiplicities (not necessarily identical atom order). Compare `add3` and the *incremental* `add5` separately; M5 contains both. The union counts one ticket per AGM, not two if both blocks contain viable counterparts. Veto collisions against the *entire* static pool, including potential outgoing rows. Within each scope take the smallest absolute fractional volume-per-atom difference, breaking ties by static slot. The ±5% diagnostic constrains dynamic/static volume per atom to [0.95, 1.05]; the unrestricted one drops only this volume constraint. Neither controls for the force distribution.
+
+The [signed static join](../../tools/loup_f3r_data/dynamic_match.json) checked all 2,980,839 additions, including 89,382 with matching composition and size requiring full serialized fingerprints. No raw or serialized alias removed a ticket. Support is **sparse**: only 3,389 of the 980,839 `add3` slots support same-parent ±5% swaps. Of the 9,156 union matches at ±5%, only **one** is from 3000 K. The high-force tail shrinks even under the volume constraint.
+
+| Scope | V/atom | AGMs | Sites | Static low → dynamic low | Static high → dynamic high | Incoming 1000 K / 3000 K / relax |
+|---|---|---:|---:|---:|---:|---:|
+| add3 | Any | 22,879 | 328,710 | 23,457 → 188,679 | 67,884 → 640 | 12,623 / 5 / 10,251 |
+| add3 | ±5% | 3,389 | 46,168 | 2,444 → 27,629 | 9,200 → 116 | 1,754 / 1 / 1,634 |
+| add5 | Any | 32,423 | 463,562 | 30,057 → 265,943 | 100,491 → 895 | 17,891 / 5 / 14,527 |
+| add5 | ±5% | 6,549 | 89,293 | 4,298 → 52,541 | 18,486 → 171 | 3,518 / 0 / 3,031 |
+| Union | Any | 32,517 | 465,854 | 25,674 → 266,684 | 108,298 → 912 | 17,951 / 7 / 14,559 |
+| Union | ±5% | 9,156 | 125,121 | 6,141 → 74,017 | 26,030 → 253 | 4,878 / 1 / 4,277 |
+
+The two blocks share 22,785 possible AGMs (782 at ±5%). These are separate diagnostic projections, not two disjoint supplies.
+
+**D3 exact-size feasibility.** This distinct design is allowed to change chemistry. Preserve every G frame, both heads, the protected tail and the M3 sampler, seed and draw order. Only `add3` ordinals can change. Within each exact site count, rank incoming rows novel first, then by SHA-256 of `loup-f3r-D3-size-v1:incoming:` + UID. Independently rank the static alternatives by SHA-256 of `loup-f3r-D3-size-v1:outgoing:` + UID. Pair in order up to the smaller group size. No label, density, temperature, element, coordination, exposure or parent-prevalence ranking. No replacement is repeated and all other slots remain unchanged. Identical counts and ordinal sizes preserve atoms for the same draws, **not** edge counts, stress/force distributions or wall time. This is a feasibility calculation, not a D3 dataset or a reported fit.
+
 ## Private replay
 
 Authorized NFS workstation only, from this checkout on the pinned `prepare_million.py` stack. Use fresh private destination names; no downloads, GPU, tests or training. The seed prefix is `loup-f3r-mixed-dynamics-v1:`; minimize SHA-256 of prefix + UTF-8 UID, then member and numeric key. Membership tables and per-frame results stay private. The public JSON files contain counts and SHA-256 commitments, not structures or individual labels.
@@ -64,10 +83,15 @@ export TMPDIR="$PWD" XDG_CACHE_HOME="$PWD/cache" PYTHONPATH="$C/loup-f-qualify/P
 B=670bdbbcdec803feb0224dcb5407b76598813792a90c9aed0598e6ea41b82456
 O=3e9a5a7623232b9b1a74cba08dad20c09adda86becde883cfc3d6ecfea83cae6
 I=be8e6a485949cd86a7543284de314ab3ffe2cc557a5a890ca772a17d8ad003dd
+J=4110be5d8ff1ffd08d0e3b75ff8975d95f75595ae92fab08189a8912e125e5c6
+S=01921f9c832127c7b571b2e17a80918923cd874a47fb3347f06aef07f5e467be
 A=$C/loup-f3r-mixed-index-v1
 nice -n 10 "$P" -B "$D/dynamic.py" "$B" "$A" --workers 6
 Q=$C/loup-f3r-mixed-check-v3
 nice -n 10 "$P" -B "$D/dynamic_qa.py" "$A" "$I" "$O" "$Q" --workers 6
+M=$C/loup-f3r-mixed-matches-v1
+T=774541e51211da67969503d30fc04c01b4f4ea9f173b53456f6150bdb455b9a2
+nice -n 10 "$P" -B "$D/dynamic_match.py" "$Q" "$J" "$S" "$T" "$M"
 ```
 
 `$A/inventory.json` hashes the identity-only `nominees.csv`. `$Q/qa.json` hashes the private exclusion lists: `tickets.csv` SHA-256 `09fd726a4a636a5131d1ba195a25326e2f49fd5088d21a02e6d75f0d247aa3ec`, `novel.csv` SHA-256 `eafefda48dbf876f556b7d2b591b453d642d48606af59d5aa6616ccfa524f9db`. The latter is a **subset**, never a second independent dose.
