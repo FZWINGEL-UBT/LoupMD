@@ -406,32 +406,33 @@ def build_fig1(out_path: Path | None = None) -> None:
         x_letter_pt=0.0, x_title_pt=12.5, y_pt=3.5, title_fs=8.5,
     )
 
-    # Flush-aligned tier cards with clean rounded T0..T4 pills (zero jagged staircase)
+    # Flush-aligned tier cards with clean rounded T0..T4 pills + right-aligned ceiling badges
+    # Explicit 3-level hierarchy on left: GPU VRAM (T0-T2) -> + Host RAM (T3-T4) -> + NVMe SSD (T4 spill)
     tiers = [
         ("T0", "Whole-Cell GPU",
          "CUDA-graph MD; peak speed; all state in VRAM",
-         PALETTE["loup"], "#EDF4FB", PALETTE["loup"], PALETTE["loup"]),
-        ("T1", "Folded Plain Device Tiling",
-         "Tried first when folded; device $\\to$ host lists",
-         "#3676B2", "#F5F9FD", "#6B9FD0", PALETTE["navy"]),
+         "98k", PALETTE["loup"], "#EDF4FB", PALETTE["loup"], PALETTE["loup"], "#DCE9F6", PALETTE["loup"]),
+        ("T1", "Folded Device Tiling",
+         "Tried first when folded; device → host lists",
+         "992k*", "#3676B2", "#F5F9FD", "#6B9FD0", PALETTE["navy"], "#E8F1FA", "#2B6296"),
         ("T2", "Device Wavefront Pool",
          "$L = 2$ SR, $N \\geq 2^{20}$; $O(N^{2/3})$ pool in VRAM",
-         "#5E96C9", "#FAFCFE", "#9BBEE0", PALETTE["navy"]),
+         "9.84M", "#5E96C9", "#FAFCFE", "#9BBEE0", PALETTE["navy"], "#EDF4FB", "#3676B2"),
         ("T3", "Plain Aliased Host-State",
          "4-slot pinned-RAM ring; $O(N)$ host layer state",
-         "#7A8087", "#F6F7F9", "#B8BEC6", PALETTE["navy"]),
+         "9.84M*", "#7A8087", "#F6F7F9", "#B8BEC6", PALETTE["navy"], "#EAEDF0", "#4A5058"),
         ("T4", "Host Wavefront Pool",
-         "Best-fit blocks + host/NVMe MD; up to 1.00B MD",
-         "#4A4F55", "#FFFFFF", "#7A8087", PALETTE["navy"]),
+         "Hugepage RAM; 2.76 $\\mu$s/at (242 GiB RSS)",
+         "1.00B", "#343A40", "#FFFFFF", "#5A6068", PALETTE["navy"], "#343A40", "#FFFFFF"),
     ]
 
     x_card = 0.118
     w_card = 0.878
-    h_box = 0.158
-    dy = 0.196
-    y_top = 0.806  # top = 0.964; bottom (idx=4) = 0.806 - 4*0.196 = 0.022
+    h_box = 0.144
+    dy = 0.171
+    y_top = 0.820  # top = 0.964; T4 bottom = 0.820 - 4*0.171 = 0.136
 
-    for idx, (badge, t_name, t_desc, badge_fc, card_fc, ec, tc) in enumerate(tiers):
+    for idx, (badge, t_name, t_desc, cap_lbl, badge_fc, card_fc, ec, tc, cap_fc, cap_tc) in enumerate(tiers):
         y0 = y_top - idx * dy
         ax_b.add_patch(FancyBboxPatch(
             (x_card, y0), w_card, h_box,
@@ -439,8 +440,8 @@ def build_fig1(out_path: Path | None = None) -> None:
             facecolor=card_fc, edgecolor=ec, linewidth=0.85, zorder=2,
         ))
         # Rounded tier pill badge centered vertically on the left
-        bw_p, bh_p = 0.088, 0.096
-        bx_p = x_card + 0.024
+        bw_p, bh_p = 0.088, 0.088
+        bx_p = x_card + 0.022
         by_p = y0 + (h_box - bh_p) * 0.5
         ax_b.add_patch(FancyBboxPatch(
             (bx_p, by_p), bw_p, bh_p,
@@ -449,24 +450,71 @@ def build_fig1(out_path: Path | None = None) -> None:
         ))
         ax_b.text(
             bx_p + bw_p * 0.5, y0 + h_box * 0.5, badge,
-            ha="center", va="center", fontsize=6.6, fontweight="bold", color="#FFFFFF", zorder=4,
+            ha="center", va="center", fontsize=6.5, fontweight="bold", color="#FFFFFF", zorder=4,
         )
-        # Clean flush-left title + single-line description
-        tx = bx_p + bw_p + 0.028
+        # Right-aligned ceiling badge (20 GB Ada, * = 16 GB A4000)
+        cw_p, ch_p = 0.152, 0.084
+        cx_p = x_card + w_card - cw_p - 0.020
+        cy_p = y0 + (h_box - ch_p) * 0.5
+        ax_b.add_patch(FancyBboxPatch(
+            (cx_p, cy_p), cw_p, ch_p,
+            boxstyle="round,pad=0.0,rounding_size=0.013",
+            facecolor=cap_fc, edgecolor="none", zorder=3,
+        ))
+        ax_b.text(
+            cx_p + cw_p * 0.5, y0 + h_box * 0.5, cap_lbl,
+            ha="center", va="center", fontsize=6.2, fontweight="bold", color=cap_tc, zorder=4,
+        )
+        # Flush-left title + single-line description
+        tx = bx_p + bw_p + 0.026
         ax_b.text(
             tx, y0 + h_box * 0.68, t_name,
-            ha="left", va="center", fontsize=7.0, fontweight="bold", color=tc, zorder=4,
+            ha="left", va="center", fontsize=6.85, fontweight="bold", color=tc, zorder=4,
         )
         ax_b.text(
             tx, y0 + h_box * 0.28, t_desc,
-            ha="left", va="center", fontsize=6.2, color="#4A5058", zorder=4,
+            ha="left", va="center", fontsize=5.85, color="#4A5058", zorder=4,
         )
 
-    # Clean two-tier memory brackets on left (GPU VRAM vs + Host RAM) + slim N arrow clear of 'b'
-    draw_vbracket(ax_b, 0.090, y_top - 2 * dy + 0.010, y_top + h_box - 0.010, 0.016,
-                  "GPU VRAM", color=PALETTE["loup"], fs=6.4, bold=True)
-    draw_vbracket(ax_b, 0.090, y_top - 4 * dy + 0.010, y_top - 3 * dy + h_box - 0.010, 0.016,
-                  "+ Host RAM", color="#5A6068", fs=6.4, bold=True)
+    # Dashed NVMe SSD mmap spill sub-card directly beneath T4 (y = 0.022 .. 0.114, flush with Panel C bottom!)
+    yn0, hn = 0.022, 0.094
+    ax_b.add_patch(FancyBboxPatch(
+        (x_card, yn0), w_card, hn,
+        boxstyle="round,pad=0.0,rounding_size=0.014",
+        facecolor="#F6F7F9", edgecolor="#7A8087", linewidth=0.85, linestyle=(0, (3, 2)), zorder=2,
+    ))
+    ax_b.add_patch(FancyBboxPatch(
+        (x_card + 0.022, yn0 + 0.016), 0.112, hn - 0.032,
+        boxstyle="round,pad=0.0,rounding_size=0.011",
+        facecolor="#E2E6EA", edgecolor="#7A8087", linewidth=0.55, zorder=3,
+    ))
+    ax_b.text(
+        x_card + 0.022 + 0.056, yn0 + hn * 0.5, "NVMe",
+        ha="center", va="center", fontsize=5.8, fontweight="bold", color="#343A40", zorder=4,
+    )
+    ax_b.text(
+        x_card + 0.156, yn0 + hn * 0.5, "Opt-in SSD mmap spill beyond host RAM",
+        ha="left", va="center", fontsize=5.9, color="#3E444C", zorder=4,
+    )
+    cw_p, ch_p = 0.152, 0.062
+    cx_p = x_card + w_card - cw_p - 0.020
+    ax_b.add_patch(FancyBboxPatch(
+        (cx_p, yn0 + (hn - ch_p) * 0.5), cw_p, ch_p,
+        boxstyle="round,pad=0.0,rounding_size=0.011",
+        facecolor="#FFFFFF", edgecolor="#7A8087", linewidth=0.65, linestyle="--", zorder=3,
+    ))
+    ax_b.text(
+        cx_p + cw_p * 0.5, yn0 + hn * 0.5, "> RAM",
+        ha="center", va="center", fontsize=5.95, fontweight="bold", color="#343A40", zorder=4,
+    )
+
+    # Clean three-level memory brackets on left (GPU VRAM / + Host RAM / + SSD)
+    draw_vbracket(ax_b, 0.090, y_top - 2 * dy + 0.008, y_top + h_box - 0.008, 0.016,
+                  "GPU VRAM", color=PALETTE["loup"], fs=6.2, bold=True)
+    draw_vbracket(ax_b, 0.090, y_top - 4 * dy + 0.008, y_top - 3 * dy + h_box - 0.008, 0.016,
+                  "+ Host RAM", color="#4A5058", fs=6.0, bold=True)
+    draw_vbracket(ax_b, 0.090, yn0 + 0.006, yn0 + hn - 0.006, 0.016,
+                  "SSD", color="#7A8087", fs=5.7, bold=True)
     solid_arrow(ax_b, (0.018, 0.890), (0.018, 0.042), color="#9AA0A8", lw=0.90, ms=6.6)
     ax_b.text(0.018, 0.912, "$N$", ha="center", va="bottom", fontsize=6.6, fontweight="bold", color="#5A6068")
 

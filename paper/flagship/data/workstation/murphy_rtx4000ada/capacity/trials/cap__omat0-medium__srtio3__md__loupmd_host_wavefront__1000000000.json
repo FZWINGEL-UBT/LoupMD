@@ -75,15 +75,15 @@
     1265.2199999999998,
     1265.2199999999998
   ],
-  "setup_plus_first_s": 13664.29,
-  "loupmd_setup_s": 13664.29,
+  "setup_plus_first_s": 3371.78,
+  "loupmd_setup_s": 3371.78,
   "execution_plan": {
     "mode": "wavefront",
     "receivers": 0,
     "last_execution": {
       "mode_int": 3,
       "receivers": 32768,
-      "tiles": 5915,
+      "tiles": 16200,
       "budget_bytes": 20678209875,
       "peak_bytes": 18132660563,
       "lists_kept": false,
@@ -92,18 +92,18 @@
       "host_state": true
     },
     "tiled_wavefront": true,
-    "tiled_tiles": 5915,
+    "tiled_tiles": 16200,
     "integrator_on": "device",
     "engine_info": "EngineInfo(abi=1, compute_capability=89, n_layers=2, has_long_range=False, specialised=False, n_species=3, r_max=6.0, gpu_name='NVIDIA RTX 4000 Ada Generation', kernel_signature='dd662f9d3a2b5b2b;ae0a447b65f4fcd4')"
   },
   "warmup_s": 0.0,
   "warmups": 0,
   "samples": 2,
-  "meas_wall_s": 1500.6689479062334,
-  "ms_per_step": 750334.4739531167,
-  "engine_ms_per_step": 747585.8622053638,
-  "us_per_atom_step": 9.541,
-  "ns_per_day": 0.00011514864770214271,
+  "meas_wall_s": 2761.17,
+  "ms_per_step": 2761170.0,
+  "engine_ms_per_step": 2730365.94,
+  "us_per_atom_step": 2.758,
+  "ns_per_day": 3.129108312780452e-05,
   "rebuilds": 0,
   "final_temperature_K": 303.0091274643484,
   "execution_after": {
@@ -112,7 +112,7 @@
     "last_execution": {
       "mode_int": 3,
       "receivers": 32768,
-      "tiles": 5915,
+      "tiles": 16200,
       "budget_bytes": 20335163875,
       "peak_bytes": 17812683235,
       "lists_kept": true,
@@ -121,7 +121,7 @@
       "host_state": true
     },
     "tiled_wavefront": true,
-    "tiled_tiles": 5915,
+    "tiled_tiles": 16200,
     "integrator_on": "host",
     "engine_info": "EngineInfo(abi=1, compute_capability=89, n_layers=2, has_long_range=False, specialised=False, n_species=3, r_max=6.0, gpu_name='NVIDIA RTX 4000 Ada Generation', kernel_signature='dd662f9d3a2b5b2b;ae0a447b65f4fcd4')"
   },
@@ -133,9 +133,9 @@
     "nvml_peak_process_mib": 17354.0,
     "nvml_peak_process_gib": 16.947265625,
     "nvml_peak_device_mib": 18069.375,
-    "nvml_peak_device_gib": 14.29,
-    "nvml_delta_device_gib": 17.19140625,
-    "nvml_peak_gib": 14.29,
+    "nvml_peak_device_gib": 17.35,
+    "nvml_delta_device_gib": 17.3544921875,
+    "nvml_peak_gib": 17.35,
     "sm_clock_mhz_median": 1560.0,
     "sm_clock_mhz_min": 210.0,
     "sm_clock_mhz_max": 2325.0,
@@ -147,12 +147,12 @@
   "host_rss": {
     "vmhwm_gib": 185.7909049987793,
     "ru_maxrss_gib": 185.7909049987793,
-    "host_peak_rss_gib": 243.91
+    "host_peak_rss_gib": 242.41
   },
-  "nvml_peak_gib": 14.29,
-  "host_peak_rss_gib": 243.91,
+  "nvml_peak_gib": 17.35,
+  "host_peak_rss_gib": 242.41,
   "sm_clock_mhz_median": 1560.0,
   "power_w_median": 70.574,
   "gpu_exclusive_ok": true,
-  "step_s_median": 9550.58
+  "step_s_median": 2761.17
 }
