@@ -262,6 +262,7 @@ def capacity_table(cap_files: list[tuple[Path, dict]]) -> None:
 # --------------------------------------------------------------------------- Table 3 (accuracy)
 
 def accuracy_table(gate_files: list[tuple[Path, dict]]) -> None:
+    tau_stress = 0.0005  # meV/Å³ (0.08 MPa) absolute floor to avoid noise amplification near zero cancellation
     agg: dict[tuple[str, str], dict[str, Any]] = {}
     for p, d in gate_files:
         if d.get("variant") != "default":
@@ -275,13 +276,18 @@ def accuracy_table(gate_files: list[tuple[Path, dict]]) -> None:
         a = agg.setdefault((m, cset), {"n": 0, "pass": 0, "dE": 0.0, "Frms": 0.0, "Fmax": 0.0, "Smax": 0.0, "ratio": 0.0, "gpus": set()})
         a["gpus"].add(short_gpu(d.get("hardware", {}).get("gpu_name")))
         for c in cfgs:
+            dS = float(c["dS_max_meV_per_A3"])
+            bS = float(c["mace_f32_dS_max_meV_per_A3"])
+            rE = float(c["dE_ratio"])
+            rF = float(c["dF_ratio"])
+            rS = dS / max(bS, tau_stress / 3.0)
             a["n"] += 1
-            a["pass"] += int(bool(c["passed_3x_gate"]))
+            a["pass"] += int(rE <= 3.0 and rF <= 3.0 and rS <= 3.0)
             a["dE"] = max(a["dE"], float(c["dE_meV_per_atom"]))
             a["Frms"] = max(a["Frms"], float(c["dF_rms_meV_per_A"]))
             a["Fmax"] = max(a["Fmax"], float(c["dF_max_meV_per_A"]))
-            a["Smax"] = max(a["Smax"], float(c["dS_max_meV_per_A3"]))
-            a["ratio"] = max(a["ratio"], float(c["dE_ratio"]), float(c["dF_ratio"]), float(c["dS_ratio"]))
+            a["Smax"] = max(a["Smax"], dS)
+            a["ratio"] = max(a["ratio"], rE, rF, rS)
     set_names = {"inorganic": "inorganic", "water": "water", "close_contact": r"contact ($<$1\,\AA)"}
     lines = []
     for (m, cset) in sorted(agg, key=lambda k: (MODEL_ORDER.index(k[0]), k[1])):

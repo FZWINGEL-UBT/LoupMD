@@ -548,6 +548,7 @@ def build_fig5_accuracy_nve() -> None:
     ]
     y = np.arange(len(cases))
     rf_vals, rs_vals = [], []
+    tau_stress = 0.0005  # meV/Å³ (0.08 MPa), matching Table 3 and build_tables.py
     for m, ds, _ in cases:
         p = acc_dir / f"gate__{m}__{ds}__default.json"
         if not p.exists():
@@ -556,7 +557,7 @@ def build_fig5_accuracy_nve() -> None:
             d = json.loads(p.read_text(encoding="utf-8"))
             cfgs = d.get("configs", [])
             rf_vals.append(max((float(c.get("dF_ratio", 0.0)) for c in cfgs), default=0.0))
-            rs_vals.append(max((float(c.get("dS_ratio", 0.0)) for c in cfgs), default=0.0))
+            rs_vals.append(max((float(c["dS_max_meV_per_A3"]) / max(float(c["mace_f32_dS_max_meV_per_A3"]), tau_stress / 3.0) for c in cfgs), default=0.0))
         else:
             rf_vals.append(0.0)
             rs_vals.append(0.0)

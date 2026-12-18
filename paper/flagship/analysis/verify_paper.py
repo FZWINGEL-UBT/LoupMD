@@ -203,9 +203,26 @@ def check_tex_and_tables(errors: list[str], allow_draft: bool, data_info: dict[s
         # Verify primary measured decimal metrics in generated data tables trace directly to data/
         strict_metric_cols = {
             "tab2_capacity.tex": (4, 5, 6, 7),
-            "tab3_accuracy.tex": (3, 4, 5, 6, 7),
+            "tab3_accuracy.tex": (3, 4, 5, 6),  # col 7 (Max ratio) checked below with tau_stress = 0.0005
             "tabs3_speed_ext.tex": (5, 6, 8, 9, 10),
         }
+        # Compute exact allowed Max ratio strings for tab3_accuracy.tex under tau_stress = 0.0005 meV/Å³
+        tau_stress = 0.0005
+        tab3_ratios: set[str] = set()
+        agg_ratios: dict[tuple[str, str], float] = {}
+        for gp in sorted(DATA_DIR.glob("**/gate__*.json")):
+            gd = json.loads(gp.read_text(encoding="utf-8"))
+            if gd.get("variant") != "default":
+                continue
+            m_id, cset = gd["model"], gd["config_set"]
+            if m_id == "polar1-l" and cset == "inorganic":
+                continue
+            for c in gd.get("configs", []):
+                rS = float(c["dS_max_meV_per_A3"]) / max(float(c["mace_f32_dS_max_meV_per_A3"]), tau_stress / 3.0)
+                k = (m_id, cset)
+                agg_ratios[k] = max(agg_ratios.get(k, 0.0), float(c["dE_ratio"]), float(c["dF_ratio"]), rS)
+        for v in agg_ratios.values():
+            tab3_ratios.add(f"{v:.2f}")
         for p in tab_files:
             text = p.read_text(encoding="utf-8")
             nums = _extract_table_numbers(text)
@@ -224,6 +241,10 @@ def check_tex_and_tables(errors: list[str], allow_draft: bool, data_info: dict[s
                         cell = cells[ci].replace(r"\,", "")
                         if re.fullmatch(r"\d+\.\d+", cell) and cell not in corpus:
                             errors.append(f"Unverified metric {cell} in tables/{p.name}:{row_no} col {ci}")
+                    if p.name == "tab3_accuracy.tex" and len(cells) > 7:
+                        rcell = cells[7].replace(r"\,", "")
+                        if re.fullmatch(r"\d+\.\d+", rcell) and rcell not in tab3_ratios:
+                            errors.append(f"Unverified Max ratio {rcell} in tables/{p.name}:{row_no} col 7")
         print(f"[verify] Cross-checked {checked_tables} table fragments against {len(corpus)} data values.")
 
     # Verify all 6 figures exist and are valid PDFs
