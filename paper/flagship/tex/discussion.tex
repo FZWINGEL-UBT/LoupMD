@@ -11,7 +11,6 @@ Because every single-GPU optimization directly raises atoms per device and lower
 Several practical boundaries remain and guide ongoing work:
 \begin{enumerate}[leftmargin=1.4em]
   \item \textbf{Multi-GPU domain decomposition:} \loupmd{} currently targets single-GPU execution; coupling the wavefront engine to spatial MPI domain decomposition for multi-node strong scaling is left to future work.
-  \item \textbf{Orthorhombic wavefront scope:} The closed-form occupied-span orientation screen and plane-sweep wavefront schedule assume orthorhombic periodic cells; general triclinic cells currently fall back to whole-cell or plain tiling.
   \item \textbf{Host-staged moving MD bandwidth:} Above the device-wavefront ceiling (33.76M on H100, 21.26M on A100~40~GB, 9.84M on Ada~20~GB), host-wavefront streaming scales moving MD to 130.99M atoms on A4000~16~GB ($4.269$\,\uatom{}) and 349.67M atoms in pure host RAM on Ada~20~GB ($3.608$\,\uatom{}) with 250~GiB host RAM, and to 1.001B atoms via exact-FP32 NVMe-backed \code{mmap} ($9.541$\,\uatom{}), though per-atom step time rises from $\sim 2.3$--$3.0$\,\uatom{} at 50M atoms as tile sizes shrink and host-RAM or NVMe bandwidth dominates.
   \item \textbf{AMD ROCm/HIP hardware validation:} All 67 CUDA source files pass automated ROCm/HIP portability audits with zero errors and build cleanly in the ROCm~7.2.4 release container (\code{gfx90a}/\code{942}/\code{1100}, using FP32 emulation for split-FP16 paths), but live execution benchmarks on AMD Instinct hardware remain pending.
 \end{enumerate}
