@@ -2,6 +2,46 @@
 
 [Sampling rule](PARENT_DRAW.md) · [Study decisions](DATA.md) · [Native replay](../../tools/loup_f3r_screen/rotate_draw.cpp) · [Training and signed reports](../../tools/loup_f3r_screen/rotate.py)
 
+## E24 training receipt — 18 December 2026
+
+[Signed report](rotate_e24.json) `02a1b04972cdffcd209fea6d06418ed5a5f9a63f4d1bd5acccc3150d404900b5` · [288 epoch rows](rotate_e24.csv) · [commands and controls](rotate_e24_prepared.json) · [build hashes](rotate_e24_build.json) · [inputs and order](rotate_e24_frozen.json).
+
+All **12** fits completed at the fixed 24-epoch budget: 1,179,648 optimizer updates and 301,989,888 presentations in total. The three guards started at 13:39:08 CET on idle GPUs. Training exited cleanly on leeloo at 14:14:54, leto at 14:15:20 and trillian at 14:21:32. The complete CPU audit signed at 14:22:42. No retry, dropped fit, replacement seed or best-checkpoint selection. Peak trainer RSS across fits was 132,202,944 KiB (126.1 GiB); GPU free memory at admission is **not** peak device usage.
+
+The [native build](rotate_e24_build.json) was `fee3e1710f0a0b93d675ed01684cba9a33a3aaca`. The [E24 preparation](rotate_e24_prepared.json) hash is `1fb339551643c7ed2e8515a134d209023dc6f62a4329414023378f82a4bfed94`; it binds independent dose audit `c9cb18d9e7092918bcd02e61b12bb973bd17ed2988307c2e79558701926228cf`. For each architecture and seed the two modes started from the same model. The live and EMA prefixes matched the signed G anchor, including the V42 site joint. Trained B changed all projection, gate and mixer groups in both live and EMA values. Native draws, parent hashes, atoms and both graph lists matched the replay in every epoch. The CSV's per-head E/F/S values are the **training monitor**, not the long120 DEV comparison. Training admission alone does not establish accuracy, numerical safety, stability or eligibility to scale.
+
+### Observed cost
+
+Cells give **native train / whole trainer wall seconds**. The last column gives the within-mode native B/R ratios, not MD inference speed.
+
+| Seed | RF | RT | BF | BT | B/R (F, T) |
+|---|---:|---:|---:|---:|---:|
+| 42 | 536.312 / 594.690 | 538.420 / 597.289 | 604.016 / 661.971 | 604.405 / 679.700 | 1.126, 1.123 |
+| 43 | 441.048 / 544.221 | 441.356 / 505.508 | 491.936 / 551.952 | 491.361 / 551.310 | 1.115, 1.113 |
+| 44 | 433.264 / 490.589 | 432.615 / 490.757 | 485.034 / 542.939 | 485.151 / 542.304 | 1.119, 1.121 |
+
+At the common native clock, the latest saved checkpoints were **epoch / attained seconds**:
+
+| Seed | Budget (s) | RF | RT | BF | BT |
+|---|---:|---:|---:|---:|---:|
+| 42 | 536.312272 | 24 / 536.312 | 23 / 515.897 | 21 / 528.435 | 21 / 528.790 |
+| 43 | 441.048353 | 24 / 441.048 | 23 / 422.952 | 21 / 430.445 | 21 / 429.876 |
+| 44 | 432.615219 | 23 / 415.221 | 24 / 432.615 | 21 / 424.377 | 21 / 424.569 |
+
+The B arms are still on the 24-epoch cosine at E21. The R arm stopping at E23 missed the final checkpoint by only 2.108, 0.308 and 0.649 seconds for seeds 42–44. Those whole-epoch cutoffs do not compare completed schedules. No interpolation or shortening of either schedule was used.
+
+### What the data contrast changes
+
+T replaces G presentations with sibling configurations. Although total atoms match exactly, force/contact support and total weight do not. Differences below are **T − F** over one full fit, summed from [uptake by block](rotate_uptake.csv); weights are sums of the unchanged input frame weights, not a renormalization.
+
+| Seed | Total atoms in either arm | Δ low sites | Δ high sites | Δ rare sites | Δ edges per list | Δ weight |
+|---|---:|---:|---:|---:|---:|---:|
+| 42 | 304,010,124 | +263 | −81,208 | −38,858 | −627,588 | +327.131 |
+| 43 | 304,003,071 | +875 | −79,388 | −40,652 | −687,988 | +279.890 |
+| 44 | 304,014,026 | +1,388 | −80,513 | −40,524 | −684,998 | +289.938 |
+
+The T arms present about 0.64–0.67% fewer rare sites. Changes in held-out error cannot be attributed to diversity alone. The architecture comparison **within** a mode keeps those presentations identical.
+
 ## Fixed experiments
 
 **E24** is a fresh 2×2 factorial. R is V42 and B is V44 with the additional ACE backbone. F cycles the ordinary G examples; T rotates through the eligible ordinary examples of the same parents. Compare **BT − RT** at the full update budget first. BF − RF, RT − RF, BT − BF and the architecture-by-rotation interaction are controls. Each fit uses 24 uninterrupted epochs = 98,304 optimizer updates = 25,165,824 frame presentations. Do not select a best epoch. Score the final EMA and, separately, the most recent saved epoch of each arm no later than its seed's **shortest terminal native train time across all four**.
@@ -49,6 +89,7 @@ C=/mnt/homes/zwingel
 PY=$C/loup-f2-refs/.venv/bin/python
 T=tools/loup_f3r_screen
 # CPU proof once; use a fresh root with the approved headers.
+GATE=$C/loup-f3r-kernel/backbone44/src86/tools/loup_f_gate1
 CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=8 "$PY" -B "$T/rotate_proof.py" "$C/loup-f3r-rotate-proof" "$GATE"
 # After the independent audit and approved native pin, set E=24 or E=72.
 R=$C/loup-f3r-rotate-e$E
