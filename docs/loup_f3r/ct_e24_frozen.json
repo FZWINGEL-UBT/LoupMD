@@ -1,0 +1,41 @@
+{
+  "inputs": [
+    "--train-head",
+    "matpes=/mnt/homes/zwingel/loup-f3r-scale-v1/matpes.xyz",
+    "--train-head",
+    "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/ordinary.xyz",
+    "--train-head",
+    "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/add3.xyz",
+    "--train-head",
+    "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/add5.xyz",
+    "--train-head",
+    "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/protected.xyz",
+    "--valid-head",
+    "matpes=/mnt/homes/zwingel/loup-f-large/matpes128k/valid512.xyz",
+    "--valid-head",
+    "omat24=/mnt/homes/zwingel/loup-f-large/omat24_128k/validation.xyz",
+    "--epoch-samples",
+    "1048576",
+    "--balance-low",
+    "matpes=65536",
+    "--protect-tail",
+    "omat24=229325",
+    "--batch",
+    "256",
+    "--epochs",
+    "24"
+  ],
+  "epochs": 24,
+  "backbone": "C",
+  "orders": {
+    "trillian": [
+      "CT"
+    ],
+    "leto": [
+      "CT"
+    ],
+    "leeloo": [
+      "CT"
+    ]
+  }
+}
