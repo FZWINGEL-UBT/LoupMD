@@ -1,0 +1,155 @@
+{
+  "boundary_sha256": "670bdbbcdec803feb0224dcb5407b76598813792a90c9aed0598e6ea41b82456",
+  "files": {
+    "dynamic.xyz": {
+      "bytes": 217665482,
+      "frames": 83971,
+      "sha256": "f4cd7ee0f95832c9a61a2650534162c072b8b5e0218ee025d3edd3dd0df43a4c"
+    },
+    "index.csv": {
+      "bytes": 52264214,
+      "frames": 83971,
+      "sha256": "cd6247da48fe3ea44f25476055fe8238cb0fa567efb56b8718ff0690d6aa65fa"
+    },
+    "lineage.csv": {
+      "bytes": 7651786,
+      "frames": 83971,
+      "sha256": "923f4e147067fb4398168b48b4b700fb6fdd8fb28760ce8ec263edb863abb5bc"
+    }
+  },
+  "frames": 83971,
+  "groups": {
+    "aimd-from-PBE-1000-npt": {
+      "above64": 166,
+      "atoms": 232417,
+      "formulas": 17613,
+      "frames": 17653,
+      "high_sites": 129,
+      "low_sites": 93318,
+      "quiet_frames": 5841,
+      "rare_endpoints": 6,
+      "unknown_scf": 17653
+    },
+    "aimd-from-PBE-1000-nvt": {
+      "above64": 75,
+      "atoms": 218742,
+      "formulas": 16535,
+      "frames": 16590,
+      "high_sites": 146,
+      "low_sites": 84486,
+      "quiet_frames": 5245,
+      "rare_endpoints": 3,
+      "unknown_scf": 16590
+    },
+    "aimd-from-PBE-3000-npt": {
+      "above64": 4215,
+      "atoms": 503905,
+      "formulas": 7025,
+      "frames": 7056,
+      "high_sites": 5587,
+      "low_sites": 90129,
+      "quiet_frames": 600,
+      "rare_endpoints": 521,
+      "unknown_scf": 7056
+    },
+    "aimd-from-PBE-3000-nvt": {
+      "above64": 5397,
+      "atoms": 594727,
+      "formulas": 8170,
+      "frames": 8187,
+      "high_sites": 4625,
+      "low_sites": 103191,
+      "quiet_frames": 697,
+      "rare_endpoints": 191,
+      "unknown_scf": 8187
+    },
+    "novel": {
+      "above64": 9936,
+      "atoms": 1461044,
+      "formulas": 50696,
+      "frames": 51374,
+      "high_sites": 11377,
+      "low_sites": 401624,
+      "quiet_frames": 21720,
+      "rare_endpoints": 814,
+      "unknown_scf": 51374
+    },
+    "rattled-relax": {
+      "above64": 83,
+      "atoms": 379648,
+      "formulas": 34280,
+      "frames": 34485,
+      "high_sites": 1829,
+      "low_sites": 297896,
+      "quiet_frames": 26984,
+      "rare_endpoints": 167,
+      "unknown_scf": 34485
+    },
+    "relax": {
+      "above64": 83,
+      "atoms": 379648,
+      "formulas": 34280,
+      "frames": 34485,
+      "high_sites": 1829,
+      "low_sites": 297896,
+      "quiet_frames": 26984,
+      "rare_endpoints": 167,
+      "unknown_scf": 34485
+    },
+    "repeat": {
+      "above64": 0,
+      "atoms": 468395,
+      "formulas": 32363,
+      "frames": 32597,
+      "high_sites": 939,
+      "low_sites": 267396,
+      "quiet_frames": 17647,
+      "rare_endpoints": 74,
+      "unknown_scf": 32597
+    },
+    "thermal": {
+      "above64": 9853,
+      "atoms": 1549791,
+      "formulas": 49153,
+      "frames": 49486,
+      "high_sites": 10487,
+      "low_sites": 371124,
+      "quiet_frames": 12383,
+      "rare_endpoints": 721,
+      "unknown_scf": 49486
+    },
+    "total": {
+      "above64": 9936,
+      "atoms": 1929439,
+      "formulas": 83059,
+      "frames": 83971,
+      "high_sites": 12316,
+      "low_sites": 669020,
+      "quiet_frames": 39367,
+      "rare_endpoints": 888,
+      "unknown_scf": 83971
+    }
+  },
+  "license": "OMat24 (Barroso-Luque et al., https://arxiv.org/abs/2410.12771), CC BY 4.0; TRAIN subset, positions wrapped, original DFT E/F/S.",
+  "match_sha256": "3dea78fdacdd19ee688edb09e5d8046d1187514ee92d6b4007cb913fde8b445d",
+  "overlay_sha256": "3e9a5a7623232b9b1a74cba08dad20c09adda86becde883cfc3d6ecfea83cae6",
+  "parents": 83971,
+  "primary_manifest_sha256": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+  "qa_sha256": "4110be5d8ff1ffd08d0e3b75ff8975d95f75595ae92fab08189a8912e125e5c6",
+  "rare": {
+    "contact_code": "62efae8e3cc820c210b585967bd33d08ceba33a4dd358f0c521308f09634cca7",
+    "ledger": "c9b65650e64e94e41b17c093a28dfc14f03add146ab199e5b75a3242c69b4430",
+    "prefix": 131072,
+    "radii": "f74413411b0ddd08c9f2f20e26e78377fe351ec0b9589e3dbbe6697ff359b375",
+    "support": "c2a41edefe91aab83e06c6ffd4a01df020c1f4690c4871e77ddf2fb1ac30b6bf",
+    "threshold": 100
+  },
+  "readbacks": 83971,
+  "scale_index_sha256": "774541e51211da67969503d30fc04c01b4f4ea9f173b53456f6150bdb455b9a2",
+  "scope": "Optional OMat24 TRAIN add-on; not part of M3/M5. Independent guard and native checks required.",
+  "script_sha256": "8c0de5de13b97aff2b50c63f439dda29cf0ca501ad72bcca32be93053b2c08ba",
+  "source_rejoins": 83971,
+  "tickets_sha256": "09fd726a4a636a5131d1ba195a25326e2f49fd5088d21a02e6d75f0d247aa3ec",
+  "trajectories": 83971,
+  "workers": 6
+}

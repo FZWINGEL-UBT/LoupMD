@@ -1,6 +1,13 @@
 # Dynamic OMat24 TRAIN: how much could substitute for static augmentation?
 
-**Exclusion inventory, not a dataset.** No dynamic frame is admitted to any training pool. No change to G, the static scaling controls, or the evaluation boundary. This analysis uses cached OMat24 TRAIN only ([Barroso-Luque et al.](https://arxiv.org/abs/2410.12771), CC BY 4.0); neither upstream validation/test nor locked labels are inputs. It is not evidence that more dynamics helps a model.
+**Optional TRAIN add-on, separate from G and the primary M3/M5 study.** The [signed release](../../tools/loup_f3r_data/dynamic_release.json) contains 83,971 original OMat24 DFT frames from as many distinct AGMs and trajectories. This analysis uses cached OMat24 TRAIN only ([Barroso-Luque et al.](https://arxiv.org/abs/2410.12771), CC BY 4.0); neither upstream validation/test nor locked labels are inputs. It is not evidence that more dynamics helps a model.
+
+The private directory `/mnt/homes/zwingel/loup-f3r-dynamics-v1` contains `dynamic.xyz` (217,665,482 bytes), `index.csv` (the same ordered fields as the static additions, frame and offset local to this file), `lineage.csv` (local frame to upstream QA ticket, relation, serialized MIC and SCF status), and `release.json`. The source locator is the home-relative raw member path plus literal LMDB key. No coordinates or per-frame labels are redistributed here.
+
+* [Build](../../tools/loup_f3r_data/dynamic_release.py): after G and M5 exclusions, rejoin every ticket to the original approved TRAIN member and raw row SHA-256. Recheck identity, labels and periodic coordinates, then verify every disk frame against the source-derived bytes and serialized geometry. Full 83,971/83,971 rejoins and readbacks passed.
+* Independent guard `loup-f3r-dynamics-audit-v1/audit.json` SHA-256 `fbbf8a2958bc1b6f972daa955ff5d8c503cb6a75abbef86e146fe269478767b1` and CPU `read_extxyz_checked` proof `loup-f3r-dynamics-native-v1/native.json` SHA-256 `f08a4fc4c426f8ff0cb837422af091ba2821b0985318fc45eabbfabdf8164fe2` passed. Strict G vocabulary (83 species, no growth), OMat24 head 1 of two, E/F/S present throughout; 31 non-unit weights.
+* 49,486 AIMD and 34,485 relaxation frames. The 51,374 new AGMs introduce 50,696 formulas relative to both G and M5; M5 only adds known-parent static rows. The other 32,597 AGMs are exact authorized G static repeats, **not** repetitions of G trajectories. No coordination-number threshold.
+* 39,367 quiet frames (at least half the sites below 0.5 eV/Å) and 888 rare high-force endpoints, 814 of them on novel parents. Of the 888, 721 are AIMD (712 at 3000 K) and 167 relaxation. A rare endpoint is a distinct ≥5 eV/Å site incident to a non-H pair at <1 Å or ≤0.8 summed [Cordero radii](https://doi.org/10.1039/B801115J), with pair support <100 among the original first 131,072 OMat TRAIN frames. [Periodic test](../../tools/loup_f_gate1/targeted_contacts.cpp). These describe TRAIN, not development masks.
 
 ## Identity census before labels
 
@@ -35,7 +42,7 @@ The [TRAIN quality check](../../tools/loup_f3r_data/dynamic_qa.py) revalidates e
 
 Use the OMat24 ASE convention: total eV, forces eV/Å, tensile eV/Å³ stress in `xx yy zz yz xz xy` order expanded into a symmetric matrix. No sign change, energy shift, force correction, label rounding or trajectory interpolation. Require finite values, full periodicity, volume per atom 3–120 Å³, maximum reciprocal norm ≤1 Å⁻¹, intersite MIC ≥0.75 Å, energy per atom [−30, 5] eV, peak site norm ≤50 eV/Å and maximum absolute stress component ≤2 eV/Å³. The **mean force vector norm** must be ≤0.001 eV/Å, stricter than <0.01. Weight follows the G rule `min(1,(35/peak)^1.5)` (one at zero). Explicit failed electronic-convergence flags are vetoes; absence of a positive SCF flag is unknown, not proof of convergence or evidence of failure. Ionic relaxation progress is not electronic convergence. The private checks do not replace independent QA for any admission.
 
-**83,971 private tickets, zero admissions.** Among 143,218 post-overlay candidates, first vetoes were 73 invalid cells, 124 short contacts, 145 E/F/S bounds failures and **58,905 force-drift failures**, all of the latter in AIMD. This strongly selects the surviving AIMD sample. The G check covered 72,748 matching serialized frames. No remaining G or cross-ticket fingerprint collision was found. All retained rows round-trip exactly in E/F/S and have identical raw and serialized MIC keys. Maximum retained drift was 0.00099999742 eV/Å. All 83,971 have **unknown SCF status** under the explicit electronic flag rule; requiring affirmative per-row SCF evidence would leave zero. See the [signed QA receipt](../../tools/loup_f3r_data/dynamic_qa.json) for edition, chemistry and first-veto counts.
+**83,971 private tickets; the census alone does not grant admission.** Among 143,218 post-overlay candidates, first vetoes were 73 invalid cells, 124 short contacts, 145 E/F/S bounds failures and **58,905 force-drift failures**, all of the latter in AIMD. This strongly selects the surviving AIMD sample. The G check covered 72,748 matching serialized frames. No remaining G or cross-ticket fingerprint collision was found. All retained rows round-trip exactly in E/F/S and have identical raw and serialized MIC keys. Maximum retained drift was 0.00099999742 eV/Å. All 83,971 have **unknown SCF status** under the explicit electronic flag rule; requiring affirmative per-row SCF evidence would leave zero. See the [signed QA receipt](../../tools/loup_f3r_data/dynamic_qa.json) for edition, chemistry and first-veto counts.
 
 | Source | Repeat | Novel | Sites | Low sites | High sites |
 |---|---:|---:|---:|---:|---:|
@@ -67,6 +74,8 @@ The two blocks share 22,785 possible AGMs (782 at ±5%). These are separate diag
 
 **D3 exact-size feasibility.** This distinct design is allowed to change chemistry. Preserve every G frame, both heads, the protected tail and the M3 sampler, seed and draw order. Only `add3` ordinals can change. Within each exact site count, rank incoming rows novel first, then by SHA-256 of `loup-f3r-D3-size-v1:incoming:` + UID. Independently rank the static alternatives by SHA-256 of `loup-f3r-D3-size-v1:outgoing:` + UID. Pair in order up to the smaller group size. No label, density, temperature, element, coordination, exposure or parent-prevalence ranking. No replacement is repeated and all other slots remain unchanged. Identical counts and ordinal sizes preserve atoms for the same draws, **not** edge counts, stress/force distributions or wall time. This is a feasibility calculation, not a D3 dataset or a reported fit.
 
+**D3 was not adopted or materialized.** [Exact feasibility](../../tools/loup_f3r_data/dynamic_size.json): 48,590 replacements (16,027 novel, 32,563 repeats) exclude 35,381 rows, including 35,347 novel AGMs. No `add3` system has 2–9 sites or >64 sites. Novel support is 8,407 at 1000 K, 180 at 3000 K and 7,440 relaxations; repeats are 17,983 at 1000 K and 14,580 relaxations. Across 700,465 replaced sites, low sites would rise from 48,446 to 397,532 (+349,086), high sites fall from 152,427 to 1,511 (−150,916). Relative to exact-parent `add3` without the volume band, dropping the parent constraint adds 25,711 potential matches.
+
 ## Private replay
 
 Authorized NFS workstation only, from this checkout on the pinned `prepare_million.py` stack. Use fresh private destination names; no downloads, GPU, tests or training. The seed prefix is `loup-f3r-mixed-dynamics-v1:`; minimize SHA-256 of prefix + UTF-8 UID, then member and numeric key. Membership tables and per-frame results stay private. The public JSON files contain counts and SHA-256 commitments, not structures or individual labels.
@@ -92,6 +101,11 @@ nice -n 10 "$P" -B "$D/dynamic_qa.py" "$A" "$I" "$O" "$Q" --workers 6
 M=$C/loup-f3r-mixed-matches-v1
 T=774541e51211da67969503d30fc04c01b4f4ea9f173b53456f6150bdb455b9a2
 nice -n 10 "$P" -B "$D/dynamic_match.py" "$Q" "$J" "$S" "$T" "$M"
+H=3dea78fdacdd19ee688edb09e5d8046d1187514ee92d6b4007cb913fde8b445d
+R=a5d608eead0ff1c10373c15b688551283455a0bcde1a43fede22fd1e7aa61912
+# Publication refuses an existing destination; do not overwrite the signed release.
+nice -n 10 "$P" -B "$D/dynamic_release.py" "$Q" "$M" "$H" --workers 6
+nice -n 10 "$P" -B "$D/dynamic_size.py" "$R" "$C/loup-f3r-mixed-size-v1"
 ```
 
 `$A/inventory.json` hashes the identity-only `nominees.csv`. `$Q/qa.json` hashes the private exclusion lists: `tickets.csv` SHA-256 `09fd726a4a636a5131d1ba195a25326e2f49fd5088d21a02e6d75f0d247aa3ec`, `novel.csv` SHA-256 `eafefda48dbf876f556b7d2b591b453d642d48606af59d5aa6616ccfa524f9db`. The latter is a **subset**, never a second independent dose.
